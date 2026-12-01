@@ -1,0 +1,81 @@
+# 14 · 第三方依赖与许可证矩阵
+
+> 状态：Phase 0 草案 · 核验日期 2026-12-01
+> 版本号来自 GitHub Releases API 或官方下载页；许可证来自仓库许可证原文。**体积为数量级估计，未实测**，PoC-5 实测后替换。
+> 本文不是法律意见；正式发布前需完成许可证审计（ADR-0009 前置条件）。
+
+## 1. 总表
+
+| 依赖 | 核验版本（日期） | 许可证（SPDX） | 用途 / 模块 | 必须？ | 平台 | 再分发义务 | 静态链接 | 体积量级 | 主要安全风险 | 替代方案 | 未来自研？ |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| **SDL3** | 3.4.20（2026-11-03） | Zlib | 桌面平台后端 | 否（Embedded 不需要） | Win/mac/Linux | 无强制署名（不得冒称原作） | ✓ | ~1 MB（精简） | 输入/窗口处理缺陷 | 原生后端 | 按需替换 Windows 后端 |
+| SDL_GPU | 同 SDL3 | Zlib | **不采用**作为 RHI | — | — | — | — | — | — | 自研 RHI | — |
+| **FreeType** | 2.15.0（2026-10-12） | FTL 或 GPL-2.0+（二选一） | 字体解析与光栅化 / Text | 是（Text） | 全部 | **FTL 要求在产品文档中注明使用 FreeType** | ✓ | 0.4–0.7 MB | 恶意字体（历史上有多个 CVE） | stb_truetype（功能不足）、平台光栅化 | 否 |
+| **HarfBuzz** | 15.2.0（2026-11-19） | MIT（"Old MIT"） | 文本整形 / Text | 是（复杂文本） | 全部 | 保留版权声明 | ✓（C++，单文件 `harfbuzz.cc`） | 0.6–1.2 MB（可裁剪配置） | 恶意字体 | 平台整形（DirectWrite/CoreText，行为不一致） | 否 |
+| **SheenBidi** | 3.0.0（2026-01-24） | Apache-2.0 | Unicode 双向算法 / Text | 是（RTL） | 全部 | 保留 NOTICE、许可证 | ✓（C） | < 0.1 MB | 低 | FriBidi（LGPL，静态链接不便）、ICU | 否 |
+| **libunibreak** | 8.0.1（2026-11-16） | Zlib | 断行、断词、字素簇 / Text | 是 | 全部 | 同 Zlib | ✓（C） | < 0.2 MB | 低 | ICU（体积大） | 否 |
+| ICU | 79.1（2026-10-22） | Unicode-3.0 | **默认不采用**；Android 可用系统 ICU NDK 接口 | 否 | — | 保留声明 | ✓ | 数据 20 MB+ | — | 上两项 | — |
+| utf8proc | 2.12.0（2026-09-25） | MIT | Unicode 规范化（NFC/NFD）、大小写折叠 / Text（可选） | 否 | 全部 | 保留声明 | ✓ | ~0.3 MB | 低 | 自研表 | 否 |
+| **stb_image** | 主干（无发布标签） | MIT 或 Public Domain | 图片解码 / Image（候选） | 二选一 | 全部 | 无（PD）/保留声明（MIT） | ✓ | ~0.1 MB | **历史上有越界类问题，需 fuzz + 尺寸上限** | Wuffs（Apache-2.0，内存安全语言生成的 C）、libpng/libjpeg-turbo | 否 |
+| Wuffs | — | Apache-2.0 | 图片解码 / Image（候选） | 二选一 | 全部 | NOTICE | ✓ | ~0.3 MB | 设计上边界检查 | stb_image | 否（PoC 比较后选一，版本待核验） |
+| **miniaudio** | 0.11.26（2026-10-31） | Unlicense 或 MIT-0（二选一） | 音频设备后端、解码（WAV/FLAC/MP3）/ Audio | 是（Audio） | 全部 | 无 | ✓（单文件 C） | ~0.5–1 MB（可裁剪） | 解码器输入 | 直接用平台 API | 后端层可能部分替换（独占模式细节） |
+| Signalsmith Stretch | 1.4.0（标签） | MIT | 独立变速变调 / Audio（可选） | 否 | 全部 | 保留声明 | ✓（C++ 头文件） | 小 | 低 | Rubber Band（GPL/商业，**不可用**）、SoundTouch（LGPL-2.1） | 否 |
+| PFFFT | 1.3.2（2026-11-29） | BSD 类（待读原文确认） | FFT / Audio（候选） | 否 | 全部 | 保留声明 | ✓ | 小 | 低 | KISS FFT（BSD-3）、pocketfft（BSD-3） | 可能 |
+| **FFmpeg** | 9.1 "Gauss"（2026-11-20） | LGPL-2.1+（禁用 `--enable-gpl/--enable-nonfree` 时） | 可选媒体后端 / Media | 否 | 全部 | **动态链接、提供对应源码、声明 LGPL、EULA 不得禁止逆向等**（官方清单） | 不建议 | 数 MB–数十 MB | **大量解析器攻击面**；需及时更新 | 平台媒体框架（默认） | 否 |
+| dav1d | 主干（GitHub 镜像标签不可靠，待从 VideoLAN 核验） | BSD-2-Clause | AV1 软件解码（可选） | 否 | 全部 | 保留声明 | ✓ | ~1–2 MB | 输入解析 | 平台/FFmpeg | 否 |
+| **volk** | 1.4.350（2026-05-04） | MIT | Vulkan 函数加载 / GPU | 是（Vulkan） | Vulkan 平台 | 保留声明 | ✓ | 极小 | 低 | 自写加载器 | 可能 |
+| **Vulkan Memory Allocator** | 3.5.0（2026-10-26） | MIT | Vulkan 显存分配 / GPU | 是（Vulkan） | Vulkan 平台 | 保留声明 | ✓（C++） | ~0.2 MB | 低 | 自研子分配器 | 否 |
+| D3D12 Memory Allocator | 3.3.0（2026-11-09） | MIT | D3D12 显存分配（若启用） | 否 | Windows | 保留声明 | ✓（C++） | ~0.2 MB | 低 | — | 否 |
+| MoltenVK | 1.4.2（2026-07-24） | Apache-2.0 | **不采用**（macOS 用原生 Metal 后端） | 否 | — | — | — | — | — | Metal 后端 | — |
+| **DXC**（工具） | v1.9.2609（2026-09-29） | NCSA（LLVM 旧许可）等 | HLSL → DXIL/SPIR-V（构建期工具，不进运行时） | 构建期 | 工具 | 工具不随应用分发则无义务 | — | — | 编译器缺陷 | Slang、glslang | 否 |
+| **Slang**（工具，候选） | v2026.23（2026-11-26） | Apache-2.0 WITH LLVM-exception | 着色器语言/多目标编译（候选） | 构建期 | 工具 | 同上 | — | — | — | DXC + SPIRV-Cross | 否 |
+| SPIRV-Cross（工具） | 按 Vulkan SDK 标签 | Apache-2.0 | SPIR-V → MSL | 构建期 | 工具 | — | — | — | — | Slang 直出 | 否 |
+| glslang（工具，候选） | 16.6.0（2026-09-11） | 多许可（BSD-3、MIT 等组合） | GLSL/HLSL → SPIR-V | 构建期 | 工具 | — | — | — | — | DXC | 否 |
+| FXC / `d3dcompiler_47` | Windows SDK 自带 | 微软 SDK 许可 | HLSL → DXBC（D3D11 必需） | 构建期 | Windows 工具 | 不随应用分发 | — | — | — | 无（D3D11 只接受 DXBC） | 否 |
+| **cgltf** | v1.15（2025-02-09） | MIT | glTF 解析 / Scene3D 导入 | 否（3D） | 全部 | 保留声明 | ✓ | 小 | 恶意模型文件 | tinygltf（C++） | 否 |
+| **Lua** | 5.5.1（2026-08-05） | MIT | 可选脚本绑定扩展（**非** Layout） | 否 | 全部 | 保留版权声明 | ✓ | ~0.3 MB | 不可信脚本（沙箱需自行设计） | 无 | 否 |
+| SQLite | 官网版本（待核验具体号） | Public Domain | Opus 播放器曲库（应用级，非框架） | 否 | 全部 | 无 | ✓ | ~1 MB | 恶意数据库文件 | — | 否 |
+| sokol | 主干 | Zlib | **不采用**（仅借鉴设计） | — | — | — | — | — | — | — | — |
+| libtess2 | 主干 | SGI Free Software License B 2.0 | 复杂路径三角化（Render2D 候选） | 否 | 全部 | 保留声明（含首次发布日期） | ✓ | 小 | 退化输入 | 自研扫描线/剪耳 | 可能 |
+| ThorVG | 主干 | MIT | SVG/Lottie 扩展（候选） | 否 | 全部 | 保留声明 | ✓（C++） | ~1 MB | 恶意 SVG | 自研 SVG 子集 | 否 |
+| AccessKit（accesskit-c） | 0.23.2（2026-11-01） | MIT 或 Apache-2.0；含 Chromium 派生 BSD 代码 | 非 Windows 平台无障碍（候选） | 否 | 全部 | 保留声明 | ✓（Rust 编译） | 待测 | 低 | 每平台自研 | 待 ADR |
+| GameActivity | Jetpack 发布（版本待核验） | Apache-2.0（待读原文） | Android 宿主 / Platform | 是（Android GUI） | Android | NOTICE | 源码编入 | 小 | 低 | NativeActivity | 否 |
+
+## 2. 依赖原则（执行规则）
+
+1. 新增运行时依赖必须提交 ADR，回答本表所有列。
+2. **不为小功能引入大依赖**：例如为"读取一个 PNG"引入 ImageMagick 级别的库直接否决。
+3. 运行时依赖必须支持静态链接，或者在不可静态链接时（FFmpeg）由可选模块隔离。
+4. Copyleft（GPL/AGPL）依赖**禁止**进入运行时；LGPL 依赖只允许以可选、动态链接方式出现。
+5. 依赖必须可以随模块裁剪：关闭 Text 后不链接 FreeType/HarfBuzz。
+6. 更新策略：安全更新 7 日内评估合入；功能更新随次版本；每次更新附上游变更与 CVE 检查记录。
+
+## 3. 字形与音视频的专利/格式注意事项
+
+- FreeType 的 TrueType 字节码解释器、ClearType 风格子像素渲染相关专利在过去曾受关注；当前 FreeType 默认配置的使用以 FreeType 官方说明为准，发布前法律审查确认。
+- H.264/HEVC/AAC 等：见需求审查 R-14。Lunivect 默认不分发这些格式的解码实现。
+
+## 4. 应用分发时的自动合规
+
+- `lnv_third_party_notices()` 返回已链接组件的声明文本（构建时由 `MANIFEST.json` 与启用模块生成）。
+- `lunivect pack` 生成 `THIRD_PARTY_NOTICES.txt` 与 SBOM；检测到 LGPL 组件被静态链接时**报错**。
+- 模板应用的"关于"对话框默认包含"开源组件声明"入口（满足 FreeType FTL 的文档署名要求）。
+
+## 5. 来源
+
+| 项 | 来源 |
+|---|---|
+| 版本号 | GitHub Releases API（`/repos/<owner>/<repo>/releases/latest`），2026-12-01 查询 |
+| FreeType 版本与许可 | <https://freetype.org/>（2.15.0，2026-10-12）；<https://gitlab.freedesktop.org/freetype/freetype/-/raw/master/LICENSE.TXT> |
+| FFmpeg 版本与 LGPL 清单 | <https://ffmpeg.org/download.html>；<https://ffmpeg.org/legal.html> |
+| HarfBuzz 许可 | <https://github.com/harfbuzz/harfbuzz/blob/main/COPYING> |
+| miniaudio 许可 | <https://github.com/mackron/miniaudio/blob/master/LICENSE> |
+| Slang 许可 | <https://github.com/shader-slang/slang/blob/master/LICENSE> |
+| DXC 许可 | <https://github.com/microsoft/DirectXShaderCompiler/blob/main/LICENSE.TXT> |
+| ICU 许可（Unicode License V3） | <https://github.com/unicode-org/icu/blob/main/LICENSE> |
+| Lua 许可 | <https://www.lua.org/license.html> |
+| SQLite 公有领域 | <https://www.sqlite.org/copyright.html> |
+| stb 许可 | <https://github.com/nothings/stb/blob/master/LICENSE> |
+| AccessKit 许可 | <https://github.com/AccessKit/accesskit-c>（README License 节） |
+| 其余 SPDX | GitHub License API（`/repos/<owner>/<repo>/license`） |
+| 未核验项 | Wuffs 版本、dav1d 版本（GitHub 镜像标签陈旧）、SQLite 版本号、GameActivity 版本与许可、PFFFT 许可原文——列入 Phase 1 任务 `T1-DEP-01` |

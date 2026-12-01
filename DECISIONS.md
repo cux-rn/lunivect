@@ -1,0 +1,37 @@
+# 决策索引
+
+> ADR 正文在 `docs/adr/`。负责人的决定与复核意见记录在本文件，按日期追加。
+
+## ADR 列表
+
+| ADR | 标题 | 状态 | 等待 |
+|---|---|---|---|
+| [0001](docs/adr/0001-record-decisions.md) | 用 ADR/RFC 记录决策 | Accepted | — |
+| [0002](docs/adr/0002-c17-core-c-abi.md) | C17 自有代码 + C ABI | Accepted | PoC-1 确定 MSVC 最低版本 |
+| [0003](docs/adr/0003-own-rhi-backends.md) | 自研 RHI；D3D11 + Vulkan 首批 | Proposed | PoC-2、PoC-4 |
+| [0004](docs/adr/0004-platform-sdl3-then-native.md) | 平台层：SDL3 起步，按需原生 | Proposed | PoC-3 |
+| [0005](docs/adr/0005-text-stack.md) | 文本栈 | Proposed | PoC-T1、PoC-T2、PoC-5 |
+| [0006](docs/adr/0006-layout-language.md) | Layout 语言与 `.lnvl` 扩展名 | 扩展名 Accepted；语法 Proposed | PoC-L（语法） |
+| [0007](docs/adr/0007-context-no-globals.md) | 显式 Context、无全局状态 | Accepted | — |
+| [0008](docs/adr/0008-media-backends.md) | 媒体后端 | Proposed | PoC-9、法律审查 |
+| [0009](docs/adr/0009-project-license.md) | 项目许可证 MIT | Accepted | 运行时依赖入库时逐项复核（T1-DEP-01） |
+| [0010](docs/adr/0010-brand-assets.md) | 品牌资产与派生色 | Accepted | — |
+
+## 负责人决定（来自需求审查）
+
+| 编号 | 问题 | 决定 | 日期 |
+|---|---|---|---|
+| R-01 | 1.0 范围 | 采纳建议：1.0 = Core…Studio MVP + 基础 Audio，桌面三平台；Media/3D/移动端为 1.x | 2026-12-01 |
+| R-04 | "3 MB 基础程序"定义 | 采纳需求审查中的定义 | 2026-12-01 |
+| R-09 | 音频播放模式 | 采纳：BitPerfect / Standard / LowLatency / Creative 四种互斥模式 | 2026-12-01 |
+| R-17 | 布局扩展名 | `.lnvl` / `.lnvlb` | 2026-12-01 |
+| R-18 | 名称 | Neon = 参与开发的 Gemini 模型；播放器名为 Opus（独立开源项目，现基于 Qt6）；代码中 `neon` 仅指 ARM SIMD、`opus` 仅指 Opus 编解码器 | 2026-12-01 |
+| ADR-0009 | 许可证 | MIT | 2026-12-01 |
+| ADR-0010 | 派生色 | 采纳 Vector Deep / Slate Deep | 2026-12-01 |
+| RK-09 | 是否有 Mac 硬件 | 未答复，保持开放 | — |
+
+## 决定记录
+
+- 2026-12-01 · 负责人：需要负责人决定的事项全部采纳架构师推荐；目标重申为"比 Qt6、Dear ImGui 更好的可视化、跨平台、轻量、低依赖、高功能、高性能框架"。
+- 2026-12-01 · 负责人：由 Claude 先实现第一版地基（Core 模块与工程基础设施），Neon 在此基础上继续 PoC 与 Phase 1 其余任务。
+- 2026-12-01 · 负责人：建立 GitHub 仓库并提交。仓库默认设为 **私有**（名称/商标尚未核验，公开前完成 BRAND.md §9 核验）。

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 6 100 100">
+  <title>Lunivect</title>
+  <!-- Small-size geometry; switches colors with the browser color scheme. -->
+  <style>
+    .m{fill:#263346}.v{fill:#5A7DAE}
+    @media (prefers-color-scheme:dark){.m{fill:#D3DFEF}.v{fill:#7E9EC7}}
+  </style>
+  <path class="m" d="M65 9A47 47 0 1 0 103.8 81L51.5 81 77 40 35 57Z"/>
+  <path class="v" d="M77 40L106 6 98 56Z"/>
+</svg>

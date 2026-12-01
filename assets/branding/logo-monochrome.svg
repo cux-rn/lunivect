@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 110 110" role="img" aria-labelledby="t">
+  <title id="t">Lunivect</title>
+  <!-- Single-color version. Uses currentColor: inline SVG inherits CSS color;
+       as an <img> it renders black. Suitable for print, engraving, tray/template icons. -->
+  <path fill="currentColor" d="M65 9A47 47 0 1 0 101 85L49 85 77 40 37 55Z"/>
+  <path fill="currentColor" d="M77 40L103 9 94 53Z"/>
+</svg>

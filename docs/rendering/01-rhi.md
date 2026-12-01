@@ -1,0 +1,151 @@
+# Rendering 01 · GPU 后端选择与 RHI 设计
+
+> 状态：Phase 0 草案 · 2026-12-01 · 对应决策：ADR-0003（Proposed，PoC-2 后转 Accepted）
+
+## 1. 设计目标与边界
+
+1. 服务对象：Render2D、Render3D、Media 视频纹理、未来 GPU Compute。**不是**通用 AAA 引擎 RHI。
+2. 抽象层级：与 SDL_GPU / WebGPU / sokol_gfx / Qt QRhi 同级——显式的管线状态对象、渲染通道、命令缓冲；**资源状态转换由后端自动跟踪**，不暴露 barrier。
+3. 核心特性集限制在 WebGPU 能表达的范围内（R-22），其余通过能力查询暴露为扩展。
+4. 每个后端支持**导入外部设备、命令缓冲与渲染目标**（Embedded 硬约束）。
+5. 先做小，再扩展：Phase 1 只实现 2D 所需的子集（见 §9）。
+
+## 2. 后端评估
+
+| 后端 | 优点 | 缺点 | 结论 |
+|---|---|---|---|
+| **D3D11** | 驱动成熟稳定；隐式同步，设备丢失处理简单；DXGI Flip 模型 + 等待对象可实现低延迟；与 Media Foundation/D3D11VA 视频解码互操作成熟；**现存原生程序中最常见的嵌入宿主**；Qt Quick 在 Windows 默认使用 D3D11 | 无显式多线程录制；无 bindless；新特性停止演进；着色器只接受 DXBC（需 FXC，仅 Windows） | **Windows 首个后端**（PoC-2 验证延迟与帧时间） |
+| **D3D12** | 显式控制、Compute、新特性（Mesh Shader、增强 barrier）；SDL_GPU/Godot 选择 | 复杂度高（描述符堆、资源状态、围栏）；错误更易导致 TDR；对 2D GUI 收益有限 | **待定**：3D/Compute 阶段视需求加入；PoC-2 若显示 D3D11 延迟劣势则提前 |
+| **Vulkan** | Windows/Linux/Android 通用；显式；验证层完善 | 样板代码多；Windows 上部分旧核显驱动质量参差；macOS 需 MoltenVK | **第二个后端，Phase 1 同步实现**（Linux 主后端、Android 主后端、Windows 可选） |
+| **Metal** | Apple 平台唯一一等公民；API 相对简洁 | 需 Objective-C；需 Apple 硬件测试 | **第三个后端，Phase 2** |
+| OpenGL / GLES | 兼容性广 | macOS 已废弃；驱动行为差异大；与显式 API 模型不一致 | **不做**（1.0 前）；有真实嵌入需求时按 RFC 评估 |
+| WebGPU | 远期 WASM | 浏览器外生态仍在演进 | 远期；核心特性集预留兼容 |
+
+**为什么不直接用 SDL_GPU**：无法导入宿主设备、没有 D3D11 后端（已核验，见需求审查 R-11）。
+
+## 3. 对象模型
+
+| 对象 | 类型 | 说明 |
+|---|---|---|
+| `LnvGpuDevice` | 系统对象（指针） | 创建或导入；能力查询；资源工厂 |
+| `LnvGpuSwapchain` | 系统对象 | 绑定 `LnvNativeSurface`；格式、色彩空间、呈现模式、在途帧数 |
+| `LnvGpuBuffer` | 句柄 | 用途标志：VERTEX / INDEX / UNIFORM / STORAGE / INDIRECT / COPY_SRC / COPY_DST；内存类型：GPU_ONLY / UPLOAD / READBACK |
+| `LnvGpuTexture` | 句柄 | 1D/2D/2DArray/3D/Cube；用途：SAMPLED / RENDER_TARGET / DEPTH_STENCIL / STORAGE；mip、MSAA、格式 |
+| `LnvGpuSampler` | 句柄 | 过滤、寻址、各向异性、比较 |
+| `LnvGpuShader` | 句柄 | 从字节码创建（按后端格式），附带反射信息（绑定布局） |
+| `LnvGpuPipeline` | 句柄 | 图形/计算管线：着色器、顶点布局、混合、深度模板、光栅化、目标格式、MSAA |
+| `LnvGpuBindGroup` | 帧内临时 | 资源绑定（纹理/采样器/缓冲），按管线布局校验 |
+| `LnvGpuCommandBuffer` | 帧内临时 | 录制渲染通道、拷贝、计算；单线程录制（Phase 1） |
+| `LnvGpuFence` / 帧令牌 | 值 | CPU 侧等待 GPU 完成 |
+
+### 3.1 API 草案（节选）
+
+```c
+typedef struct LnvGpuDeviceDesc {
+    uint32_t size;
+    LnvGpuBackend backend;           /* LNV_GPU_BACKEND_AUTO / D3D11 / VULKAN / METAL / D3D12 */
+    uint32_t flags;                  /* LNV_GPU_DEBUG | LNV_GPU_PREFER_LOW_POWER | LNV_GPU_REQUIRE_HARDWARE */
+    uint32_t frames_in_flight;       /* 1..3，默认 2 */
+} LnvGpuDeviceDesc;
+
+LNV_API LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out);
+LNV_API void      lnv_gpu_device_caps(const LnvGpuDevice *dev, LnvGpuCaps *out_caps);
+
+LNV_API LnvResult lnv_gpu_begin_frame(LnvGpuDevice *dev, LnvGpuFrame *out_frame);   /* 分配本帧环形资源 */
+LNV_API LnvResult lnv_gpu_acquire_command_buffer(LnvGpuDevice *dev, LnvGpuCommandBuffer **out_cmd);
+LNV_API LnvResult lnv_gpu_cmd_begin_render_pass(LnvGpuCommandBuffer *cmd, const LnvGpuRenderPassDesc *rp);
+LNV_API void      lnv_gpu_cmd_set_pipeline(LnvGpuCommandBuffer *cmd, LnvGpuPipeline pipe);
+LNV_API void      lnv_gpu_cmd_set_bind_group(LnvGpuCommandBuffer *cmd, uint32_t slot, const LnvGpuBindGroupDesc *bg);
+LNV_API void      lnv_gpu_cmd_push_uniforms(LnvGpuCommandBuffer *cmd, uint32_t slot, const void *data, uint32_t bytes); /* 帧环形常量缓冲 */
+LNV_API void      lnv_gpu_cmd_draw_indexed(LnvGpuCommandBuffer *cmd, uint32_t index_count, uint32_t instance_count,
+                                           uint32_t first_index, int32_t base_vertex, uint32_t first_instance);
+LNV_API void      lnv_gpu_cmd_end_render_pass(LnvGpuCommandBuffer *cmd);
+LNV_API LnvResult lnv_gpu_submit(LnvGpuDevice *dev, LnvGpuCommandBuffer *cmd);
+LNV_API LnvResult lnv_gpu_present(LnvGpuSwapchain *sc, const LnvGpuPresentDesc *p);
+LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *dev);
+```
+
+### 3.2 资源状态跟踪
+
+- 用户只声明用途；后端在渲染通道开始/结束、拷贝前后、作为采样源前插入必要转换（D3D11 为空操作；Vulkan/D3D12 记录每个子资源的当前状态，渲染通道边界批量合并转换）。
+- 为简化跟踪：一个纹理在同一渲染通道内不能既是目标又被采样（与 WebGPU 一致，运行时校验）。
+
+### 3.3 绑定模型
+
+- 每个管线最多 4 个绑定组（slot 0–3）；约定：0 = 每帧/视图常量，1 = 材质/批次，2 = 对象，3 = 保留。
+- 后端映射：D3D11 → 槽位表；Vulkan → 每帧描述符池（帧末整体重置）；Metal → argument 索引；D3D12 → 描述符环形堆。
+
+## 4. 着色器跨平台编译
+
+| 项 | 方案 |
+|---|---|
+| 源语言 | HLSL（SM 5.0 子集，以兼容 D3D11/FXC）——或 Slang（PoC-2 比较：Slang 能否稳定输出 D3D11 可用字节码、MSL 质量） |
+| D3D11 | FXC → DXBC（仅 Windows 构建机） |
+| Vulkan | DXC `-spirv` → SPIR-V |
+| Metal | SPIR-V → SPIRV-Cross → MSL →（可选）离线 metallib |
+| D3D12 | DXC → DXIL |
+| 反射 | 工具从 SPIR-V 提取绑定布局，生成 C 结构；运行时创建管线时与布局比对 |
+| 内置着色器 | 构建时生成并**入库**（见构建文档 §1.3） |
+| 用户自定义着色器 | `lunivect shaderc` 生成同格式的多后端包（`.lnvshader`：头 + 各后端字节码 + 反射）；运行时**不**编译 HLSL |
+
+## 5. 交换链、色彩与呈现
+
+- 默认格式 `BGRA8_UNORM`（呈现）+ 渲染时使用 sRGB 视图（`_SRGB`）以获得硬件 sRGB 编码；支持 sRGB 视图的平台在 Vulkan 上需 `VK_KHR_swapchain_mutable_format` 或直接创建 sRGB 交换链（按能力选择）。
+- **混合在线性空间进行**（渲染目标为 sRGB 格式时硬件自动线性化/编码）。UI 颜色输入为 sRGB 8 位，进入着色器前转线性。注意：线性空间混合会让半透明文字/阴影与"浏览器式 sRGB 空间混合"的观感不同——Render2D 提供 `LNV_BLEND_SPACE_SRGB` 兼容模式（离屏 UNORM 目标）以便设计稿一致（PoC-2 对比后定默认）。
+- Alpha：内部一律**预乘 alpha**；图片导入时转换。
+- HDR 扩展（Phase 6+）：`RGBA16F` + scRGB（Windows）/ `extendedLinearSRGB`（Apple）/ HDR10 PQ；UI 的 SDR 内容按"参考白"映射。能力查询报告显示器 HDR 能力。
+- 呈现模式与帧等待见 `docs/architecture/09-frame-scheduling.md` §3。
+
+## 6. 坐标系差异（后端内部处理，上层统一）
+
+| 项 | 统一约定（上层） | D3D | Vulkan | Metal |
+|---|---|---|---|---|
+| NDC y | 向上 | 向上 | **向下** → 使用负高度视口（Vulkan 1.1 核心）翻转 | 向上 |
+| NDC z | [0,1] | [0,1] | [0,1] | [0,1] |
+| 纹理坐标原点 | 左上 | 左上 | 左上 | 左上 |
+| 帧缓冲原点 | 左上 | 左上 | 左上 | 左上 |
+| 正面 | 逆时针 | 可配置 | 可配置（负高度视口会翻转环绕方向，后端补偿） | 可配置 |
+
+渲染到纹理再采样的路径在 Golden 测试中覆盖，防止上下颠倒类错误。
+
+## 7. 多窗口、离屏、设备丢失
+
+- **多窗口**：一个设备多个交换链；每帧只为脏窗口获取后备缓冲。
+- **离屏**：渲染目标纹理 + 回读（`READBACK` 缓冲，异步映射，帧延迟 ≥ 1）；用于截图、Golden 测试、Inspect、无头 ELF。
+- **设备丢失**：D3D11/D3D12 检查 `Present`/`GetDeviceRemovedReason`；Vulkan `VK_ERROR_DEVICE_LOST`；Metal 命令缓冲错误。流程：停止提交 → 通知上层（`LNV_EVENT_GPU_DEVICE_LOST`）→ 销毁全部原生对象 → 重建设备 → 按资源重建描述重建（见内存文档 §4）→ `LNV_EVENT_GPU_DEVICE_RESTORED`。目标：Gallery 在强制 TDR 后 2 秒内恢复，用户状态不丢失。
+
+## 8. 显存管理
+
+- Vulkan：VMA（MIT）；D3D12：D3D12MA（MIT）；D3D11/Metal：驱动管理 + 自有缓冲子分配（小缓冲合并）。
+- 预算：`lnv_gpu_memory_stats()` 报告各类别占用（纹理、缓冲、图集、暂存）；Windows 上读取 DXGI `QueryVideoMemoryInfo` 预算并在超预算时通知图集/缓存降级。
+
+## 9. 分阶段特性
+
+| 阶段 | 特性 |
+|---|---|
+| Phase 1 | 设备创建/导入（D3D11、Vulkan）、交换链、缓冲、2D 纹理、采样器、图形管线、渲染通道、帧环形上传、离屏回读、调试名、设备丢失（D3D11） |
+| Phase 2 | Metal；纹理数组；MSAA；时间戳查询；Vulkan 设备丢失 |
+| Phase 4 | 外部纹理导入（视频帧，多平面 NV12/P010 采样视图） |
+| Phase 6 | 深度模板、立方体贴图、实例化、计算管线、存储缓冲/纹理、间接绘制；D3D12 后端（若决定） |
+| Phase 6+ | HDR 交换链、多队列（异步计算），按需 |
+
+## 10. 能力查询（节选）
+
+```c
+typedef struct LnvGpuCaps {
+    LnvGpuBackend backend; uint32_t vendor_id, device_id; char device_name[128]; char driver_version[64];
+    uint32_t max_texture_2d, max_texture_array_layers, max_msaa_samples;
+    bool compute, storage_textures, timestamp_queries, bc_compression, astc_compression, hdr_output;
+    bool external_texture_nv12, tearing_supported, present_wait;
+    uint64_t dedicated_video_memory, shared_system_memory;
+} LnvGpuCaps;
+```
+
+## 11. 验收（PoC-2 → Phase 1）
+
+- [ ] D3D11 与 Vulkan 后端在同一台机器渲染同一 Golden 场景，差异在阈值内。
+- [ ] Vulkan 验证层、D3D11 调试层在全部测试中零错误零警告（已知驱动误报需登记）。
+- [ ] 稳态帧内 CPU 侧零堆分配。
+- [ ] 2 帧在途下，连续 10 万帧创建/销毁临时纹理无显存增长。
+- [ ] 强制设备丢失后恢复（D3D11）。
+- [ ] 240 Hz 下纯 RHI 测试场景帧时间 P99 ≤ 4.17 ms 且无周期性尖峰（测试机记录见基准规范）。

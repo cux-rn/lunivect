@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 6 100 100" role="img" aria-labelledby="t">
+  <title id="t">Lunivect</title>
+  <!-- Small-size optimized symbol for 16 / 24 / 32 px.
+       Changes vs master (rendered and checked at 16/24/32 px):
+       - tighter crop (viewBox 10 6 100 100) so the mark uses more pixels;
+       - bottom edge moved to y=81, which lands exactly on a pixel row at 16, 24 and 32 px;
+       - notch apex moved to (35,57) to keep the notch open at 16 px;
+       - vector head enlarged ~36% so it stays visible at 16 px.
+       Colors are for dark backgrounds; on light use #263346 / #5A7DAE. -->
+  <path d="M65 9A47 47 0 1 0 103.8 81L51.5 81 77 40 35 57Z" fill="#D3DFEF"/>
+  <path d="M77 40L106 6 98 56Z" fill="#7E9EC7"/>
+</svg>

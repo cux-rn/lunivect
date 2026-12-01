@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 110 110" role="img" aria-labelledby="t">
+  <title id="t">Lunivect</title>
+  <!-- Light-background version (transparent). Dark Ink #263346 + Vector Deep #5A7DAE.
+       Vector #7E9EC7 is only 2.51:1 on Light Surface, so the accent is deepened here (3.83:1). -->
+  <path d="M65 9A47 47 0 1 0 101 85L49 85 77 40 37 55Z" fill="#263346"/>
+  <path d="M77 40L103 9 94 53Z" fill="#5A7DAE"/>
+</svg>

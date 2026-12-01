@@ -1,0 +1,25 @@
+# Build output
+/build/
+/out/
+/cmake-build-*/
+/install/
+
+# IDE / editor
+/.vs/
+/.vscode/
+/.idea/
+*.user
+*.suo
+
+# Agent session scratch (per-session caches, renders, scripts)
+/.claude/
+
+# Fuzzing artifacts (corpora that matter live under tests/fuzz/corpus/)
+crash-*
+leak-*
+timeout-*
+oom-*
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 110 110" role="img" aria-labelledby="t">
+  <title id="t">Lunivect</title>
+  <!-- Self-contained dark version: master symbol on an Obsidian plate.
+       Use where the background is unknown (avatars, social cards, document covers). -->
+  <rect width="110" height="110" rx="24" fill="#131820"/>
+  <g transform="translate(55 55) scale(0.78) translate(-60 -56)">
+    <path d="M65 9A47 47 0 1 0 101 85L49 85 77 40 37 55Z" fill="#D3DFEF"/>
+    <path d="M77 40L103 9 94 53Z" fill="#7E9EC7"/>
+  </g>
+</svg>

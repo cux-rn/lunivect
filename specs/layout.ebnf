@@ -1,0 +1,65 @@
+(* Lunivect Layout language (.lnvl) -- grammar draft v0.1, 2026-12-01
+   Status: DRAFT, not frozen. Normative once ADR-0006 is Accepted and Phase 3 freezes v1.
+   Notation: ISO/IEC 14977 EBNF. Whitespace and comments may appear between any two tokens
+   and are preserved as trivia in the CST.
+
+   Design constraint: every document is a strict subset of a Lua table constructor, so that
+   "return " .. document is a valid Lua expression. Lunivect never executes Lua. *)
+
+(* ---------- Document ---------- *)
+document       = [ version_pragma ] , [ "return" ] , node , [ ";" ] ;
+version_pragma = "--!" , ws , "lnvl" , ws , digit , { digit } , newline ;   (* lexically a Lua comment *)
+
+(* ---------- Nodes ---------- *)
+node           = "{" , type_name , [ sep , [ elements ] ] , "}" ;
+elements       = element , { sep , element } , [ sep ] ;
+element        = field | node ;
+type_name      = name , { "." , name } ;
+
+(* ---------- Fields and values ---------- *)
+field          = name , "=" , value
+               | "[" , string , "]" , "=" , value ;
+value          = literal | node | value_table | intrinsic ;
+literal        = string | number | "true" | "false" | "nil" ;
+
+(* A value table never starts with a bare name; this is what distinguishes it from a node.
+   Disambiguation needs two tokens of lookahead after "{":
+     name followed by ";" "," "}" "."               -> node
+     name followed by "="                            -> value_table (field item)
+     intrinsic_name followed by string "{" "("       -> value_table (intrinsic item) *)
+value_table    = "{" , [ items ] , "}" ;
+items          = item , { sep , item } , [ sep ] ;
+item           = field | value ;
+
+intrinsic      = intrinsic_name , ( string | value_table | "(" , [ value , { "," , value } ] , ")" ) ;
+intrinsic_name = "bind" | "res" | "theme" | "tr" | "cmd" | "param" | "style" ;
+
+sep            = "," | ";" ;
+
+(* ---------- Lexical ---------- *)
+name           = ( letter | "_" ) , { letter | digit | "_" } ;   (* minus reserved words *)
+reserved       = "and" | "break" | "do" | "else" | "elseif" | "end" | "false" | "for" | "function"
+               | "goto" | "if" | "in" | "local" | "nil" | "not" | "or" | "repeat" | "return"
+               | "then" | "true" | "until" | "while" | intrinsic_name ;
+letter         = "A" | ... | "Z" | "a" | ... | "z" ;
+digit          = "0" | ... | "9" ;
+
+string         = short_string | long_string ;
+short_string   = '"' , { dq_char | escape } , '"' | "'" , { sq_char | escape } , "'" ;
+escape         = "\" , ( "n" | "t" | "r" | "a" | "b" | "f" | "v" | "\" | '"' | "'" | newline
+                       | "x" , hex , hex | digit , [ digit , [ digit ] ] | "u{" , hex , { hex } , "}" | "z" ) ;
+long_string    = "[" , { "=" } , "[" , { any_char } , "]" , { "=" } , "]" ;   (* equal counts must match *)
+
+number         = decimal | hexadecimal ;
+decimal        = ( digit , { digit } , [ "." , { digit } ] | "." , digit , { digit } ) ,
+                 [ ( "e" | "E" ) , [ "+" | "-" ] , digit , { digit } ] ;
+hexadecimal    = "0" , ( "x" | "X" ) , ( hex , { hex } , [ "." , { hex } ] | "." , hex , { hex } ) ,
+                 [ ( "p" | "P" ) , [ "+" | "-" ] , digit , { digit } ] ;
+hex            = digit | "a" | ... | "f" | "A" | ... | "F" ;
+
+comment        = "--" , ( long_string | { any_char - newline } ) ;
+ws             = " " | "\t" , { " " | "\t" } ;
+newline        = "\n" | "\r\n" | "\r" ;
+
+(* Binding expression strings (the string argument of `bind`) use a separate grammar,
+   see docs/layout/01-layout-language.md section 6. It is pure and bounded. *)

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="t">
+  <title id="t">Lunivect Studio</title>
+  <!-- Lunivect Studio app icon master (1024 grid). Layers are grouped by id so exporters can
+       split them: #background (plate) and #foreground (symbol + selection frame).
+       Windows/Linux use this file as-is; Apple/Android exports drop the plate's rounded corners
+       and apply platform masks (see BRAND.md, "App icon export"). Below 48 px use the
+       #background + symbol only (the selection frame is a large-size detail). -->
+  <g id="background">
+    <rect x="48" y="48" width="928" height="928" rx="208" fill="#131820"/>
+  </g>
+  <g id="foreground">
+    <g id="selection" fill="#7E9EC7">
+      <path d="M232 222V296H252V242H326V222Z"/>
+      <path d="M792 802V728H772V782H698V802Z"/>
+      <rect x="216" y="790" width="44" height="44" rx="4"/>
+      <rect x="764" y="206" width="44" height="44" rx="4"/>
+    </g>
+    <g id="symbol" transform="translate(512 518) scale(5.4) translate(-60 -56)">
+      <path d="M65 9A47 47 0 1 0 101 85L49 85 77 40 37 55Z" fill="#D3DFEF"/>
+      <path d="M77 40L103 9 94 53Z" fill="#7E9EC7"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,67 @@
+# AGENTS.md — 给参与开发 Lunivect 的 AI（及人类）的强制规范
+
+> 适用于：Neon（Gemini 模型，主要开发）、GPT/Codex（协同开发与审查）、Claude（首席架构师，Core 地基实现）及任何新加入的 AI。
+> 本文件是**开发 Lunivect 本身**的规范。使用 Lunivect 开发应用的 AI 请看 `SKILL.md`（Phase 2 起提供）。
+> 不要依赖任何聊天记忆。仓库中的文档是唯一事实来源。
+
+## 1. 开工前必读（按顺序）
+
+1. `HANDOFF.md` —— 当前真实进度、上一位开发者留下的问题
+2. `PROJECT_STATUS.md`、`TASKS.md` —— 你要做的任务及其依赖
+3. `ARCHITECTURE.md` 与任务中列出的设计文档
+4. `docs/architecture/07-memory-and-lifetime.md`、`08-threading.md`、`docs/api/01-c-api-conventions.md` —— 横切规范
+5. `KNOWN_ISSUES.md`、`TECH_DEBT.md` —— 避免重复踩坑
+
+## 2. 绝对禁止
+
+1. **伪实现**：空函数返回成功、用 mock/stub/硬编码结果冒充功能、`TODO` 代替实现。未完成就返回 `LNV_ERR_NOT_IMPLEMENTED` 并登记到 `docs/status/feature-matrix.md`。
+2. **伪造或粘贴测试结果、性能数据**。测试与基准结果只能来自 CI 或基准工具生成的文件。
+3. **隐藏已知错误**。发现的问题必须写入 `KNOWN_ISSUES.md`（即使不是你造成的）。
+4. **覆盖他人未提交的修改**、在他人领取的任务范围内改代码。发现冲突时停下来，在 `HANDOFF.md` 留言。
+5. **无理由大规模重构**、顺手改格式、改无关文件。
+6. **擅自改变架构决策**：与 ADR 冲突的实现必须先写新 ADR/RFC。
+7. 新增运行时依赖或模块依赖边而不写 ADR。
+8. 引入 GPL/AGPL 代码；复制来源不明的代码；从 `poc/` 复制代码到 `src/`。
+9. 在实时音频路径中分配内存、加锁、IO、格式化日志。
+10. 为了让 AI 更容易生成代码而牺牲 API 正确性（例如省略错误返回）。
+11. 用 Web 技术（HTML/CSS/JS/WebView）实现 Lunivect 的任何界面，包括 Studio 与预览。
+
+## 3. 工作流程
+
+1. 领取任务：在 `TASKS.md` 中把状态改为 `in-progress (<你的名字>)`，写开始日期。
+2. 在独立分支上工作：`<agent>/<task-id>-<short-name>`，例如 `neon/T1-CORE-02-allocators`。
+3. 只修改任务"范围"中的目录。
+4. 提交信息：`<task-id>: <祈使句摘要>`，正文写"为什么"。一个提交做一件事。
+5. 合并前：CI 全绿 + 至少一位**非作者**审查者（另一个 AI 或人类）批准。公共头文件变更需引用已通过的 RFC。
+6. 完成后：更新 `TASKS.md`（done + PR 链接）、`HANDOFF.md`、必要时更新 `KNOWN_ISSUES.md`/`TECH_DEBT.md`/`feature-matrix.md`。
+
+## 4. 代码规范（摘要；细则见 `CONTRIBUTING.md`）
+
+- C17，必须同时能作为 C++17 编译；禁止 VLA；不依赖编译器扩展。
+- 命名：`lnv_`/`Lnv`/`LNV_` 前缀；见 API 约定文档。
+- 每个可能失败的函数返回 `LnvResult`；分配失败必须向上传递。
+- 实体对象用生成式句柄；系统对象用不透明指针；所有权写在声明注释里。
+- 分配大小必须用溢出检查辅助函数计算；禁止 `strcpy/sprintf/strcat/gets`。
+- 公共函数头注释使用 API 约定文档 §2.4 的格式（`@thread`、`@ownership`、`@return` 必填）。
+- 源码 UTF-8 无 BOM、LF 行尾；代码注释用英文，设计文档可用中文。
+- 不可信输入（文件、剪贴板、IPC）一律有尺寸上限与边界检查，并配 fuzz 目标。
+
+## 5. 测试要求
+
+- 新功能必须带单元测试；渲染功能必须带 Golden 测试；解析器必须带 fuzz 目标。
+- 修复 Bug 必须先写能复现的失败测试。
+- 不允许为了让 CI 变绿而跳过/删除测试；必要的跳过需带任务编号与原因。
+
+## 6. 真实状态标注
+
+在文档、PR、`HANDOFF.md` 中描述状态时只能使用：`not started` / `in progress` / `implemented (untested on X)` / `done (CI)` / `blocked (原因)`。不使用"基本完成""应该可以"之类表述。没有测过的平台写"未在 X 上测试"。
+
+## 7. 本机开发环境注意事项（Windows 开发机）
+
+- 仓库内文本文件统一 LF；Windows 下请用编辑工具而不是 shell 重定向修改已有文件，避免行尾被改写。
+- 构建工具版本以 `docs/architecture/12-build-test-release.md` 与 CMake 预设为准；NDK 统一使用 r30。
+
+## 8. 遇到不确定时
+
+- 设计文档没有覆盖的问题：在 `HANDOFF.md` 的"待架构决定"中提出，附你的建议与备选方案；不要自行做出影响公共 API 的选择。
+- 设计文档与现实冲突（例如某平台 API 行为不同）：先写测试证明，再提出修订。

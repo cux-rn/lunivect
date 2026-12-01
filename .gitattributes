@@ -1,0 +1,15 @@
+# Repository text files are LF everywhere (see docs/architecture/13-repo-layout.md §4).
+* text=auto eol=lf
+
+# Windows batch files must stay CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets
+*.png binary
+*.ico binary
+*.icns binary
+*.ttf binary
+*.otf binary
+*.wav binary
+*.flac binary

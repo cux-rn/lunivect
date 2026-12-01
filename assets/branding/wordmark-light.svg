@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 185 42" role="img" aria-labelledby="t">
+  <title id="t">Lunivect</title>
+  <!-- Light-background wordmark: Dark Ink #263346, i-dot Vector Deep #5A7DAE. Geometry = wordmark.svg. -->
+  <g fill="none" stroke="#263346" stroke-width="5">
+    <path d="M2.5 0V34"/>
+    <path d="M13.5 10V22A9.5 9.5 0 0 0 32.5 22M32.5 10V34"/>
+    <path d="M43.5 10V34M43.5 22A9.5 9.5 0 0 1 62.5 22V34"/>
+    <path d="M73.5 10V34"/>
+    <path d="M111 22H130A9.5 9.5 0 1 0 127.22 28.72"/>
+    <path d="M156.22 15.28A9.5 9.5 0 1 0 156.22 28.72"/>
+    <path d="M170.5 3V34M164 12.5H177"/>
+  </g>
+  <path d="M80 10H85.59L92 22.82 98.41 10H104L92 34Z" fill="#263346"/>
+  <rect x="71" y="0" width="5" height="5" fill="#5A7DAE"/>
+</svg>

@@ -1,0 +1,113 @@
+# 12 · 构建、测试与发布方案
+
+> 状态：Phase 0 草案 · 2026-12-01
+
+## 1. 构建系统
+
+- **CMake ≥ 3.25**（使用 `CMakePresets.json` 管理配置）。本机已装 CMake 4.1.2。
+- 编译器基线（PoC-1 中验证并锁定最低版本）：MSVC 2022（v143）、clang ≥ 17、gcc ≥ 12、Apple clang（Xcode 当前版本 − 1）。
+- 语言：自有代码 `C17`（`/std:c17`、`-std=c17`），同时保证可作为 `C++17` 编译（合并发行版要求）；后端可用 C++17 / Objective-C。
+- 警告：`/W4`、`-Wall -Wextra -Wpedantic -Wconversion -Wshadow`；CI 中 `-Werror`/`/WX`。
+- 不使用编译器扩展作为必要条件（`__attribute__` 等通过宏包装并提供回退）。
+
+### 1.1 CMake 目标与选项
+
+```cmake
+find_package(Lunivect 0.1 REQUIRED COMPONENTS Core GPU Render2D Text UI Layout App)
+target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依赖自动带入
+```
+
+任务书 §23 示例中的 `Lunivect::Graphics2D` 对应本设计的 `Lunivect::Render2D`（"Graphics" 已拆分为 `GPU` / `Render2D` / `Render3D`，见模块文档）。
+
+| 选项 | 默认 | 说明 |
+|---|---|---|
+| `LNV_ENABLE_<MODULE>` | 视平台 | 模块开关（见模块文档 §5），依赖校验在配置阶段完成 |
+| `LNV_GPU_D3D11/VULKAN/METAL/D3D12` | 平台默认 | 图形后端 |
+| `LNV_PLATFORM_SDL3/WIN32/ANDROID` | 平台默认 | 平台后端 |
+| `LNV_BUILD_SHARED` | OFF | 动态库构建 |
+| `LNV_BUILD_TOOLS/TESTS/EXAMPLES/BENCHMARKS/STUDIO` | 开发者 ON | — |
+| `LNV_SANITIZE` | 空 | `address;undefined` / `thread` |
+| `LNV_FUZZ` | OFF | 构建 libFuzzer 目标（clang） |
+| `LNV_LTO` | Release ON | IPO/LTO |
+| `LNV_DEPS_PROVIDER` | `vendored` | `vendored`（third_party 源码）/ `system` / `vcpkg` |
+
+### 1.2 第三方依赖管理
+
+- `third_party/<name>/` 存放**未修改**的上游源码（必要补丁放 `third_party/patches/`，逐个说明理由）。
+- `third_party/MANIFEST.json`：名称、版本、上游 URL、提交哈希/压缩包 SHA-256、SPDX 许可证标识、许可证文件路径、使用模块。CI 校验源码哈希与清单一致。
+- 构建**不联网**。更新依赖走单独 PR，附上游变更摘要与安全公告检查。
+
+### 1.3 着色器构建
+
+- 内置着色器源码为 HLSL（或 Slang，PoC-2 决定），构建时由 `tools/shaderc` 编译为 DXBC（D3D11）、SPIR-V（Vulkan）、MSL/metallib（Metal），生成 C 头文件（字节数组）嵌入库中。
+- 生成物同时**提交到仓库**（`src/<module>/shaders/generated/`），原因：合并发行版与源码集成用户不应被迫安装着色器编译器；D3D11 的 DXBC 只能由 Windows 上的 FXC 生成。CI 重新生成并比较，生成物与源码不一致即失败。
+
+## 2. 测试体系
+
+| 类型 | 位置 | 运行时机 | 说明 |
+|---|---|---|---|
+| 单元测试 | `tests/unit/` | 每次提交 | 自带极简测试框架（C），无第三方依赖 |
+| 一致性测试 | `tests/conformance/` | 每次提交 | 平台/GPU 后端行为一致性 |
+| Golden 图像 | `tests/golden/` | 每次提交（WARP/lavapipe）+ 夜间（真实 GPU） | 见跨平台文档 §6 |
+| 配置组合 | `tests/configs/` | 每次提交 | 最小模块组合独立编译运行（模块文档 §3） |
+| 嵌入测试 | `tests/embed/` | 每次提交 | D3D11/Vulkan 宿主状态契约 |
+| 合并发行版 | `tests/amalgamation/` | 每次提交 | 生成→C17/C++17 编译→运行测试 |
+| Fuzz | `tests/fuzz/` | 每次提交 60 秒冒烟；夜间每目标 ≥ 1 小时 | 语料库入库 |
+| 基准 | `benchmarks/` | 夜间 + 发布前 | 见性能基准规范 |
+| 长稳 | `tests/soak/` | 每周 | 8–24 小时运行，监控工作集斜率、句柄数、GPU 内存 |
+| UI 自动化 | `tests/ui/` | 每次提交 | 基于 Inspect 接口的脚本化交互 |
+
+测试结果报告：JUnit XML + 人类可读摘要；**禁止**手工编辑结果；失败的测试不得通过跳过来"变绿"，跳过必须附任务编号。
+
+## 3. 静态分析与安全工具
+
+- clang-tidy（规则集入库）、MSVC `/analyze`（Windows CI）、`include-what-you-use`（夜间，可选）。
+- 自定义检查：①模块越界 include；②依赖图无环；③`TODO` 必须带任务编号；④公共头文件 ABI 快照对比（`abi-dumper`/`libabigail` 或自研头文件结构比较，Stable 模块变化即失败）；⑤音频实时路径禁用符号检查。
+- 依赖审计：`MANIFEST.json` 中每个依赖对照 OSV 数据库（夜间）。
+
+## 4. CI 矩阵（Phase 1）
+
+| Runner | 配置 | GPU |
+|---|---|---|
+| Windows x64 | MSVC Debug/Release、clang-cl ASan | WARP（D3D11）、lavapipe 不可用时 Vulkan 仅编译 |
+| Linux x64 | gcc Release、clang ASan+UBSan、clang TSan、clang Fuzz | lavapipe |
+| Android | NDK r30（LTS，2026-12 核验）交叉编译 arm64；测试在真机/模拟器（自托管） | 设备 GPU |
+| 自托管 Windows（RTX 4070 Laptop） | 夜间真实 GPU Golden + 基准 | NVIDIA |
+
+本机现有 NDK r27；官方当前 LTS 为 r30（`ndkVersion "30.0.16248370"`，来源 <https://developer.android.com/ndk/downloads>）。Phase 1 统一锁定 r30，并在 PoC-1 中验证。
+
+## 5. 版本与兼容性
+
+- 语义化版本。`0.y.z` 阶段：`y` 增加可破坏 API；`1.0` 后主版本才能破坏 Stable API/ABI。
+- 模块稳定性等级：`Experimental`（可随时变）、`Stable`（遵守 semver）、`Deprecated`（至少保留一个次版本）。
+- ABI 规则（Stable 模块）：结构体只能在末尾追加字段（依赖 `size` 首字段）；枚举只追加；不改函数签名；不删导出符号。
+
+## 6. 发布产物
+
+| 产物 | 内容 |
+|---|---|
+| SDK（每平台） | 头文件、静态库与动态库、CMake 包配置、工具（`lunivect`、`layoutc`、`shaderc`）、`THIRD_PARTY_NOTICES.txt`、SBOM |
+| 合并发行版 | 见 Context/嵌入文档 §5.1 |
+| 源码包 | 完整源码 + 第三方源码 |
+| Studio | 安装包/便携包（Windows 签名、macOS 公证在 Phase 8 处理） |
+| 校验 | 每个文件 SHA-256；签名方案（Sigstore/minisign）在 Phase 8 用 ADR 决定 |
+
+## 7. 可复现构建与 SBOM
+
+- MSVC `/Brepro`；clang/gcc `-ffile-prefix-map=<src>=.`；不嵌入构建时间（或使用 `SOURCE_DATE_EPOCH`）。
+- CI 中对同一提交构建两次并比较 Release 产物哈希（Linux 先行，Windows 随后）。
+- SBOM：由 `MANIFEST.json` + 实际启用模块生成 SPDX 2.3 JSON，随 SDK 与应用打包工具（`lunivect pack`）输出。应用打包时 SBOM 只包含实际链接的组件。
+
+## 8. 命令行工具 `lunivect`
+
+| 命令 | 行为 |
+|---|---|
+| `lunivect new <name> [--template app|embed-d3d11|game2d]` | 生成工程（CMakeLists、main.c、main.lnvl、AGENTS.md 片段） |
+| `lunivect build [--preset]` / `run` / `test` | 调用 CMake 预设；输出统一摘要 |
+| `lunivect bench <suite>` | 运行基准并按规范输出报告 |
+| `lunivect studio [project]` | 启动 Studio |
+| `lunivect layoutc <in.lnvl> -o <out.lnvlb|out.c>` | 布局编译 |
+| `lunivect pack` | 收集可执行文件、资源、许可证声明、SBOM；检查 LGPL 组件是否以动态库形式随附 |
+| `lunivect doctor` | 检查编译器、CMake、着色器工具、GPU 与驱动、Vulkan 运行时、平台 SDK 版本；输出可复制的诊断 |
+
+CLI 用 C 编写并基于 Lunivect Core（自身可单文件分发，不依赖 Python）。仓库维护脚本（合并发行版生成、依赖校验）可以使用 Python 3，但**用户侧工具链不依赖 Python**。
