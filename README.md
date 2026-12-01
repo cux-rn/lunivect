@@ -10,8 +10,9 @@ Cross-platform Native Graphics &amp; Multimedia Framework</p>
 
 ---
 
-> **Status: Phase 0 — design only. There is no framework code yet.**
-> Everything below describes the planned architecture. Nothing here is a measured result or a working feature.
+> **Status: early foundation.** Phase 0 design is complete; the first part of the Core module
+> (memory, containers, UTF-8, threads, clocks, files, context) exists and is tested. Nothing else
+> (windows, rendering, UI) exists yet. See [docs/status/feature-matrix.md](docs/status/feature-matrix.md).
 
 ## What Lunivect is
 
@@ -36,6 +37,24 @@ Lunivect 是跨平台原生图形与多媒体开发框架：C17 实现、C ABI �
 | See the plan | [ROADMAP.md](ROADMAP.md) · [TASKS.md](TASKS.md) |
 | Contribute (humans or AI agents) | [AGENTS.md](AGENTS.md) · [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Use the brand | [assets/branding/BRAND.md](assets/branding/BRAND.md) |
+
+## Building
+
+Requirements: CMake ≥ 3.25, Ninja, and MSVC 2022 / clang / gcc.
+
+```sh
+# Windows (from a "x64 Native Tools" developer prompt)
+cmake --preset win-msvc-debug && cmake --build --preset win-msvc-debug && ctest --preset win-msvc-debug
+# Linux
+cmake --preset linux-clang-asan && cmake --build --preset linux-clang-asan && ctest --preset linux-clang-asan
+```
+
+Using Core from your own CMake project after `cmake --install`:
+
+```cmake
+find_package(Lunivect 0.1 REQUIRED)
+target_link_libraries(my_app PRIVATE Lunivect::Core)
+```
 
 ## License
 

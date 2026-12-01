@@ -10,7 +10,7 @@
 | 定长整数、`bool`、`size_t`、`alignof` | C17 标准 `<stdint.h> <stdbool.h> <stddef.h> <stdalign.h>` | — |
 | `memcpy/memset/memmove/strlen` | 标准库 | 编译器内建优化 |
 | 数学函数 `sinf/sqrtf/...` | `<math.h>` | — |
-| 原子操作 | `<stdatomic.h>`；**MSVC** 在 C11 原子支持不完整的版本上用 `Interlocked*` 封装 | MSVC 的 C11 atomics 支持较新且曾为实验性，需 PoC 确认最低版本 |
+| 原子操作 | **Lunivect 封装**（`lunivect/core/atomic.h`）：GCC/Clang（含 clang-cl）用 `__atomic` 内建，MSVC 用 `Interlocked*` + `__iso_volatile_*`（与 MSVC STL 同法） | `<stdatomic.h>` 不能在 C++17 中使用（合并发行版要双编译），且 MSVC 的 C11 atomics 较新 |
 | 线程、互斥、条件变量 | **Lunivect 封装**（Win32 SRWLOCK/CONDITION_VARIABLE、pthreads） | `<threads.h>` 在 MSVC 与 Apple 平台支持不完整/缺失 |
 | 堆分配 | **`LnvAllocator`**（默认包装 `malloc`） | 宿主可注入；统计与泄漏检测 |
 | 格式化输出 | `snprintf` 用于诊断；**日志用结构化字段**，热路径不格式化 | 实时线程不得调用 |

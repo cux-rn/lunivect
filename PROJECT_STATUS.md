@@ -4,28 +4,19 @@
 
 | 项 | 状态 |
 |---|---|
-| 当前阶段 | **Phase 0 — 品牌设计与系统架构**（文档已完成初稿，等待负责人决定与复核） |
-| 框架代码 | **无**（not started） |
+| 当前阶段 | Phase 0 文档完成；**Phase 1 Core 地基第一版**在 PR 中（分支 `claude/t1-core-foundation`） |
+| 仓库 | <https://github.com/cux-rn/lunivect>（私有；名称/商标核验前不公开） |
+| 框架代码 | Core 模块：已实现的部分见 `docs/status/feature-matrix.md`；其余模块 not started |
+| 本机验证 | Windows x64：MSVC Debug/Release/ASan、clang-cl，13/13 CTest 通过 |
+| CI | 已配置（Windows × 4、Linux × 4、fuzz、仓库检查）；首次运行结果见 PR |
 | PoC | 全部 not started（计划见 `docs/poc/01-poc-plan.md`） |
-| CI | 未建立 |
-| 版本控制 | 工作目录尚未初始化为 git 仓库 |
-| 许可证 | 未确定（ADR-0009 Proposed） |
+| 许可证 | MIT（ADR-0009 Accepted） |
 | 名称可用性 | 未核验（BRAND.md §9） |
 
-## 已完成（Phase 0）
-
-- 品牌：`assets/branding/` 13 个 SVG + BRAND.md（16/24/32 px 渲染检查与对比度计算已做）
-- 架构与规范文档：见 `docs/README.md`（30 项交付物索引）
-- ADR 0001–0010（0001、0002、0007 Accepted；其余 Proposed）
-- Neon 首阶段任务书：`docs/tasks/phase1-taskbook.md`
-
-## 阻塞项（等待负责人）
-
-1. 需求审查中 ⚠ 条目的决定（R-01 1.0 范围、R-04 体积定义、R-09 音频模式、R-17 扩展名、R-18 播放器名称）
-2. ADR-0009 许可证方向；ADR-0010 派生色
-3. 测试硬件：非 NVIDIA Windows 设备、Android 真机、（可选）Mac
-4. 是否初始化 git 仓库与选择代码托管平台/CI
+## 阻塞项
+1. 测试硬件：非 NVIDIA Windows 设备、Android 真机、（可选）Mac。
+2. PR 需要一位非作者审查者（AGENTS.md §3）。
 
 ## 下一步
-
-Phase 0b：Neon 执行 P0 级 PoC（任务书 T0-POC-*）。
+- 合并 Core 地基 PR（CI 绿 + 审查）。
+- Neon：Phase 0b PoC（T0-POC-1 起）。
