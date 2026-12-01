@@ -1,0 +1,22 @@
+/*
+ * Lunivect Core - umbrella header.
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef LUNIVECT_CORE_H
+#define LUNIVECT_CORE_H
+
+#include "lunivect/core/base.h"
+#include "lunivect/core/overflow.h"
+#include "lunivect/core/atomic.h"
+#include "lunivect/core/alloc.h"
+#include "lunivect/core/memory.h"
+#include "lunivect/core/containers.h"
+#include "lunivect/core/text.h"
+#include "lunivect/core/math.h"
+#include "lunivect/core/log.h"
+#include "lunivect/core/thread.h"
+#include "lunivect/core/time.h"
+#include "lunivect/core/fs.h"
+#include "lunivect/core/context.h"
+
+#endif /* LUNIVECT_CORE_H */

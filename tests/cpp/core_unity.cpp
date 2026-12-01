@@ -1,0 +1,17 @@
+// Compiles every Core source file as C++17 in a single translation unit.
+// Guards two requirements at once (docs/architecture/05-context-and-embedding.md §5.1):
+//   1. Lunivect's own C17 code must also be valid C++17;
+//   2. file-local (static) names must be unique across files, as the amalgamated
+//      distribution concatenates all sources.
+// SPDX-License-Identifier: MIT
+#include "../../src/core/base.c"
+#include "../../src/core/alloc.c"
+#include "../../src/core/memory.c"
+#include "../../src/core/containers.c"
+#include "../../src/core/text.c"
+#include "../../src/core/math.c"
+#include "../../src/core/log.c"
+#include "../../src/core/thread.c"
+#include "../../src/core/time.c"
+#include "../../src/core/fs.c"
+#include "../../src/core/context.c"

@@ -1,0 +1,290 @@
+/*
+ * Tests: math, threads/synchronization, time and clock map.
+ * SPDX-License-Identifier: MIT
+ */
+#include "lnv_test.h"
+#include "lunivect/core.h"
+
+#include <math.h>
+#include <string.h>
+
+/* ---- math ---------------------------------------------------------------------- */
+
+static void test_srgb_roundtrip(void)
+{
+    int i;
+    for (i = 0; i < 256; ++i) {
+        LnvColor8 c = lnv_color8((uint8_t)i, (uint8_t)(255 - i), (uint8_t)i, (uint8_t)i);
+        LnvColor8 back = lnv_color_to_srgb8(lnv_color8_to_linear(c));
+        LNV_CHECK(back.r == c.r && back.g == c.g && back.b == c.b && back.a == c.a);
+    }
+    LNV_CHECK_NEAR(lnv_srgb_to_linear(0.5f), 0.21404114f, 1e-6);
+    LNV_CHECK_NEAR(lnv_linear_to_srgb(0.21404114f), 0.5f, 1e-6);
+}
+
+static void test_mat4_inverse(void)
+{
+    LnvMat4 m = lnv_mat4_mul(lnv_mat4_translate(lnv_vec3(1, 2, 3)),
+                             lnv_mat4_mul(lnv_mat4_from_quat(lnv_quat_from_axis_angle(lnv_vec3(1, 1, 0), 0.7f)),
+                                          lnv_mat4_scale(lnv_vec3(2, 3, 4))));
+    LnvMat4 inv, id;
+    int i;
+    LNV_REQUIRE(lnv_mat4_invert(m, &inv));
+    id = lnv_mat4_mul(m, inv);
+    for (i = 0; i < 16; ++i) LNV_CHECK_NEAR(id.m[i], (i % 5 == 0) ? 1.0f : 0.0f, 1e-5);
+    {
+        LnvMat4 zero;
+        memset(&zero, 0, sizeof(zero));
+        LNV_CHECK(!lnv_mat4_invert(zero, &inv));
+    }
+}
+
+static void test_mat3_and_rect(void)
+{
+    LnvMat3 m = lnv_mat3_mul(lnv_mat3_translate(10, 20), lnv_mat3_mul(lnv_mat3_rotate(1.5707963f), lnv_mat3_scale(2, 2)));
+    LnvMat3 inv;
+    LnvVec2 p = lnv_mat3_transform_point(m, lnv_vec2(1, 0)), q;
+    LNV_CHECK_NEAR(p.x, 10.0f, 1e-5);
+    LNV_CHECK_NEAR(p.y, 22.0f, 1e-5);
+    LNV_REQUIRE(lnv_mat3_invert(m, &inv));
+    q = lnv_mat3_transform_point(inv, p);
+    LNV_CHECK_NEAR(q.x, 1.0f, 1e-5);
+    LNV_CHECK_NEAR(q.y, 0.0f, 1e-5);
+    {
+        LnvRect r = lnv_rect_intersect(lnv_rect(0, 0, 10, 10), lnv_rect(5, 5, 10, 10));
+        LNV_CHECK(r.x == 5 && r.y == 5 && r.w == 5 && r.h == 5);
+        r = lnv_rect_intersect(lnv_rect(0, 0, 10, 10), lnv_rect(20, 20, 1, 1));
+        LNV_CHECK(lnv_rect_is_empty(r));
+        r = lnv_rect_union(lnv_rect(0, 0, 1, 1), lnv_rect(5, 5, 1, 1));
+        LNV_CHECK(r.w == 6 && r.h == 6);
+        LNV_CHECK(lnv_rect_contains(lnv_rect(0, 0, 2, 2), lnv_vec2(1, 1)));
+        LNV_CHECK(!lnv_rect_contains(lnv_rect(0, 0, 2, 2), lnv_vec2(2, 1)));
+    }
+}
+
+static void test_quat_and_projection(void)
+{
+    LnvQuat a = lnv_quat_identity();
+    LnvQuat b = lnv_quat_from_axis_angle(lnv_vec3(0, 0, 1), 3.14159265f / 2.0f);
+    LnvVec3 v = lnv_quat_rotate(b, lnv_vec3(1, 0, 0));
+    LnvQuat h = lnv_quat_slerp(a, b, 0.5f);
+    LnvVec3 w = lnv_quat_rotate(h, lnv_vec3(1, 0, 0));
+    LnvMat4 p = lnv_mat4_perspective_reverse_z(1.0f, 1.5f, 0.1f, 100.0f);
+    LnvVec4 near_pt = lnv_mat4_transform(p, lnv_vec4(0, 0, -0.1f, 1));
+    LnvVec4 far_pt = lnv_mat4_transform(p, lnv_vec4(0, 0, -100.0f, 1));
+    LNV_CHECK_NEAR(v.x, 0.0f, 1e-5);
+    LNV_CHECK_NEAR(v.y, 1.0f, 1e-5);
+    LNV_CHECK_NEAR(w.x, 0.70710678f, 1e-5);
+    LNV_CHECK_NEAR(w.y, 0.70710678f, 1e-5);
+    LNV_CHECK_NEAR(near_pt.z / near_pt.w, 1.0f, 1e-5);   /* reverse-Z: near -> 1 */
+    LNV_CHECK_NEAR(far_pt.z / far_pt.w, 0.0f, 1e-5);
+}
+
+LNV_TEST_SUITE(math) = {
+    {"math.srgb_roundtrip", test_srgb_roundtrip},
+    {"math.mat4_inverse", test_mat4_inverse},
+    {"math.mat3_and_rect", test_mat3_and_rect},
+    {"math.quat_and_projection", test_quat_and_projection},
+};
+LNV_TEST_SUITE_COUNT(math);
+
+/* ---- threads ------------------------------------------------------------------------ */
+
+typedef struct Counter {
+    LnvMutex mutex;
+    uint64_t value;
+} Counter;
+
+static void counter_worker(void *user)
+{
+    Counter *c = (Counter *)user;
+    int i;
+    for (i = 0; i < 20000; ++i) {
+        lnv_mutex_lock(&c->mutex);
+        c->value++;
+        lnv_mutex_unlock(&c->mutex);
+    }
+}
+
+static void test_mutex_threads(void)
+{
+    Counter c;
+    LnvThread *t[8];
+    int i;
+    LNV_CHECK_OK(lnv_mutex_init(&c.mutex));
+    c.value = 0;
+    for (i = 0; i < 8; ++i) LNV_CHECK_OK(lnv_thread_create(NULL, counter_worker, &c, "counter", &t[i]));
+    for (i = 0; i < 8; ++i) lnv_thread_join(t[i]);
+    LNV_CHECK_EQ_U64(c.value, 160000);
+    LNV_CHECK(lnv_mutex_try_lock(&c.mutex));
+    lnv_mutex_unlock(&c.mutex);
+    lnv_mutex_destroy(&c.mutex);
+}
+
+typedef struct Mailbox {
+    LnvMutex mutex;
+    LnvCondVar cond;
+    int value;
+    int ready;
+} Mailbox;
+
+static void mailbox_sender(void *user)
+{
+    Mailbox *m = (Mailbox *)user;
+    lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    lnv_mutex_lock(&m->mutex);
+    m->value = 1234;
+    m->ready = 1;
+    lnv_cond_signal(&m->cond);
+    lnv_mutex_unlock(&m->mutex);
+}
+
+static void test_condvar(void)
+{
+    Mailbox m;
+    LnvThread *t;
+    int64_t start;
+    LNV_CHECK_OK(lnv_mutex_init(&m.mutex));
+    LNV_CHECK_OK(lnv_cond_init(&m.cond));
+    m.value = 0;
+    m.ready = 0;
+    LNV_CHECK_OK(lnv_thread_create(NULL, mailbox_sender, &m, "sender", &t));
+    lnv_mutex_lock(&m.mutex);
+    while (!m.ready) lnv_cond_wait(&m.cond, &m.mutex);
+    LNV_CHECK_EQ_INT(m.value, 1234);
+    start = lnv_time_now_ns();
+    LNV_CHECK_EQ_INT(lnv_cond_wait_timeout(&m.cond, &m.mutex, 20 * LNV_NS_PER_MS), LNV_ERR_TIMEOUT);
+    LNV_CHECK(lnv_time_now_ns() - start >= 15 * LNV_NS_PER_MS);
+    lnv_mutex_unlock(&m.mutex);
+    lnv_thread_join(t);
+    lnv_cond_destroy(&m.cond);
+    lnv_mutex_destroy(&m.mutex);
+}
+
+static LnvOnce g_once = LNV_ONCE_INIT;
+static LnvAtomicU32 g_once_calls;
+static void once_fn(void *user) { (void)user; lnv_sleep_ns(2 * LNV_NS_PER_MS); (void)lnv_atomic_fetch_add_u32(&g_once_calls, 1, LNV_ORDER_RELAXED); }
+static void once_worker(void *user) { (void)user; lnv_once(&g_once, once_fn, NULL); }
+
+static void test_once(void)
+{
+    LnvThread *t[8];
+    int i;
+    for (i = 0; i < 8; ++i) LNV_CHECK_OK(lnv_thread_create(NULL, once_worker, NULL, NULL, &t[i]));
+    for (i = 0; i < 8; ++i) lnv_thread_join(t[i]);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&g_once_calls, LNV_ORDER_RELAXED), 1);
+}
+
+static void record_id(void *user) { *(uint64_t *)user = lnv_thread_current_id(); }
+
+static void test_thread_ids(void)
+{
+    uint64_t other = 0, self = lnv_thread_current_id();
+    LnvThread *t;
+    LNV_CHECK(self != 0);
+    LNV_CHECK_OK(lnv_thread_create(NULL, record_id, &other, "id", &t));
+    lnv_thread_join(t);
+    LNV_CHECK(other != 0 && other != self);
+    LNV_CHECK_EQ_INT(lnv_thread_create(NULL, NULL, NULL, NULL, &t), LNV_ERR_INVALID_ARGUMENT);
+}
+
+LNV_TEST_SUITE(thread) = {
+    {"thread.mutex", test_mutex_threads},
+    {"thread.condvar", test_condvar},
+    {"thread.once", test_once},
+    {"thread.ids", test_thread_ids},
+};
+LNV_TEST_SUITE_COUNT(thread);
+
+/* ---- time --------------------------------------------------------------------------- */
+
+static void test_monotonic(void)
+{
+    int64_t prev = lnv_time_now_ns(), t0 = prev;
+    int i;
+    for (i = 0; i < 100000; ++i) {
+        int64_t now = lnv_time_now_ns();
+        if (now < prev) { LNV_CHECK(now >= prev); break; }
+        prev = now;
+    }
+    lnv_sleep_ns(10 * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_time_now_ns() - t0 >= 9 * LNV_NS_PER_MS);
+}
+
+/* Deterministic Gaussian-ish noise: sum of uniforms. */
+static double noise(uint64_t *s)
+{
+    double acc = 0.0;
+    int i;
+    for (i = 0; i < 4; ++i) {
+        *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17;
+        acc += (double)(*s >> 11) / 9007199254740992.0 - 0.5;
+    }
+    return acc;   /* sigma ~ 0.577 */
+}
+
+/* Simulate an audio device at 48 kHz running +100 ppm fast, observed every 10 ms with
+   ~1 ms (1 sigma) timestamp jitter, plus occasional 8 ms outliers. */
+static void test_clock_map_drift_and_jitter(void)
+{
+    const double true_rate = 48000.0 * (1.0 + 100e-6) / 1e9;   /* frames per ns */
+    LnvClockMap m;
+    uint64_t seed = 99;
+    int64_t h;
+    static double errs[600];
+    double prev_x = -1.0, p99;
+    int i, n = 0, a, b;
+    lnv_clock_map_init(&m, 48000.0 / 1e9);
+    for (i = 0; i < 1000; ++i) {   /* 10 s */
+        int64_t true_h = 1000000000ll + (int64_t)i * 10 * LNV_NS_PER_MS;
+        double x = (double)(true_h - 1000000000ll) * true_rate;
+        double jitter = noise(&seed) * 1.7 * (double)LNV_NS_PER_MS;
+        if (i % 97 == 50) jitter += 8.0 * (double)LNV_NS_PER_MS;   /* outlier */
+        lnv_clock_map_observe(&m, true_h + (int64_t)jitter, x);
+        if (i >= 400) {   /* after convergence, evaluate the prediction error at the true time */
+            double est = lnv_clock_map_from_h(&m, true_h);
+            errs[n++] = fabs(est - x) / true_rate;
+        }
+    }
+    for (a = 1; a < n; ++a) {   /* insertion sort, n = 600 */
+        double v = errs[a];
+        for (b = a - 1; b >= 0 && errs[b] > v; --b) errs[b + 1] = errs[b];
+        errs[b + 1] = v;
+    }
+    p99 = errs[(n * 99) / 100];
+    /* Target from docs/multimedia/01-time-and-clocks.md §8: P99 < 0.5 ms under ±100 ppm drift + 1 ms jitter. */
+    if (!(p99 < 0.5 * (double)LNV_NS_PER_MS)) LNV_CHECK_NEAR(p99, 0.0, 0.5 * (double)LNV_NS_PER_MS);
+    /* Slope from a 2 s window with ~1 ms jitter has a standard error of roughly 120 ppm. */
+    LNV_CHECK_NEAR(m.fitted_rate / true_rate, 1.0, 400e-6);
+    LNV_CHECK_EQ_U64(m.generation, 0);   /* no jumps after warm-up */
+    /* continuity / monotonicity over a fine time grid */
+    for (h = 9 * LNV_NS_PER_SEC; h < 10 * LNV_NS_PER_SEC; h += LNV_NS_PER_MS) {
+        double x = lnv_clock_map_from_h(&m, h);
+        LNV_CHECK(x > prev_x);
+        prev_x = x;
+    }
+}
+
+static void test_clock_map_reset_and_jump(void)
+{
+    LnvClockMap m;
+    int64_t t;
+    lnv_clock_map_init(&m, 1.0);   /* x in ns */
+    for (t = 0; t < 100; ++t) lnv_clock_map_observe(&m, t * LNV_NS_PER_MS, (double)(t * LNV_NS_PER_MS));
+    LNV_CHECK_EQ_U64(m.generation, 0);
+    LNV_CHECK_NEAR(lnv_clock_map_from_h(&m, 200 * LNV_NS_PER_MS), 200.0 * LNV_NS_PER_MS, 1000.0);
+    LNV_CHECK_NEAR((double)lnv_clock_map_to_h(&m, 300.0 * LNV_NS_PER_MS), 300.0 * LNV_NS_PER_MS, 1000.0);
+    lnv_clock_map_reset(&m, 100 * LNV_NS_PER_MS, 0.0);   /* seek to 0 */
+    LNV_CHECK_EQ_U64(m.generation, 1);
+    LNV_CHECK_NEAR(lnv_clock_map_from_h(&m, 150 * LNV_NS_PER_MS), 50.0 * LNV_NS_PER_MS, 1.0);
+    /* observations going back in time are rejected */
+    lnv_clock_map_observe(&m, 50 * LNV_NS_PER_MS, 0.0);
+    LNV_CHECK_EQ_U64(m.rejected_count_, 1);
+}
+
+LNV_TEST_SUITE(time) = {
+    {"time.monotonic", test_monotonic},
+    {"time.clock_map_drift_and_jitter", test_clock_map_drift_and_jitter},
+    {"time.clock_map_reset_and_jump", test_clock_map_reset_and_jump},
+};
+LNV_TEST_SUITE_COUNT(time);
