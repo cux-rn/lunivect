@@ -5,6 +5,9 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 
+# Fuzz corpora are raw bytes (may contain invalid UTF-8 on purpose)
+tests/fuzz/corpus/** binary
+
 # Binary assets
 *.png binary
 *.ico binary
