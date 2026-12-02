@@ -194,10 +194,53 @@ typedef struct LnvGpuCaps {
 - 交换链的 `present` 不带描述结构（Phase 1 没有参数）。
 - 内置后端尚不存在，`lnv_gpu_device_create` 对其返回 `LNV_ERR_NOT_IMPLEMENTED`（对本平台没有的后端返回 `LNV_ERR_UNSUPPORTED`）。
 
+## 10.2 D3D11 后端（T1-GPU-02，2026-12-02）
+
+实现位于 `src/gpu/d3d11/d3d11.c`，嵌入接口在 `include/lunivect/gpu_d3d11.h`。
+
+**设备。**
+- 要求特性级别 11_0 和 D3D11.1 运行时，并要求常量缓冲偏移与部分更新（`D3D11_OPTIONS`）。
+- 硬件设备创建失败且没有设置 `REQUIRE_HARDWARE` 时，回退到 WARP 并记录警告。`SOFTWARE` 标志直接使用 WARP。
+- 请求了调试层但系统没有安装时，记录警告后不带调试层继续创建。
+
+**绑定。**
+- D3D11 没有绑定组，每个阶段各有一组扁平寄存器。因此 `LnvGpuBindingDecl` 增加了 `slot`：
+  - D3D11 上就是 b#/t#/s# 寄存器号；
+  - Metal 上是参数索引；
+  - Vulkan 不用它，用 group/binding。
+- 公共层检查同一着色器内同类 `slot` 不重复、不超出 D3D11 的寄存器数量。
+- 顶点属性按语义匹配：location L ↔ `TEXCOORD<L>`。
+
+**常量缓冲。**
+- uniform 以 `*SetConstantBuffers1` 的偏移绑定，单位是 16 个常量（256 字节）。所以 uniform 偏移对齐是 256，缓冲尺寸也向上取整到 256。
+- D3D11 不允许同一缓冲同时作为常量缓冲和顶点/索引缓冲。这条限制提升到公共层，对所有后端生效。
+- 只更新常量缓冲的一部分时，D3D11 要求 `NO_OVERWRITE` 或 `DISCARD`。前者在 GPU 仍读该区域时不安全，后者会丢掉其余内容。所以改为先写入上传内存的顶点缓冲副本，再在 GPU 上按顺序 `CopySubresourceRegion`。这个问题是调试层发现的。
+
+**上传与回读。**
+- 上传内存是 CPU 内存。拷贝直接 `UpdateSubresource`；绑定为顶点或 uniform 时，再按需同步到对应的 GPU 副本（TD-008）。
+- D3D11 不能把纹理拷进缓冲，所以纹理到缓冲的拷贝只用于 READBACK（公共层规则）。实现上先拷进暂存资源，读取时再取回。
+
+**帧完成。** 每帧一个 event query。等待时先让出 CPU，再 `Sleep(1)`（TD-009）。
+
+**交换链。**
+- 使用 flip-discard 加帧延迟等待对象，`SetMaximumFrameLatency(1)`。
+- `_SRGB` 格式通过 sRGB 渲染目标视图实现（flip 模型的缓冲本身不能是 sRGB）。
+- 呈现模式：`FIFO` = `Present(1)`，`MAILBOX` = `Present(0)`，`IMMEDIATE` = `Present(0, ALLOW_TEARING)`，后者只在支持时提供。
+
+**嵌入。**
+- `lnv_gpu_device_import_d3d11` 包装宿主的设备和即时上下文。
+- 每次 execute 前后保存并恢复 Lunivect 会改动的全部管线状态（05-context §4.1）。GS/HS/DS 在 Lunivect 绘制期间置空，结束后恢复。
+- 测试 `gpu.d3d11.embed_state` 逐项比较宿主状态，并确认设备引用计数复原。
+
+**测试。**
+- `tests/gpu/test_d3d11.c` 默认在 WARP 上运行，设置 `LNV_TEST_D3D11_HARDWARE=1` 改用硬件。用像素断言验证：清屏、uniform、纹理采样与局部更新、索引绘制、裁剪、混合、GPU uniform 缓冲偏移、300 帧临时资源、交换链、嵌入状态。
+- 调试层可用时要求它零警告、零错误。
+- 测试用的 HLSL 在测试运行时用系统的 `d3dcompiler_47.dll` 编译。
+
 ## 11. 验收（PoC-2 → Phase 1）
 
 - [ ] D3D11 与 Vulkan 后端在同一台机器渲染同一 Golden 场景，差异在阈值内。
-- [ ] Vulkan 验证层、D3D11 调试层在全部测试中零错误零警告（已知驱动误报需登记）。
+- [ ] Vulkan 验证层、D3D11 调试层在全部测试中零错误零警告（已知驱动误报需登记）。（D3D11 部分：本机 WARP 与 RTX 4070 均满足；CI 见 KI-016）
 - [ ] 稳态帧内 CPU 侧零堆分配。（公共层部分已由 `gpu.frames.steady_state_no_alloc` 在测试后端上验证；后端部分待 GPU-02/03）
 - [ ] 2 帧在途下，连续 10 万帧创建/销毁临时纹理无显存增长。（公共层的对象数量与释放时机已由 `gpu.frames.temp_textures_100k` 在测试后端上验证；显存待真实后端）
 - [ ] 强制设备丢失后恢复（D3D11）。

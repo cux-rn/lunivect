@@ -3,7 +3,7 @@
 > 规则：只使用 `not started` / `in progress` / `implemented (untested on X)` / `done (CI)` / `blocked (原因)` / `not planned (1.0)`。
 > Phase 1 起由 `T1-DOC-01` 的脚本与代码中的 `LNV_ERR_NOT_IMPLEMENTED` 自动核对。
 
-更新：2026-12-02（GPU 公共层，分支 `claude/T1-GPU-01-rhi-common`；Core 第二批已随 PR #2 合并）。
+更新：2026-12-02（D3D11 后端，分支 `claude/T1-GPU-02-d3d11`；GPU 公共层已随 PR #3 合并）。
 - **done (CI)**：在 CI 的 Windows x64（MSVC Debug/Release/ASan、clang-cl）与 Linux x64（gcc Release、clang Debug、ASan+UBSan、TSan）全部配置中通过。
 - **本机**：Windows 11 x64，MSVC 19.44 与 clang-cl 21 的四种配置。
 - **ARM64、macOS 未在 CI 中运行**（KNOWN_ISSUES KI-010）。Android arm64 只在 CI 中交叉编译，没有在设备上运行。
@@ -31,15 +31,20 @@
 | Core | 文件内存映射与 `LnvFileView` | done (CI) | 1 |
 | Core | `res://` 目录文件系统大小写严格（Windows：最终路径比对） | done (CI)（Windows NTFS；Linux 本来区分大小写）；macOS（APFS 默认不区分大小写）not started | 1 |
 | Core | `LnvContext`（注入、线程归属、每线程错误、泄漏报告、描述结构按 `size` 演进、任务执行器） | done (CI) | 1 |
-| Core | 原生窗口描述 `LnvNativeSurface`（Win32/Cocoa/UIKit/Android/Wayland/Xlib/XCB，纯数据） | implemented（本机测试；待本 PR CI） | 1 |
+| Core | 原生窗口描述 `LnvNativeSurface`（Win32/Cocoa/UIKit/Android/Wayland/Xlib/XCB，纯数据） | done (CI) | 1 |
 | Core | 输入事件结构 `LnvEvent` | not started（随 Platform 定义） | 1 |
 | Image | PNG/JPEG 解码 | not started | 1 |
 | Platform | SDL3 后端、host 后端 | not started | 1 |
 | Platform | Android（GameActivity） | not started | 2（PoC）/ 7 |
 | Platform | Win32 原生后端 | not started（视 PoC-3） | 1–3 |
-| GPU | RHI 公共层 T1-GPU-01：`gpu.h` Phase 1 子集、后端 SPI、句柄表、描述与录制校验、帧编号与完成跟踪（后端或宿主上报）、延迟销毁、帧环形上传、回读、交换链语义、设备丢失状态、调试名、泄漏报告、诊断计数器 | implemented（本机 CPU 测试后端；待本 PR CI）。没有真实 GPU 后端，`lnv_gpu_device_create` 对内置后端返回 `LNV_ERR_NOT_IMPLEMENTED` | 1 |
-| GPU | D3D11、Vulkan 后端 | not started（T1-GPU-02、T1-GPU-03） | 1 |
-| GPU | 设备丢失后重建资源 | not started（随 GPU-02，D3D11） | 1 |
+| GPU | RHI 公共层 T1-GPU-01：`gpu.h` Phase 1 子集、后端 SPI、句柄表、描述与录制校验、帧编号与完成跟踪（后端或宿主上报）、延迟销毁、帧环形上传、回读、交换链语义、设备丢失状态、调试名、泄漏报告、诊断计数器 | done (CI)（CPU 测试后端） | 1 |
+| GPU | D3D11 后端 T1-GPU-02：设备创建（硬件/WARP，硬件不可用时回退 WARP）、缓冲/纹理/采样器/DXBC 着色器/管线/渲染通道、上传（含常量缓冲 D3D11.1 偏移）、回读、event query 帧完成、DXGI flip-discard 交换链（等待对象、sRGB 视图、调整尺寸、最小化）、调试名、设备移除检测 | implemented（本机测试：WARP 与 NVIDIA RTX 4070 Laptop，均在调试层零警告下通过；待本 PR CI） | 1 |
+| GPU | D3D11 导入宿主设备（Embedded）与宿主管线状态保存/恢复 | implemented（本机测试 `gpu.d3d11.embed_state`：渲染前后宿主状态逐项一致、引用计数复原；待本 PR CI） | 1 |
+| GPU | D3D11：低功耗适配器选择、`IMMEDIATE`（tearing）与 `FIFO` 呈现模式 | implemented (untested)：测试只用了 `MAILBOX` 与默认适配器 | 1 |
+| GPU | D3D11 导入宿主纹理（`lnv_gpu_texture_import_d3d11`） | not started | 1 |
+| GPU | Vulkan 后端 | not started（T1-GPU-03） | 1 |
+| GPU | 设备丢失后重建资源 | not started：D3D11 只做了检测（`LNV_ERR_DEVICE_LOST`），没有强制移除的测试 | 1 |
+| GPU | Golden 测试框架（参考图比较） | not started（T1-GPU-05）；D3D11 测试目前用像素断言 | 1 |
 | GPU | Metal | not started | 2 |
 | GPU | D3D12 | not started（待定） | 6 |
 | Render2D | 全部 | not started | 2 |

@@ -113,6 +113,12 @@ LNV_API LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *dev, const LnvGpuV
 
 导入设备时 Lunivect 会检查所需能力（特性级别、扩展、格式支持），缺失时返回 `LNV_ERR_UNSUPPORTED` 并通过日志列出缺失项。
 
+**已实现（2026-12-02）**：`lnv_gpu_device_import_d3d11(ctx, &import, desc, &dev)`，见 `include/lunivect/gpu_d3d11.h`。
+- 比上面的示意多一个可选参数 `desc`，用于在途帧数和上传环大小。
+- D3D11 类型在头文件中只做 struct 前向声明，所以包含它不会引入 `<d3d11.h>`。
+- 导入时会 AddRef 宿主的设备和上下文，销毁 Lunivect 设备时全部 Release；测试验证宿主设备的引用计数复原。
+- `lnv_gpu_texture_import_d3d11` 尚未实现。
+
 ### 3.3 其他宿主资源
 
 | 资源 | 接口 | 所有权 |
