@@ -8,7 +8,7 @@
 
 | 依赖 | 核验版本（日期） | 许可证（SPDX） | 用途 / 模块 | 必须？ | 平台 | 再分发义务 | 静态链接 | 体积量级 | 主要安全风险 | 替代方案 | 未来自研？ |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| **SDL3** | 3.4.20（2026-11-03） | Zlib | 桌面平台后端 | 否（Embedded 不需要） | Win/mac/Linux | 无强制署名（不得冒称原作） | ✓ | ~1 MB（精简） | 输入/窗口处理缺陷 | 原生后端 | 按需替换 Windows 后端 |
+| **SDL3** | 3.4.20（2026-11-03）；2026-12-03 最新为 3.4.22（2026-12-01），入库时取当时最新补丁版本 | Zlib | 桌面平台后端 | 否（Embedded 不需要） | Win/mac/Linux | 无强制署名（不得冒称原作） | ✓ | ~1 MB（精简） | 输入/窗口处理缺陷 | 原生后端 | 按需替换 Windows 后端 |
 | SDL_GPU | 同 SDL3 | Zlib | **不采用**作为 RHI | — | — | — | — | — | — | 自研 RHI | — |
 | **FreeType** | 2.15.0（2026-10-12） | FTL 或 GPL-2.0+（二选一） | 字体解析与光栅化 / Text | 是（Text） | 全部 | **FTL 要求在产品文档中注明使用 FreeType** | ✓ | 0.4–0.7 MB | 恶意字体（历史上有多个 CVE） | stb_truetype（功能不足）、平台光栅化 | 否 |
 | **HarfBuzz** | 15.2.0（2026-11-19） | MIT（"Old MIT"） | 文本整形 / Text | 是（复杂文本） | 全部 | 保留版权声明 | ✓（C++，单文件 `harfbuzz.cc`） | 0.6–1.2 MB（可裁剪配置） | 恶意字体 | 平台整形（DirectWrite/CoreText，行为不一致） | 否 |
@@ -17,14 +17,15 @@
 | ICU | 79.1（2026-10-22） | Unicode-3.0 | **默认不采用**；Android 可用系统 ICU NDK 接口 | 否 | — | 保留声明 | ✓ | 数据 20 MB+ | — | 上两项 | — |
 | utf8proc | 2.12.0（2026-09-25） | MIT | Unicode 规范化（NFC/NFD）、大小写折叠 / Text（可选） | 否 | 全部 | 保留声明 | ✓ | ~0.3 MB | 低 | 自研表 | 否 |
 | **stb_image** | 主干（无发布标签） | MIT 或 Public Domain | 图片解码 / Image（候选） | 二选一 | 全部 | 无（PD）/保留声明（MIT） | ✓ | ~0.1 MB | **历史上有越界类问题，需 fuzz + 尺寸上限** | Wuffs（Apache-2.0，内存安全语言生成的 C）、libpng/libjpeg-turbo | 否 |
-| Wuffs | — | Apache-2.0 | 图片解码 / Image（候选） | 二选一 | 全部 | NOTICE | ✓ | ~0.3 MB | 设计上边界检查 | stb_image | 否（PoC 比较后选一，版本待核验） |
+| Wuffs | v0.4.0-alpha.12（2026-10-20，最新标签；0.4 仍是 alpha） | Apache-2.0 与 MIT（LICENSE 原文：按两者的条款分发，另附 LICENSE-APACHE、LICENSE-MIT；入库时确认是否按二选一使用） | 图片解码 / Image（候选） | 二选一 | 全部 | 保留声明 | ✓ | ~0.3 MB | 设计上边界检查 | stb_image | 否（PoC 比较后选一） |
 | **miniaudio** | 0.11.26（2026-10-31） | Unlicense 或 MIT-0（二选一） | 音频设备后端、解码（WAV/FLAC/MP3）/ Audio | 是（Audio） | 全部 | 无 | ✓（单文件 C） | ~0.5–1 MB（可裁剪） | 解码器输入 | 直接用平台 API | 后端层可能部分替换（独占模式细节） |
 | Signalsmith Stretch | 1.4.0（标签） | MIT | 独立变速变调 / Audio（可选） | 否 | 全部 | 保留声明 | ✓（C++ 头文件） | 小 | 低 | Rubber Band（GPL/商业，**不可用**）、SoundTouch（LGPL-2.1） | 否 |
-| PFFFT | 1.3.2（2026-11-29） | BSD 类（待读原文确认） | FFT / Audio（候选） | 否 | 全部 | 保留声明 | ✓ | 小 | 低 | KISS FFT（BSD-3）、pocketfft（BSD-3） | 可能 |
+| PFFFT | 1.3.2（2026-11-29，marton78/pffft） | BSD 类，源自 FFTPACK 的 UCAR 许可（2026-12-03 读过 LICENSE.txt）：须保留版权声明、条件与免责声明；不得用 NCAR/UCAR 名义背书。GitHub 未识别出 SPDX 标识，入库时在清单里写 `LicenseRef-PFFFT` 并附原文 | FFT / Audio（候选） | 否 | 全部 | 保留声明 | ✓ | 小 | 低 | KISS FFT（BSD-3）、pocketfft（BSD-3） | 可能 |
 | **FFmpeg** | 9.1 "Gauss"（2026-11-20） | LGPL-2.1+（禁用 `--enable-gpl/--enable-nonfree` 时） | 可选媒体后端 / Media | 否 | 全部 | **动态链接、提供对应源码、声明 LGPL、EULA 不得禁止逆向等**（官方清单） | 不建议 | 数 MB–数十 MB | **大量解析器攻击面**；需及时更新 | 平台媒体框架（默认） | 否 |
-| dav1d | 主干（GitHub 镜像标签不可靠，待从 VideoLAN 核验） | BSD-2-Clause | AV1 软件解码（可选） | 否 | 全部 | 保留声明 | ✓ | ~1–2 MB | 输入解析 | 平台/FFmpeg | 否 |
-| **volk** | 1.4.350（2026-05-04） | MIT | Vulkan 函数加载 / GPU | 是（Vulkan） | Vulkan 平台 | 保留声明 | ✓ | 极小 | 低 | 自写加载器 | 可能 |
-| **Vulkan Memory Allocator** | 3.5.0（2026-10-26） | MIT | Vulkan 显存分配 / GPU | 是（Vulkan） | Vulkan 平台 | 保留声明 | ✓（C++） | ~0.2 MB | 低 | 自研子分配器 | 否 |
+| dav1d | 1.5.5（2026-11-16，GitHub 只读镜像的最新标签；镜像注明源站为 code.videolan.org，镜像 2026-12-02 仍在更新）。本机网络连不上 VideoLAN，未在源站核对 | BSD-2-Clause（镜像 COPYING） | AV1 软件解码（可选） | 否 | 全部 | 保留声明 | ✓ | ~1–2 MB | 输入解析 | 平台/FFmpeg | 否 |
+| **volk** | **已入库** `third_party/volk`：标签 `vulkan-sdk-1.4.363.0`（与 Vulkan-Headers 同版本） | MIT | Vulkan 函数加载 / GPU | 是（Vulkan） | Vulkan 平台 | 保留声明 | ✓ | 极小 | 低 | 自写加载器 | 可能 |
+| **Vulkan Memory Allocator** | **已入库** `third_party/vma`：v3.5.0（2026-10-26） | MIT | Vulkan 显存分配 / GPU | 是（Vulkan） | Vulkan 平台 | 保留声明 | ✓（C++） | ~0.2 MB | 低 | 自研子分配器 | 否 |
+| **Vulkan-Headers** | **已入库** `third_party/vulkan-headers`：标签 `vulkan-sdk-1.4.363.0`，只取 C 头文件 | Apache-2.0 OR MIT（按 MIT 使用） | Vulkan API 头文件；volk 与 VMA 需要 / GPU | 是（Vulkan） | Vulkan 平台 | 保留声明 | 头文件 | 1.6 MB 源码，不进二进制 | 低 | Vulkan SDK（构建机需额外安装） | 否 |
 | D3D12 Memory Allocator | 3.3.0（2026-11-09） | MIT | D3D12 显存分配（若启用） | 否 | Windows | 保留声明 | ✓（C++） | ~0.2 MB | 低 | — | 否 |
 | MoltenVK | 1.4.2（2026-07-24） | Apache-2.0 | **不采用**（macOS 用原生 Metal 后端） | 否 | — | — | — | — | — | Metal 后端 | — |
 | **DXC**（工具） | v1.9.2609（2026-09-29）；**已使用**：`tools/shaderc` 的 SPIR-V 输出，版本锁定在 `tools/shaderc/toolchain.json`，发布包核对 sha256 | 发布包附三份许可：LICENSE-LLVM（NCSA）、LICENCE-MIT、LICENSE-MS（微软软件许可条款：仅限在 Windows 上安装使用，限制再分发） | HLSL → SPIR-V（以后 DXIL）；构建期工具，不进运行时 | 构建期 | Windows 工具 | 仓库不收录、不再分发；`fetch_toolchain.py` 只取 `dxc.exe`、`dxcompiler.dll` 与许可文件，不取 `dxil.dll` | — | — | 编译器缺陷 | Slang、glslang | 否 |
@@ -35,12 +36,12 @@
 | FXC / `d3dcompiler_47` | Windows SDK 自带 | 微软 SDK 许可 | HLSL → DXBC（D3D11 必需） | 构建期 | Windows 工具 | 不随应用分发 | — | — | — | 无（D3D11 只接受 DXBC） | 否 |
 | **cgltf** | v1.15（2025-02-09） | MIT | glTF 解析 / Scene3D 导入 | 否（3D） | 全部 | 保留声明 | ✓ | 小 | 恶意模型文件 | tinygltf（C++） | 否 |
 | **Lua** | 5.5.1（2026-08-05） | MIT | 可选脚本绑定扩展（**非** Layout） | 否 | 全部 | 保留版权声明 | ✓ | ~0.3 MB | 不可信脚本（沙箱需自行设计） | 无 | 否 |
-| SQLite | 官网版本（待核验具体号） | Public Domain | Opus 播放器曲库（应用级，非框架） | 否 | 全部 | 无 | ✓ | ~1 MB | 恶意数据库文件 | — | 否 |
+| SQLite | 3.54.1（2026-10-16，sqlite.org 首页） | Public Domain | Opus 播放器曲库（应用级，非框架） | 否 | 全部 | 无 | ✓ | ~1 MB | 恶意数据库文件 | — | 否 |
 | sokol | 主干 | Zlib | **不采用**（仅借鉴设计） | — | — | — | — | — | — | — | — |
 | libtess2 | 主干 | SGI Free Software License B 2.0 | 复杂路径三角化（Render2D 候选） | 否 | 全部 | 保留声明（含首次发布日期） | ✓ | 小 | 退化输入 | 自研扫描线/剪耳 | 可能 |
 | ThorVG | 主干 | MIT | SVG/Lottie 扩展（候选） | 否 | 全部 | 保留声明 | ✓（C++） | ~1 MB | 恶意 SVG | 自研 SVG 子集 | 否 |
 | AccessKit（accesskit-c） | 0.23.2（2026-11-01） | MIT 或 Apache-2.0；含 Chromium 派生 BSD 代码 | 非 Windows 平台无障碍（候选） | 否 | 全部 | 保留声明 | ✓（Rust 编译） | 待测 | 低 | 每平台自研 | 待 ADR |
-| GameActivity | Jetpack 发布（版本待核验） | Apache-2.0（待读原文） | Android 宿主 / Platform | 是（Android GUI） | Android | NOTICE | 源码编入 | 小 | 低 | NativeActivity | 否 |
+| GameActivity | `androidx.games:games-activity` 4.4.2（2026-05-06，Jetpack 发布说明） | Apache-2.0（2026-12-03 读过 AOSP `platform/frameworks/opt/gamesdk` 的 LICENSE 与 `GameActivity.h` 文件头） | Android 宿主 / Platform | 是（Android GUI） | Android | NOTICE | 源码编入 | 小 | 低 | NativeActivity | 否 |
 
 ## 2. 依赖原则（执行规则）
 
@@ -80,4 +81,5 @@
 | stb 许可 | <https://github.com/nothings/stb/blob/master/LICENSE> |
 | AccessKit 许可 | <https://github.com/AccessKit/accesskit-c>（README License 节） |
 | 其余 SPDX | GitHub License API（`/repos/<owner>/<repo>/license`） |
-| 未核验项 | Wuffs 版本、dav1d 版本（GitHub 镜像标签陈旧）、SQLite 版本号、GameActivity 版本与许可、PFFFT 许可原文——列入 Phase 1 任务 `T1-DEP-01` |
+| 2026-12-03 核验（T1-DEP-01） | Wuffs：GitHub 标签与 LICENSE；PFFFT：marton78/pffft 的 LICENSE.txt；SQLite：<https://www.sqlite.org/index.html>；GameActivity：<https://developer.android.com/jetpack/androidx/releases/games> 与 <https://android.googlesource.com/platform/frameworks/opt/gamesdk/>；dav1d：GitHub 只读镜像 videolan/dav1d（源站 code.videolan.org 本机网络不可达，未核对） |
+| 已入库依赖 | Vulkan-Headers、volk、VMA：版本、提交、文件范围、哈希与许可见 `third_party/MANIFEST.json`；声明汇总在 `THIRD_PARTY_NOTICES.txt` |

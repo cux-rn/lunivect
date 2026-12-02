@@ -18,7 +18,8 @@
 2. PR 需要一位非作者审查者（AGENTS.md §3）；PR #1 由负责人豁免后合并（DECISIONS.md 2026-12-02），已合并代码仍欢迎事后审查。
 
 ## 下一步
-- GPU-03（Vulkan）：着色器工具已就绪（GPU-04 done），还需要 T1-DEP-01（volk、VMA 入库）。
+- T1-DEP-01 的 Vulkan 依赖在分支 `claude/T1-DEP-01-vulkan-deps`，CI 全绿后合并。之后可以开始 GPU-03（Vulkan）：着色器工具与依赖都已就绪。
+- SDL3 与文本栈入库：PLAT-01、Text 开工前进行，需负责人确认下载。
 - D3D11 设备丢失恢复与纹理导入。
 - Neon：Phase 0b PoC（T0-POC-1 起）。
 - Core 剩余：SIMD 数学、`LnvEvent`（随 Platform）、macOS 大小写检查与线程优先级、Android 设备上运行测试。

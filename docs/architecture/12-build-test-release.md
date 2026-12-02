@@ -35,6 +35,12 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 
 - `third_party/<name>/` 存放**未修改**的上游源码（必要补丁放 `third_party/patches/`，逐个说明理由）。
 - `third_party/MANIFEST.json`：名称、版本、上游 URL、提交哈希/压缩包 SHA-256、SPDX 许可证标识、许可证文件路径、使用模块。CI 校验源码哈希与清单一致。
+- **实现（T1-DEP-01，2026-12-03）**：`tools/deps/deps.py`。
+  - 清单另有 `tag`、`files`（取哪些上游文件）、`tree_sha256`（目录内容哈希，定义与复现命令见脚本说明）、`own_files`（`third_party/` 顶层我们自己的文件）。
+  - `deps.py verify`：Linux 仓库检查和 Windows 各跑一次。依赖文件被修改、增删，或目录里出现未登记的内容，都会失败。
+  - `deps.py import <name>`：克隆锁定的标签并核对提交号，按 git 里存的原始字节复制文件，不受本机行尾设置影响。
+  - `deps.py notices`：生成根目录的 `THIRD_PARTY_NOTICES.txt`，登记在 `generated.json` 中由 CI 比对。
+  - `.gitattributes` 对 `third_party/*/**` 关闭行尾转换。第三方代码用 `lnv_apply_third_party_defaults` 编译：语言标准和 sanitizer 与项目一致，但不开警告。
 - 构建**不联网**。更新依赖走单独 PR，附上游变更摘要与安全公告检查。
 
 ### 1.3 着色器构建

@@ -4,6 +4,52 @@
 
 ---
 
+## 2026-12-03 · Claude · 第三方依赖 T1-DEP-01：清单、校验与 Vulkan 依赖（分支 `claude/T1-DEP-01-vulkan-deps`）
+
+### 先说明
+- PR #6（着色器工具 SPIR-V/MSL）在 CI 12/12 通过后合并，GPU-04 done。
+- 负责人决定：DEP-01 这次**只入库 Vulkan 这组**；SDL3 与文本栈以后入库，届时先确认下载（DECISIONS.md）。
+
+### 做了什么
+- **`third_party/`**，入库三个依赖，都是浅克隆锁定的标签后核对提交号：
+  - Vulkan-Headers `vulkan-sdk-1.4.363.0`：只取 C 头文件和许可文件；
+  - volk：同一个 SDK 标签；
+  - VMA v3.5.0：只取 `vk_mem_alloc.h` 和许可文件。
+  - 共 42 个文件，约 2.9 MB。版本、提交号、许可都已逐个读过，记在 `MANIFEST.json`；Vulkan-Headers 按 MIT 使用。
+- **`tools/deps/deps.py`**：
+  - `verify`：用目录哈希比对清单；也检查文件范围、许可文件，以及是否有未登记的目录或文件；
+  - `import`：克隆标签、核对提交，用 `git cat-file` 读取原始 blob。本机 `core.autocrlf=true` 会把检出的文件改成 CRLF，所以不能直接拿检出的文件；
+  - `notices`：生成 `THIRD_PARTY_NOTICES.txt`，登记在 `generated.json`。
+- **`.gitattributes`**：`third_party/*/** -text`，入库文件字节保持与上游一致。
+- **check_repo**：`third_party/<dir>/` 下的上游代码交给 deps.py 检查；`third_party/` 顶层我们自己的文件照常检查（新增自测）。
+- **CMake**：
+  - `third_party/CMakeLists.txt` 定义 `lnv_vulkan_headers`、`lnv_volk`、`lnv_vma`，非 Apple 平台且开启 GPU 时构建；
+  - `vma_impl.cpp` 编译 VMA 的实现部分，Vulkan 函数由 volk 动态提供；
+  - 新增 `lnv_apply_third_party_defaults`：语言标准和 sanitizer 与项目相同，不开警告；sanitizer 部分抽成了公共函数。
+- **测试 `deps.vulkan`**：
+  - 编译期断言用的是入库的 1.4.363 头文件，不是系统或 SDK 自带的；
+  - 运行时调用 `volkInitialize`：没有加载器时通过；有加载器时要求能取到版本号；
+  - 调用 `vmaDestroyAllocator(NULL)` 确认 VMA 能链接。
+- **依赖矩阵核验**（KI-002）：Wuffs、SQLite、GameActivity、PFFFT 已核对；dav1d 只核对了 GitHub 镜像。
+
+### 怎么验证的
+- 本机 Windows 四种配置 21/21 通过。`deps.vulkan` 在 RTX 4070 驱动上加载到 Vulkan 1.4.357。
+- Android arm64 Debug/Release 交叉编译通过，包括 volk、VMA 和测试程序。
+- `deps.py` 自测 12 项：每条规则都有故意违规的用例，导入流程用本地 git 仓库验证，不联网。
+- 用文档里的 `sha256sum -t` 命令独立算出的三个目录哈希与清单一致。
+- 入库文件逐个与上游检出的文件比较（把 CRLF 换回 LF 后），全部相同，且没有 CRLF。
+- Linux 与 CI：见 PR。
+
+### 遗留
+- **待实现**：
+  - SDL3、FreeType、HarfBuzz、SheenBidi、libunibreak 入库（DEP-01 剩余）；
+  - `lunivect pack` 的 SBOM 生成（构建文档 §4）。
+- **待确认**：
+  - Vulkan-Headers 不在原依赖矩阵里。它只有头文件，是 Vulkan 后端（ADR-0003）和 volk/VMA 的必需部分，所以我**没有另写 ADR**，只补进了矩阵；复核者认为需要 ADR 的话再补。
+  - volk 的窗口系统扩展宏（`VK_USE_PLATFORM_*`）还没定，留给 GPU-03 设在 `lnv_volk` 上（见 `third_party/CMakeLists.txt` 的注释）。
+
+---
+
 ## 2026-12-02/03 · Claude · 着色器工具 T1-GPU-04：SPIR-V 与 MSL（分支 `claude/T1-GPU-04-spirv-msl`，PR #6）
 
 ### 先说明

@@ -3,7 +3,7 @@
 > 规则：只使用 `not started` / `in progress` / `implemented (untested on X)` / `done (CI)` / `blocked (原因)` / `not planned (1.0)`。
 > Phase 1 起由 `T1-DOC-01` 的脚本与代码中的 `LNV_ERR_NOT_IMPLEMENTED` 自动核对。
 
-更新：2026-12-03（着色器工具 SPIR-V/MSL，PR #6；DXBC 与 Golden 已随 PR #5 合并）。
+更新：2026-12-03（第三方依赖 T1-DEP-01，分支 `claude/T1-DEP-01-vulkan-deps`；着色器工具已随 PR #5、#6 合并）。
 - **done (CI)**：在 CI 的 Windows x64（MSVC Debug/Release/ASan、clang-cl）与 Linux x64（gcc Release、clang Debug、ASan+UBSan、TSan）全部配置中通过。
 - **本机**：Windows 11 x64，MSVC 19.44 与 clang-cl 21 的四种配置。
 - **ARM64、macOS 未在 CI 中运行**（KNOWN_ISSUES KI-010）。Android arm64 只在 CI 中交叉编译，没有在设备上运行。
@@ -67,6 +67,7 @@
 | 工具 | lunivect CLI、layoutc、shaderc、amalgamate、metagen | not started | 1–3 |
 | 工具 | 仓库守卫 `tools/checks/check_repo.py`：编码/行尾、越界 include、poc 隔离、公共头不含 OS 头、TODO 编号、SPDX | done (CI) | 1 |
 | 工具 | 仓库守卫：模块依赖图（`modules.json` 无环；源码/公共头/CMake 链接只用已声明依赖）、生成物一致性框架、每项检查的违规自测 | done (CI) | 1 |
+| 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | implemented（本机：Windows 四种配置 21/21，`deps.vulkan` 在 NVIDIA 驱动上加载到 Vulkan 1.4.357；Android arm64 交叉编译；自测 12 项；待本 PR CI）。SDL3 与文本栈 not started | 1 |
 | 构建 | CMake + 预设、安装导出、C++17 双编译检查、CI 工作流 | done (CI) | 1 |
 | 构建 | 多模块共享库（`LNV_BUILD_SHARED` 同时启用 GPU） | not started（TECH_DEBT TD-006；目前配置阶段直接报错） | 1 |
 | 构建 | Android arm64 预设（NDK，API 26）与 CI 交叉编译任务 | done (CI, NDK r30 交叉编译)；设备上运行 not started | 1 |
