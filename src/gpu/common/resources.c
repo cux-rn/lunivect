@@ -100,6 +100,10 @@ LnvResult lnv_gpu_buffer_create(LnvGpuDevice *device, const LnvGpuBufferDesc *de
         return lnv_gpu_fail_(device, LNV_ERR_LIMIT_EXCEEDED, "%s: byte_size %llu exceeds 2 GiB", fn,
                              (unsigned long long)d.byte_size);
     }
+    if ((d.usage & LNV_GPU_BUFFER_UNIFORM) && (d.usage & (LNV_GPU_BUFFER_VERTEX | LNV_GPU_BUFFER_INDEX))) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                             "%s: UNIFORM cannot be combined with VERTEX or INDEX (D3D11 binds constant buffers separately)", fn);
+    }
     if ((d.usage & LNV_GPU_BUFFER_UNIFORM) && (d.byte_size & 15u) != 0) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: UNIFORM buffers need a byte_size multiple of 16", fn);
     }
@@ -125,6 +129,7 @@ LnvResult lnv_gpu_buffer_create(LnvGpuDevice *device, const LnvGpuBufferDesc *de
     lnv_gpu_copy_name_(rec->name, d.debug_name);
     d.size = (uint32_t)sizeof(LnvGpuBufferDesc);
     d.debug_name = rec->name;
+    lnv_gpu_backend_begin_(device);
     r = device->be->buffer_create(device->be_self, &d, initial_data, &native);
     if (r == LNV_OK && native == 0) r = LNV_ERR_INVALID_DATA;
     if (r != LNV_OK) {
@@ -215,6 +220,7 @@ LnvResult lnv_gpu_buffer_read(LnvGpuDevice *device, LnvGpuBuffer buffer, uint64_
     }
     lnv_gpu_update_completed_(device);
     if (rec->last_write_frame > device->completed) return LNV_ERR_BUSY;   /* expected while polling: not logged */
+    lnv_gpu_backend_begin_(device);
     return lnv_gpu_backend_result_(device, device->be->buffer_read(device->be_self, rec->native, offset, dst, size), fn);
 }
 
@@ -327,6 +333,7 @@ LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *
     lnv_gpu_copy_name_(rec->name, d.debug_name);
     d.size = (uint32_t)sizeof(LnvGpuTextureDesc);
     d.debug_name = rec->name;
+    lnv_gpu_backend_begin_(device);
     r = device->be->texture_create(device->be_self, &d, initial, &native);
     if (r == LNV_OK && native == 0) r = LNV_ERR_INVALID_DATA;
     if (r != LNV_OK) {
@@ -467,6 +474,7 @@ LnvResult lnv_gpu_sampler_create(LnvGpuDevice *device, const LnvGpuSamplerDesc *
     lnv_gpu_copy_name_(rec->name, d.debug_name);
     d.size = (uint32_t)sizeof(LnvGpuSamplerDesc);
     d.debug_name = rec->name;
+    lnv_gpu_backend_begin_(device);
     r = device->be->sampler_create(device->be_self, &d, &native);
     if (r == LNV_OK && native == 0) r = LNV_ERR_INVALID_DATA;
     if (r != LNV_OK) {
@@ -497,6 +505,16 @@ static const char *lnv_gpu_shader_format_name_(LnvGpuShaderFormat f)
 {
     static const char *const names[LNV_GPU_SHADER_FORMAT_COUNT] = {"none", "DXBC", "SPIR-V", "MSL", "DXIL", "metallib"};
     return f < LNV_GPU_SHADER_FORMAT_COUNT ? names[f] : "unknown";
+}
+
+static const char *lnv_gpu_binding_kind_text_(uint32_t kind)
+{
+    switch (kind) {
+    case LNV_GPU_BINDING_UNIFORM_BUFFER: return "uniform buffer";
+    case LNV_GPU_BINDING_TEXTURE: return "texture";
+    case LNV_GPU_BINDING_SAMPLER: return "sampler";
+    default: return "nothing";
+    }
 }
 
 static bool lnv_gpu_shader_magic_ok_(LnvGpuShaderFormat format, const unsigned char *code, size_t size)
@@ -575,10 +593,25 @@ LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *de
             return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) min_size exceeds 64 KiB", fn,
                                  (unsigned)b->group, (unsigned)b->binding);
         }
+        {
+            uint32_t limit = b->kind == LNV_GPU_BINDING_UNIFORM_BUFFER ? LNV_GPU_MAX_UNIFORM_SLOTS
+                           : b->kind == LNV_GPU_BINDING_TEXTURE        ? LNV_GPU_MAX_TEXTURE_SLOTS
+                                                                       : LNV_GPU_MAX_SAMPLER_SLOTS;
+            if (b->slot >= limit) {
+                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) uses slot %u; %ss have %u slots", fn,
+                                     (unsigned)b->group, (unsigned)b->binding, (unsigned)b->slot,
+                                     lnv_gpu_binding_kind_text_(b->kind), (unsigned)limit);
+            }
+        }
         for (j = 0; j < i; ++j) {
             if (d.bindings[j].group == b->group && d.bindings[j].binding == b->binding) {
                 return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) is declared twice", fn,
                                      (unsigned)b->group, (unsigned)b->binding);
+            }
+            if (d.bindings[j].kind == b->kind && d.bindings[j].slot == b->slot) {
+                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: bindings (%u, %u) and (%u, %u) both use %s slot %u", fn,
+                                     (unsigned)d.bindings[j].group, (unsigned)d.bindings[j].binding, (unsigned)b->group,
+                                     (unsigned)b->binding, lnv_gpu_binding_kind_text_(b->kind), (unsigned)b->slot);
             }
         }
     }
@@ -590,6 +623,7 @@ LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *de
     d.size = (uint32_t)sizeof(LnvGpuShaderDesc);
     d.debug_name = rec->name;
     if (d.entry_point == NULL) d.entry_point = "main";
+    lnv_gpu_backend_begin_(device);
     r = device->be->shader_create(device->be_self, &d, &native);
     if (r == LNV_OK && native == 0) r = LNV_ERR_INVALID_DATA;
     if (r != LNV_OK) {
@@ -619,16 +653,6 @@ void lnv_gpu_shader_destroy(LnvGpuDevice *device, LnvGpuShader shader)
 
 /* ==== Pipelines ============================================================================================= */
 
-static const char *lnv_gpu_kind_name_(uint32_t kind)
-{
-    switch (kind) {
-    case LNV_GPU_BINDING_UNIFORM_BUFFER: return "uniform buffer";
-    case LNV_GPU_BINDING_TEXTURE: return "texture";
-    case LNV_GPU_BINDING_SAMPLER: return "sampler";
-    default: return "nothing";
-    }
-}
-
 static LnvResult lnv_gpu_merge_layout_(LnvGpuDevice *dev, LnvGpuLayout_ *layout, const LnvGpuShaderRec_ *s, const char *stage)
 {
     uint32_t i;
@@ -638,8 +662,8 @@ static LnvResult lnv_gpu_merge_layout_(LnvGpuDevice *dev, LnvGpuLayout_ *layout,
         if (*k != 0 && *k != (uint8_t)b->kind) {
             return lnv_gpu_fail_(dev, LNV_ERR_INVALID_ARGUMENT,
                                  "lnv_gpu_pipeline_create: binding (%u, %u) is a %s in the %s shader but a %s in the other",
-                                 (unsigned)b->group, (unsigned)b->binding, lnv_gpu_kind_name_(b->kind), stage,
-                                 lnv_gpu_kind_name_(*k));
+                                 (unsigned)b->group, (unsigned)b->binding, lnv_gpu_binding_kind_text_(b->kind), stage,
+                                 lnv_gpu_binding_kind_text_(*k));
         }
         *k = (uint8_t)b->kind;
         if (b->min_size > layout->min_size[b->group][b->binding]) layout->min_size[b->group][b->binding] = b->min_size;
@@ -765,6 +789,7 @@ LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc
     lnv_gpu_copy_name_(rec->name, d.debug_name);
     d.size = (uint32_t)sizeof(LnvGpuPipelineDesc);
     d.debug_name = rec->name;
+    lnv_gpu_backend_begin_(device);
     r = device->be->pipeline_create(device->be_self, &d, vs->native, fs->native, &native);
     if (r == LNV_OK && native == 0) r = LNV_ERR_INVALID_DATA;
     if (r != LNV_OK) {

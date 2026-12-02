@@ -24,8 +24,12 @@ int main()
         const LnvGpuFormatInfo *info = lnv_gpu_format_info(LNV_GPU_FORMAT_RGBA8_UNORM);
         LnvGpuDevice *dev = nullptr;
         ok = ok && info != nullptr && info->bytes_per_pixel == 4 && sizeof(LnvGpuCmd) <= 64;
-        /* no backend is compiled in yet: an explicit error, never a fake device */
-        ok = ok && lnv_gpu_device_create(ctx, nullptr, &dev) == LNV_ERR_NOT_IMPLEMENTED && dev == nullptr;
+        /* a real device where a backend is compiled in, otherwise an explicit error (never a fake device) */
+        LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+        dd.flags = LNV_GPU_DEVICE_SOFTWARE;
+        LnvResult r = lnv_gpu_device_create(ctx, &dd, &dev);
+        ok = ok && (r == LNV_OK ? dev != nullptr : (r == LNV_ERR_NOT_IMPLEMENTED && dev == nullptr));
+        lnv_gpu_device_destroy(dev);
     }
 #endif
     lnv_vec_destroy(&v);

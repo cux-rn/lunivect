@@ -161,7 +161,11 @@ struct LnvGpuDevice {
 /* ---- Shared helpers (device.c) ----------------------------------------------------------------- */
 LnvResult lnv_gpu_fail_(const LnvGpuDevice *dev, LnvResult r, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 LnvResult lnv_gpu_failv_(const LnvGpuDevice *dev, LnvResult r, const char *fmt, va_list args) LNV_PRINTF_FORMAT(3, 0);
-/* Note a backend result: LNV_ERR_DEVICE_LOST switches the device to the lost state. */
+/* Call right before a backend function that can fail: clears the error slot so a message the
+ * backend records can be told apart from an older one. */
+void lnv_gpu_backend_begin_(const LnvGpuDevice *dev);
+/* Note a backend result: LNV_ERR_DEVICE_LOST switches the device to the lost state; the message
+ * keeps the backend's own explanation when it gave one. */
 LnvResult lnv_gpu_backend_result_(LnvGpuDevice *dev, LnvResult r, const char *what);
 /* Entry check for owner-thread operations: thread, lost state. */
 LnvResult lnv_gpu_enter_(const LnvGpuDevice *dev, const char *fn);
@@ -187,5 +191,16 @@ LnvResult lnv_gpu_resolve_region_(const LnvGpuTextureDesc *desc, const LnvGpuTex
 
 /* ---- Command buffers (commands.c) ------------------------------------------------------------- */
 void lnv_gpu_cmd_reset_(LnvGpuCommandBuffer *cmd);
+
+/* ---- Built-in backends ------------------------------------------------------------------------ */
+/* Backend state of `dev` if it runs on backend `kind`, else NULL. */
+void *lnv_gpu_backend_self_(const LnvGpuDevice *dev, LnvGpuBackend kind);
+
+#if defined(LNV_GPU_HAS_D3D11)
+struct LnvGpuD3D11Import;
+/* Create the D3D11 backend state (d3d11/d3d11.c). `import` NULL = create a device. Reports errors on `ctx`. */
+LnvResult lnv_gpu_d3d11_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const struct LnvGpuD3D11Import *import,
+                                        const LnvGpuBackendInterface **out_iface, void **out_self);
+#endif
 
 #endif /* LUNIVECT_SRC_GPU_INTERNAL_H */

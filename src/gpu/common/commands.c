@@ -759,8 +759,8 @@ void lnv_gpu_cmd_copy_texture_to_buffer(LnvGpuCommandBuffer *cmd, LnvGpuTexture 
         lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: texture '%s' lacks COPY_SRC usage", fn, t->name);
         return;
     }
-    if (!(d->desc.usage & LNV_GPU_BUFFER_COPY_DST)) {
-        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: buffer '%s' lacks COPY_DST usage", fn, d->name);
+    if (d->desc.memory != LNV_GPU_MEMORY_READBACK) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: buffer '%s' is not a READBACK buffer", fn, d->name);
         return;
     }
     if (lnv_gpu_resolve_region_(&t->desc, region, &reg) != LNV_OK) {
@@ -796,5 +796,5 @@ void lnv_gpu_cmd_copy_texture_to_buffer(LnvGpuCommandBuffer *cmd, LnvGpuTexture 
     c->u.copy_texture.texture = t->native;
     c->u.copy_texture.format = t->desc.format;
     c->u.copy_texture.region = reg;
-    if (d->desc.memory == LNV_GPU_MEMORY_READBACK) d->last_write_frame = dev->frame;
+    d->last_write_frame = dev->frame;
 }

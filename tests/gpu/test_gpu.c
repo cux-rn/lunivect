@@ -129,8 +129,8 @@ static LnvGpuShader mk_shader(Fx *f, LnvGpuShaderStage stage, const LnvGpuBindin
 
 /* Standard test pipeline: one vertex buffer (float2 pos, float2 uv), RGBA8 target with alpha blending,
  * uniform buffer at (0,0) in the vertex shader, texture (1,0) and sampler (1,1) in the fragment shader. */
-static const LnvGpuBindingDecl k_vs_bindings[] = {{0, 0, LNV_GPU_BINDING_UNIFORM_BUFFER, 64}};
-static const LnvGpuBindingDecl k_fs_bindings[] = {{1, 0, LNV_GPU_BINDING_TEXTURE, 0}, {1, 1, LNV_GPU_BINDING_SAMPLER, 0}};
+static const LnvGpuBindingDecl k_vs_bindings[] = {{0, 0, LNV_GPU_BINDING_UNIFORM_BUFFER, 64, 0}};
+static const LnvGpuBindingDecl k_fs_bindings[] = {{1, 0, LNV_GPU_BINDING_TEXTURE, 0, 0}, {1, 1, LNV_GPU_BINDING_SAMPLER, 0, 0}};
 static const LnvGpuVertexBufferLayout k_vb = {16, LNV_GPU_STEP_VERTEX};
 static const LnvGpuVertexAttribute k_attrs[] = {{0, LNV_GPU_VERTEX_FLOAT2, 0, 0}, {1, LNV_GPU_VERTEX_FLOAT2, 8, 0}};
 
@@ -260,17 +260,25 @@ static void test_device_create(void)
     LNV_CHECK(lnv_gpu_device_backend(f.dev) == LNV_GPU_BACKEND_CUSTOM && lnv_gpu_device_context(f.dev) == f.ctx);
     LNV_CHECK(!lnv_gpu_device_is_lost(f.dev));
 
-    /* built-in backends do not exist yet: explicit NOT_IMPLEMENTED, never a fake device */
+    /* built-in backends that do not exist yet: explicit NOT_IMPLEMENTED, never a fake device */
+#if !defined(LNV_TEST_D3D11)
     EXPECT_FAIL(&f, lnv_gpu_device_create(f.ctx, NULL, &dev), LNV_ERR_NOT_IMPLEMENTED, "no GPU backend");
     LNV_CHECK(dev == NULL);
+#endif
     dd.backend = LNV_GPU_BACKEND_VULKAN;
     EXPECT_FAIL(&f, lnv_gpu_device_create(f.ctx, &dd, &dev), LNV_ERR_NOT_IMPLEMENTED, "vulkan backend is not implemented");
     dd.backend = LNV_GPU_BACKEND_D3D11;
-#if defined(LNV_PLATFORM_WINDOWS)
+#if defined(LNV_TEST_D3D11)
+    /* covered by tests/gpu/test_d3d11.c */
+#elif defined(LNV_PLATFORM_WINDOWS)
     EXPECT_FAIL(&f, lnv_gpu_device_create(f.ctx, &dd, &dev), LNV_ERR_NOT_IMPLEMENTED, "d3d11");
 #else
     EXPECT_FAIL(&f, lnv_gpu_device_create(f.ctx, &dd, &dev), LNV_ERR_UNSUPPORTED, "not available on this platform");
 #endif
+    dd.backend = LNV_GPU_BACKEND_AUTO;
+    dd.flags = LNV_GPU_DEVICE_SOFTWARE | LNV_GPU_DEVICE_REQUIRE_HARDWARE;
+    EXPECT_FAIL(&f, lnv_gpu_device_create(f.ctx, &dd, &dev), LNV_ERR_INVALID_ARGUMENT, "contradicts");
+    dd.flags = 0;
     dd.backend = LNV_GPU_BACKEND_CUSTOM;
     EXPECT_FAIL(&f, lnv_gpu_device_create(f.ctx, &dd, &dev), LNV_ERR_INVALID_ARGUMENT, "lnv_gpu_device_create_custom");
     dd.backend = 77;
@@ -336,6 +344,9 @@ static void test_buffer_validation(void)
     d.byte_size = 20;
     d.usage = LNV_GPU_BUFFER_UNIFORM;
     EXPECT_FAIL(&f, lnv_gpu_buffer_create(f.dev, &d, NULL, &b), LNV_ERR_INVALID_ARGUMENT, "multiple of 16");
+    d.byte_size = 64;
+    d.usage = LNV_GPU_BUFFER_UNIFORM | LNV_GPU_BUFFER_VERTEX;
+    EXPECT_FAIL(&f, lnv_gpu_buffer_create(f.dev, &d, NULL, &b), LNV_ERR_INVALID_ARGUMENT, "UNIFORM cannot be combined");
     d.byte_size = 64;
     d.usage = LNV_GPU_BUFFER_VERTEX;
     d.memory = LNV_GPU_MEMORY_UPLOAD;
@@ -417,9 +428,9 @@ static void test_sampler_shader_validation(void)
     LnvGpuSampler s = {0};
     LnvGpuShaderDesc d;
     LnvGpuShader sh = {0};
-    LnvGpuBindingDecl dup[2] = {{0, 1, LNV_GPU_BINDING_TEXTURE, 0}, {0, 1, LNV_GPU_BINDING_SAMPLER, 0}};
-    LnvGpuBindingDecl bad_group = {4, 0, LNV_GPU_BINDING_TEXTURE, 0};
-    LnvGpuBindingDecl bad_kind = {0, 0, 9, 0};
+    LnvGpuBindingDecl dup[2] = {{0, 1, LNV_GPU_BINDING_TEXTURE, 0, 0}, {0, 1, LNV_GPU_BINDING_SAMPLER, 0, 0}};
+    LnvGpuBindingDecl bad_group = {4, 0, LNV_GPU_BINDING_TEXTURE, 0, 0};
+    LnvGpuBindingDecl bad_kind = {0, 0, 9, 0, 0};
     static const unsigned char dxbc[32] = {'D', 'X', 'B', 'C'};
     uint32_t not_spirv[5] = {1, 2, 3, 4, 5};
     LNV_REQUIRE(fx_init(&f));
@@ -469,6 +480,19 @@ static void test_sampler_shader_validation(void)
     EXPECT_FAIL(&f, lnv_gpu_shader_create(f.dev, &d, &sh), LNV_ERR_INVALID_ARGUMENT, "unknown kind");
     d = shader_desc(LNV_GPU_STAGE_VERTEX, NULL, 3);
     EXPECT_FAIL(&f, lnv_gpu_shader_create(f.dev, &d, &sh), LNV_ERR_INVALID_ARGUMENT, "without bindings array");
+    {
+        LnvGpuBindingDecl slots[2] = {{0, 0, LNV_GPU_BINDING_UNIFORM_BUFFER, 0, 14}, {0, 1, LNV_GPU_BINDING_SAMPLER, 0, 3}};
+        d = shader_desc(LNV_GPU_STAGE_VERTEX, slots, 1);   /* b14 does not exist on D3D11 */
+        EXPECT_FAIL(&f, lnv_gpu_shader_create(f.dev, &d, &sh), LNV_ERR_INVALID_ARGUMENT, "uses slot 14; uniform buffers have 14 slots");
+        slots[0].slot = 3;   /* same number, different kind: fine */
+        d = shader_desc(LNV_GPU_STAGE_VERTEX, slots, 2);
+        LNV_CHECK_OK(lnv_gpu_shader_create(f.dev, &d, &sh));
+        lnv_gpu_shader_destroy(f.dev, sh);
+        sh.id = 0;
+        slots[1].kind = LNV_GPU_BINDING_UNIFORM_BUFFER;   /* two uniform buffers on b3 */
+        d = shader_desc(LNV_GPU_STAGE_VERTEX, slots, 2);
+        EXPECT_FAIL(&f, lnv_gpu_shader_create(f.dev, &d, &sh), LNV_ERR_INVALID_ARGUMENT, "both use uniform buffer slot 3");
+    }
     LNV_CHECK(sh.id == 0);
     fx_destroy(&f);
 }
@@ -482,7 +506,7 @@ static void test_pipeline_validation(void)
     LnvGpuPipeline p = {0};
     LnvGpuVertexAttribute attrs[2];
     LnvGpuVertexBufferLayout vb;
-    LnvGpuBindingDecl conflict = {0, 0, LNV_GPU_BINDING_TEXTURE, 0};
+    LnvGpuBindingDecl conflict = {0, 0, LNV_GPU_BINDING_TEXTURE, 0, 0};
     LNV_REQUIRE(fx_init(&f));
     vs = mk_shader(&f, LNV_GPU_STAGE_VERTEX, k_vs_bindings, 1);
     fs = mk_shader(&f, LNV_GPU_STAGE_FRAGMENT, k_fs_bindings, 2);
@@ -722,6 +746,14 @@ static void test_recording_validation(void)
     cmd = frame_cmd(&f);
     lnv_gpu_cmd_copy_texture_to_buffer(cmd, s.rt, NULL, rb, 0, 200);
     expect_submit_fail(&f, cmd, LNV_ERR_INVALID_ARGUMENT, "row_pitch must be a multiple of 256", __LINE__);
+
+    {   /* texture-to-buffer copies are for readback only (D3D11 cannot copy a texture into a GPU buffer) */
+        LnvGpuBuffer gpu = mk_buffer(&f, 65536, LNV_GPU_BUFFER_COPY_DST, LNV_GPU_MEMORY_GPU, "gpu-dst");
+        cmd = frame_cmd(&f);
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, s.rt, NULL, gpu, 0, 256);
+        expect_submit_fail(&f, cmd, LNV_ERR_INVALID_ARGUMENT, "is not a READBACK buffer", __LINE__);
+        lnv_gpu_buffer_destroy(f.dev, gpu);
+    }
 
     cmd = frame_cmd(&f);
     lnv_gpu_cmd_copy_texture_to_buffer(cmd, s.rt, NULL, rb, 256, 256);
