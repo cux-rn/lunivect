@@ -88,7 +88,7 @@ LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *dev);
 | 内置着色器 | 构建时生成并**入库**（见构建文档 §1.3） |
 | 用户自定义着色器 | `lunivect shaderc` 生成同格式的多后端包（`.lnvshader`：头 + 各后端字节码 + 反射）；运行时**不**编译 HLSL |
 
-### 4.1 实现：`tools/shaderc`（T1-GPU-04，2026-12-02，DXBC 部分）
+### 4.1 实现：`tools/shaderc`（T1-GPU-04，2026-12-02）：输入与 DXBC
 
 **每个着色器配一个 `<name>.shader.json`**，写明三项：HLSL 源文件、入口与阶段、"资源名 → 绑定组/绑定号"。
 - 寄存器号（D3D11 的 b/t/s，即 `slot`）写在 HLSL 的 `register(...)` 里，由编译器的反射确认。
@@ -106,7 +106,36 @@ LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *dev);
 
 **输出是确定性的**：同一源码在不同目录生成的结果逐字节相同。生成物提交到仓库，并登记在 `tools/checks/generated.json` 的 `platforms: ["win32"]` 项下，由 Windows CI 重新生成比对；源码改了而生成物没更新，CI 就会失败（本机已用故意改动验证）。
 
-**尚未实现**：SPIR-V（需要带 SPIR-V 代码生成的 DXC；Windows SDK 自带的 dxc 1.8 不带）和 MSL（SPIRV-Cross）。届时组/绑定号通过 `-fvk-bind-register` 由同一份 JSON 生成。
+### 4.2 SPIR-V 与 MSL（2026-12-02）
+
+**编译器版本锁定**：版本写在 `tools/shaderc/toolchain.json`，`shaderc.py` 拒绝使用其他版本，保证每台机器生成的字节相同。
+- DXC 1.9.2609：发布包，使用前核对 sha256。
+- SPIRV-Cross `vulkan-sdk-1.4.363.0`：没有二进制发布，克隆该标签、核对提交号后从源码编译。
+- 安装：`python tools/shaderc/fetch_toolchain.py --dest <目录>`，它会打印 `LNV_DXC`、`LNV_SPIRV_CROSS` 两个变量。Windows CI 用同一脚本安装并缓存。
+
+**SPIR-V**（SPIR-V 1.3，Vulkan 1.1）：
+1. DXC 编译时用 `-HV 2018`，让语义与 fxc 一致。HLSL 2021 会改变 `&&`/`||`、`?:` 的求值方式，同一份源码在两个后端上行为可能不同。
+2. DXC 只能按寄存器分配绑定号；它还要求源码里**每个**声明的资源都有映射，即使入口没有用到。所以不用 `-fvk-bind-register`，改用寄存器偏移：
+   - b 号不偏移，t 号偏移 100，s 号偏移 200；
+   - shaderc 先从绑定号反推寄存器，与 fxc 的反射核对，不一致就报错；
+   - 再把 DescriptorSet/Binding 直接改写成 JSON 里的组/绑定号。改写只替换数值，不增减指令，DXC 自带的 SPIR-V 校验仍然有效。
+3. 常量缓冲布局：不使用 `-fvk-use-dx-layout`，因为 D3D 的打包规则允许把成员塞进前一个结构体或数组的尾部空隙，而 Vulkan 需要 scalar block layout 才接受这种排布。改为逐个比较顶层成员偏移：fxc 的 RDEF 一份，SPIR-V 的 Offset 一份，不一致就报错，让作者补显式填充。这样同一个 C 结构体在两个后端都能用。
+4. 位置号：
+   - DXC 按**声明顺序**编位置号，所以顶点输入必须满足 `TEXCOORD<n>` = location n，即按 TEXCOORD0、1、2… 顺序声明且不跳号；
+   - 片元输出 `SV_Target<n>` 必须是 location n；
+   - 同一个 spec 里，顶点输出与片元输入的同名语义必须同号（Vulkan 和 Metal 都按位置号匹配，D3D 按语义名匹配）。
+5. `-fvk-use-dx-position-w`：片元着色器读 `SV_Position.w` 时与 D3D 一致。y 方向不翻转，Vulkan 后端用负高度视口处理（§6）。
+
+**MSL 2.1**（macOS 10.14 / iOS 12；这是暂定值，Metal 后端开工时再定）：
+- 由 SPIRV-Cross 从同一份 SPIR-V 生成。输入是另一份改写过的 SPIR-V（set 0，binding = `slot`），配合 `--msl-decoration-binding`，于是 `[[buffer(n)]]`、`[[texture(n)]]`、`[[sampler(n)]]` 都等于 D3D11 寄存器号，与 `LnvGpuBindingDecl::slot` 一致。
+- 顶点输入是 `[[attribute(location)]]`。
+- **约定**：Metal 的 buffer 参数表由常量缓冲与顶点缓冲共用。常量缓冲占 0–13（`LNV_GPU_MAX_UNIFORM_SLOTS`），Metal 后端必须把顶点缓冲放在 16 及以上。
+- `code` 是 UTF-8 源码，`code_size` 不含其后的 NUL。入口函数名在 MSL 里可能被改（例如 `main` 会变成 `main0`）；访问函数会按格式给出正确的 `entry_point`。
+
+**验证范围**：
+- SPIR-V：DXC 自带校验器检查改写前的模块；Linux CI 用 `spirv-val` 检查入库的最终模块；绑定、位置号、布局由 shaderc 自查。
+- MSL：macOS CI（`shaders-macos.yml`）用 `xcrun metal -std=macos-metal2.1` 编译入库的源码。为控制计费，只在着色器相关路径变化时运行。
+- 两者都没有在 Vulkan 驱动或 Metal 设备上运行过，后端尚未实现。见 KNOWN_ISSUES KI-019。
 
 ## 5. 交换链、色彩与呈现
 

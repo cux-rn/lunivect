@@ -39,4 +39,6 @@
 - 2026-12-02 · 负责人：PR #2 按同样方式处理（"照旧，绿了就合并"），CI 11/11 通过后合并。
 - 2026-12-02 · 负责人：任务书中分给 Neon 的 T1-GPU-01（RHI 公共层）改由 Claude 实现。
 - 2026-12-02 · 负责人：PR #4 CI 全绿后合并；接着由 Claude 实现 T1-GPU-04（着色器工具）与 T1-GPU-05（Golden）。本次只做 DXBC（本机与 CI 都有 fxc）；SPIR-V/MSL 需要下载 DXC 与 SPIRV-Cross，下载前请负责人确认。
+- 2026-12-03 · 负责人：同意增加 macOS CI 任务，用 Metal 编译器检查 shaderc 生成的 MSL（`.github/workflows/shaders-macos.yml`），**只在着色器、`tools/shaderc` 或该工作流本身变化时运行**，以控制私有仓库 macOS 分钟的 10 倍计费。
+- 2026-12-02 · 负责人：PR #5 CI 全绿后合并。负责人同意下载 DXC（v1.9.2609 发布包，sha256 核对）与 SPIRV-Cross（源码，`vulkan-sdk-1.4.363.0`），用来实现 shaderc 的 SPIR-V/MSL 输出。两者都只是构建期工具，仓库不收录。
 - 2026-12-02 · 负责人：PR #3 CI 全绿后合并；T1-GPU-02（D3D11 后端）也由 Claude 实现，先于 GPU-04（着色器工具）进行。测试用的着色器在测试运行时由系统自带的 `d3dcompiler_47.dll` 编译，库本身仍不在运行时编译 HLSL（RHI §4）。

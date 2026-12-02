@@ -4,6 +4,64 @@
 
 ---
 
+## 2026-12-02/03 · Claude · 着色器工具 T1-GPU-04：SPIR-V 与 MSL（分支 `claude/T1-GPU-04-spirv-msl`，PR #6）
+
+### 先说明
+- PR #5（DXBC 与 Golden）已在 CI 11/11 通过后合并。
+- 负责人同意下载 DXC 与 SPIRV-Cross（DECISIONS.md）。
+
+### 做了什么
+- **编译器版本锁定**：`tools/shaderc/toolchain.json`。
+  - DXC 1.9.2609：发布包的 sha256 来自 GitHub 发布资产的 digest 字段；
+  - SPIRV-Cross `vulkan-sdk-1.4.363.0`：提交 `f11ba9f0…`；
+  - shaderc 拒绝其他版本，生成结果因此在每台机器上逐字节相同。
+- **安装脚本** `tools/shaderc/fetch_toolchain.py --dest <目录>`：
+  - DXC：下载后先核对大小和 sha256，只解出编译器与许可文件，不取 `dxil.dll`；
+  - SPIRV-Cross：克隆标签，核对提交，用 CMake 编译命令行工具；
+  - 最后用 shaderc 的同一套版本检查确认，并打印 `LNV_DXC`/`LNV_SPIRV_CROSS`。
+- **shaderc 新增 SPIR-V 1.3（Vulkan 1.1）与 MSL 2.1 输出**，设计见 RHI §4.2。要点：
+  - DXC 使用 HLSL 2018 规则，语义与 fxc 一致；
+  - DXC 先按寄存器编绑定号，shaderc 与 fxc 的反射核对后，按 JSON 改写 set/binding；
+  - MSL 的 buffer/texture/sampler 索引等于 D3D11 寄存器号（`slot`）；
+  - 检查 cbuffer 顶层成员偏移在 D3D 与 Vulkan 下一致；
+  - 检查顶点输入 `TEXCOORD<n>` = location n、`SV_Target<n>` = location n、顶点输出与片元输入同名同号。
+- **生成头文件**：每个入口有 `_dxbc`、`_spirv`（`uint32_t` 数组，4 字节对齐）、`_msl`（含结尾 NUL）三份代码，访问函数按格式返回。
+- **`tools/shaderc/validate.py`**：从生成的头文件里取出代码，交给 `spirv-val` 或 `xcrun metal`。
+- **CI**：
+  - Linux 仓库检查：安装 Ubuntu 的 `spirv-tools`，校验入库的 SPIR-V；
+  - Windows msvc-debug：缓存并安装锁定的编译器，设置 `LNV_SHADERC_REQUIRE_TOOLCHAIN=1`（缺工具时自测失败而不是跳过），然后重新生成并比对。
+
+### 怎么验证的
+- 本机 Windows 四种配置 20/20 CTest 通过（D3D11 测试和 Golden 改用新头文件）。
+- 生成的头文件在 clang 的 C17 与 C++17、`-Wall -Wextra -Wpedantic -Wconversion -Werror` 下通过。
+- `test_shaderc.py` 共 23 项：
+  - 合成 SPIR-V 覆盖改写和每条规则；
+  - 3 项端到端用真实编译器：绑定改写、MSL 索引、确定性、`float3x3` 后接 `float` 的偏移冲突、顶点输入乱序。
+- 人工核对：
+  - MSL 文本：`[[attribute(n)]]`、`[[buffer(0)]]`/`[[texture(0)]]`/`[[sampler(0)]]`；
+  - 用 spirv-cross 输出的 Vulkan GLSL 视图核对 set/binding。
+- `fetch_toolchain.py` 在本机完整跑过：下载、校验、克隆、编译；第二次运行复用已安装的工具；清单变化后自动重装。
+- 生成结果与手工安装的同版本工具产出的逐字节相同。
+- CI（PR #6，12/12 通过）：
+  - Linux：`spirv-val`（SPIRV-Tools v2025.1）校验 4 个 SPIR-V 模块；
+  - Windows：用 CI 上编出的工具重新生成，与入库文件逐字节一致；端到端自测运行，没有跳过；
+  - macOS：负责人同意后新增 `shaders-macos.yml`，用 Xcode 26.6 的 Metal 编译器（32023.883，无需另装组件）编译 4 个 MSL，零警告，耗时约 13 秒。
+
+### 遗留
+- 生成的着色器没有在 Vulkan 驱动或 Metal 设备上运行过（KI-019，随 GPU-03 与 Metal 后端）。
+- macOS 任务只在 `**/shaders/**`、`tools/shaderc/**` 或该工作流变化时运行（负责人决定，控制计费）。
+- 新登记 KI-019（部分解决）、KI-020。
+- 本机工具装在 `D:\Tool\shaderc-toolchain`（开发机路径，不进仓库）。
+
+### 待架构决定（暂定，Metal 后端开工时确认）
+- MSL 目标版本暂定 2.1（macOS 10.14 / iOS 12）；只生成 macOS 版，iOS 的差异以后再看。
+- Metal 后端的 buffer 参数表：常量缓冲占 0–13（等于 `slot`），顶点缓冲从 16 起。
+
+### 下一位接手者
+- 改着色器：先装好工具（见上），再运行 `python tools/shaderc/shaderc.py <spec> --out <dir>`。缺工具或版本不对时，shaderc 会给出安装命令。
+
+---
+
 ## 2026-12-02 · Claude · 着色器工具 T1-GPU-04（DXBC）与 Golden T1-GPU-05（分支 `claude/T1-GPU-04-05-shaderc-golden`，PR #5）
 
 ### 先说明

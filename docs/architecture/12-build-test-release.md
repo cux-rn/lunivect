@@ -41,6 +41,13 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 
 - 内置着色器源码为 HLSL（或 Slang，PoC-2 决定），构建时由 `tools/shaderc` 编译为 DXBC（D3D11）、SPIR-V（Vulkan）、MSL/metallib（Metal），生成 C 头文件（字节数组）嵌入库中。
 - 生成物同时**提交到仓库**（`src/<module>/shaders/generated/`），原因：合并发行版与源码集成用户不应被迫安装着色器编译器；D3D11 的 DXBC 只能由 Windows 上的 FXC 生成。CI 重新生成并比较，生成物与源码不一致即失败。
+- 重新生成需要三个编译器：
+  - FXC（Windows SDK）；
+  - DXC 与 SPIRV-Cross：版本锁定在 `tools/shaderc/toolchain.json`。用 `python tools/shaderc/fetch_toolchain.py --dest <目录>` 安装，再设置它打印的 `LNV_DXC`、`LNV_SPIRV_CROSS`。
+- CI 中：
+  - Windows（msvc-debug）安装并缓存这套工具，重新生成后比对；
+  - Linux 的仓库检查用 `spirv-val` 校验入库的 SPIR-V（`tools/shaderc/validate.py`）；
+  - macOS 工作流 `shaders-macos.yml` 用 `xcrun metal` 编译入库的 MSL。为控制计费，它只在 `**/shaders/**`、`tools/shaderc/**` 或该工作流变化时运行（负责人决定，2026-12-03）。
 
 ## 2. 测试体系
 

@@ -2,7 +2,7 @@
   "_comment": "Checked-in generated files (shaders, schemas, ...). check_repo.py runs each command with {out} replaced by a temporary directory and requires every listed output to be byte-identical to the committed file. 'python' as the first word means the interpreter running the check. 'platforms' (values of Python's sys.platform) limits where a generator runs; the Windows CI job runs check_repo.py for the win32 ones.",
   "generators": [
     {
-      "name": "test shaders (DXBC)",
+      "name": "test shaders (DXBC, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
       "platforms": ["win32"],
       "command": ["python", "tools/shaderc/shaderc.py", "tests/gpu/shaders/basic.shader.json", "--out", "{out}/tests/gpu/shaders/generated"],
       "outputs": ["tests/gpu/shaders/generated/basic.h"]
