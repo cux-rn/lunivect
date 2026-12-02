@@ -141,11 +141,64 @@ typedef struct LnvGpuCaps {
 } LnvGpuCaps;
 ```
 
+## 10.1 公共层实现（T1-GPU-01，2026-12-02）
+
+实现位于 `include/lunivect/gpu.h`（公共 API）、`include/lunivect/backend/gpu.h`（后端 SPI）、`src/gpu/common/`。
+
+**录制即校验，后端只执行。**
+- 每个 `lnv_gpu_cmd_*` 调用在录制时对照当前状态校验，并把句柄解析成后端对象，写入一条定长命令（`LnvGpuCmd`）。后端拿到的是已校验、已解析的命令流，不接触句柄表。
+- 选这种方式有三个原因：
+  - 校验只写一份，不用在 D3D11、Vulkan、Metal 里各写一遍；
+  - Vulkan 的屏障合并需要整个渲染通道的信息；
+  - 将来启用渲染线程时，命令流就是"帧包"（08-threading §2）。
+- 代价：每条命令多一次复制，2D 场景下量很小。
+
+**错误模型。** 与 WebGPU 的编码器一致：
+- 录制函数返回 `void`，第一个错误让命令缓冲进入错误状态，后续调用被忽略；
+- `lnv_gpu_submit` 返回该错误、丢弃整个命令缓冲，详细信息在 `lnv_context_last_error`；
+- 有错误的命令缓冲不会到达后端（测试中逐条验证）。
+
+**帧与完成跟踪。**
+- 帧号从 1 开始。`begin_frame` 等待 `frame − frames_in_flight` 完成。
+- 完成进度有两个来源：
+  - 后端的 `completed_frame/wait_frame`（fence）；
+  - Embedded 模式下宿主调用 `lnv_gpu_frame_completed`。这种模式下无法等待，帧未完成时 `begin_frame` 返回 `LNV_ERR_BUSY`。
+
+**延迟销毁（07-memory §4）。**
+- `destroy` 立刻使句柄失效。原生对象登记到"可能使用它的最后一帧"：帧内为当前帧，帧间为最后结束的帧。
+- 该帧完成后才释放。从未提交使用过的对象立即释放。
+
+**帧环形上传。**
+- 每个在途帧槽有自己的上传块，可作为顶点、索引、uniform 或拷贝源绑定。
+- 槽在其上一帧完成后才复用。某帧用了多块时，下次复用前合并成一块足够大的，稳态下每槽一块、无堆分配（有测试）。
+- `buffer_update/texture_update` 的数据立即复制进上传内存，在下一次 `submit` 的命令之前执行。纹理上传按 256 字节行距、512 字节偏移排布，以满足 D3D12/Vulkan 的拷贝对齐。
+
+**交换链。**
+- 后备缓冲以每个交换链一个内部纹理句柄表示：`acquire` 时绑定原生对象，`present` 时清空。
+- 在这之外把它用作渲染目标会被校验拒绝，而不是画进过期的缓冲。
+
+**设备丢失。**
+- 后端返回 `LNV_ERR_DEVICE_LOST` 后设备进入丢失状态：之后的操作都返回该错误，`end_frame` 仍会关闭帧，`destroy` 仍能工作。
+- 资源重建随 D3D11 后端（T1-GPU-02）实现。
+
+**测试。**
+- `tests/gpu/test_backend.c` 是只供测试的 CPU 后端：清屏和拷贝在测试声明某帧"GPU 完成"时才执行。
+- 这样以下两类错误会被直接检测到：
+  - 过早释放：GPU 仍在使用时被销毁；
+  - 上传内存过早复用：数据会被覆盖。
+- 它不做光栅化。Golden 测试需要真实后端（T1-GPU-05）。
+
+**与 §3.1 草案的差异。**
+- `lnv_gpu_cmd_push_uniforms` 增加 `binding` 参数，直接写入绑定组的某个槽。
+- `lnv_gpu_begin_frame` 返回帧号与已完成帧号。
+- 交换链的 `present` 不带描述结构（Phase 1 没有参数）。
+- 内置后端尚不存在，`lnv_gpu_device_create` 对其返回 `LNV_ERR_NOT_IMPLEMENTED`（对本平台没有的后端返回 `LNV_ERR_UNSUPPORTED`）。
+
 ## 11. 验收（PoC-2 → Phase 1）
 
 - [ ] D3D11 与 Vulkan 后端在同一台机器渲染同一 Golden 场景，差异在阈值内。
 - [ ] Vulkan 验证层、D3D11 调试层在全部测试中零错误零警告（已知驱动误报需登记）。
-- [ ] 稳态帧内 CPU 侧零堆分配。
-- [ ] 2 帧在途下，连续 10 万帧创建/销毁临时纹理无显存增长。
+- [ ] 稳态帧内 CPU 侧零堆分配。（公共层部分已由 `gpu.frames.steady_state_no_alloc` 在测试后端上验证；后端部分待 GPU-02/03）
+- [ ] 2 帧在途下，连续 10 万帧创建/销毁临时纹理无显存增长。（公共层的对象数量与释放时机已由 `gpu.frames.temp_textures_100k` 在测试后端上验证；显存待真实后端）
 - [ ] 强制设备丢失后恢复（D3D11）。
 - [ ] 240 Hz 下纯 RHI 测试场景帧时间 P99 ≤ 4.17 ms 且无周期性尖峰（测试机记录见基准规范）。

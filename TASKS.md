@@ -26,22 +26,22 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T1-INFRA-01 | 仓库与构建骨架 | T0-POC-1 | review（Claude；PR #1 已合并；Android 预设在 PR #2） |
-| T1-INFRA-02 | 架构守卫检查 | INFRA-01 | review（Claude，PR #2：8 项检查 + 违规自测） |
+| T1-INFRA-01 | 仓库与构建骨架 | T0-POC-1 | done（PR #1、#2，CI；含 Android 交叉编译） |
+| T1-INFRA-02 | 架构守卫检查 | INFRA-01 | done（PR #2，CI：8 项检查 + 违规自测） |
 | T1-DEP-01 | 第三方依赖入库与清单 | INFRA-01 | not started |
 | T1-CORE-01 | 基础类型与错误 | INFRA-01 | done（PR #1，CI；非作者复核按负责人决定豁免，见 HANDOFF） |
 | T1-CORE-02 | 分配器与句柄 | CORE-01 | done（PR #1，CI） |
 | T1-CORE-03 | 容器与字符串 | CORE-02 | done（PR #1，CI） |
 | T1-CORE-04 | 数学 | CORE-01 | in progress（标量部分 done，PR #1；SIMD 版本 not started） |
-| T1-CORE-05 | 日志与诊断 | CORE-03 | review（Claude，PR #2：实时事件环、诊断计数器；对象调试名随 GPU-01/UI 实现） |
-| T1-CORE-06 | 线程与任务 | CORE-03 | review（Claude，PR #2：信号量、优先级提示、CPU 信息、任务执行器） |
+| T1-CORE-05 | 日志与诊断 | CORE-03 | done（PR #2，CI；对象调试名由 GPU-01 实现，UI 节点随 UI） |
+| T1-CORE-06 | 线程与任务 | CORE-03 | done（PR #2，CI） |
 | T1-CORE-07 | 时钟 | CORE-04 | done（PR #1，CI） |
-| T1-CORE-08 | 文件系统 | CORE-03 | review（Claude，PR #2：内存映射、res:// 大小写严格） |
-| T1-CORE-09 | Context | CORE-02,05,06 | review（PR #1 部分 done；PR #2 加入执行器与描述结构按 size 演进） |
+| T1-CORE-08 | 文件系统 | CORE-03 | done（PR #2，CI） |
+| T1-CORE-09 | Context | CORE-02,05,06 | done（PR #1、#2，CI） |
 | T1-IMG-01 | 图片解码模块 | CORE-02,08 | not started |
 | T1-PLAT-01 | 平台 SPI 与 SDL3 后端 | CORE-09, DEP-01 | not started |
 | T1-PLAT-02 | 平台一致性测试 | PLAT-01 | not started |
-| T1-GPU-01 | RHI 公共层 | CORE-09 | not started |
+| T1-GPU-01 | RHI 公共层 | CORE-09 | review（Claude，2026-12-02，负责人指派；PR #3） |
 | T1-GPU-02 | D3D11 后端 | GPU-01, GPU-04 | not started |
 | T1-GPU-03 | Vulkan 后端 | GPU-01, GPU-04 | not started |
 | T1-GPU-04 | 着色器工具 shaderc | DEP-01 | not started |

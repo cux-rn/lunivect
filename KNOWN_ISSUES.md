@@ -16,4 +16,6 @@
 | KI-010 | Core 在 Windows ARM64（MSVC）、macOS 上尚未编译或运行验证；Android arm64 只做了交叉编译（CI，NDK r30；本机 NDK r27），没有在设备上运行测试 | 跨平台 | open（CI 运行测试的只有 Windows x64 与 Linux x64） | 2026-12-01（2026-12-02 更新） |
 | KI-011 | `lnv_cpu_info` 在 Linux 上以亲和性掩码计逻辑核，不考虑 cgroup CPU 配额；容器限额小于可见核数时，默认工作线程数可能偏多 | 容器内运行 | open | 2026-12-02 |
 | KI-012 | Windows 上 `LnvDirFileSystem` 的严格文件名检查依赖 `GetFinalPathNameByHandleW(FILE_NAME_NORMALIZED)`；不支持它的文件系统（部分网络盘/虚拟盘驱动）上每次打开都返回 `LNV_ERR_IO` | 资源放在特殊卷上 | open（未在网络盘上测试） | 2026-12-02 |
+| KI-014 | GPU 非索引绘制的顶点越界检查按 `(first + count) × stride` 计算，比 WebGPU 的规则（最后一个元素只需覆盖到最后一个属性的末尾）略严：末尾不足一个 stride 的顶点缓冲会被拒绝 | 紧凑的顶点数据 | open（若有真实需求，管线记录属性末端后放宽） | 2026-12-02 |
+| KI-015 | 索引绘制不检查索引值是否落在顶点缓冲内（需要读取索引数据）；越界访问依赖后端的健壮缓冲访问：D3D11 返回 0，Vulkan 必须启用 `robustBufferAccess`（T1-GPU-03 的要求） | 不可信的网格数据 | open | 2026-12-02 |
 | KI-013 | `LNV_THREAD_PRIORITY_AUDIO`（Windows）注册的 MMCSS 任务只在同一线程改回其他优先级时撤销；线程直接退出时是否由系统回收未核实 | 反复创建音频线程 | open（Audio 模块实现时确认） | 2026-12-02 |
