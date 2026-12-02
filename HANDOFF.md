@@ -4,6 +4,48 @@
 
 ---
 
+## 2026-12-02 · Claude · 着色器工具 T1-GPU-04（DXBC）与 Golden T1-GPU-05（分支 `claude/T1-GPU-04-05-shaderc-golden`，PR #5）
+
+### 先说明
+- PR #4（D3D11）已在 CI 11/11 通过后合并；Windows CI 在 WARP 上跑了 D3D11 测试。
+- 本次 shaderc **只做了 DXBC**。SPIR-V/MSL 需要下载带 SPIR-V 的 DXC 与 SPIRV-Cross，按规定先请负责人确认（DECISIONS.md）。
+
+### 做了什么
+- `tools/shaderc/shaderc.py`：
+  - 输入：每个着色器一个 `.shader.json`，写明源文件、入口和"资源名 → 组/绑定号"；
+  - 处理：用 fxc 编译，自行解析 DXBC 的 RDEF/ISGN 段，检查各条规则，生成确定性的头文件；
+  - 自测 `test_shaderc.py`：在合成的 DXBC 上验证每条规则，有 fxc 时再跑一个端到端用例。
+  - 设计见 RHI §4.1。
+- 测试着色器 `tests/gpu/shaders/basic.{hlsl,shader.json}`，生成物 `tests/gpu/shaders/generated/basic.h`；D3D11 测试改用它，不再在测试运行时编译。
+- 生成物一致性：`tools/checks/generated.json` 增加 `platforms` 字段；Windows CI（msvc-debug）重新生成并比对。
+- `tests/golden/`：
+  - 自带无压缩 PNG 读写、比较规则（±2/255、≤0.1%）、差异图；
+  - 7 个 D3D11 场景，参考图在 `tests/golden/ref/d3d11/`；
+  - 更新脚本 `tools/golden/update.py`；CI 失败时上传 `golden-out/`。
+
+### 怎么验证的
+- 本机 Windows 四种配置 20/20 CTest 通过，Android 交叉编译通过。
+- shaderc：
+  - 同一源码在不同目录生成的结果逐字节相同；
+  - 故意改动 HLSL 而不重新生成时，`check_repo.py` 报"out of date"。
+- Golden：
+  - 7 张参考图我逐张看过，内容符合场景定义；渲染到纹理的场景另有方向断言；
+  - 故意换错参考图时测试失败，并写出实际图和差异图；
+  - `LNV_GOLDEN_HARDWARE=1` 用 RTX 4070 渲染，与 WARP 参考图比较全部在阈值内。
+- Linux 与 Windows CI：见 PR #5。
+
+### 遗留
+- shaderc 的 SPIR-V 与 MSL 输出（GPU-04 剩余）。
+- Golden 的 Vulkan 参考图（随 GPU-03）。
+- D3D11 的资源重建与纹理导入（GPU-02 剩余）。
+- 新登记 KI-018；KI-017 已解决。
+
+### 下一位接手者
+- 写新着色器：先写 `.hlsl` 和 `.shader.json`，再运行 `python tools/shaderc/shaderc.py <spec> --out <dir>`，并把条目加进 `generated.json`。
+- 更新 Golden 参考图：只能用软件光栅化器重新渲染，逐张检查，并在 PR 里附上新旧图对比。
+
+---
+
 ## 2026-12-02 · Claude · D3D11 后端 T1-GPU-02（分支 `claude/T1-GPU-02-d3d11`，PR #4）
 
 ### 先说明

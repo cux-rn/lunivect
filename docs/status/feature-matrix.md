@@ -3,7 +3,7 @@
 > 规则：只使用 `not started` / `in progress` / `implemented (untested on X)` / `done (CI)` / `blocked (原因)` / `not planned (1.0)`。
 > Phase 1 起由 `T1-DOC-01` 的脚本与代码中的 `LNV_ERR_NOT_IMPLEMENTED` 自动核对。
 
-更新：2026-12-02（D3D11 后端，分支 `claude/T1-GPU-02-d3d11`；GPU 公共层已随 PR #3 合并）。
+更新：2026-12-02（着色器工具与 Golden，分支 `claude/T1-GPU-04-05-shaderc-golden`；D3D11 后端已随 PR #4 合并）。
 - **done (CI)**：在 CI 的 Windows x64（MSVC Debug/Release/ASan、clang-cl）与 Linux x64（gcc Release、clang Debug、ASan+UBSan、TSan）全部配置中通过。
 - **本机**：Windows 11 x64，MSVC 19.44 与 clang-cl 21 的四种配置。
 - **ARM64、macOS 未在 CI 中运行**（KNOWN_ISSUES KI-010）。Android arm64 只在 CI 中交叉编译，没有在设备上运行。
@@ -38,13 +38,15 @@
 | Platform | Android（GameActivity） | not started | 2（PoC）/ 7 |
 | Platform | Win32 原生后端 | not started（视 PoC-3） | 1–3 |
 | GPU | RHI 公共层 T1-GPU-01：`gpu.h` Phase 1 子集、后端 SPI、句柄表、描述与录制校验、帧编号与完成跟踪（后端或宿主上报）、延迟销毁、帧环形上传、回读、交换链语义、设备丢失状态、调试名、泄漏报告、诊断计数器 | done (CI)（CPU 测试后端） | 1 |
-| GPU | D3D11 后端 T1-GPU-02：设备创建（硬件/WARP，硬件不可用时回退 WARP）、缓冲/纹理/采样器/DXBC 着色器/管线/渲染通道、上传（含常量缓冲 D3D11.1 偏移）、回读、event query 帧完成、DXGI flip-discard 交换链（等待对象、sRGB 视图、调整尺寸、最小化）、调试名、设备移除检测 | implemented（本机测试：WARP 与 NVIDIA RTX 4070 Laptop，均在调试层零警告下通过；待本 PR CI） | 1 |
-| GPU | D3D11 导入宿主设备（Embedded）与宿主管线状态保存/恢复 | implemented（本机测试 `gpu.d3d11.embed_state`：渲染前后宿主状态逐项一致、引用计数复原；待本 PR CI） | 1 |
+| GPU | D3D11 后端 T1-GPU-02：设备创建（硬件/WARP，硬件不可用时回退 WARP）、缓冲/纹理/采样器/DXBC 着色器/管线/渲染通道、上传（含常量缓冲 D3D11.1 偏移）、回读、event query 帧完成、DXGI flip-discard 交换链（等待对象、sRGB 视图、调整尺寸、最小化）、调试名、设备移除检测 | done (CI, WARP)；本机另在 NVIDIA RTX 4070 Laptop 上通过（调试层零警告） | 1 |
+| GPU | D3D11 导入宿主设备（Embedded）与宿主管线状态保存/恢复 | done (CI)（`gpu.d3d11.embed_state`） | 1 |
 | GPU | D3D11：低功耗适配器选择、`IMMEDIATE`（tearing）与 `FIFO` 呈现模式 | implemented (untested)：测试只用了 `MAILBOX` 与默认适配器 | 1 |
 | GPU | D3D11 导入宿主纹理（`lnv_gpu_texture_import_d3d11`） | not started | 1 |
 | GPU | Vulkan 后端 | not started（T1-GPU-03） | 1 |
 | GPU | 设备丢失后重建资源 | not started：D3D11 只做了检测（`LNV_ERR_DEVICE_LOST`），没有强制移除的测试 | 1 |
-| GPU | Golden 测试框架（参考图比较） | not started（T1-GPU-05）；D3D11 测试目前用像素断言 | 1 |
+| GPU | 着色器工具 `tools/shaderc`：HLSL → DXBC（fxc）、DXBC 反射（RDEF/ISGN）→ 带 `slot` 的绑定声明、`TEXCOORD<location>` 规则、确定性生成头文件、Windows CI 重新生成比对 | implemented（本机：自测 10 项含 fxc 端到端；D3D11 测试已改用生成的字节码；待本 PR CI） | 1 |
+| GPU | 着色器工具：SPIR-V（DXC）、MSL（SPIRV-Cross）输出与校验 | not started（需要带 SPIR-V 后端的 DXC 与 SPIRV-Cross；本机与 Windows SDK 自带的 dxc 不含 SPIR-V） | 1 / 2 |
+| GPU | Golden 测试框架 T1-GPU-05：离屏渲染 → 回读 → 按 ±2/255、≤0.1% 规则比较 → 失败时输出实际图与差异图（CI 上传）；参考图按后端存放；更新脚本 | implemented（本机：D3D11 7 个场景，WARP 参考图人工检查过；RTX 4070 渲染与 WARP 参考图在阈值内；待本 PR CI） | 1 |
 | GPU | Metal | not started | 2 |
 | GPU | D3D12 | not started（待定） | 6 |
 | Render2D | 全部 | not started | 2 |

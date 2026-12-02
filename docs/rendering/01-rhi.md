@@ -88,6 +88,26 @@ LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *dev);
 | 内置着色器 | 构建时生成并**入库**（见构建文档 §1.3） |
 | 用户自定义着色器 | `lunivect shaderc` 生成同格式的多后端包（`.lnvshader`：头 + 各后端字节码 + 反射）；运行时**不**编译 HLSL |
 
+### 4.1 实现：`tools/shaderc`（T1-GPU-04，2026-12-02，DXBC 部分）
+
+**每个着色器配一个 `<name>.shader.json`**，写明三项：HLSL 源文件、入口与阶段、"资源名 → 绑定组/绑定号"。
+- 寄存器号（D3D11 的 b/t/s，即 `slot`）写在 HLSL 的 `register(...)` 里，由编译器的反射确认。
+- 组/绑定号是 Vulkan 需要的信息。SM5.0 的 HLSL 没有 `space`，所以放在旁边的 JSON 里，不靠解析源码注释。
+
+**工具的处理步骤**：
+1. 用 fxc 编译两遍：一遍带反射，用来读；一遍去掉反射和调试信息，用来嵌入。
+2. 直接解析 DXBC 的 RDEF（资源绑定、常量缓冲大小）和 ISGN（顶点输入）段。
+3. 检查规则：
+   - 用到的资源必须在 JSON 里登记；
+   - 不支持资源数组和 UAV；
+   - 寄存器不能超出 D3D11 上限；
+   - 顶点输入只能是 `TEXCOORD<n>` 或系统值。
+4. 生成头文件 `<name>.h`，内容是字节数组、`LnvGpuBindingDecl` 数组（`min_size` 取常量缓冲实际大小），以及 `lnv_shader_<name>_<entry>(format, &desc)` 访问函数。
+
+**输出是确定性的**：同一源码在不同目录生成的结果逐字节相同。生成物提交到仓库，并登记在 `tools/checks/generated.json` 的 `platforms: ["win32"]` 项下，由 Windows CI 重新生成比对；源码改了而生成物没更新，CI 就会失败（本机已用故意改动验证）。
+
+**尚未实现**：SPIR-V（需要带 SPIR-V 代码生成的 DXC；Windows SDK 自带的 dxc 1.8 不带）和 MSL（SPIRV-Cross）。届时组/绑定号通过 `-fvk-bind-register` 由同一份 JSON 生成。
+
 ## 5. 交换链、色彩与呈现
 
 - 默认格式 `BGRA8_UNORM`（呈现）+ 渲染时使用 sRGB 视图（`_SRGB`）以获得硬件 sRGB 编码；支持 sRGB 视图的平台在 Vulkan 上需 `VK_KHR_swapchain_mutable_format` 或直接创建 sRGB 交换链（按能力选择）。
@@ -239,7 +259,7 @@ typedef struct LnvGpuCaps {
 
 ## 11. 验收（PoC-2 → Phase 1）
 
-- [ ] D3D11 与 Vulkan 后端在同一台机器渲染同一 Golden 场景，差异在阈值内。
+- [ ] D3D11 与 Vulkan 后端在同一台机器渲染同一 Golden 场景，差异在阈值内。（Golden 框架与 D3D11 的 7 个场景已就绪，见 `tests/golden/`；D3D11 硬件与 WARP 在 RTX 4070 上一致，KI-018；Vulkan 待 GPU-03）
 - [ ] Vulkan 验证层、D3D11 调试层在全部测试中零错误零警告（已知驱动误报需登记）。（D3D11 部分：本机 WARP 与 RTX 4070 均满足；CI 见 KI-016）
 - [ ] 稳态帧内 CPU 侧零堆分配。（公共层部分已由 `gpu.frames.steady_state_no_alloc` 在测试后端上验证；后端部分待 GPU-02/03）
 - [ ] 2 帧在途下，连续 10 万帧创建/销毁临时纹理无显存增长。（公共层的对象数量与释放时机已由 `gpu.frames.temp_textures_100k` 在测试后端上验证；显存待真实后端）
