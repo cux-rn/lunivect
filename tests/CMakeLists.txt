@@ -4,6 +4,7 @@
 # ---- Unit tests (C17) --------------------------------------------------------------
 add_executable(lnv_unit_tests
     unit/test_main.c
+    unit/lnv_test_runner.c
     unit/test_base_alloc.c
     unit/test_memory.c
     unit/test_containers.c
@@ -33,8 +34,34 @@ lnv_apply_defaults(lnv_core_cpp_unity)
 
 add_executable(lnv_header_cpp cpp/header_cpp.cpp)
 target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Core)
+if(TARGET Lunivect::GPU)
+    target_link_libraries(lnv_header_cpp PRIVATE Lunivect::GPU)   # lunivect.h then includes gpu.h
+endif()
 lnv_apply_defaults(lnv_header_cpp)
 add_test(NAME cpp.headers COMMAND lnv_header_cpp)
+
+# ---- GPU common layer on the CPU test backend -------------------------------------------
+if(TARGET Lunivect::GPU)
+    add_library(lnv_all_cpp_unity OBJECT cpp/all_unity.cpp)
+    target_include_directories(lnv_all_cpp_unity PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    lnv_apply_defaults(lnv_all_cpp_unity)
+
+    add_executable(lnv_gpu_tests
+        gpu/gpu_main.c
+        gpu/test_backend.c
+        gpu/test_gpu.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_gpu_tests PRIVATE unit)
+    target_link_libraries(lnv_gpu_tests PRIVATE Lunivect::GPU)
+    lnv_apply_defaults(lnv_gpu_tests)
+    if(WIN32)
+        target_compile_definitions(lnv_gpu_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    foreach(suite validate frames)
+        add_test(NAME gpu.${suite} COMMAND lnv_gpu_tests gpu.${suite}.)
+        set_tests_properties(gpu.${suite} PROPERTIES TIMEOUT 300 LABELS "unit")
+    endforeach()
+endif()
 
 # ---- Fuzz targets ---------------------------------------------------------------------
 set(LNV_FUZZ_TARGETS utf8 path)

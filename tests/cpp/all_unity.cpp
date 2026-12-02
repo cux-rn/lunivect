@@ -1,0 +1,10 @@
+// Compiles the sources of every module as C++17 in one translation unit, like the amalgamated
+// distribution will (docs/architecture/05-context-and-embedding.md §5.1): checks C++ validity and
+// that file-local (static) names are unique across modules, not only within one.
+// SPDX-License-Identifier: MIT
+#include "core_unity.cpp"
+#include "../../src/gpu/common/format.c"
+#include "../../src/gpu/common/device.c"
+#include "../../src/gpu/common/resources.c"
+#include "../../src/gpu/common/commands.c"
+#include "../../src/gpu/common/swapchain.c"

@@ -1,0 +1,72 @@
+/*
+ * Lunivect tests - a CPU backend for the GPU common layer (test code, not shipped).
+ * SPDX-License-Identifier: MIT
+ *
+ * It simulates a GPU timeline: `execute` only records commands; clears and copies run when the
+ * test declares a frame complete (tb_complete, or wait_frame). So
+ *  - destroying an object while a frame that uses it is still "on the GPU" is detected
+ *    (premature_destroys), and executing a command on a destroyed object is detected (use_after_free);
+ *  - upload memory reused before its frame completed shows up as wrong copied data.
+ * Draws are counted, not rasterized.
+ */
+#ifndef LUNIVECT_TESTS_GPU_TEST_BACKEND_H
+#define LUNIVECT_TESTS_GPU_TEST_BACKEND_H
+
+#include "lunivect/backend/gpu.h"
+
+#define TB_MAX_STREAM 512u
+
+typedef struct TbObject {
+    LnvGpuObjectType type;
+    bool alive;
+    uint64_t last_use_frame;
+    uint64_t size;              /* buffers: bytes; textures: pixel bytes of mip 0 */
+    unsigned char *data;
+    uint32_t width, height, bpp;
+    LnvGpuFormat format;
+    LnvGpuNative images[2];     /* swapchains */
+    uint32_t next_image;
+    char name[64];
+} TbObject;
+
+typedef struct TbPendingOp {
+    uint64_t frame;
+    LnvGpuCmd cmd;
+    LnvGpuPassAttachment atts[LNV_GPU_MAX_COLOR_TARGETS];
+} TbPendingOp;
+
+typedef struct TestBackend {
+    LnvGpuBackendInterface iface;
+    LnvGpuCaps caps;
+    TbObject *objects;
+    uint32_t count, capacity;
+    TbPendingOp *ops;
+    size_t op_head, op_count, op_capacity;
+    uint64_t completed;
+    uint64_t ended;
+    bool destroyed;
+    /* statistics */
+    uint32_t live[8];           /* by LnvGpuObjectType */
+    uint32_t premature_destroys;
+    uint32_t use_after_free;
+    uint32_t double_destroys;
+    uint32_t executes, draws, presents, wait_calls, flushes;
+    LnvGpuCmdType last_stream[TB_MAX_STREAM];
+    size_t last_stream_count;
+    /* fault injection */
+    LnvResult next_execute_result;
+    LnvResult next_create_result;
+} TestBackend;
+
+/* host_completion: no completed_frame/wait_frame, the test reports completion through the API. */
+void tb_init(TestBackend *tb, bool host_completion);
+/* The simulated GPU finishes every frame <= frame (bounded by the last ended frame). */
+void tb_complete(TestBackend *tb, uint64_t frame);
+/* Release the backend's memory after the device that owned it was destroyed. */
+void tb_free(TestBackend *tb);
+TbObject *tb_obj(TestBackend *tb, LnvGpuNative native);
+
+/* A minimal SPIR-V blob (valid header) for shader creation. */
+extern const uint32_t tb_spirv_stub[5];
+
+#endif

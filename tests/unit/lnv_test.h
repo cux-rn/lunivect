@@ -49,5 +49,17 @@ int lnv_test_current_failed(void);
 /* Each test file exports one suite table. */
 #define LNV_TEST_SUITE(name) const LnvTestCase lnv_suite_##name[]
 #define LNV_TEST_SUITE_COUNT(name) const size_t lnv_suite_##name##_count = sizeof(lnv_suite_##name) / sizeof(lnv_suite_##name[0])
+#define LNV_DECLARE_SUITE(name)                    \
+    extern const LnvTestCase lnv_suite_##name[];   \
+    extern const size_t lnv_suite_##name##_count;
+#define LNV_SUITE_REF(name) {lnv_suite_##name, &lnv_suite_##name##_count}
+
+typedef struct LnvTestSuiteRef {
+    const LnvTestCase *cases;
+    const size_t *count;
+} LnvTestSuiteRef;
+
+/* Runner (lnv_test_runner.c). Usage: <exe> [--list] [prefix ...]: runs tests whose name starts with any prefix. */
+int lnv_test_run(const LnvTestSuiteRef *suites, size_t suite_count, int argc, char **argv);
 
 #endif
