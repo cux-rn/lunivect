@@ -7,7 +7,7 @@
 #ifndef LUNIVECT_CORE_LOG_H
 #define LUNIVECT_CORE_LOG_H
 
-#include "lunivect/core/base.h"
+#include "lunivect/core/containers.h"
 
 #include <stdarg.h>
 
@@ -53,6 +53,54 @@ LNV_API void lnv_log_write(const LnvLogSink *sink, LnvLogLevel level, const char
                            int32_t line, const char *fmt, ...) LNV_PRINTF_FORMAT(6, 7);
 LNV_API void lnv_log_writev(const LnvLogSink *sink, LnvLogLevel level, const char *module, const char *file,
                             int32_t line, const char *fmt, va_list args) LNV_PRINTF_FORMAT(6, 0);
+
+/* ---- Event rings for real-time threads -----------------------------------------------
+ * A real-time thread (audio) must not format, lock or allocate. It owns an LnvLogRing and
+ * pushes fixed-size events (a code plus three integers); a non-real-time thread drains the
+ * ring and formats the events. One ring per producing thread (single producer, single consumer).
+ * Nothing is lost silently: an event that does not fit is counted and the count is reported
+ * on the next drain.
+ */
+typedef struct LnvLogEvent {
+    int64_t timestamp_ns;   /* lnv_time_now_ns() at push */
+    uint32_t code;          /* meaning defined by the ring's owner */
+    LnvLogLevel level;
+    int64_t args[3];
+} LnvLogEvent;
+
+typedef struct LnvLogRing {
+    LnvSpscRing ring_;
+    LnvAtomicU64 dropped_;
+    const char *module;     /* used when flushing to a sink */
+} LnvLogRing;
+
+/**
+ * @param capacity Events; rounded up to a power of two.
+ * @param module   Module name for flushed records; must outlive the ring; NULL = "app".
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY.
+ */
+LNV_API LnvResult lnv_log_ring_init(LnvLogRing *ring, const LnvAllocator *allocator, size_t capacity, const char *module);
+LNV_API void lnv_log_ring_destroy(LnvLogRing *ring);
+
+/** Producer side. @return false if the ring was full (the event is counted as dropped). [realtime-safe] */
+LNV_API bool lnv_log_ring_push(LnvLogRing *ring, LnvLogLevel level, uint32_t code, int64_t a0, int64_t a1, int64_t a2);
+
+/**
+ * Consumer side: pass every queued event to fn in push order.
+ * @param out_dropped Optional: events dropped since the previous drain.
+ * @return Number of events passed to fn.
+ */
+LNV_API size_t lnv_log_ring_drain(LnvLogRing *ring, void (*fn)(void *user, const LnvLogEvent *event), void *user,
+                                  uint64_t *out_dropped);
+
+/**
+ * Consumer side: drain into a log sink as "<name>(a0, a1, a2)" records, where name comes from
+ * `code_name` (may be NULL or return NULL: the numeric code is printed). Drops are reported as
+ * one WARN record. Records keep the push timestamp; thread_id is the consumer's.
+ * @return Number of events drained.
+ */
+LNV_API size_t lnv_log_ring_flush(LnvLogRing *ring, const LnvLogSink *sink,
+                                  const char *(*code_name)(void *user, uint32_t code), void *user);
 
 LNV_EXTERN_C_END
 

@@ -45,6 +45,26 @@ LNV_API LnvResult lnv_cond_wait_timeout(LnvCondVar *cond, LnvMutex *mutex, int64
 LNV_API void lnv_cond_signal(LnvCondVar *cond);
 LNV_API void lnv_cond_broadcast(LnvCondVar *cond);
 
+/* Counting semaphore built on a mutex and a condition variable. Not for real-time threads. */
+typedef struct LnvSemaphore {
+    LnvMutex mutex_;
+    LnvCondVar cond_;
+    uint32_t count_;
+} LnvSemaphore;
+
+/** @return LNV_OK or LNV_ERR_OUT_OF_MEMORY. @thread any-thread */
+LNV_API LnvResult lnv_semaphore_init(LnvSemaphore *sem, uint32_t initial_count);
+/** Precondition: no thread is waiting. */
+LNV_API void lnv_semaphore_destroy(LnvSemaphore *sem);
+/** Add `count` permits and wake up to `count` waiters. The count saturates at UINT32_MAX. @thread any-thread */
+LNV_API void lnv_semaphore_post(LnvSemaphore *sem, uint32_t count);
+/** Take one permit, blocking until one is available. @thread any-thread */
+LNV_API void lnv_semaphore_wait(LnvSemaphore *sem);
+/** Take one permit if available without blocking. @thread any-thread */
+LNV_API bool lnv_semaphore_try_wait(LnvSemaphore *sem);
+/** Take one permit, waiting at most `timeout_ns`. @return LNV_OK or LNV_ERR_TIMEOUT. @thread any-thread */
+LNV_API LnvResult lnv_semaphore_wait_timeout(LnvSemaphore *sem, int64_t timeout_ns);
+
 /* One-time initialization. Zero-initialize: LnvOnce once = LNV_ONCE_INIT; */
 typedef struct LnvOnce { LnvAtomicU32 state_; } LnvOnce;
 #define LNV_ONCE_INIT {{0u}}
@@ -73,6 +93,32 @@ LNV_API uint64_t lnv_thread_current_id(void);
 /** Set the debug name of the calling thread (best effort, may be truncated by the OS). */
 LNV_API void lnv_thread_set_current_name(const char *name);
 LNV_API void lnv_thread_yield(void);
+
+/* Scheduling hints (docs/architecture/08-threading.md §6). */
+typedef uint32_t LnvThreadPriority;
+#define LNV_THREAD_PRIORITY_LOW 0u      /* background work, e.g. job workers */
+#define LNV_THREAD_PRIORITY_NORMAL 1u
+#define LNV_THREAD_PRIORITY_HIGH 2u     /* latency-sensitive UI/render threads */
+#define LNV_THREAD_PRIORITY_AUDIO 3u    /* real-time audio: MMCSS "Pro Audio" / SCHED_FIFO */
+
+/**
+ * Apply a priority hint to the calling thread. Best effort: on failure the thread keeps its
+ * previous priority and the caller decides whether to log the downgrade.
+ * Mechanisms: Windows SetThreadPriority, MMCSS for AUDIO; Linux per-thread nice value, SCHED_FIFO
+ * for AUDIO; Android per-thread nice value (AUDIO = -16). Apple platforms: not implemented yet.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ACCESS_DENIED (needs a privilege the process
+ *         lacks, e.g. RLIMIT_RTPRIO for SCHED_FIFO), LNV_ERR_UNSUPPORTED (no mechanism on this platform).
+ * @thread any-thread (affects only the calling thread)
+ */
+LNV_API LnvResult lnv_thread_set_current_priority(LnvThreadPriority priority);
+
+typedef struct LnvCpuInfo {
+    uint32_t logical_cores;    /* CPUs this process may run on; always >= 1 */
+    uint32_t physical_cores;   /* 0 if the platform does not report it */
+} LnvCpuInfo;
+
+/** Processor counts, queried from the OS on each call. @thread any-thread */
+LNV_API LnvCpuInfo lnv_cpu_info(void);
 
 LNV_EXTERN_C_END
 

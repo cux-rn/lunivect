@@ -39,12 +39,21 @@ typedef struct LnvFileSystem {
     LnvResult (*size)(void *user, LnvFile *file, uint64_t *out_size);
     void (*close)(void *user, LnvFile *file);
     void *user;
+    /* Optional, both NULL when unsupported. Map the whole open file read-only; the mapping
+     * stays valid after close() until unmap(). An empty file yields *out_data == NULL. */
+    LnvResult (*map)(void *user, LnvFile *file, const void **out_data, uint64_t *out_size);
+    void (*unmap)(void *user, const void *data, uint64_t size);
 } LnvFileSystem;
 
-/** Native file system: `path` is a native UTF-8 path (absolute or relative to the CWD). */
+/** Native file system: `path` is a native UTF-8 path (absolute or relative to the CWD). Supports map. */
 LNV_API const LnvFileSystem *lnv_native_file_system(void);
 
-/** File system rooted at a directory: paths are normalized relative paths inside the root. */
+/**
+ * File system rooted at a directory: paths are normalized relative paths inside the root.
+ * Names are case-sensitive on every platform: on Windows a request whose spelling differs from
+ * the name on disk (case, 8.3 short name, or a path through a link inside the root) fails with
+ * LNV_ERR_NOT_FOUND, as it would on Linux and Android. Supports map.
+ */
 typedef struct LnvDirFileSystem {
     LnvFileSystem iface;
     char root_[LNV_PATH_MAX_BYTES];
@@ -53,6 +62,33 @@ typedef struct LnvDirFileSystem {
 
 /** @param root Native directory path (UTF-8). Does not check that it exists. */
 LNV_API LnvResult lnv_dir_file_system_init(LnvDirFileSystem *fs, const char *root);
+
+/* ---- Whole-file views ------------------------------------------------------------------- */
+#define LNV_FS_VIEW_MAP 0x1u   /* map the file if the file system supports it, else copy */
+
+typedef struct LnvFileView {
+    const void *data;               /* never NULL on success; NUL-terminated only for copies */
+    size_t size;
+    const LnvFileSystem *fs_;
+    const LnvAllocator *allocator_;
+    bool mapped_;
+} LnvFileView;
+
+/**
+ * Open a read-only view of a whole file: a memory mapping with LNV_FS_VIEW_MAP where supported,
+ * otherwise a heap copy from `allocator` (NULL = default).
+ * Mapping caveat: if another process truncates a mapped file, touching the view faults (SIGBUS,
+ * EXCEPTION_IN_PAGE_ERROR). Map only files the application controls, such as installed resources;
+ * read user documents and shared locations without LNV_FS_VIEW_MAP.
+ * @param max_size Files larger than this fail with LNV_ERR_LIMIT_EXCEEDED.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED,
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
+ * @ownership Release with lnv_fs_view_close; `fs` must outlive the view.
+ */
+LNV_API LnvResult lnv_fs_view_open(const LnvFileSystem *fs, const char *path, uint32_t flags,
+                                   const LnvAllocator *allocator, size_t max_size, LnvFileView *out_view);
+/** Release a view; resets it to empty. Accepts a zeroed view. */
+LNV_API void lnv_fs_view_close(LnvFileView *view);
 
 /**
  * Read a whole file. The buffer is allocated from `allocator` with one extra NUL byte

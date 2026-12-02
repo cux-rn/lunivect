@@ -6,6 +6,7 @@
 #include "lunivect/core.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 /* ---- math ---------------------------------------------------------------------- */
@@ -188,11 +189,110 @@ static void test_thread_ids(void)
     LNV_CHECK_EQ_INT(lnv_thread_create(NULL, NULL, NULL, NULL, &t), LNV_ERR_INVALID_ARGUMENT);
 }
 
+/* Producers post permits, consumers take them; every permit is taken exactly once. */
+typedef struct SemCtx {
+    LnvSemaphore sem;
+    LnvAtomicU32 taken;
+} SemCtx;
+
+static void sem_consumer(void *user)
+{
+    SemCtx *s = (SemCtx *)user;
+    int i;
+    for (i = 0; i < 5000; ++i) {
+        lnv_semaphore_wait(&s->sem);
+        (void)lnv_atomic_fetch_add_u32(&s->taken, 1u, LNV_ORDER_RELAXED);
+    }
+}
+
+static void sem_producer(void *user)
+{
+    SemCtx *s = (SemCtx *)user;
+    int i;
+    for (i = 0; i < 2500; ++i) lnv_semaphore_post(&s->sem, (i & 1) ? 1u : 3u);   /* 5000 permits */
+}
+
+static void test_semaphore(void)
+{
+    SemCtx s;
+    LnvThread *t[8];
+    int64_t start;
+    int i;
+    LNV_REQUIRE(lnv_semaphore_init(&s.sem, 0) == LNV_OK);
+    lnv_atomic_store_u32(&s.taken, 0, LNV_ORDER_RELAXED);
+    for (i = 0; i < 4; ++i) LNV_CHECK_OK(lnv_thread_create(NULL, sem_producer, &s, "sem-post", &t[i]));
+    for (i = 4; i < 8; ++i) LNV_CHECK_OK(lnv_thread_create(NULL, sem_consumer, &s, "sem-wait", &t[i]));
+    for (i = 0; i < 8; ++i) lnv_thread_join(t[i]);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&s.taken, LNV_ORDER_RELAXED), 20000);
+    LNV_CHECK(!lnv_semaphore_try_wait(&s.sem));   /* 4 x 5000 posted, 4 x 5000 taken */
+    start = lnv_time_now_ns();
+    LNV_CHECK_EQ_INT(lnv_semaphore_wait_timeout(&s.sem, 10 * LNV_NS_PER_MS), LNV_ERR_TIMEOUT);
+    LNV_CHECK(lnv_time_now_ns() - start >= 8 * LNV_NS_PER_MS);
+    lnv_semaphore_post(&s.sem, 2);
+    LNV_CHECK_OK(lnv_semaphore_wait_timeout(&s.sem, 0));
+    LNV_CHECK(lnv_semaphore_try_wait(&s.sem));
+    LNV_CHECK(!lnv_semaphore_try_wait(&s.sem));
+    lnv_semaphore_post(&s.sem, UINT32_MAX);
+    lnv_semaphore_post(&s.sem, 5);   /* saturates instead of wrapping */
+    LNV_CHECK(lnv_semaphore_try_wait(&s.sem));
+    lnv_semaphore_destroy(&s.sem);
+}
+
+static void test_cpu_info(void)
+{
+    LnvCpuInfo info = lnv_cpu_info();
+    LNV_CHECK(info.logical_cores >= 1);
+    LNV_CHECK(info.physical_cores <= 4096);
+    printf("  cpu: %u logical, %u physical\n", (unsigned)info.logical_cores, (unsigned)info.physical_cores);
+#if defined(LNV_PLATFORM_WINDOWS) || defined(LNV_PLATFORM_LINUX)
+    LNV_CHECK(info.physical_cores >= 1);   /* both platforms report topology */
+#endif
+}
+
+typedef struct PriorityResults {
+    LnvResult low, normal, high, audio, back, invalid;
+} PriorityResults;
+
+static void priority_probe(void *user)
+{
+    PriorityResults *r = (PriorityResults *)user;
+    r->low = lnv_thread_set_current_priority(LNV_THREAD_PRIORITY_LOW);
+    r->normal = lnv_thread_set_current_priority(LNV_THREAD_PRIORITY_NORMAL);
+    r->high = lnv_thread_set_current_priority(LNV_THREAD_PRIORITY_HIGH);
+    r->audio = lnv_thread_set_current_priority(LNV_THREAD_PRIORITY_AUDIO);
+    r->back = lnv_thread_set_current_priority(LNV_THREAD_PRIORITY_LOW);
+    r->invalid = lnv_thread_set_current_priority(42);
+}
+
+static int priority_result_ok(LnvResult r)
+{
+    return r == LNV_OK || r == LNV_ERR_ACCESS_DENIED || r == LNV_ERR_UNSUPPORTED;
+}
+
+static void test_thread_priority(void)
+{
+    PriorityResults r;
+    LnvThread *t;
+    LNV_REQUIRE(lnv_thread_create(NULL, priority_probe, &r, "priority", &t) == LNV_OK);   /* not the test thread */
+    lnv_thread_join(t);
+    printf("  priority: low=%s normal=%s high=%s audio=%s back=%s\n", lnv_result_name(r.low),
+           lnv_result_name(r.normal), lnv_result_name(r.high), lnv_result_name(r.audio), lnv_result_name(r.back));
+#if defined(LNV_PLATFORM_WINDOWS) || defined(LNV_PLATFORM_LINUX)
+    LNV_CHECK_OK(r.low);   /* lowering one's own priority never needs privileges */
+#endif
+    LNV_CHECK(priority_result_ok(r.low) && priority_result_ok(r.normal) && priority_result_ok(r.high));
+    LNV_CHECK(priority_result_ok(r.audio) && priority_result_ok(r.back));
+    LNV_CHECK_EQ_INT(r.invalid, LNV_ERR_INVALID_ARGUMENT);
+}
+
 LNV_TEST_SUITE(thread) = {
     {"thread.mutex", test_mutex_threads},
     {"thread.condvar", test_condvar},
     {"thread.once", test_once},
     {"thread.ids", test_thread_ids},
+    {"thread.semaphore", test_semaphore},
+    {"thread.cpu_info", test_cpu_info},
+    {"thread.priority", test_thread_priority},
 };
 LNV_TEST_SUITE_COUNT(thread);
 

@@ -8,6 +8,10 @@
 
 #include <string.h>
 
+#if !defined(LNV_PLATFORM_WINDOWS)
+#  include <sys/mman.h>
+#endif
+
 /* ==== Path normalization ================================================================= */
 
 static char lnv_fs_lower_(char c)
@@ -118,6 +122,18 @@ LnvResult lnv_res_uri_to_path(const char *uri, size_t len, char *out, size_t out
  * LnvFile* encodes the OS handle directly (no allocation): Windows HANDLE, POSIX fd + 1.
  */
 
+/* A whole file must be addressable. Written with #if so 64-bit compilers do not warn about
+ * a comparison that is always false there (-Wtype-limits). */
+static bool lnv_fs_fits_size_(uint64_t size)
+{
+#if SIZE_MAX < UINT64_MAX
+    return size <= (uint64_t)SIZE_MAX;
+#else
+    LNV_UNUSED(size);
+    return true;
+#endif
+}
+
 #if defined(LNV_PLATFORM_WINDOWS)
 
 static LnvResult lnv_fs_win_error_(DWORD e)
@@ -194,6 +210,74 @@ static void lnv_fs_native_close_(void *user, LnvFile *file)
     if (file != NULL) (void)CloseHandle((HANDLE)(void *)file);
 }
 
+static LnvResult lnv_fs_native_map_(void *user, LnvFile *file, const void **out_data, uint64_t *out_size)
+{
+    LARGE_INTEGER s;
+    HANDLE mapping;
+    void *view;
+    DWORD err;
+    LNV_UNUSED(user);
+    *out_data = NULL;
+    *out_size = 0;
+    if (!GetFileSizeEx((HANDLE)(void *)file, &s)) return lnv_fs_win_error_(GetLastError());
+    if (s.QuadPart == 0) return LNV_OK;   /* CreateFileMapping rejects empty files */
+    if (!lnv_fs_fits_size_((uint64_t)s.QuadPart)) return LNV_ERR_LIMIT_EXCEEDED;
+    mapping = CreateFileMappingW((HANDLE)(void *)file, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (mapping == NULL) return lnv_fs_win_error_(GetLastError());
+    view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+    err = GetLastError();
+    (void)CloseHandle(mapping);   /* the view keeps the section alive */
+    if (view == NULL) return lnv_fs_win_error_(err);
+    *out_data = view;
+    *out_size = (uint64_t)s.QuadPart;
+    return LNV_OK;
+}
+
+static void lnv_fs_native_unmap_(void *user, const void *data, uint64_t size)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(size);
+    if (data != NULL) (void)UnmapViewOfFile(data);
+}
+
+/*
+ * Resource names are case-sensitive everywhere (see LnvDirFileSystem). NTFS is not, so compare
+ * the end of the file's final path, as stored on disk, with the requested relative path. Any
+ * difference means the request only worked because of case folding, an 8.3 alias or a link.
+ */
+static LnvResult lnv_fs_check_exact_name_(HANDLE h, const char *rel, size_t rel_len)
+{
+    const LnvAllocator *a = lnv_default_allocator();
+    WCHAR final_stack[1024];
+    WCHAR rel_w[LNV_PATH_MAX_BYTES + 1u];
+    WCHAR *final_path = final_stack;
+    DWORD flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS, n, cap = (DWORD)LNV_ARRAY_COUNT(final_stack);
+    size_t wlen = 0, i;
+    LnvResult r = LNV_OK;
+    if (lnv_utf8_to_utf16(rel, rel_len, (uint16_t *)rel_w, LNV_ARRAY_COUNT(rel_w), &wlen) != LNV_OK) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    for (i = 0; i < wlen; ++i) {
+        if (rel_w[i] == L'/') rel_w[i] = L'\\';
+    }
+    n = GetFinalPathNameByHandleW(h, final_path, cap, flags);
+    if (n >= cap) {   /* too small: n is the required size including the terminator */
+        cap = n;
+        final_path = (WCHAR *)lnv_alloc_array(a, cap, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+        if (final_path == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        n = GetFinalPathNameByHandleW(h, final_path, cap, flags);
+        if (n >= cap) n = 0;
+    }
+    if (n == 0) {
+        r = LNV_ERR_IO;
+    } else if ((size_t)n <= wlen || final_path[(size_t)n - wlen - 1u] != L'\\' ||
+               memcmp(final_path + ((size_t)n - wlen), rel_w, wlen * sizeof(WCHAR)) != 0) {
+        r = LNV_ERR_NOT_FOUND;
+    }
+    if (final_path != final_stack) lnv_free(a, final_path, (size_t)cap * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+    return r;
+}
+
 #else
 
 static LnvResult lnv_fs_errno_(int e)
@@ -266,10 +350,37 @@ static void lnv_fs_native_close_(void *user, LnvFile *file)
     if (file != NULL) (void)close(lnv_fs_fd_(file));
 }
 
+static LnvResult lnv_fs_native_map_(void *user, LnvFile *file, const void **out_data, uint64_t *out_size)
+{
+    struct stat st;
+    void *p;
+    LNV_UNUSED(user);
+    *out_data = NULL;
+    *out_size = 0;
+    if (fstat(lnv_fs_fd_(file), &st) != 0) return lnv_fs_errno_(errno);
+    if (st.st_size == 0) return LNV_OK;   /* mmap rejects zero length */
+    if (!lnv_fs_fits_size_((uint64_t)st.st_size)) return LNV_ERR_LIMIT_EXCEEDED;
+    p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, lnv_fs_fd_(file), 0);
+    if (p == MAP_FAILED) return lnv_fs_errno_(errno);
+    *out_data = p;
+    *out_size = (uint64_t)st.st_size;
+    return LNV_OK;
+}
+
+static void lnv_fs_native_unmap_(void *user, const void *data, uint64_t size)
+{
+    void *p;
+    LNV_UNUSED(user);
+    if (data == NULL) return;
+    memcpy(&p, &data, sizeof(p));   /* munmap takes a non-const pointer */
+    (void)munmap(p, (size_t)size);
+}
+
 #endif
 
 static const LnvFileSystem lnv_fs_native_ = {
-    lnv_fs_native_open_, lnv_fs_native_read_, lnv_fs_native_size_, lnv_fs_native_close_, NULL
+    lnv_fs_native_open_, lnv_fs_native_read_, lnv_fs_native_size_, lnv_fs_native_close_, NULL,
+    lnv_fs_native_map_, lnv_fs_native_unmap_
 };
 
 const LnvFileSystem *lnv_native_file_system(void)
@@ -292,7 +403,17 @@ static LnvResult lnv_fs_dir_open_(void *user, const char *path, LnvFile **out_fi
     memcpy(full, fs->root_, fs->root_len_);
     full[fs->root_len_] = '/';
     memcpy(full + fs->root_len_ + 1u, rel, rel_len + 1u);
-    return lnv_fs_native_open_(NULL, full, out_file);
+    r = lnv_fs_native_open_(NULL, full, out_file);
+#if defined(LNV_PLATFORM_WINDOWS)
+    if (r == LNV_OK) {
+        r = lnv_fs_check_exact_name_((HANDLE)(void *)*out_file, rel, rel_len);
+        if (r != LNV_OK) {
+            lnv_fs_native_close_(NULL, *out_file);
+            *out_file = NULL;
+        }
+    }
+#endif
+    return r;
 }
 
 LnvResult lnv_dir_file_system_init(LnvDirFileSystem *fs, const char *root)
@@ -311,6 +432,8 @@ LnvResult lnv_dir_file_system_init(LnvDirFileSystem *fs, const char *root)
     fs->iface.size = lnv_fs_native_size_;
     fs->iface.close = lnv_fs_native_close_;
     fs->iface.user = fs;
+    fs->iface.map = lnv_fs_native_map_;
+    fs->iface.unmap = lnv_fs_native_unmap_;
     return LNV_OK;
 }
 
@@ -348,4 +471,67 @@ LnvResult lnv_fs_read_all(const LnvFileSystem *fs, const char *path, const LnvAl
     *out_data = data;
     *out_size = size;
     return LNV_OK;
+}
+
+/* ==== Views ==================================================================================== */
+
+static const unsigned char lnv_fs_empty_view_[1] = {0};
+
+LnvResult lnv_fs_view_open(const LnvFileSystem *fs, const char *path, uint32_t flags, const LnvAllocator *allocator,
+                           size_t max_size, LnvFileView *out_view)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(out_view != NULL);
+    memset(out_view, 0, sizeof(*out_view));
+    LNV_VERIFY_ARG(fs != NULL && path != NULL);
+    LNV_VERIFY_ARG((flags & ~LNV_FS_VIEW_MAP) == 0);
+    if (allocator == NULL) allocator = lnv_default_allocator();
+
+    if ((flags & LNV_FS_VIEW_MAP) && fs->map != NULL && fs->unmap != NULL) {
+        LnvFile *file = NULL;
+        uint64_t size = 0;
+        const void *data = NULL;
+        r = fs->open_read(fs->user, path, &file);
+        if (r != LNV_OK) return r;
+        r = fs->size(fs->user, file, &size);
+        if (r == LNV_OK && size > (uint64_t)max_size) r = LNV_ERR_LIMIT_EXCEEDED;
+        if (r == LNV_OK) r = fs->map(fs->user, file, &data, &size);
+        fs->close(fs->user, file);
+        if (r != LNV_OK) return r;
+        if (size > (uint64_t)max_size) {   /* the file grew between size() and map() */
+            fs->unmap(fs->user, data, size);
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
+        out_view->fs_ = fs;
+        out_view->mapped_ = data != NULL;
+        out_view->data = data != NULL ? data : lnv_fs_empty_view_;
+        out_view->size = (size_t)size;
+        return LNV_OK;
+    }
+
+    {
+        void *data = NULL;
+        size_t size = 0;
+        r = lnv_fs_read_all(fs, path, allocator, max_size, &data, &size);
+        if (r != LNV_OK) return r;
+        out_view->data = data;
+        out_view->size = size;
+        out_view->fs_ = fs;
+        out_view->allocator_ = allocator;
+        out_view->mapped_ = false;
+        return LNV_OK;
+    }
+}
+
+void lnv_fs_view_close(LnvFileView *view)
+{
+    if (view == NULL || view->fs_ == NULL) return;
+    if (view->mapped_) {
+        view->fs_->unmap(view->fs_->user, view->data, (uint64_t)view->size);
+    } else if (view->allocator_ != NULL) {
+        void *p;
+        memcpy(&p, &view->data, sizeof(p));   /* the copy was allocated by us; drop const */
+        lnv_free(view->allocator_, p, view->size + 1u, 1u);
+    }
+    memset(view, 0, sizeof(*view));
 }

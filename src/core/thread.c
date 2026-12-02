@@ -8,10 +8,15 @@
 
 #include <string.h>
 
+#include <stdio.h>
+
 #if defined(LNV_PLATFORM_WINDOWS)
 #  include <process.h>
 #elif defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID)
+#  include <sys/resource.h>
 #  include <sys/syscall.h>
+#elif defined(LNV_PLATFORM_APPLE)
+#  include <sys/sysctl.h>
 #endif
 
 /* ==== Mutex / condition variable ===================================================== */
@@ -128,6 +133,77 @@ void lnv_once(LnvOnce *once, void (*fn)(void *user), void *user)
     while (lnv_atomic_load_u32(&once->state_, LNV_ORDER_ACQUIRE) != LNV_ONCE_DONE) lnv_thread_yield();
 }
 
+/* ==== Semaphore ========================================================================= */
+
+LnvResult lnv_semaphore_init(LnvSemaphore *sem, uint32_t initial_count)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(sem != NULL);
+    r = lnv_mutex_init(&sem->mutex_);
+    if (r != LNV_OK) return r;
+    r = lnv_cond_init(&sem->cond_);
+    if (r != LNV_OK) {
+        lnv_mutex_destroy(&sem->mutex_);
+        return r;
+    }
+    sem->count_ = initial_count;
+    return LNV_OK;
+}
+
+void lnv_semaphore_destroy(LnvSemaphore *sem)
+{
+    if (sem == NULL) return;
+    lnv_cond_destroy(&sem->cond_);
+    lnv_mutex_destroy(&sem->mutex_);
+}
+
+void lnv_semaphore_post(LnvSemaphore *sem, uint32_t count)
+{
+    if (count == 0) return;
+    lnv_mutex_lock(&sem->mutex_);
+    sem->count_ = (UINT32_MAX - sem->count_ < count) ? UINT32_MAX : sem->count_ + count;
+    if (count == 1u) lnv_cond_signal(&sem->cond_);
+    else lnv_cond_broadcast(&sem->cond_);
+    lnv_mutex_unlock(&sem->mutex_);
+}
+
+void lnv_semaphore_wait(LnvSemaphore *sem)
+{
+    lnv_mutex_lock(&sem->mutex_);
+    while (sem->count_ == 0) lnv_cond_wait(&sem->cond_, &sem->mutex_);
+    sem->count_--;
+    lnv_mutex_unlock(&sem->mutex_);
+}
+
+bool lnv_semaphore_try_wait(LnvSemaphore *sem)
+{
+    bool ok;
+    lnv_mutex_lock(&sem->mutex_);
+    ok = sem->count_ != 0;
+    if (ok) sem->count_--;
+    lnv_mutex_unlock(&sem->mutex_);
+    return ok;
+}
+
+LnvResult lnv_semaphore_wait_timeout(LnvSemaphore *sem, int64_t timeout_ns)
+{
+    int64_t now = lnv_time_now_ns(), deadline;
+    if (timeout_ns < 0) timeout_ns = 0;
+    deadline = (timeout_ns > INT64_MAX - now) ? INT64_MAX : now + timeout_ns;
+    lnv_mutex_lock(&sem->mutex_);
+    while (sem->count_ == 0) {
+        now = lnv_time_now_ns();
+        if (now >= deadline) {
+            lnv_mutex_unlock(&sem->mutex_);
+            return LNV_ERR_TIMEOUT;
+        }
+        (void)lnv_cond_wait_timeout(&sem->cond_, &sem->mutex_, deadline - now);
+    }
+    sem->count_--;
+    lnv_mutex_unlock(&sem->mutex_);
+    return LNV_OK;
+}
+
 /* ==== Threads ========================================================================== */
 
 #define LNV_THREAD_NAME_MAX 64u
@@ -194,6 +270,82 @@ void lnv_thread_yield(void)
     (void)SwitchToThread();
 }
 
+/* MMCSS lives in avrt.dll; load it from System32 only, and only when AUDIO priority is requested. */
+typedef HANDLE(WINAPI *LnvAvSetMmThreadFn_)(LPCWSTR, LPDWORD);
+typedef BOOL(WINAPI *LnvAvRevertMmThreadFn_)(HANDLE);
+static LnvOnce lnv_thread_avrt_once_ = LNV_ONCE_INIT;
+static LnvAvSetMmThreadFn_ lnv_thread_avrt_set_;
+static LnvAvRevertMmThreadFn_ lnv_thread_avrt_revert_;
+static LNV_THREAD_LOCAL void *lnv_thread_mmcss_task_;
+
+static void lnv_thread_avrt_load_(void *user)
+{
+    HMODULE m = LoadLibraryExW(L"avrt.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    LNV_UNUSED(user);
+    if (m != NULL) {
+        FARPROC set = GetProcAddress(m, "AvSetMmThreadCharacteristicsW");
+        FARPROC revert = GetProcAddress(m, "AvRevertMmThreadCharacteristics");
+        if (set != NULL && revert != NULL) {
+            memcpy(&lnv_thread_avrt_set_, &set, sizeof(lnv_thread_avrt_set_));
+            memcpy(&lnv_thread_avrt_revert_, &revert, sizeof(lnv_thread_avrt_revert_));
+        }
+    }
+}
+
+LnvResult lnv_thread_set_current_priority(LnvThreadPriority priority)
+{
+    int level;
+    LNV_VERIFY_ARG(priority <= LNV_THREAD_PRIORITY_AUDIO);
+    if (priority == LNV_THREAD_PRIORITY_AUDIO) {
+        DWORD task_index = 0;
+        HANDLE task;
+        if (lnv_thread_mmcss_task_ != NULL) return LNV_OK;
+        lnv_once(&lnv_thread_avrt_once_, lnv_thread_avrt_load_, NULL);
+        if (lnv_thread_avrt_set_ == NULL) return LNV_ERR_UNSUPPORTED;
+        task = lnv_thread_avrt_set_(L"Pro Audio", &task_index);
+        if (task == NULL) return GetLastError() == ERROR_ACCESS_DENIED ? LNV_ERR_ACCESS_DENIED : LNV_ERR_UNSUPPORTED;
+        lnv_thread_mmcss_task_ = task;
+        return LNV_OK;
+    }
+    if (lnv_thread_mmcss_task_ != NULL) {
+        (void)lnv_thread_avrt_revert_((HANDLE)lnv_thread_mmcss_task_);
+        lnv_thread_mmcss_task_ = NULL;
+    }
+    level = priority == LNV_THREAD_PRIORITY_LOW    ? THREAD_PRIORITY_BELOW_NORMAL
+          : priority == LNV_THREAD_PRIORITY_HIGH   ? THREAD_PRIORITY_ABOVE_NORMAL
+                                                   : THREAD_PRIORITY_NORMAL;
+    return SetThreadPriority(GetCurrentThread(), level) ? LNV_OK : LNV_ERR_ACCESS_DENIED;
+}
+
+LnvCpuInfo lnv_cpu_info(void)
+{
+    LnvCpuInfo info;
+    DWORD len = 0;
+    info.logical_cores = (uint32_t)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    if (info.logical_cores == 0) info.logical_cores = 1;
+    info.physical_cores = 0;
+    if (!GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &len) &&
+        GetLastError() == ERROR_INSUFFICIENT_BUFFER && len != 0) {
+        const LnvAllocator *a = lnv_default_allocator();
+        unsigned char *buf = (unsigned char *)lnv_alloc(a, len, LNV_ALIGNOF(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX));
+        if (buf != NULL) {
+            if (GetLogicalProcessorInformationEx(RelationProcessorCore,
+                                                 (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(void *)buf, &len)) {
+                DWORD off = 0;
+                while (off + sizeof(DWORD) * 2u <= len) {
+                    const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *e =
+                        (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)(const void *)(buf + off);
+                    if (e->Size == 0) break;
+                    if (e->Relationship == RelationProcessorCore) info.physical_cores++;
+                    off += e->Size;
+                }
+            }
+            lnv_free(a, buf, len, LNV_ALIGNOF(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX));
+        }
+    }
+    return info;
+}
+
 #else
 
 void lnv_thread_set_current_name(const char *name)
@@ -244,6 +396,127 @@ void lnv_thread_yield(void)
 {
     (void)sched_yield();
 }
+
+#if defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID)
+
+/* Linux nice values are per thread (each thread is a task), which is what we want here. */
+static LnvResult lnv_thread_set_nice_(int nice_value)
+{
+    pid_t tid = (pid_t)syscall(SYS_gettid);
+    if (setpriority(PRIO_PROCESS, (id_t)tid, nice_value) == 0) return LNV_OK;
+    return (errno == EACCES || errno == EPERM) ? LNV_ERR_ACCESS_DENIED : LNV_ERR_UNSUPPORTED;
+}
+
+LnvResult lnv_thread_set_current_priority(LnvThreadPriority priority)
+{
+    LNV_VERIFY_ARG(priority <= LNV_THREAD_PRIORITY_AUDIO);
+#if defined(LNV_PLATFORM_ANDROID)
+    /* Values follow android.os.Process: THREAD_PRIORITY_BACKGROUND 10, DISPLAY -4, AUDIO -16. */
+    return lnv_thread_set_nice_(priority == LNV_THREAD_PRIORITY_LOW    ? 10
+                              : priority == LNV_THREAD_PRIORITY_HIGH   ? -4
+                              : priority == LNV_THREAD_PRIORITY_AUDIO  ? -16
+                                                                       : 0);
+#else
+    {
+        struct sched_param sp;
+        int policy = SCHED_OTHER;
+        memset(&sp, 0, sizeof(sp));
+        if (priority == LNV_THREAD_PRIORITY_AUDIO) {
+            int lo = sched_get_priority_min(SCHED_FIFO), hi = sched_get_priority_max(SCHED_FIFO), rc;
+            sp.sched_priority = lo + (hi - lo) / 2;
+            rc = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+            if (rc == 0) return LNV_OK;
+            return rc == EPERM ? LNV_ERR_ACCESS_DENIED : LNV_ERR_UNSUPPORTED;
+        }
+        /* Leaving real-time scheduling needs no privilege. */
+        if (pthread_getschedparam(pthread_self(), &policy, &sp) == 0 && policy != SCHED_OTHER) {
+            memset(&sp, 0, sizeof(sp));
+            (void)pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
+        }
+        return lnv_thread_set_nice_(priority == LNV_THREAD_PRIORITY_LOW    ? 10
+                                  : priority == LNV_THREAD_PRIORITY_HIGH   ? -5
+                                                                           : 0);
+    }
+#endif
+}
+
+/* Count cores as the CPUs that are first in their own SMT sibling list. */
+static uint32_t lnv_cpu_physical_from_sysfs_(void)
+{
+    long configured = sysconf(_SC_NPROCESSORS_CONF);
+    uint32_t cores = 0;
+    long cpu;
+    if (configured <= 0 || configured > 4096) return 0;
+    for (cpu = 0; cpu < configured; ++cpu) {
+        char path[96], line[64];
+        FILE *f;
+        long first = -1;
+        (void)snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%ld/topology/thread_siblings_list", cpu);
+        f = fopen(path, "r");
+        if (f == NULL) continue;   /* offline or not exposed */
+        if (fgets(line, (int)sizeof(line), f) != NULL) {
+            const char *p = line;
+            first = 0;
+            if (*p < '0' || *p > '9') first = -1;
+            while (*p >= '0' && *p <= '9' && first < 100000) first = first * 10 + (*p++ - '0');
+        }
+        (void)fclose(f);
+        if (first == cpu) cores++;
+    }
+    return cores;
+}
+
+LnvCpuInfo lnv_cpu_info(void)
+{
+    LnvCpuInfo info;
+    cpu_set_t set;
+    long n = 0;
+    CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof(set), &set) == 0) n = CPU_COUNT(&set);
+    if (n <= 0) n = sysconf(_SC_NPROCESSORS_ONLN);
+    info.logical_cores = n > 0 ? (uint32_t)n : 1u;
+    info.physical_cores = lnv_cpu_physical_from_sysfs_();
+    return info;
+}
+
+#elif defined(LNV_PLATFORM_APPLE)
+
+LnvResult lnv_thread_set_current_priority(LnvThreadPriority priority)
+{
+    LNV_VERIFY_ARG(priority <= LNV_THREAD_PRIORITY_AUDIO);
+    return LNV_ERR_UNSUPPORTED;   /* QoS classes / time-constraint policy: see feature matrix */
+}
+
+LnvCpuInfo lnv_cpu_info(void)
+{
+    LnvCpuInfo info;
+    int v = 0;
+    size_t len = sizeof(v);
+    info.logical_cores = (sysctlbyname("hw.logicalcpu", &v, &len, NULL, 0) == 0 && v > 0) ? (uint32_t)v : 1u;
+    len = sizeof(v);
+    v = 0;
+    info.physical_cores = (sysctlbyname("hw.physicalcpu", &v, &len, NULL, 0) == 0 && v > 0) ? (uint32_t)v : 0u;
+    return info;
+}
+
+#else
+
+LnvResult lnv_thread_set_current_priority(LnvThreadPriority priority)
+{
+    LNV_VERIFY_ARG(priority <= LNV_THREAD_PRIORITY_AUDIO);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+LnvCpuInfo lnv_cpu_info(void)
+{
+    LnvCpuInfo info;
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    info.logical_cores = n > 0 ? (uint32_t)n : 1u;
+    info.physical_cores = 0;
+    return info;
+}
+
+#endif
 
 #endif
 

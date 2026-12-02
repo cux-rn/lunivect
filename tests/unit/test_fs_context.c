@@ -119,10 +119,83 @@ static void test_dir_file_system(void)
     (void)remove(path);
 }
 
+static void test_file_view(void)
+{
+    char path[256], empty_path[256];
+    LnvFileView v;
+    const LnvFileSystem *fs = lnv_native_file_system();
+    LnvDirFileSystem dfs;
+    LNV_REQUIRE(write_temp_file("lnv_test_view.bin", "mapped bytes", path, sizeof(path)) != NULL);
+    LNV_REQUIRE(write_temp_file("lnv_test_view_empty.bin", "", empty_path, sizeof(empty_path)) != NULL);
+    LNV_REQUIRE(fs->map != NULL && fs->unmap != NULL);
+
+    LNV_CHECK_OK(lnv_fs_view_open(fs, path, LNV_FS_VIEW_MAP, NULL, 1024, &v));
+    LNV_CHECK(v.mapped_ && v.size == 12 && memcmp(v.data, "mapped bytes", 12) == 0);
+    lnv_fs_view_close(&v);
+    LNV_CHECK(v.data == NULL && v.size == 0);
+    lnv_fs_view_close(&v);   /* closing twice is harmless */
+
+    LNV_CHECK_OK(lnv_fs_view_open(fs, path, 0, NULL, 1024, &v));   /* copy */
+    LNV_CHECK(!v.mapped_ && v.size == 12 && memcmp(v.data, "mapped bytes", 13) == 0);
+    lnv_fs_view_close(&v);
+
+    LNV_CHECK_EQ_INT(lnv_fs_view_open(fs, path, LNV_FS_VIEW_MAP, NULL, 11, &v), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(v.data == NULL);
+    LNV_CHECK_EQ_INT(lnv_fs_view_open(fs, path, 0, NULL, 11, &v), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_INT(lnv_fs_view_open(fs, "does/not/exist.bin", LNV_FS_VIEW_MAP, NULL, 1024, &v), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_view_open(fs, path, 0x80u, NULL, 1024, &v), LNV_ERR_INVALID_ARGUMENT);
+
+    LNV_CHECK_OK(lnv_fs_view_open(fs, empty_path, LNV_FS_VIEW_MAP, NULL, 1024, &v));
+    LNV_CHECK(v.data != NULL && v.size == 0);
+    lnv_fs_view_close(&v);
+    LNV_CHECK_OK(lnv_fs_view_open(fs, empty_path, 0, NULL, 1024, &v));
+    LNV_CHECK(v.data != NULL && v.size == 0);
+    lnv_fs_view_close(&v);
+
+    /* through a rooted file system */
+    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "."));
+    LNV_CHECK_OK(lnv_fs_view_open(&dfs.iface, "lnv_test_view.bin", LNV_FS_VIEW_MAP, NULL, 1024, &v));
+    LNV_CHECK(v.mapped_ && v.size == 12 && memcmp(v.data, "mapped bytes", 12) == 0);
+    lnv_fs_view_close(&v);
+    (void)remove(path);
+    (void)remove(empty_path);
+}
+
+/* res:// names must behave the same on case-insensitive (NTFS) and case-sensitive file systems. */
+static void test_dir_exact_names(void)
+{
+    char path[256];
+    LnvDirFileSystem dfs;
+    void *data = NULL;
+    size_t size = 0;
+    LnvResult r;
+    LNV_REQUIRE(write_temp_file("lnv_Case_Test.txt", "case", path, sizeof(path)) != NULL);
+    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "."));
+    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "lnv_Case_Test.txt", NULL, 1024, &data, &size));
+    lnv_free(lnv_default_allocator(), data, size + 1, 1);
+    r = lnv_fs_read_all(&dfs.iface, "lnv_case_test.txt", NULL, 1024, &data, &size);
+#if defined(LNV_PLATFORM_APPLE)
+    LNV_CHECK(r == LNV_OK || r == LNV_ERR_NOT_FOUND);   /* not enforced on Apple yet (feature matrix) */
+    if (r == LNV_OK) lnv_free(lnv_default_allocator(), data, size + 1, 1);
+#else
+    LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "LNV_CASE_TEST.TXT", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+#endif
+    /* the native file system is not a resource file system: it follows the OS rules */
+    r = lnv_fs_read_all(lnv_native_file_system(), "lnv_case_test.txt", NULL, 1024, &data, &size);
+    if (r == LNV_OK) lnv_free(lnv_default_allocator(), data, size + 1, 1);
+#if defined(LNV_PLATFORM_WINDOWS)
+    LNV_CHECK_OK(r);
+#endif
+    (void)remove(path);
+}
+
 LNV_TEST_SUITE(fs) = {
     {"fs.path_normalize", test_path_normalize},
     {"fs.read_all", test_read_all},
     {"fs.dir_file_system", test_dir_file_system},
+    {"fs.file_view", test_file_view},
+    {"fs.dir_exact_names", test_dir_exact_names},
 };
 LNV_TEST_SUITE_COUNT(fs);
 
@@ -265,12 +338,72 @@ static void test_context_bad_desc(void)
     LNV_CHECK_EQ_INT(lnv_context_create(&d, &ctx), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK(ctx == NULL);
     LNV_CHECK_EQ_INT(lnv_context_create(NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
+    d = lnv_context_desc_default();
+    d.job_threads = LNV_JOB_POOL_MAX_THREADS + 1u;
+    LNV_CHECK_EQ_INT(lnv_context_create(&d, &ctx), LNV_ERR_INVALID_ARGUMENT);
     lnv_context_destroy(NULL);
+}
+
+/* A program compiled against the first header version (no job fields) keeps working. */
+static void test_context_old_desc(void)
+{
+    LnvContext *ctx = NULL;
+    LnvContextDesc d = lnv_context_desc_default();
+    d.size = (uint32_t)(offsetof(LnvContextDesc, flags) + sizeof(d.flags));
+    d.flags = 0;
+    d.jobs = (const LnvJobExecutor *)(uintptr_t)0x10;   /* garbage beyond `size`: must not be read */
+    d.job_threads = 12345;
+    LNV_CHECK_OK(lnv_context_create(&d, &ctx));
+    LNV_REQUIRE(ctx != NULL);
+    LNV_CHECK(lnv_context_jobs(ctx) == lnv_job_inline_executor());
+    lnv_context_destroy(ctx);
+}
+
+static LnvAtomicU64 g_ctx_job_runs;
+
+static void ctx_job(void *user)
+{
+    LnvContext *ctx = (LnvContext *)user;
+    void *p = lnv_alloc(lnv_context_allocator(ctx), 32, 16);   /* jobs may allocate from the context */
+    if (p != NULL) lnv_free(lnv_context_allocator(ctx), p, 32, 16);
+    (void)lnv_atomic_fetch_add_u64(&g_ctx_job_runs, 1u, LNV_ORDER_RELAXED);
+}
+
+static void test_context_jobs(void)
+{
+    LnvContext *ctx = NULL;
+    LnvContextDesc d = lnv_context_desc_default();
+    const LnvJobExecutor *ex;
+    static LnvJob jobs[256];
+    LnvJobGroup g;
+    size_t i;
+    /* default: no threads */
+    LNV_CHECK_OK(lnv_context_create(NULL, &ctx));
+    LNV_REQUIRE(ctx != NULL);
+    LNV_CHECK(lnv_context_jobs(ctx) == lnv_job_inline_executor());
+    lnv_context_destroy(ctx);
+    /* owned worker pool */
+    d.flags |= LNV_CONTEXT_JOB_THREADS | LNV_CONTEXT_TRACK_ALLOCATIONS;
+    d.job_threads = 2;
+    LNV_CHECK_OK(lnv_context_create(&d, &ctx));
+    LNV_REQUIRE(ctx != NULL);
+    ex = lnv_context_jobs(ctx);
+    LNV_CHECK(ex != lnv_job_inline_executor() && ex->concurrency == 2 && ex->help != NULL);
+    LNV_CHECK_OK(lnv_job_group_init(&g));
+    for (i = 0; i < 256; ++i) jobs[i] = lnv_job_make(ctx_job, ctx, LNV_JOB_PRIORITY_NORMAL);
+    LNV_CHECK_OK(lnv_job_submit(ex, &g, jobs, 128));
+    lnv_job_group_wait(&g, ex);
+    lnv_job_group_destroy(&g);
+    LNV_CHECK_OK(lnv_job_submit(ex, NULL, jobs + 128, 128));   /* still queued at destroy: drained first */
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&g_ctx_job_runs, LNV_ORDER_RELAXED), 256);
 }
 
 LNV_TEST_SUITE(context) = {
     {"context.lifecycle", test_context_lifecycle},
     {"context.wrong_thread", test_context_wrong_thread},
     {"context.bad_desc", test_context_bad_desc},
+    {"context.old_desc", test_context_old_desc},
+    {"context.jobs", test_context_jobs},
 };
 LNV_TEST_SUITE_COUNT(context);

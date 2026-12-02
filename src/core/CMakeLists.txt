@@ -10,6 +10,7 @@ set(LNV_CORE_SOURCES
     math.c
     log.c
     thread.c
+    job.c
     time.c
     fs.c
     context.c)
