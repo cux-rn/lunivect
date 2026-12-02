@@ -2,14 +2,15 @@
  * Tests: Direct3D 11 backend (T1-GPU-02), rendering on WARP and reading pixels back.
  * SPDX-License-Identifier: MIT
  *
- * Shaders are compiled at test time with d3dcompiler_47.dll (part of Windows); the library itself
- * never compiles HLSL at run time. When the D3D11 debug layer is installed ("Graphics Tools"),
- * every test also requires it to report no warning or error.
+ * Shaders come from tests/gpu/shaders/basic.hlsl, compiled by tools/shaderc into the committed
+ * header shaders/generated/basic.h (bytecode plus reflected bindings). When the D3D11 debug layer
+ * is installed ("Graphics Tools"), every test also requires it to report no warning or error.
  */
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/gpu_d3d11.h"
+#include "shaders/generated/basic.h"
 
 #define COBJMACROS
 #ifndef WIN32_LEAN_AND_MEAN
@@ -18,44 +19,10 @@
 #include <windows.h>
 #include <d3d11_1.h>
 #include <d3d11sdklayers.h>
-#include <d3dcompiler.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* ---- shader compilation ---------------------------------------------------------------------- */
-
-static const char k_hlsl[] =
-    "cbuffer Params : register(b0) { float4 color; float4 offset; };\n"
-    "struct VSIn { float2 pos : TEXCOORD0; float2 uv : TEXCOORD1; };\n"
-    "struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
-    "VSOut vs_main(VSIn i) { VSOut o; o.pos = float4(i.pos + offset.xy, 0, 1); o.uv = i.uv; return o; }\n"
-    "float4 ps_color(VSOut i) : SV_Target { return color; }\n"
-    "Texture2D tex : register(t0);\n"
-    "SamplerState smp : register(s0);\n"
-    "float4 ps_tex(VSOut i) : SV_Target { return tex.Sample(smp, i.uv); }\n";
-
-static ID3DBlob *compile_hlsl(const char *entry, const char *target)
-{
-    static pD3DCompile compile_fn;
-    ID3DBlob *code = NULL, *errors = NULL;
-    HRESULT hr;
-    if (compile_fn == NULL) {
-        HMODULE m = LoadLibraryExW(L"d3dcompiler_47.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        FARPROC p = m != NULL ? GetProcAddress(m, "D3DCompile") : NULL;
-        if (p == NULL) return NULL;
-        memcpy(&compile_fn, &p, sizeof(compile_fn));
-    }
-    hr = compile_fn(k_hlsl, sizeof(k_hlsl) - 1u, "test.hlsl", NULL, NULL, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
-                    &code, &errors);
-    if (FAILED(hr)) {
-        if (errors != NULL) fprintf(stderr, "%s\n", (const char *)ID3D10Blob_GetBufferPointer(errors));
-        code = NULL;
-    }
-    if (errors != NULL) ID3D10Blob_Release(errors);
-    return code;
-}
 
 /* ---- fixture -------------------------------------------------------------------------------------- */
 
@@ -76,7 +43,6 @@ typedef struct DFx {
     LnvLogSink sink;
     DLog log;
     LnvGpuDevice *dev;
-    ID3DBlob *vs, *ps_color, *ps_tex;
     LnvGpuShader vs_h, ps_color_h, ps_tex_h;
     LnvGpuPipeline color, color_blend, tex;
     LnvGpuSampler nearest;
@@ -84,24 +50,16 @@ typedef struct DFx {
     LnvGpuBuffer rb;
 } DFx;
 
-static const LnvGpuBindingDecl k_ub = {0, 0, LNV_GPU_BINDING_UNIFORM_BUFFER, 32, 0};
-static const LnvGpuBindingDecl k_tex_bindings[] = {{1, 0, LNV_GPU_BINDING_TEXTURE, 0, 0}, {1, 1, LNV_GPU_BINDING_SAMPLER, 0, 0}};
 static const LnvGpuVertexBufferLayout k_vb_layout = {16, LNV_GPU_STEP_VERTEX};
 static const LnvGpuVertexAttribute k_attrs[] = {{0, LNV_GPU_VERTEX_FLOAT2, 0, 0}, {1, LNV_GPU_VERTEX_FLOAT2, 8, 0}};
 
-static LnvGpuShader dfx_shader(DFx *f, ID3DBlob *blob, LnvGpuShaderStage stage, const LnvGpuBindingDecl *b, uint32_t n)
+typedef bool (*ShaderFn)(LnvGpuShaderFormat format, LnvGpuShaderDesc *out);
+
+static LnvGpuShader dfx_shader(DFx *f, ShaderFn fn)
 {
     LnvGpuShaderDesc d;
     LnvGpuShader s = {0};
-    memset(&d, 0, sizeof(d));
-    d.size = (uint32_t)sizeof(d);
-    d.stage = stage;
-    d.format = LNV_GPU_SHADER_DXBC;
-    d.code = ID3D10Blob_GetBufferPointer(blob);
-    d.code_size = ID3D10Blob_GetBufferSize(blob);
-    d.bindings = b;
-    d.binding_count = n;
-    (void)lnv_gpu_shader_create(f->dev, &d, &s);
+    if (fn(LNV_GPU_SHADER_DXBC, &d)) (void)lnv_gpu_shader_create(f->dev, &d, &s);
     return s;
 }
 
@@ -140,13 +98,9 @@ static bool dfx_setup(DFx *f)
     LnvGpuTextureDesc td;
     LnvGpuSamplerDesc sd;
     LnvGpuBufferDesc bd;
-    f->vs = compile_hlsl("vs_main", "vs_5_0");
-    f->ps_color = compile_hlsl("ps_color", "ps_5_0");
-    f->ps_tex = compile_hlsl("ps_tex", "ps_5_0");
-    if (f->vs == NULL || f->ps_color == NULL || f->ps_tex == NULL) return false;
-    f->vs_h = dfx_shader(f, f->vs, LNV_GPU_STAGE_VERTEX, &k_ub, 1);
-    f->ps_color_h = dfx_shader(f, f->ps_color, LNV_GPU_STAGE_FRAGMENT, &k_ub, 1);
-    f->ps_tex_h = dfx_shader(f, f->ps_tex, LNV_GPU_STAGE_FRAGMENT, k_tex_bindings, 2);
+    f->vs_h = dfx_shader(f, lnv_shader_basic_vs_main);
+    f->ps_color_h = dfx_shader(f, lnv_shader_basic_ps_color);
+    f->ps_tex_h = dfx_shader(f, lnv_shader_basic_ps_tex);
     f->color = dfx_pipeline(f, f->ps_color_h, false);
     f->color_blend = dfx_pipeline(f, f->ps_color_h, true);
     f->tex = dfx_pipeline(f, f->ps_tex_h, false);
@@ -233,10 +187,6 @@ static void dfx_destroy_objects(DFx *f)
     lnv_gpu_sampler_destroy(f->dev, f->nearest);
     lnv_gpu_texture_destroy(f->dev, f->rt);
     lnv_gpu_buffer_destroy(f->dev, f->rb);
-    if (f->vs != NULL) ID3D10Blob_Release(f->vs);
-    if (f->ps_color != NULL) ID3D10Blob_Release(f->ps_color);
-    if (f->ps_tex != NULL) ID3D10Blob_Release(f->ps_tex);
-    f->vs = f->ps_color = f->ps_tex = NULL;
 }
 
 static void dfx_destroy(DFx *f, int line)
@@ -930,13 +880,10 @@ static void test_d3d11_embed_state(void)
     f.sink.min_level = LNV_LOG_WARN;
     cd.log = &f.sink;
     LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
-    f.vs = compile_hlsl("vs_main", "vs_5_0");
-    f.ps_color = compile_hlsl("ps_color", "ps_5_0");
-    LNV_REQUIRE(f.vs != NULL && f.ps_color != NULL);
-    LNV_REQUIRE(SUCCEEDED(ID3D11Device_CreateVertexShader(dev, ID3D10Blob_GetBufferPointer(f.vs), ID3D10Blob_GetBufferSize(f.vs),
+    LNV_REQUIRE(SUCCEEDED(ID3D11Device_CreateVertexShader(dev, lnv_shader_basic_vs_main_dxbc, sizeof(lnv_shader_basic_vs_main_dxbc),
                                                           NULL, &host_vs)));
-    LNV_REQUIRE(SUCCEEDED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(f.ps_color),
-                                                         ID3D10Blob_GetBufferSize(f.ps_color), NULL, &host_ps)));
+    LNV_REQUIRE(SUCCEEDED(ID3D11Device_CreatePixelShader(dev, lnv_shader_basic_ps_color_dxbc, sizeof(lnv_shader_basic_ps_color_dxbc),
+                                                         NULL, &host_ps)));
     ID3D11DeviceContext_OMSetRenderTargets(c, 1, &host_rtv, NULL);
     ID3D11DeviceContext_RSSetViewports(c, 1, &vp);
     ID3D11DeviceContext_RSSetScissorRects(c, 1, &scissor);
@@ -962,9 +909,6 @@ static void test_d3d11_embed_state(void)
     imp.immediate_context = (struct ID3D11DeviceContext *)c;
     LNV_REQUIRE(lnv_gpu_device_import_d3d11(f.ctx, &imp, NULL, &f.dev) == LNV_OK);
     LNV_CHECK(lnv_gpu_d3d11_device(f.dev) == (struct ID3D11Device *)dev);
-    ID3D10Blob_Release(f.vs);
-    ID3D10Blob_Release(f.ps_color);
-    f.vs = f.ps_color = NULL;
     LNV_REQUIRE(dfx_setup(&f));
     memset(&ltd, 0, sizeof(ltd));
     ltd.size = (uint32_t)sizeof(ltd);

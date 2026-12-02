@@ -13,7 +13,8 @@ Checks:
   7. module dependencies follow tools/checks/modules.json: the declared graph has no cycle,
      every src/<dir> is a declared module, and a module's sources, public headers and CMake
      links use only itself, its (optional) dependencies and their dependencies;
-  8. generated files listed in tools/checks/generated.json match a fresh generator run.
+  8. generated files listed in tools/checks/generated.json match a fresh generator run
+     (an entry with "platforms" runs only there, e.g. ["win32"] for fxc).
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -152,6 +153,11 @@ def check_generated(root, errors):
         return
     for g in generators:
         name = g.get("name", "?")
+        platforms = g.get("platforms")
+        if platforms and sys.platform not in platforms:
+            # e.g. DXBC needs fxc, which only exists on Windows; a Windows CI job checks it.
+            print(f"note: generator {name} skipped (runs on {', '.join(platforms)})")
+            continue
         with tempfile.TemporaryDirectory() as out:
             cmd = [out if a == "{out}" else a.replace("{out}", out) for a in g["command"]]
             if cmd and cmd[0] == "python":

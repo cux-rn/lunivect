@@ -186,6 +186,21 @@ class CheckRepoTest(unittest.TestCase):
         self._generator("v2\n")
         self.assertFlags("gen/table.h: generated file is not committed")
 
+    def test_generated_other_platform_skipped(self):
+        self._generator("v2\n")
+        gen = json.loads((self.t.root / "tools/checks/generated.json").read_text())
+        gen["generators"][0]["platforms"] = ["no-such-platform"]
+        self.t.write("tools/checks/generated.json", json.dumps(gen))
+        self.assertEqual(self.t.errors(), [])   # stale output, but not checked on this platform
+
+    def test_generated_this_platform_checked(self):
+        self._generator("v2\n")
+        gen = json.loads((self.t.root / "tools/checks/generated.json").read_text())
+        gen["generators"][0]["platforms"] = [sys.platform]
+        self.t.write("tools/checks/generated.json", json.dumps(gen))
+        self.t.write("gen/table.h", "v1\n")
+        self.assertFlags("gen/table.h: out of date")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
