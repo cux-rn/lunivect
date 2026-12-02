@@ -23,6 +23,9 @@ LNV_DECLARE_SUITE(thread)
 LNV_DECLARE_SUITE(time)
 LNV_DECLARE_SUITE(fs)
 LNV_DECLARE_SUITE(context)
+LNV_DECLARE_SUITE(job)
+LNV_DECLARE_SUITE(logring)
+LNV_DECLARE_SUITE(diag)
 
 typedef struct Suite {
     const LnvTestCase *cases;
@@ -40,6 +43,9 @@ static const Suite g_suites[] = {
     {lnv_suite_time, &lnv_suite_time_count},
     {lnv_suite_fs, &lnv_suite_fs_count},
     {lnv_suite_context, &lnv_suite_context_count},
+    {lnv_suite_job, &lnv_suite_job_count},
+    {lnv_suite_logring, &lnv_suite_logring_count},
+    {lnv_suite_diag, &lnv_suite_diag_count},
 };
 
 static int g_current_failed;

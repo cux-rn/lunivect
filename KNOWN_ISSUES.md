@@ -11,6 +11,9 @@
 | KI-005 | GitHub 托管 macOS runner 的 Metal/GPU 可用性未核实 | macOS CI | open | 2026-12-01 |
 | KI-006 | `favicon.svg` 依赖 `prefers-color-scheme`，部分浏览器（如 Safari）对 SVG favicon 支持有限 | 网站图标 | 设计上由 `favicon.ico` 兜底（BRAND.md §6.6），导出任务未实现 | 2026-12-01 |
 | KI-007 | 字标使用 SVG 描边构建，个别仅支持填充路径的工具需"描边转路径"派生文件 | 品牌资产 | open（T1-BRAND-01 可一并生成轮廓版） | 2026-12-01 |
-| KI-008 | `LnvDirFileSystem` 只做词法层面的根目录约束：根目录内的符号链接/联接点可以指向根外。需要 `openat2(RESOLVE_BENEATH)`（Linux）或逐级 `FILE_FLAG_OPEN_REPARSE_POINT` 检查（Windows） | 不可信资源目录 | open | 2026-12-01 |
+| KI-008 | `LnvDirFileSystem` 只做词法层面的根目录约束：根目录内的符号链接/联接点可以指向根外。需要 `openat2(RESOLVE_BENEATH)`（Linux）或逐级 `FILE_FLAG_OPEN_REPARSE_POINT` 检查（Windows） | 不可信资源目录 | Windows 已缓解（2026-12-02）：打开后比对最终路径，经根内链接解析的请求被拒绝。POSIX 仍 open | 2026-12-01 |
 | KI-009 | Windows 上 `lnv_sleep_ns` 精度为 `Sleep()` 的毫秒级（实际受系统定时器分辨率影响，可能 ~15.6 ms）；高精度等待需等待计时器（Phase 1 帧调度任务处理） | 帧调度 | open | 2026-12-01 |
-| KI-010 | Core 的原子操作在 Windows ARM64（MSVC）、macOS、Android 上尚未编译或运行验证 | 跨平台 | open（CI 目前只覆盖 Windows x64 与 Linux x64） | 2026-12-01 |
+| KI-010 | Core 在 Windows ARM64（MSVC）、macOS 上尚未编译或运行验证；Android arm64 只做了交叉编译（CI，NDK r30；本机 NDK r27），没有在设备上运行测试 | 跨平台 | open（CI 运行测试的只有 Windows x64 与 Linux x64） | 2026-12-01（2026-12-02 更新） |
+| KI-011 | `lnv_cpu_info` 在 Linux 上以亲和性掩码计逻辑核，不考虑 cgroup CPU 配额；容器限额小于可见核数时，默认工作线程数可能偏多 | 容器内运行 | open | 2026-12-02 |
+| KI-012 | Windows 上 `LnvDirFileSystem` 的严格文件名检查依赖 `GetFinalPathNameByHandleW(FILE_NAME_NORMALIZED)`；不支持它的文件系统（部分网络盘/虚拟盘驱动）上每次打开都返回 `LNV_ERR_IO` | 资源放在特殊卷上 | open（未在网络盘上测试） | 2026-12-02 |
+| KI-013 | `LNV_THREAD_PRIORITY_AUDIO`（Windows）注册的 MMCSS 任务只在同一线程改回其他优先级时撤销；线程直接退出时是否由系统回收未核实 | 反复创建音频线程 | open（Audio 模块实现时确认） | 2026-12-02 |

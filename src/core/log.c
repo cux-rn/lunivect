@@ -95,3 +95,106 @@ void lnv_log_write(const LnvLogSink *sink, LnvLogLevel level, const char *module
     lnv_log_writev(sink, level, module, file, line, fmt, args);
     va_end(args);
 }
+
+/* ==== Event rings ========================================================================== */
+
+LnvResult lnv_log_ring_init(LnvLogRing *ring, const LnvAllocator *allocator, size_t capacity, const char *module)
+{
+    LNV_VERIFY_ARG(ring != NULL && capacity != 0);
+    memset(ring, 0, sizeof(*ring));
+    ring->module = module != NULL ? module : "app";
+    return lnv_spsc_ring_init(&ring->ring_, allocator, sizeof(LnvLogEvent), capacity);
+}
+
+void lnv_log_ring_destroy(LnvLogRing *ring)
+{
+    if (ring == NULL) return;
+    lnv_spsc_ring_destroy(&ring->ring_);
+}
+
+bool lnv_log_ring_push(LnvLogRing *ring, LnvLogLevel level, uint32_t code, int64_t a0, int64_t a1, int64_t a2)
+{
+    LnvLogEvent ev;
+    ev.timestamp_ns = lnv_time_now_ns();
+    ev.code = code;
+    ev.level = level;
+    ev.args[0] = a0;
+    ev.args[1] = a1;
+    ev.args[2] = a2;
+    if (lnv_spsc_ring_push(&ring->ring_, &ev)) return true;
+    (void)lnv_atomic_fetch_add_u64(&ring->dropped_, 1u, LNV_ORDER_RELAXED);
+    return false;
+}
+
+size_t lnv_log_ring_drain(LnvLogRing *ring, void (*fn)(void *user, const LnvLogEvent *event), void *user,
+                          uint64_t *out_dropped)
+{
+    LnvLogEvent ev;
+    size_t n = 0;
+    /* Read the drop count first: drops that happen while we drain are reported next time. */
+    uint64_t dropped = lnv_atomic_exchange_u64(&ring->dropped_, 0, LNV_ORDER_RELAXED);
+    while (lnv_spsc_ring_pop(&ring->ring_, &ev)) {
+        if (fn != NULL) fn(user, &ev);
+        n++;
+    }
+    if (out_dropped != NULL) *out_dropped = dropped;
+    else if (dropped != 0) (void)lnv_atomic_fetch_add_u64(&ring->dropped_, dropped, LNV_ORDER_RELAXED);
+    return n;
+}
+
+typedef struct LnvLogRingFlush_ {
+    const LnvLogRing *ring;
+    const LnvLogSink *sink;
+    const char *(*code_name)(void *user, uint32_t code);
+    void *user;
+    uint64_t thread_id;
+} LnvLogRingFlush_;
+
+static void lnv_log_ring_flush_one_(void *user, const LnvLogEvent *ev)
+{
+    const LnvLogRingFlush_ *f = (const LnvLogRingFlush_ *)user;
+    char buffer[160];
+    const char *name = f->code_name != NULL ? f->code_name(f->user, ev->code) : NULL;
+    LnvLogRecord rec;
+    int n;
+    if (ev->level < f->sink->min_level || ev->level >= LNV_LOG_OFF) return;
+    if (name != NULL) {
+        n = snprintf(buffer, sizeof(buffer), "%s(%lld, %lld, %lld)", name, (long long)ev->args[0],
+                     (long long)ev->args[1], (long long)ev->args[2]);
+    } else {
+        n = snprintf(buffer, sizeof(buffer), "event %u(%lld, %lld, %lld)", (unsigned)ev->code,
+                     (long long)ev->args[0], (long long)ev->args[1], (long long)ev->args[2]);
+    }
+    if (n < 0) n = 0;
+    rec.level = ev->level;
+    rec.module = f->ring->module;
+    rec.message = buffer;
+    rec.truncated = (size_t)n >= sizeof(buffer);
+    rec.message_len = rec.truncated ? sizeof(buffer) - 1u : (size_t)n;
+    rec.file = NULL;
+    rec.line = 0;
+    rec.thread_id = f->thread_id;
+    rec.timestamp_ns = ev->timestamp_ns;
+    f->sink->write(f->sink->user, &rec);
+}
+
+size_t lnv_log_ring_flush(LnvLogRing *ring, const LnvLogSink *sink, const char *(*code_name)(void *user, uint32_t code),
+                          void *user)
+{
+    LnvLogRingFlush_ f;
+    uint64_t dropped = 0;
+    size_t n;
+    LNV_VERIFY_ARG_RET(ring != NULL, 0);
+    if (sink == NULL || sink->write == NULL) return lnv_log_ring_drain(ring, NULL, NULL, NULL);
+    f.ring = ring;
+    f.sink = sink;
+    f.code_name = code_name;
+    f.user = user;
+    f.thread_id = lnv_thread_current_id();
+    n = lnv_log_ring_drain(ring, lnv_log_ring_flush_one_, &f, &dropped);
+    if (dropped != 0) {
+        lnv_log_write(sink, LNV_LOG_WARN, ring->module, NULL, 0, "%llu real-time log events dropped (ring full)",
+                      (unsigned long long)dropped);
+    }
+    return n;
+}

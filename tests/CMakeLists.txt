@@ -9,7 +9,8 @@ add_executable(lnv_unit_tests
     unit/test_containers.c
     unit/test_text.c
     unit/test_math_thread_time.c
-    unit/test_fs_context.c)
+    unit/test_fs_context.c
+    unit/test_jobs.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
 if(WIN32)
@@ -18,7 +19,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs context)
+foreach(suite base alloc memory containers text math thread time fs context job logring diag)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()

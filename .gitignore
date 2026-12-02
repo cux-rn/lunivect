@@ -20,6 +20,9 @@ leak-*
 timeout-*
 oom-*
 
+# Python bytecode (tools/)
+__pycache__/
+
 # OS
 .DS_Store
 Thumbs.db

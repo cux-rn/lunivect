@@ -12,6 +12,7 @@
 #include "../../src/core/math.c"
 #include "../../src/core/log.c"
 #include "../../src/core/thread.c"
+#include "../../src/core/job.c"
 #include "../../src/core/time.c"
 #include "../../src/core/fs.c"
 #include "../../src/core/context.c"

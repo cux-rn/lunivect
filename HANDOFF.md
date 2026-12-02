@@ -4,6 +4,50 @@
 
 ---
 
+## 2026-12-02 · Claude · Core 第二批（分支 `claude/t1-core-jobs`，PR #2）
+
+### 先说明
+- PR #1 已在 CI 10/10 通过后按负责人指示合并，没有非作者审查（DECISIONS.md 2026-12-02）。欢迎复核者事后审查 `main` 上的代码。
+
+### 做了什么
+- **任务执行器**（`core/job.h`、`src/core/job.c`）：
+  - `LnvJob` 放在调用方存储中，提交不分配内存；`LnvJobGroup` 负责完成计数与等待，等待方会代跑排队任务。
+  - 执行器是可由宿主替换的函数表 `LnvJobExecutor`；内置工作线程池 `LnvJobPool` 与内联执行器；提供 `lnv_job_parallel_for`。
+  - `LnvContextDesc` 新增 `jobs`、`job_threads` 字段和 `LNV_CONTEXT_JOB_THREADS` 标志。Context 现在按 `size` 读取描述结构，旧版本程序的描述结构仍被接受。
+- **线程**：信号量、`lnv_thread_set_current_priority`（Windows 含 MMCSS、Linux nice/SCHED_FIFO、Android nice）、`lnv_cpu_info`。
+- **日志与诊断**：
+  - 实时线程事件环 `LnvLogRing`：无格式化，环满计数，由非实时线程刷出。
+  - 诊断计数器 `lnv_diag_*`：按名注册，更新是实时安全的原子操作。
+- **文件系统**：
+  - `LnvFileSystem` 增加可选的 `map/unmap`，`LnvFileView` 统一"映射或拷贝"。
+  - 目录文件系统在所有平台上区分大小写；Windows 通过比对最终路径实现，这也缓解了 KI-008 在 Windows 上的问题。
+- **守卫检查**（T1-INFRA-02 收尾）：
+  - `tools/checks/modules.json` 是依赖图的单一来源，检查图无环、src 目录已声明、源码/公共头/CMake 链接只用已声明依赖。
+  - `generated.json` 提供生成物一致性检查框架。
+  - `test_check_repo.py` 为每项检查准备故意违规的用例（23 个），并已加入 CI。
+- **Android**：`android-arm64-debug/release` 预设（API 26），CI 增加 NDK r30 交叉编译任务。
+
+### 怎么验证的
+- 本机 Windows 11 x64，四种配置（`-DLNV_WARNINGS_AS_ERRORS=ON`）：16/16 CTest 通过，单元测试 28 个新用例全部执行。
+- 任务执行器：
+  - 2^20 个小任务压测，逐任务检查恰好执行一次；
+  - 嵌套等待（2 个工作线程，64×16 个任务）；
+  - 宿主执行器替换（无 `help`，等待方必须阻塞后被唤醒），以及拒绝提交的回滚；
+  - 优先级顺序；销毁时排干队列；旧版本描述结构。
+- Android arm64：本机 NDK r27 交叉编译 Debug/Release 通过。**没有在设备上运行**：没有连接设备，MuMu 未启动。
+- Linux（含 TSan）与 NDK r30：只在 CI 中运行，结果见 PR #2。
+
+### 遗留
+- `LnvEvent`/`LnvNativeSurface`（随 Platform/GPU）、SIMD 数学、对象调试名（随 GPU-01/UI）。
+- Apple 平台：线程优先级返回 `LNV_ERR_UNSUPPORTED`；`res://` 大小写严格未实现。
+- 新登记 TD-004、TD-005，KI-011…KI-013。
+
+### 下一位接手者
+- **复核者**：重点看 `job.c` 中的完成协议（`finishing_` 计数保证等待方可以安全销毁组），以及 `fs.c` 的 `lnv_fs_check_exact_name_`。
+- **Neon**：Core 已可支撑 PoC 与 T1-PLAT/GPU。模块依赖规则以 `tools/checks/modules.json` 为准，新增依赖边先写 ADR。
+
+---
+
 ## 2026-12-01 · Claude · Core 地基第一版（分支 `claude/t1-core-foundation`）
 
 ### 做了什么

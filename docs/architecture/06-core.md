@@ -87,6 +87,8 @@ LNV_API const char *lnv_context_last_error(const LnvContext *ctx); /* 本线程�
 - 结构化日志：`{level, module, code, message, file, line, thread_id, timestamp_ns}`。
 - 热路径日志写入每线程无锁环形缓冲，由非实时线程刷出；音频线程只能写入预分配的事件码，不能格式化字符串。
 - 诊断计数器：`lnv_diag_counter_add(ctx, LNV_COUNTER_DRAW_CALLS, n)`，Inspect 模块与基准工具读取。
+  **实现（2026-12-02，`lunivect/core/diag.h`）**：计数器按名称注册（`lnv_diag_counter_register(ctx, "gpu.draw_calls", kind, &id)`，同名返回同一 id），不用 Core 中的固定枚举，这样 Core 不需要知道其他模块有哪些计数器。各模块在初始化时注册一次，之后的 add/set 是一次 relaxed 原子操作（实时安全）。每个 Context 上限 128 个计数器。
+- 实时线程事件环（`LnvLogRing`，`lunivect/core/log.h`）：每个实时线程一个 SPSC 环，事件定长（代码 + 3 个整数 + 时间戳），环满时计入溢出计数，下次刷出时报告。由非实时线程把事件格式化后写入日志接收器。
 - 对象调试名：所有 GPU 资源与 UI 节点可设置调试名，传递给 D3D `SetPrivateData` / Vulkan `vkSetDebugUtilsObjectNameEXT` / Metal `label`。
 
 ## 7. 文件系统与资源
@@ -94,11 +96,20 @@ LNV_API const char *lnv_context_last_error(const LnvContext *ctx); /* 本线程�
 - `LnvFileSystem` 接口：`open/read/size/close/mmap(可选)/stat/list`，路径为 UTF-8、`/` 分隔。
 - 资源 URI：`res://`（应用资源包或资源目录）、`file://`（原生路径，需显式授权）、`mem://`（内存注册）。
 - **路径安全**：`res://` 下的路径规范化后不得逃逸根目录（拒绝 `..` 越界、绝对路径、Windows 盘符、设备名如 `CON`、NT 路径前缀 `\\?\`）。见安全文档。
+- **资源名区分大小写**：在所有平台上都区分大小写（实现于 2026-12-02）。Windows 上目录文件系统打开文件后比对磁盘上的最终路径，大小写不同、8.3 短名、经根内链接解析的请求都按"找不到"处理。这样在 NTFS 上能打开、在 Linux/Android 上找不到的资源在开发机上就会暴露。macOS 尚未实现。
+- **内存映射**：`LnvFileSystem` 的 `map/unmap` 为可选成员，原生与目录文件系统都已实现。`lnv_fs_view_open` 在支持时映射文件，否则读入堆内存。只对应用自己控制的文件使用映射：文件被其他进程截断时，访问映射会触发硬件异常。
 
 ## 8. 线程原语与任务调度
 
 - `LnvThread`、`LnvMutex`、`LnvCondVar`、`LnvSemaphore`、`LnvOnce`、线程本地存储、线程命名、优先级提示（`LNV_THREAD_PRIORITY_AUDIO` 映射到 MMCSS "Pro Audio" / `THREAD_TIME_CONSTRAINT_POLICY` / `SCHED_FIFO`（若有权限）/ Android AAudio 自管理）。
 - 任务调度：`LnvJobExecutor` 接口（`submit(fn, user, priority)`、`wait`）。默认实现：固定数量工作线程 + 每线程本地队列 + 窃取。宿主可完全替换。**UI/Render2D 帧路径不依赖任务系统也能工作**（单线程模式）。
+- **实现（2026-12-02，`lunivect/core/job.h`）**：
+  - 任务记录 `LnvJob` 放在调用方存储中，执行器经侵入式链接排队：提交不分配内存，也不会因队列满而失败；记录只需保持有效到任务函数开始。
+  - 完成跟踪用 `LnvJobGroup` 计数，不使用逐任务句柄。等待方可通过执行器的 `help` 代跑排队任务，因此嵌套等待不会死锁。
+  - 执行器是一张函数表 `{submit(jobs, count), help, concurrency}`。宿主接入自己的任务系统时，只需在其任务里调用 `lnv_job_run(job)`。
+  - 内置两种执行器：工作线程池 `LnvJobPool`（数量默认 `min(物理核 − 1, 4)`）与内联执行器（在提交线程上同步执行）。
+  - `LnvContext` 的选择顺序：宿主提供的执行器优先；其次在设置 `LNV_CONTEXT_JOB_THREADS` 时自建线程池；否则用内联执行器（嵌入模式默认不创建线程）。
+  - 与上段设计的差异：线程池目前是"一把锁 + 按优先级的 FIFO"，没有每线程队列和窃取（TECH_DEBT TD-005），接口不受影响。
 
 ## 9. 时钟
 

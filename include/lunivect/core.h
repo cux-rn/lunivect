@@ -17,6 +17,8 @@
 #include "lunivect/core/thread.h"
 #include "lunivect/core/time.h"
 #include "lunivect/core/fs.h"
+#include "lunivect/core/job.h"
 #include "lunivect/core/context.h"
+#include "lunivect/core/diag.h"
 
 #endif /* LUNIVECT_CORE_H */

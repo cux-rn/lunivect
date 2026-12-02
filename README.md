@@ -10,9 +10,9 @@ Cross-platform Native Graphics &amp; Multimedia Framework</p>
 
 ---
 
-> **Status: early foundation.** Phase 0 design is complete; the first part of the Core module
-> (memory, containers, UTF-8, threads, clocks, files, context) exists and is tested. Nothing else
-> (windows, rendering, UI) exists yet. See [docs/status/feature-matrix.md](docs/status/feature-matrix.md).
+> **Status: early foundation.** Phase 0 design is complete. The Core module (memory, containers,
+> UTF-8, threads, jobs, clocks, logging, diagnostics, files, context) exists and is tested in CI.
+> Nothing else (windows, rendering, UI) exists yet. See [docs/status/feature-matrix.md](docs/status/feature-matrix.md).
 
 ## What Lunivect is
 
@@ -25,7 +25,7 @@ A modular native graphics and multimedia framework written in C17 with a C ABI:
 
 ## 中文简介
 
-Lunivect 是跨平台原生图形与多媒体开发框架：C17 实现、C ABI 接口、模块化可裁剪；既能像 Qt 一样开发独立应用，也能像 Dear ImGui 一样嵌入现有程序。当前处于 **Phase 0（设计阶段）**，仓库中只有设计文档与品牌资产，没有框架代码。
+Lunivect 是跨平台原生图形与多媒体开发框架：C17 实现、C ABI 接口、模块化可裁剪；既能像 Qt 一样开发独立应用，也能像 Dear ImGui 一样嵌入现有程序。当前处于 **Phase 1 早期**：设计文档已完成，Core 模块已实现并有测试；窗口、渲染、UI 尚未开始。
 
 ## Where to start
 
