@@ -382,6 +382,7 @@ LnvResult lnv_gpu_texture_update(LnvGpuDevice *device, LnvGpuTexture texture, co
                              rec->name);
     }
     info = lnv_gpu_format_info(rec->desc.format);
+    if (info == NULL) return lnv_gpu_fail_(device, LNV_ERR_INVALID_DATA, "%s: texture '%s' has no valid format", fn, rec->name);
     row_bytes = (uint64_t)reg.width * info->bytes_per_pixel;
     if (data == NULL || (uint64_t)row_pitch < row_bytes) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: data must be non-NULL and row_pitch >= %llu", fn,

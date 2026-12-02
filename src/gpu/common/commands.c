@@ -768,6 +768,10 @@ void lnv_gpu_cmd_copy_texture_to_buffer(LnvGpuCommandBuffer *cmd, LnvGpuTexture 
         return;
     }
     info = lnv_gpu_format_info(t->desc.format);
+    if (info == NULL) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_DATA, "%s: texture '%s' has no valid format", fn, t->name);
+        return;
+    }
     row_bytes = (uint64_t)reg.width * info->bytes_per_pixel;
     if ((row_pitch % LNV_GPU_COPY_PITCH_ALIGNMENT) != 0 || (uint64_t)row_pitch < row_bytes ||
         (dst_offset % LNV_GPU_COPY_OFFSET_ALIGNMENT) != 0) {
