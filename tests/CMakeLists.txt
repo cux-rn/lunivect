@@ -65,6 +65,24 @@ if(TARGET Lunivect::GPU)
         target_link_libraries(lnv_gpu_tests PRIVATE user32)
         list(APPEND _lnv_gpu_suites d3d11)
     endif()
+    # Golden images (T1-GPU-05): one reference set per backend under golden/ref/<backend>/.
+    if(LNV_GPU_D3D11)
+        add_executable(lnv_golden_tests
+            golden/golden_main.c
+            golden/golden.c
+            golden/golden_scenes.c
+            unit/lnv_test_runner.c)
+        target_include_directories(lnv_golden_tests PRIVATE unit)
+        target_link_libraries(lnv_golden_tests PRIVATE Lunivect::GPU)
+        target_compile_definitions(lnv_golden_tests PRIVATE
+            _CRT_SECURE_NO_WARNINGS
+            LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
+            LNV_GOLDEN_OUT_DIR="${CMAKE_BINARY_DIR}/golden-out")
+        lnv_apply_defaults(lnv_golden_tests)
+        add_test(NAME golden.d3d11 COMMAND lnv_golden_tests golden.)
+        set_tests_properties(golden.d3d11 PROPERTIES TIMEOUT 300 LABELS "golden")
+    endif()
+
     foreach(suite ${_lnv_gpu_suites})
         add_test(NAME gpu.${suite} COMMAND lnv_gpu_tests gpu.${suite}.)
         set_tests_properties(gpu.${suite} PROPERTIES TIMEOUT 300 LABELS "unit")

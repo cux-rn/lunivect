@@ -23,6 +23,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: Self-test the checks (each one must catch a deliberate violation)
         run: python3 tools/checks/test_check_repo.py
+      - name: Self-test shaderc (reflection rules on synthetic DXBC)
+        run: python3 tools/shaderc/test_shaderc.py
       - run: python3 tools/checks/check_repo.py
 
   windows:
@@ -72,6 +74,19 @@ jobs:
         run: cmake --build --preset ${{ matrix.preset }}
       - name: Test
         run: ctest --preset ${{ matrix.preset }}
+      - name: Upload Golden images on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: golden-${{ matrix.preset }}
+          path: build/${{ matrix.preset }}/golden-out/
+          if-no-files-found: ignore
+      # Generated files that need Windows tools (DXBC from fxc) are re-generated and compared here.
+      - name: Check generated files (Windows generators)
+        if: matrix.preset == 'win-msvc-debug'
+        run: |
+          python tools/shaderc/test_shaderc.py
+          python tools/checks/check_repo.py
 
   linux:
     name: Linux ${{ matrix.preset }}

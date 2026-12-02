@@ -1,0 +1,427 @@
+/*
+ * Lunivect tests - Golden scenes (task T1-GPU-05).
+ * SPDX-License-Identifier: MIT
+ *
+ * Each scene renders offscreen into a 128x128 RGBA8 target through the public GPU API only,
+ * reads it back and compares it with tests/golden/ref/<backend>/<scene>.png (golden.h).
+ * The scenes are backend-independent; the backend list grows with the backends (Vulkan next).
+ * Environment: LNV_GOLDEN_UPDATE=1 rewrites the references; LNV_GOLDEN_HARDWARE=1 renders on the
+ * default hardware adapter instead of the software rasterizer (CI and references use software).
+ */
+#include "golden.h"
+#include "lnv_test.h"
+#include "lunivect/core.h"
+#include "lunivect/gpu.h"
+#include "../gpu/shaders/generated/basic.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define G_SIZE 128u
+#define G_PITCH (G_SIZE * 4u)
+
+typedef struct GCtx {
+    LnvContext *ctx;
+    LnvGpuDevice *dev;
+    const char *backend;
+    LnvGpuShader vs, ps_color, ps_tex, ps_tint;
+    LnvGpuPipeline color, blend, tex, tint;
+    LnvGpuSampler nearest, linear;
+    LnvGpuTexture rt;
+    LnvGpuBuffer rb;
+} GCtx;
+
+typedef struct GVtx { float x, y, u, v; } GVtx;
+typedef struct GParams { float color[4]; float offset[4]; } GParams;
+typedef bool (*GShaderFn)(LnvGpuShaderFormat, LnvGpuShaderDesc *);
+
+static const LnvGpuVertexBufferLayout g_vb = {16, LNV_GPU_STEP_VERTEX};
+static const LnvGpuVertexAttribute g_attrs[] = {{0, LNV_GPU_VERTEX_FLOAT2, 0, 0}, {1, LNV_GPU_VERTEX_FLOAT2, 8, 0}};
+
+static LnvGpuShader g_shader(GCtx *g, GShaderFn fn)
+{
+    LnvGpuCaps caps;
+    LnvGpuShaderDesc d;
+    LnvGpuShader s = {0};
+    lnv_gpu_device_caps(g->dev, &caps);
+    if (fn(caps.shader_format, &d)) (void)lnv_gpu_shader_create(g->dev, &d, &s);
+    return s;
+}
+
+static LnvGpuPipeline g_pipeline(GCtx *g, LnvGpuShader fs, bool blend)
+{
+    LnvGpuPipelineDesc d;
+    LnvGpuColorTarget t;
+    LnvGpuPipeline p = {0};
+    memset(&d, 0, sizeof(d));
+    memset(&t, 0, sizeof(t));
+    t.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    if (blend) {
+        t.blend.enabled = true;
+        t.blend.src_color = LNV_GPU_BLEND_SRC_ALPHA;
+        t.blend.dst_color = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
+        t.blend.src_alpha = LNV_GPU_BLEND_ONE;
+        t.blend.dst_alpha = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
+    }
+    d.size = (uint32_t)sizeof(d);
+    d.vertex_shader = g->vs;
+    d.fragment_shader = fs;
+    d.vertex_buffers = &g_vb;
+    d.vertex_buffer_count = 1;
+    d.attributes = g_attrs;
+    d.attribute_count = 2;
+    d.color_targets = &t;
+    d.color_target_count = 1;
+    (void)lnv_gpu_pipeline_create(g->dev, &d, &p);
+    return p;
+}
+
+static LnvGpuTexture g_texture(GCtx *g, uint32_t w, uint32_t h, LnvGpuTextureUsage usage, const void *pixels)
+{
+    LnvGpuTextureDesc d;
+    LnvGpuTextureData init;
+    LnvGpuTexture t = {0};
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    d.width = w;
+    d.height = h;
+    d.usage = usage;
+    init.data = pixels;
+    init.row_pitch = w * 4u;
+    (void)lnv_gpu_texture_create(g->dev, &d, pixels != NULL ? &init : NULL, &t);
+    return t;
+}
+
+static bool g_init(GCtx *g)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuSamplerDesc sd;
+    LnvGpuBufferDesc bd;
+    const char *hw = getenv("LNV_GOLDEN_HARDWARE");
+    memset(g, 0, sizeof(*g));
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    if (lnv_context_create(&cd, &g->ctx) != LNV_OK) return false;
+    dd.backend = LNV_GPU_BACKEND_D3D11;
+    dd.flags = (hw != NULL && hw[0] == '1') ? LNV_GPU_DEVICE_REQUIRE_HARDWARE : LNV_GPU_DEVICE_SOFTWARE;
+    if (lnv_gpu_device_create(g->ctx, &dd, &g->dev) != LNV_OK) return false;
+    g->backend = "d3d11";
+    g->vs = g_shader(g, lnv_shader_basic_vs_main);
+    g->ps_color = g_shader(g, lnv_shader_basic_ps_color);
+    g->ps_tex = g_shader(g, lnv_shader_basic_ps_tex);
+    g->ps_tint = g_shader(g, lnv_shader_basic_ps_tex_tint);
+    g->color = g_pipeline(g, g->ps_color, false);
+    g->blend = g_pipeline(g, g->ps_color, true);
+    g->tex = g_pipeline(g, g->ps_tex, false);
+    g->tint = g_pipeline(g, g->ps_tint, true);
+    memset(&sd, 0, sizeof(sd));
+    sd.size = (uint32_t)sizeof(sd);
+    (void)lnv_gpu_sampler_create(g->dev, &sd, &g->nearest);
+    sd.min_filter = sd.mag_filter = sd.mip_filter = LNV_GPU_FILTER_LINEAR;
+    (void)lnv_gpu_sampler_create(g->dev, &sd, &g->linear);
+    g->rt = g_texture(g, G_SIZE, G_SIZE, LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC, NULL);
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)G_PITCH * G_SIZE;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    (void)lnv_gpu_buffer_create(g->dev, &bd, NULL, &g->rb);
+    return g->vs.id && g->ps_color.id && g->ps_tex.id && g->ps_tint.id && g->color.id && g->blend.id && g->tex.id &&
+           g->tint.id && g->nearest.id && g->linear.id && g->rt.id && g->rb.id;
+}
+
+static void g_destroy(GCtx *g)
+{
+    if (g->dev != NULL) {
+        lnv_gpu_pipeline_destroy(g->dev, g->color);
+        lnv_gpu_pipeline_destroy(g->dev, g->blend);
+        lnv_gpu_pipeline_destroy(g->dev, g->tex);
+        lnv_gpu_pipeline_destroy(g->dev, g->tint);
+        lnv_gpu_shader_destroy(g->dev, g->vs);
+        lnv_gpu_shader_destroy(g->dev, g->ps_color);
+        lnv_gpu_shader_destroy(g->dev, g->ps_tex);
+        lnv_gpu_shader_destroy(g->dev, g->ps_tint);
+        lnv_gpu_sampler_destroy(g->dev, g->nearest);
+        lnv_gpu_sampler_destroy(g->dev, g->linear);
+        lnv_gpu_texture_destroy(g->dev, g->rt);
+        lnv_gpu_buffer_destroy(g->dev, g->rb);
+        lnv_gpu_device_destroy(g->dev);
+    }
+    lnv_context_destroy(g->ctx);
+}
+
+/* ---- drawing helpers --------------------------------------------------------------------------------- */
+
+static void g_pass(LnvGpuCommandBuffer *cmd, LnvGpuTexture target, float r, float gr, float b, float a)
+{
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp;
+    memset(&att, 0, sizeof(att));
+    att.texture = target;
+    att.load = LNV_GPU_LOAD_CLEAR;
+    att.clear[0] = r;
+    att.clear[1] = gr;
+    att.clear[2] = b;
+    att.clear[3] = a;
+    rp.color = &att;
+    rp.color_count = 1;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+}
+
+static void g_params(LnvGpuCommandBuffer *cmd, float r, float gr, float b, float a)
+{
+    GParams p;
+    memset(&p, 0, sizeof(p));
+    p.color[0] = r;
+    p.color[1] = gr;
+    p.color[2] = b;
+    p.color[3] = a;
+    lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &p, sizeof(p));
+}
+
+/* Draw `count` vertices from `v` with the current pipeline and uniforms. */
+static void g_draw(GCtx *g, LnvGpuCommandBuffer *cmd, const GVtx *v, uint32_t count)
+{
+    LnvGpuTransient t;
+    if (lnv_gpu_frame_alloc(g->dev, count * sizeof(GVtx), 16, &t) != LNV_OK) return;
+    memcpy(t.data, v, count * sizeof(GVtx));
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 0, t.buffer, t.offset);
+    lnv_gpu_cmd_draw(cmd, count, 1, 0, 0);
+}
+
+/* Axis-aligned quad in NDC; uv (0,0) at the top-left corner. */
+static void g_quad(GCtx *g, LnvGpuCommandBuffer *cmd, float x0, float y0, float x1, float y1)
+{
+    GVtx v[6] = {{x0, y1, 0, 0}, {x1, y1, 1, 0}, {x0, y0, 0, 1}, {x0, y0, 0, 1}, {x1, y1, 1, 0}, {x1, y0, 1, 1}};
+    g_draw(g, cmd, v, 6);
+}
+
+static void g_bind_texture(LnvGpuCommandBuffer *cmd, LnvGpuTexture tex, LnvGpuSampler smp)
+{
+    LnvGpuBindGroupEntry e[2];
+    LnvGpuBindGroupDesc d;
+    memset(e, 0, sizeof(e));
+    e[0].binding = 0;
+    e[0].texture = tex;
+    e[1].binding = 1;
+    e[1].sampler = smp;
+    d.entries = e;
+    d.entry_count = 2;
+    lnv_gpu_cmd_set_bind_group(cmd, 1, &d);
+}
+
+/* ---- scenes ------------------------------------------------------------------------------------------- */
+
+typedef void (*GSceneFn)(GCtx *g, LnvGpuCommandBuffer *cmd);
+
+static void scene_clear(GCtx *g, LnvGpuCommandBuffer *cmd)
+{
+    g_pass(cmd, g->rt, 0.2f, 0.4f, 0.6f, 1.0f);
+    lnv_gpu_cmd_end_render_pass(cmd);
+}
+
+static void scene_triangles(GCtx *g, LnvGpuCommandBuffer *cmd)
+{
+    static const GVtx red[3] = {{-0.9f, -0.8f, 0, 0}, {0.1f, 0.9f, 0, 0}, {0.6f, -0.6f, 0, 0}};
+    static const GVtx green[3] = {{-0.5f, 0.7f, 0, 0}, {0.9f, 0.3f, 0, 0}, {-0.2f, -0.9f, 0, 0}};
+    static const GVtx blue[3] = {{-0.95f, 0.95f, 0, 0}, {-0.3f, 0.95f, 0, 0}, {-0.95f, 0.2f, 0, 0}};
+    g_pass(cmd, g->rt, 0, 0, 0, 1);
+    lnv_gpu_cmd_set_pipeline(cmd, g->color);
+    g_params(cmd, 1, 0, 0, 1);
+    g_draw(g, cmd, red, 3);
+    g_params(cmd, 0, 1, 0, 1);
+    g_draw(g, cmd, green, 3);
+    g_params(cmd, 0, 0, 1, 1);
+    g_draw(g, cmd, blue, 3);
+    lnv_gpu_cmd_end_render_pass(cmd);
+}
+
+static unsigned char g_checker[4 * 4 * 4];
+static LnvGpuTexture g_scene_tex;
+
+static void scene_texture_nearest(GCtx *g, LnvGpuCommandBuffer *cmd)
+{
+    g_pass(cmd, g->rt, 0.1f, 0.1f, 0.1f, 1);
+    lnv_gpu_cmd_set_pipeline(cmd, g->tex);
+    g_params(cmd, 1, 1, 1, 1);
+    g_bind_texture(cmd, g_scene_tex, g->nearest);
+    g_quad(g, cmd, -0.5f, -0.5f, 0.5f, 0.5f);   /* 64x64 pixels: 16 per texel */
+    lnv_gpu_cmd_end_render_pass(cmd);
+}
+
+static void scene_texture_linear_tint(GCtx *g, LnvGpuCommandBuffer *cmd)
+{
+    g_pass(cmd, g->rt, 0, 0, 0, 1);
+    lnv_gpu_cmd_set_pipeline(cmd, g->tint);
+    g_params(cmd, 1.0f, 0.75f, 0.5f, 1.0f);
+    g_bind_texture(cmd, g_scene_tex, g->linear);
+    g_quad(g, cmd, -1, -1, 1, 1);
+    lnv_gpu_cmd_end_render_pass(cmd);
+}
+
+static void scene_blend(GCtx *g, LnvGpuCommandBuffer *cmd)
+{
+    g_pass(cmd, g->rt, 1, 1, 1, 1);
+    lnv_gpu_cmd_set_pipeline(cmd, g->blend);
+    g_params(cmd, 1, 0, 0, 0.5f);
+    g_quad(g, cmd, -0.8f, -0.8f, 0.3f, 0.3f);
+    g_params(cmd, 0, 0, 1, 0.5f);
+    g_quad(g, cmd, -0.3f, -0.3f, 0.8f, 0.8f);
+    g_params(cmd, 0, 0.6f, 0, 0.25f);
+    g_quad(g, cmd, -0.55f, -0.55f, 0.55f, 0.55f);
+    lnv_gpu_cmd_end_render_pass(cmd);
+}
+
+static void scene_scissor_viewport(GCtx *g, LnvGpuCommandBuffer *cmd)
+{
+    g_pass(cmd, g->rt, 0, 0, 0, 1);
+    lnv_gpu_cmd_set_pipeline(cmd, g->color);
+    lnv_gpu_cmd_set_viewport(cmd, 64, 64, 64, 64, 0, 1);   /* bottom-right quadrant */
+    g_params(cmd, 1, 0.5f, 0, 1);
+    g_quad(g, cmd, -1, -1, 1, 1);
+    lnv_gpu_cmd_set_viewport(cmd, 0, 0, 128, 128, 0, 1);
+    lnv_gpu_cmd_set_scissor(cmd, 16, 8, 40, 100);
+    g_params(cmd, 0, 0.5f, 1, 1);
+    g_quad(g, cmd, -1, -1, 1, 1);
+    lnv_gpu_cmd_end_render_pass(cmd);
+}
+
+/* Render into a texture, then sample it: catches upside-down render-to-texture paths (RHI §6). */
+static LnvGpuTexture g_rtt;
+
+static void scene_render_to_texture(GCtx *g, LnvGpuCommandBuffer *cmd)
+{
+    static const GVtx corner[3] = {{-1, 1, 0, 0}, {0, 1, 0, 0}, {-1, 0, 0, 0}};   /* top-left of the offscreen target */
+    g_pass(cmd, g_rtt, 0.1f, 0.1f, 0.3f, 1);
+    lnv_gpu_cmd_set_pipeline(cmd, g->color);
+    g_params(cmd, 1, 0, 0, 1);
+    g_draw(g, cmd, corner, 3);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    g_pass(cmd, g->rt, 0, 0, 0, 1);
+    lnv_gpu_cmd_set_pipeline(cmd, g->tex);
+    g_params(cmd, 1, 1, 1, 1);
+    g_bind_texture(cmd, g_rtt, g->nearest);
+    g_quad(g, cmd, -1, -1, 1, 1);
+    lnv_gpu_cmd_end_render_pass(cmd);
+}
+
+/* Render, read back, compare. Returns the pixels for extra checks (static buffer). */
+static const unsigned char *g_run(const char *name, GSceneFn fn, void (*prepare)(GCtx *), int line)
+{
+    static unsigned char px[G_SIZE * G_SIZE * 4];
+    GCtx g;
+    LnvGpuCommandBuffer *cmd = NULL;
+    char msg[512];
+    bool ok = false;
+    if (!g_init(&g)) {
+        lnv_test_failf(__FILE__, line, "%s: device setup failed: %s", name, lnv_context_last_error(g.ctx));
+        g_destroy(&g);
+        return NULL;
+    }
+    if (prepare != NULL) prepare(&g);
+    if (lnv_gpu_begin_frame(g.dev, NULL) == LNV_OK && lnv_gpu_acquire_command_buffer(g.dev, &cmd) == LNV_OK) {
+        fn(&g, cmd);
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, g.rt, NULL, g.rb, 0, G_PITCH);
+        ok = lnv_gpu_submit(g.dev, cmd) == LNV_OK;
+        ok = lnv_gpu_end_frame(g.dev) == LNV_OK && ok;
+        ok = ok && lnv_gpu_wait_idle(g.dev) == LNV_OK && lnv_gpu_buffer_read(g.dev, g.rb, 0, px, sizeof(px)) == LNV_OK;
+    }
+    if (!ok) {
+        lnv_test_failf(__FILE__, line, "%s: rendering failed: %s", name, lnv_context_last_error(g.ctx));
+    } else if (!golden_check(g.backend, name, px, G_SIZE, G_SIZE, msg, sizeof(msg))) {
+        lnv_test_failf(__FILE__, line, "%s: %s", name, msg);
+    }
+    lnv_gpu_texture_destroy(g.dev, g_scene_tex);
+    lnv_gpu_texture_destroy(g.dev, g_rtt);
+    g_scene_tex.id = 0;
+    g_rtt.id = 0;
+    g_destroy(&g);
+    return ok ? px : NULL;
+}
+
+static void prepare_checker(GCtx *g)
+{
+    static const unsigned char a[4] = {230, 60, 40, 255}, b[4] = {40, 120, 230, 255};
+    int i;
+    for (i = 0; i < 16; ++i) memcpy(g_checker + i * 4, (((i % 4) + (i / 4)) % 2) ? b : a, 4);
+    g_scene_tex = g_texture(g, 4, 4, LNV_GPU_TEXTURE_SAMPLED, g_checker);
+}
+
+static void prepare_gradient(GCtx *g)
+{
+    static const unsigned char px[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
+    g_scene_tex = g_texture(g, 2, 2, LNV_GPU_TEXTURE_SAMPLED, px);
+}
+
+static void prepare_rtt(GCtx *g)
+{
+    g_rtt = g_texture(g, 64, 64, LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED, NULL);
+}
+
+static void test_clear(void) { (void)g_run("clear", scene_clear, NULL, __LINE__); }
+static void test_triangles(void) { (void)g_run("triangles", scene_triangles, NULL, __LINE__); }
+static void test_texture_nearest(void) { (void)g_run("texture_nearest", scene_texture_nearest, prepare_checker, __LINE__); }
+static void test_texture_linear(void) { (void)g_run("texture_linear_tint", scene_texture_linear_tint, prepare_gradient, __LINE__); }
+static void test_blend(void) { (void)g_run("blend", scene_blend, NULL, __LINE__); }
+static void test_scissor_viewport(void) { (void)g_run("scissor_viewport", scene_scissor_viewport, NULL, __LINE__); }
+
+static void test_render_to_texture(void)
+{
+    const unsigned char *px = g_run("render_to_texture", scene_render_to_texture, prepare_rtt, __LINE__);
+    if (px == NULL) return;
+    /* Independent of the reference: the red corner must stay at the top-left. */
+    LNV_CHECK(px[(10u * G_SIZE + 10u) * 4u] == 255 && px[(10u * G_SIZE + 10u) * 4u + 2u] == 0);
+    LNV_CHECK(px[(117u * G_SIZE + 117u) * 4u] < 64 && px[(117u * G_SIZE + 117u) * 4u + 2u] > 64);
+}
+
+/* The comparison itself: a changed pixel beyond the allowance must fail, small noise must pass. */
+static void test_compare_rule(void)
+{
+    static unsigned char a[64 * 64 * 4], b[64 * 64 * 4];
+    GoldenStats s;
+    unsigned char *back = NULL;
+    uint32_t w = 0, h = 0, i;
+    char err[128];
+    for (i = 0; i < sizeof(a); ++i) a[i] = (unsigned char)(i * 7u);
+    memcpy(b, a, sizeof(a));
+    for (i = 0; i < 64u * 64u; i += 3u) b[i * 4u] = (unsigned char)(b[i * 4u] + 2u);   /* within tolerance */
+    s = golden_compare(a, b, 64, 64);
+    LNV_CHECK(s.differing == 0 && s.max_delta == 2 && s.allowed == 4);
+    for (i = 0; i < 4; ++i) b[(100u + i) * 4u + 1u] = (unsigned char)(b[(100u + i) * 4u + 1u] + 50u);
+    s = golden_compare(a, b, 64, 64);
+    LNV_CHECK(s.differing == 4 && s.differing <= s.allowed);   /* 4 of 4096 = 0.1%: still passes */
+    b[(200u) * 4u + 3u] = (unsigned char)(b[200u * 4u + 3u] + 3u);
+    s = golden_compare(a, b, 64, 64);
+    LNV_CHECK(s.differing == 5 && s.differing > s.allowed);
+    /* PNG round trip through the writer and the reader: a small image, and one whose data spans
+     * several 64 KiB stored deflate blocks */
+    golden_prepare_out_dir("selftest");
+    LNV_REQUIRE(golden_png_write(LNV_GOLDEN_OUT_DIR "/selftest/roundtrip.png", a, 64, 64));
+    LNV_REQUIRE(golden_png_read(LNV_GOLDEN_OUT_DIR "/selftest/roundtrip.png", &back, &w, &h, err, sizeof(err)));
+    LNV_CHECK(w == 64 && h == 64 && memcmp(back, a, sizeof(a)) == 0);
+    free(back);
+    {
+        static unsigned char big[300 * 100 * 4];
+        for (i = 0; i < sizeof(big); ++i) big[i] = (unsigned char)(i * 13u + (i >> 9));
+        LNV_REQUIRE(golden_png_write(LNV_GOLDEN_OUT_DIR "/selftest/big.png", big, 300, 100));   /* 120 KB of rows */
+        back = NULL;
+        LNV_REQUIRE(golden_png_read(LNV_GOLDEN_OUT_DIR "/selftest/big.png", &back, &w, &h, err, sizeof(err)));
+        LNV_CHECK(w == 300 && h == 100 && memcmp(back, big, sizeof(big)) == 0);
+        free(back);
+    }
+    LNV_CHECK(!golden_png_read(LNV_GOLDEN_OUT_DIR "/selftest/missing.png", &back, &w, &h, err, sizeof(err)));
+}
+
+LNV_TEST_SUITE(golden_d3d11) = {
+    {"golden.compare_rule", test_compare_rule},
+    {"golden.d3d11.clear", test_clear},
+    {"golden.d3d11.triangles", test_triangles},
+    {"golden.d3d11.texture_nearest", test_texture_nearest},
+    {"golden.d3d11.texture_linear_tint", test_texture_linear},
+    {"golden.d3d11.blend", test_blend},
+    {"golden.d3d11.scissor_viewport", test_scissor_viewport},
+    {"golden.d3d11.render_to_texture", test_render_to_texture},
+};
+LNV_TEST_SUITE_COUNT(golden_d3d11);
