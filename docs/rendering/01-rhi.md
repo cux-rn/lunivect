@@ -133,9 +133,9 @@ LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *dev);
 - `code` 是 UTF-8 源码，`code_size` 不含其后的 NUL。入口函数名在 MSL 里可能被改（例如 `main` 会变成 `main0`）；访问函数会按格式给出正确的 `entry_point`。
 
 **验证范围**：
-- SPIR-V 经 DXC 自带的校验器检查；绑定、位置号、布局由 shaderc 自查。
-- 没有在 Vulkan 驱动上运行（Vulkan 后端尚未实现，GPU-03）。
-- MSL 没有经过 Metal 编译器（没有 macOS 环境）。见 KNOWN_ISSUES KI-019。
+- SPIR-V：DXC 自带校验器检查改写前的模块；Linux CI 用 `spirv-val` 检查入库的最终模块；绑定、位置号、布局由 shaderc 自查。
+- MSL：macOS CI（`shaders-macos.yml`）用 `xcrun metal -std=macos-metal2.1` 编译入库的源码。为控制计费，只在着色器相关路径变化时运行。
+- 两者都没有在 Vulkan 驱动或 Metal 设备上运行过，后端尚未实现。见 KNOWN_ISSUES KI-019。
 
 ## 5. 交换链、色彩与呈现
 

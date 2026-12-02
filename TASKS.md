@@ -44,7 +44,7 @@
 | T1-GPU-01 | RHI 公共层 | CORE-09 | done（PR #3，CI） |
 | T1-GPU-02 | D3D11 后端 | GPU-01, GPU-04 | in progress（主体 done：PR #4，CI；资源重建、纹理导入未做） |
 | T1-GPU-03 | Vulkan 后端 | GPU-01, GPU-04 | not started |
-| T1-GPU-04 | 着色器工具 shaderc | DEP-01 | in progress（Claude，2026-12-02，负责人指派；DXBC done：PR #5，CI；SPIR-V/MSL 输出与 spirv-val 校验在分支 `claude/T1-GPU-04-spirv-msl`；验收还差 MSL 的 Metal 编译检查，需要 macOS runner，KI-019） |
+| T1-GPU-04 | 着色器工具 shaderc | DEP-01 | done（PR #5、#6，CI：DXBC 由 fxc 生成并在 D3D11 上运行，SPIR-V 经 spirv-val，MSL 经 Metal 编译器；生成物不一致时 CI 失败。未在 Vulkan/Metal 上运行，见 KI-019） |
 | T1-GPU-05 | Golden 测试框架 | GPU-02 或 GPU-03 | done（PR #5，CI：D3D11 7 个场景；Vulkan 参考图随 GPU-03） |
 | T1-APP-01 | App 模块最小版 + 示例 | PLAT-01, GPU-02, GPU-03 | not started |
 | T1-BENCH-01 | 基准框架 | APP-01 | not started |

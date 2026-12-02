@@ -46,7 +46,8 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
   - DXC 与 SPIRV-Cross：版本锁定在 `tools/shaderc/toolchain.json`。用 `python tools/shaderc/fetch_toolchain.py --dest <目录>` 安装，再设置它打印的 `LNV_DXC`、`LNV_SPIRV_CROSS`。
 - CI 中：
   - Windows（msvc-debug）安装并缓存这套工具，重新生成后比对；
-  - Linux 的仓库检查用 `spirv-val` 校验入库的 SPIR-V（`tools/shaderc/validate.py`）。
+  - Linux 的仓库检查用 `spirv-val` 校验入库的 SPIR-V（`tools/shaderc/validate.py`）；
+  - macOS 工作流 `shaders-macos.yml` 用 `xcrun metal` 编译入库的 MSL。为控制计费，它只在 `**/shaders/**`、`tools/shaderc/**` 或该工作流变化时运行（负责人决定，2026-12-03）。
 
 ## 2. 测试体系
 

@@ -4,7 +4,7 @@
 
 ---
 
-## 2026-12-02 · Claude · 着色器工具 T1-GPU-04：SPIR-V 与 MSL（分支 `claude/T1-GPU-04-spirv-msl`）
+## 2026-12-02/03 · Claude · 着色器工具 T1-GPU-04：SPIR-V 与 MSL（分支 `claude/T1-GPU-04-spirv-msl`，PR #6）
 
 ### 先说明
 - PR #5（DXBC 与 Golden）已在 CI 11/11 通过后合并。
@@ -42,14 +42,15 @@
   - 用 spirv-cross 输出的 Vulkan GLSL 视图核对 set/binding。
 - `fetch_toolchain.py` 在本机完整跑过：下载、校验、克隆、编译；第二次运行复用已安装的工具；清单变化后自动重装。
 - 生成结果与手工安装的同版本工具产出的逐字节相同。
-- `spirv-val` 本机没有，由 Linux CI 运行，结果见 PR。
+- CI（PR #6，12/12 通过）：
+  - Linux：`spirv-val`（SPIRV-Tools v2025.1）校验 4 个 SPIR-V 模块；
+  - Windows：用 CI 上编出的工具重新生成，与入库文件逐字节一致；端到端自测运行，没有跳过；
+  - macOS：负责人同意后新增 `shaders-macos.yml`，用 Xcode 26.6 的 Metal 编译器（32023.883，无需另装组件）编译 4 个 MSL，零警告，耗时约 13 秒。
 
 ### 遗留
-- **MSL 没有经过 Metal 编译器**（KI-019）。任务书 GPU-04 的验收要求"三种输出均可被对应编译器接受"，所以 GPU-04 仍是 in progress。
-  - 补上需要一个 macOS CI job：`python tools/shaderc/validate.py <头文件> --metal`。这条路径也没运行过；
-  - 私有仓库的 macOS 分钟按 10 倍计费，加不加由负责人决定。我建议只在着色器相关路径变化时运行。
-- SPIR-V 没有在 Vulkan 驱动上运行过（随 GPU-03）。
-- 新登记 KI-019、KI-020。
+- 生成的着色器没有在 Vulkan 驱动或 Metal 设备上运行过（KI-019，随 GPU-03 与 Metal 后端）。
+- macOS 任务只在 `**/shaders/**`、`tools/shaderc/**` 或该工作流变化时运行（负责人决定，控制计费）。
+- 新登记 KI-019（部分解决）、KI-020。
 - 本机工具装在 `D:\Tool\shaderc-toolchain`（开发机路径，不进仓库）。
 
 ### 待架构决定（暂定，Metal 后端开工时确认）

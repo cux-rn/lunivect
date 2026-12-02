@@ -3,7 +3,7 @@
 > 规则：只使用 `not started` / `in progress` / `implemented (untested on X)` / `done (CI)` / `blocked (原因)` / `not planned (1.0)`。
 > Phase 1 起由 `T1-DOC-01` 的脚本与代码中的 `LNV_ERR_NOT_IMPLEMENTED` 自动核对。
 
-更新：2026-12-02（着色器工具 SPIR-V/MSL，分支 `claude/T1-GPU-04-spirv-msl`；DXBC 与 Golden 已随 PR #5 合并）。
+更新：2026-12-03（着色器工具 SPIR-V/MSL，PR #6；DXBC 与 Golden 已随 PR #5 合并）。
 - **done (CI)**：在 CI 的 Windows x64（MSVC Debug/Release/ASan、clang-cl）与 Linux x64（gcc Release、clang Debug、ASan+UBSan、TSan）全部配置中通过。
 - **本机**：Windows 11 x64，MSVC 19.44 与 clang-cl 21 的四种配置。
 - **ARM64、macOS 未在 CI 中运行**（KNOWN_ISSUES KI-010）。Android arm64 只在 CI 中交叉编译，没有在设备上运行。
@@ -45,7 +45,7 @@
 | GPU | Vulkan 后端 | not started（T1-GPU-03） | 1 |
 | GPU | 设备丢失后重建资源 | not started：D3D11 只做了检测（`LNV_ERR_DEVICE_LOST`），没有强制移除的测试 | 1 |
 | GPU | 着色器工具 `tools/shaderc`：HLSL → DXBC（fxc）、DXBC 反射（RDEF/ISGN）→ 带 `slot` 的绑定声明、`TEXCOORD<location>` 规则、确定性生成头文件、Windows CI 重新生成比对 | done（PR #5，CI） | 1 |
-| GPU | 着色器工具：SPIR-V 1.3（DXC 1.9.2609）与 MSL 2.1（SPIRV-Cross）输出；编译器版本锁定与安装脚本 `fetch_toolchain.py`；DXC 与 FXC 寄存器互相核对；改写 set/binding；cbuffer 偏移、顶点输入位置号、跨阶段位置号检查 | implemented（本机：自测 23 项，含 3 个真实编译器端到端；生成结果确定；待本 PR CI 运行 spirv-val）。**SPIR-V 未在 Vulkan 驱动上运行**（GPU-03 未做）；**MSL 未经 Metal 编译器检查**（没有 macOS，KI-019） | 1 / 2 |
+| GPU | 着色器工具：SPIR-V 1.3（DXC 1.9.2609）与 MSL 2.1（SPIRV-Cross）输出；编译器版本锁定与安装脚本 `fetch_toolchain.py`；DXC 与 FXC 寄存器互相核对；改写 set/binding；cbuffer 偏移、顶点输入位置号、跨阶段位置号检查 | done（PR #6，CI）：Windows 重新生成并比对；Linux 上 spirv-val 校验 SPIR-V；macOS 上 Metal 编译器（Xcode 26.6）编译 MSL，该任务只在着色器相关路径变化时运行。**未在 Vulkan 驱动或 Metal 设备上运行**（KI-019） | 1 / 2 |
 | GPU | Golden 测试框架 T1-GPU-05：离屏渲染 → 回读 → 按 ±2/255、≤0.1% 规则比较 → 失败时输出实际图与差异图（CI 上传）；参考图按后端存放；更新脚本 | done（PR #5，CI：Windows 4 种配置在 WARP 上通过） | 1 |
 | GPU | Metal | not started | 2 |
 | GPU | D3D12 | not started（待定） | 6 |
