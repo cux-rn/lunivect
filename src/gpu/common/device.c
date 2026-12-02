@@ -38,8 +38,12 @@ LnvResult lnv_gpu_backend_result_(LnvGpuDevice *dev, LnvResult r, const char *wh
     if (r == LNV_ERR_DEVICE_LOST) dev->lost = true;
     detail = lnv_context_last_error(dev->ctx);
     if (detail[0] != '\0') {   /* the backend explained it (the slot was cleared before the call) */
+        /* Copy first: failing rewrites the slot `detail` points into. Truncation is intended. */
         char copy[256];
-        (void)snprintf(copy, sizeof(copy), "%s", detail);
+        size_t n = strlen(detail);
+        if (n > sizeof(copy) - 1u) n = sizeof(copy) - 1u;
+        memcpy(copy, detail, n);
+        copy[n] = '\0';
         return lnv_gpu_fail_(dev, r, "%s: %s", what, copy);
     }
     return lnv_gpu_fail_(dev, r, "%s: the %s backend reported %s", what, dev->be->name, lnv_result_name(r));
