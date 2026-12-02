@@ -8,4 +8,7 @@ endif()
 include("${CMAKE_CURRENT_LIST_DIR}/LunivectTargets.cmake")
 
 set(Lunivect_Core_FOUND TRUE)
+if(TARGET Lunivect::GPU)
+    set(Lunivect_GPU_FOUND TRUE)
+endif()
 check_required_components(Lunivect)

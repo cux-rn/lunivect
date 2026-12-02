@@ -1,0 +1,729 @@
+/*
+ * Lunivect GPU - device, frames, deferred destruction, per-frame upload memory, submission.
+ * SPDX-License-Identifier: MIT
+ */
+#include "gpu_internal.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* ==== Errors and entry checks ====================================================================== */
+
+LnvResult lnv_gpu_failv_(const LnvGpuDevice *dev, LnvResult r, const char *fmt, va_list args)
+{
+    char msg[384];
+    int n = vsnprintf(msg, sizeof(msg), fmt, args);
+    if (n < 0) msg[0] = '\0';
+    return lnv_context_fail(dev->ctx, r, "%s", msg);
+}
+
+LnvResult lnv_gpu_fail_(const LnvGpuDevice *dev, LnvResult r, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    r = lnv_gpu_failv_(dev, r, fmt, args);
+    va_end(args);
+    return r;
+}
+
+LnvResult lnv_gpu_backend_result_(LnvGpuDevice *dev, LnvResult r, const char *what)
+{
+    if (r == LNV_OK) return LNV_OK;
+    if (r == LNV_ERR_DEVICE_LOST) dev->lost = true;
+    return lnv_gpu_fail_(dev, r, "%s: the %s backend reported %s", what, dev->be->name, lnv_result_name(r));
+}
+
+LnvResult lnv_gpu_enter_(const LnvGpuDevice *dev, const char *fn)
+{
+    if (lnv_context_check_thread(dev->ctx) != LNV_OK) {
+        return lnv_gpu_fail_(dev, LNV_ERR_WRONG_THREAD, "%s: called from a thread that does not own the device", fn);
+    }
+    if (dev->lost) return lnv_gpu_fail_(dev, LNV_ERR_DEVICE_LOST, "%s: the device is lost", fn);
+    return LNV_OK;
+}
+
+void lnv_gpu_copy_name_(char *dst, const char *src)
+{
+    size_t n = 0;
+    if (src != NULL) {
+        while (n < LNV_GPU_DEBUG_NAME_MAX - 1u && src[n] != '\0') ++n;
+        memcpy(dst, src, n);
+    }
+    dst[n] = '\0';
+}
+
+/* ==== Completion tracking and deferred destruction ===================================================== */
+
+uint64_t lnv_gpu_retire_frame_(const LnvGpuDevice *dev)
+{
+    return dev->in_frame ? dev->frame : dev->last_ended;
+}
+
+void lnv_gpu_release_native_(LnvGpuDevice *dev, LnvGpuObjectType type, LnvGpuNative native)
+{
+    const LnvGpuBackendInterface *be = dev->be;
+    if (native == 0) return;
+    switch (type) {
+    case LNV_GPU_OBJECT_BUFFER: be->buffer_destroy(dev->be_self, native); break;
+    case LNV_GPU_OBJECT_TEXTURE: be->texture_destroy(dev->be_self, native); break;
+    case LNV_GPU_OBJECT_SAMPLER: be->sampler_destroy(dev->be_self, native); break;
+    case LNV_GPU_OBJECT_SHADER: be->shader_destroy(dev->be_self, native); break;
+    case LNV_GPU_OBJECT_PIPELINE: be->pipeline_destroy(dev->be_self, native); break;
+    case LNV_GPU_OBJECT_SWAPCHAIN:
+        if (be->swapchain_destroy != NULL) be->swapchain_destroy(dev->be_self, native);
+        break;
+    default: LNV_ASSERT(0); break;
+    }
+}
+
+void lnv_gpu_update_completed_(LnvGpuDevice *dev)
+{
+    uint64_t c = dev->completed;
+    if (dev->lost) {
+        c = dev->last_ended;   /* nothing will run any more */
+    } else if (dev->be->completed_frame != NULL) {
+        uint64_t b = dev->be->completed_frame(dev->be_self);
+        if (b > c) c = b;
+    } else if (dev->host_completed > c) {
+        c = dev->host_completed;
+    }
+    if (c > dev->last_ended) c = dev->last_ended;
+    dev->completed = c;
+}
+
+/* Release retired objects whose frame has completed. */
+static void lnv_gpu_collect_(LnvGpuDevice *dev)
+{
+    size_t count;
+    lnv_gpu_update_completed_(dev);
+    count = dev->retired.count;
+    while (dev->retired_head < count) {
+        const LnvGpuRetired_ *e = LNV_VEC_AT(&dev->retired, LnvGpuRetired_, dev->retired_head);
+        if (e->frame > dev->completed) break;
+        lnv_gpu_release_native_(dev, e->type, e->native);
+        dev->retired_head++;
+    }
+    if (dev->retired_head == count) {
+        lnv_vec_clear(&dev->retired);
+        dev->retired_head = 0;
+    } else if (dev->retired_head >= 64u && dev->retired_head * 2u >= count) {
+        size_t keep = count - dev->retired_head;
+        memmove(dev->retired.data, LNV_VEC_AT(&dev->retired, LnvGpuRetired_, dev->retired_head),
+                keep * sizeof(LnvGpuRetired_));
+        dev->retired.count = keep;
+        dev->retired_head = 0;
+    }
+}
+
+/* Block until `frame` has completed. LNV_ERR_BUSY: completion is host-reported and not there yet. */
+static LnvResult lnv_gpu_wait_frame_(LnvGpuDevice *dev, uint64_t frame)
+{
+    LnvResult r;
+    lnv_gpu_update_completed_(dev);
+    if (dev->completed >= frame || dev->lost) return LNV_OK;
+    if (dev->be->wait_frame == NULL) return LNV_ERR_BUSY;
+    r = dev->be->wait_frame(dev->be_self, frame);
+    if (r != LNV_OK) return lnv_gpu_backend_result_(dev, r, "wait for frame");
+    lnv_gpu_update_completed_(dev);
+    if (dev->completed < frame) dev->completed = frame;   /* the backend promised completion */
+    return LNV_OK;
+}
+
+void lnv_gpu_retire_(LnvGpuDevice *dev, LnvGpuObjectType type, LnvGpuNative native)
+{
+    LnvGpuRetired_ e;
+    if (native == 0) return;
+    e.frame = lnv_gpu_retire_frame_(dev);
+    e.type = type;
+    e.native = native;
+    if (e.frame <= dev->completed || dev->lost) {
+        lnv_gpu_release_native_(dev, type, native);
+        return;
+    }
+    if (lnv_vec_push(&dev->retired, &e) == LNV_OK) return;
+    /* Out of memory for the queue: releasing now could free an object the GPU still reads. */
+    if (lnv_gpu_wait_frame_(dev, e.frame) == LNV_OK) {
+        lnv_gpu_release_native_(dev, type, native);
+    } else {
+        LNV_LOG_ERRORF(dev->ctx, "gpu", "out of memory while retiring a GPU object; it is leaked");
+    }
+}
+
+/* ==== Per-frame upload memory ============================================================================ */
+
+static uint64_t lnv_gpu_next_pow2_u64_(uint64_t v)
+{
+    uint64_t p = 1;
+    while (p < v && p < ((uint64_t)1 << 62)) p <<= 1;
+    return p;
+}
+
+static void lnv_gpu_upload_release_chunk_(LnvGpuDevice *dev, LnvGpuUploadChunk_ *c)
+{
+    (void)lnv_handle_table_release(&dev->buffers, c->handle.id);
+    dev->be->buffer_destroy(dev->be_self, c->native);
+}
+
+/* The slot's previous frame has completed: reuse its memory. */
+static void lnv_gpu_upload_reset_slot_(LnvGpuDevice *dev, LnvGpuUploadSlot_ *slot)
+{
+    size_t i, n = slot->chunks.count;
+    uint64_t total = 0;
+    if (n == 0) return;
+    if (n == 1u) {
+        LnvGpuUploadChunk_ *c = LNV_VEC_AT(&slot->chunks, LnvGpuUploadChunk_, 0);
+        c->used = c->flushed = 0;
+        return;
+    }
+    /* The frame outgrew one chunk: replace the chunks by one large enough for that demand. */
+    for (i = 0; i < n; ++i) {
+        LnvGpuUploadChunk_ *c = LNV_VEC_AT(&slot->chunks, LnvGpuUploadChunk_, i);
+        total += c->used;
+        lnv_gpu_upload_release_chunk_(dev, c);
+    }
+    lnv_vec_clear(&slot->chunks);
+    total = lnv_gpu_next_pow2_u64_(total);
+    if (total > LNV_GPU_UPLOAD_MAX_ALLOC) total = LNV_GPU_UPLOAD_MAX_ALLOC;
+    if (total > slot->next_capacity) slot->next_capacity = total;
+}
+
+LnvResult lnv_gpu_upload_alloc_(LnvGpuDevice *dev, uint64_t size, uint64_t align, LnvGpuUploadChunk_ **out_chunk,
+                                uint64_t *out_offset)
+{
+    LnvGpuUploadSlot_ *slot = &dev->slots[dev->frame % dev->frames_in_flight];
+    LnvGpuUploadChunk_ nc, *c;
+    LnvGpuBufferRec_ *rec;
+    void *payload = NULL, *mapped = NULL;
+    uint64_t id = 0, cap;
+    LnvResult r;
+    LNV_ASSERT(dev->in_frame && size != 0 && size <= LNV_GPU_UPLOAD_MAX_ALLOC);
+    if (slot->chunks.count != 0) {
+        uint64_t off;
+        c = LNV_VEC_AT(&slot->chunks, LnvGpuUploadChunk_, slot->chunks.count - 1u);
+        off = (c->used + align - 1u) & ~(align - 1u);
+        if (off >= c->used && off <= c->capacity && size <= c->capacity - off) {
+            c->used = off + size;
+            *out_chunk = c;
+            *out_offset = off;
+            return LNV_OK;
+        }
+    }
+    cap = slot->next_capacity;
+    if (cap < size) cap = lnv_gpu_next_pow2_u64_(size);
+    memset(&nc, 0, sizeof(nc));
+    r = dev->be->upload_buffer_create(dev->be_self, cap, &nc.native, &mapped);
+    if (r != LNV_OK) return lnv_gpu_backend_result_(dev, r, "create upload memory");
+    if (nc.native == 0 || mapped == NULL) {
+        if (nc.native != 0) dev->be->buffer_destroy(dev->be_self, nc.native);
+        return lnv_gpu_fail_(dev, LNV_ERR_INVALID_DATA, "upload memory: backend returned no buffer or mapping");
+    }
+    r = lnv_handle_table_create(&dev->buffers, &id, &payload);
+    if (r != LNV_OK) {
+        dev->be->buffer_destroy(dev->be_self, nc.native);
+        return lnv_gpu_fail_(dev, r, "upload memory: %s", lnv_result_description(r));
+    }
+    rec = (LnvGpuBufferRec_ *)payload;
+    memset(rec, 0, sizeof(*rec));
+    rec->native = nc.native;
+    rec->desc.size = (uint32_t)sizeof(LnvGpuBufferDesc);
+    rec->desc.byte_size = cap;
+    rec->desc.usage = LNV_GPU_BUFFER_VERTEX | LNV_GPU_BUFFER_INDEX | LNV_GPU_BUFFER_UNIFORM | LNV_GPU_BUFFER_COPY_SRC;
+    rec->desc.memory = LNV_GPU_MEMORY_UPLOAD;
+    rec->flags = LNV_GPU_REC_INTERNAL;
+    lnv_gpu_copy_name_(rec->name, "lnv-upload");
+    rec->desc.debug_name = rec->name;
+    if (dev->be->set_debug_name != NULL) dev->be->set_debug_name(dev->be_self, LNV_GPU_OBJECT_BUFFER, nc.native, rec->name);
+    nc.handle.id = id;
+    nc.cpu = (unsigned char *)mapped;
+    nc.capacity = cap;
+    nc.used = size;
+    if (lnv_vec_push(&slot->chunks, &nc) != LNV_OK) {
+        lnv_gpu_upload_release_chunk_(dev, &nc);
+        return lnv_gpu_fail_(dev, LNV_ERR_OUT_OF_MEMORY, "upload memory: out of memory");
+    }
+    *out_chunk = LNV_VEC_AT(&slot->chunks, LnvGpuUploadChunk_, slot->chunks.count - 1u);
+    *out_offset = 0;
+    return LNV_OK;
+}
+
+static void lnv_gpu_upload_flush_(LnvGpuDevice *dev)
+{
+    LnvGpuUploadSlot_ *slot = &dev->slots[dev->frame % dev->frames_in_flight];
+    size_t i;
+    for (i = 0; i < slot->chunks.count; ++i) {
+        LnvGpuUploadChunk_ *c = LNV_VEC_AT(&slot->chunks, LnvGpuUploadChunk_, i);
+        if (c->used > c->flushed) {
+            if (dev->be->upload_flush != NULL) dev->be->upload_flush(dev->be_self, c->native, c->flushed, c->used - c->flushed);
+            c->flushed = c->used;
+        }
+    }
+}
+
+LnvResult lnv_gpu_frame_alloc(LnvGpuDevice *device, uint64_t size, uint32_t align, LnvGpuTransient *out)
+{
+    LnvGpuUploadChunk_ *chunk = NULL;
+    uint64_t off = 0;
+    LnvResult r;
+    LNV_VERIFY_ARG(out != NULL);
+    memset(out, 0, sizeof(*out));
+    LNV_VERIFY_ARG(device != NULL);
+    r = lnv_gpu_enter_(device, "lnv_gpu_frame_alloc");
+    if (r != LNV_OK) return r;
+    if (!device->in_frame) return lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "lnv_gpu_frame_alloc: no open frame");
+    if (size == 0) return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "lnv_gpu_frame_alloc: size is 0");
+    if (size > LNV_GPU_UPLOAD_MAX_ALLOC) {
+        return lnv_gpu_fail_(device, LNV_ERR_LIMIT_EXCEEDED, "lnv_gpu_frame_alloc: %llu bytes exceeds the 256 MiB limit",
+                             (unsigned long long)size);
+    }
+    if (align == 0) align = 16;
+    if ((align & (align - 1u)) != 0 || align > 256u) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "lnv_gpu_frame_alloc: align %u is not a power of two <= 256",
+                             (unsigned)align);
+    }
+    r = lnv_gpu_upload_alloc_(device, size, align, &chunk, &off);
+    if (r != LNV_OK) return r;
+    out->buffer = chunk->handle;
+    out->offset = off;
+    out->data = chunk->cpu + off;
+    if (device->diag_upload_bytes != 0) lnv_diag_counter_add(device->ctx, device->diag_upload_bytes, size);
+    return LNV_OK;
+}
+
+/* ==== Device creation ===================================================================================== */
+
+static LnvResult lnv_gpu_read_device_desc_(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDeviceDesc *out)
+{
+    *out = lnv_gpu_device_desc_default();
+    if (desc == NULL) return LNV_OK;
+    if (!LNV_DESC_HAS(desc, LnvGpuDeviceDesc, backend)) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_gpu_device_create: desc->size %u is too small",
+                                (unsigned)desc->size);
+    }
+    out->backend = desc->backend;
+    if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, flags)) out->flags = desc->flags;
+    if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, frames_in_flight)) out->frames_in_flight = desc->frames_in_flight;
+    if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, upload_ring_size)) out->upload_ring_size = desc->upload_ring_size;
+    if (out->flags & ~(LNV_GPU_DEVICE_DEBUG | LNV_GPU_DEVICE_PREFER_LOW_POWER | LNV_GPU_DEVICE_REQUIRE_HARDWARE)) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_gpu_device_create: unknown flags 0x%x",
+                                (unsigned)out->flags);
+    }
+    if (out->frames_in_flight > LNV_GPU_MAX_FRAMES_IN_FLIGHT) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_gpu_device_create: frames_in_flight %u is not in 1..%u",
+                                (unsigned)out->frames_in_flight, (unsigned)LNV_GPU_MAX_FRAMES_IN_FLIGHT);
+    }
+    if ((uint64_t)out->upload_ring_size > LNV_GPU_UPLOAD_MAX_ALLOC) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_gpu_device_create: upload_ring_size exceeds 256 MiB");
+    }
+    return LNV_OK;
+}
+
+static bool lnv_gpu_backend_available_(LnvGpuBackend b)
+{
+    switch (b) {
+#if defined(LNV_PLATFORM_WINDOWS)
+    case LNV_GPU_BACKEND_D3D11:
+    case LNV_GPU_BACKEND_D3D12:
+#endif
+#if defined(LNV_PLATFORM_APPLE)
+    case LNV_GPU_BACKEND_METAL:
+#endif
+#if defined(LNV_PLATFORM_WINDOWS) || defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID) || defined(LNV_PLATFORM_APPLE)
+    case LNV_GPU_BACKEND_VULKAN:
+#endif
+        return true;
+    default: return false;
+    }
+}
+
+LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device)
+{
+    LnvGpuDeviceDesc d;
+    LnvResult r;
+    LNV_VERIFY_ARG(out_device != NULL);
+    *out_device = NULL;
+    LNV_VERIFY_ARG(ctx != NULL);
+    if (lnv_context_check_thread(ctx) != LNV_OK) {
+        return lnv_context_fail(ctx, LNV_ERR_WRONG_THREAD, "lnv_gpu_device_create: not the context's owner thread");
+    }
+    r = lnv_gpu_read_device_desc_(ctx, desc, &d);
+    if (r != LNV_OK) return r;
+    switch (d.backend) {
+    case LNV_GPU_BACKEND_AUTO:
+        return lnv_context_fail(ctx, LNV_ERR_NOT_IMPLEMENTED,
+                                "lnv_gpu_device_create: no GPU backend is compiled into this build yet "
+                                "(D3D11: T1-GPU-02, Vulkan: T1-GPU-03)");
+    case LNV_GPU_BACKEND_D3D11:
+    case LNV_GPU_BACKEND_VULKAN:
+    case LNV_GPU_BACKEND_METAL:
+    case LNV_GPU_BACKEND_D3D12:
+        if (!lnv_gpu_backend_available_(d.backend)) {
+            return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "lnv_gpu_device_create: %s is not available on this platform",
+                                    lnv_gpu_backend_name(d.backend));
+        }
+        return lnv_context_fail(ctx, LNV_ERR_NOT_IMPLEMENTED,
+                                "lnv_gpu_device_create: the %s backend is not implemented yet (docs/status/feature-matrix.md)",
+                                lnv_gpu_backend_name(d.backend));
+    case LNV_GPU_BACKEND_CUSTOM:
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_gpu_device_create: custom backends are created with lnv_gpu_device_create_custom");
+    default:
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_gpu_device_create: unknown backend %u",
+                                (unsigned)d.backend);
+    }
+}
+
+static LnvResult lnv_gpu_check_backend_(LnvContext *ctx, const LnvGpuBackendInterface *be, const LnvGpuCaps *caps)
+{
+    const char *missing = NULL;
+    bool any_sc, all_sc;
+    if (be->size < sizeof(LnvGpuBackendInterface)) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend interface size %u is smaller than this library's %u",
+                                (unsigned)be->size, (unsigned)sizeof(LnvGpuBackendInterface));
+    }
+    if (be->destroy == NULL) missing = "destroy";
+    else if (be->caps == NULL) missing = "caps";
+    else if (be->buffer_create == NULL) missing = "buffer_create";
+    else if (be->upload_buffer_create == NULL) missing = "upload_buffer_create";
+    else if (be->buffer_destroy == NULL) missing = "buffer_destroy";
+    else if (be->buffer_read == NULL) missing = "buffer_read";
+    else if (be->texture_create == NULL) missing = "texture_create";
+    else if (be->texture_destroy == NULL) missing = "texture_destroy";
+    else if (be->sampler_create == NULL) missing = "sampler_create";
+    else if (be->sampler_destroy == NULL) missing = "sampler_destroy";
+    else if (be->shader_create == NULL) missing = "shader_create";
+    else if (be->shader_destroy == NULL) missing = "shader_destroy";
+    else if (be->pipeline_create == NULL) missing = "pipeline_create";
+    else if (be->pipeline_destroy == NULL) missing = "pipeline_destroy";
+    else if (be->execute == NULL) missing = "execute";
+    else if (be->end_frame == NULL) missing = "end_frame";
+    if (missing != NULL) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend interface: required member %s is NULL", missing);
+    }
+    if ((be->completed_frame == NULL) != (be->wait_frame == NULL)) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend interface: completed_frame and wait_frame go together");
+    }
+    any_sc = be->swapchain_create || be->swapchain_destroy || be->swapchain_resize || be->swapchain_acquire ||
+             be->swapchain_present;
+    all_sc = be->swapchain_create && be->swapchain_destroy && be->swapchain_resize && be->swapchain_acquire &&
+             be->swapchain_present;
+    if (any_sc && !all_sc) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend interface: swapchain members are all or nothing");
+    }
+    if (caps->shader_format == LNV_GPU_SHADER_NONE || caps->shader_format >= LNV_GPU_SHADER_FORMAT_COUNT) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend caps: invalid shader_format %u",
+                                (unsigned)caps->shader_format);
+    }
+    if (caps->max_texture_2d == 0) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend caps: max_texture_2d is 0");
+    }
+    if (caps->uniform_offset_alignment == 0 || caps->uniform_offset_alignment > 256u ||
+        (caps->uniform_offset_alignment & (caps->uniform_offset_alignment - 1u)) != 0) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "backend caps: uniform_offset_alignment %u is not a power of two <= 256",
+                                (unsigned)caps->uniform_offset_alignment);
+    }
+    if (all_sc && !(caps->present_modes & (1u << LNV_GPU_PRESENT_FIFO))) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend caps: FIFO presentation must be supported");
+    }
+    return LNV_OK;
+}
+
+static void lnv_gpu_device_free_(LnvGpuDevice *dev)
+{
+    uint32_t i;
+    lnv_handle_table_destroy(&dev->buffers);
+    lnv_handle_table_destroy(&dev->textures);
+    lnv_handle_table_destroy(&dev->samplers);
+    lnv_handle_table_destroy(&dev->shaders);
+    lnv_handle_table_destroy(&dev->pipelines);
+    for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) lnv_vec_destroy(&dev->slots[i].chunks);
+    for (i = 0; i < LNV_GPU_MAX_COMMAND_BUFFERS; ++i) lnv_vec_destroy(&dev->cmd_pool[i].cmds);
+    lnv_vec_destroy(&dev->retired);
+    lnv_vec_destroy(&dev->pending);
+    lnv_vec_destroy(&dev->scratch);
+    lnv_arena_destroy(&dev->frame_arena);
+    lnv_free(dev->allocator, dev, sizeof(LnvGpuDevice), LNV_ALIGNOF(LnvGpuDevice));
+}
+
+#define LNV_GPU_MAX_HANDLES (1u << 20)
+
+LnvResult lnv_gpu_device_create_custom(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const LnvGpuBackendInterface *backend,
+                                       void *backend_self, LnvGpuDevice **out_device)
+{
+    LnvGpuDeviceDesc d;
+    LnvGpuCaps caps;
+    LnvGpuDevice *dev;
+    const LnvAllocator *a;
+    LnvResult r;
+    uint32_t i;
+    LNV_VERIFY_ARG(out_device != NULL);
+    *out_device = NULL;
+    LNV_VERIFY_ARG(ctx != NULL && backend != NULL);
+    if (lnv_context_check_thread(ctx) != LNV_OK) {
+        return lnv_context_fail(ctx, LNV_ERR_WRONG_THREAD, "lnv_gpu_device_create_custom: not the context's owner thread");
+    }
+    r = lnv_gpu_read_device_desc_(ctx, desc, &d);
+    if (r != LNV_OK) return r;
+    memset(&caps, 0, sizeof(caps));
+    if (backend->size >= sizeof(LnvGpuBackendInterface) && backend->caps != NULL) backend->caps(backend_self, &caps);
+    r = lnv_gpu_check_backend_(ctx, backend, &caps);
+    if (r != LNV_OK) return r;
+    if (caps.max_texture_2d > LNV_GPU_TEXTURE_SIZE_LIMIT) caps.max_texture_2d = LNV_GPU_TEXTURE_SIZE_LIMIT;
+    caps.backend = backend->kind;
+    if (backend->swapchain_create == NULL) caps.present_modes = 0;
+
+    a = lnv_context_allocator(ctx);
+    dev = (LnvGpuDevice *)lnv_alloc(a, sizeof(LnvGpuDevice), LNV_ALIGNOF(LnvGpuDevice));
+    if (dev == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "lnv_gpu_device_create_custom: out of memory");
+    memset(dev, 0, sizeof(*dev));
+    dev->ctx = ctx;
+    dev->allocator = a;
+    dev->be = backend;
+    dev->be_self = backend_self;
+    dev->caps = caps;
+    dev->frames_in_flight = d.frames_in_flight != 0 ? d.frames_in_flight : 2u;
+    dev->ring_size = d.upload_ring_size != 0 ? (uint64_t)d.upload_ring_size : LNV_GPU_UPLOAD_DEFAULT_RING;
+
+    r = lnv_handle_table_init(&dev->buffers, a, sizeof(LnvGpuBufferRec_), LNV_ALIGNOF(LnvGpuBufferRec_),
+                              LNV_HANDLE_TAG_GPU_BUFFER, LNV_GPU_MAX_HANDLES);
+    if (r == LNV_OK) {
+        r = lnv_handle_table_init(&dev->textures, a, sizeof(LnvGpuTextureRec_), LNV_ALIGNOF(LnvGpuTextureRec_),
+                                  LNV_HANDLE_TAG_GPU_TEXTURE, LNV_GPU_MAX_HANDLES);
+    }
+    if (r == LNV_OK) {
+        r = lnv_handle_table_init(&dev->samplers, a, sizeof(LnvGpuSamplerRec_), LNV_ALIGNOF(LnvGpuSamplerRec_),
+                                  LNV_HANDLE_TAG_GPU_SAMPLER, LNV_GPU_MAX_HANDLES);
+    }
+    if (r == LNV_OK) {
+        r = lnv_handle_table_init(&dev->shaders, a, sizeof(LnvGpuShaderRec_), LNV_ALIGNOF(LnvGpuShaderRec_),
+                                  LNV_HANDLE_TAG_GPU_SHADER, LNV_GPU_MAX_HANDLES);
+    }
+    if (r == LNV_OK) {
+        r = lnv_handle_table_init(&dev->pipelines, a, sizeof(LnvGpuPipelineRec_), LNV_ALIGNOF(LnvGpuPipelineRec_),
+                                  LNV_HANDLE_TAG_GPU_PIPELINE, LNV_GPU_MAX_HANDLES);
+    }
+    if (r != LNV_OK) {
+        lnv_gpu_device_free_(dev);
+        return lnv_context_fail(ctx, r, "lnv_gpu_device_create_custom: %s", lnv_result_description(r));
+    }
+    for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
+        lnv_vec_init(&dev->slots[i].chunks, a, sizeof(LnvGpuUploadChunk_), LNV_ALIGNOF(LnvGpuUploadChunk_));
+        dev->slots[i].next_capacity = dev->ring_size;
+    }
+    for (i = 0; i < LNV_GPU_MAX_COMMAND_BUFFERS; ++i) {
+        dev->cmd_pool[i].device = dev;
+        lnv_vec_init(&dev->cmd_pool[i].cmds, a, sizeof(LnvGpuCmd), LNV_ALIGNOF(LnvGpuCmd));
+        lnv_gpu_cmd_reset_(&dev->cmd_pool[i]);
+    }
+    lnv_vec_init(&dev->retired, a, sizeof(LnvGpuRetired_), LNV_ALIGNOF(LnvGpuRetired_));
+    lnv_vec_init(&dev->pending, a, sizeof(LnvGpuCmd), LNV_ALIGNOF(LnvGpuCmd));
+    lnv_vec_init(&dev->scratch, a, sizeof(LnvGpuCmd), LNV_ALIGNOF(LnvGpuCmd));
+    lnv_arena_init(&dev->frame_arena, a, 16u << 10, 0);
+
+    /* Counters are optional: a full counter table must not prevent creating a device. */
+    (void)lnv_diag_counter_register(ctx, "gpu.draw_calls", LNV_DIAG_CUMULATIVE, &dev->diag_draws);
+    (void)lnv_diag_counter_register(ctx, "gpu.submits", LNV_DIAG_CUMULATIVE, &dev->diag_submits);
+    (void)lnv_diag_counter_register(ctx, "gpu.upload_bytes", LNV_DIAG_CUMULATIVE, &dev->diag_upload_bytes);
+
+    lnv_context_object_created(ctx);
+    *out_device = dev;
+    return LNV_OK;
+}
+
+void lnv_gpu_device_destroy(LnvGpuDevice *device)
+{
+    LnvContext *ctx;
+    uint32_t i;
+    if (device == NULL) return;
+    ctx = device->ctx;
+    if (device->in_frame) {
+        for (i = 0; i < LNV_GPU_MAX_COMMAND_BUFFERS; ++i) {
+            if (device->cmd_pool[i].in_use) {
+                device->cmd_pool[i].in_use = false;
+                lnv_gpu_cmd_reset_(&device->cmd_pool[i]);
+            }
+        }
+        lnv_vec_clear(&device->pending);
+        if (!device->lost) (void)lnv_gpu_backend_result_(device, device->be->end_frame(device->be_self, device->frame), "end frame");
+        device->last_ended = device->frame;
+        device->in_frame = false;
+    }
+    if (!device->lost && device->last_ended != 0) {
+        /* Host-reported completion cannot be waited for: the host must be idle (05-context §4.1). */
+        (void)lnv_gpu_wait_frame_(device, device->last_ended);
+    }
+    device->completed = device->last_ended;
+    lnv_gpu_collect_(device);
+
+    while (device->swapchains != NULL) {
+        LNV_LOG_ERRORF(ctx, "gpu", "leak: swapchain '%s' was not destroyed before its device", device->swapchains->name);
+        lnv_gpu_swapchain_destroy(device->swapchains);
+    }
+    lnv_gpu_resources_release_all_(device);
+    for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
+        size_t k;
+        for (k = 0; k < device->slots[i].chunks.count; ++k) {
+            lnv_gpu_upload_release_chunk_(device, LNV_VEC_AT(&device->slots[i].chunks, LnvGpuUploadChunk_, k));
+        }
+        lnv_vec_clear(&device->slots[i].chunks);
+    }
+    lnv_gpu_collect_(device);
+    LNV_ASSERT(device->retired.count == 0);
+    device->be->destroy(device->be_self);
+    lnv_gpu_device_free_(device);
+    lnv_context_object_destroyed(ctx);
+}
+
+void lnv_gpu_device_caps(const LnvGpuDevice *device, LnvGpuCaps *out_caps)
+{
+    LNV_VERIFY_ARG_VOID(device != NULL && out_caps != NULL);
+    *out_caps = device->caps;
+}
+
+LnvGpuBackend lnv_gpu_device_backend(const LnvGpuDevice *device)
+{
+    return device != NULL ? device->caps.backend : LNV_GPU_BACKEND_AUTO;
+}
+
+LnvContext *lnv_gpu_device_context(const LnvGpuDevice *device)
+{
+    return device != NULL ? device->ctx : NULL;
+}
+
+bool lnv_gpu_device_is_lost(const LnvGpuDevice *device)
+{
+    return device != NULL && device->lost;
+}
+
+/* ==== Frames ================================================================================================ */
+
+LnvResult lnv_gpu_begin_frame(LnvGpuDevice *device, LnvGpuFrameInfo *out_info)
+{
+    uint64_t next;
+    LnvResult r;
+    if (out_info != NULL) memset(out_info, 0, sizeof(*out_info));
+    LNV_VERIFY_ARG(device != NULL);
+    r = lnv_gpu_enter_(device, "lnv_gpu_begin_frame");
+    if (r != LNV_OK) return r;
+    if (device->in_frame) {
+        return lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "lnv_gpu_begin_frame: frame %llu is still open",
+                             (unsigned long long)device->frame);
+    }
+    next = device->frame + 1u;
+    if (next > device->frames_in_flight) {
+        uint64_t oldest = next - device->frames_in_flight;
+        r = lnv_gpu_wait_frame_(device, oldest);
+        if (r == LNV_ERR_BUSY) {
+            return lnv_gpu_fail_(device, LNV_ERR_BUSY,
+                                 "lnv_gpu_begin_frame: frame %llu has not been reported complete (lnv_gpu_frame_completed)",
+                                 (unsigned long long)oldest);
+        }
+        if (r != LNV_OK) return r;
+        if (device->lost) return lnv_gpu_fail_(device, LNV_ERR_DEVICE_LOST, "lnv_gpu_begin_frame: the device is lost");
+    }
+    lnv_gpu_collect_(device);
+    lnv_gpu_upload_reset_slot_(device, &device->slots[next % device->frames_in_flight]);
+    lnv_arena_reset(&device->frame_arena);
+    device->frame = next;
+    device->in_frame = true;
+    if (out_info != NULL) {
+        out_info->frame = next;
+        out_info->completed_frame = device->completed;
+    }
+    return LNV_OK;
+}
+
+static LnvResult lnv_gpu_execute_(LnvGpuDevice *dev, const LnvGpuCmd *cmds, size_t count)
+{
+    lnv_gpu_upload_flush_(dev);
+    return lnv_gpu_backend_result_(dev, dev->be->execute(dev->be_self, dev->frame, cmds, count), "execute");
+}
+
+LnvResult lnv_gpu_end_frame(LnvGpuDevice *device)
+{
+    uint32_t i, discarded = 0;
+    LnvResult r = LNV_OK;
+    LNV_VERIFY_ARG(device != NULL);
+    if (lnv_context_check_thread(device->ctx) != LNV_OK) {
+        return lnv_gpu_fail_(device, LNV_ERR_WRONG_THREAD, "lnv_gpu_end_frame: called from a thread that does not own the device");
+    }
+    if (!device->in_frame) return lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "lnv_gpu_end_frame: no open frame");
+    for (i = 0; i < LNV_GPU_MAX_COMMAND_BUFFERS; ++i) {
+        if (device->cmd_pool[i].in_use) {
+            device->cmd_pool[i].in_use = false;
+            lnv_gpu_cmd_reset_(&device->cmd_pool[i]);
+            discarded++;
+        }
+    }
+    if (!device->lost && device->pending.count != 0) {   /* updates with no later submit in this frame */
+        r = lnv_gpu_execute_(device, (const LnvGpuCmd *)device->pending.data, device->pending.count);
+    }
+    lnv_vec_clear(&device->pending);
+    if (!device->lost) {
+        LnvResult e = lnv_gpu_backend_result_(device, device->be->end_frame(device->be_self, device->frame), "end frame");
+        if (r == LNV_OK) r = e;
+    }
+    device->last_ended = device->frame;
+    device->in_frame = false;
+    if (device->lost) return lnv_gpu_fail_(device, LNV_ERR_DEVICE_LOST, "lnv_gpu_end_frame: the device is lost");
+    if (discarded != 0 && r == LNV_OK) {
+        r = lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "lnv_gpu_end_frame: %u command buffer(s) were not submitted and were discarded",
+                          (unsigned)discarded);
+    }
+    return r;
+}
+
+void lnv_gpu_frame_completed(LnvGpuDevice *device, uint64_t frame)
+{
+    LNV_VERIFY_ARG_VOID(device != NULL);
+    if (frame > device->last_ended || frame <= device->host_completed) return;
+    device->host_completed = frame;
+    lnv_gpu_collect_(device);
+}
+
+LnvResult lnv_gpu_wait_idle(LnvGpuDevice *device)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(device != NULL);
+    r = lnv_gpu_enter_(device, "lnv_gpu_wait_idle");
+    if (r != LNV_OK) return r;
+    if (device->last_ended == 0) return LNV_OK;
+    r = lnv_gpu_wait_frame_(device, device->last_ended);
+    if (r == LNV_ERR_BUSY) {
+        return lnv_gpu_fail_(device, LNV_ERR_BUSY, "lnv_gpu_wait_idle: completion is reported by the host and frame %llu is not",
+                             (unsigned long long)device->last_ended);
+    }
+    if (r != LNV_OK) return r;
+    lnv_gpu_collect_(device);
+    return LNV_OK;
+}
+
+/* ==== Submission ============================================================================================== */
+
+LnvResult lnv_gpu_submit(LnvGpuDevice *device, LnvGpuCommandBuffer *cmd)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(device != NULL && cmd != NULL);
+    LNV_VERIFY_ARG(cmd->device == device && cmd->in_use);
+    r = lnv_gpu_enter_(device, "lnv_gpu_submit");
+    if (r == LNV_OK && cmd->error == LNV_OK && cmd->in_pass) {
+        r = lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "lnv_gpu_submit: the render pass was not ended");
+    }
+    if (r == LNV_OK && cmd->error != LNV_OK) r = cmd->error;   /* message recorded when the error happened */
+    if (r == LNV_OK) {
+        lnv_vec_clear(&device->scratch);
+        if (lnv_vec_push_n(&device->scratch, device->pending.data, device->pending.count) != LNV_OK ||
+            lnv_vec_push_n(&device->scratch, cmd->cmds.data, cmd->cmds.count) != LNV_OK) {
+            r = lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "lnv_gpu_submit: out of memory");
+        }
+    }
+    if (r == LNV_OK) {
+        r = lnv_gpu_execute_(device, (const LnvGpuCmd *)device->scratch.data, device->scratch.count);
+        lnv_vec_clear(&device->pending);
+        if (device->diag_submits != 0) lnv_diag_counter_add(device->ctx, device->diag_submits, 1);
+        if (device->diag_draws != 0 && cmd->draws != 0) lnv_diag_counter_add(device->ctx, device->diag_draws, cmd->draws);
+    }
+    cmd->in_use = false;
+    lnv_gpu_cmd_reset_(cmd);
+    return r;
+}

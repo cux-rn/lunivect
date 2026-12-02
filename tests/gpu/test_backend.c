@@ -1,0 +1,468 @@
+/*
+ * Lunivect tests - CPU backend for the GPU common layer (see test_backend.h).
+ * SPDX-License-Identifier: MIT
+ */
+#include "test_backend.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+const uint32_t tb_spirv_stub[5] = {0x07230203u, 0x00010000u, 0u, 1u, 0u};
+
+TbObject *tb_obj(TestBackend *tb, LnvGpuNative native)
+{
+    if (native == 0 || native > tb->count) return NULL;
+    return &tb->objects[native - 1u];
+}
+
+/* Returns the new object (NULL on out of memory); its native is the new tb->count. */
+static TbObject *tb_new_(TestBackend *tb, LnvGpuObjectType type, LnvGpuNative *out_native)
+{
+    TbObject *o;
+    if (tb->count == tb->capacity) {
+        uint32_t cap = tb->capacity ? tb->capacity * 2u : 64u;
+        TbObject *n = (TbObject *)realloc(tb->objects, cap * sizeof(TbObject));
+        if (n == NULL) return NULL;
+        tb->objects = n;
+        tb->capacity = cap;
+    }
+    o = &tb->objects[tb->count++];
+    memset(o, 0, sizeof(*o));
+    o->type = type;
+    o->alive = true;
+    tb->live[type]++;
+    *out_native = (LnvGpuNative)tb->count;
+    return o;
+}
+
+/* Natives are never reused, so a destroyed object stays recognizable. */
+static void tb_destroy_(TestBackend *tb, LnvGpuNative native, LnvGpuObjectType type)
+{
+    TbObject *o = tb_obj(tb, native);
+    if (o == NULL || o->type != type || !o->alive) {
+        tb->double_destroys++;
+        return;
+    }
+    if (o->last_use_frame > tb->completed) tb->premature_destroys++;
+    o->alive = false;
+    free(o->data);
+    o->data = NULL;
+    tb->live[type]--;
+}
+
+/* Note a use by frame `frame`; count uses of destroyed objects. */
+static TbObject *tb_use_(TestBackend *tb, LnvGpuNative native, uint64_t frame)
+{
+    TbObject *o = tb_obj(tb, native);
+    if (o == NULL || !o->alive) {
+        tb->use_after_free++;
+        return NULL;
+    }
+    if (frame > o->last_use_frame) o->last_use_frame = frame;
+    return o;
+}
+
+static TestBackend *tb_(void *self) { return (TestBackend *)self; }
+
+static void tb_destroy(void *self) { tb_(self)->destroyed = true; }
+static void tb_caps(void *self, LnvGpuCaps *out) { *out = tb_(self)->caps; }
+
+static LnvResult tb_take_create_result_(TestBackend *tb)
+{
+    LnvResult r = tb->next_create_result;
+    tb->next_create_result = LNV_OK;
+    return r;
+}
+
+static LnvResult tb_buffer_create(void *self, const LnvGpuBufferDesc *desc, const void *initial, LnvGpuNative *out)
+{
+    TestBackend *tb = tb_(self);
+    LnvResult r = tb_take_create_result_(tb);
+    LnvGpuNative n = 0;
+    TbObject *o;
+    if (r != LNV_OK) return r;
+    o = tb_new_(tb, LNV_GPU_OBJECT_BUFFER, &n);
+    if (o == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    o->size = desc->byte_size;
+    o->data = (unsigned char *)calloc(1, (size_t)desc->byte_size);
+    if (initial != NULL && o->data != NULL) memcpy(o->data, initial, (size_t)desc->byte_size);
+    *out = n;
+    return LNV_OK;
+}
+
+static LnvResult tb_upload_create(void *self, uint64_t size, LnvGpuNative *out, void **out_mapped)
+{
+    TestBackend *tb = tb_(self);
+    LnvGpuNative n = 0;
+    TbObject *o = tb_new_(tb, LNV_GPU_OBJECT_BUFFER, &n);
+    if (o == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    o->size = size;
+    o->data = (unsigned char *)calloc(1, (size_t)size);
+    if (o->data == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    *out = n;
+    *out_mapped = o->data;
+    return LNV_OK;
+}
+
+static void tb_buffer_destroy(void *self, LnvGpuNative n) { tb_destroy_(tb_(self), n, LNV_GPU_OBJECT_BUFFER); }
+
+static void tb_upload_flush(void *self, LnvGpuNative n, uint64_t offset, uint64_t size)
+{
+    (void)n;
+    (void)offset;
+    (void)size;
+    tb_(self)->flushes++;
+}
+
+static LnvResult tb_buffer_read(void *self, LnvGpuNative n, uint64_t offset, void *dst, uint64_t size)
+{
+    TbObject *o = tb_obj(tb_(self), n);
+    if (o == NULL || !o->alive || o->data == NULL) return LNV_ERR_INVALID_DATA;
+    memcpy(dst, o->data + offset, (size_t)size);
+    return LNV_OK;
+}
+
+static TbObject *tb_texture_new_(TestBackend *tb, LnvGpuFormat format, uint32_t w, uint32_t h, LnvGpuNative *out_native)
+{
+    const LnvGpuFormatInfo *info = lnv_gpu_format_info(format);
+    TbObject *o;
+    if (info == NULL) return NULL;
+    o = tb_new_(tb, LNV_GPU_OBJECT_TEXTURE, out_native);
+    if (o == NULL) return NULL;
+    o->format = format;
+    o->width = w;
+    o->height = h;
+    o->bpp = info->bytes_per_pixel;
+    o->size = (uint64_t)w * h * o->bpp;
+    o->data = (unsigned char *)calloc(1, (size_t)o->size);
+    return o;
+}
+
+static LnvResult tb_texture_create(void *self, const LnvGpuTextureDesc *desc, const LnvGpuTextureData *initial,
+                                   LnvGpuNative *out)
+{
+    TestBackend *tb = tb_(self);
+    LnvResult r = tb_take_create_result_(tb);
+    LnvGpuNative n = 0;
+    TbObject *o;
+    uint32_t y;
+    if (r != LNV_OK) return r;
+    o = tb_texture_new_(tb, desc->format, desc->width, desc->height, &n);
+    if (o == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    if (initial != NULL && o->data != NULL) {
+        for (y = 0; y < o->height; ++y) {
+            memcpy(o->data + (size_t)y * o->width * o->bpp, (const unsigned char *)initial->data + (size_t)y * initial->row_pitch,
+                   (size_t)o->width * o->bpp);
+        }
+    }
+    *out = n;
+    return LNV_OK;
+}
+
+static void tb_texture_destroy(void *self, LnvGpuNative n) { tb_destroy_(tb_(self), n, LNV_GPU_OBJECT_TEXTURE); }
+
+static LnvResult tb_simple_create_(TestBackend *tb, LnvGpuObjectType type, LnvGpuNative *out)
+{
+    LnvResult r = tb_take_create_result_(tb);
+    if (r != LNV_OK) return r;
+    return tb_new_(tb, type, out) != NULL ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;
+}
+
+static LnvResult tb_sampler_create(void *self, const LnvGpuSamplerDesc *desc, LnvGpuNative *out)
+{
+    (void)desc;
+    return tb_simple_create_(tb_(self), LNV_GPU_OBJECT_SAMPLER, out);
+}
+static void tb_sampler_destroy(void *self, LnvGpuNative n) { tb_destroy_(tb_(self), n, LNV_GPU_OBJECT_SAMPLER); }
+static LnvResult tb_shader_create(void *self, const LnvGpuShaderDesc *desc, LnvGpuNative *out)
+{
+    (void)desc;
+    return tb_simple_create_(tb_(self), LNV_GPU_OBJECT_SHADER, out);
+}
+static void tb_shader_destroy(void *self, LnvGpuNative n) { tb_destroy_(tb_(self), n, LNV_GPU_OBJECT_SHADER); }
+static LnvResult tb_pipeline_create(void *self, const LnvGpuPipelineDesc *desc, LnvGpuNative vs, LnvGpuNative fs,
+                                    LnvGpuNative *out)
+{
+    TestBackend *tb = tb_(self);
+    const TbObject *v = tb_obj(tb, vs), *f = tb_obj(tb, fs);
+    (void)desc;
+    if (v == NULL || f == NULL || !v->alive || !f->alive) tb->use_after_free++;
+    return tb_simple_create_(tb, LNV_GPU_OBJECT_PIPELINE, out);
+}
+static void tb_pipeline_destroy(void *self, LnvGpuNative n) { tb_destroy_(tb_(self), n, LNV_GPU_OBJECT_PIPELINE); }
+
+static void tb_set_debug_name(void *self, LnvGpuObjectType type, LnvGpuNative n, const char *name)
+{
+    TbObject *o = tb_obj(tb_(self), n);
+    size_t len = strlen(name);
+    (void)type;
+    if (o == NULL) return;
+    if (len >= sizeof(o->name)) len = sizeof(o->name) - 1u;
+    memcpy(o->name, name, len);
+    o->name[len] = '\0';
+}
+
+/* ---- timeline ------------------------------------------------------------------------------ */
+
+static void tb_queue_(TestBackend *tb, uint64_t frame, const LnvGpuCmd *c)
+{
+    TbPendingOp *op;
+    if (tb->op_count == tb->op_capacity) {
+        size_t cap = tb->op_capacity ? tb->op_capacity * 2u : 64u;
+        TbPendingOp *n = (TbPendingOp *)realloc(tb->ops, cap * sizeof(TbPendingOp));
+        if (n == NULL) return;
+        tb->ops = n;
+        tb->op_capacity = cap;
+    }
+    op = &tb->ops[tb->op_count++];
+    memset(op, 0, sizeof(*op));
+    op->frame = frame;
+    op->cmd = *c;
+    if (c->type == LNV_GPU_CMD_BEGIN_PASS) {
+        memcpy(op->atts, c->u.begin_pass.attachments, c->u.begin_pass.count * sizeof(LnvGpuPassAttachment));
+        op->cmd.u.begin_pass.attachments = NULL;
+    }
+}
+
+static unsigned char tb_unorm8_(float v)
+{
+    if (!(v > 0.0f)) return 0;
+    if (v >= 1.0f) return 255;
+    return (unsigned char)(v * 255.0f + 0.5f);
+}
+
+static void tb_run_(TestBackend *tb, TbPendingOp *op)
+{
+    const LnvGpuCmd *c = &op->cmd;
+    uint32_t i, x, y;
+    switch (c->type) {
+    case LNV_GPU_CMD_BEGIN_PASS:
+        for (i = 0; i < c->u.begin_pass.count; ++i) {
+            TbObject *t = tb_use_(tb, op->atts[i].texture, op->frame);
+            unsigned char px[4];
+            if (t == NULL || op->atts[i].load != LNV_GPU_LOAD_CLEAR || t->bpp != 4u || t->data == NULL) continue;
+            px[0] = tb_unorm8_(op->atts[i].clear[0]);
+            px[1] = tb_unorm8_(op->atts[i].clear[1]);
+            px[2] = tb_unorm8_(op->atts[i].clear[2]);
+            px[3] = tb_unorm8_(op->atts[i].clear[3]);
+            if (t->format == LNV_GPU_FORMAT_BGRA8_UNORM || t->format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB) {
+                unsigned char tmp = px[0];
+                px[0] = px[2];
+                px[2] = tmp;
+            }
+            for (x = 0; x < t->width * t->height; ++x) memcpy(t->data + (size_t)x * 4u, px, 4);
+        }
+        break;
+    case LNV_GPU_CMD_COPY_BUFFER: {
+        TbObject *s = tb_use_(tb, c->u.copy_buffer.src, op->frame);
+        TbObject *d = tb_use_(tb, c->u.copy_buffer.dst, op->frame);
+        if (s != NULL && d != NULL && s->data != NULL && d->data != NULL) {
+            memcpy(d->data + c->u.copy_buffer.dst_offset, s->data + c->u.copy_buffer.src_offset, (size_t)c->u.copy_buffer.size);
+        }
+        break;
+    }
+    case LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE:
+    case LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER: {
+        TbObject *b = tb_use_(tb, c->u.copy_texture.buffer, op->frame);
+        TbObject *t = tb_use_(tb, c->u.copy_texture.texture, op->frame);
+        const LnvGpuTextureRegion *r = &c->u.copy_texture.region;
+        if (b == NULL || t == NULL || b->data == NULL || t->data == NULL || r->mip != 0) break;   /* mip 0 only */
+        for (y = 0; y < r->height; ++y) {
+            unsigned char *tex = t->data + ((size_t)(r->y + y) * t->width + r->x) * t->bpp;
+            unsigned char *buf = b->data + c->u.copy_texture.buffer_offset + (size_t)y * c->u.copy_texture.row_pitch;
+            if (c->type == LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE) memcpy(tex, buf, (size_t)r->width * t->bpp);
+            else memcpy(buf, tex, (size_t)r->width * t->bpp);
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
+void tb_complete(TestBackend *tb, uint64_t frame)
+{
+    if (frame > tb->ended) frame = tb->ended;
+    while (tb->op_head < tb->op_count && tb->ops[tb->op_head].frame <= frame) {
+        tb_run_(tb, &tb->ops[tb->op_head]);
+        tb->op_head++;
+    }
+    if (tb->op_head == tb->op_count) tb->op_head = tb->op_count = 0;
+    if (frame > tb->completed) tb->completed = frame;
+}
+
+static LnvResult tb_execute(void *self, uint64_t frame, const LnvGpuCmd *cmds, size_t count)
+{
+    TestBackend *tb = tb_(self);
+    size_t i;
+    uint32_t k;
+    LnvResult r = tb->next_execute_result;
+    tb->next_execute_result = LNV_OK;
+    if (r != LNV_OK) return r;
+    tb->executes++;
+    tb->last_stream_count = count < TB_MAX_STREAM ? count : TB_MAX_STREAM;
+    for (i = 0; i < count; ++i) {
+        const LnvGpuCmd *c = &cmds[i];
+        if (i < TB_MAX_STREAM) tb->last_stream[i] = c->type;
+        switch (c->type) {
+        case LNV_GPU_CMD_BEGIN_PASS:
+            for (k = 0; k < c->u.begin_pass.count; ++k) (void)tb_use_(tb, c->u.begin_pass.attachments[k].texture, frame);
+            tb_queue_(tb, frame, c);
+            break;
+        case LNV_GPU_CMD_SET_PIPELINE: (void)tb_use_(tb, c->u.set_pipeline.pipeline, frame); break;
+        case LNV_GPU_CMD_SET_VERTEX_BUFFER: (void)tb_use_(tb, c->u.vertex_buffer.buffer, frame); break;
+        case LNV_GPU_CMD_SET_INDEX_BUFFER: (void)tb_use_(tb, c->u.index_buffer.buffer, frame); break;
+        case LNV_GPU_CMD_SET_BIND_GROUP:
+            for (k = 0; k < c->u.bind_group.count; ++k) (void)tb_use_(tb, c->u.bind_group.bindings[k].object, frame);
+            break;
+        case LNV_GPU_CMD_DRAW:
+        case LNV_GPU_CMD_DRAW_INDEXED: tb->draws++; break;
+        case LNV_GPU_CMD_COPY_BUFFER:
+            (void)tb_use_(tb, c->u.copy_buffer.src, frame);
+            (void)tb_use_(tb, c->u.copy_buffer.dst, frame);
+            tb_queue_(tb, frame, c);
+            break;
+        case LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE:
+        case LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER:
+            (void)tb_use_(tb, c->u.copy_texture.buffer, frame);
+            (void)tb_use_(tb, c->u.copy_texture.texture, frame);
+            tb_queue_(tb, frame, c);
+            break;
+        default: break;
+        }
+    }
+    return LNV_OK;
+}
+
+static LnvResult tb_end_frame(void *self, uint64_t frame)
+{
+    tb_(self)->ended = frame;
+    return LNV_OK;
+}
+
+static uint64_t tb_completed_frame(void *self) { return tb_(self)->completed; }
+
+static LnvResult tb_wait_frame(void *self, uint64_t frame)
+{
+    TestBackend *tb = tb_(self);
+    tb->wait_calls++;
+    tb_complete(tb, frame);
+    return LNV_OK;
+}
+
+/* ---- swapchains ----------------------------------------------------------------------------- */
+
+static LnvResult tb_swapchain_create(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out)
+{
+    TestBackend *tb = tb_(self);
+    LnvGpuNative n = 0, a = 0, b = 0;
+    TbObject *o;
+    if (tb_texture_new_(tb, desc->format, desc->width, desc->height, &a) == NULL ||
+        tb_texture_new_(tb, desc->format, desc->width, desc->height, &b) == NULL) {
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    o = tb_new_(tb, LNV_GPU_OBJECT_SWAPCHAIN, &n);   /* last: earlier pointers may move on realloc */
+    if (o == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    o->width = desc->width;
+    o->height = desc->height;
+    o->format = desc->format;
+    o->images[0] = a;
+    o->images[1] = b;
+    *out = n;
+    return LNV_OK;
+}
+
+static void tb_swapchain_destroy(void *self, LnvGpuNative n)
+{
+    TestBackend *tb = tb_(self);
+    TbObject *o = tb_obj(tb, n);
+    if (o != NULL && o->alive) {
+        tb_destroy_(tb, o->images[0], LNV_GPU_OBJECT_TEXTURE);
+        tb_destroy_(tb, o->images[1], LNV_GPU_OBJECT_TEXTURE);
+    }
+    tb_destroy_(tb, n, LNV_GPU_OBJECT_SWAPCHAIN);
+}
+
+static LnvResult tb_swapchain_resize(void *self, LnvGpuNative n, uint32_t w, uint32_t h)
+{
+    TbObject *o = tb_obj(tb_(self), n);
+    if (o == NULL) return LNV_ERR_INVALID_DATA;
+    o->width = w;
+    o->height = h;
+    return LNV_OK;
+}
+
+static LnvResult tb_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNative *out_texture, uint32_t *out_w, uint32_t *out_h)
+{
+    TbObject *o = tb_obj(tb_(self), n);
+    if (o == NULL) return LNV_ERR_INVALID_DATA;
+    if (o->width == 0) return LNV_ERR_BUSY;
+    *out_texture = o->images[o->next_image];
+    o->next_image ^= 1u;
+    *out_w = o->width;
+    *out_h = o->height;
+    return LNV_OK;
+}
+
+static LnvResult tb_swapchain_present(void *self, LnvGpuNative n)
+{
+    (void)n;
+    tb_(self)->presents++;
+    return LNV_OK;
+}
+
+void tb_init(TestBackend *tb, bool host_completion)
+{
+    memset(tb, 0, sizeof(*tb));
+    tb->iface.size = (uint32_t)sizeof(LnvGpuBackendInterface);
+    tb->iface.kind = LNV_GPU_BACKEND_CUSTOM;
+    tb->iface.name = "test";
+    tb->iface.destroy = tb_destroy;
+    tb->iface.caps = tb_caps;
+    tb->iface.buffer_create = tb_buffer_create;
+    tb->iface.upload_buffer_create = tb_upload_create;
+    tb->iface.buffer_destroy = tb_buffer_destroy;
+    tb->iface.upload_flush = tb_upload_flush;
+    tb->iface.buffer_read = tb_buffer_read;
+    tb->iface.texture_create = tb_texture_create;
+    tb->iface.texture_destroy = tb_texture_destroy;
+    tb->iface.sampler_create = tb_sampler_create;
+    tb->iface.sampler_destroy = tb_sampler_destroy;
+    tb->iface.shader_create = tb_shader_create;
+    tb->iface.shader_destroy = tb_shader_destroy;
+    tb->iface.pipeline_create = tb_pipeline_create;
+    tb->iface.pipeline_destroy = tb_pipeline_destroy;
+    tb->iface.set_debug_name = tb_set_debug_name;
+    tb->iface.execute = tb_execute;
+    tb->iface.end_frame = tb_end_frame;
+    if (!host_completion) {
+        tb->iface.completed_frame = tb_completed_frame;
+        tb->iface.wait_frame = tb_wait_frame;
+    }
+    tb->iface.swapchain_create = tb_swapchain_create;
+    tb->iface.swapchain_destroy = tb_swapchain_destroy;
+    tb->iface.swapchain_resize = tb_swapchain_resize;
+    tb->iface.swapchain_acquire = tb_swapchain_acquire;
+    tb->iface.swapchain_present = tb_swapchain_present;
+
+    tb->caps.backend = LNV_GPU_BACKEND_CUSTOM;
+    tb->caps.shader_format = LNV_GPU_SHADER_SPIRV;
+    tb->caps.max_texture_2d = 8192;
+    tb->caps.max_texture_array_layers = 1;
+    tb->caps.max_msaa_samples = 1;
+    tb->caps.uniform_offset_alignment = 256;
+    tb->caps.present_modes = (1u << LNV_GPU_PRESENT_FIFO) | (1u << LNV_GPU_PRESENT_MAILBOX);
+    tb->caps.software = true;
+    memcpy(tb->caps.device_name, "Lunivect test backend", sizeof("Lunivect test backend"));
+}
+
+void tb_free(TestBackend *tb)
+{
+    uint32_t i;
+    for (i = 0; i < tb->count; ++i) free(tb->objects[i].data);
+    free(tb->objects);
+    free(tb->ops);
+    tb->objects = NULL;
+    tb->ops = NULL;
+    tb->count = tb->capacity = 0;
+    tb->op_head = tb->op_count = tb->op_capacity = 0;
+}

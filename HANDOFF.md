@@ -4,6 +4,59 @@
 
 ---
 
+## 2026-12-02 · Claude · GPU RHI 公共层 T1-GPU-01（分支 `claude/T1-GPU-01-rhi-common`，PR #3）
+
+### 先说明
+- 负责人把任务书中分给 Neon 的 T1-GPU-01 交给 Claude（DECISIONS.md）。PR #2 已在 CI 11/11 通过后按负责人指示合并。
+- **这里没有任何真实 GPU 后端**。`lnv_gpu_device_create` 对 D3D11/Vulkan 返回 `LNV_ERR_NOT_IMPLEMENTED`，所以目前什么也画不出来。
+
+### 做了什么
+- Core 新增 `LnvNativeSurface`（`core/native.h`）：原生窗口的纯数据描述，GPU 由此不依赖 Platform。
+- `include/lunivect/gpu.h`：RHI 公共 API（Phase 1 子集，RHI §9）。
+- `include/lunivect/backend/gpu.h`：后端 SPI，包括已校验、已解析的命令流 `LnvGpuCmd` 和后端函数表 `LnvGpuBackendInterface`。
+- `src/gpu/common/`：
+  - 句柄表；
+  - 描述校验与录制期校验：错误在 submit 时返回，并附具体消息；
+  - 帧编号与完成跟踪：完成进度来自后端 fence 或宿主上报；
+  - 延迟销毁；
+  - 帧环形上传：多块合并，稳态零分配；
+  - 回读、交换链后备缓冲语义、设备丢失状态、调试名、销毁时的泄漏报告、`gpu.*` 诊断计数器。
+- 设计说明与草案差异：`docs/rendering/01-rhi.md` §10.1。
+
+### 怎么验证的
+- `tests/gpu/test_backend.c`：只供测试的 CPU 后端。清屏和拷贝在"GPU 完成"时才执行，因此过早释放、上传内存过早复用都会被直接发现。
+- 17 个用例：
+  - 7 组校验，覆盖每一类非法组合，断言错误码和消息内容；
+  - 延迟销毁的帧完成序列；
+  - 宿主上报完成；
+  - 上传与回读的往返数据；
+  - 环形内存复用与增长；
+  - 稳态 1000 帧零堆分配（跟踪分配器计数）；
+  - 10 万帧临时纹理（存活数不超过 3，无提前释放）；
+  - 设备丢失、泄漏报告、交换链、计数器。
+- 本机 Windows 四种配置 18/18 CTest 通过。
+- `all_unity.cpp` 把 Core 与 GPU 全部源码作为一个 C++17 编译单元编译，确保跨模块 static 名不冲突。
+- Android arm64 交叉编译（NDK r27）通过。
+- Linux/TSan、NDK r30：见 PR #3 的 CI。
+
+### 遗留
+- D3D11 后端（GPU-02）与 Vulkan 后端（GPU-03），包括设备丢失后的资源重建。
+- `LNV_BUILD_SHARED` 与 GPU 同开时配置阶段报错（TD-006）。
+- 逐 draw 的绑定存活检查开销（TD-007）。
+- KI-014、KI-015：顶点与索引的越界检查范围。
+
+### 下一位接手者
+- **GPU-02/03 实现者**：
+  - 只需实现 `LnvGpuBackendInterface`；命令流满足 `backend/gpu.h` 中列出的保证，不必再校验。
+  - Vulkan 必须启用 `robustBufferAccess`（KI-015）。
+  - 用 `tests/gpu/test_gpu.c` 的场景加 Golden 测试做对照。
+- **复核者**：重点看
+  - `device.c` 的完成跟踪与 `lnv_gpu_retire_`（帧内与帧间的退休帧号）；
+  - `upload_reset_slot_` 的复用时机；
+  - `commands.c` 的 draw 校验。
+
+---
+
 ## 2026-12-02 · Claude · Core 第二批（分支 `claude/t1-core-jobs`，PR #2）
 
 ### 先说明

@@ -1,0 +1,172 @@
+/*
+ * Lunivect GPU - backend service provider interface (SPI).
+ * SPDX-License-Identifier: MIT
+ *
+ * For backend authors (D3D11, Vulkan, Metal, test backends), not for applications.
+ * @stability experimental: changes with every backend added in Phase 1-2.
+ *
+ * Division of work:
+ *  - The common layer (src/gpu/common) owns handles, validation, frame numbering, deferred
+ *    destruction, per-frame upload memory and command recording. Everything that reaches a
+ *    backend has already been validated against the public rules and the backend's caps.
+ *  - A backend creates and destroys native objects, executes a resolved command stream,
+ *    signals frame completion and presents. It never sees handles, only LnvGpuNative values
+ *    it produced itself.
+ *  - All calls come from the device's owner thread, in the order the application made them.
+ */
+#ifndef LUNIVECT_BACKEND_GPU_H
+#define LUNIVECT_BACKEND_GPU_H
+
+#include "lunivect/gpu.h"
+
+LNV_EXTERN_C_BEGIN
+
+/** A backend object reference (pointer or index, the backend decides). 0 is never a valid object. */
+typedef uint64_t LnvGpuNative;
+
+typedef uint32_t LnvGpuObjectType;
+#define LNV_GPU_OBJECT_BUFFER 1u
+#define LNV_GPU_OBJECT_TEXTURE 2u
+#define LNV_GPU_OBJECT_SAMPLER 3u
+#define LNV_GPU_OBJECT_SHADER 4u
+#define LNV_GPU_OBJECT_PIPELINE 5u
+#define LNV_GPU_OBJECT_SWAPCHAIN 6u
+
+/* ==== Resolved command stream ================================================================= */
+
+typedef uint32_t LnvGpuCmdType;
+#define LNV_GPU_CMD_BEGIN_PASS 1u
+#define LNV_GPU_CMD_END_PASS 2u
+#define LNV_GPU_CMD_SET_PIPELINE 3u
+#define LNV_GPU_CMD_SET_VIEWPORT 4u
+#define LNV_GPU_CMD_SET_SCISSOR 5u
+#define LNV_GPU_CMD_SET_VERTEX_BUFFER 6u
+#define LNV_GPU_CMD_SET_INDEX_BUFFER 7u
+#define LNV_GPU_CMD_SET_BIND_GROUP 8u
+#define LNV_GPU_CMD_DRAW 9u
+#define LNV_GPU_CMD_DRAW_INDEXED 10u
+#define LNV_GPU_CMD_COPY_BUFFER 11u
+#define LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE 12u   /* uploads from per-frame memory */
+#define LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER 13u
+
+typedef struct LnvGpuPassAttachment {
+    LnvGpuNative texture;
+    LnvGpuFormat format;
+    LnvGpuLoadOp load;
+    LnvGpuStoreOp store;
+    float clear[4];
+} LnvGpuPassAttachment;
+
+typedef struct LnvGpuResolvedBinding {
+    uint32_t binding;
+    LnvGpuBindingKind kind;
+    LnvGpuNative object;          /* buffer, texture or sampler */
+    uint64_t offset;              /* uniform buffers */
+    uint64_t range;               /* uniform buffers: bytes, never 0 */
+} LnvGpuResolvedBinding;
+
+/*
+ * One command. Pointers inside point into per-frame memory owned by the common layer and stay
+ * valid until `execute` returns. Rules the common layer guarantees:
+ *  - BEGIN_PASS resets pipeline, viewport and scissor (to the whole attachment), vertex/index
+ *    buffers and bind groups; nothing is inherited from a previous pass.
+ *  - Draws happen inside a pass with a pipeline whose targets match the attachments, every
+ *    vertex buffer slot of the pipeline set, and every binding of its layout set with the right kind.
+ *  - A bind group command lists every binding of the group, in ascending binding order.
+ *  - Copies happen outside passes; ranges are in bounds and aligned as the public API requires.
+ */
+typedef struct LnvGpuCmd {
+    LnvGpuCmdType type;
+    union {
+        struct { const LnvGpuPassAttachment *attachments; uint32_t count; uint32_t width, height; } begin_pass;
+        struct { LnvGpuNative pipeline; } set_pipeline;
+        struct { float x, y, width, height, min_depth, max_depth; } viewport;
+        struct { uint32_t x, y, width, height; } scissor;
+        struct { uint32_t slot; LnvGpuNative buffer; uint64_t offset; } vertex_buffer;
+        struct { LnvGpuNative buffer; uint64_t offset; LnvGpuIndexFormat format; } index_buffer;
+        struct { uint32_t group; uint32_t count; const LnvGpuResolvedBinding *bindings; } bind_group;
+        struct { uint32_t vertex_count, instance_count, first_vertex, first_instance; } draw;
+        struct { uint32_t index_count, instance_count, first_index; int32_t base_vertex; uint32_t first_instance; } draw_indexed;
+        struct { LnvGpuNative src; uint64_t src_offset; LnvGpuNative dst; uint64_t dst_offset; uint64_t size; } copy_buffer;
+        /* Both texture copy directions; rows are row_pitch bytes apart in the buffer. */
+        struct {
+            LnvGpuNative buffer; uint64_t buffer_offset; uint32_t row_pitch;
+            LnvGpuNative texture; LnvGpuFormat format; LnvGpuTextureRegion region;
+        } copy_texture;
+    } u;
+} LnvGpuCmd;
+
+/* ==== Backend interface ======================================================================= */
+
+/*
+ * Function table of one backend device. `self` is the backend's device state; the common layer
+ * owns it after lnv_gpu_device_create_custom succeeds and releases it with `destroy`.
+ * Members marked optional may be NULL. Errors: return a LnvResult; LNV_ERR_DEVICE_LOST puts the
+ * device into the lost state.
+ */
+typedef struct LnvGpuBackendInterface {
+    uint32_t size;                 /* = sizeof(LnvGpuBackendInterface) */
+    LnvGpuBackend kind;
+    const char *name;
+
+    void (*destroy)(void *self);
+    void (*caps)(void *self, LnvGpuCaps *out_caps);
+
+    LnvResult (*buffer_create)(void *self, const LnvGpuBufferDesc *desc, const void *initial_data, LnvGpuNative *out);
+    /* Per-frame upload memory: CPU-writable, usable as vertex/index/uniform/copy source. */
+    LnvResult (*upload_buffer_create)(void *self, uint64_t size, LnvGpuNative *out, void **out_mapped);
+    void (*buffer_destroy)(void *self, LnvGpuNative buffer);
+    /* Optional: make CPU writes to an upload buffer range visible before `execute` (D3D11 copies). */
+    void (*upload_flush)(void *self, LnvGpuNative buffer, uint64_t offset, uint64_t size);
+    /* Called only once the frame that last wrote the READBACK buffer has completed. */
+    LnvResult (*buffer_read)(void *self, LnvGpuNative buffer, uint64_t offset, void *dst, uint64_t size);
+
+    LnvResult (*texture_create)(void *self, const LnvGpuTextureDesc *desc, const LnvGpuTextureData *initial,
+                                LnvGpuNative *out);
+    void (*texture_destroy)(void *self, LnvGpuNative texture);
+    LnvResult (*sampler_create)(void *self, const LnvGpuSamplerDesc *desc, LnvGpuNative *out);
+    void (*sampler_destroy)(void *self, LnvGpuNative sampler);
+    LnvResult (*shader_create)(void *self, const LnvGpuShaderDesc *desc, LnvGpuNative *out);
+    void (*shader_destroy)(void *self, LnvGpuNative shader);
+    /* `vertex_shader`/`fragment_shader` are the natives of the descriptor's shader handles. */
+    LnvResult (*pipeline_create)(void *self, const LnvGpuPipelineDesc *desc, LnvGpuNative vertex_shader,
+                                 LnvGpuNative fragment_shader, LnvGpuNative *out);
+    void (*pipeline_destroy)(void *self, LnvGpuNative pipeline);
+    /* Optional: forward a debug name to the native API (SetPrivateData, vkSetDebugUtilsObjectNameEXT, label). */
+    void (*set_debug_name)(void *self, LnvGpuObjectType type, LnvGpuNative object, const char *name);
+
+    /* Record and submit the commands of one command buffer for frame `frame`. */
+    LnvResult (*execute)(void *self, uint64_t frame, const LnvGpuCmd *cmds, size_t count);
+    /* Frame `frame` has no more work: make its completion observable (signal a fence). */
+    LnvResult (*end_frame)(void *self, uint64_t frame);
+    /* Optional: highest frame known complete. NULL = the host reports completion (lnv_gpu_frame_completed). */
+    uint64_t (*completed_frame)(void *self);
+    /* Optional with completed_frame: block until frame `frame` has completed. */
+    LnvResult (*wait_frame)(void *self, uint64_t frame);
+
+    /* Optional group: swapchains (NULL for backends that only render offscreen). */
+    LnvResult (*swapchain_create)(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out);
+    void (*swapchain_destroy)(void *self, LnvGpuNative swapchain);
+    LnvResult (*swapchain_resize)(void *self, LnvGpuNative swapchain, uint32_t width, uint32_t height);
+    /* Return the back buffer as a texture native (render target, valid until present) and its size;
+     * LNV_ERR_BUSY when the surface cannot be presented right now. */
+    LnvResult (*swapchain_acquire)(void *self, LnvGpuNative swapchain, LnvGpuNative *out_texture,
+                                   uint32_t *out_width, uint32_t *out_height);
+    LnvResult (*swapchain_present)(void *self, LnvGpuNative swapchain);
+} LnvGpuBackendInterface;
+
+/**
+ * Create a device on a backend supplied by the caller (tests, out-of-tree backends).
+ * `desc->backend` is ignored. On success the device owns `backend_self` and calls
+ * `backend->destroy(backend_self)` when destroyed; on failure the caller still owns it.
+ * @param backend Borrowed; must outlive the device.
+ * @return like lnv_gpu_device_create; LNV_ERR_INVALID_ARGUMENT if a required member is NULL or caps are inconsistent.
+ * @thread owner thread of `ctx`
+ */
+LNV_API LnvResult lnv_gpu_device_create_custom(LnvContext *ctx, const LnvGpuDeviceDesc *desc,
+                                               const LnvGpuBackendInterface *backend, void *backend_self,
+                                               LnvGpuDevice **out_device);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_BACKEND_GPU_H */

@@ -20,11 +20,12 @@ option(LNV_FUZZ "Build libFuzzer targets (Clang only)" OFF)
 option(LNV_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
 set(LNV_SANITIZE "" CACHE STRING "Sanitizers: e.g. 'address;undefined' or 'thread'")
 
-# Modules. Only Core exists so far; the others are declared in docs/architecture/04-modules.md.
+# Modules (docs/architecture/04-modules.md). Only Core and the GPU common layer exist so far.
 option(LNV_ENABLE_CORE "Core module (required)" ON)
 if(NOT LNV_ENABLE_CORE)
     message(FATAL_ERROR "LNV_ENABLE_CORE cannot be disabled: every module depends on Core.")
 endif()
+option(LNV_ENABLE_GPU "GPU module (RHI)" ON)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(LunivectCompilerOptions)
@@ -35,6 +36,9 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 add_subdirectory(src/core)
+if(LNV_ENABLE_GPU)
+    add_subdirectory(src/gpu)
+endif()
 
 if(LNV_BUILD_TESTS)
     enable_testing()

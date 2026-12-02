@@ -1,0 +1,191 @@
+/*
+ * Lunivect GPU - internal state of the common layer.
+ * SPDX-License-Identifier: MIT
+ * Not installed. Only src/gpu may include this file.
+ */
+#ifndef LUNIVECT_SRC_GPU_INTERNAL_H
+#define LUNIVECT_SRC_GPU_INTERNAL_H
+
+#include "lunivect/backend/gpu.h"
+#include "lunivect/core.h"
+
+#include <stdarg.h>
+
+#define LNV_GPU_UPLOAD_MAX_ALLOC ((uint64_t)256u << 20)
+#define LNV_GPU_UPLOAD_DEFAULT_RING ((uint64_t)1u << 20)
+#define LNV_GPU_MAX_SHADER_BINDINGS (LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP)
+
+/* Record flags */
+#define LNV_GPU_REC_INTERNAL 0x1u          /* owned by the common layer (upload chunk, swapchain image) */
+#define LNV_GPU_REC_SWAPCHAIN_IMAGE 0x2u
+
+typedef struct LnvGpuBufferRec_ {
+    LnvGpuNative native;
+    LnvGpuBufferDesc desc;
+    uint64_t last_write_frame;    /* frame of the last GPU copy into it (readback) */
+    uint32_t flags;
+    char name[LNV_GPU_DEBUG_NAME_MAX];
+} LnvGpuBufferRec_;
+
+typedef struct LnvGpuTextureRec_ {
+    LnvGpuNative native;          /* 0 for a swapchain image that is not acquired */
+    LnvGpuTextureDesc desc;
+    uint32_t flags;
+    char name[LNV_GPU_DEBUG_NAME_MAX];
+} LnvGpuTextureRec_;
+
+typedef struct LnvGpuSamplerRec_ {
+    LnvGpuNative native;
+    char name[LNV_GPU_DEBUG_NAME_MAX];
+} LnvGpuSamplerRec_;
+
+typedef struct LnvGpuShaderRec_ {
+    LnvGpuNative native;
+    LnvGpuShaderStage stage;
+    uint32_t binding_count;
+    LnvGpuBindingDecl bindings[LNV_GPU_MAX_SHADER_BINDINGS];
+    char name[LNV_GPU_DEBUG_NAME_MAX];
+} LnvGpuShaderRec_;
+
+/* Pipeline layout: for each (group, binding) the kind (0 = unused) and minimum uniform size. */
+typedef struct LnvGpuLayout_ {
+    uint8_t kind[LNV_GPU_MAX_BIND_GROUPS][LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    uint32_t min_size[LNV_GPU_MAX_BIND_GROUPS][LNV_GPU_MAX_BINDINGS_PER_GROUP];
+} LnvGpuLayout_;
+
+typedef struct LnvGpuPipelineRec_ {
+    LnvGpuNative native;
+    uint32_t color_count;
+    LnvGpuFormat color_formats[LNV_GPU_MAX_COLOR_TARGETS];
+    uint32_t vertex_buffer_count;
+    LnvGpuVertexBufferLayout vertex_buffers[LNV_GPU_MAX_VERTEX_BUFFERS];
+    LnvGpuLayout_ layout;
+    char name[LNV_GPU_DEBUG_NAME_MAX];
+} LnvGpuPipelineRec_;
+
+/* ---- Per-frame upload memory ----------------------------------------------------------- */
+typedef struct LnvGpuUploadChunk_ {
+    LnvGpuBuffer handle;          /* internal buffer handle, bindable like any buffer */
+    LnvGpuNative native;
+    unsigned char *cpu;
+    uint64_t capacity;
+    uint64_t used;
+    uint64_t flushed;             /* bytes already passed to upload_flush */
+} LnvGpuUploadChunk_;
+
+typedef struct LnvGpuUploadSlot_ {
+    LnvVec chunks;                /* LnvGpuUploadChunk_ */
+    uint64_t next_capacity;       /* size of the next chunk; grows when a frame needed more */
+} LnvGpuUploadSlot_;
+
+typedef struct LnvGpuRetired_ {
+    uint64_t frame;               /* release once completed_frame >= frame */
+    LnvGpuObjectType type;
+    LnvGpuNative native;
+} LnvGpuRetired_;
+
+/* ---- Command buffers ---------------------------------------------------------------------- */
+typedef struct LnvGpuBindState_ {
+    uint32_t set_mask;            /* bit b = binding b is set */
+    LnvGpuBindingKind kind[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    uint64_t id[LNV_GPU_MAX_BINDINGS_PER_GROUP];       /* handle id (buffer, texture or sampler) */
+    LnvGpuNative native[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    uint64_t offset[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    uint64_t range[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+} LnvGpuBindState_;
+
+struct LnvGpuCommandBuffer {
+    LnvGpuDevice *device;
+    bool in_use;
+    LnvResult error;
+    LnvVec cmds;                  /* LnvGpuCmd; capacity kept between frames */
+    uint64_t draws;
+    /* render pass state */
+    bool in_pass;
+    uint32_t pass_count;
+    uint32_t pass_width, pass_height;
+    LnvGpuFormat pass_formats[LNV_GPU_MAX_COLOR_TARGETS];
+    uint64_t pass_textures[LNV_GPU_MAX_COLOR_TARGETS];
+    uint64_t pipeline;            /* handle id, 0 = none */
+    uint64_t vb_id[LNV_GPU_MAX_VERTEX_BUFFERS];
+    uint64_t vb_offset[LNV_GPU_MAX_VERTEX_BUFFERS];
+    uint64_t ib_id;
+    uint64_t ib_offset;
+    LnvGpuIndexFormat ib_format;
+    LnvGpuBindState_ groups[LNV_GPU_MAX_BIND_GROUPS];
+};
+
+/* ---- Swapchain ---------------------------------------------------------------------------- */
+struct LnvGpuSwapchain {
+    LnvGpuDevice *device;
+    LnvGpuSwapchain *next;        /* device's list */
+    LnvGpuNative native;
+    LnvGpuTexture image;          /* internal texture handle; native set while acquired */
+    uint32_t width, height;
+    LnvGpuFormat format;
+    bool acquired;
+    uint64_t acquired_frame;
+    char name[LNV_GPU_DEBUG_NAME_MAX];
+};
+
+/* ---- Device ------------------------------------------------------------------------------- */
+struct LnvGpuDevice {
+    LnvContext *ctx;
+    const LnvAllocator *allocator;
+    const LnvGpuBackendInterface *be;
+    void *be_self;
+    LnvGpuCaps caps;
+    uint32_t frames_in_flight;
+    uint64_t ring_size;
+
+    bool lost;
+    bool in_frame;
+    uint64_t frame;               /* frame being recorded (in_frame) or the last one begun */
+    uint64_t last_ended;
+    uint64_t completed;           /* every frame <= completed has finished */
+    uint64_t host_completed;      /* reported with lnv_gpu_frame_completed */
+
+    LnvHandleTable buffers, textures, samplers, shaders, pipelines;
+    LnvGpuUploadSlot_ slots[LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    LnvVec retired;               /* LnvGpuRetired_, ordered by frame */
+    size_t retired_head;
+    LnvArena frame_arena;         /* resolved pass attachments and bindings of the open frame */
+    LnvVec pending;               /* LnvGpuCmd: updates applied at the next submit */
+    LnvVec scratch;               /* LnvGpuCmd: pending + command buffer, handed to execute */
+    LnvGpuCommandBuffer cmd_pool[LNV_GPU_MAX_COMMAND_BUFFERS];
+    LnvGpuSwapchain *swapchains;
+
+    LnvDiagCounter diag_draws, diag_submits, diag_upload_bytes;
+};
+
+/* ---- Shared helpers (device.c) ----------------------------------------------------------------- */
+LnvResult lnv_gpu_fail_(const LnvGpuDevice *dev, LnvResult r, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
+LnvResult lnv_gpu_failv_(const LnvGpuDevice *dev, LnvResult r, const char *fmt, va_list args) LNV_PRINTF_FORMAT(3, 0);
+/* Note a backend result: LNV_ERR_DEVICE_LOST switches the device to the lost state. */
+LnvResult lnv_gpu_backend_result_(LnvGpuDevice *dev, LnvResult r, const char *what);
+/* Entry check for owner-thread operations: thread, lost state. */
+LnvResult lnv_gpu_enter_(const LnvGpuDevice *dev, const char *fn);
+/* Refresh `completed` from the backend or the host report. */
+void lnv_gpu_update_completed_(LnvGpuDevice *dev);
+/* Frame after which a destroyed object may be released. */
+uint64_t lnv_gpu_retire_frame_(const LnvGpuDevice *dev);
+void lnv_gpu_retire_(LnvGpuDevice *dev, LnvGpuObjectType type, LnvGpuNative native);
+void lnv_gpu_release_native_(LnvGpuDevice *dev, LnvGpuObjectType type, LnvGpuNative native);
+void lnv_gpu_copy_name_(char *dst, const char *src);
+/* Allocate per-frame upload memory (open frame required). */
+LnvResult lnv_gpu_upload_alloc_(LnvGpuDevice *dev, uint64_t size, uint64_t align, LnvGpuUploadChunk_ **out_chunk,
+                                uint64_t *out_offset);
+
+/* ---- Record lookup (resources.c) ------------------------------------------------------------- */
+LnvGpuBufferRec_ *lnv_gpu_buffer_rec_(const LnvGpuDevice *dev, LnvGpuBuffer h);
+LnvGpuTextureRec_ *lnv_gpu_texture_rec_(const LnvGpuDevice *dev, LnvGpuTexture h);
+LnvGpuSamplerRec_ *lnv_gpu_sampler_rec_(const LnvGpuDevice *dev, LnvGpuSampler h);
+LnvGpuPipelineRec_ *lnv_gpu_pipeline_rec_(const LnvGpuDevice *dev, LnvGpuPipeline h);
+/* Release every remaining user resource (device destroy), logging leaks. */
+void lnv_gpu_resources_release_all_(LnvGpuDevice *dev);
+LnvResult lnv_gpu_resolve_region_(const LnvGpuTextureDesc *desc, const LnvGpuTextureRegion *in, LnvGpuTextureRegion *out);
+
+/* ---- Command buffers (commands.c) ------------------------------------------------------------- */
+void lnv_gpu_cmd_reset_(LnvGpuCommandBuffer *cmd);
+
+#endif /* LUNIVECT_SRC_GPU_INTERNAL_H */
