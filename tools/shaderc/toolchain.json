@@ -1,0 +1,20 @@
+{
+  "_comment": "Pinned shader compilers. Generated shader headers are byte-identical only when produced by exactly these versions, so shaderc.py refuses others. fetch_toolchain.py installs them: the DXC archive is checked against sha256 before extraction; SPIRV-Cross publishes no binaries, so the tag is cloned, its commit checked, and the CLI built from source.",
+  "dxc": {
+    "version": "1.9.2609",
+    "release": "https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.9.2609",
+    "win32": {
+      "url": "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip",
+      "sha256": "ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1",
+      "size": 32287592,
+      "files": ["bin/x64/dxc.exe", "bin/x64/dxcompiler.dll", "LICENSE-LLVM.txt", "LICENSE-MS.txt", "LICENCE-MIT.txt"],
+      "exe": "bin/x64/dxc.exe"
+    }
+  },
+  "spirv_cross": {
+    "tag": "vulkan-sdk-1.4.363.0",
+    "commit": "f11ba9f0b21ba8fc15153d50a2a1ae31ab1cf8f7",
+    "repository": "https://github.com/KhronosGroup/SPIRV-Cross.git",
+    "license": "Apache-2.0"
+  }
+}
