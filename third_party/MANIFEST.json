@@ -1,0 +1,85 @@
+{
+  "_comment": "Third-party sources, unmodified (docs/architecture/12-build-test-release.md section 1.2). tools/deps/deps.py verify checks every directory against tree_sha256 in CI; deps.py import re-creates a directory from the pinned tag and commit; deps.py notices generates THIRD_PARTY_NOTICES.txt. 'files' are glob patterns over upstream paths. Licences were read on the date in 'reviewed' (ADR-0009: each runtime dependency is reviewed when it is vendored).",
+  "own_files": [
+    "MANIFEST.json",
+    "README.md",
+    "CMakeLists.txt",
+    "vma_impl.cpp"
+  ],
+  "dependencies": [
+    {
+      "name": "Vulkan-Headers",
+      "dir": "vulkan-headers",
+      "version": "1.4.363",
+      "upstream": "https://github.com/KhronosGroup/Vulkan-Headers",
+      "tag": "vulkan-sdk-1.4.363.0",
+      "commit": "6802bb4733b63ed5efd3adb308a6c885ef180ea1",
+      "spdx": "Apache-2.0 OR MIT",
+      "license_choice": "MIT",
+      "license_files": [
+        "LICENSE.md",
+        "LICENSES/MIT.txt",
+        "LICENSES/Apache-2.0.txt"
+      ],
+      "notice_files": [
+        "LICENSE.md",
+        "LICENSES/MIT.txt"
+      ],
+      "reviewed": "2026-12-03: C headers carry 'SPDX-License-Identifier: Apache-2.0 OR MIT'; only the C headers are taken (no C++ .hpp/.cppm, no registry).",
+      "modules": [
+        "gpu (Vulkan backend, T1-GPU-03)"
+      ],
+      "files": [
+        "LICENSE.md",
+        "LICENSES/MIT.txt",
+        "LICENSES/Apache-2.0.txt",
+        "include/vulkan/*.h",
+        "include/vk_video/*.h"
+      ],
+      "tree_sha256": "92ebc8359cfc437ba72d7b735a0fb2aa48bf91f853a3a796246ee5da1f8c2a16"
+    },
+    {
+      "name": "volk",
+      "dir": "volk",
+      "version": "1.4.363",
+      "upstream": "https://github.com/zeux/volk",
+      "tag": "vulkan-sdk-1.4.363.0",
+      "commit": "54fc0d7a72887cbfc5b030d26897b2b40ac53fb8",
+      "spdx": "MIT",
+      "license_files": [
+        "LICENSE.md"
+      ],
+      "reviewed": "2026-12-03: MIT, Copyright (c) 2018-2026 Arseny Kapoulkine.",
+      "modules": [
+        "gpu (Vulkan backend, T1-GPU-03)"
+      ],
+      "files": [
+        "LICENSE.md",
+        "volk.h",
+        "volk.c"
+      ],
+      "tree_sha256": "62dd751166a59e2c38fe89194c8ff5ba6b21388743eab452d944c30e09be49be"
+    },
+    {
+      "name": "Vulkan Memory Allocator",
+      "dir": "vma",
+      "version": "3.5.0",
+      "upstream": "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator",
+      "tag": "v3.5.0",
+      "commit": "0f1a757da579831283413295cc7f3b47eb521c77",
+      "spdx": "MIT",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "reviewed": "2026-12-03: MIT, Copyright (c) 2017-2026 Advanced Micro Devices, Inc.",
+      "modules": [
+        "gpu (Vulkan backend, T1-GPU-03)"
+      ],
+      "files": [
+        "LICENSE.txt",
+        "include/vk_mem_alloc.h"
+      ],
+      "tree_sha256": "fc5361d7f43a1bd02c613dda0e3f80f1020046559b532a97c58506972bc1111a"
+    }
+  ]
+}

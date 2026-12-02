@@ -89,6 +89,17 @@ if(TARGET Lunivect::GPU)
     endforeach()
 endif()
 
+# ---- Third-party libraries (T1-DEP-01) --------------------------------------------------
+# volk and VMA compile, link and run on every platform and sanitizer configuration before the
+# Vulkan backend (T1-GPU-03) uses them. No Vulkan driver is needed.
+if(TARGET lnv_vma)
+    add_executable(lnv_deps_vulkan_tests deps/test_vulkan_deps.c)
+    target_link_libraries(lnv_deps_vulkan_tests PRIVATE lnv_vma)
+    lnv_apply_defaults(lnv_deps_vulkan_tests)
+    add_test(NAME deps.vulkan COMMAND lnv_deps_vulkan_tests)
+    set_tests_properties(deps.vulkan PROPERTIES TIMEOUT 60 LABELS "unit")
+endif()
+
 # ---- Fuzz targets ---------------------------------------------------------------------
 set(LNV_FUZZ_TARGETS utf8 path)
 foreach(t ${LNV_FUZZ_TARGETS})
