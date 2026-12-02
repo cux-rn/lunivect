@@ -1,0 +1,63 @@
+# Lunivect tests
+# SPDX-License-Identifier: MIT
+
+# ---- Unit tests (C17) --------------------------------------------------------------
+add_executable(lnv_unit_tests
+    unit/test_main.c
+    unit/test_base_alloc.c
+    unit/test_memory.c
+    unit/test_containers.c
+    unit/test_text.c
+    unit/test_math_thread_time.c
+    unit/test_fs_context.c)
+target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
+lnv_apply_defaults(lnv_unit_tests)
+if(WIN32)
+    target_compile_definitions(lnv_unit_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_link_libraries(lnv_unit_tests PRIVATE m)
+endif()
+
+foreach(suite base alloc memory containers text math thread time fs context)
+    add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
+    set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
+endforeach()
+
+# ---- C++17 compatibility -------------------------------------------------------------
+# All Core sources as one C++ translation unit (also catches static-name clashes that would
+# break the amalgamated distribution).
+add_library(lnv_core_cpp_unity OBJECT cpp/core_unity.cpp)
+target_include_directories(lnv_core_cpp_unity PRIVATE ${PROJECT_SOURCE_DIR}/include)
+lnv_apply_defaults(lnv_core_cpp_unity)
+
+add_executable(lnv_header_cpp cpp/header_cpp.cpp)
+target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Core)
+lnv_apply_defaults(lnv_header_cpp)
+add_test(NAME cpp.headers COMMAND lnv_header_cpp)
+
+# ---- Fuzz targets ---------------------------------------------------------------------
+set(LNV_FUZZ_TARGETS utf8 path)
+foreach(t ${LNV_FUZZ_TARGETS})
+    # Corpus replay (all compilers): regression test over the checked-in seed corpus.
+    add_executable(lnv_fuzz_${t}_replay fuzz/fuzz_${t}.c fuzz/replay_main.c)
+    target_link_libraries(lnv_fuzz_${t}_replay PRIVATE Lunivect::Core)
+    lnv_apply_defaults(lnv_fuzz_${t}_replay)
+    if(WIN32)
+        target_compile_definitions(lnv_fuzz_${t}_replay PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    file(GLOB _lnv_corpus "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus/${t}/*")
+    if(_lnv_corpus)
+        add_test(NAME fuzz.${t}.replay COMMAND lnv_fuzz_${t}_replay ${_lnv_corpus})
+    endif()
+
+    if(LNV_FUZZ)
+        if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
+            message(FATAL_ERROR "LNV_FUZZ requires Clang (libFuzzer).")
+        endif()
+        add_executable(lnv_fuzz_${t} fuzz/fuzz_${t}.c)
+        target_link_libraries(lnv_fuzz_${t} PRIVATE Lunivect::Core)
+        lnv_apply_defaults(lnv_fuzz_${t})
+        target_compile_options(lnv_fuzz_${t} PRIVATE -fsanitize=fuzzer)
+        target_link_options(lnv_fuzz_${t} PRIVATE -fsanitize=fuzzer)
+    endif()
+endforeach()

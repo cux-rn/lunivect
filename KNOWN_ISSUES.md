@@ -11,3 +11,6 @@
 | KI-005 | GitHub 托管 macOS runner 的 Metal/GPU 可用性未核实 | macOS CI | open | 2026-12-01 |
 | KI-006 | `favicon.svg` 依赖 `prefers-color-scheme`，部分浏览器（如 Safari）对 SVG favicon 支持有限 | 网站图标 | 设计上由 `favicon.ico` 兜底（BRAND.md §6.6），导出任务未实现 | 2026-12-01 |
 | KI-007 | 字标使用 SVG 描边构建，个别仅支持填充路径的工具需"描边转路径"派生文件 | 品牌资产 | open（T1-BRAND-01 可一并生成轮廓版） | 2026-12-01 |
+| KI-008 | `LnvDirFileSystem` 只做词法层面的根目录约束：根目录内的符号链接/联接点可以指向根外。需要 `openat2(RESOLVE_BENEATH)`（Linux）或逐级 `FILE_FLAG_OPEN_REPARSE_POINT` 检查（Windows） | 不可信资源目录 | open | 2026-12-01 |
+| KI-009 | Windows 上 `lnv_sleep_ns` 精度为 `Sleep()` 的毫秒级（实际受系统定时器分辨率影响，可能 ~15.6 ms）；高精度等待需等待计时器（Phase 1 帧调度任务处理） | 帧调度 | open | 2026-12-01 |
+| KI-010 | Core 的原子操作在 Windows ARM64（MSVC）、macOS、Android 上尚未编译或运行验证 | 跨平台 | open（CI 目前只覆盖 Windows x64 与 Linux x64） | 2026-12-01 |

@@ -26,18 +26,18 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T1-INFRA-01 | 仓库与构建骨架 | T0-POC-1 | not started |
-| T1-INFRA-02 | 架构守卫检查 | INFRA-01 | not started |
+| T1-INFRA-01 | 仓库与构建骨架 | T0-POC-1 | review（Claude，2026-12-01；Android 预设未建） |
+| T1-INFRA-02 | 架构守卫检查 | INFRA-01 | in progress（Claude：已完成 5 项检查；依赖图无环检查、生成物一致性框架未做） |
 | T1-DEP-01 | 第三方依赖入库与清单 | INFRA-01 | not started |
-| T1-CORE-01 | 基础类型与错误 | INFRA-01 | not started |
-| T1-CORE-02 | 分配器与句柄 | CORE-01 | not started |
-| T1-CORE-03 | 容器与字符串 | CORE-02 | not started |
-| T1-CORE-04 | 数学 | CORE-01 | not started |
-| T1-CORE-05 | 日志与诊断 | CORE-03 | not started |
-| T1-CORE-06 | 线程与任务 | CORE-03 | not started |
-| T1-CORE-07 | 时钟 | CORE-04 | not started |
-| T1-CORE-08 | 文件系统 | CORE-03 | not started |
-| T1-CORE-09 | Context | CORE-02,05,06 | not started |
+| T1-CORE-01 | 基础类型与错误 | INFRA-01 | review（Claude） |
+| T1-CORE-02 | 分配器与句柄 | CORE-01 | review（Claude） |
+| T1-CORE-03 | 容器与字符串 | CORE-02 | review（Claude） |
+| T1-CORE-04 | 数学 | CORE-01 | review（Claude；SIMD 版本未做） |
+| T1-CORE-05 | 日志与诊断 | CORE-03 | in progress（Claude：日志完成；每线程环形缓冲、诊断计数器、对象调试名未做） |
+| T1-CORE-06 | 线程与任务 | CORE-03 | in progress（Claude：线程原语完成；任务执行器未做） |
+| T1-CORE-07 | 时钟 | CORE-04 | review（Claude） |
+| T1-CORE-08 | 文件系统 | CORE-03 | in progress（Claude：路径安全、原生/目录 FS 完成；内存映射未做） |
+| T1-CORE-09 | Context | CORE-02,05,06 | review（Claude） |
 | T1-IMG-01 | 图片解码模块 | CORE-02,08 | not started |
 | T1-PLAT-01 | 平台 SPI 与 SDL3 后端 | CORE-09, DEP-01 | not started |
 | T1-PLAT-02 | 平台一致性测试 | PLAT-01 | not started |

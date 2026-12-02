@@ -4,6 +4,36 @@
 
 ---
 
+## 2026-12-01 · Claude · Core 地基第一版（分支 `claude/t1-core-foundation`）
+
+### 做了什么
+- 仓库建在 GitHub（私有）：<https://github.com/cux-rn/lunivect>；`main` 上是 Phase 0 文档。
+- 负责人决定已记录在 `DECISIONS.md`（全部采纳推荐项；Neon = Gemini；播放器名为 Opus；MIT 许可证已加入）。
+- 构建系统：CMake ≥ 3.25 + `CMakePresets.json`（Windows MSVC/clang-cl、Linux gcc/clang + ASan/UBSan/TSan/fuzz），安装导出 `Lunivect::Core`。
+- Core 模块（`include/lunivect/core/*.h` 13 个头文件，`src/core/*.c` 11 个源文件）：基础类型与结果码、原子操作、分配器与跟踪分配器、Arena/Pool/句柄表、Vec/HashMap/SPSC/MPMC、字符串/UTF-8/UTF-16/哈希/驻留、数学、日志、线程原语、单调时钟与 `LnvClockMap`、路径安全与文件系统、`LnvContext`。
+- 测试：10 个单元测试套件（47 个用例）、C++17 头文件测试、Core 全部源文件作为单个 C++17 编译单元的编译检查（同时防止 static 名冲突，为合并发行版做准备）、2 个 fuzz 目标 + 语料回放。
+- 仓库守卫：`tools/checks/check_repo.py`。CI：`.github/workflows/ci.yml`。
+
+### 怎么验证的（本机 Windows 11 x64，均为 `-DLNV_WARNINGS_AS_ERRORS=ON`）
+- `win-msvc-debug`、`win-msvc-release`、`win-msvc-asan`（MSVC 19.44，AddressSanitizer）、`win-clang-debug`（clang-cl 21，`-Wconversion -Wshadow -Wformat=2` 等）：各 13 项 CTest 全部通过。
+- `check_repo.py` 通过，并用一个故意违规的临时文件确认它能拦截越界 include、无编号 TODO、缺 SPDX。
+- **Linux（gcc/clang/ASan/UBSan/TSan）与 libFuzzer 只在 CI 中运行**，本次推送后才有第一次结果。
+
+### 开发中发现并修复的设计问题
+- Robin Hood 哈希表：原设计用 8 位探测距离，超限时会丢失被挤出的条目。改为 32 位距离，插入路径不再有失败分支（`containers.c` 注释说明了不变量）。
+- 时钟映射：样本少时斜率噪声极大，启动阶段被误判为"跳变"。加入预热期（24 个观测）和物理漂移上限（±1000 ppm），样本容量提高到 256 以覆盖 2 秒窗口。
+
+### 未完成（如实）
+- 任务执行器、日志每线程环形缓冲、诊断计数器、文件内存映射、SIMD 数学、`LnvEvent`/`LnvNativeSurface`（随 Platform/GPU）。
+- 依赖图无环检查、生成物一致性框架（T1-INFRA-02 剩余）；Android 预设。
+- 已知限制见 `KNOWN_ISSUES.md` KI-008…KI-010。
+
+### 下一位接手者
+- **复核者（GPT/Codex 或人类）**：审查 PR；重点看 `atomic.h`（MSVC 路径）、`containers.c`（Robin Hood 与 MPMC）、`time.c`（拟合与限速修正）、`fs.c`（路径规范化）。
+- **Neon（Gemini）**：Phase 0b PoC（T0-POC-1 起）；Core 剩余项可在 PoC 之间并行。
+
+---
+
 ## 2026-12-01 · Claude（首席架构师）· Phase 0 设计初稿
 
 ### 做了什么
