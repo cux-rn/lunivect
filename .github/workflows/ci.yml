@@ -23,9 +23,16 @@ jobs:
       - uses: actions/checkout@v7
       - name: Self-test the checks (each one must catch a deliberate violation)
         run: python3 tools/checks/test_check_repo.py
-      - name: Self-test shaderc (reflection rules on synthetic DXBC)
+      - name: Self-test shaderc (reflection rules on synthetic DXBC and SPIR-V)
         run: python3 tools/shaderc/test_shaderc.py
       - run: python3 tools/checks/check_repo.py
+      # The committed SPIR-V is the final module (bindings already rewritten by shaderc), so it is
+      # validated here, independently of the DXC run that produced it.
+      - name: Validate committed SPIR-V with spirv-val (SPIRV-Tools)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q spirv-tools
+          spirv-val --version
+          python3 tools/shaderc/validate.py $(find . -path ./build -prune -o -path '*/shaders/generated/*.h' -print) --spirv-val spirv-val
 
   windows:
     name: Windows ${{ matrix.preset }}
@@ -81,9 +88,21 @@ jobs:
           name: golden-${{ matrix.preset }}
           path: build/${{ matrix.preset }}/golden-out/
           if-no-files-found: ignore
-      # Generated files that need Windows tools (DXBC from fxc) are re-generated and compared here.
+      # Generated files that need Windows tools (DXBC from fxc; SPIR-V and MSL from the pinned DXC
+      # and SPIRV-Cross) are re-generated and compared here.
+      - name: Cache the shader toolchain (DXC, SPIRV-Cross)
+        if: matrix.preset == 'win-msvc-debug'
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/shaderc-toolchain
+          key: shaderc-toolchain-${{ runner.os }}-${{ hashFiles('tools/shaderc/toolchain.json', 'tools/shaderc/fetch_toolchain.py') }}
+      - name: Install the shader toolchain (sha256- and commit-checked)
+        if: matrix.preset == 'win-msvc-debug'
+        run: python tools/shaderc/fetch_toolchain.py --dest "${{ runner.temp }}/shaderc-toolchain" --github-env
       - name: Check generated files (Windows generators)
         if: matrix.preset == 'win-msvc-debug'
+        env:
+          LNV_SHADERC_REQUIRE_TOOLCHAIN: "1"
         run: |
           python tools/shaderc/test_shaderc.py
           python tools/checks/check_repo.py
