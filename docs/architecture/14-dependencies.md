@@ -27,9 +27,10 @@
 | **Vulkan Memory Allocator** | 3.5.0（2026-10-26） | MIT | Vulkan 显存分配 / GPU | 是（Vulkan） | Vulkan 平台 | 保留声明 | ✓（C++） | ~0.2 MB | 低 | 自研子分配器 | 否 |
 | D3D12 Memory Allocator | 3.3.0（2026-11-09） | MIT | D3D12 显存分配（若启用） | 否 | Windows | 保留声明 | ✓（C++） | ~0.2 MB | 低 | — | 否 |
 | MoltenVK | 1.4.2（2026-07-24） | Apache-2.0 | **不采用**（macOS 用原生 Metal 后端） | 否 | — | — | — | — | — | Metal 后端 | — |
-| **DXC**（工具） | v1.9.2609（2026-09-29） | NCSA（LLVM 旧许可）等 | HLSL → DXIL/SPIR-V（构建期工具，不进运行时） | 构建期 | 工具 | 工具不随应用分发则无义务 | — | — | 编译器缺陷 | Slang、glslang | 否 |
+| **DXC**（工具） | v1.9.2609（2026-09-29）；**已使用**：`tools/shaderc` 的 SPIR-V 输出，版本锁定在 `tools/shaderc/toolchain.json`，发布包核对 sha256 | 发布包附三份许可：LICENSE-LLVM（NCSA）、LICENCE-MIT、LICENSE-MS（微软软件许可条款：仅限在 Windows 上安装使用，限制再分发） | HLSL → SPIR-V（以后 DXIL）；构建期工具，不进运行时 | 构建期 | Windows 工具 | 仓库不收录、不再分发；`fetch_toolchain.py` 只取 `dxc.exe`、`dxcompiler.dll` 与许可文件，不取 `dxil.dll` | — | — | 编译器缺陷 | Slang、glslang | 否 |
 | **Slang**（工具，候选） | v2026.23（2026-11-26） | Apache-2.0 WITH LLVM-exception | 着色器语言/多目标编译（候选） | 构建期 | 工具 | 同上 | — | — | — | DXC + SPIRV-Cross | 否 |
-| SPIRV-Cross（工具） | 按 Vulkan SDK 标签 | Apache-2.0 | SPIR-V → MSL | 构建期 | 工具 | — | — | — | — | Slang 直出 | 否 |
+| SPIRV-Cross（工具） | `vulkan-sdk-1.4.363.0`（提交 `f11ba9f0`）；**已使用**：`tools/shaderc` 的 MSL 输出。没有二进制发布，克隆标签、核对提交后从源码编译命令行工具 | Apache-2.0 | SPIR-V → MSL | 构建期 | 工具 | 仓库不收录、不再分发 | — | — | 生成代码缺陷 | Slang 直出 | 否 |
+| SPIRV-Tools（`spirv-val`，CI） | Ubuntu 24.04 软件源的 `spirv-tools` 包 | Apache-2.0 | 在 Linux CI 上校验入库的 SPIR-V | 仅 CI | Linux CI | 不分发 | — | — | — | DXC 内置校验 | 否 |
 | glslang（工具，候选） | 16.6.0（2026-09-11） | 多许可（BSD-3、MIT 等组合） | GLSL/HLSL → SPIR-V | 构建期 | 工具 | — | — | — | — | DXC | 否 |
 | FXC / `d3dcompiler_47` | Windows SDK 自带 | 微软 SDK 许可 | HLSL → DXBC（D3D11 必需） | 构建期 | Windows 工具 | 不随应用分发 | — | — | — | 无（D3D11 只接受 DXBC） | 否 |
 | **cgltf** | v1.15（2025-02-09） | MIT | glTF 解析 / Scene3D 导入 | 否（3D） | 全部 | 保留声明 | ✓ | 小 | 恶意模型文件 | tinygltf（C++） | 否 |
@@ -71,7 +72,8 @@
 | HarfBuzz 许可 | <https://github.com/harfbuzz/harfbuzz/blob/main/COPYING> |
 | miniaudio 许可 | <https://github.com/mackron/miniaudio/blob/master/LICENSE> |
 | Slang 许可 | <https://github.com/shader-slang/slang/blob/master/LICENSE> |
-| DXC 许可 | <https://github.com/microsoft/DirectXShaderCompiler/blob/main/LICENSE.TXT> |
+| DXC 许可 | <https://github.com/microsoft/DirectXShaderCompiler/blob/main/LICENSE.TXT>；发布包内 `LICENSE-LLVM.txt`、`LICENSE-MS.txt`、`LICENCE-MIT.txt`（2026-12-02 读过 v1.9.2609 包内文本） |
+| SPIRV-Cross 许可 | <https://github.com/KhronosGroup/SPIRV-Cross/blob/main/LICENSE>（Apache-2.0，2026-12-02 读过 `vulkan-sdk-1.4.363.0` 的 LICENSE） |
 | ICU 许可（Unicode License V3） | <https://github.com/unicode-org/icu/blob/main/LICENSE> |
 | Lua 许可 | <https://www.lua.org/license.html> |
 | SQLite 公有领域 | <https://www.sqlite.org/copyright.html> |

@@ -21,4 +21,6 @@
 | KI-016 | D3D11 测试只有在装了调试层（Windows 可选功能"图形工具"）时才检查"零警告零错误"；CI 的 Windows 镜像是否装有未核实，没有时该检查不运行（测试本身照常运行） | D3D11 验收 | open（本机已装，测试在 WARP 与 RTX 4070 上均零警告） | 2026-12-02 |
 | KI-017 | D3D11 按语义匹配顶点属性：location L 必须对应 HLSL 语义 `TEXCOORD<L>`；这条约定在着色器工具（T1-GPU-04）出现之前只写在文档里，没有工具检查 | 手写 HLSL | 已解决（2026-12-02）：`tools/shaderc` 从输入签名检查并拒绝其他语义；不经过 shaderc 手写字节码的情况仍只能靠文档 | 2026-12-02 |
 | KI-018 | Golden 参考图由 WARP 渲染。D3D11 硬件与 WARP 的结果目前只在一台 NVIDIA RTX 4070 Laptop 上比较过（7 个场景均在阈值内）；其他厂商的 GPU 未比较 | 硬件差异 | open | 2026-12-02 |
+| KI-019 | shaderc 生成的 MSL **没有经过 Metal 编译器**（没有 macOS 环境；Apple 的 Windows 版 Metal 工具需要开发者账号下载）。生成的 SPIR-V 已经过 DXC 自带校验和 CI 的 spirv-val，但**没有在 Vulkan 驱动上运行过**（Vulkan 后端 GPU-03 未实现）。`tools/shaderc/validate.py --metal` 可在 macOS 上编译检查，但该路径本身也未运行过 | Metal、Vulkan 后端；GPU-04 验收 | open（需要 macOS CI runner，等负责人决定；Vulkan 部分随 GPU-03） | 2026-12-02 |
+| KI-020 | shaderc 依赖 DXC 给阶段变量起的调试名（`in.var.<语义>`/`out.var.<语义>`）来识别语义。版本锁定在 1.9.2609；升级 DXC 时如果命名变了，shaderc 会报"unexpected SPIR-V stage variable"而不是生成错误结果 | 升级 DXC | open（升级时改用 `-fspv-reflect` 的 UserSemantic 修饰） | 2026-12-02 |
 | KI-013 | `LNV_THREAD_PRIORITY_AUDIO`（Windows）注册的 MMCSS 任务只在同一线程改回其他优先级时撤销；线程直接退出时是否由系统回收未核实 | 反复创建音频线程 | open（Audio 模块实现时确认） | 2026-12-02 |
