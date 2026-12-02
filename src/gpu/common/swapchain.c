@@ -75,6 +75,7 @@ LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDe
         lnv_free(device->allocator, sc, sizeof(LnvGpuSwapchain), LNV_ALIGNOF(LnvGpuSwapchain));
         return lnv_gpu_fail_(device, r, "%s: %s", fn, lnv_result_description(r));
     }
+    lnv_gpu_backend_begin_(device);
     r = device->be->swapchain_create(device->be_self, &d, &sc->native);
     if (r == LNV_OK && sc->native == 0) r = LNV_ERR_INVALID_DATA;
     if (r != LNV_OK) {
@@ -149,6 +150,7 @@ LnvResult lnv_gpu_swapchain_resize(LnvGpuSwapchain *swapchain, uint32_t width, u
                              (unsigned)width, (unsigned)height, (unsigned)dev->caps.max_texture_2d);
     }
     if (width == swapchain->width && height == swapchain->height) return LNV_OK;
+    lnv_gpu_backend_begin_(dev);
     r = dev->be->swapchain_resize(dev->be_self, swapchain->native, width, height);
     if (r != LNV_OK) return lnv_gpu_backend_result_(dev, r, fn);
     swapchain->width = width;
@@ -184,6 +186,7 @@ LnvResult lnv_gpu_swapchain_acquire(LnvGpuSwapchain *swapchain, LnvGpuTexture *o
         img->native = 0;
     }
     if (swapchain->width == 0) return LNV_ERR_BUSY;   /* minimized: expected, not logged */
+    lnv_gpu_backend_begin_(dev);
     r = dev->be->swapchain_acquire(dev->be_self, swapchain->native, &tex, &w, &h);
     if (r == LNV_ERR_BUSY) return LNV_ERR_BUSY;
     if (r == LNV_OK && (tex == 0 || w == 0 || h == 0)) r = LNV_ERR_INVALID_DATA;
@@ -213,5 +216,6 @@ LnvResult lnv_gpu_swapchain_present(LnvGpuSwapchain *swapchain)
     img = lnv_gpu_swapchain_image_(swapchain);
     swapchain->acquired = false;
     img->native = 0;
+    lnv_gpu_backend_begin_(dev);
     return lnv_gpu_backend_result_(dev, dev->be->swapchain_present(dev->be_self, swapchain->native), fn);
 }

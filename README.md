@@ -13,7 +13,8 @@ Cross-platform Native Graphics &amp; Multimedia Framework</p>
 > **Status: early foundation.** Phase 0 design is complete. The Core module (memory, containers,
 > UTF-8, threads, jobs, clocks, logging, diagnostics, files, context) exists and is tested in CI.
 > The GPU module has its backend-independent common layer (validation, frames, deferred destruction,
-> upload memory) but no real backend yet, so nothing renders. Windows, UI and text do not exist yet.
+> upload memory) and a Direct3D 11 backend, so it renders on Windows (offscreen, into a window, or
+> inside a host's own D3D11 device). Vulkan, windowing, UI and text do not exist yet.
 > See [docs/status/feature-matrix.md](docs/status/feature-matrix.md).
 
 ## What Lunivect is
@@ -27,7 +28,7 @@ A modular native graphics and multimedia framework written in C17 with a C ABI:
 
 ## 中文简介
 
-Lunivect 是跨平台原生图形与多媒体开发框架：C17 实现、C ABI 接口、模块化可裁剪；既能像 Qt 一样开发独立应用，也能像 Dear ImGui 一样嵌入现有程序。当前处于 **Phase 1 早期**：设计文档已完成，Core 模块已实现并有测试；GPU 模块有了与后端无关的公共层，但还没有真实的 D3D11/Vulkan 后端，所以还不能渲染；窗口、UI、文字尚未开始。
+Lunivect 是跨平台原生图形与多媒体开发框架：C17 实现、C ABI 接口、模块化可裁剪；既能像 Qt 一样开发独立应用，也能像 Dear ImGui 一样嵌入现有程序。当前处于 **Phase 1 早期**：设计文档已完成，Core 模块已实现并有测试；GPU 模块有了与后端无关的公共层和 D3D11 后端，在 Windows 上已能渲染（离屏、窗口交换链、嵌入宿主自己的 D3D11 设备）；Vulkan、窗口系统、UI、文字尚未开始。
 
 ## Where to start
 

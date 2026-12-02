@@ -4,6 +4,45 @@
 
 ---
 
+## 2026-12-02 · Claude · D3D11 后端 T1-GPU-02（分支 `claude/T1-GPU-02-d3d11`，PR #4）
+
+### 先说明
+- 负责人指派 Claude 实现 GPU-02，并先于 GPU-04 进行（DECISIONS.md）。PR #3 已在 CI 11/11 通过后合并。
+
+### 做了什么
+- `src/gpu/d3d11/d3d11.c`：实现完整的 SPI。设计说明见 `docs/rendering/01-rhi.md` §10.2。
+  - 用 `LNV_COM` 宏同时支持 C 与 C++ 编译，`all_unity.cpp` 会把它当 C++ 编译一遍。
+- `include/lunivect/gpu_d3d11.h`：导入宿主 D3D11 设备，并保存/恢复宿主管线状态；`lnv_gpu_d3d11_device/context` 取原生对象。
+- 公共层的改动：
+  - `LnvGpuBindingDecl.slot`：扁平寄存器号，带校验；
+  - `LNV_GPU_DEVICE_SOFTWARE` 标志；
+  - UNIFORM 不能与 VERTEX/INDEX 组合；纹理到缓冲的拷贝只允许写入 READBACK 缓冲；
+  - `lnv_gpu_device_create` 分派到内置后端，`AUTO` 在 Windows 上选 D3D11；
+  - 后端报错时保留后端自己的说明（调用前清空错误槽）。
+
+### 怎么验证的
+- 本机 Windows 四种配置 19/19 CTest 通过。
+- `gpu.d3d11` 的 9 个用例：
+  - 默认在 WARP 上运行；设置 `LNV_TEST_D3D11_HARDWARE=1` 后在 NVIDIA RTX 4070 Laptop（驱动 32.0.16.2124）上也全部通过；
+  - 两种设备都开着调试层，零警告零错误。调试层发现过一个真实问题：常量缓冲的部分更新，已修复。
+- 嵌入状态测试：宿主管线状态逐项不变，宿主设备的引用计数复原。
+- Android arm64 交叉编译（NDK r27）通过。
+- Linux、CI 上的 Windows：见 PR #4。
+
+### 遗留
+- 设备丢失后重建资源：只做了检测，没有强制移除的测试工具。
+- `lnv_gpu_texture_import_d3d11`。
+- Golden 测试框架（GPU-05）：目前用像素断言。
+- 着色器工具（GPU-04）：目前测试在运行时编译 HLSL，KI-017。
+- 未测试：低功耗适配器选择、`FIFO`、`IMMEDIATE`（tearing）呈现模式。
+- 新登记：TD-008、TD-009，KI-016、KI-017。
+
+### 下一位接手者
+- **GPU-03（Vulkan）**：`tests/gpu/test_d3d11.c` 的场景可以直接改写成 Vulkan 版本做对照；`slot` 字段 Vulkan 不用。
+- **GPU-04**：生成的反射要填 `slot`，并强制 `TEXCOORD<location>` 语义。
+
+---
+
 ## 2026-12-02 · Claude · GPU RHI 公共层 T1-GPU-01（分支 `claude/T1-GPU-01-rhi-common`，PR #3）
 
 ### 先说明

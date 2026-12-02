@@ -41,8 +41,8 @@
 | T1-IMG-01 | 图片解码模块 | CORE-02,08 | not started |
 | T1-PLAT-01 | 平台 SPI 与 SDL3 后端 | CORE-09, DEP-01 | not started |
 | T1-PLAT-02 | 平台一致性测试 | PLAT-01 | not started |
-| T1-GPU-01 | RHI 公共层 | CORE-09 | review（Claude，2026-12-02，负责人指派；PR #3） |
-| T1-GPU-02 | D3D11 后端 | GPU-01, GPU-04 | not started |
+| T1-GPU-01 | RHI 公共层 | CORE-09 | done（PR #3，CI） |
+| T1-GPU-02 | D3D11 后端 | GPU-01, GPU-04 | review（Claude，2026-12-02，负责人指派；PR #4。着色器由测试在运行时用 d3dcompiler 编译，GPU-04 未做；资源重建、纹理导入未做） |
 | T1-GPU-03 | Vulkan 后端 | GPU-01, GPU-04 | not started |
 | T1-GPU-04 | 着色器工具 shaderc | DEP-01 | not started |
 | T1-GPU-05 | Golden 测试框架 | GPU-02 或 GPU-03 | not started |

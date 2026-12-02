@@ -26,10 +26,26 @@ LnvResult lnv_gpu_fail_(const LnvGpuDevice *dev, LnvResult r, const char *fmt, .
     return r;
 }
 
+void lnv_gpu_backend_begin_(const LnvGpuDevice *dev)
+{
+    lnv_context_clear_error(dev->ctx);
+}
+
 LnvResult lnv_gpu_backend_result_(LnvGpuDevice *dev, LnvResult r, const char *what)
 {
+    const char *detail;
     if (r == LNV_OK) return LNV_OK;
     if (r == LNV_ERR_DEVICE_LOST) dev->lost = true;
+    detail = lnv_context_last_error(dev->ctx);
+    if (detail[0] != '\0') {   /* the backend explained it (the slot was cleared before the call) */
+        /* Copy first: failing rewrites the slot `detail` points into. Truncation is intended. */
+        char copy[256];
+        size_t n = strlen(detail);
+        if (n > sizeof(copy) - 1u) n = sizeof(copy) - 1u;
+        memcpy(copy, detail, n);
+        copy[n] = '\0';
+        return lnv_gpu_fail_(dev, r, "%s: %s", what, copy);
+    }
     return lnv_gpu_fail_(dev, r, "%s: the %s backend reported %s", what, dev->be->name, lnv_result_name(r));
 }
 
@@ -122,6 +138,7 @@ static LnvResult lnv_gpu_wait_frame_(LnvGpuDevice *dev, uint64_t frame)
     lnv_gpu_update_completed_(dev);
     if (dev->completed >= frame || dev->lost) return LNV_OK;
     if (dev->be->wait_frame == NULL) return LNV_ERR_BUSY;
+    lnv_gpu_backend_begin_(dev);
     r = dev->be->wait_frame(dev->be_self, frame);
     if (r != LNV_OK) return lnv_gpu_backend_result_(dev, r, "wait for frame");
     lnv_gpu_update_completed_(dev);
@@ -211,6 +228,7 @@ LnvResult lnv_gpu_upload_alloc_(LnvGpuDevice *dev, uint64_t size, uint64_t align
     cap = slot->next_capacity;
     if (cap < size) cap = lnv_gpu_next_pow2_u64_(size);
     memset(&nc, 0, sizeof(nc));
+    lnv_gpu_backend_begin_(dev);
     r = dev->be->upload_buffer_create(dev->be_self, cap, &nc.native, &mapped);
     if (r != LNV_OK) return lnv_gpu_backend_result_(dev, r, "create upload memory");
     if (nc.native == 0 || mapped == NULL) {
@@ -303,9 +321,13 @@ static LnvResult lnv_gpu_read_device_desc_(LnvContext *ctx, const LnvGpuDeviceDe
     if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, flags)) out->flags = desc->flags;
     if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, frames_in_flight)) out->frames_in_flight = desc->frames_in_flight;
     if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, upload_ring_size)) out->upload_ring_size = desc->upload_ring_size;
-    if (out->flags & ~(LNV_GPU_DEVICE_DEBUG | LNV_GPU_DEVICE_PREFER_LOW_POWER | LNV_GPU_DEVICE_REQUIRE_HARDWARE)) {
+    if (out->flags & ~(LNV_GPU_DEVICE_DEBUG | LNV_GPU_DEVICE_PREFER_LOW_POWER | LNV_GPU_DEVICE_REQUIRE_HARDWARE |
+                       LNV_GPU_DEVICE_SOFTWARE)) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_gpu_device_create: unknown flags 0x%x",
                                 (unsigned)out->flags);
+    }
+    if ((out->flags & LNV_GPU_DEVICE_SOFTWARE) && (out->flags & LNV_GPU_DEVICE_REQUIRE_HARDWARE)) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_gpu_device_create: SOFTWARE contradicts REQUIRE_HARDWARE");
     }
     if (out->frames_in_flight > LNV_GPU_MAX_FRAMES_IN_FLIGHT) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_gpu_device_create: frames_in_flight %u is not in 1..%u",
@@ -335,6 +357,31 @@ static bool lnv_gpu_backend_available_(LnvGpuBackend b)
     }
 }
 
+void *lnv_gpu_backend_self_(const LnvGpuDevice *dev, LnvGpuBackend kind)
+{
+    return (dev != NULL && dev->be->kind == kind) ? dev->be_self : NULL;
+}
+
+/* Create a built-in backend, then the device on it. The backend reports its own errors. */
+static LnvResult lnv_gpu_device_create_builtin_(LnvContext *ctx, const LnvGpuDeviceDesc *d, LnvGpuDevice **out_device)
+{
+    const LnvGpuBackendInterface *iface = NULL;
+    void *self = NULL;
+    LnvResult r = LNV_ERR_NOT_IMPLEMENTED;
+#if defined(LNV_GPU_HAS_D3D11)
+    if (d->backend == LNV_GPU_BACKEND_D3D11) r = lnv_gpu_d3d11_backend_create_(ctx, d, NULL, &iface, &self);
+#endif
+    if (iface == NULL && r == LNV_ERR_NOT_IMPLEMENTED) {
+        return lnv_context_fail(ctx, LNV_ERR_NOT_IMPLEMENTED,
+                                "lnv_gpu_device_create: the %s backend is not implemented yet (docs/status/feature-matrix.md)",
+                                lnv_gpu_backend_name(d->backend));
+    }
+    if (r != LNV_OK) return r;
+    r = lnv_gpu_device_create_custom(ctx, d, iface, self, out_device);
+    if (r != LNV_OK) iface->destroy(self);
+    return r;
+}
+
 LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device)
 {
     LnvGpuDeviceDesc d;
@@ -349,9 +396,14 @@ LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, L
     if (r != LNV_OK) return r;
     switch (d.backend) {
     case LNV_GPU_BACKEND_AUTO:
+#if defined(LNV_GPU_HAS_D3D11)
+        d.backend = LNV_GPU_BACKEND_D3D11;
+        return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
+#else
         return lnv_context_fail(ctx, LNV_ERR_NOT_IMPLEMENTED,
                                 "lnv_gpu_device_create: no GPU backend is compiled into this build yet "
-                                "(D3D11: T1-GPU-02, Vulkan: T1-GPU-03)");
+                                "(D3D11: Windows builds, Vulkan: T1-GPU-03)");
+#endif
     case LNV_GPU_BACKEND_D3D11:
     case LNV_GPU_BACKEND_VULKAN:
     case LNV_GPU_BACKEND_METAL:
@@ -360,9 +412,7 @@ LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, L
             return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "lnv_gpu_device_create: %s is not available on this platform",
                                     lnv_gpu_backend_name(d.backend));
         }
-        return lnv_context_fail(ctx, LNV_ERR_NOT_IMPLEMENTED,
-                                "lnv_gpu_device_create: the %s backend is not implemented yet (docs/status/feature-matrix.md)",
-                                lnv_gpu_backend_name(d.backend));
+        return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
     case LNV_GPU_BACKEND_CUSTOM:
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
                                 "lnv_gpu_device_create: custom backends are created with lnv_gpu_device_create_custom");
@@ -544,7 +594,10 @@ void lnv_gpu_device_destroy(LnvGpuDevice *device)
             }
         }
         lnv_vec_clear(&device->pending);
-        if (!device->lost) (void)lnv_gpu_backend_result_(device, device->be->end_frame(device->be_self, device->frame), "end frame");
+        if (!device->lost) {
+            lnv_gpu_backend_begin_(device);
+            (void)lnv_gpu_backend_result_(device, device->be->end_frame(device->be_self, device->frame), "end frame");
+        }
         device->last_ended = device->frame;
         device->in_frame = false;
     }
@@ -636,6 +689,7 @@ LnvResult lnv_gpu_begin_frame(LnvGpuDevice *device, LnvGpuFrameInfo *out_info)
 static LnvResult lnv_gpu_execute_(LnvGpuDevice *dev, const LnvGpuCmd *cmds, size_t count)
 {
     lnv_gpu_upload_flush_(dev);
+    lnv_gpu_backend_begin_(dev);
     return lnv_gpu_backend_result_(dev, dev->be->execute(dev->be_self, dev->frame, cmds, count), "execute");
 }
 
@@ -660,7 +714,9 @@ LnvResult lnv_gpu_end_frame(LnvGpuDevice *device)
     }
     lnv_vec_clear(&device->pending);
     if (!device->lost) {
-        LnvResult e = lnv_gpu_backend_result_(device, device->be->end_frame(device->be_self, device->frame), "end frame");
+        LnvResult e;
+        if (r == LNV_OK) lnv_gpu_backend_begin_(device);   /* keep an earlier execute error's message */
+        e = lnv_gpu_backend_result_(device, device->be->end_frame(device->be_self, device->frame), "end frame");
         if (r == LNV_OK) r = e;
     }
     device->last_ended = device->frame;

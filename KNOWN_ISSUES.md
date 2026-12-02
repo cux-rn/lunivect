@@ -18,4 +18,6 @@
 | KI-012 | Windows 上 `LnvDirFileSystem` 的严格文件名检查依赖 `GetFinalPathNameByHandleW(FILE_NAME_NORMALIZED)`；不支持它的文件系统（部分网络盘/虚拟盘驱动）上每次打开都返回 `LNV_ERR_IO` | 资源放在特殊卷上 | open（未在网络盘上测试） | 2026-12-02 |
 | KI-014 | GPU 非索引绘制的顶点越界检查按 `(first + count) × stride` 计算，比 WebGPU 的规则（最后一个元素只需覆盖到最后一个属性的末尾）略严：末尾不足一个 stride 的顶点缓冲会被拒绝 | 紧凑的顶点数据 | open（若有真实需求，管线记录属性末端后放宽） | 2026-12-02 |
 | KI-015 | 索引绘制不检查索引值是否落在顶点缓冲内（需要读取索引数据）；越界访问依赖后端的健壮缓冲访问：D3D11 返回 0，Vulkan 必须启用 `robustBufferAccess`（T1-GPU-03 的要求） | 不可信的网格数据 | open | 2026-12-02 |
+| KI-016 | D3D11 测试只有在装了调试层（Windows 可选功能"图形工具"）时才检查"零警告零错误"；CI 的 Windows 镜像是否装有未核实，没有时该检查不运行（测试本身照常运行） | D3D11 验收 | open（本机已装，测试在 WARP 与 RTX 4070 上均零警告） | 2026-12-02 |
+| KI-017 | D3D11 按语义匹配顶点属性：location L 必须对应 HLSL 语义 `TEXCOORD<L>`；这条约定在着色器工具（T1-GPU-04）出现之前只写在文档里，没有工具检查 | 手写 HLSL | open（GPU-04 生成反射时强制） | 2026-12-02 |
 | KI-013 | `LNV_THREAD_PRIORITY_AUDIO`（Windows）注册的 MMCSS 任务只在同一线程改回其他优先级时撤销；线程直接退出时是否由系统回收未核实 | 反复创建音频线程 | open（Audio 模块实现时确认） | 2026-12-02 |
