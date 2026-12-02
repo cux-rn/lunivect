@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Third-party dependencies: verify, import and licence notices (task T1-DEP-01).
+
+Usage:
+  python tools/deps/deps.py verify [--root DIR]
+  python tools/deps/deps.py import NAME [--root DIR]      (network: clones the pinned tag)
+  python tools/deps/deps.py notices --out FILE [--root DIR]
+
+third_party/MANIFEST.json lists every dependency: upstream, tag and commit, SPDX licence,
+licence files, the modules that use it, the upstream files taken ("files": glob patterns) and
+"tree_sha256". third_party/<dir>/ holds exactly those files, unmodified.
+
+tree_sha256 is the SHA-256 of a sha256sum-style listing: one line "<sha256 of file>  <path>\\n"
+per file under third_party/<dir>/, sorted by path ('/' separators, byte order). To reproduce it
+(-t keeps the two-space separator; Windows builds of sha256sum otherwise print " *"):
+    cd third_party/<dir> && find . -type f | sed 's|^\\./||' | LC_ALL=C sort | xargs sha256sum -t | sha256sum -t
+
+verify  fails if a dependency directory differs from its tree_sha256, holds files outside its
+        declared set, misses a licence file, or if third_party/ holds anything undeclared
+        (directories must be dependencies; top-level files must be listed in "own_files").
+import  re-creates third_party/<dir>/ from the pinned tag: it checks that the tag resolves to the
+        pinned commit and copies the files as stored in git (raw blobs, so local line-ending
+        settings cannot change them), then updates tree_sha256. Review the diff before committing.
+notices writes THIRD_PARTY_NOTICES.txt from the manifest and the licence files.
+SPDX-License-Identifier: MIT
+"""
+import argparse
+import fnmatch
+import hashlib
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+MANIFEST = "third_party/MANIFEST.json"
+REQUIRED = ("name", "dir", "version", "upstream", "tag", "commit", "spdx", "license_files", "modules", "files",
+            "tree_sha256")
+
+
+class DepsError(Exception):
+    pass
+
+
+def load(root):
+    path = root / MANIFEST
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise DepsError(f"{MANIFEST}: unreadable ({e})")
+    names, dirs = set(), set()
+    for d in data.get("dependencies", []):
+        missing = [k for k in REQUIRED if k not in d]
+        if missing:
+            raise DepsError(f"{MANIFEST}: {d.get('name', '?')} lacks {', '.join(missing)}")
+        if d["name"] in names or d["dir"] in dirs:
+            raise DepsError(f"{MANIFEST}: {d['name']} ({d['dir']}) is listed twice")
+        if not d["dir"] or "/" in d["dir"] or "\\" in d["dir"] or d["dir"].startswith("."):
+            raise DepsError(f"{MANIFEST}: {d['name']}: bad dir {d['dir']!r}")
+        names.add(d["name"])
+        dirs.add(d["dir"])
+    return data
+
+
+def find(data, name):
+    for d in data.get("dependencies", []):
+        if d["name"].lower() == name.lower() or d["dir"] == name:
+            return d
+    raise DepsError(f"{MANIFEST}: no dependency named {name}")
+
+
+def tree_files(directory):
+    return sorted(p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file())
+
+
+def listing_hash(entries):
+    """entries: [(relative path, file bytes)] -> tree_sha256."""
+    lines = "".join(f"{hashlib.sha256(data).hexdigest()}  {rel}\n" for rel, data in sorted(entries))
+    return hashlib.sha256(lines.encode("utf-8")).hexdigest()
+
+
+def tree_hash(directory):
+    return listing_hash([(rel, (directory / rel).read_bytes()) for rel in tree_files(directory)])
+
+
+def declared(path, patterns):
+    return any(fnmatch.fnmatchcase(path, p) for p in patterns)
+
+
+def verify(root):
+    data = load(root)
+    tp = root / "third_party"
+    errors = []
+    own = set(data.get("own_files", []))
+    deps = {d["dir"]: d for d in data.get("dependencies", [])}
+    for entry in sorted(tp.iterdir()):
+        if entry.is_dir():
+            if entry.name not in deps:
+                errors.append(f"third_party/{entry.name}/ is not a dependency in {MANIFEST}")
+        elif entry.name not in own:
+            errors.append(f"third_party/{entry.name} is not listed in own_files of {MANIFEST}")
+    for name in sorted(own):
+        if not (tp / name).is_file():
+            errors.append(f"third_party/{name} is listed in own_files but missing")
+    for d in data.get("dependencies", []):
+        base = tp / d["dir"]
+        if not base.is_dir():
+            errors.append(f"third_party/{d['dir']}/ ({d['name']}) is missing")
+            continue
+        for lic in d["license_files"]:
+            if not (base / lic).is_file():
+                errors.append(f"third_party/{d['dir']}/{lic}: licence file of {d['name']} is missing")
+        stray = [f for f in tree_files(base) if not declared(f, d["files"])]
+        if stray:
+            errors.append(f"third_party/{d['dir']}/: files outside the declared set: {', '.join(stray[:5])}")
+        got = tree_hash(base)
+        if got != d["tree_sha256"]:
+            errors.append(f"third_party/{d['dir']}/: tree_sha256 is {got} but {MANIFEST} says {d['tree_sha256']}. "
+                          f"Upstream code must stay unmodified; dependency updates go through "
+                          f"'deps.py import' in their own PR")
+    return errors
+
+
+def git(args, cwd=None, binary=False, stdin=None):
+    res = subprocess.run(["git", *args], cwd=cwd, capture_output=True, input=stdin, text=not binary)
+    if res.returncode != 0:
+        err = res.stderr if not binary else res.stderr.decode("utf-8", "replace")
+        raise DepsError(f"git {' '.join(args)} failed: {err.strip()}")
+    return res.stdout
+
+
+def read_blobs(repo, paths_and_ids):
+    """Raw blob contents via one `git cat-file --batch`: {path: bytes}."""
+    request = "".join(f"{blob}\n" for _, blob in paths_and_ids).encode("ascii")
+    out = git(["cat-file", "--batch"], cwd=repo, binary=True, stdin=request)
+    result, pos = {}, 0
+    for path, blob in paths_and_ids:
+        header_end = out.index(b"\n", pos)
+        oid, kind, size = out[pos:header_end].decode("ascii").split()
+        if oid != blob or kind != "blob":
+            raise DepsError(f"unexpected git object for {path}: {kind} {oid}")
+        start = header_end + 1
+        result[path] = out[start:start + int(size)]
+        pos = start + int(size) + 1   # contents are followed by a newline
+    return result
+
+
+def import_dep(root, name):
+    data = load(root)
+    d = find(data, name)
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = pathlib.Path(tmp) / "src"
+        print(f"deps: cloning {d['upstream']} at {d['tag']}", flush=True)
+        git(["-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--no-checkout",
+             "--branch", d["tag"], d["upstream"], str(repo)])
+        head = git(["rev-parse", "HEAD"], cwd=repo).strip()
+        if head != d["commit"]:
+            raise DepsError(f"{d['name']}: tag {d['tag']} is commit {head}, but {MANIFEST} pins {d['commit']}")
+        entries = []
+        for line in git(["ls-tree", "-r", "--full-tree", "HEAD"], cwd=repo).splitlines():
+            meta, path = line.split("\t", 1)
+            mode, kind, blob = meta.split()
+            if kind == "blob" and declared(path, d["files"]):
+                if mode == "120000":
+                    raise DepsError(f"{d['name']}: {path} is a symbolic link; vendor its target instead")
+                entries.append((path, blob))
+        if not entries:
+            raise DepsError(f"{d['name']}: no upstream file matches {d['files']}")
+        blobs = read_blobs(repo, entries)
+    for lic in d["license_files"]:
+        if lic not in blobs:
+            raise DepsError(f"{d['name']}: licence file {lic} is not among the declared files")
+    dest = root / "third_party" / d["dir"]
+    if dest.exists():
+        for old in sorted(dest.rglob("*"), reverse=True):
+            old.unlink() if old.is_file() else old.rmdir()
+    for path, content in blobs.items():
+        target = dest / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    d["tree_sha256"] = tree_hash(dest)
+    (root / MANIFEST).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    print(f"deps: {d['name']} {d['version']}: {len(blobs)} files, tree_sha256 {d['tree_sha256']}")
+
+
+def notices(root):
+    data = load(root)
+    tp = root / "third_party"
+    out = ["THIRD-PARTY SOFTWARE NOTICES", "",
+           "Lunivect is licensed under the MIT License (LICENSE). It includes the third-party",
+           "components below, each under its own licence.",
+           "Generated by tools/deps/deps.py from third_party/MANIFEST.json; do not edit.", ""]
+    for d in sorted(data.get("dependencies", []), key=lambda d: d["name"].lower()):
+        licence = d["spdx"] + (f", used under {d['license_choice']}" if d.get("license_choice") else "")
+        out += ["=" * 78, f"{d['name']} {d['version']}",
+                f"Upstream: {d['upstream']} (tag {d['tag']}, commit {d['commit']})",
+                f"Licence: {licence}", f"Used by: {', '.join(d['modules'])}", ""]
+        for lic in d.get("notice_files", d["license_files"]):
+            text = (tp / d["dir"] / lic).read_bytes().decode("utf-8").replace("\r\n", "\n").rstrip("\n")
+            out += [f"--- {lic} ---", text, ""]
+    return "\n".join(out) + "\n"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--root", default=str(pathlib.Path(__file__).resolve().parents[2]), help="repository root")
+    sub = ap.add_subparsers(dest="command", required=True)
+    sub.add_parser("verify", help="check third_party/ against the manifest")
+    imp = sub.add_parser("import", help="re-create a dependency from its pinned tag (network)")
+    imp.add_argument("name")
+    nt = sub.add_parser("notices", help="write THIRD_PARTY_NOTICES.txt")
+    nt.add_argument("--out", required=True)
+    args = ap.parse_args(argv)
+    root = pathlib.Path(args.root).resolve()
+    try:
+        if args.command == "verify":
+            errors = verify(root)
+            for e in errors:
+                print(f"deps: {e}", file=sys.stderr)
+            if errors:
+                return 1
+            print(f"deps: third_party/ matches {MANIFEST}")
+        elif args.command == "import":
+            import_dep(root, args.name)
+        else:
+            out = pathlib.Path(args.out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(notices(root).encode("utf-8"))
+            print(f"deps: wrote {out}")
+    except (DepsError, OSError, UnicodeDecodeError) as e:
+        print(f"deps: error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

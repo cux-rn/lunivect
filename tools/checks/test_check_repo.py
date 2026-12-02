@@ -89,6 +89,12 @@ class CheckRepoTest(unittest.TestCase):
         self.t.write("docs/latin1.md", "", raw=b"caf\xe9\n")
         self.assertFlags("docs/latin1.md: not UTF-8")
 
+    def test_vendored_code_skipped_own_third_party_files_checked(self):
+        self.t.write("third_party/lib/lib.c", "", raw=b"int x;\r\n")      # upstream bytes: deps.py's job
+        self.assertEqual(self.t.errors(), [])
+        self.t.write("third_party/CMakeLists.txt", "", raw=b"add_library(x)\r\n")
+        self.assertFlags("third_party/CMakeLists.txt: CRLF line endings")
+
     # 2
     def test_cross_module_internal_include(self):
         self.t.write("src/gpu/bad.c", SPDX + '#include "../core/os.h"\n')
