@@ -13,6 +13,7 @@ set(LNV_CORE_SOURCES
     job.c
     time.c
     fs.c
+    native.c
     context.c)
 
 if(LNV_BUILD_SHARED)

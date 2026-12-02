@@ -399,8 +399,34 @@ static void test_context_jobs(void)
     LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&g_ctx_job_runs, LNV_ORDER_RELAXED), 256);
 }
 
+static void test_native_surface(void)
+{
+    LnvNativeSurface s;
+    int dummy = 0;
+    memset(&s, 0, sizeof(s));
+    LNV_CHECK(!lnv_native_surface_is_valid(NULL));
+    LNV_CHECK(!lnv_native_surface_is_valid(&s));   /* kind NONE */
+    s.kind = LNV_NATIVE_SURFACE_WIN32;
+    LNV_CHECK(!lnv_native_surface_is_valid(&s));
+    s.window = &dummy;
+    LNV_CHECK(lnv_native_surface_is_valid(&s));
+    s.kind = LNV_NATIVE_SURFACE_WAYLAND;            /* needs display too */
+    LNV_CHECK(!lnv_native_surface_is_valid(&s));
+    s.display = &dummy;
+    LNV_CHECK(lnv_native_surface_is_valid(&s));
+    s.kind = LNV_NATIVE_SURFACE_XLIB;               /* window id, not pointer */
+    LNV_CHECK(!lnv_native_surface_is_valid(&s));
+    s.window_id = 0x400001u;
+    LNV_CHECK(lnv_native_surface_is_valid(&s));
+    s.kind = LNV_NATIVE_SURFACE_KIND_COUNT;
+    LNV_CHECK(!lnv_native_surface_is_valid(&s));
+    LNV_CHECK(strcmp(lnv_native_surface_kind_name(LNV_NATIVE_SURFACE_ANDROID), "android") == 0);
+    LNV_CHECK(strcmp(lnv_native_surface_kind_name(99), "invalid") == 0);
+}
+
 LNV_TEST_SUITE(context) = {
     {"context.lifecycle", test_context_lifecycle},
+    {"context.native_surface", test_native_surface},
     {"context.wrong_thread", test_context_wrong_thread},
     {"context.bad_desc", test_context_bad_desc},
     {"context.old_desc", test_context_old_desc},
