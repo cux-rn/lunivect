@@ -57,6 +57,23 @@
       "name": "linux-clang-fuzz",
       "inherits": "linux-clang-debug",
       "cacheVariables": { "LNV_FUZZ": "ON", "LNV_SANITIZE": "address;undefined" }
+    },
+    {
+      "name": "android-arm64-debug",
+      "displayName": "Android arm64-v8a Debug (cross; needs ANDROID_NDK_HOME, NDK r30)",
+      "description": "API 26 is the floor because AAudio timestamps need it (docs/multimedia/01-time-and-clocks.md). Test binaries run on a device through adb.",
+      "inherits": "base",
+      "toolchainFile": "$env{ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug", "ANDROID_ABI": "arm64-v8a", "ANDROID_PLATFORM": "android-26",
+        "ANDROID_STL": "c++_static"
+      }
+    },
+    {
+      "name": "android-arm64-release",
+      "inherits": "android-arm64-debug",
+      "displayName": "Android arm64-v8a Release (cross; needs ANDROID_NDK_HOME, NDK r30)",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     }
   ],
   "buildPresets": [
@@ -68,7 +85,9 @@
     { "name": "linux-clang-debug", "configurePreset": "linux-clang-debug" },
     { "name": "linux-clang-asan", "configurePreset": "linux-clang-asan" },
     { "name": "linux-clang-tsan", "configurePreset": "linux-clang-tsan" },
-    { "name": "linux-clang-fuzz", "configurePreset": "linux-clang-fuzz" }
+    { "name": "linux-clang-fuzz", "configurePreset": "linux-clang-fuzz" },
+    { "name": "android-arm64-debug", "configurePreset": "android-arm64-debug" },
+    { "name": "android-arm64-release", "configurePreset": "android-arm64-release" }
   ],
   "testPresets": [
     { "name": "win-msvc-debug", "configurePreset": "win-msvc-debug", "output": { "outputOnFailure": true } },

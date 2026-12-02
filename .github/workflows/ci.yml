@@ -21,6 +21,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - name: Self-test the checks (each one must catch a deliberate violation)
+        run: python3 tools/checks/test_check_repo.py
       - run: python3 tools/checks/check_repo.py
 
   windows:
@@ -94,6 +96,30 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
         run: ctest --preset ${{ matrix.preset }}
+
+  android:
+    name: Android arm64 cross-build (NDK r30)
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: 30.0.16248370   # r30 LTS, docs/architecture/12-build-test-release.md
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install tools and NDK
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+          if [ ! -d "$ANDROID_HOME/ndk/$NDK_VERSION" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          fi
+          test -f "$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      # No device on hosted runners: this job proves the Android code paths compile cleanly.
+      # Test binaries are run on devices separately (KNOWN_ISSUES.md KI-010).
+      - name: Build (debug and release)
+        run: |
+          for p in android-arm64-debug android-arm64-release; do
+            cmake --preset $p -DLNV_WARNINGS_AS_ERRORS=ON
+            cmake --build --preset $p
+          done
 
   fuzz:
     name: Fuzz smoke (libFuzzer, 60 s per target)
