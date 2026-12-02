@@ -42,10 +42,10 @@
 | T1-PLAT-01 | 平台 SPI 与 SDL3 后端 | CORE-09, DEP-01 | not started |
 | T1-PLAT-02 | 平台一致性测试 | PLAT-01 | not started |
 | T1-GPU-01 | RHI 公共层 | CORE-09 | done（PR #3，CI） |
-| T1-GPU-02 | D3D11 后端 | GPU-01, GPU-04 | review（Claude，2026-12-02，负责人指派；PR #4。着色器由测试在运行时用 d3dcompiler 编译，GPU-04 未做；资源重建、纹理导入未做） |
+| T1-GPU-02 | D3D11 后端 | GPU-01, GPU-04 | in progress（主体 done：PR #4，CI；资源重建、纹理导入未做） |
 | T1-GPU-03 | Vulkan 后端 | GPU-01, GPU-04 | not started |
-| T1-GPU-04 | 着色器工具 shaderc | DEP-01 | not started |
-| T1-GPU-05 | Golden 测试框架 | GPU-02 或 GPU-03 | not started |
+| T1-GPU-04 | 着色器工具 shaderc | DEP-01 | in progress（Claude，2026-12-02，负责人指派；PR #5：DXBC 路径与反射完成；SPIR-V/MSL 需要下载 DXC、SPIRV-Cross，未做） |
+| T1-GPU-05 | Golden 测试框架 | GPU-02 或 GPU-03 | review（Claude，2026-12-02，负责人指派；PR #5：D3D11 7 个场景） |
 | T1-APP-01 | App 模块最小版 + 示例 | PLAT-01, GPU-02, GPU-03 | not started |
 | T1-BENCH-01 | 基准框架 | APP-01 | not started |
 | T1-AMAL-01 | 合并发行版生成器 | CORE-*, GPU-01 | not started |

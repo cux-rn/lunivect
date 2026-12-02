@@ -1,0 +1,14 @@
+{
+  "source": "basic.hlsl",
+  "entries": [
+    { "stage": "vertex", "entry": "vs_main" },
+    { "stage": "fragment", "entry": "ps_color" },
+    { "stage": "fragment", "entry": "ps_tex" },
+    { "stage": "fragment", "entry": "ps_tex_tint" }
+  ],
+  "bindings": {
+    "Params": { "group": 0, "binding": 0 },
+    "tex": { "group": 1, "binding": 0 },
+    "smp": { "group": 1, "binding": 1 }
+  }
+}
