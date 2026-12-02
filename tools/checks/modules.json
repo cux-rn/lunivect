@@ -1,0 +1,21 @@
+{
+  "_comment": "Module dependency graph (docs/architecture/04-modules.md section 1). Single source for tools/checks/check_repo.py. A new edge needs an ADR. 'optional' edges are compile-time options; 'subdirs' narrows what a sub-directory may use.",
+  "modules": {
+    "core":      { "target": "Lunivect::Core",      "deps": [] },
+    "image":     { "target": "Lunivect::Image",     "deps": ["core"] },
+    "platform":  { "target": "Lunivect::Platform",  "deps": ["core"] },
+    "gpu":       { "target": "Lunivect::GPU",       "deps": ["core"] },
+    "text":      { "target": "Lunivect::Text",      "deps": ["core"] },
+    "animation": { "target": "Lunivect::Animation", "deps": ["core"] },
+    "audio":     { "target": "Lunivect::Audio",     "deps": ["core"] },
+    "render2d":  { "target": "Lunivect::Render2D",  "deps": ["gpu"], "optional": ["text"] },
+    "ui":        { "target": "Lunivect::UI",        "deps": ["render2d", "text", "animation"] },
+    "layout":    { "target": "Lunivect::Layout",    "deps": ["ui"], "subdirs": { "syntax": ["core"] } },
+    "app":       { "target": "Lunivect::App",       "deps": ["platform", "ui"], "optional": ["layout"] },
+    "media":     { "target": "Lunivect::Media",     "deps": ["audio", "gpu"] },
+    "game2d":    { "target": "Lunivect::Game2D",    "deps": ["render2d", "animation"], "optional": ["audio"] },
+    "render3d":  { "target": "Lunivect::Render3D",  "deps": ["gpu"] },
+    "scene3d":   { "target": "Lunivect::Scene3D",   "deps": ["render3d", "animation"] },
+    "inspect":   { "target": "Lunivect::Inspect",   "deps": ["ui"] }
+  }
+}
