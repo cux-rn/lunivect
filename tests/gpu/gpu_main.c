@@ -7,10 +7,16 @@
 
 LNV_DECLARE_SUITE(gpu_validate)
 LNV_DECLARE_SUITE(gpu_frames)
+#if defined(LNV_TEST_D3D11)
+LNV_DECLARE_SUITE(gpu_d3d11)
+#endif
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(gpu_validate),
     LNV_SUITE_REF(gpu_frames),
+#if defined(LNV_TEST_D3D11)
+    LNV_SUITE_REF(gpu_d3d11),
+#endif
 };
 
 int main(int argc, char **argv)
