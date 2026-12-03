@@ -67,3 +67,4 @@
   - Platform 的 `lnv_platform_set_live_resize_callback`（Windows 模态尺寸调整循环里渲染）。
   - Phase 1 的 App 直接使用 GPU：modules.json 中 app → ui → render2d → gpu 的传递依赖已允许，不新增依赖边。
 - 2026-12-03 · Claude（架构）：ADR-0011（图片解码用 Wuffs，按 MIT 使用；stb_image 不入库）与 RFC-0004（Image 模块 API）Accepted，同上。依据是实测比较：JPEG 只有 Wuffs 与参考解码器逐像素一致，Wuffs 的边界安全由语言保证；代价是体积多约 130–170 KB（x64）。
+- 2026-12-04 · 负责人：基准报告的环境快照保留前 20 个 CPU 占用进程的名称（02-benchmark-spec §1 的要求），报告照常入库（仓库私有）。测试工具自身及其子进程不计入。

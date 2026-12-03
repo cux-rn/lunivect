@@ -19,7 +19,7 @@
 
 | 条目 | 状态 |
 |---|---|
-| 全部任务验收通过，CI 全绿 | 已实现并合并的任务都是 CI 全绿；未合并的以 TASKS.md 为准 |
+| 全部任务验收通过，CI 全绿 | 是，除 T1-DEP-01 的文本栈依赖（负责人决定推迟到 Text 开工前，交接）；其余 Phase 1 任务都已合并且 CI 全绿（最后一个是 PR #21） |
 | hello-quad 在 Windows（D3D11、Vulkan）与 Linux（Vulkan）运行；embed 示例通过状态契约测试 | 是（CI；本机另在 RTX 4070 上） |
 | ASan/UBSan/TSan 零报告；fuzz 冒烟通过 | 是（CI 的 Linux sanitizer 任务与 fuzz 任务） |
 | 基准报告：R1 + 至少一台非 NVIDIA 设备 | **部分**：开发机（RTX 4070）报告在 `reports/`：体积 1.69 MB、框架内存增量 4.38 MiB 在预算内，热启动 489 ms 超出 150 ms 预算，基线本身 374 ms（KI-030）；没有非 NVIDIA 设备，PresentMon/ETW 因无管理员权限未测量（KI-029）。**需要负责人确认例外**或提供设备 |

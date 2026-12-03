@@ -39,7 +39,7 @@
 
 ---
 
-## 2026-12-04 · Claude · 基准框架 T1-BENCH-01 与 PoC 结论（分支 `claude/T1-BENCH-01-bench`）
+## 2026-12-04 · Claude · 基准框架 T1-BENCH-01 与 PoC 结论（分支 `claude/T1-BENCH-01-bench`，PR #21）
 
 ### 做了什么
 - **基准框架**：
@@ -64,7 +64,7 @@
 
 ---
 
-## 2026-12-04 · Claude · 功能矩阵核对与 API 参考 T1-DOC-01（分支 `claude/T1-DOC-01-docs`）
+## 2026-12-04 · Claude · 功能矩阵核对与 API 参考 T1-DOC-01（分支 `claude/T1-DOC-01-docs`，PR #19）
 
 ### 做了什么
 - **`LNV_ERR_NOT_IMPLEMENTED` 登记**：
@@ -112,7 +112,7 @@
 
 ---
 
-## 2026-12-04 · Claude · 图标导出 T1-BRAND-01（分支 `claude/T1-BRAND-01-icons`）
+## 2026-12-04 · Claude · 图标导出 T1-BRAND-01（分支 `claude/T1-BRAND-01-icons`，PR #20）
 
 ### 做了什么
 - 负责人同意下载 resvg（构建期工具）。用 **0.50.0**（linebender/resvg，Apache-2.0 或 MIT）：本机 `D:\Tool\resvg-0.50.0`，Windows 包 SHA-256 与发布页一致；CI 下载同一个 Windows 包并核对 SHA-256。
