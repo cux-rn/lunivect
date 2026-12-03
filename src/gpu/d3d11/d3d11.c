@@ -1677,6 +1677,7 @@ static const LnvGpuBackendInterface lnv_d3d_iface_ = {
     lnv_d3d_swapchain_present,
     lnv_d3d_device_release,
     lnv_d3d_device_recreate,
+    NULL,   /* swapchain_wait: RFC-0003, T1-APP-01 (acquire still waits on the frame-latency object) */
 };
 
 static LnvD3D11_ *lnv_d3d_new_(LnvContext *ctx)

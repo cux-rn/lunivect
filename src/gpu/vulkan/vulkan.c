@@ -2310,6 +2310,7 @@ static const LnvGpuBackendInterface lnv_vk_iface_ = {
     lnv_vk_swapchain_present,
     NULL,   /* device_release: device loss recovery is Phase 2 for Vulkan (RFC-0001, RHI §9) */
     NULL,   /* device_recreate */
+    NULL,   /* swapchain_wait: RFC-0003, T1-APP-01 (acquire still waits with vkWaitForPresentKHR) */
 };
 
 /* Imported devices: the host reports completion and owns presentation. */
@@ -2344,6 +2345,7 @@ static const LnvGpuBackendInterface lnv_vk_iface_imported_ = {
     NULL,
     NULL,   /* device_release (Phase 2) */
     NULL,   /* device_recreate */
+    NULL,   /* swapchain_wait */
 };
 
 /* ==== Instance and device creation ================================================================================= */

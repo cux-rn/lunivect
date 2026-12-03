@@ -164,6 +164,25 @@ LnvResult lnv_gpu_swapchain_resize(LnvGpuSwapchain *swapchain, uint32_t width, u
     return LNV_OK;
 }
 
+LnvResult lnv_gpu_swapchain_wait(LnvGpuSwapchain *swapchain, int64_t timeout_ns)
+{
+    static const char fn[] = "lnv_gpu_swapchain_wait";
+    LnvGpuDevice *dev;
+    LnvResult r;
+    LNV_VERIFY_ARG(swapchain != NULL);
+    dev = swapchain->device;
+    r = lnv_gpu_enter_(dev, fn);
+    if (r != LNV_OK) return r;
+    if (dev->in_frame) {
+        return lnv_gpu_fail_(dev, LNV_ERR_PRECONDITION, "%s: called inside a frame; wait before lnv_gpu_begin_frame", fn);
+    }
+    if (swapchain->width == 0 || dev->be->swapchain_wait == NULL) return LNV_OK;
+    lnv_gpu_backend_begin_(dev);
+    r = dev->be->swapchain_wait(dev->be_self, swapchain->native, timeout_ns);
+    if (r == LNV_ERR_TIMEOUT) return LNV_ERR_TIMEOUT;   /* expected under load, not logged */
+    return lnv_gpu_backend_result_(dev, r, fn);
+}
+
 LnvResult lnv_gpu_swapchain_acquire(LnvGpuSwapchain *swapchain, LnvGpuTexture *out_texture)
 {
     static const char fn[] = "lnv_gpu_swapchain_acquire";
