@@ -1,7 +1,7 @@
 # 功能状态矩阵
 
 > 规则：只使用 `not started` / `in progress` / `implemented (untested on X)` / `done (CI)` / `blocked (原因)` / `not planned (1.0)`。
-> Phase 1 起由 `T1-DOC-01` 的脚本与代码中的 `LNV_ERR_NOT_IMPLEMENTED` 自动核对。
+> 代码中返回 `LNV_ERR_NOT_IMPLEMENTED` 的函数必须在文末“未实现登记”表中有一行，`tools/checks/check_repo.py` 第 9 项核对（T1-DOC-01）。
 
 更新：2026-12-03（App 模块与示例 T1-APP-01，分支 `claude/T1-APP-01-app`；D3D11 设备恢复与纹理导入随 PR #12、SIMD 随 PR #13 合并）。
 - **done (CI)**：在 CI 的 Windows x64（MSVC Debug/Release/ASan、clang-cl）与 Linux x64（gcc Release、clang Debug、ASan+UBSan、TSan）全部配置中通过。
@@ -34,7 +34,8 @@
 | Core | `LnvContext`（注入、线程归属、每线程错误、泄漏报告、描述结构按 `size` 演进、任务执行器） | done (CI) | 1 |
 | Core | 原生窗口描述 `LnvNativeSurface`（Win32/Cocoa/UIKit/Android/Wayland/Xlib/XCB，纯数据） | done (CI) | 1 |
 | Core | 输入事件结构 `LnvEvent`（`lunivect/core/event.h`，RFC-0002）：键盘（USB HID 键码方案）、文本与组合、鼠标/触摸/笔统一指针、窗口、拖放、文件对话框结果、用户事件 | done（PR #15，CI） | 1 |
-| Image | PNG/JPEG 解码 | not started | 1 |
+| Image | PNG/JPEG 解码（RFC-0004，Wuffs，ADR-0011）：格式检测、只读文件头、RGBA8 输出（16 位取高字节、灰度与调色板展开、隔行）、直通/预乘 alpha、先比较上限再分配（宽、高、像素数、解码器工作内存）、溢出检查、未写像素不带出旧内存；任意线程 | implemented（本机 Windows：`image.decode` 16 个文件与参考解码器 Pillow（zlib、libjpeg-turbo）逐像素一致；本机 libFuzzer（clang-cl + ASan）PNG 122 万次、JPEG 51 万次无发现（修复一处未写像素问题后）；待本 PR CI） | 1 |
+| Image | 颜色管理（ICC、gAMA、cHRM）、WebP/AVIF/GIF、编码 | not started | 2+ |
 | Platform | 公共层（RFC-0002）：事件队列与字符串生命周期、窗口表、`lnv_platform_wake`（任意线程）、参数校验 | done（PR #15，CI：`platform.host`；本机另在 Android 真机上通过） | 1 |
 | Platform | host 后端（嵌入）：包装宿主窗口，宿主推送事件，剪贴板/光标/输入法位置经回调交给宿主 | done（同上） | 1 |
 | Platform | SDL3 后端：窗口（创建/销毁/显示/尺寸/全屏/DPI/内容缩放）、事件转换（时间戳映射到 `lnv_time_now_ns`）、文本输入与组合、剪贴板文本、拖放、光标、文件对话框（异步）、显示器、系统主题、原生句柄 | done（PR #15，CI：`conformance.platform` 在 Windows 与 Linux 的 Xvfb（X11）、weston headless（Wayland）上通过，平台窗口上 D3D11/Vulkan 交换链呈现，Wayland 的剪贴板因无 seat 跳过；本机另核对 150% 缩放下 DIP/像素换算）。文件对话框只测了参数校验（交互式，KI-025）；真实输入法只经注入事件测试（PoC-3） | 1 |
@@ -47,7 +48,7 @@
 | GPU | D3D11 导入宿主设备（Embedded）与宿主管线状态保存/恢复 | done (CI)（`gpu.d3d11.embed_state`） | 1 |
 | GPU | D3D11：低功耗适配器选择、`IMMEDIATE`（tearing）与 `FIFO` 呈现模式 | implemented (untested)：测试只用了 `MAILBOX` 与默认适配器 | 1 |
 | GPU | D3D11 导入宿主纹理（`lnv_gpu_texture_import_d3d11`，RFC-0001） | done（PR #12，CI）：`gpu.d3d11.texture_import` 在 WARP 上把宿主纹理当渲染目标和采样源、核对像素与错误情况 | 1 |
-| GPU | 帧节拍等待 `lnv_gpu_swapchain_wait`（RFC-0003）：帧外等交换链名额，D3D11 用帧延迟可等待对象，Vulkan 用 `VK_KHR_present_wait`（设备没有时立即返回） | implemented（本机：公共层规则 `gpu.frames`；`gpu.d3d11.swapchain`（WARP）与 `gpu.vulkan.swapchain`（lavapipe、RTX 4070 开验证层）每帧前等待；待本 PR CI） | 1 |
+| GPU | 帧节拍等待 `lnv_gpu_swapchain_wait`（RFC-0003）：帧外等交换链名额，D3D11 用帧延迟可等待对象，Vulkan 用 `VK_KHR_present_wait`（设备没有时立即返回） | done（PR #16，CI：公共层规则 `gpu.frames`；`gpu.d3d11.swapchain`（WARP）与 `gpu.vulkan.swapchain`（lavapipe）每帧前等待；本机另在 RTX 4070 上开验证层） | 1 |
 | GPU | Vulkan 后端 T1-GPU-03：实例/设备创建（硬件优先，`SOFTWARE` 选 lavapipe）、VMA 内存、缓冲/纹理/采样器/SPIR-V 着色器/管线、动态渲染、每帧描述符池、按 mip 跟踪布局与批量屏障、上传与回读、每帧 fence、调试名、验证层与同步验证 | done（PR #8，CI）：Linux 与 Windows 上在 lavapipe 运行，Linux 普通构建开验证层（含同步验证）、sanitizer 构建不开；Golden 7 个场景与 D3D11 一致。本机另在 RTX 4070 上开验证层通过；Android 小米 14 Pro（Adreno 750）上离屏渲染测试与 Golden 通过（T1-AND-01，不开验证层，不在 CI） | 1 |
 | GPU | Vulkan 交换链：Win32 surface、MAILBOX/IMMEDIATE 不可用时退回 FIFO、`present_wait`、尺寸跟随 surface、最小化 | Win32：done（PR #8，CI：Windows 上的 lavapipe；本机另在 RTX 4070 上测试）；Xlib、Wayland、Android surface implemented (untested)，XCB not started（KI-021） | 1 |
 | GPU | Vulkan 嵌入：导入宿主设备、录制到宿主命令缓冲、宿主报告完成、导入宿主图像（`lnv_gpu_texture_import_vulkan`） | done（PR #8，CI：`gpu.vulkan.embed_vulkan`，Linux 上开验证层零消息） | 1 |
@@ -66,14 +67,14 @@
 | UI | 高级控件（Studio 所需） | not started | 3 |
 | UI | 无障碍（Windows UIA） | not started | 4 |
 | Layout | 语言、编译器、LSP、二进制、热重载 | not started | 3 |
-| App | `lnv_app_*`/`lnv_window_*`（RFC-0003）：平台 + 一个 GPU 设备、每窗口交换链、09 §2 的单线程循环（帧外等名额 → 采样输入 → 逐窗口渲染）、`ON_DEMAND`/`CONTINUOUS` 与回调请求的动画帧、空闲时无超时睡眠、交换链跟随像素尺寸、回调中销毁窗口、关闭/退出的默认处理、任意线程 `lnv_app_quit`/`lnv_app_wake` | implemented（本机 Windows：`app.args`、`conformance.app` 8 项；空闲 500 ms 只唤醒 1 次（退出）、0 帧；待本 PR CI 的 Linux X11/Wayland） | 1 |
+| App | `lnv_app_*`/`lnv_window_*`（RFC-0003）：平台 + 一个 GPU 设备、每窗口交换链、09 §2 的单线程循环（帧外等名额 → 采样输入 → 逐窗口渲染）、`ON_DEMAND`/`CONTINUOUS` 与回调请求的动画帧、空闲时无超时睡眠、交换链跟随像素尺寸、回调中销毁窗口、关闭/退出的默认处理、任意线程 `lnv_app_quit`/`lnv_app_wake` | done（PR #16，CI：`app.args`；`conformance.app` 8 项在 Windows 与 Linux 的 Xvfb、weston 上通过；本机空闲 500 ms 只唤醒 1 次（退出）、0 帧） | 1 |
 | App | 实时调整尺寸时渲染（Windows 模态循环） | implemented（`conformance.app.live_resize` 注入事件；真实拖动人工验收，KI-026） | 1 |
-| App | 设备丢失自动恢复（RFC-0001）：`LNV_EVENT_GPU_DEVICE_LOST` → 恢复（驱动重置中每 250 ms 重试）→ `_RESTORED`；后端不能恢复时 run/poll 返回 `LNV_ERR_DEVICE_LOST` | implemented（`conformance.app.device_loss`：D3D11/WARP 自动恢复并继续出帧；Vulkan 走返回错误的路径，待 Linux CI） | 1 |
-| App | 帧统计（09 §10）：环形缓冲（默认 10 000 帧）、CSV 导出；等待结束、事件采样、录制、提交、present 返回、预测呈现时间 | implemented（`conformance.app.frame_stats`） | 1 |
+| App | 设备丢失自动恢复（RFC-0001）：`LNV_EVENT_GPU_DEVICE_LOST` → 恢复（驱动重置中每 250 ms 重试）→ `_RESTORED`；后端不能恢复时 run/poll 返回 `LNV_ERR_DEVICE_LOST` | done（PR #16，CI：`conformance.app.device_loss`：D3D11/WARP 自动恢复并继续出帧；Linux 的 Vulkan 走返回 `LNV_ERR_DEVICE_LOST` 的路径） | 1 |
+| App | 帧统计（09 §10）：环形缓冲（默认 10 000 帧）、CSV 导出；等待结束、事件采样、录制、提交、present 返回、预测呈现时间 | done（PR #16，CI：`conformance.app.frame_stats`） | 1 |
 | App | 帧统计中的 GPU 时间、实际呈现时间、draw call/三角形/上传字节数 | not started（需要 RHI 时间戳查询、呈现统计与计数器） | 2 |
 | App | 预测呈现时间的平台来源（DXGI 呈现统计、CADisplayLink、Choreographer）与滑动中位数（09 §4） | not started：Phase 1 用帧开始时刻 + 主显示器刷新周期（KI-027） | 2 |
 | App | Android（GameActivity 后端） | not started：`lnv_app_create` 在没有窗口后端的平台返回 `LNV_ERR_UNSUPPORTED` | 2 |
-| 示例 | `examples/hello-quad`（App，1–4 个窗口，连续/按需切换）、`examples/embed-d3d11`（Win32 + D3D11 宿主，核对宿主管线状态不变）、`examples/embed-vulkan`（离屏 Vulkan 宿主，录制到宿主命令缓冲，核对像素，验证层零消息）；后两者不链接 Platform/App | implemented（CTest `example.*`：本机 Windows WARP/lavapipe；本机另在 RTX 4070 上运行；待本 PR CI） | 1 |
+| 示例 | `examples/hello-quad`（App，1–4 个窗口，连续/按需切换）、`examples/embed-d3d11`（Win32 + D3D11 宿主，核对宿主管线状态不变）、`examples/embed-vulkan`（离屏 Vulkan 宿主，录制到宿主命令缓冲，核对像素，验证层零消息）；后两者不链接 Platform/App | done（PR #16，CI：`example.*` 在 Windows（WARP/lavapipe）与 Linux（lavapipe；`hello_quad` 在 Xvfb 与 weston 上）；本机另在 RTX 4070 上运行） | 1 |
 | Animation | 基础 / 时间线 | not started | 2 / 4 |
 | Audio | 全部 | not started | 4 |
 | Media | 全部 | not started | 5 |
@@ -81,11 +82,13 @@
 | Render3D / Scene3D | 全部 | not started | 6 |
 | Inspect | 全部 | not started | 3 |
 | Studio | MVP | not started | 3 |
-| 工具 | 合并发行版生成器 `tools/amalgamate`（T1-AMAL-01）：配置档 `core`、`render2d`（Core + GPU），`lunivect.h`/`lunivect.c`/`lunivect_config.h`、每个 GPU 后端一个文件、第三方依赖与声明、可复现 | implemented（本机 Windows：MSVC 与 clang-cl 下 `amal.*` 18 项（Core 13 组、GPU validate/frames/d3d11/vulkan、可复现）通过，C17 与 C++17 都编译；待本 PR CI） | 1 |
+| 工具 | 合并发行版生成器 `tools/amalgamate`（T1-AMAL-01）：配置档 `core`、`render2d`（Core + GPU），`lunivect.h`/`lunivect.c`/`lunivect_config.h`、每个 GPU 后端一个文件、第三方依赖与声明、可复现 | done（PR #18，CI：`amal.*` 在 Windows（MSVC、clang-cl）与 Linux（gcc、clang、ASan/UBSan、TSan）上通过：Core 13 组、GPU validate/frames 与 D3D11/Vulkan 渲染、可复现；C17 与 C++17 编译） | 1 |
 | 工具 | 合并发行版的 `ui`、`full` 配置档 | not started（对应模块还没有） | 2+ |
 | 工具 | lunivect CLI、layoutc、metagen | not started | 1–3 |
 | 工具 | 仓库守卫 `tools/checks/check_repo.py`：编码/行尾、越界 include、poc 隔离、公共头不含 OS 头、TODO 编号、SPDX | done (CI) | 1 |
 | 工具 | 仓库守卫：模块依赖图（`modules.json` 无环；源码/公共头/CMake 链接只用已声明依赖）、生成物一致性框架、每项检查的违规自测 | done (CI) | 1 |
+| 工具 | 仓库守卫第 9 项：`LNV_ERR_NOT_IMPLEMENTED` 登记与代码一致（`tools/checks/not_implemented.py`，未登记或过期的行都让 CI 失败） | implemented（本机；自测 3 项；待本 PR CI） | 1 |
+| 文档 | API 参考 `docs/api/reference/`：由 `tools/docs/api_reference.py` 从公共头文件生成（函数、类型、常量与其注释），生成物入库并由仓库守卫核对 | implemented（本机；待本 PR CI） | 1 |
 | 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | done（PR #7，CI；自测 12 项）。文本栈 not started | 1 |
 | 工具 | 图标导出 `tools/brand/export.py`（T1-BRAND-01，BRAND.md §6）：resvg 0.50.0 光栅化，Windows `.ico`、macOS `.iconset`、Android mipmap 与商店图、Linux hicolor、Web 图标；尺寸、文件集合与 SHA-256 校验 | implemented（本机 Windows：57 个文件，尺寸符合 §6，Pillow 能解出每个 ICO 条目；CI 用 Linux 版 resvg 生成并比对哈希，待本 PR CI） | 1 |
 | 工具 | 图标：macOS 分层 `.icon`、Android 自适应图层与 VectorDrawable、MSIX 资源；Linux app-id | not started（app-id 待域名核验，KI-001） | 2+ |
@@ -95,3 +98,16 @@
 | 构建 | Android arm64 预设（NDK r30，API 26）与 CI 交叉编译任务；配置时检查 NDK 版本 | done (CI, NDK r30 交叉编译) | 1 |
 | 构建 | Android 设备上的测试：`ctest --preset android-arm64-*` 经 `tools/android/adb_run.py` 在连接的设备上运行全部测试，Golden 参考图推送、输出拉回 | done（PR #11；运行器自测在 CI）。设备测试本身在本机运行：小米 14 Pro 上 Release 24/24、Debug 22/22，Golden 7 个场景与 lavapipe 参考图相比 0 个超差像素，最大差 1/255。设备测试不在 CI（KI-010）；MuMu 模拟器的结果只作参考（KI-023） | 1 |
 | 绑定 | C++/Rust/Zig/Python/Lua | not started | 8 |
+
+## 未实现登记（`LNV_ERR_NOT_IMPLEMENTED`）
+
+AGENTS §2.1：未完成的功能返回 `LNV_ERR_NOT_IMPLEMENTED` 并在此登记。`tools/checks/check_repo.py`（第 9 项，`tools/checks/not_implemented.py`）核对：`src/` 中每个产生这个结果的函数（比较除外）在下表第一列有一行，表里的函数也确实还会产生它；不一致时 CI 失败。内部函数（名字以 `_` 结尾）注明它所在的公共函数。
+
+| 函数 | 何时返回 | 计划阶段 |
+|---|---|---|
+| `lnv_gpu_device_create` | `LNV_GPU_BACKEND_AUTO`，但这次构建没有编入任何 GPU 后端（例如 macOS：Metal 未写） | 2（Metal） |
+| `lnv_gpu_device_create_builtin_` | `lnv_gpu_device_create` 内部：请求的后端没有实现或没有编入（Metal、D3D12） | 2 / 6 |
+| `lnv_gpu_device_rebuild_` | `lnv_gpu_device_recover` 内部：后端不能在设备丢失后重建（Vulkan） | 2 |
+| `lnv_gpu_buffer_create` | `LNV_GPU_BUFFER_STORAGE`、`LNV_GPU_BUFFER_INDIRECT` 用途 | 6 |
+| `lnv_gpu_texture_create` | 多重采样纹理；`LNV_GPU_TEXTURE_STORAGE`、`LNV_GPU_TEXTURE_DEPTH_STENCIL` 用途 | 2 / 6 |
+| `lnv_gpu_pipeline_create` | 多重采样管线（`sample_count` ≠ 1） | 2 |
