@@ -98,6 +98,9 @@ if(LNV_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
+if(LNV_BUILD_EXAMPLES)
+    add_subdirectory(examples)
+endif()
 
 # ---- Install / package ----------------------------------------------------------
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
