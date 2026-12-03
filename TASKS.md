@@ -32,7 +32,7 @@
 | T1-CORE-01 | 基础类型与错误 | INFRA-01 | done（PR #1，CI；非作者复核按负责人决定豁免，见 HANDOFF） |
 | T1-CORE-02 | 分配器与句柄 | CORE-01 | done（PR #1，CI） |
 | T1-CORE-03 | 容器与字符串 | CORE-02 | done（PR #1，CI） |
-| T1-CORE-04 | 数学 | CORE-01 | in progress（标量部分 done，PR #1；SIMD 版本 not started） |
+| T1-CORE-04 | 数学 | CORE-01 | review（标量部分 done，PR #1。SIMD：Claude，2026-12-03，分支 `claude/T1-CORE-04-simd`） |
 | T1-CORE-05 | 日志与诊断 | CORE-03 | done（PR #2，CI；对象调试名由 GPU-01 实现，UI 节点随 UI） |
 | T1-CORE-06 | 线程与任务 | CORE-03 | done（PR #2，CI） |
 | T1-CORE-07 | 时钟 | CORE-04 | done（PR #1，CI） |

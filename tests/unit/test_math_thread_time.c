@@ -4,7 +4,9 @@
  */
 #include "lnv_test.h"
 #include "lunivect/core.h"
+#include "../../src/core/math_internal.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -81,11 +83,90 @@ static void test_quat_and_projection(void)
     LNV_CHECK_NEAR(far_pt.z / far_pt.w, 0.0f, 1e-5);
 }
 
+/* Deterministic values in [-10, 10). */
+static float math_rnd(uint64_t *s)
+{
+    *s = *s * 6364136223846793005ull + 1442695040888963407ull;
+    return (float)((double)(*s >> 40) / 16777216.0 * 20.0 - 10.0);
+}
+
+/* A float sum of four products, rounded in any order (or fused), is within 8 epsilon of the
+ * sum of the absolute products of the exact value. */
+static bool math_within(float got, double exact, double abs_sum)
+{
+    return fabs((double)got - exact) <= 8.0 * FLT_EPSILON * abs_sum + 1e-30;
+}
+
+/* 06-core.md: the SSE2/NEON versions match the scalar baseline within a tolerance, and both match
+ * a double-precision reference. */
+static void test_simd_matches_scalar(void)
+{
+    uint64_t seed = 0x5eed;
+    uint32_t iter, i, identical = 0, total = 0;
+    printf("  math SIMD path: %s\n", lnv_math_simd_name_());
+    for (iter = 0; iter < 2000; ++iter) {
+        LnvMat4 a, b, simd, scalar;
+        LnvVec4 v, tv, ts;
+        float vin[4], vs[4], vr[4];
+        int c, row, k;
+        for (i = 0; i < 16; ++i) {
+            a.m[i] = math_rnd(&seed);
+            b.m[i] = math_rnd(&seed);
+        }
+        v = lnv_vec4(math_rnd(&seed), math_rnd(&seed), math_rnd(&seed), math_rnd(&seed));
+        simd = lnv_mat4_mul(a, b);
+        scalar = lnv_math_mat4_mul_scalar_(a, b);
+        for (c = 0; c < 4; ++c) {
+            for (row = 0; row < 4; ++row) {
+                double exact = 0.0, abs_sum = 0.0;
+                for (k = 0; k < 4; ++k) {
+                    double p = (double)a.m[k * 4 + row] * (double)b.m[c * 4 + k];
+                    exact += p;
+                    abs_sum += fabs(p);
+                }
+                LNV_CHECK(math_within(simd.m[c * 4 + row], exact, abs_sum));
+                LNV_CHECK(math_within(scalar.m[c * 4 + row], exact, abs_sum));
+                identical += simd.m[c * 4 + row] == scalar.m[c * 4 + row];
+                total++;
+            }
+        }
+        tv = lnv_mat4_transform(a, v);
+        ts = lnv_math_mat4_transform_scalar_(a, v);
+        vin[0] = v.x; vin[1] = v.y; vin[2] = v.z; vin[3] = v.w;
+        vs[0] = tv.x; vs[1] = tv.y; vs[2] = tv.z; vs[3] = tv.w;
+        vr[0] = ts.x; vr[1] = ts.y; vr[2] = ts.z; vr[3] = ts.w;
+        for (row = 0; row < 4; ++row) {
+            double exact = 0.0, abs_sum = 0.0;
+            for (k = 0; k < 4; ++k) {
+                double p = (double)a.m[k * 4 + row] * (double)vin[k];
+                exact += p;
+                abs_sum += fabs(p);
+            }
+            LNV_CHECK(math_within(vs[row], exact, abs_sum));
+            LNV_CHECK(math_within(vr[row], exact, abs_sum));
+        }
+    }
+    printf("  mat4_mul: %u of %u elements bit-identical to the scalar baseline\n", (unsigned)identical, (unsigned)total);
+    {   /* exact cases: identity, and NaN propagation to the same elements */
+        LnvMat4 m, id = lnv_mat4_identity(), r, s;
+        for (i = 0; i < 16; ++i) m.m[i] = math_rnd(&seed);
+        r = lnv_mat4_mul(id, m);
+        LNV_CHECK(memcmp(&r, &m, sizeof(m)) == 0);
+        r = lnv_mat4_mul(m, id);
+        LNV_CHECK(memcmp(&r, &m, sizeof(m)) == 0);
+        m.m[5] = NAN;   /* column 1, row 1: reaches row 1 of every column of m * m */
+        r = lnv_mat4_mul(m, m);
+        s = lnv_math_mat4_mul_scalar_(m, m);
+        for (i = 0; i < 16; ++i) LNV_CHECK(isnan(r.m[i]) == isnan(s.m[i]));
+    }
+}
+
 LNV_TEST_SUITE(math) = {
     {"math.srgb_roundtrip", test_srgb_roundtrip},
     {"math.mat4_inverse", test_mat4_inverse},
     {"math.mat3_and_rect", test_mat3_and_rect},
     {"math.quat_and_projection", test_quat_and_projection},
+    {"math.simd_matches_scalar", test_simd_matches_scalar},
 };
 LNV_TEST_SUITE_COUNT(math);
 

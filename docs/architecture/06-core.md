@@ -81,6 +81,10 @@ LNV_API const char *lnv_context_last_error(const LnvContext *ctx); /* 本线程�
 - `LnvVec2/3/4`、`LnvMat3`（2D 仿射）、`LnvMat4`、`LnvQuat`、`LnvRect`（x,y,w,h，float）、`LnvColor`（线性 float RGBA）与 `LnvColor8`（sRGB 8 位）。
 - 约定：右手坐标；矩阵**列主序**存储，列向量（`v' = M * v`）；2D UI 坐标原点左上、y 向下、单位为**逻辑像素（DIP）**。GPU 后端负责 NDC 与纹理坐标的平台差异（见 RHI 文档 §6）。
 - SIMD：标量实现为基准；SSE2/NEON 实现可选（`LNV_HAS_SSE2`、`LNV_HAS_NEON`），测试要求与标量结果在容差内一致。
+  - **实现（T1-CORE-04，2026-12-03）**：`lnv_mat4_mul`、`lnv_mat4_transform` 有 SSE2 与 NEON 版本。两者分别是 x64 与 arm64 的基线指令集，所以编译时选择，不做运行时分派。
+  - 标量版本保留在 `src/core/math_internal.h`，供测试在同一程序里比较。
+  - 容差：四个乘积之和与双精度参考相差不超过 8ε·Σ|项|。SIMD 的乘加顺序与标量相同，但编译器可能把标量代码合并成 FMA（arm64 上的 clang 默认这样做），最后一位因此可能不同。
+  - 其余函数（逆矩阵、四元数等）调用不频繁，保持标量。等基准显示需要时再加。
 
 ## 6. 日志与诊断
 

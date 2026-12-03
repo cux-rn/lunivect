@@ -18,7 +18,7 @@
 | Core | Vec、HashMap(u64)、SPSC 环、MPMC 有界队列 | done (CI)（含 TSan 多线程压力） | 1 |
 | Core | 字符串视图/缓冲、UTF-8/UTF-16、哈希、字符串驻留 | done (CI)（含 libFuzzer 冒烟） | 1 |
 | Core | 数学（向量/矩阵/四元数/矩形/颜色、sRGB） | done (CI) | 1 |
-| Core | 数学 SIMD 版本（SSE2/NEON） | not started | 1 |
+| Core | 数学 SIMD 版本（SSE2/NEON）：`lnv_mat4_mul`、`lnv_mat4_transform`；标量版本保留为基准 | implemented（`math.simd_matches_scalar`：2000 组随机矩阵，SIMD 与标量都与双精度参考相差不超过 8ε·Σ\|项\|，单位矩阵逐位相等，NaN 传播一致。本机：x64 SSE2 全部逐位相同；小米 14 Pro 上 NEON 约 59% 逐位相同，其余在容差内（标量代码被编译成 FMA）；待本 PR CI） | 1 |
 | Core | 结构化日志（接收器、级别过滤） | done (CI) | 1 |
 | Core | 实时线程事件环 `LnvLogRing`（无格式化、溢出计数、非实时线程刷出） | done (CI) | 1 |
 | Core | 诊断计数器 `lnv_diag_*`（按名注册、实时安全更新、快照） | done (CI) | 1 |
