@@ -82,6 +82,40 @@
         "include/vk_mem_alloc.h"
       ],
       "tree_sha256": "fc5361d7f43a1bd02c613dda0e3f80f1020046559b532a97c58506972bc1111a"
+    },
+    {
+      "name": "SDL3",
+      "dir": "SDL3",
+      "version": "3.4.22",
+      "upstream": "https://github.com/libsdl-org/SDL",
+      "tag": "release-3.4.22",
+      "commit": "4efb4a0d95e8187a77f2574d197e6843e483c5bf",
+      "spdx": "Zlib AND BSD-3-Clause AND MIT AND Apache-2.0 AND BSL-1.0",
+      "license_choice": "the BSD-style licence for HIDAPI (src/hidapi), not its GPL-3.0 option",
+      "license_files": [
+        "LICENSE.txt",
+        "src/hidapi/LICENSE.txt",
+        "src/hidapi/LICENSE-bsd.txt",
+        "src/video/yuv2rgb/LICENSE"
+      ],
+      "notice_files": [
+        "LICENSE.txt",
+        "src/hidapi/LICENSE-bsd.txt",
+        "src/video/yuv2rgb/LICENSE"
+      ],
+      "reviewed": "2026-12-03: SDL itself Zlib, Copyright (C) 1997-2026 Sam Lantinga. Bundled: HIDAPI (src/hidapi) offers GPL-3.0, BSD-style or its original licence at the user's choice; Lunivect uses the BSD-style one. yuv2rgb (src/video/yuv2rgb) BSD-3-Clause, Copyright (c) 2016 Adrien Descamps. Khronos EGL/GLES headers (src/video/khronos, include/SDL3/SDL_opengl*): Apache-2.0 and MIT, declarations only. wayland-protocols XML: MIT (licence in each file). cmake/GetGitRevisionDescription: BSL-1.0, build only. Vendored: the CMake build, headers, sources and Wayland protocols; tests, examples, IDE projects and the Android Java project are left out.",
+      "modules": [
+        "platform (SDL3 backend, T1-PLAT-01)"
+      ],
+      "files": [
+        "LICENSE.txt",
+        "CMakeLists.txt",
+        "cmake/*",
+        "include/*",
+        "src/*",
+        "wayland-protocols/*"
+      ],
+      "tree_sha256": "ca9f348d33e584af49af6c965ac77036655138b85295c4d4e77f7c72f1624f1f"
     }
   ]
 }

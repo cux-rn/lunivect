@@ -169,6 +169,20 @@ class ImportTest(unittest.TestCase):
             finally:
                 t.close()
 
+    def test_ignored_vendored_file(self):
+        """A file a .gitignore hides is on disk (hash matches) but would be left out of the commit."""
+        t = Tree()
+        try:
+            self.git("init", "-q", cwd=t.root)
+            self.assertEqual(deps.verify(t.root), [])
+            t.write(".gitignore", b"*.c\n")
+            errs = deps.verify(t.root)
+            self.assertTrue(any("ignored by git" in e and "third_party/lib/src/lib.c" in e for e in errs), errs)
+            self.git("add", "-f", "third_party/lib/src/lib.c", cwd=t.root)     # tracked files are not "ignored"
+            self.assertEqual(deps.verify(t.root), [])
+        finally:
+            t.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -14,6 +14,7 @@ set(LNV_CORE_SOURCES
     time.c
     fs.c
     native.c
+    event.c
     context.c)
 list(TRANSFORM LNV_CORE_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_CORE_SOURCES ${LNV_CORE_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)

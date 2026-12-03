@@ -49,6 +49,9 @@ target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Core)
 if(TARGET Lunivect::GPU)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::GPU)   # lunivect.h then includes gpu.h
 endif()
+if(TARGET Lunivect::Platform)
+    target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Platform)   # and platform.h
+endif()
 lnv_apply_defaults(lnv_header_cpp)
 add_test(NAME cpp.headers COMMAND lnv_header_cpp)
 
@@ -59,6 +62,10 @@ if(TARGET Lunivect::GPU)
     if(LNV_GPU_VULKAN)
         target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_VULKAN=1)
         target_link_libraries(lnv_all_cpp_unity PRIVATE lnv_vma)   # include paths and volk/VMA settings
+    endif()
+    if(TARGET SDL3::SDL3-static)
+        target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_SDL3=1 LNV_PLATFORM_HAS_SDL3=1)
+        target_link_libraries(lnv_all_cpp_unity PRIVATE SDL3::SDL3-static)   # include paths
     endif()
     lnv_apply_defaults(lnv_all_cpp_unity)
 
@@ -165,6 +172,37 @@ if(TARGET Lunivect::GPU)
     endforeach()
 endif()
 
+# ---- Platform (T1-PLAT-01/02) -------------------------------------------------------------
+# platform.host: the common layer on the host backend, everywhere (no display needed).
+# conformance.platform: the SDL3 backend; needs a display (CI: Windows, Linux under Xvfb and weston),
+# so it carries the "conformance" label for CI to run it where one exists.
+if(TARGET Lunivect::Platform)
+    add_executable(lnv_platform_tests platform/platform_main.c platform/test_platform_host.c unit/lnv_test_runner.c)
+    target_include_directories(lnv_platform_tests PRIVATE unit)
+    target_link_libraries(lnv_platform_tests PRIVATE Lunivect::Platform)
+    if(TARGET SDL3::SDL3-static)
+        target_sources(lnv_platform_tests PRIVATE conformance/platform/test_platform_sdl3.c)
+        target_compile_definitions(lnv_platform_tests PRIVATE LNV_TEST_PLATFORM_SDL3=1)
+        target_link_libraries(lnv_platform_tests PRIVATE SDL3::SDL3-static)   # the test injects SDL events
+        if(TARGET Lunivect::GPU AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN))
+            target_compile_definitions(lnv_platform_tests PRIVATE LNV_TEST_PLATFORM_GPU=1)
+            target_link_libraries(lnv_platform_tests PRIVATE Lunivect::GPU)
+        endif()
+    endif()
+    if(WIN32)
+        target_compile_definitions(lnv_platform_tests PRIVATE _CRT_SECURE_NO_WARNINGS)   # getenv
+    else()
+        target_link_libraries(lnv_platform_tests PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_platform_tests)
+    add_test(NAME platform.host COMMAND lnv_platform_tests platform.host.)
+    set_tests_properties(platform.host PROPERTIES TIMEOUT 120 LABELS "unit")
+    if(TARGET SDL3::SDL3-static)
+        add_test(NAME conformance.platform COMMAND lnv_platform_tests conformance.platform.)
+        set_tests_properties(conformance.platform PROPERTIES TIMEOUT 300 LABELS "conformance")
+    endif()
+endif()
+
 # ---- Third-party libraries (T1-DEP-01) --------------------------------------------------
 # volk and VMA compile, link and run on every platform and sanitizer configuration before the
 # Vulkan backend (T1-GPU-03) uses them. No Vulkan driver is needed.
@@ -174,6 +212,14 @@ if(TARGET lnv_vma)
     lnv_apply_defaults(lnv_deps_vulkan_tests)
     add_test(NAME deps.vulkan COMMAND lnv_deps_vulkan_tests)
     set_tests_properties(deps.vulkan PROPERTIES TIMEOUT 60 LABELS "unit")
+endif()
+if(TARGET SDL3::SDL3-static)
+    # SDL3 builds, links and runs (events only, no display) before the platform backend uses it.
+    add_executable(lnv_deps_sdl3_tests deps/test_sdl3_deps.c)
+    target_link_libraries(lnv_deps_sdl3_tests PRIVATE SDL3::SDL3-static)
+    lnv_apply_defaults(lnv_deps_sdl3_tests)
+    add_test(NAME deps.sdl3 COMMAND lnv_deps_sdl3_tests)
+    set_tests_properties(deps.sdl3 PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
 
 # ---- liblunivect exports exactly the public API (LNV_BUILD_SHARED, ELF platforms) ------------
@@ -188,6 +234,9 @@ if(LNV_BUILD_SHARED AND NOT WIN32)
         if(LNV_GPU_VULKAN)
             list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/gpu_vulkan.h")
         endif()
+    endif()
+    if(LNV_ENABLE_PLATFORM)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/platform.h")
     endif()
     list(JOIN _lnv_api_headers "|" _lnv_api_headers_arg)
     if(CMAKE_NM)

@@ -18,6 +18,7 @@
 #include "lunivect/core/time.h"
 #include "lunivect/core/fs.h"
 #include "lunivect/core/native.h"
+#include "lunivect/core/event.h"
 #include "lunivect/core/job.h"
 #include "lunivect/core/context.h"
 #include "lunivect/core/diag.h"

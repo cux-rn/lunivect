@@ -1,8 +1,14 @@
 # ThreadSanitizer suppressions for the Linux CI (TSAN_OPTIONS=suppressions=...).
-# Only Mesa's lavapipe and LLVM, which the Vulkan tests load at run time: they run their own worker
-# threads, are not instrumented and are not Lunivect's code. Races in Lunivect stay reported.
+# Only uninstrumented system libraries that are not Lunivect's code: Mesa's lavapipe and LLVM, which
+# the Vulkan tests load at run time and which run their own worker threads, and libdbus (below).
+# Races in Lunivect stay reported.
 # SPDX-License-Identifier: MIT
 called_from_lib:libvulkan_lvp.so
 called_from_lib:libLLVM
 race:libvulkan_lvp.so
 race:libLLVM
+# libdbus, which SDL3 loads for input methods and desktop settings: SDL_Init and SDL_Quit take two
+# of its internal mutexes in both orders (a lock-order inversion inside libdbus). Only deadlock
+# reports are suppressed, and not with called_from_lib: SDL unloads libdbus at SDL_Quit, which
+# would make TSan abort.
+deadlock:libdbus-1.so

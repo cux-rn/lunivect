@@ -33,9 +33,12 @@
 | Core | `res://` 目录文件系统大小写严格（Windows：最终路径比对） | done (CI)（Windows NTFS；Linux 本来区分大小写）；macOS（APFS 默认不区分大小写）not started | 1 |
 | Core | `LnvContext`（注入、线程归属、每线程错误、泄漏报告、描述结构按 `size` 演进、任务执行器） | done (CI) | 1 |
 | Core | 原生窗口描述 `LnvNativeSurface`（Win32/Cocoa/UIKit/Android/Wayland/Xlib/XCB，纯数据） | done (CI) | 1 |
-| Core | 输入事件结构 `LnvEvent` | not started（随 Platform 定义） | 1 |
+| Core | 输入事件结构 `LnvEvent`（`lunivect/core/event.h`，RFC-0002）：键盘（USB HID 键码方案）、文本与组合、鼠标/触摸/笔统一指针、窗口、拖放、文件对话框结果、用户事件 | implemented（随 T1-PLAT-01；待本 PR CI） | 1 |
 | Image | PNG/JPEG 解码 | not started | 1 |
-| Platform | SDL3 后端、host 后端 | not started | 1 |
+| Platform | 公共层（RFC-0002）：事件队列与字符串生命周期、窗口表、`lnv_platform_wake`（任意线程）、参数校验 | implemented（`platform.host`：Windows 四种配置、Android 真机；待本 PR CI） | 1 |
+| Platform | host 后端（嵌入）：包装宿主窗口，宿主推送事件，剪贴板/光标/输入法位置经回调交给宿主 | implemented（同上） | 1 |
+| Platform | SDL3 后端：窗口（创建/销毁/显示/尺寸/全屏/DPI/内容缩放）、事件转换（时间戳映射到 `lnv_time_now_ns`）、文本输入与组合、剪贴板文本、拖放、光标、文件对话框（异步）、显示器、系统主题、原生句柄 | implemented（`conformance.platform` 8 项：本机 Windows 四种配置，150% 缩放下 DIP/像素换算正确，平台窗口上 D3D11 交换链呈现；Linux X11/Wayland 待本 PR CI）。文件对话框只测了参数校验（交互式，KI-025）；真实输入法只经注入事件测试（PoC-3） | 1 |
+| Platform | macOS（SDL3 + Metal 视图） | implemented (untested on macOS)：代码路径已写（`SDL_Metal_CreateView`），无 macOS 构建 | 2 |
 | Platform | Android（GameActivity） | not started | 2（PoC）/ 7 |
 | Platform | Win32 原生后端 | not started（视 PoC-3） | 1–3 |
 | GPU | RHI 公共层 T1-GPU-01：`gpu.h` Phase 1 子集、后端 SPI、句柄表、描述与录制校验、帧编号与完成跟踪（后端或宿主上报）、延迟销毁、帧环形上传、回读、交换链语义、设备丢失状态、调试名、泄漏报告、诊断计数器 | done (CI)（CPU 测试后端） | 1 |
@@ -72,7 +75,8 @@
 | 工具 | lunivect CLI、layoutc、shaderc、amalgamate、metagen | not started | 1–3 |
 | 工具 | 仓库守卫 `tools/checks/check_repo.py`：编码/行尾、越界 include、poc 隔离、公共头不含 OS 头、TODO 编号、SPDX | done (CI) | 1 |
 | 工具 | 仓库守卫：模块依赖图（`modules.json` 无环；源码/公共头/CMake 链接只用已声明依赖）、生成物一致性框架、每项检查的违规自测 | done (CI) | 1 |
-| 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | done（PR #7，CI；自测 12 项）。SDL3 与文本栈 not started | 1 |
+| 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | done（PR #7，CI；自测 12 项）。文本栈 not started | 1 |
+| 依赖 | SDL3 3.4.22（`third_party/SDL3`，静态库，只开视频与对话框；Android/iOS 不构建），冒烟测试 `deps.sdl3`：版本、事件循环、视频驱动列表（Windows `windows`，Linux 必须同时有 `x11` 与 `wayland`） | implemented（本机：Windows 四种配置；待本 PR CI，Linux 首次构建 SDL） | 1 |
 | 构建 | CMake + 预设、安装导出、C++17 双编译检查、CI 工作流 | done (CI) | 1 |
 | 构建 | 单个动态库 `Lunivect::Lunivect`（`LNV_BUILD_SHARED`：Core + GPU，只导出 `LNV_API` 函数；模块库仍是静态库） | done（PR #11，CI）：`shared.exports` 在 Linux 与 Android 构建上核对导出与 `LNV_API` 声明一一对应；`shared.golden.*` 在 Windows（D3D11/WARP、Vulkan/lavapipe）与 Linux 上通过，本机另在小米 14 Pro 上通过 | 1 |
 | 构建 | Android arm64 预设（NDK r30，API 26）与 CI 交叉编译任务；配置时检查 NDK 版本 | done (CI, NDK r30 交叉编译) | 1 |

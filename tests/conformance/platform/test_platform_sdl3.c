@@ -1,0 +1,504 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Platform conformance (T1-PLAT-02) on the SDL3 backend: windows created and destroyed 1000 times
+ * without leaks, DPI and size queries, scripted event sequences injected with SDL_PushEvent
+ * (keyboard, text, composition, pointer, wheel, drop) and their translation, clipboard round trip,
+ * waking, and a GPU swapchain on the platform window's native surface (D3D11 on Windows, Vulkan on
+ * X11 and Wayland).
+ * Needs a display: CI runs it on Windows and on Linux under Xvfb (X11) and weston (Wayland).
+ * LNV_TEST_PLATFORM_OPTIONAL=1 turns "no display" into a printed SKIP instead of a failure.
+ * LNV_TEST_PLATFORM_NO_CLIPBOARD=1 skips the clipboard round trip, for compositors without a seat
+ * (weston's headless backend in CI): Wayland ties the clipboard to a seat's data device.
+ */
+#include "lnv_test.h"
+#include "lunivect/core.h"
+#include "lunivect/platform.h"
+#if defined(LNV_TEST_PLATFORM_GPU)
+#  include "lunivect/gpu.h"
+#endif
+
+#include <SDL3/SDL.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct SdlFx {
+    LnvContext *ctx;
+    LnvPlatform *p;
+} SdlFx;
+
+static bool env_on(const char *name)
+{
+    const char *v = getenv(name);
+    return v != NULL && v[0] == '1';
+}
+
+/* false with a SKIP message when there is no display and LNV_TEST_PLATFORM_OPTIONAL=1. */
+static bool sfx_init(SdlFx *f, bool *skipped)
+{
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvResult r;
+    *skipped = false;
+    memset(f, 0, sizeof(*f));
+    if (lnv_context_create(NULL, &f->ctx) != LNV_OK) return false;
+    pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+    pd.app_name = "Lunivect platform conformance";
+    r = lnv_platform_create(f->ctx, &pd, &f->p);
+    if (r == LNV_ERR_UNSUPPORTED && env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+        printf("  SKIP: %s\n", lnv_context_last_error(f->ctx));
+        lnv_context_destroy(f->ctx);
+        *skipped = true;
+        return false;
+    }
+    if (r != LNV_OK) printf("  platform: %s\n", lnv_context_last_error(f->ctx));
+    return r == LNV_OK;
+}
+
+static void sfx_destroy(SdlFx *f)
+{
+    lnv_platform_destroy(f->p);
+    lnv_context_destroy(f->ctx);
+}
+
+#define SFX_INIT(f)                                                                         \
+    do {                                                                                    \
+        bool skipped_;                                                                      \
+        if (!sfx_init((f), &skipped_)) {                                                    \
+            if (!skipped_) lnv_test_failf(__FILE__, __LINE__, "no SDL3 platform (see above)"); \
+            return;                                                                         \
+        }                                                                                   \
+    } while (0)
+
+static LnvPlatformWindow *mk_window(SdlFx *f, int32_t w, int32_t h, LnvPlatformWindowFlags flags)
+{
+    LnvPlatformWindowDesc d;
+    LnvPlatformWindow *win = NULL;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.title = "Lunivect conformance";
+    d.width = w;
+    d.height = h;
+    d.flags = flags;
+    if (lnv_platform_window_create(f->p, &d, &win) != LNV_OK) printf("  window: %s\n", lnv_context_last_error(f->ctx));
+    return win;
+}
+
+/* The SDL window behind our only window (the test pushes SDL events for it). */
+static SDL_WindowID only_sdl_window(void)
+{
+    int n = 0;
+    SDL_Window **list = SDL_GetWindows(&n);
+    SDL_WindowID id = (list != NULL && n == 1) ? SDL_GetWindowID(list[0]) : 0;
+    SDL_free(list);
+    return id;
+}
+
+/* Drain events until one of `type` arrives or `timeout_ms` passes. */
+static bool wait_for(SdlFx *f, LnvEventType type, int timeout_ms, LnvEvent *out)
+{
+    int64_t deadline = lnv_time_now_ns() + (int64_t)timeout_ms * LNV_NS_PER_MS;
+    while (lnv_time_now_ns() < deadline) {
+        if (lnv_platform_wait_event(f->p, 10 * LNV_NS_PER_MS, out) && out->type == type) return true;
+    }
+    return false;
+}
+
+static void drain(SdlFx *f)
+{
+    LnvEvent e;
+    while (lnv_platform_poll_event(f->p, &e)) {
+    }
+}
+
+static void test_caps_and_displays(void)
+{
+    SdlFx f;
+    LnvPlatformCaps caps;
+    LnvDisplayInfo info;
+    uint32_t n, i;
+    SFX_INIT(&f);
+    lnv_platform_caps(f.p, &caps);
+    printf("  backend %s, video driver %s\n", caps.backend_name, caps.video_driver);
+    LNV_CHECK(caps.backend == LNV_PLATFORM_BACKEND_SDL3 && strcmp(caps.backend_name, "sdl3") == 0);
+    LNV_CHECK(caps.windows && caps.clipboard && caps.text_input && caps.event_time == LNV_EVENT_TIME_RECEIVED);
+    LNV_CHECK(caps.video_driver[0] != '\0');
+    n = lnv_platform_display_count(f.p);
+    LNV_CHECK(n >= 1);
+    for (i = 0; i < n; ++i) {
+        LNV_CHECK_OK(lnv_platform_display_info(f.p, i, &info));
+        printf("  display %u '%s': %.0fx%.0f DIP at %.2fx, %.1f Hz\n", (unsigned)i, info.name, info.bounds.w, info.bounds.h,
+               info.content_scale, info.refresh_rate);
+        LNV_CHECK(info.bounds.w > 0 && info.bounds.h > 0 && info.content_scale > 0.0f);
+    }
+    LNV_CHECK_EQ_INT(lnv_platform_display_info(f.p, n, &info), LNV_ERR_INVALID_ARGUMENT);
+    {
+        LnvSystemTheme t = lnv_platform_system_theme(f.p);
+        LNV_CHECK(t == LNV_THEME_UNKNOWN || t == LNV_THEME_LIGHT || t == LNV_THEME_DARK);
+    }
+    {   /* only one SDL platform per process */
+        LnvPlatform *second = NULL;
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+        LNV_CHECK_EQ_INT(lnv_platform_create(f.ctx, &pd, &second), LNV_ERR_BUSY);
+    }
+    sfx_destroy(&f);
+}
+
+static void test_window_lifecycle_1000(void)
+{
+    SdlFx f;
+    uint64_t live_before;
+    int i, n = 0;
+    SFX_INIT(&f);
+    live_before = lnv_context_live_objects(f.ctx);
+    for (i = 0; i < 1000; ++i) {
+        LnvPlatformWindow *w = mk_window(&f, 64, 48, LNV_PLATFORM_WINDOW_HIDDEN);
+        if (w == NULL) {
+            lnv_test_failf(__FILE__, __LINE__, "window %d could not be created", i);
+            break;
+        }
+        lnv_platform_window_destroy(w);
+        if ((i & 63) == 0) drain(&f);
+    }
+    drain(&f);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(f.ctx), live_before);
+    SDL_free(SDL_GetWindows(&n));
+    LNV_CHECK_EQ_INT(n, 0);   /* SDL has no window left either */
+    sfx_destroy(&f);
+}
+
+static void test_window_size_and_scale(void)
+{
+    SdlFx f;
+    LnvPlatformWindow *w;
+    LnvNativeSurface s;
+    LnvPlatformCaps caps;
+    LnvEvent e;
+    int32_t dw = 0, dh = 0, pw = 0, ph = 0;
+    float scale;
+    SFX_INIT(&f);
+    lnv_platform_caps(f.p, &caps);
+    w = mk_window(&f, 320, 200, LNV_PLATFORM_WINDOW_RESIZABLE);
+    LNV_REQUIRE(w != NULL);
+    lnv_platform_window_size(w, &dw, &dh);
+    lnv_platform_window_pixel_size(w, &pw, &ph);
+    scale = lnv_platform_window_content_scale(w);
+    printf("  window %dx%d DIP, %dx%d px, scale %.2f\n", (int)dw, (int)dh, (int)pw, (int)ph, scale);
+    LNV_CHECK(dw == 320 && dh == 200);
+    LNV_CHECK(scale > 0.0f);
+    LNV_CHECK(pw > 0 && ph > 0 && abs(pw - (int32_t)((float)dw * scale + 0.5f)) <= 1);
+    LNV_CHECK_OK(lnv_platform_window_native_surface(w, &s));
+#if defined(_WIN32)
+    LNV_CHECK(s.kind == LNV_NATIVE_SURFACE_WIN32 && s.window != NULL);
+#else
+    if (strcmp(caps.video_driver, "x11") == 0) LNV_CHECK(s.kind == LNV_NATIVE_SURFACE_XLIB && s.window_id != 0);
+    if (strcmp(caps.video_driver, "wayland") == 0) LNV_CHECK(s.kind == LNV_NATIVE_SURFACE_WAYLAND && s.window != NULL);
+#endif
+    LNV_CHECK_OK(lnv_platform_window_set_title(w, "renamed \xE2\x9C\x93"));
+    LNV_CHECK_OK(lnv_platform_window_set_size(w, 400, 300));
+    if (wait_for(&f, LNV_EVENT_WINDOW_RESIZED, 2000, &e)) {
+        lnv_platform_window_size(w, &dw, &dh);
+        LNV_CHECK(e.window_id == lnv_platform_window_id(w));
+        LNV_CHECK(dw == 400 && dh == 300);
+    } else {
+        lnv_test_failf(__FILE__, __LINE__, "no WINDOW_RESIZED after lnv_platform_window_set_size");
+    }
+    LNV_CHECK_OK(lnv_platform_window_set_cursor(w, LNV_CURSOR_POINTER));
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(w, true, lnv_rect(10, 10, 2, 18)));
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(w, false, lnv_rect(0, 0, 0, 0)));
+    LNV_CHECK_OK(lnv_platform_window_hide(w));
+    LNV_CHECK_OK(lnv_platform_window_show(w));
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+}
+
+/* Scripted input: SDL events pushed for our window come out translated, in order. */
+static void test_event_translation(void)
+{
+    static const char text[] = "h\xC3\xA9llo \xE4\xB8\x96\xE7\x95\x8C";   /* static: SDL keeps the pointer */
+    static const char composing[] = "\xE3\x81\xAB\xE3\x81\xBB\xE3\x82\x93";   /* three characters, 9 bytes */
+    static const char path[] = "/tmp/lunivect drop.txt";
+    SdlFx f;
+    LnvPlatformWindow *w;
+    SDL_WindowID sid;
+    SDL_Event s;
+    LnvEvent e;
+    uint32_t id;
+    float x = 0;
+    SFX_INIT(&f);
+    w = mk_window(&f, 300, 200, 0);
+    LNV_REQUIRE(w != NULL);
+    id = lnv_platform_window_id(w);
+    sid = only_sdl_window();
+    LNV_REQUIRE(sid != 0);
+    drain(&f);
+
+    SDL_zero(s);
+    s.type = SDL_EVENT_KEY_DOWN;
+    s.key.windowID = sid;
+    s.key.key = SDLK_A;
+    s.key.scancode = SDL_SCANCODE_A;
+    s.key.mod = SDL_KMOD_LSHIFT | SDL_KMOD_LCTRL;
+    s.key.down = true;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+    s.key.key = SDLK_LEFT;
+    s.key.scancode = SDL_SCANCODE_LEFT;
+    s.key.mod = 0;
+    s.key.repeat = true;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+    SDL_zero(s);
+    s.type = SDL_EVENT_TEXT_EDITING;
+    s.edit.windowID = sid;
+    s.edit.text = composing;
+    s.edit.start = 2;     /* characters */
+    s.edit.length = 1;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+    SDL_zero(s);
+    s.type = SDL_EVENT_TEXT_INPUT;
+    s.text.windowID = sid;
+    s.text.text = text;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+    SDL_zero(s);
+    s.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    s.button.windowID = sid;
+    s.button.which = 1;
+    s.button.button = SDL_BUTTON_RIGHT;
+    s.button.down = true;
+    s.button.clicks = 2;
+    s.button.x = 30.0f;
+    s.button.y = 40.0f;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+    SDL_zero(s);
+    s.type = SDL_EVENT_MOUSE_WHEEL;
+    s.wheel.windowID = sid;
+    s.wheel.which = 1;
+    s.wheel.y = 1.0f;
+    s.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+    SDL_zero(s);
+    s.type = SDL_EVENT_MOUSE_MOTION;
+    s.motion.windowID = sid;
+    s.motion.which = SDL_TOUCH_MOUSEID;   /* synthesized from touch: dropped (FINGER events carry touch) */
+    LNV_REQUIRE(SDL_PushEvent(&s));
+    SDL_zero(s);
+    s.type = SDL_EVENT_DROP_FILE;
+    s.drop.windowID = sid;
+    s.drop.data = path;
+    s.drop.x = 12.0f;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+    SDL_zero(s);
+    s.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+    s.window.windowID = sid;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_KEY_DOWN, 1000, &e));
+    LNV_CHECK(e.window_id == id && e.u.key.key == 'a' && e.u.key.scancode == LNV_SCANCODE_A);
+    LNV_CHECK(e.u.key.mods == (LNV_MOD_SHIFT | LNV_MOD_CTRL) && !e.u.key.repeat);
+    LNV_CHECK(e.timestamp_ns > 0 && e.timestamp_ns <= lnv_time_now_ns());
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_KEY_DOWN, 1000, &e));
+    LNV_CHECK(e.u.key.key == LNV_KEY_LEFT && e.u.key.scancode == LNV_SCANCODE_LEFT && e.u.key.repeat);
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_TEXT_EDITING, 1000, &e));
+    LNV_CHECK(strcmp(e.u.editing.text, composing) == 0);
+    LNV_CHECK(e.u.editing.cursor == 6 && e.u.editing.selection_length == 3);   /* characters -> bytes */
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_TEXT_INPUT, 1000, &e));
+    LNV_CHECK(strcmp(e.u.text.text, text) == 0);
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_POINTER_DOWN, 1000, &e));
+    LNV_CHECK(e.u.pointer.pointer_type == LNV_POINTER_MOUSE && e.u.pointer.button == LNV_BUTTON_RIGHT && e.u.pointer.clicks == 2);
+    x = e.u.pointer.x;   /* window coordinates / (coordinates per DIP): at most the raw value */
+    LNV_CHECK(x > 0.0f && x <= 30.0f && e.u.pointer.y > 0.0f && e.u.pointer.y <= 40.0f);
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_POINTER_WHEEL, 1000, &e));
+    LNV_CHECK(e.u.pointer.wheel_y == -1.0f);   /* flipped direction normalized */
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_DROP_FILE, 1000, &e));
+    LNV_CHECK(strcmp(e.u.drop.text, path) == 0 && e.u.drop.x > 0.0f && e.u.drop.x <= 12.0f);
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_WINDOW_CLOSE_REQUESTED, 1000, &e));
+    LNV_CHECK(e.window_id == id);
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+}
+
+static void test_clipboard_roundtrip(void)
+{
+    static const char text[] = "Lunivect \xE2\x9C\x93 \xE5\x89\xAA\xE8\xB4\xB4\xE6\x9D\xBF";
+    SdlFx f;
+    LnvPlatformWindow *w;
+    LnvStrBuf sb, saved;
+    if (env_on("LNV_TEST_PLATFORM_NO_CLIPBOARD")) {
+        printf("  SKIP: LNV_TEST_PLATFORM_NO_CLIPBOARD=1 (no seat, so no clipboard)\n");
+        return;
+    }
+    SFX_INIT(&f);
+    w = mk_window(&f, 100, 100, 0);   /* some systems want a window for the clipboard */
+    LNV_REQUIRE(w != NULL);
+    drain(&f);
+    lnv_strbuf_init(&saved, NULL);   /* a developer's clipboard is put back afterwards */
+    (void)lnv_platform_clipboard_get_text(f.p, &saved);
+    LNV_CHECK_OK(lnv_platform_clipboard_set_text(f.p, text));
+    lnv_strbuf_init(&sb, NULL);
+    LNV_CHECK_OK(lnv_platform_clipboard_get_text(f.p, &sb));
+    if (strcmp(lnv_strbuf_cstr(&sb), text) != 0) {
+        lnv_test_failf(__FILE__, __LINE__, "clipboard returned '%s'", lnv_strbuf_cstr(&sb));
+    }
+    lnv_strbuf_destroy(&sb);
+    if (saved.len != 0) (void)lnv_platform_clipboard_set_text(f.p, lnv_strbuf_cstr(&saved));
+    lnv_strbuf_destroy(&saved);
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+}
+
+typedef struct Waker {
+    LnvPlatform *p;
+} Waker;
+
+static void wake_after(void *user)
+{
+    lnv_sleep_ns(50 * LNV_NS_PER_MS);
+    lnv_platform_wake(((Waker *)user)->p);
+}
+
+static void test_wait_and_wake(void)
+{
+    SdlFx f;
+    LnvEvent e;
+    LnvThread *t = NULL;
+    Waker wk;
+    int64_t t0, dt;
+    SFX_INIT(&f);
+    drain(&f);
+    t0 = lnv_time_now_ns();
+    while (lnv_platform_wait_event(f.p, 30 * LNV_NS_PER_MS, &e)) {   /* start-up events, then the timeout */
+    }
+    dt = lnv_time_now_ns() - t0;
+    LNV_CHECK(dt >= 25 * LNV_NS_PER_MS);
+    wk.p = f.p;
+    LNV_REQUIRE(lnv_thread_create(NULL, wake_after, &wk, "waker", &t) == LNV_OK);
+    t0 = lnv_time_now_ns();
+    while (lnv_platform_wait_event(f.p, -1, &e)) {   /* returns false at the wake */
+    }
+    dt = lnv_time_now_ns() - t0;
+    LNV_CHECK(dt < 5000 * LNV_NS_PER_MS);
+    lnv_thread_join(t);
+    {   /* posted user events come back */
+        LnvEvent u;
+        memset(&u, 0, sizeof(u));
+        u.type = LNV_EVENT_USER + 1;
+        u.u.user.code = 9;
+        LNV_CHECK_OK(lnv_platform_push_event(f.p, &u));
+        LNV_CHECK(lnv_platform_poll_event(f.p, &e) && e.type == LNV_EVENT_USER + 1 && e.u.user.code == 9);
+    }
+    sfx_destroy(&f);
+}
+
+static void test_file_dialog_args(void)
+{
+    SdlFx f;
+    LnvFileDialogDesc d;
+    LnvFileDialogFilter filter = {"Images", NULL};
+    SFX_INIT(&f);
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.kind = 3;
+    LNV_CHECK_EQ_INT(lnv_platform_show_file_dialog(f.p, &d), LNV_ERR_INVALID_ARGUMENT);
+    d.kind = LNV_FILE_DIALOG_OPEN;
+    d.filters = &filter;
+    d.filter_count = 1;
+    LNV_CHECK_EQ_INT(lnv_platform_show_file_dialog(f.p, &d), LNV_ERR_INVALID_ARGUMENT);   /* pattern missing */
+    sfx_destroy(&f);
+}
+
+#if defined(LNV_TEST_PLATFORM_GPU)
+/* The window's native surface works for a GPU swapchain: D3D11 on Windows, Vulkan elsewhere
+ * (X11 and Wayland surfaces, KNOWN_ISSUES KI-021). Software rasterizers, as in CI. */
+static void test_gpu_swapchain_on_window(void)
+{
+    SdlFx f;
+    LnvPlatformWindow *w;
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *dev = NULL;
+    LnvGpuSwapchainDesc sd;
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuCaps caps;
+    int frame;
+    SFX_INIT(&f);
+    w = mk_window(&f, 160, 120, 0);
+    LNV_REQUIRE(w != NULL);
+#if defined(_WIN32)
+    dd.backend = LNV_GPU_BACKEND_D3D11;
+#else
+    dd.backend = LNV_GPU_BACKEND_VULKAN;
+#endif
+    dd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    if (lnv_gpu_device_create(f.ctx, &dd, &dev) != LNV_OK) {
+        if (env_on("LNV_TEST_VK_OPTIONAL")) {
+            printf("  SKIP GPU part: %s\n", lnv_context_last_error(f.ctx));
+            lnv_platform_window_destroy(w);
+            sfx_destroy(&f);
+            return;
+        }
+        lnv_test_failf(__FILE__, __LINE__, "device: %s", lnv_context_last_error(f.ctx));
+        lnv_platform_window_destroy(w);
+        sfx_destroy(&f);
+        return;
+    }
+    lnv_gpu_device_caps(dev, &caps);
+    memset(&sd, 0, sizeof(sd));
+    sd.size = (uint32_t)sizeof(sd);
+    LNV_REQUIRE(lnv_platform_window_native_surface(w, &sd.surface) == LNV_OK);
+    {
+        int32_t pw = 0, ph = 0;
+        lnv_platform_window_pixel_size(w, &pw, &ph);
+        sd.width = (uint32_t)pw;
+        sd.height = (uint32_t)ph;
+    }
+    sd.debug_name = "platform window";
+    if (lnv_gpu_swapchain_create(dev, &sd, &sc) != LNV_OK) {
+        lnv_test_failf(__FILE__, __LINE__, "swapchain on a %s surface (%s): %s", lnv_native_surface_kind_name(sd.surface.kind),
+                       caps.device_name, lnv_context_last_error(f.ctx));
+    } else {
+        for (frame = 0; frame < 3; ++frame) {
+            LnvGpuTexture back = {0};
+            LnvGpuCommandBuffer *cmd = NULL;
+            LnvGpuColorAttachment att;
+            LnvGpuRenderPassDesc rp;
+            LnvEvent e;
+            while (lnv_platform_poll_event(f.p, &e)) {
+            }
+            LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+            if (lnv_gpu_swapchain_acquire(sc, &back) == LNV_OK) {
+                LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(dev, &cmd));
+                memset(&att, 0, sizeof(att));
+                att.texture = back;
+                att.clear[1] = 0.5f;
+                att.clear[3] = 1.0f;
+                rp.color = &att;
+                rp.color_count = 1;
+                lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+                lnv_gpu_cmd_end_render_pass(cmd);
+                LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+                LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+            }
+            LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+        }
+        printf("  presented 3 frames on a %s surface with %s\n", lnv_native_surface_kind_name(sd.surface.kind), caps.device_name);
+        LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+        lnv_gpu_swapchain_destroy(sc);
+    }
+    lnv_gpu_device_destroy(dev);
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+}
+#endif
+
+LNV_TEST_SUITE(platform_sdl3) = {
+    {"conformance.platform.caps_and_displays", test_caps_and_displays},
+    {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
+    {"conformance.platform.window_size_and_scale", test_window_size_and_scale},
+    {"conformance.platform.event_translation", test_event_translation},
+    {"conformance.platform.clipboard", test_clipboard_roundtrip},
+    {"conformance.platform.wait_and_wake", test_wait_and_wake},
+    {"conformance.platform.file_dialog_args", test_file_dialog_args},
+#if defined(LNV_TEST_PLATFORM_GPU)
+    {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
+#endif
+};
+LNV_TEST_SUITE_COUNT(platform_sdl3);

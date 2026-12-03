@@ -23,7 +23,7 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 |---|---|---|
 | `LNV_ENABLE_<MODULE>` | 视平台 | 模块开关（见模块文档 §5），依赖校验在配置阶段完成 |
 | `LNV_GPU_D3D11/VULKAN/METAL/D3D12` | 平台默认 | 图形后端 |
-| `LNV_PLATFORM_SDL3/WIN32/ANDROID` | 平台默认 | 平台后端 |
+| `LNV_PLATFORM_SDL3/WIN32/ANDROID` | 平台默认 | 平台后端。`LNV_PLATFORM_SDL3`：Windows、macOS、Linux 默认 ON，Android/iOS 不可用；从 `third_party/SDL3` 构建静态的 `SDL3::SDL3-static`，只开视频与对话框子系统（`third_party/CMakeLists.txt`）。Linux 构建需要 X11、Wayland、xkbcommon、libdecor、D-Bus/IBus 的开发包（CI 的 apt 列表），SDL 在运行时动态加载它们 |
 | `LNV_BUILD_SHARED` | OFF；`win-msvc-release`、`linux-gcc-release`、`android-arm64-release` 预设为 ON | 模块库（`Lunivect::Core`、`Lunivect::GPU`）始终是静态库；该选项另外构建一个包含所有已启用模块的动态库 `Lunivect::Lunivect`（`liblunivect.so` / `lunivect.dll`）。它只导出 `LNV_API` 声明的函数，静态链接进来的 volk、VMA 和 C++ 运行时符号都隐藏（`shared.exports` 测试核对，TD-006）。消费者链接它时会得到 `LNV_SHARED` 定义 |
 | `LNV_BUILD_TOOLS/TESTS/EXAMPLES/BENCHMARKS/STUDIO` | 开发者 ON | — |
 | `LNV_SANITIZE` | 空 | `address;undefined` / `thread` |

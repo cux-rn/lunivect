@@ -59,7 +59,15 @@ SDL 文档来源：`SDL_CreateTray`、`SDL_ShowOpenFileDialog` 均标注 "availa
 3. 系统通知、强调色、无障碍不在 SDL 范围内。
 4. 输入事件时间戳的来源与精度依平台实现而定——音游输入延迟测量（PoC-8）要求每个平台报告时间戳来源。
 
-## 5. 公共 API 草案（节选）
+## 5. 公共 API
+
+**实现（T1-PLAT-01，2026-12-03）**：最终 API 见 RFC-0002 与 `include/lunivect/platform.h`、`include/lunivect/core/event.h`。下面的草案保留作背景，与实现的差别：
+- Platform 用 `lnv_platform_*` 前缀和 `LnvPlatformWindow`，`lnv_window_*` 留给 App（04-modules）；
+- 后端 SPI 在 `src/platform/platform_internal.h`，Phase 1 不公开；
+- 窗口状态（尺寸、缩放）随事件交付更新；事件里的字符串到下一次 poll/wait 前有效；
+- SDL3 后端的事件时间戳是 SDL 接收时间，映射到 `lnv_time_now_ns`（`LNV_EVENT_TIME_RECEIVED`）。
+
+### 5.1 草案（2026-12-01）
 
 ```c
 typedef struct LnvWindowDesc {
@@ -113,3 +121,21 @@ typedef struct LnvEvent {
 ## 8. 平台一致性测试
 
 `tests/conformance/platform/`：同一组脚本化测试在每个后端上运行（创建/销毁窗口 1000 次无泄漏、DPI 切换后布局正确、IME 组合事件序列、剪贴板往返、拖放、全屏切换）。新后端合入前必须全部通过或在已知问题中登记例外。
+
+**实现（T1-PLAT-02，2026-12-03）**：`tests/conformance/platform/test_platform_sdl3.c`，CTest 名 `conformance.platform`（标签 `conformance`）。
+- 内容：
+  - 能力与显示器；
+  - 窗口创建销毁 1000 次（上下文对象数与 SDL 窗口数都归零）；
+  - DIP/像素/缩放与原生句柄；
+  - 用 `SDL_PushEvent` 注入的键盘、组合、文本、鼠标、滚轮、触摸生成的鼠标事件（应丢弃）、拖放、关闭请求，核对转换结果；
+  - 剪贴板往返（测试后恢复原内容）；
+  - 等待超时与跨线程唤醒；
+  - 文件对话框参数校验；
+  - 在平台窗口上建 GPU 交换链并呈现 3 帧：Windows 用 D3D11，Linux 用 Vulkan，即 Xlib 与 Wayland surface。
+- CI：
+  - Windows 直接运行；
+  - Linux 的两个普通构建分别在 Xvfb（`SDL_VIDEO_DRIVER=x11`）和 weston headless（`wayland`）下运行；
+  - sanitizer 构建不跑（X11/Wayland/Mesa 没有插桩）。
+- 没有显示器的机器用 `LNV_TEST_PLATFORM_OPTIONAL=1` 打印 SKIP。
+- host 后端的公共层测试是 `platform.host`，所有平台都跑，包括 Android 真机。
+- 未覆盖：真实输入法与交互式文件对话框（KI-025）、全屏切换（CI 的虚拟显示器上不可靠）。

@@ -4,6 +4,75 @@
 
 ---
 
+## 2026-12-03 · Claude · 平台层 T1-PLAT-01/02（分支 `claude/T1-PLAT-01-platform`）
+
+### 先说明
+- PR #12（GPU-02）、#13（CORE-04）已自动合并；PR #14（SDL3）开着，本分支叠在它上面。
+- 公共 API 写在 RFC-0002。与 10-platform 草案的差别：
+  - 函数用 `lnv_platform_*` 前缀，`lnv_window_*` 留给 App；
+  - 后端 SPI 不公开；
+  - `LnvEvent` 定义在 Core。
+
+### 做了什么
+- **Core**：`lunivect/core/event.h`，加 `lnv_event_type_name`。
+- **`src/platform/`**：
+  - `platform.c`：公共层，含事件队列（字符串集中存放，交付后到下一次 poll 前有效）、窗口表、跨线程唤醒、参数校验；
+  - `backend_host.c`：嵌入模式；
+  - `backend_sdl3.c`：桌面平台。
+- **SDL3 后端的要点**：
+  - SDL 窗口坐标与 DIP 的换算：窗口坐标/DIP = 显示缩放 / 像素密度。
+  - 时间戳加一个启动时测得的偏移，映射到 `lnv_time_now_ns`。
+  - SDL 的键码就是 USB HID 方案，直接沿用。
+  - 组合文本的位置从字符数换成字节偏移。
+  - 文件对话框回调可能在别的线程，打包后用 SDL 事件送回平台线程。
+  - SDL 的光标是全局的，指针进入窗口时重新应用该窗口的光标。
+- **构建**：
+  - `LNV_ENABLE_PLATFORM` 默认开；SDL 后端只在有 `SDL3::SDL3-static` 时编译；
+  - `liblunivect` 包含 Platform 和 SDL（共享构建时 SDL 用 PIC）；
+  - 静态 Platform 用 build-interface 链接 SDL（KI-024）。
+- **测试**：
+  - `platform.host`（单元测试，所有平台）；
+  - `conformance.platform`（PLAT-02，8 项，见 10-platform §8）。
+  - CI 上 Linux 的一致性测试在 Xvfb 和 weston 下各跑一遍。
+
+### 怎么验证的
+- 本机 Windows 四种配置全部通过：MSVC Debug/ASan、clang-cl 27/27，Release 29/29。
+  - 本机屏幕缩放 150%：320×200 DIP 窗口是 480×300 像素。
+  - Unicode 剪贴板往返正确。
+  - 平台窗口上 D3D11（WARP）呈现 3 帧。
+- Android r30 在小米 14 Pro 上 25/25，含 `platform.host`；`shared.exports` 含新 API。
+- Linux 的 X11/Wayland 要看 CI。这也是 Vulkan 的 Xlib/Wayland 交换链（KI-021）第一次实际运行。
+
+### 遗留
+- KI-024：安装后的静态 Platform 需要使用者自己链接 SDL3。
+- KI-025：真实输入法与文件对话框只能人工验收（交给 PoC-3 与 App 示例）。
+- 托盘、通知、自定义标题栏、手柄：Phase 2 以后。
+
+---
+
+## 2026-12-03 · Claude · SDL3 入库 T1-DEP-01（分支 `claude/T1-DEP-01-sdl3`）
+
+- **入库**：负责人同意下载后，用 `deps.py import SDL3` 按标签 `release-3.4.22`（提交 4efb4a0d）入库到 `third_party/SDL3`。
+  - 共 1508 个文件，约 33 MB：只含 CMake 构建、头文件、源码和 Wayland 协议。
+  - 没收测试、示例、IDE 工程和 Android Java 工程。上游的 AGENTS.md/CLAUDE.md 也不在内。
+  - 许可证：
+    - SDL 本身是 Zlib；
+    - HIDAPI 有三种许可证可选，用 BSD 那一种，声明文件里只放 BSD 文本；
+    - yuv2rgb 是 BSD-3-Clause；
+    - Khronos 头文件是 Apache-2.0/MIT；
+    - wayland-protocols 是 MIT。
+  - 已写入 `MANIFEST.json` 和 `THIRD_PARTY_NOTICES.txt`。
+- **构建**：`LNV_PLATFORM_SDL3` 在桌面平台默认开。
+  - SDL 构建成静态的 `SDL3::SDL3-static`，只开视频与对话框子系统，音频、GPU、渲染器、手柄等都关掉。
+  - SDL 保留自己的语言级别和警告设置，只共用 sanitizer。
+  - `SDL_REVISION` 写死，不让 SDL 去 describe Lunivect 的仓库。
+  - Android/iOS 不构建 SDL；fuzz 预设也关掉了它。
+- **CI**：Linux 安装 X11/Wayland/xkbcommon/libdecor/D-Bus/IBus 的开发包。
+- **测试**：`deps.sdl3` 核对版本、事件推送与读取、视频驱动列表。Linux 必须同时有 x11 和 wayland，否则说明构建缺开发包。
+- **验证**：本机 Windows 四种配置通过；Linux 第一次构建 SDL 要看 CI。
+
+---
+
 ## 2026-12-03 · Claude · 数学 SIMD T1-CORE-04（分支 `claude/T1-CORE-04-simd`）
 
 - `lnv_mat4_mul`、`lnv_mat4_transform` 有了 SSE2（x64）和 NEON（arm64）版本，编译时选择。标量版本留作基准（`src/core/math_internal.h`），设计说明见 06-core。

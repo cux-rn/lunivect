@@ -166,6 +166,13 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ninja-build clang libclang-rt-18-dev libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
+          # SDL3 (third_party/SDL3): X11 and Wayland video drivers, xkbcommon, libdecor, D-Bus/IBus for input
+          # methods. SDL loads these at run time; only the development headers are needed to build. SDL's
+          # Wayland check also requires egl.pc (libegl-dev) even with OpenGL off; without it Wayland is dropped.
+          sudo apt-get install -y -qq libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libwayland-bin libegl-dev libdecor-0-dev libdbus-1-dev libibus-1.0-dev
+          # Displays for the platform conformance tests: Xvfb (X11) and weston's headless backend (Wayland).
+          sudo apt-get install -y -qq xvfb weston
       - name: Relax ASLR entropy for TSan/ASan on recent kernels
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Configure
@@ -187,7 +194,31 @@ jobs:
           # unloaded. Preloading keeps the library mapped, so lsan.supp/tsan.supp apply; Lunivect's
           # own leaks and races are still reported.
           LD_PRELOAD: ${{ contains(matrix.preset, 'san') && '/usr/lib/x86_64-linux-gnu/libvulkan_lvp.so' || '' }}
-        run: ctest --preset ${{ matrix.preset }} --output-on-failure
+        # The platform conformance tests need a display: they run in the two steps below.
+        run: ctest --preset ${{ matrix.preset }} --output-on-failure -LE conformance
+      # Platform conformance (T1-PLAT-02) on X11 and on Wayland, in the plain builds (the sanitizers
+      # would report the uninstrumented X11/Wayland/Mesa libraries). Their GPU part presents through
+      # lavapipe on Xlib and Wayland surfaces.
+      - name: Platform conformance on X11 (Xvfb)
+        if: ${{ !contains(matrix.preset, 'san') }}
+        env:
+          SDL_VIDEO_DRIVER: x11
+          LNV_TEST_VK_VALIDATION: '1'
+        run: xvfb-run -a -s "-screen 0 1280x800x24" ctest --preset ${{ matrix.preset }} --output-on-failure -L conformance
+      - name: Platform conformance on Wayland (weston, headless)
+        if: ${{ !contains(matrix.preset, 'san') }}
+        env:
+          SDL_VIDEO_DRIVER: wayland
+          LNV_TEST_VK_VALIDATION: '1'
+          # weston's headless backend has no seat, and Wayland ties the clipboard to a seat's data
+          # device: SDL_SetClipboardText fails there (KNOWN_ISSUES KI-025). X11 covers the round trip.
+          LNV_TEST_PLATFORM_NO_CLIPBOARD: '1'
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" WAYLAND_DISPLAY=wayland-lnv
+          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless --socket="$WAYLAND_DISPLAY" --idle-time=0 > "$RUNNER_TEMP/weston.log" 2>&1 &
+          for i in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break; sleep 0.2; done
+          ctest --preset ${{ matrix.preset }} --output-on-failure -L conformance || { cat "$RUNNER_TEMP/weston.log"; exit 1; }
       - name: Upload Golden images on failure
         if: failure()
         uses: actions/upload-artifact@v7
