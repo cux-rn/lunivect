@@ -3,7 +3,7 @@
 > 规则：只使用 `not started` / `in progress` / `implemented (untested on X)` / `done (CI)` / `blocked (原因)` / `not planned (1.0)`。
 > Phase 1 起由 `T1-DOC-01` 的脚本与代码中的 `LNV_ERR_NOT_IMPLEMENTED` 自动核对。
 
-更新：2026-12-03（Android 无头构建 T1-AND-01，分支 `claude/T1-AND-01-android-headless`；Vulkan 后端 T1-GPU-03 随 PR #8 合并）。
+更新：2026-12-03（D3D11 设备丢失后恢复与纹理导入 T1-GPU-02，分支 `claude/T1-GPU-02-device-recovery`；Android 无头构建 T1-AND-01 随 PR #11 合并）。
 - **done (CI)**：在 CI 的 Windows x64（MSVC Debug/Release/ASan、clang-cl）与 Linux x64（gcc Release、clang Debug、ASan+UBSan、TSan）全部配置中通过。
 - **本机**：Windows 11 x64，MSVC 19.44 与 clang-cl 21 的四种配置。
 - **Android 真机**：小米 14 Pro（SM8650、Adreno 750、Vulkan 1.3、Android 16），NDK r30 构建，在开发机上用 `ctest --preset android-arm64-*` 运行。
@@ -42,13 +42,13 @@
 | GPU | D3D11 后端 T1-GPU-02：设备创建（硬件/WARP，硬件不可用时回退 WARP）、缓冲/纹理/采样器/DXBC 着色器/管线/渲染通道、上传（含常量缓冲 D3D11.1 偏移）、回读、event query 帧完成、DXGI flip-discard 交换链（等待对象、sRGB 视图、调整尺寸、最小化）、调试名、设备移除检测 | done (CI, WARP)；本机另在 NVIDIA RTX 4070 Laptop 上通过（调试层零警告） | 1 |
 | GPU | D3D11 导入宿主设备（Embedded）与宿主管线状态保存/恢复 | done (CI)（`gpu.d3d11.embed_state`） | 1 |
 | GPU | D3D11：低功耗适配器选择、`IMMEDIATE`（tearing）与 `FIFO` 呈现模式 | implemented (untested)：测试只用了 `MAILBOX` 与默认适配器 | 1 |
-| GPU | D3D11 导入宿主纹理（`lnv_gpu_texture_import_d3d11`） | not started | 1 |
+| GPU | D3D11 导入宿主纹理（`lnv_gpu_texture_import_d3d11`，RFC-0001） | implemented（本机：Windows 四种配置，`gpu.d3d11.texture_import` 在 WARP 上把宿主纹理当渲染目标和采样源、核对像素与错误情况；待本 PR CI） | 1 |
 | GPU | Vulkan 后端 T1-GPU-03：实例/设备创建（硬件优先，`SOFTWARE` 选 lavapipe）、VMA 内存、缓冲/纹理/采样器/SPIR-V 着色器/管线、动态渲染、每帧描述符池、按 mip 跟踪布局与批量屏障、上传与回读、每帧 fence、调试名、验证层与同步验证 | done（PR #8，CI）：Linux 与 Windows 上在 lavapipe 运行，Linux 普通构建开验证层（含同步验证）、sanitizer 构建不开；Golden 7 个场景与 D3D11 一致。本机另在 RTX 4070 上开验证层通过；Android 小米 14 Pro（Adreno 750）上离屏渲染测试与 Golden 通过（T1-AND-01，不开验证层，不在 CI） | 1 |
 | GPU | Vulkan 交换链：Win32 surface、MAILBOX/IMMEDIATE 不可用时退回 FIFO、`present_wait`、尺寸跟随 surface、最小化 | Win32：done（PR #8，CI：Windows 上的 lavapipe；本机另在 RTX 4070 上测试）；Xlib、Wayland、Android surface implemented (untested)，XCB not started（KI-021） | 1 |
 | GPU | Vulkan 嵌入：导入宿主设备、录制到宿主命令缓冲、宿主报告完成、导入宿主图像（`lnv_gpu_texture_import_vulkan`） | done（PR #8，CI：`gpu.vulkan.embed_vulkan`，Linux 上开验证层零消息） | 1 |
-| GPU | Vulkan 设备丢失后重建 | not started（RHI §9：Phase 2；目前只把 `VK_ERROR_DEVICE_LOST` 报告为设备丢失） | 2 |
+| GPU | Vulkan 设备丢失后重建 | not started（RHI §9：Phase 2；`VK_ERROR_DEVICE_LOST` 报告为设备丢失，`lnv_gpu_device_recover` 返回 `LNV_ERR_NOT_IMPLEMENTED`，由 `gpu.vulkan.device` 核对） | 2 |
 | GPU | Vulkan 1.1/1.2 设备（`VK_KHR_dynamic_rendering` 路径） | implemented (untested)：测试设备都是 1.3 以上（KI-021） | 1 |
-| GPU | 设备丢失后重建资源 | not started：D3D11 只做了检测（`LNV_ERR_DEVICE_LOST`），没有强制移除的测试 | 1 |
+| GPU | 设备丢失后重建（RFC-0001）：公共层保存描述与着色器字节码，恢复后句柄不变、对象按描述重建、`lnv_gpu_device_generation` 通知内容所有者重新上传；独立设备 `lnv_gpu_device_recover`，嵌入设备 `lnv_gpu_device_lost` + `lnv_gpu_device_restore_d3d11`；`lnv_gpu_device_simulate_loss` 供测试 | implemented（本机：Windows 四种配置、Android 真机。公共层 `gpu.frames.device_recovery`；D3D11 `gpu.d3d11.recover`（WARP，调试层零消息）与 `gpu.d3d11.embed_removed`（D3D11On12 上用 `ID3D12Device5::RemoveDevice` 真实移除后由宿主恢复）；待本 PR CI）。缓冲与纹理内容不恢复（设计如此） | 1 |
 | GPU | 着色器工具 `tools/shaderc`：HLSL → DXBC（fxc）、DXBC 反射（RDEF/ISGN）→ 带 `slot` 的绑定声明、`TEXCOORD<location>` 规则、确定性生成头文件、Windows CI 重新生成比对 | done（PR #5，CI） | 1 |
 | GPU | 着色器工具：SPIR-V 1.3（DXC 1.9.2609）与 MSL 2.1（SPIRV-Cross）输出；编译器版本锁定与安装脚本 `fetch_toolchain.py`；DXC 与 FXC 寄存器互相核对；改写 set/binding；cbuffer 偏移、顶点输入位置号、跨阶段位置号检查 | done（PR #6，CI）：Windows 重新生成并比对；Linux 上 spirv-val 校验 SPIR-V；macOS 上 Metal 编译器（Xcode 26.6）编译 MSL，该任务只在着色器相关路径变化时运行。SPIR-V 随 PR #8 在 Vulkan 驱动上运行（CI 的 lavapipe，本机 RTX 4070）；**MSL 未在 Metal 设备上运行**（KI-019） | 1 / 2 |
 | GPU | Golden 测试框架 T1-GPU-05：离屏渲染 → 回读 → 按 ±2/255、≤0.1% 规则比较 → 失败时输出实际图与差异图（CI 上传）；参考图按后端存放；更新脚本 | done（PR #5，CI：Windows 4 种配置在 WARP 上通过） | 1 |
@@ -74,7 +74,7 @@
 | 工具 | 仓库守卫：模块依赖图（`modules.json` 无环；源码/公共头/CMake 链接只用已声明依赖）、生成物一致性框架、每项检查的违规自测 | done (CI) | 1 |
 | 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | done（PR #7，CI；自测 12 项）。SDL3 与文本栈 not started | 1 |
 | 构建 | CMake + 预设、安装导出、C++17 双编译检查、CI 工作流 | done (CI) | 1 |
-| 构建 | 单个动态库 `Lunivect::Lunivect`（`LNV_BUILD_SHARED`：Core + GPU，只导出 `LNV_API` 函数；模块库仍是静态库） | implemented（本机：Windows `lunivect.dll` 导出 273 个函数，Android `liblunivect.so` 导出 270 个，都与头文件声明一一对应；`shared.golden.*` 在 Windows（D3D11/WARP、Vulkan/lavapipe）与小米 14 Pro 上通过；待本 PR 的 CI：Windows、Linux、Android） | 1 |
+| 构建 | 单个动态库 `Lunivect::Lunivect`（`LNV_BUILD_SHARED`：Core + GPU，只导出 `LNV_API` 函数；模块库仍是静态库） | done（PR #11，CI）：`shared.exports` 在 Linux 与 Android 构建上核对导出与 `LNV_API` 声明一一对应；`shared.golden.*` 在 Windows（D3D11/WARP、Vulkan/lavapipe）与 Linux 上通过，本机另在小米 14 Pro 上通过 | 1 |
 | 构建 | Android arm64 预设（NDK r30，API 26）与 CI 交叉编译任务；配置时检查 NDK 版本 | done (CI, NDK r30 交叉编译) | 1 |
-| 构建 | Android 设备上的测试：`ctest --preset android-arm64-*` 经 `tools/android/adb_run.py` 在连接的设备上运行全部测试，Golden 参考图推送、输出拉回 | implemented（小米 14 Pro 上 Release 24/24、Debug 22/22；Golden 7 个场景与 lavapipe 参考图相比 0 个超差像素，最大差 1/255；运行器自测 8 项待本 PR CI）。设备测试不在 CI（KI-010）；MuMu 模拟器的结果只作参考（KI-023） | 1 |
+| 构建 | Android 设备上的测试：`ctest --preset android-arm64-*` 经 `tools/android/adb_run.py` 在连接的设备上运行全部测试，Golden 参考图推送、输出拉回 | done（PR #11；运行器自测在 CI）。设备测试本身在本机运行：小米 14 Pro 上 Release 24/24、Debug 22/22，Golden 7 个场景与 lavapipe 参考图相比 0 个超差像素，最大差 1/255。设备测试不在 CI（KI-010）；MuMu 模拟器的结果只作参考（KI-023） | 1 |
 | 绑定 | C++/Rust/Zig/Python/Lua | not started | 8 |

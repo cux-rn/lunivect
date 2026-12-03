@@ -228,7 +228,15 @@ typedef struct LnvGpuCaps {
 
 **设备丢失。**
 - 后端返回 `LNV_ERR_DEVICE_LOST` 后设备进入丢失状态：之后的操作都返回该错误，`end_frame` 仍会关闭帧，`destroy` 仍能工作。
-- 资源重建随 D3D11 后端（T1-GPU-02）实现。
+- 恢复（RFC-0001，T1-GPU-02，`src/gpu/common/recovery.c`）：
+  - 公共层为每个对象保存创建描述。着色器字节码由着色器和用它建的管线共同持有（计数），所以“建完管线就销毁着色器”的用法也能重建管线。
+  - 恢复时先释放全部原生对象、延迟销毁队列和上传内存，再让后端 `device_release` / `device_recreate`，然后按描述逐个重建：缓冲、纹理、采样器、着色器、管线（用临时着色器对象）、交换链，并重新设置调试名。
+  - 句柄和交换链指针不变；帧编号继续，丢失前结束的帧都算完成；`lnv_gpu_device_generation` 加一。
+  - 缓冲和纹理的内容不恢复，所有者看到 `generation` 变化后重新上传（07-memory §4 的“所有者重建”）。
+  - 导入的纹理属于旧设备，恢复前必须销毁，否则返回 `LNV_ERR_PRECONDITION`。
+  - 新设备建不起来（驱动还在重置）时设备保持丢失、不泄漏，可以稍后再试。
+  - `lnv_gpu_device_simulate_loss` 先等 GPU 空闲再进入丢失状态，供应用测试自己的恢复代码。
+  - 后端：D3D11 已实现；Vulkan 是 Phase 2（返回 `LNV_ERR_NOT_IMPLEMENTED`）。
 
 **测试。**
 - `tests/gpu/test_backend.c` 是只供测试的 CPU 后端：清屏和拷贝在测试声明某帧"GPU 完成"时才执行。
@@ -280,6 +288,14 @@ typedef struct LnvGpuCaps {
 - `lnv_gpu_device_import_d3d11` 包装宿主的设备和即时上下文。
 - 每次 execute 前后保存并恢复 Lunivect 会改动的全部管线状态（05-context §4.1）。GS/HS/DS 在 Lunivect 绘制期间置空，结束后恢复。
 - 测试 `gpu.d3d11.embed_state` 逐项比较宿主状态，并确认设备引用计数复原。
+- `lnv_gpu_texture_import_d3d11` 包装宿主的 `ID3D11Texture2D`（同一设备、2D、单层单采样、Lunivect 认识的格式），按 `usage` 建自己的视图；`usage` 必须是绑定标志允许的。
+
+**设备丢失后恢复（RFC-0001）。**
+- 自己创建的设备：`device_recreate` 用原来的标志（调试层、WARP、低功耗）重新创建。
+- 导入的设备：宿主调用 `lnv_gpu_device_lost`，Lunivect 立即释放全部对象和对宿主设备的引用；宿主建好新设备后调用 `lnv_gpu_device_restore_d3d11`。
+- 测试：
+  - `gpu.d3d11.recover`：WARP 上模拟丢失后恢复，调试层零消息。
+  - `gpu.d3d11.embed_removed`：测试扮演宿主，用 D3D11On12 建在 D3D12 WARP 设备上，再用 `ID3D12Device5::RemoveDevice` 真实移除。Lunivect 报告丢失，宿主通知、销毁旧设备（核对 Lunivect 不再持有引用）、建新设备并恢复，之后像素正确。不需要驱动重置，CI 上可以运行。
 
 **测试。**
 - `tests/gpu/test_d3d11.c` 默认在 WARP 上运行，设置 `LNV_TEST_D3D11_HARDWARE=1` 改用硬件。用像素断言验证：清屏、uniform、纹理采样与局部更新、索引绘制、裁剪、混合、GPU uniform 缓冲偏移、300 帧临时资源、交换链、嵌入状态。
@@ -340,5 +356,5 @@ typedef struct LnvGpuCaps {
 - [ ] Vulkan 验证层、D3D11 调试层在全部测试中零错误零警告（已知驱动误报需登记）。（D3D11：本机 WARP 与 RTX 4070 满足；CI 见 KI-016。Vulkan：本机 lavapipe 与 RTX 4070 在验证层加同步验证下零消息；Linux CI 开验证层，结果见 GPU-03 的 PR；Windows CI 在 lavapipe 上运行，不开验证层，见 KI-022）
 - [ ] 稳态帧内 CPU 侧零堆分配。（公共层部分已由 `gpu.frames.steady_state_no_alloc` 在测试后端上验证；后端部分待 GPU-02/03）
 - [ ] 2 帧在途下，连续 10 万帧创建/销毁临时纹理无显存增长。（公共层的对象数量与释放时机已由 `gpu.frames.temp_textures_100k` 在测试后端上验证；显存待真实后端）
-- [ ] 强制设备丢失后恢复（D3D11）。
+- [x] 强制设备丢失后恢复（D3D11）。（2026-12-03，RFC-0001：`gpu.d3d11.embed_removed` 用 `ID3D12Device5::RemoveDevice` 真实移除 D3D11On12 设备后恢复，`gpu.d3d11.recover` 模拟丢失后恢复，两者都在 WARP 上运行、像素正确。真实驱动 TDR 下的恢复时间（目标 2 秒）待 App 与 Gallery，由人工用 `dxcap -forcetdr` 测量）
 - [ ] 240 Hz 下纯 RHI 测试场景帧时间 P99 ≤ 4.17 ms 且无周期性尖峰（测试机记录见基准规范）。

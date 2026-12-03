@@ -42,13 +42,13 @@
 | T1-PLAT-01 | 平台 SPI 与 SDL3 后端 | CORE-09, DEP-01 | not started |
 | T1-PLAT-02 | 平台一致性测试 | PLAT-01 | not started |
 | T1-GPU-01 | RHI 公共层 | CORE-09 | done（PR #3，CI） |
-| T1-GPU-02 | D3D11 后端 | GPU-01, GPU-04 | in progress（主体 done：PR #4，CI；资源重建、纹理导入未做） |
+| T1-GPU-02 | D3D11 后端 | GPU-01, GPU-04 | review（主体 done：PR #4，CI。设备丢失后恢复与宿主纹理导入：Claude，2026-12-03，RFC-0001，分支 `claude/T1-GPU-02-device-recovery`） |
 | T1-GPU-03 | Vulkan 后端 | GPU-01, GPU-04 | done（PR #8，CI：Linux 与 Windows 上在 lavapipe 运行，Linux 普通构建开验证层（含同步验证）；本机另在 RTX 4070 上通过。Xlib、Wayland、Android 交换链与 Vulkan 1.1/1.2 设备未测试（KI-021）；设备丢失后重建 Phase 2） |
 | T1-GPU-04 | 着色器工具 shaderc | DEP-01 | done（PR #5、#6，CI：DXBC 由 fxc 生成并在 D3D11 上运行，SPIR-V 经 spirv-val，MSL 经 Metal 编译器；生成物不一致时 CI 失败；SPIR-V 随 PR #8 在 Vulkan 上运行，MSL 未在 Metal 设备上运行，见 KI-019） |
 | T1-GPU-05 | Golden 测试框架 | GPU-02 或 GPU-03 | done（PR #5，CI：D3D11 7 个场景；Vulkan 7 个场景随 PR #8） |
 | T1-APP-01 | App 模块最小版 + 示例 | PLAT-01, GPU-02, GPU-03 | not started |
 | T1-BENCH-01 | 基准框架 | APP-01 | not started |
 | T1-AMAL-01 | 合并发行版生成器 | CORE-*, GPU-01 | not started |
-| T1-AND-01 | Android 无头构建 | GPU-03 | review（Claude，2026-12-03，负责人指派；分支 `claude/T1-AND-01-android-headless`。验收在真机上完成：小米 14 Pro（Adreno 750），NDK r30 构建，Golden 7 个场景与 lavapipe 参考图相比 0 个超差像素；模拟器结果只作参考，见 KI-023。设备测试不在 CI，KI-010） |
+| T1-AND-01 | Android 无头构建 | GPU-03 | done（PR #11，CI：交叉编译与 `shared.exports`；由 merge-on-green 自动合并。验收在真机上完成：小米 14 Pro（Adreno 750），NDK r30 构建，Golden 7 个场景与 lavapipe 参考图相比 0 个超差像素；模拟器结果只作参考，见 KI-023。设备测试不在 CI，KI-010） |
 | T1-BRAND-01 | 图标导出 | INFRA-01 | not started |
 | T1-DOC-01 | 功能矩阵与 API 参考骨架 | CORE-01 | not started |
