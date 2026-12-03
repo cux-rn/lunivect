@@ -92,6 +92,8 @@
 | 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | done（PR #7，CI；自测 12 项）。文本栈 not started | 1 |
 | 工具 | 基准框架 `tools/bench/bench.py`（T1-BENCH-01）：环境采集、B-SIZE/B-START/B-MEM/B-IDLE/B-FRAMES、统计与 bootstrap 置信区间、JSON（Schema 校验）/Markdown/CSV 输出；基线程序 `benchmarks/baseline-d3d11` | implemented（本机报告 `reports/2026-12-03-…-154df96b17d9`，Windows + RTX 4070；自测在 CI；未在 Linux 上跑过真实程序；待本 PR CI） | 1 |
 | 工具 | 基准：PresentMon 上屏时刻、ETW 系统唤醒与 GPU 活动、显存、GPU 时间、冷启动、按模块的体积归因、Linux 基线程序与 Linux 环境采集 | not started / 需要管理员权限（KI-029） | 1–2 |
+| 工具 | 图标导出 `tools/brand/export.py`（T1-BRAND-01，BRAND.md §6）：resvg 0.50.0 光栅化，Windows `.ico`、macOS `.iconset`、Android mipmap 与商店图、Linux hicolor、Web 图标；尺寸、文件集合与 SHA-256 校验 | implemented（本机 Windows：57 个文件，尺寸符合 §6，Pillow 能解出每个 ICO 条目；CI 在 Windows win-msvc-release 任务中用同一个 Windows 版 resvg 生成并比对哈希，待本 PR CI；Linux 版 0.50.0 需要 glibc 2.43，没有在 Linux 上导出过） | 1 |
+| 工具 | 图标：macOS 分层 `.icon`、Android 自适应图层与 VectorDrawable、MSIX 资源；Linux app-id | not started（app-id 待域名核验，KI-001） | 2+ |
 | 依赖 | SDL3 3.4.22（`third_party/SDL3`，静态库，只开视频与对话框；Android/iOS 不构建），冒烟测试 `deps.sdl3`：版本、事件循环、视频驱动列表（Windows `windows`，Linux 必须同时有 `x11` 与 `wayland`） | done（PR #14，随 PR #15 合并，CI：Windows `windows`，Linux `x11` 与 `wayland`） | 1 |
 | 构建 | CMake + 预设、安装导出、C++17 双编译检查、CI 工作流 | done (CI) | 1 |
 | 构建 | 单个动态库 `Lunivect::Lunivect`（`LNV_BUILD_SHARED`：Core + GPU，只导出 `LNV_API` 函数；模块库仍是静态库） | done（PR #11，CI）：`shared.exports` 在 Linux 与 Android 构建上核对导出与 `LNV_API` 声明一一对应；`shared.golden.*` 在 Windows（D3D11/WARP、Vulkan/lavapipe）与 Linux 上通过，本机另在小米 14 Pro 上通过 | 1 |

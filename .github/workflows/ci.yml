@@ -155,6 +155,31 @@ jobs:
           python tools/checks/check_repo.py
           # A Windows checkout converts line endings unless .gitattributes says otherwise.
           python tools/deps/deps.py verify
+      # Application icons from assets/branding (T1-BRAND-01, BRAND.md §6): resvg is pinned and
+      # checked against the release's SHA-256; sizes and the committed hashes are verified, and the
+      # icons are kept as an artifact (they are not committed). This runs on Windows: the resvg
+      # 0.50.0 Linux release binary needs glibc 2.43 (Ubuntu 24.04 has 2.39), and the committed
+      # hashes were made with this same Windows binary.
+      - name: Export the application icons (resvg 0.50.0)
+        if: ${{ !cancelled() && matrix.preset == 'win-msvc-release' }}
+        shell: pwsh
+        env:
+          RESVG_URL: https://github.com/linebender/resvg/releases/download/v0.50.0/resvg-win-x86_64.zip
+          RESVG_SHA256: e4817e40ac63d3eb5c9e5762526cf6cc91f0cc108de38cd09dd60be765184efd
+        run: |
+          Invoke-WebRequest $env:RESVG_URL -OutFile "$env:RUNNER_TEMP\resvg.zip"
+          $h = (Get-FileHash "$env:RUNNER_TEMP\resvg.zip" -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne $env:RESVG_SHA256) { throw "resvg archive sha256 $h, expected $env:RESVG_SHA256" }
+          Expand-Archive "$env:RUNNER_TEMP\resvg.zip" -DestinationPath "$env:RUNNER_TEMP\resvg" -Force
+          python tools/brand/export.py --resvg "$env:RUNNER_TEMP\resvg\resvg.exe" --out icons --check tools/brand/icons.sha256
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload the icons
+        if: ${{ !cancelled() && matrix.preset == 'win-msvc-release' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: icons
+          path: icons
+          if-no-files-found: ignore
 
   linux:
     name: Linux ${{ matrix.preset }}
