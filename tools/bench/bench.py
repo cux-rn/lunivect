@@ -133,7 +133,13 @@ def git_commit():
 
 
 def top_processes(psutil):
-    procs = list(psutil.process_iter(["name"]))
+    # The harness itself (and anything it started) is not background load.
+    own = {os.getpid()}
+    try:
+        own.update(c.pid for c in psutil.Process().children(recursive=True))
+    except psutil.Error:
+        pass
+    procs = [p for p in psutil.process_iter(["name"]) if p.pid not in own]
     for p in procs:
         try:
             p.cpu_percent(None)
