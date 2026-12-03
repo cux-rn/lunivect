@@ -39,7 +39,7 @@ Linux 媒体后端无"系统统一媒体框架"，是跨平台策略中最不确
 | API | 软件实现 | 用途 |
 |---|---|---|
 | D3D11/D3D12 | WARP（Windows 内置） | Windows CI、远程桌面、虚拟机 |
-| Vulkan | lavapipe（Mesa） | Linux CI；Windows 本机测试用 mesa-dist-win 的 lavapipe（`VK_ADD_DRIVER_FILES`），Windows CI 在有 Vulkan 加载器时同样使用 |
+| Vulkan | lavapipe（Mesa） | Linux CI；Windows 本机测试用 mesa-dist-win 的 lavapipe（`VK_ADD_DRIVER_FILES`），Windows CI 把它注册到 `HKLM\SOFTWARE\Khronos\Vulkan\Drivers` 后使用（提权进程忽略驱动环境变量） |
 | Metal | 无软件实现 | macOS CI 必须在可访问 GPU 的 runner 上运行（GitHub 托管 macOS runner 的 GPU/Metal 可用性**待核实**） |
 
 ## 5. 平台差异的处理原则

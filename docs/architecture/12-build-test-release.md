@@ -60,15 +60,15 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 - 编译不需要 Vulkan SDK：头文件、volk、VMA 都已入库。
 - 运行 Vulkan 测试需要 Vulkan 加载器和一个设备，默认用 lavapipe（`SOFTWARE`）：
   - Linux：`libvulkan1`、`mesa-vulkan-drivers`、`vulkan-validationlayers`；
-  - Windows：mesa-dist-win 的 lavapipe，用 `VK_ADD_DRIVER_FILES=<目录>\x64\lvp_icd.x86_64.json` 加入，与 GPU 驱动并存。
+  - Windows：mesa-dist-win 的 lavapipe，用 `VK_ADD_DRIVER_FILES=<目录>\x64\lvp_icd.x86_64.json` 加入，与 GPU 驱动并存。提权（管理员）进程里加载器会忽略这类变量，需要把该文件注册到 `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`（CI 就是这样做的）。
 - 测试开关（`tests/gpu/render_fx.h`）：
   - `LNV_TEST_VK_VALIDATION=1`：打开验证层（含同步验证）；层不在 Vulkan 的默认搜索路径时，用 `VK_ADD_LAYER_PATH` 指定；
   - `LNV_TEST_VK_HARDWARE=1`：改用硬件设备；
-  - `LNV_TEST_VK_OPTIONAL=1`：没有任何 Vulkan 设备时打印 SKIP，只用于没有加载器的 CI runner（KI-022）。
+  - `LNV_TEST_VK_OPTIONAL=1`：没有任何 Vulkan 设备时打印 SKIP，只用于连加载器都没有的机器。
 - CI：
   - Linux 四个任务都运行 Vulkan 测试，其中两个普通构建开验证层；
-  - sanitizer 任务对 lavapipe、LLVM、加载器和验证层使用 `tests/sanitizers/` 下的抑制文件，Lunivect 自己的问题照常报告；
-  - Windows 任务有 Vulkan 加载器时运行，没有时跳过。
+  - sanitizer 任务对 lavapipe、LLVM、加载器和验证层使用 `tests/sanitizers/` 下的抑制文件，并预加载 lavapipe，否则它在销毁实例时被卸载，抑制规则就匹配不上。Lunivect 自己的问题照常报告；
+  - Windows 四个任务把 lavapipe 注册进注册表后运行 Vulkan 测试，不开验证层（KI-022）。
 
 ## 2. 测试体系
 

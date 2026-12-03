@@ -337,7 +337,7 @@ typedef struct LnvGpuCaps {
 ## 11. 验收（PoC-2 → Phase 1）
 
 - [x] D3D11 与 Vulkan 后端在同一台机器渲染同一 Golden 场景，差异在阈值内。（2026-12-03：lavapipe 上的 Vulkan 与 WARP 上的 D3D11 在 7 个场景中均无超差像素，最大差 1/255；RTX 4070 上 Vulkan 与 lavapipe 参考图在阈值内。D3D11 硬件与 WARP 的比较见 KI-018）
-- [ ] Vulkan 验证层、D3D11 调试层在全部测试中零错误零警告（已知驱动误报需登记）。（D3D11：本机 WARP 与 RTX 4070 满足；CI 见 KI-016。Vulkan：本机 lavapipe 与 RTX 4070 在验证层加同步验证下零消息；Linux CI 开验证层，结果见 GPU-03 的 PR；Windows CI 有无 Vulkan 见 KI-022）
+- [ ] Vulkan 验证层、D3D11 调试层在全部测试中零错误零警告（已知驱动误报需登记）。（D3D11：本机 WARP 与 RTX 4070 满足；CI 见 KI-016。Vulkan：本机 lavapipe 与 RTX 4070 在验证层加同步验证下零消息；Linux CI 开验证层，结果见 GPU-03 的 PR；Windows CI 在 lavapipe 上运行，不开验证层，见 KI-022）
 - [ ] 稳态帧内 CPU 侧零堆分配。（公共层部分已由 `gpu.frames.steady_state_no_alloc` 在测试后端上验证；后端部分待 GPU-02/03）
 - [ ] 2 帧在途下，连续 10 万帧创建/销毁临时纹理无显存增长。（公共层的对象数量与释放时机已由 `gpu.frames.temp_textures_100k` 在测试后端上验证；显存待真实后端）
 - [ ] 强制设备丢失后恢复（D3D11）。

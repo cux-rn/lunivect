@@ -37,7 +37,12 @@
   - 上下文日志里有警告或验证层消息时，场景失败。
 - **CI**：
   - Linux 安装加载器、lavapipe 和验证层，普通构建开验证层，sanitizer 任务加了抑制文件；
-  - Windows 有 Vulkan 加载器时下载 lavapipe（sha256 核对）来跑，没有时打印 SKIP（KI-022）。
+  - Windows 下载 lavapipe（sha256 核对）并注册到 `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`。runner 有加载器但没有驱动，而且提权进程会忽略驱动环境变量（KI-022）。
+  - 前两轮 CI 暴露并已修复的问题：
+    - `vk_mem_alloc.h` 自行包含 `vulkan.h`，引出 X11 头文件；
+    - gcc 的截断警告和空指针警告；
+    - 加载器卸载 lavapipe 之后，LSan 和 TSan 的抑制规则失效（改为预加载）；
+    - Windows 的驱动注册问题。
 
 ### 怎么验证的
 - 本机 Windows：
@@ -51,7 +56,7 @@
 
 ### 遗留
 - KI-021：未测试的路径，包括 Xlib、Wayland、Android 的交换链，Vulkan 1.1/1.2 设备，以及不可用呈现模式的回退。
-- KI-022：Windows CI 可能没有 Vulkan 加载器。
+- KI-022 已解决：Windows CI 在 lavapipe 上运行 Vulkan，但 runner 上没有验证层，验证层只在 Linux CI 和本机开。
 - TD-010：屏障偏保守。TD-011：每次 execute 单独提交；重建交换链前等设备空闲。
 - Vulkan 设备丢失后重建：Phase 2。D3D11 纹理导入：not started。
 
