@@ -4,7 +4,19 @@
 
 ---
 
-## 2026-12-03 · Claude · Vulkan 后端 T1-GPU-03（分支 `claude/T1-GPU-03-vulkan`）
+## 2026-12-03 · Claude · GPU-03 合并后的状态更新
+
+- PR #8（GPU-03）在 CI 11/11 通过后合并（08d7eb1）。以下结论来自 CI 日志，不只看了通过标记：
+  - Linux 四个配置都运行了 `gpu.vulkan`（device、embed_vulkan）和 `golden.vulkan`。gcc-release 与 clang-debug 开着验证层（`LNV_TEST_VK_VALIDATION=1`），ASan 与 TSan 不开，并预加载 lavapipe。
+  - Windows 四个配置的 runner 上有加载器 1.3.300，lavapipe 已注册，没有设置 `LNV_TEST_VK_OPTIONAL`。所以 Vulkan 测试真的运行了，没有走 SKIP。
+- 状态文档：
+  - TASKS：GPU-03 done；DEP-01 的 Vulkan 这组 done（PR #7）。PR #7 合并时漏改了这条状态，这次补上。
+  - feature-matrix 与 KI-019：SPIR-V 已在 Vulkan 驱动上运行，KI-019 只剩 MSL 没在 Metal 设备上运行。
+  - PROJECT_STATUS：可开工的任务列表。
+
+---
+
+## 2026-12-03 · Claude · Vulkan 后端 T1-GPU-03（已随 PR #8 合并）
 
 ### 先说明
 - PR #7（DEP-01 的 Vulkan 依赖）已在 CI 全绿后合并。

@@ -28,7 +28,7 @@
 |---|---|---|---|
 | T1-INFRA-01 | 仓库与构建骨架 | T0-POC-1 | done（PR #1、#2，CI；含 Android 交叉编译） |
 | T1-INFRA-02 | 架构守卫检查 | INFRA-01 | done（PR #2，CI：8 项检查 + 违规自测） |
-| T1-DEP-01 | 第三方依赖入库与清单 | INFRA-01 | in progress（Claude，2026-12-03，负责人指派；分支 `claude/T1-DEP-01-vulkan-deps`：清单、校验/导入/声明脚本、矩阵核验，入库 Vulkan-Headers、volk、VMA。负责人决定 SDL3 与文本栈 FreeType、HarfBuzz、SheenBidi、libunibreak 在 PLAT-01、Text 开工前再入库） |
+| T1-DEP-01 | 第三方依赖入库与清单 | INFRA-01 | in progress（Claude，2026-12-03，负责人指派。清单、校验/导入/声明脚本，以及 Vulkan-Headers、volk、VMA 入库：done（PR #7，CI）。SDL3 与文本栈 FreeType、HarfBuzz、SheenBidi、libunibreak：not started，负责人决定在 PLAT-01、Text 开工前再入库） |
 | T1-CORE-01 | 基础类型与错误 | INFRA-01 | done（PR #1，CI；非作者复核按负责人决定豁免，见 HANDOFF） |
 | T1-CORE-02 | 分配器与句柄 | CORE-01 | done（PR #1，CI） |
 | T1-CORE-03 | 容器与字符串 | CORE-02 | done（PR #1，CI） |
@@ -43,9 +43,9 @@
 | T1-PLAT-02 | 平台一致性测试 | PLAT-01 | not started |
 | T1-GPU-01 | RHI 公共层 | CORE-09 | done（PR #3，CI） |
 | T1-GPU-02 | D3D11 后端 | GPU-01, GPU-04 | in progress（主体 done：PR #4，CI；资源重建、纹理导入未做） |
-| T1-GPU-03 | Vulkan 后端 | GPU-01, GPU-04 | in progress（Claude，2026-12-03，负责人指派；分支 `claude/T1-GPU-03-vulkan`：后端、嵌入、测试与 Vulkan Golden，本机 Windows 通过；待 Linux CI） |
-| T1-GPU-04 | 着色器工具 shaderc | DEP-01 | done（PR #5、#6，CI：DXBC 由 fxc 生成并在 D3D11 上运行，SPIR-V 经 spirv-val，MSL 经 Metal 编译器；生成物不一致时 CI 失败。未在 Vulkan/Metal 上运行，见 KI-019） |
-| T1-GPU-05 | Golden 测试框架 | GPU-02 或 GPU-03 | done（PR #5，CI：D3D11 7 个场景；Vulkan 参考图随 GPU-03） |
+| T1-GPU-03 | Vulkan 后端 | GPU-01, GPU-04 | done（PR #8，CI：Linux 与 Windows 上在 lavapipe 运行，Linux 普通构建开验证层（含同步验证）；本机另在 RTX 4070 上通过。Xlib、Wayland、Android 交换链与 Vulkan 1.1/1.2 设备未测试（KI-021）；设备丢失后重建 Phase 2） |
+| T1-GPU-04 | 着色器工具 shaderc | DEP-01 | done（PR #5、#6，CI：DXBC 由 fxc 生成并在 D3D11 上运行，SPIR-V 经 spirv-val，MSL 经 Metal 编译器；生成物不一致时 CI 失败；SPIR-V 随 PR #8 在 Vulkan 上运行，MSL 未在 Metal 设备上运行，见 KI-019） |
+| T1-GPU-05 | Golden 测试框架 | GPU-02 或 GPU-03 | done（PR #5，CI：D3D11 7 个场景；Vulkan 7 个场景随 PR #8） |
 | T1-APP-01 | App 模块最小版 + 示例 | PLAT-01, GPU-02, GPU-03 | not started |
 | T1-BENCH-01 | 基准框架 | APP-01 | not started |
 | T1-AMAL-01 | 合并发行版生成器 | CORE-*, GPU-01 | not started |
