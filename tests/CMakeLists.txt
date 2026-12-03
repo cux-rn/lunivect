@@ -52,6 +52,9 @@ endif()
 if(TARGET Lunivect::Platform)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Platform)   # and platform.h
 endif()
+if(TARGET Lunivect::Image)
+    target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Image)      # and image.h
+endif()
 if(TARGET Lunivect::App)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::App)        # and app.h
 endif()
@@ -69,6 +72,10 @@ if(TARGET Lunivect::GPU)
     if(TARGET SDL3::SDL3-static)
         target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_SDL3=1 LNV_PLATFORM_HAS_SDL3=1)
         target_link_libraries(lnv_all_cpp_unity PRIVATE SDL3::SDL3-static)   # include paths
+    endif()
+    if(TARGET Lunivect::Image)
+        target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_IMAGE=1)
+        target_link_libraries(lnv_all_cpp_unity PRIVATE lnv_wuffs)   # Wuffs' include path (SYSTEM)
     endif()
     if(TARGET Lunivect::App)
         target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_APP=1)
@@ -209,6 +216,20 @@ if(TARGET Lunivect::Platform)
     endif()
 endif()
 
+# ---- Image (T1-IMG-01) ----------------------------------------------------------------------
+# Decoded pixels against the reference decoder's hashes (tests/image/data, make_test_images.py).
+if(TARGET Lunivect::Image)
+    add_executable(lnv_image_tests image/image_main.c image/test_image.c unit/lnv_test_runner.c)
+    target_include_directories(lnv_image_tests PRIVATE unit)
+    target_link_libraries(lnv_image_tests PRIVATE Lunivect::Image)
+    if(WIN32)
+        target_compile_definitions(lnv_image_tests PRIVATE _CRT_SECURE_NO_WARNINGS)   # getenv, fopen
+    endif()
+    lnv_apply_defaults(lnv_image_tests)
+    add_test(NAME image.decode COMMAND lnv_image_tests image.)
+    set_tests_properties(image.decode PROPERTIES TIMEOUT 120 LABELS "unit"
+        ENVIRONMENT "LNV_IMAGE_TEST_DATA=${CMAKE_CURRENT_SOURCE_DIR}/image/data")
+endif()
 # ---- App (T1-APP-01) ------------------------------------------------------------------------
 # app.args: argument checks, everywhere. conformance.app: the main loop on real windows; needs a
 # display and the SDL3 backend, so it carries the "conformance" label like conformance.platform.
@@ -275,6 +296,9 @@ if(LNV_BUILD_SHARED AND NOT WIN32)
     if(LNV_ENABLE_PLATFORM)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/platform.h")
     endif()
+    if(LNV_ENABLE_IMAGE)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/image.h")
+    endif()
     if(LNV_ENABLE_APP)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/app.h")
     endif()
@@ -289,11 +313,19 @@ if(LNV_BUILD_SHARED AND NOT WIN32)
 endif()
 
 # ---- Fuzz targets ---------------------------------------------------------------------
+# Each target links the module it exercises (LNV_FUZZ_LIB_<target>).
 set(LNV_FUZZ_TARGETS utf8 path)
+set(LNV_FUZZ_LIB_utf8 Lunivect::Core)
+set(LNV_FUZZ_LIB_path Lunivect::Core)
+if(TARGET Lunivect::Image)
+    list(APPEND LNV_FUZZ_TARGETS image_png image_jpeg)   # T1-IMG-01
+    set(LNV_FUZZ_LIB_image_png Lunivect::Image)
+    set(LNV_FUZZ_LIB_image_jpeg Lunivect::Image)
+endif()
 foreach(t ${LNV_FUZZ_TARGETS})
     # Corpus replay (all compilers): regression test over the checked-in seed corpus.
     add_executable(lnv_fuzz_${t}_replay fuzz/fuzz_${t}.c fuzz/replay_main.c)
-    target_link_libraries(lnv_fuzz_${t}_replay PRIVATE Lunivect::Core)
+    target_link_libraries(lnv_fuzz_${t}_replay PRIVATE ${LNV_FUZZ_LIB_${t}})
     lnv_apply_defaults(lnv_fuzz_${t}_replay)
     if(WIN32)
         target_compile_definitions(lnv_fuzz_${t}_replay PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -308,7 +340,7 @@ foreach(t ${LNV_FUZZ_TARGETS})
             message(FATAL_ERROR "LNV_FUZZ requires Clang (libFuzzer).")
         endif()
         add_executable(lnv_fuzz_${t} fuzz/fuzz_${t}.c)
-        target_link_libraries(lnv_fuzz_${t} PRIVATE Lunivect::Core)
+        target_link_libraries(lnv_fuzz_${t} PRIVATE ${LNV_FUZZ_LIB_${t}})
         lnv_apply_defaults(lnv_fuzz_${t})
         target_compile_options(lnv_fuzz_${t} PRIVATE -fsanitize=fuzzer)
         target_link_options(lnv_fuzz_${t} PRIVATE -fsanitize=fuzzer)

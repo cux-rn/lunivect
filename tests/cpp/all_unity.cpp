@@ -14,6 +14,9 @@
 #if defined(LNV_UNITY_SDL3)
 #  include "../../src/platform/backend_sdl3.c"
 #endif
+#if defined(LNV_UNITY_IMAGE)
+#  include "../../src/image/image.c"
+#endif
 #if defined(LNV_UNITY_APP)
 #  include "../../src/app/app.c"
 #endif

@@ -23,6 +23,35 @@
 
 ---
 
+## 2026-12-03 · Claude · 图片解码 T1-IMG-01（分支 `claude/T1-IMG-01-image`）
+
+### 先说明
+- 从 main 开分支，不依赖 App。App（PR #16）先合并，本分支随后合并了 main：`CMakeLists.txt`、`tests/CMakeLists.txt`、`all_unity.cpp`、`lunivect.h` 等的冲突都是两边各自追加，两边都保留。
+- KI 编号：PR #16 用了 KI-026/027，本分支用 KI-028。
+
+### 做了什么
+- **比较 stb_image 与 Wuffs**（ADR-0011，负责人同意下载两者、只入库一个）：37 个文件、Pillow 作参考。JPEG 只有 Wuffs 逐像素一致；stb 的 JPEG 最大差到 121/255。Clang 构建下 Wuffs 的 PNG 快 33–45%、JPEG 持平或更快；MSVC 下 JPEG 慢 30–40%。体积多约 130–170 KB。结论：Wuffs。比较程序与语料在会话工作目录里，不入库。
+- **入库**：`third_party/wuffs`（v0.4.0-alpha.12，`deps.py import`，提交与 GitHub API 核对），按 MIT 使用；`THIRD_PARTY_NOTICES.txt` 重新生成。
+- **`include/lunivect/image.h`、`src/image/image.c`**（RFC-0004）：
+  - Wuffs 与解码代码同一翻译单元、函数全为 static，不导出符号；经 SYSTEM 包含路径引入，不受项目警告约束；
+  - 先读文件头、比较上限、溢出检查后再分配；解码器工作内存也有上限；
+  - 像素先填黑：fuzz 发现 Wuffs 会"成功"解出一个一个像素都没写的畸形 JPEG（KI-028），不填的话图像就是旧堆内存；
+  - PNG 是否透明由颜色类型和 `tRNS` 判断（Wuffs 把所有调色板图报告为可能透明）。
+- **测试**：
+  - `image.decode`（`tests/image/data`，由 `make_test_images.py` 用 Pillow 生成，结果入库）：16 个文件逐像素一致、预乘公式、上限（含声称 100000×100000 的文件头不分配像素）、损坏/截断/非图片、未写像素回归；
+  - `fuzz_image_png`、`fuzz_image_jpeg` 与种子语料回放；CI 的 fuzz 任务加上这两个目标；
+  - `adb_run.py` 把 `LNV_IMAGE_TEST_DATA` 目录推到设备（与 Golden 参考图同样处理）。
+
+### 怎么验证的
+- 本机 Windows 四种配置（见 PR）；本机 libFuzzer（clang-cl + ASan）PNG 60 秒 122 万次、JPEG 90 秒 51 万次无发现（修复未写像素问题之后；修复前 JPEG 两次都在 60 秒内触发）。
+- Linux、Android 设备上的 `image.decode` 要看 CI / 真机。
+
+### 遗留
+- 颜色管理（ICC 等）、WebP/AVIF/GIF、PNG 编码：not started（RFC-0004 未决问题）。
+- KI-028：畸形 JPEG 得到黑图而不是错误。
+
+---
+
 ## 2026-12-03 · Claude · 合并发行版 T1-AMAL-01（分支 `claude/T1-AMAL-01-amalgamate`）
 
 ### 先说明
