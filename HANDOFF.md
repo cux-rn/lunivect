@@ -4,6 +4,58 @@
 
 ---
 
+## 2026-12-03 · Claude · Android 无头构建 T1-AND-01（分支 `claude/T1-AND-01-android-headless`）
+
+### 先说明
+- PR #10（merge-on-green）已手动合并。它要在 main 上才会运行，所以本 PR 是它第一次真正合并 PR。
+- 负责人决定：下载 NDK r30（SHA-1 已核对）；真机做验收，MuMu 作对照（DECISIONS.md）。
+- 开发机环境（不进仓库）：
+  - NDK r30 在 `D:\Tool\Android\Sdk\ndk\30.0.16248370`；
+  - adb 在 `D:\Tool\platform-tools`；
+  - MuMu 用 `MuMuManager.exe control -v 0 launch` 启动，用 `MuMuManager.exe adb -v 0 -c connect` 连上 adb（127.0.0.1:16384），不需要去设置里开 ADB。
+
+### 做了什么
+- **在设备上运行测试**：`ctest --preset android-arm64-debug|release` 在连着的设备上运行全部测试，说明见 12-build-test-release §1.5。
+  - `tools/android/adb_run.py` 是 CTest 的 `CMAKE_CROSSCOMPILING_EMULATOR`：推送程序（`--sync`）、转发 `LNV_*` 环境变量、推送参数里的主机文件、按退出标记读取退出码。
+  - Golden：推送参考图，把输出拉回 `<build>/golden-out`。
+  - `--info` 打印设备信息。自测 `test_adb_run.py`（8 项，假 adb）已加进 CI 的仓库检查。
+- **Golden**：
+  - 参考图和输出目录可以用环境变量 `LNV_GOLDEN_REF_DIR`、`LNV_GOLDEN_OUT_DIR` 覆盖；
+  - `LNV_GOLDEN_KEEP=1` 写出每个场景的渲染结果；
+  - 每个场景打印一行差异统计。
+- **Android 测试环境**：Android 上的测试都带 `LNV_TEST_VK_HARDWARE=1`、`LNV_GOLDEN_HARDWARE=1`（没有 lavapipe）。`cpp.headers` 在 Android 上要求硬件设备。
+- **NDK 版本检查**（`cmake/LunivectAndroid.cmake`）：不是 r30 就配置失败；有意试别的版本用 `-DLNV_ANDROID_NDK_CHECK=OFF`。
+- **单个动态库 `Lunivect::Lunivect`**（偿还 TD-006）：
+  - `LNV_BUILD_SHARED` 另外构建 `liblunivect.so` / `lunivect.dll`；模块库仍是静态库。
+  - Core 与 GPU 的设置抽成 `lnv_core_setup` / `lnv_gpu_setup`，静态库和动态库共用。
+  - ELF 上加 `--exclude-libs,ALL`：新的 `shared.exports` 测试一开始就抓到 `liblunivect.so` 把整个 libc++（`c++_static`）都导出了。
+  - `shared.golden.<backend>` 让 Golden 场景链接动态库运行。
+  - `win-msvc-release`、`linux-gcc-release`、`android-arm64-release` 预设打开了 `LNV_BUILD_SHARED`。
+- **Vulkan 选设备失败时说明原因**：逐个列出被跳过的设备、它的 Vulkan 版本和缺的条件；完全没有物理设备时单独报告。起因是 MuMu 上的报错无法定位问题。
+- **CI**：Android 任务在主机上运行 `shared.exports`；仓库检查加了运行器自测。
+
+### 怎么验证的
+- 小米 14 Pro（SM8650、Adreno 750，Vulkan 1.3.128，驱动 0.762.36，Android 16，非模拟器），NDK r30 构建：
+  - Release 24/24，Debug 22/22；
+  - Golden 7 个场景与 lavapipe 参考图相比都是 0 个超差像素，最大差 1/255。三种情况都一样：Release 链接静态库、Release 链接 `.so`、Debug 链接静态库；
+  - job 测试反复运行 40 次全部通过。
+- 本机 Windows 四种配置：
+  - MSVC Release 26/26（含 `shared.golden.d3d11` / `.vulkan`），其余 24/24，开着验证层；
+  - `lunivect.dll` 导出 273 个函数，与头文件声明一一对应。
+- Android `shared.exports`：270 个函数，与声明一一对应。修复前它确实失败过，报出了 libc++ 符号。
+- MuMu（对照）：
+  - Core 测试除 `core.job` 外都通过；
+  - Vulkan 测试失败，原因是没有物理设备；
+  - `core.job` 卡住或提前返回。用与 Lunivect 无关的探针程序查明：转译后 pthread 互斥锁不互斥，详见 KI-023。
+
+### 遗留
+- 设备测试不在 CI，需要自托管设备 runner（KI-010）。
+- Android 上的窗口和交换链没有测试（KI-021，随 Android 平台层）。
+- 设备上没有开验证层。
+- 没有 x86_64 Android 构建。
+
+---
+
 ## 2026-12-03 · Claude · CI 全绿后自动合并（分支 `claude/ci-merge-on-green`）
 
 ### 先说明

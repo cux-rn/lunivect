@@ -3,10 +3,11 @@
 > 规则：只使用 `not started` / `in progress` / `implemented (untested on X)` / `done (CI)` / `blocked (原因)` / `not planned (1.0)`。
 > Phase 1 起由 `T1-DOC-01` 的脚本与代码中的 `LNV_ERR_NOT_IMPLEMENTED` 自动核对。
 
-更新：2026-12-03（Vulkan 后端 T1-GPU-03 随 PR #8 合并；第三方依赖的 Vulkan 这组随 PR #7 合并）。
+更新：2026-12-03（Android 无头构建 T1-AND-01，分支 `claude/T1-AND-01-android-headless`；Vulkan 后端 T1-GPU-03 随 PR #8 合并）。
 - **done (CI)**：在 CI 的 Windows x64（MSVC Debug/Release/ASan、clang-cl）与 Linux x64（gcc Release、clang Debug、ASan+UBSan、TSan）全部配置中通过。
 - **本机**：Windows 11 x64，MSVC 19.44 与 clang-cl 21 的四种配置。
-- **ARM64、macOS 未在 CI 中运行**（KNOWN_ISSUES KI-010）。Android arm64 只在 CI 中交叉编译，没有在设备上运行。
+- **Android 真机**：小米 14 Pro（SM8650、Adreno 750、Vulkan 1.3、Android 16），NDK r30 构建，在开发机上用 `ctest --preset android-arm64-*` 运行。
+- **ARM64、macOS 未在 CI 中运行**（KNOWN_ISSUES KI-010）。Android arm64 在 CI 中只交叉编译，设备测试不在 CI。
 
 | 模块 | 功能 | 状态 | 计划阶段 |
 |---|---|---|---|
@@ -24,7 +25,7 @@
 | Core | 对象调试名 | not started（随 GPU-01 资源与 UI 节点实现；Core 不单独提供） | 1–2 |
 | Core | 线程、互斥、条件变量、once | done (CI)；implemented (untested on macOS) | 1 |
 | Core | 信号量、CPU 核数查询 | done (CI)；implemented (untested on macOS) | 1 |
-| Core | 线程优先级提示（Windows 含 MMCSS、Linux nice/SCHED_FIFO、Android nice） | done (CI, Windows/Linux)；implemented (untested on Android)；Apple 平台返回 `LNV_ERR_UNSUPPORTED`，not started | 1 |
+| Core | 线程优先级提示（Windows 含 MMCSS、Linux nice/SCHED_FIFO、Android nice） | done (CI, Windows/Linux)；Android：`core.thread` 在真机上通过（本机，不在 CI）；Apple 平台返回 `LNV_ERR_UNSUPPORTED`，not started | 1 |
 | Core | 任务执行器：`LnvJobExecutor` 接口、工作线程池、内联执行器、`lnv_job_parallel_for`、Context 集成 | done (CI)（含 TSan、100 万任务压测）；工作窃取 not started（TECH_DEBT TD-005） | 1 |
 | Core | 单调时钟、`LnvClockMap`（稳健拟合、预热、限速修正） | done (CI) | 1 |
 | Core | 路径规范化、原生/目录文件系统、`lnv_fs_read_all` | done (CI) | 1 |
@@ -42,7 +43,7 @@
 | GPU | D3D11 导入宿主设备（Embedded）与宿主管线状态保存/恢复 | done (CI)（`gpu.d3d11.embed_state`） | 1 |
 | GPU | D3D11：低功耗适配器选择、`IMMEDIATE`（tearing）与 `FIFO` 呈现模式 | implemented (untested)：测试只用了 `MAILBOX` 与默认适配器 | 1 |
 | GPU | D3D11 导入宿主纹理（`lnv_gpu_texture_import_d3d11`） | not started | 1 |
-| GPU | Vulkan 后端 T1-GPU-03：实例/设备创建（硬件优先，`SOFTWARE` 选 lavapipe）、VMA 内存、缓冲/纹理/采样器/SPIR-V 着色器/管线、动态渲染、每帧描述符池、按 mip 跟踪布局与批量屏障、上传与回读、每帧 fence、调试名、验证层与同步验证 | done（PR #8，CI）：Linux 与 Windows 上在 lavapipe 运行，Linux 普通构建开验证层（含同步验证）、sanitizer 构建不开；Golden 7 个场景与 D3D11 一致。本机另在 RTX 4070 上开验证层通过 | 1 |
+| GPU | Vulkan 后端 T1-GPU-03：实例/设备创建（硬件优先，`SOFTWARE` 选 lavapipe）、VMA 内存、缓冲/纹理/采样器/SPIR-V 着色器/管线、动态渲染、每帧描述符池、按 mip 跟踪布局与批量屏障、上传与回读、每帧 fence、调试名、验证层与同步验证 | done（PR #8，CI）：Linux 与 Windows 上在 lavapipe 运行，Linux 普通构建开验证层（含同步验证）、sanitizer 构建不开；Golden 7 个场景与 D3D11 一致。本机另在 RTX 4070 上开验证层通过；Android 小米 14 Pro（Adreno 750）上离屏渲染测试与 Golden 通过（T1-AND-01，不开验证层，不在 CI） | 1 |
 | GPU | Vulkan 交换链：Win32 surface、MAILBOX/IMMEDIATE 不可用时退回 FIFO、`present_wait`、尺寸跟随 surface、最小化 | Win32：done（PR #8，CI：Windows 上的 lavapipe；本机另在 RTX 4070 上测试）；Xlib、Wayland、Android surface implemented (untested)，XCB not started（KI-021） | 1 |
 | GPU | Vulkan 嵌入：导入宿主设备、录制到宿主命令缓冲、宿主报告完成、导入宿主图像（`lnv_gpu_texture_import_vulkan`） | done（PR #8，CI：`gpu.vulkan.embed_vulkan`，Linux 上开验证层零消息） | 1 |
 | GPU | Vulkan 设备丢失后重建 | not started（RHI §9：Phase 2；目前只把 `VK_ERROR_DEVICE_LOST` 报告为设备丢失） | 2 |
@@ -71,8 +72,9 @@
 | 工具 | lunivect CLI、layoutc、shaderc、amalgamate、metagen | not started | 1–3 |
 | 工具 | 仓库守卫 `tools/checks/check_repo.py`：编码/行尾、越界 include、poc 隔离、公共头不含 OS 头、TODO 编号、SPDX | done (CI) | 1 |
 | 工具 | 仓库守卫：模块依赖图（`modules.json` 无环；源码/公共头/CMake 链接只用已声明依赖）、生成物一致性框架、每项检查的违规自测 | done (CI) | 1 |
-| 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | implemented（本机：Windows 四种配置 21/21，`deps.vulkan` 在 NVIDIA 驱动上加载到 Vulkan 1.4.357；Android arm64 交叉编译；自测 12 项；待本 PR CI）。SDL3 与文本栈 not started | 1 |
+| 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | done（PR #7，CI；自测 12 项）。SDL3 与文本栈 not started | 1 |
 | 构建 | CMake + 预设、安装导出、C++17 双编译检查、CI 工作流 | done (CI) | 1 |
-| 构建 | 多模块共享库（`LNV_BUILD_SHARED` 同时启用 GPU） | not started（TECH_DEBT TD-006；目前配置阶段直接报错） | 1 |
-| 构建 | Android arm64 预设（NDK，API 26）与 CI 交叉编译任务 | done (CI, NDK r30 交叉编译)；设备上运行 not started | 1 |
+| 构建 | 单个动态库 `Lunivect::Lunivect`（`LNV_BUILD_SHARED`：Core + GPU，只导出 `LNV_API` 函数；模块库仍是静态库） | implemented（本机：Windows `lunivect.dll` 导出 273 个函数，Android `liblunivect.so` 导出 270 个，都与头文件声明一一对应；`shared.golden.*` 在 Windows（D3D11/WARP、Vulkan/lavapipe）与小米 14 Pro 上通过；待本 PR 的 CI：Windows、Linux、Android） | 1 |
+| 构建 | Android arm64 预设（NDK r30，API 26）与 CI 交叉编译任务；配置时检查 NDK 版本 | done (CI, NDK r30 交叉编译) | 1 |
+| 构建 | Android 设备上的测试：`ctest --preset android-arm64-*` 经 `tools/android/adb_run.py` 在连接的设备上运行全部测试，Golden 参考图推送、输出拉回 | implemented（小米 14 Pro 上 Release 24/24、Debug 22/22；Golden 7 个场景与 lavapipe 参考图相比 0 个超差像素，最大差 1/255；运行器自测 8 项待本 PR CI）。设备测试不在 CI（KI-010）；MuMu 模拟器的结果只作参考（KI-023） | 1 |
 | 绑定 | C++/Rust/Zig/Python/Lua | not started | 8 |
