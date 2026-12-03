@@ -72,7 +72,8 @@
 | 工具 | lunivect CLI、layoutc、shaderc、amalgamate、metagen | not started | 1–3 |
 | 工具 | 仓库守卫 `tools/checks/check_repo.py`：编码/行尾、越界 include、poc 隔离、公共头不含 OS 头、TODO 编号、SPDX | done (CI) | 1 |
 | 工具 | 仓库守卫：模块依赖图（`modules.json` 无环；源码/公共头/CMake 链接只用已声明依赖）、生成物一致性框架、每项检查的违规自测 | done (CI) | 1 |
-| 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | done（PR #7，CI；自测 12 项）。SDL3 与文本栈 not started | 1 |
+| 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | done（PR #7，CI；自测 12 项）。文本栈 not started | 1 |
+| 依赖 | SDL3 3.4.22（`third_party/SDL3`，静态库，只开视频与对话框；Android/iOS 不构建），冒烟测试 `deps.sdl3`：版本、事件循环、视频驱动列表（Windows `windows`，Linux 必须同时有 `x11` 与 `wayland`） | implemented（本机：Windows 四种配置；待本 PR CI，Linux 首次构建 SDL） | 1 |
 | 构建 | CMake + 预设、安装导出、C++17 双编译检查、CI 工作流 | done (CI) | 1 |
 | 构建 | 单个动态库 `Lunivect::Lunivect`（`LNV_BUILD_SHARED`：Core + GPU，只导出 `LNV_API` 函数；模块库仍是静态库） | done（PR #11，CI）：`shared.exports` 在 Linux 与 Android 构建上核对导出与 `LNV_API` 声明一一对应；`shared.golden.*` 在 Windows（D3D11/WARP、Vulkan/lavapipe）与 Linux 上通过，本机另在小米 14 Pro 上通过 | 1 |
 | 构建 | Android arm64 预设（NDK r30，API 26）与 CI 交叉编译任务；配置时检查 NDK 版本 | done (CI, NDK r30 交叉编译) | 1 |

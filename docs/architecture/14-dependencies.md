@@ -8,7 +8,7 @@
 
 | 依赖 | 核验版本（日期） | 许可证（SPDX） | 用途 / 模块 | 必须？ | 平台 | 再分发义务 | 静态链接 | 体积量级 | 主要安全风险 | 替代方案 | 未来自研？ |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| **SDL3** | 3.4.20（2026-11-03）；2026-12-03 最新为 3.4.22（2026-12-01），入库时取当时最新补丁版本 | Zlib | 桌面平台后端 | 否（Embedded 不需要） | Win/mac/Linux | 无强制署名（不得冒称原作） | ✓ | ~1 MB（精简） | 输入/窗口处理缺陷 | 原生后端 | 按需替换 Windows 后端 |
+| **SDL3** | 3.4.22（2026-12-01），2026-12-03 入库：`third_party/SDL3`，只含 CMake 构建、头文件、源码与 Wayland 协议（约 33 MB），静态库，只开视频与对话框子系统（`third_party/CMakeLists.txt`）。内含 HIDAPI（按其 BSD 许可使用）、yuv2rgb（BSD-3-Clause）、Khronos EGL/GLES 头文件（Apache-2.0/MIT）、wayland-protocols（MIT） | Zlib | 桌面平台后端 | 否（Embedded 不需要） | Win/mac/Linux | 无强制署名（不得冒称原作） | ✓ | ~1 MB（精简） | 输入/窗口处理缺陷 | 原生后端 | 按需替换 Windows 后端 |
 | SDL_GPU | 同 SDL3 | Zlib | **不采用**作为 RHI | — | — | — | — | — | — | 自研 RHI | — |
 | **FreeType** | 2.15.0（2026-10-12） | FTL 或 GPL-2.0+（二选一） | 字体解析与光栅化 / Text | 是（Text） | 全部 | **FTL 要求在产品文档中注明使用 FreeType** | ✓ | 0.4–0.7 MB | 恶意字体（历史上有多个 CVE） | stb_truetype（功能不足）、平台光栅化 | 否 |
 | **HarfBuzz** | 15.2.0（2026-11-19） | MIT（"Old MIT"） | 文本整形 / Text | 是（复杂文本） | 全部 | 保留版权声明 | ✓（C++，单文件 `harfbuzz.cc`） | 0.6–1.2 MB（可裁剪配置） | 恶意字体 | 平台整形（DirectWrite/CoreText，行为不一致） | 否 |

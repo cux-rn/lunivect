@@ -28,7 +28,7 @@
 |---|---|---|---|
 | T1-INFRA-01 | 仓库与构建骨架 | T0-POC-1 | done（PR #1、#2，CI；含 Android 交叉编译） |
 | T1-INFRA-02 | 架构守卫检查 | INFRA-01 | done（PR #2，CI：8 项检查 + 违规自测） |
-| T1-DEP-01 | 第三方依赖入库与清单 | INFRA-01 | in progress（Claude，2026-12-03，负责人指派。清单、校验/导入/声明脚本，以及 Vulkan-Headers、volk、VMA 入库：done（PR #7，CI）。SDL3 与文本栈 FreeType、HarfBuzz、SheenBidi、libunibreak：not started，负责人决定在 PLAT-01、Text 开工前再入库） |
+| T1-DEP-01 | 第三方依赖入库与清单 | INFRA-01 | in progress（Claude，2026-12-03，负责人指派。清单、校验/导入/声明脚本，以及 Vulkan-Headers、volk、VMA 入库：done（PR #7，CI）。SDL3 3.4.22：review（分支 `claude/T1-DEP-01-sdl3`）。文本栈 FreeType、HarfBuzz、SheenBidi、libunibreak：not started，负责人决定在 Text 开工前再入库，交给接手的 AI） |
 | T1-CORE-01 | 基础类型与错误 | INFRA-01 | done（PR #1，CI；非作者复核按负责人决定豁免，见 HANDOFF） |
 | T1-CORE-02 | 分配器与句柄 | CORE-01 | done（PR #1，CI） |
 | T1-CORE-03 | 容器与字符串 | CORE-02 | done（PR #1，CI） |

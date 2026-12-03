@@ -4,6 +4,29 @@
 
 ---
 
+## 2026-12-03 · Claude · SDL3 入库 T1-DEP-01（分支 `claude/T1-DEP-01-sdl3`）
+
+- **入库**：负责人同意下载后，用 `deps.py import SDL3` 按标签 `release-3.4.22`（提交 4efb4a0d）入库到 `third_party/SDL3`。
+  - 共 1508 个文件，约 33 MB：只含 CMake 构建、头文件、源码和 Wayland 协议。
+  - 没收测试、示例、IDE 工程和 Android Java 工程。上游的 AGENTS.md/CLAUDE.md 也不在内。
+  - 许可证：
+    - SDL 本身是 Zlib；
+    - HIDAPI 有三种许可证可选，用 BSD 那一种，声明文件里只放 BSD 文本；
+    - yuv2rgb 是 BSD-3-Clause；
+    - Khronos 头文件是 Apache-2.0/MIT；
+    - wayland-protocols 是 MIT。
+  - 已写入 `MANIFEST.json` 和 `THIRD_PARTY_NOTICES.txt`。
+- **构建**：`LNV_PLATFORM_SDL3` 在桌面平台默认开。
+  - SDL 构建成静态的 `SDL3::SDL3-static`，只开视频与对话框子系统，音频、GPU、渲染器、手柄等都关掉。
+  - SDL 保留自己的语言级别和警告设置，只共用 sanitizer。
+  - `SDL_REVISION` 写死，不让 SDL 去 describe Lunivect 的仓库。
+  - Android/iOS 不构建 SDL；fuzz 预设也关掉了它。
+- **CI**：Linux 安装 X11/Wayland/xkbcommon/libdecor/D-Bus/IBus 的开发包。
+- **测试**：`deps.sdl3` 核对版本、事件推送与读取、视频驱动列表。Linux 必须同时有 x11 和 wayland，否则说明构建缺开发包。
+- **验证**：本机 Windows 四种配置通过；Linux 第一次构建 SDL 要看 CI。
+
+---
+
 ## 2026-12-03 · Claude · 数学 SIMD T1-CORE-04（分支 `claude/T1-CORE-04-simd`）
 
 - `lnv_mat4_mul`、`lnv_mat4_transform` 有了 SSE2（x64）和 NEON（arm64）版本，编译时选择。标量版本留作基准（`src/core/math_internal.h`），设计说明见 06-core。
