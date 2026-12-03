@@ -1,0 +1,3461 @@
+# Module `core`
+
+Generated from the headers below; do not edit.
+
+## `lunivect/config.h`
+
+Lunivect - compile-time configuration and portability macros.
+SPDX-License-Identifier: MIT
+
+This header has no dependencies other than the user configuration file named by
+LNV_CONFIG_FILE (optional). It must stay valid as C17 and as C++17.
+
+```c
+#define LNV_INLINE static inline
+```
+
+```c
+#define LNV_DEFAULT_ALIGN 16u
+```
+
+Default alignment of general-purpose allocations (bytes).
+
+```c
+#define LNV_CACHE_LINE 64u
+```
+
+Assumed cache line size for padding concurrent data structures.
+
+## `lunivect/core.h`
+
+Lunivect Core - umbrella header.
+SPDX-License-Identifier: MIT
+
+## `lunivect/core/alloc.h`
+
+Lunivect Core - allocator interface and tracking allocator.
+SPDX-License-Identifier: MIT
+
+All heap memory in Lunivect goes through an LnvAllocator so that hosts can inject their
+own allocator (docs/architecture/05-context-and-embedding.md). Sizes and alignments are
+passed back on free/realloc, which enables sized deallocation and cheap tracking.
+
+#### `LnvAllocator`
+
+```c
+typedef struct LnvAllocator {
+    void *(*alloc)(void *user, size_t size, size_t align);
+    void *(*realloc)(void *user, void *ptr, size_t old_size, size_t new_size, size_t align);
+    void (*free)(void *user, void *ptr, size_t size, size_t align);
+    void *user;
+} LnvAllocator;
+```
+
+Allocator interface. `align` is a power of two. `alloc` returns NULL on failure.
+`realloc` returns NULL on failure and leaves the old block untouched.
+`free` accepts NULL. Implementations used by more than one thread must be thread-safe.
+
+#### `lnv_default_allocator`
+
+```c
+LNV_API const LnvAllocator *lnv_default_allocator(void);
+```
+
+System allocator (malloc / aligned allocation). Thread-safe. Never NULL. @thread any-thread
+
+#### `lnv_alloc`
+
+```c
+LNV_INLINE void *lnv_alloc(const LnvAllocator *a, size_t size, size_t align)
+;
+```
+
+#### `lnv_realloc`
+
+```c
+LNV_INLINE void *lnv_realloc(const LnvAllocator *a, void *ptr, size_t old_size, size_t new_size, size_t align)
+;
+```
+
+#### `lnv_free`
+
+```c
+LNV_INLINE void lnv_free(const LnvAllocator *a, void *ptr, size_t size, size_t align)
+;
+```
+
+#### `lnv_alloc_array`
+
+```c
+LNV_INLINE void *lnv_alloc_array(const LnvAllocator *a, size_t count, size_t elem_size, size_t align)
+;
+```
+
+Allocate count*elem_size bytes with overflow check.
+
+#### `LnvAllocStats`
+
+```c
+typedef struct LnvAllocStats {
+    uint64_t live_bytes;
+    uint64_t live_count;
+    uint64_t peak_bytes;
+    uint64_t total_count;   /* successful allocations, including reallocs */
+    uint64_t failed_count;  /* failures, including injected ones */
+} LnvAllocStats;
+```
+
+#### `LnvTrackingHeader_`
+
+```c
+typedef struct LnvTrackingHeader_ LnvTrackingHeader_;
+```
+
+#### `LnvTrackingAllocator`
+
+```c
+typedef struct LnvTrackingAllocator {
+    LnvAllocator iface;
+    const LnvAllocator *parent;
+    void *lock_;                  /* internal LnvMutex, allocated from parent */
+    LnvTrackingHeader_ *head_;
+    LnvAllocStats stats_;
+    uint64_t next_seq_;
+    int64_t fail_after_;          /* < 0: disabled; otherwise successful allocations left before failing */
+} LnvTrackingAllocator;
+```
+
+Wraps a parent allocator, counts allocations, records every live block (for leak
+reports) and can inject failures to test out-of-memory paths. Thread-safe.
+Use `&tracking.iface` wherever an LnvAllocator is expected.
+
+#### `lnv_tracking_allocator_init`
+
+```c
+LNV_API LnvResult lnv_tracking_allocator_init(LnvTrackingAllocator *t, const LnvAllocator *parent);
+```
+
+@param parent NULL = default allocator.
+
+#### `lnv_tracking_allocator_destroy`
+
+```c
+LNV_API void lnv_tracking_allocator_destroy(LnvTrackingAllocator *t);
+```
+
+Releases internal state. Live blocks are NOT freed (they belong to the leaking code).
+
+#### `lnv_tracking_allocator_stats`
+
+```c
+LNV_API void lnv_tracking_allocator_stats(LnvTrackingAllocator *t, LnvAllocStats *out_stats);
+```
+
+#### `lnv_tracking_allocator_fail_after`
+
+```c
+LNV_API void lnv_tracking_allocator_fail_after(LnvTrackingAllocator *t, int64_t count);
+```
+
+After `count` more successful allocations every allocation fails; count < 0 disables.
+
+#### `LnvLeakFn`
+
+```c
+typedef void (*LnvLeakFn)(void *user, const void *ptr, size_t size, uint64_t sequence);
+```
+
+#### `lnv_tracking_allocator_report`
+
+```c
+LNV_API uint64_t lnv_tracking_allocator_report(LnvTrackingAllocator *t, LnvLeakFn fn, void *user);
+```
+
+Calls `fn` for every live block (oldest first is not guaranteed). @return number of live blocks.
+
+## `lunivect/core/atomic.h`
+
+Lunivect Core - atomic operations.
+SPDX-License-Identifier: MIT
+
+Why not <stdatomic.h>: it is not usable from C++17, and MSVC's C11 atomics support is
+recent. These wrappers use __atomic builtins (GCC/Clang, including clang-cl) and the
+Interlocked intrinsics on MSVC (same approach as the MSVC STL). Objects must be
+naturally aligned, which the struct definitions guarantee.
+
+#### `LnvMemoryOrder`
+
+```c
+typedef uint32_t LnvMemoryOrder;
+```
+
+```c
+#define LNV_ORDER_RELAXED 0u
+#define LNV_ORDER_ACQUIRE 2u
+#define LNV_ORDER_RELEASE 3u
+#define LNV_ORDER_ACQ_REL 4u
+#define LNV_ORDER_SEQ_CST 5u
+```
+
+Values match the GCC __ATOMIC_* constants.
+
+#### `LnvAtomicU32`
+
+```c
+typedef struct LnvAtomicU32 { volatile uint32_t v; } LnvAtomicU32;
+```
+
+#### `LnvAtomicU64`
+
+```c
+typedef struct LnvAtomicU64 { volatile uint64_t v; } LnvAtomicU64;
+```
+
+#### `LnvAtomicPtr`
+
+```c
+typedef struct LnvAtomicPtr { void *volatile v; } LnvAtomicPtr;
+```
+
+#### `lnv_atomic_failure_order_`
+
+```c
+LNV_INLINE int lnv_atomic_failure_order_(LnvMemoryOrder o)
+;
+```
+
+#### `suffix`
+
+```c
+    LNV_INLINE T lnv_atomic_load_##suffix(const Atomic *a, LnvMemoryOrder o)                             \
+;
+```
+
+#### `suffix`
+
+```c
+    LNV_INLINE void lnv_atomic_store_##suffix(Atomic *a, T value, LnvMemoryOrder o)                      \
+;
+```
+
+#### `suffix`
+
+```c
+    LNV_INLINE T lnv_atomic_exchange_##suffix(Atomic *a, T value, LnvMemoryOrder o)                      \
+;
+```
+
+#### `suffix`
+
+```c
+    LNV_INLINE bool lnv_atomic_cas_##suffix(Atomic *a, T *expected, T desired, LnvMemoryOrder o)         \
+;
+```
+
+#### `lnv_atomic_fetch_add_u32`
+
+```c
+LNV_INLINE uint32_t lnv_atomic_fetch_add_u32(LnvAtomicU32 *a, uint32_t v, LnvMemoryOrder o);
+```
+
+#### `lnv_atomic_fetch_sub_u32`
+
+```c
+LNV_INLINE uint32_t lnv_atomic_fetch_sub_u32(LnvAtomicU32 *a, uint32_t v, LnvMemoryOrder o);
+```
+
+#### `lnv_atomic_fetch_or_u32`
+
+```c
+LNV_INLINE uint32_t lnv_atomic_fetch_or_u32(LnvAtomicU32 *a, uint32_t v, LnvMemoryOrder o);
+```
+
+#### `lnv_atomic_fetch_and_u32`
+
+```c
+LNV_INLINE uint32_t lnv_atomic_fetch_and_u32(LnvAtomicU32 *a, uint32_t v, LnvMemoryOrder o);
+```
+
+#### `lnv_atomic_fetch_add_u64`
+
+```c
+LNV_INLINE uint64_t lnv_atomic_fetch_add_u64(LnvAtomicU64 *a, uint64_t v, LnvMemoryOrder o);
+```
+
+#### `lnv_atomic_fetch_sub_u64`
+
+```c
+LNV_INLINE uint64_t lnv_atomic_fetch_sub_u64(LnvAtomicU64 *a, uint64_t v, LnvMemoryOrder o);
+```
+
+#### `lnv_atomic_thread_fence`
+
+```c
+LNV_INLINE void lnv_atomic_thread_fence(LnvMemoryOrder o)
+;
+```
+
+#### `lnv_cpu_relax`
+
+```c
+LNV_INLINE void lnv_cpu_relax(void)
+;
+```
+
+#### `lnv_atomic_load_u32`
+
+```c
+LNV_INLINE uint32_t lnv_atomic_load_u32(const LnvAtomicU32 *a, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_store_u32`
+
+```c
+LNV_INLINE void lnv_atomic_store_u32(LnvAtomicU32 *a, uint32_t value, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_exchange_u32`
+
+```c
+LNV_INLINE uint32_t lnv_atomic_exchange_u32(LnvAtomicU32 *a, uint32_t value, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_cas_u32`
+
+```c
+LNV_INLINE bool lnv_atomic_cas_u32(LnvAtomicU32 *a, uint32_t *expected, uint32_t desired, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_fetch_add_u32`
+
+```c
+LNV_INLINE uint32_t lnv_atomic_fetch_add_u32(LnvAtomicU32 *a, uint32_t v, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_fetch_sub_u32`
+
+```c
+LNV_INLINE uint32_t lnv_atomic_fetch_sub_u32(LnvAtomicU32 *a, uint32_t v, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_fetch_or_u32`
+
+```c
+LNV_INLINE uint32_t lnv_atomic_fetch_or_u32(LnvAtomicU32 *a, uint32_t v, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_fetch_and_u32`
+
+```c
+LNV_INLINE uint32_t lnv_atomic_fetch_and_u32(LnvAtomicU32 *a, uint32_t v, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_load_u64`
+
+```c
+LNV_INLINE uint64_t lnv_atomic_load_u64(const LnvAtomicU64 *a, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_store_u64`
+
+```c
+LNV_INLINE void lnv_atomic_store_u64(LnvAtomicU64 *a, uint64_t value, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_exchange_u64`
+
+```c
+LNV_INLINE uint64_t lnv_atomic_exchange_u64(LnvAtomicU64 *a, uint64_t value, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_cas_u64`
+
+```c
+LNV_INLINE bool lnv_atomic_cas_u64(LnvAtomicU64 *a, uint64_t *expected, uint64_t desired, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_fetch_add_u64`
+
+```c
+LNV_INLINE uint64_t lnv_atomic_fetch_add_u64(LnvAtomicU64 *a, uint64_t v, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_fetch_sub_u64`
+
+```c
+LNV_INLINE uint64_t lnv_atomic_fetch_sub_u64(LnvAtomicU64 *a, uint64_t v, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_load_ptr`
+
+```c
+LNV_INLINE void *lnv_atomic_load_ptr(const LnvAtomicPtr *a, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_store_ptr`
+
+```c
+LNV_INLINE void lnv_atomic_store_ptr(LnvAtomicPtr *a, void *value, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_exchange_ptr`
+
+```c
+LNV_INLINE void *lnv_atomic_exchange_ptr(LnvAtomicPtr *a, void *value, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_cas_ptr`
+
+```c
+LNV_INLINE bool lnv_atomic_cas_ptr(LnvAtomicPtr *a, void **expected, void *desired, LnvMemoryOrder o)
+;
+```
+
+#### `lnv_atomic_thread_fence`
+
+```c
+LNV_INLINE void lnv_atomic_thread_fence(LnvMemoryOrder o)
+;
+```
+
+#### `lnv_cpu_relax`
+
+```c
+LNV_INLINE void lnv_cpu_relax(void)
+;
+```
+
+## `lunivect/core/base.h`
+
+Lunivect Core - basic types, result codes, assertions, version.
+SPDX-License-Identifier: MIT
+
+```c
+#define LNV_VERSION_MAJOR 0
+#define LNV_VERSION_MINOR 1
+#define LNV_VERSION_PATCH 0
+```
+
+---- Version ------------------------------------------------------------
+
+```c
+#define LNV_VERSION LNV_MAKE_VERSION(LNV_VERSION_MAJOR, LNV_VERSION_MINOR, LNV_VERSION_PATCH)
+```
+
+#### `lnv_version`
+
+```c
+LNV_API uint32_t lnv_version(void);
+```
+
+Runtime library version, encoded like LNV_MAKE_VERSION. Compare with LNV_VERSION to
+detect a mismatch between headers and a dynamically linked library.
+@thread any-thread
+
+#### `lnv_build_info`
+
+```c
+LNV_API const char *lnv_build_info(void);
+```
+
+Human-readable build description: version, compiler, architecture, build type.
+@return Static string; never NULL.
+@thread any-thread
+
+#### `LnvResult`
+
+```c
+typedef int32_t LnvResult;
+```
+
+0 = success, negative = error. Positive values are reserved.
+
+#### `lnv_result_name`
+
+```c
+LNV_API const char *lnv_result_name(LnvResult result);
+```
+
+Symbolic name ("LNV_ERR_STALE_HANDLE"); "LNV_ERR_UNKNOWN" for unknown values. @thread any-thread
+
+#### `lnv_result_description`
+
+```c
+LNV_API const char *lnv_result_description(LnvResult result);
+```
+
+Short English description. @thread any-thread
+
+#### `LnvStr`
+
+```c
+typedef struct LnvStr {
+    const char *ptr;
+    size_t len;
+} LnvStr;
+```
+
+UTF-8 string view. Not necessarily NUL-terminated.
+
+#### `lnv_str_make`
+
+```c
+LNV_INLINE LnvStr lnv_str_make(const char *ptr, size_t len)
+;
+```
+
+#### `LnvPanicHandler`
+
+```c
+typedef void (*LnvPanicHandler)(const char *file, int line, const char *message, void *user);
+```
+
+#### `lnv_set_panic_handler`
+
+```c
+LNV_API void lnv_set_panic_handler(LnvPanicHandler handler, void *user);
+```
+
+Install a process-wide panic hook (e.g. to write a crash dump). This is the only
+process-wide mutable setting in Core; set it once during start-up.
+@thread any-thread
+
+#### `lnv_verify_arg_failed_`
+
+```c
+LNV_API LnvResult lnv_verify_arg_failed_(const char *file, int line, const char *expression);
+```
+
+Internal: reports a failed LNV_VERIFY_ARG and returns LNV_ERR_INVALID_ARGUMENT.
+
+## `lunivect/core/containers.h`
+
+Lunivect Core - containers: dynamic array, u64 hash map, lock-free queues.
+SPDX-License-Identifier: MIT
+
+LnvVec and LnvHashMapU64 are not synchronized. LnvSpscRing and LnvMpmcQueue are
+lock-free for their documented producer/consumer counts and are [realtime-safe] after
+initialization (no allocation, no locks).
+
+#### `LnvVec`
+
+```c
+typedef struct LnvVec {
+    void *data;
+    size_t count;
+    size_t capacity;
+    size_t elem_size;
+    size_t elem_align;
+    const LnvAllocator *allocator;
+} LnvVec;
+```
+
+---- Dynamic array (type-erased) ------------------------------------------------
+
+#### `lnv_vec_init`
+
+```c
+LNV_API void lnv_vec_init(LnvVec *v, const LnvAllocator *allocator, size_t elem_size, size_t elem_align);
+```
+
+@param allocator NULL = default allocator. elem_align must be a power of two.
+
+#### `lnv_vec_destroy`
+
+```c
+LNV_API void lnv_vec_destroy(LnvVec *v);
+```
+
+#### `lnv_vec_reserve`
+
+```c
+LNV_API LnvResult lnv_vec_reserve(LnvVec *v, size_t min_capacity);
+```
+
+#### `lnv_vec_resize`
+
+```c
+LNV_API LnvResult lnv_vec_resize(LnvVec *v, size_t count);
+```
+
+Grow (new elements zeroed) or shrink to `count`.
+
+#### `lnv_vec_push`
+
+```c
+LNV_API LnvResult lnv_vec_push(LnvVec *v, const void *elem);
+```
+
+#### `lnv_vec_push_n`
+
+```c
+LNV_API LnvResult lnv_vec_push_n(LnvVec *v, const void *elems, size_t n);
+```
+
+#### `lnv_vec_emplace`
+
+```c
+LNV_API LnvResult lnv_vec_emplace(LnvVec *v, void **out_elem);
+```
+
+Append a zeroed element and return a pointer to it via out_elem.
+
+#### `lnv_vec_insert`
+
+```c
+LNV_API LnvResult lnv_vec_insert(LnvVec *v, size_t index, const void *elem);
+```
+
+#### `lnv_vec_remove`
+
+```c
+LNV_API void lnv_vec_remove(LnvVec *v, size_t index);
+```
+
+Order-preserving removal.
+
+#### `lnv_vec_swap_remove`
+
+```c
+LNV_API void lnv_vec_swap_remove(LnvVec *v, size_t index);
+```
+
+O(1) removal; moves the last element into `index`.
+
+#### `lnv_vec_pop`
+
+```c
+LNV_API bool lnv_vec_pop(LnvVec *v, void *out_elem);
+```
+
+@return false if empty. out_elem may be NULL.
+
+#### `lnv_vec_clear`
+
+```c
+LNV_API void lnv_vec_clear(LnvVec *v);
+```
+
+#### `lnv_vec_at`
+
+```c
+LNV_INLINE void *lnv_vec_at(const LnvVec *v, size_t index)
+;
+```
+
+#### `LnvHashMapU64`
+
+```c
+typedef struct LnvHashMapU64 {
+    uint64_t *keys_;
+    uint64_t *values_;
+    uint32_t *dist_;     /* 0 = empty, otherwise probe distance + 1 (32-bit: can never overflow) */
+    size_t capacity_;    /* power of two or 0 */
+    size_t count_;
+    const LnvAllocator *allocator;
+} LnvHashMapU64;
+```
+
+---- Hash map: uint64 -> uint64 (Robin Hood, backward-shift deletion) -----------
+
+#### `lnv_hashmap_u64_init`
+
+```c
+LNV_API void lnv_hashmap_u64_init(LnvHashMapU64 *m, const LnvAllocator *allocator);
+```
+
+#### `lnv_hashmap_u64_destroy`
+
+```c
+LNV_API void lnv_hashmap_u64_destroy(LnvHashMapU64 *m);
+```
+
+#### `lnv_hashmap_u64_clear`
+
+```c
+LNV_API void lnv_hashmap_u64_clear(LnvHashMapU64 *m);
+```
+
+#### `lnv_hashmap_u64_reserve`
+
+```c
+LNV_API LnvResult lnv_hashmap_u64_reserve(LnvHashMapU64 *m, size_t count);
+```
+
+#### `lnv_hashmap_u64_set`
+
+```c
+LNV_API LnvResult lnv_hashmap_u64_set(LnvHashMapU64 *m, uint64_t key, uint64_t value);
+```
+
+Insert or overwrite. On LNV_ERR_OUT_OF_MEMORY the map is unchanged.
+
+#### `lnv_hashmap_u64_get`
+
+```c
+LNV_API bool lnv_hashmap_u64_get(const LnvHashMapU64 *m, uint64_t key, uint64_t *out_value);
+```
+
+#### `lnv_hashmap_u64_remove`
+
+```c
+LNV_API bool lnv_hashmap_u64_remove(LnvHashMapU64 *m, uint64_t key, uint64_t *out_value);
+```
+
+#### `lnv_hashmap_u64_count`
+
+```c
+LNV_API size_t lnv_hashmap_u64_count(const LnvHashMapU64 *m);
+```
+
+#### `lnv_hashmap_u64_next`
+
+```c
+LNV_API bool lnv_hashmap_u64_next(const LnvHashMapU64 *m, size_t *cursor, uint64_t *out_key, uint64_t *out_value);
+```
+
+Iterate; start with *cursor = 0. Do not modify the map while iterating.
+
+#### `LnvSpscRing`
+
+```c
+typedef struct LnvSpscRing {
+    LnvAtomicU64 head_;                           /* consumer position */
+    unsigned char pad0_[LNV_CACHE_LINE - sizeof(LnvAtomicU64)];
+    LnvAtomicU64 tail_;                           /* producer position */
+    unsigned char pad1_[LNV_CACHE_LINE - sizeof(LnvAtomicU64)];
+    unsigned char *buffer_;
+    size_t elem_size_;
+    size_t mask_;
+    const LnvAllocator *allocator;
+} LnvSpscRing;
+```
+
+---- Single-producer single-consumer ring (fixed element size) -----------------
+
+#### `lnv_spsc_ring_init`
+
+```c
+LNV_API LnvResult lnv_spsc_ring_init(LnvSpscRing *r, const LnvAllocator *allocator, size_t elem_size, size_t capacity);
+```
+
+@param capacity Rounded up to a power of two.
+
+#### `lnv_spsc_ring_destroy`
+
+```c
+LNV_API void lnv_spsc_ring_destroy(LnvSpscRing *r);
+```
+
+#### `lnv_spsc_ring_push`
+
+```c
+LNV_API bool lnv_spsc_ring_push(LnvSpscRing *r, const void *elem);
+```
+
+Producer only. @return false if full. [realtime-safe]
+
+#### `lnv_spsc_ring_pop`
+
+```c
+LNV_API bool lnv_spsc_ring_pop(LnvSpscRing *r, void *out_elem);
+```
+
+Consumer only. @return false if empty. [realtime-safe]
+
+#### `lnv_spsc_ring_count`
+
+```c
+LNV_API size_t lnv_spsc_ring_count(LnvSpscRing *r);
+```
+
+Approximate number of queued elements.
+
+#### `lnv_spsc_ring_capacity`
+
+```c
+LNV_API size_t lnv_spsc_ring_capacity(const LnvSpscRing *r);
+```
+
+#### `LnvMpmcQueue`
+
+```c
+typedef struct LnvMpmcQueue {
+    LnvAtomicU64 enqueue_pos_;
+    unsigned char pad0_[LNV_CACHE_LINE - sizeof(LnvAtomicU64)];
+    LnvAtomicU64 dequeue_pos_;
+    unsigned char pad1_[LNV_CACHE_LINE - sizeof(LnvAtomicU64)];
+    unsigned char *cells_;
+    size_t cell_stride_;
+    size_t elem_size_;
+    size_t mask_;
+    const LnvAllocator *allocator;
+} LnvMpmcQueue;
+```
+
+---- Bounded multi-producer multi-consumer queue (D. Vyukov's algorithm) -------
+
+#### `lnv_mpmc_queue_init`
+
+```c
+LNV_API LnvResult lnv_mpmc_queue_init(LnvMpmcQueue *q, const LnvAllocator *allocator, size_t elem_size, size_t capacity);
+```
+
+@param capacity Rounded up to a power of two, minimum 2.
+
+#### `lnv_mpmc_queue_destroy`
+
+```c
+LNV_API void lnv_mpmc_queue_destroy(LnvMpmcQueue *q);
+```
+
+#### `lnv_mpmc_queue_push`
+
+```c
+LNV_API bool lnv_mpmc_queue_push(LnvMpmcQueue *q, const void *elem);
+```
+
+@return false if full. [any-thread] [realtime-safe]
+
+#### `lnv_mpmc_queue_pop`
+
+```c
+LNV_API bool lnv_mpmc_queue_pop(LnvMpmcQueue *q, void *out_elem);
+```
+
+@return false if empty. [any-thread] [realtime-safe]
+
+## `lunivect/core/context.h`
+
+Lunivect Core - LnvContext, the root object of every Lunivect instance.
+SPDX-License-Identifier: MIT
+
+No mutable global state: everything hangs off a context (ADR-0007). Several contexts may
+coexist in one process. A context belongs to the thread that created it (owner thread);
+functions marked [any-thread] are the exception.
+
+#### `LnvContext`
+
+```c
+typedef struct LnvContext LnvContext;
+```
+
+```c
+#define LNV_CONTEXT_TRACK_ALLOCATIONS 0x1u  /* wrap the allocator; report leaks on destroy */
+#define LNV_CONTEXT_CHECK_THREAD 0x2u       /* owner-thread checks in API entry points (default in debug) */
+#define LNV_CONTEXT_PANIC_ON_LEAK 0x4u      /* panic in lnv_context_destroy if anything leaked */
+#define LNV_CONTEXT_JOB_THREADS 0x8u        /* start a worker pool when `jobs` is NULL (App sets this) */
+```
+
+Context flags
+
+#### `LnvContextDesc`
+
+```c
+typedef struct LnvContextDesc {
+    uint32_t size;                    /* = sizeof(LnvContextDesc) */
+    const LnvAllocator *allocator;    /* NULL = default allocator; borrowed, must outlive the context */
+    const LnvLogSink *log;            /* NULL = default sink; borrowed */
+    const LnvFileSystem *fs;          /* NULL = native file system; borrowed */
+    uint32_t flags;
+    /* Host task system; borrowed, must outlive the context. NULL = a worker pool owned by the
+     * context if LNV_CONTEXT_JOB_THREADS is set, otherwise the inline executor (no threads). */
+    const LnvJobExecutor *jobs;
+    uint32_t job_threads;             /* worker count for the owned pool; 0 = default */
+} LnvContextDesc;
+```
+
+Descriptor. Fields may be added at the end; the library reads only the fields covered by
+`size`, so programs compiled against an older header keep working (API conventions §2.1).
+
+#### `lnv_context_desc_default`
+
+```c
+LNV_INLINE LnvContextDesc lnv_context_desc_default(void)
+;
+```
+
+Initialize a descriptor with defaults.
+
+#### `lnv_context_create`
+
+```c
+LNV_API LnvResult lnv_context_create(const LnvContextDesc *desc, LnvContext **out_ctx);
+```
+
+Create a context.
+@param desc NULL = defaults.
+@param out_ctx Receives the context; NULL on failure.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED (worker
+        threads requested but could not be started).
+@ownership Caller owns the context; destroy with lnv_context_destroy on the owner thread.
+@thread any-thread (the calling thread becomes the owner)
+
+#### `lnv_context_destroy`
+
+```c
+LNV_API void lnv_context_destroy(LnvContext *ctx);
+```
+
+Destroy a context. Precondition: every object created from it has been destroyed.
+Leaks are reported through the log sink (and panic with LNV_CONTEXT_PANIC_ON_LEAK).
+Accepts NULL.
+
+#### `lnv_context_allocator`
+
+```c
+LNV_API const LnvAllocator *lnv_context_allocator(const LnvContext *ctx);
+```
+
+Allocator to use for objects of this context (tracking wrapper if enabled). @thread any-thread
+
+#### `lnv_context_log_sink`
+
+```c
+LNV_API const LnvLogSink *lnv_context_log_sink(const LnvContext *ctx);
+```
+
+#### `lnv_context_file_system`
+
+```c
+LNV_API const LnvFileSystem *lnv_context_file_system(const LnvContext *ctx);
+```
+
+#### `lnv_context_flags`
+
+```c
+LNV_API uint32_t lnv_context_flags(const LnvContext *ctx);
+```
+
+#### `lnv_context_owner_thread`
+
+```c
+LNV_API uint64_t lnv_context_owner_thread(const LnvContext *ctx);
+```
+
+#### `lnv_context_jobs`
+
+```c
+LNV_API const LnvJobExecutor *lnv_context_jobs(const LnvContext *ctx);
+```
+
+Executor for background work of this context (host, owned pool or inline). Never NULL. @thread any-thread
+
+#### `lnv_context_check_thread`
+
+```c
+LNV_API LnvResult lnv_context_check_thread(const LnvContext *ctx);
+```
+
+@return LNV_OK on the owner thread (or when checks are disabled), LNV_ERR_WRONG_THREAD otherwise. @thread any-thread
+
+#### `lnv_context_fail`
+
+```c
+LNV_API LnvResult lnv_context_fail(const LnvContext *ctx, LnvResult result, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
+```
+
+Record a detailed error message for the calling thread and return `result`, so call
+sites can write `return lnv_context_fail(ctx, LNV_ERR_IO, "cannot open %s", path);`.
+The message is also logged at ERROR level. @thread any-thread
+
+#### `lnv_context_last_error`
+
+```c
+LNV_API const char *lnv_context_last_error(const LnvContext *ctx);
+```
+
+Last error message recorded on this thread for `ctx`; "" if none. Valid until the next error on this thread. @thread any-thread
+
+#### `lnv_context_clear_error`
+
+```c
+LNV_API void lnv_context_clear_error(const LnvContext *ctx);
+```
+
+#### `lnv_context_log`
+
+```c
+LNV_API void lnv_context_log(const LnvContext *ctx, LnvLogLevel level, const char *module, const char *file,
+                             int32_t line, const char *fmt, ...) LNV_PRINTF_FORMAT(6, 7);
+```
+
+Log through the context sink. @thread any-thread
+
+#### `lnv_context_object_created`
+
+```c
+LNV_API void lnv_context_object_created(LnvContext *ctx);
+```
+
+Child-object accounting used by modules: register on create, unregister on destroy.
+lnv_context_destroy reports a non-zero count as a leak. @thread any-thread
+
+#### `lnv_context_object_destroyed`
+
+```c
+LNV_API void lnv_context_object_destroyed(LnvContext *ctx);
+```
+
+#### `lnv_context_live_objects`
+
+```c
+LNV_API uint64_t lnv_context_live_objects(const LnvContext *ctx);
+```
+
+## `lunivect/core/diag.h`
+
+Lunivect Core - diagnostic counters.
+SPDX-License-Identifier: MIT
+
+Named 64-bit counters per context (draw calls, glyph cache misses, decoded frames, ...).
+Modules register their counters once; updating is one relaxed atomic operation and is safe
+on real-time threads. Inspect and the benchmark tools read them with lnv_diag_snapshot.
+
+```c
+#define LNV_DIAG_MAX_COUNTERS 128u
+#define LNV_DIAG_NAME_MAX 48u        /* bytes including the NUL terminator */
+```
+
+#### `LnvDiagCounter`
+
+```c
+typedef uint32_t LnvDiagCounter;
+```
+
+Counter id: index + 1. 0 is never a valid counter.
+
+#### `LnvDiagKind`
+
+```c
+typedef uint32_t LnvDiagKind;
+```
+
+```c
+#define LNV_DIAG_CUMULATIVE 0u   /* only grows (lnv_diag_counter_add); readers compute rates from deltas */
+#define LNV_DIAG_GAUGE 1u        /* current value (lnv_diag_counter_set), e.g. bytes in a cache */
+```
+
+#### `lnv_diag_counter_register`
+
+```c
+LNV_API LnvResult lnv_diag_counter_register(LnvContext *ctx, const char *name, LnvDiagKind kind,
+                                            LnvDiagCounter *out_counter);
+```
+
+Register a counter, or return the existing one with the same name.
+@param name "<module>.<what>", e.g. "gpu.draw_calls"; 1..LNV_DIAG_NAME_MAX-1 bytes of printable ASCII.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS (same name, different kind),
+        LNV_ERR_LIMIT_EXCEEDED (LNV_DIAG_MAX_COUNTERS reached).
+@thread any-thread
+
+#### `lnv_diag_counter_add`
+
+```c
+LNV_API void lnv_diag_counter_add(LnvContext *ctx, LnvDiagCounter counter, uint64_t amount);
+```
+
+Add to a counter. Invalid ids are ignored (asserted in debug builds). @thread any-thread [realtime-safe]
+
+#### `lnv_diag_counter_set`
+
+```c
+LNV_API void lnv_diag_counter_set(LnvContext *ctx, LnvDiagCounter counter, uint64_t value);
+```
+
+Set a gauge. @thread any-thread [realtime-safe]
+
+#### `lnv_diag_counter_get`
+
+```c
+LNV_API uint64_t lnv_diag_counter_get(const LnvContext *ctx, LnvDiagCounter counter);
+```
+
+Current value; 0 for invalid ids. @thread any-thread [realtime-safe]
+
+#### `LnvDiagSample`
+
+```c
+typedef struct LnvDiagSample {
+    const char *name;     /* valid for the lifetime of the context */
+    LnvDiagCounter counter;
+    LnvDiagKind kind;
+    uint64_t value;
+} LnvDiagSample;
+```
+
+#### `lnv_diag_snapshot`
+
+```c
+LNV_API size_t lnv_diag_snapshot(const LnvContext *ctx, LnvDiagSample *out, size_t capacity);
+```
+
+Copy up to `capacity` counters (in registration order) into `out`.
+Values are read one by one, not as an atomic snapshot of all counters.
+@return Number of registered counters (may exceed `capacity`).
+@thread any-thread
+
+## `lunivect/core/event.h`
+
+Lunivect Core - input and window events (RFC-0002).
+SPDX-License-Identifier: MIT
+
+Events live in Core because the UI module consumes them without depending on Platform
+(04-modules.md): the platform layer (or an embedding host) produces them, the UI reads them.
+
+Strings inside an event (text input, composition, dropped paths, dialog results) are owned by
+the producer: with Lunivect's platform layer they stay valid until the next
+lnv_platform_poll_event / lnv_platform_wait_event call on the same platform.
+Coordinates and sizes are in device-independent pixels (DIP) unless a field says otherwise.
+
+#### `LnvEventType`
+
+```c
+typedef uint32_t LnvEventType;
+```
+
+```c
+#define LNV_EVENT_NONE 0u
+```
+
+```c
+#define LNV_EVENT_QUIT_REQUESTED 0x100u      /* the user asked to quit (e.g. last window closed, Cmd+Q) */
+#define LNV_EVENT_TERMINATING 0x101u         /* the session ends; not cancellable */
+#define LNV_EVENT_THEME_CHANGED 0x102u       /* light/dark preference changed */
+```
+
+application
+
+```c
+#define LNV_EVENT_WINDOW_SHOWN 0x200u
+#define LNV_EVENT_WINDOW_HIDDEN 0x201u
+#define LNV_EVENT_WINDOW_EXPOSED 0x202u      /* contents must be redrawn */
+#define LNV_EVENT_WINDOW_MOVED 0x203u        /* x, y: position in DIP */
+#define LNV_EVENT_WINDOW_RESIZED 0x204u      /* width, height: new size in DIP; pixel_width/height too */
+#define LNV_EVENT_WINDOW_SCALE_CHANGED 0x205u /* scale: new content scale (pixels per DIP) */
+#define LNV_EVENT_WINDOW_MINIMIZED 0x206u
+#define LNV_EVENT_WINDOW_MAXIMIZED 0x207u
+#define LNV_EVENT_WINDOW_RESTORED 0x208u
+#define LNV_EVENT_WINDOW_FOCUS_GAINED 0x209u
+#define LNV_EVENT_WINDOW_FOCUS_LOST 0x20Au
+#define LNV_EVENT_WINDOW_CLOSE_REQUESTED 0x20Bu
+#define LNV_EVENT_WINDOW_ENTER_FULLSCREEN 0x20Cu
+#define LNV_EVENT_WINDOW_LEAVE_FULLSCREEN 0x20Du
+#define LNV_EVENT_WINDOW_POINTER_ENTER 0x20Eu
+#define LNV_EVENT_WINDOW_POINTER_LEAVE 0x20Fu
+```
+
+windows (window_id set; LnvWindowEventData)
+
+```c
+#define LNV_EVENT_KEY_DOWN 0x300u
+#define LNV_EVENT_KEY_UP 0x301u
+#define LNV_EVENT_TEXT_INPUT 0x302u          /* committed text (UTF-8) */
+#define LNV_EVENT_TEXT_EDITING 0x303u        /* input-method composition in progress */
+```
+
+keyboard and text (LnvKeyEventData, LnvTextEventData, LnvTextEditingEventData)
+
+```c
+#define LNV_EVENT_POINTER_DOWN 0x400u
+#define LNV_EVENT_POINTER_UP 0x401u
+#define LNV_EVENT_POINTER_MOVE 0x402u
+#define LNV_EVENT_POINTER_WHEEL 0x403u
+#define LNV_EVENT_POINTER_CANCEL 0x404u      /* a touch was taken over by the system */
+```
+
+pointers (LnvPointerEventData)
+
+```c
+#define LNV_EVENT_DROP_BEGIN 0x500u
+#define LNV_EVENT_DROP_FILE 0x501u           /* text: a file path (UTF-8) */
+#define LNV_EVENT_DROP_TEXT 0x502u           /* text: dropped text */
+#define LNV_EVENT_DROP_POSITION 0x503u       /* the drag moved over the window */
+#define LNV_EVENT_DROP_COMPLETE 0x504u
+```
+
+drag and drop onto a window (LnvDropEventData)
+
+```c
+#define LNV_EVENT_CLIPBOARD_CHANGED 0x600u
+#define LNV_EVENT_DISPLAYS_CHANGED 0x601u    /* a display was added, removed or changed */
+#define LNV_EVENT_FILE_DIALOG 0x602u         /* LnvFileDialogEventData */
+#define LNV_EVENT_GPU_DEVICE_LOST 0x700u     /* posted by App (RFC-0001) */
+#define LNV_EVENT_GPU_DEVICE_RESTORED 0x701u
+```
+
+other
+
+```c
+#define LNV_EVENT_USER 0x8000u
+```
+
+LNV_EVENT_USER and above: application-defined (LnvUserEventData)
+
+#### `LnvKeyMods`
+
+```c
+typedef uint32_t LnvKeyMods;
+```
+
+Key modifiers (bit mask)
+
+```c
+#define LNV_MOD_SHIFT 0x01u
+#define LNV_MOD_CTRL 0x02u
+#define LNV_MOD_ALT 0x04u
+#define LNV_MOD_SUPER 0x08u   /* Windows / Command key */
+#define LNV_MOD_CAPS 0x10u
+#define LNV_MOD_NUM 0x20u
+```
+
+#### `LnvKey`
+
+```c
+typedef uint32_t LnvKey;
+```
+
+Key codes. Character keys are their (lowercase) Unicode code point as laid out by the current
+keyboard layout; other keys are 0x40000000 | scancode. Scancodes are USB HID keyboard usages
+(physical key position, layout-independent). The scheme matches USB HID and SDL.
+
+```c
+#define LNV_KEY_UNKNOWN 0u
+#define LNV_KEY_RETURN 0x0Du
+#define LNV_KEY_ESCAPE 0x1Bu
+#define LNV_KEY_BACKSPACE 0x08u
+#define LNV_KEY_TAB 0x09u
+#define LNV_KEY_SPACE 0x20u
+#define LNV_KEY_DELETE 0x7Fu
+#define LNV_KEY_SCANCODE_MASK 0x40000000u
+#define LNV_SCANCODE_A 4u
+#define LNV_SCANCODE_Z 29u
+#define LNV_SCANCODE_RETURN 40u
+#define LNV_SCANCODE_ESCAPE 41u
+#define LNV_SCANCODE_BACKSPACE 42u
+#define LNV_SCANCODE_TAB 43u
+#define LNV_SCANCODE_SPACE 44u
+#define LNV_SCANCODE_F1 58u
+#define LNV_SCANCODE_F12 69u
+#define LNV_SCANCODE_INSERT 73u
+#define LNV_SCANCODE_HOME 74u
+#define LNV_SCANCODE_PAGEUP 75u
+#define LNV_SCANCODE_DELETE 76u
+#define LNV_SCANCODE_END 77u
+#define LNV_SCANCODE_PAGEDOWN 78u
+#define LNV_SCANCODE_RIGHT 79u
+#define LNV_SCANCODE_LEFT 80u
+#define LNV_SCANCODE_DOWN 81u
+#define LNV_SCANCODE_UP 82u
+#define LNV_SCANCODE_LCTRL 224u
+#define LNV_SCANCODE_LSHIFT 225u
+#define LNV_SCANCODE_LALT 226u
+#define LNV_SCANCODE_LSUPER 227u
+#define LNV_SCANCODE_RCTRL 228u
+#define LNV_SCANCODE_RSHIFT 229u
+#define LNV_SCANCODE_RALT 230u
+#define LNV_SCANCODE_RSUPER 231u
+#define LNV_KEY_F1 LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F1)
+#define LNV_KEY_INSERT LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_INSERT)
+#define LNV_KEY_HOME LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_HOME)
+#define LNV_KEY_PAGEUP LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_PAGEUP)
+#define LNV_KEY_END LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_END)
+#define LNV_KEY_PAGEDOWN LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_PAGEDOWN)
+#define LNV_KEY_RIGHT LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_RIGHT)
+#define LNV_KEY_LEFT LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_LEFT)
+#define LNV_KEY_DOWN LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_DOWN)
+#define LNV_KEY_UP LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_UP)
+```
+
+#### `LnvKeyEventData`
+
+```c
+typedef struct LnvKeyEventData {
+    LnvKey key;
+    uint32_t scancode;
+    LnvKeyMods mods;
+    bool repeat;                  /* auto-repeat of a held key */
+} LnvKeyEventData;
+```
+
+#### `LnvTextEventData`
+
+```c
+typedef struct LnvTextEventData {
+    const char *text;             /* UTF-8, NUL-terminated; see the lifetime note above */
+} LnvTextEventData;
+```
+
+#### `LnvTextEditingEventData`
+
+```c
+typedef struct LnvTextEditingEventData {
+    const char *text;             /* the composition string (UTF-8) */
+    int32_t cursor;               /* byte offset of the caret in `text`; -1 = unknown */
+    int32_t selection_length;     /* bytes selected after the caret; 0 = none */
+} LnvTextEditingEventData;
+```
+
+#### `LnvPointerType`
+
+```c
+typedef uint32_t LnvPointerType;
+```
+
+```c
+#define LNV_POINTER_MOUSE 0u
+#define LNV_POINTER_TOUCH 1u
+#define LNV_POINTER_PEN 2u
+```
+
+#### `LnvPointerButton`
+
+```c
+typedef uint32_t LnvPointerButton;
+```
+
+```c
+#define LNV_BUTTON_NONE 0u
+#define LNV_BUTTON_LEFT 1u
+#define LNV_BUTTON_MIDDLE 2u
+#define LNV_BUTTON_RIGHT 3u
+#define LNV_BUTTON_X1 4u
+#define LNV_BUTTON_X2 5u
+```
+
+#### `LnvPointerEventData`
+
+```c
+typedef struct LnvPointerEventData {
+    LnvPointerType pointer_type;
+    uint64_t pointer_id;          /* touch finger / pen id; 0 for the mouse */
+    float x, y;                   /* position in the window, DIP */
+    LnvPointerButton button;      /* DOWN/UP: the button that changed */
+    uint32_t buttons;             /* buttons held after the event (LNV_BUTTON_MASK bits) */
+    uint32_t clicks;              /* DOWN/UP: 1 single, 2 double, ... */
+    float wheel_x, wheel_y;       /* WHEEL: scroll amount, positive = right / away from the user */
+    float pressure;               /* 0..1; 1 for buttons without pressure */
+    LnvKeyMods mods;
+} LnvPointerEventData;
+```
+
+#### `LnvWindowEventData`
+
+```c
+typedef struct LnvWindowEventData {
+    int32_t x, y;                 /* MOVED */
+    int32_t width, height;        /* RESIZED: DIP */
+    int32_t pixel_width, pixel_height;   /* RESIZED: pixels */
+    float scale;                  /* SCALE_CHANGED (and RESIZED): pixels per DIP */
+} LnvWindowEventData;
+```
+
+#### `LnvDropEventData`
+
+```c
+typedef struct LnvDropEventData {
+    const char *text;             /* DROP_FILE: path; DROP_TEXT: text; else NULL */
+    float x, y;                   /* position in the window, DIP */
+} LnvDropEventData;
+```
+
+#### `LnvFileDialogEventData`
+
+```c
+typedef struct LnvFileDialogEventData {
+    uint64_t request_id;          /* the id given to lnv_platform_show_file_dialog */
+    const char *const *paths;     /* chosen paths (UTF-8); NULL when cancelled */
+    uint32_t path_count;
+    int32_t filter;               /* index of the filter the user picked; -1 = none/unknown */
+    LnvResult result;             /* LNV_OK (also when cancelled), or why the dialog failed */
+} LnvFileDialogEventData;
+```
+
+#### `LnvUserEventData`
+
+```c
+typedef struct LnvUserEventData {
+    int32_t code;
+    void *data1, *data2;
+} LnvUserEventData;
+```
+
+#### `LnvEvent`
+
+```c
+typedef struct LnvEvent {
+    LnvEventType type;
+    uint32_t window_id;           /* 0 = not tied to a window */
+    int64_t timestamp_ns;         /* lnv_time_now_ns clock; source declared by the platform backend */
+    union {
+        LnvKeyEventData key;
+        LnvTextEventData text;
+        LnvTextEditingEventData editing;
+        LnvPointerEventData pointer;
+        LnvWindowEventData window;
+        LnvDropEventData drop;
+        LnvFileDialogEventData dialog;
+        LnvUserEventData user;
+    } u;
+} LnvEvent;
+```
+
+#### `lnv_event_type_name`
+
+```c
+LNV_API const char *lnv_event_type_name(LnvEventType type);
+```
+
+Name of an event type for logs ("KEY_DOWN", "USER", ...); "UNKNOWN" otherwise. @thread any-thread
+
+## `lunivect/core/fs.h`
+
+Lunivect Core - file system abstraction and path safety.
+SPDX-License-Identifier: MIT
+
+Paths are UTF-8 with '/' separators. Resource paths (res://) are relative paths that are
+normalized and must never escape their root (docs/security/01-threat-model.md T3, T8).
+
+```c
+#define LNV_PATH_MAX_BYTES 1024u
+#define LNV_PATH_MAX_SEGMENTS 128u
+```
+
+#### `lnv_path_normalize`
+
+```c
+LNV_API LnvResult lnv_path_normalize(const char *path, size_t len, char *out, size_t out_cap, size_t *out_len);
+```
+
+Normalize an untrusted relative path:
+ - removes "." and empty segments, resolves ".." (escaping above the root is rejected);
+ - rejects absolute paths, drive letters, backslashes, control characters, the characters
+   : * ? " < > |, segments ending in '.' or ' ', Windows device names (CON, NUL, COM1, ...),
+   invalid UTF-8, and inputs longer than LNV_PATH_MAX_BYTES or LNV_PATH_MAX_SEGMENTS.
+The output is never longer than the input, never starts with '/', and contains no "..".
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (malformed), LNV_ERR_ACCESS_DENIED (escapes root),
+        LNV_ERR_LIMIT_EXCEEDED (too long, or out_cap too small).
+
+#### `lnv_res_uri_to_path`
+
+```c
+LNV_API LnvResult lnv_res_uri_to_path(const char *uri, size_t len, char *out, size_t out_cap, size_t *out_len);
+```
+
+Parse "res://<relative path>" into a normalized relative path (same rules as above).
+
+#### `LnvFile`
+
+```c
+typedef struct LnvFile LnvFile;
+```
+
+---- File system interface ----------------------------------------------------------
+
+#### `LnvFileSystem`
+
+```c
+typedef struct LnvFileSystem {
+    LnvResult (*open_read)(void *user, const char *path, LnvFile **out_file);
+    LnvResult (*read)(void *user, LnvFile *file, void *dst, size_t size, size_t *out_read);
+    LnvResult (*size)(void *user, LnvFile *file, uint64_t *out_size);
+    void (*close)(void *user, LnvFile *file);
+    void *user;
+    /* Optional, both NULL when unsupported. Map the whole open file read-only; the mapping
+     * stays valid after close() until unmap(). An empty file yields *out_data == NULL. */
+    LnvResult (*map)(void *user, LnvFile *file, const void **out_data, uint64_t *out_size);
+    void (*unmap)(void *user, const void *data, uint64_t size);
+} LnvFileSystem;
+```
+
+#### `lnv_native_file_system`
+
+```c
+LNV_API const LnvFileSystem *lnv_native_file_system(void);
+```
+
+Native file system: `path` is a native UTF-8 path (absolute or relative to the CWD). Supports map.
+
+#### `LnvDirFileSystem`
+
+```c
+typedef struct LnvDirFileSystem {
+    LnvFileSystem iface;
+    char root_[LNV_PATH_MAX_BYTES];
+    size_t root_len_;
+} LnvDirFileSystem;
+```
+
+File system rooted at a directory: paths are normalized relative paths inside the root.
+Names are case-sensitive on every platform: on Windows a request whose spelling differs from
+the name on disk (case, 8.3 short name, or a path through a link inside the root) fails with
+LNV_ERR_NOT_FOUND, as it would on Linux and Android. Supports map.
+
+#### `lnv_dir_file_system_init`
+
+```c
+LNV_API LnvResult lnv_dir_file_system_init(LnvDirFileSystem *fs, const char *root);
+```
+
+@param root Native directory path (UTF-8). Does not check that it exists.
+
+```c
+#define LNV_FS_VIEW_MAP 0x1u   /* map the file if the file system supports it, else copy */
+```
+
+---- Whole-file views -------------------------------------------------------------------
+
+#### `LnvFileView`
+
+```c
+typedef struct LnvFileView {
+    const void *data;               /* never NULL on success; NUL-terminated only for copies */
+    size_t size;
+    const LnvFileSystem *fs_;
+    const LnvAllocator *allocator_;
+    bool mapped_;
+} LnvFileView;
+```
+
+#### `lnv_fs_view_open`
+
+```c
+LNV_API LnvResult lnv_fs_view_open(const LnvFileSystem *fs, const char *path, uint32_t flags,
+                                   const LnvAllocator *allocator, size_t max_size, LnvFileView *out_view);
+```
+
+Open a read-only view of a whole file: a memory mapping with LNV_FS_VIEW_MAP where supported,
+otherwise a heap copy from `allocator` (NULL = default).
+Mapping caveat: if another process truncates a mapped file, touching the view faults (SIGBUS,
+EXCEPTION_IN_PAGE_ERROR). Map only files the application controls, such as installed resources;
+read user documents and shared locations without LNV_FS_VIEW_MAP.
+@param max_size Files larger than this fail with LNV_ERR_LIMIT_EXCEEDED.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED,
+        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
+@ownership Release with lnv_fs_view_close; `fs` must outlive the view.
+
+#### `lnv_fs_view_close`
+
+```c
+LNV_API void lnv_fs_view_close(LnvFileView *view);
+```
+
+Release a view; resets it to empty. Accepts a zeroed view.
+
+#### `lnv_fs_read_all`
+
+```c
+LNV_API LnvResult lnv_fs_read_all(const LnvFileSystem *fs, const char *path, const LnvAllocator *allocator,
+                                  size_t max_size, void **out_data, size_t *out_size);
+```
+
+Read a whole file. The buffer is allocated from `allocator` with one extra NUL byte
+(not counted in *out_size); free it with lnv_free(allocator, data, size + 1, 1).
+@param max_size Files larger than this fail with LNV_ERR_LIMIT_EXCEEDED.
+@return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_IO, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_INVALID_ARGUMENT.
+
+## `lunivect/core/job.h`
+
+Lunivect Core - jobs: a small executor interface the host can replace, a default
+worker-thread pool and an inline (single-thread) executor.
+SPDX-License-Identifier: MIT
+
+Design (docs/architecture/06-core.md §8, 08-threading.md):
+ - A job lives in caller-owned storage (LnvJob), so submitting never allocates and never
+   fails for lack of queue space.
+ - Completion is tracked with an LnvJobGroup counter, not per-job handles.
+ - An executor is a plain function table. Hosts with their own task system implement
+   `submit` by scheduling a task that calls lnv_job_run(job).
+ - Nothing in Lunivect requires worker threads: with the inline executor every job runs
+   on the submitting thread (Embedded mode default).
+
+#### `LnvJobPriority`
+
+```c
+typedef uint32_t LnvJobPriority;
+```
+
+```c
+#define LNV_JOB_PRIORITY_HIGH 0u     /* e.g. work the next frame waits for */
+#define LNV_JOB_PRIORITY_NORMAL 1u
+#define LNV_JOB_PRIORITY_LOW 2u      /* e.g. prefetching; may starve while higher work is queued */
+#define LNV_JOB_PRIORITY_COUNT 3u
+```
+
+#### `LnvJobFn`
+
+```c
+typedef void (*LnvJobFn)(void *user);
+```
+
+#### `LnvJobGroup`
+
+```c
+typedef struct LnvJobGroup {
+    LnvAtomicU32 pending_;     /* jobs submitted and not yet finished */
+    LnvAtomicU32 finishing_;   /* jobs between "fn returned" and "done touching the group" */
+    LnvAtomicU32 waiters_;
+    LnvMutex mutex_;
+    LnvCondVar cond_;
+} LnvJobGroup;
+```
+
+Completion counter for a set of jobs, in caller storage. Initialize with lnv_job_group_init;
+a group can be reused for any number of submit/wait rounds.
+
+#### `LnvJob`
+
+```c
+typedef struct LnvJob {
+    LnvJobFn fn;
+    void *user;
+    LnvJobPriority priority;
+    LnvJobGroup *group;        /* set by lnv_job_submit; NULL = nobody waits for this job */
+    struct LnvJob *next_;      /* reserved for the executor (intrusive queue link) */
+} LnvJob;
+```
+
+One unit of work in caller-owned storage. Set `fn`, `user` and `priority` (lnv_job_make);
+lnv_job_submit sets `group`. The record must stay valid until its function starts; Lunivect
+does not touch it afterwards, so `fn` may release or reuse it.
+
+#### `lnv_job_make`
+
+```c
+LNV_INLINE LnvJob lnv_job_make(LnvJobFn fn, void *user, LnvJobPriority priority)
+;
+```
+
+#### `LnvJobExecutor`
+
+```c
+typedef struct LnvJobExecutor {
+    LnvResult (*submit)(void *self, LnvJob *jobs, size_t count);
+    bool (*help)(void *self);
+    uint32_t concurrency;
+    void *self;
+} LnvJobExecutor;
+```
+
+Executor interface. Implementations:
+ - `submit` takes `count` jobs stored contiguously at `jobs`, all or nothing: on LNV_OK it must
+   eventually call lnv_job_run on each job exactly once (on any thread, in any order, possibly
+   before submit returns); on failure it must not run any of them.
+ - `help` (optional, may be NULL) runs at most one queued job on the calling thread and
+   returns true if it ran one. Waiting threads use it instead of sleeping.
+ - `concurrency` is the number of threads that may run jobs at the same time (>= 1).
+@thread any-thread for all members
+
+#### `lnv_job_group_init`
+
+```c
+LNV_API LnvResult lnv_job_group_init(LnvJobGroup *group);
+```
+
+@return LNV_OK or LNV_ERR_OUT_OF_MEMORY. @thread any-thread
+
+#### `lnv_job_group_destroy`
+
+```c
+LNV_API void lnv_job_group_destroy(LnvJobGroup *group);
+```
+
+Precondition: no job of this group is pending (wait first). Accepts NULL.
+
+#### `lnv_job_group_done`
+
+```c
+LNV_API bool lnv_job_group_done(LnvJobGroup *group);
+```
+
+True if every job submitted with this group has finished. @thread any-thread
+
+#### `lnv_job_group_wait`
+
+```c
+LNV_API void lnv_job_group_wait(LnvJobGroup *group, const LnvJobExecutor *executor);
+```
+
+Block until every job submitted with `group` has finished. While waiting, the calling thread
+runs queued jobs through `executor->help` when available.
+Must not be called from a job of the same group on an executor without `help` and with
+concurrency 1 (it would wait for itself). The UI thread should not block here (08-threading §1).
+@thread any-thread
+
+#### `lnv_job_submit`
+
+```c
+LNV_API LnvResult lnv_job_submit(const LnvJobExecutor *executor, LnvJobGroup *group, LnvJob *jobs, size_t count);
+```
+
+Submit `count` jobs stored contiguously at `jobs` and attach them to `group` (may be NULL).
+@return LNV_OK; LNV_ERR_INVALID_ARGUMENT; otherwise the executor's error, in which case no job runs
+        and the group is unchanged.
+@thread any-thread
+
+#### `lnv_job_run`
+
+```c
+LNV_API void lnv_job_run(LnvJob *job);
+```
+
+For executor implementations: run `job` and signal its group. Call exactly once per job.
+
+#### `lnv_job_inline_executor`
+
+```c
+LNV_API const LnvJobExecutor *lnv_job_inline_executor(void);
+```
+
+Executor that runs each job inside submit, in order, on the calling thread. Concurrency 1.
+
+#### `LnvJobPool`
+
+```c
+typedef struct LnvJobPool LnvJobPool;
+```
+
+---- Default executor: a fixed pool of worker threads ----------------------------------
+
+#### `LnvJobPoolDesc`
+
+```c
+typedef struct LnvJobPoolDesc {
+    uint32_t size;                    /* = sizeof(LnvJobPoolDesc) */
+    const LnvAllocator *allocator;    /* NULL = default allocator; borrowed, must outlive the pool */
+    uint32_t thread_count;            /* 0 = lnv_job_pool_default_thread_count() */
+    LnvThreadPriority priority;       /* hint applied to each worker (best effort); default LOW */
+    const char *name;                 /* worker debug-name prefix; NULL = "lnv-worker" */
+} LnvJobPoolDesc;
+```
+
+#### `lnv_job_pool_desc_default`
+
+```c
+LNV_INLINE LnvJobPoolDesc lnv_job_pool_desc_default(void)
+;
+```
+
+```c
+#define LNV_JOB_POOL_MAX_THREADS 256u
+```
+
+Upper bound on worker threads per pool.
+
+#### `lnv_job_pool_default_thread_count`
+
+```c
+LNV_API uint32_t lnv_job_pool_default_thread_count(void);
+```
+
+min(physical cores - 1, 4), at least 1 (08-threading.md §6). Uses logical cores if physical is unknown.
+
+#### `lnv_job_pool_create`
+
+```c
+LNV_API LnvResult lnv_job_pool_create(const LnvJobPoolDesc *desc, LnvJobPool **out_pool);
+```
+
+Start a worker pool.
+@param desc NULL = defaults.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (thread_count > LNV_JOB_POOL_MAX_THREADS),
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED (threads could not be started).
+@ownership Caller owns the pool; destroy with lnv_job_pool_destroy.
+@thread any-thread
+
+#### `lnv_job_pool_destroy`
+
+```c
+LNV_API void lnv_job_pool_destroy(LnvJobPool *pool);
+```
+
+Run every job still queued (including jobs those jobs submit), then stop and join the workers.
+Precondition: no thread outside the pool submits concurrently. Accepts NULL.
+
+#### `lnv_job_pool_executor`
+
+```c
+LNV_API const LnvJobExecutor *lnv_job_pool_executor(LnvJobPool *pool);
+```
+
+The pool's executor; valid until the pool is destroyed. @thread any-thread
+
+#### `LnvJobRangeFn`
+
+```c
+typedef void (*LnvJobRangeFn)(void *user, size_t begin, size_t end);
+```
+
+---- Parallel loop -----------------------------------------------------------------------
+
+#### `lnv_job_parallel_for`
+
+```c
+LNV_API LnvResult lnv_job_parallel_for(const LnvJobExecutor *executor, size_t count, size_t grain,
+                                       LnvJobRangeFn fn, void *user);
+```
+
+Call fn(user, begin, end) over disjoint ranges covering [0, count), each at most `grain` long
+(0 = choose automatically), using the executor's threads and the calling thread, and return when
+all ranges are done. Uses at most LNV_JOB_PARALLEL_MAX_JOBS job records on the stack.
+If the executor rejects the jobs (or the group cannot be created), the calling thread processes
+every range itself.
+@return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
+@thread any-thread (blocks)
+
+```c
+#define LNV_JOB_PARALLEL_MAX_JOBS 64u
+```
+
+## `lunivect/core/log.h`
+
+Lunivect Core - structured logging.
+SPDX-License-Identifier: MIT
+
+Not for real-time threads: formatting happens on the calling thread (see 08-threading.md).
+
+#### `LnvLogLevel`
+
+```c
+typedef uint32_t LnvLogLevel;
+```
+
+```c
+#define LNV_LOG_TRACE 0u
+#define LNV_LOG_DEBUG 1u
+#define LNV_LOG_INFO 2u
+#define LNV_LOG_WARN 3u
+#define LNV_LOG_ERROR 4u
+#define LNV_LOG_FATAL 5u
+#define LNV_LOG_OFF 6u
+```
+
+```c
+#define LNV_LOG_MAX_MESSAGE 1024u
+```
+
+Maximum formatted message length in bytes; longer messages are truncated (flagged).
+
+#### `LnvLogRecord`
+
+```c
+typedef struct LnvLogRecord {
+    LnvLogLevel level;
+    const char *module;     /* e.g. "core", "gpu"; never NULL */
+    const char *message;    /* NUL-terminated UTF-8 */
+    size_t message_len;
+    bool truncated;
+    const char *file;       /* may be NULL */
+    int32_t line;
+    uint64_t thread_id;
+    int64_t timestamp_ns;   /* lnv_time_now_ns() */
+} LnvLogRecord;
+```
+
+#### `LnvLogSink`
+
+```c
+typedef struct LnvLogSink {
+    void (*write)(void *user, const LnvLogRecord *record);
+    void *user;
+    LnvLogLevel min_level;   /* records below this level are discarded before formatting */
+} LnvLogSink;
+```
+
+A sink receives records. `write` must be thread-safe if the sink is shared across threads.
+
+#### `lnv_log_default_sink`
+
+```c
+LNV_API const LnvLogSink *lnv_log_default_sink(void);
+```
+
+Default sink: writes "[level] module: message" to stderr under a lock; min level WARN in
+ release builds, DEBUG in debug builds. @thread any-thread
+
+#### `lnv_log_level_name`
+
+```c
+LNV_API const char *lnv_log_level_name(LnvLogLevel level);
+```
+
+#### `lnv_log_write`
+
+```c
+LNV_API void lnv_log_write(const LnvLogSink *sink, LnvLogLevel level, const char *module, const char *file,
+                           int32_t line, const char *fmt, ...) LNV_PRINTF_FORMAT(6, 7);
+```
+
+#### `lnv_log_writev`
+
+```c
+LNV_API void lnv_log_writev(const LnvLogSink *sink, LnvLogLevel level, const char *module, const char *file,
+                            int32_t line, const char *fmt, va_list args) LNV_PRINTF_FORMAT(6, 0);
+```
+
+#### `LnvLogEvent`
+
+```c
+typedef struct LnvLogEvent {
+    int64_t timestamp_ns;   /* lnv_time_now_ns() at push */
+    uint32_t code;          /* meaning defined by the ring's owner */
+    LnvLogLevel level;
+    int64_t args[3];
+} LnvLogEvent;
+```
+
+---- Event rings for real-time threads -----------------------------------------------
+A real-time thread (audio) must not format, lock or allocate. It owns an LnvLogRing and
+pushes fixed-size events (a code plus three integers); a non-real-time thread drains the
+ring and formats the events. One ring per producing thread (single producer, single consumer).
+Nothing is lost silently: an event that does not fit is counted and the count is reported
+on the next drain.
+
+#### `LnvLogRing`
+
+```c
+typedef struct LnvLogRing {
+    LnvSpscRing ring_;
+    LnvAtomicU64 dropped_;
+    const char *module;     /* used when flushing to a sink */
+} LnvLogRing;
+```
+
+#### `lnv_log_ring_init`
+
+```c
+LNV_API LnvResult lnv_log_ring_init(LnvLogRing *ring, const LnvAllocator *allocator, size_t capacity, const char *module);
+```
+
+@param capacity Events; rounded up to a power of two.
+@param module   Module name for flushed records; must outlive the ring; NULL = "app".
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY.
+
+#### `lnv_log_ring_destroy`
+
+```c
+LNV_API void lnv_log_ring_destroy(LnvLogRing *ring);
+```
+
+#### `lnv_log_ring_push`
+
+```c
+LNV_API bool lnv_log_ring_push(LnvLogRing *ring, LnvLogLevel level, uint32_t code, int64_t a0, int64_t a1, int64_t a2);
+```
+
+Producer side. @return false if the ring was full (the event is counted as dropped). [realtime-safe]
+
+#### `lnv_log_ring_drain`
+
+```c
+LNV_API size_t lnv_log_ring_drain(LnvLogRing *ring, void (*fn)(void *user, const LnvLogEvent *event), void *user,
+                                  uint64_t *out_dropped);
+```
+
+Consumer side: pass every queued event to fn in push order.
+@param out_dropped Optional: events dropped since the previous drain.
+@return Number of events passed to fn.
+
+#### `lnv_log_ring_flush`
+
+```c
+LNV_API size_t lnv_log_ring_flush(LnvLogRing *ring, const LnvLogSink *sink,
+                                  const char *(*code_name)(void *user, uint32_t code), void *user);
+```
+
+Consumer side: drain into a log sink as "<name>(a0, a1, a2)" records, where name comes from
+`code_name` (may be NULL or return NULL: the numeric code is printed). Drops are reported as
+one WARN record. Records keep the push timestamp; thread_id is the consumer's.
+@return Number of events drained.
+
+## `lunivect/core/math.h`
+
+Lunivect Core - math types.
+SPDX-License-Identifier: MIT
+
+Conventions (docs/architecture/06-core.md §5): right-handed, column vectors (v' = M * v),
+matrices stored column-major, 2D UI coordinates origin top-left with y down in DIP.
+Colors: LnvColor = linear premultiplied-capable float RGBA; LnvColor8 = sRGB-encoded bytes.
+
+#### `LnvVec2`
+
+```c
+typedef struct LnvVec2 { float x, y; } LnvVec2;
+```
+
+#### `LnvVec3`
+
+```c
+typedef struct LnvVec3 { float x, y, z; } LnvVec3;
+```
+
+#### `LnvVec4`
+
+```c
+typedef struct LnvVec4 { float x, y, z, w; } LnvVec4;
+```
+
+#### `LnvQuat`
+
+```c
+typedef struct LnvQuat { float x, y, z, w; } LnvQuat;
+```
+
+#### `LnvRect`
+
+```c
+typedef struct LnvRect { float x, y, w, h; } LnvRect;
+```
+
+#### `LnvMat3`
+
+```c
+typedef struct LnvMat3 { float m[9]; } LnvMat3;
+```
+
+2D affine transform as a 3x3 column-major matrix (last row implicitly 0 0 1 is stored).
+
+#### `LnvMat4`
+
+```c
+typedef struct LnvMat4 { float m[16]; } LnvMat4;
+```
+
+#### `LnvColor`
+
+```c
+typedef struct LnvColor { float r, g, b, a; } LnvColor;
+```
+
+#### `LnvColor8`
+
+```c
+typedef struct LnvColor8 { uint8_t r, g, b, a; } LnvColor8;
+```
+
+#### `lnv_vec2`
+
+```c
+LNV_INLINE LnvVec2 lnv_vec2(float x, float y);
+```
+
+#### `lnv_vec3`
+
+```c
+LNV_INLINE LnvVec3 lnv_vec3(float x, float y, float z);
+```
+
+#### `lnv_vec4`
+
+```c
+LNV_INLINE LnvVec4 lnv_vec4(float x, float y, float z, float w);
+```
+
+#### `lnv_rect`
+
+```c
+LNV_INLINE LnvRect lnv_rect(float x, float y, float w, float h);
+```
+
+#### `lnv_minf`
+
+```c
+LNV_INLINE float lnv_minf(float a, float b);
+```
+
+#### `lnv_maxf`
+
+```c
+LNV_INLINE float lnv_maxf(float a, float b);
+```
+
+#### `lnv_clampf`
+
+```c
+LNV_INLINE float lnv_clampf(float v, float lo, float hi);
+```
+
+#### `lnv_lerpf`
+
+```c
+LNV_INLINE float lnv_lerpf(float a, float b, float t);
+```
+
+#### `lnv_vec2_add`
+
+```c
+LNV_INLINE LnvVec2 lnv_vec2_add(LnvVec2 a, LnvVec2 b);
+```
+
+#### `lnv_vec2_sub`
+
+```c
+LNV_INLINE LnvVec2 lnv_vec2_sub(LnvVec2 a, LnvVec2 b);
+```
+
+#### `lnv_vec2_scale`
+
+```c
+LNV_INLINE LnvVec2 lnv_vec2_scale(LnvVec2 a, float s);
+```
+
+#### `lnv_vec2_dot`
+
+```c
+LNV_INLINE float lnv_vec2_dot(LnvVec2 a, LnvVec2 b);
+```
+
+#### `lnv_vec3_add`
+
+```c
+LNV_INLINE LnvVec3 lnv_vec3_add(LnvVec3 a, LnvVec3 b);
+```
+
+#### `lnv_vec3_sub`
+
+```c
+LNV_INLINE LnvVec3 lnv_vec3_sub(LnvVec3 a, LnvVec3 b);
+```
+
+#### `lnv_vec3_scale`
+
+```c
+LNV_INLINE LnvVec3 lnv_vec3_scale(LnvVec3 a, float s);
+```
+
+#### `lnv_vec3_dot`
+
+```c
+LNV_INLINE float lnv_vec3_dot(LnvVec3 a, LnvVec3 b);
+```
+
+#### `lnv_vec3_cross`
+
+```c
+LNV_INLINE LnvVec3 lnv_vec3_cross(LnvVec3 a, LnvVec3 b)
+;
+```
+
+#### `lnv_vec2_length`
+
+```c
+LNV_API float lnv_vec2_length(LnvVec2 v);
+```
+
+#### `lnv_vec3_length`
+
+```c
+LNV_API float lnv_vec3_length(LnvVec3 v);
+```
+
+#### `lnv_vec3_normalize`
+
+```c
+LNV_API LnvVec3 lnv_vec3_normalize(LnvVec3 v);
+```
+
+Returns the zero vector for zero-length input.
+
+#### `lnv_rect_contains`
+
+```c
+LNV_INLINE bool lnv_rect_contains(LnvRect r, LnvVec2 p);
+```
+
+Rectangles (x, y = top-left; w, h >= 0 for valid rectangles).
+
+#### `lnv_rect_is_empty`
+
+```c
+LNV_INLINE bool lnv_rect_is_empty(LnvRect r);
+```
+
+#### `lnv_rect_intersect`
+
+```c
+LNV_API LnvRect lnv_rect_intersect(LnvRect a, LnvRect b);
+```
+
+Intersection; empty rectangles yield {0,0,0,0}.
+
+#### `lnv_rect_union`
+
+```c
+LNV_API LnvRect lnv_rect_union(LnvRect a, LnvRect b);
+```
+
+Union bounding box; an empty operand is ignored.
+
+#### `lnv_mat3_identity`
+
+```c
+LNV_API LnvMat3 lnv_mat3_identity(void);
+```
+
+2D affine (LnvMat3)
+
+#### `lnv_mat3_mul`
+
+```c
+LNV_API LnvMat3 lnv_mat3_mul(LnvMat3 a, LnvMat3 b);
+```
+
+#### `lnv_mat3_translate`
+
+```c
+LNV_API LnvMat3 lnv_mat3_translate(float tx, float ty);
+```
+
+#### `lnv_mat3_scale`
+
+```c
+LNV_API LnvMat3 lnv_mat3_scale(float sx, float sy);
+```
+
+#### `lnv_mat3_rotate`
+
+```c
+LNV_API LnvMat3 lnv_mat3_rotate(float radians);
+```
+
+#### `lnv_mat3_transform_point`
+
+```c
+LNV_API LnvVec2 lnv_mat3_transform_point(LnvMat3 m, LnvVec2 p);
+```
+
+#### `lnv_mat3_invert`
+
+```c
+LNV_API bool lnv_mat3_invert(LnvMat3 m, LnvMat3 *out);
+```
+
+@return false if singular (out is set to identity).
+
+#### `lnv_mat4_identity`
+
+```c
+LNV_API LnvMat4 lnv_mat4_identity(void);
+```
+
+3D (LnvMat4)
+
+#### `lnv_mat4_mul`
+
+```c
+LNV_API LnvMat4 lnv_mat4_mul(LnvMat4 a, LnvMat4 b);
+```
+
+#### `lnv_mat4_translate`
+
+```c
+LNV_API LnvMat4 lnv_mat4_translate(LnvVec3 t);
+```
+
+#### `lnv_mat4_scale`
+
+```c
+LNV_API LnvMat4 lnv_mat4_scale(LnvVec3 s);
+```
+
+#### `lnv_mat4_from_quat`
+
+```c
+LNV_API LnvMat4 lnv_mat4_from_quat(LnvQuat q);
+```
+
+#### `lnv_mat4_perspective_reverse_z`
+
+```c
+LNV_API LnvMat4 lnv_mat4_perspective_reverse_z(float fov_y, float aspect, float z_near, float z_far);
+```
+
+Right-handed perspective, depth [0,1], reverse-Z (near -> 1, far -> 0), y-fov in radians.
+
+#### `lnv_mat4_ortho`
+
+```c
+LNV_API LnvMat4 lnv_mat4_ortho(float left, float right, float bottom, float top, float z_near, float z_far);
+```
+
+Right-handed orthographic, depth [0,1].
+
+#### `lnv_mat4_transform`
+
+```c
+LNV_API LnvVec4 lnv_mat4_transform(LnvMat4 m, LnvVec4 v);
+```
+
+#### `lnv_mat4_invert`
+
+```c
+LNV_API bool lnv_mat4_invert(LnvMat4 m, LnvMat4 *out);
+```
+
+@return false if singular (out is set to identity).
+
+#### `lnv_quat_identity`
+
+```c
+LNV_API LnvQuat lnv_quat_identity(void);
+```
+
+Quaternions (unit quaternions represent rotations)
+
+#### `lnv_quat_from_axis_angle`
+
+```c
+LNV_API LnvQuat lnv_quat_from_axis_angle(LnvVec3 axis, float radians);
+```
+
+#### `lnv_quat_mul`
+
+```c
+LNV_API LnvQuat lnv_quat_mul(LnvQuat a, LnvQuat b);
+```
+
+#### `lnv_quat_normalize`
+
+```c
+LNV_API LnvQuat lnv_quat_normalize(LnvQuat q);
+```
+
+#### `lnv_quat_slerp`
+
+```c
+LNV_API LnvQuat lnv_quat_slerp(LnvQuat a, LnvQuat b, float t);
+```
+
+Shortest-path spherical interpolation.
+
+#### `lnv_quat_rotate`
+
+```c
+LNV_API LnvVec3 lnv_quat_rotate(LnvQuat q, LnvVec3 v);
+```
+
+#### `lnv_srgb_to_linear`
+
+```c
+LNV_API float lnv_srgb_to_linear(float c);
+```
+
+Exact IEC 61966-2-1 transfer functions.
+
+#### `lnv_linear_to_srgb`
+
+```c
+LNV_API float lnv_linear_to_srgb(float c);
+```
+
+#### `lnv_color8_to_linear`
+
+```c
+LNV_API LnvColor lnv_color8_to_linear(LnvColor8 c);
+```
+
+#### `lnv_color_to_srgb8`
+
+```c
+LNV_API LnvColor8 lnv_color_to_srgb8(LnvColor c);
+```
+
+Rounds to nearest; clamps to [0,1]. Alpha is linear in both representations.
+
+#### `lnv_color8`
+
+```c
+LNV_INLINE LnvColor8 lnv_color8(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+;
+```
+
+## `lunivect/core/memory.h`
+
+Lunivect Core - arena, fixed-size pool and generational handle table.
+SPDX-License-Identifier: MIT
+
+Ownership rules: docs/architecture/07-memory-and-lifetime.md.
+None of these types are internally synchronized; they belong to one thread at a time.
+
+#### `LnvArenaBlock_`
+
+```c
+typedef struct LnvArenaBlock_ LnvArenaBlock_;
+```
+
+---- Arena ---------------------------------------------------------------------
+Linear allocator for frame-temporary and parse-temporary data. Individual frees are
+not supported; use marks or reset. Blocks are kept across reset/rewind so a steady
+workload performs no heap allocation after warm-up.
+
+#### `LnvArena`
+
+```c
+typedef struct LnvArena {
+    const LnvAllocator *allocator;
+    LnvArenaBlock_ *first_;
+    LnvArenaBlock_ *current_;
+    size_t block_size_;     /* default capacity of new blocks */
+    size_t max_total_;      /* 0 = unlimited; caps total reserved bytes (untrusted input) */
+    size_t total_reserved_;
+} LnvArena;
+```
+
+#### `LnvArenaMark`
+
+```c
+typedef struct LnvArenaMark {
+    LnvArenaBlock_ *block_;
+    size_t used_;
+} LnvArenaMark;
+```
+
+#### `lnv_arena_init`
+
+```c
+LNV_API void lnv_arena_init(LnvArena *arena, const LnvAllocator *allocator, size_t block_size, size_t max_total);
+```
+
+@param allocator  NULL = default allocator.
+@param block_size Default block capacity in bytes; 0 = 64 KiB.
+@param max_total  Maximum total bytes reserved from the allocator; 0 = unlimited.
+
+#### `lnv_arena_destroy`
+
+```c
+LNV_API void lnv_arena_destroy(LnvArena *arena);
+```
+
+#### `lnv_arena_alloc`
+
+```c
+LNV_API void *lnv_arena_alloc(LnvArena *arena, size_t size, size_t align);
+```
+
+@return Pointer aligned to `align` (power of two), or NULL on OOM / limit / bad align. size 0 is allowed.
+
+#### `lnv_arena_alloc_zero`
+
+```c
+LNV_API void *lnv_arena_alloc_zero(LnvArena *arena, size_t size, size_t align);
+```
+
+#### `lnv_arena_strndup`
+
+```c
+LNV_API char *lnv_arena_strndup(LnvArena *arena, const char *s, size_t len);
+```
+
+Copy `len` bytes and append a NUL terminator.
+
+#### `lnv_arena_mark`
+
+```c
+LNV_API LnvArenaMark lnv_arena_mark(const LnvArena *arena);
+```
+
+#### `lnv_arena_rewind`
+
+```c
+LNV_API void lnv_arena_rewind(LnvArena *arena, LnvArenaMark mark);
+```
+
+Release everything allocated after `mark`. Marks taken after `mark` become invalid.
+
+#### `lnv_arena_reset`
+
+```c
+LNV_API void lnv_arena_reset(LnvArena *arena);
+```
+
+Release everything; keeps the blocks for reuse.
+
+#### `lnv_arena_used`
+
+```c
+LNV_API size_t lnv_arena_used(const LnvArena *arena);
+```
+
+Bytes handed out since the last reset (excluding alignment padding is not guaranteed).
+
+#### `lnv_arena_reserved`
+
+```c
+LNV_API size_t lnv_arena_reserved(const LnvArena *arena);
+```
+
+#### `LnvPoolChunk_`
+
+```c
+typedef struct LnvPoolChunk_ LnvPoolChunk_;
+```
+
+---- Pool -------------------------------------------------------------------------
+Fixed-size object pool with O(1) alloc/free and stable addresses.
+
+#### `LnvPool`
+
+```c
+typedef struct LnvPool {
+    const LnvAllocator *allocator;
+    size_t item_size_;      /* rounded up, >= sizeof(void*) */
+    size_t item_align_;
+    size_t items_per_chunk_;
+    void *free_list_;
+    LnvPoolChunk_ *chunks_;
+    size_t live_count_;
+    size_t capacity_;
+} LnvPool;
+```
+
+#### `lnv_pool_init`
+
+```c
+LNV_API LnvResult lnv_pool_init(LnvPool *pool, const LnvAllocator *allocator, size_t item_size, size_t item_align,
+                                size_t items_per_chunk);
+```
+
+@param items_per_chunk 0 = 64.
+
+#### `lnv_pool_destroy`
+
+```c
+LNV_API void lnv_pool_destroy(LnvPool *pool);
+```
+
+#### `lnv_pool_alloc`
+
+```c
+LNV_API void *lnv_pool_alloc(LnvPool *pool);
+```
+
+@return Uninitialized item or NULL on OOM.
+
+#### `lnv_pool_free`
+
+```c
+LNV_API void lnv_pool_free(LnvPool *pool, void *item);
+```
+
+`item` must come from this pool and must not be freed twice. Accepts NULL.
+
+#### `lnv_pool_live_count`
+
+```c
+LNV_API size_t lnv_pool_live_count(const LnvPool *pool);
+```
+
+```c
+#define LNV_HANDLE_NULL ((uint64_t)0)
+#define LNV_HANDLE_MAX_GENERATION 0xFFFFFFu
+```
+
+---- Generational handle table ---------------------------------------------------
+Maps 64-bit handles to fixed-size payloads with stable addresses. Handle layout:
+  bits 63..32  slot index + 1   (so the all-zero handle is never valid)
+  bits 31..8   generation (1..0xFFFFFF), incremented on release
+  bits  7..0   type tag (1..255) of the table
+A released handle is detected as stale forever (until the generation counter of that
+slot would wrap, at which point the slot is retired instead of reused).
+
+#### `lnv_handle_type_tag`
+
+```c
+LNV_INLINE uint32_t lnv_handle_type_tag(uint64_t h);
+```
+
+#### `lnv_handle_generation`
+
+```c
+LNV_INLINE uint32_t lnv_handle_generation(uint64_t h);
+```
+
+#### `LnvHandleTable`
+
+```c
+typedef struct LnvHandleTable {
+    const LnvAllocator *allocator;
+    size_t payload_size_;
+    size_t stride_;
+    size_t align_;
+    uint32_t type_tag_;
+    uint32_t max_slots_;
+    uint32_t slot_count_;
+    uint32_t live_count_;
+    uint32_t free_head_;     /* slot index + 1; 0 = empty */
+    uint32_t chunk_count_;
+    uint32_t chunk_capacity_;
+    unsigned char **chunks_;
+} LnvHandleTable;
+```
+
+#### `lnv_handle_table_init`
+
+```c
+LNV_API LnvResult lnv_handle_table_init(LnvHandleTable *table, const LnvAllocator *allocator, size_t payload_size,
+                                        size_t payload_align, uint32_t type_tag, uint32_t max_slots);
+```
+
+@param type_tag  1..255; identifies the object type (handles of other tables are rejected).
+@param max_slots Upper bound on simultaneously existing + retired slots; 0 = 2^24.
+
+#### `lnv_handle_table_destroy`
+
+```c
+LNV_API void lnv_handle_table_destroy(LnvHandleTable *table);
+```
+
+#### `lnv_handle_table_create`
+
+```c
+LNV_API LnvResult lnv_handle_table_create(LnvHandleTable *table, uint64_t *out_handle, void **out_payload);
+```
+
+Create an entry with a zeroed payload. @return LNV_OK, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_LIMIT_EXCEEDED.
+
+#### `lnv_handle_table_get`
+
+```c
+LNV_API void *lnv_handle_table_get(const LnvHandleTable *table, uint64_t handle);
+```
+
+@return Payload, or NULL if the handle is null, stale, out of range or of another type.
+
+#### `lnv_handle_table_release`
+
+```c
+LNV_API LnvResult lnv_handle_table_release(LnvHandleTable *table, uint64_t handle);
+```
+
+@return LNV_OK or LNV_ERR_STALE_HANDLE.
+
+#### `lnv_handle_table_count`
+
+```c
+LNV_API uint32_t lnv_handle_table_count(const LnvHandleTable *table);
+```
+
+#### `lnv_handle_table_next`
+
+```c
+LNV_API bool lnv_handle_table_next(const LnvHandleTable *table, uint32_t *cursor, uint64_t *out_handle,
+                                   void **out_payload);
+```
+
+Iterate live entries. Start with *cursor = 0. Releasing the current entry during
+iteration is allowed; creating entries during iteration may or may not visit them.
+@return false when done.
+
+## `lunivect/core/native.h`
+
+Lunivect Core - native window handles as plain data.
+SPDX-License-Identifier: MIT
+
+GPU swapchains take an LnvNativeSurface instead of a Platform window, so GPU never depends
+on Platform (docs/architecture/04-modules.md §2): an embedding host passes its own window.
+The struct carries untyped pointers so that public headers include no OS headers; each
+field's meaning depends on `kind` (table below). All handles are borrowed.
+
+#### `LnvNativeSurfaceKind`
+
+```c
+typedef uint32_t LnvNativeSurfaceKind;
+```
+
+```c
+#define LNV_NATIVE_SURFACE_NONE 0u
+#define LNV_NATIVE_SURFACE_WIN32 1u     /* window = HWND, display = HINSTANCE (optional) */
+#define LNV_NATIVE_SURFACE_COCOA 2u     /* window = NSView*, layer = CAMetalLayer* (optional) */
+#define LNV_NATIVE_SURFACE_UIKIT 3u     /* window = UIView*, layer = CAMetalLayer* (optional) */
+#define LNV_NATIVE_SURFACE_ANDROID 4u   /* window = ANativeWindow* */
+#define LNV_NATIVE_SURFACE_WAYLAND 5u   /* display = wl_display*, window = wl_surface* */
+#define LNV_NATIVE_SURFACE_XLIB 6u      /* display = Display*, window_id = Window */
+#define LNV_NATIVE_SURFACE_XCB 7u       /* display = xcb_connection_t*, window_id = xcb_window_t */
+#define LNV_NATIVE_SURFACE_KIND_COUNT 8u
+```
+
+#### `LnvNativeSurface`
+
+```c
+typedef struct LnvNativeSurface {
+    LnvNativeSurfaceKind kind;
+    void *display;
+    void *window;
+    uint64_t window_id;
+    void *layer;
+} LnvNativeSurface;
+```
+
+#### `lnv_native_surface_is_valid`
+
+```c
+LNV_API bool lnv_native_surface_is_valid(const LnvNativeSurface *surface);
+```
+
+True if the fields required by `kind` are set. Does not check that the handles are alive.
+
+#### `lnv_native_surface_kind_name`
+
+```c
+LNV_API const char *lnv_native_surface_kind_name(LnvNativeSurfaceKind kind);
+```
+
+"win32", "cocoa", ... ; "invalid" for unknown kinds.
+
+## `lunivect/core/overflow.h`
+
+Lunivect Core - checked integer arithmetic.
+SPDX-License-Identifier: MIT
+
+Every size computation that involves untrusted or caller-provided values must go through
+these helpers (CONTRIBUTING.md §3.2). They return true when the operation overflowed;
+in that case *out is set to 0.
+
+#### `lnv_add_overflow_size`
+
+```c
+LNV_INLINE bool lnv_add_overflow_size(size_t a, size_t b, size_t *out)
+;
+```
+
+#### `lnv_mul_overflow_size`
+
+```c
+LNV_INLINE bool lnv_mul_overflow_size(size_t a, size_t b, size_t *out)
+;
+```
+
+#### `lnv_add_overflow_u64`
+
+```c
+LNV_INLINE bool lnv_add_overflow_u64(uint64_t a, uint64_t b, uint64_t *out)
+;
+```
+
+#### `lnv_mul_overflow_u64`
+
+```c
+LNV_INLINE bool lnv_mul_overflow_u64(uint64_t a, uint64_t b, uint64_t *out)
+;
+```
+
+#### `lnv_is_pow2_size`
+
+```c
+LNV_INLINE bool lnv_is_pow2_size(size_t v)
+;
+```
+
+#### `lnv_align_up_size`
+
+```c
+LNV_INLINE bool lnv_align_up_size(size_t value, size_t align, size_t *out)
+;
+```
+
+Round `value` up to a multiple of `align` (power of two). Returns true on overflow.
+
+#### `lnv_next_pow2_size`
+
+```c
+LNV_INLINE size_t lnv_next_pow2_size(size_t v)
+;
+```
+
+Smallest power of two >= v (v <= SIZE_MAX/2+1). Returns 0 if not representable.
+
+## `lunivect/core/text.h`
+
+Lunivect Core - strings, UTF-8/UTF-16 encoding, hashing, string interning.
+SPDX-License-Identifier: MIT
+
+This is the encoding layer only. Grapheme clusters, line breaking, bidi etc. belong to
+the Text module.
+
+#### `lnv_str_from_cstr`
+
+```c
+LNV_API LnvStr lnv_str_from_cstr(const char *s);
+```
+
+View of a NUL-terminated string (NULL -> empty view).
+
+#### `lnv_str_eq`
+
+```c
+LNV_API bool lnv_str_eq(LnvStr a, LnvStr b);
+```
+
+#### `lnv_str_cmp`
+
+```c
+LNV_API int lnv_str_cmp(LnvStr a, LnvStr b);
+```
+
+Byte-wise ordering: <0, 0, >0.
+
+#### `lnv_str_starts_with`
+
+```c
+LNV_API bool lnv_str_starts_with(LnvStr s, LnvStr prefix);
+```
+
+#### `lnv_str_ends_with`
+
+```c
+LNV_API bool lnv_str_ends_with(LnvStr s, LnvStr suffix);
+```
+
+#### `lnv_str_find`
+
+```c
+LNV_API size_t lnv_str_find(LnvStr s, LnvStr needle);
+```
+
+@return Byte offset of the first occurrence, or SIZE_MAX.
+
+#### `lnv_str_find_char`
+
+```c
+LNV_API size_t lnv_str_find_char(LnvStr s, char c);
+```
+
+#### `lnv_str_slice`
+
+```c
+LNV_API LnvStr lnv_str_slice(LnvStr s, size_t begin, size_t end);
+```
+
+Sub-view clamped to the string bounds.
+
+#### `LnvStrBuf`
+
+```c
+typedef struct LnvStrBuf {
+    char *data;        /* NULL until first append */
+    size_t len;
+    size_t capacity;   /* bytes allocated including the terminator */
+    const LnvAllocator *allocator;
+} LnvStrBuf;
+```
+
+---- Growable string buffer (always NUL-terminated once non-empty) -------------
+
+#### `lnv_strbuf_init`
+
+```c
+LNV_API void lnv_strbuf_init(LnvStrBuf *b, const LnvAllocator *allocator);
+```
+
+#### `lnv_strbuf_destroy`
+
+```c
+LNV_API void lnv_strbuf_destroy(LnvStrBuf *b);
+```
+
+#### `lnv_strbuf_clear`
+
+```c
+LNV_API void lnv_strbuf_clear(LnvStrBuf *b);
+```
+
+#### `lnv_strbuf_reserve`
+
+```c
+LNV_API LnvResult lnv_strbuf_reserve(LnvStrBuf *b, size_t len);
+```
+
+#### `lnv_strbuf_append`
+
+```c
+LNV_API LnvResult lnv_strbuf_append(LnvStrBuf *b, LnvStr s);
+```
+
+#### `lnv_strbuf_append_cstr`
+
+```c
+LNV_API LnvResult lnv_strbuf_append_cstr(LnvStrBuf *b, const char *s);
+```
+
+#### `lnv_strbuf_append_char`
+
+```c
+LNV_API LnvResult lnv_strbuf_append_char(LnvStrBuf *b, char c);
+```
+
+#### `lnv_strbuf_appendf`
+
+```c
+LNV_API LnvResult lnv_strbuf_appendf(LnvStrBuf *b, const char *fmt, ...) LNV_PRINTF_FORMAT(2, 3);
+```
+
+#### `lnv_strbuf_appendfv`
+
+```c
+LNV_API LnvResult lnv_strbuf_appendfv(LnvStrBuf *b, const char *fmt, va_list args) LNV_PRINTF_FORMAT(2, 0);
+```
+
+#### `lnv_strbuf_cstr`
+
+```c
+LNV_API const char *lnv_strbuf_cstr(const LnvStrBuf *b);
+```
+
+Always returns a valid NUL-terminated string ("" when empty).
+
+#### `lnv_strbuf_view`
+
+```c
+LNV_INLINE LnvStr lnv_strbuf_view(const LnvStrBuf *b);
+```
+
+```c
+#define LNV_REPLACEMENT_CHAR 0xFFFDu
+```
+
+---- UTF-8 -----------------------------------------------------------------------
+
+#### `lnv_utf8_decode`
+
+```c
+LNV_API uint32_t lnv_utf8_decode(const char *s, size_t len, size_t *offset);
+```
+
+Decode one code point starting at *offset and advance *offset. Invalid input yields
+U+FFFD and advances past the maximal invalid subpart (Unicode / WHATWG semantics), so a
+decoding loop always terminates. Requires *offset < len.
+
+#### `lnv_utf8_encode`
+
+```c
+LNV_API size_t lnv_utf8_encode(uint32_t cp, char out[4]);
+```
+
+Encode `cp` into out (4 bytes available). Surrogates/out-of-range encode U+FFFD. @return bytes written (1..4).
+
+#### `lnv_utf8_validate`
+
+```c
+LNV_API bool lnv_utf8_validate(const char *s, size_t len, size_t *out_error_offset);
+```
+
+@return true if valid; otherwise *out_error_offset (may be NULL) receives the first bad byte offset.
+
+#### `lnv_utf8_count`
+
+```c
+LNV_API size_t lnv_utf8_count(const char *s, size_t len);
+```
+
+#### `lnv_utf8_sanitize`
+
+```c
+LNV_API LnvResult lnv_utf8_sanitize(const char *s, size_t len, LnvStrBuf *out);
+```
+
+Append `s` to `out`, replacing invalid sequences with U+FFFD.
+
+#### `lnv_utf8_to_utf16`
+
+```c
+LNV_API LnvResult lnv_utf8_to_utf16(const char *s, size_t len, uint16_t *out, size_t out_cap, size_t *out_len);
+```
+
+Strict UTF-8 -> UTF-16. Invalid UTF-8 -> LNV_ERR_INVALID_DATA. *out_len always receives the
+required length (uint16 units, no terminator). Pass out = NULL to query the length (LNV_OK);
+a non-NULL `out` that is too small yields LNV_ERR_LIMIT_EXCEEDED (contents unspecified).
+
+#### `lnv_utf16_to_utf8`
+
+```c
+LNV_API LnvResult lnv_utf16_to_utf8(const uint16_t *s, size_t len, char *out, size_t out_cap, size_t *out_len);
+```
+
+Strict UTF-16 -> UTF-8 (unpaired surrogates -> LNV_ERR_INVALID_DATA). Same buffer contract as above.
+
+#### `lnv_hash_u64`
+
+```c
+LNV_INLINE uint64_t lnv_hash_u64(uint64_t x)
+;
+```
+
+64-bit finalizer (SplitMix64).
+
+#### `lnv_hash_bytes`
+
+```c
+LNV_API uint64_t lnv_hash_bytes(const void *data, size_t len, uint64_t seed);
+```
+
+Hash of a byte range. Use a random seed for maps keyed by untrusted input.
+
+#### `LnvStrIntern`
+
+```c
+typedef struct LnvStrIntern {
+    LnvArena arena_;
+    LnvHashMapU64 map_;   /* hash -> first entry index + 1 */
+    LnvVec entries_;      /* LnvStrInternEntry_ */
+    uint64_t seed_;
+} LnvStrIntern;
+```
+
+Maps equal strings to the same small id (1-based; 0 = none). Not synchronized.
+
+#### `lnv_str_intern_init`
+
+```c
+LNV_API void lnv_str_intern_init(LnvStrIntern *in, const LnvAllocator *allocator, uint64_t seed);
+```
+
+#### `lnv_str_intern_destroy`
+
+```c
+LNV_API void lnv_str_intern_destroy(LnvStrIntern *in);
+```
+
+#### `lnv_str_intern`
+
+```c
+LNV_API LnvResult lnv_str_intern(LnvStrIntern *in, LnvStr s, uint32_t *out_id);
+```
+
+@param out_id Receives the id (stable for the lifetime of the table).
+
+#### `lnv_str_intern_find`
+
+```c
+LNV_API uint32_t lnv_str_intern_find(const LnvStrIntern *in, LnvStr s);
+```
+
+@return Id or 0 if not interned.
+
+#### `lnv_str_intern_get`
+
+```c
+LNV_API LnvStr lnv_str_intern_get(const LnvStrIntern *in, uint32_t id);
+```
+
+@return The string (NUL-terminated storage) or an empty view for an invalid id.
+
+#### `lnv_str_intern_count`
+
+```c
+LNV_API uint32_t lnv_str_intern_count(const LnvStrIntern *in);
+```
+
+## `lunivect/core/thread.h`
+
+Lunivect Core - threads and synchronization primitives.
+SPDX-License-Identifier: MIT
+
+Why not <threads.h>: unavailable or incomplete on MSVC and Apple platforms.
+Mutex and condition variable live in caller-provided storage (no allocation), so they
+can be embedded in other structures. They are not recursive.
+
+#### `LnvMutex`
+
+```c
+typedef union LnvMutex {
+    unsigned char storage_[64];
+    uint64_t align_u64_;
+    void *align_ptr_;
+    double align_double_;
+} LnvMutex;
+```
+
+Opaque storage large enough for SRWLOCK / pthread_mutex_t (checked in thread.c).
+
+#### `LnvCondVar`
+
+```c
+typedef union LnvCondVar {
+    unsigned char storage_[64];
+    uint64_t align_u64_;
+    void *align_ptr_;
+    double align_double_;
+} LnvCondVar;
+```
+
+#### `lnv_mutex_init`
+
+```c
+LNV_API LnvResult lnv_mutex_init(LnvMutex *mutex);
+```
+
+@thread any-thread. Must be destroyed with lnv_mutex_destroy.
+
+#### `lnv_mutex_destroy`
+
+```c
+LNV_API void lnv_mutex_destroy(LnvMutex *mutex);
+```
+
+#### `lnv_mutex_lock`
+
+```c
+LNV_API void lnv_mutex_lock(LnvMutex *mutex);
+```
+
+#### `lnv_mutex_try_lock`
+
+```c
+LNV_API bool lnv_mutex_try_lock(LnvMutex *mutex);
+```
+
+#### `lnv_mutex_unlock`
+
+```c
+LNV_API void lnv_mutex_unlock(LnvMutex *mutex);
+```
+
+#### `lnv_cond_init`
+
+```c
+LNV_API LnvResult lnv_cond_init(LnvCondVar *cond);
+```
+
+#### `lnv_cond_destroy`
+
+```c
+LNV_API void lnv_cond_destroy(LnvCondVar *cond);
+```
+
+#### `lnv_cond_wait`
+
+```c
+LNV_API void lnv_cond_wait(LnvCondVar *cond, LnvMutex *mutex);
+```
+
+Atomically unlocks `mutex` and waits. Spurious wake-ups are possible; always wait in a loop.
+
+#### `lnv_cond_wait_timeout`
+
+```c
+LNV_API LnvResult lnv_cond_wait_timeout(LnvCondVar *cond, LnvMutex *mutex, int64_t timeout_ns);
+```
+
+Waits at most `timeout_ns` (monotonic). @return LNV_OK if signalled (or spurious), LNV_ERR_TIMEOUT otherwise.
+
+#### `lnv_cond_signal`
+
+```c
+LNV_API void lnv_cond_signal(LnvCondVar *cond);
+```
+
+#### `lnv_cond_broadcast`
+
+```c
+LNV_API void lnv_cond_broadcast(LnvCondVar *cond);
+```
+
+#### `LnvSemaphore`
+
+```c
+typedef struct LnvSemaphore {
+    LnvMutex mutex_;
+    LnvCondVar cond_;
+    uint32_t count_;
+} LnvSemaphore;
+```
+
+Counting semaphore built on a mutex and a condition variable. Not for real-time threads.
+
+#### `lnv_semaphore_init`
+
+```c
+LNV_API LnvResult lnv_semaphore_init(LnvSemaphore *sem, uint32_t initial_count);
+```
+
+@return LNV_OK or LNV_ERR_OUT_OF_MEMORY. @thread any-thread
+
+#### `lnv_semaphore_destroy`
+
+```c
+LNV_API void lnv_semaphore_destroy(LnvSemaphore *sem);
+```
+
+Precondition: no thread is waiting.
+
+#### `lnv_semaphore_post`
+
+```c
+LNV_API void lnv_semaphore_post(LnvSemaphore *sem, uint32_t count);
+```
+
+Add `count` permits and wake up to `count` waiters. The count saturates at UINT32_MAX. @thread any-thread
+
+#### `lnv_semaphore_wait`
+
+```c
+LNV_API void lnv_semaphore_wait(LnvSemaphore *sem);
+```
+
+Take one permit, blocking until one is available. @thread any-thread
+
+#### `lnv_semaphore_try_wait`
+
+```c
+LNV_API bool lnv_semaphore_try_wait(LnvSemaphore *sem);
+```
+
+Take one permit if available without blocking. @thread any-thread
+
+#### `lnv_semaphore_wait_timeout`
+
+```c
+LNV_API LnvResult lnv_semaphore_wait_timeout(LnvSemaphore *sem, int64_t timeout_ns);
+```
+
+Take one permit, waiting at most `timeout_ns`. @return LNV_OK or LNV_ERR_TIMEOUT. @thread any-thread
+
+#### `LnvOnce`
+
+```c
+typedef struct LnvOnce { LnvAtomicU32 state_; } LnvOnce;
+```
+
+One-time initialization. Zero-initialize: LnvOnce once = LNV_ONCE_INIT;
+
+```c
+#define LNV_ONCE_INIT {{0u}}
+```
+
+#### `lnv_once`
+
+```c
+LNV_API void lnv_once(LnvOnce *once, void (*fn)(void *user), void *user);
+```
+
+Runs `fn(user)` exactly once across all threads; other callers wait until it finished.
+
+#### `LnvThread`
+
+```c
+typedef struct LnvThread LnvThread;
+```
+
+Threads
+
+#### `LnvThreadFn`
+
+```c
+typedef void (*LnvThreadFn)(void *user);
+```
+
+#### `lnv_thread_create`
+
+```c
+LNV_API LnvResult lnv_thread_create(const LnvAllocator *allocator, LnvThreadFn fn, void *user,
+                                    const char *name, LnvThread **out_thread);
+```
+
+Start a thread running fn(user).
+@param allocator  Used for the thread record; NULL = default allocator.
+@param name       Optional debug name (UTF-8), applied to the new thread.
+@param out_thread Receives the thread; must be joined with lnv_thread_join exactly once.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED (thread creation failed).
+@thread any-thread
+
+#### `lnv_thread_join`
+
+```c
+LNV_API void lnv_thread_join(LnvThread *thread);
+```
+
+Wait for the thread to finish and release it. Accepts NULL.
+
+#### `lnv_thread_current_id`
+
+```c
+LNV_API uint64_t lnv_thread_current_id(void);
+```
+
+Operating-system thread id of the calling thread (stable for its lifetime, never 0).
+
+#### `lnv_thread_set_current_name`
+
+```c
+LNV_API void lnv_thread_set_current_name(const char *name);
+```
+
+Set the debug name of the calling thread (best effort, may be truncated by the OS).
+
+#### `lnv_thread_yield`
+
+```c
+LNV_API void lnv_thread_yield(void);
+```
+
+#### `LnvThreadPriority`
+
+```c
+typedef uint32_t LnvThreadPriority;
+```
+
+Scheduling hints (docs/architecture/08-threading.md §6).
+
+```c
+#define LNV_THREAD_PRIORITY_LOW 0u      /* background work, e.g. job workers */
+#define LNV_THREAD_PRIORITY_NORMAL 1u
+#define LNV_THREAD_PRIORITY_HIGH 2u     /* latency-sensitive UI/render threads */
+#define LNV_THREAD_PRIORITY_AUDIO 3u    /* real-time audio: MMCSS "Pro Audio" / SCHED_FIFO */
+```
+
+#### `lnv_thread_set_current_priority`
+
+```c
+LNV_API LnvResult lnv_thread_set_current_priority(LnvThreadPriority priority);
+```
+
+Apply a priority hint to the calling thread. Best effort: on failure the thread keeps its
+previous priority and the caller decides whether to log the downgrade.
+Mechanisms: Windows SetThreadPriority, MMCSS for AUDIO; Linux per-thread nice value, SCHED_FIFO
+for AUDIO; Android per-thread nice value (AUDIO = -16). Apple platforms: not implemented yet.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ACCESS_DENIED (needs a privilege the process
+        lacks, e.g. RLIMIT_RTPRIO for SCHED_FIFO), LNV_ERR_UNSUPPORTED (no mechanism on this platform).
+@thread any-thread (affects only the calling thread)
+
+#### `LnvCpuInfo`
+
+```c
+typedef struct LnvCpuInfo {
+    uint32_t logical_cores;    /* CPUs this process may run on; always >= 1 */
+    uint32_t physical_cores;   /* 0 if the platform does not report it */
+} LnvCpuInfo;
+```
+
+#### `lnv_cpu_info`
+
+```c
+LNV_API LnvCpuInfo lnv_cpu_info(void);
+```
+
+Processor counts, queried from the OS on each call. @thread any-thread
+
+## `lunivect/core/time.h`
+
+Lunivect Core - monotonic time and clock-domain mapping.
+SPDX-License-Identifier: MIT
+
+See docs/multimedia/01-time-and-clocks.md. H = host monotonic clock in nanoseconds.
+
+#### `lnv_time_now_ns`
+
+```c
+LNV_API int64_t lnv_time_now_ns(void);
+```
+
+Host monotonic clock in nanoseconds (QPC / CLOCK_MONOTONIC). @thread any-thread
+
+#### `lnv_sleep_ns`
+
+```c
+LNV_API void lnv_sleep_ns(int64_t ns);
+```
+
+Sleep at least `ns` nanoseconds (granularity is OS-dependent, often ~1 ms).
+
+```c
+#define LNV_NS_PER_MS 1000000ll
+#define LNV_NS_PER_SEC 1000000000ll
+```
+
+```c
+#define LNV_CLOCK_MAP_MAX_SAMPLES 256
+```
+
+---- Clock map -------------------------------------------------------------------
+Linear mapping between H and another clock X (e.g. audio frames):
+    x(h) = anchor_x + (h - anchor_h) * rate
+fed by (h, x) observations. The fit is a robust least-squares line over a time window.
+Small corrections are slewed (continuous, rate-limited); large errors or explicit
+resets jump and increment `generation` so consumers can reset their own state.
+
+#### `LnvClockMap`
+
+```c
+typedef struct LnvClockMap {
+    /* current mapping (read these through the functions below) */
+    int64_t anchor_h_ns;
+    double anchor_x;
+    double rate;              /* x units per ns currently applied (fitted rate + slew correction) */
+    double fitted_rate;       /* last fitted rate (diagnostics) */
+    uint32_t generation;
+    double residual_ns;       /* RMS residual of the last fit, in ns */
+    /* configuration (set by init; may be adjusted before the first observation) */
+    double nominal_rate;
+    int64_t window_ns;        /* observations older than this are dropped (default 2 s) */
+    double jump_threshold_ns; /* corrections above this jump instead of slewing (default 2 ms) */
+    int64_t slew_ns;          /* time over which a correction is absorbed (default 500 ms) */
+    double max_rate_dev;      /* max relative deviation from the fitted rate while slewing (default 0.005) */
+    double max_drift;         /* fitted rate is clamped to nominal * (1 +- max_drift) (default 0.001 = 1000 ppm) */
+    uint32_t warmup_samples;  /* until this many observations, the mapping follows the fit directly
+                                 without counting jumps (default 24) */
+    /* observation ring */
+    int64_t sample_h_[LNV_CLOCK_MAP_MAX_SAMPLES];
+    double sample_x_[LNV_CLOCK_MAP_MAX_SAMPLES];
+    uint32_t sample_head_;
+    uint32_t sample_count_;
+    uint32_t rejected_count_;
+} LnvClockMap;
+```
+
+#### `lnv_clock_map_init`
+
+```c
+LNV_API void lnv_clock_map_init(LnvClockMap *m, double nominal_rate);
+```
+
+@param nominal_rate Expected x units per nanosecond (e.g. 48000.0 / 1e9 for audio frames).
+
+#### `lnv_clock_map_reset`
+
+```c
+LNV_API void lnv_clock_map_reset(LnvClockMap *m, int64_t h_ns, double x);
+```
+
+Discontinuity (seek, device change): forget history, anchor at (h, x), generation + 1.
+
+#### `lnv_clock_map_observe`
+
+```c
+LNV_API void lnv_clock_map_observe(LnvClockMap *m, int64_t h_ns, double x);
+```
+
+Add an observation. Observations must have non-decreasing h; others are rejected.
+
+#### `lnv_clock_map_from_h`
+
+```c
+LNV_API double lnv_clock_map_from_h(const LnvClockMap *m, int64_t h_ns);
+```
+
+X at host time h.
+
+#### `lnv_clock_map_to_h`
+
+```c
+LNV_API int64_t lnv_clock_map_to_h(const LnvClockMap *m, double x);
+```
+
+Host time at which X reaches x.
