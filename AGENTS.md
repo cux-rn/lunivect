@@ -32,7 +32,7 @@
 2. 在独立分支上工作：`<agent>/<task-id>-<short-name>`，例如 `neon/T1-CORE-02-allocators`。
 3. 只修改任务"范围"中的目录。
 4. 提交信息：`<task-id>: <祈使句摘要>`，正文写"为什么"。一个提交做一件事。
-5. 合并前：CI 全绿 + 至少一位**非作者**审查者（另一个 AI 或人类）批准。公共头文件变更需引用已通过的 RFC。
+5. 合并前：CI 全绿 + 至少一位**非作者**审查者（另一个 AI 或人类）批准。公共头文件变更需引用已通过的 RFC。负责人同意合并的 PR 打 `merge-on-green` 标签，由 `.github/workflows/merge-on-green.yml` 在全部检查通过后合并（DECISIONS.md 2026-12-03）。**没有负责人同意不要打这个标签。**
 6. 完成后：更新 `TASKS.md`（done + PR 链接）、`HANDOFF.md`、必要时更新 `KNOWN_ISSUES.md`/`TECH_DEBT.md`/`feature-matrix.md`。
 
 ## 4. 代码规范（摘要；细则见 `CONTRIBUTING.md`）
