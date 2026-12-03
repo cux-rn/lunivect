@@ -16,4 +16,5 @@
 #include "../../src/core/time.c"
 #include "../../src/core/fs.c"
 #include "../../src/core/native.c"
+#include "../../src/core/event.c"
 #include "../../src/core/context.c"

@@ -1,0 +1,220 @@
+/*
+ * Lunivect Core - input and window events (RFC-0002).
+ * SPDX-License-Identifier: MIT
+ *
+ * Events live in Core because the UI module consumes them without depending on Platform
+ * (04-modules.md): the platform layer (or an embedding host) produces them, the UI reads them.
+ *
+ * Strings inside an event (text input, composition, dropped paths, dialog results) are owned by
+ * the producer: with Lunivect's platform layer they stay valid until the next
+ * lnv_platform_poll_event / lnv_platform_wait_event call on the same platform.
+ * Coordinates and sizes are in device-independent pixels (DIP) unless a field says otherwise.
+ */
+#ifndef LUNIVECT_CORE_EVENT_H
+#define LUNIVECT_CORE_EVENT_H
+
+#include "lunivect/core/base.h"
+
+LNV_EXTERN_C_BEGIN
+
+typedef uint32_t LnvEventType;
+#define LNV_EVENT_NONE 0u
+/* application */
+#define LNV_EVENT_QUIT_REQUESTED 0x100u      /* the user asked to quit (e.g. last window closed, Cmd+Q) */
+#define LNV_EVENT_TERMINATING 0x101u         /* the session ends; not cancellable */
+#define LNV_EVENT_THEME_CHANGED 0x102u       /* light/dark preference changed */
+/* windows (window_id set; LnvWindowEventData) */
+#define LNV_EVENT_WINDOW_SHOWN 0x200u
+#define LNV_EVENT_WINDOW_HIDDEN 0x201u
+#define LNV_EVENT_WINDOW_EXPOSED 0x202u      /* contents must be redrawn */
+#define LNV_EVENT_WINDOW_MOVED 0x203u        /* x, y: position in DIP */
+#define LNV_EVENT_WINDOW_RESIZED 0x204u      /* width, height: new size in DIP; pixel_width/height too */
+#define LNV_EVENT_WINDOW_SCALE_CHANGED 0x205u /* scale: new content scale (pixels per DIP) */
+#define LNV_EVENT_WINDOW_MINIMIZED 0x206u
+#define LNV_EVENT_WINDOW_MAXIMIZED 0x207u
+#define LNV_EVENT_WINDOW_RESTORED 0x208u
+#define LNV_EVENT_WINDOW_FOCUS_GAINED 0x209u
+#define LNV_EVENT_WINDOW_FOCUS_LOST 0x20Au
+#define LNV_EVENT_WINDOW_CLOSE_REQUESTED 0x20Bu
+#define LNV_EVENT_WINDOW_ENTER_FULLSCREEN 0x20Cu
+#define LNV_EVENT_WINDOW_LEAVE_FULLSCREEN 0x20Du
+#define LNV_EVENT_WINDOW_POINTER_ENTER 0x20Eu
+#define LNV_EVENT_WINDOW_POINTER_LEAVE 0x20Fu
+/* keyboard and text (LnvKeyEventData, LnvTextEventData, LnvTextEditingEventData) */
+#define LNV_EVENT_KEY_DOWN 0x300u
+#define LNV_EVENT_KEY_UP 0x301u
+#define LNV_EVENT_TEXT_INPUT 0x302u          /* committed text (UTF-8) */
+#define LNV_EVENT_TEXT_EDITING 0x303u        /* input-method composition in progress */
+/* pointers (LnvPointerEventData) */
+#define LNV_EVENT_POINTER_DOWN 0x400u
+#define LNV_EVENT_POINTER_UP 0x401u
+#define LNV_EVENT_POINTER_MOVE 0x402u
+#define LNV_EVENT_POINTER_WHEEL 0x403u
+#define LNV_EVENT_POINTER_CANCEL 0x404u      /* a touch was taken over by the system */
+/* drag and drop onto a window (LnvDropEventData) */
+#define LNV_EVENT_DROP_BEGIN 0x500u
+#define LNV_EVENT_DROP_FILE 0x501u           /* text: a file path (UTF-8) */
+#define LNV_EVENT_DROP_TEXT 0x502u           /* text: dropped text */
+#define LNV_EVENT_DROP_POSITION 0x503u       /* the drag moved over the window */
+#define LNV_EVENT_DROP_COMPLETE 0x504u
+/* other */
+#define LNV_EVENT_CLIPBOARD_CHANGED 0x600u
+#define LNV_EVENT_DISPLAYS_CHANGED 0x601u    /* a display was added, removed or changed */
+#define LNV_EVENT_FILE_DIALOG 0x602u         /* LnvFileDialogEventData */
+#define LNV_EVENT_GPU_DEVICE_LOST 0x700u     /* posted by App (RFC-0001) */
+#define LNV_EVENT_GPU_DEVICE_RESTORED 0x701u
+/* LNV_EVENT_USER and above: application-defined (LnvUserEventData) */
+#define LNV_EVENT_USER 0x8000u
+
+/* Key modifiers (bit mask) */
+typedef uint32_t LnvKeyMods;
+#define LNV_MOD_SHIFT 0x01u
+#define LNV_MOD_CTRL 0x02u
+#define LNV_MOD_ALT 0x04u
+#define LNV_MOD_SUPER 0x08u   /* Windows / Command key */
+#define LNV_MOD_CAPS 0x10u
+#define LNV_MOD_NUM 0x20u
+
+/*
+ * Key codes. Character keys are their (lowercase) Unicode code point as laid out by the current
+ * keyboard layout; other keys are 0x40000000 | scancode. Scancodes are USB HID keyboard usages
+ * (physical key position, layout-independent). The scheme matches USB HID and SDL.
+ */
+typedef uint32_t LnvKey;
+#define LNV_KEY_UNKNOWN 0u
+#define LNV_KEY_RETURN 0x0Du
+#define LNV_KEY_ESCAPE 0x1Bu
+#define LNV_KEY_BACKSPACE 0x08u
+#define LNV_KEY_TAB 0x09u
+#define LNV_KEY_SPACE 0x20u
+#define LNV_KEY_DELETE 0x7Fu
+#define LNV_KEY_SCANCODE_MASK 0x40000000u
+#define LNV_KEY_FROM_SCANCODE(sc) ((LnvKey)(sc) | LNV_KEY_SCANCODE_MASK)
+#define LNV_SCANCODE_A 4u
+#define LNV_SCANCODE_Z 29u
+#define LNV_SCANCODE_RETURN 40u
+#define LNV_SCANCODE_ESCAPE 41u
+#define LNV_SCANCODE_BACKSPACE 42u
+#define LNV_SCANCODE_TAB 43u
+#define LNV_SCANCODE_SPACE 44u
+#define LNV_SCANCODE_F1 58u
+#define LNV_SCANCODE_F12 69u
+#define LNV_SCANCODE_INSERT 73u
+#define LNV_SCANCODE_HOME 74u
+#define LNV_SCANCODE_PAGEUP 75u
+#define LNV_SCANCODE_DELETE 76u
+#define LNV_SCANCODE_END 77u
+#define LNV_SCANCODE_PAGEDOWN 78u
+#define LNV_SCANCODE_RIGHT 79u
+#define LNV_SCANCODE_LEFT 80u
+#define LNV_SCANCODE_DOWN 81u
+#define LNV_SCANCODE_UP 82u
+#define LNV_SCANCODE_LCTRL 224u
+#define LNV_SCANCODE_LSHIFT 225u
+#define LNV_SCANCODE_LALT 226u
+#define LNV_SCANCODE_LSUPER 227u
+#define LNV_SCANCODE_RCTRL 228u
+#define LNV_SCANCODE_RSHIFT 229u
+#define LNV_SCANCODE_RALT 230u
+#define LNV_SCANCODE_RSUPER 231u
+#define LNV_KEY_F1 LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F1)
+#define LNV_KEY_INSERT LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_INSERT)
+#define LNV_KEY_HOME LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_HOME)
+#define LNV_KEY_PAGEUP LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_PAGEUP)
+#define LNV_KEY_END LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_END)
+#define LNV_KEY_PAGEDOWN LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_PAGEDOWN)
+#define LNV_KEY_RIGHT LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_RIGHT)
+#define LNV_KEY_LEFT LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_LEFT)
+#define LNV_KEY_DOWN LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_DOWN)
+#define LNV_KEY_UP LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_UP)
+
+typedef struct LnvKeyEventData {
+    LnvKey key;
+    uint32_t scancode;
+    LnvKeyMods mods;
+    bool repeat;                  /* auto-repeat of a held key */
+} LnvKeyEventData;
+
+typedef struct LnvTextEventData {
+    const char *text;             /* UTF-8, NUL-terminated; see the lifetime note above */
+} LnvTextEventData;
+
+typedef struct LnvTextEditingEventData {
+    const char *text;             /* the composition string (UTF-8) */
+    int32_t cursor;               /* byte offset of the caret in `text`; -1 = unknown */
+    int32_t selection_length;     /* bytes selected after the caret; 0 = none */
+} LnvTextEditingEventData;
+
+typedef uint32_t LnvPointerType;
+#define LNV_POINTER_MOUSE 0u
+#define LNV_POINTER_TOUCH 1u
+#define LNV_POINTER_PEN 2u
+
+typedef uint32_t LnvPointerButton;
+#define LNV_BUTTON_NONE 0u
+#define LNV_BUTTON_LEFT 1u
+#define LNV_BUTTON_MIDDLE 2u
+#define LNV_BUTTON_RIGHT 3u
+#define LNV_BUTTON_X1 4u
+#define LNV_BUTTON_X2 5u
+#define LNV_BUTTON_MASK(b) (1u << ((b) - 1u))
+
+typedef struct LnvPointerEventData {
+    LnvPointerType pointer_type;
+    uint64_t pointer_id;          /* touch finger / pen id; 0 for the mouse */
+    float x, y;                   /* position in the window, DIP */
+    LnvPointerButton button;      /* DOWN/UP: the button that changed */
+    uint32_t buttons;             /* buttons held after the event (LNV_BUTTON_MASK bits) */
+    uint32_t clicks;              /* DOWN/UP: 1 single, 2 double, ... */
+    float wheel_x, wheel_y;       /* WHEEL: scroll amount, positive = right / away from the user */
+    float pressure;               /* 0..1; 1 for buttons without pressure */
+    LnvKeyMods mods;
+} LnvPointerEventData;
+
+typedef struct LnvWindowEventData {
+    int32_t x, y;                 /* MOVED */
+    int32_t width, height;        /* RESIZED: DIP */
+    int32_t pixel_width, pixel_height;   /* RESIZED: pixels */
+    float scale;                  /* SCALE_CHANGED (and RESIZED): pixels per DIP */
+} LnvWindowEventData;
+
+typedef struct LnvDropEventData {
+    const char *text;             /* DROP_FILE: path; DROP_TEXT: text; else NULL */
+    float x, y;                   /* position in the window, DIP */
+} LnvDropEventData;
+
+typedef struct LnvFileDialogEventData {
+    uint64_t request_id;          /* the id given to lnv_platform_show_file_dialog */
+    const char *const *paths;     /* chosen paths (UTF-8); NULL when cancelled */
+    uint32_t path_count;
+    int32_t filter;               /* index of the filter the user picked; -1 = none/unknown */
+    LnvResult result;             /* LNV_OK (also when cancelled), or why the dialog failed */
+} LnvFileDialogEventData;
+
+typedef struct LnvUserEventData {
+    int32_t code;
+    void *data1, *data2;
+} LnvUserEventData;
+
+typedef struct LnvEvent {
+    LnvEventType type;
+    uint32_t window_id;           /* 0 = not tied to a window */
+    int64_t timestamp_ns;         /* lnv_time_now_ns clock; source declared by the platform backend */
+    union {
+        LnvKeyEventData key;
+        LnvTextEventData text;
+        LnvTextEditingEventData editing;
+        LnvPointerEventData pointer;
+        LnvWindowEventData window;
+        LnvDropEventData drop;
+        LnvFileDialogEventData dialog;
+        LnvUserEventData user;
+    } u;
+} LnvEvent;
+
+/** Name of an event type for logs ("KEY_DOWN", "USER", ...); "UNKNOWN" otherwise. @thread any-thread */
+LNV_API const char *lnv_event_type_name(LnvEventType type);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_CORE_EVENT_H */
