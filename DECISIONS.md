@@ -7,9 +7,9 @@
 | ADR | 标题 | 状态 | 等待 |
 |---|---|---|---|
 | [0001](docs/adr/0001-record-decisions.md) | 用 ADR/RFC 记录决策 | Accepted | — |
-| [0002](docs/adr/0002-c17-core-c-abi.md) | C17 自有代码 + C ABI | Accepted | PoC-1 确定 MSVC 最低版本 |
-| [0003](docs/adr/0003-own-rhi-backends.md) | 自研 RHI；D3D11 + Vulkan 首批 | Proposed | PoC-2、PoC-4 |
-| [0004](docs/adr/0004-platform-sdl3-then-native.md) | 平台层：SDL3 起步，按需原生 | Proposed | PoC-3 |
+| [0002](docs/adr/0002-c17-core-c-abi.md) | C17 自有代码 + C ABI | Accepted | —（最低 MSVC 19.44，2026-12-04 补记） |
+| [0003](docs/adr/0003-own-rhi-backends.md) | 自研 RHI；D3D11 + Vulkan 首批 | Accepted（2026-12-04） | D3D12 对比在 Phase 6 前 |
+| [0004](docs/adr/0004-platform-sdl3-then-native.md) | 平台层：SDL3 起步，按需原生 | Proposed（SDL3 部分已实现） | PoC-3 的输入法、标题栏、时间戳（交接） |
 | [0005](docs/adr/0005-text-stack.md) | 文本栈 | Proposed | PoC-T1、PoC-T2、PoC-5 |
 | [0006](docs/adr/0006-layout-language.md) | Layout 语言与 `.lnvl` 扩展名 | 扩展名 Accepted；语法 Proposed | PoC-L（语法） |
 | [0007](docs/adr/0007-context-no-globals.md) | 显式 Context、无全局状态 | Accepted | — |

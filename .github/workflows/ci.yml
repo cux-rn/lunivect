@@ -31,6 +31,10 @@ jobs:
         run: python3 tools/ci/test_merge_on_green.py
       - name: Self-test the Android device runner (adb calls against a fake adb)
         run: python3 tools/android/test_adb_run.py
+      - name: Self-test the benchmark harness (statistics, report schema, suites against a fake program)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q python3-psutil python3-jsonschema
+          python3 tools/bench/test_bench.py
       - name: Verify third_party/ against MANIFEST.json (unmodified upstream sources)
         run: python3 tools/deps/deps.py verify
       - run: python3 tools/checks/check_repo.py

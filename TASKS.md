@@ -14,13 +14,13 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T0-POC-1 | 工具链基线 | — | not started |
-| T0-POC-2 | 图形后端对比 + 着色器工具链 | T0-POC-1 | not started |
-| T0-POC-3 | SDL3 vs Win32 | T0-POC-1 | not started |
-| T0-POC-4 | 嵌入状态契约 | T0-POC-2 | not started |
-| T0-POC-5 | 体积与内存基线 | T0-POC-1 | not started |
-| T0-POC-T1 | 文本栈集成 | T0-POC-1 | not started |
-| T0-POC-L | 布局解析器原型 | T0-POC-1 | not started |
+| T0-POC-1 | 工具链基线 | — | done（由 Phase 1 实现回答，2026-12-04，`docs/poc/results/phase0b-answered-by-phase1.md`；ADR-0002 补记） |
+| T0-POC-2 | 图形后端对比 + 着色器工具链 | T0-POC-1 | 部分 done：后端与着色器链路由 GPU-02/03/04 回答，ADR-0003 Accepted；与 D3D12 的帧时间/延迟对比 not started（Phase 6 前） |
+| T0-POC-3 | SDL3 vs Win32 | T0-POC-1 | 部分 done：SDL3 后端与一致性测试（PLAT-01/02）；输入法、自定义标题栏、时间戳对比 not started（交接） |
+| T0-POC-4 | 嵌入状态契约 | T0-POC-2 | done（`gpu.d3d11.embed_state`、`gpu.vulkan.embed_vulkan`、示例 embed-d3d11/embed-vulkan；`ASSUME_DIRTY` 的开销没有测） |
+| T0-POC-5 | 体积与内存基线 | T0-POC-1 | 部分 done：hello-quad 对基线程序的 B-SIZE/B-MEM/B-START（BENCH-01 报告）；文本栈（FreeType、HarfBuzz）还没有，体积预算中这部分仍是估计 |
+| T0-POC-T1 | 文本栈集成 | T0-POC-1 | not started（交接，Phase 2 Text 之前） |
+| T0-POC-L | 布局解析器原型 | T0-POC-1 | not started（交接） |
 
 ## Phase 1（Foundation，Neon）
 
@@ -38,7 +38,7 @@
 | T1-CORE-07 | 时钟 | CORE-04 | done（PR #1，CI） |
 | T1-CORE-08 | 文件系统 | CORE-03 | done（PR #2，CI） |
 | T1-CORE-09 | Context | CORE-02,05,06 | done（PR #1、#2，CI） |
-| T1-IMG-01 | 图片解码模块 | CORE-02,08 | review（Claude，2026-12-03，ADR-0011 选 Wuffs，RFC-0004，分支 `claude/T1-IMG-01-image`；本机 Windows 通过，待 CI） |
+| T1-IMG-01 | 图片解码模块 | CORE-02,08 | done（PR #17，CI：ADR-0011 选 Wuffs，RFC-0004；fuzz 冒烟与 ASan/UBSan 通过） |
 | T1-PLAT-01 | 平台 SPI 与 SDL3 后端 | CORE-09, DEP-01 | done（PR #15，CI：Windows；Linux 在 Xvfb（X11）与 weston headless（Wayland）上，Wayland 的剪贴板因没有 seat 跳过，KI-025；RFC-0002） |
 | T1-PLAT-02 | 平台一致性测试 | PLAT-01 | done（PR #15，CI：`tests/conformance/platform/`） |
 | T1-GPU-01 | RHI 公共层 | CORE-09 | done（PR #3，CI） |
@@ -47,8 +47,8 @@
 | T1-GPU-04 | 着色器工具 shaderc | DEP-01 | done（PR #5、#6，CI：DXBC 由 fxc 生成并在 D3D11 上运行，SPIR-V 经 spirv-val，MSL 经 Metal 编译器；生成物不一致时 CI 失败；SPIR-V 随 PR #8 在 Vulkan 上运行，MSL 未在 Metal 设备上运行，见 KI-019） |
 | T1-GPU-05 | Golden 测试框架 | GPU-02 或 GPU-03 | done（PR #5，CI：D3D11 7 个场景；Vulkan 7 个场景随 PR #8） |
 | T1-APP-01 | App 模块最小版 + 示例 | PLAT-01, GPU-02, GPU-03 | done（PR #16，CI：Windows；Linux 在 Xvfb 与 weston 上跑 `conformance.app` 与 `example.hello_quad`。App 模块、`lnv_gpu_swapchain_wait`、平台实时调整尺寸回调、示例 hello-quad / embed-d3d11 / embed-vulkan。B-IDLE 的 ETW 测量随 BENCH-01；拖动尺寸与多窗口的体验验收待负责人，KI-026） |
-| T1-BENCH-01 | 基准框架 | APP-01 | not started |
+| T1-BENCH-01 | 基准框架 | APP-01 | review（Claude，2026-12-04，分支 `claude/T1-BENCH-01-bench`：`tools/bench`、报告 Schema、基线程序、开发机上的第一份报告；PresentMon/ETW 因无管理员权限未测量，KI-029） |
 | T1-AMAL-01 | 合并发行版生成器 | CORE-*, GPU-01 | done（PR #18，CI：`tools/amalgamate`，配置档 core 与 render2d；Core/GPU 测试在合并版上运行） |
 | T1-AND-01 | Android 无头构建 | GPU-03 | done（PR #11，CI：交叉编译与 `shared.exports`；由 merge-on-green 自动合并。验收在真机上完成：小米 14 Pro（Adreno 750），NDK r30 构建，Golden 7 个场景与 lavapipe 参考图相比 0 个超差像素；模拟器结果只作参考，见 KI-023。设备测试不在 CI，KI-010） |
-| T1-BRAND-01 | 图标导出 | INFRA-01 | review（Claude，2026-12-04，分支 `claude/T1-BRAND-01-icons`：`tools/brand/export.py`，resvg 0.50.0；CI 生成并核对尺寸与哈希） |
+| T1-BRAND-01 | 图标导出 | INFRA-01 | done（PR #20，CI：`tools/brand/export.py`，resvg 0.50.0；Windows CI 任务生成并核对尺寸与哈希，上传制品 `icons`） |
 | T1-DOC-01 | 功能矩阵与 API 参考骨架 | CORE-01 | review（Claude，2026-12-04，分支 `claude/T1-DOC-01-docs`：`check_repo` 第 9 项核对 `LNV_ERR_NOT_IMPLEMENTED` 登记，`tools/docs/api_reference.py` 生成 `docs/api/reference/`） |

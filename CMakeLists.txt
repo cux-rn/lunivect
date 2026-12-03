@@ -32,6 +32,7 @@ option(LNV_ENABLE_PLATFORM "Platform module (windows, events; SDL3 and host back
 option(LNV_ENABLE_IMAGE "Image module (PNG and JPEG decoding with Wuffs)" ON)
 option(LNV_ENABLE_APP "App module (Standalone main loop; needs GPU and Platform)" ON)
 option(LNV_BUILD_EXAMPLES "Build the examples in examples/" ${_lnv_dev})
+option(LNV_BUILD_BENCHMARKS "Build the benchmark programs in benchmarks/" ${_lnv_dev})
 if(LNV_ENABLE_APP AND NOT (LNV_ENABLE_GPU AND LNV_ENABLE_PLATFORM))
     message(STATUS "Lunivect: App is off because it needs both GPU and Platform")
     set(LNV_ENABLE_APP OFF)
@@ -108,6 +109,9 @@ if(LNV_BUILD_TESTS)
 endif()
 if(LNV_BUILD_EXAMPLES)
     add_subdirectory(examples)
+endif()
+if(LNV_BUILD_BENCHMARKS)
+    add_subdirectory(benchmarks)
 endif()
 
 # ---- Install / package ----------------------------------------------------------
