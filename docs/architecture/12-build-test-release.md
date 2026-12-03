@@ -97,10 +97,17 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 
 | Runner | 配置 | GPU |
 |---|---|---|
-| Windows x64 | MSVC Debug/Release、clang-cl ASan | WARP（D3D11）、lavapipe 不可用时 Vulkan 仅编译 |
+| Windows x64 | MSVC Debug/Release、clang-cl ASan | WARP（D3D11）、lavapipe（Vulkan，注册到 `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`） |
 | Linux x64 | gcc Release、clang ASan+UBSan、clang TSan、clang Fuzz | lavapipe |
 | Android | NDK r30（LTS，2026-12 核验）交叉编译 arm64；测试在真机/模拟器（自托管） | 设备 GPU |
 | 自托管 Windows（RTX 4070 Laptop） | 夜间真实 GPU Golden + 基准 | NVIDIA |
+
+**合并（`.github/workflows/merge-on-green.yml`，DECISIONS.md 2026-12-03）**：
+- 打了 `merge-on-green` 标签的 PR，在头提交的全部检查通过后由工作流合并，并删除分支。
+- 触发时机：CI 或 macOS 着色器工作流跑完时，以及加上标签时。还有检查在排队或运行就不合并，等下一个工作流跑完再判断。
+- 合并后，工作流在 main 上补跑该 PR 跑过的工作流，因为用工作流令牌合并不会触发 push 工作流。main 上的这次运行失败时没有人会被自动通知，要看 Actions 页面。
+- 判断规则在 `tools/ci/merge_on_green.py`，自测 `test_merge_on_green.py` 在“Repository checks”任务里运行。
+- 不用 GitHub 自带的自动合并：它只等“必需检查”，私有仓库在免费套餐下设置不了必需检查。
 
 本机现有 NDK r27；官方当前 LTS 为 r30（`ndkVersion "30.0.16248370"`，来源 <https://developer.android.com/ndk/downloads>）。Phase 1 统一锁定 r30，并在 PoC-1 中验证。
 

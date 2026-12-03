@@ -4,6 +4,34 @@
 
 ---
 
+## 2026-12-03 · Claude · CI 全绿后自动合并（分支 `claude/ci-merge-on-green`）
+
+### 先说明
+- PR #9（GPU-03 的状态文档）在 CI 11/11 通过后合并。
+- 负责人要求 CI 绿了就自动合并。GitHub 自带的自动合并在这个仓库用不了（私有仓库，免费套餐，没有必需检查），所以改用仓库内的工作流（DECISIONS.md 2026-12-03）。
+
+### 做了什么
+- `tools/ci/merge_on_green.py`：判断一个提交是否可以合并，可以就合并对应的 PR。
+  - 条件：PR 开着、不是草稿、打了 `merge-on-green` 标签、头提交没变；该提交上有 CI 运行，每个工作流的最新一次运行和所有检查都通过。
+  - 合并后删除分支，并在 base 分支上补跑这些工作流。
+  - 支持 `--dry-run`。
+- `.github/workflows/merge-on-green.yml`：CI 或 macOS 着色器工作流跑完时运行，加上标签时也运行。只检出 base 分支，不运行 PR 的代码。
+- 自测 `tools/ci/test_merge_on_green.py`（18 项）加进了 “Repository checks”。
+- AGENTS.md §3 第 5 条：没有负责人同意不要打这个标签。12-build-test-release §4 说明了合并流程，并更正了 Windows CI 行（Vulkan 已在 lavapipe 上运行）。
+
+### 怎么验证的
+- 自测 18/18 通过。
+- 对真实提交做 dry-run：
+  - PR #8、#9 的头提交判为 ready（11 个检查）。
+  - PR #6 的头提交判为 ready（12 个检查、2 个工作流；macOS 任务第一次失败、重跑后通过，按最新结果算）。
+  - e07ce67（PR #8 中 CI 失败过的提交）判为 not ready。
+- 工作流本身只能在进入 main 之后运行（两种触发都用默认分支上的文件），所以本 PR 要手动合并一次。它第一次真正合并 PR 之后，再把状态改成 done (CI)。
+
+### 遗留
+- 补跑在 main 上的工作流失败时，没有人会被自动通知（Auto-fix 只看 PR）。
+
+---
+
 ## 2026-12-03 · Claude · GPU-03 合并后的状态更新
 
 - PR #8（GPU-03）在 CI 11/11 通过后合并（08d7eb1）。以下结论来自 CI 日志，不只看了通过标记：
