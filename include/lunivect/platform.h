@@ -1,0 +1,246 @@
+/*
+ * Lunivect Platform - windows, events, input methods, clipboard, file dialogs, displays (RFC-0002).
+ * SPDX-License-Identifier: MIT
+ *
+ * Backends: SDL3 (Windows, macOS, Linux X11/Wayland) and `host` (Embedded mode: the host pushes
+ * events and owns the windows; no operating-system calls). A missing capability returns
+ * LNV_ERR_UNSUPPORTED and is reported by lnv_platform_caps. Sizes and positions are in
+ * device-independent pixels (DIP); content scale = pixels per DIP.
+ *
+ * Threading: every function must be called on the thread that created the platform (SDL requires
+ * the main thread for video), except lnv_platform_wake.
+ * Ownership: the caller owns the platform and its windows; destroy windows before the platform,
+ * the platform before its context.
+ */
+#ifndef LUNIVECT_PLATFORM_H
+#define LUNIVECT_PLATFORM_H
+
+#include "lunivect/core.h"
+
+LNV_EXTERN_C_BEGIN
+
+typedef struct LnvPlatform LnvPlatform;
+typedef struct LnvPlatformWindow LnvPlatformWindow;
+
+typedef uint32_t LnvPlatformBackend;
+#define LNV_PLATFORM_BACKEND_AUTO 0u   /* SDL3 where it is built, otherwise host */
+#define LNV_PLATFORM_BACKEND_SDL3 1u
+#define LNV_PLATFORM_BACKEND_HOST 2u
+
+typedef uint32_t LnvSystemCursor;
+#define LNV_CURSOR_DEFAULT 0u
+#define LNV_CURSOR_TEXT 1u
+#define LNV_CURSOR_WAIT 2u
+#define LNV_CURSOR_CROSSHAIR 3u
+#define LNV_CURSOR_PROGRESS 4u
+#define LNV_CURSOR_RESIZE_NWSE 5u
+#define LNV_CURSOR_RESIZE_NESW 6u
+#define LNV_CURSOR_RESIZE_EW 7u
+#define LNV_CURSOR_RESIZE_NS 8u
+#define LNV_CURSOR_MOVE 9u
+#define LNV_CURSOR_NOT_ALLOWED 10u
+#define LNV_CURSOR_POINTER 11u   /* the hand over links */
+#define LNV_CURSOR_HIDDEN 12u
+#define LNV_CURSOR_COUNT 13u
+
+/* Embedded mode: what the host does for Lunivect (host backend). Each callback is optional; a
+ * missing one makes the matching function return LNV_ERR_UNSUPPORTED. Called on the platform's thread. */
+typedef struct LnvPlatformHostServices {
+    void *user;
+    LnvResult (*set_clipboard_text)(void *user, const char *utf8);
+    /* Append the clipboard text (UTF-8) to `out`. */
+    LnvResult (*get_clipboard_text)(void *user, LnvStrBuf *out);
+    LnvResult (*set_cursor)(void *user, uint32_t window_id, LnvSystemCursor cursor);
+    /* Text input on/off and where the caret is (DIP, window coordinates), for the input method's windows. */
+    LnvResult (*set_text_input)(void *user, uint32_t window_id, bool enabled, LnvRect caret);
+} LnvPlatformHostServices;
+
+typedef struct LnvPlatformDesc {
+    uint32_t size;                    /* = sizeof(LnvPlatformDesc) */
+    LnvPlatformBackend backend;
+    const LnvPlatformHostServices *host;   /* host backend: optional, copied */
+    const char *app_name;             /* optional: shown by some desktops; copied */
+} LnvPlatformDesc;
+
+LNV_INLINE LnvPlatformDesc lnv_platform_desc_default(void)
+{
+    LnvPlatformDesc d;
+    d.size = (uint32_t)sizeof(LnvPlatformDesc);
+    d.backend = LNV_PLATFORM_BACKEND_AUTO;
+    d.host = NULL;
+    d.app_name = NULL;
+    return d;
+}
+
+/* Where event timestamps come from (LnvPlatformCaps::event_time). */
+typedef uint32_t LnvEventTimeSource;
+#define LNV_EVENT_TIME_RECEIVED 0u    /* when the backend received the event */
+#define LNV_EVENT_TIME_OS 1u          /* the operating system's input time */
+#define LNV_EVENT_TIME_HOST 2u        /* whatever the host put in timestamp_ns */
+
+typedef struct LnvPlatformCaps {
+    LnvPlatformBackend backend;
+    char backend_name[32];            /* "sdl3", "host" */
+    char video_driver[32];            /* SDL3: "windows", "x11", "wayland", "cocoa"; host: "" */
+    LnvEventTimeSource event_time;
+    bool windows;                     /* lnv_platform_window_create works */
+    bool clipboard;
+    bool file_dialogs;
+    bool cursors;
+    bool text_input;
+    bool fullscreen;
+} LnvPlatformCaps;
+
+/**
+ * Create the platform layer. One SDL3 platform per process at a time (SDL keeps process state).
+ * @param desc NULL = defaults (AUTO).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_UNSUPPORTED (the backend is not built here, or the system has no usable display:
+ *         the message says why), LNV_ERR_BUSY (another SDL3 platform exists).
+ * @ownership Caller owns the platform; destroy it with lnv_platform_destroy.
+ * @thread owner thread of `ctx`; becomes the platform's thread
+ */
+LNV_API LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform);
+/** Destroys remaining windows (reported as leaks). Accepts NULL. @thread platform thread */
+LNV_API void lnv_platform_destroy(LnvPlatform *platform);
+LNV_API void lnv_platform_caps(const LnvPlatform *platform, LnvPlatformCaps *out_caps);
+
+/* ==== Events ================================================================================== */
+
+/**
+ * Take the next event without blocking.
+ * @return true and fills `out`, or false when there is none. Strings in the previous event
+ *         become invalid. @thread platform thread
+ */
+LNV_API bool lnv_platform_poll_event(LnvPlatform *platform, LnvEvent *out);
+/**
+ * Wait up to `timeout_ns` (< 0 = forever, 0 = do not wait) for an event.
+ * @return true with an event; false on timeout or after lnv_platform_wake.
+ * @thread platform thread
+ */
+LNV_API bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent *out);
+/** Make a waiting lnv_platform_wait_event return (or the next one return at once). @thread any-thread */
+LNV_API void lnv_platform_wake(LnvPlatform *platform);
+/**
+ * Queue an event, delivered in order after those already queued. The host backend's input path;
+ * also lets applications post LNV_EVENT_USER events. Strings are copied. A WINDOW_RESIZED or
+ * WINDOW_SCALE_CHANGED event for a host window updates that window's size and scale when it is
+ * delivered. A zero timestamp is replaced by the current time.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (type NONE, unknown window), LNV_ERR_OUT_OF_MEMORY.
+ * @thread platform thread
+ */
+LNV_API LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event);
+
+/* ==== Windows ================================================================================= */
+
+typedef uint32_t LnvPlatformWindowFlags;
+#define LNV_PLATFORM_WINDOW_RESIZABLE 0x1u
+#define LNV_PLATFORM_WINDOW_HIDDEN 0x2u       /* create hidden; show with lnv_platform_window_show */
+#define LNV_PLATFORM_WINDOW_BORDERLESS 0x4u
+#define LNV_PLATFORM_WINDOW_FULLSCREEN 0x8u   /* borderless fullscreen on its display */
+
+typedef struct LnvPlatformWindowDesc {
+    uint32_t size;                    /* = sizeof(LnvPlatformWindowDesc) */
+    const char *title;                /* UTF-8, copied */
+    int32_t width, height;            /* DIP, > 0 */
+    LnvPlatformWindowFlags flags;
+    /* Host backend: the host's window. Required there, ignored by SDL3. */
+    LnvNativeSurface host_surface;
+    float host_scale;                 /* host backend: pixels per DIP; 0 = 1 */
+} LnvPlatformWindowDesc;
+
+/**
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED, LNV_ERR_WRONG_THREAD.
+ * @ownership Destroy with lnv_platform_window_destroy before the platform.
+ */
+LNV_API LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWindowDesc *desc,
+                                             LnvPlatformWindow **out_window);
+/** Accepts NULL. Events already queued for it are dropped. */
+LNV_API void lnv_platform_window_destroy(LnvPlatformWindow *window);
+/** Non-zero, unique among this platform's live windows; LnvEvent::window_id. */
+LNV_API uint32_t lnv_platform_window_id(const LnvPlatformWindow *window);
+/** The live window with this id, or NULL. */
+LNV_API LnvPlatformWindow *lnv_platform_window_from_id(LnvPlatform *platform, uint32_t id);
+/** Client-area size in DIP. */
+LNV_API void lnv_platform_window_size(const LnvPlatformWindow *window, int32_t *out_width, int32_t *out_height);
+/** Client-area size in pixels (what a swapchain needs). */
+LNV_API void lnv_platform_window_pixel_size(const LnvPlatformWindow *window, int32_t *out_width, int32_t *out_height);
+/** Pixels per DIP (1.0 at 100 %, 1.5 at 150 %, 2.0 on Retina). */
+LNV_API float lnv_platform_window_content_scale(const LnvPlatformWindow *window);
+/** For GPU swapchains (lnv_gpu_swapchain_create). @return LNV_OK, LNV_ERR_UNSUPPORTED. */
+LNV_API LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, LnvNativeSurface *out_surface);
+LNV_API LnvResult lnv_platform_window_set_title(LnvPlatformWindow *window, const char *title);
+/** Resize the client area (DIP); the RESIZED event follows. */
+LNV_API LnvResult lnv_platform_window_set_size(LnvPlatformWindow *window, int32_t width, int32_t height);
+LNV_API LnvResult lnv_platform_window_show(LnvPlatformWindow *window);
+LNV_API LnvResult lnv_platform_window_hide(LnvPlatformWindow *window);
+LNV_API LnvResult lnv_platform_window_set_fullscreen(LnvPlatformWindow *window, bool fullscreen);
+/**
+ * Start or stop text input (TEXT_INPUT/TEXT_EDITING events) and tell the input method where the
+ * caret is (DIP, window coordinates), so its candidate window appears next to it.
+ */
+LNV_API LnvResult lnv_platform_window_set_text_input(LnvPlatformWindow *window, bool enabled, LnvRect caret);
+/** Cursor shown while the pointer is over this window. */
+LNV_API LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor);
+
+/* ==== Clipboard =============================================================================== */
+
+LNV_API LnvResult lnv_platform_clipboard_set_text(LnvPlatform *platform, const char *utf8);
+/** Append the clipboard's text to `out` (empty clipboard: nothing appended, LNV_OK). */
+LNV_API LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrBuf *out);
+
+/* ==== File dialogs ============================================================================ */
+
+typedef uint32_t LnvFileDialogKind;
+#define LNV_FILE_DIALOG_OPEN 0u
+#define LNV_FILE_DIALOG_SAVE 1u
+#define LNV_FILE_DIALOG_FOLDER 2u
+
+typedef struct LnvFileDialogFilter {
+    const char *name;                 /* "Images" */
+    const char *pattern;              /* "png;jpg" (extensions separated by ';'), or "*" */
+} LnvFileDialogFilter;
+
+typedef struct LnvFileDialogDesc {
+    uint32_t size;                    /* = sizeof(LnvFileDialogDesc) */
+    LnvFileDialogKind kind;
+    LnvPlatformWindow *parent;        /* optional */
+    const LnvFileDialogFilter *filters;
+    uint32_t filter_count;
+    const char *default_location;     /* optional path */
+    bool allow_many;                  /* OPEN and FOLDER */
+    uint64_t request_id;              /* echoed in the LNV_EVENT_FILE_DIALOG event */
+} LnvFileDialogDesc;
+
+/**
+ * Show a system file dialog without blocking. The result arrives as an LNV_EVENT_FILE_DIALOG
+ * event with `request_id`. All strings are copied.
+ * @return LNV_OK (the dialog was requested), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED.
+ */
+LNV_API LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const LnvFileDialogDesc *desc);
+
+/* ==== Displays and theme ====================================================================== */
+
+typedef struct LnvDisplayInfo {
+    uint32_t id;
+    char name[64];
+    LnvRect bounds;                   /* DIP, in the desktop coordinate space */
+    LnvRect usable_bounds;            /* without task bars and docks */
+    float content_scale;              /* pixels per DIP */
+    float refresh_rate;               /* Hz; 0 = unknown */
+} LnvDisplayInfo;
+
+LNV_API uint32_t lnv_platform_display_count(LnvPlatform *platform);
+/** @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (index out of range), LNV_ERR_UNSUPPORTED. */
+LNV_API LnvResult lnv_platform_display_info(LnvPlatform *platform, uint32_t index, LnvDisplayInfo *out_info);
+
+typedef uint32_t LnvSystemTheme;
+#define LNV_THEME_UNKNOWN 0u
+#define LNV_THEME_LIGHT 1u
+#define LNV_THEME_DARK 2u
+
+LNV_API LnvSystemTheme lnv_platform_system_theme(LnvPlatform *platform);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_PLATFORM_H */

@@ -1,0 +1,420 @@
+/*
+ * Tests: Platform common layer on the host backend (T1-PLAT-01, RFC-0002): the event queue and the
+ * lifetime of event strings, window state following events, host services, waking, argument
+ * checks. Runs everywhere, Android included (no display needed).
+ * SPDX-License-Identifier: MIT
+ */
+#include "lnv_test.h"
+#include "lunivect/core.h"
+#include "lunivect/platform.h"
+
+#include <stdio.h>
+#include <string.h>
+
+typedef struct HostLog {
+    int errors;
+    char all[2048];
+} HostLog;
+
+static void host_log(void *user, const LnvLogRecord *rec)
+{
+    HostLog *l = (HostLog *)user;
+    size_t used = strlen(l->all);
+    if (rec->level >= LNV_LOG_ERROR) l->errors++;
+    if (used + rec->message_len + 2u < sizeof(l->all)) {
+        memcpy(l->all + used, rec->message, rec->message_len);
+        l->all[used + rec->message_len] = '\n';
+        l->all[used + rec->message_len + 1u] = '\0';
+    }
+}
+
+/* What the host was asked to do. */
+typedef struct HostState {
+    char clipboard[128];
+    uint32_t cursor_window;
+    LnvSystemCursor cursor;
+    bool text_input;
+    LnvRect caret;
+} HostState;
+
+static LnvResult hs_set_clip(void *user, const char *utf8)
+{
+    HostState *h = (HostState *)user;
+    (void)snprintf(h->clipboard, sizeof(h->clipboard), "%s", utf8);
+    return LNV_OK;
+}
+
+static LnvResult hs_get_clip(void *user, LnvStrBuf *out)
+{
+    return lnv_strbuf_append_cstr(out, ((HostState *)user)->clipboard);
+}
+
+static LnvResult hs_cursor(void *user, uint32_t window_id, LnvSystemCursor cursor)
+{
+    HostState *h = (HostState *)user;
+    h->cursor_window = window_id;
+    h->cursor = cursor;
+    return LNV_OK;
+}
+
+static LnvResult hs_text_input(void *user, uint32_t window_id, bool enabled, LnvRect caret)
+{
+    HostState *h = (HostState *)user;
+    (void)window_id;
+    h->text_input = enabled;
+    h->caret = caret;
+    return LNV_OK;
+}
+
+typedef struct HostFx {
+    LnvContext *ctx;
+    LnvLogSink sink;
+    HostLog log;
+    HostState host;
+    LnvPlatformHostServices services;
+    LnvPlatform *p;
+} HostFx;
+
+static bool hfx_init(HostFx *f, bool with_services)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    memset(f, 0, sizeof(*f));
+    f->sink.write = host_log;
+    f->sink.user = &f->log;
+    f->sink.min_level = LNV_LOG_WARN;
+    cd.log = &f->sink;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    if (lnv_context_create(&cd, &f->ctx) != LNV_OK) return false;
+    f->services.user = &f->host;
+    f->services.set_clipboard_text = hs_set_clip;
+    f->services.get_clipboard_text = hs_get_clip;
+    f->services.set_cursor = hs_cursor;
+    f->services.set_text_input = hs_text_input;
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = with_services ? &f->services : NULL;
+    return lnv_platform_create(f->ctx, &pd, &f->p) == LNV_OK;
+}
+
+static void hfx_destroy(HostFx *f)
+{
+    lnv_platform_destroy(f->p);
+    lnv_context_destroy(f->ctx);
+}
+
+static LnvPlatformWindow *host_window(HostFx *f, int32_t w, int32_t h, float scale)
+{
+    LnvPlatformWindowDesc d;
+    LnvPlatformWindow *win = NULL;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.title = "host window";
+    d.width = w;
+    d.height = h;
+    d.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    d.host_surface.window = (void *)(uintptr_t)0x1234;   /* the host's handle; never dereferenced */
+    d.host_scale = scale;
+    (void)lnv_platform_window_create(f->p, &d, &win);
+    return win;
+}
+
+static LnvEvent ev_of(LnvEventType type, uint32_t window_id)
+{
+    LnvEvent e;
+    memset(&e, 0, sizeof(e));
+    e.type = type;
+    e.window_id = window_id;
+    return e;
+}
+
+static void test_host_basics(void)
+{
+    HostFx f;
+    LnvPlatformCaps caps;
+    LnvPlatformWindow *w;
+    LnvPlatformWindowDesc d;
+    LnvNativeSurface s;
+    int32_t a = 0, b = 0;
+    LNV_REQUIRE(hfx_init(&f, true));
+    lnv_platform_caps(f.p, &caps);
+    LNV_CHECK(caps.backend == LNV_PLATFORM_BACKEND_HOST && strcmp(caps.backend_name, "host") == 0);
+    LNV_CHECK(caps.event_time == LNV_EVENT_TIME_HOST && caps.windows && caps.clipboard && caps.cursors && caps.text_input);
+    LNV_CHECK(!caps.file_dialogs && !caps.fullscreen);
+
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.width = 100;
+    d.height = 50;
+    LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &d, &w), LNV_ERR_INVALID_ARGUMENT);   /* no host surface */
+    d.width = 0;
+    LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &d, &w), LNV_ERR_INVALID_ARGUMENT);
+    w = host_window(&f, 200, 100, 1.5f);
+    LNV_REQUIRE(w != NULL);
+    LNV_CHECK(lnv_platform_window_id(w) != 0 && lnv_platform_window_from_id(f.p, lnv_platform_window_id(w)) == w);
+    lnv_platform_window_size(w, &a, &b);
+    LNV_CHECK(a == 200 && b == 100);
+    lnv_platform_window_pixel_size(w, &a, &b);
+    LNV_CHECK(a == 300 && b == 150);
+    LNV_CHECK_NEAR(lnv_platform_window_content_scale(w), 1.5, 1e-6);
+    LNV_CHECK_OK(lnv_platform_window_native_surface(w, &s));
+    LNV_CHECK(s.kind == LNV_NATIVE_SURFACE_WIN32 && s.window == (void *)(uintptr_t)0x1234);
+    LNV_CHECK_OK(lnv_platform_window_set_title(w, "renamed"));
+
+    /* what the host owns is not Lunivect's to change */
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_size(w, 10, 10), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_show(w), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_fullscreen(w, true), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(lnv_platform_display_count(f.p) == 0 && lnv_platform_system_theme(f.p) == LNV_THEME_UNKNOWN);
+    {
+        LnvFileDialogDesc fd;
+        LnvDisplayInfo info;
+        memset(&fd, 0, sizeof(fd));
+        fd.size = (uint32_t)sizeof(fd);
+        LNV_CHECK_EQ_INT(lnv_platform_show_file_dialog(f.p, &fd), LNV_ERR_UNSUPPORTED);
+        fd.kind = 7;
+        LNV_CHECK_EQ_INT(lnv_platform_show_file_dialog(f.p, &fd), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_display_info(f.p, 0, &info), LNV_ERR_UNSUPPORTED);
+    }
+
+    /* host services */
+    LNV_CHECK_OK(lnv_platform_clipboard_set_text(f.p, "copied \xE2\x9C\x93"));
+    LNV_CHECK(strcmp(f.host.clipboard, "copied \xE2\x9C\x93") == 0);
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_text(f.p, "bad \xFF"), LNV_ERR_INVALID_ARGUMENT);   /* not UTF-8 */
+    {
+        LnvStrBuf sb;
+        lnv_strbuf_init(&sb, NULL);
+        LNV_CHECK_OK(lnv_platform_clipboard_get_text(f.p, &sb));
+        LNV_CHECK(strcmp(lnv_strbuf_cstr(&sb), "copied \xE2\x9C\x93") == 0);
+        lnv_strbuf_destroy(&sb);
+    }
+    LNV_CHECK_OK(lnv_platform_window_set_cursor(w, LNV_CURSOR_TEXT));
+    LNV_CHECK(f.host.cursor == LNV_CURSOR_TEXT && f.host.cursor_window == lnv_platform_window_id(w));
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_cursor(w, LNV_CURSOR_COUNT), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(w, true, lnv_rect(10, 20, 2, 16)));
+    LNV_CHECK(f.host.text_input && f.host.caret.x == 10.0f && f.host.caret.h == 16.0f);
+
+    lnv_platform_window_destroy(w);
+    hfx_destroy(&f);
+
+    /* without services the requests are unsupported */
+    LNV_REQUIRE(hfx_init(&f, false));
+    w = host_window(&f, 10, 10, 0.0f);
+    LNV_REQUIRE(w != NULL);
+    LNV_CHECK_NEAR(lnv_platform_window_content_scale(w), 1.0, 1e-6);
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_text(f.p, "x"), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_cursor(w, LNV_CURSOR_TEXT), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_text_input(w, true, lnv_rect(0, 0, 1, 1)), LNV_ERR_UNSUPPORTED);
+    lnv_platform_window_destroy(w);
+    hfx_destroy(&f);
+}
+
+static void test_host_events(void)
+{
+    HostFx f;
+    LnvPlatformWindow *w, *other;
+    LnvEvent e, got;
+    char text[32];
+    int32_t a = 0, b = 0;
+    uint32_t id, i;
+    LNV_REQUIRE(hfx_init(&f, true));
+    w = host_window(&f, 100, 80, 1.0f);
+    other = host_window(&f, 10, 10, 1.0f);
+    LNV_REQUIRE(w != NULL && other != NULL);
+    id = lnv_platform_window_id(w);
+    LNV_CHECK(!lnv_platform_poll_event(f.p, &got) && got.type == LNV_EVENT_NONE);
+
+    e = ev_of(LNV_EVENT_KEY_DOWN, id);
+    e.u.key.key = 'a';
+    e.u.key.scancode = LNV_SCANCODE_A;
+    e.u.key.mods = LNV_MOD_SHIFT;
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &e));
+    (void)snprintf(text, sizeof(text), "h\xC3\xA9llo");
+    e = ev_of(LNV_EVENT_TEXT_INPUT, id);
+    e.u.text.text = text;
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &e));
+    text[0] = 'X';   /* the queue holds a copy */
+    e = ev_of(LNV_EVENT_TEXT_EDITING, id);
+    e.u.editing.text = "\xE6\x8B\xBC";   /* a composition (UTF-8) */
+    e.u.editing.cursor = 3;
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &e));
+    e = ev_of(LNV_EVENT_WINDOW_RESIZED, id);
+    e.u.window.width = 320;
+    e.u.window.height = 240;
+    e.u.window.pixel_width = 640;
+    e.u.window.pixel_height = 480;
+    e.u.window.scale = 2.0f;
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &e));
+    e = ev_of(LNV_EVENT_DROP_FILE, id);
+    e.u.drop.text = "/tmp/dropped file.txt";
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &e));
+    e = ev_of(LNV_EVENT_POINTER_DOWN, lnv_platform_window_id(other));
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &e));
+    e = ev_of(LNV_EVENT_USER + 5, 0);
+    e.u.user.code = 77;
+    e.timestamp_ns = 123;
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &e));
+    /* invalid pushes */
+    e = ev_of(LNV_EVENT_NONE, 0);
+    LNV_CHECK_EQ_INT(lnv_platform_push_event(f.p, &e), LNV_ERR_INVALID_ARGUMENT);
+    e = ev_of(LNV_EVENT_KEY_DOWN, 999);
+    LNV_CHECK_EQ_INT(lnv_platform_push_event(f.p, &e), LNV_ERR_INVALID_ARGUMENT);
+    e = ev_of(LNV_EVENT_TEXT_INPUT, id);
+    LNV_CHECK_EQ_INT(lnv_platform_push_event(f.p, &e), LNV_ERR_INVALID_ARGUMENT);   /* no text */
+    e = ev_of(LNV_EVENT_FILE_DIALOG, 0);
+    LNV_CHECK_EQ_INT(lnv_platform_push_event(f.p, &e), LNV_ERR_INVALID_ARGUMENT);
+
+    lnv_platform_window_destroy(other);   /* its POINTER_DOWN is dropped */
+
+    LNV_REQUIRE(lnv_platform_poll_event(f.p, &got));
+    LNV_CHECK(got.type == LNV_EVENT_KEY_DOWN && got.window_id == id && got.u.key.key == 'a' && got.u.key.mods == LNV_MOD_SHIFT);
+    LNV_CHECK(got.timestamp_ns > 0);   /* a zero timestamp became "now" */
+    LNV_REQUIRE(lnv_platform_poll_event(f.p, &got));
+    LNV_CHECK(got.type == LNV_EVENT_TEXT_INPUT && strcmp(got.u.text.text, "h\xC3\xA9llo") == 0);
+    LNV_REQUIRE(lnv_platform_poll_event(f.p, &got));
+    LNV_CHECK(got.type == LNV_EVENT_TEXT_EDITING && strcmp(got.u.editing.text, "\xE6\x8B\xBC") == 0 && got.u.editing.cursor == 3);
+    /* the size changes when the RESIZED event is delivered, not when it was queued */
+    lnv_platform_window_size(w, &a, &b);
+    LNV_CHECK(a == 100 && b == 80);
+    LNV_REQUIRE(lnv_platform_poll_event(f.p, &got));
+    LNV_CHECK(got.type == LNV_EVENT_WINDOW_RESIZED);
+    lnv_platform_window_size(w, &a, &b);
+    LNV_CHECK(a == 320 && b == 240);
+    lnv_platform_window_pixel_size(w, &a, &b);
+    LNV_CHECK(a == 640 && b == 480);
+    LNV_CHECK_NEAR(lnv_platform_window_content_scale(w), 2.0, 1e-6);
+    LNV_REQUIRE(lnv_platform_poll_event(f.p, &got));
+    LNV_CHECK(got.type == LNV_EVENT_DROP_FILE && strcmp(got.u.drop.text, "/tmp/dropped file.txt") == 0);
+    LNV_REQUIRE(lnv_platform_poll_event(f.p, &got));
+    LNV_CHECK(got.type == LNV_EVENT_USER + 5 && got.u.user.code == 77 && got.timestamp_ns == 123);
+    LNV_CHECK(strcmp(lnv_event_type_name(got.type), "USER") == 0);
+    LNV_CHECK(!lnv_platform_poll_event(f.p, &got));
+
+    /* the host's scale change moves the pixel size with it */
+    e = ev_of(LNV_EVENT_WINDOW_SCALE_CHANGED, id);
+    e.u.window.scale = 1.25f;
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &e));
+    LNV_REQUIRE(lnv_platform_poll_event(f.p, &got));
+    lnv_platform_window_pixel_size(w, &a, &b);
+    LNV_CHECK(a == 400 && b == 300);
+
+    /* many events with strings: queue growth and string storage */
+    for (i = 0; i < 2000; ++i) {
+        (void)snprintf(text, sizeof(text), "text %u", (unsigned)i);
+        e = ev_of(LNV_EVENT_TEXT_INPUT, id);
+        e.u.text.text = text;
+        LNV_REQUIRE(lnv_platform_push_event(f.p, &e) == LNV_OK);
+    }
+    for (i = 0; i < 2000; ++i) {
+        LNV_REQUIRE(lnv_platform_poll_event(f.p, &got));
+        (void)snprintf(text, sizeof(text), "text %u", (unsigned)i);
+        if (strcmp(got.u.text.text, text) != 0) lnv_test_failf(__FILE__, __LINE__, "event %u: '%s'", (unsigned)i, got.u.text.text);
+    }
+    LNV_CHECK(!lnv_platform_poll_event(f.p, &got));
+    LNV_CHECK(strcmp(lnv_event_type_name(LNV_EVENT_WINDOW_RESIZED), "WINDOW_RESIZED") == 0);
+    LNV_CHECK(strcmp(lnv_event_type_name(0x7FFFu), "UNKNOWN") == 0);
+    lnv_platform_window_destroy(w);
+    hfx_destroy(&f);
+}
+
+typedef struct WakeArgs {
+    LnvPlatform *p;
+} WakeArgs;
+
+static void wake_later(void *user)
+{
+    WakeArgs *a = (WakeArgs *)user;
+    lnv_sleep_ns(30 * LNV_NS_PER_MS);
+    lnv_platform_wake(a->p);
+}
+
+static void wrong_thread_calls(void *user)
+{
+    WakeArgs *a = (WakeArgs *)user;
+    LnvEvent e;
+    memset(&e, 0, sizeof(e));
+    e.type = LNV_EVENT_USER;
+    LNV_CHECK_EQ_INT(lnv_platform_push_event(a->p, &e), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK(!lnv_platform_poll_event(a->p, &e));
+}
+
+static void test_host_wait_and_threads(void)
+{
+    HostFx f;
+    LnvEvent got;
+    LnvThread *t = NULL;
+    WakeArgs args;
+    int64_t t0, dt;
+    LNV_REQUIRE(hfx_init(&f, true));
+    args.p = f.p;
+    t0 = lnv_time_now_ns();
+    LNV_CHECK(!lnv_platform_wait_event(f.p, 20 * LNV_NS_PER_MS, &got));   /* timeout */
+    dt = lnv_time_now_ns() - t0;
+    LNV_CHECK(dt >= 15 * LNV_NS_PER_MS && dt < 2000 * LNV_NS_PER_MS);
+    /* a wake from another thread ends an infinite wait without an event */
+    LNV_REQUIRE(lnv_thread_create(NULL, wake_later, &args, "waker", &t) == LNV_OK);
+    LNV_CHECK(!lnv_platform_wait_event(f.p, -1, &got));
+    LNV_CHECK(got.type == LNV_EVENT_NONE);
+    lnv_thread_join(t);
+    /* a wake before the wait makes the next wait return at once */
+    lnv_platform_wake(f.p);
+    t0 = lnv_time_now_ns();
+    LNV_CHECK(!lnv_platform_wait_event(f.p, 5000 * LNV_NS_PER_MS, &got));
+    LNV_CHECK(lnv_time_now_ns() - t0 < 1000 * LNV_NS_PER_MS);
+    /* a queued event is returned without waiting */
+    {
+        LnvEvent e;
+        memset(&e, 0, sizeof(e));
+        e.type = LNV_EVENT_QUIT_REQUESTED;
+        LNV_CHECK_OK(lnv_platform_push_event(f.p, &e));
+        LNV_CHECK(lnv_platform_wait_event(f.p, -1, &got) && got.type == LNV_EVENT_QUIT_REQUESTED);
+    }
+    /* only the platform's thread may use it */
+    LNV_REQUIRE(lnv_thread_create(NULL, wrong_thread_calls, &args, "intruder", &t) == LNV_OK);
+    lnv_thread_join(t);
+    hfx_destroy(&f);
+}
+
+static void test_host_leak_report(void)
+{
+    HostFx f;
+    LNV_REQUIRE(hfx_init(&f, true));
+    LNV_REQUIRE(host_window(&f, 10, 10, 1.0f) != NULL);
+    f.log.all[0] = '\0';
+    lnv_platform_destroy(f.p);   /* destroys the window and reports it */
+    LNV_CHECK(strstr(f.log.all, "leak: window 1 'host window'") != NULL);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(f.ctx), 0);
+    lnv_context_destroy(f.ctx);
+}
+
+static void test_platform_create_args(void)
+{
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs;
+    LnvPlatform *p = NULL;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    pd.backend = 9;
+    LNV_CHECK_EQ_INT(lnv_platform_create(ctx, &pd, &p), LNV_ERR_INVALID_ARGUMENT);
+    pd.size = 4;
+    LNV_CHECK_EQ_INT(lnv_platform_create(ctx, &pd, &p), LNV_ERR_INVALID_ARGUMENT);
+    pd = lnv_platform_desc_default();
+    memset(&hs, 0, sizeof(hs));
+    pd.host = &hs;
+    pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+#if defined(LNV_TEST_PLATFORM_SDL3)
+    LNV_CHECK_EQ_INT(lnv_platform_create(ctx, &pd, &p), LNV_ERR_INVALID_ARGUMENT);   /* host services need the host backend */
+#else
+    LNV_CHECK_EQ_INT(lnv_platform_create(ctx, &pd, &p), LNV_ERR_UNSUPPORTED);        /* no SDL3 in this build */
+#endif
+    LNV_CHECK(p == NULL);
+    lnv_context_destroy(ctx);
+}
+
+LNV_TEST_SUITE(platform_host) = {
+    {"platform.host.basics", test_host_basics},
+    {"platform.host.events", test_host_events},
+    {"platform.host.wait_and_threads", test_host_wait_and_threads},
+    {"platform.host.leak_report", test_host_leak_report},
+    {"platform.host.create_args", test_platform_create_args},
+};
+LNV_TEST_SUITE_COUNT(platform_host);

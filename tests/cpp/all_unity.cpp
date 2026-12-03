@@ -9,6 +9,11 @@
 #include "../../src/gpu/common/commands.c"
 #include "../../src/gpu/common/swapchain.c"
 #include "../../src/gpu/common/recovery.c"
+#include "../../src/platform/platform.c"
+#include "../../src/platform/backend_host.c"
+#if defined(LNV_UNITY_SDL3)
+#  include "../../src/platform/backend_sdl3.c"
+#endif
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"
 #endif

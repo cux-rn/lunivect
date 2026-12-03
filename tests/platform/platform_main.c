@@ -1,0 +1,24 @@
+/*
+ * Lunivect - Platform tests entry point: the host backend everywhere, and the SDL3 conformance
+ * suite (T1-PLAT-02) where SDL3 is built.
+ * Usage: lnv_platform_tests [--list] [prefix ...]
+ * SPDX-License-Identifier: MIT
+ */
+#include "lnv_test.h"
+
+LNV_DECLARE_SUITE(platform_host)
+#if defined(LNV_TEST_PLATFORM_SDL3)
+LNV_DECLARE_SUITE(platform_sdl3)
+#endif
+
+static const LnvTestSuiteRef g_suites[] = {
+    LNV_SUITE_REF(platform_host),
+#if defined(LNV_TEST_PLATFORM_SDL3)
+    LNV_SUITE_REF(platform_sdl3),
+#endif
+};
+
+int main(int argc, char **argv)
+{
+    return lnv_test_run(g_suites, sizeof(g_suites) / sizeof(g_suites[0]), argc, argv);
+}
