@@ -39,7 +39,7 @@
 | T1-CORE-08 | 文件系统 | CORE-03 | done（PR #2，CI） |
 | T1-CORE-09 | Context | CORE-02,05,06 | done（PR #1、#2，CI） |
 | T1-IMG-01 | 图片解码模块 | CORE-02,08 | not started |
-| T1-PLAT-01 | 平台 SPI 与 SDL3 后端 | CORE-09, DEP-01 | review（Claude，2026-12-03，RFC-0002，分支 `claude/T1-PLAT-01-platform`；Windows 本机通过，Linux X11/Wayland 待 CI） |
+| T1-PLAT-01 | 平台 SPI 与 SDL3 后端 | CORE-09, DEP-01 | review（Claude，2026-12-03，RFC-0002，分支 `claude/T1-PLAT-01-platform`；Windows 本机通过；Linux 在 CI 的 Xvfb（X11）与 weston headless（Wayland）上运行，Wayland 的剪贴板因没有 seat 跳过，见 KI-025） |
 | T1-PLAT-02 | 平台一致性测试 | PLAT-01 | review（Claude，2026-12-03，`tests/conformance/platform/`，随 PLAT-01 的 PR） |
 | T1-GPU-01 | RHI 公共层 | CORE-09 | done（PR #3，CI） |
 | T1-GPU-02 | D3D11 后端 | GPU-01, GPU-04 | review（主体 done：PR #4，CI。设备丢失后恢复与宿主纹理导入：Claude，2026-12-03，RFC-0001，分支 `claude/T1-GPU-02-device-recovery`） |

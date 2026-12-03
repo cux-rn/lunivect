@@ -58,7 +58,9 @@ static LnvSdlWindow_ *lnv_sdl_win_(const LnvPlatformWindow *w) { return (LnvSdlW
 
 static LnvResult lnv_sdl_fail_(LnvPlatform *p, LnvResult r, const char *what)
 {
-    return lnv_platform_fail_(p, r, "SDL3: %s failed: %s", what, SDL_GetError());
+    const char *why = SDL_GetError();
+    /* SDL does not always set an error (Wayland without a seat fails the clipboard silently). */
+    return lnv_platform_fail_(p, r, "SDL3: %s failed: %s", what, why != NULL && why[0] != '\0' ? why : "SDL gave no reason");
 }
 
 /* Window coordinates per DIP. */
