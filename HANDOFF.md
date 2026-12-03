@@ -4,6 +4,20 @@
 
 ---
 
+## 2026-12-03 · Claude · 数学 SIMD T1-CORE-04（分支 `claude/T1-CORE-04-simd`）
+
+- `lnv_mat4_mul`、`lnv_mat4_transform` 有了 SSE2（x64）和 NEON（arm64）版本，编译时选择。标量版本留作基准（`src/core/math_internal.h`），设计说明见 06-core。
+- 测试 `math.simd_matches_scalar`：
+  - 2000 组随机矩阵，SIMD 和标量结果都与双精度参考比较；
+  - 单位矩阵相乘逐位相等，NaN 传播一致；
+  - 测试会打印用的是哪种实现，以及与标量逐位相同的比例。
+- 验证：
+  - Windows MSVC Release 与 clang-cl 上走 SSE2，32000 个元素全部逐位相同。
+  - Android r30 在小米 14 Pro 上走 NEON，18989/32000 逐位相同，其余在容差内（标量代码被合并成 FMA）。全部测试 24/24。
+- 本分支基于 GPU-02 的分支（PR #12）；PR #12 合并后，本 PR 只剩自己的改动。
+
+---
+
 ## 2026-12-03 · Claude · D3D11 收尾 T1-GPU-02：设备丢失后恢复、宿主纹理导入（分支 `claude/T1-GPU-02-device-recovery`）
 
 ### 先说明
