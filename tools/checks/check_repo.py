@@ -14,7 +14,10 @@ Checks:
      every src/<dir> is a declared module, and a module's sources, public headers and CMake
      links use only itself, its (optional) dependencies and their dependencies;
   8. generated files listed in tools/checks/generated.json match a fresh generator run
-     (an entry with "platforms" runs only there, e.g. ["win32"] for fxc).
+     (an entry with "platforms" runs only there, e.g. ["win32"] for fxc);
+  9. every function in src/ that returns LNV_ERR_NOT_IMPLEMENTED is registered in
+     docs/status/feature-matrix.md, and every registered function still returns it
+     (not_implemented.py; AGENTS.md §2.1).
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -26,6 +29,9 @@ import re
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import not_implemented  # noqa: E402  (check 9)
 
 SKIP_DIRS = {".git", ".claude", "build", "out", "node_modules", "__pycache__"}
 # Vendored upstream code lives in third_party/<dir>/ and is checked by tools/deps/deps.py instead;
@@ -285,6 +291,7 @@ def run_checks(root):
                                           f"(not a declared dependency)")
 
     check_generated(root, errors)
+    errors.extend(not_implemented.check(root))
     return errors
 
 
