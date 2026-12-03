@@ -249,9 +249,15 @@ def main(argv=None):
     ap.add_argument("--write-hashes", type=pathlib.Path, help="write the SHA-256 list (after changing masters)")
     a = ap.parse_args(argv)
     try:
-        version = subprocess.run([str(a.resvg), "--version"], capture_output=True, text=True).stdout.strip()
+        try:
+            probe = subprocess.run([str(a.resvg), "--version"], capture_output=True, text=True)
+        except OSError as e:
+            raise BrandError(f"cannot run {a.resvg}: {e}") from e
+        version = probe.stdout.strip()
         if version != RESVG_VERSION:
-            raise BrandError(f"resvg {version or '(unknown)'} found; the hashes are for {RESVG_VERSION}")
+            # A binary that cannot start (e.g. a missing glibc version) prints nothing on stdout.
+            detail = f" (exit {probe.returncode}: {probe.stderr.strip()})" if probe.returncode or probe.stderr.strip() else ""
+            raise BrandError(f"resvg {version or '(unknown)'} found{detail}; the hashes are for {RESVG_VERSION}")
         out = a.out.resolve()
         if out.exists() and any(out.iterdir()):
             raise BrandError(f"{out} is not empty")

@@ -55,7 +55,7 @@
 ## 2026-12-04 · Claude · 图标导出 T1-BRAND-01（分支 `claude/T1-BRAND-01-icons`）
 
 ### 做了什么
-- 负责人同意下载 resvg（构建期工具）。用 **0.50.0**（linebender/resvg，Apache-2.0 或 MIT）：本机 `D:\Tool\resvg-0.50.0`，Windows 包 SHA-256 与发布页一致；CI 下载 Linux 包并用 `sha256sum -c` 核对。
+- 负责人同意下载 resvg（构建期工具）。用 **0.50.0**（linebender/resvg，Apache-2.0 或 MIT）：本机 `D:\Tool\resvg-0.50.0`，Windows 包 SHA-256 与发布页一致；CI 下载同一个 Windows 包并核对 SHA-256。
 - `tools/brand/export.py` 按 BRAND.md §6 生成框架（`lunivect`）与 Studio（`studio`）的图标：
   - Windows `.ico`：256 用 PNG，其余为 32 位 BMP；
   - macOS `.iconset`：满版 Obsidian 方形底；
@@ -63,11 +63,12 @@
   - Linux hicolor 位图与 scalable SVG；
   - Web 的 `favicon.ico`/`favicon.svg`/`apple-touch-icon.png`。
 - 小尺寸规则：框架标志 ≤ 32 px 用 `logo-small.svg`，Studio < 48 px 去掉 `#selection`。
-- 校验：尺寸、文件集合、SHA-256（`tools/brand/icons.sha256`）。CI 的 Repository checks 生成、比对并上传制品 `icons`。导出物不入库（BRAND.md §6）。
+- 校验：尺寸、文件集合、SHA-256（`tools/brand/icons.sha256`）。CI 的 Windows win-msvc-release 任务生成、比对并上传制品 `icons`。导出物不入库（BRAND.md §6）。
 
 ### 怎么验证的
 - 本机 57 个文件，尺寸全部符合；抽看 32/256/180 px 的图（小尺寸几何、去掉选框、Obsidian 底）；Pillow 能解出三个 ICO 的每个条目。
-- **待 CI 确认**：哈希是在 Windows 上生成的，Linux 版 resvg 是否逐字节相同由第一次 CI 运行决定；不同的话改用 CI 生成的哈希，并在本节记下原因。
+- 第一次 CI 把这一步放在 Linux 的 Repository checks 里，失败了：resvg 0.50.0 的 Linux 发布包需要 glibc 2.43（用 lief 读符号版本确认），Ubuntu 24.04 只有 2.39，程序起不来。改为在 Windows 任务里用与本机相同的 Windows 包（哈希就是用它生成的）；`export.py` 的版本检查现在会打印 resvg 自己的报错。
+- 以后要在 Linux 上导出：用更新的发行版（glibc ≥ 2.43）或 `cargo install resvg --version 0.50.0`，并先确认输出与 `icons.sha256` 逐字节一致（没有测过）。
 
 ### 遗留
 - macOS 26 分层 `.icon`、Android 自适应图层与 VectorDrawable、MSIX 资源：not started。

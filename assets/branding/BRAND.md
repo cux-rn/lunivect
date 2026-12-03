@@ -174,7 +174,7 @@
 
 **导出工具（T1-BRAND-01，已实现）**：`tools/brand/export.py`，光栅化用 resvg CLI **0.50.0**（linebender/resvg，Apache-2.0 或 MIT，构建期工具、不随产品分发；下载包按发布页的 SHA-256 核对）。
 - 产出：Windows `.ico`（§6.1 全部尺寸）、macOS `.iconset`（§6.2，满版 Obsidian 方形底）、Android mipmap 与商店 512 图（§6.4）、Linux hicolor 位图与 scalable SVG（§6.5）、Web `favicon.ico`/`favicon.svg`/`apple-touch-icon.png`（§6.6）。
-- 校验：每个文件的尺寸符合本节；文件集合完整；SHA-256 与 `tools/brand/icons.sha256` 一致（换母版或 resvg 版本后用 `--write-hashes` 更新）。CI 的 Repository checks 任务生成并上传为制品 `icons`。
+- 校验：每个文件的尺寸符合本节；文件集合完整；SHA-256 与 `tools/brand/icons.sha256` 一致（换母版或 resvg 版本后用 `--write-hashes` 更新）。CI 的 Windows win-msvc-release 任务用 Windows 版 resvg 生成并上传为制品 `icons`（哈希就是用 Windows 版生成的；0.50.0 的 Linux 发布包需要 glibc 2.43，CI 的 Ubuntu 24.04 跑不了）。
 - 尚未做：macOS 26 的分层 `.icon`（Icon Composer）、Android 自适应图标的前景/背景/单色图层与 VectorDrawable、MSIX 的 `scale-*`/`targetsize-*` 资源；Linux 文件名是占位，app-id 待域名核验（§6.5）。
 
 **小尺寸规则**：≤ 32 px 的位图一律从 `logo-small.svg` 几何生成；Studio 图标在 < 48 px 时去掉 `#selection` 图层，只保留底板 + 标志。
