@@ -220,6 +220,12 @@ lunivect-<version>-amalgamated/
 - 配置档：`render2d`（Core+GPU+Render2D）、`ui`（+Text+Animation+UI+Layout runtime）、`full`。
 - **CI 门禁**：每次提交生成三种配置档的合并发行版，分别以 C17 与 C++17 编译（MSVC、clang、gcc），对合并版运行与源码树相同的测试集；生成过程必须可复现（两次生成字节一致）。
 - 第三方依赖不并入 `lunivect.c`：保持许可证边界清晰，并且 HarfBuzz/VMA 是 C++。
+- **实现（T1-AMAL-01）**：`tools/amalgamate/amalgamate.py --profile core|render2d --out DIR`。
+  - Phase 1 的配置档：`core`（Core）、`render2d`（Core + GPU；Render2D 还不存在）。`ui`、`full` 等模块写好后加入。
+  - 源文件顺序取自各模块 `CMakeLists.txt` 的 `LNV_<MODULE>_SOURCES`；内部头文件只内联一次，带 `#line` 指回源码；不含日期和绝对路径，两次生成逐字节相同。
+  - 后端是独立文件 `backends/lunivect_gpu_<name>.c`；第三方依赖按 `third_party/MANIFEST.json` 的 `modules` 原样复制，声明只列这些依赖；`AMALGAMATION.txt` 写源码提交和构建说明（Vulkan 需要的宏与包含目录）。
+  - Linux/Android 需要的 `_GNU_SOURCE` 由生成的 `.c` 文件自己定义（源码树里由 CMake 定义）。
+  - 测试（`tests/amalgamation/`）：构建时生成 `render2d`，只用生成的文件建库，Core 单元测试与 GPU 测试（含 D3D11、Vulkan 渲染）链接它运行（`amal.*`）；同样的文件再以 C++17 编译；`amal.reproducible` 两次生成比对。MSVC、clang 用各自的预设在 CI 上跑；gcc 由 Linux 任务覆盖。
 
 ### 5.2 符号可见性、LTO 与裁剪
 

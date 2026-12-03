@@ -274,6 +274,12 @@ if(TARGET SDL3::SDL3-static)
     set_tests_properties(deps.sdl3 PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
 
+# ---- Amalgamated distribution (T1-AMAL-01) -------------------------------------------------------
+# tools/amalgamate generates the render2d profile at build time; the Core and GPU tests run against it.
+if(TARGET Lunivect::GPU)
+    add_subdirectory(amalgamation)
+endif()
+
 # ---- liblunivect exports exactly the public API (LNV_BUILD_SHARED, ELF platforms) ------------
 # Every function declared LNV_API in the headers of the enabled modules is exported, and nothing
 # else is: no internal function, no third-party (volk, VMA) or C++ runtime symbol. Runs on the
