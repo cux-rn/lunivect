@@ -109,7 +109,11 @@ jobs:
             if ($h -ne $env:MESA_SHA256) { throw "mesa archive sha256 $h, expected $env:MESA_SHA256" }
             7z x -y "-o$dir" "$env:RUNNER_TEMP\mesa.7z" x64\vulkan_lvp.dll x64\lvp_icd.x86_64.json | Out-Null
           }
-          "VK_ADD_DRIVER_FILES=$dir\x64\lvp_icd.x86_64.json" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # Only lavapipe. The runner's loader can predate VK_DRIVER_FILES / VK_ADD_DRIVER_FILES (it
+          # ignored the latter in the first run); VK_ICD_FILENAMES is understood by every loader.
+          "VK_DRIVER_FILES=$dir\x64\lvp_icd.x86_64.json" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VK_ICD_FILENAMES=$dir\x64\lvp_icd.x86_64.json" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          (Get-Item "$env:SystemRoot\System32\vulkan-1.dll").VersionInfo.FileVersion | ForEach-Object { Write-Host "Vulkan loader $_" }
       - name: Test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
       - name: Upload Golden images on failure

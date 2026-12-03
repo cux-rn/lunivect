@@ -14,6 +14,13 @@
 
 #include "volk.h"
 
+/* volk included vulkan_core.h and the window-system headers of this build itself, with the
+ * platform types forward-declared. Mark <vulkan/vulkan.h> as included so that headers which
+ * include it on their own (vk_mem_alloc.h) do not pull in <X11/Xlib.h>, <windows.h> and friends. */
+#ifndef VULKAN_H_
+#  define VULKAN_H_ 1
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
