@@ -88,6 +88,9 @@ static void test_d3d11_swapchain(void)
         LnvGpuColorAttachment att;
         LnvGpuRenderPassDesc rp;
         if (i == 3) LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 64, 48));
+        /* frame pacing: the frame-latency object; a second wait keeps the slot and returns at once */
+        LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 2000000000));
+        LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 0));
         LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
         LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
         LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, back, &td));

@@ -33,6 +33,11 @@ loop:
 
 **关键顺序**：先等交换链、后采样输入。这样输入与画面之间只隔一帧（"just-in-time" 采样），而不是在 Present 阻塞前就读完输入。
 
+**实现（T1-APP-01，RFC-0003，`src/app/app.c`）**：
+- `wait_frame_slot` 是 `lnv_gpu_swapchain_wait`，在 GPU 帧之外调用（D3D11 帧延迟可等待对象、Vulkan `VK_KHR_present_wait`）；之后抽取全部平台事件，再逐个窗口渲染（每窗口一个 GPU 帧）。抽取事件只发生在帧外，因此 Windows 模态循环里的实时调整尺寸回调总能开新帧（§8）。
+- 没有窗口要渲染时，`lnv_platform_wait_event(-1)` 无超时睡眠；Phase 1 没有定时器与动画系统，"动画"由帧回调返回 `true` 表示（§1 的 ANIMATING）。
+- 预测呈现时间暂用 §4 的第三级来源（帧开始时刻 + 主显示器刷新周期，KI-027）；§10 的统计中 GPU 时间、实际呈现时间、draw call 数等尚未记录。
+
 ## 3. 各后端的低延迟呈现配置
 
 | 平台/API | 配置 | 说明 |
@@ -79,6 +84,7 @@ loop:
 
 - Windows 的模态尺寸调整循环会阻塞普通消息循环：平台后端在 `WM_SIZE`/`WM_PAINT`（SDL3 中为事件监视回调）中同步执行一帧，保证拖动时内容实时重排。
 - 调整期间交换链 `ResizeBuffers` 合并：同一帧内多次尺寸变化只执行最后一次。
+- **实现**：SDL3 在模态循环里约每 10 ms 发一个 `data1 = 1` 的 expose，并先调用事件监视回调；Platform 的 `lnv_platform_set_live_resize_callback` 把这个时机交给 App，App 在回调里处理已收到的事件（不再抽取）并立即渲染该窗口。交换链只在渲染前调成窗口当前像素尺寸，所以多次变化自然合并。真实拖动的体验验收见 KI-026。
 
 ## 9. 游戏模拟的固定步长
 

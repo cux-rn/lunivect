@@ -8,6 +8,12 @@
       "outputs": ["tests/gpu/shaders/generated/basic.h"]
     },
     {
+      "name": "hello-quad shaders (DXBC, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "platforms": ["win32"],
+      "command": ["python", "tools/shaderc/shaderc.py", "examples/hello-quad/shaders/quad.shader.json", "--out", "{out}/examples/hello-quad/shaders/generated"],
+      "outputs": ["examples/hello-quad/shaders/generated/quad.h"]
+    },
+    {
       "name": "third-party notices (tools/deps/deps.py)",
       "command": ["python", "tools/deps/deps.py", "notices", "--out", "{out}/THIRD_PARTY_NOTICES.txt"],
       "outputs": ["THIRD_PARTY_NOTICES.txt"]

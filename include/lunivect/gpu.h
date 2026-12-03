@@ -597,6 +597,17 @@ LNV_API void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain);
 /** Resize outside a frame (e.g. after a window resize). 0 x 0 marks the surface as not presentable. */
 LNV_API LnvResult lnv_gpu_swapchain_resize(LnvGpuSwapchain *swapchain, uint32_t width, uint32_t height);
 /**
+ * Frame pacing (09-frame-scheduling §2, RFC-0003): wait until the swapchain can take another frame,
+ * so that input can be sampled after the wait instead of before it. Uses the DXGI frame-latency
+ * waitable object (D3D11) or VK_KHR_present_wait (Vulkan, where the device has it); the next
+ * lnv_gpu_swapchain_acquire then does not wait again. Without such a signal, or for a 0 x 0
+ * swapchain, it returns LNV_OK at once (acquire and present still block as the driver requires).
+ * @param timeout_ns < 0 = no limit.
+ * @return LNV_OK, LNV_ERR_TIMEOUT, LNV_ERR_PRECONDITION (inside a frame), LNV_ERR_DEVICE_LOST, LNV_ERR_WRONG_THREAD.
+ * @thread owner thread
+ */
+LNV_API LnvResult lnv_gpu_swapchain_wait(LnvGpuSwapchain *swapchain, int64_t timeout_ns);
+/**
  * Get this frame's back buffer as a render-target texture. The handle stays valid until present.
  * @return LNV_OK, LNV_ERR_BUSY (surface not presentable now, e.g. minimized: skip rendering),
  *         LNV_ERR_PRECONDITION (no open frame, or already acquired), LNV_ERR_DEVICE_LOST.

@@ -28,25 +28,25 @@
 |---|---|---|---|
 | T1-INFRA-01 | 仓库与构建骨架 | T0-POC-1 | done（PR #1、#2，CI；含 Android 交叉编译） |
 | T1-INFRA-02 | 架构守卫检查 | INFRA-01 | done（PR #2，CI：8 项检查 + 违规自测） |
-| T1-DEP-01 | 第三方依赖入库与清单 | INFRA-01 | in progress（Claude，2026-12-03，负责人指派。清单、校验/导入/声明脚本，以及 Vulkan-Headers、volk、VMA 入库：done（PR #7，CI）。SDL3 3.4.22：review（分支 `claude/T1-DEP-01-sdl3`）。文本栈 FreeType、HarfBuzz、SheenBidi、libunibreak：not started，负责人决定在 Text 开工前再入库，交给接手的 AI） |
+| T1-DEP-01 | 第三方依赖入库与清单 | INFRA-01 | in progress（Claude，2026-12-03，负责人指派。清单、校验/导入/声明脚本，以及 Vulkan-Headers、volk、VMA 入库：done（PR #7，CI）。SDL3 3.4.22：done（PR #14，随 PR #15 合并，CI）。文本栈 FreeType、HarfBuzz、SheenBidi、libunibreak：not started，负责人决定在 Text 开工前再入库，交给接手的 AI） |
 | T1-CORE-01 | 基础类型与错误 | INFRA-01 | done（PR #1，CI；非作者复核按负责人决定豁免，见 HANDOFF） |
 | T1-CORE-02 | 分配器与句柄 | CORE-01 | done（PR #1，CI） |
 | T1-CORE-03 | 容器与字符串 | CORE-02 | done（PR #1，CI） |
-| T1-CORE-04 | 数学 | CORE-01 | review（标量部分 done，PR #1。SIMD：Claude，2026-12-03，分支 `claude/T1-CORE-04-simd`） |
+| T1-CORE-04 | 数学 | CORE-01 | done（PR #1 标量、PR #13 SSE2/NEON，CI；NEON 只在真机上测，不在 CI） |
 | T1-CORE-05 | 日志与诊断 | CORE-03 | done（PR #2，CI；对象调试名由 GPU-01 实现，UI 节点随 UI） |
 | T1-CORE-06 | 线程与任务 | CORE-03 | done（PR #2，CI） |
 | T1-CORE-07 | 时钟 | CORE-04 | done（PR #1，CI） |
 | T1-CORE-08 | 文件系统 | CORE-03 | done（PR #2，CI） |
 | T1-CORE-09 | Context | CORE-02,05,06 | done（PR #1、#2，CI） |
 | T1-IMG-01 | 图片解码模块 | CORE-02,08 | not started |
-| T1-PLAT-01 | 平台 SPI 与 SDL3 后端 | CORE-09, DEP-01 | review（Claude，2026-12-03，RFC-0002，分支 `claude/T1-PLAT-01-platform`；Windows 本机通过；Linux 在 CI 的 Xvfb（X11）与 weston headless（Wayland）上运行，Wayland 的剪贴板因没有 seat 跳过，见 KI-025） |
-| T1-PLAT-02 | 平台一致性测试 | PLAT-01 | review（Claude，2026-12-03，`tests/conformance/platform/`，随 PLAT-01 的 PR） |
+| T1-PLAT-01 | 平台 SPI 与 SDL3 后端 | CORE-09, DEP-01 | done（PR #15，CI：Windows；Linux 在 Xvfb（X11）与 weston headless（Wayland）上，Wayland 的剪贴板因没有 seat 跳过，KI-025；RFC-0002） |
+| T1-PLAT-02 | 平台一致性测试 | PLAT-01 | done（PR #15，CI：`tests/conformance/platform/`） |
 | T1-GPU-01 | RHI 公共层 | CORE-09 | done（PR #3，CI） |
-| T1-GPU-02 | D3D11 后端 | GPU-01, GPU-04 | review（主体 done：PR #4，CI。设备丢失后恢复与宿主纹理导入：Claude，2026-12-03，RFC-0001，分支 `claude/T1-GPU-02-device-recovery`） |
+| T1-GPU-02 | D3D11 后端 | GPU-01, GPU-04 | done（PR #4 主体、PR #12 设备丢失后恢复与宿主纹理导入（RFC-0001），CI） |
 | T1-GPU-03 | Vulkan 后端 | GPU-01, GPU-04 | done（PR #8，CI：Linux 与 Windows 上在 lavapipe 运行，Linux 普通构建开验证层（含同步验证）；本机另在 RTX 4070 上通过。Xlib、Wayland、Android 交换链与 Vulkan 1.1/1.2 设备未测试（KI-021）；设备丢失后重建 Phase 2） |
 | T1-GPU-04 | 着色器工具 shaderc | DEP-01 | done（PR #5、#6，CI：DXBC 由 fxc 生成并在 D3D11 上运行，SPIR-V 经 spirv-val，MSL 经 Metal 编译器；生成物不一致时 CI 失败；SPIR-V 随 PR #8 在 Vulkan 上运行，MSL 未在 Metal 设备上运行，见 KI-019） |
 | T1-GPU-05 | Golden 测试框架 | GPU-02 或 GPU-03 | done（PR #5，CI：D3D11 7 个场景；Vulkan 7 个场景随 PR #8） |
-| T1-APP-01 | App 模块最小版 + 示例 | PLAT-01, GPU-02, GPU-03 | not started |
+| T1-APP-01 | App 模块最小版 + 示例 | PLAT-01, GPU-02, GPU-03 | review（Claude，2026-12-03，RFC-0003，PR #16。App 模块、`lnv_gpu_swapchain_wait`、平台实时调整尺寸回调、示例 hello-quad / embed-d3d11 / embed-vulkan；本机 Windows 通过，Linux 待 CI。B-IDLE 的 ETW 测量随 BENCH-01；拖动尺寸与多窗口的体验验收待负责人，KI-026） |
 | T1-BENCH-01 | 基准框架 | APP-01 | not started |
 | T1-AMAL-01 | 合并发行版生成器 | CORE-*, GPU-01 | not started |
 | T1-AND-01 | Android 无头构建 | GPU-03 | done（PR #11，CI：交叉编译与 `shared.exports`；由 merge-on-green 自动合并。验收在真机上完成：小米 14 Pro（Adreno 750），NDK r30 构建，Golden 7 个场景与 lavapipe 参考图相比 0 个超差像素；模拟器结果只作参考，见 KI-023。设备测试不在 CI，KI-010） |

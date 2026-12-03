@@ -1,0 +1,215 @@
+/*
+ * Lunivect App - the Standalone glue: platform, one GPU device, windows with swapchains, the main
+ * loop and frame scheduling (T1-APP-01, RFC-0003, 09-frame-scheduling).
+ * SPDX-License-Identifier: MIT
+ *
+ * One LnvApp per process (it owns the SDL3 platform). Embedded programs do not use App: they drive
+ * GPU (and later UI) from their own loop (05-context-and-embedding).
+ *
+ * Threading: every function must be called on the thread that created the app, except
+ * lnv_app_quit and lnv_app_wake. Callbacks run on that thread.
+ * Ownership: the caller owns the app and its windows; windows still alive when the app is
+ * destroyed are destroyed with it (reported as leaks). Destroy the app before its context.
+ */
+#ifndef LUNIVECT_APP_H
+#define LUNIVECT_APP_H
+
+#include "lunivect/core.h"
+#include "lunivect/gpu.h"
+#include "lunivect/platform.h"
+
+LNV_EXTERN_C_BEGIN
+
+typedef struct LnvApp LnvApp;
+typedef struct LnvWindow LnvWindow;
+
+typedef uint32_t LnvFrameMode;
+#define LNV_FRAME_ON_DEMAND 0u    /* render when requested: shown, resized, exposed, lnv_window_request_frame */
+#define LNV_FRAME_CONTINUOUS 1u   /* render every display refresh */
+
+/* What the frame callback records into. Valid only during the callback. */
+typedef struct LnvAppFrame {
+    LnvWindow *window;
+    void *window_user;             /* LnvWindowDesc::user */
+    LnvGpuDevice *device;
+    LnvGpuCommandBuffer *cmd;      /* App submits it after the callback: do not submit it yourself */
+    LnvGpuTexture target;          /* the window's back buffer (render target), width x height */
+    LnvGpuFormat format;
+    uint32_t width, height;        /* pixels */
+    float scale;                   /* pixels per DIP */
+    uint64_t frame_number;         /* per window, from 1 */
+    int64_t present_time_ns;       /* predicted time the frame appears (09 §4): sample animations at it */
+    int64_t refresh_interval_ns;   /* estimated display refresh period */
+    bool live_resize;              /* rendered from inside the system's modal resize loop */
+} LnvAppFrame;
+
+typedef struct LnvAppCallbacks {
+    void *user;
+    /*
+     * Optional. Every platform event after App applied it to its own state, and App's own
+     * LNV_EVENT_GPU_DEVICE_LOST / LNV_EVENT_GPU_DEVICE_RESTORED (window_id 0). Return true to skip
+     * App's default action: WINDOW_CLOSE_REQUESTED hides the window (and quits when no window is
+     * visible any more), QUIT_REQUESTED quits.
+     */
+    bool (*event)(void *user, LnvApp *app, const LnvEvent *event);
+    /*
+     * Required. Record one frame of a window into frame->cmd (render passes on frame->target).
+     * Return true to get another frame (animation); otherwise an ON_DEMAND window sleeps until the
+     * next request.
+     */
+    bool (*frame)(void *user, LnvApp *app, const LnvAppFrame *frame);
+} LnvAppCallbacks;
+
+typedef struct LnvAppDesc {
+    uint32_t size;                      /* = sizeof(LnvAppDesc) */
+    const char *app_name;               /* optional, copied */
+    const LnvGpuDeviceDesc *gpu;        /* NULL = defaults */
+    LnvAppCallbacks callbacks;
+    uint32_t frame_stats_capacity;      /* frames kept for lnv_app_frame_stats; 0 = 10000 */
+} LnvAppDesc;
+
+LNV_INLINE LnvAppDesc lnv_app_desc_default(void)
+{
+    LnvAppDesc d;
+    d.size = (uint32_t)sizeof(LnvAppDesc);
+    d.app_name = NULL;
+    d.gpu = NULL;
+    d.callbacks.user = NULL;
+    d.callbacks.event = NULL;
+    d.callbacks.frame = NULL;
+    d.frame_stats_capacity = 0;
+    return d;
+}
+
+/**
+ * Create the platform (SDL3) and the GPU device.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (no frame callback, desc->size too small),
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_BUSY (an app or SDL3 platform exists),
+ *         LNV_ERR_UNSUPPORTED (no platform backend with windows in this build, no display, or no GPU
+ *         backend: the message says which), or the GPU device's error.
+ * @ownership Caller owns the app; destroy it with lnv_app_destroy.
+ * @thread owner thread of `ctx`; becomes the app's thread (SDL wants the main thread)
+ */
+LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_app);
+/** Destroys remaining windows (reported as leaks), the device and the platform. Accepts NULL. @thread app thread */
+LNV_API void lnv_app_destroy(LnvApp *app);
+
+/**
+ * Run the main loop until lnv_app_quit, a QUIT_REQUESTED event, or the last visible window is
+ * closed (default actions, see LnvAppCallbacks::event). Returns at once if there is no window.
+ * @return LNV_OK; LNV_ERR_DEVICE_LOST (the device was lost and this backend cannot recover);
+ *         LNV_ERR_PRECONDITION (called from inside a callback); LNV_ERR_WRONG_THREAD.
+ * @thread app thread
+ */
+LNV_API LnvResult lnv_app_run(LnvApp *app);
+/**
+ * One iteration without sleeping: handle the pending events and render the windows that need a
+ * frame (rendering may still wait for the display, see lnv_gpu_swapchain_wait).
+ * @param out_quit optional: true once the app should quit.
+ * @return as lnv_app_run.
+ * @thread app thread
+ */
+LNV_API LnvResult lnv_app_poll(LnvApp *app, bool *out_quit);
+/** Make lnv_app_run return after the current iteration. @thread any-thread */
+LNV_API void lnv_app_quit(LnvApp *app);
+/** Wake a sleeping lnv_app_run (e.g. after work on another thread changed what to draw). @thread any-thread */
+LNV_API void lnv_app_wake(LnvApp *app);
+
+LNV_API LnvContext *lnv_app_context(const LnvApp *app);
+/** The platform App created: use it for clipboard, dialogs, displays, and to push LNV_EVENT_USER events. */
+LNV_API LnvPlatform *lnv_app_platform(const LnvApp *app);
+LNV_API LnvGpuDevice *lnv_app_device(const LnvApp *app);
+
+typedef struct LnvAppCounters {
+    uint64_t wakeups;              /* loop iterations that slept and woke (B-IDLE) */
+    uint64_t frames;               /* frames presented, all windows */
+    uint64_t live_resize_frames;   /* of them, rendered inside a modal resize loop */
+    uint64_t device_recoveries;
+} LnvAppCounters;
+LNV_API void lnv_app_counters(const LnvApp *app, LnvAppCounters *out_counters);
+
+/* ==== Frame statistics (09 §10) =============================================================== */
+
+#define LNV_FRAME_STATS_LIVE_RESIZE 0x1u
+
+/* Times are lnv_time_now_ns. GPU time and the time the image actually appeared are not measured
+ * in Phase 1 (they need timestamp queries and present statistics; docs/status/feature-matrix.md). */
+typedef struct LnvFrameStats {
+    uint32_t window_id;
+    uint32_t flags;                     /* LNV_FRAME_STATS_* */
+    uint64_t frame_number;              /* per window */
+    int64_t t_wait_end_ns;              /* the swapchain had room (lnv_gpu_swapchain_wait returned) */
+    int64_t t_input_ns;                 /* events were sampled */
+    int64_t t_record_begin_ns;          /* the frame callback was called */
+    int64_t t_record_end_ns;            /* it returned */
+    int64_t t_submit_end_ns;
+    int64_t t_present_end_ns;           /* lnv_gpu_swapchain_present returned (not when the image appeared) */
+    int64_t t_present_predicted_ns;     /* LnvAppFrame::present_time_ns */
+} LnvFrameStats;
+
+/**
+ * Copy up to `max` of the most recent frames, oldest first.
+ * @return the number copied.
+ * @thread app thread
+ */
+LNV_API uint32_t lnv_app_frame_stats(const LnvApp *app, LnvFrameStats *out, uint32_t max);
+/**
+ * Write every kept frame as CSV (a header line, then one line per frame, oldest first).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_IO, LNV_ERR_OUT_OF_MEMORY.
+ * @thread app thread
+ */
+LNV_API LnvResult lnv_app_write_frame_stats_csv(const LnvApp *app, const char *path);
+
+/* ==== Windows ================================================================================= */
+
+typedef struct LnvWindowDesc {
+    uint32_t size;                      /* = sizeof(LnvWindowDesc) */
+    const char *title;                  /* UTF-8, copied */
+    int32_t width, height;              /* DIP, > 0 */
+    LnvPlatformWindowFlags flags;       /* LNV_PLATFORM_WINDOW_*; shown unless HIDDEN */
+    LnvFrameMode frame_mode;
+    LnvGpuPresentMode present_mode;     /* FIFO (vsync) is always supported */
+    LnvGpuFormat format;                /* swapchain format; 0 = BGRA8_UNORM */
+    void *user;                         /* LnvAppFrame::window_user */
+} LnvWindowDesc;
+
+LNV_INLINE LnvWindowDesc lnv_window_desc_default(void)
+{
+    LnvWindowDesc d;
+    d.size = (uint32_t)sizeof(LnvWindowDesc);
+    d.title = "Lunivect";
+    d.width = 800;
+    d.height = 600;
+    d.flags = LNV_PLATFORM_WINDOW_RESIZABLE;
+    d.frame_mode = LNV_FRAME_ON_DEMAND;
+    d.present_mode = LNV_GPU_PRESENT_FIFO;
+    d.format = LNV_GPU_FORMAT_UNDEFINED;
+    d.user = NULL;
+    return d;
+}
+
+/**
+ * Create a window with a swapchain; its first frame is requested.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or the
+ *         error of the platform window or the swapchain (e.g. LNV_ERR_UNSUPPORTED for a present mode).
+ * @ownership Destroy with lnv_window_destroy before the app.
+ * @thread app thread
+ */
+LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **out_window);
+/** Accepts NULL. Allowed inside callbacks (the window is then destroyed at the end of the iteration). @thread app thread */
+LNV_API void lnv_window_destroy(LnvWindow *window);
+/** The id in LnvEvent::window_id. */
+LNV_API uint32_t lnv_window_id(const LnvWindow *window);
+/** The live window with this id, or NULL. */
+LNV_API LnvWindow *lnv_window_from_id(LnvApp *app, uint32_t id);
+/** The platform window, for lnv_platform_window_* (title, size, cursor, text input). Do not destroy it. */
+LNV_API LnvPlatformWindow *lnv_window_platform(const LnvWindow *window);
+LNV_API void *lnv_window_user(const LnvWindow *window);
+/** Render the window in the next iteration (and wake the loop). @thread app thread */
+LNV_API void lnv_window_request_frame(LnvWindow *window);
+/** @thread app thread */
+LNV_API void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_APP_H */

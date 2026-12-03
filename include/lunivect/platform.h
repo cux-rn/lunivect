@@ -131,6 +131,22 @@ LNV_API void lnv_platform_wake(LnvPlatform *platform);
  */
 LNV_API LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event);
 
+/**
+ * Live resize (RFC-0003, 09-frame-scheduling §8). While the operating system runs a modal loop for
+ * a window (Windows: the user drags its border or title bar; macOS: live resize),
+ * lnv_platform_poll_event and lnv_platform_wait_event do not return until the user lets go. The
+ * platform then calls `fn` on the platform thread, about every 10 ms, so the window can be redrawn
+ * at its new size. Inside `fn`, lnv_platform_poll_event returns the events received so far (the
+ * new size among them) without asking the system for more, and lnv_platform_wait_event does not
+ * wait. While a callback is set, the expose events of the modal loop are not queued. Backends
+ * without modal loops (X11, Wayland, host) never call it.
+ * @param fn NULL turns it off.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
+ * @thread platform thread
+ */
+typedef void (*LnvPlatformLiveResizeFn)(void *user, LnvPlatform *platform, uint32_t window_id);
+LNV_API LnvResult lnv_platform_set_live_resize_callback(LnvPlatform *platform, LnvPlatformLiveResizeFn fn, void *user);
+
 /* ==== Windows ================================================================================= */
 
 typedef uint32_t LnvPlatformWindowFlags;

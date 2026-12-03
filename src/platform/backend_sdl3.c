@@ -226,7 +226,11 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
         switch (e->type) {
         case SDL_EVENT_WINDOW_SHOWN: ev.type = LNV_EVENT_WINDOW_SHOWN; break;
         case SDL_EVENT_WINDOW_HIDDEN: ev.type = LNV_EVENT_WINDOW_HIDDEN; break;
-        case SDL_EVENT_WINDOW_EXPOSED: ev.type = LNV_EVENT_WINDOW_EXPOSED; break;
+        case SDL_EVENT_WINDOW_EXPOSED:
+            /* data1 = 1: SDL's live-resize tick, already handled by the callback (lnv_sdl_watch_) */
+            if (e->window.data1 == 1 && p->live_fn != NULL) return;
+            ev.type = LNV_EVENT_WINDOW_EXPOSED;
+            break;
         case SDL_EVENT_WINDOW_MOVED: {
             float f = lnv_sdl_coords_per_dip_(lnv_sdl_win_(w)->win);
             ev.type = LNV_EVENT_WINDOW_MOVED;
@@ -412,6 +416,29 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
     (void)lnv_platform_queue_event_(p, &ev, str != NULL ? &str : NULL, str != NULL ? 1u : 0u);
 }
 
+/*
+ * Live resize. In a modal loop (Windows: dragging a window border) SDL keeps sending
+ * SDL_EVENT_WINDOW_EXPOSED with data1 = 1 from the main thread (SDL_OnWindowLiveResizeUpdate),
+ * and it calls event watchers before queuing an event. The watch moves what SDL has queued so far
+ * into the platform queue without pumping (SDL_PeepEvents), reports the current size, and calls
+ * the application's callback. Watchers can run on any thread for other events: only this event
+ * type, which SDL sends on the main thread, touches the platform.
+ */
+static bool SDLCALL lnv_sdl_watch_(void *userdata, SDL_Event *e)
+{
+    LnvPlatform *p = (LnvPlatform *)userdata;
+    if (e->type == SDL_EVENT_WINDOW_EXPOSED && e->window.data1 == 1 && p->live_fn != NULL && !p->in_live) {
+        LnvPlatformWindow *w = lnv_sdl_window_by_sdl_id_(p, e->window.windowID);
+        SDL_Event q;
+        if (w != NULL) {
+            while (SDL_PeepEvents(&q, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1) lnv_sdl_translate_(p, &q);
+            lnv_sdl_report_size_(p, w, e->common.timestamp);
+            lnv_platform_live_resize_(p, w);
+        }
+    }
+    return true;
+}
+
 /* ==== Backend functions ========================================================================== */
 
 static void lnv_sdl_destroy(LnvPlatform *p)
@@ -419,6 +446,7 @@ static void lnv_sdl_destroy(LnvPlatform *p)
     LnvSdl_ *s = lnv_sdl_(p);
     SDL_Event e;
     int i;
+    SDL_RemoveEventWatch(lnv_sdl_watch_, p);
     while (SDL_PollEvent(&e)) {   /* free pending dialog results */
         if (e.type == s->dialog_type) lnv_sdl_dialog_result_(p, &e);
     }
@@ -825,5 +853,10 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
     s->pen_pressure = 1.0f;
     p->be = &lnv_sdl_iface_;
     p->be_state = s;
+    if (!SDL_AddEventWatch(lnv_sdl_watch_, p)) {
+        LnvResult r = lnv_sdl_fail_(p, LNV_ERR_OUT_OF_MEMORY, "SDL_AddEventWatch");
+        lnv_sdl_destroy(p);
+        return r;
+    }
     return LNV_OK;
 }

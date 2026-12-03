@@ -3,7 +3,7 @@
 > 规则：只使用 `not started` / `in progress` / `implemented (untested on X)` / `done (CI)` / `blocked (原因)` / `not planned (1.0)`。
 > Phase 1 起由 `T1-DOC-01` 的脚本与代码中的 `LNV_ERR_NOT_IMPLEMENTED` 自动核对。
 
-更新：2026-12-03（D3D11 设备丢失后恢复与纹理导入 T1-GPU-02，分支 `claude/T1-GPU-02-device-recovery`；Android 无头构建 T1-AND-01 随 PR #11 合并）。
+更新：2026-12-03（App 模块与示例 T1-APP-01，分支 `claude/T1-APP-01-app`；D3D11 设备恢复与纹理导入随 PR #12、SIMD 随 PR #13 合并）。
 - **done (CI)**：在 CI 的 Windows x64（MSVC Debug/Release/ASan、clang-cl）与 Linux x64（gcc Release、clang Debug、ASan+UBSan、TSan）全部配置中通过。
 - **本机**：Windows 11 x64，MSVC 19.44 与 clang-cl 21 的四种配置。
 - **Android 真机**：小米 14 Pro（SM8650、Adreno 750、Vulkan 1.3、Android 16），NDK r30 构建，在开发机上用 `ctest --preset android-arm64-*` 运行。
@@ -18,7 +18,7 @@
 | Core | Vec、HashMap(u64)、SPSC 环、MPMC 有界队列 | done (CI)（含 TSan 多线程压力） | 1 |
 | Core | 字符串视图/缓冲、UTF-8/UTF-16、哈希、字符串驻留 | done (CI)（含 libFuzzer 冒烟） | 1 |
 | Core | 数学（向量/矩阵/四元数/矩形/颜色、sRGB） | done (CI) | 1 |
-| Core | 数学 SIMD 版本（SSE2/NEON）：`lnv_mat4_mul`、`lnv_mat4_transform`；标量版本保留为基准 | implemented（`math.simd_matches_scalar`：2000 组随机矩阵，SIMD 与标量都与双精度参考相差不超过 8ε·Σ\|项\|，单位矩阵逐位相等，NaN 传播一致。本机：x64 SSE2 全部逐位相同；小米 14 Pro 上 NEON 约 59% 逐位相同，其余在容差内（标量代码被编译成 FMA）；待本 PR CI） | 1 |
+| Core | 数学 SIMD 版本（SSE2/NEON）：`lnv_mat4_mul`、`lnv_mat4_transform`；标量版本保留为基准 | done（PR #13，CI）：`math.simd_matches_scalar`：2000 组随机矩阵，SIMD 与标量都与双精度参考相差不超过 8ε·Σ\|项\|，单位矩阵逐位相等，NaN 传播一致。x64 SSE2 全部逐位相同；NEON 只在本机小米 14 Pro 上测（约 59% 逐位相同，其余在容差内，标量代码被编译成 FMA） | 1 |
 | Core | 结构化日志（接收器、级别过滤） | done (CI) | 1 |
 | Core | 实时线程事件环 `LnvLogRing`（无格式化、溢出计数、非实时线程刷出） | done (CI) | 1 |
 | Core | 诊断计数器 `lnv_diag_*`（按名注册、实时安全更新、快照） | done (CI) | 1 |
@@ -33,11 +33,12 @@
 | Core | `res://` 目录文件系统大小写严格（Windows：最终路径比对） | done (CI)（Windows NTFS；Linux 本来区分大小写）；macOS（APFS 默认不区分大小写）not started | 1 |
 | Core | `LnvContext`（注入、线程归属、每线程错误、泄漏报告、描述结构按 `size` 演进、任务执行器） | done (CI) | 1 |
 | Core | 原生窗口描述 `LnvNativeSurface`（Win32/Cocoa/UIKit/Android/Wayland/Xlib/XCB，纯数据） | done (CI) | 1 |
-| Core | 输入事件结构 `LnvEvent`（`lunivect/core/event.h`，RFC-0002）：键盘（USB HID 键码方案）、文本与组合、鼠标/触摸/笔统一指针、窗口、拖放、文件对话框结果、用户事件 | implemented（随 T1-PLAT-01；待本 PR CI） | 1 |
+| Core | 输入事件结构 `LnvEvent`（`lunivect/core/event.h`，RFC-0002）：键盘（USB HID 键码方案）、文本与组合、鼠标/触摸/笔统一指针、窗口、拖放、文件对话框结果、用户事件 | done（PR #15，CI） | 1 |
 | Image | PNG/JPEG 解码 | not started | 1 |
-| Platform | 公共层（RFC-0002）：事件队列与字符串生命周期、窗口表、`lnv_platform_wake`（任意线程）、参数校验 | implemented（`platform.host`：Windows 四种配置、Android 真机；待本 PR CI） | 1 |
-| Platform | host 后端（嵌入）：包装宿主窗口，宿主推送事件，剪贴板/光标/输入法位置经回调交给宿主 | implemented（同上） | 1 |
-| Platform | SDL3 后端：窗口（创建/销毁/显示/尺寸/全屏/DPI/内容缩放）、事件转换（时间戳映射到 `lnv_time_now_ns`）、文本输入与组合、剪贴板文本、拖放、光标、文件对话框（异步）、显示器、系统主题、原生句柄 | implemented（`conformance.platform` 8 项：本机 Windows 四种配置，150% 缩放下 DIP/像素换算正确，平台窗口上 D3D11 交换链呈现；Linux X11/Wayland 待本 PR CI）。文件对话框只测了参数校验（交互式，KI-025）；真实输入法只经注入事件测试（PoC-3） | 1 |
+| Platform | 公共层（RFC-0002）：事件队列与字符串生命周期、窗口表、`lnv_platform_wake`（任意线程）、参数校验 | done（PR #15，CI：`platform.host`；本机另在 Android 真机上通过） | 1 |
+| Platform | host 后端（嵌入）：包装宿主窗口，宿主推送事件，剪贴板/光标/输入法位置经回调交给宿主 | done（同上） | 1 |
+| Platform | SDL3 后端：窗口（创建/销毁/显示/尺寸/全屏/DPI/内容缩放）、事件转换（时间戳映射到 `lnv_time_now_ns`）、文本输入与组合、剪贴板文本、拖放、光标、文件对话框（异步）、显示器、系统主题、原生句柄 | done（PR #15，CI：`conformance.platform` 在 Windows 与 Linux 的 Xvfb（X11）、weston headless（Wayland）上通过，平台窗口上 D3D11/Vulkan 交换链呈现，Wayland 的剪贴板因无 seat 跳过；本机另核对 150% 缩放下 DIP/像素换算）。文件对话框只测了参数校验（交互式，KI-025）；真实输入法只经注入事件测试（PoC-3） | 1 |
+| Platform | 实时调整尺寸回调 `lnv_platform_set_live_resize_callback`（RFC-0003）：Windows 模态尺寸调整循环里由 SDL 的事件监视回调触发，回调内 poll 不再抽取、wait 不等待 | implemented（`conformance.platform.live_resize` 注入 SDL 的模态循环 expose；本机 Windows；**真实拖动只能人工验收**，KI-026） | 1 |
 | Platform | macOS（SDL3 + Metal 视图） | implemented (untested on macOS)：代码路径已写（`SDL_Metal_CreateView`），无 macOS 构建 | 2 |
 | Platform | Android（GameActivity） | not started | 2（PoC）/ 7 |
 | Platform | Win32 原生后端 | not started（视 PoC-3） | 1–3 |
@@ -45,13 +46,14 @@
 | GPU | D3D11 后端 T1-GPU-02：设备创建（硬件/WARP，硬件不可用时回退 WARP）、缓冲/纹理/采样器/DXBC 着色器/管线/渲染通道、上传（含常量缓冲 D3D11.1 偏移）、回读、event query 帧完成、DXGI flip-discard 交换链（等待对象、sRGB 视图、调整尺寸、最小化）、调试名、设备移除检测 | done (CI, WARP)；本机另在 NVIDIA RTX 4070 Laptop 上通过（调试层零警告） | 1 |
 | GPU | D3D11 导入宿主设备（Embedded）与宿主管线状态保存/恢复 | done (CI)（`gpu.d3d11.embed_state`） | 1 |
 | GPU | D3D11：低功耗适配器选择、`IMMEDIATE`（tearing）与 `FIFO` 呈现模式 | implemented (untested)：测试只用了 `MAILBOX` 与默认适配器 | 1 |
-| GPU | D3D11 导入宿主纹理（`lnv_gpu_texture_import_d3d11`，RFC-0001） | implemented（本机：Windows 四种配置，`gpu.d3d11.texture_import` 在 WARP 上把宿主纹理当渲染目标和采样源、核对像素与错误情况；待本 PR CI） | 1 |
+| GPU | D3D11 导入宿主纹理（`lnv_gpu_texture_import_d3d11`，RFC-0001） | done（PR #12，CI）：`gpu.d3d11.texture_import` 在 WARP 上把宿主纹理当渲染目标和采样源、核对像素与错误情况 | 1 |
+| GPU | 帧节拍等待 `lnv_gpu_swapchain_wait`（RFC-0003）：帧外等交换链名额，D3D11 用帧延迟可等待对象，Vulkan 用 `VK_KHR_present_wait`（设备没有时立即返回） | implemented（本机：公共层规则 `gpu.frames`；`gpu.d3d11.swapchain`（WARP）与 `gpu.vulkan.swapchain`（lavapipe、RTX 4070 开验证层）每帧前等待；待本 PR CI） | 1 |
 | GPU | Vulkan 后端 T1-GPU-03：实例/设备创建（硬件优先，`SOFTWARE` 选 lavapipe）、VMA 内存、缓冲/纹理/采样器/SPIR-V 着色器/管线、动态渲染、每帧描述符池、按 mip 跟踪布局与批量屏障、上传与回读、每帧 fence、调试名、验证层与同步验证 | done（PR #8，CI）：Linux 与 Windows 上在 lavapipe 运行，Linux 普通构建开验证层（含同步验证）、sanitizer 构建不开；Golden 7 个场景与 D3D11 一致。本机另在 RTX 4070 上开验证层通过；Android 小米 14 Pro（Adreno 750）上离屏渲染测试与 Golden 通过（T1-AND-01，不开验证层，不在 CI） | 1 |
 | GPU | Vulkan 交换链：Win32 surface、MAILBOX/IMMEDIATE 不可用时退回 FIFO、`present_wait`、尺寸跟随 surface、最小化 | Win32：done（PR #8，CI：Windows 上的 lavapipe；本机另在 RTX 4070 上测试）；Xlib、Wayland、Android surface implemented (untested)，XCB not started（KI-021） | 1 |
 | GPU | Vulkan 嵌入：导入宿主设备、录制到宿主命令缓冲、宿主报告完成、导入宿主图像（`lnv_gpu_texture_import_vulkan`） | done（PR #8，CI：`gpu.vulkan.embed_vulkan`，Linux 上开验证层零消息） | 1 |
 | GPU | Vulkan 设备丢失后重建 | not started（RHI §9：Phase 2；`VK_ERROR_DEVICE_LOST` 报告为设备丢失，`lnv_gpu_device_recover` 返回 `LNV_ERR_NOT_IMPLEMENTED`，由 `gpu.vulkan.device` 核对） | 2 |
 | GPU | Vulkan 1.1/1.2 设备（`VK_KHR_dynamic_rendering` 路径） | implemented (untested)：测试设备都是 1.3 以上（KI-021） | 1 |
-| GPU | 设备丢失后重建（RFC-0001）：公共层保存描述与着色器字节码，恢复后句柄不变、对象按描述重建、`lnv_gpu_device_generation` 通知内容所有者重新上传；独立设备 `lnv_gpu_device_recover`，嵌入设备 `lnv_gpu_device_lost` + `lnv_gpu_device_restore_d3d11`；`lnv_gpu_device_simulate_loss` 供测试 | implemented（本机：Windows 四种配置、Android 真机。公共层 `gpu.frames.device_recovery`；D3D11 `gpu.d3d11.recover`（WARP，调试层零消息）与 `gpu.d3d11.embed_removed`（D3D11On12 上用 `ID3D12Device5::RemoveDevice` 真实移除后由宿主恢复）；待本 PR CI）。缓冲与纹理内容不恢复（设计如此） | 1 |
+| GPU | 设备丢失后重建（RFC-0001）：公共层保存描述与着色器字节码，恢复后句柄不变、对象按描述重建、`lnv_gpu_device_generation` 通知内容所有者重新上传；独立设备 `lnv_gpu_device_recover`，嵌入设备 `lnv_gpu_device_lost` + `lnv_gpu_device_restore_d3d11`；`lnv_gpu_device_simulate_loss` 供测试 | done（PR #12，CI）：公共层 `gpu.frames.device_recovery`；D3D11 `gpu.d3d11.recover`（WARP，调试层零消息）与 `gpu.d3d11.embed_removed`（D3D11On12 上用 `ID3D12Device5::RemoveDevice` 真实移除后由宿主恢复）；本机另在 Android 真机上跑公共层。缓冲与纹理内容不恢复（设计如此） | 1 |
 | GPU | 着色器工具 `tools/shaderc`：HLSL → DXBC（fxc）、DXBC 反射（RDEF/ISGN）→ 带 `slot` 的绑定声明、`TEXCOORD<location>` 规则、确定性生成头文件、Windows CI 重新生成比对 | done（PR #5，CI） | 1 |
 | GPU | 着色器工具：SPIR-V 1.3（DXC 1.9.2609）与 MSL 2.1（SPIRV-Cross）输出；编译器版本锁定与安装脚本 `fetch_toolchain.py`；DXC 与 FXC 寄存器互相核对；改写 set/binding；cbuffer 偏移、顶点输入位置号、跨阶段位置号检查 | done（PR #6，CI）：Windows 重新生成并比对；Linux 上 spirv-val 校验 SPIR-V；macOS 上 Metal 编译器（Xcode 26.6）编译 MSL，该任务只在着色器相关路径变化时运行。SPIR-V 随 PR #8 在 Vulkan 驱动上运行（CI 的 lavapipe，本机 RTX 4070）；**MSL 未在 Metal 设备上运行**（KI-019） | 1 / 2 |
 | GPU | Golden 测试框架 T1-GPU-05：离屏渲染 → 回读 → 按 ±2/255、≤0.1% 规则比较 → 失败时输出实际图与差异图（CI 上传）；参考图按后端存放；更新脚本 | done（PR #5，CI：Windows 4 种配置在 WARP 上通过） | 1 |
@@ -64,7 +66,14 @@
 | UI | 高级控件（Studio 所需） | not started | 3 |
 | UI | 无障碍（Windows UIA） | not started | 4 |
 | Layout | 语言、编译器、LSP、二进制、热重载 | not started | 3 |
-| App | 全部 | not started | 1 |
+| App | `lnv_app_*`/`lnv_window_*`（RFC-0003）：平台 + 一个 GPU 设备、每窗口交换链、09 §2 的单线程循环（帧外等名额 → 采样输入 → 逐窗口渲染）、`ON_DEMAND`/`CONTINUOUS` 与回调请求的动画帧、空闲时无超时睡眠、交换链跟随像素尺寸、回调中销毁窗口、关闭/退出的默认处理、任意线程 `lnv_app_quit`/`lnv_app_wake` | implemented（本机 Windows：`app.args`、`conformance.app` 8 项；空闲 500 ms 只唤醒 1 次（退出）、0 帧；待本 PR CI 的 Linux X11/Wayland） | 1 |
+| App | 实时调整尺寸时渲染（Windows 模态循环） | implemented（`conformance.app.live_resize` 注入事件；真实拖动人工验收，KI-026） | 1 |
+| App | 设备丢失自动恢复（RFC-0001）：`LNV_EVENT_GPU_DEVICE_LOST` → 恢复（驱动重置中每 250 ms 重试）→ `_RESTORED`；后端不能恢复时 run/poll 返回 `LNV_ERR_DEVICE_LOST` | implemented（`conformance.app.device_loss`：D3D11/WARP 自动恢复并继续出帧；Vulkan 走返回错误的路径，待 Linux CI） | 1 |
+| App | 帧统计（09 §10）：环形缓冲（默认 10 000 帧）、CSV 导出；等待结束、事件采样、录制、提交、present 返回、预测呈现时间 | implemented（`conformance.app.frame_stats`） | 1 |
+| App | 帧统计中的 GPU 时间、实际呈现时间、draw call/三角形/上传字节数 | not started（需要 RHI 时间戳查询、呈现统计与计数器） | 2 |
+| App | 预测呈现时间的平台来源（DXGI 呈现统计、CADisplayLink、Choreographer）与滑动中位数（09 §4） | not started：Phase 1 用帧开始时刻 + 主显示器刷新周期（KI-027） | 2 |
+| App | Android（GameActivity 后端） | not started：`lnv_app_create` 在没有窗口后端的平台返回 `LNV_ERR_UNSUPPORTED` | 2 |
+| 示例 | `examples/hello-quad`（App，1–4 个窗口，连续/按需切换）、`examples/embed-d3d11`（Win32 + D3D11 宿主，核对宿主管线状态不变）、`examples/embed-vulkan`（离屏 Vulkan 宿主，录制到宿主命令缓冲，核对像素，验证层零消息）；后两者不链接 Platform/App | implemented（CTest `example.*`：本机 Windows WARP/lavapipe；本机另在 RTX 4070 上运行；待本 PR CI） | 1 |
 | Animation | 基础 / 时间线 | not started | 2 / 4 |
 | Audio | 全部 | not started | 4 |
 | Media | 全部 | not started | 5 |
@@ -76,7 +85,7 @@
 | 工具 | 仓库守卫 `tools/checks/check_repo.py`：编码/行尾、越界 include、poc 隔离、公共头不含 OS 头、TODO 编号、SPDX | done (CI) | 1 |
 | 工具 | 仓库守卫：模块依赖图（`modules.json` 无环；源码/公共头/CMake 链接只用已声明依赖）、生成物一致性框架、每项检查的违规自测 | done (CI) | 1 |
 | 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | done（PR #7，CI；自测 12 项）。文本栈 not started | 1 |
-| 依赖 | SDL3 3.4.22（`third_party/SDL3`，静态库，只开视频与对话框；Android/iOS 不构建），冒烟测试 `deps.sdl3`：版本、事件循环、视频驱动列表（Windows `windows`，Linux 必须同时有 `x11` 与 `wayland`） | implemented（本机：Windows 四种配置；待本 PR CI，Linux 首次构建 SDL） | 1 |
+| 依赖 | SDL3 3.4.22（`third_party/SDL3`，静态库，只开视频与对话框；Android/iOS 不构建），冒烟测试 `deps.sdl3`：版本、事件循环、视频驱动列表（Windows `windows`，Linux 必须同时有 `x11` 与 `wayland`） | done（PR #14，随 PR #15 合并，CI：Windows `windows`，Linux `x11` 与 `wayland`） | 1 |
 | 构建 | CMake + 预设、安装导出、C++17 双编译检查、CI 工作流 | done (CI) | 1 |
 | 构建 | 单个动态库 `Lunivect::Lunivect`（`LNV_BUILD_SHARED`：Core + GPU，只导出 `LNV_API` 函数；模块库仍是静态库） | done（PR #11，CI）：`shared.exports` 在 Linux 与 Android 构建上核对导出与 `LNV_API` 声明一一对应；`shared.golden.*` 在 Windows（D3D11/WARP、Vulkan/lavapipe）与 Linux 上通过，本机另在小米 14 Pro 上通过 | 1 |
 | 构建 | Android arm64 预设（NDK r30，API 26）与 CI 交叉编译任务；配置时检查 NDK 版本 | done (CI, NDK r30 交叉编译) | 1 |

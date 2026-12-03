@@ -124,6 +124,9 @@ static void test_vulkan_swapchain(void)
             (void)SetWindowPos(hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
             LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 160, 120));
         }
+        /* frame pacing: vkWaitForPresentKHR where the device has present_wait, otherwise nothing */
+        LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 2000000000));
+        LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 0));
         LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
         LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
         LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, back, &td));

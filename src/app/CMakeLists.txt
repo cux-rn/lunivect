@@ -1,0 +1,26 @@
+# Lunivect::App - the Standalone main loop: windows, swapchains, frame scheduling (T1-APP-01, RFC-0003)
+# SPDX-License-Identifier: MIT
+#
+# Phase 1 App drives GPU directly; from Phase 2 it reaches the GPU through UI (tools/checks/modules.json:
+# app -> platform, ui -> render2d -> gpu).
+
+set(LNV_APP_SOURCES app.c)
+list(TRANSFORM LNV_APP_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+set(LNV_APP_SOURCES ${LNV_APP_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
+
+# Settings of the App sources, for the static module library and for liblunivect.
+function(lnv_app_setup target)
+    target_compile_definitions(${target} PUBLIC LNV_HAS_APP=1)
+endfunction()
+
+add_library(lunivect_app STATIC ${LNV_APP_SOURCES})
+add_library(Lunivect::App ALIAS lunivect_app)
+set_target_properties(lunivect_app PROPERTIES EXPORT_NAME App OUTPUT_NAME lunivect_app)
+target_link_libraries(lunivect_app PUBLIC Lunivect::Platform Lunivect::GPU)
+lnv_app_setup(lunivect_app)
+lnv_apply_defaults(lunivect_app)
+
+install(TARGETS lunivect_app EXPORT LunivectTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
