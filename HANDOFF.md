@@ -7,7 +7,7 @@
 ## 2026-12-03 · Claude · App 模块与示例 T1-APP-01（分支 `claude/T1-APP-01-app`）
 
 ### 先说明
-- 本分支叠在 PLAT-01（PR #15）上，PR #15 又叠在 SDL3（PR #14）上。
+- PR #14（SDL3）与 #15（Platform）已在 CI 全绿后自动合并；本分支是 PR #16。
 - 公共 API 写在 RFC-0003。为了让 09 §2 的循环成立，同一 RFC 给下层各加了一个函数：
   - GPU：`lnv_gpu_swapchain_wait`；
   - Platform：`lnv_platform_set_live_resize_callback`。

@@ -33,11 +33,11 @@
 | Core | `res://` 目录文件系统大小写严格（Windows：最终路径比对） | done (CI)（Windows NTFS；Linux 本来区分大小写）；macOS（APFS 默认不区分大小写）not started | 1 |
 | Core | `LnvContext`（注入、线程归属、每线程错误、泄漏报告、描述结构按 `size` 演进、任务执行器） | done (CI) | 1 |
 | Core | 原生窗口描述 `LnvNativeSurface`（Win32/Cocoa/UIKit/Android/Wayland/Xlib/XCB，纯数据） | done (CI) | 1 |
-| Core | 输入事件结构 `LnvEvent`（`lunivect/core/event.h`，RFC-0002）：键盘（USB HID 键码方案）、文本与组合、鼠标/触摸/笔统一指针、窗口、拖放、文件对话框结果、用户事件 | implemented（随 T1-PLAT-01；待本 PR CI） | 1 |
+| Core | 输入事件结构 `LnvEvent`（`lunivect/core/event.h`，RFC-0002）：键盘（USB HID 键码方案）、文本与组合、鼠标/触摸/笔统一指针、窗口、拖放、文件对话框结果、用户事件 | done（PR #15，CI） | 1 |
 | Image | PNG/JPEG 解码 | not started | 1 |
-| Platform | 公共层（RFC-0002）：事件队列与字符串生命周期、窗口表、`lnv_platform_wake`（任意线程）、参数校验 | implemented（`platform.host`：Windows 四种配置、Android 真机；待本 PR CI） | 1 |
-| Platform | host 后端（嵌入）：包装宿主窗口，宿主推送事件，剪贴板/光标/输入法位置经回调交给宿主 | implemented（同上） | 1 |
-| Platform | SDL3 后端：窗口（创建/销毁/显示/尺寸/全屏/DPI/内容缩放）、事件转换（时间戳映射到 `lnv_time_now_ns`）、文本输入与组合、剪贴板文本、拖放、光标、文件对话框（异步）、显示器、系统主题、原生句柄 | implemented（`conformance.platform`：本机 Windows 四种配置，150% 缩放下 DIP/像素换算正确，平台窗口上 D3D11 交换链呈现；PR #15 的 CI 在 Linux 的 Xvfb（X11）与 weston headless（Wayland）上通过，平台窗口上 Vulkan 交换链各呈现 3 帧，Wayland 的剪贴板因无 seat 跳过）。文件对话框只测了参数校验（交互式，KI-025）；真实输入法只经注入事件测试（PoC-3） | 1 |
+| Platform | 公共层（RFC-0002）：事件队列与字符串生命周期、窗口表、`lnv_platform_wake`（任意线程）、参数校验 | done（PR #15，CI：`platform.host`；本机另在 Android 真机上通过） | 1 |
+| Platform | host 后端（嵌入）：包装宿主窗口，宿主推送事件，剪贴板/光标/输入法位置经回调交给宿主 | done（同上） | 1 |
+| Platform | SDL3 后端：窗口（创建/销毁/显示/尺寸/全屏/DPI/内容缩放）、事件转换（时间戳映射到 `lnv_time_now_ns`）、文本输入与组合、剪贴板文本、拖放、光标、文件对话框（异步）、显示器、系统主题、原生句柄 | done（PR #15，CI：`conformance.platform` 在 Windows 与 Linux 的 Xvfb（X11）、weston headless（Wayland）上通过，平台窗口上 D3D11/Vulkan 交换链呈现，Wayland 的剪贴板因无 seat 跳过；本机另核对 150% 缩放下 DIP/像素换算）。文件对话框只测了参数校验（交互式，KI-025）；真实输入法只经注入事件测试（PoC-3） | 1 |
 | Platform | 实时调整尺寸回调 `lnv_platform_set_live_resize_callback`（RFC-0003）：Windows 模态尺寸调整循环里由 SDL 的事件监视回调触发，回调内 poll 不再抽取、wait 不等待 | implemented（`conformance.platform.live_resize` 注入 SDL 的模态循环 expose；本机 Windows；**真实拖动只能人工验收**，KI-026） | 1 |
 | Platform | macOS（SDL3 + Metal 视图） | implemented (untested on macOS)：代码路径已写（`SDL_Metal_CreateView`），无 macOS 构建 | 2 |
 | Platform | Android（GameActivity） | not started | 2（PoC）/ 7 |
@@ -85,7 +85,7 @@
 | 工具 | 仓库守卫 `tools/checks/check_repo.py`：编码/行尾、越界 include、poc 隔离、公共头不含 OS 头、TODO 编号、SPDX | done (CI) | 1 |
 | 工具 | 仓库守卫：模块依赖图（`modules.json` 无环；源码/公共头/CMake 链接只用已声明依赖）、生成物一致性框架、每项检查的违规自测 | done (CI) | 1 |
 | 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | done（PR #7，CI；自测 12 项）。文本栈 not started | 1 |
-| 依赖 | SDL3 3.4.22（`third_party/SDL3`，静态库，只开视频与对话框；Android/iOS 不构建），冒烟测试 `deps.sdl3`：版本、事件循环、视频驱动列表（Windows `windows`，Linux 必须同时有 `x11` 与 `wayland`） | implemented（本机：Windows 四种配置；待本 PR CI，Linux 首次构建 SDL） | 1 |
+| 依赖 | SDL3 3.4.22（`third_party/SDL3`，静态库，只开视频与对话框；Android/iOS 不构建），冒烟测试 `deps.sdl3`：版本、事件循环、视频驱动列表（Windows `windows`，Linux 必须同时有 `x11` 与 `wayland`） | done（PR #14，随 PR #15 合并，CI：Windows `windows`，Linux `x11` 与 `wayland`） | 1 |
 | 构建 | CMake + 预设、安装导出、C++17 双编译检查、CI 工作流 | done (CI) | 1 |
 | 构建 | 单个动态库 `Lunivect::Lunivect`（`LNV_BUILD_SHARED`：Core + GPU，只导出 `LNV_API` 函数；模块库仍是静态库） | done（PR #11，CI）：`shared.exports` 在 Linux 与 Android 构建上核对导出与 `LNV_API` 声明一一对应；`shared.golden.*` 在 Windows（D3D11/WARP、Vulkan/lavapipe）与 Linux 上通过，本机另在小米 14 Pro 上通过 | 1 |
 | 构建 | Android arm64 预设（NDK r30，API 26）与 CI 交叉编译任务；配置时检查 NDK 版本 | done (CI, NDK r30 交叉编译) | 1 |
