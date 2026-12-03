@@ -48,7 +48,7 @@
 | GPU | D3D11 导入宿主设备（Embedded）与宿主管线状态保存/恢复 | done (CI)（`gpu.d3d11.embed_state`） | 1 |
 | GPU | D3D11：低功耗适配器选择、`IMMEDIATE`（tearing）与 `FIFO` 呈现模式 | implemented (untested)：测试只用了 `MAILBOX` 与默认适配器 | 1 |
 | GPU | D3D11 导入宿主纹理（`lnv_gpu_texture_import_d3d11`，RFC-0001） | done（PR #12，CI）：`gpu.d3d11.texture_import` 在 WARP 上把宿主纹理当渲染目标和采样源、核对像素与错误情况 | 1 |
-| GPU | 帧节拍等待 `lnv_gpu_swapchain_wait`（RFC-0003）：帧外等交换链名额，D3D11 用帧延迟可等待对象，Vulkan 用 `VK_KHR_present_wait`（设备没有时立即返回） | implemented（本机：公共层规则 `gpu.frames`；`gpu.d3d11.swapchain`（WARP）与 `gpu.vulkan.swapchain`（lavapipe、RTX 4070 开验证层）每帧前等待；待本 PR CI） | 1 |
+| GPU | 帧节拍等待 `lnv_gpu_swapchain_wait`（RFC-0003）：帧外等交换链名额，D3D11 用帧延迟可等待对象，Vulkan 用 `VK_KHR_present_wait`（设备没有时立即返回） | done（PR #16，CI：公共层规则 `gpu.frames`；`gpu.d3d11.swapchain`（WARP）与 `gpu.vulkan.swapchain`（lavapipe）每帧前等待；本机另在 RTX 4070 上开验证层） | 1 |
 | GPU | Vulkan 后端 T1-GPU-03：实例/设备创建（硬件优先，`SOFTWARE` 选 lavapipe）、VMA 内存、缓冲/纹理/采样器/SPIR-V 着色器/管线、动态渲染、每帧描述符池、按 mip 跟踪布局与批量屏障、上传与回读、每帧 fence、调试名、验证层与同步验证 | done（PR #8，CI）：Linux 与 Windows 上在 lavapipe 运行，Linux 普通构建开验证层（含同步验证）、sanitizer 构建不开；Golden 7 个场景与 D3D11 一致。本机另在 RTX 4070 上开验证层通过；Android 小米 14 Pro（Adreno 750）上离屏渲染测试与 Golden 通过（T1-AND-01，不开验证层，不在 CI） | 1 |
 | GPU | Vulkan 交换链：Win32 surface、MAILBOX/IMMEDIATE 不可用时退回 FIFO、`present_wait`、尺寸跟随 surface、最小化 | Win32：done（PR #8，CI：Windows 上的 lavapipe；本机另在 RTX 4070 上测试）；Xlib、Wayland、Android surface implemented (untested)，XCB not started（KI-021） | 1 |
 | GPU | Vulkan 嵌入：导入宿主设备、录制到宿主命令缓冲、宿主报告完成、导入宿主图像（`lnv_gpu_texture_import_vulkan`） | done（PR #8，CI：`gpu.vulkan.embed_vulkan`，Linux 上开验证层零消息） | 1 |
@@ -67,14 +67,14 @@
 | UI | 高级控件（Studio 所需） | not started | 3 |
 | UI | 无障碍（Windows UIA） | not started | 4 |
 | Layout | 语言、编译器、LSP、二进制、热重载 | not started | 3 |
-| App | `lnv_app_*`/`lnv_window_*`（RFC-0003）：平台 + 一个 GPU 设备、每窗口交换链、09 §2 的单线程循环（帧外等名额 → 采样输入 → 逐窗口渲染）、`ON_DEMAND`/`CONTINUOUS` 与回调请求的动画帧、空闲时无超时睡眠、交换链跟随像素尺寸、回调中销毁窗口、关闭/退出的默认处理、任意线程 `lnv_app_quit`/`lnv_app_wake` | implemented（本机 Windows：`app.args`、`conformance.app` 8 项；空闲 500 ms 只唤醒 1 次（退出）、0 帧；待本 PR CI 的 Linux X11/Wayland） | 1 |
+| App | `lnv_app_*`/`lnv_window_*`（RFC-0003）：平台 + 一个 GPU 设备、每窗口交换链、09 §2 的单线程循环（帧外等名额 → 采样输入 → 逐窗口渲染）、`ON_DEMAND`/`CONTINUOUS` 与回调请求的动画帧、空闲时无超时睡眠、交换链跟随像素尺寸、回调中销毁窗口、关闭/退出的默认处理、任意线程 `lnv_app_quit`/`lnv_app_wake` | done（PR #16，CI：`app.args`；`conformance.app` 8 项在 Windows 与 Linux 的 Xvfb、weston 上通过；本机空闲 500 ms 只唤醒 1 次（退出）、0 帧） | 1 |
 | App | 实时调整尺寸时渲染（Windows 模态循环） | implemented（`conformance.app.live_resize` 注入事件；真实拖动人工验收，KI-026） | 1 |
-| App | 设备丢失自动恢复（RFC-0001）：`LNV_EVENT_GPU_DEVICE_LOST` → 恢复（驱动重置中每 250 ms 重试）→ `_RESTORED`；后端不能恢复时 run/poll 返回 `LNV_ERR_DEVICE_LOST` | implemented（`conformance.app.device_loss`：D3D11/WARP 自动恢复并继续出帧；Vulkan 走返回错误的路径，待 Linux CI） | 1 |
-| App | 帧统计（09 §10）：环形缓冲（默认 10 000 帧）、CSV 导出；等待结束、事件采样、录制、提交、present 返回、预测呈现时间 | implemented（`conformance.app.frame_stats`） | 1 |
+| App | 设备丢失自动恢复（RFC-0001）：`LNV_EVENT_GPU_DEVICE_LOST` → 恢复（驱动重置中每 250 ms 重试）→ `_RESTORED`；后端不能恢复时 run/poll 返回 `LNV_ERR_DEVICE_LOST` | done（PR #16，CI：`conformance.app.device_loss`：D3D11/WARP 自动恢复并继续出帧；Linux 的 Vulkan 走返回 `LNV_ERR_DEVICE_LOST` 的路径） | 1 |
+| App | 帧统计（09 §10）：环形缓冲（默认 10 000 帧）、CSV 导出；等待结束、事件采样、录制、提交、present 返回、预测呈现时间 | done（PR #16，CI：`conformance.app.frame_stats`） | 1 |
 | App | 帧统计中的 GPU 时间、实际呈现时间、draw call/三角形/上传字节数 | not started（需要 RHI 时间戳查询、呈现统计与计数器） | 2 |
 | App | 预测呈现时间的平台来源（DXGI 呈现统计、CADisplayLink、Choreographer）与滑动中位数（09 §4） | not started：Phase 1 用帧开始时刻 + 主显示器刷新周期（KI-027） | 2 |
 | App | Android（GameActivity 后端） | not started：`lnv_app_create` 在没有窗口后端的平台返回 `LNV_ERR_UNSUPPORTED` | 2 |
-| 示例 | `examples/hello-quad`（App，1–4 个窗口，连续/按需切换）、`examples/embed-d3d11`（Win32 + D3D11 宿主，核对宿主管线状态不变）、`examples/embed-vulkan`（离屏 Vulkan 宿主，录制到宿主命令缓冲，核对像素，验证层零消息）；后两者不链接 Platform/App | implemented（CTest `example.*`：本机 Windows WARP/lavapipe；本机另在 RTX 4070 上运行；待本 PR CI） | 1 |
+| 示例 | `examples/hello-quad`（App，1–4 个窗口，连续/按需切换）、`examples/embed-d3d11`（Win32 + D3D11 宿主，核对宿主管线状态不变）、`examples/embed-vulkan`（离屏 Vulkan 宿主，录制到宿主命令缓冲，核对像素，验证层零消息）；后两者不链接 Platform/App | done（PR #16，CI：`example.*` 在 Windows（WARP/lavapipe）与 Linux（lavapipe；`hello_quad` 在 Xvfb 与 weston 上）；本机另在 RTX 4070 上运行） | 1 |
 | Animation | 基础 / 时间线 | not started | 2 / 4 |
 | Audio | 全部 | not started | 4 |
 | Media | 全部 | not started | 5 |
