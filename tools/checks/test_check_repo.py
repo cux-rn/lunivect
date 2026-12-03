@@ -207,6 +207,35 @@ class CheckRepoTest(unittest.TestCase):
         self.t.write("gen/table.h", "v1\n")
         self.assertFlags("gen/table.h: out of date")
 
+    # ---- check 9: LNV_ERR_NOT_IMPLEMENTED registry ---------------------------------------------
+
+    _UNFINISHED = (SPDX + "LnvResult lnv_gpu_shiny(int x)\n{\n"
+                   "    if (x == 1) return LNV_ERR_NOT_IMPLEMENTED;   /* a site */\n"
+                   "    return LNV_OK;\n}\n\n"
+                   "static int lnv_gpu_check_(LnvResult r)\n{\n"
+                   "    /* LNV_ERR_NOT_IMPLEMENTED in a comment, and a comparison: not sites */\n"
+                   "    return r == LNV_ERR_NOT_IMPLEMENTED;\n}\n")
+
+    def _registry(self, *names):
+        rows = "".join(f"| `{n}` | why | 2 |\n" for n in names)
+        self.t.write("docs/status/feature-matrix.md",
+                     "# matrix\n\n## 未实现登记（x）\n\n| 函数 | 何时 | 计划 |\n|---|---|---|\n" + rows + "\n## next\n")
+
+    def test_unregistered_not_implemented(self):
+        self.t.write("src/gpu/shiny.c", self._UNFINISHED)
+        self.assertFlags("no '## 未实现登记' table, but 1 function(s) return LNV_ERR_NOT_IMPLEMENTED")
+        self._registry("lnv_gpu_other")
+        self.assertFlags("src/gpu/shiny.c:4: lnv_gpu_shiny returns LNV_ERR_NOT_IMPLEMENTED but is not registered")
+
+    def test_registered_not_implemented_passes(self):
+        self.t.write("src/gpu/shiny.c", self._UNFINISHED)
+        self._registry("lnv_gpu_shiny")
+        self.assertEqual(self.t.errors(), [])   # the comparison in lnv_gpu_check_ is not a site
+
+    def test_stale_registry_row(self):
+        self._registry("lnv_gpu_done_now")
+        self.assertFlags("lnv_gpu_done_now is registered as returning LNV_ERR_NOT_IMPLEMENTED, but no longer does")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

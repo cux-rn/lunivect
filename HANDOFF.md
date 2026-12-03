@@ -4,6 +4,25 @@
 
 ---
 
+## 2026-12-04 · Claude · 功能矩阵核对与 API 参考 T1-DOC-01（分支 `claude/T1-DOC-01-docs`）
+
+### 做了什么
+- **`LNV_ERR_NOT_IMPLEMENTED` 登记**：
+  - `tools/checks/not_implemented.py` 找出 `src/` 中产生这个结果的函数（注释、字符串和比较不算）；
+  - 读 `docs/status/feature-matrix.md` 末尾“未实现登记”表第一列的函数名；
+  - `check_repo.py` 第 9 项要求两者一致：未登记的函数、以及已经不再返回该结果的登记行，都让 CI 失败。自测 3 项在 `test_check_repo.py`。
+  - 目前登记 6 个函数（GPU：没有编入后端、Vulkan 设备重建、STORAGE/INDIRECT、多重采样、深度模板纹理）。
+- **API 参考**：`tools/docs/api_reference.py` 从 `include/lunivect/` 生成 `docs/api/reference/`（每模块一个文件加索引）：头文件开头的说明、分节、每个 `LNV_API` 函数、内联辅助、类型与常量，各带其上方的注释。生成物入库，`tools/checks/generated.json` 让仓库守卫核对它是最新的。
+
+### 接手须知
+- 改了公共头文件就要重新运行 `python tools/docs/api_reference.py --out docs/api/reference` 并提交，否则 Repository checks 失败。
+- **新增模块头文件**（例如 Image 的 `image.h`，PR #17）时，还要把新生成的 `docs/api/reference/<模块>.md` 加进 `generated.json` 的 `outputs`。
+
+### 怎么验证的
+- 本机：`check_repo.py` 通过（含第 9 项与 API 参考）；`test_check_repo.py` 29 项通过；两次生成 API 参考逐字节相同。
+
+---
+
 ## 2026-12-03 · Claude · 合并发行版 T1-AMAL-01（分支 `claude/T1-AMAL-01-amalgamate`）
 
 ### 先说明

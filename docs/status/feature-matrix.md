@@ -1,7 +1,7 @@
 # 功能状态矩阵
 
 > 规则：只使用 `not started` / `in progress` / `implemented (untested on X)` / `done (CI)` / `blocked (原因)` / `not planned (1.0)`。
-> Phase 1 起由 `T1-DOC-01` 的脚本与代码中的 `LNV_ERR_NOT_IMPLEMENTED` 自动核对。
+> 代码中返回 `LNV_ERR_NOT_IMPLEMENTED` 的函数必须在文末“未实现登记”表中有一行，`tools/checks/check_repo.py` 第 9 项核对（T1-DOC-01）。
 
 更新：2026-12-03（App 模块与示例 T1-APP-01，分支 `claude/T1-APP-01-app`；D3D11 设备恢复与纹理导入随 PR #12、SIMD 随 PR #13 合并）。
 - **done (CI)**：在 CI 的 Windows x64（MSVC Debug/Release/ASan、clang-cl）与 Linux x64（gcc Release、clang Debug、ASan+UBSan、TSan）全部配置中通过。
@@ -81,11 +81,13 @@
 | Render3D / Scene3D | 全部 | not started | 6 |
 | Inspect | 全部 | not started | 3 |
 | Studio | MVP | not started | 3 |
-| 工具 | 合并发行版生成器 `tools/amalgamate`（T1-AMAL-01）：配置档 `core`、`render2d`（Core + GPU），`lunivect.h`/`lunivect.c`/`lunivect_config.h`、每个 GPU 后端一个文件、第三方依赖与声明、可复现 | implemented（本机 Windows：MSVC 与 clang-cl 下 `amal.*` 18 项（Core 13 组、GPU validate/frames/d3d11/vulkan、可复现）通过，C17 与 C++17 都编译；待本 PR CI） | 1 |
+| 工具 | 合并发行版生成器 `tools/amalgamate`（T1-AMAL-01）：配置档 `core`、`render2d`（Core + GPU），`lunivect.h`/`lunivect.c`/`lunivect_config.h`、每个 GPU 后端一个文件、第三方依赖与声明、可复现 | done（PR #18，CI：`amal.*` 在 Windows（MSVC、clang-cl）与 Linux（gcc、clang、ASan/UBSan、TSan）上通过：Core 13 组、GPU validate/frames 与 D3D11/Vulkan 渲染、可复现；C17 与 C++17 编译） | 1 |
 | 工具 | 合并发行版的 `ui`、`full` 配置档 | not started（对应模块还没有） | 2+ |
 | 工具 | lunivect CLI、layoutc、metagen | not started | 1–3 |
 | 工具 | 仓库守卫 `tools/checks/check_repo.py`：编码/行尾、越界 include、poc 隔离、公共头不含 OS 头、TODO 编号、SPDX | done (CI) | 1 |
 | 工具 | 仓库守卫：模块依赖图（`modules.json` 无环；源码/公共头/CMake 链接只用已声明依赖）、生成物一致性框架、每项检查的违规自测 | done (CI) | 1 |
+| 工具 | 仓库守卫第 9 项：`LNV_ERR_NOT_IMPLEMENTED` 登记与代码一致（`tools/checks/not_implemented.py`，未登记或过期的行都让 CI 失败） | implemented（本机；自测 3 项；待本 PR CI） | 1 |
+| 文档 | API 参考 `docs/api/reference/`：由 `tools/docs/api_reference.py` 从公共头文件生成（函数、类型、常量与其注释），生成物入库并由仓库守卫核对 | implemented（本机；待本 PR CI） | 1 |
 | 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | done（PR #7，CI；自测 12 项）。文本栈 not started | 1 |
 | 依赖 | SDL3 3.4.22（`third_party/SDL3`，静态库，只开视频与对话框；Android/iOS 不构建），冒烟测试 `deps.sdl3`：版本、事件循环、视频驱动列表（Windows `windows`，Linux 必须同时有 `x11` 与 `wayland`） | done（PR #14，随 PR #15 合并，CI：Windows `windows`，Linux `x11` 与 `wayland`） | 1 |
 | 构建 | CMake + 预设、安装导出、C++17 双编译检查、CI 工作流 | done (CI) | 1 |
@@ -93,3 +95,16 @@
 | 构建 | Android arm64 预设（NDK r30，API 26）与 CI 交叉编译任务；配置时检查 NDK 版本 | done (CI, NDK r30 交叉编译) | 1 |
 | 构建 | Android 设备上的测试：`ctest --preset android-arm64-*` 经 `tools/android/adb_run.py` 在连接的设备上运行全部测试，Golden 参考图推送、输出拉回 | done（PR #11；运行器自测在 CI）。设备测试本身在本机运行：小米 14 Pro 上 Release 24/24、Debug 22/22，Golden 7 个场景与 lavapipe 参考图相比 0 个超差像素，最大差 1/255。设备测试不在 CI（KI-010）；MuMu 模拟器的结果只作参考（KI-023） | 1 |
 | 绑定 | C++/Rust/Zig/Python/Lua | not started | 8 |
+
+## 未实现登记（`LNV_ERR_NOT_IMPLEMENTED`）
+
+AGENTS §2.1：未完成的功能返回 `LNV_ERR_NOT_IMPLEMENTED` 并在此登记。`tools/checks/check_repo.py`（第 9 项，`tools/checks/not_implemented.py`）核对：`src/` 中每个产生这个结果的函数（比较除外）在下表第一列有一行，表里的函数也确实还会产生它；不一致时 CI 失败。内部函数（名字以 `_` 结尾）注明它所在的公共函数。
+
+| 函数 | 何时返回 | 计划阶段 |
+|---|---|---|
+| `lnv_gpu_device_create` | `LNV_GPU_BACKEND_AUTO`，但这次构建没有编入任何 GPU 后端（例如 macOS：Metal 未写） | 2（Metal） |
+| `lnv_gpu_device_create_builtin_` | `lnv_gpu_device_create` 内部：请求的后端没有实现或没有编入（Metal、D3D12） | 2 / 6 |
+| `lnv_gpu_device_rebuild_` | `lnv_gpu_device_recover` 内部：后端不能在设备丢失后重建（Vulkan） | 2 |
+| `lnv_gpu_buffer_create` | `LNV_GPU_BUFFER_STORAGE`、`LNV_GPU_BUFFER_INDIRECT` 用途 | 6 |
+| `lnv_gpu_texture_create` | 多重采样纹理；`LNV_GPU_TEXTURE_STORAGE`、`LNV_GPU_TEXTURE_DEPTH_STENCIL` 用途 | 2 / 6 |
+| `lnv_gpu_pipeline_create` | 多重采样管线（`sample_count` ≠ 1） | 2 |
