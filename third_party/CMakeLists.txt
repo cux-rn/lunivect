@@ -78,3 +78,11 @@ if(LNV_PLATFORM_SDL3)
     # the sanitizers are shared, so that sanitizer builds instrument it too.
     lnv_apply_sanitizers(SDL3-static)
 endif()
+
+# ---- Wuffs: PNG and JPEG decoding (T1-IMG-01, ADR-0011) ------------------------------------------
+# Only an include path: src/image/image.c compiles the single-file C release itself, with every
+# Wuffs function static. SYSTEM keeps the project's warning flags off the third-party code.
+if(LNV_ENABLE_IMAGE)
+    add_library(lnv_wuffs INTERFACE)
+    target_include_directories(lnv_wuffs SYSTEM INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/wuffs/release/c")
+endif()

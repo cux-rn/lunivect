@@ -16,6 +16,7 @@
 | [0008](docs/adr/0008-media-backends.md) | 媒体后端 | Proposed | PoC-9、法律审查 |
 | [0009](docs/adr/0009-project-license.md) | 项目许可证 MIT | Accepted | 运行时依赖入库时逐项复核（T1-DEP-01） |
 | [0010](docs/adr/0010-brand-assets.md) | 品牌资产与派生色 | Accepted | — |
+| [0011](docs/adr/0011-image-decoder-wuffs.md) | 图片解码采用 Wuffs | Accepted | — |
 
 ## 负责人决定（来自需求审查）
 
@@ -61,3 +62,4 @@
 - 2026-12-03 · Claude（架构）：RFC-0002（Platform 模块 Phase 1 API、Core 的 `LnvEvent`）Accepted，同上。
   - Platform 用 `lnv_platform_*` 前缀，`lnv_window_*` 留给 App。
   - 后端 SPI 在 Phase 1 不公开。
+- 2026-12-03 · Claude（架构）：ADR-0011（图片解码用 Wuffs，按 MIT 使用；stb_image 不入库）与 RFC-0004（Image 模块 API）Accepted，同上。依据是实测比较：JPEG 只有 Wuffs 与参考解码器逐像素一致，Wuffs 的边界安全由语言保证；代价是体积多约 130–170 KB（x64）。

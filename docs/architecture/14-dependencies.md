@@ -16,8 +16,8 @@
 | **libunibreak** | 8.0.1（2026-11-16） | Zlib | 断行、断词、字素簇 / Text | 是 | 全部 | 同 Zlib | ✓（C） | < 0.2 MB | 低 | ICU（体积大） | 否 |
 | ICU | 79.1（2026-10-22） | Unicode-3.0 | **默认不采用**；Android 可用系统 ICU NDK 接口 | 否 | — | 保留声明 | ✓ | 数据 20 MB+ | — | 上两项 | — |
 | utf8proc | 2.12.0（2026-09-25） | MIT | Unicode 规范化（NFC/NFD）、大小写折叠 / Text（可选） | 否 | 全部 | 保留声明 | ✓ | ~0.3 MB | 低 | 自研表 | 否 |
-| **stb_image** | 主干（无发布标签） | MIT 或 Public Domain | 图片解码 / Image（候选） | 二选一 | 全部 | 无（PD）/保留声明（MIT） | ✓ | ~0.1 MB | **历史上有越界类问题，需 fuzz + 尺寸上限** | Wuffs（Apache-2.0，内存安全语言生成的 C）、libpng/libjpeg-turbo | 否 |
-| Wuffs | v0.4.0-alpha.12（2026-10-20，最新标签；0.4 仍是 alpha） | Apache-2.0 与 MIT（LICENSE 原文：按两者的条款分发，另附 LICENSE-APACHE、LICENSE-MIT；入库时确认是否按二选一使用） | 图片解码 / Image（候选） | 二选一 | 全部 | 保留声明 | ✓ | ~0.3 MB | 设计上边界检查 | stb_image | 否（PoC 比较后选一） |
+| stb_image | v2.34（主干 6b5799ba，无发布标签） | MIT 或 Public Domain | 图片解码 / Image（候选，**未选**，ADR-0011） | — | — | — | ✓ | 实测 +70–88 KB（PNG+JPEG，x64） | **历史上有越界类问题**；JPEG 与 libjpeg-turbo 不逐像素一致 | Wuffs | 否 |
+| **Wuffs** | v0.4.0-alpha.12（提交 7f70dda9；0.4 仍是 alpha） | 单文件 C 版本为 Apache-2.0 **或** MIT，**按 MIT 使用**（入库时核对，ADR-0011） | 图片解码 / Image（T1-IMG-01） | 是 | 全部 | 保留 MIT 声明 | ✓ | 实测 +203–253 KB（PNG+JPEG，x64） | 设计上边界检查；与解码代码同一翻译单元、函数全为 static，不导出符号 | stb_image | 否 |
 | **miniaudio** | 0.11.26（2026-10-31） | Unlicense 或 MIT-0（二选一） | 音频设备后端、解码（WAV/FLAC/MP3）/ Audio | 是（Audio） | 全部 | 无 | ✓（单文件 C） | ~0.5–1 MB（可裁剪） | 解码器输入 | 直接用平台 API | 后端层可能部分替换（独占模式细节） |
 | Signalsmith Stretch | 1.4.0（标签） | MIT | 独立变速变调 / Audio（可选） | 否 | 全部 | 保留声明 | ✓（C++ 头文件） | 小 | 低 | Rubber Band（GPL/商业，**不可用**）、SoundTouch（LGPL-2.1） | 否 |
 | PFFFT | 1.3.2（2026-11-29，marton78/pffft） | BSD 类，源自 FFTPACK 的 UCAR 许可（2026-12-03 读过 LICENSE.txt）：须保留版权声明、条件与免责声明；不得用 NCAR/UCAR 名义背书。GitHub 未识别出 SPDX 标识，入库时在清单里写 `LicenseRef-PFFFT` 并附原文 | FFT / Audio（候选） | 否 | 全部 | 保留声明 | ✓ | 小 | 低 | KISS FFT（BSD-3）、pocketfft（BSD-3） | 可能 |

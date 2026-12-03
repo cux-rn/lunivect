@@ -53,7 +53,7 @@ graph BT
 | 模块 | CMake 目标 | 职责 | 不负责 | 第三方依赖 |
 |---|---|---|---|---|
 | Core | `Lunivect::Core` | 基础类型、`LnvResult`、分配器、Arena/Pool、容器、UTF-8 字符串、数学、日志、文件与虚拟文件系统、线程原语、任务调度、单调时钟与时钟映射、输入事件结构、原生句柄结构、诊断 | 窗口、渲染、文本整形 | 无 |
-| Image | `Lunivect::Image` | 解码/编码 PNG、JPEG、（可选）WebP/AVIF；尺寸与内存上限；色彩空间标记 | 纹理上传 | stb_image 或 Wuffs（PoC 比较安全性/性能后定） |
+| Image | `Lunivect::Image` | 解码/编码 PNG、JPEG、（可选）WebP/AVIF；尺寸与内存上限；色彩空间标记 | 纹理上传 | Wuffs（ADR-0011；Phase 1 只解码 PNG/JPEG，RFC-0004） |
 | Platform | `Lunivect::Platform` | 窗口、显示器、DPI、输入、输入法、剪贴板、拖放、文件对话框、托盘、通知、系统主题、生命周期 | 渲染、控件 | SDL3（桌面后端）、GameActivity（Android） |
 | GPU | `Lunivect::GPU` | RHI：设备、交换链、缓冲、纹理、采样器、着色器、管线、命令缓冲、渲染通道、同步、能力查询、外部资源导入、设备丢失 | 场景、2D 图元 | volk、VMA（Vulkan）；D3D12MA（若启用 D3D12） |
 | Text | `Lunivect::Text` | 字体加载与回退、整形、双向、断字/断行、字素簇、段落排版、命中测试、光标/选择几何、字形光栅化 | GPU 图集 | FreeType、HarfBuzz、SheenBidi、libunibreak（ADR-0005） |

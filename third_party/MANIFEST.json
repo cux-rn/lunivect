@@ -116,6 +116,35 @@
         "wayland-protocols/*"
       ],
       "tree_sha256": "ca9f348d33e584af49af6c965ac77036655138b85295c4d4e77f7c72f1624f1f"
+    },
+    {
+      "name": "Wuffs",
+      "dir": "wuffs",
+      "version": "0.4.0-alpha.12",
+      "upstream": "https://github.com/google/wuffs",
+      "tag": "v0.4.0-alpha.12",
+      "commit": "7f70dda95c77b10c087c0908790837b5e9c15713",
+      "spdx": "Apache-2.0 OR MIT",
+      "license_choice": "MIT (release/c/wuffs-v0.4.c is offered under Apache-2.0 or MIT at the user's option)",
+      "license_files": [
+        "LICENSE",
+        "LICENSE-MIT",
+        "LICENSE-APACHE"
+      ],
+      "notice_files": [
+        "LICENSE-MIT"
+      ],
+      "reviewed": "2026-12-03: the single-file C release release/c/wuffs-v0.4.c, SPDX 'Apache-2.0 OR MIT', Copyright 2017 The Wuffs Authors; LICENSE states both licences. Lunivect uses it under MIT (ADR-0009). Vendored: the C release and the licence files; the Go toolchain, Wuffs-the-language sources, tests and fuzzers are left out. Chosen over stb_image in ADR-0011.",
+      "modules": [
+        "image (PNG and JPEG decoding, T1-IMG-01)"
+      ],
+      "files": [
+        "LICENSE",
+        "LICENSE-MIT",
+        "LICENSE-APACHE",
+        "release/c/wuffs-v0.4.c"
+      ],
+      "tree_sha256": "62e0b12efaca1a5949424f69260cf07513543c80555ad51337e1eb7ce8bf04f1"
     }
   ]
 }
