@@ -27,3 +27,11 @@
 
 ## 验证
 PoC-1：MSVC/clang/gcc 的 C17 与 C++17 双编译；确定 MSVC 最低版本。
+
+**Phase 1 的结论（2026-12-04，PoC-1 由正式实现回答，见 `docs/poc/results/phase0b-answered-by-phase1.md`）**：
+- 每次提交都在 CI 上以 C17 编译并以 C++17 编译全部模块（`cpp.headers`、全模块 C++ 合并编译、合并发行版的 C++17 编译）。编译器：MSVC 19.52（CI）与 19.44（开发机）、clang-cl、gcc 与 clang（Linux）、NDK r30 clang（Android）。
+- 原子操作没有用 `<stdatomic.h>`，而是自己的 `lunivect/core/atomic.h`（GCC/Clang 内建与 MSVC Interlocked），所以 MSVC 的 `<stdatomic.h>` 支持不再是门槛。
+- **最低 MSVC 版本**：声明为已测试过的 **19.44**（VS 2022 17.14）。更早的版本没有测试，不承诺。
+
+## 修订
+- 2026-12-04：补记 PoC-1 结论（上一节），决策不变。

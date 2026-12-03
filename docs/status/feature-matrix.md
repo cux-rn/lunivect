@@ -34,7 +34,7 @@
 | Core | `LnvContext`（注入、线程归属、每线程错误、泄漏报告、描述结构按 `size` 演进、任务执行器） | done (CI) | 1 |
 | Core | 原生窗口描述 `LnvNativeSurface`（Win32/Cocoa/UIKit/Android/Wayland/Xlib/XCB，纯数据） | done (CI) | 1 |
 | Core | 输入事件结构 `LnvEvent`（`lunivect/core/event.h`，RFC-0002）：键盘（USB HID 键码方案）、文本与组合、鼠标/触摸/笔统一指针、窗口、拖放、文件对话框结果、用户事件 | done（PR #15，CI） | 1 |
-| Image | PNG/JPEG 解码（RFC-0004，Wuffs，ADR-0011）：格式检测、只读文件头、RGBA8 输出（16 位取高字节、灰度与调色板展开、隔行）、直通/预乘 alpha、先比较上限再分配（宽、高、像素数、解码器工作内存）、溢出检查、未写像素不带出旧内存；任意线程 | implemented（本机 Windows：`image.decode` 16 个文件与参考解码器 Pillow（zlib、libjpeg-turbo）逐像素一致；本机 libFuzzer（clang-cl + ASan）PNG 122 万次、JPEG 51 万次无发现（修复一处未写像素问题后）；待本 PR CI） | 1 |
+| Image | PNG/JPEG 解码（RFC-0004，Wuffs，ADR-0011）：格式检测、只读文件头、RGBA8 输出（16 位取高字节、灰度与调色板展开、隔行）、直通/预乘 alpha、先比较上限再分配（宽、高、像素数、解码器工作内存）、溢出检查、未写像素不带出旧内存；任意线程 | done（PR #17，CI：`image.decode` 16 个文件与参考解码器 Pillow（zlib、libjpeg-turbo）逐像素一致；`fuzz_image_png`/`fuzz_image_jpeg` 冒烟与 ASan/UBSan、TSan 构建通过；本机另跑过 libFuzzer 共 170 万次） | 1 |
 | Image | 颜色管理（ICC、gAMA、cHRM）、WebP/AVIF/GIF、编码 | not started | 2+ |
 | Platform | 公共层（RFC-0002）：事件队列与字符串生命周期、窗口表、`lnv_platform_wake`（任意线程）、参数校验 | done（PR #15，CI：`platform.host`；本机另在 Android 真机上通过） | 1 |
 | Platform | host 后端（嵌入）：包装宿主窗口，宿主推送事件，剪贴板/光标/输入法位置经回调交给宿主 | done（同上） | 1 |
@@ -90,6 +90,8 @@
 | 工具 | 仓库守卫第 9 项：`LNV_ERR_NOT_IMPLEMENTED` 登记与代码一致（`tools/checks/not_implemented.py`，未登记或过期的行都让 CI 失败） | implemented（本机；自测 3 项；待本 PR CI） | 1 |
 | 文档 | API 参考 `docs/api/reference/`：由 `tools/docs/api_reference.py` 从公共头文件生成（函数、类型、常量与其注释），生成物入库并由仓库守卫核对 | implemented（本机；待本 PR CI） | 1 |
 | 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | done（PR #7，CI；自测 12 项）。文本栈 not started | 1 |
+| 工具 | 基准框架 `tools/bench/bench.py`（T1-BENCH-01）：环境采集、B-SIZE/B-START/B-MEM/B-IDLE/B-FRAMES、统计与 bootstrap 置信区间、JSON（Schema 校验）/Markdown/CSV 输出；基线程序 `benchmarks/baseline-d3d11` | implemented（本机报告在 `reports/`；自测在 CI；待本 PR CI） | 1 |
+| 工具 | 基准：PresentMon 上屏时刻、ETW 系统唤醒与 GPU 活动、显存、GPU 时间、冷启动、按模块的体积归因、Linux 基线程序与 Linux 环境采集 | not started / 需要管理员权限（KI-029） | 1–2 |
 | 依赖 | SDL3 3.4.22（`third_party/SDL3`，静态库，只开视频与对话框；Android/iOS 不构建），冒烟测试 `deps.sdl3`：版本、事件循环、视频驱动列表（Windows `windows`，Linux 必须同时有 `x11` 与 `wayland`） | done（PR #14，随 PR #15 合并，CI：Windows `windows`，Linux `x11` 与 `wayland`） | 1 |
 | 构建 | CMake + 预设、安装导出、C++17 双编译检查、CI 工作流 | done (CI) | 1 |
 | 构建 | 单个动态库 `Lunivect::Lunivect`（`LNV_BUILD_SHARED`：Core + GPU，只导出 `LNV_API` 函数；模块库仍是静态库） | done（PR #11，CI）：`shared.exports` 在 Linux 与 Android 构建上核对导出与 `LNV_API` 声明一一对应；`shared.golden.*` 在 Windows（D3D11/WARP、Vulkan/lavapipe）与 Linux 上通过，本机另在小米 14 Pro 上通过 | 1 |

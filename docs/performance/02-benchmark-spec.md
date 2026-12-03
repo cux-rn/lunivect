@@ -61,6 +61,20 @@
 - 人类可读：同名 `.md`，由工具从 JSON 渲染，包含环境表、结果表、与预算/基线的对比、图表（帧时间直方图与时间序列）。
 - 报告中任何未能测量的项写"未测量"及原因，**不留空、不估算**。
 
+**实现（T1-BENCH-01）**：
+- `tools/bench/bench.py --build-dir <构建目录> --out reports [--presentmon <exe>]`：自动采集 §1 的环境（采不到的写 `not_measured` 与原因），运行 `examples/hello-quad` 与基线程序 `benchmarks/baseline-d3d11`（Win32 + D3D11 + 清屏，不含 Lunivect；仅 Windows），写出 JSON（`schemas/benchmark-report.schema.json`，写出前校验）、由 JSON 渲染的 Markdown、原始 CSV。
+- 已实现的套件：
+  - B-SIZE：文件与 PE 段大小；按模块归因需要链接映射解析，未做；
+  - B-START：热启动（3 次预热丢弃 + 20 次）；冷启动需要每次重启，标"未测量"；
+  - B-MEM：静置 30 s 后每秒采样 60 s 的私有工作集、提交、工作集，以及相对基线的框架增量；显存未测；
+  - B-IDLE：同一次运行的 CPU%，以及 App 自身的循环唤醒次数；系统级唤醒与 GPU 活动需要 ETW（管理员），标"未测量"；
+  - B-FRAMES（Phase 1 新增）：hello-quad 连续渲染 3 × 60 s（各丢弃前 10 s）的帧间隔，来自内置帧统计（present 调用返回时刻，不是上屏时刻）；PresentMon 能运行时另记其数据。
+- 统计按 §2.3：min/P50/P95/P99/max/均值/标准差，中位数的 bootstrap 95% 置信区间（1000 次，固定种子）。
+- 限制：
+  - PresentMon 与 ETW 需要管理员或"Performance Log Users"组，否则相应项写"未测量"及 PresentMon 的报错；
+  - Linux 的环境采集较少，也还没有 Linux 基线程序。
+- 自测 `tools/bench/test_bench.py`（CI 的 Repository checks）：统计、Schema（含拒绝无来源或空白的值）、渲染，以及用假程序跑进程类套件。
+
 ## 6. 低配置与多厂商
 
 - 每个阶段结束的性能评审至少包含 R1 + 一台非 NVIDIA 设备（R2 或 R3）的数据；缺少时评审结论标注"仅高端设备验证"。

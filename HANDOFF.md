@@ -4,6 +4,61 @@
 
 ---
 
+## Phase 1 交接（2026-12-04 · Claude → 后续开发者）
+
+负责人 2026-12-03 的决定："先把 Phase 1（地基）做完，之后交给其他 AI 开发。" Phase 1 的任务都已实现；本节是接手的入口。
+
+### 现在有什么
+- **模块**：Core、GPU（公共层、D3D11、Vulkan；嵌入宿主设备；D3D11 设备丢失后恢复）、Platform（SDL3、host）、Image（PNG/JPEG，Wuffs）、App（主循环、帧调度、实时调整尺寸、自动恢复设备）。公共 API 的设计依据：RFC-0001～0004；参考文档：`docs/api/reference/`（由头文件生成）。
+- **示例**：`examples/hello-quad`、`embed-d3d11`、`embed-vulkan`。
+- **工具**：
+  - 着色器：`tools/shaderc`（DXBC/SPIR-V/MSL）；
+  - 测试与校验：Golden、`tools/checks`（仓库守卫 9 项）；
+  - 依赖与分发：`tools/deps`（第三方清单）、`tools/amalgamate`（合并发行版）；
+  - 文档、品牌与基准：`tools/docs`（API 参考）、`tools/brand`（图标）、`tools/bench`（基准）；
+  - 设备与 CI：`tools/android/adb_run.py`（设备测试）、`tools/ci/merge_on_green.py`。
+- **状态的唯一来源**：`docs/status/feature-matrix.md`（每项写清验证范围；末尾的 `NOT_IMPLEMENTED` 登记由 CI 核对）、`TASKS.md`、`KNOWN_ISSUES.md`、`TECH_DEBT.md`。
+
+### 怎么工作（已经验证过的流程）
+- 规范：`AGENTS.md`（禁止伪实现、状态用语、公共 API 先写 RFC、提交信息格式）。
+- 每个任务一个分支一个 PR。负责人同意自动合并的 PR 打 `merge-on-green` 标签，全部检查通过后由工作流合并（AGENTS §3）。
+- 生成物（着色器头、API 参考、第三方声明）改了源头就重新生成并提交，否则 Repository checks 失败。
+- 开发机环境的坑（Windows 行尾、Git Bash 路径改写、非管理员）见仓库外的个人说明；仓库内的约定见 `AGENTS.md` §7 与 `docs/architecture/12-build-test-release.md`。
+
+### 还没做、需要接手的
+- **Phase 2 的模块**：Render2D、Text、Animation、UI、Layout（ROADMAP）。
+  - Text 开工前先做 PoC-T1（与 PoC-T2），文本栈依赖的下载要负责人确认。
+  - Layout 先做 PoC-L。
+- **PoC 剩余部分**：见 `docs/poc/results/phase0b-answered-by-phase1.md`。最紧要的是 PoC-3：输入法、自定义标题栏、时间戳，它决定 ADR-0004 是否增加 Win32 原生后端。
+- **Phase 1 的例外与人工验收**（PROJECT_STATUS 的 DoD 表）：
+  - 非 NVIDIA 设备的基准；
+  - PresentMon/ETW 数据（KI-029）；
+  - 负责人的窗口体验验收（KI-026）。
+- **已知问题**：KI-010（设备测试不在 CI）、KI-019（MSL 未在 Metal 上运行）、KI-021（Android 交换链未测）、KI-024（安装后的静态 Platform 需要 SDL3）、KI-025/026（输入法、拖动）、KI-027（预测呈现时间粗估）、KI-028（Wuffs 接受部分畸形 JPEG）、KI-029（基准缺项）。
+
+---
+
+## 2026-12-04 · Claude · 基准框架 T1-BENCH-01 与 PoC 结论（分支 `claude/T1-BENCH-01-bench`）
+
+### 做了什么
+- **基准框架**：
+  - `schemas/benchmark-report.schema.json`：每个值都要写来源，采不到的写 `not_measured` 与原因；
+  - `tools/bench/bench.py`：环境采集 + 套件 B-SIZE/B-START/B-MEM/B-IDLE/B-FRAMES + 统计（含中位数的 bootstrap 置信区间），输出 JSON、Markdown 与原始 CSV，写出前用 Schema 校验。方法与限制见 02-benchmark-spec §5 的"实现"。
+  - `tools/bench/test_bench.py`：CI 自测，用假程序跑进程类套件。
+- **基线程序**：`benchmarks/baseline-d3d11`，Win32 + D3D11 + 清屏，不含 Lunivect 代码，01-budget §2 的"框架增量"减去它。
+- **hello-quad**：新增 `--seconds N`，用另一个线程调用 `lnv_app_quit`。
+- **工具下载**：负责人同意下载 PresentMon。用 2.6.0，SHA-256 与发布页一致，放在 `D:\Tool\PresentMon-2.6.0`；它的清单是 `asInvoker`，不会弹 UAC。但开发机账户既不是管理员，也不在"Performance Log Users"组，ETW 会话被拒绝，所以报告里 PresentMon 的项写"未测量"并附它的报错（KI-029）。
+- **第一份报告**：`reports/` 下，开发机，RTX 4070 Laptop，Release。
+- **PoC 结论**：`docs/poc/results/phase0b-answered-by-phase1.md`。
+  - ADR-0002 补记最低 MSVC 19.44；ADR-0003 → Accepted；ADR-0004 保持 Proposed（PoC-3 的输入法等仍要做）。
+  - TASKS 的 Phase 0b 各行更新。
+
+### 接手须知
+- 跑基准：先构建 Release（`win-msvc-release`），再运行 `python tools/bench/bench.py --build-dir build/win-msvc-release --out reports --presentmon <PresentMon.exe>`，约 7 分钟，期间会反复弹出小窗口。
+- 要 PresentMon/ETW 数据：把账户加入"Performance Log Users"组（需要管理员），或在管理员终端里运行。
+
+---
+
 ## 2026-12-04 · Claude · 功能矩阵核对与 API 参考 T1-DOC-01（分支 `claude/T1-DOC-01-docs`）
 
 ### 做了什么

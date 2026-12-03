@@ -24,3 +24,8 @@
 
 ## 验证
 PoC-3 能力差异表；Phase 1 一致性测试。
+
+**Phase 1 的进展（2026-12-04，详见 `docs/poc/results/phase0b-answered-by-phase1.md`）**：
+- 决策 1–2 已按本 ADR 实现：自有 Platform API（RFC-0002）、SDL3 3.4.22 后端、host 后端。一致性测试（PLAT-02）在 Windows 与 Linux 的 X11、Wayland 上通过；App 模块和 Windows 模态循环里的实时调整尺寸建在它上面（RFC-0003）。
+- 体积：hello-quad（App + GPU，静态链接 SDL3 与 D3D11、Vulkan 两个后端）的 x64 Release 可执行文件约 1.69 MB，见 `reports/` 中的基准报告。
+- **PoC-3 的核心问题仍未回答**：真实输入法（微软拼音、搜狗、日语、韩语）、自定义标题栏与 Windows 11 贴靠布局、输入时间戳精度与 Win32 原生的对比（KI-025、KI-026）。是否增加 Win32 原生后端取决于这些结果，所以状态**保持 Proposed**，PoC-3 交接给后续开发者。
