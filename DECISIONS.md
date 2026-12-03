@@ -39,6 +39,7 @@
 - 2026-12-02 · 负责人：PR #2 按同样方式处理（"照旧，绿了就合并"），CI 11/11 通过后合并。
 - 2026-12-02 · 负责人：任务书中分给 Neon 的 T1-GPU-01（RHI 公共层）改由 Claude 实现。
 - 2026-12-02 · 负责人：PR #4 CI 全绿后合并；接着由 Claude 实现 T1-GPU-04（着色器工具）与 T1-GPU-05（Golden）。本次只做 DXBC（本机与 CI 都有 fxc）；SPIR-V/MSL 需要下载 DXC 与 SPIRV-Cross，下载前请负责人确认。
+- 2026-12-03 · 负责人：PR #7（DEP-01 的 Vulkan 依赖）在 CI 全绿后合并。T1-GPU-03（Vulkan 后端）由 Claude 实现，**一个 PR 做完**（独立模式与嵌入一起）。负责人同意下载三样测试用的东西到 `D:\Tool`：Vulkan-ValidationLayers 源码自行编译、mesa-dist-win 的 lavapipe、LunarG Vulkan SDK。SDK 安装程序的 UAC 提示被取消，所以本机改用源码编译的验证层（结果相同，不需要管理员权限）。
 - 2026-12-03 · 负责人：PR #6 在 CI 12/12 通过后合并（macOS 任务第一次没分到 runner，重跑通过）。T1-DEP-01 由 Claude 实现，**这次只入库 Vulkan 这组**（Vulkan-Headers、volk、VMA），同时完成清单、校验脚本、声明生成与矩阵核验；SDL3 与文本栈到 PLAT-01、Text 开工前再入库，届时先请负责人确认下载。
 - 2026-12-03 · 负责人：同意增加 macOS CI 任务，用 Metal 编译器检查 shaderc 生成的 MSL（`.github/workflows/shaders-macos.yml`），**只在着色器、`tools/shaderc` 或该工作流本身变化时运行**，以控制私有仓库 macOS 分钟的 10 倍计费。
 - 2026-12-02 · 负责人：PR #5 CI 全绿后合并。负责人同意下载 DXC（v1.9.2609 发布包，sha256 核对）与 SPIRV-Cross（源码，`vulkan-sdk-1.4.363.0`），用来实现 shaderc 的 SPIR-V/MSL 输出。两者都只是构建期工具，仓库不收录。

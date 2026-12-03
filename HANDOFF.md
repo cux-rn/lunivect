@@ -4,6 +4,59 @@
 
 ---
 
+## 2026-12-03 · Claude · Vulkan 后端 T1-GPU-03（分支 `claude/T1-GPU-03-vulkan`）
+
+### 先说明
+- PR #7（DEP-01 的 Vulkan 依赖）已在 CI 全绿后合并。
+- 负责人决定：GPU-03 一个 PR 做完；同意下载验证层源码、lavapipe 和 Vulkan SDK。SDK 安装的 UAC 被取消，本机改用源码编译的验证层（DECISIONS.md）。
+- 本机测试环境（开发机路径，不进仓库）：
+  - lavapipe：`D:\Tool\mesa-26.3.1\x64\lvp_icd.x86_64.json`，用 `VK_ADD_DRIVER_FILES` 加入；
+  - 验证层：`D:\Tool\vvl-1.4.363.1\install\bin`，用 `VK_ADD_LAYER_PATH` 加入。
+
+### 做了什么
+- **`src/gpu/vulkan/vulkan.c`**：完整的后端 SPI，设计说明见 RHI §10.3。
+- **`include/lunivect/gpu_vulkan.h`**：
+  - 导入宿主设备，并给出每帧的宿主命令缓冲；
+  - 导入宿主图像；
+  - 原生对象访问。
+  - 与 05-context 示意稿的差别记在该文档 §3。
+- **volk 改为在 C++ `namespace volk` 里编译**（`third_party/volk_impl.cpp`、`lnv_volk.h`）。否则它的全局 `vk*` 符号会和宿主链接的加载器重名；这个问题接入 VMA 时由链接器当场报出。VMA 的实现文件因此只包含 Vulkan 头文件，不包含 volk.h。
+- **公共层**：
+  - 按后端分派；
+  - `AUTO` 在没有 D3D11 的平台上选 Vulkan；
+  - 新增 `lnv_gpu_texture_adopt_`，供导入纹理使用。
+- **D3D11 修正**（新测试暴露的原有问题）：采样器、光栅化和混合状态不再设置调试名。运行时会把描述相同的对象合并成一个，第二个不同的名字会引发调试层警告。
+- **测试**：
+  - `tests/gpu/render_fx.{h,c}` 是共享的 fixture。它统计上下文日志里的警告（验证层消息、泄漏、软件回退），失败调用的 `LNV_ERR_*` 记录不计；
+  - `test_render.c` 是两个后端共用的渲染测试（原 D3D11 的 6 个，加新的 `cull_winding`）；
+  - `test_d3d11.c` 只保留 D3D11 专属测试；
+  - `test_vulkan.c` 有 device、Win32 swapchain、`embed_vulkan`（测试扮演宿主）。
+- **Golden**：
+  - 场景按后端参数化；
+  - Vulkan 参考图在 lavapipe 上渲染；
+  - 上下文日志里有警告或验证层消息时，场景失败。
+- **CI**：
+  - Linux 安装加载器、lavapipe 和验证层，普通构建开验证层，sanitizer 任务加了抑制文件；
+  - Windows 有 Vulkan 加载器时下载 lavapipe（sha256 核对）来跑，没有时打印 SKIP（KI-022）。
+
+### 怎么验证的
+- 本机 Windows：
+  - MSVC Debug、Release、ASan 和 clang-cl 四种配置 24/24 通过；Vulkan 测试与 Golden 在 lavapipe 上运行，开着验证层和同步验证。
+  - 同一套 Vulkan 测试在 RTX 4070 上开验证层也全部通过；Vulkan Golden 在 RTX 4070 上与 lavapipe 参考图的差异在阈值内。
+- 同步验证起过作用：它发现过一批拷贝里的写后读冒险，已经修复。
+- Vulkan（lavapipe）与 D3D11（WARP）的参考图逐张比较：7 个场景都没有超差像素，最大差 1/255。人工看过方向断言场景和裁剪/视口场景。
+- 显式跳过路径：没有 Vulkan 驱动时，设了 `LNV_TEST_VK_OPTIONAL=1` 打印 SKIP，没设就失败，两种都核对过。
+- Android arm64 Debug/Release 能交叉编译（含 Android surface 代码）。
+- Linux：见 PR 的 CI。
+
+### 遗留
+- KI-021：未测试的路径，包括 Xlib、Wayland、Android 的交换链，Vulkan 1.1/1.2 设备，以及不可用呈现模式的回退。
+- KI-022：Windows CI 可能没有 Vulkan 加载器。
+- TD-010：屏障偏保守。TD-011：每次 execute 单独提交；重建交换链前等设备空闲。
+- Vulkan 设备丢失后重建：Phase 2。D3D11 纹理导入：not started。
+
+---
+
 ## 2026-12-03 · Claude · 第三方依赖 T1-DEP-01：清单、校验与 Vulkan 依赖（分支 `claude/T1-DEP-01-vulkan-deps`）
 
 ### 先说明

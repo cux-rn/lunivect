@@ -153,7 +153,7 @@ LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *dev);
 | NDC z | [0,1] | [0,1] | [0,1] | [0,1] |
 | 纹理坐标原点 | 左上 | 左上 | 左上 | 左上 |
 | 帧缓冲原点 | 左上 | 左上 | 左上 | 左上 |
-| 正面 | 逆时针 | 可配置 | 可配置（负高度视口会翻转环绕方向，后端补偿） | 可配置 |
+| 正面 | 逆时针 | 可配置 | 可配置（绕序在帧缓冲坐标中判定；负高度视口下画面朝向与 D3D 相同，所以直接映射、无需补偿，测试 `cull_winding` 验证） | 可配置 |
 
 渲染到纹理再采样的路径在 Golden 测试中覆盖，防止上下颠倒类错误。
 
@@ -286,10 +286,58 @@ typedef struct LnvGpuCaps {
 - 调试层可用时要求它零警告、零错误。
 - 测试用的 HLSL 在测试运行时用系统的 `d3dcompiler_47.dll` 编译。
 
+## 10.3 Vulkan 后端（T1-GPU-03，2026-12-03）
+
+实现位于 `src/gpu/vulkan/vulkan.c`，嵌入接口在 `include/lunivect/gpu_vulkan.h`。
+
+**要求**：Vulkan 1.1 以上，加动态渲染（1.3 核心，或 `VK_KHR_dynamic_rendering`），`maxUniformBufferRange` ≥ 64 KiB。
+- 设备选择：独显 > 集显 > 虚拟 > 其他；`PREFER_LOW_POWER` 让集显优先；`SOFTWARE` 只选 CPU 设备（lavapipe）；`REQUIRE_HARDWARE` 排除 CPU 设备。退到软件设备时记录警告，与 D3D11 退到 WARP 一致。
+- 不需要 Vulkan SDK 就能编译：头文件、volk、VMA 都已入库（DEP-01）。
+
+**调用方式**：
+- 只通过 volk 的实例/设备函数表调用 Vulkan，内存由 VMA 分配。
+- volk 在 `third_party/volk_impl.cpp` 里放进 C++ 的 `namespace volk` 编译。否则它的全局 `vk*` 符号会和宿主自己链接的 Vulkan 加载器重名：Windows 上会静默绑错，Linux 上会被符号插入覆盖。这个问题在接入时由链接器当场报出。
+
+**资源**：
+- 上传内存是持久映射的主机可见缓冲；READBACK 是缓存的主机可见内存，读取前先失效缓存。
+- 缓冲和纹理的初始数据先写进暂存缓冲，在下一次 execute 开头录制拷贝。这样独立设备和嵌入设备的上传方式相同（嵌入模式只能录进宿主的命令缓冲）。
+- 初始数据拷贝尚未完成就被销毁的对象，后端自己推迟释放：公共层只知道应用自己的使用。
+
+**同步**：
+- 图像布局按 mip 跟踪。
+- 屏障批量发出：每段连续拷贝前一次；每个渲染通道前一次，事先扫描整个通道，找出要采样的纹理。
+- 一批拷贝里，同一缓冲或同一纹理 mip 出现"写后读、写后写、读后写"时拆成新的一批。这个问题是同步验证发现的。
+- 屏障一律等待之前的全部工作（`ALL_COMMANDS`、`MEMORY_WRITE`）：保守但简单，对 2D 足够（TD-010）。
+
+**绑定**：
+- 每个管线按 group 生成描述符集布局。
+- 描述符集从每帧的描述符池分配，帧槽复用时整体重置。
+- 绘制前只更新变化过的 group。
+
+**帧**：独立设备每次 execute 录制一个命令缓冲并立即提交；每帧一个 fence，在 `end_frame` 用一次空提交发出信号。
+
+**交换链**：
+- surface：Win32（已测试）、Xlib、Wayland、Android（已实现，未测试，KI-021）；XCB 与 Apple 返回 `LNV_ERR_UNSUPPORTED`。
+- 图像尺寸跟随 surface 的 `currentExtent`。Win32/X11 上就是窗口客户区大小，`width`/`height` 只在 surface 允许应用自选时生效。
+- 呈现模式：caps 报告 FIFO、MAILBOX、IMMEDIATE；surface 不支持时退回 FIFO 并记录信息日志。
+- 有 `VK_KHR_present_wait` 时，acquire 前等上一次呈现完成，相当于 D3D11 的帧延迟 1。
+- 重建交换链前先 `vkDeviceWaitIdle`（TD-011）。
+
+**嵌入**（05-context §4.1）：
+- `lnv_gpu_device_import_vulkan` 包装宿主的设备，Lunivect 从不提交、从不等待。
+- 每帧宿主用 `lnv_gpu_vulkan_set_command_buffer` 给出处于录制状态的命令缓冲，并用 `lnv_gpu_frame_completed` 报告完成。
+- `lnv_gpu_texture_import_vulkan` 导入宿主图像：每次 submit 开始时假定它处于 `initial_layout`，结束时转换到 `final_layout`。
+
+**测试**：
+- 通用渲染测试 `tests/gpu/test_render.c` 在 D3D11 和 Vulkan 上各跑一遍（`gpu.<backend>.*`），包括新增的绕序/剔除测试。
+- `test_vulkan.c` 覆盖设备、Win32 交换链，以及 `embed_vulkan`：测试自己扮演 Vulkan 宿主，在宿主的命令缓冲里录制，由宿主读回像素。
+- 默认在 lavapipe 上运行；`LNV_TEST_VK_VALIDATION=1` 打开验证层（含同步验证），任何警告或错误都算测试失败（`tests/gpu/render_fx.h`）。
+- Golden 的 Vulkan 参考图在 lavapipe 上渲染。与 D3D11（WARP）的参考图相比，7 个场景都没有超出阈值的像素，最大差 1/255。
+
 ## 11. 验收（PoC-2 → Phase 1）
 
-- [ ] D3D11 与 Vulkan 后端在同一台机器渲染同一 Golden 场景，差异在阈值内。（Golden 框架与 D3D11 的 7 个场景已就绪，见 `tests/golden/`；D3D11 硬件与 WARP 在 RTX 4070 上一致，KI-018；Vulkan 待 GPU-03）
-- [ ] Vulkan 验证层、D3D11 调试层在全部测试中零错误零警告（已知驱动误报需登记）。（D3D11 部分：本机 WARP 与 RTX 4070 均满足；CI 见 KI-016）
+- [x] D3D11 与 Vulkan 后端在同一台机器渲染同一 Golden 场景，差异在阈值内。（2026-12-03：lavapipe 上的 Vulkan 与 WARP 上的 D3D11 在 7 个场景中均无超差像素，最大差 1/255；RTX 4070 上 Vulkan 与 lavapipe 参考图在阈值内。D3D11 硬件与 WARP 的比较见 KI-018）
+- [ ] Vulkan 验证层、D3D11 调试层在全部测试中零错误零警告（已知驱动误报需登记）。（D3D11：本机 WARP 与 RTX 4070 满足；CI 见 KI-016。Vulkan：本机 lavapipe 与 RTX 4070 在验证层加同步验证下零消息；Linux CI 开验证层，结果见 GPU-03 的 PR；Windows CI 有无 Vulkan 见 KI-022）
 - [ ] 稳态帧内 CPU 侧零堆分配。（公共层部分已由 `gpu.frames.steady_state_no_alloc` 在测试后端上验证；后端部分待 GPU-02/03）
 - [ ] 2 帧在途下，连续 10 万帧创建/销毁临时纹理无显存增长。（公共层的对象数量与释放时机已由 `gpu.frames.temp_textures_100k` 在测试后端上验证；显存待真实后端）
 - [ ] 强制设备丢失后恢复（D3D11）。

@@ -32,6 +32,7 @@
 | **Slang**（工具，候选） | v2026.23（2026-11-26） | Apache-2.0 WITH LLVM-exception | 着色器语言/多目标编译（候选） | 构建期 | 工具 | 同上 | — | — | — | DXC + SPIRV-Cross | 否 |
 | SPIRV-Cross（工具） | `vulkan-sdk-1.4.363.0`（提交 `f11ba9f0`）；**已使用**：`tools/shaderc` 的 MSL 输出。没有二进制发布，克隆标签、核对提交后从源码编译命令行工具 | Apache-2.0 | SPIR-V → MSL | 构建期 | 工具 | 仓库不收录、不再分发 | — | — | 生成代码缺陷 | Slang 直出 | 否 |
 | SPIRV-Tools（`spirv-val`，CI） | Ubuntu 24.04 软件源的 `spirv-tools` 包 | Apache-2.0 | 在 Linux CI 上校验入库的 SPIR-V | 仅 CI | Linux CI | 不分发 | — | — | — | DXC 内置校验 | 否 |
+| Vulkan 测试环境（仅测试） | Linux CI：Ubuntu 24.04 的 `libvulkan1`、`mesa-vulkan-drivers`（lavapipe）、`vulkan-validationlayers`。Windows：mesa-dist-win 26.3.1 的 lavapipe（`mesa3d-26.3.1-release-msvc.7z`，sha256 核对；本机与 CI 共用）；验证层在本机从源码编译（Vulkan-ValidationLayers `vulkan-sdk-1.4.363.1`，提交 `317cff06`） | 加载器、验证层 Apache-2.0；Mesa MIT | Vulkan 测试与 Golden（T1-GPU-03） | 仅测试 | Linux、Windows | 不分发 | — | — | — | Vulkan SDK（需要管理员安装） | 否 |
 | glslang（工具，候选） | 16.6.0（2026-09-11） | 多许可（BSD-3、MIT 等组合） | GLSL/HLSL → SPIR-V | 构建期 | 工具 | — | — | — | — | DXC | 否 |
 | FXC / `d3dcompiler_47` | Windows SDK 自带 | 微软 SDK 许可 | HLSL → DXBC（D3D11 必需） | 构建期 | Windows 工具 | 不随应用分发 | — | — | — | 无（D3D11 只接受 DXBC） | 否 |
 | **cgltf** | v1.15（2025-02-09） | MIT | glTF 解析 / Scene3D 导入 | 否（3D） | 全部 | 保留声明 | ✓ | 小 | 恶意模型文件 | tinygltf（C++） | 否 |

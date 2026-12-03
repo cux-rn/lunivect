@@ -39,7 +39,7 @@ Linux 媒体后端无"系统统一媒体框架"，是跨平台策略中最不确
 | API | 软件实现 | 用途 |
 |---|---|---|
 | D3D11/D3D12 | WARP（Windows 内置） | Windows CI、远程桌面、虚拟机 |
-| Vulkan | lavapipe（Mesa） | Linux CI |
+| Vulkan | lavapipe（Mesa） | Linux CI；Windows 本机测试用 mesa-dist-win 的 lavapipe（`VK_ADD_DRIVER_FILES`），Windows CI 在有 Vulkan 加载器时同样使用 |
 | Metal | 无软件实现 | macOS CI 必须在可访问 GPU 的 runner 上运行（GitHub 托管 macOS runner 的 GPU/Metal 可用性**待核实**） |
 
 ## 5. 平台差异的处理原则
@@ -59,7 +59,7 @@ Linux 媒体后端无"系统统一媒体框架"，是跨平台策略中最不确
 **实现（T1-GPU-05，2026-12-02）**：`tests/golden/`。
 - 场景：清屏、三角形边缘、最近邻采样、线性采样加着色、半透明混合、视口与裁剪、渲染到纹理再采样。最后一个场景同时断言方向，防止上下颠倒。
 - 渲染：128×128 离屏渲染，回读后按上面的规则比较。失败时把实际图和差异图（超出的像素标红）写到 `<build>/golden-out/<backend>/`，CI 上传为产物。
-- 参考图：存放在 `tests/golden/ref/<backend>/`，由软件光栅化器（D3D11 用 WARP）渲染，与 CI 一致。用 `python tools/golden/update.py <build>` 或 `LNV_GOLDEN_UPDATE=1` 重新生成。`LNV_GOLDEN_HARDWARE=1` 改用硬件渲染，结果与参考图比较。
+- 参考图：存放在 `tests/golden/ref/<backend>/`，由软件光栅化器渲染，与 CI 一致：D3D11 用 WARP，Vulkan 用 lavapipe（2026-12-03 起）。两组参考图在 7 个场景中最大只差 1/255。用 `python tools/golden/update.py <build>` 或 `LNV_GOLDEN_UPDATE=1` 重新生成。`LNV_GOLDEN_HARDWARE=1` 改用硬件渲染，结果与参考图比较。
 - 格式：参考图用测试代码自带的无压缩 PNG 读写，不引入图片库。图片解码库的选型属于 T1-IMG-01。
 
 ## 7. 时间表（与路线图对应）

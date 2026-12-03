@@ -113,6 +113,14 @@ LNV_API LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *dev, const LnvGpuV
 
 导入设备时 Lunivect 会检查所需能力（特性级别、扩展、格式支持），缺失时返回 `LNV_ERR_UNSUPPORTED` 并通过日志列出缺失项。
 
+**已实现（2026-12-03，Vulkan）**：见 `include/lunivect/gpu_vulkan.h`，与上面示意的差别：
+- `lnv_gpu_device_import_vulkan` 同样多一个可选参数 `desc`；
+- 没有 `VkQueue` 字段：Lunivect 从不提交，只需要队列族；
+- 增加 `flags`：宿主声明自己启用了哪些特性。Vulkan 无法事后查询设备启用的特性，其中动态渲染是必需的；
+- 宿主每帧用 `lnv_gpu_vulkan_set_command_buffer(dev, cmd)` 交出命令缓冲，取代 §4 示意里的 `vk_command_buffer` 字段；
+- `lnv_gpu_texture_import_vulkan` 已实现，按 §4.1 的约定使用初始/最终布局；
+- 测试 `gpu.vulkan.embed_vulkan` 由测试扮演宿主，在验证层（含同步验证）下零消息。
+
 **已实现（2026-12-02）**：`lnv_gpu_device_import_d3d11(ctx, &import, desc, &dev)`，见 `include/lunivect/gpu_d3d11.h`。
 - 比上面的示意多一个可选参数 `desc`，用于在途帧数和上传环大小。
 - D3D11 类型在头文件中只做 struct 前向声明，所以包含它不会引入 `<d3d11.h>`。

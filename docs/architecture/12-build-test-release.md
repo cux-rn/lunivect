@@ -55,6 +55,21 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
   - Linux 的仓库检查用 `spirv-val` 校验入库的 SPIR-V（`tools/shaderc/validate.py`）；
   - macOS 工作流 `shaders-macos.yml` 用 `xcrun metal` 编译入库的 MSL。为控制计费，它只在 `**/shaders/**`、`tools/shaderc/**` 或该工作流变化时运行（负责人决定，2026-12-03）。
 
+### 1.4 Vulkan 测试环境（T1-GPU-03）
+
+- 编译不需要 Vulkan SDK：头文件、volk、VMA 都已入库。
+- 运行 Vulkan 测试需要 Vulkan 加载器和一个设备，默认用 lavapipe（`SOFTWARE`）：
+  - Linux：`libvulkan1`、`mesa-vulkan-drivers`、`vulkan-validationlayers`；
+  - Windows：mesa-dist-win 的 lavapipe，用 `VK_ADD_DRIVER_FILES=<目录>\x64\lvp_icd.x86_64.json` 加入，与 GPU 驱动并存。
+- 测试开关（`tests/gpu/render_fx.h`）：
+  - `LNV_TEST_VK_VALIDATION=1`：打开验证层（含同步验证）；层不在 Vulkan 的默认搜索路径时，用 `VK_ADD_LAYER_PATH` 指定；
+  - `LNV_TEST_VK_HARDWARE=1`：改用硬件设备；
+  - `LNV_TEST_VK_OPTIONAL=1`：没有任何 Vulkan 设备时打印 SKIP，只用于没有加载器的 CI runner（KI-022）。
+- CI：
+  - Linux 四个任务都运行 Vulkan 测试，其中两个普通构建开验证层；
+  - sanitizer 任务对 lavapipe、LLVM、加载器和验证层使用 `tests/sanitizers/` 下的抑制文件，Lunivect 自己的问题照常报告；
+  - Windows 任务有 Vulkan 加载器时运行，没有时跳过。
+
 ## 2. 测试体系
 
 | 类型 | 位置 | 运行时机 | 说明 |
