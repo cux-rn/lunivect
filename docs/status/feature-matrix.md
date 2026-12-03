@@ -87,8 +87,8 @@
 | 工具 | lunivect CLI、layoutc、metagen | not started | 1–3 |
 | 工具 | 仓库守卫 `tools/checks/check_repo.py`：编码/行尾、越界 include、poc 隔离、公共头不含 OS 头、TODO 编号、SPDX | done (CI) | 1 |
 | 工具 | 仓库守卫：模块依赖图（`modules.json` 无环；源码/公共头/CMake 链接只用已声明依赖）、生成物一致性框架、每项检查的违规自测 | done (CI) | 1 |
-| 工具 | 仓库守卫第 9 项：`LNV_ERR_NOT_IMPLEMENTED` 登记与代码一致（`tools/checks/not_implemented.py`，未登记或过期的行都让 CI 失败） | implemented（本机；自测 3 项；待本 PR CI） | 1 |
-| 文档 | API 参考 `docs/api/reference/`：由 `tools/docs/api_reference.py` 从公共头文件生成（函数、类型、常量与其注释），生成物入库并由仓库守卫核对 | implemented（本机；待本 PR CI） | 1 |
+| 工具 | 仓库守卫第 9 项：`LNV_ERR_NOT_IMPLEMENTED` 登记与代码一致（`tools/checks/not_implemented.py`，未登记或过期的行都让 CI 失败） | done（PR #19，CI：Repository checks 运行第 9 项与 3 项自测） | 1 |
+| 文档 | API 参考 `docs/api/reference/`：由 `tools/docs/api_reference.py` 从公共头文件生成（函数、类型、常量与其注释），生成物入库并由仓库守卫核对 | done（PR #19，CI：仓库守卫核对生成物是最新的） | 1 |
 | 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | done（PR #7，CI；自测 12 项）。文本栈 not started | 1 |
 | 工具 | 基准框架 `tools/bench/bench.py`（T1-BENCH-01）：环境采集、B-SIZE/B-START/B-MEM/B-IDLE/B-FRAMES、统计与 bootstrap 置信区间、JSON（Schema 校验）/Markdown/CSV 输出；基线程序 `benchmarks/baseline-d3d11` | implemented（本机报告 `reports/2026-12-03-…-154df96b17d9`，Windows + RTX 4070；自测在 CI；未在 Linux 上跑过真实程序；待本 PR CI） | 1 |
 | 工具 | 基准：PresentMon 上屏时刻、ETW 系统唤醒与 GPU 活动、显存、GPU 时间、冷启动、按模块的体积归因、Linux 基线程序与 Linux 环境采集 | not started / 需要管理员权限（KI-029） | 1–2 |
