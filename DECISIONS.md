@@ -58,3 +58,6 @@
   - 同意下载：SDL3 源码（3.4.x 最新补丁）、stb_image 与 Wuffs（比较后只入库一个）、resvg（构建期图标工具）、PresentMon（本机测量工具）。每项都核对哈希。
   - Phase 0b PoC：已被正式实现回答的，由 Claude 补记结论并更新 ADR；文本栈、布局语言、彩色 Emoji、音频等后续阶段的 PoC 交接给其他 AI。
 - 2026-12-03 · Claude（架构）：RFC-0001（GPU 设备丢失后恢复、D3D11 纹理导入）Accepted，按负责人 2026-12-01 的长期决定采纳；非作者复核待 T0-REVIEW。
+- 2026-12-03 · Claude（架构）：RFC-0002（Platform 模块 Phase 1 API、Core 的 `LnvEvent`）Accepted，同上。
+  - Platform 用 `lnv_platform_*` 前缀，`lnv_window_*` 留给 App。
+  - 后端 SPI 在 Phase 1 不公开。

@@ -33,9 +33,12 @@
 | Core | `res://` 目录文件系统大小写严格（Windows：最终路径比对） | done (CI)（Windows NTFS；Linux 本来区分大小写）；macOS（APFS 默认不区分大小写）not started | 1 |
 | Core | `LnvContext`（注入、线程归属、每线程错误、泄漏报告、描述结构按 `size` 演进、任务执行器） | done (CI) | 1 |
 | Core | 原生窗口描述 `LnvNativeSurface`（Win32/Cocoa/UIKit/Android/Wayland/Xlib/XCB，纯数据） | done (CI) | 1 |
-| Core | 输入事件结构 `LnvEvent` | not started（随 Platform 定义） | 1 |
+| Core | 输入事件结构 `LnvEvent`（`lunivect/core/event.h`，RFC-0002）：键盘（USB HID 键码方案）、文本与组合、鼠标/触摸/笔统一指针、窗口、拖放、文件对话框结果、用户事件 | implemented（随 T1-PLAT-01；待本 PR CI） | 1 |
 | Image | PNG/JPEG 解码 | not started | 1 |
-| Platform | SDL3 后端、host 后端 | not started | 1 |
+| Platform | 公共层（RFC-0002）：事件队列与字符串生命周期、窗口表、`lnv_platform_wake`（任意线程）、参数校验 | implemented（`platform.host`：Windows 四种配置、Android 真机；待本 PR CI） | 1 |
+| Platform | host 后端（嵌入）：包装宿主窗口，宿主推送事件，剪贴板/光标/输入法位置经回调交给宿主 | implemented（同上） | 1 |
+| Platform | SDL3 后端：窗口（创建/销毁/显示/尺寸/全屏/DPI/内容缩放）、事件转换（时间戳映射到 `lnv_time_now_ns`）、文本输入与组合、剪贴板文本、拖放、光标、文件对话框（异步）、显示器、系统主题、原生句柄 | implemented（`conformance.platform` 8 项：本机 Windows 四种配置，150% 缩放下 DIP/像素换算正确，平台窗口上 D3D11 交换链呈现；Linux X11/Wayland 待本 PR CI）。文件对话框只测了参数校验（交互式，KI-025）；真实输入法只经注入事件测试（PoC-3） | 1 |
+| Platform | macOS（SDL3 + Metal 视图） | implemented (untested on macOS)：代码路径已写（`SDL_Metal_CreateView`），无 macOS 构建 | 2 |
 | Platform | Android（GameActivity） | not started | 2（PoC）/ 7 |
 | Platform | Win32 原生后端 | not started（视 PoC-3） | 1–3 |
 | GPU | RHI 公共层 T1-GPU-01：`gpu.h` Phase 1 子集、后端 SPI、句柄表、描述与录制校验、帧编号与完成跟踪（后端或宿主上报）、延迟销毁、帧环形上传、回读、交换链语义、设备丢失状态、调试名、泄漏报告、诊断计数器 | done (CI)（CPU 测试后端） | 1 |
