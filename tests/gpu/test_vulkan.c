@@ -1,0 +1,561 @@
+/*
+ * Tests: Vulkan specifics (T1-GPU-03): device selection and caps, swapchains (Win32), and embedding
+ * into a host's Vulkan device (embed_vulkan). The rendering tests shared with D3D11 are in
+ * test_render.c (gpu.vulkan.<name>). render_fx.h lists the environment switches; by default the
+ * tests run on lavapipe, and with LNV_TEST_VK_VALIDATION=1 every message of the validation layer
+ * (including synchronization validation) fails the test.
+ * SPDX-License-Identifier: MIT
+ */
+#include "render_fx.h"
+#include "lunivect/gpu_vulkan.h"
+#include "lnv_volk.h"
+#include "shaders/generated/basic.h"
+
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static bool env_is(const char *name, const char *value)
+{
+    const char *v = getenv(name);
+    return v != NULL && strcmp(v, value) == 0;
+}
+
+static void test_vulkan_device(void)
+{
+    RenderFx f;
+    LnvGpuCaps caps;
+    LnvGpuDevice *any = NULL;
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
+    lnv_gpu_device_caps(f.dev, &caps);
+    printf("  test device: '%s' driver %s (%s)\n", caps.device_name, caps.driver_version, caps.software ? "software" : "hardware");
+    LNV_CHECK(caps.backend == LNV_GPU_BACKEND_VULKAN && caps.shader_format == LNV_GPU_SHADER_SPIRV);
+    LNV_CHECK(caps.device_name[0] != '\0');
+    LNV_CHECK(caps.max_texture_2d >= 4096 && caps.max_texture_2d <= LNV_GPU_TEXTURE_SIZE_LIMIT);
+    LNV_CHECK(caps.uniform_offset_alignment >= 1 && caps.uniform_offset_alignment <= 256);
+    LNV_CHECK(caps.present_modes & (1u << LNV_GPU_PRESENT_FIFO));
+    LNV_CHECK(caps.software == !env_is("LNV_TEST_VK_HARDWARE", "1"));
+    LNV_CHECK(lnv_gpu_vulkan_instance(f.dev) != VK_NULL_HANDLE && lnv_gpu_vulkan_device(f.dev) != VK_NULL_HANDLE);
+    LNV_CHECK(lnv_gpu_vulkan_physical_device(f.dev) != VK_NULL_HANDLE && lnv_gpu_vulkan_queue_family(f.dev) != UINT32_MAX);
+    /* AUTO: D3D11 where it is compiled in (Windows), Vulkan elsewhere */
+    if (lnv_gpu_device_create(f.ctx, &dd, &any) == LNV_OK) {
+        lnv_gpu_device_caps(any, &caps);
+        printf("  AUTO: %s '%s'\n", lnv_gpu_backend_name(caps.backend), caps.device_name);
+#if defined(LNV_TEST_D3D11)
+        LNV_CHECK(caps.backend == LNV_GPU_BACKEND_D3D11);
+#else
+        LNV_CHECK(caps.backend == LNV_GPU_BACKEND_VULKAN);
+#endif
+        lnv_gpu_device_destroy(any);
+    }
+    f.log.warnings = 0;   /* AUTO may warn about falling back to a software rasterizer */
+    /* not Vulkan devices */
+    LNV_CHECK(lnv_gpu_vulkan_device(NULL) == VK_NULL_HANDLE && lnv_gpu_vulkan_queue_family(NULL) == UINT32_MAX);
+    render_fx_destroy(&f, __LINE__);
+}
+
+#if defined(_WIN32)
+static LRESULT CALLBACK test_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+/* A hidden window whose client area is w x h. */
+static HWND test_window(int w, int h)
+{
+    WNDCLASSW wc;
+    RECT r = {0, 0, 0, 0};
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = test_wndproc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"LunivectVulkanTestWindow";
+    (void)RegisterClassW(&wc);
+    r.right = w;
+    r.bottom = h;
+    (void)AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    return CreateWindowExW(0, L"LunivectVulkanTestWindow", L"lunivect vulkan test", WS_OVERLAPPEDWINDOW, 0, 0, r.right - r.left,
+                           r.bottom - r.top, NULL, NULL, wc.hInstance, NULL);
+}
+
+static void test_vulkan_swapchain(void)
+{
+    RenderFx f;
+    HWND hwnd;
+    LnvGpuSwapchainDesc sd;
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuTexture back = {0};
+    LnvGpuTextureDesc td;
+    int i;
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
+    hwnd = test_window(256, 192);
+    LNV_REQUIRE(hwnd != NULL);
+    memset(&sd, 0, sizeof(sd));
+    sd.size = (uint32_t)sizeof(sd);
+    sd.surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    sd.surface.window = hwnd;
+    sd.width = 256;
+    sd.height = 192;
+    sd.format = LNV_GPU_FORMAT_BGRA8_UNORM_SRGB;
+    sd.present_mode = LNV_GPU_PRESENT_MAILBOX;   /* falls back to FIFO where the surface lacks it */
+    sd.debug_name = "vulkan test window";
+    LNV_CHECK_OK(lnv_gpu_swapchain_create(f.dev, &sd, &sc));
+    LNV_REQUIRE(sc != NULL);
+    for (i = 0; i < 6; ++i) {
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment att;
+        LnvGpuRenderPassDesc rp;
+        if (i == 3) {   /* on Win32 the images follow the window's client area (Windows keeps a minimum width) */
+            RECT r = {0, 0, 160, 120};
+            (void)AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+            (void)SetWindowPos(hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
+            LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 160, 120));
+        }
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+        LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, back, &td));
+        LNV_CHECK_EQ_U64(td.width, i < 3 ? 256u : 160u);
+        LNV_CHECK_EQ_U64(td.height, i < 3 ? 192u : 120u);
+        LNV_CHECK(td.format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        memset(&att, 0, sizeof(att));
+        att.texture = back;
+        att.clear[1] = 0.5f;
+        att.clear[3] = 1.0f;
+        rp.color = &att;
+        rp.color_count = 1;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    }
+    /* acquired and presented without rendering: the image still goes through its layouts */
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 0, 0));   /* minimized */
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_acquire(sc, &back), LNV_ERR_BUSY);
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    lnv_gpu_swapchain_destroy(sc);
+    sd.surface.kind = LNV_NATIVE_SURFACE_COCOA;   /* no such surface in this build */
+    sd.surface.window = hwnd;
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &sd, &sc), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "no surface support for cocoa") != NULL);
+    render_fx_destroy(&f, __LINE__);
+    DestroyWindow(hwnd);
+}
+#endif
+
+/* ---- embed_vulkan: Lunivect records into a host's command buffer (05-context §4.1) ------------------------- */
+
+typedef struct HostLog {
+    int messages;
+    char last[1024];
+} HostLog;
+
+static VKAPI_ATTR VkBool32 VKAPI_CALL host_debug_cb(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+                                                   VkDebugUtilsMessageTypeFlagsEXT types,
+                                                   const VkDebugUtilsMessengerCallbackDataEXT *data, void *user)
+{
+    HostLog *l = (HostLog *)user;
+    (void)severity;
+    (void)types;
+    l->messages++;
+    (void)snprintf(l->last, sizeof(l->last), "%s", data->pMessage != NULL ? data->pMessage : "");
+    return VK_FALSE;
+}
+
+typedef struct Host {
+    PFN_vkGetInstanceProcAddr gipa;
+    struct VolkInstanceTable it;
+    struct VolkDeviceTable dt;
+    VkInstance instance;
+    VkDebugUtilsMessengerEXT messenger;
+    VkPhysicalDevice phys;
+    uint32_t qf;
+    VkDevice device;
+    VkQueue queue;
+    VkImage image;
+    VkDeviceMemory image_mem;
+    VkBuffer buffer;
+    VkDeviceMemory buffer_mem;
+    unsigned char *mapped;
+    VkCommandPool pool;
+    VkCommandBuffer cb;
+    VkFence fence;
+    HostLog log;
+} Host;
+
+static uint32_t host_memory_type(Host *h, uint32_t bits, VkMemoryPropertyFlags want)
+{
+    VkPhysicalDeviceMemoryProperties mp;
+    uint32_t i;
+    h->it.vkGetPhysicalDeviceMemoryProperties(h->phys, &mp);
+    for (i = 0; i < mp.memoryTypeCount; ++i) {
+        if ((bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want) return i;
+    }
+    return UINT32_MAX;
+}
+
+/* Instance (with validation when requested), a device with dynamic rendering, a 64x64 RGBA8 render
+ * target, a readback buffer, a command buffer and a fence: what a host application owns. */
+static bool host_create(Host *h)
+{
+    PFN_vkCreateInstance create_instance;
+    VkApplicationInfo app;
+    VkInstanceCreateInfo ici;
+    const char *layers[1] = {"VK_LAYER_KHRONOS_validation"};
+    const char *exts[1] = {VK_EXT_DEBUG_UTILS_EXTENSION_NAME};
+    bool validation = env_is("LNV_TEST_VK_VALIDATION", "1"), hardware = env_is("LNV_TEST_VK_HARDWARE", "1");
+    VkPhysicalDevice phys[16];
+    uint32_t n = 16, i;
+    float prio = 1.0f;
+    VkDeviceQueueCreateInfo qi;
+    VkPhysicalDeviceVulkan13Features f13;
+    VkDeviceCreateInfo dci;
+    VkImageCreateInfo ii;
+    VkBufferCreateInfo bi;
+    VkMemoryRequirements mr;
+    VkMemoryAllocateInfo mai;
+    VkCommandPoolCreateInfo cpi;
+    VkCommandBufferAllocateInfo cai;
+    VkFenceCreateInfo fi;
+    void *mapped = NULL;
+    memset(h, 0, sizeof(*h));
+    if (lnv_volk_load_loader(&h->gipa) != VK_SUCCESS) return false;
+    create_instance = (PFN_vkCreateInstance)h->gipa(VK_NULL_HANDLE, "vkCreateInstance");
+    memset(&app, 0, sizeof(app));
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app.pApplicationName = "lunivect embed_vulkan host";
+    app.apiVersion = VK_API_VERSION_1_3;
+    memset(&ici, 0, sizeof(ici));
+    ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    ici.pApplicationInfo = &app;
+    if (validation) {
+        ici.enabledLayerCount = 1;
+        ici.ppEnabledLayerNames = layers;
+        ici.enabledExtensionCount = 1;
+        ici.ppEnabledExtensionNames = exts;
+    }
+    if (create_instance(&ici, NULL, &h->instance) != VK_SUCCESS) return false;
+    lnv_volk_load_tables(h->gipa, h->instance, VK_NULL_HANDLE, &h->it, NULL);
+    if (validation) {
+        VkDebugUtilsMessengerCreateInfoEXT mi;
+        memset(&mi, 0, sizeof(mi));
+        mi.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+        mi.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+        mi.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT;
+        mi.pfnUserCallback = host_debug_cb;
+        mi.pUserData = &h->log;
+        if (h->it.vkCreateDebugUtilsMessengerEXT(h->instance, &mi, NULL, &h->messenger) != VK_SUCCESS) return false;
+    }
+    if (h->it.vkEnumeratePhysicalDevices(h->instance, &n, phys) < 0) return false;
+    for (i = 0; i < n && h->phys == VK_NULL_HANDLE; ++i) {
+        VkPhysicalDeviceProperties p;
+        VkQueueFamilyProperties qfp[16];
+        uint32_t nq = 16, q;
+        h->it.vkGetPhysicalDeviceProperties(phys[i], &p);
+        if (p.apiVersion < VK_API_VERSION_1_3 || (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) == hardware) continue;
+        h->it.vkGetPhysicalDeviceQueueFamilyProperties(phys[i], &nq, qfp);
+        for (q = 0; q < nq; ++q) {
+            if (qfp[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+                h->phys = phys[i];
+                h->qf = q;
+                break;
+            }
+        }
+    }
+    if (h->phys == VK_NULL_HANDLE) return false;
+    memset(&qi, 0, sizeof(qi));
+    qi.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    qi.queueFamilyIndex = h->qf;
+    qi.queueCount = 1;
+    qi.pQueuePriorities = &prio;
+    memset(&f13, 0, sizeof(f13));
+    f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+    f13.dynamicRendering = VK_TRUE;
+    memset(&dci, 0, sizeof(dci));
+    dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    dci.pNext = &f13;
+    dci.queueCreateInfoCount = 1;
+    dci.pQueueCreateInfos = &qi;
+    if (h->it.vkCreateDevice(h->phys, &dci, NULL, &h->device) != VK_SUCCESS) return false;
+    lnv_volk_load_tables(h->gipa, h->instance, h->device, NULL, &h->dt);
+    h->dt.vkGetDeviceQueue(h->device, h->qf, 0, &h->queue);
+
+    memset(&ii, 0, sizeof(ii));
+    ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ii.imageType = VK_IMAGE_TYPE_2D;
+    ii.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ii.extent.width = RT_SIZE;
+    ii.extent.height = RT_SIZE;
+    ii.extent.depth = 1;
+    ii.mipLevels = 1;
+    ii.arrayLayers = 1;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (h->dt.vkCreateImage(h->device, &ii, NULL, &h->image) != VK_SUCCESS) return false;
+    h->dt.vkGetImageMemoryRequirements(h->device, h->image, &mr);
+    memset(&mai, 0, sizeof(mai));
+    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.allocationSize = mr.size;
+    mai.memoryTypeIndex = host_memory_type(h, mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (mai.memoryTypeIndex == UINT32_MAX) mai.memoryTypeIndex = host_memory_type(h, mr.memoryTypeBits, 0);
+    if (h->dt.vkAllocateMemory(h->device, &mai, NULL, &h->image_mem) != VK_SUCCESS) return false;
+    if (h->dt.vkBindImageMemory(h->device, h->image, h->image_mem, 0) != VK_SUCCESS) return false;
+
+    memset(&bi, 0, sizeof(bi));
+    bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bi.size = (VkDeviceSize)RT_SIZE * RT_SIZE * 4u;
+    bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (h->dt.vkCreateBuffer(h->device, &bi, NULL, &h->buffer) != VK_SUCCESS) return false;
+    h->dt.vkGetBufferMemoryRequirements(h->device, h->buffer, &mr);
+    mai.allocationSize = mr.size;
+    mai.memoryTypeIndex =
+        host_memory_type(h, mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (mai.memoryTypeIndex == UINT32_MAX) return false;
+    if (h->dt.vkAllocateMemory(h->device, &mai, NULL, &h->buffer_mem) != VK_SUCCESS) return false;
+    if (h->dt.vkBindBufferMemory(h->device, h->buffer, h->buffer_mem, 0) != VK_SUCCESS) return false;
+    if (h->dt.vkMapMemory(h->device, h->buffer_mem, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) return false;
+    h->mapped = (unsigned char *)mapped;
+
+    memset(&cpi, 0, sizeof(cpi));
+    cpi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    cpi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    cpi.queueFamilyIndex = h->qf;
+    if (h->dt.vkCreateCommandPool(h->device, &cpi, NULL, &h->pool) != VK_SUCCESS) return false;
+    memset(&cai, 0, sizeof(cai));
+    cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cai.commandPool = h->pool;
+    cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cai.commandBufferCount = 1;
+    if (h->dt.vkAllocateCommandBuffers(h->device, &cai, &h->cb) != VK_SUCCESS) return false;
+    memset(&fi, 0, sizeof(fi));
+    fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    return h->dt.vkCreateFence(h->device, &fi, NULL, &h->fence) == VK_SUCCESS;
+}
+
+static void host_destroy(Host *h)
+{
+    if (h->device != VK_NULL_HANDLE) {
+        (void)h->dt.vkDeviceWaitIdle(h->device);
+        if (h->fence != VK_NULL_HANDLE) h->dt.vkDestroyFence(h->device, h->fence, NULL);
+        if (h->pool != VK_NULL_HANDLE) h->dt.vkDestroyCommandPool(h->device, h->pool, NULL);
+        if (h->buffer != VK_NULL_HANDLE) h->dt.vkDestroyBuffer(h->device, h->buffer, NULL);
+        if (h->buffer_mem != VK_NULL_HANDLE) h->dt.vkFreeMemory(h->device, h->buffer_mem, NULL);
+        if (h->image != VK_NULL_HANDLE) h->dt.vkDestroyImage(h->device, h->image, NULL);
+        if (h->image_mem != VK_NULL_HANDLE) h->dt.vkFreeMemory(h->device, h->image_mem, NULL);
+        h->dt.vkDestroyDevice(h->device, NULL);
+    }
+    if (h->instance != VK_NULL_HANDLE) {
+        if (h->messenger != VK_NULL_HANDLE) h->it.vkDestroyDebugUtilsMessengerEXT(h->instance, h->messenger, NULL);
+        h->it.vkDestroyInstance(h->instance, NULL);
+    }
+}
+
+static void host_image_barrier(Host *h, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags src_stage, VkAccessFlags src,
+                               VkPipelineStageFlags dst_stage, VkAccessFlags dst)
+{
+    VkImageMemoryBarrier b;
+    memset(&b, 0, sizeof(b));
+    b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    b.srcAccessMask = src;
+    b.dstAccessMask = dst;
+    b.oldLayout = from;
+    b.newLayout = to;
+    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = h->image;
+    b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    b.subresourceRange.levelCount = 1;
+    b.subresourceRange.layerCount = 1;
+    h->dt.vkCmdPipelineBarrier(h->cb, src_stage, dst_stage, 0, 0, NULL, 0, NULL, 1, &b);
+}
+
+static void test_vulkan_embed(void)
+{
+    RenderFx f;
+    Host h;
+    static unsigned char px[RT_SIZE * RT_SIZE * 4];
+    static const unsigned char white[4] = {255, 255, 255, 255};
+    LnvGpuVulkanImport imp;
+    LnvGpuVulkanImageImport img;
+    LnvGpuTexture target = {0}, tex = {0};
+    LnvGpuTextureDesc td;
+    LnvGpuTextureData init;
+    uint32_t frame;
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    LNV_REQUIRE(render_fx_context(&f));
+    if (!host_create(&h)) {
+        host_destroy(&h);
+        lnv_test_failf(__FILE__, __LINE__, "the test host could not create its Vulkan instance and device");
+        render_fx_destroy(&f, __LINE__);
+        return;
+    }
+    memset(&imp, 0, sizeof(imp));
+    imp.size = (uint32_t)sizeof(imp);
+    imp.get_instance_proc_addr = h.gipa;
+    imp.instance = h.instance;
+    imp.physical_device = h.phys;
+    imp.device = h.device;
+    imp.queue_family = h.qf;
+    imp.api_version = VK_API_VERSION_1_3;
+    imp.flags = 0;   /* without DYNAMIC_RENDERING the import is refused */
+    LNV_CHECK_EQ_INT(lnv_gpu_device_import_vulkan(f.ctx, &imp, NULL, &f.dev), LNV_ERR_UNSUPPORTED);
+    imp.flags = LNV_GPU_VULKAN_IMPORT_DYNAMIC_RENDERING;
+    LNV_REQUIRE(lnv_gpu_device_import_vulkan(f.ctx, &imp, NULL, &f.dev) == LNV_OK);
+    LNV_CHECK(lnv_gpu_vulkan_device(f.dev) == h.device);
+    LNV_REQUIRE(render_fx_setup(&f));
+
+    /* the host's image as a render target; a texture of Lunivect's own with initial data */
+    memset(&img, 0, sizeof(img));
+    img.size = (uint32_t)sizeof(img);
+    img.image = h.image;
+    img.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    img.width = RT_SIZE;
+    img.height = RT_SIZE;
+    img.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+    img.initial_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    img.final_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    img.debug_name = "host target";
+    LNV_REQUIRE(lnv_gpu_texture_import_vulkan(f.dev, &img, &target) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, target, &td));
+    LNV_CHECK(td.width == RT_SIZE && td.usage == LNV_GPU_TEXTURE_RENDER_TARGET);
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 1;
+    td.height = 1;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED;
+    init.data = white;
+    init.row_pitch = 4;
+    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, &init, &tex) == LNV_OK);
+
+    for (frame = 1; frame <= 3; ++frame) {
+        VkCommandBufferBeginInfo cbi;
+        VkBufferImageCopy copy;
+        VkSubmitInfo si;
+        LnvGpuFrameInfo info;
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment att;
+        LnvGpuRenderPassDesc rp;
+        LnvGpuTransient vt;
+        LnvGpuBindGroupEntry e[2];
+        LnvGpuBindGroupDesc g;
+        Params p;
+        memset(&cbi, 0, sizeof(cbi));
+        cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        LNV_REQUIRE(h.dt.vkBeginCommandBuffer(h.cb, &cbi) == VK_SUCCESS);
+        /* the host keeps the image in COLOR_ATTACHMENT_OPTIMAL between frames, as it declared */
+        host_image_barrier(&h, frame == 1 ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                           VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, &info) == LNV_OK);
+        LNV_CHECK_EQ_U64(info.frame, frame);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        memset(&att, 0, sizeof(att));
+        att.texture = target;
+        att.load = LNV_GPU_LOAD_CLEAR;
+        att.clear[3] = 1.0f;
+        rp.color = &att;
+        rp.color_count = 1;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        if (frame == 1) {   /* recording without a host command buffer is refused */
+            LNV_CHECK_EQ_INT(lnv_gpu_submit(f.dev, cmd), LNV_ERR_PRECONDITION);
+            LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "lnv_gpu_vulkan_set_command_buffer") != NULL);
+            LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+            lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+            lnv_gpu_cmd_end_render_pass(cmd);
+        }
+        LNV_CHECK_OK(lnv_gpu_vulkan_set_command_buffer(f.dev, h.cb));
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));   /* the clear, in a submit of its own */
+        LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6 * sizeof(Vtx), 16, &vt) == LNV_OK);
+        render_quad((Vtx *)vt.data, -1, -1, 0, 1);   /* left half */
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        att.load = LNV_GPU_LOAD_LOAD;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_set_pipeline(cmd, f.tex);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
+        memset(&p, 0, sizeof(p));
+        lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &p, sizeof(p));
+        memset(e, 0, sizeof(e));
+        e[0].binding = 0;
+        e[0].texture = tex;
+        e[1].binding = 1;
+        e[1].sampler = f.nearest;
+        g.entries = e;
+        g.entry_count = 2;
+        lnv_gpu_cmd_set_bind_group(cmd, 1, &g);
+        lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+        /* the host reads its image back, submits, waits and reports completion */
+        host_image_barrier(&h, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+        memset(&copy, 0, sizeof(copy));
+        copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        copy.imageSubresource.layerCount = 1;
+        copy.imageExtent.width = RT_SIZE;
+        copy.imageExtent.height = RT_SIZE;
+        copy.imageExtent.depth = 1;
+        h.dt.vkCmdCopyImageToBuffer(h.cb, h.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, h.buffer, 1, &copy);
+        {
+            VkMemoryBarrier mb;
+            memset(&mb, 0, sizeof(mb));
+            mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            h.dt.vkCmdPipelineBarrier(h.cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+        }
+        LNV_REQUIRE(h.dt.vkEndCommandBuffer(h.cb) == VK_SUCCESS);
+        memset(&si, 0, sizeof(si));
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &h.cb;
+        LNV_REQUIRE(h.dt.vkQueueSubmit(h.queue, 1, &si, h.fence) == VK_SUCCESS);
+        LNV_REQUIRE(h.dt.vkWaitForFences(h.device, 1, &h.fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS);
+        LNV_REQUIRE(h.dt.vkResetFences(h.device, 1, &h.fence) == VK_SUCCESS);
+        LNV_REQUIRE(h.dt.vkResetCommandBuffer(h.cb, 0) == VK_SUCCESS);
+        lnv_gpu_frame_completed(f.dev, info.frame);
+        memcpy(px, h.mapped, sizeof(px));
+        CHECK_PX(px, 16, 32, 255, 255, 255, 255);   /* left half: the white texture */
+        CHECK_PX(px, 48, 32, 0, 0, 0, 255);         /* right half: cleared */
+    }
+
+    lnv_gpu_texture_destroy(f.dev, tex);
+    lnv_gpu_texture_destroy(f.dev, target);   /* releases Lunivect's views, not the host's image */
+    render_fx_destroy(&f, __LINE__);          /* the host is idle, as the import contract requires */
+    if (h.log.messages != 0) {
+        lnv_test_failf(__FILE__, __LINE__, "%d validation message(s); the last: %s", h.log.messages, h.log.last);
+    }
+    host_destroy(&h);
+}
+
+LNV_TEST_SUITE(gpu_vulkan) = {
+    {"gpu.vulkan.device", test_vulkan_device},
+#if defined(_WIN32)
+    {"gpu.vulkan.swapchain", test_vulkan_swapchain},
+#endif
+    {"gpu.vulkan.embed_vulkan", test_vulkan_embed},
+};
+LNV_TEST_SUITE_COUNT(gpu_vulkan);

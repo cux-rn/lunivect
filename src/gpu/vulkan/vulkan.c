@@ -1,0 +1,3029 @@
+/*
+ * Lunivect GPU - Vulkan backend (T1-GPU-03).
+ * SPDX-License-Identifier: MIT
+ *
+ * Implements lunivect/backend/gpu.h on Vulkan 1.1+ with dynamic rendering (Vulkan 1.3 or
+ * VK_KHR_dynamic_rendering). Everything reaching this file has been validated by the common
+ * layer; this file translates. Valid as C17 and as C++17.
+ *
+ * Notes:
+ *  - Vulkan is called only through volk's per-instance/per-device tables (third_party/lnv_volk.h);
+ *    memory comes from VMA. Both are vendored (third_party/MANIFEST.json).
+ *  - Image layouts are tracked per mip level. Barriers are batched: one before each run of copy
+ *    commands and one before each render pass (the pass is scanned ahead for the textures it
+ *    samples). Every barrier waits for all earlier work (ALL_COMMANDS, MEMORY_WRITE), which is
+ *    conservative and simple; RHI §3.2.
+ *  - Descriptor sets come from per-frame descriptor pools, reset when the frame slot is reused.
+ *  - Initial data of buffers and textures goes through staging memory and is copied at the start
+ *    of the next execute, so standalone and embedded devices upload the same way.
+ *  - NDC y points up as on D3D: viewports are flipped with a negative height (Vulkan 1.1 core).
+ *  - Standalone: one queue, one command buffer per execute submitted at once, one fence per frame.
+ *    Embedded (lnv_gpu_device_import_vulkan): everything is recorded into the host's command
+ *    buffer; the host submits and reports frame completion.
+ */
+#include "../common/gpu_internal.h"
+#include "lunivect/gpu_vulkan.h"
+
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
+
+#include "lnv_volk.h"
+#include "vk_mem_alloc.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#if VK_USE_64_BIT_PTR_DEFINES == 1
+#  define LNV_VK_U64(h) ((uint64_t)(uintptr_t)(h))
+#else
+#  define LNV_VK_U64(h) ((uint64_t)(h))
+#endif
+
+#define LNV_VK_MAX_MIPS 16u
+#define LNV_VK_MAX_SC_IMAGES 8u
+#define LNV_VK_ACQUIRE_RING (LNV_GPU_MAX_FRAMES_IN_FLIGHT + 1u)
+#define LNV_VK_POOL_SETS 256u
+#define LNV_VK_MAX_BARRIERS 64u
+#define LNV_VK_MAX_WAITS 8u
+#define LNV_VK_NATIVE(p) ((LnvGpuNative)(uintptr_t)(p))
+#define LNV_VK_PTR(T, n) ((T *)(uintptr_t)(n))
+#define LNV_VK_ZERO(x) memset(&(x), 0, sizeof(x))
+
+/* ==== Objects ==================================================================================== */
+
+typedef struct LnvVkStaging_ {
+    VkBuffer buffer;
+    VmaAllocation alloc;
+} LnvVkStaging_;
+
+typedef struct LnvVkBuffer_ {
+    VkBuffer buffer;
+    VmaAllocation alloc;
+    LnvGpuMemory memory;
+    uint64_t size;
+    unsigned char *mapped;         /* UPLOAD and READBACK */
+    bool init_pending;
+    LnvVkStaging_ init;
+    uint64_t busy_frame;           /* last frame in which the backend itself wrote it (initial data) */
+} LnvVkBuffer_;
+
+typedef uint32_t LnvVkTexKind_;
+#define LNV_VK_TEX_OWNED 0u
+#define LNV_VK_TEX_SWAPCHAIN 1u
+#define LNV_VK_TEX_IMPORTED 2u
+
+struct LnvVkSwapchain_;
+
+typedef struct LnvVkTexture_ {
+    LnvVkTexKind_ kind;
+    VkImage image;
+    VmaAllocation alloc;           /* owned images only */
+    VkImageView view;              /* all mips, for sampling */
+    VkImageView rt_view;           /* mip 0, for rendering */
+    VkFormat vk_format;
+    LnvGpuFormat format;
+    uint32_t width, height, mips;
+    VkImageLayout layout[LNV_VK_MAX_MIPS];
+    VkImageLayout import_initial, import_final;
+    uint64_t import_exec;          /* imported: execute in which the layout was last reset to import_initial */
+    bool init_pending;
+    LnvVkStaging_ init;
+    uint64_t busy_frame;
+    struct LnvVkSwapchain_ *swapchain;
+} LnvVkTexture_;
+
+typedef struct LnvVkShader_ {
+    VkShaderModule module;
+    LnvGpuShaderStage stage;
+    char *entry;
+    size_t entry_size;
+    uint32_t binding_count;
+    LnvGpuBindingDecl bindings[LNV_GPU_MAX_SHADER_BINDINGS];
+} LnvVkShader_;
+
+typedef struct LnvVkPipeline_ {
+    VkPipeline pipeline;
+    VkPipelineLayout layout;
+    VkDescriptorSetLayout set_layouts[LNV_GPU_MAX_BIND_GROUPS];
+    uint32_t set_count;
+    uint32_t binding_mask[LNV_GPU_MAX_BIND_GROUPS];
+    LnvGpuBindingKind kind[LNV_GPU_MAX_BIND_GROUPS][LNV_GPU_MAX_BINDINGS_PER_GROUP];
+} LnvVkPipeline_;
+
+typedef struct LnvVkSwapchain_ {
+    VkSurfaceKHR surface;
+    VkSwapchainKHR swapchain;
+    VkFormat vk_format;
+    VkColorSpaceKHR color_space;
+    LnvGpuFormat format;
+    VkPresentModeKHR mode;
+    uint32_t width, height;        /* requested size; 0 = not presentable */
+    uint32_t extent_w, extent_h;   /* size of the current images */
+    uint32_t image_count;
+    LnvVkTexture_ images[LNV_VK_MAX_SC_IMAGES];
+    VkSemaphore present_sem[LNV_VK_MAX_SC_IMAGES];
+    VkSemaphore acquire_sem[LNV_VK_ACQUIRE_RING];
+    uint32_t acquire_next;
+    uint32_t current;              /* acquired image, UINT32_MAX if none */
+    VkSemaphore current_wait;      /* acquire semaphore no submission has waited on yet */
+    bool needs_recreate;
+    uint64_t present_id;           /* VK_KHR_present_id: id of the last present */
+} LnvVkSwapchain_;
+
+/* Per frame slot (frame % frames_in_flight). */
+typedef struct LnvVkFrame_ {
+    uint64_t frame;
+    VkFence fence;                 /* standalone */
+    bool fence_submitted;
+    VkCommandPool cmd_pool;        /* standalone */
+    VkCommandBuffer *cbs;
+    uint32_t cb_count, cb_cap, cb_used;
+    VkDescriptorPool *pools;
+    uint32_t pool_count, pool_cap, pool_used;
+} LnvVkFrame_;
+
+typedef uint32_t LnvVkDeferredKind_;
+#define LNV_VK_DEFER_STAGING 0u
+#define LNV_VK_DEFER_BUFFER 1u
+#define LNV_VK_DEFER_TEXTURE 2u
+
+typedef struct LnvVkDeferred_ {
+    uint64_t frame;
+    LnvVkDeferredKind_ kind;
+    void *object;
+    LnvVkStaging_ staging;
+} LnvVkDeferred_;
+
+typedef struct LnvVkInit_ {
+    bool texture;
+    void *object;
+} LnvVkInit_;
+
+typedef struct LnvVk_ {
+    LnvContext *ctx;
+    const LnvAllocator *allocator;
+    bool imported;
+    uint32_t fif;
+    PFN_vkGetInstanceProcAddr gipa;
+    VkInstance instance;
+    VkPhysicalDevice phys;
+    VkDevice device;
+    VkQueue queue;
+    uint32_t queue_family;
+    uint32_t api_version;
+    struct VolkInstanceTable it;
+    struct VolkDeviceTable dt;
+    VkDebugUtilsMessengerEXT messenger;
+    VmaAllocator vma;
+    bool swapchain_ext, present_wait, debug_names, anisotropy, independent_blend;
+    PFN_vkCmdBeginRendering begin_rendering;
+    PFN_vkCmdEndRendering end_rendering;
+    VkPhysicalDeviceProperties props;
+    LnvGpuCaps caps;
+    LnvVkFrame_ frames[LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    uint64_t recording_frame;      /* frame being recorded: last ended + 1 */
+    uint64_t completed;            /* standalone: highest frame whose fence signaled */
+    VkCommandBuffer external_cb;   /* embedded */
+    uint64_t external_frame;
+    LnvVkInit_ *inits;
+    uint32_t init_count, init_cap;
+    LnvVkDeferred_ *deferred;
+    uint32_t deferred_count, deferred_cap;
+    /* execute state */
+    VkCommandBuffer cb;
+    uint64_t exec_serial;
+    const LnvVkPipeline_ *pipeline;
+    LnvGpuResolvedBinding bound[LNV_GPU_MAX_BIND_GROUPS][LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    bool group_dirty[LNV_GPU_MAX_BIND_GROUPS];
+    uint32_t pass_w, pass_h;
+    VkSemaphore waits[LNV_VK_MAX_WAITS];
+    uint32_t wait_count;
+    LnvVkTexture_ **imported_used;
+    uint32_t imported_count, imported_cap;
+    bool readback_written;
+    /* barrier batch */
+    VkImageMemoryBarrier barriers[LNV_VK_MAX_BARRIERS];
+    uint32_t barrier_count;
+    VkPipelineStageFlags dst_stages;
+    VkAccessFlags dst_access;
+    bool barrier_wanted;
+} LnvVk_;
+
+static LnvVk_ *lnv_vk_(void *self) { return (LnvVk_ *)self; }
+
+/* ==== Errors and memory =============================================================================== */
+
+static const char *lnv_vk_result_name_(VkResult r)
+{
+    switch (r) {
+    case VK_SUCCESS: return "VK_SUCCESS";
+    case VK_NOT_READY: return "VK_NOT_READY";
+    case VK_TIMEOUT: return "VK_TIMEOUT";
+    case VK_SUBOPTIMAL_KHR: return "VK_SUBOPTIMAL_KHR";
+    case VK_ERROR_OUT_OF_HOST_MEMORY: return "VK_ERROR_OUT_OF_HOST_MEMORY";
+    case VK_ERROR_OUT_OF_DEVICE_MEMORY: return "VK_ERROR_OUT_OF_DEVICE_MEMORY";
+    case VK_ERROR_INITIALIZATION_FAILED: return "VK_ERROR_INITIALIZATION_FAILED";
+    case VK_ERROR_DEVICE_LOST: return "VK_ERROR_DEVICE_LOST";
+    case VK_ERROR_LAYER_NOT_PRESENT: return "VK_ERROR_LAYER_NOT_PRESENT";
+    case VK_ERROR_EXTENSION_NOT_PRESENT: return "VK_ERROR_EXTENSION_NOT_PRESENT";
+    case VK_ERROR_FEATURE_NOT_PRESENT: return "VK_ERROR_FEATURE_NOT_PRESENT";
+    case VK_ERROR_INCOMPATIBLE_DRIVER: return "VK_ERROR_INCOMPATIBLE_DRIVER";
+    case VK_ERROR_FORMAT_NOT_SUPPORTED: return "VK_ERROR_FORMAT_NOT_SUPPORTED";
+    case VK_ERROR_SURFACE_LOST_KHR: return "VK_ERROR_SURFACE_LOST_KHR";
+    case VK_ERROR_NATIVE_WINDOW_IN_USE_KHR: return "VK_ERROR_NATIVE_WINDOW_IN_USE_KHR";
+    case VK_ERROR_OUT_OF_DATE_KHR: return "VK_ERROR_OUT_OF_DATE_KHR";
+    case VK_ERROR_OUT_OF_POOL_MEMORY: return "VK_ERROR_OUT_OF_POOL_MEMORY";
+    case VK_ERROR_FRAGMENTED_POOL: return "VK_ERROR_FRAGMENTED_POOL";
+    default: return "VkResult";
+    }
+}
+
+/* Map a failed VkResult to a LnvResult and record a message. */
+static LnvResult lnv_vk_fail_(const LnvVk_ *d, VkResult vr, const char *what)
+{
+    LnvResult r;
+    switch (vr) {
+    case VK_ERROR_OUT_OF_HOST_MEMORY:
+    case VK_ERROR_OUT_OF_DEVICE_MEMORY:
+    case VK_ERROR_OUT_OF_POOL_MEMORY:
+        r = LNV_ERR_OUT_OF_MEMORY;
+        break;
+    case VK_ERROR_DEVICE_LOST: r = LNV_ERR_DEVICE_LOST; break;
+    case VK_ERROR_FORMAT_NOT_SUPPORTED:
+    case VK_ERROR_FEATURE_NOT_PRESENT:
+    case VK_ERROR_EXTENSION_NOT_PRESENT:
+    case VK_ERROR_INCOMPATIBLE_DRIVER:
+        r = LNV_ERR_UNSUPPORTED;
+        break;
+    default: r = LNV_ERR_IO; break;
+    }
+    return lnv_context_fail(d->ctx, r, "Vulkan %s failed (%s, %d)", what, lnv_vk_result_name_(vr), (int)vr);
+}
+
+static void *lnv_vk_alloc_(const LnvVk_ *d, size_t size)
+{
+    return lnv_alloc(d->allocator, size, 16);
+}
+
+static void lnv_vk_free_(const LnvVk_ *d, void *p, size_t size)
+{
+    if (p != NULL) lnv_free(d->allocator, p, size, 16);
+}
+
+/* Grow an array of `elem`-byte items to hold at least `need` items. */
+static bool lnv_vk_grow_(const LnvVk_ *d, void **items, uint32_t *cap, uint32_t need, size_t elem)
+{
+    uint32_t n;
+    void *p;
+    if (need <= *cap) return true;
+    n = *cap != 0 ? *cap * 2u : 8u;
+    while (n < need) n *= 2u;
+    p = lnv_realloc(d->allocator, *items, (size_t)*cap * elem, (size_t)n * elem, 16);
+    if (p == NULL) return false;
+    *items = p;
+    *cap = n;
+    return true;
+}
+
+/* ==== Formats ========================================================================================== */
+
+static VkFormat lnv_vk_format_(LnvGpuFormat f)
+{
+    switch (f) {
+    case LNV_GPU_FORMAT_R8_UNORM: return VK_FORMAT_R8_UNORM;
+    case LNV_GPU_FORMAT_RG8_UNORM: return VK_FORMAT_R8G8_UNORM;
+    case LNV_GPU_FORMAT_RGBA8_UNORM: return VK_FORMAT_R8G8B8A8_UNORM;
+    case LNV_GPU_FORMAT_RGBA8_UNORM_SRGB: return VK_FORMAT_R8G8B8A8_SRGB;
+    case LNV_GPU_FORMAT_BGRA8_UNORM: return VK_FORMAT_B8G8R8A8_UNORM;
+    case LNV_GPU_FORMAT_BGRA8_UNORM_SRGB: return VK_FORMAT_B8G8R8A8_SRGB;
+    case LNV_GPU_FORMAT_R16_FLOAT: return VK_FORMAT_R16_SFLOAT;
+    case LNV_GPU_FORMAT_RG16_FLOAT: return VK_FORMAT_R16G16_SFLOAT;
+    case LNV_GPU_FORMAT_RGBA16_FLOAT: return VK_FORMAT_R16G16B16A16_SFLOAT;
+    case LNV_GPU_FORMAT_R32_FLOAT: return VK_FORMAT_R32_SFLOAT;
+    case LNV_GPU_FORMAT_RG32_FLOAT: return VK_FORMAT_R32G32_SFLOAT;
+    case LNV_GPU_FORMAT_RGBA32_FLOAT: return VK_FORMAT_R32G32B32A32_SFLOAT;
+    case LNV_GPU_FORMAT_R32_UINT: return VK_FORMAT_R32_UINT;
+    default: return VK_FORMAT_UNDEFINED;
+    }
+}
+
+/* The common layer validated every format that reaches the backend; these stay NULL-safe anyway. */
+static const char *lnv_vk_format_name_(LnvGpuFormat f)
+{
+    const LnvGpuFormatInfo *info = lnv_gpu_format_info(f);
+    return info != NULL ? info->name : "an unknown format";
+}
+
+static uint32_t lnv_vk_bytes_per_pixel_(LnvGpuFormat f)
+{
+    const LnvGpuFormatInfo *info = lnv_gpu_format_info(f);
+    return info != NULL && info->bytes_per_pixel != 0 ? info->bytes_per_pixel : 1u;
+}
+
+static VkFormat lnv_vk_vertex_format_(LnvGpuVertexFormat f)
+{
+    switch (f) {
+    case LNV_GPU_VERTEX_FLOAT: return VK_FORMAT_R32_SFLOAT;
+    case LNV_GPU_VERTEX_FLOAT2: return VK_FORMAT_R32G32_SFLOAT;
+    case LNV_GPU_VERTEX_FLOAT3: return VK_FORMAT_R32G32B32_SFLOAT;
+    case LNV_GPU_VERTEX_FLOAT4: return VK_FORMAT_R32G32B32A32_SFLOAT;
+    case LNV_GPU_VERTEX_UNORM8X4: return VK_FORMAT_R8G8B8A8_UNORM;
+    case LNV_GPU_VERTEX_UINT8X4: return VK_FORMAT_R8G8B8A8_UINT;
+    case LNV_GPU_VERTEX_UNORM16X2: return VK_FORMAT_R16G16_UNORM;
+    case LNV_GPU_VERTEX_UINT32: return VK_FORMAT_R32_UINT;
+    default: return VK_FORMAT_UNDEFINED;
+    }
+}
+
+/* Format features a texture with `usage` needs; "" when supported, else the missing feature. */
+static const char *lnv_vk_missing_feature_(const LnvVk_ *d, VkFormat f, LnvGpuTextureUsage usage)
+{
+    VkFormatProperties fp;
+    VkFormatFeatureFlags have;
+    d->it.vkGetPhysicalDeviceFormatProperties(d->phys, f, &fp);
+    have = fp.optimalTilingFeatures;
+    if ((usage & LNV_GPU_TEXTURE_SAMPLED) && !(have & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return "sampling";
+    if ((usage & LNV_GPU_TEXTURE_RENDER_TARGET) && !(have & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return "rendering";
+    if ((usage & LNV_GPU_TEXTURE_COPY_SRC) && !(have & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT)) return "copying from";
+    if ((usage & LNV_GPU_TEXTURE_COPY_DST) && !(have & VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) return "copying to";
+    return "";
+}
+
+/* ==== Barriers ========================================================================================== */
+
+static void lnv_vk_layout_dst_(VkImageLayout l, VkPipelineStageFlags *stage, VkAccessFlags *access)
+{
+    switch (l) {
+    case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+        *stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        *access = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        break;
+    case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+        *stage = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        *access = VK_ACCESS_SHADER_READ_BIT;
+        break;
+    case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+        *stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        *access = VK_ACCESS_TRANSFER_WRITE_BIT;
+        break;
+    case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+        *stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        *access = VK_ACCESS_TRANSFER_READ_BIT;
+        break;
+    case VK_IMAGE_LAYOUT_PRESENT_SRC_KHR:
+        *stage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+        *access = 0;
+        break;
+    default:
+        *stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        *access = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        break;
+    }
+}
+
+/* Ask the next barrier to also make earlier writes visible to `stages`/`access`. */
+static void lnv_vk_want_(LnvVk_ *d, VkPipelineStageFlags stages, VkAccessFlags access)
+{
+    d->dst_stages |= stages;
+    d->dst_access |= access;
+    d->barrier_wanted = true;
+}
+
+/* Emit the batched barrier: everything earlier (all stages, all writes) before the wanted stages. */
+static void lnv_vk_flush_barriers_(LnvVk_ *d)
+{
+    VkMemoryBarrier mb;
+    if (!d->barrier_wanted && d->barrier_count == 0) return;
+    LNV_VK_ZERO(mb);
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    mb.dstAccessMask = d->dst_access;
+    d->dt.vkCmdPipelineBarrier(d->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                               d->dst_stages != 0 ? d->dst_stages : (VkPipelineStageFlags)VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
+                               &mb, 0, NULL,
+                               d->barrier_count, d->barriers);
+    d->barrier_count = 0;
+    d->dst_stages = 0;
+    d->dst_access = 0;
+    d->barrier_wanted = false;
+}
+
+static void lnv_vk_note_imported_(LnvVk_ *d, LnvVkTexture_ *t)
+{
+    uint32_t m;
+    if (t->kind != LNV_VK_TEX_IMPORTED || t->import_exec == d->exec_serial) return;
+    /* First use in this execute: the host promised `initial_layout` here. */
+    t->import_exec = d->exec_serial;
+    for (m = 0; m < t->mips; ++m) t->layout[m] = t->import_initial;
+    if (lnv_vk_grow_(d, (void **)&d->imported_used, &d->imported_cap, d->imported_count + 1u, sizeof(LnvVkTexture_ *))) {
+        d->imported_used[d->imported_count++] = t;
+    }
+}
+
+/* Move mips [base, base + count) of `t` to `to`. `discard`: earlier contents are not needed. */
+static void lnv_vk_transition_(LnvVk_ *d, LnvVkTexture_ *t, uint32_t base, uint32_t count, VkImageLayout to, bool discard)
+{
+    VkPipelineStageFlags stage;
+    VkAccessFlags access;
+    uint32_t m = base, end = base + count;
+    lnv_vk_note_imported_(d, t);
+    lnv_vk_layout_dst_(to, &stage, &access);
+    lnv_vk_want_(d, stage, access);
+    while (m < end) {
+        VkImageLayout from = discard ? VK_IMAGE_LAYOUT_UNDEFINED : t->layout[m];
+        uint32_t run = 1;
+        VkImageMemoryBarrier *b;
+        if (!discard && from == to) {
+            m++;
+            continue;
+        }
+        while (m + run < end && (discard || t->layout[m + run] == from) && !(!discard && t->layout[m + run] == to)) run++;
+        if (d->barrier_count == LNV_VK_MAX_BARRIERS) lnv_vk_flush_barriers_(d);
+        b = &d->barriers[d->barrier_count++];
+        LNV_VK_ZERO(*b);
+        b->sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        b->srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        b->dstAccessMask = access;
+        b->oldLayout = from;
+        b->newLayout = to;
+        b->srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b->dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b->image = t->image;
+        b->subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        b->subresourceRange.baseMipLevel = m;
+        b->subresourceRange.levelCount = run;
+        b->subresourceRange.baseArrayLayer = 0;
+        b->subresourceRange.layerCount = 1;
+        {
+            uint32_t k;
+            for (k = m; k < m + run; ++k) t->layout[k] = to;
+        }
+        m += run;
+    }
+}
+
+/* ==== Frames, command buffers, deferred release ========================================================= */
+
+static void lnv_vk_poll_(LnvVk_ *d)
+{
+    uint32_t i;
+    if (d->imported) return;
+    for (i = 0; i < d->fif; ++i) {
+        LnvVkFrame_ *f = &d->frames[i];
+        if (f->fence_submitted && f->frame > d->completed && d->dt.vkGetFenceStatus(d->device, f->fence) == VK_SUCCESS) {
+            d->completed = f->frame;
+        }
+    }
+}
+
+/* Every frame <= the returned one has completed on the GPU. */
+static uint64_t lnv_vk_safe_frame_(LnvVk_ *d)
+{
+    if (!d->imported) {
+        lnv_vk_poll_(d);
+        return d->completed;
+    }
+    /* Host-reported completion: lnv_gpu_begin_frame(F) returned only after F - frames_in_flight
+     * completed, and the last frame begun is at least recording_frame - 1. */
+    return d->recording_frame > d->fif + 1u ? d->recording_frame - 1u - d->fif : 0;
+}
+
+static void lnv_vk_staging_free_(LnvVk_ *d, LnvVkStaging_ *s)
+{
+    if (s->buffer != VK_NULL_HANDLE) vmaDestroyBuffer(d->vma, s->buffer, s->alloc);
+    s->buffer = VK_NULL_HANDLE;
+    s->alloc = NULL;
+}
+
+static void lnv_vk_buffer_free_(LnvVk_ *d, LnvVkBuffer_ *b);
+static void lnv_vk_texture_free_(LnvVk_ *d, LnvVkTexture_ *t);
+
+static void lnv_vk_defer_(LnvVk_ *d, uint64_t frame, LnvVkDeferredKind_ kind, void *object, const LnvVkStaging_ *staging)
+{
+    LnvVkDeferred_ *e;
+    if (!lnv_vk_grow_(d, (void **)&d->deferred, &d->deferred_cap, d->deferred_count + 1u, sizeof(LnvVkDeferred_))) {
+        /* Out of memory for the list: wait instead of leaking or freeing early. */
+        if (!d->imported) (void)d->dt.vkDeviceWaitIdle(d->device);
+        if (kind == LNV_VK_DEFER_STAGING) {
+            LnvVkStaging_ s = *staging;
+            lnv_vk_staging_free_(d, &s);
+        } else if (kind == LNV_VK_DEFER_BUFFER) {
+            lnv_vk_buffer_free_(d, (LnvVkBuffer_ *)object);
+        } else {
+            lnv_vk_texture_free_(d, (LnvVkTexture_ *)object);
+        }
+        return;
+    }
+    e = &d->deferred[d->deferred_count++];
+    e->frame = frame;
+    e->kind = kind;
+    e->object = object;
+    if (staging != NULL) e->staging = *staging;
+    else LNV_VK_ZERO(e->staging);
+}
+
+static void lnv_vk_collect_(LnvVk_ *d, bool all)
+{
+    uint64_t safe = all ? UINT64_MAX : lnv_vk_safe_frame_(d);
+    uint32_t i = 0;
+    while (i < d->deferred_count) {
+        LnvVkDeferred_ e = d->deferred[i];
+        if (e.frame > safe) {
+            i++;
+            continue;
+        }
+        d->deferred[i] = d->deferred[--d->deferred_count];
+        if (e.kind == LNV_VK_DEFER_STAGING) lnv_vk_staging_free_(d, &e.staging);
+        else if (e.kind == LNV_VK_DEFER_BUFFER) lnv_vk_buffer_free_(d, (LnvVkBuffer_ *)e.object);
+        else lnv_vk_texture_free_(d, (LnvVkTexture_ *)e.object);
+    }
+}
+
+/* Prepare the slot of `frame` the first time this frame touches it. */
+static LnvResult lnv_vk_frame_enter_(LnvVk_ *d, uint64_t frame)
+{
+    LnvVkFrame_ *f = &d->frames[frame % d->fif];
+    uint32_t i;
+    d->recording_frame = frame;
+    if (f->frame == frame) return LNV_OK;
+    if (f->frame != 0) {
+        if (f->fence_submitted) {
+            /* The common layer waited for this frame before begin_frame; this returns at once. */
+            VkResult vr = d->dt.vkWaitForFences(d->device, 1, &f->fence, VK_TRUE, UINT64_MAX);
+            if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkWaitForFences");
+            if (f->frame > d->completed) d->completed = f->frame;
+            vr = d->dt.vkResetFences(d->device, 1, &f->fence);
+            if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkResetFences");
+            f->fence_submitted = false;
+        }
+        if (f->cmd_pool != VK_NULL_HANDLE) {
+            VkResult vr = d->dt.vkResetCommandPool(d->device, f->cmd_pool, 0);
+            if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkResetCommandPool");
+        }
+        for (i = 0; i < f->pool_used && i < f->pool_count; ++i) (void)d->dt.vkResetDescriptorPool(d->device, f->pools[i], 0);
+    }
+    f->cb_used = 0;
+    f->pool_used = 0;
+    f->frame = frame;
+    lnv_vk_collect_(d, false);
+    return LNV_OK;
+}
+
+static LnvResult lnv_vk_alloc_cb_(LnvVk_ *d, VkCommandBuffer *out)
+{
+    LnvVkFrame_ *f = &d->frames[d->recording_frame % d->fif];
+    VkCommandBufferBeginInfo bi;
+    VkResult vr;
+    if (f->cb_used == f->cb_count) {
+        VkCommandBufferAllocateInfo ai;
+        if (!lnv_vk_grow_(d, (void **)&f->cbs, &f->cb_cap, f->cb_count + 1u, sizeof(VkCommandBuffer))) {
+            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+        }
+        LNV_VK_ZERO(ai);
+        ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        ai.commandPool = f->cmd_pool;
+        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ai.commandBufferCount = 1;
+        vr = d->dt.vkAllocateCommandBuffers(d->device, &ai, &f->cbs[f->cb_count]);
+        if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkAllocateCommandBuffers");
+        f->cb_count++;
+    }
+    *out = f->cbs[f->cb_used++];
+    LNV_VK_ZERO(bi);
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vr = d->dt.vkBeginCommandBuffer(*out, &bi);
+    if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkBeginCommandBuffer");
+    return LNV_OK;
+}
+
+/* End `cb` and submit it, waiting for `waits` at color-attachment output; signal `signal` if given. */
+static LnvResult lnv_vk_submit_cb_(LnvVk_ *d, VkCommandBuffer cb, const VkSemaphore *waits, uint32_t wait_count,
+                                   VkSemaphore signal)
+{
+    VkPipelineStageFlags stages[LNV_VK_MAX_WAITS];
+    VkSubmitInfo si;
+    VkResult vr;
+    uint32_t i;
+    vr = d->dt.vkEndCommandBuffer(cb);
+    if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkEndCommandBuffer");
+    for (i = 0; i < wait_count; ++i) stages[i] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    LNV_VK_ZERO(si);
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.waitSemaphoreCount = wait_count;
+    si.pWaitSemaphores = waits;
+    si.pWaitDstStageMask = stages;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cb;
+    si.signalSemaphoreCount = signal != VK_NULL_HANDLE ? 1u : 0u;
+    si.pSignalSemaphores = &signal;
+    vr = d->dt.vkQueueSubmit(d->queue, 1, &si, VK_NULL_HANDLE);
+    if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkQueueSubmit");
+    return LNV_OK;
+}
+
+static LnvResult lnv_vk_alloc_set_(LnvVk_ *d, VkDescriptorSetLayout layout, VkDescriptorSet *out)
+{
+    LnvVkFrame_ *f = &d->frames[d->recording_frame % d->fif];
+    for (;;) {
+        VkDescriptorSetAllocateInfo ai;
+        VkResult vr;
+        if (f->pool_used == f->pool_count) {
+            VkDescriptorPoolSize sizes[3];
+            VkDescriptorPoolCreateInfo pi;
+            if (!lnv_vk_grow_(d, (void **)&f->pools, &f->pool_cap, f->pool_count + 1u, sizeof(VkDescriptorPool))) {
+                return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+            }
+            sizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            sizes[0].descriptorCount = LNV_VK_POOL_SETS * 4u;
+            sizes[1].type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            sizes[1].descriptorCount = LNV_VK_POOL_SETS * 4u;
+            sizes[2].type = VK_DESCRIPTOR_TYPE_SAMPLER;
+            sizes[2].descriptorCount = LNV_VK_POOL_SETS * 4u;
+            LNV_VK_ZERO(pi);
+            pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+            pi.maxSets = LNV_VK_POOL_SETS;
+            pi.poolSizeCount = 3;
+            pi.pPoolSizes = sizes;
+            vr = d->dt.vkCreateDescriptorPool(d->device, &pi, NULL, &f->pools[f->pool_count]);
+            if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateDescriptorPool");
+            f->pool_count++;
+        }
+        LNV_VK_ZERO(ai);
+        ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        ai.descriptorPool = f->pools[f->pool_used];
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &layout;
+        vr = d->dt.vkAllocateDescriptorSets(d->device, &ai, out);
+        if (vr == VK_SUCCESS) return LNV_OK;
+        if (vr != VK_ERROR_OUT_OF_POOL_MEMORY && vr != VK_ERROR_FRAGMENTED_POOL) return lnv_vk_fail_(d, vr, "vkAllocateDescriptorSets");
+        f->pool_used++;   /* full: continue with the next pool of this frame */
+    }
+}
+
+/* ==== Device lifetime ==================================================================================== */
+
+static void lnv_vk_frames_destroy_(LnvVk_ *d)
+{
+    uint32_t i, k;
+    for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
+        LnvVkFrame_ *f = &d->frames[i];
+        for (k = 0; k < f->pool_count; ++k) d->dt.vkDestroyDescriptorPool(d->device, f->pools[k], NULL);
+        if (f->cmd_pool != VK_NULL_HANDLE) d->dt.vkDestroyCommandPool(d->device, f->cmd_pool, NULL);
+        if (f->fence != VK_NULL_HANDLE) d->dt.vkDestroyFence(d->device, f->fence, NULL);
+        lnv_vk_free_(d, f->cbs, (size_t)f->cb_cap * sizeof(VkCommandBuffer));
+        lnv_vk_free_(d, f->pools, (size_t)f->pool_cap * sizeof(VkDescriptorPool));
+        LNV_VK_ZERO(*f);
+    }
+}
+
+static void lnv_vk_destroy(void *self)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    uint32_t i;
+    if (d->device != VK_NULL_HANDLE) {
+        if (!d->imported) (void)d->dt.vkDeviceWaitIdle(d->device);
+        for (i = 0; i < d->init_count; ++i) {   /* initial data never recorded */
+            if (d->inits[i].texture) lnv_vk_staging_free_(d, &((LnvVkTexture_ *)d->inits[i].object)->init);
+            else lnv_vk_staging_free_(d, &((LnvVkBuffer_ *)d->inits[i].object)->init);
+        }
+        lnv_vk_collect_(d, true);
+        lnv_vk_frames_destroy_(d);
+        if (d->vma != NULL) vmaDestroyAllocator(d->vma);
+        if (!d->imported) d->dt.vkDestroyDevice(d->device, NULL);
+    }
+    if (!d->imported && d->instance != VK_NULL_HANDLE) {
+        if (d->messenger != VK_NULL_HANDLE && d->it.vkDestroyDebugUtilsMessengerEXT != NULL) {
+            d->it.vkDestroyDebugUtilsMessengerEXT(d->instance, d->messenger, NULL);
+        }
+        d->it.vkDestroyInstance(d->instance, NULL);
+    }
+    lnv_vk_free_(d, d->inits, (size_t)d->init_cap * sizeof(LnvVkInit_));
+    lnv_vk_free_(d, d->deferred, (size_t)d->deferred_cap * sizeof(LnvVkDeferred_));
+    lnv_vk_free_(d, d->imported_used, (size_t)d->imported_cap * sizeof(LnvVkTexture_ *));
+    lnv_free(d->allocator, d, sizeof(LnvVk_), LNV_ALIGNOF(LnvVk_));
+}
+
+static void lnv_vk_caps(void *self, LnvGpuCaps *out) { *out = lnv_vk_(self)->caps; }
+
+/* ==== Buffers ============================================================================================== */
+
+static LnvResult lnv_vk_new_buffer_(LnvVk_ *d, uint64_t size, VkBufferUsageFlags usage, VmaAllocationCreateFlags flags,
+                                    VkBuffer *out_buffer, VmaAllocation *out_alloc, void **out_mapped)
+{
+    VkBufferCreateInfo bi;
+    VmaAllocationCreateInfo ai;
+    VmaAllocationInfo info;
+    VkResult vr;
+    LNV_VK_ZERO(bi);
+    bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bi.size = size;
+    bi.usage = usage;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    LNV_VK_ZERO(ai);
+    ai.usage = VMA_MEMORY_USAGE_AUTO;
+    ai.flags = flags;
+    vr = vmaCreateBuffer(d->vma, &bi, &ai, out_buffer, out_alloc, &info);
+    if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vmaCreateBuffer");
+    if (out_mapped != NULL) *out_mapped = info.pMappedData;
+    return LNV_OK;
+}
+
+static bool lnv_vk_add_init_(LnvVk_ *d, bool texture, void *object)
+{
+    if (!lnv_vk_grow_(d, (void **)&d->inits, &d->init_cap, d->init_count + 1u, sizeof(LnvVkInit_))) return false;
+    d->inits[d->init_count].texture = texture;
+    d->inits[d->init_count].object = object;
+    d->init_count++;
+    return true;
+}
+
+static void lnv_vk_drop_init_(LnvVk_ *d, void *object)
+{
+    uint32_t i;
+    for (i = 0; i < d->init_count; ++i) {
+        if (d->inits[i].object == object) {
+            d->inits[i] = d->inits[--d->init_count];
+            return;
+        }
+    }
+}
+
+/* Staging buffer with `size` bytes from `fill` (called with the mapped pointer). */
+static LnvResult lnv_vk_staging_(LnvVk_ *d, uint64_t size, LnvVkStaging_ *out, void **out_mapped)
+{
+    return lnv_vk_new_buffer_(d, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                              VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                              &out->buffer, &out->alloc, out_mapped);
+}
+
+static LnvResult lnv_vk_buffer_create(void *self, const LnvGpuBufferDesc *desc, const void *initial, LnvGpuNative *out)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkBuffer_ *b = (LnvVkBuffer_ *)lnv_vk_alloc_(d, sizeof(LnvVkBuffer_));
+    VkBufferUsageFlags usage = 0;
+    VmaAllocationCreateFlags flags = 0;
+    void *mapped = NULL;
+    LnvResult r;
+    if (b == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+    memset(b, 0, sizeof(*b));
+    b->memory = desc->memory;
+    b->size = desc->byte_size;
+    if (desc->memory == LNV_GPU_MEMORY_READBACK) {
+        usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    } else {
+        if (desc->usage & LNV_GPU_BUFFER_VERTEX) usage |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+        if (desc->usage & LNV_GPU_BUFFER_INDEX) usage |= VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+        if (desc->usage & LNV_GPU_BUFFER_UNIFORM) usage |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+        if (desc->usage & LNV_GPU_BUFFER_COPY_SRC) usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        if ((desc->usage & LNV_GPU_BUFFER_COPY_DST) || initial != NULL) usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    }
+    r = lnv_vk_new_buffer_(d, desc->byte_size, usage, flags, &b->buffer, &b->alloc, &mapped);
+    if (r != LNV_OK) {
+        lnv_vk_free_(d, b, sizeof(LnvVkBuffer_));
+        return r;
+    }
+    b->mapped = (unsigned char *)mapped;
+    if (initial != NULL) {
+        void *dst = NULL;
+        r = lnv_vk_staging_(d, desc->byte_size, &b->init, &dst);
+        if (r == LNV_OK) {
+            memcpy(dst, initial, (size_t)desc->byte_size);
+            (void)vmaFlushAllocation(d->vma, b->init.alloc, 0, VK_WHOLE_SIZE);
+            if (!lnv_vk_add_init_(d, false, b)) r = lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+            else b->init_pending = true;
+        }
+        if (r != LNV_OK) {
+            lnv_vk_staging_free_(d, &b->init);
+            vmaDestroyBuffer(d->vma, b->buffer, b->alloc);
+            lnv_vk_free_(d, b, sizeof(LnvVkBuffer_));
+            return r;
+        }
+    }
+    *out = LNV_VK_NATIVE(b);
+    return LNV_OK;
+}
+
+static LnvResult lnv_vk_upload_buffer_create(void *self, uint64_t size, LnvGpuNative *out, void **out_mapped)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkBuffer_ *b = (LnvVkBuffer_ *)lnv_vk_alloc_(d, sizeof(LnvVkBuffer_));
+    void *mapped = NULL;
+    LnvResult r;
+    if (b == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+    memset(b, 0, sizeof(*b));
+    b->memory = LNV_GPU_MEMORY_UPLOAD;
+    b->size = size;
+    r = lnv_vk_new_buffer_(d, size,
+                           VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                               VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                           VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                           &b->buffer, &b->alloc, &mapped);
+    if (r != LNV_OK) {
+        lnv_vk_free_(d, b, sizeof(LnvVkBuffer_));
+        return r;
+    }
+    b->mapped = (unsigned char *)mapped;
+    *out = LNV_VK_NATIVE(b);
+    *out_mapped = mapped;
+    return LNV_OK;
+}
+
+static void lnv_vk_buffer_free_(LnvVk_ *d, LnvVkBuffer_ *b)
+{
+    lnv_vk_staging_free_(d, &b->init);
+    if (b->buffer != VK_NULL_HANDLE) vmaDestroyBuffer(d->vma, b->buffer, b->alloc);
+    lnv_vk_free_(d, b, sizeof(LnvVkBuffer_));
+}
+
+static void lnv_vk_buffer_destroy(void *self, LnvGpuNative n)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkBuffer_ *b = LNV_VK_PTR(LnvVkBuffer_, n);
+    if (b->init_pending) {
+        lnv_vk_drop_init_(d, b);
+        b->init_pending = false;
+    }
+    /* The common layer only knows about the application's uses; the initial-data copy may still run. */
+    if (b->busy_frame > lnv_vk_safe_frame_(d)) lnv_vk_defer_(d, b->busy_frame, LNV_VK_DEFER_BUFFER, b, NULL);
+    else lnv_vk_buffer_free_(d, b);
+}
+
+static void lnv_vk_upload_flush(void *self, LnvGpuNative n, uint64_t offset, uint64_t size)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    (void)vmaFlushAllocation(d->vma, LNV_VK_PTR(LnvVkBuffer_, n)->alloc, offset, size);
+}
+
+static LnvResult lnv_vk_buffer_read(void *self, LnvGpuNative n, uint64_t offset, void *dst, uint64_t size)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkBuffer_ *b = LNV_VK_PTR(LnvVkBuffer_, n);
+    VkResult vr = vmaInvalidateAllocation(d->vma, b->alloc, offset, size);
+    if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vmaInvalidateAllocation");
+    memcpy(dst, b->mapped + offset, (size_t)size);
+    return LNV_OK;
+}
+
+/* ==== Textures ================================================================================================ */
+
+static VkResult lnv_vk_view_(const LnvVk_ *d, VkImage image, VkFormat format, uint32_t mips, VkImageView *out)
+{
+    VkImageViewCreateInfo vi;
+    LNV_VK_ZERO(vi);
+    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vi.image = image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = format;
+    vi.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
+    vi.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
+    vi.components.b = VK_COMPONENT_SWIZZLE_IDENTITY;
+    vi.components.a = VK_COMPONENT_SWIZZLE_IDENTITY;
+    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vi.subresourceRange.baseMipLevel = 0;
+    vi.subresourceRange.levelCount = mips;
+    vi.subresourceRange.baseArrayLayer = 0;
+    vi.subresourceRange.layerCount = 1;
+    return d->dt.vkCreateImageView(d->device, &vi, NULL, out);
+}
+
+/* Views for `usage` on t->image (all mips for sampling, mip 0 for rendering). */
+static LnvResult lnv_vk_texture_views_(LnvVk_ *d, LnvVkTexture_ *t, LnvGpuTextureUsage usage)
+{
+    VkResult vr;
+    if (usage & LNV_GPU_TEXTURE_SAMPLED) {
+        vr = lnv_vk_view_(d, t->image, t->vk_format, t->mips, &t->view);
+        if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateImageView");
+    }
+    if (usage & LNV_GPU_TEXTURE_RENDER_TARGET) {
+        vr = lnv_vk_view_(d, t->image, t->vk_format, 1, &t->rt_view);
+        if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateImageView");
+    }
+    return LNV_OK;
+}
+
+static void lnv_vk_texture_free_(LnvVk_ *d, LnvVkTexture_ *t)
+{
+    if (t->view != VK_NULL_HANDLE) d->dt.vkDestroyImageView(d->device, t->view, NULL);
+    if (t->rt_view != VK_NULL_HANDLE) d->dt.vkDestroyImageView(d->device, t->rt_view, NULL);
+    lnv_vk_staging_free_(d, &t->init);
+    if (t->kind == LNV_VK_TEX_OWNED && t->image != VK_NULL_HANDLE) vmaDestroyImage(d->vma, t->image, t->alloc);
+    if (t->kind != LNV_VK_TEX_SWAPCHAIN) lnv_vk_free_(d, t, sizeof(LnvVkTexture_));
+}
+
+static LnvResult lnv_vk_texture_create(void *self, const LnvGpuTextureDesc *desc, const LnvGpuTextureData *initial,
+                                       LnvGpuNative *out)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkTexture_ *t;
+    VkImageCreateInfo ii;
+    VmaAllocationCreateInfo ai;
+    VkFormat vf = lnv_vk_format_(desc->format);
+    const char *missing;
+    uint32_t m;
+    LnvResult r;
+    VkResult vr;
+    missing = lnv_vk_missing_feature_(d, vf, desc->usage | (initial != NULL ? LNV_GPU_TEXTURE_COPY_DST : 0u));
+    if (missing[0] != '\0') {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: this device does not support %s %s textures", missing,
+                                lnv_vk_format_name_(desc->format));
+    }
+    if (desc->mip_levels > LNV_VK_MAX_MIPS) {
+        return lnv_context_fail(d->ctx, LNV_ERR_LIMIT_EXCEEDED, "Vulkan: at most %u mip levels", (unsigned)LNV_VK_MAX_MIPS);
+    }
+    t = (LnvVkTexture_ *)lnv_vk_alloc_(d, sizeof(LnvVkTexture_));
+    if (t == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+    memset(t, 0, sizeof(*t));
+    t->kind = LNV_VK_TEX_OWNED;
+    t->vk_format = vf;
+    t->format = desc->format;
+    t->width = desc->width;
+    t->height = desc->height;
+    t->mips = desc->mip_levels;
+    for (m = 0; m < LNV_VK_MAX_MIPS; ++m) t->layout[m] = VK_IMAGE_LAYOUT_UNDEFINED;
+    LNV_VK_ZERO(ii);
+    ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ii.imageType = VK_IMAGE_TYPE_2D;
+    ii.format = vf;
+    ii.extent.width = desc->width;
+    ii.extent.height = desc->height;
+    ii.extent.depth = 1;
+    ii.mipLevels = desc->mip_levels;
+    ii.arrayLayers = 1;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    if (desc->usage & LNV_GPU_TEXTURE_SAMPLED) ii.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (desc->usage & LNV_GPU_TEXTURE_RENDER_TARGET) ii.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (desc->usage & LNV_GPU_TEXTURE_COPY_SRC) ii.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if ((desc->usage & LNV_GPU_TEXTURE_COPY_DST) || initial != NULL) ii.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    LNV_VK_ZERO(ai);
+    ai.usage = VMA_MEMORY_USAGE_AUTO;
+    vr = vmaCreateImage(d->vma, &ii, &ai, &t->image, &t->alloc, NULL);
+    if (vr != VK_SUCCESS) {
+        lnv_vk_free_(d, t, sizeof(LnvVkTexture_));
+        return lnv_vk_fail_(d, vr, "vmaCreateImage");
+    }
+    r = lnv_vk_texture_views_(d, t, desc->usage);
+    if (r == LNV_OK && initial != NULL) {
+        uint64_t row = (uint64_t)desc->width * lnv_vk_bytes_per_pixel_(desc->format);
+        void *dst = NULL;
+        r = lnv_vk_staging_(d, row * desc->height, &t->init, &dst);
+        if (r == LNV_OK) {
+            uint32_t y;
+            for (y = 0; y < desc->height; ++y) {
+                memcpy((unsigned char *)dst + row * y, (const unsigned char *)initial->data + (uint64_t)initial->row_pitch * y,
+                       (size_t)row);
+            }
+            (void)vmaFlushAllocation(d->vma, t->init.alloc, 0, VK_WHOLE_SIZE);
+            if (!lnv_vk_add_init_(d, true, t)) r = lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+            else t->init_pending = true;
+        }
+    }
+    if (r != LNV_OK) {
+        lnv_vk_texture_free_(d, t);
+        return r;
+    }
+    *out = LNV_VK_NATIVE(t);
+    return LNV_OK;
+}
+
+static void lnv_vk_texture_destroy(void *self, LnvGpuNative n)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkTexture_ *t = LNV_VK_PTR(LnvVkTexture_, n);
+    if (t->init_pending) {
+        lnv_vk_drop_init_(d, t);
+        t->init_pending = false;
+    }
+    if (t->busy_frame > lnv_vk_safe_frame_(d)) lnv_vk_defer_(d, t->busy_frame, LNV_VK_DEFER_TEXTURE, t, NULL);
+    else lnv_vk_texture_free_(d, t);
+}
+
+/* ==== Samplers, shaders ===================================================================================== */
+
+static VkSamplerAddressMode lnv_vk_address_(LnvGpuAddressMode m)
+{
+    switch (m) {
+    case LNV_GPU_ADDRESS_REPEAT: return VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    case LNV_GPU_ADDRESS_MIRROR_REPEAT: return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+    default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    }
+}
+
+static LnvResult lnv_vk_sampler_create(void *self, const LnvGpuSamplerDesc *desc, LnvGpuNative *out)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    VkSamplerCreateInfo si;
+    VkSampler s = VK_NULL_HANDLE;
+    VkResult vr;
+    LNV_VK_ZERO(si);
+    si.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    si.magFilter = desc->mag_filter == LNV_GPU_FILTER_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    si.minFilter = desc->min_filter == LNV_GPU_FILTER_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    si.mipmapMode = desc->mip_filter == LNV_GPU_FILTER_LINEAR ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    si.addressModeU = lnv_vk_address_(desc->address_u);
+    si.addressModeV = lnv_vk_address_(desc->address_v);
+    si.addressModeW = lnv_vk_address_(desc->address_w);
+    if (desc->max_anisotropy > 1u) {
+        if (!d->anisotropy) {
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: this device does not support anisotropic filtering");
+        }
+        si.anisotropyEnable = VK_TRUE;
+        si.maxAnisotropy = (float)desc->max_anisotropy;
+        if (si.maxAnisotropy > d->props.limits.maxSamplerAnisotropy) si.maxAnisotropy = d->props.limits.maxSamplerAnisotropy;
+    }
+    si.compareOp = VK_COMPARE_OP_NEVER;
+    si.minLod = desc->min_lod;
+    si.maxLod = (desc->min_lod == 0.0f && desc->max_lod == 0.0f) ? VK_LOD_CLAMP_NONE : desc->max_lod;
+    si.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+    vr = d->dt.vkCreateSampler(d->device, &si, NULL, &s);
+    if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateSampler");
+    *out = (LnvGpuNative)LNV_VK_U64(s);
+    return LNV_OK;
+}
+
+static void lnv_vk_sampler_destroy(void *self, LnvGpuNative n)
+{
+    LnvVk_ *d = lnv_vk_(self);
+#if VK_USE_64_BIT_PTR_DEFINES == 1
+    d->dt.vkDestroySampler(d->device, (VkSampler)(uintptr_t)n, NULL);
+#else
+    d->dt.vkDestroySampler(d->device, (VkSampler)n, NULL);
+#endif
+}
+
+#if VK_USE_64_BIT_PTR_DEFINES == 1
+#  define LNV_VK_SAMPLER(n) ((VkSampler)(uintptr_t)(n))
+#else
+#  define LNV_VK_SAMPLER(n) ((VkSampler)(n))
+#endif
+
+static LnvResult lnv_vk_shader_create(void *self, const LnvGpuShaderDesc *desc, LnvGpuNative *out)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkShader_ *s;
+    VkShaderModuleCreateInfo mi;
+    const char *entry = desc->entry_point != NULL ? desc->entry_point : "main";
+    uint32_t *aligned = NULL;
+    VkResult vr;
+    if ((desc->code_size & 3u) != 0) {
+        return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT, "Vulkan: SPIR-V code size %llu is not a multiple of 4",
+                                (unsigned long long)desc->code_size);
+    }
+    s = (LnvVkShader_ *)lnv_vk_alloc_(d, sizeof(LnvVkShader_));
+    if (s == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+    memset(s, 0, sizeof(*s));
+    s->stage = desc->stage;
+    s->entry_size = strlen(entry) + 1u;
+    s->entry = (char *)lnv_vk_alloc_(d, s->entry_size);
+    if (s->entry == NULL) {
+        lnv_vk_free_(d, s, sizeof(LnvVkShader_));
+        return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+    }
+    memcpy(s->entry, entry, s->entry_size);
+    s->binding_count = desc->binding_count;
+    if (desc->binding_count != 0) memcpy(s->bindings, desc->bindings, desc->binding_count * sizeof(LnvGpuBindingDecl));
+    LNV_VK_ZERO(mi);
+    mi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    mi.codeSize = desc->code_size;
+    if (((uintptr_t)desc->code & 3u) != 0) {   /* pCode must be 4-byte aligned */
+        aligned = (uint32_t *)lnv_vk_alloc_(d, desc->code_size);
+        if (aligned == NULL) {
+            lnv_vk_free_(d, s->entry, s->entry_size);
+            lnv_vk_free_(d, s, sizeof(LnvVkShader_));
+            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+        }
+        memcpy(aligned, desc->code, desc->code_size);
+        mi.pCode = aligned;
+    } else {
+        mi.pCode = (const uint32_t *)desc->code;
+    }
+    vr = d->dt.vkCreateShaderModule(d->device, &mi, NULL, &s->module);
+    lnv_vk_free_(d, aligned, desc->code_size);
+    if (vr != VK_SUCCESS) {
+        lnv_vk_free_(d, s->entry, s->entry_size);
+        lnv_vk_free_(d, s, sizeof(LnvVkShader_));
+        return lnv_vk_fail_(d, vr, "vkCreateShaderModule");
+    }
+    *out = LNV_VK_NATIVE(s);
+    return LNV_OK;
+}
+
+static void lnv_vk_shader_destroy(void *self, LnvGpuNative n)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkShader_ *s = LNV_VK_PTR(LnvVkShader_, n);
+    d->dt.vkDestroyShaderModule(d->device, s->module, NULL);
+    lnv_vk_free_(d, s->entry, s->entry_size);
+    lnv_vk_free_(d, s, sizeof(LnvVkShader_));
+}
+
+/* ==== Pipelines ============================================================================================ */
+
+static VkBlendFactor lnv_vk_blend_(LnvGpuBlendFactor f)
+{
+    switch (f) {
+    case LNV_GPU_BLEND_ZERO: return VK_BLEND_FACTOR_ZERO;
+    case LNV_GPU_BLEND_ONE: return VK_BLEND_FACTOR_ONE;
+    case LNV_GPU_BLEND_SRC_COLOR: return VK_BLEND_FACTOR_SRC_COLOR;
+    case LNV_GPU_BLEND_ONE_MINUS_SRC_COLOR: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+    case LNV_GPU_BLEND_SRC_ALPHA: return VK_BLEND_FACTOR_SRC_ALPHA;
+    case LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    case LNV_GPU_BLEND_DST_COLOR: return VK_BLEND_FACTOR_DST_COLOR;
+    case LNV_GPU_BLEND_ONE_MINUS_DST_COLOR: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+    case LNV_GPU_BLEND_DST_ALPHA: return VK_BLEND_FACTOR_DST_ALPHA;
+    case LNV_GPU_BLEND_ONE_MINUS_DST_ALPHA: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+    default: return VK_BLEND_FACTOR_ONE;
+    }
+}
+
+static VkBlendOp lnv_vk_blend_op_(LnvGpuBlendOp op)
+{
+    switch (op) {
+    case LNV_GPU_BLEND_OP_SUBTRACT: return VK_BLEND_OP_SUBTRACT;
+    case LNV_GPU_BLEND_OP_REVERSE_SUBTRACT: return VK_BLEND_OP_REVERSE_SUBTRACT;
+    case LNV_GPU_BLEND_OP_MIN: return VK_BLEND_OP_MIN;
+    case LNV_GPU_BLEND_OP_MAX: return VK_BLEND_OP_MAX;
+    default: return VK_BLEND_OP_ADD;
+    }
+}
+
+static VkPrimitiveTopology lnv_vk_topology_(LnvGpuTopology t)
+{
+    switch (t) {
+    case LNV_GPU_TOPOLOGY_TRIANGLE_STRIP: return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+    case LNV_GPU_TOPOLOGY_LINE_LIST: return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+    case LNV_GPU_TOPOLOGY_LINE_STRIP: return VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
+    case LNV_GPU_TOPOLOGY_POINT_LIST: return VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+    default: return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    }
+}
+
+static VkColorComponentFlags lnv_vk_write_mask_(uint32_t m)
+{
+    VkColorComponentFlags f = 0;
+    if (m == 0) return VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    if (m & LNV_GPU_WRITE_NONE) return 0;
+    if (m & LNV_GPU_WRITE_R) f |= VK_COLOR_COMPONENT_R_BIT;
+    if (m & LNV_GPU_WRITE_G) f |= VK_COLOR_COMPONENT_G_BIT;
+    if (m & LNV_GPU_WRITE_B) f |= VK_COLOR_COMPONENT_B_BIT;
+    if (m & LNV_GPU_WRITE_A) f |= VK_COLOR_COMPONENT_A_BIT;
+    return f;
+}
+
+static VkDescriptorType lnv_vk_descriptor_type_(LnvGpuBindingKind k)
+{
+    if (k == LNV_GPU_BINDING_UNIFORM_BUFFER) return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    if (k == LNV_GPU_BINDING_TEXTURE) return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    return VK_DESCRIPTOR_TYPE_SAMPLER;
+}
+
+static void lnv_vk_pipeline_free_(LnvVk_ *d, LnvVkPipeline_ *p)
+{
+    uint32_t g;
+    if (p->pipeline != VK_NULL_HANDLE) d->dt.vkDestroyPipeline(d->device, p->pipeline, NULL);
+    if (p->layout != VK_NULL_HANDLE) d->dt.vkDestroyPipelineLayout(d->device, p->layout, NULL);
+    for (g = 0; g < LNV_GPU_MAX_BIND_GROUPS; ++g) {
+        if (p->set_layouts[g] != VK_NULL_HANDLE) d->dt.vkDestroyDescriptorSetLayout(d->device, p->set_layouts[g], NULL);
+    }
+    lnv_vk_free_(d, p, sizeof(LnvVkPipeline_));
+}
+
+static bool lnv_vk_same_target_(const LnvGpuColorTarget *a, const LnvGpuColorTarget *b)
+{
+    if (a->write_mask != b->write_mask || a->blend.enabled != b->blend.enabled) return false;
+    if (!a->blend.enabled) return true;
+    return a->blend.src_color == b->blend.src_color && a->blend.dst_color == b->blend.dst_color &&
+           a->blend.color_op == b->blend.color_op && a->blend.src_alpha == b->blend.src_alpha &&
+           a->blend.dst_alpha == b->blend.dst_alpha && a->blend.alpha_op == b->blend.alpha_op;
+}
+
+static LnvResult lnv_vk_pipeline_create(void *self, const LnvGpuPipelineDesc *desc, LnvGpuNative vsn, LnvGpuNative fsn,
+                                        LnvGpuNative *out)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    const LnvVkShader_ *shaders[2];
+    VkShaderStageFlags stage_flags[LNV_GPU_MAX_BIND_GROUPS][LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    VkPipelineShaderStageCreateInfo stages[2];
+    VkVertexInputBindingDescription vbind[LNV_GPU_MAX_VERTEX_BUFFERS];
+    VkVertexInputAttributeDescription vattr[LNV_GPU_MAX_VERTEX_ATTRIBUTES];
+    VkPipelineVertexInputStateCreateInfo vi;
+    VkPipelineInputAssemblyStateCreateInfo ia;
+    VkPipelineViewportStateCreateInfo vp;
+    VkPipelineRasterizationStateCreateInfo rs;
+    VkPipelineMultisampleStateCreateInfo ms;
+    VkPipelineColorBlendAttachmentState blend[LNV_GPU_MAX_COLOR_TARGETS];
+    VkPipelineColorBlendStateCreateInfo cb;
+    VkDynamicState dyn_states[2];
+    VkPipelineDynamicStateCreateInfo dyn;
+    VkFormat color_formats[LNV_GPU_MAX_COLOR_TARGETS];
+    VkPipelineRenderingCreateInfo ri;
+    VkPipelineLayoutCreateInfo li;
+    VkGraphicsPipelineCreateInfo gi;
+    LnvVkPipeline_ *p;
+    uint32_t i, g, s;
+    VkResult vr;
+    shaders[0] = LNV_VK_PTR(const LnvVkShader_, vsn);
+    shaders[1] = LNV_VK_PTR(const LnvVkShader_, fsn);
+    for (i = 1; i < desc->color_target_count; ++i) {
+        if (!d->independent_blend && !lnv_vk_same_target_(&desc->color_targets[0], &desc->color_targets[i])) {
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                    "Vulkan: different blend states per color target need independentBlend, which this "
+                                    "device lacks");
+        }
+    }
+    for (i = 0; i < desc->color_target_count; ++i) {
+        VkFormatProperties fp;
+        d->it.vkGetPhysicalDeviceFormatProperties(d->phys, lnv_vk_format_(desc->color_targets[i].format), &fp);
+        if (desc->color_targets[i].blend.enabled && !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)) {
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: this device cannot blend into %s",
+                                    lnv_vk_format_name_(desc->color_targets[i].format));
+        }
+    }
+    p = (LnvVkPipeline_ *)lnv_vk_alloc_(d, sizeof(LnvVkPipeline_));
+    if (p == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+    memset(p, 0, sizeof(*p));
+    memset(stage_flags, 0, sizeof(stage_flags));
+
+    /* layout: merge both stages' bindings */
+    for (s = 0; s < 2; ++s) {
+        VkShaderStageFlags sf = s == 0 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
+        for (i = 0; i < shaders[s]->binding_count; ++i) {
+            const LnvGpuBindingDecl *b = &shaders[s]->bindings[i];
+            p->binding_mask[b->group] |= 1u << b->binding;
+            p->kind[b->group][b->binding] = b->kind;
+            stage_flags[b->group][b->binding] |= sf;
+            if (b->group + 1u > p->set_count) p->set_count = b->group + 1u;
+        }
+    }
+    for (g = 0; g < p->set_count; ++g) {
+        VkDescriptorSetLayoutBinding lb[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+        VkDescriptorSetLayoutCreateInfo sli;
+        uint32_t n = 0, b;
+        for (b = 0; b < LNV_GPU_MAX_BINDINGS_PER_GROUP; ++b) {
+            if (!(p->binding_mask[g] & (1u << b))) continue;
+            LNV_VK_ZERO(lb[n]);
+            lb[n].binding = b;
+            lb[n].descriptorType = lnv_vk_descriptor_type_(p->kind[g][b]);
+            lb[n].descriptorCount = 1;
+            lb[n].stageFlags = stage_flags[g][b];
+            n++;
+        }
+        LNV_VK_ZERO(sli);
+        sli.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        sli.bindingCount = n;
+        sli.pBindings = lb;
+        vr = d->dt.vkCreateDescriptorSetLayout(d->device, &sli, NULL, &p->set_layouts[g]);
+        if (vr != VK_SUCCESS) {
+            lnv_vk_pipeline_free_(d, p);
+            return lnv_vk_fail_(d, vr, "vkCreateDescriptorSetLayout");
+        }
+    }
+    LNV_VK_ZERO(li);
+    li.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    li.setLayoutCount = p->set_count;
+    li.pSetLayouts = p->set_layouts;
+    vr = d->dt.vkCreatePipelineLayout(d->device, &li, NULL, &p->layout);
+    if (vr != VK_SUCCESS) {
+        lnv_vk_pipeline_free_(d, p);
+        return lnv_vk_fail_(d, vr, "vkCreatePipelineLayout");
+    }
+
+    for (s = 0; s < 2; ++s) {
+        LNV_VK_ZERO(stages[s]);
+        stages[s].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[s].stage = s == 0 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[s].module = shaders[s]->module;
+        stages[s].pName = shaders[s]->entry;
+    }
+    for (i = 0; i < desc->vertex_buffer_count; ++i) {
+        vbind[i].binding = i;
+        vbind[i].stride = desc->vertex_buffers[i].stride;
+        vbind[i].inputRate = desc->vertex_buffers[i].step == LNV_GPU_STEP_INSTANCE ? VK_VERTEX_INPUT_RATE_INSTANCE
+                                                                                   : VK_VERTEX_INPUT_RATE_VERTEX;
+    }
+    for (i = 0; i < desc->attribute_count; ++i) {
+        vattr[i].location = desc->attributes[i].location;
+        vattr[i].binding = desc->attributes[i].buffer;
+        vattr[i].format = lnv_vk_vertex_format_(desc->attributes[i].format);
+        vattr[i].offset = desc->attributes[i].offset;
+    }
+    LNV_VK_ZERO(vi);
+    vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    vi.vertexBindingDescriptionCount = desc->vertex_buffer_count;
+    vi.pVertexBindingDescriptions = vbind;
+    vi.vertexAttributeDescriptionCount = desc->attribute_count;
+    vi.pVertexAttributeDescriptions = vattr;
+    LNV_VK_ZERO(ia);
+    ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    ia.topology = lnv_vk_topology_(desc->topology);
+    /* D3D11 always cuts strips at the all-ones index; do the same. */
+    ia.primitiveRestartEnable = (desc->topology == LNV_GPU_TOPOLOGY_TRIANGLE_STRIP || desc->topology == LNV_GPU_TOPOLOGY_LINE_STRIP)
+                                    ? VK_TRUE
+                                    : VK_FALSE;
+    LNV_VK_ZERO(vp);
+    vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    vp.viewportCount = 1;
+    vp.scissorCount = 1;
+    LNV_VK_ZERO(rs);
+    rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = desc->cull_mode == LNV_GPU_CULL_FRONT  ? VK_CULL_MODE_FRONT_BIT
+                : desc->cull_mode == LNV_GPU_CULL_BACK ? VK_CULL_MODE_BACK_BIT
+                                                       : VK_CULL_MODE_NONE;
+    /* Winding is decided in framebuffer coordinates; with the flipped viewport those show the
+     * image the same way up as D3D, so the API's convention maps directly. */
+    rs.frontFace = desc->front_face == LNV_GPU_FRONT_CW ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rs.lineWidth = 1.0f;
+    LNV_VK_ZERO(ms);
+    ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    for (i = 0; i < desc->color_target_count; ++i) {
+        const LnvGpuColorTarget *t = &desc->color_targets[i];
+        LNV_VK_ZERO(blend[i]);
+        blend[i].blendEnable = t->blend.enabled ? VK_TRUE : VK_FALSE;
+        blend[i].srcColorBlendFactor = lnv_vk_blend_(t->blend.src_color);
+        blend[i].dstColorBlendFactor = lnv_vk_blend_(t->blend.dst_color);
+        blend[i].colorBlendOp = lnv_vk_blend_op_(t->blend.color_op);
+        blend[i].srcAlphaBlendFactor = lnv_vk_blend_(t->blend.src_alpha);
+        blend[i].dstAlphaBlendFactor = lnv_vk_blend_(t->blend.dst_alpha);
+        blend[i].alphaBlendOp = lnv_vk_blend_op_(t->blend.alpha_op);
+        blend[i].colorWriteMask = lnv_vk_write_mask_(t->write_mask);
+        color_formats[i] = lnv_vk_format_(t->format);
+    }
+    LNV_VK_ZERO(cb);
+    cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    cb.attachmentCount = desc->color_target_count;
+    cb.pAttachments = blend;
+    dyn_states[0] = VK_DYNAMIC_STATE_VIEWPORT;
+    dyn_states[1] = VK_DYNAMIC_STATE_SCISSOR;
+    LNV_VK_ZERO(dyn);
+    dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dyn.dynamicStateCount = 2;
+    dyn.pDynamicStates = dyn_states;
+    LNV_VK_ZERO(ri);
+    ri.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+    ri.colorAttachmentCount = desc->color_target_count;
+    ri.pColorAttachmentFormats = color_formats;
+    LNV_VK_ZERO(gi);
+    gi.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    gi.pNext = &ri;
+    gi.stageCount = 2;
+    gi.pStages = stages;
+    gi.pVertexInputState = &vi;
+    gi.pInputAssemblyState = &ia;
+    gi.pViewportState = &vp;
+    gi.pRasterizationState = &rs;
+    gi.pMultisampleState = &ms;
+    gi.pColorBlendState = &cb;
+    gi.pDynamicState = &dyn;
+    gi.layout = p->layout;
+    vr = d->dt.vkCreateGraphicsPipelines(d->device, VK_NULL_HANDLE, 1, &gi, NULL, &p->pipeline);
+    if (vr != VK_SUCCESS) {
+        lnv_vk_pipeline_free_(d, p);
+        return lnv_vk_fail_(d, vr, "vkCreateGraphicsPipelines");
+    }
+    *out = LNV_VK_NATIVE(p);
+    return LNV_OK;
+}
+
+static void lnv_vk_pipeline_destroy(void *self, LnvGpuNative n)
+{
+    lnv_vk_pipeline_free_(lnv_vk_(self), LNV_VK_PTR(LnvVkPipeline_, n));
+}
+
+static void lnv_vk_set_name_(const LnvVk_ *d, VkObjectType type, uint64_t handle, const char *name)
+{
+    VkDebugUtilsObjectNameInfoEXT ni;
+    if (!d->debug_names || handle == 0 || name == NULL || name[0] == '\0') return;
+    LNV_VK_ZERO(ni);
+    ni.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT;
+    ni.objectType = type;
+    ni.objectHandle = handle;
+    ni.pObjectName = name;
+    (void)d->it.vkSetDebugUtilsObjectNameEXT(d->device, &ni);
+}
+
+static void lnv_vk_set_debug_name(void *self, LnvGpuObjectType type, LnvGpuNative n, const char *name)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    switch (type) {
+    case LNV_GPU_OBJECT_BUFFER: lnv_vk_set_name_(d, VK_OBJECT_TYPE_BUFFER, LNV_VK_U64(LNV_VK_PTR(LnvVkBuffer_, n)->buffer), name); break;
+    case LNV_GPU_OBJECT_TEXTURE: {
+        const LnvVkTexture_ *t = LNV_VK_PTR(const LnvVkTexture_, n);
+        lnv_vk_set_name_(d, VK_OBJECT_TYPE_IMAGE, LNV_VK_U64(t->image), name);
+        if (t->view != VK_NULL_HANDLE) lnv_vk_set_name_(d, VK_OBJECT_TYPE_IMAGE_VIEW, LNV_VK_U64(t->view), name);
+        if (t->rt_view != VK_NULL_HANDLE) lnv_vk_set_name_(d, VK_OBJECT_TYPE_IMAGE_VIEW, LNV_VK_U64(t->rt_view), name);
+        break;
+    }
+    case LNV_GPU_OBJECT_SAMPLER: lnv_vk_set_name_(d, VK_OBJECT_TYPE_SAMPLER, (uint64_t)n, name); break;
+    case LNV_GPU_OBJECT_SHADER:
+        lnv_vk_set_name_(d, VK_OBJECT_TYPE_SHADER_MODULE, LNV_VK_U64(LNV_VK_PTR(LnvVkShader_, n)->module), name);
+        break;
+    case LNV_GPU_OBJECT_PIPELINE:
+        lnv_vk_set_name_(d, VK_OBJECT_TYPE_PIPELINE, LNV_VK_U64(LNV_VK_PTR(LnvVkPipeline_, n)->pipeline), name);
+        break;
+    case LNV_GPU_OBJECT_SWAPCHAIN: {
+        const LnvVkSwapchain_ *s = LNV_VK_PTR(const LnvVkSwapchain_, n);
+        lnv_vk_set_name_(d, VK_OBJECT_TYPE_SWAPCHAIN_KHR, LNV_VK_U64(s->swapchain), name);
+        break;
+    }
+    default: break;
+    }
+}
+
+/* ==== Execution ================================================================================================ */
+
+static void lnv_vk_record_inits_(LnvVk_ *d, uint64_t frame)
+{
+    uint32_t i;
+    if (d->init_count == 0) return;
+    lnv_vk_want_(d, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    for (i = 0; i < d->init_count; ++i) {
+        if (d->inits[i].texture) {
+            LnvVkTexture_ *t = (LnvVkTexture_ *)d->inits[i].object;
+            lnv_vk_transition_(d, t, 0, t->mips, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true);
+        }
+    }
+    lnv_vk_flush_barriers_(d);
+    for (i = 0; i < d->init_count; ++i) {
+        if (d->inits[i].texture) {
+            LnvVkTexture_ *t = (LnvVkTexture_ *)d->inits[i].object;
+            VkBufferImageCopy c;
+            LNV_VK_ZERO(c);
+            c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            c.imageSubresource.layerCount = 1;
+            c.imageExtent.width = t->width;
+            c.imageExtent.height = t->height;
+            c.imageExtent.depth = 1;
+            d->dt.vkCmdCopyBufferToImage(d->cb, t->init.buffer, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+            t->init_pending = false;
+            t->busy_frame = frame;
+            lnv_vk_defer_(d, frame, LNV_VK_DEFER_STAGING, NULL, &t->init);
+            LNV_VK_ZERO(t->init);
+        } else {
+            LnvVkBuffer_ *b = (LnvVkBuffer_ *)d->inits[i].object;
+            VkBufferCopy c;
+            c.srcOffset = 0;
+            c.dstOffset = 0;
+            c.size = b->size;
+            d->dt.vkCmdCopyBuffer(d->cb, b->init.buffer, b->buffer, 1, &c);
+            b->init_pending = false;
+            b->busy_frame = frame;
+            lnv_vk_defer_(d, frame, LNV_VK_DEFER_STAGING, NULL, &b->init);
+            LNV_VK_ZERO(b->init);
+        }
+    }
+    d->init_count = 0;
+}
+
+static bool lnv_vk_is_copy_(LnvGpuCmdType t)
+{
+    return t == LNV_GPU_CMD_COPY_BUFFER || t == LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE || t == LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER;
+}
+
+static void lnv_vk_record_copy_(LnvVk_ *d, const LnvGpuCmd *c)
+{
+    if (c->type == LNV_GPU_CMD_COPY_BUFFER) {
+        VkBufferCopy bc;
+        bc.srcOffset = c->u.copy_buffer.src_offset;
+        bc.dstOffset = c->u.copy_buffer.dst_offset;
+        bc.size = c->u.copy_buffer.size;
+        d->dt.vkCmdCopyBuffer(d->cb, LNV_VK_PTR(LnvVkBuffer_, c->u.copy_buffer.src)->buffer,
+                              LNV_VK_PTR(LnvVkBuffer_, c->u.copy_buffer.dst)->buffer, 1, &bc);
+    } else {
+        LnvVkTexture_ *t = LNV_VK_PTR(LnvVkTexture_, c->u.copy_texture.texture);
+        VkBufferImageCopy ic;
+        LNV_VK_ZERO(ic);
+        ic.bufferOffset = c->u.copy_texture.buffer_offset;
+        ic.bufferRowLength = c->u.copy_texture.row_pitch / lnv_vk_bytes_per_pixel_(c->u.copy_texture.format);
+        ic.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        ic.imageSubresource.mipLevel = c->u.copy_texture.region.mip;
+        ic.imageSubresource.layerCount = 1;
+        ic.imageOffset.x = (int32_t)c->u.copy_texture.region.x;
+        ic.imageOffset.y = (int32_t)c->u.copy_texture.region.y;
+        ic.imageExtent.width = c->u.copy_texture.region.width;
+        ic.imageExtent.height = c->u.copy_texture.region.height;
+        ic.imageExtent.depth = 1;
+        if (c->type == LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE) {
+            d->dt.vkCmdCopyBufferToImage(d->cb, LNV_VK_PTR(LnvVkBuffer_, c->u.copy_texture.buffer)->buffer, t->image,
+                                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ic);
+        } else {
+            d->dt.vkCmdCopyImageToBuffer(d->cb, t->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                         LNV_VK_PTR(LnvVkBuffer_, c->u.copy_texture.buffer)->buffer, 1, &ic);
+        }
+    }
+}
+
+/* What one copy batch touches, to find the copy that must wait behind a barrier. */
+typedef struct LnvVkCopyBatch_ {
+    const void *object[LNV_VK_MAX_BARRIERS];   /* LnvVkBuffer_ or LnvVkTexture_ */
+    uint32_t mip[LNV_VK_MAX_BARRIERS];         /* textures */
+    bool wrote[LNV_VK_MAX_BARRIERS];
+    uint32_t count;
+} LnvVkCopyBatch_;
+
+/* Would accessing `object` (mip `mip`) this way race with an access already in the batch? Copies in
+ * one batch run without barriers between them: a read after a write, or a write after anything,
+ * of the same buffer or texture mip needs a new batch. */
+static bool lnv_vk_batch_conflict_(const LnvVkCopyBatch_ *b, const void *object, uint32_t mip, bool write)
+{
+    uint32_t k;
+    for (k = 0; k < b->count; ++k) {
+        if (b->object[k] == object && b->mip[k] == mip && (write || b->wrote[k])) return true;
+    }
+    return false;
+}
+
+static void lnv_vk_batch_add_(LnvVkCopyBatch_ *b, const void *object, uint32_t mip, bool write)
+{
+    b->object[b->count] = object;
+    b->mip[b->count] = mip;
+    b->wrote[b->count] = write;
+    b->count++;
+}
+
+/* A run of copy commands, batched into as few barriers as the dependencies between them allow. */
+static void lnv_vk_copies_(LnvVk_ *d, const LnvGpuCmd *cmds, size_t count)
+{
+    size_t start = 0, i;
+    LnvVkCopyBatch_ batch;
+    batch.count = 0;
+    lnv_vk_want_(d, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+    for (i = 0; i < count; ++i) {
+        const LnvGpuCmd *c = &cmds[i];
+        const void *src, *dst;
+        uint32_t src_mip = 0, dst_mip = 0;
+        if (c->type == LNV_GPU_CMD_COPY_BUFFER) {
+            src = LNV_VK_PTR(const LnvVkBuffer_, c->u.copy_buffer.src);
+            dst = LNV_VK_PTR(const LnvVkBuffer_, c->u.copy_buffer.dst);
+        } else if (c->type == LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE) {
+            src = LNV_VK_PTR(const LnvVkBuffer_, c->u.copy_texture.buffer);
+            dst = LNV_VK_PTR(const LnvVkTexture_, c->u.copy_texture.texture);
+            dst_mip = c->u.copy_texture.region.mip;
+        } else {
+            src = LNV_VK_PTR(const LnvVkTexture_, c->u.copy_texture.texture);
+            src_mip = c->u.copy_texture.region.mip;
+            dst = LNV_VK_PTR(const LnvVkBuffer_, c->u.copy_texture.buffer);
+        }
+        if (batch.count + 2u > LNV_VK_MAX_BARRIERS || lnv_vk_batch_conflict_(&batch, src, src_mip, false) ||
+            lnv_vk_batch_conflict_(&batch, dst, dst_mip, true)) {
+            size_t j;
+            lnv_vk_flush_barriers_(d);
+            for (j = start; j < i; ++j) lnv_vk_record_copy_(d, &cmds[j]);
+            start = i;
+            batch.count = 0;
+            lnv_vk_want_(d, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+        }
+        lnv_vk_batch_add_(&batch, src, src_mip, false);
+        lnv_vk_batch_add_(&batch, dst, dst_mip, true);
+        if (c->type == LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE) {
+            lnv_vk_transition_(d, LNV_VK_PTR(LnvVkTexture_, c->u.copy_texture.texture), dst_mip, 1,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+        } else if (c->type == LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER) {
+            lnv_vk_transition_(d, LNV_VK_PTR(LnvVkTexture_, c->u.copy_texture.texture), src_mip, 1,
+                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false);
+        }
+        if (c->type == LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER ||
+            (c->type == LNV_GPU_CMD_COPY_BUFFER && LNV_VK_PTR(LnvVkBuffer_, c->u.copy_buffer.dst)->memory == LNV_GPU_MEMORY_READBACK)) {
+            d->readback_written = true;
+        }
+    }
+    lnv_vk_flush_barriers_(d);
+    for (i = start; i < count; ++i) lnv_vk_record_copy_(d, &cmds[i]);
+}
+
+static void lnv_vk_add_wait_(LnvVk_ *d, LnvVkTexture_ *t)
+{
+    LnvVkSwapchain_ *s = t->swapchain;
+    if (t->kind != LNV_VK_TEX_SWAPCHAIN || s == NULL || s->current_wait == VK_NULL_HANDLE) return;
+    if (d->wait_count < LNV_VK_MAX_WAITS) d->waits[d->wait_count++] = s->current_wait;
+    s->current_wait = VK_NULL_HANDLE;
+}
+
+/* Barrier before a render pass: attachments, every texture the pass samples, and earlier writes
+ * to buffers it reads. Returns the index of the END_PASS. */
+static size_t lnv_vk_prepare_pass_(LnvVk_ *d, const LnvGpuCmd *cmds, size_t begin, size_t count)
+{
+    const LnvGpuCmd *bp = &cmds[begin];
+    size_t i;
+    uint32_t a;
+    lnv_vk_want_(d, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                 VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT |
+                     VK_ACCESS_SHADER_READ_BIT);
+    for (i = begin + 1; i < count && cmds[i].type != LNV_GPU_CMD_END_PASS; ++i) {
+        const LnvGpuCmd *c = &cmds[i];
+        uint32_t k;
+        if (c->type != LNV_GPU_CMD_SET_BIND_GROUP) continue;
+        for (k = 0; k < c->u.bind_group.count; ++k) {
+            if (c->u.bind_group.bindings[k].kind == LNV_GPU_BINDING_TEXTURE) {
+                LnvVkTexture_ *t = LNV_VK_PTR(LnvVkTexture_, c->u.bind_group.bindings[k].object);
+                lnv_vk_transition_(d, t, 0, t->mips, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false);
+            }
+        }
+    }
+    for (a = 0; a < bp->u.begin_pass.count; ++a) {
+        const LnvGpuPassAttachment *att = &bp->u.begin_pass.attachments[a];
+        LnvVkTexture_ *t = LNV_VK_PTR(LnvVkTexture_, att->texture);
+        lnv_vk_add_wait_(d, t);
+        lnv_vk_transition_(d, t, 0, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, att->load != LNV_GPU_LOAD_LOAD);
+    }
+    lnv_vk_flush_barriers_(d);
+    return i;
+}
+
+static void lnv_vk_viewport_(LnvVk_ *d, float x, float y, float w, float h, float min_depth, float max_depth)
+{
+    VkViewport v;
+    v.x = x;
+    v.y = y + h;       /* negative height: NDC y up, as on D3D */
+    v.width = w;
+    v.height = -h;
+    v.minDepth = min_depth;
+    v.maxDepth = max_depth;
+    d->dt.vkCmdSetViewport(d->cb, 0, 1, &v);
+}
+
+static void lnv_vk_begin_pass_(LnvVk_ *d, const LnvGpuCmd *c)
+{
+    VkRenderingAttachmentInfo att[LNV_GPU_MAX_COLOR_TARGETS];
+    VkRenderingInfo ri;
+    VkRect2D sc;
+    uint32_t a;
+    for (a = 0; a < c->u.begin_pass.count; ++a) {
+        const LnvGpuPassAttachment *p = &c->u.begin_pass.attachments[a];
+        LnvVkTexture_ *t = LNV_VK_PTR(LnvVkTexture_, p->texture);
+        LNV_VK_ZERO(att[a]);
+        att[a].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        att[a].imageView = t->rt_view;
+        att[a].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        att[a].resolveMode = VK_RESOLVE_MODE_NONE;
+        att[a].loadOp = p->load == LNV_GPU_LOAD_LOAD    ? VK_ATTACHMENT_LOAD_OP_LOAD
+                      : p->load == LNV_GPU_LOAD_CLEAR ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                                      : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        att[a].storeOp = p->store == LNV_GPU_STORE_STORE ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        if (p->format == LNV_GPU_FORMAT_R32_UINT) {
+            att[a].clearValue.color.uint32[0] = (uint32_t)p->clear[0];
+            att[a].clearValue.color.uint32[1] = (uint32_t)p->clear[1];
+            att[a].clearValue.color.uint32[2] = (uint32_t)p->clear[2];
+            att[a].clearValue.color.uint32[3] = (uint32_t)p->clear[3];
+        } else {
+            memcpy(att[a].clearValue.color.float32, p->clear, sizeof(p->clear));
+        }
+    }
+    LNV_VK_ZERO(ri);
+    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri.renderArea.extent.width = c->u.begin_pass.width;
+    ri.renderArea.extent.height = c->u.begin_pass.height;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = c->u.begin_pass.count;
+    ri.pColorAttachments = att;
+    d->begin_rendering(d->cb, &ri);
+    d->pass_w = c->u.begin_pass.width;
+    d->pass_h = c->u.begin_pass.height;
+    /* BEGIN_PASS resets viewport, scissor, pipeline and bindings (SPI contract) */
+    lnv_vk_viewport_(d, 0.0f, 0.0f, (float)d->pass_w, (float)d->pass_h, 0.0f, 1.0f);
+    sc.offset.x = 0;
+    sc.offset.y = 0;
+    sc.extent.width = d->pass_w;
+    sc.extent.height = d->pass_h;
+    d->dt.vkCmdSetScissor(d->cb, 0, 1, &sc);
+    d->pipeline = NULL;
+    memset(d->group_dirty, 0, sizeof(d->group_dirty));
+}
+
+/* Allocate, write and bind the descriptor sets of the bound pipeline whose groups changed. */
+static LnvResult lnv_vk_bind_sets_(LnvVk_ *d)
+{
+    const LnvVkPipeline_ *p = d->pipeline;
+    uint32_t g;
+    for (g = 0; g < p->set_count; ++g) {
+        VkWriteDescriptorSet w[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+        VkDescriptorBufferInfo bi[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+        VkDescriptorImageInfo ii[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        uint32_t n = 0, b;
+        LnvResult r;
+        if (p->binding_mask[g] == 0 || !d->group_dirty[g]) continue;
+        r = lnv_vk_alloc_set_(d, p->set_layouts[g], &set);
+        if (r != LNV_OK) return r;
+        for (b = 0; b < LNV_GPU_MAX_BINDINGS_PER_GROUP; ++b) {
+            const LnvGpuResolvedBinding *rb = &d->bound[g][b];
+            if (!(p->binding_mask[g] & (1u << b))) continue;
+            LNV_VK_ZERO(w[n]);
+            w[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[n].dstSet = set;
+            w[n].dstBinding = b;
+            w[n].descriptorCount = 1;
+            w[n].descriptorType = lnv_vk_descriptor_type_(p->kind[g][b]);
+            if (p->kind[g][b] == LNV_GPU_BINDING_UNIFORM_BUFFER) {
+                bi[n].buffer = LNV_VK_PTR(LnvVkBuffer_, rb->object)->buffer;
+                bi[n].offset = rb->offset;
+                bi[n].range = rb->range;
+                w[n].pBufferInfo = &bi[n];
+            } else if (p->kind[g][b] == LNV_GPU_BINDING_TEXTURE) {
+                ii[n].sampler = VK_NULL_HANDLE;
+                ii[n].imageView = LNV_VK_PTR(LnvVkTexture_, rb->object)->view;
+                ii[n].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                w[n].pImageInfo = &ii[n];
+            } else {
+                ii[n].sampler = LNV_VK_SAMPLER(rb->object);
+                ii[n].imageView = VK_NULL_HANDLE;
+                ii[n].imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                w[n].pImageInfo = &ii[n];
+            }
+            n++;
+        }
+        d->dt.vkUpdateDescriptorSets(d->device, n, w, 0, NULL);
+        d->dt.vkCmdBindDescriptorSets(d->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->layout, g, 1, &set, 0, NULL);
+        d->group_dirty[g] = false;
+    }
+    return LNV_OK;
+}
+
+static void lnv_vk_finish_imported_(LnvVk_ *d)
+{
+    uint32_t i;
+    for (i = 0; i < d->imported_count; ++i) {
+        LnvVkTexture_ *t = d->imported_used[i];
+        lnv_vk_transition_(d, t, 0, t->mips, t->import_final, false);
+    }
+    d->imported_count = 0;
+    lnv_vk_flush_barriers_(d);
+}
+
+static LnvResult lnv_vk_execute(void *self, uint64_t frame, const LnvGpuCmd *cmds, size_t count)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvResult r;
+    size_t i = 0;
+    r = lnv_vk_frame_enter_(d, frame);
+    if (r != LNV_OK) return r;
+    if (count == 0 && d->init_count == 0) return LNV_OK;
+    if (d->imported) {
+        if (d->external_cb == VK_NULL_HANDLE || d->external_frame != frame) {
+            return lnv_context_fail(d->ctx, LNV_ERR_PRECONDITION,
+                                    "Vulkan (imported device): call lnv_gpu_vulkan_set_command_buffer after lnv_gpu_begin_frame "
+                                    "and before submitting");
+        }
+        d->cb = d->external_cb;
+    } else {
+        r = lnv_vk_alloc_cb_(d, &d->cb);
+        if (r != LNV_OK) return r;
+    }
+    d->exec_serial++;
+    d->wait_count = 0;
+    d->readback_written = false;
+    d->imported_count = 0;
+    d->pipeline = NULL;
+    lnv_vk_record_inits_(d, frame);
+    while (i < count && r == LNV_OK) {
+        const LnvGpuCmd *c = &cmds[i];
+        if (lnv_vk_is_copy_(c->type)) {
+            size_t j = i;
+            while (j < count && lnv_vk_is_copy_(cmds[j].type)) j++;
+            lnv_vk_copies_(d, &cmds[i], j - i);
+            i = j;
+            continue;
+        }
+        switch (c->type) {
+        case LNV_GPU_CMD_BEGIN_PASS:
+            (void)lnv_vk_prepare_pass_(d, cmds, i, count);
+            lnv_vk_begin_pass_(d, c);
+            break;
+        case LNV_GPU_CMD_END_PASS: d->end_rendering(d->cb); break;
+        case LNV_GPU_CMD_SET_PIPELINE: {
+            uint32_t g;
+            d->pipeline = LNV_VK_PTR(const LnvVkPipeline_, c->u.set_pipeline.pipeline);
+            d->dt.vkCmdBindPipeline(d->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, d->pipeline->pipeline);
+            for (g = 0; g < LNV_GPU_MAX_BIND_GROUPS; ++g) d->group_dirty[g] = true;   /* the layout may differ */
+            break;
+        }
+        case LNV_GPU_CMD_SET_VIEWPORT:
+            lnv_vk_viewport_(d, c->u.viewport.x, c->u.viewport.y, c->u.viewport.width, c->u.viewport.height,
+                             c->u.viewport.min_depth, c->u.viewport.max_depth);
+            break;
+        case LNV_GPU_CMD_SET_SCISSOR: {
+            VkRect2D sc;
+            sc.offset.x = (int32_t)c->u.scissor.x;
+            sc.offset.y = (int32_t)c->u.scissor.y;
+            sc.extent.width = c->u.scissor.width;
+            sc.extent.height = c->u.scissor.height;
+            d->dt.vkCmdSetScissor(d->cb, 0, 1, &sc);
+            break;
+        }
+        case LNV_GPU_CMD_SET_VERTEX_BUFFER: {
+            VkBuffer b = LNV_VK_PTR(LnvVkBuffer_, c->u.vertex_buffer.buffer)->buffer;
+            VkDeviceSize off = c->u.vertex_buffer.offset;
+            d->dt.vkCmdBindVertexBuffers(d->cb, c->u.vertex_buffer.slot, 1, &b, &off);
+            break;
+        }
+        case LNV_GPU_CMD_SET_INDEX_BUFFER:
+            d->dt.vkCmdBindIndexBuffer(d->cb, LNV_VK_PTR(LnvVkBuffer_, c->u.index_buffer.buffer)->buffer, c->u.index_buffer.offset,
+                                       c->u.index_buffer.format == LNV_GPU_INDEX_U16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+            break;
+        case LNV_GPU_CMD_SET_BIND_GROUP: {
+            uint32_t g = c->u.bind_group.group, k;
+            for (k = 0; k < c->u.bind_group.count; ++k) d->bound[g][c->u.bind_group.bindings[k].binding] = c->u.bind_group.bindings[k];
+            d->group_dirty[g] = true;
+            break;
+        }
+        case LNV_GPU_CMD_DRAW:
+            r = lnv_vk_bind_sets_(d);
+            if (r == LNV_OK) {
+                d->dt.vkCmdDraw(d->cb, c->u.draw.vertex_count, c->u.draw.instance_count, c->u.draw.first_vertex,
+                                c->u.draw.first_instance);
+            }
+            break;
+        case LNV_GPU_CMD_DRAW_INDEXED:
+            r = lnv_vk_bind_sets_(d);
+            if (r == LNV_OK) {
+                d->dt.vkCmdDrawIndexed(d->cb, c->u.draw_indexed.index_count, c->u.draw_indexed.instance_count,
+                                       c->u.draw_indexed.first_index, c->u.draw_indexed.base_vertex,
+                                       c->u.draw_indexed.first_instance);
+            }
+            break;
+        default: break;
+        }
+        i++;
+    }
+    lnv_vk_finish_imported_(d);
+    if (d->readback_written) {
+        VkMemoryBarrier mb;
+        LNV_VK_ZERO(mb);
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        d->dt.vkCmdPipelineBarrier(d->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    }
+    if (!d->imported) {
+        LnvResult sr = lnv_vk_submit_cb_(d, d->cb, d->waits, d->wait_count, VK_NULL_HANDLE);
+        if (r == LNV_OK) r = sr;
+    }
+    d->cb = VK_NULL_HANDLE;
+    return r;
+}
+
+static LnvResult lnv_vk_end_frame(void *self, uint64_t frame)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvResult r = lnv_vk_frame_enter_(d, frame);
+    if (r != LNV_OK) return r;
+    if (!d->imported) {
+        LnvVkFrame_ *f = &d->frames[frame % d->fif];
+        /* No batches, just the fence: it signals once everything submitted before has finished. */
+        VkResult vr = d->dt.vkQueueSubmit(d->queue, 0, NULL, f->fence);
+        if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkQueueSubmit (frame fence)");
+        f->fence_submitted = true;
+    } else {
+        d->external_cb = VK_NULL_HANDLE;
+    }
+    d->recording_frame = frame + 1u;
+    lnv_vk_collect_(d, false);
+    return LNV_OK;
+}
+
+static uint64_t lnv_vk_completed_frame(void *self)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    lnv_vk_poll_(d);
+    return d->completed;
+}
+
+static LnvResult lnv_vk_wait_frame(void *self, uint64_t frame)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    uint32_t i;
+    lnv_vk_poll_(d);
+    if (d->completed >= frame) return LNV_OK;
+    for (i = 0; i < d->fif; ++i) {
+        LnvVkFrame_ *f = &d->frames[i];
+        if (f->fence_submitted && f->frame <= frame) {
+            VkResult vr = d->dt.vkWaitForFences(d->device, 1, &f->fence, VK_TRUE, UINT64_MAX);
+            if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkWaitForFences");
+        }
+    }
+    lnv_vk_poll_(d);
+    return LNV_OK;
+}
+
+/* ==== Swapchains =============================================================================================== */
+
+static void lnv_vk_swapchain_release_images_(LnvVk_ *d, LnvVkSwapchain_ *s)
+{
+    uint32_t i;
+    for (i = 0; i < s->image_count; ++i) {
+        if (s->images[i].rt_view != VK_NULL_HANDLE) d->dt.vkDestroyImageView(d->device, s->images[i].rt_view, NULL);
+        memset(&s->images[i], 0, sizeof(s->images[i]));
+    }
+    s->image_count = 0;
+}
+
+/* (Re)create the VkSwapchainKHR and its views for the current requested size. */
+static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
+{
+    VkSurfaceCapabilitiesKHR sc;
+    VkSwapchainCreateInfoKHR ci;
+    VkSwapchainKHR old = s->swapchain;
+    VkImage images[LNV_VK_MAX_SC_IMAGES];
+    uint32_t count = LNV_VK_MAX_SC_IMAGES, i;
+    VkResult vr;
+    vr = d->it.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(d->phys, s->surface, &sc);
+    if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+    if (old != VK_NULL_HANDLE) {
+        vr = d->dt.vkDeviceWaitIdle(d->device);   /* the old images may still be in use */
+        if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkDeviceWaitIdle");
+        lnv_vk_swapchain_release_images_(d, s);
+    }
+    LNV_VK_ZERO(ci);
+    ci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+    ci.surface = s->surface;
+    ci.minImageCount = sc.minImageCount < 2u ? 2u : sc.minImageCount;
+    if (s->mode == VK_PRESENT_MODE_MAILBOX_KHR) ci.minImageCount++;
+    if (sc.maxImageCount != 0 && ci.minImageCount > sc.maxImageCount) ci.minImageCount = sc.maxImageCount;
+    if (ci.minImageCount > LNV_VK_MAX_SC_IMAGES) ci.minImageCount = LNV_VK_MAX_SC_IMAGES;
+    ci.imageFormat = s->vk_format;
+    ci.imageColorSpace = s->color_space;
+    if (sc.currentExtent.width != UINT32_MAX) {
+        ci.imageExtent = sc.currentExtent;
+    } else {
+        ci.imageExtent.width = s->width < sc.minImageExtent.width ? sc.minImageExtent.width
+                             : s->width > sc.maxImageExtent.width ? sc.maxImageExtent.width
+                                                                  : s->width;
+        ci.imageExtent.height = s->height < sc.minImageExtent.height ? sc.minImageExtent.height
+                              : s->height > sc.maxImageExtent.height ? sc.maxImageExtent.height
+                                                                     : s->height;
+    }
+    if (ci.imageExtent.width == 0 || ci.imageExtent.height == 0) return LNV_ERR_BUSY;   /* minimized */
+    ci.imageArrayLayers = 1;
+    ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ci.preTransform = sc.currentTransform;
+    ci.compositeAlpha = (sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+                      : (sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+                                                                                          : VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+    ci.presentMode = s->mode;
+    ci.clipped = VK_TRUE;
+    ci.oldSwapchain = old;
+    vr = d->dt.vkCreateSwapchainKHR(d->device, &ci, NULL, &s->swapchain);
+    if (old != VK_NULL_HANDLE) d->dt.vkDestroySwapchainKHR(d->device, old, NULL);
+    if (vr != VK_SUCCESS) {
+        s->swapchain = VK_NULL_HANDLE;
+        return lnv_vk_fail_(d, vr, "vkCreateSwapchainKHR");
+    }
+    vr = d->dt.vkGetSwapchainImagesKHR(d->device, s->swapchain, &count, images);
+    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) return lnv_vk_fail_(d, vr, "vkGetSwapchainImagesKHR");
+    for (i = 0; i < count; ++i) {
+        LnvVkTexture_ *t = &s->images[i];
+        uint32_t m;
+        memset(t, 0, sizeof(*t));
+        t->kind = LNV_VK_TEX_SWAPCHAIN;
+        t->image = images[i];
+        t->vk_format = s->vk_format;
+        t->format = s->format;
+        t->width = ci.imageExtent.width;
+        t->height = ci.imageExtent.height;
+        t->mips = 1;
+        t->swapchain = s;
+        for (m = 0; m < LNV_VK_MAX_MIPS; ++m) t->layout[m] = VK_IMAGE_LAYOUT_UNDEFINED;
+        vr = lnv_vk_view_(d, t->image, t->vk_format, 1, &t->rt_view);
+        s->image_count = i + 1u;
+        if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateImageView (swapchain)");
+        if (s->present_sem[i] == VK_NULL_HANDLE) {
+            VkSemaphoreCreateInfo si;
+            LNV_VK_ZERO(si);
+            si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+            vr = d->dt.vkCreateSemaphore(d->device, &si, NULL, &s->present_sem[i]);
+            if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateSemaphore");
+        }
+    }
+    s->extent_w = ci.imageExtent.width;
+    s->extent_h = ci.imageExtent.height;
+    s->needs_recreate = false;
+    s->present_id = 0;
+    return LNV_OK;
+}
+
+static LnvResult lnv_vk_create_surface_(LnvVk_ *d, const LnvNativeSurface *ns, VkSurfaceKHR *out)
+{
+    VkResult vr = VK_ERROR_EXTENSION_NOT_PRESENT;
+    switch (ns->kind) {
+#if defined(VK_USE_PLATFORM_WIN32_KHR)
+    case LNV_NATIVE_SURFACE_WIN32: {
+        VkWin32SurfaceCreateInfoKHR ci;
+        if (d->it.vkCreateWin32SurfaceKHR == NULL) break;
+        LNV_VK_ZERO(ci);
+        ci.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
+        ci.hinstance = ns->display != NULL ? (HINSTANCE)ns->display : GetModuleHandleW(NULL);
+        ci.hwnd = (HWND)ns->window;
+        vr = d->it.vkCreateWin32SurfaceKHR(d->instance, &ci, NULL, out);
+        break;
+    }
+#endif
+#if defined(VK_USE_PLATFORM_ANDROID_KHR)
+    case LNV_NATIVE_SURFACE_ANDROID: {
+        VkAndroidSurfaceCreateInfoKHR ci;
+        if (d->it.vkCreateAndroidSurfaceKHR == NULL) break;
+        LNV_VK_ZERO(ci);
+        ci.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+        ci.window = (struct ANativeWindow *)ns->window;
+        vr = d->it.vkCreateAndroidSurfaceKHR(d->instance, &ci, NULL, out);
+        break;
+    }
+#endif
+#if defined(VK_USE_PLATFORM_WAYLAND_KHR)
+    case LNV_NATIVE_SURFACE_WAYLAND: {
+        VkWaylandSurfaceCreateInfoKHR ci;
+        if (d->it.vkCreateWaylandSurfaceKHR == NULL) break;
+        LNV_VK_ZERO(ci);
+        ci.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR;
+        ci.display = (struct wl_display *)ns->display;
+        ci.surface = (struct wl_surface *)ns->window;
+        vr = d->it.vkCreateWaylandSurfaceKHR(d->instance, &ci, NULL, out);
+        break;
+    }
+#endif
+#if defined(VK_USE_PLATFORM_XLIB_KHR)
+    case LNV_NATIVE_SURFACE_XLIB: {
+        VkXlibSurfaceCreateInfoKHR ci;
+        if (d->it.vkCreateXlibSurfaceKHR == NULL) break;
+        LNV_VK_ZERO(ci);
+        ci.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
+        ci.dpy = (Display *)ns->display;
+        ci.window = (Window)ns->window_id;
+        vr = d->it.vkCreateXlibSurfaceKHR(d->instance, &ci, NULL, out);
+        break;
+    }
+#endif
+    default: break;
+    }
+    if (vr == VK_ERROR_EXTENSION_NOT_PRESENT) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: no surface support for %s windows in this build",
+                                lnv_native_surface_kind_name(ns->kind));
+    }
+    if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "surface creation");
+    return LNV_OK;
+}
+
+static void lnv_vk_swapchain_free_(LnvVk_ *d, LnvVkSwapchain_ *s)
+{
+    uint32_t i;
+    lnv_vk_swapchain_release_images_(d, s);
+    for (i = 0; i < LNV_VK_MAX_SC_IMAGES; ++i) {
+        if (s->present_sem[i] != VK_NULL_HANDLE) d->dt.vkDestroySemaphore(d->device, s->present_sem[i], NULL);
+    }
+    for (i = 0; i < LNV_VK_ACQUIRE_RING; ++i) {
+        if (s->acquire_sem[i] != VK_NULL_HANDLE) d->dt.vkDestroySemaphore(d->device, s->acquire_sem[i], NULL);
+    }
+    if (s->swapchain != VK_NULL_HANDLE) d->dt.vkDestroySwapchainKHR(d->device, s->swapchain, NULL);
+    if (s->surface != VK_NULL_HANDLE) d->it.vkDestroySurfaceKHR(d->instance, s->surface, NULL);
+    lnv_free(d->allocator, s, sizeof(LnvVkSwapchain_), LNV_ALIGNOF(LnvVkSwapchain_));
+}
+
+static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkSwapchain_ *s;
+    VkSurfaceFormatKHR formats[64];
+    VkPresentModeKHR modes[16];
+    uint32_t nf = 64, nm = 16, i;
+    VkBool32 supported = VK_FALSE;
+    VkPresentModeKHR want;
+    bool found = false;
+    LnvResult r;
+    VkResult vr;
+    if (!d->swapchain_ext) return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the device has no VK_KHR_swapchain");
+    s = (LnvVkSwapchain_ *)lnv_alloc(d->allocator, sizeof(LnvVkSwapchain_), LNV_ALIGNOF(LnvVkSwapchain_));
+    if (s == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+    memset(s, 0, sizeof(*s));
+    s->current = UINT32_MAX;
+    s->format = desc->format;
+    s->width = desc->width;
+    s->height = desc->height;
+    r = lnv_vk_create_surface_(d, &desc->surface, &s->surface);
+    if (r != LNV_OK) {
+        lnv_vk_swapchain_free_(d, s);
+        return r;
+    }
+    vr = d->it.vkGetPhysicalDeviceSurfaceSupportKHR(d->phys, d->queue_family, s->surface, &supported);
+    if (vr != VK_SUCCESS || !supported) {
+        lnv_vk_swapchain_free_(d, s);
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the graphics queue cannot present to this surface");
+    }
+    vr = d->it.vkGetPhysicalDeviceSurfaceFormatsKHR(d->phys, s->surface, &nf, formats);
+    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) nf = 0;
+    s->vk_format = lnv_vk_format_(desc->format);
+    for (i = 0; i < nf && !found; ++i) {
+        if (formats[i].format == s->vk_format && formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+            s->color_space = formats[i].colorSpace;
+            found = true;
+        }
+    }
+    if (!found) {
+        lnv_vk_swapchain_free_(d, s);
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the surface cannot present %s",
+                                lnv_vk_format_name_(desc->format));
+    }
+    vr = d->it.vkGetPhysicalDeviceSurfacePresentModesKHR(d->phys, s->surface, &nm, modes);
+    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) nm = 0;
+    want = desc->present_mode == LNV_GPU_PRESENT_MAILBOX     ? VK_PRESENT_MODE_MAILBOX_KHR
+         : desc->present_mode == LNV_GPU_PRESENT_IMMEDIATE ? VK_PRESENT_MODE_IMMEDIATE_KHR
+                                                           : VK_PRESENT_MODE_FIFO_KHR;
+    s->mode = VK_PRESENT_MODE_FIFO_KHR;   /* always available */
+    for (i = 0; i < nm; ++i) {
+        if (modes[i] == want) s->mode = want;
+    }
+    if (s->mode != want) {
+        LNV_LOG_INFOF(d->ctx, "gpu", "Vulkan: the surface does not offer present mode %u; using FIFO",
+                      (unsigned)desc->present_mode);
+    }
+    for (i = 0; i < LNV_VK_ACQUIRE_RING; ++i) {
+        VkSemaphoreCreateInfo si;
+        LNV_VK_ZERO(si);
+        si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        vr = d->dt.vkCreateSemaphore(d->device, &si, NULL, &s->acquire_sem[i]);
+        if (vr != VK_SUCCESS) {
+            lnv_vk_swapchain_free_(d, s);
+            return lnv_vk_fail_(d, vr, "vkCreateSemaphore");
+        }
+    }
+    r = lnv_vk_swapchain_build_(d, s);
+    if (r == LNV_ERR_BUSY) {
+        s->needs_recreate = true;   /* zero-sized now; built on the first acquire with a real size */
+        r = LNV_OK;
+    }
+    if (r != LNV_OK) {
+        lnv_vk_swapchain_free_(d, s);
+        return r;
+    }
+    *out = LNV_VK_NATIVE(s);
+    return LNV_OK;
+}
+
+static void lnv_vk_swapchain_destroy(void *self, LnvGpuNative n)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    (void)d->dt.vkDeviceWaitIdle(d->device);   /* semaphores and images may still be in use by presents */
+    lnv_vk_swapchain_free_(d, LNV_VK_PTR(LnvVkSwapchain_, n));
+}
+
+static LnvResult lnv_vk_swapchain_resize(void *self, LnvGpuNative n, uint32_t width, uint32_t height)
+{
+    LnvVkSwapchain_ *s = LNV_VK_PTR(LnvVkSwapchain_, n);
+    LNV_UNUSED(self);
+    s->width = width;
+    s->height = height;
+    if (width != 0 && height != 0) s->needs_recreate = true;   /* rebuilt at the next acquire */
+    return LNV_OK;
+}
+
+static LnvResult lnv_vk_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNative *out_texture, uint32_t *out_w,
+                                          uint32_t *out_h)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkSwapchain_ *s = LNV_VK_PTR(LnvVkSwapchain_, n);
+    uint32_t attempt, index = 0;
+    if (s->width == 0 || s->height == 0) return LNV_ERR_BUSY;
+    for (attempt = 0; attempt < 2; ++attempt) {
+        VkSemaphore sem;
+        VkResult vr;
+        if (s->needs_recreate || s->swapchain == VK_NULL_HANDLE) {
+            LnvResult r = lnv_vk_swapchain_build_(d, s);
+            if (r != LNV_OK) return r;
+        }
+        if (d->present_wait && s->present_id != 0) {
+            /* Like D3D11's frame-latency wait: start the next frame once the previous one is shown. */
+            vr = d->dt.vkWaitForPresentKHR(d->device, s->swapchain, s->present_id, 1000000000ull);
+            if (vr == VK_ERROR_DEVICE_LOST) return lnv_vk_fail_(d, vr, "vkWaitForPresentKHR");
+        }
+        sem = s->acquire_sem[s->acquire_next % LNV_VK_ACQUIRE_RING];
+        vr = d->dt.vkAcquireNextImageKHR(d->device, s->swapchain, UINT64_MAX, sem, VK_NULL_HANDLE, &index);
+        if (vr == VK_ERROR_OUT_OF_DATE_KHR) {
+            s->needs_recreate = true;
+            continue;
+        }
+        if (vr != VK_SUCCESS && vr != VK_SUBOPTIMAL_KHR) return lnv_vk_fail_(d, vr, "vkAcquireNextImageKHR");
+        if (vr == VK_SUBOPTIMAL_KHR) s->needs_recreate = true;   /* still usable; rebuilt after this frame */
+        s->acquire_next++;
+        s->current = index;
+        s->current_wait = sem;
+        *out_texture = LNV_VK_NATIVE(&s->images[index]);
+        *out_w = s->extent_w;
+        *out_h = s->extent_h;
+        return LNV_OK;
+    }
+    return LNV_ERR_BUSY;
+}
+
+static LnvResult lnv_vk_swapchain_present(void *self, LnvGpuNative n)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkSwapchain_ *s = LNV_VK_PTR(LnvVkSwapchain_, n);
+    LnvVkTexture_ *t;
+    VkPresentInfoKHR pi;
+    VkPresentIdKHR pid;
+    uint64_t id;
+    VkSemaphore wait;
+    LnvResult r;
+    VkResult vr;
+    if (s->current == UINT32_MAX) return LNV_OK;
+    t = &s->images[s->current];
+    r = lnv_vk_frame_enter_(d, d->recording_frame);
+    if (r == LNV_OK) r = lnv_vk_alloc_cb_(d, &d->cb);
+    if (r != LNV_OK) return r;
+    lnv_vk_transition_(d, t, 0, 1, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, false);
+    lnv_vk_flush_barriers_(d);
+    wait = s->current_wait;
+    s->current_wait = VK_NULL_HANDLE;
+    r = lnv_vk_submit_cb_(d, d->cb, &wait, wait != VK_NULL_HANDLE ? 1u : 0u, s->present_sem[s->current]);
+    d->cb = VK_NULL_HANDLE;
+    if (r != LNV_OK) return r;
+    LNV_VK_ZERO(pi);
+    pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    pi.waitSemaphoreCount = 1;
+    pi.pWaitSemaphores = &s->present_sem[s->current];
+    pi.swapchainCount = 1;
+    pi.pSwapchains = &s->swapchain;
+    pi.pImageIndices = &s->current;
+    if (d->present_wait) {
+        id = s->present_id + 1u;
+        LNV_VK_ZERO(pid);
+        pid.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
+        pid.swapchainCount = 1;
+        pid.pPresentIds = &id;
+        pi.pNext = &pid;
+    }
+    vr = d->dt.vkQueuePresentKHR(d->queue, &pi);
+    s->current = UINT32_MAX;
+    if (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR) {
+        if (d->present_wait) s->present_id++;
+        if (vr == VK_SUBOPTIMAL_KHR) s->needs_recreate = true;
+        return LNV_OK;
+    }
+    if (vr == VK_ERROR_OUT_OF_DATE_KHR) {
+        s->needs_recreate = true;
+        return LNV_OK;
+    }
+    return lnv_vk_fail_(d, vr, "vkQueuePresentKHR");
+}
+
+/* ==== Interfaces ================================================================================================ */
+
+static const LnvGpuBackendInterface lnv_vk_iface_ = {
+    sizeof(LnvGpuBackendInterface),
+    LNV_GPU_BACKEND_VULKAN,
+    "vulkan",
+    lnv_vk_destroy,
+    lnv_vk_caps,
+    lnv_vk_buffer_create,
+    lnv_vk_upload_buffer_create,
+    lnv_vk_buffer_destroy,
+    lnv_vk_upload_flush,
+    lnv_vk_buffer_read,
+    lnv_vk_texture_create,
+    lnv_vk_texture_destroy,
+    lnv_vk_sampler_create,
+    lnv_vk_sampler_destroy,
+    lnv_vk_shader_create,
+    lnv_vk_shader_destroy,
+    lnv_vk_pipeline_create,
+    lnv_vk_pipeline_destroy,
+    lnv_vk_set_debug_name,
+    lnv_vk_execute,
+    lnv_vk_end_frame,
+    lnv_vk_completed_frame,
+    lnv_vk_wait_frame,
+    lnv_vk_swapchain_create,
+    lnv_vk_swapchain_destroy,
+    lnv_vk_swapchain_resize,
+    lnv_vk_swapchain_acquire,
+    lnv_vk_swapchain_present,
+};
+
+/* Imported devices: the host reports completion and owns presentation. */
+static const LnvGpuBackendInterface lnv_vk_iface_imported_ = {
+    sizeof(LnvGpuBackendInterface),
+    LNV_GPU_BACKEND_VULKAN,
+    "vulkan",
+    lnv_vk_destroy,
+    lnv_vk_caps,
+    lnv_vk_buffer_create,
+    lnv_vk_upload_buffer_create,
+    lnv_vk_buffer_destroy,
+    lnv_vk_upload_flush,
+    lnv_vk_buffer_read,
+    lnv_vk_texture_create,
+    lnv_vk_texture_destroy,
+    lnv_vk_sampler_create,
+    lnv_vk_sampler_destroy,
+    lnv_vk_shader_create,
+    lnv_vk_shader_destroy,
+    lnv_vk_pipeline_create,
+    lnv_vk_pipeline_destroy,
+    lnv_vk_set_debug_name,
+    lnv_vk_execute,
+    lnv_vk_end_frame,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+};
+
+/* ==== Instance and device creation ================================================================================= */
+
+static VKAPI_ATTR VkBool32 VKAPI_CALL lnv_vk_debug_cb_(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+                                                      VkDebugUtilsMessageTypeFlagsEXT types,
+                                                      const VkDebugUtilsMessengerCallbackDataEXT *data, void *user)
+{
+    LnvContext *ctx = (LnvContext *)user;
+    LNV_UNUSED(types);
+    if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
+        LNV_LOG_ERRORF(ctx, "gpu", "Vulkan validation: %s", data->pMessage != NULL ? data->pMessage : "(no message)");
+    } else {
+        LNV_LOG_WARNF(ctx, "gpu", "Vulkan validation: %s", data->pMessage != NULL ? data->pMessage : "(no message)");
+    }
+    return VK_FALSE;
+}
+
+static bool lnv_vk_has_ext_(const VkExtensionProperties *exts, uint32_t count, const char *name)
+{
+    uint32_t i;
+    for (i = 0; i < count; ++i) {
+        if (strcmp(exts[i].extensionName, name) == 0) return true;
+    }
+    return false;
+}
+
+static LnvResult lnv_vk_create_instance_(LnvVk_ *d, const LnvGpuDeviceDesc *desc)
+{
+    PFN_vkCreateInstance create_instance = (PFN_vkCreateInstance)d->gipa(VK_NULL_HANDLE, "vkCreateInstance");
+    PFN_vkEnumerateInstanceVersion enum_version =
+        (PFN_vkEnumerateInstanceVersion)d->gipa(VK_NULL_HANDLE, "vkEnumerateInstanceVersion");
+    PFN_vkEnumerateInstanceExtensionProperties enum_exts =
+        (PFN_vkEnumerateInstanceExtensionProperties)d->gipa(VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties");
+    PFN_vkEnumerateInstanceLayerProperties enum_layers =
+        (PFN_vkEnumerateInstanceLayerProperties)d->gipa(VK_NULL_HANDLE, "vkEnumerateInstanceLayerProperties");
+    VkExtensionProperties exts[128], layer_exts[64];
+    VkLayerProperties layers[64];
+    uint32_t n_exts = 128, n_layer_exts = 64, n_layers = 64, loader_version = VK_API_VERSION_1_0, i;
+    const char *enabled[8];
+    const char *layer_names[1];
+    uint32_t n_enabled = 0, n_enabled_layers = 0;
+    bool validation = false, debug_utils;
+    VkApplicationInfo app;
+    VkInstanceCreateInfo ci;
+    VkValidationFeaturesEXT vf;
+    VkValidationFeatureEnableEXT vf_enable[1];
+    VkDebugUtilsMessengerCreateInfoEXT mi;
+    VkResult vr;
+    if (create_instance == NULL || enum_exts == NULL) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the loader lacks vkCreateInstance");
+    }
+    if (enum_version != NULL) (void)enum_version(&loader_version);
+    if (loader_version < VK_API_VERSION_1_1) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the loader supports only Vulkan 1.0; 1.1 is required");
+    }
+    vr = enum_exts(NULL, &n_exts, exts);
+    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) n_exts = 0;
+    debug_utils = lnv_vk_has_ext_(exts, n_exts, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    if (lnv_vk_has_ext_(exts, n_exts, VK_KHR_SURFACE_EXTENSION_NAME)) {
+        enabled[n_enabled++] = VK_KHR_SURFACE_EXTENSION_NAME;
+#if defined(VK_USE_PLATFORM_WIN32_KHR)
+        if (lnv_vk_has_ext_(exts, n_exts, VK_KHR_WIN32_SURFACE_EXTENSION_NAME)) enabled[n_enabled++] = VK_KHR_WIN32_SURFACE_EXTENSION_NAME;
+#endif
+#if defined(VK_USE_PLATFORM_ANDROID_KHR)
+        if (lnv_vk_has_ext_(exts, n_exts, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) enabled[n_enabled++] = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
+#endif
+#if defined(VK_USE_PLATFORM_XLIB_KHR)
+        if (lnv_vk_has_ext_(exts, n_exts, VK_KHR_XLIB_SURFACE_EXTENSION_NAME)) enabled[n_enabled++] = VK_KHR_XLIB_SURFACE_EXTENSION_NAME;
+#endif
+#if defined(VK_USE_PLATFORM_WAYLAND_KHR)
+        if (lnv_vk_has_ext_(exts, n_exts, VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME)) enabled[n_enabled++] = VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
+#endif
+    }
+    if (debug_utils) enabled[n_enabled++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+    LNV_VK_ZERO(ci);
+    if (desc->flags & LNV_GPU_DEVICE_DEBUG) {
+        if (enum_layers != NULL) {
+            vr = enum_layers(&n_layers, layers);
+            if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) n_layers = 0;
+            for (i = 0; i < n_layers; ++i) {
+                if (strcmp(layers[i].layerName, "VK_LAYER_KHRONOS_validation") == 0) validation = true;
+            }
+        }
+        if (!validation) {
+            LNV_LOG_WARNF(d->ctx, "gpu", "the Vulkan validation layer (VK_LAYER_KHRONOS_validation) is not installed; "
+                                         "continuing without it");
+        } else {
+            layer_names[n_enabled_layers++] = "VK_LAYER_KHRONOS_validation";
+            vr = enum_exts("VK_LAYER_KHRONOS_validation", &n_layer_exts, layer_exts);
+            if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) n_layer_exts = 0;
+            /* Synchronization validation too (T1-GPU-03 acceptance). */
+            if (lnv_vk_has_ext_(layer_exts, n_layer_exts, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME)) {
+                enabled[n_enabled++] = VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME;
+                vf_enable[0] = VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
+                LNV_VK_ZERO(vf);
+                vf.sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT;
+                vf.enabledValidationFeatureCount = 1;
+                vf.pEnabledValidationFeatures = vf_enable;
+                ci.pNext = &vf;
+            }
+        }
+    }
+    LNV_VK_ZERO(app);
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app.pApplicationName = "Lunivect";
+    app.pEngineName = "Lunivect";
+    app.apiVersion = loader_version >= VK_API_VERSION_1_3 ? VK_API_VERSION_1_3 : VK_API_VERSION_1_1;
+    ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    ci.pApplicationInfo = &app;
+    ci.enabledExtensionCount = n_enabled;
+    ci.ppEnabledExtensionNames = enabled;
+    ci.enabledLayerCount = n_enabled_layers;
+    ci.ppEnabledLayerNames = layer_names;
+    vr = create_instance(&ci, NULL, &d->instance);
+    if (vr != VK_SUCCESS) {
+        d->instance = VK_NULL_HANDLE;
+        return lnv_vk_fail_(d, vr, "vkCreateInstance");
+    }
+    d->api_version = app.apiVersion;
+    lnv_volk_load_tables(d->gipa, d->instance, VK_NULL_HANDLE, &d->it, NULL);
+    d->debug_names = debug_utils;
+    if (validation && debug_utils && d->it.vkCreateDebugUtilsMessengerEXT != NULL) {
+        LNV_VK_ZERO(mi);
+        mi.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+        mi.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+        mi.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT;
+        mi.pfnUserCallback = lnv_vk_debug_cb_;
+        mi.pUserData = d->ctx;
+        vr = d->it.vkCreateDebugUtilsMessengerEXT(d->instance, &mi, NULL, &d->messenger);
+        if (vr != VK_SUCCESS) d->messenger = VK_NULL_HANDLE;
+    }
+    return LNV_OK;
+}
+
+typedef struct LnvVkCandidate_ {
+    VkPhysicalDevice phys;
+    VkPhysicalDeviceProperties props;
+    uint32_t queue_family;
+    bool dynamic_rendering_ext;   /* needs VK_KHR_dynamic_rendering (device below 1.3) */
+    int score;
+} LnvVkCandidate_;
+
+/* Fill `c` if `phys` can run Lunivect; false otherwise. */
+static bool lnv_vk_check_device_(LnvVk_ *d, VkPhysicalDevice phys, LnvVkCandidate_ *c)
+{
+    VkQueueFamilyProperties qf[16];
+    VkExtensionProperties exts[256];
+    uint32_t nq = 16, ne = 256, i;
+    VkPhysicalDeviceFeatures2 f2;
+    VkPhysicalDeviceVulkan13Features f13;
+    VkPhysicalDeviceDynamicRenderingFeaturesKHR fdr;
+    VkResult vr;
+    memset(c, 0, sizeof(*c));
+    c->phys = phys;
+    d->it.vkGetPhysicalDeviceProperties(phys, &c->props);
+    if (c->props.apiVersion < VK_API_VERSION_1_1) return false;
+    d->it.vkGetPhysicalDeviceQueueFamilyProperties(phys, &nq, qf);
+    c->queue_family = UINT32_MAX;
+    for (i = 0; i < nq; ++i) {
+        if (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+            c->queue_family = i;
+            break;
+        }
+    }
+    if (c->queue_family == UINT32_MAX) return false;
+    if (c->props.limits.maxUniformBufferRange < LNV_GPU_MAX_UNIFORM_SIZE) return false;
+    vr = d->it.vkEnumerateDeviceExtensionProperties(phys, NULL, &ne, exts);
+    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) ne = 0;
+    LNV_VK_ZERO(f2);
+    f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    if (c->props.apiVersion >= VK_API_VERSION_1_3 && d->api_version >= VK_API_VERSION_1_3) {
+        LNV_VK_ZERO(f13);
+        f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+        f2.pNext = &f13;
+        d->it.vkGetPhysicalDeviceFeatures2(phys, &f2);
+        return f13.dynamicRendering == VK_TRUE;
+    }
+    if (!lnv_vk_has_ext_(exts, ne, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)) return false;
+    LNV_VK_ZERO(fdr);
+    fdr.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR;
+    f2.pNext = &fdr;
+    d->it.vkGetPhysicalDeviceFeatures2(phys, &f2);
+    c->dynamic_rendering_ext = true;
+    return fdr.dynamicRendering == VK_TRUE;
+}
+
+static LnvResult lnv_vk_pick_device_(LnvVk_ *d, const LnvGpuDeviceDesc *desc, LnvVkCandidate_ *out)
+{
+    VkPhysicalDevice phys[16];
+    uint32_t n = 16, i;
+    bool found = false;
+    VkResult vr = d->it.vkEnumeratePhysicalDevices(d->instance, &n, phys);
+    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) return lnv_vk_fail_(d, vr, "vkEnumeratePhysicalDevices");
+    for (i = 0; i < n; ++i) {
+        LnvVkCandidate_ c;
+        bool cpu;
+        if (!lnv_vk_check_device_(d, phys[i], &c)) continue;
+        cpu = c.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+        if ((desc->flags & LNV_GPU_DEVICE_SOFTWARE) && !cpu) continue;
+        if ((desc->flags & LNV_GPU_DEVICE_REQUIRE_HARDWARE) && cpu) continue;
+        switch (c.props.deviceType) {
+        case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: c.score = (desc->flags & LNV_GPU_DEVICE_PREFER_LOW_POWER) ? 3 : 4; break;
+        case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: c.score = (desc->flags & LNV_GPU_DEVICE_PREFER_LOW_POWER) ? 4 : 3; break;
+        case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: c.score = 2; break;
+        case VK_PHYSICAL_DEVICE_TYPE_CPU: c.score = 0; break;
+        default: c.score = 1; break;
+        }
+        if (!found || c.score > out->score) {
+            *out = c;
+            found = true;
+        }
+    }
+    if (!found) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                (desc->flags & LNV_GPU_DEVICE_SOFTWARE)
+                                    ? "Vulkan: no software device (lavapipe) with Vulkan 1.1 and dynamic rendering"
+                                    : "Vulkan: no device with Vulkan 1.1, dynamic rendering and 64 KiB uniform buffers");
+    }
+    if (out->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU && !(desc->flags & LNV_GPU_DEVICE_SOFTWARE)) {
+        LNV_LOG_WARNF(d->ctx, "gpu", "no usable Vulkan hardware device; using '%s', a software rasterizer", out->props.deviceName);
+    }
+    return LNV_OK;
+}
+
+static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
+{
+    VkExtensionProperties exts[256];
+    uint32_t ne = 256;
+    const char *enabled[8];
+    uint32_t n_enabled = 0;
+    float priority = 1.0f;
+    VkDeviceQueueCreateInfo qi;
+    VkPhysicalDeviceFeatures2 have, want;
+    VkPhysicalDeviceVulkan13Features f13;
+    VkPhysicalDeviceDynamicRenderingFeaturesKHR fdr;
+    VkPhysicalDevicePresentIdFeaturesKHR fpid, fpid_have;
+    VkPhysicalDevicePresentWaitFeaturesKHR fpw, fpw_have;
+    VkDeviceCreateInfo ci;
+    bool core13 = !c->dynamic_rendering_ext;
+    void **tail;
+    VkResult vr;
+    vr = d->it.vkEnumerateDeviceExtensionProperties(c->phys, NULL, &ne, exts);
+    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) ne = 0;
+    d->swapchain_ext = lnv_vk_has_ext_(exts, ne, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    if (d->swapchain_ext) enabled[n_enabled++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    if (c->dynamic_rendering_ext) {
+        enabled[n_enabled++] = VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME;
+        if (lnv_vk_has_ext_(exts, ne, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME)) enabled[n_enabled++] = VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME;
+        if (lnv_vk_has_ext_(exts, ne, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME)) enabled[n_enabled++] = VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME;
+    }
+    /* present wait (optional): VK_KHR_present_id + VK_KHR_present_wait */
+    LNV_VK_ZERO(have);
+    have.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    LNV_VK_ZERO(fpid_have);
+    fpid_have.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+    LNV_VK_ZERO(fpw_have);
+    fpw_have.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR;
+    have.pNext = &fpid_have;
+    fpid_have.pNext = &fpw_have;
+    d->it.vkGetPhysicalDeviceFeatures2(c->phys, &have);
+    d->present_wait = d->swapchain_ext && lnv_vk_has_ext_(exts, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+                      lnv_vk_has_ext_(exts, ne, VK_KHR_PRESENT_WAIT_EXTENSION_NAME) && fpid_have.presentId && fpw_have.presentWait;
+    if (d->present_wait) {
+        enabled[n_enabled++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
+        enabled[n_enabled++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+    }
+    d->anisotropy = have.features.samplerAnisotropy == VK_TRUE;
+    d->independent_blend = have.features.independentBlend == VK_TRUE;
+
+    LNV_VK_ZERO(want);
+    want.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    want.features.samplerAnisotropy = have.features.samplerAnisotropy;
+    want.features.independentBlend = have.features.independentBlend;
+    tail = &want.pNext;
+    if (core13) {
+        LNV_VK_ZERO(f13);
+        f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+        f13.dynamicRendering = VK_TRUE;
+        *tail = &f13;
+        tail = &f13.pNext;
+    } else {
+        LNV_VK_ZERO(fdr);
+        fdr.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR;
+        fdr.dynamicRendering = VK_TRUE;
+        *tail = &fdr;
+        tail = &fdr.pNext;
+    }
+    if (d->present_wait) {
+        LNV_VK_ZERO(fpid);
+        fpid.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+        fpid.presentId = VK_TRUE;
+        LNV_VK_ZERO(fpw);
+        fpw.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR;
+        fpw.presentWait = VK_TRUE;
+        *tail = &fpid;
+        fpid.pNext = &fpw;
+    }
+    LNV_VK_ZERO(qi);
+    qi.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    qi.queueFamilyIndex = c->queue_family;
+    qi.queueCount = 1;
+    qi.pQueuePriorities = &priority;
+    LNV_VK_ZERO(ci);
+    ci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    ci.pNext = &want;
+    ci.queueCreateInfoCount = 1;
+    ci.pQueueCreateInfos = &qi;
+    ci.enabledExtensionCount = n_enabled;
+    ci.ppEnabledExtensionNames = enabled;
+    vr = d->it.vkCreateDevice(c->phys, &ci, NULL, &d->device);
+    if (vr != VK_SUCCESS) {
+        d->device = VK_NULL_HANDLE;
+        return lnv_vk_fail_(d, vr, "vkCreateDevice");
+    }
+    d->phys = c->phys;
+    d->queue_family = c->queue_family;
+    if (c->props.apiVersion < d->api_version) d->api_version = c->props.apiVersion;
+    if (d->api_version > VK_API_VERSION_1_3) d->api_version = VK_API_VERSION_1_3;
+    lnv_volk_load_tables(d->gipa, d->instance, d->device, NULL, &d->dt);
+    d->dt.vkGetDeviceQueue(d->device, c->queue_family, 0, &d->queue);
+    return LNV_OK;
+}
+
+static void lnv_vk_driver_version_(const VkPhysicalDeviceProperties *p, char *out, size_t size)
+{
+    uint32_t v = p->driverVersion;
+    if (p->vendorID == 0x10DEu) {   /* NVIDIA packs 10.8.8.6 bits */
+        (void)snprintf(out, size, "%u.%u.%u.%u", (unsigned)((v >> 22) & 0x3FFu), (unsigned)((v >> 14) & 0xFFu),
+                       (unsigned)((v >> 6) & 0xFFu), (unsigned)(v & 0x3Fu));
+    } else {
+        (void)snprintf(out, size, "%u.%u.%u", (unsigned)VK_API_VERSION_MAJOR(v), (unsigned)VK_API_VERSION_MINOR(v),
+                       (unsigned)VK_API_VERSION_PATCH(v));
+    }
+}
+
+/* Caps, VMA, frame slots: common to created and imported devices. */
+static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
+{
+    VkPhysicalDeviceMemoryProperties mp;
+    VmaVulkanFunctions vf;
+    VmaAllocatorCreateInfo ai;
+    LnvGpuCaps *c = &d->caps;
+    VkSampleCountFlags samples;
+    uint32_t i;
+    VkResult vr;
+    d->it.vkGetPhysicalDeviceProperties(d->phys, &d->props);
+    d->it.vkGetPhysicalDeviceMemoryProperties(d->phys, &mp);
+    if (d->props.limits.minUniformBufferOffsetAlignment > 256u) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: uniform buffer offset alignment %llu exceeds 256",
+                                (unsigned long long)d->props.limits.minUniformBufferOffsetAlignment);
+    }
+    if (d->api_version >= VK_API_VERSION_1_3 && d->dt.vkCmdBeginRendering != NULL) {
+        d->begin_rendering = d->dt.vkCmdBeginRendering;
+        d->end_rendering = d->dt.vkCmdEndRendering;
+    } else {
+        d->begin_rendering = d->dt.vkCmdBeginRenderingKHR;
+        d->end_rendering = d->dt.vkCmdEndRenderingKHR;
+    }
+    if (d->begin_rendering == NULL || d->end_rendering == NULL) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: dynamic rendering commands are not available");
+    }
+    if (d->debug_names && d->it.vkSetDebugUtilsObjectNameEXT == NULL) d->debug_names = false;
+
+    LNV_VK_ZERO(vf);
+    vf.vkGetInstanceProcAddr = d->gipa;
+    vf.vkGetDeviceProcAddr = d->it.vkGetDeviceProcAddr;
+    LNV_VK_ZERO(ai);
+    ai.physicalDevice = d->phys;
+    ai.device = d->device;
+    ai.instance = d->instance;
+    ai.vulkanApiVersion = d->api_version;
+    ai.pVulkanFunctions = &vf;
+    vr = vmaCreateAllocator(&ai, &d->vma);
+    if (vr != VK_SUCCESS) {
+        d->vma = NULL;
+        return lnv_vk_fail_(d, vr, "vmaCreateAllocator");
+    }
+
+    memset(c, 0, sizeof(*c));
+    c->backend = LNV_GPU_BACKEND_VULKAN;
+    c->vendor_id = d->props.vendorID;
+    c->device_id = d->props.deviceID;
+    {   /* bounded copy: deviceName holds up to 255 characters, caps.device_name 127 */
+        const char *end = (const char *)memchr(d->props.deviceName, '\0', sizeof(d->props.deviceName));
+        size_t len = end != NULL ? (size_t)(end - d->props.deviceName) : sizeof(d->props.deviceName);
+        if (len >= sizeof(c->device_name)) len = sizeof(c->device_name) - 1u;
+        memcpy(c->device_name, d->props.deviceName, len);
+        c->device_name[len] = '\0';
+    }
+    lnv_vk_driver_version_(&d->props, c->driver_version, sizeof(c->driver_version));
+    c->shader_format = LNV_GPU_SHADER_SPIRV;
+    c->max_texture_2d = d->props.limits.maxImageDimension2D < LNV_GPU_TEXTURE_SIZE_LIMIT ? d->props.limits.maxImageDimension2D
+                                                                                         : LNV_GPU_TEXTURE_SIZE_LIMIT;
+    c->max_texture_array_layers = d->props.limits.maxImageArrayLayers;
+    samples = d->props.limits.framebufferColorSampleCounts;
+    c->max_msaa_samples = 1;
+    for (i = 1; i <= 64u; i <<= 1) {
+        if (samples & i) c->max_msaa_samples = i;
+    }
+    c->uniform_offset_alignment = (uint32_t)d->props.limits.minUniformBufferOffsetAlignment;
+    if (c->uniform_offset_alignment == 0) c->uniform_offset_alignment = 1;
+    c->present_modes = 1u << LNV_GPU_PRESENT_FIFO;
+    if (d->swapchain_ext) {
+        /* Availability depends on the surface; an unavailable mode falls back to FIFO (logged). */
+        c->present_modes |= (1u << LNV_GPU_PRESENT_MAILBOX) | (1u << LNV_GPU_PRESENT_IMMEDIATE);
+    }
+    c->software = d->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+    c->compute = true;
+    c->storage_textures = true;
+    c->timestamp_queries = d->props.limits.timestampComputeAndGraphics == VK_TRUE;
+    {
+        VkPhysicalDeviceFeatures f;
+        d->it.vkGetPhysicalDeviceFeatures(d->phys, &f);
+        c->bc_compression = f.textureCompressionBC == VK_TRUE;
+        c->astc_compression = f.textureCompressionASTC_LDR == VK_TRUE;
+    }
+    c->present_wait = d->present_wait;
+    for (i = 0; i < mp.memoryHeapCount; ++i) {
+        if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) c->dedicated_video_memory += mp.memoryHeaps[i].size;
+        else c->shared_system_memory += mp.memoryHeaps[i].size;
+    }
+
+    for (i = 0; i < d->fif; ++i) {
+        LnvVkFrame_ *f = &d->frames[i];
+        if (d->imported) continue;
+        {
+            VkFenceCreateInfo fi;
+            VkCommandPoolCreateInfo pi;
+            LNV_VK_ZERO(fi);
+            fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            vr = d->dt.vkCreateFence(d->device, &fi, NULL, &f->fence);
+            if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateFence");
+            LNV_VK_ZERO(pi);
+            pi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+            pi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+            pi.queueFamilyIndex = d->queue_family;
+            vr = d->dt.vkCreateCommandPool(d->device, &pi, NULL, &f->cmd_pool);
+            if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateCommandPool");
+        }
+    }
+    d->recording_frame = 1;
+    return LNV_OK;
+}
+
+static LnvVk_ *lnv_vk_new_(LnvContext *ctx, const LnvGpuDeviceDesc *desc)
+{
+    const LnvAllocator *a = lnv_context_allocator(ctx);
+    LnvVk_ *d = (LnvVk_ *)lnv_alloc(a, sizeof(LnvVk_), LNV_ALIGNOF(LnvVk_));
+    if (d == NULL) return NULL;
+    memset(d, 0, sizeof(*d));
+    d->ctx = ctx;
+    d->allocator = a;
+    d->fif = desc->frames_in_flight != 0 ? desc->frames_in_flight : 2u;
+    if (d->fif > LNV_GPU_MAX_FRAMES_IN_FLIGHT) d->fif = LNV_GPU_MAX_FRAMES_IN_FLIGHT;
+    return d;
+}
+
+LnvResult lnv_gpu_vulkan_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const struct LnvGpuVulkanImport *import,
+                                         const LnvGpuBackendInterface **out_iface, void **out_self)
+{
+    LnvVk_ *d;
+    LnvResult r = LNV_OK;
+    *out_iface = NULL;
+    *out_self = NULL;
+    d = lnv_vk_new_(ctx, desc);
+    if (d == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+    if (import != NULL) {
+        uint32_t i;
+        d->imported = true;
+        d->gipa = import->get_instance_proc_addr;
+        d->instance = import->instance;
+        d->phys = import->physical_device;
+        d->device = import->device;
+        d->queue_family = import->queue_family;
+        d->api_version = import->api_version;
+        lnv_volk_load_tables(d->gipa, d->instance, d->device, &d->it, &d->dt);
+        {
+            VkPhysicalDeviceProperties p;
+            d->it.vkGetPhysicalDeviceProperties(d->phys, &p);
+            if (p.apiVersion < d->api_version) d->api_version = p.apiVersion;
+        }
+        if (d->api_version < VK_API_VERSION_1_3) {
+            bool ext = false;
+            for (i = 0; i < import->enabled_device_extension_count; ++i) {
+                ext = ext || strcmp(import->enabled_device_extensions[i], VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME) == 0;
+            }
+            if (!ext) {
+                r = lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                     "lnv_gpu_device_import_vulkan: below Vulkan 1.3 the host must enable VK_KHR_dynamic_rendering");
+            }
+        }
+        d->anisotropy = (import->flags & LNV_GPU_VULKAN_IMPORT_SAMPLER_ANISOTROPY) != 0;
+        d->independent_blend = (import->flags & LNV_GPU_VULKAN_IMPORT_INDEPENDENT_BLEND) != 0;
+        d->debug_names = false;   /* the host may not have enabled VK_EXT_debug_utils */
+    } else {
+        LnvVkCandidate_ cand;
+        if (lnv_volk_load_loader(&d->gipa) != VK_SUCCESS || d->gipa == NULL) {
+            r = lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "Vulkan: no Vulkan loader on this system");
+        }
+        if (r == LNV_OK) r = lnv_vk_create_instance_(d, desc);
+        if (r == LNV_OK) r = lnv_vk_pick_device_(d, desc, &cand);
+        if (r == LNV_OK) r = lnv_vk_create_device_(d, &cand);
+    }
+    if (r == LNV_OK) r = lnv_vk_finish_init_(d);
+    if (r != LNV_OK) {
+        lnv_vk_destroy(d);
+        return r;
+    }
+    *out_iface = d->imported ? &lnv_vk_iface_imported_ : &lnv_vk_iface_;
+    *out_self = d;
+    return LNV_OK;
+}
+
+/* ==== Public Vulkan functions =================================================================================== */
+
+LnvResult lnv_gpu_device_import_vulkan(LnvContext *ctx, const LnvGpuVulkanImport *import, const LnvGpuDeviceDesc *desc,
+                                       LnvGpuDevice **out_device)
+{
+    static const char fn[] = "lnv_gpu_device_import_vulkan";
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    const LnvGpuBackendInterface *iface = NULL;
+    void *self = NULL;
+    LnvResult r;
+    LNV_VERIFY_ARG(out_device != NULL);
+    *out_device = NULL;
+    LNV_VERIFY_ARG(ctx != NULL && import != NULL);
+    if (!LNV_DESC_HAS(import, LnvGpuVulkanImport, flags) || import->get_instance_proc_addr == NULL ||
+        import->instance == VK_NULL_HANDLE || import->physical_device == VK_NULL_HANDLE || import->device == VK_NULL_HANDLE) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "%s: need size, get_instance_proc_addr, instance, physical_device and device", fn);
+    }
+    if (import->flags & ~(uint32_t)(LNV_GPU_VULKAN_IMPORT_DYNAMIC_RENDERING | LNV_GPU_VULKAN_IMPORT_SAMPLER_ANISOTROPY |
+                                    LNV_GPU_VULKAN_IMPORT_INDEPENDENT_BLEND)) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: unknown flags 0x%x", fn, (unsigned)import->flags);
+    }
+    if (import->enabled_device_extension_count != 0 && import->enabled_device_extensions == NULL) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: enabled_device_extensions is NULL", fn);
+    }
+    if (import->api_version < VK_API_VERSION_1_1) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "%s: Vulkan 1.1 or later is required", fn);
+    }
+    if (!(import->flags & LNV_GPU_VULKAN_IMPORT_DYNAMIC_RENDERING)) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                "%s: the host must enable dynamic rendering and say so with LNV_GPU_VULKAN_IMPORT_DYNAMIC_RENDERING",
+                                fn);
+    }
+    if (desc != NULL) {
+        if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, frames_in_flight)) dd.frames_in_flight = desc->frames_in_flight;
+        if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, upload_ring_size)) dd.upload_ring_size = desc->upload_ring_size;
+    }
+    if (dd.frames_in_flight > LNV_GPU_MAX_FRAMES_IN_FLIGHT) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: frames_in_flight %u is above %u", fn,
+                                (unsigned)dd.frames_in_flight, (unsigned)LNV_GPU_MAX_FRAMES_IN_FLIGHT);
+    }
+    if (lnv_context_check_thread(ctx) != LNV_OK) {
+        return lnv_context_fail(ctx, LNV_ERR_WRONG_THREAD, "%s: not the context's owner thread", fn);
+    }
+    r = lnv_gpu_vulkan_backend_create_(ctx, &dd, import, &iface, &self);
+    if (r != LNV_OK) return r;
+    r = lnv_gpu_device_create_custom(ctx, &dd, iface, self, out_device);
+    if (r != LNV_OK) iface->destroy(self);
+    return r;
+}
+
+LnvResult lnv_gpu_vulkan_set_command_buffer(LnvGpuDevice *device, VkCommandBuffer command_buffer)
+{
+    LnvVk_ *d = (LnvVk_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_VULKAN);
+    LnvResult r;
+    if (d == NULL || !d->imported || command_buffer == VK_NULL_HANDLE) {
+        if (device == NULL) return LNV_ERR_INVALID_ARGUMENT;
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                             "lnv_gpu_vulkan_set_command_buffer: needs a command buffer and an imported Vulkan device");
+    }
+    r = lnv_gpu_enter_(device, "lnv_gpu_vulkan_set_command_buffer");
+    if (r != LNV_OK) return r;
+    if (!device->in_frame) {
+        return lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "lnv_gpu_vulkan_set_command_buffer: no open frame");
+    }
+    d->external_cb = command_buffer;
+    d->external_frame = device->frame;
+    return LNV_OK;
+}
+
+LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkanImageImport *import, LnvGpuTexture *out_texture)
+{
+    static const char fn[] = "lnv_gpu_texture_import_vulkan";
+    LnvVk_ *d;
+    LnvVkTexture_ *t;
+    const LnvGpuFormatInfo *info;
+    LnvGpuTextureDesc desc;
+    const char *missing;
+    uint32_t mips, m;
+    LnvResult r;
+    LNV_VERIFY_ARG(out_texture != NULL);
+    out_texture->id = 0;
+    LNV_VERIFY_ARG(device != NULL && import != NULL);
+    r = lnv_gpu_enter_(device, fn);
+    if (r != LNV_OK) return r;
+    d = (LnvVk_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_VULKAN);
+    if (d == NULL) return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: not a Vulkan device", fn);
+    if (!LNV_DESC_HAS(import, LnvGpuVulkanImageImport, debug_name) || import->image == VK_NULL_HANDLE) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: need size and image", fn);
+    }
+    info = lnv_gpu_format_info(import->format);
+    if (info == NULL) return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: unknown format %u", fn, (unsigned)import->format);
+    mips = import->mip_levels != 0 ? import->mip_levels : 1u;
+    if (import->width == 0 || import->height == 0 || import->width > d->caps.max_texture_2d ||
+        import->height > d->caps.max_texture_2d || mips > LNV_VK_MAX_MIPS) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: size %ux%u or %u mip levels out of range", fn,
+                             (unsigned)import->width, (unsigned)import->height, (unsigned)mips);
+    }
+    if (import->usage == 0 || (import->usage & ~(uint32_t)(LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_RENDER_TARGET |
+                                                           LNV_GPU_TEXTURE_COPY_SRC | LNV_GPU_TEXTURE_COPY_DST))) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: usage must be SAMPLED, RENDER_TARGET, COPY_SRC or COPY_DST", fn);
+    }
+    if ((import->usage & LNV_GPU_TEXTURE_RENDER_TARGET) && !info->renderable) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: %s cannot be a render target", fn, info->name);
+    }
+    if (import->final_layout == VK_IMAGE_LAYOUT_UNDEFINED || import->final_layout == VK_IMAGE_LAYOUT_PREINITIALIZED) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: final_layout cannot be UNDEFINED or PREINITIALIZED", fn);
+    }
+    missing = lnv_vk_missing_feature_(d, lnv_vk_format_(import->format), import->usage);
+    if (missing[0] != '\0') {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: this device does not support %s %s images", fn, missing, info->name);
+    }
+    t = (LnvVkTexture_ *)lnv_vk_alloc_(d, sizeof(LnvVkTexture_));
+    if (t == NULL) return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+    memset(t, 0, sizeof(*t));
+    t->kind = LNV_VK_TEX_IMPORTED;
+    t->image = import->image;
+    t->vk_format = lnv_vk_format_(import->format);
+    t->format = import->format;
+    t->width = import->width;
+    t->height = import->height;
+    t->mips = mips;
+    t->import_initial = import->initial_layout;
+    t->import_final = import->final_layout;
+    for (m = 0; m < LNV_VK_MAX_MIPS; ++m) t->layout[m] = import->initial_layout;
+    lnv_gpu_backend_begin_(device);
+    r = lnv_vk_texture_views_(d, t, import->usage);
+    if (r != LNV_OK) {
+        lnv_vk_texture_free_(d, t);
+        return lnv_gpu_backend_result_(device, r, fn);
+    }
+    memset(&desc, 0, sizeof(desc));
+    desc.size = (uint32_t)sizeof(desc);
+    desc.format = import->format;
+    desc.width = import->width;
+    desc.height = import->height;
+    desc.mip_levels = mips;
+    desc.sample_count = 1;
+    desc.usage = import->usage;
+    desc.debug_name = import->debug_name;
+    r = lnv_gpu_texture_adopt_(device, &desc, LNV_VK_NATIVE(t), out_texture);
+    if (r != LNV_OK) lnv_vk_texture_free_(d, t);
+    return r;
+}
+
+static const LnvVk_ *lnv_vk_of_(const LnvGpuDevice *device)
+{
+    return (const LnvVk_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_VULKAN);
+}
+
+VkInstance lnv_gpu_vulkan_instance(const LnvGpuDevice *device)
+{
+    const LnvVk_ *d = lnv_vk_of_(device);
+    return d != NULL ? d->instance : VK_NULL_HANDLE;
+}
+
+VkPhysicalDevice lnv_gpu_vulkan_physical_device(const LnvGpuDevice *device)
+{
+    const LnvVk_ *d = lnv_vk_of_(device);
+    return d != NULL ? d->phys : VK_NULL_HANDLE;
+}
+
+VkDevice lnv_gpu_vulkan_device(const LnvGpuDevice *device)
+{
+    const LnvVk_ *d = lnv_vk_of_(device);
+    return d != NULL ? d->device : VK_NULL_HANDLE;
+}
+
+uint32_t lnv_gpu_vulkan_queue_family(const LnvGpuDevice *device)
+{
+    const LnvVk_ *d = lnv_vk_of_(device);
+    return d != NULL ? d->queue_family : UINT32_MAX;
+}

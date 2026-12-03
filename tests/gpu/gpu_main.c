@@ -1,5 +1,5 @@
 /*
- * Lunivect - GPU common layer tests entry point.
+ * Lunivect - GPU tests entry point (common layer, and the built-in backends compiled in).
  * Usage: lnv_gpu_tests [--list] [prefix ...]
  * SPDX-License-Identifier: MIT
  */
@@ -9,6 +9,11 @@ LNV_DECLARE_SUITE(gpu_validate)
 LNV_DECLARE_SUITE(gpu_frames)
 #if defined(LNV_TEST_D3D11)
 LNV_DECLARE_SUITE(gpu_d3d11)
+LNV_DECLARE_SUITE(gpu_render_d3d11)
+#endif
+#if defined(LNV_TEST_VULKAN)
+LNV_DECLARE_SUITE(gpu_vulkan)
+LNV_DECLARE_SUITE(gpu_render_vulkan)
 #endif
 
 static const LnvTestSuiteRef g_suites[] = {
@@ -16,6 +21,11 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(gpu_frames),
 #if defined(LNV_TEST_D3D11)
     LNV_SUITE_REF(gpu_d3d11),
+    LNV_SUITE_REF(gpu_render_d3d11),
+#endif
+#if defined(LNV_TEST_VULKAN)
+    LNV_SUITE_REF(gpu_vulkan),
+    LNV_SUITE_REF(gpu_render_vulkan),
 #endif
 };
 

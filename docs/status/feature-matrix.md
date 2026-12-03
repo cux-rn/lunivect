@@ -42,7 +42,11 @@
 | GPU | D3D11 导入宿主设备（Embedded）与宿主管线状态保存/恢复 | done (CI)（`gpu.d3d11.embed_state`） | 1 |
 | GPU | D3D11：低功耗适配器选择、`IMMEDIATE`（tearing）与 `FIFO` 呈现模式 | implemented (untested)：测试只用了 `MAILBOX` 与默认适配器 | 1 |
 | GPU | D3D11 导入宿主纹理（`lnv_gpu_texture_import_d3d11`） | not started | 1 |
-| GPU | Vulkan 后端 | not started（T1-GPU-03） | 1 |
+| GPU | Vulkan 后端 T1-GPU-03：实例/设备创建（硬件优先，`SOFTWARE` 选 lavapipe）、VMA 内存、缓冲/纹理/采样器/SPIR-V 着色器/管线、动态渲染、每帧描述符池、按 mip 跟踪布局与批量屏障、上传与回读、每帧 fence、调试名、验证层与同步验证 | implemented（本机：Windows 四种配置下 lavapipe 加验证层（含同步验证）零消息，RTX 4070 上同样通过；Golden 7 个场景与 D3D11 一致；待本 PR 的 Linux CI） | 1 |
+| GPU | Vulkan 交换链：Win32 surface、MAILBOX/IMMEDIATE 不可用时退回 FIFO、`present_wait`、尺寸跟随 surface、最小化 | implemented（Win32 在 lavapipe 与 RTX 4070 上测试）；Xlib、Wayland、Android surface implemented (untested)，XCB not started（KI-021） | 1 |
+| GPU | Vulkan 嵌入：导入宿主设备、录制到宿主命令缓冲、宿主报告完成、导入宿主图像（`lnv_gpu_texture_import_vulkan`） | implemented（`gpu.vulkan.embed_vulkan`，验证层零消息） | 1 |
+| GPU | Vulkan 设备丢失后重建 | not started（RHI §9：Phase 2；目前只把 `VK_ERROR_DEVICE_LOST` 报告为设备丢失） | 2 |
+| GPU | Vulkan 1.1/1.2 设备（`VK_KHR_dynamic_rendering` 路径） | implemented (untested)：测试设备都是 1.3 以上（KI-021） | 1 |
 | GPU | 设备丢失后重建资源 | not started：D3D11 只做了检测（`LNV_ERR_DEVICE_LOST`），没有强制移除的测试 | 1 |
 | GPU | 着色器工具 `tools/shaderc`：HLSL → DXBC（fxc）、DXBC 反射（RDEF/ISGN）→ 带 `slot` 的绑定声明、`TEXCOORD<location>` 规则、确定性生成头文件、Windows CI 重新生成比对 | done（PR #5，CI） | 1 |
 | GPU | 着色器工具：SPIR-V 1.3（DXC 1.9.2609）与 MSL 2.1（SPIRV-Cross）输出；编译器版本锁定与安装脚本 `fetch_toolchain.py`；DXC 与 FXC 寄存器互相核对；改写 set/binding；cbuffer 偏移、顶点输入位置号、跨阶段位置号检查 | done（PR #6，CI）：Windows 重新生成并比对；Linux 上 spirv-val 校验 SPIR-V；macOS 上 Metal 编译器（Xcode 26.6）编译 MSL，该任务只在着色器相关路径变化时运行。**未在 Vulkan 驱动或 Metal 设备上运行**（KI-019） | 1 / 2 |

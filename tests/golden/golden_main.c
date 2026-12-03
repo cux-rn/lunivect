@@ -7,10 +7,22 @@
  */
 #include "lnv_test.h"
 
+LNV_DECLARE_SUITE(golden_common)
+#if defined(LNV_GOLDEN_D3D11)
 LNV_DECLARE_SUITE(golden_d3d11)
+#endif
+#if defined(LNV_GOLDEN_VULKAN)
+LNV_DECLARE_SUITE(golden_vulkan)
+#endif
 
 static const LnvTestSuiteRef g_suites[] = {
+    LNV_SUITE_REF(golden_common),
+#if defined(LNV_GOLDEN_D3D11)
     LNV_SUITE_REF(golden_d3d11),
+#endif
+#if defined(LNV_GOLDEN_VULKAN)
+    LNV_SUITE_REF(golden_vulkan),
+#endif
 };
 
 int main(int argc, char **argv)

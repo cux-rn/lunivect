@@ -44,6 +44,10 @@ add_test(NAME cpp.headers COMMAND lnv_header_cpp)
 if(TARGET Lunivect::GPU)
     add_library(lnv_all_cpp_unity OBJECT cpp/all_unity.cpp)
     target_include_directories(lnv_all_cpp_unity PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    if(LNV_GPU_VULKAN)
+        target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_VULKAN=1)
+        target_link_libraries(lnv_all_cpp_unity PRIVATE lnv_vma)   # include paths and volk/VMA settings
+    endif()
     lnv_apply_defaults(lnv_all_cpp_unity)
 
     add_executable(lnv_gpu_tests
@@ -58,15 +62,29 @@ if(TARGET Lunivect::GPU)
         target_compile_definitions(lnv_gpu_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
     set(_lnv_gpu_suites validate frames)
+    if(LNV_GPU_D3D11 OR LNV_GPU_VULKAN)
+        # Rendering tests shared by the backends (render_fx.h describes the environment switches).
+        target_sources(lnv_gpu_tests PRIVATE gpu/render_fx.c gpu/test_render.c)
+    endif()
     if(LNV_GPU_D3D11)
-        # Real rendering on WARP; shaders compiled at test time with d3dcompiler_47.dll.
+        # Real rendering on WARP.
         target_sources(lnv_gpu_tests PRIVATE gpu/test_d3d11.c)
         target_compile_definitions(lnv_gpu_tests PRIVATE LNV_TEST_D3D11=1)
         target_link_libraries(lnv_gpu_tests PRIVATE user32)
         list(APPEND _lnv_gpu_suites d3d11)
     endif()
+    if(LNV_GPU_VULKAN)
+        # Real rendering on lavapipe by default; the embed test also plays a Vulkan host (volk).
+        target_sources(lnv_gpu_tests PRIVATE gpu/test_vulkan.c)
+        target_compile_definitions(lnv_gpu_tests PRIVATE LNV_TEST_VULKAN=1)
+        target_link_libraries(lnv_gpu_tests PRIVATE lnv_volk)
+        if(WIN32)
+            target_link_libraries(lnv_gpu_tests PRIVATE user32)
+        endif()
+        list(APPEND _lnv_gpu_suites vulkan)
+    endif()
     # Golden images (T1-GPU-05): one reference set per backend under golden/ref/<backend>/.
-    if(LNV_GPU_D3D11)
+    if(LNV_GPU_D3D11 OR LNV_GPU_VULKAN)
         add_executable(lnv_golden_tests
             golden/golden_main.c
             golden/golden.c
@@ -78,9 +96,20 @@ if(TARGET Lunivect::GPU)
             _CRT_SECURE_NO_WARNINGS
             LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
             LNV_GOLDEN_OUT_DIR="${CMAKE_BINARY_DIR}/golden-out")
+        if(NOT WIN32)
+            target_link_libraries(lnv_golden_tests PRIVATE m)
+        endif()
         lnv_apply_defaults(lnv_golden_tests)
-        add_test(NAME golden.d3d11 COMMAND lnv_golden_tests golden.)
-        set_tests_properties(golden.d3d11 PROPERTIES TIMEOUT 300 LABELS "golden")
+        add_test(NAME golden.common COMMAND lnv_golden_tests golden.compare_rule)
+        set_tests_properties(golden.common PROPERTIES TIMEOUT 60 LABELS "golden")
+        foreach(_lnv_backend d3d11 vulkan)
+            string(TOUPPER ${_lnv_backend} _lnv_upper)
+            if(LNV_GPU_${_lnv_upper})
+                target_compile_definitions(lnv_golden_tests PRIVATE LNV_GOLDEN_${_lnv_upper}=1)
+                add_test(NAME golden.${_lnv_backend} COMMAND lnv_golden_tests golden.${_lnv_backend}.)
+                set_tests_properties(golden.${_lnv_backend} PROPERTIES TIMEOUT 300 LABELS "golden")
+            endif()
+        endforeach()
     endif()
 
     foreach(suite ${_lnv_gpu_suites})

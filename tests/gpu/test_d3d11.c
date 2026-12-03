@@ -1,14 +1,10 @@
 /*
- * Tests: Direct3D 11 backend (T1-GPU-02), rendering on WARP and reading pixels back.
+ * Tests: Direct3D 11 specifics (T1-GPU-02): device and adapter selection, swapchains, and embedding
+ * into a host's device and context. The rendering tests shared with the other backends are in
+ * test_render.c (gpu.d3d11.<name>); render_fx.h describes the fixture and its environment switches.
  * SPDX-License-Identifier: MIT
- *
- * Shaders come from tests/gpu/shaders/basic.hlsl, compiled by tools/shaderc into the committed
- * header shaders/generated/basic.h (bytecode plus reflected bindings). When the D3D11 debug layer
- * is installed ("Graphics Tools"), every test also requires it to report no warning or error.
  */
-#include "lnv_test.h"
-#include "lunivect/core.h"
-#include "lunivect/gpu.h"
+#include "render_fx.h"
 #include "lunivect/gpu_d3d11.h"
 #include "shaders/generated/basic.h"
 
@@ -18,263 +14,18 @@
 #endif
 #include <windows.h>
 #include <d3d11_1.h>
-#include <d3d11sdklayers.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* ---- fixture -------------------------------------------------------------------------------------- */
-
-typedef struct DLog {
-    int warnings;
-    char last[512];
-} DLog;
-
-static void dlog_write(void *user, const LnvLogRecord *rec)
-{
-    DLog *l = (DLog *)user;
-    l->warnings++;
-    (void)snprintf(l->last, sizeof(l->last), "%s", rec->message);
-}
-
-typedef struct DFx {
-    LnvContext *ctx;
-    LnvLogSink sink;
-    DLog log;
-    LnvGpuDevice *dev;
-    LnvGpuShader vs_h, ps_color_h, ps_tex_h;
-    LnvGpuPipeline color, color_blend, tex;
-    LnvGpuSampler nearest;
-    LnvGpuTexture rt;
-    LnvGpuBuffer rb;
-} DFx;
-
-static const LnvGpuVertexBufferLayout k_vb_layout = {16, LNV_GPU_STEP_VERTEX};
-static const LnvGpuVertexAttribute k_attrs[] = {{0, LNV_GPU_VERTEX_FLOAT2, 0, 0}, {1, LNV_GPU_VERTEX_FLOAT2, 8, 0}};
-
-typedef bool (*ShaderFn)(LnvGpuShaderFormat format, LnvGpuShaderDesc *out);
-
-static LnvGpuShader dfx_shader(DFx *f, ShaderFn fn)
-{
-    LnvGpuShaderDesc d;
-    LnvGpuShader s = {0};
-    if (fn(LNV_GPU_SHADER_DXBC, &d)) (void)lnv_gpu_shader_create(f->dev, &d, &s);
-    return s;
-}
-
-static LnvGpuPipeline dfx_pipeline(DFx *f, LnvGpuShader fs, bool blend)
-{
-    LnvGpuPipelineDesc d;
-    LnvGpuColorTarget t;
-    LnvGpuPipeline p = {0};
-    memset(&d, 0, sizeof(d));
-    memset(&t, 0, sizeof(t));
-    t.format = LNV_GPU_FORMAT_RGBA8_UNORM;
-    if (blend) {
-        t.blend.enabled = true;
-        t.blend.src_color = LNV_GPU_BLEND_SRC_ALPHA;
-        t.blend.dst_color = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
-        t.blend.src_alpha = LNV_GPU_BLEND_ONE;
-        t.blend.dst_alpha = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
-    }
-    d.size = (uint32_t)sizeof(d);
-    d.vertex_shader = f->vs_h;
-    d.fragment_shader = fs;
-    d.vertex_buffers = &k_vb_layout;
-    d.vertex_buffer_count = 1;
-    d.attributes = k_attrs;
-    d.attribute_count = 2;
-    d.color_targets = &t;
-    d.color_target_count = 1;
-    d.debug_name = blend ? "blend" : "solid";
-    (void)lnv_gpu_pipeline_create(f->dev, &d, &p);
-    return p;
-}
-
-/* Create the standard objects; `import` NULL = create a WARP device (debug layer when installed). */
-static bool dfx_setup(DFx *f)
-{
-    LnvGpuTextureDesc td;
-    LnvGpuSamplerDesc sd;
-    LnvGpuBufferDesc bd;
-    f->vs_h = dfx_shader(f, lnv_shader_basic_vs_main);
-    f->ps_color_h = dfx_shader(f, lnv_shader_basic_ps_color);
-    f->ps_tex_h = dfx_shader(f, lnv_shader_basic_ps_tex);
-    f->color = dfx_pipeline(f, f->ps_color_h, false);
-    f->color_blend = dfx_pipeline(f, f->ps_color_h, true);
-    f->tex = dfx_pipeline(f, f->ps_tex_h, false);
-    memset(&sd, 0, sizeof(sd));
-    sd.size = (uint32_t)sizeof(sd);
-    sd.debug_name = "nearest";
-    (void)lnv_gpu_sampler_create(f->dev, &sd, &f->nearest);
-    memset(&td, 0, sizeof(td));
-    td.size = (uint32_t)sizeof(td);
-    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
-    td.width = 64;
-    td.height = 64;
-    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
-    td.debug_name = "rt";
-    (void)lnv_gpu_texture_create(f->dev, &td, NULL, &f->rt);
-    memset(&bd, 0, sizeof(bd));
-    bd.size = (uint32_t)sizeof(bd);
-    bd.byte_size = 256u * 64u;
-    bd.usage = LNV_GPU_BUFFER_COPY_DST;
-    bd.memory = LNV_GPU_MEMORY_READBACK;
-    bd.debug_name = "readback";
-    (void)lnv_gpu_buffer_create(f->dev, &bd, NULL, &f->rb);
-    return f->vs_h.id && f->ps_color_h.id && f->ps_tex_h.id && f->color.id && f->color_blend.id && f->tex.id &&
-           f->nearest.id && f->rt.id && f->rb.id;
-}
-
-static bool dfx_init(DFx *f)
-{
-    LnvContextDesc cd = lnv_context_desc_default();
-    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
-    memset(f, 0, sizeof(*f));
-    f->sink.write = dlog_write;
-    f->sink.user = &f->log;
-    f->sink.min_level = LNV_LOG_WARN;
-    cd.log = &f->sink;
-    cd.flags = LNV_CONTEXT_CHECK_THREAD;
-    if (lnv_context_create(&cd, &f->ctx) != LNV_OK) return false;
-    dd.backend = LNV_GPU_BACKEND_D3D11;
-    dd.flags = LNV_GPU_DEVICE_SOFTWARE | LNV_GPU_DEVICE_DEBUG;
-    {   /* LNV_TEST_D3D11_HARDWARE=1 runs the same tests on the default hardware adapter */
-        char buf[8];
-        if (GetEnvironmentVariableA("LNV_TEST_D3D11_HARDWARE", buf, sizeof(buf)) > 0 && buf[0] == '1') {
-            dd.flags = LNV_GPU_DEVICE_REQUIRE_HARDWARE | LNV_GPU_DEVICE_DEBUG;
-        }
-    }
-    if (lnv_gpu_device_create(f->ctx, &dd, &f->dev) != LNV_OK) {
-        fprintf(stderr, "  device: %s\n", lnv_context_last_error(f->ctx));
-        return false;
-    }
-    return dfx_setup(f);
-}
-
-/* Fails the test for every warning or error the D3D11 debug layer stored (if it is active). */
-static void check_debug_layer(LnvGpuDevice *dev, int line)
-{
-    ID3D11Device *d3d = lnv_gpu_d3d11_device(dev);
-    ID3D11InfoQueue *q = NULL;
-    UINT64 i, n;
-    if (d3d == NULL || FAILED(ID3D11Device_QueryInterface(d3d, &IID_ID3D11InfoQueue, (void **)&q))) return;
-    n = ID3D11InfoQueue_GetNumStoredMessages(q);
-    for (i = 0; i < n; ++i) {
-        SIZE_T len = 0;
-        D3D11_MESSAGE *m;
-        (void)ID3D11InfoQueue_GetMessage(q, i, NULL, &len);
-        m = (D3D11_MESSAGE *)malloc(len);
-        if (m == NULL) break;
-        if (SUCCEEDED(ID3D11InfoQueue_GetMessage(q, i, m, &len)) && m->Severity <= D3D11_MESSAGE_SEVERITY_WARNING) {
-            lnv_test_failf(__FILE__, line, "D3D11 debug layer: %.*s", (int)m->DescriptionByteLength, m->pDescription);
-        }
-        free(m);
-    }
-    ID3D11InfoQueue_ClearStoredMessages(q);
-    ID3D11InfoQueue_Release(q);
-}
-
-static void dfx_destroy_objects(DFx *f)
-{
-    lnv_gpu_pipeline_destroy(f->dev, f->color);
-    lnv_gpu_pipeline_destroy(f->dev, f->color_blend);
-    lnv_gpu_pipeline_destroy(f->dev, f->tex);
-    lnv_gpu_shader_destroy(f->dev, f->vs_h);
-    lnv_gpu_shader_destroy(f->dev, f->ps_color_h);
-    lnv_gpu_shader_destroy(f->dev, f->ps_tex_h);
-    lnv_gpu_sampler_destroy(f->dev, f->nearest);
-    lnv_gpu_texture_destroy(f->dev, f->rt);
-    lnv_gpu_buffer_destroy(f->dev, f->rb);
-}
-
-static void dfx_destroy(DFx *f, int line)
-{
-    if (f->dev != NULL) {
-        (void)lnv_gpu_wait_idle(f->dev);
-        check_debug_layer(f->dev, line);
-    }
-    dfx_destroy_objects(f);
-    lnv_gpu_device_destroy(f->dev);
-    lnv_context_destroy(f->ctx);
-}
-
-/* ---- helpers ------------------------------------------------------------------------------------- */
-
-typedef struct Vtx { float x, y, u, v; } Vtx;
-typedef struct Params { float color[4]; float offset[4]; } Params;
-
-/* Two triangles covering [x0,x1] x [y0,y1] in NDC; uv (0,0) at the top-left corner. */
-static void quad(Vtx *v, float x0, float y0, float x1, float y1)
-{
-    Vtx tl = {x0, y1, 0, 0}, tr = {x1, y1, 1, 0}, bl = {x0, y0, 0, 1}, br = {x1, y0, 1, 1};
-    v[0] = tl; v[1] = tr; v[2] = bl;
-    v[3] = bl; v[4] = tr; v[5] = br;
-}
-
-static LnvGpuCommandBuffer *begin_rt_pass(DFx *f, float r, float g, float b, float a)
-{
-    LnvGpuCommandBuffer *cmd = NULL;
-    LnvGpuColorAttachment att;
-    LnvGpuRenderPassDesc rp;
-    if (lnv_gpu_acquire_command_buffer(f->dev, &cmd) != LNV_OK) return NULL;
-    memset(&att, 0, sizeof(att));
-    att.texture = f->rt;
-    att.load = LNV_GPU_LOAD_CLEAR;
-    att.clear[0] = r;
-    att.clear[1] = g;
-    att.clear[2] = b;
-    att.clear[3] = a;
-    rp.color = &att;
-    rp.color_count = 1;
-    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
-    return cmd;
-}
-
-/* Copy the 64x64 render target to `px` (RGBA8, tightly packed) through the readback buffer. */
-static bool read_rt(DFx *f, unsigned char *px)
-{
-    LnvGpuCommandBuffer *cmd = NULL;
-    static unsigned char raw[256 * 64];
-    int y;
-    if (lnv_gpu_begin_frame(f->dev, NULL) != LNV_OK || lnv_gpu_acquire_command_buffer(f->dev, &cmd) != LNV_OK) return false;
-    lnv_gpu_cmd_copy_texture_to_buffer(cmd, f->rt, NULL, f->rb, 0, 256);
-    if (lnv_gpu_submit(f->dev, cmd) != LNV_OK || lnv_gpu_end_frame(f->dev) != LNV_OK) return false;
-    if (lnv_gpu_buffer_read(f->dev, f->rb, 0, raw, sizeof(raw)) != LNV_ERR_BUSY) {
-        /* WARP may finish immediately; either way the read below must succeed after waiting */
-    }
-    if (lnv_gpu_wait_idle(f->dev) != LNV_OK) return false;
-    if (lnv_gpu_buffer_read(f->dev, f->rb, 0, raw, sizeof(raw)) != LNV_OK) return false;
-    for (y = 0; y < 64; ++y) memcpy(px + y * 256, raw + y * 256, 256);
-    return true;
-}
-
-static bool px_near(const unsigned char *px, int x, int y, int r, int g, int b, int a)
-{
-    const unsigned char *p = px + (y * 64 + x) * 4;
-    int d0 = p[0] - r, d1 = p[1] - g, d2 = p[2] - b, d3 = p[3] - a;
-    return d0 >= -1 && d0 <= 1 && d1 >= -1 && d1 <= 1 && d2 >= -1 && d2 <= 1 && d3 >= -1 && d3 <= 1;
-}
-
-#define CHECK_PX(px, x, y, r, g, b, a)                                                                        \
-    do {                                                                                                     \
-        if (!px_near((px), (x), (y), (r), (g), (b), (a))) {                                                  \
-            const unsigned char *p_ = (px) + ((y) * 64 + (x)) * 4;                                           \
-            lnv_test_failf(__FILE__, __LINE__, "pixel (%d,%d) = (%d,%d,%d,%d), expected (%d,%d,%d,%d)", (x), (y), \
-                           p_[0], p_[1], p_[2], p_[3], (r), (g), (b), (a));                                  \
-        }                                                                                                    \
-    } while (0)
-
-/* ---- tests --------------------------------------------------------------------------------------------- */
-
 static void test_d3d11_device(void)
 {
-    DFx f;
+    RenderFx f;
     LnvGpuCaps caps;
     LnvGpuDevice *any = NULL;
     LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
-    LNV_REQUIRE(dfx_init(&f));
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_D3D11));
     lnv_gpu_device_caps(f.dev, &caps);
     printf("  test device: '%s' driver %s (%s)\n", caps.device_name, caps.driver_version, caps.software ? "software" : "hardware");
     LNV_CHECK(caps.backend == LNV_GPU_BACKEND_D3D11 && caps.shader_format == LNV_GPU_SHADER_DXBC);
@@ -290,331 +41,8 @@ static void test_d3d11_device(void)
         LNV_CHECK(caps.backend == LNV_GPU_BACKEND_D3D11);
         lnv_gpu_device_destroy(any);
     }
-    dfx_destroy(&f, __LINE__);
-}
-
-static void test_d3d11_clear(void)
-{
-    DFx f;
-    static unsigned char px[64 * 64 * 4];
-    LnvGpuCommandBuffer *cmd;
-    LNV_REQUIRE(dfx_init(&f));
-    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
-    cmd = begin_rt_pass(&f, 0.25f, 0.5f, 0.75f, 1.0f);
-    LNV_REQUIRE(cmd != NULL);
-    lnv_gpu_cmd_end_render_pass(cmd);
-    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
-    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
-    LNV_REQUIRE(read_rt(&f, px));
-    CHECK_PX(px, 0, 0, 64, 128, 191, 255);
-    CHECK_PX(px, 63, 63, 64, 128, 191, 255);
-    dfx_destroy(&f, __LINE__);
-}
-
-static void test_d3d11_uniform_quad(void)
-{
-    DFx f;
-    static unsigned char px[64 * 64 * 4];
-    LnvGpuCommandBuffer *cmd;
-    LnvGpuTransient vt;
-    Params p;
-    LNV_REQUIRE(dfx_init(&f));
-    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
-    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6 * sizeof(Vtx), 16, &vt) == LNV_OK);
-    quad((Vtx *)vt.data, -0.5f, -0.5f, 0.5f, 0.5f);   /* pixels 16..47 */
-    cmd = begin_rt_pass(&f, 0, 0, 0, 1);
-    LNV_REQUIRE(cmd != NULL);
-    lnv_gpu_cmd_set_pipeline(cmd, f.color);
-    lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
-    memset(&p, 0, sizeof(p));
-    p.color[0] = 1.0f;
-    p.color[3] = 1.0f;
-    lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &p, sizeof(p));
-    lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
-    /* second draw: same vertices moved up-right by 0.5 NDC (16 px), green */
-    p.color[0] = 0.0f;
-    p.color[1] = 1.0f;
-    p.offset[0] = 0.5f;
-    p.offset[1] = 0.5f;
-    lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &p, sizeof(p));
-    lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
-    lnv_gpu_cmd_end_render_pass(cmd);
-    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
-    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
-    LNV_REQUIRE(read_rt(&f, px));
-    CHECK_PX(px, 2, 2, 0, 0, 0, 255);          /* outside both */
-    CHECK_PX(px, 20, 44, 255, 0, 0, 255);      /* red only (bottom-left part) */
-    CHECK_PX(px, 40, 24, 0, 255, 0, 255);      /* green drawn last over red */
-    CHECK_PX(px, 60, 4, 0, 255, 0, 255);       /* green only (top-right) */
-    CHECK_PX(px, 60, 60, 0, 0, 0, 255);
-    dfx_destroy(&f, __LINE__);
-}
-
-static void test_d3d11_texture(void)
-{
-    DFx f;
-    static unsigned char px[64 * 64 * 4];
-    static const unsigned char texels[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
-    static const unsigned char black[4] = {0, 0, 0, 255};
-    LnvGpuTextureDesc td;
-    LnvGpuTextureData init;
-    LnvGpuTextureRegion one;
-    LnvGpuTexture tex = {0};
-    int round;
-    LNV_REQUIRE(dfx_init(&f));
-    memset(&td, 0, sizeof(td));
-    td.size = (uint32_t)sizeof(td);
-    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
-    td.width = 2;
-    td.height = 2;
-    td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
-    td.debug_name = "2x2";
-    init.data = texels;
-    init.row_pitch = 8;
-    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, &init, &tex) == LNV_OK);
-    for (round = 0; round < 2; ++round) {
-        LnvGpuCommandBuffer *cmd;
-        LnvGpuTransient vt;
-        LnvGpuBindGroupEntry e[2];
-        LnvGpuBindGroupDesc g;
-        Params p;
-        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
-        if (round == 1) {   /* replace the bottom-right texel */
-            one.mip = 0;
-            one.x = 1;
-            one.y = 1;
-            one.width = 1;
-            one.height = 1;
-            LNV_CHECK_OK(lnv_gpu_texture_update(f.dev, tex, &one, black, 4));
-        }
-        LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6 * sizeof(Vtx), 16, &vt) == LNV_OK);
-        quad((Vtx *)vt.data, -1, -1, 1, 1);
-        cmd = begin_rt_pass(&f, 0, 0, 0, 0);
-        LNV_REQUIRE(cmd != NULL);
-        lnv_gpu_cmd_set_pipeline(cmd, f.tex);
-        lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
-        memset(&p, 0, sizeof(p));
-        lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &p, sizeof(p));
-        memset(e, 0, sizeof(e));
-        e[0].binding = 0;
-        e[0].texture = tex;
-        e[1].binding = 1;
-        e[1].sampler = f.nearest;
-        g.entries = e;
-        g.entry_count = 2;
-        lnv_gpu_cmd_set_bind_group(cmd, 1, &g);
-        lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
-        lnv_gpu_cmd_end_render_pass(cmd);
-        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
-        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
-        LNV_REQUIRE(read_rt(&f, px));
-        CHECK_PX(px, 16, 16, 255, 0, 0, 255);
-        CHECK_PX(px, 48, 16, 0, 255, 0, 255);
-        CHECK_PX(px, 16, 48, 0, 0, 255, 255);
-        if (round == 0) CHECK_PX(px, 48, 48, 255, 255, 255, 255);
-        else CHECK_PX(px, 48, 48, 0, 0, 0, 255);
-    }
-    lnv_gpu_texture_destroy(f.dev, tex);
-    dfx_destroy(&f, __LINE__);
-}
-
-static void test_d3d11_indexed_scissor_blend(void)
-{
-    DFx f;
-    static unsigned char px[64 * 64 * 4];
-    static const Vtx verts[4] = {{-1, 1, 0, 0}, {1, 1, 1, 0}, {1, -1, 1, 1}, {-1, -1, 0, 1}};
-    static const uint16_t idx[6] = {0, 1, 2, 0, 2, 3};
-    LnvGpuBufferDesc bd;
-    LnvGpuBuffer vb = {0}, ib = {0};
-    LnvGpuCommandBuffer *cmd;
-    Params p;
-    LNV_REQUIRE(dfx_init(&f));
-    memset(&bd, 0, sizeof(bd));
-    bd.size = (uint32_t)sizeof(bd);
-    bd.byte_size = sizeof(verts);
-    bd.usage = LNV_GPU_BUFFER_VERTEX;
-    bd.debug_name = "quad-vb";
-    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, verts, &vb) == LNV_OK);
-    bd.byte_size = sizeof(idx);
-    bd.usage = LNV_GPU_BUFFER_INDEX;
-    bd.debug_name = "quad-ib";
-    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, idx, &ib) == LNV_OK);
-    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
-    cmd = begin_rt_pass(&f, 0, 0, 0, 1);
-    LNV_REQUIRE(cmd != NULL);
-    lnv_gpu_cmd_set_pipeline(cmd, f.color_blend);
-    lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vb, 0);
-    lnv_gpu_cmd_set_index_buffer(cmd, ib, 0, LNV_GPU_INDEX_U16);
-    lnv_gpu_cmd_set_scissor(cmd, 0, 0, 32, 64);   /* left half */
-    memset(&p, 0, sizeof(p));
-    p.color[0] = p.color[1] = p.color[2] = 1.0f;
-    p.color[3] = 0.5f;
-    lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &p, sizeof(p));
-    lnv_gpu_cmd_draw_indexed(cmd, 6, 1, 0, 0, 0);
-    lnv_gpu_cmd_end_render_pass(cmd);
-    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
-    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
-    LNV_REQUIRE(read_rt(&f, px));
-    CHECK_PX(px, 10, 30, 128, 128, 128, 255);   /* white at 50% over black; alpha 0.5 + 1 x 0.5 */
-    CHECK_PX(px, 31, 63, 128, 128, 128, 255);
-    CHECK_PX(px, 32, 0, 0, 0, 0, 255);          /* outside the scissor */
-    CHECK_PX(px, 50, 30, 0, 0, 0, 255);
-    lnv_gpu_buffer_destroy(f.dev, vb);
-    lnv_gpu_buffer_destroy(f.dev, ib);
-    dfx_destroy(&f, __LINE__);
-}
-
-/* A uniform buffer in GPU memory, bound at offset 256 (constant-buffer offsetting), filled by an update. */
-static void test_d3d11_gpu_uniforms_and_copies(void)
-{
-    DFx f;
-    static unsigned char px[64 * 64 * 4];
-    LnvGpuBufferDesc bd;
-    LnvGpuBuffer ub = {0}, src = {0}, back = {0};
-    LnvGpuBindGroupEntry e;
-    LnvGpuBindGroupDesc g;
-    LnvGpuTransient vt;
-    LnvGpuCommandBuffer *cmd;
-    Params p;
-    uint32_t data[64], out[64], i;
-    LNV_REQUIRE(dfx_init(&f));
-    memset(&bd, 0, sizeof(bd));
-    bd.size = (uint32_t)sizeof(bd);
-    bd.byte_size = 272;   /* not a multiple of 256: the backend rounds its constant buffer up */
-    bd.usage = LNV_GPU_BUFFER_UNIFORM | LNV_GPU_BUFFER_COPY_DST;
-    bd.debug_name = "ubo";
-    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &ub) == LNV_OK);
-    bd.byte_size = sizeof(data);
-    bd.usage = LNV_GPU_BUFFER_COPY_SRC | LNV_GPU_BUFFER_COPY_DST;
-    bd.debug_name = "src";
-    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &src) == LNV_OK);
-    bd.usage = LNV_GPU_BUFFER_COPY_DST;
-    bd.memory = LNV_GPU_MEMORY_READBACK;
-    bd.debug_name = "back";
-    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &back) == LNV_OK);
-    for (i = 0; i < 64; ++i) data[i] = 0xC0FFEE00u + i;
-
-    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
-    memset(&p, 0, sizeof(p));
-    p.color[2] = 1.0f;
-    p.color[3] = 1.0f;
-    LNV_CHECK_OK(lnv_gpu_buffer_update(f.dev, ub, 256, &p, 16));   /* only `color`: offset stays 0 */
-    LNV_CHECK_OK(lnv_gpu_buffer_update(f.dev, src, 0, data, sizeof(data)));
-    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6 * sizeof(Vtx), 16, &vt) == LNV_OK);
-    quad((Vtx *)vt.data, -1, -1, 1, 1);
-    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
-    lnv_gpu_cmd_copy_buffer(cmd, src, 0, back, 0, sizeof(data));
-    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
-    cmd = begin_rt_pass(&f, 0, 0, 0, 1);
-    LNV_REQUIRE(cmd != NULL);
-    lnv_gpu_cmd_set_pipeline(cmd, f.color);
-    lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
-    memset(&e, 0, sizeof(e));
-    e.binding = 0;
-    e.buffer = ub;
-    e.offset = 256;
-    e.range = 16;   /* the shader reads 32: rejected below, then fixed */
-    g.entries = &e;
-    g.entry_count = 1;
-    lnv_gpu_cmd_set_bind_group(cmd, 0, &g);
-    lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
-    LNV_CHECK_EQ_INT(lnv_gpu_submit(f.dev, cmd), LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "binds 16 bytes; the shader reads 32") != NULL);
-    cmd = begin_rt_pass(&f, 0, 0, 0, 1);
-    LNV_REQUIRE(cmd != NULL);
-    lnv_gpu_cmd_set_pipeline(cmd, f.color);
-    lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
-    e.range = 0;   /* to the end: 16 bytes are left after 256 ... */
-    lnv_gpu_cmd_set_bind_group(cmd, 0, &g);
-    lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
-    LNV_CHECK_EQ_INT(lnv_gpu_submit(f.dev, cmd), LNV_ERR_INVALID_ARGUMENT);   /* ... still less than 32 */
-    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
-    LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
-    LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, back, 0, out, sizeof(out)));
-    LNV_CHECK(memcmp(out, data, sizeof(data)) == 0);
-    lnv_gpu_buffer_destroy(f.dev, ub);
-
-    /* now a buffer large enough: 512 bytes, color at 256, offset zeros after it */
-    bd.byte_size = 512;
-    bd.usage = LNV_GPU_BUFFER_UNIFORM | LNV_GPU_BUFFER_COPY_DST;
-    bd.memory = LNV_GPU_MEMORY_GPU;
-    bd.debug_name = "ubo2";
-    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &ub) == LNV_OK);
-    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
-    LNV_CHECK_OK(lnv_gpu_buffer_update(f.dev, ub, 256, &p, sizeof(p)));
-    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6 * sizeof(Vtx), 16, &vt) == LNV_OK);
-    quad((Vtx *)vt.data, -1, -1, 1, 1);
-    cmd = begin_rt_pass(&f, 0, 0, 0, 1);
-    LNV_REQUIRE(cmd != NULL);
-    lnv_gpu_cmd_set_pipeline(cmd, f.color);
-    lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
-    e.buffer = ub;
-    e.range = 32;
-    lnv_gpu_cmd_set_bind_group(cmd, 0, &g);
-    lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
-    lnv_gpu_cmd_end_render_pass(cmd);
-    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
-    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
-    LNV_REQUIRE(read_rt(&f, px));
-    CHECK_PX(px, 32, 32, 0, 0, 255, 255);
-    lnv_gpu_buffer_destroy(f.dev, ub);
-    lnv_gpu_buffer_destroy(f.dev, src);
-    lnv_gpu_buffer_destroy(f.dev, back);
-    dfx_destroy(&f, __LINE__);
-}
-
-/* Many frames with temporary render targets and readbacks: exercises event queries, deferred
- * destruction on the real backend and staging readbacks. */
-static void test_d3d11_frames(void)
-{
-    DFx f;
-    LnvGpuTextureDesc td;
-    LnvGpuBufferDesc bd;
-    LnvGpuBuffer rb = {0};
-    uint32_t frame, bad = 0;
-    LNV_REQUIRE(dfx_init(&f));
-    memset(&td, 0, sizeof(td));
-    td.size = (uint32_t)sizeof(td);
-    td.format = LNV_GPU_FORMAT_BGRA8_UNORM;
-    td.width = 16;
-    td.height = 16;
-    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
-    memset(&bd, 0, sizeof(bd));
-    bd.size = (uint32_t)sizeof(bd);
-    bd.byte_size = 256u * 16u;
-    bd.usage = LNV_GPU_BUFFER_COPY_DST;
-    bd.memory = LNV_GPU_MEMORY_READBACK;
-    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &rb) == LNV_OK);
-    for (frame = 1; frame <= 300; ++frame) {
-        LnvGpuTexture t = {0};
-        LnvGpuCommandBuffer *cmd = NULL;
-        LnvGpuColorAttachment att;
-        LnvGpuRenderPassDesc rp;
-        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
-        LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &t) == LNV_OK);
-        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
-        memset(&att, 0, sizeof(att));
-        att.texture = t;
-        att.clear[0] = (float)(frame % 256u) / 255.0f;   /* red channel encodes the frame */
-        att.clear[3] = 1.0f;
-        rp.color = &att;
-        rp.color_count = 1;
-        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
-        lnv_gpu_cmd_end_render_pass(cmd);
-        if (frame % 50u == 0) lnv_gpu_cmd_copy_texture_to_buffer(cmd, t, NULL, rb, 0, 256);
-        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
-        lnv_gpu_texture_destroy(f.dev, t);   /* still used by this frame: released later */
-        LNV_REQUIRE(lnv_gpu_end_frame(f.dev) == LNV_OK);
-        if (frame % 50u == 0) {
-            unsigned char texel[4];
-            LNV_REQUIRE(lnv_gpu_wait_idle(f.dev) == LNV_OK);
-            LNV_REQUIRE(lnv_gpu_buffer_read(f.dev, rb, 256u * 7u + 4u * 9u, texel, 4) == LNV_OK);
-            if (texel[2] != (unsigned char)(frame % 256u) || texel[3] != 255) bad++;   /* BGRA */
-        }
-    }
-    LNV_CHECK_EQ_U64(bad, 0);
-    lnv_gpu_buffer_destroy(f.dev, rb);
-    dfx_destroy(&f, __LINE__);
+    f.log.warnings = 0;   /* the WARP fallback warning on machines without a GPU is expected here */
+    render_fx_destroy(&f, __LINE__);
 }
 
 static LRESULT CALLBACK test_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -624,7 +52,7 @@ static LRESULT CALLBACK test_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 static void test_d3d11_swapchain(void)
 {
-    DFx f;
+    RenderFx f;
     WNDCLASSW wc;
     HWND hwnd;
     LnvGpuSwapchainDesc sd;
@@ -632,7 +60,7 @@ static void test_d3d11_swapchain(void)
     LnvGpuTexture back = {0};
     LnvGpuTextureDesc td;
     int i;
-    LNV_REQUIRE(dfx_init(&f));
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_D3D11));
     memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = test_wndproc;
     wc.hInstance = GetModuleHandleW(NULL);
@@ -683,7 +111,7 @@ static void test_d3d11_swapchain(void)
     sd.surface.display = hwnd;
     LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &sd, &sc), LNV_ERR_UNSUPPORTED);
     LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "need a win32 surface") != NULL);
-    dfx_destroy(&f, __LINE__);
+    render_fx_destroy(&f, __LINE__);
     DestroyWindow(hwnd);
 }
 
@@ -792,8 +220,8 @@ static int host_diff(const HostState *a, const HostState *b)
 
 static void test_d3d11_embed_state(void)
 {
-    DFx f;
-    static unsigned char px[64 * 64 * 4];
+    RenderFx f;
+    static unsigned char px[RT_SIZE * RT_SIZE * 4];
     ID3D11Device *dev = NULL;
     ID3D11DeviceContext *c = NULL;
     ID3D11DeviceContext1 *c1 = NULL;
@@ -816,7 +244,6 @@ static void test_d3d11_embed_state(void)
     FLOAT factor[4] = {0.1f, 0.2f, 0.3f, 0.4f};
     UINT stride = 12, offset = 4, first = 16, num = 16;
     HostState before, after;
-    LnvContextDesc cd = lnv_context_desc_default();
     LnvGpuD3D11Import imp;
     LnvGpuCommandBuffer *cmd;
     LnvGpuTransient vt;
@@ -874,12 +301,7 @@ static void test_d3d11_embed_state(void)
     bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
     LNV_REQUIRE(SUCCEEDED(ID3D11Device_CreateBuffer(dev, &bd, NULL, &host_ib)));
 
-    memset(&f, 0, sizeof(f));
-    f.sink.write = dlog_write;
-    f.sink.user = &f.log;
-    f.sink.min_level = LNV_LOG_WARN;
-    cd.log = &f.sink;
-    LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
+    LNV_REQUIRE(render_fx_context(&f));
     LNV_REQUIRE(SUCCEEDED(ID3D11Device_CreateVertexShader(dev, lnv_shader_basic_vs_main_dxbc, sizeof(lnv_shader_basic_vs_main_dxbc),
                                                           NULL, &host_vs)));
     LNV_REQUIRE(SUCCEEDED(ID3D11Device_CreatePixelShader(dev, lnv_shader_basic_ps_color_dxbc, sizeof(lnv_shader_basic_ps_color_dxbc),
@@ -909,7 +331,7 @@ static void test_d3d11_embed_state(void)
     imp.immediate_context = (struct ID3D11DeviceContext *)c;
     LNV_REQUIRE(lnv_gpu_device_import_d3d11(f.ctx, &imp, NULL, &f.dev) == LNV_OK);
     LNV_CHECK(lnv_gpu_d3d11_device(f.dev) == (struct ID3D11Device *)dev);
-    LNV_REQUIRE(dfx_setup(&f));
+    LNV_REQUIRE(render_fx_setup(&f));
     memset(&ltd, 0, sizeof(ltd));
     ltd.size = (uint32_t)sizeof(ltd);
     ltd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
@@ -921,8 +343,8 @@ static void test_d3d11_embed_state(void)
     LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &ltd, &init, &tex) == LNV_OK);
     LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
     LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6 * sizeof(Vtx), 16, &vt) == LNV_OK);
-    quad((Vtx *)vt.data, -1, -1, 1, 1);
-    cmd = begin_rt_pass(&f, 0, 0, 0, 1);
+    render_quad((Vtx *)vt.data, -1, -1, 1, 1);
+    cmd = render_begin_rt_pass(&f, 0, 0, 0, 1);
     LNV_REQUIRE(cmd != NULL);
     lnv_gpu_cmd_set_pipeline(cmd, f.tex);
     lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
@@ -944,7 +366,7 @@ static void test_d3d11_embed_state(void)
     host_capture(c, c1, &after);
     LNV_CHECK_EQ_INT(host_diff(&before, &after), 0);
     host_release(&after);
-    LNV_REQUIRE(read_rt(&f, px));   /* and it really drew */
+    LNV_REQUIRE(render_read_rt(&f, px));   /* and it really drew */
     CHECK_PX(px, 32, 32, 255, 255, 255, 255);
     host_capture(c, c1, &after);
     LNV_CHECK_EQ_INT(host_diff(&before, &after), 0);   /* readback work preserves state too */
@@ -952,8 +374,9 @@ static void test_d3d11_embed_state(void)
     host_release(&before);
 
     lnv_gpu_texture_destroy(f.dev, tex);
-    dfx_destroy_objects(&f);
+    render_fx_destroy_objects(&f);
     lnv_gpu_device_destroy(f.dev);
+    LNV_CHECK_EQ_INT(f.log.warnings, 0);
     lnv_context_destroy(f.ctx);
     ID3D11Device_AddRef(dev);
     refs_after = ID3D11Device_Release(dev);
@@ -978,12 +401,6 @@ static void test_d3d11_embed_state(void)
 
 LNV_TEST_SUITE(gpu_d3d11) = {
     {"gpu.d3d11.device", test_d3d11_device},
-    {"gpu.d3d11.clear", test_d3d11_clear},
-    {"gpu.d3d11.uniform_quad", test_d3d11_uniform_quad},
-    {"gpu.d3d11.texture", test_d3d11_texture},
-    {"gpu.d3d11.indexed_scissor_blend", test_d3d11_indexed_scissor_blend},
-    {"gpu.d3d11.gpu_uniforms_and_copies", test_d3d11_gpu_uniforms_and_copies},
-    {"gpu.d3d11.frames", test_d3d11_frames},
     {"gpu.d3d11.swapchain", test_d3d11_swapchain},
     {"gpu.d3d11.embed_state", test_d3d11_embed_state},
 };

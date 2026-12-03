@@ -941,15 +941,15 @@ static void lnv_d3d_set_debug_name(void *self, LnvGpuObjectType type, LnvGpuNati
         lnv_d3d_name_((ID3D11DeviceChild *)t->rtv, name);
         break;
     }
-    case LNV_GPU_OBJECT_SAMPLER: lnv_d3d_name_((ID3D11DeviceChild *)LNV_D3D_PTR(ID3D11SamplerState, n), name); break;
     case LNV_GPU_OBJECT_PIPELINE: {
         LnvD3DPipeline_ *p = LNV_D3D_PTR(LnvD3DPipeline_, n);
         lnv_d3d_name_((ID3D11DeviceChild *)p->layout, name);
-        lnv_d3d_name_((ID3D11DeviceChild *)p->rasterizer, name);
-        lnv_d3d_name_((ID3D11DeviceChild *)p->blend, name);
         break;
     }
-    default: break;   /* shaders are named at creation; swapchains are DXGI objects */
+    /* Samplers, rasterizer and blend states are not named: the runtime returns one shared object
+     * for equal descriptions, and a second, different name on it is a debug-layer warning. Shaders
+     * are named at creation; swapchains are DXGI objects. */
+    default: break;
     }
 }
 

@@ -83,8 +83,43 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
+      # Vulkan tests run on lavapipe (Mesa's software Vulkan, from mesa-dist-win, sha256-checked).
+      # They need the Vulkan loader, which Windows installs with GPU drivers; a runner without it
+      # skips them explicitly (LNV_TEST_VK_OPTIONAL, tests/gpu/render_fx.h). Linux CI always runs them.
+      - name: Cache lavapipe
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/mesa
+          key: mesa-dist-win-26.3.1-64e84cf1
+      - name: Vulkan for the tests
+        shell: pwsh
+        env:
+          MESA_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z
+          MESA_SHA256: 64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1
+        run: |
+          if (-not (Test-Path "$env:SystemRoot\System32\vulkan-1.dll")) {
+            Write-Host "No Vulkan loader on this runner: the Vulkan tests will print SKIP"
+            "LNV_TEST_VK_OPTIONAL=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            exit 0
+          }
+          $dir = "$env:RUNNER_TEMP\mesa"
+          if (-not (Test-Path "$dir\x64\lvp_icd.x86_64.json")) {
+            Invoke-WebRequest $env:MESA_URL -OutFile "$env:RUNNER_TEMP\mesa.7z"
+            $h = (Get-FileHash "$env:RUNNER_TEMP\mesa.7z" -Algorithm SHA256).Hash.ToLower()
+            if ($h -ne $env:MESA_SHA256) { throw "mesa archive sha256 $h, expected $env:MESA_SHA256" }
+            7z x -y "-o$dir" "$env:RUNNER_TEMP\mesa.7z" x64\vulkan_lvp.dll x64\lvp_icd.x86_64.json | Out-Null
+          }
+          # Runner steps run elevated, and the Windows loader ignores VK_DRIVER_FILES and friends in
+          # elevated processes, so register lavapipe the way drivers are installed (this VM is
+          # discarded after the job).
+          $json = (Resolve-Path "$dir\x64\lvp_icd.x86_64.json").Path
+          $key = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+          New-ItemProperty -Path $key -Name $json -PropertyType DWord -Value 0 -Force | Out-Null
+          (Get-Item "$env:SystemRoot\System32\vulkan-1.dll").VersionInfo.FileVersion | ForEach-Object { Write-Host "Vulkan loader $_" }
+          Get-ChildItem "$dir\x64" | ForEach-Object { Write-Host "lavapipe: $($_.Name) $($_.Length)" }
       - name: Test
-        run: ctest --preset ${{ matrix.preset }}
+        run: ctest --preset ${{ matrix.preset }} --output-on-failure
       - name: Upload Golden images on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -122,8 +157,11 @@ jobs:
         preset: [linux-gcc-release, linux-clang-debug, linux-clang-asan, linux-clang-tsan]
     steps:
       - uses: actions/checkout@v7
+      # Vulkan tests: the loader, lavapipe (Mesa's software Vulkan) and the Khronos validation layer.
       - name: Install tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build clang libclang-rt-18-dev
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build clang libclang-rt-18-dev libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
       - name: Relax ASLR entropy for TSan/ASan on recent kernels
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Configure
@@ -133,9 +171,26 @@ jobs:
       - name: Test
         env:
           ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/sanitizers/lsan.supp
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
-          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
-        run: ctest --preset ${{ matrix.preset }}
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1:suppressions=${{ github.workspace }}/tests/sanitizers/tsan.supp
+          # The validation layer (incl. synchronization validation) in the plain builds; under the
+          # sanitizers it would only add uninstrumented code.
+          LNV_TEST_VK_VALIDATION: ${{ contains(matrix.preset, 'san') && '0' || '1' }}
+          # The loader unloads lavapipe at vkDestroyInstance. LeakSanitizer then reports Mesa's own
+          # allocations with "<unknown module>" frames that no suppression can match, and
+          # ThreadSanitizer aborts when a library its called_from_lib suppression matched is
+          # unloaded. Preloading keeps the library mapped, so lsan.supp/tsan.supp apply; Lunivect's
+          # own leaks and races are still reported.
+          LD_PRELOAD: ${{ contains(matrix.preset, 'san') && '/usr/lib/x86_64-linux-gnu/libvulkan_lvp.so' || '' }}
+        run: ctest --preset ${{ matrix.preset }} --output-on-failure
+      - name: Upload Golden images on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: golden-${{ matrix.preset }}
+          path: build/${{ matrix.preset }}/golden-out/
+          if-no-files-found: ignore
 
   android:
     name: Android arm64 cross-build (NDK r30)

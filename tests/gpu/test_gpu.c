@@ -260,13 +260,16 @@ static void test_device_create(void)
     LNV_CHECK(lnv_gpu_device_backend(f.dev) == LNV_GPU_BACKEND_CUSTOM && lnv_gpu_device_context(f.dev) == f.ctx);
     LNV_CHECK(!lnv_gpu_device_is_lost(f.dev));
 
-    /* built-in backends that do not exist yet: explicit NOT_IMPLEMENTED, never a fake device */
-#if !defined(LNV_TEST_D3D11)
+    /* built-in backends not compiled into this build: explicit NOT_IMPLEMENTED, never a fake device
+     * (the compiled ones are covered by tests/gpu/test_d3d11.c and test_vulkan.c) */
+#if !defined(LNV_TEST_D3D11) && !defined(LNV_TEST_VULKAN)
     EXPECT_FAIL(&f, lnv_gpu_device_create(f.ctx, NULL, &dev), LNV_ERR_NOT_IMPLEMENTED, "no GPU backend");
     LNV_CHECK(dev == NULL);
 #endif
+#if !defined(LNV_TEST_VULKAN)
     dd.backend = LNV_GPU_BACKEND_VULKAN;
     EXPECT_FAIL(&f, lnv_gpu_device_create(f.ctx, &dd, &dev), LNV_ERR_NOT_IMPLEMENTED, "vulkan backend is not implemented");
+#endif
     dd.backend = LNV_GPU_BACKEND_D3D11;
 #if defined(LNV_TEST_D3D11)
     /* covered by tests/gpu/test_d3d11.c */

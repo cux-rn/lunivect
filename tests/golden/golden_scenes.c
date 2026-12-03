@@ -4,9 +4,11 @@
  *
  * Each scene renders offscreen into a 128x128 RGBA8 target through the public GPU API only,
  * reads it back and compares it with tests/golden/ref/<backend>/<scene>.png (golden.h).
- * The scenes are backend-independent; the backend list grows with the backends (Vulkan next).
+ * The scenes are backend-independent and run on every built-in backend (golden.<backend>.<scene>).
+ * Warnings logged on the context (Vulkan validation messages, leaks) fail the scene.
  * Environment: LNV_GOLDEN_UPDATE=1 rewrites the references; LNV_GOLDEN_HARDWARE=1 renders on the
- * default hardware adapter instead of the software rasterizer (CI and references use software).
+ * default hardware adapter instead of the software rasterizer (CI and references use WARP and
+ * lavapipe); LNV_TEST_VK_VALIDATION=1 enables the Vulkan validation layer.
  */
 #include "golden.h"
 #include "lnv_test.h"
@@ -21,8 +23,15 @@
 #define G_SIZE 128u
 #define G_PITCH (G_SIZE * 4u)
 
+typedef struct GLog {
+    int warnings;
+    char last[1024];
+} GLog;
+
 typedef struct GCtx {
     LnvContext *ctx;
+    LnvLogSink sink;
+    GLog log;                      /* warnings and validation messages fail the scene */
     LnvGpuDevice *dev;
     const char *backend;
     LnvGpuShader vs, ps_color, ps_tex, ps_tint;
@@ -94,20 +103,34 @@ static LnvGpuTexture g_texture(GCtx *g, uint32_t w, uint32_t h, LnvGpuTextureUsa
     return t;
 }
 
-static bool g_init(GCtx *g)
+static void g_log_write(void *user, const LnvLogRecord *rec)
+{
+    GLog *l = (GLog *)user;
+    if (strncmp(rec->message, "LNV_ERR_", 8) == 0) return;   /* failed calls are reported by the scene itself */
+    l->warnings++;
+    (void)snprintf(l->last, sizeof(l->last), "%s", rec->message);
+}
+
+static bool g_init(GCtx *g, LnvGpuBackend backend)
 {
     LnvContextDesc cd = lnv_context_desc_default();
     LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
     LnvGpuSamplerDesc sd;
     LnvGpuBufferDesc bd;
     const char *hw = getenv("LNV_GOLDEN_HARDWARE");
+    const char *validation = getenv("LNV_TEST_VK_VALIDATION");
     memset(g, 0, sizeof(*g));
+    g->sink.write = g_log_write;
+    g->sink.user = &g->log;
+    g->sink.min_level = LNV_LOG_WARN;
+    cd.log = &g->sink;
     cd.flags = LNV_CONTEXT_CHECK_THREAD;
     if (lnv_context_create(&cd, &g->ctx) != LNV_OK) return false;
-    dd.backend = LNV_GPU_BACKEND_D3D11;
+    dd.backend = backend;
     dd.flags = (hw != NULL && hw[0] == '1') ? LNV_GPU_DEVICE_REQUIRE_HARDWARE : LNV_GPU_DEVICE_SOFTWARE;
+    if (backend == LNV_GPU_BACKEND_VULKAN && validation != NULL && validation[0] == '1') dd.flags |= LNV_GPU_DEVICE_DEBUG;
     if (lnv_gpu_device_create(g->ctx, &dd, &g->dev) != LNV_OK) return false;
-    g->backend = "d3d11";
+    g->backend = lnv_gpu_backend_name(backend);
     g->vs = g_shader(g, lnv_shader_basic_vs_main);
     g->ps_color = g_shader(g, lnv_shader_basic_ps_color);
     g->ps_tex = g_shader(g, lnv_shader_basic_ps_tex);
@@ -308,14 +331,14 @@ static void scene_render_to_texture(GCtx *g, LnvGpuCommandBuffer *cmd)
 }
 
 /* Render, read back, compare. Returns the pixels for extra checks (static buffer). */
-static const unsigned char *g_run(const char *name, GSceneFn fn, void (*prepare)(GCtx *), int line)
+static const unsigned char *g_run(LnvGpuBackend backend, const char *name, GSceneFn fn, void (*prepare)(GCtx *), int line)
 {
     static unsigned char px[G_SIZE * G_SIZE * 4];
     GCtx g;
     LnvGpuCommandBuffer *cmd = NULL;
     char msg[512];
     bool ok = false;
-    if (!g_init(&g)) {
+    if (!g_init(&g, backend)) {
         lnv_test_failf(__FILE__, line, "%s: device setup failed: %s", name, lnv_context_last_error(g.ctx));
         g_destroy(&g);
         return NULL;
@@ -337,7 +360,11 @@ static const unsigned char *g_run(const char *name, GSceneFn fn, void (*prepare)
     lnv_gpu_texture_destroy(g.dev, g_rtt);
     g_scene_tex.id = 0;
     g_rtt.id = 0;
-    g_destroy(&g);
+    g_destroy(&g);   /* leaks are logged as warnings too */
+    if (g.log.warnings != 0) {
+        lnv_test_failf(__FILE__, line, "%s: %d warning(s) or validation message(s); the last: %s", name, g.log.warnings,
+                       g.log.last);
+    }
     return ok ? px : NULL;
 }
 
@@ -360,16 +387,19 @@ static void prepare_rtt(GCtx *g)
     g_rtt = g_texture(g, 64, 64, LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED, NULL);
 }
 
-static void test_clear(void) { (void)g_run("clear", scene_clear, NULL, __LINE__); }
-static void test_triangles(void) { (void)g_run("triangles", scene_triangles, NULL, __LINE__); }
-static void test_texture_nearest(void) { (void)g_run("texture_nearest", scene_texture_nearest, prepare_checker, __LINE__); }
-static void test_texture_linear(void) { (void)g_run("texture_linear_tint", scene_texture_linear_tint, prepare_gradient, __LINE__); }
-static void test_blend(void) { (void)g_run("blend", scene_blend, NULL, __LINE__); }
-static void test_scissor_viewport(void) { (void)g_run("scissor_viewport", scene_scissor_viewport, NULL, __LINE__); }
-
-static void test_render_to_texture(void)
+static void t_clear(LnvGpuBackend b) { (void)g_run(b, "clear", scene_clear, NULL, __LINE__); }
+static void t_triangles(LnvGpuBackend b) { (void)g_run(b, "triangles", scene_triangles, NULL, __LINE__); }
+static void t_texture_nearest(LnvGpuBackend b) { (void)g_run(b, "texture_nearest", scene_texture_nearest, prepare_checker, __LINE__); }
+static void t_texture_linear_tint(LnvGpuBackend b)
 {
-    const unsigned char *px = g_run("render_to_texture", scene_render_to_texture, prepare_rtt, __LINE__);
+    (void)g_run(b, "texture_linear_tint", scene_texture_linear_tint, prepare_gradient, __LINE__);
+}
+static void t_blend(LnvGpuBackend b) { (void)g_run(b, "blend", scene_blend, NULL, __LINE__); }
+static void t_scissor_viewport(LnvGpuBackend b) { (void)g_run(b, "scissor_viewport", scene_scissor_viewport, NULL, __LINE__); }
+
+static void t_render_to_texture(LnvGpuBackend b)
+{
+    const unsigned char *px = g_run(b, "render_to_texture", scene_render_to_texture, prepare_rtt, __LINE__);
     if (px == NULL) return;
     /* Independent of the reference: the red corner must stay at the top-left. */
     LNV_CHECK(px[(10u * G_SIZE + 10u) * 4u] == 255 && px[(10u * G_SIZE + 10u) * 4u + 2u] == 0);
@@ -414,14 +444,50 @@ static void test_compare_rule(void)
     LNV_CHECK(!golden_png_read(LNV_GOLDEN_OUT_DIR "/selftest/missing.png", &back, &w, &h, err, sizeof(err)));
 }
 
-LNV_TEST_SUITE(golden_d3d11) = {
+LNV_TEST_SUITE(golden_common) = {
     {"golden.compare_rule", test_compare_rule},
-    {"golden.d3d11.clear", test_clear},
-    {"golden.d3d11.triangles", test_triangles},
-    {"golden.d3d11.texture_nearest", test_texture_nearest},
-    {"golden.d3d11.texture_linear_tint", test_texture_linear},
-    {"golden.d3d11.blend", test_blend},
-    {"golden.d3d11.scissor_viewport", test_scissor_viewport},
-    {"golden.d3d11.render_to_texture", test_render_to_texture},
 };
+LNV_TEST_SUITE_COUNT(golden_common);
+
+#define GOLDEN_SCENES(X) \
+    X(clear)             \
+    X(triangles)         \
+    X(texture_nearest)   \
+    X(texture_linear_tint) \
+    X(blend)             \
+    X(scissor_viewport)  \
+    X(render_to_texture)
+
+#if defined(LNV_GOLDEN_D3D11)
+#  define D3D11_WRAP(name) static void d3d11_##name(void) { t_##name(LNV_GPU_BACKEND_D3D11); }
+GOLDEN_SCENES(D3D11_WRAP)
+#  define D3D11_ENTRY(name) {"golden.d3d11." #name, d3d11_##name},
+LNV_TEST_SUITE(golden_d3d11) = {GOLDEN_SCENES(D3D11_ENTRY)};
 LNV_TEST_SUITE_COUNT(golden_d3d11);
+#endif
+
+#if defined(LNV_GOLDEN_VULKAN)
+/* LNV_TEST_VK_OPTIONAL=1 (CI runners without a Vulkan loader): skip with a message instead of failing. */
+static bool g_vulkan_skip(void)
+{
+    static int state = -1;
+    const char *optional = getenv("LNV_TEST_VK_OPTIONAL");
+    if (optional == NULL || optional[0] != '1') return false;
+    if (state < 0) {
+        GCtx g;
+        state = g_init(&g, LNV_GPU_BACKEND_VULKAN) ? 0 : 1;
+        if (state == 1) printf("  SKIP Vulkan Golden scenes (LNV_TEST_VK_OPTIONAL=1, T1-GPU-03): %s\n", lnv_context_last_error(g.ctx));
+        g_destroy(&g);
+    }
+    return state == 1;
+}
+#  define VULKAN_WRAP(name)                                                           \
+    static void vulkan_##name(void)                                                   \
+    {                                                                                 \
+        if (!g_vulkan_skip()) t_##name(LNV_GPU_BACKEND_VULKAN);                       \
+    }
+GOLDEN_SCENES(VULKAN_WRAP)
+#  define VULKAN_ENTRY(name) {"golden.vulkan." #name, vulkan_##name},
+LNV_TEST_SUITE(golden_vulkan) = {GOLDEN_SCENES(VULKAN_ENTRY)};
+LNV_TEST_SUITE_COUNT(golden_vulkan);
+#endif

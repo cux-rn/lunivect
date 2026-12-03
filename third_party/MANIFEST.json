@@ -4,6 +4,8 @@
     "MANIFEST.json",
     "README.md",
     "CMakeLists.txt",
+    "lnv_volk.h",
+    "volk_impl.cpp",
     "vma_impl.cpp"
   ],
   "dependencies": [

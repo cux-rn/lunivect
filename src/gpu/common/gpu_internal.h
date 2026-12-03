@@ -187,6 +187,10 @@ LnvGpuSamplerRec_ *lnv_gpu_sampler_rec_(const LnvGpuDevice *dev, LnvGpuSampler h
 LnvGpuPipelineRec_ *lnv_gpu_pipeline_rec_(const LnvGpuDevice *dev, LnvGpuPipeline h);
 /* Release every remaining user resource (device destroy), logging leaks. */
 void lnv_gpu_resources_release_all_(LnvGpuDevice *dev);
+/* Register a texture whose native object a backend already created (imported host images). The
+ * caller validated `desc`; on failure the caller still owns `native`. */
+LnvResult lnv_gpu_texture_adopt_(LnvGpuDevice *dev, const LnvGpuTextureDesc *desc, LnvGpuNative native,
+                                 LnvGpuTexture *out_texture);
 LnvResult lnv_gpu_resolve_region_(const LnvGpuTextureDesc *desc, const LnvGpuTextureRegion *in, LnvGpuTextureRegion *out);
 
 /* ---- Command buffers (commands.c) ------------------------------------------------------------- */
@@ -201,6 +205,13 @@ struct LnvGpuD3D11Import;
 /* Create the D3D11 backend state (d3d11/d3d11.c). `import` NULL = create a device. Reports errors on `ctx`. */
 LnvResult lnv_gpu_d3d11_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const struct LnvGpuD3D11Import *import,
                                         const LnvGpuBackendInterface **out_iface, void **out_self);
+#endif
+
+#if defined(LNV_GPU_HAS_VULKAN)
+struct LnvGpuVulkanImport;
+/* Create the Vulkan backend state (vulkan/vulkan.c). `import` NULL = create instance and device. */
+LnvResult lnv_gpu_vulkan_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const struct LnvGpuVulkanImport *import,
+                                         const LnvGpuBackendInterface **out_iface, void **out_self);
 #endif
 
 #endif /* LUNIVECT_SRC_GPU_INTERNAL_H */
