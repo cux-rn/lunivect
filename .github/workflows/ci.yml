@@ -109,11 +109,15 @@ jobs:
             if ($h -ne $env:MESA_SHA256) { throw "mesa archive sha256 $h, expected $env:MESA_SHA256" }
             7z x -y "-o$dir" "$env:RUNNER_TEMP\mesa.7z" x64\vulkan_lvp.dll x64\lvp_icd.x86_64.json | Out-Null
           }
-          # Only lavapipe. The runner's loader can predate VK_DRIVER_FILES / VK_ADD_DRIVER_FILES (it
-          # ignored the latter in the first run); VK_ICD_FILENAMES is understood by every loader.
-          "VK_DRIVER_FILES=$dir\x64\lvp_icd.x86_64.json" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "VK_ICD_FILENAMES=$dir\x64\lvp_icd.x86_64.json" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # Runner steps run elevated, and the Windows loader ignores VK_DRIVER_FILES and friends in
+          # elevated processes, so register lavapipe the way drivers are installed (this VM is
+          # discarded after the job).
+          $json = (Resolve-Path "$dir\x64\lvp_icd.x86_64.json").Path
+          $key = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+          New-ItemProperty -Path $key -Name $json -PropertyType DWord -Value 0 -Force | Out-Null
           (Get-Item "$env:SystemRoot\System32\vulkan-1.dll").VersionInfo.FileVersion | ForEach-Object { Write-Host "Vulkan loader $_" }
+          Get-ChildItem "$dir\x64" | ForEach-Object { Write-Host "lavapipe: $($_.Name) $($_.Length)" }
       - name: Test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
       - name: Upload Golden images on failure
@@ -173,6 +177,10 @@ jobs:
           # The validation layer (incl. synchronization validation) in the plain builds; under the
           # sanitizers it would only add uninstrumented code.
           LNV_TEST_VK_VALIDATION: ${{ contains(matrix.preset, 'san') && '0' || '1' }}
+          # The loader unloads lavapipe at vkDestroyInstance; LeakSanitizer then reports Mesa's own
+          # allocations with "<unknown module>" frames that no suppression can match. Preloading
+          # keeps the library mapped, so lsan.supp applies; Lunivect's leaks are still reported.
+          LD_PRELOAD: ${{ matrix.preset == 'linux-clang-asan' && '/usr/lib/x86_64-linux-gnu/libvulkan_lvp.so' || '' }}
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
       - name: Upload Golden images on failure
         if: failure()

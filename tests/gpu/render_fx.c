@@ -173,7 +173,8 @@ bool render_fx_init(RenderFx *f, LnvGpuBackend backend)
         fprintf(stderr, "  device (%s): %s\n", lnv_gpu_backend_name(backend), lnv_context_last_error(f->ctx));
         if (backend == LNV_GPU_BACKEND_VULKAN && (dd.flags & LNV_GPU_DEVICE_SOFTWARE)) {
             fprintf(stderr, "  the Vulkan tests run on lavapipe: install Mesa's lavapipe driver (on Windows point "
-                            "VK_ADD_DRIVER_FILES at lvp_icd.x86_64.json), or set LNV_TEST_VK_HARDWARE=1\n");
+                            "VK_ADD_DRIVER_FILES at lvp_icd.x86_64.json; elevated processes ignore it, register the file "
+                            "under HKLM\\SOFTWARE\\Khronos\\Vulkan\\Drivers instead), or set LNV_TEST_VK_HARDWARE=1\n");
         }
         return false;
     }

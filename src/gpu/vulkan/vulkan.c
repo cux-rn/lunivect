@@ -2711,7 +2711,13 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
     c->backend = LNV_GPU_BACKEND_VULKAN;
     c->vendor_id = d->props.vendorID;
     c->device_id = d->props.deviceID;
-    (void)snprintf(c->device_name, sizeof(c->device_name), "%s", d->props.deviceName);
+    {   /* bounded copy: deviceName holds up to 255 characters, caps.device_name 127 */
+        const char *end = (const char *)memchr(d->props.deviceName, '\0', sizeof(d->props.deviceName));
+        size_t len = end != NULL ? (size_t)(end - d->props.deviceName) : sizeof(d->props.deviceName);
+        if (len >= sizeof(c->device_name)) len = sizeof(c->device_name) - 1u;
+        memcpy(c->device_name, d->props.deviceName, len);
+        c->device_name[len] = '\0';
+    }
     lnv_vk_driver_version_(&d->props, c->driver_version, sizeof(c->driver_version));
     c->shader_format = LNV_GPU_SHADER_SPIRV;
     c->max_texture_2d = d->props.limits.maxImageDimension2D < LNV_GPU_TEXTURE_SIZE_LIMIT ? d->props.limits.maxImageDimension2D
