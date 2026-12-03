@@ -1,10 +1,34 @@
 /*
  * Lunivect Core - math.
  * SPDX-License-Identifier: MIT
+ *
+ * SIMD (06-core.md): lnv_mat4_mul and lnv_mat4_transform use SSE2 on x64 and NEON on arm64, both
+ * baseline on those architectures, so the choice is made at compile time. The scalar versions stay
+ * as the reference (math_internal.h); the tests require both to agree within a tolerance. The SIMD
+ * code multiplies and adds in the same order as the scalar code; results can still differ in the
+ * last bits where a compiler contracts the scalar code into fused multiply-adds.
  */
 #include "lunivect/core/math.h"
+#include "math_internal.h"
 
 #include <math.h>
+
+#if defined(LNV_HAS_SSE2)
+#  include <emmintrin.h>
+#elif defined(LNV_HAS_NEON)
+#  include <arm_neon.h>
+#endif
+
+const char *lnv_math_simd_name_(void)
+{
+#if defined(LNV_HAS_SSE2)
+    return "sse2";
+#elif defined(LNV_HAS_NEON)
+    return "neon";
+#else
+    return "scalar";
+#endif
+}
 
 float lnv_vec2_length(LnvVec2 v) { return sqrtf(v.x * v.x + v.y * v.y); }
 float lnv_vec3_length(LnvVec3 v) { return sqrtf(v.x * v.x + v.y * v.y + v.z * v.z); }
@@ -116,7 +140,7 @@ LnvMat4 lnv_mat4_identity(void)
     return r;
 }
 
-LnvMat4 lnv_mat4_mul(LnvMat4 a, LnvMat4 b)
+LnvMat4 lnv_math_mat4_mul_scalar_(LnvMat4 a, LnvMat4 b)
 {
     LnvMat4 r;
     int c, row, k;
@@ -128,6 +152,42 @@ LnvMat4 lnv_mat4_mul(LnvMat4 a, LnvMat4 b)
         }
     }
     return r;
+}
+
+/* Column-major: column c of a*b = sum over k of (column k of a) * b[c][k]. */
+LnvMat4 lnv_mat4_mul(LnvMat4 a, LnvMat4 b)
+{
+#if defined(LNV_HAS_SSE2)
+    LnvMat4 r;
+    const __m128 a0 = _mm_loadu_ps(&a.m[0]), a1 = _mm_loadu_ps(&a.m[4]);
+    const __m128 a2 = _mm_loadu_ps(&a.m[8]), a3 = _mm_loadu_ps(&a.m[12]);
+    int c;
+    for (c = 0; c < 4; ++c) {
+        const float *bc = &b.m[c * 4];
+        __m128 s = _mm_mul_ps(a0, _mm_set1_ps(bc[0]));
+        s = _mm_add_ps(s, _mm_mul_ps(a1, _mm_set1_ps(bc[1])));
+        s = _mm_add_ps(s, _mm_mul_ps(a2, _mm_set1_ps(bc[2])));
+        s = _mm_add_ps(s, _mm_mul_ps(a3, _mm_set1_ps(bc[3])));
+        _mm_storeu_ps(&r.m[c * 4], s);
+    }
+    return r;
+#elif defined(LNV_HAS_NEON)
+    LnvMat4 r;
+    const float32x4_t a0 = vld1q_f32(&a.m[0]), a1 = vld1q_f32(&a.m[4]);
+    const float32x4_t a2 = vld1q_f32(&a.m[8]), a3 = vld1q_f32(&a.m[12]);
+    int c;
+    for (c = 0; c < 4; ++c) {
+        const float *bc = &b.m[c * 4];
+        float32x4_t s = vmulq_n_f32(a0, bc[0]);
+        s = vaddq_f32(s, vmulq_n_f32(a1, bc[1]));
+        s = vaddq_f32(s, vmulq_n_f32(a2, bc[2]));
+        s = vaddq_f32(s, vmulq_n_f32(a3, bc[3]));
+        vst1q_f32(&r.m[c * 4], s);
+    }
+    return r;
+#else
+    return lnv_math_mat4_mul_scalar_(a, b);
+#endif
 }
 
 LnvMat4 lnv_mat4_translate(LnvVec3 t)
@@ -183,12 +243,35 @@ LnvMat4 lnv_mat4_ortho(float left, float right, float bottom, float top, float z
     return r;
 }
 
-LnvVec4 lnv_mat4_transform(LnvMat4 m, LnvVec4 v)
+LnvVec4 lnv_math_mat4_transform_scalar_(LnvMat4 m, LnvVec4 v)
 {
     return lnv_vec4(m.m[0] * v.x + m.m[4] * v.y + m.m[8] * v.z + m.m[12] * v.w,
                     m.m[1] * v.x + m.m[5] * v.y + m.m[9] * v.z + m.m[13] * v.w,
                     m.m[2] * v.x + m.m[6] * v.y + m.m[10] * v.z + m.m[14] * v.w,
                     m.m[3] * v.x + m.m[7] * v.y + m.m[11] * v.z + m.m[15] * v.w);
+}
+
+LnvVec4 lnv_mat4_transform(LnvMat4 m, LnvVec4 v)
+{
+#if defined(LNV_HAS_SSE2)
+    float r[4];
+    __m128 s = _mm_mul_ps(_mm_loadu_ps(&m.m[0]), _mm_set1_ps(v.x));
+    s = _mm_add_ps(s, _mm_mul_ps(_mm_loadu_ps(&m.m[4]), _mm_set1_ps(v.y)));
+    s = _mm_add_ps(s, _mm_mul_ps(_mm_loadu_ps(&m.m[8]), _mm_set1_ps(v.z)));
+    s = _mm_add_ps(s, _mm_mul_ps(_mm_loadu_ps(&m.m[12]), _mm_set1_ps(v.w)));
+    _mm_storeu_ps(r, s);
+    return lnv_vec4(r[0], r[1], r[2], r[3]);
+#elif defined(LNV_HAS_NEON)
+    float r[4];
+    float32x4_t s = vmulq_n_f32(vld1q_f32(&m.m[0]), v.x);
+    s = vaddq_f32(s, vmulq_n_f32(vld1q_f32(&m.m[4]), v.y));
+    s = vaddq_f32(s, vmulq_n_f32(vld1q_f32(&m.m[8]), v.z));
+    s = vaddq_f32(s, vmulq_n_f32(vld1q_f32(&m.m[12]), v.w));
+    vst1q_f32(r, s);
+    return lnv_vec4(r[0], r[1], r[2], r[3]);
+#else
+    return lnv_math_mat4_transform_scalar_(m, v);
+#endif
 }
 
 bool lnv_mat4_invert(LnvMat4 mat, LnvMat4 *out)
