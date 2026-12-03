@@ -166,6 +166,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ninja-build clang libclang-rt-18-dev libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
+          # SDL3 (third_party/SDL3): X11 and Wayland video drivers, xkbcommon, libdecor, D-Bus/IBus for input
+          # methods. SDL loads these at run time; only the development headers are needed to build.
+          sudo apt-get install -y -qq libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libwayland-bin libdecor-0-dev libdbus-1-dev libibus-1.0-dev
       - name: Relax ASLR entropy for TSan/ASan on recent kernels
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Configure

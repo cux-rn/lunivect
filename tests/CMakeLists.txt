@@ -175,6 +175,14 @@ if(TARGET lnv_vma)
     add_test(NAME deps.vulkan COMMAND lnv_deps_vulkan_tests)
     set_tests_properties(deps.vulkan PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
+if(TARGET SDL3::SDL3-static)
+    # SDL3 builds, links and runs (events only, no display) before the platform backend uses it.
+    add_executable(lnv_deps_sdl3_tests deps/test_sdl3_deps.c)
+    target_link_libraries(lnv_deps_sdl3_tests PRIVATE SDL3::SDL3-static)
+    lnv_apply_defaults(lnv_deps_sdl3_tests)
+    add_test(NAME deps.sdl3 COMMAND lnv_deps_sdl3_tests)
+    set_tests_properties(deps.sdl3 PROPERTIES TIMEOUT 60 LABELS "unit")
+endif()
 
 # ---- liblunivect exports exactly the public API (LNV_BUILD_SHARED, ELF platforms) ------------
 # Every function declared LNV_API in the headers of the enabled modules is exported, and nothing

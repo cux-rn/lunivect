@@ -46,3 +46,32 @@ if(LNV_ENABLE_GPU AND NOT APPLE)
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(DIRECTORY vulkan-headers/include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/lunivect/third_party)
 endif()
+
+# ---- SDL3: the desktop platform backend (T1-PLAT-01, ADR-0004) ---------------------------------
+# A static library with only what the platform layer uses: video (windows, events, keyboard and
+# mouse, text input, clipboard, drag and drop) and file dialogs. Audio is miniaudio's (Audio
+# module), SDL_GPU and SDL_Render are not used (Lunivect has its own RHI), and gamepads, haptics,
+# sensors and cameras are off until a module needs them. Android and iOS get their own backends
+# (11-cross-platform §3), so SDL is not built there.
+if(WIN32 OR APPLE OR (UNIX AND NOT ANDROID))
+    set(_lnv_sdl_default ON)
+else()
+    set(_lnv_sdl_default OFF)
+endif()
+option(LNV_PLATFORM_SDL3 "SDL3 platform backend (desktop)" ${_lnv_sdl_default})
+if(LNV_PLATFORM_SDL3)
+    if(ANDROID OR IOS)
+        message(FATAL_ERROR "LNV_PLATFORM_SDL3 is for desktop platforms; Android and iOS have their own backends.")
+    endif()
+    foreach(_lnv_opt SDL_SHARED SDL_TEST_LIBRARY SDL_TESTS SDL_EXAMPLES SDL_INSTALL SDL_INSTALL_DOCS SDL_AUDIO SDL_GPU SDL_RENDER
+                     SDL_CAMERA SDL_JOYSTICK SDL_HAPTIC SDL_HIDAPI SDL_SENSOR SDL_OPENGL SDL_OPENGLES)
+        set(${_lnv_opt} OFF CACHE BOOL "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
+    endforeach()
+    set(SDL_STATIC ON CACHE BOOL "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
+    # Inside Lunivect's repository `git describe` would describe Lunivect, not SDL.
+    set(SDL_REVISION "SDL-3.4.22 (vendored by Lunivect)" CACHE STRING "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
+    add_subdirectory(SDL3 EXCLUDE_FROM_ALL)
+    # SDL keeps its own language level and warnings (it relies on GNU extensions on Linux); only
+    # the sanitizers are shared, so that sanitizer builds instrument it too.
+    lnv_apply_sanitizers(SDL3-static)
+endif()

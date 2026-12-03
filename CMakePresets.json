@@ -62,7 +62,7 @@
     {
       "name": "linux-clang-fuzz",
       "inherits": "linux-clang-debug",
-      "cacheVariables": { "LNV_FUZZ": "ON", "LNV_SANITIZE": "address;undefined" }
+      "cacheVariables": { "LNV_FUZZ": "ON", "LNV_SANITIZE": "address;undefined", "LNV_PLATFORM_SDL3": "OFF" }
     },
     {
       "name": "android-arm64-debug",
