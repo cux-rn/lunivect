@@ -37,9 +37,34 @@ typedef struct LnvImageDecoder_ {
     const LnvAllocator *allocator;
     void *mem;
     size_t mem_size;
-    wuffs_base__image_decoder *dec;
     LnvImageFormat format;
 } LnvImageDecoder_;
+
+/*
+ * The concrete decoders are called directly, not through Wuffs' generic wuffs_base__image_decoder
+ * interface: that one calls them through function pointers of another type (a vtable of
+ * void*-taking functions), which UBSan's -fsanitize=function reports as undefined behaviour.
+ */
+static wuffs_base__status lnv_image_wuffs_config_(LnvImageDecoder_ *d, wuffs_base__image_config *ic, wuffs_base__io_buffer *src)
+{
+    if (d->format == LNV_IMAGE_FORMAT_PNG) return wuffs_png__decoder__decode_image_config((wuffs_png__decoder *)d->mem, ic, src);
+    return wuffs_jpeg__decoder__decode_image_config((wuffs_jpeg__decoder *)d->mem, ic, src);
+}
+
+static uint64_t lnv_image_wuffs_workbuf_len_(const LnvImageDecoder_ *d)
+{
+    if (d->format == LNV_IMAGE_FORMAT_PNG) return wuffs_png__decoder__workbuf_len((const wuffs_png__decoder *)d->mem).max_incl;
+    return wuffs_jpeg__decoder__workbuf_len((const wuffs_jpeg__decoder *)d->mem).max_incl;
+}
+
+static wuffs_base__status lnv_image_wuffs_frame_(LnvImageDecoder_ *d, wuffs_base__pixel_buffer *pb, wuffs_base__io_buffer *src,
+                                                 wuffs_base__slice_u8 work)
+{
+    if (d->format == LNV_IMAGE_FORMAT_PNG) {
+        return wuffs_png__decoder__decode_frame((wuffs_png__decoder *)d->mem, pb, src, WUFFS_BASE__PIXEL_BLEND__SRC, work, NULL);
+    }
+    return wuffs_jpeg__decoder__decode_frame((wuffs_jpeg__decoder *)d->mem, pb, src, WUFFS_BASE__PIXEL_BLEND__SRC, work, NULL);
+}
 
 LnvImageFormat lnv_image_detect(const void *data, size_t size)
 {
@@ -83,17 +108,15 @@ static LnvResult lnv_image_open_(LnvContext *ctx, const char *fn, const void *da
     if (d->format == LNV_IMAGE_FORMAT_PNG) {
         st = wuffs_png__decoder__initialize((wuffs_png__decoder *)d->mem, d->mem_size, WUFFS_VERSION,
                                             WUFFS_INITIALIZE__DEFAULT_OPTIONS);
-        d->dec = wuffs_png__decoder__upcast_as__wuffs_base__image_decoder((wuffs_png__decoder *)d->mem);
     } else {
         st = wuffs_jpeg__decoder__initialize((wuffs_jpeg__decoder *)d->mem, d->mem_size, WUFFS_VERSION,
                                              WUFFS_INITIALIZE__DEFAULT_OPTIONS);
-        d->dec = wuffs_jpeg__decoder__upcast_as__wuffs_base__image_decoder((wuffs_jpeg__decoder *)d->mem);
     }
     if (!wuffs_base__status__is_ok(&st)) return lnv_image_status_(ctx, fn, st);
     /* closed = true: the whole file is here, so running out of data is an error, not a suspension */
     *src = wuffs_base__ptr_u8__reader((uint8_t *)(uintptr_t)data, size, true);
     memset(ic, 0, sizeof(*ic));
-    st = wuffs_base__image_decoder__decode_image_config(d->dec, ic, src);
+    st = lnv_image_wuffs_config_(d, ic, src);
     if (!wuffs_base__status__is_ok(&st)) return lnv_image_status_(ctx, fn, st);
     return LNV_OK;
 }
@@ -197,7 +220,7 @@ LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const
                              (unsigned)info.width, (unsigned)info.height);
     }
     if (r == LNV_OK) {
-        work_len = wuffs_base__image_decoder__workbuf_len(d.dec).max_incl;
+        work_len = lnv_image_wuffs_workbuf_len_(&d);
         work_cap = pixels > (UINT64_MAX - LNV_IMAGE_WORK_FIXED) / LNV_IMAGE_WORK_PER_PIXEL
                        ? UINT64_MAX
                        : pixels * LNV_IMAGE_WORK_PER_PIXEL + LNV_IMAGE_WORK_FIXED;
@@ -227,8 +250,7 @@ LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const
                                       info.width, info.height);
         st = wuffs_base__pixel_buffer__set_from_slice(&pb, &ic.pixcfg, wuffs_base__make_slice_u8(px, bytes));
         if (wuffs_base__status__is_ok(&st)) {
-            st = wuffs_base__image_decoder__decode_frame(d.dec, &pb, &src, WUFFS_BASE__PIXEL_BLEND__SRC,
-                                                        wuffs_base__make_slice_u8(work, (size_t)work_len), NULL);
+            st = lnv_image_wuffs_frame_(&d, &pb, &src, wuffs_base__make_slice_u8(work, (size_t)work_len));
         }
         if (!wuffs_base__status__is_ok(&st)) r = lnv_image_status_(ctx, fn, st);
     }
