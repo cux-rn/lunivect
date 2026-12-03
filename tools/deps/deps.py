@@ -29,6 +29,7 @@ import fnmatch
 import hashlib
 import json
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -93,6 +94,7 @@ def verify(root):
     errors = []
     own = set(data.get("own_files", []))
     deps = {d["dir"]: d for d in data.get("dependencies", [])}
+    ignored = git_ignored(root)
     for entry in sorted(tp.iterdir()):
         if entry.is_dir():
             if entry.name not in deps:
@@ -113,12 +115,34 @@ def verify(root):
         stray = [f for f in tree_files(base) if not declared(f, d["files"])]
         if stray:
             errors.append(f"third_party/{d['dir']}/: files outside the declared set: {', '.join(stray[:5])}")
+        hidden = [p for p in ignored if p.startswith(f"third_party/{d['dir']}/")]
+        if hidden:
+            errors.append(f"third_party/{d['dir']}/: {len(hidden)} file(s) are ignored by git and would not be "
+                          f"committed (an upstream .gitignore?): {', '.join(hidden[:5])}. Add them with 'git add -f'")
         got = tree_hash(base)
         if got != d["tree_sha256"]:
             errors.append(f"third_party/{d['dir']}/: tree_sha256 is {got} but {MANIFEST} says {d['tree_sha256']}. "
                           f"Upstream code must stay unmodified; dependency updates go through "
                           f"'deps.py import' in their own PR")
     return errors
+
+
+def git_ignored(root):
+    """Untracked files under third_party/ that git ignores, as repository-relative paths.
+
+    A vendored tree can carry its own .gitignore (SDL ignores *.hlsl next to its shaders), so
+    the files exist on disk and the tree hash matches locally, yet a commit leaves them out and
+    every clean checkout fails verify. Returns [] outside a git work tree rooted at `root`."""
+    if not shutil.which("git"):
+        return []
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True)
+    if top.returncode != 0 or pathlib.Path(top.stdout.strip()).resolve() != pathlib.Path(root).resolve():
+        return []
+    res = subprocess.run(["git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", "third_party"],
+                         cwd=root, capture_output=True)
+    if res.returncode != 0:
+        return []
+    return sorted(p for p in res.stdout.decode("utf-8", "replace").split("\0") if p)
 
 
 def git(args, cwd=None, binary=False, stdin=None):
