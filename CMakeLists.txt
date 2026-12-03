@@ -14,7 +14,9 @@ else()
     set(_lnv_dev OFF)
 endif()
 
-option(LNV_BUILD_SHARED "Build Lunivect as shared libraries" OFF)
+# The module libraries (Lunivect::Core, Lunivect::GPU) are always static. LNV_BUILD_SHARED also
+# builds one shared library with every enabled module, Lunivect::Lunivect (TECH_DEBT TD-006).
+option(LNV_BUILD_SHARED "Also build liblunivect, one shared library with every enabled module" OFF)
 option(LNV_BUILD_TESTS "Build unit tests" ${_lnv_dev})
 option(LNV_FUZZ "Build libFuzzer targets (Clang only)" OFF)
 option(LNV_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
@@ -35,10 +37,42 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
 endif()
 
+if(ANDROID)
+    include(LunivectAndroid)
+endif()
+if(LNV_BUILD_SHARED)
+    # The static third-party and module code is linked into the shared library.
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+
 add_subdirectory(third_party)
 add_subdirectory(src/core)
 if(LNV_ENABLE_GPU)
     add_subdirectory(src/gpu)
+endif()
+
+# ---- One shared library with every enabled module (LNV_BUILD_SHARED) --------------------
+# Built from the same sources as the module libraries, with LNV_API exporting the public API and
+# everything else hidden. A single library needs only the one export macro LNV_API (TD-006).
+if(LNV_BUILD_SHARED)
+    add_library(lunivect SHARED ${LNV_CORE_SOURCES} ${LNV_GPU_SOURCES})
+    add_library(Lunivect::Lunivect ALIAS lunivect)
+    set_target_properties(lunivect PROPERTIES EXPORT_NAME Lunivect OUTPUT_NAME lunivect)
+    target_compile_definitions(lunivect PUBLIC LNV_SHARED PRIVATE LNV_BUILDING_LIBRARY)
+    if(NOT WIN32 AND NOT APPLE)
+        # Static archives linked in (volk, VMA, and the C++ runtime on Android, c++_static) keep
+        # their default visibility; without this the library would export all of libc++.
+        target_link_options(lunivect PRIVATE "LINKER:--exclude-libs,ALL")
+    endif()
+    lnv_core_setup(lunivect)
+    if(LNV_ENABLE_GPU)
+        lnv_gpu_setup(lunivect)
+    endif()
+    lnv_apply_defaults(lunivect)
+    install(TARGETS lunivect EXPORT LunivectTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
 if(LNV_BUILD_TESTS)

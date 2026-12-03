@@ -23,6 +23,24 @@
 #  error "LNV_GOLDEN_OUT_DIR must be defined by the build"
 #endif
 
+/* The build bakes in the source tree's reference directory and <build>/golden-out. A run on
+ * another machine (an Android device through tools/android/adb_run.py) overrides them with the
+ * environment variables of the same names. */
+static const char *golden_env_or(const char *name, const char *fallback)
+{
+    const char *v = getenv(name);
+    return (v != NULL && v[0] != '\0') ? v : fallback;
+}
+
+static const char *golden_ref_dir(void) { return golden_env_or("LNV_GOLDEN_REF_DIR", LNV_GOLDEN_REF_DIR); }
+static const char *golden_out_dir(void) { return golden_env_or("LNV_GOLDEN_OUT_DIR", LNV_GOLDEN_OUT_DIR); }
+
+static bool golden_env_on(const char *name)
+{
+    const char *v = getenv(name);
+    return v != NULL && v[0] == '1';
+}
+
 /* ---- checksums ---------------------------------------------------------------------------------- */
 
 static uint32_t golden_crc32(uint32_t crc, const unsigned char *p, size_t n)
@@ -317,15 +335,15 @@ void golden_diff_image(const unsigned char *actual, const unsigned char *ref, ui
 void golden_prepare_out_dir(const char *subdir)
 {
     char path[1024];
-    (void)GOLDEN_MKDIR(LNV_GOLDEN_OUT_DIR);
-    (void)snprintf(path, sizeof(path), "%s/%s", LNV_GOLDEN_OUT_DIR, subdir);
+    (void)GOLDEN_MKDIR(golden_out_dir());
+    (void)snprintf(path, sizeof(path), "%s/%s", golden_out_dir(), subdir);
     (void)GOLDEN_MKDIR(path);
 }
 
-static bool golden_update_mode(void)
+bool golden_out_path(char *buf, size_t cap, const char *relative)
 {
-    const char *v = getenv("LNV_GOLDEN_UPDATE");
-    return v != NULL && v[0] == '1';
+    int n = snprintf(buf, cap, "%s/%s", golden_out_dir(), relative);
+    return n > 0 && (size_t)n < cap;
 }
 
 bool golden_check(const char *backend, const char *name, const unsigned char *rgba, uint32_t w, uint32_t h, char *msg,
@@ -335,8 +353,8 @@ bool golden_check(const char *backend, const char *name, const unsigned char *rg
     unsigned char *ref = NULL, *diff;
     uint32_t rw = 0, rh = 0;
     GoldenStats s;
-    (void)snprintf(ref_path, sizeof(ref_path), "%s/%s/%s.png", LNV_GOLDEN_REF_DIR, backend, name);
-    if (golden_update_mode()) {
+    (void)snprintf(ref_path, sizeof(ref_path), "%s/%s/%s.png", golden_ref_dir(), backend, name);
+    if (golden_env_on("LNV_GOLDEN_UPDATE")) {
         if (!golden_png_write(ref_path, rgba, w, h)) {
             (void)snprintf(msg, msg_cap, "cannot write reference %s", ref_path);
             return false;
@@ -344,9 +362,9 @@ bool golden_check(const char *backend, const char *name, const unsigned char *rg
         printf("  golden: updated %s (review it before committing)\n", ref_path);
         return true;
     }
+    (void)snprintf(out_path, sizeof(out_path), "%s/%s/%s-actual.png", golden_out_dir(), backend, name);
     if (!golden_png_read(ref_path, &ref, &rw, &rh, err, sizeof(err))) {
         golden_prepare_out_dir(backend);
-        (void)snprintf(out_path, sizeof(out_path), "%s/%s/%s-actual.png", LNV_GOLDEN_OUT_DIR, backend, name);
         (void)golden_png_write(out_path, rgba, w, h);
         (void)snprintf(msg, msg_cap, "reference %s: %s (run with LNV_GOLDEN_UPDATE=1 to create it; output in %s)", ref_path, err,
                        out_path);
@@ -358,23 +376,33 @@ bool golden_check(const char *backend, const char *name, const unsigned char *rg
         return false;
     }
     s = golden_compare(rgba, ref, w, h);
+    /* One line per scene, so a log shows how close a run came, not only that it passed. */
+    printf("  golden %s/%s: %u pixels differ by more than %u/255 (allowed %u), largest difference %u/255\n", backend, name,
+           (unsigned)s.differing, (unsigned)GOLDEN_TOLERANCE, (unsigned)s.allowed, (unsigned)s.max_delta);
     if (s.differing <= s.allowed) {
         free(ref);
+        /* LNV_GOLDEN_KEEP=1 writes every rendering, e.g. to inspect a device run. */
+        if (golden_env_on("LNV_GOLDEN_KEEP")) {
+            golden_prepare_out_dir(backend);
+            if (!golden_png_write(out_path, rgba, w, h)) {
+                (void)snprintf(msg, msg_cap, "cannot write %s", out_path);
+                return false;
+            }
+        }
         return true;
     }
     golden_prepare_out_dir(backend);
     diff = (unsigned char *)malloc((size_t)w * h * 4u);
-    (void)snprintf(out_path, sizeof(out_path), "%s/%s/%s-actual.png", LNV_GOLDEN_OUT_DIR, backend, name);
     (void)golden_png_write(out_path, rgba, w, h);
     if (diff != NULL) {
         golden_diff_image(rgba, ref, w, h, diff);
-        (void)snprintf(out_path, sizeof(out_path), "%s/%s/%s-diff.png", LNV_GOLDEN_OUT_DIR, backend, name);
+        (void)snprintf(out_path, sizeof(out_path), "%s/%s/%s-diff.png", golden_out_dir(), backend, name);
         (void)golden_png_write(out_path, diff, w, h);
         free(diff);
     }
     free(ref);
     (void)snprintf(msg, msg_cap, "%u pixels differ by more than %u/255 (allowed %u, largest difference %u); see %s/%s/",
                    (unsigned)s.differing, (unsigned)GOLDEN_TOLERANCE, (unsigned)s.allowed, (unsigned)s.max_delta,
-                   LNV_GOLDEN_OUT_DIR, backend);
+                   golden_out_dir(), backend);
     return false;
 }

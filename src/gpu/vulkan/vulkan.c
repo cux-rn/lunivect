@@ -2483,8 +2483,8 @@ typedef struct LnvVkCandidate_ {
     int score;
 } LnvVkCandidate_;
 
-/* Fill `c` if `phys` can run Lunivect; false otherwise. */
-static bool lnv_vk_check_device_(LnvVk_ *d, VkPhysicalDevice phys, LnvVkCandidate_ *c)
+/* Fill `c` and return NULL if `phys` can run Lunivect; otherwise the requirement it misses. */
+static const char *lnv_vk_check_device_(LnvVk_ *d, VkPhysicalDevice phys, LnvVkCandidate_ *c)
 {
     VkQueueFamilyProperties qf[16];
     VkExtensionProperties exts[256];
@@ -2496,7 +2496,7 @@ static bool lnv_vk_check_device_(LnvVk_ *d, VkPhysicalDevice phys, LnvVkCandidat
     memset(c, 0, sizeof(*c));
     c->phys = phys;
     d->it.vkGetPhysicalDeviceProperties(phys, &c->props);
-    if (c->props.apiVersion < VK_API_VERSION_1_1) return false;
+    if (c->props.apiVersion < VK_API_VERSION_1_1) return "Vulkan 1.0 only, 1.1 is required";
     d->it.vkGetPhysicalDeviceQueueFamilyProperties(phys, &nq, qf);
     c->queue_family = UINT32_MAX;
     for (i = 0; i < nq; ++i) {
@@ -2505,8 +2505,8 @@ static bool lnv_vk_check_device_(LnvVk_ *d, VkPhysicalDevice phys, LnvVkCandidat
             break;
         }
     }
-    if (c->queue_family == UINT32_MAX) return false;
-    if (c->props.limits.maxUniformBufferRange < LNV_GPU_MAX_UNIFORM_SIZE) return false;
+    if (c->queue_family == UINT32_MAX) return "no graphics queue";
+    if (c->props.limits.maxUniformBufferRange < LNV_GPU_MAX_UNIFORM_SIZE) return "uniform buffers smaller than 64 KiB";
     vr = d->it.vkEnumerateDeviceExtensionProperties(phys, NULL, &ne, exts);
     if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) ne = 0;
     LNV_VK_ZERO(f2);
@@ -2516,15 +2516,17 @@ static bool lnv_vk_check_device_(LnvVk_ *d, VkPhysicalDevice phys, LnvVkCandidat
         f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
         f2.pNext = &f13;
         d->it.vkGetPhysicalDeviceFeatures2(phys, &f2);
-        return f13.dynamicRendering == VK_TRUE;
+        return f13.dynamicRendering == VK_TRUE ? NULL : "dynamicRendering feature off";
     }
-    if (!lnv_vk_has_ext_(exts, ne, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)) return false;
+    if (!lnv_vk_has_ext_(exts, ne, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)) {
+        return "below Vulkan 1.3 and without VK_KHR_dynamic_rendering";
+    }
     LNV_VK_ZERO(fdr);
     fdr.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR;
     f2.pNext = &fdr;
     d->it.vkGetPhysicalDeviceFeatures2(phys, &f2);
     c->dynamic_rendering_ext = true;
-    return fdr.dynamicRendering == VK_TRUE;
+    return fdr.dynamicRendering == VK_TRUE ? NULL : "dynamicRendering feature off";
 }
 
 static LnvResult lnv_vk_pick_device_(LnvVk_ *d, const LnvGpuDeviceDesc *desc, LnvVkCandidate_ *out)
@@ -2532,15 +2534,30 @@ static LnvResult lnv_vk_pick_device_(LnvVk_ *d, const LnvGpuDeviceDesc *desc, Ln
     VkPhysicalDevice phys[16];
     uint32_t n = 16, i;
     bool found = false;
+    char rejected[512];   /* why each unusable device was skipped, for the error message */
+    size_t used = 0;
     VkResult vr = d->it.vkEnumeratePhysicalDevices(d->instance, &n, phys);
     if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) return lnv_vk_fail_(d, vr, "vkEnumeratePhysicalDevices");
+    if (n == 0) return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the loader reports no physical device (no driver)");
+    rejected[0] = '\0';
     for (i = 0; i < n; ++i) {
         LnvVkCandidate_ c;
         bool cpu;
-        if (!lnv_vk_check_device_(d, phys[i], &c)) continue;
-        cpu = c.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
-        if ((desc->flags & LNV_GPU_DEVICE_SOFTWARE) && !cpu) continue;
-        if ((desc->flags & LNV_GPU_DEVICE_REQUIRE_HARDWARE) && cpu) continue;
+        const char *missing = lnv_vk_check_device_(d, phys[i], &c);
+        if (missing == NULL) {
+            cpu = c.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+            if ((desc->flags & LNV_GPU_DEVICE_SOFTWARE) && !cpu) missing = "hardware, LNV_GPU_DEVICE_SOFTWARE asks for software";
+            if ((desc->flags & LNV_GPU_DEVICE_REQUIRE_HARDWARE) && cpu) missing = "software, LNV_GPU_DEVICE_REQUIRE_HARDWARE";
+        }
+        if (missing != NULL) {
+            if (used < sizeof(rejected)) {
+                int w = snprintf(rejected + used, sizeof(rejected) - used, "; '%.64s' (Vulkan %u.%u): %s", c.props.deviceName,
+                                 (unsigned)VK_API_VERSION_MAJOR(c.props.apiVersion),
+                                 (unsigned)VK_API_VERSION_MINOR(c.props.apiVersion), missing);
+                if (w > 0) used += (size_t)w;
+            }
+            continue;
+        }
         switch (c.props.deviceType) {
         case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: c.score = (desc->flags & LNV_GPU_DEVICE_PREFER_LOW_POWER) ? 3 : 4; break;
         case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: c.score = (desc->flags & LNV_GPU_DEVICE_PREFER_LOW_POWER) ? 4 : 3; break;
@@ -2554,10 +2571,11 @@ static LnvResult lnv_vk_pick_device_(LnvVk_ *d, const LnvGpuDeviceDesc *desc, Ln
         }
     }
     if (!found) {
-        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "%s%s",
                                 (desc->flags & LNV_GPU_DEVICE_SOFTWARE)
                                     ? "Vulkan: no software device (lavapipe) with Vulkan 1.1 and dynamic rendering"
-                                    : "Vulkan: no device with Vulkan 1.1, dynamic rendering and 64 KiB uniform buffers");
+                                    : "Vulkan: no device with Vulkan 1.1, dynamic rendering and 64 KiB uniform buffers",
+                                rejected);
     }
     if (out->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU && !(desc->flags & LNV_GPU_DEVICE_SOFTWARE)) {
         LNV_LOG_WARNF(d->ctx, "gpu", "no usable Vulkan hardware device; using '%s', a software rasterizer", out->props.deviceName);

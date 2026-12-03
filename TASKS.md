@@ -49,6 +49,6 @@
 | T1-APP-01 | App 模块最小版 + 示例 | PLAT-01, GPU-02, GPU-03 | not started |
 | T1-BENCH-01 | 基准框架 | APP-01 | not started |
 | T1-AMAL-01 | 合并发行版生成器 | CORE-*, GPU-01 | not started |
-| T1-AND-01 | Android 无头构建 | GPU-03 | not started |
+| T1-AND-01 | Android 无头构建 | GPU-03 | review（Claude，2026-12-03，负责人指派；分支 `claude/T1-AND-01-android-headless`。验收在真机上完成：小米 14 Pro（Adreno 750），NDK r30 构建，Golden 7 个场景与 lavapipe 参考图相比 0 个超差像素；模拟器结果只作参考，见 KI-023。设备测试不在 CI，KI-010） |
 | T1-BRAND-01 | 图标导出 | INFRA-01 | not started |
 | T1-DOC-01 | 功能矩阵与 API 参考骨架 | CORE-01 | not started |

@@ -34,13 +34,21 @@ GoldenStats golden_compare(const unsigned char *a, const unsigned char *b, uint3
 /* Differing pixels red, others the reference dimmed to a third (opaque). */
 void golden_diff_image(const unsigned char *actual, const unsigned char *ref, uint32_t w, uint32_t h, unsigned char *out);
 
-/* Create <build>/golden-out/<subdir>/ (and its parent) if needed. */
+/*
+ * Directories: the build defines the references (tests/golden/ref) and the output directory
+ * (<build>/golden-out). The environment variables LNV_GOLDEN_REF_DIR and LNV_GOLDEN_OUT_DIR
+ * override them, e.g. on an Android device (tools/android/adb_run.py sets both).
+ */
+/* Create <out>/<subdir>/ (and <out>) if needed. */
 void golden_prepare_out_dir(const char *subdir);
+/* <out>/<relative> into `buf`; false if it does not fit. */
+bool golden_out_path(char *buf, size_t cap, const char *relative);
 
 /*
- * Compare `rgba` with tests/golden/ref/<backend>/<name>.png. With the environment variable
- * LNV_GOLDEN_UPDATE=1 the reference is (re)written instead and the check passes.
- * On mismatch <build>/golden-out/<backend>/<name>-actual.png and -diff.png are written.
+ * Compare `rgba` with <ref>/<backend>/<name>.png and print one line with the difference.
+ * With LNV_GOLDEN_UPDATE=1 the reference is (re)written instead and the check passes.
+ * On mismatch <out>/<backend>/<name>-actual.png and -diff.png are written; with LNV_GOLDEN_KEEP=1
+ * the -actual.png is written for a match too.
  * @return true if it matches (or was updated); otherwise false with an explanation in `msg`.
  */
 bool golden_check(const char *backend, const char *name, const unsigned char *rgba, uint32_t w, uint32_t h, char *msg,
