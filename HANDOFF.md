@@ -4,6 +4,52 @@
 
 ---
 
+## 2026-12-03 · Claude · App 模块与示例 T1-APP-01（分支 `claude/T1-APP-01-app`）
+
+### 先说明
+- 本分支叠在 PLAT-01（PR #15）上，PR #15 又叠在 SDL3（PR #14）上。
+- 公共 API 写在 RFC-0003。为了让 09 §2 的循环成立，同一 RFC 给下层各加了一个函数：
+  - GPU：`lnv_gpu_swapchain_wait`；
+  - Platform：`lnv_platform_set_live_resize_callback`。
+- PR #14、#15 的 CI 修复：
+  - SDL 自带的 `.gitignore` 挡住了 7 个 `.hlsl`，`deps.py verify` 现在会报被 git 忽略的入库文件；
+  - Linux 缺 `libegl-dev`，SDL 静默去掉了 Wayland；
+  - TSan 报 libdbus 内部的锁顺序，只抑制 libdbus 的 deadlock 报告；
+  - 平台事件队列在字符串池为空时有 NULL + 0（UBSan）；
+  - weston headless 没有 seat，Wayland 剪贴板跳过（KI-025）。
+
+### 做了什么
+- **`include/lunivect/app.h`、`src/app/app.c`**：
+  - `LnvApp` 持有平台与一个 GPU 设备，`LnvWindow` = 平台窗口 + 交换链 + 调度状态；
+  - 帧回调录制到 App 打开的命令缓冲，返回 `true` 要下一帧；事件回调可跳过默认处理（关闭请求 → 隐藏，无可见窗口 → 退出）；
+  - 循环：帧外等名额 → 抽取事件 → 逐窗口渲染。按需窗口空闲时无超时睡眠；
+  - 设备丢失：发 LOST 事件 → 恢复（每 250 ms 重试）→ 发 RESTORED；后端不能恢复时 run/poll 返回 `LNV_ERR_DEVICE_LOST`；
+  - 帧统计环形缓冲与 CSV；
+  - 回调里销毁窗口推迟到本轮结束。
+- **GPU**：D3D11 用帧延迟可等待对象实现 `swapchain_wait`，Vulkan 用 `vkWaitForPresentKHR`，acquire 不重复等待。
+- **Platform**：SDL3 后端用 `SDL_AddEventWatch` 捕获模态循环的 expose（`data1 = 1`），用 `SDL_PeepEvents` 取已排队事件（不抽取），再调回调；回调里 poll 不抽取、wait 不等待。
+- **示例**（`examples/`，`LNV_BUILD_EXAMPLES`）：
+  - `hello-quad`：App，1–4 个窗口，空格切换连续/按需，点击转动；着色器由 shaderc 生成（`examples/hello-quad/shaders/`），check_repo 核对；
+  - `embed-d3d11`：Win32 + D3D11 宿主，每帧核对宿主管线状态不变；
+  - `embed-vulkan`：离屏 Vulkan 宿主，录制到宿主命令缓冲，回读核对像素，可开验证层；
+  - 两个 embed 示例只链接 Core + GPU。
+- **测试**：`app.args`（所有平台）；`conformance.app`（8 项，需要显示器）；`conformance.platform.live_resize`；GPU 的等待规则与真实后端等待；示例的 CTest 冒烟（`example.*`）。
+
+### 怎么验证的
+- 本机 Windows 四种配置：MSVC Debug 32/32、ASan 32/32、clang-cl 32/32、Release 34/34。Android r30 Release 交叉编译通过（App 与示例，警告即错误）；手机未连接，没有在真机上跑。
+- 具体结果：
+  - `conformance.app`：按需窗口不请求就不画；连续窗口每轮一帧；动画帧数正确；150% 缩放下 320×240 DIP → 480×360 像素的帧；空闲 500 ms 只唤醒 1 次（退出）、0 帧；D3D11/WARP 模拟设备丢失后自动恢复并继续出帧。
+  - 示例：`embed-vulkan` 在 lavapipe 与 RTX 4070 上开验证层零消息，中心像素都是 148,96,152；`embed-d3d11` 120 帧宿主状态不变；`hello-quad` 在 RTX 4070 上 D3D11 与 Vulkan 都能跑。
+- Linux X11/Wayland 要看 CI。
+- **没有验证的**：真实鼠标拖动边框、跨 DPI 显示器拖动、两个 VSync 窗口的帧率（KI-026）；画面本身只由程序核对（embed 示例回读像素），`hello-quad` 的窗口画面待负责人看一眼。
+
+### 遗留
+- B-IDLE 的 ETW 测量（CPU%、唤醒次数）属于 BENCH-01。
+- 预测呈现时间是粗估（KI-027）；帧统计没有 GPU 时间与实际呈现时间。
+- App 在 Android 上返回 `LNV_ERR_UNSUPPORTED`（GameActivity 后端在 Phase 2）。
+
+---
+
 ## 2026-12-03 · Claude · 平台层 T1-PLAT-01/02（分支 `claude/T1-PLAT-01-platform`）
 
 ### 先说明

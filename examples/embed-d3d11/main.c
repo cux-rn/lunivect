@@ -23,7 +23,7 @@
 
 #include "lunivect/gpu.h"
 #include "lunivect/gpu_d3d11.h"
-#include "../hello-quad/generated/quad.h"
+#include "../hello-quad/shaders/generated/quad.h"
 
 #include <math.h>
 #include <stdio.h>

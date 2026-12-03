@@ -16,7 +16,7 @@
  * On exit it prints the loop's wake-ups and frames (B-IDLE: an idle on-demand app does not wake).
  */
 #include "lunivect/app.h"
-#include "generated/quad.h"
+#include "shaders/generated/quad.h"
 
 #include <math.h>
 #include <stdio.h>

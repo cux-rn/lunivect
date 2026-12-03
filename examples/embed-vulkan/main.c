@@ -19,7 +19,7 @@
 #include "lunivect/gpu.h"
 #include "lunivect/gpu_vulkan.h"
 #include "lnv_volk.h"
-#include "../hello-quad/generated/quad.h"
+#include "../hello-quad/shaders/generated/quad.h"
 
 #include <math.h>
 #include <stdio.h>

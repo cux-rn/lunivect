@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 //
 // Compiled by tools/shaderc into generated/quad.h (DXBC, SPIR-V, MSL); vertex inputs use
-// TEXCOORD<location>, as shaderc requires.
+// TEXCOORD<location>, as shaderc requires. Regenerate from the repository root:
+//   python tools/shaderc/shaderc.py examples/hello-quad/shaders/quad.shader.json --out examples/hello-quad/shaders/generated
 
 cbuffer Params : register(b0)
 {

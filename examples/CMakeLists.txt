@@ -5,7 +5,6 @@
 # hello-quad: App + GPU, one or more windows (needs a display).
 if(TARGET Lunivect::App)
     add_executable(hello-quad hello-quad/main.c)
-    target_include_directories(hello-quad PRIVATE hello-quad)   # generated/quad.h
     target_link_libraries(hello-quad PRIVATE Lunivect::App)
     if(WIN32)
         target_compile_definitions(hello-quad PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -35,7 +34,9 @@ endif()
 if(TARGET Lunivect::GPU AND LNV_GPU_VULKAN)
     add_executable(embed-vulkan embed-vulkan/main.c)
     target_link_libraries(embed-vulkan PRIVATE Lunivect::GPU lnv_volk)   # volk: the host's loader
-    if(NOT WIN32)
+    if(WIN32)
+        target_compile_definitions(embed-vulkan PRIVATE _CRT_SECURE_NO_WARNINGS)   # getenv
+    else()
         target_link_libraries(embed-vulkan PRIVATE m)
     endif()
     lnv_apply_defaults(embed-vulkan)
