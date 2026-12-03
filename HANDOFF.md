@@ -33,8 +33,9 @@
 - **Phase 1 的例外与人工验收**（PROJECT_STATUS 的 DoD 表）：
   - 非 NVIDIA 设备的基准；
   - PresentMon/ETW 数据（KI-029）；
+  - 热启动预算（KI-030）：先分解启动时间，再由负责人决定预算；
   - 负责人的窗口体验验收（KI-026）。
-- **已知问题**：KI-010（设备测试不在 CI）、KI-019（MSL 未在 Metal 上运行）、KI-021（Android 交换链未测）、KI-024（安装后的静态 Platform 需要 SDL3）、KI-025/026（输入法、拖动）、KI-027（预测呈现时间粗估）、KI-028（Wuffs 接受部分畸形 JPEG）、KI-029（基准缺项）。
+- **已知问题**：KI-010（设备测试不在 CI）、KI-019（MSL 未在 Metal 上运行）、KI-021（Android 交换链未测）、KI-024（安装后的静态 Platform 需要 SDL3）、KI-025/026（输入法、拖动）、KI-027（预测呈现时间粗估）、KI-028（Wuffs 接受部分畸形 JPEG）、KI-029（基准缺项）、KI-030（热启动超预算，基线本身也超）。
 
 ---
 
@@ -48,7 +49,11 @@
 - **基线程序**：`benchmarks/baseline-d3d11`，Win32 + D3D11 + 清屏，不含 Lunivect 代码，01-budget §2 的"框架增量"减去它。
 - **hello-quad**：新增 `--seconds N`，用另一个线程调用 `lnv_app_quit`。
 - **工具下载**：负责人同意下载 PresentMon。用 2.6.0，SHA-256 与发布页一致，放在 `D:\Tool\PresentMon-2.6.0`；它的清单是 `asInvoker`，不会弹 UAC。但开发机账户既不是管理员，也不在"Performance Log Users"组，ETW 会话被拒绝，所以报告里 PresentMon 的项写"未测量"并附它的报错（KI-029）。
-- **第一份报告**：`reports/` 下，开发机，RTX 4070 Laptop，Release。
+- **第一份报告**：`reports/2026-12-03-phase1-nvidia-geforce-rtx-4070-laptop-gpu-154df96b17d9.{json,md}`（开发机，RTX 4070 Laptop，Release，从干净的提交 154df96 构建）。
+  - hello-quad 1.69 MB；空闲私有工作集 14.79 MiB，基线 10.41 MiB，框架增量 4.38 MiB（预算 ≤ 15 MB）；
+  - 热启动中位数 489 ms，基线 374 ms，都超出 150 ms 的预算（KI-030，时间没有分解）；
+  - 空闲 CPU 单核 0.10%；连续渲染帧间隔中位数 6.06 ms（165 Hz），P99 6.18 ms。
+  - 第一次运行的报告没有入库：二进制是从未提交的工作区构建的（提交号带 `-modified`），环境快照还把测试工具自己的 Python 进程算成了后台负载（已修正：排除自身及子进程）。
 - **PoC 结论**：`docs/poc/results/phase0b-answered-by-phase1.md`。
   - ADR-0002 补记最低 MSVC 19.44；ADR-0003 → Accepted；ADR-0004 保持 Proposed（PoC-3 的输入法等仍要做）。
   - TASKS 的 Phase 0b 各行更新。

@@ -22,15 +22,16 @@
 | 全部任务验收通过，CI 全绿 | 已实现并合并的任务都是 CI 全绿；未合并的以 TASKS.md 为准 |
 | hello-quad 在 Windows（D3D11、Vulkan）与 Linux（Vulkan）运行；embed 示例通过状态契约测试 | 是（CI；本机另在 RTX 4070 上） |
 | ASan/UBSan/TSan 零报告；fuzz 冒烟通过 | 是（CI 的 Linux sanitizer 任务与 fuzz 任务） |
-| 基准报告：R1 + 至少一台非 NVIDIA 设备 | **部分**：开发机（RTX 4070）报告在 `reports/`；没有非 NVIDIA 设备，PresentMon/ETW 因无管理员权限未测量（KI-029）。**需要负责人确认例外**或提供设备 |
+| 基准报告：R1 + 至少一台非 NVIDIA 设备 | **部分**：开发机（RTX 4070）报告在 `reports/`：体积 1.69 MB、框架内存增量 4.38 MiB 在预算内，热启动 489 ms 超出 150 ms 预算，基线本身 374 ms（KI-030）；没有非 NVIDIA 设备，PresentMon/ETW 因无管理员权限未测量（KI-029）。**需要负责人确认例外**或提供设备 |
 | feature-matrix 与代码一致；HANDOFF 更新；KNOWN_ISSUES 如实 | 是（`NOT_IMPLEMENTED` 登记由 CI 核对） |
 | 负责人体验验收（DPI、尺寸调整、多窗口） | **待负责人**：运行 `hello-quad --windows 2`，拖动边框、在不同 DPI 的显示器间拖动、空格切换按需模式（KI-026） |
 
 ## 阻塞项与需要负责人的事
 1. 非 NVIDIA 测试设备（或确认 DoD 例外）；可选 Mac。
 2. 基准的 PresentMon/ETW 数据：账户加入"Performance Log Users"组或用管理员终端运行。
-3. 文本栈依赖（FreeType、HarfBuzz、SheenBidi、libunibreak）入库前需负责人确认下载（DECISIONS 2026-12-03）。
-4. PR 的非作者审查（AGENTS.md §3）：负责人对 Claude 的 PR 豁免，T0-REVIEW 仍待其他审查者。
+3. 热启动预算（≤ 150 ms）在开发机上连不含 Lunivect 的基线都达不到（KI-030）：先分解时间，再决定预算是否调整。
+4. 文本栈依赖（FreeType、HarfBuzz、SheenBidi、libunibreak）入库前需负责人确认下载（DECISIONS 2026-12-03）。
+5. PR 的非作者审查（AGENTS.md §3）：负责人对 Claude 的 PR 豁免，T0-REVIEW 仍待其他审查者。
 
 ## 给接手者的起点
 - 先读 `HANDOFF.md` 顶部的"Phase 1 交接"一节，再读 `AGENTS.md`、`TASKS.md`。
