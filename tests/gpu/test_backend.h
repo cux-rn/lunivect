@@ -63,6 +63,9 @@ typedef struct TestBackend {
     uint32_t device_releases, device_recreates;
     uint32_t released_with_live;        /* device_release while objects were still alive */
     uint32_t created_while_released;    /* objects created with no device */
+    /* frame pacing (swapchain_wait) */
+    uint32_t swapchain_waits;
+    LnvResult next_wait_result;         /* returned once by the next swapchain_wait */
 } TestBackend;
 
 /* host_completion: no completed_frame/wait_frame, the test reports completion through the API. */

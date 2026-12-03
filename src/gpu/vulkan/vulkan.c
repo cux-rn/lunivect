@@ -135,6 +135,7 @@ typedef struct LnvVkSwapchain_ {
     VkSemaphore current_wait;      /* acquire semaphore no submission has waited on yet */
     bool needs_recreate;
     uint64_t present_id;           /* VK_KHR_present_id: id of the last present */
+    bool slot_ready;               /* swapchain_wait already waited for present_id */
 } LnvVkSwapchain_;
 
 /* Per frame slot (frame % frames_in_flight). */
@@ -2011,6 +2012,7 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
     s->extent_h = ci.imageExtent.height;
     s->needs_recreate = false;
     s->present_id = 0;
+    s->slot_ready = false;
     return LNV_OK;
 }
 
@@ -2187,6 +2189,28 @@ static LnvResult lnv_vk_swapchain_resize(void *self, LnvGpuNative n, uint32_t wi
     return LNV_OK;
 }
 
+/* Frame pacing (RFC-0003): wait until the last presented image is on screen (VK_KHR_present_wait).
+ * Without present_wait there is nothing to wait for outside acquire. */
+static LnvResult lnv_vk_swapchain_wait(void *self, LnvGpuNative n, int64_t timeout_ns)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkSwapchain_ *s = LNV_VK_PTR(LnvVkSwapchain_, n);
+    VkResult vr;
+    if (!d->present_wait || s->swapchain == VK_NULL_HANDLE || s->present_id == 0 || s->slot_ready) return LNV_OK;
+    vr = d->dt.vkWaitForPresentKHR(d->device, s->swapchain, s->present_id,
+                                   timeout_ns < 0 ? UINT64_MAX : (uint64_t)timeout_ns);
+    if (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR) {
+        s->slot_ready = true;
+        return LNV_OK;
+    }
+    if (vr == VK_TIMEOUT) return LNV_ERR_TIMEOUT;
+    if (vr == VK_ERROR_OUT_OF_DATE_KHR || vr == VK_ERROR_SURFACE_LOST_KHR) {
+        s->needs_recreate = true;   /* acquire rebuilds it */
+        return LNV_OK;
+    }
+    return lnv_vk_fail_(d, vr, "vkWaitForPresentKHR");
+}
+
 static LnvResult lnv_vk_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNative *out_texture, uint32_t *out_w,
                                           uint32_t *out_h)
 {
@@ -2201,11 +2225,12 @@ static LnvResult lnv_vk_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNati
             LnvResult r = lnv_vk_swapchain_build_(d, s);
             if (r != LNV_OK) return r;
         }
-        if (d->present_wait && s->present_id != 0) {
+        if (d->present_wait && s->present_id != 0 && !s->slot_ready) {
             /* Like D3D11's frame-latency wait: start the next frame once the previous one is shown. */
             vr = d->dt.vkWaitForPresentKHR(d->device, s->swapchain, s->present_id, 1000000000ull);
             if (vr == VK_ERROR_DEVICE_LOST) return lnv_vk_fail_(d, vr, "vkWaitForPresentKHR");
         }
+        s->slot_ready = false;
         sem = s->acquire_sem[s->acquire_next % LNV_VK_ACQUIRE_RING];
         vr = d->dt.vkAcquireNextImageKHR(d->device, s->swapchain, UINT64_MAX, sem, VK_NULL_HANDLE, &index);
         if (vr == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -2310,7 +2335,7 @@ static const LnvGpuBackendInterface lnv_vk_iface_ = {
     lnv_vk_swapchain_present,
     NULL,   /* device_release: device loss recovery is Phase 2 for Vulkan (RFC-0001, RHI §9) */
     NULL,   /* device_recreate */
-    NULL,   /* swapchain_wait: RFC-0003, T1-APP-01 (acquire still waits with vkWaitForPresentKHR) */
+    lnv_vk_swapchain_wait,
 };
 
 /* Imported devices: the host reports completion and owns presentation. */
