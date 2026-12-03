@@ -10,6 +10,7 @@
  *   --windows N        open N windows (1..4, default 1)
  *   --on-demand        start in on-demand mode
  *   --frames N         quit after N frames of the first window (smoke tests, CI)
+ *   --seconds N        quit after N seconds (benchmarks: tools/bench; from another thread, lnv_app_quit)
  *   --software         use the software rasterizer (WARP, lavapipe)
  *   --backend NAME     d3d11 or vulkan (default: the best one built in)
  *   --stats FILE.csv   write the frame statistics on exit
@@ -39,8 +40,17 @@ typedef struct HelloQuad {
     int64_t t0;                    /* time the animation started */
     uint64_t quit_after;           /* --frames */
     uint64_t first_window_frames;
+    double quit_seconds;           /* --seconds */
     LnvResult setup_error;
 } HelloQuad;
+
+/* --seconds: a timer thread ends the run; lnv_app_quit may be called from any thread. */
+static void hq_quit_later(void *user)
+{
+    HelloQuad *hq = (HelloQuad *)user;
+    lnv_sleep_ns((int64_t)(hq->quit_seconds * 1e9));
+    lnv_app_quit(hq->app);
+}
 
 static const Vertex g_quad[6] = {
     {-0.5f, -0.5f, 0.95f, 0.30f, 0.25f, 1.0f}, {0.5f, -0.5f, 0.20f, 0.75f, 0.35f, 1.0f}, {0.5f, 0.5f, 0.20f, 0.45f, 0.95f, 1.0f},
@@ -168,7 +178,8 @@ static bool hq_setup_gpu(HelloQuad *hq)
 
 static int hq_usage(void)
 {
-    fprintf(stderr, "usage: hello-quad [--windows N] [--on-demand] [--frames N] [--software] [--backend d3d11|vulkan] [--stats FILE.csv]\n");
+    fprintf(stderr, "usage: hello-quad [--windows N] [--on-demand] [--frames N] [--seconds N] [--software] [--backend d3d11|vulkan] "
+                    "[--stats FILE.csv]\n");
     return 2;
 }
 
@@ -182,6 +193,7 @@ int main(int argc, char **argv)
     const char *stats = NULL;
     uint32_t want_windows = 1, i;
     int64_t started;
+    LnvThread *timer = NULL;
     LnvResult r;
     int arg, code = 0;
     memset(&hq, 0, sizeof(hq));
@@ -200,6 +212,10 @@ int main(int argc, char **argv)
         } else if (strcmp(a, "--frames") == 0 && next != NULL) {
             hq.quit_after = (uint64_t)strtoull(next, NULL, 10);
             ++arg;
+        } else if (strcmp(a, "--seconds") == 0 && next != NULL) {
+            hq.quit_seconds = strtod(next, NULL);
+            ++arg;
+            if (!(hq.quit_seconds > 0.0)) return hq_usage();
         } else if (strcmp(a, "--backend") == 0 && next != NULL) {
             if (strcmp(next, "d3d11") == 0) gd.backend = LNV_GPU_BACKEND_D3D11;
             else if (strcmp(next, "vulkan") == 0) gd.backend = LNV_GPU_BACKEND_VULKAN;
@@ -247,7 +263,12 @@ int main(int argc, char **argv)
     if (code == 0) {
         hq_set_mode(&hq, hq.continuous);
         started = lnv_time_now_ns();
-        r = lnv_app_run(hq.app);
+        if (hq.quit_seconds > 0.0 && lnv_thread_create(NULL, hq_quit_later, &hq, "quit timer", &timer) != LNV_OK) {
+            fprintf(stderr, "hello-quad: cannot start the --seconds timer\n");
+            code = 1;
+        }
+        r = code == 0 ? lnv_app_run(hq.app) : LNV_OK;
+        if (timer != NULL) lnv_thread_join(timer);
         if (r != LNV_OK) {
             fprintf(stderr, "hello-quad: %s\n", lnv_context_last_error(ctx));
             code = 1;

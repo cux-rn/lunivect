@@ -1,0 +1,585 @@
+#!/usr/bin/env python3
+"""Lunivect benchmark harness (task T1-BENCH-01, docs/performance/02-benchmark-spec.md).
+
+    python tools/bench/bench.py --build-dir build/win-msvc-release --out reports [--suites ...] [--quick]
+        [--presentmon D:/Tool/PresentMon-2.6.0/PresentMon-2.6.0-x64.exe] [--software]
+
+Runs examples/hello-quad and, on Windows, benchmarks/baseline-d3d11 (window + device + clear, the
+reference of 01-budget §2) from the build directory, and writes
+    <out>/<date>-phase1-<device>-<commit>.json   (schemas/benchmark-report.schema.json)
+    <out>/<date>-phase1-<device>-<commit>.md     (rendered from the JSON)
+    <out>/<date>-phase1-<device>-<commit>/*.csv  (raw samples)
+Suites (02 §4): B-SIZE (file and section sizes), B-START (process creation -> first frame, warm),
+B-MEM (private working set after settling), B-IDLE (CPU while idle; App's loop wake-ups),
+B-FRAMES (hello-quad's frame intervals from its built-in frame statistics, and PresentMon if it
+can run). Every number comes from a measurement made here; anything that cannot be measured is
+written as not measured, with the reason (02 §5). --quick shortens every duration for the
+self-test (tools/bench/test_bench.py); such reports are marked and are not for comparisons.
+SPDX-License-Identifier: MIT
+"""
+import argparse
+import csv
+import datetime
+import json
+import math
+import os
+import pathlib
+import platform
+import random
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+SCHEMA = ROOT / "schemas" / "benchmark-report.schema.json"
+EXE = ".exe" if os.name == "nt" else ""
+
+
+class BenchError(Exception):
+    pass
+
+
+def nm(reason):
+    return {"not_measured": reason}
+
+
+def val(value, source, manual=False):
+    out = {"value": value, "source": source}
+    if manual:
+        out["manual"] = True
+    return out
+
+
+# ==== Statistics (02 §2.3) ======================================================================
+
+def percentile(sorted_values, p):
+    """Linear interpolation between closest ranks."""
+    if not sorted_values:
+        raise ValueError("no samples")
+    k = (len(sorted_values) - 1) * p / 100.0
+    f, c = math.floor(k), math.ceil(k)
+    if f == c:
+        return sorted_values[int(k)]
+    return sorted_values[f] + (sorted_values[c] - sorted_values[f]) * (k - f)
+
+
+def stats(samples, seed=1):
+    s = sorted(float(x) for x in samples)
+    n = len(s)
+    mean = sum(s) / n
+    stdev = math.sqrt(sum((x - mean) ** 2 for x in s) / (n - 1)) if n > 1 else 0.0
+    rnd = random.Random(seed)   # fixed seed: the same samples give the same report
+    medians = sorted(percentile(sorted(rnd.choice(s) for _ in range(n)), 50) for _ in range(1000))
+    r = lambda x: round(x, 6)
+    return {"n": n, "min": r(s[0]), "p50": r(percentile(s, 50)), "p95": r(percentile(s, 95)), "p99": r(percentile(s, 99)),
+            "max": r(s[-1]), "mean": r(mean), "stdev": r(stdev),
+            "p50_ci95": [r(percentile(medians, 2.5)), r(percentile(medians, 97.5))]}
+
+
+# ==== Environment (02 §1) ======================================================================
+
+def run_text(args, timeout=30):
+    try:
+        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        return res.stdout if res.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def cim(cls, props):
+    """Windows: CIM instances as a list of dicts (PowerShell Get-CimInstance)."""
+    ps = shutil.which("pwsh") or shutil.which("powershell")
+    if ps is None:
+        return None
+    cmd = f"Get-CimInstance {cls} | Select-Object {','.join(props)} | ConvertTo-Json -Compress"
+    out = run_text([ps, "-NoProfile", "-NonInteractive", "-Command", cmd], timeout=60)
+    if not out or not out.strip():
+        return None
+    data = json.loads(out)
+    return data if isinstance(data, list) else [data]
+
+
+def cmake_cache(build):
+    cache = {}
+    path = build / "CMakeCache.txt"
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = re.match(r"^([A-Za-z0-9_]+):[A-Z]+=(.*)$", line)
+            if m:
+                cache[m.group(1)] = m.group(2)
+    return cache
+
+
+def compiler_info(build):
+    for p in sorted((build / "CMakeFiles").glob("*/CMakeCCompiler.cmake")):
+        text = p.read_text(encoding="utf-8", errors="replace")
+        cid = re.search(r'set\(CMAKE_C_COMPILER_ID "([^"]*)"\)', text)
+        ver = re.search(r'set\(CMAKE_C_COMPILER_VERSION "([^"]*)"\)', text)
+        if cid:
+            return f"{cid.group(1)} {ver.group(1) if ver else ''}".strip()
+    return None
+
+
+def git_commit():
+    head = run_text(["git", "-C", str(ROOT), "rev-parse", "HEAD"])
+    if not head:
+        return None
+    dirty = run_text(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"])
+    return head.strip() + ("-modified" if dirty and dirty.strip() else "")
+
+
+def top_processes(psutil):
+    procs = list(psutil.process_iter(["name"]))
+    for p in procs:
+        try:
+            p.cpu_percent(None)
+        except psutil.Error:
+            pass
+    time.sleep(1.0)
+    rows = []
+    for p in procs:
+        try:
+            rows.append((p.cpu_percent(None), p.info["name"] or "?"))
+        except psutil.Error:
+            pass
+    rows.sort(key=lambda r: (-r[0], r[1]))
+    return [f"{name} {cpu:.1f}%" for cpu, name in rows[:20]]
+
+
+def environment(build, psutil):
+    hw, disp, sw, bld = {}, {}, {}, {}
+    win = os.name == "nt"
+    if win:
+        cpu = cim("Win32_Processor", ["Name", "NumberOfCores", "NumberOfLogicalProcessors"])
+        hw["cpu"] = val(cpu[0]["Name"].strip(), "Win32_Processor") if cpu else nm("Win32_Processor query failed")
+        hw["cpu_cores"] = val(f"{cpu[0]['NumberOfCores']} cores / {cpu[0]['NumberOfLogicalProcessors']} threads",
+                              "Win32_Processor") if cpu else nm("Win32_Processor query failed")
+        mem = cim("Win32_PhysicalMemory", ["Capacity", "ConfiguredClockSpeed"])
+        if mem:
+            hw["memory"] = val(f"{sum(int(m['Capacity']) for m in mem) // 2**30} GiB, "
+                               f"{','.join(sorted({str(m.get('ConfiguredClockSpeed')) for m in mem}))} MT/s", "Win32_PhysicalMemory")
+        else:
+            hw["memory"] = nm("Win32_PhysicalMemory query failed")
+        gpus = cim("Win32_VideoController", ["Name", "DriverVersion", "CurrentHorizontalResolution",
+                                             "CurrentVerticalResolution", "CurrentRefreshRate"])
+        hw["gpus"] = val([f"{g['Name']} (driver {g['DriverVersion']})" for g in gpus], "Win32_VideoController") if gpus \
+            else nm("Win32_VideoController query failed")
+        disks = cim("MSFT_PhysicalDisk -Namespace root/Microsoft/Windows/Storage", ["FriendlyName", "MediaType"])
+        media = {0: "unspecified", 3: "HDD", 4: "SSD", 5: "SCM"}
+        hw["storage"] = val([f"{d['FriendlyName']} ({media.get(d.get('MediaType'), d.get('MediaType'))})" for d in disks],
+                            "MSFT_PhysicalDisk") if disks else nm("MSFT_PhysicalDisk query failed")
+        cs = cim("Win32_ComputerSystem", ["Manufacturer", "Model"])
+        hw["device"] = val(f"{cs[0]['Manufacturer']} {cs[0]['Model']}", "Win32_ComputerSystem") if cs else nm("query failed")
+        hw["core_types"] = nm("P/E core split needs GetLogicalProcessorInformationEx (EfficiencyClass); not read yet")
+        active = [g for g in (gpus or []) if g.get("CurrentHorizontalResolution")]
+        disp["modes"] = val([f"{g['Name']}: {g['CurrentHorizontalResolution']}x{g['CurrentVerticalResolution']} "
+                             f"@ {g['CurrentRefreshRate']} Hz" for g in active], "Win32_VideoController") if active \
+            else nm("no active display mode reported")
+        try:
+            import ctypes
+            dpi = ctypes.windll.user32.GetDpiForSystem()
+            disp["scale"] = val(f"{dpi / 96 * 100:.0f}%", "GetDpiForSystem")
+        except (AttributeError, OSError):
+            disp["scale"] = nm("GetDpiForSystem unavailable")
+        for key, why in [("render_gpu_vs_output_gpu", "needs DXGI adapter/output enumeration inside the app; not reported yet"),
+                         ("mux_direct_mode", "not exposed by a public API; enter by hand"),
+                         ("vrr", "not queried yet (DXGI_FEATURE_PRESENT_ALLOW_TEARING is a capability, not the setting)"),
+                         ("hdr", "not queried yet (IDXGIOutput6::GetDesc1 color space)")]:
+            disp[key] = nm(why)
+        os_ = cim("Win32_OperatingSystem", ["Caption", "Version", "BuildNumber"])
+        sw["os"] = val(f"{os_[0]['Caption']} {os_[0]['Version']}", "Win32_OperatingSystem") if os_ else nm("query failed")
+        plan = run_text(["powercfg", "/getactivescheme"])
+        sw["power_plan"] = val(plan.strip().split(":", 1)[-1].strip(), "powercfg /getactivescheme") if plan else nm("powercfg failed")
+        bat = cim("Win32_Battery", ["BatteryStatus"])
+        if bat is None:
+            sw["on_ac_power"] = nm("Win32_Battery query failed")
+        elif not bat:
+            sw["on_ac_power"] = val(True, "no battery reported")
+        else:
+            sw["on_ac_power"] = val(bat[0].get("BatteryStatus") == 2, "Win32_Battery.BatteryStatus (2 = AC)")
+    else:
+        info = pathlib.Path("/proc/cpuinfo").read_text() if pathlib.Path("/proc/cpuinfo").exists() else ""
+        m = re.search(r"model name\s*:\s*(.*)", info)
+        hw["cpu"] = val(m.group(1).strip(), "/proc/cpuinfo") if m else nm("/proc/cpuinfo has no model name")
+        hw["cpu_cores"] = val(f"{os.cpu_count()} logical", "os.cpu_count")
+        mi = pathlib.Path("/proc/meminfo").read_text() if pathlib.Path("/proc/meminfo").exists() else ""
+        m = re.search(r"MemTotal:\s*(\d+) kB", mi)
+        hw["memory"] = val(f"{int(m.group(1)) // 2**20} GiB", "/proc/meminfo") if m else nm("/proc/meminfo unreadable")
+        lspci = run_text(["lspci"])
+        hw["gpus"] = val([l.split(": ", 1)[-1] for l in lspci.splitlines() if re.search(r"VGA|3D|Display", l)], "lspci") \
+            if lspci else nm("lspci not available")
+        for key in ["storage", "device", "core_types"]:
+            hw[key] = nm("not collected on this platform yet")
+        for key in ["modes", "scale", "render_gpu_vs_output_gpu", "mux_direct_mode", "vrr", "hdr"]:
+            disp[key] = nm("not collected on this platform yet")
+        sw["os"] = val(platform.platform(), "platform.platform")
+        sw["power_plan"] = nm("not collected on this platform yet")
+        sw["on_ac_power"] = nm("not collected on this platform yet")
+    sw["gpu_driver"] = val(hw["gpus"]["value"], hw["gpus"]["source"]) if "value" in hw["gpus"] else nm("see hardware.gpus")
+    sw["top_processes"] = val(top_processes(psutil), "psutil, 1 s CPU sample") if psutil else nm("psutil not installed")
+    cache = cmake_cache(build)
+    commit = git_commit()
+    bld["commit"] = val(commit, "git rev-parse HEAD") if commit else nm("not a git checkout")
+    comp = compiler_info(build)
+    bld["compiler"] = val(comp, "CMakeFiles/*/CMakeCCompiler.cmake") if comp else nm("CMake compiler record not found")
+    btype = cache.get("CMAKE_BUILD_TYPE")
+    bld["build_type"] = val(btype, "CMakeCache.txt") if btype else nm("CMAKE_BUILD_TYPE not in the cache")
+    flags = " ".join(x for x in [cache.get("CMAKE_C_FLAGS", ""), cache.get(f"CMAKE_C_FLAGS_{(btype or '').upper()}", "")] if x)
+    bld["c_flags"] = val(flags, "CMakeCache.txt (plus lnv_apply_defaults in cmake/LunivectCompilerOptions.cmake)")
+    bld["modules"] = val(sorted(k[len("LNV_ENABLE_"):].lower() for k, v in cache.items() if k.startswith("LNV_ENABLE_") and v == "ON"),
+                         "CMakeCache.txt LNV_ENABLE_*")
+    bld["gpu_backends"] = val(sorted(k[len("LNV_GPU_"):].lower() for k in ("LNV_GPU_D3D11", "LNV_GPU_VULKAN") if cache.get(k) == "ON"),
+                              "CMakeCache.txt LNV_GPU_*")
+    bld["lto"] = val(cache.get("CMAKE_INTERPROCEDURAL_OPTIMIZATION", "OFF") in ("ON", "TRUE", "1"),
+                     "CMakeCache.txt CMAKE_INTERPROCEDURAL_OPTIMIZATION")
+    return {"hardware": hw, "display": disp, "software": sw, "build": bld}
+
+
+# ==== Programs ==================================================================================
+
+class Program:
+    """A benchmarked program. `prefix` goes between the executable and the options (an interpreter's script)."""
+
+    def __init__(self, name, path, marker, extra=(), prefix=()):
+        self.name, self.path, self.marker = name, path, re.compile(marker)
+        self.extra, self.prefix = list(extra), list(prefix)
+
+    def args(self, *more):
+        return [str(self.path)] + self.prefix + list(more) + self.extra
+
+
+def start_until_marker(prog, args, timeout):
+    """Spawn, return (seconds from spawn to the marker line, all output lines, exit code)."""
+    lines = []
+    found = threading.Event()
+    t_marker = [None]
+    t0 = time.perf_counter()
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+
+    def reader():
+        for line in proc.stdout:
+            lines.append(line.rstrip("\n"))
+            if t_marker[0] is None and prog.marker.search(line):
+                t_marker[0] = time.perf_counter()
+                found.set()
+
+    th = threading.Thread(target=reader, daemon=True)
+    th.start()
+    found.wait(timeout)
+    try:
+        code = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        code = proc.wait()
+    th.join(5)
+    if t_marker[0] is None:
+        raise BenchError(f"{prog.name}: no first-frame marker within {timeout} s; output: {' | '.join(lines[-5:])}")
+    return t_marker[0] - t0, lines, code
+
+
+def write_csv(path, header, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(header)
+        w.writerows(rows)
+
+
+# ==== Suites (02 §4) ============================================================================
+
+def pe_sections(path):
+    data = path.read_bytes()
+    if data[:2] != b"MZ":
+        return None
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    if data[pe:pe + 4] != b"PE\0\0":
+        return None
+    count = struct.unpack_from("<H", data, pe + 6)[0]
+    opt_size = struct.unpack_from("<H", data, pe + 20)[0]
+    table = pe + 24 + opt_size
+    out = {}
+    for i in range(count):
+        name = data[table + 40 * i:table + 40 * i + 8].rstrip(b"\0").decode("ascii", "replace")
+        out[name] = struct.unpack_from("<I", data, table + 40 * i + 16)[0]   # SizeOfRawData
+    return out
+
+
+def suite_size(programs, build):
+    suites = []
+    for prog in programs:
+        metrics = [{"name": "file_bytes", "unit": "bytes", "value": prog.path.stat().st_size, "source": "file size on disk"}]
+        sections = pe_sections(prog.path) if os.name == "nt" else None
+        if sections:
+            for sec, size in sorted(sections.items()):
+                metrics.append({"name": "section_" + re.sub(r"[^a-z0-9]", "", sec.lower()) + "_bytes", "unit": "bytes",
+                                "value": size, "source": "PE section table (SizeOfRawData)"})
+        else:
+            metrics.append({"name": "sections", "not_measured": "section sizes are read from PE files only so far"})
+        metrics.append({"name": "attribution_by_module", "not_measured":
+                        "needs a link-map parser (MSVC /MAP, ld -Map); not implemented in Phase 1"})
+        suites.append({"id": "B-SIZE", "subject": {"program": prog.name, "path": prog.path.name}, "metrics": metrics,
+                       "method": f"build type of {build.name}; the program links its modules statically"})
+    return suites
+
+
+def suite_start(programs, raw_dir, quick):
+    warmup, runs = (1, 3) if quick else (3, 20)
+    suites = []
+    for prog in programs:
+        args = prog.args("--frames", "1")
+        samples = []
+        for i in range(warmup + runs):
+            secs, _, code = start_until_marker(prog, args, timeout=60)
+            if code != 0:
+                raise BenchError(f"{prog.name} exited with {code} in B-START")
+            if i >= warmup:
+                samples.append(secs * 1000.0)
+        raw = f"{prog.name}-start.csv"
+        write_csv(raw_dir / raw, ["run", "start_to_first_frame_ms"], [[i + 1, f"{v:.3f}"] for i, v in enumerate(samples)])
+        suites.append({"id": "B-START", "subject": {"program": prog.name, "path": prog.path.name, "arguments": args[1:]},
+                       "method": f"warm starts: {warmup} discarded, then {runs} measured",
+                       "metrics": [{"name": "warm_start_ms", "unit": "ms", "stats": stats(samples), "raw": f"{raw_dir.name}/{raw}",
+                                    "source": "harness: process spawn to the program's first-frame line on stdout"},
+                                   {"name": "cold_start_ms", "not_measured": "needs a reboot and 2 idle minutes per sample (02 §2.5)"}]})
+    return suites
+
+
+def suite_mem_idle(programs, raw_dir, quick, psutil):
+    settle, sample = (2.0, 3.0) if quick else (30.0, 60.0)
+    results = {}
+    mem_suites, idle_suites = [], []
+    for prog in programs:
+        args = prog.args("--seconds", f"{settle + sample + 2:g}") + (["--on-demand"] if prog.name == "hello-quad" else [])
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        p = psutil.Process(proc.pid)
+        time.sleep(settle)
+        rows, uss, private, ws = [], [], [], []
+        cpu0, t0 = p.cpu_times(), time.perf_counter()
+        end = t0 + sample
+        while time.perf_counter() < end:
+            info = p.memory_full_info()
+            uss.append(info.uss / 2**20)
+            private.append(getattr(info, "private", info.rss) / 2**20)
+            ws.append(info.rss / 2**20)
+            rows.append([f"{time.perf_counter() - t0:.2f}", f"{uss[-1]:.3f}", f"{private[-1]:.3f}", f"{ws[-1]:.3f}"])
+            time.sleep(1.0)
+        cpu1, t1 = p.cpu_times(), time.perf_counter()
+        out, _ = proc.communicate(timeout=60)
+        cpu_pct = ((cpu1.user + cpu1.system) - (cpu0.user + cpu0.system)) / (t1 - t0) * 100.0
+        raw = f"{prog.name}-memory.csv"
+        write_csv(raw_dir / raw, ["t_s", "private_working_set_mib", "private_commit_mib", "working_set_mib"], rows)
+        results[prog.name] = stats(uss)["p50"]
+        mem_suites.append({"id": "B-MEM", "subject": {"program": prog.name, "path": prog.path.name, "arguments": args[1:]},
+                           "method": f"idle (on demand); settle {settle:g} s, then sample every second for {sample:g} s",
+                           "metrics": [
+                               {"name": "private_working_set_mib", "unit": "MiB", "stats": stats(uss), "raw": f"{raw_dir.name}/{raw}",
+                                "source": "psutil memory_full_info().uss (private working set)"},
+                               {"name": "private_commit_mib", "unit": "MiB", "stats": stats(private), "raw": f"{raw_dir.name}/{raw}",
+                                "source": "psutil memory_full_info().private (Windows PrivateUsage) or rss"},
+                               {"name": "working_set_mib", "unit": "MiB", "stats": stats(ws), "raw": f"{raw_dir.name}/{raw}",
+                                "source": "psutil memory_full_info().rss"},
+                               {"name": "video_memory_mib", "not_measured": "needs DXGI QueryVideoMemoryInfo inside the process (Phase 2)"}]})
+        wake = re.search(r"(\d+) loop wake-ups", out or "")
+        idle_metrics = [{"name": "cpu_percent_one_core", "unit": "%", "value": round(cpu_pct, 4),
+                         "source": f"psutil cpu_times() over the {sample:g} s sampling window"},
+                        {"name": "os_wakeups_per_s", "not_measured": "needs ETW (Windows Performance Recorder) or perf, with "
+                                                                    "administrator rights; not available to the harness"},
+                        {"name": "gpu_activity", "not_measured": "needs ETW GPU events (administrator rights)"},
+                        {"name": "cursor_blink_cpu_percent", "not_measured": "no text input UI exists in Phase 1"}]
+        if wake and prog.name == "hello-quad":
+            idle_metrics.append({"name": "app_loop_wakeups_whole_run", "unit": "count", "value": int(wake.group(1)),
+                                 "source": "hello-quad's lnv_app_counters at exit (start-up included)",
+                                 "note": "Lunivect's own loop wake-ups, not OS thread wake-ups"})
+        idle_suites.append({"id": "B-IDLE", "subject": {"program": prog.name, "path": prog.path.name, "arguments": args[1:]},
+                            "method": f"same run as B-MEM; idle {sample:g} s after {settle:g} s settling", "metrics": idle_metrics})
+    if "hello-quad" in results and "baseline-d3d11" in results:
+        mem_suites[0]["metrics"].append({"name": "framework_increment_mib", "unit": "MiB",
+                                         "value": round(results["hello-quad"] - results["baseline-d3d11"], 3),
+                                         "source": "median private working set: hello-quad minus baseline-d3d11 (01-budget §2)"})
+    elif mem_suites:
+        mem_suites[0]["metrics"].append({"name": "framework_increment_mib",
+                                         "not_measured": "no baseline program on this platform (baseline-d3d11 is Windows only)"})
+    return mem_suites + idle_suites
+
+
+def presentmon(pm, prog, raw_dir, seconds):
+    """Run PresentMon on hello-quad; return metrics or a not_measured reason."""
+    if pm is None:
+        return [{"name": "presentmon_ms_between_presents", "not_measured": "PresentMon not given (--presentmon) or not on Windows"}]
+    out_csv = raw_dir / "presentmon.csv"
+    app = subprocess.Popen(prog.args("--seconds", f"{seconds + 3:g}"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1.5)
+    res = subprocess.run([str(pm), "--process_name", prog.path.name, "--output_file", str(out_csv), "--timed", f"{seconds:g}",
+                          "--terminate_after_timed", "--no_console_stats"], capture_output=True, text=True)
+    app.wait(timeout=seconds + 30)
+    if res.returncode != 0 or not out_csv.exists():
+        why = " ".join((res.stdout + res.stderr).split())[:300]
+        return [{"name": "presentmon_ms_between_presents", "not_measured": f"PresentMon could not trace (exit {res.returncode}): {why}"}]
+    with open(out_csv, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    col = next((c for c in ("MsBetweenPresents", "msBetweenPresents", "MsBetweenAppStart") if rows and c in rows[0]), None)
+    disp = next((c for c in ("MsBetweenDisplayChange", "msBetweenDisplayChange") if rows and c in rows[0]), None)
+    out = []
+    if col:
+        vals = [float(r[col]) for r in rows if r[col] not in ("", "NA")]
+        out.append({"name": "presentmon_ms_between_presents", "unit": "ms", "stats": stats(vals), "raw": f"{raw_dir.name}/presentmon.csv",
+                    "source": f"PresentMon {col}"})
+    if disp:
+        vals = [float(r[disp]) for r in rows if r[disp] not in ("", "NA", "0")]
+        if vals:
+            out.append({"name": "presentmon_ms_between_display_changes", "unit": "ms", "stats": stats(vals),
+                        "raw": f"{raw_dir.name}/presentmon.csv", "source": f"PresentMon {disp}"})
+    return out or [{"name": "presentmon_ms_between_presents", "not_measured": "PresentMon wrote no frames for hello-quad"}]
+
+
+def suite_frames(prog, raw_dir, quick, pm):
+    rounds, seconds = (1, 3.0) if quick else (3, 60.0)
+    intervals = []
+    for r in range(rounds):
+        stats_csv = raw_dir / f"hello-quad-frames-{r + 1}.csv"
+        stats_csv.parent.mkdir(parents=True, exist_ok=True)
+        res = subprocess.run(prog.args("--seconds", f"{seconds:g}", "--stats", str(stats_csv)), capture_output=True, text=True,
+                             timeout=seconds + 60)
+        if res.returncode != 0 or not stats_csv.exists():
+            raise BenchError(f"hello-quad frame run failed: {res.stdout[-300:]} {res.stderr[-300:]}")
+        with open(stats_csv, newline="", encoding="utf-8") as f:
+            ends = [int(row["t_present_end_ns"]) for row in csv.DictReader(f)]
+        skip = 0 if quick else next((i for i, t in enumerate(ends) if t - ends[0] >= 10e9), 0)   # 10 s warm-up (02 §2.1)
+        ends = ends[skip:]
+        intervals += [(b - a) / 1e6 for a, b in zip(ends, ends[1:])]
+    if len(intervals) < 2:
+        raise BenchError("hello-quad recorded fewer than three frames")
+    st = stats(intervals)
+    dropped = sum(1 for x in intervals if x > 1.5 * st["p50"])
+    metrics = [{"name": "frame_interval_ms", "unit": "ms", "stats": st, "raw": f"{raw_dir.name}/hello-quad-frames-1.csv",
+                "source": "hello-quad --stats (App frame statistics): intervals between lnv_gpu_swapchain_present returns",
+                "note": "time the present call returned, not the time the image reached the display"},
+               {"name": "intervals_over_1_5x_median", "unit": "count", "value": dropped,
+                "source": "frame_interval_ms samples (09-frame-scheduling §5 drop rule)"},
+               {"name": "gpu_time_ms", "not_measured": "needs RHI timestamp queries (Phase 2)"}]
+    metrics += presentmon(pm, prog, raw_dir, min(seconds, 10.0))
+    return [{"id": "B-FRAMES", "subject": {"program": "hello-quad", "path": prog.path.name, "arguments": ["--seconds", f"{seconds:g}"]},
+             "method": f"continuous rendering, {rounds} x {seconds:g} s" + ("" if quick else ", first 10 s of each run discarded"),
+             "metrics": metrics}]
+
+
+# ==== Report ====================================================================================
+
+def device_slug(env):
+    gpus = env["hardware"].get("gpus", {}).get("value") or []
+    real = [g for g in gpus if not re.search(r"virtual|mumu|todesk|gameviewer|basic render", g, re.I)]
+    name = (real or gpus or [platform.machine()])[0].split(" (driver")[0]
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "unknown"
+
+
+def render_md(report):
+    lines = [f"# Benchmark report {report['created_utc']}", "",
+             "Generated by `tools/bench/bench.py`; do not edit. Not measured items say why (02-benchmark-spec §5).", ""]
+    if report["generator"].get("quick"):
+        lines += ["**Quick run (shortened durations): not valid for comparisons.**", ""]
+    for group, fields in report["environment"].items():
+        lines += [f"## Environment: {group}", "", "| Item | Value | Source |", "|---|---|---|"]
+        for k, f in fields.items():
+            v = f.get("value", f"not measured: {f.get('not_measured')}")
+            if isinstance(v, list):
+                v = "<br>".join(str(x) for x in v)
+            lines.append(f"| {k} | {v} | {f.get('source', '')} |")
+        lines.append("")
+    for s in report["suites"]:
+        lines += [f"## {s['id']}: {s['subject']['program']}", ""]
+        if s.get("method"):
+            lines += [s["method"], ""]
+        lines += ["| Metric | Unit | Value / P50 | P95 | P99 | min | max | n | Source |", "|---|---|---|---|---|---|---|---|---|"]
+        for m in s["metrics"]:
+            if "not_measured" in m:
+                lines.append(f"| {m['name']} | | not measured: {m['not_measured']} | | | | | | |")
+            elif "stats" in m:
+                st = m["stats"]
+                lines.append(f"| {m['name']} | {m['unit']} | {st['p50']:.3f} (95% CI {st['p50_ci95'][0]:.3f}–{st['p50_ci95'][1]:.3f}) | "
+                             f"{st['p95']:.3f} | {st['p99']:.3f} | {st['min']:.3f} | {st['max']:.3f} | {st['n']} | {m['source']} |")
+            else:
+                lines.append(f"| {m['name']} | {m['unit']} | {m['value']} | | | | | | {m['source']} |")
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def validate(report):
+    """Validate against the schema; returns a note when jsonschema is not installed."""
+    try:
+        import jsonschema
+    except ImportError:
+        return "jsonschema is not installed: the report was not validated"
+    jsonschema.validate(report, json.loads(SCHEMA.read_text(encoding="utf-8")))
+    return None
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--build-dir", required=True, type=pathlib.Path)
+    ap.add_argument("--out", required=True, type=pathlib.Path)
+    ap.add_argument("--suites", default="size,start,mem,frames", help="size,start,mem (with idle),frames")
+    ap.add_argument("--quick", action="store_true", help="short durations (self-test only)")
+    ap.add_argument("--software", action="store_true", help="WARP/lavapipe instead of the hardware GPU")
+    ap.add_argument("--presentmon", type=pathlib.Path)
+    ap.add_argument("--hello-quad", type=pathlib.Path, help="override the program path (self-test)")
+    ap.add_argument("--baseline", type=pathlib.Path, help="override the baseline path (self-test); 'none' to skip")
+    a = ap.parse_args(argv)
+    try:
+        import psutil
+    except ImportError:
+        print("bench: psutil is required (python -m pip install psutil)", file=sys.stderr)
+        return 1
+    build = a.build_dir.resolve()
+    extra = ["--software"] if a.software else []
+    hq_path = a.hello_quad or build / "examples" / f"hello-quad{EXE}"
+    if not pathlib.Path(hq_path).exists():
+        print(f"bench: {hq_path} not found (build the examples)", file=sys.stderr)
+        return 1
+    hq = Program("hello-quad", pathlib.Path(hq_path), r"^hello-quad: .*\d+ frames", extra)
+    programs = [hq]
+    base_path = a.baseline if a.baseline is not None else build / "benchmarks" / f"baseline-d3d11{EXE}"
+    if str(base_path) != "none" and pathlib.Path(base_path).exists():
+        programs.append(Program("baseline-d3d11", pathlib.Path(base_path), r"^baseline: first frame presented", extra))
+    try:
+        env = environment(build, psutil)
+        env["run"] = {"backend": val("D3D11" if os.name == "nt" else "Vulkan", "the platform default of hello-quad (--backend not given)"),
+                      "rasterizer": val("software (WARP/lavapipe)" if a.software else "hardware", "--software flag"),
+                      "present_mode": val("FIFO", "LnvWindowDesc default"),
+                      "frames_in_flight": val(2, "LnvGpuDeviceDesc default"),
+                      "window": val("windowed, 640x480 DIP", "hello-quad and baseline defaults")}
+        date = datetime.datetime.now(datetime.timezone.utc)
+        commit = (env["build"]["commit"].get("value") or "nocommit")[:12]
+        base = f"{date:%Y-%m-%d}-phase1-{device_slug(env)}-{commit}"
+        out = a.out.resolve()
+        raw_dir = out / base
+        suites = []
+        chosen = set(a.suites.split(","))
+        if "size" in chosen:
+            suites += suite_size(programs, build)
+        if "start" in chosen:
+            suites += suite_start(programs, raw_dir, a.quick)
+        if "mem" in chosen:
+            suites += suite_mem_idle(programs, raw_dir, a.quick, psutil)
+        if "frames" in chosen:
+            pm = a.presentmon if (a.presentmon and os.name == "nt") else None
+            suites += suite_frames(hq, raw_dir, a.quick, pm)
+        report = {"schema_version": 1, "generator": {"tool": "tools/bench/bench.py", "arguments": list(argv or sys.argv[1:]),
+                                                     "quick": a.quick},
+                  "created_utc": f"{date:%Y-%m-%dT%H:%M:%SZ}", "environment": env, "suites": suites}
+        note = validate(report)
+    except BenchError as e:
+        print(f"bench: {e}", file=sys.stderr)
+        return 1
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"{base}.json").write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    (out / f"{base}.md").write_text(render_md(report), encoding="utf-8", newline="\n")
+    print(f"bench: wrote {out / base}.json and .md" + (f" ({note})" if note else " (valid against the schema)"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
