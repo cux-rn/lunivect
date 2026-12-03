@@ -8,6 +8,10 @@
 # Fuzz corpora are raw bytes (may contain invalid UTF-8 on purpose)
 tests/fuzz/corpus/** binary
 
+# Vendored upstream sources stay byte-identical to upstream (third_party/MANIFEST.json hashes
+# them), so no line-ending conversion. Our own files directly in third_party/ remain text.
+third_party/*/** -text
+
 # Binary assets
 *.png binary
 *.ico binary

@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Self-test for tools/deps/deps.py: every verify rule catches a deliberate violation, the hash
+matches its documented definition, notices are deterministic, and import works end to end
+against a local git repository (no network).
+
+Run: python tools/deps/test_deps.py      (CI runs it in the "Repository checks" job)
+SPDX-License-Identifier: MIT
+"""
+import hashlib
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import deps  # noqa: E402
+
+LICENSE = b"Copyright (c) 2026 Example\r\n\r\nPermission is hereby granted...\r\n"   # CRLF kept as-is
+
+
+class Tree:
+    """A repository root with one vendored dependency 'lib' and one own file."""
+
+    def __init__(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self._tmp.name)
+        self.write("third_party/lib/LICENSE", LICENSE)
+        self.write("third_party/lib/src/lib.c", b"int lib(void) { return 1; }\n")
+        self.write("third_party/CMakeLists.txt", b"# ours\n")
+        self.manifest = {
+            "own_files": ["MANIFEST.json", "CMakeLists.txt"],
+            "dependencies": [{
+                "name": "Lib", "dir": "lib", "version": "1.0", "upstream": "https://example.invalid/lib",
+                "tag": "v1.0", "commit": "0" * 40, "spdx": "MIT", "license_files": ["LICENSE"],
+                "modules": ["core"], "files": ["LICENSE", "src/*.c"],
+                "tree_sha256": deps.tree_hash(self.root / "third_party" / "lib")}]}
+        self.save()
+
+    def write(self, rel, data):
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        return p
+
+    def save(self):
+        self.write(deps.MANIFEST, json.dumps(self.manifest, indent=2).encode())
+
+    def close(self):
+        self._tmp.cleanup()
+
+
+class VerifyTest(unittest.TestCase):
+    def setUp(self):
+        self.t = Tree()
+
+    def tearDown(self):
+        self.t.close()
+
+    def assertFlags(self, fragment):
+        errs = deps.verify(self.t.root)
+        self.assertTrue(any(fragment in e for e in errs), f"expected '{fragment}' in {errs}")
+
+    def test_clean_tree_passes(self):
+        self.assertEqual(deps.verify(self.t.root), [])
+
+    def test_modified_file(self):
+        self.t.write("third_party/lib/src/lib.c", b"int lib(void) { return 2; }\n")
+        self.assertFlags("third_party/lib/: tree_sha256 is")
+
+    def test_line_endings_change_the_hash(self):
+        self.t.write("third_party/lib/LICENSE", LICENSE.replace(b"\r\n", b"\n"))
+        self.assertFlags("tree_sha256 is")
+
+    def test_added_file(self):
+        self.t.write("third_party/lib/src/extra.c", b"\n")
+        self.assertFlags("tree_sha256 is")
+        self.t.write("third_party/lib/notes.txt", b"\n")
+        self.assertFlags("files outside the declared set: notes.txt")
+
+    def test_removed_file(self):
+        (self.t.root / "third_party/lib/src/lib.c").unlink()
+        self.assertFlags("tree_sha256 is")
+
+    def test_missing_licence(self):
+        (self.t.root / "third_party/lib/LICENSE").unlink()
+        self.assertFlags("LICENSE: licence file of Lib is missing")
+
+    def test_undeclared_directory_and_file(self):
+        self.t.write("third_party/other/x.c", b"\n")
+        self.assertFlags("third_party/other/ is not a dependency")
+        self.t.write("third_party/glue.c", b"\n")
+        self.assertFlags("third_party/glue.c is not listed in own_files")
+
+    def test_missing_dependency_and_own_file(self):
+        shutil.rmtree(self.t.root / "third_party/lib")
+        self.assertFlags("third_party/lib/ (Lib) is missing")
+        (self.t.root / "third_party/CMakeLists.txt").unlink()
+        self.assertFlags("third_party/CMakeLists.txt is listed in own_files but missing")
+
+    def test_manifest_errors(self):
+        del self.t.manifest["dependencies"][0]["commit"]
+        self.t.save()
+        with self.assertRaises(deps.DepsError) as cm:
+            deps.verify(self.t.root)
+        self.assertIn("Lib lacks commit", str(cm.exception))
+        self.t.manifest["dependencies"][0]["commit"] = "0" * 40
+        self.t.manifest["dependencies"][0]["dir"] = "../x"
+        self.t.save()
+        with self.assertRaises(deps.DepsError):
+            deps.verify(self.t.root)
+
+    def test_hash_definition(self):
+        """tree_sha256 = sha256 of 'sha256sum -t' lines sorted by path."""
+        base = self.t.root / "third_party/lib"
+        lines = "".join(f"{hashlib.sha256((base / rel).read_bytes()).hexdigest()}  {rel}\n"
+                        for rel in sorted(["LICENSE", "src/lib.c"]))
+        self.assertEqual(deps.tree_hash(base), hashlib.sha256(lines.encode()).hexdigest())
+
+    def test_notices(self):
+        text = deps.notices(self.t.root)
+        self.assertIn("Lib 1.0", text)
+        self.assertIn("Permission is hereby granted...\n", text)     # CRLF in the licence becomes LF
+        self.assertNotIn("\r", text)
+        self.assertEqual(text, deps.notices(self.t.root))
+
+
+@unittest.skipUnless(shutil.which("git"), "git not available")
+class ImportTest(unittest.TestCase):
+    def git(self, *args, cwd):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false",
+                        *args], cwd=cwd, check=True, capture_output=True)
+
+    def test_import_from_tag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            up = tmp / "upstream"
+            up.mkdir()
+            (up / "LICENSE").write_bytes(LICENSE)
+            (up / "src").mkdir()
+            (up / "src" / "lib.c").write_bytes(b"int lib(void) { return 1; }\n")
+            (up / "src" / "skip.h").write_bytes(b"/* not declared */\n")
+            (up / "README").write_bytes(b"not taken\n")
+            self.git("init", "-q", cwd=up)
+            self.git("add", "-A", cwd=up)
+            self.git("commit", "-q", "-m", "v1", cwd=up)
+            self.git("tag", "v1.0", cwd=up)
+            commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=up, capture_output=True, text=True).stdout.strip()
+
+            t = Tree()
+            try:
+                d = t.manifest["dependencies"][0]
+                d.update(upstream=up.as_uri(), commit=commit, tree_sha256="")
+                t.write("third_party/lib/stale.c", b"old\n")      # import replaces the whole directory
+                t.save()
+                deps.import_dep(t.root, "Lib")
+                lib = t.root / "third_party/lib"
+                self.assertEqual(deps.tree_files(lib), ["LICENSE", "src/lib.c"])
+                self.assertEqual((lib / "LICENSE").read_bytes(), LICENSE)   # raw blob, CRLF untouched
+                self.assertEqual(deps.verify(t.root), [])
+
+                d["commit"] = "1" * 40
+                t.save()
+                with self.assertRaises(deps.DepsError) as cm:
+                    deps.import_dep(t.root, "Lib")
+                self.assertIn(f"is commit {commit}", str(cm.exception))
+            finally:
+                t.close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

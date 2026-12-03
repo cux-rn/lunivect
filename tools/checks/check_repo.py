@@ -27,7 +27,10 @@ import subprocess
 import sys
 import tempfile
 
-SKIP_DIRS = {".git", ".claude", "build", "out", "third_party", "node_modules", "__pycache__"}
+SKIP_DIRS = {".git", ".claude", "build", "out", "node_modules", "__pycache__"}
+# Vendored upstream code lives in third_party/<dir>/ and is checked by tools/deps/deps.py instead;
+# files directly in third_party/ (manifest, CMake, glue) are ours and are checked here.
+VENDOR_ROOT = "third_party"
 TEXT_SUFFIXES = {".c", ".h", ".cpp", ".hpp", ".m", ".mm", ".cmake", ".txt", ".md", ".json", ".yml", ".yaml",
                  ".py", ".svg", ".in", ".ebnf", ".lnvl", ".bat", ".cmd", ".sh", ".toml", ""}
 CODE_SUFFIXES = {".c", ".h", ".cpp", ".hpp", ".m", ".mm"}
@@ -46,8 +49,11 @@ def walk(root):
     for p in root.rglob("*"):
         if not p.is_file():
             continue
-        if set(p.relative_to(root).parts) & SKIP_DIRS:
+        parts = p.relative_to(root).parts
+        if set(parts) & SKIP_DIRS:
             continue
+        if VENDOR_ROOT in parts[:-2]:
+            continue   # inside third_party/<dir>/
         yield p
 
 

@@ -38,6 +38,32 @@ function(lnv_apply_defaults target)
         endif()
     endif()
 
+    lnv_apply_sanitizers(${target})
+endfunction()
+
+# lnv_apply_third_party_defaults(<target>)
+#   For unmodified upstream code in third_party/: the same C17/C++17 standards, hidden visibility
+#   and sanitizers as the project (mixing instrumented and plain objects breaks some sanitizers),
+#   but no warnings: they are upstream's to fix and must not fail -Werror builds.
+function(lnv_apply_third_party_defaults target)
+    set_target_properties(${target} PROPERTIES
+        C_STANDARD 17
+        C_STANDARD_REQUIRED ON
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        C_VISIBILITY_PRESET hidden
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W0 /utf-8)
+    else()
+        target_compile_options(${target} PRIVATE -w)
+    endif()
+    lnv_apply_sanitizers(${target})
+endfunction()
+
+# lnv_apply_sanitizers(<target>): the sanitizers selected by LNV_SANITIZE.
+function(lnv_apply_sanitizers target)
     if(LNV_SANITIZE)
         if(MSVC AND NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
             if("address" IN_LIST LNV_SANITIZE)

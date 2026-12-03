@@ -35,6 +35,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
 endif()
 
+add_subdirectory(third_party)
 add_subdirectory(src/core)
 if(LNV_ENABLE_GPU)
     add_subdirectory(src/gpu)

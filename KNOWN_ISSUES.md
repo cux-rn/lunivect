@@ -5,10 +5,10 @@
 | ID | 描述 | 影响 | 状态 | 登记 |
 |---|---|---|---|---|
 | KI-001 | 名称 "Lunivect"、前缀 `lnv_`、扩展名 `.lnvl` 未做商标/注册表/冲突核验 | 公开发布 | open（BRAND.md §9） | 2026-12-01 |
-| KI-002 | 依赖矩阵中部分版本/许可未核验：Wuffs、dav1d、SQLite 版本号，GameActivity 版本与许可，PFFFT 许可原文 | 依赖选型 | open（T1-DEP-01） | 2026-12-01 |
+| KI-002 | 依赖矩阵中部分版本/许可未核验：Wuffs、dav1d、SQLite 版本号，GameActivity 版本与许可，PFFFT 许可原文 | 依赖选型 | 大部分已解决（2026-12-03，T1-DEP-01）：Wuffs、SQLite、GameActivity、PFFFT 已核对，见 14-dependencies。剩余：dav1d 只核对了 GitHub 镜像（1.5.5），源站 code.videolan.org 本机网络连不上；Wuffs 的"MIT 与 Apache-2.0"是二选一还是同时适用，入库时再确认 | 2026-12-01 |
 | KI-003 | 所有性能数字均为目标或数量级估计，无实测 | 性能预算可信度 | open（PoC-5、T1-BENCH-01） | 2026-12-01 |
 | KI-004 | SDL3 自定义标题栏能否支持 Windows 11 贴靠布局浮出菜单未核实 | 平台层选择 | open（PoC-3） | 2026-12-01 |
-| KI-005 | GitHub 托管 macOS runner 的 Metal/GPU 可用性未核实 | macOS CI | open | 2026-12-01 |
+| KI-005 | GitHub 托管 macOS runner 的 Metal/GPU 可用性未核实 | macOS CI | 部分核实（2026-12-03）：`macos-latest`（Xcode 26.6）自带 Metal 编译器，可以编译 MSL；在 GPU 上运行未核实。另外 macOS arm64 runner 容量紧张：PR #6 的一次任务 15 分钟内没有分到机器被取消，重跑排队约 18 分钟 | 2026-12-01 |
 | KI-006 | `favicon.svg` 依赖 `prefers-color-scheme`，部分浏览器（如 Safari）对 SVG favicon 支持有限 | 网站图标 | 设计上由 `favicon.ico` 兜底（BRAND.md §6.6），导出任务未实现 | 2026-12-01 |
 | KI-007 | 字标使用 SVG 描边构建，个别仅支持填充路径的工具需"描边转路径"派生文件 | 品牌资产 | open（T1-BRAND-01 可一并生成轮廓版） | 2026-12-01 |
 | KI-008 | `LnvDirFileSystem` 只做词法层面的根目录约束：根目录内的符号链接/联接点可以指向根外。需要 `openat2(RESOLVE_BENEATH)`（Linux）或逐级 `FILE_FLAG_OPEN_REPARSE_POINT` 检查（Windows） | 不可信资源目录 | Windows 已缓解（2026-12-02）：打开后比对最终路径，经根内链接解析的请求被拒绝。POSIX 仍 open | 2026-12-01 |
