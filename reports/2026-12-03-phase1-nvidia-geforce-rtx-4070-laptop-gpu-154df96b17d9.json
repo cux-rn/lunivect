@@ -1,0 +1,665 @@
+{
+ "schema_version": 1,
+ "generator": {
+  "tool": "tools/bench/bench.py",
+  "arguments": [
+   "--build-dir",
+   "build/win-msvc-release",
+   "--out",
+   "reports",
+   "--presentmon",
+   "D:/Tool/PresentMon-2.6.0/PresentMon-2.6.0-x64.exe"
+  ],
+  "quick": false
+ },
+ "created_utc": "2026-12-03T19:02:03Z",
+ "environment": {
+  "hardware": {
+   "cpu": {
+    "value": "Intel(R) Core(TM) i7-14650HX",
+    "source": "Win32_Processor"
+   },
+   "cpu_cores": {
+    "value": "16 cores / 24 threads",
+    "source": "Win32_Processor"
+   },
+   "memory": {
+    "value": "64 GiB, 5600 MT/s",
+    "source": "Win32_PhysicalMemory"
+   },
+   "gpus": {
+    "value": [
+     "MuMuPlayer Virtual Display Adapter (driver 22.3.52.447)",
+     "GameViewer Virtual Display Adapter (driver 15.6.5.199)",
+     "Todesk Virtual Display Adapter (driver 16.44.2.509)",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)",
+     "USB Mobile Monitor Virtual Display (driver 2.0.0.1)"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "storage": {
+    "value": [
+     "CT1000P3PSSD8 (SSD)",
+     "Samsung SSD 990 PRO 2TB (SSD)"
+    ],
+    "source": "MSFT_PhysicalDisk"
+   },
+   "device": {
+    "value": "THUNDEROBOT R16",
+    "source": "Win32_ComputerSystem"
+   },
+   "core_types": {
+    "not_measured": "P/E core split needs GetLogicalProcessorInformationEx (EfficiencyClass); not read yet"
+   }
+  },
+  "display": {
+   "modes": {
+    "value": [
+     "NVIDIA GeForce RTX 4070 Laptop GPU: 2560x1600 @ 165 Hz",
+     "USB Mobile Monitor Virtual Display: 2560x1440 @ 60 Hz"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "scale": {
+    "value": "100%",
+    "source": "GetDpiForSystem"
+   },
+   "render_gpu_vs_output_gpu": {
+    "not_measured": "needs DXGI adapter/output enumeration inside the app; not reported yet"
+   },
+   "mux_direct_mode": {
+    "not_measured": "not exposed by a public API; enter by hand"
+   },
+   "vrr": {
+    "not_measured": "not queried yet (DXGI_FEATURE_PRESENT_ALLOW_TEARING is a capability, not the setting)"
+   },
+   "hdr": {
+    "not_measured": "not queried yet (IDXGIOutput6::GetDesc1 color space)"
+   }
+  },
+  "software": {
+   "os": {
+    "value": "Microsoft Windows 11 家庭版 中文版 10.0.26300",
+    "source": "Win32_OperatingSystem"
+   },
+   "power_plan": {
+    "value": "a9932169-f1fb-4dff-9034-fe1c4ca1886e  (高性能)",
+    "source": "powercfg /getactivescheme"
+   },
+   "on_ac_power": {
+    "value": true,
+    "source": "Win32_Battery.BatteryStatus (2 = AC)"
+   },
+   "gpu_driver": {
+    "value": [
+     "MuMuPlayer Virtual Display Adapter (driver 22.3.52.447)",
+     "GameViewer Virtual Display Adapter (driver 15.6.5.199)",
+     "Todesk Virtual Display Adapter (driver 16.44.2.509)",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)",
+     "USB Mobile Monitor Virtual Display (driver 2.0.0.1)"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "top_processes": {
+    "value": [
+     "System Idle Process 2144.9%",
+     "msedgewebview2.exe 17.5%",
+     "System 15.0%",
+     "msedgewebview2.exe 10.9%",
+     "svchost.exe 8.8%",
+     "msedge.exe 8.0%",
+     "dwm.exe 6.9%",
+     "AutoHideDesktopIcons.exe 4.9%",
+     "VBoxHeadless.exe 4.5%",
+     "MuMuNxMain.exe 4.2%",
+     "QQ.exe 4.2%",
+     "NVDisplay.Container.exe 4.0%",
+     "csrss.exe 4.0%",
+     "wallpaper64.exe 4.0%",
+     "svchost.exe 3.2%",
+     "claude.exe 3.1%",
+     "ControlCenterDaemon.exe 2.8%",
+     "HipsTray.exe 2.8%",
+     "MuMuNxDevice.exe 2.8%",
+     "Taskmgr.exe 2.8%"
+    ],
+    "source": "psutil, 1 s CPU sample"
+   }
+  },
+  "build": {
+   "commit": {
+    "value": "154df96b17d91a6e1f6364c19771939ac4add677",
+    "source": "git rev-parse HEAD"
+   },
+   "compiler": {
+    "value": "MSVC 19.44.35222.0",
+    "source": "CMakeFiles/*/CMakeCCompiler.cmake"
+   },
+   "build_type": {
+    "value": "Release",
+    "source": "CMakeCache.txt"
+   },
+   "c_flags": {
+    "value": "/DWIN32 /D_WINDOWS /O2 /Ob2 /DNDEBUG",
+    "source": "CMakeCache.txt (plus lnv_apply_defaults in cmake/LunivectCompilerOptions.cmake)"
+   },
+   "modules": {
+    "value": [
+     "app",
+     "core",
+     "gpu",
+     "image",
+     "platform"
+    ],
+    "source": "CMakeCache.txt LNV_ENABLE_*"
+   },
+   "gpu_backends": {
+    "value": [
+     "d3d11",
+     "vulkan"
+    ],
+    "source": "CMakeCache.txt LNV_GPU_*"
+   },
+   "lto": {
+    "value": false,
+    "source": "CMakeCache.txt CMAKE_INTERPROCEDURAL_OPTIMIZATION"
+   }
+  },
+  "run": {
+   "backend": {
+    "value": "D3D11",
+    "source": "the platform default of hello-quad (--backend not given)"
+   },
+   "rasterizer": {
+    "value": "hardware",
+    "source": "--software flag"
+   },
+   "present_mode": {
+    "value": "FIFO",
+    "source": "LnvWindowDesc default"
+   },
+   "frames_in_flight": {
+    "value": 2,
+    "source": "LnvGpuDeviceDesc default"
+   },
+   "window": {
+    "value": "windowed, 640x480 DIP",
+    "source": "hello-quad and baseline defaults"
+   }
+  }
+ },
+ "suites": [
+  {
+   "id": "B-SIZE",
+   "subject": {
+    "program": "hello-quad",
+    "path": "hello-quad.exe"
+   },
+   "metrics": [
+    {
+     "name": "file_bytes",
+     "unit": "bytes",
+     "value": 1688064,
+     "source": "file size on disk"
+    },
+    {
+     "name": "section_data_bytes",
+     "unit": "bytes",
+     "value": 34304,
+     "source": "PE section table (SizeOfRawData)"
+    },
+    {
+     "name": "section_pdata_bytes",
+     "unit": "bytes",
+     "value": 80384,
+     "source": "PE section table (SizeOfRawData)"
+    },
+    {
+     "name": "section_rdata_bytes",
+     "unit": "bytes",
+     "value": 284672,
+     "source": "PE section table (SizeOfRawData)"
+    },
+    {
+     "name": "section_reloc_bytes",
+     "unit": "bytes",
+     "value": 6656,
+     "source": "PE section table (SizeOfRawData)"
+    },
+    {
+     "name": "section_rsrc_bytes",
+     "unit": "bytes",
+     "value": 512,
+     "source": "PE section table (SizeOfRawData)"
+    },
+    {
+     "name": "section_text_bytes",
+     "unit": "bytes",
+     "value": 1280512,
+     "source": "PE section table (SizeOfRawData)"
+    },
+    {
+     "name": "attribution_by_module",
+     "not_measured": "needs a link-map parser (MSVC /MAP, ld -Map); not implemented in Phase 1"
+    }
+   ],
+   "method": "build type of win-msvc-release; the program links its modules statically"
+  },
+  {
+   "id": "B-SIZE",
+   "subject": {
+    "program": "baseline-d3d11",
+    "path": "baseline-d3d11.exe"
+   },
+   "metrics": [
+    {
+     "name": "file_bytes",
+     "unit": "bytes",
+     "value": 14336,
+     "source": "file size on disk"
+    },
+    {
+     "name": "section_data_bytes",
+     "unit": "bytes",
+     "value": 512,
+     "source": "PE section table (SizeOfRawData)"
+    },
+    {
+     "name": "section_pdata_bytes",
+     "unit": "bytes",
+     "value": 512,
+     "source": "PE section table (SizeOfRawData)"
+    },
+    {
+     "name": "section_rdata_bytes",
+     "unit": "bytes",
+     "value": 5120,
+     "source": "PE section table (SizeOfRawData)"
+    },
+    {
+     "name": "section_reloc_bytes",
+     "unit": "bytes",
+     "value": 512,
+     "source": "PE section table (SizeOfRawData)"
+    },
+    {
+     "name": "section_rsrc_bytes",
+     "unit": "bytes",
+     "value": 512,
+     "source": "PE section table (SizeOfRawData)"
+    },
+    {
+     "name": "section_text_bytes",
+     "unit": "bytes",
+     "value": 6144,
+     "source": "PE section table (SizeOfRawData)"
+    },
+    {
+     "name": "attribution_by_module",
+     "not_measured": "needs a link-map parser (MSVC /MAP, ld -Map); not implemented in Phase 1"
+    }
+   ],
+   "method": "build type of win-msvc-release; the program links its modules statically"
+  },
+  {
+   "id": "B-START",
+   "subject": {
+    "program": "hello-quad",
+    "path": "hello-quad.exe",
+    "arguments": [
+     "--frames",
+     "1"
+    ]
+   },
+   "method": "warm starts: 3 discarded, then 20 measured",
+   "metrics": [
+    {
+     "name": "warm_start_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 20,
+      "min": 474.1762,
+      "p50": 488.56305,
+      "p95": 502.709955,
+      "p99": 515.392151,
+      "max": 518.5627,
+      "mean": 489.5397,
+      "stdev": 10.675624,
+      "p50_ci95": [
+       483.871829,
+       492.7267
+      ]
+     },
+     "raw": "2026-12-03-phase1-nvidia-geforce-rtx-4070-laptop-gpu-154df96b17d9/hello-quad-start.csv",
+     "source": "harness: process spawn to the program's first-frame line on stdout"
+    },
+    {
+     "name": "cold_start_ms",
+     "not_measured": "needs a reboot and 2 idle minutes per sample (02 §2.5)"
+    }
+   ]
+  },
+  {
+   "id": "B-START",
+   "subject": {
+    "program": "baseline-d3d11",
+    "path": "baseline-d3d11.exe",
+    "arguments": [
+     "--frames",
+     "1"
+    ]
+   },
+   "method": "warm starts: 3 discarded, then 20 measured",
+   "metrics": [
+    {
+     "name": "warm_start_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 20,
+      "min": 357.8757,
+      "p50": 374.4573,
+      "p95": 384.877465,
+      "p99": 385.410453,
+      "max": 385.5437,
+      "mean": 372.91767,
+      "stdev": 8.767825,
+      "p50_ci95": [
+       369.24835,
+       378.27895
+      ]
+     },
+     "raw": "2026-12-03-phase1-nvidia-geforce-rtx-4070-laptop-gpu-154df96b17d9/baseline-d3d11-start.csv",
+     "source": "harness: process spawn to the program's first-frame line on stdout"
+    },
+    {
+     "name": "cold_start_ms",
+     "not_measured": "needs a reboot and 2 idle minutes per sample (02 §2.5)"
+    }
+   ]
+  },
+  {
+   "id": "B-MEM",
+   "subject": {
+    "program": "hello-quad",
+    "path": "hello-quad.exe",
+    "arguments": [
+     "--seconds",
+     "92",
+     "--on-demand"
+    ]
+   },
+   "method": "idle (on demand); settle 30 s, then sample every second for 60 s",
+   "metrics": [
+    {
+     "name": "private_working_set_mib",
+     "unit": "MiB",
+     "stats": {
+      "n": 60,
+      "min": 14.757812,
+      "p50": 14.785156,
+      "p95": 14.8125,
+      "p99": 14.820508,
+      "max": 14.832031,
+      "mean": 14.785482,
+      "stdev": 0.028015,
+      "p50_ci95": [
+       14.757812,
+       14.8125
+      ]
+     },
+     "raw": "2026-12-03-phase1-nvidia-geforce-rtx-4070-laptop-gpu-154df96b17d9/hello-quad-memory.csv",
+     "source": "psutil memory_full_info().uss (private working set)"
+    },
+    {
+     "name": "private_commit_mib",
+     "unit": "MiB",
+     "stats": {
+      "n": 60,
+      "min": 58.054688,
+      "p50": 58.101562,
+      "p95": 58.148438,
+      "p99": 58.164453,
+      "max": 58.1875,
+      "mean": 58.102214,
+      "stdev": 0.048187,
+      "p50_ci95": [
+       58.054688,
+       58.148438
+      ]
+     },
+     "raw": "2026-12-03-phase1-nvidia-geforce-rtx-4070-laptop-gpu-154df96b17d9/hello-quad-memory.csv",
+     "source": "psutil memory_full_info().private (Windows PrivateUsage) or rss"
+    },
+    {
+     "name": "working_set_mib",
+     "unit": "MiB",
+     "stats": {
+      "n": 60,
+      "min": 52.652344,
+      "p50": 52.679688,
+      "p95": 52.707031,
+      "p99": 52.711836,
+      "max": 52.71875,
+      "mean": 52.679883,
+      "stdev": 0.027812,
+      "p50_ci95": [
+       52.652344,
+       52.707031
+      ]
+     },
+     "raw": "2026-12-03-phase1-nvidia-geforce-rtx-4070-laptop-gpu-154df96b17d9/hello-quad-memory.csv",
+     "source": "psutil memory_full_info().rss"
+    },
+    {
+     "name": "video_memory_mib",
+     "not_measured": "needs DXGI QueryVideoMemoryInfo inside the process (Phase 2)"
+    },
+    {
+     "name": "framework_increment_mib",
+     "unit": "MiB",
+     "value": 4.379,
+     "source": "median private working set: hello-quad minus baseline-d3d11 (01-budget §2)"
+    }
+   ]
+  },
+  {
+   "id": "B-MEM",
+   "subject": {
+    "program": "baseline-d3d11",
+    "path": "baseline-d3d11.exe",
+    "arguments": [
+     "--seconds",
+     "92"
+    ]
+   },
+   "method": "idle (on demand); settle 30 s, then sample every second for 60 s",
+   "metrics": [
+    {
+     "name": "private_working_set_mib",
+     "unit": "MiB",
+     "stats": {
+      "n": 60,
+      "min": 10.382812,
+      "p50": 10.40625,
+      "p95": 10.441406,
+      "p99": 10.441406,
+      "max": 10.441406,
+      "mean": 10.421029,
+      "stdev": 0.020883,
+      "p50_ci95": [
+       10.40625,
+       10.441406
+      ]
+     },
+     "raw": "2026-12-03-phase1-nvidia-geforce-rtx-4070-laptop-gpu-154df96b17d9/baseline-d3d11-memory.csv",
+     "source": "psutil memory_full_info().uss (private working set)"
+    },
+    {
+     "name": "private_commit_mib",
+     "unit": "MiB",
+     "stats": {
+      "n": 60,
+      "min": 51.195312,
+      "p50": 51.224609,
+      "p95": 51.292969,
+      "p99": 51.292969,
+      "max": 51.292969,
+      "mean": 51.254427,
+      "stdev": 0.038303,
+      "p50_ci95": [
+       51.222656,
+       51.292969
+      ]
+     },
+     "raw": "2026-12-03-phase1-nvidia-geforce-rtx-4070-laptop-gpu-154df96b17d9/baseline-d3d11-memory.csv",
+     "source": "psutil memory_full_info().private (Windows PrivateUsage) or rss"
+    },
+    {
+     "name": "working_set_mib",
+     "unit": "MiB",
+     "stats": {
+      "n": 60,
+      "min": 44.226562,
+      "p50": 44.25,
+      "p95": 44.285156,
+      "p99": 44.285156,
+      "max": 44.285156,
+      "mean": 44.264648,
+      "stdev": 0.021099,
+      "p50_ci95": [
+       44.25,
+       44.285156
+      ]
+     },
+     "raw": "2026-12-03-phase1-nvidia-geforce-rtx-4070-laptop-gpu-154df96b17d9/baseline-d3d11-memory.csv",
+     "source": "psutil memory_full_info().rss"
+    },
+    {
+     "name": "video_memory_mib",
+     "not_measured": "needs DXGI QueryVideoMemoryInfo inside the process (Phase 2)"
+    }
+   ]
+  },
+  {
+   "id": "B-IDLE",
+   "subject": {
+    "program": "hello-quad",
+    "path": "hello-quad.exe",
+    "arguments": [
+     "--seconds",
+     "92",
+     "--on-demand"
+    ]
+   },
+   "method": "same run as B-MEM; idle 60 s after 30 s settling",
+   "metrics": [
+    {
+     "name": "cpu_percent_one_core",
+     "unit": "%",
+     "value": 0.1039,
+     "source": "psutil cpu_times() over the 60 s sampling window"
+    },
+    {
+     "name": "os_wakeups_per_s",
+     "not_measured": "needs ETW (Windows Performance Recorder) or perf, with administrator rights; not available to the harness"
+    },
+    {
+     "name": "gpu_activity",
+     "not_measured": "needs ETW GPU events (administrator rights)"
+    },
+    {
+     "name": "cursor_blink_cpu_percent",
+     "not_measured": "no text input UI exists in Phase 1"
+    },
+    {
+     "name": "app_loop_wakeups_whole_run",
+     "unit": "count",
+     "value": 1,
+     "source": "hello-quad's lnv_app_counters at exit (start-up included)",
+     "note": "Lunivect's own loop wake-ups, not OS thread wake-ups"
+    }
+   ]
+  },
+  {
+   "id": "B-IDLE",
+   "subject": {
+    "program": "baseline-d3d11",
+    "path": "baseline-d3d11.exe",
+    "arguments": [
+     "--seconds",
+     "92"
+    ]
+   },
+   "method": "same run as B-MEM; idle 60 s after 30 s settling",
+   "metrics": [
+    {
+     "name": "cpu_percent_one_core",
+     "unit": "%",
+     "value": 0.026,
+     "source": "psutil cpu_times() over the 60 s sampling window"
+    },
+    {
+     "name": "os_wakeups_per_s",
+     "not_measured": "needs ETW (Windows Performance Recorder) or perf, with administrator rights; not available to the harness"
+    },
+    {
+     "name": "gpu_activity",
+     "not_measured": "needs ETW GPU events (administrator rights)"
+    },
+    {
+     "name": "cursor_blink_cpu_percent",
+     "not_measured": "no text input UI exists in Phase 1"
+    }
+   ]
+  },
+  {
+   "id": "B-FRAMES",
+   "subject": {
+    "program": "hello-quad",
+    "path": "hello-quad.exe",
+    "arguments": [
+     "--seconds",
+     "60"
+    ]
+   },
+   "method": "continuous rendering, 3 x 60 s, first 10 s of each run discarded",
+   "metrics": [
+    {
+     "name": "frame_interval_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 24747,
+      "min": 5.8349,
+      "p50": 6.0602,
+      "p95": 6.1316,
+      "p99": 6.180854,
+      "max": 6.3587,
+      "mean": 6.060595,
+      "stdev": 0.042663,
+      "p50_ci95": [
+       6.0597,
+       6.0608
+      ]
+     },
+     "raw": "2026-12-03-phase1-nvidia-geforce-rtx-4070-laptop-gpu-154df96b17d9/hello-quad-frames-1.csv",
+     "source": "hello-quad --stats (App frame statistics): intervals between lnv_gpu_swapchain_present returns",
+     "note": "time the present call returned, not the time the image reached the display"
+    },
+    {
+     "name": "intervals_over_1_5x_median",
+     "unit": "count",
+     "value": 0,
+     "source": "frame_interval_ms samples (09-frame-scheduling §5 drop rule)"
+    },
+    {
+     "name": "gpu_time_ms",
+     "not_measured": "needs RHI timestamp queries (Phase 2)"
+    },
+    {
+     "name": "presentmon_ms_between_presents",
+     "not_measured": "PresentMon could not trace (exit 6): warning: PresentMon requires elevated privilege in order to query processes that are short-running or started on another account. Without it, those processes will be listed as '<unknown>' and they can't be targeted by --process_name nor trigger --terminate_on_proc_exit. error: failed to start trace "
+    }
+   ]
+  }
+ ]
+}
