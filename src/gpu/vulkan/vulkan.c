@@ -314,6 +314,19 @@ static VkFormat lnv_vk_format_(LnvGpuFormat f)
     }
 }
 
+/* The common layer validated every format that reaches the backend; these stay NULL-safe anyway. */
+static const char *lnv_vk_format_name_(LnvGpuFormat f)
+{
+    const LnvGpuFormatInfo *info = lnv_gpu_format_info(f);
+    return info != NULL ? info->name : "an unknown format";
+}
+
+static uint32_t lnv_vk_bytes_per_pixel_(LnvGpuFormat f)
+{
+    const LnvGpuFormatInfo *info = lnv_gpu_format_info(f);
+    return info != NULL && info->bytes_per_pixel != 0 ? info->bytes_per_pixel : 1u;
+}
+
 static VkFormat lnv_vk_vertex_format_(LnvGpuVertexFormat f)
 {
     switch (f) {
@@ -393,7 +406,8 @@ static void lnv_vk_flush_barriers_(LnvVk_ *d)
     mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
     mb.dstAccessMask = d->dst_access;
     d->dt.vkCmdPipelineBarrier(d->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                               d->dst_stages != 0 ? d->dst_stages : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL,
+                               d->dst_stages != 0 ? d->dst_stages : (VkPipelineStageFlags)VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
+                               &mb, 0, NULL,
                                d->barrier_count, d->barriers);
     d->barrier_count = 0;
     d->dst_stages = 0;
@@ -913,7 +927,6 @@ static LnvResult lnv_vk_texture_create(void *self, const LnvGpuTextureDesc *desc
     VkImageCreateInfo ii;
     VmaAllocationCreateInfo ai;
     VkFormat vf = lnv_vk_format_(desc->format);
-    const LnvGpuFormatInfo *info = lnv_gpu_format_info(desc->format);
     const char *missing;
     uint32_t m;
     LnvResult r;
@@ -921,7 +934,7 @@ static LnvResult lnv_vk_texture_create(void *self, const LnvGpuTextureDesc *desc
     missing = lnv_vk_missing_feature_(d, vf, desc->usage | (initial != NULL ? LNV_GPU_TEXTURE_COPY_DST : 0u));
     if (missing[0] != '\0') {
         return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: this device does not support %s %s textures", missing,
-                                info->name);
+                                lnv_vk_format_name_(desc->format));
     }
     if (desc->mip_levels > LNV_VK_MAX_MIPS) {
         return lnv_context_fail(d->ctx, LNV_ERR_LIMIT_EXCEEDED, "Vulkan: at most %u mip levels", (unsigned)LNV_VK_MAX_MIPS);
@@ -962,7 +975,7 @@ static LnvResult lnv_vk_texture_create(void *self, const LnvGpuTextureDesc *desc
     }
     r = lnv_vk_texture_views_(d, t, desc->usage);
     if (r == LNV_OK && initial != NULL) {
-        uint64_t row = (uint64_t)desc->width * info->bytes_per_pixel;
+        uint64_t row = (uint64_t)desc->width * lnv_vk_bytes_per_pixel_(desc->format);
         void *dst = NULL;
         r = lnv_vk_staging_(d, row * desc->height, &t->init, &dst);
         if (r == LNV_OK) {
@@ -1234,7 +1247,7 @@ static LnvResult lnv_vk_pipeline_create(void *self, const LnvGpuPipelineDesc *de
         d->it.vkGetPhysicalDeviceFormatProperties(d->phys, lnv_vk_format_(desc->color_targets[i].format), &fp);
         if (desc->color_targets[i].blend.enabled && !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)) {
             return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: this device cannot blend into %s",
-                                    lnv_gpu_format_info(desc->color_targets[i].format)->name);
+                                    lnv_vk_format_name_(desc->color_targets[i].format));
         }
     }
     p = (LnvVkPipeline_ *)lnv_vk_alloc_(d, sizeof(LnvVkPipeline_));
@@ -1489,12 +1502,11 @@ static void lnv_vk_record_copy_(LnvVk_ *d, const LnvGpuCmd *c)
         d->dt.vkCmdCopyBuffer(d->cb, LNV_VK_PTR(LnvVkBuffer_, c->u.copy_buffer.src)->buffer,
                               LNV_VK_PTR(LnvVkBuffer_, c->u.copy_buffer.dst)->buffer, 1, &bc);
     } else {
-        const LnvGpuFormatInfo *info = lnv_gpu_format_info(c->u.copy_texture.format);
         LnvVkTexture_ *t = LNV_VK_PTR(LnvVkTexture_, c->u.copy_texture.texture);
         VkBufferImageCopy ic;
         LNV_VK_ZERO(ic);
         ic.bufferOffset = c->u.copy_texture.buffer_offset;
-        ic.bufferRowLength = c->u.copy_texture.row_pitch / info->bytes_per_pixel;
+        ic.bufferRowLength = c->u.copy_texture.row_pitch / lnv_vk_bytes_per_pixel_(c->u.copy_texture.format);
         ic.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         ic.imageSubresource.mipLevel = c->u.copy_texture.region.mip;
         ic.imageSubresource.layerCount = 1;
@@ -2120,7 +2132,7 @@ static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *
     if (!found) {
         lnv_vk_swapchain_free_(d, s);
         return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the surface cannot present %s",
-                                lnv_gpu_format_info(desc->format)->name);
+                                lnv_vk_format_name_(desc->format));
     }
     vr = d->it.vkGetPhysicalDeviceSurfacePresentModesKHR(d->phys, s->surface, &nm, modes);
     if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) nm = 0;

@@ -177,10 +177,12 @@ jobs:
           # The validation layer (incl. synchronization validation) in the plain builds; under the
           # sanitizers it would only add uninstrumented code.
           LNV_TEST_VK_VALIDATION: ${{ contains(matrix.preset, 'san') && '0' || '1' }}
-          # The loader unloads lavapipe at vkDestroyInstance; LeakSanitizer then reports Mesa's own
-          # allocations with "<unknown module>" frames that no suppression can match. Preloading
-          # keeps the library mapped, so lsan.supp applies; Lunivect's leaks are still reported.
-          LD_PRELOAD: ${{ matrix.preset == 'linux-clang-asan' && '/usr/lib/x86_64-linux-gnu/libvulkan_lvp.so' || '' }}
+          # The loader unloads lavapipe at vkDestroyInstance. LeakSanitizer then reports Mesa's own
+          # allocations with "<unknown module>" frames that no suppression can match, and
+          # ThreadSanitizer aborts when a library its called_from_lib suppression matched is
+          # unloaded. Preloading keeps the library mapped, so lsan.supp/tsan.supp apply; Lunivect's
+          # own leaks and races are still reported.
+          LD_PRELOAD: ${{ contains(matrix.preset, 'san') && '/usr/lib/x86_64-linux-gnu/libvulkan_lvp.so' || '' }}
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
       - name: Upload Golden images on failure
         if: failure()
