@@ -29,6 +29,8 @@ jobs:
         run: python3 tools/deps/test_deps.py
       - name: Self-test merge-on-green (merge decisions on synthetic check results)
         run: python3 tools/ci/test_merge_on_green.py
+      - name: Self-test the Android device runner (adb calls against a fake adb)
+        run: python3 tools/android/test_adb_run.py
       - name: Verify third_party/ against MANIFEST.json (unmodified upstream sources)
         run: python3 tools/deps/deps.py verify
       - run: python3 tools/checks/check_repo.py
@@ -210,13 +212,16 @@ jobs:
           test -f "$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       # No device on hosted runners: this job proves the Android code paths compile cleanly.
-      # Test binaries are run on devices separately (KNOWN_ISSUES.md KI-010).
+      # The tests run on devices with `ctest --preset android-arm64-*` (tools/android/adb_run.py;
+      # KNOWN_ISSUES.md KI-010). Release also builds liblunivect.so (LNV_BUILD_SHARED).
       - name: Build (debug and release)
         run: |
           for p in android-arm64-debug android-arm64-release; do
             cmake --preset $p -DLNV_WARNINGS_AS_ERRORS=ON
             cmake --build --preset $p
           done
+      - name: liblunivect.so exports exactly the public API (runs on the build machine)
+        run: ctest --preset android-arm64-release -R '^shared\.exports$'
 
   fuzz:
     name: Fuzz smoke (libFuzzer, 60 s per target)

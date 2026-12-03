@@ -8,7 +8,8 @@
  * Warnings logged on the context (Vulkan validation messages, leaks) fail the scene.
  * Environment: LNV_GOLDEN_UPDATE=1 rewrites the references; LNV_GOLDEN_HARDWARE=1 renders on the
  * default hardware adapter instead of the software rasterizer (CI and references use WARP and
- * lavapipe); LNV_TEST_VK_VALIDATION=1 enables the Vulkan validation layer.
+ * lavapipe); LNV_TEST_VK_VALIDATION=1 enables the Vulkan validation layer; LNV_GOLDEN_KEEP=1,
+ * LNV_GOLDEN_REF_DIR and LNV_GOLDEN_OUT_DIR are described in golden.h.
  */
 #include "golden.h"
 #include "lnv_test.h"
@@ -413,7 +414,7 @@ static void test_compare_rule(void)
     GoldenStats s;
     unsigned char *back = NULL;
     uint32_t w = 0, h = 0, i;
-    char err[128];
+    char err[128], path[1024];
     for (i = 0; i < sizeof(a); ++i) a[i] = (unsigned char)(i * 7u);
     memcpy(b, a, sizeof(a));
     for (i = 0; i < 64u * 64u; i += 3u) b[i * 4u] = (unsigned char)(b[i * 4u] + 2u);   /* within tolerance */
@@ -428,20 +429,23 @@ static void test_compare_rule(void)
     /* PNG round trip through the writer and the reader: a small image, and one whose data spans
      * several 64 KiB stored deflate blocks */
     golden_prepare_out_dir("selftest");
-    LNV_REQUIRE(golden_png_write(LNV_GOLDEN_OUT_DIR "/selftest/roundtrip.png", a, 64, 64));
-    LNV_REQUIRE(golden_png_read(LNV_GOLDEN_OUT_DIR "/selftest/roundtrip.png", &back, &w, &h, err, sizeof(err)));
+    LNV_REQUIRE(golden_out_path(path, sizeof(path), "selftest/roundtrip.png"));
+    LNV_REQUIRE(golden_png_write(path, a, 64, 64));
+    LNV_REQUIRE(golden_png_read(path, &back, &w, &h, err, sizeof(err)));
     LNV_CHECK(w == 64 && h == 64 && memcmp(back, a, sizeof(a)) == 0);
     free(back);
     {
         static unsigned char big[300 * 100 * 4];
         for (i = 0; i < sizeof(big); ++i) big[i] = (unsigned char)(i * 13u + (i >> 9));
-        LNV_REQUIRE(golden_png_write(LNV_GOLDEN_OUT_DIR "/selftest/big.png", big, 300, 100));   /* 120 KB of rows */
+        LNV_REQUIRE(golden_out_path(path, sizeof(path), "selftest/big.png"));
+        LNV_REQUIRE(golden_png_write(path, big, 300, 100));   /* 120 KB of rows */
         back = NULL;
-        LNV_REQUIRE(golden_png_read(LNV_GOLDEN_OUT_DIR "/selftest/big.png", &back, &w, &h, err, sizeof(err)));
+        LNV_REQUIRE(golden_png_read(path, &back, &w, &h, err, sizeof(err)));
         LNV_CHECK(w == 300 && h == 100 && memcmp(back, big, sizeof(big)) == 0);
         free(back);
     }
-    LNV_CHECK(!golden_png_read(LNV_GOLDEN_OUT_DIR "/selftest/missing.png", &back, &w, &h, err, sizeof(err)));
+    LNV_REQUIRE(golden_out_path(path, sizeof(path), "selftest/missing.png"));
+    LNV_CHECK(!golden_png_read(path, &back, &w, &h, err, sizeof(err)));
 }
 
 LNV_TEST_SUITE(golden_common) = {

@@ -24,7 +24,7 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 | `LNV_ENABLE_<MODULE>` | 视平台 | 模块开关（见模块文档 §5），依赖校验在配置阶段完成 |
 | `LNV_GPU_D3D11/VULKAN/METAL/D3D12` | 平台默认 | 图形后端 |
 | `LNV_PLATFORM_SDL3/WIN32/ANDROID` | 平台默认 | 平台后端 |
-| `LNV_BUILD_SHARED` | OFF | 动态库构建 |
+| `LNV_BUILD_SHARED` | OFF；`win-msvc-release`、`linux-gcc-release`、`android-arm64-release` 预设为 ON | 模块库（`Lunivect::Core`、`Lunivect::GPU`）始终是静态库；该选项另外构建一个包含所有已启用模块的动态库 `Lunivect::Lunivect`（`liblunivect.so` / `lunivect.dll`）。它只导出 `LNV_API` 声明的函数，静态链接进来的 volk、VMA 和 C++ 运行时符号都隐藏（`shared.exports` 测试核对，TD-006）。消费者链接它时会得到 `LNV_SHARED` 定义 |
 | `LNV_BUILD_TOOLS/TESTS/EXAMPLES/BENCHMARKS/STUDIO` | 开发者 ON | — |
 | `LNV_SANITIZE` | 空 | `address;undefined` / `thread` |
 | `LNV_FUZZ` | OFF | 构建 libFuzzer 目标（clang） |
@@ -70,6 +70,28 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
   - sanitizer 任务对 lavapipe、LLVM、加载器和验证层使用 `tests/sanitizers/` 下的抑制文件，并预加载 lavapipe，否则它在销毁实例时被卸载，抑制规则就匹配不上。Lunivect 自己的问题照常报告；
   - Windows 四个任务把 lavapipe 注册进注册表后运行 Vulkan 测试，不开验证层（KI-022）。
 
+### 1.5 Android 设备上的测试（T1-AND-01）
+
+- **NDK**：
+  - 锁定 r30（`30.0.16248370`）。配置时 `cmake/LunivectAndroid.cmake` 读取 NDK 的 `source.properties`，版本不对就报错；
+  - 有意试别的 NDK 时，加 `-DLNV_ANDROID_NDK_CHECK=OFF`，此时只给警告。
+- **运行**：`ctest --preset android-arm64-debug`（或 `-release`）在连着的设备上运行全部测试。
+  - CTest 通过 `CMAKE_CROSSCOMPILING_EMULATOR` 调用 `tools/android/adb_run.py`。脚本把每个测试程序推到 `/data/local/tmp/lunivect`，在那里运行，并返回程序的退出码。
+  - 参数里的主机文件（fuzz 语料）也会推过去。
+  - Golden 测试：参考图推到设备上，渲染输出拉回 `<build>/golden-out/`。
+  - `shared.golden.*` 要用的 `liblunivect.so` 会和测试程序一起推送，并通过 `LD_LIBRARY_PATH` 找到。
+- **设备选择**：
+  - 连着多台设备时，用 `ANDROID_SERIAL` 指定；
+  - adb 不在 PATH 上时，用 `ADB` 指定可执行文件；
+  - `python tools/android/adb_run.py --info` 打印型号、Android 版本、ABI、SoC、驱动，以及是否是模拟器。测试记录要附上这些信息。
+- **设备上的 GPU**：Android 没有软件光栅化器，所以 Android 构建的测试都带 `LNV_TEST_VK_HARDWARE=1` 和 `LNV_GOLDEN_HARDWARE=1`。Golden 场景在设备的 GPU 上渲染，再与 lavapipe 参考图（`tests/golden/ref/vulkan/`）按同一规则比较。
+  - `LNV_GOLDEN_KEEP=1` 让每个场景都写出渲染结果，便于查看；
+  - `ctest -V` 会打出每个场景的差异统计。
+- **限制**：
+  - 设备上不开验证层（Android 版验证层没有推到设备上）；
+  - 只有 arm64-v8a 一种构建。x86_64 模拟器（如 MuMu）要通过 arm64 转译运行：转译后互斥锁不互斥，也没有 Vulkan 设备，结果只作参考（KI-023），验收以真机为准。
+  - CI 只交叉编译，并在主机上运行 `shared.exports`；设备测试由开发者在本机运行（KI-010）。
+
 ## 2. 测试体系
 
 | 类型 | 位置 | 运行时机 | 说明 |
@@ -99,7 +121,7 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 |---|---|---|
 | Windows x64 | MSVC Debug/Release、clang-cl ASan | WARP（D3D11）、lavapipe（Vulkan，注册到 `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`） |
 | Linux x64 | gcc Release、clang ASan+UBSan、clang TSan、clang Fuzz | lavapipe |
-| Android | NDK r30（LTS，2026-12 核验）交叉编译 arm64；测试在真机/模拟器（自托管） | 设备 GPU |
+| Android | NDK r30（LTS，2026-12 核验）交叉编译 arm64 Debug/Release（Release 含 `liblunivect.so`），主机上运行 `shared.exports`；设备测试在开发机上用 `ctest --preset android-arm64-*` 运行（§1.5），尚无自托管设备 runner | 设备 GPU |
 | 自托管 Windows（RTX 4070 Laptop） | 夜间真实 GPU Golden + 基准 | NVIDIA |
 
 **合并（`.github/workflows/merge-on-green.yml`，DECISIONS.md 2026-12-03）**：
@@ -109,7 +131,7 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 - 判断规则在 `tools/ci/merge_on_green.py`，自测 `test_merge_on_green.py` 在“Repository checks”任务里运行。
 - 不用 GitHub 自带的自动合并：它只等“必需检查”，私有仓库在免费套餐下设置不了必需检查。
 
-本机现有 NDK r27；官方当前 LTS 为 r30（`ndkVersion "30.0.16248370"`，来源 <https://developer.android.com/ndk/downloads>）。Phase 1 统一锁定 r30，并在 PoC-1 中验证。
+官方当前 LTS 为 r30（`ndkVersion "30.0.16248370"`，来源 <https://developer.android.com/ndk/downloads>）。Phase 1 统一锁定 r30，配置时检查版本（§1.5）。
 
 ## 5. 版本与兼容性
 

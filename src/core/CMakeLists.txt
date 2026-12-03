@@ -15,35 +15,32 @@ set(LNV_CORE_SOURCES
     fs.c
     native.c
     context.c)
+list(TRANSFORM LNV_CORE_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+set(LNV_CORE_SOURCES ${LNV_CORE_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 
-if(LNV_BUILD_SHARED)
-    add_library(lunivect_core SHARED ${LNV_CORE_SOURCES})
-    target_compile_definitions(lunivect_core PUBLIC LNV_SHARED PRIVATE LNV_BUILDING_LIBRARY)
-else()
-    add_library(lunivect_core STATIC ${LNV_CORE_SOURCES})
-endif()
+# Settings of the Core sources, for the static module library and for liblunivect.
+function(lnv_core_setup target)
+    target_include_directories(${target} PUBLIC
+        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+    # Strict -std=c17 hides POSIX/GNU declarations (clock_gettime, nanosleep, posix_memalign,
+    # pthread_setname_np). The feature macro must be set before the first system header, so it is
+    # defined for the whole target rather than in src/core/os.h.
+    if(CMAKE_SYSTEM_NAME MATCHES "Linux|Android")
+        target_compile_definitions(${target} PRIVATE _GNU_SOURCE)
+    endif()
+    if(NOT WIN32)
+        set(THREADS_PREFER_PTHREAD_FLAG ON)
+        find_package(Threads REQUIRED)
+        target_link_libraries(${target} PUBLIC Threads::Threads PRIVATE m)
+    endif()
+endfunction()
+
+add_library(lunivect_core STATIC ${LNV_CORE_SOURCES})
 add_library(Lunivect::Core ALIAS lunivect_core)
 set_target_properties(lunivect_core PROPERTIES EXPORT_NAME Core OUTPUT_NAME lunivect_core)
-
-target_include_directories(lunivect_core PUBLIC
-    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-
+lnv_core_setup(lunivect_core)
 lnv_apply_defaults(lunivect_core)
-
-# Strict -std=c17 hides POSIX/GNU declarations (clock_gettime, nanosleep, posix_memalign,
-# pthread_setname_np). The feature macro must be set before the first system header, so it is
-# defined for the whole target rather than in src/core/os.h.
-if(CMAKE_SYSTEM_NAME MATCHES "Linux|Android")
-    target_compile_definitions(lunivect_core PRIVATE _GNU_SOURCE)
-endif()
-
-if(NOT WIN32)
-    set(THREADS_PREFER_PTHREAD_FLAG ON)
-    find_package(Threads REQUIRED)
-    target_link_libraries(lunivect_core PUBLIC Threads::Threads)
-    target_link_libraries(lunivect_core PRIVATE m)
-endif()
 
 install(TARGETS lunivect_core EXPORT LunivectTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

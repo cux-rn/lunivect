@@ -17,8 +17,11 @@
     },
     {
       "name": "win-msvc-release",
+      "description": "Also builds lunivect.dll (LNV_BUILD_SHARED) and runs the Golden scenes against it.",
       "inherits": "base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "CMAKE_C_COMPILER": "cl", "CMAKE_CXX_COMPILER": "cl" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release", "CMAKE_C_COMPILER": "cl", "CMAKE_CXX_COMPILER": "cl", "LNV_BUILD_SHARED": "ON"
+      }
     },
     {
       "name": "win-msvc-asan",
@@ -35,8 +38,11 @@
     },
     {
       "name": "linux-gcc-release",
+      "description": "Also builds liblunivect.so (LNV_BUILD_SHARED): Golden scenes against it and the export check.",
       "inherits": "base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "CMAKE_C_COMPILER": "gcc", "CMAKE_CXX_COMPILER": "g++" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release", "CMAKE_C_COMPILER": "gcc", "CMAKE_CXX_COMPILER": "g++", "LNV_BUILD_SHARED": "ON"
+      }
     },
     {
       "name": "linux-clang-debug",
@@ -61,7 +67,7 @@
     {
       "name": "android-arm64-debug",
       "displayName": "Android arm64-v8a Debug (cross; needs ANDROID_NDK_HOME, NDK r30)",
-      "description": "API 26 is the floor because AAudio timestamps need it (docs/multimedia/01-time-and-clocks.md). Test binaries run on a device through adb.",
+      "description": "API 26 is the floor because AAudio timestamps need it (docs/multimedia/01-time-and-clocks.md). ctest runs the tests on the attached device through tools/android/adb_run.py (ANDROID_SERIAL picks one).",
       "inherits": "base",
       "toolchainFile": "$env{ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake",
       "cacheVariables": {
@@ -73,7 +79,8 @@
       "name": "android-arm64-release",
       "inherits": "android-arm64-debug",
       "displayName": "Android arm64-v8a Release (cross; needs ANDROID_NDK_HOME, NDK r30)",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+      "description": "Also builds liblunivect.so (LNV_BUILD_SHARED). ctest runs the tests on the attached device through tools/android/adb_run.py.",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "LNV_BUILD_SHARED": "ON" }
     }
   ],
   "buildPresets": [
@@ -98,6 +105,8 @@
     { "name": "linux-clang-debug", "configurePreset": "linux-clang-debug", "output": { "outputOnFailure": true } },
     { "name": "linux-clang-asan", "configurePreset": "linux-clang-asan", "output": { "outputOnFailure": true } },
     { "name": "linux-clang-tsan", "configurePreset": "linux-clang-tsan", "output": { "outputOnFailure": true } },
-    { "name": "linux-clang-fuzz", "configurePreset": "linux-clang-fuzz", "output": { "outputOnFailure": true } }
+    { "name": "linux-clang-fuzz", "configurePreset": "linux-clang-fuzz", "output": { "outputOnFailure": true } },
+    { "name": "android-arm64-debug", "configurePreset": "android-arm64-debug", "output": { "outputOnFailure": true } },
+    { "name": "android-arm64-release", "configurePreset": "android-arm64-release", "output": { "outputOnFailure": true } }
   ]
 }

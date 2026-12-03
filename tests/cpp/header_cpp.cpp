@@ -26,7 +26,11 @@ int main()
         ok = ok && info != nullptr && info->bytes_per_pixel == 4 && sizeof(LnvGpuCmd) <= 64;
         /* a real device where a backend is compiled in, otherwise an explicit error (never a fake device) */
         LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+#if defined(__ANDROID__)
+        dd.flags = LNV_GPU_DEVICE_REQUIRE_HARDWARE;   /* Android has no software rasterizer (lavapipe) */
+#else
         dd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
         LnvResult r = lnv_gpu_device_create(ctx, &dd, &dev);
         ok = ok && (r == LNV_OK ? dev != nullptr : (r == LNV_ERR_NOT_IMPLEMENTED && dev == nullptr));
         lnv_gpu_device_destroy(dev);

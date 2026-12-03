@@ -8,7 +8,7 @@
 | TD-002 | Phase 1–2 单线程渲染 | 简化与平台主线程要求 | 多窗口混合刷新率可能互相拖慢 | PoC-6 后决定是否引入渲染线程 | 2026-12-01 |
 | TD-003 | 样式表不支持后代/子代选择器 | 控制级联复杂度 | 某些主题定制需要主题作用域变通 | 1.x 视用户反馈评估 | 2026-12-01 |
 | TD-004 | 由宿主实现的接口表（`LnvAllocator`、`LnvFileSystem`、`LnvLogSink`、`LnvJobExecutor`）没有 `size`/版本字段；本次给 `LnvFileSystem` 追加 `map/unmap` 只在 ABI 冻结前安全 | 0.1 实验阶段，热路径结构保持最小 | 1.0 之后追加成员会让旧宿主的结构被越界读取 | ABI 冻结（构建文档 §5）前统一决定：加 `size` 字段，或改为"按版本号查询函数表" | 2026-12-02 |
-| TD-006 | `LNV_API` 只有一个导出宏：Core 与 GPU 同时构建为动态库时，GPU 会把 Core 的声明当成"导出"而非"导入"。目前 `LNV_BUILD_SHARED` 与 GPU 同开时配置阶段直接报错 | 第一版只有 Core 模块 | 不能以多 DLL 形式分发 | 合并发行版任务（T1-AMAL-01）前：每模块一个导出宏（`LNV_CORE_API`、`LNV_GPU_API`…），或整体构建为单个动态库 | 2026-12-02 |
+| TD-006 | `LNV_API` 只有一个导出宏：Core 与 GPU 同时构建为动态库时，GPU 会把 Core 的声明当成"导出"而非"导入"。目前 `LNV_BUILD_SHARED` 与 GPU 同开时配置阶段直接报错 | 第一版只有 Core 模块 | 不能以多 DLL 形式分发 | 合并发行版任务（T1-AMAL-01）前：每模块一个导出宏（`LNV_CORE_API`、`LNV_GPU_API`…），或整体构建为单个动态库。**已偿还（2026-12-03，T1-AND-01）**：采用单个动态库 `Lunivect::Lunivect`。模块库始终是静态库；`LNV_BUILD_SHARED` 另外构建 `liblunivect.so` / `lunivect.dll`，只导出 `LNV_API` 函数，由 `shared.exports` 测试核对。若以后要按模块分发多个动态库，仍需每模块一个导出宏 | 2026-12-02 |
 | TD-007 | GPU 录制校验在每次 draw 重新查找管线布局中每个绑定对象的句柄（最多 64 次查表） | 先保证"销毁后仍在使用"一定被拦截 | 绘制调用很多时的 CPU 开销（未测量） | T1-BENCH-01 后视数据改为"绑定时记录代数、draw 时只比对代数"，或只在 Debug 构建逐 draw 检查 | 2026-12-02 |
 | TD-008 | D3D11 的上传内存被当作顶点/索引或 uniform 绑定时，会把这一帧已写入的整段（含纹理上传数据）复制进对应的 GPU 副本 | 用一块上传内存服务所有用途，实现简单 | 同一帧既有大纹理上传又有动态几何时多一次复制（未测量） | 基准显示有影响时，按用途分环（几何/uniform/纹理） | 2026-12-02 |
 | TD-009 | D3D11 `wait_frame` 轮询 event query（先让出 CPU，再 `Sleep(1)`） | D3D11.0 没有可等待的 fence；`ID3D11Fence` 需要 D3D11.4 | 等待时有最多约 1 ms 的额外延迟 | 帧调度任务（T1-APP-01）中评估 `ID3D11Fence::SetEventOnCompletion` | 2026-12-02 |

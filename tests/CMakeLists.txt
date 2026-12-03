@@ -1,6 +1,18 @@
 # Lunivect tests
 # SPDX-License-Identifier: MIT
 
+# ---- Android: run the tests on an attached device (T1-AND-01) ---------------------------------
+# CTest starts every test executable through tools/android/adb_run.py, which pushes it to the
+# device over adb and runs it there (set before any target: targets copy the setting on creation).
+if(ANDROID AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        set(CMAKE_CROSSCOMPILING_EMULATOR "${Python3_EXECUTABLE};${PROJECT_SOURCE_DIR}/tools/android/adb_run.py")
+    else()
+        message(WARNING "Python 3 not found: CTest cannot run the Android tests on a device (tools/android/adb_run.py).")
+    endif()
+endif()
+
 # ---- Unit tests (C17) --------------------------------------------------------------
 add_executable(lnv_unit_tests
     unit/test_main.c
@@ -84,32 +96,66 @@ if(TARGET Lunivect::GPU)
         list(APPEND _lnv_gpu_suites vulkan)
     endif()
     # Golden images (T1-GPU-05): one reference set per backend under golden/ref/<backend>/.
-    if(LNV_GPU_D3D11 OR LNV_GPU_VULKAN)
-        add_executable(lnv_golden_tests
+    # The scenes use only the public API, so with LNV_BUILD_SHARED they also run against
+    # liblunivect (shared.golden.<backend>), which proves the shared library exports what they use.
+    function(lnv_add_golden_tests target library test_prefix out_dir)
+        add_executable(${target}
             golden/golden_main.c
             golden/golden.c
             golden/golden_scenes.c
             unit/lnv_test_runner.c)
-        target_include_directories(lnv_golden_tests PRIVATE unit)
-        target_link_libraries(lnv_golden_tests PRIVATE Lunivect::GPU)
-        target_compile_definitions(lnv_golden_tests PRIVATE
+        target_include_directories(${target} PRIVATE unit)
+        target_link_libraries(${target} PRIVATE ${library})
+        target_compile_definitions(${target} PRIVATE
             _CRT_SECURE_NO_WARNINGS
             LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
-            LNV_GOLDEN_OUT_DIR="${CMAKE_BINARY_DIR}/golden-out")
+            LNV_GOLDEN_OUT_DIR="${out_dir}")
         if(NOT WIN32)
-            target_link_libraries(lnv_golden_tests PRIVATE m)
+            target_link_libraries(${target} PRIVATE m)
         endif()
-        lnv_apply_defaults(lnv_golden_tests)
-        add_test(NAME golden.common COMMAND lnv_golden_tests golden.compare_rule)
-        set_tests_properties(golden.common PROPERTIES TIMEOUT 60 LABELS "golden")
-        foreach(_lnv_backend d3d11 vulkan)
-            string(TOUPPER ${_lnv_backend} _lnv_upper)
-            if(LNV_GPU_${_lnv_upper})
-                target_compile_definitions(lnv_golden_tests PRIVATE LNV_GOLDEN_${_lnv_upper}=1)
-                add_test(NAME golden.${_lnv_backend} COMMAND lnv_golden_tests golden.${_lnv_backend}.)
-                set_tests_properties(golden.${_lnv_backend} PROPERTIES TIMEOUT 300 LABELS "golden")
+        lnv_apply_defaults(${target})
+        set(_tests)
+        if(test_prefix STREQUAL "")
+            add_test(NAME golden.common COMMAND ${target} golden.compare_rule)
+            set_tests_properties(golden.common PROPERTIES TIMEOUT 60)
+            list(APPEND _tests golden.common)
+        endif()
+        foreach(_backend d3d11 vulkan)
+            string(TOUPPER ${_backend} _upper)
+            if(LNV_GPU_${_upper})
+                target_compile_definitions(${target} PRIVATE LNV_GOLDEN_${_upper}=1)
+                add_test(NAME ${test_prefix}golden.${_backend} COMMAND ${target} golden.${_backend}.)
+                set_tests_properties(${test_prefix}golden.${_backend} PROPERTIES TIMEOUT 300)
+                list(APPEND _tests ${test_prefix}golden.${_backend})
             endif()
         endforeach()
+        set_tests_properties(${_tests} PROPERTIES LABELS "golden")
+        if(ANDROID)
+            # adb_run.py pushes the references to the device and copies its output back here.
+            set_property(TEST ${_tests} APPEND PROPERTY ENVIRONMENT
+                "LNV_GOLDEN_REF_DIR=${CMAKE_CURRENT_SOURCE_DIR}/golden/ref" "LNV_GOLDEN_OUT_DIR=${out_dir}")
+        endif()
+    endfunction()
+    if(LNV_GPU_D3D11 OR LNV_GPU_VULKAN)
+        lnv_add_golden_tests(lnv_golden_tests Lunivect::GPU "" "${CMAKE_BINARY_DIR}/golden-out")
+        if(LNV_BUILD_SHARED)
+            lnv_add_golden_tests(lnv_golden_shared_tests Lunivect::Lunivect "shared." "${CMAKE_BINARY_DIR}/golden-out-shared")
+            set(_lnv_shared_tests)
+            foreach(_lnv_backend d3d11 vulkan)
+                string(TOUPPER ${_lnv_backend} _lnv_upper)
+                if(LNV_GPU_${_lnv_upper})
+                    list(APPEND _lnv_shared_tests shared.golden.${_lnv_backend})
+                endif()
+            endforeach()
+            if(WIN32)
+                # lunivect.dll is in the build root, not next to the test.
+                set_property(TEST ${_lnv_shared_tests} PROPERTY ENVIRONMENT_MODIFICATION
+                    "PATH=path_list_prepend:$<TARGET_FILE_DIR:lunivect>")
+            elseif(ANDROID)
+                set_property(TEST ${_lnv_shared_tests} APPEND PROPERTY ENVIRONMENT
+                    "LNV_ANDROID_LIBS=$<TARGET_FILE:lunivect>")
+            endif()
+        endif()
     endif()
 
     foreach(suite ${_lnv_gpu_suites})
@@ -127,6 +173,29 @@ if(TARGET lnv_vma)
     lnv_apply_defaults(lnv_deps_vulkan_tests)
     add_test(NAME deps.vulkan COMMAND lnv_deps_vulkan_tests)
     set_tests_properties(deps.vulkan PROPERTIES TIMEOUT 60 LABELS "unit")
+endif()
+
+# ---- liblunivect exports exactly the public API (LNV_BUILD_SHARED, ELF platforms) ------------
+# Every function declared LNV_API in the headers of the enabled modules is exported, and nothing
+# else is: no internal function, no third-party (volk, VMA) or C++ runtime symbol. Runs on the
+# build machine (also for Android builds: it reads the library with the toolchain's nm).
+if(LNV_BUILD_SHARED AND NOT WIN32)
+    file(GLOB _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/core/*.h")
+    if(LNV_ENABLE_GPU)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/gpu.h"
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/backend/gpu.h")
+        if(LNV_GPU_VULKAN)
+            list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/gpu_vulkan.h")
+        endif()
+    endif()
+    list(JOIN _lnv_api_headers "|" _lnv_api_headers_arg)
+    if(CMAKE_NM)
+        add_test(NAME shared.exports COMMAND ${CMAKE_COMMAND} "-DNM=${CMAKE_NM}" "-DLIB=$<TARGET_FILE:lunivect>"
+                 "-DHEADERS=${_lnv_api_headers_arg}" -P "${CMAKE_CURRENT_SOURCE_DIR}/shared/check_exports.cmake")
+        set_tests_properties(shared.exports PROPERTIES TIMEOUT 60 LABELS "unit")
+    else()
+        message(WARNING "CMAKE_NM is not set: the shared.exports test is not created.")
+    endif()
 endif()
 
 # ---- Fuzz targets ---------------------------------------------------------------------
@@ -155,3 +224,11 @@ foreach(t ${LNV_FUZZ_TARGETS})
         target_link_options(lnv_fuzz_${t} PRIVATE -fsanitize=fuzzer)
     endif()
 endforeach()
+
+# ---- Android: the device's GPU instead of a software rasterizer ----------------------------
+# Android has no software Vulkan driver (lavapipe), so the Vulkan tests and Golden scenes run on
+# the device's hardware driver and are compared with the lavapipe references (T1-AND-01).
+if(ANDROID)
+    get_property(_lnv_all_tests DIRECTORY PROPERTY TESTS)
+    set_property(TEST ${_lnv_all_tests} APPEND PROPERTY ENVIRONMENT "LNV_TEST_VK_HARDWARE=1" "LNV_GOLDEN_HARDWARE=1")
+endif()
