@@ -313,6 +313,7 @@ bool lnv_platform_poll_event(LnvPlatform *platform, LnvEvent *out)
     memset(out, 0, sizeof(*out));
     if (lnv_platform_enter_(platform, "lnv_platform_poll_event") != LNV_OK) return false;
     if (lnv_platform_pop_(platform, out)) return true;
+    if (platform->in_live) return false;   /* inside a modal loop: no nested pump */
     platform->be->pump(platform, 0);
     platform->woken = false;
     return lnv_platform_pop_(platform, out);
@@ -325,7 +326,8 @@ bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent
     memset(out, 0, sizeof(*out));
     if (lnv_platform_enter_(platform, "lnv_platform_wait_event") != LNV_OK) return false;
     if (lnv_platform_pop_(platform, out)) return true;
-    deadline = timeout_ns > 0 ? lnv_time_now_ns() + timeout_ns : 0;
+    if (platform->in_live) return false;   /* inside a modal loop: no nested pump, no waiting */
+    deadline =timeout_ns > 0 ? lnv_time_now_ns() + timeout_ns : 0;
     platform->woken = false;
     for (;;) {
         int64_t left = timeout_ns < 0 ? -1 : 0;
@@ -350,6 +352,25 @@ void lnv_platform_wake(LnvPlatform *platform)
 {
     LNV_VERIFY_ARG_VOID(platform != NULL);
     platform->be->wake(platform);
+}
+
+LnvResult lnv_platform_set_live_resize_callback(LnvPlatform *platform, LnvPlatformLiveResizeFn fn, void *user)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL);
+    r = lnv_platform_enter_(platform, "lnv_platform_set_live_resize_callback");
+    if (r != LNV_OK) return r;
+    platform->live_fn = fn;
+    platform->live_user = fn != NULL ? user : NULL;
+    return LNV_OK;
+}
+
+void lnv_platform_live_resize_(LnvPlatform *p, LnvPlatformWindow *w)
+{
+    if (p->live_fn == NULL || p->in_live || w == NULL) return;
+    p->in_live = true;
+    p->live_fn(p->live_user, p, w->id);
+    p->in_live = false;
 }
 
 LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event)

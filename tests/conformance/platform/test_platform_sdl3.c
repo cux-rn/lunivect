@@ -489,6 +489,77 @@ static void test_gpu_swapchain_on_window(void)
 }
 #endif
 
+typedef struct LiveFx {
+    uint32_t calls;
+    uint32_t window_id;
+    int32_t width, height;     /* the last RESIZED event polled inside the callback */
+    uint32_t woken;            /* wait_event returned an event although none was queued */
+    bool blocked;              /* wait_event inside the callback did not return at once */
+} LiveFx;
+
+static void live_cb(void *user, LnvPlatform *p, uint32_t window_id)
+{
+    LiveFx *lf = (LiveFx *)user;
+    LnvEvent e;
+    int64_t t0;
+    lf->calls++;
+    lf->window_id = window_id;
+    while (lnv_platform_poll_event(p, &e)) {
+        if (e.type == LNV_EVENT_WINDOW_RESIZED) {
+            lf->width = e.u.window.width;
+            lf->height = e.u.window.height;
+        }
+    }
+    t0 = lnv_time_now_ns();
+    if (lnv_platform_wait_event(p, -1, &e)) lf->woken++;   /* inside the modal loop: never waits */
+    if (lnv_time_now_ns() - t0 > 200 * LNV_NS_PER_MS) lf->blocked = true;
+}
+
+/* Live resize: SDL's modal-loop expose (data1 = 1) reaches the callback from SDL_PushEvent's event
+ * watch, with the events received so far; the window is hidden so the OS sends no other exposes. */
+static void test_live_resize(void)
+{
+    SdlFx f;
+    LnvPlatformWindow *w;
+    LiveFx lf;
+    SDL_Event se;
+    LnvEvent e;
+    uint32_t exposes = 0;
+    SFX_INIT(&f);
+    w = mk_window(&f, 200, 150, LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_HIDDEN);
+    LNV_REQUIRE(w != NULL);
+    drain(&f);
+    memset(&lf, 0, sizeof(lf));
+    LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f.p, live_cb, &lf));
+    LNV_CHECK_OK(lnv_platform_window_set_size(w, 260, 180));
+    memset(&se, 0, sizeof(se));
+    se.type = SDL_EVENT_WINDOW_EXPOSED;
+    se.window.windowID = only_sdl_window();
+    se.window.data1 = 1;
+    LNV_CHECK(SDL_PushEvent(&se));   /* the watch runs the callback before SDL_PushEvent returns */
+    LNV_CHECK_EQ_U64(lf.calls, 1);
+    LNV_CHECK_EQ_U64(lf.window_id, lnv_platform_window_id(w));
+    LNV_CHECK_EQ_U64(lf.woken, 0);
+    LNV_CHECK(!lf.blocked);
+#if defined(_WIN32)
+    /* Win32 resizes synchronously, so the new size is among the events handed to the callback. */
+    if (lf.width != 260 || lf.height != 180) {
+        lnv_test_failf(__FILE__, __LINE__, "callback saw %dx%d DIP, expected 260x180", (int)lf.width, (int)lf.height);
+    }
+#endif
+    while (lnv_platform_poll_event(f.p, &e)) {
+        if (e.type == LNV_EVENT_WINDOW_EXPOSED) exposes++;
+    }
+    LNV_CHECK_EQ_U64(exposes, 0);   /* handled by the callback, not queued */
+
+    LNV_CHECK_OK(lnv_platform_set_live_resize_callback(f.p, NULL, NULL));
+    LNV_CHECK(SDL_PushEvent(&se));   /* without a callback: an ordinary expose */
+    LNV_CHECK(wait_for(&f, LNV_EVENT_WINDOW_EXPOSED, 1000, &e));
+    LNV_CHECK_EQ_U64(lf.calls, 1);
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -497,6 +568,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.clipboard", test_clipboard_roundtrip},
     {"conformance.platform.wait_and_wake", test_wait_and_wake},
     {"conformance.platform.file_dialog_args", test_file_dialog_args},
+    {"conformance.platform.live_resize", test_live_resize},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif
