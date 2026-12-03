@@ -55,6 +55,9 @@ endif()
 if(TARGET Lunivect::Image)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Image)      # and image.h
 endif()
+if(TARGET Lunivect::App)
+    target_link_libraries(lnv_header_cpp PRIVATE Lunivect::App)        # and app.h
+endif()
 lnv_apply_defaults(lnv_header_cpp)
 add_test(NAME cpp.headers COMMAND lnv_header_cpp)
 
@@ -73,6 +76,9 @@ if(TARGET Lunivect::GPU)
     if(TARGET Lunivect::Image)
         target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_IMAGE=1)
         target_link_libraries(lnv_all_cpp_unity PRIVATE lnv_wuffs)   # Wuffs' include path (SYSTEM)
+    endif()
+    if(TARGET Lunivect::App)
+        target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_APP=1)
     endif()
     lnv_apply_defaults(lnv_all_cpp_unity)
 
@@ -224,6 +230,30 @@ if(TARGET Lunivect::Image)
     set_tests_properties(image.decode PROPERTIES TIMEOUT 120 LABELS "unit"
         ENVIRONMENT "LNV_IMAGE_TEST_DATA=${CMAKE_CURRENT_SOURCE_DIR}/image/data")
 endif()
+# ---- App (T1-APP-01) ------------------------------------------------------------------------
+# app.args: argument checks, everywhere. conformance.app: the main loop on real windows; needs a
+# display and the SDL3 backend, so it carries the "conformance" label like conformance.platform.
+if(TARGET Lunivect::App)
+    add_executable(lnv_app_tests app/app_main.c app/test_app.c unit/lnv_test_runner.c)
+    target_include_directories(lnv_app_tests PRIVATE unit)
+    target_link_libraries(lnv_app_tests PRIVATE Lunivect::App)
+    if(TARGET SDL3::SDL3-static)
+        target_compile_definitions(lnv_app_tests PRIVATE LNV_TEST_APP_SDL3=1)
+        target_link_libraries(lnv_app_tests PRIVATE SDL3::SDL3-static)   # the live-resize test injects an SDL event
+    endif()
+    if(WIN32)
+        target_compile_definitions(lnv_app_tests PRIVATE _CRT_SECURE_NO_WARNINGS)   # getenv, fopen
+    else()
+        target_link_libraries(lnv_app_tests PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_app_tests)
+    add_test(NAME app.args COMMAND lnv_app_tests app.args)
+    set_tests_properties(app.args PROPERTIES TIMEOUT 60 LABELS "unit")
+    if(TARGET SDL3::SDL3-static)
+        add_test(NAME conformance.app COMMAND lnv_app_tests conformance.app.)
+        set_tests_properties(conformance.app PROPERTIES TIMEOUT 300 LABELS "conformance")
+    endif()
+endif()
 
 # ---- Third-party libraries (T1-DEP-01) --------------------------------------------------
 # volk and VMA compile, link and run on every platform and sanitizer configuration before the
@@ -262,6 +292,9 @@ if(LNV_BUILD_SHARED AND NOT WIN32)
     endif()
     if(LNV_ENABLE_IMAGE)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/image.h")
+    endif()
+    if(LNV_ENABLE_APP)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/app.h")
     endif()
     list(JOIN _lnv_api_headers "|" _lnv_api_headers_arg)
     if(CMAKE_NM)

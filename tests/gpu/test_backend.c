@@ -412,6 +412,17 @@ static LnvResult tb_swapchain_present(void *self, LnvGpuNative n)
     return LNV_OK;
 }
 
+static LnvResult tb_swapchain_wait(void *self, LnvGpuNative n, int64_t timeout_ns)
+{
+    TestBackend *tb = tb_(self);
+    LnvResult r = tb->next_wait_result;
+    (void)n;
+    (void)timeout_ns;
+    tb->swapchain_waits++;
+    tb->next_wait_result = LNV_OK;
+    return r;
+}
+
 /* ---- device loss recovery ------------------------------------------------------------------- */
 
 static void tb_device_release(void *self)
@@ -474,6 +485,7 @@ void tb_init(TestBackend *tb, bool host_completion)
     tb->iface.swapchain_resize = tb_swapchain_resize;
     tb->iface.swapchain_acquire = tb_swapchain_acquire;
     tb->iface.swapchain_present = tb_swapchain_present;
+    tb->iface.swapchain_wait = tb_swapchain_wait;
     tb->iface.device_release = tb_device_release;
     tb->iface.device_recreate = tb_device_recreate;
     tb->device_alive = true;

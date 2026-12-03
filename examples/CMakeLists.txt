@@ -1,0 +1,48 @@
+# Lunivect examples (T1-APP-01). Small programs that teach one thing each; they use only the
+# public API. With tests enabled each one also runs as a smoke test.
+# SPDX-License-Identifier: MIT
+
+# hello-quad: App + GPU, one or more windows (needs a display).
+if(TARGET Lunivect::App)
+    add_executable(hello-quad hello-quad/main.c)
+    target_link_libraries(hello-quad PRIVATE Lunivect::App)
+    if(WIN32)
+        target_compile_definitions(hello-quad PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(hello-quad PRIVATE m)
+    endif()
+    lnv_apply_defaults(hello-quad)
+    if(LNV_BUILD_TESTS AND TARGET SDL3::SDL3-static)
+        # Two windows for 60 frames on the software rasterizer; "conformance": needs a display.
+        add_test(NAME example.hello_quad COMMAND hello-quad --windows 2 --frames 60 --software)
+        set_tests_properties(example.hello_quad PROPERTIES TIMEOUT 120 LABELS "conformance")
+    endif()
+endif()
+
+# embed-d3d11: a Win32 + D3D11 host lends its device and back buffer; Core + GPU only (no Platform/App).
+if(TARGET Lunivect::GPU AND LNV_GPU_D3D11)
+    add_executable(embed-d3d11 embed-d3d11/main.c)
+    target_link_libraries(embed-d3d11 PRIVATE Lunivect::GPU d3d11 dxgi dxguid user32)
+    lnv_apply_defaults(embed-d3d11)
+    if(LNV_BUILD_TESTS)
+        add_test(NAME example.embed_d3d11 COMMAND embed-d3d11 --frames 60 --software)
+        set_tests_properties(example.embed_d3d11 PROPERTIES TIMEOUT 120 LABELS "conformance")   # opens a window
+    endif()
+endif()
+
+# embed-vulkan: an offscreen Vulkan host records Lunivect's work in its own command buffer; Core + GPU only.
+if(TARGET Lunivect::GPU AND LNV_GPU_VULKAN)
+    add_executable(embed-vulkan embed-vulkan/main.c)
+    target_link_libraries(embed-vulkan PRIVATE Lunivect::GPU lnv_volk)   # volk: the host's loader
+    if(WIN32)
+        target_compile_definitions(embed-vulkan PRIVATE _CRT_SECURE_NO_WARNINGS)   # getenv
+    else()
+        target_link_libraries(embed-vulkan PRIVATE m)
+    endif()
+    lnv_apply_defaults(embed-vulkan)
+    if(LNV_BUILD_TESTS AND NOT ANDROID)
+        # Offscreen on lavapipe; LNV_TEST_VK_VALIDATION=1 (CI's plain Linux builds) adds the validation layer.
+        add_test(NAME example.embed_vulkan COMMAND embed-vulkan --frames 3 --software)
+        set_tests_properties(example.embed_vulkan PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
+endif()

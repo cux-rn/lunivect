@@ -133,6 +133,7 @@ typedef struct LnvD3DSwapchain_ {
     LnvGpuPresentMode mode;
     UINT flags;
     uint32_t width, height;
+    bool slot_ready;               /* swapchain_wait took the waitable's signal for the next acquire */
 } LnvD3DSwapchain_;
 
 /* Bound per-binding state of one bind group (indexed by binding number). */
@@ -1599,6 +1600,29 @@ static LnvResult lnv_d3d_swapchain_resize(void *self, LnvGpuNative n, uint32_t w
     return lnv_d3d_result_(d, hr, "ResizeBuffers");
 }
 
+/* Frame pacing (RFC-0003): the frame-latency waitable object is signalled when DXGI can queue
+ * another frame (SetMaximumFrameLatency(1)). Its signal is kept for the next acquire. */
+static LnvResult lnv_d3d_swapchain_wait(void *self, LnvGpuNative n, int64_t timeout_ns)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    LnvD3DSwapchain_ *s = LNV_D3D_PTR(LnvD3DSwapchain_, n);
+    DWORD ms, w;
+    if (s->waitable == NULL || s->slot_ready) return LNV_OK;
+    if (timeout_ns < 0) {
+        ms = INFINITE;
+    } else {
+        int64_t m = (timeout_ns + 999999) / 1000000;
+        ms = m >= (int64_t)INFINITE ? INFINITE - 1u : (DWORD)m;
+    }
+    w = WaitForSingleObjectEx(s->waitable, ms, TRUE);
+    if (w == WAIT_OBJECT_0) {
+        s->slot_ready = true;
+        return LNV_OK;
+    }
+    if (w == WAIT_TIMEOUT || w == WAIT_IO_COMPLETION) return LNV_ERR_TIMEOUT;
+    return lnv_d3d_result_(d, HRESULT_FROM_WIN32(GetLastError()), "WaitForSingleObjectEx (frame-latency object)");
+}
+
 static LnvResult lnv_d3d_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNative *out_texture, uint32_t *out_w,
                                            uint32_t *out_h)
 {
@@ -1606,7 +1630,8 @@ static LnvResult lnv_d3d_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNat
     LnvD3DSwapchain_ *s = LNV_D3D_PTR(LnvD3DSwapchain_, n);
     HRESULT hr;
     if (s->width == 0 || s->height == 0) return LNV_ERR_BUSY;
-    if (s->waitable != NULL) (void)WaitForSingleObjectEx(s->waitable, 1000, TRUE);
+    if (s->waitable != NULL && !s->slot_ready) (void)WaitForSingleObjectEx(s->waitable, 1000, TRUE);
+    s->slot_ready = false;
     if (s->back.texture == NULL) {
         D3D11_RENDER_TARGET_VIEW_DESC rd;
         hr = LNV_COM(s->swapchain, GetBuffer, 0, LNV_REF(IID_ID3D11Texture2D), (void **)&s->back.texture);
@@ -1677,6 +1702,7 @@ static const LnvGpuBackendInterface lnv_d3d_iface_ = {
     lnv_d3d_swapchain_present,
     lnv_d3d_device_release,
     lnv_d3d_device_recreate,
+    lnv_d3d_swapchain_wait,
 };
 
 static LnvD3D11_ *lnv_d3d_new_(LnvContext *ctx)

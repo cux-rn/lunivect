@@ -80,6 +80,10 @@ struct LnvPlatform {
     LnvCondVar wake_cond;
     bool wake_flag;                    /* guarded by wake_mutex */
     bool woken;                        /* platform thread: a wake arrived during the last pump */
+    /* live resize (lnv_platform_set_live_resize_callback) */
+    LnvPlatformLiveResizeFn live_fn;
+    void *live_user;
+    bool in_live;                      /* inside live_fn: poll/wait do not pump */
 };
 
 /* ---- Common helpers for backends (platform.c) ------------------------------------------------ */
@@ -91,6 +95,9 @@ LnvPlatformWindow *lnv_platform_find_window_(const LnvPlatform *p, uint32_t id);
 /* The wait used by backends without their own: sleeps until lnv_platform_wake or the timeout. */
 void lnv_platform_wait_wake_(LnvPlatform *p, int64_t timeout_ns);
 void lnv_platform_signal_wake_(LnvPlatform *p);
+/* Backends with modal loops: call the live-resize callback for window `w` (no-op without one, or
+ * when already inside it). */
+void lnv_platform_live_resize_(LnvPlatform *p, LnvPlatformWindow *w);
 
 /* ---- Backends ---------------------------------------------------------------------------------- */
 LnvResult lnv_platform_host_init_(LnvPlatform *p);

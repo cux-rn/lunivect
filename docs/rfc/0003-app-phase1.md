@@ -1,0 +1,91 @@
+# RFC-0003: App 模块 Phase 1 API、平台的实时尺寸调整回调与交换链帧节拍等待
+
+- 状态：Accepted（2026-12-03）
+- 作者：Claude
+- 审查者：负责人按 2026-12-01 的长期决定采纳架构师方案（DECISIONS.md）；非作者技术复核待 T0-REVIEW
+- 关联任务 / ADR：T1-APP-01；04-modules §1；05-context §3–4；09-frame-scheduling；RFC-0001（设备丢失后恢复）；RFC-0002（Platform）
+
+## 动机
+
+T1-APP-01 要交付 Standalone 胶水层：`lnv_app_*`、窗口与交换链绑定、帧调度器（09 §2 的循环）、尺寸调整（含 Windows 模态调整循环内渲染）、设备丢失自动恢复、帧统计与 CSV 导出。实现前有三处缺口：
+
+1. **App 的公共 API 没有定稿**：04-modules 只列了名字，05-context 只有草图。
+2. **09 §2 要求"先等交换链、后采样输入"**，但 RHI 只在 `lnv_gpu_swapchain_acquire` 里等帧延迟对象，而 acquire 必须在打开的帧里调用。于是采样输入（抽取平台事件）只能在等待之前、或在打开的帧里进行。后者有实际问题：在 Windows 上抽取事件可能进入系统的模态循环（用户按住标题栏或边框），模态循环里要渲染（见 3），而这时已经有一帧打开、交换链图像已取出。
+3. **Windows 的模态尺寸调整循环**（09 §8）：用户拖动窗口边框时，`lnv_platform_poll_event`/`wait_event` 在松手前不返回，内容不会跟随。SDL3 在模态循环里约每 10 ms 发一个 `data1 = 1` 的 `SDL_EVENT_WINDOW_EXPOSED`，并且先调用事件监视回调再入队；Platform 需要把这个时机交给上层。
+
+## 详细设计
+
+### 1. GPU：`lnv_gpu_swapchain_wait(swapchain, timeout_ns)`
+
+- 在帧外等待交换链可以接收下一帧：D3D11 用 DXGI 帧延迟可等待对象（已有 `SetMaximumFrameLatency(1)`），Vulkan 在设备有 `VK_KHR_present_wait` 时用 `vkWaitForPresentKHR`。等到的"名额"留给下一次 acquire，acquire 不再重复等待；名额未用前再次调用立即返回。
+- 后端没有这种信号（或交换链为 0×0）时立即返回 `LNV_OK`，acquire/present 照旧按驱动需要阻塞。
+- 返回 `LNV_OK`、`LNV_ERR_TIMEOUT`（不记为错误）、`LNV_ERR_PRECONDITION`（在帧内调用）、`LNV_ERR_DEVICE_LOST`。
+- 后端 SPI（`include/lunivect/backend/gpu.h`）在接口末尾加可选成员 `swapchain_wait`。接口靠 `size` 字段判断版本，已按新头文件编译的后端不受影响；树外后端要重新编译（Phase 1 没有树外后端）。
+
+### 2. Platform：`lnv_platform_set_live_resize_callback(platform, fn, user)`
+
+- `fn(user, platform, window_id)` 在平台线程上、操作系统的模态循环里调用（Windows 拖动边框或标题栏；macOS 实时调整尺寸），约每 10 ms 一次。
+- 回调里 `lnv_platform_poll_event` 只返回已收到的事件（新尺寸在其中），**不再向系统抽取**；`lnv_platform_wait_event` 不等待。这样不会在 SDL 的事件抽取中再嵌套抽取。
+- 设了回调时，模态循环的这些 expose 事件不再入队（已由回调处理）。
+- SDL3 后端用 `SDL_AddEventWatch` 实现：只处理 SDL 保证在主线程发出的这类事件；先用 `SDL_PeepEvents` 把 SDL 已排队的事件移入平台队列（不抽取），报告当前尺寸，再调用回调。X11、Wayland、host 后端没有模态循环，从不调用。
+
+### 3. App：`lunivect/app.h`
+
+对象：`LnvApp`（一个进程最多一个，持有 Platform 与一个 GPU 设备）、`LnvWindow`（平台窗口 + 交换链 + 调度状态）。
+
+| 分组 | 函数 |
+|---|---|
+| 生命周期 | `lnv_app_create(ctx, desc)`、`lnv_app_destroy` |
+| 主循环 | `lnv_app_run`（阻塞到退出）、`lnv_app_poll(app, &quit)`（不阻塞地走一轮，给有自己循环的程序）、`lnv_app_quit`（任意线程）、`lnv_app_wake`（任意线程） |
+| 访问 | `lnv_app_context`、`lnv_app_platform`、`lnv_app_device`、`lnv_app_counters`（循环唤醒次数、帧数、恢复次数） |
+| 帧统计 | `lnv_app_frame_stats(app, out, max)`（最近的帧，旧→新）、`lnv_app_write_frame_stats_csv(app, path)` |
+| 窗口 | `lnv_window_create(app, desc)`、`lnv_window_destroy`、`lnv_window_id`、`lnv_window_from_id`、`lnv_window_platform`（取平台窗口，用 Platform 的函数改标题、光标等）、`lnv_window_user`、`lnv_window_request_frame`、`lnv_window_set_frame_mode` |
+
+**回调**（`LnvAppDesc::callbacks`）：
+
+- `frame(user, app, const LnvAppFrame *)`（必需）：App 已开始 GPU 帧、取出窗口的后台缓冲、取得命令缓冲；回调在 `frame->target` 上录制渲染通道，App 随后提交、呈现、结束帧。`LnvAppFrame` 含像素尺寸、内容缩放、每窗口帧号、**预测呈现时间**（动画在此时刻采样，09 §4）与估计的刷新周期，以及是否在实时调整尺寸中渲染。返回 `true` 表示还要下一帧（动画，即 09 §1 的 ANIMATING 子状态）。
+- `event(user, app, const LnvEvent *)`（可选）：每个平台事件在 App 应用到自身状态之后交给它；返回 `true` 表示跳过 App 的默认处理：
+  - `WINDOW_CLOSE_REQUESTED`：隐藏该窗口；没有可见窗口时退出；
+  - `QUIT_REQUESTED`：退出。
+  - App 自己产生的 `LNV_EVENT_GPU_DEVICE_LOST`/`_RESTORED`（`window_id` 为 0）也经这里送达。
+
+**调度**（单线程，09 §2）：
+
+- `LNV_FRAME_ON_DEMAND`（默认）：只在被请求时渲染——窗口出现、尺寸或缩放变化、expose、`lnv_window_request_frame`、上一帧回调返回 `true`。输入事件本身不触发重绘，由应用在事件回调里请求（Phase 1 没有 UI 判断脏区）。没有窗口要渲染时，循环在 `lnv_platform_wait_event(-1)` 上睡眠，**不定时唤醒**（B-IDLE）。
+- `LNV_FRAME_CONTINUOUS`：每个显示周期渲染一次。
+- 每轮：对要渲染的窗口先 `lnv_gpu_swapchain_wait`（帧外，等名额）→ 抽取并处理全部事件 → 逐个窗口渲染（每个窗口一帧 GPU 帧：调整交换链尺寸 → begin_frame → acquire → 回调 → submit → present → end_frame）。抽取事件只发生在帧外。
+- 尺寸调整：渲染前把交换链调成平台窗口当前的像素尺寸（同一轮多次变化只做最后一次，09 §8）。最小化或 0×0 时跳过。
+- 实时调整尺寸：App 设置平台回调，在回调里处理已收到的事件并立即渲染该窗口（`LnvAppFrame::live_resize = true`）。若回调发生时 App 正在一帧之内（理论上不会，因为抽取只在帧外），跳过。
+- 预测呈现时间：Phase 1 用 09 §4 的第三级来源，即帧开始时刻 + 刷新周期；刷新周期取主显示器的刷新率（未知时 60 Hz）。平台计时（DXGI 呈现统计、CADisplayLink、Choreographer）是后续工作。
+- 在回调里销毁窗口是允许的：App 推迟到本轮结束再真正销毁。
+
+**设备丢失**（RFC-0001）：任何 GPU 调用返回 `LNV_ERR_DEVICE_LOST` 后，App 发出 `LNV_EVENT_GPU_DEVICE_LOST`（应用在此销毁导入的纹理），然后调用 `lnv_gpu_device_recover`：成功则发出 `LNV_EVENT_GPU_DEVICE_RESTORED`、所有窗口重绘；驱动还在重置时每 250 ms 重试；后端不能恢复（`LNV_ERR_NOT_IMPLEMENTED`/`LNV_ERR_UNSUPPORTED`，例如 Phase 1 的 Vulkan）时 `lnv_app_run`/`lnv_app_poll` 返回 `LNV_ERR_DEVICE_LOST`。
+
+**帧统计**（09 §10）：每帧一条 `LnvFrameStats`：窗口 id、帧号、等待名额结束、事件采样、录制开始与结束、提交结束、present 返回、预测呈现时间、是否实时调整尺寸。环形缓冲默认 10 000 帧，可导出 CSV。09 §10 里的 GPU 时间、实际呈现时间、draw call/三角形/上传字节数需要 RHI 的时间戳查询与计数器，Phase 1 **不记录**（不填假值），在 feature-matrix 登记。
+
+**平台范围**：App 需要能创建窗口的平台后端（Phase 1 是 SDL3：Windows、Linux，macOS 未测）。没有这样的后端时（Android，host）`lnv_app_create` 返回 `LNV_ERR_UNSUPPORTED`。
+
+## 兼容性
+
+- GPU、Platform：新增函数；后端 SPI 末尾新增可选成员（见 §1）。
+- App：新模块与新头文件。
+
+## 备选方案
+
+1. **在打开的帧里、acquire 之后抽取事件**（不加 `swapchain_wait`）：会在帧内进入 Windows 模态循环，此时无法为实时调整尺寸另开一帧；只能放弃拖动时的重绘。
+2. **先抽取事件、再在 acquire 里等待**：简单，但输入比 09 §2 多晚一帧，正是该节要避免的。
+3. **App 用 SDL 的主回调（`SDL_MAIN_USE_CALLBACKS`）**：会把 App 绑死在 SDL 上，违背 ADR-0004（按需换原生后端）。
+4. **App 直接调用 Platform 的内部函数实现实时调整尺寸**：违反模块边界（只能用其他模块的公共 API）。
+
+## 测试计划
+
+- GPU：公共层规则（测试后端）；D3D11（WARP）与 Vulkan（lavapipe）在每帧前等待。
+- Platform：`conformance.platform.live_resize` 在隐藏窗口上注入 SDL 的模态循环 expose，检查回调看到的事件与新尺寸、回调里不等待、expose 不入队。
+- App（`tests/app/`）：参数校验（所有平台）；需要显示器的部分（标签 `conformance`）：两个窗口（按需与连续）各自的帧数、请求重绘与动画、尺寸跟随、回调里销毁窗口、关闭请求与退出、静止时不唤醒、帧统计与 CSV、实时调整尺寸、D3D11 上模拟设备丢失后自动恢复。
+- 示例：`examples/hello-quad` 在 CI 上用 `--frames` 跑；拖动尺寸、多显示器 DPI、多窗口由负责人人工验收（Phase 1 DoD）。
+
+## 未决问题
+
+- 呈现时间的平台来源与滑动中位数（09 §4），GPU 时间统计（需要时间戳查询）。
+- 多个 VSync 窗口在同一线程串行等待的影响（09 §7，PoC-6）。
+- Android 的 App（GameActivity 后端，Phase 2）。

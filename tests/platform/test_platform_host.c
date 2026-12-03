@@ -335,6 +335,7 @@ static void wrong_thread_calls(void *user)
     e.type = LNV_EVENT_USER;
     LNV_CHECK_EQ_INT(lnv_platform_push_event(a->p, &e), LNV_ERR_WRONG_THREAD);
     LNV_CHECK(!lnv_platform_poll_event(a->p, &e));
+    LNV_CHECK_EQ_INT(lnv_platform_set_live_resize_callback(a->p, NULL, NULL), LNV_ERR_WRONG_THREAD);
 }
 
 static void test_host_wait_and_threads(void)
@@ -407,6 +408,7 @@ static void test_platform_create_args(void)
     LNV_CHECK_EQ_INT(lnv_platform_create(ctx, &pd, &p), LNV_ERR_UNSUPPORTED);        /* no SDL3 in this build */
 #endif
     LNV_CHECK(p == NULL);
+    LNV_CHECK_EQ_INT(lnv_platform_set_live_resize_callback(NULL, NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
     lnv_context_destroy(ctx);
 }
 

@@ -1354,7 +1354,27 @@ static void test_swapchain(void)
     LNV_REQUIRE(sc != NULL);
     EXPECT_FAIL(&f, lnv_gpu_swapchain_acquire(sc, &back), LNV_ERR_PRECONDITION, "no open frame");
 
+    /* frame pacing: outside frames only; a timeout is passed through without an error message */
+    LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, -1));
+    LNV_CHECK_EQ_U64(f.tb.swapchain_waits, 1);
+    f.tb.next_wait_result = LNV_ERR_TIMEOUT;
+    lnv_context_clear_error(f.ctx);
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_wait(sc, 0), LNV_ERR_TIMEOUT);
+    LNV_CHECK(lnv_context_last_error(f.ctx) == NULL || lnv_context_last_error(f.ctx)[0] == '\0');
+    f.tb.next_wait_result = LNV_ERR_DEVICE_LOST;   /* a backend error makes the device lost */
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_wait(sc, 0), LNV_ERR_DEVICE_LOST);
+    LNV_CHECK(lnv_gpu_device_is_lost(f.dev));
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    {
+        LnvResult (*wait_fn)(void *, LnvGpuNative, int64_t) = f.tb.iface.swapchain_wait;
+        f.tb.iface.swapchain_wait = NULL;   /* a backend without frame pacing: nothing to wait for */
+        LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, -1));
+        LNV_CHECK_EQ_U64(f.tb.swapchain_waits, 3);
+        f.tb.iface.swapchain_wait = wait_fn;
+    }
+
     LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    EXPECT_FAIL(&f, lnv_gpu_swapchain_wait(sc, 0), LNV_ERR_PRECONDITION, "inside a frame");
     LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
     LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, back, &td));
     LNV_CHECK(td.format == LNV_GPU_FORMAT_BGRA8_UNORM && td.width == 320 && td.height == 200);
@@ -1377,6 +1397,8 @@ static void test_swapchain(void)
     LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
 
     LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 0, 0));   /* minimized */
+    LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, -1));       /* returns at once, without the backend */
+    LNV_CHECK_EQ_U64(f.tb.swapchain_waits, 3);
     LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
     LNV_CHECK_EQ_INT(lnv_gpu_swapchain_acquire(sc, &back), LNV_ERR_BUSY);
     LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));

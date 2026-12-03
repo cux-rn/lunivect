@@ -1,0 +1,10 @@
+{
+  "source": "quad.hlsl",
+  "entries": [
+    { "stage": "vertex", "entry": "vs_main" },
+    { "stage": "fragment", "entry": "ps_main" }
+  ],
+  "bindings": {
+    "Params": { "group": 0, "binding": 0 }
+  }
+}
