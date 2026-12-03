@@ -153,6 +153,15 @@ typedef struct LnvGpuBackendInterface {
     LnvResult (*swapchain_acquire)(void *self, LnvGpuNative swapchain, LnvGpuNative *out_texture,
                                    uint32_t *out_width, uint32_t *out_height);
     LnvResult (*swapchain_present)(void *self, LnvGpuNative swapchain);
+
+    /* Optional group: device loss recovery (RFC-0001). Both NULL = this backend cannot recover.
+     * Called only while the device is lost, after every object's native has been destroyed. */
+    /* Release the lost device itself (and, for an imported device, the references to the host's). */
+    void (*device_release)(void *self);
+    /* Create a new device (import == NULL, with the original creation flags) or adopt the host's new
+     * device (`import` points to the backend's import struct). Frames <= `completed` count as
+     * completed on the new device. On failure the backend is left released, ready for another try. */
+    LnvResult (*device_recreate)(void *self, const void *import, uint64_t completed);
 } LnvGpuBackendInterface;
 
 /**

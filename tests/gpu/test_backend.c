@@ -19,6 +19,7 @@ TbObject *tb_obj(TestBackend *tb, LnvGpuNative native)
 static TbObject *tb_new_(TestBackend *tb, LnvGpuObjectType type, LnvGpuNative *out_native)
 {
     TbObject *o;
+    if (!tb->device_alive) tb->created_while_released++;
     if (tb->count == tb->capacity) {
         uint32_t cap = tb->capacity ? tb->capacity * 2u : 64u;
         TbObject *n = (TbObject *)realloc(tb->objects, cap * sizeof(TbObject));
@@ -43,7 +44,7 @@ static void tb_destroy_(TestBackend *tb, LnvGpuNative native, LnvGpuObjectType t
         tb->double_destroys++;
         return;
     }
-    if (o->last_use_frame > tb->completed) tb->premature_destroys++;
+    if (o->last_use_frame > tb->completed && !tb->gpu_lost) tb->premature_destroys++;
     o->alive = false;
     free(o->data);
     o->data = NULL;
@@ -297,6 +298,7 @@ static LnvResult tb_execute(void *self, uint64_t frame, const LnvGpuCmd *cmds, s
     uint32_t k;
     LnvResult r = tb->next_execute_result;
     tb->next_execute_result = LNV_OK;
+    if (r == LNV_ERR_DEVICE_LOST) tb->gpu_lost = true;   /* a real loss: queued work never runs */
     if (r != LNV_OK) return r;
     tb->executes++;
     tb->last_stream_count = count < TB_MAX_STREAM ? count : TB_MAX_STREAM;
@@ -410,6 +412,35 @@ static LnvResult tb_swapchain_present(void *self, LnvGpuNative n)
     return LNV_OK;
 }
 
+/* ---- device loss recovery ------------------------------------------------------------------- */
+
+static void tb_device_release(void *self)
+{
+    TestBackend *tb = tb_(self);
+    uint32_t t, live = 0;
+    for (t = 0; t < 8u; ++t) live += tb->live[t];
+    if (live != 0) tb->released_with_live++;
+    tb->device_alive = false;
+    tb->device_releases++;
+    tb->op_head = tb->op_count = 0;   /* the lost GPU runs nothing more */
+}
+
+static LnvResult tb_device_recreate(void *self, const void *import, uint64_t completed)
+{
+    TestBackend *tb = tb_(self);
+    (void)import;
+    if (tb->next_recreate_result != LNV_OK) {
+        LnvResult r = tb->next_recreate_result;
+        tb->next_recreate_result = LNV_OK;
+        return r;
+    }
+    tb->device_alive = true;
+    tb->gpu_lost = false;
+    tb->device_recreates++;
+    tb->completed = tb->ended = completed;
+    return LNV_OK;
+}
+
 void tb_init(TestBackend *tb, bool host_completion)
 {
     memset(tb, 0, sizeof(*tb));
@@ -443,6 +474,9 @@ void tb_init(TestBackend *tb, bool host_completion)
     tb->iface.swapchain_resize = tb_swapchain_resize;
     tb->iface.swapchain_acquire = tb_swapchain_acquire;
     tb->iface.swapchain_present = tb_swapchain_present;
+    tb->iface.device_release = tb_device_release;
+    tb->iface.device_recreate = tb_device_recreate;
+    tb->device_alive = true;
 
     tb->caps.backend = LNV_GPU_BACKEND_CUSTOM;
     tb->caps.shader_format = LNV_GPU_SHADER_SPIRV;

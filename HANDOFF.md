@@ -4,7 +4,40 @@
 
 ---
 
-## 2026-12-03 · Claude · Android 无头构建 T1-AND-01（分支 `claude/T1-AND-01-android-headless`）
+## 2026-12-03 · Claude · D3D11 收尾 T1-GPU-02：设备丢失后恢复、宿主纹理导入（分支 `claude/T1-GPU-02-device-recovery`）
+
+### 先说明
+- PR #11（AND-01）由 merge-on-green 在 CI 全绿后自动合并：删除了分支，并在 main 上补跑 CI，补跑也通过了。自动合并从此可用。
+- 负责人决定：把 Phase 1（地基）剩下的任务做完，之后交给其他 AI；同意下载 SDL3、stb_image 与 Wuffs、resvg、PresentMon；Phase 0b PoC 由 Claude 补记已被实现回答的结论，其余交接（DECISIONS.md）。
+- 公共 API 变更写在 RFC-0001（`docs/rfc/0001-gpu-device-loss-recovery.md`）。
+
+### 做了什么
+- **恢复**（`src/gpu/common/recovery.c`，设计见 RHI §10.1）：
+  - `lnv_gpu_device_recover`：用于 Lunivect 自己创建的设备。
+  - `lnv_gpu_device_lost` + `lnv_gpu_device_restore_d3d11`：用于嵌入设备。
+  - `lnv_gpu_device_simulate_loss`：给应用测试自己的恢复代码。
+  - `lnv_gpu_device_generation`：内容的所有者据此重新上传。
+  - 公共层现在保存采样器描述、着色器字节码（着色器和管线共同持有、按引用计数释放）、完整的管线描述和交换链描述。
+- **后端 SPI**：末尾加了可选的 `device_release` / `device_recreate`。D3D11 实现了它们（拆出 `lnv_d3d_open_` / `lnv_d3d_release_device_`）；Vulkan 填 NULL（Phase 2）。
+- **D3D11 宿主纹理导入** `lnv_gpu_texture_import_d3d11`，与 Vulkan 版对应。
+- **测试**：
+  - `gpu.frames.device_recovery`（测试后端）：新设备创建失败时不泄漏、句柄不变、对象重建、调试名、帧编号、着色器已销毁的管线、交换链、无法恢复的后端。
+  - `gpu.d3d11.recover`、`gpu.d3d11.embed_removed`（D3D11On12 + `RemoveDevice` 真实移除）、`gpu.d3d11.texture_import`。
+  - `gpu.vulkan.device` 核对 Vulkan 恢复返回 `NOT_IMPLEMENTED`。
+
+### 怎么验证的
+- Windows 四种配置：MSVC Debug、ASan、clang-cl 24/24，Release 26/26。D3D11 开调试层，Vulkan 在 lavapipe 上开验证层。
+- Android r30 Release 在小米 14 Pro 上 24/24，含新的公共层恢复测试，`shared.exports` 也包含新函数。
+- `embed_removed` 核对了宿主报告丢失后，Lunivect 对旧设备的引用计数归零。
+
+### 遗留
+- Vulkan 恢复：Phase 2。
+- 真实 TDR 下的恢复时间（目标 2 秒）要等 App/Gallery 再测。
+- `LNV_EVENT_GPU_*` 事件随 Platform/App 加入。
+
+---
+
+## 2026-12-03 · Claude · Android 无头构建 T1-AND-01（已随 PR #11 合并）
 
 ### 先说明
 - PR #10（merge-on-green）已手动合并。它要在 main 上才会运行，所以本 PR 是它第一次真正合并 PR。

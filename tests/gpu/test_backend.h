@@ -56,6 +56,13 @@ typedef struct TestBackend {
     /* fault injection */
     LnvResult next_execute_result;
     LnvResult next_create_result;
+    LnvResult next_recreate_result;
+    /* device loss recovery (device_release / device_recreate) */
+    bool gpu_lost;                      /* an injected DEVICE_LOST: queued frames never complete */
+    bool device_alive;
+    uint32_t device_releases, device_recreates;
+    uint32_t released_with_live;        /* device_release while objects were still alive */
+    uint32_t created_while_released;    /* objects created with no device */
 } TestBackend;
 
 /* host_completion: no completed_frame/wait_frame, the test reports completion through the API. */

@@ -1161,6 +1161,146 @@ static void test_device_lost(void)
     LNV_CHECK(f.tb.destroyed);
 }
 
+static uint32_t tb_live_total(const TestBackend *tb)
+{
+    uint32_t t, n = 0;
+    for (t = 0; t < 8u; ++t) n += tb->live[t];
+    return n;
+}
+
+/* A live backend object named `name` (the debug name was set again after recreation). */
+static bool tb_has_named(TestBackend *tb, const char *name)
+{
+    uint32_t i;
+    for (i = 0; i < tb->count; ++i) {
+        if (tb->objects[i].alive && strcmp(tb->objects[i].name, name) == 0) return true;
+    }
+    return false;
+}
+
+/* RFC-0001: after loss every object is recreated from its descriptor and every handle stays valid. */
+static void test_device_recovery(void)
+{
+    Fx f;
+    Scene s;
+    LnvGpuSwapchainDesc sd;
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuBuffer readback;
+    LnvGpuTexture gone, back = {0};
+    LnvGpuCommandBuffer *cmd;
+    LnvGpuFrameInfo info;
+    LnvGpuTextureDesc td;
+    uint64_t frame_before;
+    unsigned char px[4] = {0};
+    LNV_REQUIRE(fx_init(&f));
+    LNV_REQUIRE(scene_init(&f, &s));
+    lnv_gpu_shader_destroy(f.dev, s.vs);   /* the pipeline must still be recreatable */
+    lnv_gpu_shader_destroy(f.dev, s.fs);
+    readback = mk_buffer(&f, 64 * 32 * 4, LNV_GPU_BUFFER_COPY_DST, LNV_GPU_MEMORY_READBACK, "readback");
+    memset(&sd, 0, sizeof(sd));
+    sd.size = (uint32_t)sizeof(sd);
+    sd.width = 320;
+    sd.height = 200;
+    sd.surface.kind = LNV_NATIVE_SURFACE_WAYLAND;
+    sd.surface.window = (void *)(uintptr_t)0x1000;
+    sd.surface.display = (void *)(uintptr_t)0x2000;
+    sd.debug_name = "window";
+    LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
+    EXPECT_FAIL(&f, lnv_gpu_device_recover(f.dev), LNV_ERR_PRECONDITION, "not lost");
+    LNV_CHECK_EQ_U64(lnv_gpu_device_generation(f.dev), 0);
+
+    /* a frame in flight with a destroyed texture still queued, then the device is lost mid-frame */
+    gone = mk_texture(&f, 4, 4, LNV_GPU_FORMAT_RGBA8_UNORM, LNV_GPU_TEXTURE_SAMPLED);
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    cmd = frame_cmd(&f);
+    record_draw(&f, &s, cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    lnv_gpu_texture_destroy(f.dev, gone);
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    EXPECT_FAIL(&f, lnv_gpu_device_simulate_loss(f.dev), LNV_ERR_PRECONDITION, "still open");
+    cmd = frame_cmd(&f);
+    f.tb.next_execute_result = LNV_ERR_DEVICE_LOST;
+    EXPECT_FAIL(&f, lnv_gpu_submit(f.dev, cmd), LNV_ERR_DEVICE_LOST, "reported LNV_ERR_DEVICE_LOST");
+    EXPECT_FAIL(&f, lnv_gpu_device_recover(f.dev), LNV_ERR_PRECONDITION, "call lnv_gpu_end_frame first");
+    EXPECT_FAIL(&f, lnv_gpu_end_frame(f.dev), LNV_ERR_DEVICE_LOST, "device is lost");
+    frame_before = 2;
+
+    /* the new device cannot be created yet: stays lost, nothing leaks, the backend saw a clean release */
+    f.tb.next_recreate_result = LNV_ERR_UNSUPPORTED;
+    LNV_CHECK_EQ_INT(lnv_gpu_device_recover(f.dev), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(lnv_gpu_device_is_lost(f.dev));
+    LNV_CHECK_EQ_U64(f.tb.device_releases, 1);
+    LNV_CHECK_EQ_U64(tb_live_total(&f.tb), 0);
+    LNV_CHECK_EQ_U64(f.tb.released_with_live, 0);
+    EXPECT_FAIL(&f, lnv_gpu_begin_frame(f.dev, NULL), LNV_ERR_DEVICE_LOST, "device is lost");
+
+    /* recovered: same handles, objects recreated and named again, frames continue */
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    LNV_CHECK(!lnv_gpu_device_is_lost(f.dev));
+    LNV_CHECK_EQ_U64(lnv_gpu_device_generation(f.dev), 1);
+    LNV_CHECK_EQ_U64(f.tb.device_recreates, 1);
+    LNV_CHECK_EQ_U64(f.tb.created_while_released, 0);
+    LNV_CHECK_EQ_U64(f.tb.live[LNV_GPU_OBJECT_PIPELINE], 1);
+    LNV_CHECK_EQ_U64(f.tb.live[LNV_GPU_OBJECT_SHADER], 0);    /* temporary shaders were destroyed again */
+    LNV_CHECK_EQ_U64(f.tb.live[LNV_GPU_OBJECT_SAMPLER], 1);
+    LNV_CHECK_EQ_U64(f.tb.live[LNV_GPU_OBJECT_BUFFER], 4);    /* vertices, indices, uniforms, readback */
+    LNV_CHECK_EQ_U64(f.tb.live[LNV_GPU_OBJECT_TEXTURE], 4);   /* rt, tex, two swapchain images */
+    LNV_CHECK_EQ_U64(f.tb.live[LNV_GPU_OBJECT_SWAPCHAIN], 1);
+    LNV_CHECK(tb_has_named(&f.tb, "pipe") && tb_has_named(&f.tb, "readback") && tb_has_named(&f.tb, "tex"));
+    LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, s.rt, &td));
+    LNV_CHECK(td.width == 64 && td.height == 32);
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, &info));
+    LNV_CHECK(info.frame > frame_before);
+    LNV_CHECK_EQ_U64(info.completed_frame, frame_before);
+    cmd = frame_cmd(&f);
+    record_draw(&f, &s, cmd);
+    {
+        LnvGpuColorAttachment att = attachment(s.rt, 1.0f, 0.5f, 0.0f, 1.0f);
+        begin_pass(cmd, &att);
+        lnv_gpu_cmd_end_render_pass(cmd);
+    }
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, s.rt, NULL, readback, 0, 64 * 4);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+    clear_and_submit(&f, back);
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+    LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, readback, 0, px, 4));
+    LNV_CHECK(px[0] == 255 && px[1] == 128 && px[2] == 0 && px[3] == 255);
+
+    /* simulated loss and the embedded-style report work the same way */
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+    LNV_CHECK(lnv_gpu_device_is_lost(f.dev));
+    LNV_CHECK_OK(lnv_gpu_device_lost(f.dev));   /* releases now */
+    LNV_CHECK_EQ_U64(tb_live_total(&f.tb), 0);
+    LNV_CHECK(!f.tb.device_alive);
+    LNV_CHECK_OK(lnv_gpu_device_lost(f.dev));   /* again: nothing to do */
+    lnv_gpu_buffer_destroy(f.dev, readback);     /* destroying while released is fine */
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    LNV_CHECK_EQ_U64(lnv_gpu_device_generation(f.dev), 2);
+    LNV_CHECK_EQ_U64(f.tb.live[LNV_GPU_OBJECT_BUFFER], 3);
+
+    /* a backend that cannot recover says so and stays usable for destruction */
+    f.tb.iface.device_recreate = NULL;
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+    EXPECT_FAIL(&f, lnv_gpu_device_recover(f.dev), LNV_ERR_NOT_IMPLEMENTED, "cannot recover from device loss");
+    LNV_CHECK(f.tb.device_alive);   /* nothing was released for a recovery that cannot happen */
+
+    lnv_gpu_swapchain_destroy(sc);
+    scene_destroy(&f, &s);
+    f.log.all[0] = '\0';
+    lnv_gpu_device_destroy(f.dev);
+    f.dev = NULL;
+    LNV_CHECK(strstr(f.log.all, "leak") == NULL);
+    LNV_CHECK_EQ_U64(tb_live_total(&f.tb), 0);
+    LNV_CHECK_EQ_U64(f.tb.premature_destroys, 0);
+    LNV_CHECK_EQ_U64(f.tb.use_after_free, 0);
+    LNV_CHECK_EQ_U64(f.tb.double_destroys, 0);
+    fx_destroy(&f);
+}
+
 static void test_leak_report(void)
 {
     Fx f;
@@ -1296,6 +1436,7 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.steady_state_no_alloc", test_steady_state_no_allocations},
     {"gpu.frames.temp_textures_100k", test_temporary_textures_100k_frames},
     {"gpu.frames.device_lost", test_device_lost},
+    {"gpu.frames.device_recovery", test_device_recovery},
     {"gpu.frames.leak_report", test_leak_report},
     {"gpu.frames.swapchain", test_swapchain},
     {"gpu.frames.counters", test_counters_and_names},

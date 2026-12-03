@@ -191,6 +191,7 @@ typedef struct LnvD3D11_ {
     ID3D11DeviceContext1 *context1;
     IDXGIFactory2 *factory;
     LnvGpuCaps caps;
+    uint32_t create_flags;            /* a created device: LnvGpuDeviceDesc::flags, to create it again after loss */
     bool imported;
     bool preserve_state;
     bool tearing;
@@ -293,21 +294,36 @@ static DXGI_FORMAT lnv_d3d_vertex_format_(LnvGpuVertexFormat f)
 
 static void lnv_d3d_release_saved_(LnvD3DSavedState_ *s);
 
-static void lnv_d3d_destroy(void *self)
+/* Release the device, its context and every device-level helper; the backend state stays, ready
+ * for lnv_d3d_open_ (device loss recovery) or to be freed. */
+static void lnv_d3d_release_device_(LnvD3D11_ *d)
 {
-    LnvD3D11_ *d = lnv_d3d_(self);
     uint32_t i;
-    if (d == NULL) return;
     for (i = 0; i < d->pending_count; ++i) {
         LNV_D3D_RELEASE(d->pending_query[(d->pending_head + i) % LNV_D3D_MAX_PENDING_FRAMES]);
     }
     for (i = 0; i < d->free_count; ++i) LNV_D3D_RELEASE(d->free_query[i]);
+    d->pending_head = d->pending_count = d->free_count = 0;
     if (d->context != NULL && !d->imported) LNV_COM0(d->context, ClearState);
     LNV_D3D_RELEASE(d->no_depth);
     LNV_D3D_RELEASE(d->factory);
     LNV_D3D_RELEASE(d->context1);
     LNV_D3D_RELEASE(d->context);
     LNV_D3D_RELEASE(d->device);
+    /* Execution caches hold no references between executes; forget the stale pointers. */
+    d->pipeline = NULL;
+    memset(d->vb, 0, sizeof(d->vb));
+    memset(d->groups, 0, sizeof(d->groups));
+    memset(&d->vs_cache, 0, sizeof(d->vs_cache));
+    memset(&d->ps_cache, 0, sizeof(d->ps_cache));
+    d->tearing = false;
+}
+
+static void lnv_d3d_destroy(void *self)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    if (d == NULL) return;
+    lnv_d3d_release_device_(d);
     lnv_free(d->allocator, d, sizeof(LnvD3D11_), LNV_ALIGNOF(LnvD3D11_));
 }
 
@@ -636,6 +652,24 @@ static LnvResult lnv_d3d_add_pending_(LnvD3D11_ *d, LnvD3DBuffer_ *b, const LnvD
 
 /* ==== Textures, samplers, shaders ============================================================== */
 
+/* Views of t->texture for the bind flags it has (SRV over all mips, RTV of mip 0). */
+static HRESULT lnv_d3d_texture_views_(LnvD3D11_ *d, LnvD3DTexture_ *t, UINT bind_flags, DXGI_FORMAT format)
+{
+    HRESULT hr = S_OK;
+    if (bind_flags & D3D11_BIND_SHADER_RESOURCE) {
+        hr = LNV_COM(d->device, CreateShaderResourceView, (ID3D11Resource *)t->texture, NULL, &t->srv);
+    }
+    if (SUCCEEDED(hr) && (bind_flags & D3D11_BIND_RENDER_TARGET)) {
+        D3D11_RENDER_TARGET_VIEW_DESC rd;
+        memset(&rd, 0, sizeof(rd));
+        rd.Format = format;
+        rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        rd.Texture2D.MipSlice = 0;
+        hr = LNV_COM(d->device, CreateRenderTargetView, (ID3D11Resource *)t->texture, &rd, &t->rtv);
+    }
+    return hr;
+}
+
 static LnvResult lnv_d3d_texture_create(void *self, const LnvGpuTextureDesc *desc, const LnvGpuTextureData *initial,
                                         LnvGpuNative *out)
 {
@@ -658,17 +692,7 @@ static LnvResult lnv_d3d_texture_create(void *self, const LnvGpuTextureDesc *des
     if (desc->usage & LNV_GPU_TEXTURE_RENDER_TARGET) td.BindFlags |= D3D11_BIND_RENDER_TARGET;
     if (td.BindFlags == 0) td.BindFlags = D3D11_BIND_SHADER_RESOURCE;   /* copy-only textures */
     hr = LNV_COM(d->device, CreateTexture2D, &td, NULL, &t->texture);
-    if (SUCCEEDED(hr) && (td.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {
-        hr = LNV_COM(d->device, CreateShaderResourceView, (ID3D11Resource *)t->texture, NULL, &t->srv);
-    }
-    if (SUCCEEDED(hr) && (td.BindFlags & D3D11_BIND_RENDER_TARGET)) {
-        D3D11_RENDER_TARGET_VIEW_DESC rd;
-        memset(&rd, 0, sizeof(rd));
-        rd.Format = td.Format;
-        rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-        rd.Texture2D.MipSlice = 0;
-        hr = LNV_COM(d->device, CreateRenderTargetView, (ID3D11Resource *)t->texture, &rd, &t->rtv);
-    }
+    if (SUCCEEDED(hr)) hr = lnv_d3d_texture_views_(d, t, td.BindFlags, td.Format);
     if (FAILED(hr)) {
         LNV_D3D_RELEASE(t->srv);
         LNV_D3D_RELEASE(t->rtv);
@@ -1619,6 +1643,9 @@ static LnvResult lnv_d3d_swapchain_present(void *self, LnvGpuNative n)
 
 /* ==== Interface and creation ============================================================================= */
 
+static void lnv_d3d_device_release(void *self);
+static LnvResult lnv_d3d_device_recreate(void *self, const void *import, uint64_t completed);
+
 static const LnvGpuBackendInterface lnv_d3d_iface_ = {
     sizeof(LnvGpuBackendInterface),
     LNV_GPU_BACKEND_D3D11,
@@ -1648,6 +1675,8 @@ static const LnvGpuBackendInterface lnv_d3d_iface_ = {
     lnv_d3d_swapchain_resize,
     lnv_d3d_swapchain_acquire,
     lnv_d3d_swapchain_present,
+    lnv_d3d_device_release,
+    lnv_d3d_device_recreate,
 };
 
 static LnvD3D11_ *lnv_d3d_new_(LnvContext *ctx)
@@ -1661,15 +1690,12 @@ static LnvD3D11_ *lnv_d3d_new_(LnvContext *ctx)
     return d;
 }
 
-LnvResult lnv_gpu_d3d11_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const struct LnvGpuD3D11Import *import,
-                                        const LnvGpuBackendInterface **out_iface, void **out_self)
+/* Create a device with `flags` (import == NULL) or adopt the host's, then run the shared checks.
+ * On failure the device is released again and the error is reported on the context. */
+static LnvResult lnv_d3d_open_(LnvD3D11_ *d, uint32_t flags_in, const LnvGpuD3D11Import *import)
 {
-    LnvD3D11_ *d;
+    LnvContext *ctx = d->ctx;
     LnvResult r;
-    *out_iface = NULL;
-    *out_self = NULL;
-    d = lnv_d3d_new_(ctx);
-    if (d == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: out of memory");
     if (import != NULL) {
         d->device = import->device;
         d->context = import->immediate_context;
@@ -1678,11 +1704,11 @@ LnvResult lnv_gpu_d3d11_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc 
         d->imported = true;
         d->preserve_state = !(import->flags & LNV_GPU_IMPORT_ASSUME_DIRTY);
     } else {
-        UINT flags = (desc->flags & LNV_GPU_DEVICE_DEBUG) ? D3D11_CREATE_DEVICE_DEBUG : 0u;
-        D3D_DRIVER_TYPE driver = (desc->flags & LNV_GPU_DEVICE_SOFTWARE) ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
+        UINT flags = (flags_in & LNV_GPU_DEVICE_DEBUG) ? D3D11_CREATE_DEVICE_DEBUG : 0u;
+        D3D_DRIVER_TYPE driver = (flags_in & LNV_GPU_DEVICE_SOFTWARE) ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
         IDXGIAdapter *adapter = NULL;
         HRESULT hr;
-        if (driver == D3D_DRIVER_TYPE_HARDWARE && (desc->flags & LNV_GPU_DEVICE_PREFER_LOW_POWER)) {
+        if (driver == D3D_DRIVER_TYPE_HARDWARE && (flags_in & LNV_GPU_DEVICE_PREFER_LOW_POWER)) {
             adapter = lnv_d3d_low_power_adapter_();
             if (adapter != NULL) driver = D3D_DRIVER_TYPE_UNKNOWN;   /* required with an explicit adapter */
         }
@@ -1693,25 +1719,61 @@ LnvResult lnv_gpu_d3d11_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc 
             flags &= ~(UINT)D3D11_CREATE_DEVICE_DEBUG;
             hr = lnv_d3d_create_device_(driver, adapter, flags, &d->device, &d->context);
         }
-        if (FAILED(hr) && driver != D3D_DRIVER_TYPE_WARP && !(desc->flags & LNV_GPU_DEVICE_REQUIRE_HARDWARE)) {
+        if (FAILED(hr) && driver != D3D_DRIVER_TYPE_WARP && !(flags_in & LNV_GPU_DEVICE_REQUIRE_HARDWARE)) {
             LNV_LOG_WARNF(ctx, "gpu", "no usable D3D11 hardware device (HRESULT 0x%08lX); using WARP, the software rasterizer",
                           (unsigned long)hr);
             hr = lnv_d3d_create_device_(D3D_DRIVER_TYPE_WARP, NULL, flags, &d->device, &d->context);
         }
         LNV_D3D_RELEASE(adapter);
         if (FAILED(hr)) {
-            lnv_d3d_destroy(d);
+            lnv_d3d_release_device_(d);
             return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "D3D11CreateDevice failed (HRESULT 0x%08lX)", (unsigned long)hr);
         }
     }
     r = lnv_d3d_finish_init_(d);
+    if (r == LNV_OK && !import && (flags_in & LNV_GPU_DEVICE_REQUIRE_HARDWARE) && d->caps.software) {
+        r = lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "D3D11: only a software adapter is available");
+    }
+    if (r != LNV_OK) lnv_d3d_release_device_(d);
+    return r;
+}
+
+/* ==== Device loss recovery (RFC-0001) ===================================================================== */
+
+static void lnv_d3d_device_release(void *self)
+{
+    lnv_d3d_release_device_(lnv_d3d_(self));
+}
+
+static LnvResult lnv_d3d_device_recreate(void *self, const void *import, uint64_t completed)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    const LnvGpuD3D11Import *imp = (const LnvGpuD3D11Import *)import;
+    LnvResult r;
+    if ((imp != NULL) != d->imported) {
+        return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT, "D3D11: %s", d->imported ? "an imported device needs the host's new device"
+                                                                                              : "a created device cannot adopt a host device");
+    }
+    r = lnv_d3d_open_(d, d->create_flags, imp);
+    if (r != LNV_OK) return r;
+    d->completed = completed;
+    return LNV_OK;
+}
+
+LnvResult lnv_gpu_d3d11_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const struct LnvGpuD3D11Import *import,
+                                        const LnvGpuBackendInterface **out_iface, void **out_self)
+{
+    LnvD3D11_ *d;
+    LnvResult r;
+    *out_iface = NULL;
+    *out_self = NULL;
+    d = lnv_d3d_new_(ctx);
+    if (d == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: out of memory");
+    d->create_flags = import != NULL ? 0u : desc->flags;
+    r = lnv_d3d_open_(d, d->create_flags, import);
     if (r != LNV_OK) {
         lnv_d3d_destroy(d);
         return r;
-    }
-    if (!import && (desc->flags & LNV_GPU_DEVICE_REQUIRE_HARDWARE) && d->caps.software) {
-        lnv_d3d_destroy(d);
-        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "D3D11: only a software adapter is available");
     }
     *out_iface = &lnv_d3d_iface_;
     *out_self = d;
@@ -1745,6 +1807,124 @@ LnvResult lnv_gpu_device_import_d3d11(LnvContext *ctx, const LnvGpuD3D11Import *
     if (r != LNV_OK) return r;
     r = lnv_gpu_device_create_custom(ctx, &dd, iface, self, out_device);
     if (r != LNV_OK) iface->destroy(self);
+    else (*out_device)->origin = LNV_GPU_ORIGIN_IMPORTED;   /* restored with lnv_gpu_device_restore_d3d11 */
+    return r;
+}
+
+LnvResult lnv_gpu_device_restore_d3d11(LnvGpuDevice *device, const LnvGpuD3D11Import *import)
+{
+    static const char fn[] = "lnv_gpu_device_restore_d3d11";
+    LnvD3D11_ *d;
+    LNV_VERIFY_ARG(device != NULL && import != NULL);
+    d = (LnvD3D11_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_D3D11);
+    if (lnv_context_check_thread(device->ctx) != LNV_OK) {
+        return lnv_gpu_fail_(device, LNV_ERR_WRONG_THREAD, "%s: called from a thread that does not own the device", fn);
+    }
+    if (d == NULL || device->origin != LNV_GPU_ORIGIN_IMPORTED) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: not an imported D3D11 device (use lnv_gpu_device_recover)", fn);
+    }
+    if (!LNV_DESC_HAS(import, LnvGpuD3D11Import, flags) || import->device == NULL || import->immediate_context == NULL) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: need size, device and immediate_context", fn);
+    }
+    if (import->flags & ~LNV_GPU_IMPORT_ASSUME_DIRTY) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: unknown flags 0x%x", fn, (unsigned)import->flags);
+    }
+    if (!device->released) {
+        return lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "%s: report the loss with lnv_gpu_device_lost first", fn);
+    }
+    return lnv_gpu_device_rebuild_(device, import, fn);
+}
+
+/* The LnvGpuFormat whose D3D11 format is `f`, or UNDEFINED. */
+static LnvGpuFormat lnv_d3d_format_from_(DXGI_FORMAT f)
+{
+    LnvGpuFormat g;
+    for (g = 1; g < LNV_GPU_FORMAT_COUNT; ++g) {
+        if (lnv_d3d_format_(g) == f) return g;
+    }
+    return LNV_GPU_FORMAT_UNDEFINED;
+}
+
+LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11TextureImport *import, LnvGpuTexture *out_texture)
+{
+    static const char fn[] = "lnv_gpu_texture_import_d3d11";
+    const uint32_t known = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC | LNV_GPU_TEXTURE_COPY_DST;
+    const LnvGpuFormatInfo *info;
+    LnvD3D11_ *d;
+    LnvD3DTexture_ *t;
+    D3D11_TEXTURE2D_DESC td;
+    ID3D11Device *owner = NULL;
+    LnvGpuTextureDesc desc;
+    LnvGpuFormat format;
+    UINT bind = 0;
+    HRESULT hr;
+    LnvResult r;
+    LNV_VERIFY_ARG(out_texture != NULL);
+    out_texture->id = 0;
+    LNV_VERIFY_ARG(device != NULL && import != NULL);
+    r = lnv_gpu_enter_(device, fn);
+    if (r != LNV_OK) return r;
+    d = (LnvD3D11_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_D3D11);
+    if (d == NULL) return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: not a D3D11 device", fn);
+    if (!LNV_DESC_HAS(import, LnvGpuD3D11TextureImport, debug_name) || import->texture == NULL) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: need size and texture", fn);
+    }
+    if (import->usage == 0 || (import->usage & ~known) != 0) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: usage must be SAMPLED, RENDER_TARGET, COPY_SRC or COPY_DST", fn);
+    }
+    LNV_COM(import->texture, GetDevice, &owner);
+    if (owner != d->device) {
+        LNV_D3D_RELEASE(owner);
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: the texture belongs to another D3D11 device", fn);
+    }
+    LNV_D3D_RELEASE(owner);
+    memset(&td, 0, sizeof(td));
+    LNV_COM(import->texture, GetDesc, &td);
+    if (td.ArraySize != 1 || td.SampleDesc.Count != 1) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: only 2D textures with one array slice and one sample", fn);
+    }
+    format = lnv_d3d_format_from_(td.Format);
+    info = lnv_gpu_format_info(format);
+    if (info == NULL) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: DXGI format %u has no Lunivect equivalent", fn, (unsigned)td.Format);
+    }
+    if (((import->usage & LNV_GPU_TEXTURE_SAMPLED) && !(td.BindFlags & D3D11_BIND_SHADER_RESOURCE)) ||
+        ((import->usage & LNV_GPU_TEXTURE_RENDER_TARGET) && !(td.BindFlags & D3D11_BIND_RENDER_TARGET)) ||
+        ((import->usage & (LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_DST)) && td.Usage != D3D11_USAGE_DEFAULT)) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                             "%s: the texture's bind flags 0x%x or usage %u do not allow Lunivect usage 0x%x", fn,
+                             (unsigned)td.BindFlags, (unsigned)td.Usage, (unsigned)import->usage);
+    }
+    if ((import->usage & LNV_GPU_TEXTURE_RENDER_TARGET) && !info->renderable) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: %s cannot be a render target", fn, info->name);
+    }
+    t = (LnvD3DTexture_ *)lnv_alloc(d->allocator, sizeof(LnvD3DTexture_), LNV_ALIGNOF(LnvD3DTexture_));
+    if (t == NULL) return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+    memset(t, 0, sizeof(*t));
+    t->texture = import->texture;
+    (void)LNV_COM0(t->texture, AddRef);
+    if (import->usage & LNV_GPU_TEXTURE_SAMPLED) bind |= D3D11_BIND_SHADER_RESOURCE;
+    if (import->usage & LNV_GPU_TEXTURE_RENDER_TARGET) bind |= D3D11_BIND_RENDER_TARGET;
+    hr = lnv_d3d_texture_views_(d, t, bind, td.Format);
+    if (FAILED(hr)) {
+        lnv_d3d_texture_free_(d, t);
+        return lnv_gpu_backend_result_(device, lnv_d3d_result_(d, hr, "texture import views"), fn);
+    }
+    t->format = format;
+    t->width = td.Width;
+    t->height = td.Height;
+    t->mips = td.MipLevels;
+    memset(&desc, 0, sizeof(desc));
+    desc.size = (uint32_t)sizeof(desc);
+    desc.format = format;
+    desc.width = td.Width;
+    desc.height = td.Height;
+    desc.mip_levels = td.MipLevels;
+    desc.sample_count = 1;
+    desc.usage = import->usage;
+    desc.debug_name = import->debug_name;
+    r = lnv_gpu_texture_adopt_(device, &desc, LNV_D3D_NATIVE(t), out_texture);
+    if (r != LNV_OK) lnv_d3d_texture_free_(d, t);
     return r;
 }
 

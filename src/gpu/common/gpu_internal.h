@@ -18,6 +18,25 @@
 /* Record flags */
 #define LNV_GPU_REC_INTERNAL 0x1u          /* owned by the common layer (upload chunk, swapchain image) */
 #define LNV_GPU_REC_SWAPCHAIN_IMAGE 0x2u
+#define LNV_GPU_REC_IMPORTED 0x4u          /* wraps a host object: cannot be recreated after device loss */
+
+/* How the device came to be: decides how it recovers from loss (RFC-0001). */
+#define LNV_GPU_ORIGIN_CUSTOM 0u           /* lnv_gpu_device_create_custom */
+#define LNV_GPU_ORIGIN_CREATED 1u          /* lnv_gpu_device_create: lnv_gpu_device_recover */
+#define LNV_GPU_ORIGIN_IMPORTED 2u         /* a backend's import function: lnv_gpu_device_lost + restore */
+
+/* What recreating a shader needs after device loss. Shared, counted, by the shader and every
+ * pipeline made from it, since a shader may be destroyed once its pipelines exist. */
+typedef struct LnvGpuShaderCode_ {
+    uint32_t refs;
+    LnvGpuShaderStage stage;
+    LnvGpuShaderFormat format;
+    unsigned char *code;
+    size_t code_size;
+    char entry[256];
+    uint32_t binding_count;
+    LnvGpuBindingDecl bindings[LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
+} LnvGpuShaderCode_;
 
 typedef struct LnvGpuBufferRec_ {
     LnvGpuNative native;
@@ -36,6 +55,7 @@ typedef struct LnvGpuTextureRec_ {
 
 typedef struct LnvGpuSamplerRec_ {
     LnvGpuNative native;
+    LnvGpuSamplerDesc desc;       /* normalized; debug_name is NULL (the name is in `name`) */
     char name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvGpuSamplerRec_;
 
@@ -44,6 +64,7 @@ typedef struct LnvGpuShaderRec_ {
     LnvGpuShaderStage stage;
     uint32_t binding_count;
     LnvGpuBindingDecl bindings[LNV_GPU_MAX_SHADER_BINDINGS];
+    LnvGpuShaderCode_ *code;      /* one reference */
     char name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvGpuShaderRec_;
 
@@ -60,6 +81,14 @@ typedef struct LnvGpuPipelineRec_ {
     uint32_t vertex_buffer_count;
     LnvGpuVertexBufferLayout vertex_buffers[LNV_GPU_MAX_VERTEX_BUFFERS];
     LnvGpuLayout_ layout;
+    /* The rest of the descriptor, to recreate the pipeline after device loss (RFC-0001). */
+    LnvGpuShaderCode_ *vs_code, *fs_code;   /* one reference each */
+    uint32_t attribute_count;
+    LnvGpuVertexAttribute attributes[LNV_GPU_MAX_VERTEX_ATTRIBUTES];
+    LnvGpuColorTarget color_targets[LNV_GPU_MAX_COLOR_TARGETS];
+    LnvGpuTopology topology;
+    LnvGpuCullMode cull_mode;
+    LnvGpuFrontFace front_face;
     char name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvGpuPipelineRec_;
 
@@ -121,6 +150,7 @@ struct LnvGpuSwapchain {
     LnvGpuSwapchain *next;        /* device's list */
     LnvGpuNative native;
     LnvGpuTexture image;          /* internal texture handle; native set while acquired */
+    LnvGpuSwapchainDesc desc;     /* normalized; width/height = last non-zero size; debug_name -> name */
     uint32_t width, height;
     LnvGpuFormat format;
     bool acquired;
@@ -139,6 +169,9 @@ struct LnvGpuDevice {
     uint64_t ring_size;
 
     bool lost;
+    bool released;                /* lost, and every native object has been released (RFC-0001) */
+    uint8_t origin;               /* LNV_GPU_ORIGIN_* */
+    uint64_t generation;          /* completed recoveries */
     bool in_frame;
     uint64_t frame;               /* frame being recorded (in_frame) or the last one begun */
     uint64_t last_ended;
@@ -179,6 +212,8 @@ void lnv_gpu_copy_name_(char *dst, const char *src);
 /* Allocate per-frame upload memory (open frame required). */
 LnvResult lnv_gpu_upload_alloc_(LnvGpuDevice *dev, uint64_t size, uint64_t align, LnvGpuUploadChunk_ **out_chunk,
                                 uint64_t *out_offset);
+/* Release all per-frame upload memory now (device idle or lost). */
+void lnv_gpu_upload_release_all_(LnvGpuDevice *dev);
 
 /* ---- Record lookup (resources.c) ------------------------------------------------------------- */
 LnvGpuBufferRec_ *lnv_gpu_buffer_rec_(const LnvGpuDevice *dev, LnvGpuBuffer h);
@@ -191,6 +226,14 @@ void lnv_gpu_resources_release_all_(LnvGpuDevice *dev);
  * caller validated `desc`; on failure the caller still owns `native`. */
 LnvResult lnv_gpu_texture_adopt_(LnvGpuDevice *dev, const LnvGpuTextureDesc *desc, LnvGpuNative native,
                                  LnvGpuTexture *out_texture);
+void lnv_gpu_shader_code_release_(LnvGpuDevice *dev, LnvGpuShaderCode_ *code);
+
+/* ---- Device loss recovery (recovery.c, RFC-0001) ----------------------------------------------- */
+/* Mark the device lost and release every native object and the lost device itself (idempotent). */
+void lnv_gpu_device_release_natives_(LnvGpuDevice *dev);
+/* Create a new device on the backend (`import` NULL = the original flags) and recreate every live
+ * object. On failure the device stays lost and released. `fn` names the caller for messages. */
+LnvResult lnv_gpu_device_rebuild_(LnvGpuDevice *dev, const void *import, const char *fn);
 LnvResult lnv_gpu_resolve_region_(const LnvGpuTextureDesc *desc, const LnvGpuTextureRegion *in, LnvGpuTextureRegion *out);
 
 /* ---- Command buffers (commands.c) ------------------------------------------------------------- */

@@ -179,6 +179,13 @@ lnv_render2d_end(r2d, frame, &(LnvGpuExternalCommands){
 
 宿主检测到设备丢失时调用 `lnv_gpu_device_lost(dev)`，Lunivect 释放所有 GPU 对象但保留 CPU 侧描述；宿主重建设备后调用 `lnv_gpu_device_restore_*(dev, new_import)`，Lunivect 重建资源。Standalone 模式下 App 模块自动完成这一流程。
 
+**实现（RFC-0001，2026-12-03）**：
+- D3D11：`lnv_gpu_device_restore_d3d11`。`lnv_gpu_device_lost` 返回时 Lunivect 已不再持有宿主设备的任何引用（测试核对引用计数），宿主可以立即销毁旧设备。
+- 宿主导入的纹理属于旧设备，恢复前要销毁，恢复后在新设备上重新导入。
+- 缓冲和纹理的内容不恢复，内容的所有者在 `lnv_gpu_device_generation` 变化后重新上传。
+- Vulkan 的恢复是 Phase 2。
+- 自己创建的设备（Standalone）调用 `lnv_gpu_device_recover`；App 模块（T1-APP-01）会在检测到丢失后自动调用它。
+
 ## 5. 三种开发方式与发行形式
 
 | 方式 | 交付物 | 适用 |

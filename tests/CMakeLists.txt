@@ -82,7 +82,8 @@ if(TARGET Lunivect::GPU)
         # Real rendering on WARP.
         target_sources(lnv_gpu_tests PRIVATE gpu/test_d3d11.c)
         target_compile_definitions(lnv_gpu_tests PRIVATE LNV_TEST_D3D11=1)
-        target_link_libraries(lnv_gpu_tests PRIVATE user32)
+        # d3d12: the embed_removed test plays a host on D3D11On12, whose device it can remove for real.
+        target_link_libraries(lnv_gpu_tests PRIVATE user32 d3d12)
         list(APPEND _lnv_gpu_suites d3d11)
     endif()
     if(LNV_GPU_VULKAN)
