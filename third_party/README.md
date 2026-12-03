@@ -4,7 +4,10 @@ Lunivect 构建所用的上游源码，**不做任何修改**。
 
 - `third_party/<dir>/`：一个依赖一个目录，只放清单 `files` 里声明的上游文件，字节与上游提交完全相同（`.gitattributes` 对这些目录关闭了行尾转换）。
 - `MANIFEST.json`：名称、版本、上游地址、标签与提交、SPDX 许可、许可文件、使用的模块、文件范围、`tree_sha256`。
-- 本目录顶层的其他文件是 Lunivect 自己的（MIT），清单的 `own_files` 逐个列出：`CMakeLists.txt`（构建这些依赖）、`vma_impl.cpp`（编译 VMA 的实现部分）。
+- 本目录顶层的其他文件是 Lunivect 自己的（MIT），清单的 `own_files` 逐个列出：
+  - `CMakeLists.txt`：构建这些依赖；
+  - `vma_impl.cpp`：编译 VMA 的实现部分；
+  - `volk_impl.cpp` 与 `lnv_volk.h`：把 volk 放进 C++ 的 `namespace volk` 编译，避免它的全局 `vk*` 符号与宿主程序链接的 Vulkan 加载器同名冲突；Lunivect 只通过 volk 的函数表调用 Vulkan。
 
 ## 规则
 
