@@ -90,7 +90,7 @@
 | 工具 | 仓库守卫第 9 项：`LNV_ERR_NOT_IMPLEMENTED` 登记与代码一致（`tools/checks/not_implemented.py`，未登记或过期的行都让 CI 失败） | done（PR #19，CI：Repository checks 运行第 9 项与 3 项自测） | 1 |
 | 文档 | API 参考 `docs/api/reference/`：由 `tools/docs/api_reference.py` 从公共头文件生成（函数、类型、常量与其注释），生成物入库并由仓库守卫核对 | done（PR #19，CI：仓库守卫核对生成物是最新的） | 1 |
 | 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | done（PR #7，CI；自测 12 项）。文本栈 not started | 1 |
-| 工具 | 基准框架 `tools/bench/bench.py`（T1-BENCH-01）：环境采集、B-SIZE/B-START/B-MEM/B-IDLE/B-FRAMES、统计与 bootstrap 置信区间、JSON（Schema 校验）/Markdown/CSV 输出；基线程序 `benchmarks/baseline-d3d11` | implemented（本机报告 `reports/2026-12-03-…-154df96b17d9`，Windows + RTX 4070；自测在 CI；未在 Linux 上跑过真实程序；待本 PR CI） | 1 |
+| 工具 | 基准框架 `tools/bench/bench.py`（T1-BENCH-01）：环境采集、B-SIZE/B-START/B-MEM/B-IDLE/B-FRAMES、统计与 bootstrap 置信区间、JSON（Schema 校验）/Markdown/CSV 输出；基线程序 `benchmarks/baseline-d3d11` | done（PR #21，CI 跑自测；本机报告 `reports/2026-12-03-…-154df96b17d9`，Windows + RTX 4070；未在 Linux 上跑过真实程序） | 1 |
 | 工具 | 基准：PresentMon 上屏时刻、ETW 系统唤醒与 GPU 活动、显存、GPU 时间、冷启动、按模块的体积归因、Linux 基线程序与 Linux 环境采集 | not started / 需要管理员权限（KI-029） | 1–2 |
 | 工具 | 图标导出 `tools/brand/export.py`（T1-BRAND-01，BRAND.md §6）：resvg 0.50.0 光栅化，Windows `.ico`、macOS `.iconset`、Android mipmap 与商店图、Linux hicolor、Web 图标；尺寸、文件集合与 SHA-256 校验 | done（PR #20，CI：Windows win-msvc-release 任务用同一个 Windows 版 resvg 生成 57 个文件，尺寸与 SHA-256 都与 `icons.sha256` 一致；本机 Pillow 能解出每个 ICO 条目；Linux 版 0.50.0 需要 glibc 2.43，没有在 Linux 上导出过） | 1 |
 | 工具 | 图标：macOS 分层 `.icon`、Android 自适应图层与 VectorDrawable、MSIX 资源；Linux app-id | not started（app-id 待域名核验，KI-001） | 2+ |

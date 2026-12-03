@@ -47,7 +47,7 @@
 | T1-GPU-04 | 着色器工具 shaderc | DEP-01 | done（PR #5、#6，CI：DXBC 由 fxc 生成并在 D3D11 上运行，SPIR-V 经 spirv-val，MSL 经 Metal 编译器；生成物不一致时 CI 失败；SPIR-V 随 PR #8 在 Vulkan 上运行，MSL 未在 Metal 设备上运行，见 KI-019） |
 | T1-GPU-05 | Golden 测试框架 | GPU-02 或 GPU-03 | done（PR #5，CI：D3D11 7 个场景；Vulkan 7 个场景随 PR #8） |
 | T1-APP-01 | App 模块最小版 + 示例 | PLAT-01, GPU-02, GPU-03 | done（PR #16，CI：Windows；Linux 在 Xvfb 与 weston 上跑 `conformance.app` 与 `example.hello_quad`。App 模块、`lnv_gpu_swapchain_wait`、平台实时调整尺寸回调、示例 hello-quad / embed-d3d11 / embed-vulkan。B-IDLE 的 ETW 测量随 BENCH-01；拖动尺寸与多窗口的体验验收待负责人，KI-026） |
-| T1-BENCH-01 | 基准框架 | APP-01 | review（Claude，2026-12-04，分支 `claude/T1-BENCH-01-bench`：`tools/bench`、报告 Schema、基线程序、开发机上的第一份报告；PresentMon/ETW 因无管理员权限未测量，KI-029） |
+| T1-BENCH-01 | 基准框架 | APP-01 | done（PR #21，CI 跑自测；`tools/bench`、报告 Schema、基线程序、开发机上的第一份报告；PresentMon/ETW 因无管理员权限未测量，KI-029；热启动超预算，KI-030） |
 | T1-AMAL-01 | 合并发行版生成器 | CORE-*, GPU-01 | done（PR #18，CI：`tools/amalgamate`，配置档 core 与 render2d；Core/GPU 测试在合并版上运行） |
 | T1-AND-01 | Android 无头构建 | GPU-03 | done（PR #11，CI：交叉编译与 `shared.exports`；由 merge-on-green 自动合并。验收在真机上完成：小米 14 Pro（Adreno 750），NDK r30 构建，Golden 7 个场景与 lavapipe 参考图相比 0 个超差像素；模拟器结果只作参考，见 KI-023。设备测试不在 CI，KI-010） |
 | T1-BRAND-01 | 图标导出 | INFRA-01 | done（PR #20，CI：`tools/brand/export.py`，resvg 0.50.0；Windows CI 任务生成并核对尺寸与哈希，上传制品 `icons`） |
