@@ -41,6 +41,23 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q spirv-tools
           spirv-val --version
           python3 tools/shaderc/validate.py $(find . -path ./build -prune -o -path '*/shaders/generated/*.h' -print) --spirv-val spirv-val
+      # Application icons from assets/branding (T1-BRAND-01, BRAND.md §6): resvg is pinned and
+      # checked against the release's SHA-256; sizes and the committed hashes are verified, and the
+      # icons are kept as an artifact (they are not committed).
+      - name: Export the application icons (resvg 0.50.0)
+        run: |
+          curl -sSL -o "$RUNNER_TEMP/resvg.tar.gz" \
+            https://github.com/linebender/resvg/releases/download/v0.50.0/resvg-linux-x86_64.tar.gz
+          echo "5d1c9ffd43c82fb802d92cef8100055c612cd3e248d5a787c20079293a456e21  $RUNNER_TEMP/resvg.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/resvg.tar.gz" -C "$RUNNER_TEMP"
+          python3 tools/brand/export.py --resvg "$RUNNER_TEMP/resvg" --out icons --check tools/brand/icons.sha256
+      - name: Upload the icons
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: icons
+          path: icons
+          if-no-files-found: ignore
 
   windows:
     name: Windows ${{ matrix.preset }}
