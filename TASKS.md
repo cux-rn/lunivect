@@ -48,7 +48,7 @@
 | T1-GPU-05 | Golden 测试框架 | GPU-02 或 GPU-03 | done（PR #5，CI：D3D11 7 个场景；Vulkan 7 个场景随 PR #8） |
 | T1-APP-01 | App 模块最小版 + 示例 | PLAT-01, GPU-02, GPU-03 | review（Claude，2026-12-03，RFC-0003，PR #16。App 模块、`lnv_gpu_swapchain_wait`、平台实时调整尺寸回调、示例 hello-quad / embed-d3d11 / embed-vulkan；本机 Windows 通过，Linux 待 CI。B-IDLE 的 ETW 测量随 BENCH-01；拖动尺寸与多窗口的体验验收待负责人，KI-026） |
 | T1-BENCH-01 | 基准框架 | APP-01 | not started |
-| T1-AMAL-01 | 合并发行版生成器 | CORE-*, GPU-01 | not started |
+| T1-AMAL-01 | 合并发行版生成器 | CORE-*, GPU-01 | review（Claude，2026-12-03，分支 `claude/T1-AMAL-01-amalgamate`：`tools/amalgamate`，配置档 core 与 render2d；本机 Windows 通过，待 CI） |
 | T1-AND-01 | Android 无头构建 | GPU-03 | done（PR #11，CI：交叉编译与 `shared.exports`；由 merge-on-green 自动合并。验收在真机上完成：小米 14 Pro（Adreno 750），NDK r30 构建，Golden 7 个场景与 lavapipe 参考图相比 0 个超差像素；模拟器结果只作参考，见 KI-023。设备测试不在 CI，KI-010） |
 | T1-BRAND-01 | 图标导出 | INFRA-01 | not started |
 | T1-DOC-01 | 功能矩阵与 API 参考骨架 | CORE-01 | not started |

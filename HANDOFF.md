@@ -4,6 +4,28 @@
 
 ---
 
+## 2026-12-03 · Claude · 合并发行版 T1-AMAL-01（分支 `claude/T1-AMAL-01-amalgamate`）
+
+### 先说明
+- 从 main 开分支；Image（PR #17）若先合并，`tests/CMakeLists.txt` 与状态文档会有追加型冲突，两边都保留。
+- Phase 1 只有 Core 与 GPU，所以配置档是 `core` 与 `render2d`（Core + GPU）；`ui`/`full` 等模块写好后在 `PROFILES`/`PUBLIC` 里加。
+
+### 做了什么
+- `tools/amalgamate/amalgamate.py`：
+  - 输出 `lunivect.h`、`lunivect.c`、`lunivect_config.h`、`backends/lunivect_gpu_{d3d11,vulkan}.c` 与各自的公共头、`third_party/`（按清单的 `modules` 选）、`THIRD_PARTY_NOTICES.txt`（只列这些依赖；`deps.notices` 加了过滤参数）、`AMALGAMATION.txt`（源码提交与构建说明）；
+  - 源文件顺序读各模块 CMake 的源文件列表；内部头文件只内联一次，带 `#line`；生成的 `.c` 自己定义 `_GNU_SOURCE`（Linux/Android）；
+  - `--check-reproducible`：两次生成逐字节比对，并检查没有 CRLF。
+- `tests/amalgamation/`：构建时生成 `render2d`，只用生成的文件建 `lnv_amal`（Vulkan 时连同生成的 volk/VMA 胶水）；源码树的 Core 单元测试与 GPU 测试链接它（`amal.core.*`、`amal.gpu.*`）；同样的文件以 C++17 编译（`lnv_amal_cpp`）；`amal.reproducible`。
+
+### 怎么验证的
+- 本机 Windows：MSVC Debug 与 clang-cl 下 `amal.*` 18 项通过（含 D3D11/WARP 与 Vulkan/lavapipe 渲染）；手工以 MSVC `/W4 /WX` 编译生成文件的 C17 与 C++17 版本通过。
+- Linux gcc/clang 与 sanitizer 要看 CI。
+
+### 遗留
+- 只有 Windows/Linux/Android 的 D3D11 与 Vulkan 后端；Metal 后端写好后加入 `BACKENDS`。
+
+---
+
 ## 2026-12-03 · Claude · App 模块与示例 T1-APP-01（分支 `claude/T1-APP-01-app`）
 
 ### 先说明
