@@ -210,6 +210,9 @@ jobs:
         env:
           SDL_VIDEO_DRIVER: wayland
           LNV_TEST_VK_VALIDATION: '1'
+          # weston's headless backend has no seat, and Wayland ties the clipboard to a seat's data
+          # device: SDL_SetClipboardText fails there (KNOWN_ISSUES KI-025). X11 covers the round trip.
+          LNV_TEST_PLATFORM_NO_CLIPBOARD: '1'
         run: |
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" WAYLAND_DISPLAY=wayland-lnv
           mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"

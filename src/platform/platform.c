@@ -83,13 +83,14 @@ LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const ch
 /* Move the strings of a queued event into the "delivered" storage and point the event at them. */
 static bool lnv_platform_deliver_strings_(LnvPlatform *p, const LnvQueuedEvent_ *q, LnvEvent *ev)
 {
-    const char *src = (const char *)p->pool.data + q->str_offset;
+    const char *src;
     size_t total = 0, off = 0;
     uint32_t i;
-    for (i = 0; i < q->str_count; ++i) total += strlen(src + total) + 1u;
     lnv_vec_clear(&p->delivered);
     lnv_vec_clear(&p->delivered_ptrs);
-    if (q->str_count == 0) return true;
+    if (q->str_count == 0) return true;   /* the pool may still be unallocated (NULL) */
+    src = (const char *)p->pool.data + q->str_offset;
+    for (i = 0; i < q->str_count; ++i) total += strlen(src + total) + 1u;
     if (lnv_vec_push_n(&p->delivered, src, total) != LNV_OK) return false;
     for (i = 0; i < q->str_count; ++i) {
         const char *s = (const char *)p->delivered.data + off;

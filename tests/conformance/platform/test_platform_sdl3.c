@@ -7,6 +7,8 @@
  * X11 and Wayland).
  * Needs a display: CI runs it on Windows and on Linux under Xvfb (X11) and weston (Wayland).
  * LNV_TEST_PLATFORM_OPTIONAL=1 turns "no display" into a printed SKIP instead of a failure.
+ * LNV_TEST_PLATFORM_NO_CLIPBOARD=1 skips the clipboard round trip, for compositors without a seat
+ * (weston's headless backend in CI): Wayland ties the clipboard to a seat's data device.
  */
 #include "lnv_test.h"
 #include "lunivect/core.h"
@@ -321,6 +323,10 @@ static void test_clipboard_roundtrip(void)
     SdlFx f;
     LnvPlatformWindow *w;
     LnvStrBuf sb, saved;
+    if (env_on("LNV_TEST_PLATFORM_NO_CLIPBOARD")) {
+        printf("  SKIP: LNV_TEST_PLATFORM_NO_CLIPBOARD=1 (no seat, so no clipboard)\n");
+        return;
+    }
     SFX_INIT(&f);
     w = mk_window(&f, 100, 100, 0);   /* some systems want a window for the clipboard */
     LNV_REQUIRE(w != NULL);
