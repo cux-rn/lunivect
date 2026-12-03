@@ -181,6 +181,18 @@ static void lnv_gpu_upload_release_chunk_(LnvGpuDevice *dev, LnvGpuUploadChunk_ 
     dev->be->buffer_destroy(dev->be_self, c->native);
 }
 
+void lnv_gpu_upload_release_all_(LnvGpuDevice *dev)
+{
+    uint32_t i;
+    size_t k;
+    for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
+        for (k = 0; k < dev->slots[i].chunks.count; ++k) {
+            lnv_gpu_upload_release_chunk_(dev, LNV_VEC_AT(&dev->slots[i].chunks, LnvGpuUploadChunk_, k));
+        }
+        lnv_vec_clear(&dev->slots[i].chunks);
+    }
+}
+
 /* The slot's previous frame has completed: reuse its memory. */
 static void lnv_gpu_upload_reset_slot_(LnvGpuDevice *dev, LnvGpuUploadSlot_ *slot)
 {
@@ -382,6 +394,7 @@ static LnvResult lnv_gpu_device_create_builtin_(LnvContext *ctx, const LnvGpuDev
     if (r != LNV_OK) return r;
     r = lnv_gpu_device_create_custom(ctx, d, iface, self, out_device);
     if (r != LNV_OK) iface->destroy(self);
+    else (*out_device)->origin = LNV_GPU_ORIGIN_CREATED;   /* recovers with lnv_gpu_device_recover */
     return r;
 }
 
@@ -620,13 +633,7 @@ void lnv_gpu_device_destroy(LnvGpuDevice *device)
         lnv_gpu_swapchain_destroy(device->swapchains);
     }
     lnv_gpu_resources_release_all_(device);
-    for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
-        size_t k;
-        for (k = 0; k < device->slots[i].chunks.count; ++k) {
-            lnv_gpu_upload_release_chunk_(device, LNV_VEC_AT(&device->slots[i].chunks, LnvGpuUploadChunk_, k));
-        }
-        lnv_vec_clear(&device->slots[i].chunks);
-    }
+    lnv_gpu_upload_release_all_(device);
     lnv_gpu_collect_(device);
     LNV_ASSERT(device->retired.count == 0);
     device->be->destroy(device->be_self);
@@ -653,6 +660,26 @@ LnvContext *lnv_gpu_device_context(const LnvGpuDevice *device)
 bool lnv_gpu_device_is_lost(const LnvGpuDevice *device)
 {
     return device != NULL && device->lost;
+}
+
+LnvResult lnv_gpu_device_simulate_loss(LnvGpuDevice *device)
+{
+    static const char fn[] = "lnv_gpu_device_simulate_loss";
+    LNV_VERIFY_ARG(device != NULL);
+    if (lnv_context_check_thread(device->ctx) != LNV_OK) {
+        return lnv_gpu_fail_(device, LNV_ERR_WRONG_THREAD, "%s: called from a thread that does not own the device", fn);
+    }
+    if (device->in_frame) {
+        return lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "%s: frame %llu is still open; call lnv_gpu_end_frame first", fn,
+                             (unsigned long long)device->frame);
+    }
+    if (device->lost) return LNV_OK;
+    /* Unlike a real loss the device still works: let the GPU finish, so that releasing the natives
+     * later cannot free objects it still uses (host-reported completion: the host must be idle). */
+    if (device->last_ended != 0) (void)lnv_gpu_wait_frame_(device, device->last_ended);
+    device->lost = true;
+    LNV_LOG_INFOF(device->ctx, "gpu", "device loss simulated (lnv_gpu_device_simulate_loss)");
+    return LNV_OK;
 }
 
 /* ==== Frames ================================================================================================ */

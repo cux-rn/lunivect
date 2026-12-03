@@ -14,6 +14,9 @@
 #endif
 #include <windows.h>
 #include <d3d11_1.h>
+#include <d3d11on12.h>
+#include <d3d12.h>
+#include <dxgi1_4.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -399,9 +402,310 @@ static void test_d3d11_embed_state(void)
     HS_RELEASE(dev);
 }
 
+/* ---- device loss recovery (RFC-0001) and texture import ------------------------------------------ */
+
+/* Expected failures are logged as "LNV_ERR_*" records, which the fixture does not count as warnings. */
+#define EXPECT_RESULT(expr, code) LNV_CHECK_EQ_INT((expr), (code))
+
+/* One frame: clear f->rt to black and draw a quad over pixels 16..47 in (r, g, b). The frame is
+ * ended even when a call fails; returns the first error. */
+static LnvResult draw_quad_frame(RenderFx *f, float r, float g, float b)
+{
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp;
+    LnvGpuTransient vt;
+    Params p;
+    LnvResult res = lnv_gpu_begin_frame(f->dev, NULL), e;
+    if (res != LNV_OK) return res;
+    res = lnv_gpu_frame_alloc(f->dev, 6 * sizeof(Vtx), 16, &vt);
+    if (res == LNV_OK) res = lnv_gpu_acquire_command_buffer(f->dev, &cmd);
+    if (res == LNV_OK) {
+        render_quad((Vtx *)vt.data, -0.5f, -0.5f, 0.5f, 0.5f);
+        memset(&att, 0, sizeof(att));
+        att.texture = f->rt;
+        att.clear[3] = 1.0f;
+        rp.color = &att;
+        rp.color_count = 1;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_set_pipeline(cmd, f->color);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
+        memset(&p, 0, sizeof(p));
+        p.color[0] = r;
+        p.color[1] = g;
+        p.color[2] = b;
+        p.color[3] = 1.0f;
+        lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &p, sizeof(p));
+        lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        res = lnv_gpu_submit(f->dev, cmd);
+    }
+    e = lnv_gpu_end_frame(f->dev);
+    return res != LNV_OK ? res : e;
+}
+
+/* A created device: simulated loss, then recovery with the same handles on a new device. */
+static void test_d3d11_recover(void)
+{
+    RenderFx f;
+    static unsigned char px[RT_SIZE * RT_SIZE * 4];
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_D3D11));
+    LNV_CHECK_OK(draw_quad_frame(&f, 1, 0, 0));
+    LNV_REQUIRE(render_read_rt(&f, px));
+    CHECK_PX(px, 32, 32, 255, 0, 0, 255);
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_ERR_DEVICE_LOST);
+    EXPECT_RESULT(lnv_gpu_device_restore_d3d11(f.dev, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    LNV_CHECK(!lnv_gpu_device_is_lost(f.dev) && lnv_gpu_device_generation(f.dev) == 1);
+    LNV_CHECK(lnv_gpu_d3d11_device(f.dev) != NULL && lnv_gpu_d3d11_context(f.dev) != NULL);
+    LNV_CHECK_OK(draw_quad_frame(&f, 0, 1, 0));   /* pipelines, render target and readback were recreated */
+    LNV_REQUIRE(render_read_rt(&f, px));
+    CHECK_PX(px, 32, 32, 0, 255, 0, 255);
+    CHECK_PX(px, 4, 4, 0, 0, 0, 255);
+    render_fx_destroy(&f, __LINE__);   /* the debug layer of the new device stays quiet too */
+}
+
+/* Host for test_d3d11_embed_removed: D3D11 on 12 over a D3D12 WARP device, so that
+ * ID3D12Device5::RemoveDevice removes the device for real (no driver reset needed). */
+typedef struct Host11On12 {
+    ID3D12Device *d12;
+    ID3D12CommandQueue *queue;
+    ID3D11Device *d11;
+    ID3D11DeviceContext *ctx;
+} Host11On12;
+
+static void host11on12_destroy(Host11On12 *h)
+{
+    if (h->ctx != NULL) ID3D11DeviceContext_Release(h->ctx);
+    if (h->d11 != NULL) ID3D11Device_Release(h->d11);
+    if (h->queue != NULL) ID3D12CommandQueue_Release(h->queue);
+    if (h->d12 != NULL) ID3D12Device_Release(h->d12);
+    memset(h, 0, sizeof(*h));
+}
+
+static bool host11on12_create(Host11On12 *h)
+{
+    IDXGIFactory4 *factory = NULL;
+    IDXGIAdapter *warp = NULL;
+    D3D12_COMMAND_QUEUE_DESC qd;
+    HRESULT hr;
+    memset(h, 0, sizeof(*h));
+    hr = CreateDXGIFactory1(&IID_IDXGIFactory4, (void **)&factory);
+    if (SUCCEEDED(hr)) hr = IDXGIFactory4_EnumWarpAdapter(factory, &IID_IDXGIAdapter, (void **)&warp);
+    if (SUCCEEDED(hr)) hr = D3D12CreateDevice((IUnknown *)warp, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&h->d12);
+    if (SUCCEEDED(hr)) {
+        memset(&qd, 0, sizeof(qd));
+        qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        hr = ID3D12Device_CreateCommandQueue(h->d12, &qd, &IID_ID3D12CommandQueue, (void **)&h->queue);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = D3D11On12CreateDevice((IUnknown *)h->d12, 0, NULL, 0, (IUnknown **)&h->queue, 1, 0, &h->d11, &h->ctx, NULL);
+    }
+    if (warp != NULL) IDXGIAdapter_Release(warp);
+    if (factory != NULL) IDXGIFactory4_Release(factory);
+    if (FAILED(hr)) {
+        printf("  host setup (D3D12 WARP + D3D11On12) failed: HRESULT 0x%08lX\n", (unsigned long)hr);
+        host11on12_destroy(h);
+        return false;
+    }
+    return true;
+}
+
+static ULONG com_refs(IUnknown *o)
+{
+    IUnknown_AddRef(o);
+    return IUnknown_Release(o);
+}
+
+/* Embedded device removed for real: Lunivect notices, the host reports the loss, tears the old
+ * device down, creates a new one and restores Lunivect onto it (05-context §4.2). */
+static void test_d3d11_embed_removed(void)
+{
+    RenderFx f;
+    Host11On12 h;
+    static unsigned char px[RT_SIZE * RT_SIZE * 4];
+    LnvGpuD3D11Import imp;
+    ID3D12Device5 *d5 = NULL;
+    ULONG refs_alone;
+    LnvResult r;
+    LNV_REQUIRE(host11on12_create(&h));
+    refs_alone = com_refs((IUnknown *)h.d11);
+    LNV_REQUIRE(render_fx_context(&f));
+    memset(&imp, 0, sizeof(imp));
+    imp.size = (uint32_t)sizeof(imp);
+    imp.device = h.d11;
+    imp.immediate_context = h.ctx;
+    LNV_REQUIRE(lnv_gpu_device_import_d3d11(f.ctx, &imp, NULL, &f.dev) == LNV_OK);
+    LNV_REQUIRE(render_fx_setup(&f));
+    LNV_CHECK_OK(draw_quad_frame(&f, 1, 0, 0));
+    LNV_REQUIRE(render_read_rt(&f, px));
+    CHECK_PX(px, 32, 32, 255, 0, 0, 255);
+
+    LNV_REQUIRE(SUCCEEDED(ID3D12Device_QueryInterface(h.d12, &IID_ID3D12Device5, (void **)&d5)));
+    ID3D12Device5_RemoveDevice(d5);
+    ID3D12Device5_Release(d5);
+    r = draw_quad_frame(&f, 0, 0, 1);
+    if (r == LNV_OK) r = lnv_gpu_wait_idle(f.dev);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_DEVICE_LOST);
+    LNV_CHECK(lnv_gpu_device_is_lost(f.dev));
+    EXPECT_RESULT(lnv_gpu_device_recover(f.dev), LNV_ERR_UNSUPPORTED);          /* the host restores an imported device */
+    EXPECT_RESULT(lnv_gpu_device_restore_d3d11(f.dev, &imp), LNV_ERR_PRECONDITION);   /* the loss was not reported */
+    LNV_CHECK_OK(lnv_gpu_device_lost(f.dev));
+    LNV_CHECK_EQ_U64(com_refs((IUnknown *)h.d11), refs_alone);   /* Lunivect let go of the old device */
+    host11on12_destroy(&h);
+
+    LNV_REQUIRE(host11on12_create(&h));
+    imp.device = h.d11;
+    imp.immediate_context = h.ctx;
+    LNV_CHECK_OK(lnv_gpu_device_restore_d3d11(f.dev, &imp));
+    LNV_CHECK(!lnv_gpu_device_is_lost(f.dev) && lnv_gpu_device_generation(f.dev) == 1);
+    LNV_CHECK(lnv_gpu_d3d11_device(f.dev) == h.d11);
+    LNV_CHECK_OK(draw_quad_frame(&f, 0, 1, 0));
+    LNV_REQUIRE(render_read_rt(&f, px));
+    CHECK_PX(px, 32, 32, 0, 255, 0, 255);
+    CHECK_PX(px, 4, 4, 0, 0, 0, 255);
+    render_fx_destroy(&f, __LINE__);
+    host11on12_destroy(&h);
+}
+
+static ID3D11Texture2D *host_texture(ID3D11Device *dev, UINT size, UINT bind, D3D11_USAGE usage, UINT cpu, const void *texels)
+{
+    D3D11_TEXTURE2D_DESC td;
+    D3D11_SUBRESOURCE_DATA init;
+    ID3D11Texture2D *t = NULL;
+    memset(&td, 0, sizeof(td));
+    td.Width = size;
+    td.Height = size;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = usage;
+    td.BindFlags = bind;
+    td.CPUAccessFlags = cpu;
+    init.pSysMem = texels;
+    init.SysMemPitch = size * 4u;
+    init.SysMemSlicePitch = 0;
+    if (FAILED(ID3D11Device_CreateTexture2D(dev, &td, texels != NULL ? &init : NULL, &t))) return NULL;
+    return t;
+}
+
+/* Host textures as a Lunivect render target and sampling source (lnv_gpu_texture_import_d3d11). */
+static void test_d3d11_texture_import(void)
+{
+    RenderFx f;
+    static unsigned char px[RT_SIZE * RT_SIZE * 4];
+    static unsigned char blue[8 * 8 * 4];
+    ID3D11Device *dev;
+    ID3D11DeviceContext *c;
+    ID3D11Device *other = NULL;
+    ID3D11Texture2D *host_rt, *host_src, *staging, *foreign = NULL;
+    D3D11_MAPPED_SUBRESOURCE map;
+    LnvGpuD3D11TextureImport ti;
+    LnvGpuTexture t_rt = {0}, t_src = {0};
+    LnvGpuCommandBuffer *cmd;
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp;
+    LnvGpuTransient vt;
+    LnvGpuBindGroupEntry e[2];
+    LnvGpuBindGroupDesc g;
+    Params p;
+    int i;
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_D3D11));
+    dev = lnv_gpu_d3d11_device(f.dev);
+    c = lnv_gpu_d3d11_context(f.dev);
+    for (i = 0; i < 8 * 8; ++i) {
+        blue[i * 4 + 2] = 255;
+        blue[i * 4 + 3] = 255;
+    }
+    host_rt = host_texture(dev, RT_SIZE, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, NULL);
+    host_src = host_texture(dev, 8, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, blue);
+    staging = host_texture(dev, RT_SIZE, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ, NULL);
+    LNV_REQUIRE(host_rt != NULL && host_src != NULL && staging != NULL);
+
+    memset(&ti, 0, sizeof(ti));
+    ti.size = (uint32_t)sizeof(ti);
+    ti.texture = host_src;
+    ti.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+    EXPECT_RESULT(lnv_gpu_texture_import_d3d11(f.dev, &ti, &t_src), LNV_ERR_UNSUPPORTED);   /* no RENDER_TARGET bind flag */
+    ti.usage = 0;
+    EXPECT_RESULT(lnv_gpu_texture_import_d3d11(f.dev, &ti, &t_src), LNV_ERR_INVALID_ARGUMENT);
+    if (SUCCEEDED(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &other, NULL, NULL))) {
+        foreign = host_texture(other, 8, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, blue);
+        ti.texture = foreign;
+        ti.usage = LNV_GPU_TEXTURE_SAMPLED;
+        EXPECT_RESULT(lnv_gpu_texture_import_d3d11(f.dev, &ti, &t_src), LNV_ERR_INVALID_ARGUMENT);   /* another device */
+        if (foreign != NULL) ID3D11Texture2D_Release(foreign);
+        ID3D11Device_Release(other);
+    }
+    ti.texture = host_src;
+    ti.usage = LNV_GPU_TEXTURE_SAMPLED;
+    ti.debug_name = "host source";
+    LNV_REQUIRE(lnv_gpu_texture_import_d3d11(f.dev, &ti, &t_src) == LNV_OK);
+    ti.texture = host_rt;
+    ti.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    ti.debug_name = "host target";
+    LNV_REQUIRE(lnv_gpu_texture_import_d3d11(f.dev, &ti, &t_rt) == LNV_OK);
+
+    /* Lunivect samples the host texture into its own target, and clears the host's target */
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6 * sizeof(Vtx), 16, &vt) == LNV_OK);
+    render_quad((Vtx *)vt.data, -1, -1, 1, 1);
+    cmd = render_begin_rt_pass(&f, 0, 0, 0, 0);
+    LNV_REQUIRE(cmd != NULL);
+    lnv_gpu_cmd_set_pipeline(cmd, f.tex);
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
+    memset(&p, 0, sizeof(p));
+    lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &p, sizeof(p));
+    memset(e, 0, sizeof(e));
+    e[0].binding = 0;
+    e[0].texture = t_src;
+    e[1].binding = 1;
+    e[1].sampler = f.nearest;
+    g.entries = e;
+    g.entry_count = 2;
+    lnv_gpu_cmd_set_bind_group(cmd, 1, &g);
+    lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    memset(&att, 0, sizeof(att));
+    att.texture = t_rt;
+    att.clear[0] = 1.0f;
+    att.clear[3] = 1.0f;
+    rp.color = &att;
+    rp.color_count = 1;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_REQUIRE(render_read_rt(&f, px));
+    CHECK_PX(px, 10, 50, 0, 0, 255, 255);
+    ID3D11DeviceContext_CopyResource(c, (ID3D11Resource *)staging, (ID3D11Resource *)host_rt);
+    LNV_REQUIRE(SUCCEEDED(ID3D11DeviceContext_Map(c, (ID3D11Resource *)staging, 0, D3D11_MAP_READ, 0, &map)));
+    {
+        const unsigned char *h = (const unsigned char *)map.pData + 7 * map.RowPitch + 9 * 4;
+        LNV_CHECK(h[0] == 255 && h[1] == 0 && h[2] == 0 && h[3] == 255);
+    }
+    ID3D11DeviceContext_Unmap(c, (ID3D11Resource *)staging, 0);
+
+    /* imported textures belong to the old device: recovery refuses while they exist */
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+    EXPECT_RESULT(lnv_gpu_device_recover(f.dev), LNV_ERR_PRECONDITION);
+    lnv_gpu_texture_destroy(f.dev, t_src);
+    lnv_gpu_texture_destroy(f.dev, t_rt);
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    ID3D11Texture2D_Release(staging);
+    ID3D11Texture2D_Release(host_src);
+    ID3D11Texture2D_Release(host_rt);
+    render_fx_destroy(&f, __LINE__);
+}
+
 LNV_TEST_SUITE(gpu_d3d11) = {
     {"gpu.d3d11.device", test_d3d11_device},
     {"gpu.d3d11.swapchain", test_d3d11_swapchain},
     {"gpu.d3d11.embed_state", test_d3d11_embed_state},
+    {"gpu.d3d11.recover", test_d3d11_recover},
+    {"gpu.d3d11.embed_removed", test_d3d11_embed_removed},
+    {"gpu.d3d11.texture_import", test_d3d11_texture_import},
 };
 LNV_TEST_SUITE_COUNT(gpu_d3d11);

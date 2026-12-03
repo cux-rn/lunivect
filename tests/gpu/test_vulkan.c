@@ -60,6 +60,10 @@ static void test_vulkan_device(void)
     f.log.warnings = 0;   /* AUTO may warn about falling back to a software rasterizer */
     /* not Vulkan devices */
     LNV_CHECK(lnv_gpu_vulkan_device(NULL) == VK_NULL_HANDLE && lnv_gpu_vulkan_queue_family(NULL) == UINT32_MAX);
+    /* device loss recovery is Phase 2 for Vulkan (RFC-0001): an explicit error, and the lost device
+     * can still be destroyed cleanly */
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+    LNV_CHECK_EQ_INT(lnv_gpu_device_recover(f.dev), LNV_ERR_NOT_IMPLEMENTED);
     render_fx_destroy(&f, __LINE__);
 }
 

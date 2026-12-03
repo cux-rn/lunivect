@@ -13,6 +13,7 @@
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
+struct ID3D11Texture2D;
 
 LNV_EXTERN_C_BEGIN
 
@@ -39,6 +40,37 @@ typedef struct LnvGpuD3D11Import {
  */
 LNV_API LnvResult lnv_gpu_device_import_d3d11(LnvContext *ctx, const LnvGpuD3D11Import *import,
                                               const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
+
+/**
+ * Embedded mode, after lnv_gpu_device_lost: adopt the host's new device and recreate every live
+ * object on it (RFC-0001). Imported textures must have been destroyed first; import the host's new
+ * textures afterwards. `import->flags` may differ from the original import.
+ * @return LNV_OK; LNV_ERR_INVALID_ARGUMENT; LNV_ERR_PRECONDITION (lnv_gpu_device_lost was not called,
+ *         a frame is open, or imported textures are still alive); LNV_ERR_UNSUPPORTED (not an imported
+ *         D3D11 device, or the new device lacks what Lunivect needs: then it stays lost, nothing leaks).
+ * @ownership As lnv_gpu_device_import_d3d11 for the new device and context.
+ * @thread owner thread
+ */
+LNV_API LnvResult lnv_gpu_device_restore_d3d11(LnvGpuDevice *device, const LnvGpuD3D11Import *import);
+
+typedef struct LnvGpuD3D11TextureImport {
+    uint32_t size;                         /* = sizeof(LnvGpuD3D11TextureImport) */
+    struct ID3D11Texture2D *texture;       /* borrowed: AddRef'd while imported, Release'd on destroy */
+    LnvGpuTextureUsage usage;              /* RENDER_TARGET, SAMPLED, COPY_SRC, COPY_DST; within the bind flags */
+    const char *debug_name;                /* optional, copied */
+} LnvGpuD3D11TextureImport;
+
+/**
+ * Wrap a host texture as a Lunivect texture. It must belong to this device and be 2D, one array
+ * slice, one sample, in a format Lunivect knows (an sRGB or plain view of a TYPELESS format is not
+ * supported). Lunivect creates its own views. Destroy with lnv_gpu_texture_destroy: that releases
+ * Lunivect's views and reference, never the texture itself.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not a D3D11 device, an unknown format,
+ *         or bind flags that do not allow `usage`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
+ * @thread owner thread
+ */
+LNV_API LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11TextureImport *import,
+                                               LnvGpuTexture *out_texture);
 
 /** The device's ID3D11Device (borrowed, no AddRef); NULL if `device` is not a D3D11 device. */
 LNV_API struct ID3D11Device *lnv_gpu_d3d11_device(const LnvGpuDevice *device);

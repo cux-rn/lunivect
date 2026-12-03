@@ -8,6 +8,7 @@
 #include "../../src/gpu/common/resources.c"
 #include "../../src/gpu/common/commands.c"
 #include "../../src/gpu/common/swapchain.c"
+#include "../../src/gpu/common/recovery.c"
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"
 #endif

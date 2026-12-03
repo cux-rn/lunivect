@@ -199,6 +199,45 @@ LNV_API LnvContext *lnv_gpu_device_context(const LnvGpuDevice *device);
 /** True after the backend reported device loss; every later operation returns LNV_ERR_DEVICE_LOST. */
 LNV_API bool lnv_gpu_device_is_lost(const LnvGpuDevice *device);
 
+/*
+ * Device loss and recovery (RFC-0001, RHI §7). After a recovery every handle and swapchain stays
+ * valid and every object is recreated from its creation descriptor. Buffer and texture contents
+ * are undefined afterwards: their owners re-upload when lnv_gpu_device_generation changes.
+ * Imported textures belong to the old device and must be destroyed before recovering.
+ */
+
+/** Times the device was recovered; 0 for a device that never was. */
+LNV_API uint64_t lnv_gpu_device_generation(const LnvGpuDevice *device);
+
+/**
+ * Put the device into the lost state on purpose, as a driver reset would, to test recovery code.
+ * @return LNV_OK (also if it was lost already), LNV_ERR_PRECONDITION (a frame is open), LNV_ERR_WRONG_THREAD.
+ * @thread owner thread
+ */
+LNV_API LnvResult lnv_gpu_device_simulate_loss(LnvGpuDevice *device);
+
+/**
+ * Recover a lost device that Lunivect created (lnv_gpu_device_create): release every native object,
+ * create a new device with the original descriptor, then recreate every live object on it.
+ * @return LNV_OK; LNV_ERR_PRECONDITION (the device is not lost, a frame is open, or imported textures
+ *         are still alive); LNV_ERR_UNSUPPORTED (an imported device: use lnv_gpu_device_lost and the
+ *         backend's restore function, e.g. lnv_gpu_device_restore_d3d11); LNV_ERR_NOT_IMPLEMENTED (this
+ *         backend cannot recover yet; see docs/status/feature-matrix.md); otherwise the error of the new
+ *         device (e.g. LNV_ERR_DEVICE_LOST or LNV_ERR_UNSUPPORTED while the driver is still resetting):
+ *         the device stays lost, nothing leaks, and the call can be repeated later.
+ * @thread owner thread
+ */
+LNV_API LnvResult lnv_gpu_device_recover(LnvGpuDevice *device);
+
+/**
+ * Embedded mode (05-context §4.2): the host reports that its device is lost. Lunivect releases every
+ * native object and its references to the host device now, so the host can tear the old device
+ * down; descriptors are kept for the backend's restore function.
+ * @return LNV_OK (also if called again), LNV_ERR_PRECONDITION (a frame is open), LNV_ERR_WRONG_THREAD.
+ * @thread owner thread
+ */
+LNV_API LnvResult lnv_gpu_device_lost(LnvGpuDevice *device);
+
 /** Block until all submitted work has completed. @return LNV_OK or LNV_ERR_DEVICE_LOST. */
 LNV_API LnvResult lnv_gpu_wait_idle(LnvGpuDevice *device);
 

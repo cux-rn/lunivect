@@ -99,6 +99,7 @@ LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDe
         device->be->set_debug_name(device->be_self, LNV_GPU_OBJECT_SWAPCHAIN, sc->native, sc->name);
     }
     sc->image.id = id;
+    sc->desc = d;   /* to recreate it after device loss (RFC-0001) */
     sc->width = d.width;
     sc->height = d.height;
     sc->format = d.format;
@@ -155,6 +156,10 @@ LnvResult lnv_gpu_swapchain_resize(LnvGpuSwapchain *swapchain, uint32_t width, u
     if (r != LNV_OK) return lnv_gpu_backend_result_(dev, r, fn);
     swapchain->width = width;
     swapchain->height = height;
+    if (width != 0) {
+        swapchain->desc.width = width;
+        swapchain->desc.height = height;
+    }
     swapchain->acquired = false;
     return LNV_OK;
 }

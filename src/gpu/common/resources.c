@@ -363,6 +363,7 @@ LnvResult lnv_gpu_texture_adopt_(LnvGpuDevice *device, const LnvGpuTextureDesc *
     d.debug_name = rec->name;
     rec->native = native;
     rec->desc = d;
+    rec->flags = LNV_GPU_REC_IMPORTED;
     lnv_gpu_name_object_(device, LNV_GPU_OBJECT_TEXTURE, native, rec->name);
     out_texture->id = id;
     return LNV_OK;
@@ -503,6 +504,8 @@ LnvResult lnv_gpu_sampler_create(LnvGpuDevice *device, const LnvGpuSamplerDesc *
         return lnv_gpu_backend_result_(device, r, fn);
     }
     rec->native = native;
+    rec->desc = d;
+    rec->desc.debug_name = NULL;   /* the record can move; the name lives in rec->name */
     lnv_gpu_name_object_(device, LNV_GPU_OBJECT_SAMPLER, native, rec->name);
     out_sampler->id = id;
     return LNV_OK;
@@ -521,6 +524,37 @@ void lnv_gpu_sampler_destroy(LnvGpuDevice *device, LnvGpuSampler sampler)
 }
 
 /* ==== Shaders ================================================================================================ */
+
+/* Copy of a validated descriptor's code, entry point and bindings (one reference). */
+static LnvGpuShaderCode_ *lnv_gpu_shader_code_new_(LnvGpuDevice *dev, const LnvGpuShaderDesc *d)
+{
+    LnvGpuShaderCode_ *c = (LnvGpuShaderCode_ *)lnv_alloc(dev->allocator, sizeof(LnvGpuShaderCode_), LNV_ALIGNOF(LnvGpuShaderCode_));
+    size_t n = 0;
+    if (c == NULL) return NULL;
+    memset(c, 0, sizeof(*c));
+    c->code = (unsigned char *)lnv_alloc(dev->allocator, d->code_size, 16);
+    if (c->code == NULL) {
+        lnv_free(dev->allocator, c, sizeof(LnvGpuShaderCode_), LNV_ALIGNOF(LnvGpuShaderCode_));
+        return NULL;
+    }
+    memcpy(c->code, d->code, d->code_size);
+    c->refs = 1;
+    c->stage = d->stage;
+    c->format = d->format;
+    c->code_size = d->code_size;
+    while (n < sizeof(c->entry) - 1u && d->entry_point[n] != '\0') ++n;   /* validated: 1..255 bytes */
+    memcpy(c->entry, d->entry_point, n);
+    c->binding_count = d->binding_count;
+    if (d->binding_count != 0) memcpy(c->bindings, d->bindings, d->binding_count * sizeof(LnvGpuBindingDecl));
+    return c;
+}
+
+void lnv_gpu_shader_code_release_(LnvGpuDevice *dev, LnvGpuShaderCode_ *code)
+{
+    if (code == NULL || --code->refs != 0) return;
+    lnv_free(dev->allocator, code->code, code->code_size, 16);
+    lnv_free(dev->allocator, code, sizeof(LnvGpuShaderCode_), LNV_ALIGNOF(LnvGpuShaderCode_));
+}
 
 static const char *lnv_gpu_shader_format_name_(LnvGpuShaderFormat f)
 {
@@ -559,6 +593,7 @@ LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *de
 {
     static const char fn[] = "lnv_gpu_shader_create";
     LnvGpuShaderRec_ *rec;
+    LnvGpuShaderCode_ *code;
     LnvGpuShaderDesc d;
     LnvGpuNative native = 0;
     void *payload = NULL;
@@ -636,22 +671,29 @@ LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *de
             }
         }
     }
+    if (d.entry_point == NULL) d.entry_point = "main";
+    code = lnv_gpu_shader_code_new_(device, &d);   /* kept to recreate the shader after device loss */
+    if (code == NULL) return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
     r = lnv_handle_table_create(&device->shaders, &id, &payload);
-    if (r != LNV_OK) return lnv_gpu_fail_(device, r, "%s: %s", fn, lnv_result_description(r));
+    if (r != LNV_OK) {
+        lnv_gpu_shader_code_release_(device, code);
+        return lnv_gpu_fail_(device, r, "%s: %s", fn, lnv_result_description(r));
+    }
     rec = (LnvGpuShaderRec_ *)payload;
     memset(rec, 0, sizeof(*rec));
     lnv_gpu_copy_name_(rec->name, d.debug_name);
     d.size = (uint32_t)sizeof(LnvGpuShaderDesc);
     d.debug_name = rec->name;
-    if (d.entry_point == NULL) d.entry_point = "main";
     lnv_gpu_backend_begin_(device);
     r = device->be->shader_create(device->be_self, &d, &native);
     if (r == LNV_OK && native == 0) r = LNV_ERR_INVALID_DATA;
     if (r != LNV_OK) {
         (void)lnv_handle_table_release(&device->shaders, id);
+        lnv_gpu_shader_code_release_(device, code);
         return lnv_gpu_backend_result_(device, r, fn);
     }
     rec->native = native;
+    rec->code = code;
     rec->stage = d.stage;
     rec->binding_count = d.binding_count;
     if (d.binding_count != 0) memcpy(rec->bindings, d.bindings, d.binding_count * sizeof(LnvGpuBindingDecl));
@@ -668,6 +710,7 @@ void lnv_gpu_shader_destroy(LnvGpuDevice *device, LnvGpuShader shader)
     rec = lnv_gpu_shader_rec_(device, shader);
     if (rec == NULL || !lnv_gpu_destroy_allowed_(device, "lnv_gpu_shader_destroy")) return;
     native = rec->native;
+    lnv_gpu_shader_code_release_(device, rec->code);
     (void)lnv_handle_table_release(&device->shaders, shader.id);
     lnv_gpu_retire_(device, LNV_GPU_OBJECT_SHADER, native);
 }
@@ -819,10 +862,23 @@ LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc
     }
     rec->native = native;
     rec->color_count = d.color_target_count;
-    for (j = 0; j < d.color_target_count; ++j) rec->color_formats[j] = d.color_targets[j].format;
+    for (j = 0; j < d.color_target_count; ++j) {
+        rec->color_formats[j] = d.color_targets[j].format;
+        rec->color_targets[j] = d.color_targets[j];
+    }
     rec->vertex_buffer_count = d.vertex_buffer_count;
     for (j = 0; j < d.vertex_buffer_count; ++j) rec->vertex_buffers[j] = d.vertex_buffers[j];
+    rec->attribute_count = d.attribute_count;
+    for (j = 0; j < d.attribute_count; ++j) rec->attributes[j] = d.attributes[j];
+    rec->topology = d.topology;
+    rec->cull_mode = d.cull_mode;
+    rec->front_face = d.front_face;
     rec->layout = layout;
+    /* The shaders may be destroyed before the pipeline: keep their code to recreate it. */
+    rec->vs_code = vs->code;
+    rec->fs_code = fs->code;
+    vs->code->refs++;
+    fs->code->refs++;
     lnv_gpu_name_object_(device, LNV_GPU_OBJECT_PIPELINE, native, rec->name);
     out_pipeline->id = id;
     return LNV_OK;
@@ -836,6 +892,8 @@ void lnv_gpu_pipeline_destroy(LnvGpuDevice *device, LnvGpuPipeline pipeline)
     rec = lnv_gpu_pipeline_rec_(device, pipeline);
     if (rec == NULL || !lnv_gpu_destroy_allowed_(device, "lnv_gpu_pipeline_destroy")) return;
     native = rec->native;
+    lnv_gpu_shader_code_release_(device, rec->vs_code);
+    lnv_gpu_shader_code_release_(device, rec->fs_code);
     (void)lnv_handle_table_release(&device->pipelines, pipeline.id);
     lnv_gpu_retire_(device, LNV_GPU_OBJECT_PIPELINE, native);
 }
@@ -867,6 +925,8 @@ void lnv_gpu_resources_release_all_(LnvGpuDevice *dev)
         LnvGpuPipelineRec_ *rec = (LnvGpuPipelineRec_ *)p;
         lnv_gpu_report_leak_(dev, &lc, "pipeline", rec->name);
         lnv_gpu_release_native_(dev, LNV_GPU_OBJECT_PIPELINE, rec->native);
+        lnv_gpu_shader_code_release_(dev, rec->vs_code);
+        lnv_gpu_shader_code_release_(dev, rec->fs_code);
         (void)lnv_handle_table_release(&dev->pipelines, h);
     }
     cursor = 0;
@@ -874,6 +934,7 @@ void lnv_gpu_resources_release_all_(LnvGpuDevice *dev)
         LnvGpuShaderRec_ *rec = (LnvGpuShaderRec_ *)p;
         lnv_gpu_report_leak_(dev, &lc, "shader", rec->name);
         lnv_gpu_release_native_(dev, LNV_GPU_OBJECT_SHADER, rec->native);
+        lnv_gpu_shader_code_release_(dev, rec->code);
         (void)lnv_handle_table_release(&dev->shaders, h);
     }
     cursor = 0;

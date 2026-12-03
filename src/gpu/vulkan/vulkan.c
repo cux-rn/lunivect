@@ -2308,6 +2308,8 @@ static const LnvGpuBackendInterface lnv_vk_iface_ = {
     lnv_vk_swapchain_resize,
     lnv_vk_swapchain_acquire,
     lnv_vk_swapchain_present,
+    NULL,   /* device_release: device loss recovery is Phase 2 for Vulkan (RFC-0001, RHI §9) */
+    NULL,   /* device_recreate */
 };
 
 /* Imported devices: the host reports completion and owns presentation. */
@@ -2340,6 +2342,8 @@ static const LnvGpuBackendInterface lnv_vk_iface_imported_ = {
     NULL,
     NULL,
     NULL,
+    NULL,   /* device_release (Phase 2) */
+    NULL,   /* device_recreate */
 };
 
 /* ==== Instance and device creation ================================================================================= */
@@ -2920,6 +2924,7 @@ LnvResult lnv_gpu_device_import_vulkan(LnvContext *ctx, const LnvGpuVulkanImport
     if (r != LNV_OK) return r;
     r = lnv_gpu_device_create_custom(ctx, &dd, iface, self, out_device);
     if (r != LNV_OK) iface->destroy(self);
+    else (*out_device)->origin = LNV_GPU_ORIGIN_IMPORTED;
     return r;
 }
 
