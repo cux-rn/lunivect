@@ -1,0 +1,96 @@
+/*
+ * Lunivect GPU - Vulkan specifics: importing a host device (Embedded mode), recording into the
+ * host's command buffer, importing host images, and native access.
+ * SPDX-License-Identifier: MIT
+ *
+ * Includes <vulkan/vulkan_core.h>; Lunivect builds and installs the Vulkan-Headers it was
+ * built with (third_party/MANIFEST.json). Ownership rules: docs/architecture/05-context-and-embedding.md
+ * §3 and §4.1.
+ */
+#ifndef LUNIVECT_GPU_VULKAN_H
+#define LUNIVECT_GPU_VULKAN_H
+
+#include "lunivect/gpu.h"
+
+#include <vulkan/vulkan_core.h>
+
+LNV_EXTERN_C_BEGIN
+
+/* What the host enabled on its device. Vulkan cannot report enabled features afterwards, so the
+ * host states them. DYNAMIC_RENDERING is required. */
+#define LNV_GPU_VULKAN_IMPORT_DYNAMIC_RENDERING 0x1u   /* dynamicRendering (Vulkan 1.3 or VK_KHR_dynamic_rendering) */
+#define LNV_GPU_VULKAN_IMPORT_SAMPLER_ANISOTROPY 0x2u  /* samplerAnisotropy: samplers with max_anisotropy > 1 */
+#define LNV_GPU_VULKAN_IMPORT_INDEPENDENT_BLEND 0x4u   /* independentBlend: different blend states per color target */
+
+typedef struct LnvGpuVulkanImport {
+    uint32_t size;                                   /* = sizeof(LnvGpuVulkanImport) */
+    PFN_vkGetInstanceProcAddr get_instance_proc_addr; /* the loader entry point the host uses */
+    VkInstance instance;                             /* borrowed */
+    VkPhysicalDevice physical_device;
+    VkDevice device;                                 /* borrowed */
+    uint32_t queue_family;                           /* family of the queue the host submits Lunivect's work on */
+    uint32_t api_version;                            /* VkApplicationInfo::apiVersion of the host's instance, >= 1.1 */
+    const char *const *enabled_device_extensions;    /* extensions the host enabled on `device` */
+    uint32_t enabled_device_extension_count;
+    uint32_t flags;                                  /* LNV_GPU_VULKAN_IMPORT_* */
+} LnvGpuVulkanImport;
+
+/**
+ * Wrap a host's Vulkan device (Embedded mode, 05-context §4.1). Lunivect never submits to a
+ * queue and never waits: in every frame it records into the command buffer the host passes to
+ * lnv_gpu_vulkan_set_command_buffer, and the host reports completion with lnv_gpu_frame_completed.
+ * Swapchains are the host's business: lnv_gpu_swapchain_create returns LNV_ERR_UNSUPPORTED.
+ * @param desc Optional (frames_in_flight, upload_ring_size); backend and flags are ignored.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (api_version below 1.1, or no
+ *         dynamic rendering), LNV_ERR_OUT_OF_MEMORY.
+ * @ownership The host keeps owning instance and device; they must outlive the Lunivect device,
+ *            and the host must make the GPU idle before lnv_gpu_device_destroy.
+ * @thread owner thread of `ctx`
+ */
+LNV_API LnvResult lnv_gpu_device_import_vulkan(LnvContext *ctx, const LnvGpuVulkanImport *import,
+                                               const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
+
+/**
+ * Embedded mode: the command buffer the open frame records into. Call after lnv_gpu_begin_frame
+ * and before the frame's first lnv_gpu_submit. It must stay in the recording state, outside any
+ * render pass, until lnv_gpu_end_frame; Lunivect records its uploads, layout transitions and
+ * rendering into it and never begins, ends or submits it. The host submits it on `queue_family`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, or not an imported Vulkan device),
+ *         LNV_ERR_PRECONDITION (no open frame).
+ * @thread owner thread
+ */
+LNV_API LnvResult lnv_gpu_vulkan_set_command_buffer(LnvGpuDevice *device, VkCommandBuffer command_buffer);
+
+typedef struct LnvGpuVulkanImageImport {
+    uint32_t size;                 /* = sizeof(LnvGpuVulkanImageImport) */
+    VkImage image;                 /* borrowed: 2D, one array layer, one sample; must outlive the texture */
+    LnvGpuFormat format;           /* the image's VkFormat must be this format's Vulkan equivalent */
+    uint32_t width, height;
+    uint32_t mip_levels;           /* 0 = 1 */
+    LnvGpuTextureUsage usage;      /* RENDER_TARGET, SAMPLED, COPY_SRC, COPY_DST: what the image was created for */
+    VkImageLayout initial_layout;  /* layout of the image whenever a lnv_gpu_submit that uses it starts */
+    VkImageLayout final_layout;    /* layout Lunivect leaves it in at the end of that submit's commands */
+    const char *debug_name;        /* optional, copied */
+} LnvGpuVulkanImageImport;
+
+/**
+ * Wrap a host image as a Lunivect texture (borrowed). Lunivect creates its own image views.
+ * Every lnv_gpu_submit that uses the texture assumes it is in `initial_layout` and transitions it
+ * to `final_layout` at the end; between those, Lunivect tracks the layout itself.
+ * Destroy with lnv_gpu_texture_destroy: that releases Lunivect's views, never the image.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not a Vulkan device, or the format
+ *         lacks the features `usage` needs), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
+ * @thread owner thread
+ */
+LNV_API LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkanImageImport *import,
+                                                LnvGpuTexture *out_texture);
+
+/* Native objects (borrowed); VK_NULL_HANDLE / UINT32_MAX if `device` is not a Vulkan device. */
+LNV_API VkInstance lnv_gpu_vulkan_instance(const LnvGpuDevice *device);
+LNV_API VkPhysicalDevice lnv_gpu_vulkan_physical_device(const LnvGpuDevice *device);
+LNV_API VkDevice lnv_gpu_vulkan_device(const LnvGpuDevice *device);
+LNV_API uint32_t lnv_gpu_vulkan_queue_family(const LnvGpuDevice *device);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_GPU_VULKAN_H */

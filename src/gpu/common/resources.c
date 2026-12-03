@@ -347,6 +347,27 @@ LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *
     return LNV_OK;
 }
 
+LnvResult lnv_gpu_texture_adopt_(LnvGpuDevice *device, const LnvGpuTextureDesc *desc, LnvGpuNative native,
+                                 LnvGpuTexture *out_texture)
+{
+    LnvGpuTextureRec_ *rec;
+    LnvGpuTextureDesc d = *desc;
+    void *payload = NULL;
+    uint64_t id = 0;
+    LnvResult r = lnv_handle_table_create(&device->textures, &id, &payload);
+    if (r != LNV_OK) return lnv_gpu_fail_(device, r, "texture import: %s", lnv_result_description(r));
+    rec = (LnvGpuTextureRec_ *)payload;
+    memset(rec, 0, sizeof(*rec));
+    lnv_gpu_copy_name_(rec->name, d.debug_name);
+    d.size = (uint32_t)sizeof(LnvGpuTextureDesc);
+    d.debug_name = rec->name;
+    rec->native = native;
+    rec->desc = d;
+    lnv_gpu_name_object_(device, LNV_GPU_OBJECT_TEXTURE, native, rec->name);
+    out_texture->id = id;
+    return LNV_OK;
+}
+
 void lnv_gpu_texture_destroy(LnvGpuDevice *device, LnvGpuTexture texture)
 {
     LnvGpuTextureRec_ *rec;
