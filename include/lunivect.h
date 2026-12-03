@@ -2,7 +2,7 @@
  * Lunivect - umbrella header. Includes every module enabled in this build.
  * SPDX-License-Identifier: MIT
  *
- * Status: Core, GPU, Platform and App exist so far (see docs/status/feature-matrix.md).
+ * Status: Core, GPU, Platform, Image and App exist so far (see docs/status/feature-matrix.md).
  * Module headers are included when the module's CMake target is linked (it defines LNV_HAS_<MODULE>).
  */
 #ifndef LUNIVECT_H
@@ -14,6 +14,9 @@
 #endif
 #if defined(LNV_HAS_PLATFORM)
 #  include "lunivect/platform.h"
+#endif
+#if defined(LNV_HAS_IMAGE)
+#  include "lunivect/image.h"
 #endif
 #if defined(LNV_HAS_APP)
 #  include "lunivect/app.h"

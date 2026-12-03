@@ -17,6 +17,7 @@ Host environment read by the script (not forwarded as is):
   LNV_GOLDEN_REF_DIR   Golden references on the host: pushed to the device, and the device path is
                        passed to the test instead
   LNV_GOLDEN_OUT_DIR   where to copy the device's Golden output after the run
+  LNV_IMAGE_TEST_DATA  the Image tests' files (tests/image/data): pushed like LNV_GOLDEN_REF_DIR
   LNV_ANDROID_LIBS     shared libraries the executable needs, separated by ';' (pushed next to it,
                        LD_LIBRARY_PATH points there)
 
@@ -34,7 +35,9 @@ import tempfile
 
 DEVICE_DIR = "/data/local/tmp/lunivect"
 EXIT_MARKER = b"__LNV_EXIT__="
-TRANSLATED = {"LNV_GOLDEN_REF_DIR", "LNV_GOLDEN_OUT_DIR"}
+# Host directories a test reads, by environment variable -> sub-directory of DEVICE_DIR on the device.
+INPUT_DIRS = {"LNV_GOLDEN_REF_DIR": "golden", "LNV_IMAGE_TEST_DATA": "image-data"}
+TRANSLATED = set(INPUT_DIRS) | {"LNV_GOLDEN_OUT_DIR"}
 
 
 class AdbError(Exception):
@@ -184,13 +187,15 @@ def run(exe, args):
             device_args.append(arg)
     args = device_args
 
-    host_ref = os.environ.get("LNV_GOLDEN_REF_DIR")
+    # Input directories named by environment variables: pushed, and the variable points to the copy.
+    for var, sub in INPUT_DIRS.items():
+        host_dir = os.environ.get(var)
+        if host_dir:
+            adb("shell", "mkdir", "-p", f"{DEVICE_DIR}/{sub}")
+            push(host_dir, f"{DEVICE_DIR}/{sub}/")   # creates <sub>/<basename of host_dir>
+            env[var] = f"{DEVICE_DIR}/{sub}/{os.path.basename(os.path.normpath(host_dir))}"
     host_out = os.environ.get("LNV_GOLDEN_OUT_DIR")
     device_out = f"{DEVICE_DIR}/golden-out"
-    if host_ref:
-        adb("shell", "mkdir", "-p", f"{DEVICE_DIR}/golden")
-        push(host_ref, f"{DEVICE_DIR}/golden/")   # creates golden/<basename of host_ref>
-        env["LNV_GOLDEN_REF_DIR"] = f"{DEVICE_DIR}/golden/{os.path.basename(os.path.normpath(host_ref))}"
     if host_out:
         adb("shell", "rm", "-rf", device_out)
         env["LNV_GOLDEN_OUT_DIR"] = device_out
