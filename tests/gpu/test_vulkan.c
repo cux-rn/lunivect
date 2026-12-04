@@ -422,6 +422,7 @@ static void test_vulkan_embed(void)
     LnvGpuVulkanImport imp;
     LnvGpuVulkanImageImport img;
     LnvGpuTexture target = {0}, tex = {0};
+    LnvGpuCaps caps;
     LnvGpuTextureDesc td;
     LnvGpuTextureData init;
     uint32_t frame;
@@ -447,6 +448,12 @@ static void test_vulkan_embed(void)
     LNV_REQUIRE(lnv_gpu_device_import_vulkan(f.ctx, &imp, NULL, &f.dev) == LNV_OK);
     LNV_CHECK(lnv_gpu_vulkan_device(f.dev) == h.device);
     LNV_REQUIRE(render_fx_setup(&f));
+    lnv_gpu_device_caps(f.dev, &caps);
+    if (caps.timestamp_queries) {
+        LNV_CHECK_OK(lnv_gpu_set_timing(f.dev, true));
+    } else {
+        LNV_CHECK_EQ_INT(lnv_gpu_set_timing(f.dev, true), LNV_ERR_UNSUPPORTED);
+    }
 
     /* the host's image as a render target; a texture of Lunivect's own with initial data */
     memset(&img, 0, sizeof(img));
@@ -518,6 +525,7 @@ static void test_vulkan_embed(void)
         render_quad((Vtx *)vt.data, -1, -1, 0, 1);   /* left half */
         LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
         att.load = LNV_GPU_LOAD_LOAD;
+        lnv_gpu_cmd_begin_timing(cmd, "embed_draw");
         lnv_gpu_cmd_begin_render_pass(cmd, &rp);
         lnv_gpu_cmd_set_pipeline(cmd, f.tex);
         lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
@@ -531,8 +539,12 @@ static void test_vulkan_embed(void)
         g.entries = e;
         g.entry_count = 2;
         lnv_gpu_cmd_set_bind_group(cmd, 1, &g);
-        lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+        {
+            uint32_t d;
+            for (d = 0; d < 64u; ++d) lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+        }
         lnv_gpu_cmd_end_render_pass(cmd);
+        lnv_gpu_cmd_end_timing(cmd);
         LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
         LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
 
@@ -564,7 +576,20 @@ static void test_vulkan_embed(void)
         LNV_REQUIRE(h.dt.vkWaitForFences(h.device, 1, &h.fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS);
         LNV_REQUIRE(h.dt.vkResetFences(h.device, 1, &h.fence) == VK_SUCCESS);
         LNV_REQUIRE(h.dt.vkResetCommandBuffer(h.cb, 0) == VK_SUCCESS);
-        lnv_gpu_frame_completed(f.dev, info.frame);
+        if (caps.timestamp_queries) {
+            LnvGpuFrameTiming ft;
+            LnvGpuTimingScope scopes[4];
+            LNV_CHECK_EQ_INT(lnv_gpu_frame_timing(f.dev, info.frame, &ft, scopes, 4), LNV_ERR_BUSY);
+            lnv_gpu_frame_completed(f.dev, info.frame);
+            LNV_CHECK_OK(lnv_gpu_frame_timing(f.dev, info.frame, &ft, scopes, 4));
+            LNV_CHECK_EQ_U64(ft.frame, info.frame);
+            LNV_CHECK(ft.gpu_ns > 0);
+            LNV_CHECK_EQ_U64(ft.scope_count, 1);
+            LNV_CHECK(strcmp(scopes[0].label, "embed_draw") == 0 && scopes[0].depth == 0);
+            LNV_CHECK(scopes[0].begin_ns <= scopes[0].end_ns && scopes[0].end_ns <= ft.gpu_ns);
+        } else {
+            lnv_gpu_frame_completed(f.dev, info.frame);
+        }
         memcpy(px, h.mapped, sizeof(px));
         CHECK_PX(px, 16, 32, 255, 255, 255, 255);   /* left half: the white texture */
         CHECK_PX(px, 48, 32, 0, 0, 0, 255);         /* right half: cleared */
