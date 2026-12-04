@@ -108,8 +108,8 @@ typedef struct LnvGpuCmd {
         struct { LnvGpuNative src; uint64_t src_offset; LnvGpuNative dst; uint64_t dst_offset; uint64_t size; } copy_buffer;
         /* Both texture copy directions; rows are row_pitch bytes apart in the buffer. */
         struct {
-            LnvGpuNative buffer; uint64_t buffer_offset; uint32_t row_pitch;
-            LnvGpuNative texture; LnvGpuFormat format; LnvGpuTextureRegion region;
+            LnvGpuNative buffer; uint64_t buffer_offset; LnvGpuNative texture;
+            uint32_t row_pitch; LnvGpuFormat format; LnvGpuTextureRegion region;
         } copy_texture;
     } u;
 } LnvGpuCmd;
@@ -750,6 +750,17 @@ typedef uint32_t LnvGpuTextureUsage;
 #define LNV_GPU_TEXTURE_DEPTH_STENCIL 0x20u  /* Phase 6: LNV_ERR_NOT_IMPLEMENTED */
 ```
 
+#### `LnvGpuTextureDimension`
+
+```c
+typedef uint32_t LnvGpuTextureDimension;
+```
+
+```c
+#define LNV_GPU_TEXTURE_DIMENSION_2D 0u
+#define LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY 1u
+```
+
 #### `LnvGpuTextureDesc`
 
 ```c
@@ -762,6 +773,9 @@ typedef struct LnvGpuTextureDesc {
     uint32_t sample_count;        /* 0 = 1; MSAA is Phase 2 */
     LnvGpuTextureUsage usage;
     const char *debug_name;       /* optional, copied */
+    /* RFC-0005 (read only when `size` covers them) */
+    LnvGpuTextureDimension dimension;   /* 0 = 2D */
+    uint32_t array_layers;        /* 2D_ARRAY: 1..LnvGpuCaps::max_texture_array_layers (0 = 1); 2D: 0 or 1 */
 } LnvGpuTextureDesc;
 ```
 
@@ -775,6 +789,7 @@ typedef struct LnvGpuTextureData {
 ```
 
 Initial content of mip 0: rows of width * bytes_per_pixel bytes, `row_pitch` apart.
+For 2D_ARRAY textures, `initial` points to `array_layers` entries (mip 0 of layers 0..array_layers-1).
 
 #### `LnvGpuTextureRegion`
 
@@ -783,6 +798,7 @@ typedef struct LnvGpuTextureRegion {
     uint32_t mip;
     uint32_t x, y;
     uint32_t width, height;   /* 0, 0 = the whole mip level */
+    uint32_t layer;           /* RFC-0005: array layer; 0 for 2D textures */
 } LnvGpuTextureRegion;
 ```
 
@@ -895,6 +911,7 @@ typedef uint32_t LnvGpuBindingKind;
 #define LNV_GPU_BINDING_UNIFORM_BUFFER 1u
 #define LNV_GPU_BINDING_TEXTURE 2u
 #define LNV_GPU_BINDING_SAMPLER 3u
+#define LNV_GPU_BINDING_TEXTURE_ARRAY 4u   /* RFC-0005: HLSL Texture2DArray (shares LNV_GPU_MAX_TEXTURE_SLOTS) */
 ```
 
 ```c
