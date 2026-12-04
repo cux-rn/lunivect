@@ -119,8 +119,11 @@ T2-POC-3、T2-AND-02（独立）
 - **依赖**：T2-DEP-01 · **尺寸**：M
 
 #### T2-TEXT-01 Text 模块核心
-- **范围**：`include/lunivect/text.h`、`src/text/`、`tests/text/`、`tests/fuzz/`
-- **交付**：§1 管线 ①–⑧；字体集合与匹配（§3，按语言标签选择汉字字形）；系统字体发现与回退（Windows DirectWrite、Linux fontconfig；平台 API，不是入库依赖）；灰度光栅化与 1/4 px 亚像素定位（§4）；段落排版 API（§5）；缓存（§8）
+- **范围**：`include/lunivect/text.h`、`src/text/`、`tests/text/`、`tests/fuzz/`；`third_party/CMakeLists.txt` 中 `lnv_harfbuzz` 的编译选项
+- **交付**：§1 管线 ①–⑧；字体集合与匹配（§3，按语言标签选择汉字字形）；系统字体发现与回退（Windows DirectWrite、Linux fontconfig；平台 API，不是入库依赖）；灰度光栅化与 1/4 px 亚像素定位（§4）；段落排版 API（§5）；缓存（§8）。另外实现 ADR-0005 补充决策中的三项：
+  - HarfBuzz 精简配置与 `/O1` 的整形耗时对比（决策 6）；
+  - Windows 上泰文等 SA 段落用 DirectWrite 分词（决策 7）；
+  - 回退缓存（决策 11）。
 - **验收**：§9 测试集中除 IME 与彩色 Emoji 以外的各项：GraphemeBreakTest 全部通过；LineBreakTest 通过率写入报告；汉字统一 Golden；双向光标与选择测试；回退链耗尽时绘制 `.notdef` 并产生缺字报告；`fuzz_font`
 - **依赖**：T2-RFC-02 · **尺寸**：L
 
