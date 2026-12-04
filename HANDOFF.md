@@ -19,6 +19,30 @@ PR #36 的 CI 全绿、也带了标签，却没有合并：CI 结束 4 秒后，
 
 ---
 
+## 2026-12-04 · Claude · KI-035 的跳过改为显式开启（`LNV_TEST_VK_PRESENT_OPTIONAL`）
+
+状态：implemented：只改了 Windows 专用的测试代码；四种情况本机都核对过（见下），等 PR 的 CI。
+
+### 做了什么
+- `tests/gpu/test_vulkan.c`：PR #32 的做法是线程桌面不是 `Default` 就自动跳过 `gpu.vulkan.swapchain`。现在改为只有设了 `LNV_TEST_VK_PRESENT_OPTIONAL=1` 才跳过；没设时打印一行说明，然后照常运行。
+- `tests/gpu/render_fx.h`、`docs/architecture/12-build-test-release.md` §1.4：写明这个变量，以及显式跳过的约定：能力缺失默认算失败，CI 不设 `*_OPTIONAL`。
+- `KNOWN_ISSUES.md`：在 KI-035 里补上修订原因。
+
+### 为什么
+- 其他跳过（`LNV_TEST_VK_OPTIONAL`、`LNV_TEST_PLATFORM_OPTIONAL`）都要显式开启，自动跳过不符合这个约定。
+- CI 不显示通过的测试的输出，日志里看不到有没有跳过。PR #32 合并前后，Windows 四个任务 `gpu.vulkan` 的耗时一样（1.0–7.3 秒），只能间接说明没有跳过。改成显式开启后，runner 的桌面名如果变了，CI 会失败，而不是悄悄丢掉交换链的覆盖。
+
+### 验证（本机 `win-msvc-release`，lavapipe）
+- `Default` 桌面，不设变量：通过。
+- `Default` 桌面，设了变量：通过（不跳过）。
+- 用 `CreateDesktop` 新建的桌面，不设变量：打印说明，然后在 present/acquire 处失败（`-11`），这是预期结果。
+- 新建的桌面，设了变量：打印 SKIP，通过。
+
+### 下一步
+- Neon 的环境需要设 `LNV_TEST_VK_PRESENT_OPTIONAL=1`（例如在 `out\neon\build.bat` 里设），否则本机的 `gpu.vulkan` 会失败。
+
+---
+
 ## 2026-12-04 · Neon · T2-GPU-01 第二步：2D 纹理数组与 GPU 计时（RFC-0005，PR #34 与 PR #35）
 
 状态：
