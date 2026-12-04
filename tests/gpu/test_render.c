@@ -8,6 +8,7 @@
 #include "shaders/generated/basic.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void t_clear(LnvGpuBackend backend)
@@ -634,6 +635,133 @@ static void t_texture_array(LnvGpuBackend backend)
     render_fx_destroy(&f, __LINE__);
 }
 
+/* RFC-0005: GPU timestamps and scopes on real backends (WARP and lavapipe). */
+static void t_timing(LnvGpuBackend backend)
+{
+    RenderFx f;
+    LnvGpuCaps caps;
+    LnvGpuFrameInfo info;
+    LnvGpuFrameTiming ft;
+    LnvGpuTimingScope scopes[8];
+    LnvGpuCommandBuffer *cmd;
+    LnvGpuTransient vt;
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp;
+    Params p;
+    uint32_t i;
+    LNV_REQUIRE(render_fx_init(&f, backend));
+    lnv_gpu_device_caps(f.dev, &caps);
+    if (!caps.timestamp_queries) {
+        const char *opt = getenv("LNV_TEST_TIMESTAMPS_OPTIONAL");
+        /* Per RFC-0005: verify LNV_ERR_UNSUPPORTED on devices without timestamp queries, then
+         * fail unless LNV_TEST_TIMESTAMPS_OPTIONAL=1 explicitly allows skipping. */
+        LNV_CHECK_EQ_INT(lnv_gpu_set_timing(f.dev, true), LNV_ERR_UNSUPPORTED);
+        if (opt != NULL && strcmp(opt, "1") == 0) {
+            printf("  SKIP gpu.%s.timing (RFC-0005, LNV_TEST_TIMESTAMPS_OPTIONAL=1): timestamp_queries is false\n",
+                   lnv_gpu_backend_name(backend));
+        } else {
+            lnv_test_failf(__FILE__, __LINE__,
+                           "timestamp_queries is false; set LNV_TEST_TIMESTAMPS_OPTIONAL=1 on devices without timestamp queries");
+        }
+        render_fx_destroy(&f, __LINE__);
+        return;
+    }
+
+    LNV_CHECK_OK(lnv_gpu_set_timing(f.dev, true));
+
+    /* Frame 1: outer scope containing an empty inner scope and a heavy 1000-draw inner scope. */
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, &info) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6 * sizeof(Vtx), 16, &vt) == LNV_OK);
+    render_quad((Vtx *)vt.data, -1.0f, -1.0f, 1.0f, 1.0f);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+    lnv_gpu_cmd_begin_timing(cmd, "frame_outer");
+
+    lnv_gpu_cmd_begin_timing(cmd, "empty_scope");
+    lnv_gpu_cmd_end_timing(cmd);
+
+    lnv_gpu_cmd_begin_timing(cmd, "heavy_1000_draws");
+    memset(&att, 0, sizeof(att));
+    att.texture = f.rt;
+    att.load = LNV_GPU_LOAD_CLEAR;
+    att.store = LNV_GPU_STORE_STORE;
+    att.clear[3] = 1.0f;
+    rp.color = &att;
+    rp.color_count = 1;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_set_pipeline(cmd, f.color);
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
+    memset(&p, 0, sizeof(p));
+    p.color[0] = 0.25f;
+    p.color[1] = 0.75f;
+    p.color[2] = 0.5f;
+    p.color[3] = 1.0f;
+    lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &p, sizeof(p));
+    for (i = 0; i < 1000u; ++i) {
+        lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+    }
+    lnv_gpu_cmd_end_render_pass(cmd);
+    lnv_gpu_cmd_end_timing(cmd);
+
+    lnv_gpu_cmd_end_timing(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_REQUIRE(lnv_gpu_wait_idle(f.dev) == LNV_OK);
+
+    LNV_CHECK_OK(lnv_gpu_frame_timing(f.dev, info.frame, &ft, scopes, 8));
+    printf("  timing: gpu_ns=%llu empty=%llu heavy=%llu\n", (unsigned long long)ft.gpu_ns,
+           (unsigned long long)(scopes[1].end_ns - scopes[1].begin_ns),
+           (unsigned long long)(scopes[2].end_ns - scopes[2].begin_ns));
+    LNV_CHECK_EQ_U64(ft.frame, info.frame);
+    LNV_CHECK(ft.gpu_ns > 0);
+    LNV_CHECK_EQ_U64(ft.scope_count, 3);
+    LNV_CHECK_EQ_U64(ft.dropped_scopes, 0);
+    LNV_CHECK(strcmp(scopes[0].label, "frame_outer") == 0 && scopes[0].depth == 0);
+    LNV_CHECK(strcmp(scopes[1].label, "empty_scope") == 0 && scopes[1].depth == 1);
+    LNV_CHECK(strcmp(scopes[2].label, "heavy_1000_draws") == 0 && scopes[2].depth == 1);
+    for (i = 0; i < 3; ++i) {
+        LNV_CHECK(scopes[i].begin_ns <= scopes[i].end_ns);
+        LNV_CHECK(scopes[i].end_ns <= ft.gpu_ns);
+    }
+    LNV_CHECK(scopes[0].begin_ns <= scopes[1].begin_ns && scopes[1].end_ns <= scopes[2].begin_ns &&
+              scopes[2].end_ns <= scopes[0].end_ns);
+    LNV_CHECK((scopes[2].end_ns - scopes[2].begin_ns) > (scopes[1].end_ns - scopes[1].begin_ns));
+
+    /* Frame 2: empty frame (0 executes) -> LNV_OK with gpu_ns = 0, scope_count = 0. */
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, &info) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_REQUIRE(lnv_gpu_wait_idle(f.dev) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_frame_timing(f.dev, info.frame, &ft, scopes, 8));
+    LNV_CHECK_EQ_U64(ft.frame, info.frame);
+    LNV_CHECK_EQ_U64(ft.gpu_ns, 0);
+    LNV_CHECK_EQ_U64(ft.scope_count, 0);
+    LNV_CHECK_EQ_U64(ft.dropped_scopes, 0);
+
+    /* Device loss + recovery recreates timing queries and continues measuring. */
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+    LNV_CHECK_EQ_INT(lnv_gpu_frame_timing(f.dev, info.frame, &ft, NULL, 0), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, &info) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6 * sizeof(Vtx), 16, &vt) == LNV_OK);
+    render_quad((Vtx *)vt.data, -1.0f, -1.0f, 1.0f, 1.0f);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+    lnv_gpu_cmd_begin_timing(cmd, "after_recover");
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_set_pipeline(cmd, f.color);
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
+    lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &p, sizeof(p));
+    for (i = 0; i < 64u; ++i) lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    lnv_gpu_cmd_end_timing(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_REQUIRE(lnv_gpu_wait_idle(f.dev) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_frame_timing(f.dev, info.frame, &ft, scopes, 8));
+    LNV_CHECK(ft.gpu_ns > 0 && ft.scope_count == 1 && strcmp(scopes[0].label, "after_recover") == 0);
+    LNV_CHECK(scopes[0].begin_ns <= scopes[0].end_ns && scopes[0].end_ns <= ft.gpu_ns);
+
+    render_fx_destroy(&f, __LINE__);
+}
+
 #define RENDER_TESTS(X) \
     X(clear)            \
     X(uniform_quad)     \
@@ -642,7 +770,8 @@ static void t_texture_array(LnvGpuBackend backend)
     X(gpu_uniforms_and_copies) \
     X(frames)           \
     X(cull_winding)     \
-    X(texture_array)
+    X(texture_array)    \
+    X(timing)
 
 #if defined(LNV_TEST_D3D11)
 #  define D3D11_WRAP(name) static void d3d11_##name(void) { t_##name(LNV_GPU_BACKEND_D3D11); }

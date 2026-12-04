@@ -65,6 +65,7 @@ void lnv_gpu_device_release_natives_(LnvGpuDevice *dev)
     lnv_gpu_release_table_(dev, &dev->samplers, LNV_GPU_OBJECT_SAMPLER);
     lnv_gpu_release_table_(dev, &dev->textures, LNV_GPU_OBJECT_TEXTURE);   /* imported ones: Lunivect's wrapper */
     lnv_gpu_release_table_(dev, &dev->buffers, LNV_GPU_OBJECT_BUFFER);
+    lnv_gpu_timing_release_(dev);
     if (dev->be->device_release != NULL) dev->be->device_release(dev->be_self);
     dev->released = true;
 }
@@ -245,17 +246,22 @@ LnvResult lnv_gpu_device_rebuild_(LnvGpuDevice *dev, const void *import, const c
     if (caps.max_texture_2d > LNV_GPU_TEXTURE_SIZE_LIMIT) caps.max_texture_2d = LNV_GPU_TEXTURE_SIZE_LIMIT;
     caps.backend = dev->be->kind;
     if (dev->be->swapchain_create == NULL) caps.present_modes = 0;
+    if (dev->be->timing_create == NULL) caps.timestamp_queries = false;
 
     dev->released = false;   /* from here on, failures release what was recreated */
     lnv_gpu_backend_begin_(dev);
     r = lnv_gpu_recreate_objects_(dev, &kind);
+    if (r == LNV_OK) {
+        dev->caps = caps;
+        r = lnv_gpu_timing_recreate_(dev);
+        if (r != LNV_OK) kind = "timing queries";
+    }
     if (r != LNV_OK) {
         (void)lnv_gpu_backend_result_(dev, r, fn);
         lnv_gpu_device_release_natives_(dev);
         return lnv_gpu_fail_(dev, r, "%s: recreating a %s on the new device failed: %s", fn, kind,
                              lnv_context_last_error(dev->ctx));
     }
-    dev->caps = caps;
     dev->lost = false;
     dev->completed = dev->last_ended;
     dev->host_completed = dev->last_ended;

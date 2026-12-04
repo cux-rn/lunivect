@@ -185,6 +185,11 @@ typedef struct LnvD3DSavedState_ {
     ID3D11DepthStencilView *dsv;
 } LnvD3DSavedState_;
 
+typedef struct LnvD3DTimingSlot_ {
+    ID3D11Query *disjoint;
+    ID3D11Query **ts;
+} LnvD3DTimingSlot_;
+
 typedef struct LnvD3D11_ {
     LnvContext *ctx;
     const LnvAllocator *allocator;
@@ -205,6 +210,9 @@ typedef struct LnvD3D11_ {
     ID3D11Query *free_query[LNV_D3D_MAX_PENDING_FRAMES];
     uint32_t free_count;
     uint64_t completed;
+    /* GPU timing (RFC-0005) */
+    LnvD3DTimingSlot_ timing[LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    uint32_t timing_count;
     /* execution state (valid during execute) */
     const LnvD3DPipeline_ *pipeline;
     LnvD3DBuffer_ *vb[LNV_GPU_MAX_VERTEX_BUFFERS];
@@ -307,6 +315,17 @@ static void lnv_d3d_release_device_(LnvD3D11_ *d)
     for (i = 0; i < d->free_count; ++i) LNV_D3D_RELEASE(d->free_query[i]);
     d->pending_head = d->pending_count = d->free_count = 0;
     if (d->context != NULL && !d->imported) LNV_COM0(d->context, ClearState);
+    for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
+        LnvD3DTimingSlot_ *tslot = &d->timing[i];
+        if (tslot->ts != NULL) {
+            uint32_t j;
+            for (j = 0; j < d->timing_count; ++j) LNV_D3D_RELEASE(tslot->ts[j]);
+            lnv_free(d->allocator, tslot->ts, (size_t)d->timing_count * sizeof(ID3D11Query *), LNV_ALIGNOF(ID3D11Query *));
+            tslot->ts = NULL;
+        }
+        LNV_D3D_RELEASE(tslot->disjoint);
+    }
+    d->timing_count = 0;
     LNV_D3D_RELEASE(d->no_depth);
     LNV_D3D_RELEASE(d->factory);
     LNV_D3D_RELEASE(d->context1);
@@ -1305,7 +1324,6 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
     const LnvGpuCmd *pass = NULL;
     LnvResult r = LNV_OK;
     size_t i;
-    LNV_UNUSED(frame);
     if (count == 0) return LNV_OK;
     if (d->preserve_state) lnv_d3d_save_state_(d);
     /* Our cache must describe what is really bound: on an imported context the host changed it. */
@@ -1454,6 +1472,13 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             break;
         }
         case LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER: r = lnv_d3d_copy_to_readback_(d, c); break;
+        case LNV_GPU_CMD_TIMESTAMP: {
+            LnvD3DTimingSlot_ *slot = &d->timing[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+            if (slot->ts != NULL && c->u.timestamp.index < d->timing_count && slot->ts[c->u.timestamp.index] != NULL) {
+                LNV_COM(d->context, End, (ID3D11Asynchronous *)slot->ts[c->u.timestamp.index]);
+            }
+            break;
+        }
         default: break;
         }
     }
@@ -1688,6 +1713,115 @@ static LnvResult lnv_d3d_swapchain_present(void *self, LnvGpuNative n)
     return lnv_d3d_result_(d, hr, "Present");
 }
 
+/* ==== GPU timing (RFC-0005) ================================================================================ */
+
+static void lnv_d3d_timing_destroy(void *self)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    uint32_t i, j;
+    for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
+        LnvD3DTimingSlot_ *slot = &d->timing[i];
+        if (slot->ts != NULL) {
+            for (j = 0; j < d->timing_count; ++j) LNV_D3D_RELEASE(slot->ts[j]);
+            lnv_free(d->allocator, slot->ts, (size_t)d->timing_count * sizeof(ID3D11Query *), LNV_ALIGNOF(ID3D11Query *));
+            slot->ts = NULL;
+        }
+        LNV_D3D_RELEASE(slot->disjoint);
+    }
+    d->timing_count = 0;
+}
+
+static LnvResult lnv_d3d_timing_create(void *self, uint32_t count)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    D3D11_QUERY_DESC qd;
+    uint32_t i, j;
+    HRESULT hr;
+    lnv_d3d_timing_destroy(self);
+    if (count == 0) return LNV_OK;
+    d->timing_count = count;
+    for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
+        LnvD3DTimingSlot_ *slot = &d->timing[i];
+        qd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+        qd.MiscFlags = 0;
+        hr = LNV_COM(d->device, CreateQuery, &qd, &slot->disjoint);
+        if (FAILED(hr)) {
+            lnv_d3d_timing_destroy(self);
+            return lnv_d3d_result_(d, hr, "CreateQuery (TIMESTAMP_DISJOINT)");
+        }
+        slot->ts = (ID3D11Query **)lnv_alloc_array(d->allocator, count, sizeof(ID3D11Query *), LNV_ALIGNOF(ID3D11Query *));
+        if (slot->ts == NULL) {
+            lnv_d3d_timing_destroy(self);
+            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: out of memory");
+        }
+        memset(slot->ts, 0, (size_t)count * sizeof(ID3D11Query *));
+        qd.Query = D3D11_QUERY_TIMESTAMP;
+        qd.MiscFlags = 0;
+        for (j = 0; j < count; ++j) {
+            hr = LNV_COM(d->device, CreateQuery, &qd, &slot->ts[j]);
+            if (FAILED(hr)) {
+                lnv_d3d_timing_destroy(self);
+                return lnv_d3d_result_(d, hr, "CreateQuery (TIMESTAMP)");
+            }
+        }
+    }
+    return LNV_OK;
+}
+
+static LnvResult lnv_d3d_timing_begin_frame(void *self, uint64_t frame)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    LnvD3DTimingSlot_ *slot = &d->timing[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    if (slot->disjoint == NULL || slot->ts == NULL || d->timing_count < 2u) return LNV_OK;
+    LNV_COM(d->context, Begin, (ID3D11Asynchronous *)slot->disjoint);
+    LNV_COM(d->context, End, (ID3D11Asynchronous *)slot->ts[0]);
+    return LNV_OK;
+}
+
+static LnvResult lnv_d3d_timing_end_frame(void *self, uint64_t frame)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    LnvD3DTimingSlot_ *slot = &d->timing[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    if (slot->disjoint == NULL || slot->ts == NULL || d->timing_count < 2u) return LNV_OK;
+    LNV_COM(d->context, End, (ID3D11Asynchronous *)slot->ts[1]);
+    LNV_COM(d->context, End, (ID3D11Asynchronous *)slot->disjoint);
+    return LNV_OK;
+}
+
+static LnvResult lnv_d3d_timing_read(void *self, uint64_t frame, uint64_t *out_ns, uint32_t count, bool *out_valid)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    LnvD3DTimingSlot_ *slot = &d->timing[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
+    UINT64 raw[LNV_GPU_MAX_TIMESTAMPS];
+    uint32_t i;
+    HRESULT hr;
+    *out_valid = false;
+    if (slot->disjoint == NULL || slot->ts == NULL || count == 0 || count > d->timing_count ||
+        count > LNV_GPU_MAX_TIMESTAMPS) {
+        return LNV_OK;
+    }
+    memset(&dj, 0, sizeof(dj));
+    hr = LNV_COM(d->context, GetData, (ID3D11Asynchronous *)slot->disjoint, &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (FAILED(hr)) return lnv_d3d_result_(d, hr, "GetData (TIMESTAMP_DISJOINT)");
+    if (hr != S_OK || dj.Disjoint || dj.Frequency == 0) return LNV_OK;
+    for (i = 0; i < count; ++i) {
+        raw[i] = 0;
+        hr = LNV_COM(d->context, GetData, (ID3D11Asynchronous *)slot->ts[i], &raw[i], sizeof(raw[i]),
+                     D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if (FAILED(hr)) return lnv_d3d_result_(d, hr, "GetData (TIMESTAMP)");
+        if (hr != S_OK) return LNV_OK;
+    }
+    for (i = 0; i < count; ++i) {
+        uint64_t delta = raw[i] >= raw[0] ? (uint64_t)(raw[i] - raw[0]) : 0u;
+        uint64_t sec = delta / dj.Frequency;
+        uint64_t rem = delta % dj.Frequency;
+        out_ns[i] = sec * 1000000000ull + (uint64_t)((double)rem * 1e9 / (double)dj.Frequency + 0.5);
+    }
+    *out_valid = true;
+    return LNV_OK;
+}
+
 /* ==== Interface and creation ============================================================================= */
 
 static void lnv_d3d_device_release(void *self);
@@ -1725,6 +1859,11 @@ static const LnvGpuBackendInterface lnv_d3d_iface_ = {
     lnv_d3d_device_release,
     lnv_d3d_device_recreate,
     lnv_d3d_swapchain_wait,
+    lnv_d3d_timing_create,
+    lnv_d3d_timing_destroy,
+    lnv_d3d_timing_begin_frame,
+    lnv_d3d_timing_end_frame,
+    lnv_d3d_timing_read,
 };
 
 static LnvD3D11_ *lnv_d3d_new_(LnvContext *ctx)
