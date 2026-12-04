@@ -1912,6 +1912,7 @@ static void test_timing_steady_state_no_allocations(void)
     fx_destroy(&f);
     lnv_tracking_allocator_stats(&tracking, &after);
     LNV_CHECK_EQ_U64(after.live_bytes, 0);
+    lnv_tracking_allocator_destroy(&tracking);
 }
 
 LNV_TEST_SUITE(gpu_frames) = {

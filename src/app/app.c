@@ -544,6 +544,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     if (r == LNV_OK) r = lnv_gpu_device_create(ctx, desc->gpu, &app->device);
     if (r == LNV_OK) {
         LnvGpuCaps gcaps;
+        memset(&gcaps, 0, sizeof(gcaps));
         lnv_gpu_device_caps(app->device, &gcaps);
         if (gcaps.timestamp_queries && lnv_gpu_set_timing(app->device, true) == LNV_OK) {
             app->timing_enabled = true;
