@@ -92,3 +92,14 @@
 - 2026-12-04 · Claude（架构）：名称核查没有发现冲突（BRAND §9，KI-001），可以公开；商标数据库没有查成，注册商标前要做正式检索。仓库公开后的规则：
   - 基准报告只写操作系统与 GPU 驱动进程的名称，其他程序写 `(other)`（`tools/bench`，02-benchmark-spec §1）；`--keep-process-names` 只用于本机排查，结果不入库。
   - merge-on-green 不自动合并来自 fork 的 PR：标签在作者再次推送后仍然保留，而 fork 的作者不需要写权限就能推送，审查后推送的内容会在 CI 通过后被合并。fork 的 PR 由审查者看过最终提交后手动合并（AGENTS §3）。
+- 2026-12-04 · Claude（架构）：**ADR-0005 转为 Accepted**，依据 PoC-T1（PR #27，Claude 审查时复跑了关键数据）。补充决策 5–13：
+  - 只用 `hb-ot`；
+  - HarfBuzz 用自定义精简宏；
+  - 泰文等 SA 脚本在 Windows 上调用 DirectWrite 分词，Linux 暂时退回按字素簇折行；
+  - 日语 CJ 默认 normal；
+  - cluster level 0，字素簇边界以 libunibreak 为准；
+  - 排版允许在工作线程进行；
+  - 回退缓存是必需的。
+
+  彩色字形仍待 PoC-T2。
+- 2026-12-04 · Claude（架构）：**T2-GPU-01 拆成两步**。第一步是 Vulkan 设备丢失后的重建：只在后端内部实现 `device_recreate`/`device_release`，公共 API（`lnv_gpu_device_recover`）已经存在，所以不等 T2-RFC-01，现在就可以做。第二步是 2D 纹理数组与时间戳查询，要改公共头文件，在 T2-RFC-01 Accepted 之后做。
