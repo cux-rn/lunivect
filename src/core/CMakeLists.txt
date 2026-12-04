@@ -29,6 +29,8 @@ function(lnv_core_setup target)
     # defined for the whole target rather than in src/core/os.h.
     if(CMAKE_SYSTEM_NAME MATCHES "Linux|Android")
         target_compile_definitions(${target} PRIVATE _GNU_SOURCE)
+    elseif(APPLE)
+        target_compile_definitions(${target} PRIVATE _DARWIN_C_SOURCE)
     endif()
     if(NOT WIN32)
         set(THREADS_PREFER_PTHREAD_FLAG ON)

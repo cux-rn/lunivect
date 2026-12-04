@@ -503,7 +503,7 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
 {
     SDL_WindowFlags flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     LnvSdlWindow_ *sw;
-    SDL_PropertiesID props;
+    SDL_PropertiesID props = 0;
     float f;
     int pw = 0, ph = 0;
     if (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) flags |= SDL_WINDOW_RESIZABLE;
@@ -523,16 +523,18 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
     /* The window was created with the size in window coordinates; make it the size in DIP. */
     f = lnv_sdl_coords_per_dip_(sw->win);
     if (f != 1.0f) (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
-    props = SDL_GetWindowProperties(sw->win);
 #if defined(_WIN32)
+    props = SDL_GetWindowProperties(sw->win);
     w->surface.kind = LNV_NATIVE_SURFACE_WIN32;
     w->surface.window = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
 #elif defined(__APPLE__)
+    LNV_UNUSED(props);
     sw->metal_view = SDL_Metal_CreateView(sw->win);
     w->surface.kind = LNV_NATIVE_SURFACE_COCOA;
     w->surface.window = sw->metal_view;
     w->surface.layer = sw->metal_view != NULL ? SDL_Metal_GetLayer(sw->metal_view) : NULL;
 #else
+    props = SDL_GetWindowProperties(sw->win);
     if (strcmp(SDL_GetCurrentVideoDriver(), "wayland") == 0) {
         w->surface.kind = LNV_NATIVE_SURFACE_WAYLAND;
         w->surface.display = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL);

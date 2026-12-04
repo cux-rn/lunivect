@@ -8,6 +8,11 @@ project(Lunivect
     HOMEPAGE_URL "https://github.com/cux-rn/lunivect"
     LANGUAGES C CXX)
 
+# Objective-C is used only on Apple platforms (ADR-0012: src/gpu/metal/ and Apple Metal tests).
+if(APPLE)
+    enable_language(OBJC)
+endif()
+
 if(PROJECT_IS_TOP_LEVEL)
     set(_lnv_dev ON)
 else()

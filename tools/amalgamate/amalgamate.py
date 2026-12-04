@@ -47,7 +47,13 @@ BACKENDS = [
 INCLUDE_DIRS = ["include"]
 # Core needs POSIX/GNU declarations under strict -std=c17; the source tree's CMake defines this for
 # the whole target, so the generated sources define it before their first system header.
-PRELUDE = "#if (defined(__linux__) || defined(__ANDROID__)) && !defined(_GNU_SOURCE)\n#  define _GNU_SOURCE 1\n#endif\n"
+PRELUDE = (
+    "#if (defined(__linux__) || defined(__ANDROID__)) && !defined(_GNU_SOURCE)\n"
+    "#  define _GNU_SOURCE 1\n"
+    "#elif defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)\n"
+    "#  define _DARWIN_C_SOURCE 1\n"
+    "#endif\n"
+)
 QUOTE_INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"')
 
 
