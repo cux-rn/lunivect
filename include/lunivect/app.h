@@ -132,8 +132,9 @@ LNV_API void lnv_app_counters(const LnvApp *app, LnvAppCounters *out_counters);
 
 #define LNV_FRAME_STATS_LIVE_RESIZE 0x1u
 
-/* Times are lnv_time_now_ns. GPU time and the time the image actually appeared are not measured
- * in Phase 1 (they need timestamp queries and present statistics; docs/status/feature-matrix.md). */
+/* Times are lnv_time_now_ns, except gpu_time_ns which is a GPU duration from lnv_gpu_frame_timing
+ * (RFC-0005; -1 when not measured yet or unsupported). The time the image actually appeared is not
+ * measured yet (needs present statistics; docs/status/feature-matrix.md). */
 typedef struct LnvFrameStats {
     uint32_t window_id;
     uint32_t flags;                     /* LNV_FRAME_STATS_* */
@@ -145,6 +146,7 @@ typedef struct LnvFrameStats {
     int64_t t_submit_end_ns;
     int64_t t_present_end_ns;           /* lnv_gpu_swapchain_present returned (not when the image appeared) */
     int64_t t_present_predicted_ns;     /* LnvAppFrame::present_time_ns */
+    int64_t gpu_time_ns;                /* -1 = not measured (yet) (RFC-0005) */
 } LnvFrameStats;
 
 /**

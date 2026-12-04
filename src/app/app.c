@@ -58,7 +58,9 @@ struct LnvApp {
     int64_t refresh_ns;
     LnvAppCounters counters;
     LnvFrameStats *stats;
+    uint64_t *stats_gpu_frame;    /* GPU frame number while gpu_time_ns is pending; 0 = resolved */
     uint32_t stats_cap, stats_head, stats_count;
+    bool timing_enabled;
 };
 
 static LnvResult lnv_app_enter_(const LnvApp *app, const char *fn)
@@ -212,12 +214,34 @@ static void lnv_app_recover_(LnvApp *app)
 
 /* ==== Rendering ================================================================================== */
 
-static void lnv_app_record_stats_(LnvApp *app, const LnvFrameStats *st)
+static void lnv_app_record_stats_(LnvApp *app, const LnvFrameStats *st, uint64_t gpu_frame)
 {
     if (app->stats_cap == 0) return;
     app->stats[app->stats_head] = *st;
+    app->stats_gpu_frame[app->stats_head] = app->timing_enabled ? gpu_frame : 0u;
     app->stats_head = (app->stats_head + 1u) % app->stats_cap;
     if (app->stats_count < app->stats_cap) app->stats_count++;
+}
+
+/* Fill gpu_time_ns for frames that completed before the latest begin_frame (RFC-0005). */
+static void lnv_app_collect_gpu_times_(LnvApp *app)
+{
+    uint32_t i;
+    if (!app->timing_enabled || app->stats_count == 0 || app->stats_cap == 0) return;
+    for (i = 0; i < app->stats_count; ++i) {
+        uint32_t idx = (app->stats_head + app->stats_cap - 1u - i) % app->stats_cap;
+        uint64_t gf = app->stats_gpu_frame[idx];
+        LnvGpuFrameTiming ft;
+        LnvResult r;
+        if (gf == 0u) break;
+        r = lnv_gpu_frame_timing(app->device, gf, &ft, NULL, 0);
+        if (r == LNV_OK) {
+            app->stats[idx].gpu_time_ns = ft.gpu_ns > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)ft.gpu_ns;
+            app->stats_gpu_frame[idx] = 0u;
+        } else if (r != LNV_ERR_BUSY) {
+            app->stats_gpu_frame[idx] = 0u;
+        }
+    }
 }
 
 /* One GPU frame for one window. Returns the first error (LNV_ERR_DEVICE_LOST among them). */
@@ -226,6 +250,7 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
     int32_t pw = 0, ph = 0;
     LnvGpuTexture target;
     LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuFrameInfo finfo;
     LnvAppFrame fr;
     LnvFrameStats st;
     LnvResult r, r2;
@@ -237,10 +262,13 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
     }
     r = lnv_gpu_swapchain_resize(w->sc, (uint32_t)pw, (uint32_t)ph);   /* no-op when unchanged */
     if (r != LNV_OK) return r;
-    r = lnv_gpu_begin_frame(app->device, NULL);
+    memset(&finfo, 0, sizeof(finfo));
+    r = lnv_gpu_begin_frame(app->device, &finfo);
     if (r != LNV_OK) return r;
+    lnv_app_collect_gpu_times_(app);
     app->in_frame = true;
     memset(&st, 0, sizeof(st));
+    st.gpu_time_ns = -1;
     r = lnv_gpu_swapchain_acquire(w->sc, &target);
     if (r == LNV_OK) {
         acquired = true;
@@ -295,7 +323,7 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
         if (acquired && r == LNV_OK) {
             app->counters.frames++;
             if (live) app->counters.live_resize_frames++;
-            lnv_app_record_stats_(app, &st);
+            lnv_app_record_stats_(app, &st, finfo.frame);
         }
     }
     return r;
@@ -324,6 +352,7 @@ static void lnv_window_free_(LnvWindow *w)
         /* Release the native swapchain before its window: Vulkan surfaces must not outlive it. */
         if (!lnv_gpu_device_is_lost(app->device) && lnv_gpu_wait_idle(app->device) == LNV_OK &&
             lnv_gpu_begin_frame(app->device, NULL) == LNV_OK) {
+            lnv_app_collect_gpu_times_(app);
             (void)lnv_gpu_end_frame(app->device);
         }
     }
@@ -489,7 +518,15 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     app->stats_cap = desc->frame_stats_capacity != 0 ? desc->frame_stats_capacity : LNV_APP_STATS_DEFAULT;
     app->stats = (LnvFrameStats *)lnv_alloc_array(app->allocator, app->stats_cap, sizeof(LnvFrameStats),
                                                   LNV_ALIGNOF(LnvFrameStats));
-    if (app->stats == NULL) {
+    app->stats_gpu_frame = (uint64_t *)lnv_alloc_array(app->allocator, app->stats_cap, sizeof(uint64_t),
+                                                       LNV_ALIGNOF(uint64_t));
+    if (app->stats == NULL || app->stats_gpu_frame == NULL) {
+        if (app->stats_gpu_frame != NULL) {
+            lnv_free(app->allocator, app->stats_gpu_frame, (size_t)app->stats_cap * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
+        }
+        if (app->stats != NULL) {
+            lnv_free(app->allocator, app->stats, (size_t)app->stats_cap * sizeof(LnvFrameStats), LNV_ALIGNOF(LnvFrameStats));
+        }
         lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
         return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory (%u frame statistics)", fn,
                                 (unsigned)desc->frame_stats_capacity);
@@ -505,10 +542,18 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
         }
     }
     if (r == LNV_OK) r = lnv_gpu_device_create(ctx, desc->gpu, &app->device);
+    if (r == LNV_OK) {
+        LnvGpuCaps gcaps;
+        lnv_gpu_device_caps(app->device, &gcaps);
+        if (gcaps.timestamp_queries && lnv_gpu_set_timing(app->device, true) == LNV_OK) {
+            app->timing_enabled = true;
+        }
+    }
     if (r == LNV_OK) r = lnv_platform_set_live_resize_callback(app->platform, lnv_app_live_resize_, app);
     if (r != LNV_OK) {
         lnv_gpu_device_destroy(app->device);
         lnv_platform_destroy(app->platform);
+        lnv_free(app->allocator, app->stats_gpu_frame, (size_t)app->stats_cap * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
         lnv_free(app->allocator, app->stats, (size_t)app->stats_cap * sizeof(LnvFrameStats), LNV_ALIGNOF(LnvFrameStats));
         lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
         return r;
@@ -541,6 +586,7 @@ void lnv_app_destroy(LnvApp *app)
     }
     lnv_gpu_device_destroy(app->device);
     lnv_platform_destroy(app->platform);
+    lnv_free(app->allocator, app->stats_gpu_frame, (size_t)app->stats_cap * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
     lnv_free(app->allocator, app->stats, (size_t)app->stats_cap * sizeof(LnvFrameStats), LNV_ALIGNOF(LnvFrameStats));
     lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
     lnv_context_object_destroyed(ctx);
@@ -600,15 +646,15 @@ LnvResult lnv_app_write_frame_stats_csv(const LnvApp *app, const char *path)
     f = lnv_app_open_write_(app, path);
     if (f == NULL) return lnv_context_fail(app->ctx, LNV_ERR_IO, "%s: cannot open '%s' for writing", fn, path);
     ok = fputs("window_id,frame,live_resize,t_wait_end_ns,t_input_ns,t_record_begin_ns,t_record_end_ns,"
-               "t_submit_end_ns,t_present_end_ns,t_present_predicted_ns\n", f) >= 0;
+               "t_submit_end_ns,t_present_end_ns,t_present_predicted_ns,gpu_time_ns\n", f) >= 0;
     first = (app->stats_head + app->stats_cap - app->stats_count) % (app->stats_cap != 0 ? app->stats_cap : 1u);
     for (i = 0; ok && i < app->stats_count; ++i) {
         const LnvFrameStats *s = &app->stats[(first + i) % app->stats_cap];
-        ok = fprintf(f, "%u,%llu,%u,%lld,%lld,%lld,%lld,%lld,%lld,%lld\n", (unsigned)s->window_id,
+        ok = fprintf(f, "%u,%llu,%u,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld\n", (unsigned)s->window_id,
                      (unsigned long long)s->frame_number, (unsigned)((s->flags & LNV_FRAME_STATS_LIVE_RESIZE) != 0),
                      (long long)s->t_wait_end_ns, (long long)s->t_input_ns, (long long)s->t_record_begin_ns,
                      (long long)s->t_record_end_ns, (long long)s->t_submit_end_ns, (long long)s->t_present_end_ns,
-                     (long long)s->t_present_predicted_ns) > 0;
+                     (long long)s->t_present_predicted_ns, (long long)s->gpu_time_ns) > 0;
     }
     if (fclose(f) != 0) ok = false;
     if (!ok) return lnv_context_fail(app->ctx, LNV_ERR_IO, "%s: writing '%s' failed", fn, path);
