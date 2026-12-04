@@ -132,7 +132,39 @@ def git_commit():
     return head.strip() + ("-modified" if dirty and dirty.strip() else "")
 
 
-def top_processes(psutil):
+# Background load belongs in the environment (02-benchmark-spec section 1), but the names of the
+# programs someone runs are personal, and reports are published with the repository. Names of
+# operating-system and GPU-driver processes are kept; everything else is reported as "(other)".
+# --keep-process-names keeps every name, for local investigation only: do not commit such a report.
+SYSTEM_PROCESSES = frozenset(n.lower() for n in (
+    # Windows
+    "System Idle Process", "System", "Registry", "Memory Compression", "Secure System", "smss.exe", "csrss.exe",
+    "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "LsaIso.exe", "svchost.exe", "dwm.exe",
+    "fontdrvhost.exe", "explorer.exe", "sihost.exe", "taskhostw.exe", "RuntimeBroker.exe", "SearchIndexer.exe",
+    "SearchHost.exe", "StartMenuExperienceHost.exe", "ShellExperienceHost.exe", "TextInputHost.exe", "ctfmon.exe",
+    "conhost.exe", "audiodg.exe", "spoolsv.exe", "WmiPrvSE.exe", "MsMpEng.exe", "MpDefenderCoreService.exe",
+    "NisSrv.exe", "SecurityHealthService.exe", "Taskmgr.exe", "dllhost.exe", "WUDFHost.exe", "dasHost.exe",
+    "ApplicationFrameHost.exe", "SystemSettings.exe", "smartscreen.exe", "msedgewebview2.exe", "TiWorker.exe",
+    "TrustedInstaller.exe", "MoUsoCoreWorker.exe", "CompPkgSrv.exe", "WmiApSrv.exe",
+    # GPU drivers
+    "NVDisplay.Container.exe", "nvcontainer.exe", "NVIDIA Web Helper.exe", "igfxEM.exe", "IntelCpHDCPSvc.exe",
+    "atieclxx.exe", "amdfendrsr.exe", "RadeonSoftware.exe",
+    # Linux and macOS
+    "systemd", "systemd-journald", "systemd-udevd", "systemd-logind", "kthreadd", "dbus-daemon", "Xorg", "Xwayland",
+    "gnome-shell", "kwin_x11", "kwin_wayland", "plasmashell", "pipewire", "pulseaudio", "wireplumber",
+    "kernel_task", "WindowServer", "launchd", "mds", "mds_stores", "coreaudiod",
+))
+KERNEL_THREAD_PREFIXES = ("kworker/", "ksoftirqd/", "migration/", "irq/", "rcu_", "kswapd")
+
+
+def process_label(name, keep_names=False):
+    """The name to report for a background process (see SYSTEM_PROCESSES)."""
+    if keep_names or name.lower() in SYSTEM_PROCESSES or name.startswith(KERNEL_THREAD_PREFIXES):
+        return name
+    return "(other)"
+
+
+def top_processes(psutil, keep_names=False):
     # The harness itself (and anything it started) is not background load.
     own = {os.getpid()}
     try:
@@ -153,10 +185,14 @@ def top_processes(psutil):
         except psutil.Error:
             pass
     rows.sort(key=lambda r: (-r[0], r[1]))
-    return [f"{name} {cpu:.1f}%" for cpu, name in rows[:20]]
+    return [f"{process_label(name, keep_names)} {cpu:.1f}%" for cpu, name in rows[:20]]
 
 
-def environment(build, psutil):
+PROCESS_SOURCE = "psutil, 1 s CPU sample; names of programs other than operating-system and GPU-driver processes " \
+                 "are reported as '(other)'"
+
+
+def environment(build, psutil, keep_names=False):
     hw, disp, sw, bld = {}, {}, {}, {}
     win = os.name == "nt"
     if win:
@@ -226,7 +262,10 @@ def environment(build, psutil):
         sw["power_plan"] = nm("not collected on this platform yet")
         sw["on_ac_power"] = nm("not collected on this platform yet")
     sw["gpu_driver"] = val(hw["gpus"]["value"], hw["gpus"]["source"]) if "value" in hw["gpus"] else nm("see hardware.gpus")
-    sw["top_processes"] = val(top_processes(psutil), "psutil, 1 s CPU sample") if psutil else nm("psutil not installed")
+    sw["top_processes"] = (val(top_processes(psutil, keep_names),
+                               "psutil, 1 s CPU sample (all names kept: --keep-process-names)" if keep_names
+                               else PROCESS_SOURCE)
+                           if psutil else nm("psutil not installed"))
     cache = cmake_cache(build)
     commit = git_commit()
     bld["commit"] = val(commit, "git rev-parse HEAD") if commit else nm("not a git checkout")
@@ -533,6 +572,8 @@ def main(argv=None):
     ap.add_argument("--presentmon", type=pathlib.Path)
     ap.add_argument("--hello-quad", type=pathlib.Path, help="override the program path (self-test)")
     ap.add_argument("--baseline", type=pathlib.Path, help="override the baseline path (self-test); 'none' to skip")
+    ap.add_argument("--keep-process-names", action="store_true",
+                    help="report every background process by name (local investigation only; do not commit)")
     a = ap.parse_args(argv)
     try:
         import psutil
@@ -551,7 +592,7 @@ def main(argv=None):
     if str(base_path) != "none" and pathlib.Path(base_path).exists():
         programs.append(Program("baseline-d3d11", pathlib.Path(base_path), r"^baseline: first frame presented", extra))
     try:
-        env = environment(build, psutil)
+        env = environment(build, psutil, a.keep_process_names)
         env["run"] = {"backend": val("D3D11" if os.name == "nt" else "Vulkan", "the platform default of hello-quad (--backend not given)"),
                       "rasterizer": val("software (WARP/lavapipe)" if a.software else "hardware", "--software flag"),
                       "present_mode": val("FIFO", "LnvWindowDesc default"),
