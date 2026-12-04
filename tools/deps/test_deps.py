@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import deps  # noqa: E402
@@ -126,6 +127,29 @@ class VerifyTest(unittest.TestCase):
         self.assertNotIn("\r", text)
         self.assertEqual(text, deps.notices(self.t.root))
 
+    def test_notice_excerpt(self):
+        """A notice in a source file's header comment is taken by line range."""
+        self.t.write("third_party/lib/src/lib.c", b"/*\n * Copyright 2001 Someone\n * Permission granted.\n */\nint x;\n")
+        d = self.t.manifest["dependencies"][0]
+        d["tree_sha256"] = deps.tree_hash(self.t.root / "third_party/lib")
+        d["notice_files"] = ["LICENSE", {"file": "src/lib.c", "lines": [2, 3]}]
+        self.t.save()
+        self.assertEqual(deps.verify(self.t.root), [])
+        text = deps.notices(self.t.root)
+        self.assertIn("--- src/lib.c, lines 2-3 ---\n * Copyright 2001 Someone\n * Permission granted.\n\n", text)
+        self.assertNotIn("int x;", text)
+
+        d["notice_files"] = [{"file": "src/lib.c", "lines": [2, 99]}]
+        self.t.save()
+        self.assertFlags("notice lines [2, 99] are past the end of the file")
+        d["notice_files"] = [{"file": "src/gone.c", "lines": [1, 1]}]
+        self.t.save()
+        self.assertFlags("src/gone.c: notice file of Lib is missing")
+        d["notice_files"] = [{"file": "src/lib.c", "lines": [3, 2]}]
+        self.t.save()
+        with self.assertRaises(deps.DepsError):
+            deps.verify(self.t.root)
+
 
 @unittest.skipUnless(shutil.which("git"), "git not available")
 class ImportTest(unittest.TestCase):
@@ -147,6 +171,9 @@ class ImportTest(unittest.TestCase):
             self.git("add", "-A", cwd=up)
             self.git("commit", "-q", "-m", "v1", cwd=up)
             self.git("tag", "v1.0", cwd=up)
+            # Serve partial clones like GitHub does, so that import takes the filtered path.
+            self.git("config", "uploadpack.allowFilter", "true", cwd=up)
+            self.git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=up)
             commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=up, capture_output=True, text=True).stdout.strip()
 
             t = Tree()
@@ -160,6 +187,20 @@ class ImportTest(unittest.TestCase):
                 self.assertEqual(deps.tree_files(lib), ["LICENSE", "src/lib.c"])
                 self.assertEqual((lib / "LICENSE").read_bytes(), LICENSE)   # raw blob, CRLF untouched
                 self.assertEqual(deps.verify(t.root), [])
+
+                # Only the declared files are downloaded: the clone has no blobs, and one fetch
+                # brings exactly the missing ones that were asked for.
+                fetched = []
+                real_git = deps.git
+                def spy(args, cwd=None, binary=False, stdin=None):
+                    if "fetch" in args:
+                        fetched.extend(stdin.decode("ascii").split())
+                    return real_git(args, cwd=cwd, binary=binary, stdin=stdin)
+                with unittest.mock.patch.object(deps, "git", spy):
+                    deps.import_dep(t.root, "Lib")
+                blob = lambda p: subprocess.run(["git", "rev-parse", f"HEAD:{p}"], cwd=up, capture_output=True,
+                                                text=True).stdout.strip()
+                self.assertEqual(sorted(fetched), sorted([blob("LICENSE"), blob("src/lib.c")]))
 
                 d["commit"] = "1" * 40
                 t.save()
