@@ -418,9 +418,196 @@ static void test_texture_validation(void)
     {
         LnvGpuTextureDesc got;
         LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, t, &got));
-        LNV_CHECK(got.mip_levels == 3 && got.sample_count == 1 && strcmp(got.debug_name, "") == 0);
+        LNV_CHECK(got.mip_levels == 3 && got.sample_count == 1 && got.dimension == LNV_GPU_TEXTURE_DIMENSION_2D &&
+                  got.array_layers == 1 && strcmp(got.debug_name, "") == 0);
     }
     lnv_gpu_texture_destroy(f.dev, t);
+
+    /* RFC-0005: 2D_ARRAY validation, backward-compatible desc->size, region.layer and binding mismatch */
+    {
+        LnvGpuTextureDesc old_d;
+        LnvGpuTexture old_t = {0}, arr = {0}, tex2d = {0}, rt = {0};
+        LnvGpuTextureData arr_init[2];
+        LnvGpuTextureRegion reg;
+        LnvGpuBuffer rb = {0}, vb = {0};
+        LnvGpuSampler smp = {0};
+        LnvGpuShader vs = {0}, fs_2d = {0}, fs_arr = {0};
+        LnvGpuPipeline pipe_2d = {0}, pipe_arr = {0};
+        LnvGpuPipelineDesc pd;
+        LnvGpuColorTarget ct;
+        LnvGpuSamplerDesc smpd;
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment att;
+        LnvGpuBindGroupEntry bge[2];
+        LnvGpuBindGroupDesc bgd;
+        LnvGpuBindingDecl arr_b[2] = {{1, 0, LNV_GPU_BINDING_TEXTURE_ARRAY, 0, 0}, {1, 1, LNV_GPU_BINDING_SAMPLER, 0, 0}};
+        LnvGpuBindingDecl clash_b[2] = {{1, 0, LNV_GPU_BINDING_TEXTURE, 0, 0}, {1, 2, LNV_GPU_BINDING_TEXTURE_ARRAY, 0, 0}};
+        LnvGpuShaderDesc shd;
+        float uniforms[16] = {1.0f};
+
+        /* Old caller passing desc->size before RFC-0005 fields gets 2D with 1 layer. */
+        memset(&old_d, 0, sizeof(old_d));
+        old_d.size = (uint32_t)offsetof(LnvGpuTextureDesc, dimension);
+        old_d.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        old_d.width = 4;
+        old_d.height = 4;
+        old_d.usage = LNV_GPU_TEXTURE_SAMPLED;
+        old_d.dimension = 99u;      /* outside desc->size: must not be read */
+        old_d.array_layers = 99u;
+        LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &old_d, NULL, &old_t));
+        {
+            LnvGpuTextureDesc got;
+            LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, old_t, &got));
+            LNV_CHECK(got.dimension == LNV_GPU_TEXTURE_DIMENSION_2D && got.array_layers == 1);
+        }
+        lnv_gpu_texture_destroy(f.dev, old_t);
+
+        memset(&d, 0, sizeof(d));
+        d.size = (uint32_t)sizeof(d);
+        d.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        d.width = 4;
+        d.height = 4;
+        d.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST | LNV_GPU_TEXTURE_COPY_SRC;
+        d.dimension = 2u;
+        EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_INVALID_ARGUMENT, "unknown texture dimension");
+        d.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        d.array_layers = 2;
+        EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_INVALID_ARGUMENT, "array_layers 0 or 1");
+        d.dimension = LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY;
+        d.array_layers = 257;   /* test device limit is 256 */
+        EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_LIMIT_EXCEEDED, "exceeds the limit 256");
+        d.array_layers = 2;
+        d.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_RENDER_TARGET;
+        EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_NOT_IMPLEMENTED, "2D_ARRAY render targets");
+        d.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST | LNV_GPU_TEXTURE_COPY_SRC;
+        arr_init[0].data = pixels;
+        arr_init[0].row_pitch = 16;
+        arr_init[1].data = NULL;
+        arr_init[1].row_pitch = 16;
+        EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, arr_init, &t), LNV_ERR_INVALID_ARGUMENT, "initial[1]");
+        arr_init[1].data = pixels;
+        arr_init[1].row_pitch = 8;
+        EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, arr_init, &t), LNV_ERR_INVALID_ARGUMENT, "initial[1]");
+        arr_init[1].row_pitch = 16;
+        LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &d, arr_init, &arr));
+        {
+            LnvGpuTextureDesc got;
+            LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, arr, &got));
+            LNV_CHECK(got.dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY && got.array_layers == 2);
+        }
+
+        /* 2D_ARRAY with array_layers == 0 normalizes to 1 layer (still a 2D_ARRAY). */
+        d.array_layers = 0;
+        LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &d, NULL, &t));
+        {
+            LnvGpuTextureDesc got;
+            LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, t, &got));
+            LNV_CHECK(got.dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY && got.array_layers == 1);
+        }
+        lnv_gpu_texture_destroy(f.dev, t);
+
+        /* Texture2D and Texture2DArray share texture slots (t#): duplicate slot rejected. */
+        memset(&shd, 0, sizeof(shd));
+        shd.size = (uint32_t)sizeof(shd);
+        shd.stage = LNV_GPU_STAGE_FRAGMENT;
+        shd.format = LNV_GPU_SHADER_SPIRV;
+        shd.code = tb_spirv_stub;
+        shd.code_size = sizeof(tb_spirv_stub);
+        shd.bindings = clash_b;
+        shd.binding_count = 2;
+        EXPECT_FAIL(&f, lnv_gpu_shader_create(f.dev, &shd, &fs_arr), LNV_ERR_INVALID_ARGUMENT, "texture slot 0");
+
+        /* Out-of-bounds region.layer on update and copy_texture_to_buffer + binding kind mismatch. */
+        tex2d = mk_texture(&f, 4, 4, LNV_GPU_FORMAT_RGBA8_UNORM,
+                           LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST | LNV_GPU_TEXTURE_COPY_SRC);
+        rt = mk_texture(&f, 16, 16, LNV_GPU_FORMAT_RGBA8_UNORM, LNV_GPU_TEXTURE_RENDER_TARGET);
+        rb = mk_buffer(&f, 256u * 4u, LNV_GPU_BUFFER_COPY_DST, LNV_GPU_MEMORY_READBACK, "rb");
+        vb = mk_buffer(&f, 16 * 6, LNV_GPU_BUFFER_VERTEX, LNV_GPU_MEMORY_GPU, "vb");
+        memset(&smpd, 0, sizeof(smpd));
+        smpd.size = (uint32_t)sizeof(smpd);
+        LNV_REQUIRE(lnv_gpu_sampler_create(f.dev, &smpd, &smp) == LNV_OK);
+        vs = mk_shader(&f, LNV_GPU_STAGE_VERTEX, k_vs_bindings, 1);
+        fs_2d = mk_shader(&f, LNV_GPU_STAGE_FRAGMENT, k_fs_bindings, 2);
+        fs_arr = mk_shader(&f, LNV_GPU_STAGE_FRAGMENT, arr_b, 2);
+        pd = pipeline_desc(vs, fs_2d, &ct);
+        LNV_REQUIRE(lnv_gpu_pipeline_create(f.dev, &pd, &pipe_2d) == LNV_OK);
+        pd = pipeline_desc(vs, fs_arr, &ct);
+        LNV_REQUIRE(lnv_gpu_pipeline_create(f.dev, &pd, &pipe_arr) == LNV_OK);
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        memset(&reg, 0, sizeof(reg));
+        reg.layer = 1;   /* 2D texture has only layer 0 */
+        EXPECT_FAIL(&f, lnv_gpu_texture_update(f.dev, tex2d, &reg, pixels, 16), LNV_ERR_INVALID_ARGUMENT, "outside texture");
+        reg.layer = 2;   /* 2-layer array has layers 0..1 */
+        EXPECT_FAIL(&f, lnv_gpu_texture_update(f.dev, arr, &reg, pixels, 16), LNV_ERR_INVALID_ARGUMENT, "outside texture");
+        reg.layer = 1;
+        LNV_CHECK_OK(lnv_gpu_texture_update(f.dev, arr, &reg, pixels, 16));
+
+        /* copy_texture_to_buffer with out-of-bounds layer -> recording error */
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        reg.layer = 2;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, arr, &reg, rb, 0, 256);
+        LNV_CHECK_EQ_INT(lnv_gpu_cmd_error(cmd), LNV_ERR_INVALID_ARGUMENT);
+        EXPECT_FAIL(&f, lnv_gpu_submit(f.dev, cmd), LNV_ERR_INVALID_ARGUMENT, "outside texture");
+
+        /* Binding a 2D texture where the pipeline expects TEXTURE_ARRAY -> recording error */
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        att = attachment(rt, 0, 0, 0, 1);
+        begin_pass(cmd, &att);
+        lnv_gpu_cmd_set_pipeline(cmd, pipe_arr);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vb, 0);
+        lnv_gpu_cmd_push_uniforms(cmd, 0, 0, uniforms, sizeof(uniforms));
+        memset(bge, 0, sizeof(bge));
+        bge[0].binding = 0;
+        bge[0].texture = tex2d;
+        bge[1].binding = 1;
+        bge[1].sampler = smp;
+        bgd.entries = bge;
+        bgd.entry_count = 2;
+        lnv_gpu_cmd_set_bind_group(cmd, 1, &bgd);
+        lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_EQ_INT(lnv_gpu_cmd_error(cmd), LNV_ERR_INVALID_ARGUMENT);
+        EXPECT_FAIL(&f, lnv_gpu_submit(f.dev, cmd), LNV_ERR_INVALID_ARGUMENT, "expects a texture array but a texture is bound");
+
+        /* Binding a 2D_ARRAY texture where the pipeline expects TEXTURE -> recording error */
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        begin_pass(cmd, &att);
+        lnv_gpu_cmd_set_pipeline(cmd, pipe_2d);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vb, 0);
+        lnv_gpu_cmd_push_uniforms(cmd, 0, 0, uniforms, sizeof(uniforms));
+        bge[0].texture = arr;
+        lnv_gpu_cmd_set_bind_group(cmd, 1, &bgd);
+        lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_EQ_INT(lnv_gpu_cmd_error(cmd), LNV_ERR_INVALID_ARGUMENT);
+        EXPECT_FAIL(&f, lnv_gpu_submit(f.dev, cmd), LNV_ERR_INVALID_ARGUMENT, "expects a texture but a texture array is bound");
+
+        /* Matching 2D_ARRAY binding succeeds */
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        begin_pass(cmd, &att);
+        lnv_gpu_cmd_set_pipeline(cmd, pipe_arr);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vb, 0);
+        lnv_gpu_cmd_push_uniforms(cmd, 0, 0, uniforms, sizeof(uniforms));
+        bge[0].texture = arr;
+        lnv_gpu_cmd_set_bind_group(cmd, 1, &bgd);
+        lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+        lnv_gpu_pipeline_destroy(f.dev, pipe_arr);
+        lnv_gpu_pipeline_destroy(f.dev, pipe_2d);
+        lnv_gpu_shader_destroy(f.dev, fs_arr);
+        lnv_gpu_shader_destroy(f.dev, fs_2d);
+        lnv_gpu_shader_destroy(f.dev, vs);
+        lnv_gpu_sampler_destroy(f.dev, smp);
+        lnv_gpu_buffer_destroy(f.dev, vb);
+        lnv_gpu_buffer_destroy(f.dev, rb);
+        lnv_gpu_texture_destroy(f.dev, rt);
+        lnv_gpu_texture_destroy(f.dev, tex2d);
+        lnv_gpu_texture_destroy(f.dev, arr);
+    }
     fx_destroy(&f);
 }
 
@@ -959,6 +1146,7 @@ static void test_upload_and_readback(void)
 
     LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
     LNV_CHECK_OK(lnv_gpu_buffer_update(f.dev, src, 0, words, sizeof(words)));
+    memset(&region, 0, sizeof(region));
     region.mip = 0;
     region.x = 1;
     region.y = 1;

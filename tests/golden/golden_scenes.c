@@ -35,19 +35,27 @@ typedef struct GCtx {
     GLog log;                      /* warnings and validation messages fail the scene */
     LnvGpuDevice *dev;
     const char *backend;
-    LnvGpuShader vs, ps_color, ps_tex, ps_tint;
-    LnvGpuPipeline color, blend, tex, tint;
+    LnvGpuShader vs, ps_color, ps_tex, ps_tint, vs_array, ps_array;
+    LnvGpuPipeline color, blend, tex, tint, tex_array;
     LnvGpuSampler nearest, linear;
     LnvGpuTexture rt;
     LnvGpuBuffer rb;
 } GCtx;
 
 typedef struct GVtx { float x, y, u, v; } GVtx;
+typedef struct GArrayInst { float ox, oy, sx, sy, layer; } GArrayInst;
 typedef struct GParams { float color[4]; float offset[4]; } GParams;
 typedef bool (*GShaderFn)(LnvGpuShaderFormat, LnvGpuShaderDesc *);
 
 static const LnvGpuVertexBufferLayout g_vb = {16, LNV_GPU_STEP_VERTEX};
 static const LnvGpuVertexAttribute g_attrs[] = {{0, LNV_GPU_VERTEX_FLOAT2, 0, 0}, {1, LNV_GPU_VERTEX_FLOAT2, 8, 0}};
+static const LnvGpuVertexBufferLayout g_arr_vbs[2] = {{16, LNV_GPU_STEP_VERTEX}, {20, LNV_GPU_STEP_INSTANCE}};
+static const LnvGpuVertexAttribute g_arr_attrs[4] = {
+    {0, LNV_GPU_VERTEX_FLOAT2, 0, 0},
+    {1, LNV_GPU_VERTEX_FLOAT2, 8, 0},
+    {2, LNV_GPU_VERTEX_FLOAT4, 0, 1},
+    {3, LNV_GPU_VERTEX_FLOAT, 16, 1},
+};
 
 static LnvGpuShader g_shader(GCtx *g, GShaderFn fn)
 {
@@ -136,10 +144,29 @@ static bool g_init(GCtx *g, LnvGpuBackend backend)
     g->ps_color = g_shader(g, lnv_shader_basic_ps_color);
     g->ps_tex = g_shader(g, lnv_shader_basic_ps_tex);
     g->ps_tint = g_shader(g, lnv_shader_basic_ps_tex_tint);
+    g->vs_array = g_shader(g, lnv_shader_basic_vs_array);
+    g->ps_array = g_shader(g, lnv_shader_basic_ps_tex_array);
     g->color = g_pipeline(g, g->ps_color, false);
     g->blend = g_pipeline(g, g->ps_color, true);
     g->tex = g_pipeline(g, g->ps_tex, false);
     g->tint = g_pipeline(g, g->ps_tint, true);
+    {
+        LnvGpuPipelineDesc pd;
+        LnvGpuColorTarget ct;
+        memset(&pd, 0, sizeof(pd));
+        memset(&ct, 0, sizeof(ct));
+        ct.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        pd.size = (uint32_t)sizeof(pd);
+        pd.vertex_shader = g->vs_array;
+        pd.fragment_shader = g->ps_array;
+        pd.vertex_buffers = g_arr_vbs;
+        pd.vertex_buffer_count = 2;
+        pd.attributes = g_arr_attrs;
+        pd.attribute_count = 4;
+        pd.color_targets = &ct;
+        pd.color_target_count = 1;
+        (void)lnv_gpu_pipeline_create(g->dev, &pd, &g->tex_array);
+    }
     memset(&sd, 0, sizeof(sd));
     sd.size = (uint32_t)sizeof(sd);
     (void)lnv_gpu_sampler_create(g->dev, &sd, &g->nearest);
@@ -152,8 +179,8 @@ static bool g_init(GCtx *g, LnvGpuBackend backend)
     bd.usage = LNV_GPU_BUFFER_COPY_DST;
     bd.memory = LNV_GPU_MEMORY_READBACK;
     (void)lnv_gpu_buffer_create(g->dev, &bd, NULL, &g->rb);
-    return g->vs.id && g->ps_color.id && g->ps_tex.id && g->ps_tint.id && g->color.id && g->blend.id && g->tex.id &&
-           g->tint.id && g->nearest.id && g->linear.id && g->rt.id && g->rb.id;
+    return g->vs.id && g->ps_color.id && g->ps_tex.id && g->ps_tint.id && g->vs_array.id && g->ps_array.id && g->color.id &&
+           g->blend.id && g->tex.id && g->tint.id && g->tex_array.id && g->nearest.id && g->linear.id && g->rt.id && g->rb.id;
 }
 
 static void g_destroy(GCtx *g)
@@ -163,10 +190,13 @@ static void g_destroy(GCtx *g)
         lnv_gpu_pipeline_destroy(g->dev, g->blend);
         lnv_gpu_pipeline_destroy(g->dev, g->tex);
         lnv_gpu_pipeline_destroy(g->dev, g->tint);
+        lnv_gpu_pipeline_destroy(g->dev, g->tex_array);
         lnv_gpu_shader_destroy(g->dev, g->vs);
         lnv_gpu_shader_destroy(g->dev, g->ps_color);
         lnv_gpu_shader_destroy(g->dev, g->ps_tex);
         lnv_gpu_shader_destroy(g->dev, g->ps_tint);
+        lnv_gpu_shader_destroy(g->dev, g->vs_array);
+        lnv_gpu_shader_destroy(g->dev, g->ps_array);
         lnv_gpu_sampler_destroy(g->dev, g->nearest);
         lnv_gpu_sampler_destroy(g->dev, g->linear);
         lnv_gpu_texture_destroy(g->dev, g->rt);
@@ -388,6 +418,70 @@ static void prepare_rtt(GCtx *g)
     g_rtt = g_texture(g, 64, 64, LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED, NULL);
 }
 
+/* 4-layer 2D texture array sampled per instance (RFC-0005). */
+static void scene_texture_array(GCtx *g, LnvGpuCommandBuffer *cmd)
+{
+    static const GVtx unit[6] = {{-1, 1, 0, 0}, {1, 1, 1, 0}, {-1, -1, 0, 1},
+                                 {-1, -1, 0, 1}, {1, 1, 1, 0}, {1, -1, 1, 1}};
+    static const GArrayInst inst[4] = {
+        {-0.5f, 0.5f, 0.45f, 0.45f, 0.0f},
+        {0.5f, 0.5f, 0.45f, 0.45f, 1.0f},
+        {-0.5f, -0.5f, 0.45f, 0.45f, 2.0f},
+        {0.5f, -0.5f, 0.45f, 0.45f, 3.0f},
+    };
+    LnvGpuTransient vt, it;
+    LnvGpuBindGroupEntry e[2];
+    LnvGpuBindGroupDesc d;
+    g_pass(cmd, g->rt, 0.08f, 0.08f, 0.1f, 1.0f);
+    if (lnv_gpu_frame_alloc(g->dev, sizeof(unit), 16, &vt) != LNV_OK ||
+        lnv_gpu_frame_alloc(g->dev, sizeof(inst), 16, &it) != LNV_OK) {
+        lnv_gpu_cmd_end_render_pass(cmd);
+        return;
+    }
+    memcpy(vt.data, unit, sizeof(unit));
+    memcpy(it.data, inst, sizeof(inst));
+    lnv_gpu_cmd_set_pipeline(cmd, g->tex_array);
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 1, it.buffer, it.offset);
+    memset(e, 0, sizeof(e));
+    e[0].binding = 1;
+    e[0].sampler = g->nearest;
+    e[1].binding = 2;
+    e[1].texture = g_scene_tex;
+    d.entries = e;
+    d.entry_count = 2;
+    lnv_gpu_cmd_set_bind_group(cmd, 1, &d);
+    lnv_gpu_cmd_draw(cmd, 6, 4, 0, 0);
+    lnv_gpu_cmd_end_render_pass(cmd);
+}
+
+static void prepare_texture_array(GCtx *g)
+{
+    /* Four distinct 2x2 RGBA8 patterns across layers 0..3. */
+    static const unsigned char layers[4][16] = {
+        {230, 50, 40, 255,   255, 190, 60, 255,  255, 190, 60, 255,  230, 50, 40, 255},
+        {40, 190, 70, 255,   40, 190, 70, 255,   20, 90, 40, 255,    20, 90, 40, 255},
+        {40, 100, 230, 255,  140, 210, 255, 255, 40, 100, 230, 255,  140, 210, 255, 255},
+        {210, 60, 200, 255,  40, 40, 50, 255,    40, 40, 50, 255,    240, 230, 80, 255},
+    };
+    LnvGpuTextureData init[4];
+    LnvGpuTextureDesc td;
+    uint32_t i;
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 2;
+    td.height = 2;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED;
+    td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY;
+    td.array_layers = 4;
+    for (i = 0; i < 4; ++i) {
+        init[i].data = layers[i];
+        init[i].row_pitch = 8;
+    }
+    (void)lnv_gpu_texture_create(g->dev, &td, init, &g_scene_tex);
+}
+
 static void t_clear(LnvGpuBackend b) { (void)g_run(b, "clear", scene_clear, NULL, __LINE__); }
 static void t_triangles(LnvGpuBackend b) { (void)g_run(b, "triangles", scene_triangles, NULL, __LINE__); }
 static void t_texture_nearest(LnvGpuBackend b) { (void)g_run(b, "texture_nearest", scene_texture_nearest, prepare_checker, __LINE__); }
@@ -405,6 +499,11 @@ static void t_render_to_texture(LnvGpuBackend b)
     /* Independent of the reference: the red corner must stay at the top-left. */
     LNV_CHECK(px[(10u * G_SIZE + 10u) * 4u] == 255 && px[(10u * G_SIZE + 10u) * 4u + 2u] == 0);
     LNV_CHECK(px[(117u * G_SIZE + 117u) * 4u] < 64 && px[(117u * G_SIZE + 117u) * 4u + 2u] > 64);
+}
+
+static void t_texture_array(LnvGpuBackend b)
+{
+    (void)g_run(b, "texture_array", scene_texture_array, prepare_texture_array, __LINE__);
 }
 
 /* The comparison itself: a changed pixel beyond the allowance must fail, small noise must pass. */
@@ -460,7 +559,8 @@ LNV_TEST_SUITE_COUNT(golden_common);
     X(texture_linear_tint) \
     X(blend)             \
     X(scissor_viewport)  \
-    X(render_to_texture)
+    X(render_to_texture) \
+    X(texture_array)
 
 #if defined(LNV_GOLDEN_D3D11)
 #  define D3D11_WRAP(name) static void d3d11_##name(void) { t_##name(LNV_GPU_BACKEND_D3D11); }
