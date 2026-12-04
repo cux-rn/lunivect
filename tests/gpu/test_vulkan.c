@@ -94,19 +94,29 @@ static HWND test_window(int w, int h)
  * KI-035: some sandboxed command runners start processes on a desktop of their own (for example
  * "exebox-..."), not on the interactive "Default" desktop. A window there is never displayed, and
  * lavapipe's Win32 swapchain then reports LNV_ERR_SWAPCHAIN_OUT_OF_DATE from present and acquire.
- * The swapchain test needs a window that can be presented to, so it is skipped there; CI and
- * ordinary sessions run on "Default".
+ * The swapchain test needs a window that can be presented to. Like the other optional parts of the
+ * tests, it is skipped only when the machine says so: LNV_TEST_VK_PRESENT_OPTIONAL=1 (render_fx.h).
+ * Without it the test runs and fails there, so a CI runner that is not on "Default" cannot lose the
+ * swapchain coverage silently (CI does not show the output of passing tests).
  */
-static bool test_on_default_desktop(void)
+static bool test_skip_presentation(void)
 {
     wchar_t name[128];
     DWORD needed = 0;
     HDESK desk = GetThreadDesktop(GetCurrentThreadId());
     if (desk == NULL || !GetUserObjectInformationW(desk, UOI_NAME, name, (DWORD)sizeof(name), &needed)) {
-        return true;   /* unknown: run the test */
+        return false;   /* unknown: run the test */
     }
-    if (lstrcmpiW(name, L"Default") == 0) return true;
-    printf("  SKIP gpu.vulkan.swapchain (KI-035): the thread's desktop is '%ls', not the interactive 'Default'\n", name);
+    if (lstrcmpiW(name, L"Default") == 0) return false;
+    if (env_is("LNV_TEST_VK_PRESENT_OPTIONAL", "1")) {
+        printf("  SKIP gpu.vulkan.swapchain (KI-035, LNV_TEST_VK_PRESENT_OPTIONAL=1): the thread's desktop is '%ls', "
+               "not the interactive 'Default'\n",
+               name);
+        return true;
+    }
+    printf("  note (KI-035): the thread's desktop is '%ls', not the interactive 'Default'. Windows there are never "
+           "displayed, so presenting is expected to fail; set LNV_TEST_VK_PRESENT_OPTIONAL=1 to skip this test\n",
+           name);
     return false;
 }
 
@@ -120,7 +130,7 @@ static void test_vulkan_swapchain(void)
     LnvGpuTextureDesc td;
     int i;
     if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
-    if (!test_on_default_desktop()) return;
+    if (test_skip_presentation()) return;
     LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
     hwnd = test_window(256, 192);
     LNV_REQUIRE(hwnd != NULL);

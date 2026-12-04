@@ -16,9 +16,15 @@
  *   LNV_TEST_VK_OPTIONAL=1     machines without any Vulkan loader or device (e.g. a CI runner without
  *                              a GPU driver): the Vulkan tests print SKIP instead of failing.
  *                              Without it, a missing Vulkan device is a failure.
+ *   LNV_TEST_VK_PRESENT_OPTIONAL=1  Windows sessions whose processes run on a desktop that is never
+ *                              displayed (KI-035, some sandboxed command runners): gpu.vulkan.swapchain
+ *                              prints SKIP there instead of failing. It still runs on "Default".
  *   LNV_TEST_TIMESTAMPS_OPTIONAL=1  devices without GPU timestamp queries (caps.timestamp_queries ==
  *                              false): after verifying LNV_ERR_UNSUPPORTED, timing tests print SKIP
  *                              instead of failing. Without it, missing timestamp support is a failure.
+ *
+ * CI sets none of the *_OPTIONAL variables (except LNV_TEST_VK_OPTIONAL on a runner without a Vulkan
+ * loader), so a capability that CI should cover cannot turn into a silent skip there.
  */
 #ifndef LUNIVECT_TESTS_RENDER_FX_H
 #define LUNIVECT_TESTS_RENDER_FX_H
