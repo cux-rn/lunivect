@@ -5,7 +5,7 @@
 | 项 | 状态 |
 |---|---|
 | 当前阶段 | **Phase 1（地基）已完成**（例外见下方"Phase 1 DoD"）。**Phase 2** 的任务书已签发：`docs/tasks/phase2-taskbook.md`，Neon（Gemini）主要开发，Claude 或 GPT/Codex 审查；技术方向由 Claude 决定（DECISIONS 2026-12-04） |
-| 仓库 | <https://github.com/cux-rn/lunivect>（私有；名称/商标核验前不公开） |
+| 仓库 | <https://github.com/cux-rn/lunivect>（负责人 2026-12-04 决定公开；名称核查未发现冲突，商标数据库未查成，KI-001） |
 | 模块 | Core、GPU（RHI 公共层 + D3D11 + Vulkan，嵌入与设备恢复）、Platform（SDL3 + host）、Image（PNG/JPEG，Wuffs）、App（主循环与帧调度）。Render2D、Text、UI、Layout、Animation、Audio、Media 等 not started（Text 用的 FreeType、HarfBuzz、SheenBidi、libunibreak 已入库，T2-DEP-01） |
 | 工具 | shaderc（DXBC/SPIR-V/MSL）、Golden、依赖清单与校验（`tools/deps`）、合并发行版（`tools/amalgamate`）、仓库守卫（9 项检查，含 `NOT_IMPLEMENTED` 登记）、API 参考生成、图标导出（`tools/brand`）、基准框架（`tools/bench`）、Android 设备运行器、CI 全绿自动合并 |
 | 示例 | `examples/hello-quad`、`examples/embed-d3d11`、`examples/embed-vulkan` |
@@ -27,7 +27,7 @@
 | 负责人体验验收（DPI、尺寸调整、多窗口） | 并入 Phase 2 的 Gallery 体验验收（DECISIONS 2026-12-04）；`hello-quad --windows 2` 仍可随时试（KI-026） |
 
 ## 需要负责人的事（技术决定由 Claude 作出，见 DECISIONS 2026-12-04）
-1. **GitHub Actions 额度用完（KI-032）**：CI 与自动合并从 2026-12-04 起不运行，所有 PR 都无法按规则合并。三选一：仓库转公开（Actions 免费不限分钟，需先处理名称核验 KI-001）、设置付费额度、或等下个计费周期。
+1. **把仓库改为公开（KI-032）**：Actions 额度用完，CI 与自动合并从 2026-12-04 起不运行。负责人已决定公开；名称核查与隐私清理已做（DECISIONS 2026-12-04），剩下在 GitHub 的仓库 Settings → General → Danger Zone → Change visibility 改为 Public。
 2. R2 级 Windows 设备（Intel Iris Xe 或 AMD 780M）：Phase 2 性能预算的主要考核等级（RK-04）；Mac 可选（Metal 以 CI 为准）。
 3. 确认下载 GameActivity：阻塞 T2-AND-02。
 4. 可选：基准的 PresentMon/ETW 数据，需要账户加入"Performance Log Users"组或管理员终端（KI-029）。

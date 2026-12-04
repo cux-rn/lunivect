@@ -37,6 +37,7 @@
    - 本机的 `gh` 登录的是负责人的账户；用同一账户开的 PR，GitHub 的"Approve"不可用（不能批准自己的 PR），所以审查结论一律写成 PR 评论：第一行是 `审查（<审查者>）：通过` 或 `审查（<审查者>）：需要修改`，后面逐条列出问题（`文件:行`）。
    - 审查通过后由**审查者**给 PR 打 `merge-on-green` 标签，`.github/workflows/merge-on-green.yml` 在全部检查通过后合并（DECISIONS.md 2026-12-03）。标签代表负责人同意：**作者不给自己的 PR 打标签**。例外：Claude 自己的 PR，负责人豁免了非作者审查（DECISIONS.md 2026-12-02、2026-12-03）。
    - 打标签后作者又推送了提交：工作流只核对 CI，不核对审查，所以审查者要看过新提交；来不及看就先去掉标签。
+   - 仓库是公开的：来自 fork 的 PR 工作流不会自动合并（fork 的作者不需要写权限就能再推送），由审查者看过最终提交后手动合并（DECISIONS.md 2026-12-04）。
 6. 完成后：更新 `TASKS.md`（done + PR 链接）、`HANDOFF.md`、必要时更新 `KNOWN_ISSUES.md`/`TECH_DEBT.md`/`feature-matrix.md`。
 
 ## 4. 代码规范（摘要；细则见 `CONTRIBUTING.md`）
@@ -64,6 +65,7 @@
 
 - 仓库内文本文件统一 LF；Windows 下请用编辑工具而不是 shell 重定向修改已有文件，避免行尾被改写。
 - 构建工具版本以 `docs/architecture/12-build-test-release.md` 与 CMake 预设为准；NDK 统一使用 r30。
+- 仓库公开：提交的作者邮箱用 GitHub 的匿名地址 `104885233+cux-rn@users.noreply.github.com`（本机仓库的 `git config --local user.email` 已设好；另建克隆时也要设）。基准报告、日志与文档里不要写进个人信息（本机用户名、个人程序名、个人路径）。
 
 ## 8. 遇到不确定时
 

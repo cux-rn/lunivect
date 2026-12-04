@@ -40,6 +40,27 @@
 
 ---
 
+## 2026-12-04 · Claude · 公开仓库的准备（分支 `claude/public-prep`，基于 T2-DEP-01 的分支）
+
+负责人决定把仓库转为公开，以恢复 CI（KI-032），隐私按"轻处理"（DECISIONS 2026-12-04）。
+
+### 做了什么
+- **名称核查**（负责人同意后，BRAND §9）：网络搜索、GitHub 用户名、4 个域名、7 个包仓库、`lnv_` 前缀、`.lnvl` 扩展名，都没有发现冲突。商标数据库没有查成：USPTO 的检索页对自动访问不返回结果，连对照查询 "nvidia" 也查不到。KI-001 改为部分解决，RK-14 降为 L。
+- **基准报告不再写个人程序名**：`tools/bench` 只保留操作系统与 GPU 驱动进程的名称，其他写 `(other)`；`--keep-process-names` 只供本机排查。已入库的报告也照此处理：20 个进程里 10 个名称保留，10 个改成 `(other)`，CPU 占比不变，Markdown 由 JSON 重新生成，Schema 校验通过。显示适配器列表（含几个虚拟显示适配器）是硬件环境，KI-030 的分析要用，所以保留。
+- **提交邮箱**：本机仓库改用 GitHub 匿名邮箱（`git config --local`），写进 AGENTS §7。旧提交里的邮箱留在历史中，负责人接受。
+- **合并工作流**：`tools/ci/merge_on_green.py` 不再自动合并来自 fork 的 PR。原因是标签在作者再次推送后仍然保留，而 fork 的作者不需要写权限就能推送。自测增加了这一种情况。工作流本身不检出、不运行 PR 的代码，原先就是这样。
+- **扫描**：已跟踪的文件中没有本机用户名、个人邮箱、密钥或令牌；`.claude/` 不入库（`.gitignore`）。
+
+### 验证
+- `tools/bench/test_bench.py`（含新的进程名测试）、`tools/ci/test_merge_on_green.py` 本机通过。
+- CI 没有运行（KI-032）。
+
+### 公开之后
+- 负责人在 GitHub 设置里把可见性改为 Public 后，CI 会恢复。然后重跑 PR #25 与本 PR 的检查（`gh run rerun <run-id>`，或推一个新提交），先合并 #25。
+- 建议负责人在 Settings → Actions → General 把 "Fork pull request workflows from outside collaborators" 设为需要批准（公开仓库默认只对首次贡献者要求批准）。
+
+---
+
 ## 2026-12-04 · Claude · 文本栈入库 T2-DEP-01（分支 `claude/T2-DEP-01-text-stack`）
 
 负责人 2026-12-04 确认下载文本栈。T2-DEP-01 原计划由 Neon 做；下载许可是在 Claude 的会话里给的，入库工具也是 Claude 写的，所以由 Claude 完成。Neon 可以直接从 T2-POC-T1 开始。
