@@ -4,11 +4,14 @@
     { "stage": "vertex", "entry": "vs_main" },
     { "stage": "fragment", "entry": "ps_color" },
     { "stage": "fragment", "entry": "ps_tex" },
-    { "stage": "fragment", "entry": "ps_tex_tint" }
+    { "stage": "fragment", "entry": "ps_tex_tint" },
+    { "stage": "vertex", "entry": "vs_array" },
+    { "stage": "fragment", "entry": "ps_tex_array" }
   ],
   "bindings": {
     "Params": { "group": 0, "binding": 0 },
     "tex": { "group": 1, "binding": 0 },
-    "smp": { "group": 1, "binding": 1 }
+    "smp": { "group": 1, "binding": 1 },
+    "tex_array": { "group": 1, "binding": 2 }
   }
 }
