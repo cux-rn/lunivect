@@ -149,6 +149,9 @@ typedef struct LnvVkFrame_ {
     uint32_t cb_count, cb_cap, cb_used;
     VkDescriptorPool *pools;
     uint32_t pool_count, pool_cap, pool_used;
+    VkQueryPool query_pool;
+    bool timing_need_begin;
+    bool timing_began;
 } LnvVkFrame_;
 
 typedef uint32_t LnvVkDeferredKind_;
@@ -191,6 +194,8 @@ typedef struct LnvVk_ {
     PFN_vkCmdEndRendering end_rendering;
     VkPhysicalDeviceProperties props;
     LnvGpuCaps caps;
+    uint32_t timestamp_valid_bits;
+    uint32_t timing_count;
     LnvVkFrame_ frames[LNV_GPU_MAX_FRAMES_IN_FLIGHT];
     uint64_t recording_frame;      /* frame being recorded: last ended + 1 */
     uint64_t completed;            /* standalone: highest frame whose fence signaled */
@@ -679,6 +684,7 @@ static void lnv_vk_frames_destroy_(LnvVk_ *d)
     uint32_t i, k;
     for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
         LnvVkFrame_ *f = &d->frames[i];
+        if (f->query_pool != VK_NULL_HANDLE) d->dt.vkDestroyQueryPool(d->device, f->query_pool, NULL);
         for (k = 0; k < f->pool_count; ++k) d->dt.vkDestroyDescriptorPool(d->device, f->pools[k], NULL);
         if (f->cmd_pool != VK_NULL_HANDLE) d->dt.vkDestroyCommandPool(d->device, f->cmd_pool, NULL);
         if (f->fence != VK_NULL_HANDLE) d->dt.vkDestroyFence(d->device, f->fence, NULL);
@@ -723,6 +729,8 @@ static void lnv_vk_release_device_(LnvVk_ *d)
     d->end_rendering = NULL;
     LNV_VK_ZERO(d->props);
     LNV_VK_ZERO(d->caps);
+    d->timestamp_valid_bits = 0;
+    d->timing_count = 0;
     d->external_cb = VK_NULL_HANDLE;
     d->external_frame = 0;
     d->cb = VK_NULL_HANDLE;
@@ -1825,11 +1833,13 @@ static void lnv_vk_finish_imported_(LnvVk_ *d)
 static LnvResult lnv_vk_execute(void *self, uint64_t frame, const LnvGpuCmd *cmds, size_t count)
 {
     LnvVk_ *d = lnv_vk_(self);
+    LnvVkFrame_ *f;
     LnvResult r;
     size_t i = 0;
     r = lnv_vk_frame_enter_(d, frame);
     if (r != LNV_OK) return r;
-    if (count == 0 && d->init_count == 0) return LNV_OK;
+    f = &d->frames[frame % d->fif];
+    if (count == 0 && d->init_count == 0 && !f->timing_need_begin) return LNV_OK;
     if (d->imported) {
         if (d->external_cb == VK_NULL_HANDLE || d->external_frame != frame) {
             return lnv_context_fail(d->ctx, LNV_ERR_PRECONDITION,
@@ -1840,6 +1850,12 @@ static LnvResult lnv_vk_execute(void *self, uint64_t frame, const LnvGpuCmd *cmd
     } else {
         r = lnv_vk_alloc_cb_(d, &d->cb);
         if (r != LNV_OK) return r;
+    }
+    if (f->timing_need_begin && f->query_pool != VK_NULL_HANDLE) {
+        d->dt.vkCmdResetQueryPool(d->cb, f->query_pool, 0, d->timing_count);
+        d->dt.vkCmdWriteTimestamp(d->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, f->query_pool, 0);
+        f->timing_need_begin = false;
+        f->timing_began = true;
     }
     d->exec_serial++;
     d->wait_count = 0;
@@ -1911,6 +1927,14 @@ static LnvResult lnv_vk_execute(void *self, uint64_t frame, const LnvGpuCmd *cmd
                 d->dt.vkCmdDrawIndexed(d->cb, c->u.draw_indexed.index_count, c->u.draw_indexed.instance_count,
                                        c->u.draw_indexed.first_index, c->u.draw_indexed.base_vertex,
                                        c->u.draw_indexed.first_instance);
+            }
+            break;
+        case LNV_GPU_CMD_TIMESTAMP:
+            if (f->query_pool != VK_NULL_HANDLE && c->u.timestamp.index < d->timing_count) {
+                VkPipelineStageFlagBits stage = (c->u.timestamp.index & 1u)
+                                                    ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
+                                                    : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+                d->dt.vkCmdWriteTimestamp(d->cb, stage, f->query_pool, c->u.timestamp.index);
             }
             break;
         default: break;
@@ -2363,6 +2387,111 @@ static LnvResult lnv_vk_swapchain_present(void *self, LnvGpuNative n)
     return lnv_vk_fail_(d, vr, "vkQueuePresentKHR");
 }
 
+/* ==== GPU timing (RFC-0005) ==================================================================================== */
+
+static void lnv_vk_timing_destroy(void *self)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    uint32_t i;
+    for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
+        LnvVkFrame_ *f = &d->frames[i];
+        if (f->query_pool != VK_NULL_HANDLE && d->device != VK_NULL_HANDLE) {
+            d->dt.vkDestroyQueryPool(d->device, f->query_pool, NULL);
+        }
+        f->query_pool = VK_NULL_HANDLE;
+        f->timing_need_begin = false;
+        f->timing_began = false;
+    }
+    d->timing_count = 0;
+}
+
+static LnvResult lnv_vk_timing_create(void *self, uint32_t count)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    uint32_t i;
+    lnv_vk_timing_destroy(self);
+    if (count == 0) return LNV_OK;
+    for (i = 0; i < d->fif; ++i) {
+        VkQueryPoolCreateInfo ci;
+        VkResult vr;
+        LNV_VK_ZERO(ci);
+        ci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        ci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        ci.queryCount = count;
+        vr = d->dt.vkCreateQueryPool(d->device, &ci, NULL, &d->frames[i].query_pool);
+        if (vr != VK_SUCCESS) {
+            lnv_vk_timing_destroy(self);
+            return lnv_vk_fail_(d, vr, "vkCreateQueryPool");
+        }
+    }
+    d->timing_count = count;
+    return LNV_OK;
+}
+
+static LnvResult lnv_vk_timing_begin_frame(void *self, uint64_t frame)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvResult r = lnv_vk_frame_enter_(d, frame);
+    LnvVkFrame_ *f;
+    if (r != LNV_OK) return r;
+    f = &d->frames[frame % d->fif];
+    f->timing_need_begin = true;
+    f->timing_began = false;
+    return LNV_OK;
+}
+
+static LnvResult lnv_vk_timing_end_frame(void *self, uint64_t frame)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkFrame_ *f = &d->frames[frame % d->fif];
+    if (f->query_pool == VK_NULL_HANDLE || !f->timing_began) return LNV_OK;
+    if (d->imported) {
+        if (d->external_cb != VK_NULL_HANDLE && d->external_frame == frame) {
+            d->dt.vkCmdWriteTimestamp(d->external_cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, f->query_pool, 1);
+        }
+        return LNV_OK;
+    }
+    {
+        VkCommandBuffer cb = VK_NULL_HANDLE;
+        LnvResult r = lnv_vk_alloc_cb_(d, &cb);
+        if (r != LNV_OK) return r;
+        d->dt.vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, f->query_pool, 1);
+        return lnv_vk_submit_cb_(d, cb, NULL, 0, VK_NULL_HANDLE);
+    }
+}
+
+static LnvResult lnv_vk_timing_read(void *self, uint64_t frame, uint64_t *out_ns, uint32_t count, bool *out_valid)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkFrame_ *f = &d->frames[frame % d->fif];
+    uint64_t raw[LNV_GPU_MAX_TIMESTAMPS];
+    uint64_t mask, base;
+    uint32_t i;
+    VkResult vr;
+    *out_valid = false;
+    if (f->query_pool == VK_NULL_HANDLE || !f->timing_began || count == 0 || count > d->timing_count ||
+        count > LNV_GPU_MAX_TIMESTAMPS || d->timestamp_valid_bits == 0 || d->props.limits.timestampPeriod <= 0.0f) {
+        return LNV_OK;
+    }
+    /* Do not pass VK_QUERY_RESULT_WAIT_BIT: timing_read is only called after the frame has
+     * completed, and waiting on an unwritten query (e.g., if timing_end_frame could not record
+     * timestamp 1) may block indefinitely or report VK_ERROR_DEVICE_LOST. Without WAIT, an
+     * unwritten query returns VK_NOT_READY and the common layer reports LNV_ERR_NOT_FOUND. */
+    vr = d->dt.vkGetQueryPoolResults(d->device, f->query_pool, 0, count, (size_t)count * sizeof(uint64_t), raw, sizeof(uint64_t),
+                                     VK_QUERY_RESULT_64_BIT);
+    if (vr == VK_NOT_READY) return LNV_OK;
+    if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkGetQueryPoolResults");
+    mask = d->timestamp_valid_bits >= 64u ? UINT64_MAX : ((1ull << d->timestamp_valid_bits) - 1ull);
+    base = raw[0] & mask;
+    for (i = 0; i < count; ++i) {
+        uint64_t delta = ((raw[i] & mask) - base) & mask;
+        if (delta > (mask >> 1)) delta = 0;   /* guard against slight counter skew */
+        out_ns[i] = (uint64_t)((double)delta * (double)d->props.limits.timestampPeriod + 0.5);
+    }
+    *out_valid = true;
+    return LNV_OK;
+}
+
 /* ==== Interfaces ================================================================================================ */
 
 static void lnv_vk_device_release(void *self);
@@ -2400,6 +2529,11 @@ static const LnvGpuBackendInterface lnv_vk_iface_ = {
     lnv_vk_device_release,
     lnv_vk_device_recreate,
     lnv_vk_swapchain_wait,
+    lnv_vk_timing_create,
+    lnv_vk_timing_destroy,
+    lnv_vk_timing_begin_frame,
+    lnv_vk_timing_end_frame,
+    lnv_vk_timing_read,
 };
 
 /* Imported devices: the host reports completion and owns presentation. */
@@ -2435,6 +2569,11 @@ static const LnvGpuBackendInterface lnv_vk_iface_imported_ = {
     lnv_vk_device_release,
     lnv_vk_device_recreate,
     NULL,   /* swapchain_wait */
+    lnv_vk_timing_create,
+    lnv_vk_timing_destroy,
+    lnv_vk_timing_begin_frame,
+    lnv_vk_timing_end_frame,
+    lnv_vk_timing_read,
 };
 
 /* ==== Instance and device creation ================================================================================= */
@@ -2864,7 +3003,14 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
     c->software = d->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
     c->compute = true;
     c->storage_textures = true;
-    c->timestamp_queries = d->props.limits.timestampComputeAndGraphics == VK_TRUE;
+    {
+        VkQueueFamilyProperties qf[32];
+        uint32_t nq = 32;
+        d->it.vkGetPhysicalDeviceQueueFamilyProperties(d->phys, &nq, qf);
+        d->timestamp_valid_bits = d->queue_family < nq ? qf[d->queue_family].timestampValidBits : 0u;
+    }
+    c->timestamp_queries = (d->props.limits.timestampComputeAndGraphics == VK_TRUE) && (d->timestamp_valid_bits != 0) &&
+                           (d->props.limits.timestampPeriod > 0.0f);
     {
         VkPhysicalDeviceFeatures f;
         d->it.vkGetPhysicalDeviceFeatures(d->phys, &f);

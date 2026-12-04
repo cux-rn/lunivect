@@ -403,11 +403,13 @@ static void test_frame_stats(void)
     AppFx f;
     WinState s;
     LnvWindow *w;
+    LnvGpuCaps caps;
     LnvFrameStats st[16];
-    uint32_t n, i;
+    uint32_t n, i, measured = 0;
     const char *csv = "lnv_app_frame_stats_test.csv";
     memset(&s, 0, sizeof(s));
     FX_INIT(&f);
+    lnv_gpu_device_caps(lnv_app_device(f.app), &caps);
     w = mk_window(&f, &s, LNV_FRAME_CONTINUOUS, 120, 90, 0);
     LNV_REQUIRE(w != NULL);
     poll_n(&f, 12);
@@ -420,11 +422,28 @@ static void test_frame_stats(void)
                   x->t_record_begin_ns <= x->t_record_end_ns && x->t_record_end_ns <= x->t_submit_end_ns &&
                   x->t_submit_end_ns <= x->t_present_end_ns);
         LNV_CHECK(x->t_present_predicted_ns > x->t_wait_end_ns);
+        if (x->gpu_time_ns >= 0) measured++;
         if (i > 0) LNV_CHECK_EQ_U64(x->frame_number, st[i - 1].frame_number + 1u);   /* oldest first */
+    }
+    if (caps.timestamp_queries) {
+        /* Completed frames (all except at most frames_in_flight recent frames) carry gpu_time_ns >= 0. */
+        printf("  frame_stats: %u/%u measured (oldest gpu_time_ns=%lld)\n", (unsigned)measured, (unsigned)n,
+               (long long)st[0].gpu_time_ns);
+        LNV_CHECK(measured >= n - LNV_GPU_MAX_FRAMES_IN_FLIGHT);
+    } else {
+        LNV_CHECK_EQ_U64(measured, 0);
     }
     LNV_CHECK_EQ_U64(st[n - 1].frame_number, s.frames);   /* ends with the newest */
     LNV_CHECK_OK(lnv_app_write_frame_stats_csv(f.app, csv));
     LNV_CHECK_EQ_INT(count_lines(csv), (int)s.frames + 1);   /* header + every frame (capacity 10000) */
+    {
+        FILE *fp = fopen(csv, "rb");
+        char line[512];
+        LNV_REQUIRE(fp != NULL);
+        LNV_REQUIRE(fgets(line, (int)sizeof(line), fp) != NULL);
+        LNV_CHECK(strstr(line, ",gpu_time_ns\n") != NULL);
+        fclose(fp);
+    }
     (void)remove(csv);
     LNV_CHECK_EQ_INT(lnv_app_write_frame_stats_csv(f.app, ""), LNV_ERR_INVALID_ARGUMENT);
     lnv_window_destroy(w);

@@ -19,6 +19,44 @@ PR #36 的 CI 全绿、也带了标签，却没有合并：CI 结束 4 秒后，
 
 ---
 
+## 2026-12-04 · Neon · T2-GPU-01 第二步：2D 纹理数组与 GPU 计时（RFC-0005，PR #34 与 PR #35）
+
+状态：
+- 第一部分（2D 纹理数组，PR #34）：done（PR #34，CI：Windows WARP/lavapipe、Linux lavapipe、macOS Metal MSL 编译；本机 RTX 4070 已由 Claude 复核通过；Android 与 Metal 未测）；
+- 第二部分（GPU 计时与 App `gpu_time_ns`，分支 `neon/T2-GPU-01-timing`，PR #35）：done（PR #35，CI：Windows WARP/lavapipe、Linux lavapipe 及 Xvfb/weston 上的 `conformance.app.frame_stats`；本机 RTX 4070 已由 Claude 复核通过；Android 与 Metal 未测）。
+
+### 做了什么
+- **第一部分（2D 纹理数组，PR #34，已合并）**：
+  - `include/lunivect/gpu.h`、`include/lunivect/backend/gpu.h`：按 RFC-0005 增加 `LnvGpuTextureDimension`（`2D` / `2D_ARRAY`）、`LnvGpuTextureDesc::{dimension,array_layers}`、`LnvGpuTextureRegion::layer`、`LNV_GPU_BINDING_TEXTURE_ARRAY`；调整 `LnvGpuCmd::u::copy_texture` 字段顺序保持 `sizeof(LnvGpuCmd) == 64`。
+  - `src/gpu/common/{resources,commands,swapchain}.c`、`src/gpu/d3d11/d3d11.c`、`src/gpu/vulkan/vulkan.c`：实现 2D 纹理数组创建/按层上传/拷贝回读/绑定视图/按层布局跟踪/设备丢失后重建；`2D_ARRAY` 带 `RENDER_TARGET` 返回 `LNV_ERR_NOT_IMPLEMENTED`（已登记到 `feature-matrix.md`）。
+  - `tools/shaderc/{shaderc.py,test_shaderc.py}` 与 `tests/gpu/shaders/basic.*`：支持 `Texture2DArray` 反射（FXC/DXC/SPIRV-Cross）并新增自测。
+  - `tests/gpu/{test_gpu,test_render}.c`、`tests/golden/`：新增校验、D3D11/Vulkan 渲染与 4 层 Golden 场景及参考图（WARP 与 lavapipe 逐字节一致）。
+- **第二部分（GPU 计时与 App `gpu_time_ns`，PR #35）**：
+  - `include/lunivect/{gpu,backend/gpu,app}.h`：按 RFC-0005 增加 `LNV_GPU_MAX_TIMING_SCOPES`、`LNV_GPU_TIMING_HISTORY`、`lnv_gpu_set_timing`、`lnv_gpu_cmd_{begin,end}_timing`、`LnvGpuTimingScope`、`LnvGpuFrameTiming`、`lnv_gpu_frame_timing`、`LNV_GPU_CMD_TIMESTAMP`、后端 SPI 5 个可选计时函数与 `LnvFrameStats::gpu_time_ns`。
+  - `src/gpu/common/{gpu_internal.h,commands.c,device.c,recovery.c}`：实现公共层作用域嵌套/标签/丢弃计数/8 帧历史环/固定槽位（稳态零堆分配）、空帧修订语义（0 次 execute 的帧不调用后端计时 SPI，完成后直接返回 `LNV_OK` + `gpu_ns = 0`）、后端 SPI 全有或全无与 `timestamp_queries` 一致性校验、设备丢失清历史与恢复重建查询资源；按审查意见恢复 `lnv_gpu_submit` 在 `execute` 后无条件清空 `pending`、`timing_read` 走 `lnv_gpu_backend_result_`。
+  - `src/gpu/d3d11/d3d11.c`：每帧槽一个 `D3D11_QUERY_TIMESTAMP_DISJOINT` + 时间戳查询数组，使用 `D3D11_ASYNC_GETDATA_DONOTFLUSH` 读取与溢出安全换算，disjoint 时整帧作废。
+  - `src/gpu/vulkan/vulkan.c`：检查队列族 `timestampValidBits` 与 `timestampComputeAndGraphics`/`timestampPeriod` 决定 `caps.timestamp_queries`；每帧槽一个 `VkQueryPool`（`vkGetQueryPoolResults` 不带 `WAIT_BIT`，未写查询直接返回 `VK_NOT_READY` → `LNV_ERR_NOT_FOUND`），同时支持独立模式与嵌入模式；独立模式多一次提交记入 `TECH_DEBT.md`（TD-012）。
+  - `src/app/app.c`：设备支持 `timestamp_queries` 时创建后自动打开计时；每次 `begin_frame` 后回填已完成帧的 `gpu_time_ns`（未完成或不支持保持 `-1`）；CSV 导出新增 `gpu_time_ns` 列。
+  - `tests/gpu/{render_fx.h,test_backend.*,test_gpu.c,test_render.c,test_vulkan.c}`、`tests/app/test_app.c`、`docs/architecture/12-build-test-release.md`：覆盖 SPI 契约校验、空帧（含验证后端计时 SPI 调用次数为 0）、`BUSY`/`NOT_FOUND`/disjoint/`dropped_scopes`、录制错误、稳态零堆分配（计数分配器）、WARP 与 lavapipe 量级/嵌套/恢复测试、Vulkan 嵌入模式计时及未写结束时间戳不阻塞返回 `NOT_FOUND`、`LNV_TEST_TIMESTAMPS_OPTIONAL=1` 显式跳过约定，以及 `conformance.app.frame_stats` 的 `gpu_time_ns` + CSV 校验。
+  - `docs/api/reference/`、`docs/status/feature-matrix.md`、`TASKS.md`、`TECH_DEBT.md`：重新生成 API 参考并更新功能矩阵、任务看板（含同步 T2-POC-T1 为 `done (PR #27)`）与技术债（TD-012）。
+
+### 验证
+- PR #34 CI：12/12 全部通过，已合并；PR #35 目标分支已自动切至 `main` 并合并最新 `origin/main`。
+- 本机 `check_repo.py`：全部 9 项通过。
+- 本机 Windows 四个预设（D3D11/WARP + Vulkan/lavapipe + `LNV_TEST_VK_VALIDATION=1`）：
+  - `win-msvc-debug`：55/55 通过；
+  - `win-msvc-asan`：55/55 通过（ASan 零报告）；
+  - `win-msvc-release`：57/57 通过（含共享库与 Golden）；
+  - `win-clang-debug`：55/55 通过（零警告）；
+  - 注：本机处于非交互桌面，按 KI-035，`gpu.vulkan` 与 `amal.gpu.vulkan` 中的 `gpu.vulkan.swapchain` 打印 SKIP，不计作 Win32 交换链覆盖（由 CI 覆盖）。
+  - 本机实测输出摘要：D3D11/WARP `gpu_ns=5527200 empty=300 heavy=5525600`；Vulkan/lavapipe `gpu_ns=23550100 empty=103100 heavy=22936200`（验证层零消息）；`conformance.app.frame_stats` 7/8 帧拿到 `gpu_time_ns >= 0`。
+
+### 下一步
+- 等待 PR #35 新提交 CI 全绿及 Claude 复核、打 `merge-on-green` 合并；
+- #35 合并后，从最新 `origin/main` 建分支 `neon/T2-MTL-01-metal` 开始 T2-MTL-01（第一 PR：ADR-0012 + `DECISIONS.md` + macOS CI 与 Metal 探测程序）。
+
+---
+
 ## 2026-12-04 · Neon · T2-GPU-01 第一步：Vulkan 设备丢失后重建（分支 `neon/T2-GPU-01-vulkan-rebuild`，PR #29）
 
 状态：done（PR #29，CI）：`gpu.vulkan.recover` 在 Windows 与 Linux 的 lavapipe 上通过（Linux sanitizer 构建不开验证层）；交换链恢复由 `conformance.app.device_loss` 在 Linux 的 Xvfb（X11）与 weston（Wayland）上覆盖，Win32 surface 上的交换链恢复没有单独测试；Android 未测；导入的设备返回 `LNV_ERR_UNSUPPORTED`。

@@ -1638,6 +1638,283 @@ static void test_counters_and_names(void)
     fx_destroy(&f);
 }
 
+/* RFC-0005: GPU timing common layer — SPI validation, lifecycle, scopes, empty frames, errors,
+ * history ring, disjoint intervals, device loss recovery, and steady-state zero heap allocations. */
+static void test_timing(void)
+{
+    Fx f;
+    Scene s;
+    LnvGpuFrameInfo info;
+    LnvGpuFrameTiming ft;
+    LnvGpuTimingScope scopes[LNV_GPU_MAX_TIMING_SCOPES];
+    LnvGpuCommandBuffer *cmd;
+    uint32_t i;
+
+    /* 1. Backend contract: NULL timing SPI + caps.timestamp_queries == true must be rejected. */
+    {
+        LnvContext *ctx = NULL;
+        LnvGpuDevice *dev = NULL;
+        TestBackend tb;
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        tb_init(&tb, false);
+        tb_disable_timing(&tb);
+        tb.caps.timestamp_queries = true;   /* inconsistent: SPI is NULL */
+        LNV_CHECK_EQ_INT(lnv_gpu_device_create_custom(ctx, NULL, &tb.iface, &tb, &dev), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(dev == NULL);
+        /* Partial timing SPI group is also rejected. */
+        tb_init(&tb, false);
+        tb.iface.timing_read = NULL;
+        LNV_CHECK_EQ_INT(lnv_gpu_device_create_custom(ctx, NULL, &tb.iface, &tb, &dev), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(dev == NULL);
+        /* Consistent unsupported backend: timestamp_queries == false, set_timing(true) -> UNSUPPORTED. */
+        tb_init(&tb, false);
+        tb_disable_timing(&tb);
+        LNV_REQUIRE(lnv_gpu_device_create_custom(ctx, NULL, &tb.iface, &tb, &dev) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_set_timing(dev, true), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_OK(lnv_gpu_set_timing(dev, false));
+        lnv_gpu_device_destroy(dev);
+        tb_free(&tb);
+        lnv_context_destroy(ctx);
+    }
+
+    /* 2. Enabled timing lifecycle on TestBackend. */
+    LNV_REQUIRE(fx_init(&f));
+    LNV_REQUIRE(scene_init(&f, &s));
+
+    /* Timing off by default: scopes are no-ops, completed frame returns NOT_FOUND. */
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, &info));
+    LNV_CHECK_EQ_U64(info.frame, 1);
+    cmd = frame_cmd(&f);
+    lnv_gpu_cmd_begin_timing(cmd, "ignored");
+    record_draw(&f, &s, cmd);
+    lnv_gpu_cmd_end_timing(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    /* Turning timing on mid-frame takes effect on the NEXT begin_frame. */
+    LNV_CHECK_OK(lnv_gpu_set_timing(f.dev, true));
+    LNV_CHECK_EQ_U64(f.tb.timing_creates, 1);
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_EQ_U64(f.tb.timing_begins, 0);
+    LNV_CHECK_EQ_U64(f.tb.timing_ends, 0);
+    LNV_CHECK_EQ_INT(lnv_gpu_frame_timing(f.dev, 1, &ft, NULL, 0), LNV_ERR_NOT_FOUND);
+    tb_complete(&f.tb, 1);
+    LNV_CHECK_EQ_INT(lnv_gpu_frame_timing(f.dev, 1, &ft, NULL, 0), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_gpu_frame_timing(f.dev, 0, &ft, NULL, 0), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_gpu_frame_timing(f.dev, 1, &ft, NULL, 1), LNV_ERR_INVALID_ARGUMENT);
+
+    /* 3. Frame 2: nested scopes across two command buffers + recording errors do not pollute frame. */
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, &info));
+    LNV_CHECK_EQ_U64(info.frame, 2);
+    /* Recording errors: begin inside pass, end inside pass, end without begin, unclosed scope at submit. */
+    cmd = frame_cmd(&f);
+    {
+        LnvGpuColorAttachment att = attachment(s.rt, 0, 0, 0, 1);
+        begin_pass(cmd, &att);
+        lnv_gpu_cmd_begin_timing(cmd, "bad_in_pass");
+        lnv_gpu_cmd_end_render_pass(cmd);
+    }
+    LNV_CHECK_EQ_INT(lnv_gpu_cmd_error(cmd), LNV_ERR_PRECONDITION);
+    expect_submit_fail(&f, cmd, LNV_ERR_PRECONDITION, "inside a render pass", __LINE__);
+
+    cmd = frame_cmd(&f);
+    lnv_gpu_cmd_begin_timing(cmd, "outer_bad");
+    {
+        LnvGpuColorAttachment att = attachment(s.rt, 0, 0, 0, 1);
+        begin_pass(cmd, &att);
+        lnv_gpu_cmd_end_timing(cmd);
+        lnv_gpu_cmd_end_render_pass(cmd);
+    }
+    LNV_CHECK_EQ_INT(lnv_gpu_cmd_error(cmd), LNV_ERR_PRECONDITION);
+    expect_submit_fail(&f, cmd, LNV_ERR_PRECONDITION, "inside a render pass", __LINE__);
+
+    cmd = frame_cmd(&f);
+    lnv_gpu_cmd_end_timing(cmd);
+    LNV_CHECK_EQ_INT(lnv_gpu_cmd_error(cmd), LNV_ERR_PRECONDITION);
+    expect_submit_fail(&f, cmd, LNV_ERR_PRECONDITION, "no open timing scope", __LINE__);
+
+    cmd = frame_cmd(&f);
+    lnv_gpu_cmd_begin_timing(cmd, "unclosed");
+    expect_submit_fail(&f, cmd, LNV_ERR_PRECONDITION, "was not ended", __LINE__);
+
+    /* Valid nested scopes across two submits. */
+    cmd = frame_cmd(&f);
+    lnv_gpu_cmd_begin_timing(cmd, "outer");
+    lnv_gpu_cmd_begin_timing(cmd, "inner_a");
+    record_draw(&f, &s, cmd);
+    lnv_gpu_cmd_end_timing(cmd);
+    lnv_gpu_cmd_begin_timing(cmd, "inner_b");
+    record_draw(&f, &s, cmd);
+    record_draw(&f, &s, cmd);
+    lnv_gpu_cmd_end_timing(cmd);
+    lnv_gpu_cmd_end_timing(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+
+    cmd = frame_cmd(&f);
+    lnv_gpu_cmd_begin_timing(cmd, "second_cb");
+    record_draw(&f, &s, cmd);
+    lnv_gpu_cmd_end_timing(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+    LNV_CHECK_EQ_INT(lnv_gpu_frame_timing(f.dev, 2, &ft, scopes, LNV_GPU_MAX_TIMING_SCOPES), LNV_ERR_BUSY);
+    tb_complete(&f.tb, 2);
+    /* Capacity smaller than scope_count truncates cleanly while reporting full scope_count. */
+    LNV_CHECK_OK(lnv_gpu_frame_timing(f.dev, 2, &ft, scopes, 2));
+    LNV_CHECK_EQ_U64(ft.frame, 2);
+    LNV_CHECK(ft.gpu_ns > 0);
+    LNV_CHECK_EQ_U64(ft.scope_count, 4);
+    LNV_CHECK_EQ_U64(ft.dropped_scopes, 0);
+    LNV_CHECK(strcmp(scopes[0].label, "outer") == 0 && scopes[0].depth == 0);
+    LNV_CHECK(strcmp(scopes[1].label, "inner_a") == 0 && scopes[1].depth == 1);
+    /* Full read: verify begin order, nesting, and monotonic timestamps. */
+    LNV_CHECK_OK(lnv_gpu_frame_timing(f.dev, 2, &ft, scopes, LNV_GPU_MAX_TIMING_SCOPES));
+    LNV_CHECK_EQ_U64(ft.scope_count, 4);
+    LNV_CHECK(strcmp(scopes[2].label, "inner_b") == 0 && scopes[2].depth == 1);
+    LNV_CHECK(strcmp(scopes[3].label, "second_cb") == 0 && scopes[3].depth == 0);
+    for (i = 0; i < 4; ++i) {
+        LNV_CHECK(scopes[i].begin_ns <= scopes[i].end_ns);
+        LNV_CHECK(scopes[i].end_ns <= ft.gpu_ns);
+    }
+    LNV_CHECK(scopes[0].begin_ns <= scopes[1].begin_ns && scopes[1].end_ns <= scopes[2].begin_ns &&
+              scopes[2].end_ns <= scopes[0].end_ns);
+    LNV_CHECK((scopes[2].end_ns - scopes[2].begin_ns) > (scopes[1].end_ns - scopes[1].begin_ns));
+
+    /* 4. Frame 3: empty frame (RFC-0005 revision) — 0 submits -> BUSY before complete,
+     * OK with gpu_ns = 0 & scope_count = 0 after complete, and backend timing SPI NOT called. */
+    {
+        uint32_t b0 = f.tb.timing_begins, e0 = f.tb.timing_ends, r0 = f.tb.timing_reads;
+        LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, &info));
+        LNV_CHECK_EQ_U64(info.frame, 3);
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK_EQ_INT(lnv_gpu_frame_timing(f.dev, 3, &ft, NULL, 0), LNV_ERR_BUSY);
+        tb_complete(&f.tb, 3);
+        LNV_CHECK_OK(lnv_gpu_frame_timing(f.dev, 3, &ft, scopes, LNV_GPU_MAX_TIMING_SCOPES));
+        LNV_CHECK_EQ_U64(ft.frame, 3);
+        LNV_CHECK_EQ_U64(ft.gpu_ns, 0);
+        LNV_CHECK_EQ_U64(ft.scope_count, 0);
+        LNV_CHECK_EQ_U64(ft.dropped_scopes, 0);
+        LNV_CHECK_EQ_U64(f.tb.timing_begins, b0);
+        LNV_CHECK_EQ_U64(f.tb.timing_ends, e0);
+        LNV_CHECK_EQ_U64(f.tb.timing_reads, r0);
+    }
+
+    /* 5. Frame 4: dropped_scopes when exceeding LNV_GPU_MAX_TIMING_SCOPES (both single CB and across CBs). */
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, &info));
+    LNV_CHECK_EQ_U64(info.frame, 4);
+    cmd = frame_cmd(&f);
+    for (i = 0; i < LNV_GPU_MAX_TIMING_SCOPES + 3u; ++i) {
+        lnv_gpu_cmd_begin_timing(cmd, "many");
+        lnv_gpu_cmd_end_timing(cmd);
+    }
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    cmd = frame_cmd(&f);
+    lnv_gpu_cmd_begin_timing(cmd, "overflow_cb2");
+    lnv_gpu_cmd_end_timing(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    tb_complete(&f.tb, 4);
+    LNV_CHECK_OK(lnv_gpu_frame_timing(f.dev, 4, &ft, scopes, LNV_GPU_MAX_TIMING_SCOPES));
+    LNV_CHECK_EQ_U64(ft.scope_count, LNV_GPU_MAX_TIMING_SCOPES);
+    LNV_CHECK_EQ_U64(ft.dropped_scopes, 4);
+
+    /* 6. Frame 5: disjoint interval from backend -> LNV_ERR_NOT_FOUND. */
+    f.tb.timing_next_disjoint = true;
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, &info));
+    LNV_CHECK_EQ_U64(info.frame, 5);
+    cmd = frame_cmd(&f);
+    lnv_gpu_cmd_begin_timing(cmd, "disjoint");
+    record_draw(&f, &s, cmd);
+    lnv_gpu_cmd_end_timing(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    tb_complete(&f.tb, 5);
+    LNV_CHECK_EQ_INT(lnv_gpu_frame_timing(f.dev, 5, &ft, NULL, 0), LNV_ERR_NOT_FOUND);
+
+    /* 7. History ring eviction: frames older than LNV_GPU_TIMING_HISTORY completed frames -> NOT_FOUND. */
+    for (i = 0; i < LNV_GPU_TIMING_HISTORY; ++i) {
+        LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, &info));
+        cmd = frame_cmd(&f);
+        lnv_gpu_cmd_begin_timing(cmd, "ring");
+        record_draw(&f, &s, cmd);
+        lnv_gpu_cmd_end_timing(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        tb_complete(&f.tb, info.frame);
+    }
+    LNV_CHECK_EQ_INT(lnv_gpu_frame_timing(f.dev, 2, &ft, NULL, 0), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_gpu_frame_timing(f.dev, 4, &ft, NULL, 0), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_OK(lnv_gpu_frame_timing(f.dev, info.frame, &ft, NULL, 0));
+    LNV_CHECK_EQ_U64(ft.frame, info.frame);
+    LNV_CHECK(ft.gpu_ns > 0);
+
+    /* 8. Device loss discards history and unread frames; recovery recreates timing queries. */
+    {
+        uint64_t lost_frame = info.frame;
+        uint32_t creates_before = f.tb.timing_creates;
+        LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+        LNV_CHECK_EQ_INT(lnv_gpu_frame_timing(f.dev, lost_frame, &ft, NULL, 0), LNV_ERR_NOT_FOUND);
+        LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+        LNV_CHECK_EQ_U64(f.tb.timing_creates, creates_before + 1u);
+        LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, &info));
+        cmd = frame_cmd(&f);
+        lnv_gpu_cmd_begin_timing(cmd, "post_recover");
+        record_draw(&f, &s, cmd);
+        lnv_gpu_cmd_end_timing(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        tb_complete(&f.tb, info.frame);
+        LNV_CHECK_OK(lnv_gpu_frame_timing(f.dev, info.frame, &ft, scopes, 4));
+        LNV_CHECK(ft.gpu_ns > 0 && ft.scope_count == 1 && strcmp(scopes[0].label, "post_recover") == 0);
+    }
+
+    LNV_CHECK_EQ_U64(f.tb.timing_bad_calls, 0);
+    scene_destroy(&f, &s);
+    fx_destroy(&f);
+    LNV_CHECK_EQ_U64(f.tb.timing_destroys, f.tb.timing_creates);
+}
+
+/* RFC-0005: steady-state frames with GPU timing enabled perform zero CPU heap allocations. */
+static void test_timing_steady_state_no_allocations(void)
+{
+    Fx f;
+    Scene s;
+    LnvTrackingAllocator tracking;
+    LnvAllocStats before, after;
+    int frame;
+    memset(&before, 0, sizeof(before));
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tracking, NULL) == LNV_OK);
+    LNV_REQUIRE(fx_init_ex(&f, 2, false, 0, &tracking.iface));
+    LNV_REQUIRE(scene_init(&f, &s));
+    LNV_CHECK_OK(lnv_gpu_set_timing(f.dev, true));
+    for (frame = 0; frame < 200; ++frame) {
+        LnvGpuFrameInfo info;
+        LnvGpuCommandBuffer *cmd;
+        LnvGpuFrameTiming ft;
+        LnvGpuTimingScope scopes[4];
+        if (frame == 20) lnv_tracking_allocator_stats(&tracking, &before);
+        LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, &info));
+        if (info.completed_frame >= 1) {
+            LNV_CHECK_OK(lnv_gpu_frame_timing(f.dev, info.completed_frame, &ft, scopes, 4));
+            LNV_CHECK(ft.gpu_ns > 0 && ft.scope_count == 2);
+        }
+        cmd = frame_cmd(&f);
+        lnv_gpu_cmd_begin_timing(cmd, "frame");
+        lnv_gpu_cmd_begin_timing(cmd, "draw");
+        record_draw(&f, &s, cmd);
+        lnv_gpu_cmd_end_timing(cmd);
+        lnv_gpu_cmd_end_timing(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    }
+    lnv_tracking_allocator_stats(&tracking, &after);
+    LNV_CHECK_EQ_U64(after.total_count - before.total_count, 0);
+    LNV_CHECK_EQ_U64(f.tb.timing_bad_calls, 0);
+    scene_destroy(&f, &s);
+    fx_destroy(&f);
+    lnv_tracking_allocator_stats(&tracking, &after);
+    LNV_CHECK_EQ_U64(after.live_bytes, 0);
+    lnv_tracking_allocator_destroy(&tracking);
+}
+
 LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.deferred_destruction", test_deferred_destruction},
     {"gpu.frames.host_completion", test_host_completion},
@@ -1650,5 +1927,7 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.leak_report", test_leak_report},
     {"gpu.frames.swapchain", test_swapchain},
     {"gpu.frames.counters", test_counters_and_names},
+    {"gpu.frames.timing", test_timing},
+    {"gpu.frames.timing_steady_state_no_alloc", test_timing_steady_state_no_allocations},
 };
 LNV_TEST_SUITE_COUNT(gpu_frames);
