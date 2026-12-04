@@ -89,7 +89,8 @@ typedef struct LnvVkTexture_ {
     VkImageView rt_view;           /* mip 0, for rendering */
     VkFormat vk_format;
     LnvGpuFormat format;
-    uint32_t width, height, mips;
+    LnvGpuTextureDimension dimension;
+    uint32_t width, height, mips, layers;
     VkImageLayout layout[LNV_VK_MAX_MIPS];
     VkImageLayout import_initial, import_final;
     uint64_t import_exec;          /* imported: execute in which the layout was last reset to import_initial */
@@ -463,7 +464,7 @@ static void lnv_vk_transition_(LnvVk_ *d, LnvVkTexture_ *t, uint32_t base, uint3
         b->subresourceRange.baseMipLevel = m;
         b->subresourceRange.levelCount = run;
         b->subresourceRange.baseArrayLayer = 0;
-        b->subresourceRange.layerCount = 1;
+        b->subresourceRange.layerCount = t->layers != 0 ? t->layers : 1u;
         {
             uint32_t k;
             for (k = m; k < m + run; ++k) t->layout[k] = to;
@@ -917,13 +918,14 @@ static LnvResult lnv_vk_buffer_read(void *self, LnvGpuNative n, uint64_t offset,
 
 /* ==== Textures ================================================================================================ */
 
-static VkResult lnv_vk_view_(const LnvVk_ *d, VkImage image, VkFormat format, uint32_t mips, VkImageView *out)
+static VkResult lnv_vk_view_(const LnvVk_ *d, VkImage image, VkFormat format, VkImageViewType view_type, uint32_t mips,
+                             uint32_t layers, VkImageView *out)
 {
     VkImageViewCreateInfo vi;
     LNV_VK_ZERO(vi);
     vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vi.image = image;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.viewType = view_type;
     vi.format = format;
     vi.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
     vi.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
@@ -933,20 +935,22 @@ static VkResult lnv_vk_view_(const LnvVk_ *d, VkImage image, VkFormat format, ui
     vi.subresourceRange.baseMipLevel = 0;
     vi.subresourceRange.levelCount = mips;
     vi.subresourceRange.baseArrayLayer = 0;
-    vi.subresourceRange.layerCount = 1;
+    vi.subresourceRange.layerCount = layers;
     return d->dt.vkCreateImageView(d->device, &vi, NULL, out);
 }
 
-/* Views for `usage` on t->image (all mips for sampling, mip 0 for rendering). */
+/* Views for `usage` on t->image (all mips/layers for sampling, mip 0 layer 0 for rendering). */
 static LnvResult lnv_vk_texture_views_(LnvVk_ *d, LnvVkTexture_ *t, LnvGpuTextureUsage usage)
 {
     VkResult vr;
     if (usage & LNV_GPU_TEXTURE_SAMPLED) {
-        vr = lnv_vk_view_(d, t->image, t->vk_format, t->mips, &t->view);
+        VkImageViewType vt = t->dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
+                                                                                : VK_IMAGE_VIEW_TYPE_2D;
+        vr = lnv_vk_view_(d, t->image, t->vk_format, vt, t->mips, t->layers, &t->view);
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateImageView");
     }
     if (usage & LNV_GPU_TEXTURE_RENDER_TARGET) {
-        vr = lnv_vk_view_(d, t->image, t->vk_format, 1, &t->rt_view);
+        vr = lnv_vk_view_(d, t->image, t->vk_format, VK_IMAGE_VIEW_TYPE_2D, 1, 1, &t->rt_view);
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateImageView");
     }
     return LNV_OK;
@@ -987,9 +991,11 @@ static LnvResult lnv_vk_texture_create(void *self, const LnvGpuTextureDesc *desc
     t->kind = LNV_VK_TEX_OWNED;
     t->vk_format = vf;
     t->format = desc->format;
+    t->dimension = desc->dimension;
     t->width = desc->width;
     t->height = desc->height;
     t->mips = desc->mip_levels;
+    t->layers = desc->array_layers;
     for (m = 0; m < LNV_VK_MAX_MIPS; ++m) t->layout[m] = VK_IMAGE_LAYOUT_UNDEFINED;
     LNV_VK_ZERO(ii);
     ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -999,7 +1005,7 @@ static LnvResult lnv_vk_texture_create(void *self, const LnvGpuTextureDesc *desc
     ii.extent.height = desc->height;
     ii.extent.depth = 1;
     ii.mipLevels = desc->mip_levels;
-    ii.arrayLayers = 1;
+    ii.arrayLayers = desc->array_layers;
     ii.samples = VK_SAMPLE_COUNT_1_BIT;
     ii.tiling = VK_IMAGE_TILING_OPTIMAL;
     if (desc->usage & LNV_GPU_TEXTURE_SAMPLED) ii.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -1018,13 +1024,22 @@ static LnvResult lnv_vk_texture_create(void *self, const LnvGpuTextureDesc *desc
     r = lnv_vk_texture_views_(d, t, desc->usage);
     if (r == LNV_OK && initial != NULL) {
         uint64_t row = (uint64_t)desc->width * lnv_vk_bytes_per_pixel_(desc->format);
+        uint64_t slice = row * desc->height;
+        uint64_t total = 0;
         void *dst = NULL;
-        r = lnv_vk_staging_(d, row * desc->height, &t->init, &dst);
+        if (lnv_mul_overflow_u64(slice, desc->array_layers, &total)) {
+            r = lnv_context_fail(d->ctx, LNV_ERR_OVERFLOW, "Vulkan: initial texture size overflows");
+        } else {
+            r = lnv_vk_staging_(d, total, &t->init, &dst);
+        }
         if (r == LNV_OK) {
-            uint32_t y;
-            for (y = 0; y < desc->height; ++y) {
-                memcpy((unsigned char *)dst + row * y, (const unsigned char *)initial->data + (uint64_t)initial->row_pitch * y,
-                       (size_t)row);
+            uint32_t layer, y;
+            for (layer = 0; layer < desc->array_layers; ++layer) {
+                unsigned char *layer_dst = (unsigned char *)dst + (uint64_t)layer * slice;
+                for (y = 0; y < desc->height; ++y) {
+                    memcpy(layer_dst + row * y,
+                           (const unsigned char *)initial[layer].data + (uint64_t)initial[layer].row_pitch * y, (size_t)row);
+                }
             }
             (void)vmaFlushAllocation(d->vma, t->init.alloc, 0, VK_WHOLE_SIZE);
             if (!lnv_vk_add_init_(d, true, t)) r = lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
@@ -1226,7 +1241,7 @@ static VkColorComponentFlags lnv_vk_write_mask_(uint32_t m)
 static VkDescriptorType lnv_vk_descriptor_type_(LnvGpuBindingKind k)
 {
     if (k == LNV_GPU_BINDING_UNIFORM_BUFFER) return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    if (k == LNV_GPU_BINDING_TEXTURE) return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    if (k == LNV_GPU_BINDING_TEXTURE || k == LNV_GPU_BINDING_TEXTURE_ARRAY) return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     return VK_DESCRIPTOR_TYPE_SAMPLER;
 }
 
@@ -1504,7 +1519,8 @@ static void lnv_vk_record_inits_(LnvVk_ *d, uint64_t frame)
             VkBufferImageCopy c;
             LNV_VK_ZERO(c);
             c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-            c.imageSubresource.layerCount = 1;
+            c.imageSubresource.baseArrayLayer = 0;
+            c.imageSubresource.layerCount = t->layers;
             c.imageExtent.width = t->width;
             c.imageExtent.height = t->height;
             c.imageExtent.depth = 1;
@@ -1551,6 +1567,7 @@ static void lnv_vk_record_copy_(LnvVk_ *d, const LnvGpuCmd *c)
         ic.bufferRowLength = c->u.copy_texture.row_pitch / lnv_vk_bytes_per_pixel_(c->u.copy_texture.format);
         ic.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         ic.imageSubresource.mipLevel = c->u.copy_texture.region.mip;
+        ic.imageSubresource.baseArrayLayer = c->u.copy_texture.region.layer;
         ic.imageSubresource.layerCount = 1;
         ic.imageOffset.x = (int32_t)c->u.copy_texture.region.x;
         ic.imageOffset.y = (int32_t)c->u.copy_texture.region.y;
@@ -1668,7 +1685,8 @@ static size_t lnv_vk_prepare_pass_(LnvVk_ *d, const LnvGpuCmd *cmds, size_t begi
         uint32_t k;
         if (c->type != LNV_GPU_CMD_SET_BIND_GROUP) continue;
         for (k = 0; k < c->u.bind_group.count; ++k) {
-            if (c->u.bind_group.bindings[k].kind == LNV_GPU_BINDING_TEXTURE) {
+            LnvGpuBindingKind bk = c->u.bind_group.bindings[k].kind;
+            if (bk == LNV_GPU_BINDING_TEXTURE || bk == LNV_GPU_BINDING_TEXTURE_ARRAY) {
                 LnvVkTexture_ *t = LNV_VK_PTR(LnvVkTexture_, c->u.bind_group.bindings[k].object);
                 lnv_vk_transition_(d, t, 0, t->mips, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false);
             }
@@ -1773,7 +1791,7 @@ static LnvResult lnv_vk_bind_sets_(LnvVk_ *d)
                 bi[n].offset = rb->offset;
                 bi[n].range = rb->range;
                 w[n].pBufferInfo = &bi[n];
-            } else if (p->kind[g][b] == LNV_GPU_BINDING_TEXTURE) {
+            } else if (p->kind[g][b] == LNV_GPU_BINDING_TEXTURE || p->kind[g][b] == LNV_GPU_BINDING_TEXTURE_ARRAY) {
                 ii[n].sampler = VK_NULL_HANDLE;
                 ii[n].imageView = LNV_VK_PTR(LnvVkTexture_, rb->object)->view;
                 ii[n].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -2033,12 +2051,14 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
         t->image = images[i];
         t->vk_format = s->vk_format;
         t->format = s->format;
+        t->dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
         t->width = ci.imageExtent.width;
         t->height = ci.imageExtent.height;
         t->mips = 1;
+        t->layers = 1;
         t->swapchain = s;
         for (m = 0; m < LNV_VK_MAX_MIPS; ++m) t->layout[m] = VK_IMAGE_LAYOUT_UNDEFINED;
-        vr = lnv_vk_view_(d, t->image, t->vk_format, 1, &t->rt_view);
+        vr = lnv_vk_view_(d, t->image, t->vk_format, VK_IMAGE_VIEW_TYPE_2D, 1, 1, &t->rt_view);
         s->image_count = i + 1u;
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateImageView (swapchain)");
         if (s->present_sem[i] == VK_NULL_HANDLE) {
@@ -3108,9 +3128,11 @@ LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkan
     t->image = import->image;
     t->vk_format = lnv_vk_format_(import->format);
     t->format = import->format;
+    t->dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
     t->width = import->width;
     t->height = import->height;
     t->mips = mips;
+    t->layers = 1;
     t->import_initial = import->initial_layout;
     t->import_final = import->final_layout;
     for (m = 0; m < LNV_VK_MAX_MIPS; ++m) t->layout[m] = import->initial_layout;
@@ -3129,6 +3151,8 @@ LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkan
     desc.sample_count = 1;
     desc.usage = import->usage;
     desc.debug_name = import->debug_name;
+    desc.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    desc.array_layers = 1;
     r = lnv_gpu_texture_adopt_(device, &desc, LNV_VK_NATIVE(t), out_texture);
     if (r != LNV_OK) lnv_vk_texture_free_(d, t);
     return r;

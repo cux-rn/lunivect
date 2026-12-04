@@ -90,8 +90,8 @@ typedef struct LnvGpuCmd {
         struct { LnvGpuNative src; uint64_t src_offset; LnvGpuNative dst; uint64_t dst_offset; uint64_t size; } copy_buffer;
         /* Both texture copy directions; rows are row_pitch bytes apart in the buffer. */
         struct {
-            LnvGpuNative buffer; uint64_t buffer_offset; uint32_t row_pitch;
-            LnvGpuNative texture; LnvGpuFormat format; LnvGpuTextureRegion region;
+            LnvGpuNative buffer; uint64_t buffer_offset; LnvGpuNative texture;
+            uint32_t row_pitch; LnvGpuFormat format; LnvGpuTextureRegion region;
         } copy_texture;
     } u;
 } LnvGpuCmd;
