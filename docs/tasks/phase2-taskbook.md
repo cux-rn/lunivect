@@ -74,6 +74,11 @@ T2-POC-3、T2-AND-02（独立）
 - **验收**：纹理数组每层采样的 Golden（两个后端）；时间戳在 WARP 与 lavapipe 上单调且量级合理；Vulkan 模拟设备丢失后恢复并继续出帧（模拟方法写进测试注释）；`check_repo` 第 9 项随登记表更新通过
 - **不在范围**：MSAA、深度模板、计算管线（Phase 3/6）
 - **依赖**：T2-RFC-01 · **尺寸**：M
+- **分两步做**（DECISIONS 2026-12-04）：
+  1. Vulkan 设备重建只改后端内部，不改公共头文件，所以不等 RFC，可以先做；
+  2. 纹理数组与时间戳在 T2-RFC-01 Accepted 后做。
+
+  两步可以分成两个 PR。
 
 #### T2-MTL-01 Metal 后端
 - **范围**：`src/gpu/metal/`、`cmake/`（Apple 部分）、`.github/workflows/`（macOS 任务）、`tests/gpu/`

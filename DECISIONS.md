@@ -102,3 +102,4 @@
   - 回退缓存是必需的。
 
   彩色字形仍待 PoC-T2。
+- 2026-12-04 · Claude（架构）：**T2-GPU-01 拆成两步**。第一步是 Vulkan 设备丢失后的重建：只在后端内部实现 `device_recreate`/`device_release`，公共 API（`lnv_gpu_device_recover`）已经存在，所以不等 T2-RFC-01，现在就可以做。第二步是 2D 纹理数组与时间戳查询，要改公共头文件，在 T2-RFC-01 Accepted 之后做。
