@@ -16,8 +16,9 @@ A pull request is merged when all of these hold:
 The merge workflow's own runs and checks are ignored. Anything still queued or running means
 "not yet": the next workflow to finish runs the script again.
 
-After a merge the script deletes the branch and starts, on the base branch, every workflow that
-ran on the pull request: a merge made with the workflow token does not trigger push workflows.
+After a merge the script moves the open pull requests based on the merged branch to its base, deletes
+the branch, and starts, on the base branch, every workflow that ran on the pull request: a merge made
+with the workflow token does not trigger push workflows.
 
 The script only reads the GitHub API and calls `gh`; it never checks out or runs pull request code.
 
@@ -32,6 +33,7 @@ import json
 import os
 import subprocess
 import sys
+from urllib.parse import quote
 
 LABEL = "merge-on-green"
 SELF_NAME = "Merge on green"   # name of the workflow and of its job (merge-on-green.yml)
@@ -161,6 +163,14 @@ def main(argv=None):
             return 1
         try:
             if pr["head_repo"] == repo:
+                # Deleting a branch through the API closes every open pull request based on it, and
+                # one closed that way cannot be reopened while its base is gone. GitHub retargets
+                # them only when it deletes the branch itself, so move them to this base first.
+                stacked = api_items(f"repos/{repo}/pulls?state=open&base={quote(pr['head_ref'], safe='')}"
+                                    "&per_page=100", ".[] | {number}")
+                for dep in stacked:
+                    gh("api", "-X", "PATCH", f"repos/{repo}/pulls/{dep['number']}", "-f", f"base={pr['base']}")
+                    print(f"PR #{dep['number']}: base moved from {pr['head_ref']} to {pr['base']}")
                 gh("api", "-X", "DELETE", f"repos/{repo}/git/refs/heads/{pr['head_ref']}")
                 print(f"PR #{number}: deleted branch {pr['head_ref']}")
             for run in latest_runs(runs):
