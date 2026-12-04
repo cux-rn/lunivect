@@ -90,6 +90,26 @@ static HWND test_window(int w, int h)
                            r.bottom - r.top, NULL, NULL, wc.hInstance, NULL);
 }
 
+/*
+ * KI-035: some sandboxed command runners start processes on a desktop of their own (for example
+ * "exebox-..."), not on the interactive "Default" desktop. A window there is never displayed, and
+ * lavapipe's Win32 swapchain then reports LNV_ERR_SWAPCHAIN_OUT_OF_DATE from present and acquire.
+ * The swapchain test needs a window that can be presented to, so it is skipped there; CI and
+ * ordinary sessions run on "Default".
+ */
+static bool test_on_default_desktop(void)
+{
+    wchar_t name[128];
+    DWORD needed = 0;
+    HDESK desk = GetThreadDesktop(GetCurrentThreadId());
+    if (desk == NULL || !GetUserObjectInformationW(desk, UOI_NAME, name, (DWORD)sizeof(name), &needed)) {
+        return true;   /* unknown: run the test */
+    }
+    if (lstrcmpiW(name, L"Default") == 0) return true;
+    printf("  SKIP gpu.vulkan.swapchain (KI-035): the thread's desktop is '%ls', not the interactive 'Default'\n", name);
+    return false;
+}
+
 static void test_vulkan_swapchain(void)
 {
     RenderFx f;
@@ -100,6 +120,7 @@ static void test_vulkan_swapchain(void)
     LnvGpuTextureDesc td;
     int i;
     if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    if (!test_on_default_desktop()) return;
     LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
     hwnd = test_window(256, 192);
     LNV_REQUIRE(hwnd != NULL);
