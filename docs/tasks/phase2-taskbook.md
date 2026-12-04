@@ -114,7 +114,7 @@ T2-POC-3、T2-AND-02（独立）
 - **依赖**：— · **尺寸**：S
 
 #### T2-POC-T1 文本栈 PoC（即 T0-POC-T1）
-- **范围**：`poc/text/`、`docs/poc/results/`
+- **范围**：`poc/t1-text/`、`docs/poc/results/`
 - **交付**：按 `docs/poc/01-poc-plan.md` 的 PoC-T1；结论写入 `docs/poc/results/poc-t1.md`。Claude 据此把 ADR-0005 转 Accepted 或修订，并写 T2-RFC-02。
 - **依赖**：T2-DEP-01 · **尺寸**：M
 
@@ -125,7 +125,7 @@ T2-POC-3、T2-AND-02（独立）
 - **依赖**：T2-RFC-02 · **尺寸**：L
 
 #### T2-POC-T2 彩色 Emoji（即 PoC-T2）
-- **范围**：`poc/emoji/`、`docs/poc/results/`
+- **范围**：`poc/t2-emoji/`、`docs/poc/results/`
 - **交付**：PoC 计划的 PoC-T2 对比；结论写入 `docs/poc/results/poc-t2.md`；Claude 据此补充 ADR-0005
 - **依赖**：T2-TEXT-01 · **尺寸**：M
 
@@ -200,13 +200,13 @@ T2-POC-3、T2-AND-02（独立）
 ### 平台与 Android
 
 #### T2-POC-3 平台 PoC 剩余部分
-- **范围**：`poc/platform/`、`docs/poc/results/`
+- **范围**：`poc/3-platform/`、`docs/poc/results/`
 - **交付**：SDL3 后端在真实输入法（微软拼音、微软日语、微软韩语）下的组合事件与候选窗定位；自定义标题栏与 Windows 11 贴靠布局；输入时间戳精度。结论写入 `docs/poc/results/poc-3.md`；Claude 据此决定 ADR-0004（是否增加 Win32 原生后端）。
 - **人工项**：输入法需要在真实输入法下操作：执行者写清单与脚本，在本机执行并记录。
 - **依赖**：— · **尺寸**：M
 
 #### T2-AND-02 Android 窗口 PoC（PoC-7 剩余部分）
-- **范围**：`poc/android/`、`docs/poc/results/`
+- **范围**：`poc/7-android/`、`docs/poc/results/`
 - **前置**：GameActivity 的下载需要负责人确认。
 - **交付**：GameActivity + Vulkan 交换链随 `INIT_WINDOW/TERM_WINDOW` 创建销毁；前后台切换 50 次；旋转屏幕；GameTextInput 中文输入。结论写入 `docs/poc/results/poc-7.md`。
 - **设备**：小米 14 Pro 真机（`tools/android/adb_run.py`）；模拟器结果仅作参考。
