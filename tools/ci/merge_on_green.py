@@ -9,6 +9,7 @@ a reviewer the owner authorized after approving the PR (DECISIONS.md 2026-12-04,
 
 A pull request is merged when all of these hold:
   - it is open, not a draft, labeled `merge-on-green`, and its head is still the commit checked;
+  - its branch is in this repository, not in a fork (the repository is public; see skip_reason);
   - the commit has a CI run, and the latest run of every workflow on it completed successfully
     (or was skipped);
   - every check run on the commit completed with success, neutral or skipped.
@@ -78,12 +79,17 @@ def decide(workflow_runs, check_runs):
     return True, f"{len(checks)} checks in {len(runs)} workflow run(s) passed"
 
 
-def skip_reason(pr, sha):
+def skip_reason(pr, sha, repo):
     """Why this pull request must not be merged for `sha`, or None."""
     if pr["state"] != "open":
         return "merged" if pr.get("merged_at") else "closed"
     if pr["draft"]:
         return "draft"
+    if pr["head_repo"] != repo:
+        # The label stays on a pull request when its author pushes again, and the author of a fork
+        # needs no write access to do so: whatever they push after the review would be merged as
+        # soon as CI passes. Pull requests from forks are merged by a maintainer by hand.
+        return "from a fork; merge it by hand after reviewing the final commit"
     if LABEL not in pr["labels"]:
         return f"not labeled {LABEL}"
     if pr["head"] != sha:
@@ -135,7 +141,7 @@ def main(argv=None):
         print(f"{sha[:12]}: no pull request has this commit")
     for pr in prs:
         number = pr["number"]
-        why = skip_reason(pr, sha)
+        why = skip_reason(pr, sha, repo)
         if why:
             print(f"PR #{number}: skipped ({why})")
             continue

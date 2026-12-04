@@ -98,17 +98,18 @@ class Decide(unittest.TestCase):
 
 class SkipReason(unittest.TestCase):
     def test_mergeable(self):
-        self.assertIsNone(mog.skip_reason(pr(), SHA))
+        self.assertIsNone(mog.skip_reason(pr(), SHA, REPO))
 
     def test_reasons(self):
         cases = [(pr(state="closed"), "closed"),
                  (pr(state="closed", merged_at="2026-12-03T00:00:00Z"), "merged"),
                  (pr(draft=True), "draft"),
+                 (pr(head_repo="someone/lunivect"), "from a fork"),
                  (pr(labels=["docs"]), "not labeled"),
                  (pr(head="b" * 40), "head moved")]
         for p, expected in cases:
             with self.subTest(expected=expected):
-                self.assertIn(expected, mog.skip_reason(p, SHA))
+                self.assertIn(expected, mog.skip_reason(p, SHA, REPO))
 
 
 class FakeGh:
