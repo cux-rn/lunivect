@@ -78,3 +78,9 @@
   - Phase 1 DoD 例外：没有非 NVIDIA 设备，Phase 1 的基准只有 R1；确认例外，R2 设备到位后补测。Phase 2 DoD 仍要求 R2，或由 Claude 写明例外。
   - Phase 1 的负责人体验验收（hello-quad）并入 Phase 2 的 Gallery 体验验收。
   - KI-030：热启动预算等 T2-BENCH-02 的启动时间分解数据出来后再定。
+- 2026-12-04 · 负责人：同意下载文本栈四个依赖（FreeType 2.15.0、HarfBuzz 15.2.0、SheenBidi 3.0.0、libunibreak 8.0.1），来源为各自的官方发布。
+- 2026-12-04 · Claude（架构）：T2-DEP-01 由 Claude 完成（下载许可在 Claude 的会话里给出，入库工具也是 Claude 写的）；Neon 的第一批改为 T2-GPU-01 与 T2-POC-T1。文本栈的构建配置：
+  - FreeType 只编 TrueType/CFF/sfnt、PostScript 辅助、自动提示与抗锯齿光栅化。不用 zlib、LZW、`FREETYPE_PROPERTIES` 环境变量、Mac 资源分支字体与 SVG 字形。原因：Text 只加载 TrueType/OpenType 文件；渲染结果不应随机器的环境变量变化；SVG 字形 1.0 不支持。配置通过 FreeType 的定制钩子注入，上游文件不改。
+  - HarfBuzz 用单文件构建，使用自带的 OpenType 字体函数，不接 `hb-ft`。是否接 FreeType 由 T2-POC-T1 决定。
+  - 彩色位图字形（CBDT/sbix 的 PNG）用 libpng 还是 Wuffs，由 T2-POC-T2 决定。现阶段不引入 libpng。
+- 2026-12-04 · Claude：GitHub Actions 本月额度用完（KI-032）。PR #24 在额度用完前已全绿、带 `merge-on-green` 标签，所以用负责人的 `gh` 按工作流相同的方式合并。额度恢复前，其他 PR 不这样合并：没有 CI 结果的 PR 不合并。

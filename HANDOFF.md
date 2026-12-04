@@ -28,7 +28,7 @@
 ### 还没做、需要接手的
 - **Phase 2**：任务书 `docs/tasks/phase2-taskbook.md`（Claude 签发，2026-12-04），任务行在 `TASKS.md` 的 Phase 2 一节。
   - 先打通 Render2D → Text → UI 核心 → 控件 → Gallery；公共 API 先由 Claude 写 RFC（T2-RFC-01…04）。
-  - Text 开工前先做 T2-POC-T1（与 T2-POC-T2）；文本栈依赖的下载要负责人确认（T2-DEP-01）。
+  - Text 开工前先做 T2-POC-T1（与 T2-POC-T2）；文本栈依赖已入库（T2-DEP-01，见下方 2026-12-04 的记录）。
   - Layout 是 Phase 3；PoC-L 可提前做。
 - **PoC 剩余部分**：见 `docs/poc/results/phase0b-answered-by-phase1.md`。PoC-3 的输入法、标题栏、时间戳是 T2-POC-3，它决定 ADR-0004 是否增加 Win32 原生后端。
 - **Phase 1 的例外**（PROJECT_STATUS 的 DoD 表，Claude 按负责人授权确认）：
@@ -36,7 +36,56 @@
   - PresentMon/ETW 数据（KI-029）；
   - 热启动预算（KI-030）：T2-BENCH-02 分解启动时间后由 Claude 决定；
   - 负责人的窗口体验验收（KI-026）并入 Phase 2 的 Gallery 体验验收。
-- **已知问题**：KI-010（设备测试不在 CI）、KI-019（MSL 未在 Metal 上运行）、KI-021（Android 交换链未测）、KI-024（安装后的静态 Platform 需要 SDL3）、KI-025/026（输入法、拖动）、KI-027（预测呈现时间粗估）、KI-028（Wuffs 接受部分畸形 JPEG）、KI-029（基准缺项）、KI-030（热启动超预算，基线本身也超）。
+- **已知问题**：KI-010（设备测试不在 CI）、KI-019（MSL 未在 Metal 上运行）、KI-021（Android 交换链未测）、KI-024（安装后的静态 Platform 需要 SDL3）、KI-025/026（输入法、拖动）、KI-027（预测呈现时间粗估）、KI-028（Wuffs 接受部分畸形 JPEG）、KI-029（基准缺项）、KI-030（热启动超预算，基线本身也超）、KI-031（声明中缺 Unicode 许可）、**KI-032（Actions 额度用完，CI 不运行，等负责人决定）**。
+
+---
+
+## 2026-12-04 · Claude · 文本栈入库 T2-DEP-01（分支 `claude/T2-DEP-01-text-stack`）
+
+负责人 2026-12-04 确认下载文本栈。T2-DEP-01 原计划由 Neon 做；下载许可是在 Claude 的会话里给的，入库工具也是 Claude 写的，所以由 Claude 完成。Neon 可以直接从 T2-POC-T1 开始。
+
+### 做了什么
+- **入库**（`third_party/`，上游未修改，`deps.py verify` 核对）：
+
+  | 依赖 | 版本与提交 | 来源 | 入库范围 |
+  |---|---|---|---|
+  | FreeType | 2.15.0，`VER-2-15-0` → 37515cf5 | gitlab.freedesktop.org（GitHub 镜像上同一标签指向同一提交） | 头文件、许可文本、`lnv_ftmodule.h` 里各模块的源码（333 个文件） |
+  | HarfBuzz | 15.2.0，`15.2.0` → ed51d202 | GitHub | `harfbuzz.cc`、`hb*` 源码与头文件、`src/OT`（439 个文件） |
+  | SheenBidi | 3.0.0，`v3.0.0` → cfe430e7 | GitHub | `Headers`、`Source`（99 个文件） |
+  | libunibreak | 8.0.1，`libunibreak_8_0_1` → ff24f284 | GitHub | 上游库目标的源码与头文件（27 个文件） |
+
+  每个文件的 git 哈希都与 GitHub 上该提交的文件树逐一核对过。FreeType 是从 GitLab 下载的，所以是跨托管方核对。
+- **`deps.py import` 只下载要入库的文件**：先不带文件内容克隆（`--filter=blob:none`），再一次请求取回声明过的文件。HarfBuzz 仓库里有约 92 MB 测试字体，以前整仓浅克隆要全部下载。
+- **`notice_files` 支持按行号摘录**：FreeType 的 `src/base/fthash.c` 是 MIT 式许可，声明在文件头注释里，`ftbase.c` 会编译它，所以摘录第 10–30 行进 `THIRD_PARTY_NOTICES.txt`。
+- **构建**（`third_party/CMakeLists.txt`，只在新选项 `LNV_ENABLE_TEXT`（默认开）打开时编译；还没有模块链接它们，所以不安装）：
+  - `lnv_freetype`：通过 FreeType 自己的定制钩子 `FT_CONFIG_MODULES_H`、`FT_CONFIG_OPTIONS_H` 配置，上游文件不改。
+    - 模块：TrueType、CFF、sfnt（含可变字体与彩色表）、PostScript 辅助、自动提示、抗锯齿光栅化。
+    - 关掉的选项：zlib/LZW（WOFF 与压缩 PCF）、`FREETYPE_PROPERTIES` 环境变量、Mac 资源分支字体、SVG 字形（1.0 不支持）。
+    - CBDT/sbix 的 PNG 字形要 libpng（`FT_CONFIG_OPTION_USE_PNG`，没开），由 T2-POC-T2 决定是开它还是自己用 Wuffs 解码。
+  - `lnv_harfbuzz`：单文件 `harfbuzz.cc`，用 HarfBuzz 自带的 OpenType 字体函数，不接 FreeType/ICU/GLib/平台整形；不用异常、RTTI，C 程序链接它不需要 C++ 运行库；非 Windows 用 pthread 互斥量。是否接 `hb-ft` 由 T2-POC-T1 决定。
+  - `lnv_sheenbidi`：单文件 `SheenBidi.c`。
+  - `lnv_unibreak`：上游库目标的 9 个源文件。
+- **测试**：`deps.text`（`tests/deps/test_text_deps.c`，C17），检查四个库的版本、FreeType 的模块配置生效（有 truetype/cff/smooth，没有 type1/pcf）、坏字体被拒绝、拉丁与阿拉伯文的脚本与方向判断和整形、双向层级、断行/字素簇/断词。`tools/deps/test_deps.py` 增加了部分克隆与摘录声明的测试。
+
+### 验证
+- 本机 Windows 四种配置（win-msvc-debug、win-msvc-asan、win-clang-debug、win-msvc-release，警告即错误）全部测试通过，含新的 `deps.text`。
+- 本机 Android arm64 交叉编译（NDK r30，警告即错误）通过；没有连设备，`deps.text` 没在 Android 上运行。
+- 仓库守卫 `tools/checks/check_repo.py`、`deps.py verify`、`tools/deps/test_deps.py` 通过；`THIRD_PARTY_NOTICES.txt` 已重新生成。
+- **CI 没有运行**：GitHub Actions 本月额度用完（KI-032）。Linux（GCC、Clang 的 ASan/TSan）没有验证，额度恢复后看 CI。
+
+### 链接后的体积
+MSVC x64 Release（/O2），`deps.text` 实际链入的部分，用 lld-link 的映射文件按库统计：
+
+| 库 | 体积 | 14-dependencies 原估计 |
+|---|---|---|
+| HarfBuzz | 1051 KiB | 0.6–1.2 MB |
+| FreeType | 443 KiB | 0.4–0.7 MB |
+| libunibreak | 128 KiB | < 0.2 MB |
+| SheenBidi | 95 KiB | < 0.1 MB |
+| 合计 | 约 1.7 MiB（测试程序 1712 KiB） | — |
+
+- 测试调用了 `hb_shape`，所以 HarfBuzz 的整形部分基本都链进来了。FreeType 的 bbox、glyph、多主字体、描边、合成粗体这几个可选组件测试没有调用，没有计入。
+- 文本栈约 1.7 MB，与 hello-quad 整个程序（1.69 MB）相当，是 Gallery 体积预算的主要部分。HarfBuzz 的精简配置（`HB_LEAN`、`HB_MINI`、按需关闭 AAT/数学/变体等）与 `-Os` 的效果由 T2-POC-T1 测量（PoC 计划要求的"HarfBuzz 精简配置对体积与功能的影响"）。
 
 ---
 

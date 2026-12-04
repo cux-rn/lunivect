@@ -28,7 +28,7 @@
 |---|---|---|---|
 | T1-INFRA-01 | 仓库与构建骨架 | T0-POC-1 | done（PR #1、#2，CI；含 Android 交叉编译） |
 | T1-INFRA-02 | 架构守卫检查 | INFRA-01 | done（PR #2，CI：8 项检查 + 违规自测） |
-| T1-DEP-01 | 第三方依赖入库与清单 | INFRA-01 | in progress（Claude，2026-12-03，负责人指派。清单、校验/导入/声明脚本，以及 Vulkan-Headers、volk、VMA 入库：done（PR #7，CI）。SDL3 3.4.22：done（PR #14，随 PR #15 合并，CI）。文本栈 FreeType、HarfBuzz、SheenBidi、libunibreak：not started，负责人决定在 Text 开工前再入库，交给接手的 AI） |
+| T1-DEP-01 | 第三方依赖入库与清单 | INFRA-01 | done（Claude，负责人指派。清单、校验/导入/声明脚本，以及 Vulkan-Headers、volk、VMA 入库：done（PR #7，CI）。SDL3 3.4.22：done（PR #14，随 PR #15 合并，CI）。文本栈 FreeType、HarfBuzz、SheenBidi、libunibreak：并入 T2-DEP-01） |
 | T1-CORE-01 | 基础类型与错误 | INFRA-01 | done（PR #1，CI；非作者复核按负责人决定豁免，见 HANDOFF） |
 | T1-CORE-02 | 分配器与句柄 | CORE-01 | done（PR #1，CI） |
 | T1-CORE-03 | 容器与字符串 | CORE-02 | done（PR #1，CI） |
@@ -68,7 +68,7 @@
 | T2-R2D-01 | Render2D：图元、批处理与图集 | RFC-01, GPU-01 | not started |
 | T2-R2D-02 | Render2D：裁剪、图层、路径与离屏 | R2D-01 | not started |
 | T2-R2D-03 | Render2D：字形绘制 | R2D-01, TEXT-01 | not started |
-| T2-DEP-01 | 文本栈入库（FreeType、HarfBuzz、SheenBidi、libunibreak） | 负责人确认下载 | blocked（等负责人确认下载） |
+| T2-DEP-01 | 文本栈入库（FreeType、HarfBuzz、SheenBidi、libunibreak） | 负责人确认下载 | review（Claude，2026-12-04。负责人 2026-12-04 确认下载；本机 Windows 四种配置通过，CI 因 Actions 额度用完未运行，KI-032） |
 | T2-POC-T1 | 文本栈 PoC（即 T0-POC-T1） | DEP-01 | not started |
 | T2-TEXT-01 | Text 模块核心 | RFC-02 | not started |
 | T2-POC-T2 | 彩色 Emoji PoC（即 PoC-T2） | TEXT-01 | not started |
