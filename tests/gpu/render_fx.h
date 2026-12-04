@@ -16,6 +16,9 @@
  *   LNV_TEST_VK_OPTIONAL=1     machines without any Vulkan loader or device (e.g. a CI runner without
  *                              a GPU driver): the Vulkan tests print SKIP instead of failing.
  *                              Without it, a missing Vulkan device is a failure.
+ *   LNV_TEST_TIMESTAMPS_OPTIONAL=1  devices without GPU timestamp queries (caps.timestamp_queries ==
+ *                              false): after verifying LNV_ERR_UNSUPPORTED, timing tests print SKIP
+ *                              instead of failing. Without it, missing timestamp support is a failure.
  */
 #ifndef LUNIVECT_TESTS_RENDER_FX_H
 #define LUNIVECT_TESTS_RENDER_FX_H

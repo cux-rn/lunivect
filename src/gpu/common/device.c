@@ -131,8 +131,10 @@ static void lnv_gpu_timing_harvest_(LnvGpuDevice *dev)
                 uint64_t ts[LNV_GPU_MAX_TIMESTAMPS];
                 uint32_t count = 2u + 2u * slot->scope_count;
                 bool valid = false;
-                LnvResult r = dev->be->timing_read(dev->be_self, slot->frame, ts, count, &valid);
-                if (r == LNV_ERR_DEVICE_LOST) dev->lost = true;
+                LnvResult r;
+                lnv_gpu_backend_begin_(dev);
+                r = lnv_gpu_backend_result_(dev, dev->be->timing_read(dev->be_self, slot->frame, ts, count, &valid),
+                                            "timing_read");
                 if (r == LNV_OK && valid) {
                     uint64_t base = ts[0];
                     uint32_t s;
@@ -1036,12 +1038,11 @@ LnvResult lnv_gpu_submit(LnvGpuDevice *device, LnvGpuCommandBuffer *cmd)
         }
         if (r == LNV_OK) {
             r = lnv_gpu_execute_(device, (const LnvGpuCmd *)device->scratch.data, device->scratch.count);
-        }
-        if (r == LNV_OK) {
             lnv_vec_clear(&device->pending);
             if (device->diag_submits != 0) lnv_diag_counter_add(device->ctx, device->diag_submits, 1);
             if (device->diag_draws != 0 && cmd->draws != 0) lnv_diag_counter_add(device->ctx, device->diag_draws, cmd->draws);
-        } else {
+        }
+        if (r != LNV_OK) {
             tslot->scope_count = prev_scope_count;
             tslot->dropped_scopes = prev_dropped;
         }

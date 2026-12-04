@@ -453,6 +453,13 @@ static void test_vulkan_embed(void)
         LNV_CHECK_OK(lnv_gpu_set_timing(f.dev, true));
     } else {
         LNV_CHECK_EQ_INT(lnv_gpu_set_timing(f.dev, true), LNV_ERR_UNSUPPORTED);
+        if (env_is("LNV_TEST_TIMESTAMPS_OPTIONAL", "1")) {
+            printf("  SKIP gpu.vulkan.embed_vulkan timing (RFC-0005, LNV_TEST_TIMESTAMPS_OPTIONAL=1): "
+                   "timestamp_queries is false\n");
+        } else {
+            lnv_test_failf(__FILE__, __LINE__,
+                           "timestamp_queries is false; set LNV_TEST_TIMESTAMPS_OPTIONAL=1 on devices without timestamp queries");
+        }
     }
 
     /* the host's image as a render target; a texture of Lunivect's own with initial data */
@@ -593,6 +600,62 @@ static void test_vulkan_embed(void)
         memcpy(px, h.mapped, sizeof(px));
         CHECK_PX(px, 16, 32, 255, 255, 255, 255);   /* left half: the white texture */
         CHECK_PX(px, 48, 32, 0, 0, 0, 255);         /* right half: cleared */
+    }
+
+    /* Unwritten end timestamp (e.g. external_cb swapped before end_frame to an unsubmitted CB):
+     * vkGetQueryPoolResults without WAIT returns VK_NOT_READY -> LNV_ERR_NOT_FOUND without blocking. */
+    if (caps.timestamp_queries) {
+        VkCommandBufferAllocateInfo cai;
+        VkCommandBuffer unsubmitted_cb = VK_NULL_HANDLE;
+        VkCommandBufferBeginInfo cbi;
+        VkSubmitInfo si;
+        LnvGpuFrameInfo info;
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment att;
+        LnvGpuRenderPassDesc rp;
+        LnvGpuFrameTiming ft;
+        memset(&cai, 0, sizeof(cai));
+        cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        cai.commandPool = h.pool;
+        cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        cai.commandBufferCount = 1;
+        LNV_REQUIRE(h.dt.vkAllocateCommandBuffers(h.device, &cai, &unsubmitted_cb) == VK_SUCCESS);
+        memset(&cbi, 0, sizeof(cbi));
+        cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        LNV_REQUIRE(h.dt.vkBeginCommandBuffer(h.cb, &cbi) == VK_SUCCESS);
+        LNV_REQUIRE(h.dt.vkBeginCommandBuffer(unsubmitted_cb, &cbi) == VK_SUCCESS);
+        host_image_barrier(&h, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                           VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, &info) == LNV_OK);
+        LNV_CHECK_OK(lnv_gpu_vulkan_set_command_buffer(f.dev, h.cb));
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        memset(&att, 0, sizeof(att));
+        att.texture = target;
+        att.load = LNV_GPU_LOAD_CLEAR;
+        att.clear[3] = 1.0f;
+        rp.color = &att;
+        rp.color_count = 1;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        /* Redirect end_frame's timestamp 1 into a CB that is never submitted. */
+        LNV_CHECK_OK(lnv_gpu_vulkan_set_command_buffer(f.dev, unsubmitted_cb));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_REQUIRE(h.dt.vkEndCommandBuffer(unsubmitted_cb) == VK_SUCCESS);
+        LNV_REQUIRE(h.dt.vkEndCommandBuffer(h.cb) == VK_SUCCESS);
+        memset(&si, 0, sizeof(si));
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &h.cb;
+        LNV_REQUIRE(h.dt.vkQueueSubmit(h.queue, 1, &si, h.fence) == VK_SUCCESS);
+        LNV_REQUIRE(h.dt.vkWaitForFences(h.device, 1, &h.fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS);
+        LNV_REQUIRE(h.dt.vkResetFences(h.device, 1, &h.fence) == VK_SUCCESS);
+        LNV_REQUIRE(h.dt.vkResetCommandBuffer(h.cb, 0) == VK_SUCCESS);
+        h.dt.vkFreeCommandBuffers(h.device, h.pool, 1, &unsubmitted_cb);
+        lnv_gpu_frame_completed(f.dev, info.frame);
+        LNV_CHECK_EQ_INT(lnv_gpu_frame_timing(f.dev, info.frame, &ft, NULL, 0), LNV_ERR_NOT_FOUND);
     }
 
     lnv_gpu_texture_destroy(f.dev, tex);

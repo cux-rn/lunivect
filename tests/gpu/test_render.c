@@ -8,6 +8,7 @@
 #include "shaders/generated/basic.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void t_clear(LnvGpuBackend backend)
@@ -651,8 +652,17 @@ static void t_timing(LnvGpuBackend backend)
     LNV_REQUIRE(render_fx_init(&f, backend));
     lnv_gpu_device_caps(f.dev, &caps);
     if (!caps.timestamp_queries) {
-        /* Per RFC-0005: verify LNV_ERR_UNSUPPORTED on devices without timestamp queries. */
+        const char *opt = getenv("LNV_TEST_TIMESTAMPS_OPTIONAL");
+        /* Per RFC-0005: verify LNV_ERR_UNSUPPORTED on devices without timestamp queries, then
+         * fail unless LNV_TEST_TIMESTAMPS_OPTIONAL=1 explicitly allows skipping. */
         LNV_CHECK_EQ_INT(lnv_gpu_set_timing(f.dev, true), LNV_ERR_UNSUPPORTED);
+        if (opt != NULL && strcmp(opt, "1") == 0) {
+            printf("  SKIP gpu.%s.timing (RFC-0005, LNV_TEST_TIMESTAMPS_OPTIONAL=1): timestamp_queries is false\n",
+                   lnv_gpu_backend_name(backend));
+        } else {
+            lnv_test_failf(__FILE__, __LINE__,
+                           "timestamp_queries is false; set LNV_TEST_TIMESTAMPS_OPTIONAL=1 on devices without timestamp queries");
+        }
         render_fx_destroy(&f, __LINE__);
         return;
     }

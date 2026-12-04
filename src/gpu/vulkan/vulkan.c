@@ -2473,8 +2473,12 @@ static LnvResult lnv_vk_timing_read(void *self, uint64_t frame, uint64_t *out_ns
         count > LNV_GPU_MAX_TIMESTAMPS || d->timestamp_valid_bits == 0 || d->props.limits.timestampPeriod <= 0.0f) {
         return LNV_OK;
     }
+    /* Do not pass VK_QUERY_RESULT_WAIT_BIT: timing_read is only called after the frame has
+     * completed, and waiting on an unwritten query (e.g., if timing_end_frame could not record
+     * timestamp 1) may block indefinitely or report VK_ERROR_DEVICE_LOST. Without WAIT, an
+     * unwritten query returns VK_NOT_READY and the common layer reports LNV_ERR_NOT_FOUND. */
     vr = d->dt.vkGetQueryPoolResults(d->device, f->query_pool, 0, count, (size_t)count * sizeof(uint64_t), raw, sizeof(uint64_t),
-                                     VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+                                     VK_QUERY_RESULT_64_BIT);
     if (vr == VK_NOT_READY) return LNV_OK;
     if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkGetQueryPoolResults");
     mask = d->timestamp_valid_bits >= 64u ? UINT64_MAX : ((1ull << d->timestamp_valid_bits) - 1ull);
