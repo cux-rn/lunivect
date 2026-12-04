@@ -92,6 +92,25 @@ class SchemaTest(unittest.TestCase):
         self.assertIn("Quick run", md)
 
 
+class ProcessNamesTest(unittest.TestCase):
+    """Reports are published: only operating-system and driver process names are kept."""
+
+    def test_labels(self):
+        self.assertEqual(bench.process_label("svchost.exe"), "svchost.exe")
+        self.assertEqual(bench.process_label("SVCHOST.EXE"), "SVCHOST.EXE")       # case-insensitive match
+        self.assertEqual(bench.process_label("System Idle Process"), "System Idle Process")
+        self.assertEqual(bench.process_label("kworker/3:1-events"), "kworker/3:1-events")
+        self.assertEqual(bench.process_label("SomeChatApp.exe"), "(other)")
+        self.assertEqual(bench.process_label("SomeChatApp.exe", keep_names=True), "SomeChatApp.exe")
+
+    def test_snapshot_hides_other_programs(self):
+        rows = bench.top_processes(psutil)
+        self.assertLessEqual(len(rows), 20)
+        for row in rows:
+            name = row.rsplit(" ", 1)[0]
+            self.assertTrue(name == "(other)" or bench.process_label(name) == name, row)
+
+
 class SuitesTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

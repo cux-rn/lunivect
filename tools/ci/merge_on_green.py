@@ -9,14 +9,16 @@ a reviewer the owner authorized after approving the PR (DECISIONS.md 2026-12-04,
 
 A pull request is merged when all of these hold:
   - it is open, not a draft, labeled `merge-on-green`, and its head is still the commit checked;
+  - its branch is in this repository, not in a fork (the repository is public; see skip_reason);
   - the commit has a CI run, and the latest run of every workflow on it completed successfully
     (or was skipped);
   - every check run on the commit completed with success, neutral or skipped.
 The merge workflow's own runs and checks are ignored. Anything still queued or running means
 "not yet": the next workflow to finish runs the script again.
 
-After a merge the script deletes the branch and starts, on the base branch, every workflow that
-ran on the pull request: a merge made with the workflow token does not trigger push workflows.
+After a merge the script moves the open pull requests based on the merged branch to its base, deletes
+the branch, and starts, on the base branch, every workflow that ran on the pull request: a merge made
+with the workflow token does not trigger push workflows.
 
 The script only reads the GitHub API and calls `gh`; it never checks out or runs pull request code.
 
@@ -31,6 +33,7 @@ import json
 import os
 import subprocess
 import sys
+from urllib.parse import quote
 
 LABEL = "merge-on-green"
 SELF_NAME = "Merge on green"   # name of the workflow and of its job (merge-on-green.yml)
@@ -78,12 +81,17 @@ def decide(workflow_runs, check_runs):
     return True, f"{len(checks)} checks in {len(runs)} workflow run(s) passed"
 
 
-def skip_reason(pr, sha):
+def skip_reason(pr, sha, repo):
     """Why this pull request must not be merged for `sha`, or None."""
     if pr["state"] != "open":
         return "merged" if pr.get("merged_at") else "closed"
     if pr["draft"]:
         return "draft"
+    if pr["head_repo"] != repo:
+        # The label stays on a pull request when its author pushes again, and the author of a fork
+        # needs no write access to do so: whatever they push after the review would be merged as
+        # soon as CI passes. Pull requests from forks are merged by a maintainer by hand.
+        return "from a fork; merge it by hand after reviewing the final commit"
     if LABEL not in pr["labels"]:
         return f"not labeled {LABEL}"
     if pr["head"] != sha:
@@ -135,7 +143,7 @@ def main(argv=None):
         print(f"{sha[:12]}: no pull request has this commit")
     for pr in prs:
         number = pr["number"]
-        why = skip_reason(pr, sha)
+        why = skip_reason(pr, sha, repo)
         if why:
             print(f"PR #{number}: skipped ({why})")
             continue
@@ -155,6 +163,14 @@ def main(argv=None):
             return 1
         try:
             if pr["head_repo"] == repo:
+                # Deleting a branch through the API closes every open pull request based on it, and
+                # one closed that way cannot be reopened while its base is gone. GitHub retargets
+                # them only when it deletes the branch itself, so move them to this base first.
+                stacked = api_items(f"repos/{repo}/pulls?state=open&base={quote(pr['head_ref'], safe='')}"
+                                    "&per_page=100", ".[] | {number}")
+                for dep in stacked:
+                    gh("api", "-X", "PATCH", f"repos/{repo}/pulls/{dep['number']}", "-f", f"base={pr['base']}")
+                    print(f"PR #{dep['number']}: base moved from {pr['head_ref']} to {pr['base']}")
                 gh("api", "-X", "DELETE", f"repos/{repo}/git/refs/heads/{pr['head_ref']}")
                 print(f"PR #{number}: deleted branch {pr['head_ref']}")
             for run in latest_runs(runs):

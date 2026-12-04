@@ -98,31 +98,35 @@ class Decide(unittest.TestCase):
 
 class SkipReason(unittest.TestCase):
     def test_mergeable(self):
-        self.assertIsNone(mog.skip_reason(pr(), SHA))
+        self.assertIsNone(mog.skip_reason(pr(), SHA, REPO))
 
     def test_reasons(self):
         cases = [(pr(state="closed"), "closed"),
                  (pr(state="closed", merged_at="2026-12-03T00:00:00Z"), "merged"),
                  (pr(draft=True), "draft"),
+                 (pr(head_repo="someone/lunivect"), "from a fork"),
                  (pr(labels=["docs"]), "not labeled"),
                  (pr(head="b" * 40), "head moved")]
         for p, expected in cases:
             with self.subTest(expected=expected):
-                self.assertIn(expected, mog.skip_reason(p, SHA))
+                self.assertIn(expected, mog.skip_reason(p, SHA, REPO))
 
 
 class FakeGh:
     """Answers the API paths merge_on_green.py reads and records every call."""
 
-    def __init__(self, prs, runs, checks, fail_merge=False):
+    def __init__(self, prs, runs, checks, fail_merge=False, stacked=()):
         self.prs, self.runs, self.checks, self.fail_merge = prs, runs, checks, fail_merge
+        self.stacked = list(stacked)   # open pull requests whose base is the merged branch
         self.calls = []
 
     def __call__(self, *args):
         self.calls.append(args)
         if args[0] == "api" and args[1] == "--paginate":
             path = args[2]
-            if path.endswith(f"commits/{SHA}/pulls") or "/pulls/" in path:
+            if "/pulls?" in path:
+                items = self.stacked
+            elif path.endswith(f"commits/{SHA}/pulls") or "/pulls/" in path:
                 items = self.prs
             elif "actions/runs" in path:
                 items = self.runs
@@ -185,6 +189,22 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(fake.merged(), [])
         self.assertIn("would merge", out)
+
+    def test_stacked_prs_move_to_the_base_before_the_branch_is_deleted(self):
+        # Deleting a branch through the API closes the pull requests based on it (PR #26 was closed
+        # that way when #25 merged), so they must be moved to the merged pull request's base first.
+        fake = FakeGh([pr()], GREEN_RUNS, GREEN_CHECKS, stacked=[{"number": 8}, {"number": 9}])
+        code, out = self.run_main(fake, "--sha", SHA)
+        self.assertEqual(code, 0, out)
+        listing = [c for c in fake.calls if c[:2] == ("api", "--paginate") and "/pulls?" in c[2]]
+        self.assertEqual(len(listing), 1)
+        self.assertIn("state=open", listing[0][2])
+        self.assertIn("base=claude%2Fx", listing[0][2])
+        moves = [c for c in fake.calls if c[:3] == ("api", "-X", "PATCH")]
+        self.assertEqual(moves, [("api", "-X", "PATCH", f"repos/{REPO}/pulls/8", "-f", "base=main"),
+                                 ("api", "-X", "PATCH", f"repos/{REPO}/pulls/9", "-f", "base=main")])
+        delete = fake.calls.index(("api", "-X", "DELETE", f"repos/{REPO}/git/refs/heads/claude/x"))
+        self.assertTrue(all(fake.calls.index(m) < delete for m in moves))
 
     def test_fork_branch_is_not_deleted(self):
         fake = FakeGh([pr(head_repo="someone/fork")], GREEN_RUNS, GREEN_CHECKS)

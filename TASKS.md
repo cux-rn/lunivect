@@ -68,7 +68,7 @@
 | T2-R2D-01 | Render2D：图元、批处理与图集 | RFC-01, GPU-01 | not started |
 | T2-R2D-02 | Render2D：裁剪、图层、路径与离屏 | R2D-01 | not started |
 | T2-R2D-03 | Render2D：字形绘制 | R2D-01, TEXT-01 | not started |
-| T2-DEP-01 | 文本栈入库（FreeType、HarfBuzz、SheenBidi、libunibreak） | 负责人确认下载 | review（Claude，2026-12-04。负责人 2026-12-04 确认下载；本机 Windows 四种配置通过，CI 因 Actions 额度用完未运行，KI-032） |
+| T2-DEP-01 | 文本栈入库（FreeType、HarfBuzz、SheenBidi、libunibreak） | 负责人确认下载 | done（Claude，PR #25，CI。负责人 2026-12-04 确认下载） |
 | T2-POC-T1 | 文本栈 PoC（即 T0-POC-T1） | DEP-01 | not started |
 | T2-TEXT-01 | Text 模块核心 | RFC-02 | not started |
 | T2-POC-T2 | 彩色 Emoji PoC（即 PoC-T2） | TEXT-01 | not started |

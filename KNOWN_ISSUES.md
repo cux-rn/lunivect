@@ -4,7 +4,7 @@
 
 | ID | 描述 | 影响 | 状态 | 登记 |
 |---|---|---|---|---|
-| KI-001 | 名称 "Lunivect"、前缀 `lnv_`、扩展名 `.lnvl` 未做商标/注册表/冲突核验 | 公开发布 | open（BRAND.md §9） | 2026-12-01 |
+| KI-001 | 名称 "Lunivect"、前缀 `lnv_`、扩展名 `.lnvl` 未做商标/注册表/冲突核验 | 公开发布 | 部分解决（2026-12-04，负责人同意后由 Claude 核查，结果见 `assets/branding/BRAND.md` §9）：网络搜索、GitHub、4 个域名、7 个包仓库都没有发现同名项目或产品；`lnv_` 前缀与 `.lnvl` 扩展名没有发现冲突。剩余：商标数据库（CNIPA、USPTO、EUIPO、WIPO）没有查成。USPTO 的检索页对自动访问不返回结果，连 "nvidia" 也查不到，其他几家是需要交互的网页应用。注册商标或商业推广前要做正式检索 | 2026-12-01 |
 | KI-002 | 依赖矩阵中部分版本/许可未核验：Wuffs、dav1d、SQLite 版本号，GameActivity 版本与许可，PFFFT 许可原文 | 依赖选型 | 大部分已解决（2026-12-03，T1-DEP-01）：Wuffs、SQLite、GameActivity、PFFFT 已核对，见 14-dependencies。剩余：dav1d 只核对了 GitHub 镜像（1.5.5），源站 code.videolan.org 本机网络连不上；Wuffs 的"MIT 与 Apache-2.0"是二选一还是同时适用，入库时再确认 | 2026-12-01 |
 | KI-003 | 所有性能数字均为目标或数量级估计，无实测 | 性能预算可信度 | open（PoC-5、T1-BENCH-01） | 2026-12-01 |
 | KI-004 | SDL3 自定义标题栏能否支持 Windows 11 贴靠布局浮出菜单未核实 | 平台层选择 | open（PoC-3） | 2026-12-01 |
@@ -34,5 +34,6 @@
 | KI-027 | App 的预测呈现时间（`LnvAppFrame::present_time_ns`）是帧开始时刻加主显示器（第 0 个）的刷新周期，不用平台计时，窗口在其他刷新率的显示器上时偏差最多一个周期；帧统计不含 GPU 时间与实际呈现时间 | 动画采样精度、基准中的延迟数据 | open：09 §4 的平台来源与 RHI 时间戳查询（Phase 2） | 2026-12-03 |
 | KI-028 | Wuffs 会接受一些 libjpeg-turbo 拒绝的畸形 JPEG，并"成功"返回没有写入像素的图像（fuzz 发现，`tests/image/data/unwritten_pixels.jpg`，Pillow 无法识别该文件）。Lunivect 先把像素填成不透明黑（PNG 为透明黑），所以结果确定、不泄露旧内存，但这类文件得到的是黑图而不是错误 | 畸形文件的报错一致性 | open：可接受（安全且确定）；若要与 libjpeg-turbo 一样报错，需向上游报告或在 Image 中检测"无扫描数据" | 2026-12-03 |
 | KI-031 | 文本栈的部分代码是由 Unicode 字符数据库生成的表：libunibreak 的断行表（文件头注明来自 LineBreak-17.0.0.txt 等）、HarfBuzz 的 USE 与 Unicode 属性表、SheenBidi 的 `Source/Data`。Unicode License v3 要求在数据文件的副本或相关文档中附上其版权与许可声明；`THIRD_PARTY_NOTICES.txt` 目前只收各库自己的许可文件，没有 Unicode 许可原文 | 再分发合规（发布时） | open：Claude 倾向于保守处理，在声明里加入 Unicode License v3 原文。这需要从 unicode.org 取原文，并让 `deps.py notices` 能收录不属于某个依赖目录的声明。在首次公开发布前的许可证审计中处理（ADR-0009） | 2026-12-04 |
-| KI-032 | GitHub Actions 本月的免费额度已用完。私有仓库每月 2000 分钟，Windows 按 2 倍、macOS 按 10 倍计；12 月 1–4 日按此折算约用了 2714 分钟，大头是 12-03 的 Linux 任务（按 Actions 记录的任务时长估算；账户的计费页本机 `gh` 没有权限读）。2026-12-04 02:14（UTC）起 GitHub 拒绝启动任务，提示"recent account payments have failed or your spending limit needs to be increased"，所以 CI 与 merge-on-green 都不运行，按 AGENTS §3 的规则没有 PR 能合并 | 所有 PR 的 CI 与合并 | open：需要负责人决定：仓库转公开（公开仓库的标准 Actions 运行器免费、不限分钟，但需先处理 KI-001），或设置付费额度，或等下个计费周期。另外由 Claude 降低每次 CI 的分钟数。PR #24 在额度用完前已全绿，Claude 用负责人的 `gh` 手动合并（与工作流的合并方式相同） | 2026-12-04 |
+| KI-032 | GitHub Actions 本月的免费额度已用完。私有仓库每月 2000 分钟，Windows 按 2 倍、macOS 按 10 倍计；12 月 1–4 日按此折算约用了 2714 分钟，大头是 12-03 的 Linux 任务（按 Actions 记录的任务时长估算；账户的计费页本机 `gh` 没有权限读）。2026-12-04 02:14（UTC）起 GitHub 拒绝启动任务，提示"recent account payments have failed or your spending limit needs to be increased"，所以 CI 与 merge-on-green 都不运行，按 AGENTS §3 的规则没有 PR 能合并 | 所有 PR 的 CI 与合并 | 已解决（2026-12-04）：负责人决定把仓库转为公开（公开仓库的标准 Actions 运行器免费、不限分钟），Claude 按负责人授权改了可见性；PR #25 与 #26 的 CI 重新运行，全部通过，#25 由工作流合并。名称核查与隐私清理见 KI-001 与 DECISIONS 2026-12-04。PR #24 在额度用完前已全绿，Claude 用负责人的 `gh` 手动合并（与工作流的合并方式相同） | 2026-12-04 |
+| KI-033 | `merge_on_green.py` 合并后用 API 删除分支，GitHub 会把以该分支为基的 PR 一并关闭，而且基分支不在时无法重新打开（只有 GitHub 自己删分支时才会把它们改到上一级的基）。PR #25 合并时，叠在它上面的 PR #26 就是这样被关掉的 | 叠放的 PR | 已解决（2026-12-04）：删除分支前先把这些 PR 的基改为被合并 PR 的基，自测覆盖；#26 恢复临时分支后重新打开并改基到 `main` | 2026-12-04 |
 | KI-013 | `LNV_THREAD_PRIORITY_AUDIO`（Windows）注册的 MMCSS 任务只在同一线程改回其他优先级时撤销；线程直接退出时是否由系统回收未核实 | 反复创建音频线程 | open（Audio 模块实现时确认） | 2026-12-02 |
