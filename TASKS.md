@@ -1,6 +1,6 @@
 # 任务看板
 
-> 任务规格在 `docs/tasks/phase1-taskbook.md`。本文件只记录状态。状态值：`not started` / `in progress (<名字>, 日期)` / `review` / `done (PR)` / `blocked (原因)`。
+> 任务规格在 `docs/tasks/phase1-taskbook.md`（Phase 0b、1）与 `docs/tasks/phase2-taskbook.md`（Phase 2）。本文件只记录状态。状态值：`not started` / `in progress (<名字>, 日期)` / `review` / `done (PR)` / `blocked (原因)`。
 
 ## Phase 0（架构，Claude）
 
@@ -16,11 +16,11 @@
 |---|---|---|---|
 | T0-POC-1 | 工具链基线 | — | done（由 Phase 1 实现回答，2026-12-04，`docs/poc/results/phase0b-answered-by-phase1.md`；ADR-0002 补记） |
 | T0-POC-2 | 图形后端对比 + 着色器工具链 | T0-POC-1 | 部分 done：后端与着色器链路由 GPU-02/03/04 回答，ADR-0003 Accepted；与 D3D12 的帧时间/延迟对比 not started（Phase 6 前） |
-| T0-POC-3 | SDL3 vs Win32 | T0-POC-1 | 部分 done：SDL3 后端与一致性测试（PLAT-01/02）；输入法、自定义标题栏、时间戳对比 not started（交接） |
+| T0-POC-3 | SDL3 vs Win32 | T0-POC-1 | 部分 done：SDL3 后端与一致性测试（PLAT-01/02）；输入法、自定义标题栏、时间戳对比并入 T2-POC-3 |
 | T0-POC-4 | 嵌入状态契约 | T0-POC-2 | done（`gpu.d3d11.embed_state`、`gpu.vulkan.embed_vulkan`、示例 embed-d3d11/embed-vulkan；`ASSUME_DIRTY` 的开销没有测） |
 | T0-POC-5 | 体积与内存基线 | T0-POC-1 | 部分 done：hello-quad 对基线程序的 B-SIZE/B-MEM/B-START（BENCH-01 报告）；文本栈（FreeType、HarfBuzz）还没有，体积预算中这部分仍是估计 |
-| T0-POC-T1 | 文本栈集成 | T0-POC-1 | not started（交接，Phase 2 Text 之前） |
-| T0-POC-L | 布局解析器原型 | T0-POC-1 | not started（交接） |
+| T0-POC-T1 | 文本栈集成 | T0-POC-1 | 并入 T2-POC-T1 |
+| T0-POC-L | 布局解析器原型 | T0-POC-1 | not started（Phase 3 Layout 之前；可提前做，不计入 Phase 2 DoD） |
 
 ## Phase 1（Foundation，Neon）
 
@@ -52,3 +52,34 @@
 | T1-AND-01 | Android 无头构建 | GPU-03 | done（PR #11，CI：交叉编译与 `shared.exports`；由 merge-on-green 自动合并。验收在真机上完成：小米 14 Pro（Adreno 750），NDK r30 构建，Golden 7 个场景与 lavapipe 参考图相比 0 个超差像素；模拟器结果只作参考，见 KI-023。设备测试不在 CI，KI-010） |
 | T1-BRAND-01 | 图标导出 | INFRA-01 | done（PR #20，CI：`tools/brand/export.py`，resvg 0.50.0；Windows CI 任务生成并核对尺寸与哈希，上传制品 `icons`） |
 | T1-DOC-01 | 功能矩阵与 API 参考骨架 | CORE-01 | done（PR #19，CI：`check_repo` 第 9 项核对 `LNV_ERR_NOT_IMPLEMENTED` 登记，`tools/docs/api_reference.py` 生成 `docs/api/reference/`） |
+
+## Phase 2（Render2D、Text、UI 核心、Metal、Gallery v1；Neon 主要开发）
+
+> 规格与执行顺序见 `docs/tasks/phase2-taskbook.md`。RFC 由 Claude 写；其余默认由 Neon 领取。
+
+| ID | 任务 | 依赖 | 状态 |
+|---|---|---|---|
+| T2-RFC-01 | Render2D 公共 API；GPU 的 Phase 2 增补（RFC，Claude） | — | not started |
+| T2-RFC-02 | Text 公共 API（RFC，Claude） | POC-T1 | not started |
+| T2-RFC-03 | UI 核心 API；App 增补（RFC，Claude） | RFC-01 | not started |
+| T2-RFC-04 | Animation 公共 API（RFC，Claude） | — | not started |
+| T2-GPU-01 | RHI 增补：纹理数组、时间戳查询、Vulkan 设备重建 | RFC-01 | not started |
+| T2-MTL-01 | Metal 后端（含 ADR-0012） | RFC-01 | not started |
+| T2-R2D-01 | Render2D：图元、批处理与图集 | RFC-01, GPU-01 | not started |
+| T2-R2D-02 | Render2D：裁剪、图层、路径与离屏 | R2D-01 | not started |
+| T2-R2D-03 | Render2D：字形绘制 | R2D-01, TEXT-01 | not started |
+| T2-DEP-01 | 文本栈入库（FreeType、HarfBuzz、SheenBidi、libunibreak） | 负责人确认下载 | blocked（等负责人确认下载） |
+| T2-POC-T1 | 文本栈 PoC（即 T0-POC-T1） | DEP-01 | not started |
+| T2-TEXT-01 | Text 模块核心 | RFC-02 | not started |
+| T2-POC-T2 | 彩色 Emoji PoC（即 PoC-T2） | TEXT-01 | not started |
+| T2-TEXT-02 | 彩色字形 | POC-T2, R2D-03 | not started |
+| T2-ANIM-01 | Animation 基础 | RFC-04 | not started |
+| T2-META-01 | 元数据管线 `tools/metagen` | RFC-03 | not started |
+| T2-UI-01 | UI 核心 | RFC-03, META-01, R2D-01, TEXT-01, ANIM-01 | not started |
+| T2-UI-02 | Phase 2 控件 | UI-01, R2D-03 | not started |
+| T2-APP-02 | App 接入 UI | UI-01 | not started |
+| T2-GAL-01 | Gallery v1 | UI-02, APP-02 | not started |
+| T2-AI-01 | `SKILL.md` 与 `llms.txt` v0 | META-01, APP-02 | not started |
+| T2-BENCH-02 | 基准扩展与启动时间分解（KI-030） | GPU-01, GAL-01 | not started |
+| T2-POC-3 | 平台 PoC 剩余部分（输入法、标题栏、时间戳） | — | not started |
+| T2-AND-02 | Android 窗口 PoC（PoC-7 剩余部分） | 负责人确认下载 GameActivity | blocked（等负责人确认下载） |
