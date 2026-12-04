@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "render_fx.h"
+#include "shaders/generated/basic.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -99,6 +100,7 @@ static void t_texture(LnvGpuBackend backend)
         Params p;
         LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
         if (round == 1) {   /* replace the bottom-right texel */
+            memset(&one, 0, sizeof(one));
             one.mip = 0;
             one.x = 1;
             one.y = 1;
@@ -391,6 +393,247 @@ static void t_cull_winding(LnvGpuBackend backend)
     render_fx_destroy(&f, __LINE__);
 }
 
+typedef struct ArrayInst {
+    float ox, oy, sx, sy;
+    float layer;
+} ArrayInst;
+
+static void fill_solid(unsigned char *dst, uint32_t count, unsigned char r, unsigned char g, unsigned char b, unsigned char a)
+{
+    uint32_t i;
+    for (i = 0; i < count; ++i) {
+        dst[i * 4u + 0u] = r;
+        dst[i * 4u + 1u] = g;
+        dst[i * 4u + 2u] = b;
+        dst[i * 4u + 3u] = a;
+    }
+}
+
+/* 2D texture arrays (RFC-0005): initial upload across 4 layers, instanced sampling, single-layer
+ * 2D_ARRAY view, per-layer texture_update and readback (mip 0 and mip 1), and device loss recovery. */
+static void t_texture_array(LnvGpuBackend backend)
+{
+    RenderFx f;
+    static unsigned char px[RT_SIZE * RT_SIZE * 4];
+    static const LnvGpuVertexBufferLayout vbs[2] = {{16, LNV_GPU_STEP_VERTEX}, {20, LNV_GPU_STEP_INSTANCE}};
+    static const LnvGpuVertexAttribute attrs[4] = {
+        {0, LNV_GPU_VERTEX_FLOAT2, 0, 0},
+        {1, LNV_GPU_VERTEX_FLOAT2, 8, 0},
+        {2, LNV_GPU_VERTEX_FLOAT4, 0, 1},
+        {3, LNV_GPU_VERTEX_FLOAT, 16, 1},
+    };
+    /* Four instances placing layers 0..3 into TL, TR, BL, BR quadrants of f.rt (64x64). */
+    static const ArrayInst quads4[4] = {
+        {-0.5f, 0.5f, 0.5f, 0.5f, 0.0f},
+        {0.5f, 0.5f, 0.5f, 0.5f, 1.0f},
+        {-0.5f, -0.5f, 0.5f, 0.5f, 2.0f},
+        {0.5f, -0.5f, 0.5f, 0.5f, 3.0f},
+    };
+    static const ArrayInst quad1 = {0.0f, 0.0f, 1.0f, 1.0f, 0.0f};
+    unsigned char layers[4][4 * 4 * 4];
+    unsigned char upd_cyan[4 * 4 * 4], upd_white[4 * 4 * 4], upd_mip1[2 * 2 * 4], one_mag[4 * 4 * 4];
+    unsigned char rb_slice[256 * 4];
+    LnvGpuTextureData init4[4], init1;
+    LnvGpuTextureDesc td;
+    LnvGpuTexture arr4 = {0}, arr1 = {0};
+    LnvGpuBuffer rb = {0};
+    LnvGpuBufferDesc bd;
+    LnvGpuShader vs_arr = {0}, ps_arr = {0};
+    LnvGpuPipeline pipe = {0};
+    LnvGpuPipelineDesc pd;
+    LnvGpuColorTarget ct;
+    LnvGpuTransient vt, it;
+    LnvGpuCommandBuffer *cmd;
+    LnvGpuBindGroupEntry e[2];
+    LnvGpuBindGroupDesc bg;
+    uint32_t i;
+    LNV_REQUIRE(render_fx_init(&f, backend));
+
+    vs_arr = render_shader(f.dev, lnv_shader_basic_vs_array);
+    ps_arr = render_shader(f.dev, lnv_shader_basic_ps_tex_array);
+    LNV_REQUIRE(vs_arr.id != 0 && ps_arr.id != 0);
+    memset(&pd, 0, sizeof(pd));
+    memset(&ct, 0, sizeof(ct));
+    ct.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    pd.size = (uint32_t)sizeof(pd);
+    pd.vertex_shader = vs_arr;
+    pd.fragment_shader = ps_arr;
+    pd.vertex_buffers = vbs;
+    pd.vertex_buffer_count = 2;
+    pd.attributes = attrs;
+    pd.attribute_count = 4;
+    pd.color_targets = &ct;
+    pd.color_target_count = 1;
+    pd.debug_name = "tex-array";
+    LNV_REQUIRE(lnv_gpu_pipeline_create(f.dev, &pd, &pipe) == LNV_OK);
+
+    fill_solid(layers[0], 16, 220, 30, 30, 255);    /* red */
+    fill_solid(layers[1], 16, 30, 200, 40, 255);    /* green */
+    fill_solid(layers[2], 16, 40, 80, 230, 255);    /* blue */
+    fill_solid(layers[3], 16, 240, 210, 20, 255);   /* yellow */
+    for (i = 0; i < 4; ++i) {
+        init4[i].data = layers[i];
+        init4[i].row_pitch = 16;
+    }
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 4;
+    td.height = 4;
+    td.mip_levels = 2;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST | LNV_GPU_TEXTURE_COPY_SRC;
+    td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY;
+    td.array_layers = 4;
+    td.debug_name = "arr4";
+    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, init4, &arr4) == LNV_OK);
+
+    /* Draw 4 instances sampling layers 0..3 from initial data. */
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6 * sizeof(Vtx), 16, &vt) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, sizeof(quads4), 16, &it) == LNV_OK);
+    render_quad((Vtx *)vt.data, -1.0f, -1.0f, 1.0f, 1.0f);
+    memcpy(it.data, quads4, sizeof(quads4));
+    cmd = render_begin_rt_pass(&f, 0, 0, 0, 1);
+    LNV_REQUIRE(cmd != NULL);
+    lnv_gpu_cmd_set_pipeline(cmd, pipe);
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 1, it.buffer, it.offset);
+    memset(e, 0, sizeof(e));
+    e[0].binding = 1;
+    e[0].sampler = f.nearest;
+    e[1].binding = 2;
+    e[1].texture = arr4;
+    bg.entries = e;
+    bg.entry_count = 2;
+    lnv_gpu_cmd_set_bind_group(cmd, 1, &bg);
+    lnv_gpu_cmd_draw(cmd, 6, 4, 0, 0);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_REQUIRE(render_read_rt(&f, px));
+    CHECK_PX(px, 16, 16, 220, 30, 30, 255);    /* TL = layer 0 */
+    CHECK_PX(px, 48, 16, 30, 200, 40, 255);    /* TR = layer 1 */
+    CHECK_PX(px, 16, 48, 40, 80, 230, 255);    /* BL = layer 2 */
+    CHECK_PX(px, 48, 48, 240, 210, 20, 255);   /* BR = layer 3 */
+
+    /* 1-layer 2D_ARRAY must still get a Texture2DArray view (RFC-0005). */
+    fill_solid(one_mag, 16, 210, 40, 190, 255);
+    init1.data = one_mag;
+    init1.row_pitch = 16;
+    td.mip_levels = 1;
+    td.array_layers = 1;
+    td.debug_name = "arr1";
+    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, &init1, &arr1) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6 * sizeof(Vtx), 16, &vt) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, sizeof(quad1), 16, &it) == LNV_OK);
+    render_quad((Vtx *)vt.data, -1.0f, -1.0f, 1.0f, 1.0f);
+    memcpy(it.data, &quad1, sizeof(quad1));
+    cmd = render_begin_rt_pass(&f, 0, 0, 0, 1);
+    LNV_REQUIRE(cmd != NULL);
+    lnv_gpu_cmd_set_pipeline(cmd, pipe);
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 1, it.buffer, it.offset);
+    e[1].texture = arr1;
+    lnv_gpu_cmd_set_bind_group(cmd, 1, &bg);
+    lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_REQUIRE(render_read_rt(&f, px));
+    CHECK_PX(px, 32, 32, 210, 40, 190, 255);
+
+    /* Per-layer texture_update (mip 0 on layers 1 and 3, mip 1 on layer 2) + per-layer readback. */
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = 256u * 4u * 5u;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    bd.debug_name = "arr-rb";
+    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &rb) == LNV_OK);
+    fill_solid(upd_cyan, 16, 20, 230, 240, 255);
+    fill_solid(upd_white, 16, 250, 250, 250, 255);
+    fill_solid(upd_mip1, 4, 150, 60, 200, 255);
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    {
+        LnvGpuTextureRegion reg;
+        memset(&reg, 0, sizeof(reg));
+        reg.layer = 1;
+        LNV_CHECK_OK(lnv_gpu_texture_update(f.dev, arr4, &reg, upd_cyan, 16));
+        reg.layer = 3;
+        LNV_CHECK_OK(lnv_gpu_texture_update(f.dev, arr4, &reg, upd_white, 16));
+        reg.mip = 1;
+        reg.layer = 2;
+        LNV_CHECK_OK(lnv_gpu_texture_update(f.dev, arr4, &reg, upd_mip1, 8));
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        for (i = 0; i < 4; ++i) {
+            memset(&reg, 0, sizeof(reg));
+            reg.layer = i;
+            lnv_gpu_cmd_copy_texture_to_buffer(cmd, arr4, &reg, rb, (uint64_t)i * 1024u, 256);
+        }
+        memset(&reg, 0, sizeof(reg));
+        reg.mip = 1;
+        reg.layer = 2;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, arr4, &reg, rb, 4096u, 256);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    }
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_REQUIRE(lnv_gpu_wait_idle(f.dev) == LNV_OK);
+    for (i = 0; i < 4; ++i) {
+        const unsigned char *exp = i == 0 ? layers[0] : i == 1 ? upd_cyan : i == 2 ? layers[2] : upd_white;
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb, (uint64_t)i * 1024u, rb_slice, sizeof(rb_slice)));
+        LNV_CHECK(memcmp(rb_slice, exp, 16) == 0);
+        LNV_CHECK(memcmp(rb_slice + 256 * 3, exp + 16 * 3, 16) == 0);
+    }
+    LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb, 4096u, rb_slice, 512));
+    LNV_CHECK(memcmp(rb_slice, upd_mip1, 8) == 0);
+    LNV_CHECK(memcmp(rb_slice + 256, upd_mip1 + 8, 8) == 0);
+
+    /* Device loss recovery: arr4 handle survives with dimension/layers preserved and renders after re-upload. */
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    {
+        LnvGpuTextureDesc got;
+        LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, arr4, &got));
+        LNV_CHECK(got.dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY && got.array_layers == 4 && got.mip_levels == 2);
+    }
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    for (i = 0; i < 4; ++i) {
+        LnvGpuTextureRegion reg;
+        memset(&reg, 0, sizeof(reg));
+        reg.layer = i;
+        LNV_CHECK_OK(lnv_gpu_texture_update(f.dev, arr4, &reg, layers[(i + 1u) % 4u], 16));
+    }
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6 * sizeof(Vtx), 16, &vt) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, sizeof(quads4), 16, &it) == LNV_OK);
+    render_quad((Vtx *)vt.data, -1.0f, -1.0f, 1.0f, 1.0f);
+    memcpy(it.data, quads4, sizeof(quads4));
+    cmd = render_begin_rt_pass(&f, 0, 0, 0, 1);
+    LNV_REQUIRE(cmd != NULL);
+    lnv_gpu_cmd_set_pipeline(cmd, pipe);
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 1, it.buffer, it.offset);
+    e[1].texture = arr4;
+    lnv_gpu_cmd_set_bind_group(cmd, 1, &bg);
+    lnv_gpu_cmd_draw(cmd, 6, 4, 0, 0);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_REQUIRE(render_read_rt(&f, px));
+    CHECK_PX(px, 16, 16, 30, 200, 40, 255);    /* rotated: layer 0 has green */
+    CHECK_PX(px, 48, 16, 40, 80, 230, 255);    /* layer 1 has blue */
+    CHECK_PX(px, 16, 48, 240, 210, 20, 255);   /* layer 2 has yellow */
+    CHECK_PX(px, 48, 48, 220, 30, 30, 255);    /* layer 3 has red */
+
+    lnv_gpu_buffer_destroy(f.dev, rb);
+    lnv_gpu_texture_destroy(f.dev, arr1);
+    lnv_gpu_texture_destroy(f.dev, arr4);
+    lnv_gpu_pipeline_destroy(f.dev, pipe);
+    lnv_gpu_shader_destroy(f.dev, ps_arr);
+    lnv_gpu_shader_destroy(f.dev, vs_arr);
+    render_fx_destroy(&f, __LINE__);
+}
+
 #define RENDER_TESTS(X) \
     X(clear)            \
     X(uniform_quad)     \
@@ -398,7 +641,8 @@ static void t_cull_winding(LnvGpuBackend backend)
     X(indexed_scissor_blend) \
     X(gpu_uniforms_and_copies) \
     X(frames)           \
-    X(cull_winding)
+    X(cull_winding)     \
+    X(texture_array)
 
 #if defined(LNV_TEST_D3D11)
 #  define D3D11_WRAP(name) static void d3d11_##name(void) { t_##name(LNV_GPU_BACKEND_D3D11); }

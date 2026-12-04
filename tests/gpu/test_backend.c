@@ -493,7 +493,7 @@ void tb_init(TestBackend *tb, bool host_completion)
     tb->caps.backend = LNV_GPU_BACKEND_CUSTOM;
     tb->caps.shader_format = LNV_GPU_SHADER_SPIRV;
     tb->caps.max_texture_2d = 8192;
-    tb->caps.max_texture_array_layers = 1;
+    tb->caps.max_texture_array_layers = 256;
     tb->caps.max_msaa_samples = 1;
     tb->caps.uniform_offset_alignment = 256;
     tb->caps.present_modes = (1u << LNV_GPU_PRESENT_FIFO) | (1u << LNV_GPU_PRESENT_MAILBOX);

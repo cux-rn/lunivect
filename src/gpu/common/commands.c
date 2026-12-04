@@ -127,6 +127,7 @@ static const char *lnv_gpu_binding_kind_name_(uint32_t kind)
     case LNV_GPU_BINDING_UNIFORM_BUFFER: return "uniform buffer";
     case LNV_GPU_BINDING_TEXTURE: return "texture";
     case LNV_GPU_BINDING_SAMPLER: return "sampler";
+    case LNV_GPU_BINDING_TEXTURE_ARRAY: return "texture array";
     default: return "nothing";
     }
 }
@@ -493,7 +494,9 @@ void lnv_gpu_cmd_set_bind_group(LnvGpuCommandBuffer *cmd, uint32_t group, const 
                                   (unsigned)i, rec->name);
                 return;
             }
-            st.kind[b] = LNV_GPU_BINDING_TEXTURE;
+            st.kind[b] = rec->desc.dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY
+                       ? LNV_GPU_BINDING_TEXTURE_ARRAY
+                       : LNV_GPU_BINDING_TEXTURE;
             st.id[b] = e->texture.id;
             st.native[b] = rec->native;
         } else {
@@ -643,7 +646,7 @@ static bool lnv_gpu_validate_draw_(LnvGpuCommandBuffer *cmd, const char *fn, boo
                                       (unsigned)pipe->layout.min_size[g][b]);
                     return false;
                 }
-            } else if (kind == LNV_GPU_BINDING_TEXTURE) {
+            } else if (kind == LNV_GPU_BINDING_TEXTURE || kind == LNV_GPU_BINDING_TEXTURE_ARRAY) {
                 LnvGpuTexture h;
                 h.id = st->id[b];
                 alive = lnv_gpu_texture_rec_(dev, h) != NULL;

@@ -54,15 +54,22 @@ TOOLCHAIN = json.loads((HERE / "toolchain.json").read_text(encoding="utf-8"))
 
 STAGES = {"vertex": ("vs_5_0", "LNV_GPU_STAGE_VERTEX"), "fragment": ("ps_5_0", "LNV_GPU_STAGE_FRAGMENT")}
 KIND_BY_SIT = {0: "LNV_GPU_BINDING_UNIFORM_BUFFER", 2: "LNV_GPU_BINDING_TEXTURE", 3: "LNV_GPU_BINDING_SAMPLER"}
-SLOT_LIMITS = {"LNV_GPU_BINDING_UNIFORM_BUFFER": 14, "LNV_GPU_BINDING_TEXTURE": 64, "LNV_GPU_BINDING_SAMPLER": 16}
-REGISTER_LETTER = {"LNV_GPU_BINDING_UNIFORM_BUFFER": "b", "LNV_GPU_BINDING_TEXTURE": "t", "LNV_GPU_BINDING_SAMPLER": "s"}
+SRV_DIM_TEXTURE2D, SRV_DIM_TEXTURE2DARRAY = 4, 5
+SRV_DIM_NAMES = {0: "unknown", 1: "buffer", 2: "Texture1D", 3: "Texture1DArray", 4: "Texture2D",
+                 5: "Texture2DArray", 6: "Texture2DMS", 7: "Texture2DMSArray", 8: "Texture3D",
+                 9: "TextureCube", 10: "TextureCubeArray"}
+SLOT_LIMITS = {"LNV_GPU_BINDING_UNIFORM_BUFFER": 14, "LNV_GPU_BINDING_TEXTURE": 64,
+               "LNV_GPU_BINDING_TEXTURE_ARRAY": 64, "LNV_GPU_BINDING_SAMPLER": 16}
+REGISTER_LETTER = {"LNV_GPU_BINDING_UNIFORM_BUFFER": "b", "LNV_GPU_BINDING_TEXTURE": "t",
+                   "LNV_GPU_BINDING_TEXTURE_ARRAY": "t", "LNV_GPU_BINDING_SAMPLER": "s"}
 SIT_NAMES = {0: "cbuffer", 1: "tbuffer", 2: "texture", 3: "sampler", 4: "RW texture", 5: "structured buffer",
              6: "RW structured buffer", 7: "byte-address buffer", 8: "RW byte-address buffer",
              9: "append buffer", 10: "consume buffer", 11: "RW structured buffer with counter"}
 
 # DXC: b# registers keep their number as binding, t# and s# are shifted so the three kinds never
 # collide (and the kind can be read back from the binding). shaderc rewrites them afterwards.
-BINDING_SHIFT = {"LNV_GPU_BINDING_UNIFORM_BUFFER": 0, "LNV_GPU_BINDING_TEXTURE": 100, "LNV_GPU_BINDING_SAMPLER": 200}
+BINDING_SHIFT = {"LNV_GPU_BINDING_UNIFORM_BUFFER": 0, "LNV_GPU_BINDING_TEXTURE": 100,
+                 "LNV_GPU_BINDING_TEXTURE_ARRAY": 100, "LNV_GPU_BINDING_SAMPLER": 200}
 DXC_PROFILES = {"vertex": "vs_6_0", "fragment": "ps_6_0"}
 DXC_ARGS = ["-spirv", "-HV", "2018", "-WX", "-O3", "-fspv-target-env=vulkan1.1", "-fvk-use-dx-position-w",
             "-fvk-t-shift", "100", "0", "-fvk-s-shift", "200", "0"]
@@ -119,8 +126,9 @@ def parse_rdef(data):
         o = res_off + 32 * i
         if o + 32 > len(data):
             raise ShaderError("RDEF resource table exceeds the chunk")
-        name_off, sit, _ret, _dim, _samples, bind_point, bind_count, _flags = struct.unpack_from("<8I", data, o)
-        resources.append({"name": _cstr(data, name_off), "type": sit, "bind_point": bind_point, "bind_count": bind_count})
+        name_off, sit, _ret, dim, _samples, bind_point, bind_count, _flags = struct.unpack_from("<8I", data, o)
+        resources.append({"name": _cstr(data, name_off), "type": sit, "dim": dim,
+                          "bind_point": bind_point, "bind_count": bind_count})
     cbuffers = {}
     for i in range(cb_count):
         o = cb_off + 24 * i
@@ -156,8 +164,9 @@ def parse_signature(data):
 # ---- SPIR-V module ---------------------------------------------------------------------------------
 
 SPV_MAGIC = 0x07230203
-OP_NAME, OP_MEMBER_NAME, OP_ENTRY_POINT, OP_TYPE_POINTER = 5, 6, 15, 32
+OP_NAME, OP_MEMBER_NAME, OP_ENTRY_POINT, OP_TYPE_IMAGE, OP_TYPE_POINTER = 5, 6, 15, 25, 32
 OP_VARIABLE, OP_DECORATE, OP_MEMBER_DECORATE = 59, 71, 72
+SPV_DIM_2D = 1
 DEC_BUILTIN, DEC_LOCATION, DEC_BINDING, DEC_DESCRIPTOR_SET, DEC_OFFSET = 11, 30, 33, 34, 35
 SC_UNIFORM_CONSTANT, SC_INPUT, SC_UNIFORM, SC_OUTPUT, SC_PRIVATE, SC_FUNCTION = 0, 1, 2, 3, 6, 7
 EXECUTION_MODEL = {"vertex": 0, "fragment": 4}
@@ -183,7 +192,7 @@ class SpirvModule:
             raise ShaderError("not a SPIR-V module")
         self.names, self.member_names, self.member_offsets = {}, {}, {}
         self.decorations = {}      # id -> {decoration: (word index of its literal or None, literal)}
-        self.pointers, self.variables, self.entry_points = {}, {}, []
+        self.images, self.pointers, self.variables, self.entry_points = {}, {}, {}, []
         i = 5
         while i < len(self.words):
             count, op = self.words[i] >> 16, self.words[i] & 0xFFFF
@@ -197,6 +206,8 @@ class SpirvModule:
             elif op == OP_ENTRY_POINT and len(ops) >= 3:
                 name, used = _spv_string(ops[2:])
                 self.entry_points.append((ops[0], name, ops[2 + used:]))
+            elif op == OP_TYPE_IMAGE and len(ops) >= 7:
+                self.images[ops[0]] = (ops[2], ops[4])   # (Dim, Arrayed)
             elif op == OP_TYPE_POINTER and len(ops) == 3:
                 self.pointers[ops[0]] = ops[2]
             elif op == OP_VARIABLE and len(ops) >= 3:
@@ -255,16 +266,25 @@ def reflect_spirv(entry, stage, blob, decls, cbuffers):
             raise ShaderError(f"{entry}: SPIR-V resource '{name}' has no descriptor set/binding")
         if storage == SC_UNIFORM:
             kind = "LNV_GPU_BINDING_UNIFORM_BUFFER"
+        elif binding >= 200:
+            kind = "LNV_GPU_BINDING_SAMPLER"
         else:
-            kind = "LNV_GPU_BINDING_SAMPLER" if binding >= 200 else "LNV_GPU_BINDING_TEXTURE"
+            img = module.images.get(module.pointers.get(pointer_type))
+            if img is not None:
+                spv_dim, arrayed = img
+                if spv_dim != SPV_DIM_2D:
+                    raise ShaderError(f"{entry}: '{name}' has unsupported SPIR-V image Dim {spv_dim}")
+                kind = "LNV_GPU_BINDING_TEXTURE_ARRAY" if arrayed else "LNV_GPU_BINDING_TEXTURE"
+            else:
+                kind = "LNV_GPU_BINDING_TEXTURE"
         register = binding - BINDING_SHIFT[kind]
         decl = by_name.get(name)
         if decl is None:
             raise ShaderError(f"{entry}: DXC keeps resource '{name}', which FXC removed")
         letter = REGISTER_LETTER[kind]
         if decl[2] != kind or decl[4] != register:
-            raise ShaderError(f"{entry}: '{name}' is register {letter}{register} for DXC but "
-                              f"{REGISTER_LETTER[decl[2]]}{decl[4]} for FXC")
+            raise ShaderError(f"{entry}: '{name}' is {kind} ({letter}{register}) for DXC but "
+                              f"{decl[2]} ({REGISTER_LETTER[decl[2]]}{decl[4]}) for FXC")
         vulkan[set_at], vulkan[binding_at] = decl[0], decl[1]
         cross[set_at], cross[binding_at] = 0, decl[4]
         if kind == "LNV_GPU_BINDING_UNIFORM_BUFFER":
@@ -427,6 +447,12 @@ def reflect(spec_path, spec, stage, entry, full_blob):
         kind = KIND_BY_SIT.get(r["type"])
         if kind is None:
             raise ShaderError(f"{entry}: '{r['name']}' is a {SIT_NAMES.get(r['type'], 'resource')}, which Phase 1 does not support")
+        if kind == "LNV_GPU_BINDING_TEXTURE":
+            if r["dim"] == SRV_DIM_TEXTURE2DARRAY:
+                kind = "LNV_GPU_BINDING_TEXTURE_ARRAY"
+            elif r["dim"] != SRV_DIM_TEXTURE2D:
+                dname = SRV_DIM_NAMES.get(r["dim"], f"dim {r['dim']}")
+                raise ShaderError(f"{entry}: '{r['name']}' is a {dname}, which is not supported")
         if r["bind_count"] != 1:
             raise ShaderError(f"{entry}: '{r['name']}' is an array of {r['bind_count']}; resource arrays are not supported")
         if r["name"] not in table:
@@ -437,9 +463,9 @@ def reflect(spec_path, spec, stage, entry, full_blob):
             raise ShaderError(f"{spec_path.name}: '{r['name']}' group {group}/binding {binding} out of range (4 groups x 16)")
         if r["bind_point"] >= SLOT_LIMITS[kind]:
             raise ShaderError(f"{entry}: '{r['name']}' uses register {r['bind_point']}; the limit is {SLOT_LIMITS[kind]}")
-        key = (kind, r["bind_point"])
+        key = (REGISTER_LETTER[kind], r["bind_point"])
         if key in used_slots:
-            raise ShaderError(f"{entry}: register {r['bind_point']} is used twice")
+            raise ShaderError(f"{entry}: register {REGISTER_LETTER[kind]}{r['bind_point']} is used twice")
         used_slots.add(key)
         min_size = cbuffers.get(r["name"], {}).get("size", 0) if kind == "LNV_GPU_BINDING_UNIFORM_BUFFER" else 0
         decls.append((group, binding, kind, min_size, r["bind_point"], r["name"]))

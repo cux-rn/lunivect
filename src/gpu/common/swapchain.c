@@ -93,6 +93,8 @@ LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDe
     img->desc.mip_levels = 1;
     img->desc.sample_count = 1;
     img->desc.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+    img->desc.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    img->desc.array_layers = 1;
     lnv_gpu_copy_name_(img->name, sc->name);
     img->desc.debug_name = img->name;
     if (device->be->set_debug_name != NULL && sc->name[0] != '\0') {

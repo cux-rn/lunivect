@@ -96,7 +96,8 @@ typedef struct LnvD3DTexture_ {
     ID3D11ShaderResourceView *srv;
     ID3D11RenderTargetView *rtv;
     LnvGpuFormat format;
-    uint32_t width, height, mips;
+    LnvGpuTextureDimension dimension;
+    uint32_t width, height, mips, layers;
 } LnvD3DTexture_;
 
 typedef struct LnvD3DShader_ {
@@ -653,12 +654,26 @@ static LnvResult lnv_d3d_add_pending_(LnvD3D11_ *d, LnvD3DBuffer_ *b, const LnvD
 
 /* ==== Textures, samplers, shaders ============================================================== */
 
-/* Views of t->texture for the bind flags it has (SRV over all mips, RTV of mip 0). */
+/* Views of t->texture for the bind flags it has (SRV over all mips/layers, RTV of mip 0). */
 static HRESULT lnv_d3d_texture_views_(LnvD3D11_ *d, LnvD3DTexture_ *t, UINT bind_flags, DXGI_FORMAT format)
 {
     HRESULT hr = S_OK;
     if (bind_flags & D3D11_BIND_SHADER_RESOURCE) {
-        hr = LNV_COM(d->device, CreateShaderResourceView, (ID3D11Resource *)t->texture, NULL, &t->srv);
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd;
+        memset(&sd, 0, sizeof(sd));
+        sd.Format = format;
+        if (t->dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY) {
+            sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+            sd.Texture2DArray.MostDetailedMip = 0;
+            sd.Texture2DArray.MipLevels = t->mips;
+            sd.Texture2DArray.FirstArraySlice = 0;
+            sd.Texture2DArray.ArraySize = t->layers;
+        } else {
+            sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            sd.Texture2D.MostDetailedMip = 0;
+            sd.Texture2D.MipLevels = t->mips;
+        }
+        hr = LNV_COM(d->device, CreateShaderResourceView, (ID3D11Resource *)t->texture, &sd, &t->srv);
     }
     if (SUCCEEDED(hr) && (bind_flags & D3D11_BIND_RENDER_TARGET)) {
         D3D11_RENDER_TARGET_VIEW_DESC rd;
@@ -677,15 +692,22 @@ static LnvResult lnv_d3d_texture_create(void *self, const LnvGpuTextureDesc *des
     LnvD3D11_ *d = lnv_d3d_(self);
     LnvD3DTexture_ *t;
     D3D11_TEXTURE2D_DESC td;
+    uint32_t layer;
     HRESULT hr;
     t = (LnvD3DTexture_ *)lnv_alloc(d->allocator, sizeof(LnvD3DTexture_), LNV_ALIGNOF(LnvD3DTexture_));
     if (t == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: out of memory");
     memset(t, 0, sizeof(*t));
+    t->format = desc->format;
+    t->dimension = desc->dimension;
+    t->width = desc->width;
+    t->height = desc->height;
+    t->mips = desc->mip_levels;
+    t->layers = desc->array_layers;
     memset(&td, 0, sizeof(td));
     td.Width = desc->width;
     td.Height = desc->height;
     td.MipLevels = desc->mip_levels;
-    td.ArraySize = 1;
+    td.ArraySize = desc->array_layers;
     td.Format = lnv_d3d_format_(desc->format);
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
@@ -701,12 +723,12 @@ static LnvResult lnv_d3d_texture_create(void *self, const LnvGpuTextureDesc *des
         lnv_free(d->allocator, t, sizeof(LnvD3DTexture_), LNV_ALIGNOF(LnvD3DTexture_));
         return lnv_d3d_result_(d, hr, "CreateTexture2D");
     }
-    t->format = desc->format;
-    t->width = desc->width;
-    t->height = desc->height;
-    t->mips = desc->mip_levels;
-    if (initial != NULL) {   /* mip 0 only, so not through pInitialData (which needs every mip) */
-        LNV_COM(d->context, UpdateSubresource, (ID3D11Resource *)t->texture, 0, NULL, initial->data, initial->row_pitch, 0);
+    if (initial != NULL) {   /* mip 0 of every layer, so not through pInitialData (which needs every mip) */
+        for (layer = 0; layer < desc->array_layers; ++layer) {
+            UINT sub = layer * desc->mip_levels;
+            LNV_COM(d->context, UpdateSubresource, (ID3D11Resource *)t->texture, sub, NULL, initial[layer].data,
+                    initial[layer].row_pitch, 0);
+        }
     }
     *out = LNV_D3D_NATIVE(t);
     return LNV_OK;
@@ -1118,7 +1140,7 @@ static void lnv_d3d_apply_bindings_(LnvD3D11_ *d, const LnvGpuBindingDecl *decls
                 cache->cb_first[slot] = first;
                 cache->cb_count[slot] = num;
             }
-        } else if (b->kind == LNV_GPU_BINDING_TEXTURE) {
+        } else if (b->kind == LNV_GPU_BINDING_TEXTURE || b->kind == LNV_GPU_BINDING_TEXTURE_ARRAY) {
             ID3D11ShaderResourceView *srv = LNV_D3D_PTR(LnvD3DTexture_, obj)->srv;
             if (cache->srv[slot] != srv) {
                 if (vertex_stage) LNV_COM(d->context, VSSetShaderResources, slot, 1, &srv);
@@ -1263,7 +1285,7 @@ static LnvResult lnv_d3d_copy_to_readback_(LnvD3D11_ *d, const LnvGpuCmd *c)
         box.front = 0;
         box.back = 1;
         LNV_COM(d->context, CopySubresourceRegion, p.staging, 0, 0, 0, 0, (ID3D11Resource *)tex->texture,
-                r->mip /* array slice 0: subresource index = mip */, &box);
+                r->mip + r->layer * tex->mips, &box);
         p.is_texture = true;
         p.dst_offset = c->u.copy_texture.buffer_offset;
         p.row_pitch = c->u.copy_texture.row_pitch;
@@ -1427,7 +1449,7 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             box.bottom = rg->y + rg->height;
             box.front = 0;
             box.back = 1;
-            LNV_COM(d->context, UpdateSubresource, (ID3D11Resource *)tex->texture, rg->mip, &box,
+            LNV_COM(d->context, UpdateSubresource, (ID3D11Resource *)tex->texture, rg->mip + rg->layer * tex->mips, &box,
                     src->cpu + c->u.copy_texture.buffer_offset, c->u.copy_texture.row_pitch, 0);
             break;
         }
@@ -1929,6 +1951,12 @@ LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11Te
     memset(t, 0, sizeof(*t));
     t->texture = import->texture;
     (void)LNV_COM0(t->texture, AddRef);
+    t->format = format;
+    t->dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    t->width = td.Width;
+    t->height = td.Height;
+    t->mips = td.MipLevels;
+    t->layers = 1u;
     if (import->usage & LNV_GPU_TEXTURE_SAMPLED) bind |= D3D11_BIND_SHADER_RESOURCE;
     if (import->usage & LNV_GPU_TEXTURE_RENDER_TARGET) bind |= D3D11_BIND_RENDER_TARGET;
     hr = lnv_d3d_texture_views_(d, t, bind, td.Format);
@@ -1936,10 +1964,6 @@ LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11Te
         lnv_d3d_texture_free_(d, t);
         return lnv_gpu_backend_result_(device, lnv_d3d_result_(d, hr, "texture import views"), fn);
     }
-    t->format = format;
-    t->width = td.Width;
-    t->height = td.Height;
-    t->mips = td.MipLevels;
     memset(&desc, 0, sizeof(desc));
     desc.size = (uint32_t)sizeof(desc);
     desc.format = format;
@@ -1949,6 +1973,8 @@ LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11Te
     desc.sample_count = 1;
     desc.usage = import->usage;
     desc.debug_name = import->debug_name;
+    desc.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    desc.array_layers = 1u;
     r = lnv_gpu_texture_adopt_(device, &desc, LNV_D3D_NATIVE(t), out_texture);
     if (r != LNV_OK) lnv_d3d_texture_free_(d, t);
     return r;
