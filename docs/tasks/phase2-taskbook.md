@@ -76,7 +76,10 @@ T2-POC-3、T2-AND-02（独立）
 - **依赖**：T2-RFC-01 · **尺寸**：M
 - **分两步做**（DECISIONS 2026-12-04）：
   1. Vulkan 设备重建只改后端内部，不改公共头文件，所以不等 RFC，可以先做；
-  2. 纹理数组与时间戳在 T2-RFC-01 Accepted 后做。
+  2. 纹理数组与时间戳按 RFC-0005 做（T2-RFC-01 的 GPU 部分，2026-12-04 Accepted）。这一步的范围另外包括：
+     - `include/lunivect/app.h`、`src/app/`、`tests/app/`：`LnvFrameStats::gpu_time_ns` 与 CSV 列；
+     - `tools/shaderc/`：反射出 `Texture2DArray`；
+     - `docs/status/feature-matrix.md`。
 
   两步可以分成两个 PR。
 
