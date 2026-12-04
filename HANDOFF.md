@@ -36,7 +36,7 @@
   - PresentMon/ETW 数据（KI-029）；
   - 热启动预算（KI-030）：T2-BENCH-02 分解启动时间后由 Claude 决定；
   - 负责人的窗口体验验收（KI-026）并入 Phase 2 的 Gallery 体验验收。
-- **已知问题**：KI-010（设备测试不在 CI）、KI-019（MSL 未在 Metal 上运行）、KI-021（Android 交换链未测）、KI-024（安装后的静态 Platform 需要 SDL3）、KI-025/026（输入法、拖动）、KI-027（预测呈现时间粗估）、KI-028（Wuffs 接受部分畸形 JPEG）、KI-029（基准缺项）、KI-030（热启动超预算，基线本身也超）、KI-031（声明中缺 Unicode 许可）、**KI-032（Actions 额度用完，CI 不运行，等负责人决定）**。
+- **已知问题**：KI-010（设备测试不在 CI）、KI-019（MSL 未在 Metal 上运行）、KI-021（Android 交换链未测）、KI-024（安装后的静态 Platform 需要 SDL3）、KI-025/026（输入法、拖动）、KI-027（预测呈现时间粗估）、KI-028（Wuffs 接受部分畸形 JPEG）、KI-029（基准缺项）、KI-030（热启动超预算，基线本身也超）、KI-031（声明中缺 Unicode 许可）。
 
 ---
 
@@ -51,12 +51,13 @@
 - **合并工作流**：`tools/ci/merge_on_green.py` 不再自动合并来自 fork 的 PR。原因是标签在作者再次推送后仍然保留，而 fork 的作者不需要写权限就能推送。自测增加了这一种情况。工作流本身不检出、不运行 PR 的代码，原先就是这样。
 - **扫描**：已跟踪的文件中没有本机用户名、个人邮箱、密钥或令牌；`.claude/` 不入库（`.gitignore`）。
 
+- **叠放的 PR 不再被关掉**（KI-033）：`merge_on_green.py` 删除被合并的分支前，先把以它为基的 PR 改到被合并 PR 的基。之前它直接用 API 删分支，GitHub 就把叠在上面的 PR 关了：#25 合并时，本 PR（#26）被关掉，基分支已删所以不能直接重新打开。处理办法：在原提交上临时恢复 `claude/T2-DEP-01-text-stack`，重新打开 #26，改基到 `main`，再删掉临时分支。
+
 ### 验证
-- `tools/bench/test_bench.py`（含新的进程名测试）、`tools/ci/test_merge_on_green.py` 本机通过。
-- CI 没有运行（KI-032）。
+- `tools/bench/test_bench.py`（含新的进程名测试）、`tools/ci/test_merge_on_green.py`（含 fork 与叠放 PR 两种新情况）本机通过。
+- 仓库公开后（Claude 按负责人授权改的可见性），CI 在 PR #25 与本 PR 上全部通过，#25 由工作流合并（KI-032 关闭）。
 
 ### 公开之后
-- 负责人在 GitHub 设置里把可见性改为 Public 后，CI 会恢复。然后重跑 PR #25 与本 PR 的检查（`gh run rerun <run-id>`，或推一个新提交），先合并 #25。
 - 已设置（负责人要求，2026-12-04）：外部贡献者的 fork PR 运行工作流一律需要批准（Settings → Actions → General，API 的 `approval_policy` 为 `all_external_contributors`；公开仓库默认只对首次贡献者要求批准）。
 
 ---
@@ -92,7 +93,7 @@
 - 本机 Windows 四种配置（win-msvc-debug、win-msvc-asan、win-clang-debug、win-msvc-release，警告即错误）全部测试通过，含新的 `deps.text`。
 - 本机 Android arm64 交叉编译（NDK r30，警告即错误）通过；没有连设备，`deps.text` 没在 Android 上运行。
 - 仓库守卫 `tools/checks/check_repo.py`、`deps.py verify`、`tools/deps/test_deps.py` 通过；`THIRD_PARTY_NOTICES.txt` 已重新生成。
-- **CI 没有运行**：GitHub Actions 本月额度用完（KI-032）。Linux（GCC、Clang 的 ASan/TSan）没有验证，额度恢复后看 CI。
+- CI（仓库公开后）全部通过，含 Linux GCC、Clang 的 ASan/TSan、fuzz 冒烟与 Android 交叉编译；PR #25 已合并。
 
 ### 链接后的体积
 MSVC x64 Release（/O2），`deps.text` 实际链入的部分，用 lld-link 的映射文件按库统计：
