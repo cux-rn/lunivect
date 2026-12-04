@@ -115,9 +115,10 @@ class SkipReason(unittest.TestCase):
 class FakeGh:
     """Answers the API paths merge_on_green.py reads and records every call."""
 
-    def __init__(self, prs, runs, checks, fail_merge=False, stacked=()):
+    def __init__(self, prs, runs, checks, fail_merge=False, stacked=(), direct=None):
         self.prs, self.runs, self.checks, self.fail_merge = prs, runs, checks, fail_merge
         self.stacked = list(stacked)   # open pull requests whose base is the merged branch
+        self.direct = direct or {}     # run id -> the run as `actions/runs/{id}` returns it
         self.calls = []
 
     def __call__(self, *args):
@@ -128,6 +129,8 @@ class FakeGh:
                 items = self.stacked
             elif path.endswith(f"commits/{SHA}/pulls") or "/pulls/" in path:
                 items = self.prs
+            elif "actions/runs/" in path:
+                items = [self.direct[int(path.rsplit("/", 1)[1])]]
             elif "actions/runs" in path:
                 items = self.runs
             elif "check-runs" in path:
@@ -205,6 +208,42 @@ class Main(unittest.TestCase):
                                  ("api", "-X", "PATCH", f"repos/{REPO}/pulls/9", "-f", "base=main")])
         delete = fake.calls.index(("api", "-X", "DELETE", f"repos/{REPO}/git/refs/heads/claude/x"))
         self.assertTrue(all(fake.calls.index(m) < delete for m in moves))
+
+    def test_trigger_missing_from_the_run_list_is_read_directly(self):
+        # KI-037: CI on PR #36 finished, the workflow_run trigger came 4 s later, and the list of
+        # runs for the commit did not contain the CI run yet: "no CI run on this commit yet".
+        trigger = dict(run("CI", run_id=10, workflow_id=1), head_sha=SHA)
+        fake = FakeGh([pr()], [], GREEN_CHECKS, direct={10: trigger})
+        code, out = self.run_main(fake, "--sha", SHA, "--run-id", "10")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(fake.merged()), 1, out)
+        self.assertIn("was not listed yet", out)
+        self.assertIn(("api", "--paginate", f"repos/{REPO}/actions/runs/10", "--jq",
+                       f"{mog.TRIGGER_FIELDS} | tojson"), fake.calls)
+
+    def test_trigger_replaces_a_stale_listed_copy(self):
+        stale = [run("CI", status="in_progress", conclusion=None, run_id=10, workflow_id=1)]
+        trigger = dict(run("CI", run_id=10, workflow_id=1), head_sha=SHA)
+        fake = FakeGh([pr()], stale, GREEN_CHECKS, direct={10: trigger})
+        code, out = self.run_main(fake, "--sha", SHA, "--run-id", "10")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(fake.merged()), 1, out)
+
+    def test_trigger_of_another_commit_is_ignored(self):
+        trigger = dict(run("CI", run_id=10, workflow_id=1), head_sha="b" * 40)
+        fake = FakeGh([pr()], [], GREEN_CHECKS, direct={10: trigger})
+        code, out = self.run_main(fake, "--sha", SHA, "--run-id", "10")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.merged(), [])
+        self.assertIn("not this commit; ignored", out)
+
+    def test_failed_trigger_still_blocks(self):
+        trigger = dict(run("CI", conclusion="failure", run_id=10, workflow_id=1), head_sha=SHA)
+        fake = FakeGh([pr()], GREEN_RUNS, GREEN_CHECKS, direct={10: trigger})
+        code, out = self.run_main(fake, "--sha", SHA, "--run-id", "10")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.merged(), [])
+        self.assertIn("concluded failure", out)
 
     def test_fork_branch_is_not_deleted(self):
         fake = FakeGh([pr(head_repo="someone/fork")], GREEN_RUNS, GREEN_CHECKS)
