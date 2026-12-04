@@ -50,6 +50,7 @@
 | 官方验证项目与验收指标 | [validation/01-reference-apps.md](validation/01-reference-apps.md) |
 | 功能状态矩阵 | [status/feature-matrix.md](status/feature-matrix.md) |
 | API 参考（由头文件生成） | [api/reference/](api/reference/README.md) |
+| Phase 2 任务书（执行顺序、范围、验收） | [tasks/phase2-taskbook.md](tasks/phase2-taskbook.md) |
 | PoC 结论（Phase 1 回答了哪些） | [poc/results/phase0b-answered-by-phase1.md](poc/results/phase0b-answered-by-phase1.md) |
 | 基准报告 | [../reports/](../reports/)（`tools/bench/bench.py` 生成） |
 | ADR / RFC | [adr/](adr/) · [rfc/](rfc/)（RFC-0001 设备恢复、0002 Platform、0003 App、0004 Image；ADR-0011 图片解码选 Wuffs） |

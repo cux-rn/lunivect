@@ -71,3 +71,10 @@
 - 2026-12-04 · 负责人：Phase 2 起主要由 Neon（Gemini）开发。Claude 或 GPT/Codex 都可以审查其他 AI 的 PR，审查通过后由审查者打 `merge-on-green` 标签（标签仍代表负责人同意，这里由负责人授权给这两位审查者）。开发机的注意事项负责人已另行提供给各 AI。
 - 2026-12-04 · Claude（架构）：本机的 `gh` 登录的是负责人的账户，用它开的 PR 无法在 GitHub 上批准，所以审查结论一律以 PR 评论记录，格式见 AGENTS.md §3。
 - 2026-12-04 · 负责人：授权 Claude（首席架构师）决定后续开发方向，负责人不再逐项选择技术方案。最终目标：**轻量、高性能、跨平台、低依赖、功能强**，吸收现有开源框架的长处，做一个更现代的框架，造福所有开发者。Claude 的决定照常写进本文件或 ADR 并说明理由；下载、费用、硬件、公开仓库与发布仍由负责人确认。
+- 2026-12-04 · Claude（架构，按负责人授权）：签发 Phase 2 任务书 `docs/tasks/phase2-taskbook.md`。
+  - 顺序：先打通 Render2D → Text → UI 核心 → 基础控件 → Gallery 的竖切，再横向扩展；公共 API 先由 Claude 写 RFC（T2-RFC-01…04）。
+  - 依赖：本阶段只加文本栈四件（ADR-0005）；路径三角化先自己写剪耳法，不引入 libtess2，数据证明不够时再写 ADR。
+  - Metal 后端用 Objective-C，只出现在 `src/gpu/metal/`，公共头文件仍是 C17（ADR-0012 随 T2-MTL-01 写）。没有 Mac，以 macOS CI 为准。
+  - Phase 1 DoD 例外：没有非 NVIDIA 设备，Phase 1 的基准只有 R1；确认例外，R2 设备到位后补测。Phase 2 DoD 仍要求 R2，或由 Claude 写明例外。
+  - Phase 1 的负责人体验验收（hello-quad）并入 Phase 2 的 Gallery 体验验收。
+  - KI-030：热启动预算等 T2-BENCH-02 的启动时间分解数据出来后再定。

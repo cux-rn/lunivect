@@ -26,15 +26,16 @@
 - 开发机环境的坑（Windows 行尾、Git Bash 路径改写、非管理员）见仓库外的个人说明；仓库内的约定见 `AGENTS.md` §7 与 `docs/architecture/12-build-test-release.md`。
 
 ### 还没做、需要接手的
-- **Phase 2 的模块**：Render2D、Text、Animation、UI、Layout（ROADMAP）。
-  - Text 开工前先做 PoC-T1（与 PoC-T2），文本栈依赖的下载要负责人确认。
-  - Layout 先做 PoC-L。
-- **PoC 剩余部分**：见 `docs/poc/results/phase0b-answered-by-phase1.md`。最紧要的是 PoC-3：输入法、自定义标题栏、时间戳，它决定 ADR-0004 是否增加 Win32 原生后端。
-- **Phase 1 的例外与人工验收**（PROJECT_STATUS 的 DoD 表）：
-  - 非 NVIDIA 设备的基准；
+- **Phase 2**：任务书 `docs/tasks/phase2-taskbook.md`（Claude 签发，2026-12-04），任务行在 `TASKS.md` 的 Phase 2 一节。
+  - 先打通 Render2D → Text → UI 核心 → 控件 → Gallery；公共 API 先由 Claude 写 RFC（T2-RFC-01…04）。
+  - Text 开工前先做 T2-POC-T1（与 T2-POC-T2）；文本栈依赖的下载要负责人确认（T2-DEP-01）。
+  - Layout 是 Phase 3；PoC-L 可提前做。
+- **PoC 剩余部分**：见 `docs/poc/results/phase0b-answered-by-phase1.md`。PoC-3 的输入法、标题栏、时间戳是 T2-POC-3，它决定 ADR-0004 是否增加 Win32 原生后端。
+- **Phase 1 的例外**（PROJECT_STATUS 的 DoD 表，Claude 按负责人授权确认）：
+  - 非 NVIDIA 设备的基准：R2 设备到位后补测；
   - PresentMon/ETW 数据（KI-029）；
-  - 热启动预算（KI-030）：先分解启动时间，再由负责人决定预算；
-  - 负责人的窗口体验验收（KI-026）。
+  - 热启动预算（KI-030）：T2-BENCH-02 分解启动时间后由 Claude 决定；
+  - 负责人的窗口体验验收（KI-026）并入 Phase 2 的 Gallery 体验验收。
 - **已知问题**：KI-010（设备测试不在 CI）、KI-019（MSL 未在 Metal 上运行）、KI-021（Android 交换链未测）、KI-024（安装后的静态 Platform 需要 SDL3）、KI-025/026（输入法、拖动）、KI-027（预测呈现时间粗估）、KI-028（Wuffs 接受部分畸形 JPEG）、KI-029（基准缺项）、KI-030（热启动超预算，基线本身也超）。
 
 ---
