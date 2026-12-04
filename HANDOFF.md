@@ -57,7 +57,7 @@
 
 ### 公开之后
 - 负责人在 GitHub 设置里把可见性改为 Public 后，CI 会恢复。然后重跑 PR #25 与本 PR 的检查（`gh run rerun <run-id>`，或推一个新提交），先合并 #25。
-- 建议负责人在 Settings → Actions → General 把 "Fork pull request workflows from outside collaborators" 设为需要批准（公开仓库默认只对首次贡献者要求批准）。
+- 已设置（负责人要求，2026-12-04）：外部贡献者的 fork PR 运行工作流一律需要批准（Settings → Actions → General，API 的 `approval_policy` 为 `all_external_contributors`；公开仓库默认只对首次贡献者要求批准）。
 
 ---
 
