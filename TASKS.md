@@ -69,7 +69,7 @@
 | T2-R2D-02 | Render2D：裁剪、图层、路径与离屏 | R2D-01 | not started |
 | T2-R2D-03 | Render2D：字形绘制 | R2D-01, TEXT-01 | not started |
 | T2-DEP-01 | 文本栈入库（FreeType、HarfBuzz、SheenBidi、libunibreak） | 负责人确认下载 | done（Claude，PR #25，CI。负责人 2026-12-04 确认下载） |
-| T2-POC-T1 | 文本栈 PoC（即 T0-POC-T1） | DEP-01 | in progress (Neon, 2026-12-04) |
+| T2-POC-T1 | 文本栈 PoC（即 T0-POC-T1） | DEP-01 | review（Neon，2026-12-04，PR #27） |
 | T2-TEXT-01 | Text 模块核心 | RFC-02 | not started |
 | T2-POC-T2 | 彩色 Emoji PoC（即 PoC-T2） | TEXT-01 | not started |
 | T2-TEXT-02 | 彩色字形 | POC-T2, R2D-03 | not started |

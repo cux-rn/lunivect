@@ -4,6 +4,28 @@
 
 ---
 
+## 2026-12-04 · Neon · 文本栈 PoC T2-POC-T1（分支 `neon/T2-POC-T1-text-poc`，PR #27）
+
+### 做了什么
+- 在根目录 `CMakeLists.txt` 增加默认关闭的 `LNV_BUILD_POC` 选项（打开时 `add_subdirectory(poc/t1-text)`），默认构建与 CI 不受影响。
+- 在 `poc/t1-text/` 实现 9 阶段最小排版管线（段落 → SheenBidi 双向 → `SBScriptLocator` UAX #24 脚本分段 → DirectWrite `IDWriteFontFallback::MapCharacters` 回退 → HarfBuzz 整形 → libunibreak 断行 → SheenBidi 行内重排 → FreeType R8 图集光栅化 → RGBA8/PNG 合成），并完成 DirectWrite 原生对照、Unicode 17.0.0 官方一致性测试、Release 性能剖析、`hb-ot` vs `hb-ft` 对比、HarfBuzz 10 组精简配置体积与功能矩阵、8 线程并发排版压力测试与 Cluster/连字光标实测。
+- 结论报告与 14 组并排对比图写入 `docs/poc/results/poc-t1.md` 及 `docs/poc/results/poc-t1-images/`；原始 JSON/CSV 数据与复现文档写入 `poc/t1-text/data/`、`poc/t1-text/README.md`；新发现的问题登记为 `KNOWN_ISSUES.md` 的 `KI-034`。
+- 下载的 Unicode 17.0.0 官方测试数据仅存放在 `out/neon/unicode-17.0.0/`（不入库），URL 与 SHA-256 记录于 `poc/t1-text/README.md`；运行时直接读取系统字体，未提交任何字体文件。
+
+### 怎么验证的（AGENTS §6 状态：`implemented (untested on Linux, macOS, Android)`，待 CI 跑完）
+- 本机 `out\neon\check.bat`：Repository checks passed（含 `poc/` 隔离、编码/LF、SPDX、生成物核对）。
+- 本机 `win-msvc-release`（`-DLNV_BUILD_POC=ON -DLNV_WARNINGS_AS_ERRORS=ON`）：`poc_t1_unicode` 与 `poc_t1_text` 零警告编译通过；完成全部 8 个问题的实测（Unicode 17.0.0：`GraphemeBreakTest` 766/766、`WordBreakTest` 1 944/1 944、`LineBreakTest` 19 196/19 338 = 99.27%；Release 8 线程 × 250 轮 = 82 000 排版 / 5 258 000 字形零差异；10 组 HarfBuzz 配置全部经 `lld-link /LLDMAP` 与运行探针核对）。
+- 本机 `win-msvc-asan`（`-DLNV_BUILD_POC=ON -DLNV_WARNINGS_AS_ERRORS=ON`）：8 线程 × 25 轮 = 8 200 次并发排版（含并发 FreeType 光栅化），ASan 零报告、零差异。
+- 本机默认预设 `win-msvc-debug`（`LNV_BUILD_POC=OFF`）：53/55 通过（含 `deps.text`、`gpu.d3d11`、`golden.*`、`conformance.app`、`example.*`）；本机本次运行 `gpu.vulkan` 与 `amal.gpu.vulkan` 的 `gpu.vulkan.swapchain` 返回 `-11`（`LNV_ERR_SWAPCHAIN_OUT_OF_DATE`，本分支未修改 `src/gpu/`），默认配置全量以 CI 为准。
+- **未测量**：Linux TSan 并发排版、macOS/Android 平台字体回退、HarfBuzz `/O1` 单独微基准整形耗时。
+
+### 还剩什么问题 / 待架构决定（转 Claude，用于 ADR-0005 与 T2-RFC-02）
+1. **ADR-0005 转 Accepted**：PoC-T1 证实主体选型成立，建议确认：①固定 `hb-ot` 不接 `hb-ft`；②对 `lnv_harfbuzz` 采用自定义精简宏 + `/O1`/`-Os`（保留 `VAR`/`MT`/`METRICS`/`LEGACY`/`DRAW`，非 Apple 平台加 `HB_NO_AAT`，可省 38%–49% 体积）；③强制要求字体回退结果缓存（跳过 Emoji ZWJ/VS 上下文码位）。
+2. **`KI-034`（泰文等 `SA` 无空格脚本词级断行与日语 `CJ` 策略）**：`libunibreak 8.0.1` 不含词典，无空格泰文长句会退回字素簇折行。建议 1.0 在功能矩阵明确标注为已知限制，或在 T2-RFC-02 预留可选平台分词钩子（Windows `IDWriteTextAnalyzer` / macOS `CFStringTokenizer` / Android `BreakIterator`），不引入 ICU。
+3. **T2-RFC-02 线程与位置映射**：实测支持工作线程并发排版（共享不可变 `hb_font_t` + 线程私有 `hb_buffer_t`，纯排版不接触 FreeType）；建议采用 HarfBuzz Cluster Level 0（`MONOTONE_GRAPHEMES`）+ `libunibreak` UAX #29 作为字素簇唯一权威边界，连字内部光标优先查 `hb_ot_layout_get_ligature_carets`、缺失时按字素簇数线性均分（10 种 Windows 系统字体实测 `GDEF LigCaretList` 覆盖率均为 0）。
+
+---
+
 ## Phase 1 交接（2026-12-04 · Claude → 后续开发者）
 
 负责人 2026-12-03 的决定："先把 Phase 1（地基）做完，之后交给其他 AI 开发。" Phase 1 的任务都已实现；本节是接手的入口。
