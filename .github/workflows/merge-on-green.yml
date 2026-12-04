@@ -44,4 +44,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
-        run: python3 tools/ci/merge_on_green.py --repo "$GITHUB_REPOSITORY" --sha "$HEAD_SHA"
+          # The run that just finished (workflow_run only): the script reads it directly, because the
+          # list of runs for a commit can lag behind (KI-037).
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 tools/ci/merge_on_green.py --repo "$GITHUB_REPOSITORY" --sha "$HEAD_SHA" ${RUN_ID:+--run-id "$RUN_ID"}

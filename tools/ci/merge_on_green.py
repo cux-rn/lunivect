@@ -16,6 +16,11 @@ A pull request is merged when all of these hold:
 The merge workflow's own runs and checks are ignored. Anything still queued or running means
 "not yet": the next workflow to finish runs the script again.
 
+The list of workflow runs for a commit (`actions/runs?head_sha=`) can lag a few seconds behind: when
+CI had just finished, it once did not contain that run yet, the script waited, and no later workflow
+came to run it again (KI-037). So the workflow passes the run that triggered it (`--run-id`), and the
+script reads that run directly and uses it in place of whatever the list says about it.
+
 After a merge the script moves the open pull requests based on the merged branch to its base, deletes
 the branch, and starts, on the base branch, every workflow that ran on the pull request: a merge made
 with the workflow token does not trigger push workflows.
@@ -23,7 +28,7 @@ with the workflow token does not trigger push workflows.
 The script only reads the GitHub API and calls `gh`; it never checks out or runs pull request code.
 
 Usage:
-  python tools/ci/merge_on_green.py --repo OWNER/NAME --sha SHA [--dry-run]
+  python tools/ci/merge_on_green.py --repo OWNER/NAME --sha SHA [--run-id ID] [--dry-run]
   python tools/ci/merge_on_green.py --repo OWNER/NAME --pr NUMBER [--dry-run]
 Needs `gh` signed in (in CI: GH_TOKEN). Self-test: tools/ci/test_merge_on_green.py.
 SPDX-License-Identifier: MIT
@@ -41,6 +46,7 @@ REQUIRED_WORKFLOWS = ("CI",)
 PASSED = {"success", "neutral", "skipped"}
 
 RUN_FIELDS = "{id, workflow_id, name, path, status, conclusion}"
+TRIGGER_FIELDS = "{id, workflow_id, name, path, status, conclusion, head_sha}"
 CHECK_FIELDS = "{name, status, conclusion}"
 PR_FIELDS = ("{number, state, draft, title, merged_at, head: .head.sha, head_ref: .head.ref, "
              "head_repo: .head.repo.full_name, base: .base.ref, labels: [.labels[].name]}")
@@ -56,6 +62,15 @@ def latest_runs(workflow_runs):
         if key not in latest or run["id"] > latest[key]["id"]:
             latest[key] = run
     return sorted(latest.values(), key=lambda r: r["name"])
+
+
+def with_trigger(workflow_runs, trigger, sha):
+    """`workflow_runs` with the run that triggered this evaluation, as read directly: it replaces the
+    listed copy, which may be missing or stale (KI-037). A run of another commit changes nothing."""
+    if trigger is None or trigger.get("head_sha") != sha:
+        return workflow_runs
+    run = {key: trigger[key] for key in ("id", "workflow_id", "name", "path", "status", "conclusion")}
+    return [r for r in workflow_runs if r["id"] != run["id"]] + [run]
 
 
 def decide(workflow_runs, check_runs):
@@ -118,9 +133,12 @@ def main(argv=None):
     which = ap.add_mutually_exclusive_group(required=True)
     which.add_argument("--sha", help="a commit whose checks finished; checks its open pull requests")
     which.add_argument("--pr", type=int, help="a pull request number; checks its head commit")
+    ap.add_argument("--run-id", type=int,
+                    help="the workflow run that just finished (workflow_run trigger); read directly (KI-037)")
     ap.add_argument("--dry-run", action="store_true", help="report, do not merge")
     args = ap.parse_args(argv)
     repo = args.repo
+    trigger = None
 
     try:
         if args.pr is not None:
@@ -133,10 +151,19 @@ def main(argv=None):
                          f".workflow_runs[] | {RUN_FIELDS}")
         checks = api_items(f"repos/{repo}/commits/{sha}/check-runs?per_page=100",
                            f".check_runs[] | {CHECK_FIELDS}")
+        if args.run_id is not None:
+            found = api_items(f"repos/{repo}/actions/runs/{args.run_id}", TRIGGER_FIELDS)
+            trigger = found[0] if found else None
     except RuntimeError as e:
         print(f"merge_on_green: {e}", file=sys.stderr)
         return 1
 
+    if trigger is not None:
+        if trigger["head_sha"] != sha:
+            print(f"{sha[:12]}: run {trigger['id']} is for {trigger['head_sha'][:12]}, not this commit; ignored")
+        elif not any(r["id"] == trigger["id"] for r in runs):
+            print(f"{sha[:12]}: run {trigger['id']} ({trigger['name']}) was not listed yet; read directly (KI-037)")
+    runs = with_trigger(runs, trigger, sha)
     ready, reason = decide(runs, checks)
     print(f"{sha[:12]}: {'ready' if ready else 'not ready'}: {reason}")
     if not prs:
