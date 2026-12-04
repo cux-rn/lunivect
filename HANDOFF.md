@@ -21,7 +21,7 @@
 
 ### 怎么工作（已经验证过的流程）
 - 规范：`AGENTS.md`（禁止伪实现、状态用语、公共 API 先写 RFC、提交信息格式）。
-- 每个任务一个分支一个 PR。负责人同意自动合并的 PR 打 `merge-on-green` 标签，全部检查通过后由工作流合并（AGENTS §3）。
+- 每个任务一个分支一个 PR。Phase 2 主要由 Neon（Gemini）开发；Claude 或 GPT/Codex 审查，审查结论写成 PR 评论，通过后由审查者打 `merge-on-green` 标签，全部检查通过后由工作流合并（AGENTS §3，DECISIONS 2026-12-04）。
 - 生成物（着色器头、API 参考、第三方声明）改了源头就重新生成并提交，否则 Repository checks 失败。
 - 开发机环境的坑（Windows 行尾、Git Bash 路径改写、非管理员）见仓库外的个人说明；仓库内的约定见 `AGENTS.md` §7 与 `docs/architecture/12-build-test-release.md`。
 

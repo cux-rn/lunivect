@@ -31,7 +31,7 @@
 2. 基准的 PresentMon/ETW 数据：账户加入"Performance Log Users"组或用管理员终端运行。
 3. 热启动预算（≤ 150 ms）在开发机上连不含 Lunivect 的基线都达不到（KI-030）：先分解时间，再决定预算是否调整。
 4. 文本栈依赖（FreeType、HarfBuzz、SheenBidi、libunibreak）入库前需负责人确认下载（DECISIONS 2026-12-03）。
-5. PR 的非作者审查（AGENTS.md §3）：负责人对 Claude 的 PR 豁免，T0-REVIEW 仍待其他审查者。
+5. 架构文档的非作者复核（T0-REVIEW）还没有做。PR 的审查已有安排：Claude 或 GPT/Codex 审查并打标签（AGENTS.md §3，DECISIONS 2026-12-04）。
 
 ## 给接手者的起点
 - 先读 `HANDOFF.md` 顶部的"Phase 1 交接"一节，再读 `AGENTS.md`、`TASKS.md`。

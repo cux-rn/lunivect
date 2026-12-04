@@ -4,7 +4,8 @@
 GitHub's own auto-merge waits only for *required* status checks, and a private repository on the
 free plan cannot require any (branch protection and rulesets are unavailable). So
 .github/workflows/merge-on-green.yml runs this script whenever a CI workflow finishes or the label
-is added. The label is the owner's approval to merge (DECISIONS.md 2026-12-03).
+is added. The label is the owner's approval to merge (DECISIONS.md 2026-12-03), given by the owner or by
+a reviewer the owner authorized after approving the PR (DECISIONS.md 2026-12-04, AGENTS.md §3).
 
 A pull request is merged when all of these hold:
   - it is open, not a draft, labeled `merge-on-green`, and its head is still the commit checked;
