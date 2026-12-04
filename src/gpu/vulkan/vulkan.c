@@ -172,8 +172,10 @@ typedef struct LnvVk_ {
     const LnvAllocator *allocator;
     bool imported;
     uint32_t fif;
+    uint32_t create_flags;
     PFN_vkGetInstanceProcAddr gipa;
     VkInstance instance;
+    uint32_t instance_api_version;
     VkPhysicalDevice phys;
     VkDevice device;
     VkQueue queue;
@@ -685,9 +687,11 @@ static void lnv_vk_frames_destroy_(LnvVk_ *d)
     }
 }
 
-static void lnv_vk_destroy(void *self)
+/* Release the VkDevice and every device-owned object (VMA, command/descriptor pools, fences,
+ * pending staging/deferred releases), while keeping VkInstance and the debug messenger intact so
+ * standalone device loss recovery can recreate VkDevice and swapchains on the same instance. */
+static void lnv_vk_release_device_(LnvVk_ *d)
 {
-    LnvVk_ *d = lnv_vk_(self);
     uint32_t i;
     if (d->device != VK_NULL_HANDLE) {
         if (!d->imported) (void)d->dt.vkDeviceWaitIdle(d->device);
@@ -695,11 +699,48 @@ static void lnv_vk_destroy(void *self)
             if (d->inits[i].texture) lnv_vk_staging_free_(d, &((LnvVkTexture_ *)d->inits[i].object)->init);
             else lnv_vk_staging_free_(d, &((LnvVkBuffer_ *)d->inits[i].object)->init);
         }
+        d->init_count = 0;
         lnv_vk_collect_(d, true);
         lnv_vk_frames_destroy_(d);
-        if (d->vma != NULL) vmaDestroyAllocator(d->vma);
+        if (d->vma != NULL) {
+            vmaDestroyAllocator(d->vma);
+            d->vma = NULL;
+        }
         if (!d->imported) d->dt.vkDestroyDevice(d->device, NULL);
     }
+    d->device = VK_NULL_HANDLE;
+    d->phys = VK_NULL_HANDLE;
+    d->queue = VK_NULL_HANDLE;
+    d->queue_family = UINT32_MAX;
+    d->api_version = d->instance_api_version;
+    LNV_VK_ZERO(d->dt);
+    d->swapchain_ext = false;
+    d->present_wait = false;
+    d->anisotropy = false;
+    d->independent_blend = false;
+    d->begin_rendering = NULL;
+    d->end_rendering = NULL;
+    LNV_VK_ZERO(d->props);
+    LNV_VK_ZERO(d->caps);
+    d->external_cb = VK_NULL_HANDLE;
+    d->external_frame = 0;
+    d->cb = VK_NULL_HANDLE;
+    d->pipeline = NULL;
+    d->wait_count = 0;
+    d->imported_count = 0;
+    d->readback_written = false;
+    d->barrier_count = 0;
+    d->dst_stages = 0;
+    d->dst_access = 0;
+    d->barrier_wanted = false;
+    d->init_count = 0;
+    d->deferred_count = 0;
+}
+
+static void lnv_vk_destroy(void *self)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    lnv_vk_release_device_(d);
     if (!d->imported && d->instance != VK_NULL_HANDLE) {
         if (d->messenger != VK_NULL_HANDLE && d->it.vkDestroyDebugUtilsMessengerEXT != NULL) {
             d->it.vkDestroyDebugUtilsMessengerEXT(d->instance, d->messenger, NULL);
@@ -2304,6 +2345,9 @@ static LnvResult lnv_vk_swapchain_present(void *self, LnvGpuNative n)
 
 /* ==== Interfaces ================================================================================================ */
 
+static void lnv_vk_device_release(void *self);
+static LnvResult lnv_vk_device_recreate(void *self, const void *import, uint64_t completed);
+
 static const LnvGpuBackendInterface lnv_vk_iface_ = {
     sizeof(LnvGpuBackendInterface),
     LNV_GPU_BACKEND_VULKAN,
@@ -2333,8 +2377,8 @@ static const LnvGpuBackendInterface lnv_vk_iface_ = {
     lnv_vk_swapchain_resize,
     lnv_vk_swapchain_acquire,
     lnv_vk_swapchain_present,
-    NULL,   /* device_release: device loss recovery is Phase 2 for Vulkan (RFC-0001, RHI §9) */
-    NULL,   /* device_recreate */
+    lnv_vk_device_release,
+    lnv_vk_device_recreate,
     lnv_vk_swapchain_wait,
 };
 
@@ -2368,8 +2412,8 @@ static const LnvGpuBackendInterface lnv_vk_iface_imported_ = {
     NULL,
     NULL,
     NULL,
-    NULL,   /* device_release (Phase 2) */
-    NULL,   /* device_recreate */
+    lnv_vk_device_release,
+    lnv_vk_device_recreate,
     NULL,   /* swapchain_wait */
 };
 
@@ -2491,6 +2535,7 @@ static LnvResult lnv_vk_create_instance_(LnvVk_ *d, const LnvGpuDeviceDesc *desc
         return lnv_vk_fail_(d, vr, "vkCreateInstance");
     }
     d->api_version = app.apiVersion;
+    d->instance_api_version = app.apiVersion;
     lnv_volk_load_tables(d->gipa, d->instance, VK_NULL_HANDLE, &d->it, NULL);
     d->debug_names = debug_utils;
     if (validation && debug_utils && d->it.vkCreateDebugUtilsMessengerEXT != NULL) {
@@ -2842,9 +2887,48 @@ static LnvVk_ *lnv_vk_new_(LnvContext *ctx, const LnvGpuDeviceDesc *desc)
     memset(d, 0, sizeof(*d));
     d->ctx = ctx;
     d->allocator = a;
+    d->create_flags = desc->flags;
+    d->queue_family = UINT32_MAX;
     d->fif = desc->frames_in_flight != 0 ? desc->frames_in_flight : 2u;
     if (d->fif > LNV_GPU_MAX_FRAMES_IN_FLIGHT) d->fif = LNV_GPU_MAX_FRAMES_IN_FLIGHT;
     return d;
+}
+
+/* ==== Device loss recovery (T2-GPU-01, RFC-0001) ========================================================== */
+
+static void lnv_vk_device_release(void *self)
+{
+    lnv_vk_release_device_(lnv_vk_(self));
+}
+
+/* Recreate a standalone Vulkan device on the kept VkInstance (import == NULL).
+ * Restoring an imported host Vulkan device requires a new public API and is out of scope here. */
+static LnvResult lnv_vk_device_recreate(void *self, const void *import, uint64_t completed)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvGpuDeviceDesc dd;
+    LnvVkCandidate_ cand;
+    LnvResult r;
+    if (d->imported || import != NULL) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                "Vulkan: restoring an imported device is not supported");
+    }
+    if (d->instance == VK_NULL_HANDLE) {
+        return lnv_context_fail(d->ctx, LNV_ERR_PRECONDITION, "Vulkan: no VkInstance to recreate the device on");
+    }
+    memset(&dd, 0, sizeof(dd));
+    dd.flags = d->create_flags;
+    d->api_version = d->instance_api_version;
+    r = lnv_vk_pick_device_(d, &dd, &cand);
+    if (r == LNV_OK) r = lnv_vk_create_device_(d, &cand);
+    if (r == LNV_OK) r = lnv_vk_finish_init_(d);
+    if (r != LNV_OK) {
+        lnv_vk_release_device_(d);
+        return r;
+    }
+    d->completed = completed;
+    d->recording_frame = completed + 1u;
+    return LNV_OK;
 }
 
 LnvResult lnv_gpu_vulkan_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const struct LnvGpuVulkanImport *import,
@@ -2859,6 +2943,7 @@ LnvResult lnv_gpu_vulkan_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc
     if (import != NULL) {
         uint32_t i;
         d->imported = true;
+        d->create_flags = 0;
         d->gipa = import->get_instance_proc_addr;
         d->instance = import->instance;
         d->phys = import->physical_device;

@@ -4,6 +4,38 @@
 
 ---
 
+## 2026-12-04 · Neon · T2-GPU-01 第一步：Vulkan 设备丢失后重建（分支 `neon/T2-GPU-01-vulkan-rebuild`，PR #29）
+
+状态：done（PR #29，CI）：`gpu.vulkan.recover` 在 Windows 与 Linux 的 lavapipe 上通过（Linux sanitizer 构建不开验证层）；交换链恢复由 `conformance.app.device_loss` 在 Linux 的 Xvfb（X11）与 weston（Wayland）上覆盖，Win32 surface 上的交换链恢复没有单独测试；Android 未测；导入的设备返回 `LNV_ERR_UNSUPPORTED`。
+
+### 做了什么
+- **`src/gpu/vulkan/vulkan.c`**：
+  - 实现 Vulkan 后端 SPI 的 `device_release`（`lnv_vk_device_release`）与 `device_recreate`（`lnv_vk_device_recreate`），挂接到 `lnv_vk_iface_` 与 `lnv_vk_iface_imported_`。未修改 `include/` 下任何公共头文件。
+  - 独立设备（`import == NULL`）：保留 `VkInstance` 与调试信使，释放并重建 `VkDevice`、队列、VMA 分配器、每帧命令池/描述符池/fence，清理待上传 staging 与延迟销毁队列；由公共层按记录重建缓冲、纹理、采样器、着色器、管线与交换链（在保留的 `VkInstance` 上重建 `VkSurfaceKHR` + `VkSwapchainKHR`）。
+  - 导入设备（`d->imported || import != NULL`）：`device_recreate` 返回 `LNV_ERR_UNSUPPORTED`；`lnv_gpu_device_lost` 仅释放 Lunivect 自持对象，不销毁宿主设备。
+- **`tests/gpu/test_vulkan.c`**：
+  - 新增 `gpu.vulkan.recover`（通过 `lnv_gpu_device_simulate_loss` + `lnv_gpu_device_recover` 连续验证两轮丢失/恢复，核对句柄延续、回读像素与 `VkInstance` 保持一致）。
+  - 更新 `gpu.vulkan.device` 与 `gpu.vulkan.embed_vulkan` 核对新行为。
+- **`tests/app/test_app.c`**：
+  - 更新 `conformance.app.device_loss`，Vulkan 与 D3D11 均走自动恢复路径。
+- **`docs/status/feature-matrix.md`**：
+  - 更新 Vulkan 设备丢失后重建、App 设备丢失自动恢复条目，并保留更新后的 `lnv_gpu_device_rebuild_` `LNV_ERR_NOT_IMPLEMENTED` 登记行（满足 `check_repo` 第 9 项）。
+
+### 验证
+- 仓库守卫 `check_repo.py` 全部 9 项通过。
+- PR #29 CI 全部 11 项通过：Windows 4 个预设（含 `gpu.vulkan` / `amal.gpu.vulkan` / `conformance.app`）、Linux 4 个预设（`linux-clang-debug` / `asan` / `tsan` / `gcc-release`，含 lavapipe 验证层与 Xvfb/weston 上的 `conformance.app.device_loss`）、Android arm64 交叉编译、Fuzz smoke 与 Repository checks。
+- 本机 Windows 四个预设（lavapipe + `LNV_TEST_VK_VALIDATION=1`）：
+  - `win-msvc-debug`：53/55 通过（`gpu.vulkan.recover`、`gpu.vulkan.embed_vulkan`、`conformance.app` 通过，验证层零消息；仅 `gpu.vulkan.swapchain` 复现 KI-035 返回 `-11`）。
+  - `win-msvc-asan`：53/55 通过（ASan 零泄漏/越界，`gpu.vulkan.recover` 通过，验证层零消息；仅 `gpu.vulkan.swapchain` 复现 KI-035）。
+  - `win-msvc-release`：55/57 通过（共享库与 Golden 通过，`gpu.vulkan.recover` 通过，验证层零消息；仅 `gpu.vulkan.swapchain` 复现 KI-035）。
+  - `win-clang-debug`：53/55 通过（零警告，`gpu.vulkan.recover` 通过，验证层零消息；仅 `gpu.vulkan.swapchain` 复现 KI-035）。
+
+### 下一步
+- 等 Claude 复核 PR #29 新提交后打 `merge-on-green` 合并；
+- #29 合并后，从最新 `origin/main` 建分支 `neon/T2-GPU-01-arrays-timing`，按 RFC-0005 实现 T2-GPU-01 第二步（2D 纹理数组与 GPU 计时）。
+
+---
+
 ## 2026-12-04 · Neon · 文本栈 PoC T2-POC-T1（分支 `neon/T2-POC-T1-text-poc`，PR #27）
 
 ### 做了什么
