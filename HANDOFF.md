@@ -4,6 +4,21 @@
 
 ---
 
+## 2026-12-04 · Claude · merge-on-green 漏合并（KI-037）
+
+状态：implemented：自测 23 项通过（新加的 4 项在旧脚本上失败）；工作流的改动要等合并后由下一次 CI 结束触发，才算在 GitHub 上验证过。
+
+### 做了什么
+- `tools/ci/merge_on_green.py`：新增 `--run-id`。脚本直接读取触发它的那次运行，替换按提交列出的运行列表里缺失或过时的那一条。
+- `.github/workflows/merge-on-green.yml`：`workflow_run` 触发时传入 `github.event.workflow_run.id`。
+- `tools/ci/test_merge_on_green.py`：覆盖列表里缺这次运行、列表里的状态过时、运行属于其他提交、运行失败四种情况。
+- `KNOWN_ISSUES.md`：KI-037。
+
+### 为什么
+PR #36 的 CI 全绿、也带了标签，却没有合并：CI 结束 4 秒后，按提交列出的运行里还没有这次 CI（日志见 run 47350464497）。
+
+---
+
 ## 2026-12-04 · Neon · T2-GPU-01 第一步：Vulkan 设备丢失后重建（分支 `neon/T2-GPU-01-vulkan-rebuild`，PR #29）
 
 状态：done（PR #29，CI）：`gpu.vulkan.recover` 在 Windows 与 Linux 的 lavapipe 上通过（Linux sanitizer 构建不开验证层）；交换链恢复由 `conformance.app.device_loss` 在 Linux 的 Xvfb（X11）与 weston（Wayland）上覆盖，Win32 surface 上的交换链恢复没有单独测试；Android 未测；导入的设备返回 `LNV_ERR_UNSUPPORTED`。
