@@ -4,6 +4,36 @@
 
 ---
 
+## 2026-12-04 · Neon · T2-MTL-01 PR 1：ADR-0012、macOS CI 与 Metal 能力探测（分支 `neon/T2-MTL-01-metal`，PR #38）
+
+状态：`in progress`（PR #38：ADR-0012、macOS 构建/探测/单元测试 CI 已在 12/12 全绿通过，待 Claude 审查 ADR-0012 与打标合并；Metal 后端实现在后续 PR 展开）。
+
+### 做了什么
+- **`docs/adr/0012-metal-backend-objc-mrc.md`**（`Proposed`）：分析 Objective-C vs `metal-cpp` 及 MRC vs ARC，提议 Objective-C 仅限 `src/gpu/metal/` 与 Apple 专用测试，公共头保持纯 C17/C++17，后端采用 **MRC（`-fno-objc-arc`）** + 入口边界 `@autoreleasepool`。
+- **`DECISIONS.md`**：登记 ADR-0012；按“Claude 决定，2026-12-04”记录 macOS 构建与测试直接进入主工作流 `ci.yml`、每个 PR 运行。
+- **`TASKS.md`**：领取 `T2-MTL-01`（同步将已合并的 `T2-GPU-01` 更新为 `done（PR #29、#34、#35，CI）`）。
+- **Apple / macOS 构建支持**：`CMakeLists.txt`（`if(APPLE) enable_language(OBJC)`）、`cmake/LunivectCompilerOptions.cmake`（`OBJC_VISIBILITY_PRESET hidden` + `$<$<COMPILE_LANGUAGE:OBJC>:-fno-objc-arc>`）、`CMakePresets.json`（新增 `macos-clang-debug`）、`src/core/{CMakeLists.txt,os.h}` 与 `tools/amalgamate/amalgamate.py`（Apple 定义 `_DARWIN_C_SOURCE`）、`src/platform/backend_sdl3.c`（消除 `__APPLE__` 下 `props` 未使用告警）。
+- **`tests/gpu/metal_probe.m`** + **`tests/CMakeLists.txt`** + **`.github/workflows/ci.yml`**：新增 MRC 探测程序 `lnv_metal_probe` 与 `macOS macos-clang-debug` CI 任务（构建、运行探测、运行全部非 conformance 单元测试）。
+- **`KNOWN_ISSUES.md`**：新增 **KI-038** 登记托管 macOS runner 半虚拟化设备不支持阶段边界计数器采样。
+
+### macOS CI 实测探测结果（CI run `47357346165`，`macOS macos-clang-debug`）
+- **运行器环境**：`macos-26-arm64`（`macOS 26.7.2` / `BuildVersion 25G332` / `arm64` / `Xcode 26.6`）。
+- **Metal 设备**：`MTLCopyAllDevices count=1`，`MTLCreateSystemDefaultDevice()` 返回 `Apple Paravirtual device`（`lowPower=no headless=no removable=no unifiedMemory=yes maxWorkingSet=4778 MiB`；`Apple7=no Apple8=no Mac2=yes Common3=yes`）。
+- **离屏渲染与 MSL 编译**：64×64 RGBA8 清屏回读 `(64,128,191,255)` 与预期一致（`ok=yes`，`cmd_gpu_s=0.090812`）；运行时 MSL 源码编译通过（`vs=yes fs=yes`）。
+- **`CAMetalLayer` 窗口与 drawable**：`NSWindow + CAMetalLayer` 成功拿到 `128x128` drawable，`presentDrawable` + `commit` 完成（`status=4 ok=yes`）。
+- **时间戳计数器（RFC-0005）**：`supportsCounterSampling: stage=no draw=yes blit=yes dispatch=yes`，`counterSets count=0`，`sampleTimestamps: cpu=0 gpu=0`。
+- **macOS 单元测试**：41/41 全部通过（含 Core、GPU 公共层、Image、Platform host、App args、SDL3/Text 依赖冒烟、Fuzz 语料回放与合并发行版，在 Apple Silicon arm64 原生运行）。
+
+### 对后续 T2-MTL-01 实现的验收范围结论
+- **可完整在 macOS CI 上运行验收**：Metal 设备创建/导入、缓冲/纹理（含 2D 数组）/采样器/MSL 着色器/管线/渲染通道/上传/回读/调试名、共用渲染测试、Golden 图像对比（并可关闭 KI-019），以及 `CAMetalLayer` 交换链呈现。
+- **无法在托管 macOS CI 上运行验收（KI-038）**：`Apple Paravirtual device` 无时间戳计数器集且不支持 `AtStageBoundary`；Metal 后端将在支持 `AtStageBoundary` + `MTLCommonCounterSetTimestamp` 的设备上实现 `MTLCounterSampleBuffer` 计时，在不支持设备上报告 `caps.timestamp_queries = false`（托管 CI 校验 `LNV_ERR_UNSUPPORTED` 并设 `LNV_TEST_TIMESTAMPS_OPTIONAL=1`）。
+
+### 下一步
+- 等待 PR #38 CI 全绿、Claude 审查 ADR-0012 并打 `merge-on-green` 合并；
+- 合并后按任务书分 PR 实现 `src/gpu/metal/` 后端（设备、资源/上传/回读、管线/渲染/MSL、2D 数组/交换链/导入/计时/Golden）。
+
+---
+
 ## 2026-12-04 · Claude · merge-on-green 漏合并（KI-037）
 
 状态：implemented：自测 23 项通过（新加的 4 项在旧脚本上失败）；工作流的改动要等合并后由下一次 CI 结束触发，才算在 GitHub 上验证过。
