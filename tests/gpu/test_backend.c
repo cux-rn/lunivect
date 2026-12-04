@@ -317,7 +317,24 @@ static LnvResult tb_execute(void *self, uint64_t frame, const LnvGpuCmd *cmds, s
             for (k = 0; k < c->u.bind_group.count; ++k) (void)tb_use_(tb, c->u.bind_group.bindings[k].object, frame);
             break;
         case LNV_GPU_CMD_DRAW:
-        case LNV_GPU_CMD_DRAW_INDEXED: tb->draws++; break;
+        case LNV_GPU_CMD_DRAW_INDEXED:
+            tb->draws++;
+            tb->timing_clock_ns += 500u;
+            break;
+        case LNV_GPU_CMD_TIMESTAMP: {
+            uint32_t sidx = (uint32_t)(frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT);
+            uint32_t idx = c->u.timestamp.index;
+            if (!tb->timing_allocated || !tb->timing_slots[sidx].active || tb->timing_slots[sidx].frame != frame ||
+                idx >= tb->timing_count || idx >= 2u + 2u * LNV_GPU_MAX_TIMING_SCOPES ||
+                tb->timing_slots[sidx].written[idx]) {
+                tb->timing_bad_calls++;
+            } else {
+                tb->timing_clock_ns += 100u;
+                tb->timing_slots[sidx].ts[idx] = tb->timing_clock_ns;
+                tb->timing_slots[sidx].written[idx] = true;
+            }
+            break;
+        }
         case LNV_GPU_CMD_COPY_BUFFER:
             (void)tb_use_(tb, c->u.copy_buffer.src, frame);
             (void)tb_use_(tb, c->u.copy_buffer.dst, frame);
@@ -423,6 +440,90 @@ static LnvResult tb_swapchain_wait(void *self, LnvGpuNative n, int64_t timeout_n
     return r;
 }
 
+/* ---- GPU timing (RFC-0005) ------------------------------------------------------------------ */
+
+static LnvResult tb_timing_create(void *self, uint32_t count)
+{
+    TestBackend *tb = tb_(self);
+    if (count == 0 || count > 2u + 2u * LNV_GPU_MAX_TIMING_SCOPES) {
+        tb->timing_bad_calls++;
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    tb->timing_creates++;
+    tb->timing_allocated = true;
+    tb->timing_count = count;
+    memset(tb->timing_slots, 0, sizeof(tb->timing_slots));
+    return LNV_OK;
+}
+
+static void tb_timing_destroy(void *self)
+{
+    TestBackend *tb = tb_(self);
+    tb->timing_destroys++;
+    tb->timing_allocated = false;
+    tb->timing_count = 0;
+    memset(tb->timing_slots, 0, sizeof(tb->timing_slots));
+}
+
+static LnvResult tb_timing_begin_frame(void *self, uint64_t frame)
+{
+    TestBackend *tb = tb_(self);
+    uint32_t sidx = (uint32_t)(frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT);
+    tb->timing_begins++;
+    if (!tb->timing_allocated) {
+        tb->timing_bad_calls++;
+        return LNV_ERR_PRECONDITION;
+    }
+    memset(&tb->timing_slots[sidx], 0, sizeof(tb->timing_slots[sidx]));
+    tb->timing_slots[sidx].frame = frame;
+    tb->timing_slots[sidx].active = true;
+    tb->timing_slots[sidx].disjoint = tb->timing_next_disjoint;
+    tb->timing_next_disjoint = false;
+    tb->timing_clock_ns += 1000u;
+    tb->timing_slots[sidx].ts[0] = tb->timing_clock_ns;
+    tb->timing_slots[sidx].written[0] = true;
+    return LNV_OK;
+}
+
+static LnvResult tb_timing_end_frame(void *self, uint64_t frame)
+{
+    TestBackend *tb = tb_(self);
+    uint32_t sidx = (uint32_t)(frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT);
+    tb->timing_ends++;
+    if (!tb->timing_allocated || !tb->timing_slots[sidx].active || tb->timing_slots[sidx].frame != frame ||
+        tb->timing_slots[sidx].ended || tb->timing_slots[sidx].written[1]) {
+        tb->timing_bad_calls++;
+        return LNV_ERR_PRECONDITION;
+    }
+    tb->timing_clock_ns += 1000u;
+    tb->timing_slots[sidx].ts[1] = tb->timing_clock_ns;
+    tb->timing_slots[sidx].written[1] = true;
+    tb->timing_slots[sidx].ended = true;
+    return LNV_OK;
+}
+
+static LnvResult tb_timing_read(void *self, uint64_t frame, uint64_t *out_ns, uint32_t count, bool *out_valid)
+{
+    TestBackend *tb = tb_(self);
+    uint32_t sidx = (uint32_t)(frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT);
+    uint32_t i;
+    tb->timing_reads++;
+    *out_valid = false;
+    if (tb->iface.completed_frame != NULL && frame > tb->completed && !tb->gpu_lost) tb->timing_bad_calls++;
+    if (!tb->timing_allocated || !tb->timing_slots[sidx].active || tb->timing_slots[sidx].frame != frame ||
+        !tb->timing_slots[sidx].ended || count > tb->timing_count) {
+        tb->timing_bad_calls++;
+        return LNV_OK;
+    }
+    for (i = 0; i < count; ++i) {
+        if (!tb->timing_slots[sidx].written[i]) tb->timing_bad_calls++;
+    }
+    if (tb->timing_slots[sidx].disjoint) return LNV_OK;
+    memcpy(out_ns, tb->timing_slots[sidx].ts, (size_t)count * sizeof(uint64_t));
+    *out_valid = true;
+    return LNV_OK;
+}
+
 /* ---- device loss recovery ------------------------------------------------------------------- */
 
 static void tb_device_release(void *self)
@@ -488,17 +589,33 @@ void tb_init(TestBackend *tb, bool host_completion)
     tb->iface.swapchain_wait = tb_swapchain_wait;
     tb->iface.device_release = tb_device_release;
     tb->iface.device_recreate = tb_device_recreate;
+    tb->iface.timing_create = tb_timing_create;
+    tb->iface.timing_destroy = tb_timing_destroy;
+    tb->iface.timing_begin_frame = tb_timing_begin_frame;
+    tb->iface.timing_end_frame = tb_timing_end_frame;
+    tb->iface.timing_read = tb_timing_read;
     tb->device_alive = true;
 
     tb->caps.backend = LNV_GPU_BACKEND_CUSTOM;
     tb->caps.shader_format = LNV_GPU_SHADER_SPIRV;
     tb->caps.max_texture_2d = 8192;
-    tb->caps.max_texture_array_layers = 1;
+    tb->caps.max_texture_array_layers = 256;
     tb->caps.max_msaa_samples = 1;
     tb->caps.uniform_offset_alignment = 256;
     tb->caps.present_modes = (1u << LNV_GPU_PRESENT_FIFO) | (1u << LNV_GPU_PRESENT_MAILBOX);
+    tb->caps.timestamp_queries = true;
     tb->caps.software = true;
     memcpy(tb->caps.device_name, "Lunivect test backend", sizeof("Lunivect test backend"));
+}
+
+void tb_disable_timing(TestBackend *tb)
+{
+    tb->iface.timing_create = NULL;
+    tb->iface.timing_destroy = NULL;
+    tb->iface.timing_begin_frame = NULL;
+    tb->iface.timing_end_frame = NULL;
+    tb->iface.timing_read = NULL;
+    tb->caps.timestamp_queries = false;
 }
 
 void tb_free(TestBackend *tb)

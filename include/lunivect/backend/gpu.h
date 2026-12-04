@@ -48,6 +48,7 @@ typedef uint32_t LnvGpuCmdType;
 #define LNV_GPU_CMD_COPY_BUFFER 11u
 #define LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE 12u   /* uploads from per-frame memory */
 #define LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER 13u
+#define LNV_GPU_CMD_TIMESTAMP 14u                /* RFC-0005: write a GPU timestamp outside a pass */
 
 typedef struct LnvGpuPassAttachment {
     LnvGpuNative texture;
@@ -90,9 +91,10 @@ typedef struct LnvGpuCmd {
         struct { LnvGpuNative src; uint64_t src_offset; LnvGpuNative dst; uint64_t dst_offset; uint64_t size; } copy_buffer;
         /* Both texture copy directions; rows are row_pitch bytes apart in the buffer. */
         struct {
-            LnvGpuNative buffer; uint64_t buffer_offset; uint32_t row_pitch;
-            LnvGpuNative texture; LnvGpuFormat format; LnvGpuTextureRegion region;
+            LnvGpuNative buffer; uint64_t buffer_offset; LnvGpuNative texture;
+            uint32_t row_pitch; LnvGpuFormat format; LnvGpuTextureRegion region;
         } copy_texture;
+        struct { uint32_t index; } timestamp;
     } u;
 } LnvGpuCmd;
 
@@ -168,6 +170,21 @@ typedef struct LnvGpuBackendInterface {
      * could not. Called outside frames. After LNV_OK, the next swapchain_acquire must not wait for
      * the same slot again, and further calls return LNV_OK at once until that acquire. */
     LnvResult (*swapchain_wait)(void *self, LnvGpuNative swapchain, int64_t timeout_ns);
+
+    /* Optional group: GPU timing (RFC-0005). All NULL = the backend must report timestamp_queries = false. */
+    /* Allocate the per-frame-slot query resources for `count` timestamps (lnv_gpu_set_timing, recovery). */
+    LnvResult (*timing_create)(void *self, uint32_t count);
+    void (*timing_destroy)(void *self);
+    /* Before the first execute of `frame`: reset the slot's queries, begin the D3D11 disjoint query,
+     * and write timestamp 0 when the first command buffer starts. Not called for a frame without
+     * executes (see RFC-0005 "empty frames"). */
+    LnvResult (*timing_begin_frame)(void *self, uint64_t frame);
+    /* From end_frame, before completion becomes observable: write the frame's last timestamp (index 1)
+     * after all of the frame's work, end the disjoint query. Called only if timing_begin_frame was. */
+    LnvResult (*timing_end_frame)(void *self, uint64_t frame);
+    /* Only after `frame` has completed: `count` timestamps in ns from an arbitrary origin, or
+     * *out_valid = false when the interval is unusable (disjoint). */
+    LnvResult (*timing_read)(void *self, uint64_t frame, uint64_t *out_ns, uint32_t count, bool *out_valid);
 } LnvGpuBackendInterface;
 
 /**

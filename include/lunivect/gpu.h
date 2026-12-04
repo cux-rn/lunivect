@@ -354,6 +354,10 @@ typedef uint32_t LnvGpuTextureUsage;
 #define LNV_GPU_TEXTURE_STORAGE 0x10u        /* Phase 6: LNV_ERR_NOT_IMPLEMENTED */
 #define LNV_GPU_TEXTURE_DEPTH_STENCIL 0x20u  /* Phase 6: LNV_ERR_NOT_IMPLEMENTED */
 
+typedef uint32_t LnvGpuTextureDimension;
+#define LNV_GPU_TEXTURE_DIMENSION_2D 0u
+#define LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY 1u
+
 typedef struct LnvGpuTextureDesc {
     uint32_t size;                /* = sizeof(LnvGpuTextureDesc) */
     LnvGpuFormat format;
@@ -363,9 +367,15 @@ typedef struct LnvGpuTextureDesc {
     uint32_t sample_count;        /* 0 = 1; MSAA is Phase 2 */
     LnvGpuTextureUsage usage;
     const char *debug_name;       /* optional, copied */
+    /* RFC-0005 (read only when `size` covers them) */
+    LnvGpuTextureDimension dimension;   /* 0 = 2D */
+    uint32_t array_layers;        /* 2D_ARRAY: 1..LnvGpuCaps::max_texture_array_layers (0 = 1); 2D: 0 or 1 */
 } LnvGpuTextureDesc;
 
-/** Initial content of mip 0: rows of width * bytes_per_pixel bytes, `row_pitch` apart. */
+/**
+ * Initial content of mip 0: rows of width * bytes_per_pixel bytes, `row_pitch` apart.
+ * For 2D_ARRAY textures, `initial` points to `array_layers` entries (mip 0 of layers 0..array_layers-1).
+ */
 typedef struct LnvGpuTextureData {
     const void *data;
     uint32_t row_pitch;
@@ -375,6 +385,7 @@ typedef struct LnvGpuTextureRegion {
     uint32_t mip;
     uint32_t x, y;
     uint32_t width, height;   /* 0, 0 = the whole mip level */
+    uint32_t layer;           /* RFC-0005: array layer; 0 for 2D textures */
 } LnvGpuTextureRegion;
 
 /** @return like lnv_gpu_buffer_create. @ownership Destroy with lnv_gpu_texture_destroy. */
@@ -428,6 +439,7 @@ typedef uint32_t LnvGpuBindingKind;
 #define LNV_GPU_BINDING_UNIFORM_BUFFER 1u
 #define LNV_GPU_BINDING_TEXTURE 2u
 #define LNV_GPU_BINDING_SAMPLER 3u
+#define LNV_GPU_BINDING_TEXTURE_ARRAY 4u   /* RFC-0005: HLSL Texture2DArray (shares LNV_GPU_MAX_TEXTURE_SLOTS) */
 
 /* Flat per-kind slot limits (see LnvGpuBindingDecl::slot). */
 #define LNV_GPU_MAX_UNIFORM_SLOTS 14u    /* D3D11 constant buffer registers b0..b13 */
@@ -706,6 +718,58 @@ LNV_API void lnv_gpu_cmd_copy_buffer(LnvGpuCommandBuffer *cmd, LnvGpuBuffer src,
 LNV_API void lnv_gpu_cmd_copy_texture_to_buffer(LnvGpuCommandBuffer *cmd, LnvGpuTexture src,
                                                 const LnvGpuTextureRegion *region, LnvGpuBuffer dst,
                                                 uint64_t dst_offset, uint32_t row_pitch);
+
+/* ==== GPU timing (RFC-0005) ==================================================================== */
+
+#define LNV_GPU_MAX_TIMING_SCOPES 32u     /* per frame; more are dropped and counted */
+#define LNV_GPU_TIMING_HISTORY 8u         /* completed frames whose results are kept */
+
+/**
+ * Turn GPU timing on or off. Takes effect at the next lnv_gpu_begin_frame; off by default.
+ * @return LNV_OK, LNV_ERR_UNSUPPORTED (LnvGpuCaps::timestamp_queries is false), LNV_ERR_WRONG_THREAD.
+ * @thread owner thread
+ */
+LNV_API LnvResult lnv_gpu_set_timing(LnvGpuDevice *device, bool enabled);
+
+/**
+ * Time the commands recorded between begin and end. Outside a render pass (portable to Metal,
+ * which samples counters at encoder boundaries). Scopes nest; begin and end must be in the same
+ * command buffer. `label` is not copied: it must stay valid until the frame's results have been
+ * read or have left the history (string literals). No-ops while timing is off.
+ * Recording errors (lnv_gpu_cmd_error): end without begin, a scope still open at submit, either call
+ * inside a render pass -> LNV_ERR_PRECONDITION.
+ * @thread owner thread
+ */
+LNV_API void lnv_gpu_cmd_begin_timing(LnvGpuCommandBuffer *cmd, const char *label);
+LNV_API void lnv_gpu_cmd_end_timing(LnvGpuCommandBuffer *cmd);
+
+typedef struct LnvGpuTimingScope {
+    const char *label;
+    uint32_t depth;               /* 0 = outermost */
+    uint64_t begin_ns;            /* from the frame's first GPU timestamp */
+    uint64_t end_ns;
+} LnvGpuTimingScope;
+
+typedef struct LnvGpuFrameTiming {
+    uint64_t frame;
+    uint64_t gpu_ns;              /* start of the frame's first command buffer to the end of its last */
+    uint32_t scope_count;         /* scopes measured; may exceed the capacity passed in */
+    uint32_t dropped_scopes;      /* beyond LNV_GPU_MAX_TIMING_SCOPES */
+} LnvGpuFrameTiming;
+
+/**
+ * Results of a completed frame. Copies up to `scope_capacity` scopes (in begin order) to `scopes`
+ * (may be NULL when the capacity is 0).
+ * @return LNV_OK;
+ *         LNV_ERR_BUSY (the frame has not completed yet);
+ *         LNV_ERR_NOT_FOUND (timing was off for that frame, it is older than LNV_GPU_TIMING_HISTORY
+ *         completed frames, or the measurement is unusable: D3D11 reported a disjoint interval, or the
+ *         device was lost before the results were read);
+ *         LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
+ * @thread owner thread
+ */
+LNV_API LnvResult lnv_gpu_frame_timing(LnvGpuDevice *device, uint64_t frame, LnvGpuFrameTiming *out,
+                                       LnvGpuTimingScope *scopes, uint32_t scope_capacity);
 
 LNV_EXTERN_C_END
 

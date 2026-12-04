@@ -14,6 +14,7 @@
 #define LNV_GPU_UPLOAD_MAX_ALLOC ((uint64_t)256u << 20)
 #define LNV_GPU_UPLOAD_DEFAULT_RING ((uint64_t)1u << 20)
 #define LNV_GPU_MAX_SHADER_BINDINGS (LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP)
+#define LNV_GPU_MAX_TIMESTAMPS (2u + 2u * LNV_GPU_MAX_TIMING_SCOPES)
 
 /* Record flags */
 #define LNV_GPU_REC_INTERNAL 0x1u          /* owned by the common layer (upload chunk, swapchain image) */
@@ -113,6 +114,28 @@ typedef struct LnvGpuRetired_ {
     LnvGpuNative native;
 } LnvGpuRetired_;
 
+/* ---- GPU timing (RFC-0005) --------------------------------------------------------------- */
+typedef struct LnvGpuTimingScopeMeta_ {
+    const char *label;
+    uint32_t depth;
+} LnvGpuTimingScopeMeta_;
+
+typedef struct LnvGpuTimingSlot_ {
+    uint64_t frame;               /* 0 = empty / already harvested */
+    bool active;                  /* timing was on for `frame` */
+    bool executed;                /* at least one execute ran for `frame` */
+    uint32_t scope_count;
+    uint32_t dropped_scopes;
+    LnvGpuTimingScopeMeta_ scopes[LNV_GPU_MAX_TIMING_SCOPES];
+} LnvGpuTimingSlot_;
+
+typedef struct LnvGpuTimingHistory_ {
+    uint64_t frame;               /* 0 = empty */
+    bool valid;
+    LnvGpuFrameTiming result;
+    LnvGpuTimingScope scopes[LNV_GPU_MAX_TIMING_SCOPES];
+} LnvGpuTimingHistory_;
+
 /* ---- Command buffers ---------------------------------------------------------------------- */
 typedef struct LnvGpuBindState_ {
     uint32_t set_mask;            /* bit b = binding b is set */
@@ -142,6 +165,12 @@ struct LnvGpuCommandBuffer {
     uint64_t ib_offset;
     LnvGpuIndexFormat ib_format;
     LnvGpuBindState_ groups[LNV_GPU_MAX_BIND_GROUPS];
+    /* timing scope recording state (RFC-0005) */
+    uint32_t timing_depth;
+    uint32_t timing_scope_count;
+    uint32_t timing_dropped;
+    uint32_t timing_stack[LNV_GPU_MAX_TIMING_SCOPES];
+    LnvGpuTimingScopeMeta_ timing_scopes[LNV_GPU_MAX_TIMING_SCOPES];
 };
 
 /* ---- Swapchain ---------------------------------------------------------------------------- */
@@ -188,6 +217,13 @@ struct LnvGpuDevice {
     LnvGpuCommandBuffer cmd_pool[LNV_GPU_MAX_COMMAND_BUFFERS];
     LnvGpuSwapchain *swapchains;
 
+    /* GPU timing (RFC-0005): fixed slots + history ring (steady-state zero allocation) */
+    bool timing_enabled;          /* requested by lnv_gpu_set_timing; takes effect on next begin_frame */
+    bool timing_allocated;        /* backend query resources have been created */
+    bool frame_timing_active;     /* timing active for the currently open frame */
+    LnvGpuTimingSlot_ timing_slots[LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    LnvGpuTimingHistory_ timing_history[LNV_GPU_TIMING_HISTORY];
+
     LnvDiagCounter diag_draws, diag_submits, diag_upload_bytes;
 };
 
@@ -214,6 +250,10 @@ LnvResult lnv_gpu_upload_alloc_(LnvGpuDevice *dev, uint64_t size, uint64_t align
                                 uint64_t *out_offset);
 /* Release all per-frame upload memory now (device idle or lost). */
 void lnv_gpu_upload_release_all_(LnvGpuDevice *dev);
+/* Discard unread timing results and destroy backend timing resources (device loss / destroy). */
+void lnv_gpu_timing_release_(LnvGpuDevice *dev);
+/* Recreate backend timing resources after device recovery if timing is enabled. */
+LnvResult lnv_gpu_timing_recreate_(LnvGpuDevice *dev);
 
 /* ---- Record lookup (resources.c) ------------------------------------------------------------- */
 LnvGpuBufferRec_ *lnv_gpu_buffer_rec_(const LnvGpuDevice *dev, LnvGpuBuffer h);

@@ -66,10 +66,27 @@ typedef struct TestBackend {
     /* frame pacing (swapchain_wait) */
     uint32_t swapchain_waits;
     LnvResult next_wait_result;         /* returned once by the next swapchain_wait */
+    /* GPU timing (RFC-0005) */
+    bool timing_allocated;
+    uint32_t timing_count;
+    bool timing_next_disjoint;
+    uint32_t timing_creates, timing_destroys, timing_begins, timing_ends, timing_reads;
+    uint32_t timing_bad_calls;
+    uint64_t timing_clock_ns;
+    struct {
+        uint64_t frame;
+        bool active;
+        bool ended;
+        bool disjoint;
+        uint64_t ts[2u + 2u * LNV_GPU_MAX_TIMING_SCOPES];
+        bool written[2u + 2u * LNV_GPU_MAX_TIMING_SCOPES];
+    } timing_slots[LNV_GPU_MAX_FRAMES_IN_FLIGHT];
 } TestBackend;
 
 /* host_completion: no completed_frame/wait_frame, the test reports completion through the API. */
 void tb_init(TestBackend *tb, bool host_completion);
+/* Remove the optional timing SPI group and set caps.timestamp_queries = false. */
+void tb_disable_timing(TestBackend *tb);
 /* The simulated GPU finishes every frame <= frame (bounded by the last ended frame). */
 void tb_complete(TestBackend *tb, uint64_t frame);
 /* Release the backend's memory after the device that owned it was destroyed. */

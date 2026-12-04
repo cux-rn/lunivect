@@ -107,11 +107,93 @@ void lnv_gpu_update_completed_(LnvGpuDevice *dev)
     dev->completed = c;
 }
 
+/* Harvest completed in-flight timing slots into the history ring before they can be reused. */
+static void lnv_gpu_timing_harvest_(LnvGpuDevice *dev)
+{
+    uint32_t i;
+    lnv_gpu_update_completed_(dev);
+    for (i = 0; i < dev->frames_in_flight; ++i) {
+        LnvGpuTimingSlot_ *slot = &dev->timing_slots[i];
+        LnvGpuTimingHistory_ *h;
+        if (slot->frame == 0 || slot->frame > dev->completed) continue;
+        h = &dev->timing_history[slot->frame % LNV_GPU_TIMING_HISTORY];
+        memset(h, 0, sizeof(*h));
+        h->frame = slot->frame;
+        if (slot->active) {
+            if (!slot->executed) {
+                /* Empty frame (RFC-0005 revision): 0 ns without touching backend timing SPI. */
+                h->valid = true;
+                h->result.frame = slot->frame;
+                h->result.gpu_ns = 0;
+                h->result.scope_count = 0;
+                h->result.dropped_scopes = 0;
+            } else if (!dev->lost && dev->timing_allocated && dev->be->timing_read != NULL) {
+                uint64_t ts[LNV_GPU_MAX_TIMESTAMPS];
+                uint32_t count = 2u + 2u * slot->scope_count;
+                bool valid = false;
+                LnvResult r;
+                lnv_gpu_backend_begin_(dev);
+                r = lnv_gpu_backend_result_(dev, dev->be->timing_read(dev->be_self, slot->frame, ts, count, &valid),
+                                            "timing_read");
+                if (r == LNV_OK && valid) {
+                    uint64_t base = ts[0];
+                    uint32_t s;
+                    h->valid = true;
+                    h->result.frame = slot->frame;
+                    h->result.gpu_ns = ts[1] >= base ? ts[1] - base : 0;
+                    h->result.scope_count = slot->scope_count;
+                    h->result.dropped_scopes = slot->dropped_scopes;
+                    for (s = 0; s < slot->scope_count; ++s) {
+                        uint64_t b = ts[2u + 2u * s] >= base ? ts[2u + 2u * s] - base : 0;
+                        uint64_t e = ts[3u + 2u * s] >= base ? ts[3u + 2u * s] - base : 0;
+                        if (e < b) e = b;
+                        h->scopes[s].label = slot->scopes[s].label;
+                        h->scopes[s].depth = slot->scopes[s].depth;
+                        h->scopes[s].begin_ns = b;
+                        h->scopes[s].end_ns = e;
+                    }
+                }
+            }
+        }
+        slot->frame = 0;
+        slot->active = false;
+        slot->executed = false;
+        slot->scope_count = 0;
+        slot->dropped_scopes = 0;
+    }
+}
+
+void lnv_gpu_timing_release_(LnvGpuDevice *dev)
+{
+    memset(dev->timing_slots, 0, sizeof(dev->timing_slots));
+    memset(dev->timing_history, 0, sizeof(dev->timing_history));
+    dev->frame_timing_active = false;
+    if (dev->timing_allocated && dev->be->timing_destroy != NULL) {
+        dev->be->timing_destroy(dev->be_self);
+    }
+    dev->timing_allocated = false;
+}
+
+LnvResult lnv_gpu_timing_recreate_(LnvGpuDevice *dev)
+{
+    LnvResult r;
+    if (!dev->timing_enabled) return LNV_OK;
+    if (!dev->caps.timestamp_queries || dev->be->timing_create == NULL) {
+        dev->timing_enabled = false;
+        return LNV_OK;
+    }
+    lnv_gpu_backend_begin_(dev);
+    r = dev->be->timing_create(dev->be_self, LNV_GPU_MAX_TIMESTAMPS);
+    if (r != LNV_OK) return lnv_gpu_backend_result_(dev, r, "timing_create");
+    dev->timing_allocated = true;
+    return LNV_OK;
+}
+
 /* Release retired objects whose frame has completed. */
 static void lnv_gpu_collect_(LnvGpuDevice *dev)
 {
     size_t count;
-    lnv_gpu_update_completed_(dev);
+    lnv_gpu_timing_harvest_(dev);
     count = dev->retired.count;
     while (dev->retired_head < count) {
         const LnvGpuRetired_ *e = LNV_VEC_AT(&dev->retired, LnvGpuRetired_, dev->retired_head);
@@ -445,7 +527,7 @@ LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, L
 static LnvResult lnv_gpu_check_backend_(LnvContext *ctx, const LnvGpuBackendInterface *be, const LnvGpuCaps *caps)
 {
     const char *missing = NULL;
-    bool any_sc, all_sc;
+    bool any_sc, all_sc, any_tm, all_tm;
     if (be->size < sizeof(LnvGpuBackendInterface)) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend interface size %u is smaller than this library's %u",
                                 (unsigned)be->size, (unsigned)sizeof(LnvGpuBackendInterface));
@@ -478,6 +560,15 @@ static LnvResult lnv_gpu_check_backend_(LnvContext *ctx, const LnvGpuBackendInte
              be->swapchain_present;
     if (any_sc && !all_sc) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend interface: swapchain members are all or nothing");
+    }
+    any_tm = be->timing_create || be->timing_destroy || be->timing_begin_frame || be->timing_end_frame || be->timing_read;
+    all_tm = be->timing_create && be->timing_destroy && be->timing_begin_frame && be->timing_end_frame && be->timing_read;
+    if (any_tm && !all_tm) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend interface: timing members are all or nothing");
+    }
+    if (!all_tm && caps->timestamp_queries) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "backend caps: timestamp_queries is true without timing interface members");
     }
     if (caps->shader_format == LNV_GPU_SHADER_NONE || caps->shader_format >= LNV_GPU_SHADER_FORMAT_COUNT) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend caps: invalid shader_format %u",
@@ -615,11 +706,16 @@ void lnv_gpu_device_destroy(LnvGpuDevice *device)
         }
         lnv_vec_clear(&device->pending);
         if (!device->lost) {
+            LnvGpuTimingSlot_ *tslot = &device->timing_slots[device->frame % device->frames_in_flight];
+            if (device->frame_timing_active && tslot->executed && device->be->timing_end_frame != NULL) {
+                (void)device->be->timing_end_frame(device->be_self, device->frame);
+            }
             lnv_gpu_backend_begin_(device);
             (void)lnv_gpu_backend_result_(device, device->be->end_frame(device->be_self, device->frame), "end frame");
         }
         device->last_ended = device->frame;
         device->in_frame = false;
+        device->frame_timing_active = false;
     }
     if (!device->lost && device->last_ended != 0) {
         /* Host-reported completion cannot be waited for: the host must be idle (05-context §4.1). */
@@ -627,6 +723,7 @@ void lnv_gpu_device_destroy(LnvGpuDevice *device)
     }
     device->completed = device->last_ended;
     lnv_gpu_collect_(device);
+    lnv_gpu_timing_release_(device);
 
     while (device->swapchains != NULL) {
         LNV_LOG_ERRORF(ctx, "gpu", "leak: swapchain '%s' was not destroyed before its device", device->swapchains->name);
@@ -678,7 +775,69 @@ LnvResult lnv_gpu_device_simulate_loss(LnvGpuDevice *device)
      * later cannot free objects it still uses (host-reported completion: the host must be idle). */
     if (device->last_ended != 0) (void)lnv_gpu_wait_frame_(device, device->last_ended);
     device->lost = true;
+    memset(device->timing_slots, 0, sizeof(device->timing_slots));
+    memset(device->timing_history, 0, sizeof(device->timing_history));
     LNV_LOG_INFOF(device->ctx, "gpu", "device loss simulated (lnv_gpu_device_simulate_loss)");
+    return LNV_OK;
+}
+
+/* ==== GPU timing (RFC-0005) =================================================================================== */
+
+LnvResult lnv_gpu_set_timing(LnvGpuDevice *device, bool enabled)
+{
+    static const char fn[] = "lnv_gpu_set_timing";
+    LnvResult r;
+    LNV_VERIFY_ARG(device != NULL);
+    r = lnv_gpu_enter_(device, fn);
+    if (r != LNV_OK) return r;
+    if (enabled) {
+        if (!device->caps.timestamp_queries || device->be->timing_create == NULL) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: timestamp queries are not supported by this device", fn);
+        }
+        if (!device->timing_allocated) {
+            lnv_gpu_backend_begin_(device);
+            r = device->be->timing_create(device->be_self, LNV_GPU_MAX_TIMESTAMPS);
+            if (r != LNV_OK) return lnv_gpu_backend_result_(device, r, fn);
+            device->timing_allocated = true;
+        }
+        device->timing_enabled = true;
+    } else {
+        device->timing_enabled = false;
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_gpu_frame_timing(LnvGpuDevice *device, uint64_t frame, LnvGpuFrameTiming *out, LnvGpuTimingScope *scopes,
+                               uint32_t scope_capacity)
+{
+    static const char fn[] = "lnv_gpu_frame_timing";
+    const LnvGpuTimingHistory_ *h;
+    uint32_t i, copy_count;
+    if (out != NULL) memset(out, 0, sizeof(*out));
+    LNV_VERIFY_ARG(device != NULL && out != NULL);
+    if (lnv_context_check_thread(device->ctx) != LNV_OK) {
+        return lnv_gpu_fail_(device, LNV_ERR_WRONG_THREAD, "%s: called from a thread that does not own the device", fn);
+    }
+    if (scope_capacity != 0 && scopes == NULL) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: scopes is NULL with scope_capacity %u", fn,
+                             (unsigned)scope_capacity);
+    }
+    if (frame == 0 || frame > device->frame) return LNV_ERR_NOT_FOUND;
+    lnv_gpu_timing_harvest_(device);
+    if (device->lost) return LNV_ERR_NOT_FOUND;
+    if (frame > device->completed) {
+        const LnvGpuTimingSlot_ *slot = &device->timing_slots[frame % device->frames_in_flight];
+        if (slot->frame == frame && slot->active) return LNV_ERR_BUSY;
+        return LNV_ERR_NOT_FOUND;
+    }
+    if (device->completed >= LNV_GPU_TIMING_HISTORY && frame <= device->completed - LNV_GPU_TIMING_HISTORY) {
+        return LNV_ERR_NOT_FOUND;
+    }
+    h = &device->timing_history[frame % LNV_GPU_TIMING_HISTORY];
+    if (h->frame != frame || !h->valid) return LNV_ERR_NOT_FOUND;
+    *out = h->result;
+    copy_count = h->result.scope_count < scope_capacity ? h->result.scope_count : scope_capacity;
+    for (i = 0; i < copy_count; ++i) scopes[i] = h->scopes[i];
     return LNV_OK;
 }
 
@@ -713,6 +872,15 @@ LnvResult lnv_gpu_begin_frame(LnvGpuDevice *device, LnvGpuFrameInfo *out_info)
     lnv_arena_reset(&device->frame_arena);
     device->frame = next;
     device->in_frame = true;
+    device->frame_timing_active = device->timing_enabled && device->timing_allocated;
+    {
+        LnvGpuTimingSlot_ *tslot = &device->timing_slots[next % device->frames_in_flight];
+        tslot->frame = next;
+        tslot->active = device->frame_timing_active;
+        tslot->executed = false;
+        tslot->scope_count = 0;
+        tslot->dropped_scopes = 0;
+    }
     if (out_info != NULL) {
         out_info->frame = next;
         out_info->completed_frame = device->completed;
@@ -722,6 +890,16 @@ LnvResult lnv_gpu_begin_frame(LnvGpuDevice *device, LnvGpuFrameInfo *out_info)
 
 static LnvResult lnv_gpu_execute_(LnvGpuDevice *dev, const LnvGpuCmd *cmds, size_t count)
 {
+    if (dev->frame_timing_active) {
+        LnvGpuTimingSlot_ *tslot = &dev->timing_slots[dev->frame % dev->frames_in_flight];
+        if (!tslot->executed) {
+            LnvResult tr;
+            lnv_gpu_backend_begin_(dev);
+            tr = lnv_gpu_backend_result_(dev, dev->be->timing_begin_frame(dev->be_self, dev->frame), "timing_begin_frame");
+            if (tr != LNV_OK) return tr;
+            tslot->executed = true;
+        }
+    }
     lnv_gpu_upload_flush_(dev);
     lnv_gpu_backend_begin_(dev);
     return lnv_gpu_backend_result_(dev, dev->be->execute(dev->be_self, dev->frame, cmds, count), "execute");
@@ -748,13 +926,22 @@ LnvResult lnv_gpu_end_frame(LnvGpuDevice *device)
     }
     lnv_vec_clear(&device->pending);
     if (!device->lost) {
+        LnvGpuTimingSlot_ *tslot = &device->timing_slots[device->frame % device->frames_in_flight];
         LnvResult e;
-        if (r == LNV_OK) lnv_gpu_backend_begin_(device);   /* keep an earlier execute error's message */
-        e = lnv_gpu_backend_result_(device, device->be->end_frame(device->be_self, device->frame), "end frame");
-        if (r == LNV_OK) r = e;
+        if (device->frame_timing_active && tslot->executed) {
+            if (r == LNV_OK) lnv_gpu_backend_begin_(device);
+            e = lnv_gpu_backend_result_(device, device->be->timing_end_frame(device->be_self, device->frame), "timing_end_frame");
+            if (r == LNV_OK) r = e;
+        }
+        if (!device->lost) {
+            if (r == LNV_OK) lnv_gpu_backend_begin_(device);   /* keep an earlier execute error's message */
+            e = lnv_gpu_backend_result_(device, device->be->end_frame(device->be_self, device->frame), "end frame");
+            if (r == LNV_OK) r = e;
+        }
     }
     device->last_ended = device->frame;
     device->in_frame = false;
+    device->frame_timing_active = false;
     if (device->lost) return lnv_gpu_fail_(device, LNV_ERR_DEVICE_LOST, "lnv_gpu_end_frame: the device is lost");
     if (discarded != 0 && r == LNV_OK) {
         r = lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "lnv_gpu_end_frame: %u command buffer(s) were not submitted and were discarded",
@@ -799,19 +986,66 @@ LnvResult lnv_gpu_submit(LnvGpuDevice *device, LnvGpuCommandBuffer *cmd)
     if (r == LNV_OK && cmd->error == LNV_OK && cmd->in_pass) {
         r = lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "lnv_gpu_submit: the render pass was not ended");
     }
+    if (r == LNV_OK && cmd->error == LNV_OK && cmd->timing_depth != 0) {
+        r = lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "lnv_gpu_submit: a timing scope was not ended");
+    }
     if (r == LNV_OK && cmd->error != LNV_OK) r = cmd->error;   /* message recorded when the error happened */
     if (r == LNV_OK) {
+        uint32_t scope_map[LNV_GPU_MAX_TIMING_SCOPES];
+        LnvGpuTimingSlot_ *tslot = &device->timing_slots[device->frame % device->frames_in_flight];
+        uint32_t prev_scope_count = tslot->scope_count;
+        uint32_t prev_dropped = tslot->dropped_scopes;
+        uint32_t s;
+        size_t ci;
+        if (device->frame_timing_active) {
+            for (s = 0; s < cmd->timing_scope_count; ++s) {
+                if (tslot->scope_count < LNV_GPU_MAX_TIMING_SCOPES) {
+                    uint32_t gidx = tslot->scope_count++;
+                    tslot->scopes[gidx] = cmd->timing_scopes[s];
+                    scope_map[s] = 2u + 2u * gidx;
+                } else {
+                    tslot->dropped_scopes++;
+                    scope_map[s] = UINT32_MAX;
+                }
+            }
+            tslot->dropped_scopes += cmd->timing_dropped;
+        }
         lnv_vec_clear(&device->scratch);
-        if (lnv_vec_push_n(&device->scratch, device->pending.data, device->pending.count) != LNV_OK ||
-            lnv_vec_push_n(&device->scratch, cmd->cmds.data, cmd->cmds.count) != LNV_OK) {
+        if (lnv_vec_push_n(&device->scratch, device->pending.data, device->pending.count) != LNV_OK) {
             r = lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "lnv_gpu_submit: out of memory");
         }
-    }
-    if (r == LNV_OK) {
-        r = lnv_gpu_execute_(device, (const LnvGpuCmd *)device->scratch.data, device->scratch.count);
-        lnv_vec_clear(&device->pending);
-        if (device->diag_submits != 0) lnv_diag_counter_add(device->ctx, device->diag_submits, 1);
-        if (device->diag_draws != 0 && cmd->draws != 0) lnv_diag_counter_add(device->ctx, device->diag_draws, cmd->draws);
+        if (r == LNV_OK && cmd->timing_scope_count == 0) {
+            if (lnv_vec_push_n(&device->scratch, cmd->cmds.data, cmd->cmds.count) != LNV_OK) {
+                r = lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "lnv_gpu_submit: out of memory");
+            }
+        } else if (r == LNV_OK) {
+            for (ci = 0; ci < cmd->cmds.count; ++ci) {
+                LnvGpuCmd c = *LNV_VEC_AT(&cmd->cmds, LnvGpuCmd, ci);
+                if (c.type == LNV_GPU_CMD_TIMESTAMP) {
+                    uint32_t local_s = c.u.timestamp.index / 2u;
+                    uint32_t is_end = c.u.timestamp.index & 1u;
+                    if (!device->frame_timing_active || local_s >= cmd->timing_scope_count ||
+                        scope_map[local_s] == UINT32_MAX) {
+                        continue;
+                    }
+                    c.u.timestamp.index = scope_map[local_s] + is_end;
+                }
+                if (lnv_vec_push(&device->scratch, &c) != LNV_OK) {
+                    r = lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "lnv_gpu_submit: out of memory");
+                    break;
+                }
+            }
+        }
+        if (r == LNV_OK) {
+            r = lnv_gpu_execute_(device, (const LnvGpuCmd *)device->scratch.data, device->scratch.count);
+            lnv_vec_clear(&device->pending);
+            if (device->diag_submits != 0) lnv_diag_counter_add(device->ctx, device->diag_submits, 1);
+            if (device->diag_draws != 0 && cmd->draws != 0) lnv_diag_counter_add(device->ctx, device->diag_draws, cmd->draws);
+        }
+        if (r != LNV_OK) {
+            tslot->scope_count = prev_scope_count;
+            tslot->dropped_scopes = prev_dropped;
+        }
     }
     cmd->in_use = false;
     lnv_gpu_cmd_reset_(cmd);

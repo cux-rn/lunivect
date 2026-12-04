@@ -96,7 +96,8 @@ typedef struct LnvD3DTexture_ {
     ID3D11ShaderResourceView *srv;
     ID3D11RenderTargetView *rtv;
     LnvGpuFormat format;
-    uint32_t width, height, mips;
+    LnvGpuTextureDimension dimension;
+    uint32_t width, height, mips, layers;
 } LnvD3DTexture_;
 
 typedef struct LnvD3DShader_ {
@@ -184,6 +185,11 @@ typedef struct LnvD3DSavedState_ {
     ID3D11DepthStencilView *dsv;
 } LnvD3DSavedState_;
 
+typedef struct LnvD3DTimingSlot_ {
+    ID3D11Query *disjoint;
+    ID3D11Query **ts;
+} LnvD3DTimingSlot_;
+
 typedef struct LnvD3D11_ {
     LnvContext *ctx;
     const LnvAllocator *allocator;
@@ -204,6 +210,9 @@ typedef struct LnvD3D11_ {
     ID3D11Query *free_query[LNV_D3D_MAX_PENDING_FRAMES];
     uint32_t free_count;
     uint64_t completed;
+    /* GPU timing (RFC-0005) */
+    LnvD3DTimingSlot_ timing[LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    uint32_t timing_count;
     /* execution state (valid during execute) */
     const LnvD3DPipeline_ *pipeline;
     LnvD3DBuffer_ *vb[LNV_GPU_MAX_VERTEX_BUFFERS];
@@ -306,6 +315,17 @@ static void lnv_d3d_release_device_(LnvD3D11_ *d)
     for (i = 0; i < d->free_count; ++i) LNV_D3D_RELEASE(d->free_query[i]);
     d->pending_head = d->pending_count = d->free_count = 0;
     if (d->context != NULL && !d->imported) LNV_COM0(d->context, ClearState);
+    for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
+        LnvD3DTimingSlot_ *tslot = &d->timing[i];
+        if (tslot->ts != NULL) {
+            uint32_t j;
+            for (j = 0; j < d->timing_count; ++j) LNV_D3D_RELEASE(tslot->ts[j]);
+            lnv_free(d->allocator, tslot->ts, (size_t)d->timing_count * sizeof(ID3D11Query *), LNV_ALIGNOF(ID3D11Query *));
+            tslot->ts = NULL;
+        }
+        LNV_D3D_RELEASE(tslot->disjoint);
+    }
+    d->timing_count = 0;
     LNV_D3D_RELEASE(d->no_depth);
     LNV_D3D_RELEASE(d->factory);
     LNV_D3D_RELEASE(d->context1);
@@ -653,12 +673,26 @@ static LnvResult lnv_d3d_add_pending_(LnvD3D11_ *d, LnvD3DBuffer_ *b, const LnvD
 
 /* ==== Textures, samplers, shaders ============================================================== */
 
-/* Views of t->texture for the bind flags it has (SRV over all mips, RTV of mip 0). */
+/* Views of t->texture for the bind flags it has (SRV over all mips/layers, RTV of mip 0). */
 static HRESULT lnv_d3d_texture_views_(LnvD3D11_ *d, LnvD3DTexture_ *t, UINT bind_flags, DXGI_FORMAT format)
 {
     HRESULT hr = S_OK;
     if (bind_flags & D3D11_BIND_SHADER_RESOURCE) {
-        hr = LNV_COM(d->device, CreateShaderResourceView, (ID3D11Resource *)t->texture, NULL, &t->srv);
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd;
+        memset(&sd, 0, sizeof(sd));
+        sd.Format = format;
+        if (t->dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY) {
+            sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+            sd.Texture2DArray.MostDetailedMip = 0;
+            sd.Texture2DArray.MipLevels = t->mips;
+            sd.Texture2DArray.FirstArraySlice = 0;
+            sd.Texture2DArray.ArraySize = t->layers;
+        } else {
+            sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            sd.Texture2D.MostDetailedMip = 0;
+            sd.Texture2D.MipLevels = t->mips;
+        }
+        hr = LNV_COM(d->device, CreateShaderResourceView, (ID3D11Resource *)t->texture, &sd, &t->srv);
     }
     if (SUCCEEDED(hr) && (bind_flags & D3D11_BIND_RENDER_TARGET)) {
         D3D11_RENDER_TARGET_VIEW_DESC rd;
@@ -677,15 +711,22 @@ static LnvResult lnv_d3d_texture_create(void *self, const LnvGpuTextureDesc *des
     LnvD3D11_ *d = lnv_d3d_(self);
     LnvD3DTexture_ *t;
     D3D11_TEXTURE2D_DESC td;
+    uint32_t layer;
     HRESULT hr;
     t = (LnvD3DTexture_ *)lnv_alloc(d->allocator, sizeof(LnvD3DTexture_), LNV_ALIGNOF(LnvD3DTexture_));
     if (t == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: out of memory");
     memset(t, 0, sizeof(*t));
+    t->format = desc->format;
+    t->dimension = desc->dimension;
+    t->width = desc->width;
+    t->height = desc->height;
+    t->mips = desc->mip_levels;
+    t->layers = desc->array_layers;
     memset(&td, 0, sizeof(td));
     td.Width = desc->width;
     td.Height = desc->height;
     td.MipLevels = desc->mip_levels;
-    td.ArraySize = 1;
+    td.ArraySize = desc->array_layers;
     td.Format = lnv_d3d_format_(desc->format);
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
@@ -701,12 +742,12 @@ static LnvResult lnv_d3d_texture_create(void *self, const LnvGpuTextureDesc *des
         lnv_free(d->allocator, t, sizeof(LnvD3DTexture_), LNV_ALIGNOF(LnvD3DTexture_));
         return lnv_d3d_result_(d, hr, "CreateTexture2D");
     }
-    t->format = desc->format;
-    t->width = desc->width;
-    t->height = desc->height;
-    t->mips = desc->mip_levels;
-    if (initial != NULL) {   /* mip 0 only, so not through pInitialData (which needs every mip) */
-        LNV_COM(d->context, UpdateSubresource, (ID3D11Resource *)t->texture, 0, NULL, initial->data, initial->row_pitch, 0);
+    if (initial != NULL) {   /* mip 0 of every layer, so not through pInitialData (which needs every mip) */
+        for (layer = 0; layer < desc->array_layers; ++layer) {
+            UINT sub = layer * desc->mip_levels;
+            LNV_COM(d->context, UpdateSubresource, (ID3D11Resource *)t->texture, sub, NULL, initial[layer].data,
+                    initial[layer].row_pitch, 0);
+        }
     }
     *out = LNV_D3D_NATIVE(t);
     return LNV_OK;
@@ -1118,7 +1159,7 @@ static void lnv_d3d_apply_bindings_(LnvD3D11_ *d, const LnvGpuBindingDecl *decls
                 cache->cb_first[slot] = first;
                 cache->cb_count[slot] = num;
             }
-        } else if (b->kind == LNV_GPU_BINDING_TEXTURE) {
+        } else if (b->kind == LNV_GPU_BINDING_TEXTURE || b->kind == LNV_GPU_BINDING_TEXTURE_ARRAY) {
             ID3D11ShaderResourceView *srv = LNV_D3D_PTR(LnvD3DTexture_, obj)->srv;
             if (cache->srv[slot] != srv) {
                 if (vertex_stage) LNV_COM(d->context, VSSetShaderResources, slot, 1, &srv);
@@ -1263,7 +1304,7 @@ static LnvResult lnv_d3d_copy_to_readback_(LnvD3D11_ *d, const LnvGpuCmd *c)
         box.front = 0;
         box.back = 1;
         LNV_COM(d->context, CopySubresourceRegion, p.staging, 0, 0, 0, 0, (ID3D11Resource *)tex->texture,
-                r->mip /* array slice 0: subresource index = mip */, &box);
+                r->mip + r->layer * tex->mips, &box);
         p.is_texture = true;
         p.dst_offset = c->u.copy_texture.buffer_offset;
         p.row_pitch = c->u.copy_texture.row_pitch;
@@ -1283,7 +1324,6 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
     const LnvGpuCmd *pass = NULL;
     LnvResult r = LNV_OK;
     size_t i;
-    LNV_UNUSED(frame);
     if (count == 0) return LNV_OK;
     if (d->preserve_state) lnv_d3d_save_state_(d);
     /* Our cache must describe what is really bound: on an imported context the host changed it. */
@@ -1427,11 +1467,18 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             box.bottom = rg->y + rg->height;
             box.front = 0;
             box.back = 1;
-            LNV_COM(d->context, UpdateSubresource, (ID3D11Resource *)tex->texture, rg->mip, &box,
+            LNV_COM(d->context, UpdateSubresource, (ID3D11Resource *)tex->texture, rg->mip + rg->layer * tex->mips, &box,
                     src->cpu + c->u.copy_texture.buffer_offset, c->u.copy_texture.row_pitch, 0);
             break;
         }
         case LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER: r = lnv_d3d_copy_to_readback_(d, c); break;
+        case LNV_GPU_CMD_TIMESTAMP: {
+            LnvD3DTimingSlot_ *slot = &d->timing[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+            if (slot->ts != NULL && c->u.timestamp.index < d->timing_count && slot->ts[c->u.timestamp.index] != NULL) {
+                LNV_COM(d->context, End, (ID3D11Asynchronous *)slot->ts[c->u.timestamp.index]);
+            }
+            break;
+        }
         default: break;
         }
     }
@@ -1666,6 +1713,115 @@ static LnvResult lnv_d3d_swapchain_present(void *self, LnvGpuNative n)
     return lnv_d3d_result_(d, hr, "Present");
 }
 
+/* ==== GPU timing (RFC-0005) ================================================================================ */
+
+static void lnv_d3d_timing_destroy(void *self)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    uint32_t i, j;
+    for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
+        LnvD3DTimingSlot_ *slot = &d->timing[i];
+        if (slot->ts != NULL) {
+            for (j = 0; j < d->timing_count; ++j) LNV_D3D_RELEASE(slot->ts[j]);
+            lnv_free(d->allocator, slot->ts, (size_t)d->timing_count * sizeof(ID3D11Query *), LNV_ALIGNOF(ID3D11Query *));
+            slot->ts = NULL;
+        }
+        LNV_D3D_RELEASE(slot->disjoint);
+    }
+    d->timing_count = 0;
+}
+
+static LnvResult lnv_d3d_timing_create(void *self, uint32_t count)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    D3D11_QUERY_DESC qd;
+    uint32_t i, j;
+    HRESULT hr;
+    lnv_d3d_timing_destroy(self);
+    if (count == 0) return LNV_OK;
+    d->timing_count = count;
+    for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
+        LnvD3DTimingSlot_ *slot = &d->timing[i];
+        qd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+        qd.MiscFlags = 0;
+        hr = LNV_COM(d->device, CreateQuery, &qd, &slot->disjoint);
+        if (FAILED(hr)) {
+            lnv_d3d_timing_destroy(self);
+            return lnv_d3d_result_(d, hr, "CreateQuery (TIMESTAMP_DISJOINT)");
+        }
+        slot->ts = (ID3D11Query **)lnv_alloc_array(d->allocator, count, sizeof(ID3D11Query *), LNV_ALIGNOF(ID3D11Query *));
+        if (slot->ts == NULL) {
+            lnv_d3d_timing_destroy(self);
+            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: out of memory");
+        }
+        memset(slot->ts, 0, (size_t)count * sizeof(ID3D11Query *));
+        qd.Query = D3D11_QUERY_TIMESTAMP;
+        qd.MiscFlags = 0;
+        for (j = 0; j < count; ++j) {
+            hr = LNV_COM(d->device, CreateQuery, &qd, &slot->ts[j]);
+            if (FAILED(hr)) {
+                lnv_d3d_timing_destroy(self);
+                return lnv_d3d_result_(d, hr, "CreateQuery (TIMESTAMP)");
+            }
+        }
+    }
+    return LNV_OK;
+}
+
+static LnvResult lnv_d3d_timing_begin_frame(void *self, uint64_t frame)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    LnvD3DTimingSlot_ *slot = &d->timing[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    if (slot->disjoint == NULL || slot->ts == NULL || d->timing_count < 2u) return LNV_OK;
+    LNV_COM(d->context, Begin, (ID3D11Asynchronous *)slot->disjoint);
+    LNV_COM(d->context, End, (ID3D11Asynchronous *)slot->ts[0]);
+    return LNV_OK;
+}
+
+static LnvResult lnv_d3d_timing_end_frame(void *self, uint64_t frame)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    LnvD3DTimingSlot_ *slot = &d->timing[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    if (slot->disjoint == NULL || slot->ts == NULL || d->timing_count < 2u) return LNV_OK;
+    LNV_COM(d->context, End, (ID3D11Asynchronous *)slot->ts[1]);
+    LNV_COM(d->context, End, (ID3D11Asynchronous *)slot->disjoint);
+    return LNV_OK;
+}
+
+static LnvResult lnv_d3d_timing_read(void *self, uint64_t frame, uint64_t *out_ns, uint32_t count, bool *out_valid)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    LnvD3DTimingSlot_ *slot = &d->timing[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
+    UINT64 raw[LNV_GPU_MAX_TIMESTAMPS];
+    uint32_t i;
+    HRESULT hr;
+    *out_valid = false;
+    if (slot->disjoint == NULL || slot->ts == NULL || count == 0 || count > d->timing_count ||
+        count > LNV_GPU_MAX_TIMESTAMPS) {
+        return LNV_OK;
+    }
+    memset(&dj, 0, sizeof(dj));
+    hr = LNV_COM(d->context, GetData, (ID3D11Asynchronous *)slot->disjoint, &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (FAILED(hr)) return lnv_d3d_result_(d, hr, "GetData (TIMESTAMP_DISJOINT)");
+    if (hr != S_OK || dj.Disjoint || dj.Frequency == 0) return LNV_OK;
+    for (i = 0; i < count; ++i) {
+        raw[i] = 0;
+        hr = LNV_COM(d->context, GetData, (ID3D11Asynchronous *)slot->ts[i], &raw[i], sizeof(raw[i]),
+                     D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if (FAILED(hr)) return lnv_d3d_result_(d, hr, "GetData (TIMESTAMP)");
+        if (hr != S_OK) return LNV_OK;
+    }
+    for (i = 0; i < count; ++i) {
+        uint64_t delta = raw[i] >= raw[0] ? (uint64_t)(raw[i] - raw[0]) : 0u;
+        uint64_t sec = delta / dj.Frequency;
+        uint64_t rem = delta % dj.Frequency;
+        out_ns[i] = sec * 1000000000ull + (uint64_t)((double)rem * 1e9 / (double)dj.Frequency + 0.5);
+    }
+    *out_valid = true;
+    return LNV_OK;
+}
+
 /* ==== Interface and creation ============================================================================= */
 
 static void lnv_d3d_device_release(void *self);
@@ -1703,6 +1859,11 @@ static const LnvGpuBackendInterface lnv_d3d_iface_ = {
     lnv_d3d_device_release,
     lnv_d3d_device_recreate,
     lnv_d3d_swapchain_wait,
+    lnv_d3d_timing_create,
+    lnv_d3d_timing_destroy,
+    lnv_d3d_timing_begin_frame,
+    lnv_d3d_timing_end_frame,
+    lnv_d3d_timing_read,
 };
 
 static LnvD3D11_ *lnv_d3d_new_(LnvContext *ctx)
@@ -1929,6 +2090,12 @@ LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11Te
     memset(t, 0, sizeof(*t));
     t->texture = import->texture;
     (void)LNV_COM0(t->texture, AddRef);
+    t->format = format;
+    t->dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    t->width = td.Width;
+    t->height = td.Height;
+    t->mips = td.MipLevels;
+    t->layers = 1u;
     if (import->usage & LNV_GPU_TEXTURE_SAMPLED) bind |= D3D11_BIND_SHADER_RESOURCE;
     if (import->usage & LNV_GPU_TEXTURE_RENDER_TARGET) bind |= D3D11_BIND_RENDER_TARGET;
     hr = lnv_d3d_texture_views_(d, t, bind, td.Format);
@@ -1936,10 +2103,6 @@ LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11Te
         lnv_d3d_texture_free_(d, t);
         return lnv_gpu_backend_result_(device, lnv_d3d_result_(d, hr, "texture import views"), fn);
     }
-    t->format = format;
-    t->width = td.Width;
-    t->height = td.Height;
-    t->mips = td.MipLevels;
     memset(&desc, 0, sizeof(desc));
     desc.size = (uint32_t)sizeof(desc);
     desc.format = format;
@@ -1949,6 +2112,8 @@ LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11Te
     desc.sample_count = 1;
     desc.usage = import->usage;
     desc.debug_name = import->debug_name;
+    desc.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    desc.array_layers = 1u;
     r = lnv_gpu_texture_adopt_(device, &desc, LNV_D3D_NATIVE(t), out_texture);
     if (r != LNV_OK) lnv_d3d_texture_free_(d, t);
     return r;

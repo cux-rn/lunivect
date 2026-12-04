@@ -29,6 +29,9 @@ void lnv_gpu_cmd_reset_(LnvGpuCommandBuffer *cmd)
     cmd->ib_offset = 0;
     cmd->ib_format = LNV_GPU_INDEX_U16;
     memset(cmd->groups, 0, sizeof(cmd->groups));
+    cmd->timing_depth = 0;
+    cmd->timing_scope_count = 0;
+    cmd->timing_dropped = 0;
 }
 
 LnvResult lnv_gpu_acquire_command_buffer(LnvGpuDevice *device, LnvGpuCommandBuffer **out_cmd)
@@ -127,6 +130,7 @@ static const char *lnv_gpu_binding_kind_name_(uint32_t kind)
     case LNV_GPU_BINDING_UNIFORM_BUFFER: return "uniform buffer";
     case LNV_GPU_BINDING_TEXTURE: return "texture";
     case LNV_GPU_BINDING_SAMPLER: return "sampler";
+    case LNV_GPU_BINDING_TEXTURE_ARRAY: return "texture array";
     default: return "nothing";
     }
 }
@@ -493,7 +497,9 @@ void lnv_gpu_cmd_set_bind_group(LnvGpuCommandBuffer *cmd, uint32_t group, const 
                                   (unsigned)i, rec->name);
                 return;
             }
-            st.kind[b] = LNV_GPU_BINDING_TEXTURE;
+            st.kind[b] = rec->desc.dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY
+                       ? LNV_GPU_BINDING_TEXTURE_ARRAY
+                       : LNV_GPU_BINDING_TEXTURE;
             st.id[b] = e->texture.id;
             st.native[b] = rec->native;
         } else {
@@ -643,7 +649,7 @@ static bool lnv_gpu_validate_draw_(LnvGpuCommandBuffer *cmd, const char *fn, boo
                                       (unsigned)pipe->layout.min_size[g][b]);
                     return false;
                 }
-            } else if (kind == LNV_GPU_BINDING_TEXTURE) {
+            } else if (kind == LNV_GPU_BINDING_TEXTURE || kind == LNV_GPU_BINDING_TEXTURE_ARRAY) {
                 LnvGpuTexture h;
                 h.id = st->id[b];
                 alive = lnv_gpu_texture_rec_(dev, h) != NULL;
@@ -797,4 +803,49 @@ void lnv_gpu_cmd_copy_texture_to_buffer(LnvGpuCommandBuffer *cmd, LnvGpuTexture 
     c->u.copy_texture.format = t->desc.format;
     c->u.copy_texture.region = reg;
     d->last_write_frame = dev->frame;
+}
+
+/* ==== GPU timing scopes (RFC-0005) ============================================================================ */
+
+void lnv_gpu_cmd_begin_timing(LnvGpuCommandBuffer *cmd, const char *label)
+{
+    static const char fn[] = "lnv_gpu_cmd_begin_timing";
+    uint32_t depth;
+    if (!lnv_gpu_cmd_usable_(cmd) || !cmd->device->frame_timing_active) return;
+    if (!lnv_gpu_cmd_outside_pass_(cmd, fn)) return;
+    depth = cmd->timing_depth++;
+    if (cmd->timing_scope_count < LNV_GPU_MAX_TIMING_SCOPES) {
+        LnvGpuCmd *c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_TIMESTAMP);
+        uint32_t s;
+        if (c == NULL) {
+            cmd->timing_depth--;
+            return;
+        }
+        s = cmd->timing_scope_count++;
+        cmd->timing_scopes[s].label = label;
+        cmd->timing_scopes[s].depth = depth;
+        c->u.timestamp.index = 2u * s;   /* local begin index; remapped on submit */
+        if (depth < LNV_GPU_MAX_TIMING_SCOPES) cmd->timing_stack[depth] = s;
+    } else {
+        cmd->timing_dropped++;
+        if (depth < LNV_GPU_MAX_TIMING_SCOPES) cmd->timing_stack[depth] = UINT32_MAX;
+    }
+}
+
+void lnv_gpu_cmd_end_timing(LnvGpuCommandBuffer *cmd)
+{
+    static const char fn[] = "lnv_gpu_cmd_end_timing";
+    uint32_t depth;
+    if (!lnv_gpu_cmd_usable_(cmd) || !cmd->device->frame_timing_active) return;
+    if (!lnv_gpu_cmd_outside_pass_(cmd, fn)) return;
+    if (cmd->timing_depth == 0) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_PRECONDITION, "%s: no open timing scope", fn);
+        return;
+    }
+    depth = --cmd->timing_depth;
+    if (depth < LNV_GPU_MAX_TIMING_SCOPES && cmd->timing_stack[depth] != UINT32_MAX) {
+        LnvGpuCmd *c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_TIMESTAMP);
+        if (c == NULL) return;
+        c->u.timestamp.index = 2u * cmd->timing_stack[depth] + 1u;   /* local end index; remapped on submit */
+    }
 }

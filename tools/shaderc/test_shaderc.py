@@ -19,7 +19,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import shaderc  # noqa: E402
 
 SIT_CBUFFER, SIT_TEXTURE, SIT_SAMPLER, SIT_UAV = 0, 2, 3, 4
-UB, TEX, SMP = "LNV_GPU_BINDING_UNIFORM_BUFFER", "LNV_GPU_BINDING_TEXTURE", "LNV_GPU_BINDING_SAMPLER"
+UB, TEX, TEX_ARR, SMP = (
+    "LNV_GPU_BINDING_UNIFORM_BUFFER",
+    "LNV_GPU_BINDING_TEXTURE",
+    "LNV_GPU_BINDING_TEXTURE_ARRAY",
+    "LNV_GPU_BINDING_SAMPLER",
+)
 
 
 def strings_blob(names, base):
@@ -47,8 +52,10 @@ def make_rdef(resources, cbuffers, rd11=True):
     data = struct.pack("<IIII", len(cbuffers), cb_off, len(resources), res_off) + struct.pack("<III", 0x05000000, 0, 0)
     if rd11:
         data += b"RD11" + struct.pack("<7I", 60, 24, 32, 40, 36, 12, 0)
-    for name, sit, bp, bc in resources:
-        data += struct.pack("<8I", offs[name], sit, 5, 4, 0, bp, bc, 0)
+    for r in resources:
+        name, sit, bp, bc = r[0], r[1], r[2], r[3]
+        dim = r[4] if len(r) > 4 else 4
+        data += struct.pack("<8I", offs[name], sit, 5, dim, 0, bp, bc, 0)
     next_var = var_off
     for name, size, members in cbuffers:
         data += struct.pack("<6I", offs[name], len(members), next_var if members else 0, size, 0, 0)
@@ -164,6 +171,21 @@ class ReflectTest(Base):
             chunks["ISGN"] = make_isgn(inputs)
         return shaderc.reflect(SPEC_PATH, spec, stage, "main", make_dxbc(chunks))
 
+    def test_texture_array_reflection(self):
+        spec = {"bindings": {"tex": {"group": 1, "binding": 0}, "arr": {"group": 1, "binding": 2},
+                             "smp": {"group": 1, "binding": 1}}}
+        decls = self.reflect([("tex", SIT_TEXTURE, 0, 1, shaderc.SRV_DIM_TEXTURE2D),
+                              ("arr", SIT_TEXTURE, 1, 1, shaderc.SRV_DIM_TEXTURE2DARRAY),
+                              ("smp", SIT_SAMPLER, 0, 1)], spec=spec)
+        self.assertEqual(decls, [(1, 0, TEX, 0, 0, "tex"), (1, 1, SMP, 0, 0, "smp"), (1, 2, TEX_ARR, 0, 1, "arr")])
+        # Texture2D and Texture2DArray share t# registers
+        self.assertRaisesMsg("register t0 is used twice", self.reflect,
+                             [("tex", SIT_TEXTURE, 0, 1, shaderc.SRV_DIM_TEXTURE2D),
+                              ("arr", SIT_TEXTURE, 0, 1, shaderc.SRV_DIM_TEXTURE2DARRAY)], spec=spec)
+        # Unsupported texture dimensions (e.g. Texture3D = 8) are rejected
+        self.assertRaisesMsg("is a Texture3D, which is not supported", self.reflect,
+                             [("tex", SIT_TEXTURE, 0, 1, 8)], spec=spec)
+
     def test_bindings_and_slots(self):
         decls = self.reflect([("Params", SIT_CBUFFER, 3, 1), ("tex", SIT_TEXTURE, 5, 1), ("smp", SIT_SAMPLER, 2, 1)],
                              [("Params", 48)])
@@ -227,8 +249,20 @@ class SpirvTest(Base):
         self.assertEqual(len(vulkan), len(fragment_module()) // 4)        # rewritten in place
 
     def test_register_mismatch(self):
-        self.assertRaisesMsg("'tex' is register t4 for DXC but t3 for FXC", shaderc.reflect_spirv, "ps", "fragment",
+        self.assertRaisesMsg("'tex' is LNV_GPU_BINDING_TEXTURE (t4) for DXC but LNV_GPU_BINDING_TEXTURE (t3) for FXC",
+                             shaderc.reflect_spirv, "ps", "fragment",
                              fragment_module(tex_binding=104), FRAG_DECLS, FRAG_CBUFFERS)
+
+    def test_texture_array_spirv(self):
+        extra = [inst(S.OP_TYPE_IMAGE, 20, 99, S.SPV_DIM_2D, 0, 1, 0, 1, 0)]   # arrayed 2D image
+        arr_decls = [(0, 0, UB, 32, 0, "Params"), (1, 0, TEX_ARR, 0, 3, "tex"), (1, 1, SMP, 0, 2, "smp")]
+        vulkan, cross, _ = shaderc.reflect_spirv("ps", "fragment", fragment_module(extra=extra), arr_decls, FRAG_CBUFFERS)
+        vk, cr = shaderc.SpirvModule(S.SpirvModule.pack(vulkan)), shaderc.SpirvModule(S.SpirvModule.pack(cross))
+        self.assertEqual((vk.decoration(3, SET)[1], vk.decoration(3, BIND)[1]), (1, 0))
+        self.assertEqual((cr.decoration(3, SET)[1], cr.decoration(3, BIND)[1]), (0, 3))
+        # Mismatch: SPIR-V is Texture2DArray but DXBC declared Texture2D
+        self.assertRaisesMsg("'tex' is LNV_GPU_BINDING_TEXTURE_ARRAY (t3) for DXC but LNV_GPU_BINDING_TEXTURE (t3) for FXC",
+                             shaderc.reflect_spirv, "ps", "fragment", fragment_module(extra=extra), FRAG_DECLS, FRAG_CBUFFERS)
 
     def test_resource_fxc_removed(self):
         self.assertRaisesMsg("DXC keeps resource 'smp'", shaderc.reflect_spirv, "ps", "fragment", fragment_module(),
@@ -331,6 +365,23 @@ class EndToEndTest(Base):
                          [{"stage": "fragment", "entry": "ps"}], {"C": {"group": 0, "binding": 0}})
         self.assertRaisesMsg("member 'x' is at offset 44 under D3D packing but 48 under Vulkan layout",
                              shaderc.generate, spec, self.d / "gen", self.tools)
+
+    def test_compile_texture_array(self):
+        spec = self.spec("Texture2DArray arr : register(t2); SamplerState s : register(s0);\n"
+                         "struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; float layer : TEXCOORD1; };\n"
+                         "V vs(float2 p : TEXCOORD0, float2 uv : TEXCOORD1, float layer : TEXCOORD2) {\n"
+                         "  V o; o.pos = float4(p, 0, 1); o.uv = uv; o.layer = layer; return o;\n"
+                         "}\n"
+                         "float4 ps(V i) : SV_Target { return arr.Sample(s, float3(i.uv, i.layer)); }\n",
+                         [{"stage": "vertex", "entry": "vs"}, {"stage": "fragment", "entry": "ps"}],
+                         {"arr": {"group": 1, "binding": 0}, "s": {"group": 1, "binding": 1}})
+        out = shaderc.generate(spec, self.d / "gen_arr", self.tools)
+        text = out.read_text()
+        self.assertIn("{1, 0, LNV_GPU_BINDING_TEXTURE_ARRAY, 0, 2}, /* arr */", text)
+        self.assertIn("{1, 1, LNV_GPU_BINDING_SAMPLER, 0, 0}, /* s */", text)
+        c = shaderc.compile_entry(spec, json.loads(spec.read_text()), self.d / "s.hlsl", "fragment", "ps", self.tools, self.d)
+        self.assertIn(b"texture2d_array<float>", c["msl"])
+        self.assertIn(b"[[texture(2)]]", c["msl"])
 
     def test_vertex_input_order(self):
         spec = self.spec("float4 vs(float2 a : TEXCOORD1, float2 b : TEXCOORD0) : SV_Position { return float4(a + b, 0, 1); }\n",
