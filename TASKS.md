@@ -63,13 +63,13 @@
 | T2-RFC-02 | Text 公共 API（RFC，Claude） | POC-T1 | not started |
 | T2-RFC-03 | UI 核心 API；App 增补（RFC，Claude） | RFC-01 | not started |
 | T2-RFC-04 | Animation 公共 API（RFC，Claude） | — | not started |
-| T2-GPU-01 | RHI 增补：纹理数组、时间戳查询、Vulkan 设备重建 | RFC-01 | in progress (Neon, 2026-12-04；第一步 Vulkan 设备重建待审查 PR #29；第二步待 T2-RFC-01) |
+| T2-GPU-01 | RHI 增补：纹理数组、时间戳查询、Vulkan 设备重建 | RFC-01 | in progress (Neon, 2026-12-04；第一步 done（PR #29，CI）；第二步按 RFC-0005) |
 | T2-MTL-01 | Metal 后端（含 ADR-0012） | RFC-01 | not started |
 | T2-R2D-01 | Render2D：图元、批处理与图集 | RFC-01, GPU-01 | not started |
 | T2-R2D-02 | Render2D：裁剪、图层、路径与离屏 | R2D-01 | not started |
 | T2-R2D-03 | Render2D：字形绘制 | R2D-01, TEXT-01 | not started |
 | T2-DEP-01 | 文本栈入库（FreeType、HarfBuzz、SheenBidi、libunibreak） | 负责人确认下载 | done（Claude，PR #25，CI。负责人 2026-12-04 确认下载） |
-| T2-POC-T1 | 文本栈 PoC（即 T0-POC-T1） | DEP-01 | not started |
+| T2-POC-T1 | 文本栈 PoC（即 T0-POC-T1） | DEP-01 | review（Neon，2026-12-04，PR #27） |
 | T2-TEXT-01 | Text 模块核心 | RFC-02 | not started |
 | T2-POC-T2 | 彩色 Emoji PoC（即 PoC-T2） | TEXT-01 | not started |
 | T2-TEXT-02 | 彩色字形 | POC-T2, R2D-03 | not started |

@@ -1,8 +1,13 @@
 # Merges a pull request labeled merge-on-green once every check on its head commit has passed
 # (tools/ci/merge_on_green.py). GitHub's own auto-merge cannot do this here: it waits only for
 # required checks, which a private repository on the free plan cannot set (DECISIONS.md 2026-12-03).
-# Both triggers run the default branch's copy of this file, and the job checks out only the base
-# branch: pull request code is never checked out or run with this token.
+# Two triggers: a CI workflow finishing (workflow_run, which runs the default branch's copy of this
+# file), and the label being added (pull_request). The label trigger used to be pull_request_target,
+# but GitHub restricts that event on public repositories by default (KI-036). A pull_request run
+# takes this file from the pull request itself; that gives nothing away: a pull request from a
+# branch of this repository comes from someone who can already push and merge, and one from a fork
+# gets a read-only token, needs approval to run, and is skipped by the script. Either way the job
+# checks out only the default branch, so the script that runs is the reviewed one.
 # SPDX-License-Identifier: MIT
 name: Merge on green
 
@@ -10,7 +15,7 @@ on:
   workflow_run:
     workflows: [CI, "Shaders (macOS)"]
     types: [completed]
-  pull_request_target:
+  pull_request:
     types: [labeled]
 
 permissions:
@@ -28,11 +33,12 @@ jobs:
     name: Merge on green
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
-      (github.event_name == 'pull_request_target' && github.event.label.name == 'merge-on-green')
+      (github.event_name == 'pull_request' && github.event.label.name == 'merge-on-green')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Merge if every check passed
         env:

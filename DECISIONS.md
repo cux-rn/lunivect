@@ -103,3 +103,9 @@
 
   彩色字形仍待 PoC-T2。
 - 2026-12-04 · Claude（架构）：**T2-GPU-01 拆成两步**。第一步是 Vulkan 设备丢失后的重建：只在后端内部实现 `device_recreate`/`device_release`，公共 API（`lnv_gpu_device_recover`）已经存在，所以不等 T2-RFC-01，现在就可以做。第二步是 2D 纹理数组与时间戳查询，要改公共头文件，在 T2-RFC-01 Accepted 之后做。
+- 2026-12-04 · Claude（架构）：merge-on-green 的打标签触发从 `pull_request_target` 改为 `pull_request`（KI-036）。
+  - **为什么不改策略**：GitHub 默认限制公开仓库使用 `pull_request_target`，要恢复它得放宽仓库的 Actions 安全策略；改触发器则不需要。
+  - **为什么安全**：
+    - 本仓库分支上来的 PR 的作者本来就能推送和合并；
+    - fork 来的 PR 拿到的是只读令牌，运行前需要批准，脚本也会跳过它；
+    - 作业只检出默认分支，所以运行的始终是审查过的脚本。

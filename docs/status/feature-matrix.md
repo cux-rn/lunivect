@@ -52,7 +52,7 @@
 | GPU | Vulkan 后端 T1-GPU-03：实例/设备创建（硬件优先，`SOFTWARE` 选 lavapipe）、VMA 内存、缓冲/纹理/采样器/SPIR-V 着色器/管线、动态渲染、每帧描述符池、按 mip 跟踪布局与批量屏障、上传与回读、每帧 fence、调试名、验证层与同步验证 | done（PR #8，CI）：Linux 与 Windows 上在 lavapipe 运行，Linux 普通构建开验证层（含同步验证）、sanitizer 构建不开；Golden 7 个场景与 D3D11 一致。本机另在 RTX 4070 上开验证层通过；Android 小米 14 Pro（Adreno 750）上离屏渲染测试与 Golden 通过（T1-AND-01，不开验证层，不在 CI） | 1 |
 | GPU | Vulkan 交换链：Win32 surface、MAILBOX/IMMEDIATE 不可用时退回 FIFO、`present_wait`、尺寸跟随 surface、最小化 | Win32：done（PR #8，CI：Windows 上的 lavapipe；本机另在 RTX 4070 上测试）；Xlib、Wayland、Android surface implemented (untested)，XCB not started（KI-021） | 1 |
 | GPU | Vulkan 嵌入：导入宿主设备、录制到宿主命令缓冲、宿主报告完成、导入宿主图像（`lnv_gpu_texture_import_vulkan`） | done（PR #8，CI：`gpu.vulkan.embed_vulkan`，Linux 上开验证层零消息） | 1 |
-| GPU | Vulkan 设备丢失后重建 | implemented (untested on Linux, macOS, Android)（T2-GPU-01 第一步：独立设备保留 `VkInstance` 并重建 `VkDevice`/VMA/池/资源，`gpu.vulkan.recover` 在本机 Windows lavapipe 开验证层及 ASan 下通过；导入设备返回 `LNV_ERR_UNSUPPORTED`） | 2 |
+| GPU | Vulkan 设备丢失后重建 | done（PR #29，CI）：`gpu.vulkan.recover` 在 Windows 与 Linux 的 lavapipe 上通过（Linux sanitizer 构建不开验证层）；交换链恢复由 `conformance.app.device_loss` 在 Linux 的 Xvfb（X11）与 weston（Wayland）上覆盖，Win32 surface 上的交换链恢复没有单独测试；Android 未测；导入的设备返回 `LNV_ERR_UNSUPPORTED` | 2 |
 | GPU | Vulkan 1.1/1.2 设备（`VK_KHR_dynamic_rendering` 路径） | implemented (untested)：测试设备都是 1.3 以上（KI-021） | 1 |
 | GPU | 设备丢失后重建（RFC-0001）：公共层保存描述与着色器字节码，恢复后句柄不变、对象按描述重建、`lnv_gpu_device_generation` 通知内容所有者重新上传；独立设备 `lnv_gpu_device_recover`，嵌入设备 `lnv_gpu_device_lost` + `lnv_gpu_device_restore_d3d11`；`lnv_gpu_device_simulate_loss` 供测试 | done（PR #12，CI）：公共层 `gpu.frames.device_recovery`；D3D11 `gpu.d3d11.recover`（WARP，调试层零消息）与 `gpu.d3d11.embed_removed`（D3D11On12 上用 `ID3D12Device5::RemoveDevice` 真实移除后由宿主恢复）；本机另在 Android 真机上跑公共层。缓冲与纹理内容不恢复（设计如此） | 1 |
 | GPU | 着色器工具 `tools/shaderc`：HLSL → DXBC（fxc）、DXBC 反射（RDEF/ISGN）→ 带 `slot` 的绑定声明、`TEXCOORD<location>` 规则、确定性生成头文件、Windows CI 重新生成比对 | done（PR #5，CI） | 1 |
@@ -69,7 +69,7 @@
 | Layout | 语言、编译器、LSP、二进制、热重载 | not started | 3 |
 | App | `lnv_app_*`/`lnv_window_*`（RFC-0003）：平台 + 一个 GPU 设备、每窗口交换链、09 §2 的单线程循环（帧外等名额 → 采样输入 → 逐窗口渲染）、`ON_DEMAND`/`CONTINUOUS` 与回调请求的动画帧、空闲时无超时睡眠、交换链跟随像素尺寸、回调中销毁窗口、关闭/退出的默认处理、任意线程 `lnv_app_quit`/`lnv_app_wake` | done（PR #16，CI：`app.args`；`conformance.app` 8 项在 Windows 与 Linux 的 Xvfb、weston 上通过；本机空闲 500 ms 只唤醒 1 次（退出）、0 帧） | 1 |
 | App | 实时调整尺寸时渲染（Windows 模态循环） | implemented（`conformance.app.live_resize` 注入事件；真实拖动人工验收，KI-026） | 1 |
-| App | 设备丢失自动恢复（RFC-0001）：`LNV_EVENT_GPU_DEVICE_LOST` → 恢复（驱动重置中每 250 ms 重试）→ `_RESTORED`；后端不能恢复时 run/poll 返回 `LNV_ERR_DEVICE_LOST` | done（PR #16，CI：`conformance.app.device_loss`：D3D11/WARP 自动恢复并继续出帧）；Vulkan/lavapipe 自动恢复路径在 T2-GPU-01 第一步改为随 `conformance.app.device_loss` 走恢复路径（implemented (untested on Linux, macOS, Android)） | 1 |
+| App | 设备丢失自动恢复（RFC-0001）：`LNV_EVENT_GPU_DEVICE_LOST` → 恢复（驱动重置中每 250 ms 重试）→ `_RESTORED`；后端不能恢复时 run/poll 返回 `LNV_ERR_DEVICE_LOST` | done（PR #16、#29，CI：`conformance.app.device_loss`：D3D11/WARP 与 Linux 上的 Vulkan/lavapipe 都自动恢复并继续出帧） | 1 |
 | App | 帧统计（09 §10）：环形缓冲（默认 10 000 帧）、CSV 导出；等待结束、事件采样、录制、提交、present 返回、预测呈现时间 | done（PR #16，CI：`conformance.app.frame_stats`） | 1 |
 | App | 帧统计中的 GPU 时间、实际呈现时间、draw call/三角形/上传字节数 | not started（需要 RHI 时间戳查询、呈现统计与计数器） | 2 |
 | App | 预测呈现时间的平台来源（DXGI 呈现统计、CADisplayLink、Choreographer）与滑动中位数（09 §4） | not started：Phase 1 用帧开始时刻 + 主显示器刷新周期（KI-027） | 2 |

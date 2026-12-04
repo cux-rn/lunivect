@@ -1,0 +1,11 @@
+name,opt,harfbuzz_kib,freetype_kib,sheenbidi_kib,unibreak_kib,exe_kib,shaping_eq,var_adv_changes,h_extents_ok,ot_metrics_ok,color_layers,color_paint,math_data,serialize_ok,desc
+default_O2,/O2,1043.4,436.5,96.1,127.6,1721.5,1,1,1,1,1,1,1,1,Default HarfBuzz (/O2)
+default_O1,/O1,873.2,436.8,96.1,127.6,1542.5,1,1,1,1,1,1,1,1,"Default HarfBuzz (/O1, size-optimized)"
+default_hb_ft_O2,/O2,1078.5,438.9,96.1,127.6,1760.5,1,1,1,1,1,1,1,1,Default + hb-ft (/O2)
+hb_lean_O2,/O2,684.8,436.6,96.1,127.6,1357.0,1,0,1,0,0,0,0,0,HB_LEAN (/O2)
+hb_lean_O1,/O1,580.9,436.8,96.1,127.6,1247.0,1,0,1,0,0,0,0,0,HB_LEAN (/O1)
+hb_mini_O2,/O2,717.3,436.7,96.1,127.6,1391.5,1,1,1,1,1,1,1,1,HB_MINI (/O2)
+hb_lean_mini_O1,/O1,332.7,437.0,96.1,127.6,997.5,1,0,1,0,0,0,0,0,HB_LEAN + HB_MINI (/O1)
+lnv_slim_keep_aat_O2,/O2,766.6,436.6,96.1,127.6,1439.5,1,1,1,1,0,0,0,0,Custom slim keeping VAR+MT+METRICS+LEGACY+AAT (/O2)
+lnv_slim_keep_aat_O1,/O1,643.4,436.8,96.1,127.6,1309.5,1,1,1,1,0,0,0,0,Custom slim keeping VAR+MT+METRICS+LEGACY+AAT (/O1)
+lnv_slim_no_aat_O1,/O1,527.9,436.9,96.1,127.6,1193.5,1,1,1,1,0,0,0,0,"Custom slim keeping VAR+MT+METRICS+LEGACY, no AAT (/O1)"

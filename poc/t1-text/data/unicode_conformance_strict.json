@@ -1,0 +1,47 @@
+{
+  "libunibreak_version": "8.0",
+  "unicode_test_version": "17.0.0",
+  "lang": "xx-strict",
+  "LineBreakTest": {
+    "total_cases": 19338,
+    "passed_utf8": 19338,
+    "failed_utf8": 0,
+    "pass_rate_utf8_pct": 100.0000,
+    "passed_utf32": 19338,
+    "failed_utf32": 0,
+    "pass_rate_utf32_pct": 100.0000,
+    "utf8_vs_utf32_diff": 0,
+    "false_break_utf8": 0,
+    "missed_break_utf8": 0,
+    "sample_failures": [
+    ]
+  },
+  "GraphemeBreakTest": {
+    "total_cases": 766,
+    "passed_utf8": 766,
+    "failed_utf8": 0,
+    "pass_rate_utf8_pct": 100.0000,
+    "passed_utf32": 766,
+    "failed_utf32": 0,
+    "pass_rate_utf32_pct": 100.0000,
+    "utf8_vs_utf32_diff": 0,
+    "false_break_utf8": 0,
+    "missed_break_utf8": 0,
+    "sample_failures": [
+    ]
+  },
+  "WordBreakTest": {
+    "total_cases": 1944,
+    "passed_utf8": 1944,
+    "failed_utf8": 0,
+    "pass_rate_utf8_pct": 100.0000,
+    "passed_utf32": 1944,
+    "failed_utf32": 0,
+    "pass_rate_utf32_pct": 100.0000,
+    "utf8_vs_utf32_diff": 0,
+    "false_break_utf8": 0,
+    "missed_break_utf8": 0,
+    "sample_failures": [
+    ]
+  }
+}
