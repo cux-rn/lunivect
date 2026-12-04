@@ -1,0 +1,9 @@
+{
+  "threads": 8,
+  "rounds_per_thread": 25,
+  "total_layouts": 8200,
+  "total_glyphs_checked": 525800,
+  "mismatches": 0,
+  "elapsed_ms": 3331.52,
+  "layouts_per_sec": 2461.34
+}
