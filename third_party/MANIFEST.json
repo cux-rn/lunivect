@@ -6,7 +6,9 @@
     "CMakeLists.txt",
     "lnv_volk.h",
     "volk_impl.cpp",
-    "vma_impl.cpp"
+    "vma_impl.cpp",
+    "lnv_ftoption.h",
+    "lnv_ftmodule.h"
   ],
   "dependencies": [
     {
@@ -145,6 +147,129 @@
         "release/c/wuffs-v0.4.c"
       ],
       "tree_sha256": "62e0b12efaca1a5949424f69260cf07513543c80555ad51337e1eb7ce8bf04f1"
+    },
+    {
+      "name": "FreeType",
+      "dir": "freetype",
+      "version": "2.15.0",
+      "upstream": "https://gitlab.freedesktop.org/freetype/freetype.git",
+      "tag": "VER-2-15-0",
+      "commit": "37515cf56ba3349656049edbed89ffc6f6466f2d",
+      "spdx": "FTL OR GPL-2.0-or-later",
+      "license_choice": "FTL",
+      "license_files": [
+        "LICENSE.TXT",
+        "docs/FTL.TXT",
+        "docs/GPLv2.TXT"
+      ],
+      "notice_files": [
+        "LICENSE.TXT",
+        "docs/FTL.TXT",
+        {
+          "file": "src/base/fthash.c",
+          "lines": [
+            10,
+            30
+          ]
+        }
+      ],
+      "reviewed": "2026-12-04: FreeType offers the FTL or GPL-2.0-or-later (LICENSE.TXT); Lunivect uses the FTL, which requires crediting FreeType in product documentation (ADR-0005: THIRD_PARTY_NOTICES.txt, and the About entry of 14-dependencies). Copyright the FreeType Project (David Turner, Robert Wilhelm, Werner Lemberg). Under other licences in the vendored set: src/base/fthash.c and include/freetype/internal/fthash.h, MIT-style (Computing Research Labs, New Mexico State University; Francesco Zappa Nardelli); ftbase.c compiles it, so its notice is reproduced. src/autofit/ft-hb-* and hb-script-list.h, HarfBuzz 'Old MIT', are compiled only with FT_CONFIG_OPTION_USE_HARFBUZZ, which is off. src/base/md5.c is public domain (debug tracing only). Vendored: the headers, the licence texts and the sources of the modules in lnv_ftmodule.h; the other font drivers, gzip/zlib, LZW, bzip2, SDF, SVG, cache, the build systems, docs and tests are left out.",
+      "modules": [
+        "text (font loading and rasterization, Phase 2)"
+      ],
+      "files": [
+        "LICENSE.TXT",
+        "docs/FTL.TXT",
+        "docs/GPLv2.TXT",
+        "include/ft2build.h",
+        "include/freetype/*",
+        "src/autofit/*",
+        "src/base/*",
+        "src/cff/*",
+        "src/psaux/*",
+        "src/pshinter/*",
+        "src/psnames/*",
+        "src/sfnt/*",
+        "src/smooth/*",
+        "src/truetype/*"
+      ],
+      "tree_sha256": "c42fa9800b1acde4b792d42bedac5530707d4a40b538874d8d63bc254589794a"
+    },
+    {
+      "name": "HarfBuzz",
+      "dir": "harfbuzz",
+      "version": "15.2.0",
+      "upstream": "https://github.com/harfbuzz/harfbuzz",
+      "tag": "15.2.0",
+      "commit": "ed51d202cfd0c29372d3ee056eb0dc715688a410",
+      "spdx": "MIT-Modern-Variant AND MIT",
+      "license_files": [
+        "COPYING",
+        "src/ms-use/COPYING"
+      ],
+      "reviewed": "2026-12-04: the 'Old MIT' licence (COPYING; SPDX MIT-Modern-Variant), copyright Google, Red Hat, Behdad Esfahbod and the others listed there. The Universal Shaping Engine table (hb-ot-shaper-use-table.hh) is generated partly from Microsoft's USE data, MIT, Copyright Microsoft Corporation (src/ms-use/COPYING). Other generated tables come from the Unicode Character Database (Unicode License v3; see KI-031). Vendored: src/harfbuzz.cc, the hb*.cc/.hh/.h files and src/OT; this includes the sources of the subset, raster, vector, GPU and Cairo libraries, which are not compiled. The tests and test fonts, src/graph, the wasm samples, utilities, build files and generator scripts are left out. harfbuzz.cc is built without FreeType, ICU, GLib, CoreText, DirectWrite, Uniscribe, GDI, Graphite2 or wasm.",
+      "modules": [
+        "text (shaping, Phase 2)"
+      ],
+      "files": [
+        "COPYING",
+        "src/ms-use/COPYING",
+        "src/harfbuzz.cc",
+        "src/hb*.cc",
+        "src/hb*.hh",
+        "src/hb*.h",
+        "src/OT/*"
+      ],
+      "tree_sha256": "382321ee145b6478096f1e41a55756b3c3c810b115240538d02caa4010e3eb92"
+    },
+    {
+      "name": "SheenBidi",
+      "dir": "sheenbidi",
+      "version": "3.0.0",
+      "upstream": "https://github.com/Tehreer/SheenBidi",
+      "tag": "v3.0.0",
+      "commit": "cfe430e7375a7845b679adae9d51dac6deaa8858",
+      "spdx": "Apache-2.0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "reviewed": "2026-12-04: Apache-2.0 (LICENSE), Copyright (C) 2014-2026 Muhammad Tayyab Akram; upstream has no NOTICE file, so Apache-2.0 section 4(d) adds nothing. The lookup tables in Source/Data come from the Unicode Character Database (KI-031). Vendored: Headers and Source, built as the single file Source/SheenBidi.c; the table generators (Tools), tests and build files are left out.",
+      "modules": [
+        "text (Unicode bidirectional algorithm, Phase 2)"
+      ],
+      "files": [
+        "LICENSE",
+        "Headers/*",
+        "Source/*"
+      ],
+      "tree_sha256": "d59a14a90184b298de55f1d0e341be31ca48286d625c00f5221b53f6e6e8a88f"
+    },
+    {
+      "name": "libunibreak",
+      "dir": "libunibreak",
+      "version": "8.0.1",
+      "upstream": "https://github.com/adah1972/libunibreak",
+      "tag": "libunibreak_8_0_1",
+      "commit": "ff24f284a567a006c183b3507b6c650d6ec68b94",
+      "spdx": "Zlib",
+      "license_files": [
+        "LICENCE"
+      ],
+      "reviewed": "2026-12-04: Zlib (LICENCE), Copyright Wu Yongwei, Tom Hacohen, Petr Filipsky, Andreas Röver. The break tables are generated from Unicode 17.0 data files (KI-031). Vendored: the sources of upstream's library target (src/Makefile.am libunibreak_la_SOURCES), the data files they include and their headers; the Unicode test files (LineBreakTest.txt and others, test data rather than library code; T2-TEXT-01 brings the ones its UAX #14/#29 tests need), generators, tools and build files are left out.",
+      "modules": [
+        "text (line, word and grapheme cluster breaks, Phase 2)"
+      ],
+      "files": [
+        "LICENCE",
+        "src/unibreak*.[ch]",
+        "src/linebreak*.[ch]",
+        "src/eastasianwidth*.[ch]",
+        "src/emoji*.[ch]",
+        "src/graphemebreak*.[ch]",
+        "src/indicconjunctbreak*.[ch]",
+        "src/wordbreak*.[ch]"
+      ],
+      "tree_sha256": "4c893fa81b41a66b7eda3536f3a4520b6742151de6c1dd09859042b14de43145"
     }
   ]
 }
