@@ -58,8 +58,8 @@
 | GPU | 着色器工具 `tools/shaderc`：HLSL → DXBC（fxc）、DXBC 反射（RDEF/ISGN）→ 带 `slot` 的绑定声明、`TEXCOORD<location>` 规则、确定性生成头文件、Windows CI 重新生成比对 | done（PR #5，CI） | 1 |
 | GPU | 着色器工具：SPIR-V 1.3（DXC 1.9.2609）与 MSL 2.1（SPIRV-Cross）输出；编译器版本锁定与安装脚本 `fetch_toolchain.py`；DXC 与 FXC 寄存器互相核对；改写 set/binding；cbuffer 偏移、顶点输入位置号、跨阶段位置号检查 | done（PR #6，CI）：Windows 重新生成并比对；Linux 上 spirv-val 校验 SPIR-V；macOS 上 Metal 编译器（Xcode 26.6）编译 MSL，该任务只在着色器相关路径变化时运行。SPIR-V 随 PR #8 在 Vulkan 驱动上运行（CI 的 lavapipe，本机 RTX 4070）；**MSL 未在 Metal 设备上运行**（KI-019） | 1 / 2 |
 | GPU | Golden 测试框架 T1-GPU-05：离屏渲染 → 回读 → 按 ±2/255、≤0.1% 规则比较 → 失败时输出实际图与差异图（CI 上传）；参考图按后端存放；更新脚本 | done（PR #5，CI：Windows 4 种配置在 WARP 上通过） | 1 |
-| GPU | 2D 纹理数组（RFC-0005）：`LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY`、按层初始上传/`texture_update`/`copy_texture_to_buffer`、`LNV_GPU_BINDING_TEXTURE_ARRAY`、设备丢失重建、`tools/shaderc` 反射 `Texture2DArray` | implemented (untested on Linux, macOS, Android)（T2-GPU-01 第二步第一部分，PR #34：D3D11/WARP 与 Vulkan/lavapipe 已实现并配 `gpu.validate`、`gpu.{d3d11,vulkan}.texture_array` 与 `golden.{d3d11,vulkan}.texture_array`；`2D_ARRAY` 带 `RENDER_TARGET` 返回 `LNV_ERR_NOT_IMPLEMENTED`） | 2 |
-| GPU | GPU 计时与时间戳查询（RFC-0005）：`lnv_gpu_set_timing`、作用域标记、`lnv_gpu_frame_timing`、历史环形缓冲、空帧返回 0 ns、稳态零堆分配、D3D11（disjoint + timestamp）与 Vulkan（QueryPool，含嵌入模式）、设备丢失后重建 | implemented (untested on Linux, macOS, Android)（T2-GPU-01 第二步第二部分：公共层 `gpu.frames.timing` / `gpu.frames.timing_steady_state_no_alloc`、D3D11/WARP `gpu.d3d11.timing`、Vulkan/lavapipe `gpu.vulkan.timing` 与嵌入模式 `gpu.vulkan.embed_vulkan`） | 2 |
+| GPU | 2D 纹理数组（RFC-0005）：`LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY`、按层初始上传/`texture_update`/`copy_texture_to_buffer`、`LNV_GPU_BINDING_TEXTURE_ARRAY`、设备丢失重建、`tools/shaderc` 反射 `Texture2DArray` | done（PR #34，CI：Windows WARP/lavapipe、Linux lavapipe、macOS Metal MSL 编译；`gpu.validate`、`gpu.{d3d11,vulkan}.texture_array` 与 `golden.{d3d11,vulkan}.texture_array`；本机 RTX 4070 通过（Claude 复核）；Android 与 Metal 未测；`2D_ARRAY` 带 `RENDER_TARGET` 返回 `LNV_ERR_NOT_IMPLEMENTED`） | 2 |
+| GPU | GPU 计时与时间戳查询（RFC-0005）：`lnv_gpu_set_timing`、作用域标记、`lnv_gpu_frame_timing`、历史环形缓冲、空帧返回 0 ns、稳态零堆分配、D3D11（disjoint + timestamp）与 Vulkan（QueryPool，含嵌入模式）、设备丢失后重建 | done（PR #35，CI：Windows WARP/lavapipe、Linux lavapipe；公共层 `gpu.frames.timing` / `gpu.frames.timing_steady_state_no_alloc`、D3D11 `gpu.d3d11.timing`、Vulkan `gpu.vulkan.timing` 与嵌入模式 `gpu.vulkan.embed_vulkan`；本机 RTX 4070 通过（Claude 复核）；Android 与 Metal 未测） | 2 |
 | GPU | Metal | not started | 2 |
 | GPU | D3D12 | not started（待定） | 6 |
 | Render2D | 全部 | not started | 2 |
@@ -73,7 +73,7 @@
 | App | 实时调整尺寸时渲染（Windows 模态循环） | implemented（`conformance.app.live_resize` 注入事件；真实拖动人工验收，KI-026） | 1 |
 | App | 设备丢失自动恢复（RFC-0001）：`LNV_EVENT_GPU_DEVICE_LOST` → 恢复（驱动重置中每 250 ms 重试）→ `_RESTORED`；后端不能恢复时 run/poll 返回 `LNV_ERR_DEVICE_LOST` | done（PR #16、#29，CI：`conformance.app.device_loss`：D3D11/WARP 与 Linux 上的 Vulkan/lavapipe 都自动恢复并继续出帧） | 1 |
 | App | 帧统计（09 §10）：环形缓冲（默认 10 000 帧）、CSV 导出；等待结束、事件采样、录制、提交、present 返回、预测呈现时间 | done（PR #16，CI：`conformance.app.frame_stats`） | 1 |
-| App | 帧统计中的 GPU 时间 `gpu_time_ns`（RFC-0005）：支持时间戳查询的设备上自动打开计时，在 `begin_frame` 后回填已完成帧的 `gpu_ns` 并导出 CSV `gpu_time_ns` 列 | implemented (untested on Linux, macOS, Android)（`conformance.app.frame_stats`） | 2 |
+| App | 帧统计中的 GPU 时间 `gpu_time_ns`（RFC-0005）：支持时间戳查询的设备上自动打开计时，在 `begin_frame` 后回填已完成帧的 `gpu_ns` 并导出 CSV `gpu_time_ns` 列 | done（PR #35，CI：`conformance.app.frame_stats` 在 Windows WARP 与 Linux Xvfb/weston（lavapipe）上通过；本机 RTX 4070 通过（Claude 复核）；Android 与 Metal 未测） | 2 |
 | App | 帧统计中的实际呈现时间、draw call/三角形/上传字节数 | not started（需要呈现统计与计数器接入） | 2 |
 | App | 预测呈现时间的平台来源（DXGI 呈现统计、CADisplayLink、Choreographer）与滑动中位数（09 §4） | not started：Phase 1 用帧开始时刻 + 主显示器刷新周期（KI-027） | 2 |
 | App | Android（GameActivity 后端） | not started：`lnv_app_create` 在没有窗口后端的平台返回 `LNV_ERR_UNSUPPORTED` | 2 |
