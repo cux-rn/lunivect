@@ -477,7 +477,7 @@ static void test_live_resize(void)
 }
 #endif
 
-/* RFC-0001 through App: D3D11 recovers by itself; a backend that cannot (Vulkan in Phase 1) makes
+/* RFC-0001 through App: D3D11 and Vulkan recover by themselves; a backend that cannot makes
  * poll/run return LNV_ERR_DEVICE_LOST. */
 static void test_device_loss(void)
 {
@@ -485,6 +485,7 @@ static void test_device_loss(void)
     WinState s;
     LnvWindow *w;
     LnvAppCounters c;
+    LnvGpuBackend backend;
     LnvResult r;
     uint32_t frames;
     memset(&s, 0, sizeof(s));
@@ -498,7 +499,8 @@ static void test_device_loss(void)
     r = lnv_app_poll(f.app, NULL);
     LNV_CHECK_EQ_U64(f.lost_events, 1);
     lnv_app_counters(f.app, &c);
-    if (lnv_gpu_device_backend(lnv_app_device(f.app)) == LNV_GPU_BACKEND_D3D11) {
+    backend = lnv_gpu_device_backend(lnv_app_device(f.app));
+    if (backend == LNV_GPU_BACKEND_D3D11 || backend == LNV_GPU_BACKEND_VULKAN) {
         LNV_CHECK_OK(r);
         LNV_CHECK_EQ_U64(f.restored_events, 1);
         LNV_CHECK_EQ_U64(c.device_recoveries, 1);

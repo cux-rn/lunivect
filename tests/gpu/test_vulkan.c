@@ -60,10 +60,10 @@ static void test_vulkan_device(void)
     f.log.warnings = 0;   /* AUTO may warn about falling back to a software rasterizer */
     /* not Vulkan devices */
     LNV_CHECK(lnv_gpu_vulkan_device(NULL) == VK_NULL_HANDLE && lnv_gpu_vulkan_queue_family(NULL) == UINT32_MAX);
-    /* device loss recovery is Phase 2 for Vulkan (RFC-0001): an explicit error, and the lost device
-     * can still be destroyed cleanly */
+    /* Simulated loss without recovery: the lost device can still be destroyed cleanly.
+     * Full recovery is tested in gpu.vulkan.recover. */
     LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
-    LNV_CHECK_EQ_INT(lnv_gpu_device_recover(f.dev), LNV_ERR_NOT_IMPLEMENTED);
+    LNV_CHECK(lnv_gpu_device_is_lost(f.dev));
     render_fx_destroy(&f, __LINE__);
 }
 
@@ -551,6 +551,12 @@ static void test_vulkan_embed(void)
 
     lnv_gpu_texture_destroy(f.dev, tex);
     lnv_gpu_texture_destroy(f.dev, target);   /* releases Lunivect's views, not the host's image */
+    /* Imported Vulkan device recovery requires a host-restore public API (out of scope for T2-GPU-01 step 1):
+     * lnv_gpu_device_recover must return LNV_ERR_UNSUPPORTED, while lnv_gpu_device_lost releases Lunivect's
+     * VMA allocator and pools cleanly without destroying the host's VkDevice. */
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+    LNV_CHECK_EQ_INT(lnv_gpu_device_recover(f.dev), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_gpu_device_lost(f.dev));
     render_fx_destroy(&f, __LINE__);          /* the host is idle, as the import contract requires */
     if (h.log.messages != 0) {
         lnv_test_failf(__FILE__, __LINE__, "%d validation message(s); the last: %s", h.log.messages, h.log.last);
@@ -558,8 +564,113 @@ static void test_vulkan_embed(void)
     host_destroy(&h);
 }
 
+/* ---- device loss recovery (T2-GPU-01 step 1, RFC-0001) ------------------------------------------ */
+
+/* One frame: clear f->rt to black and draw a centered quad over pixels 16..47 in (r, g, b).
+ * Ends the frame even when a call fails; returns the first error. */
+static LnvResult vk_draw_quad_frame(RenderFx *f, float r, float g, float b)
+{
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp;
+    LnvGpuTransient vt;
+    Params p;
+    LnvResult res = lnv_gpu_begin_frame(f->dev, NULL), e;
+    if (res != LNV_OK) return res;
+    res = lnv_gpu_frame_alloc(f->dev, 6 * sizeof(Vtx), 16, &vt);
+    if (res == LNV_OK) res = lnv_gpu_acquire_command_buffer(f->dev, &cmd);
+    if (res == LNV_OK) {
+        render_quad((Vtx *)vt.data, -0.5f, -0.5f, 0.5f, 0.5f);
+        memset(&att, 0, sizeof(att));
+        att.texture = f->rt;
+        att.clear[3] = 1.0f;
+        rp.color = &att;
+        rp.color_count = 1;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_set_pipeline(cmd, f->color);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
+        memset(&p, 0, sizeof(p));
+        p.color[0] = r;
+        p.color[1] = g;
+        p.color[2] = b;
+        p.color[3] = 1.0f;
+        lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &p, sizeof(p));
+        lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        res = lnv_gpu_submit(f->dev, cmd);
+    }
+    e = lnv_gpu_end_frame(f->dev);
+    return res != LNV_OK ? res : e;
+}
+
+/* Simulation method: call lnv_gpu_device_simulate_loss() on a standalone Vulkan device created by
+ * Lunivect (no OS driver reset required), then call lnv_gpu_device_recover(). The backend keeps
+ * VkInstance and recreates VkDevice, queue, VMA allocator, command/descriptor pools and fences,
+ * while the common layer recreates all live buffers, textures, samplers, shaders and pipelines
+ * under their original handles. Verified twice in a row with validation layers enabled. */
+static void test_vulkan_recover(void)
+{
+    RenderFx f;
+    static unsigned char px[RT_SIZE * RT_SIZE * 4];
+    static const unsigned char white[16] = {255, 255, 255, 255, 255, 255, 255, 255,
+                                            255, 255, 255, 255, 255, 255, 255, 255};
+    LnvGpuTextureDesc td;
+    LnvGpuTextureData init;
+    LnvGpuTexture extra = {0};
+    VkInstance inst_before;
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
+    inst_before = lnv_gpu_vulkan_instance(f.dev);
+    LNV_REQUIRE(inst_before != VK_NULL_HANDLE);
+
+    /* Create a texture with pending initial data to verify staging cleanup on device loss. */
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 2;
+    td.height = 2;
+    td.mip_levels = 1;
+    td.sample_count = 1;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+    td.debug_name = "recover extra";
+    init.data = white;
+    init.row_pitch = 8;
+    LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &td, &init, &extra));
+
+    LNV_CHECK_OK(vk_draw_quad_frame(&f, 1, 0, 0));
+    LNV_REQUIRE(render_read_rt(&f, px));
+    CHECK_PX(px, 32, 32, 255, 0, 0, 255);
+
+    /* First simulated loss + recovery: original handles draw green on the recreated VkDevice. */
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_ERR_DEVICE_LOST);
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    LNV_CHECK(!lnv_gpu_device_is_lost(f.dev) && lnv_gpu_device_generation(f.dev) == 1);
+    LNV_CHECK(lnv_gpu_vulkan_instance(f.dev) == inst_before);
+    LNV_CHECK(lnv_gpu_vulkan_device(f.dev) != VK_NULL_HANDLE && lnv_gpu_vulkan_physical_device(f.dev) != VK_NULL_HANDLE);
+    LNV_CHECK(lnv_gpu_vulkan_queue_family(f.dev) != UINT32_MAX);
+    LNV_CHECK_OK(vk_draw_quad_frame(&f, 0, 1, 0));
+    LNV_REQUIRE(render_read_rt(&f, px));
+    CHECK_PX(px, 32, 32, 0, 255, 0, 255);
+    CHECK_PX(px, 4, 4, 0, 0, 0, 255);
+
+    /* Second consecutive simulated loss + recovery: generation advances and blue draws cleanly. */
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    LNV_CHECK(!lnv_gpu_device_is_lost(f.dev) && lnv_gpu_device_generation(f.dev) == 2);
+    LNV_CHECK(lnv_gpu_vulkan_instance(f.dev) == inst_before);
+    LNV_CHECK_OK(vk_draw_quad_frame(&f, 0, 0, 1));
+    LNV_REQUIRE(render_read_rt(&f, px));
+    CHECK_PX(px, 32, 32, 0, 0, 255, 255);
+    CHECK_PX(px, 4, 4, 0, 0, 0, 255);
+
+    lnv_gpu_texture_destroy(f.dev, extra);
+    render_fx_destroy(&f, __LINE__);   /* validation layer must stay silent across both recoveries */
+}
+
 LNV_TEST_SUITE(gpu_vulkan) = {
     {"gpu.vulkan.device", test_vulkan_device},
+    {"gpu.vulkan.recover", test_vulkan_recover},
 #if defined(_WIN32)
     {"gpu.vulkan.swapchain", test_vulkan_swapchain},
 #endif
