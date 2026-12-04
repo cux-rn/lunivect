@@ -135,6 +135,9 @@ LNV_API LnvResult lnv_gpu_frame_timing(LnvGpuDevice *device, uint64_t frame, Lnv
   - 宿主报告完成的设备（`lnv_gpu_frame_completed`）也支持计时：结果在宿主报告该帧完成后可读。
   - Vulkan 嵌入时，时间戳写进宿主的命令缓冲；查询池归 Lunivect。
 - **设备丢失**：未读的结果丢弃（`LNV_ERR_NOT_FOUND`）。恢复后如果计时仍是打开的，会在新设备上重新分配查询资源。
+- **空帧**（2026-12-04 修订，回答 Neon 的问题）：计时打开、但在 `begin_frame` 与 `end_frame` 之间一次也没有提交的帧，帧完成后 `lnv_gpu_frame_timing` 返回 `LNV_OK`，`gpu_ns = 0`、`scope_count = 0`。帧完成之前仍返回 `LNV_ERR_BUSY`，与其他帧一致。
+  - 为什么是 `LNV_OK`：这一帧确实没有用 GPU，0 是真实的测量结果；在 App 的统计里，0 表示"空闲帧"，-1 表示"没有测量"，两者要能区分。
+  - 实现：公共层在帧的第一次 execute 前才调用 `timing_begin_frame`；没有 execute 的帧，不调用 `timing_begin_frame`、`timing_end_frame` 与 `timing_read`，结果由公共层直接记为 0。
 - **各后端怎么实现**：
   - **D3D11**：每帧一个 `D3D11_QUERY_TIMESTAMP_DISJOINT`，各时间戳用 `D3D11_QUERY_TIMESTAMP`。结果用 `GetData(..., D3D11_ASYNC_GETDATA_DONOTFLUSH)` 在帧完成后读取。disjoint 为真时，整帧结果作废。
   - **Vulkan**：每个帧槽一个 `VkQueryPool`（`VK_QUERY_TYPE_TIMESTAMP`），在帧的第一个命令缓冲开头重置。时间戳用 `vkCmdWriteTimestamp`：开始写在 `TOP_OF_PIPE`，结束写在 `BOTTOM_OF_PIPE`。换算用 `timestampPeriod`，并按队列族的 `timestampValidBits` 掩码处理回绕。队列族的 `timestampValidBits` 为 0 时，`timestamp_queries` 报告 false。
@@ -151,10 +154,11 @@ LNV_API LnvResult lnv_gpu_frame_timing(LnvGpuDevice *device, uint64_t frame, Lnv
 LnvResult (*timing_create)(void *self, uint32_t count);
 void (*timing_destroy)(void *self);
 /* Before the first execute of `frame`: reset the slot's queries, begin the D3D11 disjoint query,
- * and write timestamp 0 when the first command buffer starts. */
+ * and write timestamp 0 when the first command buffer starts. Not called for a frame without
+ * executes (see "empty frames"). */
 LnvResult (*timing_begin_frame)(void *self, uint64_t frame);
 /* From end_frame, before completion becomes observable: write the frame's last timestamp (index 1)
- * after all of the frame's work, end the disjoint query. */
+ * after all of the frame's work, end the disjoint query. Called only if timing_begin_frame was. */
 LnvResult (*timing_end_frame)(void *self, uint64_t frame);
 /* Only after `frame` has completed: `count` timestamps in ns from an arbitrary origin, or
  * *out_valid = false when the interval is unusable (disjoint). */
@@ -211,3 +215,7 @@ LnvResult (*timing_read)(void *self, uint64_t frame, uint64_t *out_ns, uint32_t 
 
 - GPU 与 CPU 时间轴的校准：要不要以及何时加，等 T2-BENCH-02 的需要再定。
 - 数组纹理作为渲染目标（给颜色附件加 `layer`）：Render2D 的 GPU 生成图集或离屏图层需要时，另写修订。
+
+## 修订
+
+- 2026-12-04：明确空帧的结果（`LNV_OK`、`gpu_ns = 0`），以及 SPI 在空帧上不调用计时成员。起因是 Neon 实现前的提问。
