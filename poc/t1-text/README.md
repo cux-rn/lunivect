@@ -1,7 +1,7 @@
 # PoC-T1 · 文本栈集成验证（T2-POC-T1）
 
 > **本目录代码不得被 `src/` 引用或复制。**（见 `docs/architecture/13-repo-layout.md` §3，`tools/checks/check_repo.py` 第 3 项强制检查。）
-> 状态：`done (local Windows)`（尚未在 Linux/macOS/Android 上运行；最终报告见 `docs/poc/results/poc-t1.md`）。
+> 状态：`implemented (untested on Linux, macOS, Android)`（最终报告见 `docs/poc/results/poc-t1.md`）。
 
 ## 1. 验证的问题
 
@@ -70,6 +70,7 @@ cmake --build --preset win-msvc-release --target poc_t1_unicode poc_t1_text
 # 2. 运行全部实验
 build\win-msvc-release\poc\t1-text\poc_t1_text.exe --mode=render --out=out\neon\poc-t1-run\render
 build\win-msvc-release\poc\t1-text\poc_t1_unicode.exe out\neon\unicode-17.0.0\LineBreakTest.txt out\neon\unicode-17.0.0\GraphemeBreakTest.txt out\neon\unicode-17.0.0\WordBreakTest.txt out\neon\poc-t1-run\unicode_conformance.json
+build\win-msvc-release\poc\t1-text\poc_t1_unicode.exe --lang=xx-strict out\neon\unicode-17.0.0\LineBreakTest.txt out\neon\unicode-17.0.0\GraphemeBreakTest.txt out\neon\unicode-17.0.0\WordBreakTest.txt out\neon\poc-t1-run\unicode_conformance_strict.json
 build\win-msvc-release\poc\t1-text\poc_t1_text.exe --mode=perf --out=out\neon\poc-t1-run
 build\win-msvc-release\poc\t1-text\poc_t1_text.exe --mode=hb-funcs --out=out\neon\poc-t1-run
 build\win-msvc-release\poc\t1-text\poc_t1_text.exe --mode=clusters --out=out\neon\poc-t1-run
@@ -82,7 +83,7 @@ python poc\t1-text\measure_hb_configs.py --repo . --build-dir build\win-msvc-rel
 ## 5. 原始数据文件
 
 - `poc/t1-text/data/render_summary.json`：41 段排版度量、行数与字体版本明细
-- `poc/t1-text/data/unicode_conformance.json`：UAX #14 / UAX #29 通过率与全部失败明细
+- `poc/t1-text/data/unicode_conformance.json`、`unicode_conformance_strict.json`：UAX #14 / UAX #29 默认与 `xx-strict` 通过率及失败明细
 - `poc/t1-text/data/perf_stages.csv`、`perf_summary.json`：分阶段耗时、回退/整形缓存与首次光栅化尖峰
 - `poc/t1-text/data/hb_funcs_comparison.json`：`hb-ot` vs `hb-ft` 逐字形比对与耗时
 - `poc/t1-text/data/hb_configs_size_and_features.csv`、`hb_configs_size_and_features.json`：HarfBuzz 10 组精简配置体积与功能表

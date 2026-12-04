@@ -161,7 +161,7 @@ static int is_break_result(TestKind kind, char v, int is_eot)
     }
 }
 
-static int run_suite(const char *path, TestKind kind, TestStats *st)
+static int run_suite(const char *path, TestKind kind, const char *lang, TestStats *st)
 {
     FILE *fp = fopen(path, "rb");
     static char line[65536];
@@ -217,19 +217,19 @@ static int run_suite(const char *path, TestKind kind, TestStats *st)
 
         if (kind == TEST_LINE) {
             if (valid_utf8) {
-                set_linebreaks_utf8(utf8, utf8_len, "", brks_u8);
+                set_linebreaks_utf8(utf8, utf8_len, lang, brks_u8);
             }
-            set_linebreaks_utf32(cps, (size_t)count, "", brks_u32);
+            set_linebreaks_utf32(cps, (size_t)count, lang, brks_u32);
         } else if (kind == TEST_GRAPHEME) {
             if (valid_utf8) {
-                set_graphemebreaks_utf8(utf8, utf8_len, "", brks_u8);
+                set_graphemebreaks_utf8(utf8, utf8_len, lang, brks_u8);
             }
-            set_graphemebreaks_utf32(cps, (size_t)count, "", brks_u32);
+            set_graphemebreaks_utf32(cps, (size_t)count, lang, brks_u32);
         } else {
             if (valid_utf8) {
-                set_wordbreaks_utf8(utf8, utf8_len, "", brks_u8);
+                set_wordbreaks_utf8(utf8, utf8_len, lang, brks_u8);
             }
-            set_wordbreaks_utf32(cps, (size_t)count, "", brks_u32);
+            set_wordbreaks_utf32(cps, (size_t)count, lang, brks_u32);
         }
 
         int ok_u8 = 1;
@@ -332,8 +332,20 @@ static void print_json_suite(FILE *out, const char *name, const TestStats *st, i
 
 int main(int argc, char **argv)
 {
-    if (argc < 4) {
-        fprintf(stderr, "Usage: %s <LineBreakTest.txt> <GraphemeBreakTest.txt> <WordBreakTest.txt> [out.json]\n", argv[0]);
+    const char *lang = "";
+    const char *pos_args[4] = {NULL, NULL, NULL, NULL};
+    int pos_cnt = 0;
+
+    for (int i = 1; i < argc; i++) {
+        if (strncmp(argv[i], "--lang=", 7) == 0) {
+            lang = argv[i] + 7;
+        } else if (pos_cnt < 4) {
+            pos_args[pos_cnt++] = argv[i];
+        }
+    }
+
+    if (pos_cnt < 3) {
+        fprintf(stderr, "Usage: %s [--lang=<tag>] <LineBreakTest.txt> <GraphemeBreakTest.txt> <WordBreakTest.txt> [out.json]\n", argv[0]);
         return 2;
     }
 
@@ -342,15 +354,15 @@ int main(int argc, char **argv)
     init_wordbreak();
 
     TestStats lb, gb, wb;
-    if (run_suite(argv[1], TEST_LINE, &lb) != 0) return 1;
-    if (run_suite(argv[2], TEST_GRAPHEME, &gb) != 0) return 1;
-    if (run_suite(argv[3], TEST_WORD, &wb) != 0) return 1;
+    if (run_suite(pos_args[0], TEST_LINE, lang, &lb) != 0) return 1;
+    if (run_suite(pos_args[1], TEST_GRAPHEME, lang, &gb) != 0) return 1;
+    if (run_suite(pos_args[2], TEST_WORD, lang, &wb) != 0) return 1;
 
     FILE *out = stdout;
-    if (argc >= 5) {
-        out = fopen(argv[4], "wb");
+    if (pos_cnt >= 4) {
+        out = fopen(pos_args[3], "wb");
         if (!out) {
-            fprintf(stderr, "poc_t1_unicode: cannot write %s\n", argv[4]);
+            fprintf(stderr, "poc_t1_unicode: cannot write %s\n", pos_args[3]);
             return 1;
         }
     }
@@ -358,6 +370,7 @@ int main(int argc, char **argv)
     fprintf(out, "{\n");
     fprintf(out, "  \"libunibreak_version\": \"%d.%d\",\n", UNIBREAK_VERSION >> 8, UNIBREAK_VERSION & 0xFF);
     fprintf(out, "  \"unicode_test_version\": \"17.0.0\",\n");
+    fprintf(out, "  \"lang\": \"%s\",\n", lang);
     print_json_suite(out, "LineBreakTest", &lb, 0);
     print_json_suite(out, "GraphemeBreakTest", &gb, 0);
     print_json_suite(out, "WordBreakTest", &wb, 1);

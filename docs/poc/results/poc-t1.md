@@ -63,21 +63,23 @@
 
 ## 2. Unicode 17.0.0 一致性测试（UAX #14 / UAX #29）
 
-测试数据来自 `unicode.org/Public/17.0.0/ucd/auxiliary/`，与入库 `libunibreak 8.0.1` 的内置数据表版本（17.0.0）完全一致。由 `poc_t1_unicode` 同时以 UTF-8 与 UTF-32 接口运行，原始结果见 `poc/t1-text/data/unicode_conformance.json`。
+测试数据来自 `unicode.org/Public/17.0.0/ucd/auxiliary/`，与入库 `libunibreak 8.0.1` 的内置数据表版本（17.0.0）完全一致。由 `poc_t1_unicode` 同时以 UTF-8 与 UTF-32 接口运行，原始结果见 `poc/t1-text/data/unicode_conformance.json`（默认 `lang=""`）与 `poc/t1-text/data/unicode_conformance_strict.json`（`--lang=xx-strict`）。
 
-| 测试套件 | 标准 | 总用例数 | UTF-8 通过 | UTF-32 通过 | 通过率 | UTF-8 vs UTF-32 差异 |
-|---|---|---:|---:|---:|---:|---:|
-| `LineBreakTest.txt` | UAX #14 | 19 338 | 19 196 | 19 196 | **99.27%** | 0 |
-| `GraphemeBreakTest.txt` | UAX #29 | 766 | 766 | 766 | **100.00%** | 0 |
-| `WordBreakTest.txt` | UAX #29 | 1 944 | 1 944 | 1 944 | **100.00%** | 0 |
+| 测试套件 | 标准 | 语言参数 | 总用例数 | UTF-8 通过 | UTF-32 通过 | 通过率 | UTF-8 vs UTF-32 差异 |
+|---|---|---|---:|---:|---:|---:|---:|
+| `LineBreakTest.txt` | UAX #14 | `""`（默认 normal） | 19 338 | 19 196 | 19 196 | **99.27%** | 0 |
+| `LineBreakTest.txt` | UAX #14 | `"xx-strict"`（strict 复验） | 19 338 | 19 338 | 19 338 | **100.00%** | 0 |
+| `GraphemeBreakTest.txt` | UAX #29 | `""` | 766 | 766 | 766 | **100.00%** | 0 |
+| `WordBreakTest.txt` | UAX #29 | `""` | 1 944 | 1 944 | 1 944 | **100.00%** | 0 |
 
-### 关键细节与 142 条 `LineBreakTest` 失败归因
+### 关键细节与默认模式下 142 条 `LineBreakTest` 失败归因
 
 1. **API 契约注意点（LB3 文本末尾）**：`libunibreak` 对非换行字符结尾的最后一个码位返回 `LINEBREAK_INDETERMINATE`（4），而非 `LINEBREAK_ALLOWBREAK`（1），调用方需按 UAX #14 LB3 将文本末尾的 `INDETERMINATE` 视为段尾可断。若未处理此契约，直接比对会误判末尾边界。
-2. **全部 142 条失败（0.73%）的归因**：全部为 `expected=no-break, actual=allow-break`（`missed_break=0`），且**100% 源自 UAX #14 对日语条件行首禁则字符 `CJ`（Conditional Japanese Starter，如小假名 `ぁ`、片假名长音符 `ー`、中点 `・`）的可选定制规则（LB1 / LB21.04 / LB16.0）**：
-   - Unicode 官方 `LineBreakTest.txt` 默认采用 CSS `line-break: strict`（将 `CJ` 归入 `NS`，禁止在其前断行）；
-   - `libunibreak` 默认采用 CSS `line-break: normal`（将 `CJ` 归入 `ID`，允许在小假名前断行），属上游明确文档化的有意设计，并非解析缺陷。
-3. **结论**：`GraphemeBreakTest`（100%）与 `WordBreakTest`（100%）全部通过；`LineBreakTest` 除 `CJ` 策略差异外无任何规则错误，完全满足 `docs/text/01-text-system.md` §9 验收要求。
+2. **全部 142 条失败（0.73%）的归因**：在默认 `lang=""` 下，`false_break_utf8 = 138`（多断）、`missed_break_utf8 = 4`（漏断），**100% 源自 UAX #14 对日语条件行首禁则字符 `CJ`（Conditional Japanese Starter，如小假名 `ぁ`、片假名长音符 `ー`、中点 `・`）的可选定制规则（LB1 / LB21.04 / LB16.0 / LB23a）**：
+   - Unicode 官方 `LineBreakTest.txt` 默认采用 CSS `line-break: strict`（将 `CJ` 归入 `NS`）；
+   - `libunibreak` 在 `lang=""` 时默认采用 CSS `line-break: normal`（将 `CJ` 归入 `ID`），因此产生 138 条在 `CJ` 前允许断行的多断，以及 4 条漏断（`LineBreakTest.txt` 第 17595、17597、17599、17601 行：小假名后接 `PO`（`﹪`/`%`），按 `ID × PO`（LB23a）不断行，而 strict 下 `CJ` 为 `NS` 应断行）；
+   - **strict 模式复验**：使用 `poc_t1_unicode --lang=xx-strict` 复测（`libunibreak` 根据 `-strict` 后缀将 `CJ` 解析为 `NS`），`LineBreakTest.txt` 全部 **19 338 / 19 338（100.00%）** 通过（UTF-8 与 UTF-32 一致），证实 `libunibreak 8.0.1` 的规则实现本身无错误。
+3. **结论**：`GraphemeBreakTest`（100%）、`WordBreakTest`（100%）以及 strict 模式下的 `LineBreakTest`（100%）全部通过，完全满足 `docs/text/01-text-system.md` §9 验收要求。
 
 ---
 
