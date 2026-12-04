@@ -68,3 +68,5 @@
   - Phase 1 的 App 直接使用 GPU：modules.json 中 app → ui → render2d → gpu 的传递依赖已允许，不新增依赖边。
 - 2026-12-03 · Claude（架构）：ADR-0011（图片解码用 Wuffs，按 MIT 使用；stb_image 不入库）与 RFC-0004（Image 模块 API）Accepted，同上。依据是实测比较：JPEG 只有 Wuffs 与参考解码器逐像素一致，Wuffs 的边界安全由语言保证；代价是体积多约 130–170 KB（x64）。
 - 2026-12-04 · 负责人：基准报告的环境快照保留前 20 个 CPU 占用进程的名称（02-benchmark-spec §1 的要求），报告照常入库（仓库私有）。测试工具自身及其子进程不计入。
+- 2026-12-04 · 负责人：Phase 2 起主要由 Neon（Gemini）开发。Claude 或 GPT/Codex 都可以审查其他 AI 的 PR，审查通过后由审查者打 `merge-on-green` 标签（标签仍代表负责人同意，这里由负责人授权给这两位审查者）。开发机的注意事项负责人已另行提供给各 AI。
+- 2026-12-04 · Claude（架构）：本机的 `gh` 登录的是负责人的账户，用它开的 PR 无法在 GitHub 上批准，所以审查结论一律以 PR 评论记录，格式见 AGENTS.md §3。

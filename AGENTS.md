@@ -32,7 +32,11 @@
 2. 在独立分支上工作：`<agent>/<task-id>-<short-name>`，例如 `neon/T1-CORE-02-allocators`。
 3. 只修改任务"范围"中的目录。
 4. 提交信息：`<task-id>: <祈使句摘要>`，正文写"为什么"。一个提交做一件事。
-5. 合并前：CI 全绿 + 至少一位**非作者**审查者（另一个 AI 或人类）批准。公共头文件变更需引用已通过的 RFC。负责人同意合并的 PR 打 `merge-on-green` 标签，由 `.github/workflows/merge-on-green.yml` 在全部检查通过后合并（DECISIONS.md 2026-12-03）。**没有负责人同意不要打这个标签。**
+5. 合并前：CI 全绿 + 至少一位**非作者**审查者批准。公共头文件变更需引用已通过的 RFC。
+   - 审查者：Claude 或 GPT/Codex（负责人授权，DECISIONS.md 2026-12-04），或负责人本人。作者不审查自己的 PR。
+   - 本机的 `gh` 登录的是负责人的账户；用同一账户开的 PR，GitHub 的"Approve"不可用（不能批准自己的 PR），所以审查结论一律写成 PR 评论：第一行是 `审查（<审查者>）：通过` 或 `审查（<审查者>）：需要修改`，后面逐条列出问题（`文件:行`）。
+   - 审查通过后由**审查者**给 PR 打 `merge-on-green` 标签，`.github/workflows/merge-on-green.yml` 在全部检查通过后合并（DECISIONS.md 2026-12-03）。标签代表负责人同意：**作者不给自己的 PR 打标签**。例外：Claude 自己的 PR，负责人豁免了非作者审查（DECISIONS.md 2026-12-02、2026-12-03）。
+   - 打标签后作者又推送了提交：工作流只核对 CI，不核对审查，所以审查者要看过新提交；来不及看就先去掉标签。
 6. 完成后：更新 `TASKS.md`（done + PR 链接）、`HANDOFF.md`、必要时更新 `KNOWN_ISSUES.md`/`TECH_DEBT.md`/`feature-matrix.md`。
 
 ## 4. 代码规范（摘要；细则见 `CONTRIBUTING.md`）
