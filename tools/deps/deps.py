@@ -3,7 +3,7 @@
 
 Usage:
   python tools/deps/deps.py verify [--root DIR]
-  python tools/deps/deps.py import NAME [--root DIR]      (network: clones the pinned tag)
+  python tools/deps/deps.py import NAME [--root DIR]      (network: the pinned tag's trees and declared files)
   python tools/deps/deps.py notices --out FILE [--root DIR]
 
 third_party/MANIFEST.json lists every dependency: upstream, tag and commit, SPDX licence,
@@ -21,6 +21,8 @@ verify  fails if a dependency directory differs from its tree_sha256, holds file
 import  re-creates third_party/<dir>/ from the pinned tag: it checks that the tag resolves to the
         pinned commit and copies the files as stored in git (raw blobs, so local line-ending
         settings cannot change them), then updates tree_sha256. Review the diff before committing.
+        It clones without file contents (--filter=blob:none) and then fetches only the declared
+        files; git checks every object against its id, and the ids come from the pinned commit.
 notices writes THIRD_PARTY_NOTICES.txt from the manifest and the licence files.
 SPDX-License-Identifier: MIT
 """
@@ -112,6 +114,12 @@ def verify(root):
         for lic in d["license_files"]:
             if not (base / lic).is_file():
                 errors.append(f"third_party/{d['dir']}/{lic}: licence file of {d['name']} is missing")
+        for entry in d.get("notice_files", []):
+            path, lines = notice_entry(entry)
+            if not (base / path).is_file():
+                errors.append(f"third_party/{d['dir']}/{path}: notice file of {d['name']} is missing")
+            elif lines and lines[1] > len((base / path).read_bytes().split(b"\n")):
+                errors.append(f"third_party/{d['dir']}/{path}: notice lines {lines} are past the end of the file")
         stray = [f for f in tree_files(base) if not declared(f, d["files"])]
         if stray:
             errors.append(f"third_party/{d['dir']}/: files outside the declared set: {', '.join(stray[:5])}")
@@ -153,6 +161,22 @@ def git(args, cwd=None, binary=False, stdin=None):
     return res.stdout
 
 
+def fetch_missing_blobs(repo, blobs):
+    """Fetch, in one request, those of `blobs` that a --filter=blob:none clone does not have.
+
+    Such a clone has the commit and its trees but no file contents, so an import downloads only
+    the files it takes, not the upstream's tests and test fonts (HarfBuzz: ~100 MB). This is the
+    request git's own lazy fetch makes, but for all files at once instead of one per file. A
+    server that ignores the filter sends everything with the clone, and nothing is missing."""
+    listing = git(["rev-list", "--objects", "--missing=print", "HEAD"], cwd=repo)
+    missing = {line[1:].strip() for line in listing.splitlines() if line.startswith("?")}
+    want = sorted(set(blobs) & missing)
+    if want:
+        git(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+             "--recurse-submodules=no", "--filter=blob:none", "--stdin", "origin"],
+            cwd=repo, binary=True, stdin="".join(f"{oid}\n" for oid in want).encode("ascii"))  # bytes: no \r\n
+
+
 def read_blobs(repo, paths_and_ids):
     """Raw blob contents via one `git cat-file --batch`: {path: bytes}."""
     request = "".join(f"{blob}\n" for _, blob in paths_and_ids).encode("ascii")
@@ -175,8 +199,8 @@ def import_dep(root, name):
     with tempfile.TemporaryDirectory() as tmp:
         repo = pathlib.Path(tmp) / "src"
         print(f"deps: cloning {d['upstream']} at {d['tag']}", flush=True)
-        git(["-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--no-checkout",
-             "--branch", d["tag"], d["upstream"], str(repo)])
+        git(["-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--filter=blob:none",
+             "--no-checkout", "--branch", d["tag"], d["upstream"], str(repo)])
         head = git(["rev-parse", "HEAD"], cwd=repo).strip()
         if head != d["commit"]:
             raise DepsError(f"{d['name']}: tag {d['tag']} is commit {head}, but {MANIFEST} pins {d['commit']}")
@@ -190,6 +214,7 @@ def import_dep(root, name):
                 entries.append((path, blob))
         if not entries:
             raise DepsError(f"{d['name']}: no upstream file matches {d['files']}")
+        fetch_missing_blobs(repo, [blob for _, blob in entries])
         blobs = read_blobs(repo, entries)
     for lic in d["license_files"]:
         if lic not in blobs:
@@ -223,10 +248,28 @@ def notices(root, dirs=None):
         out += ["=" * 78, f"{d['name']} {d['version']}",
                 f"Upstream: {d['upstream']} (tag {d['tag']}, commit {d['commit']})",
                 f"Licence: {licence}", f"Used by: {', '.join(d['modules'])}", ""]
-        for lic in d.get("notice_files", d["license_files"]):
-            text = (tp / d["dir"] / lic).read_bytes().decode("utf-8").replace("\r\n", "\n").rstrip("\n")
-            out += [f"--- {lic} ---", text, ""]
+        for entry in d.get("notice_files", d["license_files"]):
+            path, lines = notice_entry(entry)
+            text = (tp / d["dir"] / path).read_bytes().decode("utf-8").replace("\r\n", "\n").rstrip("\n")
+            if lines:
+                text = "\n".join(text.split("\n")[lines[0] - 1:lines[1]])
+                out += [f"--- {path}, lines {lines[0]}-{lines[1]} ---", text, ""]
+            else:
+                out += [f"--- {path} ---", text, ""]
     return "\n".join(out) + "\n"
+
+
+def notice_entry(entry):
+    """A notice_files entry: a file path, or {"file": path, "lines": [first, last]} (1-based,
+    inclusive) for a notice that sits in a source file's header comment. -> (path, lines or None)"""
+    if isinstance(entry, str):
+        return entry, None
+    lines = entry.get("lines")
+    if not isinstance(entry.get("file"), str) or not (isinstance(lines, list) and len(lines) == 2 and
+                                                       all(isinstance(n, int) for n in lines) and
+                                                       1 <= lines[0] <= lines[1]):
+        raise DepsError(f"{MANIFEST}: bad notice_files entry {entry!r}")
+    return entry["file"], lines
 
 
 def main(argv=None):

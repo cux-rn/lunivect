@@ -273,6 +273,14 @@ if(TARGET SDL3::SDL3-static)
     add_test(NAME deps.sdl3 COMMAND lnv_deps_sdl3_tests)
     set_tests_properties(deps.sdl3 PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
+if(TARGET lnv_harfbuzz)
+    # The text stack (T2-DEP-01) builds, links into a C program and runs before the Text module uses it.
+    add_executable(lnv_deps_text_tests deps/test_text_deps.c)
+    target_link_libraries(lnv_deps_text_tests PRIVATE lnv_freetype lnv_harfbuzz lnv_sheenbidi lnv_unibreak)
+    lnv_apply_defaults(lnv_deps_text_tests)
+    add_test(NAME deps.text COMMAND lnv_deps_text_tests)
+    set_tests_properties(deps.text PROPERTIES TIMEOUT 60 LABELS "unit")
+endif()
 
 # ---- Amalgamated distribution (T1-AMAL-01) -------------------------------------------------------
 # tools/amalgamate generates the render2d profile at build time; the Core and GPU tests run against it.

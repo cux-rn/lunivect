@@ -79,6 +79,82 @@ if(LNV_PLATFORM_SDL3)
     lnv_apply_sanitizers(SDL3-static)
 endif()
 
+# ---- Text stack: FreeType, HarfBuzz, SheenBidi, libunibreak (T2-DEP-01, ADR-0005) ---------------
+# Static libraries for the Text module (docs/text/01-text-system.md). Until the module links them
+# (T2-TEXT-01) they are built and checked by tests/deps/test_text_deps.c only, and not installed.
+if(LNV_ENABLE_TEXT)
+    find_package(Threads REQUIRED)
+
+    # FreeType: the modules in lnv_ftmodule.h and the options in lnv_ftoption.h, both applied
+    # through FreeType's own hooks (FT_CONFIG_MODULES_H, FT_CONFIG_OPTIONS_H), so the upstream
+    # tree stays unmodified. PUBLIC, because FreeType's headers read the options too.
+    add_library(lnv_freetype STATIC
+        freetype/src/base/ftsystem.c
+        freetype/src/base/ftinit.c
+        freetype/src/base/ftdebug.c
+        freetype/src/base/ftbase.c
+        freetype/src/base/ftbbox.c
+        freetype/src/base/ftbitmap.c
+        freetype/src/base/ftglyph.c
+        freetype/src/base/ftmm.c
+        freetype/src/base/ftstroke.c
+        freetype/src/base/ftsynth.c
+        freetype/src/autofit/autofit.c
+        freetype/src/cff/cff.c
+        freetype/src/psaux/psaux.c
+        freetype/src/pshinter/pshinter.c
+        freetype/src/psnames/psnames.c
+        freetype/src/sfnt/sfnt.c
+        freetype/src/smooth/smooth.c
+        freetype/src/truetype/truetype.c)
+    target_include_directories(lnv_freetype SYSTEM PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/freetype/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
+    target_compile_definitions(lnv_freetype
+        PUBLIC "FT_CONFIG_OPTIONS_H=<lnv_ftoption.h>" "FT_CONFIG_MODULES_H=<lnv_ftmodule.h>"
+        PRIVATE FT2_BUILD_LIBRARY)
+    lnv_apply_third_party_defaults(lnv_freetype)
+
+    # HarfBuzz: the single-file build harfbuzz.cc, with HarfBuzz's own OpenType font functions (no
+    # FreeType, ICU or GLib integration). It needs neither exceptions nor RTTI nor the C++ runtime
+    # (HarfBuzz checks this upstream), so C programs can link it without libstdc++.
+    add_library(lnv_harfbuzz STATIC harfbuzz/src/harfbuzz.cc)
+    target_include_directories(lnv_harfbuzz SYSTEM PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/harfbuzz/src>)
+    if(MSVC)
+        target_compile_options(lnv_harfbuzz PRIVATE /bigobj /GR-)
+    else()
+        target_compile_options(lnv_harfbuzz PRIVATE -fno-exceptions -fno-rtti -fno-threadsafe-statics)
+    endif()
+    if(NOT WIN32)
+        target_compile_definitions(lnv_harfbuzz PRIVATE HAVE_PTHREAD)   # hb-mutex.hh: pthread, not std::mutex
+        target_link_libraries(lnv_harfbuzz PUBLIC Threads::Threads)
+    endif()
+    lnv_apply_third_party_defaults(lnv_harfbuzz)
+
+    # SheenBidi: its single-file build Source/SheenBidi.c (SB_CONFIG_UNITY).
+    add_library(lnv_sheenbidi STATIC sheenbidi/Source/SheenBidi.c)
+    target_include_directories(lnv_sheenbidi SYSTEM
+        PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/sheenbidi/Headers>
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/sheenbidi/Source)
+    target_compile_definitions(lnv_sheenbidi PRIVATE SB_CONFIG_UNITY)
+    lnv_apply_third_party_defaults(lnv_sheenbidi)
+
+    # libunibreak: the sources of upstream's library target (src/Makefile.am, libunibreak_la_SOURCES);
+    # the other *data.c files are included by these.
+    add_library(lnv_unibreak STATIC
+        libunibreak/src/unibreakbase.c
+        libunibreak/src/unibreakdef.c
+        libunibreak/src/linebreak.c
+        libunibreak/src/linebreakdata.c
+        libunibreak/src/linebreakdef.c
+        libunibreak/src/eastasianwidthdef.c
+        libunibreak/src/emojidef.c
+        libunibreak/src/graphemebreak.c
+        libunibreak/src/wordbreak.c)
+    target_include_directories(lnv_unibreak SYSTEM PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libunibreak/src>)
+    lnv_apply_third_party_defaults(lnv_unibreak)
+endif()
+
 # ---- Wuffs: PNG and JPEG decoding (T1-IMG-01, ADR-0011) ------------------------------------------
 # Only an include path: src/image/image.c compiles the single-file C release itself, with every
 # Wuffs function static. SYSTEM keeps the project's warning flags off the third-party code.

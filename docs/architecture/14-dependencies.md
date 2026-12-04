@@ -10,10 +10,10 @@
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | **SDL3** | 3.4.22（2026-12-01），2026-12-03 入库：`third_party/SDL3`，只含 CMake 构建、头文件、源码与 Wayland 协议（约 33 MB），静态库，只开视频与对话框子系统（`third_party/CMakeLists.txt`）。内含 HIDAPI（按其 BSD 许可使用）、yuv2rgb（BSD-3-Clause）、Khronos EGL/GLES 头文件（Apache-2.0/MIT）、wayland-protocols（MIT） | Zlib | 桌面平台后端 | 否（Embedded 不需要） | Win/mac/Linux | 无强制署名（不得冒称原作） | ✓ | ~1 MB（精简） | 输入/窗口处理缺陷 | 原生后端 | 按需替换 Windows 后端 |
 | SDL_GPU | 同 SDL3 | Zlib | **不采用**作为 RHI | — | — | — | — | — | — | 自研 RHI | — |
-| **FreeType** | 2.15.0（2026-10-12） | FTL 或 GPL-2.0+（二选一） | 字体解析与光栅化 / Text | 是（Text） | 全部 | **FTL 要求在产品文档中注明使用 FreeType** | ✓ | 0.4–0.7 MB | 恶意字体（历史上有多个 CVE） | stb_truetype（功能不足）、平台光栅化 | 否 |
-| **HarfBuzz** | 15.2.0（2026-11-19） | MIT（"Old MIT"） | 文本整形 / Text | 是（复杂文本） | 全部 | 保留版权声明 | ✓（C++，单文件 `harfbuzz.cc`） | 0.6–1.2 MB（可裁剪配置） | 恶意字体 | 平台整形（DirectWrite/CoreText，行为不一致） | 否 |
-| **SheenBidi** | 3.0.0（2026-01-24） | Apache-2.0 | Unicode 双向算法 / Text | 是（RTL） | 全部 | 保留 NOTICE、许可证 | ✓（C） | < 0.1 MB | 低 | FriBidi（LGPL，静态链接不便）、ICU | 否 |
-| **libunibreak** | 8.0.1（2026-11-16） | Zlib | 断行、断词、字素簇 / Text | 是 | 全部 | 同 Zlib | ✓（C） | < 0.2 MB | 低 | ICU（体积大） | 否 |
+| **FreeType** | 2.15.0（2026-10-12），2026-12-04 **已入库** `third_party/freetype`：头文件与 Text 用到的模块（TrueType、CFF、sfnt、PostScript 辅助、自动提示、抗锯齿光栅化），配置见 `third_party/lnv_ftoption.h`、`lnv_ftmodule.h` | FTL 或 GPL-2.0+（二选一） | 字体解析与光栅化 / Text | 是（Text） | 全部 | **FTL 要求在产品文档中注明使用 FreeType** | ✓ | 实测 443 KiB（x64 Release，T2-DEP-01 的配置） | 恶意字体（历史上有多个 CVE） | stb_truetype（功能不足）、平台光栅化 | 否 |
+| **HarfBuzz** | 15.2.0（2026-11-19），2026-12-04 **已入库** `third_party/harfbuzz`：单文件构建 `harfbuzz.cc`，不接 FreeType/ICU/GLib/平台整形 | MIT（"Old MIT"）；USE 表部分来自微软数据（MIT，`src/ms-use/COPYING`） | 文本整形 / Text | 是（复杂文本） | 全部 | 保留版权声明 | ✓（C++，单文件 `harfbuzz.cc`） | 实测 1051 KiB（完整整形，x64 Release）；精简配置的效果由 T2-POC-T1 测 | 恶意字体 | 平台整形（DirectWrite/CoreText，行为不一致） | 否 |
+| **SheenBidi** | 3.0.0（2026-01-24），2026-12-04 **已入库** `third_party/sheenbidi` | Apache-2.0 | Unicode 双向算法 / Text | 是（RTL） | 全部 | 保留许可证（上游没有 NOTICE 文件） | ✓（C） | 实测 95 KiB（x64 Release） | 低 | FriBidi（LGPL，静态链接不便）、ICU | 否 |
+| **libunibreak** | 8.0.1（2026-11-16），2026-12-04 **已入库** `third_party/libunibreak`（Unicode 17.0 数据） | Zlib | 断行、断词、字素簇 / Text | 是 | 全部 | 同 Zlib | ✓（C） | 实测 128 KiB（x64 Release） | 低 | ICU（体积大） | 否 |
 | ICU | 79.1（2026-10-22） | Unicode-3.0 | **默认不采用**；Android 可用系统 ICU NDK 接口 | 否 | — | 保留声明 | ✓ | 数据 20 MB+ | — | 上两项 | — |
 | utf8proc | 2.12.0（2026-09-25） | MIT | Unicode 规范化（NFC/NFD）、大小写折叠 / Text（可选） | 否 | 全部 | 保留声明 | ✓ | ~0.3 MB | 低 | 自研表 | 否 |
 | stb_image | v2.34（主干 6b5799ba，无发布标签） | MIT 或 Public Domain | 图片解码 / Image（候选，**未选**，ADR-0011） | — | — | — | ✓ | 实测 +70–88 KB（PNG+JPEG，x64） | **历史上有越界类问题**；JPEG 与 libjpeg-turbo 不逐像素一致 | Wuffs | 否 |

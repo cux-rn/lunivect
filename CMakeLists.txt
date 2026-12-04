@@ -31,6 +31,8 @@ option(LNV_ENABLE_GPU "GPU module (RHI)" ON)
 option(LNV_ENABLE_PLATFORM "Platform module (windows, events; SDL3 and host backends)" ON)
 option(LNV_ENABLE_IMAGE "Image module (PNG and JPEG decoding with Wuffs)" ON)
 option(LNV_ENABLE_APP "App module (Standalone main loop; needs GPU and Platform)" ON)
+# The Text module itself is Phase 2 work (T2-TEXT-01); so far this builds its third-party stack.
+option(LNV_ENABLE_TEXT "Text (FreeType, HarfBuzz, SheenBidi, libunibreak; module in progress)" ON)
 option(LNV_BUILD_EXAMPLES "Build the examples in examples/" ${_lnv_dev})
 option(LNV_BUILD_BENCHMARKS "Build the benchmark programs in benchmarks/" ${_lnv_dev})
 if(LNV_ENABLE_APP AND NOT (LNV_ENABLE_GPU AND LNV_ENABLE_PLATFORM))
