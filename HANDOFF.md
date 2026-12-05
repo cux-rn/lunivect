@@ -6,7 +6,7 @@
 
 ## 2026-12-04 · Neon · T2-MTL-01 PR 1：ADR-0012、macOS CI 与 Metal 能力探测（分支 `neon/T2-MTL-01-metal`，PR #38）
 
-状态：`in progress`（PR #38：ADR-0012、macOS 构建/探测/单元测试 CI 已在 12/12 全绿通过，待 Claude 审查 ADR-0012 与打标合并；Metal 后端实现在后续 PR 展开）。
+状态：`in progress`（PR #38：ADR-0012 已由 Claude 审查转为 Accepted，macOS 构建/探测/单元测试 CI 12/12 通过，待 Claude 复核文档修改并打标合并；Metal 后端实现在后续 PR 展开）。
 
 ### 做了什么
 - **`docs/adr/0012-metal-backend-objc-mrc.md`**（`Accepted`，2026-12-05，Claude 审查）：分析 Objective-C vs `metal-cpp` 及 MRC vs ARC，确立 Objective-C 仅限 `src/gpu/metal/` 与 Apple 专用测试，公共头保持纯 C17/C++17，后端采用 **MRC（`-fno-objc-arc`）** + 入口边界 `@autoreleasepool`。
@@ -29,8 +29,21 @@
 - **T2-MTL-01 不实现 Metal GPU 计时（KI-038，Claude 决定 2026-12-05）**：`Apple Paravirtual device` 无时间戳计数器集且不支持 `AtStageBoundary`，且无可用真机验证 `MTLCounterSampleBuffer`。Metal 后端计时五个 SPI 留 NULL，所有 Metal 设备报告 `caps.timestamp_queries = false`（`lnv_gpu_set_timing` 返回 `LNV_ERR_UNSUPPORTED`），已在 `feature-matrix.md` 登记为 `not started（KI-038）`；后续 PR 在 macOS CI 跑 GPU 测试时再加 `LNV_TEST_TIMESTAMPS_OPTIONAL=1`。
 
 ### 下一步
-- 等待 PR #38 合并（同时关注 PR #39 RFC-0006 合并）；
+- 等待 PR #38 合并（PR #39 RFC-0006 已合并并已 `git merge origin/main`）；
 - 合并后按任务书分 PR 实现 `src/gpu/metal/`：先做独立设备（设备、缓冲/纹理含 2D 数组/采样器、MSL 2.1 着色器、管线、渲染通道、上传/回读、调试名、`device_release`/`device_recreate`、交换链与 Golden），最后按 RFC-0006 做嵌入接口（`include/lunivect/gpu_metal.h`）。
+
+---
+
+## 2026-12-05 · Claude · RFC-0006：Metal 后端的公共接口（`gpu_metal.h`）
+
+状态：RFC Accepted（DECISIONS.md 2026-12-05）；头文件和实现由 Neon 在 T2-MTL-01 中完成，not started。
+
+### 做了什么
+- `docs/rfc/0006-gpu-metal-embedding.md`：嵌入宿主的 `MTLDevice`、录制进宿主的 `MTLCommandBuffer`、导入 `MTLTexture`、设备丢失后的 restore、原生对象访问，全部写成完整的 C 声明与语义；另外写明 `LNV_GPU_DEVICE_DEBUG`/`SOFTWARE` 在 Metal 上的含义，以及 Metal 的 GPU 计时不在 T2-MTL-01 实现（KI-038）。
+- `DECISIONS.md`：记录这次接受。
+
+### 下一步
+- Neon：T2-MTL-01 先做独立设备，嵌入接口（本 RFC）放在最后一个 PR；实现中发现 RFC 有问题，先提出来，修订后再改。
 
 ---
 
