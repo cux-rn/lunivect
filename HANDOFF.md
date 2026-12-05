@@ -4,6 +4,30 @@
 
 ---
 
+## 2026-12-05 · Neon · T2-MTL-01 PR 2：独立 Metal 后端核心渲染与 Golden（分支 `neon/T2-MTL-01-metal-core`，PR #40）
+
+状态：`in progress`（PR #40 独立核心渲染、合并发行版与 Golden 参考图均已在 macOS CI 通过，待 Claude 审查；交换链 PR 3 与嵌入接口 PR 4 随后展开）。
+
+### 做了什么
+- **`src/gpu/metal/metal.m`**：按 ADR-0012（Objective-C + MRC `-fno-objc-arc` + 入口 `@autoreleasepool`）和 RFC-0006 实现独立 Metal 后端：
+  - 设备创建（`MTLCreateSystemDefaultDevice` / `PREFER_LOW_POWER` 时优先 `isLowPower`；要求 `MTLGPUFamilyMac2` / `Apple4`；`LNV_GPU_DEVICE_SOFTWARE` 返回 `LNV_ERR_UNSUPPORTED`；`LNV_GPU_DEVICE_DEBUG` 开 Lunivect 检查与调试名）；
+  - 缓冲（GPU `Private`、上传与回读 `Shared`）、纹理（`2D` 与 `2D_ARRAY` 含单层数组视图、mip、按层初始上传延迟至首次 `execute` 并在未用销毁时取消）、采样器、MSL 2.1 着色器编译、管线（uniform 占 buffer 0..13，顶点缓冲占 `16 + slot`，避免冲突；完整混合/剔除/绕序/写掩码/顶点格式映射）、渲染通道（viewport/scissor 含越界钳制、bind group、draw/draw_indexed）、调试名（`.label`）；
+  - 帧完成跟踪（RFC-0006）：保留每帧最后一个 `id<MTLCommandBuffer>`，属主线程轮询 `status` / `waitUntilCompleted`（无完成回调 block）；
+  - 设备丢失重建（`device_release` / `device_recreate`）；
+  - 计时 5 个 SPI 留 NULL，`caps.timestamp_queries = false`（KI-038）；交换链 SPI 留 NULL（PR 3 实现）。
+- **构建与合并发行版**：`src/gpu/CMakeLists.txt`（Apple 启用 `LNV_GPU_METAL`、`LNV_GPU_HAS_METAL=1`，链接 `Metal`/`Foundation`）、`src/gpu/common/{gpu_internal.h,device.c}`（接入 `METAL` 与 Apple 下 `AUTO` 默认选 Metal）、`tools/amalgamate/amalgamate.py` 与 `tests/amalgamation/CMakeLists.txt`（生成 `backends/lunivect_gpu_metal.m`，`lnv_amal_cpp` 跳过 `.m`，macOS 运行 `amal.gpu.metal`）。
+- **共享渲染/Golden 测试与 macOS CI**：`tests/gpu/{render_fx.h,render_fx.c,test_render.c,gpu_main.c,test_gpu.c}`、`tests/cpp/header_cpp.cpp`、`tests/golden/{golden_main.c,golden_scenes.c}`、`tests/CMakeLists.txt`（Metal 不传 `SOFTWARE` 标志；新增 `gpu.metal.device` 覆盖 `AUTO`/`SOFTWARE` 拒绝/caps/两轮丢失恢复；8 个 Golden 场景接入 `golden.metal.*`）；`.github/workflows/ci.yml`（macOS 测试步设 `MTL_DEBUG_LAYER=1` 与 `LNV_TEST_TIMESTAMPS_OPTIONAL=1` 并上传失败 Golden 产物）；`docs/architecture/12-build-test-release.md` §1.4 补充 `LNV_TEST_TIMESTAMPS_OPTIONAL=1`（KI-038）CI 例外说明。
+- **Metal Golden 参考图（`tests/golden/ref/metal/*.png`）**：全部 8 张直接取自 macOS CI 产物（run `47472841232`，`Apple Paravirtual device` + `MTL_DEBUG_LAYER=1`）。逐像素与 `tests/golden/ref/d3d11/`（WARP）和 `tests/golden/ref/vulkan/`（lavapipe）比对：**全部 8 个场景无一像素超过 ±1/255（0 像素超出 ±2/255）**：
+  - `clear`、`triangles`、`texture_nearest`、`scissor_viewport`、`texture_array`：与 WARP 和 lavapipe 均 `max = 0/255`（逐像素一致）；
+  - `texture_linear_tint`、`blend`、`render_to_texture`：与 WARP 和 lavapipe 均 `max = 1/255`（0 像素 > 2/255，浮点量化/插值舍入）。
+- **文档与已知问题**：关闭 **KI-019**（MSL 2.1 已在 Metal 设备上编译运行并通过全部渲染与 Golden 测试）；新增 **KI-039** 记录 `Apple Paravirtual device` 开启 `MTL_SHADER_VALIDATION=1` 时静默将纹理采样返回 `(0,0,0,0)` 且无验证层报错的驱动限制（CI run `47472111520` 与 `47472841232` 实证）；更新 `docs/status/feature-matrix.md` 与 `TASKS.md`。
+
+### 下一步
+- 等待 Claude 审查 PR #40 并打标合并；
+- 合并后推进 T2-MTL-01 PR 3（`LNV_NATIVE_SURFACE_COCOA` 交换链与帧节拍，并在 macOS CI 试跑 `conformance.app.*`）和 PR 4（按 RFC-0006 实现 `include/lunivect/gpu_metal.h` 与 `tests/gpu/test_metal.m`）。
+
+---
+
 ## 2026-12-04 · Neon · T2-MTL-01 PR 1：ADR-0012、macOS CI 与 Metal 能力探测（分支 `neon/T2-MTL-01-metal`，PR #38）
 
 状态：`in progress`（PR #38：ADR-0012 已由 Claude 审查转为 Accepted，macOS 构建/探测/单元测试 CI 12/12 通过，待 Claude 复核文档修改并打标合并；Metal 后端实现在后续 PR 展开）。

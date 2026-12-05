@@ -1,7 +1,7 @@
 /*
  * Tests: rendering through the public GPU API on every built-in backend (D3D11 on WARP, Vulkan on
- * lavapipe by default; render_fx.h lists the environment switches). The same test bodies run once
- * per backend, as gpu.d3d11.<name> and gpu.vulkan.<name>, so the backends are held to one behavior.
+ * lavapipe, Metal on macOS; render_fx.h lists the environment switches). The same test bodies run
+ * once per backend, as gpu.<backend>.<name>, so the backends are held to one behavior.
  * SPDX-License-Identifier: MIT
  */
 #include "render_fx.h"
@@ -791,4 +791,65 @@ RENDER_TESTS(VULKAN_WRAP)
 #  define VULKAN_ENTRY(name) {"gpu.vulkan." #name, vulkan_##name},
 LNV_TEST_SUITE(gpu_render_vulkan) = {RENDER_TESTS(VULKAN_ENTRY)};
 LNV_TEST_SUITE_COUNT(gpu_render_vulkan);
+#endif
+
+#if defined(LNV_TEST_METAL)
+/* Standalone Metal device creation, SOFTWARE rejection (RFC-0006), AUTO selection, caps, and recovery. */
+static void metal_device(void)
+{
+    RenderFx f;
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *dev = NULL;
+    LnvGpuCaps caps;
+    static unsigned char px[RT_SIZE * RT_SIZE * 4];
+    LnvGpuCommandBuffer *cmd;
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_METAL));
+    lnv_gpu_device_caps(f.dev, &caps);
+    LNV_CHECK(caps.backend == LNV_GPU_BACKEND_METAL && caps.shader_format == LNV_GPU_SHADER_MSL);
+    LNV_CHECK(!caps.software && caps.device_name[0] != '\0');
+    LNV_CHECK(caps.max_texture_2d >= 8192u && caps.max_texture_array_layers >= 256u);
+    LNV_CHECK(caps.uniform_offset_alignment == 256u && !caps.timestamp_queries);
+
+    /* SOFTWARE is unsupported on Metal (RFC-0006). */
+    dd.backend = LNV_GPU_BACKEND_METAL;
+    dd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    LNV_CHECK_EQ_INT(lnv_gpu_device_create(f.ctx, &dd, &dev), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(dev == NULL);
+
+    /* AUTO picks Metal on Apple platforms. */
+    dd = lnv_gpu_device_desc_default();
+    dd.backend = LNV_GPU_BACKEND_AUTO;
+    LNV_REQUIRE(lnv_gpu_device_create(f.ctx, &dd, &dev) == LNV_OK);
+    lnv_gpu_device_caps(dev, &caps);
+    LNV_CHECK(caps.backend == LNV_GPU_BACKEND_METAL);
+    lnv_gpu_device_destroy(dev);
+
+    /* Two rounds of simulated loss + recover: live handles stay valid and render afterwards. */
+    {
+        int round;
+        for (round = 1; round <= 2; ++round) {
+            LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+            LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+            LNV_CHECK_EQ_U64(lnv_gpu_device_generation(f.dev), (uint64_t)round);
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            cmd = render_begin_rt_pass(&f, round == 1 ? 0.5f : 0.25f, 0.75f, 0.25f, 1.0f);
+            LNV_REQUIRE(cmd != NULL);
+            lnv_gpu_cmd_end_render_pass(cmd);
+            LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            LNV_REQUIRE(render_read_rt(&f, px));
+            CHECK_PX(px, 32, 32, round == 1 ? 128 : 64, 191, 64, 255);
+        }
+    }
+    render_fx_destroy(&f, __LINE__);
+}
+
+#  define METAL_WRAP(name) static void metal_##name(void) { t_##name(LNV_GPU_BACKEND_METAL); }
+RENDER_TESTS(METAL_WRAP)
+#  define METAL_ENTRY(name) {"gpu.metal." #name, metal_##name},
+LNV_TEST_SUITE(gpu_render_metal) = {
+    {"gpu.metal.device", metal_device},
+    RENDER_TESTS(METAL_ENTRY)
+};
+LNV_TEST_SUITE_COUNT(gpu_render_metal);
 #endif

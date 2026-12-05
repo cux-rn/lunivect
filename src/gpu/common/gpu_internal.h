@@ -297,4 +297,10 @@ LnvResult lnv_gpu_vulkan_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc
                                          const LnvGpuBackendInterface **out_iface, void **out_self);
 #endif
 
+#if defined(LNV_GPU_HAS_METAL)
+/* Create the Metal backend state (metal/metal.m). Reports errors on `ctx`. */
+LnvResult lnv_gpu_metal_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,
+                                        const LnvGpuBackendInterface **out_iface, void **out_self);
+#endif
+
 #endif /* LUNIVECT_SRC_GPU_INTERNAL_H */

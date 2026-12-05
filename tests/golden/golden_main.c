@@ -14,6 +14,9 @@ LNV_DECLARE_SUITE(golden_d3d11)
 #if defined(LNV_GOLDEN_VULKAN)
 LNV_DECLARE_SUITE(golden_vulkan)
 #endif
+#if defined(LNV_GOLDEN_METAL)
+LNV_DECLARE_SUITE(golden_metal)
+#endif
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(golden_common),
@@ -22,6 +25,9 @@ static const LnvTestSuiteRef g_suites[] = {
 #endif
 #if defined(LNV_GOLDEN_VULKAN)
     LNV_SUITE_REF(golden_vulkan),
+#endif
+#if defined(LNV_GOLDEN_METAL)
+    LNV_SUITE_REF(golden_metal),
 #endif
 };
 

@@ -67,7 +67,7 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
   - `LNV_TEST_VK_OPTIONAL=1`：没有任何 Vulkan 设备时打印 SKIP，只用于连加载器都没有的机器。
   - `LNV_TEST_VK_PRESENT_OPTIONAL=1`：Windows 上进程运行在不显示的桌面时（KI-035，某些沙箱化的命令执行环境），`gpu.vulkan.swapchain` 打印 SKIP；在 `Default` 桌面上照常运行。
   - `LNV_TEST_TIMESTAMPS_OPTIONAL=1`：设备不支持 GPU 时间戳查询（`caps.timestamp_queries == false`）时，在校验 `LNV_ERR_UNSUPPORTED` 后打印 SKIP；未设时记为失败。
-  - 约定：能力缺失时默认算失败，只有设了对应的 `*_OPTIONAL` 才打印 SKIP。CI 不设这些变量（没有 Vulkan 加载器的 runner 上的 `LNV_TEST_VK_OPTIONAL` 除外），所以 CI 该覆盖的能力不会变成悄悄跳过。CI 不显示通过的测试的输出，只靠 SKIP 行无法从日志里确认。
+  - 约定：能力缺失时默认算失败，只有设了对应的 `*_OPTIONAL` 才打印 SKIP。CI 不设这些变量（没有 Vulkan 加载器的 runner 上的 `LNV_TEST_VK_OPTIONAL`，以及 macOS 上因 KI-038 设置的 `LNV_TEST_TIMESTAMPS_OPTIONAL` 除外），所以 CI 该覆盖的能力不会变成悄悄跳过。CI 不显示通过的测试的输出，只靠 SKIP 行无法从日志里确认。
 - CI：
   - Linux 四个任务都运行 Vulkan 测试，其中两个普通构建开验证层；
   - sanitizer 任务对 lavapipe、LLVM、加载器和验证层使用 `tests/sanitizers/` 下的抑制文件，并预加载 lavapipe，否则它在销毁实例时被卸载，抑制规则就匹配不上。Lunivect 自己的问题照常报告；

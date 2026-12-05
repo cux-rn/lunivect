@@ -468,6 +468,9 @@ static LnvResult lnv_gpu_device_create_builtin_(LnvContext *ctx, const LnvGpuDev
 #if defined(LNV_GPU_HAS_VULKAN)
     if (d->backend == LNV_GPU_BACKEND_VULKAN) r = lnv_gpu_vulkan_backend_create_(ctx, d, NULL, &iface, &self);
 #endif
+#if defined(LNV_GPU_HAS_METAL)
+    if (d->backend == LNV_GPU_BACKEND_METAL) r = lnv_gpu_metal_backend_create_(ctx, d, &iface, &self);
+#endif
     if (iface == NULL && r == LNV_ERR_NOT_IMPLEMENTED) {
         return lnv_context_fail(ctx, LNV_ERR_NOT_IMPLEMENTED,
                                 "lnv_gpu_device_create: the %s backend is not implemented yet (docs/status/feature-matrix.md)",
@@ -494,9 +497,12 @@ LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, L
     if (r != LNV_OK) return r;
     switch (d.backend) {
     case LNV_GPU_BACKEND_AUTO:
-        /* D3D11 first on Windows (RHI §2: the Windows default); Vulkan elsewhere. */
+        /* D3D11 first on Windows (RHI §2: the Windows default); Metal on Apple; Vulkan elsewhere. */
 #if defined(LNV_GPU_HAS_D3D11)
         d.backend = LNV_GPU_BACKEND_D3D11;
+        return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
+#elif defined(LNV_GPU_HAS_METAL)
+        d.backend = LNV_GPU_BACKEND_METAL;
         return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
 #elif defined(LNV_GPU_HAS_VULKAN)
         d.backend = LNV_GPU_BACKEND_VULKAN;
@@ -504,7 +510,7 @@ LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, L
 #else
         return lnv_context_fail(ctx, LNV_ERR_NOT_IMPLEMENTED,
                                 "lnv_gpu_device_create: no GPU backend is compiled into this build "
-                                "(D3D11: Windows, Vulkan: Windows, Linux, Android; Metal: Phase 2)");
+                                "(D3D11: Windows, Vulkan: Windows, Linux, Android; Metal: macOS)");
 #endif
     case LNV_GPU_BACKEND_D3D11:
     case LNV_GPU_BACKEND_VULKAN:

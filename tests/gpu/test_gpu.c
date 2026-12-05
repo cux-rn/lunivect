@@ -261,8 +261,8 @@ static void test_device_create(void)
     LNV_CHECK(!lnv_gpu_device_is_lost(f.dev));
 
     /* built-in backends not compiled into this build: explicit NOT_IMPLEMENTED, never a fake device
-     * (the compiled ones are covered by tests/gpu/test_d3d11.c and test_vulkan.c) */
-#if !defined(LNV_TEST_D3D11) && !defined(LNV_TEST_VULKAN)
+     * (the compiled ones are covered by tests/gpu/test_d3d11.c, test_vulkan.c, and test_render.c) */
+#if !defined(LNV_TEST_D3D11) && !defined(LNV_TEST_VULKAN) && !defined(LNV_TEST_METAL)
     EXPECT_FAIL(&f, lnv_gpu_device_create(f.ctx, NULL, &dev), LNV_ERR_NOT_IMPLEMENTED, "no GPU backend");
     LNV_CHECK(dev == NULL);
 #endif
@@ -275,6 +275,14 @@ static void test_device_create(void)
     /* covered by tests/gpu/test_d3d11.c */
 #elif defined(LNV_PLATFORM_WINDOWS)
     EXPECT_FAIL(&f, lnv_gpu_device_create(f.ctx, &dd, &dev), LNV_ERR_NOT_IMPLEMENTED, "d3d11");
+#else
+    EXPECT_FAIL(&f, lnv_gpu_device_create(f.ctx, &dd, &dev), LNV_ERR_UNSUPPORTED, "not available on this platform");
+#endif
+    dd.backend = LNV_GPU_BACKEND_METAL;
+#if defined(LNV_TEST_METAL)
+    /* covered by gpu.metal.* in tests/gpu/test_render.c */
+#elif defined(LNV_PLATFORM_APPLE)
+    EXPECT_FAIL(&f, lnv_gpu_device_create(f.ctx, &dd, &dev), LNV_ERR_NOT_IMPLEMENTED, "metal");
 #else
     EXPECT_FAIL(&f, lnv_gpu_device_create(f.ctx, &dd, &dev), LNV_ERR_UNSUPPORTED, "not available on this platform");
 #endif

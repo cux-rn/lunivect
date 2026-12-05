@@ -42,6 +42,10 @@ uint32_t render_device_flags(LnvGpuBackend backend)
         return (env_is("LNV_TEST_D3D11_HARDWARE", "1") ? LNV_GPU_DEVICE_REQUIRE_HARDWARE : LNV_GPU_DEVICE_SOFTWARE) |
                LNV_GPU_DEVICE_DEBUG;
     }
+    if (backend == LNV_GPU_BACKEND_METAL) {
+        /* Metal has no software device (RFC-0006); API validation is enabled via MTL_DEBUG_LAYER=1. */
+        return LNV_GPU_DEVICE_DEBUG;
+    }
     return (env_is("LNV_TEST_VK_HARDWARE", "1") ? LNV_GPU_DEVICE_REQUIRE_HARDWARE : LNV_GPU_DEVICE_SOFTWARE) |
            (env_is("LNV_TEST_VK_VALIDATION", "1") ? LNV_GPU_DEVICE_DEBUG : 0u);
 }

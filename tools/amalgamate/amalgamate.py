@@ -39,10 +39,14 @@ PUBLIC = {
     "core": ["include/lunivect/core.h"],
     "gpu": ["include/lunivect/gpu.h", "include/lunivect/backend/gpu.h"],
 }
-# GPU backends: source, public header, and the define that enables them in lunivect_config.h.
+# GPU backends: source, public header (optional), output extension, and the define in lunivect_config.h.
 BACKENDS = [
-    {"name": "d3d11", "source": "src/gpu/d3d11/d3d11.c", "header": "include/lunivect/gpu_d3d11.h", "define": "LNV_GPU_HAS_D3D11"},
-    {"name": "vulkan", "source": "src/gpu/vulkan/vulkan.c", "header": "include/lunivect/gpu_vulkan.h", "define": "LNV_GPU_HAS_VULKAN"},
+    {"name": "d3d11", "source": "src/gpu/d3d11/d3d11.c", "header": "include/lunivect/gpu_d3d11.h",
+     "ext": ".c", "define": "LNV_GPU_HAS_D3D11"},
+    {"name": "vulkan", "source": "src/gpu/vulkan/vulkan.c", "header": "include/lunivect/gpu_vulkan.h",
+     "ext": ".c", "define": "LNV_GPU_HAS_VULKAN"},
+    {"name": "metal", "source": "src/gpu/metal/metal.m", "header": None,
+     "ext": ".m", "define": "LNV_GPU_HAS_METAL"},
 ]
 INCLUDE_DIRS = ["include"]
 # Core needs POSIX/GNU declarations under strict -std=c17; the source tree's CMake defines this for
@@ -166,10 +170,12 @@ def generate(profile, out_root, commit):
     for m in modules:
         config += f"#define LNV_HAS_{m.upper()} 1\n"
     if "gpu" in modules:
-        config += ("\n/* GPU backends: compile backends/lunivect_gpu_<name>.c for each one you enable here.\n"
-                   " * Default: D3D11 on Windows; Vulkan when LNV_AMAL_VULKAN is defined (it needs third_party/). */\n"
+        config += ("\n/* GPU backends: compile backends/lunivect_gpu_<name>.{c,m} for each one you enable here.\n"
+                   " * Default: D3D11 on Windows; Metal on Apple; Vulkan when LNV_AMAL_VULKAN is defined (it needs third_party/). */\n"
                    "#if defined(_WIN32) && !defined(LNV_GPU_HAS_D3D11) && !defined(LNV_AMAL_NO_D3D11)\n"
                    "#  define LNV_GPU_HAS_D3D11 1\n#endif\n"
+                   "#if defined(__APPLE__) && !defined(LNV_GPU_HAS_METAL) && !defined(LNV_AMAL_NO_METAL)\n"
+                   "#  define LNV_GPU_HAS_METAL 1\n#endif\n"
                    "#if defined(LNV_AMAL_VULKAN) && !defined(LNV_GPU_HAS_VULKAN)\n#  define LNV_GPU_HAS_VULKAN 1\n#endif\n")
     config += "\n#endif\n"
     write(dest / "lunivect_config.h", config)
@@ -195,20 +201,25 @@ def generate(profile, out_root, commit):
 
     if "gpu" in modules:
         for b in BACKENDS:
-            hdr = Unit(keep_external=set())
-            hdr.seen |= header.seen
-            hdr.add(b["header"])
-            write(dest / f"lunivect_gpu_{b['name']}.h", banner(f"lunivect_gpu_{b['name']}.h - the {b['name']} backend's public API.",
-                                                               profile, commit) +
-                  f"#ifndef LUNIVECT_AMALGAMATED_GPU_{b['name'].upper()}_H\n#define LUNIVECT_AMALGAMATED_GPU_{b['name'].upper()}_H\n"
-                  "#include \"lunivect.h\"\n" + hdr.text() + "#endif\n")
+            ext = b["ext"]
+            extra_inc = ""
             src = Unit(keep_external={"vk_mem_alloc.h", "lnv_volk.h"})
-            src.seen |= header.seen | {b["header"]}
+            src.seen |= header.seen
+            if b["header"] is not None:
+                hdr = Unit(keep_external=set())
+                hdr.seen |= header.seen
+                hdr.add(b["header"])
+                write(dest / f"lunivect_gpu_{b['name']}.h", banner(f"lunivect_gpu_{b['name']}.h - the {b['name']} backend's public API.",
+                                                                   profile, commit) +
+                      f"#ifndef LUNIVECT_AMALGAMATED_GPU_{b['name'].upper()}_H\n#define LUNIVECT_AMALGAMATED_GPU_{b['name'].upper()}_H\n"
+                      "#include \"lunivect.h\"\n" + hdr.text() + "#endif\n")
+                src.seen.add(b["header"])
+                extra_inc = f"#include \"../lunivect_gpu_{b['name']}.h\"\n"
             src.add(b["source"])
-            write(dest / "backends" / f"lunivect_gpu_{b['name']}.c",
-                  banner(f"lunivect_gpu_{b['name']}.c - the {b['name']} GPU backend; compile it when {b['define']} is set.",
+            write(dest / "backends" / f"lunivect_gpu_{b['name']}{ext}",
+                  banner(f"lunivect_gpu_{b['name']}{ext} - the {b['name']} GPU backend; compile it when {b['define']} is set.",
                          profile, commit) + PRELUDE +
-                  f"#include \"../lunivect.h\"\n#include \"../lunivect_gpu_{b['name']}.h\"\n#if defined({b['define']})\n" +
+                  f"#include \"../lunivect.h\"\n{extra_inc}#if defined({b['define']})\n" +
                   src.text() + f"#endif /* {b['define']} */\n")
 
     deps = third_party_for(modules)
@@ -225,6 +236,8 @@ def generate(profile, out_root, commit):
              "  - Linux/Android: link pthreads and libm (and libdl for Vulkan).\n")
     if "gpu" in modules:
         notes += ("  - Direct3D 11 (Windows, on by default): also compile backends/lunivect_gpu_d3d11.c; link d3d11, dxgi, dxguid.\n"
+                  "  - Metal (macOS/iOS, on by default): also compile backends/lunivect_gpu_metal.m with -fno-objc-arc; link\n"
+                  "    -framework Metal -framework Foundation.\n"
                   "  - Vulkan (define LNV_AMAL_VULKAN for every file): also compile backends/lunivect_gpu_vulkan.c and\n"
                   "    third_party/volk_impl.cpp and third_party/vma_impl.cpp (C++), with these definitions for all files:\n"
                   "    VK_NO_PROTOTYPES, VMA_STATIC_VULKAN_FUNCTIONS=0, VMA_DYNAMIC_VULKAN_FUNCTIONS=1 and the window systems\n"

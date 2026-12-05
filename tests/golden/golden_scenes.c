@@ -136,8 +136,13 @@ static bool g_init(GCtx *g, LnvGpuBackend backend)
     cd.flags = LNV_CONTEXT_CHECK_THREAD;
     if (lnv_context_create(&cd, &g->ctx) != LNV_OK) return false;
     dd.backend = backend;
-    dd.flags = (hw != NULL && hw[0] == '1') ? LNV_GPU_DEVICE_REQUIRE_HARDWARE : LNV_GPU_DEVICE_SOFTWARE;
-    if (backend == LNV_GPU_BACKEND_VULKAN && validation != NULL && validation[0] == '1') dd.flags |= LNV_GPU_DEVICE_DEBUG;
+    if (backend == LNV_GPU_BACKEND_METAL) {
+        /* Metal has no software device (RFC-0006); API validation is enabled via MTL_DEBUG_LAYER=1. */
+        dd.flags = LNV_GPU_DEVICE_DEBUG;
+    } else {
+        dd.flags = (hw != NULL && hw[0] == '1') ? LNV_GPU_DEVICE_REQUIRE_HARDWARE : LNV_GPU_DEVICE_SOFTWARE;
+        if (backend == LNV_GPU_BACKEND_VULKAN && validation != NULL && validation[0] == '1') dd.flags |= LNV_GPU_DEVICE_DEBUG;
+    }
     if (lnv_gpu_device_create(g->ctx, &dd, &g->dev) != LNV_OK) return false;
     g->backend = lnv_gpu_backend_name(backend);
     g->vs = g_shader(g, lnv_shader_basic_vs_main);
@@ -594,4 +599,12 @@ GOLDEN_SCENES(VULKAN_WRAP)
 #  define VULKAN_ENTRY(name) {"golden.vulkan." #name, vulkan_##name},
 LNV_TEST_SUITE(golden_vulkan) = {GOLDEN_SCENES(VULKAN_ENTRY)};
 LNV_TEST_SUITE_COUNT(golden_vulkan);
+#endif
+
+#if defined(LNV_GOLDEN_METAL)
+#  define METAL_WRAP(name) static void metal_##name(void) { t_##name(LNV_GPU_BACKEND_METAL); }
+GOLDEN_SCENES(METAL_WRAP)
+#  define METAL_ENTRY(name) {"golden.metal." #name, metal_##name},
+LNV_TEST_SUITE(golden_metal) = {GOLDEN_SCENES(METAL_ENTRY)};
+LNV_TEST_SUITE_COUNT(golden_metal);
 #endif

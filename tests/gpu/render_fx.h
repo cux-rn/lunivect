@@ -1,5 +1,5 @@
 /*
- * Lunivect tests - a rendering fixture shared by the backend tests (D3D11, Vulkan).
+ * Lunivect tests - a rendering fixture shared by the backend tests (D3D11, Vulkan, Metal).
  * SPDX-License-Identifier: MIT
  *
  * Every device renders into a 64x64 RGBA8 target that is read back through a READBACK buffer.
@@ -24,7 +24,8 @@
  *                              instead of failing. Without it, missing timestamp support is a failure.
  *
  * CI sets none of the *_OPTIONAL variables (except LNV_TEST_VK_OPTIONAL on a runner without a Vulkan
- * loader), so a capability that CI should cover cannot turn into a silent skip there.
+ * loader, and LNV_TEST_TIMESTAMPS_OPTIONAL on macOS per KI-038), so a capability that CI should cover
+ * cannot turn into a silent skip there.
  */
 #ifndef LUNIVECT_TESTS_RENDER_FX_H
 #define LUNIVECT_TESTS_RENDER_FX_H

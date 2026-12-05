@@ -279,7 +279,19 @@ jobs:
       - name: Probe Metal capabilities
         run: ./build/macos-clang-debug/tests/lnv_metal_probe
       - name: Test
+        env:
+          MTL_DEBUG_LAYER: "1"
+          # MTL_SHADER_VALIDATION=1 is omitted on Apple Paravirtual device (KNOWN_ISSUES.md KI-039).
+          # Metal GPU timestamps are not implemented in T2-MTL-01 (KNOWN_ISSUES.md KI-038).
+          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
         run: ctest --preset macos-clang-debug --output-on-failure -LE conformance
+      - name: Upload Golden images on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: golden-macos-clang-debug
+          path: build/macos-clang-debug/golden-out/
+          if-no-files-found: ignore
 
   android:
     name: Android arm64 cross-build (NDK r30)
