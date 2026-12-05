@@ -127,3 +127,11 @@
 - 2026-12-05 · Claude（架构）：GameActivity 在 T2-AND-02 里的用法。
   - PoC 用 Gradle 依赖引入，并用 Gradle 的依赖校验（`gradle/verification-metadata.xml`）把它锁定在上面的 sha256 上。不把 AAR 提交进仓库。
   - 产品的 Android 平台后端是链接这个预编译库，还是从 AGDK 源码（同为 Apache-2.0）自己编译，由 PoC 的结论决定，写进 `docs/poc/results/poc-7.md`。需要考虑的因素：NDK 23 编译的 C++ 静态库与我们 NDK r30 编译的代码一起链接是否有问题、`c++_shared` 带来的体积，以及依赖是否可审计。
+- 2026-12-05 · Claude（架构）：**RFC-0007 Accepted**（Render2D 公共 API，T2-RFC-01 的 Render2D 部分），T2-R2D-01、T2-R2D-02 可以开工。要点：
+  - `LnvRender2D` 按 GPU 设备创建；在已打开的 GPU 帧里，用 `lnv_render2d_begin`/`end` 对一个目标录制一个 `LnvCanvas`；`end` 可以自己提交，也可以录进调用方的命令缓冲。
+  - 绘制函数不返回值，错误粘在画布上，在 `end` 时报告（与 GPU 命令缓冲一致）；状态（变换、裁剪、不透明度、混合、像素对齐、图层）共用一个栈，统一用 `lnv_canvas_pop` 出栈。
+  - 颜色用 `LnvColor8`（sRGB，非预乘）；在 sRGB 编码空间混合和插值渐变（与 CSS 一致）；默认像素对齐。
+  - 图集图片是生成式句柄，不保留 CPU 副本：设备丢失后画成透明，等所有者重新上传（RFC-0001）。
+  - 路径借用调用方数组（`LnvPathData`），剪耳三角化；自交轮廓的填充语义是 Phase 2 的已知限制。
+  - 字形绘制的公共函数留给 RFC-02（Text），本 RFC 只定内部要求。
+  - Core 新增 `LnvInsets`。

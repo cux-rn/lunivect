@@ -2,6 +2,7 @@
 
 > 状态：Phase 0 草案 · 2026-12-01
 > 约束：GUI、Game2D、音游、多媒体可视化**共享同一个 Render2D**；上层模块不得自带 GPU 渲染器。
+> 公共 API 以 RFC-0007（`docs/rfc/0007-render2d-api.md`）为准；本文的函数名是 Phase 0 草图（如 §6 的 `push_layer` 参数、§6 的 `lnv_render2d_begin(target = …)`），与 RFC 不一致处以 RFC 为准。
 
 ## 1. 数据流
 

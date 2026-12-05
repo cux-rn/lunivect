@@ -141,26 +141,38 @@ fail:
 ## 5. 示例 B：只用 Render2D 嵌入到现有 Win32 + D3D11 程序
 
 ```c
-/* 宿主已经有：HWND hwnd; ID3D11Device *dev; ID3D11DeviceContext *imm; IDXGISwapChain1 *swap; */
-LnvContext *ctx; LnvGpuDevice *gpu; LnvRender2D *r2d;
+/* 宿主已经有：ID3D11Device *dev; ID3D11DeviceContext *imm; IDXGISwapChain1 *swap; float dpi;
+ * 接口见 gpu_d3d11.h 与 RFC-0007（render2d.h）；省略了错误处理。 */
+LnvContext *ctx = NULL; LnvGpuDevice *gpu = NULL; LnvRender2D *r2d = NULL;
 
-lnv_context_create(&(LnvContextDesc){ .size = sizeof(LnvContextDesc), .allocator = &host_allocator }, &ctx);
-lnv_gpu_device_import_d3d11(ctx, &(LnvGpuD3D11Import){
-    .size = sizeof(LnvGpuD3D11Import), .device = dev, .immediate_ctx = imm,
-    .flags = LNV_GPU_IMPORT_PRESERVE_STATE }, &gpu);
-lnv_render2d_create(ctx, gpu, &(LnvRender2DDesc){ .size = sizeof(LnvRender2DDesc) }, &r2d);
+LnvContextDesc cd = lnv_context_desc_default();
+cd.allocator = &host_allocator;
+lnv_context_create(&cd, &ctx);
+LnvGpuD3D11Import imp = {0};
+imp.size = sizeof(imp); imp.device = dev; imp.immediate_context = imm;   /* 默认保存并恢复宿主管线状态 */
+lnv_gpu_device_import_d3d11(ctx, &imp, NULL, &gpu);
+LnvRender2DDesc rd = {0};
+rd.size = sizeof(rd);
+lnv_render2d_create(gpu, &rd, &r2d);
 
 /* 每帧，在宿主自己的渲染之后： */
 ID3D11Texture2D *back; IDXGISwapChain1_GetBuffer(swap, 0, &IID_ID3D11Texture2D, (void **)&back);
+LnvGpuD3D11TextureImport ti = {0};
+ti.size = sizeof(ti); ti.texture = back; ti.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
 LnvGpuTexture target;
-lnv_gpu_texture_import_d3d11(gpu, back, LNV_GPU_TEXTURE_USAGE_RENDER_TARGET, &target);   /* 借用 */
+lnv_gpu_texture_import_d3d11(gpu, &ti, &target);    /* 借用宿主纹理 */
 
-LnvRender2DFrame *f;
-lnv_render2d_begin(r2d, &(LnvRender2DTarget){ .texture = target, .load = LNV_LOAD_KEEP }, &f);
-lnv_canvas_fill_rounded_rect(f, (LnvRect){ 20, 20, 240, 64 }, lnv_radii_all(8), LNV_COLOR8(0x26, 0x33, 0x46, 0xFF));
-lnv_render2d_end(r2d, f, NULL);       /* D3D11：直接在导入的 immediate context 上录制，宿主状态已恢复 */
+lnv_gpu_begin_frame(gpu, NULL);
+LnvRender2DTarget t = {0};
+t.size = sizeof(t); t.texture = target; t.load = LNV_GPU_LOAD_LOAD; t.content_scale = dpi / 96.0f;
+LnvCanvas *c = NULL;
+lnv_render2d_begin(r2d, &t, &c);
+LnvPaint fill = lnv_paint_solid(lnv_color8(0x26, 0x33, 0x46, 0xFF));
+lnv_canvas_fill_rounded_rect(c, lnv_rect(20, 20, 240, 64), lnv_corner_radii(8), &fill);
+lnv_render2d_end(r2d, c, NULL);      /* 自己取命令缓冲并提交；D3D11 下直接录在宿主的 immediate context 上 */
+lnv_gpu_end_frame(gpu);
 
-lnv_gpu_texture_release(target);       /* 释放包装，不释放宿主纹理 */
+lnv_gpu_texture_destroy(gpu, target);   /* 只释放包装，不释放宿主纹理 */
 ID3D11Texture2D_Release(back);
 /* 宿主自行 Present */
 ```

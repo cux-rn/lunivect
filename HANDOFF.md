@@ -4,6 +4,29 @@
 
 ---
 
+## 2026-12-05 · Claude · RFC-0007：Render2D 公共 API（T2-RFC-01 完成）
+
+状态：RFC Accepted；T2-R2D-01、T2-R2D-02 可以开工（not started）。T2-R2D-03 还要等 T2-TEXT-01 和 RFC-02。
+
+### 做了什么
+- `docs/rfc/0007-render2d-api.md`：`render2d.h` 的完整声明和语义。
+  - 对象与帧：`LnvRender2D`、`LnvCanvas`，在 GPU 帧内 `begin`/`end`；
+  - 坐标、颜色和像素对齐的规则；
+  - 统一的状态栈；
+  - 图元：矩形、圆角矩形、椭圆、描边、圆弧、线和折线、盒阴影、渐变；
+  - 图片：图集、九宫格、任意纹理；
+  - 图层、路径、自定义着色器；
+  - 统计、上限和零分配要求。
+- 字形部分只写了内部要求，公共函数留给 RFC-02。
+- `docs/api/01-c-api-conventions.md` 示例 B 按 RFC 和现有 GPU 接口重写；`02-renderer2d.md` 加了"API 以 RFC-0007 为准"的说明。
+- DECISIONS.md、TASKS.md（T2-RFC-01 → done）。
+
+### 下一步
+- Neon：T2-R2D-01（每个 PR 只声明它实现了的函数）。
+- Claude：接着写 RFC-02（Text）、RFC-04（Animation）、RFC-03（UI 与 App 增补）。
+
+---
+
 ## 2026-12-05 · Claude · GameActivity 下载获批，T2-AND-02 解除阻塞
 
 状态：T2-AND-02 not started（不再 blocked）。
