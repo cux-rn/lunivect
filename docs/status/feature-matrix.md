@@ -61,6 +61,7 @@
 | GPU | 2D 纹理数组（RFC-0005）：`LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY`、按层初始上传/`texture_update`/`copy_texture_to_buffer`、`LNV_GPU_BINDING_TEXTURE_ARRAY`、设备丢失重建、`tools/shaderc` 反射 `Texture2DArray` | done（PR #34，CI：Windows WARP/lavapipe、Linux lavapipe、macOS Metal MSL 编译；`gpu.validate`、`gpu.{d3d11,vulkan}.texture_array` 与 `golden.{d3d11,vulkan}.texture_array`；本机 RTX 4070 通过（Claude 复核）；Android 与 Metal 未测；`2D_ARRAY` 带 `RENDER_TARGET` 返回 `LNV_ERR_NOT_IMPLEMENTED`） | 2 |
 | GPU | GPU 计时与时间戳查询（RFC-0005）：`lnv_gpu_set_timing`、作用域标记、`lnv_gpu_frame_timing`、历史环形缓冲、空帧返回 0 ns、稳态零堆分配、D3D11（disjoint + timestamp）与 Vulkan（QueryPool，含嵌入模式）、设备丢失后重建 | done（PR #35，CI：Windows WARP/lavapipe、Linux lavapipe；公共层 `gpu.frames.timing` / `gpu.frames.timing_steady_state_no_alloc`、D3D11 `gpu.d3d11.timing`、Vulkan `gpu.vulkan.timing` 与嵌入模式 `gpu.vulkan.embed_vulkan`；本机 RTX 4070 通过（Claude 复核）；Android 与 Metal 未测） | 2 |
 | GPU | Metal | not started | 2 |
+| GPU | Metal GPU 计时（RFC-0005） | not started（KI-038：T2-MTL-01 计时 SPI 留 NULL，所有 Metal 设备报告 `timestamp_queries = false`，无可用设备验证 `MTLCounterSampleBuffer`） | 2 |
 | GPU | D3D12 | not started（待定） | 6 |
 | Render2D | 全部 | not started | 2 |
 | Text | 全部 | not started | 2 |

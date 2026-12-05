@@ -1,6 +1,6 @@
 # ADR-0012: Metal 后端采用 Objective-C 与 MRC（`-fno-objc-arc`）
 
-- 状态：**Proposed**（2026-12-04，待 Claude 审查）
+- 状态：**Accepted**（2026-12-05，Claude 审查）
 - 日期：2026-12-04
 - 提出：Neon（T2-MTL-01）
 
@@ -31,7 +31,7 @@ Lunivect GPU 后端的对象模型由公共层决定（`docs/architecture/07-mem
 
 | 维度 | MRC（`-fno-objc-arc`） | ARC（`-fobjc-arc`） |
 |---|---|---|
-| C 结构体存储 Metal 对象 | **直接存放**强类型 Objective-C 指针（`id<MTLDevice>`、`id<MTLBuffer>`、`CAMetalLayer *`） | 编译报错（`ARC forbids Objective-C objects in struct`），字段必须退化为 `void *` / `CFTypeRef` |
+| C 结构体存储 Metal 对象 | **直接存放**强类型 Objective-C 指针（`id<MTLDevice>`、`id<MTLBuffer>`、`CAMetalLayer *`），结构体仍为普通 C 结构（trivial），可用 `lnv_alloc`/`memset`/`lnv_free` 管理 | 较新 Clang（Xcode 10 起）虽允许在 `.m` 中的 C 结构体里放 `__strong` 对象字段，但结构体随之变为 non-trivial：不能再用 `memset`/`memcpy`，也不能直接用 `lnv_alloc`/`lnv_free` 管理，必须手写初始化与析构，且 `.c` 翻译单元看不到该结构体；若要规避，字段就得退化为 `void *` / `CFTypeRef` |
 | 桥接样板与错误风险 | 零桥接转换；遵循 Cocoa 命名规则（`new*` / `retain` 配对 `release`），统一封装 `LNV_MTL_RELEASE(x)`（与 D3D11 的 `LNV_D3D_RELEASE(x)` 同构） | 每个创建、查询、绑定、销毁点都要手写 `__bridge` / `__bridge_retained` / `__bridge_transfer`，实质上仍在手动维护引用计数，且不平衡的桥接转换更隐蔽 |
 | 与延迟销毁模型的匹配 | 1:1 对应：`*_create` 持有 +1，`*_destroy` / `device_release` 在 GPU 帧完成后 `release` | 需在 `*_destroy` 中显式 `__bridge_transfer` 交回 ARC 释放，并额外防御 `memset`/`memcpy` 破坏未桥接字段 |
 | 热路径开销 | 无编译器隐式插入的 `objc_retain` / `objc_release` | 每次局部指针拷贝与协议转换可能引入隐式 retain/release 流量 |

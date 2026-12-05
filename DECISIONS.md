@@ -17,7 +17,7 @@
 | [0009](docs/adr/0009-project-license.md) | 项目许可证 MIT | Accepted | 运行时依赖入库时逐项复核（T1-DEP-01） |
 | [0010](docs/adr/0010-brand-assets.md) | 品牌资产与派生色 | Accepted | — |
 | [0011](docs/adr/0011-image-decoder-wuffs.md) | 图片解码采用 Wuffs | Accepted | — |
-| [0012](docs/adr/0012-metal-backend-objc-mrc.md) | Metal 后端采用 Objective-C 与 MRC | Proposed | Claude 审查（T2-MTL-01） |
+| [0012](docs/adr/0012-metal-backend-objc-mrc.md) | Metal 后端采用 Objective-C 与 MRC | Accepted（2026-12-05） | — |
 
 ## 负责人决定（来自需求审查）
 

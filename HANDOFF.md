@@ -9,7 +9,7 @@
 状态：`in progress`（PR #38：ADR-0012、macOS 构建/探测/单元测试 CI 已在 12/12 全绿通过，待 Claude 审查 ADR-0012 与打标合并；Metal 后端实现在后续 PR 展开）。
 
 ### 做了什么
-- **`docs/adr/0012-metal-backend-objc-mrc.md`**（`Proposed`）：分析 Objective-C vs `metal-cpp` 及 MRC vs ARC，提议 Objective-C 仅限 `src/gpu/metal/` 与 Apple 专用测试，公共头保持纯 C17/C++17，后端采用 **MRC（`-fno-objc-arc`）** + 入口边界 `@autoreleasepool`。
+- **`docs/adr/0012-metal-backend-objc-mrc.md`**（`Accepted`，2026-12-05，Claude 审查）：分析 Objective-C vs `metal-cpp` 及 MRC vs ARC，确立 Objective-C 仅限 `src/gpu/metal/` 与 Apple 专用测试，公共头保持纯 C17/C++17，后端采用 **MRC（`-fno-objc-arc`）** + 入口边界 `@autoreleasepool`。
 - **`DECISIONS.md`**：登记 ADR-0012；按“Claude 决定，2026-12-04”记录 macOS 构建与测试直接进入主工作流 `ci.yml`、每个 PR 运行。
 - **`TASKS.md`**：领取 `T2-MTL-01`（同步将已合并的 `T2-GPU-01` 更新为 `done（PR #29、#34、#35，CI）`）。
 - **Apple / macOS 构建支持**：`CMakeLists.txt`（`if(APPLE) enable_language(OBJC)`）、`cmake/LunivectCompilerOptions.cmake`（`OBJC_VISIBILITY_PRESET hidden` + `$<$<COMPILE_LANGUAGE:OBJC>:-fno-objc-arc>`）、`CMakePresets.json`（新增 `macos-clang-debug`）、`src/core/{CMakeLists.txt,os.h}` 与 `tools/amalgamate/amalgamate.py`（Apple 定义 `_DARWIN_C_SOURCE`）、`src/platform/backend_sdl3.c`（消除 `__APPLE__` 下 `props` 未使用告警）。
@@ -26,11 +26,11 @@
 
 ### 对后续 T2-MTL-01 实现的验收范围结论
 - **可完整在 macOS CI 上运行验收**：Metal 设备创建/导入、缓冲/纹理（含 2D 数组）/采样器/MSL 着色器/管线/渲染通道/上传/回读/调试名、共用渲染测试、Golden 图像对比（并可关闭 KI-019），以及 `CAMetalLayer` 交换链呈现。
-- **无法在托管 macOS CI 上运行验收（KI-038）**：`Apple Paravirtual device` 无时间戳计数器集且不支持 `AtStageBoundary`；Metal 后端将在支持 `AtStageBoundary` + `MTLCommonCounterSetTimestamp` 的设备上实现 `MTLCounterSampleBuffer` 计时，在不支持设备上报告 `caps.timestamp_queries = false`（托管 CI 校验 `LNV_ERR_UNSUPPORTED` 并设 `LNV_TEST_TIMESTAMPS_OPTIONAL=1`）。
+- **T2-MTL-01 不实现 Metal GPU 计时（KI-038，Claude 决定 2026-12-05）**：`Apple Paravirtual device` 无时间戳计数器集且不支持 `AtStageBoundary`，且无可用真机验证 `MTLCounterSampleBuffer`。Metal 后端计时五个 SPI 留 NULL，所有 Metal 设备报告 `caps.timestamp_queries = false`（`lnv_gpu_set_timing` 返回 `LNV_ERR_UNSUPPORTED`），已在 `feature-matrix.md` 登记为 `not started（KI-038）`；后续 PR 在 macOS CI 跑 GPU 测试时再加 `LNV_TEST_TIMESTAMPS_OPTIONAL=1`。
 
 ### 下一步
-- 等待 PR #38 CI 全绿、Claude 审查 ADR-0012 并打 `merge-on-green` 合并；
-- 合并后按任务书分 PR 实现 `src/gpu/metal/` 后端（设备、资源/上传/回读、管线/渲染/MSL、2D 数组/交换链/导入/计时/Golden）。
+- 等待 PR #38 合并（同时关注 PR #39 RFC-0006 合并）；
+- 合并后按任务书分 PR 实现 `src/gpu/metal/`：先做独立设备（设备、缓冲/纹理含 2D 数组/采样器、MSL 2.1 着色器、管线、渲染通道、上传/回读、调试名、`device_release`/`device_recreate`、交换链与 Golden），最后按 RFC-0006 做嵌入接口（`include/lunivect/gpu_metal.h`）。
 
 ---
 
