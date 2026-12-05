@@ -17,15 +17,15 @@
   - **`lnv_mtl_poll_` 错误日志**（`src/gpu/metal/metal.m`）：新增 `lnv_mtl_note_cb_error_`，当命令缓冲处于 `MTLCommandBufferStatusError` 且不属于设备丢失错误码时，通过 `LNV_LOG_ERRORF` 记录 `NSError` 的错误码与描述，不再静默视为正常完成。
   - **技术债登记**（`TECH_DEBT.md`）：登记 `TD-013`（每次 draw 重新绑定全部 uniform/纹理/采样器、无状态缓存）与 `TD-014`（运行时经 `newLibraryWithSource:` 编译 MSL、无离线 `.metallib`），均延后至 `T2-BENCH-02` 实测后再决定。
   - 记注（本次不改）：`MTLCommandBufferErrorNotPermitted` 视为设备丢失的语义留到 iOS 平台任务重审（iOS 后台提交也会报该错误码）。
-- **Cocoa 交换链与帧节拍**（`src/gpu/metal/metal.m`、`src/gpu/CMakeLists.txt`、`tests/amalgamation/CMakeLists.txt`、`tools/amalgamate/amalgamate.py`）：
-  - 链接 `-framework QuartzCore -framework AppKit`（同步更新合并发行版测试）；
-  - 实现 `LNV_NATIVE_SURFACE_COCOA` 的 `swapchain_{create,destroy,resize,wait,acquire,present}`：支持宿主显式传入 `CAMetalLayer`（SDL3 `SDL_Metal_CreateView` 路径）与仅传 `NSView` 两种模式（后者在 view 无 `CAMetalLayer` 时自动创建并附加，销毁时拆回）；
+- **Cocoa 交换链与帧节拍**（`src/gpu/metal/metal.m`、`src/gpu/CMakeLists.txt`、`tests/CMakeLists.txt`、`tests/amalgamation/CMakeLists.txt`、`tools/amalgamate/amalgamate.py`）：
+  - `Lunivect::GPU` 与 `lnv_amal` 仅链接 `-framework Metal -framework QuartzCore -framework Foundation`（ADR-0012 §4，不依赖 AppKit；仅创建 `NSWindow`/`NSView` 的测试目标自行链接 AppKit）；`metal.m` 通过 `NSClassFromString(@"NSView")` 与本地 `@protocol` 调用视图/窗口方法；
+  - 实现 `LNV_NATIVE_SURFACE_COCOA` 的 `swapchain_{create,destroy,resize,wait,acquire,present}`：支持宿主显式传入 `CAMetalLayer`（SDL3 `SDL_Metal_CreateView` 路径，可在非主线程调用，调用方自管 `contentsScale`）与仅传 `NSView` 两种模式（后者强制 `[NSThread isMainThread]`，非主线程返回 `LNV_ERR_PRECONDITION` 并提示传 `surface.layer`；自建 `CAMetalLayer` 在创建与每次 `resize` 时按 `view.window.backingScaleFactor`（无 window 时 `1.0`）同步 `contentsScale`，销毁时拆回）；
   - 校验 `CAMetalLayer` 支持的像素格式（`BGRA8_UNORM`、`BGRA8_UNORM_SRGB`、`RGBA16_FLOAT`），不支持的格式（如 `RGBA8_UNORM`）返回 `LNV_ERR_UNSUPPORTED`；
-  - 声明支持 `FIFO`、`MAILBOX`、`IMMEDIATE` 与 `tearing_supported = true`（`IMMEDIATE` 设 `displaySyncEnabled = NO`，`FIFO`/`MAILBOX` 设 `YES`；`maximumDrawableCount` 按 `frames_in_flight` 选 2 或 3）；
-  - `swapchain_wait` 在属主线程通过已呈现命令缓冲的环形槽位做在途 GPU 帧节拍（不注册完成回调 block，遵守 `timeout_ns` 语义，`caps.present_wait = false`）；
+  - macOS 声明支持 `FIFO` 与 `IMMEDIATE`（不支持 `MAILBOX`，请求 `MAILBOX` 返回 `LNV_ERR_UNSUPPORTED`）及 `tearing_supported = true`（`IMMEDIATE` 设 `displaySyncEnabled = NO`，`FIFO` 设 `YES`；`maximumDrawableCount` 按 `frames_in_flight` 选 2 或 3）；
+  - `swapchain_wait` 在属主线程通过已呈现命令缓冲的环形槽位做在途 GPU 帧节拍（不注册完成回调 block，遵守 `timeout_ns` 语义，`caps.present_wait = false`）；每次 `present` 单独提交命令缓冲的开销已在 `TECH_DEBT.md`（`TD-011`）登记，留到 `T2-BENCH-02` 测量；
   - 支持 `0×0` 最小化（`acquire` 返回 `BUSY`、`wait` 返回 `OK`）、`resize` 及设备丢失后的销毁与重建。
 - **交换链单元测试与 macOS conformance 启用**（`tests/gpu/test_metal.m`、`tests/gpu/gpu_main.c`、`tests/CMakeLists.txt`、`tests/conformance/platform/test_platform_sdl3.c`、`tests/app/test_app.c`、`examples/hello-quad/main.c`、`examples/CMakeLists.txt`、`.github/workflows/ci.yml`）：
-  - 新增 `gpu.metal.swapchain`（覆盖非 Cocoa surface / 不支持格式拒绝、仅 `NSView` 路径、4 帧呈现与 `swapchain_wait`、调整尺寸、`0×0` 最小化、设备丢失重建、宿主 `CAMetalLayer` + `IMMEDIATE` + `BGRA8_UNORM_SRGB`）；`lnv_gpu_tests` 与 `lnv_amal_gpu_tests` 均运行；
+  - 新增 `gpu.metal.swapchain`（覆盖非 Cocoa surface / 不支持格式 / `MAILBOX` 拒绝、仅 `NSView` 路径含 `contentsScale` 创建与 resize 刷新、无 window 视图回退 `1.0`、4 帧呈现与 `swapchain_wait`、`0×0` 最小化、设备丢失重建、宿主 `CAMetalLayer` + `IMMEDIATE` + `BGRA8_UNORM_SRGB` + 不覆写宿主 `contentsScale`）及 `gpu.metal.swapchain_off_main_thread`（工作线程传 `NSView` 返回 `LNV_ERR_PRECONDITION`、传 `surface.layer` 返回 `LNV_OK`）；`lnv_gpu_tests` 与 `lnv_amal_gpu_tests` 均运行；
   - `tests/CMakeLists.txt` 在 Metal 构建下打开 `LNV_TEST_PLATFORM_GPU`；`test_platform_sdl3.c`、`test_app.c`（含 `device_loss` 恢复断言）与 `hello-quad`（`--backend metal`）接入 Metal；
   - `.github/workflows/ci.yml` 的 macOS 任务新增 `Platform and App conformance (macOS)` 步骤，运行 `ctest -L conformance`。
 - **验证结果**：

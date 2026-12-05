@@ -119,6 +119,8 @@ if(TARGET Lunivect::GPU)
     if(LNV_GPU_METAL)
         target_sources(lnv_gpu_tests PRIVATE gpu/test_metal.m)
         target_compile_definitions(lnv_gpu_tests PRIVATE LNV_TEST_METAL=1)
+        # test_metal.m creates an NSWindow/NSView to test the Cocoa swapchain (ADR-0012: GPU library itself does not link AppKit).
+        target_link_libraries(lnv_gpu_tests PRIVATE "-framework AppKit")
         list(APPEND _lnv_gpu_suites metal)
     endif()
     # Golden images (T1-GPU-05): one reference set per backend under golden/ref/<backend>/.

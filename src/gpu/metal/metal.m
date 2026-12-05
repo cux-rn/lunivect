@@ -28,8 +28,20 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
-#  import <AppKit/NSView.h>
+/* Local protocols keep Lunivect::GPU free of any AppKit header or link dependency (ADR-0012). */
+@protocol LnvMtlCocoaWindow_ <NSObject>
+- (CGFloat)backingScaleFactor;
+@end
+
+@protocol LnvMtlCocoaView_ <NSObject>
+- (BOOL)wantsLayer;
+- (void)setWantsLayer:(BOOL)wantsLayer;
+- (CALayer *)layer;
+- (void)setLayer:(CALayer *)layer;
+- (id<LnvMtlCocoaWindow_>)window;
+@end
 #endif
 
 #include <float.h>
@@ -125,7 +137,7 @@ typedef struct LnvMtlSwapchain_ {
     uint32_t width, height;
     bool owns_layer;                /* true when created and attached to NSView by us */
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
-    NSView *attached_view;          /* borrowed: only cleared if owns_layer */
+    id<LnvMtlCocoaView_> attached_view;   /* borrowed: only cleared if owns_layer */
 #endif
     /* Frame pacing: in-flight presented command buffers (owner thread only, no blocks). */
     id<MTLCommandBuffer> present_cb[LNV_MTL_MAX_SWAPCHAIN_INFLIGHT];
@@ -433,8 +445,7 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
     c->max_texture_array_layers = 2048u;
     c->uniform_offset_alignment = 256u;
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
-    c->present_modes =
-        (1u << LNV_GPU_PRESENT_FIFO) | (1u << LNV_GPU_PRESENT_MAILBOX) | (1u << LNV_GPU_PRESENT_IMMEDIATE);
+    c->present_modes = (1u << LNV_GPU_PRESENT_FIFO) | (1u << LNV_GPU_PRESENT_IMMEDIATE);
     c->tearing_supported = true;
 #else
     c->present_modes = 1u << LNV_GPU_PRESENT_FIFO;
@@ -1360,6 +1371,20 @@ static void lnv_mtl_swapchain_drain_(LnvMtl_ *d, LnvMtlSwapchain_ *s)
     }
 }
 
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+static CGFloat lnv_mtl_view_scale_(id<LnvMtlCocoaView_> view)
+{
+    if (view != nil) {
+        id<LnvMtlCocoaWindow_> win = [view window];
+        if (win != nil) {
+            CGFloat scale = [win backingScaleFactor];
+            if (scale > 0.0) return scale;
+        }
+    }
+    return (CGFloat)1.0;
+}
+#endif
+
 static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out)
 {
     LnvMtl_ *d = lnv_mtl_(self);
@@ -1369,7 +1394,7 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
         CAMetalLayer *layer = nil;
         bool owns_layer = false;
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
-        NSView *attached_view = nil;
+        id<LnvMtlCocoaView_> attached_view = nil;
 #endif
         if (desc->surface.kind != LNV_NATIVE_SURFACE_COCOA) {
             return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
@@ -1392,19 +1417,29 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
             layer = [(CAMetalLayer *)raw retain];
         } else {
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+            Class nsview_cls;
             id raw_view = (id)desc->surface.window;
-            if (raw_view == nil || ![raw_view isKindOfClass:[NSView class]]) {
+            id<LnvMtlCocoaView_> view;
+            CALayer *existing_layer;
+            if (![NSThread isMainThread]) {
+                return lnv_context_fail(d->ctx, LNV_ERR_PRECONDITION,
+                                        "Metal: NSView-only swapchain creation requires the main thread (pass surface.layer off the main thread)");
+            }
+            nsview_cls = NSClassFromString(@"NSView");
+            if (raw_view == nil || nsview_cls == Nil || ![raw_view isKindOfClass:nsview_cls]) {
                 return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT,
                                         "Metal: cocoa surface.window must be an NSView");
             }
-            NSView *view = (NSView *)raw_view;
-            if (view.layer != nil && [view.layer isKindOfClass:[CAMetalLayer class]]) {
-                layer = [(CAMetalLayer *)view.layer retain];
+            view = (id<LnvMtlCocoaView_>)raw_view;
+            existing_layer = [view layer];
+            if (existing_layer != nil && [existing_layer isKindOfClass:[CAMetalLayer class]]) {
+                layer = [(CAMetalLayer *)existing_layer retain];
             } else {
                 layer = [[CAMetalLayer alloc] init];
                 if (layer == nil) {
                     return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: CAMetalLayer allocation failed");
                 }
+                layer.contentsScale = lnv_mtl_view_scale_(view);
                 [view setWantsLayer:YES];
                 [view setLayer:layer];
                 owns_layer = true;
@@ -1429,7 +1464,7 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
         s = (LnvMtlSwapchain_ *)lnv_alloc(d->allocator, sizeof(LnvMtlSwapchain_), LNV_ALIGNOF(LnvMtlSwapchain_));
         if (s == NULL) {
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
-            if (owns_layer && attached_view != nil && attached_view.layer == layer) {
+            if (owns_layer && attached_view != nil && [attached_view layer] == layer) {
                 [attached_view setLayer:nil];
             }
 #endif
@@ -1470,7 +1505,7 @@ static void lnv_mtl_swapchain_destroy(void *self, LnvGpuNative n)
         s->back.texture = nil;
         LNV_MTL_RELEASE(s->drawable);
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
-        if (s->owns_layer && s->attached_view != nil && s->attached_view.layer == s->layer) {
+        if (s->owns_layer && s->attached_view != nil && [s->attached_view layer] == s->layer) {
             [s->attached_view setLayer:nil];
         }
         s->attached_view = nil;
@@ -1490,6 +1525,11 @@ static LnvResult lnv_mtl_swapchain_resize(void *self, LnvGpuNative n, uint32_t w
         s->slot_ready = false;
         s->back.texture = nil;
         LNV_MTL_RELEASE(s->drawable);
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+        if (s->owns_layer && s->attached_view != nil) {
+            s->layer.contentsScale = lnv_mtl_view_scale_(s->attached_view);
+        }
+#endif
         if (width != 0 && height != 0) {
             s->layer.drawableSize = CGSizeMake((CGFloat)width, (CGFloat)height);
         }

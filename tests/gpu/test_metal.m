@@ -72,18 +72,23 @@ static void test_metal_swapchain(void)
     LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_METAL));
     lnv_gpu_device_caps(f.dev, &caps);
     LNV_CHECK((caps.present_modes & (1u << LNV_GPU_PRESENT_FIFO)) != 0);
+    LNV_CHECK((caps.present_modes & (1u << LNV_GPU_PRESENT_MAILBOX)) == 0);
     LNV_CHECK((caps.present_modes & (1u << LNV_GPU_PRESENT_IMMEDIATE)) != 0);
 
     @autoreleasepool {
         NSWindow *win = mtl_test_window(128, 128);
         NSView *view;
+        NSView *orphan_view;
         CAMetalLayer *explicit_layer;
+        CGFloat want_scale;
         int i;
         LNV_REQUIRE(win != nil);
         view = [win contentView];
         LNV_REQUIRE(view != nil);
+        want_scale = [win backingScaleFactor];
+        if (want_scale <= 0.0) want_scale = 1.0;
 
-        /* Error cases: wrong surface kind and unsupported CAMetalLayer pixel format (RGBA8). */
+        /* Error cases: wrong surface kind, unsupported format (RGBA8), and unsupported MAILBOX mode. */
         memset(&sd, 0, sizeof(sd));
         sd.size = (uint32_t)sizeof(sd);
         sd.surface.kind = LNV_NATIVE_SURFACE_WIN32;
@@ -98,7 +103,13 @@ static void test_metal_swapchain(void)
         LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &sd, &sc), LNV_ERR_UNSUPPORTED);
         LNV_CHECK(sc == NULL);
 
-        /* Path 1: NSView only (surface.layer == NULL): backend creates and attaches CAMetalLayer. */
+        sd.format = LNV_GPU_FORMAT_BGRA8_UNORM;
+        sd.present_mode = LNV_GPU_PRESENT_MAILBOX;
+        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &sd, &sc), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(sc == NULL);
+
+        /* Path 1: NSView only (surface.layer == NULL): backend creates and attaches CAMetalLayer
+         * with contentsScale from view.window.backingScaleFactor. */
         memset(&sd, 0, sizeof(sd));
         sd.size = (uint32_t)sizeof(sd);
         sd.surface.kind = LNV_NATIVE_SURFACE_COCOA;
@@ -110,12 +121,15 @@ static void test_metal_swapchain(void)
         sd.debug_name = "metal-nsview";
         LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
         LNV_CHECK([view.layer isKindOfClass:[CAMetalLayer class]]);
+        LNV_CHECK(((CAMetalLayer *)view.layer).contentsScale == want_scale);
         for (i = 0; i < 4; ++i) {
             mtl_draw_present_frame(f.dev, sc, 0.2f * (float)i, 0.4f, 0.6f);
         }
 
-        /* Resize, 0x0 minimized (acquire -> BUSY, wait -> OK), resize back. */
+        /* Resize refreshes contentsScale on self-created layer; 0x0 minimized (acquire -> BUSY, wait -> OK). */
+        ((CAMetalLayer *)view.layer).contentsScale = 3.5;
         LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 160, 100));
+        LNV_CHECK(((CAMetalLayer *)view.layer).contentsScale == want_scale);
         mtl_draw_present_frame(f.dev, sc, 0.1f, 0.8f, 0.3f);
 
         LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 0, 0));
@@ -137,9 +151,29 @@ static void test_metal_swapchain(void)
         lnv_gpu_swapchain_destroy(sc);
         sc = NULL;
 
-        /* Path 2: explicit CAMetalLayer (SDL3 path) + IMMEDIATE present mode + BGRA8_UNORM_SRGB. */
+        /* Windowless NSView falls back to contentsScale == 1.0. */
+        orphan_view = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 64.0, 64.0)];
+        LNV_REQUIRE(orphan_view != nil);
+        memset(&sd, 0, sizeof(sd));
+        sd.size = (uint32_t)sizeof(sd);
+        sd.surface.kind = LNV_NATIVE_SURFACE_COCOA;
+        sd.surface.window = orphan_view;
+        sd.width = 64;
+        sd.height = 64;
+        sd.format = LNV_GPU_FORMAT_BGRA8_UNORM;
+        sd.present_mode = LNV_GPU_PRESENT_FIFO;
+        LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
+        LNV_CHECK([orphan_view.layer isKindOfClass:[CAMetalLayer class]]);
+        LNV_CHECK(((CAMetalLayer *)orphan_view.layer).contentsScale == 1.0);
+        lnv_gpu_swapchain_destroy(sc);
+        sc = NULL;
+        LNV_TEST_RELEASE(orphan_view);
+
+        /* Path 2: explicit CAMetalLayer (SDL3 path) + IMMEDIATE + BGRA8_UNORM_SRGB.
+         * Caller owns contentsScale on an explicit layer; backend must not overwrite it. */
         explicit_layer = [[CAMetalLayer alloc] init];
         LNV_REQUIRE(explicit_layer != nil);
+        explicit_layer.contentsScale = 2.0;
         [view setWantsLayer:YES];
         [view setLayer:explicit_layer];
         memset(&sd, 0, sizeof(sd));
@@ -153,6 +187,9 @@ static void test_metal_swapchain(void)
         sd.present_mode = LNV_GPU_PRESENT_IMMEDIATE;
         sd.debug_name = "metal-layer";
         LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
+        LNV_CHECK(explicit_layer.contentsScale == 2.0);
+        LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 144, 144));
+        LNV_CHECK(explicit_layer.contentsScale == 2.0);
         for (i = 0; i < 3; ++i) {
             mtl_draw_present_frame(f.dev, sc, 0.5f, 0.2f * (float)i, 0.8f);
         }
@@ -169,7 +206,102 @@ static void test_metal_swapchain(void)
     render_fx_destroy(&f, __LINE__);
 }
 
+typedef struct MtlOffThreadArgs_ {
+    void *view;
+    void *layer;
+    LnvResult dev_res;
+    LnvResult nsview_res;
+    LnvResult layer_res;
+    bool nsview_sc_null;
+    bool has_layer_hint;
+} MtlOffThreadArgs_;
+
+static void mtl_off_thread_fn_(void *user)
+{
+    MtlOffThreadArgs_ *a = (MtlOffThreadArgs_ *)user;
+    @autoreleasepool {
+        LnvContextDesc cd;
+        LnvContext *ctx = NULL;
+        LnvGpuDeviceDesc dd;
+        LnvGpuDevice *dev = NULL;
+        LnvGpuSwapchainDesc sd;
+        LnvGpuSwapchain *sc = NULL;
+        const char *err;
+        memset(&cd, 0, sizeof(cd));
+        cd.size = (uint32_t)sizeof(cd);
+        a->dev_res = lnv_context_create(&cd, &ctx);
+        if (a->dev_res != LNV_OK) return;
+        memset(&dd, 0, sizeof(dd));
+        dd.size = (uint32_t)sizeof(dd);
+        dd.backend = LNV_GPU_BACKEND_METAL;
+        dd.flags = LNV_GPU_DEVICE_DEBUG;
+        a->dev_res = lnv_gpu_device_create(ctx, &dd, &dev);
+        if (a->dev_res != LNV_OK) {
+            lnv_context_destroy(ctx);
+            return;
+        }
+        memset(&sd, 0, sizeof(sd));
+        sd.size = (uint32_t)sizeof(sd);
+        sd.surface.kind = LNV_NATIVE_SURFACE_COCOA;
+        sd.surface.window = a->view;
+        sd.width = 128;
+        sd.height = 128;
+        sd.format = LNV_GPU_FORMAT_BGRA8_UNORM;
+        sd.present_mode = LNV_GPU_PRESENT_FIFO;
+        a->nsview_res = lnv_gpu_swapchain_create(dev, &sd, &sc);
+        a->nsview_sc_null = (sc == NULL);
+        err = lnv_context_last_error(ctx);
+        a->has_layer_hint = (err != NULL && strstr(err, "surface.layer") != NULL);
+        if (sc != NULL) {
+            lnv_gpu_swapchain_destroy(sc);
+            sc = NULL;
+        }
+        /* Passing surface.layer directly is permitted off the main thread. */
+        sd.surface.layer = a->layer;
+        a->layer_res = lnv_gpu_swapchain_create(dev, &sd, &sc);
+        if (sc != NULL) {
+            lnv_gpu_swapchain_destroy(sc);
+            sc = NULL;
+        }
+        lnv_gpu_device_destroy(dev);
+        lnv_context_destroy(ctx);
+    }
+}
+
+static void test_metal_swapchain_off_main_thread(void)
+{
+    @autoreleasepool {
+        NSWindow *win = mtl_test_window(128, 128);
+        NSView *view;
+        CAMetalLayer *layer;
+        MtlOffThreadArgs_ args;
+        LnvThread *th = NULL;
+        LNV_REQUIRE(win != nil);
+        view = [win contentView];
+        LNV_REQUIRE(view != nil);
+        layer = [[CAMetalLayer alloc] init];
+        LNV_REQUIRE(layer != nil);
+
+        memset(&args, 0, sizeof(args));
+        args.view = view;
+        args.layer = layer;
+        LNV_REQUIRE(lnv_thread_create(NULL, mtl_off_thread_fn_, &args, "mtl-offmain", &th) == LNV_OK);
+        lnv_thread_join(th);
+
+        LNV_CHECK_OK(args.dev_res);
+        LNV_CHECK_EQ_INT(args.nsview_res, LNV_ERR_PRECONDITION);
+        LNV_CHECK(args.nsview_sc_null);
+        LNV_CHECK(args.has_layer_hint);
+        LNV_CHECK_OK(args.layer_res);
+
+        [win close];
+        LNV_TEST_RELEASE(layer);
+        LNV_TEST_RELEASE(win);
+    }
+}
+
 LNV_TEST_SUITE(gpu_metal) = {
     {"gpu.metal.swapchain", test_metal_swapchain},
+    {"gpu.metal.swapchain_off_main_thread", test_metal_swapchain_off_main_thread},
 };
 LNV_TEST_SUITE_COUNT(gpu_metal);
