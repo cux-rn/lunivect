@@ -3,6 +3,7 @@
 
 set(LNV_RENDER2D_SOURCES
     render2d.c
+    atlas.c
     canvas.c)
 list(TRANSFORM LNV_RENDER2D_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_RENDER2D_SOURCES ${LNV_RENDER2D_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)

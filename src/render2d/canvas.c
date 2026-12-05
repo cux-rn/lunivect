@@ -254,7 +254,7 @@ static bool r2d_fill_paint(LnvCanvas *c, const LnvPaint *paint, const LnvMat3 *l
     return true;
 }
 
-static void r2d_emit_item(LnvCanvas *c, const LnvR2dInstance_ *inst)
+static void r2d_emit_item_tex(LnvCanvas *c, const LnvR2dInstance_ *inst, uint64_t extra_tex_id)
 {
     LnvR2dDrawItem_ item;
     LnvResult res;
@@ -268,11 +268,16 @@ static void r2d_emit_item(LnvCanvas *c, const LnvR2dInstance_ *inst)
     item.scissor[2] = c->scissor[2];
     item.scissor[3] = c->scissor[3];
     item.clip_chunk = c->clip_chunk;
-    item.extra_tex_id = 0u;
+    item.extra_tex_id = extra_tex_id;
     res = lnv_r2d_push_item_(c->r2d, &item);
     if (res != LNV_OK) {
         lnv_r2d_canvas_fail_(c, res, "render2d: out of memory recording display list");
     }
+}
+
+static void r2d_emit_item(LnvCanvas *c, const LnvR2dInstance_ *inst)
+{
+    r2d_emit_item_tex(c, inst, 0u);
 }
 
 /* Intersect current scissor with a physical-pixel box [x0, x1) x [y0, y1). */
@@ -1184,4 +1189,303 @@ void lnv_canvas_draw_box_shadow(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii
     inst.meta[2] = (float)LNV_R2D_TEX_NONE;
 
     r2d_emit_item(c, &inst);
+}
+
+/* ---- Images, nine-patch and arbitrary textures (T2-R2D-01 PR 2, RFC-0007 §5) ----------------- */
+
+static void r2d_emit_textured_quad(LnvCanvas *c, LnvRect dst, float u0, float v0, float u1, float v1,
+                                   uint32_t kind, uint32_t tex_src, float layer, uint64_t extra_tex_id,
+                                   LnvColor8 tint, bool already_linear_source)
+{
+    LnvR2dInstance_ inst;
+    LnvMat3 mp = r2d_phys_transform(c);
+    bool snap = c->snapping && r2d_is_axis_aligned_positive(&c->transform);
+    float mx, my;
+
+    if (dst.w <= 0.0f || dst.h <= 0.0f) return;
+    memset(&inst, 0, sizeof(inst));
+
+    if (snap) {
+        float sx = mp.m[0], sy = mp.m[4];
+        float px0 = floorf(mp.m[6] + dst.x * sx + 0.5f);
+        float py0 = floorf(mp.m[7] + dst.y * sy + 0.5f);
+        float px1 = floorf(mp.m[6] + (dst.x + dst.w) * sx + 0.5f);
+        float py1 = floorf(mp.m[7] + (dst.y + dst.h) * sy + 0.5f);
+        float pw = px1 - px0;
+        float ph = py1 - py0;
+        if (pw <= 0.0f || ph <= 0.0f) return;
+        inst.xform_m[0] = 1.0f; inst.xform_m[1] = 0.0f;
+        inst.xform_m[2] = 0.0f; inst.xform_m[3] = 1.0f;
+        inst.xform_t_size[0] = 0.5f * (px0 + px1);
+        inst.xform_t_size[1] = 0.5f * (py0 + py1);
+        inst.xform_t_size[2] = pw * 0.5f;
+        inst.xform_t_size[3] = ph * 0.5f;
+        inst.quad[0] = 0.0f;
+        inst.quad[1] = 0.0f;
+        inst.quad[2] = pw * 0.5f + 1.5f;
+        inst.quad[3] = ph * 0.5f + 1.5f;
+        inst.paint1[2] = 1.0f;
+    } else {
+        float cx = dst.x + dst.w * 0.5f;
+        float cy = dst.y + dst.h * 0.5f;
+        float hx = dst.w * 0.5f;
+        float hy = dst.h * 0.5f;
+        LnvVec2 ctr_phys = lnv_mat3_transform_point(mp, lnv_vec2(cx, cy));
+        inst.xform_m[0] = mp.m[0]; inst.xform_m[1] = mp.m[1];
+        inst.xform_m[2] = mp.m[3]; inst.xform_m[3] = mp.m[4];
+        inst.xform_t_size[0] = ctr_phys.x;
+        inst.xform_t_size[1] = ctr_phys.y;
+        inst.xform_t_size[2] = hx;
+        inst.xform_t_size[3] = hy;
+        r2d_aa_margin(inst.xform_m, 1.5f, &mx, &my);
+        inst.quad[0] = 0.0f;
+        inst.quad[1] = 0.0f;
+        inst.quad[2] = hx + mx;
+        inst.quad[3] = hy + my;
+        inst.paint1[2] = r2d_is_axis_aligned_any(&c->transform) ? 1.0f : 0.0f;
+    }
+
+    inst.params[0] = u0;
+    inst.params[1] = v0;
+    inst.params[2] = u1;
+    inst.params[3] = v1;
+    inst.extra[1] = layer;
+    if (already_linear_source) {
+        /* Target and source texture are both linear: convert tint to linear so shader skips double decode. */
+        float a = ((float)tint.a / 255.0f) * c->opacity;
+        inst.paint0[0] = lnv_srgb_to_linear((float)tint.r / 255.0f) * a;
+        inst.paint0[1] = lnv_srgb_to_linear((float)tint.g / 255.0f) * a;
+        inst.paint0[2] = lnv_srgb_to_linear((float)tint.b / 255.0f) * a;
+        inst.paint0[3] = a;
+    } else {
+        r2d_premul_color(tint, c->opacity, inst.paint0);
+    }
+    inst.meta[0] = (float)kind;
+    inst.meta[1] = already_linear_source ? 1.0f : 0.0f;
+    inst.meta[2] = (float)tex_src;
+
+    r2d_emit_item_tex(c, &inst, extra_tex_id);
+}
+
+static void r2d_image_tex_params(const LnvRender2D *r, const LnvR2dImageRec_ *rec, LnvCanvasSampling sampling,
+                                 LnvRect sr, float *u0, float *v0, float *u1, float *v1,
+                                 uint32_t *out_tex_src, float *out_layer, uint64_t *out_extra_id)
+{
+    bool nearest = (sampling == LNV_CANVAS_SAMPLING_NEAREST);
+    if (rec->dedicated) {
+        float inv_w = 1.0f / (float)rec->width;
+        float inv_h = 1.0f / (float)rec->height;
+        *u0 = sr.x * inv_w;
+        *v0 = sr.y * inv_h;
+        *u1 = (sr.x + sr.w) * inv_w;
+        *v1 = (sr.y + sr.h) * inv_h;
+        *out_tex_src = nearest ? LNV_R2D_TEX_EXTRA_NEAREST : LNV_R2D_TEX_EXTRA_LIN;
+        *out_layer = 0.0f;
+        *out_extra_id = rec->dedicated_tex.id;
+    } else {
+        float inv_p = 1.0f / (float)r->atlas_page_size;
+        float bx = (float)rec->atlas_x + 1.0f;
+        float by = (float)rec->atlas_y + 1.0f;
+        *u0 = (bx + sr.x) * inv_p;
+        *v0 = (by + sr.y) * inv_p;
+        *u1 = (bx + sr.x + sr.w) * inv_p;
+        *v1 = (by + sr.y + sr.h) * inv_p;
+        if (rec->format == LNV_RENDER2D_IMAGE_A8) {
+            if (nearest) *out_tex_src = rec->array_idx == 0u ? LNV_R2D_TEX_A8_0_NEAREST : LNV_R2D_TEX_A8_1_NEAREST;
+            else         *out_tex_src = rec->array_idx == 0u ? LNV_R2D_TEX_A8_0_LIN : LNV_R2D_TEX_A8_1_LIN;
+        } else {
+            if (nearest) *out_tex_src = rec->array_idx == 0u ? LNV_R2D_TEX_RGBA_0_NEAREST : LNV_R2D_TEX_RGBA_1_NEAREST;
+            else         *out_tex_src = rec->array_idx == 0u ? LNV_R2D_TEX_RGBA_0_LIN : LNV_R2D_TEX_RGBA_1_LIN;
+        }
+        *out_layer = (float)rec->layer_idx;
+        *out_extra_id = 0u;
+    }
+}
+
+void lnv_canvas_draw_image(LnvCanvas *c, LnvRender2DImage image, const LnvRect *src, LnvRect dst,
+                           LnvColor8 tint, LnvCanvasSampling sampling)
+{
+    LnvR2dImageRec_ *rec;
+    LnvRect sr;
+    float u0, v0, u1, v1, layer;
+    uint32_t tex_src, kind;
+    uint64_t extra_id;
+
+    if (!r2d_usable(c)) return;
+    if (image.id == 0u) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_image: null image handle");
+        return;
+    }
+    rec = lnv_r2d_image_get_(c->r2d, image);
+    if (rec == NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_STALE_HANDLE, "lnv_canvas_draw_image: stale image handle");
+        return;
+    }
+    if (!r2d_finite_rect(dst)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_image: non-finite dst rect");
+        return;
+    }
+    if (sampling > LNV_CANVAS_SAMPLING_NEAREST) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_image: unknown sampling %u",
+                             (unsigned)sampling);
+        return;
+    }
+    if (src != NULL) {
+        if (!r2d_finite_rect(*src) || src->x < 0.0f || src->y < 0.0f || src->w < 0.0f || src->h < 0.0f ||
+            src->x + src->w > (float)rec->width + 1e-4f || src->y + src->h > (float)rec->height + 1e-4f) {
+            lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_image: src rect out of image bounds");
+            return;
+        }
+        sr = *src;
+    } else {
+        sr = lnv_rect(0.0f, 0.0f, (float)rec->width, (float)rec->height);
+    }
+    if (sr.w <= 0.0f || sr.h <= 0.0f || dst.w <= 0.0f || dst.h <= 0.0f) return;
+
+    rec->last_used_frame = c->r2d->gpu_frame_counter;
+    r2d_image_tex_params(c->r2d, rec, sampling, sr, &u0, &v0, &u1, &v1, &tex_src, &layer, &extra_id);
+    kind = (rec->format == LNV_RENDER2D_IMAGE_A8) ? LNV_R2D_KIND_IMAGE_A8 : LNV_R2D_KIND_IMAGE_RGBA;
+    r2d_emit_textured_quad(c, dst, u0, v0, u1, v1, kind, tex_src, layer, extra_id, tint, false);
+}
+
+void lnv_canvas_draw_nine_patch(LnvCanvas *c, LnvRender2DImage image, LnvInsets src_insets, LnvRect dst,
+                                LnvInsets dst_insets, LnvColor8 tint)
+{
+    LnvR2dImageRec_ *rec;
+    float iw, ih;
+    float sx[4], sy[4], dx[4], dy[4];
+    float dl, dr, dt, db;
+    uint32_t kind;
+    int col, row;
+
+    if (!r2d_usable(c)) return;
+    if (image.id == 0u) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_nine_patch: null image handle");
+        return;
+    }
+    rec = lnv_r2d_image_get_(c->r2d, image);
+    if (rec == NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_STALE_HANDLE, "lnv_canvas_draw_nine_patch: stale image handle");
+        return;
+    }
+    if (!r2d_finite_rect(dst) ||
+        !r2d_finite_f(src_insets.left) || !r2d_finite_f(src_insets.top) ||
+        !r2d_finite_f(src_insets.right) || !r2d_finite_f(src_insets.bottom) ||
+        !r2d_finite_f(dst_insets.left) || !r2d_finite_f(dst_insets.top) ||
+        !r2d_finite_f(dst_insets.right) || !r2d_finite_f(dst_insets.bottom)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_nine_patch: non-finite argument");
+        return;
+    }
+    iw = (float)rec->width;
+    ih = (float)rec->height;
+    if (src_insets.left < 0.0f || src_insets.top < 0.0f || src_insets.right < 0.0f || src_insets.bottom < 0.0f ||
+        src_insets.left + src_insets.right > iw + 1e-4f || src_insets.top + src_insets.bottom > ih + 1e-4f ||
+        dst_insets.left < 0.0f || dst_insets.top < 0.0f || dst_insets.right < 0.0f || dst_insets.bottom < 0.0f) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_nine_patch: invalid insets");
+        return;
+    }
+    if (dst.w <= 0.0f || dst.h <= 0.0f) return;
+
+    dl = dst_insets.left;
+    dr = dst_insets.right;
+    if (dl + dr > dst.w && dl + dr > 0.0f) {
+        float s = dst.w / (dl + dr);
+        dl *= s;
+        dr *= s;
+    }
+    dt = dst_insets.top;
+    db = dst_insets.bottom;
+    if (dt + db > dst.h && dt + db > 0.0f) {
+        float s = dst.h / (dt + db);
+        dt *= s;
+        db *= s;
+    }
+
+    sx[0] = 0.0f; sx[1] = src_insets.left; sx[2] = iw - src_insets.right; sx[3] = iw;
+    sy[0] = 0.0f; sy[1] = src_insets.top;  sy[2] = ih - src_insets.bottom; sy[3] = ih;
+    dx[0] = dst.x; dx[1] = dst.x + dl; dx[2] = dst.x + dst.w - dr; dx[3] = dst.x + dst.w;
+    dy[0] = dst.y; dy[1] = dst.y + dt; dy[2] = dst.y + dst.h - db; dy[3] = dst.y + dst.h;
+
+    rec->last_used_frame = c->r2d->gpu_frame_counter;
+    kind = (rec->format == LNV_RENDER2D_IMAGE_A8) ? LNV_R2D_KIND_IMAGE_A8 : LNV_R2D_KIND_IMAGE_RGBA;
+
+    for (row = 0; row < 3; ++row) {
+        float sh = sy[row + 1] - sy[row];
+        float dh = dy[row + 1] - dy[row];
+        if (sh <= 0.0f || dh <= 0.0f) continue;
+        for (col = 0; col < 3; ++col) {
+            float sw = sx[col + 1] - sx[col];
+            float dw = dx[col + 1] - dx[col];
+            float u0, v0, u1, v1, layer;
+            uint32_t tex_src;
+            uint64_t extra_id;
+            if (sw <= 0.0f || dw <= 0.0f) continue;
+            r2d_image_tex_params(c->r2d, rec, LNV_CANVAS_SAMPLING_LINEAR,
+                                 lnv_rect(sx[col], sy[row], sw, sh),
+                                 &u0, &v0, &u1, &v1, &tex_src, &layer, &extra_id);
+            r2d_emit_textured_quad(c, lnv_rect(dx[col], dy[row], dw, dh),
+                                   u0, v0, u1, v1, kind, tex_src, layer, extra_id, tint, false);
+            if (c->error != LNV_OK) return;
+        }
+    }
+}
+
+void lnv_canvas_draw_texture(LnvCanvas *c, LnvGpuTexture texture, const LnvRect *src, LnvRect dst,
+                             LnvColor8 tint, LnvCanvasSampling sampling)
+{
+    LnvGpuTextureDesc td;
+    LnvResult res;
+    LnvRect sr;
+    float inv_w, inv_h;
+    uint32_t tex_src;
+    bool already_linear;
+
+    if (!r2d_usable(c)) return;
+    if (texture.id == 0u) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_texture: null texture handle");
+        return;
+    }
+    res = lnv_gpu_texture_desc(c->r2d->device, texture, &td);
+    if (res != LNV_OK) {
+        lnv_r2d_canvas_fail_(c, res, "lnv_canvas_draw_texture: invalid or stale texture handle");
+        return;
+    }
+    if (td.dimension != LNV_GPU_TEXTURE_DIMENSION_2D || (td.usage & LNV_GPU_TEXTURE_SAMPLED) == 0u) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_texture: need 2D SAMPLED texture");
+        return;
+    }
+    if (!r2d_finite_rect(dst)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_texture: non-finite dst rect");
+        return;
+    }
+    if (sampling > LNV_CANVAS_SAMPLING_NEAREST) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_texture: unknown sampling %u",
+                             (unsigned)sampling);
+        return;
+    }
+    if (src != NULL) {
+        if (!r2d_finite_rect(*src) || src->x < 0.0f || src->y < 0.0f || src->w < 0.0f || src->h < 0.0f ||
+            src->x + src->w > (float)td.width + 1e-4f || src->y + src->h > (float)td.height + 1e-4f) {
+            lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_texture: src rect out of texture bounds");
+            return;
+        }
+        sr = *src;
+    } else {
+        sr = lnv_rect(0.0f, 0.0f, (float)td.width, (float)td.height);
+    }
+    if (sr.w <= 0.0f || sr.h <= 0.0f || dst.w <= 0.0f || dst.h <= 0.0f) return;
+
+    inv_w = 1.0f / (float)td.width;
+    inv_h = 1.0f / (float)td.height;
+    tex_src = (sampling == LNV_CANVAS_SAMPLING_NEAREST) ? LNV_R2D_TEX_EXTRA_NEAREST : LNV_R2D_TEX_EXTRA_LIN;
+    /* Hardware sampling of _SRGB or float textures already produces linear values when target is linear. */
+    already_linear = (c->target_format == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ||
+                      c->target_format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ||
+                      c->target_format == LNV_GPU_FORMAT_RGBA16_FLOAT) &&
+                     (td.format == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ||
+                      td.format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ||
+                      td.format == LNV_GPU_FORMAT_RGBA16_FLOAT);
+
+    r2d_emit_textured_quad(c, dst, sr.x * inv_w, sr.y * inv_h, (sr.x + sr.w) * inv_w, (sr.y + sr.h) * inv_h,
+                           LNV_R2D_KIND_IMAGE_RGBA, tex_src, 0.0f, texture.id, tint, already_linear);
 }

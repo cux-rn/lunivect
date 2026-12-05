@@ -96,9 +96,9 @@ VSOut vs_main(VSIn i, uint vid : SV_VertexID)
     o.paint1_meta = float4(i.paint1.xy, i.meta.x, i.meta.w);
     o.meta_tex = float4(i.meta.xyz, i.extra.y);
 
-    float u = (vid & 1u) != 0u ? i.params.z : i.params.x;
-    float v = (vid & 2u) != 0u ? i.params.w : i.params.y;
-    o.uv = float2(u, v);
+    float2 hs = max(i.xform_t_size.zw, float2(1e-5, 1e-5));
+    float2 t_uv = (local_pos / hs) * 0.5 + 0.5;
+    o.uv = lerp(i.params.xy, i.params.zw, t_uv);
     return o;
 }
 
@@ -576,13 +576,17 @@ float4 ps_main(VSOut i) : SV_Target
     else if (kind == KIND_IMAGE_RGBA)
     {
         cov = rrect_fill_cov(p, hs, float4(0.0, 0.0, 0.0, 0.0), axis_aligned, scale_xy, Jx, Jy);
-        float4 texel = sample_image_tex(tex_src, i.uv, i.meta_tex.w);
+        float2 uv_lo = min(i.params.xy, i.params.zw);
+        float2 uv_hi = max(i.params.xy, i.params.zw);
+        float4 texel = sample_image_tex(tex_src, clamp(i.uv, uv_lo, uv_hi), i.meta_tex.w);
         color = texel * i.paint0;
     }
     else // KIND_IMAGE_A8
     {
         cov = rrect_fill_cov(p, hs, float4(0.0, 0.0, 0.0, 0.0), axis_aligned, scale_xy, Jx, Jy);
-        float alpha = sample_image_tex(tex_src, i.uv, i.meta_tex.w).r;
+        float2 uv_lo = min(i.params.xy, i.params.zw);
+        float2 uv_hi = max(i.params.xy, i.params.zw);
+        float alpha = sample_image_tex(tex_src, clamp(i.uv, uv_lo, uv_hi), i.meta_tex.w).r;
         color = i.paint0 * alpha;
     }
 
@@ -595,6 +599,11 @@ float4 ps_main(VSOut i) : SV_Target
     if (out_premul.a <= 0.0 && out_premul.r <= 0.0 && out_premul.g <= 0.0 && out_premul.b <= 0.0)
     {
         discard;
+    }
+    if (kind == KIND_IMAGE_RGBA && mode_spread == 1)
+    {
+        // draw_texture whose source is already in linear target space: skip sRGB->linear decode.
+        return out_premul;
     }
     return encode_target_color(out_premul);
 }
