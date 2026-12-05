@@ -218,7 +218,7 @@ T2-POC-3、T2-AND-02（独立）
 
 #### T2-AND-02 Android 窗口 PoC（PoC-7 剩余部分）
 - **范围**：`poc/7-android/`、`docs/poc/results/`
-- **前置**：GameActivity 的下载需要负责人确认。
+- **前置**：GameActivity 的下载需要负责人确认。已批准（2026-12-05）：用 `androidx.games:games-activity:4.4.2`，通过 Gradle 依赖校验锁定 sha256；预编译库还是从源码编译由本 PoC 定（DECISIONS.md 2026-12-05）。
 - **交付**：GameActivity + Vulkan 交换链随 `INIT_WINDOW/TERM_WINDOW` 创建销毁；前后台切换 50 次；旋转屏幕；GameTextInput 中文输入。结论写入 `docs/poc/results/poc-7.md`。
 - **设备**：小米 14 Pro 真机（`tools/android/adb_run.py`）；模拟器结果仅作参考。
 - **依赖**：— · **尺寸**：M
@@ -227,7 +227,7 @@ T2-POC-3、T2-AND-02（独立）
 
 ## 5. 需要负责人的事
 
-1. 下载：文本栈四件（T2-DEP-01）；GameActivity（T2-AND-02）。
+1. 下载：文本栈四件（T2-DEP-01，已批准 2026-12-04）；GameActivity（T2-AND-02，已批准 2026-12-05，见 DECISIONS.md）。
 2. 设备：R2 级（Intel Iris Xe 或 AMD 780M）Windows 设备，用于性能预算的主要考核（`01-budget.md`，RK-04）；Mac 可选（Metal 以 CI 为准）。
 3. 体验验收：Gallery（Phase 2 DoD）。Phase 1 中 hello-quad 的体验验收并入这一项（DECISIONS.md 2026-12-04）。
 4. 可选：管理员权限下的 PresentMon/ETW 测量（KI-029）。

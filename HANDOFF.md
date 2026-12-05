@@ -4,6 +4,21 @@
 
 ---
 
+## 2026-12-05 · Claude · GameActivity 下载获批，T2-AND-02 解除阻塞
+
+状态：T2-AND-02 not started（不再 blocked）。
+
+### 做了什么
+- 负责人批准下载 `androidx.games:games-activity:4.4.2`。Claude 下载后核对：1 845 126 字节，sha256、sha1 都与 Google Maven 发布的值一致。哈希、内容和用法都记在 DECISIONS.md 2026-12-05。
+- 下载的 AAR 只用于核对，没有提交进仓库。PoC 用 Gradle 依赖引入，并在 `gradle/verification-metadata.xml` 里锁定 sha256。
+- TASKS.md、phase2-taskbook（T2-AND-02 的前置条件、§5）同步更新。
+
+### 注意
+- 这个 AAR 只有预编译静态库（NDK 23，`c++_shared`），没有源码。PoC 要验证它能否与 NDK r30 编译的代码一起链接，结论写进 `docs/poc/results/poc-7.md`，并给出产品用预编译库还是从 AGDK 源码编译的建议。
+- 中文输入（GameTextInput）一项需要有人在小米 14 Pro 上实际操作，请事先约好负责人。
+
+---
+
 ## 2026-12-05 · Neon · T2-MTL-01 PR 4：RFC-0006 Metal 嵌入接口与收尾（分支 `neon/T2-MTL-01-metal-embed`，PR #42）
 
 状态：`done (CI)`（PR #38、#40、#41 已合并；PR #42 已在 CI 12/12 通过，待 Claude 审查合并。**未在真机 Apple Silicon、Intel Mac、iOS 上测试**；Metal GPU 计时按 KI-038 不在 T2-MTL-01 实现）。

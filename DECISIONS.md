@@ -120,3 +120,10 @@
   - 嵌入模式与 Vulkan 嵌入一致：录制进宿主用 `lnv_gpu_metal_set_command_buffer` 交来的命令缓冲，Lunivect 不提交、不等待，由宿主报告帧完成；嵌入设备上不能创建交换链，要画到 drawable 就每帧导入它的纹理；
   - 有 `lnv_gpu_device_restore_metal`（与 D3D11 嵌入一致）；
   - Metal 的 GPU 计时不在 T2-MTL-01 里实现：CI 的半虚拟化设备没有计数器，我们也没有 Mac，写了也验证不了（KI-038）；以后的两个候选（Apple GPU 的 stage boundary 计数器；只给整帧时长的 `GPUStartTime`/`GPUEndTime`，需修订 RFC-0005）到 T2-BENCH-02 再定。
+- 2026-12-05 · 负责人：**批准下载 GameActivity**，用于 T2-AND-02（Android 窗口 PoC）。
+  - 制品：`androidx.games:games-activity:4.4.2`（当时的最新正式版），来源 Google Maven（`dl.google.com/android/maven2`），许可证 Apache-2.0；POM 没有列出其他依赖，GameTextInput 已包含在内。
+  - 核对：`games-activity-4.4.2.aar` 共 1 845 126 字节，sha256 `16069bb61a34e9cc7a4f6b4cef0ddb9e2f3f61fe781b282787f574f8880ba38e`，sha1 `22c432d92427c5ece24bf7a09cfcedeaf2751882`，Claude 下载后与 Maven 发布的 `.sha256`、`.sha1` 一致（2026-12-05）。
+  - 内容：只有预编译静态库（arm64-v8a、armeabi-v7a、x86、x86_64，prefab 的 `game-activity` 与 `game-activity_static` 两个模块）、头文件和 Java 的 `classes.jar`，**不含 C/C++ 源码**。prefab 的 `abi.json` 写明用 NDK 23 编译、`stl` 为 `c++_shared`，所以链接它的 APK 要带 `libc++_shared.so`。
+- 2026-12-05 · Claude（架构）：GameActivity 在 T2-AND-02 里的用法。
+  - PoC 用 Gradle 依赖引入，并用 Gradle 的依赖校验（`gradle/verification-metadata.xml`）把它锁定在上面的 sha256 上。不把 AAR 提交进仓库。
+  - 产品的 Android 平台后端是链接这个预编译库，还是从 AGDK 源码（同为 Apache-2.0）自己编译，由 PoC 的结论决定，写进 `docs/poc/results/poc-7.md`。需要考虑的因素：NDK 23 编译的 C++ 静态库与我们 NDK r30 编译的代码一起链接是否有问题、`c++_shared` 带来的体积，以及依赖是否可审计。
