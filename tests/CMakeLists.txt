@@ -140,6 +140,13 @@ if(TARGET Lunivect::GPU)
             unit/lnv_test_runner.c)
         target_include_directories(${target} PRIVATE unit)
         target_link_libraries(${target} PRIVATE ${library})
+        if(TARGET Lunivect::Render2D)
+            target_sources(${target} PRIVATE golden/golden_render2d.c)
+            target_compile_definitions(${target} PRIVATE LNV_GOLDEN_RENDER2D=1)
+            if(NOT library STREQUAL "Lunivect::Lunivect")
+                target_link_libraries(${target} PRIVATE Lunivect::Render2D)
+            endif()
+        endif()
         target_compile_definitions(${target} PRIVATE
             _CRT_SECURE_NO_WARNINGS
             LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"

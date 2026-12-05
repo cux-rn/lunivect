@@ -512,6 +512,53 @@ def suite_frames(prog, raw_dir, quick, pm):
              "metrics": metrics}]
 
 
+def suite_render2d(prog, raw_dir, quick, gradients=16):
+    frames, warmup = (20, 5) if quick else (300, 30)
+    out_csv = raw_dir / "bench-render2d.csv"
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    args = prog.args("--frames", str(frames), "--warmup", str(warmup),
+                     "--gradients", str(gradients), "--csv", str(out_csv))
+    res = subprocess.run(args, capture_output=True, text=True, timeout=180)
+    if res.returncode != 0 or not out_csv.exists():
+        raise BenchError(f"bench-render2d failed (exit {res.returncode}): {res.stdout[-300:]} {res.stderr[-300:]}")
+    with open(out_csv, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    if not rows:
+        raise BenchError("bench-render2d wrote no samples")
+    rec = [float(r["record_ms"]) for r in rows]
+    sub = [float(r["batch_submit_ms"]) for r in rows]
+    tot = [float(r["total_ms"]) for r in rows]
+    batches = int(rows[-1]["batches"])
+    instances = int(rows[-1]["instances"])
+    upload_bytes = int(rows[-1]["upload_bytes"])
+    allocs = sum(int(r["alloc_delta"]) for r in rows)
+    raw_rel = f"{raw_dir.name}/bench-render2d.csv"
+    metrics = [
+        {"name": "cpu_record_ms", "unit": "ms", "stats": stats(rec), "raw": raw_rel,
+         "source": "bench-render2d --csv: lnv_render2d_begin + 10,000 mixed UI primitives + 2,000 A8 glyph quads"},
+        {"name": "cpu_batch_submit_ms", "unit": "ms", "stats": stats(sub), "raw": raw_rel,
+         "source": "bench-render2d --csv: lnv_render2d_end (batching, instance upload, RHI command recording)"},
+        {"name": "cpu_total_ms", "unit": "ms", "stats": stats(tot), "raw": raw_rel,
+         "source": "bench-render2d --csv: begin -> end total CPU time (02-renderer2d.md §11 row 1)"},
+        {"name": "batches", "unit": "count", "value": batches, "source": "LnvRender2DStats::batches"},
+        {"name": "instances", "unit": "count", "value": instances, "source": "LnvRender2DStats::instances"},
+        {"name": "upload_bytes_per_frame", "unit": "bytes", "value": upload_bytes,
+         "source": "LnvRender2DStats::upload_bytes"},
+        {"name": "steady_state_heap_allocs", "unit": "count", "value": allocs,
+         "source": "LnvTrackingAllocator allocation delta across all measured frames"},
+        {"name": "gpu_time_ms", "not_measured": "CPU record+batch microbenchmark; GPU timing belongs to T2-BENCH-02"},
+    ]
+    return [{
+        "id": "B-R2D-UI",
+        "subject": {"program": "bench-render2d", "path": prog.path.name,
+                    "arguments": ["--frames", str(frames), "--warmup", str(warmup), "--gradients", str(gradients)]},
+        "method": (f"offscreen 2560x1440 RGBA8_UNORM target, 10 scissor sections x 50 UI cards "
+                   f"(10,000 mixed UI primitives + 2,000 A8 glyph quads, {gradients} distinct gradients), "
+                   f"{warmup} warm-up + {frames} measured frames"),
+        "metrics": metrics,
+    }]
+
+
 # ==== Report ====================================================================================
 
 def device_slug(env):
@@ -566,12 +613,14 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--build-dir", required=True, type=pathlib.Path)
     ap.add_argument("--out", required=True, type=pathlib.Path)
-    ap.add_argument("--suites", default="size,start,mem,frames", help="size,start,mem (with idle),frames")
+    ap.add_argument("--suites", default="size,start,mem,frames", help="size,start,mem (with idle),frames,render2d")
     ap.add_argument("--quick", action="store_true", help="short durations (self-test only)")
     ap.add_argument("--software", action="store_true", help="WARP/lavapipe instead of the hardware GPU")
     ap.add_argument("--presentmon", type=pathlib.Path)
     ap.add_argument("--hello-quad", type=pathlib.Path, help="override the program path (self-test)")
     ap.add_argument("--baseline", type=pathlib.Path, help="override the baseline path (self-test); 'none' to skip")
+    ap.add_argument("--bench-render2d", type=pathlib.Path, help="override bench-render2d path (self-test)")
+    ap.add_argument("--gradients", type=int, default=16, help="distinct gradients for render2d suite (default 16)")
     ap.add_argument("--keep-process-names", action="store_true",
                     help="report every background process by name (local investigation only; do not commit)")
     a = ap.parse_args(argv)
@@ -582,29 +631,50 @@ def main(argv=None):
         return 1
     build = a.build_dir.resolve()
     extra = ["--software"] if a.software else []
-    hq_path = a.hello_quad or build / "examples" / f"hello-quad{EXE}"
-    if not pathlib.Path(hq_path).exists():
-        print(f"bench: {hq_path} not found (build the examples)", file=sys.stderr)
-        return 1
-    hq = Program("hello-quad", pathlib.Path(hq_path), r"^hello-quad: .*\d+ frames", extra)
-    programs = [hq]
-    base_path = a.baseline if a.baseline is not None else build / "benchmarks" / f"baseline-d3d11{EXE}"
-    if str(base_path) != "none" and pathlib.Path(base_path).exists():
-        programs.append(Program("baseline-d3d11", pathlib.Path(base_path), r"^baseline: first frame presented", extra))
+    chosen = set(a.suites.split(","))
+    need_hq = bool(chosen & {"size", "start", "mem", "frames"})
+    programs = []
+    hq = None
+    if need_hq:
+        hq_path = a.hello_quad or build / "examples" / f"hello-quad{EXE}"
+        if not pathlib.Path(hq_path).exists():
+            print(f"bench: {hq_path} not found (build the examples)", file=sys.stderr)
+            return 1
+        hq = Program("hello-quad", pathlib.Path(hq_path), r"^hello-quad: .*\d+ frames", extra)
+        programs.append(hq)
+        base_path = a.baseline if a.baseline is not None else build / "benchmarks" / f"baseline-d3d11{EXE}"
+        if str(base_path) != "none" and pathlib.Path(base_path).exists():
+            programs.append(Program("baseline-d3d11", pathlib.Path(base_path), r"^baseline: first frame presented", extra))
+    r2d_prog = None
+    if "render2d" in chosen:
+        r2d_path = a.bench_render2d or build / "benchmarks" / f"bench-render2d{EXE}"
+        if not pathlib.Path(r2d_path).exists():
+            print(f"bench: {r2d_path} not found (build benchmarks)", file=sys.stderr)
+            return 1
+        r2d_prog = Program("bench-render2d", pathlib.Path(r2d_path), r"^bench-render2d:", extra)
     try:
         env = environment(build, psutil, a.keep_process_names)
-        env["run"] = {"backend": val("D3D11" if os.name == "nt" else "Vulkan", "the platform default of hello-quad (--backend not given)"),
-                      "rasterizer": val("software (WARP/lavapipe)" if a.software else "hardware", "--software flag"),
-                      "present_mode": val("FIFO", "LnvWindowDesc default"),
-                      "frames_in_flight": val(2, "LnvGpuDeviceDesc default"),
-                      "window": val("windowed, 640x480 DIP", "hello-quad and baseline defaults")}
+        if chosen == {"render2d"}:
+            env["run"] = {"backend": val("D3D11" if os.name == "nt" else ("Metal" if sys.platform == "darwin" else "Vulkan"),
+                                         "default backend of bench-render2d"),
+                          "rasterizer": val("software (WARP/lavapipe)" if a.software else "hardware", "--software flag"),
+                          "present_mode": nm("offscreen render target (no swapchain)"),
+                          "frames_in_flight": val(2, "LnvGpuDeviceDesc default"),
+                          "window": val("offscreen, 2560x1440 px (1440p)", "bench-render2d target")}
+            tag = "render2d"
+        else:
+            env["run"] = {"backend": val("D3D11" if os.name == "nt" else "Vulkan", "the platform default of hello-quad (--backend not given)"),
+                          "rasterizer": val("software (WARP/lavapipe)" if a.software else "hardware", "--software flag"),
+                          "present_mode": val("FIFO", "LnvWindowDesc default"),
+                          "frames_in_flight": val(2, "LnvGpuDeviceDesc default"),
+                          "window": val("windowed, 640x480 DIP", "hello-quad and baseline defaults")}
+            tag = "phase1"
         date = datetime.datetime.now(datetime.timezone.utc)
         commit = (env["build"]["commit"].get("value") or "nocommit")[:12]
-        base = f"{date:%Y-%m-%d}-phase1-{device_slug(env)}-{commit}"
+        base = f"{date:%Y-%m-%d}-{tag}-{device_slug(env)}-{commit}"
         out = a.out.resolve()
         raw_dir = out / base
         suites = []
-        chosen = set(a.suites.split(","))
         if "size" in chosen:
             suites += suite_size(programs, build)
         if "start" in chosen:
@@ -614,6 +684,8 @@ def main(argv=None):
         if "frames" in chosen:
             pm = a.presentmon if (a.presentmon and os.name == "nt") else None
             suites += suite_frames(hq, raw_dir, a.quick, pm)
+        if "render2d" in chosen:
+            suites += suite_render2d(r2d_prog, raw_dir, a.quick, gradients=a.gradients)
         report = {"schema_version": 1, "generator": {"tool": "tools/bench/bench.py", "arguments": list(argv or sys.argv[1:]),
                                                      "quick": a.quick},
                   "created_utc": f"{date:%Y-%m-%dT%H:%M:%SZ}", "environment": env, "suites": suites}

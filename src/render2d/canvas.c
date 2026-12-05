@@ -1342,7 +1342,7 @@ void lnv_canvas_draw_image(LnvCanvas *c, LnvRender2DImage image, const LnvRect *
     }
     if (sr.w <= 0.0f || sr.h <= 0.0f || dst.w <= 0.0f || dst.h <= 0.0f) return;
 
-    rec->last_used_frame = c->r2d->gpu_frame_counter;
+    rec->last_used_frame = lnv_gpu_current_frame(c->r2d->device);
     r2d_image_tex_params(c->r2d, rec, sampling, sr, &u0, &v0, &u1, &v1, &tex_src, &layer, &extra_id);
     kind = (rec->format == LNV_RENDER2D_IMAGE_A8) ? LNV_R2D_KIND_IMAGE_A8 : LNV_R2D_KIND_IMAGE_RGBA;
     r2d_emit_textured_quad(c, dst, u0, v0, u1, v1, kind, tex_src, layer, extra_id, tint, false);
@@ -1406,7 +1406,7 @@ void lnv_canvas_draw_nine_patch(LnvCanvas *c, LnvRender2DImage image, LnvInsets 
     dx[0] = dst.x; dx[1] = dst.x + dl; dx[2] = dst.x + dst.w - dr; dx[3] = dst.x + dst.w;
     dy[0] = dst.y; dy[1] = dst.y + dt; dy[2] = dst.y + dst.h - db; dy[3] = dst.y + dst.h;
 
-    rec->last_used_frame = c->r2d->gpu_frame_counter;
+    rec->last_used_frame = lnv_gpu_current_frame(c->r2d->device);
     kind = (rec->format == LNV_RENDER2D_IMAGE_A8) ? LNV_R2D_KIND_IMAGE_A8 : LNV_R2D_KIND_IMAGE_RGBA;
 
     for (row = 0; row < 3; ++row) {
