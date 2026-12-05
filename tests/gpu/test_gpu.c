@@ -1132,6 +1132,51 @@ static void test_host_completion(void)
     LNV_CHECK_EQ_U64(f.tb.premature_destroys + f.tb.use_after_free, 0);
 }
 
+/* RFC-0009: lnv_gpu_current_frame / lnv_gpu_completed_frame, for both completion models. */
+static void test_frame_queries(void)
+{
+    Fx f;
+    LNV_CHECK_EQ_U64(lnv_gpu_current_frame(NULL), 0);
+    LNV_CHECK_EQ_U64(lnv_gpu_completed_frame(NULL), 0);
+
+    /* Backend-reported completion: polled, never waited for. */
+    LNV_REQUIRE(fx_init_ex(&f, 2, false, 0, NULL));
+    LNV_CHECK_EQ_U64(lnv_gpu_current_frame(f.dev), 0);
+    LNV_CHECK_EQ_U64(lnv_gpu_completed_frame(f.dev), 0);
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    LNV_CHECK_EQ_U64(lnv_gpu_current_frame(f.dev), 1);
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_EQ_U64(lnv_gpu_current_frame(f.dev), 0);
+    LNV_CHECK_EQ_U64(lnv_gpu_completed_frame(f.dev), 0);   /* the GPU has not finished frame 1 */
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    LNV_CHECK_EQ_U64(lnv_gpu_current_frame(f.dev), 2);
+    tb_complete(&f.tb, 1);
+    LNV_CHECK_EQ_U64(lnv_gpu_completed_frame(f.dev), 1);   /* seen without waiting, inside a frame */
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    tb_complete(&f.tb, 2);
+    LNV_CHECK_EQ_U64(lnv_gpu_completed_frame(f.dev), 2);
+    fx_destroy(&f);
+
+    /* Host-reported completion: only what the host reported. */
+    LNV_REQUIRE(fx_init_ex(&f, 2, true, 0, NULL));
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_EQ_U64(lnv_gpu_completed_frame(f.dev), 0);
+    tb_complete(&f.tb, 1);
+    LNV_CHECK_EQ_U64(lnv_gpu_completed_frame(f.dev), 0);   /* finished, but not reported yet */
+    lnv_gpu_frame_completed(f.dev, 1);
+    LNV_CHECK_EQ_U64(lnv_gpu_completed_frame(f.dev), 1);
+
+    /* After a loss, every ended frame counts as completed. */
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_EQ_U64(lnv_gpu_completed_frame(f.dev), 1);
+    LNV_CHECK_OK(lnv_gpu_device_lost(f.dev));
+    LNV_CHECK_EQ_U64(lnv_gpu_completed_frame(f.dev), 2);
+    tb_complete(&f.tb, 2);
+    fx_destroy(&f);
+}
+
 static void test_upload_and_readback(void)
 {
     Fx f;
@@ -1926,6 +1971,7 @@ static void test_timing_steady_state_no_allocations(void)
 LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.deferred_destruction", test_deferred_destruction},
     {"gpu.frames.host_completion", test_host_completion},
+    {"gpu.frames.frame_queries", test_frame_queries},
     {"gpu.frames.upload_and_readback", test_upload_and_readback},
     {"gpu.frames.upload_ring_reuse", test_upload_ring_reuse_and_growth},
     {"gpu.frames.steady_state_no_alloc", test_steady_state_no_allocations},
