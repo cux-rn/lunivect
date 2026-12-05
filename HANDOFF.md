@@ -4,6 +4,31 @@
 
 ---
 
+## 2026-12-05 · Neon · T2-R2D-01 PR 2：图集打包、图片、九宫格与外部纹理（分支 `neon/T2-R2D-01-atlas-images`）
+
+状态：`in progress`（T2-R2D-01 PR 2/3；PR 1 #49 已合并。已在 Windows 本机 `win-msvc-debug` 59/59、`win-clang-debug` 4/4、`win-msvc-asan` 4/4 与 `check_repo.py` 通过，待 CI 13/13 与 Claude 审查；PR 3 将补齐多 DPI Golden 与 `02-renderer2d.md §11` CPU 基准并关闭 `T2-R2D-01`。未在 Android 实机与硬件 GPU 上单独测试）。
+
+### 做了什么
+- **响应 PR #49 审查意见**：
+  - 将 `lnv_render2d_create`、`lnv_render2d_begin` 及新增的 `lnv_render2d_image_create` 的结构尺寸检查由严格 `size != sizeof(...)` 改为 `LNV_DESC_HAS(...)`（API 约定 §2.1），并补充单测验证“大于当前版本尺寸接受、小于第一版尺寸报 `LNV_ERR_INVALID_ARGUMENT`”；
+  - 在 `include/lunivect/render2d.h` 的 `LNV_STROKE_CENTER` 注释中明确像素对齐开启时奇数物理宽度会整体向内偏移 0.5 物理像素。
+- **图集与图片子系统（RFC-0007 §五，`src/render2d/atlas.c`、`src/render2d/canvas.c`、`src/render2d/render2d.c`）**：
+  - 按需懒建 A8（`R8_UNORM`）与 RGBA8（`RGBA8_UNORM`）二维纹理数组图集（`atlas_max_arrays × atlas_layers`）；超过 `atlas_page_size / 2` 或带 `LNV_RENDER2D_IMAGE_DEDICATED` 自动分配独立 2D 纹理；
+  - Guillotine（BSSF + 短剩余轴切分 + 相邻空闲矩形合并 + 页空 O(1) 重置）区域打包，每个图集图片四周带 **1 像素边沿复制** 防双线性串色（支持局部 `image_update` 触边时自动同步刷新边沿）；
+  - `lnv_render2d_image_create` / `lnv_render2d_image_update` / `lnv_render2d_image_destroy`：支持在 GPU 帧外调用，CPU 像素（RGBA8 直通转预乘）暂存至下一次 `lnv_render2d_begin` 批量上传后立即释放（不保留持久 CPU 拷贝）；释放槽位延迟至 GPU 安全帧后回收复用（满时在帧外允许 `wait_idle` 回收），图集彻底满时返回 `LNV_ERR_LIMIT_EXCEEDED`；
+  - 设备丢失恢复：恢复时将已建图集页与独立图片清零为透明，已有句柄保持有效且绘制为透明，直至属主调用 `lnv_render2d_image_update` 重传；
+  - `lnv_canvas_draw_image`、`lnv_canvas_draw_nine_patch`、`lnv_canvas_draw_texture`：修正 `render2d.hlsl` 顶点着色器在 +1.5 px AA 扩展四边形上的 UV 映射与片元 UV 钳制，支持 `draw_texture` 在线性目标上采样 `_SRGB`/`RGBA16_FLOAT` 纹理时不二次解码；已重新生成 `src/render2d/shaders/generated/render2d.h` 与 `docs/api/reference/render2d.md` 并更新 `docs/status/feature-matrix.md`。
+- **新增测试（`tests/render2d/test_render2d.c`，源树 + 合并发行版双跑）**：
+  - `validate` 扩展前向兼容 `size` 验证；
+  - `images`：RGBA8 + A8 + 九宫格单批次合批、4× 拉伸双线性 0 串色、带自定义 `row_pitch` 局部触边更新刷新边沿、直通 Alpha 预乘、`pixels=NULL` 透明、`src` 子矩形裁剪、独立 RGBA8/A8 图、离屏 `RENDER_TARGET | SAMPLED` 的 `draw_texture`、失效句柄拒绝；
+  - `atlas_limits_recovery`：256×256×1 小图集装满 4 张 126×126 后第 5 张返回 `LNV_ERR_LIMIT_EXCEEDED`、绘制后销毁并重建验证 GPU 延迟回收复用、设备丢失后透明绘制 + 同句柄重传恢复、稳态 10 帧绘制图集与独立图零堆分配。
+
+### 下一步
+- 等待 CI 13/13（含 Linux 与 macOS Metal）与 Claude 审查合并 PR 2；
+- 随后推进 T2-R2D-01 PR 3：多 DPI（`1.0 / 1.25 / 1.5 / 2.0`）Golden 套件（D3D11 WARP / Vulkan lavapipe / Metal CI）与 `02-renderer2d.md §11` CPU 记录/合批基准，并关闭 `T2-R2D-01`。
+
+---
+
 ## 2026-12-05 · Neon · T2-R2D-01 PR 1：Render2D 核心、SDF 图元、渐变、盒阴影、像素对齐与批处理（分支 `neon/T2-R2D-01-primitives`）
 
 状态：`in progress`（T2-R2D-01 拆分为 3 个 PR；本 PR 1 完成核心引擎、uber-shader、全部 SDF 图元/渐变/阴影/单层解析裁剪/像素对齐/批处理/稳态零分配，已在 Windows 本机 `win-msvc-debug` 59/59 与 `win-clang-debug` 通过，`check_repo.py` 9/9 通过，待 CI 12/12 与 Claude 审查；PR 2 做图集/图片/九宫格/`draw_texture`，PR 3 做多 DPI Golden 与 §11 基准。未在 Android 实机与硬件 GPU 上单独测试）。

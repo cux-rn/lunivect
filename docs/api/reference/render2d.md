@@ -342,7 +342,7 @@ LNV_INLINE LnvPaint lnv_paint_solid(LnvColor8 color)
 
 ```c
 typedef uint32_t LnvStrokeAlign;     /* closed shapes: rects, rounded rects, ellipses */
-#define LNV_STROKE_CENTER 0u
+#define LNV_STROKE_CENTER 0u         /* with pixel snapping on, odd physical widths shift 0.5 px inward so both edges align */
 #define LNV_STROKE_INSIDE 1u         /* CSS borders */
 #define LNV_STROKE_OUTSIDE 2u
 
@@ -505,6 +505,135 @@ LNV_API void lnv_canvas_draw_box_shadow(LnvCanvas *canvas, LnvRect rect, LnvCorn
 Draw an outer CSS-style box shadow around `rect` (with `radii`); not drawn inside `rect`.
 @return void (errors recorded on canvas).
 @ownership Borrows `shadow` for the call.
+@thread owner thread
+@stability experimental
+
+### Images, nine-patch and textures
+
+#### `LnvRender2DImageFormat`
+
+```c
+typedef struct LnvRender2DImage { uint64_t id; } LnvRender2DImage;   /* generational handle; 0 = none */
+
+typedef uint32_t LnvRender2DImageFormat;
+```
+
+```c
+#define LNV_RENDER2D_IMAGE_RGBA8 0u    /* sRGB-encoded, straight alpha (what Lunivect::Image decodes to) */
+#define LNV_RENDER2D_IMAGE_A8 1u       /* coverage mask, drawn in the tint color (icons, masks) */
+```
+
+```c
+#define LNV_RENDER2D_IMAGE_DEDICATED 0x1u   /* own texture instead of an atlas page */
+```
+
+#### `LnvRender2DImageDesc`
+
+```c
+typedef struct LnvRender2DImageDesc {
+    uint32_t size;                   /* = sizeof(LnvRender2DImageDesc) */
+    uint32_t width, height;          /* 1..LNV_GPU_TEXTURE_SIZE_LIMIT */
+    LnvRender2DImageFormat format;
+    const void *pixels;              /* optional (NULL = transparent); copied before returning */
+    uint32_t row_pitch;              /* bytes; 0 = width * bytes per pixel */
+    uint32_t flags;                  /* LNV_RENDER2D_IMAGE_* */
+    const char *debug_name;          /* optional, copied */
+} LnvRender2DImageDesc;
+```
+
+#### `lnv_render2d_image_create`
+
+```c
+LNV_API LnvResult lnv_render2d_image_create(LnvRender2D *render2d, const LnvRender2DImageDesc *desc,
+                                            LnvRender2DImage *out_image);
+```
+
+Create an image. It goes into an atlas page when both sides are at most atlas_page_size / 2 and
+LNV_RENDER2D_IMAGE_DEDICATED is not set; otherwise it gets its own texture. Pixels are copied and
+uploaded at the next lnv_render2d_begin, so this may be called outside GPU frames.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (atlas full: all arrays and
+        layers in use), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
+@ownership Destroy with lnv_render2d_image_destroy (frees atlas space once the GPU is done).
+@thread owner thread
+@stability experimental
+
+#### `lnv_render2d_image_update`
+
+```c
+LNV_API LnvResult lnv_render2d_image_update(LnvRender2D *render2d, LnvRender2DImage image, uint32_t x, uint32_t y,
+                                            uint32_t width, uint32_t height, const void *pixels, uint32_t row_pitch);
+```
+
+Replace a pixel region of `image`. Pixels are copied and uploaded at the next lnv_render2d_begin.
+@param row_pitch Bytes between rows; 0 = width * bytes per pixel.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_DEVICE_LOST.
+@ownership Borrows `pixels` for the call.
+@thread owner thread
+@stability experimental
+
+#### `lnv_render2d_image_destroy`
+
+```c
+LNV_API void lnv_render2d_image_destroy(LnvRender2D *render2d, LnvRender2DImage image);
+```
+
+Destroy `image`, immediately invalidating the handle and releasing its atlas region or texture
+once the GPU finishes using it. Accepts null or stale handles.
+@ownership Releases the image handle owned by the caller.
+@thread owner thread
+@stability experimental
+
+#### `LnvCanvasSampling`
+
+```c
+typedef uint32_t LnvCanvasSampling;
+```
+
+```c
+#define LNV_CANVAS_SAMPLING_LINEAR 0u
+#define LNV_CANVAS_SAMPLING_NEAREST 1u
+```
+
+#### `lnv_canvas_draw_image`
+
+```c
+LNV_API void lnv_canvas_draw_image(LnvCanvas *canvas, LnvRender2DImage image, const LnvRect *src, LnvRect dst,
+                                   LnvColor8 tint, LnvCanvasSampling sampling);
+```
+
+Draw an image into `dst` (DIP). `src` is in image pixels (NULL = whole image). `tint` multiplies
+RGBA8 images (white = unchanged) and provides the color of A8 images.
+@return void (errors recorded on canvas).
+@ownership Borrows `src` for the call.
+@thread owner thread
+@stability experimental
+
+#### `lnv_canvas_draw_nine_patch`
+
+```c
+LNV_API void lnv_canvas_draw_nine_patch(LnvCanvas *canvas, LnvRender2DImage image, LnvInsets src_insets, LnvRect dst,
+                                        LnvInsets dst_insets, LnvColor8 tint);
+```
+
+Draw a nine-patch image: corners keep their size (`src_insets` in pixels -> `dst_insets` in DIP),
+edges stretch along one axis, and the center stretches along both.
+@return void (errors recorded on canvas).
+@ownership Value arguments.
+@thread owner thread
+@stability experimental
+
+#### `lnv_canvas_draw_texture`
+
+```c
+LNV_API void lnv_canvas_draw_texture(LnvCanvas *canvas, LnvGpuTexture texture, const LnvRect *src, LnvRect dst,
+                                     LnvColor8 tint, LnvCanvasSampling sampling);
+```
+
+Draw any 2D SAMPLED texture of the device (such as render-to-texture output). Contents are taken
+as encoded like the target (sRGB-encoded for UNORM targets).
+@return void (errors recorded on canvas).
+@ownership Borrows `src` and `texture` for the frame.
 @thread owner thread
 @stability experimental
 
