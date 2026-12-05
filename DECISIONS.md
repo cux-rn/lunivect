@@ -142,3 +142,11 @@
   - **自定义分词器**（决策 7）：不提供；Linux 上 SA 脚本按字素簇折行是已知限制。
   - 排版以 DIP 为单位，与 DPI 无关；光栅化按物理像素进行，提示方式由 Render2D 按内容缩放选择。
   - 彩色字形的光栅化模式在 PoC-T2 之后修订加入；macOS、Android 的系统字体随各自平台的任务。
+- 2026-12-05 · Claude（架构）：**正式 Android 平台后端从 AGDK 源码编译 GameActivity**，依据 PoC-7（T2-AND-02，PR #47，`docs/poc/results/poc-7.md` §6）。
+  - 做法：GameActivity 与 GameTextInput 的 C/C++ 和最小 Java 源码（AGDK，Apache-2.0，锁定 tag）按 `tools/deps` 流程入库，登记 `third_party/MANIFEST.json`；用 NDK r30 + `c++_static` 编译，与 `CMakePresets.json` 的 Android 预设一致。
+  - 理由（实测）：
+    - Google Maven 的 AAR 只有 NDK 23 预编译的静态库，强制要求 `c++_shared`；`libc++_shared.so` 占 Release 原生库的 82.8%（1.36 MiB 原始，455 KiB 压缩）；
+    - 预编译库无法用 ASan 插桩，而且依赖旧 libc++ 的兼容符号，以后升级 NDK 有断裂风险；
+    - 源码入库也满足依赖可审计的要求。
+  - 兼容路径：宿主应用已经自带 `c++_shared` 版 GameActivity 时，Lunivect 的 Android 适配层只依赖 GameActivity 的 C 接口，可以链接宿主提供的那份（PoC-7 验证过这条路）。
+  - 时间：正式 Android 平台后端属于 Phase 3–4（11-cross-platform），任务编号由 Phase 3 任务书定。下载 AGDK 源码时仍需负责人批准。PoC-7 §5 的四条输入法注意事项（UTF-16 索引、全量快照、退格双路径派发、`ime_insets`）是这个任务的输入。
