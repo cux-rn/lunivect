@@ -4,6 +4,41 @@
 
 ---
 
+## 2026-12-05 · Neon · T2-MTL-01 PR 3：Cocoa 交换链、macOS conformance 与 KI-039 隔离验证（分支 `neon/T2-MTL-01-metal-swapchain`，PR #41）
+
+状态：`in progress`（PR #40 已合并；PR #41 已在 macOS CI 通过 45/45 单元/Golden/合并测试与 3/3 conformance 测试，待 Claude 审查；嵌入接口 RFC-0006 将在 PR 4 实现）。
+
+### 做了什么
+- **PR #40 审查后续处理**：
+  - **KI-039 纯 Metal 隔离实验**（`tests/gpu/metal_probe.m` + `.github/workflows/ci.yml`）：在探测程序中加入与 Lunivect 完全无关的最小纯 Metal 纹理采样（2×2 `RGBA8` `Private` 源纹理经 blit 写入 `(200,100,50,255)`，最小 MSL 2.1 片段着色器采样到 16×16 渲染目标并回读），在 macOS CI 对同一份二进制做对照（CI run `47477412827`，job `145540062351`）：
+    - 仅开 `MTL_DEBUG_LAYER=1`：`[texsample] pixel=(200,100,50,255) expected=(200,100,50,255) ok=yes`；
+    - 加开 `MTL_SHADER_VALIDATION=1`：`[texsample] pixel=(0,0,0,0) expected=(200,100,50,255) ok=no`（打印了 `Metal API Validation Enabled` 与 `Metal GPU Validation Enabled`，零验证错误/警告）。
+    - **结论**：确认为 `Apple Paravirtual device` 半虚拟化驱动/平台问题，非 Lunivect 缺陷，已将实测证据登记到 `KNOWN_ISSUES.md`（KI-039）。
+  - **`lnv_mtl_poll_` 错误日志**（`src/gpu/metal/metal.m`）：新增 `lnv_mtl_note_cb_error_`，当命令缓冲处于 `MTLCommandBufferStatusError` 且不属于设备丢失错误码时，通过 `LNV_LOG_ERRORF` 记录 `NSError` 的错误码与描述，不再静默视为正常完成。
+  - **技术债登记**（`TECH_DEBT.md`）：登记 `TD-013`（每次 draw 重新绑定全部 uniform/纹理/采样器、无状态缓存）与 `TD-014`（运行时经 `newLibraryWithSource:` 编译 MSL、无离线 `.metallib`），均延后至 `T2-BENCH-02` 实测后再决定。
+  - 记注（本次不改）：`MTLCommandBufferErrorNotPermitted` 视为设备丢失的语义留到 iOS 平台任务重审（iOS 后台提交也会报该错误码）。
+- **Cocoa 交换链与帧节拍**（`src/gpu/metal/metal.m`、`src/gpu/CMakeLists.txt`、`tests/amalgamation/CMakeLists.txt`、`tools/amalgamate/amalgamate.py`）：
+  - 链接 `-framework QuartzCore -framework AppKit`（同步更新合并发行版测试）；
+  - 实现 `LNV_NATIVE_SURFACE_COCOA` 的 `swapchain_{create,destroy,resize,wait,acquire,present}`：支持宿主显式传入 `CAMetalLayer`（SDL3 `SDL_Metal_CreateView` 路径）与仅传 `NSView` 两种模式（后者在 view 无 `CAMetalLayer` 时自动创建并附加，销毁时拆回）；
+  - 校验 `CAMetalLayer` 支持的像素格式（`BGRA8_UNORM`、`BGRA8_UNORM_SRGB`、`RGBA16_FLOAT`），不支持的格式（如 `RGBA8_UNORM`）返回 `LNV_ERR_UNSUPPORTED`；
+  - 声明支持 `FIFO`、`MAILBOX`、`IMMEDIATE` 与 `tearing_supported = true`（`IMMEDIATE` 设 `displaySyncEnabled = NO`，`FIFO`/`MAILBOX` 设 `YES`；`maximumDrawableCount` 按 `frames_in_flight` 选 2 或 3）；
+  - `swapchain_wait` 在属主线程通过已呈现命令缓冲的环形槽位做在途 GPU 帧节拍（不注册完成回调 block，遵守 `timeout_ns` 语义，`caps.present_wait = false`）；
+  - 支持 `0×0` 最小化（`acquire` 返回 `BUSY`、`wait` 返回 `OK`）、`resize` 及设备丢失后的销毁与重建。
+- **交换链单元测试与 macOS conformance 启用**（`tests/gpu/test_metal.m`、`tests/gpu/gpu_main.c`、`tests/CMakeLists.txt`、`tests/conformance/platform/test_platform_sdl3.c`、`tests/app/test_app.c`、`examples/hello-quad/main.c`、`examples/CMakeLists.txt`、`.github/workflows/ci.yml`）：
+  - 新增 `gpu.metal.swapchain`（覆盖非 Cocoa surface / 不支持格式拒绝、仅 `NSView` 路径、4 帧呈现与 `swapchain_wait`、调整尺寸、`0×0` 最小化、设备丢失重建、宿主 `CAMetalLayer` + `IMMEDIATE` + `BGRA8_UNORM_SRGB`）；`lnv_gpu_tests` 与 `lnv_amal_gpu_tests` 均运行；
+  - `tests/CMakeLists.txt` 在 Metal 构建下打开 `LNV_TEST_PLATFORM_GPU`；`test_platform_sdl3.c`、`test_app.c`（含 `device_loss` 恢复断言）与 `hello-quad`（`--backend metal`）接入 Metal；
+  - `.github/workflows/ci.yml` 的 macOS 任务新增 `Platform and App conformance (macOS)` 步骤，运行 `ctest -L conformance`。
+- **验证结果**：
+  - macOS CI（`macos-clang-debug`，`MTL_DEBUG_LAYER=1`）：`lnv_metal_probe`（含 `MTL_SHADER_VALIDATION=1` 对照）、45/45 单元/Golden/合并测试（含 `gpu.metal` 与 `amal.gpu.metal`）、3/3 conformance 测试（`conformance.platform`、`conformance.app` 全部 8 项含 `device_loss`、`example.hello_quad` 双窗口 60 帧）全部通过；
+  - Windows 本机（`win-msvc-debug`）：55/55 通过；`tools/checks/check_repo.py`：9/9 通过；
+  - 未在真机 Apple Silicon / Intel Mac / iOS 上测试。
+
+### 下一步
+- 等待 Claude 审查 PR #41 并打标合并；
+- 合并后推进 T2-MTL-01 PR 4：按 RFC-0006 实现 `include/lunivect/gpu_metal.h` 与嵌入模式测试（`tests/gpu/test_metal.m`）。
+
+---
+
 ## 2026-12-05 · Neon · T2-MTL-01 PR 2：独立 Metal 后端核心渲染与 Golden（分支 `neon/T2-MTL-01-metal-core`，PR #40）
 
 状态：`in progress`（PR #40 独立核心渲染、合并发行版与 Golden 参考图均已在 macOS CI 通过，待 Claude 审查；交换链 PR 3 与嵌入接口 PR 4 随后展开）。

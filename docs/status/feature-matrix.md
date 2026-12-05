@@ -40,7 +40,7 @@
 | Platform | host 后端（嵌入）：包装宿主窗口，宿主推送事件，剪贴板/光标/输入法位置经回调交给宿主 | done（同上） | 1 |
 | Platform | SDL3 后端：窗口（创建/销毁/显示/尺寸/全屏/DPI/内容缩放）、事件转换（时间戳映射到 `lnv_time_now_ns`）、文本输入与组合、剪贴板文本、拖放、光标、文件对话框（异步）、显示器、系统主题、原生句柄 | done（PR #15，CI：`conformance.platform` 在 Windows 与 Linux 的 Xvfb（X11）、weston headless（Wayland）上通过，平台窗口上 D3D11/Vulkan 交换链呈现，Wayland 的剪贴板因无 seat 跳过；本机另核对 150% 缩放下 DIP/像素换算）。文件对话框只测了参数校验（交互式，KI-025）；真实输入法只经注入事件测试（PoC-3） | 1 |
 | Platform | 实时调整尺寸回调 `lnv_platform_set_live_resize_callback`（RFC-0003）：Windows 模态尺寸调整循环里由 SDL 的事件监视回调触发，回调内 poll 不再抽取、wait 不等待 | implemented（`conformance.platform.live_resize` 注入 SDL 的模态循环 expose；本机 Windows；**真实拖动只能人工验收**，KI-026） | 1 |
-| Platform | macOS（SDL3 + Metal 视图） | implemented (untested on macOS)：代码路径已写（`SDL_Metal_CreateView`），无 macOS 构建 | 2 |
+| Platform | macOS（SDL3 + Metal 视图） | done（PR #41，CI：`conformance.platform` 在 macOS `macos-26-arm64` 上通过，含 `SDL_Metal_CreateView`、Cocoa 窗口/DPI/剪贴板/事件/注入式实时调整尺寸与 Metal 交换链呈现；真机 Apple Silicon / Intel Mac 与真实拖拽缩放未测） | 2 |
 | Platform | Android（GameActivity） | not started | 2（PoC）/ 7 |
 | Platform | Win32 原生后端 | not started（视 PoC-3） | 1–3 |
 | GPU | RHI 公共层 T1-GPU-01：`gpu.h` Phase 1 子集、后端 SPI、句柄表、描述与录制校验、帧编号与完成跟踪（后端或宿主上报）、延迟销毁、帧环形上传、回读、交换链语义、设备丢失状态、调试名、泄漏报告、诊断计数器 | done (CI)（CPU 测试后端） | 1 |
@@ -48,7 +48,7 @@
 | GPU | D3D11 导入宿主设备（Embedded）与宿主管线状态保存/恢复 | done (CI)（`gpu.d3d11.embed_state`） | 1 |
 | GPU | D3D11：低功耗适配器选择、`IMMEDIATE`（tearing）与 `FIFO` 呈现模式 | implemented (untested)：测试只用了 `MAILBOX` 与默认适配器 | 1 |
 | GPU | D3D11 导入宿主纹理（`lnv_gpu_texture_import_d3d11`，RFC-0001） | done（PR #12，CI）：`gpu.d3d11.texture_import` 在 WARP 上把宿主纹理当渲染目标和采样源、核对像素与错误情况 | 1 |
-| GPU | 帧节拍等待 `lnv_gpu_swapchain_wait`（RFC-0003）：帧外等交换链名额，D3D11 用帧延迟可等待对象，Vulkan 用 `VK_KHR_present_wait`（设备没有时立即返回） | done（PR #16，CI：公共层规则 `gpu.frames`；`gpu.d3d11.swapchain`（WARP）与 `gpu.vulkan.swapchain`（lavapipe）每帧前等待；本机另在 RTX 4070 上开验证层） | 1 |
+| GPU | 帧节拍等待 `lnv_gpu_swapchain_wait`（RFC-0003）：帧外等交换链名额，D3D11 用帧延迟可等待对象，Vulkan 用 `VK_KHR_present_wait`（设备没有时立即返回），Metal 在属主线程按在途呈现命令缓冲节拍（`caps.present_wait = false`） | done（PR #16、#41，CI：公共层规则 `gpu.frames`；`gpu.d3d11.swapchain`（WARP）、`gpu.vulkan.swapchain`（lavapipe）与 `gpu.metal.swapchain`（macOS）每帧前等待；本机另在 RTX 4070 上开验证层） | 1 |
 | GPU | Vulkan 后端 T1-GPU-03：实例/设备创建（硬件优先，`SOFTWARE` 选 lavapipe）、VMA 内存、缓冲/纹理/采样器/SPIR-V 着色器/管线、动态渲染、每帧描述符池、按 mip 跟踪布局与批量屏障、上传与回读、每帧 fence、调试名、验证层与同步验证 | done（PR #8，CI）：Linux 与 Windows 上在 lavapipe 运行，Linux 普通构建开验证层（含同步验证）、sanitizer 构建不开；Golden 7 个场景与 D3D11 一致。本机另在 RTX 4070 上开验证层通过；Android 小米 14 Pro（Adreno 750）上离屏渲染测试与 Golden 通过（T1-AND-01，不开验证层，不在 CI） | 1 |
 | GPU | Vulkan 交换链：Win32 surface、MAILBOX/IMMEDIATE 不可用时退回 FIFO、`present_wait`、尺寸跟随 surface、最小化 | Win32：done（PR #8，CI：Windows 上的 lavapipe；本机另在 RTX 4070 上测试）；Xlib、Wayland、Android surface implemented (untested)，XCB not started（KI-021） | 1 |
 | GPU | Vulkan 嵌入：导入宿主设备、录制到宿主命令缓冲、宿主报告完成、导入宿主图像（`lnv_gpu_texture_import_vulkan`） | done（PR #8，CI：`gpu.vulkan.embed_vulkan`，Linux 上开验证层零消息） | 1 |
@@ -60,7 +60,8 @@
 | GPU | Golden 测试框架 T1-GPU-05：离屏渲染 → 回读 → 按 ±2/255、≤0.1% 规则比较 → 失败时输出实际图与差异图（CI 上传）；参考图按后端存放；更新脚本 | done（PR #5，CI：Windows 4 种配置在 WARP 上通过） | 1 |
 | GPU | 2D 纹理数组（RFC-0005）：`LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY`、按层初始上传/`texture_update`/`copy_texture_to_buffer`、`LNV_GPU_BINDING_TEXTURE_ARRAY`、设备丢失重建、`tools/shaderc` 反射 `Texture2DArray` | done（PR #34、#40，CI：Windows WARP/lavapipe、Linux lavapipe、macOS Metal；`gpu.validate`、`gpu.{d3d11,vulkan,metal}.texture_array` 与 `golden.{d3d11,vulkan,metal}.texture_array`；本机 RTX 4070 通过（Claude 复核）；Android 未测；`2D_ARRAY` 带 `RENDER_TARGET` 返回 `LNV_ERR_NOT_IMPLEMENTED`） | 2 |
 | GPU | GPU 计时与时间戳查询（RFC-0005）：`lnv_gpu_set_timing`、作用域标记、`lnv_gpu_frame_timing`、历史环形缓冲、空帧返回 0 ns、稳态零堆分配、D3D11（disjoint + timestamp）与 Vulkan（QueryPool，含嵌入模式）、设备丢失后重建 | done（PR #35，CI：Windows WARP/lavapipe、Linux lavapipe；公共层 `gpu.frames.timing` / `gpu.frames.timing_steady_state_no_alloc`、D3D11 `gpu.d3d11.timing`、Vulkan `gpu.vulkan.timing` 与嵌入模式 `gpu.vulkan.embed_vulkan`；本机 RTX 4070 通过（Claude 复核）；Android 与 Metal 未测） | 2 |
-| GPU | Metal 后端 T2-MTL-01（独立核心渲染）：Objective-C + MRC（ADR-0012）、设备创建（`SOFTWARE` 返回 `UNSUPPORTED`）、缓冲/纹理（含 2D 数组）/采样器/MSL 2.1 着色器/管线/渲染通道、上传与回读、调试名、每帧命令缓冲完成跟踪、`device_release`/`device_recreate` | done（PR #40，CI：macOS `macos-clang-debug` 在 `Apple Paravirtual device` 开 `MTL_DEBUG_LAYER=1` 通过 `gpu.metal.*`、`amal.gpu.metal.*` 与 8 个 `golden.metal.*` 场景，未开 `MTL_SHADER_VALIDATION=1` 见 KI-039；未在真机 Apple Silicon / Intel Mac / iOS 上测试）；交换链与嵌入接口（RFC-0006）in progress（后续 PR） | 2 |
+| GPU | Metal 后端 T2-MTL-01（独立核心渲染）：Objective-C + MRC（ADR-0012）、设备创建（`SOFTWARE` 返回 `UNSUPPORTED`）、缓冲/纹理（含 2D 数组）/采样器/MSL 2.1 着色器/管线/渲染通道、上传与回读、调试名、每帧命令缓冲完成跟踪、`device_release`/`device_recreate` | done（PR #40，CI：macOS `macos-clang-debug` 在 `Apple Paravirtual device` 开 `MTL_DEBUG_LAYER=1` 通过 `gpu.metal.*`、`amal.gpu.metal.*` 与 8 个 `golden.metal.*` 场景，未开 `MTL_SHADER_VALIDATION=1` 见 KI-039；未在真机 Apple Silicon / Intel Mac / iOS 上测试）；嵌入接口（RFC-0006）not started（后续 PR） | 2 |
+| GPU | Metal 交换链与帧节拍（`LNV_NATIVE_SURFACE_COCOA`）：`NSView` + 可选 `CAMetalLayer`（支持宿主传入或内部附加/拆卸）、`BGRA8_UNORM`/`BGRA8_UNORM_SRGB`/`RGBA16_FLOAT`、`FIFO`/`MAILBOX`/`IMMEDIATE`、`swapchain_wait` 属主线程在途呈现节拍、尺寸调整/0×0 最小化/设备丢失重建 | done（PR #41，CI：macOS `macos-clang-debug` 开 `MTL_DEBUG_LAYER=1` 通过 `gpu.metal.swapchain`、`amal.gpu.metal`、`conformance.platform`、`conformance.app` 与 `example.hello_quad`；未在真机 Apple Silicon / Intel Mac / iOS 上测试） | 2 |
 | GPU | Metal GPU 计时（RFC-0005） | not started（KI-038：T2-MTL-01 计时 SPI 留 NULL，所有 Metal 设备报告 `timestamp_queries = false`，无可用设备验证 `MTLCounterSampleBuffer`） | 2 |
 | GPU | D3D12 | not started（待定） | 6 |
 | Render2D | 全部 | not started | 2 |
@@ -70,15 +71,15 @@
 | UI | 高级控件（Studio 所需） | not started | 3 |
 | UI | 无障碍（Windows UIA） | not started | 4 |
 | Layout | 语言、编译器、LSP、二进制、热重载 | not started | 3 |
-| App | `lnv_app_*`/`lnv_window_*`（RFC-0003）：平台 + 一个 GPU 设备、每窗口交换链、09 §2 的单线程循环（帧外等名额 → 采样输入 → 逐窗口渲染）、`ON_DEMAND`/`CONTINUOUS` 与回调请求的动画帧、空闲时无超时睡眠、交换链跟随像素尺寸、回调中销毁窗口、关闭/退出的默认处理、任意线程 `lnv_app_quit`/`lnv_app_wake` | done（PR #16，CI：`app.args`；`conformance.app` 8 项在 Windows 与 Linux 的 Xvfb、weston 上通过；本机空闲 500 ms 只唤醒 1 次（退出）、0 帧） | 1 |
+| App | `lnv_app_*`/`lnv_window_*`（RFC-0003）：平台 + 一个 GPU 设备、每窗口交换链、09 §2 的单线程循环（帧外等名额 → 采样输入 → 逐窗口渲染）、`ON_DEMAND`/`CONTINUOUS` 与回调请求的动画帧、空闲时无超时睡眠、交换链跟随像素尺寸、回调中销毁窗口、关闭/退出的默认处理、任意线程 `lnv_app_quit`/`lnv_app_wake` | done（PR #16、#41，CI：`app.args`；`conformance.app` 8 项在 Windows、Linux 的 Xvfb/weston 与 macOS（Metal）上通过；本机 Windows 空闲 500 ms 只唤醒 1 次（退出）、0 帧） | 1 |
 | App | 实时调整尺寸时渲染（Windows 模态循环） | implemented（`conformance.app.live_resize` 注入事件；真实拖动人工验收，KI-026） | 1 |
-| App | 设备丢失自动恢复（RFC-0001）：`LNV_EVENT_GPU_DEVICE_LOST` → 恢复（驱动重置中每 250 ms 重试）→ `_RESTORED`；后端不能恢复时 run/poll 返回 `LNV_ERR_DEVICE_LOST` | done（PR #16、#29，CI：`conformance.app.device_loss`：D3D11/WARP 与 Linux 上的 Vulkan/lavapipe 都自动恢复并继续出帧） | 1 |
-| App | 帧统计（09 §10）：环形缓冲（默认 10 000 帧）、CSV 导出；等待结束、事件采样、录制、提交、present 返回、预测呈现时间 | done（PR #16，CI：`conformance.app.frame_stats`） | 1 |
+| App | 设备丢失自动恢复（RFC-0001）：`LNV_EVENT_GPU_DEVICE_LOST` → 恢复（驱动重置中每 250 ms 重试）→ `_RESTORED`；后端不能恢复时 run/poll 返回 `LNV_ERR_DEVICE_LOST` | done（PR #16、#29、#41，CI：`conformance.app.device_loss`：D3D11/WARP、Linux 上的 Vulkan/lavapipe 与 macOS 上的 Metal 都自动恢复并继续出帧） | 1 |
+| App | 帧统计（09 §10）：环形缓冲（默认 10 000 帧）、CSV 导出；等待结束、事件采样、录制、提交、present 返回、预测呈现时间 | done（PR #16、#41，CI：`conformance.app.frame_stats` 在 Windows、Linux 与 macOS 上通过） | 1 |
 | App | 帧统计中的 GPU 时间 `gpu_time_ns`（RFC-0005）：支持时间戳查询的设备上自动打开计时，在 `begin_frame` 后回填已完成帧的 `gpu_ns` 并导出 CSV `gpu_time_ns` 列 | done（PR #35，CI：`conformance.app.frame_stats` 在 Windows WARP 与 Linux Xvfb/weston（lavapipe）上通过；本机 RTX 4070 通过（Claude 复核）；Android 与 Metal 未测） | 2 |
 | App | 帧统计中的实际呈现时间、draw call/三角形/上传字节数 | not started（需要呈现统计与计数器接入） | 2 |
 | App | 预测呈现时间的平台来源（DXGI 呈现统计、CADisplayLink、Choreographer）与滑动中位数（09 §4） | not started：Phase 1 用帧开始时刻 + 主显示器刷新周期（KI-027） | 2 |
 | App | Android（GameActivity 后端） | not started：`lnv_app_create` 在没有窗口后端的平台返回 `LNV_ERR_UNSUPPORTED` | 2 |
-| 示例 | `examples/hello-quad`（App，1–4 个窗口，连续/按需切换）、`examples/embed-d3d11`（Win32 + D3D11 宿主，核对宿主管线状态不变）、`examples/embed-vulkan`（离屏 Vulkan 宿主，录制到宿主命令缓冲，核对像素，验证层零消息）；后两者不链接 Platform/App | done（PR #16，CI：`example.*` 在 Windows（WARP/lavapipe）与 Linux（lavapipe；`hello_quad` 在 Xvfb 与 weston 上）；本机另在 RTX 4070 上运行） | 1 |
+| 示例 | `examples/hello-quad`（App，1–4 个窗口，连续/按需切换）、`examples/embed-d3d11`（Win32 + D3D11 宿主，核对宿主管线状态不变）、`examples/embed-vulkan`（离屏 Vulkan 宿主，录制到宿主命令缓冲，核对像素，验证层零消息）；后两者不链接 Platform/App | done（PR #16、#41，CI：`example.*` 在 Windows（WARP/lavapipe）、Linux（lavapipe；`hello_quad` 在 Xvfb 与 weston 上）与 macOS（`hello_quad` 在 Metal 上双窗口 60 帧）；本机另在 RTX 4070 上运行） | 1 |
 | Animation | 基础 / 时间线 | not started | 2 / 4 |
 | Audio | 全部 | not started | 4 |
 | Media | 全部 | not started | 5 |
