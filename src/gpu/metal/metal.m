@@ -635,12 +635,11 @@ static LnvResult lnv_mtl_texture_create(void *self, const LnvGpuTextureDesc *des
         t->mips = desc->mip_levels;
         t->layers = desc->array_layers;
 
-        td = [[MTLTextureDescriptor alloc] init];
+        td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf
+                                                               width:(NSUInteger)desc->width
+                                                              height:(NSUInteger)desc->height
+                                                           mipmapped:NO];
         td.textureType = (desc->dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY) ? MTLTextureType2DArray : MTLTextureType2D;
-        td.pixelFormat = pf;
-        td.width = (NSUInteger)desc->width;
-        td.height = (NSUInteger)desc->height;
-        td.depth = 1u;
         td.mipmapLevelCount = (NSUInteger)desc->mip_levels;
         td.arrayLength = (desc->dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY) ? (NSUInteger)desc->array_layers : 1u;
         td.sampleCount = 1u;
@@ -650,7 +649,6 @@ static LnvResult lnv_mtl_texture_create(void *self, const LnvGpuTextureDesc *des
         if (usage == 0) usage = MTLTextureUsageShaderRead;
         td.usage = usage;
         t->texture = [d->device newTextureWithDescriptor:td];
-        [td release];
         if (t->texture == nil) {
             lnv_free(d->allocator, t, sizeof(LnvMtlTexture_), LNV_ALIGNOF(LnvMtlTexture_));
             return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: newTextureWithDescriptor failed");

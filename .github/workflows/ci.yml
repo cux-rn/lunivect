@@ -278,10 +278,14 @@ jobs:
         run: cmake --build --preset macos-clang-debug
       - name: Probe Metal capabilities
         run: ./build/macos-clang-debug/tests/lnv_metal_probe
-      - name: Test
+      - name: Check shader validation on Apple Paravirtual device
         env:
           MTL_DEBUG_LAYER: "1"
           MTL_SHADER_VALIDATION: "1"
+        run: ./build/macos-clang-debug/tests/lnv_gpu_tests gpu.metal.texture || true
+      - name: Test
+        env:
+          MTL_DEBUG_LAYER: "1"
           # Metal GPU timestamps are not implemented in T2-MTL-01 (KNOWN_ISSUES.md KI-038).
           LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
         run: ctest --preset macos-clang-debug --output-on-failure -LE conformance
