@@ -118,8 +118,37 @@ if(LNV_ENABLE_TEXT)
     # HarfBuzz: the single-file build harfbuzz.cc, with HarfBuzz's own OpenType font functions (no
     # FreeType, ICU or GLib integration). It needs neither exceptions nor RTTI nor the C++ runtime
     # (HarfBuzz checks this upstream), so C programs can link it without libstdc++.
+    # Slimming macros follow ADR-0005 decision 6 (PoC-T1): keep VAR, MT, METRICS, LEGACY, DRAW
+    # (needed for CFF), COLOR/PAINT (until PoC-T2), and GDEF ligature carets (no HB_NO_LAYOUT_UNUSED);
+    # disable AAT on non-Apple platforms only.
     add_library(lnv_harfbuzz STATIC harfbuzz/src/harfbuzz.cc)
     target_include_directories(lnv_harfbuzz SYSTEM PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/harfbuzz/src>)
+    target_compile_definitions(lnv_harfbuzz PRIVATE
+        HB_DISABLE_DEPRECATED
+        HB_NO_MATH
+        HB_NO_META
+        HB_NO_STYLE
+        HB_NO_VERTICAL
+        HB_NO_BUFFER_SERIALIZE
+        HB_NO_BUFFER_MESSAGE
+        HB_NO_BUFFER_VERIFY
+        HB_NO_OT_FONT_GLYPH_NAMES
+        HB_NO_NAME
+        HB_NO_OPEN
+        HB_NO_MMAP
+        HB_NO_GETENV
+        HB_NO_SETLOCALE
+        HB_NO_ERRNO
+        HB_NO_ATEXIT
+        HB_NO_FACE_COLLECT_UNICODES
+        HB_NO_LAYOUT_FEATURE_PARAMS
+        HB_NO_LAYOUT_COLLECT_GLYPHS
+        HB_NO_LAYOUT_RARELY_USED
+        HB_NO_OT_FETCH
+        HB_NO_BITMAP)
+    if(NOT APPLE)
+        target_compile_definitions(lnv_harfbuzz PRIVATE HB_NO_AAT)
+    endif()
     if(MSVC)
         target_compile_options(lnv_harfbuzz PRIVATE /bigobj /GR-)
     else()
@@ -153,6 +182,12 @@ if(LNV_ENABLE_TEXT)
         libunibreak/src/wordbreak.c)
     target_include_directories(lnv_unibreak SYSTEM PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libunibreak/src>)
     lnv_apply_third_party_defaults(lnv_unibreak)
+
+    # Lunivect::Text links these; a static Lunivect::Text needs them in the export set too.
+    install(TARGETS lnv_freetype lnv_harfbuzz lnv_sheenbidi lnv_unibreak EXPORT LunivectTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
 # ---- Wuffs: PNG and JPEG decoding (T1-IMG-01, ADR-0011) ------------------------------------------
