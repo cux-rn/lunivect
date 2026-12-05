@@ -1384,6 +1384,13 @@ static LnvResult lnv_mtl_end_frame(void *self, uint64_t frame)
     if (d->imported) {
         d->external_cb = nil;
         d->external_frame = 0;
+        /* In embedded mode the host reports completion via lnv_gpu_frame_completed rather than
+         * backend polling. The common layer's lnv_gpu_begin_frame(N) guarantees that frame
+         * (N - frames_in_flight) has already been reported complete before opening frame N
+         * (returning LNV_ERR_BUSY otherwise), so (frame - d->fif) is a safe lower bound for
+         * retiring our internal initial-data staging buffers. d->fif must match the common
+         * layer's frames_in_flight (both default to 2 and reject values above
+         * LNV_GPU_MAX_FRAMES_IN_FLIGHT). */
         if (frame > d->fif && frame - d->fif > d->completed) {
             d->completed = frame - d->fif;
         }
@@ -1911,6 +1918,8 @@ LnvResult lnv_gpu_metal_set_command_buffer(LnvGpuDevice *device, void *command_b
     }
     @autoreleasepool {
         id raw = (id)command_buffer;
+        id<MTLCommandBuffer> cb;
+        MTLCommandBufferStatus st;
         if (![raw conformsToProtocol:@protocol(MTLCommandBuffer)]) {
             return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
                                  "%s: command_buffer is not an id<MTLCommandBuffer>", fn);
@@ -1918,11 +1927,17 @@ LnvResult lnv_gpu_metal_set_command_buffer(LnvGpuDevice *device, void *command_b
         if (!device->in_frame) {
             return lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "%s: no open frame", fn);
         }
-        if ([(id<MTLCommandBuffer>)raw device] != d->device) {
+        cb = (id<MTLCommandBuffer>)raw;
+        if (cb.device != d->device) {
             return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
                                  "%s: command_buffer belongs to another Metal device", fn);
         }
-        d->external_cb = (id<MTLCommandBuffer>)raw;
+        st = cb.status;
+        if (st != MTLCommandBufferStatusNotEnqueued && st != MTLCommandBufferStatusEnqueued) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                                 "%s: command_buffer has already been committed (status %lu)", fn, (unsigned long)st);
+        }
+        d->external_cb = cb;
         d->external_frame = device->frame;
     }
     return LNV_OK;
