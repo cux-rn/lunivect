@@ -11,7 +11,7 @@
 
 /* ---- Error reporting ------------------------------------------------------------------------- */
 
-static void *r2d_alloc_zero(const LnvAllocator *alloc, size_t size, size_t align)
+void *lnv_r2d_alloc_zero_(const LnvAllocator *alloc, size_t size, size_t align)
 {
     void *p = lnv_alloc(alloc, size, align);
     if (p != NULL) memset(p, 0, size);
@@ -413,8 +413,9 @@ LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc,
 
     memset(&d, 0, sizeof(d));
     if (desc != NULL) {
-        if (desc->size != (uint32_t)sizeof(LnvRender2DDesc)) {
-            return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_create: desc->size mismatch");
+        if (!LNV_DESC_HAS(desc, LnvRender2DDesc, flags)) {
+            return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                    "lnv_render2d_create: desc->size %u is too small", (unsigned)desc->size);
         }
         d = *desc;
     }
@@ -455,7 +456,7 @@ LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc,
                                 (unsigned)caps.shader_format);
     }
 
-    r = (LnvRender2D *)r2d_alloc_zero(alloc, sizeof(LnvRender2D), LNV_R2D_ALIGNOF(LnvRender2D));
+    r = (LnvRender2D *)lnv_r2d_alloc_zero_(alloc, sizeof(LnvRender2D), LNV_R2D_ALIGNOF(LnvRender2D));
     if (r == NULL) return LNV_ERR_OUT_OF_MEMORY;
     lnv_context_object_created(ctx);
 
@@ -471,13 +472,19 @@ LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc,
     r->grad_capacity = grad_cap;
     lnv_arena_init(&r->frame_arena, alloc, 65536u, 0u);
 
+    res = lnv_r2d_atlas_init_(r);
+    if (res != LNV_OK) {
+        lnv_render2d_destroy(r);
+        return res;
+    }
+
     if (lnv_mul_overflow_size((size_t)grad_cap, sizeof(LnvR2dGradEntry_), &grad_bytes) ||
         lnv_mul_overflow_size((size_t)grad_cap, (size_t)(LNV_R2D_RAMP_WIDTH * 4u), &ramp_bytes)) {
         lnv_render2d_destroy(r);
         return LNV_ERR_OUT_OF_MEMORY;
     }
-    r->grad_entries = (LnvR2dGradEntry_ *)r2d_alloc_zero(alloc, grad_bytes, LNV_R2D_ALIGNOF(LnvR2dGradEntry_));
-    r->ramp_pixels = (uint8_t *)r2d_alloc_zero(alloc, ramp_bytes, 16u);
+    r->grad_entries = (LnvR2dGradEntry_ *)lnv_r2d_alloc_zero_(alloc, grad_bytes, LNV_R2D_ALIGNOF(LnvR2dGradEntry_));
+    r->ramp_pixels = (uint8_t *)lnv_r2d_alloc_zero_(alloc, ramp_bytes, 16u);
     if (r->grad_entries == NULL || r->ramp_pixels == NULL) {
         lnv_render2d_destroy(r);
         return LNV_ERR_OUT_OF_MEMORY;
@@ -547,7 +554,7 @@ LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc,
     if (res != LNV_OK) { lnv_render2d_destroy(r); return res; }
 
     /* Persistent zeroed ClipTable uniform buffer for clip-free passes. */
-    zero_clip = (uint8_t *)r2d_alloc_zero(alloc, LNV_R2D_CLIP_BUF_BYTES, 16u);
+    zero_clip = (uint8_t *)lnv_r2d_alloc_zero_(alloc, LNV_R2D_CLIP_BUF_BYTES, 16u);
     if (zero_clip == NULL) {
         lnv_render2d_destroy(r);
         return LNV_ERR_OUT_OF_MEMORY;
@@ -573,6 +580,7 @@ void lnv_render2d_destroy(LnvRender2D *r)
     if (r == NULL) return;
     alloc = r->alloc;
 
+    lnv_r2d_atlas_destroy_(r);
     for (fi = 0u; fi < LNV_R2D_TARGET_FMT_COUNT; ++fi) {
         for (bi = 0u; bi < LNV_R2D_BLEND_COUNT; ++bi) {
             if (r->pipelines[fi][bi].id != 0u) {
@@ -621,8 +629,9 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     if (r == NULL || target == NULL || out_canvas == NULL) {
         return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_begin: NULL argument");
     }
-    if (target->size != (uint32_t)sizeof(LnvRender2DTarget)) {
-        return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_begin: target->size mismatch");
+    if (!LNV_DESC_HAS(target, LnvRender2DTarget, time_ns)) {
+        return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_begin: target->size %u is too small",
+                             (unsigned)target->size);
     }
     if (r->canvas_open) {
         return lnv_r2d_fail_(r, LNV_ERR_PRECONDITION, "lnv_render2d_begin: a canvas is already open");
@@ -649,12 +658,28 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
                              "lnv_render2d_begin: target texture must be 2D RENDER_TARGET in RGBA8/BGRA8/RGBA16F");
     }
 
+    /* Advance GPU frame counter when upload ring resets or switches buffers, then reclaim retired atlas slots. */
+    if (r->gpu_frame_counter == 0u || probe.buffer.id != r->last_probe_buf_id ||
+        probe.offset <= r->last_probe_offset) {
+        r->gpu_frame_counter++;
+    }
+    r->last_probe_buf_id = probe.buffer.id;
+    r->last_probe_offset = probe.offset;
+    lnv_r2d_atlas_reclaim_retired_(r);
+
     /* Detect device loss recovery via generation change (RFC-0001, RFC-0007). */
     gen = lnv_gpu_device_generation(r->device);
     if (gen != r->device_gen) {
         r->device_gen = gen;
         r2d_clear_caches_on_recovery(r);
+        res = lnv_r2d_atlas_on_recovery_(r, gen);
+        if (res != LNV_OK) return res;
     }
+
+    /* Flush image uploads queued outside or inside GPU frames (RFC-0007 §5). */
+    r->pending_upload_bytes_for_pass = 0u;
+    res = lnv_r2d_atlas_flush_uploads_(r, &r->pending_upload_bytes_for_pass);
+    if (res != LNV_OK) return res;
 
     lnv_arena_reset(&r->frame_arena);
     r->item_count = 0u;
@@ -737,6 +762,9 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
     memset(&stats, 0, sizeof(stats));
     stats.instances = r->item_count;
     stats.gradients = r->pass_grad_used;
+    stats.upload_bytes = r->pending_upload_bytes_for_pass;
+    stats.atlas_layers_used[0] = r->atlases[LNV_R2D_ATLAS_FMT_A8].layers_used;
+    stats.atlas_layers_used[1] = r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].layers_used;
 
     if (r->dummy_dirty) {
         res = r2d_reinit_dummies_after_recovery(r);
@@ -926,14 +954,22 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
                     LnvGpuBindGroupEntry g1[8];
                     LnvGpuBindGroupDesc g1d;
                     LnvGpuTexture extra;
+                    LnvGpuTexture a8_0 = r->atlases[LNV_R2D_ATLAS_FMT_A8].array_count > 0u
+                                             ? r->atlases[LNV_R2D_ATLAS_FMT_A8].arrays[0].tex : r->dummy_a8_arr;
+                    LnvGpuTexture a8_1 = r->atlases[LNV_R2D_ATLAS_FMT_A8].array_count > 1u
+                                             ? r->atlases[LNV_R2D_ATLAS_FMT_A8].arrays[1].tex : r->dummy_a8_arr;
+                    LnvGpuTexture rgba_0 = r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].array_count > 0u
+                                               ? r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].arrays[0].tex : r->dummy_rgba_arr;
+                    LnvGpuTexture rgba_1 = r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].array_count > 1u
+                                               ? r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].arrays[1].tex : r->dummy_rgba_arr;
                     cur_extra_tex = head->extra_tex_id;
                     extra.id = cur_extra_tex != 0u ? cur_extra_tex : r->dummy_rgba_2d.id;
                     memset(g1, 0, sizeof(g1));
                     g1[0].binding = 0u; g1[0].texture = r->ramp_tex;
-                    g1[1].binding = 1u; g1[1].texture = r->dummy_a8_arr;
-                    g1[2].binding = 2u; g1[2].texture = r->dummy_a8_arr;
-                    g1[3].binding = 3u; g1[3].texture = r->dummy_rgba_arr;
-                    g1[4].binding = 4u; g1[4].texture = r->dummy_rgba_arr;
+                    g1[1].binding = 1u; g1[1].texture = a8_0;
+                    g1[2].binding = 2u; g1[2].texture = a8_1;
+                    g1[3].binding = 3u; g1[3].texture = rgba_0;
+                    g1[4].binding = 4u; g1[4].texture = rgba_1;
                     g1[5].binding = 5u; g1[5].texture = extra;
                     g1[6].binding = 6u; g1[6].sampler = r->smp_linear;
                     g1[7].binding = 7u; g1[7].sampler = r->smp_nearest;

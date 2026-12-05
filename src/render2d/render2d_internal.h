@@ -96,6 +96,67 @@ typedef struct LnvR2dGradEntry_ {
     bool occupied;
 } LnvR2dGradEntry_;
 
+/* ---- Atlas & Image management (T2-R2D-01 PR 2, RFC-0007 §5) ---------------------------------- */
+
+#define LNV_R2D_ATLAS_FMT_A8 0u
+#define LNV_R2D_ATLAS_FMT_RGBA8 1u
+#define LNV_R2D_MAX_IMAGES 65536u
+
+typedef struct LnvR2dFreeRect_ {
+    uint16_t x, y, w, h;
+} LnvR2dFreeRect_;
+
+typedef struct LnvR2dAtlasPage_ {
+    LnvR2dFreeRect_ *free_rects;
+    uint32_t free_count;
+    uint32_t free_cap;
+    uint32_t live_allocs;
+    bool initialized;
+} LnvR2dAtlasPage_;
+
+typedef struct LnvR2dAtlasArray_ {
+    LnvGpuTexture tex;
+    uint32_t layer_count;
+    LnvR2dAtlasPage_ *pages;
+} LnvR2dAtlasArray_;
+
+typedef struct LnvR2dAtlasPool_ {
+    LnvR2dAtlasArray_ arrays[2];
+    uint32_t array_count;
+    uint32_t layers_used;
+} LnvR2dAtlasPool_;
+
+typedef struct LnvR2dImageRec_ {
+    uint32_t width, height;
+    LnvRender2DImageFormat format;
+    bool dedicated;
+    LnvGpuTexture dedicated_tex;
+    uint8_t array_idx;
+    uint16_t layer_idx;
+    uint16_t atlas_x, atlas_y;   /* top-left of (w+2) x (h+2) slot including 1-px border */
+    uint64_t last_used_frame;
+    char debug_name[LNV_GPU_DEBUG_NAME_MAX];
+} LnvR2dImageRec_;
+
+typedef struct LnvR2dPendingUpload_ {
+    uint64_t image_id;
+    uint64_t queued_gen;
+    LnvGpuTexture tex;
+    uint32_t layer;
+    uint32_t dst_x, dst_y, width, height, row_pitch;
+    uint8_t *pixels;
+    size_t byte_size;
+} LnvR2dPendingUpload_;
+
+typedef struct LnvR2dPendingFree_ {
+    LnvRender2DImageFormat format;
+    uint8_t array_idx;
+    uint16_t layer_idx;
+    uint16_t x, y, w, h;
+    uint64_t used_frame;
+    uint64_t retire_frame;
+} LnvR2dPendingFree_;
+
 /* State stack entry kinds. */
 typedef uint32_t LnvR2dStackKind_;
 #define LNV_R2D_STACK_TRANSFORM       0u
@@ -189,6 +250,23 @@ struct LnvRender2D {
     uint32_t pass_grad_used;
     bool dummy_dirty;
 
+    /* GPU frame progress tracking for deferred atlas slot retirement */
+    uint64_t gpu_frame_counter;
+    uint64_t last_probe_buf_id;
+    uint64_t last_probe_offset;
+
+    /* Atlas pools (0 = A8, 1 = RGBA8), image handle table, deferred uploads & frees */
+    LnvR2dAtlasPool_ atlases[2];
+    LnvHandleTable images;
+    bool images_init;
+    LnvR2dPendingUpload_ *pending_uploads;
+    uint32_t pending_upload_count;
+    uint32_t pending_upload_cap;
+    LnvR2dPendingFree_ *pending_frees;
+    uint32_t pending_free_count;
+    uint32_t pending_free_cap;
+    uint64_t pending_upload_bytes_for_pass;
+
     /* Reusable display list & analytical clip buffers (grow-only for steady-state zero alloc) */
     LnvArena frame_arena;
     LnvR2dDrawItem_ *items;
@@ -206,11 +284,20 @@ struct LnvRender2D {
     LnvRender2DStats last_stats;
 };
 
-/* Internal helpers shared between render2d.c and canvas.c */
+/* Internal helpers shared between render2d.c, canvas.c and atlas.c */
+void *lnv_r2d_alloc_zero_(const LnvAllocator *alloc, size_t size, size_t align);
 LnvResult lnv_r2d_fail_(LnvRender2D *r, LnvResult err, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 void lnv_r2d_canvas_fail_(LnvCanvas *c, LnvResult err, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 LnvResult lnv_r2d_grad_acquire_(LnvRender2D *r, const LnvPaint *paint, uint32_t *out_row);
 LnvResult lnv_r2d_push_item_(LnvRender2D *r, const LnvR2dDrawItem_ *item);
 LnvResult lnv_r2d_push_clip_(LnvRender2D *r, const LnvR2dClipEntry_ *clip, uint32_t *out_chunk, uint32_t *out_index);
+
+/* Atlas & image lifecycle hooks called by render2d.c / canvas.c */
+LnvResult lnv_r2d_atlas_init_(LnvRender2D *r);
+void lnv_r2d_atlas_destroy_(LnvRender2D *r);
+void lnv_r2d_atlas_reclaim_retired_(LnvRender2D *r);
+LnvResult lnv_r2d_atlas_on_recovery_(LnvRender2D *r, uint64_t new_gen);
+LnvResult lnv_r2d_atlas_flush_uploads_(LnvRender2D *r, uint64_t *out_upload_bytes);
+LnvR2dImageRec_ *lnv_r2d_image_get_(LnvRender2D *r, LnvRender2DImage image);
 
 #endif /* LUNIVECT_RENDER2D_INTERNAL_H */

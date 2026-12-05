@@ -236,10 +236,19 @@ static void run_validate(LnvGpuBackend backend)
 
     if (!r2d_fx_init(&f, backend)) return;
 
-    /* Create validation */
+    /* Create validation (API §2.1: LNV_DESC_HAS accepts larger future structs, rejects smaller) */
     memset(&bad_desc, 0, sizeof(bad_desc));
     bad_desc.size = 4u;
     LNV_CHECK_EQ_INT(lnv_render2d_create(f.dev, &bad_desc, &tmp), LNV_ERR_INVALID_ARGUMENT);
+    {
+        LnvRender2DDesc future_desc;
+        LnvRender2D *future_r2d = NULL;
+        memset(&future_desc, 0, sizeof(future_desc));
+        future_desc.size = (uint32_t)sizeof(future_desc) + 64u;
+        LNV_CHECK_EQ_INT(lnv_render2d_create(f.dev, &future_desc, &future_r2d), LNV_OK);
+        LNV_CHECK(future_r2d != NULL);
+        lnv_render2d_destroy(future_r2d);
+    }
     bad_desc.size = (uint32_t)sizeof(bad_desc);
     bad_desc.flags = 1u;
     LNV_CHECK_EQ_INT(lnv_render2d_create(f.dev, &bad_desc, &tmp), LNV_ERR_INVALID_ARGUMENT);
@@ -250,13 +259,34 @@ static void run_validate(LnvGpuBackend backend)
     bad_desc.atlas_max_arrays = 3u;
     LNV_CHECK_EQ_INT(lnv_render2d_create(f.dev, &bad_desc, &tmp), LNV_ERR_INVALID_ARGUMENT);
 
+    /* Image desc forward-compatible size validation */
+    {
+        unsigned char px4[4] = {255u, 0u, 0u, 255u};
+        LnvRender2DImageDesc idesc;
+        LnvRender2DImage img = {0};
+        memset(&idesc, 0, sizeof(idesc));
+        idesc.size = 4u;
+        idesc.width = 1u;
+        idesc.height = 1u;
+        idesc.format = LNV_RENDER2D_IMAGE_RGBA8;
+        idesc.pixels = px4;
+        LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &img), LNV_ERR_INVALID_ARGUMENT);
+        idesc.size = (uint32_t)sizeof(idesc) + 32u;
+        LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &img), LNV_OK);
+        LNV_CHECK(img.id != 0u);
+        lnv_render2d_image_destroy(f.r2d, img);
+    }
+
     /* begin outside GPU frame -> PRECONDITION */
     t = r2d_target(&f, lnv_color8(10, 20, 30, 255), 1.0f);
     LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_ERR_PRECONDITION);
 
-    /* First render a known blue background */
+    /* First render a known blue background; also verify Target forward-compatible size */
     LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
     t = r2d_target(&f, lnv_color8(0, 0, 200, 255), 1.0f);
+    t.size = 4u;
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_ERR_INVALID_ARGUMENT);
+    t.size = (uint32_t)sizeof(t) + 32u;
     LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
     LNV_CHECK_NEAR(lnv_canvas_content_scale(c), 1.0f, 1e-6);
     LNV_CHECK_NEAR(lnv_canvas_size(c).x, (float)R2D_SZ, 1e-4);
@@ -639,7 +669,7 @@ static void run_batch_and_zero_alloc(LnvGpuBackend backend)
     LnvStroke st;
     LnvBoxShadow sh;
     LnvRender2DStats stats;
-    LnvAllocStats before, after;
+    LnvAllocStats before = {0}, after = {0};
     uint32_t frame, i;
 
     if (!r2d_fx_init_ex(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM, NULL, true)) return;
@@ -753,6 +783,413 @@ static void run_device_loss(LnvGpuBackend backend)
     r2d_fx_destroy(&f);
 }
 
+/* ---- 8. Atlas images, 1-px bleed border, partial update, 9-patch, draw_texture --------------- */
+
+static void fill_rgba(unsigned char *buf, uint32_t w, uint32_t h,
+                      unsigned char r, unsigned char g, unsigned char b, unsigned char a)
+{
+    uint32_t i, n = w * h;
+    for (i = 0u; i < n; ++i) {
+        buf[i * 4u + 0u] = r;
+        buf[i * 4u + 1u] = g;
+        buf[i * 4u + 2u] = b;
+        buf[i * 4u + 3u] = a;
+    }
+}
+
+static void run_images(LnvGpuBackend backend)
+{
+    R2dFx f;
+    LnvRender2DTarget t;
+    LnvCanvas *c = NULL;
+    LnvRender2DStats stats;
+    unsigned char px[R2D_SZ * R2D_SZ * 4u];
+    unsigned char red8[8u * 8u * 4u];
+    unsigned char blue8[8u * 8u * 4u];
+    unsigned char green8[8u * 8u * 4u];
+    unsigned char a8_mask[8u * 8u];
+    unsigned char nine9[9u * 9u * 4u];
+    unsigned char ded16[16u * 16u * 4u];
+    LnvRender2DImage img_red = {0}, img_blue = {0}, img_a8 = {0}, img_nine = {0}, img_ded = {0};
+    LnvRender2DImageDesc idesc;
+    uint32_t x, y;
+
+    if (!r2d_fx_init(&f, backend)) return;
+
+    fill_rgba(red8, 8u, 8u, 255u, 0u, 0u, 255u);
+    fill_rgba(blue8, 8u, 8u, 0u, 0u, 255u, 255u);
+    fill_rgba(green8, 8u, 8u, 0u, 255u, 0u, 255u);
+    for (y = 0u; y < 8u; ++y) {
+        for (x = 0u; x < 8u; ++x) {
+            a8_mask[y * 8u + x] = (x < 4u) ? 255u : 0u;
+        }
+    }
+    /* 9x9 nine-patch: 3px red corners, 3px green edges, 3px blue center */
+    for (y = 0u; y < 9u; ++y) {
+        for (x = 0u; x < 9u; ++x) {
+            int cx = (x < 3u || x >= 6u);
+            int cy = (y < 3u || y >= 6u);
+            unsigned char *p = &nine9[(y * 9u + x) * 4u];
+            if (cx && cy) {
+                p[0] = 255u; p[1] = 0u; p[2] = 0u; p[3] = 255u;
+            } else if (cx || cy) {
+                p[0] = 0u; p[1] = 255u; p[2] = 0u; p[3] = 255u;
+            } else {
+                p[0] = 0u; p[1] = 0u; p[2] = 255u; p[3] = 255u;
+            }
+        }
+    }
+    fill_rgba(ded16, 16u, 16u, 240u, 200u, 20u, 255u);
+
+    /* Create atlas images outside GPU frame (deferred upload flushed in render2d_begin) */
+    memset(&idesc, 0, sizeof(idesc));
+    idesc.size = (uint32_t)sizeof(idesc);
+    idesc.width = 8u;
+    idesc.height = 8u;
+    idesc.format = LNV_RENDER2D_IMAGE_RGBA8;
+    idesc.pixels = red8;
+    idesc.debug_name = "red8";
+    LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &img_red), LNV_OK);
+
+    idesc.pixels = blue8;
+    idesc.debug_name = "blue8";
+    LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &img_blue), LNV_OK);
+
+    idesc.format = LNV_RENDER2D_IMAGE_A8;
+    idesc.pixels = a8_mask;
+    idesc.debug_name = "a8_mask";
+    LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &img_a8), LNV_OK);
+
+    idesc.width = 9u;
+    idesc.height = 9u;
+    idesc.format = LNV_RENDER2D_IMAGE_RGBA8;
+    idesc.pixels = nine9;
+    idesc.debug_name = "nine9";
+    LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &img_nine), LNV_OK);
+
+    idesc.width = 16u;
+    idesc.height = 16u;
+    idesc.flags = LNV_RENDER2D_IMAGE_DEDICATED;
+    idesc.pixels = ded16;
+    idesc.debug_name = "ded16";
+    LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &img_ded), LNV_OK);
+
+    /* Frame 1: RGBA8 + A8 + nine-patch must all merge into 1 batch; 1-px border prevents bleed */
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+    t = r2d_target(&f, lnv_color8(20, 20, 20, 255), 1.0f);
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    /* Stretch 8x8 red and blue to 32x32 with bilinear filtering */
+    lnv_canvas_draw_image(c, img_red, NULL, lnv_rect(4, 4, 32, 32),
+                          lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+    lnv_canvas_draw_image(c, img_blue, NULL, lnv_rect(40, 4, 32, 32),
+                          lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+    /* A8 mask tinted green: left half green, right half background */
+    lnv_canvas_draw_image(c, img_a8, NULL, lnv_rect(80, 4, 32, 32),
+                          lnv_color8(0, 255, 0, 255), LNV_CANVAS_SAMPLING_NEAREST);
+    /* Nine-patch: 3px corners/edges around 54x54 blue interior */
+    {
+        LnvInsets ins = {3.0f, 3.0f, 3.0f, 3.0f};
+        lnv_canvas_draw_nine_patch(c, img_nine, ins, lnv_rect(4, 44, 60, 60), ins,
+                                   lnv_color8(255, 255, 255, 255));
+    }
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+
+    lnv_render2d_stats(f.r2d, &stats);
+    LNV_CHECK_EQ_INT(stats.batches, 1u);
+    LNV_CHECK(stats.atlas_layers_used[0] >= 1u);
+    LNV_CHECK(stats.atlas_layers_used[1] >= 1u);
+    LNV_CHECK(stats.upload_bytes > 0u);
+
+    if (r2d_readback(&f, px)) {
+        /* Stretched red edges: zero blue bleed from neighbor slot */
+        CHECK_PX_TOL(px, 5, 20, 255, 0, 0, 255, 2);
+        CHECK_PX_TOL(px, 34, 20, 255, 0, 0, 255, 2);
+        /* Stretched blue edges: zero red bleed */
+        CHECK_PX_TOL(px, 41, 20, 0, 0, 255, 255, 2);
+        CHECK_PX_TOL(px, 70, 20, 0, 0, 255, 255, 2);
+        /* A8 mask left=green, right=bg(20,20,20) */
+        CHECK_PX_TOL(px, 88, 20, 0, 255, 0, 255, 2);
+        CHECK_PX_TOL(px, 104, 20, 20, 20, 20, 255, 2);
+        /* Nine-patch corners (red), edges (green), center (blue) */
+        CHECK_PX_TOL(px, 5, 45, 255, 0, 0, 255, 2);
+        CHECK_PX_TOL(px, 62, 102, 255, 0, 0, 255, 2);
+        CHECK_PX_TOL(px, 34, 45, 0, 255, 0, 255, 2);
+        CHECK_PX_TOL(px, 5, 74, 0, 255, 0, 255, 2);
+        CHECK_PX_TOL(px, 34, 74, 0, 0, 255, 255, 2);
+    }
+
+    /* Frame 2: partial sub-rect update touching edge of img_red (with custom row_pitch)
+     * + straight-alpha RGBA8 premul + NULL-pixel transparent + dedicated RGBA8 & A8 + src crop + draw_texture */
+    {
+        unsigned char sub_padded[8u * 24u]; /* 4px wide = 16B, padded row_pitch = 24B */
+        unsigned char semi4[4u * 4u * 4u];
+        unsigned char a8_ded_px[8u * 8u];
+        LnvRender2DImage img_semi = {0}, img_null = {0}, img_a8_ded = {0};
+        LnvRender2DImageDesc ed;
+        LnvGpuTextureDesc otd;
+        LnvGpuTexture off_tex = {0};
+        LnvRender2DTarget off_t;
+        LnvPaint magenta = lnv_paint_solid(lnv_color8(240, 20, 220, 255));
+        LnvRect src_right = lnv_rect(4.0f, 0.0f, 4.0f, 8.0f);
+
+        memset(sub_padded, 0xCC, sizeof(sub_padded));
+        for (y = 0u; y < 8u; ++y) {
+            fill_rgba(sub_padded + y * 24u, 4u, 1u, 0u, 255u, 0u, 255u);
+        }
+        LNV_CHECK_EQ_INT(lnv_render2d_image_update(f.r2d, img_red, 0u, 0u, 4u, 8u, sub_padded, 24u), LNV_OK);
+
+        fill_rgba(semi4, 4u, 4u, 255u, 100u, 0u, 128u);
+        memset(&ed, 0, sizeof(ed));
+        ed.size = (uint32_t)sizeof(ed);
+        ed.width = 4u;
+        ed.height = 4u;
+        ed.format = LNV_RENDER2D_IMAGE_RGBA8;
+        ed.pixels = semi4;
+        LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &ed, &img_semi), LNV_OK);
+
+        /* NULL pixels -> transparent */
+        ed.pixels = NULL;
+        LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &ed, &img_null), LNV_OK);
+
+        /* Dedicated A8 image */
+        memset(a8_ded_px, 255, sizeof(a8_ded_px));
+        ed.width = 8u;
+        ed.height = 8u;
+        ed.format = LNV_RENDER2D_IMAGE_A8;
+        ed.flags = LNV_RENDER2D_IMAGE_DEDICATED;
+        ed.pixels = a8_ded_px;
+        LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &ed, &img_a8_ded), LNV_OK);
+
+        memset(&otd, 0, sizeof(otd));
+        otd.size = (uint32_t)sizeof(otd);
+        otd.width = 32u;
+        otd.height = 32u;
+        otd.mip_levels = 1u;
+        otd.sample_count = 1u;
+        otd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        otd.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED;
+        otd.debug_name = "r2d_offscreen";
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_create(f.dev, &otd, NULL, &off_tex), LNV_OK);
+
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        /* Render magenta into offscreen texture */
+        memset(&off_t, 0, sizeof(off_t));
+        off_t.size = (uint32_t)sizeof(off_t);
+        off_t.texture = off_tex;
+        off_t.load = LNV_GPU_LOAD_CLEAR;
+        off_t.clear_color = lnv_color8(0, 0, 0, 255);
+        off_t.content_scale = 1.0f;
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &off_t, &c), LNV_OK);
+        lnv_canvas_fill_rect(c, lnv_rect(0, 0, 32, 32), &magenta);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+
+        /* Draw updated img_red, dedicated img_ded, offscreen texture, straight-alpha, NULL, src-crop, A8 ded */
+        t = r2d_target(&f, lnv_color8(0, 0, 200, 255), 1.0f);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_image(c, img_red, NULL, lnv_rect(4, 4, 32, 32),
+                              lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+        lnv_canvas_draw_image(c, img_ded, NULL, lnv_rect(44, 4, 32, 32),
+                              lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+        lnv_canvas_draw_texture(c, off_tex, NULL, lnv_rect(84, 4, 32, 32),
+                                lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+        /* Straight-alpha (255,100,0,128) over blue (0,0,200,255) -> ~(128,50,100,255) */
+        lnv_canvas_draw_image(c, img_semi, NULL, lnv_rect(4, 44, 24, 24),
+                              lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+        /* NULL-pixel image stays transparent over blue (0,0,200,255) */
+        lnv_canvas_draw_image(c, img_null, NULL, lnv_rect(36, 44, 24, 24),
+                              lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+        /* src sub-rect = right half of img_red (pure red) */
+        lnv_canvas_draw_image(c, img_red, &src_right, lnv_rect(68, 44, 24, 24),
+                              lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+        /* Dedicated A8 tinted cyan */
+        lnv_canvas_draw_image(c, img_a8_ded, NULL, lnv_rect(98, 44, 24, 24),
+                              lnv_color8(0, 220, 220, 255), LNV_CANVAS_SAMPLING_NEAREST);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+
+        if (r2d_readback(&f, px)) {
+            /* Left edge of img_red is now green (border refreshed), right half stays red */
+            CHECK_PX_TOL(px, 5, 20, 0, 255, 0, 255, 2);
+            CHECK_PX_TOL(px, 34, 20, 255, 0, 0, 255, 2);
+            /* Dedicated image yellow */
+            CHECK_PX_TOL(px, 60, 20, 240, 200, 20, 255, 2);
+            /* Offscreen texture magenta */
+            CHECK_PX_TOL(px, 100, 20, 240, 20, 220, 255, 2);
+            /* Straight-alpha premul over (0,0,200): r~128, g~50, b~100 */
+            CHECK_PX_TOL(px, 16, 56, 128, 50, 100, 255, 4);
+            /* NULL-pixel image transparent -> background blue */
+            CHECK_PX_TOL(px, 48, 56, 0, 0, 200, 255, 2);
+            /* src sub-rect crop of right half of img_red -> pure red */
+            CHECK_PX_TOL(px, 80, 56, 255, 0, 0, 255, 2);
+            /* Dedicated A8 tinted cyan */
+            CHECK_PX_TOL(px, 110, 56, 0, 220, 220, 255, 2);
+        }
+
+        LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(f.dev), LNV_OK);
+        lnv_render2d_image_destroy(f.r2d, img_semi);
+        lnv_render2d_image_destroy(f.r2d, img_null);
+        lnv_render2d_image_destroy(f.r2d, img_a8_ded);
+        lnv_gpu_texture_destroy(f.dev, off_tex);
+    }
+
+    /* Stale handle rejected on update and draw */
+    lnv_render2d_image_destroy(f.r2d, img_blue);
+    LNV_CHECK_EQ_INT(lnv_render2d_image_update(f.r2d, img_blue, 0, 0, 8, 8, green8, 0),
+                     LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+    t = r2d_target(&f, lnv_color8(0, 0, 0, 255), 1.0f);
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    lnv_canvas_draw_image(c, img_blue, NULL, lnv_rect(0, 0, 16, 16),
+                          lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+    LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+
+    lnv_render2d_image_destroy(f.r2d, img_red);
+    lnv_render2d_image_destroy(f.r2d, img_a8);
+    lnv_render2d_image_destroy(f.r2d, img_nine);
+    lnv_render2d_image_destroy(f.r2d, img_ded);
+    r2d_fx_destroy(&f);
+}
+
+/* ---- 9. Atlas capacity, slot reuse, device-loss transparent recovery, steady-state 0-alloc --- */
+
+static void run_atlas_limits_and_recovery(LnvGpuBackend backend)
+{
+    R2dFx f;
+    LnvRender2DDesc rd;
+    LnvRender2DTarget t;
+    LnvCanvas *c = NULL;
+    unsigned char px[R2D_SZ * R2D_SZ * 4u];
+    unsigned char *tile = NULL;
+    unsigned char ded_px[16u * 16u * 4u];
+    LnvRender2DImage imgs[4] = {{0}, {0}, {0}, {0}};
+    LnvRender2DImage extra = {0}, ded = {0};
+    LnvRender2DImageDesc idesc;
+    LnvAllocStats before = {0}, after = {0};
+    uint32_t i, frame;
+
+    /* Small 256x256 x 1-layer x 1-array atlas using the tracking allocator */
+    memset(&rd, 0, sizeof(rd));
+    rd.size = (uint32_t)sizeof(rd);
+    rd.atlas_page_size = 256u;
+    rd.atlas_layers = 1u;
+    rd.atlas_max_arrays = 1u;
+    if (!r2d_fx_init_ex(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM, &rd, true)) return;
+
+    tile = (unsigned char *)malloc(126u * 126u * 4u);
+    LNV_CHECK(tile != NULL);
+    fill_rgba(tile, 126u, 126u, 220u, 40u, 40u, 255u);
+    fill_rgba(ded_px, 16u, 16u, 220u, 40u, 220u, 255u);
+
+    /* Four 126x126 images (+1px border = 128x128 each) fill the 256x256x1 atlas exactly */
+    memset(&idesc, 0, sizeof(idesc));
+    idesc.size = (uint32_t)sizeof(idesc);
+    idesc.width = 126u;
+    idesc.height = 126u;
+    idesc.format = LNV_RENDER2D_IMAGE_RGBA8;
+    idesc.pixels = tile;
+    for (i = 0u; i < 4u; ++i) {
+        LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &imgs[i]), LNV_OK);
+    }
+    /* 5th image must fail with LNV_ERR_LIMIT_EXCEEDED */
+    LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &extra), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_INT(extra.id, 0u);
+
+    /* Dedicated image still succeeds even when atlas is full */
+    idesc.width = 16u;
+    idesc.height = 16u;
+    idesc.flags = LNV_RENDER2D_IMAGE_DEDICATED;
+    idesc.pixels = ded_px;
+    LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &ded), LNV_OK);
+
+    /* Draw once so the 4 atlas slots are in-flight */
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+    t = r2d_target(&f, lnv_color8(0, 180, 0, 255), 1.0f);
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    lnv_canvas_draw_image(c, imgs[0], NULL, lnv_rect(4, 4, 48, 48),
+                          lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+    lnv_canvas_draw_image(c, ded, NULL, lnv_rect(64, 4, 48, 48),
+                          lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+
+    if (r2d_readback(&f, px)) {
+        CHECK_PX_TOL(px, 28, 28, 220, 40, 40, 255, 3);
+        CHECK_PX_TOL(px, 88, 28, 220, 40, 220, 255, 3);
+    }
+
+    /* Destroy 2 atlas images and recreate 2: verifies deferred retirement + slot reuse */
+    lnv_render2d_image_destroy(f.r2d, imgs[2]);
+    lnv_render2d_image_destroy(f.r2d, imgs[3]);
+    imgs[2].id = 0u;
+    imgs[3].id = 0u;
+    idesc.width = 126u;
+    idesc.height = 126u;
+    idesc.flags = 0u;
+    idesc.pixels = tile;
+    LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &imgs[2]), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &imgs[3]), LNV_OK);
+
+    /* Device loss: handles stay valid and draw transparent until owner calls image_update */
+    LNV_CHECK_EQ_INT(lnv_gpu_device_simulate_loss(f.dev), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_device_recover(f.dev), LNV_OK);
+
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+    t = r2d_target(&f, lnv_color8(0, 180, 0, 255), 1.0f);
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    lnv_canvas_draw_image(c, imgs[0], NULL, lnv_rect(4, 4, 48, 48),
+                          lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+    lnv_canvas_draw_image(c, ded, NULL, lnv_rect(64, 4, 48, 48),
+                          lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+
+    if (r2d_readback(&f, px)) {
+        /* Both must be transparent over green (0, 180, 0) */
+        CHECK_PX_TOL(px, 28, 28, 0, 180, 0, 255, 2);
+        CHECK_PX_TOL(px, 88, 28, 0, 180, 0, 255, 2);
+    }
+
+    /* Owner re-uploads with the same handles */
+    fill_rgba(tile, 126u, 126u, 30u, 80u, 240u, 255u);
+    fill_rgba(ded_px, 16u, 16u, 240u, 220u, 30u, 255u);
+    LNV_CHECK_EQ_INT(lnv_render2d_image_update(f.r2d, imgs[0], 0u, 0u, 126u, 126u, tile, 0u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_render2d_image_update(f.r2d, ded, 0u, 0u, 16u, 16u, ded_px, 0u), LNV_OK);
+
+    /* Warmup + 10 steady-state frames: zero heap allocations while drawing atlas + dedicated images */
+    for (frame = 0u; frame < 14u; ++frame) {
+        if (frame == 4u) {
+            lnv_tracking_allocator_stats(&f.tracker, &before);
+        }
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        t = r2d_target(&f, lnv_color8(0, 180, 0, 255), 1.0f);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_image(c, imgs[0], NULL, lnv_rect(4, 4, 48, 48),
+                              lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+        lnv_canvas_draw_image(c, ded, NULL, lnv_rect(64, 4, 48, 48),
+                              lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+    }
+    lnv_tracking_allocator_stats(&f.tracker, &after);
+    LNV_CHECK_EQ_INT(after.total_count, before.total_count);
+    LNV_CHECK_EQ_INT(after.live_bytes, before.live_bytes);
+
+    if (r2d_readback(&f, px)) {
+        CHECK_PX_TOL(px, 28, 28, 30, 80, 240, 255, 3);
+        CHECK_PX_TOL(px, 88, 28, 240, 220, 30, 255, 3);
+    }
+
+    for (i = 0u; i < 4u; ++i) {
+        lnv_render2d_image_destroy(f.r2d, imgs[i]);
+    }
+    lnv_render2d_image_destroy(f.r2d, ded);
+    free(tile);
+    r2d_fx_destroy(&f);
+}
+
 /* ---- Suite registration per compiled backend ------------------------------------------------- */
 
 #define DEFINE_R2D_SUITE(name, backend_enum)                                          \
@@ -763,6 +1200,8 @@ static void run_device_loss(LnvGpuBackend backend)
     static void r2d_##name##_clip_blend(void) { run_clip_and_blend(backend_enum); }   \
     static void r2d_##name##_batch_alloc(void) { run_batch_and_zero_alloc(backend_enum); } \
     static void r2d_##name##_device_loss(void) { run_device_loss(backend_enum); }     \
+    static void r2d_##name##_images(void) { run_images(backend_enum); }               \
+    static void r2d_##name##_atlas_limits(void) { run_atlas_limits_and_recovery(backend_enum); } \
     LNV_TEST_SUITE(render2d_##name) = {                                               \
         {"render2d." #name ".validate", r2d_##name##_validate},                       \
         {"render2d." #name ".primitives", r2d_##name##_primitives},                   \
@@ -771,6 +1210,8 @@ static void run_device_loss(LnvGpuBackend backend)
         {"render2d." #name ".clip_and_blend", r2d_##name##_clip_blend},               \
         {"render2d." #name ".batch_and_zero_alloc", r2d_##name##_batch_alloc},        \
         {"render2d." #name ".device_loss", r2d_##name##_device_loss},                 \
+        {"render2d." #name ".images", r2d_##name##_images},                           \
+        {"render2d." #name ".atlas_limits_recovery", r2d_##name##_atlas_limits},      \
     };                                                                                \
     LNV_TEST_SUITE_COUNT(render2d_##name);
 
