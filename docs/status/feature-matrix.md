@@ -56,11 +56,11 @@
 | GPU | Vulkan 1.1/1.2 设备（`VK_KHR_dynamic_rendering` 路径） | implemented (untested)：测试设备都是 1.3 以上（KI-021） | 1 |
 | GPU | 设备丢失后重建（RFC-0001）：公共层保存描述与着色器字节码，恢复后句柄不变、对象按描述重建、`lnv_gpu_device_generation` 通知内容所有者重新上传；独立设备 `lnv_gpu_device_recover`，嵌入设备 `lnv_gpu_device_lost` + `lnv_gpu_device_restore_d3d11`；`lnv_gpu_device_simulate_loss` 供测试 | done（PR #12，CI）：公共层 `gpu.frames.device_recovery`；D3D11 `gpu.d3d11.recover`（WARP，调试层零消息）与 `gpu.d3d11.embed_removed`（D3D11On12 上用 `ID3D12Device5::RemoveDevice` 真实移除后由宿主恢复）；本机另在 Android 真机上跑公共层。缓冲与纹理内容不恢复（设计如此） | 1 |
 | GPU | 着色器工具 `tools/shaderc`：HLSL → DXBC（fxc）、DXBC 反射（RDEF/ISGN）→ 带 `slot` 的绑定声明、`TEXCOORD<location>` 规则、确定性生成头文件、Windows CI 重新生成比对 | done（PR #5，CI） | 1 |
-| GPU | 着色器工具：SPIR-V 1.3（DXC 1.9.2609）与 MSL 2.1（SPIRV-Cross）输出；编译器版本锁定与安装脚本 `fetch_toolchain.py`；DXC 与 FXC 寄存器互相核对；改写 set/binding；cbuffer 偏移、顶点输入位置号、跨阶段位置号检查 | done（PR #6，CI）：Windows 重新生成并比对；Linux 上 spirv-val 校验 SPIR-V；macOS 上 Metal 编译器（Xcode 26.6）编译 MSL，该任务只在着色器相关路径变化时运行。SPIR-V 随 PR #8 在 Vulkan 驱动上运行（CI 的 lavapipe，本机 RTX 4070）；**MSL 未在 Metal 设备上运行**（KI-019） | 1 / 2 |
+| GPU | 着色器工具：SPIR-V 1.3（DXC 1.9.2609）与 MSL 2.1（SPIRV-Cross）输出；编译器版本锁定与安装脚本 `fetch_toolchain.py`；DXC 与 FXC 寄存器互相核对；改写 set/binding；cbuffer 偏移、顶点输入位置号、跨阶段位置号检查 | done（PR #6、#8、#40，CI）：Windows 重新生成并比对；Linux 上 `spirv-val` 校验并在 Vulkan 驱动（lavapipe、本机 RTX 4070）运行；macOS CI 上编译并在 Metal 设备（`Apple Paravirtual device`，`MTL_DEBUG_LAYER=1`）运行全部渲染与 Golden 场景（KI-019 已关闭） | 1 / 2 |
 | GPU | Golden 测试框架 T1-GPU-05：离屏渲染 → 回读 → 按 ±2/255、≤0.1% 规则比较 → 失败时输出实际图与差异图（CI 上传）；参考图按后端存放；更新脚本 | done（PR #5，CI：Windows 4 种配置在 WARP 上通过） | 1 |
-| GPU | 2D 纹理数组（RFC-0005）：`LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY`、按层初始上传/`texture_update`/`copy_texture_to_buffer`、`LNV_GPU_BINDING_TEXTURE_ARRAY`、设备丢失重建、`tools/shaderc` 反射 `Texture2DArray` | done（PR #34，CI：Windows WARP/lavapipe、Linux lavapipe、macOS Metal MSL 编译；`gpu.validate`、`gpu.{d3d11,vulkan}.texture_array` 与 `golden.{d3d11,vulkan}.texture_array`；本机 RTX 4070 通过（Claude 复核）；Android 与 Metal 未测；`2D_ARRAY` 带 `RENDER_TARGET` 返回 `LNV_ERR_NOT_IMPLEMENTED`） | 2 |
+| GPU | 2D 纹理数组（RFC-0005）：`LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY`、按层初始上传/`texture_update`/`copy_texture_to_buffer`、`LNV_GPU_BINDING_TEXTURE_ARRAY`、设备丢失重建、`tools/shaderc` 反射 `Texture2DArray` | done（PR #34、#40，CI：Windows WARP/lavapipe、Linux lavapipe、macOS Metal；`gpu.validate`、`gpu.{d3d11,vulkan,metal}.texture_array` 与 `golden.{d3d11,vulkan,metal}.texture_array`；本机 RTX 4070 通过（Claude 复核）；Android 未测；`2D_ARRAY` 带 `RENDER_TARGET` 返回 `LNV_ERR_NOT_IMPLEMENTED`） | 2 |
 | GPU | GPU 计时与时间戳查询（RFC-0005）：`lnv_gpu_set_timing`、作用域标记、`lnv_gpu_frame_timing`、历史环形缓冲、空帧返回 0 ns、稳态零堆分配、D3D11（disjoint + timestamp）与 Vulkan（QueryPool，含嵌入模式）、设备丢失后重建 | done（PR #35，CI：Windows WARP/lavapipe、Linux lavapipe；公共层 `gpu.frames.timing` / `gpu.frames.timing_steady_state_no_alloc`、D3D11 `gpu.d3d11.timing`、Vulkan `gpu.vulkan.timing` 与嵌入模式 `gpu.vulkan.embed_vulkan`；本机 RTX 4070 通过（Claude 复核）；Android 与 Metal 未测） | 2 |
-| GPU | Metal | not started | 2 |
+| GPU | Metal 后端 T2-MTL-01（独立核心渲染）：Objective-C + MRC（ADR-0012）、设备创建（`SOFTWARE` 返回 `UNSUPPORTED`）、缓冲/纹理（含 2D 数组）/采样器/MSL 2.1 着色器/管线/渲染通道、上传与回读、调试名、每帧命令缓冲完成跟踪、`device_release`/`device_recreate` | done（PR #40，CI：macOS `macos-clang-debug` 在 `Apple Paravirtual device` 开 `MTL_DEBUG_LAYER=1` 通过 `gpu.metal.*`、`amal.gpu.metal.*` 与 8 个 `golden.metal.*` 场景，未开 `MTL_SHADER_VALIDATION=1` 见 KI-039；未在真机 Apple Silicon / Intel Mac / iOS 上测试）；交换链与嵌入接口（RFC-0006）in progress（后续 PR） | 2 |
 | GPU | Metal GPU 计时（RFC-0005） | not started（KI-038：T2-MTL-01 计时 SPI 留 NULL，所有 Metal 设备报告 `timestamp_queries = false`，无可用设备验证 `MTLCounterSampleBuffer`） | 2 |
 | GPU | D3D12 | not started（待定） | 6 |
 | Render2D | 全部 | not started | 2 |
@@ -86,7 +86,7 @@
 | Render3D / Scene3D | 全部 | not started | 6 |
 | Inspect | 全部 | not started | 3 |
 | Studio | MVP | not started | 3 |
-| 工具 | 合并发行版生成器 `tools/amalgamate`（T1-AMAL-01）：配置档 `core`、`render2d`（Core + GPU），`lunivect.h`/`lunivect.c`/`lunivect_config.h`、每个 GPU 后端一个文件、第三方依赖与声明、可复现 | done（PR #18，CI：`amal.*` 在 Windows（MSVC、clang-cl）与 Linux（gcc、clang、ASan/UBSan、TSan）上通过：Core 13 组、GPU validate/frames 与 D3D11/Vulkan 渲染、可复现；C17 与 C++17 编译） | 1 |
+| 工具 | 合并发行版生成器 `tools/amalgamate`（T1-AMAL-01）：配置档 `core`、`render2d`（Core + GPU），`lunivect.h`/`lunivect.c`/`lunivect_config.h`、每个 GPU 后端一个文件（`d3d11.c`/`vulkan.c`/`metal.m`）、第三方依赖与声明、可复现 | done（PR #18、#40，CI：`amal.*` 在 Windows（MSVC、clang-cl）、Linux（gcc、clang、ASan/UBSan、TSan）与 macOS（clang）上通过：Core 13 组、GPU validate/frames 与 D3D11/Vulkan/Metal 渲染、可复现；C 源码 C17 与 C++17 双编译） | 1 |
 | 工具 | 合并发行版的 `ui`、`full` 配置档 | not started（对应模块还没有） | 2+ |
 | 工具 | lunivect CLI、layoutc、metagen | not started | 1–3 |
 | 工具 | 仓库守卫 `tools/checks/check_repo.py`：编码/行尾、越界 include、poc 隔离、公共头不含 OS 头、TODO 编号、SPDX | done (CI) | 1 |
@@ -111,9 +111,9 @@ AGENTS §2.1：未完成的功能返回 `LNV_ERR_NOT_IMPLEMENTED` 并在此登�
 
 | 函数 | 何时返回 | 计划阶段 |
 |---|---|---|
-| `lnv_gpu_device_create` | `LNV_GPU_BACKEND_AUTO`，但这次构建没有编入任何 GPU 后端（例如 macOS：Metal 未写） | 2（Metal） |
-| `lnv_gpu_device_create_builtin_` | `lnv_gpu_device_create` 内部：请求的后端没有实现或没有编入（Metal、D3D12） | 2 / 6 |
-| `lnv_gpu_device_rebuild_` | `lnv_gpu_device_recover` 内部：后端未实现 `device_release`/`device_recreate`（例如自定义后端或未来尚未支持重建的新后端；D3D11 与 Vulkan 独立设备均已实现） | 2 |
+| `lnv_gpu_device_create` | `LNV_GPU_BACKEND_AUTO`，但这次构建没有编入任何 GPU 后端（例如关闭全部内置后端时的构建） | 2 |
+| `lnv_gpu_device_create_builtin_` | `lnv_gpu_device_create` 内部：请求的后端没有实现或没有编入（D3D12 或未编入的后端） | 2 / 6 |
+| `lnv_gpu_device_rebuild_` | `lnv_gpu_device_recover` 内部：后端未实现 `device_release`/`device_recreate`（例如自定义后端或未来尚未支持重建的新后端；D3D11、Vulkan、Metal 独立设备均已实现） | 2 |
 | `lnv_gpu_buffer_create` | `LNV_GPU_BUFFER_STORAGE`、`LNV_GPU_BUFFER_INDIRECT` 用途 | 6 |
 | `lnv_gpu_texture_create` | 多重采样纹理；`LNV_GPU_TEXTURE_STORAGE`、`LNV_GPU_TEXTURE_DEPTH_STENCIL` 用途；`2D_ARRAY` 带 `LNV_GPU_TEXTURE_RENDER_TARGET` 用途（RFC-0005） | 2 / 6 |
 | `lnv_gpu_pipeline_create` | 多重采样管线（`sample_count` ≠ 1） | 2 |
