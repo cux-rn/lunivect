@@ -547,10 +547,17 @@ static void test_metal_embed(void)
             src_px[k * 4 + 3] = 255;
         }
 
-        /* Open frame 1: submit before set_command_buffer must fail with PRECONDITION. */
+        /* Open frame 1: submit before set_command_buffer must fail with PRECONDITION; already-committed CB -> INVALID_ARGUMENT. */
         LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, &fi) == LNV_OK);
         LNV_CHECK_EQ_INT(lnv_gpu_metal_set_command_buffer(f.dev, NULL), LNV_ERR_INVALID_ARGUMENT);
         LNV_CHECK_EQ_INT(lnv_gpu_metal_set_command_buffer(f.dev, @"not-a-cb"), LNV_ERR_INVALID_ARGUMENT);
+        {
+            id<MTLCommandBuffer> committed_cb = [host_q commandBuffer];
+            LNV_REQUIRE(committed_cb != nil);
+            [committed_cb commit];
+            LNV_CHECK_EQ_INT(lnv_gpu_metal_set_command_buffer(f.dev, committed_cb), LNV_ERR_INVALID_ARGUMENT);
+            [committed_cb waitUntilCompleted];
+        }
 
         LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
         memset(&att, 0, sizeof(att));
