@@ -492,11 +492,12 @@ static LnvResult lnv_mtl_open_(LnvMtl_ *d, uint32_t flags)
     }
 }
 
-static LnvResult lnv_mtl_device_recreate(void *self, const void *import)
+static LnvResult lnv_mtl_device_recreate(void *self, const void *import, uint64_t completed)
 {
     LnvMtl_ *d = lnv_mtl_(self);
     LNV_UNUSED(import);
     lnv_mtl_release_device_(d);
+    d->completed = completed;
     return lnv_mtl_open_(d, d->create_flags);
 }
 
@@ -1298,8 +1299,8 @@ static LnvResult lnv_mtl_wait_frame(void *self, uint64_t frame)
 
 static const LnvGpuBackendInterface lnv_mtl_iface_ = {
     (uint32_t)sizeof(LnvGpuBackendInterface),
-    "metal",
     LNV_GPU_BACKEND_METAL,
+    "metal",
     lnv_mtl_destroy,
     lnv_mtl_caps,
     lnv_mtl_buffer_create,
@@ -1325,9 +1326,9 @@ static const LnvGpuBackendInterface lnv_mtl_iface_ = {
     NULL,   /* swapchain_resize */
     NULL,   /* swapchain_acquire */
     NULL,   /* swapchain_present */
-    NULL,   /* swapchain_wait */
     lnv_mtl_device_release,
     lnv_mtl_device_recreate,
+    NULL,   /* swapchain_wait (PR 3) */
     NULL,   /* timing_create (KI-038) */
     NULL,   /* timing_destroy */
     NULL,   /* timing_begin_frame */
