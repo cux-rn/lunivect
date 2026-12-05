@@ -4,6 +4,41 @@
 
 ---
 
+## 2026-12-05 · Neon · T2-MTL-01 PR 4：RFC-0006 Metal 嵌入接口与收尾（分支 `neon/T2-MTL-01-metal-embed`，PR #42）
+
+状态：`done (CI)`（PR #38、#40、#41 已合并；PR #42 已在 CI 12/12 通过，待 Claude 审查合并。**未在真机 Apple Silicon、Intel Mac、iOS 上测试**；Metal GPU 计时按 KI-038 不在 T2-MTL-01 实现）。
+
+### 做了什么
+- **`include/lunivect/gpu_metal.h`**（RFC-0006、ADR-0012）：
+  - 纯 C17/C++17 公共头文件，不包含任何 Apple 系统头文件，所有原生对象以 `void *` 传递；
+  - 声明 `LnvGpuMetalImport`、`LnvGpuMetalTextureImport`、`lnv_gpu_device_import_metal`、`lnv_gpu_metal_set_command_buffer`、`lnv_gpu_device_restore_metal`、`lnv_gpu_texture_import_metal`、`lnv_gpu_metal_device`、`lnv_gpu_metal_command_queue`。
+- **`src/gpu/metal/metal.m`**（及 `src/gpu/common/{gpu_internal.h,device.c,recovery.c}`）：
+  - 导入设备（`lnv_gpu_device_import_metal`）：校验协议与 GPU 家族（`MTLGPUFamilyMac2` / `Apple4`）并 `retain`；不创建 `MTLCommandQueue`（`lnv_gpu_metal_command_queue` 返回 `NULL`），独立 `lnv_mtl_iface_imported_` 禁用交换链（`lnv_gpu_swapchain_create` 返回 `LNV_ERR_UNSUPPORTED`）与后端完成/等待（由宿主经 `lnv_gpu_frame_completed` 报告，不提交、不等待）；
+  - 宿主命令缓冲（`lnv_gpu_metal_set_command_buffer`）：仅在已开帧的导入 Metal 设备上接受同设备的 `id<MTLCommandBuffer>`（借用、不 `retain`），支持帧内切换，每次 `submit` 结束自身全部编码器，帧末清空引用并回收已完成帧的初始数据暂存缓冲；
+  - 设备丢失恢复（`lnv_gpu_device_restore_metal`）：经 `lnv_gpu_device_rebuild_` 采纳宿主新 `MTLDevice` 并重建全部存活对象（存活导入纹理或未先调 `lnv_gpu_device_lost` 时返回 `LNV_ERR_PRECONDITION`；新设备不符合家族要求时返回 `LNV_ERR_UNSUPPORTED` 且保持丢失无泄漏）；
+  - 导入纹理（`lnv_gpu_texture_import_metal`）：独立与嵌入 Metal 设备均支持，导入时 `retain`、销毁退休后 `release`，不覆写宿主 `MTLTexture.label`；校验同设备、`MTLTextureType2D`、单采样、单层、已知像素格式、`framebufferOnly`（仅允许 `RENDER_TARGET`）与 `MTLTextureUsage`；
+  - **纹理包装空闲链表（`d->tex_free`）**：`LnvMtlTexture_` 销毁时归还空闲链表、导入/创建时复用，`lnv_mtl_destroy` 统一释放，保证嵌入模式每帧导入与销毁 drawable 纹理在稳态下零堆分配。
+- **合并发行版、导出检查、C++17 与 API 参考**：
+  - `tools/amalgamate/amalgamate.py`：产出 `lunivect_gpu_metal.h`；`amal.reproducible` 验证 56 个文件逐字节可复现；
+  - `tests/CMakeLists.txt`：`shared.exports` 在 `LNV_GPU_METAL` 下纳入 `gpu_metal.h`；
+  - `tests/cpp/header_cpp.cpp`：所有平台（Windows/Linux/Android/macOS）均以 C++17 包含 `<lunivect/gpu_metal.h>`；
+  - `docs/api/reference/{README.md,gpu.md}`：已用 `tools/docs/api_reference.py` 重新生成。
+- **RFC-0006 嵌入测试（`tests/gpu/test_metal.m`）**：
+  - `gpu.metal.native_access`：独立设备原生访问、`NULL`、独立设备拒绝嵌入专用接口及支持纹理导入；
+  - `gpu.metal.embed`：设备导入校验、`command_queue == NULL`、禁止交换链与 `recover`、未设命令缓冲即提交报错、导入宿主纹理采样+渲染目标、帧内切换两次 `set_command_buffer`、断言 Lunivect 未提交任一命令缓冲且 `wait_idle` 返回 `BUSY` 直至宿主提交等待并报告 `frame_completed`、回读逐像素校验；
+  - `gpu.metal.texture_import_errors`：非法参数、非纹理对象、异设备纹理、`2DArray`、多重采样、未知像素格式、usage 不匹配、`framebufferOnly`（拒绝 `SAMPLED`/`COPY_SRC`、接受 `RENDER_TARGET`）；
+  - `gpu.metal.embed_zero_alloc`：`LnvTrackingAllocator` 预热 4 帧后连跑 20 帧每帧导入+清屏+销毁，验证 `total_count` 与 `live_bytes` 增量为 0，销毁后 `live_bytes == 0`；
+  - `gpu.metal.embed_restore`：未报告丢失/有存活导入纹理/非法参数/不支持的新设备（保持丢失）/有效新设备恢复（`generation + 1` 并用存活管线与渲染目标出帧回读校验）。
+- **验证结果**：
+  - CI run `47502272610`（提交 `734f8ba`）：12/12 全绿；`macOS macos-clang-debug`（`MTL_DEBUG_LAYER=1`）45/45 单元/Golden/合并测试（含 `gpu.metal` 全部 7 项与 `amal.gpu.metal`）+ 3/3 conformance 全过；
+  - 本机 Windows（`win-msvc-debug`）：55/55 通过；`check_repo.py`：9/9 通过；
+  - 未在真机 Apple Silicon、Intel Mac、iOS 上测试。
+
+### 下一步
+- 等待 Claude 审查 PR #42 并打标合并；合并后 T2-MTL-01 全部完成，等待下一项 Phase 2 任务安排（如 T2-RFC-01 Render2D 完成后进入 T2-R2D-01，或 T2-POC-3）。
+
+---
+
 ## 2026-12-05 · Neon · T2-MTL-01 PR 3：Cocoa 交换链、macOS conformance 与 KI-039 隔离验证（分支 `neon/T2-MTL-01-metal-swapchain`，PR #41）
 
 状态：`in progress`（PR #40 已合并；PR #41 已在 macOS CI 通过 45/45 单元/Golden/合并测试与 3/3 conformance 测试，待 Claude 审查；嵌入接口 RFC-0006 将在 PR 4 实现）。

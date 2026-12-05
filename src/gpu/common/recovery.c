@@ -281,7 +281,7 @@ LnvResult lnv_gpu_device_recover(LnvGpuDevice *device)
     if (device->origin == LNV_GPU_ORIGIN_IMPORTED) {
         return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
                              "%s: an imported device is restored by its host: lnv_gpu_device_lost, then the backend's restore "
-                             "function (lnv_gpu_device_restore_d3d11)", fn);
+                             "function (e.g. lnv_gpu_device_restore_d3d11, lnv_gpu_device_restore_metal)", fn);
     }
     return lnv_gpu_device_rebuild_(device, NULL, fn);
 }
