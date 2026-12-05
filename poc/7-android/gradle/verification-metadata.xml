@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Gradle dependency verification for PoC-7 (T2-AND-02, DECISIONS.md 2026-12-05).
+  Strictly pins androidx.games:games-activity:4.4.2 to its verified Google Maven SHA-256.
+  SPDX-License-Identifier: MIT
+-->
+<verification-metadata xmlns="https://schema.gradle.org/dependency-verification"
+                       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                       xsi:schemaLocation="https://schema.gradle.org/dependency-verification https://schema.gradle.org/dependency-verification/dependency-verification-1.3.xsd">
+   <configuration>
+      <verify-metadata>false</verify-metadata>
+      <verify-signatures>false</verify-signatures>
+      <trusted-artifacts>
+         <trust group="^(?!androidx\.games$).*" regex="true"/>
+      </trusted-artifacts>
+   </configuration>
+   <components>
+      <component group="androidx.games" name="games-activity" version="4.4.2">
+         <artifact name="games-activity-4.4.2.aar">
+            <sha256 value="16069bb61a34e9cc7a4f6b4cef0ddb9e2f3f61fe781b282787f574f8880ba38e" origin="Verified against Google Maven games-activity-4.4.2.aar.sha256 (DECISIONS.md 2026-12-05)"/>
+         </artifact>
+      </component>
+   </components>
+</verification-metadata>

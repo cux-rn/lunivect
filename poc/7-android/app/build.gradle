@@ -1,0 +1,124 @@
+// PoC-7 app module: GameActivity 4.4.2 (prefab, game-activity_static) + NDK r30 + Lunivect Vulkan.
+// SPDX-License-Identifier: MIT
+
+plugins {
+    id "com.android.application"
+}
+
+def enableAsan = project.hasProperty("poc7Asan") && project.property("poc7Asan").toString().toBoolean()
+
+android {
+    namespace "dev.lunivect.poc7"
+    compileSdk 34
+    ndkVersion "30.0.16248370"
+
+    defaultConfig {
+        applicationId "dev.lunivect.poc7"
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName "0.1-poc7"
+
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+
+        manifestPlaceholders = [allowNativeHeapPointerTagging: enableAsan ? "false" : "true"]
+
+        externalNativeBuild {
+            cmake {
+                // GameActivity 4.4.2 prefab abi.json requires c++_shared (NDK 23 prebuilt).
+                arguments "-DANDROID_STL=c++_shared",
+                          "-DLNV_POC7_ASAN=" + (enableAsan ? "ON" : "OFF")
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+            jniDebuggable true
+        }
+        release {
+            minifyEnabled false
+        }
+    }
+
+    buildFeatures {
+        prefab true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/CMakeLists.txt"
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    if (enableAsan) {
+        sourceSets {
+            debug {
+                jniLibs.srcDirs += [layout.buildDirectory.dir("asan-jniLibs")]
+                resources.srcDirs += [layout.buildDirectory.dir("asan-resources")]
+            }
+        }
+    }
+}
+
+if (enableAsan) {
+    tasks.register("prepareAsanJniLibs") {
+        def jniOutDir = layout.buildDirectory.dir("asan-jniLibs/arm64-v8a")
+        def resOutDir = layout.buildDirectory.dir("asan-resources/lib/arm64-v8a")
+        outputs.dir(jniOutDir)
+        outputs.dir(resOutDir)
+        doLast {
+            def jniDir = jniOutDir.get().asFile
+            jniDir.mkdirs()
+            def ndkDir = android.ndkDirectory
+            def asanLib = fileTree(ndkDir).matching {
+                include "**/libclang_rt.asan-aarch64-android.so"
+            }.singleFile
+            copy {
+                from asanLib
+                into jniDir
+            }
+            def resDir = resOutDir.get().asFile
+            resDir.mkdirs()
+            def wrap = new File(resDir, "wrap.sh")
+            wrap.setText(
+                "#!/system/bin/sh\n" +
+                "HERE=\"\$(cd \"\$(dirname \"\$0\")\" && pwd)\"\n" +
+                "export ASAN_OPTIONS=log_to_syslog=false,allow_user_segv_handler=1\n" +
+                "ASAN_LIB=\"\$HERE/libclang_rt.asan-aarch64-android.so\"\n" +
+                "if [ -f \"\$HERE/libc++_shared.so\" ]; then\n" +
+                "    export LD_PRELOAD=\"\$ASAN_LIB \$HERE/libc++_shared.so\"\n" +
+                "else\n" +
+                "    export LD_PRELOAD=\"\$ASAN_LIB\"\n" +
+                "fi\n" +
+                "exec \"\$@\"\n",
+                "UTF-8"
+            )
+            wrap.setExecutable(true, false)
+        }
+    }
+    tasks.matching {
+        it.name == "mergeDebugJniLibFolders" || it.name == "processDebugJavaRes"
+    }.configureEach {
+        dependsOn("prepareAsanJniLibs")
+    }
+}
+
+dependencies {
+    implementation "androidx.appcompat:appcompat:1.6.1"
+    implementation "androidx.games:games-activity:4.4.2"
+}

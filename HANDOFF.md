@@ -4,6 +4,29 @@
 
 ---
 
+## 2026-12-05 · Neon · T2-AND-02：Android 窗口 PoC（PoC-7，分支 `neon/T2-AND-02-android-poc`）
+
+状态：`done`（小米 14 Pro / Xiaomi 23116PN5BC、Android 16 / API 36、SM8650、Adreno 750 实体机实测通过，待 Claude 审查合并。**未在其他 Android 机型、API 26–35、Mali/PowerVR GPU、`armeabi-v7a`、分屏多窗口或外接实体键盘上测试**）。
+
+### 做了什么
+- **`poc/7-android/`**：独立 Gradle 工程（Gradle 8.9 / AGP 8.2.1 / NDK r30 `30.0.16248370` / Prefab / `ANDROID_STL=c++_shared`），引入 `androidx.games:games-activity:4.4.2`（`game-activity::game-activity_static`），在 `gradle/verification-metadata.xml` 锁定 AAR SHA-256（`16069bb61a34e9cc7a4f6b4cef0ddb9e2f3f61fe781b282787f574f8880ba38e`），经篡改负向测试确认校验生效；不提交 `.aar`/`.apk`/`local.properties`。
+- **Vulkan 交换链实机压测（`poc/7-android/data/stress_report.json`）**：直接使用 `Lunivect::Core` + `Lunivect::GPU` Vulkan（`LNV_NATIVE_SURFACE_ANDROID`），随 `APP_CMD_INIT_WINDOW`/`APP_CMD_TERM_WINDOW` 创建/销毁交换链：
+  - **50/50 次退后台/恢复通过**：同进程（`pid=11681`），`sc_creates=51`、`sc_destroys=50`，均值 `1.83 s`（`1.531–2.422 s`），前后 `live_bytes=135,552` 零增长；
+  - **4/4 次真实旋转通过**：`1080×2400 ↔ 2274×1080`（`sc_resizes=1..4`），稳定 120 FPS（3 898+ 帧），`render_err=0`；
+  - **干净退出与 CheckJNI**：`APP_CMD_DESTROY` 退出后 `live_bytes=0`，Debug APK 全程 `-Xcheck:jni` 0 警告/0 错误。
+- **GameTextInput 中文输入法真机实测（`poc/7-android/data/ime_events.json`）**：由负责人在小米 14 Pro 实体机操作完成 43 条 `TEXT_INPUT` 事件采集（唤起/收起键盘 `ime_insets=[0,0,0,828] ↔ [0,0,0,0]`、中文词组上屏、连续退格、中英数字标点混输），UTF-8 字节完全无损，0 JNI/ART/Vulkan 错误；实证记录 `selection`/`composingRegion` 为 **UTF-16 码元索引而非 UTF-8 字节偏移**、`GameTextInputState` 为全量幂等快照、退格同时触发 `TEXT_INPUT` 与 `KEYCODE_DEL` 等 4 条 T2-AND-03 必避要点。
+- **兼容性、体积与正式版建议（`docs/poc/results/poc-7.md`、`poc/7-android/data/apk_sizes.json`）**：
+  - NDK 23 预编译静态库与 NDK r30 在 `c++_shared` 下可零警告链接、正常通过 CheckJNI，但无法被 ASan 插桩；且在 Android 16 原厂 ROM 上，官方 `wrap.sh/asan.sh` 同时 `LD_PRELOAD` `libclang_rt.asan-aarch64-android.so` 与 `libc++_shared.so`（或 `LD_PRELOAD` 进 `app_process64`）会直接触发 `SIGILL`；
+  - Release APK 中 `libc++_shared.so` 占 **1 423 696 B 原始 / 466 338 B 压缩**，是 `libpoc7_android.so`（295 432 B 原始 / 129 098 B 压缩）的 **4.82× 原始 / 3.61× 压缩**；
+  - **建议正式版（T2-AND-03）改为从 AGDK Apache-2.0 源码用 NDK r30 + `c++_static` 编译**，彻底消除 `libc++_shared.so` 体积与跨 NDK ABI/Sanitizer 摩擦。
+- **文档更新**：新增 `docs/poc/results/poc-7.md`、`poc/7-android/README.md`；更新 `TASKS.md` 与 `KNOWN_ISSUES.md`（KI-021 补充 Android Vulkan 交换链实机已验证）。
+
+### 下一步
+- 等待 Claude 审查 T2-AND-02 PR 并合并；
+- 随后按安排开工 `T2-R2D-01`（Render2D：图元、批处理与图集，RFC-0007 已 Accepted）或 `T2-TEXT-01`（RFC-0008 已 Accepted）。
+
+---
+
 ## 2026-12-05 · Claude · RFC-0008：Text 公共 API（T2-RFC-02 完成）
 
 状态：RFC Accepted；T2-TEXT-01 可以开工（not started）。T2-R2D-03 的公共函数也已定好，它同时依赖 T2-R2D-01 和 T2-TEXT-01。

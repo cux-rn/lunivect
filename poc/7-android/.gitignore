@@ -1,0 +1,10 @@
+# Local Gradle / Android build outputs (never commit AARs, APKs, or machine paths)
+.gradle/
+.cxx/
+build/
+app/build/
+app/.cxx/
+local.properties
+*.apk
+*.aab
+*.aar
