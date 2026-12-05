@@ -21,6 +21,32 @@
 
 ---
 
+## 2026-12-05 · Neon · T2-R2D-01 PR 3：关闭 KI-040、多 DPI 三后端 Golden 与 §11 基准报告（分支 `neon/T2-R2D-01-golden-bench`，PR #52）
+
+状态：`done (CI)`（T2-R2D-01 全部 3 个 PR 完成：#49、#50 已合并，#52 待 Claude 审查合并。Windows 本机 `win-msvc-debug` 60/60、`win-clang-debug`、Release 基准与 `check_repo.py` 通过，三后端 WARP / lavapipe / Metal CI 的 1.0/1.25/1.5/2.0 多 DPI Golden 全部 0 像素超 2/255。未在 Android 实机与非 NVIDIA 硬件 GPU 上运行 Render2D）。
+
+### 做了什么
+- **改掉帧推测并关闭 KI-040**：
+  - 删除 `lnv_gpu_frame_alloc` 探针、`gpu_frame_counter`、`last_probe_*` 和 `retire_frame`；
+  - `lnv_render2d_begin` 改用 `lnv_gpu_current_frame(r->device) != 0` 判断打开帧，图片 `last_used_frame` 记录 `lnv_gpu_current_frame`，图集回收条件改为 `lnv_gpu_completed_frame(r->device) >= used_frame`；
+  - 在 `tests/render2d/test_render2d.c` 新增回归测试 `render2d.<backend>.frame_reclaim`（64 KiB 上传环，单帧内 6 次 `begin` 且每次上传 76.8 KiB 触发换块，销毁图集图片后同帧重建必须报 `LNV_ERR_LIMIT_EXCEEDED` 且原图不损坏，帧完成后成功回收复用）；更新 `KNOWN_ISSUES.md` 关闭 KI-040。
+- **渐变缓存哈希索引（回应 #49 审查注记）**：
+  - 在 Release 下用 `bench-render2d` 扫描 `gradients = 1..256`（1 500 次查找/帧），实测线性扫描在 256 个不同渐变下使录制耗时从 `0.700 ms` 升至 `0.819 ms`（`+0.119 ms`，占录制 ~14.5%）；
+  - 在 `src/render2d/render2d.c` 为 `lnv_r2d_grad_acquire_` 增加无墓碑 O(1) 开放寻址哈希索引（槽位 `2 × grad_capacity`，驱逐时重建，零稳态分配），256 渐变下录制耗时回落至 `0.748 ms`。
+- **多 DPI（1.0 / 1.25 / 1.5 / 2.0）三后端 Golden（`tests/golden/golden_render2d.c`）**：
+  - 4×4 网格（160×160 DIP → 160 / 200 / 240 / 320 px）覆盖全部 T2-R2D-01 图元、三种渐变与延展模式、盒阴影、四种混合模式与透明度栈、剪刀 + 单层解析圆角裁剪、1 DIP 像素对齐、RGBA8/A8 图集、九宫格与离屏 `draw_texture`，同时校验固定场景批次数上限（`<= 12`）；接入 `lnv_golden_tests` 与 `lnv_golden_shared_tests`（`LNV_BUILD_SHARED` 导出校验）；
+  - 参考图全部由工具/CI 实测生成（WARP `d3d11/`、lavapipe `vulkan/`、macOS CI run `47527681484` 制品 `metal/`），三后端两两 × 4 DPI 共 12 组逐像素对比均为 **0 像素超 2/255，最大差 2/255**。
+- **§11 第一行场景基准与报告（`benchmarks/render2d/bench_render2d.c`、`tools/bench/bench.py`）**：
+  - 实现 `bench-render2d`（2560×1440 离屏目标，10 剪刀区 × 50 卡片 = 10 000 混合 UI 图元 + 2 000 A8 图集四边形代替字形，共 17 000 实例、10 批次；CTest 仅做 5 帧冒烟，不设阈值）；接入 `tools/bench/bench.py --suites render2d`（`B-R2D-UI`）并在 `test_bench.py` 增加自测；
+  - 在干净提交 `2c78c2d076f5` 的 `win-msvc-release` 上生成 Schema 校验通过的报告 `reports/2026-12-05-render2d-nvidia-geforce-rtx-4070-laptop-gpu-2c78c2d076f5.{json,md}` + 原始 CSV：`cpu_record_ms` P50 = `0.697 ms`、`cpu_batch_submit_ms` P50 = `0.304 ms`、`cpu_total_ms` P50 = `1.006 ms`（95% CI `1.001–1.013 ms`，min `0.920 ms`）、10 批次、17 000 实例、300 帧稳态堆分配 `0` 次。
+- **文档收尾**：更新 `TASKS.md`（`T2-R2D-01` → `done`）、`KNOWN_ISSUES.md`（关闭 KI-040）、`docs/status/feature-matrix.md` 与 `HANDOFF.md`。
+
+### 下一步
+- 等待 PR #52 CI 全绿与 Claude 审查合并；
+- 合并后按计划开工 **`T2-TEXT-01`**（按 RFC-0008 `docs/rfc/0008-text-api.md` 实现 Text 模块核心）。
+
+---
+
 ## 2026-12-05 · Neon · T2-R2D-01 PR 2：图集打包、图片、九宫格与外部纹理（分支 `neon/T2-R2D-01-atlas-images`）
 
 状态：`in progress`（T2-R2D-01 PR 2/3；PR 1 #49 已合并。已在 Windows 本机 `win-msvc-debug` 59/59、`win-clang-debug` 4/4、`win-msvc-asan` 4/4 与 `check_repo.py` 通过，待 CI 13/13 与 Claude 审查；PR 3 将补齐多 DPI Golden 与 `02-renderer2d.md §11` CPU 基准并关闭 `T2-R2D-01`。未在 Android 实机与硬件 GPU 上单独测试）。
