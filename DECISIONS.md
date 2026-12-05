@@ -134,4 +134,4 @@
   - 图集图片是生成式句柄，不保留 CPU 副本：设备丢失后画成透明，等所有者重新上传（RFC-0001）。
   - 路径借用调用方数组（`LnvPathData`），剪耳三角化；自交轮廓的填充语义是 Phase 2 的已知限制。
   - 字形绘制的公共函数留给 RFC-02（Text），本 RFC 只定内部要求。
-  - Core 新增 `LnvInsets`。
+  - Core 新增 `LnvInsets` 和 `core/path.h`（路径数据类型）：Text 要用同样的类型输出字形轮廓，SVG 以后也要用，它们都不应依赖 Render2D。

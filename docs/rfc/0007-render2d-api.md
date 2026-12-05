@@ -341,7 +341,10 @@ typedef struct LnvCanvasLayer {
 
 ### 七、路径与自定义着色器（T2-R2D-02）
 
+路径数据的类型放在 Core（`lunivect/core/path.h`），不放在 `render2d.h`：Text 要用同样的类型输出字形轮廓（RFC-0008），以后的 SVG 解析也要用，而它们都不应该依赖 Render2D。
+
 ```c
+/* lunivect/core/path.h */
 typedef uint8_t LnvPathVerb;
 #define LNV_PATH_MOVE_TO 0u    /* 1 point */
 #define LNV_PATH_LINE_TO 1u    /* 1 point */
@@ -349,14 +352,20 @@ typedef uint8_t LnvPathVerb;
 #define LNV_PATH_CUBIC_TO 3u   /* 3 points: control 1, control 2, end */
 #define LNV_PATH_CLOSE 4u      /* 0 points */
 
-#define LNV_CANVAS_MAX_PATH_POINTS 65536u
-
 typedef struct LnvPathData {     /* borrowed for the call */
     const LnvPathVerb *verbs;
     uint32_t verb_count;
-    const LnvVec2 *points;           /* DIP, current transform */
+    const LnvVec2 *points;           /* in the user's coordinate space (for Render2D: DIP, current transform) */
     uint32_t point_count;            /* must equal the points the verbs consume */
 } LnvPathData;
+
+/** Check that point_count matches the verbs and every point is finite. @thread any */
+LNV_API LnvResult lnv_path_validate(const LnvPathData *path);
+```
+
+```c
+/* lunivect/render2d.h */
+#define LNV_CANVAS_MAX_PATH_POINTS 65536u
 
 typedef uint32_t LnvFillRule;
 #define LNV_FILL_NONZERO 0u
@@ -449,7 +458,7 @@ LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *o
 ## 兼容性
 
 - **新模块**：`Lunivect::Render2D`，依赖 GPU 和 Core；`LNV_ENABLE_RENDER2D` 控制编译。合并发行版的 `render2d` 配置档加入它的源码（目前只有 Core + GPU）。
-- **Core 新增类型**：`LnvInsets`（`core/math.h`），纯新增。
+- **Core 新增**：`LnvInsets`（`core/math.h`）；`lunivect/core/path.h`（`LnvPathVerb`、`LnvPathData`、`lnv_path_validate`）。都是纯新增。
 - **API 约定文档示例 B** 按本 RFC 改写。
 - **稳定性**：本 RFC 的所有声明都标 `@stability experimental`。
 
