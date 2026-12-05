@@ -23,6 +23,7 @@
  *    in-flight present pacing in swapchain_wait (no completion blocks).
  */
 #include "../common/gpu_internal.h"
+#include "lunivect/gpu_metal.h"
 
 #include <TargetConditionals.h>
 #import <Foundation/Foundation.h>
@@ -82,6 +83,8 @@ typedef struct LnvMtlTexture_ {
     uint32_t init_row_pitch;
     uint64_t init_slice_bytes;
     bool init_pending;
+    bool imported;                /* true for lnv_gpu_texture_import_metal */
+    struct LnvMtlTexture_ *next_free;   /* intrusive free list (RFC-0006 zero-alloc import/destroy) */
 } LnvMtlTexture_;
 
 typedef struct LnvMtlSampler_ {
@@ -154,7 +157,15 @@ typedef struct LnvMtl_ {
     uint32_t create_flags;
     uint32_t fif;
     bool debug;
+    bool imported;
     bool device_lost;
+
+    /* Embedded mode: host command buffer for the open frame (borrowed, not retained). */
+    id<MTLCommandBuffer> external_cb;
+    uint64_t external_frame;
+
+    /* Free list of LnvMtlTexture_ wrappers so per-frame texture import/destroy does not allocate. */
+    LnvMtlTexture_ *tex_free;
 
     /* Deferred initial-data uploads (flushed on the next execute; cancelled if destroyed unused). */
     LnvMtlInitItem_ *inits;
@@ -202,6 +213,15 @@ static MTLPixelFormat lnv_mtl_format_(LnvGpuFormat f)
     case LNV_GPU_FORMAT_R32_UINT: return MTLPixelFormatR32Uint;
     default: return MTLPixelFormatInvalid;
     }
+}
+
+static LnvGpuFormat lnv_mtl_format_from_(MTLPixelFormat pf)
+{
+    LnvGpuFormat g;
+    for (g = 1; g < LNV_GPU_FORMAT_COUNT; ++g) {
+        if (lnv_mtl_format_(g) == pf) return g;
+    }
+    return LNV_GPU_FORMAT_UNDEFINED;
 }
 
 static MTLVertexFormat lnv_mtl_vertex_format_(LnvGpuVertexFormat f)
@@ -416,6 +436,8 @@ static void lnv_mtl_release_device_(LnvMtl_ *d)
         d->pending_count = 0;
         LNV_MTL_RELEASE(d->active_cb);
         d->active_frame = 0;
+        d->external_cb = nil;
+        d->external_frame = 0;
         d->init_count = 0;
         lnv_mtl_collect_staging_(d, true);
         LNV_MTL_RELEASE(d->queue);
@@ -444,13 +466,18 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
     c->max_texture_2d = LNV_GPU_TEXTURE_SIZE_LIMIT;
     c->max_texture_array_layers = 2048u;
     c->uniform_offset_alignment = 256u;
+    if (d->imported) {
+        c->present_modes = 0u;
+        c->tearing_supported = false;
+    } else {
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
-    c->present_modes = (1u << LNV_GPU_PRESENT_FIFO) | (1u << LNV_GPU_PRESENT_IMMEDIATE);
-    c->tearing_supported = true;
+        c->present_modes = (1u << LNV_GPU_PRESENT_FIFO) | (1u << LNV_GPU_PRESENT_IMMEDIATE);
+        c->tearing_supported = true;
 #else
-    c->present_modes = 1u << LNV_GPU_PRESENT_FIFO;
-    c->tearing_supported = false;
+        c->present_modes = 1u << LNV_GPU_PRESENT_FIFO;
+        c->tearing_supported = false;
 #endif
+    }
     c->present_wait = false;   /* swapchain_wait paces in-flight GPU presents; no display-scanout waitable */
     c->software = false;
     c->compute = true;
@@ -497,10 +524,29 @@ static bool lnv_mtl_device_supported_(id<MTLDevice> dev)
 #endif
 }
 
-static LnvResult lnv_mtl_open_(LnvMtl_ *d, uint32_t flags)
+static LnvResult lnv_mtl_open_(LnvMtl_ *d, uint32_t flags, const LnvGpuMetalImport *import)
 {
     @autoreleasepool {
         id<MTLDevice> dev = nil;
+        if (import != NULL) {
+            id raw = (id)import->device;
+            if (raw == nil || ![raw conformsToProtocol:@protocol(MTLDevice)]) {
+                return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                        "Metal: import->device is not an id<MTLDevice>");
+            }
+            dev = (id<MTLDevice>)raw;
+            if (!lnv_mtl_device_supported_(dev)) {
+                const char *name = [dev.name UTF8String];
+                return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                        "Metal: device '%s' lacks the required GPU family (Mac2 / Apple4)",
+                                        name != NULL ? name : "unknown");
+            }
+            d->device = [dev retain];
+            d->queue = nil;
+            d->imported = true;
+            lnv_mtl_fill_caps_(d);
+            return LNV_OK;
+        }
         if (flags & LNV_GPU_DEVICE_SOFTWARE) {
             return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
                                     "Metal: software devices are not supported (RFC-0006)");
@@ -552,10 +598,15 @@ static LnvResult lnv_mtl_open_(LnvMtl_ *d, uint32_t flags)
 static LnvResult lnv_mtl_device_recreate(void *self, const void *import, uint64_t completed)
 {
     LnvMtl_ *d = lnv_mtl_(self);
-    LNV_UNUSED(import);
+    const LnvGpuMetalImport *imp = (const LnvGpuMetalImport *)import;
+    if ((imp != NULL) != d->imported) {
+        return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT, "Metal: %s",
+                                d->imported ? "an imported device needs the host's new device"
+                                            : "a created device cannot adopt a host device");
+    }
     lnv_mtl_release_device_(d);
     d->completed = completed;
-    return lnv_mtl_open_(d, d->create_flags);
+    return lnv_mtl_open_(d, d->create_flags, imp);
 }
 
 static void lnv_mtl_destroy(void *self)
@@ -563,6 +614,11 @@ static void lnv_mtl_destroy(void *self)
     LnvMtl_ *d = lnv_mtl_(self);
     if (d == NULL) return;
     lnv_mtl_release_device_(d);
+    while (d->tex_free != NULL) {
+        LnvMtlTexture_ *t = d->tex_free;
+        d->tex_free = t->next_free;
+        lnv_free(d->allocator, t, sizeof(LnvMtlTexture_), LNV_ALIGNOF(LnvMtlTexture_));
+    }
     if (d->inits != NULL) {
         lnv_free(d->allocator, d->inits, d->init_cap * sizeof(LnvMtlInitItem_), LNV_ALIGNOF(LnvMtlInitItem_));
     }
@@ -669,6 +725,33 @@ static LnvResult lnv_mtl_buffer_read(void *self, LnvGpuNative n, uint64_t offset
 
 /* ==== Textures =================================================================================== */
 
+static LnvMtlTexture_ *lnv_mtl_texture_alloc_(LnvMtl_ *d)
+{
+    LnvMtlTexture_ *t = d->tex_free;
+    if (t != NULL) {
+        d->tex_free = t->next_free;
+    } else {
+        t = (LnvMtlTexture_ *)lnv_alloc(d->allocator, sizeof(LnvMtlTexture_), LNV_ALIGNOF(LnvMtlTexture_));
+        if (t == NULL) return NULL;
+    }
+    memset(t, 0, sizeof(*t));
+    return t;
+}
+
+static void lnv_mtl_texture_free_(LnvMtl_ *d, LnvMtlTexture_ *t)
+{
+    if (t == NULL) return;
+    if (t->init_pending) {
+        lnv_mtl_drop_init_(d, t);
+        t->init_pending = false;
+    }
+    LNV_MTL_RELEASE(t->init_staging);
+    LNV_MTL_RELEASE(t->texture);
+    memset(t, 0, sizeof(*t));
+    t->next_free = d->tex_free;
+    d->tex_free = t;
+}
+
 static LnvResult lnv_mtl_texture_create(void *self, const LnvGpuTextureDesc *desc, const LnvGpuTextureData *initial,
                                         LnvGpuNative *out)
 {
@@ -682,9 +765,8 @@ static LnvResult lnv_mtl_texture_create(void *self, const LnvGpuTextureDesc *des
             return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Metal: unsupported pixel format %u",
                                     (unsigned)desc->format);
         }
-        t = (LnvMtlTexture_ *)lnv_alloc(d->allocator, sizeof(LnvMtlTexture_), LNV_ALIGNOF(LnvMtlTexture_));
+        t = lnv_mtl_texture_alloc_(d);
         if (t == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: out of memory");
-        memset(t, 0, sizeof(*t));
         t->format = desc->format;
         t->dimension = desc->dimension;
         t->width = desc->width;
@@ -707,7 +789,7 @@ static LnvResult lnv_mtl_texture_create(void *self, const LnvGpuTextureDesc *des
         td.usage = usage;
         t->texture = [d->device newTextureWithDescriptor:td];
         if (t->texture == nil) {
-            lnv_free(d->allocator, t, sizeof(LnvMtlTexture_), LNV_ALIGNOF(LnvMtlTexture_));
+            lnv_mtl_texture_free_(d, t);
             return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: newTextureWithDescriptor failed");
         }
 
@@ -717,8 +799,7 @@ static LnvResult lnv_mtl_texture_create(void *self, const LnvGpuTextureDesc *des
             unsigned char *dst_ptr;
             uint32_t layer, y;
             if (info == NULL) {
-                LNV_MTL_RELEASE(t->texture);
-                lnv_free(d->allocator, t, sizeof(LnvMtlTexture_), LNV_ALIGNOF(LnvMtlTexture_));
+                lnv_mtl_texture_free_(d, t);
                 return lnv_context_fail(d->ctx, LNV_ERR_INVALID_DATA, "Metal: unknown texture format");
             }
             row_bytes = (uint64_t)desc->width * info->bytes_per_pixel;
@@ -726,14 +807,12 @@ static LnvResult lnv_mtl_texture_create(void *self, const LnvGpuTextureDesc *des
             pitch = (row_bytes + 3u) & ~(uint64_t)3u;
             if (lnv_mul_overflow_u64(pitch, desc->height, &slice) ||
                 lnv_mul_overflow_u64(slice, desc->array_layers, &total)) {
-                LNV_MTL_RELEASE(t->texture);
-                lnv_free(d->allocator, t, sizeof(LnvMtlTexture_), LNV_ALIGNOF(LnvMtlTexture_));
+                lnv_mtl_texture_free_(d, t);
                 return lnv_context_fail(d->ctx, LNV_ERR_OVERFLOW, "Metal: initial texture size overflows");
             }
             t->init_staging = [d->device newBufferWithLength:(NSUInteger)total options:MTLResourceStorageModeShared];
             if (t->init_staging == nil) {
-                LNV_MTL_RELEASE(t->texture);
-                lnv_free(d->allocator, t, sizeof(LnvMtlTexture_), LNV_ALIGNOF(LnvMtlTexture_));
+                lnv_mtl_texture_free_(d, t);
                 return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: initial texture staging out of memory");
             }
             dst_ptr = (unsigned char *)[t->init_staging contents];
@@ -748,9 +827,7 @@ static LnvResult lnv_mtl_texture_create(void *self, const LnvGpuTextureDesc *des
             t->init_row_pitch = (uint32_t)pitch;
             t->init_slice_bytes = slice;
             if (!lnv_mtl_add_init_(d, true, t)) {
-                LNV_MTL_RELEASE(t->init_staging);
-                LNV_MTL_RELEASE(t->texture);
-                lnv_free(d->allocator, t, sizeof(LnvMtlTexture_), LNV_ALIGNOF(LnvMtlTexture_));
+                lnv_mtl_texture_free_(d, t);
                 return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: out of memory");
             }
             t->init_pending = true;
@@ -762,15 +839,7 @@ static LnvResult lnv_mtl_texture_create(void *self, const LnvGpuTextureDesc *des
 
 static void lnv_mtl_texture_destroy(void *self, LnvGpuNative n)
 {
-    LnvMtl_ *d = lnv_mtl_(self);
-    LnvMtlTexture_ *t = LNV_MTL_PTR(LnvMtlTexture_, n);
-    if (t->init_pending) {
-        lnv_mtl_drop_init_(d, t);
-        t->init_pending = false;
-    }
-    LNV_MTL_RELEASE(t->init_staging);
-    LNV_MTL_RELEASE(t->texture);
-    lnv_free(d->allocator, t, sizeof(LnvMtlTexture_), LNV_ALIGNOF(LnvMtlTexture_));
+    lnv_mtl_texture_free_(lnv_mtl_(self), LNV_MTL_PTR(LnvMtlTexture_, n));
 }
 
 /* ==== Samplers & Shaders ========================================================================= */
@@ -994,9 +1063,11 @@ static void lnv_mtl_set_debug_name(void *self, LnvGpuObjectType type, LnvGpuNati
         case LNV_GPU_OBJECT_BUFFER:
             LNV_MTL_PTR(LnvMtlBuffer_, n)->buffer.label = lbl;
             break;
-        case LNV_GPU_OBJECT_TEXTURE:
-            LNV_MTL_PTR(LnvMtlTexture_, n)->texture.label = lbl;
+        case LNV_GPU_OBJECT_TEXTURE: {
+            LnvMtlTexture_ *t = LNV_MTL_PTR(LnvMtlTexture_, n);
+            if (!t->imported) t->texture.label = lbl;
             break;
+        }
         /* Samplers and render pipeline states have immutable labels set at creation time; shaders
          * are named at creation too. */
         default:
@@ -1084,12 +1155,22 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
     LnvMtl_ *d = lnv_mtl_(self);
     if (count == 0 && d->init_count == 0) return LNV_OK;
     @autoreleasepool {
-        id<MTLCommandBuffer> cb = [d->queue commandBuffer];
+        id<MTLCommandBuffer> cb;
         id<MTLBlitCommandEncoder> blit = nil;
         id<MTLRenderCommandEncoder> ren = nil;
         size_t i;
-        if (cb == nil) {
-            return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: commandBuffer returned nil");
+        if (d->imported) {
+            if (d->external_cb == nil || d->external_frame != frame) {
+                return lnv_context_fail(d->ctx, LNV_ERR_PRECONDITION,
+                                        "Metal (imported device): call lnv_gpu_metal_set_command_buffer after "
+                                        "lnv_gpu_begin_frame and before submitting");
+            }
+            cb = d->external_cb;
+        } else {
+            cb = [d->queue commandBuffer];
+            if (cb == nil) {
+                return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: commandBuffer returned nil");
+            }
         }
         if (d->init_count != 0) {
             blit = [cb blitCommandEncoder];
@@ -1285,10 +1366,12 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
         }
         if (ren != nil) [ren endEncoding];
         if (blit != nil) [blit endEncoding];
-        [cb commit];
-        LNV_MTL_RELEASE(d->active_cb);
-        d->active_cb = [cb retain];
-        d->active_frame = frame;
+        if (!d->imported) {
+            [cb commit];
+            LNV_MTL_RELEASE(d->active_cb);
+            d->active_cb = [cb retain];
+            d->active_frame = frame;
+        }
         return LNV_OK;
     }
 }
@@ -1298,6 +1381,17 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
 static LnvResult lnv_mtl_end_frame(void *self, uint64_t frame)
 {
     LnvMtl_ *d = lnv_mtl_(self);
+    if (d->imported) {
+        d->external_cb = nil;
+        d->external_frame = 0;
+        if (frame > d->fif && frame - d->fif > d->completed) {
+            d->completed = frame - d->fif;
+        }
+        @autoreleasepool {
+            lnv_mtl_collect_staging_(d, false);
+        }
+        return LNV_OK;
+    }
     @autoreleasepool {
         uint32_t slot;
         lnv_mtl_poll_(d);
@@ -1698,25 +1792,273 @@ static const LnvGpuBackendInterface lnv_mtl_iface_ = {
     NULL,   /* timing_read */
 };
 
+static const LnvGpuBackendInterface lnv_mtl_iface_imported_ = {
+    (uint32_t)sizeof(LnvGpuBackendInterface),
+    LNV_GPU_BACKEND_METAL,
+    "metal",
+    lnv_mtl_destroy,
+    lnv_mtl_caps,
+    lnv_mtl_buffer_create,
+    lnv_mtl_upload_buffer_create,
+    lnv_mtl_buffer_destroy,
+    lnv_mtl_upload_flush,
+    lnv_mtl_buffer_read,
+    lnv_mtl_texture_create,
+    lnv_mtl_texture_destroy,
+    lnv_mtl_sampler_create,
+    lnv_mtl_sampler_destroy,
+    lnv_mtl_shader_create,
+    lnv_mtl_shader_destroy,
+    lnv_mtl_pipeline_create,
+    lnv_mtl_pipeline_destroy,
+    lnv_mtl_set_debug_name,
+    lnv_mtl_execute,
+    lnv_mtl_end_frame,
+    NULL,   /* completed_frame: host reports via lnv_gpu_frame_completed */
+    NULL,   /* wait_frame: host waits */
+    NULL,   /* swapchain_create: host owns swapchains in embedded mode */
+    NULL,   /* swapchain_destroy */
+    NULL,   /* swapchain_resize */
+    NULL,   /* swapchain_acquire */
+    NULL,   /* swapchain_present */
+    lnv_mtl_device_release,
+    lnv_mtl_device_recreate,
+    NULL,   /* swapchain_wait */
+    NULL,   /* timing_create (KI-038) */
+    NULL,   /* timing_destroy */
+    NULL,   /* timing_begin_frame */
+    NULL,   /* timing_end_frame */
+    NULL,   /* timing_read */
+};
+
 LnvResult lnv_gpu_metal_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,
+                                        const struct LnvGpuMetalImport *import,
                                         const LnvGpuBackendInterface **out_iface, void **out_self)
 {
     const LnvAllocator *alloc = lnv_context_allocator(ctx);
     LnvMtl_ *d = (LnvMtl_ *)lnv_alloc(alloc, sizeof(LnvMtl_), LNV_ALIGNOF(LnvMtl_));
     LnvResult r;
+    *out_iface = NULL;
+    *out_self = NULL;
     if (d == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: out of memory");
     memset(d, 0, sizeof(*d));
     d->ctx = ctx;
     d->allocator = alloc;
-    d->create_flags = desc != NULL ? desc->flags : 0u;
+    d->create_flags = (import == NULL && desc != NULL) ? desc->flags : 0u;
     d->fif = (desc != NULL && desc->frames_in_flight != 0) ? desc->frames_in_flight : 2u;
     d->debug = (d->create_flags & LNV_GPU_DEVICE_DEBUG) != 0;
-    r = lnv_mtl_open_(d, d->create_flags);
+    r = lnv_mtl_open_(d, d->create_flags, import);
     if (r != LNV_OK) {
         lnv_mtl_destroy(d);
         return r;
     }
-    *out_iface = &lnv_mtl_iface_;
+    *out_iface = d->imported ? &lnv_mtl_iface_imported_ : &lnv_mtl_iface_;
     *out_self = d;
     return LNV_OK;
+}
+
+/* ==== Public Metal functions (RFC-0006) ========================================================== */
+
+LnvResult lnv_gpu_device_import_metal(LnvContext *ctx, const LnvGpuMetalImport *import,
+                                      const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device)
+{
+    static const char fn[] = "lnv_gpu_device_import_metal";
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    const LnvGpuBackendInterface *iface = NULL;
+    void *self = NULL;
+    LnvResult r;
+    LNV_VERIFY_ARG(out_device != NULL);
+    *out_device = NULL;
+    LNV_VERIFY_ARG(ctx != NULL && import != NULL);
+    if (!LNV_DESC_HAS(import, LnvGpuMetalImport, flags) || import->device == NULL) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: need size and device", fn);
+    }
+    if (import->flags != 0) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: unknown flags 0x%x (must be 0)", fn,
+                                (unsigned)import->flags);
+    }
+    if (desc != NULL) {
+        if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, frames_in_flight)) dd.frames_in_flight = desc->frames_in_flight;
+        if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, upload_ring_size)) dd.upload_ring_size = desc->upload_ring_size;
+    }
+    if (dd.frames_in_flight > LNV_GPU_MAX_FRAMES_IN_FLIGHT) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: frames_in_flight %u is above %u", fn,
+                                (unsigned)dd.frames_in_flight, (unsigned)LNV_GPU_MAX_FRAMES_IN_FLIGHT);
+    }
+    if (lnv_context_check_thread(ctx) != LNV_OK) {
+        return lnv_context_fail(ctx, LNV_ERR_WRONG_THREAD, "%s: not the context's owner thread", fn);
+    }
+    r = lnv_gpu_metal_backend_create_(ctx, &dd, import, &iface, &self);
+    if (r != LNV_OK) return r;
+    r = lnv_gpu_device_create_custom(ctx, &dd, iface, self, out_device);
+    if (r != LNV_OK) iface->destroy(self);
+    else (*out_device)->origin = LNV_GPU_ORIGIN_IMPORTED;
+    return r;
+}
+
+LnvResult lnv_gpu_metal_set_command_buffer(LnvGpuDevice *device, void *command_buffer)
+{
+    static const char fn[] = "lnv_gpu_metal_set_command_buffer";
+    LnvMtl_ *d;
+    LnvResult r;
+    LNV_VERIFY_ARG(device != NULL);
+    r = lnv_gpu_enter_(device, fn);
+    if (r != LNV_OK) return r;
+    d = (LnvMtl_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_METAL);
+    if (d == NULL || !d->imported || command_buffer == NULL) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                             "%s: needs a command buffer and an imported Metal device", fn);
+    }
+    @autoreleasepool {
+        id raw = (id)command_buffer;
+        if (![raw conformsToProtocol:@protocol(MTLCommandBuffer)]) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                                 "%s: command_buffer is not an id<MTLCommandBuffer>", fn);
+        }
+        if (!device->in_frame) {
+            return lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "%s: no open frame", fn);
+        }
+        if ([(id<MTLCommandBuffer>)raw device] != d->device) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                                 "%s: command_buffer belongs to another Metal device", fn);
+        }
+        d->external_cb = (id<MTLCommandBuffer>)raw;
+        d->external_frame = device->frame;
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_gpu_device_restore_metal(LnvGpuDevice *device, const LnvGpuMetalImport *import)
+{
+    static const char fn[] = "lnv_gpu_device_restore_metal";
+    LnvMtl_ *d;
+    LNV_VERIFY_ARG(device != NULL && import != NULL);
+    if (lnv_context_check_thread(device->ctx) != LNV_OK) {
+        return lnv_gpu_fail_(device, LNV_ERR_WRONG_THREAD, "%s: called from a thread that does not own the device", fn);
+    }
+    d = (LnvMtl_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_METAL);
+    if (d == NULL || device->origin != LNV_GPU_ORIGIN_IMPORTED) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                             "%s: not an imported Metal device (use lnv_gpu_device_recover)", fn);
+    }
+    if (!LNV_DESC_HAS(import, LnvGpuMetalImport, flags) || import->device == NULL) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: need size and device", fn);
+    }
+    if (import->flags != 0) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: unknown flags 0x%x (must be 0)", fn,
+                             (unsigned)import->flags);
+    }
+    if (!device->released) {
+        return lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "%s: report the loss with lnv_gpu_device_lost first", fn);
+    }
+    return lnv_gpu_device_rebuild_(device, import, fn);
+}
+
+LnvResult lnv_gpu_texture_import_metal(LnvGpuDevice *device, const LnvGpuMetalTextureImport *import,
+                                       LnvGpuTexture *out_texture)
+{
+    static const char fn[] = "lnv_gpu_texture_import_metal";
+    const uint32_t known =
+        LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC | LNV_GPU_TEXTURE_COPY_DST;
+    LnvMtl_ *d;
+    LnvResult r;
+    LNV_VERIFY_ARG(out_texture != NULL);
+    out_texture->id = 0;
+    LNV_VERIFY_ARG(device != NULL && import != NULL);
+    r = lnv_gpu_enter_(device, fn);
+    if (r != LNV_OK) return r;
+    d = (LnvMtl_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_METAL);
+    if (d == NULL) return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: not a Metal device", fn);
+    if (!LNV_DESC_HAS(import, LnvGpuMetalTextureImport, debug_name) || import->texture == NULL) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: need size and texture", fn);
+    }
+    if (import->usage == 0 || (import->usage & ~known) != 0) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                             "%s: usage must be SAMPLED, RENDER_TARGET, COPY_SRC or COPY_DST", fn);
+    }
+    @autoreleasepool {
+        id raw = (id)import->texture;
+        id<MTLTexture> tex;
+        LnvGpuFormat format;
+        const LnvGpuFormatInfo *info;
+        MTLTextureUsage tu;
+        NSUInteger w, h, mips;
+        LnvMtlTexture_ *t;
+        LnvGpuTextureDesc desc;
+        if (![raw conformsToProtocol:@protocol(MTLTexture)]) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: import->texture is not an id<MTLTexture>", fn);
+        }
+        tex = (id<MTLTexture>)raw;
+        if (tex.device != d->device) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: the texture belongs to another Metal device", fn);
+        }
+        if (tex.textureType != MTLTextureType2D || tex.sampleCount != 1u || tex.arrayLength != 1u) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                                 "%s: only MTLTextureType2D with sampleCount == 1 and arrayLength == 1", fn);
+        }
+        format = lnv_mtl_format_from_(tex.pixelFormat);
+        info = lnv_gpu_format_info(format);
+        if (info == NULL) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: MTLPixelFormat %lu has no Lunivect equivalent", fn,
+                                 (unsigned long)tex.pixelFormat);
+        }
+        w = tex.width;
+        h = tex.height;
+        mips = tex.mipmapLevelCount;
+        if (w == 0 || h == 0 || mips == 0 || w > d->caps.max_texture_2d || h > d->caps.max_texture_2d) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: texture size %lux%lu (%lu mips) out of range", fn,
+                                 (unsigned long)w, (unsigned long)h, (unsigned long)mips);
+        }
+        tu = tex.usage;
+        if (tex.framebufferOnly && (import->usage & ~(uint32_t)LNV_GPU_TEXTURE_RENDER_TARGET) != 0) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                                 "%s: framebufferOnly textures allow RENDER_TARGET usage only", fn);
+        }
+        if (import->usage & LNV_GPU_TEXTURE_RENDER_TARGET) {
+            if (!info->renderable || !(tu & MTLTextureUsageRenderTarget)) {
+                return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                                     "%s: texture does not allow RENDER_TARGET usage", fn);
+            }
+        }
+        if ((import->usage & LNV_GPU_TEXTURE_SAMPLED) && !(tu & MTLTextureUsageShaderRead)) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                                 "%s: texture lacks MTLTextureUsageShaderRead for SAMPLED usage", fn);
+        }
+        t = lnv_mtl_texture_alloc_(d);
+        if (t == NULL) return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+        t->texture = [tex retain];
+        t->format = format;
+        t->dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        t->width = (uint32_t)w;
+        t->height = (uint32_t)h;
+        t->mips = (uint32_t)mips;
+        t->layers = 1u;
+        t->imported = true;
+        memset(&desc, 0, sizeof(desc));
+        desc.size = (uint32_t)sizeof(desc);
+        desc.format = format;
+        desc.width = (uint32_t)w;
+        desc.height = (uint32_t)h;
+        desc.mip_levels = (uint32_t)mips;
+        desc.sample_count = 1u;
+        desc.usage = import->usage;
+        desc.debug_name = import->debug_name;
+        desc.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        desc.array_layers = 1u;
+        r = lnv_gpu_texture_adopt_(device, &desc, LNV_MTL_NATIVE(t), out_texture);
+        if (r != LNV_OK) lnv_mtl_texture_free_(d, t);
+        return r;
+    }
+}
+
+void *lnv_gpu_metal_device(const LnvGpuDevice *device)
+{
+    const LnvMtl_ *d = (const LnvMtl_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_METAL);
+    return d != NULL ? (void *)d->device : NULL;
+}
+
+void *lnv_gpu_metal_command_queue(const LnvGpuDevice *device)
+{
+    const LnvMtl_ *d = (const LnvMtl_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_METAL);
+    return d != NULL ? (void *)d->queue : NULL;
 }

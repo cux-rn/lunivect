@@ -298,8 +298,10 @@ LnvResult lnv_gpu_vulkan_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc
 #endif
 
 #if defined(LNV_GPU_HAS_METAL)
-/* Create the Metal backend state (metal/metal.m). Reports errors on `ctx`. */
+struct LnvGpuMetalImport;
+/* Create the Metal backend state (metal/metal.m). `import` NULL = create a device. Reports errors on `ctx`. */
 LnvResult lnv_gpu_metal_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,
+                                        const struct LnvGpuMetalImport *import,
                                         const LnvGpuBackendInterface **out_iface, void **out_self);
 #endif
 

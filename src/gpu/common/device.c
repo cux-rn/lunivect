@@ -469,7 +469,7 @@ static LnvResult lnv_gpu_device_create_builtin_(LnvContext *ctx, const LnvGpuDev
     if (d->backend == LNV_GPU_BACKEND_VULKAN) r = lnv_gpu_vulkan_backend_create_(ctx, d, NULL, &iface, &self);
 #endif
 #if defined(LNV_GPU_HAS_METAL)
-    if (d->backend == LNV_GPU_BACKEND_METAL) r = lnv_gpu_metal_backend_create_(ctx, d, &iface, &self);
+    if (d->backend == LNV_GPU_BACKEND_METAL) r = lnv_gpu_metal_backend_create_(ctx, d, NULL, &iface, &self);
 #endif
     if (iface == NULL && r == LNV_ERR_NOT_IMPLEMENTED) {
         return lnv_context_fail(ctx, LNV_ERR_NOT_IMPLEMENTED,

@@ -3,6 +3,7 @@
 #include <lunivect.h>
 #if defined(LNV_HAS_GPU)
 #  include <lunivect/backend/gpu.h>
+#  include <lunivect/gpu_metal.h>
 #endif
 
 #include <cstdio>

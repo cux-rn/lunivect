@@ -1,16 +1,95 @@
 /*
- * Tests: Metal backend specifics (T2-MTL-01, ADR-0012): Cocoa swapchain (NSView + CAMetalLayer),
- * frame pacing (swapchain_wait), resize / 0x0 minimized, error handling, and device loss recovery.
+ * Tests: Metal backend specifics (T2-MTL-01, ADR-0012, RFC-0006): Cocoa swapchain (NSView +
+ * CAMetalLayer), frame pacing, off-main-thread check, native access, Embedded mode (import_metal,
+ * set_command_buffer, texture_import_metal, zero-alloc steady state, restore_metal, and errors).
  * SPDX-License-Identifier: MIT
  */
 #include "render_fx.h"
+#include "lunivect/gpu_metal.h"
 
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
 #include <stdio.h>
 #include <string.h>
+
+/* Minimal proxies to deterministically test unsupported GPU family and foreign-device textures
+ * on single-GPU macOS CI runners. */
+@interface LnvTestUnsupportedDevice_ : NSProxy {
+    id<MTLDevice> inner_;
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)dev;
+@end
+
+@implementation LnvTestUnsupportedDevice_
+- (instancetype)initWithDevice:(id<MTLDevice>)dev
+{
+    inner_ = [dev retain];
+    return self;
+}
+- (void)dealloc
+{
+    [inner_ release];
+    [super dealloc];
+}
+- (BOOL)conformsToProtocol:(Protocol *)p
+{
+    return p == @protocol(MTLDevice) || [inner_ conformsToProtocol:p];
+}
+- (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily
+{
+    LNV_UNUSED(gpuFamily);
+    return NO;
+}
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)sel
+{
+    return [(NSObject *)inner_ methodSignatureForSelector:sel];
+}
+- (void)forwardInvocation:(NSInvocation *)inv
+{
+    [inv invokeWithTarget:inner_];
+}
+@end
+
+@interface LnvTestForeignTexture_ : NSProxy {
+    id<MTLTexture> inner_;
+    id other_dev_;
+}
+- (instancetype)initWithTexture:(id<MTLTexture>)tex otherDevice:(id)other;
+@end
+
+@implementation LnvTestForeignTexture_
+- (instancetype)initWithTexture:(id<MTLTexture>)tex otherDevice:(id)other
+{
+    inner_ = [tex retain];
+    other_dev_ = [other retain];
+    return self;
+}
+- (void)dealloc
+{
+    [other_dev_ release];
+    [inner_ release];
+    [super dealloc];
+}
+- (BOOL)conformsToProtocol:(Protocol *)p
+{
+    return p == @protocol(MTLTexture) || [inner_ conformsToProtocol:p];
+}
+- (id<MTLDevice>)device
+{
+    return (id<MTLDevice>)other_dev_;
+}
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)sel
+{
+    return [(NSObject *)inner_ methodSignatureForSelector:sel];
+}
+- (void)forwardInvocation:(NSInvocation *)inv
+{
+    [inv invokeWithTarget:inner_];
+}
+@end
 
 #define LNV_TEST_RELEASE(o) \
     do {                    \
@@ -300,8 +379,629 @@ static void test_metal_swapchain_off_main_thread(void)
     }
 }
 
+/* ==== RFC-0006: Native access, Embedded mode, texture import, zero-alloc, restore ================ */
+
+static id<MTLTexture> mtl_make_tex2d(id<MTLDevice> dev, MTLPixelFormat pf, uint32_t w, uint32_t h,
+                                     MTLTextureUsage usage, MTLStorageMode storage)
+{
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf
+                                                                                  width:(NSUInteger)w
+                                                                                 height:(NSUInteger)h
+                                                                              mipmapped:NO];
+    td.usage = usage;
+    td.storageMode = storage;
+    return [dev newTextureWithDescriptor:td];
+}
+
+static void test_metal_native_access(void)
+{
+    RenderFx f;
+    LnvGpuMetalImport imp;
+    LnvGpuMetalTextureImport ti;
+    LnvGpuTexture imp_tex = {0};
+
+    LNV_CHECK(lnv_gpu_metal_device(NULL) == NULL);
+    LNV_CHECK(lnv_gpu_metal_command_queue(NULL) == NULL);
+
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_METAL));
+    LNV_CHECK(lnv_gpu_metal_device(f.dev) != NULL);
+    LNV_CHECK(lnv_gpu_metal_command_queue(f.dev) != NULL);
+
+    @autoreleasepool {
+        id<MTLDevice> dev = (id<MTLDevice>)lnv_gpu_metal_device(f.dev);
+        id<MTLCommandQueue> q = (id<MTLCommandQueue>)lnv_gpu_metal_command_queue(f.dev);
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        id<MTLTexture> tex = mtl_make_tex2d(dev, MTLPixelFormatRGBA8Unorm, 16, 16,
+                                            MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead,
+                                            MTLStorageModePrivate);
+        LNV_REQUIRE(cb != nil && tex != nil);
+
+        /* Standalone device rejects embedded-only operations. */
+        LNV_CHECK_EQ_INT(lnv_gpu_metal_set_command_buffer(f.dev, cb), LNV_ERR_INVALID_ARGUMENT);
+        memset(&imp, 0, sizeof(imp));
+        imp.size = (uint32_t)sizeof(imp);
+        imp.device = dev;
+        LNV_CHECK_EQ_INT(lnv_gpu_device_restore_metal(f.dev, &imp), LNV_ERR_UNSUPPORTED);
+
+        /* Texture import works on standalone Metal devices too (RFC-0006). */
+        memset(&ti, 0, sizeof(ti));
+        ti.size = (uint32_t)sizeof(ti);
+        ti.texture = tex;
+        ti.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED;
+        ti.debug_name = "standalone-import";
+        LNV_CHECK_OK(lnv_gpu_texture_import_metal(f.dev, &ti, &imp_tex));
+        LNV_CHECK(imp_tex.id != 0);
+        lnv_gpu_texture_destroy(f.dev, imp_tex);
+        LNV_TEST_RELEASE(tex);
+    }
+
+    render_fx_destroy(&f, __LINE__);
+}
+
+static void test_metal_embed(void)
+{
+    RenderFx f;
+    LnvGpuMetalImport imp;
+    LnvGpuMetalTextureImport ti;
+    LnvGpuCaps caps;
+    LnvGpuSwapchainDesc sd;
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuTexture t_src = {0}, t_rt = {0};
+    LnvGpuFrameInfo fi;
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp;
+    LnvGpuTransient vt;
+    LnvGpuBindGroupEntry e[2];
+    LnvGpuBindGroupDesc g;
+    Params params;
+    unsigned char src_px[4 * 4 * 4];
+    unsigned char px[RT_SIZE * RT_SIZE * 4];
+    int k;
+
+    LNV_REQUIRE(render_fx_context(&f));
+
+    @autoreleasepool {
+        id<MTLDevice> host_dev = MTLCreateSystemDefaultDevice();
+        id<MTLCommandQueue> host_q;
+        LnvTestUnsupportedDevice_ *bad_dev;
+        NSWindow *win;
+        id<MTLTexture> host_src, host_rt;
+        id<MTLCommandBuffer> cb1, cb2;
+        LNV_REQUIRE(host_dev != nil);
+        host_q = [host_dev newCommandQueue];
+        LNV_REQUIRE(host_q != nil);
+
+        /* Device import error checks. */
+        memset(&imp, 0, sizeof(imp));
+        LNV_CHECK_EQ_INT(lnv_gpu_device_import_metal(f.ctx, &imp, NULL, &f.dev), LNV_ERR_INVALID_ARGUMENT);
+        imp.size = (uint32_t)sizeof(imp);
+        LNV_CHECK_EQ_INT(lnv_gpu_device_import_metal(f.ctx, &imp, NULL, &f.dev), LNV_ERR_INVALID_ARGUMENT);
+        imp.device = host_dev;
+        imp.flags = 1u;
+        LNV_CHECK_EQ_INT(lnv_gpu_device_import_metal(f.ctx, &imp, NULL, &f.dev), LNV_ERR_INVALID_ARGUMENT);
+        imp.flags = 0u;
+        imp.device = @"not-an-mtl-device";
+        LNV_CHECK_EQ_INT(lnv_gpu_device_import_metal(f.ctx, &imp, NULL, &f.dev), LNV_ERR_INVALID_ARGUMENT);
+        bad_dev = [[LnvTestUnsupportedDevice_ alloc] initWithDevice:host_dev];
+        imp.device = bad_dev;
+        LNV_CHECK_EQ_INT(lnv_gpu_device_import_metal(f.ctx, &imp, NULL, &f.dev), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(f.dev == NULL);
+        LNV_TEST_RELEASE(bad_dev);
+
+        /* Valid import. */
+        imp.device = host_dev;
+        LNV_REQUIRE(lnv_gpu_device_import_metal(f.ctx, &imp, NULL, &f.dev) == LNV_OK);
+        LNV_CHECK(lnv_gpu_metal_device(f.dev) == (void *)host_dev);
+        LNV_CHECK(lnv_gpu_metal_command_queue(f.dev) == NULL);
+        lnv_gpu_device_caps(f.dev, &caps);
+        LNV_CHECK_EQ_U64(caps.present_modes, 0u);
+        LNV_CHECK_EQ_INT(lnv_gpu_device_recover(f.dev), LNV_ERR_UNSUPPORTED);
+
+        /* Swapchains are unsupported on imported Metal devices. */
+        win = mtl_test_window(64, 64);
+        LNV_REQUIRE(win != nil);
+        memset(&sd, 0, sizeof(sd));
+        sd.size = (uint32_t)sizeof(sd);
+        sd.surface.kind = LNV_NATIVE_SURFACE_COCOA;
+        sd.surface.window = [win contentView];
+        sd.width = 64;
+        sd.height = 64;
+        sd.format = LNV_GPU_FORMAT_BGRA8_UNORM;
+        sd.present_mode = LNV_GPU_PRESENT_FIFO;
+        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &sd, &sc), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(sc == NULL);
+        [win close];
+        LNV_TEST_RELEASE(win);
+
+        /* set_command_buffer requires an open frame. */
+        cb1 = [host_q commandBuffer];
+        LNV_REQUIRE(cb1 != nil);
+        LNV_CHECK_EQ_INT(lnv_gpu_metal_set_command_buffer(f.dev, cb1), LNV_ERR_PRECONDITION);
+
+        LNV_REQUIRE(render_fx_setup(&f));
+
+        /* Create host source texture (4x4, uploaded via Lunivect COPY_DST) and host render target (RT_SIZE). */
+        host_src = mtl_make_tex2d(host_dev, MTLPixelFormatRGBA8Unorm, 4, 4,
+                                  MTLTextureUsageShaderRead, MTLStorageModePrivate);
+        host_rt = mtl_make_tex2d(host_dev, MTLPixelFormatRGBA8Unorm, RT_SIZE, RT_SIZE,
+                                 MTLTextureUsageRenderTarget, MTLStorageModePrivate);
+        LNV_REQUIRE(host_src != nil && host_rt != nil);
+
+        memset(&ti, 0, sizeof(ti));
+        ti.size = (uint32_t)sizeof(ti);
+        ti.texture = host_src;
+        ti.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+        ti.debug_name = "host-src";
+        LNV_REQUIRE(lnv_gpu_texture_import_metal(f.dev, &ti, &t_src) == LNV_OK);
+
+        ti.texture = host_rt;
+        ti.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+        ti.debug_name = "host-rt";
+        LNV_REQUIRE(lnv_gpu_texture_import_metal(f.dev, &ti, &t_rt) == LNV_OK);
+
+        for (k = 0; k < 16; ++k) {
+            src_px[k * 4 + 0] = 40;
+            src_px[k * 4 + 1] = 200;
+            src_px[k * 4 + 2] = 80;
+            src_px[k * 4 + 3] = 255;
+        }
+
+        /* Open frame 1: submit before set_command_buffer must fail with PRECONDITION. */
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, &fi) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_metal_set_command_buffer(f.dev, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_gpu_metal_set_command_buffer(f.dev, @"not-a-cb"), LNV_ERR_INVALID_ARGUMENT);
+
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        memset(&att, 0, sizeof(att));
+        att.texture = t_rt;
+        att.load = LNV_GPU_LOAD_CLEAR;
+        att.store = LNV_GPU_STORE_STORE;
+        att.clear[0] = 0.0f;
+        att.clear[1] = 0.0f;
+        att.clear[2] = 0.0f;
+        att.clear[3] = 1.0f;
+        rp.color = &att;
+        rp.color_count = 1;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_EQ_INT(lnv_gpu_submit(f.dev, cmd), LNV_ERR_PRECONDITION);
+        LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "lnv_gpu_metal_set_command_buffer") != NULL);
+
+        /* Record pass 1 on cb1: upload host_src and draw textured quad across full host_rt (green). */
+        cb1 = [host_q commandBuffer];
+        LNV_REQUIRE(cb1 != nil);
+        LNV_CHECK_OK(lnv_gpu_metal_set_command_buffer(f.dev, cb1));
+        LNV_CHECK_OK(lnv_gpu_texture_update(f.dev, t_src, NULL, src_px, 4u * 4u));
+
+        LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6u * sizeof(Vtx), 16, &vt) == LNV_OK);
+        render_quad((Vtx *)vt.data, -1.0f, -1.0f, 1.0f, 1.0f);
+        memset(&params, 0, sizeof(params));
+
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_set_pipeline(cmd, f.tex);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
+        lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &params, sizeof(params));
+        memset(e, 0, sizeof(e));
+        e[0].binding = 0;
+        e[0].texture = t_src;
+        e[1].binding = 1;
+        e[1].sampler = f.nearest;
+        g.entries = e;
+        g.entry_count = 2;
+        lnv_gpu_cmd_set_bind_group(cmd, 1, &g);
+        lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+
+        /* Mid-frame switch to cb2: draw a blue quad over the right half of host_rt, then copy to f.rb. */
+        cb2 = [host_q commandBuffer];
+        LNV_REQUIRE(cb2 != nil);
+        LNV_CHECK_OK(lnv_gpu_metal_set_command_buffer(f.dev, cb2));
+
+        LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6u * sizeof(Vtx), 16, &vt) == LNV_OK);
+        render_quad((Vtx *)vt.data, 0.0f, -1.0f, 1.0f, 1.0f);
+        memset(&params, 0, sizeof(params));
+        params.color[2] = 1.0f;
+        params.color[3] = 1.0f;
+
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        att.load = LNV_GPU_LOAD_LOAD;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_set_pipeline(cmd, f.color);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
+        lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &params, sizeof(params));
+        lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, t_rt, NULL, f.rb, 0, RT_SIZE * 4u);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+        /* Lunivect must not commit either command buffer, and wait_idle returns BUSY until host reports. */
+        LNV_CHECK(cb1.status == MTLCommandBufferStatusNotEnqueued);
+        LNV_CHECK(cb2.status == MTLCommandBufferStatusNotEnqueued);
+        LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(f.dev), LNV_ERR_BUSY);
+
+        [cb1 commit];
+        [cb2 commit];
+        [cb2 waitUntilCompleted];
+        LNV_CHECK(cb1.status == MTLCommandBufferStatusCompleted);
+        LNV_CHECK(cb2.status == MTLCommandBufferStatusCompleted);
+        lnv_gpu_frame_completed(f.dev, fi.frame);
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+
+        memset(px, 0, sizeof(px));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, f.rb, 0, px, sizeof(px)));
+        /* Left half came from cb1 sampling host_src (40, 200, 80, 255); right half from cb2 blue. */
+        CHECK_PX(px, 8, 32, 40, 200, 80, 255);
+        CHECK_PX(px, 48, 32, 0, 0, 255, 255);
+
+        lnv_gpu_texture_destroy(f.dev, t_src);
+        lnv_gpu_texture_destroy(f.dev, t_rt);
+        LNV_TEST_RELEASE(host_src);
+        LNV_TEST_RELEASE(host_rt);
+        LNV_TEST_RELEASE(host_q);
+        LNV_TEST_RELEASE(host_dev);
+    }
+
+    render_fx_destroy(&f, __LINE__);
+}
+
+static void test_metal_texture_import_errors(void)
+{
+    RenderFx f;
+    LnvGpuMetalTextureImport ti;
+    LnvGpuTexture out_tex = {0};
+
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_METAL));
+
+    @autoreleasepool {
+        id<MTLDevice> dev = (id<MTLDevice>)lnv_gpu_metal_device(f.dev);
+        id<MTLTexture> base_tex = mtl_make_tex2d(dev, MTLPixelFormatRGBA8Unorm, 16, 16,
+                                                 MTLTextureUsageShaderRead, MTLStorageModePrivate);
+        id<MTLTexture> rt_only_tex = mtl_make_tex2d(dev, MTLPixelFormatRGBA8Unorm, 16, 16,
+                                                    MTLTextureUsageRenderTarget, MTLStorageModePrivate);
+        id<MTLTexture> unk_fmt_tex = mtl_make_tex2d(dev, MTLPixelFormatRGB10A2Unorm, 16, 16,
+                                                    MTLTextureUsageShaderRead, MTLStorageModePrivate);
+        MTLTextureDescriptor *td;
+        id<MTLTexture> arr_tex, msaa_tex;
+        NSObject *dummy_dev = [[NSObject alloc] init];
+        LnvTestForeignTexture_ *foreign_tex;
+        NSWindow *win;
+        CAMetalLayer *layer;
+        id<CAMetalDrawable> drawable;
+
+        LNV_REQUIRE(base_tex != nil && rt_only_tex != nil && unk_fmt_tex != nil && dummy_dev != nil);
+
+        /* Invalid arguments: small size, NULL texture, empty/unknown usage, non-MTLTexture object. */
+        memset(&ti, 0, sizeof(ti));
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_import_metal(f.dev, &ti, &out_tex), LNV_ERR_INVALID_ARGUMENT);
+        ti.size = (uint32_t)sizeof(ti);
+        ti.usage = LNV_GPU_TEXTURE_SAMPLED;
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_import_metal(f.dev, &ti, &out_tex), LNV_ERR_INVALID_ARGUMENT);
+        ti.texture = base_tex;
+        ti.usage = 0u;
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_import_metal(f.dev, &ti, &out_tex), LNV_ERR_INVALID_ARGUMENT);
+        ti.usage = LNV_GPU_TEXTURE_STORAGE;
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_import_metal(f.dev, &ti, &out_tex), LNV_ERR_INVALID_ARGUMENT);
+        ti.texture = @"not-a-texture";
+        ti.usage = LNV_GPU_TEXTURE_SAMPLED;
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_import_metal(f.dev, &ti, &out_tex), LNV_ERR_INVALID_ARGUMENT);
+
+        /* Another device's texture -> UNSUPPORTED. */
+        foreign_tex = [[LnvTestForeignTexture_ alloc] initWithTexture:base_tex otherDevice:dummy_dev];
+        ti.texture = foreign_tex;
+        ti.usage = LNV_GPU_TEXTURE_SAMPLED;
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_import_metal(f.dev, &ti, &out_tex), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(out_tex.id == 0);
+        LNV_TEST_RELEASE(foreign_tex);
+
+        /* 2DArray texture -> UNSUPPORTED. */
+        td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                width:16
+                                                               height:16
+                                                            mipmapped:NO];
+        td.textureType = MTLTextureType2DArray;
+        td.arrayLength = 2u;
+        td.usage = MTLTextureUsageShaderRead;
+        td.storageMode = MTLStorageModePrivate;
+        arr_tex = [dev newTextureWithDescriptor:td];
+        LNV_REQUIRE(arr_tex != nil);
+        ti.texture = arr_tex;
+        ti.usage = LNV_GPU_TEXTURE_SAMPLED;
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_import_metal(f.dev, &ti, &out_tex), LNV_ERR_UNSUPPORTED);
+        LNV_TEST_RELEASE(arr_tex);
+
+        /* Multisampled texture -> UNSUPPORTED. */
+        if ([dev supportsTextureSampleCount:4u]) {
+            td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                    width:16
+                                                                   height:16
+                                                                mipmapped:NO];
+            td.textureType = MTLTextureType2DMultisample;
+            td.sampleCount = 4u;
+            td.usage = MTLTextureUsageRenderTarget;
+            td.storageMode = MTLStorageModePrivate;
+            msaa_tex = [dev newTextureWithDescriptor:td];
+            LNV_REQUIRE(msaa_tex != nil);
+            ti.texture = msaa_tex;
+            ti.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+            LNV_CHECK_EQ_INT(lnv_gpu_texture_import_metal(f.dev, &ti, &out_tex), LNV_ERR_UNSUPPORTED);
+            LNV_TEST_RELEASE(msaa_tex);
+        }
+
+        /* Unknown pixel format -> UNSUPPORTED. */
+        ti.texture = unk_fmt_tex;
+        ti.usage = LNV_GPU_TEXTURE_SAMPLED;
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_import_metal(f.dev, &ti, &out_tex), LNV_ERR_UNSUPPORTED);
+
+        /* Usage mismatch: ShaderRead-only requested as RENDER_TARGET; RenderTarget-only as SAMPLED. */
+        ti.texture = base_tex;
+        ti.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_import_metal(f.dev, &ti, &out_tex), LNV_ERR_UNSUPPORTED);
+        ti.texture = rt_only_tex;
+        ti.usage = LNV_GPU_TEXTURE_SAMPLED;
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_import_metal(f.dev, &ti, &out_tex), LNV_ERR_UNSUPPORTED);
+
+        /* framebufferOnly texture (CAMetalLayer drawable): allows RENDER_TARGET only, rejects SAMPLED/COPY_SRC. */
+        win = mtl_test_window(64, 64);
+        LNV_REQUIRE(win != nil);
+        layer = [[CAMetalLayer alloc] init];
+        LNV_REQUIRE(layer != nil);
+        layer.device = dev;
+        layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        layer.framebufferOnly = YES;
+        layer.drawableSize = CGSizeMake(64.0, 64.0);
+        [[win contentView] setWantsLayer:YES];
+        [[win contentView] setLayer:layer];
+        drawable = [layer nextDrawable];
+        LNV_REQUIRE(drawable != nil && drawable.texture != nil && drawable.texture.framebufferOnly);
+
+        ti.texture = drawable.texture;
+        ti.usage = LNV_GPU_TEXTURE_SAMPLED;
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_import_metal(f.dev, &ti, &out_tex), LNV_ERR_UNSUPPORTED);
+        ti.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_import_metal(f.dev, &ti, &out_tex), LNV_ERR_UNSUPPORTED);
+        ti.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+        LNV_CHECK_OK(lnv_gpu_texture_import_metal(f.dev, &ti, &out_tex));
+        LNV_CHECK(out_tex.id != 0);
+        lnv_gpu_texture_destroy(f.dev, out_tex);
+
+        [[win contentView] setLayer:nil];
+        [win close];
+        LNV_TEST_RELEASE(layer);
+        LNV_TEST_RELEASE(win);
+        LNV_TEST_RELEASE(dummy_dev);
+        LNV_TEST_RELEASE(unk_fmt_tex);
+        LNV_TEST_RELEASE(rt_only_tex);
+        LNV_TEST_RELEASE(base_tex);
+    }
+
+    render_fx_destroy(&f, __LINE__);
+}
+
+static void test_metal_embed_zero_alloc(void)
+{
+    LnvTrackingAllocator trk;
+    LnvContextDesc cd;
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvGpuMetalImport imp;
+    LnvAllocStats st_before, st_after, st_end;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&trk, NULL) == LNV_OK);
+    memset(&cd, 0, sizeof(cd));
+    cd.size = (uint32_t)sizeof(cd);
+    cd.allocator = &trk.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    @autoreleasepool {
+        id<MTLDevice> host_dev = MTLCreateSystemDefaultDevice();
+        id<MTLCommandQueue> host_q;
+        id<MTLTexture> host_rt;
+        int frame_idx;
+        LNV_REQUIRE(host_dev != nil);
+        host_q = [host_dev newCommandQueue];
+        host_rt = mtl_make_tex2d(host_dev, MTLPixelFormatBGRA8Unorm, 32, 32,
+                                 MTLTextureUsageRenderTarget, MTLStorageModePrivate);
+        LNV_REQUIRE(host_q != nil && host_rt != nil);
+
+        memset(&imp, 0, sizeof(imp));
+        imp.size = (uint32_t)sizeof(imp);
+        imp.device = host_dev;
+        LNV_REQUIRE(lnv_gpu_device_import_metal(ctx, &imp, NULL, &dev) == LNV_OK);
+
+        /* Warm up 4 frames, then measure 20 steady-state frames of import + draw + destroy. */
+        memset(&st_before, 0, sizeof(st_before));
+        for (frame_idx = 0; frame_idx < 24; ++frame_idx) {
+            LnvGpuFrameInfo fi;
+            LnvGpuMetalTextureImport ti;
+            LnvGpuTexture tex = {0};
+            LnvGpuCommandBuffer *cmd = NULL;
+            LnvGpuColorAttachment att;
+            LnvGpuRenderPassDesc rp;
+            id<MTLCommandBuffer> cb;
+
+            if (frame_idx == 4) {
+                lnv_tracking_allocator_stats(&trk, &st_before);
+            }
+            LNV_REQUIRE(lnv_gpu_begin_frame(dev, &fi) == LNV_OK);
+            cb = [host_q commandBuffer];
+            LNV_REQUIRE(cb != nil);
+            LNV_CHECK_OK(lnv_gpu_metal_set_command_buffer(dev, cb));
+
+            memset(&ti, 0, sizeof(ti));
+            ti.size = (uint32_t)sizeof(ti);
+            ti.texture = host_rt;
+            ti.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+            LNV_REQUIRE(lnv_gpu_texture_import_metal(dev, &ti, &tex) == LNV_OK);
+
+            LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+            memset(&att, 0, sizeof(att));
+            att.texture = tex;
+            att.load = LNV_GPU_LOAD_CLEAR;
+            att.store = LNV_GPU_STORE_STORE;
+            att.clear[0] = 0.25f;
+            att.clear[3] = 1.0f;
+            rp.color = &att;
+            rp.color_count = 1;
+            lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+            lnv_gpu_cmd_end_render_pass(cmd);
+            LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+
+            lnv_gpu_texture_destroy(dev, tex);
+            LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+
+            [cb commit];
+            [cb waitUntilCompleted];
+            lnv_gpu_frame_completed(dev, fi.frame);
+        }
+
+        lnv_tracking_allocator_stats(&trk, &st_after);
+        LNV_CHECK_EQ_U64(st_after.total_count, st_before.total_count);
+        LNV_CHECK_EQ_U64(st_after.live_bytes, st_before.live_bytes);
+
+        LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+        lnv_gpu_device_destroy(dev);
+        dev = NULL;
+        LNV_TEST_RELEASE(host_rt);
+        LNV_TEST_RELEASE(host_q);
+        LNV_TEST_RELEASE(host_dev);
+    }
+
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&trk, &st_end);
+    LNV_CHECK_EQ_U64(st_end.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&trk);
+}
+
+static void test_metal_embed_restore(void)
+{
+    RenderFx f;
+    LnvGpuMetalImport imp;
+    LnvGpuMetalTextureImport ti;
+    LnvGpuTexture imp_tex = {0};
+    LnvGpuFrameInfo fi;
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTransient vt;
+    Params params;
+    unsigned char px[RT_SIZE * RT_SIZE * 4];
+    uint64_t gen_before;
+
+    LNV_REQUIRE(render_fx_context(&f));
+
+    @autoreleasepool {
+        id<MTLDevice> dev1 = MTLCreateSystemDefaultDevice();
+        id<MTLDevice> dev2 = MTLCreateSystemDefaultDevice();
+        id<MTLCommandQueue> q2;
+        id<MTLTexture> host_tex;
+        LnvTestUnsupportedDevice_ *bad_dev;
+        id<MTLCommandBuffer> cb;
+        LNV_REQUIRE(dev1 != nil && dev2 != nil);
+        q2 = [dev2 newCommandQueue];
+        host_tex = mtl_make_tex2d(dev1, MTLPixelFormatRGBA8Unorm, 16, 16,
+                                  MTLTextureUsageRenderTarget, MTLStorageModePrivate);
+        LNV_REQUIRE(q2 != nil && host_tex != nil);
+
+        memset(&imp, 0, sizeof(imp));
+        imp.size = (uint32_t)sizeof(imp);
+        imp.device = dev1;
+        LNV_REQUIRE(lnv_gpu_device_import_metal(f.ctx, &imp, NULL, &f.dev) == LNV_OK);
+        LNV_REQUIRE(render_fx_setup(&f));
+
+        /* Import a host texture to verify restore rejects while imported textures are alive. */
+        memset(&ti, 0, sizeof(ti));
+        ti.size = (uint32_t)sizeof(ti);
+        ti.texture = host_tex;
+        ti.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+        LNV_REQUIRE(lnv_gpu_texture_import_metal(f.dev, &ti, &imp_tex) == LNV_OK);
+
+        /* restore before lnv_gpu_device_lost -> PRECONDITION. */
+        LNV_CHECK_EQ_INT(lnv_gpu_device_restore_metal(f.dev, &imp), LNV_ERR_PRECONDITION);
+
+        gen_before = lnv_gpu_device_generation(f.dev);
+        LNV_CHECK_OK(lnv_gpu_device_lost(f.dev));
+
+        /* Still has a live imported texture -> PRECONDITION. */
+        imp.device = dev2;
+        LNV_CHECK_EQ_INT(lnv_gpu_device_restore_metal(f.dev, &imp), LNV_ERR_PRECONDITION);
+        lnv_gpu_texture_destroy(f.dev, imp_tex);
+        imp_tex.id = 0;
+
+        /* Invalid arguments and unsupported replacement device (must stay lost, leak nothing). */
+        imp.size = 0;
+        LNV_CHECK_EQ_INT(lnv_gpu_device_restore_metal(f.dev, &imp), LNV_ERR_INVALID_ARGUMENT);
+        imp.size = (uint32_t)sizeof(imp);
+        imp.device = NULL;
+        LNV_CHECK_EQ_INT(lnv_gpu_device_restore_metal(f.dev, &imp), LNV_ERR_INVALID_ARGUMENT);
+        imp.device = dev2;
+        imp.flags = 1u;
+        LNV_CHECK_EQ_INT(lnv_gpu_device_restore_metal(f.dev, &imp), LNV_ERR_INVALID_ARGUMENT);
+        imp.flags = 0u;
+
+        bad_dev = [[LnvTestUnsupportedDevice_ alloc] initWithDevice:dev2];
+        imp.device = bad_dev;
+        LNV_CHECK_EQ_INT(lnv_gpu_device_restore_metal(f.dev, &imp), LNV_ERR_UNSUPPORTED);
+        LNV_TEST_RELEASE(bad_dev);
+        /* Still lost: begin_frame must report DEVICE_LOST. */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_ERR_DEVICE_LOST);
+
+        /* Restore on dev2: existing pipelines/textures/buffers must all be recreated. */
+        imp.device = dev2;
+        LNV_CHECK_OK(lnv_gpu_device_restore_metal(f.dev, &imp));
+        LNV_CHECK_EQ_U64(lnv_gpu_device_generation(f.dev), gen_before + 1u);
+        LNV_CHECK(lnv_gpu_metal_device(f.dev) == (void *)dev2);
+        LNV_CHECK(lnv_gpu_metal_command_queue(f.dev) == NULL);
+
+        /* Render a green quad into surviving f.rt using surviving f.color pipeline and read back via f.rb. */
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, &fi) == LNV_OK);
+        cb = [q2 commandBuffer];
+        LNV_REQUIRE(cb != nil);
+        LNV_CHECK_OK(lnv_gpu_metal_set_command_buffer(f.dev, cb));
+
+        LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 6u * sizeof(Vtx), 16, &vt) == LNV_OK);
+        render_quad((Vtx *)vt.data, -1.0f, -1.0f, 1.0f, 1.0f);
+        memset(&params, 0, sizeof(params));
+        params.color[1] = 1.0f;
+        params.color[3] = 1.0f;
+
+        cmd = render_begin_rt_pass(&f, 1.0f, 0.0f, 0.0f, 1.0f);
+        LNV_REQUIRE(cmd != NULL);
+        lnv_gpu_cmd_set_pipeline(cmd, f.color);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
+        lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &params, sizeof(params));
+        lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, f.rt, NULL, f.rb, 0, RT_SIZE * 4u);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+        [cb commit];
+        [cb waitUntilCompleted];
+        lnv_gpu_frame_completed(f.dev, fi.frame);
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+
+        memset(px, 0, sizeof(px));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, f.rb, 0, px, sizeof(px)));
+        CHECK_PX(px, 32, 32, 0, 255, 0, 255);
+
+        LNV_TEST_RELEASE(host_tex);
+        LNV_TEST_RELEASE(q2);
+        LNV_TEST_RELEASE(dev2);
+        LNV_TEST_RELEASE(dev1);
+    }
+
+    render_fx_destroy(&f, __LINE__);
+}
+
 LNV_TEST_SUITE(gpu_metal) = {
     {"gpu.metal.swapchain", test_metal_swapchain},
     {"gpu.metal.swapchain_off_main_thread", test_metal_swapchain_off_main_thread},
+    {"gpu.metal.native_access", test_metal_native_access},
+    {"gpu.metal.embed", test_metal_embed},
+    {"gpu.metal.texture_import_errors", test_metal_texture_import_errors},
+    {"gpu.metal.embed_zero_alloc", test_metal_embed_zero_alloc},
+    {"gpu.metal.embed_restore", test_metal_embed_restore},
 };
 LNV_TEST_SUITE_COUNT(gpu_metal);
