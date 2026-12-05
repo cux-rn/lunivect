@@ -60,7 +60,7 @@
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
 | T2-RFC-01 | Render2D 公共 API；GPU 的 Phase 2 增补（RFC，Claude） | — | done（GPU 部分 RFC-0005，PR #31；Render2D 部分 RFC-0007，2026-12-05） |
-| T2-RFC-02 | Text 公共 API（RFC，Claude） | POC-T1 | not started |
+| T2-RFC-02 | Text 公共 API（RFC，Claude） | POC-T1 | done（RFC-0008，2026-12-05） |
 | T2-RFC-03 | UI 核心 API；App 增补（RFC，Claude） | RFC-01 | not started |
 | T2-RFC-04 | Animation 公共 API（RFC，Claude） | — | not started |
 | T2-GPU-01 | RHI 增补：纹理数组、时间戳查询、Vulkan 设备重建 | RFC-01 | done（PR #29、#34、#35，CI） |

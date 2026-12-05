@@ -23,7 +23,7 @@ API 约定文档里的示例 B 只是 Phase 0 的草图，名字与后来定型�
 |---|---|---|
 | 对象、帧、状态栈、基本图元、阴影、渐变、图片与九宫格、任意纹理、图集、统计 | T2-R2D-01 | 完整定义 |
 | 路径裁剪与多层圆角裁剪（遮罩层）、图层、路径填充与描边、自定义着色器 | T2-R2D-02 | 完整定义 |
-| 字形绘制 | T2-R2D-03 | 只定内部要求（§八）；公共函数的签名依赖 Text 的类型，在 RFC-02（Text）里定义 |
+| 字形绘制 | T2-R2D-03 | 只定内部要求（§八）；公共函数的签名依赖 Text 的类型，在 RFC-0008（T2-RFC-02，Text）§八里定义 |
 
 头文件按任务逐步加入：每个 PR 只声明它实现了的函数。这样不会出现"声明了但返回 `NOT_IMPLEMENTED`"的空壳函数。
 
@@ -410,9 +410,9 @@ LNV_API void lnv_canvas_draw_custom(LnvCanvas *canvas, LnvRect rect, LnvRender2D
 - `tools/shaderc` 增加 Render2D 自定义模式：把用户函数和 Render2D 的模板（`include/lunivect/shaders/render2d_custom.hlsli`）编译成三种格式，生成可以直接填进 `LnvRender2DShaderDesc` 的头文件。
 - 模板负责裁剪（剪刀矩形和 SDF）、不透明度，以及按目标格式转换颜色编码。
 
-### 八、字形（T2-R2D-03 的内部要求；公共函数见 RFC-02）
+### 八、字形（T2-R2D-03 的内部要求；公共函数见 RFC-0008 §八）
 
-- **函数归属**：画文字的函数（画排版结果、画定位字形跑段）要用到 Text 的类型。Render2D 对 Text 只是可选依赖（04-modules 的虚线），所以这些函数放在只在两个模块都打开时才编译的头文件里，签名由 RFC-02 定。
+- **函数归属**：画文字的函数（画排版结果、画定位字形跑段）要用到 Text 的类型。Render2D 对 Text 只是可选依赖（04-modules 的虚线），所以这些函数放在只在两个模块都打开时才编译的头文件里（`lunivect/render2d_text.h`），签名由 RFC-0008 定。
 - **内部要求**（02 §5）：
   - 缓存键：(字体面，字形 ID，像素尺寸 ×4 取整，亚像素 x 量化到 1/4 像素，渲染模式，合成粗体/斜体)；
   - 存放：灰度字形进 A8 页，彩色字形进 RGBA8 页；按页 LRU 淘汰；同一帧新增的字形批量上传；
@@ -490,7 +490,7 @@ LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *o
   - 三角化的性质测试：面积守恒、没有翻转的三角形、自交输入不崩溃且结果确定；
   - `fuzz_path`；
   - 自定义着色器：三个后端各一个 Golden。
-- **T2-R2D-03**：按 RFC-02 和任务书。
+- **T2-R2D-03**：按 RFC-0008 和任务书。
 
 ## 未决问题
 

@@ -1,0 +1,478 @@
+# RFC-0008: Text 公共 API（字体、段落排版、命中测试与光标、光栅化，以及 Render2D 的字形绘制）
+
+- 状态：Accepted（2026-12-05）
+- 作者：Claude
+- 审查者：负责人授权 Claude 决定技术方向（DECISIONS.md 2026-12-04）；非作者的技术复核由实现者 Neon 在 T2-TEXT-01、T2-R2D-03 中完成，发现问题走修订
+- 关联任务 / ADR：T2-RFC-02；T2-TEXT-01、T2-R2D-03、T2-POC-T2、T2-TEXT-02；Text 设计 `docs/text/01-text-system.md`；ADR-0005（含 2026-12-04 的补充决策 5–13）；PoC-T1 结果 `docs/poc/results/poc-t1.md`；RFC-0007（Render2D）
+
+## 动机
+
+T2-TEXT-01 要实现 Text 设计 §1 的管线 ①–⑧，需要先定下 `include/lunivect/text.h`。ADR-0005 的补充决策把以下几件事留给了本 RFC：
+- 对象类别与线程规则（决策 10）；
+- 行高公式（决策 12）；
+- 日语 CJ strict 的选项（决策 8）；
+- 是否允许应用提供自己的分词器（决策 7）。
+
+RFC-0007 §八把 Render2D 画字形的公共函数留到这里，因为它们要用 Text 的类型。
+
+## 范围
+
+| 部分 | 任务 | 本 RFC |
+|---|---|---|
+| 引擎、字体集合、匹配与回退、段落排版、度量、命中测试、光标、选择、字素簇与单词导航、灰度光栅化、字形轮廓 | T2-TEXT-01 | 完整定义 |
+| Render2D 画排版结果和字形跑段（`lunivect/render2d_text.h`） | T2-R2D-03 | 完整定义 |
+| 彩色字形（CBDT/sbix、COLR v0/v1） | T2-POC-T2、T2-TEXT-02 | 只预留：光栅化模式在 PoC-T2 之后修订加入 |
+| 简化文本配置（`LNV_TEXT_COMPLEX=OFF`）、竖排、断字、Ruby | — | 不在 Phase 2（Text 设计 §7、§10） |
+
+## 详细设计
+
+### 一、对象类别与线程
+
+| 对象 | 类别 | 创建与销毁 | 并发 |
+|---|---|---|---|
+| `LnvTextEngine` | 系统对象，不透明指针 | 属主线程 | 排版函数可在任意线程并发调用；光栅化只在属主线程 |
+| `LnvFontCollection` | 不可变快照，引用计数（`retain`/`release`） | 创建在属主线程；`retain`/`release` 任意线程 | 只读，任意线程共享 |
+| `LnvFontFace` | 集合拥有的不可变对象，`const` 指针 | 随集合释放 | 只读 |
+| `LnvTextLayout` | 不可变的排版结果，不透明指针 | 任意线程创建和销毁 | 创建后只读，任意线程查询 |
+
+依据 ADR-0005 决策 5、10 和 PoC-T1 §6：
+- 整形只用 HarfBuzz 的 `hb-ot`，不接触 FreeType；字体数据、`hb_face_t`、`hb_font_t` 都不可变，可以共享；每个线程有自己的 `hb_buffer_t` 和 SheenBidi 对象（线程局部，用完复用）。
+- 引擎的整形缓存和回退缓存在线程之间共享，内部加锁。这些锁不在实时音频路径上，AGENTS §2.9 不适用。
+- FreeType 的 `FT_Library`、`FT_Face` 只在属主线程用，所以光栅化和取轮廓都限定在属主线程。Render2D 也在这个线程上画字。
+- **Phase 2 的约束**：引擎与使用它画字的 Render2D 必须在同一个属主线程。
+
+### 二、引擎与字体集合
+
+```c
+/* lunivect/text.h — needs Lunivect::Core only. */
+
+typedef struct LnvTextEngine LnvTextEngine;
+typedef struct LnvFontCollection LnvFontCollection;
+typedef struct LnvFontFace LnvFontFace;
+
+typedef struct LnvTextEngineDesc {
+    uint32_t size;                   /* = sizeof(LnvTextEngineDesc) */
+    const char *default_lang;        /* BCP-47; NULL = the system UI language */
+    uint32_t shaping_cache_bytes;    /* 0 = 4 MiB (Text §8) */
+    uint32_t fallback_cache_entries; /* 0 = 4096 (ADR-0005 decision 11) */
+    uint32_t flags;                  /* LNV_TEXT_ENGINE_* */
+} LnvTextEngineDesc;
+#define LNV_TEXT_ENGINE_REPORT_MISSING 0x1u   /* log every code point no font covers (debugging) */
+
+/**
+ * Create a text engine: FreeType, the caches, and the default font collection (system fonts).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (no system font discovery on this
+ *         platform and no fonts given later), LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Caller owns it; destroy after every layout and collection made from it.
+ * @thread owner thread of `ctx`
+ */
+LNV_API LnvResult lnv_text_engine_create(LnvContext *ctx, const LnvTextEngineDesc *desc, LnvTextEngine **out_engine);
+LNV_API void lnv_text_engine_destroy(LnvTextEngine *engine);
+/** The engine's collection of system fonts (borrowed; retain it to keep it past the engine call). @thread any */
+LNV_API LnvFontCollection *lnv_text_engine_system_fonts(LnvTextEngine *engine);
+
+typedef struct LnvFontSource {
+    const char *path;                /* font file (TTF, OTF, TTC); or NULL with data */
+    const void *data;                /* font data in memory, borrowed: valid until the collection is released */
+    size_t data_size;
+} LnvFontSource;
+
+typedef struct LnvFontCollectionDesc {
+    uint32_t size;                   /* = sizeof(LnvFontCollectionDesc) */
+    const LnvFontSource *sources;    /* the application's fonts; searched before the system fonts */
+    uint32_t source_count;
+    uint32_t flags;                  /* LNV_FONT_COLLECTION_* */
+} LnvFontCollectionDesc;
+#define LNV_FONT_COLLECTION_NO_SYSTEM 0x1u   /* only `sources`: no system fonts, no system fallback */
+
+#define LNV_TEXT_MAX_FONT_BYTES (256u << 20)   /* per font file or blob; untrusted input */
+
+/**
+ * Create an immutable font collection. Faces are parsed lazily on first use; a source that fails to
+ * parse is rejected here when it is a file or blob given in `sources`, and skipped (logged) when it
+ * is a system font.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_IO, LNV_ERR_INVALID_DATA (not a font, or a table
+ *         FreeType or HarfBuzz rejects), LNV_ERR_LIMIT_EXCEEDED (above LNV_TEXT_MAX_FONT_BYTES),
+ *         LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Starts with one reference; release with lnv_font_collection_release.
+ * @thread owner thread of the engine
+ */
+LNV_API LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFontCollectionDesc *desc,
+                                             LnvFontCollection **out_collection);
+LNV_API void lnv_font_collection_retain(LnvFontCollection *collection);    /* @thread any */
+LNV_API void lnv_font_collection_release(LnvFontCollection *collection);   /* @thread any; accepts NULL */
+```
+
+**系统字体**：
+- 发现与回退用平台 API（ADR-0005 决策 2）。T2-TEXT-01 做 Windows（DirectWrite）和 Linux（fontconfig）；macOS（Core Text）和 Android（`AFontMatcher`）在各自平台的文本任务里做，在那之前这两个平台只能用应用字体（`NO_SYSTEM` 或者没有系统回退），登记在 feature-matrix。
+- 系统字体的集合是创建引擎时的快照。之后新装的字体，要重新创建引擎才能看到。
+
+**字体文件是不可信输入**：
+- 有大小上限；
+- 表解析错误就拒绝；
+- `fuzz_font` 覆盖加载、整形和光栅化。
+
+### 三、字体查询与样式
+
+```c
+typedef uint32_t LnvFontStyle;
+#define LNV_FONT_STYLE_NORMAL 0u
+#define LNV_FONT_STYLE_ITALIC 1u
+#define LNV_FONT_STYLE_OBLIQUE 2u
+
+typedef struct LnvFontVariation { uint32_t tag; float value; } LnvFontVariation;   /* tag: LNV_FONT_TAG('w','g','h','t') */
+typedef struct LnvFontFeature { uint32_t tag; uint32_t value; } LnvFontFeature;     /* OpenType feature, e.g. 'liga' = 0 */
+#define LNV_FONT_TAG(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
+
+typedef struct LnvFontQuery {
+    const char *family;              /* CSS-style list: "Inter, \"Noto Sans\", sans-serif"; NULL = "system-ui" */
+    uint16_t weight;                 /* 1..1000; 0 = 400 */
+    LnvFontStyle style;
+    float stretch;                   /* percent of normal width; 0 = 100 */
+    const LnvFontVariation *variations;   /* explicit axes, applied after weight/stretch/style; copied */
+    uint32_t variation_count;
+} LnvFontQuery;
+
+typedef uint32_t LnvTextDecorationLine;
+#define LNV_TEXT_UNDERLINE 0x1u
+#define LNV_TEXT_STRIKETHROUGH 0x2u
+typedef uint32_t LnvTextDecorationStyle;
+#define LNV_TEXT_DECORATION_SOLID 0u
+#define LNV_TEXT_DECORATION_DOTTED 1u    /* input method composition */
+#define LNV_TEXT_DECORATION_THICK 2u     /* input method target clause */
+
+typedef struct LnvTextStyle {
+    LnvFontQuery font;
+    float size;                      /* font size in DIP, > 0 */
+    LnvColor8 color;                 /* carried to the glyph runs; layout does not use it */
+    const char *lang;                /* BCP-47 ("zh-Hans", "ja", "ar"); NULL = engine default; copied */
+    const LnvFontFeature *features;  /* copied */
+    uint32_t feature_count;
+    float letter_spacing;            /* DIP after each grapheme cluster; not applied inside cursive joins */
+    LnvTextDecorationLine decoration;
+    LnvTextDecorationStyle decoration_style;
+    LnvColor8 decoration_color;      /* alpha 0 = the text color */
+} LnvTextStyle;
+```
+
+**匹配**：
+- 用 CSS 字体匹配算法的子集（族名 → 宽度 → 样式 → 字重最近邻）。
+- 通用族名对应系统默认：`system-ui`、`sans-serif`、`serif`、`monospace`、`emoji`。
+- 可变字体按 `wght`、`wdth`、`slnt`、`ital` 自动取实例，`opsz` 按字号自动设置。
+- 找不到匹配的字重或斜体时合成（合成粗体、合成倾斜），在字形跑段里标出。
+
+**语言标签**：
+- 决定汉字统一时选哪种字形（`zh-Hans`、`zh-Hant`、`ja`、`ko`），并传给 HarfBuzz 的 `locl`。
+- 后缀 `-strict` 由 `LnvTextLineBreak` 控制，调用方不要自己加（见 §四）。
+
+### 四、段落排版
+
+```c
+typedef struct LnvTextLayout LnvTextLayout;
+
+typedef struct LnvTextStyleRun {
+    size_t start, end;               /* byte range in the text; runs are sorted and cover the whole text */
+    uint32_t style;                  /* index into LnvTextLayoutDesc::styles */
+} LnvTextStyleRun;
+
+typedef uint32_t LnvTextDirection;
+#define LNV_TEXT_DIRECTION_AUTO 0u   /* per paragraph: first strong character (UAX #9 P2-P3); LTR if none */
+#define LNV_TEXT_DIRECTION_LTR 1u
+#define LNV_TEXT_DIRECTION_RTL 2u
+
+typedef uint32_t LnvTextAlign;
+#define LNV_TEXT_ALIGN_START 0u      /* left in LTR paragraphs, right in RTL */
+#define LNV_TEXT_ALIGN_END 1u
+#define LNV_TEXT_ALIGN_LEFT 2u
+#define LNV_TEXT_ALIGN_RIGHT 3u
+#define LNV_TEXT_ALIGN_CENTER 4u
+
+typedef uint32_t LnvTextWrap;
+#define LNV_TEXT_WRAP_WORD 0u        /* UAX #14 opportunities; a word wider than the line breaks at grapheme boundaries */
+#define LNV_TEXT_WRAP_CHAR 1u        /* any grapheme boundary */
+#define LNV_TEXT_WRAP_NONE 2u        /* only hard line breaks */
+
+typedef uint32_t LnvTextLineBreak;
+#define LNV_TEXT_LINE_BREAK_NORMAL 0u   /* CSS line-break: normal (ADR-0005 decision 8) */
+#define LNV_TEXT_LINE_BREAK_STRICT 1u   /* Japanese small kana etc. may not start a line */
+
+typedef uint32_t LnvTextOverflow;
+#define LNV_TEXT_OVERFLOW_CLIP 0u
+#define LNV_TEXT_OVERFLOW_ELLIPSIS 1u   /* "…" at the end of the last line kept */
+
+#define LNV_TEXT_MAX_LAYOUT_BYTES (16u << 20)
+#define LNV_TEXT_MAX_STYLES 65535u
+
+typedef struct LnvTextLayoutDesc {
+    uint32_t size;                   /* = sizeof(LnvTextLayoutDesc) */
+    LnvFontCollection *fonts;        /* NULL = the engine's system fonts; retained by the layout */
+    const char *text;                /* UTF-8; invalid sequences become U+FFFD; copied */
+    size_t text_len;                 /* bytes; SIZE_MAX = NUL-terminated */
+    const LnvTextStyle *styles;      /* 1..LNV_TEXT_MAX_STYLES; copied */
+    uint32_t style_count;
+    const LnvTextStyleRun *runs;     /* NULL = styles[0] for all text */
+    uint32_t run_count;
+    float max_width;                 /* DIP; 0 = unlimited */
+    uint32_t max_lines;              /* 0 = unlimited */
+    LnvTextDirection direction;
+    LnvTextAlign align;
+    LnvTextWrap wrap;
+    LnvTextLineBreak line_break;
+    LnvTextOverflow overflow;
+    float line_height;               /* 0 = from the font metrics; > 0 = multiple of styles[0].size */
+    uint32_t tab_size;               /* in spaces of styles[0]; 0 = 8 */
+} LnvTextLayoutDesc;
+
+/**
+ * Lay out a text: paragraphs, bidi, script itemization, font selection and fallback, shaping, line
+ * breaking, reordering (Text §1). The result is immutable.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (runs out of order or not covering the text, bad style
+ *         index, size <= 0, NaN), LNV_ERR_LIMIT_EXCEEDED (LNV_TEXT_MAX_LAYOUT_BYTES), LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Destroy with lnv_text_layout_destroy (any thread), before the engine.
+ * @thread any; concurrent calls on one engine are allowed
+ */
+LNV_API LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc *desc, LnvTextLayout **out_layout);
+LNV_API void lnv_text_layout_destroy(LnvTextLayout *layout);
+```
+
+**语义**：
+- **段落**：U+000A、U+000D U+000A、U+2029 等硬换行把文本分成段落。`AUTO` 方向时，每个段落各自按 UAX #9 确定基础方向。
+- **回退**：
+  - 回退链：样式里的族列表 → 按脚本加语言的系统回退 → Emoji 字体 → 最终兜底字体。
+  - 逐字素簇检查覆盖；Emoji ZWJ 序列和带变体选择符的字符按整个字素簇查（ADR-0005 决策 11）。
+  - 全部缺失时画 `.notdef`，计入 `LnvTextMetrics::missing_glyphs`。
+- **SA 脚本**（泰文、老挝文、高棉文、缅甸文）：
+  - Windows 上用 DirectWrite 分词补上词级断点（ADR-0005 决策 7）；Linux 退回按字素簇折行，这是已知限制。
+  - **不提供**应用自定义分词器的接口：Phase 2 没有需求，以后真需要时另写修订。
+- **行高**（ADR-0005 决策 12，本 RFC 定下的公式）：
+  - 每种字体的上升、下降、行距取自 `hhea`；字体设置了 `USE_TYPO_METRICS` 时改用 `OS/2` 的 typo 值，都按字号缩放。
+  - `line_height = 0`：每行的上升 = 该行用到的字体的最大上升，下降 = 最大下降，行距 = 最大行距，行高 = 三者之和。不取整，不加人工下限；基线对齐到物理像素由绘制时完成。
+  - `line_height > 0`：行高 = `line_height × styles[0].size`。多出或不足的部分按 CSS 的 half-leading 在上下平分；字形可以超出行框。
+- **对齐和宽度**：`max_width = 0` 时，对齐以最宽的一行为准。
+- **截断**：`max_lines` 截断时 `metrics.truncated = true`。`ELLIPSIS` 把省略号放在最后保留行的末尾（用该处的字体整形 U+2026，字体没有这个字形时用 "..."），必要时删去行尾的字素簇来腾出位置；没有截断时，`ELLIPSIS` 只作用于 `WRAP_NONE` 下超出 `max_width` 的单行。
+- **单位**：排版在 DIP 中进行，与 DPI 无关。`hb-ot` 不做提示，字形推进与像素尺寸无关，所以同一个排版结果在任何缩放下都能用。光栅化按物理尺寸进行（§七）。
+
+### 五、结果查询
+
+```c
+typedef struct LnvTextMetrics {
+    float width;                     /* widest line advance, DIP */
+    float height;                    /* sum of line heights */
+    float first_baseline;            /* y of the first line's baseline */
+    uint32_t line_count;
+    uint32_t missing_glyphs;         /* .notdef glyphs drawn because no font covered the text */
+    bool truncated;                  /* max_lines or max_width cut text off */
+} LnvTextMetrics;
+
+typedef struct LnvTextLine {
+    size_t start, end;               /* byte range (end includes the trailing break, if any) */
+    float x;                         /* left edge after alignment, DIP */
+    float baseline;                  /* y */
+    float ascent, descent, gap;      /* as used for this line */
+    float width;                     /* advance width of the line */
+    bool rtl;                        /* paragraph direction */
+} LnvTextLine;
+
+typedef struct LnvGlyphRun {
+    const LnvFontFace *face;
+    float size;                      /* DIP */
+    uint32_t synthesis;              /* LNV_FONT_SYNTHETIC_BOLD | LNV_FONT_SYNTHETIC_ITALIC */
+    uint32_t style;                  /* index into the layout's styles */
+    LnvColor8 color;
+    uint8_t bidi_level;              /* odd = right to left */
+    uint32_t line;
+    uint32_t glyph_count;
+    const uint32_t *glyphs;          /* glyph ids in visual order */
+    const LnvVec2 *positions;        /* baseline origin of each glyph, DIP, relative to the layout origin */
+    size_t text_start, text_end;     /* byte range of the run */
+} LnvGlyphRun;
+#define LNV_FONT_SYNTHETIC_BOLD 0x1u
+#define LNV_FONT_SYNTHETIC_ITALIC 0x2u
+
+typedef struct LnvTextDecorationRect {
+    LnvRect rect;                    /* DIP, relative to the layout origin */
+    LnvTextDecorationStyle style;
+    LnvColor8 color;
+} LnvTextDecorationRect;
+
+LNV_API void lnv_text_layout_metrics(const LnvTextLayout *layout, LnvTextMetrics *out_metrics);
+LNV_API bool lnv_text_layout_line(const LnvTextLayout *layout, uint32_t index, LnvTextLine *out_line);
+LNV_API uint32_t lnv_text_layout_run_count(const LnvTextLayout *layout);
+/* Pointers in *out_run stay valid while the layout lives. */
+LNV_API bool lnv_text_layout_run(const LnvTextLayout *layout, uint32_t index, LnvGlyphRun *out_run);
+LNV_API uint32_t lnv_text_layout_decoration_count(const LnvTextLayout *layout);
+LNV_API bool lnv_text_layout_decoration(const LnvTextLayout *layout, uint32_t index, LnvTextDecorationRect *out_rect);
+```
+
+**装饰线**：位置和粗细来自字体（`post` 的下划线、`OS/2` 的删除线），同一行里相邻、样式相同的部分合并成一个矩形。`THICK` 是两倍粗细。画的时候由 Render2D 负责（§八）。
+
+### 六、命中测试、光标、选择与导航
+
+```c
+typedef uint32_t LnvTextAffinity;
+#define LNV_TEXT_AFFINITY_DOWNSTREAM 0u   /* the caret belongs to the character after the offset */
+#define LNV_TEXT_AFFINITY_UPSTREAM 1u     /* ... to the character before it (end of a wrapped line, bidi edges) */
+
+typedef struct LnvTextPosition { size_t offset; LnvTextAffinity affinity; } LnvTextPosition;
+
+typedef struct LnvTextCaret {
+    LnvRect primary;                 /* DIP, width 0: callers widen it */
+    LnvRect secondary;               /* at a bidi boundary: where the other direction's text continues */
+    bool has_secondary;
+    uint32_t line;
+} LnvTextCaret;
+
+typedef uint32_t LnvTextMovement;
+#define LNV_TEXT_MOVE_LEFT 0u            /* one grapheme cluster, visually */
+#define LNV_TEXT_MOVE_RIGHT 1u
+#define LNV_TEXT_MOVE_WORD_LEFT 2u       /* to the previous word start, visually */
+#define LNV_TEXT_MOVE_WORD_RIGHT 3u
+#define LNV_TEXT_MOVE_LINE_START 4u      /* visual start of the line */
+#define LNV_TEXT_MOVE_LINE_END 5u
+#define LNV_TEXT_MOVE_NEXT 6u            /* one grapheme cluster, logically (delete forward) */
+#define LNV_TEXT_MOVE_PREV 7u            /* (backspace) */
+
+/** Closest position to `point` (DIP, relative to the layout origin). @return true if inside a line's box. */
+LNV_API bool lnv_text_layout_hit_test(const LnvTextLayout *layout, LnvVec2 point, LnvTextPosition *out_position);
+LNV_API void lnv_text_layout_caret(const LnvTextLayout *layout, LnvTextPosition position, LnvTextCaret *out_caret);
+/** Rectangles covering [start, end) (bidi selections may be disjoint). Writes up to `capacity`;
+ *  returns the total count. */
+LNV_API uint32_t lnv_text_layout_selection_rects(const LnvTextLayout *layout, size_t start, size_t end,
+                                                 LnvRect *rects, uint32_t capacity);
+LNV_API LnvTextPosition lnv_text_layout_move(const LnvTextLayout *layout, LnvTextPosition from, LnvTextMovement movement);
+
+/* Boundaries of plain text (no layout needed). Offsets snap to the nearest boundary. @thread any */
+LNV_API size_t lnv_text_next_grapheme(const char *text, size_t len, size_t offset);
+LNV_API size_t lnv_text_prev_grapheme(const char *text, size_t len, size_t offset);
+LNV_API size_t lnv_text_next_word(const char *text, size_t len, size_t offset, const char *lang);
+LNV_API size_t lnv_text_prev_word(const char *text, size_t len, size_t offset, const char *lang);
+```
+
+**位置映射**（ADR-0005 决策 9）：
+- 偏移一律是 UTF-8 字节偏移。不在字素簇边界上的偏移会调整到最近的边界，Debug 构建下警告一次。
+- 字素簇边界以 libunibreak 的 UAX #29 结果为准；HarfBuzz 的 cluster（level 0）只用来把字形映射回字节区间。
+- **连字内部的光标位置**：先用 `GDEF` 的 LigCaretList；字体没有这张表时，按字素簇数等分（PoC-T1 §7.3 的公式，RTL 从右往左数）。
+- **双向边界**：在方向交界处，光标有主、次两个位置。`affinity` 决定哪个是主位置。`MOVE_LEFT`/`RIGHT` 按视觉方向移动，跨越方向边界时按 UAX #9 的视觉顺序走。
+- **删除**：`MOVE_PREV` 是按字素簇退格。有些平台对组合字符的退格只删一个码位，这类平台约定由 UI 处理，Core 提供码位级的 UTF-8 解码。
+
+**输入法组合文本**（Text §6）：
+- UI 把预编辑字符串插进文本，给它一个带 `DOTTED` 下划线的样式（目标子句用 `THICK`）再排版，用 `lnv_text_layout_caret` 取光标矩形报告给平台。
+- Text 不需要专门的组合 API。
+
+### 七、光栅化与轮廓（属主线程）
+
+```c
+typedef struct LnvFontMetrics {      /* scaled to `size` */
+    float ascent, descent, line_gap;
+    float underline_position, underline_thickness;
+    float strikeout_position, strikeout_thickness;
+    float x_height, cap_height;
+} LnvFontMetrics;
+
+LNV_API void lnv_font_face_metrics(const LnvFontFace *face, float size, LnvFontMetrics *out_metrics);   /* @thread any */
+/** Stable for the engine's lifetime; equal ids mean the same font data and instance (cache key). */
+LNV_API uint32_t lnv_font_face_id(const LnvFontFace *face);                                               /* @thread any */
+LNV_API const char *lnv_font_face_family(const LnvFontFace *face);                                        /* @thread any */
+
+typedef uint32_t LnvGlyphRasterMode;
+#define LNV_GLYPH_RASTER_GRAY 0u     /* 8-bit coverage; color glyph modes come with T2-TEXT-02 (revision after PoC-T2) */
+
+typedef uint32_t LnvGlyphHinting;
+#define LNV_GLYPH_HINTING_NONE 0u
+#define LNV_GLYPH_HINTING_LIGHT 1u   /* vertical-only (FT_LOAD_TARGET_LIGHT); advances unchanged */
+
+typedef struct LnvGlyphRasterDesc {
+    float size_px;                   /* physical pixels */
+    uint32_t subpixel_x;             /* 0..3: x offset in quarter pixels (Text §4, Render2D cache key) */
+    uint32_t synthesis;              /* LNV_FONT_SYNTHETIC_* from the glyph run */
+    LnvGlyphRasterMode mode;
+    LnvGlyphHinting hinting;         /* part of the Render2D cache key */
+} LnvGlyphRasterDesc;
+
+typedef struct LnvGlyphBitmap {
+    uint32_t width, height;          /* 0, 0 for blank glyphs (space) */
+    int32_t left, top;               /* bitmap origin relative to the pen position, pixels, y up */
+    uint32_t pitch;
+    const uint8_t *pixels;           /* valid until the next rasterize call on this engine */
+} LnvGlyphBitmap;
+
+/**
+ * Rasterize one glyph with FreeType. Render2D asks for LIGHT hinting when the content scale is below
+ * 1.5 and NONE otherwise (Text §4; the threshold may be revised after T2-R2D-03 compares with the
+ * system rendering). Hinting never changes the advances, so layouts stay valid at every scale.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (size_px above 512), LNV_ERR_INVALID_DATA.
+ * @thread owner thread of the engine
+ */
+LNV_API LnvResult lnv_text_rasterize_glyph(LnvTextEngine *engine, const LnvFontFace *face, uint32_t glyph,
+                                           const LnvGlyphRasterDesc *desc, LnvGlyphBitmap *out_bitmap);
+
+/**
+ * Outline of a glyph at `size` (DIP or pixels, the caller's choice), y down, origin at the pen
+ * position, as path data (lunivect/core/path.h). The arrays are valid until the next call on this engine.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (bitmap-only glyph), LNV_ERR_INVALID_DATA.
+ * @thread owner thread of the engine
+ */
+LNV_API LnvResult lnv_text_glyph_outline(LnvTextEngine *engine, const LnvFontFace *face, uint32_t glyph, float size,
+                                         uint32_t synthesis, LnvPathData *out_path);
+```
+
+### 八、Render2D 画文字（`lunivect/render2d_text.h`，T2-R2D-03）
+
+只有 Render2D 和 Text 两个模块都打开时才编译。Text 本身不依赖 Render2D，也不依赖 GPU（04-modules）。
+
+```c
+/* Draw every glyph run and decoration of the layout at `origin` (DIP, current transform). */
+LNV_API void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin);
+/* Draw one run (custom text effects, games). `engine` rasterizes the glyphs. */
+LNV_API void lnv_canvas_draw_glyph_run(LnvCanvas *canvas, LnvTextEngine *engine, const LnvGlyphRun *run, LnvVec2 origin);
+```
+
+- **颜色**：用跑段自己的颜色。Phase 2 不支持用 `LnvPaint` 给文字上渐变。
+- **位置换算**：字形的物理位置 = (origin + 位置) × `content_scale`。x 量化到 1/4 像素做缓存键（RFC-0007 §八）；当前变换只有平移和正缩放时，基线 y 取整到物理像素。
+- **提示方式**：内容缩放小于 1.5 时请求 `LIGHT`，否则 `NONE`；提示方式也是缓存键的一部分。
+- **旋转或斜切**：字形按位图变换后采样，不重新光栅化（Phase 2 的已知限制）。
+- **大字号**：物理字号大于 96 像素的字形用 `lnv_text_glyph_outline` 取轮廓，走路径填充，不进图集（需要 T2-R2D-02 的路径）。
+- **装饰线**：按 `LnvTextDecorationRect` 画。`DOTTED` 由一串小方块组成。
+- **字形缓存**：按 `lnv_font_face_id` 区分字体面，引擎可以有多个。
+- **文本对比度**：gamma 和对比度增强在这里实现（ADR-0005 决策 13）。默认值由 R2D-03 对比系统渲染截图后确定，写进 R2D-03 的结论。
+
+## 兼容性
+
+- **新模块**：`Lunivect::Text`，依赖 Core 和入库的四个文本库，`LNV_ENABLE_TEXT` 控制编译。合并发行版的配置档按 04-modules 的组合加入它。
+- **新头文件**：`render2d_text.h` 在两个模块都打开时安装。
+- **依赖 RFC-0007**：使用 Core 的 `core/path.h`，由 RFC-0007 引入。
+- **稳定性**：所有声明标 `@stability experimental`。
+
+## 备选方案
+
+| 方案 | 为何未选 |
+|---|---|
+| 排版只能在属主线程 | ADR-0005 决策 10 已经根据 PoC-T1 的 8 线程实测决定允许并发排版；UI 以后要在工作线程上测量文本 |
+| 每个线程一个引擎 | 缓存不能共享（PoC-T1 里回退缓存是最大的收益），内存也翻倍 |
+| 字形跑段带 `LnvPaint`（文字渐变） | Text 不能依赖 Render2D 的类型；有需求时再在 `render2d_text.h` 加一个带 paint 的函数 |
+| 专门的输入法组合 API | 组合文本本质上就是带特殊下划线的样式，排版和光标查询现有接口都能做 |
+| 应用自定义分词器的回调 | Phase 2 没有使用者；回调又会让排版的并发更复杂（回调要能在任意线程调用） |
+| 偏移用 UTF-16 或码位 | Lunivect 全程 UTF-8（API 约定 §2.2）；字节偏移查找最快，也不需要转换 |
+
+## 测试计划
+
+- **T2-TEXT-01**：按任务书，即 Text §9 中除输入法和彩色 Emoji 以外的项：
+  - Unicode 官方测试：GraphemeBreakTest 全部通过；LineBreakTest 的通过率写进报告（normal 与 strict 两种）；
+  - 汉字统一：同一字符串在 `zh-Hans`、`ja` 下选到不同的字体（比较字体面的 id，以及 R2D-03 之后的 Golden）；
+  - 双向光标与选择：左右移动、选择区域、主次光标；
+  - 回退链耗尽：画 `.notdef`，`missing_glyphs` 计数；
+  - 行高公式：用几种已知度量的字体验证；
+  - 并发排版：Linux TSan 下多线程创建排版，与单线程结果逐字形一致；
+  - `fuzz_font`，加上排版输入（随机 UTF-8、随机样式跑段）的 fuzz。
+- **T2-R2D-03**：
+  - Text §9 多脚本页面的 Golden（WARP、lavapipe、Metal）；
+  - 图集淘汰的压力测试；
+  - 大字号走路径；
+  - 与系统文本渲染并排对比的报告（Text §12、02-renderer2d §12）。
+
+## 未决问题
+
+- **彩色字形的光栅化模式**：PoC-T2 之后修订本 RFC。
+- **macOS 和 Android 的系统字体**：随各自平台的文本任务。
+- **轻提示与不提示的阈值**（暂定内容缩放 1.5）：R2D-03 对比后可能修订。
+- **字形缓存的跨线程预光栅化**：Phase 3 按需。
