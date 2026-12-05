@@ -56,7 +56,7 @@ function(lnv_gpu_setup target)
     endif()
     if(LNV_GPU_METAL)
         target_compile_definitions(${target} PRIVATE LNV_GPU_HAS_METAL=1)
-        target_link_libraries(${target} PUBLIC "-framework Metal" "-framework Foundation")
+        target_link_libraries(${target} PUBLIC "-framework Metal" "-framework QuartzCore" "-framework Foundation")
     endif()
 endfunction()
 

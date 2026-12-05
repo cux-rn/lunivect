@@ -13,6 +13,8 @@
 | TD-008 | D3D11 的上传内存被当作顶点/索引或 uniform 绑定时，会把这一帧已写入的整段（含纹理上传数据）复制进对应的 GPU 副本 | 用一块上传内存服务所有用途，实现简单 | 同一帧既有大纹理上传又有动态几何时多一次复制（未测量） | 基准显示有影响时，按用途分环（几何/uniform/纹理） | 2026-12-02 |
 | TD-009 | D3D11 `wait_frame` 轮询 event query（先让出 CPU，再 `Sleep(1)`） | D3D11.0 没有可等待的 fence；`ID3D11Fence` 需要 D3D11.4 | 等待时有最多约 1 ms 的额外延迟 | 帧调度任务（T1-APP-01）中评估 `ID3D11Fence::SetEventOnCompletion` | 2026-12-02 |
 | TD-010 | Vulkan 屏障一律从 `ALL_COMMANDS`/`MEMORY_WRITE` 开始等待，每个渲染通道前和每批拷贝前各一次 | 先保证正确（同步验证零消息），代码简单 | GPU 上前后工作串行得比必要的多，2D 下影响应很小（未测量） | T1-BENCH-01 显示有影响时，按资源记录上一次访问的阶段和类型，只等待真正相关的部分 | 2026-12-03 |
-| TD-011 | Vulkan 每次 execute 单独提交一个命令缓冲；交换链重建前 `vkDeviceWaitIdle` | 实现简单；呈现必须排在渲染提交之后 | 提交多时有额外开销；窗口调整尺寸时卡顿一帧（未测量） | 帧调度任务（T1-APP-01）时评估合并提交、用 `VK_EXT_swapchain_maintenance1` 免等待重建 | 2026-12-03 |
+| TD-011 | Vulkan 每次 execute 单独提交一个命令缓冲、交换链重建前 `vkDeviceWaitIdle`；Metal 每次 `swapchain_present` 单独提交一个只做 `presentDrawable:` 的命令缓冲（比在帧末最后一个命令缓冲上直接 present 多一次提交） | 实现简单；呈现必须排在渲染提交之后 | 提交多时有额外开销；Vulkan 窗口调整尺寸时卡顿一帧（未测量） | 帧调度任务（T1-APP-01）时评估合并提交、用 `VK_EXT_swapchain_maintenance1` 免等待重建；Metal 呈现合并提交留到 T2-BENCH-02 测量后再决定 | 2026-12-03 |
 | TD-005 | 工作线程池使用一把锁保护的按优先级 FIFO，未实现设计文档中的每线程本地队列 + 工作窃取（06-core §8） | 先保证正确性；侵入式链表让提交不分配、不会满 | 线程多、任务极细时锁竞争（未测量：基准框架尚不存在） | T1-BENCH-01 有基准后，若锁竞争显著再实现窃取；接口不变 | 2026-12-02 |
 | TD-012 | 独立 Vulkan 设备在开启 GPU 计时时，`timing_end_frame` 为写入帧结束时间戳（索引 1）单独分配命令缓冲并多做一次 `vkQueueSubmit` | 复用 `timing_end_frame` 独立 SPI 钩子，保持公共层与 `end_frame` 边界简单 | 开启计时的稳态帧每帧多一次队列提交（未测量） | T2-BENCH-02 或合并 Vulkan 队列提交（TD-011）时，将结束时间戳写入并入 `end_frame` 带 fence 的提交 | 2026-12-04 |
+| TD-013 | Metal 后端每次 draw 重新设置全部绑定（uniform buffer、texture、sampler），没有状态缓存 | 先保持执行路径简单，避免跨渲染通道或嵌入模式的状态缓存错位 | 大量 draw call 时的 CPU 编码开销（未测量） | T2-BENCH-02 测量后再决定是否增加每通道绑定状态缓存 | 2026-12-05 |
+| TD-014 | Metal 后端着色器在运行时经 `newLibraryWithSource:` 编译 MSL 2.1 源码，未使用离线预编译 `.metallib` | 跨平台构建机器不一定装有 Xcode Metal 工具链，运行时源码编译最易保持三平台一致 | 首次创建管线/着色器时的启动耗时（未测量） | T2-BENCH-02 测量后再决定是否为内置着色器预编译 `.metallib`（保留 MSL 回退） | 2026-12-05 |

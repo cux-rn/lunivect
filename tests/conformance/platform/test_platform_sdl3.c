@@ -424,10 +424,14 @@ static void test_gpu_swapchain_on_window(void)
     LNV_REQUIRE(w != NULL);
 #if defined(_WIN32)
     dd.backend = LNV_GPU_BACKEND_D3D11;
+    dd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#elif defined(__APPLE__)
+    dd.backend = LNV_GPU_BACKEND_METAL;
+    dd.flags = LNV_GPU_DEVICE_DEBUG;
 #else
     dd.backend = LNV_GPU_BACKEND_VULKAN;
-#endif
     dd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
     if (lnv_gpu_device_create(f.ctx, &dd, &dev) != LNV_OK) {
         if (env_on("LNV_TEST_VK_OPTIONAL")) {
             printf("  SKIP GPU part: %s\n", lnv_context_last_error(f.ctx));

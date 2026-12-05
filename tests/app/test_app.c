@@ -104,7 +104,11 @@ static bool fx_init(AppFx *f, bool *skipped)
     *skipped = false;
     memset(f, 0, sizeof(*f));
     if (lnv_context_create(NULL, &f->ctx) != LNV_OK) return false;
+#if defined(__APPLE__)
+    gd.flags = LNV_GPU_DEVICE_DEBUG;   /* Metal has no software device (RFC-0006) */
+#else
     gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
     d.app_name = "Lunivect app tests";
     d.gpu = &gd;
     d.callbacks.user = f;
@@ -519,7 +523,7 @@ static void test_device_loss(void)
     LNV_CHECK_EQ_U64(f.lost_events, 1);
     lnv_app_counters(f.app, &c);
     backend = lnv_gpu_device_backend(lnv_app_device(f.app));
-    if (backend == LNV_GPU_BACKEND_D3D11 || backend == LNV_GPU_BACKEND_VULKAN) {
+    if (backend == LNV_GPU_BACKEND_D3D11 || backend == LNV_GPU_BACKEND_VULKAN || backend == LNV_GPU_BACKEND_METAL) {
         LNV_CHECK_OK(r);
         LNV_CHECK_EQ_U64(f.restored_events, 1);
         LNV_CHECK_EQ_U64(c.device_recoveries, 1);
