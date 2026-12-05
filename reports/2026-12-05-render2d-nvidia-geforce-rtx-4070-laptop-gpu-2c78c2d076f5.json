@@ -1,0 +1,300 @@
+{
+ "schema_version": 1,
+ "generator": {
+  "tool": "tools/bench/bench.py",
+  "arguments": [
+   "--build-dir",
+   "build/win-msvc-release",
+   "--out",
+   "reports",
+   "--suites",
+   "render2d"
+  ],
+  "quick": false
+ },
+ "created_utc": "2026-12-05T13:55:24Z",
+ "environment": {
+  "hardware": {
+   "cpu": {
+    "value": "Intel(R) Core(TM) i7-14650HX",
+    "source": "Win32_Processor"
+   },
+   "cpu_cores": {
+    "value": "16 cores / 24 threads",
+    "source": "Win32_Processor"
+   },
+   "memory": {
+    "value": "64 GiB, 5600 MT/s",
+    "source": "Win32_PhysicalMemory"
+   },
+   "gpus": {
+    "value": [
+     "MuMuPlayer Virtual Display Adapter (driver 22.3.52.447)",
+     "GameViewer Virtual Display Adapter (driver 15.6.5.199)",
+     "Todesk Virtual Display Adapter (driver 16.44.2.509)",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)",
+     "USB Mobile Monitor Virtual Display (driver 2.0.0.1)"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "storage": {
+    "value": [
+     "CT1000P3PSSD8 (SSD)",
+     "Samsung SSD 990 PRO 2TB (SSD)"
+    ],
+    "source": "MSFT_PhysicalDisk"
+   },
+   "device": {
+    "value": "THUNDEROBOT R16",
+    "source": "Win32_ComputerSystem"
+   },
+   "core_types": {
+    "not_measured": "P/E core split needs GetLogicalProcessorInformationEx (EfficiencyClass); not read yet"
+   }
+  },
+  "display": {
+   "modes": {
+    "value": [
+     "NVIDIA GeForce RTX 4070 Laptop GPU: 2560x1600 @ 165 Hz",
+     "USB Mobile Monitor Virtual Display: 2560x1440 @ 60 Hz"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "scale": {
+    "value": "100%",
+    "source": "GetDpiForSystem"
+   },
+   "render_gpu_vs_output_gpu": {
+    "not_measured": "needs DXGI adapter/output enumeration inside the app; not reported yet"
+   },
+   "mux_direct_mode": {
+    "not_measured": "not exposed by a public API; enter by hand"
+   },
+   "vrr": {
+    "not_measured": "not queried yet (DXGI_FEATURE_PRESENT_ALLOW_TEARING is a capability, not the setting)"
+   },
+   "hdr": {
+    "not_measured": "not queried yet (IDXGIOutput6::GetDesc1 color space)"
+   }
+  },
+  "software": {
+   "os": {
+    "value": "Microsoft Windows 11 家庭版 中文版 10.0.26300",
+    "source": "Win32_OperatingSystem"
+   },
+   "power_plan": {
+    "value": "a9932169-f1fb-4dff-9034-fe1c4ca1886e  (高性能)",
+    "source": "powercfg /getactivescheme"
+   },
+   "on_ac_power": {
+    "value": true,
+    "source": "Win32_Battery.BatteryStatus (2 = AC)"
+   },
+   "gpu_driver": {
+    "value": [
+     "MuMuPlayer Virtual Display Adapter (driver 22.3.52.447)",
+     "GameViewer Virtual Display Adapter (driver 15.6.5.199)",
+     "Todesk Virtual Display Adapter (driver 16.44.2.509)",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)",
+     "USB Mobile Monitor Virtual Display (driver 2.0.0.1)"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "top_processes": {
+    "value": [
+     "System Idle Process 2083.1%",
+     "(other) 60.5%",
+     "dwm.exe 54.8%",
+     "(other) 27.0%",
+     "System 13.8%",
+     "svchost.exe 7.0%",
+     "(other) 5.9%",
+     "svchost.exe 5.2%",
+     "(other) 4.5%",
+     "(other) 4.4%",
+     "(other) 4.4%",
+     "(other) 4.1%",
+     "NVDisplay.Container.exe 3.7%",
+     "(other) 3.7%",
+     "(other) 3.3%",
+     "explorer.exe 3.0%",
+     "(other) 2.6%",
+     "csrss.exe 2.6%",
+     "(other) 2.2%",
+     "(other) 1.9%"
+    ],
+    "source": "psutil, 1 s CPU sample; names of programs other than operating-system and GPU-driver processes are reported as '(other)'"
+   }
+  },
+  "build": {
+   "commit": {
+    "value": "2c78c2d076f5f14b3e2f781510e8c81dfa76352f",
+    "source": "git rev-parse HEAD"
+   },
+   "compiler": {
+    "value": "MSVC 19.44.35222.0",
+    "source": "CMakeFiles/*/CMakeCCompiler.cmake"
+   },
+   "build_type": {
+    "value": "Release",
+    "source": "CMakeCache.txt"
+   },
+   "c_flags": {
+    "value": "/DWIN32 /D_WINDOWS /O2 /Ob2 /DNDEBUG",
+    "source": "CMakeCache.txt (plus lnv_apply_defaults in cmake/LunivectCompilerOptions.cmake)"
+   },
+   "modules": {
+    "value": [
+     "app",
+     "core",
+     "gpu",
+     "image",
+     "platform",
+     "render2d",
+     "text"
+    ],
+    "source": "CMakeCache.txt LNV_ENABLE_*"
+   },
+   "gpu_backends": {
+    "value": [
+     "d3d11",
+     "vulkan"
+    ],
+    "source": "CMakeCache.txt LNV_GPU_*"
+   },
+   "lto": {
+    "value": false,
+    "source": "CMakeCache.txt CMAKE_INTERPROCEDURAL_OPTIMIZATION"
+   }
+  },
+  "run": {
+   "backend": {
+    "value": "D3D11",
+    "source": "default backend of bench-render2d"
+   },
+   "rasterizer": {
+    "value": "hardware",
+    "source": "--software flag"
+   },
+   "present_mode": {
+    "not_measured": "offscreen render target (no swapchain)"
+   },
+   "frames_in_flight": {
+    "value": 2,
+    "source": "LnvGpuDeviceDesc default"
+   },
+   "window": {
+    "value": "offscreen, 2560x1440 px (1440p)",
+    "source": "bench-render2d target"
+   }
+  }
+ },
+ "suites": [
+  {
+   "id": "B-R2D-UI",
+   "subject": {
+    "program": "bench-render2d",
+    "path": "bench-render2d.exe",
+    "arguments": [
+     "--frames",
+     "300",
+     "--warmup",
+     "30",
+     "--gradients",
+     "16"
+    ]
+   },
+   "method": "offscreen 2560x1440 RGBA8_UNORM target, 10 scissor sections x 50 UI cards (10,000 mixed UI primitives + 2,000 A8 glyph quads, 16 distinct gradients), 30 warm-up + 300 measured frames",
+   "metrics": [
+    {
+     "name": "cpu_record_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 300,
+      "min": 0.6578,
+      "p50": 0.6966,
+      "p95": 0.75936,
+      "p99": 0.803637,
+      "max": 1.2503,
+      "mean": 0.706918,
+      "stdev": 0.042453,
+      "p50_ci95": [
+       0.69335,
+       0.7008
+      ]
+     },
+     "raw": "2026-12-05-render2d-nvidia-geforce-rtx-4070-laptop-gpu-2c78c2d076f5/bench-render2d.csv",
+     "source": "bench-render2d --csv: lnv_render2d_begin + 10,000 mixed UI primitives + 2,000 A8 glyph quads"
+    },
+    {
+     "name": "cpu_batch_submit_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 300,
+      "min": 0.2434,
+      "p50": 0.3038,
+      "p95": 0.37739,
+      "p99": 0.468408,
+      "max": 0.6425,
+      "mean": 0.314223,
+      "stdev": 0.03911,
+      "p50_ci95": [
+       0.30195,
+       0.30815
+      ]
+     },
+     "raw": "2026-12-05-render2d-nvidia-geforce-rtx-4070-laptop-gpu-2c78c2d076f5/bench-render2d.csv",
+     "source": "bench-render2d --csv: lnv_render2d_end (batching, instance upload, RHI command recording)"
+    },
+    {
+     "name": "cpu_total_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 300,
+      "min": 0.9197,
+      "p50": 1.00555,
+      "p95": 1.12685,
+      "p99": 1.19833,
+      "max": 1.5889,
+      "mean": 1.021141,
+      "stdev": 0.063868,
+      "p50_ci95": [
+       1.0007,
+       1.01295
+      ]
+     },
+     "raw": "2026-12-05-render2d-nvidia-geforce-rtx-4070-laptop-gpu-2c78c2d076f5/bench-render2d.csv",
+     "source": "bench-render2d --csv: begin -> end total CPU time (02-renderer2d.md §11 row 1)"
+    },
+    {
+     "name": "batches",
+     "unit": "count",
+     "value": 10,
+     "source": "LnvRender2DStats::batches"
+    },
+    {
+     "name": "instances",
+     "unit": "count",
+     "value": 17000,
+     "source": "LnvRender2DStats::instances"
+    },
+    {
+     "name": "upload_bytes_per_frame",
+     "unit": "bytes",
+     "value": 2176032,
+     "source": "LnvRender2DStats::upload_bytes"
+    },
+    {
+     "name": "steady_state_heap_allocs",
+     "unit": "count",
+     "value": 0,
+     "source": "LnvTrackingAllocator allocation delta across all measured frames"
+    },
+    {
+     "name": "gpu_time_ms",
+     "not_measured": "CPU record+batch microbenchmark; GPU timing belongs to T2-BENCH-02"
+    }
+   ]
+  }
+ ]
+}
