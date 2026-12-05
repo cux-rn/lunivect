@@ -65,8 +65,9 @@
 | GPU | Metal 嵌入与原生访问（`include/lunivect/gpu_metal.h`，RFC-0006）：纯 C17/C++17（无 Apple 系统头、`void *` 原生对象）、导入宿主 `MTLDevice`（`retain`，不建队列/不提交/不等待、禁用交换链）、录制进宿主 `MTLCommandBuffer`（支持帧内切换）、`device_lost` + `restore_metal`、导入宿主 `MTLTexture`（独立与嵌入均支持，空闲链表复用包装结构实现稳态每帧零堆分配）、原生对象访问 | done（PR #42，CI：macOS `macos-clang-debug` 开 `MTL_DEBUG_LAYER=1` 通过 `gpu.metal.{native_access,embed,texture_import_errors,embed_zero_alloc,embed_restore}` 与 `amal.gpu.metal`，`cpp.headers` 在 Windows/Linux/Android/macOS 验证纯 C++17 编译；未在真机 Apple Silicon、Intel Mac、iOS 上测试） | 2 |
 | GPU | Metal GPU 计时（RFC-0005） | not started（KI-038：T2-MTL-01 计时 SPI 留 NULL，所有 Metal 设备报告 `timestamp_queries = false`，无可用设备验证 `MTLCounterSampleBuffer`） | 2 |
 | GPU | D3D12 | not started（待定） | 6 |
-| Render2D | 图元、渐变（O(1) 哈希索引色带缓存）、盒阴影、状态栈、剪刀与单层解析裁剪、像素对齐、A8/RGBA8 纹理数组图集（RFC-0009 帧完成精确回收）、图片/九宫格/`draw_texture`、批处理与统计、多 DPI Golden 与 §11 基准（T2-R2D-01，RFC-0007） | done（PR #49、#50、#52，CI：D3D11 WARP、Vulkan lavapipe、macOS Metal 三后端 1.0/1.25/1.5/2.0 Golden 全部 0 像素超 2/255，最大差 2/255；硬件 D3D11/Vulkan 在 RTX 4070 上验证；折线 `MITER`/`BEVEL` 接头暂按圆角绘制，待 T2-R2D-02 走路径描边；未在 Android 实机上运行） | 2 |
-| Text | 全部 | not started | 2 |
+| Render2D | 图元、渐变（O(1) 哈希索引色带缓存）、盒阴影、状态栈、剪刀与单层解析裁剪、像素对齐、A8/RGBA8 纹理数组图集（RFC-0009 帧完成精确回收）、图片/九宫格/`draw_texture`、批处理与统计、多 DPI Golden 与 §11 基准（T2-R2D-01，RFC-0007） | done（PR #49、#50、#52，CI：D3D11 WARP、Vulkan lavapipe、macOS Metal 三后端 1.0/1.25/1.5/2.0 Golden 全部 0 像素超 2/255，最大差 2/255；硬件 D3D11/Vulkan 在 RTX 4070 上验证；§11 基准对比：批次 10 达到 ≤ 30 目标，CPU 合计 P50 1.006 ms 略超 ≤ 1.0 ms 目标（+0.6%），且系 i7-14650HX 上用 A8 四边形代替真实字形的结果，R2 级设备与真实文字只会更慢，优化留到 T2-BENCH-02；折线 `MITER`/`BEVEL` 接头暂按圆角绘制，待 T2-R2D-02 走路径描边；未在 Android 实机上运行） | 2 |
+| Text | 文本引擎、不可变引用计数 `LnvFontCollection`、字体发现/回退与缓存（Windows DirectWrite + 汉字分流 + SA 脚本断行；Linux fontconfig；macOS/Android 占位待对应平台文本任务）、字体匹配/可变字体实例化/合体标记、字体度量（`hhea`/`OS/2 USE_TYPO_METRICS`）、纯文本 UAX #29 字素簇与词边界（T2-TEXT-01 PR 1，RFC-0008） | in progress（Windows `win-msvc-debug`/`win-clang-debug`/`win-msvc-asan` 通过 `text.core`；Linux fontconfig 与 TSan 待 CI；macOS Core Text 与 Android `AFontMatcher` 留待各自平台文本任务；Linux 无系统 SA 脚本词级断行器，按 ADR-0005 决策 7 退回字素簇折行；段落排版/命中与光标/光栅化与轮廓留 PR 2–4） | 2 |
+| Text | 段落排版、命中测试/光标/选区/移动、FreeType 灰度光栅化与字形轮廓（T2-TEXT-01 PR 2–4） | not started | 2 |
 | Text | 竖排、断字、Ruby、SVG-in-OT | not planned (1.0) | — |
 | UI | 核心与基础控件 | not started | 2 |
 | UI | 高级控件（Studio 所需） | not started | 3 |

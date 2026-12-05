@@ -61,6 +61,9 @@ endif()
 if(TARGET Lunivect::App)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::App)        # and app.h
 endif()
+if(TARGET Lunivect::Text)
+    target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Text)      # and text.h
+endif()
 lnv_apply_defaults(lnv_header_cpp)
 add_test(NAME cpp.headers COMMAND lnv_header_cpp)
 
@@ -85,6 +88,10 @@ if(TARGET Lunivect::GPU)
     endif()
     if(TARGET Lunivect::Render2D)
         target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_RENDER2D=1)
+    endif()
+    if(TARGET Lunivect::Text)
+        target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_TEXT=1)
+        target_link_libraries(lnv_all_cpp_unity PRIVATE lnv_freetype lnv_harfbuzz lnv_sheenbidi lnv_unibreak)
     endif()
     lnv_apply_defaults(lnv_all_cpp_unity)
 
@@ -247,6 +254,24 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     endforeach()
 endif()
 
+# ---- Text (T2-TEXT-01, RFC-0008) -----------------------------------------------------------
+if(TARGET Lunivect::Text)
+    add_executable(lnv_text_tests
+        text/text_main.c
+        text/test_text.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_text_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/text)
+    target_link_libraries(lnv_text_tests PRIVATE Lunivect::Text lnv_harfbuzz)
+    if(WIN32)
+        target_compile_definitions(lnv_text_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    elseif(NOT APPLE)
+        target_link_libraries(lnv_text_tests PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_text_tests)
+    add_test(NAME text.core COMMAND lnv_text_tests text.)
+    set_tests_properties(text.core PROPERTIES TIMEOUT 120 LABELS "unit")
+endif()
+
 # ---- Platform (T1-PLAT-01/02) -------------------------------------------------------------
 # platform.host: the common layer on the host backend, everywhere (no display needed).
 # conformance.platform: the SDL3 backend; needs a display (CI: Windows, Linux under Xvfb and weston),
@@ -374,6 +399,9 @@ if(LNV_BUILD_SHARED AND NOT WIN32)
     endif()
     if(LNV_ENABLE_IMAGE)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/image.h")
+    endif()
+    if(LNV_ENABLE_TEXT)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/text.h")
     endif()
     if(LNV_ENABLE_APP)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/app.h")

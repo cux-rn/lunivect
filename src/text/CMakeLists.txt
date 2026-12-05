@@ -1,0 +1,49 @@
+# Lunivect::Text - font management, shaping, layout, navigation and rasterization (T2-TEXT-01, RFC-0008)
+# SPDX-License-Identifier: MIT
+
+set(LNV_TEXT_SOURCES
+    text_engine.c
+    font_match.c
+    boundaries.c)
+if(WIN32)
+    list(APPEND LNV_TEXT_SOURCES platform_win.cpp)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND LNV_TEXT_SOURCES platform_linux.c)
+else()
+    list(APPEND LNV_TEXT_SOURCES platform_stub.c)
+endif()
+list(TRANSFORM LNV_TEXT_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+set(LNV_TEXT_SOURCES ${LNV_TEXT_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Fontconfig QUIET)
+endif()
+
+# Settings of the Text sources, for the static module library and for liblunivect.
+function(lnv_text_setup target)
+    target_compile_definitions(${target} PUBLIC LNV_HAS_TEXT=1)
+    target_link_libraries(${target} PRIVATE lnv_freetype lnv_harfbuzz lnv_sheenbidi lnv_unibreak)
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE dwrite)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_libraries(${target} PRIVATE m)
+        if(TARGET Fontconfig::Fontconfig)
+            target_compile_definitions(${target} PRIVATE LNV_TEXT_HAS_FONTCONFIG=1)
+            target_link_libraries(${target} PRIVATE Fontconfig::Fontconfig)
+        endif()
+    elseif(NOT APPLE)
+        target_link_libraries(${target} PRIVATE m)
+    endif()
+endfunction()
+
+add_library(lunivect_text STATIC ${LNV_TEXT_SOURCES})
+add_library(Lunivect::Text ALIAS lunivect_text)
+set_target_properties(lunivect_text PROPERTIES EXPORT_NAME Text OUTPUT_NAME lunivect_text)
+target_link_libraries(lunivect_text PUBLIC Lunivect::Core)
+lnv_text_setup(lunivect_text)
+lnv_apply_defaults(lunivect_text)
+
+install(TARGETS lunivect_text EXPORT LunivectTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

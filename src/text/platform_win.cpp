@@ -1,0 +1,577 @@
+/*
+ * Lunivect Text - Windows platform backend (DirectWrite font discovery, fallback & SA line breaking).
+ * SPDX-License-Identifier: MIT
+ */
+#if defined(_WIN32)
+
+#ifndef WIN32_LEAN_AND_MEAN
+#  define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#  define NOMINMAX
+#endif
+
+#include <windows.h>
+#include <dwrite_2.h>
+
+#include "text_internal.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace {
+
+static const IID k_iid_unknown = {0x00000000u, 0x0000u, 0x0000u, {0xc0u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x46u}};
+static const IID k_iid_dwrite_factory2 = {
+    0x0439fc60u, 0xca44u, 0x4994u, {0x8du, 0xeeu, 0x3au, 0x9au, 0xf7u, 0xb7u, 0x32u, 0xecu}};
+static const IID k_iid_dwrite_text_analysis_source = {
+    0x688e1a58u, 0x5094u, 0x47c8u, {0xadu, 0xc8u, 0xfbu, 0xceu, 0xa6u, 0x0au, 0xe9u, 0x2bu}};
+static const IID k_iid_dwrite_text_analysis_sink = {
+    0x5810cd44u, 0x0ca0u, 0x4701u, {0xb3u, 0xfau, 0xbeu, 0xc5u, 0x18u, 0x2au, 0xe4u, 0xf6u}};
+
+struct CachedFileBlob {
+    uint64_t key_hash;
+    LnvTextBlob_ *blob;
+};
+
+struct TextSource final : public IDWriteTextAnalysisSource {
+    const wchar_t *text;
+    UINT32 len;
+    const wchar_t *locale;
+
+    TextSource(const wchar_t *t, UINT32 l, const wchar_t *loc) : text(t), len(l), locale(loc) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) noexcept override
+    {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == k_iid_unknown || riid == k_iid_dwrite_text_analysis_source) {
+            *ppv = static_cast<IDWriteTextAnalysisSource *>(this);
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() noexcept override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() noexcept override { return 1; }
+
+    HRESULT STDMETHODCALLTYPE GetTextAtPosition(UINT32 pos, const WCHAR **out_text, UINT32 *out_len) noexcept override
+    {
+        if (pos >= len) {
+            *out_text = nullptr;
+            *out_len = 0;
+        } else {
+            *out_text = text + pos;
+            *out_len = len - pos;
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetTextBeforePosition(UINT32 pos, const WCHAR **out_text,
+                                                    UINT32 *out_len) noexcept override
+    {
+        if (pos == 0 || pos > len) {
+            *out_text = nullptr;
+            *out_len = 0;
+        } else {
+            *out_text = text;
+            *out_len = pos;
+        }
+        return S_OK;
+    }
+    DWRITE_READING_DIRECTION STDMETHODCALLTYPE GetParagraphReadingDirection() noexcept override
+    {
+        return DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
+    }
+    HRESULT STDMETHODCALLTYPE GetLocaleName(UINT32 pos, UINT32 *out_len, const WCHAR **out_locale) noexcept override
+    {
+        *out_len = pos < len ? (len - pos) : 0;
+        *out_locale = locale != nullptr ? locale : L"";
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetNumberSubstitution(UINT32 pos, UINT32 *out_len,
+                                                    IDWriteNumberSubstitution **out_sub) noexcept override
+    {
+        *out_len = pos < len ? (len - pos) : 0;
+        *out_sub = nullptr;
+        return S_OK;
+    }
+};
+
+struct LineBreakSink final : public IDWriteTextAnalysisSink {
+    uint8_t *utf16_can_break;
+    UINT32 utf16_len;
+
+    LineBreakSink(uint8_t *buf, UINT32 n) : utf16_can_break(buf), utf16_len(n) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) noexcept override
+    {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == k_iid_unknown || riid == k_iid_dwrite_text_analysis_sink) {
+            *ppv = static_cast<IDWriteTextAnalysisSink *>(this);
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() noexcept override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() noexcept override { return 1; }
+
+    HRESULT STDMETHODCALLTYPE SetScriptAnalysis(UINT32, UINT32, const DWRITE_SCRIPT_ANALYSIS *) noexcept override
+    {
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetLineBreakpoints(UINT32 pos, UINT32 len,
+                                                 const DWRITE_LINE_BREAKPOINT *bps) noexcept override
+    {
+        for (UINT32 i = 0; i < len && pos + i < utf16_len; ++i) {
+            DWRITE_BREAK_CONDITION after = static_cast<DWRITE_BREAK_CONDITION>(bps[i].breakConditionAfter);
+            if (after == DWRITE_BREAK_CONDITION_CAN_BREAK || after == DWRITE_BREAK_CONDITION_MUST_BREAK) {
+                utf16_can_break[pos + i] = 1u;
+            }
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetBidiLevel(UINT32, UINT32, UINT8, UINT8) noexcept override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE SetNumberSubstitution(UINT32, UINT32, IDWriteNumberSubstitution *) noexcept override
+    {
+        return S_OK;
+    }
+};
+
+int ascii_icmp(const char *a, const char *b)
+{
+    if (a == nullptr) a = "";
+    if (b == nullptr) b = "";
+    while (*a && *b) {
+        int ca = tolower(static_cast<unsigned char>(*a++));
+        int cb = tolower(static_cast<unsigned char>(*b++));
+        if (ca != cb) return ca - cb;
+    }
+    return tolower(static_cast<unsigned char>(*a)) - tolower(static_cast<unsigned char>(*b));
+}
+
+void utf8_to_wide(const char *s, wchar_t *out, int out_cap)
+{
+    if (out_cap <= 0) return;
+    out[0] = L'\0';
+    if (s == nullptr || s[0] == '\0') return;
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, out, out_cap);
+    if (n <= 0) out[0] = L'\0';
+}
+
+void wide_to_utf8(const wchar_t *w, char *out, int out_cap)
+{
+    if (out_cap <= 0) return;
+    out[0] = '\0';
+    if (w == nullptr || w[0] == L'\0') return;
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, out_cap, nullptr, nullptr);
+    if (n <= 0) out[0] = '\0';
+}
+
+DWRITE_FONT_WEIGHT to_dw_weight(uint16_t w)
+{
+    if (w == 0u) return DWRITE_FONT_WEIGHT_REGULAR;
+    if (w > 999u) w = 999u;
+    return static_cast<DWRITE_FONT_WEIGHT>(w);
+}
+
+DWRITE_FONT_STYLE to_dw_style(LnvFontStyle st)
+{
+    if (st == LNV_FONT_STYLE_ITALIC) return DWRITE_FONT_STYLE_ITALIC;
+    if (st == LNV_FONT_STYLE_OBLIQUE) return DWRITE_FONT_STYLE_OBLIQUE;
+    return DWRITE_FONT_STYLE_NORMAL;
+}
+
+DWRITE_FONT_STRETCH to_dw_stretch(float pct)
+{
+    if (pct <= 0.0f) return DWRITE_FONT_STRETCH_NORMAL;
+    if (pct <= 56.25f) return DWRITE_FONT_STRETCH_ULTRA_CONDENSED;
+    if (pct <= 68.75f) return DWRITE_FONT_STRETCH_EXTRA_CONDENSED;
+    if (pct <= 81.25f) return DWRITE_FONT_STRETCH_CONDENSED;
+    if (pct <= 93.75f) return DWRITE_FONT_STRETCH_SEMI_CONDENSED;
+    if (pct <= 106.25f) return DWRITE_FONT_STRETCH_NORMAL;
+    if (pct <= 118.75f) return DWRITE_FONT_STRETCH_SEMI_EXPANDED;
+    if (pct <= 137.5f) return DWRITE_FONT_STRETCH_EXPANDED;
+    if (pct <= 175.0f) return DWRITE_FONT_STRETCH_EXTRA_EXPANDED;
+    return DWRITE_FONT_STRETCH_ULTRA_EXPANDED;
+}
+
+} /* namespace */
+
+struct LnvTextPlat_ {
+    IDWriteFactory2 *factory;
+    IDWriteFontCollection *sys_collection;
+    IDWriteFontFallback *fallback;
+    IDWriteTextAnalyzer *analyzer;
+    LnvMutex lock;
+    CachedFileBlob *files;
+    uint32_t file_count;
+    uint32_t file_cap;
+};
+
+static bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAllocator *alloc, IDWriteFont *font,
+                                 LnvTextBlob_ **out_blob, uint32_t *out_face_index,
+                                 char *out_family, size_t family_cap)
+{
+    IDWriteFontFace *dw_face = nullptr;
+    IDWriteFontFile *dw_file = nullptr;
+    UINT32 file_count = 1u;
+    const void *ref_key = nullptr;
+    UINT32 ref_key_size = 0u;
+    uint64_t key_hash = 0u;
+    LnvTextBlob_ *blob = nullptr;
+
+    *out_blob = nullptr;
+    *out_face_index = 0u;
+    if (out_family != nullptr && family_cap > 0u) out_family[0] = '\0';
+
+    if (font == nullptr) return false;
+
+    /* Read English (or first) family name from DirectWrite font family. */
+    if (out_family != nullptr && family_cap > 0u) {
+        IDWriteFontFamily *fam = nullptr;
+        if (SUCCEEDED(font->GetFontFamily(&fam)) && fam != nullptr) {
+            IDWriteLocalizedStrings *names = nullptr;
+            if (SUCCEEDED(fam->GetFamilyNames(&names)) && names != nullptr) {
+                UINT32 idx = 0u;
+                BOOL exists = FALSE;
+                if (FAILED(names->FindLocaleName(L"en-us", &idx, &exists)) || !exists) idx = 0u;
+                wchar_t wname[128];
+                if (SUCCEEDED(names->GetString(idx, wname, 128u))) {
+                    wide_to_utf8(wname, out_family, static_cast<int>(family_cap));
+                }
+                names->Release();
+            }
+            fam->Release();
+        }
+    }
+
+    if (FAILED(font->CreateFontFace(&dw_face)) || dw_face == nullptr) return false;
+    *out_face_index = dw_face->GetIndex();
+
+    if (FAILED(dw_face->GetFiles(&file_count, &dw_file)) || dw_file == nullptr) {
+        dw_face->Release();
+        return false;
+    }
+
+    if (SUCCEEDED(dw_file->GetReferenceKey(&ref_key, &ref_key_size)) && ref_key != nullptr && ref_key_size > 0u) {
+        key_hash = lnv_hash_bytes(ref_key, ref_key_size, 0x445746494C453031ull);
+        lnv_mutex_lock(&plat->lock);
+        for (uint32_t i = 0u; i < plat->file_count; ++i) {
+            if (plat->files[i].key_hash == key_hash) {
+                blob = plat->files[i].blob;
+                lnv_text_blob_retain_(blob);
+                break;
+            }
+        }
+        lnv_mutex_unlock(&plat->lock);
+    }
+
+    if (blob == nullptr) {
+        IDWriteFontFileLoader *loader = nullptr;
+        IDWriteFontFileStream *stream = nullptr;
+        if (SUCCEEDED(dw_file->GetLoader(&loader)) && loader != nullptr) {
+            if (SUCCEEDED(loader->CreateStreamFromKey(ref_key, ref_key_size, &stream)) && stream != nullptr) {
+                UINT64 fsize = 0u;
+                if (SUCCEEDED(stream->GetFileSize(&fsize)) && fsize > 0u && fsize <= LNV_TEXT_MAX_FONT_BYTES) {
+                    const void *frag = nullptr;
+                    void *frag_ctx = nullptr;
+                    if (SUCCEEDED(stream->ReadFileFragment(&frag, 0u, fsize, &frag_ctx)) && frag != nullptr) {
+                        uint8_t *copy = static_cast<uint8_t *>(lnv_alloc(alloc, static_cast<size_t>(fsize), 16u));
+                        if (copy != nullptr) {
+                            memcpy(copy, frag, static_cast<size_t>(fsize));
+                            if (lnv_text_blob_create_owned_(alloc, copy, static_cast<size_t>(fsize), &blob) != LNV_OK) {
+                                blob = nullptr;
+                            }
+                        }
+                        stream->ReleaseFileFragment(frag_ctx);
+                    }
+                }
+                stream->Release();
+            }
+            loader->Release();
+        }
+
+        if (blob != nullptr && key_hash != 0u) {
+            lnv_mutex_lock(&plat->lock);
+            bool exists = false;
+            for (uint32_t i = 0u; i < plat->file_count; ++i) {
+                if (plat->files[i].key_hash == key_hash) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                if (plat->file_count == plat->file_cap) {
+                    uint32_t nc = plat->file_cap == 0u ? 32u : plat->file_cap * 2u;
+                    size_t ob = static_cast<size_t>(plat->file_cap) * sizeof(CachedFileBlob);
+                    size_t nb = static_cast<size_t>(nc) * sizeof(CachedFileBlob);
+                    CachedFileBlob *na = static_cast<CachedFileBlob *>(
+                        lnv_alloc(alloc, nb, LNV_TEXT_ALIGNOF(CachedFileBlob)));
+                    if (na != nullptr) {
+                        if (plat->files != nullptr) {
+                            memcpy(na, plat->files, ob);
+                            lnv_free(alloc, plat->files, ob, LNV_TEXT_ALIGNOF(CachedFileBlob));
+                        }
+                        plat->files = na;
+                        plat->file_cap = nc;
+                    }
+                }
+                if (plat->file_count < plat->file_cap) {
+                    lnv_text_blob_retain_(blob);
+                    plat->files[plat->file_count].key_hash = key_hash;
+                    plat->files[plat->file_count].blob = blob;
+                    plat->file_count++;
+                }
+            }
+            lnv_mutex_unlock(&plat->lock);
+        }
+    }
+
+    dw_file->Release();
+    dw_face->Release();
+
+    if (blob == nullptr) return false;
+    *out_blob = blob;
+    return true;
+}
+
+extern "C" {
+
+LnvResult lnv_text_plat_create_(const LnvAllocator *alloc, char *out_default_lang, size_t lang_cap,
+                                LnvTextPlat_ **out_plat)
+{
+    *out_plat = nullptr;
+    if (out_default_lang != nullptr && lang_cap > 0u) {
+        wchar_t loc[LOCALE_NAME_MAX_LENGTH];
+        if (GetUserDefaultLocaleName(loc, LOCALE_NAME_MAX_LENGTH) > 0) {
+            wide_to_utf8(loc, out_default_lang, static_cast<int>(lang_cap));
+        } else {
+            out_default_lang[0] = '\0';
+        }
+    }
+
+    LnvTextPlat_ *p = static_cast<LnvTextPlat_ *>(
+        lnv_text_alloc_zero_(alloc, sizeof(LnvTextPlat_), LNV_TEXT_ALIGNOF(LnvTextPlat_)));
+    if (p == nullptr) return LNV_ERR_OUT_OF_MEMORY;
+
+    LnvResult mr = lnv_mutex_init(&p->lock);
+    if (mr != LNV_OK) {
+        lnv_free(alloc, p, sizeof(LnvTextPlat_), LNV_TEXT_ALIGNOF(LnvTextPlat_));
+        return mr;
+    }
+
+    IUnknown *unk = nullptr;
+    HRESULT hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, k_iid_dwrite_factory2, &unk);
+    if (FAILED(hr) || unk == nullptr) {
+        lnv_mutex_destroy(&p->lock);
+        lnv_free(alloc, p, sizeof(LnvTextPlat_), LNV_TEXT_ALIGNOF(LnvTextPlat_));
+        return LNV_ERR_UNSUPPORTED;
+    }
+    p->factory = static_cast<IDWriteFactory2 *>(unk);
+    (void)p->factory->GetSystemFontCollection(&p->sys_collection, FALSE);
+    (void)p->factory->GetSystemFontFallback(&p->fallback);
+    (void)p->factory->CreateTextAnalyzer(&p->analyzer);
+
+    *out_plat = p;
+    return LNV_OK;
+}
+
+void lnv_text_plat_destroy_(LnvTextPlat_ *plat, const LnvAllocator *alloc)
+{
+    if (plat == nullptr) return;
+    for (uint32_t i = 0u; i < plat->file_count; ++i) {
+        lnv_text_blob_release_(plat->files[i].blob);
+    }
+    if (plat->files != nullptr) {
+        lnv_free(alloc, plat->files, static_cast<size_t>(plat->file_cap) * sizeof(CachedFileBlob),
+                 LNV_TEXT_ALIGNOF(CachedFileBlob));
+    }
+    if (plat->analyzer != nullptr) plat->analyzer->Release();
+    if (plat->fallback != nullptr) plat->fallback->Release();
+    if (plat->sys_collection != nullptr) plat->sys_collection->Release();
+    if (plat->factory != nullptr) plat->factory->Release();
+    lnv_mutex_destroy(&plat->lock);
+    lnv_free(alloc, plat, sizeof(LnvTextPlat_), LNV_TEXT_ALIGNOF(LnvTextPlat_));
+}
+
+static bool dw_find_family(LnvTextPlat_ *plat, const LnvAllocator *alloc, const wchar_t *wfam,
+                           uint16_t weight, LnvFontStyle style, float stretch,
+                           LnvTextBlob_ **out_blob, uint32_t *out_face_index, char *out_family, size_t family_cap)
+{
+    UINT32 idx = 0u;
+    BOOL exists = FALSE;
+    if (plat->sys_collection == nullptr || wfam == nullptr || wfam[0] == L'\0') return false;
+    if (FAILED(plat->sys_collection->FindFamilyName(wfam, &idx, &exists)) || !exists) return false;
+
+    IDWriteFontFamily *fam = nullptr;
+    if (FAILED(plat->sys_collection->GetFontFamily(idx, &fam)) || fam == nullptr) return false;
+
+    IDWriteFont *font = nullptr;
+    HRESULT hr = fam->GetFirstMatchingFont(to_dw_weight(weight), to_dw_stretch(stretch), to_dw_style(style), &font);
+    fam->Release();
+    if (FAILED(hr) || font == nullptr) return false;
+
+    bool ok = dw_extract_font_blob(plat, alloc, font, out_blob, out_face_index, out_family, family_cap);
+    font->Release();
+    return ok;
+}
+
+bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const char *family, uint16_t weight,
+                                 LnvFontStyle style, float stretch, const char *lang, LnvTextBlob_ **out_blob,
+                                 uint32_t *out_face_index, char *out_family, size_t family_cap)
+{
+    (void)lang;
+    if (plat == nullptr || family == nullptr || family[0] == '\0') return false;
+
+    if (ascii_icmp(family, "system-ui") == 0 || ascii_icmp(family, "sans-serif") == 0) {
+        if (dw_find_family(plat, alloc, L"Segoe UI", weight, style, stretch, out_blob, out_face_index, out_family,
+                           family_cap)) {
+            return true;
+        }
+        return dw_find_family(plat, alloc, L"Arial", weight, style, stretch, out_blob, out_face_index, out_family,
+                              family_cap);
+    }
+    if (ascii_icmp(family, "serif") == 0) {
+        if (dw_find_family(plat, alloc, L"Times New Roman", weight, style, stretch, out_blob, out_face_index,
+                           out_family, family_cap)) {
+            return true;
+        }
+        return dw_find_family(plat, alloc, L"Georgia", weight, style, stretch, out_blob, out_face_index, out_family,
+                              family_cap);
+    }
+    if (ascii_icmp(family, "monospace") == 0) {
+        if (dw_find_family(plat, alloc, L"Consolas", weight, style, stretch, out_blob, out_face_index, out_family,
+                           family_cap)) {
+            return true;
+        }
+        return dw_find_family(plat, alloc, L"Courier New", weight, style, stretch, out_blob, out_face_index, out_family,
+                              family_cap);
+    }
+    if (ascii_icmp(family, "emoji") == 0) {
+        return dw_find_family(plat, alloc, L"Segoe UI Emoji", weight, style, stretch, out_blob, out_face_index,
+                              out_family, family_cap);
+    }
+
+    wchar_t wfam[128];
+    utf8_to_wide(family, wfam, 128);
+    return dw_find_family(plat, alloc, wfam, weight, style, stretch, out_blob, out_face_index, out_family, family_cap);
+}
+
+bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const uint32_t *codepoints,
+                                     uint32_t cp_count, const char *base_family, uint16_t weight, LnvFontStyle style,
+                                     float stretch, const char *lang, LnvTextBlob_ **out_blob,
+                                     uint32_t *out_face_index, char *out_family, size_t family_cap)
+{
+    if (plat == nullptr || plat->fallback == nullptr || codepoints == nullptr || cp_count == 0u) return false;
+
+    wchar_t wbuf[64];
+    UINT32 wlen = 0u;
+    for (uint32_t i = 0u; i < cp_count && wlen + 2u < 64u; ++i) {
+        uint32_t cp = codepoints[i];
+        if (cp <= 0xFFFFu) {
+            wbuf[wlen++] = static_cast<wchar_t>(cp);
+        } else if (cp <= 0x10FFFFu) {
+            uint32_t u = cp - 0x10000u;
+            wbuf[wlen++] = static_cast<wchar_t>(0xD800u + (u >> 10));
+            wbuf[wlen++] = static_cast<wchar_t>(0xDC00u + (u & 0x3FFu));
+        }
+    }
+    if (wlen == 0u) return false;
+    wbuf[wlen] = L'\0';
+
+    wchar_t wloc[64];
+    utf8_to_wide(lang != nullptr ? lang : "en-US", wloc, 64);
+
+    wchar_t wbase[128];
+    const wchar_t *wbase_ptr = nullptr;
+    if (base_family != nullptr && base_family[0] != '\0') {
+        if (ascii_icmp(base_family, "system-ui") == 0 || ascii_icmp(base_family, "sans-serif") == 0) {
+            wbase_ptr = L"Segoe UI";
+        } else if (ascii_icmp(base_family, "serif") == 0) {
+            wbase_ptr = L"Times New Roman";
+        } else if (ascii_icmp(base_family, "monospace") == 0) {
+            wbase_ptr = L"Consolas";
+        } else if (ascii_icmp(base_family, "emoji") == 0) {
+            wbase_ptr = L"Segoe UI Emoji";
+        } else {
+            utf8_to_wide(base_family, wbase, 128);
+            if (wbase[0] != L'\0') wbase_ptr = wbase;
+        }
+    }
+
+    TextSource src(wbuf, wlen, wloc);
+    UINT32 mapped_len = 0u;
+    IDWriteFont *mapped_font = nullptr;
+    FLOAT scale = 1.0f;
+    HRESULT hr = plat->fallback->MapCharacters(&src, 0u, wlen, plat->sys_collection,
+                                               wbase_ptr,
+                                               to_dw_weight(weight), to_dw_style(style), to_dw_stretch(stretch),
+                                               &mapped_len, &mapped_font, &scale);
+    if (FAILED(hr) || mapped_font == nullptr || mapped_len == 0u) {
+        if (mapped_font != nullptr) mapped_font->Release();
+        return false;
+    }
+
+    bool ok = dw_extract_font_blob(plat, alloc, mapped_font, out_blob, out_face_index, out_family, family_cap);
+    mapped_font->Release();
+    return ok;
+}
+
+bool lnv_text_plat_sa_line_breaks_(LnvTextPlat_ *plat, const uint32_t *codepoints, uint32_t cp_count,
+                                   const char *lang, uint8_t *out_breaks)
+{
+    if (plat == nullptr || plat->analyzer == nullptr || codepoints == nullptr || cp_count == 0u ||
+        out_breaks == nullptr) {
+        return false;
+    }
+    memset(out_breaks, 0, cp_count);
+
+    UINT32 wcap = cp_count * 2u;
+    wchar_t *wbuf = static_cast<wchar_t *>(malloc(static_cast<size_t>(wcap) * sizeof(wchar_t)));
+    uint8_t *wcan = static_cast<uint8_t *>(calloc(wcap, 1u));
+    uint32_t *cp_end = static_cast<uint32_t *>(malloc(static_cast<size_t>(cp_count) * sizeof(uint32_t)));
+    if (wbuf == nullptr || wcan == nullptr || cp_end == nullptr) {
+        free(wbuf);
+        free(wcan);
+        free(cp_end);
+        return false;
+    }
+
+    UINT32 wlen = 0u;
+    for (uint32_t i = 0u; i < cp_count; ++i) {
+        uint32_t cp = codepoints[i];
+        if (cp <= 0xFFFFu) {
+            wbuf[wlen++] = static_cast<wchar_t>(cp);
+        } else if (cp <= 0x10FFFFu) {
+            uint32_t u = cp - 0x10000u;
+            wbuf[wlen++] = static_cast<wchar_t>(0xD800u + (u >> 10));
+            wbuf[wlen++] = static_cast<wchar_t>(0xDC00u + (u & 0x3FFu));
+        } else {
+            wbuf[wlen++] = 0xFFFDu;
+        }
+        cp_end[i] = wlen - 1u;
+    }
+
+    wchar_t wloc[64];
+    utf8_to_wide(lang != nullptr ? lang : "th", wloc, 64);
+
+    TextSource src(wbuf, wlen, wloc);
+    LineBreakSink sink(wcan, wlen);
+    HRESULT hr = plat->analyzer->AnalyzeLineBreakpoints(&src, 0u, wlen, &sink);
+    if (SUCCEEDED(hr)) {
+        for (uint32_t i = 0u; i < cp_count; ++i) {
+            out_breaks[i] = wcan[cp_end[i]];
+        }
+    }
+
+    free(wbuf);
+    free(wcan);
+    free(cp_end);
+    return SUCCEEDED(hr);
+}
+
+} /* extern "C" */
+
+#endif /* _WIN32 */
