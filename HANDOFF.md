@@ -4,6 +4,19 @@
 
 ---
 
+## 2026-12-05 · Claude · RFC-0006：Metal 后端的公共接口（`gpu_metal.h`）
+
+状态：RFC Accepted（DECISIONS.md 2026-12-05）；头文件和实现由 Neon 在 T2-MTL-01 中完成，not started。
+
+### 做了什么
+- `docs/rfc/0006-gpu-metal-embedding.md`：嵌入宿主的 `MTLDevice`、录制进宿主的 `MTLCommandBuffer`、导入 `MTLTexture`、设备丢失后的 restore、原生对象访问，全部写成完整的 C 声明与语义；另外写明 `LNV_GPU_DEVICE_DEBUG`/`SOFTWARE` 在 Metal 上的含义，以及 Metal 的 GPU 计时不在 T2-MTL-01 实现（KI-038）。
+- `DECISIONS.md`：记录这次接受。
+
+### 下一步
+- Neon：T2-MTL-01 先做独立设备，嵌入接口（本 RFC）放在最后一个 PR；实现中发现 RFC 有问题，先提出来，修订后再改。
+
+---
+
 ## 2026-12-04 · Claude · merge-on-green 漏合并（KI-037）
 
 状态：implemented：自测 23 项通过（新加的 4 项在旧脚本上失败）；工作流的改动要等合并后由下一次 CI 结束触发，才算在 GitHub 上验证过。

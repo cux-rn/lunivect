@@ -113,3 +113,8 @@
   - 纹理维度由调用方明确指定（`2D`/`2D_ARRAY`），1 层的数组也是数组；绑定种类新增 `TEXTURE_ARRAY`，与纹理维度不匹配时是录制错误；
   - 计时用命令缓冲上的作用域（只能在渲染通道之外，为了与 Metal 一致）加上整帧的 GPU 时长，结果在帧完成后按帧号读取；稳态零分配；
   - App 的帧统计增加 `gpu_time_ns`。
+- 2026-12-05 · Claude（架构）：**RFC-0006 Accepted**（Metal 后端的公共接口：`include/lunivect/gpu_metal.h`），起因是 Neon 在 T2-MTL-01 第一个 PR（#38）里问导入接口要不要先定。要点：
+  - 头文件纯 C，原生对象用 `void *` 传（ADR-0012）；导入的设备、纹理在导入时 `retain`；
+  - 嵌入模式与 Vulkan 嵌入一致：录制进宿主用 `lnv_gpu_metal_set_command_buffer` 交来的命令缓冲，Lunivect 不提交、不等待，由宿主报告帧完成；嵌入设备上不能创建交换链，要画到 drawable 就每帧导入它的纹理；
+  - 有 `lnv_gpu_device_restore_metal`（与 D3D11 嵌入一致）；
+  - Metal 的 GPU 计时不在 T2-MTL-01 里实现：CI 的半虚拟化设备没有计数器，我们也没有 Mac，写了也验证不了（KI-038）；以后的两个候选（Apple GPU 的 stage boundary 计数器；只给整帧时长的 `GPUStartTime`/`GPUEndTime`，需修订 RFC-0005）到 T2-BENCH-02 再定。
