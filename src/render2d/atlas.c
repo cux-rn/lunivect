@@ -367,27 +367,11 @@ static LnvResult r2d_enqueue_free(LnvRender2D *r, const LnvR2dPendingFree_ *pf)
 
 void lnv_r2d_atlas_reclaim_retired_(LnvRender2D *r)
 {
+    uint64_t completed = lnv_gpu_completed_frame(r->device);
     uint32_t i = 0u;
     while (i < r->pending_free_count) {
         const LnvR2dPendingFree_ *pf = &r->pending_frees[i];
-        if (r->gpu_frame_counter >= pf->retire_frame) {
-            uint32_t fi = r2d_atlas_fmt_index(pf->format);
-            LnvR2dAtlasPage_ *p = &r->atlases[fi].arrays[pf->array_idx].pages[pf->layer_idx];
-            r2d_page_free_rect(r, p, pf->x, pf->y, pf->w, pf->h);
-            r->pending_frees[i] = r->pending_frees[--r->pending_free_count];
-        } else {
-            ++i;
-        }
-    }
-}
-
-static void r2d_reclaim_completed_after_wait_idle(LnvRender2D *r, bool in_open_gpu_frame)
-{
-    uint32_t i = 0u;
-    while (i < r->pending_free_count) {
-        const LnvR2dPendingFree_ *pf = &r->pending_frees[i];
-        /* If inside an open GPU frame, only reclaim slots used in strictly earlier frames. */
-        if (!in_open_gpu_frame || pf->used_frame < r->gpu_frame_counter) {
+        if (completed >= pf->used_frame) {
             uint32_t fi = r2d_atlas_fmt_index(pf->format);
             LnvR2dAtlasPage_ *p = &r->atlases[fi].arrays[pf->array_idx].pages[pf->layer_idx];
             r2d_page_free_rect(r, p, pf->x, pf->y, pf->w, pf->h);
@@ -778,11 +762,9 @@ LnvResult lnv_render2d_image_create(LnvRender2D *r, const LnvRender2DImageDesc *
         res = r2d_atlas_alloc_slot(r, d.format, rw, rh, &rec->array_idx, &rec->layer_idx,
                                    &rec->atlas_x, &rec->atlas_y);
         if (res == LNV_ERR_LIMIT_EXCEEDED && r->pending_free_count > 0u && !r->canvas_open) {
-            /* If atlas is full because destroyed slots are awaiting GPU retirement, check idle. */
-            LnvGpuTransient probe;
-            bool in_open_gpu_frame = (lnv_gpu_frame_alloc(r->device, 16u, 16u, &probe) == LNV_OK);
+            /* If atlas is full because destroyed slots are awaiting GPU retirement, wait for ended frames. */
             if (lnv_gpu_wait_idle(r->device) == LNV_OK) {
-                r2d_reclaim_completed_after_wait_idle(r, in_open_gpu_frame);
+                lnv_r2d_atlas_reclaim_retired_(r);
                 res = r2d_atlas_alloc_slot(r, d.format, rw, rh, &rec->array_idx, &rec->layer_idx,
                                            &rec->atlas_x, &rec->atlas_y);
             }
@@ -863,8 +845,8 @@ void lnv_render2d_image_destroy(LnvRender2D *r, LnvRender2DImage image)
     } else {
         uint16_t rw = (uint16_t)(rec->width + 2u);
         uint16_t rh = (uint16_t)(rec->height + 2u);
-        if (rec->last_used_frame == 0u) {
-            /* Never drawn on the GPU: safe to reclaim immediately. */
+        if (rec->last_used_frame == 0u || lnv_gpu_completed_frame(r->device) >= rec->last_used_frame) {
+            /* Never drawn on the GPU or its frame has already completed: safe to reclaim immediately. */
             uint32_t fi = r2d_atlas_fmt_index(rec->format);
             LnvR2dAtlasPage_ *p = &r->atlases[fi].arrays[rec->array_idx].pages[rec->layer_idx];
             r2d_page_free_rect(r, p, rec->atlas_x, rec->atlas_y, rw, rh);
@@ -878,7 +860,6 @@ void lnv_render2d_image_destroy(LnvRender2D *r, LnvRender2DImage image)
             pf.w = rw;
             pf.h = rh;
             pf.used_frame = rec->last_used_frame;
-            pf.retire_frame = rec->last_used_frame + LNV_GPU_MAX_FRAMES_IN_FLIGHT;
             (void)r2d_enqueue_free(r, &pf);
         }
     }

@@ -1190,6 +1190,190 @@ static void run_atlas_limits_and_recovery(LnvGpuBackend backend)
     r2d_fx_destroy(&f);
 }
 
+/* ---- 10. KI-040 regression: multi-begin exceeding upload ring in one GPU frame --------------- */
+
+static void run_frame_reclaim_ki040(LnvGpuBackend backend)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvRender2DDesc rd;
+    LnvGpuTextureDesc td;
+    LnvGpuBufferDesc bd;
+    LnvRender2DImageDesc idesc;
+    LnvRender2DTarget t;
+    R2dLog log;
+    LnvLogSink sink;
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvGpuTexture rt = {0};
+    LnvGpuBuffer rb = {0};
+    LnvCanvas *c = NULL;
+    LnvRender2DImage imgs[4] = {{0}, {0}, {0}, {0}};
+    LnvRender2DImage replacement = {0};
+    unsigned char *red_tile = NULL;
+    unsigned char *blue_tile = NULL;
+    unsigned char px[R2D_SZ * R2D_SZ * 4u];
+    LnvPaint corner = lnv_paint_solid(lnv_color8(0, 200, 0, 255));
+    LnvResult r;
+    uint32_t i, pass, k;
+
+    memset(&log, 0, sizeof(log));
+    memset(&sink, 0, sizeof(sink));
+    sink.write = r2d_log_cb;
+    sink.user = &log;
+    sink.min_level = LNV_LOG_WARN;
+    cd.log = &sink;
+    LNV_CHECK_EQ_INT(lnv_context_create(&cd, &ctx), LNV_OK);
+
+    /* Use a small 64 KiB upload ring chunk so multi-begin passes force chunk switches in one frame. */
+    dd.backend = backend;
+    dd.flags = r2d_device_flags(backend);
+    dd.upload_ring_size = 64u * 1024u;
+    r = lnv_gpu_device_create(ctx, &dd, &dev);
+    if (r != LNV_OK) {
+        if (backend == LNV_GPU_BACKEND_VULKAN && r2d_env_set("LNV_TEST_VK_OPTIONAL")) {
+            lnv_context_destroy(ctx);
+            return;
+        }
+        LNV_CHECK_EQ_INT(r, LNV_OK);
+        lnv_context_destroy(ctx);
+        return;
+    }
+
+    memset(&rd, 0, sizeof(rd));
+    rd.size = (uint32_t)sizeof(rd);
+    rd.atlas_page_size = 256u;
+    rd.atlas_layers = 1u;
+    rd.atlas_max_arrays = 1u;
+    LNV_CHECK_EQ_INT(lnv_render2d_create(dev, &rd, &r2d), LNV_OK);
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = R2D_SZ;
+    td.height = R2D_SZ;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    td.debug_name = "test.ki040.rt";
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_create(dev, &td, NULL, &rt), LNV_OK);
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)R2D_PITCH * R2D_SZ;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    bd.debug_name = "test.ki040.rb";
+    LNV_CHECK_EQ_INT(lnv_gpu_buffer_create(dev, &bd, NULL, &rb), LNV_OK);
+
+    red_tile = (unsigned char *)malloc(126u * 126u * 4u);
+    blue_tile = (unsigned char *)malloc(126u * 126u * 4u);
+    LNV_CHECK(red_tile != NULL && blue_tile != NULL);
+    fill_rgba(red_tile, 126u, 126u, 230u, 30u, 30u, 255u);
+    fill_rgba(blue_tile, 126u, 126u, 30u, 60u, 240u, 255u);
+
+    /* Fill the 256x256x1 atlas with 4 x 126x126 red images. */
+    memset(&idesc, 0, sizeof(idesc));
+    idesc.size = (uint32_t)sizeof(idesc);
+    idesc.width = 126u;
+    idesc.height = 126u;
+    idesc.format = LNV_RENDER2D_IMAGE_RGBA8;
+    idesc.pixels = red_tile;
+    for (i = 0u; i < 4u; ++i) {
+        LNV_CHECK_EQ_INT(lnv_render2d_image_create(r2d, &idesc, &imgs[i]), LNV_OK);
+    }
+
+    /* Single GPU frame: draw imgs[0], destroy it, then run 5 more passes exceeding 64 KiB each. */
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(dev, NULL), LNV_OK);
+    memset(&t, 0, sizeof(t));
+    t.size = (uint32_t)sizeof(t);
+    t.texture = rt;
+    t.load = LNV_GPU_LOAD_CLEAR;
+    t.clear_color = lnv_color8(0, 0, 0, 255);
+    t.content_scale = 1.0f;
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(r2d, &t, &c), LNV_OK);
+    lnv_canvas_draw_image(c, imgs[0], NULL, lnv_rect(0, 0, 64, 128),
+                          lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(r2d, c, NULL), LNV_OK);
+
+    /* Destroy imgs[0] while its GPU frame is still open and in flight. */
+    lnv_render2d_image_destroy(r2d, imgs[0]);
+    imgs[0].id = 0u;
+
+    /* 5 more begin/end passes in the SAME GPU frame, each > 64 KiB of instance data (76.8 KiB). */
+    t.load = LNV_GPU_LOAD_LOAD;
+    for (pass = 0u; pass < 5u; ++pass) {
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(r2d, &t, &c), LNV_OK);
+        for (k = 0u; k < 600u; ++k) {
+            lnv_canvas_fill_rect(c, lnv_rect(120.0f, 120.0f, 4.0f, 4.0f), &corner);
+        }
+        LNV_CHECK_EQ_INT(lnv_render2d_end(r2d, c, NULL), LNV_OK);
+    }
+
+    /* Still in the same GPU frame: imgs[0]'s slot must NOT be reclaimed yet (KI-040). */
+    idesc.pixels = blue_tile;
+    LNV_CHECK_EQ_INT(lnv_render2d_image_create(r2d, &idesc, &replacement), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_INT(replacement.id, 0u);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(dev), LNV_OK);
+
+    /* Read back frame 1: left half must still show red (uncorrupted). */
+    {
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuTextureRegion reg;
+        memset(&reg, 0, sizeof(reg));
+        reg.width = R2D_SZ;
+        reg.height = R2D_SZ;
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_acquire_command_buffer(dev, &cmd), LNV_OK);
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, R2D_PITCH);
+        LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(dev), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(dev), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_buffer_read(dev, rb, 0u, px, (uint64_t)R2D_PITCH * R2D_SZ), LNV_OK);
+        CHECK_PX_TOL(px, 32, 64, 230, 30, 30, 255, 2);
+        CHECK_PX_TOL(px, 122, 122, 0, 200, 0, 255, 2);
+    }
+
+    /* Now frame 1 has completed on GPU: slot must be reclaimed and reusable for the blue image. */
+    LNV_CHECK_EQ_INT(lnv_render2d_image_create(r2d, &idesc, &replacement), LNV_OK);
+    LNV_CHECK(replacement.id != 0u);
+
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(dev, NULL), LNV_OK);
+    t.load = LNV_GPU_LOAD_CLEAR;
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(r2d, &t, &c), LNV_OK);
+    lnv_canvas_draw_image(c, replacement, NULL, lnv_rect(0, 0, 64, 128),
+                          lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(r2d, c, NULL), LNV_OK);
+    {
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuTextureRegion reg;
+        memset(&reg, 0, sizeof(reg));
+        reg.width = R2D_SZ;
+        reg.height = R2D_SZ;
+        LNV_CHECK_EQ_INT(lnv_gpu_acquire_command_buffer(dev, &cmd), LNV_OK);
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, R2D_PITCH);
+        LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_OK);
+    }
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(dev), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(dev), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_buffer_read(dev, rb, 0u, px, (uint64_t)R2D_PITCH * R2D_SZ), LNV_OK);
+    CHECK_PX_TOL(px, 32, 64, 30, 60, 240, 255, 2);
+
+    lnv_render2d_image_destroy(r2d, replacement);
+    for (i = 1u; i < 4u; ++i) {
+        lnv_render2d_image_destroy(r2d, imgs[i]);
+    }
+    free(red_tile);
+    free(blue_tile);
+    lnv_gpu_buffer_destroy(dev, rb);
+    lnv_gpu_texture_destroy(dev, rt);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_INT(log.warnings, 0);
+    lnv_context_destroy(ctx);
+}
+
 /* ---- Suite registration per compiled backend ------------------------------------------------- */
 
 #define DEFINE_R2D_SUITE(name, backend_enum)                                          \
@@ -1202,6 +1386,7 @@ static void run_atlas_limits_and_recovery(LnvGpuBackend backend)
     static void r2d_##name##_device_loss(void) { run_device_loss(backend_enum); }     \
     static void r2d_##name##_images(void) { run_images(backend_enum); }               \
     static void r2d_##name##_atlas_limits(void) { run_atlas_limits_and_recovery(backend_enum); } \
+    static void r2d_##name##_frame_reclaim(void) { run_frame_reclaim_ki040(backend_enum); } \
     LNV_TEST_SUITE(render2d_##name) = {                                               \
         {"render2d." #name ".validate", r2d_##name##_validate},                       \
         {"render2d." #name ".primitives", r2d_##name##_primitives},                   \
@@ -1212,6 +1397,7 @@ static void run_atlas_limits_and_recovery(LnvGpuBackend backend)
         {"render2d." #name ".device_loss", r2d_##name##_device_loss},                 \
         {"render2d." #name ".images", r2d_##name##_images},                           \
         {"render2d." #name ".atlas_limits_recovery", r2d_##name##_atlas_limits},      \
+        {"render2d." #name ".frame_reclaim", r2d_##name##_frame_reclaim},             \
     };                                                                                \
     LNV_TEST_SUITE_COUNT(render2d_##name);
 

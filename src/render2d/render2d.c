@@ -309,39 +309,74 @@ static void r2d_rasterize_ramp_row(uint8_t *dst, const LnvGradientStop *stops, u
     }
 }
 
+#define LNV_R2D_GRAD_EMPTY UINT32_MAX
+
+static void r2d_grad_hash_reset(LnvRender2D *r)
+{
+    uint32_t i;
+    for (i = 0u; i < r->grad_hash_cap; ++i) {
+        r->grad_hash_slots[i] = LNV_R2D_GRAD_EMPTY;
+    }
+}
+
+static void r2d_grad_hash_rebuild(LnvRender2D *r)
+{
+    uint32_t mask = r->grad_hash_cap - 1u;
+    uint32_t i;
+    r2d_grad_hash_reset(r);
+    for (i = 0u; i < r->grad_used_slots; ++i) {
+        if (!r->grad_entries[i].occupied) continue;
+        {
+            uint32_t slot = (uint32_t)r->grad_entries[i].hash & mask;
+            while (r->grad_hash_slots[slot] != LNV_R2D_GRAD_EMPTY) {
+                slot = (slot + 1u) & mask;
+            }
+            r->grad_hash_slots[slot] = i;
+        }
+    }
+}
+
 LnvResult lnv_r2d_grad_acquire_(LnvRender2D *r, const LnvPaint *paint, uint32_t *out_row)
 {
     uint64_t h = r2d_grad_hash(paint);
-    uint32_t i;
-    uint32_t free_idx = r->grad_capacity;
-    uint32_t evict_idx = r->grad_capacity;
-    uint64_t oldest_seq = UINT64_MAX;
+    uint32_t mask = r->grad_hash_cap - 1u;
+    uint32_t slot = (uint32_t)h & mask;
     uint32_t row;
+    bool evicted = false;
 
-    for (i = 0u; i < r->grad_capacity; ++i) {
-        LnvR2dGradEntry_ *e = &r->grad_entries[i];
+    /* O(1) open-addressing lookup (zero tombstones; load factor <= 0.5). */
+    while (r->grad_hash_slots[slot] != LNV_R2D_GRAD_EMPTY) {
+        uint32_t idx = r->grad_hash_slots[slot];
+        LnvR2dGradEntry_ *e = &r->grad_entries[idx];
         if (r2d_grad_equal(e, paint, h)) {
             if (e->last_pass_seq != r->pass_seq) {
                 e->last_pass_seq = r->pass_seq;
                 r->pass_grad_used++;
             }
-            *out_row = i;
+            *out_row = idx;
             return LNV_OK;
         }
-        if (!e->occupied) {
-            if (free_idx == r->grad_capacity) free_idx = i;
-        } else if (e->last_pass_seq < r->pass_seq && e->last_pass_seq < oldest_seq) {
-            oldest_seq = e->last_pass_seq;
-            evict_idx = i;
-        }
+        slot = (slot + 1u) & mask;
     }
 
-    if (free_idx < r->grad_capacity) {
-        row = free_idx;
-    } else if (evict_idx < r->grad_capacity) {
-        row = evict_idx;
+    if (r->grad_used_slots < r->grad_capacity) {
+        row = r->grad_used_slots++;
     } else {
-        return LNV_ERR_LIMIT_EXCEEDED;
+        uint32_t i;
+        uint32_t evict_idx = r->grad_capacity;
+        uint64_t oldest_seq = UINT64_MAX;
+        for (i = 0u; i < r->grad_capacity; ++i) {
+            const LnvR2dGradEntry_ *e = &r->grad_entries[i];
+            if (e->last_pass_seq < r->pass_seq && e->last_pass_seq < oldest_seq) {
+                oldest_seq = e->last_pass_seq;
+                evict_idx = i;
+            }
+        }
+        if (evict_idx >= r->grad_capacity) {
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
+        row = evict_idx;
+        evicted = true;
     }
 
     {
@@ -353,6 +388,12 @@ LnvResult lnv_r2d_grad_acquire_(LnvRender2D *r, const LnvPaint *paint, uint32_t 
         memcpy(e->stops, paint->stops, (size_t)paint->stop_count * sizeof(LnvGradientStop));
         e->occupied = true;
         r->pass_grad_used++;
+
+        if (evicted) {
+            r2d_grad_hash_rebuild(r);
+        } else {
+            r->grad_hash_slots[slot] = row;
+        }
 
         r2d_rasterize_ramp_row(r->ramp_pixels + (size_t)row * LNV_R2D_RAMP_WIDTH * 4u,
                                paint->stops, paint->stop_count);
@@ -377,6 +418,8 @@ static void r2d_clear_caches_on_recovery(LnvRender2D *r)
         r->grad_entries[i].occupied = false;
         r->grad_entries[i].last_pass_seq = 0u;
     }
+    r->grad_used_slots = 0u;
+    r2d_grad_hash_reset(r);
     memset(r->ramp_pixels, 0, (size_t)r->grad_capacity * LNV_R2D_RAMP_WIDTH * 4u);
     r->grad_dirty_lo = 0u;
     r->grad_dirty_hi = 0u;
@@ -478,16 +521,25 @@ LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc,
         return res;
     }
 
-    if (lnv_mul_overflow_size((size_t)grad_cap, sizeof(LnvR2dGradEntry_), &grad_bytes) ||
-        lnv_mul_overflow_size((size_t)grad_cap, (size_t)(LNV_R2D_RAMP_WIDTH * 4u), &ramp_bytes)) {
-        lnv_render2d_destroy(r);
-        return LNV_ERR_OUT_OF_MEMORY;
-    }
-    r->grad_entries = (LnvR2dGradEntry_ *)lnv_r2d_alloc_zero_(alloc, grad_bytes, LNV_R2D_ALIGNOF(LnvR2dGradEntry_));
-    r->ramp_pixels = (uint8_t *)lnv_r2d_alloc_zero_(alloc, ramp_bytes, 16u);
-    if (r->grad_entries == NULL || r->ramp_pixels == NULL) {
-        lnv_render2d_destroy(r);
-        return LNV_ERR_OUT_OF_MEMORY;
+    {
+        uint32_t hcap = 16u;
+        size_t hash_bytes = 0;
+        while (hcap < grad_cap * 2u) hcap <<= 1u;
+        if (lnv_mul_overflow_size((size_t)grad_cap, sizeof(LnvR2dGradEntry_), &grad_bytes) ||
+            lnv_mul_overflow_size((size_t)grad_cap, (size_t)(LNV_R2D_RAMP_WIDTH * 4u), &ramp_bytes) ||
+            lnv_mul_overflow_size((size_t)hcap, sizeof(uint32_t), &hash_bytes)) {
+            lnv_render2d_destroy(r);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        r->grad_entries = (LnvR2dGradEntry_ *)lnv_r2d_alloc_zero_(alloc, grad_bytes, LNV_R2D_ALIGNOF(LnvR2dGradEntry_));
+        r->grad_hash_slots = (uint32_t *)lnv_r2d_alloc_zero_(alloc, hash_bytes, LNV_R2D_ALIGNOF(uint32_t));
+        r->ramp_pixels = (uint8_t *)lnv_r2d_alloc_zero_(alloc, ramp_bytes, 16u);
+        if (r->grad_entries == NULL || r->grad_hash_slots == NULL || r->ramp_pixels == NULL) {
+            lnv_render2d_destroy(r);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        r->grad_hash_cap = hcap;
+        r2d_grad_hash_reset(r);
     }
 
     res = lnv_gpu_shader_create(device, &vs_desc, &r->vs);
@@ -607,6 +659,9 @@ void lnv_render2d_destroy(LnvRender2D *r)
     if (r->ramp_pixels != NULL) {
         lnv_free(alloc, r->ramp_pixels, (size_t)r->grad_capacity * LNV_R2D_RAMP_WIDTH * 4u, 16u);
     }
+    if (r->grad_hash_slots != NULL) {
+        lnv_free(alloc, r->grad_hash_slots, (size_t)r->grad_hash_cap * sizeof(uint32_t), LNV_R2D_ALIGNOF(uint32_t));
+    }
     if (r->grad_entries != NULL) {
         lnv_free(alloc, r->grad_entries, (size_t)r->grad_capacity * sizeof(LnvR2dGradEntry_), LNV_R2D_ALIGNOF(LnvR2dGradEntry_));
     }
@@ -620,7 +675,6 @@ void lnv_render2d_destroy(LnvRender2D *r)
 LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, LnvCanvas **out_canvas)
 {
     LnvGpuTextureDesc td;
-    LnvGpuTransient probe;
     float scale;
     uint64_t gen;
     LnvResult res;
@@ -646,9 +700,14 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
         return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_begin: content_scale must be finite and > 0");
     }
 
-    /* Validate open GPU frame, owner thread, and device-lost status through public RHI. */
-    res = lnv_gpu_frame_alloc(r->device, 16u, 16u, &probe);
-    if (res != LNV_OK) return res;
+    /* Validate device state, owner thread, and open GPU frame through RFC-0009 frame queries. */
+    if (lnv_gpu_device_is_lost(r->device)) {
+        return lnv_r2d_fail_(r, LNV_ERR_DEVICE_LOST, "lnv_render2d_begin: GPU device is lost");
+    }
+    if (lnv_gpu_current_frame(r->device) == 0u) {
+        return lnv_r2d_fail_(r, LNV_ERR_PRECONDITION,
+                             "lnv_render2d_begin: no open GPU frame (or called off owner thread)");
+    }
 
     res = lnv_gpu_texture_desc(r->device, target->texture, &td);
     if (res != LNV_OK) return res;
@@ -658,13 +717,6 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
                              "lnv_render2d_begin: target texture must be 2D RENDER_TARGET in RGBA8/BGRA8/RGBA16F");
     }
 
-    /* Advance GPU frame counter when upload ring resets or switches buffers, then reclaim retired atlas slots. */
-    if (r->gpu_frame_counter == 0u || probe.buffer.id != r->last_probe_buf_id ||
-        probe.offset <= r->last_probe_offset) {
-        r->gpu_frame_counter++;
-    }
-    r->last_probe_buf_id = probe.buffer.id;
-    r->last_probe_offset = probe.offset;
     lnv_r2d_atlas_reclaim_retired_(r);
 
     /* Detect device loss recovery via generation change (RFC-0001, RFC-0007). */

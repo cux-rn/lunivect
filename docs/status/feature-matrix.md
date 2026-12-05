@@ -65,7 +65,7 @@
 | GPU | Metal 嵌入与原生访问（`include/lunivect/gpu_metal.h`，RFC-0006）：纯 C17/C++17（无 Apple 系统头、`void *` 原生对象）、导入宿主 `MTLDevice`（`retain`，不建队列/不提交/不等待、禁用交换链）、录制进宿主 `MTLCommandBuffer`（支持帧内切换）、`device_lost` + `restore_metal`、导入宿主 `MTLTexture`（独立与嵌入均支持，空闲链表复用包装结构实现稳态每帧零堆分配）、原生对象访问 | done（PR #42，CI：macOS `macos-clang-debug` 开 `MTL_DEBUG_LAYER=1` 通过 `gpu.metal.{native_access,embed,texture_import_errors,embed_zero_alloc,embed_restore}` 与 `amal.gpu.metal`，`cpp.headers` 在 Windows/Linux/Android/macOS 验证纯 C++17 编译；未在真机 Apple Silicon、Intel Mac、iOS 上测试） | 2 |
 | GPU | Metal GPU 计时（RFC-0005） | not started（KI-038：T2-MTL-01 计时 SPI 留 NULL，所有 Metal 设备报告 `timestamp_queries = false`，无可用设备验证 `MTLCounterSampleBuffer`） | 2 |
 | GPU | D3D12 | not started（待定） | 6 |
-| Render2D | 图元、渐变、盒阴影、状态栈、剪刀与单层解析裁剪、像素对齐、A8/RGBA8 纹理数组图集、图片/九宫格/`draw_texture`、批处理与统计（T2-R2D-01 PR 1–2，RFC-0007） | in progress（PR 1 已合并 #49，PR 2 补齐图集/图片/九宫格/`draw_texture`；折线 `MITER`/`BEVEL` 接头暂按圆角绘制，待 T2-R2D-02 走路径描边；多 DPI Golden 与 §11 基准在 PR 3） | 2 |
+| Render2D | 图元、渐变（O(1) 哈希索引色带缓存）、盒阴影、状态栈、剪刀与单层解析裁剪、像素对齐、A8/RGBA8 纹理数组图集（RFC-0009 帧完成精确回收）、图片/九宫格/`draw_texture`、批处理与统计、多 DPI Golden 与 §11 基准（T2-R2D-01，RFC-0007） | done（PR #49、#50、#52，CI：D3D11 WARP、Vulkan lavapipe、macOS Metal 三后端 1.0/1.25/1.5/2.0 Golden 全部 0 像素超 2/255，最大差 2/255；硬件 D3D11/Vulkan 在 RTX 4070 上验证；折线 `MITER`/`BEVEL` 接头暂按圆角绘制，待 T2-R2D-02 走路径描边；未在 Android 实机上运行） | 2 |
 | Text | 全部 | not started | 2 |
 | Text | 竖排、断字、Ruby、SVG-in-OT | not planned (1.0) | — |
 | UI | 核心与基础控件 | not started | 2 |

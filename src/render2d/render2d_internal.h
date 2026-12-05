@@ -154,7 +154,6 @@ typedef struct LnvR2dPendingFree_ {
     uint16_t layer_idx;
     uint16_t x, y, w, h;
     uint64_t used_frame;
-    uint64_t retire_frame;
 } LnvR2dPendingFree_;
 
 /* State stack entry kinds. */
@@ -243,17 +242,15 @@ struct LnvRender2D {
 
     /* Gradient cache */
     LnvR2dGradEntry_ *grad_entries;
+    uint32_t *grad_hash_slots; /* power-of-two open-addressing index (>= 2 * grad_capacity) */
+    uint32_t grad_hash_cap;
+    uint32_t grad_used_slots;
     uint8_t *ramp_pixels;      /* grad_capacity * 256 * 4 bytes */
     uint32_t grad_dirty_lo;
     uint32_t grad_dirty_hi;
     uint64_t pass_seq;         /* increments every lnv_render2d_begin */
     uint32_t pass_grad_used;
     bool dummy_dirty;
-
-    /* GPU frame progress tracking for deferred atlas slot retirement */
-    uint64_t gpu_frame_counter;
-    uint64_t last_probe_buf_id;
-    uint64_t last_probe_offset;
 
     /* Atlas pools (0 = A8, 1 = RGBA8), image handle table, deferred uploads & frees */
     LnvR2dAtlasPool_ atlases[2];

@@ -146,6 +146,33 @@ class SuitesTest(unittest.TestCase):
         with self.assertRaises(bench.BenchError):
             bench.start_until_marker(prog, prog.args("--frames", "1"), timeout=10)
 
+    def test_render2d_suite_against_fake_program(self):
+        fake_r2d = self.dir / "fake_r2d.py"
+        fake_r2d.write_text(textwrap.dedent("""\
+            import pathlib, sys
+            args = sys.argv[1:]
+            csv_path = pathlib.Path(args[args.index("--csv") + 1])
+            csv_path.write_text(
+                "frame,record_ms,batch_submit_ms,total_ms,batches,instances,upload_bytes,alloc_delta\\n"
+                "0,0.50,0.25,0.75,10,17000,2176032,0\\n"
+                "1,0.52,0.26,0.78,10,17000,2176032,0\\n"
+                "2,0.48,0.24,0.72,10,17000,2176032,0\\n",
+                encoding="utf-8",
+            )
+            print("bench-render2d: ok")
+            """), encoding="utf-8")
+        prog = bench.Program("bench-render2d", pathlib.Path(sys.executable), r"^bench-render2d:", prefix=[str(fake_r2d)])
+        raw = self.dir / "raw_r2d"
+        suites = bench.suite_render2d(prog, raw, quick=True, gradients=16)
+        report = copy.deepcopy(minimal_report())
+        report["suites"] = suites
+        jsonschema.validate(report, SCHEMA)
+        metrics = {m["name"]: m for m in suites[0]["metrics"]}
+        self.assertAlmostEqual(metrics["cpu_total_ms"]["stats"]["p50"], 0.75)
+        self.assertEqual(metrics["batches"]["value"], 10)
+        self.assertEqual(metrics["steady_state_heap_allocs"]["value"], 0)
+        self.assertTrue((raw / "bench-render2d.csv").exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
