@@ -65,7 +65,7 @@
 | GPU | Metal 嵌入与原生访问（`include/lunivect/gpu_metal.h`，RFC-0006）：纯 C17/C++17（无 Apple 系统头、`void *` 原生对象）、导入宿主 `MTLDevice`（`retain`，不建队列/不提交/不等待、禁用交换链）、录制进宿主 `MTLCommandBuffer`（支持帧内切换）、`device_lost` + `restore_metal`、导入宿主 `MTLTexture`（独立与嵌入均支持，空闲链表复用包装结构实现稳态每帧零堆分配）、原生对象访问 | done（PR #42，CI：macOS `macos-clang-debug` 开 `MTL_DEBUG_LAYER=1` 通过 `gpu.metal.{native_access,embed,texture_import_errors,embed_zero_alloc,embed_restore}` 与 `amal.gpu.metal`，`cpp.headers` 在 Windows/Linux/Android/macOS 验证纯 C++17 编译；未在真机 Apple Silicon、Intel Mac、iOS 上测试） | 2 |
 | GPU | Metal GPU 计时（RFC-0005） | not started（KI-038：T2-MTL-01 计时 SPI 留 NULL，所有 Metal 设备报告 `timestamp_queries = false`，无可用设备验证 `MTLCounterSampleBuffer`） | 2 |
 | GPU | D3D12 | not started（待定） | 6 |
-| Render2D | 全部 | not started | 2 |
+| Render2D | 图元、渐变、盒阴影、状态栈、剪刀与单层解析裁剪、像素对齐、批处理与统计（T2-R2D-01 PR 1，RFC-0007） | in progress（PR 1：核心与 SDF 图元/渐变/阴影/单层解析裁剪/批处理；折线 `MITER`/`BEVEL` 接头暂按圆角绘制，待 T2-R2D-02 走路径描边；图集/图片/九宫格与多 DPI Golden/基准在后续 PR） | 2 |
 | Text | 全部 | not started | 2 |
 | Text | 竖排、断字、Ruby、SVG-in-OT | not planned (1.0) | — |
 | UI | 核心与基础控件 | not started | 2 |
@@ -118,4 +118,5 @@ AGENTS §2.1：未完成的功能返回 `LNV_ERR_NOT_IMPLEMENTED` 并在此登�
 | `lnv_gpu_device_rebuild_` | `lnv_gpu_device_recover` 内部：后端未实现 `device_release`/`device_recreate`（例如自定义后端或未来尚未支持重建的新后端；D3D11、Vulkan、Metal 独立设备均已实现） | 2 |
 | `lnv_gpu_buffer_create` | `LNV_GPU_BUFFER_STORAGE`、`LNV_GPU_BUFFER_INDIRECT` 用途 | 6 |
 | `lnv_gpu_texture_create` | 多重采样纹理；`LNV_GPU_TEXTURE_STORAGE`、`LNV_GPU_TEXTURE_DEPTH_STENCIL` 用途；`2D_ARRAY` 带 `LNV_GPU_TEXTURE_RENDER_TARGET` 用途（RFC-0005） | 2 / 6 |
+| `r2d_push_analytical_clip` | `lnv_canvas_push_clip_rect`（旋转/斜切）与 `lnv_canvas_push_clip_rounded_rect` 内部：嵌套多层解析裁剪（需要 R8 遮罩层，T2-R2D-02 实现后移除） | 2 |
 | `lnv_gpu_pipeline_create` | 多重采样管线（`sample_count` ≠ 1） | 2 |

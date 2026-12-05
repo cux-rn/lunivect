@@ -9,6 +9,10 @@
 #include "../../src/gpu/common/commands.c"
 #include "../../src/gpu/common/swapchain.c"
 #include "../../src/gpu/common/recovery.c"
+#if defined(LNV_UNITY_RENDER2D)
+#  include "../../src/render2d/render2d.c"
+#  include "../../src/render2d/canvas.c"
+#endif
 #include "../../src/platform/platform.c"
 #include "../../src/platform/backend_host.c"
 #if defined(LNV_UNITY_SDL3)

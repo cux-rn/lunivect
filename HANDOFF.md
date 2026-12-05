@@ -4,6 +4,31 @@
 
 ---
 
+## 2026-12-05 · Neon · T2-R2D-01 PR 1：Render2D 核心、SDF 图元、渐变、盒阴影、像素对齐与批处理（分支 `neon/T2-R2D-01-primitives`）
+
+状态：`in progress`（T2-R2D-01 拆分为 3 个 PR；本 PR 1 完成核心引擎、uber-shader、全部 SDF 图元/渐变/阴影/单层解析裁剪/像素对齐/批处理/稳态零分配，已在 Windows 本机 `win-msvc-debug` 59/59 与 `win-clang-debug` 通过，`check_repo.py` 9/9 通过，待 CI 12/12 与 Claude 审查；PR 2 做图集/图片/九宫格/`draw_texture`，PR 3 做多 DPI Golden 与 §11 基准。未在 Android 实机与硬件 GPU 上单独测试）。
+
+### 做了什么
+- **PoC-7 文档措辞修正**：按 PR #47 审查意见，将 `docs/poc/results/poc-7.md` 与 `HANDOFF.md` 中的 `"T2-AND-03"` 改为 `"正式的 Android 平台后端任务（Phase 3 任务书编号）"`。
+- **Core 新增 `LnvInsets`**（`include/lunivect/core/math.h`）：`typedef struct LnvInsets { float left, top, right, bottom; } LnvInsets;` 与 `lnv_insets(...)`。
+- **新模块 `Lunivect::Render2D`**（`include/lunivect/render2d.h`、`src/render2d/`、`CMakeLists.txt`、`include/lunivect.h`、`tools/amalgamate/amalgamate.py`、`tools/docs/api_reference.py`、`tools/checks/generated.json`）：
+  - 严格按 RFC-0007 仅声明本 PR 已实现的函数（零空壳）；
+  - 统一 128 字节（8 × `FLOAT4`）每实例布局 + `SV_VertexID` 实例化四边形 uber-shader（`src/render2d/shaders/render2d.hlsl` → `generated/render2d.h`，经 `shaderc.py` 生成 DXBC / SPIR-V 1.3 / MSL 2.1 并加入 `generated.json` 校验；已预留 4 个图集纹理数组槽 + 1 个扩展纹理槽供 PR 2 零改动接入）；
+  - 完整图元：`fill_rect`、`fill_rounded_rect`（四角独立半径 + CSS 溢出缩放）、`fill_ellipse`、`stroke_rect`/`stroke_rounded_rect`/`stroke_ellipse`（`CENTER`/`INSIDE`/`OUTSIDE`）、`stroke_arc`（`BUTT`/`ROUND`/`SQUARE` 与整圆）、`stroke_line`、`stroke_polyline`（胶囊分段；`MITER`/`BEVEL` 接头暂按圆角画并记入 `feature-matrix.md`）、`draw_box_shadow`（解析 `erf` 高斯模糊 + 外阴影抠空）；
+  - 渐变（线性/径向/锥形 + `PAD`/`REPEAT`/`REFLECT`）：预乘 sRGB 色带缓存纹理（256 × `gradient_cache_size`），跨帧复用、脏区合并上传、单帧溢出报 `LNV_ERR_LIMIT_EXCEEDED`、设备丢失后自动清空重传；
+  - 状态栈（深度上限 64）：变换、剪刀矩形裁剪、单层解析 SDF 裁剪（圆角/旋转矩形，嵌套返回 `LNV_ERR_NOT_IMPLEMENTED` 并登记在 `feature-matrix.md` 未实现表）、透明度、4 种混合模式（`NORMAL`/`ADD`/`SCREEN`/`MULTIPLY`）、像素对齐开关；
+  - 像素对齐（RFC-0007 §二）：轴对齐正缩放下矩形/圆角矩形边取整到物理像素、描边宽取整至 ≥ 1 物理像素，轴对齐奇数宽线段对齐到像素中心；
+  - 目标格式编码（UNORM 保持 sRGB，`_SRGB`/`RGBA16_FLOAT` 转线性）与按 `(格式, 混合)` 懒建管线；
+  - 接入 `LNV_BUILD_SHARED`（`shared.exports`）、`all_unity.cpp`、合并发行版 `render2d` 配置档（`Core + GPU + Render2D`）与 `docs/api/reference/render2d.md`。
+- **测试（`tests/render2d/test_render2d.c`，源树 + 合并发行版双跑）**：
+  - `validate`（全参数/粘性错误不覆写目标/栈溢出/未出栈/渐变缓存满/嵌套裁剪 `NOT_IMPLEMENTED`）、`primitives`、`pixel_snapping`（1.25 & 1.5 DPI 下 1 DIP 矩形描边与轴对齐线段 0 个半透明边缘像素）、`gradients`、`clip_and_blend`、`batch_and_zero_alloc`（200 混合图元合并为 1 批次 + `LnvTrackingAllocator` 稳态 10 帧 0 次堆分配 + 外部命令缓冲）、`device_loss`（模拟丢失恢复后渐变自动重传）。
+
+### 下一步
+- 等待 CI 12/12（含 Linux 与 macOS Metal）与 Claude 审查合并 PR 1；
+- 随后推进 T2-R2D-01 PR 2（A8/RGBA8 纹理数组图集打包与 1 px 边沿复制、图片/九宫格/`draw_texture`、设备丢失透明与重传恢复）与 PR 3（多 DPI Golden 三后端 + §11 基准报告）。
+
+---
+
 ## 2026-12-05 · Neon · T2-AND-02：Android 窗口 PoC（PoC-7，分支 `neon/T2-AND-02-android-poc`）
 
 状态：`done`（小米 14 Pro / Xiaomi 23116PN5BC、Android 16 / API 36、SM8650、Adreno 750 实体机实测通过，待 Claude 审查合并。**未在其他 Android 机型、API 26–35、Mali/PowerVR GPU、`armeabi-v7a`、分屏多窗口或外接实体键盘上测试**）。
@@ -14,11 +39,11 @@
   - **50/50 次退后台/恢复通过**：同进程（`pid=11681`），`sc_creates=51`、`sc_destroys=50`，均值 `1.83 s`（`1.531–2.422 s`），前后 `live_bytes=135,552` 零增长；
   - **4/4 次真实旋转通过**：`1080×2400 ↔ 2274×1080`（`sc_resizes=1..4`），稳定 120 FPS（3 898+ 帧），`render_err=0`；
   - **干净退出与 CheckJNI**：`APP_CMD_DESTROY` 退出后 `live_bytes=0`，Debug APK 全程 `-Xcheck:jni` 0 警告/0 错误。
-- **GameTextInput 中文输入法真机实测（`poc/7-android/data/ime_events.json`）**：由负责人在小米 14 Pro 实体机操作完成 43 条 `TEXT_INPUT` 事件采集（唤起/收起键盘 `ime_insets=[0,0,0,828] ↔ [0,0,0,0]`、中文词组上屏、连续退格、中英数字标点混输），UTF-8 字节完全无损，0 JNI/ART/Vulkan 错误；实证记录 `selection`/`composingRegion` 为 **UTF-16 码元索引而非 UTF-8 字节偏移**、`GameTextInputState` 为全量幂等快照、退格同时触发 `TEXT_INPUT` 与 `KEYCODE_DEL` 等 4 条 T2-AND-03 必避要点。
+- **GameTextInput 中文输入法真机实测（`poc/7-android/data/ime_events.json`）**：由负责人在小米 14 Pro 实体机操作完成 43 条 `TEXT_INPUT` 事件采集（唤起/收起键盘 `ime_insets=[0,0,0,828] ↔ [0,0,0,0]`、中文词组上屏、连续退格、中英数字标点混输），UTF-8 字节完全无损，0 JNI/ART/Vulkan 错误；实证记录 `selection`/`composingRegion` 为 **UTF-16 码元索引而非 UTF-8 字节偏移**、`GameTextInputState` 为全量幂等快照、退格同时触发 `TEXT_INPUT` 与 `KEYCODE_DEL` 等 4 条正式的 Android 平台后端任务（Phase 3 任务书编号）必避要点。
 - **兼容性、体积与正式版建议（`docs/poc/results/poc-7.md`、`poc/7-android/data/apk_sizes.json`）**：
   - NDK 23 预编译静态库与 NDK r30 在 `c++_shared` 下可零警告链接、正常通过 CheckJNI，但无法被 ASan 插桩；且在 Android 16 原厂 ROM 上，官方 `wrap.sh/asan.sh` 同时 `LD_PRELOAD` `libclang_rt.asan-aarch64-android.so` 与 `libc++_shared.so`（或 `LD_PRELOAD` 进 `app_process64`）会直接触发 `SIGILL`；
   - Release APK 中 `libc++_shared.so` 占 **1 423 696 B 原始 / 466 338 B 压缩**，是 `libpoc7_android.so`（295 432 B 原始 / 129 098 B 压缩）的 **4.82× 原始 / 3.61× 压缩**；
-  - **建议正式版（T2-AND-03）改为从 AGDK Apache-2.0 源码用 NDK r30 + `c++_static` 编译**，彻底消除 `libc++_shared.so` 体积与跨 NDK ABI/Sanitizer 摩擦。
+  - **建议正式的 Android 平台后端任务（Phase 3 任务书编号）改为从 AGDK Apache-2.0 源码用 NDK r30 + `c++_static` 编译**，彻底消除 `libc++_shared.so` 体积与跨 NDK ABI/Sanitizer 摩擦。
 - **文档更新**：新增 `docs/poc/results/poc-7.md`、`poc/7-android/README.md`；更新 `TASKS.md` 与 `KNOWN_ISSUES.md`（KI-021 补充 Android Vulkan 交换链实机已验证）。
 
 ### 下一步

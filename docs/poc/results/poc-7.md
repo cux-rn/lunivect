@@ -88,7 +88,7 @@ PoC-7 直接链接 `Lunivect::GPU` 的 Vulkan 后端（`LNV_NATIVE_SURFACE_ANDRO
 | **干净退出与泄漏检查** | **通过** | 触发 `Activity.finish()` → `APP_CMD_DESTROY`，退出时 `LnvTrackingAllocator` 报告 `live_bytes=0`，`lnv_warn=0`、`lnv_err=0`、`render_err=0` |
 | **Logcat 异常检查** | **0 条** | 0 条 CheckJNI / AndroidRuntime / Vulkan / 致命错误 |
 
-**工程备注（给 T2-AND-03）**：
+**工程备注（给正式的 Android 平台后端任务（Phase 3 任务书编号））**：
 - `AndroidManifest.xml` 中需配置 `android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density"`，避免旋转时重建 Activity 导致原生线程和 GPU 设备重启；
 - 当 `APP_CMD_TERM_WINDOW` 到达时必须立刻停止出帧并销毁 `LnvGpuSwapchain`，保留 `LnvGpuDevice` 及其资源，待下次 `APP_CMD_INIT_WINDOW` 重建交换链——该路径在本 PoC 经 50 轮验证完全稳定。
 
@@ -109,7 +109,7 @@ PoC-7 直接链接 `Lunivect::GPU` 的 Vulkan 后端（`LNV_NATIVE_SURFACE_ANDRO
 | `TEXT_INPUT #20..#41` | 13 → 32 | `[5,5)` → `[24,24)` | `[-1,-1)` | `"于都你好Lavvxvdjjbxhxh81634."` | 中英数字标点混输正常（4×3 + 20 = 32 字节；4 + 20 = 24 UTF-16 码元） |
 | 收起键盘（点击下半屏） | 32 | `[24,24)` | `[-1,-1)` | 同上 | `APP_CMD_SOFTWARE_KB_VIS_CHANGED visible=0`，`ime_insets=[0,0,0,0]` |
 
-### 给正式 Android 平台后端（T2-AND-03）的 4 条必避陷阱
+### 给正式的 Android 平台后端任务（Phase 3 任务书编号）的 4 条必避陷阱
 
 1. **`selection` 与 `composingRegion` 的索引单位是 Java UTF-16 码元（`jchar`），不是 `text_UTF8` 的 UTF-8 字节偏移**：
    - 如上表实证：`"于都"` 的 `len=6` 而 `sel=[2,2)`；`"于都你好Lavvxvdjjbxhxh81634."` 的 `len=32` 而 `sel=[24,24)`。
@@ -124,9 +124,9 @@ PoC-7 直接链接 `Lunivect::GPU` 的 Vulkan 后端（`LNV_NATIVE_SURFACE_ANDRO
 
 ---
 
-## 6. 正式版（T2-AND-03）建议：预编译 AAR vs 从 AGDK 源码编译
+## 6. 正式的 Android 平台后端任务（Phase 3 任务书编号）建议：预编译 AAR vs 从 AGDK 源码编译
 
-基于以上实测数据，**建议正式 Android 平台后端（`T2-AND-03`）采用「从 AGDK Apache-2.0 源码以 NDK r30 编译 GameActivity + GameTextInput」方案**，而非继续链接 Google Maven 预编译 AAR。
+基于以上实测数据，**建议正式的 Android 平台后端任务（Phase 3 任务书编号）采用「从 AGDK Apache-2.0 源码以 NDK r30 编译 GameActivity + GameTextInput」方案**，而非继续链接 Google Maven 预编译 AAR。
 
 ### 方案对比
 
@@ -140,5 +140,5 @@ PoC-7 直接链接 `Lunivect::GPU` 的 Vulkan 后端（`LNV_NATIVE_SURFACE_ANDRO
 
 ### 落地建议
 
-1. **默认路线（推荐写入 T2-AND-03 ADR）**：在 `third_party/`（登记进 `third_party/MANIFEST.json`，Apache-2.0）引入 AGDK 锁定 tag 的 `game-activity` + `game-text-input` C/C++ 与最小 Java 源码，用 NDK r30 + `c++_static` 编译（与 `CMakePresets.json` 的 `android-arm64-*` 预设完全统一）。
+1. **默认路线（推荐写入正式的 Android 平台后端任务（Phase 3 任务书编号）ADR）**：在 `third_party/`（登记进 `third_party/MANIFEST.json`，Apache-2.0）引入 AGDK 锁定 tag 的 `game-activity` + `game-text-input` C/C++ 与最小 Java 源码，用 NDK r30 + `c++_static` 编译（与 `CMakePresets.json` 的 `android-arm64-*` 预设完全统一）。
 2. **宿主嵌入例外**：若下游应用已自带 `androidx.games:games-activity` 且项目本身使用 `c++_shared`，Lunivect 的 Android 平台适配层只依赖标准 `GameActivity` C 接口，仍可兼容以 `c++_shared` 链接宿主提供的 GameActivity（本 PoC 已验证该路径可行）。
