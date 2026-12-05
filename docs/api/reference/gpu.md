@@ -631,6 +631,32 @@ Embedded mode with a host-owned queue (05-context-and-embedding.md §4.1): the h
 that every frame <= `frame` has completed on the GPU. Values that go backwards or exceed the
 last ended frame are ignored. @thread owner thread
 
+#### `lnv_gpu_current_frame`
+
+```c
+LNV_API uint64_t lnv_gpu_current_frame(const LnvGpuDevice *device);
+```
+
+Number of the open frame (between lnv_gpu_begin_frame and lnv_gpu_end_frame), or 0 outside frames.
+A module that reuses memory the GPU reads (an atlas, a ring) records this frame with each use and
+reuses the memory once lnv_gpu_completed_frame has reached it (RFC-0009).
+@return The frame number, or 0 outside frames, for NULL, or off the owner thread.
+@thread owner thread
+@stability experimental
+
+#### `lnv_gpu_completed_frame`
+
+```c
+LNV_API uint64_t lnv_gpu_completed_frame(LnvGpuDevice *device);
+```
+
+Highest frame known to have finished on the GPU: every frame <= it has completed. Polls the
+backend (devices Lunivect created) or returns what the host reported with lnv_gpu_frame_completed
+(imported devices); never waits. After a device loss, every ended frame counts as completed.
+@return The frame number; 0 for NULL or off the owner thread (that is, "nothing known complete").
+@thread owner thread
+@stability experimental
+
 #### `LnvGpuTransient`
 
 ```c

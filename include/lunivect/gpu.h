@@ -272,6 +272,26 @@ LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *device);
  */
 LNV_API void lnv_gpu_frame_completed(LnvGpuDevice *device, uint64_t frame);
 
+/**
+ * Number of the open frame (between lnv_gpu_begin_frame and lnv_gpu_end_frame), or 0 outside frames.
+ * A module that reuses memory the GPU reads (an atlas, a ring) records this frame with each use and
+ * reuses the memory once lnv_gpu_completed_frame has reached it (RFC-0009).
+ * @return The frame number, or 0 outside frames, for NULL, or off the owner thread.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API uint64_t lnv_gpu_current_frame(const LnvGpuDevice *device);
+
+/**
+ * Highest frame known to have finished on the GPU: every frame <= it has completed. Polls the
+ * backend (devices Lunivect created) or returns what the host reported with lnv_gpu_frame_completed
+ * (imported devices); never waits. After a device loss, every ended frame counts as completed.
+ * @return The frame number; 0 for NULL or off the owner thread (that is, "nothing known complete").
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API uint64_t lnv_gpu_completed_frame(LnvGpuDevice *device);
+
 /** Per-frame upload memory: valid until the frame completes; write it before submitting. */
 typedef struct LnvGpuTransient {
     LnvGpuBuffer buffer;   /* usable as vertex, index or uniform source in this frame's commands */

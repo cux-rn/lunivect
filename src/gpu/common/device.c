@@ -765,6 +765,19 @@ bool lnv_gpu_device_is_lost(const LnvGpuDevice *device)
     return device != NULL && device->lost;
 }
 
+uint64_t lnv_gpu_current_frame(const LnvGpuDevice *device)
+{
+    if (device == NULL || lnv_context_check_thread(device->ctx) != LNV_OK || !device->in_frame) return 0u;
+    return device->frame;
+}
+
+uint64_t lnv_gpu_completed_frame(LnvGpuDevice *device)
+{
+    if (device == NULL || lnv_context_check_thread(device->ctx) != LNV_OK) return 0u;
+    lnv_gpu_update_completed_(device);
+    return device->completed;
+}
+
 LnvResult lnv_gpu_device_simulate_loss(LnvGpuDevice *device)
 {
     static const char fn[] = "lnv_gpu_device_simulate_loss";

@@ -4,6 +4,23 @@
 
 ---
 
+## 2026-12-05 · Claude · RFC-0009：GPU 帧查询（KI-040 的前提）
+
+状态：implemented（`gpu.frames.frame_queries` 在本机 `win-msvc-debug` 通过，`gpu.frames.*` 与 `gpu.validate` 共 21 项通过；其余平台等 PR 的 CI）。
+
+### 做了什么
+- `include/lunivect/gpu.h`、`src/gpu/common/device.c`：新增 `lnv_gpu_current_frame`（打开的帧，帧外为 0）、`lnv_gpu_completed_frame`（GPU 已完成的最高帧，轮询后端或取宿主报告的值，不等待）。不在属主线程时两者都返回 0。
+- `tests/gpu/test_gpu.c`：`gpu.frames.frame_queries`，覆盖后端报告和宿主报告两种完成方式，以及设备丢失。
+- `docs/rfc/0009-gpu-frame-queries.md`、DECISIONS、KNOWN_ISSUES（KI-040）、重新生成的 API 参考。
+
+### 为什么
+审查 PR #50 时发现：Render2D 拿不到 GPU 帧号，只能根据上传环的分配推测，同一帧里上传环换块时会多计数，图集空间可能被过早复用（KI-040）。
+
+### 下一步
+- Neon：T2-R2D-01 PR 3 里改用这两个函数，删掉推测和 `gpu_frame_counter`，加回归测试，然后关闭 KI-040。
+
+---
+
 ## 2026-12-05 · Neon · T2-R2D-01 PR 1：Render2D 核心、SDF 图元、渐变、盒阴影、像素对齐与批处理（分支 `neon/T2-R2D-01-primitives`）
 
 状态：`in progress`（T2-R2D-01 拆分为 3 个 PR；本 PR 1 完成核心引擎、uber-shader、全部 SDF 图元/渐变/阴影/单层解析裁剪/像素对齐/批处理/稳态零分配，已在 Windows 本机 `win-msvc-debug` 59/59 与 `win-clang-debug` 通过，`check_repo.py` 9/9 通过，待 CI 12/12 与 Claude 审查；PR 2 做图集/图片/九宫格/`draw_texture`，PR 3 做多 DPI Golden 与 §11 基准。未在 Android 实机与硬件 GPU 上单独测试）。

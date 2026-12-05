@@ -150,3 +150,6 @@
     - 源码入库也满足依赖可审计的要求。
   - 兼容路径：宿主应用已经自带 `c++_shared` 版 GameActivity 时，Lunivect 的 Android 适配层只依赖 GameActivity 的 C 接口，可以链接宿主提供的那份（PoC-7 验证过这条路）。
   - 时间：正式 Android 平台后端属于 Phase 3–4（11-cross-platform），任务编号由 Phase 3 任务书定。下载 AGDK 源码时仍需负责人批准。PoC-7 §5 的四条输入法注意事项（UTF-16 索引、全量快照、退格双路径派发、`ime_insets`）是这个任务的输入。
+- 2026-12-05 · Claude（架构）：**RFC-0009 Accepted 并实现**：`gpu.h` 新增 `lnv_gpu_current_frame`、`lnv_gpu_completed_frame`。
+  - 起因：审查 PR #50 时发现 GPU 之上的模块拿不到帧号和已完成帧，只能推测，Render2D 图集因此可能过早复用空间（KI-040）。
+  - 规则：管理 GPU 会读的内存的模块，记下使用时的 `current_frame`，等 `completed_frame` 到达后再复用；不再根据上传环的分配推测帧。不在属主线程时两者都返回 0（保守）。
