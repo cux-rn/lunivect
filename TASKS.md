@@ -63,8 +63,8 @@
 | T2-RFC-02 | Text 公共 API（RFC，Claude） | POC-T1 | not started |
 | T2-RFC-03 | UI 核心 API；App 增补（RFC，Claude） | RFC-01 | not started |
 | T2-RFC-04 | Animation 公共 API（RFC，Claude） | — | not started |
-| T2-GPU-01 | RHI 增补：纹理数组、时间戳查询、Vulkan 设备重建 | RFC-01 | review (Neon, 2026-12-04；第一步 done（PR #29，CI）；第二步按 RFC-0005：2D 纹理数组 done（PR #34，CI），GPU 计时与 App `gpu_time_ns`（PR #35）待审查) |
-| T2-MTL-01 | Metal 后端（含 ADR-0012） | RFC-01 | not started |
+| T2-GPU-01 | RHI 增补：纹理数组、时间戳查询、Vulkan 设备重建 | RFC-01 | done（PR #29、#34、#35，CI） |
+| T2-MTL-01 | Metal 后端（含 ADR-0012） | RFC-01 | in progress (Neon, 2026-12-04；PR 1：ADR-0012、macOS CI 与 Metal 探测) |
 | T2-R2D-01 | Render2D：图元、批处理与图集 | RFC-01, GPU-01 | not started |
 | T2-R2D-02 | Render2D：裁剪、图层、路径与离屏 | R2D-01 | not started |
 | T2-R2D-03 | Render2D：字形绘制 | R2D-01, TEXT-01 | not started |

@@ -21,6 +21,10 @@
 #    ifndef _GNU_SOURCE
 #      define _GNU_SOURCE
 #    endif
+#  elif defined(LNV_PLATFORM_APPLE)
+#    ifndef _DARWIN_C_SOURCE
+#      define _DARWIN_C_SOURCE
+#    endif
 #  endif
 #  include <errno.h>
 #  include <fcntl.h>

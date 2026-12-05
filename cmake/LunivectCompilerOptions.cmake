@@ -13,6 +13,7 @@ function(lnv_apply_defaults target)
         CXX_EXTENSIONS OFF
         C_VISIBILITY_PRESET hidden
         CXX_VISIBILITY_PRESET hidden
+        OBJC_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON)
 
     if(MSVC AND NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
@@ -32,7 +33,8 @@ function(lnv_apply_defaults target)
         endif()
         target_compile_options(${target} PRIVATE
             -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion
-            -Wcast-qual -Wformat=2 -Wundef -Wnull-dereference)
+            -Wcast-qual -Wformat=2 -Wundef -Wnull-dereference
+            $<$<COMPILE_LANGUAGE:OBJC>:-fno-objc-arc>)
         if(LNV_WARNINGS_AS_ERRORS)
             target_compile_options(${target} PRIVATE -Werror)
         endif()
@@ -53,6 +55,7 @@ function(lnv_apply_third_party_defaults target)
         CXX_STANDARD_REQUIRED ON
         C_VISIBILITY_PRESET hidden
         CXX_VISIBILITY_PRESET hidden
+        OBJC_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W0 /utf-8)

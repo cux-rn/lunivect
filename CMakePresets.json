@@ -65,6 +65,12 @@
       "cacheVariables": { "LNV_FUZZ": "ON", "LNV_SANITIZE": "address;undefined", "LNV_PLATFORM_SDL3": "OFF" }
     },
     {
+      "name": "macos-clang-debug",
+      "displayName": "macOS AppleClang Debug",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" }
+    },
+    {
       "name": "android-arm64-debug",
       "displayName": "Android arm64-v8a Debug (cross; needs ANDROID_NDK_HOME, NDK r30)",
       "description": "API 26 is the floor because AAudio timestamps need it (docs/multimedia/01-time-and-clocks.md). ctest runs the tests on the attached device through tools/android/adb_run.py (ANDROID_SERIAL picks one).",
@@ -93,6 +99,7 @@
     { "name": "linux-clang-asan", "configurePreset": "linux-clang-asan" },
     { "name": "linux-clang-tsan", "configurePreset": "linux-clang-tsan" },
     { "name": "linux-clang-fuzz", "configurePreset": "linux-clang-fuzz" },
+    { "name": "macos-clang-debug", "configurePreset": "macos-clang-debug" },
     { "name": "android-arm64-debug", "configurePreset": "android-arm64-debug" },
     { "name": "android-arm64-release", "configurePreset": "android-arm64-release" }
   ],
@@ -106,6 +113,7 @@
     { "name": "linux-clang-asan", "configurePreset": "linux-clang-asan", "output": { "outputOnFailure": true } },
     { "name": "linux-clang-tsan", "configurePreset": "linux-clang-tsan", "output": { "outputOnFailure": true } },
     { "name": "linux-clang-fuzz", "configurePreset": "linux-clang-fuzz", "output": { "outputOnFailure": true } },
+    { "name": "macos-clang-debug", "configurePreset": "macos-clang-debug", "output": { "outputOnFailure": true } },
     { "name": "android-arm64-debug", "configurePreset": "android-arm64-debug", "output": { "outputOnFailure": true } },
     { "name": "android-arm64-release", "configurePreset": "android-arm64-release", "output": { "outputOnFailure": true } }
   ]

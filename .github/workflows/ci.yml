@@ -256,6 +256,31 @@ jobs:
           path: build/${{ matrix.preset }}/golden-out/
           if-no-files-found: ignore
 
+  # macOS build, tests, and Metal probe (T2-MTL-01; DECISIONS.md 2026-12-04: runs on every PR).
+  macos:
+    name: macOS macos-clang-debug
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install tools
+        run: |
+          if ! command -v ninja >/dev/null 2>&1; then
+            brew install ninja
+          fi
+          sw_vers
+          uname -m
+          xcodebuild -version
+          clang --version
+          ninja --version
+      - name: Configure
+        run: cmake --preset macos-clang-debug -DLNV_WARNINGS_AS_ERRORS=ON
+      - name: Build
+        run: cmake --build --preset macos-clang-debug
+      - name: Probe Metal capabilities
+        run: ./build/macos-clang-debug/tests/lnv_metal_probe
+      - name: Test
+        run: ctest --preset macos-clang-debug --output-on-failure -LE conformance
+
   android:
     name: Android arm64 cross-build (NDK r30)
     runs-on: ubuntu-24.04

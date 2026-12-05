@@ -183,6 +183,15 @@ if(TARGET Lunivect::GPU)
         add_test(NAME gpu.${suite} COMMAND lnv_gpu_tests gpu.${suite}.)
         set_tests_properties(gpu.${suite} PROPERTIES TIMEOUT 300 LABELS "unit")
     endforeach()
+
+    if(APPLE)
+        # Metal capability probe (T2-MTL-01 PR 1, ADR-0012): inspects Metal device, CAMetalLayer
+        # drawable creation, and stage-boundary timestamp counter sampling on macOS runners.
+        add_executable(lnv_metal_probe gpu/metal_probe.m)
+        target_link_libraries(lnv_metal_probe PRIVATE
+            "-framework Metal" "-framework QuartzCore" "-framework AppKit" "-framework Foundation")
+        lnv_apply_defaults(lnv_metal_probe)
+    endif()
 endif()
 
 # ---- Platform (T1-PLAT-01/02) -------------------------------------------------------------

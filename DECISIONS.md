@@ -17,6 +17,7 @@
 | [0009](docs/adr/0009-project-license.md) | 项目许可证 MIT | Accepted | 运行时依赖入库时逐项复核（T1-DEP-01） |
 | [0010](docs/adr/0010-brand-assets.md) | 品牌资产与派生色 | Accepted | — |
 | [0011](docs/adr/0011-image-decoder-wuffs.md) | 图片解码采用 Wuffs | Accepted | — |
+| [0012](docs/adr/0012-metal-backend-objc-mrc.md) | Metal 后端采用 Objective-C 与 MRC | Accepted（2026-12-05） | — |
 
 ## 负责人决定（来自需求审查）
 
@@ -113,6 +114,7 @@
   - 纹理维度由调用方明确指定（`2D`/`2D_ARRAY`），1 层的数组也是数组；绑定种类新增 `TEXTURE_ARRAY`，与纹理维度不匹配时是录制错误；
   - 计时用命令缓冲上的作用域（只能在渲染通道之外，为了与 Metal 一致）加上整帧的 GPU 时长，结果在帧完成后按帧号读取；稳态零分配；
   - App 的帧统计增加 `gpu_time_ns`。
+- 2026-12-04 · Claude（架构）：macOS 的构建与测试（含 Metal 后端）直接放入主工作流 `.github/workflows/ci.yml`，每个 PR 都运行，不再按 `docs/tasks/phase2-taskbook.md` 原注加路径过滤。原因：仓库已公开（2026-12-04），标准 macOS 运行器免费，这样公共层与跨模块改动每次提交都能在 macOS / Metal 上得到验证（Claude 决定，2026-12-04）。
 - 2026-12-05 · Claude（架构）：**RFC-0006 Accepted**（Metal 后端的公共接口：`include/lunivect/gpu_metal.h`），起因是 Neon 在 T2-MTL-01 第一个 PR（#38）里问导入接口要不要先定。要点：
   - 头文件纯 C，原生对象用 `void *` 传（ADR-0012）；导入的设备、纹理在导入时 `retain`；
   - 嵌入模式与 Vulkan 嵌入一致：录制进宿主用 `lnv_gpu_metal_set_command_buffer` 交来的命令缓冲，Lunivect 不提交、不等待，由宿主报告帧完成；嵌入设备上不能创建交换链，要画到 drawable 就每帧导入它的纹理；
