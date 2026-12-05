@@ -28,6 +28,8 @@ int main()
         LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
 #if defined(__ANDROID__)
         dd.flags = LNV_GPU_DEVICE_REQUIRE_HARDWARE;   /* Android has no software rasterizer (lavapipe) */
+#elif defined(__APPLE__)
+        dd.flags = 0;   /* Metal has no software device (RFC-0006) */
 #else
         dd.flags = LNV_GPU_DEVICE_SOFTWARE;
 #endif

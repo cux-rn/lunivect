@@ -1,4 +1,4 @@
-# Lunivect::GPU - RHI common layer (backends: T1-GPU-02 D3D11, T1-GPU-03 Vulkan)
+# Lunivect::GPU - RHI common layer (backends: T1-GPU-02 D3D11, T1-GPU-03 Vulkan, T2-MTL-01 Metal)
 # SPDX-License-Identifier: MIT
 
 set(LNV_GPU_SOURCES
@@ -28,6 +28,15 @@ endif()
 if(LNV_GPU_VULKAN)
     list(APPEND LNV_GPU_SOURCES vulkan/vulkan.c)
 endif()
+# Metal: built on Apple platforms (macOS / iOS; ADR-0012 Objective-C + MRC).
+if(APPLE)
+    option(LNV_GPU_METAL "Metal backend" ON)
+else()
+    set(LNV_GPU_METAL OFF CACHE BOOL "Metal backend (Apple platforms only)" FORCE)
+endif()
+if(LNV_GPU_METAL)
+    list(APPEND LNV_GPU_SOURCES metal/metal.m)
+endif()
 
 list(TRANSFORM LNV_GPU_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_GPU_SOURCES ${LNV_GPU_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
@@ -44,6 +53,10 @@ function(lnv_gpu_setup target)
         target_compile_definitions(${target} PRIVATE LNV_GPU_HAS_VULKAN=1)
         # lunivect/gpu_vulkan.h includes <vulkan/vulkan_core.h>: the headers are part of the interface.
         target_link_libraries(${target} PUBLIC lnv_vulkan_headers PRIVATE lnv_vma)
+    endif()
+    if(LNV_GPU_METAL)
+        target_compile_definitions(${target} PRIVATE LNV_GPU_HAS_METAL=1)
+        target_link_libraries(${target} PUBLIC "-framework Metal" "-framework Foundation")
     endif()
 endfunction()
 
