@@ -6,8 +6,9 @@
  * implementing the Metal GPU backend:
  *   1. MTLCreateSystemDefaultDevice() and MTLCopyAllDevices() properties;
  *   2. Offscreen Metal render clear + pixel readback + inline MSL compilation;
- *   3. NSWindow + CAMetalLayer creation and [CAMetalLayer nextDrawable] + present;
- *   4. RFC-0005 GPU timestamp support (MTLCounterSamplingPointAtStageBoundary,
+ *   3. Minimal pure-Metal texture sampling (KI-039 isolation under MTL_SHADER_VALIDATION=1);
+ *   4. NSWindow + CAMetalLayer creation and [CAMetalLayer nextDrawable] + present;
+ *   5. RFC-0005 GPU timestamp support (MTLCounterSamplingPointAtStageBoundary,
  *      MTLCommonCounterSetTimestamp, MTLCounterSampleBuffer resolve, GPUStartTime/GPUEndTime).
  * Always exits 0 after printing the diagnostic report so CI logs capture every capability.
  */
@@ -132,6 +133,149 @@ static bool probe_offscreen_and_msl(id<MTLDevice> dev, id<MTLCommandQueue> queue
     }
 
     return clear_ok && msl_ok;
+}
+
+/* Minimal pure-Metal texture sample (no Lunivect code) to isolate KI-039 under MTL_SHADER_VALIDATION=1. */
+static bool probe_texture_sample(id<MTLDevice> dev, id<MTLCommandQueue> queue)
+{
+    bool sample_ok = false;
+
+    @autoreleasepool {
+        static const unsigned char texels[16] = {
+            200, 100, 50, 255, 200, 100, 50, 255,
+            200, 100, 50, 255, 200, 100, 50, 255,
+        };
+        NSString *src =
+            @"#include <metal_stdlib>\n"
+             "using namespace metal;\n"
+             "struct VSOut { float4 pos [[position]]; float2 uv; };\n"
+             "vertex VSOut vs_tex(uint vid [[vertex_id]]) {\n"
+             "    VSOut o;\n"
+             "    float2 p = float2((vid == 2) ? 3.0 : -1.0, (vid == 1) ? 3.0 : -1.0);\n"
+             "    o.pos = float4(p, 0.0, 1.0);\n"
+             "    o.uv = float2(0.5, 0.5);\n"
+             "    return o;\n"
+             "}\n"
+             "fragment float4 fs_tex(VSOut in [[stage_in]], texture2d<float> tex [[texture(0)]],\n"
+             "                       sampler smp [[sampler(0)]]) {\n"
+             "    return tex.sample(smp, in.uv);\n"
+             "}\n";
+        NSError *err = nil;
+        MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+        opts.languageVersion = MTLLanguageVersion2_1;
+        id<MTLLibrary> lib = [dev newLibraryWithSource:src options:opts error:&err];
+        [opts release];
+        if (lib == nil) {
+            printf("[texsample] compile failed: %s\n",
+                   err != nil ? [[err localizedDescription] UTF8String] : "(unknown)");
+            return false;
+        }
+        id<MTLFunction> vs = [lib newFunctionWithName:@"vs_tex"];
+        id<MTLFunction> fs = [lib newFunctionWithName:@"fs_tex"];
+
+        MTLRenderPipelineDescriptor *rpd = [[MTLRenderPipelineDescriptor alloc] init];
+        rpd.vertexFunction = vs;
+        rpd.fragmentFunction = fs;
+        rpd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+        id<MTLRenderPipelineState> pso = [dev newRenderPipelineStateWithDescriptor:rpd error:&err];
+        [rpd release];
+
+        MTLTextureDescriptor *src_td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                          width:2
+                                                                                         height:2
+                                                                                      mipmapped:NO];
+        src_td.usage = MTLTextureUsageShaderRead;
+        src_td.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> src_tex = [dev newTextureWithDescriptor:src_td];
+
+        MTLTextureDescriptor *rt_td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                         width:16
+                                                                                        height:16
+                                                                                     mipmapped:NO];
+        rt_td.usage = MTLTextureUsageRenderTarget;
+        rt_td.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> rt_tex = [dev newTextureWithDescriptor:rt_td];
+
+        id<MTLBuffer> staging = [dev newBufferWithBytes:texels length:sizeof(texels) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> readback = [dev newBufferWithLength:256u * 16u options:MTLResourceStorageModeShared];
+
+        MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
+        sd.minFilter = MTLSamplerMinMagFilterNearest;
+        sd.magFilter = MTLSamplerMinMagFilterNearest;
+        sd.mipFilter = MTLSamplerMipFilterNearest;
+        sd.sAddressMode = MTLSamplerAddressModeClampToEdge;
+        sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+        id<MTLSamplerState> smp = [dev newSamplerStateWithDescriptor:sd];
+        [sd release];
+
+        if (pso != nil && src_tex != nil && rt_tex != nil && staging != nil && readback != nil && smp != nil) {
+            id<MTLCommandBuffer> cmd = [queue commandBuffer];
+            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+            [blit copyFromBuffer:staging
+                    sourceOffset:0
+               sourceBytesPerRow:8
+             sourceBytesPerImage:0
+                      sourceSize:MTLSizeMake(2, 2, 1)
+                       toTexture:src_tex
+                destinationSlice:0
+                destinationLevel:0
+               destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [blit endEncoding];
+
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.colorAttachments[0].texture = rt_tex;
+            rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            rp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 1.0, 1.0);
+            id<MTLRenderCommandEncoder> ren = [cmd renderCommandEncoderWithDescriptor:rp];
+            [ren setRenderPipelineState:pso];
+            [ren setFragmentTexture:src_tex atIndex:0];
+            [ren setFragmentSamplerState:smp atIndex:0];
+            [ren drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            [ren endEncoding];
+
+            blit = [cmd blitCommandEncoder];
+            [blit copyFromTexture:rt_tex
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(16, 16, 1)
+                         toBuffer:readback
+                destinationOffset:0
+           destinationBytesPerRow:256
+         destinationBytesPerImage:0];
+            [blit endEncoding];
+
+            [cmd commit];
+            [cmd waitUntilCompleted];
+
+            if (cmd.status == MTLCommandBufferStatusCompleted) {
+                const unsigned char *base = (const unsigned char *)[readback contents];
+                const unsigned char *px = base + 8u * 256u + 8u * 4u;
+                sample_ok = (px[0] == 200 && px[1] == 100 && px[2] == 50 && px[3] == 255);
+                printf("[texsample] pixel=(%u,%u,%u,%u) expected=(200,100,50,255) ok=%s\n",
+                       (unsigned)px[0], (unsigned)px[1], (unsigned)px[2], (unsigned)px[3], yes_no(sample_ok));
+            } else {
+                NSError *cerr = cmd.error;
+                printf("[texsample] command buffer status=%ld error=%s\n", (long)cmd.status,
+                       cerr != nil ? [[cerr localizedDescription] UTF8String] : "(none)");
+            }
+        } else {
+            printf("[texsample] setup failed (pso=%s)\n", yes_no(pso != nil));
+        }
+
+        LNV_PROBE_RELEASE(smp);
+        LNV_PROBE_RELEASE(readback);
+        LNV_PROBE_RELEASE(staging);
+        LNV_PROBE_RELEASE(rt_tex);
+        LNV_PROBE_RELEASE(src_tex);
+        LNV_PROBE_RELEASE(pso);
+        LNV_PROBE_RELEASE(fs);
+        LNV_PROBE_RELEASE(vs);
+        LNV_PROBE_RELEASE(lib);
+    }
+
+    return sample_ok;
 }
 
 static bool probe_cametallayer(id<MTLDevice> dev, id<MTLCommandQueue> queue)
@@ -304,6 +448,7 @@ int main(void)
 {
     bool has_default = false;
     bool offscreen_ok = false;
+    bool texsample_ok = false;
     bool drawable_ok = false;
     bool stage_ts_ok = false;
 
@@ -331,6 +476,7 @@ int main(void)
                 printf("[default] newCommandQueue failed\n");
             } else {
                 offscreen_ok = probe_offscreen_and_msl(dev, queue);
+                texsample_ok = probe_texture_sample(dev, queue);
                 drawable_ok = probe_cametallayer(dev, queue);
                 stage_ts_ok = probe_timestamps(dev, queue);
                 LNV_PROBE_RELEASE(queue);
@@ -338,8 +484,8 @@ int main(void)
             LNV_PROBE_RELEASE(dev);
         }
 
-        printf("SUMMARY: default_device=%s offscreen_clear_and_msl=%s cametallayer_drawable=%s stage_boundary_timestamps=%s\n",
-               yes_no(has_default), yes_no(offscreen_ok), yes_no(drawable_ok), yes_no(stage_ts_ok));
+        printf("SUMMARY: default_device=%s offscreen_clear_and_msl=%s texture_sample=%s cametallayer_drawable=%s stage_boundary_timestamps=%s\n",
+               yes_no(has_default), yes_no(offscreen_ok), yes_no(texsample_ok), yes_no(drawable_ok), yes_no(stage_ts_ok));
     }
     return 0;
 }

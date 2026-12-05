@@ -19,14 +19,19 @@
  *  - Frame completion (RFC-0006): retains the last MTLCommandBuffer committed for each frame and
  *    polls cmd.status on the owner thread (no completion blocks).
  *  - GPU timing SPI is left NULL (KI-038): caps.timestamp_queries is false.
- *  - Swapchain SPI is left NULL in this PR (added in the next PR).
+ *  - Swapchains use LNV_NATIVE_SURFACE_COCOA (NSView + optional CAMetalLayer) with owner-thread
+ *    in-flight present pacing in swapchain_wait (no completion blocks).
  */
 #include "../common/gpu_internal.h"
 
+#include <TargetConditionals.h>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+#  import <AppKit/NSView.h>
+#endif
 
-#include <TargetConditionals.h>
 #include <float.h>
 #include <stdio.h>
 #include <string.h>
@@ -41,6 +46,7 @@
 
 #define LNV_MTL_VB_BASE 16u
 #define LNV_MTL_MAX_PENDING_FRAMES 8u
+#define LNV_MTL_MAX_SWAPCHAIN_INFLIGHT 3u
 
 #define LNV_MTL_NATIVE(p) ((LnvGpuNative)(uintptr_t)(p))
 #define LNV_MTL_PTR(T, n) ((T *)(uintptr_t)(n))
@@ -110,6 +116,23 @@ typedef struct LnvMtlGroup_ {
     uint64_t range[LNV_GPU_MAX_BINDINGS_PER_GROUP];
 } LnvMtlGroup_;
 
+typedef struct LnvMtlSwapchain_ {
+    CAMetalLayer *layer;
+    id<CAMetalDrawable> drawable;   /* retained between acquire and present */
+    LnvMtlTexture_ back;            /* wraps drawable.texture (borrowed from drawable) */
+    LnvGpuFormat format;
+    LnvGpuPresentMode present_mode;
+    uint32_t width, height;
+    bool owns_layer;                /* true when created and attached to NSView by us */
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    NSView *attached_view;          /* borrowed: only cleared if owns_layer */
+#endif
+    /* Frame pacing: in-flight presented command buffers (owner thread only, no blocks). */
+    id<MTLCommandBuffer> present_cb[LNV_MTL_MAX_SWAPCHAIN_INFLIGHT];
+    uint32_t present_head, present_count, max_in_flight;
+    bool slot_ready;
+} LnvMtlSwapchain_;
+
 typedef struct LnvMtl_ {
     LnvContext *ctx;
     const LnvAllocator *allocator;
@@ -117,6 +140,7 @@ typedef struct LnvMtl_ {
     id<MTLCommandQueue> queue;
     LnvGpuCaps caps;
     uint32_t create_flags;
+    uint32_t fif;
     bool debug;
     bool device_lost;
 
@@ -337,6 +361,20 @@ static bool lnv_mtl_cb_is_lost_(id<MTLCommandBuffer> cb)
     return false;
 }
 
+static void lnv_mtl_note_cb_error_(LnvMtl_ *d, id<MTLCommandBuffer> cb, uint64_t frame, const char *what)
+{
+    if (cb == nil || cb.status != MTLCommandBufferStatusError) return;
+    if (lnv_mtl_cb_is_lost_(cb)) {
+        d->device_lost = true;
+    } else {
+        NSError *err = cb.error;
+        const char *msg = err != nil ? [[err localizedDescription] UTF8String] : "unknown error";
+        LNV_LOG_ERRORF(d->ctx, "gpu", "Metal: %s (frame %llu) failed (code %ld): %s", what,
+                       (unsigned long long)frame, (long)(err != nil ? err.code : 0),
+                       msg != NULL ? msg : "unknown error");
+    }
+}
+
 static void lnv_mtl_poll_(LnvMtl_ *d)
 {
     while (d->pending_count != 0) {
@@ -344,7 +382,7 @@ static void lnv_mtl_poll_(LnvMtl_ *d)
         if (e->cb != nil) {
             MTLCommandBufferStatus st = e->cb.status;
             if (st != MTLCommandBufferStatusCompleted && st != MTLCommandBufferStatusError) break;
-            if (lnv_mtl_cb_is_lost_(e->cb)) d->device_lost = true;
+            if (st == MTLCommandBufferStatusError) lnv_mtl_note_cb_error_(d, e->cb, e->frame, "command buffer");
             LNV_MTL_RELEASE(e->cb);
         }
         d->completed = e->frame;
@@ -394,7 +432,15 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
     c->max_texture_2d = LNV_GPU_TEXTURE_SIZE_LIMIT;
     c->max_texture_array_layers = 2048u;
     c->uniform_offset_alignment = 256u;
-    c->present_modes = 0u;   /* swapchain added in the next PR */
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    c->present_modes =
+        (1u << LNV_GPU_PRESENT_FIFO) | (1u << LNV_GPU_PRESENT_MAILBOX) | (1u << LNV_GPU_PRESENT_IMMEDIATE);
+    c->tearing_supported = true;
+#else
+    c->present_modes = 1u << LNV_GPU_PRESENT_FIFO;
+    c->tearing_supported = false;
+#endif
+    c->present_wait = false;   /* swapchain_wait paces in-flight GPU presents; no display-scanout waitable */
     c->software = false;
     c->compute = true;
     c->storage_textures = true;
@@ -1293,6 +1339,284 @@ static LnvResult lnv_mtl_wait_frame(void *self, uint64_t frame)
     }
 }
 
+/* ==== Swapchains (Cocoa: NSView + CAMetalLayer) ================================================== */
+
+static bool lnv_mtl_swapchain_format_ok_(LnvGpuFormat f)
+{
+    /* CAMetalLayer supports BGRA8 (linear/sRGB) and RGBA16Float; RGBA8 is rejected by Metal. */
+    return f == LNV_GPU_FORMAT_BGRA8_UNORM || f == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB || f == LNV_GPU_FORMAT_RGBA16_FLOAT;
+}
+
+static void lnv_mtl_swapchain_drain_(LnvMtl_ *d, LnvMtlSwapchain_ *s)
+{
+    while (s->present_count != 0) {
+        id<MTLCommandBuffer> cb = s->present_cb[s->present_head];
+        MTLCommandBufferStatus st = cb.status;
+        if (st != MTLCommandBufferStatusCompleted && st != MTLCommandBufferStatusError) break;
+        if (st == MTLCommandBufferStatusError) lnv_mtl_note_cb_error_(d, cb, 0, "swapchain present");
+        LNV_MTL_RELEASE(s->present_cb[s->present_head]);
+        s->present_head = (s->present_head + 1u) % LNV_MTL_MAX_SWAPCHAIN_INFLIGHT;
+        s->present_count--;
+    }
+}
+
+static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out)
+{
+    LnvMtl_ *d = lnv_mtl_(self);
+    @autoreleasepool {
+        LnvMtlSwapchain_ *s;
+        MTLPixelFormat pf;
+        CAMetalLayer *layer = nil;
+        bool owns_layer = false;
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+        NSView *attached_view = nil;
+#endif
+        if (desc->surface.kind != LNV_NATIVE_SURFACE_COCOA) {
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                    "Metal: swapchains need a cocoa surface, not %s",
+                                    lnv_native_surface_kind_name(desc->surface.kind));
+        }
+        if (!lnv_mtl_swapchain_format_ok_(desc->format)) {
+            const LnvGpuFormatInfo *info = lnv_gpu_format_info(desc->format);
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                    "Metal: CAMetalLayer does not support %s (use BGRA8_UNORM, BGRA8_UNORM_SRGB, or RGBA16_FLOAT)",
+                                    info != NULL ? info->name : "this format");
+        }
+        pf = lnv_mtl_format_(desc->format);
+        if (desc->surface.layer != NULL) {
+            id raw = (id)desc->surface.layer;
+            if (![raw isKindOfClass:[CAMetalLayer class]]) {
+                return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                        "Metal: surface.layer is not a CAMetalLayer");
+            }
+            layer = [(CAMetalLayer *)raw retain];
+        } else {
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+            id raw_view = (id)desc->surface.window;
+            if (raw_view == nil || ![raw_view isKindOfClass:[NSView class]]) {
+                return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                        "Metal: cocoa surface.window must be an NSView");
+            }
+            NSView *view = (NSView *)raw_view;
+            if (view.layer != nil && [view.layer isKindOfClass:[CAMetalLayer class]]) {
+                layer = [(CAMetalLayer *)view.layer retain];
+            } else {
+                layer = [[CAMetalLayer alloc] init];
+                if (layer == nil) {
+                    return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: CAMetalLayer allocation failed");
+                }
+                [view setWantsLayer:YES];
+                [view setLayer:layer];
+                owns_layer = true;
+                attached_view = view;
+            }
+#else
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                    "Metal: cocoa swapchains are macOS only");
+#endif
+        }
+
+        layer.device = d->device;
+        layer.pixelFormat = pf;
+        layer.framebufferOnly = YES;
+        layer.drawableSize = CGSizeMake((CGFloat)desc->width, (CGFloat)desc->height);
+        layer.maximumDrawableCount = (d->fif <= 2u) ? 2u : 3u;
+        layer.allowsNextDrawableTimeout = YES;
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+        layer.displaySyncEnabled = (desc->present_mode == LNV_GPU_PRESENT_IMMEDIATE) ? NO : YES;
+#endif
+
+        s = (LnvMtlSwapchain_ *)lnv_alloc(d->allocator, sizeof(LnvMtlSwapchain_), LNV_ALIGNOF(LnvMtlSwapchain_));
+        if (s == NULL) {
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+            if (owns_layer && attached_view != nil && attached_view.layer == layer) {
+                [attached_view setLayer:nil];
+            }
+#endif
+            LNV_MTL_RELEASE(layer);
+            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: out of memory");
+        }
+        memset(s, 0, sizeof(*s));
+        s->layer = layer;
+        s->format = desc->format;
+        s->present_mode = desc->present_mode;
+        s->width = desc->width;
+        s->height = desc->height;
+        s->owns_layer = owns_layer;
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+        s->attached_view = attached_view;
+#endif
+        s->max_in_flight = (d->fif >= 1u && d->fif <= LNV_MTL_MAX_SWAPCHAIN_INFLIGHT) ? d->fif : 2u;
+        *out = LNV_MTL_NATIVE(s);
+        return LNV_OK;
+    }
+}
+
+static void lnv_mtl_swapchain_destroy(void *self, LnvGpuNative n)
+{
+    LnvMtl_ *d = lnv_mtl_(self);
+    LnvMtlSwapchain_ *s = LNV_MTL_PTR(LnvMtlSwapchain_, n);
+    @autoreleasepool {
+        uint32_t i;
+        for (i = 0; i < s->present_count; ++i) {
+            uint32_t idx = (s->present_head + i) % LNV_MTL_MAX_SWAPCHAIN_INFLIGHT;
+            if (!d->device_lost && s->present_cb[idx] != nil) {
+                [s->present_cb[idx] waitUntilCompleted];
+            }
+            LNV_MTL_RELEASE(s->present_cb[idx]);
+        }
+        s->present_head = 0;
+        s->present_count = 0;
+        s->back.texture = nil;
+        LNV_MTL_RELEASE(s->drawable);
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+        if (s->owns_layer && s->attached_view != nil && s->attached_view.layer == s->layer) {
+            [s->attached_view setLayer:nil];
+        }
+        s->attached_view = nil;
+#endif
+        LNV_MTL_RELEASE(s->layer);
+    }
+    lnv_free(d->allocator, s, sizeof(LnvMtlSwapchain_), LNV_ALIGNOF(LnvMtlSwapchain_));
+}
+
+static LnvResult lnv_mtl_swapchain_resize(void *self, LnvGpuNative n, uint32_t width, uint32_t height)
+{
+    LnvMtlSwapchain_ *s = LNV_MTL_PTR(LnvMtlSwapchain_, n);
+    LNV_UNUSED(self);
+    @autoreleasepool {
+        s->width = width;
+        s->height = height;
+        s->slot_ready = false;
+        s->back.texture = nil;
+        LNV_MTL_RELEASE(s->drawable);
+        if (width != 0 && height != 0) {
+            s->layer.drawableSize = CGSizeMake((CGFloat)width, (CGFloat)height);
+        }
+    }
+    return LNV_OK;
+}
+
+static LnvResult lnv_mtl_swapchain_wait(void *self, LnvGpuNative n, int64_t timeout_ns)
+{
+    LnvMtl_ *d = lnv_mtl_(self);
+    LnvMtlSwapchain_ *s = LNV_MTL_PTR(LnvMtlSwapchain_, n);
+    @autoreleasepool {
+        int64_t deadline;
+        lnv_mtl_swapchain_drain_(d, s);
+        if (d->device_lost) {
+            return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: device lost during swapchain wait");
+        }
+        if (s->slot_ready || s->present_count < s->max_in_flight) {
+            s->slot_ready = true;
+            return LNV_OK;
+        }
+        if (timeout_ns == 0) {
+            return LNV_ERR_TIMEOUT;
+        }
+        if (timeout_ns < 0) {
+            [s->present_cb[s->present_head] waitUntilCompleted];
+            lnv_mtl_swapchain_drain_(d, s);
+            if (d->device_lost) {
+                return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: device lost during swapchain wait");
+            }
+            s->slot_ready = true;
+            return LNV_OK;
+        }
+        deadline = lnv_time_now_ns() + timeout_ns;
+        for (;;) {
+            lnv_mtl_swapchain_drain_(d, s);
+            if (d->device_lost) {
+                return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: device lost during swapchain wait");
+            }
+            if (s->present_count < s->max_in_flight) {
+                s->slot_ready = true;
+                return LNV_OK;
+            }
+            if (lnv_time_now_ns() >= deadline) return LNV_ERR_TIMEOUT;
+            lnv_sleep_ns(500000);
+        }
+    }
+}
+
+static LnvResult lnv_mtl_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNative *out_texture,
+                                           uint32_t *out_width, uint32_t *out_height)
+{
+    LnvMtlSwapchain_ *s = LNV_MTL_PTR(LnvMtlSwapchain_, n);
+    LNV_UNUSED(self);
+    @autoreleasepool {
+        id<CAMetalDrawable> drawable;
+        id<MTLTexture> tex;
+        CGSize want;
+        s->slot_ready = false;
+        if (s->width == 0 || s->height == 0) return LNV_ERR_BUSY;
+        s->back.texture = nil;
+        LNV_MTL_RELEASE(s->drawable);
+        want = CGSizeMake((CGFloat)s->width, (CGFloat)s->height);
+        if (s->layer.drawableSize.width != want.width || s->layer.drawableSize.height != want.height) {
+            s->layer.drawableSize = want;
+        }
+        drawable = [s->layer nextDrawable];
+        if (drawable == nil) return LNV_ERR_BUSY;
+        tex = drawable.texture;
+        if (tex == nil || tex.width == 0 || tex.height == 0) return LNV_ERR_BUSY;
+        s->drawable = [drawable retain];
+        memset(&s->back, 0, sizeof(s->back));
+        s->back.texture = tex;   /* borrowed from s->drawable */
+        s->back.format = s->format;
+        s->back.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        s->back.width = (uint32_t)tex.width;
+        s->back.height = (uint32_t)tex.height;
+        s->back.mips = 1u;
+        s->back.layers = 1u;
+        *out_texture = LNV_MTL_NATIVE(&s->back);
+        *out_width = s->back.width;
+        *out_height = s->back.height;
+        return LNV_OK;
+    }
+}
+
+static LnvResult lnv_mtl_swapchain_present(void *self, LnvGpuNative n)
+{
+    LnvMtl_ *d = lnv_mtl_(self);
+    LnvMtlSwapchain_ *s = LNV_MTL_PTR(LnvMtlSwapchain_, n);
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb;
+        uint32_t slot;
+        if (s->drawable == nil) {
+            return lnv_context_fail(d->ctx, LNV_ERR_PRECONDITION, "Metal: swapchain_present without an acquired drawable");
+        }
+        cb = [d->queue commandBuffer];
+        if (cb == nil) {
+            s->back.texture = nil;
+            LNV_MTL_RELEASE(s->drawable);
+            return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: commandBuffer returned nil on present");
+        }
+        [cb presentDrawable:s->drawable];
+        [cb commit];
+        s->back.texture = nil;
+        LNV_MTL_RELEASE(s->drawable);
+
+        lnv_mtl_swapchain_drain_(d, s);
+        if (s->present_count == LNV_MTL_MAX_SWAPCHAIN_INFLIGHT) {
+            [s->present_cb[s->present_head] waitUntilCompleted];
+            lnv_mtl_swapchain_drain_(d, s);
+        }
+        slot = (s->present_head + s->present_count) % LNV_MTL_MAX_SWAPCHAIN_INFLIGHT;
+        s->present_cb[slot] = [cb retain];
+        s->present_count++;
+
+        if (d->active_frame != 0) {
+            LNV_MTL_RELEASE(d->active_cb);
+            d->active_cb = [cb retain];
+        }
+        if (d->device_lost) {
+            return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: device lost on present");
+        }
+        return LNV_OK;
+    }
+}
+
 /* ==== Backend vtable & entry point =============================================================== */
 
 static const LnvGpuBackendInterface lnv_mtl_iface_ = {
@@ -1319,14 +1643,14 @@ static const LnvGpuBackendInterface lnv_mtl_iface_ = {
     lnv_mtl_end_frame,
     lnv_mtl_completed_frame,
     lnv_mtl_wait_frame,
-    NULL,   /* swapchain_create (PR 3) */
-    NULL,   /* swapchain_destroy */
-    NULL,   /* swapchain_resize */
-    NULL,   /* swapchain_acquire */
-    NULL,   /* swapchain_present */
+    lnv_mtl_swapchain_create,
+    lnv_mtl_swapchain_destroy,
+    lnv_mtl_swapchain_resize,
+    lnv_mtl_swapchain_acquire,
+    lnv_mtl_swapchain_present,
     lnv_mtl_device_release,
     lnv_mtl_device_recreate,
-    NULL,   /* swapchain_wait (PR 3) */
+    lnv_mtl_swapchain_wait,
     NULL,   /* timing_create (KI-038) */
     NULL,   /* timing_destroy */
     NULL,   /* timing_begin_frame */
@@ -1345,6 +1669,7 @@ LnvResult lnv_gpu_metal_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc 
     d->ctx = ctx;
     d->allocator = alloc;
     d->create_flags = desc != NULL ? desc->flags : 0u;
+    d->fif = (desc != NULL && desc->frames_in_flight != 0) ? desc->frames_in_flight : 2u;
     d->debug = (d->create_flags & LNV_GPU_DEVICE_DEBUG) != 0;
     r = lnv_mtl_open_(d, d->create_flags);
     if (r != LNV_OK) {

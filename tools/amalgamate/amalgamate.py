@@ -237,7 +237,7 @@ def generate(profile, out_root, commit):
     if "gpu" in modules:
         notes += ("  - Direct3D 11 (Windows, on by default): also compile backends/lunivect_gpu_d3d11.c; link d3d11, dxgi, dxguid.\n"
                   "  - Metal (macOS/iOS, on by default): also compile backends/lunivect_gpu_metal.m with -fno-objc-arc; link\n"
-                  "    -framework Metal -framework Foundation.\n"
+                  "    -framework Metal -framework QuartzCore -framework AppKit -framework Foundation (macOS).\n"
                   "  - Vulkan (define LNV_AMAL_VULKAN for every file): also compile backends/lunivect_gpu_vulkan.c and\n"
                   "    third_party/volk_impl.cpp and third_party/vma_impl.cpp (C++), with these definitions for all files:\n"
                   "    VK_NO_PROTOTYPES, VMA_STATIC_VULKAN_FUNCTIONS=0, VMA_DYNAMIC_VULKAN_FUNCTIONS=1 and the window systems\n"

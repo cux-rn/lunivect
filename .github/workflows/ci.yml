@@ -277,6 +277,13 @@ jobs:
       - name: Build
         run: cmake --build --preset macos-clang-debug
       - name: Probe Metal capabilities
+        env:
+          MTL_DEBUG_LAYER: "1"
+        run: ./build/macos-clang-debug/tests/lnv_metal_probe
+      - name: Probe Metal texture sampling with MTL_SHADER_VALIDATION=1 (KI-039)
+        env:
+          MTL_DEBUG_LAYER: "1"
+          MTL_SHADER_VALIDATION: "1"
         run: ./build/macos-clang-debug/tests/lnv_metal_probe
       - name: Test
         env:
@@ -285,6 +292,11 @@ jobs:
           # Metal GPU timestamps are not implemented in T2-MTL-01 (KNOWN_ISSUES.md KI-038).
           LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
         run: ctest --preset macos-clang-debug --output-on-failure -LE conformance
+      - name: Platform and App conformance (macOS)
+        env:
+          MTL_DEBUG_LAYER: "1"
+          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
+        run: ctest --preset macos-clang-debug --output-on-failure -L conformance
       - name: Upload Golden images on failure
         if: failure()
         uses: actions/upload-artifact@v7

@@ -219,6 +219,7 @@ int main(int argc, char **argv)
         } else if (strcmp(a, "--backend") == 0 && next != NULL) {
             if (strcmp(next, "d3d11") == 0) gd.backend = LNV_GPU_BACKEND_D3D11;
             else if (strcmp(next, "vulkan") == 0) gd.backend = LNV_GPU_BACKEND_VULKAN;
+            else if (strcmp(next, "metal") == 0) gd.backend = LNV_GPU_BACKEND_METAL;
             else return hq_usage();
             ++arg;
         } else if (strcmp(a, "--stats") == 0 && next != NULL) {
