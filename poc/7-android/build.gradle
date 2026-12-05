@@ -1,0 +1,6 @@
+// PoC-7: Android GameActivity + Vulkan swapchain + GameTextInput prototype (T2-AND-02).
+// SPDX-License-Identifier: MIT
+
+plugins {
+    id "com.android.application" version "8.2.1" apply false
+}

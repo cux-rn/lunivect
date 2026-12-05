@@ -1,0 +1,607 @@
+{
+  "event_count": 43,
+  "events": [
+    {
+      "seq": 1,
+      "byte_len": 0,
+      "selection": [
+        -1,
+        -1
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "",
+      "hex": ""
+    },
+    {
+      "seq": 1,
+      "byte_len": 6,
+      "selection": [
+        2,
+        2
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都",
+      "hex": "e4ba8ee983bd"
+    },
+    {
+      "seq": 2,
+      "byte_len": 6,
+      "selection": [
+        2,
+        2
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都",
+      "hex": "e4ba8ee983bd"
+    },
+    {
+      "seq": 3,
+      "byte_len": 6,
+      "selection": [
+        2,
+        2
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都",
+      "hex": "e4ba8ee983bd"
+    },
+    {
+      "seq": 4,
+      "byte_len": 6,
+      "selection": [
+        2,
+        2
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都",
+      "hex": "e4ba8ee983bd"
+    },
+    {
+      "seq": 5,
+      "byte_len": 6,
+      "selection": [
+        2,
+        2
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都",
+      "hex": "e4ba8ee983bd"
+    },
+    {
+      "seq": 6,
+      "byte_len": 12,
+      "selection": [
+        4,
+        4
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好",
+      "hex": "e4ba8ee983bde4bda0e5a5bd"
+    },
+    {
+      "seq": 7,
+      "byte_len": 18,
+      "selection": [
+        6,
+        6
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好你好",
+      "hex": "e4ba8ee983bde4bda0e5a5bde4bda0e5a5bd"
+    },
+    {
+      "seq": 8,
+      "byte_len": 24,
+      "selection": [
+        8,
+        8
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好你好你好",
+      "hex": "e4ba8ee983bde4bda0e5a5bde4bda0e5a5bde4bda0e5a5bd"
+    },
+    {
+      "seq": 9,
+      "byte_len": 30,
+      "selection": [
+        10,
+        10
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好你好你好你好",
+      "hex": "e4ba8ee983bde4bda0e5a5bde4bda0e5a5bde4bda0e5a5bde4bda0e5a5bd"
+    },
+    {
+      "seq": 10,
+      "byte_len": 36,
+      "selection": [
+        12,
+        12
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好你好你好你好你好",
+      "hex": "e4ba8ee983bde4bda0e5a5bde4bda0e5a5bde4bda0e5a5bde4bda0e5a5bde4bda0e5a5bd"
+    },
+    {
+      "seq": 11,
+      "byte_len": 33,
+      "selection": [
+        11,
+        11
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好你好你好你好你",
+      "hex": "e4ba8ee983bde4bda0e5a5bde4bda0e5a5bde4bda0e5a5bde4bda0e5a5bde4bda0"
+    },
+    {
+      "seq": 12,
+      "byte_len": 30,
+      "selection": [
+        10,
+        10
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好你好你好你好",
+      "hex": "e4ba8ee983bde4bda0e5a5bde4bda0e5a5bde4bda0e5a5bde4bda0e5a5bd"
+    },
+    {
+      "seq": 13,
+      "byte_len": 27,
+      "selection": [
+        9,
+        9
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好你好你好你",
+      "hex": "e4ba8ee983bde4bda0e5a5bde4bda0e5a5bde4bda0e5a5bde4bda0"
+    },
+    {
+      "seq": 14,
+      "byte_len": 24,
+      "selection": [
+        8,
+        8
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好你好你好",
+      "hex": "e4ba8ee983bde4bda0e5a5bde4bda0e5a5bde4bda0e5a5bd"
+    },
+    {
+      "seq": 15,
+      "byte_len": 21,
+      "selection": [
+        7,
+        7
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好你好你",
+      "hex": "e4ba8ee983bde4bda0e5a5bde4bda0e5a5bde4bda0"
+    },
+    {
+      "seq": 16,
+      "byte_len": 18,
+      "selection": [
+        6,
+        6
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好你好",
+      "hex": "e4ba8ee983bde4bda0e5a5bde4bda0e5a5bd"
+    },
+    {
+      "seq": 17,
+      "byte_len": 15,
+      "selection": [
+        5,
+        5
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好你",
+      "hex": "e4ba8ee983bde4bda0e5a5bde4bda0"
+    },
+    {
+      "seq": 18,
+      "byte_len": 12,
+      "selection": [
+        4,
+        4
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好",
+      "hex": "e4ba8ee983bde4bda0e5a5bd"
+    },
+    {
+      "seq": 19,
+      "byte_len": 12,
+      "selection": [
+        4,
+        4
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好",
+      "hex": "e4ba8ee983bde4bda0e5a5bd"
+    },
+    {
+      "seq": 20,
+      "byte_len": 13,
+      "selection": [
+        5,
+        5
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好L",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c"
+    },
+    {
+      "seq": 21,
+      "byte_len": 14,
+      "selection": [
+        6,
+        6
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好La",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c61"
+    },
+    {
+      "seq": 22,
+      "byte_len": 15,
+      "selection": [
+        7,
+        7
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lav",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176"
+    },
+    {
+      "seq": 23,
+      "byte_len": 16,
+      "selection": [
+        8,
+        8
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavv",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c617676"
+    },
+    {
+      "seq": 24,
+      "byte_len": 17,
+      "selection": [
+        9,
+        9
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvx",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c61767678"
+    },
+    {
+      "seq": 25,
+      "byte_len": 18,
+      "selection": [
+        10,
+        10
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxv",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876"
+    },
+    {
+      "seq": 26,
+      "byte_len": 19,
+      "selection": [
+        11,
+        11
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvd",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c617676787664"
+    },
+    {
+      "seq": 27,
+      "byte_len": 20,
+      "selection": [
+        12,
+        12
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdj",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a"
+    },
+    {
+      "seq": 28,
+      "byte_len": 21,
+      "selection": [
+        13,
+        13
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdjj",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a6a"
+    },
+    {
+      "seq": 29,
+      "byte_len": 21,
+      "selection": [
+        13,
+        13
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdjj",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a6a"
+    },
+    {
+      "seq": 30,
+      "byte_len": 21,
+      "selection": [
+        13,
+        13
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdjj",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a6a"
+    },
+    {
+      "seq": 31,
+      "byte_len": 22,
+      "selection": [
+        14,
+        14
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdjjb",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a6a62"
+    },
+    {
+      "seq": 32,
+      "byte_len": 23,
+      "selection": [
+        15,
+        15
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdjjbx",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a6a6278"
+    },
+    {
+      "seq": 33,
+      "byte_len": 24,
+      "selection": [
+        16,
+        16
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdjjbxh",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a6a627868"
+    },
+    {
+      "seq": 34,
+      "byte_len": 25,
+      "selection": [
+        17,
+        17
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdjjbxhx",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a6a62786878"
+    },
+    {
+      "seq": 35,
+      "byte_len": 26,
+      "selection": [
+        18,
+        18
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdjjbxhxh",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a6a6278687868"
+    },
+    {
+      "seq": 36,
+      "byte_len": 27,
+      "selection": [
+        19,
+        19
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdjjbxhxh8",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a6a627868786838"
+    },
+    {
+      "seq": 37,
+      "byte_len": 28,
+      "selection": [
+        20,
+        20
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdjjbxhxh81",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a6a62786878683831"
+    },
+    {
+      "seq": 38,
+      "byte_len": 29,
+      "selection": [
+        21,
+        21
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdjjbxhxh816",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a6a6278687868383136"
+    },
+    {
+      "seq": 39,
+      "byte_len": 30,
+      "selection": [
+        22,
+        22
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdjjbxhxh8163",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a6a627868786838313633"
+    },
+    {
+      "seq": 40,
+      "byte_len": 31,
+      "selection": [
+        23,
+        23
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdjjbxhxh81634",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a6a62786878683831363334"
+    },
+    {
+      "seq": 41,
+      "byte_len": 32,
+      "selection": [
+        24,
+        24
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdjjbxhxh81634.",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a6a627868786838313633342e"
+    },
+    {
+      "seq": 42,
+      "byte_len": 32,
+      "selection": [
+        24,
+        24
+      ],
+      "composing": [
+        -1,
+        -1
+      ],
+      "text": "于都你好Lavvxvdjjbxhxh81634.",
+      "hex": "e4ba8ee983bde4bda0e5a5bd4c6176767876646a6a627868786838313633342e"
+    }
+  ]
+}

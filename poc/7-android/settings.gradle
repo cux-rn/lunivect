@@ -1,0 +1,22 @@
+// PoC-7: Android GameActivity + Vulkan swapchain + GameTextInput prototype (T2-AND-02).
+// Experimental code only; never referenced or copied by src/.
+// SPDX-License-Identifier: MIT
+
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "lunivect-poc7-android"
+include(":app")
