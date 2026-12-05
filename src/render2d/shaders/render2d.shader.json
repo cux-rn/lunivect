@@ -1,0 +1,19 @@
+{
+  "source": "render2d.hlsl",
+  "entries": [
+    { "stage": "vertex", "entry": "vs_main" },
+    { "stage": "fragment", "entry": "ps_main" }
+  ],
+  "bindings": {
+    "FrameParams": { "group": 0, "binding": 0 },
+    "ClipTable": { "group": 0, "binding": 1 },
+    "ramp_tex": { "group": 1, "binding": 0 },
+    "atlas_a8_0": { "group": 1, "binding": 1 },
+    "atlas_a8_1": { "group": 1, "binding": 2 },
+    "atlas_rgba_0": { "group": 1, "binding": 3 },
+    "atlas_rgba_1": { "group": 1, "binding": 4 },
+    "extra_tex": { "group": 1, "binding": 5 },
+    "smp_linear": { "group": 1, "binding": 6 },
+    "smp_nearest": { "group": 1, "binding": 7 }
+  }
+}

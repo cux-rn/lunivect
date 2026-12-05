@@ -1,0 +1,420 @@
+/*
+ * Lunivect Render2D - 2D vector, primitive, gradient, shadow and image renderer.
+ * SPDX-License-Identifier: MIT
+ *
+ * Public API: docs/rfc/0007-render2d-api.md (Accepted).
+ * Architecture: docs/rendering/02-renderer2d.md.
+ *
+ * Conventions:
+ *  - Coordinates are in DIP, origin top-left, y down. Physical pixels = DIP * content_scale.
+ *  - Colors are sRGB-encoded straight-alpha LnvColor8; Render2D premultiplies internally and
+ *    blends/interpolates in sRGB-encoded space (converting to linear for _SRGB / RGBA16_FLOAT
+ *    targets).
+ *  - Recording functions return void and use sticky-error semantics: the first invalid call
+ *    records an error on the canvas (and details in lnv_context_last_error), subsequent calls are
+ *    ignored, and lnv_render2d_end returns that error without drawing.
+ *  - Shapes with width <= 0 or height <= 0 draw nothing and are not errors.
+ *
+ * @stability experimental
+ */
+#ifndef LUNIVECT_RENDER2D_H
+#define LUNIVECT_RENDER2D_H
+
+#include "lunivect/core/math.h"
+#include "lunivect/gpu.h"
+
+LNV_EXTERN_C_BEGIN
+
+/* ==== Objects and frames ====================================================================== */
+
+typedef struct LnvRender2D LnvRender2D;   /* system object, one per GPU device (or more) */
+typedef struct LnvCanvas LnvCanvas;       /* recording interface between begin and end */
+
+/* Handle type tags (the low 8 bits of a handle). The Render2D module owns 0x30..0x3F. */
+#define LNV_HANDLE_TAG_RENDER2D_IMAGE 0x31u
+#define LNV_HANDLE_TAG_RENDER2D_SHADER 0x32u
+
+typedef struct LnvRender2DDesc {
+    uint32_t size;                 /* = sizeof(LnvRender2DDesc) */
+    uint32_t atlas_page_size;      /* 0 = 1024; power of two in 256..4096 */
+    uint32_t atlas_layers;         /* layers per atlas texture array; 0 = 4 for A8, 2 for RGBA8 */
+    uint32_t atlas_max_arrays;     /* texture arrays per atlas format (A8, RGBA8); 0 = 2; 1..2 */
+    uint32_t gradient_cache_size;  /* distinct gradients per frame; 0 = 256 */
+    uint32_t flags;                /* none yet; must be 0 */
+} LnvRender2DDesc;
+
+/**
+ * Create a Render2D for `device`. Creates its shaders, samplers and gradient ramp texture; atlas
+ * texture arrays and target-format pipelines are created on first use.
+ * @param desc NULL = defaults.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (the device lacks texture arrays
+ *         with the needed layers), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
+ * @ownership Caller owns it; destroy with lnv_render2d_destroy before the device.
+ * @thread owner thread of the device
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d);
+
+/**
+ * Destroy a Render2D and release its GPU and host resources. Accepts NULL.
+ * Must not be called while a canvas is open (between begin and end).
+ * @ownership Releases the object owned by the caller.
+ * @thread owner thread of the device
+ * @stability experimental
+ */
+LNV_API void lnv_render2d_destroy(LnvRender2D *render2d);
+
+typedef struct LnvRender2DTarget {
+    uint32_t size;                 /* = sizeof(LnvRender2DTarget) */
+    LnvGpuTexture texture;         /* RENDER_TARGET; RGBA8/BGRA8 (UNORM or _SRGB) or RGBA16_FLOAT */
+    LnvGpuLoadOp load;             /* LOAD keeps the contents, CLEAR uses clear_color */
+    LnvColor8 clear_color;         /* sRGB-encoded, straight alpha */
+    float content_scale;           /* physical pixels per DIP; 0 = 1 */
+    int64_t time_ns;               /* passed to custom shaders; 0 is fine */
+} LnvRender2DTarget;
+
+/**
+ * Start recording for `target`. Needs an open GPU frame (lnv_gpu_begin_frame). One canvas per
+ * Render2D can be open at a time; several begin/end pairs per GPU frame are fine.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (no open GPU frame, or a canvas
+ *         is already open), LNV_ERR_STALE_HANDLE, LNV_ERR_DEVICE_LOST.
+ * @ownership *out_canvas belongs to the Render2D and is valid until lnv_render2d_end.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_render2d_begin(LnvRender2D *render2d, const LnvRender2DTarget *target, LnvCanvas **out_canvas);
+
+/**
+ * Finish recording: batch the canvas and record it as one render pass on the target. With `cmd`
+ * NULL, Render2D acquires a command buffer and submits it; otherwise it records into `cmd`
+ * (outside a render pass), and the caller submits. A canvas that recorded an error draws nothing.
+ * @return LNV_OK; the canvas's recording error (see lnv_canvas_error); LNV_ERR_PRECONDITION (not
+ *         this Render2D's open canvas, or pushes left on the state stack); LNV_ERR_OUT_OF_MEMORY;
+ *         LNV_ERR_LIMIT_EXCEEDED (gradient cache full); LNV_ERR_DEVICE_LOST.
+ * @ownership Ends the borrowed lifetime of `canvas`.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_render2d_end(LnvRender2D *render2d, LnvCanvas *canvas, LnvGpuCommandBuffer *cmd);
+
+/**
+ * Size of the canvas in DIP (target size / content_scale). Returns {0, 0} for NULL.
+ * @return Canvas dimensions in DIP.
+ * @ownership Value return.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API LnvVec2 lnv_canvas_size(const LnvCanvas *canvas);
+
+/**
+ * Content scale (physical pixels per DIP) of the canvas. Returns 0 for NULL.
+ * @return Content scale (> 0 for valid canvases).
+ * @ownership Value return.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API float lnv_canvas_content_scale(const LnvCanvas *canvas);
+
+/**
+ * First recording error of the canvas, or LNV_OK. Later calls after an error are ignored.
+ * @return LNV_OK or the first recorded LnvResult error.
+ * @ownership Value return.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_canvas_error(const LnvCanvas *canvas);
+
+/* ==== State stack ============================================================================= */
+
+/* One stack for all state. Every push_* adds one entry; lnv_canvas_pop removes the latest,
+ * whatever its kind. At most LNV_CANVAS_MAX_STACK_DEPTH entries; the stack must be empty at end. */
+#define LNV_CANVAS_MAX_STACK_DEPTH 64u
+
+typedef uint32_t LnvCanvasBlend;
+#define LNV_CANVAS_BLEND_NORMAL 0u     /* source-over (premultiplied) */
+#define LNV_CANVAS_BLEND_ADD 1u        /* src + dst */
+#define LNV_CANVAS_BLEND_SCREEN 2u     /* src + dst * (1 - src) */
+#define LNV_CANVAS_BLEND_MULTIPLY 3u   /* src * dst + dst * (1 - src.a); exact over opaque destinations */
+
+typedef struct LnvCornerRadii {
+    float top_left, top_right, bottom_right, bottom_left;
+} LnvCornerRadii;
+
+LNV_INLINE LnvCornerRadii lnv_corner_radii(float r)
+{
+    LnvCornerRadii c;
+    c.top_left = c.top_right = c.bottom_right = c.bottom_left = r;
+    return c;
+}
+
+/**
+ * Post-multiply the current 2D affine transform by `transform` (current = current * transform).
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `transform` for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_push_transform(LnvCanvas *canvas, const LnvMat3 *transform);
+
+/**
+ * Intersect the active clip region with `rect` in the current transform. Axis-aligned rects use
+ * the hardware scissor rect; rotated/skewed rects use the 1-level analytical SDF clip.
+ * @return void (errors recorded on canvas).
+ * @ownership Value arguments.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_push_clip_rect(LnvCanvas *canvas, LnvRect rect);
+
+/**
+ * Intersect the active clip region with a rounded rectangle. Uses the 1-level analytical SDF clip
+ * (nested analytical clips return LNV_ERR_NOT_IMPLEMENTED until T2-R2D-02 mask layers).
+ * @return void (errors recorded on canvas).
+ * @ownership Value arguments.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_push_clip_rounded_rect(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii);
+
+/**
+ * Multiply subsequent primitive alpha by `opacity` (in [0, 1]). Overlaps are visible; use layers
+ * (T2-R2D-02) for group opacity.
+ * @return void (errors recorded on canvas).
+ * @ownership Value arguments.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_push_opacity(LnvCanvas *canvas, float opacity);
+
+/**
+ * Change the blend mode for subsequent primitives (switching blend mode starts a new batch).
+ * @return void (errors recorded on canvas).
+ * @ownership Value arguments.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_push_blend(LnvCanvas *canvas, LnvCanvasBlend blend);
+
+/**
+ * Enable or disable pixel snapping (enabled by default).
+ * @return void (errors recorded on canvas).
+ * @ownership Value arguments.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_push_snapping(LnvCanvas *canvas, bool enabled);
+
+/**
+ * Pop the most recent entry from the state stack. Popping an empty stack records
+ * LNV_ERR_PRECONDITION.
+ * @return void (errors recorded on canvas).
+ * @ownership Value arguments.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_pop(LnvCanvas *canvas);
+
+/* ==== Primitives, paint, stroke and shadow ==================================================== */
+
+typedef uint32_t LnvPaintKind;
+#define LNV_PAINT_SOLID 0u
+#define LNV_PAINT_LINEAR_GRADIENT 1u
+#define LNV_PAINT_RADIAL_GRADIENT 2u
+#define LNV_PAINT_CONIC_GRADIENT 3u
+
+typedef uint32_t LnvGradientSpread;
+#define LNV_GRADIENT_PAD 0u
+#define LNV_GRADIENT_REPEAT 1u
+#define LNV_GRADIENT_REFLECT 2u
+
+#define LNV_CANVAS_MAX_GRADIENT_STOPS 16u
+
+typedef struct LnvGradientStop {
+    float offset;
+    LnvColor8 color;
+} LnvGradientStop;
+
+typedef struct LnvPaint {
+    LnvPaintKind kind;
+    LnvColor8 color;                 /* SOLID */
+    LnvVec2 p0;                      /* LINEAR: start; RADIAL, CONIC: center (DIP, current transform) */
+    LnvVec2 p1;                      /* LINEAR: end */
+    float radius;                    /* RADIAL */
+    float angle;                     /* CONIC: angle of offset 0, radians, clockwise from +x (y down) */
+    const LnvGradientStop *stops;    /* gradients: 2..LNV_CANVAS_MAX_GRADIENT_STOPS, ascending in [0,1]; copied */
+    uint32_t stop_count;
+    LnvGradientSpread spread;
+} LnvPaint;
+
+LNV_INLINE LnvPaint lnv_paint_solid(LnvColor8 color)
+{
+    LnvPaint p;
+    p.kind = LNV_PAINT_SOLID;
+    p.color = color;
+    p.p0.x = 0.0f;
+    p.p0.y = 0.0f;
+    p.p1.x = 0.0f;
+    p.p1.y = 0.0f;
+    p.radius = 0.0f;
+    p.angle = 0.0f;
+    p.stops = NULL;
+    p.stop_count = 0u;
+    p.spread = LNV_GRADIENT_PAD;
+    return p;
+}
+
+typedef uint32_t LnvStrokeAlign;     /* closed shapes: rects, rounded rects, ellipses */
+#define LNV_STROKE_CENTER 0u
+#define LNV_STROKE_INSIDE 1u         /* CSS borders */
+#define LNV_STROKE_OUTSIDE 2u
+
+typedef uint32_t LnvStrokeCap;       /* open shapes: lines, polylines, arcs */
+#define LNV_STROKE_CAP_BUTT 0u
+#define LNV_STROKE_CAP_ROUND 1u
+#define LNV_STROKE_CAP_SQUARE 2u
+
+typedef uint32_t LnvStrokeJoin;      /* polylines and paths */
+#define LNV_STROKE_JOIN_ROUND 0u
+#define LNV_STROKE_JOIN_MITER 1u
+#define LNV_STROKE_JOIN_BEVEL 2u
+
+typedef struct LnvStroke {
+    float width;                     /* DIP, > 0 */
+    LnvStrokeAlign align;
+    LnvStrokeCap cap;
+    LnvStrokeJoin join;
+    float miter_limit;               /* 0 = 4 */
+} LnvStroke;
+
+typedef struct LnvBoxShadow {
+    LnvVec2 offset;                  /* DIP */
+    float blur;                      /* CSS blur radius in DIP (Gaussian sigma = blur / 2); 0 = hard edge */
+    float spread;                    /* DIP; grows the shape, negative shrinks it */
+    LnvColor8 color;
+} LnvBoxShadow;
+
+#define LNV_CANVAS_MAX_POLYLINE_POINTS 1024u
+
+/**
+ * Fill an axis-aligned rectangle (in the current transform) with `paint`.
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `paint` (and any gradient stops) for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_fill_rect(LnvCanvas *canvas, LnvRect rect, const LnvPaint *paint);
+
+/**
+ * Fill a rounded rectangle with four independent corner radii (CSS overflow scaling applied).
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `paint` for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_fill_rounded_rect(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii,
+                                          const LnvPaint *paint);
+
+/**
+ * Fill an ellipse inscribed in `bounds`.
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `paint` for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_fill_ellipse(LnvCanvas *canvas, LnvRect bounds, const LnvPaint *paint);
+
+/**
+ * Stroke a rectangle with `stroke` (supports CENTER, INSIDE, OUTSIDE alignment).
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `stroke` and `paint` for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_stroke_rect(LnvCanvas *canvas, LnvRect rect, const LnvStroke *stroke, const LnvPaint *paint);
+
+/**
+ * Stroke a rounded rectangle with four independent corner radii.
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `stroke` and `paint` for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_stroke_rounded_rect(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii,
+                                            const LnvStroke *stroke, const LnvPaint *paint);
+
+/**
+ * Stroke an ellipse inscribed in `bounds`.
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `stroke` and `paint` for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_stroke_ellipse(LnvCanvas *canvas, LnvRect bounds, const LnvStroke *stroke,
+                                       const LnvPaint *paint);
+
+/**
+ * Stroke a circular arc. Angles are in radians, clockwise from +x (y down); |sweep_angle| >= 2*pi
+ * draws a full circle.
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `stroke` and `paint` for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_stroke_arc(LnvCanvas *canvas, LnvVec2 center, float radius, float start_angle,
+                                   float sweep_angle, const LnvStroke *stroke, const LnvPaint *paint);
+
+/**
+ * Stroke a single line segment from `from` to `to`.
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `stroke` and `paint` for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_stroke_line(LnvCanvas *canvas, LnvVec2 from, LnvVec2 to, const LnvStroke *stroke,
+                                    const LnvPaint *paint);
+
+/**
+ * Stroke a polyline of up to LNV_CANVAS_MAX_POLYLINE_POINTS vertices.
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `points`, `stroke` and `paint` for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_stroke_polyline(LnvCanvas *canvas, const LnvVec2 *points, uint32_t count,
+                                        const LnvStroke *stroke, const LnvPaint *paint);
+
+/**
+ * Draw an outer CSS-style box shadow around `rect` (with `radii`); not drawn inside `rect`.
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `shadow` for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_draw_box_shadow(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii,
+                                        const LnvBoxShadow *shadow);
+
+/* ==== Statistics ============================================================================== */
+
+typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
+    uint32_t batches;
+    uint32_t instances;
+    uint32_t texture_binds;          /* bind group changes */
+    uint32_t layers;                 /* incl. mask layers */
+    uint32_t path_triangles;
+    uint32_t gradients;
+    uint64_t upload_bytes;           /* atlas + ramps + instances */
+    uint32_t atlas_layers_used[2];   /* [0] A8, [1] RGBA8 */
+} LnvRender2DStats;
+
+/**
+ * Copy statistics from the last completed lnv_render2d_end into `out_stats`. Zeroed if none yet.
+ * @return void.
+ * @ownership Writes to caller-provided `out_stats`.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *out_stats);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_RENDER2D_H */

@@ -1,0 +1,1001 @@
+/*
+ * Lunivect Render2D - lifecycle, pipelines, gradient ramp cache, batching and submission.
+ * SPDX-License-Identifier: MIT
+ */
+#include "render2d_internal.h"
+#include "shaders/generated/render2d.h"
+
+#include "lunivect/core/overflow.h"
+
+#include <stdlib.h>
+
+/* ---- Error reporting ------------------------------------------------------------------------- */
+
+static void *r2d_alloc_zero(const LnvAllocator *alloc, size_t size, size_t align)
+{
+    void *p = lnv_alloc(alloc, size, align);
+    if (p != NULL) memset(p, 0, size);
+    return p;
+}
+
+LnvResult lnv_r2d_fail_(LnvRender2D *r, LnvResult err, const char *fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (r != NULL && r->ctx != NULL) {
+        return lnv_context_fail(r->ctx, err, "%s", buf);
+    }
+    return err;
+}
+
+void lnv_r2d_canvas_fail_(LnvCanvas *c, LnvResult err, const char *fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+    if (c == NULL || c->error != LNV_OK) return;
+    c->error = err;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (c->r2d != NULL && c->r2d->ctx != NULL) {
+        (void)lnv_context_fail(c->r2d->ctx, err, "%s", buf);
+    }
+}
+
+/* ---- Format & pipeline helpers --------------------------------------------------------------- */
+
+static bool r2d_is_pow2_u32(uint32_t v)
+{
+    return v != 0u && (v & (v - 1u)) == 0u;
+}
+
+static int r2d_target_format_index(LnvGpuFormat fmt)
+{
+    switch (fmt) {
+    case LNV_GPU_FORMAT_RGBA8_UNORM:      return 0;
+    case LNV_GPU_FORMAT_BGRA8_UNORM:      return 1;
+    case LNV_GPU_FORMAT_RGBA8_UNORM_SRGB: return 2;
+    case LNV_GPU_FORMAT_BGRA8_UNORM_SRGB: return 3;
+    case LNV_GPU_FORMAT_RGBA16_FLOAT:     return 4;
+    default:                              return -1;
+    }
+}
+
+static bool r2d_target_is_linear(LnvGpuFormat fmt)
+{
+    return fmt == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ||
+           fmt == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ||
+           fmt == LNV_GPU_FORMAT_RGBA16_FLOAT;
+}
+
+static LnvGpuBlendState r2d_blend_state(LnvCanvasBlend blend)
+{
+    LnvGpuBlendState b;
+    memset(&b, 0, sizeof(b));
+    b.enabled = true;
+    b.color_op = LNV_GPU_BLEND_OP_ADD;
+    b.alpha_op = LNV_GPU_BLEND_OP_ADD;
+    switch (blend) {
+    case LNV_CANVAS_BLEND_ADD:
+        b.src_color = LNV_GPU_BLEND_ONE;
+        b.dst_color = LNV_GPU_BLEND_ONE;
+        b.src_alpha = LNV_GPU_BLEND_ONE;
+        b.dst_alpha = LNV_GPU_BLEND_ONE;
+        break;
+    case LNV_CANVAS_BLEND_SCREEN:
+        b.src_color = LNV_GPU_BLEND_ONE;
+        b.dst_color = LNV_GPU_BLEND_ONE_MINUS_SRC_COLOR;
+        b.src_alpha = LNV_GPU_BLEND_ONE;
+        b.dst_alpha = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
+        break;
+    case LNV_CANVAS_BLEND_MULTIPLY:
+        b.src_color = LNV_GPU_BLEND_DST_COLOR;
+        b.dst_color = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
+        b.src_alpha = LNV_GPU_BLEND_ONE;
+        b.dst_alpha = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
+        break;
+    case LNV_CANVAS_BLEND_NORMAL:
+    default:
+        b.src_color = LNV_GPU_BLEND_ONE;
+        b.dst_color = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
+        b.src_alpha = LNV_GPU_BLEND_ONE;
+        b.dst_alpha = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
+        break;
+    }
+    return b;
+}
+
+static LnvResult r2d_get_pipeline(LnvRender2D *r, LnvGpuFormat fmt, LnvCanvasBlend blend, LnvGpuPipeline *out_pipe)
+{
+    int fi = r2d_target_format_index(fmt);
+    LnvGpuVertexBufferLayout vbl;
+    LnvGpuVertexAttribute attrs[8];
+    LnvGpuColorTarget ct;
+    LnvGpuPipelineDesc pd;
+    uint32_t i;
+    LnvResult res;
+    if (fi < 0 || blend >= LNV_R2D_BLEND_COUNT) {
+        return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "render2d: unsupported target format or blend mode");
+    }
+    if (r->pipelines[fi][blend].id != 0u) {
+        *out_pipe = r->pipelines[fi][blend];
+        return LNV_OK;
+    }
+    vbl.stride = (uint32_t)sizeof(LnvR2dInstance_);
+    vbl.step = LNV_GPU_STEP_INSTANCE;
+    for (i = 0u; i < 8u; ++i) {
+        attrs[i].location = i;
+        attrs[i].format = LNV_GPU_VERTEX_FLOAT4;
+        attrs[i].offset = i * 16u;
+        attrs[i].buffer = 0u;
+    }
+    memset(&ct, 0, sizeof(ct));
+    ct.format = fmt;
+    ct.blend = r2d_blend_state(blend);
+    ct.write_mask = 0u;
+
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.vertex_shader = r->vs;
+    pd.fragment_shader = r->ps;
+    pd.vertex_buffers = &vbl;
+    pd.vertex_buffer_count = 1u;
+    pd.attributes = attrs;
+    pd.attribute_count = 8u;
+    pd.topology = LNV_GPU_TOPOLOGY_TRIANGLE_STRIP;
+    pd.cull_mode = LNV_GPU_CULL_NONE;
+    pd.front_face = LNV_GPU_FRONT_CCW;
+    pd.color_targets = &ct;
+    pd.color_target_count = 1u;
+    pd.sample_count = 1u;
+    pd.debug_name = "render2d.uber";
+
+    res = lnv_gpu_pipeline_create(r->device, &pd, &r->pipelines[fi][blend]);
+    if (res != LNV_OK) return res;
+    *out_pipe = r->pipelines[fi][blend];
+    return LNV_OK;
+}
+
+/* ---- Growable reusable buffers --------------------------------------------------------------- */
+
+LnvResult lnv_r2d_push_item_(LnvRender2D *r, const LnvR2dDrawItem_ *item)
+{
+    if (r->item_count == r->item_capacity) {
+        uint32_t new_cap = r->item_capacity == 0u ? 256u : r->item_capacity * 2u;
+        size_t bytes = 0;
+        LnvR2dDrawItem_ *grown;
+        if (new_cap < r->item_capacity || lnv_mul_overflow_size((size_t)new_cap, sizeof(LnvR2dDrawItem_), &bytes)) {
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        grown = (LnvR2dDrawItem_ *)lnv_realloc(r->alloc, r->items, (size_t)r->item_capacity * sizeof(LnvR2dDrawItem_),
+                                               bytes, LNV_R2D_ALIGNOF(LnvR2dDrawItem_));
+        if (grown == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        r->items = grown;
+        r->item_capacity = new_cap;
+    }
+    r->items[r->item_count++] = *item;
+    return LNV_OK;
+}
+
+LnvResult lnv_r2d_push_clip_(LnvRender2D *r, const LnvR2dClipEntry_ *clip, uint32_t *out_chunk, uint32_t *out_index)
+{
+    uint32_t id;
+    if (r->clip_count == r->clip_capacity) {
+        uint32_t new_cap = r->clip_capacity == 0u ? 32u : r->clip_capacity * 2u;
+        size_t bytes = 0;
+        LnvR2dClipEntry_ *grown;
+        if (new_cap < r->clip_capacity || lnv_mul_overflow_size((size_t)new_cap, sizeof(LnvR2dClipEntry_), &bytes)) {
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        grown = (LnvR2dClipEntry_ *)lnv_realloc(r->alloc, r->clips, (size_t)r->clip_capacity * sizeof(LnvR2dClipEntry_),
+                                                bytes, LNV_R2D_ALIGNOF(LnvR2dClipEntry_));
+        if (grown == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        r->clips = grown;
+        r->clip_capacity = new_cap;
+    }
+    id = r->clip_count++;
+    r->clips[id] = *clip;
+    *out_chunk = id / LNV_R2D_CLIPS_PER_CHUNK;
+    *out_index = (id % LNV_R2D_CLIPS_PER_CHUNK) + 1u; /* 1..255 */
+    return LNV_OK;
+}
+
+/* ---- Gradient ramp cache --------------------------------------------------------------------- */
+
+static uint64_t r2d_grad_hash(const LnvPaint *paint)
+{
+    uint64_t h = 14695981039346656037ULL;
+    uint32_t i;
+    h = (h ^ (uint64_t)paint->spread) * 1099511628211ULL;
+    h = (h ^ (uint64_t)paint->stop_count) * 1099511628211ULL;
+    for (i = 0u; i < paint->stop_count; ++i) {
+        uint32_t off_bits = 0u;
+        uint32_t col_bits = 0u;
+        float off = paint->stops[i].offset;
+        if (off == 0.0f) off = 0.0f; /* canonicalize -0.0f */
+        memcpy(&off_bits, &off, sizeof(off_bits));
+        col_bits = ((uint32_t)paint->stops[i].color.r) |
+                   ((uint32_t)paint->stops[i].color.g << 8) |
+                   ((uint32_t)paint->stops[i].color.b << 16) |
+                   ((uint32_t)paint->stops[i].color.a << 24);
+        h = (h ^ (uint64_t)off_bits) * 1099511628211ULL;
+        h = (h ^ (uint64_t)col_bits) * 1099511628211ULL;
+    }
+    return h;
+}
+
+static bool r2d_grad_equal(const LnvR2dGradEntry_ *e, const LnvPaint *paint, uint64_t hash)
+{
+    uint32_t i;
+    if (!e->occupied || e->hash != hash || e->spread != paint->spread || e->stop_count != paint->stop_count) {
+        return false;
+    }
+    for (i = 0u; i < paint->stop_count; ++i) {
+        if (e->stops[i].offset != paint->stops[i].offset ||
+            e->stops[i].color.r != paint->stops[i].color.r ||
+            e->stops[i].color.g != paint->stops[i].color.g ||
+            e->stops[i].color.b != paint->stops[i].color.b ||
+            e->stops[i].color.a != paint->stops[i].color.a) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static uint8_t r2d_float_to_u8(float v)
+{
+    int iv;
+    if (v <= 0.0f) return 0u;
+    if (v >= 1.0f) return 255u;
+    iv = (int)(v * 255.0f + 0.5f);
+    if (iv < 0) iv = 0;
+    if (iv > 255) iv = 255;
+    return (uint8_t)iv;
+}
+
+static void r2d_rasterize_ramp_row(uint8_t *dst, const LnvGradientStop *stops, uint32_t count)
+{
+    uint32_t x;
+    uint32_t seg = 0u;
+    for (x = 0u; x < LNV_R2D_RAMP_WIDTH; ++x) {
+        float t = (float)x / (float)(LNV_R2D_RAMP_WIDTH - 1u);
+        float r0, g0, b0, a0, r1, g1, b1, a1, frac;
+        float pr, pg, pb, pa;
+        if (t <= stops[0].offset) {
+            a0 = (float)stops[0].color.a / 255.0f;
+            pr = ((float)stops[0].color.r / 255.0f) * a0;
+            pg = ((float)stops[0].color.g / 255.0f) * a0;
+            pb = ((float)stops[0].color.b / 255.0f) * a0;
+            pa = a0;
+        } else if (t >= stops[count - 1u].offset) {
+            a1 = (float)stops[count - 1u].color.a / 255.0f;
+            pr = ((float)stops[count - 1u].color.r / 255.0f) * a1;
+            pg = ((float)stops[count - 1u].color.g / 255.0f) * a1;
+            pb = ((float)stops[count - 1u].color.b / 255.0f) * a1;
+            pa = a1;
+        } else {
+            while (seg + 1u < count - 1u && stops[seg + 1u].offset < t) {
+                ++seg;
+            }
+            {
+                float span = stops[seg + 1u].offset - stops[seg].offset;
+                frac = (span > 1e-6f) ? ((t - stops[seg].offset) / span) : 1.0f;
+                if (frac < 0.0f) frac = 0.0f;
+                if (frac > 1.0f) frac = 1.0f;
+                /* Interpolate in premultiplied sRGB space (CSS Color 4 / RFC-0007). */
+                a0 = (float)stops[seg].color.a / 255.0f;
+                r0 = ((float)stops[seg].color.r / 255.0f) * a0;
+                g0 = ((float)stops[seg].color.g / 255.0f) * a0;
+                b0 = ((float)stops[seg].color.b / 255.0f) * a0;
+
+                a1 = (float)stops[seg + 1u].color.a / 255.0f;
+                r1 = ((float)stops[seg + 1u].color.r / 255.0f) * a1;
+                g1 = ((float)stops[seg + 1u].color.g / 255.0f) * a1;
+                b1 = ((float)stops[seg + 1u].color.b / 255.0f) * a1;
+
+                pr = r0 + (r1 - r0) * frac;
+                pg = g0 + (g1 - g0) * frac;
+                pb = b0 + (b1 - b0) * frac;
+                pa = a0 + (a1 - a0) * frac;
+            }
+        }
+        dst[x * 4u + 0u] = r2d_float_to_u8(pr);
+        dst[x * 4u + 1u] = r2d_float_to_u8(pg);
+        dst[x * 4u + 2u] = r2d_float_to_u8(pb);
+        dst[x * 4u + 3u] = r2d_float_to_u8(pa);
+    }
+}
+
+LnvResult lnv_r2d_grad_acquire_(LnvRender2D *r, const LnvPaint *paint, uint32_t *out_row)
+{
+    uint64_t h = r2d_grad_hash(paint);
+    uint32_t i;
+    uint32_t free_idx = r->grad_capacity;
+    uint32_t evict_idx = r->grad_capacity;
+    uint64_t oldest_seq = UINT64_MAX;
+    uint32_t row;
+
+    for (i = 0u; i < r->grad_capacity; ++i) {
+        LnvR2dGradEntry_ *e = &r->grad_entries[i];
+        if (r2d_grad_equal(e, paint, h)) {
+            if (e->last_pass_seq != r->pass_seq) {
+                e->last_pass_seq = r->pass_seq;
+                r->pass_grad_used++;
+            }
+            *out_row = i;
+            return LNV_OK;
+        }
+        if (!e->occupied) {
+            if (free_idx == r->grad_capacity) free_idx = i;
+        } else if (e->last_pass_seq < r->pass_seq && e->last_pass_seq < oldest_seq) {
+            oldest_seq = e->last_pass_seq;
+            evict_idx = i;
+        }
+    }
+
+    if (free_idx < r->grad_capacity) {
+        row = free_idx;
+    } else if (evict_idx < r->grad_capacity) {
+        row = evict_idx;
+    } else {
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+
+    {
+        LnvR2dGradEntry_ *e = &r->grad_entries[row];
+        e->hash = h;
+        e->last_pass_seq = r->pass_seq;
+        e->spread = paint->spread;
+        e->stop_count = paint->stop_count;
+        memcpy(e->stops, paint->stops, (size_t)paint->stop_count * sizeof(LnvGradientStop));
+        e->occupied = true;
+        r->pass_grad_used++;
+
+        r2d_rasterize_ramp_row(r->ramp_pixels + (size_t)row * LNV_R2D_RAMP_WIDTH * 4u,
+                               paint->stops, paint->stop_count);
+        if (r->grad_dirty_lo >= r->grad_dirty_hi) {
+            r->grad_dirty_lo = row;
+            r->grad_dirty_hi = row + 1u;
+        } else {
+            if (row < r->grad_dirty_lo) r->grad_dirty_lo = row;
+            if (row + 1u > r->grad_dirty_hi) r->grad_dirty_hi = row + 1u;
+        }
+    }
+    *out_row = row;
+    return LNV_OK;
+}
+
+/* ---- Lifecycle ------------------------------------------------------------------------------- */
+
+static void r2d_clear_caches_on_recovery(LnvRender2D *r)
+{
+    uint32_t i;
+    for (i = 0u; i < r->grad_capacity; ++i) {
+        r->grad_entries[i].occupied = false;
+        r->grad_entries[i].last_pass_seq = 0u;
+    }
+    memset(r->ramp_pixels, 0, (size_t)r->grad_capacity * LNV_R2D_RAMP_WIDTH * 4u);
+    r->grad_dirty_lo = 0u;
+    r->grad_dirty_hi = 0u;
+    r->dummy_dirty = true;
+}
+
+LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d)
+{
+    LnvContext *ctx;
+    const LnvAllocator *alloc;
+    LnvGpuCaps caps;
+    LnvRender2DDesc d;
+    LnvRender2D *r;
+    uint32_t page_size, layers_a8, layers_rgba, max_arrays, grad_cap, need_layers;
+    LnvGpuShaderDesc vs_desc, ps_desc;
+    LnvGpuSamplerDesc sd;
+    LnvGpuTextureDesc td;
+    LnvGpuTextureData tdata;
+    LnvGpuBufferDesc bd;
+    uint8_t zero4[4] = {0u, 0u, 0u, 0u};
+    uint8_t *zero_clip = NULL;
+    size_t grad_bytes = 0, ramp_bytes = 0;
+    LnvResult res;
+
+    if (out_render2d != NULL) *out_render2d = NULL;
+    if (device == NULL || out_render2d == NULL) return LNV_ERR_INVALID_ARGUMENT;
+
+    ctx = lnv_gpu_device_context(device);
+    alloc = lnv_context_allocator(ctx);
+
+    if (lnv_gpu_device_is_lost(device)) {
+        return lnv_context_fail(ctx, LNV_ERR_DEVICE_LOST, "lnv_render2d_create: GPU device is lost");
+    }
+
+    memset(&d, 0, sizeof(d));
+    if (desc != NULL) {
+        if (desc->size != (uint32_t)sizeof(LnvRender2DDesc)) {
+            return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_create: desc->size mismatch");
+        }
+        d = *desc;
+    }
+    if (d.flags != 0u) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_create: flags must be 0");
+    }
+
+    lnv_gpu_device_caps(device, &caps);
+
+    page_size = d.atlas_page_size == 0u ? 1024u : d.atlas_page_size;
+    if (!r2d_is_pow2_u32(page_size) || page_size < 256u || page_size > 4096u || page_size > caps.max_texture_2d) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_render2d_create: atlas_page_size must be a power of two in 256..4096");
+    }
+    layers_a8 = d.atlas_layers == 0u ? 4u : d.atlas_layers;
+    layers_rgba = d.atlas_layers == 0u ? 2u : d.atlas_layers;
+    need_layers = layers_a8 > layers_rgba ? layers_a8 : layers_rgba;
+    if (caps.max_texture_array_layers < need_layers) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                "lnv_render2d_create: device max_texture_array_layers (%u) < %u",
+                                (unsigned)caps.max_texture_array_layers, (unsigned)need_layers);
+    }
+    max_arrays = d.atlas_max_arrays == 0u ? 2u : d.atlas_max_arrays;
+    if (max_arrays < 1u || max_arrays > 2u) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_render2d_create: atlas_max_arrays must be 1..2");
+    }
+    grad_cap = d.gradient_cache_size == 0u ? 256u : d.gradient_cache_size;
+    if (grad_cap < 1u || grad_cap > 4096u || grad_cap > caps.max_texture_2d) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_render2d_create: gradient_cache_size must be in 1..4096");
+    }
+
+    if (!lnv_shader_render2d_vs_main(caps.shader_format, &vs_desc) ||
+        !lnv_shader_render2d_ps_main(caps.shader_format, &ps_desc)) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                "lnv_render2d_create: no built-in shaders for device shader format %u",
+                                (unsigned)caps.shader_format);
+    }
+
+    r = (LnvRender2D *)r2d_alloc_zero(alloc, sizeof(LnvRender2D), LNV_R2D_ALIGNOF(LnvRender2D));
+    if (r == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    lnv_context_object_created(ctx);
+
+    r->device = device;
+    r->ctx = ctx;
+    r->alloc = alloc;
+    r->caps = caps;
+    r->device_gen = lnv_gpu_device_generation(device);
+    r->atlas_page_size = page_size;
+    r->atlas_layers_a8 = layers_a8;
+    r->atlas_layers_rgba = layers_rgba;
+    r->atlas_max_arrays = max_arrays;
+    r->grad_capacity = grad_cap;
+    lnv_arena_init(&r->frame_arena, alloc, 65536u, 0u);
+
+    if (lnv_mul_overflow_size((size_t)grad_cap, sizeof(LnvR2dGradEntry_), &grad_bytes) ||
+        lnv_mul_overflow_size((size_t)grad_cap, (size_t)(LNV_R2D_RAMP_WIDTH * 4u), &ramp_bytes)) {
+        lnv_render2d_destroy(r);
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    r->grad_entries = (LnvR2dGradEntry_ *)r2d_alloc_zero(alloc, grad_bytes, LNV_R2D_ALIGNOF(LnvR2dGradEntry_));
+    r->ramp_pixels = (uint8_t *)r2d_alloc_zero(alloc, ramp_bytes, 16u);
+    if (r->grad_entries == NULL || r->ramp_pixels == NULL) {
+        lnv_render2d_destroy(r);
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+
+    res = lnv_gpu_shader_create(device, &vs_desc, &r->vs);
+    if (res != LNV_OK) { lnv_render2d_destroy(r); return res; }
+    res = lnv_gpu_shader_create(device, &ps_desc, &r->ps);
+    if (res != LNV_OK) { lnv_render2d_destroy(r); return res; }
+
+    memset(&sd, 0, sizeof(sd));
+    sd.size = (uint32_t)sizeof(sd);
+    sd.min_filter = LNV_GPU_FILTER_LINEAR;
+    sd.mag_filter = LNV_GPU_FILTER_LINEAR;
+    sd.mip_filter = LNV_GPU_FILTER_NEAREST;
+    sd.address_u = LNV_GPU_ADDRESS_CLAMP_TO_EDGE;
+    sd.address_v = LNV_GPU_ADDRESS_CLAMP_TO_EDGE;
+    sd.address_w = LNV_GPU_ADDRESS_CLAMP_TO_EDGE;
+    sd.debug_name = "render2d.smp_linear";
+    res = lnv_gpu_sampler_create(device, &sd, &r->smp_linear);
+    if (res != LNV_OK) { lnv_render2d_destroy(r); return res; }
+
+    sd.min_filter = LNV_GPU_FILTER_NEAREST;
+    sd.mag_filter = LNV_GPU_FILTER_NEAREST;
+    sd.debug_name = "render2d.smp_nearest";
+    res = lnv_gpu_sampler_create(device, &sd, &r->smp_nearest);
+    if (res != LNV_OK) { lnv_render2d_destroy(r); return res; }
+
+    /* Gradient ramp cache texture (256 x grad_cap RGBA8_UNORM). */
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = LNV_R2D_RAMP_WIDTH;
+    td.height = grad_cap;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+    td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    td.array_layers = 1u;
+    td.debug_name = "render2d.ramp";
+    tdata.data = r->ramp_pixels;
+    tdata.row_pitch = LNV_R2D_RAMP_WIDTH * 4u;
+    res = lnv_gpu_texture_create(device, &td, &tdata, &r->ramp_tex);
+    if (res != LNV_OK) { lnv_render2d_destroy(r); return res; }
+
+    /* Dummy 1x1x1 A8 and RGBA8 texture arrays + 1x1 2D texture for unbound slots. */
+    td.format = LNV_GPU_FORMAT_R8_UNORM;
+    td.width = 1u;
+    td.height = 1u;
+    td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY;
+    td.array_layers = 1u;
+    td.debug_name = "render2d.dummy_a8_arr";
+    tdata.data = zero4;
+    tdata.row_pitch = 1u;
+    res = lnv_gpu_texture_create(device, &td, &tdata, &r->dummy_a8_arr);
+    if (res != LNV_OK) { lnv_render2d_destroy(r); return res; }
+
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.debug_name = "render2d.dummy_rgba_arr";
+    tdata.row_pitch = 4u;
+    res = lnv_gpu_texture_create(device, &td, &tdata, &r->dummy_rgba_arr);
+    if (res != LNV_OK) { lnv_render2d_destroy(r); return res; }
+
+    td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    td.debug_name = "render2d.dummy_rgba_2d";
+    res = lnv_gpu_texture_create(device, &td, &tdata, &r->dummy_rgba_2d);
+    if (res != LNV_OK) { lnv_render2d_destroy(r); return res; }
+
+    /* Persistent zeroed ClipTable uniform buffer for clip-free passes. */
+    zero_clip = (uint8_t *)r2d_alloc_zero(alloc, LNV_R2D_CLIP_BUF_BYTES, 16u);
+    if (zero_clip == NULL) {
+        lnv_render2d_destroy(r);
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = LNV_R2D_CLIP_BUF_BYTES;
+    bd.usage = LNV_GPU_BUFFER_UNIFORM | LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_GPU;
+    bd.debug_name = "render2d.empty_clips";
+    res = lnv_gpu_buffer_create(device, &bd, zero_clip, &r->empty_clip_buf);
+    lnv_free(alloc, zero_clip, LNV_R2D_CLIP_BUF_BYTES, 16u);
+    if (res != LNV_OK) { lnv_render2d_destroy(r); return res; }
+
+    *out_render2d = r;
+    return LNV_OK;
+}
+
+void lnv_render2d_destroy(LnvRender2D *r)
+{
+    uint32_t fi, bi;
+    const LnvAllocator *alloc;
+    if (r == NULL) return;
+    alloc = r->alloc;
+
+    for (fi = 0u; fi < LNV_R2D_TARGET_FMT_COUNT; ++fi) {
+        for (bi = 0u; bi < LNV_R2D_BLEND_COUNT; ++bi) {
+            if (r->pipelines[fi][bi].id != 0u) {
+                lnv_gpu_pipeline_destroy(r->device, r->pipelines[fi][bi]);
+            }
+        }
+    }
+    if (r->empty_clip_buf.id != 0u) lnv_gpu_buffer_destroy(r->device, r->empty_clip_buf);
+    if (r->dummy_rgba_2d.id != 0u) lnv_gpu_texture_destroy(r->device, r->dummy_rgba_2d);
+    if (r->dummy_rgba_arr.id != 0u) lnv_gpu_texture_destroy(r->device, r->dummy_rgba_arr);
+    if (r->dummy_a8_arr.id != 0u) lnv_gpu_texture_destroy(r->device, r->dummy_a8_arr);
+    if (r->ramp_tex.id != 0u) lnv_gpu_texture_destroy(r->device, r->ramp_tex);
+    if (r->smp_nearest.id != 0u) lnv_gpu_sampler_destroy(r->device, r->smp_nearest);
+    if (r->smp_linear.id != 0u) lnv_gpu_sampler_destroy(r->device, r->smp_linear);
+    if (r->ps.id != 0u) lnv_gpu_shader_destroy(r->device, r->ps);
+    if (r->vs.id != 0u) lnv_gpu_shader_destroy(r->device, r->vs);
+
+    if (r->clips != NULL) {
+        lnv_free(alloc, r->clips, (size_t)r->clip_capacity * sizeof(LnvR2dClipEntry_), LNV_R2D_ALIGNOF(LnvR2dClipEntry_));
+    }
+    if (r->items != NULL) {
+        lnv_free(alloc, r->items, (size_t)r->item_capacity * sizeof(LnvR2dDrawItem_), LNV_R2D_ALIGNOF(LnvR2dDrawItem_));
+    }
+    if (r->ramp_pixels != NULL) {
+        lnv_free(alloc, r->ramp_pixels, (size_t)r->grad_capacity * LNV_R2D_RAMP_WIDTH * 4u, 16u);
+    }
+    if (r->grad_entries != NULL) {
+        lnv_free(alloc, r->grad_entries, (size_t)r->grad_capacity * sizeof(LnvR2dGradEntry_), LNV_R2D_ALIGNOF(LnvR2dGradEntry_));
+    }
+    lnv_arena_destroy(&r->frame_arena);
+    lnv_context_object_destroyed(r->ctx);
+    lnv_free(alloc, r, sizeof(LnvRender2D), LNV_R2D_ALIGNOF(LnvRender2D));
+}
+
+/* ---- Begin / End ----------------------------------------------------------------------------- */
+
+LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, LnvCanvas **out_canvas)
+{
+    LnvGpuTextureDesc td;
+    LnvGpuTransient probe;
+    float scale;
+    uint64_t gen;
+    LnvResult res;
+
+    if (out_canvas != NULL) *out_canvas = NULL;
+    if (r == NULL || target == NULL || out_canvas == NULL) {
+        return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_begin: NULL argument");
+    }
+    if (target->size != (uint32_t)sizeof(LnvRender2DTarget)) {
+        return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_begin: target->size mismatch");
+    }
+    if (r->canvas_open) {
+        return lnv_r2d_fail_(r, LNV_ERR_PRECONDITION, "lnv_render2d_begin: a canvas is already open");
+    }
+    if (target->load != LNV_GPU_LOAD_CLEAR && target->load != LNV_GPU_LOAD_LOAD &&
+        target->load != LNV_GPU_LOAD_DONT_CARE) {
+        return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_begin: invalid load op %u",
+                             (unsigned)target->load);
+    }
+    scale = target->content_scale == 0.0f ? 1.0f : target->content_scale;
+    if (!isfinite(scale) || scale <= 0.0f) {
+        return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_begin: content_scale must be finite and > 0");
+    }
+
+    /* Validate open GPU frame, owner thread, and device-lost status through public RHI. */
+    res = lnv_gpu_frame_alloc(r->device, 16u, 16u, &probe);
+    if (res != LNV_OK) return res;
+
+    res = lnv_gpu_texture_desc(r->device, target->texture, &td);
+    if (res != LNV_OK) return res;
+    if (td.dimension != LNV_GPU_TEXTURE_DIMENSION_2D || (td.usage & LNV_GPU_TEXTURE_RENDER_TARGET) == 0u ||
+        r2d_target_format_index(td.format) < 0) {
+        return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT,
+                             "lnv_render2d_begin: target texture must be 2D RENDER_TARGET in RGBA8/BGRA8/RGBA16F");
+    }
+
+    /* Detect device loss recovery via generation change (RFC-0001, RFC-0007). */
+    gen = lnv_gpu_device_generation(r->device);
+    if (gen != r->device_gen) {
+        r->device_gen = gen;
+        r2d_clear_caches_on_recovery(r);
+    }
+
+    lnv_arena_reset(&r->frame_arena);
+    r->item_count = 0u;
+    r->clip_count = 0u;
+    r->pass_seq++;
+    r->pass_grad_used = 0u;
+
+    memset(&r->canvas, 0, sizeof(r->canvas));
+    r->canvas.r2d = r;
+    r->canvas.target_tex = target->texture;
+    r->canvas.target_format = td.format;
+    r->canvas.target_w = td.width;
+    r->canvas.target_h = td.height;
+    r->canvas.load = target->load;
+    r->canvas.clear_color = target->clear_color;
+    r->canvas.content_scale = scale;
+    r->canvas.time_ns = target->time_ns;
+    r->canvas.error = LNV_OK;
+    r->canvas.transform = lnv_mat3_identity();
+    r->canvas.scissor[0] = 0u;
+    r->canvas.scissor[1] = 0u;
+    r->canvas.scissor[2] = td.width;
+    r->canvas.scissor[3] = td.height;
+    r->canvas.scissor_empty = (td.width == 0u || td.height == 0u);
+    r->canvas.opacity = 1.0f;
+    r->canvas.blend = LNV_CANVAS_BLEND_NORMAL;
+    r->canvas.snapping = true;
+
+    r->canvas_open = true;
+    *out_canvas = &r->canvas;
+    return LNV_OK;
+}
+
+static LnvResult r2d_reinit_dummies_after_recovery(LnvRender2D *r)
+{
+    uint8_t zero4[4] = {0u, 0u, 0u, 0u};
+    LnvGpuTextureRegion reg;
+    LnvResult res;
+    memset(&reg, 0, sizeof(reg));
+    reg.width = 1u;
+    reg.height = 1u;
+    res = lnv_gpu_texture_update(r->device, r->dummy_a8_arr, &reg, zero4, 1u);
+    if (res != LNV_OK) return res;
+    res = lnv_gpu_texture_update(r->device, r->dummy_rgba_arr, &reg, zero4, 4u);
+    if (res != LNV_OK) return res;
+    res = lnv_gpu_texture_update(r->device, r->dummy_rgba_2d, &reg, zero4, 4u);
+    if (res != LNV_OK) return res;
+    r->dummy_dirty = false;
+    return LNV_OK;
+}
+
+LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffer *cmd)
+{
+    LnvCanvas *c;
+    bool own_cmd = false;
+    LnvGpuCommandBuffer *use_cmd = cmd;
+    LnvGpuPipeline used_pipes[LNV_R2D_BLEND_COUNT];
+    bool blend_used[LNV_R2D_BLEND_COUNT];
+    uint32_t i;
+    LnvGpuTransient inst_tr;
+    LnvGpuTransient *clip_trs = NULL;
+    uint32_t clip_chunk_count = 0u;
+    LnvRender2DStats stats;
+    LnvResult res = LNV_OK;
+
+    if (r == NULL || canvas == NULL || !r->canvas_open || canvas != &r->canvas) {
+        return lnv_r2d_fail_(r, LNV_ERR_PRECONDITION, "lnv_render2d_end: canvas is not this Render2D's open canvas");
+    }
+    c = &r->canvas;
+    r->canvas_open = false;
+
+    if (c->error != LNV_OK) {
+        return c->error;
+    }
+    if (c->stack_depth != 0u) {
+        return lnv_r2d_fail_(r, LNV_ERR_PRECONDITION,
+                             "lnv_render2d_end: %u state push(es) left on stack", (unsigned)c->stack_depth);
+    }
+
+    memset(&stats, 0, sizeof(stats));
+    stats.instances = r->item_count;
+    stats.gradients = r->pass_grad_used;
+
+    if (r->dummy_dirty) {
+        res = r2d_reinit_dummies_after_recovery(r);
+        if (res != LNV_OK) return res;
+    }
+
+    /* Upload dirty gradient ramp rows once before recording the render pass. */
+    if (r->grad_dirty_lo < r->grad_dirty_hi) {
+        LnvGpuTextureRegion reg;
+        uint32_t rows = r->grad_dirty_hi - r->grad_dirty_lo;
+        uint32_t pitch = LNV_R2D_RAMP_WIDTH * 4u;
+        memset(&reg, 0, sizeof(reg));
+        reg.y = r->grad_dirty_lo;
+        reg.width = LNV_R2D_RAMP_WIDTH;
+        reg.height = rows;
+        res = lnv_gpu_texture_update(r->device, r->ramp_tex, &reg,
+                                     r->ramp_pixels + (size_t)r->grad_dirty_lo * pitch, pitch);
+        if (res != LNV_OK) return res;
+        stats.upload_bytes += (uint64_t)rows * pitch;
+        r->grad_dirty_lo = 0u;
+        r->grad_dirty_hi = 0u;
+    }
+
+    /* Lazily create any pipelines needed for this pass BEFORE opening a render pass. */
+    memset(blend_used, 0, sizeof(blend_used));
+    memset(used_pipes, 0, sizeof(used_pipes));
+    for (i = 0u; i < r->item_count; ++i) {
+        uint32_t b = r->items[i].blend;
+        if (b < LNV_R2D_BLEND_COUNT) blend_used[b] = true;
+    }
+    for (i = 0u; i < LNV_R2D_BLEND_COUNT; ++i) {
+        if (blend_used[i]) {
+            res = r2d_get_pipeline(r, c->target_format, (LnvCanvasBlend)i, &used_pipes[i]);
+            if (res != LNV_OK) return res;
+        }
+    }
+
+    /* Allocate and fill per-frame instance upload buffer. */
+    memset(&inst_tr, 0, sizeof(inst_tr));
+    if (r->item_count > 0u) {
+        uint64_t inst_bytes = (uint64_t)r->item_count * (uint64_t)sizeof(LnvR2dInstance_);
+        LnvR2dInstance_ *dst;
+        res = lnv_gpu_frame_alloc(r->device, inst_bytes, 16u, &inst_tr);
+        if (res != LNV_OK) return res;
+        dst = (LnvR2dInstance_ *)inst_tr.data;
+        for (i = 0u; i < r->item_count; ++i) {
+            dst[i] = r->items[i].inst;
+        }
+        stats.upload_bytes += inst_bytes;
+    }
+
+    /* Allocate and fill per-frame ClipTable chunks only when analytical clips were used. */
+    if (r->clip_count > 0u) {
+        uint32_t ch;
+        clip_chunk_count = (r->clip_count + LNV_R2D_CLIPS_PER_CHUNK - 1u) / LNV_R2D_CLIPS_PER_CHUNK;
+        clip_trs = (LnvGpuTransient *)lnv_arena_alloc(&r->frame_arena,
+                                                      (size_t)clip_chunk_count * sizeof(LnvGpuTransient),
+                                                      LNV_R2D_ALIGNOF(LnvGpuTransient));
+        if (clip_trs == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        for (ch = 0u; ch < clip_chunk_count; ++ch) {
+            uint32_t first = ch * LNV_R2D_CLIPS_PER_CHUNK;
+            uint32_t count = r->clip_count - first;
+            LnvR2dClipEntry_ *dst_clips;
+            if (count > LNV_R2D_CLIPS_PER_CHUNK) count = LNV_R2D_CLIPS_PER_CHUNK;
+            res = lnv_gpu_frame_alloc(r->device, LNV_R2D_CLIP_BUF_BYTES,
+                                      r->caps.uniform_offset_alignment, &clip_trs[ch]);
+            if (res != LNV_OK) return res;
+            dst_clips = (LnvR2dClipEntry_ *)clip_trs[ch].data;
+            memset(dst_clips, 0, sizeof(LnvR2dClipEntry_)); /* index 0 unused */
+            memcpy(dst_clips + 1, r->clips + first, (size_t)count * sizeof(LnvR2dClipEntry_));
+            if (count < LNV_R2D_CLIPS_PER_CHUNK) {
+                memset(dst_clips + 1 + count, 0,
+                       (size_t)(LNV_R2D_CLIPS_PER_CHUNK - count) * sizeof(LnvR2dClipEntry_));
+            }
+            stats.upload_bytes += LNV_R2D_CLIP_BUF_BYTES;
+        }
+    }
+
+    if (use_cmd == NULL) {
+        res = lnv_gpu_acquire_command_buffer(r->device, &use_cmd);
+        if (res != LNV_OK) return res;
+        own_cmd = true;
+    }
+
+    /* Record render pass. */
+    {
+        LnvGpuColorAttachment att;
+        LnvGpuRenderPassDesc rp;
+        float ca = (float)c->clear_color.a / 255.0f;
+        float cr = (float)c->clear_color.r / 255.0f;
+        float cg = (float)c->clear_color.g / 255.0f;
+        float cb = (float)c->clear_color.b / 255.0f;
+        if (r2d_target_is_linear(c->target_format)) {
+            cr = lnv_srgb_to_linear(cr);
+            cg = lnv_srgb_to_linear(cg);
+            cb = lnv_srgb_to_linear(cb);
+        }
+        memset(&att, 0, sizeof(att));
+        att.texture = c->target_tex;
+        att.load = c->load;
+        att.store = LNV_GPU_STORE_STORE;
+        att.clear[0] = cr * ca;
+        att.clear[1] = cg * ca;
+        att.clear[2] = cb * ca;
+        att.clear[3] = ca;
+        rp.color = &att;
+        rp.color_count = 1u;
+
+        lnv_gpu_cmd_begin_render_pass(use_cmd, &rp);
+        lnv_gpu_cmd_set_viewport(use_cmd, 0.0f, 0.0f, (float)c->target_w, (float)c->target_h, 0.0f, 1.0f);
+
+        if (r->item_count > 0u) {
+            LnvR2dFrameParams_ fp;
+            uint32_t cur_blend = UINT32_MAX;
+            uint32_t cur_clip_chunk = UINT32_MAX;
+            uint64_t cur_extra_tex = UINT64_MAX;
+            uint32_t cur_scissor[4] = {0u, 0u, c->target_w, c->target_h};
+            LnvGpuTransient fp_tr;
+
+            fp.viewport_inv[0] = 2.0f / (float)c->target_w;
+            fp.viewport_inv[1] = -2.0f / (float)c->target_h;
+            fp.viewport_inv[2] = (float)c->target_w;
+            fp.viewport_inv[3] = (float)c->target_h;
+            fp.target_info[0] = c->content_scale;
+            fp.target_info[1] = r2d_target_is_linear(c->target_format) ? 1.0f : 0.0f;
+            fp.target_info[2] = 1.0f / (float)r->grad_capacity;
+            fp.target_info[3] = 0.0f;
+
+            res = lnv_gpu_frame_alloc(r->device, sizeof(fp), r->caps.uniform_offset_alignment, &fp_tr);
+            if (res != LNV_OK) {
+                lnv_gpu_cmd_end_render_pass(use_cmd);
+                if (own_cmd) (void)lnv_gpu_submit(r->device, use_cmd);
+                return res;
+            }
+            memcpy(fp_tr.data, &fp, sizeof(fp));
+            stats.upload_bytes += sizeof(fp);
+
+            lnv_gpu_cmd_set_vertex_buffer(use_cmd, 0u, inst_tr.buffer, inst_tr.offset);
+
+            i = 0u;
+            while (i < r->item_count) {
+                const LnvR2dDrawItem_ *head = &r->items[i];
+                uint32_t j = i + 1u;
+                while (j < r->item_count) {
+                    const LnvR2dDrawItem_ *nx = &r->items[j];
+                    if (nx->blend != head->blend ||
+                        nx->clip_chunk != head->clip_chunk ||
+                        nx->extra_tex_id != head->extra_tex_id ||
+                        nx->scissor[0] != head->scissor[0] ||
+                        nx->scissor[1] != head->scissor[1] ||
+                        nx->scissor[2] != head->scissor[2] ||
+                        nx->scissor[3] != head->scissor[3]) {
+                        break;
+                    }
+                    ++j;
+                }
+
+                if (head->blend != cur_blend) {
+                    cur_blend = head->blend;
+                    lnv_gpu_cmd_set_pipeline(use_cmd, used_pipes[cur_blend]);
+                }
+                if (head->clip_chunk != cur_clip_chunk) {
+                    LnvGpuBindGroupEntry g0[2];
+                    LnvGpuBindGroupDesc g0d;
+                    cur_clip_chunk = head->clip_chunk;
+                    memset(g0, 0, sizeof(g0));
+                    g0[0].binding = 0u;
+                    g0[0].buffer = fp_tr.buffer;
+                    g0[0].offset = fp_tr.offset;
+                    g0[0].range = sizeof(fp);
+
+                    g0[1].binding = 1u;
+                    if (clip_chunk_count > 0u && cur_clip_chunk < clip_chunk_count) {
+                        g0[1].buffer = clip_trs[cur_clip_chunk].buffer;
+                        g0[1].offset = clip_trs[cur_clip_chunk].offset;
+                        g0[1].range = LNV_R2D_CLIP_BUF_BYTES;
+                    } else {
+                        g0[1].buffer = r->empty_clip_buf;
+                        g0[1].offset = 0u;
+                        g0[1].range = LNV_R2D_CLIP_BUF_BYTES;
+                    }
+                    g0d.entries = g0;
+                    g0d.entry_count = 2u;
+                    lnv_gpu_cmd_set_bind_group(use_cmd, 0u, &g0d);
+                }
+                if (head->extra_tex_id != cur_extra_tex) {
+                    LnvGpuBindGroupEntry g1[8];
+                    LnvGpuBindGroupDesc g1d;
+                    LnvGpuTexture extra;
+                    cur_extra_tex = head->extra_tex_id;
+                    extra.id = cur_extra_tex != 0u ? cur_extra_tex : r->dummy_rgba_2d.id;
+                    memset(g1, 0, sizeof(g1));
+                    g1[0].binding = 0u; g1[0].texture = r->ramp_tex;
+                    g1[1].binding = 1u; g1[1].texture = r->dummy_a8_arr;
+                    g1[2].binding = 2u; g1[2].texture = r->dummy_a8_arr;
+                    g1[3].binding = 3u; g1[3].texture = r->dummy_rgba_arr;
+                    g1[4].binding = 4u; g1[4].texture = r->dummy_rgba_arr;
+                    g1[5].binding = 5u; g1[5].texture = extra;
+                    g1[6].binding = 6u; g1[6].sampler = r->smp_linear;
+                    g1[7].binding = 7u; g1[7].sampler = r->smp_nearest;
+                    g1d.entries = g1;
+                    g1d.entry_count = 8u;
+                    lnv_gpu_cmd_set_bind_group(use_cmd, 1u, &g1d);
+                    stats.texture_binds++;
+                }
+                if (head->scissor[0] != cur_scissor[0] || head->scissor[1] != cur_scissor[1] ||
+                    head->scissor[2] != cur_scissor[2] || head->scissor[3] != cur_scissor[3]) {
+                    cur_scissor[0] = head->scissor[0];
+                    cur_scissor[1] = head->scissor[1];
+                    cur_scissor[2] = head->scissor[2];
+                    cur_scissor[3] = head->scissor[3];
+                    lnv_gpu_cmd_set_scissor(use_cmd, cur_scissor[0], cur_scissor[1], cur_scissor[2], cur_scissor[3]);
+                }
+
+                lnv_gpu_cmd_draw(use_cmd, 4u, j - i, 0u, i);
+                stats.batches++;
+                i = j;
+            }
+        }
+
+        lnv_gpu_cmd_end_render_pass(use_cmd);
+    }
+
+    if (own_cmd) {
+        res = lnv_gpu_submit(r->device, use_cmd);
+        if (res != LNV_OK) return res;
+    } else {
+        res = lnv_gpu_cmd_error(use_cmd);
+        if (res != LNV_OK) return res;
+    }
+
+    r->last_stats = stats;
+    return LNV_OK;
+}
+
+/* ---- Queries & stats ------------------------------------------------------------------------- */
+
+LnvVec2 lnv_canvas_size(const LnvCanvas *c)
+{
+    if (c == NULL || c->content_scale <= 0.0f) return lnv_vec2(0.0f, 0.0f);
+    return lnv_vec2((float)c->target_w / c->content_scale, (float)c->target_h / c->content_scale);
+}
+
+float lnv_canvas_content_scale(const LnvCanvas *c)
+{
+    return c != NULL ? c->content_scale : 0.0f;
+}
+
+LnvResult lnv_canvas_error(const LnvCanvas *c)
+{
+    return c != NULL ? c->error : LNV_ERR_INVALID_ARGUMENT;
+}
+
+void lnv_render2d_stats(const LnvRender2D *r, LnvRender2DStats *out_stats)
+{
+    if (out_stats == NULL) return;
+    if (r == NULL) {
+        memset(out_stats, 0, sizeof(*out_stats));
+        return;
+    }
+    *out_stats = r->last_stats;
+}

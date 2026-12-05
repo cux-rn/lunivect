@@ -1,0 +1,1187 @@
+/*
+ * Lunivect Render2D - canvas state stack, validation, pixel snapping and SDF primitive emitters.
+ * SPDX-License-Identifier: MIT
+ */
+#include "render2d_internal.h"
+
+/* ---- Validation helpers ---------------------------------------------------------------------- */
+
+static bool r2d_usable(LnvCanvas *c)
+{
+    return c != NULL && c->r2d != NULL && c->r2d->canvas_open && c == &c->r2d->canvas && c->error == LNV_OK;
+}
+
+static bool r2d_finite_f(float v)
+{
+    return isfinite(v) != 0;
+}
+
+static bool r2d_finite_vec2(LnvVec2 v)
+{
+    return r2d_finite_f(v.x) && r2d_finite_f(v.y);
+}
+
+static bool r2d_finite_rect(LnvRect r)
+{
+    return r2d_finite_f(r.x) && r2d_finite_f(r.y) && r2d_finite_f(r.w) && r2d_finite_f(r.h);
+}
+
+static bool r2d_finite_radii(LnvCornerRadii r)
+{
+    return r2d_finite_f(r.top_left) && r2d_finite_f(r.top_right) &&
+           r2d_finite_f(r.bottom_right) && r2d_finite_f(r.bottom_left);
+}
+
+static bool r2d_validate_paint(LnvCanvas *c, const LnvPaint *paint, const char *fn)
+{
+    uint32_t i;
+    if (paint == NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: paint is NULL", fn);
+        return false;
+    }
+    if (paint->kind > LNV_PAINT_CONIC_GRADIENT) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: unknown paint kind %u", fn, (unsigned)paint->kind);
+        return false;
+    }
+    if (paint->kind == LNV_PAINT_SOLID) {
+        return true;
+    }
+    if (paint->stops == NULL || paint->stop_count < 2u || paint->stop_count > LNV_CANVAS_MAX_GRADIENT_STOPS) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT,
+                             "%s: gradient needs 2..%u stops", fn, (unsigned)LNV_CANVAS_MAX_GRADIENT_STOPS);
+        return false;
+    }
+    if (paint->spread > LNV_GRADIENT_REFLECT) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: unknown gradient spread %u", fn,
+                             (unsigned)paint->spread);
+        return false;
+    }
+    for (i = 0u; i < paint->stop_count; ++i) {
+        float off = paint->stops[i].offset;
+        if (!r2d_finite_f(off) || off < 0.0f || off > 1.0f) {
+            lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: gradient stop %u offset out of [0,1]", fn,
+                                 (unsigned)i);
+            return false;
+        }
+        if (i > 0u && off < paint->stops[i - 1u].offset) {
+            lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: gradient stop offsets must be ascending", fn);
+            return false;
+        }
+    }
+    if (paint->kind == LNV_PAINT_LINEAR_GRADIENT) {
+        if (!r2d_finite_vec2(paint->p0) || !r2d_finite_vec2(paint->p1)) {
+            lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: linear gradient endpoints must be finite", fn);
+            return false;
+        }
+    } else if (paint->kind == LNV_PAINT_RADIAL_GRADIENT) {
+        if (!r2d_finite_vec2(paint->p0) || !r2d_finite_f(paint->radius) || paint->radius <= 0.0f) {
+            lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: radial gradient needs finite center and radius > 0",
+                                 fn);
+            return false;
+        }
+    } else if (paint->kind == LNV_PAINT_CONIC_GRADIENT) {
+        if (!r2d_finite_vec2(paint->p0) || !r2d_finite_f(paint->angle)) {
+            lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: conic gradient needs finite center and angle", fn);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool r2d_validate_stroke(LnvCanvas *c, const LnvStroke *stroke, const char *fn)
+{
+    if (stroke == NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: stroke is NULL", fn);
+        return false;
+    }
+    if (!r2d_finite_f(stroke->width) || stroke->width <= 0.0f) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: stroke width must be finite and > 0", fn);
+        return false;
+    }
+    if (stroke->align > LNV_STROKE_OUTSIDE || stroke->cap > LNV_STROKE_CAP_SQUARE ||
+        stroke->join > LNV_STROKE_JOIN_BEVEL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: invalid stroke enum", fn);
+        return false;
+    }
+    if (!r2d_finite_f(stroke->miter_limit) || stroke->miter_limit < 0.0f) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: stroke miter_limit must be finite and >= 0", fn);
+        return false;
+    }
+    return true;
+}
+
+/* ---- Transform & geometry math --------------------------------------------------------------- */
+
+static bool r2d_is_axis_aligned_positive(const LnvMat3 *m)
+{
+    return fabsf(m->m[1]) < 1e-6f && fabsf(m->m[3]) < 1e-6f && m->m[0] > 0.0f && m->m[4] > 0.0f;
+}
+
+static bool r2d_is_axis_aligned_any(const LnvMat3 *m)
+{
+    return fabsf(m->m[1]) < 1e-6f && fabsf(m->m[3]) < 1e-6f && fabsf(m->m[0]) > 1e-7f && fabsf(m->m[4]) > 1e-7f;
+}
+
+static LnvMat3 r2d_phys_transform(const LnvCanvas *c)
+{
+    LnvMat3 m = c->transform;
+    float s = c->content_scale;
+    m.m[0] *= s; m.m[1] *= s;
+    m.m[3] *= s; m.m[4] *= s;
+    m.m[6] *= s; m.m[7] *= s;
+    return m;
+}
+
+static LnvCornerRadii r2d_clamp_radii(LnvCornerRadii r, float w, float h)
+{
+    float f = 1.0f;
+    if (r.top_left < 0.0f) r.top_left = 0.0f;
+    if (r.top_right < 0.0f) r.top_right = 0.0f;
+    if (r.bottom_right < 0.0f) r.bottom_right = 0.0f;
+    if (r.bottom_left < 0.0f) r.bottom_left = 0.0f;
+    if (w <= 0.0f || h <= 0.0f) {
+        return lnv_corner_radii(0.0f);
+    }
+    if (r.top_left + r.top_right > w) {
+        float s = w / (r.top_left + r.top_right);
+        if (s < f) f = s;
+    }
+    if (r.bottom_left + r.bottom_right > w) {
+        float s = w / (r.bottom_left + r.bottom_right);
+        if (s < f) f = s;
+    }
+    if (r.top_left + r.bottom_left > h) {
+        float s = h / (r.top_left + r.bottom_left);
+        if (s < f) f = s;
+    }
+    if (r.top_right + r.bottom_right > h) {
+        float s = h / (r.top_right + r.bottom_right);
+        if (s < f) f = s;
+    }
+    if (f < 1.0f) {
+        r.top_left *= f;
+        r.top_right *= f;
+        r.bottom_right *= f;
+        r.bottom_left *= f;
+    }
+    return r;
+}
+
+static void r2d_aa_margin(const float xform_m[4], float pad_px, float *out_mx, float *out_my)
+{
+    float det = fabsf(xform_m[0] * xform_m[3] - xform_m[1] * xform_m[2]);
+    if (det > 1e-10f) {
+        float inv_x = sqrtf(xform_m[3] * xform_m[3] + xform_m[2] * xform_m[2]) / det;
+        float inv_y = sqrtf(xform_m[0] * xform_m[0] + xform_m[1] * xform_m[1]) / det;
+        *out_mx = pad_px * inv_x;
+        *out_my = pad_px * inv_y;
+    } else {
+        *out_mx = pad_px;
+        *out_my = pad_px;
+    }
+}
+
+static void r2d_premul_color(LnvColor8 col, float opacity, float out[4])
+{
+    float a = ((float)col.a / 255.0f) * opacity;
+    out[0] = ((float)col.r / 255.0f) * a;
+    out[1] = ((float)col.g / 255.0f) * a;
+    out[2] = ((float)col.b / 255.0f) * a;
+    out[3] = a;
+}
+
+/* Fill paint0/paint1/meta[1] for a paint whose coordinates are in DIP (`paint->p0/p1`).
+ * `local_from_dip` maps DIP coordinates into the instance's local coordinate space. */
+static bool r2d_fill_paint(LnvCanvas *c, const LnvPaint *paint, const LnvMat3 *local_from_dip,
+                           float extra_conic_rot, LnvR2dInstance_ *inst)
+{
+    if (paint->kind == LNV_PAINT_SOLID) {
+        r2d_premul_color(paint->color, c->opacity, inst->paint0);
+        inst->paint1[0] = 0.0f;
+        inst->paint1[1] = 1.0f;
+        inst->meta[1] = 0.0f;
+        return true;
+    }
+
+    {
+        uint32_t row = 0u;
+        LnvResult res = lnv_r2d_grad_acquire_(c->r2d, paint, &row);
+        if (res != LNV_OK) {
+            lnv_r2d_canvas_fail_(c, res, "render2d: gradient cache full (%u rows)",
+                                 (unsigned)c->r2d->grad_capacity);
+            return false;
+        }
+        inst->paint1[0] = ((float)row + 0.5f) / (float)c->r2d->grad_capacity;
+        inst->paint1[1] = c->opacity;
+        inst->meta[1] = (float)(paint->kind | (paint->spread << 2));
+
+        if (paint->kind == LNV_PAINT_LINEAR_GRADIENT) {
+            LnvVec2 p0 = lnv_mat3_transform_point(*local_from_dip, paint->p0);
+            LnvVec2 p1 = lnv_mat3_transform_point(*local_from_dip, paint->p1);
+            float dx = p1.x - p0.x;
+            float dy = p1.y - p0.y;
+            float len2 = dx * dx + dy * dy;
+            if (len2 > 1e-12f) {
+                inst->paint0[0] = p0.x;
+                inst->paint0[1] = p0.y;
+                inst->paint0[2] = dx / len2;
+                inst->paint0[3] = dy / len2;
+            } else {
+                /* Degenerate zero-length linear gradient: fill with last stop color. */
+                r2d_premul_color(paint->stops[paint->stop_count - 1u].color, c->opacity, inst->paint0);
+                inst->paint1[0] = 0.0f;
+                inst->paint1[1] = 1.0f;
+                inst->meta[1] = 0.0f;
+            }
+        } else if (paint->kind == LNV_PAINT_RADIAL_GRADIENT) {
+            LnvVec2 ctr = lnv_mat3_transform_point(*local_from_dip, paint->p0);
+            /* Scale radius along local_from_dip (uniform for snapped/similarity; average for general). */
+            float sx = sqrtf(local_from_dip->m[0] * local_from_dip->m[0] +
+                             local_from_dip->m[1] * local_from_dip->m[1]);
+            float r_local = paint->radius * sx;
+            inst->paint0[0] = ctr.x;
+            inst->paint0[1] = ctr.y;
+            inst->paint0[2] = (r_local > 1e-6f) ? (1.0f / r_local) : 0.0f;
+            inst->paint0[3] = 0.0f;
+        } else {
+            LnvVec2 ctr = lnv_mat3_transform_point(*local_from_dip, paint->p0);
+            inst->paint0[0] = ctr.x;
+            inst->paint0[1] = ctr.y;
+            inst->paint0[2] = paint->angle - extra_conic_rot;
+            inst->paint0[3] = 0.0f;
+        }
+    }
+    return true;
+}
+
+static void r2d_emit_item(LnvCanvas *c, const LnvR2dInstance_ *inst)
+{
+    LnvR2dDrawItem_ item;
+    LnvResult res;
+    if (c->scissor_empty || c->opacity <= 0.0f) return;
+    memset(&item, 0, sizeof(item));
+    item.inst = *inst;
+    item.inst.meta[3] = (float)c->clip_index;
+    item.blend = c->blend;
+    item.scissor[0] = c->scissor[0];
+    item.scissor[1] = c->scissor[1];
+    item.scissor[2] = c->scissor[2];
+    item.scissor[3] = c->scissor[3];
+    item.clip_chunk = c->clip_chunk;
+    item.extra_tex_id = 0u;
+    res = lnv_r2d_push_item_(c->r2d, &item);
+    if (res != LNV_OK) {
+        lnv_r2d_canvas_fail_(c, res, "render2d: out of memory recording display list");
+    }
+}
+
+/* Intersect current scissor with a physical-pixel box [x0, x1) x [y0, y1). */
+static void r2d_intersect_scissor(LnvCanvas *c, float x0f, float y0f, float x1f, float y1f)
+{
+    int64_t ix0, iy0, ix1, iy1;
+    int64_t cx0, cy0, cx1, cy1;
+    if (c->scissor_empty) return;
+    if (!(x1f > x0f) || !(y1f > y0f)) {
+        c->scissor_empty = true;
+        c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
+        return;
+    }
+    ix0 = (int64_t)floorf(x0f);
+    iy0 = (int64_t)floorf(y0f);
+    ix1 = (int64_t)ceilf(x1f);
+    iy1 = (int64_t)ceilf(y1f);
+
+    cx0 = (int64_t)c->scissor[0];
+    cy0 = (int64_t)c->scissor[1];
+    cx1 = cx0 + (int64_t)c->scissor[2];
+    cy1 = cy0 + (int64_t)c->scissor[3];
+
+    if (ix0 > cx0) cx0 = ix0;
+    if (iy0 > cy0) cy0 = iy0;
+    if (ix1 < cx1) cx1 = ix1;
+    if (iy1 < cy1) cy1 = iy1;
+
+    if (cx0 < 0) cx0 = 0;
+    if (cy0 < 0) cy0 = 0;
+    if (cx1 > (int64_t)c->target_w) cx1 = (int64_t)c->target_w;
+    if (cy1 > (int64_t)c->target_h) cy1 = (int64_t)c->target_h;
+
+    if (cx1 <= cx0 || cy1 <= cy0) {
+        c->scissor_empty = true;
+        c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
+    } else {
+        c->scissor[0] = (uint32_t)cx0;
+        c->scissor[1] = (uint32_t)cy0;
+        c->scissor[2] = (uint32_t)(cx1 - cx0);
+        c->scissor[3] = (uint32_t)(cy1 - cy0);
+    }
+}
+
+/* Compute axis-aligned physical bounding box of a DIP rect under M_phys. */
+static void r2d_phys_bounds(const LnvMat3 *mp, LnvRect r, float *x0, float *y0, float *x1, float *y1)
+{
+    LnvVec2 pts[4];
+    int k;
+    pts[0] = lnv_mat3_transform_point(*mp, lnv_vec2(r.x, r.y));
+    pts[1] = lnv_mat3_transform_point(*mp, lnv_vec2(r.x + r.w, r.y));
+    pts[2] = lnv_mat3_transform_point(*mp, lnv_vec2(r.x + r.w, r.y + r.h));
+    pts[3] = lnv_mat3_transform_point(*mp, lnv_vec2(r.x, r.y + r.h));
+    *x0 = *x1 = pts[0].x;
+    *y0 = *y1 = pts[0].y;
+    for (k = 1; k < 4; ++k) {
+        if (pts[k].x < *x0) *x0 = pts[k].x;
+        if (pts[k].x > *x1) *x1 = pts[k].x;
+        if (pts[k].y < *y0) *y0 = pts[k].y;
+        if (pts[k].y > *y1) *y1 = pts[k].y;
+    }
+}
+
+/* ---- State stack ----------------------------------------------------------------------------- */
+
+static LnvR2dStackEntry_ *r2d_push_slot(LnvCanvas *c, LnvR2dStackKind_ kind, const char *fn)
+{
+    LnvR2dStackEntry_ *e;
+    if (c->stack_depth >= LNV_CANVAS_MAX_STACK_DEPTH) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_LIMIT_EXCEEDED, "%s: state stack exceeded %u entries", fn,
+                             (unsigned)LNV_CANVAS_MAX_STACK_DEPTH);
+        return NULL;
+    }
+    e = &c->stack[c->stack_depth++];
+    memset(e, 0, sizeof(*e));
+    e->kind = kind;
+    return e;
+}
+
+void lnv_canvas_push_transform(LnvCanvas *c, const LnvMat3 *transform)
+{
+    int i;
+    LnvR2dStackEntry_ *e;
+    if (!r2d_usable(c)) return;
+    if (transform == NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_transform: transform is NULL");
+        return;
+    }
+    for (i = 0; i < 9; ++i) {
+        if (!r2d_finite_f(transform->m[i])) {
+            lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_transform: non-finite matrix entry");
+            return;
+        }
+    }
+    e = r2d_push_slot(c, LNV_R2D_STACK_TRANSFORM, "lnv_canvas_push_transform");
+    if (e == NULL) return;
+    e->u.prev_transform = c->transform;
+    c->transform = lnv_mat3_mul(c->transform, *transform);
+}
+
+static void r2d_push_analytical_clip(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii, bool sharp_axis_aligned,
+                                     const char *fn)
+{
+    LnvR2dStackEntry_ *e;
+    LnvMat3 mp = r2d_phys_transform(c);
+    LnvMat3 clip_to_phys, phys_to_clip;
+    LnvR2dClipEntry_ ce;
+    float cx, cy, hx, hy;
+    float bx0, by0, bx1, by1;
+    uint32_t chunk = 0u, idx = 0u;
+    LnvResult res;
+
+    if (c->has_analytical_clip) {
+        /* RFC-0007 §3: nested analytical clips require R8 mask layers (T2-R2D-02). */
+        lnv_r2d_canvas_fail_(c, LNV_ERR_NOT_IMPLEMENTED,
+                             "%s: nested rounded/rotated clip requires mask layers (T2-R2D-02)", fn);
+        return;
+    }
+
+    e = r2d_push_slot(c, LNV_R2D_STACK_CLIP_ANALYTICAL, fn);
+    if (e == NULL) return;
+    memcpy(e->u.analytical.prev_scissor, c->scissor, sizeof(c->scissor));
+    e->u.analytical.prev_scissor_empty = c->scissor_empty;
+    e->u.analytical.prev_clip_chunk = c->clip_chunk;
+    e->u.analytical.prev_clip_index = c->clip_index;
+    e->u.analytical.prev_has_analytical = c->has_analytical_clip;
+
+    if (rect.w <= 0.0f || rect.h <= 0.0f) {
+        c->scissor_empty = true;
+        c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
+        c->has_analytical_clip = true;
+        return;
+    }
+
+    radii = r2d_clamp_radii(radii, rect.w, rect.h);
+
+    /* Snap clip edges to physical pixels when snapping is on and transform is axis-aligned positive. */
+    if (c->snapping && r2d_is_axis_aligned_positive(&c->transform)) {
+        float sx = mp.m[0], sy = mp.m[4];
+        float px0 = floorf(mp.m[6] + rect.x * sx + 0.5f);
+        float py0 = floorf(mp.m[7] + rect.y * sy + 0.5f);
+        float px1 = floorf(mp.m[6] + (rect.x + rect.w) * sx + 0.5f);
+        float py1 = floorf(mp.m[7] + (rect.y + rect.h) * sy + 0.5f);
+        if (px1 <= px0 || py1 <= py0) {
+            c->scissor_empty = true;
+            c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
+            c->has_analytical_clip = true;
+            return;
+        }
+        cx = 0.5f * (px0 + px1);
+        cy = 0.5f * (py0 + py1);
+        hx = 0.5f * (px1 - px0);
+        hy = 0.5f * (py1 - py0);
+        /* Scale radii into physical pixels (uniform scale uses sx; general uses min(sx,sy)). */
+        {
+            float rs = sx < sy ? sx : sy;
+            radii.top_left *= rs;
+            radii.top_right *= rs;
+            radii.bottom_right *= rs;
+            radii.bottom_left *= rs;
+            radii = r2d_clamp_radii(radii, px1 - px0, py1 - py0);
+        }
+        memset(&ce, 0, sizeof(ce));
+        ce.inv_xform[0] = 1.0f; ce.inv_xform[1] = 0.0f;
+        ce.inv_xform[2] = 0.0f; ce.inv_xform[3] = 1.0f;
+        ce.inv_trans_hs[0] = -cx;
+        ce.inv_trans_hs[1] = -cy;
+        ce.inv_trans_hs[2] = hx;
+        ce.inv_trans_hs[3] = hy;
+        ce.radii[0] = radii.top_left;
+        ce.radii[1] = radii.top_right;
+        ce.radii[2] = radii.bottom_right;
+        ce.radii[3] = radii.bottom_left;
+        ce.meta[0] = 1.0f;
+        ce.meta[1] = 1.0f;
+        ce.meta[2] = sharp_axis_aligned ? 1.0f : 0.0f;
+        bx0 = px0; by0 = py0; bx1 = px1; by1 = py1;
+    } else {
+        cx = rect.x + rect.w * 0.5f;
+        cy = rect.y + rect.h * 0.5f;
+        hx = rect.w * 0.5f;
+        hy = rect.h * 0.5f;
+        clip_to_phys = lnv_mat3_mul(mp, lnv_mat3_translate(cx, cy));
+        if (!lnv_mat3_invert(clip_to_phys, &phys_to_clip)) {
+            c->scissor_empty = true;
+            c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
+            c->has_analytical_clip = true;
+            return;
+        }
+        memset(&ce, 0, sizeof(ce));
+        ce.inv_xform[0] = phys_to_clip.m[0];
+        ce.inv_xform[1] = phys_to_clip.m[1];
+        ce.inv_xform[2] = phys_to_clip.m[3];
+        ce.inv_xform[3] = phys_to_clip.m[4];
+        ce.inv_trans_hs[0] = phys_to_clip.m[6];
+        ce.inv_trans_hs[1] = phys_to_clip.m[7];
+        ce.inv_trans_hs[2] = hx;
+        ce.inv_trans_hs[3] = hy;
+        ce.radii[0] = radii.top_left;
+        ce.radii[1] = radii.top_right;
+        ce.radii[2] = radii.bottom_right;
+        ce.radii[3] = radii.bottom_left;
+        ce.meta[0] = fabsf(mp.m[0]);
+        ce.meta[1] = fabsf(mp.m[4]);
+        ce.meta[2] = sharp_axis_aligned ? 1.0f : 0.0f;
+        r2d_phys_bounds(&mp, rect, &bx0, &by0, &bx1, &by1);
+    }
+
+    res = lnv_r2d_push_clip_(c->r2d, &ce, &chunk, &idx);
+    if (res != LNV_OK) {
+        c->stack_depth--;
+        lnv_r2d_canvas_fail_(c, res, "%s: out of memory allocating clip entry", fn);
+        return;
+    }
+
+    /* Tighten scissor to clip's physical bounding box (expanded by 1 px for AA). */
+    r2d_intersect_scissor(c, bx0 - 1.0f, by0 - 1.0f, bx1 + 1.0f, by1 + 1.0f);
+    c->clip_chunk = chunk;
+    c->clip_index = idx;
+    c->has_analytical_clip = true;
+}
+
+void lnv_canvas_push_clip_rect(LnvCanvas *c, LnvRect rect)
+{
+    LnvR2dStackEntry_ *e;
+    LnvMat3 mp;
+    if (!r2d_usable(c)) return;
+    if (!r2d_finite_rect(rect)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_clip_rect: non-finite rect");
+        return;
+    }
+
+    if (r2d_is_axis_aligned_any(&c->transform)) {
+        float x0, y0, x1, y1;
+        e = r2d_push_slot(c, LNV_R2D_STACK_CLIP_SCISSOR, "lnv_canvas_push_clip_rect");
+        if (e == NULL) return;
+        memcpy(e->u.scissor.prev_scissor, c->scissor, sizeof(c->scissor));
+        e->u.scissor.prev_scissor_empty = c->scissor_empty;
+
+        if (rect.w <= 0.0f || rect.h <= 0.0f) {
+            c->scissor_empty = true;
+            c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
+            return;
+        }
+        mp = r2d_phys_transform(c);
+        r2d_phys_bounds(&mp, rect, &x0, &y0, &x1, &y1);
+        if (c->snapping && r2d_is_axis_aligned_positive(&c->transform)) {
+            x0 = floorf(x0 + 0.5f);
+            y0 = floorf(y0 + 0.5f);
+            x1 = floorf(x1 + 0.5f);
+            y1 = floorf(y1 + 0.5f);
+        }
+        r2d_intersect_scissor(c, x0, y0, x1, y1);
+        return;
+    }
+
+    /* Rotated or skewed rect clip -> 1-level analytical SDF clip. */
+    r2d_push_analytical_clip(c, rect, lnv_corner_radii(0.0f), false, "lnv_canvas_push_clip_rect");
+}
+
+void lnv_canvas_push_clip_rounded_rect(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii)
+{
+    float max_r;
+    if (!r2d_usable(c)) return;
+    if (!r2d_finite_rect(rect) || !r2d_finite_radii(radii)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_clip_rounded_rect: non-finite rect or radii");
+        return;
+    }
+    radii = r2d_clamp_radii(radii, rect.w, rect.h);
+    max_r = lnv_maxf(lnv_maxf(radii.top_left, radii.top_right),
+                     lnv_maxf(radii.bottom_right, radii.bottom_left));
+    if (max_r <= 1e-5f) {
+        /* Degenerate zero-radius rounded rect clip reduces to cheap scissor clip when axis-aligned. */
+        lnv_canvas_push_clip_rect(c, rect);
+        return;
+    }
+    r2d_push_analytical_clip(c, rect, radii, false, "lnv_canvas_push_clip_rounded_rect");
+}
+
+void lnv_canvas_push_opacity(LnvCanvas *c, float opacity)
+{
+    LnvR2dStackEntry_ *e;
+    if (!r2d_usable(c)) return;
+    if (!r2d_finite_f(opacity) || opacity < 0.0f || opacity > 1.0f) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_opacity: opacity must be in [0, 1]");
+        return;
+    }
+    e = r2d_push_slot(c, LNV_R2D_STACK_OPACITY, "lnv_canvas_push_opacity");
+    if (e == NULL) return;
+    e->u.prev_opacity = c->opacity;
+    c->opacity *= opacity;
+}
+
+void lnv_canvas_push_blend(LnvCanvas *c, LnvCanvasBlend blend)
+{
+    LnvR2dStackEntry_ *e;
+    if (!r2d_usable(c)) return;
+    if (blend >= LNV_R2D_BLEND_COUNT) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_blend: unknown blend mode %u",
+                             (unsigned)blend);
+        return;
+    }
+    e = r2d_push_slot(c, LNV_R2D_STACK_BLEND, "lnv_canvas_push_blend");
+    if (e == NULL) return;
+    e->u.prev_blend = c->blend;
+    c->blend = blend;
+}
+
+void lnv_canvas_push_snapping(LnvCanvas *c, bool enabled)
+{
+    LnvR2dStackEntry_ *e;
+    if (!r2d_usable(c)) return;
+    e = r2d_push_slot(c, LNV_R2D_STACK_SNAPPING, "lnv_canvas_push_snapping");
+    if (e == NULL) return;
+    e->u.prev_snapping = c->snapping;
+    c->snapping = enabled;
+}
+
+void lnv_canvas_pop(LnvCanvas *c)
+{
+    const LnvR2dStackEntry_ *e;
+    if (!r2d_usable(c)) return;
+    if (c->stack_depth == 0u) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_PRECONDITION, "lnv_canvas_pop: state stack is empty");
+        return;
+    }
+    e = &c->stack[--c->stack_depth];
+    switch (e->kind) {
+    case LNV_R2D_STACK_TRANSFORM:
+        c->transform = e->u.prev_transform;
+        break;
+    case LNV_R2D_STACK_CLIP_SCISSOR:
+        memcpy(c->scissor, e->u.scissor.prev_scissor, sizeof(c->scissor));
+        c->scissor_empty = e->u.scissor.prev_scissor_empty;
+        break;
+    case LNV_R2D_STACK_CLIP_ANALYTICAL:
+        memcpy(c->scissor, e->u.analytical.prev_scissor, sizeof(c->scissor));
+        c->scissor_empty = e->u.analytical.prev_scissor_empty;
+        c->clip_chunk = e->u.analytical.prev_clip_chunk;
+        c->clip_index = e->u.analytical.prev_clip_index;
+        c->has_analytical_clip = e->u.analytical.prev_has_analytical;
+        break;
+    case LNV_R2D_STACK_OPACITY:
+        c->opacity = e->u.prev_opacity;
+        break;
+    case LNV_R2D_STACK_BLEND:
+        c->blend = e->u.prev_blend;
+        break;
+    case LNV_R2D_STACK_SNAPPING:
+        c->snapping = e->u.prev_snapping;
+        break;
+    default:
+        break;
+    }
+}
+
+/* ---- Rect & Rounded Rect (fill + stroke) ----------------------------------------------------- */
+
+static void r2d_draw_rrect_impl(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii,
+                                const LnvStroke *stroke, const LnvPaint *paint, const char *fn)
+{
+    LnvR2dInstance_ inst;
+    LnvMat3 mp, local_from_dip;
+    float mx, my;
+    float stroke_w = 0.0f;
+    float align_off = 0.0f;
+    float out_ext = 0.0f;
+    bool snap;
+
+    if (!r2d_usable(c)) return;
+    if (!r2d_finite_rect(rect) || !r2d_finite_radii(radii)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: non-finite rect or radii", fn);
+        return;
+    }
+    if (stroke != NULL && !r2d_validate_stroke(c, stroke, fn)) return;
+    if (!r2d_validate_paint(c, paint, fn)) return;
+    if (rect.w <= 0.0f || rect.h <= 0.0f) return;
+
+    memset(&inst, 0, sizeof(inst));
+    mp = r2d_phys_transform(c);
+    snap = c->snapping && r2d_is_axis_aligned_positive(&c->transform);
+
+    if (snap) {
+        float sx = mp.m[0], sy = mp.m[4];
+        float px0 = floorf(mp.m[6] + rect.x * sx + 0.5f);
+        float py0 = floorf(mp.m[7] + rect.y * sy + 0.5f);
+        float px1 = floorf(mp.m[6] + (rect.x + rect.w) * sx + 0.5f);
+        float py1 = floorf(mp.m[7] + (rect.y + rect.h) * sy + 0.5f);
+        float pw = px1 - px0;
+        float ph = py1 - py0;
+        float pcx, pcy, rs;
+        if (pw <= 0.0f || ph <= 0.0f) return;
+        pcx = 0.5f * (px0 + px1);
+        pcy = 0.5f * (py0 + py1);
+
+        rs = sx < sy ? sx : sy;
+        radii = r2d_clamp_radii(radii, rect.w, rect.h);
+        radii.top_left *= rs;
+        radii.top_right *= rs;
+        radii.bottom_right *= rs;
+        radii.bottom_left *= rs;
+        radii = r2d_clamp_radii(radii, pw, ph);
+
+        if (stroke != NULL) {
+            /* RFC-0007 §2: stroke width snaps to integer physical pixels >= 1. */
+            float sw_px = floorf(stroke->width * rs + 0.5f);
+            if (sw_px < 1.0f) sw_px = 1.0f;
+            stroke_w = sw_px;
+            if (stroke->align == LNV_STROKE_INSIDE) {
+                align_off = stroke_w * 0.5f;
+                out_ext = 0.0f;
+            } else if (stroke->align == LNV_STROKE_OUTSIDE) {
+                align_off = -stroke_w * 0.5f;
+                out_ext = stroke_w;
+            } else {
+                /* CENTER: if odd physical width, shift outer/inner by integer pixels?
+                 * Even width -> half is integer; odd width -> round out_ext/in_ext cleanly so
+                 * snapped CENTER stroke remains pixel-aligned on both edges! */
+                float half = stroke_w * 0.5f;
+                float out_snap = floorf(half);
+                float in_snap = stroke_w - out_snap;
+                out_ext = out_snap;
+                align_off = 0.5f * (in_snap - out_snap);
+            }
+        }
+
+        inst.xform_m[0] = 1.0f; inst.xform_m[1] = 0.0f;
+        inst.xform_m[2] = 0.0f; inst.xform_m[3] = 1.0f;
+        inst.xform_t_size[0] = pcx;
+        inst.xform_t_size[1] = pcy;
+        inst.xform_t_size[2] = pw * 0.5f;
+        inst.xform_t_size[3] = ph * 0.5f;
+        inst.quad[0] = 0.0f;
+        inst.quad[1] = 0.0f;
+        inst.quad[2] = pw * 0.5f + out_ext + 1.5f;
+        inst.quad[3] = ph * 0.5f + out_ext + 1.5f;
+        inst.paint1[2] = 1.0f; /* axis-aligned in physical pixels */
+
+        /* local_from_dip maps DIP -> physical pixels centered at (pcx, pcy). */
+        local_from_dip = lnv_mat3_mul(lnv_mat3_translate(-pcx, -pcy), mp);
+    } else {
+        float cx = rect.x + rect.w * 0.5f;
+        float cy = rect.y + rect.h * 0.5f;
+        float hx = rect.w * 0.5f;
+        float hy = rect.h * 0.5f;
+        LnvVec2 ctr_phys = lnv_mat3_transform_point(mp, lnv_vec2(cx, cy));
+
+        radii = r2d_clamp_radii(radii, rect.w, rect.h);
+        if (stroke != NULL) {
+            stroke_w = stroke->width;
+            if (stroke->align == LNV_STROKE_INSIDE) {
+                align_off = stroke_w * 0.5f;
+                out_ext = 0.0f;
+            } else if (stroke->align == LNV_STROKE_OUTSIDE) {
+                align_off = -stroke_w * 0.5f;
+                out_ext = stroke_w;
+            } else {
+                align_off = 0.0f;
+                out_ext = stroke_w * 0.5f;
+            }
+        }
+
+        inst.xform_m[0] = mp.m[0]; inst.xform_m[1] = mp.m[1];
+        inst.xform_m[2] = mp.m[3]; inst.xform_m[3] = mp.m[4];
+        inst.xform_t_size[0] = ctr_phys.x;
+        inst.xform_t_size[1] = ctr_phys.y;
+        inst.xform_t_size[2] = hx;
+        inst.xform_t_size[3] = hy;
+        r2d_aa_margin(inst.xform_m, 1.5f, &mx, &my);
+        inst.quad[0] = 0.0f;
+        inst.quad[1] = 0.0f;
+        inst.quad[2] = hx + out_ext + mx;
+        inst.quad[3] = hy + out_ext + my;
+        inst.paint1[2] = r2d_is_axis_aligned_any(&c->transform) ? 1.0f : 0.0f;
+
+        local_from_dip = lnv_mat3_translate(-cx, -cy);
+    }
+
+    inst.params[0] = radii.top_left;
+    inst.params[1] = radii.top_right;
+    inst.params[2] = radii.bottom_right;
+    inst.params[3] = radii.bottom_left;
+    inst.extra[0] = stroke_w;
+    inst.extra[1] = align_off;
+    inst.meta[0] = (float)LNV_R2D_KIND_RRECT;
+    inst.meta[2] = (float)LNV_R2D_TEX_NONE;
+
+    if (!r2d_fill_paint(c, paint, &local_from_dip, 0.0f, &inst)) return;
+    r2d_emit_item(c, &inst);
+}
+
+void lnv_canvas_fill_rect(LnvCanvas *c, LnvRect rect, const LnvPaint *paint)
+{
+    r2d_draw_rrect_impl(c, rect, lnv_corner_radii(0.0f), NULL, paint, "lnv_canvas_fill_rect");
+}
+
+void lnv_canvas_fill_rounded_rect(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii, const LnvPaint *paint)
+{
+    r2d_draw_rrect_impl(c, rect, radii, NULL, paint, "lnv_canvas_fill_rounded_rect");
+}
+
+void lnv_canvas_stroke_rect(LnvCanvas *c, LnvRect rect, const LnvStroke *stroke, const LnvPaint *paint)
+{
+    r2d_draw_rrect_impl(c, rect, lnv_corner_radii(0.0f), stroke, paint, "lnv_canvas_stroke_rect");
+}
+
+void lnv_canvas_stroke_rounded_rect(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii,
+                                    const LnvStroke *stroke, const LnvPaint *paint)
+{
+    r2d_draw_rrect_impl(c, rect, radii, stroke, paint, "lnv_canvas_stroke_rounded_rect");
+}
+
+/* ---- Ellipse (fill + stroke, no pixel snapping per RFC-0007 §2) ------------------------------ */
+
+static void r2d_draw_ellipse_impl(LnvCanvas *c, LnvRect bounds, const LnvStroke *stroke,
+                                  const LnvPaint *paint, const char *fn)
+{
+    LnvR2dInstance_ inst;
+    LnvMat3 mp, local_from_dip;
+    LnvVec2 ctr_phys;
+    float cx, cy, rx, ry, mx, my;
+    float stroke_w = 0.0f, align_off = 0.0f, out_ext = 0.0f;
+
+    if (!r2d_usable(c)) return;
+    if (!r2d_finite_rect(bounds)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: non-finite bounds", fn);
+        return;
+    }
+    if (stroke != NULL && !r2d_validate_stroke(c, stroke, fn)) return;
+    if (!r2d_validate_paint(c, paint, fn)) return;
+    if (bounds.w <= 0.0f || bounds.h <= 0.0f) return;
+
+    cx = bounds.x + bounds.w * 0.5f;
+    cy = bounds.y + bounds.h * 0.5f;
+    rx = bounds.w * 0.5f;
+    ry = bounds.h * 0.5f;
+    mp = r2d_phys_transform(c);
+    ctr_phys = lnv_mat3_transform_point(mp, lnv_vec2(cx, cy));
+
+    if (stroke != NULL) {
+        stroke_w = stroke->width;
+        if (stroke->align == LNV_STROKE_INSIDE) {
+            align_off = stroke_w * 0.5f;
+            out_ext = 0.0f;
+        } else if (stroke->align == LNV_STROKE_OUTSIDE) {
+            align_off = -stroke_w * 0.5f;
+            out_ext = stroke_w;
+        } else {
+            align_off = 0.0f;
+            out_ext = stroke_w * 0.5f;
+        }
+    }
+
+    memset(&inst, 0, sizeof(inst));
+    inst.xform_m[0] = mp.m[0]; inst.xform_m[1] = mp.m[1];
+    inst.xform_m[2] = mp.m[3]; inst.xform_m[3] = mp.m[4];
+    inst.xform_t_size[0] = ctr_phys.x;
+    inst.xform_t_size[1] = ctr_phys.y;
+    inst.xform_t_size[2] = rx;
+    inst.xform_t_size[3] = ry;
+    r2d_aa_margin(inst.xform_m, 1.5f, &mx, &my);
+    inst.quad[0] = 0.0f;
+    inst.quad[1] = 0.0f;
+    inst.quad[2] = rx + out_ext + mx;
+    inst.quad[3] = ry + out_ext + my;
+    inst.extra[0] = stroke_w;
+    inst.extra[1] = align_off;
+    inst.meta[0] = (float)LNV_R2D_KIND_ELLIPSE;
+    inst.meta[2] = (float)LNV_R2D_TEX_NONE;
+
+    local_from_dip = lnv_mat3_translate(-cx, -cy);
+    if (!r2d_fill_paint(c, paint, &local_from_dip, 0.0f, &inst)) return;
+    r2d_emit_item(c, &inst);
+}
+
+void lnv_canvas_fill_ellipse(LnvCanvas *c, LnvRect bounds, const LnvPaint *paint)
+{
+    r2d_draw_ellipse_impl(c, bounds, NULL, paint, "lnv_canvas_fill_ellipse");
+}
+
+void lnv_canvas_stroke_ellipse(LnvCanvas *c, LnvRect bounds, const LnvStroke *stroke, const LnvPaint *paint)
+{
+    r2d_draw_ellipse_impl(c, bounds, stroke, paint, "lnv_canvas_stroke_ellipse");
+}
+
+/* ---- Arc (stroke, no pixel snapping per RFC-0007 §2) ----------------------------------------- */
+
+void lnv_canvas_stroke_arc(LnvCanvas *c, LnvVec2 center, float radius, float start_angle,
+                           float sweep_angle, const LnvStroke *stroke, const LnvPaint *paint)
+{
+    LnvR2dInstance_ inst;
+    LnvMat3 mp, rot_inv, local_from_dip;
+    LnvVec2 ctr_phys;
+    float hw, mx, my, mid_ang = 0.0f, ap, ca = 1.0f, sa = 0.0f;
+    bool is_full;
+
+    if (!r2d_usable(c)) return;
+    if (!r2d_finite_vec2(center) || !r2d_finite_f(radius) || !r2d_finite_f(start_angle) ||
+        !r2d_finite_f(sweep_angle)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_stroke_arc: non-finite argument");
+        return;
+    }
+    if (radius < 0.0f) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_stroke_arc: radius must be >= 0");
+        return;
+    }
+    if (!r2d_validate_stroke(c, stroke, "lnv_canvas_stroke_arc")) return;
+    if (!r2d_validate_paint(c, paint, "lnv_canvas_stroke_arc")) return;
+    if (radius <= 0.0f || sweep_angle == 0.0f) return;
+
+    hw = stroke->width * 0.5f;
+    is_full = fabsf(sweep_angle) >= LNV_R2D_TWO_PI;
+    if (!is_full) {
+        float st = start_angle;
+        float sw = sweep_angle;
+        if (sw < 0.0f) {
+            st += sw;
+            sw = -sw;
+        }
+        ap = sw * 0.5f;
+        mid_ang = st + ap;
+        ca = cosf(mid_ang);
+        sa = sinf(mid_ang);
+    } else {
+        ap = LNV_R2D_PI;
+    }
+
+    mp = r2d_phys_transform(c);
+    ctr_phys = lnv_mat3_transform_point(mp, center);
+
+    memset(&inst, 0, sizeof(inst));
+    /* Fold rotation by mid_ang into xform_m: mp * R(mid_ang). */
+    inst.xform_m[0] = mp.m[0] * ca + mp.m[3] * sa;
+    inst.xform_m[1] = mp.m[1] * ca + mp.m[4] * sa;
+    inst.xform_m[2] = -mp.m[0] * sa + mp.m[3] * ca;
+    inst.xform_m[3] = -mp.m[1] * sa + mp.m[4] * ca;
+    inst.xform_t_size[0] = ctr_phys.x;
+    inst.xform_t_size[1] = ctr_phys.y;
+    inst.xform_t_size[2] = radius;
+    inst.xform_t_size[3] = hw;
+
+    r2d_aa_margin(inst.xform_m, 1.5f, &mx, &my);
+    {
+        float cap_ext = (stroke->cap == LNV_STROKE_CAP_SQUARE) ? (hw * 1.42f) : hw;
+        inst.quad[0] = 0.0f;
+        inst.quad[1] = 0.0f;
+        inst.quad[2] = radius + cap_ext + mx;
+        inst.quad[3] = radius + cap_ext + my;
+    }
+    inst.params[0] = cosf(ap);
+    inst.params[1] = sinf(ap);
+    inst.params[2] = (float)stroke->cap;
+    inst.params[3] = is_full ? 1.0f : 0.0f;
+    inst.meta[0] = (float)LNV_R2D_KIND_ARC;
+    inst.meta[2] = (float)LNV_R2D_TEX_NONE;
+
+    rot_inv = lnv_mat3_rotate(-mid_ang);
+    local_from_dip = lnv_mat3_mul(rot_inv, lnv_mat3_translate(-center.x, -center.y));
+    if (!r2d_fill_paint(c, paint, &local_from_dip, mid_ang, &inst)) return;
+    r2d_emit_item(c, &inst);
+}
+
+/* ---- Line & Polyline ------------------------------------------------------------------------- */
+
+static void r2d_emit_line_seg(LnvCanvas *c, LnvVec2 from, LnvVec2 to, LnvStrokeCap cap,
+                              float width, const LnvPaint *paint)
+{
+    LnvR2dInstance_ inst;
+    LnvMat3 mp = r2d_phys_transform(c);
+    LnvMat3 local_from_dip;
+    float dx = to.x - from.x;
+    float dy = to.y - from.y;
+    float len = sqrtf(dx * dx + dy * dy);
+    float mx, my;
+    bool snap_axis = c->snapping && r2d_is_axis_aligned_positive(&c->transform) &&
+                     (fabsf(dx) < 1e-6f || fabsf(dy) < 1e-6f);
+
+    if (len < 1e-6f) {
+        if (cap == LNV_STROKE_CAP_BUTT) return;
+        dx = 1.0f;
+        dy = 0.0f;
+        len = 0.0f;
+        snap_axis = false;
+    }
+
+    memset(&inst, 0, sizeof(inst));
+
+    if (snap_axis && len > 0.0f) {
+        /* RFC-0007 §2: axis-aligned line snaps width to integer physical px >= 1;
+         * if odd physical width, center snaps to pixel center (floor + 0.5). */
+        bool horiz = fabsf(dy) < 1e-6f;
+        float sx = mp.m[0], sy = mp.m[4];
+        float scale_t = horiz ? sy : sx;
+        float w_px = floorf(width * scale_t + 0.5f);
+        bool odd;
+        float p0x = mp.m[6] + from.x * sx;
+        float p0y = mp.m[7] + from.y * sy;
+        float p1x = mp.m[6] + to.x * sx;
+        float p1y = mp.m[7] + to.y * sy;
+        float pcx, pcy, hl_px, hw_px;
+        float ang = horiz ? 0.0f : (LNV_R2D_PI * 0.5f);
+
+        if (w_px < 1.0f) w_px = 1.0f;
+        odd = (((uint32_t)w_px) & 1u) != 0u;
+        hw_px = w_px * 0.5f;
+
+        if (horiz) {
+            float x0 = floorf((p0x < p1x ? p0x : p1x) + 0.5f);
+            float x1 = floorf((p0x > p1x ? p0x : p1x) + 0.5f);
+            float yc = odd ? (floorf(p0y) + 0.5f) : floorf(p0y + 0.5f);
+            pcx = 0.5f * (x0 + x1);
+            pcy = yc;
+            hl_px = 0.5f * (x1 - x0);
+            inst.xform_m[0] = 1.0f; inst.xform_m[1] = 0.0f;
+            inst.xform_m[2] = 0.0f; inst.xform_m[3] = 1.0f;
+            inst.paint1[2] = 1.0f;
+            local_from_dip = lnv_mat3_mul(lnv_mat3_translate(-pcx, -pcy), mp);
+        } else {
+            float y0 = floorf((p0y < p1y ? p0y : p1y) + 0.5f);
+            float y1 = floorf((p0y > p1y ? p0y : p1y) + 0.5f);
+            float xc = odd ? (floorf(p0x) + 0.5f) : floorf(p0x + 0.5f);
+            pcx = xc;
+            pcy = 0.5f * (y0 + y1);
+            hl_px = 0.5f * (y1 - y0);
+            /* Rotate local +X -> physical +Y (90 deg cw). */
+            inst.xform_m[0] = 0.0f;  inst.xform_m[1] = 1.0f;
+            inst.xform_m[2] = -1.0f; inst.xform_m[3] = 0.0f;
+            /* Not identity xform_m (rotated 90 deg), so shader uses exact SDF box with Jx/Jy = 1. */
+            inst.paint1[2] = 0.0f;
+            local_from_dip = lnv_mat3_mul(lnv_mat3_rotate(-ang),
+                                          lnv_mat3_mul(lnv_mat3_translate(-pcx, -pcy), mp));
+        }
+
+        inst.xform_t_size[0] = pcx;
+        inst.xform_t_size[1] = pcy;
+        inst.xform_t_size[2] = hl_px;
+        inst.xform_t_size[3] = hw_px;
+        inst.quad[0] = 0.0f;
+        inst.quad[1] = 0.0f;
+        inst.quad[2] = hl_px + hw_px + 1.5f;
+        inst.quad[3] = hw_px + 1.5f;
+        inst.params[0] = (float)cap;
+        inst.meta[0] = (float)LNV_R2D_KIND_LINE;
+        inst.meta[2] = (float)LNV_R2D_TEX_NONE;
+
+        if (!r2d_fill_paint(c, paint, &local_from_dip, ang, &inst)) return;
+        r2d_emit_item(c, &inst);
+        return;
+    }
+
+    {
+        float ux = (len > 0.0f) ? (dx / len) : 1.0f;
+        float uy = (len > 0.0f) ? (dy / len) : 0.0f;
+        float midx = 0.5f * (from.x + to.x);
+        float midy = 0.5f * (from.y + to.y);
+        float hl = len * 0.5f;
+        float hw = width * 0.5f;
+        float ang = atan2f(uy, ux);
+        LnvVec2 mid_phys = lnv_mat3_transform_point(mp, lnv_vec2(midx, midy));
+        LnvMat3 rot_inv;
+
+        inst.xform_m[0] = mp.m[0] * ux + mp.m[3] * uy;
+        inst.xform_m[1] = mp.m[1] * ux + mp.m[4] * uy;
+        inst.xform_m[2] = -mp.m[0] * uy + mp.m[3] * ux;
+        inst.xform_m[3] = -mp.m[1] * uy + mp.m[4] * ux;
+        inst.xform_t_size[0] = mid_phys.x;
+        inst.xform_t_size[1] = mid_phys.y;
+        inst.xform_t_size[2] = hl;
+        inst.xform_t_size[3] = hw;
+        r2d_aa_margin(inst.xform_m, 1.5f, &mx, &my);
+        inst.quad[0] = 0.0f;
+        inst.quad[1] = 0.0f;
+        inst.quad[2] = hl + ((cap != LNV_STROKE_CAP_BUTT) ? hw : 0.0f) + mx;
+        inst.quad[3] = hw + my;
+        inst.params[0] = (float)cap;
+        inst.meta[0] = (float)LNV_R2D_KIND_LINE;
+        inst.meta[2] = (float)LNV_R2D_TEX_NONE;
+
+        rot_inv = lnv_mat3_rotate(-ang);
+        local_from_dip = lnv_mat3_mul(rot_inv, lnv_mat3_translate(-midx, -midy));
+        if (!r2d_fill_paint(c, paint, &local_from_dip, ang, &inst)) return;
+        r2d_emit_item(c, &inst);
+    }
+}
+
+void lnv_canvas_stroke_line(LnvCanvas *c, LnvVec2 from, LnvVec2 to, const LnvStroke *stroke, const LnvPaint *paint)
+{
+    if (!r2d_usable(c)) return;
+    if (!r2d_finite_vec2(from) || !r2d_finite_vec2(to)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_stroke_line: non-finite endpoints");
+        return;
+    }
+    if (!r2d_validate_stroke(c, stroke, "lnv_canvas_stroke_line")) return;
+    if (!r2d_validate_paint(c, paint, "lnv_canvas_stroke_line")) return;
+    r2d_emit_line_seg(c, from, to, stroke->cap, stroke->width, paint);
+}
+
+void lnv_canvas_stroke_polyline(LnvCanvas *c, const LnvVec2 *points, uint32_t count,
+                                const LnvStroke *stroke, const LnvPaint *paint)
+{
+    uint32_t i;
+    if (!r2d_usable(c)) return;
+    if (count > LNV_CANVAS_MAX_POLYLINE_POINTS) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_stroke_polyline: count %u exceeds %u",
+                             (unsigned)count, (unsigned)LNV_CANVAS_MAX_POLYLINE_POINTS);
+        return;
+    }
+    if (count > 0u && points == NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_stroke_polyline: points is NULL");
+        return;
+    }
+    if (!r2d_validate_stroke(c, stroke, "lnv_canvas_stroke_polyline")) return;
+    if (!r2d_validate_paint(c, paint, "lnv_canvas_stroke_polyline")) return;
+    for (i = 0u; i < count; ++i) {
+        if (!r2d_finite_vec2(points[i])) {
+            lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_stroke_polyline: non-finite point %u",
+                                 (unsigned)i);
+            return;
+        }
+    }
+    if (count < 2u) return;
+
+    /* RFC-0007 §4: T2-R2D-01 renders polylines as capsule segments (round joins; MITER/BEVEL
+     * route through path stroke in T2-R2D-02). End segments keep requested cap at outer ends via
+     * round interior joints (when count == 2, exact single line with stroke->cap). */
+    if (count == 2u) {
+        r2d_emit_line_seg(c, points[0], points[1], stroke->cap, stroke->width, paint);
+        return;
+    }
+    for (i = 0u; i + 1u < count; ++i) {
+        r2d_emit_line_seg(c, points[i], points[i + 1u], LNV_STROKE_CAP_ROUND, stroke->width, paint);
+        if (c->error != LNV_OK) return;
+    }
+}
+
+/* ---- Box shadow ------------------------------------------------------------------------------ */
+
+void lnv_canvas_draw_box_shadow(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii, const LnvBoxShadow *shadow)
+{
+    LnvR2dInstance_ inst;
+    LnvMat3 mp;
+    float cx, cy, hx, hy, sigma, blur_pad, mx, my;
+    float sh_hx, sh_hy, min_x, max_x, min_y, max_y;
+    LnvVec2 ctr_phys;
+
+    if (!r2d_usable(c)) return;
+    if (!r2d_finite_rect(rect) || !r2d_finite_radii(radii)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_box_shadow: non-finite rect or radii");
+        return;
+    }
+    if (shadow == NULL || !r2d_finite_vec2(shadow->offset) || !r2d_finite_f(shadow->blur) ||
+        shadow->blur < 0.0f || !r2d_finite_f(shadow->spread)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_box_shadow: invalid shadow");
+        return;
+    }
+    if (rect.w <= 0.0f || rect.h <= 0.0f) return;
+
+    radii = r2d_clamp_radii(radii, rect.w, rect.h);
+    sigma = shadow->blur * 0.5f;
+    blur_pad = sigma * 3.0f;
+    hx = rect.w * 0.5f;
+    hy = rect.h * 0.5f;
+    sh_hx = hx + shadow->spread;
+    sh_hy = hy + shadow->spread;
+    if (sh_hx <= 0.0f || sh_hy <= 0.0f) return;
+
+    cx = rect.x + hx;
+    cy = rect.y + hy;
+    mp = r2d_phys_transform(c);
+    ctr_phys = lnv_mat3_transform_point(mp, lnv_vec2(cx, cy));
+
+    memset(&inst, 0, sizeof(inst));
+    inst.xform_m[0] = mp.m[0]; inst.xform_m[1] = mp.m[1];
+    inst.xform_m[2] = mp.m[3]; inst.xform_m[3] = mp.m[4];
+    inst.xform_t_size[0] = ctr_phys.x;
+    inst.xform_t_size[1] = ctr_phys.y;
+    inst.xform_t_size[2] = hx;
+    inst.xform_t_size[3] = hy;
+    r2d_aa_margin(inst.xform_m, 1.5f, &mx, &my);
+
+    /* Quad covers blurred offset shadow box expanded by 3*sigma + AA margin. */
+    min_x = shadow->offset.x - sh_hx - blur_pad - mx;
+    max_x = shadow->offset.x + sh_hx + blur_pad + mx;
+    min_y = shadow->offset.y - sh_hy - blur_pad - my;
+    max_y = shadow->offset.y + sh_hy + blur_pad + my;
+    inst.quad[0] = 0.5f * (min_x + max_x);
+    inst.quad[1] = 0.5f * (min_y + max_y);
+    inst.quad[2] = 0.5f * (max_x - min_x);
+    inst.quad[3] = 0.5f * (max_y - min_y);
+
+    inst.params[0] = radii.top_left;
+    inst.params[1] = radii.top_right;
+    inst.params[2] = radii.bottom_right;
+    inst.params[3] = radii.bottom_left;
+
+    inst.extra[0] = 0.0f;
+    inst.extra[1] = sigma;
+    inst.extra[2] = shadow->offset.x;
+    inst.extra[3] = shadow->offset.y;
+
+    r2d_premul_color(shadow->color, c->opacity, inst.paint0);
+    inst.paint1[0] = 0.0f;
+    inst.paint1[1] = 1.0f;
+    inst.paint1[2] = r2d_is_axis_aligned_any(&c->transform) ? 1.0f : 0.0f;
+    inst.paint1[3] = shadow->spread;
+
+    inst.meta[0] = (float)LNV_R2D_KIND_BOX_SHADOW;
+    inst.meta[1] = 0.0f;
+    inst.meta[2] = (float)LNV_R2D_TEX_NONE;
+
+    r2d_emit_item(c, &inst);
+}

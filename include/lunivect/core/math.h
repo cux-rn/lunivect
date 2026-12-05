@@ -18,6 +18,7 @@ typedef struct LnvVec3 { float x, y, z; } LnvVec3;
 typedef struct LnvVec4 { float x, y, z, w; } LnvVec4;
 typedef struct LnvQuat { float x, y, z, w; } LnvQuat;
 typedef struct LnvRect { float x, y, w, h; } LnvRect;
+typedef struct LnvInsets { float left, top, right, bottom; } LnvInsets;
 /** 2D affine transform as a 3x3 column-major matrix (last row implicitly 0 0 1 is stored). */
 typedef struct LnvMat3 { float m[9]; } LnvMat3;
 typedef struct LnvMat4 { float m[16]; } LnvMat4;
@@ -28,6 +29,10 @@ LNV_INLINE LnvVec2 lnv_vec2(float x, float y) { LnvVec2 v; v.x = x; v.y = y; ret
 LNV_INLINE LnvVec3 lnv_vec3(float x, float y, float z) { LnvVec3 v; v.x = x; v.y = y; v.z = z; return v; }
 LNV_INLINE LnvVec4 lnv_vec4(float x, float y, float z, float w) { LnvVec4 v; v.x = x; v.y = y; v.z = z; v.w = w; return v; }
 LNV_INLINE LnvRect lnv_rect(float x, float y, float w, float h) { LnvRect r; r.x = x; r.y = y; r.w = w; r.h = h; return r; }
+LNV_INLINE LnvInsets lnv_insets(float left, float top, float right, float bottom)
+{
+    LnvInsets i; i.left = left; i.top = top; i.right = right; i.bottom = bottom; return i;
+}
 
 LNV_INLINE float lnv_minf(float a, float b) { return a < b ? a : b; }
 LNV_INLINE float lnv_maxf(float a, float b) { return a > b ? a : b; }

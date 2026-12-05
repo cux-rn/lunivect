@@ -2025,6 +2025,12 @@ typedef struct LnvQuat { float x, y, z, w; } LnvQuat;
 typedef struct LnvRect { float x, y, w, h; } LnvRect;
 ```
 
+#### `LnvInsets`
+
+```c
+typedef struct LnvInsets { float left, top, right, bottom; } LnvInsets;
+```
+
 #### `LnvMat3`
 
 ```c
@@ -2073,6 +2079,13 @@ LNV_INLINE LnvVec4 lnv_vec4(float x, float y, float z, float w);
 
 ```c
 LNV_INLINE LnvRect lnv_rect(float x, float y, float w, float h);
+```
+
+#### `lnv_insets`
+
+```c
+LNV_INLINE LnvInsets lnv_insets(float left, float top, float right, float bottom)
+;
 ```
 
 #### `lnv_minf`

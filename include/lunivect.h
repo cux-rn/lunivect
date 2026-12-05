@@ -12,6 +12,9 @@
 #if defined(LNV_HAS_GPU)
 #  include "lunivect/gpu.h"
 #endif
+#if defined(LNV_HAS_RENDER2D)
+#  include "lunivect/render2d.h"
+#endif
 #if defined(LNV_HAS_PLATFORM)
 #  include "lunivect/platform.h"
 #endif

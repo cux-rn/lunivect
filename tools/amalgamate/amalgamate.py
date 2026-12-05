@@ -32,12 +32,13 @@ sys.path.insert(0, str(ROOT / "tools" / "deps"))
 import deps as deps_tool  # noqa: E402  (manifest and notices: one source of truth)
 PROFILES = {
     "core": {"modules": ["core"]},
-    "render2d": {"modules": ["core", "gpu"]},
+    "render2d": {"modules": ["core", "gpu", "render2d"]},
 }
 # Public headers of a module, included by lunivect.h in this order (lunivect/core.h pulls in Core's).
 PUBLIC = {
     "core": ["include/lunivect/core.h"],
     "gpu": ["include/lunivect/gpu.h", "include/lunivect/backend/gpu.h"],
+    "render2d": ["include/lunivect/render2d.h"],
 }
 # GPU backends: source, public header (optional), output extension, and the define in lunivect_config.h.
 BACKENDS = [
