@@ -32,6 +32,32 @@
 
 ---
 
+## 2026-12-06 · Neon · T2-R2D-02 PR 4：PR #61/#62 审查跟进 6 项（KI-043..KI-046、TD-017、居中 AA Golden 重生成与路径基准，分支 `neon/T2-R2D-02-followups`）
+
+状态：`in progress`（T2-R2D-02 PR #60/#61/#62 已合并；本 PR 解决 #61/#62 评论中的全部 6 项跟进，合并后再将 `T2-R2D-02` 标为 `done`。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 与硬件 D3D11 调试层 + Vulkan 验证层通过 `render2d.*`（16/16）、`amal.render2d.*`、`amal.cpp`、`golden.*`（33/33）、`fuzz.r2d_path.replay`、`cpp.headers`、`bench.py` 自测及 `check_repo.py`；macOS Metal 与 Linux 待本 PR CI 验证）。
+
+### 做了什么
+- **KI-043（Morton z-order 空间索引剪耳，`src/render2d/path.c`、`benchmarks/render2d/bench_render2d.c`、`tools/bench/bench.py`）**：
+  - `r2d_earclip_ring` 对 > 80 顶点环构建 30 位 Morton z-order 双向链表（迭代自底向上归并排序，全在 `frame_arena` 内零堆分配）并以 Earcut 步长 2 推进（`ear = next->next`，避免退化为跨直径扇形），`r2d_is_ear_hashed` 仅双向扫描 `[min_z, max_z]` 区间；
+  - 新增 65535 点凸多边形与 65535 点径向锯齿凹多边形的填充与裁剪测试；
+  - 扩展 `bench-render2d --path-csv` 与 `tools/bench/bench.py` `B-R2D-PATH` 套件，生成报告 [2026-12-06-render2d-nvidia-geforce-rtx-4070-laptop-gpu-0a7e6ebd7f78.md](reports/2026-12-06-render2d-nvidia-geforce-rtx-4070-laptop-gpu-0a7e6ebd7f78.md)：Release 下凸 4096 点 P50 **0.915 ms**（目标 ≤ 2 ms，原 13.7 ms）、凸 65535 点 P50 **18.971 ms**（原 3441.5 ms）、锯齿凹 4096 点 P50 **1.890 ms**、锯齿凹 65535 点 P50 **407.545 ms**。
+- **KI-044（`NONZERO` 重叠同向子路径不丢块，`src/render2d/path.c`、`docs/status/feature-matrix.md`）**：
+  - 同向内含分支仅在全部顶点外层环绕数均非 0 时才跳过，否则按独立外轮廓绘制；半透明下重叠区叠加两次已记入 `feature-matrix.md` 自交限制；
+  - 补充 `(0,0)-(100,100)` 与 `(50,50)-(150,150)` 同向矩形在 B 全部 4 种起始顶点下覆盖完整并集 17500 像素的测试。
+- **KI-045（居中 ±0.5 px 路径抗锯齿边缘带，`src/render2d/path.c`、`tests/golden/ref/{d3d11,vulkan,metal}/r2d_v2_*.png`）**：
+  - 原拓扑剪耳不变，内部顶点沿受限斜接法线内缩 0.5 px，边缘带由内缩 0.5 px 过渡至外扩 0.5 px（几何边处覆盖率 0.5，与 SDF `box_aa_cov` 一致；锐角凸顶点斜切防尖刺）；
+  - 补充 1.0× 与 1.5× 缩放下矩形路径与 `fill_rect`、路径裁剪与 `push_clip_rect` 逐像素 ≤ 1/255 对比测试；重新生成三后端 `r2d_v2_{100,125,150,200}.png`（WARP vs lavapipe 全部 0 像素超 2/255，最大差 1–2/255）。
+- **KI-046（超 `1e7` 坐标整条拒画并报错，`src/render2d/path.c`）**：
+  - `r2d_flatten_path` 7 处超限检查全部改为返回 `LNV_ERR_LIMIT_EXCEEDED`，补充第二子路径含 `2e7` 坐标的 `fill_path`/`stroke_path`/`push_clip_path` 测试。
+- **TD-017 与 `lnv_render2d_shader_destroy` 守卫（`TECH_DEBT.md`、`src/render2d/render2d.c`、`tests/render2d/test_render2d.c`）**：
+  - `TECH_DEBT.md` 新增 **TD-017** 记录 `render2d_custom.hlsli` 与 `render2d.hlsl` 裁剪/色域编码代码重复；
+  - `lnv_render2d_shader_destroy` 在 `r->canvas_open` 时通过 `LNV_LOG_ERRORF` 记错误日志并直接返回，保留着色器直到画布关闭，并补充测试覆盖。
+
+### 下一步
+- 按 `AGENTS.md §3.7` 队列继续并行推进 `T2-ANIM-01`（从 `origin/main` 开分支）与 `T2-R2D-03`（从本 PR 分支开分支）。
+
+---
+
 ## 2026-12-06 · Neon · T2-R2D-02 PR 3：自定义片段着色器、`tools/shaderc` 自定义模式与 `r2d_v2` 四 DPI 多后端 Golden（分支 `neon/T2-R2D-02-custom-golden`，目标分支 `neon/T2-R2D-02-paths`）
 
 状态：`in progress`（T2-R2D-02 全部 3 个 PR 均已实现：PR 1 #60 已合并，PR 2 #61 已修复 macOS `layer_pool_reclaim` 与 `fuzz_r2d_path` 浮点量化绕向问题并重跑 CI，本 PR 为 PR 3/3。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 与硬件 D3D11 调试层 + 硬件 Vulkan Khronos 验证层均通过 `render2d.*`（15/15）、`amal.render2d.*`、`amal.cpp`、`golden.*`（33/33，含 `r2d_v2_{100,125,150,200}`，D3D11 WARP 与 Vulkan lavapipe 逐像素对比 0 像素超 2/255，最大差 2/255）、`fuzz.r2d_path.replay`、`cpp.headers` 与 `check_repo.py`；macOS Metal 与 Linux 待本 PR CI 验证）。

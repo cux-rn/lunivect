@@ -1732,10 +1732,16 @@ static void run_path_tessellation_properties(void)
                                 LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
         LnvVec2 pts[6] = {{0, 0}, {100, 0}, {100, 40}, {40, 40}, {40, 100}, {0, 100}};
         LnvPathData p = {verbs, 7u, pts, 6u};
-        LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p, LNV_FILL_NONZERO, &id, true, &m), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p, LNV_FILL_NONZERO, &id, false, &m), LNV_OK);
         area = r2d_mesh_interior_area_and_check(&m, &itris);
         LNV_CHECK_EQ_INT(itris, 4u);
         LNV_CHECK(fabs(area - 6400.0) < 1e-2);
+        /* Also verify centered AA mode produces non-flipped inset triangles + AA fringe. */
+        lnv_arena_reset(&arena);
+        LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p, LNV_FILL_NONZERO, &id, true, &m), LNV_OK);
+        area = r2d_mesh_interior_area_and_check(&m, &itris);
+        LNV_CHECK_EQ_INT(itris, 4u);
+        LNV_CHECK(area > 6000.0 && area < 6400.0);
     }
 
     /* 2. Frame with 1 hole (100^2 - 40^2 = 8400): opposite winding NONZERO vs same winding NONZERO & EVEN_ODD */
@@ -1756,17 +1762,17 @@ static void run_path_tessellation_properties(void)
         LnvPathData p_same = {verbs, 10u, pts_same, 8u};
 
         lnv_arena_reset(&arena);
-        LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p_opp, LNV_FILL_NONZERO, &id, true, &m), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p_opp, LNV_FILL_NONZERO, &id, false, &m), LNV_OK);
         area = r2d_mesh_interior_area_and_check(&m, &itris);
         LNV_CHECK(fabs(area - 8400.0) < 1e-2);
 
         lnv_arena_reset(&arena);
-        LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p_same, LNV_FILL_NONZERO, &id, true, &m), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p_same, LNV_FILL_NONZERO, &id, false, &m), LNV_OK);
         area = r2d_mesh_interior_area_and_check(&m, &itris);
         LNV_CHECK(fabs(area - 10000.0) < 1e-2); /* CW+CW under NONZERO fills solid */
 
         lnv_arena_reset(&arena);
-        LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p_same, LNV_FILL_EVEN_ODD, &id, true, &m), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p_same, LNV_FILL_EVEN_ODD, &id, false, &m), LNV_OK);
         area = r2d_mesh_interior_area_and_check(&m, &itris);
         LNV_CHECK(fabs(area - 8400.0) < 1e-2); /* CW+CW under EVEN_ODD cuts hole */
     }
@@ -1792,12 +1798,12 @@ static void run_path_tessellation_properties(void)
         LnvPathData p3 = {verbs, 15u, pts_bullseye, 12u};
 
         lnv_arena_reset(&arena);
-        LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p2, LNV_FILL_NONZERO, &id, true, &m), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p2, LNV_FILL_NONZERO, &id, false, &m), LNV_OK);
         area = r2d_mesh_interior_area_and_check(&m, &itris);
         LNV_CHECK(fabs(area - 9200.0) < 1e-2);
 
         lnv_arena_reset(&arena);
-        LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p3, LNV_FILL_NONZERO, &id, true, &m), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p3, LNV_FILL_NONZERO, &id, false, &m), LNV_OK);
         area = r2d_mesh_interior_area_and_check(&m, &itris);
         LNV_CHECK(fabs(area - 6800.0) < 1e-2);
     }
@@ -2465,8 +2471,365 @@ static void run_custom_shaders(LnvGpuBackend backend)
         LNV_CHECK_EQ_INT(memcmp(px, px_before, sizeof(px)), 0);
     }
 
+    /* 6. Reject lnv_render2d_shader_destroy while a canvas is open: log error, keep shader alive. */
+    {
+        int warn_before = f.log.warnings;
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_render2d_shader_destroy(f.r2d, sh);
+        LNV_CHECK_EQ_INT(f.log.warnings, warn_before + 1);
+        LNV_CHECK(strstr(f.log.last, "lnv_render2d_shader_destroy") != NULL);
+        f.log.warnings = warn_before;
+        /* Shader must still be valid for the remainder of the open canvas. */
+        memset(&u, 0, sizeof(u));
+        u.tint[0] = 1.0f; u.tint[3] = 1.0f;
+        u.params[0] = 1.0f; u.params[1] = 1.0f; u.params[2] = 1.0f; u.params[3] = 1.0f;
+        lnv_canvas_draw_custom(c, lnv_rect(8, 8, 52, 112), sh, &u, tex0, zero_tex);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        CHECK_PX_TOL(px, 34, 64, 20, 220, 200, 255, 3);
+    }
+
     lnv_render2d_shader_destroy(f.r2d, sh);
+    /* After destroy outside canvas, handle must be stale. */
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    lnv_canvas_draw_custom(c, lnv_rect(0, 0, 16, 16), sh, &u, zero_tex, zero_tex);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+
     lnv_gpu_texture_destroy(f.dev, tex0);
+    r2d_fx_destroy(&f);
+}
+
+/* ---- 16. T2-R2D-02 PR 4 followups (KI-043..KI-046) ------------------------------------------- */
+
+static bool r2d_readback_tex(LnvGpuDevice *dev, LnvGpuTexture tex, uint32_t w, uint32_t h,
+                             uint32_t pitch, unsigned char *out_rgba)
+{
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer rb = {0};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    LnvResult r;
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)pitch * (uint64_t)h;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    if (lnv_gpu_buffer_create(dev, &bd, NULL, &rb) != LNV_OK) return false;
+
+    r = lnv_gpu_begin_frame(dev, NULL);
+    if (r == LNV_OK) r = lnv_gpu_acquire_command_buffer(dev, &cmd);
+    if (r == LNV_OK) {
+        memset(&reg, 0, sizeof(reg));
+        reg.width = w;
+        reg.height = h;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &reg, rb, 0u, pitch);
+        r = lnv_gpu_submit(dev, cmd);
+    }
+    if (r == LNV_OK) r = lnv_gpu_end_frame(dev);
+    if (r == LNV_OK) r = lnv_gpu_wait_idle(dev);
+    if (r == LNV_OK) r = lnv_gpu_buffer_read(dev, rb, 0u, out_rgba, (uint64_t)pitch * (uint64_t)h);
+    lnv_gpu_buffer_destroy(dev, rb);
+    return r == LNV_OK;
+}
+
+static void run_path_followups(LnvGpuBackend backend)
+{
+    R2dFx f;
+    LnvRender2DTarget t;
+    LnvCanvas *c = NULL;
+    LnvPaint red = lnv_paint_solid(lnv_color8(240, 40, 40, 255));
+    LnvPaint blue = lnv_paint_solid(lnv_color8(40, 120, 240, 255));
+    unsigned char px[R2D_SZ * R2D_PITCH];
+
+    if (!r2d_fx_init_ex(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM, NULL, false)) return;
+
+    memset(&t, 0, sizeof(t));
+    t.size = (uint32_t)sizeof(t);
+    t.texture = f.rt;
+    t.load = LNV_GPU_LOAD_CLEAR;
+    t.clear_color = lnv_color8(0, 0, 0, 255);
+    t.content_scale = 1.0f;
+
+    /* 1. KI-043: 65535-point convex polygon and 65535-point sawtooth concave polygon (fill & clip). */
+    {
+        const uint32_t n = 65535u;
+        LnvPathVerb *verbs = (LnvPathVerb *)malloc((size_t)(n + 1u) * sizeof(LnvPathVerb));
+        LnvVec2 *pts = (LnvVec2 *)malloc((size_t)n * sizeof(LnvVec2));
+        uint32_t i;
+        LnvPathData p;
+        LNV_REQUIRE(verbs != NULL && pts != NULL);
+
+        verbs[0] = LNV_PATH_MOVE_TO;
+        for (i = 1u; i < n; ++i) verbs[i] = LNV_PATH_LINE_TO;
+        verbs[n] = LNV_PATH_CLOSE;
+        p.verbs = verbs;
+        p.verb_count = n + 1u;
+        p.points = pts;
+        p.point_count = n;
+
+        /* 1a. 65535-point convex circle (radius 48 around (64,64)) */
+        for (i = 0u; i < n; ++i) {
+            double ang = (2.0 * 3.14159265358979323846 * (double)i) / (double)n;
+            pts[i].x = (float)(64.0 + 48.0 * cos(ang));
+            pts[i].y = (float)(64.0 + 48.0 * sin(ang));
+        }
+        /* Fill */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_fill_path(c, &p, LNV_FILL_NONZERO, &red);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        CHECK_PX_TOL(px, 64, 64, 240, 40, 40, 255, 2);
+        CHECK_PX_TOL(px, 4, 4, 0, 0, 0, 255, 2);
+        /* Clip */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_push_clip_path(c, &p, LNV_FILL_NONZERO);
+        lnv_canvas_fill_rect(c, lnv_rect(0, 0, 128, 128), &blue);
+        lnv_canvas_pop(c);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        CHECK_PX_TOL(px, 64, 64, 40, 120, 240, 255, 2);
+        CHECK_PX_TOL(px, 4, 4, 0, 0, 0, 255, 2);
+
+        /* 1b. 65535-point radial sawtooth concave polygon (alternating R=52 / R=30 around (64,64)) */
+        for (i = 0u; i < n; ++i) {
+            double ang = (2.0 * 3.14159265358979323846 * (double)i) / (double)n;
+            double rad = ((i & 1u) == 0u) ? 52.0 : 30.0;
+            pts[i].x = (float)(64.0 + rad * cos(ang));
+            pts[i].y = (float)(64.0 + rad * sin(ang));
+        }
+        /* Fill */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_fill_path(c, &p, LNV_FILL_NONZERO, &red);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        CHECK_PX_TOL(px, 64, 64, 240, 40, 40, 255, 2);
+        CHECK_PX_TOL(px, 4, 4, 0, 0, 0, 255, 2);
+        /* Clip */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_push_clip_path(c, &p, LNV_FILL_NONZERO);
+        lnv_canvas_fill_rect(c, lnv_rect(0, 0, 128, 128), &blue);
+        lnv_canvas_pop(c);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        CHECK_PX_TOL(px, 64, 64, 40, 120, 240, 255, 2);
+        CHECK_PX_TOL(px, 4, 4, 0, 0, 0, 255, 2);
+
+        free(pts);
+        free(verbs);
+    }
+
+    /* 2. KI-044: Overlapping same-winding subpaths (0,0)-(100,100) and (50,50)-(150,150) under
+     *    NONZERO cover the entire union (17500 px) regardless of B's starting vertex. */
+    {
+        const uint32_t w = 256u, h = 200u, pitch = 256u * 4u;
+        LnvGpuTextureDesc td;
+        LnvGpuTexture rt2 = {0};
+        LnvRender2DTarget t2;
+        unsigned char *buf = (unsigned char *)malloc((size_t)pitch * (size_t)h);
+        LnvVec2 b_corners[4] = {{50, 50}, {150, 50}, {150, 150}, {50, 150}};
+        uint32_t rot;
+        LNV_REQUIRE(buf != NULL);
+
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.width = w;
+        td.height = h;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+        td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        td.array_layers = 1u;
+        td.mip_levels = 1u;
+        td.sample_count = 1u;
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_create(f.dev, &td, NULL, &rt2), LNV_OK);
+
+        memset(&t2, 0, sizeof(t2));
+        t2.size = (uint32_t)sizeof(t2);
+        t2.texture = rt2;
+        t2.load = LNV_GPU_LOAD_CLEAR;
+        t2.clear_color = lnv_color8(0, 0, 0, 255);
+        t2.content_scale = 1.0f;
+
+        for (rot = 0u; rot < 4u; ++rot) {
+            LnvPathVerb v[10] = {
+                LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE,
+                LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE,
+            };
+            LnvVec2 pts[8];
+            LnvPathData pd = {v, 10u, pts, 8u};
+            uint32_t x, y, covered = 0u;
+            pts[0] = lnv_vec2(0, 0);
+            pts[1] = lnv_vec2(100, 0);
+            pts[2] = lnv_vec2(100, 100);
+            pts[3] = lnv_vec2(0, 100);
+            pts[4] = b_corners[(rot + 0u) & 3u];
+            pts[5] = b_corners[(rot + 1u) & 3u];
+            pts[6] = b_corners[(rot + 2u) & 3u];
+            pts[7] = b_corners[(rot + 3u) & 3u];
+
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t2, &c), LNV_OK);
+            lnv_canvas_fill_path(c, &pd, LNV_FILL_NONZERO, &red);
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            LNV_REQUIRE(r2d_readback_tex(f.dev, rt2, w, h, pitch, buf));
+
+            LNV_CHECK(buf[25u * pitch + 25u * 4u + 0u] > 230u);   /* A only */
+            LNV_CHECK(buf[75u * pitch + 75u * 4u + 0u] > 230u);   /* A & B */
+            LNV_CHECK(buf[125u * pitch + 125u * 4u + 0u] > 230u); /* B only */
+            LNV_CHECK(buf[25u * pitch + 125u * 4u + 0u] < 5u);    /* outside */
+            LNV_CHECK(buf[125u * pitch + 25u * 4u + 0u] < 5u);    /* outside */
+
+            for (y = 0u; y < h; ++y) {
+                for (x = 0u; x < w; ++x) {
+                    if (buf[y * pitch + x * 4u + 0u] > 128u) covered++;
+                }
+            }
+            LNV_CHECK_EQ_INT(covered, 17500u);
+        }
+
+        lnv_gpu_texture_destroy(f.dev, rt2);
+        free(buf);
+    }
+
+    /* 3. KI-045: Centered 0.5-px AA fringe matches fill_rect and push_clip_rect pixel-for-pixel
+     *    (max diff <= 1/255) at both 1.0x and 1.5x content scales. */
+    {
+        const float scales[2] = {1.0f, 1.5f};
+        const uint32_t dims[2] = {128u, 192u}; /* 192*4=768, multiple of 256 */
+        uint32_t si;
+        for (si = 0u; si < 2u; ++si) {
+            uint32_t sz = dims[si];
+            uint32_t pitch = sz * 4u;
+            LnvGpuTextureDesc td;
+            LnvGpuTexture rt_s = {0};
+            LnvRender2DTarget ts;
+            unsigned char *b_ref = (unsigned char *)malloc((size_t)pitch * (size_t)sz);
+            unsigned char *b_got = (unsigned char *)malloc((size_t)pitch * (size_t)sz);
+            LnvRect rect = lnv_rect(10.0f, 10.0f, 40.0f, 40.0f);
+            LnvPathVerb rv[5] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+            LnvVec2 rp[4] = {{10, 10}, {50, 10}, {50, 50}, {10, 50}};
+            LnvPathData rpath = {rv, 5u, rp, 4u};
+            uint32_t k, max_diff = 0u;
+            LNV_REQUIRE(b_ref != NULL && b_got != NULL);
+
+            memset(&td, 0, sizeof(td));
+            td.size = (uint32_t)sizeof(td);
+            td.width = sz;
+            td.height = sz;
+            td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+            td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+            td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+            td.array_layers = 1u;
+            td.mip_levels = 1u;
+            td.sample_count = 1u;
+            LNV_CHECK_EQ_INT(lnv_gpu_texture_create(f.dev, &td, NULL, &rt_s), LNV_OK);
+
+            memset(&ts, 0, sizeof(ts));
+            ts.size = (uint32_t)sizeof(ts);
+            ts.texture = rt_s;
+            ts.load = LNV_GPU_LOAD_CLEAR;
+            ts.clear_color = lnv_color8(0, 0, 0, 255);
+            ts.content_scale = scales[si];
+
+            /* 3a. fill_rect vs fill_path */
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &ts, &c), LNV_OK);
+            lnv_canvas_fill_rect(c, rect, &red);
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            LNV_REQUIRE(r2d_readback_tex(f.dev, rt_s, sz, sz, pitch, b_ref));
+
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &ts, &c), LNV_OK);
+            lnv_canvas_fill_path(c, &rpath, LNV_FILL_NONZERO, &red);
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            LNV_REQUIRE(r2d_readback_tex(f.dev, rt_s, sz, sz, pitch, b_got));
+
+            max_diff = 0u;
+            for (k = 0u; k < pitch * sz; ++k) {
+                uint32_t d = b_ref[k] > b_got[k] ? (uint32_t)(b_ref[k] - b_got[k]) : (uint32_t)(b_got[k] - b_ref[k]);
+                if (d > max_diff) max_diff = d;
+            }
+            LNV_CHECK(max_diff <= 1u);
+
+            /* 3b. push_clip_rect (scissor) vs push_clip_path */
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &ts, &c), LNV_OK);
+            lnv_canvas_push_clip_rect(c, rect);
+            lnv_canvas_fill_rect(c, lnv_rect(0, 0, 128, 128), &blue);
+            lnv_canvas_pop(c);
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            LNV_REQUIRE(r2d_readback_tex(f.dev, rt_s, sz, sz, pitch, b_ref));
+
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &ts, &c), LNV_OK);
+            lnv_canvas_push_clip_path(c, &rpath, LNV_FILL_NONZERO);
+            lnv_canvas_fill_rect(c, lnv_rect(0, 0, 128, 128), &blue);
+            lnv_canvas_pop(c);
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            LNV_REQUIRE(r2d_readback_tex(f.dev, rt_s, sz, sz, pitch, b_got));
+
+            max_diff = 0u;
+            for (k = 0u; k < pitch * sz; ++k) {
+                uint32_t d = b_ref[k] > b_got[k] ? (uint32_t)(b_ref[k] - b_got[k]) : (uint32_t)(b_got[k] - b_ref[k]);
+                if (d > max_diff) max_diff = d;
+            }
+            LNV_CHECK(max_diff <= 1u);
+
+            lnv_gpu_texture_destroy(f.dev, rt_s);
+            free(b_ref);
+            free(b_got);
+        }
+    }
+
+    /* 4. KI-046: Coordinate exceeding 1e7 in second subpath drops entire path and records LIMIT_EXCEEDED. */
+    {
+        LnvPathVerb v[10] = {
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE,
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE,
+        };
+        LnvVec2 pts[8] = {
+            {10, 10}, {50, 10}, {50, 50}, {10, 50},
+            {60, 10}, {2e7f, 10}, {60, 50}, {20, 50},
+        };
+        LnvPathData bad_coord = {v, 10u, pts, 8u};
+        LnvStroke st = {2.0f, LNV_STROKE_CENTER, LNV_STROKE_CAP_BUTT, LNV_STROKE_JOIN_MITER, 4.0f};
+
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_fill_path(c, &bad_coord, LNV_FILL_NONZERO, &red);
+        LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_LIMIT_EXCEEDED);
+
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_stroke_path(c, &bad_coord, &st, &red);
+        LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_LIMIT_EXCEEDED);
+
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_push_clip_path(c, &bad_coord, LNV_FILL_NONZERO);
+        LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_LIMIT_EXCEEDED);
+        lnv_canvas_pop(c);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+    }
+
     r2d_fx_destroy(&f);
 }
 
@@ -2488,6 +2851,7 @@ static void run_custom_shaders(LnvGpuBackend backend)
     static void r2d_##name##_paths_clip(void) { run_paths_and_clip_path(backend_enum); } \
     static void r2d_##name##_pool_reclaim(void) { run_layer_pool_reclaim(backend_enum); } \
     static void r2d_##name##_custom_sh(void) { run_custom_shaders(backend_enum); }    \
+    static void r2d_##name##_path_followups(void) { run_path_followups(backend_enum); } \
     LNV_TEST_SUITE(render2d_##name) = {                                               \
         {"render2d." #name ".validate", r2d_##name##_validate},                       \
         {"render2d." #name ".primitives", r2d_##name##_primitives},                   \
@@ -2504,6 +2868,7 @@ static void run_custom_shaders(LnvGpuBackend backend)
         {"render2d." #name ".paths_and_clip_path", r2d_##name##_paths_clip},          \
         {"render2d." #name ".layer_pool_reclaim", r2d_##name##_pool_reclaim},         \
         {"render2d." #name ".custom_shaders", r2d_##name##_custom_sh},                \
+        {"render2d." #name ".path_followups", r2d_##name##_path_followups},           \
     };                                                                                \
     LNV_TEST_SUITE_COUNT(render2d_##name);
 
