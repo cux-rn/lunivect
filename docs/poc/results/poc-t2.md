@@ -96,7 +96,7 @@
 | PoC 实测代码量 | `colrv1_ft.{h,cpp}` 共 1 084 行（其中完整 COLRv1+v0 光栅化器 ~860 行，审计代码 ~160 行）；`.obj` 220.9 KiB | `colrv1_dwrite.{h,cpp}` 共 397 行（含 ~100 行 WIC PNG 导出）；`.obj` 80.4 KiB |
 | Windows 10 兼容性 | **完整支持 COLRv1**（只依赖 FreeType 2.15.0） | **不支持 COLRv1**（`IDWriteFactory8` / `ID2D1DeviceContext7` 仅 Windows 11 可用，Win10 退化为平面 COLRv0） |
 | Linux / macOS / Android | **同一份 C17 代码直接运行**（直接覆盖 Android 13+ / Linux 的 Noto Color Emoji COLRv1） | 不可用，必须在非 Windows 平台重新实现方案 A 或维护三套平台原生路径（CoreText / Skia / 平台 API） |
-| 跨平台 Golden 确定性 | **完全确定**（相同字体在 4 个平台与 3 个 GPU 后端产生逐像素一致的 RGBA8 位图） | 随 Windows 版本与 D2D1 驱动变动 |
+| 跨平台 Golden 确定性 | **预期一致**（未在 Linux/macOS/Android 上测试；相同字体由同一套软件路径光栅化，无平台图形 API 差异） | 随 Windows 版本与 D2D1 驱动变动 |
 | 线程与模块边界 | 属主线程纯 CPU 计算，`Lunivect::Text` 仍仅依赖 Core，**不引入 D2D1/WIC/COM 依赖** | `Lunivect::Text` 需额外链接 `d2d1.lib`、`windowscodecs.lib` 并维护 COM/D2D 目标状态 |
 
 ### 4.2 HarfBuzz 精简宏体积实测（ADR-0005 决策 6 与 PR #53 `HB_NO_BITMAP`）

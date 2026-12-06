@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "text_internal.h"
+#include "emoji_data_gen.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -227,6 +228,73 @@ static bool is_ignorable_cluster_control(uint32_t cp)
     return cp == 0x200Du || cp == 0x200Cu || cp == 0xFEFFu;
 }
 
+uint32_t lnv_text_classify_cluster_presentation_(const uint32_t *codepoints, uint32_t cp_count)
+{
+    uint32_t i;
+    bool has_zwj = false;
+    bool has_ext_pict = false;
+    uint32_t ri_count = 0u;
+
+    if (codepoints == NULL || cp_count == 0u) return LNV_TEXT_PRES_DEFAULT;
+
+    for (i = 0u; i < cp_count; ++i) {
+        uint32_t cp = codepoints[i];
+        if (cp == 0xFE0Fu) return LNV_TEXT_PRES_EMOJI;
+        if (cp >= 0x1F3FBu && cp <= 0x1F3FFu) return LNV_TEXT_PRES_EMOJI;
+        if (cp == 0x20E3u) return LNV_TEXT_PRES_EMOJI;
+        if (cp >= 0x1F1E6u && cp <= 0x1F1FFu) ri_count++;
+        if (cp == 0x200Du) has_zwj = true;
+        if (lnv_cp_is_extended_pictographic_(cp)) has_ext_pict = true;
+    }
+    if (ri_count >= 2u) return LNV_TEXT_PRES_EMOJI;
+    if (has_zwj && has_ext_pict) return LNV_TEXT_PRES_EMOJI;
+    if (cp_count >= 2u && codepoints[1] == 0xFE0Eu) return LNV_TEXT_PRES_TEXT;
+    if (lnv_cp_is_emoji_presentation_(codepoints[0])) return LNV_TEXT_PRES_EMOJI;
+    return LNV_TEXT_PRES_DEFAULT;
+}
+
+#if !defined(LNV_HAS_IMAGE)
+static void fm_draw_move_to(hb_draw_funcs_t *dfuncs, void *draw_data, hb_draw_state_t *st, float x, float y,
+                            void *user_data)
+{
+    (void)dfuncs;
+    (void)st;
+    (void)x;
+    (void)y;
+    (void)user_data;
+    *(bool *)draw_data = true;
+}
+
+static bool face_glyph_is_bitmap_color_only(const LnvFontFace *face, hb_codepoint_t gid)
+{
+    hb_draw_funcs_t *df;
+    bool has_outline = false;
+    hb_font_t *sub;
+    hb_blob_t *png;
+    unsigned int png_len;
+
+    if (!face->has_bitmap_color || face->has_colr) return false;
+
+    df = hb_draw_funcs_create();
+    if (df != NULL) {
+        hb_draw_funcs_set_move_to_func(df, fm_draw_move_to, NULL, NULL);
+        hb_font_draw_glyph(face->hb_font, gid, df, &has_outline);
+        hb_draw_funcs_destroy(df);
+    }
+    if (has_outline) return false;
+
+    /* Check whether the glyph has a CBDT/sbix PNG strike on a sub-font (never mutate shared hb_font). */
+    sub = hb_font_create_sub_font(face->hb_font);
+    if (sub == NULL) return false;
+    hb_font_set_ppem(sub, 128u, 128u);
+    png = hb_ot_color_glyph_reference_png(sub, gid);
+    png_len = hb_blob_get_length(png);
+    hb_blob_destroy(png);
+    hb_font_destroy(sub);
+    return png_len > 0u;
+}
+#endif
+
 bool lnv_text_face_covers_cluster_(const LnvFontFace *face, const uint32_t *codepoints, uint32_t cp_count)
 {
     uint32_t i;
@@ -236,6 +304,7 @@ bool lnv_text_face_covers_cluster_(const LnvFontFace *face, const uint32_t *code
     for (i = 0u; i < cp_count; ++i) {
         uint32_t cp = codepoints[i];
         hb_codepoint_t gid = 0u;
+        bool matched_vs = false;
 
         if (is_ignorable_cluster_control(cp) || is_variation_selector(cp)) continue;
         saw_visible = true;
@@ -243,13 +312,21 @@ bool lnv_text_face_covers_cluster_(const LnvFontFace *face, const uint32_t *code
         /* Check variation selector immediately following `cp`, if present. */
         if (i + 1u < cp_count && is_variation_selector(codepoints[i + 1u])) {
             if (hb_font_get_variation_glyph(face->hb_font, cp, codepoints[i + 1u], &gid) && gid != 0u) {
-                ++i;
-                continue;
+                matched_vs = true;
             }
         }
-        if (!hb_font_get_nominal_glyph(face->hb_font, cp, &gid) || gid == 0u) {
+        if (!matched_vs) {
+            if (!hb_font_get_nominal_glyph(face->hb_font, cp, &gid) || gid == 0u) {
+                return false;
+            }
+        }
+#if !defined(LNV_HAS_IMAGE)
+        /* ADR-0005 decision 14: without Image, bitmap-only color glyphs count as uncovered. */
+        if (face->has_bitmap_color && face_glyph_is_bitmap_color_only(face, gid)) {
             return false;
         }
+#endif
+        if (matched_vs) ++i;
     }
     if (!saw_visible) {
         /* Control/joiner-only cluster: any valid face is acceptable. */
@@ -260,18 +337,33 @@ bool lnv_text_face_covers_cluster_(const LnvFontFace *face, const uint32_t *code
 
 /* ---- Family matching inside app faces & OS system fonts -------------------------------------- */
 
-static const LnvFontFace *match_app_family(const LnvFontCollection *col, const char *family,
-                                           uint16_t weight, LnvFontStyle style, float stretch)
+static bool face_matches_color_filter(const LnvFontFace *face, int color_filter)
+{
+    if (face == NULL) return false;
+    if (color_filter > 0) return face->has_color;
+    if (color_filter < 0) return !face->has_color;
+    return true;
+}
+
+static const LnvFontFace *match_app_family_filtered(const LnvFontCollection *col, const char *family,
+                                                    uint16_t weight, LnvFontStyle style, float stretch,
+                                                    int color_filter)
 {
     const LnvFontFace *best = NULL;
     uint32_t i;
     for (i = 0u; i < col->app_face_count; ++i) {
         const LnvFontFace *f = col->app_faces[i];
-        if (ascii_icmp(f->family, family) == 0) {
+        if (face_matches_color_filter(f, color_filter) && ascii_icmp(f->family, family) == 0) {
             if (face_score_better(f, best, weight, style, stretch)) best = f;
         }
     }
     return best;
+}
+
+static const LnvFontFace *match_app_family(const LnvFontCollection *col, const char *family,
+                                           uint16_t weight, LnvFontStyle style, float stretch)
+{
+    return match_app_family_filtered(col, family, weight, style, stretch, 0);
 }
 
 static const LnvFontFace *match_system_family(LnvFontCollection *col, const char *family,
@@ -395,6 +487,18 @@ static void fb_lru_touch(LnvTextEngine *e, uint32_t idx)
     e->fb_lru_head = idx;
 }
 
+static uint64_t fb_key_hash(const LnvTextFallbackKey_ *k)
+{
+    return lnv_hash_u64(k->collection_id ^ k->cluster_hash ^ k->query_hash ^
+                        ((uint64_t)k->presentation * 0x9E3779B97F4A7C15ull));
+}
+
+static bool fb_key_equal(const LnvTextFallbackKey_ *a, const LnvTextFallbackKey_ *b)
+{
+    return a->collection_id == b->collection_id && a->cluster_hash == b->cluster_hash &&
+           a->query_hash == b->query_hash && a->presentation == b->presentation;
+}
+
 static void fb_buckets_rebuild(LnvTextEngine *e)
 {
     uint32_t mask = e->fb_bucket_cap - 1u;
@@ -405,7 +509,7 @@ static void fb_buckets_rebuild(LnvTextEngine *e)
         uint64_t h;
         uint32_t s;
         if (!n->occupied) continue;
-        h = lnv_hash_u64(n->key.collection_id ^ n->key.cluster_hash ^ n->key.query_hash);
+        h = fb_key_hash(&n->key);
         s = (uint32_t)h & mask;
         while (e->fb_buckets[s] != UINT32_MAX) s = (s + 1u) & mask;
         e->fb_buckets[s] = i;
@@ -415,15 +519,14 @@ static void fb_buckets_rebuild(LnvTextEngine *e)
 static bool fb_cache_get(LnvTextEngine *e, const LnvTextFallbackKey_ *key, LnvTextMatchResult_ *out)
 {
     uint32_t mask = e->fb_bucket_cap - 1u;
-    uint64_t h = lnv_hash_u64(key->collection_id ^ key->cluster_hash ^ key->query_hash);
+    uint64_t h = fb_key_hash(key);
     uint32_t s = (uint32_t)h & mask;
 
     lnv_mutex_lock(&e->lock);
     while (e->fb_buckets[s] != UINT32_MAX) {
         uint32_t idx = e->fb_buckets[s];
         const LnvTextFallbackNode_ *n = &e->fb_nodes[idx];
-        if (n->occupied && n->key.collection_id == key->collection_id &&
-            n->key.cluster_hash == key->cluster_hash && n->key.query_hash == key->query_hash) {
+        if (n->occupied && fb_key_equal(&n->key, key)) {
             out->face = n->face;
             out->synthesis = n->synthesis;
             fb_lru_touch(e, idx);
@@ -439,7 +542,7 @@ static bool fb_cache_get(LnvTextEngine *e, const LnvTextFallbackKey_ *key, LnvTe
 static void fb_cache_put(LnvTextEngine *e, const LnvTextFallbackKey_ *key, LnvTextMatchResult_ val)
 {
     uint32_t mask = e->fb_bucket_cap - 1u;
-    uint64_t h = lnv_hash_u64(key->collection_id ^ key->cluster_hash ^ key->query_hash);
+    uint64_t h = fb_key_hash(key);
     uint32_t s = (uint32_t)h & mask;
     uint32_t idx;
     bool evicted = false;
@@ -447,9 +550,7 @@ static void fb_cache_put(LnvTextEngine *e, const LnvTextFallbackKey_ *key, LnvTe
     lnv_mutex_lock(&e->lock);
     while (e->fb_buckets[s] != UINT32_MAX) {
         idx = e->fb_buckets[s];
-        if (e->fb_nodes[idx].occupied && e->fb_nodes[idx].key.collection_id == key->collection_id &&
-            e->fb_nodes[idx].key.cluster_hash == key->cluster_hash &&
-            e->fb_nodes[idx].key.query_hash == key->query_hash) {
+        if (e->fb_nodes[idx].occupied && fb_key_equal(&e->fb_nodes[idx].key, key)) {
             e->fb_nodes[idx].face = val.face;
             e->fb_nodes[idx].synthesis = val.synthesis;
             fb_lru_touch(e, idx);
@@ -483,6 +584,79 @@ static void fb_cache_put(LnvTextEngine *e, const LnvTextFallbackKey_ *key, LnvTe
     lnv_mutex_unlock(&e->lock);
 }
 
+static const LnvFontFace *search_css_families_for_cluster(LnvFontCollection *col, const char *fam_list,
+                                                          uint16_t weight, LnvFontStyle style, float stretch,
+                                                          const char *eff_lang, const uint32_t *codepoints,
+                                                          uint32_t cp_count, int color_filter,
+                                                          char *out_first_fam, size_t first_fam_cap)
+{
+    const char *cursor = fam_list;
+    char token[128];
+
+    if (out_first_fam != NULL && first_fam_cap > 0u) out_first_fam[0] = '\0';
+    while (next_css_family(&cursor, token, sizeof(token))) {
+        const LnvFontFace *cand = NULL;
+        if (out_first_fam != NULL && first_fam_cap > 0u && out_first_fam[0] == '\0') {
+            (void)snprintf(out_first_fam, first_fam_cap, "%s", token);
+        }
+        if (!is_generic_family(token)) {
+            cand = match_app_family_filtered(col, token, weight, style, stretch, color_filter);
+            if (cand != NULL && lnv_text_face_covers_cluster_(cand, codepoints, cp_count)) {
+                return cand;
+            }
+        }
+        cand = match_system_family(col, token, weight, style, stretch, eff_lang);
+        if (cand != NULL && face_matches_color_filter(cand, color_filter) &&
+            lnv_text_face_covers_cluster_(cand, codepoints, cp_count)) {
+            return cand;
+        }
+    }
+    return NULL;
+}
+
+static const LnvFontFace *search_remaining_app_faces(const LnvFontCollection *col, uint16_t weight,
+                                                     LnvFontStyle style, float stretch, const uint32_t *codepoints,
+                                                     uint32_t cp_count, int color_filter)
+{
+    const LnvFontFace *best_app = NULL;
+    uint32_t i;
+    for (i = 0u; i < col->app_face_count; ++i) {
+        const LnvFontFace *f = col->app_faces[i];
+        if (face_matches_color_filter(f, color_filter) &&
+            lnv_text_face_covers_cluster_(f, codepoints, cp_count) &&
+            face_score_better(f, best_app, weight, style, stretch)) {
+            best_app = f;
+        }
+    }
+    return best_app;
+}
+
+static const LnvFontFace *search_platform_fallback(LnvFontCollection *col, const char *first_fam, uint16_t weight,
+                                                   LnvFontStyle style, float stretch, const char *eff_lang,
+                                                   const uint32_t *codepoints, uint32_t cp_count, int color_filter)
+{
+    LnvTextBlob_ *blob = NULL;
+    uint32_t face_idx = 0u;
+    char resolved_fam[128];
+
+    if (col->no_system || col->engine->plat == NULL) return NULL;
+    resolved_fam[0] = '\0';
+    if (lnv_text_plat_fallback_cluster_(col->engine->plat, col->engine->alloc, codepoints, cp_count,
+                                        (first_fam != NULL && first_fam[0] != '\0') ? first_fam : NULL, weight, style,
+                                        stretch, eff_lang, color_filter < 0, &blob, &face_idx, resolved_fam,
+                                        sizeof(resolved_fam))) {
+        LnvFontCollection *sys_col = col->system_ref != NULL ? col->system_ref : col;
+        const LnvFontFace *fb_face = lnv_text_collection_cache_face_(
+            sys_col, blob, face_idx, resolved_fam[0] != '\0' ? resolved_fam : NULL, NULL, 0u);
+        lnv_text_blob_release_(blob);
+        if (fb_face != NULL && face_matches_color_filter(fb_face, color_filter) &&
+            lnv_text_face_covers_cluster_(fb_face, codepoints, cp_count)) {
+            return fb_face;
+        }
+    }
+    return NULL;
+}
+
 LnvTextMatchResult_ lnv_text_resolve_cluster_font_(LnvFontCollection *col, const LnvFontQuery *query, const char *lang,
                                                    float size_dip, const uint32_t *codepoints, uint32_t cp_count)
 {
@@ -495,90 +669,82 @@ LnvTextMatchResult_ lnv_text_resolve_cluster_font_(LnvFontCollection *col, const
     LnvFontStyle style = query != NULL ? query->style : LNV_FONT_STYLE_NORMAL;
     float stretch = (query != NULL && query->stretch > 0.0f) ? query->stretch : 100.0f;
     const char *eff_lang;
-    const char *cursor;
-    char token[128];
     char first_fam[128];
-    uint32_t i;
+    const LnvFontFace *found = NULL;
+    uint32_t pres;
 
     if (col == NULL || codepoints == NULL || cp_count == 0u) return res;
     eff_lang = (lang != NULL && lang[0] != '\0') ? lang : col->engine->default_lang;
+    pres = lnv_text_classify_cluster_presentation_(codepoints, cp_count);
 
     key.collection_id = col->collection_id;
     key.cluster_hash = hash_cluster(codepoints, cp_count);
     key.query_hash = hash_query_and_lang(query, eff_lang, size_dip);
+    key.presentation = pres;
 
     if (fb_cache_get(col->engine, &key, &res)) {
         return res;
     }
 
-    /* 1. Walk the CSS family list (app fonts before system fonts for each non-generic entry). */
-    cursor = fam_list;
     first_fam[0] = '\0';
-    while (next_css_family(&cursor, token, sizeof(token))) {
-        const LnvFontFace *cand = NULL;
-        if (first_fam[0] == '\0') (void)snprintf(first_fam, sizeof(first_fam), "%s", token);
-        if (!is_generic_family(token)) {
-            cand = match_app_family(col, token, weight, style, stretch);
-            if (cand != NULL && lnv_text_face_covers_cluster_(cand, codepoints, cp_count)) {
-                res = finalize_face_match(col, cand, query, size_dip);
-                fb_cache_put(col->engine, &key, res);
-                return res;
-            }
-        }
-        cand = match_system_family(col, token, weight, style, stretch, eff_lang);
-        if (cand != NULL && lnv_text_face_covers_cluster_(cand, codepoints, cp_count)) {
-            res = finalize_face_match(col, cand, query, size_dip);
-            fb_cache_put(col->engine, &key, res);
-            return res;
-        }
-    }
 
-    /* 2. Search remaining application fonts in the collection (preferring best CSS match). */
-    {
-        const LnvFontFace *best_app = NULL;
-        for (i = 0u; i < col->app_face_count; ++i) {
-            const LnvFontFace *f = col->app_faces[i];
-            if (lnv_text_face_covers_cluster_(f, codepoints, cp_count) &&
-                face_score_better(f, best_app, weight, style, stretch)) {
-                best_app = f;
-            }
-        }
-        if (best_app != NULL) {
-            res = finalize_face_match(col, best_app, query, size_dip);
-            fb_cache_put(col->engine, &key, res);
-            return res;
-        }
-    }
-
-    /* 3. Platform script + language fallback (DirectWrite / fontconfig). */
-    if (!col->no_system && col->engine->plat != NULL) {
-        LnvTextBlob_ *blob = NULL;
-        uint32_t face_idx = 0u;
-        char resolved_fam[128];
-        resolved_fam[0] = '\0';
-        if (lnv_text_plat_fallback_cluster_(col->engine->plat, col->engine->alloc, codepoints, cp_count,
-                                            first_fam[0] != '\0' ? first_fam : NULL, weight, style, stretch, eff_lang,
-                                            &blob, &face_idx, resolved_fam, sizeof(resolved_fam))) {
-            LnvFontCollection *sys_col = col->system_ref != NULL ? col->system_ref : col;
-            const LnvFontFace *fb_face = lnv_text_collection_cache_face_(
-                sys_col, blob, face_idx, resolved_fam[0] != '\0' ? resolved_fam : NULL, NULL, 0u);
-            lnv_text_blob_release_(blob);
-            if (fb_face != NULL && lnv_text_face_covers_cluster_(fb_face, codepoints, cp_count)) {
-                res = finalize_face_match(col, fb_face, query, size_dip);
-                fb_cache_put(col->engine, &key, res);
-                return res;
-            }
-        }
-
-        /* 4. Emoji generic family fallback. */
-        {
+    /* UTS #51 Emoji presentation (RFC-0008 §4): prefer color fonts first (style family list ->
+     * system Emoji font -> remaining app color fonts), then fall through to normal fallback. */
+    if (pres == LNV_TEXT_PRES_EMOJI) {
+        found = search_css_families_for_cluster(col, fam_list, weight, style, stretch, eff_lang, codepoints, cp_count,
+                                                1, first_fam, sizeof(first_fam));
+        if (found == NULL && !col->no_system) {
             const LnvFontFace *emoji = match_system_family(col, "emoji", weight, style, stretch, eff_lang);
-            if (emoji != NULL && lnv_text_face_covers_cluster_(emoji, codepoints, cp_count)) {
-                res = finalize_face_match(col, emoji, query, size_dip);
-                fb_cache_put(col->engine, &key, res);
-                return res;
+            if (emoji != NULL && emoji->has_color && lnv_text_face_covers_cluster_(emoji, codepoints, cp_count)) {
+                found = emoji;
             }
         }
+        if (found == NULL) {
+            found = search_remaining_app_faces(col, weight, style, stretch, codepoints, cp_count, 1);
+        }
+        if (found != NULL) {
+            res = finalize_face_match(col, found, query, size_dip);
+            fb_cache_put(col->engine, &key, res);
+            return res;
+        }
+    }
+
+    /* UTS #51 Text presentation (U+FE0E): prefer non-color faces when any covers the cluster. */
+    if (pres == LNV_TEXT_PRES_TEXT) {
+        found = search_css_families_for_cluster(col, fam_list, weight, style, stretch, eff_lang, codepoints, cp_count,
+                                                -1, first_fam, sizeof(first_fam));
+        if (found == NULL) {
+            found = search_remaining_app_faces(col, weight, style, stretch, codepoints, cp_count, -1);
+        }
+        if (found == NULL) {
+            found = search_platform_fallback(col, first_fam, weight, style, stretch, eff_lang, codepoints, cp_count, -1);
+        }
+        if (found != NULL) {
+            res = finalize_face_match(col, found, query, size_dip);
+            fb_cache_put(col->engine, &key, res);
+            return res;
+        }
+    }
+
+    /* Normal fallback chain: 1. CSS family list, 2. remaining app fonts, 3. platform fallback, 4. system Emoji. */
+    found = search_css_families_for_cluster(col, fam_list, weight, style, stretch, eff_lang, codepoints, cp_count,
+                                            0, first_fam, sizeof(first_fam));
+    if (found == NULL) {
+        found = search_remaining_app_faces(col, weight, style, stretch, codepoints, cp_count, 0);
+    }
+    if (found == NULL) {
+        found = search_platform_fallback(col, first_fam, weight, style, stretch, eff_lang, codepoints, cp_count, 0);
+    }
+    if (found == NULL && !col->no_system && col->engine->plat != NULL) {
+        const LnvFontFace *emoji = match_system_family(col, "emoji", weight, style, stretch, eff_lang);
+        if (emoji != NULL && lnv_text_face_covers_cluster_(emoji, codepoints, cp_count)) {
+            found = emoji;
+        }
+    }
+    if (found != NULL) {
+        res = finalize_face_match(col, found, query, size_dip);
+        fb_cache_put(col->engine, &key, res);
+        return res;
     }
 
     /* Exhausted: cache the miss (face = NULL -> caller draws .notdef and counts missing_glyphs). */

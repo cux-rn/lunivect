@@ -7,6 +7,7 @@
 #include "lunivect/core.h"
 #include "lunivect/text.h"
 #include "text_internal.h"
+#include "test_color_fonts.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -2585,6 +2586,860 @@ static void test_engine_context_and_face_ids(void)
     free(ttf);
 }
 
+/* ---- 15. Color glyphs: face ownership, has_color, COLRv1 + double ref, COLRv0, CBDT/sbix, ---
+ * ----     bombs/limits, UTS #51 Emoji presentation, and Windows seguiemj.ttf 51-glyph check -- */
+
+typedef struct RefRgbaD {
+    double r, g, b, a;
+} RefRgbaD;
+
+static double ref_clamp01(double v)
+{
+    return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+}
+
+static uint8_t ref_f2u8(double v)
+{
+    int iv = (int)(ref_clamp01(v) * 255.0 + 0.5);
+    return (uint8_t)(iv < 0 ? 0 : (iv > 255 ? 255 : iv));
+}
+
+static RefRgbaD ref_premul_rgba8(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+    double da = (double)a / 255.0;
+    RefRgbaD o = {(double)r / 255.0 * da, (double)g / 255.0 * da, (double)b / 255.0 * da, da};
+    return o;
+}
+
+static RefRgbaD ref_eval_3stop(int extend, double t, RefRgbaD c0, RefRgbaD c1, RefRgbaD c2)
+{
+    double u = t;
+    if (extend == 0) {
+        u = ref_clamp01(u);
+    } else if (extend == 1) {
+        u = u - floor(u);
+    } else {
+        u = u - 2.0 * floor(u * 0.5);
+        if (u > 1.0) u = 2.0 - u;
+    }
+    if (u <= 0.5) {
+        double f = u * 2.0;
+        RefRgbaD o = {c0.r * (1.0 - f) + c1.r * f, c0.g * (1.0 - f) + c1.g * f,
+                      c0.b * (1.0 - f) + c1.b * f, c0.a * (1.0 - f) + c1.a * f};
+        return o;
+    } else {
+        double f = (u - 0.5) * 2.0;
+        RefRgbaD o = {c1.r * (1.0 - f) + c2.r * f, c1.g * (1.0 - f) + c2.g * f,
+                      c1.b * (1.0 - f) + c2.b * f, c1.a * (1.0 - f) + c2.a * f};
+        return o;
+    }
+}
+
+/* Independent double-precision W3C Compositing & Blending Level 1 reference for all 28 modes. */
+static double ref_lum_d(double r, double g, double b) { return 0.3 * r + 0.59 * g + 0.11 * b; }
+static double ref_sat_d(double r, double g, double b)
+{
+    double mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    double mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    return mx - mn;
+}
+
+static void ref_clip_d(double *r, double *g, double *b)
+{
+    double l = ref_lum_d(*r, *g, *b);
+    double n = *r < *g ? (*r < *b ? *r : *b) : (*g < *b ? *g : *b);
+    double x = *r > *g ? (*r > *b ? *r : *b) : (*g > *b ? *g : *b);
+    if (n < 0.0) {
+        *r = l + ((*r - l) * l) / (l - n);
+        *g = l + ((*g - l) * l) / (l - n);
+        *b = l + ((*b - l) * l) / (l - n);
+    }
+    if (x > 1.0) {
+        *r = l + ((*r - l) * (1.0 - l)) / (x - l);
+        *g = l + ((*g - l) * (1.0 - l)) / (x - l);
+        *b = l + ((*b - l) * (1.0 - l)) / (x - l);
+    }
+}
+
+static void ref_set_lum_d(double *r, double *g, double *b, double l)
+{
+    double d = l - ref_lum_d(*r, *g, *b);
+    *r += d; *g += d; *b += d;
+    ref_clip_d(r, g, b);
+}
+
+static void ref_set_sat_d(double *r, double *g, double *b, double s)
+{
+    double *p[3] = {r, g, b}, *t;
+    if (*p[0] > *p[1]) { t = p[0]; p[0] = p[1]; p[1] = t; }
+    if (*p[1] > *p[2]) { t = p[1]; p[1] = p[2]; p[2] = t; }
+    if (*p[0] > *p[1]) { t = p[0]; p[0] = p[1]; p[1] = t; }
+    if (*p[2] > *p[0]) {
+        *p[1] = ((*p[1] - *p[0]) * s) / (*p[2] - *p[0]);
+        *p[2] = s;
+    } else {
+        *p[1] = 0.0;
+        *p[2] = 0.0;
+    }
+    *p[0] = 0.0;
+}
+
+static double ref_sep_d(int mode, double cb, double cs)
+{
+    switch (mode) {
+        case 13: return cb + cs - cb * cs;
+        case 14: return cb <= 0.5 ? 2.0 * cb * cs : 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs);
+        case 15: return cb < cs ? cb : cs;
+        case 16: return cb > cs ? cb : cs;
+        case 17: return cb <= 0.0 ? 0.0 : (cs >= 1.0 ? 1.0 : (cb / (1.0 - cs) < 1.0 ? cb / (1.0 - cs) : 1.0));
+        case 18: return cb >= 1.0 ? 1.0 : (cs <= 0.0 ? 0.0 : 1.0 - ((1.0 - cb) / cs < 1.0 ? (1.0 - cb) / cs : 1.0));
+        case 19: return cs <= 0.5 ? 2.0 * cb * cs : 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs);
+        case 20:
+            if (cs <= 0.5) return cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
+            return cb + (2.0 * cs - 1.0) * ((cb <= 0.25 ? ((16.0 * cb - 12.0) * cb + 4.0) * cb : sqrt(cb)) - cb);
+        case 21: return fabs(cb - cs);
+        case 22: return cb + cs - 2.0 * cb * cs;
+        case 23: return cb * cs;
+        default: return cs;
+    }
+}
+
+static RefRgbaD ref_composite_d(int mode, RefRgbaD s, RefRgbaD d)
+{
+    RefRgbaD o = {0.0, 0.0, 0.0, 0.0};
+    double isa = 1.0 - s.a, ida = 1.0 - d.a;
+    switch (mode) {
+        case 0: return o;
+        case 1: return s;
+        case 2: return d;
+        case 3: o.r = s.r + d.r * isa; o.g = s.g + d.g * isa; o.b = s.b + d.b * isa; o.a = s.a + d.a * isa; return o;
+        case 4: o.r = d.r + s.r * ida; o.g = d.g + s.g * ida; o.b = d.b + s.b * ida; o.a = d.a + s.a * ida; return o;
+        case 5: o.r = s.r * d.a; o.g = s.g * d.a; o.b = s.b * d.a; o.a = s.a * d.a; return o;
+        case 6: o.r = d.r * s.a; o.g = d.g * s.a; o.b = d.b * s.a; o.a = d.a * s.a; return o;
+        case 7: o.r = s.r * ida; o.g = s.g * ida; o.b = s.b * ida; o.a = s.a * ida; return o;
+        case 8: o.r = d.r * isa; o.g = d.g * isa; o.b = d.b * isa; o.a = d.a * isa; return o;
+        case 9: o.r = s.r * d.a + d.r * isa; o.g = s.g * d.a + d.g * isa; o.b = s.b * d.a + d.b * isa; o.a = d.a; return o;
+        case 10: o.r = d.r * s.a + s.r * ida; o.g = d.g * s.a + s.g * ida; o.b = d.b * s.a + s.b * ida; o.a = s.a; return o;
+        case 11: o.r = s.r * ida + d.r * isa; o.g = s.g * ida + d.g * isa; o.b = s.b * ida + d.b * isa; o.a = s.a * ida + d.a * isa; return o;
+        case 12: o.r = ref_clamp01(s.r + d.r); o.g = ref_clamp01(s.g + d.g); o.b = ref_clamp01(s.b + d.b); o.a = ref_clamp01(s.a + d.a); return o;
+        default: break;
+    }
+    {
+        double csr = s.a > 0.0 ? s.r / s.a : 0.0, csg = s.a > 0.0 ? s.g / s.a : 0.0, csb = s.a > 0.0 ? s.b / s.a : 0.0;
+        double cbr = d.a > 0.0 ? d.r / d.a : 0.0, cbg = d.a > 0.0 ? d.g / d.a : 0.0, cbb = d.a > 0.0 ? d.b / d.a : 0.0;
+        double br = 0.0, bg = 0.0, bb = 0.0;
+        if (mode >= 13 && mode <= 23) {
+            br = ref_sep_d(mode, cbr, csr);
+            bg = ref_sep_d(mode, cbg, csg);
+            bb = ref_sep_d(mode, cbb, csb);
+        } else if (mode == 24) {
+            br = csr; bg = csg; bb = csb;
+            ref_set_sat_d(&br, &bg, &bb, ref_sat_d(cbr, cbg, cbb));
+            ref_set_lum_d(&br, &bg, &bb, ref_lum_d(cbr, cbg, cbb));
+        } else if (mode == 25) {
+            br = cbr; bg = cbg; bb = cbb;
+            ref_set_sat_d(&br, &bg, &bb, ref_sat_d(csr, csg, csb));
+            ref_set_lum_d(&br, &bg, &bb, ref_lum_d(cbr, cbg, cbb));
+        } else if (mode == 26) {
+            br = csr; bg = csg; bb = csb;
+            ref_set_lum_d(&br, &bg, &bb, ref_lum_d(cbr, cbg, cbb));
+        } else if (mode == 27) {
+            br = cbr; bg = cbg; bb = cbb;
+            ref_set_lum_d(&br, &bg, &bb, ref_lum_d(csr, csg, csb));
+        }
+        o.r = ref_clamp01(ida * s.r + isa * d.r + s.a * d.a * br);
+        o.g = ref_clamp01(ida * s.g + isa * d.g + s.a * d.a * bg);
+        o.b = ref_clamp01(ida * s.b + isa * d.b + s.a * d.a * bb);
+        o.a = ref_clamp01(s.a + d.a - s.a * d.a);
+        return o;
+    }
+}
+
+static bool px_near_rgba(const uint8_t *px, RefRgbaD ref, int tol)
+{
+    uint8_t ea = ref_f2u8(ref.a);
+    uint8_t er = ref_f2u8(ref.r);
+    uint8_t eg = ref_f2u8(ref.g);
+    uint8_t eb = ref_f2u8(ref.b);
+    if (er > ea) er = ea;
+    if (eg > ea) eg = ea;
+    if (eb > ea) eb = ea;
+    return abs((int)px[0] - (int)er) <= tol && abs((int)px[1] - (int)eg) <= tol &&
+           abs((int)px[2] - (int)eb) <= tol && abs((int)px[3] - (int)ea) <= tol;
+}
+
+static const LnvFontFace *load_single_face_from_ttf(LnvTextEngine *eng, const uint8_t *ttf, size_t sz,
+                                                    LnvFontCollection **out_col)
+{
+    LnvFontSource src;
+    LnvFontCollectionDesc fcd;
+    LnvFontQuery q;
+    LnvTextMatchResult_ m;
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    if (lnv_font_collection_create(eng, &fcd, out_col) != LNV_OK) return NULL;
+    memset(&q, 0, sizeof(q));
+    m = lnv_text_match_font_(*out_col, &q, "en", 32.0f);
+    return m.face;
+}
+
+static void test_color_face_ownership_and_has_color(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng1 = NULL, *eng2 = NULL;
+    LnvFontCollection *c_mono = NULL, *c_v1 = NULL, *c_v0 = NULL, *c_cbdt = NULL, *c_sbix = NULL;
+    const LnvFontFace *f_mono, *f_v1, *f_v0, *f_cbdt, *f_sbix;
+    size_t sz_mono = 0u, sz_v1 = 0u, sz_v0 = 0u, sz_cbdt = 0u, sz_sbix = 0u;
+    uint8_t *t_mono = build_multi_range_ttf("OwnMono", &sz_mono);
+    uint8_t *t_v1 = lnv_build_synth_colrv1_ttf("OwnV1", &sz_v1);
+    uint8_t *t_v0 = lnv_build_synth_colrv0_ttf("OwnV0", &sz_v0);
+    uint8_t *t_cbdt = lnv_build_synth_cbdt_ttf("OwnCBDT", &sz_cbdt);
+    uint8_t *t_sbix = lnv_build_synth_sbix_ttf("OwnSbix", &sz_sbix);
+    LnvGlyphRasterDesc rd;
+    LnvGlyphBitmap bm;
+    LnvPathData path;
+
+    LNV_CHECK(!lnv_font_face_has_color(NULL));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng1) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng2) == LNV_OK);
+
+    f_mono = load_single_face_from_ttf(eng1, t_mono, sz_mono, &c_mono);
+    f_v1 = load_single_face_from_ttf(eng1, t_v1, sz_v1, &c_v1);
+    f_v0 = load_single_face_from_ttf(eng1, t_v0, sz_v0, &c_v0);
+    f_cbdt = load_single_face_from_ttf(eng1, t_cbdt, sz_cbdt, &c_cbdt);
+    f_sbix = load_single_face_from_ttf(eng1, t_sbix, sz_sbix, &c_sbix);
+    LNV_REQUIRE(f_mono != NULL && f_v1 != NULL && f_v0 != NULL && f_cbdt != NULL && f_sbix != NULL);
+
+    LNV_CHECK(!lnv_font_face_has_color(f_mono));
+    LNV_CHECK(lnv_font_face_has_color(f_v1));
+    LNV_CHECK(lnv_font_face_has_color(f_v0));
+#if defined(LNV_HAS_IMAGE)
+    LNV_CHECK(lnv_font_face_has_color(f_cbdt));
+    LNV_CHECK(lnv_font_face_has_color(f_sbix));
+#else
+    LNV_CHECK(!lnv_font_face_has_color(f_cbdt));
+    LNV_CHECK(!lnv_font_face_has_color(f_sbix));
+#endif
+
+    /* Face from eng1 passed to eng2 must be rejected with LNV_ERR_INVALID_ARGUMENT (RFC-0008 §7). */
+    memset(&rd, 0, sizeof(rd));
+    rd.size_px = 32.0f;
+    rd.mode = LNV_GLYPH_RASTER_COLOR;
+    LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng2, f_v1, TCF_V1_GID_SOLID, &rd, &bm), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_text_glyph_outline(eng2, f_v1, TCF_V1_GID_SOLID, 32.0f, 0u, &path), LNV_ERR_INVALID_ARGUMENT);
+
+    lnv_font_collection_release(c_sbix);
+    lnv_font_collection_release(c_cbdt);
+    lnv_font_collection_release(c_v0);
+    lnv_font_collection_release(c_v1);
+    lnv_font_collection_release(c_mono);
+    lnv_text_engine_destroy(eng2);
+    lnv_text_engine_destroy(eng1);
+    lnv_context_destroy(ctx);
+    free(t_sbix);
+    free(t_cbdt);
+    free(t_v0);
+    free(t_v1);
+    free(t_mono);
+}
+
+static void test_color_colrv1_and_reference(void)
+{
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    const LnvFontFace *face;
+    LnvGlyphRasterDesc rd;
+    LnvGlyphBitmap bm;
+    LnvAllocStats st_before, st_after;
+    size_t sz = 0u;
+    uint8_t *ttf = lnv_build_synth_colrv1_ttf("RefV1", &sz);
+    uint32_t m;
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    face = load_single_face_from_ttf(eng, ttf, sz, &col);
+    LNV_REQUIRE(face != NULL);
+
+    /* 1. Solid + palette 0 / palette 1 / out-of-range palette -> 0 */
+    memset(&rd, 0, sizeof(rd));
+    rd.size_px = 64.0f;
+    rd.mode = LNV_GLYPH_RASTER_COLOR;
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, TCF_V1_GID_SOLID, &rd, &bm) == LNV_OK);
+    LNV_CHECK_EQ_INT(bm.format, LNV_GLYPH_BITMAP_RGBA8_PREMUL);
+    LNV_CHECK_EQ_INT(bm.flags, 0u);
+    LNV_CHECK_EQ_INT(bm.width, 64u);
+    LNV_CHECK_EQ_INT(bm.height, 64u);
+    {
+        const uint8_t *center = bm.pixels + (size_t)32u * bm.pitch + 32u * 4u;
+        LNV_CHECK(px_near_rgba(center, ref_premul_rgba8(240u, 40u, 40u, 255u), 1));
+    }
+    rd.palette = 1u;
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, TCF_V1_GID_SOLID, &rd, &bm) == LNV_OK);
+    LNV_CHECK(px_near_rgba(bm.pixels + (size_t)32u * bm.pitch + 32u * 4u, ref_premul_rgba8(30u, 180u, 230u, 255u), 1));
+    rd.palette = 99u; /* out of range -> palette 0 */
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, TCF_V1_GID_SOLID, &rd, &bm) == LNV_OK);
+    LNV_CHECK(px_near_rgba(bm.pixels + (size_t)32u * bm.pitch + 32u * 4u, ref_premul_rgba8(240u, 40u, 40u, 255u), 1));
+    rd.palette = 0u;
+
+    /* 2. Foreground 0xFFFF -> sets LNV_GLYPH_BITMAP_USES_FOREGROUND and reflects desc.foreground */
+    rd.foreground = lnv_color8(40u, 200u, 120u, 128u);
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, TCF_V1_GID_FG, &rd, &bm) == LNV_OK);
+    LNV_CHECK((bm.flags & LNV_GLYPH_BITMAP_USES_FOREGROUND) != 0u);
+    LNV_CHECK(px_near_rgba(bm.pixels + (size_t)32u * bm.pitch + 32u * 4u, ref_premul_rgba8(40u, 200u, 120u, 128u), 1));
+    rd.foreground = lnv_color8(200u, 60u, 240u, 255u);
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, TCF_V1_GID_FG, &rd, &bm) == LNV_OK);
+    LNV_CHECK((bm.flags & LNV_GLYPH_BITMAP_USES_FOREGROUND) != 0u);
+    LNV_CHECK(px_near_rgba(bm.pixels + (size_t)32u * bm.pitch + 32u * 4u, ref_premul_rgba8(200u, 60u, 240u, 255u), 1));
+
+    /* 3. LinearGradient x (PAD, REPEAT, REFLECT) vs independent double-precision reference */
+    {
+        RefRgbaD c0 = ref_premul_rgba8(240u, 40u, 40u, 255u);
+        RefRgbaD c1 = ref_premul_rgba8(250u, 210u, 40u, 128u);
+        RefRgbaD c2 = ref_premul_rgba8(30u, 90u, 240u, 255u);
+        int ext;
+        for (ext = 0; ext < 3; ++ext) {
+            uint32_t col_x;
+            LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, (uint32_t)(TCF_V1_GID_LIN_PAD + ext), &rd, &bm) == LNV_OK);
+            LNV_REQUIRE(bm.width == 64u && bm.height == 64u);
+            for (col_x = 4u; col_x < 60u; col_x += 4u) {
+                double lx = ((double)col_x + 0.5) * (1000.0 / 64.0);
+                double t = (lx - 250.0) / 500.0;
+                RefRgbaD exp = ref_eval_3stop(ext, t, c0, c1, c2);
+                const uint8_t *px = bm.pixels + (size_t)32u * bm.pitch + (size_t)col_x * 4u;
+                LNV_CHECK(px_near_rgba(px, exp, 2));
+            }
+        }
+    }
+
+    /* 4. RadialGradient x (PAD, REPEAT, REFLECT) vs independent double-precision reference */
+    {
+        RefRgbaD c0 = ref_premul_rgba8(240u, 40u, 40u, 255u);
+        RefRgbaD c1 = ref_premul_rgba8(40u, 220u, 60u, 255u);
+        RefRgbaD c2 = ref_premul_rgba8(30u, 90u, 240u, 255u);
+        int ext;
+        for (ext = 0; ext < 3; ++ext) {
+            uint32_t col_x;
+            LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, (uint32_t)(TCF_V1_GID_RAD_PAD + ext), &rd, &bm) == LNV_OK);
+            LNV_REQUIRE(bm.width == 64u && bm.height == 64u);
+            for (col_x = 6u; col_x < 58u; col_x += 4u) {
+                double lx = ((double)col_x + 0.5) * (1000.0 / 64.0);
+                double ly = (64.0 - 32.5) * (1000.0 / 64.0);
+                double dpx = lx - 450.0, dpy = ly - 500.0;
+                double dcx = 100.0, dcy = 0.0, dr = 300.0, r0 = 50.0;
+                double a = dcx * dcx + dcy * dcy - dr * dr;
+                double b = dpx * dcx + dpy * dcy + r0 * dr;
+                double c = dpx * dpx + dpy * dpy - r0 * r0;
+                double disc = b * b - a * c;
+                const uint8_t *px = bm.pixels + (size_t)32u * bm.pitch + (size_t)col_x * 4u;
+                if (disc >= 0.0) {
+                    double sq = sqrt(disc);
+                    double t1 = (b + sq) / a, t2 = (b - sq) / a;
+                    double hi = t1 >= t2 ? t1 : t2, lo = t1 >= t2 ? t2 : t1;
+                    double t = (r0 + hi * dr >= 0.0) ? hi : lo;
+                    if (r0 + t * dr >= 0.0) {
+                        LNV_CHECK(px_near_rgba(px, ref_eval_3stop(ext, t, c0, c1, c2), 2));
+                    }
+                }
+            }
+        }
+    }
+
+    /* 5. SweepGradient x (PAD incl. gap bisection, REPEAT, REFLECT) vs double-precision reference */
+    {
+        RefRgbaD c0 = ref_premul_rgba8(240u, 40u, 40u, 255u);
+        RefRgbaD c1 = ref_premul_rgba8(40u, 220u, 60u, 255u);
+        RefRgbaD c2 = ref_premul_rgba8(30u, 90u, 240u, 255u);
+        /* Test angles: 90 deg (in sweep), 135 deg (mid), 180 deg, 270 deg (pad->end), 0 deg (pad->start) */
+        static const double test_ang_deg[5] = {90.0, 135.0, 180.0, 270.0, 0.0};
+        int ext, ai;
+        for (ext = 0; ext < 3; ++ext) {
+            LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, (uint32_t)(TCF_V1_GID_SWP_PAD + ext), &rd, &bm) == LNV_OK);
+            LNV_REQUIRE(bm.width == 64u && bm.height == 64u);
+            for (ai = 0; ai < 5; ++ai) {
+                double rad = test_ang_deg[ai] * (3.14159265358979323846 / 180.0);
+                uint32_t cx = (uint32_t)lround(32.0 + 18.0 * cos(rad));
+                uint32_t cy = (uint32_t)lround(32.0 - 18.0 * sin(rad));
+                double lx = ((double)cx + 0.5) * (1000.0 / 64.0) - 500.0;
+                double ly = (64.0 - ((double)cy + 0.5)) * (1000.0 / 64.0) - 500.0;
+                double ang = atan2(ly, lx) / (2.0 * 3.14159265358979323846);
+                double delta, t;
+                if (ang < 0.0) ang += 1.0;
+                delta = ang - 0.125; /* start = 45 deg = 0.125 turns, span = 180 deg = 0.5 turns */
+                delta = delta - floor(delta);
+                if (ext == 0 && delta > 0.5) {
+                    t = (delta > 0.75) ? 0.0 : 1.0;
+                } else {
+                    t = delta / 0.5;
+                }
+                LNV_CHECK(px_near_rgba(bm.pixels + (size_t)cy * bm.pitch + (size_t)cx * 4u,
+                                       ref_eval_3stop(ext, t, c0, c1, c2), 2));
+            }
+        }
+    }
+
+    /* 6. Transforms showcase & ColrGlyph + ColrLayers + ClipBox */
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, TCF_V1_GID_TRANSFORMS, &rd, &bm) == LNV_OK);
+    LNV_CHECK_EQ_INT(bm.format, LNV_GLYPH_BITMAP_RGBA8_PREMUL);
+    LNV_CHECK(bm.width == 64u && bm.height == 64u);
+
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, TCF_V1_GID_COLR_GLYPH, &rd, &bm) == LNV_OK);
+    LNV_CHECK(px_near_rgba(bm.pixels + (size_t)8u * bm.pitch + 8u * 4u, ref_premul_rgba8(240u, 40u, 40u, 255u), 1));
+    LNV_CHECK(px_near_rgba(bm.pixels + (size_t)32u * bm.pitch + 32u * 4u, ref_premul_rgba8(40u, 220u, 60u, 255u), 1));
+
+    /* Synthetic italic widens the slanted COLR bitmap; synthetic bold is ignored on color. */
+    {
+        uint32_t plain_w = bm.width;
+        rd.synthesis = LNV_FONT_SYNTHETIC_BOLD;
+        LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, TCF_V1_GID_SOLID, &rd, &bm) == LNV_OK);
+        LNV_CHECK_EQ_INT(bm.width, plain_w);
+        rd.synthesis = LNV_FONT_SYNTHETIC_ITALIC;
+        LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, TCF_V1_GID_SOLID, &rd, &bm) == LNV_OK);
+        LNV_CHECK(bm.width > plain_w);
+        rd.synthesis = 0u;
+    }
+
+    /* 7. All 28 W3C PaintComposite modes (0..27) vs independent double-precision reference */
+    {
+        RefRgbaD src = ref_premul_rgba8(220u, 90u, 40u, 204u);
+        RefRgbaD dst = ref_premul_rgba8(40u, 140u, 210u, 178u);
+        rd.size_px = 32.0f;
+        for (m = 0u; m < 28u; ++m) {
+            RefRgbaD exp = ref_composite_d((int)m, src, dst);
+            const uint8_t *center;
+            LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, TCF_V1_GID_COMP_BASE + m, &rd, &bm) == LNV_OK);
+            LNV_CHECK_EQ_INT(bm.format, LNV_GLYPH_BITMAP_RGBA8_PREMUL);
+            LNV_REQUIRE(bm.width >= 16u && bm.height >= 16u);
+            center = bm.pixels + (size_t)(bm.height / 2u) * bm.pitch + (size_t)(bm.width / 2u) * 4u;
+            LNV_CHECK(px_near_rgba(center, exp, 1));
+        }
+    }
+
+    /* 8. Glyph without COLR entry falls back to GRAY (LNV_GLYPH_BITMAP_A8) */
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, TCF_V1_GID_MONO, &rd, &bm) == LNV_OK);
+    LNV_CHECK_EQ_INT(bm.format, LNV_GLYPH_BITMAP_A8);
+    LNV_CHECK(bm.width > 0u && bm.height > 0u);
+
+    /* 9. Steady-state zero allocations: after warm-up at 64 px, repeated COLRv1 rasterizations
+     *    at <= 64 px must reuse engine->color_scratch & engine->raster_buf with 0 new allocs! */
+    rd.size_px = 64.0f;
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, TCF_V1_GID_COMP_BASE + 19u, &rd, &bm) == LNV_OK);
+    lnv_tracking_allocator_stats(&tracker, &st_before);
+    for (m = 1u; m <= 13u; ++m) {
+        LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, m, &rd, &bm) == LNV_OK);
+    }
+    lnv_tracking_allocator_stats(&tracker, &st_after);
+    LNV_CHECK_EQ_INT(st_after.total_count, st_before.total_count);
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+
+    lnv_tracking_allocator_stats(&tracker, &st_after);
+    LNV_CHECK_EQ_INT(st_after.live_bytes, (uint64_t)0);
+    LNV_CHECK_EQ_INT(st_after.live_count, (uint64_t)0);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
+static void test_color_colrv1_var_and_colrv0(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col_var = NULL, *col_v0 = NULL;
+    LnvFontSource src;
+    LnvFontCollectionDesc fcd;
+    LnvFontQuery q;
+    LnvTextMatchResult_ m400, m900;
+    LnvGlyphRasterDesc rd;
+    LnvGlyphBitmap bm400, bm900, bm;
+    const LnvFontFace *f_v0;
+    size_t sz_var = 0u, sz_v0 = 0u;
+    uint8_t *t_var = lnv_build_synth_colrv1_var_ttf("VarV1", &sz_var);
+    uint8_t *t_v0 = lnv_build_synth_colrv0_ttf("TestV0", &sz_v0);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+
+    /* Variable COLRv1: wght=400 (dx=0, alpha=0.5) vs wght=900 (dx=+500 -> +32 px, alpha=1.0). */
+    memset(&src, 0, sizeof(src));
+    src.data = t_var;
+    src.data_size = sz_var;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col_var) == LNV_OK);
+
+    memset(&q, 0, sizeof(q));
+    q.family = "VarV1";
+    q.weight = 400u;
+    m400 = lnv_text_match_font_(col_var, &q, "en", 64.0f);
+    q.weight = 900u;
+    m900 = lnv_text_match_font_(col_var, &q, "en", 64.0f);
+    LNV_REQUIRE(m400.face != NULL && m900.face != NULL);
+    LNV_CHECK(lnv_font_face_id(m400.face) != lnv_font_face_id(m900.face));
+
+    memset(&rd, 0, sizeof(rd));
+    rd.size_px = 64.0f;
+    rd.mode = LNV_GLYPH_RASTER_COLOR;
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, m400.face, 1u, &rd, &bm400) == LNV_OK);
+    LNV_CHECK_EQ_INT(bm400.format, LNV_GLYPH_BITMAP_RGBA8_PREMUL);
+    {
+        uint8_t a400 = bm400.pixels[(size_t)(bm400.height / 2u) * bm400.pitch + (size_t)(bm400.width / 2u) * 4u + 3u];
+        int32_t left400 = bm400.left;
+        LNV_CHECK(abs((int)a400 - 128) <= 2);
+
+        LNV_REQUIRE(lnv_text_rasterize_glyph(eng, m900.face, 1u, &rd, &bm900) == LNV_OK);
+        LNV_CHECK_EQ_INT(bm900.format, LNV_GLYPH_BITMAP_RGBA8_PREMUL);
+        {
+            uint8_t a900 = bm900.pixels[(size_t)(bm900.height / 2u) * bm900.pitch + (size_t)(bm900.width / 2u) * 4u + 3u];
+            LNV_CHECK(abs((int)a900 - 255) <= 1);
+            LNV_CHECK(abs((bm900.left - left400) - 32) <= 1);
+        }
+    }
+
+    /* COLRv0: 2-layer red outer + blue inner, foreground 0xFFFF, and mono fallback to A8. */
+    f_v0 = load_single_face_from_ttf(eng, t_v0, sz_v0, &col_v0);
+    LNV_REQUIRE(f_v0 != NULL);
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, f_v0, 1u, &rd, &bm) == LNV_OK);
+    LNV_CHECK_EQ_INT(bm.format, LNV_GLYPH_BITMAP_RGBA8_PREMUL);
+    LNV_CHECK_EQ_INT(bm.flags, 0u);
+    LNV_CHECK(px_near_rgba(bm.pixels + (size_t)4u * bm.pitch + 4u * 4u, ref_premul_rgba8(240u, 30u, 30u, 255u), 1));
+    LNV_CHECK(px_near_rgba(bm.pixels + (size_t)32u * bm.pitch + 32u * 4u, ref_premul_rgba8(30u, 80u, 240u, 255u), 1));
+
+    rd.foreground = lnv_color8(20u, 220u, 180u, 200u);
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, f_v0, 2u, &rd, &bm) == LNV_OK);
+    LNV_CHECK((bm.flags & LNV_GLYPH_BITMAP_USES_FOREGROUND) != 0u);
+    LNV_CHECK(px_near_rgba(bm.pixels + (size_t)32u * bm.pitch + 32u * 4u, ref_premul_rgba8(20u, 220u, 180u, 200u), 1));
+
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, f_v0, 3u, &rd, &bm) == LNV_OK);
+    LNV_CHECK_EQ_INT(bm.format, LNV_GLYPH_BITMAP_A8);
+
+    lnv_font_collection_release(col_v0);
+    lnv_font_collection_release(col_var);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(t_v0);
+    free(t_var);
+}
+
+static void test_color_cbdt_and_sbix(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *c_cbdt = NULL, *c_sbix = NULL;
+    const LnvFontFace *f_cbdt, *f_sbix;
+    size_t sz_cbdt = 0u, sz_sbix = 0u;
+    uint8_t *t_cbdt = lnv_build_synth_cbdt_ttf("TestCBDT", &sz_cbdt);
+    uint8_t *t_sbix = lnv_build_synth_sbix_ttf("TestSbix", &sz_sbix);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    f_cbdt = load_single_face_from_ttf(eng, t_cbdt, sz_cbdt, &c_cbdt);
+    f_sbix = load_single_face_from_ttf(eng, t_sbix, sz_sbix, &c_sbix);
+    LNV_REQUIRE(f_cbdt != NULL && f_sbix != NULL);
+
+#if defined(LNV_HAS_IMAGE)
+    {
+        static const float sizes[4] = {24.0f, 32.0f, 48.0f, 96.0f};
+        const LnvFontFace *faces[2];
+        int fi, si;
+        faces[0] = f_cbdt;
+        faces[1] = f_sbix;
+
+        for (fi = 0; fi < 2; ++fi) {
+            for (si = 0; si < 4; ++si) {
+                LnvGlyphRasterDesc rd;
+                LnvGlyphBitmap bm;
+                uint32_t qx0, qx1, qy0, qy1;
+                memset(&rd, 0, sizeof(rd));
+                rd.size_px = sizes[si];
+                rd.mode = LNV_GLYPH_RASTER_COLOR;
+                LNV_REQUIRE(lnv_text_rasterize_glyph(eng, faces[fi], 1u, &rd, &bm) == LNV_OK);
+                LNV_CHECK_EQ_INT(bm.format, LNV_GLYPH_BITMAP_RGBA8_PREMUL);
+                LNV_CHECK_EQ_INT(bm.flags, 0u);
+                LNV_CHECK(abs((int)bm.width - (int)sizes[si]) <= 1);
+                LNV_CHECK(abs((int)bm.height - (int)sizes[si]) <= 1);
+                qx0 = bm.width / 4u;
+                qx1 = (bm.width * 3u) / 4u;
+                qy0 = bm.height / 4u;
+                qy1 = (bm.height * 3u) / 4u;
+                LNV_CHECK(px_near_rgba(bm.pixels + (size_t)qy0 * bm.pitch + (size_t)qx0 * 4u,
+                                       ref_premul_rgba8(240u, 30u, 30u, 255u), 2));
+                LNV_CHECK(px_near_rgba(bm.pixels + (size_t)qy0 * bm.pitch + (size_t)qx1 * 4u,
+                                       ref_premul_rgba8(30u, 220u, 50u, 255u), 2));
+                LNV_CHECK(px_near_rgba(bm.pixels + (size_t)qy1 * bm.pitch + (size_t)qx0 * 4u,
+                                       ref_premul_rgba8(30u, 80u, 240u, 255u), 2));
+                LNV_CHECK(px_near_rgba(bm.pixels + (size_t)qy1 * bm.pitch + (size_t)qx1 * 4u,
+                                       ref_premul_rgba8(250u, 200u, 40u, 128u), 2));
+            }
+        }
+    }
+#else
+    /* ADR-0005 decision 14: when Image is disabled, bitmap-only color glyphs count as uncovered. */
+    {
+        uint32_t cp_b = 'B';
+        uint32_t cp_s = 'S';
+        LNV_CHECK(!lnv_text_face_covers_cluster_(f_cbdt, &cp_b, 1u));
+        LNV_CHECK(!lnv_text_face_covers_cluster_(f_sbix, &cp_s, 1u));
+    }
+#endif
+
+    lnv_font_collection_release(c_sbix);
+    lnv_font_collection_release(c_cbdt);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(t_sbix);
+    free(t_cbdt);
+}
+
+static void test_color_bombs_and_limits(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    const LnvFontFace *face;
+    LnvGlyphRasterDesc rd;
+    LnvGlyphBitmap bm;
+    size_t sz = 0u;
+    uint8_t *ttf = lnv_build_synth_colrv1_bombs_ttf("TestBombs", &sz);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    face = load_single_face_from_ttf(eng, ttf, sz, &col);
+    LNV_REQUIRE(face != NULL);
+
+    memset(&rd, 0, sizeof(rd));
+    rd.size_px = 32.0f;
+    rd.mode = LNV_GLYPH_RASTER_COLOR;
+
+    /* GID 1: PaintColrGlyph cycle -> INVALID_DATA */
+    LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 1u, &rd, &bm), LNV_ERR_INVALID_DATA);
+    /* GID 3: Direct paint offset cycle -> INVALID_DATA */
+    LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 3u, &rd, &bm), LNV_ERR_INVALID_DATA);
+    /* GID 4: Depth bomb (40 > 32) -> LIMIT_EXCEEDED */
+    LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 4u, &rd, &bm), LNV_ERR_LIMIT_EXCEEDED);
+    /* GID 5: Paint-count DAG bomb (> 65536 visits) -> LIMIT_EXCEEDED */
+    LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 5u, &rd, &bm), LNV_ERR_LIMIT_EXCEEDED);
+    /* GID 6: Stop-count bomb (1025 > 1024) -> LIMIT_EXCEEDED */
+    LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 6u, &rd, &bm), LNV_ERR_LIMIT_EXCEEDED);
+    /* GID 7: Valid neighbor still succeeds cleanly! */
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, 7u, &rd, &bm) == LNV_OK);
+    LNV_CHECK_EQ_INT(bm.format, LNV_GLYPH_BITMAP_RGBA8_PREMUL);
+    LNV_CHECK(px_near_rgba(bm.pixels + (size_t)16u * bm.pitch + 16u * 4u, ref_premul_rgba8(50u, 200u, 80u, 255u), 1));
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
+static void test_emoji_presentation_uts51(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    LnvFontSource srcs[2];
+    LnvFontCollectionDesc fcd;
+    LnvTextStyle st;
+    LnvTextLayoutDesc ld;
+    LnvTextLayout *ly = NULL;
+    LnvGlyphRun run;
+    size_t sz_m = 0u, sz_c = 0u;
+    uint8_t *t_m = lnv_build_synth_emoji_pres_ttf("MonoEmojiTest", false, &sz_m);
+    uint8_t *t_c = lnv_build_synth_emoji_pres_ttf("ColorEmojiTest", true, &sz_c);
+
+    static const struct {
+        const char *utf8;
+        bool want_color;
+    } cases[] = {
+        {"A", false},                                                  /* plain ASCII -> text */
+        {"\xE2\x9D\xA4\xEF\xB8\x8E", false},                          /* U+2764 U+FE0E (VS15) -> text */
+        {"\xE2\x9D\xA4\xEF\xB8\x8F", true},                           /* U+2764 U+FE0F (VS16) -> color */
+        {"\xF0\x9F\x98\x80", true},                                    /* U+1F600 (Emoji_Presentation=Yes) -> color */
+        {"\xF0\x9F\x98\x80\xEF\xB8\x8E", false},                      /* U+1F600 U+FE0E (VS15 override) -> text */
+        {"\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7", true}, /* ZWJ family -> color */
+        {"\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8", true},                   /* US flag regional indicator pair -> color */
+        {"1\xE2\x83\xA3", true},                                       /* keycap 1 + U+20E3 -> color */
+        {"\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD", true},                   /* thumbs up + skin tone -> color */
+    };
+    size_t i;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+
+    memset(srcs, 0, sizeof(srcs));
+    srcs[0].data = t_m; srcs[0].data_size = sz_m;
+    srcs[1].data = t_c; srcs[1].data_size = sz_c;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = srcs;
+    fcd.source_count = 2u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+
+    memset(&st, 0, sizeof(st));
+    st.font.family = "MonoEmojiTest, ColorEmojiTest";
+    st.size = 24.0f;
+    st.color = lnv_color8(255u, 255u, 255u, 255u);
+
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        memset(&ld, 0, sizeof(ld));
+        ld.size = (uint32_t)sizeof(ld);
+        ld.fonts = col;
+        ld.text = cases[i].utf8;
+        ld.text_len = strlen(cases[i].utf8);
+        ld.styles = &st;
+        ld.style_count = 1u;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_run_count(ly) >= 1u);
+        LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &run));
+        LNV_CHECK_EQ_INT(lnv_font_face_has_color(run.face) ? 1 : 0, cases[i].want_color ? 1 : 0);
+        lnv_text_layout_destroy(ly);
+    }
+
+    /* Even if the color font is listed first, VS15 (U+FE0E) skips color fonts when a non-color face covers it! */
+    st.font.family = "ColorEmojiTest, MonoEmojiTest";
+    memset(&ld, 0, sizeof(ld));
+    ld.size = (uint32_t)sizeof(ld);
+    ld.fonts = col;
+    ld.text = "\xE2\x9D\xA4\xEF\xB8\x8E";
+    ld.text_len = strlen(ld.text);
+    ld.styles = &st;
+    ld.style_count = 1u;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+    LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &run));
+    LNV_CHECK(!lnv_font_face_has_color(run.face));
+    lnv_text_layout_destroy(ly);
+
+#if defined(_WIN32)
+    /* Windows system fonts: grinning face selects Segoe UI Emoji (has_color=true), while heart+VS15 selects non-color. */
+    {
+        st.font.family = "Segoe UI";
+        ld.fonts = NULL;
+        ld.text = "\xF0\x9F\x98\x80"; /* 😀 */
+        ld.text_len = strlen(ld.text);
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &run));
+        LNV_CHECK(lnv_font_face_has_color(run.face));
+        lnv_text_layout_destroy(ly);
+
+        ld.text = "\xE2\x9D\xA4\xEF\xB8\x8E"; /* ❤︎ */
+        ld.text_len = strlen(ld.text);
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &run));
+        LNV_CHECK(!lnv_font_face_has_color(run.face));
+        lnv_text_layout_destroy(ly);
+    }
+#endif
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(t_c);
+    free(t_m);
+}
+
+#if defined(_WIN32)
+static void test_win_seguiemj_51_glyphs(void)
+{
+    /* 48 PoC-T2 emoji sequences + 3 audit emoji (ice cream cone, wind chime, curly-haired woman). */
+    static const char *const k_emoji[51] = {
+        "\xF0\x9F\x98\x80", "\xF0\x9F\x98\x82", "\xF0\x9F\xA5\xB0", "\xF0\x9F\x98\x8E", "\xF0\x9F\xA4\xAF",
+        "\xF0\x9F\xA5\xB6", "\xF0\x9F\xA4\xA0", "\xF0\x9F\xA5\xBA", "\xF0\x9F\xAB\xA0", "\xF0\x9F\x98\x88",
+        "\xF0\x9F\x91\x8D", "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBB", "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD",
+        "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBF", "\xF0\x9F\x91\x8B", "\xF0\x9F\x91\x8B\xF0\x9F\x8F\xBE",
+        "\xF0\x9F\x99\x8F", "\xF0\x9F\x99\x8F\xF0\x9F\x8F\xBC",
+        "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7\xE2\x80\x8D\xF0\x9F\x91\xA6",
+        "\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x92\xBB", "\xF0\x9F\xA7\x91\xE2\x80\x8D\xF0\x9F\x9A\x80",
+        "\xF0\x9F\x8F\xB3\xEF\xB8\x8F\xE2\x80\x8D\xF0\x9F\x8C\x88",
+        "\xF0\x9F\x8F\xB3\xEF\xB8\x8F\xE2\x80\x8D\xE2\x9A\xA7\xEF\xB8\x8F",
+        "\xF0\x9F\x90\x88\xE2\x80\x8D\xE2\xAC\x9B", "\xE2\x9D\xA4\xEF\xB8\x8F\xE2\x80\x8D\xF0\x9F\x94\xA5",
+        "\xF0\x9F\x98\xAE\xE2\x80\x8D\xF0\x9F\x92\xA8",
+        "\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8", "\xF0\x9F\x87\xAF\xF0\x9F\x87\xB5", "\xF0\x9F\x87\xA8\xF0\x9F\x87\xB3",
+        "\xF0\x9F\x87\xAC\xF0\x9F\x87\xA7", "\xF0\x9F\x87\xA9\xF0\x9F\x87\xAA", "\xF0\x9F\x87\xAB\xF0\x9F\x87\xB7",
+        "\xF0\x9F\x8C\x88", "\xF0\x9F\x94\xA5", "\xF0\x9F\x92\x8E", "\xF0\x9F\x8E\xA8",
+        "\xF0\x9F\x9A\x80", "\xF0\x9F\x8E\xB8", "\xF0\x9F\x8C\xB8", "\xF0\x9F\x8D\x95",
+        "\xE2\x9A\xBD", "\xF0\x9F\x8F\x86", "\xF0\x9F\x8E\x89", "\xF0\x9F\x94\xAE",
+        "\xF0\x9F\xA6\x8B", "\xF0\x9F\x8C\x8D", "\xE2\x98\x80\xEF\xB8\x8F", "\xF0\x9F\x8C\x99",
+        "\xF0\x9F\x8D\xA6", "\xF0\x9F\x8E\x90", "\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\xA6\xB1"
+    };
+    const char *font_path = "C:/Windows/Fonts/seguiemj.ttf";
+    FILE *fp = fopen(font_path, "rb");
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    LnvFontSource src;
+    LnvFontCollectionDesc fcd;
+    LnvTextStyle st;
+    uint32_t i, color_ok = 0u;
+
+    if (fp == NULL) return; /* Skip cleanly if system font is absent. */
+    fclose(fp);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+
+    memset(&src, 0, sizeof(src));
+    src.path = font_path;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+
+    memset(&st, 0, sizeof(st));
+    st.font.family = "Segoe UI Emoji";
+    st.size = 32.0f;
+    st.color = lnv_color8(255u, 255u, 255u, 255u);
+
+    for (i = 0u; i < 51u; ++i) {
+        LnvTextLayoutDesc ld;
+        LnvTextLayout *ly = NULL;
+        LnvGlyphRun run;
+        LnvGlyphRasterDesc rd;
+        LnvGlyphBitmap bm;
+        memset(&ld, 0, sizeof(ld));
+        ld.size = (uint32_t)sizeof(ld);
+        ld.fonts = col;
+        ld.text = k_emoji[i];
+        ld.text_len = strlen(k_emoji[i]);
+        ld.styles = &st;
+        ld.style_count = 1u;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &run));
+        LNV_REQUIRE(run.glyph_count >= 1u);
+
+        memset(&rd, 0, sizeof(rd));
+        rd.size_px = 32.0f;
+        rd.mode = LNV_GLYPH_RASTER_COLOR;
+        LNV_REQUIRE(lnv_text_rasterize_glyph(eng, run.face, run.glyphs[0], &rd, &bm) == LNV_OK);
+        LNV_CHECK(bm.width > 0u && bm.height > 0u && bm.pixels != NULL);
+        if (bm.format == LNV_GLYPH_BITMAP_RGBA8_PREMUL) color_ok++;
+        lnv_text_layout_destroy(ly);
+    }
+    LNV_CHECK(color_ok >= 44u);
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+}
+#endif
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -2600,5 +3455,14 @@ LNV_TEST_SUITE(text_core) = {
     {"text.raster_and_outlines", test_raster_and_outlines},
     {"text.layout_style_boundary_context", test_layout_style_boundary_context},
     {"text.engine_context_and_face_ids", test_engine_context_and_face_ids},
+    {"text.color_face_ownership_and_has_color", test_color_face_ownership_and_has_color},
+    {"text.color_colrv1_and_reference", test_color_colrv1_and_reference},
+    {"text.color_colrv1_var_and_colrv0", test_color_colrv1_var_and_colrv0},
+    {"text.color_cbdt_and_sbix", test_color_cbdt_and_sbix},
+    {"text.color_bombs_and_limits", test_color_bombs_and_limits},
+    {"text.emoji_presentation_uts51", test_emoji_presentation_uts51},
+#if defined(_WIN32)
+    {"text.win_seguiemj_51_glyphs", test_win_seguiemj_51_glyphs},
+#endif
 };
 LNV_TEST_SUITE_COUNT(text_core);

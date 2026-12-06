@@ -45,6 +45,7 @@ typedef struct LnvTextBlob_ {
 
 struct LnvFontFace {
     uint32_t id;
+    LnvTextEngine *owner_engine; /* engine whose collections own this face (RFC-0008 §7) */
     LnvTextBlob_ *blob;
     uint32_t face_index;
     char family[128];
@@ -52,6 +53,9 @@ struct LnvFontFace {
     LnvFontStyle style;
     float stretch;               /* percent, e.g. 100.0 */
     bool is_variable;
+    bool has_colr;               /* COLR (v0 or v1) + CPAL */
+    bool has_bitmap_color;       /* CBDT/CBLC or sbix PNG strikes */
+    bool has_color;              /* has_colr || (has_bitmap_color && LNV_HAS_IMAGE) */
     uint16_t upem;
     LnvFontMetrics unit_metrics; /* metrics at size = 1.0 */
     hb_face_t *hb_face;          /* immutable */
@@ -88,10 +92,15 @@ typedef struct LnvTextFaceIdEntry_ {
     uint32_t face_id;
 } LnvTextFaceIdEntry_;
 
+#define LNV_TEXT_PRES_DEFAULT 0u
+#define LNV_TEXT_PRES_EMOJI 1u
+#define LNV_TEXT_PRES_TEXT 2u
+
 typedef struct LnvTextFallbackKey_ {
     uint64_t collection_id;
     uint64_t cluster_hash;
     uint64_t query_hash;
+    uint32_t presentation; /* LNV_TEXT_PRES_* (RFC-0008 §4 Emoji presentation) */
 } LnvTextFallbackKey_;
 
 typedef struct LnvTextFallbackNode_ {
@@ -149,6 +158,10 @@ struct LnvTextEngine {
 
     uint8_t *raster_buf;
     size_t raster_buf_cap;
+
+    /* Reusable COLRv1 compositor scratch arena (owner thread only, capped at LNV_TEXT_MAX_COLOR_SCRATCH_BYTES). */
+    uint8_t *color_scratch;
+    size_t color_scratch_cap;
 
     LnvPathVerb *outline_verbs;
     uint32_t outline_verb_cap;
@@ -278,6 +291,9 @@ LnvTextMatchResult_ lnv_text_resolve_cluster_font_(LnvFontCollection *col, const
 /* Check whether `face` covers a grapheme cluster (handles VS15/VS16 and ZWJ sequences). */
 bool lnv_text_face_covers_cluster_(const LnvFontFace *face, const uint32_t *codepoints, uint32_t cp_count);
 
+/* Classify grapheme cluster presentation per UTS #51 (LNV_TEXT_PRES_*). */
+uint32_t lnv_text_classify_cluster_presentation_(const uint32_t *codepoints, uint32_t cp_count);
+
 /* ---- Platform font discovery, fallback & SA-script line breaking ----------------------------- */
 LnvResult lnv_text_plat_create_(const LnvAllocator *alloc, char *out_default_lang, size_t lang_cap,
                                 LnvTextPlat_ **out_plat);
@@ -288,10 +304,11 @@ bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
                                  LnvFontStyle style, float stretch, const char *lang, LnvTextBlob_ **out_blob,
                                  uint32_t *out_face_index, char *out_family, size_t family_cap);
 
-/* Ask the OS fallback chain for a font covering `codepoints[0..cp_count-1]` in `lang`. */
+/* Ask the OS fallback chain for a font covering `codepoints[0..cp_count-1]` in `lang`.
+ * When `prefer_monochrome` is true (UTS #51 U+FE0E text presentation), prefer non-color fonts. */
 bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const uint32_t *codepoints,
                                      uint32_t cp_count, const char *base_family, uint16_t weight, LnvFontStyle style,
-                                     float stretch, const char *lang, LnvTextBlob_ **out_blob,
+                                     float stretch, const char *lang, bool prefer_monochrome, LnvTextBlob_ **out_blob,
                                      uint32_t *out_face_index, char *out_family, size_t family_cap);
 
 /* Optional OS word/line break opportunities for SA scripts (Thai/Lao/Khmer/Myanmar, ADR-0005 #7).
@@ -305,6 +322,13 @@ void lnv_text_scratch_release_(LnvTextEngine *engine, hb_buffer_t *hb, void *scr
 void lnv_text_shape_cache_destroy_(LnvTextEngine *engine);
 void lnv_text_raster_flush_borrowed_(LnvTextEngine *engine);
 void lnv_text_raster_destroy_(LnvTextEngine *engine);
+LnvResult lnv_text_acquire_ft_face_(LnvTextEngine *engine, const LnvFontFace *face, void **out_ft);
+LnvResult lnv_text_ensure_raster_buf_(LnvTextEngine *engine, size_t need_bytes);
+
+/* ---- Color glyph rasterization (color_glyph.c, owner thread only, RFC-0008 §7) --------------- */
+LnvResult lnv_text_rasterize_color_(LnvTextEngine *engine, const LnvFontFace *face, uint32_t glyph,
+                                    const LnvGlyphRasterDesc *desc, LnvGlyphBitmap *out_bitmap, bool *out_had_color);
+void lnv_text_color_destroy_(LnvTextEngine *engine);
 
 /* ---- UAX #14 line-break helper (layout.c; also exercised by Unicode conformance tests) ------- */
 /* Compute UAX #14 break classes (libunibreak LINEBREAK_* values) for UTF-32 codepoints using

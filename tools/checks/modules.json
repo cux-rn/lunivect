@@ -5,7 +5,7 @@
     "image":     { "target": "Lunivect::Image",     "deps": ["core"] },
     "platform":  { "target": "Lunivect::Platform",  "deps": ["core"] },
     "gpu":       { "target": "Lunivect::GPU",       "deps": ["core"] },
-    "text":      { "target": "Lunivect::Text",      "deps": ["core"] },
+    "text":      { "target": "Lunivect::Text",      "deps": ["core"], "optional": ["image"] },
     "animation": { "target": "Lunivect::Animation", "deps": ["core"] },
     "audio":     { "target": "Lunivect::Audio",     "deps": ["core"] },
     "render2d":  { "target": "Lunivect::Render2D",  "deps": ["gpu"], "optional": ["text"] },

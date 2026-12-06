@@ -2,7 +2,8 @@
  * Lunivect Text - font management, shaping, layout, navigation and rasterization (RFC-0008).
  * SPDX-License-Identifier: MIT
  *
- * Depends on Lunivect::Core only. Every byte offset is a UTF-8 byte offset.
+ * Depends on Lunivect::Core (and optionally Lunivect::Image for CBDT/sbix bitmap color glyphs).
+ * Every byte offset is a UTF-8 byte offset.
  */
 #ifndef LUNIVECT_TEXT_H
 #define LUNIVECT_TEXT_H
@@ -466,7 +467,10 @@ LNV_API LnvTextPosition lnv_text_layout_move(const LnvTextLayout *layout, LnvTex
 /* ==== Rasterization and glyph outlines (owner thread, RFC-0008 §7) ============================ */
 
 typedef uint32_t LnvGlyphRasterMode;
-#define LNV_GLYPH_RASTER_GRAY 0u     /* 8-bit coverage; color glyph modes come with T2-TEXT-02 */
+#define LNV_GLYPH_RASTER_GRAY 0u     /* 8-bit coverage (A8) */
+#define LNV_GLYPH_RASTER_COLOR 1u    /* the glyph's color data (COLRv1, else COLRv0, else CBDT/sbix) as
+                                        premultiplied sRGB RGBA8; a glyph without color data comes out as
+                                        with GRAY (format A8) */
 
 typedef uint32_t LnvGlyphHinting;
 #define LNV_GLYPH_HINTING_NONE 0u
@@ -474,27 +478,60 @@ typedef uint32_t LnvGlyphHinting;
 
 #define LNV_TEXT_MAX_RASTER_PX 512.0f
 
+/* Limits for COLOR (fonts are untrusted input; ADR-0005 decision 15). Going over one fails the
+ * glyph with LNV_ERR_LIMIT_EXCEEDED; nothing is half drawn. */
+#define LNV_TEXT_MAX_COLOR_DEPTH 32u                  /* nested paints along one path of the paint graph */
+#define LNV_TEXT_MAX_COLOR_PAINTS 65536u              /* paint records visited for one glyph */
+#define LNV_TEXT_MAX_COLOR_STOPS 1024u                /* stops in one color line */
+#define LNV_TEXT_MAX_COLOR_SCRATCH_BYTES (64u << 20)  /* compositor buffers for one glyph */
+#define LNV_TEXT_MAX_BITMAP_STRIKE_PX 2048u           /* CBDT/sbix PNG width and height before scaling */
+
 typedef struct LnvGlyphRasterDesc {
     float size_px;                   /* physical pixels; > 0 and <= 512 */
     uint32_t subpixel_x;             /* 0..3: x offset in quarter pixels (Text §4, Render2D cache key) */
     uint32_t synthesis;              /* LNV_FONT_SYNTHETIC_* from the glyph run */
     LnvGlyphRasterMode mode;
     LnvGlyphHinting hinting;         /* part of the Render2D cache key */
+    /* Added for COLOR (T2-TEXT-02); ignored by GRAY. Zero-initialize for defaults. */
+    LnvColor8 foreground;            /* COLR "current color": palette index 0xFFFF and foreground paints; straight alpha */
+    uint32_t palette;                /* CPAL palette index; out of range means 0 */
 } LnvGlyphRasterDesc;
+
+typedef uint32_t LnvGlyphBitmapFormat;
+#define LNV_GLYPH_BITMAP_A8 0u
+#define LNV_GLYPH_BITMAP_RGBA8_PREMUL 1u        /* bytes R, G, B, A; sRGB encoded, premultiplied alpha */
+
+#define LNV_GLYPH_BITMAP_USES_FOREGROUND 0x1u   /* the pixels depend on desc->foreground (cache key) */
 
 typedef struct LnvGlyphBitmap {
     uint32_t width, height;          /* 0, 0 for blank glyphs (space) */
     int32_t left, top;               /* bitmap origin relative to the pen position, pixels, y up */
-    uint32_t pitch;
+    uint32_t pitch;                  /* bytes per row */
     const uint8_t *pixels;           /* valid until the next rasterize call on this engine */
+    LnvGlyphBitmapFormat format;     /* always LNV_GLYPH_BITMAP_A8 for GRAY */
+    uint32_t flags;                  /* LNV_GLYPH_BITMAP_* */
 } LnvGlyphBitmap;
 
 /**
- * Rasterize one glyph into an 8-bit grayscale coverage bitmap using FreeType. Hinting never
- * changes horizontal advances, so layouts stay valid at every scale. Returned pixel pointer stays
- * valid until the next rasterize call or engine destruction.
+ * Return true if `face` has color glyph data this build can draw: COLR (v0 or v1) with CPAL, or
+ * CBDT/CBLC or sbix when Lunivect::Image is enabled. Computed when the face is created.
+ * @return true if the face can produce color glyphs, false otherwise (or for NULL).
+ * @ownership Value return.
+ * @thread any
+ * @stability experimental
+ */
+LNV_API bool lnv_font_face_has_color(const LnvFontFace *face);
+
+/**
+ * Rasterize one glyph into an 8-bit grayscale coverage bitmap (GRAY) or premultiplied sRGB RGBA8
+ * bitmap (COLOR: COLRv1, else COLRv0, else CBDT/sbix, else fallback to GRAY). Hinting never
+ * changes horizontal advances, so layouts stay valid at every scale. `face` must belong to a
+ * collection of `engine` (otherwise LNV_ERR_INVALID_ARGUMENT). Returned pixel pointer stays valid
+ * until the next rasterize call or engine destruction.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD,
- *         LNV_ERR_LIMIT_EXCEEDED (size_px above 512), LNV_ERR_INVALID_DATA, LNV_ERR_OUT_OF_MEMORY.
+ *         LNV_ERR_LIMIT_EXCEEDED (size_px above 512, or a COLOR limit),
+ *         LNV_ERR_INVALID_DATA (malformed glyph or paint graph, paint cycle, PNG that does not decode),
+ *         LNV_ERR_OUT_OF_MEMORY.
  * @ownership Writes metadata to `out_bitmap`; pixel storage is owned by `engine`.
  * @thread owner thread of `engine`
  * @stability experimental
@@ -504,8 +541,9 @@ LNV_API LnvResult lnv_text_rasterize_glyph(LnvTextEngine *engine, const LnvFontF
 
 /**
  * Extract the vector outline of `glyph` at `size` (DIP or pixels, caller's choice), y down,
- * origin at the pen position, as `LnvPathData` (lunivect/core/path.h). Returned arrays stay valid
- * until the next outline call or engine destruction.
+ * origin at the pen position, as `LnvPathData` (lunivect/core/path.h). `face` must belong to a
+ * collection of `engine` (otherwise LNV_ERR_INVALID_ARGUMENT). Returned arrays stay valid until
+ * the next outline call or engine destruction.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD,
  *         LNV_ERR_NOT_FOUND (bitmap-only glyph), LNV_ERR_INVALID_DATA, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Writes path views to `out_path`; verb and point storage is owned by `engine`.

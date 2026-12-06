@@ -221,11 +221,18 @@ bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
     lnv_mutex_lock(&plat->lock);
     pat = FcPatternCreate();
     if (pat != NULL) {
+        bool is_emoji = fc_ascii_icmp(family, "emoji") == 0;
         FcPatternAddString(pat, FC_FAMILY, (const FcChar8 *)fc_fam);
         FcPatternAddInteger(pat, FC_WEIGHT, css_weight_to_fc(weight));
         FcPatternAddInteger(pat, FC_SLANT, css_style_to_fc(style));
         FcPatternAddInteger(pat, FC_WIDTH, css_stretch_to_fc(stretch));
-        FcPatternAddString(pat, FC_LANG, (const FcChar8 *)normalize_fc_lang(lang));
+        if (is_emoji) {
+            /* RFC-0008 §4: system Emoji font on Linux is color=true and lang=und-zsye. */
+            FcPatternAddBool(pat, FC_COLOR, FcTrue);
+            FcPatternAddString(pat, FC_LANG, (const FcChar8 *)"und-zsye");
+        } else {
+            FcPatternAddString(pat, FC_LANG, (const FcChar8 *)normalize_fc_lang(lang));
+        }
         FcConfigSubstitute(plat->cfg, pat, FcMatchPattern);
         FcDefaultSubstitute(pat);
         match = FcFontMatch(plat->cfg, pat, &fres);
@@ -255,7 +262,7 @@ bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
 
 bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const uint32_t *codepoints,
                                      uint32_t cp_count, const char *base_family, uint16_t weight, LnvFontStyle style,
-                                     float stretch, const char *lang, LnvTextBlob_ **out_blob,
+                                     float stretch, const char *lang, bool prefer_monochrome, LnvTextBlob_ **out_blob,
                                      uint32_t *out_face_index, char *out_family, size_t family_cap)
 {
     FcPattern *pat, *match;
@@ -278,6 +285,9 @@ bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *all
         if (base_family != NULL && base_family[0] != '\0') {
             const char *fc_fam = (fc_ascii_icmp(base_family, "system-ui") == 0) ? "sans-serif" : base_family;
             FcPatternAddString(pat, FC_FAMILY, (const FcChar8 *)fc_fam);
+        }
+        if (prefer_monochrome) {
+            FcPatternAddBool(pat, FC_COLOR, FcFalse);
         }
         FcPatternAddCharSet(pat, FC_CHARSET, cs);
         FcPatternAddInteger(pat, FC_WEIGHT, css_weight_to_fc(weight));
@@ -336,11 +346,12 @@ bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
 
 bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const uint32_t *codepoints,
                                      uint32_t cp_count, const char *base_family, uint16_t weight, LnvFontStyle style,
-                                     float stretch, const char *lang, LnvTextBlob_ **out_blob,
+                                     float stretch, const char *lang, bool prefer_monochrome, LnvTextBlob_ **out_blob,
                                      uint32_t *out_face_index, char *out_family, size_t family_cap)
 {
     (void)plat; (void)alloc; (void)codepoints; (void)cp_count; (void)base_family; (void)weight; (void)style;
-    (void)stretch; (void)lang; (void)out_blob; (void)out_face_index; (void)out_family; (void)family_cap;
+    (void)stretch; (void)lang; (void)prefer_monochrome; (void)out_blob; (void)out_face_index; (void)out_family;
+    (void)family_cap;
     return false;
 }
 

@@ -29,8 +29,8 @@ LNV_API void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout 
 /**
  * Draw a single positioned glyph run at `origin` (DIP, in the canvas's current transform), using
  * `engine` to rasterize or extract outlines for uncached glyphs. `engine` must belong to the same
- * LnvContext as the canvas's Render2D (otherwise records LNV_ERR_INVALID_ARGUMENT and draws
- * nothing).
+ * LnvContext as the canvas's Render2D, and `run->face` must belong to a collection of `engine`
+ * (otherwise records LNV_ERR_INVALID_ARGUMENT and draws nothing).
  * @return void (errors recorded on canvas).
  * @ownership Borrows `engine` and `run` (and its glyph/position arrays) for the call.
  * @thread owner thread

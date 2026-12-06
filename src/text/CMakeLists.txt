@@ -7,7 +7,8 @@ set(LNV_TEXT_SOURCES
     boundaries.c
     layout.c
     caret.c
-    raster.c)
+    raster.c
+    color_glyph.c)
 if(WIN32)
     list(APPEND LNV_TEXT_SOURCES platform_win.cpp)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -17,6 +18,14 @@ else()
 endif()
 list(TRANSFORM LNV_TEXT_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_TEXT_SOURCES ${LNV_TEXT_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
+
+# Deterministic float arithmetic in the COLRv1 compositor (ADR-0005 decision 15): disable FP
+# contraction on GCC/Clang; MSVC keeps /fp:precise without /fp:contract by default.
+if(NOT MSVC)
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/color_glyph.c"
+        DIRECTORY "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}"
+        PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Fontconfig QUIET)
@@ -43,6 +52,9 @@ add_library(lunivect_text STATIC ${LNV_TEXT_SOURCES})
 add_library(Lunivect::Text ALIAS lunivect_text)
 set_target_properties(lunivect_text PROPERTIES EXPORT_NAME Text OUTPUT_NAME lunivect_text)
 target_link_libraries(lunivect_text PUBLIC Lunivect::Core)
+if(LNV_ENABLE_IMAGE)
+    target_link_libraries(lunivect_text PRIVATE Lunivect::Image)
+endif()
 lnv_text_setup(lunivect_text)
 lnv_apply_defaults(lunivect_text)
 

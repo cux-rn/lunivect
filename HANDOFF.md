@@ -4,6 +4,33 @@
 
 ---
 
+## 2026-12-07 · Neon · T2-TEXT-02 PR 1：Text 彩色字形光栅化（COLRv1 / COLRv0 / CBDT / sbix）、UTS #51 Emoji 呈现方式、字体面归属校验与 COLRv1 基准（分支 `neon/T2-TEXT-02-text`，基于 `neon/T2-R2D-03-glyphs`）
+
+状态：`in progress`（按 PR #69 修订后的 RFC-0008 与 ADR-0005 决策 4、6、14–16 完成 `T2-TEXT-02` 的 Text 模块部分；Render2D 彩色字形绘制、RGBA8 字形页配额与彩色多 DPI Golden 放在紧接着的 PR 2 `neon/T2-TEXT-02-render2d`。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`（含 `lnv_all_cpp_unity`）、`win-msvc-asan`、`win-msvc-release` 与 `-DLNV_ENABLE_IMAGE=OFF -DLNV_BUILD_SHARED=ON`、`check_repo.py` 均通过；Linux、macOS、Android 与 `shared.exports` 未测试，待本 PR CI 验证）。
+
+### 做了什么
+- **公共头、构建与依赖（`include/lunivect/text.h`、`include/lunivect/render2d_text.h`、`third_party/CMakeLists.txt`、`CMakeLists.txt`、`src/text/CMakeLists.txt`、`tools/checks/modules.json`、`docs/api/reference/`）**：
+  - `text.h` 新增 `LNV_GLYPH_RASTER_COLOR`、`LnvGlyphRasterDesc::{foreground,palette}`、`LnvGlyphBitmapFormat`（`A8` / `RGBA8_PREMUL`）、`LNV_GLYPH_BITMAP_USES_FOREGROUND`、`LnvGlyphBitmap::{format,flags}`、`lnv_font_face_has_color` 与 5 个安全上限常量（深度 32、访问节点 65536、停止点 1024、临时缓冲 64 MiB、位图档 2048 px）；同步更新 `docs/api/reference/`；
+  - `third_party/CMakeLists.txt` 为 `lnv_harfbuzz` 开启 `HB_NO_PAINT`（保留 COLOR/BITMAP 供 CBDT/sbix）；`tools/checks/modules.json` 与 `CMakeLists.txt` / `src/text/CMakeLists.txt` 接入 `text → image` 可选依赖（`LNV_ENABLE_IMAGE=OFF` 时可干净构建）；`color_glyph.c` 在 GCC/Clang 下单独以 `-ffp-contract=off` 编译（MSVC 保持 `/fp:precise`）；
+  - 修正 `docs/poc/results/poc-t2.md` 措辞为"预期一致（未在 Linux/macOS/Android 上测试）"。
+- **UTS #51 Emoji 呈现方式与字体回退（`tools/text/gen_emoji_data.py`、`src/text/emoji_data_gen.h`、`src/text/font_match.c`、`src/text/platform_win.cpp`、`src/text/platform_linux.c`）**：
+  - 从负责人批准下载的 Unicode 17.0.0 `emoji/emoji-data.txt`（SHA-256 `2cb2bb9455cda83e8481541ecf5b6dfda66a3bb89efa3fa7c5297eccf607b72b`）生成 `Emoji_Presentation`（81 区间）与 `Extended_Pictographic`（156 区间）码位表；
+  - `lnv_text_resolve_cluster_font_` 将呈现方式纳入回退缓存键，Emoji 呈现优先彩色字体（样式族列表 → 系统 Emoji 字体 → 集合内其余彩色字体 → 普通回退），文本呈现（`U+FE0E`）优先跳过彩色字体（Windows 尝试 `Segoe UI Symbol`，Linux 设 `FC_COLOR=FcFalse`），Linux `"emoji"` 按 `FC_COLOR=FcTrue` + `FC_LANG="und-zsye"` 查询；
+  - `LNV_ENABLE_IMAGE=OFF` 时，纯位图彩色字形（无轮廓无 COLR）按不覆盖处理（ADR-0005 决策 14）。
+- **从零实现的 C17 彩色字形光栅化器与字体面归属校验（`src/text/color_glyph.c`、`src/text/raster.c`、`src/text/text_engine.c`）**：
+  - `lnv_text_rasterize_glyph` 与 `lnv_text_glyph_outline` 校验 `face->owner_engine == engine`（不匹配返回 `LNV_ERR_INVALID_ARGUMENT`）；
+  - `COLOR` 按 COLRv1 → COLRv0 → CBDT/sbix → `GRAY`（`A8`）顺序执行；COLRv1 在引擎可复用临时缓冲上以预乘 sRGB 完成全部绘制节点、3 种渐变 × 3 种延伸（含扇形缺口平分）、全部 28 种 W3C 合成模式、ClipBox / 包围盒预遍历、`Var` 变体节点、合成斜体根斜切、环检测（`PaintColrGlyph` 与偏移环均返回 `LNV_ERR_INVALID_DATA`）与 5 项超限检查（`LNV_ERR_LIMIT_EXCEEDED`），并在叶子填充上通过 `FT_Outline_Render` span 回调直接着色叠加，稳态零堆分配；
+  - CBDT/sbix 通过属主线程 `hb_font_create_sub_font` + `hb_ot_color_glyph_reference_png` + `lnv_image_decode`（预乘 + 2048 px 限制）+ 预乘面积平均缩小 / 双线性放大实现，不修改共享 `hb_font`。
+- **测试、Fuzz 与基准（`tests/unit/test_color_fonts.h`、`tests/text/test_text.c`、`tests/fuzz/fuzz_font.c`、`tests/fuzz/corpus/font/`、`benchmarks/text/bench_text_color.c`、`reports/2026-12-07-text-colrv1-bench.md`）**：
+  - 程序化生成 COLRv1（全绘制节点/28 合成模式/3×3 渐变/变换/ColrLayers/ColrGlyph/ClipBox/0xFFFF）、可变 COLRv1（2 实例）、COLRv0、CBDT、sbix、5 类环/深度/节点/停止点炸弹与 Emoji 呈现合成字体对，无第三方字体入库；与独立双精度参考实现比对误差均在 ≤ 1–2/255 内，验证稳态 0 分配与 Windows `seguiemj.ttf` 51 字形全过；
+  - `fuzz_font` 新增 3 字号 `COLOR` 光栅化及 6 个合成彩色种子；
+  - `bench-text-color` 在 `win-msvc-release` 上实测 `seguiemj.ttf` 51 字形 7 轮中位数：**32 px 0.148 ms/字形**（目标 ≤ 0.3 ms）、**128 px 1.284 ms/字形**（目标 ≤ 2.5 ms）。
+
+### 下一步
+- 从本分支开 `neon/T2-TEXT-02-render2d` 实现 `T2-TEXT-02` PR 2（Render2D 彩色字形绘制、RGBA8 字形页配额与回收、`USES_FOREGROUND` 两步缓存键、> 512 px 放大、坏字形容错与 4 DPI 彩色文字 Golden）。
+
+---
+
 ## 2026-12-07 · Neon · T2-R2D-03：Render2D 字形绘制、Core/Text 上下文编号接口、DirectWrite 对比度校准、多语言 Golden 与 128 px 三角化基准（分支 `neon/T2-R2D-03-glyphs`）
 
 状态：`in progress`（按 PR #66 修订后的 RFC-0007 / RFC-0008 / ADR-0005 完整实现 `T2-R2D-03`；同时将已合并且硬件复测通过的 `T2-R2D-02`（PR #63）、`T2-ANIM-01`（PR #64）与 `T2-POC-T2`（PR #65）在 `TASKS.md` 与 `feature-matrix.md` 更新为 `done`。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含 `LNV_BUILD_SHARED=ON` 与 `-DLNV_ENABLE_TEXT=OFF` 构建验证）及硬件 RTX 4070 D3D11 调试层 + Vulkan 验证层均通过；Linux、macOS Metal、Android 与 `shared.exports` 待本 PR CI 验证）。

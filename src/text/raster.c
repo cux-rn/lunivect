@@ -136,10 +136,45 @@ static LnvResult rs_acquire_ft_face(LnvTextEngine *engine, const LnvFontFace *fa
     return LNV_OK;
 }
 
+LnvResult lnv_text_acquire_ft_face_(LnvTextEngine *engine, const LnvFontFace *face, void **out_ft)
+{
+    FT_Face ft = NULL;
+    LnvResult r;
+    *out_ft = NULL;
+    r = rs_acquire_ft_face(engine, face, &ft);
+    if (r == LNV_OK) *out_ft = (void *)ft;
+    return r;
+}
+
+LnvResult lnv_text_ensure_raster_buf_(LnvTextEngine *engine, size_t need_bytes)
+{
+    if (need_bytes <= engine->raster_buf_cap) return LNV_OK;
+    {
+        size_t nc = engine->raster_buf_cap == 0u ? 4096u : engine->raster_buf_cap;
+        uint8_t *nb;
+        while (nc < need_bytes) {
+            if (nc > SIZE_MAX / 2u) {
+                nc = need_bytes;
+                break;
+            }
+            nc *= 2u;
+        }
+        nb = (uint8_t *)lnv_alloc(engine->alloc, nc, 16u);
+        if (nb == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        if (engine->raster_buf != NULL) {
+            lnv_free(engine->alloc, engine->raster_buf, engine->raster_buf_cap, 16u);
+        }
+        engine->raster_buf = nb;
+        engine->raster_buf_cap = nc;
+    }
+    return LNV_OK;
+}
+
 void lnv_text_raster_destroy_(LnvTextEngine *engine)
 {
     uint32_t i;
     if (engine == NULL) return;
+    lnv_text_color_destroy_(engine);
     for (i = 0u; i < LNV_TEXT_FT_CACHE_CAP; ++i) {
         if (engine->ft_cache[i].ft_face != NULL) {
             FT_Done_Face((FT_Face)engine->ft_cache[i].ft_face);
@@ -205,6 +240,10 @@ LnvResult lnv_text_rasterize_glyph(LnvTextEngine *engine, const LnvFontFace *fac
 
     if (out_bitmap != NULL) memset(out_bitmap, 0, sizeof(*out_bitmap));
     if (engine == NULL || face == NULL || desc == NULL || out_bitmap == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (face->owner_engine != engine) {
+        return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
+                              "lnv_text_rasterize_glyph: face does not belong to this engine");
+    }
     if (lnv_thread_current_id() != engine->owner_thread) {
         return lnv_text_fail_(engine, LNV_ERR_WRONG_THREAD, "lnv_text_rasterize_glyph: must run on engine owner thread");
     }
@@ -216,9 +255,21 @@ LnvResult lnv_text_rasterize_glyph(LnvTextEngine *engine, const LnvFontFace *fac
                               "lnv_text_rasterize_glyph: size_px %.2f exceeds %.0f", (double)desc->size_px,
                               (double)LNV_TEXT_MAX_RASTER_PX);
     }
-    if (desc->subpixel_x > 3u || desc->mode != LNV_GLYPH_RASTER_GRAY || desc->hinting > LNV_GLYPH_HINTING_LIGHT ||
+    if (desc->subpixel_x > 3u || (desc->mode != LNV_GLYPH_RASTER_GRAY && desc->mode != LNV_GLYPH_RASTER_COLOR) ||
+        desc->hinting > LNV_GLYPH_HINTING_LIGHT ||
         (desc->synthesis & ~(uint32_t)(LNV_FONT_SYNTHETIC_BOLD | LNV_FONT_SYNTHETIC_ITALIC)) != 0u) {
         return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT, "lnv_text_rasterize_glyph: invalid raster desc field");
+    }
+
+    if (desc->mode == LNV_GLYPH_RASTER_COLOR) {
+        bool had_color = false;
+        res = lnv_text_rasterize_color_(engine, face, glyph, desc, out_bitmap, &had_color);
+        if (res != LNV_OK) {
+            memset(out_bitmap, 0, sizeof(*out_bitmap));
+            return res;
+        }
+        if (had_color) return LNV_OK;
+        /* Glyph has no color data: fall back to GRAY (format A8, honoring hinting & subpixel_x). */
     }
 
     res = rs_acquire_ft_face(engine, face, &ft_face);
@@ -248,28 +299,13 @@ LnvResult lnv_text_rasterize_glyph(LnvTextEngine *engine, const LnvFontFace *fac
     h = (uint32_t)ft_face->glyph->bitmap.rows;
     if (w == 0u || h == 0u || ft_face->glyph->bitmap.buffer == NULL) {
         /* Blank glyph (e.g. space) */
+        out_bitmap->format = LNV_GLYPH_BITMAP_A8;
+        out_bitmap->flags = 0u;
         return LNV_OK;
     }
     if (lnv_mul_overflow_size((size_t)w, (size_t)h, &need_bytes)) return LNV_ERR_OUT_OF_MEMORY;
-
-    if (need_bytes > engine->raster_buf_cap) {
-        size_t nc = engine->raster_buf_cap == 0u ? 4096u : engine->raster_buf_cap;
-        uint8_t *nb;
-        while (nc < need_bytes) {
-            if (nc > SIZE_MAX / 2u) {
-                nc = need_bytes;
-                break;
-            }
-            nc *= 2u;
-        }
-        nb = (uint8_t *)lnv_alloc(engine->alloc, nc, 16u);
-        if (nb == NULL) return LNV_ERR_OUT_OF_MEMORY;
-        if (engine->raster_buf != NULL) {
-            lnv_free(engine->alloc, engine->raster_buf, engine->raster_buf_cap, 16u);
-        }
-        engine->raster_buf = nb;
-        engine->raster_buf_cap = nc;
-    }
+    res = lnv_text_ensure_raster_buf_(engine, need_bytes);
+    if (res != LNV_OK) return res;
 
     {
         const FT_Bitmap *bm = &ft_face->glyph->bitmap;
@@ -301,6 +337,8 @@ LnvResult lnv_text_rasterize_glyph(LnvTextEngine *engine, const LnvFontFace *fac
     out_bitmap->top = (int32_t)ft_face->glyph->bitmap_top;
     out_bitmap->pitch = w;
     out_bitmap->pixels = engine->raster_buf;
+    out_bitmap->format = LNV_GLYPH_BITMAP_A8;
+    out_bitmap->flags = 0u;
     return LNV_OK;
 }
 
@@ -423,6 +461,10 @@ LnvResult lnv_text_glyph_outline(LnvTextEngine *engine, const LnvFontFace *face,
 
     if (out_path != NULL) memset(out_path, 0, sizeof(*out_path));
     if (engine == NULL || face == NULL || out_path == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (face->owner_engine != engine) {
+        return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
+                              "lnv_text_glyph_outline: face does not belong to this engine");
+    }
     if (lnv_thread_current_id() != engine->owner_thread) {
         return lnv_text_fail_(engine, LNV_ERR_WRONG_THREAD, "lnv_text_glyph_outline: must run on engine owner thread");
     }

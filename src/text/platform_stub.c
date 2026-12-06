@@ -41,11 +41,12 @@ bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
 
 bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const uint32_t *codepoints,
                                      uint32_t cp_count, const char *base_family, uint16_t weight, LnvFontStyle style,
-                                     float stretch, const char *lang, LnvTextBlob_ **out_blob,
+                                     float stretch, const char *lang, bool prefer_monochrome, LnvTextBlob_ **out_blob,
                                      uint32_t *out_face_index, char *out_family, size_t family_cap)
 {
     (void)plat; (void)alloc; (void)codepoints; (void)cp_count; (void)base_family; (void)weight; (void)style;
-    (void)stretch; (void)lang; (void)out_blob; (void)out_face_index; (void)out_family; (void)family_cap;
+    (void)stretch; (void)lang; (void)prefer_monochrome; (void)out_blob; (void)out_face_index; (void)out_family;
+    (void)family_cap;
     return false;
 }
 

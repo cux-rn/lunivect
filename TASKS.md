@@ -81,7 +81,7 @@
 | T2-POC-T1 | 文本栈 PoC（即 T0-POC-T1） | DEP-01 | done (PR #27) |
 | T2-TEXT-01 | Text 模块核心 | RFC-02 | done（PR #53、#54、#56、#57、#58，CI：Windows 4 配置、Linux 4 配置含 fontconfig/ASan/TSan、macOS、Android `shared.exports` 与 libFuzzer `fuzz_font`/`fuzz_text_layout`；Unicode 17.0.0 核对见 `docs/text/unicode-conformance.md`；macOS Core Text 与 Android `AFontMatcher` 留各自平台文本任务） |
 | T2-POC-T2 | 彩色 Emoji PoC（即 PoC-T2） | TEXT-01 | done（PR #65，CI；详见 `docs/poc/results/poc-t2.md`） |
-| T2-TEXT-02 | 彩色字形 | POC-T2, R2D-03 | not started（等 Claude 修订 RFC-0008 彩色字形方案） |
+| T2-TEXT-02 | 彩色字形 | POC-T2, R2D-03 | in-progress (Neon, 2026-12-07; PR 1 Text 彩色光栅化与 Emoji 呈现方式，PR 2 Render2D 彩色字形绘制) |
 | T2-ANIM-01 | Animation 基础 | RFC-04 | done（PR #64，CI；PR #64 审查 3 项跟进在独立小 PR 处理） |
 | T2-META-01 | 元数据管线 `tools/metagen` | RFC-03 | not started |
 | T2-UI-01 | UI 核心 | RFC-03, META-01, R2D-01, TEXT-01, ANIM-01 | not started |
