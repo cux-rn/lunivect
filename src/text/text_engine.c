@@ -6,6 +6,7 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include <SheenBidi/SheenBidi.h>
 
 #include <math.h>
 #include <stdarg.h>
@@ -760,6 +761,30 @@ LnvResult lnv_text_engine_create(LnvContext *ctx, const LnvTextEngineDesc *desc,
         lnv_free(alloc, e, sizeof(LnvTextEngine), LNV_TEXT_ALIGNOF(LnvTextEngine));
         return res;
     }
+    res = lnv_mutex_init(&e->scratch_lock);
+    if (res != LNV_OK) {
+        lnv_mutex_destroy(&e->lock);
+        lnv_free(alloc, e, sizeof(LnvTextEngine), LNV_TEXT_ALIGNOF(LnvTextEngine));
+        return res;
+    }
+    res = lnv_mutex_init(&e->shape_lock);
+    if (res != LNV_OK) {
+        lnv_mutex_destroy(&e->scratch_lock);
+        lnv_mutex_destroy(&e->lock);
+        lnv_free(alloc, e, sizeof(LnvTextEngine), LNV_TEXT_ALIGNOF(LnvTextEngine));
+        return res;
+    }
+    e->shape_bytes_limit = (size_t)e->shaping_cache_bytes;
+    e->shape_bucket_cap = 2048u;
+    e->shape_buckets = (LnvTextShapeEntry_ **)lnv_text_alloc_zero_(
+        alloc, (size_t)e->shape_bucket_cap * sizeof(LnvTextShapeEntry_ *), LNV_TEXT_ALIGNOF(LnvTextShapeEntry_ *));
+    if (e->shape_buckets == NULL) {
+        lnv_mutex_destroy(&e->shape_lock);
+        lnv_mutex_destroy(&e->scratch_lock);
+        lnv_mutex_destroy(&e->lock);
+        lnv_free(alloc, e, sizeof(LnvTextEngine), LNV_TEXT_ALIGNOF(LnvTextEngine));
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
     lnv_context_object_created(ctx);
 
     if (FT_Init_FreeType(&ft_lib) != 0 || ft_lib == NULL) {
@@ -831,9 +856,92 @@ void lnv_text_engine_destroy(LnvTextEngine *e)
         lnv_free(alloc, e->face_ids, (size_t)e->face_id_cap * sizeof(LnvTextFaceIdEntry_),
                  LNV_TEXT_ALIGNOF(LnvTextFaceIdEntry_));
     }
+    lnv_text_shape_cache_destroy_(e);
+    if (e->shape_buckets != NULL) {
+        lnv_free(alloc, e->shape_buckets, (size_t)e->shape_bucket_cap * sizeof(LnvTextShapeEntry_ *),
+                 LNV_TEXT_ALIGNOF(LnvTextShapeEntry_ *));
+        e->shape_buckets = NULL;
+    }
+    {
+        uint32_t si;
+        for (si = 0u; si < e->scratch_count; ++si) {
+            if (e->scratch_hb[si] != NULL) hb_buffer_destroy(e->scratch_hb[si]);
+            if (e->scratch_script[si] != NULL) SBScriptLocatorRelease((SBScriptLocatorRef)e->scratch_script[si]);
+        }
+        e->scratch_count = 0u;
+    }
+    lnv_mutex_destroy(&e->shape_lock);
+    lnv_mutex_destroy(&e->scratch_lock);
     lnv_mutex_destroy(&e->lock);
     lnv_context_object_destroyed(e->ctx);
     lnv_free(alloc, e, sizeof(LnvTextEngine), LNV_TEXT_ALIGNOF(LnvTextEngine));
+}
+
+void lnv_text_scratch_acquire_(LnvTextEngine *engine, hb_buffer_t **out_hb, void **out_script_loc)
+{
+    hb_buffer_t *hb = NULL;
+    void *sl = NULL;
+    if (engine != NULL) {
+        lnv_mutex_lock(&engine->scratch_lock);
+        if (engine->scratch_count > 0u) {
+            engine->scratch_count--;
+            hb = engine->scratch_hb[engine->scratch_count];
+            sl = engine->scratch_script[engine->scratch_count];
+            engine->scratch_hb[engine->scratch_count] = NULL;
+            engine->scratch_script[engine->scratch_count] = NULL;
+        }
+        lnv_mutex_unlock(&engine->scratch_lock);
+    }
+    if (hb == NULL) hb = hb_buffer_create();
+    if (sl == NULL) sl = (void *)SBScriptLocatorCreate();
+    *out_hb = hb;
+    *out_script_loc = sl;
+}
+
+void lnv_text_scratch_release_(LnvTextEngine *engine, hb_buffer_t *hb, void *script_loc)
+{
+    bool stored = false;
+    if (hb != NULL) hb_buffer_clear_contents(hb);
+    if (script_loc != NULL) SBScriptLocatorReset((SBScriptLocatorRef)script_loc);
+    if (engine != NULL) {
+        lnv_mutex_lock(&engine->scratch_lock);
+        if (engine->scratch_count < LNV_TEXT_SCRATCH_POOL_CAP) {
+            engine->scratch_hb[engine->scratch_count] = hb;
+            engine->scratch_script[engine->scratch_count] = script_loc;
+            engine->scratch_count++;
+            stored = true;
+        }
+        lnv_mutex_unlock(&engine->scratch_lock);
+    }
+    if (!stored) {
+        if (hb != NULL) hb_buffer_destroy(hb);
+        if (script_loc != NULL) SBScriptLocatorRelease((SBScriptLocatorRef)script_loc);
+    }
+}
+
+void lnv_text_shape_cache_destroy_(LnvTextEngine *engine)
+{
+    LnvTextShapeEntry_ *cur;
+    if (engine == NULL) return;
+    cur = engine->shape_head;
+    while (cur != NULL) {
+        LnvTextShapeEntry_ *next = cur->lru_next;
+        if (cur->text_bytes != NULL && cur->text_len > 0u) {
+            lnv_free(engine->alloc, cur->text_bytes, (size_t)cur->text_len, 1u);
+        }
+        if (cur->glyphs != NULL && cur->glyph_count > 0u) {
+            lnv_free(engine->alloc, cur->glyphs, (size_t)cur->glyph_count * sizeof(LnvTextShapedGlyph_),
+                     LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_));
+        }
+        lnv_free(engine->alloc, cur, sizeof(LnvTextShapeEntry_), LNV_TEXT_ALIGNOF(LnvTextShapeEntry_));
+        cur = next;
+    }
+    engine->shape_head = NULL;
+    engine->shape_tail = NULL;
+    engine->shape_bytes_used = 0u;
+    if (engine->shape_buckets != NULL && engine->shape_bucket_cap > 0u) {
+        memset(engine->shape_buckets, 0, (size_t)engine->shape_bucket_cap * sizeof(LnvTextShapeEntry_ *));
+    }
 }
 
 LnvFontCollection *lnv_text_engine_system_fonts(LnvTextEngine *engine)

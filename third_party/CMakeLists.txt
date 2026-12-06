@@ -144,8 +144,7 @@ if(LNV_ENABLE_TEXT)
         HB_NO_LAYOUT_FEATURE_PARAMS
         HB_NO_LAYOUT_COLLECT_GLYPHS
         HB_NO_LAYOUT_RARELY_USED
-        HB_NO_OT_FETCH
-        HB_NO_BITMAP)
+        HB_NO_OT_FETCH)
     if(NOT APPLE)
         target_compile_definitions(lnv_harfbuzz PRIVATE HB_NO_AAT)
     endif()

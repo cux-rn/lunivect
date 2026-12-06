@@ -197,6 +197,46 @@ typedef struct LnvFontQuery {
 } LnvFontQuery;
 ```
 
+#### `LnvTextDecorationLine`
+
+```c
+typedef uint32_t LnvTextDecorationLine;
+```
+
+```c
+#define LNV_TEXT_UNDERLINE 0x1u
+#define LNV_TEXT_STRIKETHROUGH 0x2u
+```
+
+#### `LnvTextDecorationStyle`
+
+```c
+typedef uint32_t LnvTextDecorationStyle;
+```
+
+```c
+#define LNV_TEXT_DECORATION_SOLID 0u
+#define LNV_TEXT_DECORATION_DOTTED 1u    /* input method composition */
+#define LNV_TEXT_DECORATION_THICK 2u     /* input method target clause */
+```
+
+#### `LnvTextStyle`
+
+```c
+typedef struct LnvTextStyle {
+    LnvFontQuery font;
+    float size;                      /* font size in DIP, > 0 */
+    LnvColor8 color;                 /* carried to the glyph runs; layout does not use it */
+    const char *lang;                /* BCP-47 ("zh-Hans", "ja", "ar"); NULL = engine default; copied */
+    const LnvFontFeature *features;  /* copied */
+    uint32_t feature_count;
+    float letter_spacing;            /* DIP after each grapheme cluster; not applied inside cursive joins */
+    LnvTextDecorationLine decoration;
+    LnvTextDecorationStyle decoration_style;
+    LnvColor8 decoration_color;      /* alpha 0 = the text color */
+} LnvTextStyle;
+```
+
 ```c
 #define LNV_FONT_SYNTHETIC_BOLD 0x1u
 #define LNV_FONT_SYNTHETIC_ITALIC 0x2u
@@ -248,6 +288,271 @@ LNV_API const char *lnv_font_face_family(const LnvFontFace *face);
 Return the NUL-terminated UTF-8 family name of `face`.
 @return Borrowed NUL-terminated family name ("" for NULL or unnamed faces).
 @ownership Borrowed from `face` (valid while its owning collection lives).
+@thread any
+@stability experimental
+
+### Paragraph layout and result queries
+
+#### `LnvTextLayout`
+
+```c
+typedef struct LnvTextLayout LnvTextLayout;
+```
+
+#### `LnvTextStyleRun`
+
+```c
+typedef struct LnvTextStyleRun {
+    size_t start, end;               /* byte range in the text; runs are sorted and cover the whole text */
+    uint32_t style;                  /* index into LnvTextLayoutDesc::styles */
+} LnvTextStyleRun;
+```
+
+#### `LnvTextDirection`
+
+```c
+typedef uint32_t LnvTextDirection;
+```
+
+```c
+#define LNV_TEXT_DIRECTION_AUTO 0u   /* per paragraph: first strong character (UAX #9 P2-P3); LTR if none */
+#define LNV_TEXT_DIRECTION_LTR 1u
+#define LNV_TEXT_DIRECTION_RTL 2u
+```
+
+#### `LnvTextAlign`
+
+```c
+typedef uint32_t LnvTextAlign;
+```
+
+```c
+#define LNV_TEXT_ALIGN_START 0u      /* left in LTR paragraphs, right in RTL */
+#define LNV_TEXT_ALIGN_END 1u
+#define LNV_TEXT_ALIGN_LEFT 2u
+#define LNV_TEXT_ALIGN_RIGHT 3u
+#define LNV_TEXT_ALIGN_CENTER 4u
+```
+
+#### `LnvTextWrap`
+
+```c
+typedef uint32_t LnvTextWrap;
+```
+
+```c
+#define LNV_TEXT_WRAP_WORD 0u        /* UAX #14 opportunities; a word wider than the line breaks at grapheme boundaries */
+#define LNV_TEXT_WRAP_CHAR 1u        /* any grapheme boundary */
+#define LNV_TEXT_WRAP_NONE 2u        /* only hard line breaks */
+```
+
+#### `LnvTextLineBreak`
+
+```c
+typedef uint32_t LnvTextLineBreak;
+```
+
+```c
+#define LNV_TEXT_LINE_BREAK_NORMAL 0u   /* CSS line-break: normal (ADR-0005 decision 8) */
+#define LNV_TEXT_LINE_BREAK_STRICT 1u   /* Japanese small kana etc. may not start a line */
+```
+
+#### `LnvTextOverflow`
+
+```c
+typedef uint32_t LnvTextOverflow;
+```
+
+```c
+#define LNV_TEXT_OVERFLOW_CLIP 0u
+#define LNV_TEXT_OVERFLOW_ELLIPSIS 1u   /* "…" at the end of the last line kept */
+```
+
+```c
+#define LNV_TEXT_MAX_LAYOUT_BYTES (16u << 20)
+#define LNV_TEXT_MAX_STYLES 65535u
+```
+
+#### `LnvTextLayoutDesc`
+
+```c
+typedef struct LnvTextLayoutDesc {
+    uint32_t size;                   /* = sizeof(LnvTextLayoutDesc) */
+    LnvFontCollection *fonts;        /* NULL = the engine's system fonts; retained by the layout */
+    const char *text;                /* UTF-8; invalid sequences become U+FFFD; copied */
+    size_t text_len;                 /* bytes; SIZE_MAX = NUL-terminated */
+    const LnvTextStyle *styles;      /* 1..LNV_TEXT_MAX_STYLES; copied */
+    uint32_t style_count;
+    const LnvTextStyleRun *runs;     /* NULL = styles[0] for all text */
+    uint32_t run_count;
+    float max_width;                 /* DIP; 0 = unlimited */
+    uint32_t max_lines;              /* 0 = unlimited */
+    LnvTextDirection direction;
+    LnvTextAlign align;
+    LnvTextWrap wrap;
+    LnvTextLineBreak line_break;
+    LnvTextOverflow overflow;
+    float line_height;               /* 0 = from the font metrics; > 0 = multiple of styles[0].size */
+    uint32_t tab_size;               /* in spaces of styles[0]; 0 = 8 */
+} LnvTextLayoutDesc;
+```
+
+#### `LnvTextMetrics`
+
+```c
+typedef struct LnvTextMetrics {
+    float width;                     /* widest line advance, DIP */
+    float height;                    /* sum of line heights */
+    float first_baseline;            /* y of the first line's baseline */
+    uint32_t line_count;
+    uint32_t missing_glyphs;         /* .notdef glyphs drawn because no font covered the text */
+    bool truncated;                  /* max_lines or max_width cut text off */
+} LnvTextMetrics;
+```
+
+#### `LnvTextLine`
+
+```c
+typedef struct LnvTextLine {
+    size_t start, end;               /* byte range (end includes the trailing break, if any) */
+    float x;                         /* left edge after alignment, DIP */
+    float baseline;                  /* y */
+    float ascent, descent, gap;      /* as used for this line */
+    float width;                     /* advance width of the line */
+    bool rtl;                        /* paragraph direction */
+} LnvTextLine;
+```
+
+#### `LnvGlyphRun`
+
+```c
+typedef struct LnvGlyphRun {
+    const LnvFontFace *face;
+    float size;                      /* DIP */
+    uint32_t synthesis;              /* LNV_FONT_SYNTHETIC_BOLD | LNV_FONT_SYNTHETIC_ITALIC */
+    uint32_t style;                  /* index into the layout's styles */
+    LnvColor8 color;
+    uint8_t bidi_level;              /* odd = right to left */
+    uint32_t line;
+    uint32_t glyph_count;
+    const uint32_t *glyphs;          /* glyph ids in visual order */
+    const LnvVec2 *positions;        /* baseline origin of each glyph, DIP, relative to the layout origin */
+    size_t text_start, text_end;     /* byte range of the run */
+} LnvGlyphRun;
+```
+
+#### `LnvTextDecorationRect`
+
+```c
+typedef struct LnvTextDecorationRect {
+    LnvRect rect;                    /* DIP, relative to the layout origin */
+    LnvTextDecorationStyle style;
+    LnvColor8 color;
+} LnvTextDecorationRect;
+```
+
+#### `lnv_text_layout_create`
+
+```c
+LNV_API LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc *desc,
+                                         LnvTextLayout **out_layout);
+```
+
+Lay out UTF-8 text: paragraphs, bidi (UAX #9), script itemization, font selection and fallback,
+OpenType shaping (HarfBuzz hb-ot), line breaking (UAX #14 + platform SA breaks), truncation and
+in-line bidi reordering (L1-L2). The resulting layout is immutable.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (runs out of order or not covering the text, bad style
+        index, size <= 0, NaN), LNV_ERR_LIMIT_EXCEEDED (LNV_TEXT_MAX_LAYOUT_BYTES),
+        LNV_ERR_OUT_OF_MEMORY.
+@ownership Caller owns `*out_layout`; destroy with lnv_text_layout_destroy (any thread), before
+           destroying `engine`.
+@thread any (concurrent calls on one engine are allowed)
+@stability experimental
+
+#### `lnv_text_layout_destroy`
+
+```c
+LNV_API void lnv_text_layout_destroy(LnvTextLayout *layout);
+```
+
+Destroy an immutable text layout and release its font collection reference. Accepts NULL.
+@return void.
+@ownership Releases `layout` owned by the caller.
+@thread any
+@stability experimental
+
+#### `lnv_text_layout_metrics`
+
+```c
+LNV_API void lnv_text_layout_metrics(const LnvTextLayout *layout, LnvTextMetrics *out_metrics);
+```
+
+Query overall layout metrics (widest line, total height, first baseline, line count, missing
+glyph count and truncation flag).
+@return void (zeroes `out_metrics` for NULL layout).
+@ownership Writes to caller-provided `out_metrics`.
+@thread any
+@stability experimental
+
+#### `lnv_text_layout_line`
+
+```c
+LNV_API bool lnv_text_layout_line(const LnvTextLayout *layout, uint32_t index, LnvTextLine *out_line);
+```
+
+Query metrics and byte range for line `index`.
+@return true if `index` is in range and `out_line` was written; false otherwise.
+@ownership Writes to caller-provided `out_line`.
+@thread any
+@stability experimental
+
+#### `lnv_text_layout_run_count`
+
+```c
+LNV_API uint32_t lnv_text_layout_run_count(const LnvTextLayout *layout);
+```
+
+Return the total number of positioned glyph runs across all lines of `layout`.
+@return Number of glyph runs, or 0 for NULL.
+@ownership Value return.
+@thread any
+@stability experimental
+
+#### `lnv_text_layout_run`
+
+```c
+LNV_API bool lnv_text_layout_run(const LnvTextLayout *layout, uint32_t index, LnvGlyphRun *out_run);
+```
+
+Query positioned glyph run `index`. Pointers in `*out_run` (`face`, `glyphs`, `positions`) stay
+valid while `layout` lives.
+@return true if `index` is in range and `out_run` was written; false otherwise.
+@ownership Writes to caller-provided `out_run`; internal arrays remain owned by `layout`.
+@thread any
+@stability experimental
+
+#### `lnv_text_layout_decoration_count`
+
+```c
+LNV_API uint32_t lnv_text_layout_decoration_count(const LnvTextLayout *layout);
+```
+
+Return the number of merged decoration rectangles (underlines and strikethroughs) in `layout`.
+@return Number of decoration rectangles, or 0 for NULL.
+@ownership Value return.
+@thread any
+@stability experimental
+
+#### `lnv_text_layout_decoration`
+
+```c
+LNV_API bool lnv_text_layout_decoration(const LnvTextLayout *layout, uint32_t index,
+                                        LnvTextDecorationRect *out_rect);
+```
+
+Query decoration rectangle `index`.
+@return true if `index` is in range and `out_rect` was written; false otherwise.
+@ownership Writes to caller-provided `out_rect`.
 @thread any
 @stability experimental
 

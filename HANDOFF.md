@@ -4,6 +4,35 @@
 
 ---
 
+## 2026-12-06 · Neon · T2-TEXT-01 PR 2：段落排版流水线 ①–⑧、并发排版与 Unicode 17.0.0 核对（分支 `neon/T2-TEXT-01-layout`）
+
+状态：`in progress`（T2-TEXT-01 PR 2/4；PR 1 #53 已合并。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan` 与 `LNV_BUILD_SHARED=ON` 通过 `text.core` 10/10、`cpp.headers`、`check_repo.py` 及 Unicode 17.0.0 官方 `GraphemeBreakTest`/`LineBreakTest` 核对；Linux TSan/ASan/fontconfig、macOS 与 Android 交叉编译待本 PR CI 验证）。
+
+### 做了什么
+- **响应 PR #53 审查必改项**：从 `third_party/CMakeLists.txt` 去掉 `HB_NO_BITMAP`，避免连带定义 `HB_NO_OT_FONT_BITMAP` 关掉 HarfBuzz 对 `sbix`/`CBDT` 位图彩色字形的范围计算与绘制（ADR-0005 决策 6，待 PoC-T2 定方案）。
+- **扩展公共头与 API 参考（`include/lunivect/text.h`、`docs/api/reference/text.md`）**：按 RFC-0008 §3–§5 新增样式/装饰线、排版描述、度量/行/字形跑段/装饰线查询类型及 8 个 `LNV_API` 函数（`lnv_text_layout_create/destroy/metrics/line/run_count/run/decoration_count/decoration`），保持仅依赖 `lunivect/core.h` 且 C17/C++17 双编译（同步接入 `tests/cpp/all_unity.cpp`）。
+- **引擎并发基础设施（`src/text/text_engine.c`、`src/text/text_internal.h`）**：
+  - 锁保护每线程复用池（`hb_buffer_t` + `SBScriptLocatorRef`，调用方独占弹出/归还，销毁引擎时统一释放，避免 TLS 线程退出引发 LeakSanitizer 泄漏）；
+  - 4 MiB 共享 LRU 整形缓存（Text §8，锁保护，按 `(face_id, script, dir, lang, features, raw_utf8_bytes)` 缓存 `upem` 单位 HarfBuzz 输出，跨字号复用）。
+- **段落排版管线 ①–⑧（`src/text/layout.c`）**：
+  - UTF-8 宽容解码（非法序列经 `lnv_utf8_decode` 转 `U+FFFD` 同时保留原始字节偏移不漂移）；
+  - ①② SheenBidi 段落切分与 UAX #9 双向分析（`AUTO` P2–P3 / `LTR` / `RTL`）；
+  - ③ `SBScriptLocator`（UAX #24）脚本分段；
+  - ④ 逐字素簇字体选择与回退缓存（缺失时用主字体整形 `.notdef` 并计入 `missing_glyphs`，制表符按 `tab_size` 停靠位展开）；
+  - ⑤ HarfBuzz `hb-ot` 整形 + 整形缓存 + 非连写脚本字距 `letter_spacing`；
+  - ⑥ `libunibreak` UAX #14（`NORMAL` vs `STRICT` `-strict` 后缀，ADR-0005 决策 8）+ Windows DirectWrite SA 脚本词级断点（ADR-0005 决策 7）+ `WRAP_WORD`/`WRAP_CHAR`/`WRAP_NONE` + 超宽单词字素簇折行 + `max_lines` / `WRAP_NONE` 截断与 `ELLIPSIS`（优先 U+2026，无字形时回退 `"..."`）；
+  - ⑦ SheenBidi `SBParagraphCreateLine`（UAX #9 L1–L2 行内视觉重排），被折行切断的跑段自动精确重整形；
+  - ⑧ RFC-0008 §4 行高公式（`line_height == 0` 取行内字体最大 ascent/descent/gap 之和、不取整无下限；`line_height > 0` 按 `line_height × styles[0].size` 与 CSS half-leading 上下平分）、水平对齐（`max_width == 0` 以最宽行为准）、装饰线（`post` 下划线 / `OS/2` 删除线、`THICK` 两倍粗、同样式相邻合并）。
+- **测试与 Unicode 17.0.0 官方一致性报告**：
+  - `tests/text/test_text.c` 新增 5 组测试（共 10 项）：参数与前向兼容校验、行高/对齐/制表符/字距/装饰线合并、折行/截断/省略号/非法 UTF-8/`.notdef`、双向 L1–L2 与 `NORMAL`/`STRICT` 折行及中文标点禁则（Windows 另验汉字分流与泰语 SA 折行）、**8 线程并发排版与单线程参考逐字形逐像素位一致验证**（将由 CI `linux-clang-tsan` 覆盖）；
+  - 新增 `tests/text/test_unicode_breaks.c`（`lnv_text_unicode`）与报告 [docs/text/unicode-conformance.md](docs/text/unicode-conformance.md)：官方 Unicode 17.0.0 `GraphemeBreakTest.txt` 正向 766/766（100.00%）、反向 766/766（100.00%）；`LineBreakTest.txt` `NORMAL` 19 196/19 338（99.27%，差异全部为 CJ normal/strict）、`STRICT` 19 338/19 338（100.00%）。
+
+### 下一步
+- 等待 PR 2 CI 12/12（重点观察 `linux-clang-tsan`、`linux-clang-asan` 与 `shared.exports`）及 Claude 审查合并；
+- 合并后继续 PR 3（命中测试、光标含 `GDEF` LigCaretList / 字素簇等分与双向主次光标、选区矩形、按字素簇/词移动）与 PR 4（`core/path.h`、FreeType 灰度光栅化与字形轮廓、`fuzz_font` + 排版 fuzz、关闭 `T2-TEXT-01`）。
+
+---
+
 ## 2026-12-06 · Claude · 路线调整：Studio 独立、Opus 优先；Neon 持续工作（分支 `claude/roadmap-opus-first`）
 
 状态：`implemented`（只改文档，没有代码改动；等 PR 的 CI）。

@@ -270,6 +270,16 @@ if(TARGET Lunivect::Text)
     lnv_apply_defaults(lnv_text_tests)
     add_test(NAME text.core COMMAND lnv_text_tests text.)
     set_tests_properties(text.core PROPERTIES TIMEOUT 120 LABELS "unit")
+
+    add_executable(lnv_text_unicode text/test_unicode_breaks.c)
+    target_include_directories(lnv_text_unicode PRIVATE ${PROJECT_SOURCE_DIR}/src/text)
+    target_link_libraries(lnv_text_unicode PRIVATE Lunivect::Text lnv_harfbuzz lnv_unibreak)
+    if(WIN32)
+        target_compile_definitions(lnv_text_unicode PRIVATE _CRT_SECURE_NO_WARNINGS)
+    elseif(NOT APPLE)
+        target_link_libraries(lnv_text_unicode PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_text_unicode)
 endif()
 
 # ---- Platform (T1-PLAT-01/02) -------------------------------------------------------------
