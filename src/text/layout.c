@@ -166,9 +166,9 @@ static void ly_shape_evict_one(LnvTextEngine *e)
 }
 
 static bool ly_shape_cache_lookup(LnvTextEngine *e, uint64_t hash, uint32_t face_id, uint32_t hb_script,
-                                  uint32_t hb_dir, uint64_t lang_hash, uint64_t feat_hash,
-                                  const uint8_t *text_bytes, uint32_t text_len, const LnvAllocator *alloc,
-                                  LnvTextShapedGlyph_ **out_glyphs, uint32_t *out_count)
+                                  uint32_t hb_dir, uint64_t lang_hash, uint64_t feat_hash, uint32_t pre_len,
+                                  uint32_t slice_len, const uint8_t *text_bytes, uint32_t text_len,
+                                  const LnvAllocator *alloc, LnvTextShapedGlyph_ **out_glyphs, uint32_t *out_count)
 {
     uint32_t b;
     LnvTextShapeEntry_ *cur;
@@ -182,7 +182,8 @@ static bool ly_shape_cache_lookup(LnvTextEngine *e, uint64_t hash, uint32_t face
     b = (uint32_t)hash & (e->shape_bucket_cap - 1u);
     for (cur = e->shape_buckets[b]; cur != NULL; cur = cur->bucket_next) {
         if (cur->hash == hash && cur->face_id == face_id && cur->hb_script == hb_script && cur->hb_dir == hb_dir &&
-            cur->lang_hash == lang_hash && cur->feat_hash == feat_hash && cur->text_len == text_len &&
+            cur->lang_hash == lang_hash && cur->feat_hash == feat_hash && cur->pre_len == pre_len &&
+            cur->slice_len == slice_len && cur->text_len == text_len &&
             (text_len == 0u || memcmp(cur->text_bytes, text_bytes, text_len) == 0)) {
             ly_shape_lru_unlink(e, cur);
             ly_shape_lru_push_front(e, cur);
@@ -207,9 +208,9 @@ static bool ly_shape_cache_lookup(LnvTextEngine *e, uint64_t hash, uint32_t face
 }
 
 static void ly_shape_cache_insert(LnvTextEngine *e, uint64_t hash, uint32_t face_id, uint32_t hb_script,
-                                  uint32_t hb_dir, uint64_t lang_hash, uint64_t feat_hash,
-                                  const uint8_t *text_bytes, uint32_t text_len, const LnvTextShapedGlyph_ *glyphs,
-                                  uint32_t glyph_count)
+                                  uint32_t hb_dir, uint64_t lang_hash, uint64_t feat_hash, uint32_t pre_len,
+                                  uint32_t slice_len, const uint8_t *text_bytes, uint32_t text_len,
+                                  const LnvTextShapedGlyph_ *glyphs, uint32_t glyph_count)
 {
     size_t gbytes = (size_t)glyph_count * sizeof(LnvTextShapedGlyph_);
     size_t mem_bytes = sizeof(LnvTextShapeEntry_) + (size_t)text_len + gbytes;
@@ -223,7 +224,8 @@ static void ly_shape_cache_insert(LnvTextEngine *e, uint64_t hash, uint32_t face
     b = (uint32_t)hash & (e->shape_bucket_cap - 1u);
     for (cur = e->shape_buckets[b]; cur != NULL; cur = cur->bucket_next) {
         if (cur->hash == hash && cur->face_id == face_id && cur->hb_script == hb_script && cur->hb_dir == hb_dir &&
-            cur->lang_hash == lang_hash && cur->feat_hash == feat_hash && cur->text_len == text_len &&
+            cur->lang_hash == lang_hash && cur->feat_hash == feat_hash && cur->pre_len == pre_len &&
+            cur->slice_len == slice_len && cur->text_len == text_len &&
             (text_len == 0u || memcmp(cur->text_bytes, text_bytes, text_len) == 0)) {
             ly_shape_lru_unlink(e, cur);
             ly_shape_lru_push_front(e, cur);
@@ -267,6 +269,8 @@ static void ly_shape_cache_insert(LnvTextEngine *e, uint64_t hash, uint32_t face
     en->hb_dir = hb_dir;
     en->lang_hash = lang_hash;
     en->feat_hash = feat_hash;
+    en->pre_len = pre_len;
+    en->slice_len = slice_len;
     en->text_len = text_len;
     en->glyph_count = glyph_count;
     en->mem_bytes = mem_bytes;
@@ -277,16 +281,21 @@ static void ly_shape_cache_insert(LnvTextEngine *e, uint64_t hash, uint32_t face
     lnv_mutex_unlock(&e->shape_lock);
 }
 
-/* Shape codepoints[cp_start..cp_end) into upem-unit LnvTextShapedGlyph_ array (caller frees). */
+/* HarfBuzz reads up to CONTEXT_LENGTH (5) codepoints of pre-/post-context around a shaped item. */
+#define LY_SHAPE_CTX_CP 5u
+
+/* Shape codepoints[cp_start..cp_end) with surrounding paragraph/line context [ctx_start..ctx_end)
+ * into upem-unit LnvTextShapedGlyph_ array (caller frees). */
 static LnvResult ly_shape_slice(LnvTextEngine *engine, hb_buffer_t *hb_buf, const LnvFontFace *face,
                                 const char *orig_text, const uint32_t *cps, const size_t *byte_starts,
-                                size_t cp_start, size_t cp_end, hb_script_t hb_script, hb_direction_t hb_dir,
-                                const char *lang, const LnvFontFeature *features, uint32_t feature_count,
+                                size_t ctx_start, size_t ctx_end, size_t cp_start, size_t cp_end,
+                                hb_script_t hb_script, hb_direction_t hb_dir, const char *lang,
+                                const LnvFontFeature *features, uint32_t feature_count,
                                 LnvTextShapedGlyph_ **out_glyphs, uint32_t *out_count)
 {
-    size_t base_byte = byte_starts[cp_start];
-    size_t end_byte = byte_starts[cp_end];
-    size_t raw_len = end_byte - base_byte;
+    size_t pre_start, post_end;
+    size_t pre_byte, base_byte, end_byte, post_byte;
+    size_t pre_len, raw_len, total_len;
     bool use_cache = false;
     uint64_t lang_h = 0u, feat_h = 0u, key_h = 0u;
     size_t i;
@@ -301,9 +310,23 @@ static LnvResult ly_shape_slice(LnvTextEngine *engine, hb_buffer_t *hb_buf, cons
     *out_count = 0u;
     if (face == NULL || cp_start >= cp_end) return LNV_OK;
 
-    if (raw_len > 0u && raw_len <= LNV_TEXT_SHAPE_CACHE_MAX_INPUT_BYTES && orig_text != NULL) {
+    if (ctx_start > cp_start) ctx_start = cp_start;
+    if (ctx_end < cp_end) ctx_end = cp_end;
+    pre_start = (cp_start - ctx_start > LY_SHAPE_CTX_CP) ? (cp_start - LY_SHAPE_CTX_CP) : ctx_start;
+    post_end = (ctx_end - cp_end > LY_SHAPE_CTX_CP) ? (cp_end + LY_SHAPE_CTX_CP) : ctx_end;
+
+    pre_byte = byte_starts[pre_start];
+    base_byte = byte_starts[cp_start];
+    end_byte = byte_starts[cp_end];
+    post_byte = byte_starts[post_end];
+    pre_len = base_byte - pre_byte;
+    raw_len = end_byte - base_byte;
+    total_len = post_byte - pre_byte;
+
+    if (raw_len > 0u && raw_len <= LNV_TEXT_SHAPE_CACHE_MAX_INPUT_BYTES &&
+        total_len <= (LNV_TEXT_SHAPE_CACHE_MAX_INPUT_BYTES + LY_SHAPE_CTX_CP * 8u) && orig_text != NULL) {
         use_cache = true;
-        for (i = cp_start; i < cp_end; ++i) {
+        for (i = pre_start; i < post_end; ++i) {
             if (cps[i] == LNV_REPLACEMENT_CHAR) {
                 use_cache = false;
                 break;
@@ -314,13 +337,14 @@ static LnvResult ly_shape_slice(LnvTextEngine *engine, hb_buffer_t *hb_buf, cons
         const char *lstr = lang != NULL ? lang : "";
         lang_h = lnv_hash_bytes(lstr, strlen(lstr), 0x4C414E4748415348ull);
         feat_h = ly_hash_features(features, feature_count);
-        key_h = lnv_hash_bytes(orig_text + base_byte, raw_len, 0x53484150454B4559ull);
+        key_h = lnv_hash_bytes(orig_text + pre_byte, total_len, 0x53484150454B4559ull);
+        key_h = lnv_hash_u64(key_h ^ ((uint64_t)pre_len << 32) ^ (uint64_t)raw_len);
         key_h = lnv_hash_u64(key_h ^ ((uint64_t)face->id << 32) ^ (uint64_t)hb_script ^ ((uint64_t)hb_dir << 56));
         key_h = lnv_hash_u64(key_h ^ lang_h ^ feat_h);
 
         if (ly_shape_cache_lookup(engine, key_h, face->id, (uint32_t)hb_script, (uint32_t)hb_dir, lang_h, feat_h,
-                                  (const uint8_t *)(orig_text + base_byte), (uint32_t)raw_len, engine->alloc,
-                                  out_glyphs, out_count)) {
+                                  (uint32_t)pre_len, (uint32_t)raw_len, (const uint8_t *)(orig_text + pre_byte),
+                                  (uint32_t)total_len, engine->alloc, out_glyphs, out_count)) {
             return LNV_OK;
         }
     }
@@ -333,11 +357,8 @@ static LnvResult ly_shape_slice(LnvTextEngine *engine, hb_buffer_t *hb_buf, cons
     }
     hb_buffer_set_cluster_level(hb_buf, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES);
 
-    for (i = cp_start; i < cp_end; ++i) {
-        uint32_t delta = (uint32_t)(byte_starts[i] - base_byte);
-        hb_buffer_add(hb_buf, (hb_codepoint_t)cps[i], delta);
-    }
-    hb_buffer_set_content_type(hb_buf, HB_BUFFER_CONTENT_TYPE_UNICODE);
+    hb_buffer_add_codepoints(hb_buf, (const hb_codepoint_t *)(cps + pre_start), (int)(post_end - pre_start),
+                             (unsigned int)(cp_start - pre_start), (int)(cp_end - cp_start));
 
     if (feature_count > 0u && features != NULL) {
         uint32_t fi;
@@ -372,18 +393,22 @@ static LnvResult ly_shape_slice(LnvTextEngine *engine, hb_buffer_t *hb_buf, cons
         out = (LnvTextShapedGlyph_ *)lnv_alloc(engine->alloc, ob, LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_));
         if (out == NULL) return LNV_ERR_OUT_OF_MEMORY;
         for (gi = 0u; gi < ng; ++gi) {
+            size_t cp_idx = pre_start + (size_t)infos[gi].cluster;
+            if (cp_idx < cp_start) cp_idx = cp_start;
+            if (cp_idx >= cp_end) cp_idx = cp_end - 1u;
             out[gi].glyph_id = (uint32_t)infos[gi].codepoint;
             out[gi].x_advance = (int32_t)pos[gi].x_advance;
             out[gi].y_advance = (int32_t)pos[gi].y_advance;
             out[gi].x_offset = (int32_t)pos[gi].x_offset;
             out[gi].y_offset = (int32_t)pos[gi].y_offset;
-            out[gi].cluster_delta = (uint32_t)infos[gi].cluster;
+            out[gi].cluster_delta = (uint32_t)(byte_starts[cp_idx] - base_byte);
         }
     }
 
     if (use_cache) {
         ly_shape_cache_insert(engine, key_h, face->id, (uint32_t)hb_script, (uint32_t)hb_dir, lang_h, feat_h,
-                              (const uint8_t *)(orig_text + base_byte), (uint32_t)raw_len, out, (uint32_t)ng);
+                              (uint32_t)pre_len, (uint32_t)raw_len, (const uint8_t *)(orig_text + pre_byte),
+                              (uint32_t)total_len, out, (uint32_t)ng);
     }
 
     *out_glyphs = out;
@@ -681,11 +706,11 @@ static LnvResult ly_shape_ellipsis(LnvTextEngine *engine, LnvFontCollection *fon
     if (m.face == NULL) return LNV_OK;
 
     if (has_u2026) {
-        r = ly_shape_slice(engine, hb_buf, m.face, utf8_ellipsis, cp_ellipsis, bs_ellipsis, 0u, 1u, HB_SCRIPT_COMMON,
-                           rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR, lang, st->features, st->feature_count,
-                           out_glyphs, out_count);
+        r = ly_shape_slice(engine, hb_buf, m.face, utf8_ellipsis, cp_ellipsis, bs_ellipsis, 0u, 1u, 0u, 1u,
+                           HB_SCRIPT_COMMON, rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR, lang, st->features,
+                           st->feature_count, out_glyphs, out_count);
     } else {
-        r = ly_shape_slice(engine, hb_buf, m.face, utf8_dots, cp_dots, bs_dots, 0u, 3u, HB_SCRIPT_COMMON,
+        r = ly_shape_slice(engine, hb_buf, m.face, utf8_dots, cp_dots, bs_dots, 0u, 3u, 0u, 3u, HB_SCRIPT_COMMON,
                            rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR, lang, st->features, st->feature_count,
                            out_glyphs, out_count);
     }
@@ -1406,9 +1431,10 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                 const LnvTextStyle *st = &desc->styles[it->style_idx];
                 const char *lang = (st->lang != NULL && st->lang[0] != '\0') ? st->lang : engine->default_lang;
                 if (it->is_tab || it->is_hard_break || it->face == NULL) continue;
-                res = ly_shape_slice(engine, hb_buf, it->face, text_copy, cps, byte_starts, it->cp_start, it->cp_end,
-                                     it->hb_script, (it->bidi_level & 1u) != 0u ? HB_DIRECTION_RTL : HB_DIRECTION_LTR,
-                                     lang, st->features, st->feature_count, &it->glyphs, &it->glyph_count);
+                res = ly_shape_slice(engine, hb_buf, it->face, text_copy, cps, byte_starts, para_cp,
+                                     para_cp + content_len, it->cp_start, it->cp_end, it->hb_script,
+                                     (it->bidi_level & 1u) != 0u ? HB_DIRECTION_RTL : HB_DIRECTION_LTR, lang,
+                                     st->features, st->feature_count, &it->glyphs, &it->glyph_count);
                 if (res != LNV_OK) goto para_cleanup;
             }
 
@@ -1723,9 +1749,10 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                                         (st->lang != NULL && st->lang[0] != '\0') ? st->lang : engine->default_lang;
                                     LnvTextShapedGlyph_ *sub_g = NULL;
                                     uint32_t sub_ng = 0u;
-                                    res = ly_shape_slice(engine, hb_buf, it->face, text_copy, cps, byte_starts, s0, s1,
-                                                         it->hb_script, run_rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR,
-                                                         lang, st->features, st->feature_count, &sub_g, &sub_ng);
+                                    res = ly_shape_slice(engine, hb_buf, it->face, text_copy, cps, byte_starts,
+                                                         dr->cp_start, trim_vis_end, s0, s1, it->hb_script,
+                                                         run_rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR, lang,
+                                                         st->features, st->feature_count, &sub_g, &sub_ng);
                                     if (res == LNV_OK) {
                                         res = ly_emit_shaped_run(&b, line_idx, it->face, it->synthesis, it->style_idx,
                                                                  st, rlevel, it->hb_script, false, byte_starts[s0],

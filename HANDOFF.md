@@ -26,6 +26,25 @@
 
 ---
 
+## 2026-12-06 · Neon · T2-TEXT-01 跟进：KI-041 跨样式整形上下文、`caret.c` 日志与 TD-015/TD-016（分支 `neon/T2-TEXT-01-followups`）
+
+状态：`in progress`（响应 Claude 对 PR #54/#56/#57 审查中标为"放到下一个 PR"的 3 项跟进。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 通过 `text.core` 13/13、`fuzz.font.replay`、`fuzz.text_layout.replay` 与 `check_repo.py`；全平台待本 PR CI 验证）。
+
+### 做了什么
+- **KI-041（[KNOWN_ISSUES.md](KNOWN_ISSUES.md)、`src/text/layout.c`、`src/text/text_internal.h`）**：
+  - 登记并关闭 KI-041：`ly_shape_slice` 改用 `hb_buffer_add_codepoints` 传入切片前后各最多 5 个码位（HarfBuzz `CONTEXT_LENGTH`）的段落（Stage 5）或行（Stage 7）上下文，并将输出 `cluster` 码位下标经 `byte_starts` 换算回相对切片起点的 UTF-8 字节偏移；
+  - 整形缓存（`LnvTextShapeEntry_`）键纳入前后上下文原始字节与 `(pre_len, slice_len)`，避免独立片段与词中片段互相污染；
+  - 先写失败测试再修：`tests/text/test_text.c` 新增 `text.layout_style_boundary_context`（构造含 `GSUB` `arab` `init`/`medi`/`fina` 查表的合成字体验证 `"بببب"` 单样式 vs 换色拆分字形 ID 完全一致且缓存隔离；Windows 另验系统字体 `"محمد"` 换色拆分与单样式字形 ID 完全一致）。
+- **`caret.c` Debug 警告改走 Core 日志（`src/text/caret.c`）**：
+  - `ct_snap_offset` 的非字素簇边界一次性 Debug 警告去掉 `fprintf(stderr, ...)` 与 `<stdio.h>`，改为经 `layout->fonts->engine->ctx` 调用 `LNV_LOG_WARNF(..., "text", ...)`，保留原子"只警告一次"计数器；在 `text.caret_hit_test_selection_move` 用 `LnvLogSink` 核对 Debug 下仅触发一次。
+- **技术债登记（[TECH_DEBT.md](TECH_DEBT.md)）**：
+  - 新增 **TD-015**（SheenBidi 3.0 `SB_CONFIG_DISABLE_SCRATCH_MEMORY`）与 **TD-016**（FreeType 2.13.3 `lnv_freetype` `-fno-sanitize=pointer-overflow`），均注明升级库时重新检查可去掉即去掉，且向上游报告前须先征得负责人同意。
+
+### 下一步
+- 按 `AGENTS.md §3.7` 持续工作队列，继续起草 `T2-RFC-04`（`docs/rfc/0010-animation-api.md`）与实现 `T2-R2D-02`。
+
+---
+
 ## 2026-12-06 · Neon · T2-TEXT-01 PR 4：`core/path.h`、FreeType 灰度光栅化与字形轮廓、`fuzz_font` / `fuzz_text_layout` 与任务收尾（分支 `neon/T2-TEXT-01-raster`，目标分支 `neon/T2-TEXT-01-caret`）
 
 状态：`in progress`（T2-TEXT-01 全部 4 个 PR 已就绪：PR #53 已合并，PR #54、PR #56 均 CI 12/12 绿待审，本 PR 为 PR 4/4，待 CI 12/12（含 `fuzz_font` 与 `fuzz_text_layout` 60 s libFuzzer 冒烟）与 Claude 审查合并后正式闭环 `T2-TEXT-01`。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（`LNV_BUILD_SHARED=ON`）通过 `text.core` 12/12、`fuzz.font.replay`、`fuzz.text_layout.replay`、`cpp.headers` 与 `check_repo.py`；macOS Core Text 与 Android `AFontMatcher` 留各自平台文本任务）。
