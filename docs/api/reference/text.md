@@ -556,6 +556,113 @@ Query decoration rectangle `index`.
 @thread any
 @stability experimental
 
+### Hit testing, carets, selection and navigation (RFC-0008 §6)
+
+#### `LnvTextAffinity`
+
+```c
+typedef uint32_t LnvTextAffinity;
+```
+
+```c
+#define LNV_TEXT_AFFINITY_DOWNSTREAM 0u   /* the caret belongs to the character after the offset */
+#define LNV_TEXT_AFFINITY_UPSTREAM 1u     /* ... to the character before it (end of a wrapped line, bidi edges) */
+```
+
+#### `LnvTextPosition`
+
+```c
+typedef struct LnvTextPosition {
+    size_t offset;
+    LnvTextAffinity affinity;
+} LnvTextPosition;
+```
+
+#### `LnvTextCaret`
+
+```c
+typedef struct LnvTextCaret {
+    LnvRect primary;                 /* DIP, width 0: callers widen it */
+    LnvRect secondary;               /* at a bidi boundary: where the other direction's text continues */
+    bool has_secondary;
+    uint32_t line;
+} LnvTextCaret;
+```
+
+#### `LnvTextMovement`
+
+```c
+typedef uint32_t LnvTextMovement;
+```
+
+```c
+#define LNV_TEXT_MOVE_LEFT 0u            /* one grapheme cluster, visually */
+#define LNV_TEXT_MOVE_RIGHT 1u
+#define LNV_TEXT_MOVE_WORD_LEFT 2u       /* to the previous word start, visually */
+#define LNV_TEXT_MOVE_WORD_RIGHT 3u
+#define LNV_TEXT_MOVE_LINE_START 4u      /* visual start of the line */
+#define LNV_TEXT_MOVE_LINE_END 5u
+#define LNV_TEXT_MOVE_NEXT 6u            /* one grapheme cluster, logically (delete forward) */
+#define LNV_TEXT_MOVE_PREV 7u            /* (backspace) */
+```
+
+#### `lnv_text_layout_hit_test`
+
+```c
+LNV_API bool lnv_text_layout_hit_test(const LnvTextLayout *layout, LnvVec2 point, LnvTextPosition *out_position);
+```
+
+Find the closest UTF-8 byte position and affinity to `point` (DIP, relative to the layout
+origin).
+@return true if `point` lies inside a line's bounding box; false if clamped to the nearest edge.
+@ownership Writes to caller-provided `out_position`.
+@thread any
+@stability experimental
+
+#### `lnv_text_layout_caret`
+
+```c
+LNV_API void lnv_text_layout_caret(const LnvTextLayout *layout, LnvTextPosition position, LnvTextCaret *out_caret);
+```
+
+Compute caret geometry (width 0 DIP) for `position`. At a bidi direction boundary, both primary
+and secondary carets are returned (`has_secondary = true`), ordered by `position.affinity`.
+Offsets not on a grapheme cluster boundary are snapped to the nearest boundary (warning once in
+Debug builds).
+@return void (zeroes `out_caret` for NULL layout).
+@ownership Writes to caller-provided `out_caret`.
+@thread any
+@stability experimental
+
+#### `lnv_text_layout_selection_rects`
+
+```c
+LNV_API uint32_t lnv_text_layout_selection_rects(const LnvTextLayout *layout, size_t start, size_t end,
+                                                 LnvRect *rects, uint32_t capacity);
+```
+
+Compute visual selection rectangles covering logical UTF-8 byte range `[start, end)`. Bidirectional
+selections may produce multiple disjoint rectangles on a single line. Writes up to `capacity`
+rectangles into `rects` (may be NULL when `capacity == 0`) and returns the total rectangle count.
+@return Total number of selection rectangles covering `[start, end)`.
+@ownership Writes to caller-provided `rects` buffer.
+@thread any
+@stability experimental
+
+#### `lnv_text_layout_move`
+
+```c
+LNV_API LnvTextPosition lnv_text_layout_move(const LnvTextLayout *layout, LnvTextPosition from,
+                                             LnvTextMovement movement);
+```
+
+Move a text position visually (LEFT/RIGHT/WORD_LEFT/WORD_RIGHT/LINE_START/LINE_END) or logically
+(NEXT/PREV grapheme cluster) within `layout`.
+@return New UTF-8 byte position and affinity.
+@ownership Value return.
+@thread any
+@stability experimental
+
 ### Plain-text boundaries (UAX #29)
 
 #### `lnv_text_next_grapheme`

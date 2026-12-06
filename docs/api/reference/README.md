@@ -8,7 +8,7 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [core](core.md) | `config.h`, `core.h`, `core/alloc.h`, `core/atomic.h`, `core/base.h`, `core/containers.h`, `core/context.h`, `core/diag.h`, `core/event.h`, `core/fs.h`, `core/job.h`, `core/log.h`, `core/math.h`, `core/memory.h`, `core/native.h`, `core/overflow.h`, `core/text.h`, `core/thread.h`, `core/time.h` | 212 |
 | [gpu](gpu.md) | `backend/gpu.h`, `gpu.h`, `gpu_d3d11.h`, `gpu_metal.h`, `gpu_vulkan.h` | 80 |
 | [render2d](render2d.md) | `render2d.h` | 31 |
-| [text](text.md) | `text.h` | 21 |
+| [text](text.md) | `text.h` | 25 |
 | [platform](platform.md) | `platform.h` | 29 |
 | [image](image.md) | `image.h` | 5 |
 | [app](app.md) | `app.h` | 20 |
