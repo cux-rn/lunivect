@@ -39,7 +39,7 @@ RFC-0007 §八把 Render2D 画字形的公共函数留到这里，因为它们�
 - 整形只用 HarfBuzz 的 `hb-ot`，不接触 FreeType；字体数据、`hb_face_t`、`hb_font_t` 都不可变，可以共享；每个线程有自己的 `hb_buffer_t` 和 SheenBidi 对象（线程局部，用完复用）。
 - 引擎的整形缓存和回退缓存在线程之间共享，内部加锁。这些锁不在实时音频路径上，AGENTS §2.9 不适用。
 - FreeType 的 `FT_Library`、`FT_Face` 只在属主线程用，所以光栅化和取轮廓都限定在属主线程。Render2D 也在这个线程上画字。
-- **Phase 2 的约束**：引擎与使用它画字的 Render2D 必须在同一个属主线程。
+- **Phase 2 的约束**：引擎与使用它画字的 Render2D 必须在同一个属主线程，并且属于同一个 `LnvContext`（§八）。
 
 ### 二、引擎与字体集合
 
@@ -370,7 +370,8 @@ typedef struct LnvFontMetrics {      /* scaled to `size` */
 } LnvFontMetrics;
 
 LNV_API void lnv_font_face_metrics(const LnvFontFace *face, float size, LnvFontMetrics *out_metrics);   /* @thread any */
-/** Stable for the engine's lifetime; equal ids mean the same font data and instance (cache key). */
+/** Unique within the engine's LnvContext (all engines of the context) and never reused while the context
+ *  lives; equal ids mean the same font data and instance (cache key). Allocated with lnv_context_next_id. */
 LNV_API uint32_t lnv_font_face_id(const LnvFontFace *face);                                               /* @thread any */
 LNV_API const char *lnv_font_face_family(const LnvFontFace *face);                                        /* @thread any */
 
@@ -427,11 +428,26 @@ LNV_API void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout 
 LNV_API void lnv_canvas_draw_glyph_run(LnvCanvas *canvas, LnvTextEngine *engine, const LnvGlyphRun *run, LnvVec2 origin);
 ```
 
+Render2D 需要从排版结果找到引擎，还要确认引擎和自己属于同一个 Context。为此 `text.h` 增加两个查询（2026-12-07 修订）：
+
+```c
+/* lunivect/text.h */
+/** The engine that created `layout` (borrowed; valid until the engine is destroyed). NULL for NULL. */
+LNV_API LnvTextEngine *lnv_text_layout_engine(const LnvTextLayout *layout);   /* @thread any */
+/** The context the engine was created with (borrowed). NULL for NULL. */
+LNV_API LnvContext *lnv_text_engine_context(const LnvTextEngine *engine);     /* @thread any */
+```
+
+- **引擎与 Context**：引擎的 Context 与 Render2D 的 Context 不同时，两个画字函数都在画布上记录 `LNV_ERR_INVALID_ARGUMENT`，什么也不画。这个检查在 Release 里也做，只比较一个指针。
+- **字体面 ID**：同一个 Context 里的所有引擎共用一个编号来源（Core 的 `lnv_context_next_id`），所以多个引擎可以共用一个 Render2D 的字形缓存。字体面销毁后，它的编号不会再分配给别的字体面；缓存里的旧条目按 LRU 淘汰。
+
 - **颜色**：用跑段自己的颜色。Phase 2 不支持用 `LnvPaint` 给文字上渐变。
 - **位置换算**：字形的物理位置 = (origin + 位置) × `content_scale`。x 量化到 1/4 像素做缓存键（RFC-0007 §八）；当前变换只有平移和正缩放时，基线 y 取整到物理像素。
 - **提示方式**：内容缩放小于 1.5 时请求 `LIGHT`，否则 `NONE`；提示方式也是缓存键的一部分。
 - **旋转或斜切**：字形按位图变换后采样，不重新光栅化（Phase 2 的已知限制）。
 - **大字号**：物理字号大于 96 像素的字形用 `lnv_text_glyph_outline` 取轮廓，走路径填充，不进图集（需要 T2-R2D-02 的路径）。
+  - 路径的三角化目前每帧重做。R2D-03 的基准报告要记录一行 128 px 文字的 CPU 耗时；单帧超过 0.5 ms 时，按字形缓存键缓存三角化结果。只在当前变换是平移加正缩放时复用，复用时加上平移量。
+  - 彩色字形（T2-TEXT-02）不走路径，任何字号都是位图。
 - **装饰线**：按 `LnvTextDecorationRect` 画。`DOTTED` 由一串小方块组成。
 - **字形缓存**：按 `lnv_font_face_id` 区分字体面，引擎可以有多个。
 - **文本对比度**：gamma 和对比度增强在这里实现（ADR-0005 决策 13）。默认值由 R2D-03 对比系统渲染截图后确定，写进 R2D-03 的结论。
@@ -441,6 +457,15 @@ LNV_API void lnv_canvas_draw_glyph_run(LnvCanvas *canvas, LnvTextEngine *engine,
 - **新模块**：`Lunivect::Text`，依赖 Core 和入库的四个文本库，`LNV_ENABLE_TEXT` 控制编译。合并发行版的配置档按 04-modules 的组合加入它。
 - **新头文件**：`render2d_text.h` 在两个模块都打开时安装。
 - **依赖 RFC-0007**：使用 Core 的 `core/path.h`，由 RFC-0007 引入。
+- **Core 增加一个给模块用的函数**（2026-12-07 修订，`core/context.h`，与 `lnv_context_object_created` 放在一起）：
+
+  ```c
+  /** Next id from a per-context atomic counter: non-zero, unique within `ctx`, never reused.
+   *  Returns 0 when the 32-bit range is exhausted (callers report LNV_ERR_LIMIT_EXCEEDED). @thread any-thread */
+  LNV_API uint32_t lnv_context_next_id(LnvContext *ctx);
+  ```
+
+  计数器放在 Context 上，不用进程级的全局计数（ADR-0007 决策 1）。
 - **稳定性**：所有声明标 `@stability experimental`。
 
 ## 备选方案
@@ -472,7 +497,11 @@ LNV_API void lnv_canvas_draw_glyph_run(LnvCanvas *canvas, LnvTextEngine *engine,
 
 ## 未决问题
 
-- **彩色字形的光栅化模式**：PoC-T2 之后修订本 RFC。
+- **彩色字形的光栅化模式**：做法已由 ADR-0005 决策 4、14–16 确定（PoC-T2）。接口（`LnvGlyphRasterMode` 的彩色模式、调色板与前景色、尺寸和层数上限）由 Claude 在 T2-TEXT-02 开工前修订本 RFC 时加入。
 - **macOS 和 Android 的系统字体**：随各自平台的文本任务。
 - **轻提示与不提示的阈值**（暂定内容缩放 1.5）：R2D-03 对比后可能修订。
 - **字形缓存的跨线程预光栅化**：Phase 3 按需。
+
+## 修订
+
+- 2026-12-07：为 T2-R2D-03 增加 `lnv_text_layout_engine`、`lnv_text_engine_context` 与 Core 的 `lnv_context_next_id`。`lnv_font_face_id` 改为在 Context 内唯一；引擎与 Render2D 的 Context 不同时，画字函数记录错误；补充大字形三角化缓存的条件。起因是 Neon 在 R2D-03 开工前的提问（PR #65 的 HANDOFF）。彩色字形的光栅化模式另行修订。

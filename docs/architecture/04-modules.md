@@ -12,6 +12,7 @@ graph BT
   platform[Platform] --> core
   gpu[GPU / RHI] --> core
   text[Text] --> core
+  text -.可选.-> image
   anim[Animation] --> core
   audio[Audio] --> core
   r2d[Render2D] --> gpu
@@ -56,7 +57,7 @@ graph BT
 | Image | `Lunivect::Image` | 解码/编码 PNG、JPEG、（可选）WebP/AVIF；尺寸与内存上限；色彩空间标记 | 纹理上传 | Wuffs（ADR-0011；Phase 1 只解码 PNG/JPEG，RFC-0004） |
 | Platform | `Lunivect::Platform` | 窗口、显示器、DPI、输入、输入法、剪贴板、拖放、文件对话框、托盘、通知、系统主题、生命周期 | 渲染、控件 | SDL3（桌面后端）、GameActivity（Android） |
 | GPU | `Lunivect::GPU` | RHI：设备、交换链、缓冲、纹理、采样器、着色器、管线、命令缓冲、渲染通道、同步、能力查询、外部资源导入、设备丢失 | 场景、2D 图元 | volk、VMA（Vulkan）；D3D12MA（若启用 D3D12） |
-| Text | `Lunivect::Text` | 字体加载与回退、整形、双向、断字/断行、字素簇、段落排版、命中测试、光标/选择几何、字形光栅化 | GPU 图集 | FreeType、HarfBuzz、SheenBidi、libunibreak（ADR-0005） |
+| Text | `Lunivect::Text` | 字体加载与回退、整形、双向、断字/断行、字素簇、段落排版、命中测试、光标/选择几何、字形光栅化 | GPU 图集 | FreeType、HarfBuzz、SheenBidi、libunibreak（ADR-0005）；可选依赖 Image 模块，用来解码位图彩色字形（ADR-0005 决策 14） |
 | Render2D | `Lunivect::Render2D` | 2D 图元、路径、渐变、阴影、裁剪/遮罩、图层、批处理、字形图集、自定义着色器、离屏 | 控件语义 | 无（可选 libtess2 用于复杂路径三角化，PoC 定） |
 | Animation | `Lunivect::Animation` | 缓动、关键帧、时间线、Storyboard、属性动画驱动（与 UI 解耦的数值动画） | 时钟源本身（在 Core） | 无 |
 | UI | `Lunivect::UI` | 控件树、属性系统、样式与主题、布局引擎、事件传播、焦点、命中测试、滚动、虚拟化、无障碍语义树、基础控件 | 窗口创建、文件解析 | 无 |
