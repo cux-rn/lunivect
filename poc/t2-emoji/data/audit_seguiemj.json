@@ -1,0 +1,40 @@
+{
+  "font_file": "seguiemj.ttf",
+  "font_bytes": 12934920,
+  "font_version": "Version 1.70",
+  "upem": 2048,
+  "dw_has_factory8": true,
+  "dw_has_dc7": true,
+  "dw_paint_feature_level": 2,
+  "total_glyphs": 64883,
+  "colr_v1_glyphs": 3487,
+  "colr_v0_only_glyphs": 0,
+  "clipbox_glyphs": 3487,
+  "max_depth": 8,
+  "max_layers_in_glyph": 940,
+  "max_layers_gid": 1605,
+  "max_stops": 26,
+  "non_src_over_glyphs": 71,
+  "sweep_glyphs": 0,
+  "skew_glyphs": 0,
+  "unsupported_format_count": 0,
+  "paint_formats": {
+    "COLR_LAYERS": 11611,
+    "SOLID": 34789,
+    "LINEAR_GRADIENT": 57211,
+    "RADIAL_GRADIENT": 133725,
+    "GLYPH": 225545,
+    "TRANSFORM": 221489,
+    "TRANSLATE": 31,
+    "SCALE": 7890,
+    "COMPOSITE": 180
+  },
+  "composite_modes": {
+    "SRC_IN": 180
+  },
+  "extend_modes": {
+    "PAD": 190936,
+    "REPEAT": 0,
+    "REFLECT": 0
+  }
+}

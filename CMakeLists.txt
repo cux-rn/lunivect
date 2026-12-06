@@ -148,6 +148,7 @@ endif()
 option(LNV_BUILD_POC "Build experimental PoC programs in poc/" OFF)
 if(LNV_BUILD_POC)
     add_subdirectory(poc/t1-text)
+    add_subdirectory(poc/t2-emoji)
 endif()
 
 # ---- Install / package ----------------------------------------------------------

@@ -1,0 +1,4 @@
+size_px,glyph_count,ft_cpu_total_ms,ft_cpu_per_glyph_us,dw_per_glyph_total_ms,dw_per_glyph_us,dw_batch_total_ms,dw_batch_per_glyph_us
+32,51,10.326,202.469,189.397,3713.663,184.874,3624.971
+64,51,31.181,611.400,194.542,3814.545,187.914,3684.590
+128,51,104.999,2058.808,213.311,4182.571,186.194,3650.857

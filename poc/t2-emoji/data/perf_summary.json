@@ -1,0 +1,35 @@
+{
+  "rounds": 5,
+  "sizes": [
+    {
+      "size_px": 32,
+      "glyph_count": 51,
+      "ft_cpu_total_ms": 10.3259,
+      "ft_cpu_per_glyph_us": 202.469,
+      "dw_per_glyph_total_ms": 189.397,
+      "dw_per_glyph_us": 3713.66,
+      "dw_batch_total_ms": 184.874,
+      "dw_batch_per_glyph_us": 3624.97
+    },
+    {
+      "size_px": 64,
+      "glyph_count": 51,
+      "ft_cpu_total_ms": 31.1814,
+      "ft_cpu_per_glyph_us": 611.4,
+      "dw_per_glyph_total_ms": 194.542,
+      "dw_per_glyph_us": 3814.55,
+      "dw_batch_total_ms": 187.914,
+      "dw_batch_per_glyph_us": 3684.59
+    },
+    {
+      "size_px": 128,
+      "glyph_count": 51,
+      "ft_cpu_total_ms": 104.999,
+      "ft_cpu_per_glyph_us": 2058.81,
+      "dw_per_glyph_total_ms": 213.311,
+      "dw_per_glyph_us": 4182.57,
+      "dw_batch_total_ms": 186.194,
+      "dw_batch_per_glyph_us": 3650.86
+    }
+  ]
+}

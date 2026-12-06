@@ -1,0 +1,40 @@
+{
+  "sizes": [
+    {
+      "size_px": 32,
+      "glyph_count": 51,
+      "ft_v1_count": 45,
+      "dw_paint_tree_count": 45,
+      "mean_mae_active": 5.8430,
+      "max_mae_active": 11.9113,
+      "worst_max_diff": 145,
+      "total_active_pixels": 31876,
+      "pct_active_gt4": 36.1432,
+      "pct_active_gt16": 18.9422
+    },
+    {
+      "size_px": 64,
+      "glyph_count": 51,
+      "ft_v1_count": 45,
+      "dw_paint_tree_count": 45,
+      "mean_mae_active": 3.1814,
+      "max_mae_active": 6.7156,
+      "worst_max_diff": 148,
+      "total_active_pixels": 120899,
+      "pct_active_gt4": 22.7165,
+      "pct_active_gt16": 10.2573
+    },
+    {
+      "size_px": 128,
+      "glyph_count": 51,
+      "ft_v1_count": 45,
+      "dw_paint_tree_count": 45,
+      "mean_mae_active": 1.2385,
+      "max_mae_active": 3.0844,
+      "worst_max_diff": 124,
+      "total_active_pixels": 471210,
+      "pct_active_gt4": 12.9836,
+      "pct_active_gt16": 3.7943
+    }
+  ]
+}
