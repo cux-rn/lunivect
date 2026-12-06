@@ -64,6 +64,9 @@ endif()
 if(TARGET Lunivect::Text)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Text)      # and text.h
 endif()
+if(TARGET Lunivect::Animation)
+    target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Animation) # and animation.h
+endif()
 lnv_apply_defaults(lnv_header_cpp)
 add_test(NAME cpp.headers COMMAND lnv_header_cpp)
 
@@ -328,6 +331,21 @@ if(TARGET Lunivect::Image)
     set_tests_properties(image.decode PROPERTIES TIMEOUT 120 LABELS "unit"
         ENVIRONMENT "LNV_IMAGE_TEST_DATA=${CMAKE_CURRENT_SOURCE_DIR}/image/data")
 endif()
+
+# ---- Animation (T2-ANIM-01, RFC-0010) -------------------------------------------------------
+if(TARGET Lunivect::Animation)
+    add_executable(lnv_anim_tests animation/anim_main.c animation/test_animation.c unit/lnv_test_runner.c)
+    target_include_directories(lnv_anim_tests PRIVATE unit)
+    target_link_libraries(lnv_anim_tests PRIVATE Lunivect::Animation)
+    if(WIN32)
+        target_compile_definitions(lnv_anim_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(lnv_anim_tests PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_anim_tests)
+    add_test(NAME anim.core COMMAND lnv_anim_tests anim.)
+    set_tests_properties(anim.core PROPERTIES TIMEOUT 120 LABELS "unit")
+endif()
 # ---- App (T1-APP-01) ------------------------------------------------------------------------
 # app.args: argument checks, everywhere. conformance.app: the main loop on real windows; needs a
 # display and the SDL3 backend, so it carries the "conformance" label like conformance.platform.
@@ -413,6 +431,9 @@ if(LNV_BUILD_SHARED AND NOT WIN32)
     endif()
     if(LNV_ENABLE_TEXT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/text.h")
+    endif()
+    if(LNV_ENABLE_ANIMATION)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/animation.h")
     endif()
     if(LNV_ENABLE_APP)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/app.h")

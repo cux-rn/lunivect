@@ -27,5 +27,8 @@
 #if defined(LNV_HAS_TEXT)
 #  include "lunivect/text.h"
 #endif
+#if defined(LNV_HAS_ANIMATION)
+#  include "lunivect/animation.h"
+#endif
 
 #endif /* LUNIVECT_H */

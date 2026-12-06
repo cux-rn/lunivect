@@ -4,6 +4,31 @@
 
 ---
 
+## 2026-12-06 · Neon · T2-ANIM-01：Animation 模块核心实现（缓动、解析弹簧、三色域预乘插值、关键帧轨道与多时钟驱动器，分支 `neon/T2-ANIM-01-animation`）
+
+状态：`in progress`（按已接受的 RFC-0010 完整实现 `Lunivect::Animation` 模块，仅依赖 `Lunivect::Core`，内部不读取任何系统/音频/GPU 时钟。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 通过 `anim.core`（8/8，覆盖 Debug 断言与 Release 错误日志双路径）、`cpp.headers` 及 `check_repo.py`；Linux/macOS/Android 与 `shared.exports` 待本 PR CI 验证）。
+
+### 做了什么
+- **公共头与 API 参考（`include/lunivect/animation.h`、`include/lunivect.h`、`docs/api/reference/animation.md`）**：
+  - 按 RFC-0010 定义句柄标签 `LNV_HANDLE_TAG_ANIM`（`0x71`）、9 种缓动预设 / 自定义三次贝塞尔 / 4 种阶跃、解析弹簧 `LnvSpringParams`/`LnvSpringSample`、7 种类型化值与 3 种预乘颜色空间（默认 `OKLAB = 0`、`SRGB = 1`、`LINEAR_SRGB = 2`）、`LnvTransform2D`、关键帧轨道 `LnvAnimTrack` 与 4 时钟槽 `LnvAnimDriver` 完整接口；
+  - 接入 `CMakeLists.txt`（`LNV_ENABLE_ANIMATION` 默认 ON）、`LNV_BUILD_SHARED`、`shared.exports`、`cpp.headers` 与 `tools/docs/api_reference.py`。
+- **无状态数学与插值（`src/animation/anim_math.c`）**：
+  - 三次贝塞尔用 `double` 8 步 Newton-Raphson + 二分法退回（与独立双精度参考误差 `< 1e-6`）；
+  - 1D 阻尼弹簧覆盖欠阻尼、临界阻尼与过阻尼闭式解析解（与 `dt = 1e-5 s` RK4 参考误差 `< 1e-4`）；
+  - OKLab（Björn Ottosson 精确矩阵）、sRGB 编码与线性 sRGB 均采用预乘 alpha 坐标插值（同时供颜色弹簧求解），消除透明到亮色过渡暗边；
+  - 关键帧轨道 O(log N) 二分采样，零堆分配，重复时间戳按最右关键帧阶跃。
+- **多时钟驱动器（`src/animation/anim_driver.c`）**：
+  - 内部 `LnvHandleTable` + 2 的幂分桶关键帧复用池 + 预留推进快照与延迟释放队列，稳态 1 000 帧 × 64 动画（含 `AUTO_DESTROY` 与关键帧重建）严格 0 次堆分配；
+  - 严格实现按时钟 `lnv_anim_driver_is_active(driver, clock)`（`DELAYED` 不计入活跃）、`lnv_anim_driver_next_deadline_ns`、`LNV_ANIM_STATE_INVALID`、`lnv_anim_seek` 同步触发 `on_update`、弹簧 `retarget` C0/C1 连续、`speed` 缩放、`ABSOLUTE_CLOCK` 跨代 Seek 与 `reduced_motion`；
+  - 回调内禁止调用 `lnv_anim_driver_destroy` 与同驱动器 `step_clock`：`destroy` 经 `LNV_LOG_ERRORF` 记录错误日志（Release 不静默）且 Debug 构建 `LNV_ASSERT`；`step_clock` 记录错误、Debug 断言、Release 返回 `LNV_ERR_PRECONDITION`。
+- **单元测试（`tests/animation/test_animation.c`）**：
+  - 覆盖 RFC-0010 测试计划全部 8 项（1001 点缓动比对、RK4 弹簧与 `retarget` 连续性、三色域/颜色弹簧/`LnvTransform2D`、关键帧、60 Hz vs 144 Hz 一致性、多时钟/按时钟活跃/Seek、1000 帧零堆分配、重入回调/Debug 断言与 Release 日志/跨线程 `WRONG_THREAD`/前向兼容 `size`）。
+
+### 下一步
+- 按 `AGENTS.md §3.7` 队列，从 R2D-02 PR 4（`neon/T2-R2D-02-followups`）开分支推进 `T2-R2D-03`（字形绘制）。
+
+---
+
 ## 2026-12-06 · Neon · T2-R2D-02 PR 3：自定义片段着色器、`tools/shaderc` 自定义模式与 `r2d_v2` 四 DPI 多后端 Golden（分支 `neon/T2-R2D-02-custom-golden`，目标分支 `neon/T2-R2D-02-paths`）
 
 状态：`in progress`（T2-R2D-02 全部 3 个 PR 均已实现：PR 1 #60 已合并，PR 2 #61 已修复 macOS `layer_pool_reclaim` 与 `fuzz_r2d_path` 浮点量化绕向问题并重跑 CI，本 PR 为 PR 3/3。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 与硬件 D3D11 调试层 + 硬件 Vulkan Khronos 验证层均通过 `render2d.*`（15/15）、`amal.render2d.*`、`amal.cpp`、`golden.*`（33/33，含 `r2d_v2_{100,125,150,200}`，D3D11 WARP 与 Vulkan lavapipe 逐像素对比 0 像素超 2/255，最大差 2/255）、`fuzz.r2d_path.replay`、`cpp.headers` 与 `check_repo.py`；macOS Metal 与 Linux 待本 PR CI 验证）。
