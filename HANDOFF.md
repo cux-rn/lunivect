@@ -4,6 +4,29 @@
 
 ---
 
+## 2026-12-07 · Neon · T2-TEXT-02 PR 2：Render2D 彩色字形绘制、RGBA8 字形页配额与双向回收、`USES_FOREGROUND` 两步缓存键、坏字形容错与 4 DPI 彩色文字 Golden（分支 `neon/T2-TEXT-02-render2d`，基于 `neon/T2-TEXT-02-text`）
+
+状态：`in progress`（按 PR #69 修订后的 RFC-0008 §8 完成 `T2-TEXT-02` 的 Render2D 部分，同时顺手解决 PR #67 审查跟进第 1 项空白条目清理。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（均含 `lnv_all_cpp_unity`）、硬件 RTX 4070 D3D11 调试层 + Vulkan 验证层（`lnv_render2d_tests` 36/36）、`-DLNV_ENABLE_IMAGE=OFF -DLNV_BUILD_SHARED=ON`、`-DLNV_ENABLE_TEXT=OFF` 与 `check_repo.py` 均通过；`r2d_color_text_{100,125,150,200}` D3D11 WARP 与 Vulkan lavapipe 逐像素比对全 4 档最大差 `2/255`、超 `2/255` 像素数为 `0`；Linux、macOS Metal 与 Android 未测试，待本 PR CI 验证）。
+
+### 做了什么
+- **RGBA8 字形页与双向回收（`src/render2d/atlas.c`、`src/render2d/render2d_internal.h`）**：
+  - 将字形图集页接口按格式索引（`A8` 1 bpp / `RGBA8` 4 bpp）泛化：RGBA8 字形页同样受总页数一半配额（至少 1 页）与按页 GPU 安全 LRU 淘汰约束，支持 1 px 透明边距 CPU 影子缓冲、脏矩形合并整块上传与设备丢失重建；
+  - 用户 RGBA8 图片分配时保留至少 1 页给 RGBA8 字形（总页数 ≥ 2），空层耗尽时可按 `lnv_gpu_completed_frame` 回收可淘汰的 LRU RGBA8 字形页并同步失效对应缓存条目。
+- **彩色字形缓存、绘制、放大与坏字形容错（`src/render2d/glyph.c`、`src/render2d/canvas.c`）**：
+  - `lnv_font_face_has_color` 为真时请求 `LNV_GLYPH_RASTER_COLOR`（`subpixel_x = 0`、`NONE` 提示、`palette = 0`、跳过 `> 96 px` 矢量轮廓路径、x 取整到物理像素）；返回 `A8` 走普通灰度路径含对比度曲线，返回 `RGBA8_PREMUL` 进 RGBA8 字形页；
+  - `USES_FOREGROUND` 两步缓存键：无色键只存 `LNV_R2D_GE_USES_FG` 哨兵，再用含前景色 RGB 的键取像素；光栅化传不透明前景色 RGB（`a = 255`），绘制时在 `LNV_R2D_KIND_IMAGE_RGBA`（`meta[1] = 0`，不走文本对比度曲线）上按 `(run->color.a / 255) * canvas->opacity` 仅调制 alpha、不染 RGB，既避免 `USES_FOREGROUND` 双重乘 alpha，也让 alpha 淡入淡出直接命中缓存；
+  - 页淘汰（`r2d_glyph_cache_evict_page`）按 `(fmt_idx, array_idx, layer_idx)` 精确清理并顺带清理 `BLANK` 条目（PR #67 审查跟进第 1 项），同时仅对仍在活页上的前景着色条目保留 `USES_FG` 哨兵；
+  - 物理字号 `> 512 px` 的彩色字形及大字号退回图集的纯位图灰度字形按 512 px 光栅化并乘 `size_px / 512` 双线性放大绘制；
+  - 坏字形容错：`COLOR` 返回 `INVALID_DATA`/`LIMIT_EXCEEDED` 时自动回退 `GRAY` 并缓存在 `COLOR` 键下不再每帧重试；`GRAY` 或轮廓路径返回 `INVALID_DATA` 时记一次 `LNV_LOG_WARN`（每 `face_id` 最多一次）、存空白条目并跳过，不使画布进入错误状态。
+- **单元测试与 4 DPI 彩色文字 Golden（`tests/render2d/test_render2d.c`、`tests/golden/golden_render2d.c`、`tests/golden/ref/{d3d11,vulkan,metal}/r2d_color_text_{100,125,150,200}.png`、`tests/CMakeLists.txt`）**：
+  - 新增 `render2d.<backend>.color_glyphs` 覆盖 `USES_FOREGROUND` 两步键与 alpha 淡出命中、alpha-only 调制与 `canvas->opacity`、`> 96 px` 位图保持与 `> 512 px` 放大、COLRv0/单色字形/CBDT/sbix、COLRv1 炸弹回退与坏 GID 每面仅记一次告警、跨引擎字体面拒绝、以及 RGBA8 字形页配额/LRU 淘汰/设备丢失恢复/双向图片回收；
+  - 新增确定性合成彩色文字 4 DPI Golden `r2d_color_text_{100,125,150,200}`（COLRv1 纯色/3×3 渐变/前景色/变换/`ColrGlyph`/合成模式/alpha=128/旋转/`> 96 px`、COLRv0、CBDT、sbix、单色与灰度文本，浅底 + 深底卡片；Metal 参考图由 Vulkan lavapipe 复制，待 macOS CI 验证）。
+
+### 下一步
+- 当前等待审查的 PR 已达上限 3 个（PR #67 `T2-R2D-03`、PR #70 `T2-TEXT-02` PR 1、本 PR `T2-TEXT-02` PR 2），按 `AGENTS.md §3.7` 暂停新功能 PR，等待 Claude 审查与合流；有空位后再补 PR #68 的 2 项 Animation 跟进。
+
+---
+
 ## 2026-12-07 · Neon · T2-TEXT-02 PR 1：Text 彩色字形光栅化（COLRv1 / COLRv0 / CBDT / sbix）、UTS #51 Emoji 呈现方式、字体面归属校验与 COLRv1 基准（分支 `neon/T2-TEXT-02-text`，基于 `neon/T2-R2D-03-glyphs`）
 
 状态：`in progress`（按 PR #69 修订后的 RFC-0008 与 ADR-0005 决策 4、6、14–16 完成 `T2-TEXT-02` 的 Text 模块部分；Render2D 彩色字形绘制、RGBA8 字形页配额与彩色多 DPI Golden 放在紧接着的 PR 2 `neon/T2-TEXT-02-render2d`。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`（含 `lnv_all_cpp_unity`）、`win-msvc-asan`、`win-msvc-release` 与 `-DLNV_ENABLE_IMAGE=OFF -DLNV_BUILD_SHARED=ON`、`check_repo.py` 均通过；Linux、macOS、Android 与 `shared.exports` 未测试，待本 PR CI 验证）。

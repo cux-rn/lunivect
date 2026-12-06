@@ -225,19 +225,20 @@ static LnvResult r2d_atlas_create_array(LnvRender2D *r, LnvRender2DImageFormat f
     return LNV_OK;
 }
 
-static uint32_t r2d_atlas_a8_total_pages(const LnvRender2D *r)
+static uint32_t r2d_atlas_total_pages(const LnvRender2D *r, uint32_t fmt_idx)
 {
-    uint32_t total = r->atlas_layers_a8 * r->atlas_max_arrays;
+    uint32_t layers = (fmt_idx == LNV_R2D_ATLAS_FMT_A8) ? r->atlas_layers_a8 : r->atlas_layers_rgba;
+    uint32_t total = layers * r->atlas_max_arrays;
     return total > 0u ? total : 1u;
 }
 
-static uint32_t r2d_atlas_glyph_page_limit(const LnvRender2D *r)
+static uint32_t r2d_atlas_glyph_page_limit(const LnvRender2D *r, uint32_t fmt_idx)
 {
-    uint32_t half = r2d_atlas_a8_total_pages(r) / 2u;
+    uint32_t half = r2d_atlas_total_pages(r, fmt_idx) / 2u;
     return half >= 1u ? half : 1u;
 }
 
-static void r2d_atlas_count_a8_pages(const LnvR2dAtlasPool_ *pool, uint32_t *out_img, uint32_t *out_glyph)
+static void r2d_atlas_count_pages(const LnvR2dAtlasPool_ *pool, uint32_t *out_img, uint32_t *out_glyph)
 {
     uint32_t a, l, img = 0u, gl = 0u;
     for (a = 0u; a < pool->array_count; ++a) {
@@ -258,19 +259,17 @@ static LnvResult r2d_atlas_alloc_slot(LnvRender2D *r, LnvRender2DImageFormat fmt
     uint32_t fi = r2d_atlas_fmt_index(fmt);
     LnvR2dAtlasPool_ *pool = &r->atlases[fi];
     uint32_t a, l;
-    uint32_t img_pages = 0u, glyph_pages = 0u, img_limit = UINT32_MAX;
+    uint32_t img_pages = 0u, glyph_pages = 0u, img_limit;
+    uint32_t total_pages = r2d_atlas_total_pages(r, fi);
     LnvResult err = LNV_OK;
 
-    if (fmt == LNV_RENDER2D_IMAGE_A8) {
-        uint32_t total_a8 = r2d_atlas_a8_total_pages(r);
-        r2d_atlas_count_a8_pages(pool, &img_pages, &glyph_pages);
+    r2d_atlas_count_pages(pool, &img_pages, &glyph_pages);
 #if defined(LNV_HAS_TEXT)
-        /* Always reserve at least 1 A8 layer for glyph pages when >= 2 A8 layers exist. */
-        img_limit = (total_a8 >= 2u) ? (total_a8 - 1u) : (glyph_pages > 0u ? 0u : 1u);
+    /* Always reserve at least 1 layer for glyph pages in both A8 and RGBA8 pools when >= 2 layers exist. */
+    img_limit = (total_pages >= 2u) ? (total_pages - 1u) : (glyph_pages > 0u ? 0u : 1u);
 #else
-        img_limit = total_a8;
+    img_limit = total_pages;
 #endif
-    }
 
     /* 1. Try existing initialized non-glyph pages first. */
     for (a = 0u; a < pool->array_count; ++a) {
@@ -334,8 +333,8 @@ static LnvResult r2d_atlas_alloc_slot(LnvRender2D *r, LnvRender2DImageFormat fmt
         }
 
 #if defined(LNV_HAS_TEXT)
-        /* 4. A8 image fallback: reclaim one evictable LRU glyph page while keeping >= 1 glyph page. */
-        if (fmt == LNV_RENDER2D_IMAGE_A8 && glyph_pages > 1u) {
+        /* 4. Image fallback (A8 and RGBA8): reclaim one evictable LRU glyph page while keeping >= 1 glyph page. */
+        if (glyph_pages > 1u) {
             uint64_t completed = lnv_gpu_completed_frame(r->device);
             uint64_t best_seq = UINT64_MAX;
             uint32_t ev_a = UINT32_MAX, ev_l = UINT32_MAX;
@@ -356,10 +355,11 @@ static LnvResult r2d_atlas_alloc_slot(LnvRender2D *r, LnvRender2DImageFormat fmt
             if (ev_a != UINT32_MAX) {
                 LnvR2dAtlasPage_ *p = &pool->arrays[ev_a].pages[ev_l];
                 uint32_t page_sz = r->atlas_page_size;
+                uint32_t bpp = r2d_image_bpp(fmt);
                 LnvR2dFreeRect_ full;
-                lnv_r2d_glyph_cache_evict_page_(r, (uint8_t)ev_a, (uint16_t)ev_l);
+                lnv_r2d_glyph_cache_evict_page_(r, fi, (uint8_t)ev_a, (uint16_t)ev_l);
                 if (p->cpu_pixels != NULL) {
-                    lnv_free(r->alloc, p->cpu_pixels, (size_t)page_sz * (size_t)page_sz, 16u);
+                    lnv_free(r->alloc, p->cpu_pixels, (size_t)page_sz * (size_t)page_sz * (size_t)bpp, 16u);
                     p->cpu_pixels = NULL;
                 }
                 p->is_glyph_page = false;
@@ -392,12 +392,12 @@ static LnvResult r2d_atlas_alloc_slot(LnvRender2D *r, LnvRender2DImageFormat fmt
     return LNV_ERR_LIMIT_EXCEEDED;
 }
 
-/* ---- Glyph atlas pages with per-page LRU eviction & batch upload (T2-R2D-03) ----------------- */
+/* ---- Glyph atlas pages (A8 & RGBA8) with per-page LRU eviction & batch upload ---------------- */
 
-static LnvResult r2d_page_init_glyph(LnvRender2D *r, LnvR2dAtlasPage_ *p)
+static LnvResult r2d_page_init_glyph(LnvRender2D *r, LnvR2dAtlasPage_ *p, uint32_t bpp)
 {
     uint32_t page_sz = r->atlas_page_size;
-    size_t page_bytes = (size_t)page_sz * (size_t)page_sz;
+    size_t page_bytes = (size_t)page_sz * (size_t)page_sz * (size_t)bpp;
     LnvR2dFreeRect_ full;
     LnvResult err;
 
@@ -423,10 +423,12 @@ static LnvResult r2d_page_init_glyph(LnvRender2D *r, LnvR2dAtlasPage_ *p)
     return LNV_OK;
 }
 
-void lnv_r2d_atlas_touch_glyph_page_(LnvRender2D *r, uint8_t arr_idx, uint16_t layer_idx)
+void lnv_r2d_atlas_touch_glyph_page_(LnvRender2D *r, uint32_t fmt_idx, uint8_t arr_idx, uint16_t layer_idx)
 {
-    LnvR2dAtlasPool_ *pool = &r->atlases[LNV_R2D_ATLAS_FMT_A8];
+    LnvR2dAtlasPool_ *pool;
     LnvR2dAtlasPage_ *p;
+    if (fmt_idx > 1u) return;
+    pool = &r->atlases[fmt_idx];
     if (arr_idx >= pool->array_count || layer_idx >= pool->arrays[arr_idx].layer_count) return;
     p = &pool->arrays[arr_idx].pages[layer_idx];
     p->lru_frame = lnv_gpu_current_frame(r->device);
@@ -434,25 +436,33 @@ void lnv_r2d_atlas_touch_glyph_page_(LnvRender2D *r, uint8_t arr_idx, uint16_t l
     p->last_canvas_seq = r->pass_seq;
 }
 
-LnvResult lnv_r2d_atlas_alloc_glyph_slot_(LnvRender2D *r, uint16_t rw, uint16_t rh,
+LnvResult lnv_r2d_atlas_alloc_glyph_slot_(LnvRender2D *r, uint32_t fmt_idx, uint16_t rw, uint16_t rh,
                                           uint8_t *out_arr, uint16_t *out_layer,
                                           uint16_t *out_x, uint16_t *out_y, uint32_t *out_gen,
                                           bool *out_evicted, uint8_t *out_ev_arr, uint16_t *out_ev_layer)
 {
-    LnvR2dAtlasPool_ *pool = &r->atlases[LNV_R2D_ATLAS_FMT_A8];
+    LnvR2dAtlasPool_ *pool;
+    LnvRender2DImageFormat img_fmt;
+    uint32_t bpp;
     uint32_t a, l, img_pages = 0u, glyph_pages = 0u;
-    uint32_t glyph_limit = r2d_atlas_glyph_page_limit(r);
+    uint32_t glyph_limit;
     LnvResult err = LNV_OK;
 
     *out_evicted = false;
     *out_ev_arr = 0u;
     *out_ev_layer = 0u;
 
+    if (fmt_idx > 1u) return LNV_ERR_INVALID_ARGUMENT;
     if (rw > r->atlas_page_size || rh > r->atlas_page_size) {
         return LNV_ERR_LIMIT_EXCEEDED;
     }
 
-    r2d_atlas_count_a8_pages(pool, &img_pages, &glyph_pages);
+    pool = &r->atlases[fmt_idx];
+    img_fmt = (fmt_idx == LNV_R2D_ATLAS_FMT_A8) ? LNV_RENDER2D_IMAGE_A8 : LNV_RENDER2D_IMAGE_RGBA8;
+    bpp = (fmt_idx == LNV_R2D_ATLAS_FMT_A8) ? 1u : 4u;
+    glyph_limit = r2d_atlas_glyph_page_limit(r, fmt_idx);
+
+    r2d_atlas_count_pages(pool, &img_pages, &glyph_pages);
 
     /* 1. Try existing initialized glyph pages first. */
     for (a = 0u; a < pool->array_count; ++a) {
@@ -464,28 +474,28 @@ LnvResult lnv_r2d_atlas_alloc_glyph_slot_(LnvRender2D *r, uint16_t rw, uint16_t 
                 *out_arr = (uint8_t)a;
                 *out_layer = (uint16_t)l;
                 *out_gen = p->glyph_gen;
-                lnv_r2d_atlas_touch_glyph_page_(r, (uint8_t)a, (uint16_t)l);
+                lnv_r2d_atlas_touch_glyph_page_(r, fmt_idx, (uint8_t)a, (uint16_t)l);
                 return LNV_OK;
             }
             if (err != LNV_OK) return err;
         }
     }
 
-    /* 2 & 3. Claim a new A8 layer only while under the glyph page quota (default half of A8 pages, min 1). */
+    /* 2 & 3. Claim a new layer only while under the glyph page quota (half of pool pages, min 1). */
     if (glyph_pages < glyph_limit) {
         for (a = 0u; a < pool->array_count; ++a) {
             LnvR2dAtlasArray_ *arr = &pool->arrays[a];
             for (l = 0u; l < arr->layer_count; ++l) {
                 LnvR2dAtlasPage_ *p = &arr->pages[l];
                 if (p->initialized) continue;
-                err = r2d_page_init_glyph(r, p);
+                err = r2d_page_init_glyph(r, p, bpp);
                 if (err != LNV_OK) return err;
                 pool->layers_used++;
                 if (r2d_page_try_alloc(r, p, rw, rh, out_x, out_y, &err)) {
                     *out_arr = (uint8_t)a;
                     *out_layer = (uint16_t)l;
                     *out_gen = p->glyph_gen;
-                    lnv_r2d_atlas_touch_glyph_page_(r, (uint8_t)a, (uint16_t)l);
+                    lnv_r2d_atlas_touch_glyph_page_(r, fmt_idx, (uint8_t)a, (uint16_t)l);
                     return LNV_OK;
                 }
                 return err != LNV_OK ? err : LNV_ERR_LIMIT_EXCEEDED;
@@ -495,17 +505,17 @@ LnvResult lnv_r2d_atlas_alloc_glyph_slot_(LnvRender2D *r, uint16_t rw, uint16_t 
         if (pool->array_count < r->atlas_max_arrays) {
             uint32_t new_a = pool->array_count;
             LnvR2dAtlasPage_ *p;
-            err = r2d_atlas_create_array(r, LNV_RENDER2D_IMAGE_A8, new_a);
+            err = r2d_atlas_create_array(r, img_fmt, new_a);
             if (err != LNV_OK) return err;
             p = &pool->arrays[new_a].pages[0];
-            err = r2d_page_init_glyph(r, p);
+            err = r2d_page_init_glyph(r, p, bpp);
             if (err != LNV_OK) return err;
             pool->layers_used++;
             if (r2d_page_try_alloc(r, p, rw, rh, out_x, out_y, &err)) {
                 *out_arr = (uint8_t)new_a;
                 *out_layer = 0u;
                 *out_gen = p->glyph_gen;
-                lnv_r2d_atlas_touch_glyph_page_(r, (uint8_t)new_a, 0u);
+                lnv_r2d_atlas_touch_glyph_page_(r, fmt_idx, (uint8_t)new_a, 0u);
                 return LNV_OK;
             }
             return err != LNV_OK ? err : LNV_ERR_LIMIT_EXCEEDED;
@@ -553,7 +563,7 @@ LnvResult lnv_r2d_atlas_alloc_glyph_slot_(LnvRender2D *r, uint16_t rw, uint16_t 
                 *out_arr = (uint8_t)ev_a;
                 *out_layer = (uint16_t)ev_l;
                 *out_gen = p->glyph_gen;
-                lnv_r2d_atlas_touch_glyph_page_(r, (uint8_t)ev_a, (uint16_t)ev_l);
+                lnv_r2d_atlas_touch_glyph_page_(r, fmt_idx, (uint8_t)ev_a, (uint16_t)ev_l);
                 return LNV_OK;
             }
             return err != LNV_OK ? err : LNV_ERR_LIMIT_EXCEEDED;
@@ -563,36 +573,40 @@ LnvResult lnv_r2d_atlas_alloc_glyph_slot_(LnvRender2D *r, uint16_t rw, uint16_t 
     return LNV_ERR_LIMIT_EXCEEDED;
 }
 
-void lnv_r2d_atlas_write_glyph_pixels_(LnvRender2D *r, uint8_t arr_idx, uint16_t layer_idx,
+void lnv_r2d_atlas_write_glyph_pixels_(LnvRender2D *r, uint32_t fmt_idx, uint8_t arr_idx, uint16_t layer_idx,
                                        uint16_t slot_x, uint16_t slot_y,
                                        uint32_t glyph_w, uint32_t glyph_h,
                                        const uint8_t *pixels, uint32_t pitch)
 {
-    LnvR2dAtlasPool_ *pool = &r->atlases[LNV_R2D_ATLAS_FMT_A8];
+    LnvR2dAtlasPool_ *pool;
     LnvR2dAtlasPage_ *p;
     uint32_t page_sz = r->atlas_page_size;
+    uint32_t bpp = (fmt_idx == LNV_R2D_ATLAS_FMT_A8) ? 1u : 4u;
     uint32_t rw = glyph_w + 2u;
     uint32_t rh = glyph_h + 2u;
+    size_t page_pitch = (size_t)page_sz * (size_t)bpp;
     uint32_t row;
 
+    if (fmt_idx > 1u) return;
+    pool = &r->atlases[fmt_idx];
     if (arr_idx >= pool->array_count || layer_idx >= pool->arrays[arr_idx].layer_count) return;
     p = &pool->arrays[arr_idx].pages[layer_idx];
     if (p->cpu_pixels == NULL) return;
 
     /* Clear 1-px transparent top and bottom border rows. */
-    memset(p->cpu_pixels + (size_t)slot_y * page_sz + slot_x, 0, rw);
-    memset(p->cpu_pixels + (size_t)(slot_y + glyph_h + 1u) * page_sz + slot_x, 0, rw);
+    memset(p->cpu_pixels + (size_t)slot_y * page_pitch + (size_t)slot_x * bpp, 0, (size_t)rw * bpp);
+    memset(p->cpu_pixels + (size_t)(slot_y + glyph_h + 1u) * page_pitch + (size_t)slot_x * bpp, 0, (size_t)rw * bpp);
 
     /* Copy glyph interior rows with 1-px transparent left and right border pixels. */
     for (row = 0u; row < glyph_h; ++row) {
-        uint8_t *dst = p->cpu_pixels + (size_t)(slot_y + 1u + row) * page_sz + slot_x;
-        dst[0] = 0u;
+        uint8_t *dst = p->cpu_pixels + (size_t)(slot_y + 1u + row) * page_pitch + (size_t)slot_x * bpp;
+        memset(dst, 0, bpp);
         if (pixels != NULL && glyph_w > 0u) {
-            memcpy(dst + 1u, pixels + (size_t)row * pitch, glyph_w);
+            memcpy(dst + bpp, pixels + (size_t)row * pitch, (size_t)glyph_w * bpp);
         } else if (glyph_w > 0u) {
-            memset(dst + 1u, 0, glyph_w);
+            memset(dst + bpp, 0, (size_t)glyph_w * bpp);
         }
-        dst[glyph_w + 1u] = 0u;
+        memset(dst + (size_t)(glyph_w + 1u) * bpp, 0, bpp);
     }
 
     if ((uint32_t)slot_x < p->dirty_x0) p->dirty_x0 = (uint32_t)slot_x;
@@ -603,33 +617,37 @@ void lnv_r2d_atlas_write_glyph_pixels_(LnvRender2D *r, uint8_t arr_idx, uint16_t
 
 LnvResult lnv_r2d_atlas_flush_glyph_pages_(LnvRender2D *r, uint64_t *out_upload_bytes)
 {
-    LnvR2dAtlasPool_ *pool = &r->atlases[LNV_R2D_ATLAS_FMT_A8];
     uint32_t page_sz = r->atlas_page_size;
-    uint32_t a, l;
+    uint32_t fi, a, l;
     uint64_t total = 0u;
 
-    for (a = 0u; a < pool->array_count; ++a) {
-        LnvR2dAtlasArray_ *arr = &pool->arrays[a];
-        for (l = 0u; l < arr->layer_count; ++l) {
-            LnvR2dAtlasPage_ *p = &arr->pages[l];
-            if (!p->initialized || !p->is_glyph_page || p->cpu_pixels == NULL) continue;
-            if (p->dirty_x0 < p->dirty_x1 && p->dirty_y0 < p->dirty_y1) {
-                LnvGpuTextureRegion reg;
-                const uint8_t *src = p->cpu_pixels + (size_t)p->dirty_y0 * page_sz + p->dirty_x0;
-                LnvResult res;
-                memset(&reg, 0, sizeof(reg));
-                reg.x = p->dirty_x0;
-                reg.y = p->dirty_y0;
-                reg.width = p->dirty_x1 - p->dirty_x0;
-                reg.height = p->dirty_y1 - p->dirty_y0;
-                reg.layer = l;
-                res = lnv_gpu_texture_update(r->device, arr->tex, &reg, src, page_sz);
-                if (res != LNV_OK) return res;
-                total += (uint64_t)reg.width * (uint64_t)reg.height;
-                p->dirty_x0 = page_sz;
-                p->dirty_y0 = page_sz;
-                p->dirty_x1 = 0u;
-                p->dirty_y1 = 0u;
+    for (fi = 0u; fi < 2u; ++fi) {
+        LnvR2dAtlasPool_ *pool = &r->atlases[fi];
+        uint32_t bpp = (fi == LNV_R2D_ATLAS_FMT_A8) ? 1u : 4u;
+        uint32_t page_pitch = page_sz * bpp;
+        for (a = 0u; a < pool->array_count; ++a) {
+            LnvR2dAtlasArray_ *arr = &pool->arrays[a];
+            for (l = 0u; l < arr->layer_count; ++l) {
+                LnvR2dAtlasPage_ *p = &arr->pages[l];
+                if (!p->initialized || !p->is_glyph_page || p->cpu_pixels == NULL) continue;
+                if (p->dirty_x0 < p->dirty_x1 && p->dirty_y0 < p->dirty_y1) {
+                    LnvGpuTextureRegion reg;
+                    const uint8_t *src = p->cpu_pixels + (size_t)p->dirty_y0 * page_pitch + (size_t)p->dirty_x0 * bpp;
+                    LnvResult res;
+                    memset(&reg, 0, sizeof(reg));
+                    reg.x = p->dirty_x0;
+                    reg.y = p->dirty_y0;
+                    reg.width = p->dirty_x1 - p->dirty_x0;
+                    reg.height = p->dirty_y1 - p->dirty_y0;
+                    reg.layer = l;
+                    res = lnv_gpu_texture_update(r->device, arr->tex, &reg, src, page_pitch);
+                    if (res != LNV_OK) return res;
+                    total += (uint64_t)reg.width * (uint64_t)reg.height * (uint64_t)bpp;
+                    p->dirty_x0 = page_sz;
+                    p->dirty_y0 = page_sz;
+                    p->dirty_x1 = 0u;
+                    p->dirty_y1 = 0u;
+                }
             }
         }
     }
@@ -880,6 +898,7 @@ void lnv_r2d_atlas_destroy_(LnvRender2D *r)
 
     for (fi = 0u; fi < 2u; ++fi) {
         LnvR2dAtlasPool_ *pool = &r->atlases[fi];
+        uint32_t bpp = (fi == LNV_R2D_ATLAS_FMT_A8) ? 1u : 4u;
         for (a = 0u; a < pool->array_count; ++a) {
             LnvR2dAtlasArray_ *arr = &pool->arrays[a];
             if (arr->tex.id != 0u) {
@@ -895,7 +914,7 @@ void lnv_r2d_atlas_destroy_(LnvRender2D *r)
                     }
                     if (arr->pages[l].cpu_pixels != NULL) {
                         lnv_free(r->alloc, arr->pages[l].cpu_pixels,
-                                 (size_t)page_sz * (size_t)page_sz, 16u);
+                                 (size_t)page_sz * (size_t)page_sz * (size_t)bpp, 16u);
                     }
                 }
                 lnv_free(r->alloc, arr->pages, (size_t)arr->layer_count * sizeof(LnvR2dAtlasPage_),
@@ -945,7 +964,7 @@ LnvResult lnv_r2d_atlas_on_recovery_(LnvRender2D *r, uint64_t new_gen)
                 reg.height = page_sz;
                 reg.layer = l;
                 res = lnv_gpu_texture_update(r->device, arr->tex, &reg, zero_page, page_sz * bpp);
-                if (fi == LNV_R2D_ATLAS_FMT_A8 && arr->pages[l].initialized && arr->pages[l].is_glyph_page) {
+                if (arr->pages[l].initialized && arr->pages[l].is_glyph_page) {
                     LnvR2dAtlasPage_ *gp = &arr->pages[l];
                     gp->glyph_gen++;
                     if (gp->glyph_gen == 0u) gp->glyph_gen = 1u;
@@ -963,7 +982,7 @@ LnvResult lnv_r2d_atlas_on_recovery_(LnvRender2D *r, uint64_t new_gen)
                     gp->dirty_x1 = 0u;
                     gp->dirty_y1 = 0u;
                     if (gp->cpu_pixels != NULL) {
-                        memset(gp->cpu_pixels, 0, (size_t)page_sz * (size_t)page_sz);
+                        memset(gp->cpu_pixels, 0, page_bytes);
                     }
                 }
             }

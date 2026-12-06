@@ -11,6 +11,7 @@
 #  include "lunivect/text.h"
 #  include "lunivect/render2d_text.h"
 #  include "test_synth_font.h"
+#  include "test_color_fonts.h"
 #endif
 #include "shaders/generated/r2d_test_custom.h"
 #if defined(LNV_TEST_RENDER2D_INTERNAL)
@@ -3430,15 +3431,565 @@ static void run_glyphs(LnvGpuBackend backend)
     }
     free(ttf);
 }
+
+static uint32_t r2d_count_color_px(const unsigned char *px,
+                                   int min_r, int max_r, int min_g, int max_g, int min_b, int max_b)
+{
+    uint32_t i, n = 0u;
+    for (i = 0u; i < R2D_SZ * R2D_SZ; ++i) {
+        int r = px[i * 4u + 0u];
+        int g = px[i * 4u + 1u];
+        int b = px[i * 4u + 2u];
+        if (r >= min_r && r <= max_r && g >= min_g && g <= max_g && b >= min_b && b <= max_b) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static void run_color_glyphs(LnvGpuBackend backend)
+{
+    R2dFx f;
+    LnvRender2DDesc rdesc;
+    LnvRender2DTarget t;
+    LnvRender2DStats stats;
+    LnvCanvas *c = NULL;
+    LnvTextEngine *eng1 = NULL, *eng2 = NULL;
+    LnvFontCollection *col_v1 = NULL, *col_v0 = NULL, *col_bombs = NULL;
+    LnvFontSource src;
+    LnvFontCollectionDesc fcd;
+    size_t sz_v1 = 0u, sz_v0 = 0u, sz_bombs = 0u;
+    uint8_t *ttf_v1 = NULL, *ttf_v0 = NULL, *ttf_bombs = NULL;
+    LnvColor8 white = lnv_color8(255u, 255u, 255u, 255u);
+    LnvColor8 blue = lnv_color8(30u, 80u, 240u, 255u);
+    LnvColor8 green = lnv_color8(40u, 210u, 60u, 255u);
+    unsigned char px[R2D_SZ * R2D_SZ * 4u];
+
+    ttf_v1 = lnv_build_synth_colrv1_ttf("R2dColrV1", &sz_v1);
+    ttf_v0 = lnv_build_synth_colrv0_ttf("R2dColrV0", &sz_v0);
+    ttf_bombs = lnv_build_synth_colrv1_bombs_ttf("R2dBombs", &sz_bombs);
+    LNV_REQUIRE(ttf_v1 != NULL && ttf_v0 != NULL && ttf_bombs != NULL);
+
+    if (!r2d_fx_init_ex(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM, NULL, true)) {
+        free(ttf_bombs);
+        free(ttf_v0);
+        free(ttf_v1);
+        return;
+    }
+
+    LNV_REQUIRE(lnv_text_engine_create(f.ctx, NULL, &eng1) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(f.ctx, NULL, &eng2) == LNV_OK);
+
+    memset(&src, 0, sizeof(src));
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+
+    src.data = ttf_v1; src.data_size = sz_v1;
+    LNV_REQUIRE(lnv_font_collection_create(eng1, &fcd, &col_v1) == LNV_OK);
+    src.data = ttf_v0; src.data_size = sz_v0;
+    LNV_REQUIRE(lnv_font_collection_create(eng1, &fcd, &col_v0) == LNV_OK);
+    src.data = ttf_bombs; src.data_size = sz_bombs;
+    LNV_REQUIRE(lnv_font_collection_create(eng1, &fcd, &col_bombs) == LNV_OK);
+
+    t = r2d_target(&f, white, 1.0f);
+
+    /* 1. Non-foreground palette glyph ('S') vs USES_FOREGROUND glyph ('F') two-step cache key. */
+    {
+        LnvTextLayout *ly_s_blue = r2d_make_layout(eng1, col_v1, "R2dColrV1", "S", 48.0f, blue, 0u, 0u);
+        LnvTextLayout *ly_s_green = r2d_make_layout(eng1, col_v1, "R2dColrV1", "S", 48.0f, green, 0u, 0u);
+        LnvTextLayout *ly_f_blue = r2d_make_layout(eng1, col_v1, "R2dColrV1", "F", 48.0f, blue, 0u, 0u);
+        LnvTextLayout *ly_f_green = r2d_make_layout(eng1, col_v1, "R2dColrV1", "F", 48.0f, green, 0u, 0u);
+        LnvTextLayout *ly_f_green_half = r2d_make_layout(eng1, col_v1, "R2dColrV1", "F", 48.0f,
+                                                         lnv_color8(40u, 210u, 60u, 128u), 0u, 0u);
+
+        /* 'S' with blue run color: 1 miss, renders palette RED (no RGB tint). */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_text_layout(c, ly_s_blue, lnv_vec2(16.0f, 16.0f));
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        lnv_render2d_stats(f.r2d, &stats);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_misses, 1u);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_hits, 0u);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        LNV_CHECK(r2d_count_color_px(px, 210, 255, 0, 70, 0, 70) > 600u);
+
+        /* 'S' with green run color: must HIT the exact same cache entry (0 misses, 1 hit) and stay RED. */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_text_layout(c, ly_s_green, lnv_vec2(16.0f, 16.0f));
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        lnv_render2d_stats(f.r2d, &stats);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_misses, 0u);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_hits, 1u);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        LNV_CHECK(r2d_count_color_px(px, 210, 255, 0, 70, 0, 70) > 600u);
+
+        /* 'F' (0xFFFF foreground) with blue: 1 miss, renders BLUE. */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_text_layout(c, ly_f_blue, lnv_vec2(16.0f, 16.0f));
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        lnv_render2d_stats(f.r2d, &stats);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_misses, 1u);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        LNV_CHECK(r2d_count_color_px(px, 0, 60, 50, 110, 210, 255) > 600u);
+
+        /* 'F' with green: 1 miss (distinct colored cache entry), renders GREEN. */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_text_layout(c, ly_f_green, lnv_vec2(16.0f, 16.0f));
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        lnv_render2d_stats(f.r2d, &stats);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_misses, 1u);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_hits, 0u);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        LNV_CHECK(r2d_count_color_px(px, 10, 70, 180, 240, 30, 90) > 600u);
+
+        /* Drawing both blue and green 'F' again: 2 hits, 0 misses. */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_text_layout(c, ly_f_blue, lnv_vec2(8.0f, 16.0f));
+        lnv_canvas_draw_text_layout(c, ly_f_green, lnv_vec2(64.0f, 16.0f));
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        lnv_render2d_stats(f.r2d, &stats);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_misses, 0u);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_hits, 2u);
+
+        /* Alpha fade on USES_FOREGROUND 'F' (a=128): hits cached RGB entry and applies alpha ONCE (~50% blend,
+         * not 25% double-alpha!). Over white (255,255,255), (40,210,60) at 50% -> ~(147, 232, 157). */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_text_layout(c, ly_f_green_half, lnv_vec2(16.0f, 16.0f));
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        lnv_render2d_stats(f.r2d, &stats);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_misses, 0u);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_hits, 1u);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        LNV_CHECK(r2d_count_color_px(px, 132, 162, 220, 245, 142, 172) > 600u);
+
+        lnv_text_layout_destroy(ly_f_green_half);
+        lnv_text_layout_destroy(ly_f_green);
+        lnv_text_layout_destroy(ly_f_blue);
+        lnv_text_layout_destroy(ly_s_green);
+        lnv_text_layout_destroy(ly_s_blue);
+    }
+
+    /* 2. Alpha-only modulation (run->color.a and canvas->opacity) without RGB tinting. */
+    {
+        LnvTextLayout *ly_s_half = r2d_make_layout(eng1, col_v1, "R2dColrV1", "S", 48.0f,
+                                                   lnv_color8(0u, 255u, 0u, 128u), 0u, 0u);
+
+        /* Palette red (240,40,40) at alpha=128/255 over white (255,255,255) -> ~(247, 147, 147), NOT green. */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_text_layout(c, ly_s_half, lnv_vec2(16.0f, 16.0f));
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        LNV_CHECK(r2d_count_color_px(px, 238, 255, 134, 162, 134, 162) > 600u);
+
+        /* Additional canvas->opacity = 0.5 -> effective alpha 0.25 -> ~(251, 201, 201). */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_push_opacity(c, 0.5f);
+        lnv_canvas_draw_text_layout(c, ly_s_half, lnv_vec2(16.0f, 16.0f));
+        lnv_canvas_pop(c);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        LNV_CHECK(r2d_count_color_px(px, 242, 255, 188, 214, 188, 214) > 600u);
+
+        lnv_text_layout_destroy(ly_s_half);
+    }
+
+    /* 3. > 96 px color glyph stays bitmap (never outline path) and > 512 px upscales smoothly from 512 px. */
+    {
+        LnvTextLayout *ly_128 = r2d_make_layout(eng1, col_v1, "R2dColrV1", "S", 128.0f, blue, 0u, 0u);
+        LnvTextLayout *ly_640 = r2d_make_layout(eng1, col_v1, "R2dColrV1", "S", 640.0f, blue, 0u, 0u);
+
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_text_layout(c, ly_128, lnv_vec2(0.0f, 0.0f));
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        lnv_render2d_stats(f.r2d, &stats);
+        LNV_CHECK_EQ_INT(stats.glyph_paths, 0u);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_misses, 1u);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        LNV_CHECK(r2d_count_color_px(px, 210, 255, 0, 70, 0, 70) > 2000u);
+
+        /* 640 px (> 512 px): rasterized at 512 px and bilinear-upscaled by 1.25x without LIMIT_EXCEEDED. */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_text_layout(c, ly_640, lnv_vec2(-160.0f, -160.0f));
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        lnv_render2d_stats(f.r2d, &stats);
+        LNV_CHECK_EQ_INT(stats.glyph_paths, 0u);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_misses, 1u);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        LNV_CHECK(r2d_count_color_px(px, 210, 255, 0, 70, 0, 70) > 4000u);
+
+        lnv_text_layout_destroy(ly_640);
+        lnv_text_layout_destroy(ly_128);
+    }
+
+    /* 4. COLRv0, monochrome glyph inside color font ('X'), and CBDT/sbix (when LNV_HAS_IMAGE). */
+    {
+        LnvTextLayout *ly_v0 = r2d_make_layout(eng1, col_v0, "R2dColrV0", "A", 48.0f, green, 0u, 0u);
+        LnvTextLayout *ly_mono = r2d_make_layout(eng1, col_v1, "R2dColrV1", "X", 48.0f, blue, 0u, 0u);
+
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_text_layout(c, ly_v0, lnv_vec2(16.0f, 16.0f));
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        LNV_CHECK(r2d_count_color_px(px, 210, 255, 0, 60, 0, 60) > 400u);
+        LNV_CHECK(r2d_count_color_px(px, 0, 60, 50, 110, 210, 255) > 200u);
+
+        /* Monochrome glyph 'X' inside a color font falls back to A8 and IS tinted blue. */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_text_layout(c, ly_mono, lnv_vec2(16.0f, 16.0f));
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        LNV_CHECK(r2d_count_color_px(px, 0, 60, 50, 110, 210, 255) > 400u);
+
+        lnv_text_layout_destroy(ly_mono);
+        lnv_text_layout_destroy(ly_v0);
+
+#if defined(LNV_HAS_IMAGE)
+        {
+            size_t sz_cbdt = 0u, sz_sbix = 0u;
+            uint8_t *ttf_cbdt = lnv_build_synth_cbdt_ttf("R2dCBDT", &sz_cbdt);
+            uint8_t *ttf_sbix = lnv_build_synth_sbix_ttf("R2dSbix", &sz_sbix);
+            LnvFontCollection *col_cbdt = NULL, *col_sbix = NULL;
+            LnvTextLayout *ly_cbdt, *ly_sbix;
+            LNV_REQUIRE(ttf_cbdt != NULL && ttf_sbix != NULL);
+            src.data = ttf_cbdt; src.data_size = sz_cbdt;
+            LNV_REQUIRE(lnv_font_collection_create(eng1, &fcd, &col_cbdt) == LNV_OK);
+            src.data = ttf_sbix; src.data_size = sz_sbix;
+            LNV_REQUIRE(lnv_font_collection_create(eng1, &fcd, &col_sbix) == LNV_OK);
+
+            ly_cbdt = r2d_make_layout(eng1, col_cbdt, "R2dCBDT", "B", 48.0f, green, 0u, 0u);
+            ly_sbix = r2d_make_layout(eng1, col_sbix, "R2dSbix", "S", 48.0f, green, 0u, 0u);
+
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            lnv_canvas_draw_text_layout(c, ly_cbdt, lnv_vec2(8.0f, 16.0f));
+            lnv_canvas_draw_text_layout(c, ly_sbix, lnv_vec2(64.0f, 16.0f));
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            LNV_REQUIRE(r2d_readback(&f, px));
+            /* Both CBDT and sbix draw 4-quadrant RGBA8 (red, green, blue, semi-gold). */
+            LNV_CHECK(r2d_count_color_px(px, 210, 255, 0, 60, 0, 60) > 200u);
+            LNV_CHECK(r2d_count_color_px(px, 0, 60, 190, 255, 20, 80) > 200u);
+            LNV_CHECK(r2d_count_color_px(px, 0, 60, 50, 110, 210, 255) > 200u);
+
+            lnv_text_layout_destroy(ly_sbix);
+            lnv_text_layout_destroy(ly_cbdt);
+            lnv_font_collection_release(col_sbix);
+            lnv_font_collection_release(col_cbdt);
+            free(ttf_sbix);
+            free(ttf_cbdt);
+        }
+#endif
+    }
+
+    /* 5. Bad-glyph soft failure (RFC-0008 §8): COLRv1 bombs fall back to GRAY & cache; invalid GID
+     *    logs warning ONCE per face, caches blank, keeps canvas LNV_OK, and valid neighbor still renders. */
+    {
+        LnvTextLayout *ly_bombs = r2d_make_layout(eng1, col_bombs, "R2dBombs", "134567", 18.0f, blue, 0u, 0u);
+        LnvGlyphRun run_ref;
+        LnvGlyphRun bad_run;
+        uint32_t bad_gids[3] = {9999u, 9998u, 1u};
+        LnvVec2 bad_pos[3] = {{8.0f, 64.0f}, {32.0f, 64.0f}, {56.0f, 64.0f}};
+
+        /* First frame: '1','3','4','5','6' fail COLRv1 -> fall back to GRAY A8; '7' draws in color. */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_text_layout(c, ly_bombs, lnv_vec2(4.0f, 24.0f));
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        lnv_render2d_stats(f.r2d, &stats);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_misses, 6u);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        /* Neighbor '7' renders green or red color; bombs render blue A8 fallback. */
+        LNV_CHECK(r2d_count_color_px(px, 0, 70, 50, 120, 190, 255) > 200u);
+        LNV_CHECK(r2d_count_color_px(px, 200, 255, 20, 80, 20, 80) +
+                  r2d_count_color_px(px, 20, 80, 170, 230, 50, 110) > 80u);
+
+        /* Second frame: all 6 entries cached under COLOR key -> 0 misses, 6 hits (no repeated retries). */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_text_layout(c, ly_bombs, lnv_vec2(4.0f, 24.0f));
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        lnv_render2d_stats(f.r2d, &stats);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_misses, 0u);
+        LNV_CHECK_EQ_INT(stats.glyph_cache_hits, 6u);
+
+        /* Out-of-range GIDs (9999, 9998 -> INVALID_DATA) + valid GID 1 ('S'): warn ONCE per face, canvas OK. */
+        {
+            LnvTextLayout *ly_v1_ref = r2d_make_layout(eng1, col_v1, "R2dColrV1", "S", 40.0f, blue, 0u, 0u);
+            LNV_REQUIRE(lnv_text_layout_run(ly_v1_ref, 0u, &run_ref));
+            bad_run = run_ref;
+            bad_run.glyph_count = 3u;
+            bad_run.glyphs = bad_gids;
+            bad_run.positions = bad_pos;
+
+            LNV_CHECK_EQ_INT(f.log.warnings, 0);
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            lnv_canvas_draw_glyph_run(c, eng1, &bad_run, lnv_vec2(0.0f, 0.0f));
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            LNV_CHECK_EQ_INT(f.log.warnings, 1); /* once per face, not twice */
+            LNV_REQUIRE(r2d_readback(&f, px));
+            LNV_CHECK(r2d_count_color_px(px, 210, 255, 0, 70, 0, 70) > 400u);
+
+            /* Second draw hits cached blank entries (0 misses, 3 hits) and emits 0 additional warnings. */
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            lnv_canvas_draw_glyph_run(c, eng1, &bad_run, lnv_vec2(0.0f, 0.0f));
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            lnv_render2d_stats(f.r2d, &stats);
+            LNV_CHECK_EQ_INT(stats.glyph_cache_misses, 0u);
+            LNV_CHECK_EQ_INT(stats.glyph_cache_hits, 3u);
+            LNV_CHECK_EQ_INT(f.log.warnings, 1);
+            f.log.warnings = 0;
+
+            /* 6. Cross-engine face mismatch rejected via lnv_canvas_draw_glyph_run (RFC-0008 §7). */
+            {
+                LnvGlyphRun cross_run = run_ref;
+                cross_run.size = 43.0f; /* uncached size so rasterize_glyph checks face ownership */
+                LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+                lnv_canvas_draw_glyph_run(c, eng2, &cross_run, lnv_vec2(0.0f, 0.0f));
+                LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+                LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            }
+
+            lnv_text_layout_destroy(ly_v1_ref);
+        }
+        lnv_text_layout_destroy(ly_bombs);
+    }
+
+    lnv_font_collection_release(col_bombs);
+    lnv_font_collection_release(col_v0);
+    lnv_font_collection_release(col_v1);
+    lnv_text_engine_destroy(eng2);
+    lnv_text_engine_destroy(eng1);
+    r2d_fx_destroy(&f);
+
+    /* 7. RGBA8 glyph page half-quota, LRU eviction, device-loss recovery & bidirectional image reclamation. */
+    {
+        unsigned char *rgba_tile = (unsigned char *)malloc(126u * 126u * 4u);
+        LnvRender2DImageDesc idesc;
+        LnvRender2DImage imgs[12];
+        LnvRender2DImage extra = {0};
+        uint32_t i, batch;
+
+        LNV_REQUIRE(rgba_tile != NULL);
+        memset(rgba_tile, 200, 126u * 126u * 4u);
+        memset(&idesc, 0, sizeof(idesc));
+        idesc.size = (uint32_t)sizeof(idesc);
+        idesc.width = 126u;
+        idesc.height = 126u;
+        idesc.format = LNV_RENDER2D_IMAGE_RGBA8;
+        idesc.pixels = rgba_tile;
+
+        /* 7a. Direction A: 4-layer RGBA8 atlas -> color text floods up to quota (2), LRU evicts cleanly,
+         *     device loss recovers, then user RGBA8 images take 2 free layers + reclaim 1 LRU glyph page
+         *     while preserving >= 1 RGBA8 glyph page for color text. */
+        memset(&rdesc, 0, sizeof(rdesc));
+        rdesc.size = (uint32_t)sizeof(rdesc);
+        rdesc.atlas_page_size = 256u;
+        rdesc.atlas_layers = 4u;
+        rdesc.atlas_max_arrays = 1u;
+        if (r2d_fx_init_ex(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM, &rdesc, true)) {
+            LnvTextLayout *ly_ref;
+            unsigned char ref_px[R2D_SZ * R2D_SZ * 4u];
+            static const char *const flood_strs[6] = {"LMN", "RQP", "WVU", "TGS", "SLM", "NRQ"};
+
+            LNV_REQUIRE(lnv_text_engine_create(f.ctx, NULL, &eng1) == LNV_OK);
+            src.data = ttf_v1; src.data_size = sz_v1;
+            LNV_REQUIRE(lnv_font_collection_create(eng1, &fcd, &col_v1) == LNV_OK);
+            t = r2d_target(&f, white, 1.0f);
+
+            /* Record reference render of USES_FG glyph 'F' in blue. */
+            ly_ref = r2d_make_layout(eng1, col_v1, "R2dColrV1", "F", 84.0f, blue, 0u, 0u);
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            lnv_canvas_draw_text_layout(c, ly_ref, lnv_vec2(16.0f, 16.0f));
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            LNV_REQUIRE(r2d_readback(&f, ref_px));
+
+            /* Flood >20 distinct 84px RGBA8 glyphs across frames (distinct sizes/glyphs) to force LRU eviction. */
+            for (batch = 0u; batch < 6u; ++batch) {
+                float sz = 78.0f + (float)batch * 4.0f;
+                LnvTextLayout *ly_f = r2d_make_layout(eng1, col_v1, "R2dColrV1", flood_strs[batch], sz, blue, 0u, 0u);
+                LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+                lnv_canvas_draw_text_layout(c, ly_f, lnv_vec2(0.0f, 0.0f));
+                LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(f.dev), LNV_OK);
+                lnv_text_layout_destroy(ly_f);
+            }
+            lnv_render2d_stats(f.r2d, &stats);
+            LNV_CHECK_EQ_INT(stats.atlas_layers_used[1], 2u); /* capped at half of 4 */
+
+            /* Redraw 'F': must miss (evicted) and match ref_px identically. */
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            lnv_canvas_draw_text_layout(c, ly_ref, lnv_vec2(16.0f, 16.0f));
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            lnv_render2d_stats(f.r2d, &stats);
+            LNV_CHECK_EQ_INT(stats.glyph_cache_misses, 1u);
+            LNV_CHECK_EQ_INT(stats.atlas_layers_used[1], 2u);
+            LNV_REQUIRE(r2d_readback(&f, px));
+            {
+                uint32_t pi, max_diff = 0u;
+                for (pi = 0u; pi < sizeof(px); ++pi) {
+                    uint32_t d = (uint32_t)abs((int)px[pi] - (int)ref_px[pi]);
+                    if (d > max_diff) max_diff = d;
+                }
+                LNV_CHECK(max_diff <= 1u);
+            }
+
+            /* Device-loss recovery rebuilds RGBA8 glyph pages cleanly. */
+            LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(f.dev), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_device_simulate_loss(f.dev), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_device_recover(f.dev), LNV_OK);
+            for (batch = 0u; batch < 4u; ++batch) {
+                float sz = 78.0f + (float)batch * 4.0f;
+                LnvTextLayout *ly_f = r2d_make_layout(eng1, col_v1, "R2dColrV1", flood_strs[batch], sz, blue, 0u, 0u);
+                LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+                lnv_canvas_draw_text_layout(c, ly_f, lnv_vec2(0.0f, 0.0f));
+                LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(f.dev), LNV_OK);
+                lnv_text_layout_destroy(ly_f);
+            }
+            lnv_render2d_stats(f.r2d, &stats);
+            LNV_CHECK_EQ_INT(stats.atlas_layers_used[1], 2u);
+
+            /* 12 x 126x126 RGBA8 user images (= 3 full layers): 8 take 2 unused layers, 9..12 reclaim 1 LRU
+             * RGBA8 glyph page while keeping 1 RGBA8 glyph page reserved; 13th must fail LIMIT_EXCEEDED. */
+            memset(imgs, 0, sizeof(imgs));
+            for (i = 0u; i < 12u; ++i) {
+                LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &imgs[i]), LNV_OK);
+            }
+            LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &extra), LNV_ERR_LIMIT_EXCEEDED);
+
+            /* Color text still renders via the remaining reserved RGBA8 glyph page and hits on next frame. */
+            {
+                LnvTextLayout *ly_sm = r2d_make_layout(eng1, col_v1, "R2dColrV1", "SF", 24.0f, green, 0u, 0u);
+                LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+                lnv_canvas_draw_text_layout(c, ly_sm, lnv_vec2(8.0f, 16.0f));
+                LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+                lnv_render2d_stats(f.r2d, &stats);
+                LNV_CHECK_EQ_INT(stats.glyph_paths, 0u);
+                LNV_CHECK_EQ_INT(stats.glyph_cache_hits + stats.glyph_cache_misses, 2u);
+
+                LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+                lnv_canvas_draw_text_layout(c, ly_sm, lnv_vec2(8.0f, 16.0f));
+                LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+                lnv_render2d_stats(f.r2d, &stats);
+                LNV_CHECK_EQ_INT(stats.glyph_cache_hits, 2u);
+                lnv_text_layout_destroy(ly_sm);
+            }
+
+            for (i = 0u; i < 12u; ++i) lnv_render2d_image_destroy(f.r2d, imgs[i]);
+            lnv_text_layout_destroy(ly_ref);
+            lnv_font_collection_release(col_v1);
+            lnv_text_engine_destroy(eng1);
+            r2d_fx_destroy(&f);
+        }
+
+        /* 7b. Direction B: 2-layer RGBA8 atlas -> user RGBA8 images fill 1 layer, layer 1 stays reserved
+         *     for RGBA8 glyphs so color text drawn afterwards succeeds cleanly. */
+        memset(&rdesc, 0, sizeof(rdesc));
+        rdesc.size = (uint32_t)sizeof(rdesc);
+        rdesc.atlas_page_size = 256u;
+        rdesc.atlas_layers = 2u;
+        rdesc.atlas_max_arrays = 1u;
+        if (r2d_fx_init_ex(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM, &rdesc, true)) {
+            LnvTextLayout *ly_sm;
+            LNV_REQUIRE(lnv_text_engine_create(f.ctx, NULL, &eng1) == LNV_OK);
+            src.data = ttf_v1; src.data_size = sz_v1;
+            LNV_REQUIRE(lnv_font_collection_create(eng1, &fcd, &col_v1) == LNV_OK);
+            t = r2d_target(&f, white, 1.0f);
+
+            memset(imgs, 0, sizeof(imgs));
+            for (i = 0u; i < 4u; ++i) {
+                LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &imgs[i]), LNV_OK);
+            }
+            LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &idesc, &extra), LNV_ERR_LIMIT_EXCEEDED);
+
+            ly_sm = r2d_make_layout(eng1, col_v1, "R2dColrV1", "SLR", 24.0f, blue, 0u, 0u);
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            lnv_canvas_draw_text_layout(c, ly_sm, lnv_vec2(8.0f, 16.0f));
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            lnv_render2d_stats(f.r2d, &stats);
+            LNV_CHECK_EQ_INT(stats.glyph_cache_misses, 3u);
+
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            lnv_canvas_draw_text_layout(c, ly_sm, lnv_vec2(8.0f, 16.0f));
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            lnv_render2d_stats(f.r2d, &stats);
+            LNV_CHECK_EQ_INT(stats.glyph_cache_hits, 3u);
+            LNV_REQUIRE(r2d_readback(&f, px));
+            LNV_CHECK(r2d_count_color_px(px, 210, 255, 0, 70, 0, 70) > 100u);
+
+            for (i = 0u; i < 4u; ++i) lnv_render2d_image_destroy(f.r2d, imgs[i]);
+            lnv_text_layout_destroy(ly_sm);
+            lnv_font_collection_release(col_v1);
+            lnv_text_engine_destroy(eng1);
+            r2d_fx_destroy(&f);
+        }
+        free(rgba_tile);
+    }
+
+    free(ttf_bombs);
+    free(ttf_v0);
+    free(ttf_v1);
+}
 #endif /* LNV_HAS_TEXT */
 
 /* ---- Suite registration per compiled backend ------------------------------------------------- */
 
 #if defined(LNV_HAS_TEXT)
-#  define R2D_DEFINE_GLYPHS_FN(name, backend_enum) \
-     static void r2d_##name##_glyphs(void) { run_glyphs(backend_enum); }
-#  define R2D_REGISTER_GLYPHS_ENTRY(name) \
-     {"render2d." #name ".glyphs", r2d_##name##_glyphs},
+#  define R2D_DEFINE_GLYPHS_FN(name, backend_enum)                                  \
+     static void r2d_##name##_glyphs(void) { run_glyphs(backend_enum); }            \
+     static void r2d_##name##_color_glyphs(void) { run_color_glyphs(backend_enum); }
+#  define R2D_REGISTER_GLYPHS_ENTRY(name)                                           \
+     {"render2d." #name ".glyphs", r2d_##name##_glyphs},                            \
+     {"render2d." #name ".color_glyphs", r2d_##name##_color_glyphs},
 #else
 #  define R2D_DEFINE_GLYPHS_FN(name, backend_enum)
 #  define R2D_REGISTER_GLYPHS_ENTRY(name)
