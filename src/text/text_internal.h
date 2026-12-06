@@ -24,6 +24,8 @@ LNV_EXTERN_C_BEGIN
 #define LNV_TEXT_DEFAULT_SHAPING_CACHE_BYTES (4u << 20)
 #define LNV_TEXT_DEFAULT_FALLBACK_CACHE_ENTRIES 4096u
 #define LNV_TEXT_FACE_BLOCK_CAP 32u
+#define LNV_TEXT_SCRATCH_POOL_CAP 16u
+#define LNV_TEXT_SHAPE_CACHE_MAX_INPUT_BYTES 256u
 
 typedef struct LnvTextPlat_ LnvTextPlat_;
 
@@ -132,8 +134,85 @@ struct LnvTextEngine {
     uint32_t retired_ft_count;
     uint32_t retired_ft_cap;
 
+    /* Per-thread reusable HarfBuzz + SheenBidi scratch pool (lock-protected pop/push,
+     * freed cleanly in lnv_text_engine_destroy so LeakSanitizer never sees TLS leaks). */
+    LnvMutex scratch_lock;
+    hb_buffer_t *scratch_hb[LNV_TEXT_SCRATCH_POOL_CAP];
+    void *scratch_script[LNV_TEXT_SCRATCH_POOL_CAP];
+    uint32_t scratch_count;
+
+    /* Shared LRU shaping cache (Text §8, default 4 MiB, stores upem-unit HarfBuzz outputs). */
+    LnvMutex shape_lock;
+    struct LnvTextShapeEntry_ *shape_head; /* MRU */
+    struct LnvTextShapeEntry_ *shape_tail; /* LRU */
+    struct LnvTextShapeEntry_ **shape_buckets;
+    uint32_t shape_bucket_cap;
+    size_t shape_bytes_used;
+    size_t shape_bytes_limit;
+
     LnvTextPlat_ *plat;
     LnvFontCollection *system_fonts;
+};
+
+/* Cached glyph output in font design units (upem), independent of font size. */
+typedef struct LnvTextShapedGlyph_ {
+    uint32_t glyph_id;
+    int32_t x_advance;
+    int32_t y_advance;
+    int32_t x_offset;
+    int32_t y_offset;
+    uint32_t cluster_delta; /* byte offset relative to shaped run start */
+} LnvTextShapedGlyph_;
+
+typedef struct LnvTextShapeEntry_ {
+    uint64_t hash;
+    uint32_t face_id;
+    uint32_t hb_script;
+    uint32_t hb_dir;
+    uint64_t lang_hash;
+    uint64_t feat_hash;
+    uint32_t text_len;
+    uint32_t glyph_count;
+    size_t mem_bytes;
+    uint8_t *text_bytes;
+    LnvTextShapedGlyph_ *glyphs;
+    struct LnvTextShapeEntry_ *bucket_next;
+    struct LnvTextShapeEntry_ *lru_prev;
+    struct LnvTextShapeEntry_ *lru_next;
+} LnvTextShapeEntry_;
+
+/* Internal positioned run (extends LnvGlyphRun with byte clusters & horizontal extents for PR 3). */
+typedef struct LnvTextRunInternal_ {
+    LnvGlyphRun pub;
+    uint32_t glyph_offset; /* offset into layout->glyphs / positions / glyph_clusters */
+    float x_min;           /* visual left edge in DIP */
+    float x_max;           /* visual right edge in DIP */
+    bool is_ellipsis;
+} LnvTextRunInternal_;
+
+struct LnvTextLayout {
+    const LnvAllocator *alloc;
+    LnvFontCollection *fonts; /* retained */
+    char *text;               /* copied original UTF-8 bytes (NUL-terminated) */
+    size_t text_len;
+    LnvTextMetrics metrics;
+    float max_width;
+    LnvTextAlign align;
+
+    LnvTextLine *lines;
+    uint32_t line_count;
+
+    LnvTextRunInternal_ *runs;
+    uint32_t run_count;
+
+    uint32_t *glyphs;         /* flat pool of glyph ids */
+    LnvVec2 *positions;       /* flat pool of baseline origins (DIP) */
+    size_t *glyph_clusters;   /* flat pool of UTF-8 byte offsets per glyph (for PR 3 hit-test/caret) */
+    float *glyph_advances;    /* flat pool of glyph x advances in DIP (for PR 3 caret/ligatures) */
+    uint32_t total_glyphs;
+
+    LnvTextDecorationRect *decorations;
+    uint32_t decoration_count;
 };
 
 /* ---- Common allocator & error helpers -------------------------------------------------------- */
@@ -196,6 +275,17 @@ bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *all
  * Returns true if the platform provided breaks (out_breaks[i] = 1 allows break after codepoints[i]). */
 bool lnv_text_plat_sa_line_breaks_(LnvTextPlat_ *plat, const uint32_t *codepoints, uint32_t cp_count,
                                    const char *lang, uint8_t *out_breaks);
+
+/* ---- Engine scratch pool & shaping cache (text_engine.c) ------------------------------------- */
+void lnv_text_scratch_acquire_(LnvTextEngine *engine, hb_buffer_t **out_hb, void **out_script_loc);
+void lnv_text_scratch_release_(LnvTextEngine *engine, hb_buffer_t *hb, void *script_loc);
+void lnv_text_shape_cache_destroy_(LnvTextEngine *engine);
+
+/* ---- UAX #14 line-break helper (layout.c; also exercised by Unicode conformance tests) ------- */
+/* Compute UAX #14 break classes (libunibreak LINEBREAK_* values) for UTF-32 codepoints using
+ * `lang` and `mode` (NORMAL or STRICT). Does not call platform SA breaker. */
+void lnv_text_compute_uax14_breaks_(const uint32_t *cps, size_t cp_count, const char *lang,
+                                    LnvTextLineBreak mode, char *out_breaks);
 
 LNV_EXTERN_C_END
 

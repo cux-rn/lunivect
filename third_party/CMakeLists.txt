@@ -144,8 +144,7 @@ if(LNV_ENABLE_TEXT)
         HB_NO_LAYOUT_FEATURE_PARAMS
         HB_NO_LAYOUT_COLLECT_GLYPHS
         HB_NO_LAYOUT_RARELY_USED
-        HB_NO_OT_FETCH
-        HB_NO_BITMAP)
+        HB_NO_OT_FETCH)
     if(NOT APPLE)
         target_compile_definitions(lnv_harfbuzz PRIVATE HB_NO_AAT)
     endif()
@@ -161,11 +160,13 @@ if(LNV_ENABLE_TEXT)
     lnv_apply_third_party_defaults(lnv_harfbuzz)
 
     # SheenBidi: its single-file build Source/SheenBidi.c (SB_CONFIG_UNITY).
+    # Disable SheenBidi's global lock-free scratch stack (SBAllocator.c DetachBuffer/RecycleBuffer),
+    # which has a non-atomic `buffer->next` data race under concurrent layout (caught by TSan).
     add_library(lnv_sheenbidi STATIC sheenbidi/Source/SheenBidi.c)
     target_include_directories(lnv_sheenbidi SYSTEM
         PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/sheenbidi/Headers>
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/sheenbidi/Source)
-    target_compile_definitions(lnv_sheenbidi PRIVATE SB_CONFIG_UNITY)
+    target_compile_definitions(lnv_sheenbidi PRIVATE SB_CONFIG_UNITY SB_CONFIG_DISABLE_SCRATCH_MEMORY)
     lnv_apply_third_party_defaults(lnv_sheenbidi)
 
     # libunibreak: the sources of upstream's library target (src/Makefile.am, libunibreak_la_SOURCES);
