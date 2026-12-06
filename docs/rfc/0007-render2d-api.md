@@ -432,11 +432,19 @@ typedef struct LnvRender2DStats {   /* the last lnv_render2d_end */
     uint32_t gradients;
     uint64_t upload_bytes;           /* atlas + ramps + instances */
     uint32_t atlas_layers_used[2];   /* [0] A8, [1] RGBA8 */
+    uint32_t glyph_cache_hits;       /* glyph draws found in the atlas (T2-R2D-03) */
+    uint32_t glyph_cache_misses;     /* glyphs rasterized and uploaded in this frame */
+    uint32_t glyph_paths;            /* glyph draws above 96 physical px, filled as paths */
 } LnvRender2DStats;
 LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *out_stats);
 ```
 
-字形的命中和未命中计数随 R2D-03 加入。统计结果给 Inspect 面板和基准报告用（02 §7 第 4 条）。
+最后三个字形字段随 R2D-03 加入（2026-12-07 修订）：
+- 按每次画字形计数，同一帧里同一个字形画两次就算两次；
+- `glyph_cache_misses` 包括被 LRU 淘汰后又重新光栅化的字形；
+- 走路径的字形只算进 `glyph_paths`，不算命中或未命中。
+
+统计结果给 Inspect 面板和基准报告用（02 §7 第 4 条）。
 
 ### 十、零分配与上限
 
@@ -498,3 +506,7 @@ LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *o
 - **图片的 mip 和高质量缩小**：Phase 3。
 - **内阴影、虚线、椭圆角**：等有控件需要时再加修订。
 - **大图集的显存默认值**：T2-BENCH-02 测过 B-MEM 之后再调。
+
+## 修订
+
+- 2026-12-07：`LnvRender2DStats` 末尾加入三个字形统计字段（`glyph_cache_hits`、`glyph_cache_misses`、`glyph_paths`），在 T2-R2D-03 实现。起因是 Neon 在 R2D-03 开工前的提问。

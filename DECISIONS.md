@@ -10,7 +10,7 @@
 | [0002](docs/adr/0002-c17-core-c-abi.md) | C17 自有代码 + C ABI | Accepted | —（最低 MSVC 19.44，2026-12-04 补记） |
 | [0003](docs/adr/0003-own-rhi-backends.md) | 自研 RHI；D3D11 + Vulkan 首批 | Accepted（2026-12-04） | D3D12 对比在 Phase 6 前 |
 | [0004](docs/adr/0004-platform-sdl3-then-native.md) | 平台层：SDL3 起步，按需原生 | Proposed（SDL3 部分已实现） | PoC-3 的输入法、标题栏、时间戳（交接） |
-| [0005](docs/adr/0005-text-stack.md) | 文本栈 | Proposed | PoC-T1、PoC-T2、PoC-5 |
+| [0005](docs/adr/0005-text-stack.md) | 文本栈 | Accepted（2026-12-04；彩色字形 2026-12-07） | PoC-5（体积） |
 | [0006](docs/adr/0006-layout-language.md) | Layout 语言与 `.lnvl` 扩展名 | 扩展名 Accepted；语法 Proposed | PoC-L（语法） |
 | [0007](docs/adr/0007-context-no-globals.md) | 显式 Context、无全局状态 | Accepted | — |
 | [0008](docs/adr/0008-media-backends.md) | 媒体后端 | Proposed | PoC-9、法律审查 |
@@ -168,3 +168,15 @@
   - **句柄类型标签段**：Animation 使用 `0x70–0x7F`（`LNV_HANDLE_TAG_ANIM = 0x71u`），已登记到 `docs/architecture/07-memory-and-lifetime.md §1`。
   - **弹簧参数规则**：`LNV_ANIM_SPRING` 接受 `speed` 缩放经过时间，忽略 `duration_ns` 与 `easing`；同时提供关键帧返回 `LNV_ERR_INVALID_ARGUMENT`。
   - **按时钟活跃查询与多窗口模型**：`lnv_anim_driver_is_active(driver, clock)` 按 `LnvAnimClock` 区分且 `DELAYED` 不算活跃（避免暂停媒体时因 `CONTENT` 槽上的动画导致宿主按刷新率空转，满足 B-IDLE 零唤醒）；每个窗口独立持有一个 `LnvAnimDriver`；`lnv_anim_state` 对无效/过期句柄返回 `LNV_ANIM_STATE_INVALID`；`lnv_anim_seek` 同步触发 `on_update`。
+- 2026-12-07 · Claude（架构）：**彩色字形方案与 T2-R2D-03 的两项公共接口**（依据 PoC-T2，PR #65；Neon 在 HANDOFF 里的提问）。
+  - **ADR-0005 决策 4 确定**：
+    - 彩色字形由 Text 自己光栅化：COLRv1/COLRv0 用 FreeType 的绘制树接口和 `src/text/` 里的 CPU 合成器；CBDT/sbix 用 HarfBuzz 取 PNG 字节，交给 Image 解码。
+    - 不用 DirectWrite/Direct2D：Windows 10 不支持 COLRv1，常用字号下慢 6–18 倍，也不能跨平台。
+    - HarfBuzz 定义 `HB_NO_PAINT`，保留 COLOR 与 BITMAP。
+    - Text 可选依赖 Image（补充决策 14）。彩色字形的接口在 T2-TEXT-02 前由 Claude 修订 RFC-0008。
+  - **Render2D 找到引擎**：`text.h` 增加 `lnv_text_layout_engine` 和 `lnv_text_engine_context`，不给 `lnv_canvas_draw_text_layout` 加引擎参数，因为排版结果本来就知道自己的引擎。
+  - **字体面 ID 在 Context 内唯一**：
+    - 编号来自 Core 新增的 `lnv_context_next_id`，所以多个引擎可以共用一个字形缓存。
+    - 没有采用 Neon 建议的进程级原子计数，因为那是可变的全局状态，违反 ADR-0007 决策 1。
+    - 引擎与 Render2D 属于不同 Context 时，画字函数记录 `LNV_ERR_INVALID_ARGUMENT`。
+  - **字形统计字段**：`LnvRender2DStats` 末尾加 `glyph_cache_hits`、`glyph_cache_misses`、`glyph_paths`（RFC-0007 §九）。
