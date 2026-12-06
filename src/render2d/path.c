@@ -21,8 +21,9 @@
 /* ---- Internal geometry types ----------------------------------------------------------------- */
 
 typedef struct R2dPt_ {
-    double px, py; /* physical pixel coordinates */
-    double dx, dy; /* DIP coordinates (for gradient paint evaluation) */
+    double px, py;       /* physical pixel coordinates (geometric) */
+    double dx, dy;       /* DIP coordinates (for gradient paint evaluation) */
+    double in_px, in_py; /* 0.5-px inset physical coordinates (for centered AA fill interior) */
 } R2dPt_;
 
 typedef struct R2dSubpath_ {
@@ -71,6 +72,9 @@ typedef struct R2dEarNode_ {
     R2dPt_ pt;
     struct R2dEarNode_ *prev;
     struct R2dEarNode_ *next;
+    int32_t z;
+    struct R2dEarNode_ *prev_z;
+    struct R2dEarNode_ *next_z;
 } R2dEarNode_;
 
 /* ---- Arena growable buffer helpers ----------------------------------------------------------- */
@@ -209,6 +213,8 @@ static bool r2d_xform_pt(const LnvMat3 *mp, LnvVec2 dip, R2dPt_ *out)
     out->py = py;
     out->dx = dx;
     out->dy = dy;
+    out->in_px = px;
+    out->in_py = py;
     return true;
 }
 
@@ -243,6 +249,8 @@ static bool r2d_flatten_quad(R2dPtBuf_ *pb, uint32_t sp_first, R2dPt_ p0, R2dPt_
         q.py = b0 * p0.py + b1 * p1.py + b2 * p2.py;
         q.dx = b0 * p0.dx + b1 * p1.dx + b2 * p2.dx;
         q.dy = b0 * p0.dy + b1 * p1.dy + b2 * p2.dy;
+        q.in_px = q.px;
+        q.in_py = q.py;
         if (!r2d_push_subpath_pt(pb, sp_first, q)) return false;
     }
     return true;
@@ -270,6 +278,8 @@ static bool r2d_flatten_cubic(R2dPtBuf_ *pb, uint32_t sp_first, R2dPt_ p0, R2dPt
         q.py = b0 * p0.py + b1 * p1.py + b2 * p2.py + b3 * p3.py;
         q.dx = b0 * p0.dx + b1 * p1.dx + b2 * p2.dx + b3 * p3.dx;
         q.dy = b0 * p0.dy + b1 * p1.dy + b2 * p2.dy + b3 * p3.dy;
+        q.in_px = q.px;
+        q.in_py = q.py;
         if (!r2d_push_subpath_pt(pb, sp_first, q)) return false;
     }
     return true;
@@ -302,7 +312,7 @@ static LnvResult r2d_flatten_path(LnvArena *arena, const LnvPathData *path, cons
                 sp.closed = false;
                 if (!r2d_subbuf_push(sb, sp)) return LNV_ERR_LIMIT_EXCEEDED;
             }
-            if (!r2d_xform_pt(mp, path->points[pi++], &p)) return LNV_OK; /* out-of-range coord: safe skip */
+            if (!r2d_xform_pt(mp, path->points[pi++], &p)) return LNV_ERR_LIMIT_EXCEEDED;
             cur_first = pb->count;
             if (!r2d_ptbuf_push(pb, p)) return LNV_ERR_LIMIT_EXCEEDED;
             cur_pt = p;
@@ -310,10 +320,10 @@ static LnvResult r2d_flatten_path(LnvArena *arena, const LnvPathData *path, cons
             in_sub = true;
         } else if (v == LNV_PATH_LINE_TO) {
             R2dPt_ p;
-            if (!r2d_xform_pt(mp, path->points[pi++], &p)) return LNV_OK;
+            if (!r2d_xform_pt(mp, path->points[pi++], &p)) return LNV_ERR_LIMIT_EXCEEDED;
             if (!in_sub) {
                 R2dPt_ orig;
-                if (!r2d_xform_pt(mp, lnv_vec2(0.0f, 0.0f), &orig)) return LNV_OK;
+                if (!r2d_xform_pt(mp, lnv_vec2(0.0f, 0.0f), &orig)) return LNV_ERR_LIMIT_EXCEEDED;
                 cur_first = pb->count;
                 if (!r2d_ptbuf_push(pb, orig)) return LNV_ERR_LIMIT_EXCEEDED;
                 cur_pt = orig;
@@ -326,12 +336,12 @@ static LnvResult r2d_flatten_path(LnvArena *arena, const LnvPathData *path, cons
             R2dPt_ c1, p2;
             if (!r2d_xform_pt(mp, path->points[pi], &c1) ||
                 !r2d_xform_pt(mp, path->points[pi + 1u], &p2)) {
-                return LNV_OK;
+                return LNV_ERR_LIMIT_EXCEEDED;
             }
             pi += 2u;
             if (!in_sub) {
                 R2dPt_ orig;
-                if (!r2d_xform_pt(mp, lnv_vec2(0.0f, 0.0f), &orig)) return LNV_OK;
+                if (!r2d_xform_pt(mp, lnv_vec2(0.0f, 0.0f), &orig)) return LNV_ERR_LIMIT_EXCEEDED;
                 cur_first = pb->count;
                 if (!r2d_ptbuf_push(pb, orig)) return LNV_ERR_LIMIT_EXCEEDED;
                 cur_pt = orig;
@@ -345,12 +355,12 @@ static LnvResult r2d_flatten_path(LnvArena *arena, const LnvPathData *path, cons
             if (!r2d_xform_pt(mp, path->points[pi], &c1) ||
                 !r2d_xform_pt(mp, path->points[pi + 1u], &c2) ||
                 !r2d_xform_pt(mp, path->points[pi + 2u], &p3)) {
-                return LNV_OK;
+                return LNV_ERR_LIMIT_EXCEEDED;
             }
             pi += 3u;
             if (!in_sub) {
                 R2dPt_ orig;
-                if (!r2d_xform_pt(mp, lnv_vec2(0.0f, 0.0f), &orig)) return LNV_OK;
+                if (!r2d_xform_pt(mp, lnv_vec2(0.0f, 0.0f), &orig)) return LNV_ERR_LIMIT_EXCEEDED;
                 cur_first = pb->count;
                 if (!r2d_ptbuf_push(pb, orig)) return LNV_ERR_LIMIT_EXCEEDED;
                 cur_pt = orig;
@@ -449,6 +459,9 @@ static R2dEarNode_ *r2d_ring_from_pts(LnvArena *arena, const R2dPt_ *pts, uint32
         nodes[i].pt = pts[i];
         nodes[i].prev = &nodes[(i == 0u) ? (n - 1u) : (i - 1u)];
         nodes[i].next = &nodes[(i + 1u == n) ? 0u : (i + 1u)];
+        nodes[i].z = 0;
+        nodes[i].prev_z = NULL;
+        nodes[i].next_z = NULL;
     }
     return &nodes[0];
 }
@@ -573,7 +586,13 @@ static bool r2d_splice_hole(LnvArena *arena, R2dEarNode_ *bridge_v, R2dEarNode_ 
     if (v_dup == NULL || m_dup == NULL) return false;
 
     v_dup->pt = bridge_v->pt;
+    v_dup->z = 0;
+    v_dup->prev_z = NULL;
+    v_dup->next_z = NULL;
     m_dup->pt = hole_m->pt;
+    m_dup->z = 0;
+    m_dup->prev_z = NULL;
+    m_dup->next_z = NULL;
 
     v_next = bridge_v->next;
     m_prev = hole_m->prev;
@@ -593,7 +612,112 @@ static bool r2d_splice_hole(LnvArena *arena, R2dEarNode_ *bridge_v, R2dEarNode_ 
     return true;
 }
 
-/* ---- Stage 3: Robust Earcut-style ear-clipping triangulation --------------------------------- */
+/* ---- Stage 3: Robust Earcut-style ear-clipping triangulation with Morton z-order index ------- */
+
+static int32_t r2d_z_order(double x, double y, double min_x, double min_y, double inv_size)
+{
+    double fx = (x - min_x) * inv_size;
+    double fy = (y - min_y) * inv_size;
+    uint32_t ix, iy;
+    if (fx <= 0.0) ix = 0u;
+    else if (fx >= 32767.0) ix = 32767u;
+    else ix = (uint32_t)fx;
+    if (fy <= 0.0) iy = 0u;
+    else if (fy >= 32767.0) iy = 32767u;
+    else iy = (uint32_t)fy;
+
+    ix = (ix | (ix << 8)) & 0x00FF00FFu;
+    ix = (ix | (ix << 4)) & 0x0F0F0F0Fu;
+    ix = (ix | (ix << 2)) & 0x33333333u;
+    ix = (ix | (ix << 1)) & 0x55555555u;
+
+    iy = (iy | (iy << 8)) & 0x00FF00FFu;
+    iy = (iy | (iy << 4)) & 0x0F0F0F0Fu;
+    iy = (iy | (iy << 2)) & 0x33333333u;
+    iy = (iy | (iy << 1)) & 0x55555555u;
+
+    return (int32_t)(ix | (iy << 1));
+}
+
+/* Simon Tatham's iterative O(n log n) bottom-up merge sort on the z-order doubly-linked list. */
+static R2dEarNode_ *r2d_sort_linked_z(R2dEarNode_ *list)
+{
+    uint32_t in_size = 1u;
+    uint32_t num_merges;
+    do {
+        R2dEarNode_ *p = list;
+        R2dEarNode_ *tail = NULL;
+        list = NULL;
+        num_merges = 0u;
+
+        while (p != NULL) {
+            R2dEarNode_ *q = p;
+            uint32_t p_size = 0u;
+            uint32_t q_size = in_size;
+            uint32_t i;
+            num_merges++;
+
+            for (i = 0u; i < in_size; ++i) {
+                p_size++;
+                q = q->next_z;
+                if (q == NULL) break;
+            }
+
+            while (p_size > 0u || (q_size > 0u && q != NULL)) {
+                R2dEarNode_ *e;
+                if (p_size == 0u) {
+                    e = q;
+                    q = q->next_z;
+                    q_size--;
+                } else if (q_size == 0u || q == NULL) {
+                    e = p;
+                    p = p->next_z;
+                    p_size--;
+                } else if (p->z <= q->z) {
+                    e = p;
+                    p = p->next_z;
+                    p_size--;
+                } else {
+                    e = q;
+                    q = q->next_z;
+                    q_size--;
+                }
+                if (tail != NULL) tail->next_z = e;
+                else list = e;
+                e->prev_z = tail;
+                tail = e;
+            }
+            p = q;
+        }
+        if (tail != NULL) tail->next_z = NULL;
+        in_size *= 2u;
+    } while (num_merges > 1u);
+
+    return list;
+}
+
+static void r2d_index_curve(R2dEarNode_ *start, double min_x, double min_y, double inv_size)
+{
+    R2dEarNode_ *p = start;
+    do {
+        p->z = r2d_z_order(p->pt.px, p->pt.py, min_x, min_y, inv_size);
+        p->prev_z = p->prev;
+        p->next_z = p->next;
+        p = p->next;
+    } while (p != start);
+
+    p->prev_z->next_z = NULL;
+    p->prev_z = NULL;
+    (void)r2d_sort_linked_z(p);
+}
+
+static void r2d_remove_node(R2dEarNode_ *p)
+{
+    p->next->prev = p->prev;
+    p->prev->next = p->next;
+    if (p->prev_z != NULL) p->prev_z->next_z = p->next_z;
+    if (p->next_z != NULL) p->next_z->prev_z = p->prev_z;
+}
 
 static R2dEarNode_ *r2d_filter_ring(R2dEarNode_ *start, uint32_t *io_count)
 {
@@ -607,8 +731,7 @@ static R2dEarNode_ *r2d_filter_ring(R2dEarNode_ *start, uint32_t *io_count)
         if (*io_count < 3u) break;
         if (r2d_pts_equal(p->pt, p->next->pt, 1e-12)) {
             R2dEarNode_ *rem = p->next;
-            rem->prev->next = rem->next;
-            rem->next->prev = rem->prev;
+            r2d_remove_node(rem);
             if (rem == start) start = p;
             end = p;
             (*io_count)--;
@@ -657,11 +780,95 @@ static bool r2d_is_ear(const R2dEarNode_ *ear)
     return true;
 }
 
-static bool r2d_emit_interior_tri(R2dTriBuf_ *tb, R2dPt_ a, R2dPt_ b, R2dPt_ c)
+static bool r2d_is_ear_hashed(const R2dEarNode_ *ear, double min_x, double min_y, double inv_size)
 {
-    LnvR2dTessVert_ va = r2d_make_vert(a.px, a.py, a.dx, a.dy, 1.0f);
-    LnvR2dTessVert_ vb = r2d_make_vert(b.px, b.py, b.dx, b.dy, 1.0f);
-    LnvR2dTessVert_ vc = r2d_make_vert(c.px, c.py, c.dx, c.dy, 1.0f);
+    const R2dEarNode_ *a = ear->prev;
+    const R2dEarNode_ *b = ear;
+    const R2dEarNode_ *c = ear->next;
+    double area = r2d_cross2(a->pt.px, a->pt.py, b->pt.px, b->pt.py, c->pt.px, c->pt.py);
+    double tmin_x, tmax_x, tmin_y, tmax_y;
+    int32_t min_z, max_z;
+    const R2dEarNode_ *p;
+    const R2dEarNode_ *n;
+
+    if (area <= 1e-12) return false; /* reflex or collinear */
+
+    tmin_x = a->pt.px < b->pt.px ? a->pt.px : b->pt.px;
+    if (c->pt.px < tmin_x) tmin_x = c->pt.px;
+    tmax_x = a->pt.px > b->pt.px ? a->pt.px : b->pt.px;
+    if (c->pt.px > tmax_x) tmax_x = c->pt.px;
+    tmin_y = a->pt.py < b->pt.py ? a->pt.py : b->pt.py;
+    if (c->pt.py < tmin_y) tmin_y = c->pt.py;
+    tmax_y = a->pt.py > b->pt.py ? a->pt.py : b->pt.py;
+    if (c->pt.py > tmax_y) tmax_y = c->pt.py;
+
+    min_z = r2d_z_order(tmin_x, tmin_y, min_x, min_y, inv_size);
+    max_z = r2d_z_order(tmax_x, tmax_y, min_x, min_y, inv_size);
+
+    p = ear->prev_z;
+    n = ear->next_z;
+
+    /* Bidirectional lockstep scan within [min_z, max_z] finds nearby blockers immediately. */
+    while (p != NULL && p->z >= min_z && n != NULL && n->z <= max_z) {
+        if (p != a && p != c &&
+            p->pt.px >= tmin_x && p->pt.px <= tmax_x && p->pt.py >= tmin_y && p->pt.py <= tmax_y &&
+            r2d_point_in_tri(a->pt, b->pt, c->pt, p->pt) &&
+            !r2d_pts_equal(p->pt, a->pt, 1e-12) &&
+            !r2d_pts_equal(p->pt, b->pt, 1e-12) &&
+            !r2d_pts_equal(p->pt, c->pt, 1e-12)) {
+            return false;
+        }
+        p = p->prev_z;
+
+        if (n != a && n != c &&
+            n->pt.px >= tmin_x && n->pt.px <= tmax_x && n->pt.py >= tmin_y && n->pt.py <= tmax_y &&
+            r2d_point_in_tri(a->pt, b->pt, c->pt, n->pt) &&
+            !r2d_pts_equal(n->pt, a->pt, 1e-12) &&
+            !r2d_pts_equal(n->pt, b->pt, 1e-12) &&
+            !r2d_pts_equal(n->pt, c->pt, 1e-12)) {
+            return false;
+        }
+        n = n->next_z;
+    }
+
+    while (p != NULL && p->z >= min_z) {
+        if (p != a && p != c &&
+            p->pt.px >= tmin_x && p->pt.px <= tmax_x && p->pt.py >= tmin_y && p->pt.py <= tmax_y &&
+            r2d_point_in_tri(a->pt, b->pt, c->pt, p->pt) &&
+            !r2d_pts_equal(p->pt, a->pt, 1e-12) &&
+            !r2d_pts_equal(p->pt, b->pt, 1e-12) &&
+            !r2d_pts_equal(p->pt, c->pt, 1e-12)) {
+            return false;
+        }
+        p = p->prev_z;
+    }
+
+    while (n != NULL && n->z <= max_z) {
+        if (n != a && n != c &&
+            n->pt.px >= tmin_x && n->pt.px <= tmax_x && n->pt.py >= tmin_y && n->pt.py <= tmax_y &&
+            r2d_point_in_tri(a->pt, b->pt, c->pt, n->pt) &&
+            !r2d_pts_equal(n->pt, a->pt, 1e-12) &&
+            !r2d_pts_equal(n->pt, b->pt, 1e-12) &&
+            !r2d_pts_equal(n->pt, c->pt, 1e-12)) {
+            return false;
+        }
+        n = n->next_z;
+    }
+
+    return true;
+}
+
+static bool r2d_emit_interior_tri(R2dTriBuf_ *tb, R2dPt_ a, R2dPt_ b, R2dPt_ c, bool use_inset)
+{
+    double ax = use_inset ? a.in_px : a.px;
+    double ay = use_inset ? a.in_py : a.py;
+    double bx = use_inset ? b.in_px : b.px;
+    double by = use_inset ? b.in_py : b.py;
+    double cx = use_inset ? c.in_px : c.px;
+    double cy = use_inset ? c.in_py : c.py;
+    LnvR2dTessVert_ va = r2d_make_vert(ax, ay, a.dx, a.dy, 1.0f);
+    LnvR2dTessVert_ vb = r2d_make_vert(bx, by, b.dx, b.dy, 1.0f);
+    LnvR2dTessVert_ vc = r2d_make_vert(cx, cy, c.dx, c.dy, 1.0f);
     double area;
     if (!isfinite(va.px) || !isfinite(va.py) || !isfinite(vb.px) || !isfinite(vb.py) ||
         !isfinite(vc.px) || !isfinite(vc.py)) {
@@ -670,6 +877,14 @@ static bool r2d_emit_interior_tri(R2dTriBuf_ *tb, R2dPt_ a, R2dPt_ b, R2dPt_ c)
     area = ((double)vb.px - (double)va.px) * ((double)vc.py - (double)va.py) -
            ((double)vb.py - (double)va.py) * ((double)vc.px - (double)va.px);
     if (!isfinite(area) || fabs(area) <= 1e-12) return true;
+    if (use_inset) {
+        double geom_area = r2d_cross2(a.px, a.py, b.px, b.py, c.px, c.py);
+        /* If 0.5-px AA inward shift inverted a sub-pixel sliver relative to its geometric winding,
+         * skip the inverted interior triangle; the centered AA fringe still covers the sliver. */
+        if (geom_area > 1e-12 && area < 0.0) {
+            return true;
+        }
+    }
     /* Always emit with positive y-down orientation after double -> float vertex quantization
      * so no interior triangle is ever flipped even on nearly-collinear vertices. */
     if (area < 0.0) {
@@ -680,14 +895,39 @@ static bool r2d_emit_interior_tri(R2dTriBuf_ *tb, R2dPt_ a, R2dPt_ b, R2dPt_ c)
     return r2d_tribuf_emit(tb, va, vb, vc);
 }
 
-static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count)
+static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count, bool use_inset)
 {
     R2dEarNode_ *stop;
     uint32_t pass = 0u;
+    double min_x = 0.0, min_y = 0.0, inv_size = 0.0;
+    bool hashed = false;
 
     if (ear == NULL || count < 3u) return true;
     ear = r2d_filter_ring(ear, &count);
     if (count < 3u) return true;
+
+    if (count > 80u) {
+        double max_x = ear->pt.px, max_y = ear->pt.py;
+        double dx, dy, sz;
+        R2dEarNode_ *p = ear->next;
+        min_x = ear->pt.px;
+        min_y = ear->pt.py;
+        while (p != ear) {
+            if (p->pt.px < min_x) min_x = p->pt.px;
+            if (p->pt.px > max_x) max_x = p->pt.px;
+            if (p->pt.py < min_y) min_y = p->pt.py;
+            if (p->pt.py > max_y) max_y = p->pt.py;
+            p = p->next;
+        }
+        dx = max_x - min_x;
+        dy = max_y - min_y;
+        sz = dx > dy ? dx : dy;
+        if (isfinite(sz) && sz > 1e-12) {
+            inv_size = 32767.0 / sz;
+            r2d_index_curve(ear, min_x, min_y, inv_size);
+            hashed = true;
+        }
+    }
 
     stop = ear;
     while (count >= 3u) {
@@ -695,16 +935,17 @@ static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count)
         R2dEarNode_ *next = ear->next;
 
         if (count == 3u) {
-            return r2d_emit_interior_tri(tb, prev->pt, ear->pt, next->pt);
+            return r2d_emit_interior_tri(tb, prev->pt, ear->pt, next->pt, use_inset);
         }
 
-        if (r2d_is_ear(ear)) {
-            if (!r2d_emit_interior_tri(tb, prev->pt, ear->pt, next->pt)) return false;
-            prev->next = next;
-            next->prev = prev;
+        if (hashed ? r2d_is_ear_hashed(ear, min_x, min_y, inv_size) : r2d_is_ear(ear)) {
+            if (!r2d_emit_interior_tri(tb, prev->pt, ear->pt, next->pt, use_inset)) return false;
+            r2d_remove_node(ear);
             count--;
-            ear = next;
-            stop = next;
+            /* Advance by 2 (Earcut stride-2) to produce balanced chord triangles instead of a
+             * diameter-spanning fan whose z-order range covers the entire polygon. */
+            ear = next->next;
+            stop = next->next;
             pass = 0u;
             continue;
         }
@@ -721,8 +962,7 @@ static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count)
                     double c_area = r2d_cross2(cur->prev->pt.px, cur->prev->pt.py,
                                                cur->pt.px, cur->pt.py, cn->pt.px, cn->pt.py);
                     if (fabs(c_area) <= 1e-9 || r2d_pts_equal(cur->pt, cn->pt, 1e-12)) {
-                        cur->prev->next = cn;
-                        cn->prev = cur->prev;
+                        r2d_remove_node(cur);
                         count--;
                         removed++;
                     }
@@ -758,9 +998,8 @@ static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count)
                      * clip deterministically and preserve non-flipped orientation. */
                     best = ear;
                 }
-                if (!r2d_emit_interior_tri(tb, best->prev->pt, best->pt, best->next->pt)) return false;
-                best->prev->next = best->next;
-                best->next->prev = best->prev;
+                if (!r2d_emit_interior_tri(tb, best->prev->pt, best->pt, best->next->pt, use_inset)) return false;
+                r2d_remove_node(best);
                 ear = best->next;
                 stop = ear;
                 count--;
@@ -771,51 +1010,146 @@ static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count)
     return true;
 }
 
-/* ---- Stage 4: 1-physical-pixel AA fringe on closed contours ---------------------------------- */
+/* ---- Stage 4: Centered 1-physical-pixel AA fringe (0.5 px inward + 0.5 px outward) ----------- */
+
+/* Compute miter extrusion vector (mx, my) at vertex `idx` of a closed contour.
+ * For angle >= 90 deg (d2 >= 0.5), scale = 1/d2 <= 2.0 is exact (zero overlap, matches SDF
+ * box_aa_cov pixel-for-pixel). Acute convex corners (d2 < 0.5, turn > 0) clamp miter scale and
+ * set *out_bevel = true so the outer fringe bevels cleanly without long spikes. */
+static void r2d_vertex_aa_miter(const R2dPt_ *pts, uint32_t n, uint32_t idx,
+                                double *out_mx, double *out_my, bool *out_bevel,
+                                double *out_pnx, double *out_pny, double *out_cnx, double *out_cny)
+{
+    const R2dPt_ *a = &pts[idx];
+    const R2dPt_ *prev = &pts[(idx == 0u) ? (n - 1u) : (idx - 1u)];
+    const R2dPt_ *next = &pts[(idx + 1u == n) ? 0u : (idx + 1u)];
+    double pex = a->px - prev->px;
+    double pey = a->py - prev->py;
+    double plen = hypot(pex, pey);
+    double cex = next->px - a->px;
+    double cey = next->py - a->py;
+    double clen = hypot(cex, cey);
+    double pnx = 0.0, pny = 0.0, cnx = 0.0, cny = 0.0;
+    bool has_p = plen > 1e-9;
+    bool has_c = clen > 1e-9;
+
+    if (has_p) {
+        pnx = pey / plen;
+        pny = -pex / plen;
+    }
+    if (has_c) {
+        cnx = cey / clen;
+        cny = -cex / clen;
+    }
+    if (!has_p && !has_c) {
+        *out_mx = 0.0; *out_my = 0.0;
+        *out_bevel = false;
+        *out_pnx = 0.0; *out_pny = 0.0;
+        *out_cnx = 0.0; *out_cny = 0.0;
+        return;
+    }
+    if (!has_p) { pnx = cnx; pny = cny; }
+    if (!has_c) { cnx = pnx; cny = pny; }
+
+    *out_pnx = pnx; *out_pny = pny;
+    *out_cnx = cnx; *out_cny = cny;
+
+    {
+        double dmx = 0.5 * (pnx + cnx);
+        double dmy = 0.5 * (pny + cny);
+        double d2 = dmx * dmx + dmy * dmy;
+        double turn = pnx * cny - pny * cnx; /* > 0 at convex outer corner in y-down */
+        if (d2 > 1e-6) {
+            double scale = 1.0 / d2;
+            bool sharp = (d2 < 0.5 - 1e-6);
+            if (scale > 2.0) scale = 2.0;
+            *out_mx = dmx * scale;
+            *out_my = dmy * scale;
+            *out_bevel = sharp && (turn > 1e-4);
+        } else {
+            *out_mx = cnx;
+            *out_my = cny;
+            *out_bevel = (turn > 1e-4);
+        }
+    }
+}
+
+static void r2d_compute_contour_aa_offsets(R2dContour_ *c, bool emit_aa_fringe)
+{
+    uint32_t i;
+    double inset_h = 0.5;
+    double min_dim;
+    if (!emit_aa_fringe) {
+        for (i = 0u; i < c->count; ++i) {
+            c->pts[i].in_px = c->pts[i].px;
+            c->pts[i].in_py = c->pts[i].py;
+        }
+        return;
+    }
+    min_dim = (c->max_x - c->min_x) < (c->max_y - c->min_y) ? (c->max_x - c->min_x) : (c->max_y - c->min_y);
+    if (min_dim < 1.0) {
+        inset_h = 0.45 * min_dim;
+        if (inset_h < 0.0) inset_h = 0.0;
+    }
+    for (i = 0u; i < c->count; ++i) {
+        double mx, my, pnx, pny, cnx, cny;
+        bool bevel;
+        r2d_vertex_aa_miter(c->pts, c->count, i, &mx, &my, &bevel, &pnx, &pny, &cnx, &cny);
+        c->pts[i].in_px = c->pts[i].px - inset_h * mx;
+        c->pts[i].in_py = c->pts[i].py - inset_h * my;
+    }
+}
 
 static bool r2d_emit_aa_fringe_contour(R2dTriBuf_ *tb, const R2dPt_ *pts, uint32_t n)
 {
     uint32_t i;
+    double amx, amy, apnx, apny, acnx, acny;
+    double first_mx, first_my, first_pnx, first_pny, first_cnx, first_cny;
+    bool abevel, first_bevel;
     if (n < 3u) return true;
 
+    r2d_vertex_aa_miter(pts, n, 0u, &first_mx, &first_my, &first_bevel,
+                        &first_pnx, &first_pny, &first_cnx, &first_cny);
+    amx = first_mx; amy = first_my; abevel = first_bevel;
+    apnx = first_pnx; apny = first_pny; acnx = first_cnx; acny = first_cny;
+
     for (i = 0u; i < n; ++i) {
+        uint32_t j = (i + 1u == n) ? 0u : (i + 1u);
         const R2dPt_ *a = &pts[i];
-        const R2dPt_ *b = &pts[(i + 1u == n) ? 0u : i + 1u];
-        const R2dPt_ *prev = &pts[(i == 0u) ? (n - 1u) : (i - 1u)];
+        const R2dPt_ *b = &pts[j];
         double ex = b->px - a->px;
         double ey = b->py - a->py;
-        double elen = hypot(ex, ey);
-        double nx, ny;
-        LnvR2dTessVert_ va, vb, vao, vbo;
+        double bmx, bmy, bpnx, bpny, bcnx, bcny;
+        bool bbevel;
 
-        if (elen <= 1e-6) continue;
-        /* Outward unit normal in y-down for CW outer (A > 0) and CCW hole (A < 0): (dy, -dx) / len. */
-        nx = ey / elen;
-        ny = -ex / elen;
+        if (j == 0u) {
+            bmx = first_mx; bmy = first_my; bbevel = first_bevel;
+            bpnx = first_pnx; bpny = first_pny; bcnx = first_cnx; bcny = first_cny;
+        } else {
+            r2d_vertex_aa_miter(pts, n, j, &bmx, &bmy, &bbevel, &bpnx, &bpny, &bcnx, &bcny);
+        }
 
-        va = r2d_make_vert(a->px, a->py, a->dx, a->dy, 1.0f);
-        vb = r2d_make_vert(b->px, b->py, b->dx, b->dy, 1.0f);
-        vao = r2d_make_vert(a->px + nx, a->py + ny, a->dx, a->dy, 0.0f);
-        vbo = r2d_make_vert(b->px + nx, b->py + ny, b->dx, b->dy, 0.0f);
+        if (ex * ex + ey * ey > 1e-12) {
+            double aox = abevel ? (a->px + 0.5 * acnx) : (a->px + 0.5 * amx);
+            double aoy = abevel ? (a->py + 0.5 * acny) : (a->py + 0.5 * amy);
+            double box = bbevel ? (b->px + 0.5 * bpnx) : (b->px + 0.5 * bmx);
+            double boy = bbevel ? (b->py + 0.5 * bpny) : (b->py + 0.5 * bmy);
+            LnvR2dTessVert_ vai = r2d_make_vert(a->in_px, a->in_py, a->dx, a->dy, 1.0f);
+            LnvR2dTessVert_ vbi = r2d_make_vert(b->in_px, b->in_py, b->dx, b->dy, 1.0f);
+            LnvR2dTessVert_ vao = r2d_make_vert(aox, aoy, a->dx, a->dy, 0.0f);
+            LnvR2dTessVert_ vbo = r2d_make_vert(box, boy, b->dx, b->dy, 0.0f);
 
-        if (!r2d_tribuf_emit(tb, va, vb, vbo)) return false;
-        if (!r2d_tribuf_emit(tb, va, vbo, vao)) return false;
+            if (!r2d_tribuf_emit(tb, vai, vbi, vbo)) return false;
+            if (!r2d_tribuf_emit(tb, vai, vbo, vao)) return false;
 
-        /* Convex corner bevel triangle connecting previous edge's outward normal to this edge's. */
-        {
-            double pex = a->px - prev->px;
-            double pey = a->py - prev->py;
-            double plen = hypot(pex, pey);
-            if (plen > 1e-6) {
-                double pnx = pey / plen;
-                double pny = -pex / plen;
-                double turn = pnx * ny - pny * nx; /* > 0 at convex outer corner */
-                if (turn > 1e-4) {
-                    LnvR2dTessVert_ vpo = r2d_make_vert(a->px + pnx, a->py + pny, a->dx, a->dy, 0.0f);
-                    if (!r2d_tribuf_emit(tb, va, vao, vpo)) return false;
-                }
+            if (abevel) {
+                LnvR2dTessVert_ vpo = r2d_make_vert(a->px + 0.5 * apnx, a->py + 0.5 * apny, a->dx, a->dy, 0.0f);
+                if (!r2d_tribuf_emit(tb, vai, vao, vpo)) return false;
             }
         }
+
+        amx = bmx; amy = bmy; abevel = bbevel;
+        apnx = bpnx; apny = bpny; acnx = bcnx; acny = bcny;
     }
     return true;
 }
@@ -928,12 +1262,34 @@ LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path
                 contours[i].is_outer = true;
             } else if (enc_wn != 0 && w_in == 0 && best_parent >= 0) {
                 contours[i].is_hole = true;
+            } else if (enc_wn != 0 && w_in != 0) {
+                /* Same-winding subpath whose first vertex lies inside an enclosing contour:
+                 * skip as redundant ONLY if every vertex lies inside enclosing contours (nonzero
+                 * winding). Partially overlapping subpaths (e.g. variable-font glyphs) must be
+                 * drawn as outer contours so protruding regions are never dropped. */
+                bool all_inside = true;
+                uint32_t vk;
+                for (vk = 1u; vk < contours[i].count; ++vk) {
+                    int32_t wn_v = 0;
+                    double vpx = contours[i].pts[vk].px;
+                    double vpy = contours[i].pts[vk].py;
+                    for (j = 0u; j < i; ++j) {
+                        wn_v += r2d_winding_number(&contours[j], vpx, vpy);
+                    }
+                    if (wn_v == 0) {
+                        all_inside = false;
+                        break;
+                    }
+                }
+                if (!all_inside) {
+                    contours[i].is_outer = true;
+                    contours[i].parent = -1;
+                }
             }
-            /* Else enc_wn != 0 && w_in != 0 -> redundant inner solid contour; skip. */
         }
     }
 
-    /* Normalize orientations: OUTER -> positive area, HOLE -> negative area. */
+    /* Normalize orientations: OUTER -> positive area, HOLE -> negative area; compute centered AA offsets. */
     for (i = 0u; i < c_count; ++i) {
         if (contours[i].is_outer && contours[i].signed_area < 0.0) {
             r2d_reverse_pts(contours[i].pts, contours[i].count);
@@ -941,6 +1297,9 @@ LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path
         } else if (contours[i].is_hole && contours[i].signed_area > 0.0) {
             r2d_reverse_pts(contours[i].pts, contours[i].count);
             contours[i].signed_area = -contours[i].signed_area;
+        }
+        if (contours[i].is_outer || contours[i].is_hole) {
+            r2d_compute_contour_aa_offsets(&contours[i], emit_aa_fringe);
         }
     }
 
@@ -1015,7 +1374,7 @@ LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path
             }
         }
 
-        if (!r2d_earclip_ring(&tb, outer_ring, total_verts)) {
+        if (!r2d_earclip_ring(&tb, outer_ring, total_verts, emit_aa_fringe)) {
             return tb.overflowed ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
         }
 
@@ -1050,6 +1409,8 @@ static R2dPt_ r2d_dip_to_pt(const LnvMat3 *mp, double dx, double dy)
     p.dy = dy;
     p.px = (double)mp->m[0] * dx + (double)mp->m[3] * dy + (double)mp->m[6];
     p.py = (double)mp->m[1] * dx + (double)mp->m[4] * dy + (double)mp->m[7];
+    p.in_px = p.px;
+    p.in_py = p.py;
     return p;
 }
 
@@ -1096,7 +1457,7 @@ static bool r2d_emit_round_fan(R2dTriBuf_ *tb, const LnvMat3 *mp, double cx, dou
     for (k = 1u; k <= steps; ++k) {
         double ang = a0 + sweep * ((double)k / (double)steps);
         R2dPt_ cur = r2d_dip_to_pt(mp, cx + cos(ang) * r_dip, cy + sin(ang) * r_dip);
-        if (!r2d_emit_interior_tri(tb, ctr, prev, cur)) return false;
+        if (!r2d_emit_interior_tri(tb, ctr, prev, cur, false)) return false;
         if (emit_aa) {
             double mx = 0.5 * (prev.px + cur.px) - ctr.px;
             double my = 0.5 * (prev.py + cur.py) - ctr.py;
@@ -1150,8 +1511,8 @@ static bool r2d_emit_stroke_join(R2dTriBuf_ *tb, const LnvMat3 *mp, const R2dSeg
             if (sw < -(double)LNV_R2D_PI - 1e-5) sw += (double)LNV_R2D_TWO_PI;
         }
         /* Bridge trimmed inner corner to the arc center before emitting the round fan. */
-        if (!r2d_emit_interior_tri(tb, pin, p0, pc)) return false;
-        if (!r2d_emit_interior_tri(tb, pin, pc, p1)) return false;
+        if (!r2d_emit_interior_tri(tb, pin, p0, pc, false)) return false;
+        if (!r2d_emit_interior_tri(tb, pin, pc, p1, false)) return false;
         return r2d_emit_round_fan(tb, mp, jx, jy, hw, a0, sw, max_scale, emit_aa);
     }
 
@@ -1163,8 +1524,8 @@ static bool r2d_emit_stroke_join(R2dTriBuf_ *tb, const LnvMat3 *mp, const R2dSeg
         double mlen = hypot(mx, my);
         if (s > 0.0 && isfinite(mlen) && mlen <= miter_lim * hw) {
             R2dPt_ pm = r2d_dip_to_pt(mp, jx + mx, jy + my);
-            if (!r2d_emit_interior_tri(tb, pin, p0, pm)) return false;
-            if (!r2d_emit_interior_tri(tb, pin, pm, p1)) return false;
+            if (!r2d_emit_interior_tri(tb, pin, p0, pm, false)) return false;
+            if (!r2d_emit_interior_tri(tb, pin, pm, p1, false)) return false;
             if (emit_aa) {
                 R2dPt_ ho0 = r2d_dip_to_pt(mp, jx + o0x * 2.0, jy + o0y * 2.0);
                 R2dPt_ ho1 = r2d_dip_to_pt(mp, jx + o1x * 2.0, jy + o1y * 2.0);
@@ -1176,7 +1537,7 @@ static bool r2d_emit_stroke_join(R2dTriBuf_ *tb, const LnvMat3 *mp, const R2dSeg
     }
 
     /* BEVEL (or miter fallback). */
-    if (!r2d_emit_interior_tri(tb, pin, p0, p1)) return false;
+    if (!r2d_emit_interior_tri(tb, pin, p0, p1, false)) return false;
     if (emit_aa) {
         double hx = 0.5 * (p0.px + p1.px) - pc.px;
         double hy = 0.5 * (p0.py + p1.py) - pc.py;
@@ -1205,8 +1566,8 @@ static bool r2d_emit_stroke_cap(R2dTriBuf_ *tb, const LnvMat3 *mp, double ex, do
     if (cap == LNV_STROKE_CAP_SQUARE) {
         R2dPt_ ql = r2d_dip_to_pt(mp, ex + (nx + dir_x) * hw, ey + (ny + dir_y) * hw);
         R2dPt_ qr = r2d_dip_to_pt(mp, ex + (-nx + dir_x) * hw, ey + (-ny + dir_y) * hw);
-        if (!r2d_emit_interior_tri(tb, pl, pr, qr)) return false;
-        if (!r2d_emit_interior_tri(tb, pl, qr, ql)) return false;
+        if (!r2d_emit_interior_tri(tb, pl, pr, qr, false)) return false;
+        if (!r2d_emit_interior_tri(tb, pl, qr, ql, false)) return false;
         if (emit_aa) {
             if (!r2d_emit_edge_aa(tb, pl, ql, pl.px - ctr.px, pl.py - ctr.py)) return false;
             if (!r2d_emit_edge_aa(tb, ql, qr, tip.px - ctr.px, tip.py - ctr.py)) return false;
@@ -1279,7 +1640,7 @@ LnvResult lnv_r2d_path_tessellate_stroke_(LnvArena *arena, const LnvPathData *pa
                 R2dPt_ p1 = r2d_dip_to_pt(phys_from_dip, pts[0].dx + hw, pts[0].dy - hw);
                 R2dPt_ p2 = r2d_dip_to_pt(phys_from_dip, pts[0].dx + hw, pts[0].dy + hw);
                 R2dPt_ p3 = r2d_dip_to_pt(phys_from_dip, pts[0].dx - hw, pts[0].dy + hw);
-                if (!r2d_emit_interior_tri(&tb, p0, p1, p2) || !r2d_emit_interior_tri(&tb, p0, p2, p3)) {
+                if (!r2d_emit_interior_tri(&tb, p0, p1, p2, false) || !r2d_emit_interior_tri(&tb, p0, p2, p3, false)) {
                     return tb.overflowed ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
                 }
                 if (emit_aa_fringe) {
@@ -1365,7 +1726,7 @@ LnvResult lnv_r2d_path_tessellate_stroke_(LnvArena *arena, const LnvPathData *pa
             R2dPt_ pr1 = r2d_dip_to_pt(phys_from_dip, s->r1x, s->r1y);
             R2dPt_ p_mid = r2d_dip_to_pt(phys_from_dip, 0.5 * (s->x0 + s->x1), 0.5 * (s->y0 + s->y1));
 
-            if (!r2d_emit_interior_tri(&tb, pl0, pl1, pr1) || !r2d_emit_interior_tri(&tb, pl0, pr1, pr0)) {
+            if (!r2d_emit_interior_tri(&tb, pl0, pl1, pr1, false) || !r2d_emit_interior_tri(&tb, pl0, pr1, pr0, false)) {
                 return tb.overflowed ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
             }
             if (emit_aa_fringe) {
