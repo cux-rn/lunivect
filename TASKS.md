@@ -71,7 +71,7 @@
 | T2-RFC-01 | Render2D 公共 API；GPU 的 Phase 2 增补（RFC，Claude） | — | done（GPU 部分 RFC-0005，PR #31；Render2D 部分 RFC-0007，2026-12-05） |
 | T2-RFC-02 | Text 公共 API（RFC，Claude） | POC-T1 | done（RFC-0008，2026-12-05） |
 | T2-RFC-03 | UI 核心 API；App 增补（RFC，Claude） | RFC-01 | not started |
-| T2-RFC-04 | Animation 公共 API（RFC；Neon 起草，Claude 审定） | — | not started |
+| T2-RFC-04 | Animation 公共 API（RFC；Neon 起草，Claude 审定） | — | done（RFC-0010，PR #59，2026-12-06） |
 | T2-GPU-01 | RHI 增补：纹理数组、时间戳查询、Vulkan 设备重建 | RFC-01 | done（PR #29、#34、#35，CI） |
 | T2-MTL-01 | Metal 后端（含 ADR-0012） | RFC-01 | done（PR #38、#40、#41、#42，CI：macOS `macos-clang-debug` 在 `Apple Paravirtual device` 开 `MTL_DEBUG_LAYER=1` 通过；未在真机 Apple Silicon、Intel Mac、iOS 上测试；GPU 计时按 KI-038 不在 T2-MTL-01 实现） |
 | T2-R2D-01 | Render2D：图元、批处理与图集 | RFC-01, GPU-01 | done（PR #49、#50、#52，CI：WARP/lavapipe/Metal 三后端 1.0/1.25/1.5/2.0 多 DPI Golden 一致；含 §11 第一行场景基准报告；未在 Android 实机上运行 Render2D） |

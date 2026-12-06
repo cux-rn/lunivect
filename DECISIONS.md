@@ -163,3 +163,8 @@
   - Neon 提交 PR 后不等审查，按 `TASKS.md` 的任务队列接着做；规则写在 AGENTS.md §3 第 7 条（最多 3 个待审 PR、叠加分支、何时停下来问）。
   - RFC 仍由 Claude 写，例外：T2-RFC-04（Animation）由 Neon 起草、Claude 审定，审定通过之前不能实现。以后的 RFC 也可以这样分工，由 Claude 在任务表里注明。
   - Claude 的审查按批进行：一次看完队列里的几个 PR；只在 GPU 后端、并发或内存模型有风险的改动上在本机硬件复跑，其余以 CI 结果为准。
+- 2026-12-06 · Claude（架构）：**RFC-0010 Accepted**（Animation 公共 API，T2-RFC-04，PR #59，由 Neon 起草、Claude 审定），合并后 T2-ANIM-01 可以开工。要点：
+  - **颜色插值默认空间**：零值 `0` 为 `LNV_ANIM_COLOR_OKLAB`（依据 `docs/multimedia/01-time-and-clocks.md §7.1`），并定义 `LNV_ANIM_COLOR_SRGB = 1u`（sRGB 编码空间，与 Render2D 渐变及 CSS 一致）与 `LNV_ANIM_COLOR_LINEAR_SRGB = 2u`，三种均按预乘 alpha 插值；颜色弹簧在所选空间的预乘坐标中独立求解并判断收敛。
+  - **句柄类型标签段**：Animation 使用 `0x70–0x7F`（`LNV_HANDLE_TAG_ANIM = 0x71u`），已登记到 `docs/architecture/07-memory-and-lifetime.md §1`。
+  - **弹簧参数规则**：`LNV_ANIM_SPRING` 接受 `speed` 缩放经过时间，忽略 `duration_ns` 与 `easing`；同时提供关键帧返回 `LNV_ERR_INVALID_ARGUMENT`。
+  - **按时钟活跃查询与多窗口模型**：`lnv_anim_driver_is_active(driver, clock)` 按 `LnvAnimClock` 区分且 `DELAYED` 不算活跃（避免暂停媒体时因 `CONTENT` 槽上的动画导致宿主按刷新率空转，满足 B-IDLE 零唤醒）；每个窗口独立持有一个 `LnvAnimDriver`；`lnv_anim_state` 对无效/过期句柄返回 `LNV_ANIM_STATE_INVALID`；`lnv_anim_seek` 同步触发 `on_update`。
