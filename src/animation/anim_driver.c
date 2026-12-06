@@ -205,6 +205,18 @@ static void anim_release_now(LnvAnimDriver *d, uint64_t hid)
     (void)lnv_handle_table_release(&d->anims, hid);
 }
 
+static bool anim_check_owner_thread(const LnvAnimDriver *driver, const char *fn)
+{
+    LnvResult tr = lnv_context_check_thread(driver->ctx);
+    if (tr != LNV_OK) {
+        LNV_LOG_ERRORF(driver->ctx, "animation",
+                       "%s: called from non-owner thread (LNV_ERR_WRONG_THREAD)", fn);
+        LNV_ASSERT(tr == LNV_OK);
+        return false;
+    }
+    return true;
+}
+
 static void anim_schedule_destroy(LnvAnimDriver *d, AnimRec_ *rec)
 {
     if (rec->destroyed) return;
@@ -213,9 +225,9 @@ static void anim_schedule_destroy(LnvAnimDriver *d, AnimRec_ *rec)
         anim_release_now(d, rec->handle_id);
         return;
     }
+    /* lnv_anim_create pre-grows pending_destroys to >= live handle count so callback destroy never allocates. */
+    LNV_ASSERT(d->pending_count < d->pending_cap);
     if (d->pending_count < d->pending_cap) {
-        d->pending_destroys[d->pending_count++] = rec->handle_id;
-    } else if (anim_ensure_u64_buf(d->alloc, &d->pending_destroys, &d->pending_cap, d->pending_count + 1u)) {
         d->pending_destroys[d->pending_count++] = rec->handle_id;
     }
 }
@@ -516,12 +528,15 @@ void lnv_anim_driver_destroy(LnvAnimDriver *driver)
 void lnv_anim_driver_set_reduced_motion(LnvAnimDriver *driver, bool reduced)
 {
     if (driver == NULL) return;
+    if (!anim_check_owner_thread(driver, "lnv_anim_driver_set_reduced_motion")) return;
     driver->reduced_motion = reduced;
 }
 
 bool lnv_anim_driver_reduced_motion(const LnvAnimDriver *driver)
 {
-    return driver != NULL ? driver->reduced_motion : false;
+    if (driver == NULL) return false;
+    if (!anim_check_owner_thread(driver, "lnv_anim_driver_reduced_motion")) return false;
+    return driver->reduced_motion;
 }
 
 /* ---- Animation create / destroy / control ---------------------------------------------------- */
@@ -643,6 +658,18 @@ LnvResult lnv_anim_create(LnvAnimDriver *driver, const LnvAnimDesc *desc, LnvAni
         memcpy(kfb->kfs, desc->keyframes, (size_t)desc->keyframe_count * sizeof(LnvKeyframe));
     }
 
+    /* Pre-grow step_handles and pending_destroys to >= live handle count so stepping and
+     * destroy-in-callback never allocate or fail on OOM. */
+    {
+        uint32_t need = lnv_handle_table_count(&driver->anims) + 1u;
+        if (need == 0u ||
+            !anim_ensure_u64_buf(driver->alloc, &driver->step_handles, &driver->step_cap, need) ||
+            !anim_ensure_u64_buf(driver->alloc, &driver->pending_destroys, &driver->pending_cap, need)) {
+            if (kfb != NULL) anim_kf_release(driver, kfb);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+    }
+
     res = lnv_handle_table_create(&driver->anims, &hid, &payload);
     if (res != LNV_OK) {
         if (kfb != NULL) anim_kf_release(driver, kfb);
@@ -712,7 +739,9 @@ LnvResult lnv_anim_create(LnvAnimDriver *driver, const LnvAnimDesc *desc, LnvAni
 void lnv_anim_destroy(LnvAnimDriver *driver, LnvAnim anim)
 {
     AnimRec_ *rec;
-    if (driver == NULL || anim.id == 0u) return;
+    if (driver == NULL) return;
+    if (!anim_check_owner_thread(driver, "lnv_anim_destroy")) return;
+    if (anim.id == 0u) return;
     rec = (AnimRec_ *)lnv_handle_table_get(&driver->anims, anim.id);
     if (rec == NULL) return;
     anim_schedule_destroy(driver, rec);
@@ -821,6 +850,7 @@ LnvResult lnv_anim_seek(LnvAnimDriver *driver, LnvAnim anim, int64_t local_time_
     bool dummy_u = false, dummy_c = false;
     if (rec == NULL) return err;
     if (local_time_ns < 0) return LNV_ERR_INVALID_ARGUMENT;
+    if ((rec->flags & LNV_ANIM_ABSOLUTE_CLOCK) != 0u) return LNV_ERR_UNSUPPORTED;
 
     saved_state = rec->state;
     rec->local_ns = (double)local_time_ns;
@@ -829,7 +859,7 @@ LnvResult lnv_anim_seek(LnvAnimDriver *driver, LnvAnim anim, int64_t local_time_
     if (saved_state == LNV_ANIM_STATE_PAUSED || saved_state == LNV_ANIM_STATE_IDLE) {
         rec->state = saved_state;
     }
-    if ((rec->flags & LNV_ANIM_ABSOLUTE_CLOCK) == 0u && driver->clocks[rec->clock].has_time) {
+    if (driver->clocks[rec->clock].has_time) {
         rec->anchored = true;
         rec->last_sample_time_ns = driver->clocks[rec->clock].last_time_ns;
     }
@@ -919,7 +949,9 @@ LnvResult lnv_anim_retarget(LnvAnimDriver *driver, LnvAnim anim, const LnvAnimVa
 LnvAnimState lnv_anim_state(const LnvAnimDriver *driver, LnvAnim anim)
 {
     const AnimRec_ *rec;
-    if (driver == NULL || anim.id == 0u) return LNV_ANIM_STATE_INVALID;
+    if (driver == NULL) return LNV_ANIM_STATE_INVALID;
+    if (!anim_check_owner_thread(driver, "lnv_anim_state")) return LNV_ANIM_STATE_INVALID;
+    if (anim.id == 0u) return LNV_ANIM_STATE_INVALID;
     rec = (const AnimRec_ *)lnv_handle_table_get(&driver->anims, anim.id);
     if (rec == NULL || rec->destroyed) return LNV_ANIM_STATE_INVALID;
     return rec->state;
@@ -942,7 +974,9 @@ LnvResult lnv_anim_get_value(const LnvAnimDriver *driver, LnvAnim anim, LnvAnimV
 float lnv_anim_progress(const LnvAnimDriver *driver, LnvAnim anim)
 {
     const AnimRec_ *rec;
-    if (driver == NULL || anim.id == 0u) return 0.0f;
+    if (driver == NULL) return 0.0f;
+    if (!anim_check_owner_thread(driver, "lnv_anim_progress")) return 0.0f;
+    if (anim.id == 0u) return 0.0f;
     rec = (const AnimRec_ *)lnv_handle_table_get(&driver->anims, anim.id);
     if (rec == NULL || rec->destroyed) return 0.0f;
     return rec->progress;
@@ -985,7 +1019,7 @@ LnvResult lnv_anim_driver_step_clock(LnvAnimDriver *driver, LnvAnimClock clock, 
     cs->last_time_ns = eff_time_ns;
     cs->last_generation = generation;
 
-    /* Snapshot handles bound to `clock` into reusable buffer (0 allocs in steady state). */
+    /* Snapshot handles bound to `clock` into pre-grown buffer (0 allocs; lnv_anim_create guarantees step_cap >= live count). */
     while (lnv_handle_table_next(&driver->anims, &cursor, &hid, &payload)) {
         AnimRec_ *rec = (AnimRec_ *)payload;
         if (rec->destroyed || rec->clock != clock) continue;
@@ -996,12 +1030,10 @@ LnvResult lnv_anim_driver_step_clock(LnvAnimDriver *driver, LnvAnimClock clock, 
                 continue;
             }
         }
-        if (count == driver->step_cap) {
-            if (!anim_ensure_u64_buf(driver->alloc, &driver->step_handles, &driver->step_cap, count + 1u)) {
-                return LNV_ERR_OUT_OF_MEMORY;
-            }
+        LNV_ASSERT(count < driver->step_cap);
+        if (count < driver->step_cap) {
+            driver->step_handles[count++] = hid;
         }
-        driver->step_handles[count++] = hid;
     }
 
     driver->in_step_depth++;
@@ -1052,7 +1084,9 @@ bool lnv_anim_driver_is_active(const LnvAnimDriver *driver, LnvAnimClock clock)
     uint32_t cursor = 0u;
     uint64_t hid = 0u;
     void *payload = NULL;
-    if (driver == NULL || clock >= LNV_ANIM_CLOCK_COUNT) return false;
+    if (driver == NULL) return false;
+    if (!anim_check_owner_thread(driver, "lnv_anim_driver_is_active")) return false;
+    if (clock >= LNV_ANIM_CLOCK_COUNT) return false;
     while (lnv_handle_table_next(&driver->anims, &cursor, &hid, &payload)) {
         const AnimRec_ *rec = (const AnimRec_ *)payload;
         if (!rec->destroyed && rec->clock == clock && rec->state == LNV_ANIM_STATE_RUNNING) {
@@ -1070,7 +1104,9 @@ int64_t lnv_anim_driver_next_deadline_ns(const LnvAnimDriver *driver, LnvAnimClo
     int64_t earliest = INT64_MAX;
     const AnimClockState_ *cs;
 
-    if (driver == NULL || clock >= LNV_ANIM_CLOCK_COUNT) return INT64_MAX;
+    if (driver == NULL) return INT64_MAX;
+    if (!anim_check_owner_thread(driver, "lnv_anim_driver_next_deadline_ns")) return 0;
+    if (clock >= LNV_ANIM_CLOCK_COUNT) return INT64_MAX;
     cs = &driver->clocks[clock];
 
     while (lnv_handle_table_next(&driver->anims, &cursor, &hid, &payload)) {
@@ -1102,6 +1138,7 @@ uint32_t lnv_anim_driver_count(const LnvAnimDriver *driver)
 {
     uint32_t live;
     if (driver == NULL) return 0u;
+    if (!anim_check_owner_thread(driver, "lnv_anim_driver_count")) return 0u;
     live = lnv_handle_table_count(&driver->anims);
     return live >= driver->pending_count ? (live - driver->pending_count) : 0u;
 }
