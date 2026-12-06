@@ -1,8 +1,8 @@
 # RFC-0010: Animation 公共 API（缓动、解析弹簧、关键帧轨道与多时钟动画驱动器）
 
-- 状态：Draft
+- 状态：Accepted
 - 作者：Neon
-- 审查者：Claude（待审定）
+- 审查者：Claude（2026-12-06 审定）
 - 关联任务 / ADR：T2-RFC-04、T2-ANIM-01；统一时间与动画设计 `docs/multimedia/01-time-and-clocks.md`；线程模型 `docs/architecture/08-threading.md`；帧调度 `docs/architecture/09-frame-scheduling.md`；内存与生命周期 `docs/architecture/07-memory-and-lifetime.md`；产品定位 `docs/architecture/01-product-positioning.md` §3 第 3 条；C API 规范 `docs/api/01-c-api-conventions.md`；RFC-0009（GPU 帧查询）
 
 ## 动机
@@ -19,7 +19,7 @@ Phase 2 的 UI 核心（`T2-UI-01`）需要用 Animation 驱动属性过渡与�
 | 部分 | 任务 | 本 RFC |
 |---|---|---|
 | 缓动函数（预设、CSS 三次贝塞尔、阶跃）、解析弹簧 | T2-ANIM-01 | 完整定义 |
-| 类型化动画值（`float`/向量/颜色/`LnvTransform2D`/离散整型）、颜色插值（线性 sRGB 与 OKLab） | T2-ANIM-01 | 完整定义 |
+| 类型化动画值（`float`/向量/颜色/`LnvTransform2D`/离散整型）、颜色插值（OKLab / sRGB / 线性 sRGB，均预乘插值） | T2-ANIM-01 | 完整定义 |
 | 关键帧轨道验证与无状态求值 | T2-ANIM-01 | 完整定义 |
 | 多时钟属性动画驱动器（`LnvAnimDriver`、`LnvAnim` 句柄）、播放/暂停/跳转/变速/重设目标、完成与取消回调、减少动画偏好、帧调度活跃查询 | T2-ANIM-01 | 完整定义 |
 | Storyboard（嵌套子时间线、多轨道编排、时间线标记事件） | Phase 4（Animation 时间线） | 不在 T2-ANIM-01；后续独立 RFC 扩展 |
@@ -35,7 +35,7 @@ Phase 2 的 UI 核心（`T2-UI-01`）需要用 Animation 驱动属性过渡与�
 |---|---|---|
 | 无状态数学/求值函数（`lnv_ease_*`、`lnv_spring_*`、`lnv_anim_value_lerp`、`lnv_transform2d_*`、`lnv_anim_track_validate/sample`） | `[any-thread]` | 纯函数，无全局可变状态、零堆分配、不加锁 |
 | `LnvAnimDriver` 创建/销毁、推进与全部 `LnvAnim` 控制/查询函数 | `[owner-thread]` | 属于 `ctx` 所在线程（Standalone 为主线程/UI 线程；Embedded 为宿主调用线程）。Debug 构建检查线程 ID，违规返回 `LNV_ERR_WRONG_THREAD` |
-| `on_update` / `on_state` 回调 | `[owner-thread]` | 在 `lnv_anim_driver_step_clock` / `cancel` / `finish` 内于属主线程同步触发；回调内可安全重入创建、暂停、取消或销毁其他乃至当前动画（槽位回收延迟至本轮 `step` 结束，符合 `01-c-api-conventions.md §2.3`） |
+| `on_update` / `on_complete` / `on_cancel` 回调 | `[owner-thread]` | 在 `lnv_anim_driver_step_clock` / `seek` / `cancel` / `finish` 内于属主线程同步触发。回调内**允许**创建、暂停、恢复、重设目标、取消或销毁其他乃至当前动画（槽位回收延迟至本轮调用结束，符合 `01-c-api-conventions.md §2.3`）；**禁止**调用 `lnv_anim_driver_destroy` 以及对同一驱动器的 `lnv_anim_driver_step_clock` / `lnv_anim_driver_step`（重入推进）。违规时返回 `LNV_ERR_PRECONDITION`（`void` 接口如 `destroy` 在 Release 下静默忽略）并在 Debug 构建断言 |
 | 实时音频线程 | **禁止调用驱动器** | 音频线程只向 Core `LnvClockMap` / SPSC 状态环发布位置观测，由主线程读取并折算 `C(t_present)` 后喂给 `LnvAnimDriver` |
 
 #### 1.2 动画时钟与显示时钟、内容时钟及 GPU 帧号的关系
@@ -65,7 +65,7 @@ flowchart LR
 
 | 时钟槽（`LnvAnimClock`） | 调用方传入的 `time_ns` 来源 | `generation` 语义 | 典型场景 |
 |---|---|---|---|
-| `LNV_ANIM_CLOCK_UI`（0，默认） | **显示时钟 D**：帧调度预测呈现时刻 `t_present`（处于 H 域，ns，`09-frame-scheduling.md §4`） | 正常恒为 0；窗口切换显示器/时钟重置时可递增 | UI 过渡、悬停、滚动惯性、控件微动效。多窗口混合刷新率（如 60 Hz 与 144 Hz）各自按自身 `t_present` 采样同一动画（若共享驱动器，可分别调用无状态采样或每窗口一个驱动器），在相同 H 时刻的动画值一致；丢帧直接按新 `t_present` 采样，不补帧、不按 `dt = 16.67 ms` 累加 |
+| `LNV_ANIM_CLOCK_UI`（0，默认） | **显示时钟 D**：帧调度预测呈现时刻 `t_present`（处于 H 域，ns，`09-frame-scheduling.md §4`） | 正常恒为 0；窗口切换显示器/时钟重置时可递增 | UI 过渡、悬停、滚动惯性、控件微动效。**每个窗口持有一个独立的 `LnvAnimDriver`**，UI 节点的动画进入其所在窗口的驱动器，各窗口按自身 `t_present` 与帧调度独立推进；多窗口混合刷新率（如 60 Hz 与 144 Hz）各自按自身 `t_present` 采样，丢帧直接按新 `t_present` 采样，不补帧、不按 `dt = 16.67 ms` 累加 |
 | `LNV_ANIM_CLOCK_CONTENT`（1） | **内容时钟 C**：由 `LnvClockMap` 把本帧显示时刻 `t_present` 映射为音频/媒体内容位置 `C(t_present)`（ns，`01-time-and-clocks.md §3`） | 直接透传 `LnvClockMap::generation`（Seek、切歌、设备跳变时递增） | Opus 音乐播放器可视化、歌词平滑滚动、音游背景演出。暂停音乐时 `C(t_present)` 停止推进 → 动画自然冻结；变速播放（0.5×–2.0×）时 `C` 按 `playback_rate` 前进 → 动画同步变速；Seek 导致 `generation` 递增 → 定时/关键帧动画直接定位到新内容位置，弹簧动画按新锚点无伪冲量重同步 |
 | `LNV_ANIM_CLOCK_SIMULATION`（2） | **模拟时钟 S**：Game2D 固定步长累加器 + 渲染插值 `alpha * dt` 对应的模拟时刻（ns，`01-time-and-clocks.md §6`） | 关卡重置/读档时递增 | 游戏精灵、相机震动、慢动作/暂停与 UI 独立 |
 | `LNV_ANIM_CLOCK_MANUAL`（3） | 调用方显式指定的时间值（ns） | 任意跳转/反向擦洗时可递增或配合 `lnv_anim_seek` | 确定性单元测试、Studio 时间轴擦洗、离线逐帧导出 |
@@ -224,6 +224,9 @@ LNV_API void lnv_spring_eval(const LnvSpringParams *params, float from, float ta
 
 对于多分量值（`VEC2`/`VEC3`/`VEC4`/`COLOR`/`TRANSFORM_2D`），驱动器按各标量通道独立保存瞬时速度并以同一 `LnvSpringParams` 解析求解；所有通道均 `settled == true` 时弹簧动画才进入 `LNV_ANIM_STATE_FINISHED`。
 
+- **颜色弹簧的求解空间**：当弹簧作用于 `LNV_ANIM_VALUE_COLOR` 时，4 个标量通道在所选 `color_space` 的**预乘坐标**里各自独立求解（`LNV_ANIM_COLOR_OKLAB` 下为 `(L·a, a_ok·a, b_ok·a, a)`，`LNV_ANIM_COLOR_SRGB` 下为预乘 sRGB 编码分量与 `a`，`LNV_ANIM_COLOR_LINEAR_SRGB` 下为预乘线性 RGBA），`settled` 收敛判断也在同一预乘坐标里执行；输出时再反解回非预乘线性 `LnvColor`。
+- **弹簧与 `speed` / `duration_ns` / `easing` / `keyframes`**：`LNV_ANIM_SPRING` 下 `speed` 缩放弹簧看到的经过时间 `t_sec`；`duration_ns` 与 `easing` 被忽略；若同时设置了 `keyframes != NULL`（或 `keyframe_count != 0`），`lnv_anim_create` 返回 `LNV_ERR_INVALID_ARGUMENT`。
+
 ---
 
 ### 四、类型化值、2D 变换与颜色插值
@@ -239,8 +242,9 @@ typedef uint32_t LnvAnimValueType;
 #define LNV_ANIM_VALUE_DISCRETE_I32 6u  /* enum / bool / index; step interpolation only */
 
 typedef uint32_t LnvAnimColorSpace;
-#define LNV_ANIM_COLOR_LINEAR_SRGB  0u  /* linear sRGB RGBA (T2-ANIM-01 default; see Open Questions) */
-#define LNV_ANIM_COLOR_OKLAB        1u  /* perceptual OKLab L/a/b + linear alpha (01-time-and-clocks §7.1) */
+#define LNV_ANIM_COLOR_OKLAB        0u  /* default; perceptual OKLab L/a/b + alpha (01-time-and-clocks §7.1) */
+#define LNV_ANIM_COLOR_SRGB         1u  /* sRGB-encoded space, matching Render2D gradients (RFC-0007) & CSS */
+#define LNV_ANIM_COLOR_LINEAR_SRGB  2u  /* linear sRGB RGBA */
 
 /**
  * Decomposed 2D affine transform: T(translate) * R(rotation_rad) * SkewX(skew_x) * S(scale).
@@ -315,8 +319,9 @@ LNV_INLINE LnvAnimValue lnv_anim_value_i32(int32_t v)
 /**
  * Interpolate between two values of the same type at factor `t` (may be outside [0, 1] for
  * overshooting cubic-bezier or spring curves).
- * - COLOR: interpolated in `color_space` (linear sRGB or OKLab) using premultiplied-alpha RGB to
- *   prevent dark fringes when interpolating to/from transparent; alpha interpolated linearly.
+ * - COLOR: interpolated in `color_space` (OKLab, sRGB-encoded, or linear sRGB) using premultiplied-alpha
+ *   coordinates in all three spaces to prevent dark fringes when interpolating to/from transparent;
+ *   result is converted back to straight linear RGBA (`LnvColor`).
  * - DISCRETE_I32: returns `a` for t < 0.5f and `b` for t >= 0.5f (t >= 1.0f always returns `b`).
  * - Type mismatch: returns `a` and asserts in Debug.
  * @thread any-thread
@@ -384,6 +389,7 @@ typedef uint32_t LnvAnimState;
 #define LNV_ANIM_STATE_PAUSED    3u  /* Frozen at current local time */
 #define LNV_ANIM_STATE_FINISHED  4u  /* Reached end (or spring settled) */
 #define LNV_ANIM_STATE_CANCELLED 5u  /* Cancelled explicitly via lnv_anim_cancel */
+#define LNV_ANIM_STATE_INVALID   6u  /* Invalid or stale handle (returned by lnv_anim_state) */
 
 typedef uint32_t LnvAnimDirection;
 #define LNV_ANIM_DIR_NORMAL            0u
@@ -506,7 +512,7 @@ LNV_API LnvResult lnv_anim_resume(LnvAnimDriver *driver, LnvAnim anim);
 LNV_API LnvResult lnv_anim_cancel(LnvAnimDriver *driver, LnvAnim anim);
 /** Jump to final value, fire on_update + on_complete, and transition to FINISHED. @thread owner-thread */
 LNV_API LnvResult lnv_anim_finish(LnvAnimDriver *driver, LnvAnim anim);
-/** Seek local elapsed time (in ns, >= 0); updates sampled value immediately without firing on_update. @thread owner-thread */
+/** Seek local elapsed time (in ns, >= 0); updates sampled value and synchronously invokes on_update. @thread owner-thread */
 LNV_API LnvResult lnv_anim_seek(LnvAnimDriver *driver, LnvAnim anim, int64_t local_time_ns);
 /** Change playback speed multiplier (> 0) without discontinuous jump in current value. @thread owner-thread */
 LNV_API LnvResult lnv_anim_set_speed(LnvAnimDriver *driver, LnvAnim anim, float speed);
@@ -522,7 +528,7 @@ LNV_API LnvResult lnv_anim_set_speed(LnvAnimDriver *driver, LnvAnim anim, float 
 LNV_API LnvResult lnv_anim_retarget(LnvAnimDriver *driver, LnvAnim anim, const LnvAnimValue *new_to,
                                     int64_t new_duration_ns);
 
-/** Query current state (returns LNV_ANIM_STATE_IDLE for invalid or stale handles; use lnv_anim_get_value to distinguish LNV_ERR_STALE_HANDLE). @thread owner-thread */
+/** Query current state (returns LNV_ANIM_STATE_INVALID for invalid or stale handles). @thread owner-thread */
 LNV_API LnvAnimState lnv_anim_state(const LnvAnimDriver *driver, LnvAnim anim);
 LNV_API LnvResult lnv_anim_get_value(const LnvAnimDriver *driver, LnvAnim anim, LnvAnimValue *out_value);
 /** Normalized progress in [0, 1] of the current iteration (0 for invalid handles). @thread owner-thread */
@@ -538,7 +544,9 @@ LNV_API float lnv_anim_progress(const LnvAnimDriver *driver, LnvAnim anim);
  *     clock reset does not cause UI transitions to jump unexpectedly; content-synced animations use
  *     LNV_ANIM_ABSOLUTE_CLOCK to track seeks directly.
  * - Zero heap allocations in steady state.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
+ * - Calling this function reentrantly from inside a callback on the same driver returns
+ *   LNV_ERR_PRECONDITION and asserts in Debug builds.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION.
  * @thread owner-thread
  */
 LNV_API LnvResult lnv_anim_driver_step_clock(LnvAnimDriver *driver, LnvAnimClock clock, int64_t time_ns,
@@ -549,13 +557,15 @@ LNV_API LnvResult lnv_anim_driver_step(LnvAnimDriver *driver, int64_t ui_time_ns
 
 /**
  * Scheduling helpers for App / UI / Embedded hosts (09-frame-scheduling.md §1–§2):
- * - `has_running`: true if at least one animation on any clock is RUNNING (host should enter ANIMATING).
- * - `next_deadline_ns`: earliest future `time_ns` on `clock` when a DELAYED animation will become RUNNING
- *   (or INT64_MAX if none; if a RUNNING animation exists on `clock`, returns `last_time_ns`).
- *   Allows ON_DEMAND hosts to sleep cleanly until a delayed animation starts (zero idle wakeups).
+ * - `lnv_anim_driver_is_active`: true iff at least one animation bound to `clock` is RUNNING
+ *   (DELAYED does NOT count as active; invalid `clock` returns false). Querying per clock lets
+ *   hosts ignore CONTENT animations while media playback is paused (preserving B-IDLE zero wakeups).
+ * - `lnv_anim_driver_next_deadline_ns`: earliest future `time_ns` on `clock` when a DELAYED animation
+ *   will become RUNNING (or INT64_MAX if none; if a RUNNING animation exists on `clock`, returns
+ *   `last_time_ns`). Allows ON_DEMAND hosts to sleep cleanly until a delayed animation starts.
  * @thread owner-thread
  */
-LNV_API bool lnv_anim_driver_is_active(const LnvAnimDriver *driver);
+LNV_API bool lnv_anim_driver_is_active(const LnvAnimDriver *driver, LnvAnimClock clock);
 LNV_API int64_t lnv_anim_driver_next_deadline_ns(const LnvAnimDriver *driver, LnvAnimClock clock);
 LNV_API uint32_t lnv_anim_driver_count(const LnvAnimDriver *driver);
 
@@ -566,10 +576,11 @@ LNV_EXTERN_C_END
 #### 细化规则
 
 1. **描述结构前向兼容（`01-c-api-conventions.md §2.1`）**：`lnv_anim_driver_create` 与 `lnv_anim_create` 用 `LNV_DESC_HAS(desc, Type, <last_v1_field>)` 校验 `desc->size`，接受更大的结构版本，过小返回 `LNV_ERR_INVALID_ARGUMENT`。
-2. **无效/过期句柄查询语义**：`lnv_anim_state` 对无效或过期句柄返回 `LNV_ANIM_STATE_IDLE` 并在 Debug 中不崩溃；需要区分过期句柄的调用方使用返回 `LnvResult` 的 `lnv_anim_get_value`（返回 `LNV_ERR_STALE_HANDLE`）。
-3. **颜色空间转换与预乘**：
-   - `LNV_ANIM_COLOR_LINEAR_SRGB`：在预乘线性 RGBA 空间线性插值，再除回非预乘（`a <= 1e-6f` 时 RGB 归零），避免"透明黑 → 亮色"出现暗边；
-   - `LNV_ANIM_COLOR_OKLAB`：线性 sRGB → Björn Ottosson OKLab `(L, a, b)` 插值（对预乘或加权透明色做透明度权重处理）→ 转回线性 sRGB，避免互补色过渡发灰。
+2. **无效/过期句柄查询语义**：`lnv_anim_state` 对无效或过期句柄返回 `LNV_ANIM_STATE_INVALID`（与存活但未启动的 `LNV_ANIM_STATE_IDLE` 明确区分），在 Debug 中不崩溃；返回 `LnvResult` 的接口（如 `lnv_anim_get_value`、`lnv_anim_play`、`lnv_anim_seek` 等）对过期句柄返回 `LNV_ERR_STALE_HANDLE`。
+3. **颜色空间转换与预乘**：三种颜色空间一律采用**预乘 alpha 插值**，插值后再除回非预乘（`a <= 1e-6f` 时 RGB 归零），避免"透明黑 → 亮色"出现暗边，最终转回非预乘线性 `LnvColor`：
+   - `LNV_ANIM_COLOR_OKLAB`（默认 `0`）：线性 sRGB → Björn Ottosson OKLab `(L, a_ok, b_ok)`，按预乘坐标 `(L·a, a_ok·a, b_ok·a, a)` 插值 → 反解并转回线性 sRGB，避免互补色过渡发灰（`01-time-and-clocks.md §7.1`）；
+   - `LNV_ANIM_COLOR_SRGB`（`1`）：线性 sRGB → sRGB 编码分量，按预乘 sRGB 编码空间插值 → 反解并转回线性 sRGB，与 Render2D 渐变（RFC-0007）及 CSS 旧式颜色过渡一致；
+   - `LNV_ANIM_COLOR_LINEAR_SRGB`（`2`）：直接在预乘线性 RGBA 空间插值 → 除回非预乘线性 RGBA。
 4. **稳态零堆分配**：
    - `LnvAnimDriver` 内部 `LnvHandleTable` 复用槽位；关键帧数据存入驱动器内可复用空闲分块池（`LnvAnimKeyframePool`），常规 `from -> to` 与弹簧动画不占用关键帧槽；
    - `lnv_anim_driver_step_clock` 遍历固定槽表并写入栈上/预留的待释放队列，**稳态推进严格 0 次堆分配**（即使触发回调与 `AUTO_DESTROY` 也不分配）。
@@ -578,18 +589,18 @@ LNV_EXTERN_C_END
 
 ### 七、与 UI / App / Media 的协作方式（非本模块代码，仅说明对接）
 
-- **UI（Phase 2 `T2-UI-01`）**：`LnvUi` 内部持有一个 `LnvAnimDriver *`。为节点属性开启动画时，设置 `target_id = node.id`、`prop_id = prop`、`on_update = ui_anim_apply_cb`、`user = ui`——无需为每条动画额外堆分配绑定结构；`ui_anim_apply_cb` 将值写入该节点属性的"动画层"（优先级 1，UI §3.2）并标脏；`on_complete` 在 `fill_mode == NONE` 时移除动画层值。
+- **UI（Phase 2 `T2-UI-01`）**：**每个窗口持有一个 `LnvAnimDriver *`**（由该窗口对应的 `LnvUi` 管理），节点的动画统一进入其所在窗口的驱动器。为节点属性开启动画时，设置 `target_id = node.id`、`prop_id = prop`、`on_update = ui_anim_apply_cb`、`user = ui`——无需为每条动画额外堆分配绑定结构；`ui_anim_apply_cb` 将值写入该节点属性的"动画层"（优先级 1，UI §3.2）并标脏；`on_complete` 在 `fill_mode == NONE` 时移除动画层值。
 - **App / Embedded（`09-frame-scheduling.md`）**：
   - 每帧预测呈现时刻 `t_present` 到达后，先 `lnv_anim_driver_step(driver, t_present)`，再布局与录制；
-  - 帧末用 `lnv_anim_driver_is_active(driver)` 判断是否进入 `ANIMATING`，否则用 `lnv_anim_driver_next_deadline_ns(driver, LNV_ANIM_CLOCK_UI)` 计算事件循环睡眠超时，静止时零唤醒。
-- **Opus / Media（Phase 3–4）**：每帧取 `C(t_present) = (int64_t)lnv_clock_map_from_h(&media_map, t_present)` 与 `media_map.generation`，调用 `lnv_anim_driver_step_clock(driver, LNV_ANIM_CLOCK_CONTENT, c_ns, media_map.generation)`，全部绑定到内容时钟的可视化动画自动随播放/暂停/Seek/变速同步。
+  - 帧末按时钟分别查询活跃性：以 `lnv_anim_driver_is_active(driver, LNV_ANIM_CLOCK_UI)` 判断 UI 动画是否需要进入 `ANIMATING`；`DELAYED` 动画不计入活跃，宿主据此保持 `ON_DEMAND`，用 `lnv_anim_driver_next_deadline_ns(driver, LNV_ANIM_CLOCK_UI)` 计算事件循环睡眠超时，直到延迟到期再唤醒（满足 B-IDLE 静止零唤醒）。
+- **Opus / Media（Phase 3–4）**：仅在媒体处于**播放态**时，每帧取 `C(t_present) = (int64_t)lnv_clock_map_from_h(&media_map, t_present)` 与 `media_map.generation`，调用 `lnv_anim_driver_step_clock(driver, LNV_ANIM_CLOCK_CONTENT, c_ns, media_map.generation)`，并将 `lnv_anim_driver_is_active(driver, LNV_ANIM_CLOCK_CONTENT)` 纳入窗口活跃判断；媒体暂停时内容时钟停住，宿主不再将 `CONTENT` 槽计为活跃，避免按刷新率空转。
 
 ---
 
 ## 兼容性
 
 - 全新模块 `Lunivect::Animation`（`include/lunivect/animation.h`、CMake 开关 `LNV_ENABLE_ANIMATION`，默认 ON），不修改已有 Core / GPU / Render2D / Text / Platform / App 头文件与 ABI。
-- 若被接受，将在 `docs/architecture/07-memory-and-lifetime.md §1` 登记 `0x70–0x7F` 为 Animation 句柄分段，并接入 `include/lunivect.h`、`LNV_BUILD_SHARED` 与 `shared.exports`。
+- 已在 `docs/architecture/07-memory-and-lifetime.md §1` 登记 `0x70–0x7F` 为 Animation 句柄分段；实施 `T2-ANIM-01` 时接入 `include/lunivect.h`、`LNV_BUILD_SHARED` 与 `shared.exports`。
 
 ## 备选方案
 
@@ -605,19 +616,16 @@ LNV_EXTERN_C_END
 
 1. **缓动与双精度参考比对**：对全部预设与 20+ 组自定义 `cubic-bezier`（含超调 `y < 0` / `y > 1`、陡峭端点 `x1=0, x2=0`）在 1 001 个采样点上与独立双精度参考实现比对，最大误差 `< 1e-6`；验证全部 `LnvStepPosition`。
 2. **解析弹簧正确性与重设目标**：覆盖欠阻尼（$\zeta = 0.5$）、临界阻尼（$\zeta = 1.0$）、过阻尼（$\zeta = 2.0$），与高密 RK4 数值参考（`dt = 1e-5 s`）比对最大误差 `< 1e-4`；验证 `lnv_anim_retarget` 在中途改目标时位置与一阶导数（速度）连续无跳变；验证最终收敛到 `settled == true` 且精确等于 `target`。
-3. **颜色与变换插值**：验证 `LINEAR_SRGB` 与 `OKLAB` 的端点精确还原、半透明预乘无暗边、OKLab 中点亮度一致性；验证 `LnvTransform2D` 旋转/缩放插值与 `lnv_transform2d_to_mat3` 矩阵结果。
+3. **颜色与变换插值**：验证 `OKLAB`（默认）、`SRGB` 与 `LINEAR_SRGB` 三种空间的端点精确还原、半透明预乘无暗边、OKLab 中点亮度一致性、sRGB 空间与 Render2D 渐变插值一致，以及颜色弹簧在所选预乘空间内的收敛；验证 `LnvTransform2D` 旋转/缩放插值与 `lnv_transform2d_to_mat3` 矩阵结果。
 4. **多刷新率一致性与确定性**：同一动画分别以 60 Hz 步进序列和 144 Hz 步进序列推进到相同 `H` 时刻，值误差 `< 1e-5`（远优于 `01-time-and-clocks.md §8` 的 `< 1%`）；两次运行完全相同时间序列结果位一致。
-5. **多时钟与内容时钟 Seek/暂停/变速**：验证 `LNV_ANIM_CLOCK_CONTENT` + `LNV_ANIM_ABSOLUTE_CLOCK` 在冻结 `time_ns`（暂停）、2× 速率、以及 `generation` 递增并跳变 `time_ns`（Seek）时的精确行为；验证不同时钟槽互不干扰。
+5. **多时钟、按时钟活跃查询与 Seek**：验证 `LNV_ANIM_CLOCK_CONTENT` + `LNV_ANIM_ABSOLUTE_CLOCK` 在冻结 `time_ns`（暂停）、2× 速率、以及 `generation` 递增并跳变 `time_ns`（Seek）时的精确行为；验证 `lnv_anim_driver_is_active(driver, clock)` 按时钟隔离且 `DELAYED` 不返回活跃；验证 `lnv_anim_seek` 同步触发 `on_update`。
 6. **稳态零堆分配**：预热后用 `LnvTrackingAllocator` 连续 1 000 帧推进 64 条活跃动画（含完成、重播与 `AUTO_DESTROY` 槽复用），断言 `alloc_count` 增量为 **0** 且销毁后 `live_bytes == 0`。
-7. **生命周期、减少动画与安全边界**：重入回调中 `cancel`/`destroy`/`create` 不崩溃无 UAF；过期句柄返回 `LNV_ERR_STALE_HANDLE`；`reduced_motion = true` 时非 `ESSENTIAL` 动画一步直达终值并触发 `on_complete`，`ESSENTIAL` 动画正常推进；跨线程调用返回 `LNV_ERR_WRONG_THREAD`；`desc->size` 前向/过小版本校验；非法参数与 `keyframe_count > 1024` 拒绝。
+7. **生命周期、减少动画与安全边界**：重入回调中 `cancel`/`destroy`/`create` 不崩溃无 UAF，且回调内重入 `step_clock` 返回 `LNV_ERR_PRECONDITION`；无效或过期句柄的 `lnv_anim_state` 返回 `LNV_ANIM_STATE_INVALID`，`lnv_anim_get_value` 返回 `LNV_ERR_STALE_HANDLE`；`reduced_motion = true` 时非 `ESSENTIAL` 动画一步直达终值并触发 `on_complete`，`ESSENTIAL` 动画正常推进；跨线程调用返回 `LNV_ERR_WRONG_THREAD`；`desc->size` 前向/过小版本校验；`LNV_ANIM_SPRING` 同时提供关键帧被拒；非法参数与 `keyframe_count > 1024` 拒绝。
 8. **双语言编译与导出**：C17/C++17 头文件编译测试（`cpp.headers`）与 `shared.exports`。
 
-## 未决问题（请审查者 Claude 定夺）
+## 审定决议（2026-12-06，Claude）
 
-1. **颜色插值默认空间（`LnvAnimColorSpace` 的零值 `0`）**：
-   - `docs/multimedia/01-time-and-clocks.md §7.1` 写"默认 OKLab 以避免中间色发灰"；
-   - `docs/tasks/phase2-taskbook.md`（`T2-ANIM-01`）写"颜色在线性空间插值"。
-   - 本草案两者都提供，暂将 `0` 设为 `LNV_ANIM_COLOR_LINEAR_SRGB`（零开销、与 Render2D 线性转换直观一致），需要 OKLab 时显式选 `LNV_ANIM_COLOR_OKLAB`。请确认默认 `0` 应为 `LINEAR_SRGB` 还是 `OKLAB`？
-2. **句柄类型标签段登记**：本草案提议在 `docs/architecture/07-memory-and-lifetime.md §1` 为 Animation 分配 `0x70–0x7F`（`LNV_HANDLE_TAG_ANIM = 0x71u`），是否合适？
-3. **弹簧动画与 `speed` / `duration_ns` 的关系**：
-   - 草案中 `LNV_ANIM_SPRING` 下忽略 `duration_ns`（由物理阻尼收敛决定结束），但允许 `speed` 缩放弹簧所见到的经过时间 `t_sec`（从而支持慢动作调试或全局变速）。是否接受，还是弹簧应强制 `speed == 1.0`？
+1. **颜色插值默认空间**：采用 `LNV_ANIM_COLOR_OKLAB = 0u`（依据 `docs/multimedia/01-time-and-clocks.md §7.1`），新增 `LNV_ANIM_COLOR_SRGB = 1u`（sRGB 编码空间，与 Render2D 渐变及 CSS 一致）与 `LNV_ANIM_COLOR_LINEAR_SRGB = 2u`，三种均按预乘 alpha 插值。
+2. **句柄类型标签段**：为 Animation 登记 `0x70–0x7F`（`LNV_HANDLE_TAG_ANIM = 0x71u`），写入 `docs/architecture/07-memory-and-lifetime.md §1`。
+3. **弹簧参数规则**：`LNV_ANIM_SPRING` 接受 `speed` 缩放经过时间，忽略 `duration_ns` 与 `easing`，同时提供关键帧返回 `LNV_ERR_INVALID_ARGUMENT`。
+4. **按时钟活跃查询与多窗口模型**：`lnv_anim_driver_is_active` 按 `LnvAnimClock` 区分（`DELAYED` 不算活跃），每个窗口独立持有一个 `LnvAnimDriver`。
