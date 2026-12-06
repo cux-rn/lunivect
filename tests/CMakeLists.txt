@@ -436,6 +436,11 @@ if(TARGET Lunivect::Image)
     set(LNV_FUZZ_LIB_image_png Lunivect::Image)
     set(LNV_FUZZ_LIB_image_jpeg Lunivect::Image)
 endif()
+if(TARGET Lunivect::Text)
+    list(APPEND LNV_FUZZ_TARGETS font text_layout)       # T2-TEXT-01
+    set(LNV_FUZZ_LIB_font Lunivect::Text)
+    set(LNV_FUZZ_LIB_text_layout Lunivect::Text)
+endif()
 foreach(t ${LNV_FUZZ_TARGETS})
     # Corpus replay (all compilers): regression test over the checked-in seed corpus.
     add_executable(lnv_fuzz_${t}_replay fuzz/fuzz_${t}.c fuzz/replay_main.c)

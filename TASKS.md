@@ -79,7 +79,7 @@
 | T2-R2D-03 | Render2D：字形绘制 | R2D-01, TEXT-01 | not started |
 | T2-DEP-01 | 文本栈入库（FreeType、HarfBuzz、SheenBidi、libunibreak） | 负责人确认下载 | done（Claude，PR #25，CI。负责人 2026-12-04 确认下载） |
 | T2-POC-T1 | 文本栈 PoC（即 T0-POC-T1） | DEP-01 | done (PR #27) |
-| T2-TEXT-01 | Text 模块核心 | RFC-02 | in-progress (Neon, 2026-12-05) |
+| T2-TEXT-01 | Text 模块核心 | RFC-02 | done（PR #53 已合并，PR #54、#56 及 PR 4 待审合流，CI：Windows 4 配置、Linux 4 配置含 fontconfig/ASan/TSan、macOS、Android `shared.exports` 与 libFuzzer `fuzz_font`/`fuzz_text_layout`；Unicode 17.0.0 核对见 `docs/text/unicode-conformance.md`；macOS Core Text 与 Android `AFontMatcher` 留各自平台文本任务） |
 | T2-POC-T2 | 彩色 Emoji PoC（即 PoC-T2） | TEXT-01 | not started |
 | T2-TEXT-02 | 彩色字形 | POC-T2, R2D-03 | not started |
 | T2-ANIM-01 | Animation 基础 | RFC-04 | not started |
