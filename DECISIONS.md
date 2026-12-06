@@ -153,3 +153,13 @@
 - 2026-12-05 · Claude（架构）：**RFC-0009 Accepted 并实现**：`gpu.h` 新增 `lnv_gpu_current_frame`、`lnv_gpu_completed_frame`。
   - 起因：审查 PR #50 时发现 GPU 之上的模块拿不到帧号和已完成帧，只能推测，Render2D 图集因此可能过早复用空间（KI-040）。
   - 规则：管理 GPU 会读的内存的模块，记下使用时的 `current_frame`，等 `completed_frame` 到达后再复用；不再根据上传环的分配推测帧。不在属主线程时两者都返回 0（保守）。
+- 2026-12-06 · 负责人（Claude 记录）：**Studio 改为独立项目，Phase 3/4 改走 Opus 路线**。
+  - Studio（可视化设计器）不在框架的关键路径上，也不再是 1.0 的条件。框架只保证它需要的架构：元数据、Layout 格式，以及预览用的同一套渲染与布局。Layout v1 冻结之后再开工。
+  - Phase 3：Audio（播放、Hi-Fi 直通、变速变调）、Media 的音频部分、Opus 所需控件（虚拟化列表、菜单、对话框、TabView、SplitView）、Layout v1 冻结、`layoutc`、`.lnvlb`、热重载；Opus 开始迁移。
+  - Phase 4：Animation 时间线、Windows UIA、LSP、Media 的视频部分、Game2D、Rhythm；Opus 迁移完成（原为 Phase 5）。
+  - 原先为 Studio 前移到 Phase 3 的 TreeView、PropertyGrid、DockSpace、CodeEditor 回到 Phase 5。
+  - 改动见 `ROADMAP.md`、`docs/validation/01-reference-apps.md`、`docs/architecture/01-product-positioning.md`。
+- 2026-12-06 · 负责人（Claude 记录）：**Neon 持续工作，分工按各自的额度调整**。
+  - Neon 提交 PR 后不等审查，按 `TASKS.md` 的任务队列接着做；规则写在 AGENTS.md §3 第 7 条（最多 3 个待审 PR、叠加分支、何时停下来问）。
+  - RFC 仍由 Claude 写，例外：T2-RFC-04（Animation）由 Neon 起草、Claude 审定，审定通过之前不能实现。以后的 RFC 也可以这样分工，由 Claude 在任务表里注明。
+  - Claude 的审查按批进行：一次看完队列里的几个 PR；只在 GPU 后端、并发或内存模型有风险的改动上在本机硬件复跑，其余以 CI 结果为准。

@@ -6,9 +6,9 @@
 | 项目 | 阶段 | 验证重点 |
 |---|---|---|
 | Lunivect Gallery | Phase 2 起持续 | 基础控件、布局、样式、输入、IME、DPI、多窗口、无障碍 |
-| Lunivect Studio | Phase 3 MVP | 复杂应用开发能力、文档模型、DockSpace、CodeEditor |
+| Lunivect Studio | 独立项目，Layout v1 冻结之后开工（2026-12-06 调整，不再是 Phase 3 的验证项目） | 复杂应用开发能力、文档模型、DockSpace、CodeEditor |
 | Lunivect Rhythm | Phase 4 | 低延迟输入、音频时钟、批处理、帧时间稳定、高刷新率 |
-| Opus 播放器（独立项目，现基于 Qt6，迁移到 Lunivect） | Phase 5 | Hi-Fi、变速变调、DSP、波形/频谱、曲库、长稳 |
+| Opus 播放器（独立项目，现基于 Qt6，迁移到 Lunivect） | Phase 3 开始，Phase 4 完成（2026-12-06 调整，见 DECISIONS.md） | Hi-Fi、变速变调、DSP、波形/频谱、曲库、长稳 |
 | Lunivect Binary Viewer | Phase 5 | 虚拟化表格、树、HexView、反汇编视图、控制流图、大文件 |
 | Lunivect Model Viewer | Phase 6 | 3D 网格、相机、材质、光照、Viewport3D 嵌入 |
 
@@ -36,7 +36,7 @@
 
 ## 3. Opus 播放器
 
-Opus 当前用 Qt6 开发。作为验证项目，Phase 5 把它迁移到 Lunivect；迁移本身就是"能否替代 Qt6"的直接检验——迁移中遇到的每个缺口都登记为 Lunivect 的任务。下表是迁移后的验收指标。
+Opus 当前用 Qt6 开发。作为验证项目，Phase 3 开始把它迁移到 Lunivect，Phase 4 完成（2026-12-06 从 Phase 5 提前）；迁移本身就是"能否替代 Qt6"的直接检验——迁移中遇到的每个缺口都登记为 Lunivect 的任务。下表是迁移后的验收指标。
 
 | 验收项 | 指标 |
 |---|---|
