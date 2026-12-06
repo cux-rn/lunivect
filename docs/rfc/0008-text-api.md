@@ -261,7 +261,7 @@ LNV_API void lnv_text_layout_destroy(LnvTextLayout *layout);
     - Windows：`Segoe UI Emoji`；
     - Linux：fontconfig 中 `color=true` 且语言为 `und-zsye` 的字体；
     - macOS（`Apple Color Emoji`）和 Android（`Noto Color Emoji`）随各自平台的文本任务。
-  - `Emoji_Presentation` 的数据由 Unicode 17.0.0 的 `emoji/emoji-data.txt` 生成成码位区间表（生成脚本放在 `tools/`，生成的文件里记下数据文件的 SHA-256），与入库的 libunibreak 用同一个 Unicode 版本。下载这个数据文件要负责人确认（AGENTS §3.7）。
+  - `Emoji_Presentation` 的数据由 Unicode 17.0.0 的 `emoji/emoji-data.txt` 生成成码位区间表（生成脚本放在 `tools/`，生成的文件里记下数据文件的 SHA-256），与入库的 libunibreak 用同一个 Unicode 版本。负责人已于 2026-12-07 确认下载这个数据文件（AGENTS §3.7，DECISIONS.md 同日）。
 - **SA 脚本**（泰文、老挝文、高棉文、缅甸文）：
   - Windows 上用 DirectWrite 分词补上词级断点（ADR-0005 决策 7）；Linux 退回按字素簇折行，这是已知限制。
   - **不提供**应用自定义分词器的接口：Phase 2 没有需求，以后真需要时另写修订。

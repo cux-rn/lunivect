@@ -185,7 +185,7 @@
     - 新增 `LNV_GLYPH_RASTER_COLOR`，输出预乘 sRGB 的 RGBA8；
     - `LnvGlyphRasterDesc` 加前景色和调色板，`LnvGlyphBitmap` 加格式和标志；
     - 新增 `lnv_font_face_has_color` 和五个上限常量（深度、节点数、停止点、临时缓冲、位图档尺寸）。
-  - **Emoji 呈现方式**：按 UTS #51 判定字素簇是 Emoji 呈现还是文本呈现，Emoji 呈现先找彩色字体。`Emoji_Presentation` 数据由 Unicode 17.0.0 的 `emoji-data.txt` 生成，下载要负责人确认。
+  - **Emoji 呈现方式**：按 UTS #51 判定字素簇是 Emoji 呈现还是文本呈现，Emoji 呈现先找彩色字体。`Emoji_Presentation` 数据由 Unicode 17.0.0 的 `emoji-data.txt` 生成。负责人 2026-12-07 确认下载：只下载这一个文件，来源 `https://www.unicode.org/Public/17.0.0/ucd/emoji/emoji-data.txt`，许可证 Unicode License v3，SHA-256 记在生成的文件里。
   - **Render2D**：
     - 前景色只在字形真的用到时才进缓存键；
     - 彩色字形不染色，只乘 alpha，任何字号都是位图；
