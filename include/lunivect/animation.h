@@ -507,7 +507,10 @@ LNV_API LnvResult lnv_anim_finish(LnvAnimDriver *driver, LnvAnim anim);
 
 /**
  * Seek local elapsed time (in ns, >= 0); updates sampled value and synchronously invokes `on_update`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * Animations created with LNV_ANIM_ABSOLUTE_CLOCK return LNV_ERR_UNSUPPORTED (scrub them via clock
+ * `generation` discontinuities in lnv_anim_driver_step_clock instead).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_UNSUPPORTED, or
+ *         LNV_ERR_WRONG_THREAD.
  * @ownership Borrows `driver`.
  * @thread owner-thread
  */

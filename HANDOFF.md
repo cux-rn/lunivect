@@ -4,6 +4,22 @@
 
 ---
 
+## 2026-12-07 · Neon · T2-ANIM-01 跟进：PR #64 审查 3 项修改（8 处属主线程检查、创建期预扩容回调缓冲、`ABSOLUTE_CLOCK` 禁用 `seek`，分支 `neon/T2-ANIM-01-followups`）
+
+状态：`in progress`（独立小 PR 处理 PR #64 评论中标明"放到跟进 PR"的全部 3 项。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 通过 `anim.core`、`cpp.headers` 与 `check_repo.py`；Linux/macOS/Android 待本 PR CI 验证）。
+
+### 做了什么
+- **8 个属主线程函数补全 `lnv_context_check_thread`（`src/animation/anim_driver.c`）**：
+  - `lnv_anim_destroy`、`lnv_anim_state`、`lnv_anim_progress`、`lnv_anim_driver_is_active`、`lnv_anim_driver_next_deadline_ns`、`lnv_anim_driver_count`、`lnv_anim_driver_set_reduced_motion`、`lnv_anim_driver_reduced_motion` 入口校验属主线程；非属主线程时记 `LNV_LOG_ERRORF` 并 `LNV_ASSERT`，`void` 函数直接返回不改状态，查询函数返回 `LNV_ANIM_STATE_INVALID` / `false` / `0`。
+- **`lnv_anim_create` 预扩容 `step_handles` 与 `pending_destroys`（`src/animation/anim_driver.c`）**：
+  - 在创建句柄前将两块复用缓冲扩至不小于 `live_count + 1`（OOM 时正常向上返回错误），彻底消除 `step_clock` 快照与回调内销毁时的堆分配及 OOM 泄漏路径。
+- **`ABSOLUTE_CLOCK` 动画禁用 `lnv_anim_seek`（`src/animation/anim_driver.c`、`include/lunivect/animation.h`、`docs/api/reference/animation.md`）**：
+  - 带 `LNV_ANIM_ABSOLUTE_CLOCK` 标志的动画调用 `lnv_anim_seek` 直接返回 `LNV_ERR_UNSUPPORTED`（不改状态、不触发 `on_update`），同步更新公共头注释与生成的 API 参考。
+- **单元测试（`tests/animation/test_animation.c`）**：
+  - 扩展 `anim.lifecycle_and_safety` 覆盖上述全部 3 项：工作线程调用 8 个函数的 Debug 断言与 Release 日志/返回值、注入 OOM 后步进与回调内销毁零分配且 0 泄漏、`ABSOLUTE_CLOCK` `seek` 返回 `LNV_ERR_UNSUPPORTED`。
+
+---
+
 ## 2026-12-06 · Neon · T2-POC-T2：COLRv1 彩色 Emoji 方案验证（分支 `neon/T2-POC-T2-color-emoji`）
 
 状态：`in progress`（`poc/t2-emoji/` 完整代码、原始数据、32/64/128 px 视觉并排对比图与结论报告 [`docs/poc/results/poc-t2.md`](docs/poc/results/poc-t2.md) 已就绪，待本 PR CI 与 Claude 审定后更新 ADR-0005 并标 done。本机 Windows 11 x64 `win-msvc-release` `/O2 /W4 /WX` 与 `win-msvc-asan` 均 0 警告、0 ASan 报告通过；Linux/macOS/Android 与 Direct2D 硬件 GPU 目标未测量）。

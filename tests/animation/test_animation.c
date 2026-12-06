@@ -645,15 +645,38 @@ static void test_clocks_and_seek(void)
     LNV_CHECK_EQ_INT(lnv_anim_get_value(f.drv, a_content, &val), LNV_OK);
     LNV_CHECK(fabsf(val.v.f32 - 50.0f) < 1e-4f);
 
-    /* Pause a_content and call lnv_anim_seek -> MUST synchronously fire on_update! */
+    /* ABSOLUTE_CLOCK animation must reject lnv_anim_seek with LNV_ERR_UNSUPPORTED. */
     LNV_CHECK_EQ_INT(lnv_anim_pause(f.drv, a_content), LNV_OK);
     LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a_content), LNV_ANIM_STATE_PAUSED);
     {
         int prev_u = sc.updates;
-        LNV_CHECK_EQ_INT(lnv_anim_seek(f.drv, a_content, 1500000000LL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_anim_seek(f.drv, a_content, 1500000000LL), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_INT(sc.updates, prev_u);
+        LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a_content), LNV_ANIM_STATE_PAUSED);
+    }
+
+    /* Regular (relative-clock) paused animation: lnv_anim_seek MUST synchronously fire on_update. */
+    {
+        LnvAnimDesc d_rel;
+        LnvAnim a_rel = {0};
+        int prev_u;
+        memset(&d_rel, 0, sizeof(d_rel));
+        d_rel.size = (uint32_t)sizeof(d_rel);
+        d_rel.clock = LNV_ANIM_CLOCK_MANUAL;
+        d_rel.flags = LNV_ANIM_START_PAUSED;
+        d_rel.from = lnv_anim_value_f32(0.0f);
+        d_rel.to = lnv_anim_value_f32(200.0f);
+        d_rel.duration_ns = 2000000000LL;
+        d_rel.on_update = cb_seek_track;
+        d_rel.user = &sc;
+        LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &d_rel, &a_rel), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a_rel), LNV_ANIM_STATE_IDLE);
+        prev_u = sc.updates;
+        LNV_CHECK_EQ_INT(lnv_anim_seek(f.drv, a_rel, 1500000000LL), LNV_OK);
         LNV_CHECK_EQ_INT(sc.updates, prev_u + 1);
         LNV_CHECK(fabsf(sc.last_val - 150.0f) < 1e-4f);
-        LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a_content), LNV_ANIM_STATE_PAUSED);
+        LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a_rel), LNV_ANIM_STATE_IDLE);
+        lnv_anim_destroy(f.drv, a_rel);
     }
 
     anim_fx_destroy(&f);
@@ -820,8 +843,16 @@ static void cb_reent_complete(const LnvAnimCallbackInfo *info, void *user)
 
 typedef struct WorkerThreadArg {
     LnvAnimDriver *drv;
+    LnvAnim live_anim;
     LnvResult step_res;
     LnvResult create_res;
+    LnvAnimState state_res;
+    float progress_res;
+    bool active_res;
+    int64_t deadline_res;
+    uint32_t count_res;
+    bool reduced_res;
+    int debug_panics;
 } WorkerThreadArg;
 
 static void worker_thread_fn(void *user)
@@ -836,6 +867,55 @@ static void worker_thread_fn(void *user)
     d.duration_ns = 100000000LL;
     a->step_res = lnv_anim_driver_step(a->drv, 100);
     a->create_res = lnv_anim_create(a->drv, &d, &h);
+
+    /* Exercise all 8 owner-thread void/query functions from a non-owner thread. */
+#if defined(LNV_DEBUG)
+    g_anim_panic_hits = 0;
+    lnv_set_panic_handler(anim_test_panic_handler, NULL);
+    if (setjmp(g_anim_panic_jmp) == 0) { lnv_anim_destroy(a->drv, a->live_anim); }
+    if (setjmp(g_anim_panic_jmp) == 0) { a->state_res = lnv_anim_state(a->drv, a->live_anim); }
+    if (setjmp(g_anim_panic_jmp) == 0) { a->progress_res = lnv_anim_progress(a->drv, a->live_anim); }
+    if (setjmp(g_anim_panic_jmp) == 0) { a->active_res = lnv_anim_driver_is_active(a->drv, LNV_ANIM_CLOCK_UI); }
+    if (setjmp(g_anim_panic_jmp) == 0) { a->deadline_res = lnv_anim_driver_next_deadline_ns(a->drv, LNV_ANIM_CLOCK_UI); }
+    if (setjmp(g_anim_panic_jmp) == 0) { a->count_res = lnv_anim_driver_count(a->drv); }
+    if (setjmp(g_anim_panic_jmp) == 0) { lnv_anim_driver_set_reduced_motion(a->drv, true); }
+    if (setjmp(g_anim_panic_jmp) == 0) { a->reduced_res = lnv_anim_driver_reduced_motion(a->drv); }
+    lnv_set_panic_handler(NULL, NULL);
+    a->debug_panics = g_anim_panic_hits;
+#else
+    lnv_anim_destroy(a->drv, a->live_anim);
+    a->state_res = lnv_anim_state(a->drv, a->live_anim);
+    a->progress_res = lnv_anim_progress(a->drv, a->live_anim);
+    a->active_res = lnv_anim_driver_is_active(a->drv, LNV_ANIM_CLOCK_UI);
+    a->deadline_res = lnv_anim_driver_next_deadline_ns(a->drv, LNV_ANIM_CLOCK_UI);
+    a->count_res = lnv_anim_driver_count(a->drv);
+    lnv_anim_driver_set_reduced_motion(a->drv, true);
+    a->reduced_res = lnv_anim_driver_reduced_motion(a->drv);
+#endif
+}
+
+typedef struct OomDestroyState {
+    LnvAnimDriver *drv;
+    LnvAnim other;
+    int fired;
+} OomDestroyState;
+
+static void cb_oom_destroy_update(const LnvAnimCallbackInfo *info, void *user)
+{
+    OomDestroyState *st = (OomDestroyState *)user;
+    st->fired++;
+    if (st->other.id != 0u) {
+        lnv_anim_destroy(st->drv, st->other);
+        st->other.id = 0u;
+    }
+    lnv_anim_destroy(st->drv, info->anim);
+}
+
+static void cb_abs_seek_noop(const LnvAnimCallbackInfo *info, void *user)
+{
+    int *hits = (int *)user;
+    (void)info;
+    (*hits)++;
 }
 
 static void test_lifecycle_and_safety(void)
@@ -1030,17 +1110,117 @@ static void test_lifecycle_and_safety(void)
         lnv_anim_destroy(f.drv, a_ess);
     }
 
-    /* 6. Cross-thread calls return LNV_ERR_WRONG_THREAD */
+    /* 6. Cross-thread calls return LNV_ERR_WRONG_THREAD and assert/log on all 8 void/query functions. */
     {
         WorkerThreadArg wa;
         LnvThread *th = NULL;
+        LnvAnimDesc d;
+        LnvAnim live = {0};
+        int err_before;
+
+        memset(&d, 0, sizeof(d));
+        d.size = (uint32_t)sizeof(d);
+        d.from = lnv_anim_value_f32(0.0f);
+        d.to = lnv_anim_value_f32(100.0f);
+        d.duration_ns = 1000000000LL;
+        LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &d, &live), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 3000000000LL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 3250000000LL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, live), LNV_ANIM_STATE_RUNNING);
+        LNV_CHECK(!lnv_anim_driver_reduced_motion(f.drv));
+
+        err_before = f.log.errors;
         memset(&wa, 0, sizeof(wa));
         wa.drv = f.drv;
+        wa.live_anim = live;
+        wa.state_res = LNV_ANIM_STATE_RUNNING;
+        wa.progress_res = 0.5f;
+        wa.active_res = true;
+        wa.deadline_res = 12345;
+        wa.count_res = 99u;
+        wa.reduced_res = true;
         LNV_CHECK_EQ_INT(lnv_thread_create(lnv_default_allocator(), worker_thread_fn, &wa,
                                            "anim_wrong_thread", &th), LNV_OK);
         lnv_thread_join(th);
         LNV_CHECK_EQ_INT(wa.step_res, LNV_ERR_WRONG_THREAD);
         LNV_CHECK_EQ_INT(wa.create_res, LNV_ERR_WRONG_THREAD);
+        LNV_CHECK(f.log.errors >= err_before + 8);
+#if defined(LNV_DEBUG)
+        LNV_CHECK_EQ_INT(wa.debug_panics, 8);
+#else
+        LNV_CHECK_EQ_INT(wa.state_res, LNV_ANIM_STATE_INVALID);
+        LNV_CHECK(wa.progress_res == 0.0f);
+        LNV_CHECK(!wa.active_res);
+        LNV_CHECK_EQ_INT(wa.deadline_res, 0);
+        LNV_CHECK_EQ_INT(wa.count_res, 0u);
+        LNV_CHECK(!wa.reduced_res);
+#endif
+        /* Verify wrong-thread destroy and set_reduced_motion did NOT mutate driver state. */
+        LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, live), LNV_ANIM_STATE_RUNNING);
+        LNV_CHECK_EQ_INT(lnv_anim_driver_count(f.drv), 1u);
+        LNV_CHECK(!lnv_anim_driver_reduced_motion(f.drv));
+        lnv_anim_destroy(f.drv, live);
+    }
+
+    /* 7. Pre-grown step_handles & pending_destroys: step + destroy-in-callback succeed under OOM. */
+    {
+        OomDestroyState ost;
+        LnvAnimDesc d;
+        LnvAnim a1 = {0}, a2 = {0};
+        memset(&ost, 0, sizeof(ost));
+        ost.drv = f.drv;
+
+        memset(&d, 0, sizeof(d));
+        d.size = (uint32_t)sizeof(d);
+        d.from = lnv_anim_value_f32(0.0f);
+        d.to = lnv_anim_value_f32(50.0f);
+        d.duration_ns = 1000000000LL;
+        LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &d, &a2), LNV_OK);
+        ost.other = a2;
+
+        d.on_update = cb_oom_destroy_update;
+        d.user = &ost;
+        LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &d, &a1), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_anim_driver_count(f.drv), 2u);
+
+        /* Inject OOM on all subsequent heap allocations: stepping and callback-destroy must not allocate. */
+        lnv_tracking_allocator_fail_after(&f.tracker, 0);
+        LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 4000000000LL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 4200000000LL), LNV_OK);
+        lnv_tracking_allocator_fail_after(&f.tracker, -1);
+
+        LNV_CHECK(ost.fired >= 1);
+        LNV_CHECK_EQ_INT(lnv_anim_driver_count(f.drv), 0u);
+        LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a1), LNV_ANIM_STATE_INVALID);
+        LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a2), LNV_ANIM_STATE_INVALID);
+    }
+
+    /* 8. lnv_anim_seek on LNV_ANIM_ABSOLUTE_CLOCK returns LNV_ERR_UNSUPPORTED without firing callbacks. */
+    {
+        LnvAnimDesc d;
+        LnvAnim a = {0};
+        LnvAnimValue val;
+        int cb_hits = 0;
+
+        memset(&d, 0, sizeof(d));
+        d.size = (uint32_t)sizeof(d);
+        d.clock = LNV_ANIM_CLOCK_CONTENT;
+        d.flags = LNV_ANIM_ABSOLUTE_CLOCK;
+        d.start_time_ns = 1000000000LL;
+        d.duration_ns = 1000000000LL;
+        d.from = lnv_anim_value_f32(10.0f);
+        d.to = lnv_anim_value_f32(20.0f);
+        d.on_update = cb_abs_seek_noop;
+        d.user = &cb_hits;
+        LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &d, &a), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_anim_driver_step_clock(f.drv, LNV_ANIM_CLOCK_CONTENT, 1200000000LL, 0u), LNV_OK);
+        LNV_CHECK_EQ_INT(cb_hits, 1);
+
+        LNV_CHECK_EQ_INT(lnv_anim_seek(f.drv, a, 500000000LL), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_INT(cb_hits, 1);
+        LNV_CHECK_EQ_INT(lnv_anim_get_value(f.drv, a, &val), LNV_OK);
+        LNV_CHECK(fabsf(val.v.f32 - 12.0f) < 1e-4f);
+        lnv_anim_destroy(f.drv, a);
     }
 
     anim_fx_destroy(&f);
