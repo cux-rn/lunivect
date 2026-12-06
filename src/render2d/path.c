@@ -659,18 +659,25 @@ static bool r2d_is_ear(const R2dEarNode_ *ear)
 
 static bool r2d_emit_interior_tri(R2dTriBuf_ *tb, R2dPt_ a, R2dPt_ b, R2dPt_ c)
 {
-    double area = r2d_cross2(a.px, a.py, b.px, b.py, c.px, c.py);
-    if (fabs(area) <= 1e-12) return true;
-    /* Always emit with positive y-down orientation so no interior triangle is ever flipped. */
-    if (area < 0.0) {
-        R2dPt_ tmp = b;
-        b = c;
-        c = tmp;
+    LnvR2dTessVert_ va = r2d_make_vert(a.px, a.py, a.dx, a.dy, 1.0f);
+    LnvR2dTessVert_ vb = r2d_make_vert(b.px, b.py, b.dx, b.dy, 1.0f);
+    LnvR2dTessVert_ vc = r2d_make_vert(c.px, c.py, c.dx, c.dy, 1.0f);
+    double area;
+    if (!isfinite(va.px) || !isfinite(va.py) || !isfinite(vb.px) || !isfinite(vb.py) ||
+        !isfinite(vc.px) || !isfinite(vc.py)) {
+        return true;
     }
-    return r2d_tribuf_emit(tb,
-                           r2d_make_vert(a.px, a.py, a.dx, a.dy, 1.0f),
-                           r2d_make_vert(b.px, b.py, b.dx, b.dy, 1.0f),
-                           r2d_make_vert(c.px, c.py, c.dx, c.dy, 1.0f));
+    area = ((double)vb.px - (double)va.px) * ((double)vc.py - (double)va.py) -
+           ((double)vb.py - (double)va.py) * ((double)vc.px - (double)va.px);
+    if (!isfinite(area) || fabs(area) <= 1e-12) return true;
+    /* Always emit with positive y-down orientation after double -> float vertex quantization
+     * so no interior triangle is ever flipped even on nearly-collinear vertices. */
+    if (area < 0.0) {
+        LnvR2dTessVert_ tmp = vb;
+        vb = vc;
+        vc = tmp;
+    }
+    return r2d_tribuf_emit(tb, va, vb, vc);
 }
 
 static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count)

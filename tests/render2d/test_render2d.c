@@ -2216,7 +2216,14 @@ static void run_layer_pool_reclaim(LnvGpuBackend backend)
     LNV_CHECK_EQ_INT(f.r2d->layer_pool_count, 1u);
 #endif
     lnv_tracking_allocator_stats(&f.tracker, &peak_stats);
-    LNV_CHECK(peak_stats.live_count > base_stats.live_count);
+    /* Metal reuses LnvMetalTexture wrapper structs from an internal free list after the warm-up
+     * destroy (RFC-0006 steady-state zero-alloc), so live_count stays equal on Metal while
+     * layer_pool_count above still verifies the 0 -> 1 -> 1 -> 0 pool lifecycle. */
+    if (backend != LNV_GPU_BACKEND_METAL) {
+        LNV_CHECK(peak_stats.live_count > base_stats.live_count);
+    } else {
+        LNV_CHECK(peak_stats.live_count >= base_stats.live_count);
+    }
 
     /* Run 179 empty frames: texture is still retained in pool (not yet idle for 180 frames). */
     for (frame = 0u; frame < LNV_R2D_LAYER_POOL_IDLE_FRAMES - 1u; ++frame) {
