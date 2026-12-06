@@ -4,6 +4,28 @@
 
 ---
 
+## 2026-12-06 · Neon · T2-R2D-02 PR 1：嵌套圆角/旋转裁剪遮罩层、`push_layer` 透明度与混合图层、离屏纹理池与离屏渲染（分支 `neon/T2-R2D-02-clip-layers`）
+
+状态：`in progress`（T2-R2D-02 按 3 个 PR 推进，本 PR 为 PR 1/3：嵌套解析裁剪、图层、尺寸分桶离屏纹理池与任意纹理离屏一致验证；PR 2 为路径填充/描边/路径裁剪 + `fuzz_path`，PR 3 为自定义片段着色器与三后端 Golden。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 通过 `render2d.d3d11` 与 `render2d.vulkan` 11/11（软件 WARP + lavapipe 以及硬件 D3D11 调试层 + 硬件 Vulkan Khronos 验证层均零警告通过）与 `check_repo.py`；macOS Metal 与 Linux 待本 PR CI 验证）。
+
+### 做了什么
+- **公共头与 API 参考（`include/lunivect/render2d.h`、`docs/api/reference/render2d.md`）**：按 RFC-0007 §6 新增 `LNV_CANVAS_MAX_LAYER_DEPTH`（8）、`LnvCanvasLayer`（以 `LNV_DESC_HAS` 检查前向兼容 `size`）与 `lnv_canvas_push_layer`。
+- **尺寸分桶离屏纹理池与深度优先多通道执行（`src/render2d/render2d.c`、`src/render2d/render2d_internal.h`）**：
+  - 按 64 px（≤ 256）及 2 的幂（> 256，夹至 `max_texture_2d`）分桶复用 `RENDER_TARGET | SAMPLED` 离屏纹理，依据 RFC-0009（`lnv_gpu_current_frame` / `lnv_gpu_completed_frame`）精确判断回收时机，设备丢失恢复时自动清零复用计数；
+  - `lnv_render2d_end` 在帧 Arena 内按 `depth` 降序对所有活跃离屏通道计数排序，单次 `lnv_gpu_frame_alloc` 上传全部实例并在主通道之前深度优先执行全部子图层/遮罩通道（无图层时零开销直通）；空内容图层在 `pop` 时直接裁掉并归还纹理槽，不发 GPU 通道。
+- **图层与嵌套解析裁剪（`src/render2d/canvas.c`、`docs/status/feature-matrix.md`）**：
+  - `r2d_phys_transform` 减去当前通道物理原点 `(pass_origin_x, pass_origin_y)`，使子通道内所有图元、渐变、像素对齐与单层 SDF 裁剪在整数平移下保持精确一致；
+  - `lnv_canvas_push_layer` 支持显式边界或空边界继承当前裁剪区、组不透明度（`opacity`）与 `NORMAL`/`ADD`/`SCREEN`/`MULTIPLY` 混合模式，兼容 UNORM 与线性 `_SRGB`/`RGBA16_FLOAT` 目标；
+  - `r2d_push_analytical_clip` 在已有活跃解析裁剪时不再返回 `LNV_ERR_NOT_IMPLEMENTED`，自动提升为池化离屏裁剪遮罩通道（支持 2–8 层嵌套圆角/旋转裁剪精确相交），并从 `docs/status/feature-matrix.md` 未实现表移除 `r2d_push_analytical_clip`。
+- **测试（`tests/render2d/test_render2d.c`）**：
+  - 更新 `validate` 覆盖 `LnvCanvasLayer` 前向兼容 `size`、越界 `opacity` 与超深 `LNV_CANVAS_MAX_LAYER_DEPTH`；
+  - 新增 `render2d.<backend>.layers_and_nested_clips`：验证 3 层嵌套圆角/旋转裁剪、`push_layer(0.5)` 组不透明度（重叠处无底层透色）、`ADD`/`MULTIPLY` 与嵌套图层、空边界/空内容裁除、离屏渲染到任意纹理再 `draw_texture` 与直接上屏逐像素 0 差值、8 帧稳态零堆分配及设备丢失恢复。
+
+### 下一步
+- 已达 `AGENTS.md §3.7` 待审 PR 上限（PR #58、#59、本 PR），待 Claude 审查合流后继续 `T2-R2D-02` PR 2（路径填充/描边/路径裁剪 + `fuzz_path`）与 PR 3（自定义着色器 + 三后端 Golden）。
+
+---
+
 ## 2026-12-06 · Neon · T2-TEXT-01 跟进：KI-041 跨样式整形上下文、`caret.c` 日志与 TD-015/TD-016（分支 `neon/T2-TEXT-01-followups`）
 
 状态：`in progress`（响应 Claude 对 PR #54/#56/#57 审查中标为"放到下一个 PR"的 3 项跟进。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 通过 `text.core` 13/13、`fuzz.font.replay`、`fuzz.text_layout.replay` 与 `check_repo.py`；全平台待本 PR CI 验证）。

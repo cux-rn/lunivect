@@ -81,10 +81,38 @@ typedef struct LnvR2dFrameParams_ {
 typedef struct LnvR2dDrawItem_ {
     LnvR2dInstance_ inst;
     uint32_t blend;
-    uint32_t scissor[4];       /* x, y, w, h in physical pixels */
+    uint32_t scissor[4];       /* x, y, w, h in active pass physical pixels */
     uint32_t clip_chunk;       /* which 255-entry ClipTable chunk this instance references */
+    uint32_t pass_idx;         /* 0 = main target; >0 = offscreen layer / clip-mask pass */
     uint64_t extra_tex_id;     /* 0 = dummy_rgba_2d; else LnvGpuTexture.id */
 } LnvR2dDrawItem_;
+
+/* Size-bucketed offscreen texture pool slot (RFC-0007 §6, RFC-0009 frame-safe reuse). */
+typedef struct LnvR2dLayerTex_ {
+    LnvGpuTexture tex;
+    LnvGpuFormat format;
+    uint32_t width;
+    uint32_t height;
+    uint64_t last_used_frame;
+    uint64_t prev_used_frame;  /* restored if pass ends up empty or canvas fails */
+    bool in_use_in_canvas;
+} LnvR2dLayerTex_;
+
+/* Recorded render pass node (pass 0 = main target; passes 1..N = offscreen layers/masks). */
+typedef struct LnvR2dPass_ {
+    LnvGpuTexture tex;
+    LnvGpuFormat format;
+    uint32_t origin_x;         /* physical origin relative to main canvas (0, 0) */
+    uint32_t origin_y;
+    uint32_t width;            /* active region width in physical pixels */
+    uint32_t height;           /* active region height in physical pixels */
+    uint32_t tex_w;            /* pooled texture width (>= width) */
+    uint32_t tex_h;            /* pooled texture height (>= height) */
+    uint32_t depth;            /* 0 = main pass; 1..LNV_CANVAS_MAX_LAYER_DEPTH */
+    uint32_t pool_slot;        /* index into r->layer_pool (UINT32_MAX for pass 0) */
+    uint32_t item_count;       /* draw items emitted into this pass */
+    bool active;               /* false if discarded because item_count == 0 */
+} LnvR2dPass_;
 
 /* Cached gradient ramp row. */
 typedef struct LnvR2dGradEntry_ {
@@ -164,6 +192,8 @@ typedef uint32_t LnvR2dStackKind_;
 #define LNV_R2D_STACK_OPACITY         3u
 #define LNV_R2D_STACK_BLEND           4u
 #define LNV_R2D_STACK_SNAPPING        5u
+#define LNV_R2D_STACK_LAYER           6u
+#define LNV_R2D_STACK_CLIP_MASK       7u
 
 typedef struct LnvR2dStackEntry_ {
     LnvR2dStackKind_ kind;
@@ -180,6 +210,25 @@ typedef struct LnvR2dStackEntry_ {
             uint32_t prev_clip_index;
             bool prev_has_analytical;
         } analytical;
+        struct {
+            uint32_t prev_pass;
+            uint32_t prev_origin_x;
+            uint32_t prev_origin_y;
+            uint32_t prev_pass_w;
+            uint32_t prev_pass_h;
+            uint32_t prev_scissor[4];
+            bool prev_scissor_empty;
+            uint32_t prev_clip_chunk;
+            uint32_t prev_clip_index;
+            bool prev_has_analytical;
+            float prev_opacity;
+            LnvCanvasBlend prev_blend;
+            uint32_t child_pass;         /* UINT32_MAX if culled/empty */
+            uint32_t parent_local_x;     /* child rect origin in parent pass pixels */
+            uint32_t parent_local_y;
+            float composite_opacity;
+            LnvCanvasBlend composite_blend;
+        } layer;
         float prev_opacity;
         LnvCanvasBlend prev_blend;
         bool prev_snapping;
@@ -198,6 +247,14 @@ struct LnvCanvas {
     int64_t time_ns;
 
     LnvResult error;
+
+    /* Active pass state (pass 0 = main target; >0 = offscreen layer / clip-mask pass) */
+    uint32_t current_pass;
+    uint32_t pass_origin_x;
+    uint32_t pass_origin_y;
+    uint32_t pass_w;
+    uint32_t pass_h;
+    uint32_t layer_depth;
 
     /* Current drawing state */
     LnvMat3 transform;
@@ -274,6 +331,14 @@ struct LnvRender2D {
     uint32_t clip_count;       /* total analytical clips recorded in current canvas */
     uint32_t clip_capacity;
 
+    /* Render pass graph & size-bucketed offscreen layer texture pool (T2-R2D-02, RFC-0007 §6) */
+    LnvR2dPass_ *passes;
+    uint32_t pass_count;
+    uint32_t pass_cap;
+    LnvR2dLayerTex_ *layer_pool;
+    uint32_t layer_pool_count;
+    uint32_t layer_pool_cap;
+
     /* Active canvas state */
     bool canvas_open;
     struct LnvCanvas canvas;
@@ -283,11 +348,15 @@ struct LnvRender2D {
 
 /* Internal helpers shared between render2d.c, canvas.c and atlas.c */
 void *lnv_r2d_alloc_zero_(const LnvAllocator *alloc, size_t size, size_t align);
+bool lnv_r2d_target_is_linear_(LnvGpuFormat fmt);
 LnvResult lnv_r2d_fail_(LnvRender2D *r, LnvResult err, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 void lnv_r2d_canvas_fail_(LnvCanvas *c, LnvResult err, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 LnvResult lnv_r2d_grad_acquire_(LnvRender2D *r, const LnvPaint *paint, uint32_t *out_row);
 LnvResult lnv_r2d_push_item_(LnvRender2D *r, const LnvR2dDrawItem_ *item);
 LnvResult lnv_r2d_push_clip_(LnvRender2D *r, const LnvR2dClipEntry_ *clip, uint32_t *out_chunk, uint32_t *out_index);
+LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, uint32_t depth, uint32_t origin_x,
+                                uint32_t origin_y, uint32_t w, uint32_t h, uint32_t *out_pass_idx);
+void lnv_r2d_pass_discard_empty_(LnvRender2D *r, uint32_t pass_idx);
 
 /* Atlas & image lifecycle hooks called by render2d.c / canvas.c */
 LnvResult lnv_r2d_atlas_init_(LnvRender2D *r);

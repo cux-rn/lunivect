@@ -338,13 +338,43 @@ static void run_validate(LnvGpuBackend backend)
     }
     LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
 
-    /* Nested rounded-rect clip -> LNV_ERR_NOT_IMPLEMENTED (RFC-0007 §3, until T2-R2D-02) */
+    /* Layer validation: size too small -> INVALID_ARGUMENT, larger -> OK, bad opacity/blend -> INVALID_ARGUMENT,
+     * depth > LNV_CANVAS_MAX_LAYER_DEPTH -> LIMIT_EXCEEDED (RFC-0007 §6). */
     LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
-    lnv_canvas_push_clip_rounded_rect(c, lnv_rect(0, 0, 100, 100), lnv_corner_radii(12.0f));
-    LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_OK);
-    lnv_canvas_push_clip_rounded_rect(c, lnv_rect(10, 10, 80, 80), lnv_corner_radii(8.0f));
-    LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_NOT_IMPLEMENTED);
-    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_NOT_IMPLEMENTED);
+    {
+        LnvCanvasLayer bad_ly;
+        memset(&bad_ly, 0, sizeof(bad_ly));
+        bad_ly.size = 4u;
+        lnv_canvas_push_layer(c, &bad_ly);
+        LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
+    }
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    {
+        LnvCanvasLayer bad_ly;
+        memset(&bad_ly, 0, sizeof(bad_ly));
+        bad_ly.size = (uint32_t)sizeof(bad_ly);
+        bad_ly.opacity = 1.5f;
+        lnv_canvas_push_layer(c, &bad_ly);
+        LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
+    }
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    {
+        LnvCanvasLayer ly;
+        memset(&ly, 0, sizeof(ly));
+        ly.size = (uint32_t)sizeof(ly) + 16u; /* forward-compatible larger size accepted */
+        ly.bounds = lnv_rect(0, 0, 64, 64);
+        ly.opacity = 1.0f;
+        ly.blend = LNV_CANVAS_BLEND_NORMAL;
+        for (i = 0u; i <= LNV_CANVAS_MAX_LAYER_DEPTH; ++i) {
+            lnv_canvas_push_layer(c, &ly);
+        }
+        LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_LIMIT_EXCEEDED);
+    }
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_LIMIT_EXCEEDED);
 
     LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
 
@@ -1374,6 +1404,287 @@ static void run_frame_reclaim_ki040(LnvGpuBackend backend)
     lnv_context_destroy(ctx);
 }
 
+/* ---- 11. Nested rounded/rotated clips, layers (opacity/blend/pool) & offscreen parity -------- */
+
+static void draw_offscreen_parity_scene(LnvCanvas *c)
+{
+    LnvPaint bg_grad;
+    LnvGradientStop stops[2] = {{0.0f, lnv_color8(40, 80, 180, 255)}, {1.0f, lnv_color8(200, 90, 60, 255)}};
+    LnvPaint red = lnv_paint_solid(lnv_color8(230, 40, 40, 255));
+    LnvPaint green = lnv_paint_solid(lnv_color8(40, 210, 80, 255));
+    LnvPaint yellow = lnv_paint_solid(lnv_color8(240, 220, 40, 255));
+    LnvCanvasLayer ly;
+
+    memset(&bg_grad, 0, sizeof(bg_grad));
+    bg_grad.kind = LNV_PAINT_LINEAR_GRADIENT;
+    bg_grad.p0 = lnv_vec2(0, 0);
+    bg_grad.p1 = lnv_vec2(128, 128);
+    bg_grad.stops = stops;
+    bg_grad.stop_count = 2u;
+    lnv_canvas_fill_rounded_rect(c, lnv_rect(8, 8, 112, 112), lnv_corner_radii(16.0f), &bg_grad);
+
+    /* Nested rounded-rect clips */
+    lnv_canvas_push_clip_rounded_rect(c, lnv_rect(16, 16, 80, 80), lnv_corner_radii(20.0f));
+    lnv_canvas_push_clip_rounded_rect(c, lnv_rect(36, 36, 72, 72), lnv_corner_radii(18.0f));
+    lnv_canvas_fill_rect(c, lnv_rect(0, 0, 128, 128), &yellow);
+    lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+
+    /* Group opacity layer */
+    memset(&ly, 0, sizeof(ly));
+    ly.size = (uint32_t)sizeof(ly);
+    ly.bounds = lnv_rect(20, 20, 88, 88);
+    ly.opacity = 0.5f;
+    ly.blend = LNV_CANVAS_BLEND_NORMAL;
+    lnv_canvas_push_layer(c, &ly);
+    lnv_canvas_fill_rect(c, lnv_rect(24, 24, 52, 52), &red);
+    lnv_canvas_fill_rect(c, lnv_rect(44, 44, 52, 52), &green);
+    lnv_canvas_pop(c);
+}
+
+static void run_layers_and_nested_clips(LnvGpuBackend backend)
+{
+    R2dFx f;
+    LnvCanvas *c = NULL;
+    LnvRender2DTarget t;
+    LnvRender2DStats st;
+    unsigned char px[R2D_SZ * R2D_PITCH];
+    unsigned char px_direct[R2D_SZ * R2D_PITCH];
+    unsigned char px_off[R2D_SZ * R2D_PITCH];
+    LnvPaint red = lnv_paint_solid(lnv_color8(240, 20, 20, 255));
+    LnvPaint blue = lnv_paint_solid(lnv_color8(20, 40, 240, 255));
+    LnvPaint white = lnv_paint_solid(lnv_color8(255, 255, 255, 255));
+    LnvPaint green = lnv_paint_solid(lnv_color8(0, 200, 0, 255));
+    LnvPaint half_red = lnv_paint_solid(lnv_color8(200, 0, 0, 255));
+    LnvPaint half_blue = lnv_paint_solid(lnv_color8(0, 0, 200, 255));
+
+    if (!r2d_fx_init_ex(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM, NULL, true)) return;
+
+    memset(&t, 0, sizeof(t));
+    t.size = (uint32_t)sizeof(t);
+    t.texture = f.rt;
+    t.load = LNV_GPU_LOAD_CLEAR;
+    t.clear_color = lnv_color8(0, 0, 0, 255);
+    t.content_scale = 1.0f;
+
+    /* 1. 2-level & 3-level nested rounded/rotated clips */
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    lnv_canvas_push_clip_rounded_rect(c, lnv_rect(10, 10, 80, 80), lnv_corner_radii(24.0f));
+    lnv_canvas_push_clip_rounded_rect(c, lnv_rect(40, 40, 80, 80), lnv_corner_radii(24.0f));
+    {
+        /* 3rd level: rotated clip centered at (64, 64) */
+        LnvMat3 rot = lnv_mat3_mul(lnv_mat3_translate(64.0f, 64.0f), lnv_mat3_rotate(0.785398f));
+        lnv_canvas_push_transform(c, &rot);
+        lnv_canvas_push_clip_rect(c, lnv_rect(-28.0f, -28.0f, 56.0f, 56.0f));
+        lnv_canvas_fill_rect(c, lnv_rect(-64.0f, -64.0f, 128.0f, 128.0f), &green);
+        lnv_canvas_pop(c); /* clip 3 */
+        lnv_canvas_pop(c); /* transform */
+    }
+    lnv_canvas_pop(c); /* clip 2 */
+    lnv_canvas_pop(c); /* clip 1 */
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+
+    lnv_render2d_stats(f.r2d, &st);
+    LNV_CHECK_EQ_INT(st.layers, 2u); /* level 2 + level 3 promoted to offscreen clip layers */
+    if (r2d_readback(&f, px)) {
+        CHECK_PX_TOL(px, 64, 64, 0, 200, 0, 255, 2);   /* inside all 3 clips */
+        CHECK_PX_TOL(px, 24, 24, 0, 0, 0, 255, 2);     /* inside clip 1 only */
+        CHECK_PX_TOL(px, 104, 104, 0, 0, 0, 255, 2);   /* inside clip 2 only */
+        CHECK_PX_TOL(px, 42, 42, 0, 0, 0, 255, 2);     /* outside clip 2 rounded corner (r=24 at (40,40)) */
+        CHECK_PX_TOL(px, 88, 42, 0, 0, 0, 255, 2);     /* outside clip 1 rounded corner (r=24 at (90,10)) */
+    }
+
+    /* 2. Group opacity (push_layer 0.5) vs overlapping shapes: top shape fully occludes bottom inside layer! */
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    {
+        LnvCanvasLayer ly;
+        memset(&ly, 0, sizeof(ly));
+        ly.size = (uint32_t)sizeof(ly);
+        ly.bounds = lnv_rect(10, 10, 108, 108);
+        ly.opacity = 0.5f;
+        ly.blend = LNV_CANVAS_BLEND_NORMAL;
+        lnv_canvas_push_layer(c, &ly);
+        lnv_canvas_fill_rect(c, lnv_rect(16, 16, 64, 64), &red);   /* [16..80) */
+        lnv_canvas_fill_rect(c, lnv_rect(48, 48, 64, 64), &blue);  /* [48..112), overlaps [48..80) */
+        lnv_canvas_pop(c);
+    }
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+
+    lnv_render2d_stats(f.r2d, &st);
+    LNV_CHECK_EQ_INT(st.layers, 1u);
+    if (r2d_readback(&f, px)) {
+        /* Red-only region at (24,24): 0.5 * (240, 20, 20) over black = (120, 10, 10) */
+        CHECK_PX_TOL(px, 24, 24, 120, 10, 10, 255, 3);
+        /* Overlap region at (64,64): blue completely occluded red inside layer -> 0.5 * (20, 40, 240) = (10, 20, 120)!
+         * (With push_opacity instead of push_layer, red would bleed through giving R ~ 65!) */
+        CHECK_PX_TOL(px, 64, 64, 10, 20, 120, 255, 3);
+        /* Blue-only region at (100,100): identical to overlap (10, 20, 120) */
+        CHECK_PX_TOL(px, 100, 100, 10, 20, 120, 255, 3);
+    }
+
+    /* 3. Layer blend modes (ADD, MULTIPLY), nested layers, empty-bounds & empty-content culling */
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    lnv_canvas_fill_rect(c, lnv_rect(0, 0, 64, 128), &half_red);
+    lnv_canvas_fill_rect(c, lnv_rect(64, 0, 64, 128), &white);
+    {
+        /* Left half: ADD layer with blue -> (200, 0, 200) */
+        LnvCanvasLayer ly_add;
+        memset(&ly_add, 0, sizeof(ly_add));
+        ly_add.size = (uint32_t)sizeof(ly_add);
+        ly_add.bounds = lnv_rect(0, 0, 0, 0); /* empty -> inherits current clip bounds */
+        ly_add.opacity = 1.0f;
+        ly_add.blend = LNV_CANVAS_BLEND_ADD;
+        lnv_canvas_push_clip_rect(c, lnv_rect(8, 8, 48, 48));
+        lnv_canvas_push_layer(c, &ly_add);
+        lnv_canvas_fill_rect(c, lnv_rect(0, 0, 64, 64), &half_blue);
+        lnv_canvas_pop(c);
+        lnv_canvas_pop(c);
+
+        /* Right half: nested layer inside layer (0.5 * 0.5 = 0.25 opacity) with MULTIPLY blend */
+        LnvCanvasLayer ly_outer, ly_inner, ly_empty;
+        memset(&ly_outer, 0, sizeof(ly_outer));
+        ly_outer.size = (uint32_t)sizeof(ly_outer);
+        ly_outer.bounds = lnv_rect(72, 8, 48, 48);
+        ly_outer.opacity = 0.5f;
+        ly_outer.blend = LNV_CANVAS_BLEND_MULTIPLY;
+        lnv_canvas_push_layer(c, &ly_outer);
+        memset(&ly_inner, 0, sizeof(ly_inner));
+        ly_inner.size = (uint32_t)sizeof(ly_inner);
+        ly_inner.bounds = lnv_rect(72, 8, 48, 48);
+        ly_inner.opacity = 0.5f;
+        ly_inner.blend = LNV_CANVAS_BLEND_NORMAL;
+        lnv_canvas_push_layer(c, &ly_inner);
+        lnv_canvas_fill_rect(c, lnv_rect(72, 8, 48, 48), &red); /* inner premul red * 0.25 over white with MULTIPLY */
+        lnv_canvas_pop(c);
+        lnv_canvas_pop(c);
+
+        /* Empty-content layer must be culled cleanly (0 extra GPU pass) */
+        memset(&ly_empty, 0, sizeof(ly_empty));
+        ly_empty.size = (uint32_t)sizeof(ly_empty);
+        ly_empty.bounds = lnv_rect(0, 64, 64, 64);
+        ly_empty.opacity = 0.8f;
+        ly_empty.blend = LNV_CANVAS_BLEND_NORMAL;
+        lnv_canvas_push_layer(c, &ly_empty);
+        lnv_canvas_pop(c);
+    }
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+    lnv_render2d_stats(f.r2d, &st);
+    LNV_CHECK_EQ_INT(st.layers, 3u); /* ly_add + ly_outer + ly_inner; ly_empty culled */
+    if (r2d_readback(&f, px)) {
+        CHECK_PX_TOL(px, 32, 32, 200, 0, 200, 255, 3); /* ADD */
+        /* MULTIPLY on opaque white: src*dst + dst*(1-src.a) = (0.25*240 + 0.75*255, 0.25*20 + 0.75*255, 0.25*20 + 0.75*255)
+         * = (251, 196, 196) */
+        CHECK_PX_TOL(px, 96, 32, 251, 196, 196, 255, 4);
+    }
+
+    /* 4. Offscreen render-to-arbitrary-texture pixel-exact parity vs on-screen direct render */
+    {
+        LnvGpuTextureDesc otd;
+        LnvGpuTexture off_tex;
+        LnvRender2DTarget ot;
+        uint32_t y, x, max_diff = 0u;
+        memset(&otd, 0, sizeof(otd));
+        otd.size = (uint32_t)sizeof(otd);
+        otd.width = R2D_SZ;
+        otd.height = R2D_SZ;
+        otd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        otd.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED;
+        otd.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        otd.array_layers = 1u;
+        otd.mip_levels = 1u;
+        otd.sample_count = 1u;
+        otd.debug_name = "test.r2d.offscreen_parity";
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_create(f.dev, &otd, NULL, &off_tex), LNV_OK);
+
+        /* Direct on-screen render */
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        draw_offscreen_parity_scene(c);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px_direct));
+
+        /* Offscreen render into off_tex, then draw_texture onto f.rt in the SAME GPU frame */
+        ot = t;
+        ot.texture = off_tex;
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &ot, &c), LNV_OK);
+        draw_offscreen_parity_scene(c);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_texture(c, off_tex, NULL, lnv_rect(0, 0, (float)R2D_SZ, (float)R2D_SZ),
+                                lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px_off));
+
+        for (y = 0u; y < R2D_SZ; ++y) {
+            for (x = 0u; x < R2D_SZ * 4u; ++x) {
+                int d = (int)px_direct[y * R2D_PITCH + x] - (int)px_off[y * R2D_PITCH + x];
+                if (d < 0) d = -d;
+                if ((uint32_t)d > max_diff) max_diff = (uint32_t)d;
+            }
+        }
+        LNV_CHECK_EQ_INT(max_diff, 0u);
+        lnv_gpu_texture_destroy(f.dev, off_tex);
+    }
+
+    /* 5. Steady-state zero heap allocations with layers + nested clips across repeated frames */
+    {
+        LnvAllocStats before, after;
+        uint32_t frame;
+        /* Warm up pool for in-flight frames */
+        for (frame = 0u; frame < 4u; ++frame) {
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            draw_offscreen_parity_scene(c);
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(f.dev), LNV_OK);
+        }
+        lnv_tracking_allocator_stats(&f.tracker, &before);
+        for (frame = 0u; frame < 8u; ++frame) {
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            draw_offscreen_parity_scene(c);
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(f.dev), LNV_OK);
+        }
+        lnv_tracking_allocator_stats(&f.tracker, &after);
+        LNV_CHECK_EQ_INT(after.total_count, before.total_count);
+    }
+
+    /* 6. Device loss + recovery with pooled layer textures */
+    LNV_CHECK_EQ_INT(lnv_gpu_device_simulate_loss(f.dev), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_device_recover(f.dev), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    draw_offscreen_parity_scene(c);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+    if (r2d_readback(&f, px)) {
+        uint32_t y, x, max_diff = 0u;
+        for (y = 0u; y < R2D_SZ; ++y) {
+            for (x = 0u; x < R2D_SZ * 4u; ++x) {
+                int d = (int)px_direct[y * R2D_PITCH + x] - (int)px[y * R2D_PITCH + x];
+                if (d < 0) d = -d;
+                if ((uint32_t)d > max_diff) max_diff = (uint32_t)d;
+            }
+        }
+        LNV_CHECK_EQ_INT(max_diff, 0u);
+    }
+
+    r2d_fx_destroy(&f);
+}
+
 /* ---- Suite registration per compiled backend ------------------------------------------------- */
 
 #define DEFINE_R2D_SUITE(name, backend_enum)                                          \
@@ -1387,6 +1698,7 @@ static void run_frame_reclaim_ki040(LnvGpuBackend backend)
     static void r2d_##name##_images(void) { run_images(backend_enum); }               \
     static void r2d_##name##_atlas_limits(void) { run_atlas_limits_and_recovery(backend_enum); } \
     static void r2d_##name##_frame_reclaim(void) { run_frame_reclaim_ki040(backend_enum); } \
+    static void r2d_##name##_layers_clips(void) { run_layers_and_nested_clips(backend_enum); } \
     LNV_TEST_SUITE(render2d_##name) = {                                               \
         {"render2d." #name ".validate", r2d_##name##_validate},                       \
         {"render2d." #name ".primitives", r2d_##name##_primitives},                   \
@@ -1398,6 +1710,7 @@ static void run_frame_reclaim_ki040(LnvGpuBackend backend)
         {"render2d." #name ".images", r2d_##name##_images},                           \
         {"render2d." #name ".atlas_limits_recovery", r2d_##name##_atlas_limits},      \
         {"render2d." #name ".frame_reclaim", r2d_##name##_frame_reclaim},             \
+        {"render2d." #name ".layers_and_nested_clips", r2d_##name##_layers_clips},    \
     };                                                                                \
     LNV_TEST_SUITE_COUNT(render2d_##name);
 
