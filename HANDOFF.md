@@ -20,9 +20,10 @@
 - **单元测试与 Fuzz 目标（`tests/text/test_text.c`、`tests/fuzz/fuzz_font.c`、`tests/fuzz/fuzz_text_layout.c`、`.github/workflows/ci.yml`）**：
   - `text.raster_and_outlines`：构造含真实 400×700 方块轮廓的最小 TTF，覆盖 `lnv_path_validate`、`size_px > 512`、空白字形、实心像素覆盖、LIGHT 提示与亚像素、合体粗/斜体、轮廓 y 向下校验与大字号 2000、工作线程拒绝 `LNV_ERR_WRONG_THREAD`、借用字体缓冲释放后重新加载同字节字体的回归测试及零泄漏；
   - 新增 `fuzz_font`（加载、HarfBuzz 整形、FreeType 光栅化、轮廓提取 + `lnv_path_validate`）与 `fuzz_text_layout`（随机样式/选项/UTF-8 排版 + 命中/光标/选区/移动），使用静默日志槽、附轻量种子语料并接入 `tests/CMakeLists.txt` 与 CI 60 s libFuzzer 冒烟任务；
-  - **CI 暴露并当场修复的两个并发/生命周期问题**：
+  - **CI 暴露并当场修复的三个并发/生命周期/上游 Sanitizer 问题**：
     1. `fuzz_font` 在 Linux ASan 下检出借用字体缓冲（`!blob->owned`）在 `lnv_font_collection_release` 后仍被 `engine->ft_cache` 按 `face_id` 缓存并在释放原缓冲后复用导致 UAF：改为仅对自有 `blob` 增持引用计数、新增 `ft_cache_gen` 原子代号与 `blob_ptr` 身份比对，在集合析构时递增代号（属主线程上同步驱逐，跨线程析构由下次光栅化驱逐）并补齐 `win-msvc-asan` 可复现的回归测试；
-    2. `linux-clang-tsan` 检出上游 SheenBidi 3.0 `SBAllocator.c` 全局无锁暂存栈（`DetachBuffer`/`RecycleBuffer` 对 `buffer->next` 的非原子并发读写）数据竞争：在 `third_party/CMakeLists.txt` 为 `lnv_sheenbidi` 开启上游官方宏 `SB_CONFIG_DISABLE_SCRATCH_MEMORY`（不修改 `third_party/sheenbidi/` 上游源码，保持 `MANIFEST.json` 哈希不变）。
+    2. `linux-clang-tsan` 检出上游 SheenBidi 3.0 `SBAllocator.c` 全局无锁暂存栈（`DetachBuffer`/`RecycleBuffer` 对 `buffer->next` 的非原子并发读写）数据竞争：在 `third_party/CMakeLists.txt` 为 `lnv_sheenbidi` 开启上游官方宏 `SB_CONFIG_DISABLE_SCRATCH_MEMORY`（已随 PR #54 合入，不修改 `third_party/sheenbidi/` 上游源码，保持 `MANIFEST.json` 哈希不变）；
+    3. `fuzz_font` 在 65 536+ 次变异后于 Linux UBSan 检出上游 FreeType 2.13.3 `ftgloadr.c:156/159` 对 `base.extra_points` 做 `NULL + 0` 运算（同文件 149–151 行用了 `FT_OFFSET`，156/159 行遗漏）：在 `third_party/CMakeLists.txt` 仅对 `lnv_freetype` 加上 `-fno-sanitize=pointer-overflow`（保留 ASan 与其余全部 UBSan 检查，且不修改上游源码）。
   - 更新 `TASKS.md` 与 `docs/status/feature-matrix.md`。
 
 ### 下一步
