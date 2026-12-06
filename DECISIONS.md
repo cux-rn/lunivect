@@ -180,3 +180,14 @@
     - 没有采用 Neon 建议的进程级原子计数，因为那是可变的全局状态，违反 ADR-0007 决策 1。
     - 引擎与 Render2D 属于不同 Context 时，画字函数记录 `LNV_ERR_INVALID_ARGUMENT`。
   - **字形统计字段**：`LnvRender2DStats` 末尾加 `glyph_cache_hits`、`glyph_cache_misses`、`glyph_paths`（RFC-0007 §九）。
+- 2026-12-07 · Claude（架构）：**RFC-0008 彩色字形修订**（T2-TEXT-02 开工的前提；依据 ADR-0005 决策 4、14–16）。
+  - **接口**：
+    - 新增 `LNV_GLYPH_RASTER_COLOR`，输出预乘 sRGB 的 RGBA8；
+    - `LnvGlyphRasterDesc` 加前景色和调色板，`LnvGlyphBitmap` 加格式和标志；
+    - 新增 `lnv_font_face_has_color` 和五个上限常量（深度、节点数、停止点、临时缓冲、位图档尺寸）。
+  - **Emoji 呈现方式**：按 UTS #51 判定字素簇是 Emoji 呈现还是文本呈现，Emoji 呈现先找彩色字体。`Emoji_Presentation` 数据由 Unicode 17.0.0 的 `emoji-data.txt` 生成。负责人 2026-12-07 确认下载：只下载这一个文件，来源 `https://www.unicode.org/Public/17.0.0/ucd/emoji/emoji-data.txt`，许可证 Unicode License v3，SHA-256 记在生成的文件里。
+  - **Render2D**：
+    - 前景色只在字形真的用到时才进缓存键；
+    - 彩色字形不染色，只乘 alpha，任何字号都是位图；
+    - 单个坏字形不让整帧失败：先退回灰度，还不行就不画，只记一次警告。
+  - **字体面归属**：字体面只能交给创建它的引擎光栅化（来自 PR #67 的审查）。
