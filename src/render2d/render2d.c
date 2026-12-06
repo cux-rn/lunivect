@@ -358,6 +358,11 @@ void lnv_render2d_shader_destroy(LnvRender2D *r, LnvRender2DShader shader)
 {
     LnvR2dShaderRec_ *rec;
     if (r == NULL || !r->shaders_init || shader.id == 0u) return;
+    if (r->canvas_open) {
+        LNV_LOG_ERRORF(r->ctx, "render2d",
+                       "lnv_render2d_shader_destroy: cannot destroy shader while a canvas is open");
+        return;
+    }
     rec = (LnvR2dShaderRec_ *)lnv_handle_table_get(&r->shaders, shader.id);
     if (rec == NULL) return;
     r2d_shader_release_gpu(r, rec);

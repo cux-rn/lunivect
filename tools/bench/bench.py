@@ -515,9 +515,11 @@ def suite_frames(prog, raw_dir, quick, pm):
 def suite_render2d(prog, raw_dir, quick, gradients=16):
     frames, warmup = (20, 5) if quick else (300, 30)
     out_csv = raw_dir / "bench-render2d.csv"
+    path_csv = raw_dir / "bench-render2d-paths.csv"
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     args = prog.args("--frames", str(frames), "--warmup", str(warmup),
-                     "--gradients", str(gradients), "--csv", str(out_csv))
+                     "--gradients", str(gradients), "--csv", str(out_csv),
+                     "--path-csv", str(path_csv))
     res = subprocess.run(args, capture_output=True, text=True, timeout=180)
     if res.returncode != 0 or not out_csv.exists():
         raise BenchError(f"bench-render2d failed (exit {res.returncode}): {res.stdout[-300:]} {res.stderr[-300:]}")
@@ -548,7 +550,7 @@ def suite_render2d(prog, raw_dir, quick, gradients=16):
          "source": "LnvTrackingAllocator allocation delta across all measured frames"},
         {"name": "gpu_time_ms", "not_measured": "CPU record+batch microbenchmark; GPU timing belongs to T2-BENCH-02"},
     ]
-    return [{
+    suites = [{
         "id": "B-R2D-UI",
         "subject": {"program": "bench-render2d", "path": prog.path.name,
                     "arguments": ["--frames", str(frames), "--warmup", str(warmup), "--gradients", str(gradients)]},
@@ -557,6 +559,32 @@ def suite_render2d(prog, raw_dir, quick, gradients=16):
                    f"{warmup} warm-up + {frames} measured frames"),
         "metrics": metrics,
     }]
+    if path_csv.exists():
+        with open(path_csv, newline="", encoding="utf-8") as f:
+            prows = list(csv.DictReader(f))
+        if prows:
+            by_case = {}
+            for r in prows:
+                by_case.setdefault(r["case"], []).append(r)
+            path_rel = f"{raw_dir.name}/bench-render2d-paths.csv"
+            pmetrics = []
+            for cname in ("convex_4096", "convex_65535", "sawtooth_4096", "sawtooth_65535"):
+                if cname in by_case:
+                    ts = [float(r["tess_ms"]) for r in by_case[cname]]
+                    tris = int(by_case[cname][-1]["path_triangles"])
+                    pmetrics.append({
+                        "name": f"{cname}_tess_ms", "unit": "ms", "stats": stats(ts), "raw": path_rel,
+                        "source": f"bench-render2d --path-csv: lnv_canvas_fill_path CPU tessellation ({tris} triangles)",
+                    })
+            if pmetrics:
+                suites.append({
+                    "id": "B-R2D-PATH",
+                    "subject": {"program": "bench-render2d", "path": prog.path.name,
+                                "arguments": ["--path-csv", path_csv.name]},
+                    "method": "lnv_canvas_fill_path CPU flattening + Morton z-order ear-clipping + centered AA fringe",
+                    "metrics": pmetrics,
+                })
+    return suites
 
 
 # ==== Report ====================================================================================

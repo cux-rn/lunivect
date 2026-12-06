@@ -15,6 +15,7 @@
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +33,7 @@ typedef struct BenchOpts {
     uint32_t warmup;
     uint32_t grad_count;
     const char *csv_path;
+    const char *path_csv_path;
 } BenchOpts;
 
 static LnvGpuBackend default_backend(void)
@@ -54,6 +56,7 @@ static bool parse_args(int argc, char **argv, BenchOpts *o)
     o->warmup = 20u;
     o->grad_count = 16u;
     o->csv_path = NULL;
+    o->path_csv_path = NULL;
 
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--software") == 0) {
@@ -75,6 +78,8 @@ static bool parse_args(int argc, char **argv, BenchOpts *o)
             o->grad_count = (uint32_t)strtoul(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--csv") == 0 && i + 1 < argc) {
             o->csv_path = argv[++i];
+        } else if (strcmp(argv[i], "--path-csv") == 0 && i + 1 < argc) {
+            o->path_csv_path = argv[++i];
         } else {
             fprintf(stderr, "bench-render2d: unknown option '%s'\n", argv[i]);
             return false;
@@ -430,6 +435,92 @@ int main(int argc, char **argv)
     free(rec_ms);
     free(sub_ms);
     free(tot_ms);
+
+    /* Optional path tessellation benchmark (KI-043 / T2-R2D-02 PR 4: 4096 & 65535 pts). */
+    if (opt.path_csv_path != NULL) {
+        static const struct {
+            const char *name;
+            uint32_t n;
+            bool sawtooth;
+            uint32_t iters_full;
+        } cases[4] = {
+            {"convex_4096", 4096u, false, 30u},
+            {"convex_65535", 65535u, false, 10u},
+            {"sawtooth_4096", 4096u, true, 30u},
+            {"sawtooth_65535", 65535u, true, 10u},
+        };
+        FILE *pcsv = fopen(opt.path_csv_path, "wb");
+        uint32_t ci;
+        if (pcsv == NULL) {
+            fprintf(stderr, "bench-render2d: failed to open '%s'\n", opt.path_csv_path);
+            return 1;
+        }
+        fprintf(pcsv, "case,iter,tess_ms,total_ms,path_triangles\n");
+        for (ci = 0u; ci < 4u; ++ci) {
+            uint32_t n = cases[ci].n;
+            uint32_t iters = opt.frames < 50u ? 3u : cases[ci].iters_full;
+            uint32_t warm = opt.warmup < 5u ? 1u : 3u;
+            LnvPathVerb *verbs = (LnvPathVerb *)malloc((size_t)(n + 1u) * sizeof(LnvPathVerb));
+            LnvVec2 *pts = (LnvVec2 *)malloc((size_t)n * sizeof(LnvVec2));
+            double *samples = (double *)malloc((size_t)iters * sizeof(double));
+            LnvPathData pd;
+            uint32_t k, it;
+            if (verbs == NULL || pts == NULL || samples == NULL) {
+                fprintf(stderr, "bench-render2d: out of memory allocating path case %s\n", cases[ci].name);
+                fclose(pcsv);
+                free(verbs); free(pts); free(samples);
+                return 1;
+            }
+            verbs[0] = LNV_PATH_MOVE_TO;
+            for (k = 1u; k < n; ++k) verbs[k] = LNV_PATH_LINE_TO;
+            verbs[n] = LNV_PATH_CLOSE;
+            for (k = 0u; k < n; ++k) {
+                double ang = (2.0 * 3.14159265358979323846 * (double)k) / (double)n;
+                double rad = cases[ci].sawtooth ? (((k & 1u) == 0u) ? 500.0 : 300.0) : 500.0;
+                pts[k].x = (float)(1280.0 + rad * cos(ang));
+                pts[k].y = (float)(720.0 + rad * sin(ang));
+            }
+            pd.verbs = verbs;
+            pd.verb_count = n + 1u;
+            pd.points = pts;
+            pd.point_count = n;
+
+            for (it = 0u; it < warm + iters; ++it) {
+                LnvCanvas *c = NULL;
+                int64_t t0, t1, t2;
+                LnvRender2DStats ps;
+                r = lnv_gpu_begin_frame(dev, NULL);
+                if (r != LNV_OK) { fprintf(stderr, "bench-render2d: path begin_frame failed\n"); return 1; }
+                r = lnv_render2d_begin(r2d, &target, &c);
+                if (r != LNV_OK) { fprintf(stderr, "bench-render2d: path begin failed\n"); return 1; }
+                t0 = lnv_time_now_ns();
+                lnv_canvas_fill_path(c, &pd, LNV_FILL_NONZERO, &solid_avatar);
+                t1 = lnv_time_now_ns();
+                r = lnv_render2d_end(r2d, c, NULL);
+                t2 = lnv_time_now_ns();
+                if (r != LNV_OK) { fprintf(stderr, "bench-render2d: path end failed: %s\n", lnv_result_name(r)); return 1; }
+                r = lnv_gpu_end_frame(dev);
+                if (r != LNV_OK) { fprintf(stderr, "bench-render2d: path end_frame failed\n"); return 1; }
+                lnv_render2d_stats(r2d, &ps);
+                if (it >= warm) {
+                    double tm = (double)(t1 - t0) / 1e6;
+                    double tot = (double)(t2 - t0) / 1e6;
+                    samples[it - warm] = tm;
+                    fprintf(pcsv, "%s,%u,%.6f,%.6f,%u\n",
+                            cases[ci].name, (unsigned)(it - warm), tm, tot, (unsigned)ps.path_triangles);
+                }
+            }
+            qsort(samples, iters, sizeof(double), cmp_double);
+            printf("bench-render2d-path: case=%s points=%u iters=%u tess_p50_ms=%.4f tess_p95_ms=%.4f\n",
+                   cases[ci].name, (unsigned)n, (unsigned)iters,
+                   pct_sorted(samples, iters, 50.0), pct_sorted(samples, iters, 95.0));
+            free(verbs);
+            free(pts);
+            free(samples);
+        }
+        fclose(pcsv);
+    }
+
     (void)lnv_gpu_wait_idle(dev);
     lnv_render2d_image_destroy(r2d, img_icon);
     lnv_render2d_image_destroy(r2d, img_nine);
