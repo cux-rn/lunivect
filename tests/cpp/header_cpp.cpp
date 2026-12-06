@@ -40,6 +40,15 @@ int main()
     }
 #endif
     lnv_vec_destroy(&v);
+#if defined(LNV_HAS_ANIMATION)
+    {
+        LnvEasing e = lnv_easing_preset(LNV_EASE_STANDARD);
+        LnvAnimDriver *drv = nullptr;
+        ok = ok && lnv_ease_validate(&e) == LNV_OK && lnv_ease_eval(&e, 0.5f) > 0.5f;
+        ok = ok && lnv_anim_driver_create(ctx, nullptr, &drv) == LNV_OK && drv != nullptr;
+        lnv_anim_driver_destroy(drv);
+    }
+#endif
     lnv_context_destroy(ctx);
     std::printf("%s\n", lnv_build_info());
     return ok ? 0 : 3;

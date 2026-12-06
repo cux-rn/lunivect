@@ -39,6 +39,7 @@ option(LNV_ENABLE_IMAGE "Image module (PNG and JPEG decoding with Wuffs)" ON)
 option(LNV_ENABLE_APP "App module (Standalone main loop; needs GPU and Platform)" ON)
 # The Text module itself is Phase 2 work (T2-TEXT-01); so far this builds its third-party stack.
 option(LNV_ENABLE_TEXT "Text (FreeType, HarfBuzz, SheenBidi, libunibreak; module in progress)" ON)
+option(LNV_ENABLE_ANIMATION "Animation module (easing, springs, keyframes, multi-clock driver)" ON)
 option(LNV_BUILD_EXAMPLES "Build the examples in examples/" ${_lnv_dev})
 option(LNV_BUILD_BENCHMARKS "Build the benchmark programs in benchmarks/" ${_lnv_dev})
 if(LNV_ENABLE_RENDER2D AND NOT LNV_ENABLE_GPU)
@@ -86,6 +87,9 @@ endif()
 if(LNV_ENABLE_TEXT)
     add_subdirectory(src/text)
 endif()
+if(LNV_ENABLE_ANIMATION)
+    add_subdirectory(src/animation)
+endif()
 
 # ---- One shared library with every enabled module (LNV_BUILD_SHARED) --------------------
 # Built from the same sources as the module libraries, with LNV_API exporting the public API and
@@ -93,7 +97,7 @@ endif()
 if(LNV_BUILD_SHARED)
     add_library(lunivect SHARED ${LNV_CORE_SOURCES} ${LNV_GPU_SOURCES} ${LNV_RENDER2D_SOURCES}
                                 ${LNV_PLATFORM_SOURCES} ${LNV_IMAGE_SOURCES} ${LNV_APP_SOURCES}
-                                ${LNV_TEXT_SOURCES})
+                                ${LNV_TEXT_SOURCES} ${LNV_ANIMATION_SOURCES})
     add_library(Lunivect::Lunivect ALIAS lunivect)
     set_target_properties(lunivect PROPERTIES EXPORT_NAME Lunivect OUTPUT_NAME lunivect)
     target_compile_definitions(lunivect PUBLIC LNV_SHARED PRIVATE LNV_BUILDING_LIBRARY)
@@ -120,6 +124,9 @@ if(LNV_BUILD_SHARED)
     endif()
     if(LNV_ENABLE_TEXT)
         lnv_text_setup(lunivect)
+    endif()
+    if(LNV_ENABLE_ANIMATION)
+        lnv_animation_setup(lunivect)
     endif()
     lnv_apply_defaults(lunivect)
     install(TARGETS lunivect EXPORT LunivectTargets
