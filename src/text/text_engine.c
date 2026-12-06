@@ -834,6 +834,7 @@ void lnv_text_engine_destroy(LnvTextEngine *e)
         e->system_fonts = NULL;
     }
     if (e->ft_lib != NULL) {
+        lnv_text_raster_destroy_(e);
         engine_drain_retired_ft(e);
         FT_Done_FreeType((FT_Library)e->ft_lib);
         e->ft_lib = NULL;

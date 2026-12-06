@@ -4,6 +4,29 @@
 
 ---
 
+## 2026-12-06 · Neon · T2-TEXT-01 PR 4：`core/path.h`、FreeType 灰度光栅化与字形轮廓、`fuzz_font` / `fuzz_text_layout` 与任务收尾（分支 `neon/T2-TEXT-01-raster`，目标分支 `neon/T2-TEXT-01-caret`）
+
+状态：`in progress`（T2-TEXT-01 全部 4 个 PR 已就绪：PR #53 已合并，PR #54、PR #56 均 CI 12/12 绿待审，本 PR 为 PR 4/4，待 CI 12/12（含 `fuzz_font` 与 `fuzz_text_layout` 60 s libFuzzer 冒烟）与 Claude 审查合并后正式闭环 `T2-TEXT-01`。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（`LNV_BUILD_SHARED=ON`）通过 `text.core` 12/12、`fuzz.font.replay`、`fuzz.text_layout.replay`、`cpp.headers` 与 `check_repo.py`；macOS Core Text 与 Android `AFontMatcher` 留各自平台文本任务）。
+
+### 做了什么
+- **Core 路径类型（RFC-0007 §7，`include/lunivect/core/path.h`、`src/core/path.c`）**：
+  - 定义 `LnvPathVerb`（`MOVE_TO`/`LINE_TO`/`QUAD_TO`/`CUBIC_TO`/`CLOSE`）、`LnvPathData` 与 `lnv_path_validate`（检查动词合法性、点数精确匹配、坐标有限性，任意线程）；
+  - 接入 `include/lunivect/core.h`、`src/core/CMakeLists.txt`、`tests/cpp/core_unity.cpp`、合并发行版与 `docs/api/reference/core.md`。
+- **属主线程 FreeType 光栅化与矢量轮廓（RFC-0008 §7，`include/lunivect/text.h`、`src/text/raster.c`）**：
+  - 新增 `LnvGlyphRasterMode`、`LnvGlyphHinting`、`LnvGlyphRasterDesc`、`LnvGlyphBitmap`、`lnv_text_rasterize_glyph`、`lnv_text_glyph_outline` 并重新生成 `docs/api/reference/text.md`；
+  - 引擎内维护属主线程专用的 32 槽 `FT_Face` LRU 缓存（自动经 `FT_Set_Var_Design_Coordinates` 同步可变字体轴坐标）、可复用灰度位图缓冲与可复用轮廓动词/点缓冲；跨线程调用返回 `LNV_ERR_WRONG_THREAD`；
+  - `lnv_text_rasterize_glyph`：支持 8 位灰度抗锯齿、1/4 像素水平亚像素位移（`subpixel_x 0..3`）、`NONE`/`LIGHT` 提示、合体粗体（`FT_Outline_Embolden`）与 12° 合体倾斜（`FT_Outline_Transform`），`size_px > 512` 返回 `LNV_ERR_LIMIT_EXCEEDED`，空白字形返回 `0×0`；
+  - `lnv_text_glyph_outline`：经 `FT_Outline_Decompose` 输出 y 向下、以画笔位置为原点的 `LnvPathData`（纯位图字形返回 `LNV_ERR_NOT_FOUND`，超大显示字号通过 1024 钳位 + 二次缩放防 26.6 定点溢出）。
+- **单元测试与 Fuzz 目标（`tests/text/test_text.c`、`tests/fuzz/fuzz_font.c`、`tests/fuzz/fuzz_text_layout.c`、`.github/workflows/ci.yml`）**：
+  - `text.raster_and_outlines`：构造含真实 400×700 方块轮廓的最小 TTF，覆盖 `lnv_path_validate`、`size_px > 512`、空白字形、实心像素覆盖、LIGHT 提示与亚像素、合体粗/斜体、轮廓 y 向下校验与大字号 2000、工作线程拒绝 `LNV_ERR_WRONG_THREAD` 及零泄漏；
+  - 新增 `fuzz_font`（加载、HarfBuzz 整形、FreeType 光栅化、轮廓提取 + `lnv_path_validate`）与 `fuzz_text_layout`（随机样式/选项/UTF-8 排版 + 命中/光标/选区/移动），附轻量种子语料并接入 `tests/CMakeLists.txt` 与 CI 60 s libFuzzer 冒烟任务；
+  - 更新 `TASKS.md` 与 `docs/status/feature-matrix.md`。
+
+### 下一步
+- 已达 AGENTS §3.7 待审 PR 上限（3 个：PR #54、#56 与本 PR），等待 Claude 审查意见并及时响应；待合并后推进下一队列任务（`T2-R2D-02` / `T2-R2D-03`）。
+
+---
+
 ## 2026-12-06 · Neon · T2-TEXT-01 PR 3：命中测试、光标、选区矩形与视觉/逻辑导航（分支 `neon/T2-TEXT-01-caret`，目标分支 `neon/T2-TEXT-01-layout`）
 
 状态：`in progress`（T2-TEXT-01 PR 3/4，基于 PR #54 分支 `neon/T2-TEXT-01-layout`；待 PR #54 合并后合流。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（`LNV_BUILD_SHARED=ON`）通过 `text.core` 11/11 与 `check_repo.py`，Linux/macOS/Android 待本 PR CI 验证）。

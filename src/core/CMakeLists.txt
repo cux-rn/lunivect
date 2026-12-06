@@ -8,6 +8,7 @@ set(LNV_CORE_SOURCES
     containers.c
     text.c
     math.c
+    path.c
     log.c
     thread.c
     job.c

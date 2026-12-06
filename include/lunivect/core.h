@@ -13,6 +13,7 @@
 #include "lunivect/core/containers.h"
 #include "lunivect/core/text.h"
 #include "lunivect/core/math.h"
+#include "lunivect/core/path.h"
 #include "lunivect/core/log.h"
 #include "lunivect/core/thread.h"
 #include "lunivect/core/time.h"

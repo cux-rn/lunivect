@@ -10,6 +10,7 @@
 #include "../../src/core/containers.c"
 #include "../../src/core/text.c"
 #include "../../src/core/math.c"
+#include "../../src/core/path.c"
 #include "../../src/core/log.c"
 #include "../../src/core/thread.c"
 #include "../../src/core/job.c"

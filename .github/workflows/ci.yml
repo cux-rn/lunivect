@@ -345,7 +345,7 @@ jobs:
       - run: cmake --build --preset linux-clang-fuzz
       - name: Run fuzzers
         run: |
-          for t in utf8 path image_png image_jpeg; do
+          for t in utf8 path image_png image_jpeg font text_layout; do
             mkdir -p "work-$t"
             cp tests/fuzz/corpus/$t/* "work-$t/"
             ./build/linux-clang-fuzz/tests/lnv_fuzz_$t -max_total_time=60 -timeout=5 -rss_limit_mb=2048 "work-$t"

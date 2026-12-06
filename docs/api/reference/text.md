@@ -663,6 +663,88 @@ Move a text position visually (LEFT/RIGHT/WORD_LEFT/WORD_RIGHT/LINE_START/LINE_E
 @thread any
 @stability experimental
 
+### Rasterization and glyph outlines (owner thread, RFC-0008 §7)
+
+#### `LnvGlyphRasterMode`
+
+```c
+typedef uint32_t LnvGlyphRasterMode;
+```
+
+```c
+#define LNV_GLYPH_RASTER_GRAY 0u     /* 8-bit coverage; color glyph modes come with T2-TEXT-02 */
+```
+
+#### `LnvGlyphHinting`
+
+```c
+typedef uint32_t LnvGlyphHinting;
+```
+
+```c
+#define LNV_GLYPH_HINTING_NONE 0u
+#define LNV_GLYPH_HINTING_LIGHT 1u   /* vertical-only (FT_LOAD_TARGET_LIGHT); advances unchanged */
+```
+
+```c
+#define LNV_TEXT_MAX_RASTER_PX 512.0f
+```
+
+#### `LnvGlyphRasterDesc`
+
+```c
+typedef struct LnvGlyphRasterDesc {
+    float size_px;                   /* physical pixels; > 0 and <= 512 */
+    uint32_t subpixel_x;             /* 0..3: x offset in quarter pixels (Text §4, Render2D cache key) */
+    uint32_t synthesis;              /* LNV_FONT_SYNTHETIC_* from the glyph run */
+    LnvGlyphRasterMode mode;
+    LnvGlyphHinting hinting;         /* part of the Render2D cache key */
+} LnvGlyphRasterDesc;
+```
+
+#### `LnvGlyphBitmap`
+
+```c
+typedef struct LnvGlyphBitmap {
+    uint32_t width, height;          /* 0, 0 for blank glyphs (space) */
+    int32_t left, top;               /* bitmap origin relative to the pen position, pixels, y up */
+    uint32_t pitch;
+    const uint8_t *pixels;           /* valid until the next rasterize call on this engine */
+} LnvGlyphBitmap;
+```
+
+#### `lnv_text_rasterize_glyph`
+
+```c
+LNV_API LnvResult lnv_text_rasterize_glyph(LnvTextEngine *engine, const LnvFontFace *face, uint32_t glyph,
+                                           const LnvGlyphRasterDesc *desc, LnvGlyphBitmap *out_bitmap);
+```
+
+Rasterize one glyph into an 8-bit grayscale coverage bitmap using FreeType. Hinting never
+changes horizontal advances, so layouts stay valid at every scale. Returned pixel pointer stays
+valid until the next rasterize call or engine destruction.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD,
+        LNV_ERR_LIMIT_EXCEEDED (size_px above 512), LNV_ERR_INVALID_DATA, LNV_ERR_OUT_OF_MEMORY.
+@ownership Writes metadata to `out_bitmap`; pixel storage is owned by `engine`.
+@thread owner thread of `engine`
+@stability experimental
+
+#### `lnv_text_glyph_outline`
+
+```c
+LNV_API LnvResult lnv_text_glyph_outline(LnvTextEngine *engine, const LnvFontFace *face, uint32_t glyph, float size,
+                                         uint32_t synthesis, LnvPathData *out_path);
+```
+
+Extract the vector outline of `glyph` at `size` (DIP or pixels, caller's choice), y down,
+origin at the pen position, as `LnvPathData` (lunivect/core/path.h). Returned arrays stay valid
+until the next outline call or engine destruction.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD,
+        LNV_ERR_NOT_FOUND (bitmap-only glyph), LNV_ERR_INVALID_DATA, LNV_ERR_OUT_OF_MEMORY.
+@ownership Writes path views to `out_path`; verb and point storage is owned by `engine`.
+@thread owner thread of `engine`
+@stability experimental
+
 ### Plain-text boundaries (UAX #29)
 
 #### `lnv_text_next_grapheme`

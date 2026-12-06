@@ -1882,6 +1882,303 @@ static void test_caret_hit_test_selection_move(void)
     lnv_tracking_allocator_destroy(&tracker);
 }
 
+/* ---- 12. core/path.h validation, FreeType grayscale rasterization & glyph outlines ----------- */
+
+/* Build a minimal TTF covering 0x20..0x7E where glyph 34 ('A') has a real 400x700 square contour
+ * (100,0)-(500,0)-(500,700)-(100,700) and glyph 1 (' ') is blank. */
+static uint8_t *build_square_contour_ttf(size_t *out_size)
+{
+    static const char *const tags[10] = {
+        "OS/2", "cmap", "glyf", "head", "hhea", "hmtx", "loca", "maxp", "name", "post"};
+    const uint16_t cp_start = 0x20u, cp_end = 0x7Eu;
+    const uint16_t num_glyphs = (uint16_t)(1u + (cp_end - cp_start + 1u));
+    /* Single 4-point contour: header(10) + endPts(2) + instrLen(2) + flags(4) + dx(8) + dy(8) = 34 bytes */
+    uint8_t sq[34];
+    uint8_t t_os2[96], t_cmap[44], t_head[54], t_hhea[36], t_maxp[32], t_name[64], t_post[32];
+    uint8_t *t_hmtx, *t_loca, *buf;
+    const uint8_t *tbls[10];
+    size_t lens[10];
+    size_t total, pos, i;
+
+    memset(sq, 0, sizeof(sq));
+    w16(sq + 0, 1u);     /* numberOfContours = 1 */
+    w16(sq + 2, 100u);   /* xMin */
+    w16(sq + 4, 0u);     /* yMin */
+    w16(sq + 6, 500u);   /* xMax */
+    w16(sq + 8, 700u);   /* yMax */
+    w16(sq + 10, 3u);    /* endPtsOfContours[0] = 3 */
+    w16(sq + 12, 0u);    /* instructionLength = 0 */
+    sq[14] = 1u; sq[15] = 1u; sq[16] = 1u; sq[17] = 1u; /* 4 on-curve points, 16-bit signed deltas */
+    w16(sq + 18, 100u); w16(sq + 20, 400u); w16(sq + 22, 0u); w16(sq + 24, (uint16_t)(int16_t)-400);
+    w16(sq + 26, 0u);   w16(sq + 28, 0u);   w16(sq + 30, 700u); w16(sq + 32, 0u);
+
+    memset(t_os2, 0, sizeof(t_os2));
+    w16(t_os2 + 0, 4u); w16(t_os2 + 2, 500u); w16(t_os2 + 4, 400u); w16(t_os2 + 6, 5u);
+    w16(t_os2 + 26, 50u); w16(t_os2 + 28, 300u);
+    w16(t_os2 + 62, 0x0040u); w16(t_os2 + 64, cp_start); w16(t_os2 + 66, cp_end);
+    w16(t_os2 + 68, 800u); w16(t_os2 + 70, (uint16_t)(int16_t)-200);
+    w16(t_os2 + 74, 800u); w16(t_os2 + 76, 200u); w16(t_os2 + 86, 520u); w16(t_os2 + 88, 720u);
+
+    memset(t_cmap, 0, sizeof(t_cmap));
+    w16(t_cmap + 2, 1u); w16(t_cmap + 4, 3u); w16(t_cmap + 6, 1u); w32(t_cmap + 8, 12u);
+    w16(t_cmap + 12, 4u); w16(t_cmap + 14, 32u); w16(t_cmap + 18, 4u); w16(t_cmap + 20, 4u); w16(t_cmap + 22, 1u);
+    w16(t_cmap + 26, cp_end); w16(t_cmap + 28, 0xFFFFu);
+    w16(t_cmap + 32, cp_start); w16(t_cmap + 34, 0xFFFFu);
+    w16(t_cmap + 36, (uint16_t)(1 - (int)cp_start)); w16(t_cmap + 38, 1u);
+
+    memset(t_head, 0, sizeof(t_head));
+    w32(t_head + 0, 0x00010000u); w32(t_head + 12, 0x5F0F3CF5u);
+    w16(t_head + 16, 0x000Bu); w16(t_head + 18, 1000u);
+    w16(t_head + 40, 600u); w16(t_head + 42, 800u); w16(t_head + 46, 8u); w16(t_head + 48, 2u);
+
+    memset(t_hhea, 0, sizeof(t_hhea));
+    w32(t_hhea + 0, 0x00010000u); w16(t_hhea + 4, 800u); w16(t_hhea + 6, (uint16_t)(int16_t)-200);
+    w16(t_hhea + 10, 600u); w16(t_hhea + 34, num_glyphs);
+
+    t_hmtx = (uint8_t *)calloc((size_t)num_glyphs, 4u);
+    for (i = 0u; i < num_glyphs; ++i) { w16(t_hmtx + i * 4u, 600u); w16(t_hmtx + i * 4u + 2u, 50u); }
+
+    /* loca short format (offset / 2): glyph 0..33 empty [0,0], glyph 34 ('A') -> [0, 17], 35..end -> [17, 17] */
+    t_loca = (uint8_t *)calloc((size_t)num_glyphs + 1u, 2u);
+    for (i = 0u; i <= num_glyphs; ++i) {
+        uint16_t off_words = (i <= 34u) ? 0u : 17u;
+        w16(t_loca + i * 2u, off_words);
+    }
+
+    memset(t_maxp, 0, sizeof(t_maxp));
+    w32(t_maxp + 0, 0x00010000u); w16(t_maxp + 4, num_glyphs); w16(t_maxp + 6, 4u); w16(t_maxp + 8, 1u);
+
+    memset(t_name, 0, sizeof(t_name));
+    w16(t_name + 2, 1u); w16(t_name + 4, 18u); w16(t_name + 6, 3u); w16(t_name + 8, 1u);
+    w16(t_name + 10, 0x0409u); w16(t_name + 12, 1u); w16(t_name + 14, 12u);
+    w16(t_name + 18, 'S'); w16(t_name + 20, 'q'); w16(t_name + 22, 'u');
+    w16(t_name + 24, 'a'); w16(t_name + 26, 'r'); w16(t_name + 28, 'e');
+
+    memset(t_post, 0, sizeof(t_post));
+    w32(t_post + 0, 0x00030000u); w16(t_post + 8, (uint16_t)(int16_t)-100); w16(t_post + 10, 60u);
+
+    tbls[0] = t_os2;  lens[0] = sizeof(t_os2);
+    tbls[1] = t_cmap; lens[1] = sizeof(t_cmap);
+    tbls[2] = sq;     lens[2] = sizeof(sq);
+    tbls[3] = t_head; lens[3] = sizeof(t_head);
+    tbls[4] = t_hhea; lens[4] = sizeof(t_hhea);
+    tbls[5] = t_hmtx; lens[5] = (size_t)num_glyphs * 4u;
+    tbls[6] = t_loca; lens[6] = ((size_t)num_glyphs + 1u) * 2u;
+    tbls[7] = t_maxp; lens[7] = sizeof(t_maxp);
+    tbls[8] = t_name; lens[8] = 30u;
+    tbls[9] = t_post; lens[9] = sizeof(t_post);
+
+    total = 12u + 10u * 16u;
+    for (i = 0u; i < 10u; ++i) total += (lens[i] + 3u) & ~3u;
+    buf = (uint8_t *)calloc(total, 1u);
+    w32(buf + 0, 0x00010000u); w16(buf + 4, 10u); w16(buf + 6, 128u); w16(buf + 8, 3u); w16(buf + 10, 32u);
+    pos = 12u + 10u * 16u;
+    for (i = 0u; i < 10u; ++i) {
+        uint8_t *rec = buf + 12u + i * 16u;
+        memcpy(rec, tags[i], 4u);
+        w32(rec + 4, sfnt_checksum(tbls[i], lens[i]));
+        w32(rec + 8, (uint32_t)pos);
+        w32(rec + 12, (uint32_t)lens[i]);
+        memcpy(buf + pos, tbls[i], lens[i]);
+        pos += (lens[i] + 3u) & ~3u;
+    }
+    free(t_hmtx);
+    free(t_loca);
+    *out_size = total;
+    return buf;
+}
+
+typedef struct OffThreadRasterArgs {
+    LnvTextEngine *eng;
+    const LnvFontFace *face;
+    LnvResult r_raster;
+    LnvResult r_outline;
+} OffThreadRasterArgs;
+
+static void off_thread_raster_fn(void *user)
+{
+    OffThreadRasterArgs *a = (OffThreadRasterArgs *)user;
+    LnvGlyphRasterDesc rd;
+    LnvGlyphBitmap bm;
+    LnvPathData path;
+    memset(&rd, 0, sizeof(rd));
+    rd.size_px = 20.0f;
+    a->r_raster = lnv_text_rasterize_glyph(a->eng, a->face, 34u, &rd, &bm);
+    a->r_outline = lnv_text_glyph_outline(a->eng, a->face, 34u, 20.0f, 0u, &path);
+}
+
+static void test_raster_and_outlines(void)
+{
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    LnvFontCollectionDesc fcd;
+    LnvFontSource src;
+    LnvFontQuery q;
+    LnvTextMatchResult_ m;
+    LnvGlyphRasterDesc rd;
+    LnvGlyphBitmap bm, bm_bold, bm_italic, bm_blank;
+    LnvPathData path;
+    LnvAllocStats ast;
+    size_t sz = 0u;
+    uint8_t *ttf = build_square_contour_ttf(&sz);
+
+    /* 1. core/path.h lnv_path_validate unit checks */
+    {
+        static const LnvPathVerb v_ok[5] = {
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_QUAD_TO, LNV_PATH_CUBIC_TO, LNV_PATH_CLOSE};
+        LnvVec2 p_ok[7];
+        LnvPathData pd;
+        uint32_t i;
+        for (i = 0u; i < 7u; ++i) p_ok[i] = lnv_vec2((float)i, (float)i * 2.0f);
+
+        memset(&pd, 0, sizeof(pd));
+        LNV_CHECK_EQ_INT(lnv_path_validate(NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_path_validate(&pd), LNV_OK); /* empty path is valid */
+
+        pd.verbs = v_ok;
+        pd.verb_count = 5u;
+        pd.points = p_ok;
+        pd.point_count = 7u;
+        LNV_CHECK_EQ_INT(lnv_path_validate(&pd), LNV_OK);
+
+        pd.point_count = 6u; /* too few points */
+        LNV_CHECK_EQ_INT(lnv_path_validate(&pd), LNV_ERR_INVALID_ARGUMENT);
+        pd.point_count = 8u; /* too many points */
+        LNV_CHECK_EQ_INT(lnv_path_validate(&pd), LNV_ERR_INVALID_ARGUMENT);
+
+        {
+            LnvPathVerb bad_v[1] = {99u};
+            pd.verbs = bad_v;
+            pd.verb_count = 1u;
+            pd.point_count = 0u;
+            LNV_CHECK_EQ_INT(lnv_path_validate(&pd), LNV_ERR_INVALID_ARGUMENT);
+        }
+        p_ok[2].x = (float)NAN;
+        pd.verbs = v_ok;
+        pd.verb_count = 5u;
+        pd.point_count = 7u;
+        LNV_CHECK_EQ_INT(lnv_path_validate(&pd), LNV_ERR_INVALID_ARGUMENT);
+    }
+
+    /* 2. FreeType grayscale rasterization & outlines */
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+
+    memset(&q, 0, sizeof(q));
+    q.family = "Square";
+    m = lnv_text_match_font_(col, &q, "en", 32.0f);
+    LNV_REQUIRE(m.face != NULL);
+
+    /* Validation: size_px > 512 -> LIMIT_EXCEEDED; bad subpixel_x -> INVALID_ARGUMENT */
+    memset(&rd, 0, sizeof(rd));
+    rd.size_px = 513.0f;
+    LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, m.face, 34u, &rd, &bm), LNV_ERR_LIMIT_EXCEEDED);
+    rd.size_px = 32.0f;
+    rd.subpixel_x = 4u;
+    LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, m.face, 34u, &rd, &bm), LNV_ERR_INVALID_ARGUMENT);
+    rd.subpixel_x = 0u;
+
+    /* Blank glyph (space, glyph 1): width=0, height=0, pixels=NULL */
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, m.face, 1u, &rd, &bm_blank) == LNV_OK);
+    LNV_CHECK_EQ_INT(bm_blank.width, 0u);
+    LNV_CHECK_EQ_INT(bm_blank.height, 0u);
+    LNV_CHECK(bm_blank.pixels == NULL);
+
+    /* Square glyph ('A', glyph 34) at 40 px: 400x700/1000 * 40 = 16x28 px solid box! */
+    rd.size_px = 40.0f;
+    rd.hinting = LNV_GLYPH_HINTING_NONE;
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, m.face, 34u, &rd, &bm) == LNV_OK);
+    LNV_CHECK(bm.width >= 15u && bm.width <= 18u);
+    LNV_CHECK(bm.height >= 27u && bm.height <= 30u);
+    LNV_CHECK(bm.pixels != NULL);
+    LNV_CHECK(bm.top >= 26); /* y-up relative to pen position */
+    /* Center pixel must be fully covered (255) */
+    LNV_CHECK_EQ_INT(bm.pixels[(bm.height / 2u) * bm.pitch + (bm.width / 2u)], 255u);
+
+    /* LIGHT hinting and subpixel_x = 2 succeed */
+    {
+        uint32_t w_none = bm.width;
+        rd.hinting = LNV_GLYPH_HINTING_LIGHT;
+        rd.subpixel_x = 2u;
+        LNV_REQUIRE(lnv_text_rasterize_glyph(eng, m.face, 34u, &rd, &bm) == LNV_OK);
+        LNV_CHECK(bm.width >= w_none);
+    }
+
+    /* Synthetic bold widens the glyph; synthetic italic widens via 12 deg shear */
+    {
+        uint32_t base_w;
+        rd.hinting = LNV_GLYPH_HINTING_NONE;
+        rd.subpixel_x = 0u;
+        rd.synthesis = 0u;
+        LNV_REQUIRE(lnv_text_rasterize_glyph(eng, m.face, 34u, &rd, &bm) == LNV_OK);
+        base_w = bm.width;
+
+        rd.synthesis = LNV_FONT_SYNTHETIC_BOLD;
+        LNV_REQUIRE(lnv_text_rasterize_glyph(eng, m.face, 34u, &rd, &bm_bold) == LNV_OK);
+        LNV_CHECK(bm_bold.width > base_w);
+
+        rd.synthesis = LNV_FONT_SYNTHETIC_ITALIC;
+        LNV_REQUIRE(lnv_text_rasterize_glyph(eng, m.face, 34u, &rd, &bm_italic) == LNV_OK);
+        LNV_CHECK(bm_italic.width > base_w);
+    }
+
+    /* Glyph outline: passes lnv_path_validate, y-down (min_y ~ -70 for size 100), handles large size 2000 */
+    LNV_REQUIRE(lnv_text_glyph_outline(eng, m.face, 34u, 100.0f, 0u, &path) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_path_validate(&path), LNV_OK);
+    LNV_CHECK(path.verb_count >= 5u);
+    LNV_CHECK(path.point_count >= 4u);
+    {
+        float min_y = 1e30f, max_y = -1e30f;
+        uint32_t i;
+        for (i = 0u; i < path.point_count; ++i) {
+            if (path.points[i].y < min_y) min_y = path.points[i].y;
+            if (path.points[i].y > max_y) max_y = path.points[i].y;
+        }
+        LNV_CHECK(fabsf(min_y - (-70.0f)) < 0.5f); /* y=700 up -> -70 down */
+        LNV_CHECK(fabsf(max_y - 0.0f) < 0.5f);
+    }
+    LNV_REQUIRE(lnv_text_glyph_outline(eng, m.face, 34u, 2000.0f, LNV_FONT_SYNTHETIC_ITALIC, &path) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_path_validate(&path), LNV_OK);
+
+    /* Off-owner-thread calls must return LNV_ERR_WRONG_THREAD */
+    {
+        OffThreadRasterArgs ota;
+        LnvThread *th = NULL;
+        memset(&ota, 0, sizeof(ota));
+        ota.eng = eng;
+        ota.face = m.face;
+        LNV_REQUIRE(lnv_thread_create(NULL, off_thread_raster_fn, &ota, "off_raster", &th) == LNV_OK);
+        lnv_thread_join(th);
+        LNV_CHECK_EQ_INT(ota.r_raster, LNV_ERR_WRONG_THREAD);
+        LNV_CHECK_EQ_INT(ota.r_outline, LNV_ERR_WRONG_THREAD);
+    }
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+
+    lnv_tracking_allocator_stats(&tracker, &ast);
+    LNV_CHECK_EQ_INT(ast.live_bytes, (uint64_t)0);
+    LNV_CHECK_EQ_INT(ast.live_count, (uint64_t)0);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -1894,5 +2191,6 @@ LNV_TEST_SUITE(text_core) = {
     {"text.layout_bidi_and_linebreak_modes", test_layout_bidi_and_linebreak_modes},
     {"text.layout_concurrent_tsan", test_layout_concurrent_tsan},
     {"text.caret_hit_test_selection_move", test_caret_hit_test_selection_move},
+    {"text.raster_and_outlines", test_raster_and_outlines},
 };
 LNV_TEST_SUITE_COUNT(text_core);
