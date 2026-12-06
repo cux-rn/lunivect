@@ -219,7 +219,8 @@ LNV_API void lnv_canvas_push_clip_rounded_rect(LnvCanvas *canvas, LnvRect rect, 
 ```
 
 Intersect the active clip region with a rounded rectangle. Uses the 1-level analytical SDF clip
-(nested analytical clips return LNV_ERR_NOT_IMPLEMENTED until T2-R2D-02 mask layers).
+when no analytical clip is active; nested rounded or rotated clips automatically promote to
+pooled offscreen clip layers (up to LNV_CANVAS_MAX_LAYER_DEPTH).
 @return void (errors recorded on canvas).
 @ownership Value arguments.
 @thread owner thread
@@ -231,8 +232,8 @@ Intersect the active clip region with a rounded rectangle. Uses the 1-level anal
 LNV_API void lnv_canvas_push_opacity(LnvCanvas *canvas, float opacity);
 ```
 
-Multiply subsequent primitive alpha by `opacity` (in [0, 1]). Overlaps are visible; use layers
-(T2-R2D-02) for group opacity.
+Multiply subsequent primitive alpha by `opacity` (in [0, 1]). Overlaps are visible; use
+lnv_canvas_push_layer for group opacity.
 @return void (errors recorded on canvas).
 @ownership Value arguments.
 @thread owner thread
@@ -259,6 +260,39 @@ LNV_API void lnv_canvas_push_snapping(LnvCanvas *canvas, bool enabled);
 Enable or disable pixel snapping (enabled by default).
 @return void (errors recorded on canvas).
 @ownership Value arguments.
+@thread owner thread
+@stability experimental
+
+```c
+#define LNV_CANVAS_MAX_LAYER_DEPTH 8u
+```
+
+Maximum simultaneous nesting depth of offscreen layers and promoted clip-mask layers (RFC-0007 §6).
+
+#### `LnvCanvasLayer`
+
+```c
+typedef struct LnvCanvasLayer {
+    uint32_t size;                   /* = sizeof(LnvCanvasLayer) */
+    LnvRect bounds;                  /* DIP in the current transform; empty = the current clip bounds */
+    float opacity;                   /* group opacity, 0..1 */
+    LnvCanvasBlend blend;            /* how the layer is composited on pop */
+} LnvCanvasLayer;
+```
+
+#### `lnv_canvas_push_layer`
+
+```c
+LNV_API void lnv_canvas_push_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer);
+```
+
+Push an offscreen compositing layer (group opacity and blend mode, RFC-0007 §6).
+Content drawn until the matching lnv_canvas_pop renders into a size-bucketed pooled offscreen
+texture matching the target format and is composited back under the parent's active clip.
+Exceeding LNV_CANVAS_MAX_LAYER_DEPTH records LNV_ERR_LIMIT_EXCEEDED.
+@param layer Layer descriptor (borrows for the call; size checked with LNV_DESC_HAS).
+@return void (errors recorded on canvas).
+@ownership Borrows `layer` for the call.
 @thread owner thread
 @stability experimental
 

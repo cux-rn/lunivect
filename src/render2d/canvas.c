@@ -128,7 +128,8 @@ static LnvMat3 r2d_phys_transform(const LnvCanvas *c)
     float s = c->content_scale;
     m.m[0] *= s; m.m[1] *= s;
     m.m[3] *= s; m.m[4] *= s;
-    m.m[6] *= s; m.m[7] *= s;
+    m.m[6] = m.m[6] * s - (float)c->pass_origin_x;
+    m.m[7] = m.m[7] * s - (float)c->pass_origin_y;
     return m;
 }
 
@@ -268,6 +269,7 @@ static void r2d_emit_item_tex(LnvCanvas *c, const LnvR2dInstance_ *inst, uint64_
     item.scissor[2] = c->scissor[2];
     item.scissor[3] = c->scissor[3];
     item.clip_chunk = c->clip_chunk;
+    item.pass_idx = c->current_pass;
     item.extra_tex_id = extra_tex_id;
     res = lnv_r2d_push_item_(c->r2d, &item);
     if (res != LNV_OK) {
@@ -308,8 +310,8 @@ static void r2d_intersect_scissor(LnvCanvas *c, float x0f, float y0f, float x1f,
 
     if (cx0 < 0) cx0 = 0;
     if (cy0 < 0) cy0 = 0;
-    if (cx1 > (int64_t)c->target_w) cx1 = (int64_t)c->target_w;
-    if (cy1 > (int64_t)c->target_h) cy1 = (int64_t)c->target_h;
+    if (cx1 > (int64_t)c->pass_w) cx1 = (int64_t)c->pass_w;
+    if (cy1 > (int64_t)c->pass_h) cy1 = (int64_t)c->pass_h;
 
     if (cx1 <= cx0 || cy1 <= cy0) {
         c->scissor_empty = true;
@@ -378,60 +380,63 @@ void lnv_canvas_push_transform(LnvCanvas *c, const LnvMat3 *transform)
     c->transform = lnv_mat3_mul(c->transform, *transform);
 }
 
-static void r2d_push_analytical_clip(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii, bool sharp_axis_aligned,
-                                     const char *fn)
+/* Compute integer physical box [x0, y0, x1, y1) inside active pass intersected with c->scissor. */
+static bool r2d_intersect_box_with_scissor(const LnvCanvas *c, float x0f, float y0f, float x1f, float y1f,
+                                           uint32_t *ox0, uint32_t *oy0, uint32_t *ox1, uint32_t *oy1)
 {
-    LnvR2dStackEntry_ *e;
+    int64_t ix0, iy0, ix1, iy1;
+    int64_t cx0, cy0, cx1, cy1;
+    if (c->scissor_empty || !(x1f > x0f) || !(y1f > y0f)) return false;
+    ix0 = (int64_t)floorf(x0f);
+    iy0 = (int64_t)floorf(y0f);
+    ix1 = (int64_t)ceilf(x1f);
+    iy1 = (int64_t)ceilf(y1f);
+
+    cx0 = (int64_t)c->scissor[0];
+    cy0 = (int64_t)c->scissor[1];
+    cx1 = cx0 + (int64_t)c->scissor[2];
+    cy1 = cy0 + (int64_t)c->scissor[3];
+
+    if (ix0 > cx0) cx0 = ix0;
+    if (iy0 > cy0) cy0 = iy0;
+    if (ix1 < cx1) cx1 = ix1;
+    if (iy1 < cy1) cy1 = iy1;
+    if (cx0 < 0) cx0 = 0;
+    if (cy0 < 0) cy0 = 0;
+    if (cx1 > (int64_t)c->pass_w) cx1 = (int64_t)c->pass_w;
+    if (cy1 > (int64_t)c->pass_h) cy1 = (int64_t)c->pass_h;
+    if (cx1 <= cx0 || cy1 <= cy0) return false;
+    *ox0 = (uint32_t)cx0;
+    *oy0 = (uint32_t)cy0;
+    *ox1 = (uint32_t)cx1;
+    *oy1 = (uint32_t)cy1;
+    return true;
+}
+
+/* Build an analytical SDF clip entry in the current pass's physical coordinates.
+ * Returns false if the clip degenerates to an empty region. */
+static bool r2d_build_analytical_clip_entry(const LnvCanvas *c, LnvRect rect, LnvCornerRadii radii,
+                                            bool sharp_axis_aligned, LnvR2dClipEntry_ *out_ce,
+                                            float *bx0, float *by0, float *bx1, float *by1)
+{
     LnvMat3 mp = r2d_phys_transform(c);
     LnvMat3 clip_to_phys, phys_to_clip;
-    LnvR2dClipEntry_ ce;
     float cx, cy, hx, hy;
-    float bx0, by0, bx1, by1;
-    uint32_t chunk = 0u, idx = 0u;
-    LnvResult res;
 
-    if (c->has_analytical_clip) {
-        /* RFC-0007 §3: nested analytical clips require R8 mask layers (T2-R2D-02). */
-        lnv_r2d_canvas_fail_(c, LNV_ERR_NOT_IMPLEMENTED,
-                             "%s: nested rounded/rotated clip requires mask layers (T2-R2D-02)", fn);
-        return;
-    }
-
-    e = r2d_push_slot(c, LNV_R2D_STACK_CLIP_ANALYTICAL, fn);
-    if (e == NULL) return;
-    memcpy(e->u.analytical.prev_scissor, c->scissor, sizeof(c->scissor));
-    e->u.analytical.prev_scissor_empty = c->scissor_empty;
-    e->u.analytical.prev_clip_chunk = c->clip_chunk;
-    e->u.analytical.prev_clip_index = c->clip_index;
-    e->u.analytical.prev_has_analytical = c->has_analytical_clip;
-
-    if (rect.w <= 0.0f || rect.h <= 0.0f) {
-        c->scissor_empty = true;
-        c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
-        c->has_analytical_clip = true;
-        return;
-    }
-
+    if (rect.w <= 0.0f || rect.h <= 0.0f) return false;
     radii = r2d_clamp_radii(radii, rect.w, rect.h);
 
-    /* Snap clip edges to physical pixels when snapping is on and transform is axis-aligned positive. */
     if (c->snapping && r2d_is_axis_aligned_positive(&c->transform)) {
         float sx = mp.m[0], sy = mp.m[4];
         float px0 = floorf(mp.m[6] + rect.x * sx + 0.5f);
         float py0 = floorf(mp.m[7] + rect.y * sy + 0.5f);
         float px1 = floorf(mp.m[6] + (rect.x + rect.w) * sx + 0.5f);
         float py1 = floorf(mp.m[7] + (rect.y + rect.h) * sy + 0.5f);
-        if (px1 <= px0 || py1 <= py0) {
-            c->scissor_empty = true;
-            c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
-            c->has_analytical_clip = true;
-            return;
-        }
+        if (px1 <= px0 || py1 <= py0) return false;
         cx = 0.5f * (px0 + px1);
         cy = 0.5f * (py0 + py1);
         hx = 0.5f * (px1 - px0);
         hy = 0.5f * (py1 - py0);
-        /* Scale radii into physical pixels (uniform scale uses sx; general uses min(sx,sy)). */
         {
             float rs = sx < sy ? sx : sy;
             radii.top_left *= rs;
@@ -440,64 +445,197 @@ static void r2d_push_analytical_clip(LnvCanvas *c, LnvRect rect, LnvCornerRadii 
             radii.bottom_left *= rs;
             radii = r2d_clamp_radii(radii, px1 - px0, py1 - py0);
         }
-        memset(&ce, 0, sizeof(ce));
-        ce.inv_xform[0] = 1.0f; ce.inv_xform[1] = 0.0f;
-        ce.inv_xform[2] = 0.0f; ce.inv_xform[3] = 1.0f;
-        ce.inv_trans_hs[0] = -cx;
-        ce.inv_trans_hs[1] = -cy;
-        ce.inv_trans_hs[2] = hx;
-        ce.inv_trans_hs[3] = hy;
-        ce.radii[0] = radii.top_left;
-        ce.radii[1] = radii.top_right;
-        ce.radii[2] = radii.bottom_right;
-        ce.radii[3] = radii.bottom_left;
-        ce.meta[0] = 1.0f;
-        ce.meta[1] = 1.0f;
-        ce.meta[2] = sharp_axis_aligned ? 1.0f : 0.0f;
-        bx0 = px0; by0 = py0; bx1 = px1; by1 = py1;
-    } else {
-        cx = rect.x + rect.w * 0.5f;
-        cy = rect.y + rect.h * 0.5f;
-        hx = rect.w * 0.5f;
-        hy = rect.h * 0.5f;
-        clip_to_phys = lnv_mat3_mul(mp, lnv_mat3_translate(cx, cy));
-        if (!lnv_mat3_invert(clip_to_phys, &phys_to_clip)) {
+        memset(out_ce, 0, sizeof(*out_ce));
+        out_ce->inv_xform[0] = 1.0f; out_ce->inv_xform[1] = 0.0f;
+        out_ce->inv_xform[2] = 0.0f; out_ce->inv_xform[3] = 1.0f;
+        out_ce->inv_trans_hs[0] = -cx;
+        out_ce->inv_trans_hs[1] = -cy;
+        out_ce->inv_trans_hs[2] = hx;
+        out_ce->inv_trans_hs[3] = hy;
+        out_ce->radii[0] = radii.top_left;
+        out_ce->radii[1] = radii.top_right;
+        out_ce->radii[2] = radii.bottom_right;
+        out_ce->radii[3] = radii.bottom_left;
+        out_ce->meta[0] = 1.0f;
+        out_ce->meta[1] = 1.0f;
+        out_ce->meta[2] = sharp_axis_aligned ? 1.0f : 0.0f;
+        *bx0 = px0; *by0 = py0; *bx1 = px1; *by1 = py1;
+        return true;
+    }
+
+    cx = rect.x + rect.w * 0.5f;
+    cy = rect.y + rect.h * 0.5f;
+    hx = rect.w * 0.5f;
+    hy = rect.h * 0.5f;
+    clip_to_phys = lnv_mat3_mul(mp, lnv_mat3_translate(cx, cy));
+    if (!lnv_mat3_invert(clip_to_phys, &phys_to_clip)) return false;
+    memset(out_ce, 0, sizeof(*out_ce));
+    out_ce->inv_xform[0] = phys_to_clip.m[0];
+    out_ce->inv_xform[1] = phys_to_clip.m[1];
+    out_ce->inv_xform[2] = phys_to_clip.m[3];
+    out_ce->inv_xform[3] = phys_to_clip.m[4];
+    out_ce->inv_trans_hs[0] = phys_to_clip.m[6];
+    out_ce->inv_trans_hs[1] = phys_to_clip.m[7];
+    out_ce->inv_trans_hs[2] = hx;
+    out_ce->inv_trans_hs[3] = hy;
+    out_ce->radii[0] = radii.top_left;
+    out_ce->radii[1] = radii.top_right;
+    out_ce->radii[2] = radii.bottom_right;
+    out_ce->radii[3] = radii.bottom_left;
+    out_ce->meta[0] = fabsf(mp.m[0]);
+    out_ce->meta[1] = fabsf(mp.m[4]);
+    out_ce->meta[2] = sharp_axis_aligned ? 1.0f : 0.0f;
+    r2d_phys_bounds(&mp, rect, bx0, by0, bx1, by1);
+    return true;
+}
+
+/* Open a child offscreen pass (used by lnv_canvas_push_layer and promoted nested analytical clips). */
+static bool r2d_open_child_pass(LnvCanvas *c, LnvR2dStackKind_ kind, bool has_box, uint32_t lx0, uint32_t ly0,
+                                uint32_t lx1, uint32_t ly1, float child_opacity, LnvCanvasBlend child_blend,
+                                float composite_opacity, LnvCanvasBlend composite_blend, const char *fn)
+{
+    LnvR2dStackEntry_ *e;
+    uint32_t child_pass = UINT32_MAX;
+
+    if (c->layer_depth >= LNV_CANVAS_MAX_LAYER_DEPTH) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_LIMIT_EXCEEDED, "%s: layer depth exceeded %u", fn,
+                             (unsigned)LNV_CANVAS_MAX_LAYER_DEPTH);
+        return false;
+    }
+
+    e = r2d_push_slot(c, kind, fn);
+    if (e == NULL) return false;
+    e->u.layer.prev_pass = c->current_pass;
+    e->u.layer.prev_origin_x = c->pass_origin_x;
+    e->u.layer.prev_origin_y = c->pass_origin_y;
+    e->u.layer.prev_pass_w = c->pass_w;
+    e->u.layer.prev_pass_h = c->pass_h;
+    memcpy(e->u.layer.prev_scissor, c->scissor, sizeof(c->scissor));
+    e->u.layer.prev_scissor_empty = c->scissor_empty;
+    e->u.layer.prev_clip_chunk = c->clip_chunk;
+    e->u.layer.prev_clip_index = c->clip_index;
+    e->u.layer.prev_has_analytical = c->has_analytical_clip;
+    e->u.layer.prev_opacity = c->opacity;
+    e->u.layer.prev_blend = c->blend;
+    e->u.layer.child_pass = UINT32_MAX;
+    e->u.layer.parent_local_x = lx0;
+    e->u.layer.parent_local_y = ly0;
+    e->u.layer.composite_opacity = composite_opacity;
+    e->u.layer.composite_blend = composite_blend;
+
+    if (!has_box || lx1 <= lx0 || ly1 <= ly0 || composite_opacity <= 0.0f) {
+        c->scissor_empty = true;
+        c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
+        c->opacity = child_opacity;
+        c->blend = child_blend;
+        c->layer_depth++;
+        return true;
+    }
+
+    {
+        uint32_t pw = lx1 - lx0;
+        uint32_t ph = ly1 - ly0;
+        LnvResult res = lnv_r2d_pass_acquire_(c->r2d, c->target_format, c->layer_depth + 1u,
+                                              c->pass_origin_x + lx0, c->pass_origin_y + ly0, pw, ph, &child_pass);
+        if (res != LNV_OK) {
+            c->stack_depth--;
+            lnv_r2d_canvas_fail_(c, res, "%s: failed to acquire offscreen layer texture", fn);
+            return false;
+        }
+        e->u.layer.child_pass = child_pass;
+        c->current_pass = child_pass;
+        c->pass_origin_x += lx0;
+        c->pass_origin_y += ly0;
+        c->pass_w = pw;
+        c->pass_h = ph;
+        c->scissor[0] = 0u;
+        c->scissor[1] = 0u;
+        c->scissor[2] = pw;
+        c->scissor[3] = ph;
+        c->scissor_empty = false;
+        c->clip_chunk = 0u;
+        c->clip_index = 0u;
+        c->has_analytical_clip = false;
+        c->opacity = child_opacity;
+        c->blend = child_blend;
+        c->layer_depth++;
+    }
+    return true;
+}
+
+static void r2d_push_analytical_clip(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii, bool sharp_axis_aligned,
+                                     const char *fn)
+{
+    LnvR2dClipEntry_ ce;
+    float bx0 = 0.0f, by0 = 0.0f, bx1 = 0.0f, by1 = 0.0f;
+    uint32_t chunk = 0u, idx = 0u;
+    LnvResult res;
+
+    if (c->has_analytical_clip) {
+        /* Nested analytical clip (RFC-0007 §3): promote to a pooled offscreen clip-mask pass so the
+         * inner analytical SDF clips child draws and the outer analytical SDF clips the composite. */
+        uint32_t lx0 = 0u, ly0 = 0u, lx1 = 0u, ly1 = 0u;
+        bool has_box = false;
+        LnvCanvasBlend inner_blend = (c->blend == LNV_CANVAS_BLEND_ADD) ? LNV_CANVAS_BLEND_ADD : LNV_CANVAS_BLEND_NORMAL;
+
+        if (!c->scissor_empty && r2d_build_analytical_clip_entry(c, rect, radii, sharp_axis_aligned, &ce,
+                                                                 &bx0, &by0, &bx1, &by1)) {
+            has_box = r2d_intersect_box_with_scissor(c, bx0 - 1.0f, by0 - 1.0f, bx1 + 1.0f, by1 + 1.0f,
+                                                     &lx0, &ly0, &lx1, &ly1);
+        }
+        if (!r2d_open_child_pass(c, LNV_R2D_STACK_CLIP_MASK, has_box, lx0, ly0, lx1, ly1,
+                                 c->opacity, inner_blend, 1.0f, c->blend, fn)) {
+            return;
+        }
+        if (c->scissor_empty) return;
+
+        /* Recompute the clip entry in the child pass's physical coordinate space. */
+        if (!r2d_build_analytical_clip_entry(c, rect, radii, sharp_axis_aligned, &ce, &bx0, &by0, &bx1, &by1)) {
+            c->scissor_empty = true;
+            c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
+            return;
+        }
+        res = lnv_r2d_push_clip_(c->r2d, &ce, &chunk, &idx);
+        if (res != LNV_OK) {
+            lnv_r2d_canvas_fail_(c, res, "%s: out of memory allocating nested clip entry", fn);
+            return;
+        }
+        r2d_intersect_scissor(c, bx0 - 1.0f, by0 - 1.0f, bx1 + 1.0f, by1 + 1.0f);
+        c->clip_chunk = chunk;
+        c->clip_index = idx;
+        c->has_analytical_clip = true;
+        return;
+    }
+
+    {
+        LnvR2dStackEntry_ *e = r2d_push_slot(c, LNV_R2D_STACK_CLIP_ANALYTICAL, fn);
+        if (e == NULL) return;
+        memcpy(e->u.analytical.prev_scissor, c->scissor, sizeof(c->scissor));
+        e->u.analytical.prev_scissor_empty = c->scissor_empty;
+        e->u.analytical.prev_clip_chunk = c->clip_chunk;
+        e->u.analytical.prev_clip_index = c->clip_index;
+        e->u.analytical.prev_has_analytical = c->has_analytical_clip;
+
+        if (!r2d_build_analytical_clip_entry(c, rect, radii, sharp_axis_aligned, &ce, &bx0, &by0, &bx1, &by1)) {
             c->scissor_empty = true;
             c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
             c->has_analytical_clip = true;
             return;
         }
-        memset(&ce, 0, sizeof(ce));
-        ce.inv_xform[0] = phys_to_clip.m[0];
-        ce.inv_xform[1] = phys_to_clip.m[1];
-        ce.inv_xform[2] = phys_to_clip.m[3];
-        ce.inv_xform[3] = phys_to_clip.m[4];
-        ce.inv_trans_hs[0] = phys_to_clip.m[6];
-        ce.inv_trans_hs[1] = phys_to_clip.m[7];
-        ce.inv_trans_hs[2] = hx;
-        ce.inv_trans_hs[3] = hy;
-        ce.radii[0] = radii.top_left;
-        ce.radii[1] = radii.top_right;
-        ce.radii[2] = radii.bottom_right;
-        ce.radii[3] = radii.bottom_left;
-        ce.meta[0] = fabsf(mp.m[0]);
-        ce.meta[1] = fabsf(mp.m[4]);
-        ce.meta[2] = sharp_axis_aligned ? 1.0f : 0.0f;
-        r2d_phys_bounds(&mp, rect, &bx0, &by0, &bx1, &by1);
-    }
 
-    res = lnv_r2d_push_clip_(c->r2d, &ce, &chunk, &idx);
-    if (res != LNV_OK) {
-        c->stack_depth--;
-        lnv_r2d_canvas_fail_(c, res, "%s: out of memory allocating clip entry", fn);
-        return;
-    }
+        res = lnv_r2d_push_clip_(c->r2d, &ce, &chunk, &idx);
+        if (res != LNV_OK) {
+            c->stack_depth--;
+            lnv_r2d_canvas_fail_(c, res, "%s: out of memory allocating clip entry", fn);
+            return;
+        }
 
-    /* Tighten scissor to clip's physical bounding box (expanded by 1 px for AA). */
-    r2d_intersect_scissor(c, bx0 - 1.0f, by0 - 1.0f, bx1 + 1.0f, by1 + 1.0f);
-    c->clip_chunk = chunk;
-    c->clip_index = idx;
-    c->has_analytical_clip = true;
+        /* Tighten scissor to clip's physical bounding box (expanded by 1 px for AA). */
+        r2d_intersect_scissor(c, bx0 - 1.0f, by0 - 1.0f, bx1 + 1.0f, by1 + 1.0f);
+        c->clip_chunk = chunk;
+        c->clip_index = idx;
+        c->has_analytical_clip = true;
+    }
 }
 
 void lnv_canvas_push_clip_rect(LnvCanvas *c, LnvRect rect)
@@ -596,6 +734,62 @@ void lnv_canvas_push_snapping(LnvCanvas *c, bool enabled)
     c->snapping = enabled;
 }
 
+void lnv_canvas_push_layer(LnvCanvas *c, const LnvCanvasLayer *layer)
+{
+    uint32_t lx0 = 0u, ly0 = 0u, lx1 = 0u, ly1 = 0u;
+    bool has_box = false;
+
+    if (!r2d_usable(c)) return;
+    if (layer == NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_layer: layer is NULL");
+        return;
+    }
+    if (!LNV_DESC_HAS(layer, LnvCanvasLayer, blend)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_layer: layer->size %u is too small",
+                             (unsigned)layer->size);
+        return;
+    }
+    if (!r2d_finite_rect(layer->bounds)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_layer: non-finite bounds");
+        return;
+    }
+    if (!r2d_finite_f(layer->opacity) || layer->opacity < 0.0f || layer->opacity > 1.0f) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_layer: opacity must be in [0, 1]");
+        return;
+    }
+    if (layer->blend >= LNV_R2D_BLEND_COUNT) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_layer: unknown blend mode %u",
+                             (unsigned)layer->blend);
+        return;
+    }
+
+    if (!c->scissor_empty) {
+        if (layer->bounds.w <= 0.0f || layer->bounds.h <= 0.0f) {
+            /* RFC-0007 §6: empty bounds inherits the current clip bounds. */
+            lx0 = c->scissor[0];
+            ly0 = c->scissor[1];
+            lx1 = lx0 + c->scissor[2];
+            ly1 = ly0 + c->scissor[3];
+            has_box = (lx1 > lx0 && ly1 > ly0);
+        } else {
+            LnvMat3 mp = r2d_phys_transform(c);
+            float bx0, by0, bx1, by1;
+            r2d_phys_bounds(&mp, layer->bounds, &bx0, &by0, &bx1, &by1);
+            if (c->snapping && r2d_is_axis_aligned_positive(&c->transform)) {
+                bx0 = floorf(bx0 + 0.5f);
+                by0 = floorf(by0 + 0.5f);
+                bx1 = floorf(bx1 + 0.5f);
+                by1 = floorf(by1 + 0.5f);
+            }
+            has_box = r2d_intersect_box_with_scissor(c, bx0, by0, bx1, by1, &lx0, &ly0, &lx1, &ly1);
+        }
+    }
+
+    (void)r2d_open_child_pass(c, LNV_R2D_STACK_LAYER, has_box, lx0, ly0, lx1, ly1,
+                              1.0f, LNV_CANVAS_BLEND_NORMAL, layer->opacity * c->opacity, layer->blend,
+                              "lnv_canvas_push_layer");
+}
+
 void lnv_canvas_pop(LnvCanvas *c)
 {
     const LnvR2dStackEntry_ *e;
@@ -620,6 +814,84 @@ void lnv_canvas_pop(LnvCanvas *c)
         c->clip_index = e->u.analytical.prev_clip_index;
         c->has_analytical_clip = e->u.analytical.prev_has_analytical;
         break;
+    case LNV_R2D_STACK_LAYER:
+    case LNV_R2D_STACK_CLIP_MASK:
+    {
+        uint32_t child_pass = e->u.layer.child_pass;
+        uint32_t lx0 = e->u.layer.parent_local_x;
+        uint32_t ly0 = e->u.layer.parent_local_y;
+        float comp_opacity = e->u.layer.composite_opacity;
+        LnvCanvasBlend comp_blend = e->u.layer.composite_blend;
+
+        c->current_pass = e->u.layer.prev_pass;
+        c->pass_origin_x = e->u.layer.prev_origin_x;
+        c->pass_origin_y = e->u.layer.prev_origin_y;
+        c->pass_w = e->u.layer.prev_pass_w;
+        c->pass_h = e->u.layer.prev_pass_h;
+        memcpy(c->scissor, e->u.layer.prev_scissor, sizeof(c->scissor));
+        c->scissor_empty = e->u.layer.prev_scissor_empty;
+        c->clip_chunk = e->u.layer.prev_clip_chunk;
+        c->clip_index = e->u.layer.prev_clip_index;
+        c->has_analytical_clip = e->u.layer.prev_has_analytical;
+        c->opacity = e->u.layer.prev_opacity;
+        c->blend = e->u.layer.prev_blend;
+        if (c->layer_depth > 0u) c->layer_depth--;
+
+        if (child_pass != UINT32_MAX && child_pass < c->r2d->pass_count) {
+            const LnvR2dPass_ *cp = &c->r2d->passes[child_pass];
+            if (cp->item_count == 0u) {
+                lnv_r2d_pass_discard_empty_(c->r2d, child_pass);
+            } else if (!c->scissor_empty && comp_opacity > 0.0f) {
+                LnvR2dInstance_ inst;
+                LnvR2dDrawItem_ item;
+                LnvResult res;
+                float pw = (float)cp->width;
+                float ph = (float)cp->height;
+                float hx = pw * 0.5f;
+                float hy = ph * 0.5f;
+
+                memset(&inst, 0, sizeof(inst));
+                inst.quad[0] = 0.0f; inst.quad[1] = 0.0f;
+                inst.quad[2] = hx;   inst.quad[3] = hy;
+                inst.xform_m[0] = 1.0f; inst.xform_m[1] = 0.0f;
+                inst.xform_m[2] = 0.0f; inst.xform_m[3] = 1.0f;
+                inst.xform_t_size[0] = (float)lx0 + hx;
+                inst.xform_t_size[1] = (float)ly0 + hy;
+                inst.xform_t_size[2] = hx;
+                inst.xform_t_size[3] = hy;
+                inst.params[0] = 0.0f;
+                inst.params[1] = 0.0f;
+                inst.params[2] = pw / (float)cp->tex_w;
+                inst.params[3] = ph / (float)cp->tex_h;
+                inst.paint0[0] = comp_opacity;
+                inst.paint0[1] = comp_opacity;
+                inst.paint0[2] = comp_opacity;
+                inst.paint0[3] = comp_opacity;
+                inst.paint1[1] = 1.0f;
+                inst.paint1[2] = 1.0f; /* axis-aligned 1:1 physical pixel alignment */
+                inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_RGBA;
+                inst.meta[1] = lnv_r2d_target_is_linear_(cp->format) ? 1.0f : 0.0f;
+                inst.meta[2] = (float)LNV_R2D_TEX_EXTRA_NEAREST;
+                inst.meta[3] = (float)c->clip_index;
+
+                memset(&item, 0, sizeof(item));
+                item.inst = inst;
+                item.blend = comp_blend;
+                item.scissor[0] = c->scissor[0];
+                item.scissor[1] = c->scissor[1];
+                item.scissor[2] = c->scissor[2];
+                item.scissor[3] = c->scissor[3];
+                item.clip_chunk = c->clip_chunk;
+                item.pass_idx = c->current_pass;
+                item.extra_tex_id = cp->tex.id;
+                res = lnv_r2d_push_item_(c->r2d, &item);
+                if (res != LNV_OK) {
+                    lnv_r2d_canvas_fail_(c, res, "lnv_canvas_pop: out of memory recording layer composite");
+                }
+            }
+        }
+        break;
+    }
     case LNV_R2D_STACK_OPACITY:
         c->opacity = e->u.prev_opacity;
         break;
