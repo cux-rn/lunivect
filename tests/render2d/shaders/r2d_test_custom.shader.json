@@ -1,0 +1,6 @@
+{
+  "mode": "render2d_custom",
+  "source": "r2d_test_custom.hlsl",
+  "name": "r2d_test_custom",
+  "uniform_size": 32
+}

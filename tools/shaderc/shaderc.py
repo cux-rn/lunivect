@@ -50,6 +50,19 @@ import sys
 import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
+REPO_ROOT = HERE.parent.parent
+R2D_CUSTOM_INCLUDE = REPO_ROOT / "include" / "lunivect" / "shaders"
+R2D_CUSTOM_MAX_UNIFORM_BYTES = 256
+R2D_CUSTOM_BINDINGS = {
+    "FrameParams": {"group": 0, "binding": 0},
+    "ClipTable": {"group": 0, "binding": 1},
+    "lnv_tex0": {"group": 1, "binding": 0},
+    "lnv_tex1": {"group": 1, "binding": 1},
+    "lnv_mask_tex_": {"group": 1, "binding": 2},
+    "lnv_sampler": {"group": 1, "binding": 3},
+    "lnv_mask_sampler_": {"group": 1, "binding": 4},
+    "LnvCustomUniforms": {"group": 2, "binding": 0},
+}
 TOOLCHAIN = json.loads((HERE / "toolchain.json").read_text(encoding="utf-8"))
 
 STAGES = {"vertex": ("vs_5_0", "LNV_GPU_STAGE_VERTEX"), "fragment": ("ps_5_0", "LNV_GPU_STAGE_FRAGMENT")}
@@ -398,9 +411,11 @@ def check_toolchain(tools):
     check_pinned(tools.dxc, tools.spirv_cross)
 
 
-def compile_fxc(fxc, source, entry, profile, strip, workdir):
+def compile_fxc(fxc, source, entry, profile, strip, workdir, include_dirs=()):
     out = pathlib.Path(workdir) / f"{entry}.{'stripped' if strip else 'full'}.dxbc"
     cmd = [fxc, "/nologo", "/WX", "/O3", "/T", profile, "/E", entry, "/Fo", str(out)]
+    for inc in include_dirs:
+        cmd += ["/I", str(inc)]
     if strip:
         cmd += ["/Qstrip_reflect", "/Qstrip_debug", "/Qstrip_priv"]
     cmd.append(str(source))
@@ -410,9 +425,13 @@ def compile_fxc(fxc, source, entry, profile, strip, workdir):
     return out.read_bytes()
 
 
-def compile_dxc(dxc, source, entry, stage, workdir):
+def compile_dxc(dxc, source, entry, stage, workdir, include_dirs=()):
     out = pathlib.Path(workdir) / f"{entry}.spv"
-    res = _run([dxc, *DXC_ARGS, "-T", DXC_PROFILES[stage], "-E", entry, "-Fo", str(out), str(source)])
+    cmd = [dxc, *DXC_ARGS, "-T", DXC_PROFILES[stage], "-E", entry, "-Fo", str(out)]
+    for inc in include_dirs:
+        cmd += ["-I", str(inc)]
+    cmd.append(str(source))
+    res = _run(cmd)
     if res.returncode != 0:
         raise ShaderError(f"dxc failed for {entry}:\n{(res.stdout + res.stderr).strip()}")
     return out.read_bytes()
@@ -503,18 +522,18 @@ def words_literal(words, indent="    "):
     return "\n".join(lines)
 
 
-def compile_entry(spec_path, spec, source, stage, entry, tools, work):
+def compile_entry(spec_path, spec, source, stage, entry, tools, work, include_dirs=()):
     """Compile one entry for every format; returns a dict for header generation."""
     profile, _ = STAGES[stage]
-    full = compile_fxc(tools.fxc, source, entry, profile, False, work)
-    stripped = compile_fxc(tools.fxc, source, entry, profile, True, work)
+    full = compile_fxc(tools.fxc, source, entry, profile, False, work, include_dirs=include_dirs)
+    stripped = compile_fxc(tools.fxc, source, entry, profile, True, work, include_dirs=include_dirs)
     decls = reflect(spec_path, spec, stage, entry, full)
     cbuffers = parse_rdef(dxbc_chunks(full)["RDEF"])[1]
-    spirv = compile_dxc(tools.dxc, source, entry, stage, work)
+    spirv = compile_dxc(tools.dxc, source, entry, stage, work, include_dirs=include_dirs)
     vulkan, cross, io = reflect_spirv(entry, stage, spirv, decls, cbuffers)
     msl, msl_entry = compile_msl(tools.spirv_cross, SpirvModule.pack(cross), entry, stage, work)
-    return {"stage": stage, "entry": entry, "decls": decls, "dxbc": stripped, "spirv": vulkan, "msl": msl,
-            "msl_entry": msl_entry, "io": io}
+    return {"stage": stage, "entry": entry, "decls": decls, "cbuffers": cbuffers,
+            "dxbc": stripped, "spirv": vulkan, "msl": msl, "msl_entry": msl_entry, "io": io}
 
 
 def emit_entry(name, c):
@@ -569,6 +588,77 @@ def emit_entry(name, c):
     return parts
 
 
+def generate_render2d_custom(spec_path, spec, source, name, out_dir, tools):
+    """Compile a Render2D custom fragment shader (RFC-0007 §7) wrapped with render2d_custom.hlsli."""
+    if not (R2D_CUSTOM_INCLUDE / "render2d_custom.hlsli").is_file():
+        raise ShaderError(f"Render2D custom template not found: {R2D_CUSTOM_INCLUDE / 'render2d_custom.hlsli'}")
+    merged_spec = dict(spec)
+    merged_spec["bindings"] = dict(R2D_CUSTOM_BINDINGS)
+    with tempfile.TemporaryDirectory() as work:
+        wrapper = pathlib.Path(work) / f"{name}_custom_wrapper.hlsl"
+        wrapper.write_text(
+            '#include "render2d_custom.hlsli"\n'
+            f'#include "{source.name}"\n'
+            "#define LNV_RENDER2D_CUSTOM_EMIT_MAIN_\n"
+            '#include "render2d_custom.hlsli"\n',
+            encoding="utf-8",
+        )
+        compiled = compile_entry(
+            spec_path, merged_spec, wrapper, "fragment", "ps_custom", tools, work,
+            include_dirs=(R2D_CUSTOM_INCLUDE, source.parent),
+        )
+    rdef_ubuf = compiled["cbuffers"].get("LnvCustomUniforms", {}).get("size", 0)
+    if rdef_ubuf > R2D_CUSTOM_MAX_UNIFORM_BYTES:
+        raise ShaderError(
+            f"{spec_path.name}: LnvCustomUniforms is {rdef_ubuf} bytes; limit is {R2D_CUSTOM_MAX_UNIFORM_BYTES}")
+    if "uniform_size" in spec:
+        uniform_size = int(spec["uniform_size"])
+        if uniform_size < 0 or uniform_size > R2D_CUSTOM_MAX_UNIFORM_BYTES:
+            raise ShaderError(
+                f"{spec_path.name}: uniform_size {uniform_size} out of range 0..{R2D_CUSTOM_MAX_UNIFORM_BYTES}")
+        if uniform_size < rdef_ubuf:
+            raise ShaderError(
+                f"{spec_path.name}: uniform_size {uniform_size} is smaller than LnvCustomUniforms ({rdef_ubuf} bytes)")
+    else:
+        uniform_size = rdef_ubuf
+
+    guard = f"LUNIVECT_SHADER_{name.upper()}_H"
+    base = f"lnv_shader_{name}_ps_custom"
+    parts = [
+        f"/* Generated by tools/shaderc (render2d_custom) from {spec_path.name} ({source.name}). Do not edit; re-run shaderc.",
+        " * SPDX-License-Identifier: MIT",
+        f" * Formats: DXBC (fxc, shader model 5.0); SPIR-V 1.3 for Vulkan 1.1 (DXC {TOOLCHAIN['dxc']['version']});",
+        f" * MSL {int(MSL_VERSION[:-4])}.{int(MSL_VERSION[-4:-2])} (SPIRV-Cross {TOOLCHAIN['spirv_cross']['tag']}). */",
+        f"#ifndef {guard}",
+        f"#define {guard}",
+        "",
+        '#include "lunivect/render2d.h"',
+        "",
+    ]
+    parts += emit_entry(name, compiled)
+    parts += [
+        f"/** Fill `out_frags[3]` and `out_desc` for lnv_render2d_shader_create (uniform_size = {uniform_size}). */",
+        f"LNV_INLINE void lnv_r2d_custom_shader_{name}(LnvGpuShaderDesc out_frags[3], LnvRender2DShaderDesc *out_desc)",
+        "{",
+        f"    (void){base}(LNV_GPU_SHADER_DXBC, &out_frags[0]);",
+        f"    (void){base}(LNV_GPU_SHADER_SPIRV, &out_frags[1]);",
+        f"    (void){base}(LNV_GPU_SHADER_MSL, &out_frags[2]);",
+        "    out_desc->size = (uint32_t)sizeof(LnvRender2DShaderDesc);",
+        "    out_desc->fragment = out_frags;",
+        "    out_desc->fragment_count = 3u;",
+        f"    out_desc->uniform_size = {uniform_size}u;",
+        f'    out_desc->debug_name = "{name}";',
+        "}",
+        "",
+        f"#endif /* {guard} */",
+    ]
+    out_dir = pathlib.Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"{name}.h"
+    out_path.write_bytes(("\n".join(parts) + "\n").encode("utf-8"))
+    return out_path
+
+
 def generate(spec_path, out_dir, tools):
     spec_path = pathlib.Path(spec_path)
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
@@ -579,6 +669,8 @@ def generate(spec_path, out_dir, tools):
     for tool, what in ((tools.fxc, "fxc"), (tools.dxc, "dxc"), (tools.spirv_cross, "spirv-cross")):
         if tool is None:
             raise ShaderError(f"{what} not found (see check_toolchain)")
+    if spec.get("mode") == "render2d_custom":
+        return generate_render2d_custom(spec_path, spec, source, name, out_dir, tools)
     compiled = []
     with tempfile.TemporaryDirectory() as work:
         for e in spec["entries"]:
@@ -610,12 +702,27 @@ def generate(spec_path, out_dir, tools):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("specs", nargs="+", help="*.shader.json files")
+    ap.add_argument("specs", nargs="*", help="*.shader.json files")
+    ap.add_argument("--render2d-custom", dest="custom_hlsl", help="compile one Render2D custom HLSL file directly")
+    ap.add_argument("--name", help="output C symbol/header name for --render2d-custom")
+    ap.add_argument("--uniform-size", type=int, default=None, help="explicit uniform byte size (<= 256) for --render2d-custom")
     ap.add_argument("--out", required=True, help="directory for the generated headers")
     args = ap.parse_args(argv)
+    if not args.specs and not args.custom_hlsl:
+        ap.error("provide one or more *.shader.json specs or --render2d-custom FILE")
     tools = find_toolchain()
     try:
         check_toolchain(tools)
+        if args.custom_hlsl:
+            src = pathlib.Path(args.custom_hlsl).resolve()
+            if not src.is_file():
+                raise ShaderError(f"source {args.custom_hlsl} not found")
+            cname = c_ident(args.name or src.stem)
+            cspec = {"mode": "render2d_custom", "source": src.name, "name": cname}
+            if args.uniform_size is not None:
+                cspec["uniform_size"] = args.uniform_size
+            path = generate_render2d_custom(src, cspec, src, cname, args.out, tools)
+            print(f"shaderc: wrote {path}")
         for spec in args.specs:
             path = generate(spec, args.out, tools)
             print(f"shaderc: wrote {path}")

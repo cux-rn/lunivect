@@ -74,6 +74,28 @@ typedef struct LnvR2dPathVertex_ {
     float meta[4];   /* (paint_mode_spread, 0, 0, 0) */
 } LnvR2dPathVertex_;
 
+/* 64-byte per-instance GPU layout for custom fragment shaders (4 x FLOAT4 vertex attributes). */
+typedef struct LnvR2dCustomInst_ {
+    float xform_m[4];      /* (m00, m10, m01, m11) local DIP -> physical px */
+    float xform_t_size[4]; /* (tx, ty) center phys px, (hx, hy) rect half-size in DIP */
+    float quad_pad[4];     /* (quad_hx, quad_hy, opacity, clip_index) */
+    float extra[4];        /* (time_sec, is_axis_aligned_phys, 0, 0) */
+} LnvR2dCustomInst_;
+
+#define LNV_R2D_MAX_SHADERS 4096u
+
+typedef struct LnvR2dShaderRec_ {
+    LnvGpuShader ps;
+    uint32_t uniform_size;
+    LnvGpuPipeline pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
+    char debug_name[LNV_GPU_DEBUG_NAME_MAX];
+} LnvR2dShaderRec_;
+
+/* Display list item kind. */
+#define LNV_R2D_DRAW_UBER   0u
+#define LNV_R2D_DRAW_PATH   1u
+#define LNV_R2D_DRAW_CUSTOM 2u
+
 /* 80-byte clip entry matching ClipTable (5 x float4: optional SDF + optional R8 mask rect). */
 typedef struct LnvR2dClipEntry_ {
     float inv_xform[4];
@@ -92,15 +114,21 @@ typedef struct LnvR2dFrameParams_ {
 /* Display list item recorded by LnvCanvas and batched by lnv_render2d_end. */
 typedef struct LnvR2dDrawItem_ {
     LnvR2dInstance_ inst;
+    LnvR2dCustomInst_ custom_inst;
     uint32_t blend;
     uint32_t scissor[4];       /* x, y, w, h in active pass physical pixels */
     uint32_t clip_chunk;       /* which 255-entry ClipTable chunk this item references */
     uint32_t pass_idx;         /* 0 = main target; >0 = offscreen layer / clip-mask pass */
     uint64_t extra_tex_id;     /* 0 = dummy_rgba_2d; else LnvGpuTexture.id */
     uint64_t mask_tex_id;      /* 0 = dummy_r8_2d; else R8 clip-mask LnvGpuTexture.id */
-    bool is_path;              /* true = path triangle draw (path_vtx_first..+path_vtx_count) */
+    uint8_t draw_kind;         /* LNV_R2D_DRAW_UBER / PATH / CUSTOM */
     uint32_t path_vtx_first;
     uint32_t path_vtx_count;
+    LnvR2dShaderRec_ *custom_shader;
+    const void *custom_uniforms; /* arena-allocated copy (custom_uniform_size bytes) */
+    uint32_t custom_uniform_size;
+    uint64_t custom_tex0_id;
+    uint64_t custom_tex1_id;
 } LnvR2dDrawItem_;
 
 /* Size-bucketed offscreen texture pool slot (RFC-0007 §6, RFC-0009 frame-safe reuse). */
@@ -326,6 +354,7 @@ struct LnvRender2D {
     LnvGpuShader ps;
     LnvGpuShader path_vs;
     LnvGpuShader path_ps;
+    LnvGpuShader custom_vs;
     LnvGpuSampler smp_linear;
     LnvGpuSampler smp_nearest;
     LnvGpuTexture ramp_tex;
@@ -334,8 +363,13 @@ struct LnvRender2D {
     LnvGpuTexture dummy_rgba_2d;
     LnvGpuTexture dummy_r8_2d;
     LnvGpuBuffer empty_clip_buf;
+    LnvGpuBuffer empty_custom_ubuf;
     LnvGpuPipeline pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
     LnvGpuPipeline path_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
+
+    /* Custom fragment shader handle table (T2-R2D-02, RFC-0007 §7) */
+    LnvHandleTable shaders;
+    bool shaders_init;
 
     /* Gradient cache */
     LnvR2dGradEntry_ *grad_entries;
@@ -415,6 +449,7 @@ LnvResult lnv_r2d_push_clip_(LnvRender2D *r, const LnvR2dClipEntry_ *clip, uint3
 LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, uint32_t color_depth, bool is_mask,
                                 uint32_t origin_x, uint32_t origin_y, uint32_t w, uint32_t h, uint32_t *out_pass_idx);
 void lnv_r2d_pass_discard_empty_(LnvRender2D *r, uint32_t pass_idx);
+LnvR2dShaderRec_ *lnv_r2d_shader_get_(LnvRender2D *r, LnvRender2DShader shader);
 
 /* Path tessellation (src/render2d/path.c) */
 LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path, LnvFillRule rule,

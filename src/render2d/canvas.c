@@ -370,7 +370,7 @@ static void r2d_emit_path_mesh(LnvCanvas *c, const LnvR2dTessMesh_ *mesh, const 
     item.clip_chunk = clip_chunk;
     item.pass_idx = target_pass;
     item.mask_tex_id = mask_tex_id;
-    item.is_path = true;
+    item.draw_kind = LNV_R2D_DRAW_PATH;
     item.path_vtx_first = first_vtx;
     item.path_vtx_count = vcount;
     res = lnv_r2d_push_item_(c->r2d, &item);
@@ -1756,6 +1756,111 @@ void lnv_canvas_stroke_path(LnvCanvas *c, const LnvPathData *path, const LnvStro
     if (c->has_mask_clip) c->mask_used = true;
     r2d_emit_path_mesh(c, &mesh, paint, c->current_pass, c->scissor, c->clip_chunk, c->clip_index,
                        c->has_mask_clip ? c->mask_tex_id : 0u, c->blend, c->opacity);
+}
+
+/* ---- Custom fragment shaders (T2-R2D-02, RFC-0007 §7) ---------------------------------------- */
+
+static bool r2d_validate_custom_tex(LnvCanvas *c, LnvGpuTexture tex, const char *fn)
+{
+    LnvGpuTextureDesc td;
+    LnvResult res;
+    if (tex.id == 0u) return true;
+    res = lnv_gpu_texture_desc(c->r2d->device, tex, &td);
+    if (res != LNV_OK) {
+        lnv_r2d_canvas_fail_(c, res, "%s: invalid texture handle", fn);
+        return false;
+    }
+    if (td.dimension != LNV_GPU_TEXTURE_DIMENSION_2D || (td.usage & LNV_GPU_TEXTURE_SAMPLED) == 0u) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: texture must be a 2D SAMPLED texture", fn);
+        return false;
+    }
+    return true;
+}
+
+void lnv_canvas_draw_custom(LnvCanvas *c, LnvRect rect, LnvRender2DShader shader, const void *uniforms,
+                            LnvGpuTexture texture0, LnvGpuTexture texture1)
+{
+    LnvR2dShaderRec_ *rec;
+    LnvMat3 mp;
+    LnvVec2 ctr_phys;
+    float hx, hy, mx, my;
+    void *ubuf_copy = NULL;
+    LnvR2dDrawItem_ item;
+    LnvResult res;
+
+    if (!r2d_usable(c)) return;
+    if (!r2d_finite_rect(rect)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_custom: non-finite rect");
+        return;
+    }
+    rec = lnv_r2d_shader_get_(c->r2d, shader);
+    if (rec == NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_STALE_HANDLE, "lnv_canvas_draw_custom: invalid or stale shader handle");
+        return;
+    }
+    if (rec->uniform_size > 0u && uniforms == NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT,
+                             "lnv_canvas_draw_custom: uniforms is NULL for shader expecting %u bytes",
+                             (unsigned)rec->uniform_size);
+        return;
+    }
+    if (!r2d_validate_custom_tex(c, texture0, "lnv_canvas_draw_custom") ||
+        !r2d_validate_custom_tex(c, texture1, "lnv_canvas_draw_custom")) {
+        return;
+    }
+    if (rect.w <= 0.0f || rect.h <= 0.0f || c->scissor_empty || c->opacity <= 0.0f) return;
+
+    if (rec->uniform_size > 0u) {
+        ubuf_copy = lnv_arena_alloc(&c->r2d->frame_arena, rec->uniform_size, 16u);
+        if (ubuf_copy == NULL) {
+            lnv_r2d_canvas_fail_(c, LNV_ERR_OUT_OF_MEMORY, "lnv_canvas_draw_custom: out of memory copying uniforms");
+            return;
+        }
+        memcpy(ubuf_copy, uniforms, rec->uniform_size);
+    }
+
+    mp = r2d_phys_transform(c);
+    hx = rect.w * 0.5f;
+    hy = rect.h * 0.5f;
+    ctr_phys = lnv_mat3_transform_point(mp, lnv_vec2(rect.x + hx, rect.y + hy));
+
+    memset(&item, 0, sizeof(item));
+    item.custom_inst.xform_m[0] = mp.m[0];
+    item.custom_inst.xform_m[1] = mp.m[1];
+    item.custom_inst.xform_m[2] = mp.m[3];
+    item.custom_inst.xform_m[3] = mp.m[4];
+    item.custom_inst.xform_t_size[0] = ctr_phys.x;
+    item.custom_inst.xform_t_size[1] = ctr_phys.y;
+    item.custom_inst.xform_t_size[2] = hx;
+    item.custom_inst.xform_t_size[3] = hy;
+    r2d_aa_margin(item.custom_inst.xform_m, 1.5f, &mx, &my);
+    item.custom_inst.quad_pad[0] = hx + mx;
+    item.custom_inst.quad_pad[1] = hy + my;
+    item.custom_inst.quad_pad[2] = c->opacity;
+    item.custom_inst.quad_pad[3] = (float)c->clip_index;
+    item.custom_inst.extra[0] = (float)((double)c->time_ns * 1e-9);
+    item.custom_inst.extra[1] = r2d_is_axis_aligned_any(&c->transform) ? 1.0f : 0.0f;
+
+    item.blend = c->blend;
+    item.scissor[0] = c->scissor[0];
+    item.scissor[1] = c->scissor[1];
+    item.scissor[2] = c->scissor[2];
+    item.scissor[3] = c->scissor[3];
+    item.clip_chunk = c->clip_chunk;
+    item.pass_idx = c->current_pass;
+    item.mask_tex_id = c->has_mask_clip ? c->mask_tex_id : 0u;
+    item.draw_kind = LNV_R2D_DRAW_CUSTOM;
+    item.custom_shader = rec;
+    item.custom_uniforms = ubuf_copy;
+    item.custom_uniform_size = rec->uniform_size;
+    item.custom_tex0_id = texture0.id;
+    item.custom_tex1_id = texture1.id;
+
+    if (c->has_mask_clip) c->mask_used = true;
+    res = lnv_r2d_push_item_(c->r2d, &item);
+    if (res != LNV_OK) {
+        lnv_r2d_canvas_fail_(c, res, "lnv_canvas_draw_custom: out of memory recording display list");
+    }
 }
 
 /* ---- Box shadow ------------------------------------------------------------------------------ */
