@@ -46,10 +46,13 @@
 #define LNV_R2D_TEX_RGBA_1_NEAREST 10u
 
 #define LNV_R2D_RAMP_WIDTH 256u
-#define LNV_R2D_CLIPS_PER_CHUNK 255u   /* indices 1..255 valid; 0 = no analytical clip */
-#define LNV_R2D_CLIP_BUF_BYTES 16384u  /* 256 * 64 bytes */
+#define LNV_R2D_CLIPS_PER_CHUNK 255u   /* indices 1..255 valid; 0 = no analytical/mask clip */
+#define LNV_R2D_CLIP_BUF_BYTES 20480u  /* 256 * 80 bytes */
+#define LNV_R2D_CLIP_FLAG_SDF 1u
+#define LNV_R2D_CLIP_FLAG_MASK 2u
 #define LNV_R2D_BLEND_COUNT 4u
-#define LNV_R2D_TARGET_FMT_COUNT 5u
+#define LNV_R2D_TARGET_FMT_COUNT 6u    /* 0..4 user color formats, 5 = R8_UNORM internal mask */
+#define LNV_R2D_LAYER_POOL_IDLE_FRAMES 180u /* release idle pooled textures unused for >= 180 frames */
 
 /* 128-byte per-instance GPU layout (8 x FLOAT4 vertex attributes). */
 typedef struct LnvR2dInstance_ {
@@ -63,12 +66,21 @@ typedef struct LnvR2dInstance_ {
     float meta[4];
 } LnvR2dInstance_;
 
-/* 64-byte analytical clip entry matching ClipTable (4 x float4). */
+/* 64-byte per-vertex GPU layout for triangulated paths (4 x FLOAT4 vertex attributes). */
+typedef struct LnvR2dPathVertex_ {
+    float pos[4];    /* (phys_x, phys_y, dip_x, dip_y) */
+    float paint0[4]; /* solid premul RGBA | gradient params in DIP */
+    float paint1[4]; /* (ramp_v, opacity, aa_coverage, clip_index) */
+    float meta[4];   /* (paint_mode_spread, 0, 0, 0) */
+} LnvR2dPathVertex_;
+
+/* 80-byte clip entry matching ClipTable (5 x float4: optional SDF + optional R8 mask rect). */
 typedef struct LnvR2dClipEntry_ {
     float inv_xform[4];
     float inv_trans_hs[4];
     float radii[4];
-    float meta[4];
+    float meta[4];      /* (aa_px_x, aa_px_y, axis_aligned_sharp, clip_flags) */
+    float mask_rect[4]; /* (origin_x, origin_y, inv_tex_w, inv_tex_h) in pass phys px */
 } LnvR2dClipEntry_;
 
 /* 32-byte FrameParams matching cbuffer FrameParams (b0). */
@@ -82,9 +94,13 @@ typedef struct LnvR2dDrawItem_ {
     LnvR2dInstance_ inst;
     uint32_t blend;
     uint32_t scissor[4];       /* x, y, w, h in active pass physical pixels */
-    uint32_t clip_chunk;       /* which 255-entry ClipTable chunk this instance references */
+    uint32_t clip_chunk;       /* which 255-entry ClipTable chunk this item references */
     uint32_t pass_idx;         /* 0 = main target; >0 = offscreen layer / clip-mask pass */
     uint64_t extra_tex_id;     /* 0 = dummy_rgba_2d; else LnvGpuTexture.id */
+    uint64_t mask_tex_id;      /* 0 = dummy_r8_2d; else R8 clip-mask LnvGpuTexture.id */
+    bool is_path;              /* true = path triangle draw (path_vtx_first..+path_vtx_count) */
+    uint32_t path_vtx_first;
+    uint32_t path_vtx_count;
 } LnvR2dDrawItem_;
 
 /* Size-bucketed offscreen texture pool slot (RFC-0007 §6, RFC-0009 frame-safe reuse). */
@@ -98,7 +114,7 @@ typedef struct LnvR2dLayerTex_ {
     bool in_use_in_canvas;
 } LnvR2dLayerTex_;
 
-/* Recorded render pass node (pass 0 = main target; passes 1..N = offscreen layers/masks). */
+/* Recorded render pass node (pass 0 = main target; passes 1..N = offscreen layers / R8 masks). */
 typedef struct LnvR2dPass_ {
     LnvGpuTexture tex;
     LnvGpuFormat format;
@@ -108,10 +124,13 @@ typedef struct LnvR2dPass_ {
     uint32_t height;           /* active region height in physical pixels */
     uint32_t tex_w;            /* pooled texture width (>= width) */
     uint32_t tex_h;            /* pooled texture height (>= height) */
-    uint32_t depth;            /* 0 = main pass; 1..LNV_CANVAS_MAX_LAYER_DEPTH */
+    uint32_t color_depth;      /* 0 = main pass; 1..LNV_CANVAS_MAX_LAYER_DEPTH */
+    uint32_t sort_key;         /* 2*color_depth for color pass; 2*color_depth+1 for R8 mask pass */
     uint32_t pool_slot;        /* index into r->layer_pool (UINT32_MAX for pass 0) */
     uint32_t item_count;       /* draw items emitted into this pass */
-    bool active;               /* false if discarded because item_count == 0 */
+    uint32_t path_vtx_count;   /* total path vertices emitted into this pass */
+    bool is_mask;              /* true for R8_UNORM path clip mask passes */
+    bool active;               /* false if discarded because unused / empty */
 } LnvR2dPass_;
 
 /* Cached gradient ramp row. */
@@ -194,6 +213,7 @@ typedef uint32_t LnvR2dStackKind_;
 #define LNV_R2D_STACK_SNAPPING        5u
 #define LNV_R2D_STACK_LAYER           6u
 #define LNV_R2D_STACK_CLIP_MASK       7u
+#define LNV_R2D_STACK_CLIP_PATH       8u
 
 typedef struct LnvR2dStackEntry_ {
     LnvR2dStackKind_ kind;
@@ -209,6 +229,12 @@ typedef struct LnvR2dStackEntry_ {
             uint32_t prev_clip_chunk;
             uint32_t prev_clip_index;
             bool prev_has_analytical;
+            bool prev_has_mask;
+            uint64_t prev_mask_tex_id;
+            uint32_t prev_mask_pass;
+            bool prev_mask_used;
+            LnvR2dClipEntry_ prev_clip_entry;
+            uint32_t own_mask_pass;      /* UINT32_MAX if none / culled */
         } analytical;
         struct {
             uint32_t prev_pass;
@@ -221,6 +247,11 @@ typedef struct LnvR2dStackEntry_ {
             uint32_t prev_clip_chunk;
             uint32_t prev_clip_index;
             bool prev_has_analytical;
+            bool prev_has_mask;
+            uint64_t prev_mask_tex_id;
+            uint32_t prev_mask_pass;
+            bool prev_mask_used;
+            LnvR2dClipEntry_ prev_clip_entry;
             float prev_opacity;
             LnvCanvasBlend prev_blend;
             uint32_t child_pass;         /* UINT32_MAX if culled/empty */
@@ -263,6 +294,11 @@ struct LnvCanvas {
     uint32_t clip_chunk;
     uint32_t clip_index;       /* 0 = none; 1..255 = active entry within clip_chunk */
     bool has_analytical_clip;
+    bool has_mask_clip;
+    uint64_t mask_tex_id;
+    uint32_t mask_pass;        /* active R8 mask pass index, or UINT32_MAX */
+    bool mask_used;            /* true once at least one draw item samples mask_tex_id */
+    LnvR2dClipEntry_ cur_clip_entry;
     float opacity;
     LnvCanvasBlend blend;
     bool snapping;
@@ -288,14 +324,18 @@ struct LnvRender2D {
     /* GPU resources owned by Render2D */
     LnvGpuShader vs;
     LnvGpuShader ps;
+    LnvGpuShader path_vs;
+    LnvGpuShader path_ps;
     LnvGpuSampler smp_linear;
     LnvGpuSampler smp_nearest;
     LnvGpuTexture ramp_tex;
     LnvGpuTexture dummy_a8_arr;
     LnvGpuTexture dummy_rgba_arr;
     LnvGpuTexture dummy_rgba_2d;
+    LnvGpuTexture dummy_r8_2d;
     LnvGpuBuffer empty_clip_buf;
     LnvGpuPipeline pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
+    LnvGpuPipeline path_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
 
     /* Gradient cache */
     LnvR2dGradEntry_ *grad_entries;
@@ -321,14 +361,18 @@ struct LnvRender2D {
     uint32_t pending_free_cap;
     uint64_t pending_upload_bytes_for_pass;
 
-    /* Reusable display list & analytical clip buffers (grow-only for steady-state zero alloc) */
+    /* Reusable display list, path vertex & clip buffers (grow-only for steady-state zero alloc) */
     LnvArena frame_arena;
     LnvR2dDrawItem_ *items;
     uint32_t item_count;
     uint32_t item_capacity;
 
+    LnvR2dPathVertex_ *path_verts;
+    uint32_t path_vert_count;
+    uint32_t path_vert_capacity;
+
     LnvR2dClipEntry_ *clips;
-    uint32_t clip_count;       /* total analytical clips recorded in current canvas */
+    uint32_t clip_count;       /* total clip entries recorded in current canvas */
     uint32_t clip_capacity;
 
     /* Render pass graph & size-bucketed offscreen layer texture pool (T2-R2D-02, RFC-0007 §6) */
@@ -346,17 +390,39 @@ struct LnvRender2D {
     LnvRender2DStats last_stats;
 };
 
-/* Internal helpers shared between render2d.c, canvas.c and atlas.c */
+/* Pure-CPU path tessellation output (allocated in arena; testable & fuzzable without GPU). */
+typedef struct LnvR2dTessVert_ {
+    float px, py;    /* physical pixel coordinates (relative to pass origin) */
+    float dx, dy;    /* DIP coordinates (for gradient paint evaluation) */
+    float cov;       /* 1.0 interior, 0.0 outer AA fringe edge */
+} LnvR2dTessVert_;
+
+typedef struct LnvR2dTessMesh_ {
+    LnvR2dTessVert_ *verts;   /* triangle list: tri_count * 3 vertices */
+    uint32_t tri_count;
+    float min_px, min_py, max_px, max_py;
+} LnvR2dTessMesh_;
+
+/* Internal helpers shared between render2d.c, canvas.c, atlas.c and path.c */
 void *lnv_r2d_alloc_zero_(const LnvAllocator *alloc, size_t size, size_t align);
 bool lnv_r2d_target_is_linear_(LnvGpuFormat fmt);
 LnvResult lnv_r2d_fail_(LnvRender2D *r, LnvResult err, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 void lnv_r2d_canvas_fail_(LnvCanvas *c, LnvResult err, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 LnvResult lnv_r2d_grad_acquire_(LnvRender2D *r, const LnvPaint *paint, uint32_t *out_row);
 LnvResult lnv_r2d_push_item_(LnvRender2D *r, const LnvR2dDrawItem_ *item);
+LnvResult lnv_r2d_push_path_verts_(LnvRender2D *r, const LnvR2dPathVertex_ *verts, uint32_t count, uint32_t *out_first);
 LnvResult lnv_r2d_push_clip_(LnvRender2D *r, const LnvR2dClipEntry_ *clip, uint32_t *out_chunk, uint32_t *out_index);
-LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, uint32_t depth, uint32_t origin_x,
-                                uint32_t origin_y, uint32_t w, uint32_t h, uint32_t *out_pass_idx);
+LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, uint32_t color_depth, bool is_mask,
+                                uint32_t origin_x, uint32_t origin_y, uint32_t w, uint32_t h, uint32_t *out_pass_idx);
 void lnv_r2d_pass_discard_empty_(LnvRender2D *r, uint32_t pass_idx);
+
+/* Path tessellation (src/render2d/path.c) */
+LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path, LnvFillRule rule,
+                                        const LnvMat3 *phys_from_dip, bool emit_aa_fringe,
+                                        LnvR2dTessMesh_ *out_mesh);
+LnvResult lnv_r2d_path_tessellate_stroke_(LnvArena *arena, const LnvPathData *path, const LnvStroke *stroke,
+                                          const LnvMat3 *phys_from_dip, bool emit_aa_fringe,
+                                          LnvR2dTessMesh_ *out_mesh);
 
 /* Atlas & image lifecycle hooks called by render2d.c / canvas.c */
 LnvResult lnv_r2d_atlas_init_(LnvRender2D *r);

@@ -280,6 +280,37 @@ typedef struct LnvCanvasLayer {
 } LnvCanvasLayer;
 ```
 
+```c
+#define LNV_CANVAS_MAX_PATH_POINTS 65536u
+```
+
+#### `LnvFillRule`
+
+```c
+typedef uint32_t LnvFillRule;
+```
+
+```c
+#define LNV_FILL_NONZERO 0u
+#define LNV_FILL_EVEN_ODD 1u
+```
+
+#### `lnv_canvas_push_clip_path`
+
+```c
+LNV_API void lnv_canvas_push_clip_path(LnvCanvas *canvas, const LnvPathData *path, LnvFillRule rule);
+```
+
+Intersect the active clip region with an arbitrary vector path rasterized into a pooled R8 mask
+texture (RFC-0007 §3, §7). Supports nesting with scissor, analytical SDF clips, and other path
+clips up to LNV_CANVAS_MAX_LAYER_DEPTH.
+@param path Borrowed path data (validated with lnv_path_validate; at most LNV_CANVAS_MAX_PATH_POINTS).
+@param rule Winding rule (LNV_FILL_NONZERO or LNV_FILL_EVEN_ODD).
+@return void (errors recorded on canvas).
+@ownership Borrows `path` and its arrays for the call.
+@thread owner thread
+@stability experimental
+
 #### `lnv_canvas_push_layer`
 
 ```c
@@ -539,6 +570,35 @@ LNV_API void lnv_canvas_draw_box_shadow(LnvCanvas *canvas, LnvRect rect, LnvCorn
 Draw an outer CSS-style box shadow around `rect` (with `radii`); not drawn inside `rect`.
 @return void (errors recorded on canvas).
 @ownership Borrows `shadow` for the call.
+@thread owner thread
+@stability experimental
+
+#### `lnv_canvas_fill_path`
+
+```c
+LNV_API void lnv_canvas_fill_path(LnvCanvas *canvas, const LnvPathData *path, LnvFillRule rule, const LnvPaint *paint);
+```
+
+Fill a 2D vector path with `paint` using scale-adaptive Bezier flattening (0.25 physical px),
+hole bridging, ear-clipping triangulation and a 1-physical-pixel AA fringe (RFC-0007 §7).
+@param path Borrowed path data (at most LNV_CANVAS_MAX_PATH_POINTS points).
+@param rule Winding rule (LNV_FILL_NONZERO or LNV_FILL_EVEN_ODD).
+@return void (errors recorded on canvas).
+@ownership Borrows `path` and `paint` for the call.
+@thread owner thread
+@stability experimental
+
+#### `lnv_canvas_stroke_path`
+
+```c
+LNV_API void lnv_canvas_stroke_path(LnvCanvas *canvas, const LnvPathData *path, const LnvStroke *stroke,
+                                    const LnvPaint *paint);
+```
+
+Stroke a 2D vector path with `stroke` (caps, joins, miter_limit) and `paint` (RFC-0007 §7).
+@param path Borrowed path data (at most LNV_CANVAS_MAX_PATH_POINTS points).
+@return void (errors recorded on canvas).
+@ownership Borrows `path`, `stroke` and `paint` for the call.
 @thread owner thread
 @stability experimental
 

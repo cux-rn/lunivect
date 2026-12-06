@@ -4,6 +4,31 @@
 
 ---
 
+## 2026-12-06 · Neon · T2-R2D-02 PR 2：矢量路径填充/描边、R8 路径裁剪遮罩、离屏纹理池 180 帧空闲回收、KI-042 与 `fuzz_r2d_path`（分支 `neon/T2-R2D-02-paths`）
+
+状态：`in progress`（T2-R2D-02 按 3 个 PR 推进，PR 1 #60 已合并，本 PR 为 PR 2/3；PR 3 为自定义片段着色器与三后端 Golden。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 与硬件 D3D11 调试层 + 硬件 Vulkan Khronos 验证层均通过 `render2d.*`（14/14）、`amal.render2d.*`、`amal.cpp`、`golden.*`、`fuzz.r2d_path.replay`、`cpp.headers` 及 `check_repo.py`；macOS Metal、Linux 与 60 s libFuzzer 冒烟待本 PR CI 验证）。
+
+### 做了什么
+- **响应 PR #60 审查跟进两项**：
+  - **离屏纹理池 180 帧空闲回收（`src/render2d/render2d.c`、`docs/rfc/0007-render2d-api.md`）**：在 `lnv_render2d_begin` 中检查已完成的池中纹理，对连续 ≥ 180 帧未使用的槽位调用 `lnv_gpu_texture_destroy` 并紧凑回收，避免偶发大图层长期占用显存；补充测试 `render2d.<backend>.layer_pool_reclaim`（绘制 512×512 大图层后空跑 181 帧，断言池空且计数分配器 `live_count`/`live_bytes` 回到基线）；
+  - **登记 KI-042（[KNOWN_ISSUES.md](KNOWN_ISSUES.md)、[feature-matrix.md](docs/status/feature-matrix.md)）**：记录嵌套圆角/旋转裁剪内部重叠 `SCREEN`/`MULTIPLY` 图元与不嵌套时差异的已知限制（注：R8 路径裁剪直接作用于当前通道，不受此限制）。
+- **公共头与着色器（`include/lunivect/render2d.h`、`src/render2d/shaders/render2d.hlsl`、`docs/api/reference/render2d.md`）**：
+  - 新增 `LNV_CANVAS_MAX_PATH_POINTS`（65536）、`LnvFillRule`（`LNV_FILL_NONZERO`/`LNV_FILL_EVEN_ODD`）、`lnv_canvas_push_clip_path`、`lnv_canvas_fill_path`、`lnv_canvas_stroke_path`；
+  - `render2d.hlsl` 扩展 `ClipTable` 至 5×`float4`/项（支持解析 SDF 与 R8 遮罩同槽组合）、Group 1 新增 `mask_tex`（binding 8），并新增路径三角形管线入口 `vs_path`/`ps_path`（每顶点 1 像素 AA 覆盖率插值、全渐变/混合/裁剪兼容，且支持 `R8_UNORM` 内部遮罩渲染目标）；用 `tools/shaderc/shaderc.py` 重新生成 DXBC/SPIR-V/MSL。
+- **CPU 路径展平、带孔剪耳三角化、1 px AA 与描边展开（`src/render2d/path.c`、`src/render2d/canvas.c`、`src/render2d/render2d.c`）**：
+  - 按 Wang 公式做 0.25 物理像素缩放自适应二/三次贝塞尔展平（全部在 `frame_arena` 内完成，稳态零堆分配）；
+  - 按双精度面积与绕数分类 `NONZERO`/`EVEN_ODD` 外轮廓与孔洞，采用 Eberly 最右顶点射线法桥接多孔后执行健壮剪耳三角化（保证任意输入含自交不崩溃、无翻转三角形、位一致确定性），并仅在原始外/孔边界生成 1 物理像素 AA 边缘带（内部桥接边无接缝）；
+  - 描边支持 `BUTT`/`ROUND`/`SQUARE` 线帽、`ROUND`/`MITER`/`BEVEL` 接头与 `miter_limit` 退回斜角，并在弯折内侧做非重叠内斜接裁切；`lnv_canvas_stroke_polyline` 的 `MITER`/`BEVEL` 接头改走路径描边（RFC-0007 §4）；
+  - `lnv_canvas_push_clip_path` 经池化 `R8_UNORM` 纹理光栅化遮罩，按 `sort_key = 2 * color_depth + is_mask` 拓扑排序支持任意层嵌套路径裁剪及与解析圆角裁剪组合，未使用遮罩出栈自动裁除。
+- **测试与 Fuzz（`tests/render2d/test_render2d.c`、`tests/fuzz/fuzz_r2d_path.c`、`.github/workflows/ci.yml`）**：
+  - 新增 `path_tessellation_properties`（凹 L 形、单/双孔、三环同心圆、CW+CW 的 `NONZERO`/`EVEN_ODD`、1×/2× 贝塞尔圆面积守恒，无翻转三角形，五角星自交位一致确定性，锐角 `miter_limit` 退回）、`paths_and_clip_path`（洞填充、渐变、对角 AA、折线 `MITER`/`BEVEL`、嵌套 R8×R8 与 R8×SDF 裁剪、`MULTIPLY` 重叠、校验错误与 8 帧稳态零堆分配）、`layer_pool_reclaim`；
+  - 新增 `fuzz_r2d_path`（语料 5 组，覆盖非法动词/计数、IEEE-754 极值/NaN/Inf、复杂自交与描边不变量，接入 CMake 与 CI 60 s libFuzzer 冒烟；保留 Core 文件路径规范化的既有 `fuzz_path`）。
+
+### 下一步
+- 按 `AGENTS.md §3.7` 队列继续 `T2-R2D-02` PR 3（自定义片段着色器、`tools/shaderc` Render2D 自定义模式与三后端多 DPI Golden），随后推进 `T2-R2D-03`（字形绘制）与 `T2-POC-T2`（彩色 Emoji）。
+
+---
+
 ## 2026-12-06 · Neon · T2-R2D-02 PR 1：嵌套圆角/旋转裁剪遮罩层、`push_layer` 透明度与混合图层、离屏纹理池与离屏渲染（分支 `neon/T2-R2D-02-clip-layers`）
 
 状态：`in progress`（T2-R2D-02 按 3 个 PR 推进，本 PR 为 PR 1/3：嵌套解析裁剪、图层、尺寸分桶离屏纹理池与任意纹理离屏一致验证；PR 2 为路径填充/描边/路径裁剪 + `fuzz_path`，PR 3 为自定义片段着色器与三后端 Golden。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 通过 `render2d.d3d11` 与 `render2d.vulkan` 11/11（软件 WARP + lavapipe 以及硬件 D3D11 调试层 + 硬件 Vulkan Khronos 验证层均零警告通过）与 `check_repo.py`；macOS Metal 与 Linux 待本 PR CI 验证）。
