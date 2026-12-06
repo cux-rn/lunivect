@@ -7,6 +7,7 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#include "shaders/generated/r2d_test_custom.h"
 #if defined(LNV_TEST_RENDER2D_INTERNAL)
 #  include "render2d_internal.h"
 #endif
@@ -2260,6 +2261,215 @@ static void run_layer_pool_reclaim(LnvGpuBackend backend)
     r2d_fx_destroy(&f);
 }
 
+/* ---- 15. Custom fragment shaders (T2-R2D-02 PR 3, RFC-0007 §7) ------------------------------- */
+
+typedef struct R2dCustomUbuf {
+    float tint[4];
+    float params[4];
+} R2dCustomUbuf;
+
+static void run_custom_shaders(LnvGpuBackend backend)
+{
+    R2dFx f;
+    LnvGpuShaderDesc frags[3];
+    LnvRender2DShaderDesc sd;
+    LnvRender2DShader sh = {0};
+    LnvRender2DTarget t;
+    LnvCanvas *c = NULL;
+    LnvGpuTexture tex0 = {0};
+    LnvGpuTexture zero_tex = {0};
+    unsigned char px[R2D_SZ * R2D_PITCH];
+    unsigned char px_before[R2D_SZ * R2D_PITCH];
+    R2dCustomUbuf u;
+
+    if (!r2d_fx_init_ex(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM, NULL, true)) return;
+
+    lnv_r2d_custom_shader_r2d_test_custom(frags, &sd);
+
+    /* 1. Creation validation (small size, forward-compat larger size, oversized uniform, missing format) */
+    {
+        struct { LnvRender2DShaderDesc base; uint32_t future_field; } big_sd;
+        LnvRender2DShader bad_sh = {0}, big_sh = {0};
+        LnvRender2DShaderDesc small_sd = sd;
+        LnvRender2DShaderDesc over_sd = sd;
+        LnvRender2DShaderDesc wrong_fmt_sd = sd;
+        LnvGpuShaderDesc dummy_frag = frags[0];
+
+        small_sd.size = 4u;
+        LNV_CHECK_EQ_INT(lnv_render2d_shader_create(f.r2d, &small_sd, &bad_sh), LNV_ERR_INVALID_ARGUMENT);
+        over_sd.uniform_size = LNV_CANVAS_MAX_CUSTOM_UNIFORM_SIZE + 1u;
+        LNV_CHECK_EQ_INT(lnv_render2d_shader_create(f.r2d, &over_sd, &bad_sh), LNV_ERR_INVALID_ARGUMENT);
+        dummy_frag.format = 99u;
+        wrong_fmt_sd.fragment = &dummy_frag;
+        wrong_fmt_sd.fragment_count = 1u;
+        LNV_CHECK_EQ_INT(lnv_render2d_shader_create(f.r2d, &wrong_fmt_sd, &bad_sh), LNV_ERR_UNSUPPORTED);
+
+        memset(&big_sd, 0, sizeof(big_sd));
+        big_sd.base = sd;
+        big_sd.base.size = (uint32_t)sizeof(big_sd);
+        LNV_CHECK_EQ_INT(lnv_render2d_shader_create(f.r2d, &big_sd.base, &big_sh), LNV_OK);
+        LNV_CHECK(big_sh.id != 0u);
+        lnv_render2d_shader_destroy(f.r2d, big_sh);
+    }
+
+    LNV_CHECK_EQ_INT(lnv_render2d_shader_create(f.r2d, &sd, &sh), LNV_OK);
+    LNV_CHECK(sh.id != 0u);
+
+    /* Create a 4x4 solid cyan test texture for lnv_tex0 sampling. */
+    {
+        unsigned char cyan[4 * 4 * 4];
+        LnvGpuTextureDesc td;
+        LnvGpuTextureData tdata;
+        uint32_t k;
+        for (k = 0u; k < 16u; ++k) {
+            cyan[k * 4u + 0u] = 20u;
+            cyan[k * 4u + 1u] = 220u;
+            cyan[k * 4u + 2u] = 200u;
+            cyan[k * 4u + 3u] = 255u;
+        }
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.width = 4u;
+        td.height = 4u;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+        td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        td.array_layers = 1u;
+        td.mip_levels = 1u;
+        td.sample_count = 1u;
+        td.debug_name = "test.r2d.custom_tex0";
+        tdata.data = cyan;
+        tdata.row_pitch = 16u;
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_create(f.dev, &td, &tdata, &tex0), LNV_OK);
+    }
+
+    memset(&t, 0, sizeof(t));
+    t.size = (uint32_t)sizeof(t);
+    t.texture = f.rt;
+    t.load = LNV_GPU_LOAD_CLEAR;
+    t.clear_color = lnv_color8(0, 0, 0, 255);
+    t.content_scale = 1.0f;
+    t.time_ns = 1500000000LL; /* 1.5 s */
+
+    /* 2. Draw custom shader: left half samples tex0, right half procedural inside R8 path clip + rounded clip */
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    {
+        LnvPathVerb dia_v[5] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+        LnvVec2 dia_p[4] = {{96, 16}, {122, 64}, {96, 112}, {70, 64}};
+        LnvPathData dia = {dia_v, 5u, dia_p, 4u};
+
+        /* Left half: tex_mix = 1.0 -> pure cyan tex0 inside rounded clip */
+        memset(&u, 0, sizeof(u));
+        u.tint[0] = 1.0f; u.tint[3] = 1.0f;
+        u.params[0] = 1.0f; /* tex_mix */
+        u.params[1] = 1.0f; /* wave_amp */
+        u.params[2] = 1.0f; /* aspect_scale */
+        u.params[3] = 1.0f; /* alpha_mul */
+        lnv_canvas_push_clip_rounded_rect(c, lnv_rect(8, 8, 52, 112), lnv_corner_radii(14.0f));
+        lnv_canvas_draw_custom(c, lnv_rect(8, 8, 52, 112), sh, &u, tex0, zero_tex);
+        lnv_canvas_pop(c);
+
+        /* Right half: procedural orange/ring clipped to diamond R8 mask */
+        u.tint[0] = 0.9f; u.tint[1] = 0.25f; u.tint[2] = 0.1f; u.tint[3] = 1.0f;
+        u.params[0] = 0.0f; /* procedural only */
+        u.params[1] = 2.0f;
+        u.params[2] = 1.8f;
+        u.params[3] = 1.0f;
+        lnv_canvas_push_clip_path(c, &dia, LNV_FILL_NONZERO);
+        lnv_canvas_draw_custom(c, lnv_rect(64, 8, 60, 112), sh, &u, zero_tex, zero_tex);
+        lnv_canvas_pop(c);
+    }
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+    LNV_REQUIRE(r2d_readback(&f, px_before));
+    CHECK_PX_TOL(px_before, 34, 64, 20, 220, 200, 255, 3); /* tex0 cyan */
+    CHECK_PX_TOL(px_before, 9, 9, 0, 0, 0, 255, 2);        /* outside rounded clip corner */
+    CHECK_PX_TOL(px_before, 72, 18, 0, 0, 0, 255, 2);      /* outside R8 diamond clip */
+    LNV_CHECK(px_before[64 * R2D_PITCH + 96 * 4 + 0] > 80u); /* procedural center lit */
+
+    /* 3. Recording validation: NULL uniforms when uniform_size > 0, stale handle */
+    {
+        LnvRender2DShader stale = {0x12345678u};
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_custom(c, lnv_rect(0, 0, 32, 32), sh, NULL, zero_tex, zero_tex);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        lnv_canvas_draw_custom(c, lnv_rect(0, 0, 32, 32), stale, &u, zero_tex, zero_tex);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_STALE_HANDLE);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+    }
+
+    /* 4. Steady-state zero heap allocations across 8 frames with custom shader */
+    {
+        LnvAllocStats before, after;
+        uint32_t frame;
+        for (frame = 0u; frame < 4u; ++frame) {
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            lnv_canvas_draw_custom(c, lnv_rect(8, 8, 52, 112), sh, &u, tex0, zero_tex);
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(f.dev), LNV_OK);
+        }
+        lnv_tracking_allocator_stats(&f.tracker, &before);
+        for (frame = 0u; frame < 8u; ++frame) {
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            lnv_canvas_draw_custom(c, lnv_rect(8, 8, 52, 112), sh, &u, tex0, zero_tex);
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(f.dev), LNV_OK);
+        }
+        lnv_tracking_allocator_stats(&f.tracker, &after);
+        LNV_CHECK_EQ_INT(after.total_count, before.total_count);
+    }
+
+    /* 5. Device loss + recovery preserves custom shader & pipeline automatically */
+    LNV_CHECK_EQ_INT(lnv_gpu_device_simulate_loss(f.dev), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_device_recover(f.dev), LNV_OK);
+    /* Re-upload tex0 content after recovery (RFC-0001: owner re-uploads texture contents). */
+    {
+        unsigned char cyan[4 * 4 * 4];
+        LnvGpuTextureRegion reg;
+        uint32_t k;
+        for (k = 0u; k < 16u; ++k) {
+            cyan[k * 4u + 0u] = 20u; cyan[k * 4u + 1u] = 220u; cyan[k * 4u + 2u] = 200u; cyan[k * 4u + 3u] = 255u;
+        }
+        memset(&reg, 0, sizeof(reg));
+        reg.width = 4u; reg.height = 4u;
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_update(f.dev, tex0, &reg, cyan, 16u), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        {
+            LnvPathVerb dia_v[5] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+            LnvVec2 dia_p[4] = {{96, 16}, {122, 64}, {96, 112}, {70, 64}};
+            LnvPathData dia = {dia_v, 5u, dia_p, 4u};
+            memset(&u, 0, sizeof(u));
+            u.tint[0] = 1.0f; u.tint[3] = 1.0f;
+            u.params[0] = 1.0f; u.params[1] = 1.0f; u.params[2] = 1.0f; u.params[3] = 1.0f;
+            lnv_canvas_push_clip_rounded_rect(c, lnv_rect(8, 8, 52, 112), lnv_corner_radii(14.0f));
+            lnv_canvas_draw_custom(c, lnv_rect(8, 8, 52, 112), sh, &u, tex0, zero_tex);
+            lnv_canvas_pop(c);
+            u.tint[0] = 0.9f; u.tint[1] = 0.25f; u.tint[2] = 0.1f; u.tint[3] = 1.0f;
+            u.params[0] = 0.0f; u.params[1] = 2.0f; u.params[2] = 1.8f; u.params[3] = 1.0f;
+            lnv_canvas_push_clip_path(c, &dia, LNV_FILL_NONZERO);
+            lnv_canvas_draw_custom(c, lnv_rect(64, 8, 60, 112), sh, &u, zero_tex, zero_tex);
+            lnv_canvas_pop(c);
+        }
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px));
+        LNV_CHECK_EQ_INT(memcmp(px, px_before, sizeof(px)), 0);
+    }
+
+    lnv_render2d_shader_destroy(f.r2d, sh);
+    lnv_gpu_texture_destroy(f.dev, tex0);
+    r2d_fx_destroy(&f);
+}
+
 /* ---- Suite registration per compiled backend ------------------------------------------------- */
 
 #define DEFINE_R2D_SUITE(name, backend_enum)                                          \
@@ -2277,6 +2487,7 @@ static void run_layer_pool_reclaim(LnvGpuBackend backend)
     static void r2d_##name##_path_props(void) { run_path_tessellation_properties(); } \
     static void r2d_##name##_paths_clip(void) { run_paths_and_clip_path(backend_enum); } \
     static void r2d_##name##_pool_reclaim(void) { run_layer_pool_reclaim(backend_enum); } \
+    static void r2d_##name##_custom_sh(void) { run_custom_shaders(backend_enum); }    \
     LNV_TEST_SUITE(render2d_##name) = {                                               \
         {"render2d." #name ".validate", r2d_##name##_validate},                       \
         {"render2d." #name ".primitives", r2d_##name##_primitives},                   \
@@ -2292,6 +2503,7 @@ static void run_layer_pool_reclaim(LnvGpuBackend backend)
         {"render2d." #name ".path_tessellation_properties", r2d_##name##_path_props}, \
         {"render2d." #name ".paths_and_clip_path", r2d_##name##_paths_clip},          \
         {"render2d." #name ".layer_pool_reclaim", r2d_##name##_pool_reclaim},         \
+        {"render2d." #name ".custom_shaders", r2d_##name##_custom_sh},                \
     };                                                                                \
     LNV_TEST_SUITE_COUNT(render2d_##name);
 

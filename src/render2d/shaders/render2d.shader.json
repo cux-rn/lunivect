@@ -4,7 +4,8 @@
     { "stage": "vertex", "entry": "vs_main" },
     { "stage": "fragment", "entry": "ps_main" },
     { "stage": "vertex", "entry": "vs_path" },
-    { "stage": "fragment", "entry": "ps_path" }
+    { "stage": "fragment", "entry": "ps_path" },
+    { "stage": "vertex", "entry": "vs_custom" }
   ],
   "bindings": {
     "FrameParams": { "group": 0, "binding": 0 },

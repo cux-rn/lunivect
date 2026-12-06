@@ -4,6 +4,27 @@
 
 ---
 
+## 2026-12-06 · Neon · T2-R2D-02 PR 3：自定义片段着色器、`tools/shaderc` 自定义模式与 `r2d_v2` 四 DPI 多后端 Golden（分支 `neon/T2-R2D-02-custom-golden`，目标分支 `neon/T2-R2D-02-paths`）
+
+状态：`in progress`（T2-R2D-02 全部 3 个 PR 均已实现：PR 1 #60 已合并，PR 2 #61 已修复 macOS `layer_pool_reclaim` 与 `fuzz_r2d_path` 浮点量化绕向问题并重跑 CI，本 PR 为 PR 3/3。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 与硬件 D3D11 调试层 + 硬件 Vulkan Khronos 验证层均通过 `render2d.*`（15/15）、`amal.render2d.*`、`amal.cpp`、`golden.*`（33/33，含 `r2d_v2_{100,125,150,200}`，D3D11 WARP 与 Vulkan lavapipe 逐像素对比 0 像素超 2/255，最大差 2/255）、`fuzz.r2d_path.replay`、`cpp.headers` 与 `check_repo.py`；macOS Metal 与 Linux 待本 PR CI 验证）。
+
+### 做了什么
+- **自定义片段着色器模板与工具链（`include/lunivect/shaders/render2d_custom.hlsli`、`tools/shaderc/shaderc.py`、`src/render2d/shaders/render2d.hlsl`）**：
+  - 按 RFC-0007 §7 新增公共 HLSL 模板 `render2d_custom.hlsli`，固定提供 `LnvCustomInput`（`local_uv`、`rect_size`、`screen_px`、`time_sec`）、框架内置 `FrameParams`（`b0` / 0:0）、`ClipTable`（`b2` / 0:1）、用户最多 2 张 2D 采样纹理 `lnv_tex0`/`lnv_tex1`（1:0–1:1）、内部 R8 裁剪遮罩 `lnv_mask_tex_`（1:2）、共享采样器（1:3–1:4）以及用户自定义常量缓冲 `LnvCustomUniforms`（`b1` / 2:0）；经两阶段包含生成框架入口 `ps_custom`（自动完成 1 像素边缘抗锯齿、SDF/R8 裁剪、图层不透明度与目标色域编码），用户只需实现 `float4 lnv_custom_fragment(LnvCustomInput inp)`；
+  - `tools/shaderc/shaderc.py` 新增 `mode: "render2d_custom"`（与 `--render2d-custom` CLI），同时编译 DXBC/SPIR-V/MSL 2.1 片段着色器并生成辅助函数 `lnv_r2d_custom_shader_<name>(out_frags[3], &out_desc)`；
+  - `render2d.hlsl` 新增 `vs_custom` 通用四角形顶点着色器并重新生成 `src/render2d/shaders/generated/render2d.h`。
+- **公共 API 与运行时实现（`include/lunivect/render2d.h`、`src/render2d/render2d.c`、`src/render2d/canvas.c`、`docs/api/reference/render2d.md`）**：
+  - 新增 `LNV_CANVAS_MAX_CUSTOM_UNIFORM_SIZE`（256 字节）、`LnvRender2DShader`（生成式句柄，tag `0x32`）、`LnvRender2DShaderDesc`、`lnv_render2d_shader_create`、`lnv_render2d_shader_destroy`、`lnv_canvas_draw_custom`；
+  - `render2d.c` 维护自定义着色器句柄表、按 `(target_format, blend)` 惰性缓存图形管线、按需经帧环形缓冲上传用户常量（0 字节时绑定内部占位缓冲）、自动绑定 `tex0`/`tex1`/`mask_tex`（未传时回退内置白色纹理），并在 `lnv_render2d_recover` 设备丢失后重建全部自定义管线且保持句柄有效。
+- **测试与四 DPI 多后端 Golden（`tests/render2d/shaders/r2d_test_custom.*`、`tests/render2d/test_render2d.c`、`tests/golden/golden_render2d.c`、`tests/golden/ref/{d3d11,vulkan,metal}/r2d_v2_*.png`）**：
+  - 新增测试 `render2d.<backend>.custom_shaders`：覆盖 `LnvRender2DShaderDesc` 前向兼容 `size`/越界与过期句柄校验、`tex0` 纹理采样、程序化着色器 + `time_ns`、圆角 SDF 裁剪与 R8 路径裁剪、8 帧稳态零堆分配、以及设备丢失恢复后逐像素一致；
+  - 新增 `r2d_v2_{100,125,150,200}` 4×4 网格多 DPI Golden 场景，同时覆盖嵌套解析裁剪、R8 路径裁剪、透明度与混合图层、路径填充（含孔洞与贝塞尔）、路径描边与 `MITER`/`BEVEL` 折线、以及自定义片段着色器（含 `time_ns`、`tex0` 采样与 SDF/R8 裁剪），三后端参考图同步入库并在 `tools/checks/generated.json` 登记自定义测试着色器头文件。
+
+### 下一步
+- 已达 `AGENTS.md §3.7` 待审 PR 上限（PR #59、PR #61、PR #62）；等待审查合流后再继续推进 `T2-R2D-03`（字形绘制）、`T2-POC-T2`（彩色 Emoji）及（待 #59 合并后）`T2-ANIM-01`。
+
+---
+
 ## 2026-12-06 · Neon · T2-R2D-02 PR 2：矢量路径填充/描边、R8 路径裁剪遮罩、离屏纹理池 180 帧空闲回收、KI-042 与 `fuzz_r2d_path`（分支 `neon/T2-R2D-02-paths`）
 
 状态：`in progress`（T2-R2D-02 按 3 个 PR 推进，PR 1 #60 已合并，本 PR 为 PR 2/3；PR 3 为自定义片段着色器与三后端 Golden。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 与硬件 D3D11 调试层 + 硬件 Vulkan Khronos 验证层均通过 `render2d.*`（14/14）、`amal.render2d.*`、`amal.cpp`、`golden.*`、`fuzz.r2d_path.replay`、`cpp.headers` 及 `check_repo.py`；macOS Metal、Linux 与 60 s libFuzzer 冒烟待本 PR CI 验证）。

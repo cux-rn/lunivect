@@ -602,6 +602,71 @@ Stroke a 2D vector path with `stroke` (caps, joins, miter_limit) and `paint` (RF
 @thread owner thread
 @stability experimental
 
+### Custom fragment shaders (T2-R2D-02, RFC-0007 §7)
+
+```c
+#define LNV_CANVAS_MAX_CUSTOM_UNIFORM_SIZE 256u
+```
+
+#### `LnvRender2DShaderDesc`
+
+```c
+typedef struct LnvRender2DShader { uint64_t id; } LnvRender2DShader; /* generational handle; 0 = none */
+
+typedef struct LnvRender2DShaderDesc {
+    uint32_t size;                         /* = sizeof(LnvRender2DShaderDesc) */
+    const LnvGpuShaderDesc *fragment;      /* one per shader format (DXBC, SPIR-V, MSL); the device's is used */
+    uint32_t fragment_count;
+    uint32_t uniform_size;                 /* bytes, <= LNV_CANVAS_MAX_CUSTOM_UNIFORM_SIZE (256) */
+    const char *debug_name;                /* optional, copied */
+} LnvRender2DShaderDesc;
+```
+
+#### `lnv_render2d_shader_create`
+
+```c
+LNV_API LnvResult lnv_render2d_shader_create(LnvRender2D *render2d, const LnvRender2DShaderDesc *desc,
+                                             LnvRender2DShader *out_shader);
+```
+
+Create a custom fragment shader compiled with tools/shaderc's Render2D custom mode
+(include/lunivect/shaders/render2d_custom.hlsli). Picks the entry in `desc->fragment` matching
+the GPU device's shader format.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (no entry for device format),
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
+@ownership Caller owns the handle; destroy with lnv_render2d_shader_destroy before Render2D.
+@thread owner thread
+@stability experimental
+
+#### `lnv_render2d_shader_destroy`
+
+```c
+LNV_API void lnv_render2d_shader_destroy(LnvRender2D *render2d, LnvRender2DShader shader);
+```
+
+Destroy a custom fragment shader handle and release its pipelines and GPU shader.
+Accepts null or stale handles. Must not be called while a canvas referencing it is open.
+@ownership Releases the shader handle owned by the caller.
+@thread owner thread
+@stability experimental
+
+#### `lnv_canvas_draw_custom`
+
+```c
+LNV_API void lnv_canvas_draw_custom(LnvCanvas *canvas, LnvRect rect, LnvRender2DShader shader,
+                                    const void *uniforms, LnvGpuTexture texture0, LnvGpuTexture texture1);
+```
+
+Fill `rect` (DIP, current transform; no pixel snapping) using custom fragment shader `shader`.
+Copies `uniform_size` bytes from `uniforms` (may be NULL iff shader->uniform_size == 0).
+`texture0` and `texture1` may be zero handles (bound to a 1x1 transparent dummy texture).
+Respects scissor, analytical SDF clip, R8 path clip masks, layers, opacity, blend mode and
+target color encoding automatically.
+@return void (errors recorded on canvas).
+@ownership Borrows `uniforms` for the call and `texture0`/`texture1` for the frame.
+@thread owner thread
+@stability experimental
+
 ### Images, nine-patch and textures
 
 #### `LnvRender2DImageFormat`

@@ -12,6 +12,7 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#include "../render2d/shaders/generated/r2d_test_custom.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -544,16 +545,439 @@ static void r2d_g_run_dpi(LnvGpuBackend backend, const char *scene_name, float s
     lnv_context_destroy(ctx);
 }
 
+/* ---- T2-R2D-02 Golden Showcase: nested clips, layers, paths, R8 clip masks, custom shaders --- */
+
+typedef struct R2dGCustomUbuf {
+    float tint[4];
+    float params[4];
+} R2dGCustomUbuf;
+
+static void r2d_g_draw_v2_showcase(LnvCanvas *c, LnvRender2DShader custom_sh, LnvGpuTexture off_tex)
+{
+    /* Subtle 4x4 grid divider */
+    {
+        LnvPaint grid = lnv_paint_solid(lnv_color8(210, 216, 226, 255));
+        LnvStroke st = {1.0f, LNV_STROKE_CENTER, LNV_STROKE_CAP_BUTT, LNV_STROKE_JOIN_ROUND, 4.0f};
+        float p;
+        for (p = 40.0f; p < 160.0f; p += 40.0f) {
+            lnv_canvas_stroke_line(c, lnv_vec2(p, 0.0f), lnv_vec2(p, 160.0f), &st, &grid);
+            lnv_canvas_stroke_line(c, lnv_vec2(0.0f, p), lnv_vec2(160.0f, p), &st, &grid);
+        }
+    }
+
+    /* Row 0: Clips (nested rounded/rotated SDF, single R8 path clip, nested R8 x R8, R8 x SDF) */
+    {
+        LnvPaint gold = lnv_paint_solid(lnv_color8(242, 184, 48, 255));
+        LnvPaint teal = lnv_paint_solid(lnv_color8(38, 178, 154, 255));
+        LnvPaint coral = lnv_paint_solid(lnv_color8(232, 84, 72, 255));
+        LnvPaint indigo = lnv_paint_solid(lnv_color8(64, 86, 212, 255));
+        LnvPaint slate = lnv_paint_solid(lnv_color8(52, 64, 84, 255));
+
+        /* Cell (0,0): 3-level nested rounded + rotated clip */
+        lnv_canvas_fill_rect(c, lnv_rect(4, 4, 32, 32), &slate);
+        lnv_canvas_push_clip_rounded_rect(c, lnv_rect(4, 4, 28, 28), lnv_corner_radii(9.0f));
+        lnv_canvas_push_clip_rounded_rect(c, lnv_rect(10, 10, 26, 26), lnv_corner_radii(9.0f));
+        {
+            LnvMat3 rot = lnv_mat3_mul(lnv_mat3_translate(20.0f, 20.0f), lnv_mat3_rotate(0.55f));
+            lnv_canvas_push_transform(c, &rot);
+            lnv_canvas_push_clip_rect(c, lnv_rect(-10.0f, -10.0f, 20.0f, 20.0f));
+            lnv_canvas_fill_rect(c, lnv_rect(-20.0f, -20.0f, 40.0f, 40.0f), &gold);
+            lnv_canvas_pop(c);
+            lnv_canvas_pop(c);
+        }
+        lnv_canvas_pop(c);
+        lnv_canvas_pop(c);
+
+        /* Cell (1,0): R8 path clip (star path) over linear gradient */
+        {
+            LnvPathVerb sv[11] = {
+                LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO,
+                LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO,
+                LNV_PATH_CLOSE
+            };
+            LnvVec2 sp[10] = {
+                {60, 4}, {64.5f, 14.5f}, {76, 15.5f}, {67, 23}, {70, 34},
+                {60, 28}, {50, 34}, {53, 23}, {44, 15.5f}, {55.5f, 14.5f}
+            };
+            LnvPathData star = {sv, 11u, sp, 10u};
+            LnvGradientStop stops[2] = {{0.0f, lnv_color8(240, 72, 92, 255)}, {1.0f, lnv_color8(52, 132, 240, 255)}};
+            LnvPaint gp;
+            memset(&gp, 0, sizeof(gp));
+            gp.kind = LNV_PAINT_LINEAR_GRADIENT;
+            gp.p0 = lnv_vec2(44, 4); gp.p1 = lnv_vec2(76, 36);
+            gp.stops = stops; gp.stop_count = 2u;
+            lnv_canvas_push_clip_path(c, &star, LNV_FILL_NONZERO);
+            lnv_canvas_fill_rect(c, lnv_rect(42, 2, 36, 36), &gp);
+            lnv_canvas_pop(c);
+        }
+
+        /* Cell (2,0): Nested R8 x R8 diamond clip intersection */
+        {
+            LnvPathVerb dv[5] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+            LnvVec2 d1[4] = {{96, 4}, {112, 20}, {96, 36}, {80, 20}};
+            LnvVec2 d2[4] = {{104, 4}, {120, 20}, {104, 36}, {88, 20}};
+            LnvPathData p1 = {dv, 5u, d1, 4u};
+            LnvPathData p2 = {dv, 5u, d2, 4u};
+            lnv_canvas_fill_path(c, &p1, LNV_FILL_NONZERO, &slate);
+            lnv_canvas_push_clip_path(c, &p1, LNV_FILL_NONZERO);
+            lnv_canvas_push_clip_path(c, &p2, LNV_FILL_NONZERO);
+            lnv_canvas_fill_rect(c, lnv_rect(80, 4, 40, 32), &teal);
+            lnv_canvas_pop(c);
+            lnv_canvas_pop(c);
+        }
+
+        /* Cell (3,0): R8 path clip combined with analytical rounded rect clip + MULTIPLY blend */
+        {
+            LnvPathVerb dv[5] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+            LnvVec2 d[4] = {{140, 4}, {156, 20}, {140, 36}, {124, 20}};
+            LnvPathData pd = {dv, 5u, d, 4u};
+            lnv_canvas_push_clip_path(c, &pd, LNV_FILL_NONZERO);
+            lnv_canvas_push_clip_rounded_rect(c, lnv_rect(126, 8, 28, 24), lnv_corner_radii(7.0f));
+            lnv_canvas_fill_rect(c, lnv_rect(124, 4, 32, 32), &coral);
+            lnv_canvas_push_blend(c, LNV_CANVAS_BLEND_MULTIPLY);
+            lnv_canvas_fill_rect(c, lnv_rect(138, 4, 20, 32), &indigo);
+            lnv_canvas_pop(c);
+            lnv_canvas_pop(c);
+            lnv_canvas_pop(c);
+        }
+    }
+
+    /* Row 1: Layers (group opacity vs push_opacity, ADD/MULTIPLY, nested layers, offscreen draw_texture) */
+    {
+        LnvPaint red = lnv_paint_solid(lnv_color8(230, 52, 52, 255));
+        LnvPaint blue = lnv_paint_solid(lnv_color8(44, 108, 232, 255));
+        LnvPaint green = lnv_paint_solid(lnv_color8(44, 192, 92, 255));
+        LnvPaint dark = lnv_paint_solid(lnv_color8(36, 44, 62, 255));
+        LnvCanvasLayer ly;
+
+        /* Cell (0,1): push_layer(0.5) group opacity -> clean overlap without bleed-through */
+        memset(&ly, 0, sizeof(ly));
+        ly.size = (uint32_t)sizeof(ly);
+        ly.bounds = lnv_rect(4, 44, 32, 32);
+        ly.opacity = 0.5f;
+        ly.blend = LNV_CANVAS_BLEND_NORMAL;
+        lnv_canvas_push_layer(c, &ly);
+        lnv_canvas_fill_rounded_rect(c, lnv_rect(5, 45, 22, 22), lnv_corner_radii(4.0f), &red);
+        lnv_canvas_fill_rounded_rect(c, lnv_rect(13, 53, 22, 22), lnv_corner_radii(4.0f), &blue);
+        lnv_canvas_pop(c);
+
+        /* Cell (1,1): ADD layer over dark card */
+        lnv_canvas_fill_rounded_rect(c, lnv_rect(44, 44, 32, 32), lnv_corner_radii(5.0f), &dark);
+        ly.bounds = lnv_rect(44, 44, 32, 32);
+        ly.opacity = 0.85f;
+        ly.blend = LNV_CANVAS_BLEND_ADD;
+        lnv_canvas_push_layer(c, &ly);
+        lnv_canvas_fill_ellipse(c, lnv_rect(46, 46, 20, 20), &red);
+        lnv_canvas_fill_ellipse(c, lnv_rect(54, 54, 20, 20), &green);
+        lnv_canvas_pop(c);
+
+        /* Cell (2,1): Nested MULTIPLY layer inside NORMAL layer */
+        lnv_canvas_fill_rect(c, lnv_rect(84, 44, 32, 32), &green);
+        ly.bounds = lnv_rect(84, 44, 32, 32);
+        ly.opacity = 0.75f;
+        ly.blend = LNV_CANVAS_BLEND_MULTIPLY;
+        lnv_canvas_push_layer(c, &ly);
+        {
+            LnvCanvasLayer inner = ly;
+            inner.opacity = 0.8f;
+            inner.blend = LNV_CANVAS_BLEND_NORMAL;
+            lnv_canvas_push_layer(c, &inner);
+            lnv_canvas_fill_rounded_rect(c, lnv_rect(88, 48, 24, 24), lnv_corner_radii(6.0f), &red);
+            lnv_canvas_pop(c);
+        }
+        lnv_canvas_pop(c);
+
+        /* Cell (3,1): Offscreen texture rendered in earlier pass */
+        lnv_canvas_draw_texture(c, off_tex, NULL, lnv_rect(124, 44, 32, 32),
+                                lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+    }
+
+    /* Row 2: Paths (hole EVEN_ODD/NONZERO, cubic Bezier blob, stroked caps/joins, polyline MITER/BEVEL) */
+    {
+        LnvPaint crimson = lnv_paint_solid(lnv_color8(216, 48, 86, 255));
+        LnvPaint ocean = lnv_paint_solid(lnv_color8(32, 128, 212, 255));
+        LnvPaint forest = lnv_paint_solid(lnv_color8(36, 156, 96, 255));
+        LnvPaint ink = lnv_paint_solid(lnv_color8(32, 38, 54, 255));
+
+        /* Cell (0,2): Same-winding donut under EVEN_ODD (hole visible) */
+        {
+            LnvPathVerb dv[10] = {
+                LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE,
+                LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE
+            };
+            LnvVec2 dp[8] = {
+                {5, 85}, {35, 85}, {35, 115}, {5, 115},
+                {13, 93}, {27, 93}, {27, 107}, {13, 107}
+            };
+            LnvPathData donut = {dv, 10u, dp, 8u};
+            lnv_canvas_fill_path(c, &donut, LNV_FILL_EVEN_ODD, &crimson);
+        }
+
+        /* Cell (1,2): Cubic Bezier teardrop with linear gradient */
+        {
+            LnvPathVerb bv[4] = {LNV_PATH_MOVE_TO, LNV_PATH_CUBIC_TO, LNV_PATH_CUBIC_TO, LNV_PATH_CLOSE};
+            LnvVec2 bp[7] = {
+                {60, 84},
+                {78, 96}, {76, 116}, {60, 116},
+                {44, 116}, {42, 96}, {60, 84}
+            };
+            LnvPathData drop = {bv, 4u, bp, 7u};
+            LnvGradientStop stops[2] = {{0.0f, lnv_color8(64, 216, 200, 255)}, {1.0f, lnv_color8(44, 82, 216, 255)}};
+            LnvPaint gp;
+            memset(&gp, 0, sizeof(gp));
+            gp.kind = LNV_PAINT_LINEAR_GRADIENT;
+            gp.p0 = lnv_vec2(60, 84); gp.p1 = lnv_vec2(60, 116);
+            gp.stops = stops; gp.stop_count = 2u;
+            lnv_canvas_fill_path(c, &drop, LNV_FILL_NONZERO, &gp);
+        }
+
+        /* Cell (2,2): Stroked open Bezier wave (ROUND cap) + closed triangle (MITER join) */
+        {
+            LnvPathVerb wv[2] = {LNV_PATH_MOVE_TO, LNV_PATH_CUBIC_TO};
+            LnvVec2 wp[4] = {{84, 92}, {94, 82}, {106, 102}, {116, 92}};
+            LnvPathData wave = {wv, 2u, wp, 4u};
+            LnvPathVerb tv[4] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+            LnvVec2 tp[3] = {{100, 99}, {114, 114}, {86, 114}};
+            LnvPathData tri = {tv, 4u, tp, 3u};
+            LnvStroke sr = {3.0f, LNV_STROKE_CENTER, LNV_STROKE_CAP_ROUND, LNV_STROKE_JOIN_ROUND, 4.0f};
+            LnvStroke sm = {2.5f, LNV_STROKE_CENTER, LNV_STROKE_CAP_BUTT, LNV_STROKE_JOIN_MITER, 4.0f};
+            lnv_canvas_stroke_path(c, &wave, &sr, &ocean);
+            lnv_canvas_stroke_path(c, &tri, &sm, &ink);
+        }
+
+        /* Cell (3,2): Polylines with MITER (top) and BEVEL (bottom) joins */
+        {
+            LnvVec2 p_top[4] = {{124, 98}, {134, 86}, {144, 98}, {154, 86}};
+            LnvVec2 p_bot[4] = {{124, 114}, {134, 102}, {144, 114}, {154, 102}};
+            LnvStroke sm = {4.0f, LNV_STROKE_CENTER, LNV_STROKE_CAP_SQUARE, LNV_STROKE_JOIN_MITER, 4.0f};
+            LnvStroke sb = {4.0f, LNV_STROKE_CENTER, LNV_STROKE_CAP_BUTT, LNV_STROKE_JOIN_BEVEL, 4.0f};
+            lnv_canvas_stroke_polyline(c, p_top, 4u, &sm, &crimson);
+            lnv_canvas_stroke_polyline(c, p_bot, 4u, &sb, &forest);
+        }
+    }
+
+    /* Row 3: Custom fragment shaders (procedural, tex0 mix, rounded clip, R8 path clip + layer) */
+    {
+        R2dGCustomUbuf u;
+        LnvGpuTexture zero_tex = {0};
+
+        /* Cell (0,3): Procedural wave + ring custom shader */
+        memset(&u, 0, sizeof(u));
+        u.tint[0] = 0.92f; u.tint[1] = 0.34f; u.tint[2] = 0.18f; u.tint[3] = 1.0f;
+        u.params[0] = 0.0f; u.params[1] = 2.0f; u.params[2] = 1.8f; u.params[3] = 1.0f;
+        lnv_canvas_draw_custom(c, lnv_rect(4, 124, 32, 32), custom_sh, &u, zero_tex, zero_tex);
+
+        /* Cell (1,3): Custom shader blending procedural with off_tex (tex0) */
+        u.tint[0] = 0.25f; u.tint[1] = 0.65f; u.tint[2] = 0.95f; u.tint[3] = 1.0f;
+        u.params[0] = 0.55f; u.params[1] = 1.5f; u.params[2] = 1.4f; u.params[3] = 1.0f;
+        lnv_canvas_draw_custom(c, lnv_rect(44, 124, 32, 32), custom_sh, &u, off_tex, zero_tex);
+
+        /* Cell (2,3): Custom shader clipped by analytical rounded rect */
+        u.tint[0] = 0.18f; u.tint[1] = 0.82f; u.tint[2] = 0.42f; u.tint[3] = 1.0f;
+        u.params[0] = 0.2f; u.params[1] = 3.0f; u.params[2] = 2.0f; u.params[3] = 1.0f;
+        lnv_canvas_push_clip_rounded_rect(c, lnv_rect(84, 124, 32, 32), lnv_corner_radii(10.0f));
+        lnv_canvas_draw_custom(c, lnv_rect(84, 124, 32, 32), custom_sh, &u, off_tex, zero_tex);
+        lnv_canvas_pop(c);
+
+        /* Cell (3,3): Custom shader clipped by R8 path mask inside a group-opacity layer */
+        {
+            LnvPathVerb hv[7] = {
+                LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO,
+                LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE
+            };
+            LnvVec2 hp[6] = {
+                {140, 124}, {154, 132}, {154, 148}, {140, 156}, {126, 148}, {126, 132}
+            };
+            LnvPathData hex = {hv, 7u, hp, 6u};
+            LnvCanvasLayer ly;
+            memset(&ly, 0, sizeof(ly));
+            ly.size = (uint32_t)sizeof(ly);
+            ly.bounds = lnv_rect(124, 124, 32, 32);
+            ly.opacity = 0.75f;
+            ly.blend = LNV_CANVAS_BLEND_NORMAL;
+            u.tint[0] = 0.82f; u.tint[1] = 0.22f; u.tint[2] = 0.88f; u.tint[3] = 1.0f;
+            u.params[0] = 0.0f; u.params[1] = 2.5f; u.params[2] = 1.6f; u.params[3] = 1.0f;
+            lnv_canvas_push_layer(c, &ly);
+            lnv_canvas_push_clip_path(c, &hex, LNV_FILL_NONZERO);
+            lnv_canvas_draw_custom(c, lnv_rect(124, 124, 32, 32), custom_sh, &u, zero_tex, zero_tex);
+            lnv_canvas_pop(c);
+            lnv_canvas_pop(c);
+        }
+    }
+}
+
+static void r2d_g_run_v2_dpi(LnvGpuBackend backend, const char *scene_name, float scale, uint32_t phys_sz)
+{
+    LnvContextDesc cd;
+    LnvContext *ctx = NULL;
+    LnvLogSink sink;
+    R2dGLog log;
+    LnvGpuDeviceDesc dd;
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvGpuTextureDesc td;
+    LnvGpuTexture rt = {0}, off_tex = {0};
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer rb = {0};
+    LnvGpuShaderDesc frags[3];
+    LnvRender2DShaderDesc shd;
+    LnvRender2DShader custom_sh = {0};
+    LnvRender2DTarget t;
+    LnvCanvas *c = NULL;
+    LnvRender2DStats stats;
+    uint32_t pitch = ((phys_sz * 4u) + 255u) & ~255u;
+    unsigned char *raw = NULL;
+    unsigned char *packed = NULL;
+    uint32_t y;
+    char msg[512];
+    LnvResult res;
+
+    memset(&log, 0, sizeof(log));
+    sink.write = r2d_g_log_write;
+    sink.user = &log;
+    sink.min_level = LNV_LOG_WARN;
+
+    cd = lnv_context_desc_default();
+    cd.log = &sink;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    memset(&dd, 0, sizeof(dd));
+    dd.size = (uint32_t)sizeof(dd);
+    dd.backend = backend;
+    dd.flags = r2d_g_device_flags(backend);
+    res = lnv_gpu_device_create(ctx, &dd, &dev);
+    if (res != LNV_OK) {
+        if (backend == LNV_GPU_BACKEND_VULKAN && r2d_g_env_on("LNV_TEST_VK_OPTIONAL")) {
+            lnv_context_destroy(ctx);
+            return;
+        }
+        lnv_test_failf(__FILE__, __LINE__, "lnv_gpu_device_create(%s) failed: %s",
+                       r2d_g_backend_name(backend), lnv_context_last_error(ctx));
+        lnv_context_destroy(ctx);
+        return;
+    }
+
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+
+    lnv_r2d_custom_shader_r2d_test_custom(frags, &shd);
+    LNV_REQUIRE(lnv_render2d_shader_create(r2d, &shd, &custom_sh) == LNV_OK);
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = phys_sz;
+    td.height = phys_sz;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    td.array_layers = 1u;
+    td.debug_name = scene_name;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &rt) == LNV_OK);
+
+    td.width = 32u;
+    td.height = 32u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED;
+    td.debug_name = "r2d_v2_golden.offscreen";
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &off_tex) == LNV_OK);
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)pitch * (uint64_t)phys_sz;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    bd.debug_name = "r2d_v2_golden.readback";
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+
+    memset(&t, 0, sizeof(t));
+    t.size = (uint32_t)sizeof(t);
+    t.texture = off_tex;
+    t.load = LNV_GPU_LOAD_CLEAR;
+    t.clear_color = lnv_color8(28, 42, 74, 255);
+    t.content_scale = 1.0f;
+    t.time_ns = 1250000000LL;
+    LNV_REQUIRE(lnv_render2d_begin(r2d, &t, &c) == LNV_OK);
+    {
+        LnvPaint gold = lnv_paint_solid(lnv_color8(248, 198, 56, 255));
+        LnvPaint teal = lnv_paint_solid(lnv_color8(44, 204, 180, 255));
+        lnv_canvas_fill_rounded_rect(c, lnv_rect(3.0f, 3.0f, 26.0f, 26.0f), lnv_corner_radii(6.0f), &teal);
+        lnv_canvas_fill_ellipse(c, lnv_rect(8.0f, 8.0f, 16.0f, 16.0f), &gold);
+    }
+    LNV_REQUIRE(lnv_render2d_end(r2d, c, NULL) == LNV_OK);
+
+    t.texture = rt;
+    t.load = LNV_GPU_LOAD_CLEAR;
+    t.clear_color = lnv_color8(242, 244, 248, 255);
+    t.content_scale = scale;
+    t.time_ns = 1250000000LL;
+    LNV_REQUIRE(lnv_render2d_begin(r2d, &t, &c) == LNV_OK);
+    r2d_g_draw_v2_showcase(c, custom_sh, off_tex);
+    LNV_REQUIRE(lnv_render2d_end(r2d, c, NULL) == LNV_OK);
+
+    lnv_render2d_stats(r2d, &stats);
+    LNV_CHECK(stats.layers >= 8u);
+    LNV_CHECK(stats.path_triangles > 0u);
+
+    {
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuTextureRegion reg;
+        memset(&reg, 0, sizeof(reg));
+        reg.width = phys_sz;
+        reg.height = phys_sz;
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, pitch);
+        LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+    }
+    LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+    raw = (unsigned char *)malloc((size_t)pitch * (size_t)phys_sz);
+    packed = (unsigned char *)malloc((size_t)phys_sz * (size_t)phys_sz * 4u);
+    LNV_REQUIRE(raw != NULL && packed != NULL);
+    LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb, 0u, raw, (uint64_t)pitch * (uint64_t)phys_sz) == LNV_OK);
+    for (y = 0u; y < phys_sz; ++y) {
+        memcpy(packed + (size_t)y * (size_t)phys_sz * 4u, raw + (size_t)y * (size_t)pitch, (size_t)phys_sz * 4u);
+    }
+
+    if (!golden_check(r2d_g_backend_name(backend), scene_name, packed, phys_sz, phys_sz, msg, sizeof(msg))) {
+        lnv_test_failf(__FILE__, __LINE__, "%s", msg);
+    }
+
+    free(packed);
+    free(raw);
+    lnv_render2d_shader_destroy(r2d, custom_sh);
+    lnv_gpu_buffer_destroy(dev, rb);
+    lnv_gpu_texture_destroy(dev, off_tex);
+    lnv_gpu_texture_destroy(dev, rt);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    if (log.warnings != 0) {
+        lnv_test_failf(__FILE__, __LINE__, "expected 0 warnings on %s.%s, got %d (last: %s)",
+                       r2d_g_backend_name(backend), scene_name, log.warnings, log.last);
+    }
+    lnv_context_destroy(ctx);
+}
+
 #define DEFINE_R2D_GOLDEN_SUITE(name, backend_enum)                                                    \
     static void r2dg_##name##_100(void) { r2d_g_run_dpi(backend_enum, "r2d_all_100", 1.00f, 160u); }   \
     static void r2dg_##name##_125(void) { r2d_g_run_dpi(backend_enum, "r2d_all_125", 1.25f, 200u); }   \
     static void r2dg_##name##_150(void) { r2d_g_run_dpi(backend_enum, "r2d_all_150", 1.50f, 240u); }   \
     static void r2dg_##name##_200(void) { r2d_g_run_dpi(backend_enum, "r2d_all_200", 2.00f, 320u); }   \
+    static void r2dg_##name##_v2_100(void) { r2d_g_run_v2_dpi(backend_enum, "r2d_v2_100", 1.00f, 160u); } \
+    static void r2dg_##name##_v2_125(void) { r2d_g_run_v2_dpi(backend_enum, "r2d_v2_125", 1.25f, 200u); } \
+    static void r2dg_##name##_v2_150(void) { r2d_g_run_v2_dpi(backend_enum, "r2d_v2_150", 1.50f, 240u); } \
+    static void r2dg_##name##_v2_200(void) { r2d_g_run_v2_dpi(backend_enum, "r2d_v2_200", 2.00f, 320u); } \
     LNV_TEST_SUITE(golden_render2d_##name) = {                                                         \
         {"golden." #name ".r2d_all_100", r2dg_##name##_100},                                           \
         {"golden." #name ".r2d_all_125", r2dg_##name##_125},                                           \
         {"golden." #name ".r2d_all_150", r2dg_##name##_150},                                           \
         {"golden." #name ".r2d_all_200", r2dg_##name##_200},                                           \
+        {"golden." #name ".r2d_v2_100", r2dg_##name##_v2_100},                                         \
+        {"golden." #name ".r2d_v2_125", r2dg_##name##_v2_125},                                         \
+        {"golden." #name ".r2d_v2_150", r2dg_##name##_v2_150},                                         \
+        {"golden." #name ".r2d_v2_200", r2dg_##name##_v2_200},                                         \
     };                                                                                                 \
     LNV_TEST_SUITE_COUNT(golden_render2d_##name);
 

@@ -676,3 +676,44 @@ float4 ps_path(PathVSOut i) : SV_Target
     }
     return encode_target_color(out_premul);
 }
+
+// --- Custom fragment shader vertex stage (T2-R2D-02, RFC-0007 §7) -------------------------------
+
+struct CustomVSIn
+{
+    float4 xform_m      : TEXCOORD0; // (m00, m10, m01, m11) local DIP -> physical px
+    float4 xform_t_size : TEXCOORD1; // (tx, ty) center phys px, (hx, hy) rect half-size in DIP
+    float4 quad_pad     : TEXCOORD2; // (quad_hx, quad_hy, opacity, clip_index)
+    float4 extra        : TEXCOORD3; // (time_sec, is_axis_aligned_phys, 0, 0)
+};
+
+struct CustomVSOut
+{
+    float4 pos       : SV_Position;
+    float2 local_pos : TEXCOORD0;
+    float2 phys_pos  : TEXCOORD1;
+    float2 uv        : TEXCOORD2;
+    nointerpolation float4 rect_info : TEXCOORD3; // (width_dip, height_dip, time_sec, opacity)
+    nointerpolation float4 clip_aa   : TEXCOORD4; // (clip_index, axis_aligned, abs(m00), abs(m11))
+};
+
+CustomVSOut vs_custom(CustomVSIn i, uint vid : SV_VertexID)
+{
+    CustomVSOut o;
+    float cx = (vid & 1u) != 0u ? 1.0 : -1.0;
+    float cy = (vid & 2u) != 0u ? 1.0 : -1.0;
+    float2 local_pos = float2(cx * i.quad_pad.x, cy * i.quad_pad.y);
+    float2 phys_pos = i.xform_t_size.xy
+                    + i.xform_m.xy * local_pos.x
+                    + i.xform_m.zw * local_pos.y;
+    float2 ndc = float2(phys_pos.x * viewport_inv.x - 1.0,
+                        phys_pos.y * viewport_inv.y + 1.0);
+    float2 hs = max(i.xform_t_size.zw, float2(1e-5, 1e-5));
+    o.pos = float4(ndc, 0.0, 1.0);
+    o.local_pos = local_pos;
+    o.phys_pos = phys_pos;
+    o.uv = (local_pos / hs) * 0.5 + 0.5;
+    o.rect_info = float4(i.xform_t_size.z * 2.0, i.xform_t_size.w * 2.0, i.extra.x, i.quad_pad.z);
+    o.clip_aa = float4(i.quad_pad.w, i.extra.y, abs(i.xform_m.x), abs(i.xform_m.w));
+    return o;
+}
