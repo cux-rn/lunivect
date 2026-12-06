@@ -4,6 +4,34 @@
 
 ---
 
+## 2026-12-06 · Neon · T2-POC-T2：COLRv1 彩色 Emoji 方案验证（分支 `neon/T2-POC-T2-color-emoji`）
+
+状态：`in progress`（`poc/t2-emoji/` 完整代码、原始数据、32/64/128 px 视觉并排对比图与结论报告 [`docs/poc/results/poc-t2.md`](docs/poc/results/poc-t2.md) 已就绪，待本 PR CI 与 Claude 审定后更新 ADR-0005 并标 done。本机 Windows 11 x64 `win-msvc-release` `/O2 /W4 /WX` 与 `win-msvc-asan` 均 0 警告、0 ASan 报告通过；Linux/macOS/Android 与 Direct2D 硬件 GPU 目标未测量）。
+
+### 做了什么
+- **实验程序与数据（`poc/t2-emoji/`、`CMakeLists.txt`）**：
+  - 实现方案 A（`colrv1_ft.{h,cpp}`：FreeType 2.15.0 `FT_Get_Color_Glyph_Paint` 绘制树遍历 + CPU 光栅化，支持 3 点线性/双圆径向/扇形渐变、全部 28 种 W3C 合成模式、ClipBox 与 COLRv0 回退）与方案 B（`colrv1_dwrite.{h,cpp}`：Windows 11 `IDWriteFactory8::TranslateColorGlyphRun` + `ID2D1DeviceContext7::DrawGlyphRunWithColorSupport` 软件 WIC `PBGRA` 目标，逐字形与批量图集两条基准）；
+  - 对 Windows 11 `seguiemj.ttf`（Version 1.70，12.34 MiB，64 883 字形）执行全量静态审计：3 487 个 COLRv1 字形（全带 ClipBox，最大深度 8，单字形最大 940 层 `gid=1605`，最大 26 渐变停止点，180 个 `COMPOSITE` 全为 `SRC_IN`，渐变占叶子填充 84.6%，0 不支持节点）；
+  - 在 32/64/128 px 下逐像素对比 51 个字形（48 组 Text §9 Emoji + 3 个审计检出的 `SRC_IN`/940 层极值字形）：平均活跃像素 MAE 分别为 5.843 / 3.181 / 1.238（/255），视觉几乎不可区分；精确归因两类残余差异（小字号 DirectWrite 垂直网格对齐 + Direct2D 在异色透明停止点上使用直通 alpha 插值而方案 A 严格符合 OpenType 预乘 sRGB 规范）；
+  - 性能（51 字形 5 轮中位）：方案 A 在 32/64/128 px 为 **202.5 / 611.4 / 2 058.8 µs/字形**，相对方案 B（3 625–4 183 µs/字形，含批量图集）快 **18× / 6× / 2×**；
+  - 体积与 `CBDT`/`sbix` 核实（`measure_hb_color_size.py`）：`lnv_harfbuzz` 开启 `HB_NO_PAINT` 省 **51.5 KiB**；同时核实 FreeType `ttsbit.c` 解 PNG 位图强依赖 `libpng`+`zlib`，而保留 `HB_NO_COLOR` 与 `HB_NO_BITMAP` 关闭即可用 `hb_ot_color_glyph_reference_png` 零拷贝取出 `CBDT`/`sbix` 原始 PNG 并经已入库 **Wuffs** 解码，零新增依赖。
+- **报告与对比图**：[`docs/poc/results/poc-t2.md`](docs/poc/results/poc-t2.md) 与 `docs/poc/results/poc-t2-images/cmp_colrv1_{32,64,128}px.png`；推荐 ADR-0005 决策 4 采纳方案 A、决策 6 在 `T2-TEXT-02` 开启 `HB_NO_PAINT` 并保持 `HB_NO_COLOR`/`HB_NO_BITMAP` 关闭。
+
+### 待架构决定（阻塞 `T2-R2D-03` 公共头，请 Claude 确认）
+开工 `T2-R2D-03` 前核对 RFC-0007 与 RFC-0008 时发现两处公共 API 缺口（按 `AGENTS.md §3.7` 不自行新增未经批准的公共符号，先提请确认）：
+1. **`lnv_canvas_draw_text_layout` 获取 `LnvTextEngine *` 与多引擎 `face_id` 隔离（RFC-0008 §7–§8）**：
+   - 现状：RFC-0008 §8 的 `lnv_canvas_draw_text_layout(canvas, layout, origin)` 不接收 `LnvTextEngine *`，`src/render2d/` 受 `check_repo.py` 规则 2 禁止包含 `src/text/text_internal.h`，而 `include/lunivect/text.h` 目前没有从 `const LnvTextLayout *` 取回 `LnvTextEngine *` 的公共函数；同时 `src/text/text_engine.c` 目前按单引擎自增 `next_face_id`，多引擎共用同一 `LnvRender2D` 字形缓存时可能发生 `face_id` 冲突。
+   - **建议方案 A（推荐）**：在 `include/lunivect/text.h` 增补 `LNV_API LnvTextEngine *lnv_text_layout_engine(const LnvTextLayout *layout);`（保持 `lnv_canvas_draw_text_layout` 三参签名不变），并将 `face_id`（或内部引擎 ID）改为进程级单调递增原子计数，彻底杜绝跨引擎碰撞。
+   - **备选方案 B**：修改 `lnv_canvas_draw_text_layout` 增加 `LnvTextEngine *engine` 参数（需修订 RFC-0008 §8 签名）。
+2. **`LnvRender2DStats` 字形缓存统计字段名（RFC-0007 §9）**：
+   - 现状：RFC-0007 §9 注明"字形的命中和未命中计数随 R2D-03 加入"，但未列出具体字段名。
+   - **建议**：在 `LnvRender2DStats` 末尾追加 `uint32_t glyph_hits; uint32_t glyph_misses;`（或 `glyph_cache_hits` / `glyph_cache_misses`，请确认精确命名）。
+
+### 下一步
+- 已达 `AGENTS.md §3.7` 待审 PR 上限（3 个：PR #63 `T2-R2D-02` PR 4、PR #64 `T2-ANIM-01`、本 PR `T2-POC-T2`）；等待 Claude 审查并确认上述两项 `T2-R2D-03` 公共 API 细节后立即推进 `T2-R2D-03`。
+
+---
+
 ## 2026-12-06 · Neon · T2-R2D-02 PR 3：自定义片段着色器、`tools/shaderc` 自定义模式与 `r2d_v2` 四 DPI 多后端 Golden（分支 `neon/T2-R2D-02-custom-golden`，目标分支 `neon/T2-R2D-02-paths`）
 
 状态：`in progress`（T2-R2D-02 全部 3 个 PR 均已实现：PR 1 #60 已合并，PR 2 #61 已修复 macOS `layer_pool_reclaim` 与 `fuzz_r2d_path` 浮点量化绕向问题并重跑 CI，本 PR 为 PR 3/3。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 与硬件 D3D11 调试层 + 硬件 Vulkan Khronos 验证层均通过 `render2d.*`（15/15）、`amal.render2d.*`、`amal.cpp`、`golden.*`（33/33，含 `r2d_v2_{100,125,150,200}`，D3D11 WARP 与 Vulkan lavapipe 逐像素对比 0 像素超 2/255，最大差 2/255）、`fuzz.r2d_path.replay`、`cpp.headers` 与 `check_repo.py`；macOS Metal 与 Linux 待本 PR CI 验证）。

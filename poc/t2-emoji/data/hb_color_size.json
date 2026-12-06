@@ -1,0 +1,40 @@
+{
+  "results": [
+    {
+      "config": "baseline_current",
+      "extra_macros": [],
+      "obj_bytes": 12503547,
+      "exe_bytes": 995328,
+      "exe_delta_bytes": 0
+    },
+    {
+      "config": "no_paint_only",
+      "extra_macros": [
+        "HB_NO_PAINT"
+      ],
+      "obj_bytes": 12109216,
+      "exe_bytes": 942592,
+      "exe_delta_bytes": -52736
+    },
+    {
+      "config": "no_bitmap",
+      "extra_macros": [
+        "HB_NO_BITMAP"
+      ],
+      "obj_bytes": 12490198,
+      "exe_bytes": 979456,
+      "exe_delta_bytes": -15872
+    },
+    {
+      "config": "no_color_paint_bitmap",
+      "extra_macros": [
+        "HB_NO_COLOR",
+        "HB_NO_PAINT",
+        "HB_NO_BITMAP"
+      ],
+      "obj_bytes": 11386587,
+      "exe_bytes": 924672,
+      "exe_delta_bytes": -70656
+    }
+  ]
+}
