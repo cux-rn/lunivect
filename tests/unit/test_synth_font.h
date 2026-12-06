@@ -10,6 +10,7 @@
 #ifndef LNV_TEST_SYNTH_FONT_H
 #define LNV_TEST_SYNTH_FONT_H
 
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -468,6 +469,173 @@ static uint8_t *lnv_build_synth_multiscript_ttf(const char *family_name, size_t 
         lnv_sb_u16(&out, 128u); /* searchRange = 8 * 16 */
         lnv_sb_u16(&out, 3u);   /* entrySelector = log2(8) */
         lnv_sb_u16(&out, 32u);  /* rangeShift = 10*16 - 128 */
+        for (i = 0u; i < 10u; ++i) {
+            lnv_sb_bytes(&out, tbls[i].tag, 4u);
+            lnv_sb_u32(&out, lnv_synth_checksum(tbls[i].buf->data, tbls[i].buf->len));
+            lnv_sb_u32(&out, offsets[i]);
+            lnv_sb_u32(&out, (uint32_t)tbls[i].buf->len);
+        }
+        for (i = 0u; i < 10u; ++i) {
+            lnv_sb_bytes(&out, tbls[i].buf->data, tbls[i].buf->len);
+            lnv_sb_pad4(&out);
+        }
+        total_cs = lnv_synth_checksum(out.data, out.len);
+        adj = 0xB1B0AFBAu - total_cs;
+        out.data[head_off + 8u]  = (uint8_t)((adj >> 24) & 0xFFu);
+        out.data[head_off + 9u]  = (uint8_t)((adj >> 16) & 0xFFu);
+        out.data[head_off + 10u] = (uint8_t)((adj >> 8) & 0xFFu);
+        out.data[head_off + 11u] = (uint8_t)(adj & 0xFFu);
+    }
+
+    free(t_os2.data); free(t_cmap.data); free(t_glyf.data); free(t_head.data); free(t_hhea.data);
+    free(t_hmtx.data); free(t_loca.data); free(t_maxp.data); free(t_name.data); free(t_post.data);
+    *out_size = out.len;
+    return out.data;
+}
+
+/* Build a minimal synthetic TrueType font with configurable `post.underlineThickness` and an
+ * optional high-vertex-count glyph on 'Z' (for testing thin dotted decorations and mesh cache
+ * byte budget limits). Caller frees with free(). */
+static inline uint8_t *lnv_build_synth_edge_ttf(const char *family_name, int16_t underline_thickness,
+                                                uint16_t huge_z_verts, size_t *out_size)
+{
+    /* Glyphs: 0=.notdef, 1=space, 2..27='A'..'Z' */
+    const uint16_t num_glyphs = 28u;
+    LnvSynthBuf t_os2 = {0}, t_cmap = {0}, t_glyf = {0}, t_head = {0}, t_hhea = {0};
+    LnvSynthBuf t_hmtx = {0}, t_loca = {0}, t_maxp = {0}, t_name = {0}, t_post = {0};
+    LnvSynthBuf out = {0};
+    uint16_t gid, r;
+    uint16_t max_pts = 32u;
+
+    if (huge_z_verts > max_pts) max_pts = huge_z_verts;
+
+    for (gid = 0u; gid < num_glyphs; ++gid) {
+        uint16_t adv = 600u;
+        int16_t lsb = 40;
+        lnv_sb_u32(&t_loca, (uint32_t)t_glyf.len);
+        if (gid == 27u && huge_z_verts >= 64u) {
+            /* Single CW convex polygon contour with `huge_z_verts` on-curve vertices. */
+            LnvSynthPt *pts = (LnvSynthPt *)malloc((size_t)huge_z_verts * sizeof(LnvSynthPt));
+            uint16_t end_pt = (uint16_t)(huge_z_verts - 1u);
+            uint16_t k;
+            if (pts != NULL) {
+                for (k = 0u; k < huge_z_verts; ++k) {
+                    /* CW in Y-up space: angle decreases from 2*pi to 0 */
+                    double ang = -6.28318530717958647692 * (double)k / (double)huge_z_verts;
+                    double rad = (k & 1u) ? 450.0 : 180.0;
+                    pts[k].x = (int16_t)(460.0 + rad * cos(ang));
+                    pts[k].y = (int16_t)(460.0 + rad * sin(ang));
+                    pts[k].on = 1u;
+                }
+                lnv_synth_emit_glyph(&t_glyf, pts, huge_z_verts, &end_pt, 1u);
+                free(pts);
+            }
+            adv = 860u;
+            lsb = 60;
+        } else {
+            lnv_synth_build_glyph(&t_glyf, gid == 0u ? 0u : (gid == 1u ? 1u : (uint16_t)(gid + 3u)), &adv, &lsb);
+        }
+        lnv_sb_u16(&t_hmtx, adv);
+        lnv_sb_s16(&t_hmtx, lsb);
+    }
+    lnv_sb_u32(&t_loca, (uint32_t)t_glyf.len);
+
+    /* head */
+    lnv_sb_u32(&t_head, 0x00010000u); lnv_sb_u32(&t_head, 0x00010000u);
+    lnv_sb_u32(&t_head, 0u);          lnv_sb_u32(&t_head, 0x5F0F3CF5u);
+    lnv_sb_u16(&t_head, 0x000Bu);     lnv_sb_u16(&t_head, 1000u);
+    lnv_sb_u32(&t_head, 0u); lnv_sb_u32(&t_head, 0u); lnv_sb_u32(&t_head, 0u); lnv_sb_u32(&t_head, 0u);
+    lnv_sb_s16(&t_head, -100); lnv_sb_s16(&t_head, -200); lnv_sb_s16(&t_head, 900); lnv_sb_s16(&t_head, 900);
+    lnv_sb_u16(&t_head, 0u); lnv_sb_u16(&t_head, 8u); lnv_sb_s16(&t_head, 2);
+    lnv_sb_s16(&t_head, 1);  lnv_sb_s16(&t_head, 0);
+
+    /* hhea */
+    lnv_sb_u32(&t_hhea, 0x00010000u);
+    lnv_sb_s16(&t_hhea, 800); lnv_sb_s16(&t_hhea, -200); lnv_sb_s16(&t_hhea, 200);
+    lnv_sb_u16(&t_hhea, 900u);
+    lnv_sb_s16(&t_hhea, 0); lnv_sb_s16(&t_hhea, 0); lnv_sb_s16(&t_hhea, 900);
+    lnv_sb_s16(&t_hhea, 1); lnv_sb_s16(&t_hhea, 0); lnv_sb_s16(&t_hhea, 0);
+    lnv_sb_s16(&t_hhea, 0); lnv_sb_s16(&t_hhea, 0); lnv_sb_s16(&t_hhea, 0); lnv_sb_s16(&t_hhea, 0);
+    lnv_sb_s16(&t_hhea, 0);
+    lnv_sb_u16(&t_hhea, num_glyphs);
+
+    /* maxp */
+    lnv_sb_u32(&t_maxp, 0x00010000u);
+    lnv_sb_u16(&t_maxp, num_glyphs);
+    lnv_sb_u16(&t_maxp, max_pts);
+    lnv_sb_u16(&t_maxp, 4u);
+    for (r = 0u; r < 11u; ++r) lnv_sb_u16(&t_maxp, 0u);
+
+    /* OS/2 */
+    lnv_sb_u16(&t_os2, 4u); lnv_sb_s16(&t_os2, 600); lnv_sb_u16(&t_os2, 400u); lnv_sb_u16(&t_os2, 5u);
+    lnv_sb_u16(&t_os2, 0u);
+    lnv_sb_s16(&t_os2, 650); lnv_sb_s16(&t_os2, 600); lnv_sb_s16(&t_os2, 0); lnv_sb_s16(&t_os2, 75);
+    lnv_sb_s16(&t_os2, 650); lnv_sb_s16(&t_os2, 600); lnv_sb_s16(&t_os2, 0); lnv_sb_s16(&t_os2, 350);
+    lnv_sb_s16(&t_os2, underline_thickness); lnv_sb_s16(&t_os2, 280); lnv_sb_s16(&t_os2, 0);
+    for (r = 0u; r < 10u; ++r) lnv_sb_u8(&t_os2, 0u);
+    lnv_sb_u32(&t_os2, 0u); lnv_sb_u32(&t_os2, 0u); lnv_sb_u32(&t_os2, 0u); lnv_sb_u32(&t_os2, 0u);
+    lnv_sb_bytes(&t_os2, "LNV ", 4u);
+    lnv_sb_u16(&t_os2, 0x00C0u);
+    lnv_sb_u16(&t_os2, 0x0020u); lnv_sb_u16(&t_os2, 0x005Au);
+    lnv_sb_s16(&t_os2, 800); lnv_sb_s16(&t_os2, -200); lnv_sb_s16(&t_os2, 200);
+    lnv_sb_u16(&t_os2, 800u); lnv_sb_u16(&t_os2, 200u);
+    lnv_sb_u32(&t_os2, 1u); lnv_sb_u32(&t_os2, 0u);
+    lnv_sb_s16(&t_os2, 500); lnv_sb_s16(&t_os2, 720);
+    lnv_sb_u16(&t_os2, 0u); lnv_sb_u16(&t_os2, 0x0020u); lnv_sb_u16(&t_os2, 0u);
+
+    /* post */
+    lnv_sb_u32(&t_post, 0x00030000u); lnv_sb_u32(&t_post, 0u);
+    lnv_sb_s16(&t_post, -100);
+    lnv_sb_s16(&t_post, underline_thickness);
+    lnv_sb_u32(&t_post, 0u);
+    lnv_sb_u32(&t_post, 0u); lnv_sb_u32(&t_post, 0u); lnv_sb_u32(&t_post, 0u); lnv_sb_u32(&t_post, 0u);
+
+    /* cmap: U+0020 -> 1, U+0041..U+005A ('A'..'Z') -> 2..27 */
+    {
+        static const LnvSynthRange kr[2] = { { 0x0020u, 0x0020u, 1u }, { 0x0041u, 0x005Au, 2u } };
+        uint16_t seg_count = 3u;
+        lnv_sb_u16(&t_cmap, 0u); lnv_sb_u16(&t_cmap, 1u);
+        lnv_sb_u16(&t_cmap, 3u); lnv_sb_u16(&t_cmap, 1u); lnv_sb_u32(&t_cmap, 12u);
+        lnv_sb_u16(&t_cmap, 4u); lnv_sb_u16(&t_cmap, (uint16_t)(16u + seg_count * 8u)); lnv_sb_u16(&t_cmap, 0u);
+        lnv_sb_u16(&t_cmap, 6u); lnv_sb_u16(&t_cmap, 4u); lnv_sb_u16(&t_cmap, 1u); lnv_sb_u16(&t_cmap, 2u);
+        lnv_sb_u16(&t_cmap, kr[0].end_cp); lnv_sb_u16(&t_cmap, kr[1].end_cp); lnv_sb_u16(&t_cmap, 0xFFFFu);
+        lnv_sb_u16(&t_cmap, 0u);
+        lnv_sb_u16(&t_cmap, kr[0].start_cp); lnv_sb_u16(&t_cmap, kr[1].start_cp); lnv_sb_u16(&t_cmap, 0xFFFFu);
+        lnv_sb_s16(&t_cmap, (int16_t)((int32_t)kr[0].base_gid - (int32_t)kr[0].start_cp));
+        lnv_sb_s16(&t_cmap, (int16_t)((int32_t)kr[1].base_gid - (int32_t)kr[1].start_cp));
+        lnv_sb_s16(&t_cmap, 1);
+        for (r = 0u; r < seg_count; ++r) lnv_sb_u16(&t_cmap, 0u);
+    }
+
+    /* name */
+    {
+        const char *sub = "Regular";
+        size_t flen = strlen(family_name), slen = strlen(sub), k;
+        uint16_t fbytes = (uint16_t)(flen * 2u), sbytes = (uint16_t)(slen * 2u);
+        lnv_sb_u16(&t_name, 0u); lnv_sb_u16(&t_name, 2u); lnv_sb_u16(&t_name, 30u);
+        lnv_sb_u16(&t_name, 3u); lnv_sb_u16(&t_name, 1u); lnv_sb_u16(&t_name, 0x0409u);
+        lnv_sb_u16(&t_name, 1u); lnv_sb_u16(&t_name, fbytes); lnv_sb_u16(&t_name, 0u);
+        lnv_sb_u16(&t_name, 3u); lnv_sb_u16(&t_name, 1u); lnv_sb_u16(&t_name, 0x0409u);
+        lnv_sb_u16(&t_name, 2u); lnv_sb_u16(&t_name, sbytes); lnv_sb_u16(&t_name, fbytes);
+        for (k = 0u; k < flen; ++k) { lnv_sb_u8(&t_name, 0u); lnv_sb_u8(&t_name, (uint8_t)family_name[k]); }
+        for (k = 0u; k < slen; ++k) { lnv_sb_u8(&t_name, 0u); lnv_sb_u8(&t_name, (uint8_t)sub[k]); }
+    }
+
+    {
+        struct { const char *tag; LnvSynthBuf *buf; } tbls[10] = {
+            { "OS/2", &t_os2 }, { "cmap", &t_cmap }, { "glyf", &t_glyf }, { "head", &t_head },
+            { "hhea", &t_hhea }, { "hmtx", &t_hmtx }, { "loca", &t_loca }, { "maxp", &t_maxp },
+            { "name", &t_name }, { "post", &t_post },
+        };
+        uint32_t offsets[10], cur = 12u + 10u * 16u, i, total_cs, adj;
+        size_t head_off = 0u;
+        for (i = 0u; i < 10u; ++i) {
+            offsets[i] = cur;
+            if (strcmp(tbls[i].tag, "head") == 0) head_off = cur;
+            cur += (uint32_t)((tbls[i].buf->len + 3u) & ~3u);
+        }
+        lnv_sb_u32(&out, 0x00010000u); lnv_sb_u16(&out, 10u);
+        lnv_sb_u16(&out, 128u); lnv_sb_u16(&out, 3u); lnv_sb_u16(&out, 32u);
         for (i = 0u; i < 10u; ++i) {
             lnv_sb_bytes(&out, tbls[i].tag, 4u);
             lnv_sb_u32(&out, lnv_synth_checksum(tbls[i].buf->data, tbls[i].buf->len));

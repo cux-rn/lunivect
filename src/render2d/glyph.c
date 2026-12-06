@@ -12,6 +12,9 @@
 #define LNV_R2D_GLYPH_LARGE_PX 96.0f
 #define LNV_R2D_GLYPH_INIT_CAP 1024u
 #define LNV_R2D_GLYPH_MESH_CAP 256u
+#define LNV_R2D_GLYPH_MESH_BUDGET_BYTES (8u * 1024u * 1024u)
+#define LNV_R2D_GLYPH_MESH_MAX_SINGLE_BYTES (LNV_R2D_GLYPH_MESH_BUDGET_BYTES / 8u)
+#define LNV_R2D_MAX_DOTTED_DOTS 4096u
 
 typedef struct LnvR2dGlyphKey_ {
     uint32_t face_id;
@@ -69,6 +72,7 @@ typedef struct LnvR2dGlyphCache_ {
 
     LnvR2dGlyphMeshEntry_ meshes[LNV_R2D_GLYPH_MESH_CAP];
     uint64_t mesh_lru_tick;
+    size_t mesh_bytes;
 } LnvR2dGlyphCache_;
 
 /* ---- Hashing & key equality ------------------------------------------------------------------ */
@@ -160,6 +164,20 @@ void lnv_r2d_glyph_destroy_(LnvRender2D *r)
     r->glyph_cache = NULL;
 }
 
+static void r2d_glyph_mesh_free_slot(LnvRender2D *r, LnvR2dGlyphCache_ *gc, LnvR2dGlyphMeshEntry_ *me)
+{
+    if (me->verts != NULL) {
+        size_t bytes = (size_t)me->vert_cap * sizeof(LnvR2dTessVert_);
+        lnv_free(r->alloc, me->verts, bytes, LNV_R2D_ALIGNOF(LnvR2dTessVert_));
+        me->verts = NULL;
+        me->vert_cap = 0u;
+        gc->mesh_bytes = (gc->mesh_bytes >= bytes) ? (gc->mesh_bytes - bytes) : 0u;
+    }
+    me->tri_count = 0u;
+    me->occupied = false;
+    me->blank = false;
+}
+
 void lnv_r2d_glyph_on_recovery_(LnvRender2D *r)
 {
     LnvR2dGlyphCache_ *gc;
@@ -171,10 +189,16 @@ void lnv_r2d_glyph_on_recovery_(LnvRender2D *r)
     }
     gc->count = 0u;
     for (i = 0u; i < LNV_R2D_GLYPH_MESH_CAP; ++i) {
-        gc->meshes[i].occupied = false;
-        gc->meshes[i].blank = false;
-        gc->meshes[i].tri_count = 0u;
+        r2d_glyph_mesh_free_slot(r, gc, &gc->meshes[i]);
     }
+}
+
+size_t lnv_r2d_glyph_mesh_cache_bytes_(const LnvRender2D *r)
+{
+    const LnvR2dGlyphCache_ *gc;
+    if (r == NULL || r->glyph_cache == NULL) return 0u;
+    gc = (const LnvR2dGlyphCache_ *)r->glyph_cache;
+    return gc->mesh_bytes;
 }
 
 static LnvResult r2d_glyph_cache_grow(LnvRender2D *r, LnvR2dGlyphCache_ *gc)
@@ -286,6 +310,14 @@ static void r2d_glyph_cache_evict_page(LnvRender2D *r, LnvR2dGlyphCache_ *gc, ui
     }
 }
 
+void lnv_r2d_glyph_cache_evict_page_(LnvRender2D *r, uint8_t ev_arr, uint16_t ev_layer)
+{
+    LnvR2dGlyphCache_ *gc;
+    if (r == NULL || r->glyph_cache == NULL) return;
+    gc = (LnvR2dGlyphCache_ *)r->glyph_cache;
+    r2d_glyph_cache_evict_page(r, gc, ev_arr, ev_layer);
+}
+
 /* ---- Large glyph (>96 physical px) outline drawing + triangulation cache --------------------- */
 
 static LnvResult r2d_glyph_draw_outline_direct(LnvCanvas *c, LnvTextEngine *engine, const LnvGlyphRun *run,
@@ -363,15 +395,14 @@ static LnvResult r2d_glyph_draw_outline_cached(LnvCanvas *c, LnvR2dGlyphCache_ *
     res = lnv_text_glyph_outline(engine, run->face, glyph_id, run->size, run->synthesis, &path);
     if (res != LNV_OK) return res;
 
-    me = &gc->meshes[slot];
-    me->key = mk;
-    me->hash = h;
-    me->lru_tick = ++gc->mesh_lru_tick;
-    me->occupied = true;
-
     if (path.verb_count == 0u || path.point_count == 0u) {
+        me = &gc->meshes[slot];
+        r2d_glyph_mesh_free_slot(c->r2d, gc, me);
+        me->key = mk;
+        me->hash = h;
+        me->lru_tick = ++gc->mesh_lru_tick;
+        me->occupied = true;
         me->blank = true;
-        me->tri_count = 0u;
         return LNV_OK;
     }
 
@@ -379,37 +410,72 @@ static LnvResult r2d_glyph_draw_outline_cached(LnvCanvas *c, LnvR2dGlyphCache_ *
     m_local.m[0] = eff_scale;
     m_local.m[4] = eff_scale;
     res = lnv_r2d_path_tessellate_fill_(&c->r2d->frame_arena, &path, LNV_FILL_NONZERO, &m_local, true, &mesh);
-    if (res != LNV_OK) {
-        me->occupied = false;
-        return res;
-    }
+    if (res != LNV_OK) return res;
 
     if (mesh.tri_count == 0u) {
+        me = &gc->meshes[slot];
+        r2d_glyph_mesh_free_slot(c->r2d, gc, me);
+        me->key = mk;
+        me->hash = h;
+        me->lru_tick = ++gc->mesh_lru_tick;
+        me->occupied = true;
         me->blank = true;
-        me->tri_count = 0u;
         return LNV_OK;
     }
 
     {
         uint32_t vcount = mesh.tri_count * 3u;
-        if (vcount > me->vert_cap) {
-            size_t new_bytes = 0u;
-            LnvR2dTessVert_ *nv;
-            if (lnv_mul_overflow_size((size_t)vcount, sizeof(LnvR2dTessVert_), &new_bytes)) {
-                me->occupied = false;
-                return LNV_ERR_OUT_OF_MEMORY;
+        size_t need_bytes = 0u;
+        bool overflow = (mesh.tri_count > UINT32_MAX / 3u) ||
+                        lnv_mul_overflow_size((size_t)vcount, sizeof(LnvR2dTessVert_), &need_bytes);
+
+        /* Oversized single mesh (> 1/8 of cache budget): emit directly without caching or evicting. */
+        if (overflow || need_bytes > LNV_R2D_GLYPH_MESH_MAX_SINGLE_BYTES) {
+            lnv_r2d_canvas_emit_glyph_mesh_(c, &mesh, pen_px_x, pen_px_y, run->color);
+            return LNV_OK;
+        }
+
+        me = &gc->meshes[slot];
+        /* Release old buffer on replaced slot when size no longer fits well so mesh_bytes stays accurate. */
+        if (me->verts != NULL && (me->vert_cap < vcount || me->vert_cap > vcount * 2u)) {
+            r2d_glyph_mesh_free_slot(c->r2d, gc, me);
+        }
+
+        /* Enforce total byte budget by evicting oldest LRU cached meshes. */
+        {
+            size_t add_bytes = (me->verts == NULL) ? need_bytes : 0u;
+            while (gc->mesh_bytes + add_bytes > LNV_R2D_GLYPH_MESH_BUDGET_BYTES) {
+                uint32_t ev = LNV_R2D_GLYPH_MESH_CAP;
+                uint64_t ev_tick = UINT64_MAX;
+                for (i = 0u; i < LNV_R2D_GLYPH_MESH_CAP; ++i) {
+                    if (i == slot) continue;
+                    if (gc->meshes[i].verts != NULL && gc->meshes[i].lru_tick < ev_tick) {
+                        ev_tick = gc->meshes[i].lru_tick;
+                        ev = i;
+                    }
+                }
+                if (ev == LNV_R2D_GLYPH_MESH_CAP) break;
+                r2d_glyph_mesh_free_slot(c->r2d, gc, &gc->meshes[ev]);
             }
-            nv = (LnvR2dTessVert_ *)lnv_realloc(c->r2d->alloc, me->verts,
-                                                (size_t)me->vert_cap * sizeof(LnvR2dTessVert_),
-                                                new_bytes, LNV_R2D_ALIGNOF(LnvR2dTessVert_));
+        }
+
+        if (me->verts == NULL) {
+            LnvR2dTessVert_ *nv = (LnvR2dTessVert_ *)lnv_alloc(c->r2d->alloc, need_bytes,
+                                                               LNV_R2D_ALIGNOF(LnvR2dTessVert_));
             if (nv == NULL) {
-                me->occupied = false;
-                return LNV_ERR_OUT_OF_MEMORY;
+                /* Fall back to direct draw on OOM without leaving a corrupted cache slot. */
+                lnv_r2d_canvas_emit_glyph_mesh_(c, &mesh, pen_px_x, pen_px_y, run->color);
+                return LNV_OK;
             }
             me->verts = nv;
             me->vert_cap = vcount;
+            gc->mesh_bytes += need_bytes;
         }
-        memcpy(me->verts, mesh.verts, (size_t)vcount * sizeof(LnvR2dTessVert_));
+        memcpy(me->verts, mesh.verts, need_bytes);
+        me->key = mk;
+        me->hash = h;
+        me->lru_tick = ++gc->mesh_lru_tick;
+        me->occupied = true;
         me->tri_count = mesh.tri_count;
         me->min_px = mesh.min_px;
         me->min_py = mesh.min_py;
@@ -710,29 +776,49 @@ void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout,
     }
 
     dec_count = lnv_text_layout_decoration_count(layout);
-    for (i = 0u; i < dec_count; ++i) {
-        LnvTextDecorationRect dec;
-        if (lnv_text_layout_decoration(layout, i, &dec)) {
-            LnvPaint paint = lnv_paint_solid(dec.color);
-            LnvRect r = dec.rect;
-            r.x += origin.x;
-            r.y += origin.y;
-            if (r.w <= 0.0f || r.h <= 0.0f) continue;
-            if (dec.style == LNV_TEXT_DECORATION_DOTTED) {
-                float dot = r.h;
-                float step = dot * 2.0f;
-                float x = r.x;
-                float x_end = r.x + r.w;
-                while (x < x_end) {
-                    float w = x_end - x;
-                    if (w > dot) w = dot;
-                    lnv_canvas_fill_rect(canvas, lnv_rect(x, r.y, w, dot), &paint);
+    if (dec_count > 0u) {
+        LnvMat3 mp = lnv_r2d_canvas_phys_transform_(canvas);
+        float scale_y = sqrtf(mp.m[3] * mp.m[3] + mp.m[4] * mp.m[4]);
+        float min_h = (scale_y > 1e-6f) ? (1.0f / scale_y) : 0.0f;
+        if (scale_y <= 1e-6f) return;
+
+        for (i = 0u; i < dec_count; ++i) {
+            LnvTextDecorationRect dec;
+            if (lnv_text_layout_decoration(layout, i, &dec)) {
+                LnvPaint paint = lnv_paint_solid(dec.color);
+                LnvRect r = dec.rect;
+                r.x += origin.x;
+                r.y += origin.y;
+                if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h)) continue;
+                if (r.w <= 0.0f || r.h <= 0.0f) continue;
+                /* Guarantee at least 1 physical pixel thickness across SOLID, THICK, and DOTTED. */
+                if (r.h < min_h) r.h = min_h;
+
+                if (dec.style == LNV_TEXT_DECORATION_DOTTED) {
+                    double dot = (double)r.h;
+                    double step = dot * 2.0;
+                    double count_d = ceil((double)r.w / step);
+                    uint32_t dot_count, di;
+                    if (!isfinite(count_d) || count_d <= 0.0) continue;
+                    if (count_d > (double)LNV_R2D_MAX_DOTTED_DOTS) {
+                        dot_count = LNV_R2D_MAX_DOTTED_DOTS;
+                        step = (double)r.w / (double)dot_count;
+                    } else {
+                        dot_count = (uint32_t)count_d;
+                    }
+                    for (di = 0u; di < dot_count; ++di) {
+                        double dx = (double)r.x + (double)di * step;
+                        double rem = ((double)r.x + (double)r.w) - dx;
+                        double dw;
+                        if (rem <= 0.0) break;
+                        dw = (rem < dot) ? rem : dot;
+                        lnv_canvas_fill_rect(canvas, lnv_rect((float)dx, r.y, (float)dw, r.h), &paint);
+                        if (canvas->error != LNV_OK) return;
+                    }
+                } else {
+                    lnv_canvas_fill_rect(canvas, r, &paint);
                     if (canvas->error != LNV_OK) return;
-                    x += step;
                 }
-            } else {
-                lnv_canvas_fill_rect(canvas, r, &paint);
-                if (canvas->error != LNV_OK) return;
             }
         }
     }

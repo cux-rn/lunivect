@@ -509,6 +509,8 @@ void lnv_r2d_canvas_emit_glyph_mesh_(LnvCanvas *c, const LnvR2dTessMesh_ *mesh,
 #if defined(LNV_HAS_TEXT)
 void lnv_r2d_glyph_destroy_(LnvRender2D *r);
 void lnv_r2d_glyph_on_recovery_(LnvRender2D *r);
+void lnv_r2d_glyph_cache_evict_page_(LnvRender2D *r, uint8_t ev_arr, uint16_t ev_layer);
+size_t lnv_r2d_glyph_mesh_cache_bytes_(const LnvRender2D *r);
 #endif
 
 #endif /* LUNIVECT_RENDER2D_INTERNAL_H */

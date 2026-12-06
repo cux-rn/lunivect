@@ -18,7 +18,8 @@
   - 两个绘制入口在 Release 中也校验 `lnv_text_engine_context(engine) == r->ctx`，不匹配时记录 `LNV_ERR_INVALID_ARGUMENT` 且不绘制任何内容；
   - 开放寻址字形缓存按 `(face_id, glyph_id, size_px_q4, subpixel_x 0..3, mode, hinting [content_scale < 1.5 ? LIGHT : NONE], synthesis)` 索引，页淘汰时经暂存区无墓碑重建；
   - A8 字形页与用户 A8 图片页隔离，每页带 CPU 影子缓冲（1 px 透明边距）与脏矩形合并，每帧 `end` 前单次整块上传；页满时按 RFC-0009 `lnv_gpu_completed_frame` GPU 安全按页 LRU 淘汰，单帧极端满页自动回退轮廓路径；
-  - 支持 `SOLID`/`THICK`/`DOTTED` 装饰线、旋转/斜切位图采样与 `> 96` 物理像素 `lnv_text_glyph_outline` 矢量路径填充；内置 256 槽 LRU 大字号三角化缓存（仅在平移 + 正等比缩放时加平移量复用，稳态零堆分配），并接入 `lnv_r2d_glyph_on_recovery_` 设备丢失重置。
+  - 支持 `SOLID`/`THICK`/`DOTTED` 装饰线（全类型最小 1 物理像素粗细；`DOTTED` 按整数下标循环且上限 4096 点，超限自动放大点距）、旋转/斜切位图采样与 `> 96` 物理像素 `lnv_text_glyph_outline` 矢量路径填充；内置 256 槽 / 8 MiB 字节预算 LRU 大字号三角化缓存（单网格超 1 MiB 即预算 1/8 直接绘制不入缓存；仅在平移 + 正等比缩放时加平移量复用，稳态零堆分配），并接入 `lnv_r2d_glyph_on_recovery_` 设备丢失重置；
+  - A8 字形页默认配额为 A8 总页数的一半（至少 1 页），达上限先按 LRU 淘汰字形页；用户 A8 图片分配找不到空层时可回收 GPU 已完成的可淘汰字形页（同步清理字形缓存条目）但始终为字形保留至少 1 页。
 - **DirectWrite 灰度对比度/Gamma 校准（`src/render2d/shaders/render2d.hlsl`、`docs/rendering/r2d-text-comparison.md`）**：
   - 在 Windows 11 上以 DirectWrite 灰度渲染为参照（`Segoe UI` + `Microsoft YaHei UI`，12–20 DIP，1×/2× DPI，浅底深字与深底浅字），网格实测确定 `contrast = 0.08`、`g_lin = lerp(0.40, 1.52, lum)`（`_SRGB`/线性目标）与 `g_srgb = lerp(1.11, 0.74, lum)`（`UNORM` 目标），四组合在 `UNORM` 与 `_SRGB` 下与 DirectWrite 总墨量偏差均在 ±1.2% 以内（未校准 `_SRGB` 浅底深字偏细 -25.4%），普通 A8 图片（`mode_spread == 0`）不受影响；重新生成 DXBC/SPIR-V/MSL 着色器并附 4 张并排对比图。
 - **测试、多语言 Golden 与 128 px 三角化基准（`tests/unit/test_synth_font.h`、`tests/render2d/test_render2d.c`、`tests/golden/golden_render2d.c`、`benchmarks/render2d/bench_render2d.c`、`tools/bench/bench.py`）**：
