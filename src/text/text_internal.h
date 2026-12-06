@@ -138,11 +138,15 @@ struct LnvTextEngine {
     /* Owner-thread-only FreeType face cache & reusable raster/outline output buffers (RFC-0008 §7). */
     struct LnvTextFtCacheEntry_ {
         uint32_t face_id;
-        LnvTextBlob_ *blob; /* retained while cached */
-        void *ft_face;      /* FT_Face */
+        LnvTextBlob_ *blob;           /* retained while cached ONLY when blob_owned == true */
+        const LnvTextBlob_ *blob_ptr; /* identity match only; never dereferenced when !blob_owned */
+        void *ft_face;                /* FT_Face */
         uint64_t last_use;
+        bool blob_owned;
     } ft_cache[LNV_TEXT_FT_CACHE_CAP];
     uint64_t ft_cache_tick;
+    LnvAtomicU32 ft_cache_gen;        /* bumped on collection teardown to invalidate borrowed faces */
+    uint32_t ft_cache_seen_gen;
 
     uint8_t *raster_buf;
     size_t raster_buf_cap;
@@ -298,6 +302,7 @@ bool lnv_text_plat_sa_line_breaks_(LnvTextPlat_ *plat, const uint32_t *codepoint
 void lnv_text_scratch_acquire_(LnvTextEngine *engine, hb_buffer_t **out_hb, void **out_script_loc);
 void lnv_text_scratch_release_(LnvTextEngine *engine, hb_buffer_t *hb, void *script_loc);
 void lnv_text_shape_cache_destroy_(LnvTextEngine *engine);
+void lnv_text_raster_flush_borrowed_(LnvTextEngine *engine);
 void lnv_text_raster_destroy_(LnvTextEngine *engine);
 
 /* ---- UAX #14 line-break helper (layout.c; also exercised by Unicode conformance tests) ------- */

@@ -2168,6 +2168,27 @@ static void test_raster_and_outlines(void)
         LNV_CHECK_EQ_INT(ota.r_outline, LNV_ERR_WRONG_THREAD);
     }
 
+    /* Borrowed font buffer lifetime regression (caught by fuzz_font under ASan):
+     * freeing the borrowed buffer after lnv_font_collection_release and later loading an
+     * identical font at a new address must never reuse a stale FT_Face pointing to freed memory. */
+    lnv_font_collection_release(col);
+    col = NULL;
+    memset(ttf, 0xDD, sz);
+    free(ttf);
+    ttf = build_square_contour_ttf(&sz);
+    src.data = ttf;
+    src.data_size = sz;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+    m = lnv_text_match_font_(col, &q, "en", 32.0f);
+    LNV_REQUIRE(m.face != NULL);
+    rd.size_px = 32.0f;
+    rd.hinting = LNV_GLYPH_HINTING_NONE;
+    rd.subpixel_x = 0u;
+    rd.synthesis = 0u;
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, m.face, 34u, &rd, &bm) == LNV_OK);
+    LNV_CHECK(bm.width > 0u && bm.height > 0u);
+    LNV_CHECK_EQ_INT(bm.pixels[(bm.height / 2u) * bm.pitch + (bm.width / 2u)], 255u);
+
     lnv_font_collection_release(col);
     lnv_text_engine_destroy(eng);
     lnv_context_destroy(ctx);

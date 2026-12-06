@@ -14,6 +14,14 @@
 static LnvContext *g_fuzz_font_ctx = NULL;
 static LnvTextEngine *g_fuzz_font_eng = NULL;
 
+static void fuzz_font_noop_log(void *user, const LnvLogRecord *record)
+{
+    (void)user;
+    (void)record;
+}
+
+static const LnvLogSink g_fuzz_font_log = {fuzz_font_noop_log, NULL, LNV_LOG_OFF};
+
 static void fuzz_font_shutdown(void)
 {
     if (g_fuzz_font_eng != NULL) {
@@ -31,6 +39,7 @@ static bool fuzz_font_init(void)
     LnvContextDesc cd;
     if (g_fuzz_font_eng != NULL) return true;
     cd = lnv_context_desc_default();
+    cd.log = &g_fuzz_font_log;
     if (lnv_context_create(&cd, &g_fuzz_font_ctx) != LNV_OK) return false;
     if (lnv_text_engine_create(g_fuzz_font_ctx, NULL, &g_fuzz_font_eng) != LNV_OK) {
         lnv_context_destroy(g_fuzz_font_ctx);

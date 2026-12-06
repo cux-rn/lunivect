@@ -755,6 +755,7 @@ LnvResult lnv_text_engine_create(LnvContext *ctx, const LnvTextEngineDesc *desc,
     e->fallback_cache_entries =
         d.fallback_cache_entries == 0u ? LNV_TEXT_DEFAULT_FALLBACK_CACHE_ENTRIES : d.fallback_cache_entries;
     e->flags = d.flags;
+    lnv_atomic_store_u32(&e->ft_cache_gen, 0u, LNV_ORDER_RELAXED);
 
     res = lnv_mutex_init(&e->lock);
     if (res != LNV_OK) {
@@ -1139,6 +1140,11 @@ void lnv_font_collection_release(LnvFontCollection *collection)
     if (lnv_atomic_fetch_sub_u32(&collection->refs, 1u, LNV_ORDER_ACQ_REL) > 1u) return;
 
     e = collection->engine;
+    /* Invalidate any cached borrowed-buffer FT_Face before the caller can free borrowed bytes. */
+    (void)lnv_atomic_fetch_add_u32(&e->ft_cache_gen, 1u, LNV_ORDER_RELEASE);
+    if (e->ft_lib != NULL && lnv_thread_current_id() == e->owner_thread) {
+        lnv_text_raster_flush_borrowed_(e);
+    }
     engine_purge_fallback_for_collection(e, collection->collection_id);
 
     for (i = 0u; i < collection->app_face_count; ++i) {

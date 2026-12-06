@@ -54,9 +54,26 @@ static void rs_apply_variations(FT_Library ft_lib, FT_Face ft_face, const LnvFon
     FT_Done_MM_Var(ft_lib, mm_var);
 }
 
+void lnv_text_raster_flush_borrowed_(LnvTextEngine *engine)
+{
+    uint32_t i;
+    if (engine == NULL) return;
+    for (i = 0u; i < LNV_TEXT_FT_CACHE_CAP; ++i) {
+        if (engine->ft_cache[i].ft_face != NULL && !engine->ft_cache[i].blob_owned) {
+            FT_Done_Face((FT_Face)engine->ft_cache[i].ft_face);
+            engine->ft_cache[i].ft_face = NULL;
+            engine->ft_cache[i].blob = NULL;
+            engine->ft_cache[i].blob_ptr = NULL;
+            engine->ft_cache[i].face_id = 0u;
+            engine->ft_cache[i].last_use = 0u;
+            engine->ft_cache[i].blob_owned = false;
+        }
+    }
+}
+
 static LnvResult rs_acquire_ft_face(LnvTextEngine *engine, const LnvFontFace *face, FT_Face *out_ft)
 {
-    uint32_t i, victim = 0u;
+    uint32_t i, victim = 0u, gen;
     uint64_t oldest = UINT64_MAX;
     FT_Face ft_face = NULL;
     FT_Error fterr;
@@ -66,8 +83,17 @@ static LnvResult rs_acquire_ft_face(LnvTextEngine *engine, const LnvFontFace *fa
         return LNV_ERR_INVALID_ARGUMENT;
     }
 
+    /* Any collection teardown bumps ft_cache_gen so borrowed-buffer FT_Face entries are never reused
+     * after the caller releases a collection and frees its borrowed memory (RFC-0008 §2). */
+    gen = lnv_atomic_load_u32(&engine->ft_cache_gen, LNV_ORDER_ACQUIRE);
+    if (gen != engine->ft_cache_seen_gen) {
+        lnv_text_raster_flush_borrowed_(engine);
+        engine->ft_cache_seen_gen = gen;
+    }
+
     for (i = 0u; i < LNV_TEXT_FT_CACHE_CAP; ++i) {
-        if (engine->ft_cache[i].ft_face != NULL && engine->ft_cache[i].face_id == face->id) {
+        if (engine->ft_cache[i].ft_face != NULL && engine->ft_cache[i].face_id == face->id &&
+            engine->ft_cache[i].blob_ptr == face->blob) {
             engine->ft_cache[i].last_use = ++engine->ft_cache_tick;
             *out_ft = (FT_Face)engine->ft_cache[i].ft_face;
             return LNV_OK;
@@ -90,11 +116,19 @@ static LnvResult rs_acquire_ft_face(LnvTextEngine *engine, const LnvFontFace *fa
 
     if (engine->ft_cache[victim].ft_face != NULL) {
         FT_Done_Face((FT_Face)engine->ft_cache[victim].ft_face);
-        lnv_text_blob_release_(engine->ft_cache[victim].blob);
+        if (engine->ft_cache[victim].blob != NULL) {
+            lnv_text_blob_release_(engine->ft_cache[victim].blob);
+        }
     }
-    lnv_text_blob_retain_(face->blob);
+    if (face->blob->owned) {
+        lnv_text_blob_retain_(face->blob);
+        engine->ft_cache[victim].blob = face->blob;
+    } else {
+        engine->ft_cache[victim].blob = NULL;
+    }
     engine->ft_cache[victim].face_id = face->id;
-    engine->ft_cache[victim].blob = face->blob;
+    engine->ft_cache[victim].blob_ptr = face->blob;
+    engine->ft_cache[victim].blob_owned = face->blob->owned;
     engine->ft_cache[victim].ft_face = (void *)ft_face;
     engine->ft_cache[victim].last_use = ++engine->ft_cache_tick;
 
@@ -109,9 +143,13 @@ void lnv_text_raster_destroy_(LnvTextEngine *engine)
     for (i = 0u; i < LNV_TEXT_FT_CACHE_CAP; ++i) {
         if (engine->ft_cache[i].ft_face != NULL) {
             FT_Done_Face((FT_Face)engine->ft_cache[i].ft_face);
-            lnv_text_blob_release_(engine->ft_cache[i].blob);
+            if (engine->ft_cache[i].blob != NULL) {
+                lnv_text_blob_release_(engine->ft_cache[i].blob);
+            }
             engine->ft_cache[i].ft_face = NULL;
             engine->ft_cache[i].blob = NULL;
+            engine->ft_cache[i].blob_ptr = NULL;
+            engine->ft_cache[i].blob_owned = false;
             engine->ft_cache[i].face_id = 0u;
         }
     }

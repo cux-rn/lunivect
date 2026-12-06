@@ -16,6 +16,14 @@ static LnvTextEngine *g_fuzz_ly_eng = NULL;
 static LnvFontCollection *g_fuzz_ly_col = NULL;
 static uint8_t *g_fuzz_ly_ttf = NULL;
 
+static void fuzz_layout_noop_log(void *user, const LnvLogRecord *record)
+{
+    (void)user;
+    (void)record;
+}
+
+static const LnvLogSink g_fuzz_ly_log = {fuzz_layout_noop_log, NULL, LNV_LOG_OFF};
+
 static void fl_w16(uint8_t *p, uint16_t v)
 {
     p[0] = (uint8_t)(v >> 8);
@@ -185,6 +193,7 @@ static bool fuzz_layout_init(void)
 
     if (g_fuzz_ly_col != NULL) return true;
     cd = lnv_context_desc_default();
+    cd.log = &g_fuzz_ly_log;
     if (lnv_context_create(&cd, &g_fuzz_ly_ctx) != LNV_OK) return false;
     if (lnv_text_engine_create(g_fuzz_ly_ctx, NULL, &g_fuzz_ly_eng) != LNV_OK) {
         fuzz_layout_shutdown();
