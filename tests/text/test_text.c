@@ -1674,6 +1674,214 @@ static void test_layout_concurrent_tsan(void)
     free(ttf);
 }
 
+/* ---- 11. Hit testing, carets (soft-wrap, bidi primary/secondary, ligatures), selection & move - */
+
+static void test_caret_hit_test_selection_move(void)
+{
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    LnvFontCollectionDesc fcd;
+    LnvFontSource src;
+    LnvTextStyle st;
+    LnvTextLayoutDesc ld;
+    LnvTextLayout *ly = NULL;
+    LnvTextPosition pos;
+    LnvTextCaret c0, c1;
+    LnvRect rects[8];
+    LnvAllocStats ast;
+    size_t sz = 0u;
+    uint8_t *ttf = build_multi_range_ttf("CaretFont", &sz);
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+
+    memset(&st, 0, sizeof(st));
+    st.font.family = "CaretFont";
+    st.size = 20.0f; /* 12 DIP/char */
+    st.color = lnv_color8(255u, 255u, 255u, 255u);
+
+    /* 1. Hit-test, soft-wrap UPSTREAM vs DOWNSTREAM caret, word/line/logical move */
+    memset(&ld, 0, sizeof(ld));
+    ld.size = (uint32_t)sizeof(ld);
+    ld.fonts = col;
+    ld.text = "hello world";
+    ld.text_len = 11u;
+    ld.styles = &st;
+    ld.style_count = 1u;
+    ld.max_width = 65.0f; /* line 0: "hello " [0,6), line 1: "world" [6,11) */
+    ld.wrap = LNV_TEXT_WRAP_WORD;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+
+    /* Inside line 0: char 'e' is [12, 24) -> x=14 is left half (offset 1), x=22 is right half (offset 2) */
+    LNV_CHECK(lnv_text_layout_hit_test(ly, lnv_vec2(14.0f, 10.0f), &pos));
+    LNV_CHECK_EQ_INT(pos.offset, 1u);
+    LNV_CHECK(lnv_text_layout_hit_test(ly, lnv_vec2(22.0f, 10.0f), &pos));
+    LNV_CHECK_EQ_INT(pos.offset, 2u);
+    /* Outside box returns false and clamps */
+    LNV_CHECK(!lnv_text_layout_hit_test(ly, lnv_vec2(500.0f, 10.0f), &pos));
+    LNV_CHECK_EQ_INT(pos.offset, 5u); /* visual end of "hello" (trailing space trimmed) */
+
+    /* Soft-wrap boundary offset=6: UPSTREAM -> end of line 0; DOWNSTREAM -> start of line 1 */
+    pos.offset = 6u;
+    pos.affinity = LNV_TEXT_AFFINITY_UPSTREAM;
+    lnv_text_layout_caret(ly, pos, &c0);
+    pos.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
+    lnv_text_layout_caret(ly, pos, &c1);
+    LNV_CHECK_EQ_INT(c0.line, 0u);
+    LNV_CHECK_EQ_INT(c1.line, 1u);
+    LNV_CHECK(fabsf(c0.primary.w) < 1e-6f);
+    LNV_CHECK(c0.primary.x > 50.0f);
+    LNV_CHECK(fabsf(c1.primary.x) < 0.01f);
+
+    /* Multi-line selection rects: [2, 8) spans line 0 ("llo") and line 1 ("wo") -> 2 rects */
+    LNV_CHECK_EQ_INT(lnv_text_layout_selection_rects(ly, 2u, 8u, NULL, 0u), 2u);
+    LNV_CHECK_EQ_INT(lnv_text_layout_selection_rects(ly, 8u, 2u, rects, 8u), 2u); /* reversed order works */
+    LNV_CHECK(fabsf(rects[0].x - 24.0f) < 0.05f);
+    LNV_CHECK(fabsf(rects[1].x - 0.0f) < 0.05f);
+    LNV_CHECK(fabsf(rects[1].w - 24.0f) < 0.05f);
+
+    /* Logical NEXT/PREV and visual WORD_RIGHT/WORD_LEFT */
+    pos.offset = 0u;
+    pos.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
+    pos = lnv_text_layout_move(ly, pos, LNV_TEXT_MOVE_NEXT);
+    LNV_CHECK_EQ_INT(pos.offset, 1u);
+    pos = lnv_text_layout_move(ly, pos, LNV_TEXT_MOVE_PREV);
+    LNV_CHECK_EQ_INT(pos.offset, 0u);
+    pos = lnv_text_layout_move(ly, pos, LNV_TEXT_MOVE_WORD_RIGHT);
+    LNV_CHECK_EQ_INT(pos.offset, 5u);
+    pos = lnv_text_layout_move(ly, pos, LNV_TEXT_MOVE_WORD_LEFT);
+    LNV_CHECK_EQ_INT(pos.offset, 0u);
+    lnv_text_layout_destroy(ly);
+
+    /* 2. Bidi split caret (primary + secondary), disjoint bidi selection & monotonic visual movement:
+     *    "abc שלום def"
+     *    Bytes: "abc " = [0,4), "שלום" = 4 Hebrew letters * 2 bytes = [4,12), " def" = [12,16). */
+    {
+        const char *bidi = "abc \xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D def";
+        uint32_t nrects, steps = 0u;
+        float prev_x;
+
+        ld.text = bidi;
+        ld.text_len = strlen(bidi);
+        ld.max_width = 0.0f;
+        ld.wrap = LNV_TEXT_WRAP_WORD;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+
+        /* Offset 4 is the bidi boundary between LTR "abc " and RTL "שלום":
+         * UPSTREAM sits at x=48 (end of "abc "), DOWNSTREAM sits at x=96 (visual right edge of RTL "שלום")! */
+        pos.offset = 4u;
+        pos.affinity = LNV_TEXT_AFFINITY_UPSTREAM;
+        lnv_text_layout_caret(ly, pos, &c0);
+        pos.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
+        lnv_text_layout_caret(ly, pos, &c1);
+        LNV_CHECK(c0.has_secondary);
+        LNV_CHECK(c1.has_secondary);
+        LNV_CHECK(fabsf(c0.primary.x - 48.0f) < 0.05f);
+        LNV_CHECK(fabsf(c0.secondary.x - 96.0f) < 0.05f);
+        LNV_CHECK(fabsf(c1.primary.x - c0.secondary.x) < 0.01f);
+        LNV_CHECK(fabsf(c1.secondary.x - c0.primary.x) < 0.01f);
+
+        /* Non-boundary byte offset (5 is mid-UTF-8 of first Hebrew letter [4,6)) snaps cleanly to 4 or 6 */
+        pos.offset = 5u;
+        pos.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
+        lnv_text_layout_caret(ly, pos, &c0);
+        LNV_CHECK_EQ_INT(c0.line, 0u);
+
+        /* Disjoint bidi selection [2, 8): selects "c " [24,48) + first 2 Hebrew letters "של" [72,96) -> 2 rects! */
+        nrects = lnv_text_layout_selection_rects(ly, 2u, 8u, rects, 8u);
+        LNV_CHECK_EQ_INT(nrects, 2u);
+        LNV_CHECK(rects[0].x + rects[0].w < rects[1].x);
+        LNV_CHECK(fabsf(rects[0].x - 24.0f) < 0.05f);
+        LNV_CHECK(fabsf(rects[1].x - 72.0f) < 0.05f);
+
+        /* Visual MOVE_RIGHT from LINE_START walks monotonically left-to-right across all 12 clusters! */
+        pos.offset = 0u;
+        pos.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
+        pos = lnv_text_layout_move(ly, pos, LNV_TEXT_MOVE_LINE_START);
+        lnv_text_layout_caret(ly, pos, &c0);
+        prev_x = c0.primary.x;
+        for (steps = 0u; steps < 12u; ++steps) {
+            pos = lnv_text_layout_move(ly, pos, LNV_TEXT_MOVE_RIGHT);
+            lnv_text_layout_caret(ly, pos, &c1);
+            LNV_CHECK(c1.primary.x > prev_x + 1.0f);
+            prev_x = c1.primary.x;
+        }
+        LNV_CHECK(fabsf(prev_x - 144.0f) < 0.05f); /* 12 clusters * 12 DIP = 144 */
+
+        /* Visual MOVE_LEFT walks monotonically right-to-left back to 0! */
+        for (steps = 0u; steps < 12u; ++steps) {
+            pos = lnv_text_layout_move(ly, pos, LNV_TEXT_MOVE_LEFT);
+            lnv_text_layout_caret(ly, pos, &c1);
+            LNV_CHECK(c1.primary.x < prev_x - 1.0f);
+            prev_x = c1.primary.x;
+        }
+        LNV_CHECK(fabsf(prev_x) < 0.05f);
+
+        lnv_text_layout_destroy(ly);
+    }
+
+#if defined(_WIN32)
+    /* 3. Real system font ligature caret test (Arabic "لا" U+0644 U+0627 forms a 1-glyph ligature in Segoe UI) */
+    {
+        const char *lam_alef = "\xD9\x84\xD8\xA7"; /* لا (4 bytes = 2 grapheme clusters) */
+        LnvTextStyle s_sys;
+        memset(&s_sys, 0, sizeof(s_sys));
+        s_sys.font.family = "sans-serif";
+        s_sys.size = 24.0f;
+        s_sys.lang = "ar";
+        s_sys.color = lnv_color8(255u, 255u, 255u, 255u);
+
+        memset(&ld, 0, sizeof(ld));
+        ld.size = (uint32_t)sizeof(ld);
+        ld.fonts = NULL;
+        ld.text = lam_alef;
+        ld.text_len = 4u;
+        ld.styles = &s_sys;
+        ld.style_count = 1u;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+
+        /* RTL: offset 0 is right edge, offset 2 is middle inside the ligature, offset 4 is left edge! */
+        {
+            LnvTextCaret cr, cm, cl;
+            pos.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
+            pos.offset = 0u;
+            lnv_text_layout_caret(ly, pos, &cr);
+            pos.offset = 2u;
+            lnv_text_layout_caret(ly, pos, &cm);
+            pos.offset = 4u;
+            lnv_text_layout_caret(ly, pos, &cl);
+            LNV_CHECK(cl.primary.x < cm.primary.x && cm.primary.x < cr.primary.x);
+        }
+        lnv_text_layout_destroy(ly);
+    }
+#endif
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+
+    lnv_tracking_allocator_stats(&tracker, &ast);
+    LNV_CHECK_EQ_INT(ast.live_bytes, (uint64_t)0);
+    LNV_CHECK_EQ_INT(ast.live_count, (uint64_t)0);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -1685,5 +1893,6 @@ LNV_TEST_SUITE(text_core) = {
     {"text.layout_wrap_ellipsis_notdef", test_layout_wrap_ellipsis_notdef},
     {"text.layout_bidi_and_linebreak_modes", test_layout_bidi_and_linebreak_modes},
     {"text.layout_concurrent_tsan", test_layout_concurrent_tsan},
+    {"text.caret_hit_test_selection_move", test_caret_hit_test_selection_move},
 };
 LNV_TEST_SUITE_COUNT(text_core);
