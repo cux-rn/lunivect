@@ -8,7 +8,6 @@
 #include <hb-ot.h>
 
 #include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -113,10 +112,11 @@ static size_t ct_snap_offset(const LnvTextLayout *layout, size_t offset)
 #if !defined(NDEBUG)
     {
         static LnvAtomicU32 g_ct_warned_non_boundary = {0u};
-        if (lnv_atomic_fetch_add_u32(&g_ct_warned_non_boundary, 1u, LNV_ORDER_RELAXED) == 0u) {
-            fprintf(stderr,
-                    "[warn] text: byte offset %zu is not on a grapheme cluster boundary; snapping to nearest boundary\n",
-                    offset);
+        if (lnv_atomic_fetch_add_u32(&g_ct_warned_non_boundary, 1u, LNV_ORDER_RELAXED) == 0u &&
+            layout->fonts != NULL && layout->fonts->engine != NULL && layout->fonts->engine->ctx != NULL) {
+            LNV_LOG_WARNF(layout->fonts->engine->ctx, "text",
+                          "byte offset %zu is not on a grapheme cluster boundary; snapping to nearest boundary",
+                          offset);
         }
     }
 #endif

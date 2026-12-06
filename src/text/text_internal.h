@@ -193,6 +193,8 @@ typedef struct LnvTextShapeEntry_ {
     uint32_t hb_dir;
     uint64_t lang_hash;
     uint64_t feat_hash;
+    uint32_t pre_len;
+    uint32_t slice_len;
     uint32_t text_len;
     uint32_t glyph_count;
     size_t mem_bytes;

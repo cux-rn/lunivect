@@ -1676,10 +1676,21 @@ static void test_layout_concurrent_tsan(void)
 
 /* ---- 11. Hit testing, carets (soft-wrap, bidi primary/secondary, ligatures), selection & move - */
 
+static void caret_capture_log(void *user, const LnvLogRecord *record)
+{
+    uint32_t *count = (uint32_t *)user;
+    if (record != NULL && record->level == LNV_LOG_WARN && record->module != NULL &&
+        strcmp(record->module, "text") == 0) {
+        (*count)++;
+    }
+}
+
 static void test_caret_hit_test_selection_move(void)
 {
     LnvTrackingAllocator tracker;
     LnvContextDesc cd = lnv_context_desc_default();
+    LnvLogSink log_sink;
+    uint32_t warn_count = 0u;
     LnvContext *ctx = NULL;
     LnvTextEngine *eng = NULL;
     LnvFontCollection *col = NULL;
@@ -1697,6 +1708,10 @@ static void test_caret_hit_test_selection_move(void)
 
     lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
     cd.allocator = &tracker.iface;
+    log_sink.write = caret_capture_log;
+    log_sink.user = &warn_count;
+    log_sink.min_level = LNV_LOG_WARN;
+    cd.log = &log_sink;
     LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
     LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
 
@@ -1796,11 +1811,18 @@ static void test_caret_hit_test_selection_move(void)
         LNV_CHECK(fabsf(c1.primary.x - c0.secondary.x) < 0.01f);
         LNV_CHECK(fabsf(c1.secondary.x - c0.primary.x) < 0.01f);
 
-        /* Non-boundary byte offset (5 is mid-UTF-8 of first Hebrew letter [4,6)) snaps cleanly to 4 or 6 */
+        /* Non-boundary byte offset (5 is mid-UTF-8 of first Hebrew letter [4,6)) snaps cleanly to 4 or 6;
+         * in Debug builds, the once-only warning must route through Core's LnvLogSink. */
         pos.offset = 5u;
         pos.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
         lnv_text_layout_caret(ly, pos, &c0);
         LNV_CHECK_EQ_INT(c0.line, 0u);
+        lnv_text_layout_caret(ly, pos, &c0); /* second call must not warn again */
+#if !defined(NDEBUG)
+        LNV_CHECK_EQ_INT(warn_count, 1u);
+#else
+        (void)warn_count;
+#endif
 
         /* Disjoint bidi selection [2, 8): selects "c " [24,48) + first 2 Hebrew letters "של" [72,96) -> 2 rects! */
         nrects = lnv_text_layout_selection_rects(ly, 2u, 8u, rects, 8u);
@@ -2200,6 +2222,297 @@ static void test_raster_and_outlines(void)
     lnv_tracking_allocator_destroy(&tracker);
 }
 
+/* ---- 13. KI-041: Cross-style shaping context (Arabic cursive joining) & cache isolation ------ */
+
+/* Minimal TrueType font with OpenType GSUB `arab` init/medi/fina SingleSubst lookups for U+0628
+ * (Arabic letter Beh, dual-joining): nominal gid=1 -> init=2, medi=3, fina=4. */
+static uint8_t *build_arabic_joining_ttf(size_t *out_size)
+{
+    static const char *const tags[11] = {
+        "GSUB", "OS/2", "cmap", "glyf", "head", "hhea", "hmtx", "loca", "maxp", "name", "post"};
+    const uint16_t num_glyphs = 5u;
+    uint8_t t_gsub[140];
+    uint8_t t_os2[96], t_cmap[44], t_glyf[4] = {0}, t_head[54], t_hhea[36], t_maxp[32], t_name[64], t_post[32];
+    uint8_t t_hmtx[20], t_loca[12];
+    const uint8_t *tbls[11];
+    size_t lens[11];
+    size_t total, pos, i;
+    uint8_t *buf;
+
+    memset(t_gsub, 0, sizeof(t_gsub));
+    w32(t_gsub + 0, 0x00010000u); /* GSUB v1.0 */
+    w16(t_gsub + 4, 10u);         /* ScriptList */
+    w16(t_gsub + 6, 34u);         /* FeatureList */
+    w16(t_gsub + 8, 72u);         /* LookupList */
+    /* ScriptList at 10 */
+    w16(t_gsub + 10, 1u);
+    memcpy(t_gsub + 12, "arab", 4u);
+    w16(t_gsub + 16, 8u);         /* ScriptTable at 18 */
+    w16(t_gsub + 18, 4u);         /* DefaultLangSys at 22 */
+    w16(t_gsub + 20, 0u);
+    w16(t_gsub + 22, 0u);         /* lookupOrder */
+    w16(t_gsub + 24, 0xFFFFu);    /* reqFeatureIndex */
+    w16(t_gsub + 26, 3u);         /* featureIndexCount */
+    w16(t_gsub + 28, 0u);
+    w16(t_gsub + 30, 1u);
+    w16(t_gsub + 32, 2u);
+    /* FeatureList at 34 */
+    w16(t_gsub + 34, 3u);
+    memcpy(t_gsub + 36, "fina", 4u); w16(t_gsub + 40, 20u); /* 54 */
+    memcpy(t_gsub + 42, "init", 4u); w16(t_gsub + 46, 26u); /* 60 */
+    memcpy(t_gsub + 48, "medi", 4u); w16(t_gsub + 52, 32u); /* 66 */
+    w16(t_gsub + 56, 1u); w16(t_gsub + 58, 0u);
+    w16(t_gsub + 62, 1u); w16(t_gsub + 64, 1u);
+    w16(t_gsub + 68, 1u); w16(t_gsub + 70, 2u);
+    /* LookupList at 72: 3 SingleSubst format-1 lookups mapping gid 1 -> fina(4), init(2), medi(3) */
+    w16(t_gsub + 72, 3u);
+    w16(t_gsub + 74, 8u);
+    w16(t_gsub + 76, 28u);
+    w16(t_gsub + 78, 48u);
+    {
+        static const uint16_t deltas[3] = {3u, 1u, 2u}; /* fina=+3 (4), init=+1 (2), medi=+2 (3) */
+        for (i = 0u; i < 3u; ++i) {
+            size_t lo = 80u + i * 20u;
+            w16(t_gsub + lo + 0u, 1u);         /* LookupType = SingleSubst */
+            w16(t_gsub + lo + 2u, 0u);         /* LookupFlag */
+            w16(t_gsub + lo + 4u, 1u);         /* SubTableCount */
+            w16(t_gsub + lo + 6u, 8u);         /* Subtable offset -> lo+8 */
+            w16(t_gsub + lo + 8u, 1u);         /* SingleSubstFormat 1 */
+            w16(t_gsub + lo + 10u, 6u);        /* Coverage offset -> lo+14 */
+            w16(t_gsub + lo + 12u, deltas[i]); /* deltaGlyphID */
+            w16(t_gsub + lo + 14u, 1u);        /* CoverageFormat 1 */
+            w16(t_gsub + lo + 16u, 1u);        /* glyphCount */
+            w16(t_gsub + lo + 18u, 1u);        /* glyphArray[0] = 1 */
+        }
+    }
+
+    memset(t_os2, 0, sizeof(t_os2));
+    w16(t_os2 + 0, 4u); w16(t_os2 + 2, 500u); w16(t_os2 + 4, 400u); w16(t_os2 + 6, 5u);
+    w16(t_os2 + 62, 0x0040u); w16(t_os2 + 64, 0x0628u); w16(t_os2 + 66, 0x0628u);
+    w16(t_os2 + 68, 800u); w16(t_os2 + 70, (uint16_t)(int16_t)-200);
+    w16(t_os2 + 74, 800u); w16(t_os2 + 76, 200u);
+
+    memset(t_cmap, 0, sizeof(t_cmap));
+    w16(t_cmap + 2, 1u); w16(t_cmap + 4, 3u); w16(t_cmap + 6, 1u); w32(t_cmap + 8, 12u);
+    w16(t_cmap + 12, 4u); w16(t_cmap + 14, 32u); w16(t_cmap + 18, 4u); w16(t_cmap + 20, 4u); w16(t_cmap + 22, 1u);
+    w16(t_cmap + 26, 0x0628u); w16(t_cmap + 28, 0xFFFFu);
+    w16(t_cmap + 32, 0x0628u); w16(t_cmap + 34, 0xFFFFu);
+    w16(t_cmap + 36, (uint16_t)(1 - (int)0x0628)); w16(t_cmap + 38, 1u);
+
+    memset(t_head, 0, sizeof(t_head));
+    w32(t_head + 0, 0x00010000u); w32(t_head + 12, 0x5F0F3CF5u);
+    w16(t_head + 16, 0x000Bu); w16(t_head + 18, 1000u);
+    w16(t_head + 40, 600u); w16(t_head + 42, 800u); w16(t_head + 46, 8u); w16(t_head + 48, 2u);
+
+    memset(t_hhea, 0, sizeof(t_hhea));
+    w32(t_hhea + 0, 0x00010000u); w16(t_hhea + 4, 800u); w16(t_hhea + 6, (uint16_t)(int16_t)-200);
+    w16(t_hhea + 10, 600u); w16(t_hhea + 34, num_glyphs);
+
+    memset(t_hmtx, 0, sizeof(t_hmtx));
+    for (i = 0u; i < num_glyphs; ++i) w16(t_hmtx + i * 4u, 500u);
+    memset(t_loca, 0, sizeof(t_loca));
+
+    memset(t_maxp, 0, sizeof(t_maxp));
+    w32(t_maxp + 0, 0x00010000u); w16(t_maxp + 4, num_glyphs);
+
+    memset(t_name, 0, sizeof(t_name));
+    w16(t_name + 2, 1u); w16(t_name + 4, 18u); w16(t_name + 6, 3u); w16(t_name + 8, 1u);
+    w16(t_name + 10, 0x0409u); w16(t_name + 12, 1u); w16(t_name + 14, 16u);
+    w16(t_name + 18, 'A'); w16(t_name + 20, 'r'); w16(t_name + 22, 'a'); w16(t_name + 24, 'b');
+    w16(t_name + 26, 'J'); w16(t_name + 28, 'o'); w16(t_name + 30, 'i'); w16(t_name + 32, 'n');
+
+    memset(t_post, 0, sizeof(t_post));
+    w32(t_post + 0, 0x00030000u); w16(t_post + 8, (uint16_t)(int16_t)-100); w16(t_post + 10, 60u);
+
+    tbls[0] = t_gsub; lens[0] = sizeof(t_gsub);
+    tbls[1] = t_os2;  lens[1] = sizeof(t_os2);
+    tbls[2] = t_cmap; lens[2] = sizeof(t_cmap);
+    tbls[3] = t_glyf; lens[3] = sizeof(t_glyf);
+    tbls[4] = t_head; lens[4] = sizeof(t_head);
+    tbls[5] = t_hhea; lens[5] = sizeof(t_hhea);
+    tbls[6] = t_hmtx; lens[6] = sizeof(t_hmtx);
+    tbls[7] = t_loca; lens[7] = sizeof(t_loca);
+    tbls[8] = t_maxp; lens[8] = sizeof(t_maxp);
+    tbls[9] = t_name; lens[9] = 34u;
+    tbls[10] = t_post; lens[10] = sizeof(t_post);
+
+    total = 12u + 11u * 16u;
+    for (i = 0u; i < 11u; ++i) total += (lens[i] + 3u) & ~3u;
+    buf = (uint8_t *)calloc(total, 1u);
+    w32(buf + 0, 0x00010000u); w16(buf + 4, 11u); w16(buf + 6, 128u); w16(buf + 8, 3u); w16(buf + 10, 48u);
+    pos = 12u + 11u * 16u;
+    for (i = 0u; i < 11u; ++i) {
+        uint8_t *rec = buf + 12u + i * 16u;
+        memcpy(rec, tags[i], 4u);
+        w32(rec + 4, sfnt_checksum(tbls[i], lens[i]));
+        w32(rec + 8, (uint32_t)pos);
+        w32(rec + 12, (uint32_t)lens[i]);
+        memcpy(buf + pos, tbls[i], lens[i]);
+        pos += (lens[i] + 3u) & ~3u;
+    }
+    *out_size = total;
+    return buf;
+}
+
+static uint32_t collect_layout_glyphs(const LnvTextLayout *ly, uint32_t *out, uint32_t cap)
+{
+    uint32_t rc = lnv_text_layout_run_count(ly);
+    uint32_t n = 0u, ri, gi;
+    for (ri = 0u; ri < rc; ++ri) {
+        LnvGlyphRun gr;
+        if (!lnv_text_layout_run(ly, ri, &gr)) continue;
+        for (gi = 0u; gi < gr.glyph_count && n < cap; ++gi) {
+            out[n++] = gr.glyphs[gi];
+        }
+    }
+    return n;
+}
+
+static void test_layout_style_boundary_context(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    LnvFontCollectionDesc fcd;
+    LnvFontSource src;
+    LnvTextStyle styles[2];
+    LnvTextStyleRun runs[2];
+    LnvTextLayoutDesc ld;
+    LnvTextLayout *ly_single = NULL, *ly_split = NULL, *ly_short = NULL;
+    uint32_t g_single[16], g_split[16], g_short[16];
+    uint32_t n_single, n_split, n_short, i;
+    size_t sz = 0u;
+    uint8_t *ttf = build_arabic_joining_ttf(&sz);
+    /* Four Arabic Beh letters: "بببب" (8 UTF-8 bytes) */
+    const char *word4 = "\xD8\xA8\xD8\xA8\xD8\xA8\xD8\xA8";
+    const char *word2 = "\xD8\xA8\xD8\xA8";
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+
+    memset(styles, 0, sizeof(styles));
+    styles[0].font.family = "ArabJoin";
+    styles[0].size = 20.0f;
+    styles[0].color = lnv_color8(255u, 255u, 255u, 255u);
+    styles[1] = styles[0];
+    styles[1].color = lnv_color8(255u, 80u, 80u, 255u); /* color-only change */
+
+    /* Prime shaping cache with standalone "بب" first (must produce [fina=4, init=2], NOT poison split "بب|بب"). */
+    memset(&ld, 0, sizeof(ld));
+    ld.size = (uint32_t)sizeof(ld);
+    ld.fonts = col;
+    ld.text = word2;
+    ld.text_len = 4u;
+    ld.styles = &styles[0];
+    ld.style_count = 1u;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly_short) == LNV_OK);
+    n_short = collect_layout_glyphs(ly_short, g_short, 16u);
+    LNV_REQUIRE(n_short == 2u);
+    LNV_CHECK_EQ_INT(g_short[0], 4u); /* fina (visual left in RTL) */
+    LNV_CHECK_EQ_INT(g_short[1], 2u); /* init (visual right in RTL) */
+    lnv_text_layout_destroy(ly_short);
+
+    /* Single-style 4-letter word: RTL visual order must be [fina=4, medi=3, medi=3, init=2]. */
+    ld.text = word4;
+    ld.text_len = 8u;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly_single) == LNV_OK);
+    n_single = collect_layout_glyphs(ly_single, g_single, 16u);
+    LNV_REQUIRE(n_single == 4u);
+    LNV_CHECK_EQ_INT(g_single[0], 4u);
+    LNV_CHECK_EQ_INT(g_single[1], 3u);
+    LNV_CHECK_EQ_INT(g_single[2], 3u);
+    LNV_CHECK_EQ_INT(g_single[3], 2u);
+
+    /* Mid-word color split [0,4) style 0 + [4,8) style 1 must yield IDENTICAL glyph IDs (KI-041)! */
+    runs[0].start = 0u; runs[0].end = 4u; runs[0].style = 0u;
+    runs[1].start = 4u; runs[1].end = 8u; runs[1].style = 1u;
+    ld.styles = styles;
+    ld.style_count = 2u;
+    ld.runs = runs;
+    ld.run_count = 2u;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly_split) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_text_layout_run_count(ly_split), 2u);
+    n_split = collect_layout_glyphs(ly_split, g_split, 16u);
+    LNV_REQUIRE(n_split == n_single);
+    for (i = 0u; i < n_single; ++i) {
+        LNV_CHECK_EQ_INT(g_split[i], g_single[i]);
+    }
+    lnv_text_layout_destroy(ly_split);
+    lnv_text_layout_destroy(ly_single);
+
+    /* Standalone "بب" after split layout must still return [fina=4, init=2] (cache key includes context). */
+    ld.text = word2;
+    ld.text_len = 4u;
+    ld.styles = &styles[0];
+    ld.style_count = 1u;
+    ld.runs = NULL;
+    ld.run_count = 0u;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly_short) == LNV_OK);
+    n_short = collect_layout_glyphs(ly_short, g_short, 16u);
+    LNV_REQUIRE(n_short == 2u);
+    LNV_CHECK_EQ_INT(g_short[0], 4u);
+    LNV_CHECK_EQ_INT(g_short[1], 2u);
+    lnv_text_layout_destroy(ly_short);
+
+#if defined(_WIN32)
+    /* Also verify on a real system Arabic font ("محمد" split mid-word with a color change). */
+    {
+        const char *ar = "\xD9\x85\xD8\xAD\xD9\x85\xD8\xAF"; /* محمد (8 bytes) */
+        LnvTextStyle s_sys[2];
+        LnvTextStyleRun r_sys[2];
+        memset(s_sys, 0, sizeof(s_sys));
+        s_sys[0].font.family = "sans-serif";
+        s_sys[0].size = 24.0f;
+        s_sys[0].lang = "ar";
+        s_sys[0].color = lnv_color8(255u, 255u, 255u, 255u);
+        s_sys[1] = s_sys[0];
+        s_sys[1].color = lnv_color8(80u, 200u, 255u, 255u);
+
+        memset(&ld, 0, sizeof(ld));
+        ld.size = (uint32_t)sizeof(ld);
+        ld.fonts = NULL;
+        ld.text = ar;
+        ld.text_len = 8u;
+        ld.styles = &s_sys[0];
+        ld.style_count = 1u;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly_single) == LNV_OK);
+        n_single = collect_layout_glyphs(ly_single, g_single, 16u);
+
+        r_sys[0].start = 0u; r_sys[0].end = 4u; r_sys[0].style = 0u;
+        r_sys[1].start = 4u; r_sys[1].end = 8u; r_sys[1].style = 1u;
+        ld.styles = s_sys;
+        ld.style_count = 2u;
+        ld.runs = r_sys;
+        ld.run_count = 2u;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly_split) == LNV_OK);
+        n_split = collect_layout_glyphs(ly_split, g_split, 16u);
+
+        LNV_CHECK_EQ_INT(n_split, n_single);
+        for (i = 0u; i < n_single && i < n_split; ++i) {
+            LNV_CHECK_EQ_INT(g_split[i], g_single[i]);
+        }
+        lnv_text_layout_destroy(ly_split);
+        lnv_text_layout_destroy(ly_single);
+    }
+#endif
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -2213,5 +2526,6 @@ LNV_TEST_SUITE(text_core) = {
     {"text.layout_concurrent_tsan", test_layout_concurrent_tsan},
     {"text.caret_hit_test_selection_move", test_caret_hit_test_selection_move},
     {"text.raster_and_outlines", test_raster_and_outlines},
+    {"text.layout_style_boundary_context", test_layout_style_boundary_context},
 };
 LNV_TEST_SUITE_COUNT(text_core);
