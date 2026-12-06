@@ -4,6 +4,23 @@
 
 ---
 
+## 2026-12-06 · Claude · 路线调整：Studio 独立、Opus 优先；Neon 持续工作（分支 `claude/roadmap-opus-first`）
+
+状态：`implemented`（只改文档，没有代码改动；等 PR 的 CI）。
+
+### 做了什么
+- `ROADMAP.md`：Phase 3 改为 Opus 路线（Audio、Media 的音频部分、Opus 所需控件、Layout v1 冻结、`layoutc`、热重载），Phase 4 完成 Opus 迁移；Studio 列为独立项目，Layout v1 冻结之后开工。Phase 3、4 的 DoD 相应改写。
+- `docs/validation/01-reference-apps.md`、`docs/architecture/01-product-positioning.md`：Opus 改为 Phase 3 开始、Phase 4 完成；Studio 不再是 1.0 的条件。
+- `AGENTS.md` §3 第 7 条：持续工作规则（提交 PR 后不等审查、叠加分支、最多 3 个待审 PR、何时停下来问、汇报格式）。
+- `TASKS.md`：Phase 2 的"任务队列（Neon）"；T2-RFC-04 改为 Neon 起草、Claude 审定。
+- `DECISIONS.md`：两条 2026-12-06 记录。
+
+### 下一步
+- Neon：按 `TASKS.md` 的任务队列做，从 T2-TEXT-01 PR 2 开始。
+- Claude：写 RFC-03（UI 核心与 App 增补），它挡着 T2-META-01、T2-UI-01；按批审查 Neon 的 PR；Phase 2 之后写 Audio、Media 的 RFC。
+
+---
+
 ## 2026-12-06 · Neon · T2-TEXT-01 PR 1：Text 模块地基、字体集合/匹配/回退与 UAX #29 边界（分支 `neon/T2-TEXT-01-core`）
 
 状态：`in progress`（T2-TEXT-01 按 4 个 PR 推进，本 PR 为 PR 1/4：引擎、`LnvFontCollection`、字体发现/匹配/回退缓存、`LnvFontFace` 度量与 UAX #29 边界。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan` 通过 `text.core` 5/5、`cpp.headers`、`deps.text`、`check_repo.py` 与 `LNV_BUILD_SHARED=ON`；Linux fontconfig、Linux TSan/ASan、macOS 与 Android 交叉编译待 CI 验证；macOS Core Text 与 Android `AFontMatcher` 留待各自平台文本任务）。

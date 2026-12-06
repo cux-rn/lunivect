@@ -55,14 +55,23 @@
 
 ## Phase 2（Render2D、Text、UI 核心、Metal、Gallery v1；Neon 主要开发）
 
-> 规格与执行顺序见 `docs/tasks/phase2-taskbook.md`。RFC 由 Claude 写；其余默认由 Neon 领取。
+> 规格与执行顺序见 `docs/tasks/phase2-taskbook.md`。RFC 由 Claude 写（T2-RFC-04 例外：Neon 起草、Claude 审定，DECISIONS.md 2026-12-06）；其余默认由 Neon 领取。
+
+**任务队列（Neon，按顺序；规则见 AGENTS.md §3 第 7 条）**：
+1. T2-TEXT-01 的 PR 2–4（段落排版 → 光标与选择 → 光栅化与轮廓，含 `fuzz_font`；PR #53 审查里标着"放到下一个 PR"的 `HB_NO_BITMAP` 问题在 PR 2 处理）；
+2. T2-R2D-02（裁剪、图层、路径与离屏、自定义着色器）：不依赖 Text，可以和 1 交替做；
+3. T2-RFC-04（Animation 公共 API）：Neon 按 RFC 模板和 Animation 设计文档起草，Claude 审定后才能实现；
+4. T2-R2D-03（字形绘制，需要 T2-TEXT-01）；
+5. T2-POC-T2（彩色 Emoji，需要 T2-TEXT-01）；
+6. T2-ANIM-01（需要 RFC-04 被接受）；
+7. T2-META-01、T2-UI-01 及之后：等 Claude 的 RFC-03。
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
 | T2-RFC-01 | Render2D 公共 API；GPU 的 Phase 2 增补（RFC，Claude） | — | done（GPU 部分 RFC-0005，PR #31；Render2D 部分 RFC-0007，2026-12-05） |
 | T2-RFC-02 | Text 公共 API（RFC，Claude） | POC-T1 | done（RFC-0008，2026-12-05） |
 | T2-RFC-03 | UI 核心 API；App 增补（RFC，Claude） | RFC-01 | not started |
-| T2-RFC-04 | Animation 公共 API（RFC，Claude） | — | not started |
+| T2-RFC-04 | Animation 公共 API（RFC；Neon 起草，Claude 审定） | — | not started |
 | T2-GPU-01 | RHI 增补：纹理数组、时间戳查询、Vulkan 设备重建 | RFC-01 | done（PR #29、#34、#35，CI） |
 | T2-MTL-01 | Metal 后端（含 ADR-0012） | RFC-01 | done（PR #38、#40、#41、#42，CI：macOS `macos-clang-debug` 在 `Apple Paravirtual device` 开 `MTL_DEBUG_LAYER=1` 通过；未在真机 Apple Silicon、Intel Mac、iOS 上测试；GPU 计时按 KI-038 不在 T2-MTL-01 实现） |
 | T2-R2D-01 | Render2D：图元、批处理与图集 | RFC-01, GPU-01 | done（PR #49、#50、#52，CI：WARP/lavapipe/Metal 三后端 1.0/1.25/1.5/2.0 多 DPI Golden 一致；含 §11 第一行场景基准报告；未在 Android 实机上运行 Render2D） |
