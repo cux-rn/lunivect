@@ -25,6 +25,11 @@
 #if defined(LNV_UNITY_APP)
 #  include "../../src/app/app.c"
 #endif
+#if defined(LNV_UNITY_TEXT)
+#  include "../../src/text/text_engine.c"
+#  include "../../src/text/font_match.c"
+#  include "../../src/text/boundaries.c"
+#endif
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"
 #endif

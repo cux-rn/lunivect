@@ -4,6 +4,29 @@
 
 ---
 
+## 2026-12-06 · Neon · T2-TEXT-01 PR 1：Text 模块地基、字体集合/匹配/回退与 UAX #29 边界（分支 `neon/T2-TEXT-01-core`）
+
+状态：`in progress`（T2-TEXT-01 按 4 个 PR 推进，本 PR 为 PR 1/4：引擎、`LnvFontCollection`、字体发现/匹配/回退缓存、`LnvFontFace` 度量与 UAX #29 边界。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan` 通过 `text.core` 5/5、`cpp.headers`、`deps.text`、`check_repo.py` 与 `LNV_BUILD_SHARED=ON`；Linux fontconfig、Linux TSan/ASan、macOS 与 Android 交叉编译待 CI 验证；macOS Core Text 与 Android `AFontMatcher` 留待各自平台文本任务）。
+
+### 做了什么
+- **响应 PR #52 审查后续项**：在 `HANDOFF.md`（PR #52 节）与 `docs/status/feature-matrix.md` 的 Render2D 行补全了与 `02-renderer2d.md §11` 研发目标的对比（批次 10 达 `≤ 30` 目标；CPU 合计 P50 `1.006 ms` 略超 `≤ 1.0 ms` 目标 `+0.6%`，且系 `i7-14650HX` 上用 A8 四边形代替真实字形的结果，R2 级设备与真实文字只会更慢，优化留到 `T2-BENCH-02`）。
+- **HarfBuzz 精简配置与 `/O1`/`-Os` 实测（ADR-0005 决策 6）**：
+  - 在 `third_party/CMakeLists.txt` 为 `lnv_harfbuzz` 配置自定义 `HB_NO_*` 精简宏集（保留 `VAR`/`MT`/`METRICS`/`LEGACY`/`DRAW`/`COLOR`/`PAINT` 与 `GDEF` LigCaretList，仅非 Apple 定义 `HB_NO_AAT`），并将 4 个静态文本库加入 `LunivectTargets` 导出集；
+  - 实测 60 000 次多脚本（Latin/Arabic/Devanagari/CJK，7 轮中位数，校验和一致）整形：MSVC `/O2` `287.19–298.70 ms`（可执行 856.0 KiB）vs `/O1` `333.87–342.65 ms`（728.5 KiB，-127.5 KiB，**慢 15.9%–19.3%**）；Clang `-O2` `240.29 ms`（822.5 KiB）vs `-Os` `359.39 ms`（747.0 KiB，-75.5 KiB，**慢 49.6%**）。两者均超过 ADR-0005 决策 6 的 `≤ 10%` 门槛，因此不启用 `/O1`/`-Os`，保留标准 Release 优化。
+- **新模块 `Lunivect::Text`（`include/lunivect/text.h`、`src/text/`）**：
+  - `include/lunivect/text.h`：纯 C17/C++17 公共头，仅依赖 `lunivect/core.h`，只声明 PR 1 已实现的类型与函数（零空壳），已同步更新 `docs/api/reference/text.md`、`CMakeLists.txt`（含 `LNV_BUILD_SHARED`）、`include/lunivect.h`、`tests/cpp/all_unity.cpp`；
+  - **引擎与不可变引用计数集合**（`src/text/text_engine.c`）：`lnv_text_engine_create/destroy`、`lnv_font_collection_create/retain/release`；加载应用字体（路径或只读内存）时在属主线程做 FreeType 合法性校验，之后工作线程仅接触不可变 `hb_face_t`/`hb_font_t`（`hb-ot`）与纯 C SFNT 表解析，不跨线程共享 FreeType；按引擎分配稳定 `face_id`；`lnv_font_face_metrics` 按 RFC-0008 §4 处理 `hhea` 与 `OS/2 USE_TYPO_METRICS`；
+  - **字体匹配、可变字体与回退缓存**（`src/text/font_match.c`）：CSS 字体族列表解析、CSS Fonts Level 4 评分、可变字体实例化（`wght`/`wdth`/`slnt`/`ital`/`opsz` + 显式轴）、合体粗体/斜体标记、逐字素簇覆盖检查（含 VS15/VS16 与 ZWJ 整体处理）与锁保护 LRU 回退缓存（ADR-0005 决策 11）；
+  - **平台后端**：Windows DirectWrite（`src/text/platform_win.cpp`：`IDWriteFactory2` 系统集合与 `IDWriteFontFallback::MapCharacters` 按 BCP-47 汉字分流 + `IDWriteTextAnalyzer::AnalyzeLineBreakpoints` SA 泰语词级断点，ADR-0005 决策 7）、Linux fontconfig（`src/text/platform_linux.c`：独立 `FcConfig` 实例避免全局泄漏、`zh-Hans`/`zh-Hant` 规范化；CI 已补充 `libfontconfig-dev fonts-dejavu-core`）、macOS/Android 占位（`src/text/platform_stub.c`，应用字体仍完整可用）；
+  - **纯文本 UAX #29 边界**（`src/text/boundaries.c`）：`lnv_text_next/prev_grapheme` 与 `lnv_text_next/prev_word`，底层统一走 `libunibreak`，对非合法 UTF-8 字节也保证单调推进。
+- **单元测试（`tests/text/test_text.c`）**：程序化构造最小合法 TrueType 字体（常规/粗体 + `hhea` vs `OS/2 USE_TYPO_METRICS` 对比），覆盖参数与破坏数据校验、字体匹配与度量、4 线程并发匹配与引用计数释放安全、Windows DirectWrite 汉字分流（`zh-Hans` `Microsoft YaHei UI` vs `ja` `Yu Gothic UI`）与泰语 SA 断行（5 处内部词断点）、UAX #29 字素簇与词边界。
+
+### 下一步
+- 等 PR 1 CI 全绿与 Claude 审查合并；
+- 合并后依次推进 `T2-TEXT-01` PR 2（段落排版流水线 ①–⑧ + Linux TSan 并发排版测试 + Unicode 官方 GraphemeBreakTest/LineBreakTest）、PR 3（命中/光标/选区/移动）与 PR 4（`core/path.h`、FreeType 灰度光栅化与字形轮廓、`fuzz_font` + 排版 fuzz、关闭 `T2-TEXT-01`）。
+
+---
+
 ## 2026-12-05 · Claude · RFC-0009：GPU 帧查询（KI-040 的前提）
 
 状态：implemented（`gpu.frames.frame_queries` 在本机 `win-msvc-debug` 通过，`gpu.frames.*` 与 `gpu.validate` 共 21 项通过；其余平台等 PR 的 CI）。
@@ -39,6 +62,7 @@
 - **§11 第一行场景基准与报告（`benchmarks/render2d/bench_render2d.c`、`tools/bench/bench.py`）**：
   - 实现 `bench-render2d`（2560×1440 离屏目标，10 剪刀区 × 50 卡片 = 10 000 混合 UI 图元 + 2 000 A8 图集四边形代替字形，共 17 000 实例、10 批次；CTest 仅做 5 帧冒烟，不设阈值）；接入 `tools/bench/bench.py --suites render2d`（`B-R2D-UI`）并在 `test_bench.py` 增加自测；
   - 在干净提交 `2c78c2d076f5` 的 `win-msvc-release` 上生成 Schema 校验通过的报告 `reports/2026-12-05-render2d-nvidia-geforce-rtx-4070-laptop-gpu-2c78c2d076f5.{json,md}` + 原始 CSV：`cpu_record_ms` P50 = `0.697 ms`、`cpu_batch_submit_ms` P50 = `0.304 ms`、`cpu_total_ms` P50 = `1.006 ms`（95% CI `1.001–1.013 ms`，min `0.920 ms`）、10 批次、17 000 实例、300 帧稳态堆分配 `0` 次。
+  - **与 `02-renderer2d.md §11` 研发目标对比**：批次 10 达到 `≤ 30` 目标；CPU 合计 P50 `1.006 ms` 略超 `≤ 1.0 ms` 目标（`+0.6%`）；这是 `i7-14650HX` 上、用 A8 四边形代替真实字形的结果，R2 级设备和真实文字只会更慢；优化留到 `T2-BENCH-02`。
 - **文档收尾**：更新 `TASKS.md`（`T2-R2D-01` → `done`）、`KNOWN_ISSUES.md`（关闭 KI-040）、`docs/status/feature-matrix.md` 与 `HANDOFF.md`。
 
 ### 下一步

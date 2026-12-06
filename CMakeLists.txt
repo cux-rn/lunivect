@@ -83,13 +83,17 @@ endif()
 if(LNV_ENABLE_APP)
     add_subdirectory(src/app)
 endif()
+if(LNV_ENABLE_TEXT)
+    add_subdirectory(src/text)
+endif()
 
 # ---- One shared library with every enabled module (LNV_BUILD_SHARED) --------------------
 # Built from the same sources as the module libraries, with LNV_API exporting the public API and
 # everything else hidden. A single library needs only the one export macro LNV_API (TD-006).
 if(LNV_BUILD_SHARED)
     add_library(lunivect SHARED ${LNV_CORE_SOURCES} ${LNV_GPU_SOURCES} ${LNV_RENDER2D_SOURCES}
-                                ${LNV_PLATFORM_SOURCES} ${LNV_IMAGE_SOURCES} ${LNV_APP_SOURCES})
+                                ${LNV_PLATFORM_SOURCES} ${LNV_IMAGE_SOURCES} ${LNV_APP_SOURCES}
+                                ${LNV_TEXT_SOURCES})
     add_library(Lunivect::Lunivect ALIAS lunivect)
     set_target_properties(lunivect PROPERTIES EXPORT_NAME Lunivect OUTPUT_NAME lunivect)
     target_compile_definitions(lunivect PUBLIC LNV_SHARED PRIVATE LNV_BUILDING_LIBRARY)
@@ -113,6 +117,9 @@ if(LNV_BUILD_SHARED)
     endif()
     if(LNV_ENABLE_APP)
         lnv_app_setup(lunivect)
+    endif()
+    if(LNV_ENABLE_TEXT)
+        lnv_text_setup(lunivect)
     endif()
     lnv_apply_defaults(lunivect)
     install(TARGETS lunivect EXPORT LunivectTargets

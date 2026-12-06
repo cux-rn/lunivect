@@ -24,5 +24,8 @@
 #if defined(LNV_HAS_APP)
 #  include "lunivect/app.h"
 #endif
+#if defined(LNV_HAS_TEXT)
+#  include "lunivect/text.h"
+#endif
 
 #endif /* LUNIVECT_H */
