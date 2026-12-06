@@ -27,21 +27,23 @@ cbuffer FrameParams : register(b0)
 
 cbuffer ClipTable : register(b1)
 {
-    // 256 entries * 4 float4s = 16 KiB (index 0 unused; valid clip_index in 1..255).
+    // 256 entries * 5 float4s = 20 KiB (index 0 unused; valid clip_index in 1..255).
     // [base+0]: inv_xform (m00, m10, m01, m11) mapping phys px -> clip local space
     // [base+1]: (inv_tx, inv_ty, hx, hy)
     // [base+2]: radii (tl, tr, br, bl)
-    // [base+3]: (aa_px_x, aa_px_y, axis_aligned_sharp, 0)
-    float4 clip_data[1024];
+    // [base+3]: (aa_px_x, aa_px_y, axis_aligned_sharp, clip_flags: bit0=SDF, bit1=R8 mask)
+    // [base+4]: mask_rect (origin_x, origin_y, inv_tex_w, inv_tex_h) in current pass phys px
+    float4 clip_data[1280];
 };
 
-// Bind group 1: gradient ramp, 4 atlas texture arrays (2 A8 + 2 RGBA8), 1 extra texture, 2 samplers.
+// Bind group 1: gradient ramp, 4 atlas texture arrays (2 A8 + 2 RGBA8), 1 extra texture, 1 R8 clip mask, 2 samplers.
 Texture2D ramp_tex : register(t0);
 Texture2DArray atlas_a8_0 : register(t1);
 Texture2DArray atlas_a8_1 : register(t2);
 Texture2DArray atlas_rgba_0 : register(t3);
 Texture2DArray atlas_rgba_1 : register(t4);
 Texture2D extra_tex : register(t5);
+Texture2D mask_tex : register(t6);
 
 SamplerState smp_linear : register(s0);
 SamplerState smp_nearest : register(s1);
@@ -255,29 +257,44 @@ float rrect_shadow_blur(float2 p, float2 hs, float4 radii, float sigma)
     return saturate(sum);
 }
 
-// Analytical 1-level SDF clip evaluation (clip_index in 1..255).
+// Analytical 1-level SDF clip and/or R8 clip mask evaluation (clip_index in 1..255).
 float eval_analytical_clip(float2 phys_pos, int clip_index)
 {
-    int base = clip_index * 4;
+    int base = clip_index * 5;
     float4 inv_m = clip_data[base + 0];
     float4 inv_ts = clip_data[base + 1];
     float4 radii = clip_data[base + 2];
     float4 meta = clip_data[base + 3];
+    float4 mrect = clip_data[base + 4];
+    int flags = (int)(meta.w + 0.5);
+    float cov = 1.0;
 
-    float2 cp = float2(inv_m.x * phys_pos.x + inv_m.z * phys_pos.y + inv_ts.x,
-                       inv_m.y * phys_pos.x + inv_m.w * phys_pos.y + inv_ts.y);
-    float2 hs = inv_ts.zw;
-    if (meta.z > 0.5)
+    if ((flags & 1) != 0)
     {
-        return box_aa_cov(cp, hs, meta.xy);
+        float2 cp = float2(inv_m.x * phys_pos.x + inv_m.z * phys_pos.y + inv_ts.x,
+                           inv_m.y * phys_pos.x + inv_m.w * phys_pos.y + inv_ts.y);
+        float2 hs = inv_ts.zw;
+        if (meta.z > 0.5)
+        {
+            cov *= box_aa_cov(cp, hs, meta.xy);
+        }
+        else
+        {
+            float2 g;
+            float d = sd_rrect_with_grad(cp, hs, radii, g);
+            // Physical pixel step in clip local space is columns of inv_m.
+            float2 Jx = inv_m.xy;
+            float2 Jy = inv_m.zw;
+            float fw = local_px_width(g, Jx, Jy);
+            cov *= saturate(0.5 - d / fw);
+        }
     }
-    float2 g;
-    float d = sd_rrect_with_grad(cp, hs, radii, g);
-    // Physical pixel step in clip local space is columns of inv_m.
-    float2 Jx = inv_m.xy;
-    float2 Jy = inv_m.zw;
-    float fw = local_px_width(g, Jx, Jy);
-    return saturate(0.5 - d / fw);
+    if ((flags & 2) != 0)
+    {
+        float2 muv = (phys_pos - mrect.xy) * mrect.zw;
+        cov *= mask_tex.SampleLevel(smp_nearest, muv, 0.0).r;
+    }
+    return cov;
 }
 
 float4 eval_paint(float2 p, float4 paint0, float ramp_v, float opacity, int mode_spread)
@@ -604,6 +621,58 @@ float4 ps_main(VSOut i) : SV_Target
     {
         // draw_texture whose source is already in linear target space: skip sRGB->linear decode.
         return out_premul;
+    }
+    return encode_target_color(out_premul);
+}
+
+// --- Path triangle shader (ear-clipped paths + 1-px AA fringe + R8 clip masks) ------------------
+
+struct PathVSIn
+{
+    float4 pos    : TEXCOORD0; // (phys_x, phys_y, dip_x, dip_y)
+    float4 paint0 : TEXCOORD1; // solid rgba premul | linear/radial/conic gradient params in DIP
+    float4 paint1 : TEXCOORD2; // (ramp_v, opacity, aa_coverage, clip_index)
+    float4 meta   : TEXCOORD3; // (paint_mode_spread, 0, 0, 0)
+};
+
+struct PathVSOut
+{
+    float4 pos       : SV_Position;
+    float2 phys_pos  : TEXCOORD0;
+    float2 dip_pos   : TEXCOORD1;
+    nointerpolation float4 paint0 : TEXCOORD2;
+    float4 paint1    : TEXCOORD3; // paint1.z (aa_coverage) linearly interpolated across AA fringe
+    nointerpolation float4 meta   : TEXCOORD4;
+};
+
+PathVSOut vs_path(PathVSIn i)
+{
+    PathVSOut o;
+    float2 ndc = float2(i.pos.x * viewport_inv.x - 1.0,
+                        i.pos.y * viewport_inv.y + 1.0);
+    o.pos = float4(ndc, 0.0, 1.0);
+    o.phys_pos = i.pos.xy;
+    o.dip_pos = i.pos.zw;
+    o.paint0 = i.paint0;
+    o.paint1 = i.paint1;
+    o.meta = i.meta;
+    return o;
+}
+
+float4 ps_path(PathVSOut i) : SV_Target
+{
+    int mode_spread = (int)(i.meta.x + 0.5);
+    int clip_idx = (int)(i.paint1.w + 0.5);
+    float4 color = eval_paint(i.dip_pos, i.paint0, i.paint1.x, i.paint1.y, mode_spread);
+    float cov = saturate(i.paint1.z);
+    if (clip_idx > 0)
+    {
+        cov *= eval_analytical_clip(i.phys_pos, clip_idx);
+    }
+    float4 out_premul = color * cov;
+    if (out_premul.a <= 0.0 && out_premul.r <= 0.0 && out_premul.g <= 0.0 && out_premul.b <= 0.0)
+    {
+        discard;
     }
     return encode_target_color(out_premul);
 }

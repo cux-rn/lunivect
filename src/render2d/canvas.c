@@ -271,9 +271,111 @@ static void r2d_emit_item_tex(LnvCanvas *c, const LnvR2dInstance_ *inst, uint64_
     item.clip_chunk = c->clip_chunk;
     item.pass_idx = c->current_pass;
     item.extra_tex_id = extra_tex_id;
+    item.mask_tex_id = c->has_mask_clip ? c->mask_tex_id : 0u;
+    if (c->has_mask_clip) c->mask_used = true;
     res = lnv_r2d_push_item_(c->r2d, &item);
     if (res != LNV_OK) {
         lnv_r2d_canvas_fail_(c, res, "render2d: out of memory recording display list");
+    }
+}
+
+static bool r2d_validate_path_arg(LnvCanvas *c, const LnvPathData *path, const char *fn)
+{
+    LnvResult vr;
+    if (path == NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: path is NULL", fn);
+        return false;
+    }
+    if (path->point_count > LNV_CANVAS_MAX_PATH_POINTS || path->verb_count > LNV_CANVAS_MAX_PATH_POINTS * 2u) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_LIMIT_EXCEEDED, "%s: path exceeds %u points", fn,
+                             (unsigned)LNV_CANVAS_MAX_PATH_POINTS);
+        return false;
+    }
+    vr = lnv_path_validate(path);
+    if (vr != LNV_OK) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: invalid path data", fn);
+        return false;
+    }
+    return true;
+}
+
+static void r2d_emit_path_mesh(LnvCanvas *c, const LnvR2dTessMesh_ *mesh, const LnvPaint *paint,
+                               uint32_t target_pass, const uint32_t scissor[4], uint32_t clip_chunk,
+                               uint32_t clip_index, uint64_t mask_tex_id, LnvCanvasBlend blend, float opacity)
+{
+    LnvR2dInstance_ paint_inst;
+    LnvMat3 id = lnv_mat3_identity();
+    LnvR2dPathVertex_ *pverts;
+    uint32_t vcount, k, first_vtx = 0u;
+    float saved_opacity = c->opacity;
+    LnvR2dDrawItem_ item;
+    LnvResult res;
+
+    if (mesh->tri_count == 0u || opacity <= 0.0f) return;
+    if (mesh->tri_count > UINT32_MAX / 3u) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_LIMIT_EXCEEDED, "render2d: path triangle count overflow");
+        return;
+    }
+    vcount = mesh->tri_count * 3u;
+
+    memset(&paint_inst, 0, sizeof(paint_inst));
+    c->opacity = opacity;
+    if (!r2d_fill_paint(c, paint, &id, 0.0f, &paint_inst)) {
+        c->opacity = saved_opacity;
+        return;
+    }
+    c->opacity = saved_opacity;
+
+    pverts = (LnvR2dPathVertex_ *)lnv_arena_alloc(&c->r2d->frame_arena,
+                                                  (size_t)vcount * sizeof(LnvR2dPathVertex_),
+                                                  LNV_R2D_ALIGNOF(LnvR2dPathVertex_));
+    if (pverts == NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_OUT_OF_MEMORY, "render2d: out of memory allocating path vertices");
+        return;
+    }
+
+    for (k = 0u; k < vcount; ++k) {
+        const LnvR2dTessVert_ *tv = &mesh->verts[k];
+        LnvR2dPathVertex_ *pv = &pverts[k];
+        pv->pos[0] = tv->px;
+        pv->pos[1] = tv->py;
+        pv->pos[2] = tv->dx;
+        pv->pos[3] = tv->dy;
+        pv->paint0[0] = paint_inst.paint0[0];
+        pv->paint0[1] = paint_inst.paint0[1];
+        pv->paint0[2] = paint_inst.paint0[2];
+        pv->paint0[3] = paint_inst.paint0[3];
+        pv->paint1[0] = paint_inst.paint1[0];
+        pv->paint1[1] = paint_inst.paint1[1];
+        pv->paint1[2] = tv->cov;
+        pv->paint1[3] = (float)clip_index;
+        pv->meta[0] = paint_inst.meta[1];
+        pv->meta[1] = 0.0f;
+        pv->meta[2] = 0.0f;
+        pv->meta[3] = 0.0f;
+    }
+
+    res = lnv_r2d_push_path_verts_(c->r2d, pverts, vcount, &first_vtx);
+    if (res != LNV_OK) {
+        lnv_r2d_canvas_fail_(c, res, "render2d: out of memory storing path vertices");
+        return;
+    }
+
+    memset(&item, 0, sizeof(item));
+    item.blend = blend;
+    item.scissor[0] = scissor[0];
+    item.scissor[1] = scissor[1];
+    item.scissor[2] = scissor[2];
+    item.scissor[3] = scissor[3];
+    item.clip_chunk = clip_chunk;
+    item.pass_idx = target_pass;
+    item.mask_tex_id = mask_tex_id;
+    item.is_path = true;
+    item.path_vtx_first = first_vtx;
+    item.path_vtx_count = vcount;
+    res = lnv_r2d_push_item_(c->r2d, &item);
+    if (res != LNV_OK) {
+        lnv_r2d_canvas_fail_(c, res, "render2d: out of memory recording path draw item");
     }
 }
 
@@ -459,6 +561,7 @@ static bool r2d_build_analytical_clip_entry(const LnvCanvas *c, LnvRect rect, Ln
         out_ce->meta[0] = 1.0f;
         out_ce->meta[1] = 1.0f;
         out_ce->meta[2] = sharp_axis_aligned ? 1.0f : 0.0f;
+        out_ce->meta[3] = (float)LNV_R2D_CLIP_FLAG_SDF;
         *bx0 = px0; *by0 = py0; *bx1 = px1; *by1 = py1;
         return true;
     }
@@ -485,6 +588,7 @@ static bool r2d_build_analytical_clip_entry(const LnvCanvas *c, LnvRect rect, Ln
     out_ce->meta[0] = fabsf(mp.m[0]);
     out_ce->meta[1] = fabsf(mp.m[4]);
     out_ce->meta[2] = sharp_axis_aligned ? 1.0f : 0.0f;
+    out_ce->meta[3] = (float)LNV_R2D_CLIP_FLAG_SDF;
     r2d_phys_bounds(&mp, rect, bx0, by0, bx1, by1);
     return true;
 }
@@ -515,6 +619,11 @@ static bool r2d_open_child_pass(LnvCanvas *c, LnvR2dStackKind_ kind, bool has_bo
     e->u.layer.prev_clip_chunk = c->clip_chunk;
     e->u.layer.prev_clip_index = c->clip_index;
     e->u.layer.prev_has_analytical = c->has_analytical_clip;
+    e->u.layer.prev_has_mask = c->has_mask_clip;
+    e->u.layer.prev_mask_tex_id = c->mask_tex_id;
+    e->u.layer.prev_mask_pass = c->mask_pass;
+    e->u.layer.prev_mask_used = c->mask_used;
+    e->u.layer.prev_clip_entry = c->cur_clip_entry;
     e->u.layer.prev_opacity = c->opacity;
     e->u.layer.prev_blend = c->blend;
     e->u.layer.child_pass = UINT32_MAX;
@@ -535,7 +644,8 @@ static bool r2d_open_child_pass(LnvCanvas *c, LnvR2dStackKind_ kind, bool has_bo
     {
         uint32_t pw = lx1 - lx0;
         uint32_t ph = ly1 - ly0;
-        LnvResult res = lnv_r2d_pass_acquire_(c->r2d, c->target_format, c->layer_depth + 1u,
+        uint32_t next_color_depth = c->r2d->passes[c->current_pass].color_depth + 1u;
+        LnvResult res = lnv_r2d_pass_acquire_(c->r2d, c->target_format, next_color_depth, false,
                                               c->pass_origin_x + lx0, c->pass_origin_y + ly0, pw, ph, &child_pass);
         if (res != LNV_OK) {
             c->stack_depth--;
@@ -556,6 +666,11 @@ static bool r2d_open_child_pass(LnvCanvas *c, LnvR2dStackKind_ kind, bool has_bo
         c->clip_chunk = 0u;
         c->clip_index = 0u;
         c->has_analytical_clip = false;
+        c->has_mask_clip = false;
+        c->mask_tex_id = 0u;
+        c->mask_pass = UINT32_MAX;
+        c->mask_used = false;
+        memset(&c->cur_clip_entry, 0, sizeof(c->cur_clip_entry));
         c->opacity = child_opacity;
         c->blend = child_blend;
         c->layer_depth++;
@@ -604,6 +719,7 @@ static void r2d_push_analytical_clip(LnvCanvas *c, LnvRect rect, LnvCornerRadii 
         c->clip_chunk = chunk;
         c->clip_index = idx;
         c->has_analytical_clip = true;
+        c->cur_clip_entry = ce;
         return;
     }
 
@@ -615,12 +731,24 @@ static void r2d_push_analytical_clip(LnvCanvas *c, LnvRect rect, LnvCornerRadii 
         e->u.analytical.prev_clip_chunk = c->clip_chunk;
         e->u.analytical.prev_clip_index = c->clip_index;
         e->u.analytical.prev_has_analytical = c->has_analytical_clip;
+        e->u.analytical.prev_has_mask = c->has_mask_clip;
+        e->u.analytical.prev_mask_tex_id = c->mask_tex_id;
+        e->u.analytical.prev_mask_pass = c->mask_pass;
+        e->u.analytical.prev_mask_used = c->mask_used;
+        e->u.analytical.prev_clip_entry = c->cur_clip_entry;
+        e->u.analytical.own_mask_pass = UINT32_MAX;
 
         if (!r2d_build_analytical_clip_entry(c, rect, radii, sharp_axis_aligned, &ce, &bx0, &by0, &bx1, &by1)) {
             c->scissor_empty = true;
             c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
             c->has_analytical_clip = true;
             return;
+        }
+
+        /* Combine with an active R8 path clip mask in the same ClipTable entry (zero extra pass). */
+        if (c->has_mask_clip) {
+            memcpy(ce.mask_rect, c->cur_clip_entry.mask_rect, sizeof(ce.mask_rect));
+            ce.meta[3] = (float)(LNV_R2D_CLIP_FLAG_SDF | LNV_R2D_CLIP_FLAG_MASK);
         }
 
         res = lnv_r2d_push_clip_(c->r2d, &ce, &chunk, &idx);
@@ -635,6 +763,7 @@ static void r2d_push_analytical_clip(LnvCanvas *c, LnvRect rect, LnvCornerRadii 
         c->clip_chunk = chunk;
         c->clip_index = idx;
         c->has_analytical_clip = true;
+        c->cur_clip_entry = ce;
     }
 }
 
@@ -734,6 +863,148 @@ void lnv_canvas_push_snapping(LnvCanvas *c, bool enabled)
     c->snapping = enabled;
 }
 
+void lnv_canvas_push_clip_path(LnvCanvas *c, const LnvPathData *path, LnvFillRule rule)
+{
+    LnvR2dStackEntry_ *e;
+    LnvMat3 mp;
+    LnvR2dTessMesh_ mesh;
+    uint32_t lx0 = 0u, ly0 = 0u, lx1 = 0u, ly1 = 0u;
+    uint32_t pw, ph, mask_pass = UINT32_MAX;
+    uint32_t m_chunk = 0u, m_idx = 0u;
+    uint32_t new_chunk = 0u, new_idx = 0u;
+    uint32_t mask_scissor[4];
+    uint32_t owner_color_depth;
+    uint32_t k;
+    LnvPaint white;
+    LnvR2dClipEntry_ new_ce;
+    LnvResult res;
+
+    if (!r2d_usable(c)) return;
+    if (!r2d_validate_path_arg(c, path, "lnv_canvas_push_clip_path")) return;
+    if (rule != LNV_FILL_NONZERO && rule != LNV_FILL_EVEN_ODD) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_clip_path: invalid fill rule %u",
+                             (unsigned)rule);
+        return;
+    }
+    if (c->layer_depth >= LNV_CANVAS_MAX_LAYER_DEPTH) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_LIMIT_EXCEEDED, "lnv_canvas_push_clip_path: layer depth exceeded %u",
+                             (unsigned)LNV_CANVAS_MAX_LAYER_DEPTH);
+        return;
+    }
+
+    e = r2d_push_slot(c, LNV_R2D_STACK_CLIP_PATH, "lnv_canvas_push_clip_path");
+    if (e == NULL) return;
+    memcpy(e->u.analytical.prev_scissor, c->scissor, sizeof(c->scissor));
+    e->u.analytical.prev_scissor_empty = c->scissor_empty;
+    e->u.analytical.prev_clip_chunk = c->clip_chunk;
+    e->u.analytical.prev_clip_index = c->clip_index;
+    e->u.analytical.prev_has_analytical = c->has_analytical_clip;
+    e->u.analytical.prev_has_mask = c->has_mask_clip;
+    e->u.analytical.prev_mask_tex_id = c->mask_tex_id;
+    e->u.analytical.prev_mask_pass = c->mask_pass;
+    e->u.analytical.prev_mask_used = c->mask_used;
+    e->u.analytical.prev_clip_entry = c->cur_clip_entry;
+    e->u.analytical.own_mask_pass = UINT32_MAX;
+    c->layer_depth++;
+
+    if (c->scissor_empty || path->verb_count == 0u || path->point_count == 0u) {
+        c->scissor_empty = true;
+        c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
+        return;
+    }
+
+    mp = r2d_phys_transform(c);
+    res = lnv_r2d_path_tessellate_fill_(&c->r2d->frame_arena, path, rule, &mp, true, &mesh);
+    if (res != LNV_OK) {
+        lnv_r2d_canvas_fail_(c, res, "lnv_canvas_push_clip_path: path tessellation failed");
+        return;
+    }
+    if (mesh.tri_count == 0u ||
+        !r2d_intersect_box_with_scissor(c, mesh.min_px, mesh.min_py, mesh.max_px, mesh.max_py,
+                                        &lx0, &ly0, &lx1, &ly1)) {
+        c->scissor_empty = true;
+        c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
+        return;
+    }
+
+    pw = lx1 - lx0;
+    ph = ly1 - ly0;
+    owner_color_depth = c->r2d->passes[c->current_pass].color_depth;
+    res = lnv_r2d_pass_acquire_(c->r2d, LNV_GPU_FORMAT_R8_UNORM, owner_color_depth, true,
+                                c->pass_origin_x + lx0, c->pass_origin_y + ly0, pw, ph, &mask_pass);
+    if (res != LNV_OK) {
+        lnv_r2d_canvas_fail_(c, res, "lnv_canvas_push_clip_path: failed to acquire R8 clip mask texture");
+        return;
+    }
+
+    /* Shift tessellated vertices into the R8 mask pass's local physical pixel space. */
+    for (k = 0u; k < mesh.tri_count * 3u; ++k) {
+        mesh.verts[k].px -= (float)lx0;
+        mesh.verts[k].py -= (float)ly0;
+    }
+
+    /* If an outer SDF clip and/or outer R8 mask is active, intersect it while rasterizing the mask. */
+    if (c->has_analytical_clip || c->has_mask_clip) {
+        LnvR2dClipEntry_ mce = c->cur_clip_entry;
+        uint32_t flags = (uint32_t)(mce.meta[3] + 0.5f);
+        if ((flags & LNV_R2D_CLIP_FLAG_SDF) != 0u) {
+            mce.inv_trans_hs[0] += mce.inv_xform[0] * (float)lx0 + mce.inv_xform[2] * (float)ly0;
+            mce.inv_trans_hs[1] += mce.inv_xform[1] * (float)lx0 + mce.inv_xform[3] * (float)ly0;
+        }
+        if ((flags & LNV_R2D_CLIP_FLAG_MASK) != 0u) {
+            mce.mask_rect[0] -= (float)lx0;
+            mce.mask_rect[1] -= (float)ly0;
+        }
+        res = lnv_r2d_push_clip_(c->r2d, &mce, &m_chunk, &m_idx);
+        if (res != LNV_OK) {
+            lnv_r2d_pass_discard_empty_(c->r2d, mask_pass);
+            lnv_r2d_canvas_fail_(c, res, "lnv_canvas_push_clip_path: out of memory allocating mask clip entry");
+            return;
+        }
+    }
+
+    mask_scissor[0] = 0u;
+    mask_scissor[1] = 0u;
+    mask_scissor[2] = pw;
+    mask_scissor[3] = ph;
+    white = lnv_paint_solid(lnv_color8(255u, 255u, 255u, 255u));
+    r2d_emit_path_mesh(c, &mesh, &white, mask_pass, mask_scissor, m_chunk, m_idx,
+                       c->has_mask_clip ? c->mask_tex_id : 0u, LNV_CANVAS_BLEND_NORMAL, 1.0f);
+    if (c->error != LNV_OK) {
+        lnv_r2d_pass_discard_empty_(c->r2d, mask_pass);
+        return;
+    }
+
+    /* Install the new R8 mask as the active clip on the current pass (outer SDF is already baked in). */
+    memset(&new_ce, 0, sizeof(new_ce));
+    new_ce.meta[3] = (float)LNV_R2D_CLIP_FLAG_MASK;
+    new_ce.mask_rect[0] = (float)lx0;
+    new_ce.mask_rect[1] = (float)ly0;
+    new_ce.mask_rect[2] = 1.0f / (float)c->r2d->passes[mask_pass].tex_w;
+    new_ce.mask_rect[3] = 1.0f / (float)c->r2d->passes[mask_pass].tex_h;
+    res = lnv_r2d_push_clip_(c->r2d, &new_ce, &new_chunk, &new_idx);
+    if (res != LNV_OK) {
+        lnv_r2d_pass_discard_empty_(c->r2d, mask_pass);
+        lnv_r2d_canvas_fail_(c, res, "lnv_canvas_push_clip_path: out of memory allocating clip table entry");
+        return;
+    }
+
+    e->u.analytical.own_mask_pass = mask_pass;
+    c->scissor[0] = lx0;
+    c->scissor[1] = ly0;
+    c->scissor[2] = pw;
+    c->scissor[3] = ph;
+    c->scissor_empty = false;
+    c->clip_chunk = new_chunk;
+    c->clip_index = new_idx;
+    c->has_analytical_clip = false;
+    c->has_mask_clip = true;
+    c->mask_tex_id = c->r2d->passes[mask_pass].tex.id;
+    c->mask_pass = mask_pass;
+    c->mask_used = false;
+    c->cur_clip_entry = new_ce;
+}
+
 void lnv_canvas_push_layer(LnvCanvas *c, const LnvCanvasLayer *layer)
 {
     uint32_t lx0 = 0u, ly0 = 0u, lx1 = 0u, ly1 = 0u;
@@ -808,12 +1079,39 @@ void lnv_canvas_pop(LnvCanvas *c)
         c->scissor_empty = e->u.scissor.prev_scissor_empty;
         break;
     case LNV_R2D_STACK_CLIP_ANALYTICAL:
+    {
+        bool child_used = c->mask_used;
         memcpy(c->scissor, e->u.analytical.prev_scissor, sizeof(c->scissor));
         c->scissor_empty = e->u.analytical.prev_scissor_empty;
         c->clip_chunk = e->u.analytical.prev_clip_chunk;
         c->clip_index = e->u.analytical.prev_clip_index;
         c->has_analytical_clip = e->u.analytical.prev_has_analytical;
+        c->has_mask_clip = e->u.analytical.prev_has_mask;
+        c->mask_tex_id = e->u.analytical.prev_mask_tex_id;
+        c->mask_pass = e->u.analytical.prev_mask_pass;
+        c->mask_used = e->u.analytical.prev_mask_used || child_used;
+        c->cur_clip_entry = e->u.analytical.prev_clip_entry;
         break;
+    }
+    case LNV_R2D_STACK_CLIP_PATH:
+    {
+        bool child_used = c->mask_used;
+        if (!child_used && e->u.analytical.own_mask_pass != UINT32_MAX) {
+            lnv_r2d_pass_discard_empty_(c->r2d, e->u.analytical.own_mask_pass);
+        }
+        memcpy(c->scissor, e->u.analytical.prev_scissor, sizeof(c->scissor));
+        c->scissor_empty = e->u.analytical.prev_scissor_empty;
+        c->clip_chunk = e->u.analytical.prev_clip_chunk;
+        c->clip_index = e->u.analytical.prev_clip_index;
+        c->has_analytical_clip = e->u.analytical.prev_has_analytical;
+        c->has_mask_clip = e->u.analytical.prev_has_mask;
+        c->mask_tex_id = e->u.analytical.prev_mask_tex_id;
+        c->mask_pass = e->u.analytical.prev_mask_pass;
+        c->mask_used = e->u.analytical.prev_mask_used || (child_used && e->u.analytical.prev_has_mask);
+        c->cur_clip_entry = e->u.analytical.prev_clip_entry;
+        if (c->layer_depth > 0u) c->layer_depth--;
+        break;
+    }
     case LNV_R2D_STACK_LAYER:
     case LNV_R2D_STACK_CLIP_MASK:
     {
@@ -833,6 +1131,11 @@ void lnv_canvas_pop(LnvCanvas *c)
         c->clip_chunk = e->u.layer.prev_clip_chunk;
         c->clip_index = e->u.layer.prev_clip_index;
         c->has_analytical_clip = e->u.layer.prev_has_analytical;
+        c->has_mask_clip = e->u.layer.prev_has_mask;
+        c->mask_tex_id = e->u.layer.prev_mask_tex_id;
+        c->mask_pass = e->u.layer.prev_mask_pass;
+        c->mask_used = e->u.layer.prev_mask_used;
+        c->cur_clip_entry = e->u.layer.prev_clip_entry;
         c->opacity = e->u.layer.prev_opacity;
         c->blend = e->u.layer.prev_blend;
         if (c->layer_depth > 0u) c->layer_depth--;
@@ -884,6 +1187,8 @@ void lnv_canvas_pop(LnvCanvas *c)
                 item.clip_chunk = c->clip_chunk;
                 item.pass_idx = c->current_pass;
                 item.extra_tex_id = cp->tex.id;
+                item.mask_tex_id = c->has_mask_clip ? c->mask_tex_id : 0u;
+                if (c->has_mask_clip) c->mask_used = true;
                 res = lnv_r2d_push_item_(c->r2d, &item);
                 if (res != LNV_OK) {
                     lnv_r2d_canvas_fail_(c, res, "lnv_canvas_pop: out of memory recording layer composite");
@@ -1379,10 +1684,78 @@ void lnv_canvas_stroke_polyline(LnvCanvas *c, const LnvVec2 *points, uint32_t co
         r2d_emit_line_seg(c, points[0], points[1], stroke->cap, stroke->width, paint);
         return;
     }
+    /* RFC-0007 §4: polylines with MITER or BEVEL join route through path stroke (T2-R2D-02). */
+    if (stroke->join == LNV_STROKE_JOIN_MITER || stroke->join == LNV_STROKE_JOIN_BEVEL) {
+        LnvPathVerb verbs[LNV_CANVAS_MAX_POLYLINE_POINTS];
+        LnvPathData pd;
+        verbs[0] = LNV_PATH_MOVE_TO;
+        for (i = 1u; i < count; ++i) {
+            verbs[i] = LNV_PATH_LINE_TO;
+        }
+        pd.verbs = verbs;
+        pd.verb_count = count;
+        pd.points = points;
+        pd.point_count = count;
+        lnv_canvas_stroke_path(c, &pd, stroke, paint);
+        return;
+    }
     for (i = 0u; i + 1u < count; ++i) {
         r2d_emit_line_seg(c, points[i], points[i + 1u], LNV_STROKE_CAP_ROUND, stroke->width, paint);
         if (c->error != LNV_OK) return;
     }
+}
+
+/* ---- Vector paths (T2-R2D-02, RFC-0007 §7) --------------------------------------------------- */
+
+void lnv_canvas_fill_path(LnvCanvas *c, const LnvPathData *path, LnvFillRule rule, const LnvPaint *paint)
+{
+    LnvMat3 mp;
+    LnvR2dTessMesh_ mesh;
+    LnvResult res;
+
+    if (!r2d_usable(c)) return;
+    if (!r2d_validate_path_arg(c, path, "lnv_canvas_fill_path")) return;
+    if (rule != LNV_FILL_NONZERO && rule != LNV_FILL_EVEN_ODD) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_fill_path: invalid fill rule %u", (unsigned)rule);
+        return;
+    }
+    if (!r2d_validate_paint(c, paint, "lnv_canvas_fill_path")) return;
+    if (c->scissor_empty || c->opacity <= 0.0f || path->verb_count == 0u || path->point_count == 0u) return;
+
+    mp = r2d_phys_transform(c);
+    res = lnv_r2d_path_tessellate_fill_(&c->r2d->frame_arena, path, rule, &mp, true, &mesh);
+    if (res != LNV_OK) {
+        lnv_r2d_canvas_fail_(c, res, "lnv_canvas_fill_path: tessellation failed");
+        return;
+    }
+    if (mesh.tri_count == 0u) return;
+    if (c->has_mask_clip) c->mask_used = true;
+    r2d_emit_path_mesh(c, &mesh, paint, c->current_pass, c->scissor, c->clip_chunk, c->clip_index,
+                       c->has_mask_clip ? c->mask_tex_id : 0u, c->blend, c->opacity);
+}
+
+void lnv_canvas_stroke_path(LnvCanvas *c, const LnvPathData *path, const LnvStroke *stroke, const LnvPaint *paint)
+{
+    LnvMat3 mp;
+    LnvR2dTessMesh_ mesh;
+    LnvResult res;
+
+    if (!r2d_usable(c)) return;
+    if (!r2d_validate_path_arg(c, path, "lnv_canvas_stroke_path")) return;
+    if (!r2d_validate_stroke(c, stroke, "lnv_canvas_stroke_path")) return;
+    if (!r2d_validate_paint(c, paint, "lnv_canvas_stroke_path")) return;
+    if (c->scissor_empty || c->opacity <= 0.0f || path->verb_count == 0u || path->point_count == 0u) return;
+
+    mp = r2d_phys_transform(c);
+    res = lnv_r2d_path_tessellate_stroke_(&c->r2d->frame_arena, path, stroke, &mp, true, &mesh);
+    if (res != LNV_OK) {
+        lnv_r2d_canvas_fail_(c, res, "lnv_canvas_stroke_path: tessellation failed");
+        return;
+    }
+    if (mesh.tri_count == 0u) return;
+    if (c->has_mask_clip) c->mask_used = true;
+    r2d_emit_path_mesh(c, &mesh, paint, c->current_pass, c->scissor, c->clip_chunk, c->clip_index,
+                       c->has_mask_clip ? c->mask_tex_id : 0u, c->blend, c->opacity);
 }
 
 /* ---- Box shadow ------------------------------------------------------------------------------ */
