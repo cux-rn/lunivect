@@ -75,14 +75,14 @@
 | T2-GPU-01 | RHI 增补：纹理数组、时间戳查询、Vulkan 设备重建 | RFC-01 | done（PR #29、#34、#35，CI） |
 | T2-MTL-01 | Metal 后端（含 ADR-0012） | RFC-01 | done（PR #38、#40、#41、#42，CI：macOS `macos-clang-debug` 在 `Apple Paravirtual device` 开 `MTL_DEBUG_LAYER=1` 通过；未在真机 Apple Silicon、Intel Mac、iOS 上测试；GPU 计时按 KI-038 不在 T2-MTL-01 实现） |
 | T2-R2D-01 | Render2D：图元、批处理与图集 | RFC-01, GPU-01 | done（PR #49、#50、#52，CI：WARP/lavapipe/Metal 三后端 1.0/1.25/1.5/2.0 多 DPI Golden 一致；含 §11 第一行场景基准报告；未在 Android 实机上运行 Render2D） |
-| T2-R2D-02 | Render2D：裁剪、图层、路径与离屏 | R2D-01 | in progress (Neon, 2026-12-06；PR #60/#61/#62 已合并，PR 4/4 待审合流后标 done) |
-| T2-R2D-03 | Render2D：字形绘制 | R2D-01, TEXT-01 | not started |
+| T2-R2D-02 | Render2D：裁剪、图层、路径与离屏 | R2D-01 | done（PR #60、#61、#62、#63，CI：WARP/lavapipe/Metal 三后端 `r2d_v2` 四 DPI Golden 一致，硬件 RTX 4070 D3D11/Vulkan 32 项通过；未在 Android 实机上运行） |
+| T2-R2D-03 | Render2D：字形绘制 | R2D-01, TEXT-01 | in progress (Neon, 2026-12-07；分支 `neon/T2-R2D-03-glyphs` 待审合流) |
 | T2-DEP-01 | 文本栈入库（FreeType、HarfBuzz、SheenBidi、libunibreak） | 负责人确认下载 | done（Claude，PR #25，CI。负责人 2026-12-04 确认下载） |
 | T2-POC-T1 | 文本栈 PoC（即 T0-POC-T1） | DEP-01 | done (PR #27) |
-| T2-TEXT-01 | Text 模块核心 | RFC-02 | done（PR #53 已合并，PR #54、#56 及 PR 4 待审合流，CI：Windows 4 配置、Linux 4 配置含 fontconfig/ASan/TSan、macOS、Android `shared.exports` 与 libFuzzer `fuzz_font`/`fuzz_text_layout`；Unicode 17.0.0 核对见 `docs/text/unicode-conformance.md`；macOS Core Text 与 Android `AFontMatcher` 留各自平台文本任务） |
-| T2-POC-T2 | 彩色 Emoji PoC（即 PoC-T2） | TEXT-01 | review（Neon，2026-12-06；Windows 11 x64 Release/ASan 实测完成，见 `docs/poc/results/poc-t2.md`，待审合流） |
-| T2-TEXT-02 | 彩色字形 | POC-T2, R2D-03 | not started |
-| T2-ANIM-01 | Animation 基础 | RFC-04 | in progress (Neon, 2026-12-06；分支 `neon/T2-ANIM-01-animation` 待审合流) |
+| T2-TEXT-01 | Text 模块核心 | RFC-02 | done（PR #53、#54、#56、#57、#58，CI：Windows 4 配置、Linux 4 配置含 fontconfig/ASan/TSan、macOS、Android `shared.exports` 与 libFuzzer `fuzz_font`/`fuzz_text_layout`；Unicode 17.0.0 核对见 `docs/text/unicode-conformance.md`；macOS Core Text 与 Android `AFontMatcher` 留各自平台文本任务） |
+| T2-POC-T2 | 彩色 Emoji PoC（即 PoC-T2） | TEXT-01 | done（PR #65，CI；详见 `docs/poc/results/poc-t2.md`） |
+| T2-TEXT-02 | 彩色字形 | POC-T2, R2D-03 | not started（等 Claude 修订 RFC-0008 彩色字形方案） |
+| T2-ANIM-01 | Animation 基础 | RFC-04 | done（PR #64，CI；PR #64 审查 3 项跟进在独立小 PR 处理） |
 | T2-META-01 | 元数据管线 `tools/metagen` | RFC-03 | not started |
 | T2-UI-01 | UI 核心 | RFC-03, META-01, R2D-01, TEXT-01, ANIM-01 | not started |
 | T2-UI-02 | Phase 2 控件 | UI-01, R2D-03 | not started |

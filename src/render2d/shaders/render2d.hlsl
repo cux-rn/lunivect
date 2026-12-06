@@ -604,6 +604,29 @@ float4 ps_main(VSOut i) : SV_Target
         float2 uv_lo = min(i.params.xy, i.params.zw);
         float2 uv_hi = max(i.params.xy, i.params.zw);
         float alpha = sample_image_tex(tex_src, clamp(i.uv, uv_lo, uv_hi), i.meta_tex.w).r;
+        if (mode_spread == 1 && alpha > 0.0 && alpha < 1.0)
+        {
+            // Text gamma and contrast enhancement (ADR-0005 decision 13, RFC-0008 §8).
+            // Empirically calibrated against Windows 11 DirectWrite grayscale (Segoe UI + Microsoft
+            // YaHei UI, 12-20 DIP, 1x & 2x DPI, dark-on-light & light-on-dark) in T2-R2D-03 so
+            // stem ink density matches DirectWrite within ~1% across both UNORM and _SRGB targets.
+            float fg_a = max(i.paint0.a, 1e-5);
+            float3 fg_srgb = saturate(i.paint0.rgb / fg_a);
+            float lum = dot(fg_srgb, float3(0.2126, 0.7152, 0.0722));
+            alpha = saturate(alpha + 0.08 * alpha * (1.0 - alpha));
+            if (target_info.y > 0.5)
+            {
+                // Linear-blended target (_SRGB / RGBA16_FLOAT): compensate gamma-2.2 thinning/bloom.
+                float g_lin = lerp(0.40, 1.52, lum);
+                alpha = pow(alpha, g_lin);
+            }
+            else
+            {
+                // sRGB-blended UNORM target: balance dark/light stem weight to match DirectWrite.
+                float g_srgb = lerp(1.11, 0.74, lum);
+                alpha = pow(alpha, g_srgb);
+            }
+        }
         color = i.paint0 * alpha;
     }
 

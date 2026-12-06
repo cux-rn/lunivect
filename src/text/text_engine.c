@@ -411,7 +411,11 @@ static uint32_t engine_assign_face_id(LnvTextEngine *e, uint64_t blob_hash, uint
             return id;
         }
     }
-    id = ++e->next_face_id;
+    id = lnv_context_next_id(e->ctx);
+    if (id == 0u) {
+        lnv_mutex_unlock(&e->lock);
+        return 0u;
+    }
     if (e->face_id_count == e->face_id_cap) {
         uint32_t new_cap = e->face_id_cap == 0u ? 64u : e->face_id_cap * 2u;
         size_t old_bytes = (size_t)e->face_id_cap * sizeof(LnvTextFaceIdEntry_);
@@ -559,6 +563,10 @@ LnvResult lnv_text_face_create_(LnvTextEngine *engine, LnvTextBlob_ *blob, uint3
     }
 
     face->id = engine_assign_face_id(engine, blob->content_hash, face_index, face->variation_hash);
+    if (face->id == 0u) {
+        lnv_text_face_destroy_(engine, face);
+        return lnv_text_fail_(engine, LNV_ERR_LIMIT_EXCEEDED, "lnv_text_face_create_: context id space exhausted");
+    }
     *out_face = face;
     return LNV_OK;
 }
@@ -1189,6 +1197,11 @@ void lnv_font_face_metrics(const LnvFontFace *face, float size, LnvFontMetrics *
     out_metrics->strikeout_thickness = face->unit_metrics.strikeout_thickness * size;
     out_metrics->x_height = face->unit_metrics.x_height * size;
     out_metrics->cap_height = face->unit_metrics.cap_height * size;
+}
+
+LnvContext *lnv_text_engine_context(const LnvTextEngine *engine)
+{
+    return engine != NULL ? engine->ctx : NULL;
 }
 
 uint32_t lnv_font_face_id(const LnvFontFace *face)

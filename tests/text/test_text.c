@@ -2513,6 +2513,78 @@ static void test_layout_style_boundary_context(void)
     free(ttf);
 }
 
+static void test_engine_context_and_face_ids(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng1 = NULL, *eng2 = NULL;
+    LnvFontCollection *col1 = NULL, *col2 = NULL;
+    LnvFontCollectionDesc fcd;
+    LnvFontSource src;
+    LnvTextStyle st;
+    LnvTextLayoutDesc ld;
+    LnvTextLayout *ly1 = NULL, *ly2 = NULL;
+    LnvGlyphRun run1, run2;
+    uint32_t id1 = 0u, id2 = 0u;
+    size_t sz = 0u;
+    uint8_t *ttf = build_multi_range_ttf("DualEngFont", &sz);
+
+    LNV_CHECK(lnv_text_engine_context(NULL) == NULL);
+    LNV_CHECK(lnv_text_layout_engine(NULL) == NULL);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng1) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng2) == LNV_OK);
+    LNV_CHECK(lnv_text_engine_context(eng1) == ctx);
+    LNV_CHECK(lnv_text_engine_context(eng2) == ctx);
+
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng1, &fcd, &col1) == LNV_OK);
+    LNV_REQUIRE(lnv_font_collection_create(eng2, &fcd, &col2) == LNV_OK);
+
+    memset(&st, 0, sizeof(st));
+    st.font.family = "DualEngFont";
+    st.size = 16.0f;
+    st.color = lnv_color8(255u, 255u, 255u, 255u);
+
+    memset(&ld, 0, sizeof(ld));
+    ld.size = (uint32_t)sizeof(ld);
+    ld.fonts = col1;
+    ld.text = "Hello";
+    ld.text_len = 5u;
+    ld.styles = &st;
+    ld.style_count = 1u;
+    LNV_REQUIRE(lnv_text_layout_create(eng1, &ld, &ly1) == LNV_OK);
+    LNV_CHECK(lnv_text_layout_engine(ly1) == eng1);
+
+    ld.fonts = col2;
+    LNV_REQUIRE(lnv_text_layout_create(eng2, &ld, &ly2) == LNV_OK);
+    LNV_CHECK(lnv_text_layout_engine(ly2) == eng2);
+
+    LNV_REQUIRE(lnv_text_layout_run(ly1, 0u, &run1));
+    LNV_REQUIRE(lnv_text_layout_run(ly2, 0u, &run2));
+    id1 = lnv_font_face_id(run1.face);
+    id2 = lnv_font_face_id(run2.face);
+    LNV_CHECK(id1 != 0u);
+    LNV_CHECK(id2 != 0u);
+    LNV_CHECK(id1 != id2);
+
+    lnv_text_layout_destroy(ly2);
+    lnv_text_layout_destroy(ly1);
+    lnv_font_collection_release(col2);
+    lnv_font_collection_release(col1);
+    lnv_text_engine_destroy(eng2);
+    lnv_text_engine_destroy(eng1);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -2527,5 +2599,6 @@ LNV_TEST_SUITE(text_core) = {
     {"text.caret_hit_test_selection_move", test_caret_hit_test_selection_move},
     {"text.raster_and_outlines", test_raster_and_outlines},
     {"text.layout_style_boundary_context", test_layout_style_boundary_context},
+    {"text.engine_context_and_face_ids", test_engine_context_and_face_ids},
 };
 LNV_TEST_SUITE_COUNT(text_core);

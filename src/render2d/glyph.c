@@ -1,0 +1,739 @@
+/*
+ * Lunivect Render2D + Text - glyph cache, A8 atlas batching, >96 px outline path cache & drawing.
+ * SPDX-License-Identifier: MIT
+ */
+#include "render2d_internal.h"
+#include "lunivect/render2d_text.h"
+#include "lunivect/core/overflow.h"
+
+#include <math.h>
+#include <string.h>
+
+#define LNV_R2D_GLYPH_LARGE_PX 96.0f
+#define LNV_R2D_GLYPH_INIT_CAP 1024u
+#define LNV_R2D_GLYPH_MESH_CAP 256u
+
+typedef struct LnvR2dGlyphKey_ {
+    uint32_t face_id;
+    uint32_t glyph_id;
+    uint32_t size_px_q4;
+    uint8_t subpixel_x;
+    uint8_t mode;
+    uint8_t hinting;
+    uint8_t synthesis;
+} LnvR2dGlyphKey_;
+
+typedef struct LnvR2dGlyphEntry_ {
+    LnvR2dGlyphKey_ key;
+    uint64_t hash;
+    int32_t left;
+    int32_t top;
+    uint16_t w;
+    uint16_t h;
+    uint16_t atlas_x;
+    uint16_t atlas_y;
+    uint16_t layer_idx;
+    uint8_t array_idx;
+    uint8_t flags; /* bit0 = occupied, bit1 = blank */
+    uint32_t page_gen;
+} LnvR2dGlyphEntry_;
+
+#define LNV_R2D_GE_OCCUPIED 0x1u
+#define LNV_R2D_GE_BLANK    0x2u
+
+typedef struct LnvR2dGlyphMeshKey_ {
+    uint32_t face_id;
+    uint32_t glyph_id;
+    uint32_t size_px_q4;
+    uint32_t synthesis;
+} LnvR2dGlyphMeshKey_;
+
+typedef struct LnvR2dGlyphMeshEntry_ {
+    LnvR2dGlyphMeshKey_ key;
+    uint64_t hash;
+    uint64_t lru_tick;
+    LnvR2dTessVert_ *verts;
+    uint32_t tri_count;
+    uint32_t vert_cap;
+    float min_px, min_py, max_px, max_py;
+    bool occupied;
+    bool blank;
+} LnvR2dGlyphMeshEntry_;
+
+typedef struct LnvR2dGlyphCache_ {
+    LnvR2dGlyphEntry_ *entries;
+    uint32_t cap;
+    uint32_t count;
+    LnvR2dGlyphEntry_ *scratch; /* reusable compaction buffer on page eviction */
+    uint32_t scratch_cap;
+
+    LnvR2dGlyphMeshEntry_ meshes[LNV_R2D_GLYPH_MESH_CAP];
+    uint64_t mesh_lru_tick;
+} LnvR2dGlyphCache_;
+
+/* ---- Hashing & key equality ------------------------------------------------------------------ */
+
+static uint64_t r2d_glyph_hash_key(const LnvR2dGlyphKey_ *k)
+{
+    uint64_t h = 14695981039346656037ULL;
+    uint32_t packed = ((uint32_t)k->subpixel_x) |
+                      ((uint32_t)k->mode << 8) |
+                      ((uint32_t)k->hinting << 16) |
+                      ((uint32_t)k->synthesis << 24);
+    h = (h ^ (uint64_t)k->face_id) * 1099511628211ULL;
+    h = (h ^ (uint64_t)k->glyph_id) * 1099511628211ULL;
+    h = (h ^ (uint64_t)k->size_px_q4) * 1099511628211ULL;
+    h = (h ^ (uint64_t)packed) * 1099511628211ULL;
+    return h == 0u ? 1u : h;
+}
+
+static bool r2d_glyph_key_eq(const LnvR2dGlyphKey_ *a, const LnvR2dGlyphKey_ *b)
+{
+    return a->face_id == b->face_id &&
+           a->glyph_id == b->glyph_id &&
+           a->size_px_q4 == b->size_px_q4 &&
+           a->subpixel_x == b->subpixel_x &&
+           a->mode == b->mode &&
+           a->hinting == b->hinting &&
+           a->synthesis == b->synthesis;
+}
+
+static uint64_t r2d_glyph_mesh_hash(const LnvR2dGlyphMeshKey_ *k)
+{
+    uint64_t h = 14695981039346656037ULL;
+    h = (h ^ (uint64_t)k->face_id) * 1099511628211ULL;
+    h = (h ^ (uint64_t)k->glyph_id) * 1099511628211ULL;
+    h = (h ^ (uint64_t)k->size_px_q4) * 1099511628211ULL;
+    h = (h ^ (uint64_t)k->synthesis) * 1099511628211ULL;
+    return h == 0u ? 1u : h;
+}
+
+static bool r2d_glyph_mesh_eq(const LnvR2dGlyphMeshKey_ *a, const LnvR2dGlyphMeshKey_ *b)
+{
+    return a->face_id == b->face_id &&
+           a->glyph_id == b->glyph_id &&
+           a->size_px_q4 == b->size_px_q4 &&
+           a->synthesis == b->synthesis;
+}
+
+/* ---- Cache lifecycle ------------------------------------------------------------------------- */
+
+static LnvR2dGlyphCache_ *r2d_glyph_ensure_cache(LnvRender2D *r)
+{
+    LnvR2dGlyphCache_ *gc = (LnvR2dGlyphCache_ *)r->glyph_cache;
+    if (gc != NULL) return gc;
+    gc = (LnvR2dGlyphCache_ *)lnv_r2d_alloc_zero_(r->alloc, sizeof(LnvR2dGlyphCache_), LNV_R2D_ALIGNOF(LnvR2dGlyphCache_));
+    if (gc == NULL) return NULL;
+    gc->entries = (LnvR2dGlyphEntry_ *)lnv_r2d_alloc_zero_(r->alloc,
+                                                           (size_t)LNV_R2D_GLYPH_INIT_CAP * sizeof(LnvR2dGlyphEntry_),
+                                                           LNV_R2D_ALIGNOF(LnvR2dGlyphEntry_));
+    if (gc->entries == NULL) {
+        lnv_free(r->alloc, gc, sizeof(LnvR2dGlyphCache_), LNV_R2D_ALIGNOF(LnvR2dGlyphCache_));
+        return NULL;
+    }
+    gc->cap = LNV_R2D_GLYPH_INIT_CAP;
+    gc->count = 0u;
+    r->glyph_cache = gc;
+    return gc;
+}
+
+void lnv_r2d_glyph_destroy_(LnvRender2D *r)
+{
+    LnvR2dGlyphCache_ *gc;
+    uint32_t i;
+    if (r == NULL || r->glyph_cache == NULL) return;
+    gc = (LnvR2dGlyphCache_ *)r->glyph_cache;
+    if (gc->entries != NULL) {
+        lnv_free(r->alloc, gc->entries, (size_t)gc->cap * sizeof(LnvR2dGlyphEntry_), LNV_R2D_ALIGNOF(LnvR2dGlyphEntry_));
+    }
+    if (gc->scratch != NULL) {
+        lnv_free(r->alloc, gc->scratch, (size_t)gc->scratch_cap * sizeof(LnvR2dGlyphEntry_),
+                 LNV_R2D_ALIGNOF(LnvR2dGlyphEntry_));
+    }
+    for (i = 0u; i < LNV_R2D_GLYPH_MESH_CAP; ++i) {
+        if (gc->meshes[i].verts != NULL) {
+            lnv_free(r->alloc, gc->meshes[i].verts, (size_t)gc->meshes[i].vert_cap * sizeof(LnvR2dTessVert_),
+                     LNV_R2D_ALIGNOF(LnvR2dTessVert_));
+        }
+    }
+    lnv_free(r->alloc, gc, sizeof(LnvR2dGlyphCache_), LNV_R2D_ALIGNOF(LnvR2dGlyphCache_));
+    r->glyph_cache = NULL;
+}
+
+void lnv_r2d_glyph_on_recovery_(LnvRender2D *r)
+{
+    LnvR2dGlyphCache_ *gc;
+    uint32_t i;
+    if (r == NULL || r->glyph_cache == NULL) return;
+    gc = (LnvR2dGlyphCache_ *)r->glyph_cache;
+    if (gc->entries != NULL && gc->cap > 0u) {
+        memset(gc->entries, 0, (size_t)gc->cap * sizeof(LnvR2dGlyphEntry_));
+    }
+    gc->count = 0u;
+    for (i = 0u; i < LNV_R2D_GLYPH_MESH_CAP; ++i) {
+        gc->meshes[i].occupied = false;
+        gc->meshes[i].blank = false;
+        gc->meshes[i].tri_count = 0u;
+    }
+}
+
+static LnvResult r2d_glyph_cache_grow(LnvRender2D *r, LnvR2dGlyphCache_ *gc)
+{
+    uint32_t new_cap = gc->cap * 2u;
+    size_t new_bytes = 0u;
+    LnvR2dGlyphEntry_ *ne;
+    uint32_t i, mask;
+
+    if (new_cap < gc->cap || lnv_mul_overflow_size((size_t)new_cap, sizeof(LnvR2dGlyphEntry_), &new_bytes)) {
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    ne = (LnvR2dGlyphEntry_ *)lnv_r2d_alloc_zero_(r->alloc, new_bytes, LNV_R2D_ALIGNOF(LnvR2dGlyphEntry_));
+    if (ne == NULL) return LNV_ERR_OUT_OF_MEMORY;
+
+    mask = new_cap - 1u;
+    for (i = 0u; i < gc->cap; ++i) {
+        if ((gc->entries[i].flags & LNV_R2D_GE_OCCUPIED) != 0u) {
+            uint32_t slot = (uint32_t)gc->entries[i].hash & mask;
+            while ((ne[slot].flags & LNV_R2D_GE_OCCUPIED) != 0u) {
+                slot = (slot + 1u) & mask;
+            }
+            ne[slot] = gc->entries[i];
+        }
+    }
+    lnv_free(r->alloc, gc->entries, (size_t)gc->cap * sizeof(LnvR2dGlyphEntry_), LNV_R2D_ALIGNOF(LnvR2dGlyphEntry_));
+    gc->entries = ne;
+    gc->cap = new_cap;
+    return LNV_OK;
+}
+
+static LnvR2dGlyphEntry_ *r2d_glyph_cache_find(LnvR2dGlyphCache_ *gc, const LnvR2dGlyphKey_ *key, uint64_t hash)
+{
+    uint32_t mask = gc->cap - 1u;
+    uint32_t slot = (uint32_t)hash & mask;
+    for (;;) {
+        LnvR2dGlyphEntry_ *e = &gc->entries[slot];
+        if ((e->flags & LNV_R2D_GE_OCCUPIED) == 0u) return NULL;
+        if (e->hash == hash && r2d_glyph_key_eq(&e->key, key)) return e;
+        slot = (slot + 1u) & mask;
+    }
+}
+
+static LnvResult r2d_glyph_cache_insert(LnvRender2D *r, LnvR2dGlyphCache_ *gc, const LnvR2dGlyphEntry_ *entry)
+{
+    uint32_t mask, slot;
+    if ((gc->count + 1u) * 3u > gc->cap * 2u) {
+        LnvResult res = r2d_glyph_cache_grow(r, gc);
+        if (res != LNV_OK) return res;
+    }
+    mask = gc->cap - 1u;
+    slot = (uint32_t)entry->hash & mask;
+    while ((gc->entries[slot].flags & LNV_R2D_GE_OCCUPIED) != 0u) {
+        if (gc->entries[slot].hash == entry->hash && r2d_glyph_key_eq(&gc->entries[slot].key, &entry->key)) {
+            gc->entries[slot] = *entry;
+            return LNV_OK;
+        }
+        slot = (slot + 1u) & mask;
+    }
+    gc->entries[slot] = *entry;
+    gc->count++;
+    return LNV_OK;
+}
+
+/* Remove all entries residing on evicted A8 page (ev_arr, ev_layer) and rebuild cleanly without tombstones. */
+static void r2d_glyph_cache_evict_page(LnvRender2D *r, LnvR2dGlyphCache_ *gc, uint8_t ev_arr, uint16_t ev_layer)
+{
+    uint32_t i, keep = 0u, mask;
+    if (gc->count == 0u) return;
+
+    if (gc->scratch_cap < gc->count) {
+        uint32_t new_cap = gc->cap;
+        size_t bytes = 0u;
+        LnvR2dGlyphEntry_ *nb;
+        if (!lnv_mul_overflow_size((size_t)new_cap, sizeof(LnvR2dGlyphEntry_), &bytes)) {
+            nb = (LnvR2dGlyphEntry_ *)lnv_realloc(r->alloc, gc->scratch,
+                                                  (size_t)gc->scratch_cap * sizeof(LnvR2dGlyphEntry_),
+                                                  bytes, LNV_R2D_ALIGNOF(LnvR2dGlyphEntry_));
+            if (nb != NULL) {
+                gc->scratch = nb;
+                gc->scratch_cap = new_cap;
+            }
+        }
+    }
+
+    if (gc->scratch != NULL && gc->scratch_cap >= gc->count) {
+        for (i = 0u; i < gc->cap; ++i) {
+            const LnvR2dGlyphEntry_ *e = &gc->entries[i];
+            if ((e->flags & LNV_R2D_GE_OCCUPIED) == 0u) continue;
+            if ((e->flags & LNV_R2D_GE_BLANK) == 0u && e->array_idx == ev_arr && e->layer_idx == ev_layer) {
+                continue;
+            }
+            gc->scratch[keep++] = *e;
+        }
+        memset(gc->entries, 0, (size_t)gc->cap * sizeof(LnvR2dGlyphEntry_));
+        mask = gc->cap - 1u;
+        for (i = 0u; i < keep; ++i) {
+            uint32_t slot = (uint32_t)gc->scratch[i].hash & mask;
+            while ((gc->entries[slot].flags & LNV_R2D_GE_OCCUPIED) != 0u) {
+                slot = (slot + 1u) & mask;
+            }
+            gc->entries[slot] = gc->scratch[i];
+        }
+        gc->count = keep;
+    } else {
+        /* Fallback under extreme OOM: clear the entire table so no stale page entry survives. */
+        memset(gc->entries, 0, (size_t)gc->cap * sizeof(LnvR2dGlyphEntry_));
+        gc->count = 0u;
+    }
+}
+
+/* ---- Large glyph (>96 physical px) outline drawing + triangulation cache --------------------- */
+
+static LnvResult r2d_glyph_draw_outline_direct(LnvCanvas *c, LnvTextEngine *engine, const LnvGlyphRun *run,
+                                               uint32_t glyph_id, LnvVec2 pen_dip, const LnvMat3 *mp)
+{
+    LnvPathData path;
+    LnvMat3 m_glyph;
+    LnvR2dTessMesh_ mesh;
+    LnvResult res;
+
+    res = lnv_text_glyph_outline(engine, run->face, glyph_id, run->size, run->synthesis, &path);
+    if (res != LNV_OK) return res;
+    if (path.verb_count == 0u || path.point_count == 0u) return LNV_OK;
+
+    /* Build DIP->phys transform shifted to pen_dip: mp * Translate(pen_dip). */
+    m_glyph = *mp;
+    m_glyph.m[6] = mp->m[0] * pen_dip.x + mp->m[3] * pen_dip.y + mp->m[6];
+    m_glyph.m[7] = mp->m[1] * pen_dip.x + mp->m[4] * pen_dip.y + mp->m[7];
+
+    res = lnv_r2d_path_tessellate_fill_(&c->r2d->frame_arena, &path, LNV_FILL_NONZERO, &m_glyph, true, &mesh);
+    if (res != LNV_OK) return res;
+    if (mesh.tri_count > 0u) {
+        lnv_r2d_canvas_emit_glyph_mesh_(c, &mesh, 0.0f, 0.0f, run->color);
+    }
+    return LNV_OK;
+}
+
+static LnvResult r2d_glyph_draw_outline_cached(LnvCanvas *c, LnvR2dGlyphCache_ *gc, LnvTextEngine *engine,
+                                               const LnvGlyphRun *run, uint32_t glyph_id,
+                                               uint32_t face_id, float eff_scale,
+                                               float pen_px_x, float pen_px_y)
+{
+    LnvR2dGlyphMeshKey_ mk;
+    uint64_t h;
+    uint32_t i, slot = LNV_R2D_GLYPH_MESH_CAP;
+    uint64_t oldest_tick = UINT64_MAX;
+    LnvR2dGlyphMeshEntry_ *me;
+    LnvPathData path;
+    LnvMat3 m_local;
+    LnvR2dTessMesh_ mesh;
+    LnvResult res;
+
+    mk.face_id = face_id;
+    mk.glyph_id = glyph_id;
+    mk.size_px_q4 = (uint32_t)floorf(run->size * eff_scale * 4.0f + 0.5f);
+    mk.synthesis = run->synthesis;
+    h = r2d_glyph_mesh_hash(&mk);
+
+    /* Lookup in bounded 256-entry LRU cache. */
+    for (i = 0u; i < LNV_R2D_GLYPH_MESH_CAP; ++i) {
+        me = &gc->meshes[i];
+        if (me->occupied && me->hash == h && r2d_glyph_mesh_eq(&me->key, &mk)) {
+            me->lru_tick = ++gc->mesh_lru_tick;
+            if (!me->blank && me->tri_count > 0u) {
+                mesh.verts = me->verts;
+                mesh.tri_count = me->tri_count;
+                mesh.min_px = me->min_px;
+                mesh.min_py = me->min_py;
+                mesh.max_px = me->max_px;
+                mesh.max_py = me->max_py;
+                lnv_r2d_canvas_emit_glyph_mesh_(c, &mesh, pen_px_x, pen_px_y, run->color);
+            }
+            return LNV_OK;
+        }
+        if (!me->occupied) {
+            if (slot == LNV_R2D_GLYPH_MESH_CAP || gc->meshes[slot].occupied) {
+                slot = i;
+            }
+        } else if (slot == LNV_R2D_GLYPH_MESH_CAP || (gc->meshes[slot].occupied && me->lru_tick < oldest_tick)) {
+            oldest_tick = me->lru_tick;
+            slot = i;
+        }
+    }
+
+    res = lnv_text_glyph_outline(engine, run->face, glyph_id, run->size, run->synthesis, &path);
+    if (res != LNV_OK) return res;
+
+    me = &gc->meshes[slot];
+    me->key = mk;
+    me->hash = h;
+    me->lru_tick = ++gc->mesh_lru_tick;
+    me->occupied = true;
+
+    if (path.verb_count == 0u || path.point_count == 0u) {
+        me->blank = true;
+        me->tri_count = 0u;
+        return LNV_OK;
+    }
+
+    m_local = lnv_mat3_identity();
+    m_local.m[0] = eff_scale;
+    m_local.m[4] = eff_scale;
+    res = lnv_r2d_path_tessellate_fill_(&c->r2d->frame_arena, &path, LNV_FILL_NONZERO, &m_local, true, &mesh);
+    if (res != LNV_OK) {
+        me->occupied = false;
+        return res;
+    }
+
+    if (mesh.tri_count == 0u) {
+        me->blank = true;
+        me->tri_count = 0u;
+        return LNV_OK;
+    }
+
+    {
+        uint32_t vcount = mesh.tri_count * 3u;
+        if (vcount > me->vert_cap) {
+            size_t new_bytes = 0u;
+            LnvR2dTessVert_ *nv;
+            if (lnv_mul_overflow_size((size_t)vcount, sizeof(LnvR2dTessVert_), &new_bytes)) {
+                me->occupied = false;
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
+            nv = (LnvR2dTessVert_ *)lnv_realloc(c->r2d->alloc, me->verts,
+                                                (size_t)me->vert_cap * sizeof(LnvR2dTessVert_),
+                                                new_bytes, LNV_R2D_ALIGNOF(LnvR2dTessVert_));
+            if (nv == NULL) {
+                me->occupied = false;
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
+            me->verts = nv;
+            me->vert_cap = vcount;
+        }
+        memcpy(me->verts, mesh.verts, (size_t)vcount * sizeof(LnvR2dTessVert_));
+        me->tri_count = mesh.tri_count;
+        me->min_px = mesh.min_px;
+        me->min_py = mesh.min_py;
+        me->max_px = mesh.max_px;
+        me->max_py = mesh.max_py;
+        me->blank = false;
+    }
+
+    lnv_r2d_canvas_emit_glyph_mesh_(c, &mesh, pen_px_x, pen_px_y, run->color);
+    return LNV_OK;
+}
+
+/* ---- Core glyph run rasterize & draw --------------------------------------------------------- */
+
+static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const LnvGlyphRun *run, LnvVec2 origin)
+{
+    LnvRender2D *r = c->r2d;
+    LnvR2dGlyphCache_ *gc;
+    LnvMat3 mp;
+    bool axis_pos, uniform_pos;
+    float eff_scale, size_px, inv_page, inv_cs;
+    uint32_t face_id, i;
+    LnvGlyphHinting hinting;
+
+    if (run->glyph_count == 0u) return;
+    if (run->face == NULL || run->glyphs == NULL || run->positions == NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_glyph_run: NULL run face/glyphs/positions");
+        return;
+    }
+    if (!isfinite(run->size) || run->size <= 0.0f) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_glyph_run: run->size must be finite and > 0");
+        return;
+    }
+
+    gc = r2d_glyph_ensure_cache(r);
+    if (gc == NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_OUT_OF_MEMORY, "lnv_canvas_draw_glyph_run: out of memory creating glyph cache");
+        return;
+    }
+
+    face_id = lnv_font_face_id(run->face);
+    if (face_id == 0u) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_glyph_run: invalid font face");
+        return;
+    }
+
+    mp = lnv_r2d_canvas_phys_transform_(c);
+    axis_pos = lnv_r2d_canvas_is_axis_aligned_positive_(&c->transform);
+    uniform_pos = axis_pos && fabsf(mp.m[0] - mp.m[4]) <= 1e-4f * (mp.m[0] > 1.0f ? mp.m[0] : 1.0f);
+    eff_scale = uniform_pos ? mp.m[4] : c->content_scale;
+    size_px = run->size * eff_scale;
+    hinting = (c->content_scale < 1.5f) ? LNV_GLYPH_HINTING_LIGHT : LNV_GLYPH_HINTING_NONE;
+    inv_page = 1.0f / (float)r->atlas_page_size;
+    inv_cs = 1.0f / c->content_scale;
+
+    for (i = 0u; i < run->glyph_count; ++i) {
+        uint32_t gid = run->glyphs[i];
+        LnvVec2 pos = run->positions[i];
+        LnvVec2 pen_dip;
+        LnvResult res;
+
+        if (!isfinite(pos.x) || !isfinite(pos.y)) {
+            lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_glyph_run: non-finite glyph position");
+            return;
+        }
+        pen_dip.x = origin.x + pos.x;
+        pen_dip.y = origin.y + pos.y;
+
+        /* Large glyphs (> 96 physical px): extract outline and fill as vector path (RFC-0008 §8). */
+        if (size_px > LNV_R2D_GLYPH_LARGE_PX) {
+            if (uniform_pos) {
+                float pen_px_x = mp.m[6] + pen_dip.x * mp.m[0];
+                float pen_px_y = floorf(mp.m[7] + pen_dip.y * mp.m[4] + 0.5f);
+                res = r2d_glyph_draw_outline_cached(c, gc, engine, run, gid, face_id, eff_scale, pen_px_x, pen_px_y);
+            } else {
+                res = r2d_glyph_draw_outline_direct(c, engine, run, gid, pen_dip, &mp);
+            }
+            if (res == LNV_OK) {
+                r->pass_glyph_paths++;
+                if (c->error != LNV_OK) return;
+                continue;
+            }
+            if (res != LNV_ERR_NOT_FOUND) {
+                lnv_r2d_canvas_fail_(c, res, "lnv_canvas_draw_glyph_run: large glyph outline failed");
+                return;
+            }
+            /* LNV_ERR_NOT_FOUND (bitmap-only glyph): fall through to atlas rasterization. */
+        }
+
+        /* Bitmap A8 glyph cache path. */
+        {
+            LnvR2dGlyphKey_ key;
+            uint64_t hash;
+            LnvR2dGlyphEntry_ *entry;
+            float int_x = 0.0f, int_y = 0.0f;
+            uint8_t sub_x = 0u;
+            float raster_size_px = size_px > LNV_TEXT_MAX_RASTER_PX ? LNV_TEXT_MAX_RASTER_PX : size_px;
+            uint32_t q4_size = (uint32_t)floorf(raster_size_px * 4.0f + 0.5f);
+            if (q4_size == 0u) q4_size = 1u;
+
+            if (uniform_pos) {
+                float phys_x = mp.m[6] + pen_dip.x * mp.m[0];
+                float phys_y = mp.m[7] + pen_dip.y * mp.m[4];
+                int64_t q4x = (int64_t)floor((double)phys_x * 4.0 + 0.5);
+                sub_x = (uint8_t)(q4x & 3);
+                int_x = (float)((q4x - (int64_t)sub_x) / 4);
+                int_y = floorf(phys_y + 0.5f);
+            } else {
+                sub_x = 0u;
+            }
+
+            key.face_id = face_id;
+            key.glyph_id = gid;
+            key.size_px_q4 = q4_size;
+            key.subpixel_x = sub_x;
+            key.mode = (uint8_t)LNV_GLYPH_RASTER_GRAY;
+            key.hinting = (uint8_t)hinting;
+            key.synthesis = (uint8_t)run->synthesis;
+            hash = r2d_glyph_hash_key(&key);
+
+            entry = r2d_glyph_cache_find(gc, &key, hash);
+            if (entry != NULL) {
+                r->pass_glyph_hits++;
+                if ((entry->flags & LNV_R2D_GE_BLANK) != 0u) continue;
+                lnv_r2d_atlas_touch_glyph_page_(r, entry->array_idx, entry->layer_idx);
+            } else {
+                LnvGlyphRasterDesc rdesc;
+                LnvGlyphBitmap bm;
+                LnvR2dGlyphEntry_ ne;
+                memset(&rdesc, 0, sizeof(rdesc));
+                rdesc.size_px = (float)q4_size * 0.25f;
+                rdesc.subpixel_x = (uint32_t)sub_x;
+                rdesc.synthesis = run->synthesis;
+                rdesc.mode = LNV_GLYPH_RASTER_GRAY;
+                rdesc.hinting = hinting;
+
+                res = lnv_text_rasterize_glyph(engine, run->face, gid, &rdesc, &bm);
+                if (res != LNV_OK) {
+                    lnv_r2d_canvas_fail_(c, res, "lnv_canvas_draw_glyph_run: glyph rasterization failed");
+                    return;
+                }
+
+                memset(&ne, 0, sizeof(ne));
+                ne.key = key;
+                ne.hash = hash;
+                ne.left = bm.left;
+                ne.top = bm.top;
+                ne.flags = LNV_R2D_GE_OCCUPIED;
+
+                if (bm.width == 0u || bm.height == 0u) {
+                    ne.flags |= LNV_R2D_GE_BLANK;
+                    res = r2d_glyph_cache_insert(r, gc, &ne);
+                    if (res != LNV_OK) {
+                        lnv_r2d_canvas_fail_(c, res, "lnv_canvas_draw_glyph_run: glyph cache out of memory");
+                        return;
+                    }
+                    r->pass_glyph_misses++;
+                    continue;
+                }
+
+                if (bm.width + 2u > r->atlas_page_size || bm.height + 2u > r->atlas_page_size) {
+                    /* Oversized bitmap glyph: fall back to outline path without failing the frame. */
+                    res = r2d_glyph_draw_outline_direct(c, engine, run, gid, pen_dip, &mp);
+                    if (res != LNV_OK) {
+                        lnv_r2d_canvas_fail_(c, LNV_ERR_LIMIT_EXCEEDED,
+                                             "lnv_canvas_draw_glyph_run: glyph %ux%u exceeds atlas page %u",
+                                             (unsigned)bm.width, (unsigned)bm.height, (unsigned)r->atlas_page_size);
+                        return;
+                    }
+                    r->pass_glyph_paths++;
+                    continue;
+                }
+
+                {
+                    uint8_t arr_idx = 0u, ev_arr = 0u;
+                    uint16_t layer_idx = 0u, sx = 0u, sy = 0u, ev_layer = 0u;
+                    uint32_t page_gen = 0u;
+                    bool evicted = false;
+                    res = lnv_r2d_atlas_alloc_glyph_slot_(r, (uint16_t)(bm.width + 2u), (uint16_t)(bm.height + 2u),
+                                                          &arr_idx, &layer_idx, &sx, &sy, &page_gen,
+                                                          &evicted, &ev_arr, &ev_layer);
+                    if (evicted) {
+                        r2d_glyph_cache_evict_page(r, gc, ev_arr, ev_layer);
+                    }
+                    if (res == LNV_ERR_LIMIT_EXCEEDED) {
+                        /* All glyph pages are pinned in the current pass or in-flight: draw via outline fallback. */
+                        LnvResult ores = r2d_glyph_draw_outline_direct(c, engine, run, gid, pen_dip, &mp);
+                        if (ores == LNV_OK) {
+                            r->pass_glyph_paths++;
+                            if (c->error != LNV_OK) return;
+                            continue;
+                        }
+                        lnv_r2d_canvas_fail_(c, res, "lnv_canvas_draw_glyph_run: A8 glyph atlas full");
+                        return;
+                    }
+                    if (res != LNV_OK) {
+                        lnv_r2d_canvas_fail_(c, res, "lnv_canvas_draw_glyph_run: atlas slot allocation failed");
+                        return;
+                    }
+                    lnv_r2d_atlas_write_glyph_pixels_(r, arr_idx, layer_idx, sx, sy,
+                                                      bm.width, bm.height, bm.pixels, bm.pitch);
+                    ne.w = (uint16_t)bm.width;
+                    ne.h = (uint16_t)bm.height;
+                    ne.atlas_x = sx;
+                    ne.atlas_y = sy;
+                    ne.array_idx = arr_idx;
+                    ne.layer_idx = layer_idx;
+                    ne.page_gen = page_gen;
+                    res = r2d_glyph_cache_insert(r, gc, &ne);
+                    if (res != LNV_OK) {
+                        lnv_r2d_canvas_fail_(c, res, "lnv_canvas_draw_glyph_run: glyph cache out of memory");
+                        return;
+                    }
+                    r->pass_glyph_misses++;
+                    entry = r2d_glyph_cache_find(gc, &key, hash);
+                    if (entry == NULL) continue;
+                }
+            }
+
+            /* Emit A8 textured quad for the cached glyph. */
+            {
+                float bx = (float)entry->atlas_x + 1.0f;
+                float by = (float)entry->atlas_y + 1.0f;
+                float u0 = bx * inv_page;
+                float v0 = by * inv_page;
+                float u1 = (bx + (float)entry->w) * inv_page;
+                float v1 = (by + (float)entry->h) * inv_page;
+                if (uniform_pos) {
+                    float gx = int_x + (float)entry->left;
+                    float gy = int_y - (float)entry->top;
+                    lnv_r2d_canvas_emit_glyph_quad_phys_(c, gx, gy, (float)entry->w, (float)entry->h,
+                                                         u0, v0, u1, v1,
+                                                         entry->array_idx, entry->layer_idx, run->color);
+                } else {
+                    LnvRect dst_dip;
+                    dst_dip.x = pen_dip.x + (float)entry->left * inv_cs;
+                    dst_dip.y = pen_dip.y - (float)entry->top * inv_cs;
+                    dst_dip.w = (float)entry->w * inv_cs;
+                    dst_dip.h = (float)entry->h * inv_cs;
+                    lnv_r2d_canvas_emit_glyph_quad_dip_(c, dst_dip, u0, v0, u1, v1,
+                                                        entry->array_idx, entry->layer_idx, run->color);
+                }
+                if (c->error != LNV_OK) return;
+            }
+        }
+    }
+}
+
+/* ---- Public Render2D + Text API (RFC-0008 §8) ------------------------------------------------ */
+
+void lnv_canvas_draw_glyph_run(LnvCanvas *canvas, LnvTextEngine *engine, const LnvGlyphRun *run, LnvVec2 origin)
+{
+    if (!lnv_r2d_canvas_usable_(canvas)) return;
+    if (engine == NULL || run == NULL) {
+        lnv_r2d_canvas_fail_(canvas, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_glyph_run: NULL engine or run");
+        return;
+    }
+    if (!isfinite(origin.x) || !isfinite(origin.y)) {
+        lnv_r2d_canvas_fail_(canvas, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_glyph_run: non-finite origin");
+        return;
+    }
+    if (lnv_text_engine_context(engine) != canvas->r2d->ctx) {
+        lnv_r2d_canvas_fail_(canvas, LNV_ERR_INVALID_ARGUMENT,
+                             "lnv_canvas_draw_glyph_run: text engine belongs to a different LnvContext");
+        return;
+    }
+    r2d_draw_run_internal(canvas, engine, run, origin);
+}
+
+void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin)
+{
+    LnvTextEngine *engine;
+    uint32_t run_count, dec_count, i;
+
+    if (!lnv_r2d_canvas_usable_(canvas)) return;
+    if (layout == NULL) {
+        lnv_r2d_canvas_fail_(canvas, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_text_layout: layout is NULL");
+        return;
+    }
+    if (!isfinite(origin.x) || !isfinite(origin.y)) {
+        lnv_r2d_canvas_fail_(canvas, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_text_layout: non-finite origin");
+        return;
+    }
+    engine = lnv_text_layout_engine(layout);
+    if (engine == NULL || lnv_text_engine_context(engine) != canvas->r2d->ctx) {
+        lnv_r2d_canvas_fail_(canvas, LNV_ERR_INVALID_ARGUMENT,
+                             "lnv_canvas_draw_text_layout: layout engine belongs to a different LnvContext");
+        return;
+    }
+
+    run_count = lnv_text_layout_run_count(layout);
+    for (i = 0u; i < run_count; ++i) {
+        LnvGlyphRun run;
+        if (lnv_text_layout_run(layout, i, &run)) {
+            r2d_draw_run_internal(canvas, engine, &run, origin);
+            if (canvas->error != LNV_OK) return;
+        }
+    }
+
+    dec_count = lnv_text_layout_decoration_count(layout);
+    for (i = 0u; i < dec_count; ++i) {
+        LnvTextDecorationRect dec;
+        if (lnv_text_layout_decoration(layout, i, &dec)) {
+            LnvPaint paint = lnv_paint_solid(dec.color);
+            LnvRect r = dec.rect;
+            r.x += origin.x;
+            r.y += origin.y;
+            if (r.w <= 0.0f || r.h <= 0.0f) continue;
+            if (dec.style == LNV_TEXT_DECORATION_DOTTED) {
+                float dot = r.h;
+                float step = dot * 2.0f;
+                float x = r.x;
+                float x_end = r.x + r.w;
+                while (x < x_end) {
+                    float w = x_end - x;
+                    if (w > dot) w = dot;
+                    lnv_canvas_fill_rect(canvas, lnv_rect(x, r.y, w, dot), &paint);
+                    if (canvas->error != LNV_OK) return;
+                    x += step;
+                }
+            } else {
+                lnv_canvas_fill_rect(canvas, r, &paint);
+                if (canvas->error != LNV_OK) return;
+            }
+        }
+    }
+}

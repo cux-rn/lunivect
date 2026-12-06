@@ -516,10 +516,11 @@ def suite_render2d(prog, raw_dir, quick, gradients=16):
     frames, warmup = (20, 5) if quick else (300, 30)
     out_csv = raw_dir / "bench-render2d.csv"
     path_csv = raw_dir / "bench-render2d-paths.csv"
+    text128_csv = raw_dir / "bench-render2d-text128.csv"
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     args = prog.args("--frames", str(frames), "--warmup", str(warmup),
                      "--gradients", str(gradients), "--csv", str(out_csv),
-                     "--path-csv", str(path_csv))
+                     "--path-csv", str(path_csv), "--text128-csv", str(text128_csv))
     res = subprocess.run(args, capture_output=True, text=True, timeout=180)
     if res.returncode != 0 or not out_csv.exists():
         raise BenchError(f"bench-render2d failed (exit {res.returncode}): {res.stdout[-300:]} {res.stderr[-300:]}")
@@ -583,6 +584,38 @@ def suite_render2d(prog, raw_dir, quick, gradients=16):
                                 "arguments": ["--path-csv", path_csv.name]},
                     "method": "lnv_canvas_fill_path CPU flattening + Morton z-order ear-clipping + centered AA fringe",
                     "metrics": pmetrics,
+                })
+    if text128_csv.exists():
+        with open(text128_csv, newline="", encoding="utf-8") as f:
+            trows = list(csv.DictReader(f))
+        if trows:
+            tby_case = {}
+            for r in trows:
+                tby_case.setdefault(r["case"], []).append(r)
+            trel = f"{raw_dir.name}/bench-render2d-text128.csv"
+            tmetrics = []
+            for cname in ("synth_128px_uncached", "synth_128px_cached",
+                          "system_128px_uncached", "system_128px_cached"):
+                if cname in tby_case:
+                    recs = [float(r["record_ms"]) for r in tby_case[cname]]
+                    tots = [float(r["total_ms"]) for r in tby_case[cname]]
+                    tris = int(tby_case[cname][-1]["path_triangles"])
+                    gpaths = int(tby_case[cname][-1]["glyph_paths"])
+                    tmetrics.append({
+                        "name": f"{cname}_record_ms", "unit": "ms", "stats": stats(recs), "raw": trel,
+                        "source": f"bench-render2d --text128-csv: 128 px line recording ({gpaths} glyphs, {tris} triangles)",
+                    })
+                    tmetrics.append({
+                        "name": f"{cname}_total_ms", "unit": "ms", "stats": stats(tots), "raw": trel,
+                        "source": f"bench-render2d --text128-csv: 128 px line begin->end CPU ({gpaths} glyphs, {tris} triangles)",
+                    })
+            if tmetrics:
+                suites.append({
+                    "id": "B-R2D-TEXT-128",
+                    "subject": {"program": "bench-render2d", "path": prog.path.name,
+                                "arguments": ["--text128-csv", text128_csv.name]},
+                    "method": "32-char 128 px text line (>96 px outline path fill, RFC-0008 §8): uncached per-frame triangulation vs 256-slot LRU triangulation cache",
+                    "metrics": tmetrics,
                 })
     return suites
 

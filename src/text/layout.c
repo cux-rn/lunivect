@@ -2037,6 +2037,11 @@ void lnv_text_layout_destroy(LnvTextLayout *layout)
 
 /* ---- Result queries (RFC-0008 §5) ------------------------------------------------------------ */
 
+LnvTextEngine *lnv_text_layout_engine(const LnvTextLayout *layout)
+{
+    return (layout != NULL && layout->fonts != NULL) ? layout->fonts->engine : NULL;
+}
+
 void lnv_text_layout_metrics(const LnvTextLayout *layout, LnvTextMetrics *out_metrics)
 {
     if (out_metrics == NULL) return;

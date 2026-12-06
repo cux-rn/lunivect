@@ -2239,3 +2239,179 @@ void lnv_canvas_draw_texture(LnvCanvas *c, LnvGpuTexture texture, const LnvRect 
     r2d_emit_textured_quad(c, dst, sr.x * inv_w, sr.y * inv_h, (sr.x + sr.w) * inv_w, (sr.y + sr.h) * inv_h,
                            LNV_R2D_KIND_IMAGE_RGBA, tex_src, 0.0f, texture.id, tint, already_linear);
 }
+
+/* ---- Internal glyph emitters shared with glyph.c (T2-R2D-03) --------------------------------- */
+
+bool lnv_r2d_canvas_usable_(LnvCanvas *c)
+{
+    return r2d_usable(c);
+}
+
+bool lnv_r2d_canvas_is_axis_aligned_positive_(const LnvMat3 *m)
+{
+    return r2d_is_axis_aligned_positive(m);
+}
+
+LnvMat3 lnv_r2d_canvas_phys_transform_(const LnvCanvas *c)
+{
+    return r2d_phys_transform(c);
+}
+
+void lnv_r2d_canvas_emit_glyph_quad_phys_(LnvCanvas *c, float px, float py, float pw, float ph,
+                                          float u0, float v0, float u1, float v1,
+                                          uint8_t array_idx, uint16_t layer_idx, LnvColor8 color)
+{
+    LnvR2dInstance_ inst;
+    uint32_t tex_src;
+    if (pw <= 0.0f || ph <= 0.0f || c->scissor_empty) return;
+
+    memset(&inst, 0, sizeof(inst));
+    inst.xform_m[0] = 1.0f;
+    inst.xform_m[1] = 0.0f;
+    inst.xform_m[2] = 0.0f;
+    inst.xform_m[3] = 1.0f;
+    inst.xform_t_size[0] = px + pw * 0.5f;
+    inst.xform_t_size[1] = py + ph * 0.5f;
+    inst.xform_t_size[2] = pw * 0.5f;
+    inst.xform_t_size[3] = ph * 0.5f;
+    inst.quad[0] = 0.0f;
+    inst.quad[1] = 0.0f;
+    inst.quad[2] = pw * 0.5f + 1.5f;
+    inst.quad[3] = ph * 0.5f + 1.5f;
+    inst.paint1[2] = 1.0f;
+
+    inst.params[0] = u0;
+    inst.params[1] = v0;
+    inst.params[2] = u1;
+    inst.params[3] = v1;
+    inst.extra[1] = (float)layer_idx;
+    r2d_premul_color(color, c->opacity, inst.paint0);
+    tex_src = (array_idx == 0u) ? LNV_R2D_TEX_A8_0_LIN : LNV_R2D_TEX_A8_1_LIN;
+    inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_A8;
+    inst.meta[1] = 1.0f; /* enable text gamma/contrast enhancement in render2d.hlsl */
+    inst.meta[2] = (float)tex_src;
+    r2d_emit_item_tex(c, &inst, 0u);
+}
+
+void lnv_r2d_canvas_emit_glyph_quad_dip_(LnvCanvas *c, LnvRect dst_dip,
+                                         float u0, float v0, float u1, float v1,
+                                         uint8_t array_idx, uint16_t layer_idx, LnvColor8 color)
+{
+    LnvR2dInstance_ inst;
+    LnvMat3 mp = r2d_phys_transform(c);
+    float cx, cy, hx, hy, mx, my;
+    LnvVec2 ctr_phys;
+    uint32_t tex_src;
+    if (dst_dip.w <= 0.0f || dst_dip.h <= 0.0f || c->scissor_empty) return;
+
+    cx = dst_dip.x + dst_dip.w * 0.5f;
+    cy = dst_dip.y + dst_dip.h * 0.5f;
+    hx = dst_dip.w * 0.5f;
+    hy = dst_dip.h * 0.5f;
+    ctr_phys = lnv_mat3_transform_point(mp, lnv_vec2(cx, cy));
+
+    memset(&inst, 0, sizeof(inst));
+    inst.xform_m[0] = mp.m[0]; inst.xform_m[1] = mp.m[1];
+    inst.xform_m[2] = mp.m[3]; inst.xform_m[3] = mp.m[4];
+    inst.xform_t_size[0] = ctr_phys.x;
+    inst.xform_t_size[1] = ctr_phys.y;
+    inst.xform_t_size[2] = hx;
+    inst.xform_t_size[3] = hy;
+    r2d_aa_margin(inst.xform_m, 1.5f, &mx, &my);
+    inst.quad[0] = 0.0f;
+    inst.quad[1] = 0.0f;
+    inst.quad[2] = hx + mx;
+    inst.quad[3] = hy + my;
+    inst.paint1[2] = r2d_is_axis_aligned_any(&c->transform) ? 1.0f : 0.0f;
+
+    inst.params[0] = u0;
+    inst.params[1] = v0;
+    inst.params[2] = u1;
+    inst.params[3] = v1;
+    inst.extra[1] = (float)layer_idx;
+    r2d_premul_color(color, c->opacity, inst.paint0);
+    tex_src = (array_idx == 0u) ? LNV_R2D_TEX_A8_0_LIN : LNV_R2D_TEX_A8_1_LIN;
+    inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_A8;
+    inst.meta[1] = 1.0f; /* enable text gamma/contrast enhancement in render2d.hlsl */
+    inst.meta[2] = (float)tex_src;
+    r2d_emit_item_tex(c, &inst, 0u);
+}
+
+void lnv_r2d_canvas_emit_glyph_mesh_(LnvCanvas *c, const LnvR2dTessMesh_ *mesh,
+                                     float offset_px_x, float offset_px_y, LnvColor8 color)
+{
+    uint32_t vcount, first = 0u, i;
+    LnvR2dPathVertex_ *dst;
+    LnvR2dDrawItem_ item;
+    float p0[4];
+    LnvResult res;
+
+    if (mesh == NULL || mesh->tri_count == 0u || c->scissor_empty) return;
+    vcount = mesh->tri_count * 3u;
+    r2d_premul_color(color, c->opacity, p0);
+
+    /* Ensure capacity and append shifted solid-color path vertices directly (zero extra copy). */
+    if (c->r2d->path_vert_count + vcount > c->r2d->path_vert_capacity) {
+        LnvR2dPathVertex_ *tmp = (LnvR2dPathVertex_ *)lnv_arena_alloc(
+            &c->r2d->frame_arena, (size_t)vcount * sizeof(LnvR2dPathVertex_), LNV_R2D_ALIGNOF(LnvR2dPathVertex_));
+        if (tmp == NULL) {
+            lnv_r2d_canvas_fail_(c, LNV_ERR_OUT_OF_MEMORY, "glyph path: out of memory");
+            return;
+        }
+        for (i = 0u; i < vcount; ++i) {
+            tmp[i].pos[0] = mesh->verts[i].px + offset_px_x;
+            tmp[i].pos[1] = mesh->verts[i].py + offset_px_y;
+            tmp[i].pos[2] = 0.0f;
+            tmp[i].pos[3] = 0.0f;
+            memcpy(tmp[i].paint0, p0, sizeof(p0));
+            tmp[i].paint1[0] = 0.0f;
+            tmp[i].paint1[1] = c->opacity;
+            tmp[i].paint1[2] = mesh->verts[i].cov;
+            tmp[i].paint1[3] = (float)c->clip_index;
+            tmp[i].meta[0] = 0.0f;
+            tmp[i].meta[1] = 0.0f;
+            tmp[i].meta[2] = 0.0f;
+            tmp[i].meta[3] = 0.0f;
+        }
+        res = lnv_r2d_push_path_verts_(c->r2d, tmp, vcount, &first);
+        if (res != LNV_OK) {
+            lnv_r2d_canvas_fail_(c, res, "glyph path: out of memory appending path vertices");
+            return;
+        }
+    } else {
+        first = c->r2d->path_vert_count;
+        dst = &c->r2d->path_verts[first];
+        for (i = 0u; i < vcount; ++i) {
+            dst[i].pos[0] = mesh->verts[i].px + offset_px_x;
+            dst[i].pos[1] = mesh->verts[i].py + offset_px_y;
+            dst[i].pos[2] = 0.0f;
+            dst[i].pos[3] = 0.0f;
+            memcpy(dst[i].paint0, p0, sizeof(p0));
+            dst[i].paint1[0] = 0.0f;
+            dst[i].paint1[1] = c->opacity;
+            dst[i].paint1[2] = mesh->verts[i].cov;
+            dst[i].paint1[3] = (float)c->clip_index;
+            dst[i].meta[0] = 0.0f;
+            dst[i].meta[1] = 0.0f;
+            dst[i].meta[2] = 0.0f;
+            dst[i].meta[3] = 0.0f;
+        }
+        c->r2d->path_vert_count += vcount;
+    }
+
+    memset(&item, 0, sizeof(item));
+    item.draw_kind = LNV_R2D_DRAW_PATH;
+    item.blend = c->blend;
+    memcpy(item.scissor, c->scissor, sizeof(item.scissor));
+    item.clip_chunk = c->clip_chunk;
+    item.pass_idx = c->current_pass;
+    item.mask_tex_id = c->has_mask_clip ? c->mask_tex_id : 0u;
+    item.path_vtx_first = first;
+    item.path_vtx_count = vcount;
+    if (c->has_mask_clip) c->mask_used = true;
+    res = lnv_r2d_push_item_(c->r2d, &item);
+    if (res != LNV_OK) {
+        lnv_r2d_canvas_fail_(c, res, "glyph path: out of memory pushing draw item");
+        return;
+    }
+}
