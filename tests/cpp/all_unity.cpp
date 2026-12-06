@@ -30,6 +30,8 @@
 #  include "../../src/text/font_match.c"
 #  include "../../src/text/boundaries.c"
 #  include "../../src/text/layout.c"
+#  include "../../src/text/caret.c"
+#  include "../../src/text/raster.c"
 #endif
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"

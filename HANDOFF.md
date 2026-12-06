@@ -4,6 +4,70 @@
 
 ---
 
+## 2026-12-06 · Neon · T2-TEXT-01 跟进：KI-041 跨样式整形上下文、`caret.c` 日志与 TD-015/TD-016（分支 `neon/T2-TEXT-01-followups`）
+
+状态：`in progress`（响应 Claude 对 PR #54/#56/#57 审查中标为"放到下一个 PR"的 3 项跟进。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 通过 `text.core` 13/13、`fuzz.font.replay`、`fuzz.text_layout.replay` 与 `check_repo.py`；全平台待本 PR CI 验证）。
+
+### 做了什么
+- **KI-041（[KNOWN_ISSUES.md](KNOWN_ISSUES.md)、`src/text/layout.c`、`src/text/text_internal.h`）**：
+  - 登记并关闭 KI-041：`ly_shape_slice` 改用 `hb_buffer_add_codepoints` 传入切片前后各最多 5 个码位（HarfBuzz `CONTEXT_LENGTH`）的段落（Stage 5）或行（Stage 7）上下文，并将输出 `cluster` 码位下标经 `byte_starts` 换算回相对切片起点的 UTF-8 字节偏移；
+  - 整形缓存（`LnvTextShapeEntry_`）键纳入前后上下文原始字节与 `(pre_len, slice_len)`，避免独立片段与词中片段互相污染；
+  - 先写失败测试再修：`tests/text/test_text.c` 新增 `text.layout_style_boundary_context`（构造含 `GSUB` `arab` `init`/`medi`/`fina` 查表的合成字体验证 `"بببب"` 单样式 vs 换色拆分字形 ID 完全一致且缓存隔离；Windows 另验系统字体 `"محمد"` 换色拆分与单样式字形 ID 完全一致）。
+- **`caret.c` Debug 警告改走 Core 日志（`src/text/caret.c`）**：
+  - `ct_snap_offset` 的非字素簇边界一次性 Debug 警告去掉 `fprintf(stderr, ...)` 与 `<stdio.h>`，改为经 `layout->fonts->engine->ctx` 调用 `LNV_LOG_WARNF(..., "text", ...)`，保留原子"只警告一次"计数器；在 `text.caret_hit_test_selection_move` 用 `LnvLogSink` 核对 Debug 下仅触发一次。
+- **技术债登记（[TECH_DEBT.md](TECH_DEBT.md)）**：
+  - 新增 **TD-015**（SheenBidi 3.0 `SB_CONFIG_DISABLE_SCRATCH_MEMORY`）与 **TD-016**（FreeType 2.13.3 `lnv_freetype` `-fno-sanitize=pointer-overflow`），均注明升级库时重新检查可去掉即去掉，且向上游报告前须先征得负责人同意。
+
+### 下一步
+- 按 `AGENTS.md §3.7` 持续工作队列，继续起草 `T2-RFC-04`（`docs/rfc/0010-animation-api.md`）与实现 `T2-R2D-02`。
+
+---
+
+## 2026-12-06 · Neon · T2-TEXT-01 PR 4：`core/path.h`、FreeType 灰度光栅化与字形轮廓、`fuzz_font` / `fuzz_text_layout` 与任务收尾（分支 `neon/T2-TEXT-01-raster`，目标分支 `neon/T2-TEXT-01-caret`）
+
+状态：`in progress`（T2-TEXT-01 全部 4 个 PR 已就绪：PR #53 已合并，PR #54、PR #56 均 CI 12/12 绿待审，本 PR 为 PR 4/4，待 CI 12/12（含 `fuzz_font` 与 `fuzz_text_layout` 60 s libFuzzer 冒烟）与 Claude 审查合并后正式闭环 `T2-TEXT-01`。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（`LNV_BUILD_SHARED=ON`）通过 `text.core` 12/12、`fuzz.font.replay`、`fuzz.text_layout.replay`、`cpp.headers` 与 `check_repo.py`；macOS Core Text 与 Android `AFontMatcher` 留各自平台文本任务）。
+
+### 做了什么
+- **Core 路径类型（RFC-0007 §7，`include/lunivect/core/path.h`、`src/core/path.c`）**：
+  - 定义 `LnvPathVerb`（`MOVE_TO`/`LINE_TO`/`QUAD_TO`/`CUBIC_TO`/`CLOSE`）、`LnvPathData` 与 `lnv_path_validate`（检查动词合法性、点数精确匹配、坐标有限性，任意线程）；
+  - 接入 `include/lunivect/core.h`、`src/core/CMakeLists.txt`、`tests/cpp/core_unity.cpp`、合并发行版与 `docs/api/reference/core.md`。
+- **属主线程 FreeType 光栅化与矢量轮廓（RFC-0008 §7，`include/lunivect/text.h`、`src/text/raster.c`）**：
+  - 新增 `LnvGlyphRasterMode`、`LnvGlyphHinting`、`LnvGlyphRasterDesc`、`LnvGlyphBitmap`、`lnv_text_rasterize_glyph`、`lnv_text_glyph_outline` 并重新生成 `docs/api/reference/text.md`；
+  - 引擎内维护属主线程专用的 32 槽 `FT_Face` LRU 缓存（自动经 `FT_Set_Var_Design_Coordinates` 同步可变字体轴坐标）、可复用灰度位图缓冲与可复用轮廓动词/点缓冲；跨线程调用返回 `LNV_ERR_WRONG_THREAD`；
+  - `lnv_text_rasterize_glyph`：支持 8 位灰度抗锯齿、1/4 像素水平亚像素位移（`subpixel_x 0..3`）、`NONE`/`LIGHT` 提示、合体粗体（`FT_Outline_Embolden`）与 12° 合体倾斜（`FT_Outline_Transform`），`size_px > 512` 返回 `LNV_ERR_LIMIT_EXCEEDED`，空白字形返回 `0×0`；
+  - `lnv_text_glyph_outline`：经 `FT_Outline_Decompose` 输出 y 向下、以画笔位置为原点的 `LnvPathData`（纯位图字形返回 `LNV_ERR_NOT_FOUND`，超大显示字号通过 1024 钳位 + 二次缩放防 26.6 定点溢出）。
+- **单元测试与 Fuzz 目标（`tests/text/test_text.c`、`tests/fuzz/fuzz_font.c`、`tests/fuzz/fuzz_text_layout.c`、`.github/workflows/ci.yml`）**：
+  - `text.raster_and_outlines`：构造含真实 400×700 方块轮廓的最小 TTF，覆盖 `lnv_path_validate`、`size_px > 512`、空白字形、实心像素覆盖、LIGHT 提示与亚像素、合体粗/斜体、轮廓 y 向下校验与大字号 2000、工作线程拒绝 `LNV_ERR_WRONG_THREAD`、借用字体缓冲释放后重新加载同字节字体的回归测试及零泄漏；
+  - 新增 `fuzz_font`（加载、HarfBuzz 整形、FreeType 光栅化、轮廓提取 + `lnv_path_validate`）与 `fuzz_text_layout`（随机样式/选项/UTF-8 排版 + 命中/光标/选区/移动），使用静默日志槽、附轻量种子语料并接入 `tests/CMakeLists.txt` 与 CI 60 s libFuzzer 冒烟任务；
+  - **CI 暴露并当场修复的三个并发/生命周期/上游 Sanitizer 问题**：
+    1. `fuzz_font` 在 Linux ASan 下检出借用字体缓冲（`!blob->owned`）在 `lnv_font_collection_release` 后仍被 `engine->ft_cache` 按 `face_id` 缓存并在释放原缓冲后复用导致 UAF：改为仅对自有 `blob` 增持引用计数、新增 `ft_cache_gen` 原子代号与 `blob_ptr` 身份比对，在集合析构时递增代号（属主线程上同步驱逐，跨线程析构由下次光栅化驱逐）并补齐 `win-msvc-asan` 可复现的回归测试；
+    2. `linux-clang-tsan` 检出上游 SheenBidi 3.0 `SBAllocator.c` 全局无锁暂存栈（`DetachBuffer`/`RecycleBuffer` 对 `buffer->next` 的非原子并发读写）数据竞争：在 `third_party/CMakeLists.txt` 为 `lnv_sheenbidi` 开启上游官方宏 `SB_CONFIG_DISABLE_SCRATCH_MEMORY`（已随 PR #54 合入，不修改 `third_party/sheenbidi/` 上游源码，保持 `MANIFEST.json` 哈希不变）；
+    3. `fuzz_font` 在 65 536+ 次变异后于 Linux UBSan 检出上游 FreeType 2.13.3 `ftgloadr.c:156/159` 对 `base.extra_points` 做 `NULL + 0` 运算（同文件 149–151 行用了 `FT_OFFSET`，156/159 行遗漏）：在 `third_party/CMakeLists.txt` 仅对 `lnv_freetype` 加上 `-fno-sanitize=pointer-overflow`（保留 ASan 与其余全部 UBSan 检查，且不修改上游源码）。
+  - 更新 `TASKS.md` 与 `docs/status/feature-matrix.md`。
+
+### 下一步
+- 已达 AGENTS §3.7 待审 PR 上限（3 个：PR #54、#56 与本 PR），等待 Claude 审查意见并及时响应；待合并后推进下一队列任务（`T2-R2D-02` / `T2-R2D-03`）。
+
+---
+
+## 2026-12-06 · Neon · T2-TEXT-01 PR 3：命中测试、光标、选区矩形与视觉/逻辑导航（分支 `neon/T2-TEXT-01-caret`，目标分支 `neon/T2-TEXT-01-layout`）
+
+状态：`in progress`（T2-TEXT-01 PR 3/4，基于 PR #54 分支 `neon/T2-TEXT-01-layout`；待 PR #54 合并后合流。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（`LNV_BUILD_SHARED=ON`）通过 `text.core` 11/11 与 `check_repo.py`，Linux/macOS/Android 待本 PR CI 验证）。
+
+### 做了什么
+- **扩展公共头与 API 参考（`include/lunivect/text.h`、`docs/api/reference/text.md`）**：按 RFC-0008 §6 新增 `LnvTextAffinity`、`LnvTextPosition`、`LnvTextCaret`、`LnvTextMovement` 及 4 个 `LNV_API` 函数（`lnv_text_layout_hit_test`、`lnv_text_layout_caret`、`lnv_text_layout_selection_rects`、`lnv_text_layout_move`），接入 `CMakeLists.txt` 与 `tests/cpp/all_unity.cpp`。
+- **统一视觉字素簇几何模型（`src/text/caret.c`）**：
+  - 将每行字形跑段按 HarfBuzz cluster 聚合后结合 `libunibreak` UAX #29 拆分为视觉从左到右的字素簇包围盒；
+  - 多字素簇连字优先查 HarfBuzz `hb_ot_layout_get_ligature_carets`（`GDEF` LigCaretList），字体无此表时按字素簇数等分（RTL 从右往左数，ADR-0005 决策 9）；
+  - 非字素簇边界的 UTF-8 字节偏移自动吸附至最近边界，并在 Debug 构建通过原子标记仅警告一次（TSan 安全）；
+  - 命中测试支持行内左右半区判断与越界钳制；光标支持软换行 `UPSTREAM`/`DOWNSTREAM` 归属与双向边界主/次双光标（`has_secondary`）；选区支持跨行与双向不连续多矩形合并输出；导航支持按视觉槽位单调左右跨双向边界移动、视觉词移动、视觉行首/行尾及逻辑字素簇前移/退格。
+- **单元测试（`tests/text/test_text.c`：`text.caret_hit_test_selection_move`）**：覆盖命中测试、软换行双亲和光标、非边界字节吸附、双向边界主/次光标互换、双向不连续选区（单行 2 矩形）、混合 LTR/RTL 12 步单调视觉左右移动、词/逻辑导航及 Windows 阿拉伯语 `"لا"` 连字内部光标切分。
+
+### 下一步
+- 等待本 PR CI 12/12 通过后继续开 PR 4/4（`include/lunivect/core/path.h`、FreeType 灰度光栅化与字形轮廓、`fuzz_font` + 排版 fuzz，关闭 `T2-TEXT-01`）。
+
+---
+
 ## 2026-12-06 · Neon · T2-TEXT-01 PR 2：段落排版流水线 ①–⑧、并发排版与 Unicode 17.0.0 核对（分支 `neon/T2-TEXT-01-layout`）
 
 状态：`in progress`（T2-TEXT-01 PR 2/4；PR 1 #53 已合并。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan` 与 `LNV_BUILD_SHARED=ON` 通过 `text.core` 10/10、`cpp.headers`、`check_repo.py` 及 Unicode 17.0.0 官方 `GraphemeBreakTest`/`LineBreakTest` 核对；Linux TSan/ASan/fontconfig、macOS 与 Android 交叉编译待本 PR CI 验证）。

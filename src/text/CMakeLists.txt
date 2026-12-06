@@ -5,7 +5,9 @@ set(LNV_TEXT_SOURCES
     text_engine.c
     font_match.c
     boundaries.c
-    layout.c)
+    layout.c
+    caret.c
+    raster.c)
 if(WIN32)
     list(APPEND LNV_TEXT_SOURCES platform_win.cpp)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")

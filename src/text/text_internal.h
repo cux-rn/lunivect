@@ -26,6 +26,7 @@ LNV_EXTERN_C_BEGIN
 #define LNV_TEXT_FACE_BLOCK_CAP 32u
 #define LNV_TEXT_SCRATCH_POOL_CAP 16u
 #define LNV_TEXT_SHAPE_CACHE_MAX_INPUT_BYTES 256u
+#define LNV_TEXT_FT_CACHE_CAP 32u
 
 typedef struct LnvTextPlat_ LnvTextPlat_;
 
@@ -134,6 +135,27 @@ struct LnvTextEngine {
     uint32_t retired_ft_count;
     uint32_t retired_ft_cap;
 
+    /* Owner-thread-only FreeType face cache & reusable raster/outline output buffers (RFC-0008 §7). */
+    struct LnvTextFtCacheEntry_ {
+        uint32_t face_id;
+        LnvTextBlob_ *blob;           /* retained while cached ONLY when blob_owned == true */
+        const LnvTextBlob_ *blob_ptr; /* identity match only; never dereferenced when !blob_owned */
+        void *ft_face;                /* FT_Face */
+        uint64_t last_use;
+        bool blob_owned;
+    } ft_cache[LNV_TEXT_FT_CACHE_CAP];
+    uint64_t ft_cache_tick;
+    LnvAtomicU32 ft_cache_gen;        /* bumped on collection teardown to invalidate borrowed faces */
+    uint32_t ft_cache_seen_gen;
+
+    uint8_t *raster_buf;
+    size_t raster_buf_cap;
+
+    LnvPathVerb *outline_verbs;
+    uint32_t outline_verb_cap;
+    LnvVec2 *outline_points;
+    uint32_t outline_point_cap;
+
     /* Per-thread reusable HarfBuzz + SheenBidi scratch pool (lock-protected pop/push,
      * freed cleanly in lnv_text_engine_destroy so LeakSanitizer never sees TLS leaks). */
     LnvMutex scratch_lock;
@@ -171,6 +193,8 @@ typedef struct LnvTextShapeEntry_ {
     uint32_t hb_dir;
     uint64_t lang_hash;
     uint64_t feat_hash;
+    uint32_t pre_len;
+    uint32_t slice_len;
     uint32_t text_len;
     uint32_t glyph_count;
     size_t mem_bytes;
@@ -280,6 +304,8 @@ bool lnv_text_plat_sa_line_breaks_(LnvTextPlat_ *plat, const uint32_t *codepoint
 void lnv_text_scratch_acquire_(LnvTextEngine *engine, hb_buffer_t **out_hb, void **out_script_loc);
 void lnv_text_scratch_release_(LnvTextEngine *engine, hb_buffer_t *hb, void *script_loc);
 void lnv_text_shape_cache_destroy_(LnvTextEngine *engine);
+void lnv_text_raster_flush_borrowed_(LnvTextEngine *engine);
+void lnv_text_raster_destroy_(LnvTextEngine *engine);
 
 /* ---- UAX #14 line-break helper (layout.c; also exercised by Unicode conformance tests) ------- */
 /* Compute UAX #14 break classes (libunibreak LINEBREAK_* values) for UTF-32 codepoints using

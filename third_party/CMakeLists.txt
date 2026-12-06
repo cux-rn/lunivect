@@ -114,6 +114,12 @@ if(LNV_ENABLE_TEXT)
         PUBLIC "FT_CONFIG_OPTIONS_H=<lnv_ftoption.h>" "FT_CONFIG_MODULES_H=<lnv_ftmodule.h>"
         PRIVATE FT2_BUILD_LIBRARY)
     lnv_apply_third_party_defaults(lnv_freetype)
+    if(NOT MSVC AND "undefined" IN_LIST LNV_SANITIZE)
+        # Upstream FreeType 2.13.3 ftgloadr.c:156/159 computes `NULL + 0` on `base.extra_points`
+        # (omitting the FT_OFFSET guard used on lines 149-151), triggering Clang UBSan
+        # pointer-overflow under fuzz_font. Keep ASan and all other UBSan checks enabled.
+        target_compile_options(lnv_freetype PRIVATE -fno-sanitize=pointer-overflow)
+    endif()
 
     # HarfBuzz: the single-file build harfbuzz.cc, with HarfBuzz's own OpenType font functions (no
     # FreeType, ICU or GLib integration). It needs neither exceptions nor RTTI nor the C++ runtime

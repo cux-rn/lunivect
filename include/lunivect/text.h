@@ -371,6 +371,131 @@ LNV_API uint32_t lnv_text_layout_decoration_count(const LnvTextLayout *layout);
 LNV_API bool lnv_text_layout_decoration(const LnvTextLayout *layout, uint32_t index,
                                         LnvTextDecorationRect *out_rect);
 
+/* ==== Hit testing, carets, selection and navigation (RFC-0008 §6) ============================= */
+
+typedef uint32_t LnvTextAffinity;
+#define LNV_TEXT_AFFINITY_DOWNSTREAM 0u   /* the caret belongs to the character after the offset */
+#define LNV_TEXT_AFFINITY_UPSTREAM 1u     /* ... to the character before it (end of a wrapped line, bidi edges) */
+
+typedef struct LnvTextPosition {
+    size_t offset;
+    LnvTextAffinity affinity;
+} LnvTextPosition;
+
+typedef struct LnvTextCaret {
+    LnvRect primary;                 /* DIP, width 0: callers widen it */
+    LnvRect secondary;               /* at a bidi boundary: where the other direction's text continues */
+    bool has_secondary;
+    uint32_t line;
+} LnvTextCaret;
+
+typedef uint32_t LnvTextMovement;
+#define LNV_TEXT_MOVE_LEFT 0u            /* one grapheme cluster, visually */
+#define LNV_TEXT_MOVE_RIGHT 1u
+#define LNV_TEXT_MOVE_WORD_LEFT 2u       /* to the previous word start, visually */
+#define LNV_TEXT_MOVE_WORD_RIGHT 3u
+#define LNV_TEXT_MOVE_LINE_START 4u      /* visual start of the line */
+#define LNV_TEXT_MOVE_LINE_END 5u
+#define LNV_TEXT_MOVE_NEXT 6u            /* one grapheme cluster, logically (delete forward) */
+#define LNV_TEXT_MOVE_PREV 7u            /* (backspace) */
+
+/**
+ * Find the closest UTF-8 byte position and affinity to `point` (DIP, relative to the layout
+ * origin).
+ * @return true if `point` lies inside a line's bounding box; false if clamped to the nearest edge.
+ * @ownership Writes to caller-provided `out_position`.
+ * @thread any
+ * @stability experimental
+ */
+LNV_API bool lnv_text_layout_hit_test(const LnvTextLayout *layout, LnvVec2 point, LnvTextPosition *out_position);
+
+/**
+ * Compute caret geometry (width 0 DIP) for `position`. At a bidi direction boundary, both primary
+ * and secondary carets are returned (`has_secondary = true`), ordered by `position.affinity`.
+ * Offsets not on a grapheme cluster boundary are snapped to the nearest boundary (warning once in
+ * Debug builds).
+ * @return void (zeroes `out_caret` for NULL layout).
+ * @ownership Writes to caller-provided `out_caret`.
+ * @thread any
+ * @stability experimental
+ */
+LNV_API void lnv_text_layout_caret(const LnvTextLayout *layout, LnvTextPosition position, LnvTextCaret *out_caret);
+
+/**
+ * Compute visual selection rectangles covering logical UTF-8 byte range `[start, end)`. Bidirectional
+ * selections may produce multiple disjoint rectangles on a single line. Writes up to `capacity`
+ * rectangles into `rects` (may be NULL when `capacity == 0`) and returns the total rectangle count.
+ * @return Total number of selection rectangles covering `[start, end)`.
+ * @ownership Writes to caller-provided `rects` buffer.
+ * @thread any
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_text_layout_selection_rects(const LnvTextLayout *layout, size_t start, size_t end,
+                                                 LnvRect *rects, uint32_t capacity);
+
+/**
+ * Move a text position visually (LEFT/RIGHT/WORD_LEFT/WORD_RIGHT/LINE_START/LINE_END) or logically
+ * (NEXT/PREV grapheme cluster) within `layout`.
+ * @return New UTF-8 byte position and affinity.
+ * @ownership Value return.
+ * @thread any
+ * @stability experimental
+ */
+LNV_API LnvTextPosition lnv_text_layout_move(const LnvTextLayout *layout, LnvTextPosition from,
+                                             LnvTextMovement movement);
+
+/* ==== Rasterization and glyph outlines (owner thread, RFC-0008 §7) ============================ */
+
+typedef uint32_t LnvGlyphRasterMode;
+#define LNV_GLYPH_RASTER_GRAY 0u     /* 8-bit coverage; color glyph modes come with T2-TEXT-02 */
+
+typedef uint32_t LnvGlyphHinting;
+#define LNV_GLYPH_HINTING_NONE 0u
+#define LNV_GLYPH_HINTING_LIGHT 1u   /* vertical-only (FT_LOAD_TARGET_LIGHT); advances unchanged */
+
+#define LNV_TEXT_MAX_RASTER_PX 512.0f
+
+typedef struct LnvGlyphRasterDesc {
+    float size_px;                   /* physical pixels; > 0 and <= 512 */
+    uint32_t subpixel_x;             /* 0..3: x offset in quarter pixels (Text §4, Render2D cache key) */
+    uint32_t synthesis;              /* LNV_FONT_SYNTHETIC_* from the glyph run */
+    LnvGlyphRasterMode mode;
+    LnvGlyphHinting hinting;         /* part of the Render2D cache key */
+} LnvGlyphRasterDesc;
+
+typedef struct LnvGlyphBitmap {
+    uint32_t width, height;          /* 0, 0 for blank glyphs (space) */
+    int32_t left, top;               /* bitmap origin relative to the pen position, pixels, y up */
+    uint32_t pitch;
+    const uint8_t *pixels;           /* valid until the next rasterize call on this engine */
+} LnvGlyphBitmap;
+
+/**
+ * Rasterize one glyph into an 8-bit grayscale coverage bitmap using FreeType. Hinting never
+ * changes horizontal advances, so layouts stay valid at every scale. Returned pixel pointer stays
+ * valid until the next rasterize call or engine destruction.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_LIMIT_EXCEEDED (size_px above 512), LNV_ERR_INVALID_DATA, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Writes metadata to `out_bitmap`; pixel storage is owned by `engine`.
+ * @thread owner thread of `engine`
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_text_rasterize_glyph(LnvTextEngine *engine, const LnvFontFace *face, uint32_t glyph,
+                                           const LnvGlyphRasterDesc *desc, LnvGlyphBitmap *out_bitmap);
+
+/**
+ * Extract the vector outline of `glyph` at `size` (DIP or pixels, caller's choice), y down,
+ * origin at the pen position, as `LnvPathData` (lunivect/core/path.h). Returned arrays stay valid
+ * until the next outline call or engine destruction.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_NOT_FOUND (bitmap-only glyph), LNV_ERR_INVALID_DATA, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Writes path views to `out_path`; verb and point storage is owned by `engine`.
+ * @thread owner thread of `engine`
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_text_glyph_outline(LnvTextEngine *engine, const LnvFontFace *face, uint32_t glyph, float size,
+                                         uint32_t synthesis, LnvPathData *out_path);
+
 /* ==== Plain-text boundaries (UAX #29) ========================================================= */
 
 /**
