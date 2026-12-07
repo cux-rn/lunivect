@@ -38,6 +38,15 @@
 #  include "../../src/text/raster.c"
 #  include "../../src/text/color_glyph.c"
 #endif
+#if defined(LNV_UNITY_UI)
+#  include "../../src/ui/generated/widget_tables.c"
+#  include "../../src/ui/generated/builtin_themes.c"
+#  include "../../src/ui/ui_value.c"
+#  include "../../src/ui/ui_registry.c"
+#  include "../../src/ui/ui_tree.c"
+#  include "../../src/ui/ui_props.c"
+#  include "../../src/ui/ui_anim.c"
+#endif
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"
 #endif

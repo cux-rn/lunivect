@@ -13,4 +13,4 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [platform](platform.md) | `platform.h` | 29 |
 | [image](image.md) | `image.h` | 5 |
 | [app](app.md) | `app.h` | 20 |
-| [ui](ui.md) | `ui_widgets.h` | 21 |
+| [ui](ui.md) | `ui.h`, `ui_widgets.h` | 74 |

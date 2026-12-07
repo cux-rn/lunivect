@@ -76,7 +76,7 @@
 | Text | FreeType 属主线程灰度光栅化（1/4 px 亚像素、`NONE`/`LIGHT` 提示、合体粗体/斜体、`> 512 px` 超限保护）、`FT_Outline_Decompose` y 向下矢量轮廓（`LnvPathData`）、`lnv_text_layout_engine`/`lnv_text_engine_context` 与上下文唯一 `lnv_font_face_id`、`fuzz_font` 与 `fuzz_text_layout`（T2-TEXT-01 PR 4 + T2-R2D-03，RFC-0008 §7–§8） | done（PR #57、#58、#67，CI） | 2 |
 | Text | 彩色字形（`LNV_GLYPH_RASTER_COLOR`、`lnv_font_face_has_color`、COLRv1 全节点/28 合成模式/3 渐变×3 延伸/Var 节点/ClipBox 与防环超限保护、> 4 MiB 临时缓冲自动释放、COLRv0、CBDT/sbix 经 HarfBuzz 子字体 + 可选 `Lunivect::Image`、UTS #51 Emoji 呈现方式与系统 Emoji 字体、字体面引擎归属校验，T2-TEXT-02 PR 1，RFC-0008 §4/§7） | done（PR #70、#71、#72，CI：Windows 4 配置含 ASan、Linux 4 配置含 ASan/TSan、macOS、Android arm64 构建、`LNV_ENABLE_IMAGE=OFF`、`LNV_BUILD_SHARED=ON`、`fuzz_font` 与 `seguiemj.ttf` 51 字形全过；Release 实测 32 px 0.148 ms/字形、128 px 1.284 ms/字形，见 `reports/2026-12-07-text-colrv1-bench.md`；未在 Android 实机上运行） | 2 |
 | Text | 竖排、断字、Ruby、SVG-in-OT | not planned (1.0) | — |
-| UI | 核心与基础控件 | not started | 2 |
+| UI | 核心与基础控件 | in progress（T2-UI-01 PR 1：节点树、8 层属性系统、动画层、控件/属性/事件注册表与生成表接入；样式主题/布局/输入绘制/控件集待 PR 2–5 实现） | 2 |
 | UI | 高级控件（Studio 所需） | not started | 3 |
 | UI | 无障碍（Windows UIA） | not started | 4 |
 | Layout | 语言、编译器、LSP、二进制、热重载 | not started | 3 |

@@ -1,0 +1,822 @@
+/*
+ * Lunivect UI - Object model, node tree, typed property system, animation layer, and widget
+ * metadata/class registry (T2-UI-01, RFC-0011).
+ * SPDX-License-Identifier: MIT
+ *
+ * Depends on Core, Render2D, Text, and Animation (04-modules); does NOT depend on Platform or App.
+ * All declarations are @stability experimental in Phase 2.
+ */
+#ifndef LUNIVECT_UI_H
+#define LUNIVECT_UI_H
+
+#include "lunivect/animation.h"
+#include "lunivect/core.h"
+#include "lunivect/render2d.h"
+#include "lunivect/text.h"
+#include "lunivect/ui_widgets.h"
+
+#include <stddef.h>
+
+LNV_EXTERN_C_BEGIN
+
+/* ==== Limits & Resource Caps (RFC-0011 §14) ================================================== */
+
+#define LNV_UI_MAX_NODES (1u << 20)           /* per UI */
+#define LNV_UI_MAX_DEPTH 256u
+#define LNV_UI_MAX_STRING_BYTES (16u << 20)   /* same as LNV_TEXT_MAX_LAYOUT_BYTES */
+#define LNV_UI_MAX_CUSTOM_WIDGETS 4096u
+#define LNV_UI_MAX_CLASS_PROPERTIES 256u
+#define LNV_UI_MAX_QUEUED_EVENTS 65536u       /* pending input events per frame */
+#define LNV_UI_MAX_POSTED_TASKS 65536u
+#define LNV_UI_MAX_BINDING_PATH 256u
+#define LNV_THEME_MAX_RULES 65535u
+#define LNV_THEME_MAX_TOKENS 65535u
+
+/* ==== Objects, Handles & IDs (RFC-0011 §1) =================================================== */
+
+typedef struct LnvUi LnvUi;           /* system object: one per window or embedded surface */
+typedef struct LnvTheme LnvTheme;     /* immutable; shared between UIs; retain/release */
+typedef struct LnvStore LnvStore;     /* standard observable data store */
+
+typedef struct LnvNode { uint64_t id; } LnvNode;                 /* generational handle; {0} = none */
+typedef struct LnvCommand { uint64_t id; } LnvCommand;
+typedef struct LnvSubscription { uint64_t id; } LnvSubscription;
+
+#define LNV_HANDLE_TAG_UI_NODE 0x38u
+#define LNV_HANDLE_TAG_UI_COMMAND 0x39u
+#define LNV_HANDLE_TAG_UI_SUBSCRIPTION 0x3Au
+
+typedef uint32_t LnvWidgetClassId;    /* built-in: LNV_WIDGET_* (generated); custom: >= 0x10000 */
+typedef uint32_t LnvPropId;           /* built-in: LNV_PROP_* (generated); custom: >= 0x10000 */
+typedef uint32_t LnvUiEventType;      /* built-in: LNV_UI_EVENT_*; widget events (generated); custom: >= 0x10000 */
+
+#define LNV_UI_CUSTOM_ID_FIRST 0x10000u
+
+LNV_INLINE bool lnv_node_is_null(LnvNode n) { return n.id == 0u; }
+LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b) { return a.id == b.id; }
+
+/* ==== Built-in Core UI Event Types (RFC-0011 §7; 1..255 reserved, aligned with ui_widgets.h) == */
+
+#define LNV_UI_EVENT_POINTER_DOWN 1u
+#define LNV_UI_EVENT_POINTER_UP 2u
+#define LNV_UI_EVENT_POINTER_MOVE 3u
+#define LNV_UI_EVENT_POINTER_WHEEL 4u
+#define LNV_UI_EVENT_POINTER_CANCEL 5u
+#define LNV_UI_EVENT_POINTER_ENTER 6u
+#define LNV_UI_EVENT_POINTER_LEAVE 7u
+#define LNV_UI_EVENT_KEY_DOWN 8u
+#define LNV_UI_EVENT_KEY_UP 9u
+#define LNV_UI_EVENT_TEXT_INPUT 10u
+#define LNV_UI_EVENT_TEXT_EDITING 11u
+#define LNV_UI_EVENT_FOCUS_GAINED 12u
+#define LNV_UI_EVENT_FOCUS_LOST 13u
+#define LNV_UI_EVENT_CLICK 14u
+#define LNV_UI_EVENT_DOUBLE_CLICK 15u
+#define LNV_UI_EVENT_LONG_PRESS 16u
+#define LNV_UI_EVENT_DRAG_START 17u
+#define LNV_UI_EVENT_DRAG_MOVE 18u
+#define LNV_UI_EVENT_DRAG_END 19u
+#define LNV_UI_EVENT_SCROLL 20u
+#define LNV_UI_EVENT_VALUE_CHANGED 21u
+#define LNV_UI_EVENT_PROPERTY_CHANGED 22u
+#define LNV_UI_EVENT_TIMER 23u
+#define LNV_UI_EVENT_POPUP_CLOSED 24u
+
+/* ==== Host Services (RFC-0011 §12) =========================================================== */
+
+typedef struct LnvUiHostServices {
+    uint32_t size;
+    void *user;
+    LnvResult (*set_clipboard_text)(void *user, const char *utf8);
+    LnvResult (*get_clipboard_text)(void *user, LnvStrBuf *out);
+    LnvResult (*set_cursor)(void *user, LnvSystemCursor cursor);
+    LnvResult (*set_text_input)(void *user, bool enabled, LnvRect caret);   /* viewport DIP */
+    LnvResult (*open_url)(void *user, const char *url);
+    void (*request_frame)(void *user);                                      /* [any-thread] */
+} LnvUiHostServices;
+
+/* ==== Value Types & Property Metadata (RFC-0011 §4) ========================================== */
+
+typedef uint32_t LnvValueType;
+#define LNV_VALUE_NONE 0u
+#define LNV_VALUE_BOOL 1u
+#define LNV_VALUE_INT32 2u
+#define LNV_VALUE_FLOAT 3u
+#define LNV_VALUE_LENGTH 4u
+#define LNV_VALUE_COLOR 5u          /* LnvColor8, straight alpha, sRGB */
+#define LNV_VALUE_STRING 6u         /* UTF-8 */
+#define LNV_VALUE_ENUM 7u           /* index into the property's value names */
+#define LNV_VALUE_FLAGS 8u          /* bit i = value name i */
+#define LNV_VALUE_THICKNESS 9u
+#define LNV_VALUE_CORNER_RADII 10u  /* LnvCornerRadii (render2d.h) */
+#define LNV_VALUE_SIZE 11u          /* LnvVec2, DIP */
+#define LNV_VALUE_POINT 12u         /* LnvVec2, DIP */
+#define LNV_VALUE_TRANSFORM 13u     /* LnvMat3, render transform (does not affect layout) */
+#define LNV_VALUE_IMAGE 14u         /* LnvRender2DImage, borrowed: the application keeps it alive */
+#define LNV_VALUE_BRUSH 15u         /* LnvPaint; gradient points in the node's unit box (0..1) */
+#define LNV_VALUE_DURATION 16u      /* int64 ns */
+#define LNV_VALUE_EASING 17u        /* LnvEasing (animation.h) */
+#define LNV_VALUE_NODE 18u
+#define LNV_VALUE_COMMAND 19u
+#define LNV_VALUE_TRACKS 20u        /* grid track list */
+
+typedef uint32_t LnvLengthUnit;
+#define LNV_UNIT_DP 0u              /* DIP (default) */
+#define LNV_UNIT_PX 1u              /* physical pixels */
+#define LNV_UNIT_PERCENT 2u         /* of the parent's available space on that axis */
+#define LNV_UNIT_EM 3u              /* of the node's effective font size */
+#define LNV_UNIT_FILL 4u            /* share of the remaining space; value = weight (1 = "fill", 2 = "2*") */
+#define LNV_UNIT_AUTO 5u            /* size to content ("wrap" / "auto"); value ignored */
+
+typedef struct LnvLength {
+    float value;
+    LnvLengthUnit unit;
+} LnvLength;
+
+typedef struct LnvThickness {
+    float left, top, right, bottom;   /* DIP */
+} LnvThickness;
+
+typedef struct LnvGridTrack {
+    LnvLength size;                   /* DP/PX, AUTO, or FILL(weight) */
+    float min_size, max_size;         /* DIP; 0 and INFINITY = unconstrained */
+    const char *shared_group;         /* tracks with the same group get the same size across grids; NULL = none */
+} LnvGridTrack;
+
+typedef struct LnvValue {
+    LnvValueType type;
+    union {
+        bool b;
+        int32_t i;
+        float f;
+        LnvLength length;
+        LnvColor8 color;
+        struct {
+            const char *ptr;
+            size_t len;
+        } str;
+        uint32_t bits;                /* ENUM, FLAGS */
+        LnvThickness thickness;
+        LnvCornerRadii radii;
+        LnvVec2 vec2;
+        LnvMat3 transform;
+        LnvRender2DImage image;
+        LnvPaint brush;
+        int64_t duration_ns;
+        LnvEasing easing;
+        LnvNode node;
+        LnvCommand command;
+        struct {
+            const LnvGridTrack *items;
+            uint32_t count;
+        } tracks;
+    } u;
+} LnvValue;
+
+LNV_INLINE LnvLength lnv_length(float value, LnvLengthUnit unit)
+{
+    LnvLength l;
+    l.value = value;
+    l.unit = unit;
+    return l;
+}
+LNV_INLINE LnvLength lnv_length_dp(float dp) { return lnv_length(dp, LNV_UNIT_DP); }
+LNV_INLINE LnvLength lnv_length_auto(void) { return lnv_length(0.0f, LNV_UNIT_AUTO); }
+LNV_INLINE LnvLength lnv_length_fill(float weight) { return lnv_length(weight, LNV_UNIT_FILL); }
+
+LNV_INLINE LnvThickness lnv_thickness(float left, float top, float right, float bottom)
+{
+    LnvThickness t;
+    t.left = left;
+    t.top = top;
+    t.right = right;
+    t.bottom = bottom;
+    return t;
+}
+LNV_INLINE LnvThickness lnv_thickness_all(float v) { return lnv_thickness(v, v, v, v); }
+
+typedef uint32_t LnvPropFlags;
+#define LNV_PROP_AFFECTS_MEASURE 0x01u
+#define LNV_PROP_AFFECTS_ARRANGE 0x02u
+#define LNV_PROP_AFFECTS_RENDER 0x04u
+#define LNV_PROP_AFFECTS_SEMANTICS 0x08u
+#define LNV_PROP_INHERITS 0x10u       /* font, foreground, direction, lang */
+#define LNV_PROP_BINDABLE 0x20u
+#define LNV_PROP_ANIMATABLE 0x40u
+#define LNV_PROP_ATTACHED 0x80u       /* defined by a container, set on its children ("Grid.row") */
+
+typedef struct LnvPropertyInfo {
+    const char *name;                 /* camelCase; attached: "Grid.row" */
+    LnvValueType type;
+    LnvPropFlags flags;
+    LnvWidgetClassId owner;           /* class that declares it */
+    LnvValue default_value;
+    const char *const *value_names;   /* ENUM / FLAGS */
+    uint32_t value_name_count;
+    float min_value, max_value;       /* numeric types; -INFINITY / INFINITY = none */
+} LnvPropertyInfo;
+
+typedef uint32_t LnvValueSource;
+#define LNV_SOURCE_DEFAULT 0u
+#define LNV_SOURCE_INHERITED 1u
+#define LNV_SOURCE_STYLE_TYPE 2u
+#define LNV_SOURCE_STYLE_CLASS 3u
+#define LNV_SOURCE_STYLE_STATE 4u
+#define LNV_SOURCE_LOCAL 5u
+#define LNV_SOURCE_BINDING 6u
+#define LNV_SOURCE_ANIMATION 7u
+
+/* ==== Layout, Semantics, Events, States & Theme Shared Types (RFC-0011 §5–§11) =============== */
+
+typedef struct LnvConstraints {
+    float min_width, max_width, min_height, max_height;   /* DIP */
+} LnvConstraints;
+
+typedef struct LnvMeasureResult {
+    LnvVec2 size;
+    float baseline;                   /* NaN = none */
+} LnvMeasureResult;
+
+#define LNV_ROUTING_DIRECT 0u
+#define LNV_ROUTING_BUBBLE 1u
+#define LNV_ROUTING_TUNNEL_BUBBLE 2u
+
+#define LNV_PHASE_TUNNEL 0u
+#define LNV_PHASE_TARGET 1u
+#define LNV_PHASE_BUBBLE 2u
+
+typedef struct LnvUiEvent {
+    LnvUiEventType type;
+    uint32_t phase;
+    LnvNode target;                   /* original target */
+    LnvNode current;                  /* node whose handler runs */
+    int64_t timestamp_ns;             /* from the input event (H clock); 0 if synthesized */
+    LnvVec2 position;                 /* pointer events: in `current`'s local space, DIP; else 0 */
+    const LnvEvent *input;            /* the input event, NULL if synthesized */
+    const void *args;                 /* per type; NULL if none */
+    bool handled;
+} LnvUiEvent;
+
+typedef uint32_t LnvStates;
+#define LNV_STATE_HOVER 0x01u         /* managed by UI */
+#define LNV_STATE_PRESSED 0x02u       /* managed by UI */
+#define LNV_STATE_FOCUSED 0x04u       /* managed by UI */
+#define LNV_STATE_FOCUS_VISIBLE 0x08u /* managed by UI */
+#define LNV_STATE_DISABLED 0x10u      /* managed by UI (enabled property, disabled command) */
+#define LNV_STATE_CHECKED 0x20u       /* set by widgets or the application */
+#define LNV_STATE_SELECTED 0x40u
+#define LNV_STATE_INVALID 0x80u
+#define LNV_STATE_CUSTOM_FIRST 0x10000u   /* bits 16..31: declared by custom widgets */
+
+typedef uint32_t LnvSemanticRole;
+#define LNV_ROLE_GENERIC 0u
+#define LNV_ROLE_GROUP 1u
+#define LNV_ROLE_WINDOW 2u
+#define LNV_ROLE_TEXT 3u
+#define LNV_ROLE_IMAGE 4u
+#define LNV_ROLE_BUTTON 5u
+#define LNV_ROLE_CHECKBOX 6u
+#define LNV_ROLE_RADIO 7u
+#define LNV_ROLE_SWITCH 8u
+#define LNV_ROLE_SLIDER 9u
+#define LNV_ROLE_PROGRESS 10u
+#define LNV_ROLE_TEXT_FIELD 11u
+#define LNV_ROLE_SCROLL_VIEW 12u
+#define LNV_ROLE_TOOLTIP 13u
+#define LNV_ROLE_LINK 14u
+#define LNV_ROLE_LIST 15u
+#define LNV_ROLE_CANVAS 16u
+
+#define LNV_SEM_STATE_CHECKED 0x001u
+#define LNV_SEM_STATE_MIXED 0x002u
+#define LNV_SEM_STATE_EXPANDED 0x004u
+#define LNV_SEM_STATE_DISABLED 0x008u
+#define LNV_SEM_STATE_READ_ONLY 0x010u
+#define LNV_SEM_STATE_REQUIRED 0x020u
+#define LNV_SEM_STATE_INVALID 0x040u
+#define LNV_SEM_STATE_SELECTED 0x080u
+#define LNV_SEM_STATE_FOCUSED 0x100u
+#define LNV_SEM_STATE_FOCUSABLE 0x200u
+#define LNV_SEM_STATE_HIDDEN 0x400u
+
+#define LNV_SEM_ACTION_CLICK 0x01u
+#define LNV_SEM_ACTION_FOCUS 0x02u
+#define LNV_SEM_ACTION_INCREMENT 0x04u
+#define LNV_SEM_ACTION_DECREMENT 0x08u
+#define LNV_SEM_ACTION_SET_VALUE 0x10u
+#define LNV_SEM_ACTION_SCROLL_INTO_VIEW 0x20u
+#define LNV_SEM_ACTION_EXPAND 0x40u
+#define LNV_SEM_ACTION_COLLAPSE 0x80u
+
+typedef struct LnvSemantics {
+    LnvSemanticRole role;
+    const char *name;
+    const char *description;
+    const char *value_text;
+    float value, min_value, max_value;   /* NaN = none */
+    uint32_t states;
+    uint32_t actions;
+    LnvNode labelled_by;
+} LnvSemantics;
+
+typedef struct LnvThemeToken {
+    const char *name;                 /* "color.accent" */
+    LnvValue value;
+} LnvThemeToken;
+
+typedef struct LnvStyleSetter {
+    const char *property;             /* property name */
+    LnvValue value;                   /* used when token is NULL */
+    const char *token;                /* take the value from this token */
+    int64_t transition_ns;            /* > 0: animate changes caused by this rule */
+    LnvEasing transition_easing;
+} LnvStyleSetter;
+
+typedef struct LnvStyleRule {
+    const char *widget;               /* class name; NULL = any */
+    const char *style_class;          /* NULL = none */
+    LnvStates states;                 /* all of them must be set; 0 = none */
+    const LnvStyleSetter *setters;
+    uint32_t setter_count;
+} LnvStyleRule;
+
+typedef uint32_t LnvDensity;
+#define LNV_DENSITY_REGULAR 0u
+#define LNV_DENSITY_COMPACT 1u
+#define LNV_DENSITY_COMFORTABLE 2u
+
+typedef uint32_t LnvBuiltinTheme;
+#define LNV_BUILTIN_THEME_LIGHT 0u
+#define LNV_BUILTIN_THEME_DARK 1u
+#define LNV_BUILTIN_THEME_HIGH_CONTRAST 2u
+
+/* ==== Widget Class Descriptor & Callbacks (RFC-0011 §6) ====================================== */
+
+typedef struct LnvWidgetSelf {
+    LnvUi *ui;
+    LnvNode node;
+    void *state;                      /* instance state: state_size bytes, zeroed at creation */
+} LnvWidgetSelf;
+
+typedef struct LnvWidgetCallbacks {
+    uint32_t size;
+    LnvResult (*init)(const LnvWidgetSelf *self);                                  /* may fail: node not created */
+    void (*fini)(const LnvWidgetSelf *self);
+    LnvMeasureResult (*measure)(const LnvWidgetSelf *self, LnvConstraints constraints);
+    void (*arrange)(const LnvWidgetSelf *self, LnvRect content_rect);              /* place children */
+    void (*draw)(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds);    /* node-local DIP; children drawn after */
+    bool (*event)(const LnvWidgetSelf *self, LnvUiEvent *event);                   /* class handler; true = handled */
+    void (*semantics)(const LnvWidgetSelf *self, LnvSemantics *out);
+    void (*property_changed)(const LnvWidgetSelf *self, LnvPropId prop);
+    bool (*hit_test)(const LnvWidgetSelf *self, LnvVec2 local_point);              /* NULL = border box */
+} LnvWidgetCallbacks;
+
+typedef uint32_t LnvWidgetContent;
+#define LNV_CONTENT_NONE 0u
+#define LNV_CONTENT_SINGLE 1u
+#define LNV_CONTENT_MULTIPLE 2u
+
+typedef struct LnvPropertyDesc {
+    const char *name;
+    LnvValueType type;
+    LnvPropFlags flags;
+    LnvValue default_value;
+    const char *const *value_names;   /* ENUM / FLAGS: names, index = value */
+    uint32_t value_name_count;
+    float min_value, max_value;       /* numeric; use -INFINITY / INFINITY for none */
+} LnvPropertyDesc;
+
+typedef struct LnvEventDesc {
+    const char *name;                 /* "onValueCommitted" */
+    uint32_t routing;                 /* LNV_ROUTING_DIRECT / _BUBBLE / _TUNNEL_BUBBLE */
+} LnvEventDesc;
+
+typedef struct LnvWidgetClassDesc {
+    uint32_t size;
+    const char *name;                 /* PascalCase, unique in the UI */
+    const char *base;                 /* base class name; NULL = "Control" */
+    LnvWidgetContent content;
+    const LnvPropertyDesc *properties;
+    uint32_t property_count;
+    const LnvEventDesc *events;
+    uint32_t event_count;
+    uint32_t states;                  /* LNV_STATE_* the class sets or reacts to */
+    uint32_t semantic_role;           /* LNV_ROLE_* */
+    bool focusable;                   /* default of the focusable property */
+    const LnvWidgetCallbacks *callbacks;   /* borrowed; must outlive the UI */
+    size_t state_size, state_align;
+} LnvWidgetClassDesc;
+
+/* ==== UI Creation & Frame Protocol (RFC-0011 §2) ============================================= */
+
+typedef struct LnvUiDesc {
+    uint32_t size;
+    LnvRender2D *render2d;            /* borrowed; NULL = headless */
+    LnvTextEngine *text;              /* borrowed; same LnvContext; NULL = text widgets measure as empty */
+    LnvTheme *theme;                  /* retained; NULL = built-in Default Light, regular density */
+    const LnvUiHostServices *host;    /* borrowed; NULL = every service returns LNV_ERR_UNSUPPORTED */
+    uint32_t flags;                   /* none yet; must be 0 */
+    uint32_t initial_node_capacity;   /* 0 = 256 */
+} LnvUiDesc;
+
+LNV_INLINE LnvUiDesc lnv_ui_desc_default(void)
+{
+    LnvUiDesc d;
+    d.size = (uint32_t)sizeof(LnvUiDesc);
+    d.render2d = NULL;
+    d.text = NULL;
+    d.theme = NULL;
+    d.host = NULL;
+    d.flags = 0u;
+    d.initial_node_capacity = 0u;
+    return d;
+}
+
+typedef struct LnvUiFrameInfo {
+    uint32_t size;
+    int64_t time_ns;                  /* predicted present time t_present (H clock); non-decreasing */
+    uint32_t clock_generation;        /* LNV_ANIM_CLOCK_UI generation */
+    float width, height;              /* viewport, DIP */
+    float content_scale;              /* pixels per DIP, > 0 */
+} LnvUiFrameInfo;
+
+LNV_INLINE LnvUiFrameInfo lnv_ui_frame_info_default(void)
+{
+    LnvUiFrameInfo f;
+    f.size = (uint32_t)sizeof(LnvUiFrameInfo);
+    f.time_ns = 0;
+    f.clock_generation = 0u;
+    f.width = 0.0f;
+    f.height = 0.0f;
+    f.content_scale = 1.0f;
+    return f;
+}
+
+typedef void (*LnvUiTaskFn)(LnvUi *ui, void *user);
+
+/**
+ * Create a UI instance with built-in Node, Control, and Root classes and a Root node (RFC-0011 §2).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Caller owns `*out_ui`; destroy with lnv_ui_destroy on the owner thread.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);
+
+/**
+ * Destroy a UI instance, all live nodes, and its internal animation driver (accepts NULL).
+ * Must not be called re-entrantly from inside a widget or task callback.
+ * @return none.
+ * @ownership Releases `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_ui_destroy(LnvUi *ui);
+
+/**
+ * Begin a UI frame with viewport metrics and predicted present timestamp (RFC-0011 §2).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION.
+ * @ownership Borrows `ui` and `info`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info);
+
+/**
+ * Run posted tasks, advance the UI animation clock, and reconcile dirty inherited/effective properties (RFC-0011 §2).
+ * Must not be called re-entrantly from inside a widget or task callback.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_update(LnvUi *ui);
+
+/**
+ * Return whether the UI needs another frame now; if false, writes the earliest future wake deadline (or INT64_MAX).
+ * @return true if a frame is needed immediately, false when idle.
+ * @ownership Borrows `ui` and `out_deadline_ns`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns);
+
+/**
+ * Mark the entire UI tree as needing restyle, relayout, and redraw (RFC-0011 §2).
+ * @return none.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_ui_invalidate(LnvUi *ui);
+
+/**
+ * Post a task to execute on the owner thread during the next lnv_ui_update and wake the host (RFC-0011 §2).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Borrows `ui` and `user` until `fn` executes or `ui` is destroyed.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_post(LnvUi *ui, LnvUiTaskFn fn, void *user);
+
+/**
+ * Borrow the UI's owned LnvAnimDriver (RFC-0011 §2, RFC-0010 §7).
+ * @return Borrowed driver pointer, or NULL if `ui` is NULL.
+ * @ownership Owned by `ui`; valid until lnv_ui_destroy.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvAnimDriver *lnv_ui_anim_driver(LnvUi *ui);
+
+/**
+ * Borrow the LnvContext associated with `ui`.
+ * @return Borrowed context pointer, or NULL if `ui` is NULL.
+ * @ownership Owned by caller.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvContext *lnv_ui_context(const LnvUi *ui);
+
+/* ==== Node Tree (RFC-0011 §3) ================================================================ */
+
+/**
+ * Create a detached node of registered class `widget` (RFC-0011 §3).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or widget init error.
+ * @ownership Owned by `ui`; destroy with lnv_node_destroy or wait for lnv_ui_destroy.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *out_node);
+
+/**
+ * Create a detached node by registered class name (RFC-0011 §3).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or widget init error.
+ * @ownership Owned by `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_create_by_name(LnvUi *ui, const char *widget_name, LnvNode *out_node);
+
+/**
+ * Destroy `node` and its entire subtree, cancelling its animations (RFC-0011 §3).
+ * Root cannot be destroyed. If called inside a callback, physical reclamation is deferred while the handle invalidates immediately.
+ * @return none.
+ * @ownership Releases `node` and its descendants.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_node_destroy(LnvUi *ui, LnvNode node);
+
+/**
+ * Return the UI's immutable Root node.
+ * @return Root node handle, or {0} if `ui` is NULL.
+ * @ownership Owned by `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvNode lnv_ui_root(const LnvUi *ui);
+
+/**
+ * Append `child` as the last child of `parent` (detaching it from any prior parent; RFC-0011 §3).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD.
+ * @ownership `ui` retains ownership of both nodes.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_append(LnvUi *ui, LnvNode parent, LnvNode child);
+
+/**
+ * Insert `child` into `parent` before `before` (if `before` is {0}, appends at the end; RFC-0011 §3).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD.
+ * @ownership `ui` retains ownership of nodes.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before);
+
+/**
+ * Detach `node` from its parent while keeping it and its properties alive (RFC-0011 §3).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (root), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+ * @ownership `ui` retains ownership of `node`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_detach(LnvUi *ui, LnvNode node);
+
+/** @return Parent handle, or {0} if detached/root/invalid. @ownership Borrowed handle. @thread owner-thread @stability experimental */
+LNV_API LnvNode lnv_node_parent(const LnvUi *ui, LnvNode node);
+/** @return First child handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability experimental */
+LNV_API LnvNode lnv_node_first_child(const LnvUi *ui, LnvNode node);
+/** @return Last child handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability experimental */
+LNV_API LnvNode lnv_node_last_child(const LnvUi *ui, LnvNode node);
+/** @return Next sibling handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability experimental */
+LNV_API LnvNode lnv_node_next_sibling(const LnvUi *ui, LnvNode node);
+/** @return Previous sibling handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability experimental */
+LNV_API LnvNode lnv_node_prev_sibling(const LnvUi *ui, LnvNode node);
+/** @return Direct child count, or 0 if invalid. @ownership Pure query. @thread owner-thread @stability experimental */
+LNV_API uint32_t lnv_node_child_count(const LnvUi *ui, LnvNode node);
+/** @return true if `node` is a live handle belonging to `ui`. @ownership Pure query. @thread owner-thread @stability experimental */
+LNV_API bool lnv_node_is_valid(const LnvUi *ui, LnvNode node);
+/** @return Widget class ID of `node`, or 0 if invalid. @ownership Pure query. @thread owner-thread @stability experimental */
+LNV_API LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node);
+
+/**
+ * Set or clear (`name == NULL`) a node's lookup name (copied, must be valid UTF-8; RFC-0011 §3).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Copies `name`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_set_name(LnvUi *ui, LnvNode node, const char *name);
+
+/**
+ * Find the first node matching `name` in document order under `scope` ({0} searches from Root; RFC-0011 §3).
+ * @return Matching node handle, or {0} if not found.
+ * @ownership Borrowed handle.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvNode lnv_ui_find(const LnvUi *ui, LnvNode scope, const char *name);
+
+/**
+ * Attach an opaque application user pointer to `node` (RFC-0011 §3).
+ * @return none.
+ * @ownership Borrowed `user` pointer.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_node_set_user(LnvUi *ui, LnvNode node, void *user);
+
+/**
+ * Retrieve the opaque application user pointer attached to `node` (RFC-0011 §3).
+ * @return Stored pointer, or NULL if unset/invalid.
+ * @ownership Borrowed pointer.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void *lnv_node_user(const LnvUi *ui, LnvNode node);
+
+/* ==== Widget Class, Property & Event Registry (RFC-0011 §4.2, §6, §7.1) ====================== */
+
+/**
+ * Register a custom (or built-in) widget class on `ui` (RFC-0011 §6).
+ * Base class must already be registered; same-name properties must have matching types.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Copies metadata; borrows `desc->callbacks` which must outlive `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget(LnvUi *ui, const LnvWidgetClassDesc *desc, LnvWidgetClassId *out_widget);
+
+/**
+ * Look up a registered widget class ID by PascalCase name (RFC-0011 §6).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `ui` and `name`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_find_widget(const LnvUi *ui, const char *name, LnvWidgetClassId *out_widget);
+
+/**
+ * Look up a registered UI or widget event type ID by name (e.g. "onClick"; RFC-0011 §6).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `ui` and `name`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_find_event(const LnvUi *ui, const char *name, LnvUiEventType *out_type);
+
+/**
+ * Register a custom UI event type on `ui` (RFC-0011 §7.1).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Copies `name`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t routing, LnvUiEventType *out_type);
+
+/**
+ * Look up a registered property ID by name (camelCase or "Container.prop"; RFC-0011 §4.2).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `ui` and `name`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_find_property(const LnvUi *ui, const char *name, LnvPropId *out_prop);
+
+/**
+ * Query metadata for a registered property (RFC-0011 §4.2).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_WRONG_THREAD.
+ * @ownership Borrowed pointers inside `*out_info` remain valid until `ui` is destroyed.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_property_info(const LnvUi *ui, LnvPropId prop, LnvPropertyInfo *out_info);
+
+/**
+ * Return whether `widget` (directly or through inheritance) defines `prop` (RFC-0011 §4.2).
+ * @return true if defined on `widget`, false otherwise.
+ * @ownership Pure query.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API bool lnv_ui_widget_has_property(const LnvUi *ui, LnvWidgetClassId widget, LnvPropId prop);
+
+/* ==== Property Set / Clear / Get & Typed Shorthands (RFC-0011 §4.3) ========================== */
+
+/**
+ * Set a local property value on `node` (deep-copied; validates type, min/max, enum, UTF-8, non-NaN; RFC-0011 §4.3).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Deep-copies `value`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_set(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *value);
+
+/**
+ * Remove the local value (and any binding) of `prop` on `node` so lower priority layers apply (RFC-0011 §4.3).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+ * @ownership Releases local storage for `prop`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_clear(LnvUi *ui, LnvNode node, LnvPropId prop);
+
+/**
+ * Read the effective value of `prop` on `node` (RFC-0011 §4.3).
+ * Borrowed pointers (string, gradient stops, tracks) remain valid until the next mutating call or lnv_ui_update.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+ * @ownership Borrowed sub-pointers owned by `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_get(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out_value);
+
+/**
+ * Return which priority layer currently supplies the effective value of `prop` on `node` (RFC-0011 §4.3).
+ * @return One of LNV_SOURCE_* (LNV_SOURCE_DEFAULT on invalid node/prop).
+ * @ownership Pure query.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvValueSource lnv_node_value_source(const LnvUi *ui, LnvNode node, LnvPropId prop);
+
+/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental */
+LNV_API LnvResult lnv_node_set_bool(LnvUi *ui, LnvNode node, LnvPropId prop, bool v);
+/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental */
+LNV_API LnvResult lnv_node_set_int(LnvUi *ui, LnvNode node, LnvPropId prop, int32_t v);
+/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental */
+LNV_API LnvResult lnv_node_set_float(LnvUi *ui, LnvNode node, LnvPropId prop, float v);
+/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental */
+LNV_API LnvResult lnv_node_set_length(LnvUi *ui, LnvNode node, LnvPropId prop, LnvLength v);
+/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental */
+LNV_API LnvResult lnv_node_set_color(LnvUi *ui, LnvNode node, LnvPropId prop, LnvColor8 v);
+/** @return LNV_OK or validation/handle error. @ownership Deep-copies `utf8`. @thread owner-thread @stability experimental */
+LNV_API LnvResult lnv_node_set_string(LnvUi *ui, LnvNode node, LnvPropId prop, const char *utf8);
+/** @return LNV_OK or validation/handle error. @ownership Deep-copies `utf8[0..len)`. @thread owner-thread @stability experimental */
+LNV_API LnvResult lnv_node_set_string_n(LnvUi *ui, LnvNode node, LnvPropId prop, const char *utf8, size_t len);
+/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental */
+LNV_API LnvResult lnv_node_set_enum(LnvUi *ui, LnvNode node, LnvPropId prop, uint32_t v);
+
+/** @return Effective bool value, or false on mismatch/error. @ownership Pure query. @thread owner-thread @stability experimental */
+LNV_API bool lnv_node_get_bool(const LnvUi *ui, LnvNode node, LnvPropId prop);
+/** @return Effective int32 value, or 0 on mismatch/error. @ownership Pure query. @thread owner-thread @stability experimental */
+LNV_API int32_t lnv_node_get_int(const LnvUi *ui, LnvNode node, LnvPropId prop);
+/** @return Effective float value, or 0.0f on mismatch/error. @ownership Pure query. @thread owner-thread @stability experimental */
+LNV_API float lnv_node_get_float(const LnvUi *ui, LnvNode node, LnvPropId prop);
+/**
+ * Return effective UTF-8 string pointer (NUL-terminated) and optional byte length, or NULL on mismatch/error.
+ * @return Borrowed pointer valid until next mutating UI call or lnv_ui_update, or NULL.
+ * @ownership Borrowed pointer owned by `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API const char *lnv_node_get_string(const LnvUi *ui, LnvNode node, LnvPropId prop, size_t *out_len);
+
+/* ==== Animation Layer (RFC-0011 §4.4) ======================================================== */
+
+/**
+ * Start a property animation on `node`'s animation layer using the UI's LnvAnimDriver (RFC-0011 §4.4).
+ * Only properties marked LNV_PROP_ANIMATABLE with supported types are accepted.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Animation is owned by the UI's driver and automatically cancelled when `node` is destroyed.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_animate(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvAnimDesc *desc,
+                                   LnvAnim *out_anim);
+
+/**
+ * Shorthand to animate `prop` on `node` from its current effective value to `*to` over `duration_ns` (RFC-0011 §4.4).
+ * Uses LNV_ANIM_FILL_NONE so the animation layer clears on completion unless `desc` overrides via lnv_node_animate.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Animation is owned by the UI's driver and cancelled when `node` is destroyed.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *to,
+                                      int64_t duration_ns, LnvEasing easing, LnvAnim *out_anim);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_UI_H */

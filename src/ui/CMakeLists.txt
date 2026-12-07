@@ -1,0 +1,32 @@
+# Lunivect::UI - Node tree, typed property system, animation layer, and widget registry (T2-UI-01, RFC-0011)
+# SPDX-License-Identifier: MIT
+
+set(LNV_UI_SOURCES
+    generated/widget_tables.c
+    generated/builtin_themes.c
+    ui_value.c
+    ui_registry.c
+    ui_tree.c
+    ui_props.c
+    ui_anim.c)
+list(TRANSFORM LNV_UI_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+set(LNV_UI_SOURCES ${LNV_UI_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
+
+function(lnv_ui_setup target)
+    target_compile_definitions(${target} PUBLIC LNV_HAS_UI=1)
+    if(NOT WIN32 AND NOT APPLE)
+        target_link_libraries(${target} PRIVATE m)
+    endif()
+endfunction()
+
+add_library(lunivect_ui STATIC ${LNV_UI_SOURCES})
+add_library(Lunivect::UI ALIAS lunivect_ui)
+set_target_properties(lunivect_ui PROPERTIES EXPORT_NAME UI OUTPUT_NAME lunivect_ui)
+target_link_libraries(lunivect_ui PUBLIC Lunivect::Render2D Lunivect::Text Lunivect::Animation)
+lnv_ui_setup(lunivect_ui)
+lnv_apply_defaults(lunivect_ui)
+
+install(TARGETS lunivect_ui EXPORT LunivectTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

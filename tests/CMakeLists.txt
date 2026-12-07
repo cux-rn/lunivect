@@ -67,6 +67,9 @@ endif()
 if(TARGET Lunivect::Animation)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Animation) # and animation.h
 endif()
+if(TARGET Lunivect::UI)
+    target_link_libraries(lnv_header_cpp PRIVATE Lunivect::UI)        # and ui.h + ui_widgets.h
+endif()
 lnv_apply_defaults(lnv_header_cpp)
 add_test(NAME cpp.headers COMMAND lnv_header_cpp)
 
@@ -95,6 +98,9 @@ if(TARGET Lunivect::GPU)
     if(TARGET Lunivect::Text)
         target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_TEXT=1 LNV_HAS_TEXT=1)
         target_link_libraries(lnv_all_cpp_unity PRIVATE lnv_freetype lnv_harfbuzz lnv_sheenbidi lnv_unibreak)
+    endif()
+    if(TARGET Lunivect::UI)
+        target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_UI=1 LNV_HAS_UI=1)
     endif()
     lnv_apply_defaults(lnv_all_cpp_unity)
 
@@ -380,6 +386,19 @@ if(TARGET Lunivect::App)
     endif()
 endif()
 
+# ---- UI core tests (T2-UI-01, RFC-0011) --------------------------------------------------
+if(TARGET Lunivect::UI)
+    add_executable(lnv_ui_tests
+        ui/ui_main.c
+        ui/test_ui_core.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_ui_tests PRIVATE unit)
+    target_link_libraries(lnv_ui_tests PRIVATE Lunivect::UI)
+    lnv_apply_defaults(lnv_ui_tests)
+    add_test(NAME ui.core COMMAND lnv_ui_tests ui.core)
+    set_tests_properties(ui.core PROPERTIES TIMEOUT 60 LABELS "unit")
+endif()
+
 # ---- Third-party libraries (T1-DEP-01) --------------------------------------------------
 # volk and VMA compile, link and run on every platform and sanitizer configuration before the
 # Vulkan backend (T1-GPU-03) uses them. No Vulkan driver is needed.
@@ -449,6 +468,9 @@ if(LNV_BUILD_SHARED AND NOT WIN32)
     endif()
     if(LNV_ENABLE_APP)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/app.h")
+    endif()
+    if(LNV_ENABLE_UI)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui.h")
     endif()
     list(JOIN _lnv_api_headers "|" _lnv_api_headers_arg)
     if(CMAKE_NM)

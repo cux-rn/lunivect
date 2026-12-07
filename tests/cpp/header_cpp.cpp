@@ -54,6 +54,17 @@ int main()
         lnv_anim_driver_destroy(drv);
     }
 #endif
+#if defined(LNV_HAS_UI)
+    {
+        LnvUi *ui = nullptr;
+        LnvUiDesc ud = lnv_ui_desc_default();
+        ok = ok && lnv_ui_create(ctx, &ud, &ui) == LNV_OK && ui != nullptr;
+        ok = ok && lnv_node_is_valid(ui, lnv_ui_root(ui));
+        ok = ok && lnv_node_set_float(ui, lnv_ui_root(ui), LNV_PROP_OPACITY, 0.75f) == LNV_OK;
+        ok = ok && lnv_node_get_float(ui, lnv_ui_root(ui), LNV_PROP_OPACITY) > 0.7f;
+        lnv_ui_destroy(ui);
+    }
+#endif
     lnv_context_destroy(ctx);
     std::printf("%s\n", lnv_build_info());
     return ok ? 0 : 3;
