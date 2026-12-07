@@ -391,12 +391,15 @@ if(TARGET Lunivect::UI)
     add_executable(lnv_ui_tests
         ui/ui_main.c
         ui/test_ui_core.c
+        ui/test_ui_style.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_ui_tests PRIVATE unit)
     target_link_libraries(lnv_ui_tests PRIVATE Lunivect::UI)
     lnv_apply_defaults(lnv_ui_tests)
     add_test(NAME ui.core COMMAND lnv_ui_tests ui.core)
     set_tests_properties(ui.core PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.style COMMAND lnv_ui_tests ui.style)
+    set_tests_properties(ui.style PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
 
 # ---- Third-party libraries (T1-DEP-01) --------------------------------------------------

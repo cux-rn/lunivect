@@ -14,6 +14,7 @@ static bool lnv_uianim_type_matches_(LnvValueType prop_type, LnvAnimValueType an
     case LNV_VALUE_LENGTH:
         return anim_type == LNV_ANIM_VALUE_FLOAT;
     case LNV_VALUE_COLOR:
+    case LNV_VALUE_BRUSH:
         return anim_type == LNV_ANIM_VALUE_COLOR;
     case LNV_VALUE_THICKNESS:
     case LNV_VALUE_CORNER_RADII:
@@ -217,6 +218,38 @@ static void lnv_uianim_replace_existing_(LnvUi *ui, LnvNode node, LnvPropId prop
     }
 }
 
+void lnv_uianim_cancel_transition_(LnvUi *ui, LnvNode node, LnvPropId prop_id)
+{
+    size_t i;
+    if (ui->anim_driver == NULL) return;
+    for (i = 0u; i < ui->anim_slots.count; ++i) {
+        LnvUiAnimSlot_ *s = LNV_VEC_AT(&ui->anim_slots, LnvUiAnimSlot_, i);
+        if (s->active && s->is_transition && s->node.id == node.id && s->prop_id == prop_id) {
+            LnvAnim ah = s->anim;
+            LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+            const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, prop_id);
+            s->active = false;
+            if (ui->active_anim_count > 0u) ui->active_anim_count--;
+            lnv_anim_destroy(ui->anim_driver, ah);
+            if (n != NULL && pe != NULL) {
+                lnv_uiprop_clear_layer_(ui, n, pe, LNV_SOURCE_ANIMATION, false);
+            }
+        }
+    }
+}
+
+static bool lnv_uianim_has_explicit_anim_(const LnvUi *ui, LnvNode node, LnvPropId prop_id)
+{
+    size_t i;
+    for (i = 0u; i < ui->anim_slots.count; ++i) {
+        const LnvUiAnimSlot_ *s = LNV_VEC_AT(&ui->anim_slots, LnvUiAnimSlot_, i);
+        if (s->active && !s->is_transition && s->node.id == node.id && s->prop_id == prop_id) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static LnvResult lnv_uianim_start_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *pe, LnvLengthUnit len_unit,
                                    const LnvAnimDesc *desc, LnvAnim *out_anim)
 {
@@ -272,6 +305,52 @@ static LnvResult lnv_uianim_start_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntr
     ui->active_anim_count++;
     if (out_anim != NULL) *out_anim = handle;
     return LNV_OK;
+}
+
+void lnv_uianim_start_transition_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *pe,
+                                  const LnvValue *from_val, const LnvValue *to_val,
+                                  int64_t duration_ns, LnvEasing easing)
+{
+    LnvAnimValue av_from, av_to;
+    LnvLengthUnit u_from = LNV_UNIT_DP, u_to = LNV_UNIT_DP;
+    LnvAnimDesc d;
+    size_t i;
+
+    if (ui->anim_driver == NULL || duration_ns <= 0) return;
+    /* Never clobber an explicit user animation started via lnv_node_animate. */
+    if (lnv_uianim_has_explicit_anim_(ui, n->self_handle, pe->id)) return;
+    /* Under reduced motion, style transitions complete immediately (RFC-0011 §8). */
+    if (lnv_anim_driver_reduced_motion(ui->anim_driver)) {
+        lnv_uianim_cancel_transition_(ui, n->self_handle, pe->id);
+        return;
+    }
+    if (pe->type != LNV_VALUE_BRUSH && (pe->flags & LNV_PROP_ANIMATABLE) == 0u) return;
+    if (!lnv_uival_to_anim_(from_val, &av_from, &u_from) || !lnv_uival_to_anim_(to_val, &av_to, &u_to)) return;
+    if (pe->type == LNV_VALUE_LENGTH && u_from != u_to) return;
+    if (lnv_ease_validate(&easing) != LNV_OK) easing = lnv_easing_preset(LNV_EASE_STANDARD);
+
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.clock = LNV_ANIM_CLOCK_UI;
+    d.duration_ns = duration_ns;
+    d.easing = easing;
+    d.from = av_from;
+    d.to = av_to;
+    d.fill_mode = LNV_ANIM_FILL_NONE;
+    d.flags = LNV_ANIM_AUTO_DESTROY;
+
+    if (lnv_uianim_start_(ui, n, pe, u_to, &d, NULL) == LNV_OK) {
+        /* Tag the slot as a style transition and seed the animation layer with `from_val` so the
+           current frame begins smoothly without a one-frame jump to `to_val`. */
+        for (i = 0u; i < ui->anim_slots.count; ++i) {
+            LnvUiAnimSlot_ *s = LNV_VEC_AT(&ui->anim_slots, LnvUiAnimSlot_, i);
+            if (s->active && s->node.id == n->self_handle.id && s->prop_id == pe->id) {
+                s->is_transition = true;
+                break;
+            }
+        }
+        (void)lnv_uiprop_set_layer_(ui, n, pe, LNV_SOURCE_ANIMATION, from_val, false);
+    }
 }
 
 /* ==== Public Animation Layer APIs (RFC-0011 §4.4) ============================================ */

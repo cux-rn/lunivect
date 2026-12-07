@@ -60,10 +60,10 @@ static LnvUiPropSlot_ *lnv_uiprop_get_or_create_slot_(LnvUi *ui, LnvUiNode_ *n, 
     return &n->props[lo];
 }
 
-static LnvValueSource lnv_uiprop_resolve_source_(const LnvUiPropSlot_ *slot)
+static LnvValueSource lnv_uiprop_resolve_source_ex_(const LnvUiPropSlot_ *slot, bool include_anim)
 {
     if (slot == NULL || slot->present_mask == 0u) return LNV_SOURCE_DEFAULT;
-    if (slot->present_mask & LNV_UI_LAYER_HAS_ANIMATION) return LNV_SOURCE_ANIMATION;
+    if (include_anim && (slot->present_mask & LNV_UI_LAYER_HAS_ANIMATION)) return LNV_SOURCE_ANIMATION;
     if ((slot->present_mask & LNV_UI_LAYER_HAS_LOCAL) && (slot->present_mask & LNV_UI_LAYER_HAS_BINDING)) {
         return slot->binding_seq > slot->local_seq ? LNV_SOURCE_BINDING : LNV_SOURCE_LOCAL;
     }
@@ -74,6 +74,11 @@ static LnvValueSource lnv_uiprop_resolve_source_(const LnvUiPropSlot_ *slot)
     if (slot->present_mask & LNV_UI_LAYER_HAS_STYLE_TYPE) return LNV_SOURCE_STYLE_TYPE;
     if (slot->present_mask & LNV_UI_LAYER_HAS_INHERITED) return LNV_SOURCE_INHERITED;
     return LNV_SOURCE_DEFAULT;
+}
+
+static LnvValueSource lnv_uiprop_resolve_source_(const LnvUiPropSlot_ *slot)
+{
+    return lnv_uiprop_resolve_source_ex_(slot, true);
 }
 
 static const LnvUiStoredVal_ *lnv_uiprop_slot_val_for_source_(const LnvUiPropSlot_ *slot, LnvValueSource src)
@@ -104,7 +109,7 @@ static LnvUiStoredVal_ *lnv_uiprop_mut_layer_(LnvUiPropSlot_ *slot, LnvValueSour
     }
 }
 
-static bool lnv_uiprop_is_applicable_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
+bool lnv_uiprop_is_applicable_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
 {
     if (lnv_uireg_class_has_prop_(ui, n->class_slot, prop->id)) return true;
     if ((prop->flags & LNV_PROP_INHERITS) != 0u) return true;
@@ -115,11 +120,11 @@ static bool lnv_uiprop_is_applicable_(const LnvUi *ui, const LnvUiNode_ *n, cons
     return false;
 }
 
-static void lnv_uiprop_get_effective_val_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop,
-                                          LnvValue *out_value, LnvValueSource *out_source)
+static void lnv_uiprop_get_effective_ex_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop,
+                                         bool include_anim, LnvValue *out_value, LnvValueSource *out_source)
 {
     const LnvUiPropSlot_ *slot = lnv_uiprop_find_slot_(n, prop->id);
-    LnvValueSource src = lnv_uiprop_resolve_source_(slot);
+    LnvValueSource src = lnv_uiprop_resolve_source_ex_(slot, include_anim);
     if (out_source != NULL) *out_source = src;
     if (src != LNV_SOURCE_DEFAULT) {
         const LnvUiStoredVal_ *sv = lnv_uiprop_slot_val_for_source_(slot, src);
@@ -131,6 +136,27 @@ static void lnv_uiprop_get_effective_val_(const LnvUi *ui, const LnvUiNode_ *n, 
         const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
         if (cls != NULL) out_value->u.b = cls->focusable;
     }
+}
+
+static void lnv_uiprop_get_effective_val_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop,
+                                          LnvValue *out_value, LnvValueSource *out_source)
+{
+    lnv_uiprop_get_effective_ex_(ui, n, prop, true, out_value, out_source);
+}
+
+LnvValueSource lnv_uiprop_eval_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValue *out_value)
+{
+    LnvValueSource src = LNV_SOURCE_DEFAULT;
+    lnv_uiprop_get_effective_ex_(ui, n, prop, true, out_value, &src);
+    return src;
+}
+
+LnvValueSource lnv_uiprop_eval_base_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop,
+                                     LnvValue *out_value)
+{
+    LnvValueSource src = LNV_SOURCE_DEFAULT;
+    lnv_uiprop_get_effective_ex_(ui, n, prop, false, out_value, &src);
+    return src;
 }
 
 void lnv_uiprop_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
@@ -166,6 +192,14 @@ static void lnv_uiprop_notify_widget_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_i
         ui->callback_depth--;
         lnv_ui_flush_deferred_destroys_(ui);
     }
+}
+
+void lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
+{
+    uint32_t d = lnv_uiprop_dirty_from_flags_(prop->flags);
+    if (prop->id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
+    lnv_ui_mark_node_dirty_(ui, n, d);
+    lnv_uiprop_notify_widget_(ui, n, prop->id);
 }
 
 LnvResult lnv_uiprop_set_layer_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValueSource layer,
@@ -206,7 +240,11 @@ LnvResult lnv_uiprop_set_layer_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ 
     else if (layer == LNV_SOURCE_BINDING) slot->binding_seq = ++ui->write_seq;
     slot->effective_source = lnv_uiprop_resolve_source_(slot);
 
-    lnv_ui_mark_node_dirty_(ui, n, lnv_uiprop_dirty_from_flags_(prop->flags));
+    {
+        uint32_t d = lnv_uiprop_dirty_from_flags_(prop->flags);
+        if (prop->id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
+        lnv_ui_mark_node_dirty_(ui, n, d);
+    }
     if (notify_widget) lnv_uiprop_notify_widget_(ui, n, prop->id);
     return LNV_OK;
 }
@@ -217,14 +255,43 @@ void lnv_uiprop_clear_layer_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *pr
     LnvUiPropSlot_ *slot = lnv_uiprop_find_slot_(n, prop->id);
     uint32_t bit = 0u;
     LnvUiStoredVal_ *target;
+    uint32_t d;
     if (slot == NULL) return;
     target = lnv_uiprop_mut_layer_(slot, layer, &bit);
     if (target == NULL || (slot->present_mask & bit) == 0u) return;
     lnv_uival_free_(ui, target);
     slot->present_mask &= ~bit;
     slot->effective_source = lnv_uiprop_resolve_source_(slot);
-    lnv_ui_mark_node_dirty_(ui, n, lnv_uiprop_dirty_from_flags_(prop->flags));
+    d = lnv_uiprop_dirty_from_flags_(prop->flags);
+    if (prop->id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
+    lnv_ui_mark_node_dirty_(ui, n, d);
     if (notify_widget) lnv_uiprop_notify_widget_(ui, n, prop->id);
+}
+
+LnvResult lnv_uiprop_reconcile_node_inherited_(LnvUi *ui, LnvUiNode_ *parent, LnvUiNode_ *child)
+{
+    size_t i;
+    if (parent != NULL) {
+        for (i = 0u; i < ui->props.count; ++i) {
+            const LnvUiPropEntry_ *p = LNV_VEC_AT(&ui->props, LnvUiPropEntry_, i);
+            const LnvUiPropSlot_ *pslot;
+            LnvValueSource psrc;
+            if ((p->flags & LNV_PROP_INHERITS) == 0u) continue;
+            pslot = lnv_uiprop_find_slot_(parent, p->id);
+            psrc = lnv_uiprop_resolve_source_(pslot);
+            if (psrc != LNV_SOURCE_DEFAULT) {
+                LnvValue pv;
+                LnvResult r;
+                lnv_uival_materialize_(ui, lnv_uiprop_slot_val_for_source_(pslot, psrc), &pv);
+                r = lnv_uiprop_set_layer_(ui, child, p, LNV_SOURCE_INHERITED, &pv, false);
+                if (r != LNV_OK) return r;
+            } else {
+                lnv_uiprop_clear_layer_(ui, child, p, LNV_SOURCE_INHERITED, false);
+            }
+        }
+    }
+    child->dirty &= ~LNV_UI_DIRTY_INHERIT;
+    return LNV_OK;
 }
 
 static LnvResult lnv_uiprop_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent)

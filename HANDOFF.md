@@ -4,6 +4,27 @@
 
 ---
 
+## 2026-12-08 · Neon · T2-UI-01 PR 2/5：样式与主题层（分支 `neon/T2-UI-01-p2-style`，基于 `neon/T2-UI-01-p1-core`）
+
+状态：`in progress`（按 RFC-0011 §8 与 §14 实现样式与主题层，目标分支设为 `neon/T2-UI-01-p1-core`，待 PR #83 合并后由合并脚本自动切回 `main`。本机验证：Windows 全部 4 个预设 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`ui.core`、`ui.style` 与 `lnv_all_cpp_unity`；`metagen.py`、`test_metagen.py`、`api_reference.py`、`check_repo.py` 全过；Linux / macOS / Android 与 `shared.exports` 待本 PR CI 验证）。
+
+### 做了什么
+- **公共头文件与文档（`include/lunivect/ui.h`、`docs/api/reference/{README,ui}.md`、`schemas/api.schema.json`）**：
+  - 补全 `LnvThemeDesc`、`LnvBuiltinThemeOptions`、`lnv_theme_desc_default`、`lnv_builtin_theme_options_default`，以及 §8 全部 12 个 `LNV_API` 函数（`lnv_node_states`/`set_state`/`add_class`/`remove_class`/`has_class`、`lnv_theme_create`/`create_builtin`/`retain`/`release`/`token`、`lnv_ui_set_theme`/`lnv_node_set_theme`）。
+- **不可变跨线程主题与内置三套主题（`src/ui/ui_theme.c`）**：
+  - `LnvTheme` 采用原子引用计数、深拷贝全部 20 种值类型与 O(1) 哈希令牌索引，支持 `[any-thread]` 创建/查询/保留/释放，并校验跨 `LnvContext` 误用与 `LNV_THEME_MAX_TOKENS`/`LNV_THEME_MAX_RULES` 上限；
+  - `lnv_theme_create_builtin` 接入 `src/ui/generated/builtin_themes.c`（Light / Dark / High Contrast × regular/compact/comfortable 三档密度，以及自定义 `accent` 自动派生 `accentHover`/`accentPressed`/`accentText`/`focusRing`）；`lnv_ui_create` / `lnv_ui_set_theme(NULL)` 默认启用 Light Regular 主题。
+- **规则编译缓存、三层样式解析、子树作用域与过渡（`src/ui/{ui_theme.c,ui_props.c,ui_anim.c,ui_value.c,ui_registry.c,ui_tree.c}`）**：
+  - 按 `(theme_id, registry_version)` 编译并缓存选择器规则，从基主题到派生主题展开，派生主题覆盖的令牌自动作用于基主题规则；未知属性/缺失令牌/类型不匹配单次 `WARN` 跳过不让主题失败；支持 `COLOR` 令牌/字面量自动转为实心 `BRUSH`；
+  - 支持 `类型 [.类]* [:状态]*`（含控件类继承与多类匹配），优先级严格按 `STYLE_STATE > STYLE_CLASS > STYLE_TYPE` 且同层后出现/派生优先；
+  - `lnv_ui_update` 单遍自顶向下完成：子树主题作用域解析、`LNV_PROP_ENABLED → LNV_STATE_DISABLED` 传播、样式重算、可继承属性对账，以及状态变更触发的样式过渡（含实心 `BRUSH` 颜色插值、`reduced_motion` 立即完成、不覆盖显式 `lnv_node_animate`、稳态零堆分配）。
+- **单元测试（`tests/ui/test_ui_style.c` → `ui.style`）**：覆盖内置主题/密度/自定义强调色/多线程并发安全、8 层优先级/派生令牌覆盖/多类与继承匹配/非法设置项容错/子树主题作用域、受管状态位拒绝/类名校验/`enabled` 禁用传播，以及标量+实心画刷过渡、减少动画与计数分配器 5 轮完整状态过渡 **0 堆分配**证明。
+
+### 下一步
+- 待审 PR 已达 3 个上限（PR #80、PR #83、本 PR），暂停开新实现 PR，等待 Claude 审查意见并及时响应；PR #83 合并后继续推进 `T2-UI-01` PR 3/5（布局引擎）。
+
+---
+
 ## 2026-12-08 · Neon · T2-UI-01 PR 1：UI 核心节点树、8 层属性系统、动画层与生成表接入（分支 `neon/T2-UI-01-p1-core`）
 
 状态：`in progress`（按 RFC-0011 §1–§4、§6.2、§11、§16 实现 `T2-UI-01` 第一批基础层，同时收口 PR #76/#78/#81 审查中的非阻塞跟进项。本机验证：Windows 全部 4 个预设 `win-msvc-debug`、`win-clang-debug`（LLVM 21 `-Werror -Wpedantic -Wcast-qual -Wcomment`）、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）均零警告通过 `ui.core`（6 组测试含 1000 步随机树操作与计数分配器稳态零分配证明）、`cpp.headers` 与 `lnv_all_cpp_unity`；`python tools/metagen/metagen.py`、`test_metagen.py`、`api_reference.py` 与 `check_repo.py` 全过；Linux / macOS / Android 与 `shared.exports` 导出核对待本 PR CI 验证）。

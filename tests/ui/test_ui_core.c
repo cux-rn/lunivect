@@ -593,11 +593,22 @@ static void test_property_system(void)
     LNV_CHECK_NEAR(lnv_node_get_float(ui, leaf, LNV_PROP_FONT_SIZE), 22.0f, 1e-5f);
     LNV_CHECK_EQ_U64(lnv_node_value_source(ui, leaf, LNV_PROP_FONT_SIZE), LNV_SOURCE_INHERITED);
 
-    /* Clear parent reverts child back to DEFAULT on next update. */
+    /* Clear parent reverts child back to Root's Default Light theme fontSize (14.0f INHERITED),
+       and with an empty theme reverts all the way back to DEFAULT. */
     LNV_CHECK_OK(lnv_node_clear(ui, box, LNV_PROP_FONT_SIZE));
     LNV_CHECK_OK(lnv_ui_update(ui));
-    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, leaf, LNV_PROP_FONT_SIZE), LNV_SOURCE_DEFAULT);
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, leaf, LNV_PROP_FONT_SIZE), LNV_SOURCE_INHERITED);
     LNV_CHECK_NEAR(lnv_node_get_float(ui, leaf, LNV_PROP_FONT_SIZE), 14.0f, 1e-5f);
+    {
+        LnvThemeDesc empty_td = lnv_theme_desc_default();
+        LnvTheme *empty_theme = NULL;
+        LNV_REQUIRE(lnv_theme_create(ctx, &empty_td, &empty_theme) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_set_theme(ui, empty_theme));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        LNV_CHECK_EQ_U64(lnv_node_value_source(ui, leaf, LNV_PROP_FONT_SIZE), LNV_SOURCE_DEFAULT);
+        LNV_CHECK_NEAR(lnv_node_get_float(ui, leaf, LNV_PROP_FONT_SIZE), 14.0f, 1e-5f);
+        lnv_theme_release(empty_theme);
+    }
 
     lnv_ui_destroy(ui);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);

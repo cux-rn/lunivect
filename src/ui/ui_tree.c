@@ -143,6 +143,7 @@ static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
     }
     lnv_uival_str_release_(&ui->strings, n->name_str_id);
     n->name_str_id = 0u;
+    lnv_uistyle_free_node_(ui, n);
     lnv_uiprop_node_destroy_(ui, n);
     (void)lnv_handle_table_release(&ui->nodes, raw);
 }
@@ -301,6 +302,9 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     if (d.host != NULL && d.host->size < sizeof(LnvUiHostServices)) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: invalid host services size", fn);
     }
+    if (d.theme != NULL && lnv_theme_context_(d.theme) != ctx) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: theme belongs to a different LnvContext", fn);
+    }
 
     alloc = lnv_context_allocator(ctx);
     ui = (LnvUi *)lnv_alloc(alloc, sizeof(LnvUi), LNV_ALIGNOF(LnvUi));
@@ -310,7 +314,6 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     ui->alloc = alloc;
     ui->render2d = d.render2d;
     ui->text = d.text;
-    ui->theme = d.theme;
     if (d.host != NULL) {
         ui->host = *d.host;
         ui->has_host = true;
@@ -335,11 +338,25 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     }
     if (r == LNV_OK) r = lnv_uireg_init_(ui);
     if (r == LNV_OK) r = lnv_uianim_init_(ui);
+    if (r == LNV_OK) r = lnv_uistyle_init_(ui);
+    if (r == LNV_OK) {
+        if (d.theme != NULL) {
+            lnv_theme_retain(d.theme);
+            ui->theme = d.theme;
+        } else {
+            r = lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &ui->theme);
+        }
+    }
     if (r == LNV_OK) {
         root_cls = lnv_uireg_class_by_id_(ui, LNV_WIDGET_ROOT);
         r = root_cls != NULL ? lnv_uitree_create_node_(ui, root_cls, true, &ui->root) : LNV_ERR_NOT_FOUND;
     }
     if (r != LNV_OK) {
+        lnv_uistyle_destroy_(ui);
+        if (ui->theme != NULL) {
+            lnv_theme_release(ui->theme);
+            ui->theme = NULL;
+        }
         lnv_uianim_destroy_(ui);
         lnv_uireg_destroy_(ui);
         lnv_handle_table_destroy(&ui->nodes);
@@ -397,6 +414,11 @@ void lnv_ui_destroy(LnvUi *ui)
         lnv_uitree_reclaim_rec_(ui, n->self_handle);
     }
 
+    lnv_uistyle_destroy_(ui);
+    if (ui->theme != NULL) {
+        lnv_theme_release(ui->theme);
+        ui->theme = NULL;
+    }
     lnv_uireg_destroy_(ui);
     lnv_handle_table_destroy(&ui->nodes);
     lnv_uival_pool_destroy_(&ui->strings);
@@ -469,9 +491,9 @@ LnvResult lnv_ui_update(LnvUi *ui)
     /* 2. Step UI clock on internal LnvAnimDriver. */
     r = lnv_uianim_step_(ui);
 
-    /* 3. Reconcile dirty inherited properties across the tree. */
-    if (r == LNV_OK && (ui->tree_dirty & LNV_UI_DIRTY_INHERIT) != 0u) {
-        r = lnv_uiprop_reconcile_inherited_(ui);
+    /* 3. Reconcile styles, subtree themes, disabled propagation, and inherited properties top-down. */
+    if (r == LNV_OK && (ui->tree_dirty & (LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT)) != 0u) {
+        r = lnv_uistyle_reconcile_(ui);
     }
 
     ui->tree_dirty = 0u;
