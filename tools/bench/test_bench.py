@@ -174,5 +174,36 @@ class SuitesTest(unittest.TestCase):
         self.assertTrue((raw / "bench-render2d.csv").exists())
 
 
+    def test_start_breakdown_parsing_and_schema(self):
+        fake_hq = self.dir / "fake_hq.py"
+        fake_hq.write_text(textwrap.dedent("""\
+            print("startup_timings: proc_to_main_ms=12.000 platform_init_ms=40.000 gpu_device_ms=250.000 "
+                  "app_setup_ms=10.000 window_create_ms=20.000 swapchain_create_ms=30.000 "
+                  "first_present_ms=15.000 main_to_present_ms=365.000 total_ms=377.000", flush=True)
+            print("hello-quad: 0.0 s, 1 frames, 0 loop wake-ups, 0 live-resize frames, 0 device recoveries", flush=True)
+            """), encoding="utf-8")
+        fake_bs = self.dir / "fake_bs.py"
+        fake_bs.write_text(textwrap.dedent("""\
+            print("startup_timings: proc_to_main_ms=10.000 platform_init_ms=0.000 gpu_device_ms=245.000 "
+                  "app_setup_ms=0.000 window_create_ms=5.000 swapchain_create_ms=25.000 "
+                  "first_present_ms=10.000 main_to_present_ms=285.000 total_ms=295.000", flush=True)
+            print("baseline: first frame presented", flush=True)
+            """), encoding="utf-8")
+        p_hq = bench.Program("hello-quad", pathlib.Path(sys.executable), r"^hello-quad: .*\d+ frames", prefix=[str(fake_hq)])
+        p_bs = bench.Program("baseline-d3d11", pathlib.Path(sys.executable), r"^baseline: first frame presented", prefix=[str(fake_bs)])
+        raw = self.dir / "raw_start_bd"
+        suites = bench.suite_start([p_hq, p_bs], raw, quick=True, has_virtual_adapters=True)
+        report = copy.deepcopy(minimal_report())
+        report["suites"] = suites
+        jsonschema.validate(report, SCHEMA)
+        hq_m = {m["name"]: m for m in suites[0]["metrics"]}
+        self.assertAlmostEqual(hq_m["gpu_device_ms"]["stats"]["p50"], 250.0)
+        self.assertAlmostEqual(hq_m["platform_init_ms"]["stats"]["p50"], 40.0)
+        self.assertAlmostEqual(hq_m["framework_increment_main_to_present_ms"]["value"], 80.0)
+        self.assertIn("not_measured", hq_m["no_virtual_adapters_ms"])
+        self.assertIn("not_measured", hq_m["cold_start_ms"])
+        self.assertTrue((raw / "hello-quad-start.csv").exists() and (raw / "baseline-d3d11-start.csv").exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

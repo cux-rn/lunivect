@@ -4,6 +4,29 @@
 
 ---
 
+## 2026-12-07 · Neon · T2-BENCH-02（部分）：KI-030 热启动耗时分解 + PR #75 两项小跟进（分支 `neon/T2-BENCH-02-startup-breakdown`）
+
+状态：`in progress`（完成 KI-030 启动打点、30 次热启动 `bench.py` 报告与分析，不改动业务启动逻辑；同时收口 PR #75 审查意见中的 2 项非阻塞小点。本机 Windows 四配置 `win-msvc-release`、`win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`tools/bench/test_bench.py`（11/11）与 `check_repo.py` 均通过；冷启动、无虚拟显示适配器的干净机器与 Linux/macOS/Android 均为 `not tested`，其中构建与单元测试待本 PR CI 验证）。
+
+### 做了什么
+- **PR #75 两项小跟进（提交 `825d109`）**：
+  - `KNOWN_ISSUES.md`（KI-047）：将验证范围末尾改为“真实输入法在 T2-UI-01 文本框验收时复核（KI-025）”；
+  - `src/platform/backend_sdl3.c`：`SDL_HINT_IME_IMPLEMENTED_UI="composition"` 注释改为只写已验证的 Windows IMM32 行为，Linux（IBus/Fcitx/XIM）注明 `untested on Linux`。
+- **KI-030 启动耗时分解打点（提交 `cf50681`）**：
+  - `src/app/app.c` 新增 5 处 `LNV_LOG_TRACE`（`"app.startup"`：`platform_created`、`gpu_device_created`、`window_created`、`swapchain_created`、`first_present_done`，零公共 API 变更、默认日志级别下零格式化开销）；
+  - `examples/hello-quad/main.c` 与 `benchmarks/baseline/baseline_d3d11.c` 新增 `--startup-timings`：用 `GetProcessTimes` + `GetSystemTimePreciseAsFileTime` 测进程创建 → `main()`，用 QPC 打点各阶段，在首帧标记前输出 `startup_timings:`；
+  - `tools/bench/bench.py` 扩展 `B-START`（默认 `--start-runs 30`、解析 `startup_timings:`、写入分阶段 CSV 与 P50/P95/P99/CI 统计、在硬件环境中单独列出 `virtual_display_adapters`、显式标注 `cold_start_ms` 与 `no_virtual_adapters_ms` 为 `not tested`、计算框架净增量）；`tools/bench/test_bench.py` 新增 `test_start_breakdown_parsing_and_schema` 并顺手关闭 `start_until_marker` 的 `proc.stdout` 消除 `ResourceWarning`。
+- **30 次热启动实测报告与分析（`reports/2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb.{json,md}`、`reports/2026-12-07-ki030-startup-analysis.md`、`KNOWN_ISSUES.md` KI-030）**：
+  - `hello-quad` 热启动 P50 **284.8 ms**（P95 304.2 ms）：`proc→main` 16.0、`platform_init` 23.9、`gpu_device` **217.1（76.4%）**、`app_setup` 0.7、`window` 16.2、`swapchain` 5.7、`first_present` 2.3 ms；
+  - `baseline-d3d11` 热启动 P50 **264.3 ms**（P95 275.2 ms）：`proc→main` 9.4、`gpu_device` **238.1（90.4%）**、`window` 3.1、`swapchain` 12.2、`first_present` 0.8 ms；
+  - **结论**：超 150 ms 预算的主因是驱动 `D3D11CreateDevice`（本机含 4 个虚拟显示适配器），Lunivect 相对纯 Win32+D3D11 基线的净增量仅 **+20.5 ms**（`main→Present` 仅 **+13.9 ms**）；已将结论与下一步选项写入报告与 KI-030，待 Claude/负责人决定。
+
+### 下一步
+- 等待本 PR 审查及 Claude 对 KI-030 下一步的决定；
+- `T2-META-01` 与 `T2-UI-01` 继续等待 Claude 的 RFC-03。
+
+---
+
 ## 2026-12-07 · Neon · KI-047：Platform SDL3 后端开启 `SDL_HINT_IME_IMPLEMENTED_UI="composition"`、补齐注释与一致性测试（分支 `neon/KI-047-ime-composition`）
 
 状态：`in progress`（按 ADR-0004 决策与方案 A 修复 KI-047，不改公共 API 签名。本机隔离桌面 KI-035 仅做自动化验证：Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含 `lnv_all_cpp_unity`）、`platform.host`、`conformance.platform` 与 `check_repo.py` 均通过；**真实输入法的桌面对照待负责人或 Claude 在默认桌面复核**，Linux/macOS/Android 待本 PR CI 验证）。

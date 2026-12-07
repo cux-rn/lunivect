@@ -24,9 +24,40 @@
 #include <dxgi1_2.h>
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static int64_t g_qpc_freq;
+
+static int64_t qpc_now_ns(void)
+{
+    LARGE_INTEGER c;
+    int64_t whole, rem;
+    if (g_qpc_freq == 0) {
+        LARGE_INTEGER f;
+        (void)QueryPerformanceFrequency(&f);
+        g_qpc_freq = (int64_t)f.QuadPart;
+    }
+    (void)QueryPerformanceCounter(&c);
+    whole = (int64_t)c.QuadPart / g_qpc_freq;
+    rem = (int64_t)c.QuadPart % g_qpc_freq;
+    return whole * 1000000000LL + (rem * 1000000000LL) / g_qpc_freq;
+}
+
+typedef struct StartupTimings {
+    bool enabled;
+    bool has_proc_create;
+    int64_t proc_to_main_ns;
+    int64_t t_main;
+    int64_t t_window;
+    int64_t t_gpu_device;
+    int64_t t_swapchain;
+    int64_t t_present;
+} StartupTimings;
+
+static StartupTimings g_st;
 
 typedef struct Baseline {
     HWND hwnd;
@@ -88,11 +119,13 @@ static bool create(bool software)
     GetClientRect(g_b.hwnd, &r);
     g_b.width = (UINT)(r.right - r.left);
     g_b.height = (UINT)(r.bottom - r.top);
+    g_st.t_window = qpc_now_ns();
     hr = D3D11CreateDevice(NULL, software ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0,
                            D3D11_SDK_VERSION, &g_b.device, NULL, &g_b.context);
     if (SUCCEEDED(hr)) hr = ID3D11Device_QueryInterface(g_b.device, &IID_IDXGIDevice, (void **)&dxgi);
     if (SUCCEEDED(hr)) hr = IDXGIDevice_GetAdapter(dxgi, &adapter);
     if (SUCCEEDED(hr)) hr = IDXGIAdapter_GetParent(adapter, &IID_IDXGIFactory2, (void **)&factory);
+    g_st.t_gpu_device = qpc_now_ns();
     memset(&sd, 0, sizeof(sd));
     sd.Width = g_b.width;
     sd.Height = g_b.height;
@@ -110,6 +143,7 @@ static bool create(bool software)
     if (dxgi != NULL) IDXGIDevice_Release(dxgi);
     if (FAILED(hr)) return false;
     ShowWindow(g_b.hwnd, SW_SHOW);
+    g_st.t_swapchain = qpc_now_ns();
     g_b.resized = false;
     g_b.dirty = true;
     return true;
@@ -135,6 +169,20 @@ static bool render(void)
     ID3D11DeviceContext_ClearRenderTargetView(g_b.context, g_b.rtv, obsidian);
     if (FAILED(IDXGISwapChain1_Present(g_b.swapchain, 1, 0))) return false;
     if (++g_b.frames == 1) {
+        g_st.t_present = qpc_now_ns();
+        if (g_st.enabled) {
+            double proc_ms = g_st.has_proc_create ? (double)g_st.proc_to_main_ns * 1e-6 : -1.0;
+            double win_ms = (double)(g_st.t_window - g_st.t_main) * 1e-6;
+            double dev_ms = (double)(g_st.t_gpu_device - g_st.t_window) * 1e-6;
+            double sc_ms = (double)(g_st.t_swapchain - g_st.t_gpu_device) * 1e-6;
+            double pres_ms = (double)(g_st.t_present - g_st.t_swapchain) * 1e-6;
+            double main_to_pres_ms = (double)(g_st.t_present - g_st.t_main) * 1e-6;
+            double total_ms = g_st.has_proc_create ? (proc_ms + main_to_pres_ms) : -1.0;
+            printf("startup_timings: proc_to_main_ms=%.3f platform_init_ms=0.000 gpu_device_ms=%.3f "
+                   "app_setup_ms=0.000 window_create_ms=%.3f swapchain_create_ms=%.3f "
+                   "first_present_ms=%.3f main_to_present_ms=%.3f total_ms=%.3f\n",
+                   proc_ms, dev_ms, win_ms, sc_ms, pres_ms, main_to_pres_ms, total_ms);
+        }
         printf("baseline: first frame presented\n");
         fflush(stdout);
     }
@@ -148,12 +196,25 @@ int main(int argc, char **argv)
     double seconds = 0.0;
     bool software = false;
     int arg, code = 0;
+    memset(&g_st, 0, sizeof(g_st));
+    g_st.t_main = qpc_now_ns();
+    {
+        FILETIME ft_create, ft_exit, ft_kernel, ft_user, ft_now;
+        GetSystemTimePreciseAsFileTime(&ft_now);
+        if (GetProcessTimes(GetCurrentProcess(), &ft_create, &ft_exit, &ft_kernel, &ft_user)) {
+            uint64_t now_100ns = ((uint64_t)ft_now.dwHighDateTime << 32) | (uint64_t)ft_now.dwLowDateTime;
+            uint64_t create_100ns = ((uint64_t)ft_create.dwHighDateTime << 32) | (uint64_t)ft_create.dwLowDateTime;
+            g_st.proc_to_main_ns = now_100ns >= create_100ns ? (int64_t)((now_100ns - create_100ns) * 100ULL) : 0;
+            g_st.has_proc_create = true;
+        }
+    }
     for (arg = 1; arg < argc; ++arg) {
         if (strcmp(argv[arg], "--software") == 0) software = true;
+        else if (strcmp(argv[arg], "--startup-timings") == 0) g_st.enabled = true;
         else if (strcmp(argv[arg], "--frames") == 0 && arg + 1 < argc) max_frames = strtoull(argv[++arg], NULL, 10);
         else if (strcmp(argv[arg], "--seconds") == 0 && arg + 1 < argc) seconds = strtod(argv[++arg], NULL);
         else {
-            fprintf(stderr, "usage: baseline-d3d11 [--frames N | --seconds N] [--software]\n");
+            fprintf(stderr, "usage: baseline-d3d11 [--frames N | --seconds N] [--software] [--startup-timings]\n");
             return 2;
         }
     }
