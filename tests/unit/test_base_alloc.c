@@ -56,11 +56,39 @@ static void test_desc_has(void)
     LNV_CHECK(!LNV_DESC_HAS(&d, LnvContextDesc, flags));
 }
 
+static void test_event_shared_types(void)
+{
+    /* LnvSystemCursor (moved from platform.h, RFC-0011) and LnvWindowHit live in core/event.h. */
+    LnvSystemCursor cur = LNV_CURSOR_DEFAULT;
+    LnvWindowHit hit = LNV_WINDOW_HIT_CLIENT;
+    LNV_CHECK_EQ_U64(cur, 0u);
+    LNV_CHECK_EQ_U64(LNV_CURSOR_TEXT, 1u);
+    LNV_CHECK_EQ_U64(LNV_CURSOR_WAIT, 2u);
+    LNV_CHECK_EQ_U64(LNV_CURSOR_CROSSHAIR, 3u);
+    LNV_CHECK_EQ_U64(LNV_CURSOR_PROGRESS, 4u);
+    LNV_CHECK_EQ_U64(LNV_CURSOR_RESIZE_NWSE, 5u);
+    LNV_CHECK_EQ_U64(LNV_CURSOR_RESIZE_NESW, 6u);
+    LNV_CHECK_EQ_U64(LNV_CURSOR_RESIZE_EW, 7u);
+    LNV_CHECK_EQ_U64(LNV_CURSOR_RESIZE_NS, 8u);
+    LNV_CHECK_EQ_U64(LNV_CURSOR_MOVE, 9u);
+    LNV_CHECK_EQ_U64(LNV_CURSOR_NOT_ALLOWED, 10u);
+    LNV_CHECK_EQ_U64(LNV_CURSOR_POINTER, 11u);
+    LNV_CHECK_EQ_U64(LNV_CURSOR_HIDDEN, 12u);
+    LNV_CHECK_EQ_U64(LNV_CURSOR_COUNT, 13u);
+
+    LNV_CHECK_EQ_U64(hit, 0u);
+    LNV_CHECK_EQ_U64(LNV_WINDOW_HIT_CAPTION, 1u);
+    LNV_CHECK_EQ_U64(LNV_WINDOW_HIT_MINIMIZE, 2u);
+    LNV_CHECK_EQ_U64(LNV_WINDOW_HIT_MAXIMIZE, 3u);
+    LNV_CHECK_EQ_U64(LNV_WINDOW_HIT_CLOSE, 4u);
+}
+
 LNV_TEST_SUITE(base) = {
     {"base.result_names", test_result_names},
     {"base.version", test_version},
     {"base.overflow", test_overflow},
     {"base.desc_has", test_desc_has},
+    {"base.event_shared_types", test_event_shared_types},
 };
 LNV_TEST_SUITE_COUNT(base);
 
