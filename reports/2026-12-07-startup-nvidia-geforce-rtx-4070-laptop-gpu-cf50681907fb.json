@@ -1,0 +1,664 @@
+{
+ "schema_version": 1,
+ "generator": {
+  "tool": "tools/bench/bench.py",
+  "arguments": [
+   "--build-dir",
+   "build/win-msvc-release",
+   "--out",
+   "reports",
+   "--suites",
+   "start",
+   "--start-runs",
+   "30"
+  ],
+  "quick": false
+ },
+ "created_utc": "2026-12-07T14:59:40Z",
+ "environment": {
+  "hardware": {
+   "cpu": {
+    "value": "Intel(R) Core(TM) i7-14650HX",
+    "source": "Win32_Processor"
+   },
+   "cpu_cores": {
+    "value": "16 cores / 24 threads",
+    "source": "Win32_Processor"
+   },
+   "memory": {
+    "value": "64 GiB, 5600 MT/s",
+    "source": "Win32_PhysicalMemory"
+   },
+   "gpus": {
+    "value": [
+     "MuMuPlayer Virtual Display Adapter (driver 22.3.52.447)",
+     "GameViewer Virtual Display Adapter (driver 15.6.5.199)",
+     "Todesk Virtual Display Adapter (driver 16.44.2.509)",
+     "USB Mobile Monitor Virtual Display (driver 2.0.0.1)",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "virtual_display_adapters": {
+    "value": [
+     "MuMuPlayer Virtual Display Adapter",
+     "GameViewer Virtual Display Adapter",
+     "Todesk Virtual Display Adapter",
+     "USB Mobile Monitor Virtual Display"
+    ],
+    "source": "Win32_VideoController filtered for virtual display adapters"
+   },
+   "storage": {
+    "value": [
+     "CT1000P3PSSD8 (SSD)",
+     "Samsung SSD 990 PRO 2TB (SSD)"
+    ],
+    "source": "MSFT_PhysicalDisk"
+   },
+   "device": {
+    "value": "THUNDEROBOT R16",
+    "source": "Win32_ComputerSystem"
+   },
+   "core_types": {
+    "not_measured": "P/E core split needs GetLogicalProcessorInformationEx (EfficiencyClass); not read yet"
+   }
+  },
+  "display": {
+   "modes": {
+    "value": [
+     "NVIDIA GeForce RTX 4070 Laptop GPU: 2560x1600 @ 165 Hz"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "scale": {
+    "value": "100%",
+    "source": "GetDpiForSystem"
+   },
+   "render_gpu_vs_output_gpu": {
+    "not_measured": "needs DXGI adapter/output enumeration inside the app; not reported yet"
+   },
+   "mux_direct_mode": {
+    "not_measured": "not exposed by a public API; enter by hand"
+   },
+   "vrr": {
+    "not_measured": "not queried yet (DXGI_FEATURE_PRESENT_ALLOW_TEARING is a capability, not the setting)"
+   },
+   "hdr": {
+    "not_measured": "not queried yet (IDXGIOutput6::GetDesc1 color space)"
+   }
+  },
+  "software": {
+   "os": {
+    "value": "Microsoft Windows 11 家庭版 中文版 10.0.26300",
+    "source": "Win32_OperatingSystem"
+   },
+   "power_plan": {
+    "value": "a9932169-f1fb-4dff-9034-fe1c4ca1886e  (高性能)",
+    "source": "powercfg /getactivescheme"
+   },
+   "on_ac_power": {
+    "value": true,
+    "source": "Win32_Battery.BatteryStatus (2 = AC)"
+   },
+   "gpu_driver": {
+    "value": [
+     "MuMuPlayer Virtual Display Adapter (driver 22.3.52.447)",
+     "GameViewer Virtual Display Adapter (driver 15.6.5.199)",
+     "Todesk Virtual Display Adapter (driver 16.44.2.509)",
+     "USB Mobile Monitor Virtual Display (driver 2.0.0.1)",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "top_processes": {
+    "value": [
+     "System Idle Process 2171.9%",
+     "(other) 58.5%",
+     "msedgewebview2.exe 19.8%",
+     "System 15.9%",
+     "msedgewebview2.exe 9.2%",
+     "dwm.exe 7.9%",
+     "(other) 7.6%",
+     "(other) 6.9%",
+     "NVDisplay.Container.exe 5.4%",
+     "msedgewebview2.exe 4.6%",
+     "(other) 3.8%",
+     "(other) 3.1%",
+     "(other) 2.3%",
+     "(other) 1.6%",
+     "services.exe 1.6%",
+     "svchost.exe 1.6%",
+     "(other) 1.5%",
+     "(other) 1.5%",
+     "(other) 1.5%",
+     "(other) 1.5%"
+    ],
+    "source": "psutil, 1 s CPU sample; names of programs other than operating-system and GPU-driver processes are reported as '(other)'"
+   }
+  },
+  "build": {
+   "commit": {
+    "value": "cf50681907fb62a8f990ef17905ebb3d5144484f",
+    "source": "git rev-parse HEAD"
+   },
+   "compiler": {
+    "value": "MSVC 19.44.35222.0",
+    "source": "CMakeFiles/*/CMakeCCompiler.cmake"
+   },
+   "build_type": {
+    "value": "Release",
+    "source": "CMakeCache.txt"
+   },
+   "c_flags": {
+    "value": "/DWIN32 /D_WINDOWS /O2 /Ob2 /DNDEBUG",
+    "source": "CMakeCache.txt (plus lnv_apply_defaults in cmake/LunivectCompilerOptions.cmake)"
+   },
+   "modules": {
+    "value": [
+     "animation",
+     "app",
+     "core",
+     "gpu",
+     "image",
+     "platform",
+     "render2d",
+     "text"
+    ],
+    "source": "CMakeCache.txt LNV_ENABLE_*"
+   },
+   "gpu_backends": {
+    "value": [
+     "d3d11",
+     "vulkan"
+    ],
+    "source": "CMakeCache.txt LNV_GPU_*"
+   },
+   "lto": {
+    "value": false,
+    "source": "CMakeCache.txt CMAKE_INTERPROCEDURAL_OPTIMIZATION"
+   }
+  },
+  "run": {
+   "backend": {
+    "value": "D3D11",
+    "source": "the platform default of hello-quad (--backend not given)"
+   },
+   "rasterizer": {
+    "value": "hardware",
+    "source": "--software flag"
+   },
+   "present_mode": {
+    "value": "FIFO",
+    "source": "LnvWindowDesc default"
+   },
+   "frames_in_flight": {
+    "value": 2,
+    "source": "LnvGpuDeviceDesc default"
+   },
+   "window": {
+    "value": "windowed, 640x480 DIP",
+    "source": "hello-quad and baseline defaults"
+   }
+  }
+ },
+ "suites": [
+  {
+   "id": "B-START",
+   "subject": {
+    "program": "hello-quad",
+    "path": "hello-quad.exe",
+    "arguments": [
+     "--frames",
+     "1",
+     "--startup-timings"
+    ]
+   },
+   "method": "warm starts: 3 discarded, then 30 measured; in-process QPC + GetProcessTimes milestone breakdown",
+   "metrics": [
+    {
+     "name": "warm_start_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 274.922,
+      "p50": 284.84375,
+      "p95": 304.193385,
+      "p99": 309.274393,
+      "max": 310.1207,
+      "mean": 287.060773,
+      "stdev": 9.439221,
+      "p50_ci95": [
+       280.398291,
+       290.7317
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/hello-quad-start.csv",
+     "source": "harness: process spawn to the program's first-frame line on stdout"
+    },
+    {
+     "name": "proc_to_main_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 15.145,
+      "p50": 16.0195,
+      "p95": 16.8517,
+      "p99": 17.01236,
+      "max": 17.046,
+      "mean": 16.031067,
+      "stdev": 0.508392,
+      "p50_ci95": [
+       15.836,
+       16.209
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/hello-quad-start.csv",
+     "source": "in-process: GetProcessTimes creation time to main() entry (Windows)"
+    },
+    {
+     "name": "platform_init_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 20.636,
+      "p50": 23.9385,
+      "p95": 37.8224,
+      "p99": 49.13502,
+      "max": 53.416,
+      "mean": 25.811933,
+      "stdev": 6.619787,
+      "p50_ci95": [
+       23.098737,
+       24.64
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/hello-quad-start.csv",
+     "source": "in-process QPC: main() to lnv_platform_create (0 on baseline-d3d11)"
+    },
+    {
+     "name": "gpu_device_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 211.456,
+      "p50": 217.1195,
+      "p95": 231.30645,
+      "p99": 238.26671,
+      "max": 240.529,
+      "mean": 219.020767,
+      "stdev": 7.046331,
+      "p50_ci95": [
+       214.486113,
+       219.055
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/hello-quad-start.csv",
+     "source": "in-process QPC: GPU device creation (lnv_gpu_device_create / D3D11CreateDevice+DXGI)"
+    },
+    {
+     "name": "app_setup_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 0.624,
+      "p50": 0.7055,
+      "p95": 0.82425,
+      "p99": 2.12462,
+      "max": 2.653,
+      "mean": 0.784933,
+      "stdev": 0.356995,
+      "p50_ci95": [
+       0.687488,
+       0.754
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/hello-quad-start.csv",
+     "source": "in-process QPC: remaining App init + shader/pipeline setup (0 on baseline-d3d11)"
+    },
+    {
+     "name": "window_create_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 14.937,
+      "p50": 16.2215,
+      "p95": 17.55205,
+      "p99": 18.03745,
+      "max": 18.094,
+      "mean": 16.3267,
+      "stdev": 0.731378,
+      "p50_ci95": [
+       15.998,
+       16.586
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/hello-quad-start.csv",
+     "source": "in-process QPC: window creation (lnv_platform_window_create / CreateWindowExW)"
+    },
+    {
+     "name": "swapchain_create_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 5.244,
+      "p50": 5.735,
+      "p95": 6.91005,
+      "p99": 8.9595,
+      "max": 9.699,
+      "mean": 5.898133,
+      "stdev": 0.833959,
+      "p50_ci95": [
+       5.47585,
+       5.9285
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/hello-quad-start.csv",
+     "source": "in-process QPC: swapchain creation (lnv_gpu_swapchain_create / CreateSwapChainForHwnd+ShowWindow)"
+    },
+    {
+     "name": "first_present_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 2.065,
+      "p50": 2.308,
+      "p95": 2.66305,
+      "p99": 2.84479,
+      "max": 2.917,
+      "mean": 2.357767,
+      "stdev": 0.208245,
+      "p50_ci95": [
+       2.222,
+       2.4565
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/hello-quad-start.csv",
+     "source": "in-process QPC: swapchain ready to first Present return"
+    },
+    {
+     "name": "main_to_present_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 258.676,
+      "p50": 268.195,
+      "p95": 287.44815,
+      "p99": 291.92314,
+      "max": 292.484,
+      "mean": 270.200333,
+      "stdev": 9.361495,
+      "p50_ci95": [
+       263.948313,
+       274.0625
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/hello-quad-start.csv",
+     "source": "in-process QPC: main() entry to first Present return"
+    },
+    {
+     "name": "in_process_total_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 274.128,
+      "p50": 284.122,
+      "p95": 303.5025,
+      "p99": 308.58576,
+      "max": 309.414,
+      "mean": 286.2314,
+      "stdev": 9.471374,
+      "p50_ci95": [
+       279.62295,
+       289.973
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/hello-quad-start.csv",
+     "source": "in-process: GetProcessTimes creation time to first Present return"
+    },
+    {
+     "name": "cold_start_ms",
+     "not_measured": "not tested: needs a reboot and 2 idle minutes per sample (02 §2.5)"
+    },
+    {
+     "name": "no_virtual_adapters_ms",
+     "not_measured": "not tested: virtual display adapters are installed on this machine (see environment.hardware.virtual_display_adapters)"
+    },
+    {
+     "name": "framework_increment_warm_start_ms",
+     "unit": "ms",
+     "value": 20.496,
+     "source": "median warm_start_ms: hello-quad minus baseline-d3d11"
+    },
+    {
+     "name": "framework_increment_main_to_present_ms",
+     "unit": "ms",
+     "value": 13.856,
+     "source": "median main_to_present_ms (QPC): hello-quad minus baseline-d3d11"
+    }
+   ]
+  },
+  {
+   "id": "B-START",
+   "subject": {
+    "program": "baseline-d3d11",
+    "path": "baseline-d3d11.exe",
+    "arguments": [
+     "--frames",
+     "1",
+     "--startup-timings"
+    ]
+   },
+   "method": "warm starts: 3 discarded, then 30 measured; in-process QPC + GetProcessTimes milestone breakdown",
+   "metrics": [
+    {
+     "name": "warm_start_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 255.4362,
+      "p50": 264.3474,
+      "p95": 275.196545,
+      "p99": 282.190572,
+      "max": 284.4187,
+      "mean": 265.02377,
+      "stdev": 6.386429,
+      "p50_ci95": [
+       262.22184,
+       267.14375
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/baseline-d3d11-start.csv",
+     "source": "harness: process spawn to the program's first-frame line on stdout"
+    },
+    {
+     "name": "proc_to_main_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 8.77,
+      "p50": 9.3645,
+      "p95": 11.2988,
+      "p99": 12.90853,
+      "max": 13.269,
+      "mean": 9.602733,
+      "stdev": 0.922153,
+      "p50_ci95": [
+       9.151937,
+       9.5835
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/baseline-d3d11-start.csv",
+     "source": "in-process: GetProcessTimes creation time to main() entry (Windows)"
+    },
+    {
+     "name": "platform_init_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "p99": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "stdev": 0.0,
+      "p50_ci95": [
+       0.0,
+       0.0
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/baseline-d3d11-start.csv",
+     "source": "in-process QPC: main() to lnv_platform_create (0 on baseline-d3d11)"
+    },
+    {
+     "name": "gpu_device_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 229.89,
+      "p50": 238.0505,
+      "p95": 243.2387,
+      "p99": 252.52143,
+      "max": 256.156,
+      "mean": 237.958967,
+      "stdev": 5.288102,
+      "p50_ci95": [
+       236.401,
+       239.224
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/baseline-d3d11-start.csv",
+     "source": "in-process QPC: GPU device creation (lnv_gpu_device_create / D3D11CreateDevice+DXGI)"
+    },
+    {
+     "name": "app_setup_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "p99": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "stdev": 0.0,
+      "p50_ci95": [
+       0.0,
+       0.0
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/baseline-d3d11-start.csv",
+     "source": "in-process QPC: remaining App init + shader/pipeline setup (0 on baseline-d3d11)"
+    },
+    {
+     "name": "window_create_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 2.726,
+      "p50": 3.092,
+      "p95": 3.6192,
+      "p99": 3.7285,
+      "max": 3.743,
+      "mean": 3.146533,
+      "stdev": 0.278391,
+      "p50_ci95": [
+       2.99735,
+       3.2625
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/baseline-d3d11-start.csv",
+     "source": "in-process QPC: window creation (lnv_platform_window_create / CreateWindowExW)"
+    },
+    {
+     "name": "swapchain_create_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 11.175,
+      "p50": 12.223,
+      "p95": 14.51365,
+      "p99": 17.19638,
+      "max": 18.06,
+      "mean": 12.405567,
+      "stdev": 1.379056,
+      "p50_ci95": [
+       11.669,
+       12.5545
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/baseline-d3d11-start.csv",
+     "source": "in-process QPC: swapchain creation (lnv_gpu_swapchain_create / CreateSwapChainForHwnd+ShowWindow)"
+    },
+    {
+     "name": "first_present_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 0.752,
+      "p50": 0.8285,
+      "p95": 1.17165,
+      "p99": 7.00993,
+      "max": 9.383,
+      "mean": 1.147,
+      "stdev": 1.559914,
+      "p50_ci95": [
+       0.783,
+       0.885
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/baseline-d3d11-start.csv",
+     "source": "in-process QPC: swapchain ready to first Present return"
+    },
+    {
+     "name": "main_to_present_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 245.571,
+      "p50": 254.339,
+      "p95": 264.19645,
+      "p99": 271.22464,
+      "max": 273.25,
+      "mean": 254.658,
+      "stdev": 6.090359,
+      "p50_ci95": [
+       251.917925,
+       256.734
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/baseline-d3d11-start.csv",
+     "source": "in-process QPC: main() entry to first Present return"
+    },
+    {
+     "name": "in_process_total_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 254.676,
+      "p50": 263.445,
+      "p95": 274.53495,
+      "p99": 281.2681,
+      "max": 283.388,
+      "mean": 264.260833,
+      "stdev": 6.338509,
+      "p50_ci95": [
+       261.346875,
+       266.418
+      ]
+     },
+     "raw": "2026-12-07-startup-nvidia-geforce-rtx-4070-laptop-gpu-cf50681907fb/baseline-d3d11-start.csv",
+     "source": "in-process: GetProcessTimes creation time to first Present return"
+    },
+    {
+     "name": "cold_start_ms",
+     "not_measured": "not tested: needs a reboot and 2 idle minutes per sample (02 §2.5)"
+    },
+    {
+     "name": "no_virtual_adapters_ms",
+     "not_measured": "not tested: virtual display adapters are installed on this machine (see environment.hardware.virtual_display_adapters)"
+    }
+   ]
+  }
+ ]
+}
