@@ -1,0 +1,14 @@
+{
+  "name": "Window",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "container",
+  "summary": "Top-level window content host supporting title metadata and custom chrome framing.",
+  "base": "Control",
+  "content": "single",
+  "focusable": false,
+  "semantics": { "role": "window", "nameFrom": "title" },
+  "properties": [
+    { "name": "title", "type": "String", "default": "", "affects": ["semantics"], "bindable": true, "doc": "Window title string." }
+  ]
+}

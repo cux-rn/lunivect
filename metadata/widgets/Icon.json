@@ -1,0 +1,14 @@
+{
+  "name": "Icon",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "display",
+  "summary": "Vector or glyph icon rendered at a specified DIP size using the inherited foreground color.",
+  "base": "Control",
+  "content": "none",
+  "semantics": { "role": "image" },
+  "properties": [
+    { "name": "iconName", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Logical icon identifier." },
+    { "name": "iconSize", "type": "Float", "default": 16.0, "min": 1.0, "max": 512.0, "affects": ["measure", "render"], "bindable": true, "animatable": true, "doc": "Square icon size in DIP." }
+  ]
+}

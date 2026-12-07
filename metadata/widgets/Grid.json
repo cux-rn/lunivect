@@ -1,0 +1,20 @@
+{
+  "name": "Grid",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "layout",
+  "summary": "Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups.",
+  "base": "Control",
+  "content": "multiple",
+  "semantics": { "role": "generic" },
+  "properties": [
+    { "name": "columns", "type": "Tracks", "default": "1*", "affects": ["measure", "arrange"], "bindable": true, "doc": "Column track specification." },
+    { "name": "rows", "type": "Tracks", "default": "auto", "affects": ["measure", "arrange"], "bindable": true, "doc": "Row track specification." },
+    { "name": "columnGap", "type": "Float", "default": 0.0, "min": 0.0, "affects": ["measure", "arrange"], "bindable": true, "animatable": true, "doc": "Horizontal spacing between columns (DIP)." },
+    { "name": "rowGap", "type": "Float", "default": 0.0, "min": 0.0, "affects": ["measure", "arrange"], "bindable": true, "animatable": true, "doc": "Vertical spacing between rows (DIP)." },
+    { "name": "row", "type": "Int32", "default": 0, "min": 0, "affects": ["measure", "arrange"], "attached": true, "bindable": true, "doc": "Attached child row index." },
+    { "name": "column", "type": "Int32", "default": 0, "min": 0, "affects": ["measure", "arrange"], "attached": true, "bindable": true, "doc": "Attached child column index." },
+    { "name": "rowSpan", "type": "Int32", "default": 1, "min": 1, "affects": ["measure", "arrange"], "attached": true, "bindable": true, "doc": "Attached number of rows spanned by the child." },
+    { "name": "columnSpan", "type": "Int32", "default": 1, "min": 1, "affects": ["measure", "arrange"], "attached": true, "bindable": true, "doc": "Attached number of columns spanned by the child." }
+  ]
+}

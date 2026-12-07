@@ -1,0 +1,19 @@
+{
+  "name": "Switch",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "input",
+  "summary": "Immediate-effect on/off toggle switch with animated thumb transition.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "switch", "nameFrom": "text" },
+  "properties": [
+    { "name": "text", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Label text." },
+    { "name": "checked", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "On/off toggle state." }
+  ],
+  "events": [
+    { "name": "onChange", "args": null, "routing": "bubble", "doc": "Raised when the switch state toggles." }
+  ],
+  "states": ["hover", "pressed", "focused", "focusVisible", "disabled", "checked"]
+}

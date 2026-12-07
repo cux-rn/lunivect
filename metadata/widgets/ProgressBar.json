@@ -1,0 +1,16 @@
+{
+  "name": "ProgressBar",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "display",
+  "summary": "Determinate or indeterminate linear progress indicator.",
+  "base": "Control",
+  "content": "none",
+  "semantics": { "role": "progress", "valueFrom": "value" },
+  "properties": [
+    { "name": "value", "type": "Float", "default": 0.0, "affects": ["render", "semantics"], "bindable": true, "animatable": true, "doc": "Current progress value." },
+    { "name": "min", "type": "Float", "default": 0.0, "affects": ["render", "semantics"], "bindable": true, "doc": "Minimum progress bound." },
+    { "name": "max", "type": "Float", "default": 100.0, "affects": ["render", "semantics"], "bindable": true, "doc": "Maximum progress bound." },
+    { "name": "indeterminate", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Whether progress is indeterminate." }
+  ]
+}

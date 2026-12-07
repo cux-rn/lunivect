@@ -1,0 +1,494 @@
+{
+  "schema_version": 1,
+  "generator": "tools/metagen/metagen.py",
+  "widgets": [
+    {
+      "name": "Node",
+      "id": 1,
+      "base": null,
+      "abstract": true,
+      "category": "layout",
+      "content": "none",
+      "summary": "Abstract base class of every UI node, providing layout, visibility, transform, input, and chrome properties.",
+      "properties": [
+        "width",
+        "height",
+        "minWidth",
+        "minHeight",
+        "maxWidth",
+        "maxHeight",
+        "margin",
+        "hAlign",
+        "vAlign",
+        "visibility",
+        "direction",
+        "mirror",
+        "clip",
+        "zIndex",
+        "opacity",
+        "transform",
+        "transformOrigin",
+        "enabled",
+        "hitTestVisible",
+        "focusable",
+        "tabIndex",
+        "focusScope",
+        "cursor",
+        "toolTip",
+        "windowChrome",
+        "accessibleName",
+        "accessibleDescription"
+      ],
+      "events": []
+    },
+    {
+      "name": "Control",
+      "id": 2,
+      "base": "Node",
+      "abstract": true,
+      "category": "basic",
+      "content": "none",
+      "summary": "Abstract base class for styled controls, adding box model, brush, and inherited typography properties.",
+      "properties": [
+        "padding",
+        "background",
+        "borderBrush",
+        "borderThickness",
+        "cornerRadius",
+        "foreground",
+        "fontFamily",
+        "fontSize",
+        "fontWeight",
+        "fontStyle",
+        "lang"
+      ],
+      "events": []
+    },
+    {
+      "name": "Absolute",
+      "id": 3,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "summary": "Coordinate layout container positioning children by attached left, top, right, and bottom offsets.",
+      "properties": [
+        "Absolute.left",
+        "Absolute.top",
+        "Absolute.right",
+        "Absolute.bottom"
+      ],
+      "events": []
+    },
+    {
+      "name": "Button",
+      "id": 4,
+      "base": "Control",
+      "abstract": false,
+      "category": "basic",
+      "content": "single",
+      "summary": "Clickable push button supporting text, optional child content, and command binding.",
+      "properties": [
+        "text",
+        "command",
+        "variant"
+      ],
+      "events": [
+        "onClick"
+      ]
+    },
+    {
+      "name": "Canvas",
+      "id": 5,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Custom Render2D drawing surface participating in UI layout and clipping.",
+      "properties": [],
+      "events": []
+    },
+    {
+      "name": "CheckBox",
+      "id": 6,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "summary": "Boolean or tri-state toggle control with an optional text label.",
+      "properties": [
+        "text",
+        "checked",
+        "indeterminate"
+      ],
+      "events": [
+        "onChange"
+      ]
+    },
+    {
+      "name": "Column",
+      "id": 7,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "summary": "Vertical flex-like linear layout container with optional wrapping.",
+      "properties": [
+        "gap",
+        "mainAlign",
+        "crossAlign",
+        "wrap"
+      ],
+      "events": []
+    },
+    {
+      "name": "Dock",
+      "id": 8,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "summary": "Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area.",
+      "properties": [
+        "lastChildFill",
+        "Dock.side"
+      ],
+      "events": []
+    },
+    {
+      "name": "Grid",
+      "id": 9,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "summary": "Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups.",
+      "properties": [
+        "columns",
+        "rows",
+        "columnGap",
+        "rowGap",
+        "Grid.row",
+        "Grid.column",
+        "Grid.rowSpan",
+        "Grid.columnSpan"
+      ],
+      "events": []
+    },
+    {
+      "name": "Icon",
+      "id": 10,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Vector or glyph icon rendered at a specified DIP size using the inherited foreground color.",
+      "properties": [
+        "iconName",
+        "iconSize"
+      ],
+      "events": []
+    },
+    {
+      "name": "Image",
+      "id": 11,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Displays a borrowed Render2D image with configurable fit mode and optional tint.",
+      "properties": [
+        "source",
+        "fit",
+        "tint"
+      ],
+      "events": []
+    },
+    {
+      "name": "Panel",
+      "id": 12,
+      "base": "Control",
+      "abstract": false,
+      "category": "container",
+      "content": "single",
+      "summary": "Styled single-child surface container with background, border, corner radius, and padding.",
+      "properties": [],
+      "events": []
+    },
+    {
+      "name": "ProgressBar",
+      "id": 13,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Determinate or indeterminate linear progress indicator.",
+      "properties": [
+        "value",
+        "min",
+        "max",
+        "indeterminate"
+      ],
+      "events": []
+    },
+    {
+      "name": "RadioButton",
+      "id": 14,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "summary": "Mutually exclusive option control grouped by groupName within an enclosing container.",
+      "properties": [
+        "text",
+        "checked",
+        "groupName"
+      ],
+      "events": [
+        "onChange"
+      ]
+    },
+    {
+      "name": "Root",
+      "id": 15,
+      "base": "Control",
+      "abstract": false,
+      "category": "container",
+      "content": "multiple",
+      "summary": "Built-in root container node created automatically with every LnvUi instance.",
+      "properties": [],
+      "events": []
+    },
+    {
+      "name": "Row",
+      "id": 16,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "summary": "Horizontal flex-like linear layout container with optional wrapping and baseline alignment.",
+      "properties": [
+        "gap",
+        "mainAlign",
+        "crossAlign",
+        "wrap"
+      ],
+      "events": []
+    },
+    {
+      "name": "ScrollView",
+      "id": 17,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "single",
+      "summary": "Scrollable viewport container clipping a single content child with configurable horizontal and vertical scrollbars.",
+      "properties": [
+        "scrollX",
+        "scrollY",
+        "scrollOffset"
+      ],
+      "events": [
+        "onScroll"
+      ]
+    },
+    {
+      "name": "Slider",
+      "id": 18,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "summary": "Continuous or stepped range input control supporting pointer drag and keyboard stepping.",
+      "properties": [
+        "value",
+        "min",
+        "max",
+        "step",
+        "orientation"
+      ],
+      "events": [
+        "onChange",
+        "onValueCommitted"
+      ]
+    },
+    {
+      "name": "Stack",
+      "id": 19,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "summary": "Overlay layout container that stacks children on top of each other using their hAlign and vAlign.",
+      "properties": [],
+      "events": []
+    },
+    {
+      "name": "Switch",
+      "id": 20,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "summary": "Immediate-effect on/off toggle switch with animated thumb transition.",
+      "properties": [
+        "text",
+        "checked"
+      ],
+      "events": [
+        "onChange"
+      ]
+    },
+    {
+      "name": "Text",
+      "id": 21,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering.",
+      "properties": [
+        "text",
+        "textAlign",
+        "textWrap",
+        "textOverflow",
+        "maxLines",
+        "lineHeight",
+        "selectable"
+      ],
+      "events": []
+    },
+    {
+      "name": "TextField",
+      "id": 22,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "summary": "Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition.",
+      "properties": [
+        "text",
+        "placeholder",
+        "readOnly",
+        "password",
+        "maxLength"
+      ],
+      "events": [
+        "onChange",
+        "onSubmit"
+      ]
+    },
+    {
+      "name": "Tooltip",
+      "id": 23,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "single",
+      "summary": "Transient non-focusable overlay label displaying explanatory text near a hovered target.",
+      "properties": [
+        "text"
+      ],
+      "events": []
+    },
+    {
+      "name": "Window",
+      "id": 24,
+      "base": "Control",
+      "abstract": false,
+      "category": "container",
+      "content": "single",
+      "summary": "Top-level window content host supporting title metadata and custom chrome framing.",
+      "properties": [
+        "title"
+      ],
+      "events": []
+    }
+  ],
+  "themes": [
+    {
+      "name": "Default Dark",
+      "builtin": "dark",
+      "tokens": [
+        "window.background",
+        "color.surface",
+        "color.surfaceSubtle",
+        "color.surfaceHover",
+        "color.surfacePressed",
+        "color.border",
+        "color.borderStrong",
+        "color.text",
+        "color.textMuted",
+        "color.textDisabled",
+        "color.accent",
+        "color.accentHover",
+        "color.accentPressed",
+        "color.accentText",
+        "color.danger",
+        "color.focusRing",
+        "font.size",
+        "radius.sm",
+        "radius.md",
+        "border.thin",
+        "control.height",
+        "control.padding"
+      ]
+    },
+    {
+      "name": "High Contrast",
+      "builtin": "highContrast",
+      "tokens": [
+        "window.background",
+        "color.surface",
+        "color.surfaceSubtle",
+        "color.surfaceHover",
+        "color.surfacePressed",
+        "color.border",
+        "color.borderStrong",
+        "color.text",
+        "color.textMuted",
+        "color.textDisabled",
+        "color.accent",
+        "color.accentHover",
+        "color.accentPressed",
+        "color.accentText",
+        "color.danger",
+        "color.focusRing",
+        "font.size",
+        "radius.sm",
+        "radius.md",
+        "border.thin",
+        "control.height",
+        "control.padding"
+      ]
+    },
+    {
+      "name": "Default Light",
+      "builtin": "light",
+      "tokens": [
+        "window.background",
+        "color.surface",
+        "color.surfaceSubtle",
+        "color.surfaceHover",
+        "color.surfacePressed",
+        "color.border",
+        "color.borderStrong",
+        "color.text",
+        "color.textMuted",
+        "color.textDisabled",
+        "color.accent",
+        "color.accentHover",
+        "color.accentPressed",
+        "color.accentText",
+        "color.danger",
+        "color.focusRing",
+        "font.size",
+        "radius.sm",
+        "radius.md",
+        "border.thin",
+        "control.height",
+        "control.padding"
+      ]
+    }
+  ]
+}

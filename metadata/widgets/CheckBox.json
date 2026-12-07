@@ -1,0 +1,20 @@
+{
+  "name": "CheckBox",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "input",
+  "summary": "Boolean or tri-state toggle control with an optional text label.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "checkbox", "nameFrom": "text" },
+  "properties": [
+    { "name": "text", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Label text." },
+    { "name": "checked", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Checked state." },
+    { "name": "indeterminate", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Mixed/indeterminate visual and semantic state." }
+  ],
+  "events": [
+    { "name": "onChange", "args": null, "routing": "bubble", "doc": "Raised when checked changes due to user interaction." }
+  ],
+  "states": ["hover", "pressed", "focused", "focusVisible", "disabled", "checked"]
+}

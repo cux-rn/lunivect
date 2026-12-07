@@ -1,0 +1,16 @@
+{
+  "name": "Row",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "layout",
+  "summary": "Horizontal flex-like linear layout container with optional wrapping and baseline alignment.",
+  "base": "Control",
+  "content": "multiple",
+  "semantics": { "role": "generic" },
+  "properties": [
+    { "name": "gap", "type": "Float", "default": 0.0, "min": 0.0, "affects": ["measure", "arrange"], "bindable": true, "animatable": true, "doc": "Spacing between consecutive children (DIP)." },
+    { "name": "mainAlign", "type": "Enum", "default": "start", "values": ["start", "center", "end", "spaceBetween", "spaceAround", "spaceEvenly"], "affects": ["arrange"], "bindable": true, "doc": "Child distribution along the main axis." },
+    { "name": "crossAlign", "type": "Enum", "default": "stretch", "values": ["stretch", "start", "center", "end", "baseline"], "affects": ["measure", "arrange"], "bindable": true, "doc": "Child alignment along the cross axis." },
+    { "name": "wrap", "type": "Bool", "default": false, "affects": ["measure", "arrange"], "bindable": true, "doc": "Wrap overflowing children onto additional lines." }
+  ]
+}

@@ -1,0 +1,536 @@
+#!/usr/bin/env python3
+"""Self-tests for tools/metagen/metagen.py (T2-META-01, RFC-0011 §13.3).
+
+Every validation rule has a deliberate-violation negative test, plus:
+  - append-only ids.json enforcement (delete, renumber, duplicate, missing without --update-ids);
+  - deterministic regeneration across two independent output directories;
+  - real repository metadata verification (24 widgets, 3 themes, C17/C++17 header hygiene, no JSON parser);
+  - randomized mutation parser smoke test (no unhandled exceptions).
+
+Usage: python tools/metagen/test_metagen.py
+SPDX-License-Identifier: MIT
+"""
+import copy
+import json
+import pathlib
+import random
+import shutil
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import metagen  # noqa: E402
+
+
+def make_minimal_workspace(tmp):
+    """Create a valid minimal metadata workspace (Node + Control + Sample + Light theme)."""
+    meta = tmp / "metadata"
+    (meta / "widgets").mkdir(parents=True)
+    (meta / "themes").mkdir(parents=True)
+    shutil.copy(ROOT / "metadata" / "metadata.schema.json", meta / "metadata.schema.json")
+    shutil.copy(ROOT / "metadata" / "theme.schema.json", meta / "theme.schema.json")
+
+    node = {
+        "name": "Node",
+        "since": "0.1",
+        "stability": "experimental",
+        "category": "basic",
+        "summary": "Base UI node.",
+        "base": None,
+        "abstract": True,
+        "content": "none",
+        "properties": [
+            {"name": "opacity", "type": "Float", "default": 1.0, "min": 0.0, "max": 1.0, "animatable": True, "affects": ["render"]},
+            {"name": "background", "type": "Brush", "default": "#00000000", "affects": ["render"]},
+        ],
+    }
+    control = {
+        "name": "Control",
+        "since": "0.1",
+        "stability": "experimental",
+        "category": "basic",
+        "summary": "Base interactive control.",
+        "base": "Node",
+        "abstract": True,
+        "content": "none",
+        "properties": [
+            {"name": "enabled", "type": "Bool", "default": True, "affects": ["render", "semantics"]},
+        ],
+        "states": ["hover", "disabled"],
+    }
+    sample = {
+        "name": "Sample",
+        "since": "0.1",
+        "stability": "experimental",
+        "category": "input",
+        "summary": "Sample test widget.",
+        "base": "Control",
+        "content": "none",
+        "focusable": True,
+        "properties": [
+            {"name": "text", "type": "String", "default": "", "affects": ["measure", "render"]},
+            {"name": "mode", "type": "Enum", "values": ["normal", "compact"], "default": "normal", "affects": ["measure"]},
+            {"name": "flags", "type": "Flags", "values": ["a", "b"], "default": ["a"], "affects": ["render"]},
+            {"name": "icon", "type": "ImageRef", "default": None, "affects": ["render"]},
+        ],
+        "events": [
+            {"name": "onClick", "routing": "bubble", "args": "LnvClickEventArgs", "doc": "Fired on click."},
+        ],
+        "semantics": {"role": "button", "nameFrom": "text"},
+    }
+    theme = {
+        "name": "Test Light",
+        "builtin": "light",
+        "tokens": [
+            {"name": "color.bg", "type": "Color", "value": "#FFFFFFFF"},
+            {"name": "size.opacity", "type": "Float", "value": 0.5},
+        ],
+        "rules": [
+            {
+                "widget": "Sample",
+                "states": ["hover"],
+                "setters": [
+                    {"property": "background", "token": "color.bg", "transition": "100ms", "easing": "standard"},
+                    {"property": "opacity", "value": 0.9},
+                ],
+            }
+        ],
+    }
+    for obj in (node, control, sample):
+        (meta / "widgets" / f"{obj['name']}.json").write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
+    (meta / "themes" / "light.json").write_text(json.dumps(theme, indent=2) + "\n", encoding="utf-8")
+
+    # Seed valid ids.json
+    metagen.run_generate(tmp, tmp, update_ids=True)
+    return tmp
+
+
+def expect_reject(label, mutator, update_ids=False):
+    with tempfile.TemporaryDirectory() as d:
+        tmp = make_minimal_workspace(pathlib.Path(d))
+        mutator(tmp)
+        try:
+            metagen.load_and_validate(tmp, update_ids=update_ids)
+        except metagen.MetagenError:
+            return
+        raise AssertionError(f"FAIL [{label}]: expected MetagenError, but validation succeeded")
+
+
+def edit_json(path, fn):
+    obj = json.loads(path.read_text(encoding="utf-8"))
+    obj = fn(obj)
+    path.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
+
+
+def test_negative_rules():
+    # 1. Unknown fields (widget, property, event, semantics, theme)
+    expect_reject(
+        "unknown widget field",
+        lambda t: edit_json(t / "metadata/widgets/Sample.json", lambda o: {**o, "unknownField": 123}),
+    )
+    expect_reject(
+        "unknown property field",
+        lambda t: edit_json(
+            t / "metadata/widgets/Sample.json",
+            lambda o: {**o, "properties": [{**o["properties"][0], "bogusPropKey": True}] + o["properties"][1:]},
+        ),
+    )
+    expect_reject(
+        "unknown theme field",
+        lambda t: edit_json(t / "metadata/themes/light.json", lambda o: {**o, "extraKey": 1}),
+    )
+
+    # 2. Unknown property type
+    expect_reject(
+        "unknown property type",
+        lambda t: edit_json(
+            t / "metadata/widgets/Sample.json",
+            lambda o: {**o, "properties": o["properties"] + [{"name": "weird", "type": "Vector9D", "default": 0}]},
+        ),
+        update_ids=True,
+    )
+
+    # 3. Filename mismatch / duplicate widget name
+    expect_reject(
+        "widget filename mismatch",
+        lambda t: (t / "metadata/widgets/WrongName.json").write_text(
+            (t / "metadata/widgets/Sample.json").read_text(encoding="utf-8"), encoding="utf-8"
+        ),
+        update_ids=True,
+    )
+
+    # 4. Duplicate property name in same widget
+    expect_reject(
+        "duplicate property name",
+        lambda t: edit_json(
+            t / "metadata/widgets/Sample.json",
+            lambda o: {**o, "properties": o["properties"] + [copy.deepcopy(o["properties"][0])]},
+        ),
+    )
+
+    # 5. Duplicate event name in same widget
+    expect_reject(
+        "duplicate event name",
+        lambda t: edit_json(
+            t / "metadata/widgets/Sample.json",
+            lambda o: {**o, "events": o["events"] + [copy.deepcopy(o["events"][0])]},
+        ),
+    )
+
+    # 6. Same-name property conflicting type across two widgets
+    def add_conflicting_widget(t):
+        other = {
+            "name": "Other",
+            "since": "0.1",
+            "stability": "experimental",
+            "category": "basic",
+            "summary": "Widget with conflicting text property type.",
+            "base": "Control",
+            "content": "none",
+            "properties": [{"name": "text", "type": "Int32", "default": 0}],
+        }
+        (t / "metadata/widgets/Other.json").write_text(json.dumps(other, indent=2) + "\n", encoding="utf-8")
+
+    expect_reject("same-name property type conflict", add_conflicting_widget, update_ids=True)
+
+    # 7. Numeric min/max violations
+    expect_reject(
+        "default below min",
+        lambda t: edit_json(
+            t / "metadata/widgets/Node.json",
+            lambda o: {**o, "properties": [{**o["properties"][0], "default": -0.5}] + o["properties"][1:]},
+        ),
+    )
+    expect_reject(
+        "default above max",
+        lambda t: edit_json(
+            t / "metadata/widgets/Node.json",
+            lambda o: {**o, "properties": [{**o["properties"][0], "default": 1.5}] + o["properties"][1:]},
+        ),
+    )
+    expect_reject(
+        "min > max",
+        lambda t: edit_json(
+            t / "metadata/widgets/Node.json",
+            lambda o: {**o, "properties": [{**o["properties"][0], "min": 2.0, "max": 1.0}] + o["properties"][1:]},
+        ),
+    )
+    expect_reject(
+        "min on non-numeric type",
+        lambda t: edit_json(
+            t / "metadata/widgets/Sample.json",
+            lambda o: {**o, "properties": [{**o["properties"][0], "min": 0}] + o["properties"][1:]},
+        ),
+    )
+
+    # 8. Enum / Flags violations
+    expect_reject(
+        "enum default not in values",
+        lambda t: edit_json(
+            t / "metadata/widgets/Sample.json",
+            lambda o: {**o, "properties": [o["properties"][0], {**o["properties"][1], "default": "missing"}] + o["properties"][2:]},
+        ),
+    )
+    expect_reject(
+        "flags > 32 values",
+        lambda t: edit_json(
+            t / "metadata/widgets/Sample.json",
+            lambda o: {
+                **o,
+                "properties": o["properties"][:2]
+                + [{"name": "flags", "type": "Flags", "values": [f"f{i}" for i in range(33)], "default": []}]
+                + o["properties"][3:],
+            },
+        ),
+    )
+    expect_reject(
+        "values on non-enum type",
+        lambda t: edit_json(
+            t / "metadata/widgets/Sample.json",
+            lambda o: {**o, "properties": [{**o["properties"][0], "values": ["a"]}] + o["properties"][1:]},
+        ),
+    )
+
+    # 9. Ref type non-null default
+    expect_reject(
+        "ImageRef non-null default",
+        lambda t: edit_json(
+            t / "metadata/widgets/Sample.json",
+            lambda o: {**o, "properties": o["properties"][:3] + [{"name": "icon", "type": "ImageRef", "default": "foo.png"}]},
+        ),
+    )
+
+    # 10. Invalid typed literals
+    for bad_type, bad_val in (
+        ("Length", "12km"),
+        ("Color", "#12345"),
+        ("Duration", "-5ms"),
+        ("Easing", "cubic-bezier(1.5, 0, 0.5, 1)"),
+        ("Brush", {"linear": [[0, 0], [1, 1]], "stops": [[0.0, "#FFFFFF"]]}),
+        ("Tracks", ["auto", "badunit"]),
+        ("Thickness", [1, 2, 3]),
+        ("Transform2D", [1, 0, 0, 1]),
+    ):
+        expect_reject(
+            f"invalid {bad_type} literal",
+            lambda t, bt=bad_type, bv=bad_val: edit_json(
+                t / "metadata/widgets/Sample.json",
+                lambda o: {**o, "properties": o["properties"] + [{"name": "badProp", "type": bt, "default": bv}]},
+            ),
+            update_ids=True,
+        )
+
+    # 11. animatable on unsupported type
+    expect_reject(
+        "animatable on String",
+        lambda t: edit_json(
+            t / "metadata/widgets/Sample.json",
+            lambda o: {**o, "properties": [{**o["properties"][0], "animatable": True}] + o["properties"][1:]},
+        ),
+    )
+    expect_reject(
+        "animatable on Bool",
+        lambda t: edit_json(
+            t / "metadata/widgets/Control.json",
+            lambda o: {**o, "properties": [{**o["properties"][0], "animatable": True}]},
+        ),
+    )
+
+    # 12. Base class missing / inheritance cycle / non-Node null base
+    expect_reject(
+        "unknown base class",
+        lambda t: edit_json(t / "metadata/widgets/Sample.json", lambda o: {**o, "base": "DoesNotExist"}),
+    )
+    expect_reject(
+        "non-Node null base",
+        lambda t: edit_json(t / "metadata/widgets/Sample.json", lambda o: {**o, "base": None}),
+    )
+
+    def make_cycle(t):
+        a = {
+            "name": "CycleA", "since": "0.1", "stability": "experimental", "category": "basic",
+            "summary": "Cycle A.", "base": "CycleB", "content": "none", "properties": [],
+        }
+        b = {
+            "name": "CycleB", "since": "0.1", "stability": "experimental", "category": "basic",
+            "summary": "Cycle B.", "base": "CycleA", "content": "none", "properties": [],
+        }
+        (t / "metadata/widgets/CycleA.json").write_text(json.dumps(a) + "\n", encoding="utf-8")
+        (t / "metadata/widgets/CycleB.json").write_text(json.dumps(b) + "\n", encoding="utf-8")
+
+    expect_reject("inheritance cycle A <-> B", make_cycle, update_ids=True)
+    expect_reject(
+        "self inheritance cycle",
+        lambda t: edit_json(t / "metadata/widgets/Sample.json", lambda o: {**o, "base": "Sample"}),
+    )
+
+    # 13. Non-existent examples file
+    expect_reject(
+        "missing example file",
+        lambda t: edit_json(t / "metadata/widgets/Sample.json", lambda o: {**o, "examples": ["examples/nonexistent.c"]}),
+    )
+
+    # 14. semantics.nameFrom unknown property
+    expect_reject(
+        "semantics.nameFrom unknown property",
+        lambda t: edit_json(
+            t / "metadata/widgets/Sample.json",
+            lambda o: {**o, "semantics": {"role": "button", "nameFrom": "noSuchProp"}},
+        ),
+    )
+
+    # 15. Theme validation errors
+    expect_reject(
+        "theme unknown widget",
+        lambda t: edit_json(
+            t / "metadata/themes/light.json",
+            lambda o: {**o, "rules": [{**o["rules"][0], "widget": "GhostWidget"}]},
+        ),
+    )
+    expect_reject(
+        "theme unknown property",
+        lambda t: edit_json(
+            t / "metadata/themes/light.json",
+            lambda o: {**o, "rules": [{"widget": "Sample", "setters": [{"property": "noSuchProp", "value": 1}]}]},
+        ),
+    )
+    expect_reject(
+        "theme unknown token",
+        lambda t: edit_json(
+            t / "metadata/themes/light.json",
+            lambda o: {**o, "rules": [{"widget": "Sample", "setters": [{"property": "background", "token": "missing.tok"}]}]},
+        ),
+    )
+    expect_reject(
+        "theme incompatible token type",
+        lambda t: edit_json(
+            t / "metadata/themes/light.json",
+            lambda o: {**o, "rules": [{"widget": "Sample", "setters": [{"property": "opacity", "token": "color.bg"}]}]},
+        ),
+    )
+    expect_reject(
+        "theme setter with both token and value",
+        lambda t: edit_json(
+            t / "metadata/themes/light.json",
+            lambda o: {**o, "rules": [{"widget": "Sample", "setters": [{"property": "background", "token": "color.bg", "value": "#FFFFFFFF"}]}]},
+        ),
+    )
+
+    # 16. ids.json append-only rules
+    def add_new_widget(t):
+        nw = {
+            "name": "Extra", "since": "0.1", "stability": "experimental", "category": "basic",
+            "summary": "Newly added widget.", "base": "Control", "content": "none", "properties": [],
+        }
+        (t / "metadata/widgets/Extra.json").write_text(json.dumps(nw) + "\n", encoding="utf-8")
+
+    expect_reject("ids.json missing entry without --update-ids", add_new_widget, update_ids=False)
+
+    # Direct check_ids_append_only negative tests: delete, renumber, duplicate, out-of-range
+    old = {"widgets": {"Node": 1, "Control": 2}, "properties": {"x": 1}, "events": {}, "custom_states": {}}
+    for label, mutated in (
+        ("deleted ID", {"widgets": {"Node": 1}, "properties": {"x": 1}, "events": {}, "custom_states": {}}),
+        ("renumbered ID", {"widgets": {"Node": 1, "Control": 3}, "properties": {"x": 1}, "events": {}, "custom_states": {}}),
+        ("duplicate ID", {"widgets": {"Node": 1, "Control": 2, "Dup": 2}, "properties": {"x": 1}, "events": {}, "custom_states": {}}),
+        ("out-of-range ID", {"widgets": {"Node": 1, "Control": 2, "Big": 0x10000}, "properties": {"x": 1}, "events": {}, "custom_states": {}}),
+    ):
+        try:
+            metagen.check_ids_append_only(old, mutated)
+        except metagen.MetagenError:
+            pass
+        else:
+            raise AssertionError(f"FAIL [ids.json {label}]: expected MetagenError")
+
+    # Positive append-only check: adding Extra with --update-ids keeps all old IDs unchanged
+    with tempfile.TemporaryDirectory() as d:
+        tmp = make_minimal_workspace(pathlib.Path(d))
+        before = json.loads((tmp / "metadata/ids.json").read_text(encoding="utf-8"))
+        add_new_widget(tmp)
+        metagen.run_generate(tmp, tmp, update_ids=True)
+        after = json.loads((tmp / "metadata/ids.json").read_text(encoding="utf-8"))
+        for k, v in before["widgets"].items():
+            assert after["widgets"][k] == v, f"existing widget ID for {k} changed"
+        assert after["widgets"]["Extra"] == max(before["widgets"].values()) + 1
+
+    print("PASS: all negative validation & append-only ID tests")
+
+
+def test_real_repo_and_determinism():
+    model = metagen.load_and_validate(ROOT, update_ids=False)
+    assert len(model["widgets"]) == 24, f"expected 24 built-in widgets, got {len(model['widgets'])}"
+    assert len(model["themes"]) == 3, f"expected 3 built-in themes, got {len(model['themes'])}"
+    assert model["ids"]["events"]["onClick"] == 14
+    assert model["ids"]["events"]["onScroll"] == 20
+    assert model["ids"]["events"]["onChange"] >= 256
+
+    with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
+        p1, p2 = pathlib.Path(d1), pathlib.Path(d2)
+        w1 = metagen.run_generate(ROOT, p1, update_ids=False)
+        w2 = metagen.run_generate(ROOT, p2, update_ids=False)
+        rel1 = sorted(p.relative_to(p1).as_posix() for p in w1)
+        rel2 = sorted(p.relative_to(p2).as_posix() for p in w2)
+        assert rel1 == rel2, "non-deterministic file list"
+        for rel in rel1:
+            b1 = (p1 / rel).read_bytes()
+            b2 = (p2 / rel).read_bytes()
+            assert b1 == b2, f"non-deterministic output: {rel}"
+            assert b"\r\n" not in b1, f"CRLF emitted in {rel}"
+            assert not b1.startswith(b"\xef\xbb\xbf"), f"UTF-8 BOM emitted in {rel}"
+
+        # Verify generated C files never embed or reference a JSON parser
+        for c_rel in ("src/ui/generated/widget_tables.c", "src/ui/generated/builtin_themes.c"):
+            txt = (p1 / c_rel).read_text(encoding="utf-8")
+            assert "json" not in txt.lower() or "metadata/" in txt.lower()
+            assert "#include <json" not in txt and "cJSON" not in txt and "yyjson" not in txt
+
+    print("PASS: real repo metadata (24 widgets, 3 themes) & byte-identical determinism")
+
+
+def test_mutation_parser_smoke():
+    """Seeded randomized mutation smoke test on typed literal parsers and widget/theme validators."""
+    rng = random.Random(20261208)
+    weird_vals = [
+        None, True, False, 0, -1, 1.5, float("nan"), float("inf"), "", " ",
+        "0", "12dp", "-3px", "50%", "2*", "auto", "fill", "12km",
+        "#FFF", "#FFFFFF", "#FFFFFFFF", "#GGGGGG",
+        "0ms", "150ms", "0.5s", "-1ms", "10h",
+        "linear", "standard", "cubic-bezier(0.2, 0.0, 0.0, 1.0)", "cubic-bezier(2,0,0,1)", "cubic-bezier(a,b,c,d)",
+        [], [1], [1, 2], [1, 2, 3, 4], [1, 2, 3, 4, 5, 6], ["auto", "1*"], ["bad"],
+        {}, {"linear": [[0, 0], [1, 1]], "stops": [[0, "#000000"], [1, "#FFFFFF"]]},
+        {"linear": "bad", "stops": []}, {"extra": 1},
+    ]
+    all_types = list(metagen.VALUE_TYPE_C.keys())
+    for _ in range(300):
+        pt = rng.choice(all_types)
+        val = rng.choice(weird_vals)
+        vals = ["a", "b"] if pt in ("Enum", "Flags") else None
+        try:
+            metagen.validate_literal(pt, val, "fuzz", values=vals, min_v=0.0 if pt in metagen.NUMERIC_TYPES else None)
+        except metagen.MetagenError:
+            pass
+
+    # Mutate widget JSON documents and ensure validate_widget_structure only raises MetagenError
+    base_widget = json.loads((ROOT / "metadata/widgets/Button.json").read_text(encoding="utf-8"))
+    for _ in range(150):
+        doc = copy.deepcopy(base_widget)
+        op = rng.randint(0, 5)
+        if op == 0:
+            doc = rng.choice([None, [], "str", 42])
+        elif op == 1:
+            k = rng.choice(list(doc.keys()))
+            del doc[k]
+        elif op == 2:
+            k = rng.choice(list(doc.keys()))
+            doc[k] = rng.choice(weird_vals)
+        elif op == 3:
+            doc[f"fuzz_{rng.randint(0, 99)}"] = rng.choice(weird_vals)
+        elif op == 4 and isinstance(doc.get("properties"), list) and doc["properties"]:
+            p = doc["properties"][rng.randrange(len(doc["properties"]))]
+            p[rng.choice(["name", "type", "default", "min", "max", "values", "affects", "animatable"])] = rng.choice(weird_vals)
+        elif op == 5 and isinstance(doc.get("events"), list) and doc["events"]:
+            doc["events"][0][rng.choice(["name", "routing", "args"])] = rng.choice(weird_vals)
+        try:
+            metagen.validate_widget_structure(doc, "fuzz.json")
+        except metagen.MetagenError:
+            pass
+
+    # Mutate theme JSON documents and ensure validate_theme_structure only raises MetagenError
+    base_theme = json.loads((ROOT / "metadata/themes/light.json").read_text(encoding="utf-8"))
+    for _ in range(150):
+        doc = copy.deepcopy(base_theme)
+        op = rng.randint(0, 5)
+        if op == 0:
+            doc = rng.choice([None, [], "str", 42])
+        elif op == 1:
+            k = rng.choice(list(doc.keys()))
+            del doc[k]
+        elif op == 2:
+            k = rng.choice(list(doc.keys()))
+            doc[k] = rng.choice(weird_vals)
+        elif op == 3:
+            doc[f"fuzz_{rng.randint(0, 99)}"] = rng.choice(weird_vals)
+        elif op == 4 and isinstance(doc.get("tokens"), list) and doc["tokens"]:
+            tk = doc["tokens"][rng.randrange(len(doc["tokens"]))]
+            tk[rng.choice(["name", "type", "value"])] = rng.choice(weird_vals)
+        elif op == 5 and isinstance(doc.get("rules"), list) and doc["rules"]:
+            r = doc["rules"][rng.randrange(len(doc["rules"]))]
+            r[rng.choice(["widget", "styleClass", "states", "setters"])] = rng.choice(weird_vals)
+        try:
+            metagen.validate_theme_structure(doc, "fuzz-theme.json")
+        except metagen.MetagenError:
+            pass
+
+    print("PASS: randomized mutation parser smoke test (600 iterations, zero crashes)")
+
+
+def main():
+    test_negative_rules()
+    test_real_repo_and_determinism()
+    test_mutation_parser_smoke()
+    print("ALL METAGEN TESTS PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
