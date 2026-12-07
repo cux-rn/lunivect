@@ -634,6 +634,7 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
     }
 
     pcls = lnv_uireg_class_by_slot_(ui, pn->class_slot);
+    if (pcls == NULL) return LNV_ERR_PRECONDITION;
     same_parent = (cn->parent.id == parent.id);
     if (pcls->content == LNV_CONTENT_NONE) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_insert_before: '%s' does not accept children", pcls->name);
