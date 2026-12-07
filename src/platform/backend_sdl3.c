@@ -841,8 +841,9 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
     if (desc->app_name != NULL) (void)SDL_SetAppMetadata(desc->app_name, NULL, NULL);
     /*
      * Enable inline IME composition events (SDL_EVENT_TEXT_EDITING) while keeping the OS candidate
-     * window (KI-047, ADR-0004). Must be set before SDL_Init / window creation so SDL's Windows
-     * IMM32 and Linux IBus/Fcitx/XIM paths do not fall back to a floating system composition box.
+     * window (KI-047, ADR-0004). Must be set before SDL_Init / window creation: verified on Windows
+     * IMM32 (avoids fallback to a floating system composition box and char-by-char commits);
+     * untested on Linux (IBus/Fcitx/XIM).
      */
     (void)SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
