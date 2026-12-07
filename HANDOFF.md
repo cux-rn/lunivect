@@ -4,6 +4,27 @@
 
 ---
 
+## 2026-12-07 · Neon · KI-047：Platform SDL3 后端开启 `SDL_HINT_IME_IMPLEMENTED_UI="composition"`、补齐注释与一致性测试（分支 `neon/KI-047-ime-composition`）
+
+状态：`in progress`（按 ADR-0004 决策与方案 A 修复 KI-047，不改公共 API 签名。本机隔离桌面 KI-035 仅做自动化验证：Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含 `lnv_all_cpp_unity`）、`platform.host`、`conformance.platform` 与 `check_repo.py` 均通过；**真实输入法的桌面对照待负责人或 Claude 在默认桌面复核**，Linux/macOS/Android 待本 PR CI 验证）。
+
+### 做了什么
+- **`src/platform/backend_sdl3.c`**：
+  - 在 `lnv_platform_sdl3_init_` 调用 `SDL_Init` 前设置 `SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition")`；
+  - 在 `lnv_sdl_set_text_input` 的 `SDL_SetTextInputArea(win, &r, 0)` 处补充注释，说明 `caret` 为整行行高的光标矩形、`cursor = 0` 使候选窗锚定在 `caret.x` 并避让光标行高。
+- **`include/lunivect/platform.h` 与 `docs/api/reference/platform.md`**：
+  - 仅更新 `LnvPlatformHostServices::set_text_input` 与 `lnv_platform_window_set_text_input` 注释（未改签名），写明开启后由应用按 `LNV_EVENT_TEXT_EDITING` 自绘组合串（系统不再弹浮动组合窗）、`caret` 为组合光标处整行行高矩形、以及组合期间光标移动需再次调用更新；同步运行 `tools/docs/api_reference.py` 更新 `docs/api/reference/platform.md`。
+- **`tests/conformance/platform/test_platform_sdl3.c`**：
+  - 新增 `conformance.platform.ime_composition`（先验证旧代码上因缺 `composition` hint 失败；修复后验证 hint、多次 `set_text_input` 光标更新及组合→转换→清空 `LNV_EVENT_TEXT_EDITING` 字节偏移翻译）与 `conformance.platform.ime_multichar_commit`（验证多字 UTF-8 提交作为单个 `LNV_EVENT_TEXT_INPUT` 送达）。
+- **`KNOWN_ISSUES.md`**：
+  - 更新 KI-047（删去 `cursor = 0` 为缺陷的旧表述，标已解决并写明验证范围）；更新 KI-025 明确 `SDL_PushEvent` 注入测不到真实系统输入法。
+
+### 下一步
+- 等待本 PR CI 通过、Claude 审查并在默认桌面复核真实输入法对照；
+- `T2-META-01` 与 `T2-UI-01` 继续等待 Claude 的 RFC-03。
+
+---
+
 ## 2026-12-07 · Neon · T2-POC-3：平台层 PoC-3（SDL3 3.4.22 vs 最小原生 Win32）实测报告、ADR-0004 更新与 KI-047 登记（分支 `neon/T2-POC-3-platform`）
 
 状态：`in progress`（`docs/poc/results/poc-3.md` 与 `docs/adr/0004-platform-sdl3-then-native.md` 已按 Claude computer use 4 场景实测日志与自动化测量补齐；范围限定：**Windows 11 26300 预览版、单屏 2560×1600 @150%、模拟输入**，所有未覆盖项均明确标注 `not tested`。本机 `win-msvc-release`、`win-clang-debug`、`win-msvc-debug` 与 `check_repo.py` 均通过；Linux、macOS、Android 待本 PR CI 验证）。

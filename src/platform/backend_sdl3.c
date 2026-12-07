@@ -616,6 +616,11 @@ static LnvResult lnv_sdl_set_text_input(LnvPlatform *p, LnvPlatformWindow *w, bo
         r.y = (int)(caret.y * f);
         r.w = (int)(caret.w * f + 0.5f);
         r.h = (int)(caret.h * f + 0.5f);
+        /*
+         * `caret` is the caret rectangle itself (full line height), not a wider text-box rect.
+         * Passing cursor=0 anchors the OS candidate window at r.x (caret.x) and uses r as the
+         * exclusion area so the candidate window sits below the line without covering composition.
+         */
         if (!SDL_SetTextInputArea(win, &r, 0)) return lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_SetTextInputArea");
         if (!SDL_StartTextInput(win)) return lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_StartTextInput");
         return LNV_OK;
@@ -834,6 +839,12 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
         return lnv_platform_fail_(p, LNV_ERR_BUSY, "lnv_platform_create: an SDL3 platform already exists in this process");
     }
     if (desc->app_name != NULL) (void)SDL_SetAppMetadata(desc->app_name, NULL, NULL);
+    /*
+     * Enable inline IME composition events (SDL_EVENT_TEXT_EDITING) while keeping the OS candidate
+     * window (KI-047, ADR-0004). Must be set before SDL_Init / window creation so SDL's Windows
+     * IMM32 and Linux IBus/Fcitx/XIM paths do not fall back to a floating system composition box.
+     */
+    (void)SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         LnvResult r = lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_Init(VIDEO) (is there a display?)");
         SDL_Quit();
