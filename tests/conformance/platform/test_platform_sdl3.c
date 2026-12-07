@@ -564,11 +564,146 @@ static void test_live_resize(void)
     sfx_destroy(&f);
 }
 
+/*
+ * KI-047: SDL3 must enable inline composition UI ("composition") before SDL_Init so Windows IMM32
+ * (and Linux IBus/Fcitx/XIM) delivers LNV_EVENT_TEXT_EDITING instead of a floating OS box.
+ * Injected SDL events verify the hint, caret update calls, and composition event translation
+ * (start -> update -> convert -> clear); real OS IMEs cannot be tested by injection (KI-025).
+ */
+static void test_ime_composition(void)
+{
+    static const char comp1[] = "\xE3\x81\xAB\xE3\x81\xBB\xE3\x82\x93\xE3\x81\x94"; /* "にほんご" (4 chars, 12 bytes) */
+    static const char comp2[] = "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E";             /* "日本語" (3 chars, 9 bytes) */
+    SdlFx f;
+    LnvPlatformWindow *w;
+    SDL_WindowID sid;
+    SDL_Event s;
+    LnvEvent e;
+    uint32_t id;
+    const char *hint;
+    SFX_INIT(&f);
+    hint = SDL_GetHint(SDL_HINT_IME_IMPLEMENTED_UI);
+    LNV_CHECK(hint != NULL && strstr(hint, "composition") != NULL);
+
+    w = mk_window(&f, 300, 200, LNV_PLATFORM_WINDOW_HIDDEN);
+    LNV_REQUIRE(w != NULL);
+    id = lnv_platform_window_id(w);
+    sid = only_sdl_window();
+    LNV_REQUIRE(sid != 0);
+    drain(&f);
+
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(w, true, lnv_rect(40.0f, 80.0f, 2.0f, 20.0f)));
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(w, true, lnv_rect(76.0f, 80.0f, 2.0f, 20.0f)));
+
+    /* Initial preedit: caret at end (char 4 -> byte 12), no target selection. */
+    SDL_zero(s);
+    s.type = SDL_EVENT_TEXT_EDITING;
+    s.edit.windowID = sid;
+    s.edit.text = comp1;
+    s.edit.start = 4;
+    s.edit.length = 0;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+
+    /* Converted target clause: char 0..3 -> byte 0, selection_length 9. */
+    SDL_zero(s);
+    s.type = SDL_EVENT_TEXT_EDITING;
+    s.edit.windowID = sid;
+    s.edit.text = comp2;
+    s.edit.start = 0;
+    s.edit.length = 3;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+
+    /* End/cancel composition: empty preedit string. */
+    SDL_zero(s);
+    s.type = SDL_EVENT_TEXT_EDITING;
+    s.edit.windowID = sid;
+    s.edit.text = "";
+    s.edit.start = 0;
+    s.edit.length = 0;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_TEXT_EDITING, 1000, &e));
+    LNV_CHECK(e.window_id == id && strcmp(e.u.editing.text, comp1) == 0);
+    LNV_CHECK_EQ_INT(e.u.editing.cursor, 12);
+    LNV_CHECK_EQ_INT(e.u.editing.selection_length, 0);
+
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_TEXT_EDITING, 1000, &e));
+    LNV_CHECK(e.window_id == id && strcmp(e.u.editing.text, comp2) == 0);
+    LNV_CHECK_EQ_INT(e.u.editing.cursor, 0);
+    LNV_CHECK_EQ_INT(e.u.editing.selection_length, 9);
+
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_TEXT_EDITING, 1000, &e));
+    LNV_CHECK(e.window_id == id && strcmp(e.u.editing.text, "") == 0);
+    LNV_CHECK_EQ_INT(e.u.editing.cursor, 0);
+    LNV_CHECK_EQ_INT(e.u.editing.selection_length, 0);
+
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(w, false, lnv_rect(0, 0, 0, 0)));
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+}
+
+/*
+ * KI-047: a multi-character UTF-8 IME commit must arrive as a single LNV_EVENT_TEXT_INPUT carrying
+ * the complete string (not split per character). Real OS IMEs cannot be tested by injection (KI-025).
+ */
+static void test_ime_multichar_commit(void)
+{
+    static const char commit_ja[] = "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E"; /* "日本語" (3 chars, 9 bytes) */
+    static const char commit_zh[] = "\xE4\xBD\xA0\xE5\xA5\xBD";             /* "你好" (2 chars, 6 bytes) */
+    SdlFx f;
+    LnvPlatformWindow *w;
+    SDL_WindowID sid;
+    SDL_Event s;
+    LnvEvent e;
+    uint32_t id;
+    uint32_t text_events = 0;
+    SFX_INIT(&f);
+    w = mk_window(&f, 300, 200, LNV_PLATFORM_WINDOW_HIDDEN);
+    LNV_REQUIRE(w != NULL);
+    id = lnv_platform_window_id(w);
+    sid = only_sdl_window();
+    LNV_REQUIRE(sid != 0);
+    drain(&f);
+
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(w, true, lnv_rect(40.0f, 80.0f, 2.0f, 20.0f)));
+
+    SDL_zero(s);
+    s.type = SDL_EVENT_TEXT_INPUT;
+    s.text.windowID = sid;
+    s.text.text = commit_ja;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+
+    SDL_zero(s);
+    s.type = SDL_EVENT_TEXT_INPUT;
+    s.text.windowID = sid;
+    s.text.text = commit_zh;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_TEXT_INPUT, 1000, &e));
+    LNV_CHECK(e.window_id == id && strcmp(e.u.text.text, commit_ja) == 0);
+    text_events++;
+
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_TEXT_INPUT, 1000, &e));
+    LNV_CHECK(e.window_id == id && strcmp(e.u.text.text, commit_zh) == 0);
+    text_events++;
+
+    while (lnv_platform_poll_event(f.p, &e)) {
+        if (e.type == LNV_EVENT_TEXT_INPUT) text_events++;
+    }
+    LNV_CHECK_EQ_U64(text_events, 2);
+
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(w, false, lnv_rect(0, 0, 0, 0)));
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
     {"conformance.platform.window_size_and_scale", test_window_size_and_scale},
     {"conformance.platform.event_translation", test_event_translation},
+    {"conformance.platform.ime_composition", test_ime_composition},
+    {"conformance.platform.ime_multichar_commit", test_ime_multichar_commit},
     {"conformance.platform.clipboard", test_clipboard_roundtrip},
     {"conformance.platform.wait_and_wake", test_wait_and_wake},
     {"conformance.platform.file_dialog_args", test_file_dialog_args},

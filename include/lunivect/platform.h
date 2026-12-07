@@ -51,7 +51,12 @@ typedef struct LnvPlatformHostServices {
     /* Append the clipboard text (UTF-8) to `out`. */
     LnvResult (*get_clipboard_text)(void *user, LnvStrBuf *out);
     LnvResult (*set_cursor)(void *user, uint32_t window_id, LnvSystemCursor cursor);
-    /* Text input on/off and where the caret is (DIP, window coordinates), for the input method's windows. */
+    /*
+     * Text input on/off and caret rectangle (DIP, window coordinates) for the IME candidate window.
+     * While enabled, the application draws composition text from LNV_EVENT_TEXT_EDITING and the
+     * system does not show a floating composition box; `caret` is at the composition caret with
+     * full line height, and is updated by calling this again as the caret moves during composition.
+     */
     LnvResult (*set_text_input)(void *user, uint32_t window_id, bool enabled, LnvRect caret);
 } LnvPlatformHostServices;
 
@@ -192,8 +197,14 @@ LNV_API LnvResult lnv_platform_window_show(LnvPlatformWindow *window);
 LNV_API LnvResult lnv_platform_window_hide(LnvPlatformWindow *window);
 LNV_API LnvResult lnv_platform_window_set_fullscreen(LnvPlatformWindow *window, bool fullscreen);
 /**
- * Start or stop text input (TEXT_INPUT/TEXT_EDITING events) and tell the input method where the
- * caret is (DIP, window coordinates), so its candidate window appears next to it.
+ * Start or stop text input (LNV_EVENT_TEXT_INPUT / LNV_EVENT_TEXT_EDITING) and report the caret
+ * rectangle (DIP, window coordinates) for positioning the IME candidate window.
+ *
+ * While enabled, the application draws the composition string itself from LNV_EVENT_TEXT_EDITING
+ * events and the system does not show a floating composition window. `caret` is the rectangle at
+ * the composition caret with its height set to the full line height so the candidate window opens
+ * below the line without covering the composition text. Call again whenever the caret moves inside
+ * the composition string to update the candidate window position.
  */
 LNV_API LnvResult lnv_platform_window_set_text_input(LnvPlatformWindow *window, bool enabled, LnvRect caret);
 /** Cursor shown while the pointer is over this window. */
