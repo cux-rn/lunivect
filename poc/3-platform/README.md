@@ -79,3 +79,9 @@ python poc/3-platform/measure_poc3.py --build-dir build/win-msvc-release
    - 正常快速按键与快速画圈移动鼠标，观察顶部状态栏 `msg_dt` / `raw_dt`（场景 1）与 `evt_dt` / `disp-evt`（场景 3）。
 
 验收完成后，可将结果和 `build/poc3-logs/*.log` 反馈给开发者，写入 `docs/poc/results/poc-3.md` 并更新 ADR-0004。
+
+## 5. 实测结论与原始数据
+
+- 完整报告与能力差异表：`docs/poc/results/poc-3.md`（限定条件：**Windows 11 26300 预览版、单屏、模拟输入**；未覆盖项均标 `not tested`）；
+- ADR 更新：`docs/adr/0004-platform-sdl3-then-native.md`；
+- 原始数据：`poc/3-platform/data/{sizes.json, timestamps_win32.json, timestamps_sdl3.json, interactive_{1..4}_*.log}`。

@@ -1,0 +1,13 @@
+# PoC-3 SDL3 3.4.22 | Titlebar=Native | IME_UI=none
+[INIT] SDL3 ready (Titlebar=Native | IME_UI=none). Hover [] to test Win11 Snap Layouts; type with IME.
+[DPI] SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED -> 150%
+[IME INPUT] "n" (bytes=1)
+[IME INPUT] "i" (bytes=1)
+[UI] Cleared text
+[IME INPUT] "日" (bytes=3)
+[IME INPUT] "本" (bytes=3)
+[IME INPUT] "語" (bytes=3)
+[IME INPUT] "你" (bytes=3)
+[IME INPUT] "好" (bytes=3)
+[UI] Flushed log -> <log-dir>/4_sdl3_default_ime.log
+# summary: events=11 min_msg_step_ms=15 p50_delta_ms=9.018 p95_delta_ms=15.884

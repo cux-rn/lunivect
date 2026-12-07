@@ -90,5 +90,5 @@
 | T2-GAL-01 | Gallery v1 | UI-02, APP-02 | not started |
 | T2-AI-01 | `SKILL.md` 与 `llms.txt` v0 | META-01, APP-02 | not started |
 | T2-BENCH-02 | 基准扩展与启动时间分解（KI-030） | GPU-01, GAL-01 | not started |
-| T2-POC-3 | 平台 PoC 剩余部分（输入法、标题栏、时间戳） | — | in progress (Neon, 2026-12-07) |
+| T2-POC-3 | 平台 PoC 剩余部分（输入法、标题栏、时间戳） | — | in progress（Neon，2026-12-07；`docs/poc/results/poc-3.md` 与 ADR-0004 已补写，范围：Windows 11 26300 预览版、单屏、模拟输入，待 PR 审查合并） |
 | T2-AND-02 | Android 窗口 PoC（PoC-7 剩余部分） | 负责人确认下载 GameActivity（已批准，DECISIONS.md 2026-12-05） | done（Neon，2026-12-05；小米 14 Pro Android 16 / Adreno 750 实体机实测通过，见 `docs/poc/results/poc-7.md`；未在其他 Android 机型/API 26–35/模拟器测试） |

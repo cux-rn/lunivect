@@ -1,0 +1,41 @@
+# PoC-3 SDL3 3.4.22 | Titlebar=SDL+Win32Subclass(HTMAXBUTTON) | IME_UI=composition
+[INIT] SDL3 ready (Titlebar=SDL+Win32Subclass(HTMAXBUTTON) | IME_UI=composition). Hover [] to test Win11 Snap Layouts; type with IME.
+[DPI] SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED -> 150%
+[IME EDIT] "" start=0 length=0
+[IME EDIT] "" start=0 length=0
+[IME EDIT] "" start=0 length=0
+[IME EDIT] "" start=0 length=0
+[IME EDIT] "" start=0 length=0
+[IME INPUT] "你好" (bytes=6)
+[UI] Move IME box -> slot 2
+[IME EDIT] "" start=0 length=0
+[IME EDIT] "" start=0 length=0
+[IME EDIT] "" start=0 length=0
+[IME EDIT] "" start=0 length=0
+[UI] Move IME box -> slot 3
+[IME EDIT] "" start=0 length=0
+[IME EDIT] "" start=0 length=0
+[IME EDIT] "" start=0 length=0
+[UI] Move IME box -> slot 1
+[IME INPUT] "n" (bytes=1)
+[IME INPUT] "i" (bytes=1)
+[IME INPUT] "h" (bytes=1)
+[IME INPUT] "o" (bytes=1)
+[IME INPUT] "n" (bytes=1)
+[IME INPUT] "g" (bytes=1)
+[IME INPUT] "o" (bytes=1)
+[UI] Cleared text
+[IME EDIT] "ｎ" start=1 length=0
+[IME EDIT] "に" start=1 length=0
+[IME EDIT] "にｈ" start=2 length=0
+[IME EDIT] "にほ" start=2 length=0
+[IME EDIT] "にほｎ" start=3 length=0
+[IME EDIT] "にほんｇ" start=4 length=0
+[IME EDIT] "にほんご" start=4 length=0
+[IME EDIT] "日本語" start=0 length=3
+[IME EDIT] "" start=0 length=0
+[IME INPUT] "日本語" (bytes=9)
+[IME EDIT] "あ" start=1 length=0
+[IME EDIT] "" start=0 length=0
+[UI] Flushed log -> <log-dir>/3_sdl3_subclass_comp.log
+# summary: events=26 min_msg_step_ms=16 p50_delta_ms=5.157 p95_delta_ms=16.745

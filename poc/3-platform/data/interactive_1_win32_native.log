@@ -1,0 +1,55 @@
+# PoC-3 Win32 Native | Custom Titlebar (WM_NCCALCSIZE + HTMAXBUTTON) | IMM32 Inline | RawInput
+[INIT] Win32 native ready (DPI=144, custom_titlebar=1). Hover [] for Win11 Snap Layouts; type with IME.
+[IME] WM_IME_STARTCOMPOSITION
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME RESULT] "你好" (bytes=6)
+[IME] WM_IME_ENDCOMPOSITION
+[IME] WM_IME_STARTCOMPOSITION
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME EDIT] (cleared)
+[IME] WM_IME_ENDCOMPOSITION
+[UI] Move IME box -> slot 2
+[IME] WM_IME_STARTCOMPOSITION
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME RESULT] "写" (bytes=3)
+[IME] WM_IME_ENDCOMPOSITION
+[UI] Move IME box -> slot 3
+[IME] WM_IME_STARTCOMPOSITION
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME EDIT] " " cursor=1 sel_len=0 lParam=0x1B8
+[IME EDIT] (cleared)
+[IME] WM_IME_ENDCOMPOSITION
+[IME] WM_INPUTLANGCHANGE HKL=0x04110411
+[UI] Move IME box -> slot 1
+[CHAR] "n" (U+006E)
+[CHAR] "i" (U+0069)
+[CHAR] "h" (U+0068)
+[CHAR] "o" (U+006F)
+[CHAR] "n" (U+006E)
+[CHAR] "g" (U+0067)
+[CHAR] "o" (U+006F)
+[UI] Cleared text
+[IME] WM_IME_STARTCOMPOSITION
+[IME EDIT] "ｎ" cursor=1 sel_len=0 lParam=0x1B9
+[IME EDIT] "に" cursor=1 sel_len=0 lParam=0x1B9
+[IME EDIT] "にｈ" cursor=2 sel_len=0 lParam=0x1B9
+[IME EDIT] "にほ" cursor=2 sel_len=0 lParam=0x1B9
+[IME EDIT] "にほｎ" cursor=3 sel_len=0 lParam=0x1B9
+[IME EDIT] "にほんｇ" cursor=4 sel_len=0 lParam=0x1B9
+[IME EDIT] "にほんご" cursor=4 sel_len=0 lParam=0x1B9
+[IME EDIT] "日本語" cursor=0 sel_len=3 lParam=0x1B9
+[IME RESULT] "日本語" (bytes=9)
+[IME] WM_IME_ENDCOMPOSITION
+[UI] Flushed log -> <log-dir>/1_win32_native.log
+# summary: events=981 min_msg_step_ms=15 p50_delta_ms=8.909 p95_delta_ms=15.857
