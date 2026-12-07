@@ -27,21 +27,7 @@ typedef uint32_t LnvPlatformBackend;
 #define LNV_PLATFORM_BACKEND_SDL3 1u
 #define LNV_PLATFORM_BACKEND_HOST 2u
 
-typedef uint32_t LnvSystemCursor;
-#define LNV_CURSOR_DEFAULT 0u
-#define LNV_CURSOR_TEXT 1u
-#define LNV_CURSOR_WAIT 2u
-#define LNV_CURSOR_CROSSHAIR 3u
-#define LNV_CURSOR_PROGRESS 4u
-#define LNV_CURSOR_RESIZE_NWSE 5u
-#define LNV_CURSOR_RESIZE_NESW 6u
-#define LNV_CURSOR_RESIZE_EW 7u
-#define LNV_CURSOR_RESIZE_NS 8u
-#define LNV_CURSOR_MOVE 9u
-#define LNV_CURSOR_NOT_ALLOWED 10u
-#define LNV_CURSOR_POINTER 11u   /* the hand over links */
-#define LNV_CURSOR_HIDDEN 12u
-#define LNV_CURSOR_COUNT 13u
+/* LnvSystemCursor and LnvWindowHit are defined in lunivect/core/event.h (included via core.h). */
 
 /* Embedded mode: what the host does for Lunivect (host backend). Each callback is optional; a
  * missing one makes the matching function return LNV_ERR_UNSUPPORTED. Called on the platform's thread. */

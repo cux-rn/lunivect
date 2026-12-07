@@ -215,6 +215,38 @@ typedef struct LnvEvent {
 /** Name of an event type for logs ("KEY_DOWN", "USER", ...); "UNKNOWN" otherwise. @thread any-thread */
 LNV_API const char *lnv_event_type_name(LnvEventType type);
 
+/*
+ * System cursor shapes (moved from platform.h in RFC-0011, values unchanged; shared by UI and
+ * Platform so UI does not depend on Platform).
+ */
+typedef uint32_t LnvSystemCursor;
+#define LNV_CURSOR_DEFAULT 0u
+#define LNV_CURSOR_TEXT 1u
+#define LNV_CURSOR_WAIT 2u
+#define LNV_CURSOR_CROSSHAIR 3u
+#define LNV_CURSOR_PROGRESS 4u
+#define LNV_CURSOR_RESIZE_NWSE 5u
+#define LNV_CURSOR_RESIZE_NESW 6u
+#define LNV_CURSOR_RESIZE_EW 7u
+#define LNV_CURSOR_RESIZE_NS 8u
+#define LNV_CURSOR_MOVE 9u
+#define LNV_CURSOR_NOT_ALLOWED 10u
+#define LNV_CURSOR_POINTER 11u   /* the hand over links */
+#define LNV_CURSOR_HIDDEN 12u
+#define LNV_CURSOR_COUNT 13u
+
+/**
+ * Custom title-bar hit-test region (RFC-0011 §15.2, shared by UI and Platform; resize borders are
+ * handled by Platform without calling the hit-test callback).
+ * @stability experimental
+ */
+typedef uint32_t LnvWindowHit;
+#define LNV_WINDOW_HIT_CLIENT 0u
+#define LNV_WINDOW_HIT_CAPTION 1u
+#define LNV_WINDOW_HIT_MINIMIZE 2u
+#define LNV_WINDOW_HIT_MAXIMIZE 3u
+#define LNV_WINDOW_HIT_CLOSE 4u
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_CORE_EVENT_H */

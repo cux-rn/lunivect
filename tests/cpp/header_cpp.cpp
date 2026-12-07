@@ -20,6 +20,11 @@ int main()
         if (lnv_vec_push(&v, &i) != LNV_OK) return 2;
     }
     int ok = *LNV_VEC_AT(&v, int, 9) == 9;
+    {
+        LnvSystemCursor cur = LNV_CURSOR_POINTER;
+        LnvWindowHit hit = LNV_WINDOW_HIT_MAXIMIZE;
+        ok = ok && cur == 11u && hit == 3u;
+    }
 #if defined(LNV_HAS_GPU)
     {
         const LnvGpuFormatInfo *info = lnv_gpu_format_info(LNV_GPU_FORMAT_RGBA8_UNORM);
