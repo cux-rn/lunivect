@@ -3284,6 +3284,51 @@ static void run_glyphs(LnvGpuBackend backend)
         LNV_REQUIRE(r2d_readback(&f, px));
         LNV_CHECK(r2d_count_nonbg_px(px, white) > 500u);
 
+        /* 7c. PR #71 follow-up: large (> 96 px) bad outline caches a blank mesh entry so subsequent
+         *     frames skip without re-querying FreeType, while valid neighbor glyphs still draw. */
+        {
+            LnvGlyphRun big_ref, bad_big;
+            uint32_t gids[2];
+            LnvVec2 gpos[2] = {{4.0f, 108.0f}, {10.0f, 108.0f}};
+            LNV_REQUIRE(lnv_text_layout_run(ly_big_z, 0u, &big_ref));
+            gids[0] = 9999u; /* out-of-range GID -> LNV_ERR_INVALID_DATA */
+            gids[1] = big_ref.glyphs[0];
+            bad_big = big_ref;
+            bad_big.glyph_count = 2u;
+            bad_big.glyphs = gids;
+            bad_big.positions = gpos;
+
+            LNV_CHECK_EQ_INT(f.log.warnings, 0);
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+            LNV_CHECK_EQ_INT(lnv_r2d_glyph_mesh_bad_count_(f.r2d), 0u);
+#endif
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            lnv_canvas_draw_glyph_run(c, eng1, &bad_big, lnv_vec2(0.0f, 0.0f));
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            lnv_render2d_stats(f.r2d, &stats);
+            LNV_CHECK_EQ_INT(f.log.warnings, 1);
+            LNV_CHECK_EQ_INT(stats.glyph_paths, 1u); /* valid neighbor drew; bad outline skipped */
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+            LNV_CHECK_EQ_INT(lnv_r2d_glyph_mesh_bad_count_(f.r2d), 1u);
+#endif
+
+            /* Frame 2: cached blank mesh entry skips bad outline without re-querying or warning again. */
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            lnv_canvas_draw_glyph_run(c, eng1, &bad_big, lnv_vec2(0.0f, 0.0f));
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            lnv_render2d_stats(f.r2d, &stats);
+            LNV_CHECK_EQ_INT(f.log.warnings, 1);
+            LNV_CHECK_EQ_INT(stats.glyph_paths, 1u);
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+            LNV_CHECK_EQ_INT(lnv_r2d_glyph_mesh_bad_count_(f.r2d), 1u);
+#endif
+            f.log.warnings = 0;
+        }
+
         lnv_text_layout_destroy(ly_big_z);
         lnv_text_layout_destroy(ly_dot_1e6);
         lnv_font_collection_release(ecol);

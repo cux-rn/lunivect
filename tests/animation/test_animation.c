@@ -896,17 +896,24 @@ static void worker_thread_fn(void *user)
 
 typedef struct OomDestroyState {
     LnvAnimDriver *drv;
-    LnvAnim other;
+    LnvAnim *victims;
+    uint32_t victim_count;
     int fired;
 } OomDestroyState;
 
 static void cb_oom_destroy_update(const LnvAnimCallbackInfo *info, void *user)
 {
     OomDestroyState *st = (OomDestroyState *)user;
+    uint32_t i;
     st->fired++;
-    if (st->other.id != 0u) {
-        lnv_anim_destroy(st->drv, st->other);
-        st->other.id = 0u;
+    if (st->victims != NULL) {
+        for (i = 0u; i < st->victim_count; ++i) {
+            if (st->victims[i].id != 0u) {
+                lnv_anim_destroy(st->drv, st->victims[i]);
+                st->victims[i].id = 0u;
+            }
+        }
+        st->victims = NULL;
     }
     lnv_anim_destroy(st->drv, info->anim);
 }
@@ -1162,37 +1169,52 @@ static void test_lifecycle_and_safety(void)
         lnv_anim_destroy(f.drv, live);
     }
 
-    /* 7. Pre-grown step_handles & pending_destroys: step + destroy-in-callback succeed under OOM. */
+    /* 7. Pre-grown step_handles & pending_destroys: create 70 animations (exceeding initial_capacity=1
+     *    and the 64-slot initial buffer), then inject OOM; stepping and destroying all 70 inside the
+     *    callback must succeed with zero allocations (without pre-growth in lnv_anim_create, old code
+     *    fails reallocating step_handles / pending_destroys from 64 -> 128 under OOM). */
     {
+        AnimFx oom_fx;
         OomDestroyState ost;
         LnvAnimDesc d;
-        LnvAnim a1 = {0}, a2 = {0};
+        LnvAnim victims[69];
+        LnvAnim trigger = {0};
+        uint32_t i;
+
+        LNV_REQUIRE(anim_fx_init(&oom_fx, 1u));
+        memset(victims, 0, sizeof(victims));
         memset(&ost, 0, sizeof(ost));
-        ost.drv = f.drv;
+        ost.drv = oom_fx.drv;
+        ost.victims = victims;
+        ost.victim_count = 69u;
 
         memset(&d, 0, sizeof(d));
         d.size = (uint32_t)sizeof(d);
         d.from = lnv_anim_value_f32(0.0f);
         d.to = lnv_anim_value_f32(50.0f);
         d.duration_ns = 1000000000LL;
-        LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &d, &a2), LNV_OK);
-        ost.other = a2;
+        for (i = 0u; i < 69u; ++i) {
+            LNV_CHECK_EQ_INT(lnv_anim_create(oom_fx.drv, &d, &victims[i]), LNV_OK);
+        }
 
         d.on_update = cb_oom_destroy_update;
         d.user = &ost;
-        LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &d, &a1), LNV_OK);
-        LNV_CHECK_EQ_INT(lnv_anim_driver_count(f.drv), 2u);
+        LNV_CHECK_EQ_INT(lnv_anim_create(oom_fx.drv, &d, &trigger), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_anim_driver_count(oom_fx.drv), 70u);
 
-        /* Inject OOM on all subsequent heap allocations: stepping and callback-destroy must not allocate. */
-        lnv_tracking_allocator_fail_after(&f.tracker, 0);
-        LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 4000000000LL), LNV_OK);
-        LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 4200000000LL), LNV_OK);
-        lnv_tracking_allocator_fail_after(&f.tracker, -1);
+        /* Inject OOM on all subsequent heap allocations: stepping and destroying 70 handles must not allocate. */
+        lnv_tracking_allocator_fail_after(&oom_fx.tracker, 0);
+        LNV_CHECK_EQ_INT(lnv_anim_driver_step(oom_fx.drv, 4000000000LL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_anim_driver_step(oom_fx.drv, 4200000000LL), LNV_OK);
+        lnv_tracking_allocator_fail_after(&oom_fx.tracker, -1);
 
         LNV_CHECK(ost.fired >= 1);
-        LNV_CHECK_EQ_INT(lnv_anim_driver_count(f.drv), 0u);
-        LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a1), LNV_ANIM_STATE_INVALID);
-        LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a2), LNV_ANIM_STATE_INVALID);
+        LNV_CHECK_EQ_INT(lnv_anim_driver_count(oom_fx.drv), 0u);
+        LNV_CHECK_EQ_INT(lnv_anim_state(oom_fx.drv, trigger), LNV_ANIM_STATE_INVALID);
+        for (i = 0u; i < 69u; ++i) {
+            LNV_CHECK_EQ_INT(lnv_anim_state(oom_fx.drv, victims[i]), LNV_ANIM_STATE_INVALID);
+        }
+        anim_fx_destroy(&oom_fx);
     }
 
     /* 8. lnv_anim_seek on LNV_ANIM_ABSOLUTE_CLOCK returns LNV_ERR_UNSUPPORTED without firing callbacks. */

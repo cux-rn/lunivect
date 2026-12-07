@@ -245,6 +245,10 @@ def generate(profile, out_root, commit):
                   "    (VK_USE_PLATFORM_WIN32_KHR; or VK_USE_PLATFORM_XLIB_KHR and VK_USE_PLATFORM_WAYLAND_KHR; or\n"
                   "    VK_USE_PLATFORM_ANDROID_KHR), and these include directories: third_party, third_party/volk,\n"
                   "    third_party/vma/include, third_party/vulkan-headers/include.\n")
+    if "text" in modules:
+        notes += ("  - Text (color glyphs): GCC users must compile lunivect.c with -ffp-contract=off for\n"
+                  "    cross-platform deterministic COLRv1 float evaluation (Clang and MSVC disable FP contraction\n"
+                  "    via file-level pragmas in color_glyph.c).\n")
     write(dest / "AMALGAMATION.txt", notes)
     return dest
 

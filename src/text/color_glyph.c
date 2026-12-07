@@ -23,6 +23,13 @@
 #define CG_PI 3.14159265358979323846
 #define CG_MAX_CANVAS_DIM 4096u
 #define CG_STACK_CAP (LNV_TEXT_MAX_COLOR_DEPTH + 4u)
+#define CG_SCRATCH_KEEP_MAX_BYTES (4u << 20)
+
+#if defined(__clang__)
+#  pragma STDC FP_CONTRACT OFF
+#elif defined(_MSC_VER)
+#  pragma fp_contract(off)
+#endif
 
 /* ---- Premultiplied sRGB float4 pixel & affine matrix helpers --------------------------------- */
 
@@ -126,6 +133,18 @@ void lnv_text_color_destroy_(LnvTextEngine *engine)
 {
     if (engine == NULL) return;
     if (engine->color_scratch != NULL && engine->color_scratch_cap > 0u) {
+        lnv_free(engine->alloc, engine->color_scratch, engine->color_scratch_cap, 16u);
+        engine->color_scratch = NULL;
+        engine->color_scratch_cap = 0u;
+    }
+}
+
+/* Release unusually large (> 4 MiB) scratch buffers after a COLOR call finishes so one
+ * oversized glyph does not pin tens of MiB for the lifetime of the engine (PR #70 follow-up). */
+static void cg_scratch_trim(LnvTextEngine *engine)
+{
+    if (engine != NULL && engine->color_scratch != NULL &&
+        engine->color_scratch_cap > CG_SCRATCH_KEEP_MAX_BYTES) {
         lnv_free(engine->alloc, engine->color_scratch, engine->color_scratch_cap, 16u);
         engine->color_scratch = NULL;
         engine->color_scratch_cap = 0u;
@@ -2176,6 +2195,7 @@ LnvResult lnv_text_rasterize_color_(LnvTextEngine *engine, const LnvFontFace *fa
         if (had_slant) {
             FT_Set_Transform(ft_face, NULL, NULL);
         }
+        cg_scratch_trim(engine);
         if (res != LNV_OK || *out_had_color) {
             return res;
         }
@@ -2185,6 +2205,7 @@ LnvResult lnv_text_rasterize_color_(LnvTextEngine *engine, const LnvFontFace *fa
 #if defined(LNV_HAS_IMAGE)
     if (face->has_bitmap_color) {
         res = cg_rasterize_bitmap_png(engine, face, glyph, desc, out_bitmap, out_had_color);
+        cg_scratch_trim(engine);
         if (res != LNV_OK || *out_had_color) {
             return res;
         }
@@ -2194,3 +2215,9 @@ LnvResult lnv_text_rasterize_color_(LnvTextEngine *engine, const LnvFontFace *fa
     /* 4. No color data for this glyph: caller falls back to GRAY. */
     return LNV_OK;
 }
+
+#if defined(__clang__)
+#  pragma STDC FP_CONTRACT DEFAULT
+#elif defined(_MSC_VER)
+#  pragma fp_contract(on)
+#endif
