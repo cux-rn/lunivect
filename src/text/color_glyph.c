@@ -2218,6 +2218,4 @@ LnvResult lnv_text_rasterize_color_(LnvTextEngine *engine, const LnvFontFace *fa
 
 #if defined(__clang__)
 #  pragma STDC FP_CONTRACT DEFAULT
-#elif defined(_MSC_VER)
-#  pragma fp_contract(on)
 #endif

@@ -4,6 +4,30 @@
 
 ---
 
+## 2026-12-07 · Neon · T2-POC-3：平台层 PoC-3（SDL3 3.4.22 vs 最小原生 Win32）实测报告、ADR-0004 更新与 KI-047 登记（分支 `neon/T2-POC-3-platform`）
+
+状态：`in progress`（`docs/poc/results/poc-3.md` 与 `docs/adr/0004-platform-sdl3-then-native.md` 已按 Claude computer use 4 场景实测日志与自动化测量补齐；范围限定：**Windows 11 26300 预览版、单屏 2560×1600 @150%、模拟输入**，所有未覆盖项均明确标注 `not tested`。本机 `win-msvc-release`、`win-clang-debug`、`win-msvc-debug` 与 `check_repo.py` 均通过；Linux、macOS、Android 待本 PR CI 验证）。
+
+### 做了什么
+- **前置收尾（提交 `88e6459`）**：
+  - 将已合并的 `T2-R2D-03`（PR #67、#72）、`T2-TEXT-02`（PR #70、#71、#72）、`T2-ANIM-01`（PR #64、#68、#72）在 `TASKS.md` 与 `docs/status/feature-matrix.md` 中更新为 `done`；
+  - 按 PR #72 审查意见移除 `src/text/color_glyph.c` 末尾的 `#pragma fp_contract(on)`。
+- **PoC-3 对照程序、自动化基准、4 场景交互日志与报告（`poc/3-platform/`、`docs/poc/results/poc-3.md`、`docs/adr/0004-platform-sdl3-then-native.md`、`KNOWN_ISSUES.md`）**：
+  - 实现 `poc3_win32` 与 `poc3_sdl3` 并完成 Release 体积（52.5 KiB vs 1,422.5 KiB，增量 +1.34 MiB）和 `PostMessageW` 自动化时间戳基准（两者同样受 15–16 ms 中断节拍量化，22 ms 模拟卡顿下均保持入队时间戳）；
+  - 收录 Claude 通过 computer use 在 Windows 11 26300 预览版单屏模拟输入下测得的 4 份脱敏日志（`poc/3-platform/data/interactive_{1..4}_*.log`），完成能力差异表与 ADR-0004 更新（建议 Phase 2 继续使用 `sdl3` 后端、暂不新增完整 `win32` 后端，状态保持 `Proposed` 待审查定稿）；
+  - 针对场景 3 实测暴露的两处 PoC 实现缺陷（初始客户区 1462×1016 vs 1440×960；缩放边宽 6 DIP 偏窄）已在 `poc3_sdl3.cpp` / `poc3_win32.cpp` 中修复（去边框后 `SetWindowPos` 重置目标客户区尺寸；统一缩放热区为 `max(SM_CXFRAME + SM_CXPADDEDBORDER, 8 DIP)` 并读取实时 `GetClientRect`；修复后交互行为标 `not tested`）；
+  - 登记 **KI-047**（`src/platform/backend_sdl3.c` 未设 `SDL_HINT_IME_IMPLEMENTED_UI="composition"` 导致场景 4 实测无 `TEXT_EDITING` 且 CJK 提交被逐字拆分，同时 `cursor` 硬编码为 `0`），并同步更新 KI-025 进度。
+
+### 未覆盖项（`not tested`）与复核注意点
+- 正式版 Windows 11（如 24H2 26100）上纯 SDL3（场景 2）是否弹出贴靠布局（26300 预览版意外弹出，不得据此断言正式版行为）；
+- 微软拼音、搜狗拼音、微软韩语、多屏 / 系统缩放 DPI 切换、点击贴靠分屏格、交互式主线程卡顿时间戳、场景 4 原生最大化按钮肉眼复核。
+
+### 下一步
+- 提交 `neon/T2-POC-3-platform` PR 等待 Claude 审查与 ADR-0004 决定；
+- 若 ADR-0004 确定维持 SDL3 桌面后端，下一小 PR 可直接修复 KI-047（`src/platform/backend_sdl3.c` 开启 `SDL_HINT_IME_IMPLEMENTED_UI="composition"`）；`T2-META-01` / `T2-UI-01` 继续等待 Claude 的 RFC-03。
+
+---
+
 ## 2026-12-07 · Neon · 审查跟进合集：PR #67 / #68 / #70 / #71 的 5 项非阻塞修改（分支 `neon/T2-TEXT-02-followups`，基于 `neon/T2-TEXT-02-render2d`）
 
 状态：`in progress`（收口 PR #67/#68/#70/#71 审查评论中标明"放到下一个 PR"的全部 5 项。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含 `lnv_all_cpp_unity`）、硬件 RTX 4070 D3D11 调试层 + Vulkan 验证层（`lnv_render2d_tests` 36/36）、`lnv_anim_tests`（8/8）、`lnv_text_tests`（21/21）、`amalgamate --check` 与 `check_repo.py` 均通过；Linux、macOS、Android 待本 PR CI 验证）。

@@ -1,0 +1,6 @@
+{
+  "backend": "sdl3_3_4_22",
+  "timer_resolution_ms": {"min": 15.6250, "max": 0.5000, "current": 1.0000},
+  "phase0_steady_3ms": {"count": 100, "p50_abs_err_ms": 6.907, "p95_abs_err_ms": 14.344, "max_abs_err_ms": 15.218, "p50_dispatch_minus_evt_ms": 7.326, "min_nonzero_msg_step_ms": 3, "max_nonzero_msg_step_ms": 16},
+  "phase1_stalled_22ms": {"count": 40, "p50_abs_err_ms": 8.018, "p95_abs_err_ms": 15.268, "max_abs_err_ms": 15.568, "p50_dispatch_minus_evt_ms": 27.355}
+}

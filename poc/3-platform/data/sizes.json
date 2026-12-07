@@ -1,0 +1,61 @@
+{
+  "poc3_win32": {
+    "file_bytes": 53760,
+    "sections": {
+      ".text": {
+        "virtual_bytes": 36834,
+        "raw_bytes": 36864
+      },
+      ".rdata": {
+        "virtual_bytes": 12230,
+        "raw_bytes": 12288
+      },
+      ".data": {
+        "virtual_bytes": 1848,
+        "raw_bytes": 512
+      },
+      ".pdata": {
+        "virtual_bytes": 1944,
+        "raw_bytes": 2048
+      },
+      ".rsrc": {
+        "virtual_bytes": 480,
+        "raw_bytes": 512
+      },
+      ".reloc": {
+        "virtual_bytes": 88,
+        "raw_bytes": 512
+      }
+    }
+  },
+  "poc3_sdl3": {
+    "file_bytes": 1456640,
+    "sections": {
+      ".text": {
+        "virtual_bytes": 1126546,
+        "raw_bytes": 1126912
+      },
+      ".rdata": {
+        "virtual_bytes": 216562,
+        "raw_bytes": 216576
+      },
+      ".data": {
+        "virtual_bytes": 44280,
+        "raw_bytes": 34304
+      },
+      ".pdata": {
+        "virtual_bytes": 70836,
+        "raw_bytes": 71168
+      },
+      ".rsrc": {
+        "virtual_bytes": 480,
+        "raw_bytes": 512
+      },
+      ".reloc": {
+        "virtual_bytes": 5980,
+        "raw_bytes": 6144
+      }
+    }
+  },
+  "delta_sdl3_minus_win32_bytes": 1402880
+}

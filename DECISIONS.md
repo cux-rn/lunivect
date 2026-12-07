@@ -9,7 +9,7 @@
 | [0001](docs/adr/0001-record-decisions.md) | 用 ADR/RFC 记录决策 | Accepted | — |
 | [0002](docs/adr/0002-c17-core-c-abi.md) | C17 自有代码 + C ABI | Accepted | —（最低 MSVC 19.44，2026-12-04 补记） |
 | [0003](docs/adr/0003-own-rhi-backends.md) | 自研 RHI；D3D11 + Vulkan 首批 | Accepted（2026-12-04） | D3D12 对比在 Phase 6 前 |
-| [0004](docs/adr/0004-platform-sdl3-then-native.md) | 平台层：SDL3 起步，按需原生 | Proposed（SDL3 部分已实现） | PoC-3 的输入法、标题栏、时间戳（交接） |
+| [0004](docs/adr/0004-platform-sdl3-then-native.md) | 平台层：SDL3 起步，按需原生 | Accepted（2026-12-07，PoC-3） | 正式版 Windows 11、微软拼音/搜狗/韩语、DPI 切换的复测（KI-025） |
 | [0005](docs/adr/0005-text-stack.md) | 文本栈 | Accepted（2026-12-04；彩色字形 2026-12-07） | PoC-5（体积） |
 | [0006](docs/adr/0006-layout-language.md) | Layout 语言与 `.lnvl` 扩展名 | 扩展名 Accepted；语法 Proposed | PoC-L（语法） |
 | [0007](docs/adr/0007-context-no-globals.md) | 显式 Context、无全局状态 | Accepted | — |
@@ -191,3 +191,9 @@
     - 彩色字形不染色，只乘 alpha，任何字号都是位图；
     - 单个坏字形不让整帧失败：先退回灰度，还不行就不画，只记一次警告。
   - **字体面归属**：字体面只能交给创建它的引擎光栅化（来自 PR #67 的审查）。
+- 2026-12-07 · Claude（架构）：**ADR-0004 Accepted**（依据 PoC-3，PR #73；实测限于 Windows 11 26300 预览版、单屏、模拟输入）。
+  - Phase 2 桌面继续只用 `sdl3` 后端，不做完整的 `win32` 后端。
+  - `sdl3` 后端打开内联组合（`SDL_HINT_IME_IMPLEMENTED_UI="composition"`，传真实光标偏移），即 KI-047，现在就修。
+  - Windows 自定义标题栏在 `sdl3` 后端里用窗口子类实现；声明标题栏区域的公共接口放进 RFC-03 的 App 增补。
+  - 精确输入时间戳走单独的 Raw Input / HID 线程（PoC-8），与窗口后端无关。
+  - 重新评估 `win32` 后端的条件写在 ADR-0004 决策 8。
