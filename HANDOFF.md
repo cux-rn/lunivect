@@ -4,6 +4,25 @@
 
 ---
 
+## 2026-12-08 · Neon · T2-PLAT-03：Core 共享类型（`LnvSystemCursor`、`LnvWindowHit`）、`lnv_platform_open_url` 与自定义标题栏命中测试（分支 `neon/T2-PLAT-03-core-types`、`neon/T2-PLAT-03-platform`）
+
+状态：`in progress`（按 RFC-0011 §15.2 与 ADR-0004 决策 6 拆成 2 个 PR 实现。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含 `lnv_all_cpp_unity`）、`core.base`、`cpp.headers`、`platform.host`、`conformance.platform` 与 `check_repo.py` 均通过；Linux/macOS 的 `SDL_SetWindowHitTest` 与 Android 构建待本 PR CI 验证，Windows 11 默认桌面交互式贴靠布局/拖动待体验验收）。
+
+### 做了什么
+- **PR 1（`neon/T2-PLAT-03-core-types`）**：
+  - 将 `LnvSystemCursor`（`0..13`，取值不变）从 `include/lunivect/platform.h` 移至 `include/lunivect/core/event.h`，并在 `core/event.h` 新增 `LnvWindowHit`（`LNV_WINDOW_HIT_CLIENT` 0u .. `LNV_WINDOW_HIT_CLOSE` 4u，`@stability experimental`）；
+  - 补充 `base.event_shared_types`（不引入 `platform.h`）与 C++17 头文件测试，同步更新 `docs/api/reference/{core,platform}.md`。
+- **PR 2（`neon/T2-PLAT-03-platform`，基于 PR 1）**：
+  - `include/lunivect/platform.h` 新增 `LNV_PLATFORM_WINDOW_CUSTOM_CHROME`（`0x10u`）、`LnvPlatformHitTestFn`、`lnv_platform_window_set_hit_test`、`lnv_platform_open_url`（均 `@stability experimental`）；`platform_internal.h` 末尾新增 2 个可选 SPI 成员（`host` 后端置 `NULL` 返回 `LNV_ERR_UNSUPPORTED`）；
+  - `lnv_platform_open_url` 严格校验合法 UTF-8、长度 ≤ 8192 字节、无 ASCII 控制字符、仅放行 `http://`/`https://`/`mailto:`/`file:`（大小写无关且非空后缀），SDL3 后端调用 `SDL_OpenURL`；
+  - `CUSTOM_CHROME` + `set_hit_test`：Windows 按 ADR-0004 决策 6 + PoC-3 场景 3 修复方案使用 `SetWindowSubclass`（保留 `WS_OVERLAPPEDWINDOW`、`DwmExtendFrameIntoClientArea`、`WM_NCCALCSIZE=0` + 最大化工作区夹紧、`WM_NCHITTEST` 先判 `max(SM_CXFRAME+SM_CXPADDEDBORDER, 8 DIP)` 缩放边再调回调、拦截 `HTMINBUTTON`/`HTMAXBUTTON`/`HTCLOSE` 的 `WM_NC*` 转发为 `LNV_EVENT_POINTER_*` 避免经典边框重绘、`lnv_sdl_set_size` 直调 `SetWindowPos` 避免边框膨胀）；Linux/macOS 使用 `SDL_WINDOW_BORDERLESS` + `SDL_SetWindowHitTest`（不支持时退回系统标题栏并返回 `LNV_ERR_UNSUPPORTED`）；
+  - 补齐 `platform.host.open_url_and_hit_test`、`conformance.platform.open_url_validation`、`conformance.platform.custom_chrome` 测试及 `docs/api/reference/{README,platform}.md`。
+
+### 下一步
+- 等待 PR 1、PR 2 及 `T2-META-01`（共 3 个待审 PR）CI 与审查推进；合并后在 `TASKS.md` 标 `done`，再按 RFC-0011 §十六 依次实现 `T2-UI-01`。
+
+---
+
 ## 2026-12-07 · Neon · T2-BENCH-02（部分）：KI-030 热启动耗时分解 + PR #75 两项小跟进（分支 `neon/T2-BENCH-02-startup-breakdown`）
 
 状态：`in progress`（完成 KI-030 启动打点、30 次热启动 `bench.py` 报告与分析，不改动业务启动逻辑；同时收口 PR #75 审查意见中的 2 项非阻塞小点。本机 Windows 四配置 `win-msvc-release`、`win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`tools/bench/test_bench.py`（11/11）与 `check_repo.py` 均通过；冷启动、无虚拟显示适配器的干净机器与 Linux/macOS/Android 均为 `not tested`，其中构建与单元测试待本 PR CI 验证）。

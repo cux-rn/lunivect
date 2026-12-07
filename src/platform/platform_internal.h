@@ -37,17 +37,23 @@ typedef struct LnvPlatformBackendIface {
     uint32_t (*display_count)(LnvPlatform *p);
     LnvResult (*display_info)(LnvPlatform *p, uint32_t index, LnvDisplayInfo *out);
     LnvSystemTheme (*system_theme)(LnvPlatform *p);
+    /* Optional additions (RFC-0011 §15.2–15.3): NULL returns LNV_ERR_UNSUPPORTED. */
+    LnvResult (*window_set_hit_test)(LnvPlatform *p, LnvPlatformWindow *w, LnvPlatformHitTestFn fn, void *user);
+    LnvResult (*open_url)(LnvPlatform *p, const char *url);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
     LnvPlatform *platform;
     LnvPlatformWindow *next;
     uint32_t id;
+    LnvPlatformWindowFlags flags;
     int32_t width, height;             /* DIP, as of the last delivered RESIZED event */
     int32_t pixel_width, pixel_height;
     float scale;                       /* pixels per DIP */
     LnvNativeSurface surface;
     LnvSystemCursor cursor;
+    LnvPlatformHitTestFn hit_test_fn;
+    void *hit_test_user;
     void *backend;                     /* SDL_Window* for SDL3 */
     char title[LNV_PLATFORM_TITLE_MAX];
 };

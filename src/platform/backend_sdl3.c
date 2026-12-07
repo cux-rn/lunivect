@@ -13,6 +13,19 @@
  */
 #include "platform_internal.h"
 
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  include <windowsx.h>
+#  include <commctrl.h>
+#  include <dwmapi.h>
+#endif
+
 #include <SDL3/SDL.h>
 
 #include <limits.h>
@@ -24,6 +37,12 @@ static LnvAtomicU32 lnv_sdl_in_use_;
 typedef struct LnvSdlWindow_ {
     SDL_Window *win;
     SDL_MetalView metal_view;          /* macOS */
+#if defined(_WIN32)
+    HWND hwnd;
+    bool win32_subclass;
+    bool nc_tracking;
+#endif
+    bool custom_chrome;
     int32_t last_w, last_h, last_pw, last_ph;   /* last size reported in a RESIZED event */
     float last_scale;
 } LnvSdlWindow_;
@@ -499,6 +518,203 @@ static void lnv_sdl_wake(LnvPlatform *p)
     (void)SDL_PushEvent(&e);   /* thread-safe */
 }
 
+#if defined(_WIN32)
+/*
+ * Windows custom title bar (RFC-0011 §15.2, ADR-0004 decision 6):
+ * Keeps standard WS_OVERLAPPEDWINDOW chrome so DWM rounded corners, shadow and Windows 11 Snap
+ * Layouts stay active, removes the standard frame via WM_NCCALCSIZE=0 (with maximized work-area
+ * inset), handles resize borders directly at max(SM_CXFRAME + SM_CXPADDEDBORDER, 8 DIP), and
+ * delegates caption/button regions to the window's LnvPlatformHitTestFn.
+ */
+static void lnv_sdl_win32_emit_nc_pointer_(LnvPlatformWindow *w, HWND hwnd, UINT msg, LPARAM lParam)
+{
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    POINT pt;
+    float f;
+    LnvEvent ev;
+    pt.x = GET_X_LPARAM(lParam);
+    pt.y = GET_Y_LPARAM(lParam);
+    ScreenToClient(hwnd, &pt);
+    f = lnv_sdl_coords_per_dip_(sw->win);
+    memset(&ev, 0, sizeof(ev));
+    ev.window_id = w->id;
+    ev.timestamp_ns = lnv_time_now_ns();
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.x = (float)pt.x / f;
+    ev.u.pointer.y = (float)pt.y / f;
+    if (msg == WM_NCMOUSEMOVE) {
+        ev.type = LNV_EVENT_POINTER_MOVE;
+        ev.u.pointer.button = LNV_BUTTON_NONE;
+        ev.u.pointer.buttons = (GetKeyState(VK_LBUTTON) < 0) ? LNV_BUTTON_MASK(LNV_BUTTON_LEFT) : 0u;
+    } else if (msg == WM_NCLBUTTONDOWN || msg == WM_NCLBUTTONDBLCLK) {
+        ev.type = LNV_EVENT_POINTER_DOWN;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+        ev.u.pointer.clicks = (msg == WM_NCLBUTTONDBLCLK) ? 2u : 1u;
+        ev.u.pointer.pressure = 1.0f;
+    } else {
+        ev.type = LNV_EVENT_POINTER_UP;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.buttons = 0u;
+        ev.u.pointer.clicks = 1u;
+    }
+    (void)lnv_platform_queue_event_(w->platform, &ev, NULL, 0);
+}
+
+static LRESULT CALLBACK lnv_sdl_win32_subclass_proc_(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                                     UINT_PTR uIdSubclass, DWORD_PTR dwRefData)
+{
+    LnvPlatformWindow *w = (LnvPlatformWindow *)dwRefData;
+    LnvSdlWindow_ *sw = (w != NULL) ? lnv_sdl_win_(w) : NULL;
+    LNV_UNUSED(uIdSubclass);
+    if (sw != NULL && sw->custom_chrome) {
+        switch (msg) {
+        case WM_NCCALCSIZE:
+            if (wParam == TRUE) {
+                if (IsZoomed(hwnd) && !(SDL_GetWindowFlags(sw->win) & SDL_WINDOW_FULLSCREEN)) {
+                    NCCALCSIZE_PARAMS *nc = (NCCALCSIZE_PARAMS *)lParam;
+                    UINT dpi = GetDpiForWindow(hwnd);
+                    int pad;
+                    HMONITOR mon;
+                    MONITORINFO mi;
+                    if (dpi == 0u) dpi = 96u;
+                    pad = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                    nc->rgrc[0].left += pad;
+                    nc->rgrc[0].top += pad;
+                    nc->rgrc[0].right -= pad;
+                    nc->rgrc[0].bottom -= pad;
+                    mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    memset(&mi, 0, sizeof(mi));
+                    mi.cbSize = sizeof(mi);
+                    if (mon != NULL && GetMonitorInfoW(mon, &mi)) {
+                        if (nc->rgrc[0].left < mi.rcWork.left) nc->rgrc[0].left = mi.rcWork.left;
+                        if (nc->rgrc[0].top < mi.rcWork.top) nc->rgrc[0].top = mi.rcWork.top;
+                        if (nc->rgrc[0].right > mi.rcWork.right) nc->rgrc[0].right = mi.rcWork.right;
+                        if (nc->rgrc[0].bottom > mi.rcWork.bottom) nc->rgrc[0].bottom = mi.rcWork.bottom;
+                    }
+                }
+                return 0;
+            }
+            break;
+
+        case WM_NCHITTEST: {
+            POINT pt;
+            RECT crc;
+            int cw, ch;
+            pt.x = GET_X_LPARAM(lParam);
+            pt.y = GET_Y_LPARAM(lParam);
+            ScreenToClient(hwnd, &pt);
+            GetClientRect(hwnd, &crc);
+            cw = crc.right - crc.left;
+            ch = crc.bottom - crc.top;
+            if ((w->flags & LNV_PLATFORM_WINDOW_RESIZABLE) && !IsZoomed(hwnd) &&
+                !(SDL_GetWindowFlags(sw->win) & SDL_WINDOW_FULLSCREEN)) {
+                UINT dpi = GetDpiForWindow(hwnd);
+                int sys_b, dip8, b;
+                bool left, right, top, bottom;
+                if (dpi == 0u) dpi = 96u;
+                sys_b = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                dip8 = (int)(8.0f * ((float)dpi / 96.0f) + 0.5f);
+                b = sys_b > dip8 ? sys_b : dip8;
+                left = pt.x < b;
+                right = pt.x >= cw - b;
+                top = pt.y < b;
+                bottom = pt.y >= ch - b;
+                if (top && left) return HTTOPLEFT;
+                if (top && right) return HTTOPRIGHT;
+                if (bottom && left) return HTBOTTOMLEFT;
+                if (bottom && right) return HTBOTTOMRIGHT;
+                if (top) return HTTOP;
+                if (bottom) return HTBOTTOM;
+                if (left) return HTLEFT;
+                if (right) return HTRIGHT;
+            }
+            if (w->hit_test_fn != NULL) {
+                float f = lnv_sdl_coords_per_dip_(sw->win);
+                LnvWindowHit hit = w->hit_test_fn(w->hit_test_user, w->id, (float)pt.x / f, (float)pt.y / f);
+                switch (hit) {
+                case LNV_WINDOW_HIT_CAPTION: return HTCAPTION;
+                case LNV_WINDOW_HIT_MINIMIZE: return HTMINBUTTON;
+                case LNV_WINDOW_HIT_MAXIMIZE: return HTMAXBUTTON;
+                case LNV_WINDOW_HIT_CLOSE: return HTCLOSE;
+                default: return HTCLIENT;
+                }
+            }
+            return HTCLIENT;
+        }
+
+        case WM_NCMOUSEMOVE:
+            if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE) {
+                if (!sw->nc_tracking) {
+                    TRACKMOUSEEVENT tme;
+                    memset(&tme, 0, sizeof(tme));
+                    tme.cbSize = sizeof(tme);
+                    tme.dwFlags = TME_LEAVE | TME_NONCLIENT;
+                    tme.hwndTrack = hwnd;
+                    (void)TrackMouseEvent(&tme);
+                    sw->nc_tracking = true;
+                }
+                lnv_sdl_win32_emit_nc_pointer_(w, hwnd, msg, lParam);
+                return 0;
+            }
+            break;
+
+        case WM_NCMOUSELEAVE:
+            sw->nc_tracking = false;
+            return 0;
+
+        case WM_NCLBUTTONDOWN:
+        case WM_NCLBUTTONDBLCLK:
+        case WM_NCLBUTTONUP:
+            if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE) {
+                /* Suppress DefWindowProcW classic caption button rendering and route click to UI. */
+                lnv_sdl_win32_emit_nc_pointer_(w, hwnd, msg, lParam);
+                return 0;
+            }
+            break;
+
+        default:
+            break;
+        }
+    }
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
+}
+#else
+/* Linux / macOS custom title bar (RFC-0011 §15.2): resize borders + SDL_SetWindowHitTest. */
+static SDL_HitTestResult SDLCALL lnv_sdl_hit_test_(SDL_Window *win, const SDL_Point *pt, void *userdata)
+{
+    LnvPlatformWindow *w = (LnvPlatformWindow *)userdata;
+    float f;
+    if (w == NULL) return SDL_HITTEST_NORMAL;
+    f = lnv_sdl_coords_per_dip_(win);
+    if ((w->flags & LNV_PLATFORM_WINDOW_RESIZABLE) &&
+        !(SDL_GetWindowFlags(win) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN))) {
+        int cw = 0, ch = 0;
+        int b = (int)(8.0f * f + 0.5f);
+        bool left, right, top, bottom;
+        if (b < 8) b = 8;
+        (void)SDL_GetWindowSize(win, &cw, &ch);
+        left = pt->x < b;
+        right = pt->x >= cw - b;
+        top = pt->y < b;
+        bottom = pt->y >= ch - b;
+        if (top && left) return SDL_HITTEST_RESIZE_TOPLEFT;
+        if (top && right) return SDL_HITTEST_RESIZE_TOPRIGHT;
+        if (bottom && left) return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+        if (bottom && right) return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+        if (top) return SDL_HITTEST_RESIZE_TOP;
+        if (bottom) return SDL_HITTEST_RESIZE_BOTTOM;
+        if (left) return SDL_HITTEST_RESIZE_LEFT;
+        if (right) return SDL_HITTEST_RESIZE_RIGHT;
+    }
+    if (w->hit_test_fn != NULL) {
+        LnvWindowHit hit = w->hit_test_fn(w->hit_test_user, w->id, (float)pt->x / f, (float)pt->y / f);
+        if (hit == LNV_WINDOW_HIT_CAPTION) return SDL_HITTEST_DRAGGABLE;
+    }
+    return SDL_HITTEST_NORMAL;
+}
+#endif
+
 static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, const LnvPlatformWindowDesc *desc)
 {
     SDL_WindowFlags flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
@@ -506,8 +722,12 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
     SDL_PropertiesID props = 0;
     float f;
     int pw = 0, ph = 0;
+    bool want_custom_chrome = (desc->flags & LNV_PLATFORM_WINDOW_CUSTOM_CHROME) != 0;
     if (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) flags |= SDL_WINDOW_RESIZABLE;
     if (desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS) flags |= SDL_WINDOW_BORDERLESS;
+#if !defined(_WIN32)
+    if (want_custom_chrome) flags |= SDL_WINDOW_BORDERLESS;
+#endif
 #if defined(__APPLE__)
     flags |= SDL_WINDOW_METAL;
 #endif
@@ -520,20 +740,49 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         return lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_CreateWindow");
     }
     w->backend = sw;
-    /* The window was created with the size in window coordinates; make it the size in DIP. */
     f = lnv_sdl_coords_per_dip_(sw->win);
-    if (f != 1.0f) (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
 #if defined(_WIN32)
     props = SDL_GetWindowProperties(sw->win);
     w->surface.kind = LNV_NATIVE_SURFACE_WIN32;
     w->surface.window = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+    sw->hwnd = (HWND)w->surface.window;
+    if (want_custom_chrome && sw->hwnd != NULL &&
+        SetWindowSubclass(sw->hwnd, lnv_sdl_win32_subclass_proc_, 1u, (DWORD_PTR)w)) {
+        MARGINS margins = {0, 0, 0, 1};
+        int want_w = (int)((float)desc->width * f + 0.5f);
+        int want_h = (int)((float)desc->height * f + 0.5f);
+        sw->win32_subclass = true;
+        sw->custom_chrome = true;
+        (void)DwmExtendFrameIntoClientArea(sw->hwnd, &margins);
+        /* Re-apply exact client dimensions after WM_NCCALCSIZE=0 removes the standard frame. */
+        (void)SetWindowPos(sw->hwnd, NULL, 0, 0, want_w, want_h,
+                           SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    } else if (f != 1.0f) {
+        (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
+    }
 #elif defined(__APPLE__)
     LNV_UNUSED(props);
+    if (f != 1.0f) (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
+    if (want_custom_chrome) {
+        if (SDL_SetWindowHitTest(sw->win, lnv_sdl_hit_test_, w)) {
+            sw->custom_chrome = true;
+        } else if (!(desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS)) {
+            (void)SDL_SetWindowBordered(sw->win, true);
+        }
+    }
     sw->metal_view = SDL_Metal_CreateView(sw->win);
     w->surface.kind = LNV_NATIVE_SURFACE_COCOA;
     w->surface.window = sw->metal_view;
     w->surface.layer = sw->metal_view != NULL ? SDL_Metal_GetLayer(sw->metal_view) : NULL;
 #else
+    if (f != 1.0f) (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
+    if (want_custom_chrome) {
+        if (SDL_SetWindowHitTest(sw->win, lnv_sdl_hit_test_, w)) {
+            sw->custom_chrome = true;
+        } else if (!(desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS)) {
+            (void)SDL_SetWindowBordered(sw->win, true);
+        }
+    }
     props = SDL_GetWindowProperties(sw->win);
     if (strcmp(SDL_GetCurrentVideoDriver(), "wayland") == 0) {
         w->surface.kind = LNV_NATIVE_SURFACE_WAYLAND;
@@ -572,6 +821,12 @@ static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
 {
     LnvSdlWindow_ *sw = lnv_sdl_win_(w);
     if (sw == NULL) return;
+#if defined(_WIN32)
+    if (sw->win32_subclass && sw->hwnd != NULL) {
+        (void)RemoveWindowSubclass(sw->hwnd, lnv_sdl_win32_subclass_proc_, 1u);
+        sw->win32_subclass = false;
+    }
+#endif
 #if defined(__APPLE__)
     if (sw->metal_view != NULL) SDL_Metal_DestroyView(sw->metal_view);
 #endif
@@ -587,8 +842,20 @@ static LnvResult lnv_sdl_set_title(LnvPlatform *p, LnvPlatformWindow *w, const c
 
 static LnvResult lnv_sdl_set_size(LnvPlatform *p, LnvPlatformWindow *w, int32_t width, int32_t height)
 {
-    SDL_Window *win = lnv_sdl_win_(w)->win;
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    SDL_Window *win = sw->win;
     float f = lnv_sdl_coords_per_dip_(win);
+#if defined(_WIN32)
+    if (sw->win32_subclass && sw->hwnd != NULL &&
+        !(SDL_GetWindowFlags(win) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))) {
+        int pw = (int)((float)width * f + 0.5f);
+        int ph = (int)((float)height * f + 0.5f);
+        if (!SetWindowPos(sw->hwnd, NULL, 0, 0, pw, ph, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)) {
+            return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_window_set_size: SetWindowPos failed");
+        }
+        return LNV_OK;
+    }
+#endif
     if (!SDL_SetWindowSize(win, (int)((float)width * f + 0.5f), (int)((float)height * f + 0.5f))) {
         return lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_SetWindowSize");
     }
@@ -808,6 +1075,31 @@ static LnvSystemTheme lnv_sdl_system_theme(LnvPlatform *p)
     }
 }
 
+static LnvResult lnv_sdl_set_hit_test(LnvPlatform *p, LnvPlatformWindow *w, LnvPlatformHitTestFn fn, void *user)
+{
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    w->hit_test_fn = fn;
+    w->hit_test_user = user;
+#if !defined(_WIN32)
+    if ((w->flags & LNV_PLATFORM_WINDOW_CUSTOM_CHROME) != 0) {
+        if (!sw->custom_chrome || !SDL_SetWindowHitTest(sw->win, lnv_sdl_hit_test_, w)) {
+            return lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_SetWindowHitTest");
+        }
+    }
+#else
+    LNV_UNUSED(p);
+    if ((w->flags & LNV_PLATFORM_WINDOW_CUSTOM_CHROME) != 0 && !sw->win32_subclass) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_hit_test: Win32 subclass unavailable");
+    }
+#endif
+    return LNV_OK;
+}
+
+static LnvResult lnv_sdl_open_url(LnvPlatform *p, const char *url)
+{
+    return SDL_OpenURL(url) ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_OpenURL");
+}
+
 static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     "sdl3",
     lnv_sdl_destroy,
@@ -828,6 +1120,8 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_display_count,
     lnv_sdl_display_info,
     lnv_sdl_system_theme,
+    lnv_sdl_set_hit_test,
+    lnv_sdl_open_url,
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

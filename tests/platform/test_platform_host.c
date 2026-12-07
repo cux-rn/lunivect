@@ -412,11 +412,75 @@ static void test_platform_create_args(void)
     lnv_context_destroy(ctx);
 }
 
+static LnvWindowHit dummy_hit_test(void *user, uint32_t window_id, float x_dip, float y_dip)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(window_id);
+    LNV_UNUSED(x_dip);
+    LNV_UNUSED(y_dip);
+    return LNV_WINDOW_HIT_CLIENT;
+}
+
+static void test_host_open_url_and_hit_test(void)
+{
+    HostFx f;
+    LnvPlatformWindow *w;
+    char max_ok[8193];
+    char over_max[8194];
+    LNV_REQUIRE(hfx_init(&f, true));
+    w = host_window(&f, 100, 80, 1.0f);
+    LNV_REQUIRE(w != NULL);
+
+    /* Custom chrome hit-test is unsupported on the host backend. */
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_hit_test(NULL, dummy_hit_test, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_hit_test(w, dummy_hit_test, NULL), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_hit_test(w, NULL, NULL), LNV_ERR_UNSUPPORTED);
+
+    /* URL validation (RFC-0011 §15.3): bad args / schemes / UTF-8 / control chars / > 8 KiB -> INVALID_ARGUMENT. */
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(NULL, "https://example.com"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, ""), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "javascript:alert(1)"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "JAVASCRIPT:alert(1)"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "data:text/html,hi"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "ftp://example.com/a"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "vbscript:msgbox(1)"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "http:no-slashes"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "http://"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "https://"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "mailto:"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "file:"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "relative/path.html"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "https://example.com/\r\nfoo"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "https://example.com/\tfoo"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "https://example.com/\x7F"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "https://example.com/\xFF\xFE"), LNV_ERR_INVALID_ARGUMENT);
+
+    memcpy(max_ok, "https://a/", 10);
+    memset(max_ok + 10, 'x', 8192 - 10);
+    max_ok[8192] = '\0';
+    memcpy(over_max, max_ok, 8192);
+    over_max[8192] = 'y';
+    over_max[8193] = '\0';
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, over_max), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Valid URLs pass validation and hit the host backend (UNSUPPORTED). */
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, max_ok), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "http://example.com"), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "HTTPS://example.com/\xE4\xB8\xAD\xE6\x96\x87"), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "mailto:user@example.com"), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "file:///tmp/test.txt"), LNV_ERR_UNSUPPORTED);
+
+    lnv_platform_window_destroy(w);
+    hfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
     {"platform.host.wait_and_threads", test_host_wait_and_threads},
     {"platform.host.leak_report", test_host_leak_report},
     {"platform.host.create_args", test_platform_create_args},
+    {"platform.host.open_url_and_hit_test", test_host_open_url_and_hit_test},
 };
 LNV_TEST_SUITE_COUNT(platform_host);
