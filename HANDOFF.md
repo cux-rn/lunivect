@@ -4,6 +4,34 @@
 
 ---
 
+## 2026-12-07 · Neon · T2-R2D-03：Render2D 字形绘制、Core/Text 上下文编号接口、DirectWrite 对比度校准、多语言 Golden 与 128 px 三角化基准（分支 `neon/T2-R2D-03-glyphs`）
+
+状态：`in progress`（按 PR #66 修订后的 RFC-0007 / RFC-0008 / ADR-0005 完整实现 `T2-R2D-03`；同时将已合并且硬件复测通过的 `T2-R2D-02`（PR #63）、`T2-ANIM-01`（PR #64）与 `T2-POC-T2`（PR #65）在 `TASKS.md` 与 `feature-matrix.md` 更新为 `done`。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含 `LNV_BUILD_SHARED=ON` 与 `-DLNV_ENABLE_TEXT=OFF` 构建验证）及硬件 RTX 4070 D3D11 调试层 + Vulkan 验证层均通过；Linux、macOS Metal、Android 与 `shared.exports` 待本 PR CI 验证）。
+
+### 做了什么
+- **PR #66 约定的 Core / Text / Render2D 接口（`include/lunivect/core/context.h`、`src/core/context.c`、`include/lunivect/text.h`、`src/text/`、`include/lunivect/render2d.h`、`include/lunivect/render2d_text.h`）**：
+  - Core 新增 `lnv_context_next_id(ctx)`（每上下文 32 位原子 CAS 计数器，非零且上下文生命周期内永不复用，耗尽返回 0）；
+  - Text 新增 `lnv_text_layout_engine`、`lnv_text_engine_context`，`lnv_font_face_id` 改为从 `lnv_context_next_id(e->ctx)` 分配（耗尽报 `LNV_ERR_LIMIT_EXCEEDED`），保证同 `LnvContext` 下多引擎共享字形缓存不碰撞；
+  - `LnvRender2DStats` 末尾新增 `glyph_cache_hits`、`glyph_cache_misses`、`glyph_paths`（路径绘制只计入 `glyph_paths`，不计命中/未命中）；
+  - 新增 `include/lunivect/render2d_text.h` 声明 `lnv_canvas_draw_text_layout` 与 `lnv_canvas_draw_glyph_run`，并接入 `include/lunivect.h`、`CMakeLists.txt`（`src/text` 位于 `src/render2d` 之前；保持 `amalgamate` 的 `render2d` 无文本配置档兼容）、`LNV_BUILD_SHARED`、`shared.exports`、`tests/cpp/all_unity.cpp` 与 `docs/api/reference/`。
+- **字形缓存、A8 按页 LRU 图集与大字号路径（`src/render2d/glyph.c`、`src/render2d/atlas.c`、`src/render2d/canvas.c`、`src/render2d/render2d.c`）**：
+  - 两个绘制入口在 Release 中也校验 `lnv_text_engine_context(engine) == r->ctx`，不匹配时记录 `LNV_ERR_INVALID_ARGUMENT` 且不绘制任何内容；
+  - 开放寻址字形缓存按 `(face_id, glyph_id, size_px_q4, subpixel_x 0..3, mode, hinting [content_scale < 1.5 ? LIGHT : NONE], synthesis)` 索引，页淘汰时经暂存区无墓碑重建；
+  - A8 字形页与用户 A8 图片页隔离，每页带 CPU 影子缓冲（1 px 透明边距）与脏矩形合并，每帧 `end` 前单次整块上传；页满时按 RFC-0009 `lnv_gpu_completed_frame` GPU 安全按页 LRU 淘汰，单帧极端满页自动回退轮廓路径；
+  - 支持 `SOLID`/`THICK`/`DOTTED` 装饰线（全类型最小 1 物理像素粗细；`DOTTED` 按整数下标循环且上限 4096 点，超限自动放大点距）、旋转/斜切位图采样与 `> 96` 物理像素 `lnv_text_glyph_outline` 矢量路径填充；内置 256 槽 / 8 MiB 字节预算 LRU 大字号三角化缓存（单网格超 1 MiB 即预算 1/8 直接绘制不入缓存；仅在平移 + 正等比缩放时加平移量复用，稳态零堆分配），并接入 `lnv_r2d_glyph_on_recovery_` 设备丢失重置；
+  - A8 字形页默认配额为 A8 总页数的一半（至少 1 页），达上限先按 LRU 淘汰字形页；用户 A8 图片分配找不到空层时可回收 GPU 已完成的可淘汰字形页（同步清理字形缓存条目）但始终为字形保留至少 1 页。
+- **DirectWrite 灰度对比度/Gamma 校准（`src/render2d/shaders/render2d.hlsl`、`docs/rendering/r2d-text-comparison.md`）**：
+  - 在 Windows 11 上以 DirectWrite 灰度渲染为参照（`Segoe UI` + `Microsoft YaHei UI`，12–20 DIP，1×/2× DPI，浅底深字与深底浅字），网格实测确定 `contrast = 0.08`、`g_lin = lerp(0.40, 1.52, lum)`（`_SRGB`/线性目标）与 `g_srgb = lerp(1.11, 0.74, lum)`（`UNORM` 目标），四组合在 `UNORM` 与 `_SRGB` 下与 DirectWrite 总墨量偏差均在 ±1.2% 以内（未校准 `_SRGB` 浅底深字偏细 -25.4%），普通 A8 图片（`mode_spread == 0`）不受影响；重新生成 DXBC/SPIR-V/MSL 着色器并附 4 张并排对比图。
+- **测试、多语言 Golden 与 128 px 三角化基准（`tests/unit/test_synth_font.h`、`tests/render2d/test_render2d.c`、`tests/golden/golden_render2d.c`、`benchmarks/render2d/bench_render2d.c`、`tools/bench/bench.py`）**：
+  - 新增 `context.next_id`（含 4 线程并发唯一性）、`text.engine_context_and_face_ids`、`render2d.<backend>.glyphs`（跨 Context 拒绝、多引擎共享、统计计数、1/4 px 亚像素与 1.5× 提示阈值、`> 96` px 轮廓路径 + 缓存稳态 0 分配、旋转文本、三类装饰线、2 页 256×256 小图集 A8 LRU 淘汰压测 + 重绘像素验证、设备丢失恢复）；
+  - 新增确定性合成多脚本字体与 `r2d_text_{100,125,150,200}` 三后端 Golden（拉丁+组合重音、希腊、西里尔、阿拉伯/希伯来 RTL、天城文、泰文、汉字、深底浅字、旋转、`.notdef`、`> 96` px 轮廓；WARP vs lavapipe 最大差 2–3/255，超 2/255 像素 0–2 个）；
+  - 扩展 `bench-render2d --text128-csv` 与 `tools/bench/bench.py` `B-R2D-TEXT-128` 套件，生成报告 [2026-12-06-render2d-nvidia-geforce-rtx-4070-laptop-gpu-5fc93f40bcba.md](reports/2026-12-06-render2d-nvidia-geforce-rtx-4070-laptop-gpu-5fc93f40bcba.md)：32 字符 128 px 行未缓存总耗时 P50 0.334–0.380 ms、P95 0.540–0.660 ms（已超 RFC-0008 §8 的 0.5 ms 阈值），开启三角化缓存后录制 P50 降至 0.042–0.045 ms（5–6.6× 加速）、总耗时 P50 0.142–0.147 ms（P99 ≤ 0.337 ms），稳态 0 次堆分配。
+
+### 下一步
+- 开独立小 PR（`neon/T2-ANIM-01-followups`）处理 PR #64 审查意见中的 3 项跟进（8 个属主线程函数 `lnv_context_check_thread`、`lnv_anim_create` 预扩容回调暂存数组、`ABSOLUTE_CLOCK` `seek` 返回 `LNV_ERR_UNSUPPORTED`）。
+
+---
+
 ## 2026-12-07 · Neon · T2-ANIM-01 跟进：PR #64 审查 3 项修改（8 处属主线程检查、创建期预扩容回调缓冲、`ABSOLUTE_CLOCK` 禁用 `seek`，分支 `neon/T2-ANIM-01-followups`）
 
 状态：`in progress`（独立小 PR 处理 PR #64 评论中标明"放到跟进 PR"的全部 3 项。已在 Windows 本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 通过 `anim.core`、`cpp.headers` 与 `check_repo.py`；Linux/macOS/Android 待本 PR CI 验证）。

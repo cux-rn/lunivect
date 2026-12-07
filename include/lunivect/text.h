@@ -55,6 +55,15 @@ LNV_API void lnv_text_engine_destroy(LnvTextEngine *engine);
  */
 LNV_API LnvFontCollection *lnv_text_engine_system_fonts(LnvTextEngine *engine);
 
+/**
+ * Return the context that `engine` was created with (borrowed).
+ * @return Borrowed context pointer, or NULL for NULL engine.
+ * @ownership Borrowed from `engine`.
+ * @thread any
+ * @stability experimental
+ */
+LNV_API LnvContext *lnv_text_engine_context(const LnvTextEngine *engine);
+
 typedef struct LnvFontSource {
     const char *path;                /* font file (TTF, OTF, TTC); or NULL with data */
     const void *data;                /* font data in memory, borrowed: valid until the collection is released */
@@ -177,7 +186,8 @@ typedef struct LnvFontMetrics {      /* scaled to `size` */
 LNV_API void lnv_font_face_metrics(const LnvFontFace *face, float size, LnvFontMetrics *out_metrics);
 
 /**
- * Return the face's engine-lifetime unique identifier. Equal ids denote the same font data,
+ * Return the face's context-lifetime unique identifier (unique across all engines of the same
+ * LnvContext and never reused while the context lives). Equal ids denote the same font data,
  * face index and variation instance (suitable as a glyph cache key).
  * @return Non-zero face id, or 0 for NULL.
  * @ownership Value return.
@@ -313,6 +323,15 @@ LNV_API LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLay
  * @stability experimental
  */
 LNV_API void lnv_text_layout_destroy(LnvTextLayout *layout);
+
+/**
+ * Return the text engine that created `layout` (borrowed; valid until the engine is destroyed).
+ * @return Borrowed engine pointer, or NULL for NULL layout.
+ * @ownership Borrowed from `layout`.
+ * @thread any
+ * @stability experimental
+ */
+LNV_API LnvTextEngine *lnv_text_layout_engine(const LnvTextLayout *layout);
 
 /**
  * Query overall layout metrics (widest line, total height, first baseline, line count, missing

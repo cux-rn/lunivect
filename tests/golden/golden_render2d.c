@@ -12,6 +12,11 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#if defined(LNV_HAS_TEXT)
+#  include "lunivect/text.h"
+#  include "lunivect/render2d_text.h"
+#  include "test_synth_font.h"
+#endif
 #include "../render2d/shaders/generated/r2d_test_custom.h"
 
 #include <math.h>
@@ -960,6 +965,256 @@ static void r2d_g_run_v2_dpi(LnvGpuBackend backend, const char *scene_name, floa
     lnv_context_destroy(ctx);
 }
 
+#if defined(LNV_HAS_TEXT)
+static LnvTextLayout *r2d_g_make_layout(LnvTextEngine *eng, LnvFontCollection *col, const char *text,
+                                        float size, LnvColor8 color, LnvTextDecorationLine dec_line,
+                                        LnvTextDecorationStyle dec_style, LnvColor8 dec_color)
+{
+    LnvTextStyle st;
+    LnvTextLayoutDesc ld;
+    LnvTextLayout *ly = NULL;
+    memset(&st, 0, sizeof(st));
+    st.font.family = "GoldenMultiScript";
+    st.font.weight = 400u;
+    st.size = size;
+    st.color = color;
+    st.decoration = dec_line;
+    st.decoration_style = dec_style;
+    st.decoration_color = dec_color;
+    memset(&ld, 0, sizeof(ld));
+    ld.size = (uint32_t)sizeof(ld);
+    ld.fonts = col;
+    ld.text = text;
+    ld.text_len = strlen(text);
+    ld.styles = &st;
+    ld.style_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_OK);
+    return ly;
+}
+
+static void r2d_g_run_text_dpi(LnvGpuBackend backend, const char *scene_name, float scale, uint32_t phys_sz)
+{
+    LnvContextDesc cd;
+    LnvContext *ctx = NULL;
+    LnvLogSink sink;
+    R2dGLog log;
+    LnvGpuDeviceDesc dd;
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    LnvFontCollectionDesc fcd;
+    LnvFontSource fsrc;
+    size_t ttf_sz = 0u;
+    uint8_t *ttf = NULL;
+    LnvGpuTextureDesc td;
+    LnvGpuTexture rt = {0};
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer rb = {0};
+    LnvRender2DTarget t;
+    LnvCanvas *c = NULL;
+    LnvRender2DStats stats;
+    uint32_t pitch = ((phys_sz * 4u) + 255u) & ~255u;
+    unsigned char *raw = NULL;
+    unsigned char *packed = NULL;
+    uint32_t y;
+    char msg[512];
+    LnvResult res;
+
+    memset(&log, 0, sizeof(log));
+    sink.write = r2d_g_log_write;
+    sink.user = &log;
+    sink.min_level = LNV_LOG_WARN;
+
+    cd = lnv_context_desc_default();
+    cd.log = &sink;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    memset(&dd, 0, sizeof(dd));
+    dd.size = (uint32_t)sizeof(dd);
+    dd.backend = backend;
+    dd.flags = r2d_g_device_flags(backend);
+    res = lnv_gpu_device_create(ctx, &dd, &dev);
+    if (res != LNV_OK) {
+        if (backend == LNV_GPU_BACKEND_VULKAN && r2d_g_env_on("LNV_TEST_VK_OPTIONAL")) {
+            lnv_context_destroy(ctx);
+            return;
+        }
+        lnv_test_failf(__FILE__, __LINE__, "lnv_gpu_device_create(%s) failed: %s",
+                       r2d_g_backend_name(backend), lnv_context_last_error(ctx));
+        lnv_context_destroy(ctx);
+        return;
+    }
+
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+
+    ttf = lnv_build_synth_multiscript_ttf("GoldenMultiScript", &ttf_sz);
+    LNV_REQUIRE(ttf != NULL && ttf_sz > 0u);
+    memset(&fsrc, 0, sizeof(fsrc));
+    fsrc.data = ttf;
+    fsrc.data_size = ttf_sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &fsrc;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = phys_sz;
+    td.height = phys_sz;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    td.array_layers = 1u;
+    td.debug_name = scene_name;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &rt) == LNV_OK);
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)pitch * (uint64_t)phys_sz;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    bd.debug_name = "r2d_text_golden.readback";
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+
+    {
+        LnvColor8 ink = lnv_color8(20, 26, 36, 255);
+        LnvColor8 red = lnv_color8(196, 44, 44, 255);
+        LnvColor8 blue = lnv_color8(28, 92, 198, 255);
+        LnvColor8 teal = lnv_color8(24, 148, 136, 255);
+        LnvColor8 light_fg = lnv_color8(242, 244, 248, 255);
+        LnvColor8 gold = lnv_color8(244, 196, 68, 255);
+        LnvColor8 zero_c = lnv_color8(0, 0, 0, 0);
+
+        /* Multi-script layouts: Latin+diacritic, Greek+Cyrillic, Arabic+Hebrew RTL,
+         * Devanagari+Thai+CJK, dark-mode text, rotated text, .notdef, and >96px outline path. */
+        LnvTextLayout *ly_lat = r2d_g_make_layout(eng, col, "Cafe\xCC\x81 0123", 13.0f, ink,
+                                                  LNV_TEXT_UNDERLINE, LNV_TEXT_DECORATION_SOLID, blue);
+        LnvTextLayout *ly_eu  = r2d_g_make_layout(eng, col, "\xCE\x91\xCE\xB2\xCE\x93 \xD0\x94\xD0\xB6\xD0\x97", 13.0f, ink,
+                                                  LNV_TEXT_UNDERLINE, LNV_TEXT_DECORATION_THICK, teal);
+        LnvTextLayout *ly_rtl = r2d_g_make_layout(eng, col, "\xD8\xA7\xD8\xA8\xD8\xAA \xD7\x90\xD7\x91\xD7\x92", 13.0f, ink,
+                                                  LNV_TEXT_UNDERLINE, LNV_TEXT_DECORATION_DOTTED, red);
+        LnvTextLayout *ly_as  = r2d_g_make_layout(eng, col, "\xE0\xA4\x85\xE0\xA4\x95 \xE0\xB8\x81\xE0\xB8\x82 \xE7\x9F\xA2\xE9\x87\x8F\xE6\x96\x87\xE6\x9C\xAC",
+                                                  13.0f, ink, LNV_TEXT_STRIKETHROUGH, LNV_TEXT_DECORATION_SOLID, zero_c);
+        LnvTextLayout *ly_dk  = r2d_g_make_layout(eng, col, "Dark \xE6\x96\x87\xE6\x9C\xAC", 12.0f, light_fg, 0u, 0u, zero_c);
+        LnvTextLayout *ly_rot = r2d_g_make_layout(eng, col, "Rot", 12.0f, gold, 0u, 0u, zero_c);
+        LnvTextLayout *ly_nd  = r2d_g_make_layout(eng, col, "\xE2\x98\x83", 14.0f, light_fg, 0u, 0u, zero_c);
+        LnvTextLayout *ly_big = r2d_g_make_layout(eng, col, "O", 98.0f, lnv_color8(26, 58, 118, 255), 0u, 0u, zero_c);
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        memset(&t, 0, sizeof(t));
+        t.size = (uint32_t)sizeof(t);
+        t.texture = rt;
+        t.load = LNV_GPU_LOAD_CLEAR;
+        t.clear_color = lnv_color8(246, 247, 250, 255);
+        t.content_scale = scale;
+        LNV_REQUIRE(lnv_render2d_begin(r2d, &t, &c) == LNV_OK);
+
+        /* Top light panel: 4 multi-script lines with SOLID, THICK, DOTTED, LINE_THROUGH decorations. */
+        lnv_canvas_draw_text_layout(c, ly_lat, lnv_vec2(6.0f, 4.0f));
+        lnv_canvas_draw_text_layout(c, ly_eu,  lnv_vec2(6.0f, 22.0f));
+        lnv_canvas_draw_text_layout(c, ly_rtl, lnv_vec2(6.0f, 40.0f));
+        lnv_canvas_draw_text_layout(c, ly_as,  lnv_vec2(6.0f, 58.0f));
+
+        /* Bottom-left dark panel: light-on-dark contrast, rotated text, and .notdef. */
+        {
+            LnvPaint dark_bg = lnv_paint_solid(lnv_color8(22, 27, 36, 255));
+            LnvPaint big_bg = lnv_paint_solid(lnv_color8(232, 238, 246, 255));
+            lnv_canvas_fill_rounded_rect(c, lnv_rect(4.0f, 82.0f, 84.0f, 74.0f), lnv_corner_radii(4.0f), &dark_bg);
+            lnv_canvas_draw_text_layout(c, ly_dk, lnv_vec2(10.0f, 88.0f));
+            {
+                LnvMat3 xf = lnv_mat3_mul(lnv_mat3_translate(12.0f, 122.0f), lnv_mat3_rotate(-0.20f));
+                lnv_canvas_push_transform(c, &xf);
+                lnv_canvas_draw_text_layout(c, ly_rot, lnv_vec2(0.0f, 0.0f));
+                lnv_canvas_pop(c);
+            }
+            lnv_canvas_draw_text_layout(c, ly_nd, lnv_vec2(60.0f, 120.0f));
+
+            /* Bottom-right panel: >96 physical px large glyph drawn via vector outline path. */
+            lnv_canvas_fill_rounded_rect(c, lnv_rect(92.0f, 82.0f, 64.0f, 74.0f), lnv_corner_radii(4.0f), &big_bg);
+            lnv_canvas_push_clip_rect(c, lnv_rect(92.0f, 82.0f, 64.0f, 74.0f));
+            lnv_canvas_draw_text_layout(c, ly_big, lnv_vec2(96.0f, 78.0f));
+            lnv_canvas_pop(c);
+        }
+
+        LNV_REQUIRE(lnv_render2d_end(r2d, c, NULL) == LNV_OK);
+        lnv_render2d_stats(r2d, &stats);
+        LNV_CHECK(stats.glyph_cache_misses > 20u);
+        LNV_CHECK_EQ_INT(stats.glyph_paths, 1u);
+
+        {
+            LnvGpuCommandBuffer *cmd = NULL;
+            LnvGpuTextureRegion reg;
+            memset(&reg, 0, sizeof(reg));
+            reg.width = phys_sz;
+            reg.height = phys_sz;
+            LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+            lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, pitch);
+            LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+        }
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+        lnv_text_layout_destroy(ly_big);
+        lnv_text_layout_destroy(ly_nd);
+        lnv_text_layout_destroy(ly_rot);
+        lnv_text_layout_destroy(ly_dk);
+        lnv_text_layout_destroy(ly_as);
+        lnv_text_layout_destroy(ly_rtl);
+        lnv_text_layout_destroy(ly_eu);
+        lnv_text_layout_destroy(ly_lat);
+    }
+
+    raw = (unsigned char *)malloc((size_t)pitch * (size_t)phys_sz);
+    packed = (unsigned char *)malloc((size_t)phys_sz * (size_t)phys_sz * 4u);
+    LNV_REQUIRE(raw != NULL && packed != NULL);
+    LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb, 0u, raw, (uint64_t)pitch * (uint64_t)phys_sz) == LNV_OK);
+    for (y = 0u; y < phys_sz; ++y) {
+        memcpy(packed + (size_t)y * (size_t)phys_sz * 4u, raw + (size_t)y * (size_t)pitch, (size_t)phys_sz * 4u);
+    }
+
+    if (!golden_check(r2d_g_backend_name(backend), scene_name, packed, phys_sz, phys_sz, msg, sizeof(msg))) {
+        lnv_test_failf(__FILE__, __LINE__, "%s", msg);
+    }
+
+    free(packed);
+    free(raw);
+    lnv_gpu_buffer_destroy(dev, rb);
+    lnv_gpu_texture_destroy(dev, rt);
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    if (log.warnings != 0) {
+        lnv_test_failf(__FILE__, __LINE__, "expected 0 warnings on %s.%s, got %d (last: %s)",
+                       r2d_g_backend_name(backend), scene_name, log.warnings, log.last);
+    }
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+#endif /* LNV_HAS_TEXT */
+
+#if defined(LNV_HAS_TEXT)
+#  define R2DG_DEFINE_TEXT_FNS(name, backend_enum)                                                           \
+     static void r2dg_##name##_text_100(void) { r2d_g_run_text_dpi(backend_enum, "r2d_text_100", 1.00f, 160u); } \
+     static void r2dg_##name##_text_125(void) { r2d_g_run_text_dpi(backend_enum, "r2d_text_125", 1.25f, 200u); } \
+     static void r2dg_##name##_text_150(void) { r2d_g_run_text_dpi(backend_enum, "r2d_text_150", 1.50f, 240u); } \
+     static void r2dg_##name##_text_200(void) { r2d_g_run_text_dpi(backend_enum, "r2d_text_200", 2.00f, 320u); }
+#  define R2DG_REGISTER_TEXT_ENTRIES(name)                          \
+     {"golden." #name ".r2d_text_100", r2dg_##name##_text_100},     \
+     {"golden." #name ".r2d_text_125", r2dg_##name##_text_125},     \
+     {"golden." #name ".r2d_text_150", r2dg_##name##_text_150},     \
+     {"golden." #name ".r2d_text_200", r2dg_##name##_text_200},
+#else
+#  define R2DG_DEFINE_TEXT_FNS(name, backend_enum)
+#  define R2DG_REGISTER_TEXT_ENTRIES(name)
+#endif
+
 #define DEFINE_R2D_GOLDEN_SUITE(name, backend_enum)                                                    \
     static void r2dg_##name##_100(void) { r2d_g_run_dpi(backend_enum, "r2d_all_100", 1.00f, 160u); }   \
     static void r2dg_##name##_125(void) { r2d_g_run_dpi(backend_enum, "r2d_all_125", 1.25f, 200u); }   \
@@ -969,6 +1224,7 @@ static void r2d_g_run_v2_dpi(LnvGpuBackend backend, const char *scene_name, floa
     static void r2dg_##name##_v2_125(void) { r2d_g_run_v2_dpi(backend_enum, "r2d_v2_125", 1.25f, 200u); } \
     static void r2dg_##name##_v2_150(void) { r2d_g_run_v2_dpi(backend_enum, "r2d_v2_150", 1.50f, 240u); } \
     static void r2dg_##name##_v2_200(void) { r2d_g_run_v2_dpi(backend_enum, "r2d_v2_200", 2.00f, 320u); } \
+    R2DG_DEFINE_TEXT_FNS(name, backend_enum)                                                           \
     LNV_TEST_SUITE(golden_render2d_##name) = {                                                         \
         {"golden." #name ".r2d_all_100", r2dg_##name##_100},                                           \
         {"golden." #name ".r2d_all_125", r2dg_##name##_125},                                           \
@@ -978,6 +1234,7 @@ static void r2d_g_run_v2_dpi(LnvGpuBackend backend, const char *scene_name, floa
         {"golden." #name ".r2d_v2_125", r2dg_##name##_v2_125},                                         \
         {"golden." #name ".r2d_v2_150", r2dg_##name##_v2_150},                                         \
         {"golden." #name ".r2d_v2_200", r2dg_##name##_v2_200},                                         \
+        R2DG_REGISTER_TEXT_ENTRIES(name)                                                               \
     };                                                                                                 \
     LNV_TEST_SUITE_COUNT(golden_render2d_##name);
 

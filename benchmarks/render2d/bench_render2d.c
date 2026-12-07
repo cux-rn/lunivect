@@ -14,6 +14,11 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#if defined(LNV_HAS_TEXT)
+#  include "lunivect/text.h"
+#  include "lunivect/render2d_text.h"
+#  include "test_synth_font.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -34,6 +39,7 @@ typedef struct BenchOpts {
     uint32_t grad_count;
     const char *csv_path;
     const char *path_csv_path;
+    const char *text128_csv_path;
 } BenchOpts;
 
 static LnvGpuBackend default_backend(void)
@@ -57,6 +63,7 @@ static bool parse_args(int argc, char **argv, BenchOpts *o)
     o->grad_count = 16u;
     o->csv_path = NULL;
     o->path_csv_path = NULL;
+    o->text128_csv_path = NULL;
 
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--software") == 0) {
@@ -80,6 +87,8 @@ static bool parse_args(int argc, char **argv, BenchOpts *o)
             o->csv_path = argv[++i];
         } else if (strcmp(argv[i], "--path-csv") == 0 && i + 1 < argc) {
             o->path_csv_path = argv[++i];
+        } else if (strcmp(argv[i], "--text128-csv") == 0 && i + 1 < argc) {
+            o->text128_csv_path = argv[++i];
         } else {
             fprintf(stderr, "bench-render2d: unknown option '%s'\n", argv[i]);
             return false;
@@ -520,6 +529,127 @@ int main(int argc, char **argv)
         }
         fclose(pcsv);
     }
+
+#if defined(LNV_HAS_TEXT)
+    /* Optional 128 px text line CPU benchmark (RFC-0008 §8: 0.5 ms threshold for triangulation cache). */
+    if (opt.text128_csv_path != NULL) {
+        static const char *kHeadline = "Lunivect 2D Vector Text 01234567";
+        LnvTextEngine *teng = NULL;
+        LnvFontCollection *fcol = NULL;
+        LnvFontCollectionDesc fcd;
+        LnvFontSource fsrc;
+        size_t ttf_sz = 0u;
+        uint8_t *ttf = lnv_build_synth_multiscript_ttf("BenchHeadlineFont", &ttf_sz);
+        FILE *tcsv = fopen(opt.text128_csv_path, "wb");
+        uint32_t ci;
+        if (tcsv == NULL || ttf == NULL) {
+            fprintf(stderr, "bench-render2d: failed to initialize text128 benchmark\n");
+            if (tcsv != NULL) fclose(tcsv);
+            free(ttf);
+            return 1;
+        }
+        r = lnv_text_engine_create(ctx, NULL, &teng);
+        if (r != LNV_OK) { fprintf(stderr, "bench-render2d: text engine failed\n"); fclose(tcsv); free(ttf); return 1; }
+        memset(&fsrc, 0, sizeof(fsrc));
+        fsrc.data = ttf;
+        fsrc.data_size = ttf_sz;
+        memset(&fcd, 0, sizeof(fcd));
+        fcd.size = (uint32_t)sizeof(fcd);
+        fcd.sources = &fsrc;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        r = lnv_font_collection_create(teng, &fcd, &fcol);
+        if (r != LNV_OK) { fprintf(stderr, "bench-render2d: font collection failed\n"); fclose(tcsv); lnv_text_engine_destroy(teng); free(ttf); return 1; }
+
+        fprintf(tcsv, "case,iter,record_ms,total_ms,glyph_paths,path_triangles,steady_allocs\n");
+        for (ci = 0u; ci < 4u; ++ci) {
+            bool use_system = (ci >= 2u);
+            bool uncached = ((ci & 1u) == 0u);
+            const char *cname = (ci == 0u) ? "synth_128px_uncached"
+                              : (ci == 1u) ? "synth_128px_cached"
+                              : (ci == 2u) ? "system_128px_uncached"
+                                           : "system_128px_cached";
+            LnvTextStyle st;
+            LnvTextLayoutDesc ld;
+            LnvTextLayout *ly = NULL;
+            uint32_t iters = opt.frames < 50u ? 10u : opt.frames;
+            uint32_t warm = opt.warmup < 5u ? 2u : opt.warmup;
+            double *rec_s = (double *)malloc((size_t)iters * sizeof(double));
+            double *tot_s = (double *)malloc((size_t)iters * sizeof(double));
+            LnvAllocStats ab = {0}, aa = {0};
+            LnvRender2DStats last_ts;
+            uint32_t it;
+
+            memset(&st, 0, sizeof(st));
+            st.font.family = use_system ? "Segoe UI, sans-serif" : "BenchHeadlineFont";
+            st.font.weight = 400u;
+            st.size = 128.0f;
+            st.color = lnv_color8(24, 30, 42, 255);
+            memset(&ld, 0, sizeof(ld));
+            ld.size = (uint32_t)sizeof(ld);
+            ld.fonts = use_system ? NULL : fcol;
+            ld.text = kHeadline;
+            ld.text_len = strlen(kHeadline);
+            ld.styles = &st;
+            ld.style_count = 1u;
+            if (lnv_text_layout_create(teng, &ld, &ly) != LNV_OK || lnv_text_layout_run_count(ly) == 0u) {
+                if (ly != NULL) lnv_text_layout_destroy(ly);
+                free(rec_s); free(tot_s);
+                continue;
+            }
+            memset(&last_ts, 0, sizeof(last_ts));
+            for (it = 0u; it < warm + iters; ++it) {
+                LnvCanvas *c = NULL;
+                int64_t t0, t1, t2;
+                if (it == warm) lnv_tracking_allocator_stats(&tracker, &ab);
+                r = lnv_gpu_begin_frame(dev, NULL);
+                if (r != LNV_OK) { fprintf(stderr, "bench-render2d: text128 begin_frame failed\n"); return 1; }
+                r = lnv_render2d_begin(r2d, &target, &c);
+                if (r != LNV_OK) { fprintf(stderr, "bench-render2d: text128 begin failed\n"); return 1; }
+                t0 = lnv_time_now_ns();
+                if (uncached) {
+                    /* Tiny rotation forces direct per-frame triangulation without cache reuse. */
+                    LnvMat3 xf = lnv_mat3_rotate(0.0001f);
+                    lnv_canvas_push_transform(c, &xf);
+                    lnv_canvas_draw_text_layout(c, ly, lnv_vec2(40.0f, 200.0f));
+                    lnv_canvas_pop(c);
+                } else {
+                    lnv_canvas_draw_text_layout(c, ly, lnv_vec2(40.0f, 200.0f));
+                }
+                t1 = lnv_time_now_ns();
+                r = lnv_render2d_end(r2d, c, NULL);
+                t2 = lnv_time_now_ns();
+                if (r != LNV_OK) { fprintf(stderr, "bench-render2d: text128 end failed\n"); return 1; }
+                r = lnv_gpu_end_frame(dev);
+                if (r != LNV_OK) { fprintf(stderr, "bench-render2d: text128 end_frame failed\n"); return 1; }
+                lnv_render2d_stats(r2d, &last_ts);
+                if (it >= warm) {
+                    rec_s[it - warm] = (double)(t1 - t0) / 1e6;
+                    tot_s[it - warm] = (double)(t2 - t0) / 1e6;
+                    fprintf(tcsv, "%s,%u,%.6f,%.6f,%u,%u,0\n",
+                            cname, (unsigned)(it - warm), rec_s[it - warm], tot_s[it - warm],
+                            (unsigned)last_ts.glyph_paths, (unsigned)last_ts.path_triangles);
+                }
+            }
+            lnv_tracking_allocator_stats(&tracker, &aa);
+            qsort(rec_s, iters, sizeof(double), cmp_double);
+            qsort(tot_s, iters, sizeof(double), cmp_double);
+            printf("bench-render2d-text128: case=%s iters=%u glyph_paths=%u path_tris=%u "
+                   "steady_allocs=%llu record_p50_ms=%.4f total_p50_ms=%.4f total_p95_ms=%.4f\n",
+                   cname, (unsigned)iters, (unsigned)last_ts.glyph_paths, (unsigned)last_ts.path_triangles,
+                   (unsigned long long)(aa.total_count - ab.total_count),
+                   pct_sorted(rec_s, iters, 50.0), pct_sorted(tot_s, iters, 50.0),
+                   pct_sorted(tot_s, iters, 95.0));
+            free(rec_s);
+            free(tot_s);
+            lnv_text_layout_destroy(ly);
+        }
+        fclose(tcsv);
+        lnv_font_collection_release(fcol);
+        lnv_text_engine_destroy(teng);
+        free(ttf);
+    }
+#endif /* LNV_HAS_TEXT */
 
     (void)lnv_gpu_wait_idle(dev);
     lnv_render2d_image_destroy(r2d, img_icon);

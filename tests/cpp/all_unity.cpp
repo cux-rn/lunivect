@@ -13,6 +13,10 @@
 #  include "../../src/render2d/render2d.c"
 #  include "../../src/render2d/atlas.c"
 #  include "../../src/render2d/canvas.c"
+#  include "../../src/render2d/path.c"
+#  if defined(LNV_UNITY_TEXT)
+#    include "../../src/render2d/glyph.c"
+#  endif
 #endif
 #include "../../src/platform/platform.c"
 #include "../../src/platform/backend_host.c"

@@ -82,6 +82,18 @@ the engine call).
 @thread any
 @stability experimental
 
+#### `lnv_text_engine_context`
+
+```c
+LNV_API LnvContext *lnv_text_engine_context(const LnvTextEngine *engine);
+```
+
+Return the context that `engine` was created with (borrowed).
+@return Borrowed context pointer, or NULL for NULL engine.
+@ownership Borrowed from `engine`.
+@thread any
+@stability experimental
+
 #### `LnvFontSource`
 
 ```c
@@ -272,7 +284,8 @@ from `hhea`, or `OS/2` typo metrics when the font sets USE_TYPO_METRICS (RFC-000
 LNV_API uint32_t lnv_font_face_id(const LnvFontFace *face);
 ```
 
-Return the face's engine-lifetime unique identifier. Equal ids denote the same font data,
+Return the face's context-lifetime unique identifier (unique across all engines of the same
+LnvContext and never reused while the context lives). Equal ids denote the same font data,
 face index and variation instance (suitable as a glyph cache key).
 @return Non-zero face id, or 0 for NULL.
 @ownership Value return.
@@ -478,6 +491,18 @@ LNV_API void lnv_text_layout_destroy(LnvTextLayout *layout);
 Destroy an immutable text layout and release its font collection reference. Accepts NULL.
 @return void.
 @ownership Releases `layout` owned by the caller.
+@thread any
+@stability experimental
+
+#### `lnv_text_layout_engine`
+
+```c
+LNV_API LnvTextEngine *lnv_text_layout_engine(const LnvTextLayout *layout);
+```
+
+Return the text engine that created `layout` (borrowed; valid until the engine is destroyed).
+@return Borrowed engine pointer, or NULL for NULL layout.
+@ownership Borrowed from `layout`.
 @thread any
 @stability experimental
 

@@ -858,6 +858,9 @@ static void r2d_clear_caches_on_recovery(LnvRender2D *r)
         r->layer_pool[i].prev_used_frame = 0u;
         r->layer_pool[i].in_use_in_canvas = false;
     }
+#if defined(LNV_HAS_TEXT)
+    lnv_r2d_glyph_on_recovery_(r);
+#endif
 }
 
 LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d)
@@ -1166,6 +1169,9 @@ void lnv_render2d_destroy(LnvRender2D *r)
         lnv_free(alloc, r->grad_entries, (size_t)r->grad_capacity * sizeof(LnvR2dGradEntry_), LNV_R2D_ALIGNOF(LnvR2dGradEntry_));
     }
     lnv_arena_destroy(&r->frame_arena);
+#if defined(LNV_HAS_TEXT)
+    lnv_r2d_glyph_destroy_(r);
+#endif
     lnv_context_object_destroyed(r->ctx);
     lnv_free(alloc, r, sizeof(LnvRender2D), LNV_R2D_ALIGNOF(LnvRender2D));
 }
@@ -1241,6 +1247,9 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     r->pass_count = 0u;
     r->pass_seq++;
     r->pass_grad_used = 0u;
+    r->pass_glyph_hits = 0u;
+    r->pass_glyph_misses = 0u;
+    r->pass_glyph_paths = 0u;
 
     res = r2d_ensure_pass_cap(r, 1u);
     if (res != LNV_OK) return res;
@@ -1359,13 +1368,20 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
     memset(&stats, 0, sizeof(stats));
     stats.gradients = r->pass_grad_used;
     stats.upload_bytes = r->pending_upload_bytes_for_pass;
-    stats.atlas_layers_used[0] = r->atlases[LNV_R2D_ATLAS_FMT_A8].layers_used;
-    stats.atlas_layers_used[1] = r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].layers_used;
+    stats.glyph_cache_hits = r->pass_glyph_hits;
+    stats.glyph_cache_misses = r->pass_glyph_misses;
+    stats.glyph_paths = r->pass_glyph_paths;
 
     if (r->dummy_dirty) {
         res = r2d_reinit_dummies_after_recovery(r);
         if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
     }
+
+    /* Batch-upload all newly rasterized glyph pages once before recording any render pass. */
+    res = lnv_r2d_atlas_flush_glyph_pages_(r, &stats.upload_bytes);
+    if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
+    stats.atlas_layers_used[0] = r->atlases[LNV_R2D_ATLAS_FMT_A8].layers_used;
+    stats.atlas_layers_used[1] = r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].layers_used;
 
     /* Upload dirty gradient ramp rows once before recording any render pass. */
     if (r->grad_dirty_lo < r->grad_dirty_hi) {

@@ -27,6 +27,7 @@ struct LnvContext {
     uint32_t flags;
     uint64_t owner_thread;
     LnvAtomicU64 live_objects;
+    LnvAtomicU32 next_id;
     const LnvJobExecutor *jobs;
     LnvJobPool *job_pool;                 /* owned pool, if any */
     LnvMutex mutex;                       /* rarely taken: counter registration */
@@ -222,6 +223,19 @@ void lnv_context_object_destroyed(LnvContext *ctx)
 uint64_t lnv_context_live_objects(const LnvContext *ctx)
 {
     return lnv_atomic_load_u64(&ctx->live_objects, LNV_ORDER_ACQUIRE);
+}
+
+uint32_t lnv_context_next_id(LnvContext *ctx)
+{
+    uint32_t cur;
+    if (ctx == NULL) return 0u;
+    cur = lnv_atomic_load_u32(&ctx->next_id, LNV_ORDER_RELAXED);
+    for (;;) {
+        if (cur == UINT32_MAX) return 0u;
+        if (lnv_atomic_cas_u32(&ctx->next_id, &cur, cur + 1u, LNV_ORDER_RELAXED)) {
+            return cur + 1u;
+        }
+    }
 }
 
 /* ==== Diagnostic counters ===================================================================== */

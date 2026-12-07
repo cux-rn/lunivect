@@ -810,6 +810,9 @@ typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
     uint32_t gradients;
     uint64_t upload_bytes;           /* atlas + ramps + instances */
     uint32_t atlas_layers_used[2];   /* [0] A8, [1] RGBA8 */
+    uint32_t glyph_cache_hits;       /* glyph draws found in the atlas (T2-R2D-03) */
+    uint32_t glyph_cache_misses;     /* glyphs rasterized and uploaded in this frame */
+    uint32_t glyph_paths;            /* glyph draws above 96 physical px, filled as paths */
 } LnvRender2DStats;
 ```
 
@@ -822,5 +825,45 @@ LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *o
 Copy statistics from the last completed lnv_render2d_end into `out_stats`. Zeroed if none yet.
 @return void.
 @ownership Writes to caller-provided `out_stats`.
+@thread owner thread
+@stability experimental
+
+## `lunivect/render2d_text.h`
+
+Lunivect Render2D + Text - glyph and text layout drawing (T2-R2D-03, RFC-0008 §8).
+SPDX-License-Identifier: MIT
+
+Compiled and installed only when both Lunivect::Render2D and Lunivect::Text are enabled.
+Text itself does not depend on Render2D or GPU.
+
+@stability experimental
+
+#### `lnv_canvas_draw_text_layout`
+
+```c
+LNV_API void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin);
+```
+
+Draw every positioned glyph run and decoration rectangle of `layout` at `origin` (DIP, in the
+canvas's current transform). The layout's engine must belong to the same LnvContext as the
+canvas's Render2D (otherwise records LNV_ERR_INVALID_ARGUMENT and draws nothing).
+@return void (errors recorded on canvas).
+@ownership Borrows `layout` for the call.
+@thread owner thread
+@stability experimental
+
+#### `lnv_canvas_draw_glyph_run`
+
+```c
+LNV_API void lnv_canvas_draw_glyph_run(LnvCanvas *canvas, LnvTextEngine *engine, const LnvGlyphRun *run,
+                                       LnvVec2 origin);
+```
+
+Draw a single positioned glyph run at `origin` (DIP, in the canvas's current transform), using
+`engine` to rasterize or extract outlines for uncached glyphs. `engine` must belong to the same
+LnvContext as the canvas's Render2D (otherwise records LNV_ERR_INVALID_ARGUMENT and draws
+nothing).
+@return void (errors recorded on canvas).
+@ownership Borrows `engine` and `run` (and its glyph/position arrays) for the call.
 @thread owner thread
 @stability experimental

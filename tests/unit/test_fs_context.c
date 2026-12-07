@@ -424,6 +424,65 @@ static void test_native_surface(void)
     LNV_CHECK(strcmp(lnv_native_surface_kind_name(99), "invalid") == 0);
 }
 
+typedef struct NextIdArgs {
+    LnvContext *ctx;
+    uint32_t *out;
+    uint32_t count;
+} NextIdArgs;
+
+static void next_id_worker(void *arg)
+{
+    NextIdArgs *a = (NextIdArgs *)arg;
+    uint32_t i;
+    for (i = 0u; i < a->count; ++i) {
+        a->out[i] = lnv_context_next_id(a->ctx);
+    }
+}
+
+static void test_context_next_id(void)
+{
+    LnvContext *ctx = NULL;
+    uint32_t a, b, c;
+    uint32_t ids[4][256];
+    uint8_t seen[1028];
+    NextIdArgs args[4];
+    LnvThread *threads[4];
+    uint32_t t, i;
+
+    LNV_CHECK_EQ_INT(lnv_context_next_id(NULL), 0u);
+    LNV_CHECK_OK(lnv_context_create(NULL, &ctx));
+    LNV_REQUIRE(ctx != NULL);
+
+    a = lnv_context_next_id(ctx);
+    b = lnv_context_next_id(ctx);
+    c = lnv_context_next_id(ctx);
+    LNV_CHECK_EQ_INT(a, 1u);
+    LNV_CHECK_EQ_INT(b, 2u);
+    LNV_CHECK_EQ_INT(c, 3u);
+
+    memset(seen, 0, sizeof(seen));
+    for (t = 0u; t < 4u; ++t) {
+        args[t].ctx = ctx;
+        args[t].out = ids[t];
+        args[t].count = 256u;
+        LNV_REQUIRE(lnv_thread_create(NULL, next_id_worker, &args[t], "next-id", &threads[t]) == LNV_OK);
+    }
+    for (t = 0u; t < 4u; ++t) {
+        lnv_thread_join(threads[t]);
+    }
+    for (t = 0u; t < 4u; ++t) {
+        for (i = 0u; i < 256u; ++i) {
+            uint32_t v = ids[t][i];
+            LNV_CHECK(v >= 4u && v < 1028u);
+            if (v >= 4u && v < 1028u) {
+                LNV_CHECK_EQ_INT(seen[v], 0u);
+                seen[v] = 1u;
+            }
+        }
+    }
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(context) = {
     {"context.lifecycle", test_context_lifecycle},
     {"context.native_surface", test_native_surface},
@@ -431,5 +490,6 @@ LNV_TEST_SUITE(context) = {
     {"context.bad_desc", test_context_bad_desc},
     {"context.old_desc", test_context_old_desc},
     {"context.jobs", test_context_jobs},
+    {"context.next_id", test_context_next_id},
 };
 LNV_TEST_SUITE_COUNT(context);

@@ -1020,6 +1020,20 @@ LNV_API void lnv_context_object_destroyed(LnvContext *ctx);
 LNV_API uint64_t lnv_context_live_objects(const LnvContext *ctx);
 ```
 
+#### `lnv_context_next_id`
+
+```c
+LNV_API uint32_t lnv_context_next_id(LnvContext *ctx);
+```
+
+Allocate the next non-zero id from a per-context atomic counter: unique within `ctx`,
+never reused while `ctx` lives.
+@return Non-zero id, or 0 if `ctx` is NULL or the 32-bit range is exhausted
+        (callers report LNV_ERR_LIMIT_EXCEEDED).
+@ownership Value return.
+@thread any-thread
+@stability experimental
+
 ## `lunivect/core/diag.h`
 
 Lunivect Core - diagnostic counters.

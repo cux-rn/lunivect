@@ -612,6 +612,9 @@ typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
     uint32_t gradients;
     uint64_t upload_bytes;           /* atlas + ramps + instances */
     uint32_t atlas_layers_used[2];   /* [0] A8, [1] RGBA8 */
+    uint32_t glyph_cache_hits;       /* glyph draws found in the atlas (T2-R2D-03) */
+    uint32_t glyph_cache_misses;     /* glyphs rasterized and uploaded in this frame */
+    uint32_t glyph_paths;            /* glyph draws above 96 physical px, filled as paths */
 } LnvRender2DStats;
 
 /**

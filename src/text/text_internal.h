@@ -115,7 +115,6 @@ struct LnvTextEngine {
     void *ft_lib; /* FT_Library; touched ONLY on owner_thread */
 
     LnvMutex lock;
-    uint32_t next_face_id;
     uint64_t next_collection_id;
     LnvTextFaceIdEntry_ *face_ids;
     uint32_t face_id_count;

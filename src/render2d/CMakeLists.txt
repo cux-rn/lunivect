@@ -6,6 +6,9 @@ set(LNV_RENDER2D_SOURCES
     atlas.c
     canvas.c
     path.c)
+if(LNV_ENABLE_TEXT)
+    list(APPEND LNV_RENDER2D_SOURCES glyph.c)
+endif()
 list(TRANSFORM LNV_RENDER2D_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_RENDER2D_SOURCES ${LNV_RENDER2D_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 
@@ -21,6 +24,9 @@ add_library(lunivect_render2d STATIC ${LNV_RENDER2D_SOURCES})
 add_library(Lunivect::Render2D ALIAS lunivect_render2d)
 set_target_properties(lunivect_render2d PROPERTIES EXPORT_NAME Render2D OUTPUT_NAME lunivect_render2d)
 target_link_libraries(lunivect_render2d PUBLIC Lunivect::GPU)
+if(LNV_ENABLE_TEXT)
+    target_link_libraries(lunivect_render2d PUBLIC Lunivect::Text)
+endif()
 lnv_render2d_setup(lunivect_render2d)
 lnv_apply_defaults(lunivect_render2d)
 

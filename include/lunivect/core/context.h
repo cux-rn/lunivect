@@ -120,6 +120,17 @@ LNV_API void lnv_context_object_created(LnvContext *ctx);
 LNV_API void lnv_context_object_destroyed(LnvContext *ctx);
 LNV_API uint64_t lnv_context_live_objects(const LnvContext *ctx);
 
+/**
+ * Allocate the next non-zero id from a per-context atomic counter: unique within `ctx`,
+ * never reused while `ctx` lives.
+ * @return Non-zero id, or 0 if `ctx` is NULL or the 32-bit range is exhausted
+ *         (callers report LNV_ERR_LIMIT_EXCEEDED).
+ * @ownership Value return.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_context_next_id(LnvContext *ctx);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_CORE_CONTEXT_H */
