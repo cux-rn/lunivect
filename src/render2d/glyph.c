@@ -65,6 +65,7 @@ typedef struct LnvR2dGlyphMeshEntry_ {
     float min_px, min_py, max_px, max_py;
     bool occupied;
     bool blank;
+    bool bad;
 } LnvR2dGlyphMeshEntry_;
 
 typedef struct LnvR2dGlyphCache_ {
@@ -234,6 +235,7 @@ static void r2d_glyph_mesh_free_slot(LnvRender2D *r, LnvR2dGlyphCache_ *gc, LnvR
     me->tri_count = 0u;
     me->occupied = false;
     me->blank = false;
+    me->bad = false;
 }
 
 void lnv_r2d_glyph_on_recovery_(LnvRender2D *r)
@@ -258,6 +260,18 @@ size_t lnv_r2d_glyph_mesh_cache_bytes_(const LnvRender2D *r)
     if (r == NULL || r->glyph_cache == NULL) return 0u;
     gc = (const LnvR2dGlyphCache_ *)r->glyph_cache;
     return gc->mesh_bytes;
+}
+
+uint32_t lnv_r2d_glyph_mesh_bad_count_(const LnvRender2D *r)
+{
+    const LnvR2dGlyphCache_ *gc;
+    uint32_t i, n = 0u;
+    if (r == NULL || r->glyph_cache == NULL) return 0u;
+    gc = (const LnvR2dGlyphCache_ *)r->glyph_cache;
+    for (i = 0u; i < LNV_R2D_GLYPH_MESH_CAP; ++i) {
+        if (gc->meshes[i].occupied && gc->meshes[i].bad) n++;
+    }
+    return n;
 }
 
 static LnvResult r2d_glyph_cache_grow(LnvRender2D *r, LnvR2dGlyphCache_ *gc)
@@ -432,10 +446,59 @@ static LnvResult r2d_glyph_draw_outline_direct(LnvCanvas *c, LnvTextEngine *engi
     return LNV_OK;
 }
 
+static void r2d_glyph_mesh_cache_store_bad(LnvRender2D *r, LnvR2dGlyphCache_ *gc, const LnvR2dGlyphMeshKey_ *mk,
+                                           uint64_t h)
+{
+    uint32_t i, slot = LNV_R2D_GLYPH_MESH_CAP;
+    uint64_t oldest_tick = UINT64_MAX;
+    LnvR2dGlyphMeshEntry_ *me;
+
+    for (i = 0u; i < LNV_R2D_GLYPH_MESH_CAP; ++i) {
+        me = &gc->meshes[i];
+        if (me->occupied && me->hash == h && r2d_glyph_mesh_eq(&me->key, mk)) {
+            slot = i;
+            break;
+        }
+        if (!me->occupied) {
+            if (slot == LNV_R2D_GLYPH_MESH_CAP || gc->meshes[slot].occupied) {
+                slot = i;
+            }
+        } else if (slot == LNV_R2D_GLYPH_MESH_CAP || (gc->meshes[slot].occupied && me->lru_tick < oldest_tick)) {
+            oldest_tick = me->lru_tick;
+            slot = i;
+        }
+    }
+    if (slot == LNV_R2D_GLYPH_MESH_CAP) return;
+    me = &gc->meshes[slot];
+    r2d_glyph_mesh_free_slot(r, gc, me);
+    me->key = *mk;
+    me->hash = h;
+    me->lru_tick = ++gc->mesh_lru_tick;
+    me->occupied = true;
+    me->blank = true;
+    me->bad = true;
+}
+
+static bool r2d_glyph_mesh_cache_is_bad(LnvR2dGlyphCache_ *gc, const LnvR2dGlyphMeshKey_ *mk, uint64_t h)
+{
+    uint32_t i;
+    for (i = 0u; i < LNV_R2D_GLYPH_MESH_CAP; ++i) {
+        LnvR2dGlyphMeshEntry_ *me = &gc->meshes[i];
+        if (me->occupied && me->hash == h && r2d_glyph_mesh_eq(&me->key, mk)) {
+            if (me->bad) {
+                me->lru_tick = ++gc->mesh_lru_tick;
+                return true;
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
 static LnvResult r2d_glyph_draw_outline_cached(LnvCanvas *c, LnvR2dGlyphCache_ *gc, LnvTextEngine *engine,
                                                const LnvGlyphRun *run, uint32_t glyph_id,
                                                uint32_t face_id, float eff_scale,
-                                               float pen_px_x, float pen_px_y)
+                                               float pen_px_x, float pen_px_y, bool *out_skipped)
 {
     LnvR2dGlyphMeshKey_ mk;
     uint64_t h;
@@ -447,6 +510,7 @@ static LnvResult r2d_glyph_draw_outline_cached(LnvCanvas *c, LnvR2dGlyphCache_ *
     LnvR2dTessMesh_ mesh;
     LnvResult res;
 
+    *out_skipped = false;
     mk.face_id = face_id;
     mk.glyph_id = glyph_id;
     mk.size_px_q4 = (uint32_t)floorf(run->size * eff_scale * 4.0f + 0.5f);
@@ -458,6 +522,10 @@ static LnvResult r2d_glyph_draw_outline_cached(LnvCanvas *c, LnvR2dGlyphCache_ *
         me = &gc->meshes[i];
         if (me->occupied && me->hash == h && r2d_glyph_mesh_eq(&me->key, &mk)) {
             me->lru_tick = ++gc->mesh_lru_tick;
+            if (me->bad) {
+                *out_skipped = true;
+                return LNV_OK;
+            }
             if (!me->blank && me->tri_count > 0u) {
                 mesh.verts = me->verts;
                 mesh.tri_count = me->tri_count;
@@ -480,6 +548,21 @@ static LnvResult r2d_glyph_draw_outline_cached(LnvCanvas *c, LnvR2dGlyphCache_ *
     }
 
     res = lnv_text_glyph_outline(engine, run->face, glyph_id, run->size, run->synthesis, &path);
+    if (res == LNV_ERR_INVALID_DATA) {
+        /* Bad outline soft failure (PR #71 follow-up): warn once per face and cache a blank mesh entry
+         * so subsequent frames skip without re-querying FreeType. */
+        r2d_glyph_warn_bad_face_once(c->r2d, gc, face_id, run->face, glyph_id, res);
+        me = &gc->meshes[slot];
+        r2d_glyph_mesh_free_slot(c->r2d, gc, me);
+        me->key = mk;
+        me->hash = h;
+        me->lru_tick = ++gc->mesh_lru_tick;
+        me->occupied = true;
+        me->blank = true;
+        me->bad = true;
+        *out_skipped = true;
+        return LNV_OK;
+    }
     if (res != LNV_OK) return res;
 
     if (path.verb_count == 0u || path.point_count == 0u) {
@@ -638,21 +721,36 @@ static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const Lnv
         /* Large grayscale glyphs (> 96 physical px): extract outline and fill as vector path (RFC-0008 §8).
          * Color faces never use the outline path (always bitmap, scaled when > 512 px). */
         if (!face_has_color && size_px > LNV_R2D_GLYPH_LARGE_PX) {
+            bool skipped_bad = false;
             if (uniform_pos) {
                 float pen_px_x = mp.m[6] + pen_dip.x * mp.m[0];
                 float pen_px_y = floorf(mp.m[7] + pen_dip.y * mp.m[4] + 0.5f);
-                res = r2d_glyph_draw_outline_cached(c, gc, engine, run, gid, face_id, eff_scale, pen_px_x, pen_px_y);
+                res = r2d_glyph_draw_outline_cached(c, gc, engine, run, gid, face_id, eff_scale, pen_px_x, pen_px_y,
+                                                    &skipped_bad);
             } else {
-                res = r2d_glyph_draw_outline_direct(c, engine, run, gid, pen_dip, &mp);
+                LnvR2dGlyphMeshKey_ mk;
+                uint64_t mh;
+                mk.face_id = face_id;
+                mk.glyph_id = gid;
+                mk.size_px_q4 = (uint32_t)floorf(run->size * eff_scale * 4.0f + 0.5f);
+                mk.synthesis = run->synthesis;
+                mh = r2d_glyph_mesh_hash(&mk);
+                if (r2d_glyph_mesh_cache_is_bad(gc, &mk, mh)) {
+                    skipped_bad = true;
+                    res = LNV_OK;
+                } else {
+                    res = r2d_glyph_draw_outline_direct(c, engine, run, gid, pen_dip, &mp);
+                    if (res == LNV_ERR_INVALID_DATA) {
+                        r2d_glyph_warn_bad_face_once(r, gc, face_id, run->face, gid, res);
+                        r2d_glyph_mesh_cache_store_bad(r, gc, &mk, mh);
+                        skipped_bad = true;
+                        res = LNV_OK;
+                    }
+                }
             }
             if (res == LNV_OK) {
-                r->pass_glyph_paths++;
+                if (!skipped_bad) r->pass_glyph_paths++;
                 if (c->error != LNV_OK) return;
-                continue;
-            }
-            if (res == LNV_ERR_INVALID_DATA) {
-                /* Bad glyph soft failure (RFC-0008 §8): skip without failing canvas; warn once per face. */
-                r2d_glyph_warn_bad_face_once(r, gc, face_id, run->face, gid, res);
                 continue;
             }
             if (res != LNV_ERR_NOT_FOUND) {

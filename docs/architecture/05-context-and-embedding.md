@@ -225,6 +225,7 @@ lunivect-<version>-amalgamated/
   - 源文件顺序取自各模块 `CMakeLists.txt` 的 `LNV_<MODULE>_SOURCES`；内部头文件只内联一次，带 `#line` 指回源码；不含日期和绝对路径，两次生成逐字节相同。
   - 后端是独立文件 `backends/lunivect_gpu_<name>.c`；第三方依赖按 `third_party/MANIFEST.json` 的 `modules` 原样复制，声明只列这些依赖；`AMALGAMATION.txt` 写源码提交和构建说明（Vulkan 需要的宏与包含目录）。
   - Linux/Android 需要的 `_GNU_SOURCE` 由生成的 `.c` 文件自己定义（源码树里由 CMake 定义）。
+  - 含 Text 模块（彩色字形）的合并发行版：`color_glyph.c` 已内嵌 `#pragma STDC FP_CONTRACT OFF`（Clang）与 `#pragma fp_contract(off)`（MSVC）；**GCC 用户**需在编译 `lunivect.c` 时显式加 `-ffp-contract=off`，以保持与源码树一致的跨平台浮点确定性（ADR-0005 决策 15）。
   - 测试（`tests/amalgamation/`）：构建时生成 `render2d`，只用生成的文件建库，Core 单元测试与 GPU 测试（含 D3D11、Vulkan 渲染）链接它运行（`amal.*`）；同样的文件再以 C++17 编译；`amal.reproducible` 两次生成比对。MSVC、clang 用各自的预设在 CI 上跑；gcc 由 Linux 任务覆盖。
 
 ### 5.2 符号可见性、LTO 与裁剪

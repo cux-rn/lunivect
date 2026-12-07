@@ -785,7 +785,9 @@ LNV_API int64_t lnv_anim_driver_next_deadline_ns(const LnvAnimDriver *driver, Ln
 
 Return the earliest future `time_ns` on `clock` when a DELAYED animation will become RUNNING
 (or INT64_MAX if none; if a RUNNING animation exists on `clock`, returns that clock's last_time_ns).
-@return Deadline timestamp in ns, or INT64_MAX.
+Calling on the wrong thread logs an error (asserts in Debug) and returns 0 so callers wake
+immediately rather than stalling on INT64_MAX.
+@return Deadline timestamp in ns, INT64_MAX if idle, or 0 on wrong thread.
 @ownership Borrows `driver`.
 @thread owner-thread
 

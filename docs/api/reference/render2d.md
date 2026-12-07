@@ -37,7 +37,9 @@ typedef struct LnvCanvas LnvCanvas;       /* recording interface between begin a
 typedef struct LnvRender2DDesc {
     uint32_t size;                 /* = sizeof(LnvRender2DDesc) */
     uint32_t atlas_page_size;      /* 0 = 1024; power of two in 256..4096 */
-    uint32_t atlas_layers;         /* layers per atlas texture array; 0 = 4 for A8, 2 for RGBA8 */
+    uint32_t atlas_layers;         /* layers per atlas texture array; 0 = 4 for A8, 2 for RGBA8.
+                                    * When Lunivect::Text is enabled, user images may occupy at most
+                                    * (total_pages - 1) layers per format so >= 1 layer stays reserved for glyphs. */
     uint32_t atlas_max_arrays;     /* texture arrays per atlas format (A8, RGBA8); 0 = 2; 1..2 */
     uint32_t gradient_cache_size;  /* distinct gradients per frame; 0 = 256 */
     uint32_t flags;                /* none yet; must be 0 */

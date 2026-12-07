@@ -3042,6 +3042,20 @@ static void test_color_colrv1_and_reference(void)
     lnv_tracking_allocator_stats(&tracker, &st_after);
     LNV_CHECK_EQ_INT(st_after.total_count, st_before.total_count);
 
+    /* 10. Oversized color scratch trim (PR #70 follow-up): a 512 px composite glyph needs > 12 MiB of
+     *     compositor scratch (> 4 MiB threshold); after the call returns, engine->color_scratch must be
+     *     released while out_bitmap->pixels (in raster_buf) stays valid and live_bytes stays < 4 MiB. */
+    rd.size_px = 512.0f;
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, TCF_V1_GID_COMP_BASE + 3u, &rd, &bm) == LNV_OK);
+    LNV_CHECK_EQ_INT(bm.format, LNV_GLYPH_BITMAP_RGBA8_PREMUL);
+    LNV_CHECK_EQ_INT(bm.width, 512u);
+    LNV_CHECK_EQ_INT(bm.height, 512u);
+    LNV_CHECK(bm.pixels != NULL && bm.pixels[(256u * 512u + 256u) * 4u + 3u] > 200u);
+    LNV_CHECK(eng->color_scratch == NULL);
+    LNV_CHECK_EQ_INT(eng->color_scratch_cap, (size_t)0);
+    lnv_tracking_allocator_stats(&tracker, &st_after);
+    LNV_CHECK(st_after.live_bytes < (4u << 20));
+
     lnv_font_collection_release(col);
     lnv_text_engine_destroy(eng);
     lnv_context_destroy(ctx);

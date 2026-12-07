@@ -4,6 +4,24 @@
 
 ---
 
+## 2026-12-07 · Neon · 审查跟进合集：PR #67 / #68 / #70 / #71 的 5 项非阻塞修改（分支 `neon/T2-TEXT-02-followups`，基于 `neon/T2-TEXT-02-render2d`）
+
+状态：`in progress`（收口 PR #67/#68/#70/#71 审查评论中标明"放到下一个 PR"的全部 5 项。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含 `lnv_all_cpp_unity`）、硬件 RTX 4070 D3D11 调试层 + Vulkan 验证层（`lnv_render2d_tests` 36/36）、`lnv_anim_tests`（8/8）、`lnv_text_tests`（21/21）、`amalgamate --check` 与 `check_repo.py` 均通过；Linux、macOS、Android 待本 PR CI 验证）。
+
+### 做了什么
+- **#68 跟进（`tests/animation/test_animation.c`、`include/lunivect/animation.h`、`docs/api/reference/animation.md`）**：
+  - OOM 测试第 7 项改用独立 `initial_capacity = 1` 夹具并创建 70 个动画（严格超过 `anim_ensure_u64_buf` 64 槽初始容量），再注入 OOM 步进并在回调内销毁全部 70 个动画；已在 PR #68 前的 `c75d317` 上实测确认旧代码在该测试下以 `LNV_ERR_OUT_OF_MEMORY`（`-2`）失败；
+  - 在 `lnv_anim_driver_next_deadline_ns` 头注释与 API 参考中写明错误线程调用返回 `0`（避免调用方在 `INT64_MAX` 上无限休眠）。
+- **#67 跟进（`include/lunivect/render2d.h`、`docs/api/reference/render2d.md`）**：
+  - 在 `LnvRender2DDesc::atlas_layers` 注释与 API 参考中写明开启 `Lunivect::Text` 时用户图片最多占 `total_pages - 1` 层（每格式至少保留 1 层给字形页）。
+- **#70 跟进（`src/text/color_glyph.c`、`tests/text/test_text.c`、`docs/architecture/05-context-and-embedding.md`、`tools/amalgamate/amalgamate.py`）**：
+  - 每次 `COLOR` 光栅化返回前检查 `engine->color_scratch_cap > 4 MiB` 时立即释放（不影响位于 `engine->raster_buf` 的返回像素），`test_text.c` 补测 512 px 合成字形调用后 `color_scratch` 归零且活跃内存 `< 4 MiB`；
+  - `color_glyph.c` 增加文件级 `#pragma STDC FP_CONTRACT OFF`（Clang）与 `#pragma fp_contract(off)`（MSVC）并在文件尾恢复默认，同时在合并发行版文档与 `AMALGAMATION.txt` 模板中注明 GCC 用户需显式加 `-ffp-contract=off`。
+- **#71 跟进（`src/render2d/glyph.c`、`src/render2d/render2d_internal.h`、`tests/render2d/test_render2d.c`）**：
+  - 大字号（`> 96 px`）轮廓路径遇到 `LNV_ERR_INVALID_DATA` 时在 `gc->meshes[]` 中缓存空白坏条目（平移正缩放与旋转路径均命中），后续帧直接跳过不再重取轮廓；`render2d.*.glyphs` 第 7c 节覆盖跨帧缓存与邻居正常绘制。
+
+---
+
 ## 2026-12-07 · Neon · T2-TEXT-02 PR 2：Render2D 彩色字形绘制、RGBA8 字形页配额与双向回收、`USES_FOREGROUND` 两步缓存键、坏字形容错与 4 DPI 彩色文字 Golden（分支 `neon/T2-TEXT-02-render2d`，基于 `neon/T2-TEXT-02-text`）
 
 状态：`in progress`（按 PR #69 修订后的 RFC-0008 §8 完成 `T2-TEXT-02` 的 Render2D 部分，同时顺手解决 PR #67 审查跟进第 1 项空白条目清理。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（均含 `lnv_all_cpp_unity`）、硬件 RTX 4070 D3D11 调试层 + Vulkan 验证层（`lnv_render2d_tests` 36/36）、`-DLNV_ENABLE_IMAGE=OFF -DLNV_BUILD_SHARED=ON`、`-DLNV_ENABLE_TEXT=OFF` 与 `check_repo.py` 均通过；`r2d_color_text_{100,125,150,200}` D3D11 WARP 与 Vulkan lavapipe 逐像素比对全 4 档最大差 `2/255`、超 `2/255` 像素数为 `0`；Linux、macOS Metal 与 Android 未测试，待本 PR CI 验证）。
