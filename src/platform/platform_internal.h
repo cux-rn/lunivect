@@ -37,9 +37,13 @@ typedef struct LnvPlatformBackendIface {
     uint32_t (*display_count)(LnvPlatform *p);
     LnvResult (*display_info)(LnvPlatform *p, uint32_t index, LnvDisplayInfo *out);
     LnvSystemTheme (*system_theme)(LnvPlatform *p);
-    /* Optional additions (RFC-0011 §15.2–15.3): NULL returns LNV_ERR_UNSUPPORTED. */
+    /* Optional additions (RFC-0011 §15.2–15.3): NULL returns LNV_ERR_UNSUPPORTED (or false). */
     LnvResult (*window_set_hit_test)(LnvPlatform *p, LnvPlatformWindow *w, LnvPlatformHitTestFn fn, void *user);
     LnvResult (*open_url)(LnvPlatform *p, const char *url);
+    LnvResult (*window_minimize)(LnvPlatform *p, LnvPlatformWindow *w);
+    LnvResult (*window_maximize)(LnvPlatform *p, LnvPlatformWindow *w);
+    LnvResult (*window_restore)(LnvPlatform *p, LnvPlatformWindow *w);
+    bool (*window_is_maximized)(const LnvPlatform *p, const LnvPlatformWindow *w);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {

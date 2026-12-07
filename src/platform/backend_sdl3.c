@@ -657,10 +657,32 @@ static LRESULT CALLBACK lnv_sdl_win32_subclass_proc_(HWND hwnd, UINT msg, WPARAM
                 lnv_sdl_win32_emit_nc_pointer_(w, hwnd, msg, lParam);
                 return 0;
             }
+            if (sw->nc_tracking) {
+                /* Pointer moved from a caption button onto another non-client area (e.g. HTCAPTION):
+                 * forward a move so UI clears the button hover state. */
+                lnv_sdl_win32_emit_nc_pointer_(w, hwnd, msg, lParam);
+            }
             break;
 
         case WM_NCMOUSELEAVE:
             sw->nc_tracking = false;
+            {
+                POINT pt;
+                RECT crc;
+                bool in_client = false;
+                if (GetCursorPos(&pt) && GetClientRect(hwnd, &crc)) {
+                    ScreenToClient(hwnd, &pt);
+                    in_client = PtInRect(&crc, pt) != 0;
+                }
+                if (!in_client) {
+                    LnvEvent ev;
+                    memset(&ev, 0, sizeof(ev));
+                    ev.type = LNV_EVENT_WINDOW_POINTER_LEAVE;
+                    ev.window_id = w->id;
+                    ev.timestamp_ns = lnv_time_now_ns();
+                    (void)lnv_platform_queue_event_(w->platform, &ev, NULL, 0);
+                }
+            }
             return 0;
 
         case WM_NCLBUTTONDOWN:
@@ -1100,6 +1122,27 @@ static LnvResult lnv_sdl_open_url(LnvPlatform *p, const char *url)
     return SDL_OpenURL(url) ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_OpenURL");
 }
 
+static LnvResult lnv_sdl_window_minimize(LnvPlatform *p, LnvPlatformWindow *w)
+{
+    return SDL_MinimizeWindow(lnv_sdl_win_(w)->win) ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_MinimizeWindow");
+}
+
+static LnvResult lnv_sdl_window_maximize(LnvPlatform *p, LnvPlatformWindow *w)
+{
+    return SDL_MaximizeWindow(lnv_sdl_win_(w)->win) ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_MaximizeWindow");
+}
+
+static LnvResult lnv_sdl_window_restore(LnvPlatform *p, LnvPlatformWindow *w)
+{
+    return SDL_RestoreWindow(lnv_sdl_win_(w)->win) ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_RestoreWindow");
+}
+
+static bool lnv_sdl_window_is_maximized(const LnvPlatform *p, const LnvPlatformWindow *w)
+{
+    LNV_UNUSED(p);
+    return (SDL_GetWindowFlags(lnv_sdl_win_(w)->win) & SDL_WINDOW_MAXIMIZED) != 0u;
+}
+
 static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     "sdl3",
     lnv_sdl_destroy,
@@ -1122,6 +1165,10 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_system_theme,
     lnv_sdl_set_hit_test,
     lnv_sdl_open_url,
+    lnv_sdl_window_minimize,
+    lnv_sdl_window_maximize,
+    lnv_sdl_window_restore,
+    lnv_sdl_window_is_maximized,
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

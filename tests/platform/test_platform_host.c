@@ -425,18 +425,44 @@ static void test_host_open_url_and_hit_test(void)
 {
     HostFx f;
     LnvPlatformWindow *w;
+    LnvPlatformWindow *cw = NULL;
+    LnvPlatformWindowDesc cwd;
     char max_ok[8193];
     char over_max[8194];
     LNV_REQUIRE(hfx_init(&f, true));
     w = host_window(&f, 100, 80, 1.0f);
     LNV_REQUIRE(w != NULL);
 
-    /* Custom chrome hit-test is unsupported on the host backend. */
+    /* Without CUSTOM_CHROME, set_hit_test returns PRECONDITION; with CUSTOM_CHROME on host, UNSUPPORTED. */
     LNV_CHECK_EQ_INT(lnv_platform_window_set_hit_test(NULL, dummy_hit_test, NULL), LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK_EQ_INT(lnv_platform_window_set_hit_test(w, dummy_hit_test, NULL), LNV_ERR_UNSUPPORTED);
-    LNV_CHECK_EQ_INT(lnv_platform_window_set_hit_test(w, NULL, NULL), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_hit_test(w, dummy_hit_test, NULL), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_hit_test(w, NULL, NULL), LNV_ERR_PRECONDITION);
 
-    /* URL validation (RFC-0011 §15.3): bad args / schemes / UTF-8 / control chars / > 8 KiB -> INVALID_ARGUMENT. */
+    memset(&cwd, 0, sizeof(cwd));
+    cwd.size = (uint32_t)sizeof(cwd);
+    cwd.title = "host custom chrome";
+    cwd.width = 120;
+    cwd.height = 90;
+    cwd.flags = LNV_PLATFORM_WINDOW_CUSTOM_CHROME;
+    cwd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    cwd.host_surface.window = (void *)(uintptr_t)0x5678u;
+    cwd.host_scale = 1.0f;
+    LNV_REQUIRE(lnv_platform_window_create(f.p, &cwd, &cw) == LNV_OK && cw != NULL);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_hit_test(cw, dummy_hit_test, NULL), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_hit_test(cw, NULL, NULL), LNV_ERR_UNSUPPORTED);
+    lnv_platform_window_destroy(cw);
+
+    /* Window state ops (RFC-0011 §15.2): host backend returns UNSUPPORTED; is_maximized returns false. */
+    LNV_CHECK_EQ_INT(lnv_platform_window_minimize(NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_maximize(NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_restore(NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(!lnv_platform_window_is_maximized(NULL));
+    LNV_CHECK_EQ_INT(lnv_platform_window_minimize(w), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_maximize(w), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_restore(w), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(!lnv_platform_window_is_maximized(w));
+
+    /* URL validation (RFC-0011 §15.3): bad args / schemes (incl. file:) / UTF-8 / control chars / > 8 KiB -> INVALID_ARGUMENT. */
     LNV_CHECK_EQ_INT(lnv_platform_open_url(NULL, "https://example.com"), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, NULL), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, ""), LNV_ERR_INVALID_ARGUMENT);
@@ -450,6 +476,9 @@ static void test_host_open_url_and_hit_test(void)
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "https://"), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "mailto:"), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "file:"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "file:///tmp/test.txt"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "file://server/share/x"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "FILE:///C:/Windows/notepad.exe"), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "relative/path.html"), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "https://example.com/\r\nfoo"), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "https://example.com/\tfoo"), LNV_ERR_INVALID_ARGUMENT);
@@ -464,12 +493,11 @@ static void test_host_open_url_and_hit_test(void)
     over_max[8193] = '\0';
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, over_max), LNV_ERR_INVALID_ARGUMENT);
 
-    /* Valid URLs pass validation and hit the host backend (UNSUPPORTED). */
+    /* Valid URLs (http, https, mailto) pass validation and hit the host backend (UNSUPPORTED). */
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, max_ok), LNV_ERR_UNSUPPORTED);
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "http://example.com"), LNV_ERR_UNSUPPORTED);
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "HTTPS://example.com/\xE4\xB8\xAD\xE6\x96\x87"), LNV_ERR_UNSUPPORTED);
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "mailto:user@example.com"), LNV_ERR_UNSUPPORTED);
-    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "file:///tmp/test.txt"), LNV_ERR_UNSUPPORTED);
 
     lnv_platform_window_destroy(w);
     hfx_destroy(&f);

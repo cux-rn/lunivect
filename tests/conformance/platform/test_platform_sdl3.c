@@ -733,12 +733,76 @@ static void test_open_url_validation(void)
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "javascript:alert(1)"), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "data:text/plain,hi"), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "ftp://example.com"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "file:///tmp/test.txt"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "file://server/share/x"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "FILE:///C:/Windows/notepad.exe"), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "https://example.com/\xFF"), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "https://example.com/\n"), LNV_ERR_INVALID_ARGUMENT);
     memcpy(over_max, "https://a/", 10);
     memset(over_max + 10, 'x', 8193 - 10);
     over_max[8193] = '\0';
     LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, over_max), LNV_ERR_INVALID_ARGUMENT);
+    sfx_destroy(&f);
+}
+
+/*
+ * T2-PLAT-03 / RFC-0011 §15.2: minimize, maximize, restore, and is_maximized.
+ * Note: SDL3 defers maximize/minimize into pending_flags on HIDDEN windows, so we use a shown
+ * resizable window (as in window_size_and_scale) and hide it before destroying. On bare Xvfb
+ * without a window manager, X11 _NET_WM_STATE is not answered; real WM / Windows / macOS assert
+ * the full state and event round-trip.
+ */
+static void test_window_state_ops(void)
+{
+    SdlFx f;
+    LnvPlatformWindow *w;
+    LnvEvent ev;
+    uint32_t id;
+    SFX_INIT(&f);
+    w = mk_window(&f, 320, 200, LNV_PLATFORM_WINDOW_RESIZABLE);
+    LNV_REQUIRE(w != NULL);
+    id = lnv_platform_window_id(w);
+    drain(&f);
+    LNV_CHECK(!lnv_platform_window_is_maximized(w));
+    LNV_CHECK_OK(lnv_platform_window_maximize(w));
+#if defined(_WIN32) || defined(__APPLE__)
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_WINDOW_MAXIMIZED, 2000, &ev));
+    LNV_CHECK_EQ_U64(ev.window_id, id);
+    LNV_CHECK(lnv_platform_window_is_maximized(w));
+
+    LNV_CHECK_OK(lnv_platform_window_restore(w));
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_WINDOW_RESTORED, 2000, &ev));
+    LNV_CHECK_EQ_U64(ev.window_id, id);
+    LNV_CHECK(!lnv_platform_window_is_maximized(w));
+
+    LNV_CHECK_OK(lnv_platform_window_minimize(w));
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_WINDOW_MINIMIZED, 2000, &ev));
+    LNV_CHECK_EQ_U64(ev.window_id, id);
+
+    LNV_CHECK_OK(lnv_platform_window_restore(w));
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_WINDOW_RESTORED, 2000, &ev));
+    LNV_CHECK_EQ_U64(ev.window_id, id);
+    LNV_CHECK(!lnv_platform_window_is_maximized(w));
+#else
+    if (wait_for(&f, LNV_EVENT_WINDOW_MAXIMIZED, 500, &ev)) {
+        LNV_CHECK_EQ_U64(ev.window_id, id);
+        LNV_CHECK(lnv_platform_window_is_maximized(w));
+        LNV_CHECK_OK(lnv_platform_window_restore(w));
+        LNV_REQUIRE(wait_for(&f, LNV_EVENT_WINDOW_RESTORED, 2000, &ev));
+        LNV_CHECK_EQ_U64(ev.window_id, id);
+        LNV_CHECK(!lnv_platform_window_is_maximized(w));
+        LNV_CHECK_OK(lnv_platform_window_minimize(w));
+        LNV_CHECK_OK(lnv_platform_window_restore(w));
+    } else {
+        printf("  SKIP maximize/restore state assertion: no window manager answered _NET_WM_STATE\n");
+        LNV_CHECK_OK(lnv_platform_window_restore(w));
+        LNV_CHECK_OK(lnv_platform_window_minimize(w));
+        LNV_CHECK_OK(lnv_platform_window_restore(w));
+        LNV_CHECK(!lnv_platform_window_is_maximized(w));
+    }
+#endif
+    (void)lnv_platform_window_hide(w);
+    lnv_platform_window_destroy(w);
     sfx_destroy(&f);
 }
 
@@ -753,9 +817,15 @@ static void test_custom_chrome(void)
 {
     SdlFx f;
     LnvPlatformWindow *w;
+    LnvPlatformWindow *plain_w;
     ChromeHitFx cx;
     LnvResult r;
     SFX_INIT(&f);
+    plain_w = mk_window(&f, 200, 150, LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_HIDDEN);
+    LNV_REQUIRE(plain_w != NULL);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_hit_test(plain_w, chrome_hit_cb, NULL), LNV_ERR_PRECONDITION);
+    lnv_platform_window_destroy(plain_w);
+
     w = mk_window(&f, 400, 300,
                   LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_CUSTOM_CHROME | LNV_PLATFORM_WINDOW_HIDDEN);
     LNV_REQUIRE(w != NULL);
@@ -839,6 +909,27 @@ static void test_custom_chrome(void)
         LNV_REQUIRE(wait_for(&f, LNV_EVENT_POINTER_UP, 1000, &ev));
         LNV_CHECK(ev.window_id == cx.expected_window_id && ev.u.pointer.button == LNV_BUTTON_LEFT);
 
+        /*
+         * WM_NCMOUSELEAVE when cursor is outside the client rect must emit WINDOW_POINTER_LEAVE
+         * so caption button hover state does not get stuck. Move the hidden window away from the
+         * live cursor rather than warping the user's cursor.
+         */
+        {
+            POINT cur = {0, 0};
+            if (GetCursorPos(&cur)) {
+                int nx = cur.x > 600 ? cur.x - 500 : cur.x + 200;
+                int ny = cur.y > 500 ? cur.y - 400 : cur.y + 200;
+                (void)SetWindowPos(hwnd, NULL, nx, ny, 0, 0,
+                                   SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            drain(&f);
+            pt.x = (int)(370.0f * sc); pt.y = (int)(20.0f * sc); ClientToScreen(hwnd, &pt);
+            LNV_CHECK_EQ_INT((int)SendMessageW(hwnd, WM_NCMOUSEMOVE, HTCLOSE, MAKELPARAM(pt.x, pt.y)), 0);
+            LNV_CHECK_EQ_INT((int)SendMessageW(hwnd, WM_NCMOUSELEAVE, 0, 0), 0);
+            LNV_CHECK(wait_for(&f, LNV_EVENT_WINDOW_POINTER_LEAVE, 1000, &ev));
+            LNV_CHECK_EQ_U64(ev.window_id, cx.expected_window_id);
+        }
+
         /* Clearing the callback falls back to HTCLIENT for caption/buttons while keeping resize edges. */
         LNV_CHECK_OK(lnv_platform_window_set_hit_test(w, NULL, NULL));
         pt.x = (int)(330.0f * sc); pt.y = (int)(20.0f * sc); ClientToScreen(hwnd, &pt);
@@ -896,6 +987,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.wait_and_wake", test_wait_and_wake},
     {"conformance.platform.file_dialog_args", test_file_dialog_args},
     {"conformance.platform.open_url_validation", test_open_url_validation},
+    {"conformance.platform.window_state_ops", test_window_state_ops},
     {"conformance.platform.custom_chrome", test_custom_chrome},
     {"conformance.platform.live_resize", test_live_resize},
 #if defined(LNV_TEST_PLATFORM_GPU)

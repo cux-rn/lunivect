@@ -183,6 +183,38 @@ LNV_API LnvResult lnv_platform_window_set_title(LnvPlatformWindow *window, const
 LNV_API LnvResult lnv_platform_window_set_size(LnvPlatformWindow *window, int32_t width, int32_t height);
 LNV_API LnvResult lnv_platform_window_show(LnvPlatformWindow *window);
 LNV_API LnvResult lnv_platform_window_hide(LnvPlatformWindow *window);
+/**
+ * Minimize `window` (state change arrives as LNV_EVENT_WINDOW_MINIMIZED; RFC-0011 §15.2).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_IO.
+ * @ownership Borrows `window`.
+ * @thread platform thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_minimize(LnvPlatformWindow *window);
+/**
+ * Maximize `window` (state change arrives as LNV_EVENT_WINDOW_MAXIMIZED; RFC-0011 §15.2).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_IO.
+ * @ownership Borrows `window`.
+ * @thread platform thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_maximize(LnvPlatformWindow *window);
+/**
+ * Restore `window` from minimized or maximized state (arrives as LNV_EVENT_WINDOW_RESTORED; RFC-0011 §15.2).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_IO.
+ * @ownership Borrows `window`.
+ * @thread platform thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_restore(LnvPlatformWindow *window);
+/**
+ * Return whether `window` is currently maximized (false on NULL, wrong thread, or unsupported backends; RFC-0011 §15.2).
+ * @return true if `window` is maximized, false otherwise.
+ * @ownership Borrows `window`.
+ * @thread platform thread
+ * @stability experimental
+ */
+LNV_API bool lnv_platform_window_is_maximized(const LnvPlatformWindow *window);
 LNV_API LnvResult lnv_platform_window_set_fullscreen(LnvPlatformWindow *window, bool fullscreen);
 /**
  * Start or stop text input (LNV_EVENT_TEXT_INPUT / LNV_EVENT_TEXT_EDITING) and report the caret
@@ -206,8 +238,10 @@ LNV_API LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvS
 typedef LnvWindowHit (*LnvPlatformHitTestFn)(void *user, uint32_t window_id, float x_dip, float y_dip);
 /**
  * Install or clear the custom title-bar hit-test callback for `window` (RFC-0011 §15.2).
+ * `window` must have been created with LNV_PLATFORM_WINDOW_CUSTOM_CHROME; otherwise returns LNV_ERR_PRECONDITION.
  * @param fn NULL clears the callback (all non-border points report LNV_WINDOW_HIT_CLIENT).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED.
+ * @ownership Borrows `window` and `user` until cleared or `window` is destroyed.
  * @thread platform thread
  * @stability experimental
  */
@@ -272,9 +306,10 @@ typedef uint32_t LnvSystemTheme;
 LNV_API LnvSystemTheme lnv_platform_system_theme(LnvPlatform *platform);
 
 /**
- * Open a URL (`http`, `https`, `mailto`, `file`) with the system's default handler (RFC-0011 §15.3).
- * Must be valid UTF-8, at most 8192 bytes, with no ASCII control characters; other schemes are rejected.
+ * Open a URL (`http`, `https`, `mailto`) with the system's default handler (RFC-0011 §15.3).
+ * Must be valid UTF-8, at most 8192 bytes, with no ASCII control characters; other schemes (including `file:`) are rejected.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_IO.
+ * @ownership Borrows `platform` and `url`.
  * @thread platform thread
  * @stability experimental
  */

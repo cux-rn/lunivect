@@ -557,6 +557,46 @@ LnvResult lnv_platform_window_hide(LnvPlatformWindow *window)
     LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_hide", window_show, false);
 }
 
+static LnvResult lnv_platform_window_op0_(LnvPlatformWindow *window, const char *fn_name,
+                                          LnvResult (*fn)(LnvPlatform *, LnvPlatformWindow *))
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(window != NULL);
+    r = lnv_platform_enter_(window->platform, fn_name);
+    if (r != LNV_OK) return r;
+    if (fn == NULL) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
+                                  fn_name, window->platform->be->name);
+    }
+    return fn(window->platform, window);
+}
+
+LnvResult lnv_platform_window_minimize(LnvPlatformWindow *window)
+{
+    LNV_VERIFY_ARG(window != NULL);
+    return lnv_platform_window_op0_(window, "lnv_platform_window_minimize", window->platform->be->window_minimize);
+}
+
+LnvResult lnv_platform_window_maximize(LnvPlatformWindow *window)
+{
+    LNV_VERIFY_ARG(window != NULL);
+    return lnv_platform_window_op0_(window, "lnv_platform_window_maximize", window->platform->be->window_maximize);
+}
+
+LnvResult lnv_platform_window_restore(LnvPlatformWindow *window)
+{
+    LNV_VERIFY_ARG(window != NULL);
+    return lnv_platform_window_op0_(window, "lnv_platform_window_restore", window->platform->be->window_restore);
+}
+
+bool lnv_platform_window_is_maximized(const LnvPlatformWindow *window)
+{
+    LNV_VERIFY_ARG_RET(window != NULL, false);
+    if (lnv_platform_enter_(window->platform, "lnv_platform_window_is_maximized") != LNV_OK) return false;
+    if (window->platform->be->window_is_maximized == NULL) return false;
+    return window->platform->be->window_is_maximized(window->platform, window);
+}
+
 LnvResult lnv_platform_window_set_fullscreen(LnvPlatformWindow *window, bool fullscreen)
 {
     LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_fullscreen", window_set_fullscreen, fullscreen);
@@ -579,6 +619,14 @@ LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCur
 
 LnvResult lnv_platform_window_set_hit_test(LnvPlatformWindow *window, LnvPlatformHitTestFn fn, void *user)
 {
+    LNV_VERIFY_ARG(window != NULL);
+    if ((window->flags & LNV_PLATFORM_WINDOW_CUSTOM_CHROME) == 0u) {
+        LnvResult r = lnv_platform_enter_(window->platform, "lnv_platform_window_set_hit_test");
+        if (r != LNV_OK) return r;
+        return lnv_platform_fail_(window->platform, LNV_ERR_PRECONDITION,
+                                  "lnv_platform_window_set_hit_test: window %u was not created with LNV_PLATFORM_WINDOW_CUSTOM_CHROME",
+                                  (unsigned)window->id);
+    }
     LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_hit_test", window_set_hit_test, fn, user);
 }
 
@@ -701,7 +749,6 @@ static bool lnv_platform_url_allowed_(const char *url, size_t len)
     if (lnv_platform_ascii_prefix_eq_(url, len, "http://")) return len > 7u;
     if (lnv_platform_ascii_prefix_eq_(url, len, "https://")) return len > 8u;
     if (lnv_platform_ascii_prefix_eq_(url, len, "mailto:")) return len > 7u;
-    if (lnv_platform_ascii_prefix_eq_(url, len, "file:")) return len > 5u;
     return false;
 }
 
@@ -719,7 +766,7 @@ LnvResult lnv_platform_open_url(LnvPlatform *platform, const char *url)
     }
     if (!lnv_platform_url_allowed_(url, len)) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
-                                  "%s: url must be valid UTF-8 with an allowed scheme (http, https, mailto, file)", fn);
+                                  "%s: url must be valid UTF-8 with an allowed scheme (http, https, mailto)", fn);
     }
     if (platform->be->open_url == NULL) {
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn, platform->be->name);
