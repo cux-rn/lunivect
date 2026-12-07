@@ -1,0 +1,15 @@
+{
+  "name": "Image",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "display",
+  "summary": "Displays a borrowed Render2D image with configurable fit mode and optional tint.",
+  "base": "Control",
+  "content": "none",
+  "semantics": { "role": "image" },
+  "properties": [
+    { "name": "source", "type": "ImageRef", "default": null, "affects": ["measure", "render"], "bindable": true, "doc": "Borrowed Render2D image handle." },
+    { "name": "fit", "type": "Enum", "default": "contain", "values": ["contain", "cover", "fill", "none", "scaleDown"], "affects": ["measure", "render"], "bindable": true, "doc": "How the image is scaled inside bounds." },
+    { "name": "tint", "type": "Color", "default": "#FFFFFFFF", "affects": ["render"], "bindable": true, "animatable": true, "doc": "Multiplicative tint color." }
+  ]
+}

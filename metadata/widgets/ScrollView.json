@@ -1,0 +1,18 @@
+{
+  "name": "ScrollView",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "layout",
+  "summary": "Scrollable viewport container clipping a single content child with configurable horizontal and vertical scrollbars.",
+  "base": "Control",
+  "content": "single",
+  "semantics": { "role": "scroll_view" },
+  "properties": [
+    { "name": "scrollX", "type": "Enum", "default": "none", "values": ["none", "auto", "always"], "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Horizontal scrolling policy." },
+    { "name": "scrollY", "type": "Enum", "default": "auto", "values": ["none", "auto", "always"], "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Vertical scrolling policy." },
+    { "name": "scrollOffset", "type": "Point", "default": [0.0, 0.0], "affects": ["arrange", "render"], "bindable": true, "animatable": true, "doc": "Current scroll offset in DIP." }
+  ],
+  "events": [
+    { "name": "onScroll", "args": null, "routing": "direct", "doc": "Raised when scrollOffset changes." }
+  ]
+}

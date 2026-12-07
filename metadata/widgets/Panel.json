@@ -1,0 +1,11 @@
+{
+  "name": "Panel",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "container",
+  "summary": "Styled single-child surface container with background, border, corner radius, and padding.",
+  "base": "Control",
+  "content": "single",
+  "semantics": { "role": "group" },
+  "properties": []
+}

@@ -1,0 +1,19 @@
+{
+  "name": "Text",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "display",
+  "summary": "Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering.",
+  "base": "Control",
+  "content": "none",
+  "semantics": { "role": "text", "nameFrom": "text" },
+  "properties": [
+    { "name": "text", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "UTF-8 text content." },
+    { "name": "textAlign", "type": "Enum", "default": "start", "values": ["start", "center", "end", "justify"], "affects": ["measure", "render"], "bindable": true, "doc": "Horizontal text alignment." },
+    { "name": "textWrap", "type": "Enum", "default": "word", "values": ["none", "word", "character"], "affects": ["measure", "render"], "bindable": true, "doc": "Line wrapping policy." },
+    { "name": "textOverflow", "type": "Enum", "default": "clip", "values": ["clip", "ellipsis"], "affects": ["measure", "render"], "bindable": true, "doc": "Overflow handling when text exceeds bounds or maxLines." },
+    { "name": "maxLines", "type": "Int32", "default": 0, "min": 0, "affects": ["measure", "render"], "bindable": true, "doc": "Maximum number of lines (0 = unlimited)." },
+    { "name": "lineHeight", "type": "Float", "default": 0.0, "min": 0.0, "affects": ["measure", "render"], "bindable": true, "doc": "Line height multiplier (0 = font metrics default)." },
+    { "name": "selectable", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Whether the user can select and copy text." }
+  ]
+}

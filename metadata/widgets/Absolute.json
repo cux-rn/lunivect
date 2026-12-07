@@ -1,0 +1,16 @@
+{
+  "name": "Absolute",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "layout",
+  "summary": "Coordinate layout container positioning children by attached left, top, right, and bottom offsets.",
+  "base": "Control",
+  "content": "multiple",
+  "semantics": { "role": "generic" },
+  "properties": [
+    { "name": "left", "type": "Length", "default": "auto", "affects": ["arrange"], "attached": true, "bindable": true, "animatable": true, "doc": "Attached distance from the container's left edge (auto = unset)." },
+    { "name": "top", "type": "Length", "default": "auto", "affects": ["arrange"], "attached": true, "bindable": true, "animatable": true, "doc": "Attached distance from the container's top edge (auto = unset)." },
+    { "name": "right", "type": "Length", "default": "auto", "affects": ["arrange"], "attached": true, "bindable": true, "animatable": true, "doc": "Attached distance from the container's right edge (auto = unset)." },
+    { "name": "bottom", "type": "Length", "default": "auto", "affects": ["arrange"], "attached": true, "bindable": true, "animatable": true, "doc": "Attached distance from the container's bottom edge (auto = unset)." }
+  ]
+}

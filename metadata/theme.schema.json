@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lunivect.dev/schemas/theme.schema.json",
+  "title": "Lunivect Built-in Theme Metadata",
+  "description": "Schema for metadata/themes/<name>.json (RFC-0011 §8, §13.3). SPDX-License-Identifier: MIT",
+  "type": "object",
+  "required": ["name", "builtin", "tokens", "rules"],
+  "additionalProperties": false,
+  "properties": {
+    "name": { "type": "string", "minLength": 1 },
+    "builtin": {
+      "type": "string",
+      "enum": ["light", "dark", "highContrast"]
+    },
+    "summary": { "type": "string" },
+    "tokens": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/token" }
+    },
+    "densities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "compact": { "type": "array", "items": { "$ref": "#/$defs/token" } },
+        "regular": { "type": "array", "items": { "$ref": "#/$defs/token" } },
+        "comfortable": { "type": "array", "items": { "$ref": "#/$defs/token" } }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/rule" }
+    }
+  },
+  "$defs": {
+    "token": {
+      "type": "object",
+      "required": ["name", "type", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z][A-Za-z0-9._-]*$" },
+        "type": {
+          "type": "string",
+          "enum": [
+            "Bool", "Int32", "Float", "Length", "Color", "String", "Enum", "Flags",
+            "Thickness", "CornerRadii", "Size", "Point", "Transform2D", "Brush",
+            "Duration", "Easing", "Tracks"
+          ]
+        },
+        "value": {}
+      }
+    },
+    "setter": {
+      "type": "object",
+      "required": ["property"],
+      "additionalProperties": false,
+      "properties": {
+        "property": { "type": "string", "pattern": "^([A-Z][A-Za-z0-9]*\\.)?[a-z][A-Za-z0-9]*$" },
+        "value": {},
+        "token": { "type": "string", "pattern": "^[a-z][A-Za-z0-9._-]*$" },
+        "transition": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s)$" },
+        "easing": { "type": "string" }
+      },
+      "oneOf": [
+        { "required": ["value"] },
+        { "required": ["token"] }
+      ]
+    },
+    "rule": {
+      "type": "object",
+      "required": ["setters"],
+      "additionalProperties": false,
+      "properties": {
+        "widget": { "type": ["string", "null"], "pattern": "^[A-Z][A-Za-z0-9]*$" },
+        "styleClass": { "type": ["string", "null"], "pattern": "^[a-z][A-Za-z0-9_-]*$" },
+        "states": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["hover", "pressed", "focused", "focusVisible", "disabled", "checked", "selected", "invalid"]
+          }
+        },
+        "setters": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/setter" }
+        }
+      }
+    }
+  }
+}
