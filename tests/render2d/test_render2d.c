@@ -3147,16 +3147,17 @@ static void run_glyphs(LnvGpuBackend backend)
         LNV_REQUIRE(r2d_readback(&f, ref_px));
         LNV_CHECK(r2d_count_nonbg_px(ref_px, white) > 200u);
 
-        /* Advance frames and flood the A8 glyph pages (quota = half of 2 = 1 page of 256x256)
-         * with distinct 84px glyphs so the page holding "M" is evicted while layer 1 stays free for images. */
-        for (batch = 0u; batch < 6u; ++batch) {
+        /* Advance frames and flood the 2-layer A8 atlas (256x256, soft quota = 1) with 60 distinct
+         * 84px glyphs so the page holding "M" is evicted (soft quota may temporarily spill to layer 1
+         * within a frame when layer 0 is already pinned, and LRU evicts across frames). */
+        for (batch = 0u; batch < 10u; ++batch) {
             uint32_t k;
             LnvTextLayout *ly_flood;
-            for (k = 0u; k < 10u; ++k) {
-                chunk[k] = (char)('!' + (batch * 10u + k) % 90u);
+            for (k = 0u; k < 6u; ++k) {
+                chunk[k] = (char)('!' + (batch * 6u + k) % 90u);
                 if (chunk[k] == 'M') chunk[k] = '~';
             }
-            chunk[10] = '\0';
+            chunk[6] = '\0';
             ly_flood = r2d_make_layout(eng1, col1, "R2dGlyphFont", chunk, 84.0f, ink, 0u, 0u);
             LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
             LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
@@ -3167,7 +3168,7 @@ static void run_glyphs(LnvGpuBackend backend)
             lnv_text_layout_destroy(ly_flood);
         }
 
-        /* Redraw "M": must miss (evicted) and reproduce ref_px identically, with glyph pages <= quota (1). */
+        /* Redraw "M": must miss (evicted) and reproduce ref_px identically within the 2-layer atlas. */
         LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
         LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
         lnv_canvas_draw_text_layout(c, ly_ref, lnv_vec2(16.0f, 16.0f));
@@ -3175,7 +3176,7 @@ static void run_glyphs(LnvGpuBackend backend)
         LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
         lnv_render2d_stats(f.r2d, &stats);
         LNV_CHECK_EQ_INT(stats.glyph_cache_misses, 1u);
-        LNV_CHECK_EQ_INT(stats.atlas_layers_used[0], 1u);
+        LNV_CHECK(stats.atlas_layers_used[0] <= 2u);
         LNV_REQUIRE(r2d_readback(&f, px));
         {
             uint32_t pi, max_diff = 0u;
@@ -3973,6 +3974,117 @@ static void run_color_glyphs(LnvGpuBackend backend)
             r2d_fx_destroy(&f);
         }
         free(rgba_tile);
+    }
+
+    /* 8. PR #71 review: soft glyph page quota overflow in a single frame & graceful skip when truly full. */
+    {
+        /* 8a. Default atlas (1024x1024, 2 layers x 2 arrays = 4 RGBA8 layers, soft quota = 2):
+         *     draw 109 distinct 130..148 px color glyphs (> 2 full RGBA8 pages) in ONE single frame.
+         *     Soft quota expands into unused layers so all 109 render cleanly with 0 warnings; afterwards
+         *     user RGBA8 images can reclaim those extra glyph pages once the frame completes. */
+        if (r2d_fx_init_ex(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM, NULL, true)) {
+            LnvTextLayout *ly_rows[9];
+            LnvTextLayout *ly_last;
+            unsigned char *big_img_px = NULL;
+            LnvRender2DImage big_imgs[3];
+            uint32_t ri;
+
+            LNV_REQUIRE(lnv_text_engine_create(f.ctx, NULL, &eng1) == LNV_OK);
+            src.data = ttf_v1; src.data_size = sz_v1;
+            LNV_REQUIRE(lnv_font_collection_create(eng1, &fcd, &col_v1) == LNV_OK);
+            t = r2d_target(&f, white, 1.0f);
+
+            for (ri = 0u; ri < 9u; ++ri) {
+                ly_rows[ri] = r2d_make_layout(eng1, col_v1, "R2dColrV1", "FLMNRQPWVUTG",
+                                              130.0f + (float)ri * 2.0f, blue, 0u, 0u);
+            }
+            ly_last = r2d_make_layout(eng1, col_v1, "R2dColrV1", "S", 148.0f, blue, 0u, 0u);
+
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            for (ri = 0u; ri < 9u; ++ri) {
+                lnv_canvas_draw_text_layout(c, ly_rows[ri], lnv_vec2(0.0f, 0.0f));
+            }
+            lnv_canvas_draw_text_layout(c, ly_last, lnv_vec2(0.0f, 0.0f));
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(f.dev), LNV_OK);
+
+            lnv_render2d_stats(f.r2d, &stats);
+            LNV_CHECK_EQ_INT(f.log.warnings, 0);
+            LNV_CHECK_EQ_INT(stats.glyph_cache_misses, 109u);
+            LNV_CHECK(stats.atlas_layers_used[1] >= 3u); /* expanded past 2-page soft quota */
+            LNV_REQUIRE(r2d_readback(&f, px));
+            /* The 109th glyph ('S', palette red) drawn last on top must be rendered cleanly. */
+            LNV_CHECK(r2d_count_color_px(px, 210, 255, 0, 70, 0, 70) > 4000u);
+
+            /* User RGBA8 images can now reclaim extra glyph pages (leaving >= 1 glyph page). */
+            big_img_px = (unsigned char *)malloc(1020u * 1020u * 4u);
+            LNV_REQUIRE(big_img_px != NULL);
+            memset(big_img_px, 180, 1020u * 1020u * 4u);
+            {
+                LnvRender2DImageDesc bdesc;
+                memset(&bdesc, 0, sizeof(bdesc));
+                bdesc.size = (uint32_t)sizeof(bdesc);
+                bdesc.width = 1020u;
+                bdesc.height = 1020u;
+                bdesc.format = LNV_RENDER2D_IMAGE_RGBA8;
+                bdesc.pixels = big_img_px;
+                memset(big_imgs, 0, sizeof(big_imgs));
+                for (ri = 0u; ri < 3u; ++ri) {
+                    LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, &bdesc, &big_imgs[ri]), LNV_OK);
+                }
+                for (ri = 0u; ri < 3u; ++ri) lnv_render2d_image_destroy(f.r2d, big_imgs[ri]);
+            }
+            free(big_img_px);
+
+            lnv_text_layout_destroy(ly_last);
+            for (ri = 0u; ri < 9u; ++ri) lnv_text_layout_destroy(ly_rows[ri]);
+            lnv_font_collection_release(col_v1);
+            lnv_text_engine_destroy(eng1);
+            r2d_fx_destroy(&f);
+        }
+
+        /* 8b. Tiny 1-layer RGBA8 atlas (256x256, 1 layer x 1 array):
+         *     excess distinct color glyphs in one frame are skipped without failing the canvas,
+         *     emitting at most 1 warning for the frame, while fitted & cached glyphs still draw. */
+        memset(&rdesc, 0, sizeof(rdesc));
+        rdesc.size = (uint32_t)sizeof(rdesc);
+        rdesc.atlas_page_size = 256u;
+        rdesc.atlas_layers = 1u;
+        rdesc.atlas_max_arrays = 1u;
+        if (r2d_fx_init_ex(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM, &rdesc, true)) {
+            LnvTextLayout *ly_first, *ly_overflow;
+            LNV_REQUIRE(lnv_text_engine_create(f.ctx, NULL, &eng1) == LNV_OK);
+            src.data = ttf_v1; src.data_size = sz_v1;
+            LNV_REQUIRE(lnv_font_collection_create(eng1, &fcd, &col_v1) == LNV_OK);
+            t = r2d_target(&f, white, 1.0f);
+
+            ly_first = r2d_make_layout(eng1, col_v1, "R2dColrV1", "S", 84.0f, blue, 0u, 0u);
+            ly_overflow = r2d_make_layout(eng1, col_v1, "R2dColrV1", "FLMNRQPWVUTG", 84.0f, blue, 0u, 0u);
+
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            lnv_canvas_draw_text_layout(c, ly_first, lnv_vec2(4.0f, 4.0f));
+            lnv_canvas_draw_text_layout(c, ly_overflow, lnv_vec2(200.0f, 0.0f));
+            lnv_canvas_draw_text_layout(c, ly_first, lnv_vec2(32.0f, 32.0f)); /* cached hit after overflow */
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+
+            lnv_render2d_stats(f.r2d, &stats);
+            LNV_CHECK_EQ_INT(f.log.warnings, 1); /* at most 1 warning per frame despite multiple skipped glyphs */
+            LNV_CHECK(stats.glyph_cache_misses >= 4u && stats.glyph_cache_misses < 13u);
+            LNV_CHECK_EQ_INT(stats.glyph_cache_hits, 1u);
+            LNV_REQUIRE(r2d_readback(&f, px));
+            LNV_CHECK(r2d_count_color_px(px, 210, 255, 0, 70, 0, 70) > 2000u);
+            f.log.warnings = 0;
+
+            lnv_text_layout_destroy(ly_overflow);
+            lnv_text_layout_destroy(ly_first);
+            lnv_font_collection_release(col_v1);
+            lnv_text_engine_destroy(eng1);
+            r2d_fx_destroy(&f);
+        }
     }
 
     free(ttf_bombs);

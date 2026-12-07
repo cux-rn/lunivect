@@ -82,6 +82,9 @@ typedef struct LnvR2dGlyphCache_ {
     uint32_t *warned_faces;
     uint32_t warned_face_count;
     uint32_t warned_face_cap;
+
+    /* Per-frame once-only warning stamp when all glyph atlas layers are genuinely full. */
+    uint64_t atlas_full_warn_frame;
 } LnvR2dGlyphCache_;
 
 /* ---- Hashing & key equality ------------------------------------------------------------------ */
@@ -246,6 +249,7 @@ void lnv_r2d_glyph_on_recovery_(LnvRender2D *r)
     for (i = 0u; i < LNV_R2D_GLYPH_MESH_CAP; ++i) {
         r2d_glyph_mesh_free_slot(r, gc, &gc->meshes[i]);
     }
+    gc->atlas_full_warn_frame = 0u;
 }
 
 size_t lnv_r2d_glyph_mesh_cache_bytes_(const LnvRender2D *r)
@@ -844,7 +848,9 @@ static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const Lnv
                         }
                     }
                     if (res == LNV_ERR_LIMIT_EXCEEDED) {
-                        /* All glyph pages pinned in current pass or in-flight: try outline fallback for A8. */
+                        /* All glyph pages are pinned in current frame / in-flight and no unused layers remain:
+                         * A8 falls back to direct outline path; RGBA8 (or bitmap-only A8) skips the glyph and
+                         * logs at most one warning per frame without failing the canvas. */
                         if (fmt_idx == LNV_R2D_ATLAS_FMT_A8) {
                             LnvResult ores = r2d_glyph_draw_outline_direct(c, engine, run, gid, pen_dip, &mp);
                             if (ores == LNV_OK) {
@@ -852,10 +858,26 @@ static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const Lnv
                                 if (c->error != LNV_OK) return;
                                 continue;
                             }
+                            if (ores != LNV_ERR_NOT_FOUND && ores != LNV_ERR_INVALID_DATA) {
+                                lnv_r2d_canvas_fail_(c, ores, "lnv_canvas_draw_glyph_run: A8 outline fallback failed");
+                                return;
+                            }
                         }
-                        lnv_r2d_canvas_fail_(c, res, "lnv_canvas_draw_glyph_run: %s glyph atlas full",
-                                             fmt_idx == LNV_R2D_ATLAS_FMT_RGBA8 ? "RGBA8" : "A8");
-                        return;
+                        {
+                            uint64_t frame_id = lnv_gpu_current_frame(r->device);
+                            uint64_t stamp = (frame_id != 0u) ? frame_id : r->pass_seq;
+                            if (gc->atlas_full_warn_frame != stamp) {
+                                gc->atlas_full_warn_frame = stamp;
+                                if (r->ctx != NULL) {
+                                    lnv_log_write(lnv_context_log_sink(r->ctx), LNV_LOG_WARN, "render2d", __FILE__,
+                                                  __LINE__,
+                                                  "lnv_canvas_draw_glyph_run: %s glyph atlas full; skipping uncached "
+                                                  "glyphs for this frame",
+                                                  fmt_idx == LNV_R2D_ATLAS_FMT_RGBA8 ? "RGBA8" : "A8");
+                                }
+                            }
+                        }
+                        continue;
                     }
                     if (res != LNV_OK) {
                         lnv_r2d_canvas_fail_(c, res, "lnv_canvas_draw_glyph_run: atlas slot allocation failed");

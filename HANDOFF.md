@@ -10,8 +10,7 @@
 
 ### 做了什么
 - **RGBA8 字形页与双向回收（`src/render2d/atlas.c`、`src/render2d/render2d_internal.h`）**：
-  - 将字形图集页接口按格式索引（`A8` 1 bpp / `RGBA8` 4 bpp）泛化：RGBA8 字形页同样受总页数一半配额（至少 1 页）与按页 GPU 安全 LRU 淘汰约束，支持 1 px 透明边距 CPU 影子缓冲、脏矩形合并整块上传与设备丢失重建；
-  - 用户 RGBA8 图片分配时保留至少 1 页给 RGBA8 字形（总页数 ≥ 2），空层耗尽时可按 `lnv_gpu_completed_frame` 回收可淘汰的 LRU RGBA8 字形页并同步失效对应缓存条目。
+  - 将字形图集页接口按格式索引（`A8` 1 bpp / `RGBA8` 4 bpp）泛化：A8 与 RGBA8 字形页采用总页数一半（至少 1 页）的**软上限**，常规跨帧场景优先按 `lnv_gpu_completed_frame` GPU 安全 LRU 淘汰；当同一帧内所有字形页均被占用且仍有空层或数组名额时允许临时超配额扩层，待帧完成后由用户图片分配第 4 步收回（始终为字形保留 ≥ 1 页）；若确实无空间，A8 回退轮廓路径、RGBA8 跳过不画并每帧最多记一次 `LNV_LOG_WARN`，不让画布进入错误状态；支持 1 px 透明边距 CPU 影子缓冲、脏矩形合并整块上传与设备丢失重建；
 - **彩色字形缓存、绘制、放大与坏字形容错（`src/render2d/glyph.c`、`src/render2d/canvas.c`）**：
   - `lnv_font_face_has_color` 为真时请求 `LNV_GLYPH_RASTER_COLOR`（`subpixel_x = 0`、`NONE` 提示、`palette = 0`、跳过 `> 96 px` 矢量轮廓路径、x 取整到物理像素）；返回 `A8` 走普通灰度路径含对比度曲线，返回 `RGBA8_PREMUL` 进 RGBA8 字形页；
   - `USES_FOREGROUND` 两步缓存键：无色键只存 `LNV_R2D_GE_USES_FG` 哨兵，再用含前景色 RGB 的键取像素；光栅化传不透明前景色 RGB（`a = 255`），绘制时在 `LNV_R2D_KIND_IMAGE_RGBA`（`meta[1] = 0`，不走文本对比度曲线）上按 `(run->color.a / 255) * canvas->opacity` 仅调制 alpha、不染 RGB，既避免 `USES_FOREGROUND` 双重乘 alpha，也让 alpha 淡入淡出直接命中缓存；
