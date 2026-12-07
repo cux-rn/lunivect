@@ -308,6 +308,9 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
     if (acquired) {
         r2 = lnv_gpu_swapchain_present(w->sc);
         st.t_present_end_ns = lnv_time_now_ns();
+        if (w->frame_number == 1u) {
+            lnv_context_log(app->ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "first_present_done");
+        }
         if (r == LNV_OK) r = r2;
     }
     r2 = lnv_gpu_end_frame(app->device);
@@ -534,6 +537,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     pd.app_name = desc->app_name;
     r = lnv_platform_create(ctx, &pd, &app->platform);
     if (r == LNV_OK) {
+        lnv_context_log(ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "platform_created");
         lnv_platform_caps(app->platform, &caps);
         if (!caps.windows) {
             r = lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
@@ -544,6 +548,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     if (r == LNV_OK) r = lnv_gpu_device_create(ctx, desc->gpu, &app->device);
     if (r == LNV_OK) {
         LnvGpuCaps gcaps;
+        lnv_context_log(ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "gpu_device_created");
         memset(&gcaps, 0, sizeof(gcaps));
         lnv_gpu_device_caps(app->device, &gcaps);
         if (gcaps.timestamp_queries && lnv_gpu_set_timing(app->device, true) == LNV_OK) {
@@ -694,6 +699,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
     pd.flags = desc->flags;
     r = lnv_platform_window_create(app->platform, &pd, &w->pw);
     if (r == LNV_OK) {
+        lnv_context_log(app->ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "window_created");
         memset(&sd, 0, sizeof(sd));
         sd.size = (uint32_t)sizeof(sd);
         r = lnv_platform_window_native_surface(w->pw, &sd.surface);
@@ -704,6 +710,9 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
         sd.present_mode = desc->present_mode;
         sd.debug_name = desc->title;
         if (r == LNV_OK) r = lnv_gpu_swapchain_create(app->device, &sd, &w->sc);
+        if (r == LNV_OK) {
+            lnv_context_log(app->ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "swapchain_created");
+        }
     }
     if (r != LNV_OK) {
         lnv_platform_window_destroy(w->pw);

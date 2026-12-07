@@ -14,8 +14,15 @@
  *   --software         use the software rasterizer (WARP, lavapipe)
  *   --backend NAME     d3d11 or vulkan (default: the best one built in)
  *   --stats FILE.csv   write the frame statistics on exit
+ *   --startup-timings  print QPC startup milestone breakdown (KI-030, tools/bench)
  * On exit it prints the loop's wake-ups and frames (B-IDLE: an idle on-demand app does not wake).
  */
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
 #include "lunivect/app.h"
 #include "shaders/generated/quad.h"
 
@@ -176,17 +183,49 @@ static bool hq_setup_gpu(HelloQuad *hq)
     return true;
 }
 
+typedef struct StartupTimings {
+    bool enabled;
+    bool has_proc_create;
+    int64_t proc_to_main_ns;
+    int64_t t_main;
+    int64_t t_platform;
+    int64_t t_gpu_device;
+    int64_t t_after_gpu_setup;
+    int64_t t_window;
+    int64_t t_swapchain;
+    int64_t t_present;
+} StartupTimings;
+
+static void hq_startup_log_sink(void *user, const LnvLogRecord *rec)
+{
+    StartupTimings *st = (StartupTimings *)user;
+    if (rec->module != NULL && strcmp(rec->module, "app.startup") == 0 && rec->message != NULL) {
+        if (strcmp(rec->message, "platform_created") == 0 && st->t_platform == 0) st->t_platform = rec->timestamp_ns;
+        else if (strcmp(rec->message, "gpu_device_created") == 0 && st->t_gpu_device == 0) st->t_gpu_device = rec->timestamp_ns;
+        else if (strcmp(rec->message, "window_created") == 0 && st->t_window == 0) st->t_window = rec->timestamp_ns;
+        else if (strcmp(rec->message, "swapchain_created") == 0 && st->t_swapchain == 0) st->t_swapchain = rec->timestamp_ns;
+        else if (strcmp(rec->message, "first_present_done") == 0 && st->t_present == 0) st->t_present = rec->timestamp_ns;
+        return;
+    }
+    if (rec->level >= lnv_log_default_sink()->min_level) {
+        lnv_log_default_sink()->write(lnv_log_default_sink()->user, rec);
+    }
+}
+
 static int hq_usage(void)
 {
     fprintf(stderr, "usage: hello-quad [--windows N] [--on-demand] [--frames N] [--seconds N] [--software] [--backend d3d11|vulkan] "
-                    "[--stats FILE.csv]\n");
+                    "[--stats FILE.csv] [--startup-timings]\n");
     return 2;
 }
 
 int main(int argc, char **argv)
 {
+    StartupTimings st;
     HelloQuad hq;
     LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvLogSink log_sink;
     LnvAppDesc ad = lnv_app_desc_default();
     LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
     LnvAppCounters counters;
@@ -196,6 +235,20 @@ int main(int argc, char **argv)
     LnvThread *timer = NULL;
     LnvResult r;
     int arg, code = 0;
+    memset(&st, 0, sizeof(st));
+    st.t_main = lnv_time_now_ns();
+#if defined(_WIN32)
+    {
+        FILETIME ft_create, ft_exit, ft_kernel, ft_user, ft_now;
+        GetSystemTimePreciseAsFileTime(&ft_now);
+        if (GetProcessTimes(GetCurrentProcess(), &ft_create, &ft_exit, &ft_kernel, &ft_user)) {
+            uint64_t now_100ns = ((uint64_t)ft_now.dwHighDateTime << 32) | (uint64_t)ft_now.dwLowDateTime;
+            uint64_t create_100ns = ((uint64_t)ft_create.dwHighDateTime << 32) | (uint64_t)ft_create.dwLowDateTime;
+            st.proc_to_main_ns = now_100ns >= create_100ns ? (int64_t)((now_100ns - create_100ns) * 100ULL) : 0;
+            st.has_proc_create = true;
+        }
+    }
+#endif
     memset(&hq, 0, sizeof(hq));
     hq.continuous = true;
     for (arg = 1; arg < argc; ++arg) {
@@ -205,6 +258,8 @@ int main(int argc, char **argv)
             hq.continuous = false;
         } else if (strcmp(a, "--software") == 0) {
             gd.flags |= LNV_GPU_DEVICE_SOFTWARE;
+        } else if (strcmp(a, "--startup-timings") == 0) {
+            st.enabled = true;
         } else if (strcmp(a, "--windows") == 0 && next != NULL) {
             want_windows = (uint32_t)strtoul(next, NULL, 10);
             ++arg;
@@ -230,7 +285,13 @@ int main(int argc, char **argv)
         }
     }
 
-    if (lnv_context_create(NULL, &ctx) != LNV_OK) return 1;
+    if (st.enabled) {
+        log_sink.write = hq_startup_log_sink;
+        log_sink.user = &st;
+        log_sink.min_level = LNV_LOG_TRACE;
+        cd.log = &log_sink;
+    }
+    if (lnv_context_create(st.enabled ? &cd : NULL, &ctx) != LNV_OK) return 1;
     ad.app_name = "Lunivect hello-quad";
     ad.gpu = &gd;
     ad.callbacks.user = &hq;
@@ -246,6 +307,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "hello-quad: GPU setup failed: %s\n", lnv_context_last_error(ctx));
         code = 1;
     }
+    st.t_after_gpu_setup = lnv_time_now_ns();
     for (i = 0; code == 0 && i < want_windows; ++i) {
         LnvWindowDesc wd = lnv_window_desc_default();
         char title[64];
@@ -275,10 +337,33 @@ int main(int argc, char **argv)
             code = 1;
         }
         lnv_app_counters(hq.app, &counters);
+        if (st.enabled && st.t_present > 0) {
+            LnvFrameStats fs;
+            int64_t t_pres = st.t_present;
+            if (lnv_app_frame_stats(hq.app, &fs, 1) == 1 && fs.t_present_end_ns > 0) {
+                t_pres = fs.t_present_end_ns;
+            }
+            {
+                double proc_ms = st.has_proc_create ? (double)st.proc_to_main_ns * 1e-6 : -1.0;
+                double plat_ms = (double)(st.t_platform - st.t_main) * 1e-6;
+                double dev_ms = (double)(st.t_gpu_device - st.t_platform) * 1e-6;
+                double setup_ms = (double)(st.t_after_gpu_setup - st.t_gpu_device) * 1e-6;
+                double win_ms = (double)(st.t_window - st.t_after_gpu_setup) * 1e-6;
+                double sc_ms = (double)(st.t_swapchain - st.t_window) * 1e-6;
+                double pres_ms = (double)(t_pres - st.t_swapchain) * 1e-6;
+                double main_to_pres_ms = (double)(t_pres - st.t_main) * 1e-6;
+                double total_ms = st.has_proc_create ? (proc_ms + main_to_pres_ms) : -1.0;
+                printf("startup_timings: proc_to_main_ms=%.3f platform_init_ms=%.3f gpu_device_ms=%.3f "
+                       "app_setup_ms=%.3f window_create_ms=%.3f swapchain_create_ms=%.3f "
+                       "first_present_ms=%.3f main_to_present_ms=%.3f total_ms=%.3f\n",
+                       proc_ms, plat_ms, dev_ms, setup_ms, win_ms, sc_ms, pres_ms, main_to_pres_ms, total_ms);
+            }
+        }
         printf("hello-quad: %.1f s, %llu frames, %llu loop wake-ups, %llu live-resize frames, %llu device recoveries\n",
                (double)(lnv_time_now_ns() - started) * 1e-9, (unsigned long long)counters.frames,
                (unsigned long long)counters.wakeups, (unsigned long long)counters.live_resize_frames,
                (unsigned long long)counters.device_recoveries);
+        fflush(stdout);
         if (stats != NULL) {
             if (lnv_app_write_frame_stats_csv(hq.app, stats) == LNV_OK) printf("hello-quad: frame statistics in %s\n", stats);
             else code = 1;

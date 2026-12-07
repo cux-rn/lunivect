@@ -210,6 +210,12 @@ def environment(build, psutil, keep_names=False):
                                              "CurrentVerticalResolution", "CurrentRefreshRate"])
         hw["gpus"] = val([f"{g['Name']} (driver {g['DriverVersion']})" for g in gpus], "Win32_VideoController") if gpus \
             else nm("Win32_VideoController query failed")
+        if gpus:
+            vdisp = [g["Name"] for g in gpus if re.search(r"virtual|mumu|todesk|gameviewer|usb mobile monitor", g["Name"], re.I)]
+            hw["virtual_display_adapters"] = val(vdisp if vdisp else ["none"],
+                                                 "Win32_VideoController filtered for virtual display adapters")
+        else:
+            hw["virtual_display_adapters"] = nm("Win32_VideoController query failed")
         disks = cim("MSFT_PhysicalDisk -Namespace root/Microsoft/Windows/Storage", ["FriendlyName", "MediaType"])
         media = {0: "unspecified", 3: "HDD", 4: "SSD", 5: "SCM"}
         hw["storage"] = val([f"{d['FriendlyName']} ({media.get(d.get('MediaType'), d.get('MediaType'))})" for d in disks],
@@ -321,6 +327,8 @@ def start_until_marker(prog, args, timeout):
         proc.kill()
         code = proc.wait()
     th.join(5)
+    if proc.stdout is not None:
+        proc.stdout.close()
     if t_marker[0] is None:
         raise BenchError(f"{prog.name}: no first-frame marker within {timeout} s; output: {' | '.join(lines[-5:])}")
     return t_marker[0] - t0, lines, code
@@ -371,25 +379,103 @@ def suite_size(programs, build):
     return suites
 
 
-def suite_start(programs, raw_dir, quick):
-    warmup, runs = (1, 3) if quick else (3, 20)
+STARTUP_FIELDS = (
+    ("proc_to_main_ms", "in-process: GetProcessTimes creation time to main() entry (Windows)"),
+    ("platform_init_ms", "in-process QPC: main() to lnv_platform_create (0 on baseline-d3d11)"),
+    ("gpu_device_ms", "in-process QPC: GPU device creation (lnv_gpu_device_create / D3D11CreateDevice+DXGI)"),
+    ("app_setup_ms", "in-process QPC: remaining App init + shader/pipeline setup (0 on baseline-d3d11)"),
+    ("window_create_ms", "in-process QPC: window creation (lnv_platform_window_create / CreateWindowExW)"),
+    ("swapchain_create_ms", "in-process QPC: swapchain creation (lnv_gpu_swapchain_create / CreateSwapChainForHwnd+ShowWindow)"),
+    ("first_present_ms", "in-process QPC: swapchain ready to first Present return"),
+    ("main_to_present_ms", "in-process QPC: main() entry to first Present return"),
+    ("total_ms", "in-process: GetProcessTimes creation time to first Present return"),
+)
+
+
+def parse_startup_timings(lines):
+    for line in lines:
+        m = re.match(r"^startup_timings:\s+(.*)$", line)
+        if m:
+            out = {}
+            for tok in m.group(1).split():
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    try:
+                        out[k] = float(v)
+                    except ValueError:
+                        pass
+            if out:
+                return out
+    return None
+
+
+def suite_start(programs, raw_dir, quick, start_runs=30, has_virtual_adapters=False):
+    warmup, runs = (1, 3) if quick else (3, start_runs)
     suites = []
+    medians = {}
     for prog in programs:
-        args = prog.args("--frames", "1")
+        args = prog.args("--frames", "1", "--startup-timings")
         samples = []
+        breakdowns = []
         for i in range(warmup + runs):
-            secs, _, code = start_until_marker(prog, args, timeout=60)
+            secs, lines, code = start_until_marker(prog, args, timeout=60)
             if code != 0:
                 raise BenchError(f"{prog.name} exited with {code} in B-START")
             if i >= warmup:
                 samples.append(secs * 1000.0)
+                bd = parse_startup_timings(lines)
+                if bd is not None:
+                    breakdowns.append(bd)
         raw = f"{prog.name}-start.csv"
-        write_csv(raw_dir / raw, ["run", "start_to_first_frame_ms"], [[i + 1, f"{v:.3f}"] for i, v in enumerate(samples)])
+        has_bd = len(breakdowns) == len(samples) and len(samples) > 0
+        if has_bd:
+            header = ["run", "start_to_first_frame_ms"] + [k for k, _ in STARTUP_FIELDS]
+            rows = [[i + 1, f"{v:.3f}"] + [f"{breakdowns[i].get(k, -1.0):.3f}" for k, _ in STARTUP_FIELDS]
+                    for i, v in enumerate(samples)]
+        else:
+            header = ["run", "start_to_first_frame_ms"]
+            rows = [[i + 1, f"{v:.3f}"] for i, v in enumerate(samples)]
+        write_csv(raw_dir / raw, header, rows)
+        warm_st = stats(samples)
+        medians[prog.name] = {"warm_start_ms": warm_st["p50"]}
+        metrics = [{"name": "warm_start_ms", "unit": "ms", "stats": warm_st, "raw": f"{raw_dir.name}/{raw}",
+                    "source": "harness: process spawn to the program's first-frame line on stdout"}]
+        if has_bd:
+            for key, src in STARTUP_FIELDS:
+                vals = [b[key] for b in breakdowns if key in b and b[key] >= 0.0]
+                mname = "in_process_total_ms" if key == "total_ms" else key
+                if len(vals) == len(samples):
+                    st = stats(vals)
+                    medians[prog.name][mname] = st["p50"]
+                    metrics.append({"name": mname, "unit": "ms", "stats": st, "raw": f"{raw_dir.name}/{raw}",
+                                    "source": src})
+                else:
+                    metrics.append({"name": mname,
+                                    "not_measured": "not tested: GetProcessTimes is Windows-only"})
+        metrics.append({"name": "cold_start_ms",
+                        "not_measured": "not tested: needs a reboot and 2 idle minutes per sample (02 §2.5)"})
+        if has_virtual_adapters:
+            metrics.append({"name": "no_virtual_adapters_ms",
+                            "not_measured": "not tested: virtual display adapters are installed on this machine "
+                                            "(see environment.hardware.virtual_display_adapters)"})
         suites.append({"id": "B-START", "subject": {"program": prog.name, "path": prog.path.name, "arguments": args[1:]},
-                       "method": f"warm starts: {warmup} discarded, then {runs} measured",
-                       "metrics": [{"name": "warm_start_ms", "unit": "ms", "stats": stats(samples), "raw": f"{raw_dir.name}/{raw}",
-                                    "source": "harness: process spawn to the program's first-frame line on stdout"},
-                                   {"name": "cold_start_ms", "not_measured": "needs a reboot and 2 idle minutes per sample (02 §2.5)"}]})
+                       "method": f"warm starts: {warmup} discarded, then {runs} measured" +
+                                 ("; in-process QPC + GetProcessTimes milestone breakdown" if has_bd else ""),
+                       "metrics": metrics})
+    if "hello-quad" in medians and "baseline-d3d11" in medians:
+        hq_m = medians["hello-quad"]
+        bs_m = medians["baseline-d3d11"]
+        suites[0]["metrics"].append({
+            "name": "framework_increment_warm_start_ms", "unit": "ms",
+            "value": round(hq_m["warm_start_ms"] - bs_m["warm_start_ms"], 3),
+            "source": "median warm_start_ms: hello-quad minus baseline-d3d11",
+        })
+        if "main_to_present_ms" in hq_m and "main_to_present_ms" in bs_m:
+            suites[0]["metrics"].append({
+                "name": "framework_increment_main_to_present_ms", "unit": "ms",
+                "value": round(hq_m["main_to_present_ms"] - bs_m["main_to_present_ms"], 3),
+                "source": "median main_to_present_ms (QPC): hello-quad minus baseline-d3d11",
+            })
     return suites
 
 
@@ -682,6 +768,7 @@ def main(argv=None):
     ap.add_argument("--baseline", type=pathlib.Path, help="override the baseline path (self-test); 'none' to skip")
     ap.add_argument("--bench-render2d", type=pathlib.Path, help="override bench-render2d path (self-test)")
     ap.add_argument("--gradients", type=int, default=16, help="distinct gradients for render2d suite (default 16)")
+    ap.add_argument("--start-runs", type=int, default=30, help="measured warm starts in B-START (default 30)")
     ap.add_argument("--keep-process-names", action="store_true",
                     help="report every background process by name (local investigation only; do not commit)")
     a = ap.parse_args(argv)
@@ -729,17 +816,19 @@ def main(argv=None):
                           "present_mode": val("FIFO", "LnvWindowDesc default"),
                           "frames_in_flight": val(2, "LnvGpuDeviceDesc default"),
                           "window": val("windowed, 640x480 DIP", "hello-quad and baseline defaults")}
-            tag = "phase1"
+            tag = "startup" if chosen == {"start"} else "phase1"
         date = datetime.datetime.now(datetime.timezone.utc)
         commit = (env["build"]["commit"].get("value") or "nocommit")[:12]
         base = f"{date:%Y-%m-%d}-{tag}-{device_slug(env)}-{commit}"
         out = a.out.resolve()
         raw_dir = out / base
         suites = []
+        vdisp = env["hardware"].get("virtual_display_adapters", {}).get("value") or []
+        has_vdisp = bool(vdisp) and vdisp != ["none"]
         if "size" in chosen:
             suites += suite_size(programs, build)
         if "start" in chosen:
-            suites += suite_start(programs, raw_dir, a.quick)
+            suites += suite_start(programs, raw_dir, a.quick, start_runs=a.start_runs, has_virtual_adapters=has_vdisp)
         if "mem" in chosen:
             suites += suite_mem_idle(programs, raw_dir, a.quick, psutil)
         if "frames" in chosen:
