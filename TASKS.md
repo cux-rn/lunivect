@@ -66,11 +66,17 @@
 6. T2-ANIM-01（需要 RFC-04 被接受）；
 7. T2-META-01、T2-UI-01 及之后：等 Claude 的 RFC-03。
 
+**更新（2026-12-08，RFC-0011 Accepted）**：上面 1–6 已完成。接下来：
+1. T2-PLAT-03 和 T2-META-01：都只依赖 RFC-0011，可以交替做；PLAT-03 里 Core 的两处类型（`LnvSystemCursor` 移到 `core/event.h`、新增 `LnvWindowHit`）先合入，UI-01 要用；
+2. T2-UI-01：按 RFC-0011 §十六 拆成 5 个 PR；
+3. T2-UI-02 与 T2-APP-02（APP-02 还依赖 PLAT-03）；
+4. T2-GAL-01，然后 T2-AI-01、T2-BENCH-02。
+
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
 | T2-RFC-01 | Render2D 公共 API；GPU 的 Phase 2 增补（RFC，Claude） | — | done（GPU 部分 RFC-0005，PR #31；Render2D 部分 RFC-0007，2026-12-05） |
 | T2-RFC-02 | Text 公共 API（RFC，Claude） | POC-T1 | done（RFC-0008，2026-12-05） |
-| T2-RFC-03 | UI 核心 API；App 增补（RFC，Claude） | RFC-01 | not started |
+| T2-RFC-03 | UI 核心 API；App 增补（RFC，Claude） | RFC-01 | done（RFC-0011，2026-12-08） |
 | T2-RFC-04 | Animation 公共 API（RFC；Neon 起草，Claude 审定） | — | done（RFC-0010，PR #59，2026-12-06） |
 | T2-GPU-01 | RHI 增补：纹理数组、时间戳查询、Vulkan 设备重建 | RFC-01 | done（PR #29、#34、#35，CI） |
 | T2-MTL-01 | Metal 后端（含 ADR-0012） | RFC-01 | done（PR #38、#40、#41、#42，CI：macOS `macos-clang-debug` 在 `Apple Paravirtual device` 开 `MTL_DEBUG_LAYER=1` 通过；未在真机 Apple Silicon、Intel Mac、iOS 上测试；GPU 计时按 KI-038 不在 T2-MTL-01 实现） |
@@ -86,9 +92,10 @@
 | T2-META-01 | 元数据管线 `tools/metagen` | RFC-03 | not started |
 | T2-UI-01 | UI 核心 | RFC-03, META-01, R2D-01, TEXT-01, ANIM-01 | not started |
 | T2-UI-02 | Phase 2 控件 | UI-01, R2D-03 | not started |
-| T2-APP-02 | App 接入 UI | UI-01 | not started |
+| T2-APP-02 | App 接入 UI | UI-01, PLAT-03 | not started |
 | T2-GAL-01 | Gallery v1 | UI-02, APP-02 | not started |
 | T2-AI-01 | `SKILL.md` 与 `llms.txt` v0 | META-01, APP-02 | not started |
 | T2-BENCH-02 | 基准扩展与启动时间分解（KI-030） | GPU-01, GAL-01 | not started |
 | T2-POC-3 | 平台 PoC 剩余部分（输入法、标题栏、时间戳） | — | in progress（Neon，2026-12-07；`docs/poc/results/poc-3.md` 与 ADR-0004 已补写，范围：Windows 11 26300 预览版、单屏、模拟输入，待 PR 审查合并） |
+| T2-PLAT-03 | Platform 增补：打开 URL、自定义标题栏命中测试（Windows 子类，ADR-0004 决策 6）；Core 的 `LnvSystemCursor` 移动与 `LnvWindowHit` | RFC-0011 | not started |
 | T2-AND-02 | Android 窗口 PoC（PoC-7 剩余部分） | 负责人确认下载 GameActivity（已批准，DECISIONS.md 2026-12-05） | done（Neon，2026-12-05；小米 14 Pro Android 16 / Adreno 750 实体机实测通过，见 `docs/poc/results/poc-7.md`；未在其他 Android 机型/API 26–35/模拟器测试） |

@@ -197,3 +197,12 @@
   - Windows 自定义标题栏在 `sdl3` 后端里用窗口子类实现；声明标题栏区域的公共接口放进 RFC-03 的 App 增补。
   - 精确输入时间戳走单独的 Raw Input / HID 线程（PoC-8），与窗口后端无关。
   - 重新评估 `win32` 后端的条件写在 ADR-0004 决策 8。
+- 2026-12-08 · Claude（架构）：**RFC-0011 Accepted**（T2-RFC-03：UI 核心 API、控件元数据格式、App 承载 UI；负责人同日要求现在写）。
+  - **节点函数都带 `LnvUi *`**：从句柄找回 UI 需要全局表，违反 ADR-0007 决策 1。
+  - **运行时不解析元数据 JSON**：注册控件用 C 描述表，由 metagen 从 `metadata/widgets/*.json` 生成；单一真相来源仍是 JSON。
+  - **ID 稳定**：内置控件、属性、事件的数字 ID 记在只追加的 `metadata/ids.json`，跨版本不变。
+  - **主题规则按名字引用控件和属性**：主题要跨 UI 共享，自定义 ID 在每个 UI 里分配；应用主题时解析一次。
+  - **句柄标签**：Render2D 0x30–0x37，UI 0x38–0x3F（07-memory 随之修订）。
+  - **Phase 2 不缓存子树显示列表**：静止时不画，已满足 B-IDLE；等 BENCH-02 数据再决定。
+  - **自定义标题栏**（ADR-0004 决策 6）：区域由 UI 节点的 `windowChrome` 属性声明，Platform 通过命中测试回调交给系统，App 负责接线；新增任务 T2-PLAT-03。
+  - **Core**：`LnvSystemCursor` 从 `platform.h` 移到 `core/event.h`（值不变），新增 `LnvWindowHit`，因为 UI 不依赖 Platform。
