@@ -4,6 +4,38 @@
 
 ---
 
+## 2026-12-07 · Neon · T2-POC-3：平台层 PoC-3（SDL3 3.4.22 vs 最小原生 Win32）测试程序与自动化测量就绪，待负责人交互验收（分支 `neon/T2-POC-3-platform`）
+
+状态：`in progress`（等待负责人本机交互验收真实输入法、自定义标题栏 / Windows 11 贴靠布局与每显示器 DPI 切换；按 `AGENTS.md §3.7` 暂停提交最终结论 PR）。
+
+### 做了什么
+- **前置收尾（提交 `88e6459`）**：
+  - 将已合并的 `T2-R2D-03`（PR #67、#72）、`T2-TEXT-02`（PR #70、#71、#72）、`T2-ANIM-01`（PR #64、#68、#72）在 `TASKS.md` 与 `docs/status/feature-matrix.md` 中更新为 `done`，并将 `T2-POC-3` 标为 `in progress`；
+  - 按 PR #72 审查意见移除 `src/text/color_glyph.c` 末尾的 `#pragma fp_contract(on)`（避免合并发行版在 MSVC `/fp:precise` + `/arch:AVX2` 下波及后续模块）。
+- **PoC-3 对照程序、自动化测量与文档初稿（`poc/3-platform/`、`CMakeLists.txt`、`docs/poc/results/poc-3.md`）**：
+  - 实现共享 GDI 界面的最小原生 Win32 基线 `poc3_win32` 与 SDL3 3.4.22 探针 `poc3_sdl3`（`win-msvc-release` 与 `win-clang-debug` 下均零警告编译通过；`LNV_BUILD_POC=OFF` 默认构建不受影响）；
+  - 源码核查发现当前 `src/platform/backend_sdl3.c` 未设 `SDL_HINT_IME_IMPLEMENTED_UI="composition"`（SDL3 默认不拦截 `WM_IME_COMPOSITION`，不会发 `SDL_EVENT_TEXT_EDITING`）且 `SDL_SetTextInputArea` 的 `cursor` 硬编码为 `0`；同时 `SDL_HitTestResult` 缺少 `HTMAXBUTTON`，纯 SDL3 无法触发 Windows 11 贴靠布局，`poc3_sdl3` 新增 `--titlebar=sdl-subclass`（~65 行 Win32 `SetWindowSubclass`）作为轻量折中方案对照；
+  - 运行 `python poc/3-platform/measure_poc3.py --build-dir build/win-msvc-release` 落盘 `poc/3-platform/data/{sizes,timestamps_win32,timestamps_sdl3}.json`：
+    - Release x64 静态体积：`poc3_win32.exe` 53,760 B（52.5 KiB）vs `poc3_sdl3.exe` 1,456,640 B（1,422.5 KiB），SDL3 增量 **+1,402,880 B（+1.34 MiB）**；
+    - 输入时间戳（系统当前计时器分辨率 1.0000 ms）：Win32 `GetMessageTime()` 与 SDL3 `event.common.timestamp` 同样存在 **15–16 ms** 系统中断节拍量化（稳态 3 ms 间隔下 P50 误差 ~7.8–7.9 ms、Max ~15.0–15.2 ms），且两者在 22 ms 主线程卡顿下均保持入队时间戳不被卡顿污染；亚毫秒判定需独立 Raw Input/HID 线程打 QPC（与窗口层选型正交）。
+
+### 请负责人执行的交互验收步骤（Windows 11 默认桌面）
+可执行程序已构建就绪于 `build/win-msvc-release/poc/3-platform/`（如需重建：`cmake --preset win-msvc-release -DLNV_BUILD_POC=ON; cmake --build build/win-msvc-release --target poc3_win32 poc3_sdl3`）。
+直接运行一键脚本依次测试 4 个场景（详细清单见 `poc/3-platform/README.md` §4，日志自动写到 `build/poc3-logs/`）：
+```powershell
+.\poc\3-platform\run_interactive.ps1
+```
+1. **场景 1（`poc3_win32`）**：验证原生 Win32 基线（微软拼音/搜狗/日/韩 IME 组合、按 `F2` 切 3 个输入框位置看候选窗跟随、提交与 `Esc` 取消；自定义标题栏拖动/双击最大化/缩边/悬停 `[]` 触发 Win11 贴靠布局；DPI 切换）；
+2. **场景 2（`poc3_sdl3 --titlebar=sdl --ime-hint=composition`）**：验证纯 SDL3 `SDL_SetWindowHitTest`（预期悬停 `[]` 无贴靠布局）与开启 `composition` 后的 IME 表现；
+3. **场景 3（`poc3_sdl3 --titlebar=sdl-subclass --ime-hint=composition`）**：验证 ~65 行 Win32 子类化是否稳定解锁 Win11 贴靠布局 + DWM 圆角/阴影，且与 SDL3 IME/DPI 无冲突；
+4. **场景 4（`poc3_sdl3 --titlebar=native --ime-hint=none`）**：验证当前 `backend_sdl3.c` 同款默认配置下确实缺少 `TEXT_EDITING`（系统弹浮动组合框）。
+
+### 下一步
+- 等待负责人反馈上述 4 个场景的体验结果与 `build/poc3-logs/*.log`，据此补全 `docs/poc/results/poc-3.md`、更新 ADR-0004 并提交 PR；
+- `T2-META-01` 与 `T2-UI-01` 继续等待 Claude 的 RFC-03。
+
+---
+
 ## 2026-12-07 · Neon · 审查跟进合集：PR #67 / #68 / #70 / #71 的 5 项非阻塞修改（分支 `neon/T2-TEXT-02-followups`，基于 `neon/T2-TEXT-02-render2d`）
 
 状态：`in progress`（收口 PR #67/#68/#70/#71 审查评论中标明"放到下一个 PR"的全部 5 项。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含 `lnv_all_cpp_unity`）、硬件 RTX 4070 D3D11 调试层 + Vulkan 验证层（`lnv_render2d_tests` 36/36）、`lnv_anim_tests`（8/8）、`lnv_text_tests`（21/21）、`amalgamate --check` 与 `check_repo.py` 均通过；Linux、macOS、Android 待本 PR CI 验证）。
