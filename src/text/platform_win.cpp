@@ -461,10 +461,41 @@ bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
 
 bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const uint32_t *codepoints,
                                      uint32_t cp_count, const char *base_family, uint16_t weight, LnvFontStyle style,
-                                     float stretch, const char *lang, LnvTextBlob_ **out_blob,
+                                     float stretch, const char *lang, bool prefer_monochrome, LnvTextBlob_ **out_blob,
                                      uint32_t *out_face_index, char *out_family, size_t family_cap)
 {
     if (plat == nullptr || plat->fallback == nullptr || codepoints == nullptr || cp_count == 0u) return false;
+
+    /* For UTS #51 text presentation (U+FE0E), Windows DirectWrite MapCharacters often routes
+     * dingbats/hearts to Segoe UI Emoji; try Segoe UI Symbol (monochrome) first if it covers
+     * the cluster's base codepoint. */
+    if (prefer_monochrome && plat->sys_collection != nullptr) {
+        UINT32 sym_idx = 0u;
+        BOOL sym_exists = FALSE;
+        if (SUCCEEDED(plat->sys_collection->FindFamilyName(L"Segoe UI Symbol", &sym_idx, &sym_exists)) && sym_exists) {
+            IDWriteFontFamily *sym_fam = nullptr;
+            if (SUCCEEDED(plat->sys_collection->GetFontFamily(sym_idx, &sym_fam)) && sym_fam != nullptr) {
+                IDWriteFont *sym_font = nullptr;
+                if (SUCCEEDED(sym_fam->GetFirstMatchingFont(to_dw_weight(weight), to_dw_stretch(stretch),
+                                                            to_dw_style(style), &sym_font)) &&
+                    sym_font != nullptr) {
+                    BOOL has_cp = FALSE;
+                    if (SUCCEEDED(sym_font->HasCharacter(codepoints[0], &has_cp)) && has_cp) {
+                        bool ok = dw_extract_font_blob(plat, alloc, sym_font, out_blob, out_face_index, out_family,
+                                                       family_cap);
+                        sym_font->Release();
+                        sym_fam->Release();
+                        if (ok) return true;
+                    } else {
+                        sym_font->Release();
+                        sym_fam->Release();
+                    }
+                } else {
+                    sym_fam->Release();
+                }
+            }
+        }
+    }
 
     wchar_t wbuf[64];
     UINT32 wlen = 0u;

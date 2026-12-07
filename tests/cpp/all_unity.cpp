@@ -36,6 +36,7 @@
 #  include "../../src/text/layout.c"
 #  include "../../src/text/caret.c"
 #  include "../../src/text/raster.c"
+#  include "../../src/text/color_glyph.c"
 #endif
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"

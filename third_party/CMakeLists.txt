@@ -124,9 +124,9 @@ if(LNV_ENABLE_TEXT)
     # HarfBuzz: the single-file build harfbuzz.cc, with HarfBuzz's own OpenType font functions (no
     # FreeType, ICU or GLib integration). It needs neither exceptions nor RTTI nor the C++ runtime
     # (HarfBuzz checks this upstream), so C programs can link it without libstdc++.
-    # Slimming macros follow ADR-0005 decision 6 (PoC-T1): keep VAR, MT, METRICS, LEGACY, DRAW
-    # (needed for CFF), COLOR/PAINT (until PoC-T2), and GDEF ligature carets (no HB_NO_LAYOUT_UNUSED);
-    # disable AAT on non-Apple platforms only.
+    # Slimming macros follow ADR-0005 decision 6 (PoC-T1 & PoC-T2): keep VAR, MT, METRICS, LEGACY,
+    # DRAW (needed for CFF), COLOR/BITMAP (CBDT/sbix PNG lookup), and GDEF ligature carets (no
+    # HB_NO_LAYOUT_UNUSED); disable PAINT (COLRv1 is traversed via FreeType) and AAT on non-Apple.
     add_library(lnv_harfbuzz STATIC harfbuzz/src/harfbuzz.cc)
     target_include_directories(lnv_harfbuzz SYSTEM PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/harfbuzz/src>)
     target_compile_definitions(lnv_harfbuzz PRIVATE
@@ -135,6 +135,7 @@ if(LNV_ENABLE_TEXT)
         HB_NO_META
         HB_NO_STYLE
         HB_NO_VERTICAL
+        HB_NO_PAINT
         HB_NO_BUFFER_SERIALIZE
         HB_NO_BUFFER_MESSAGE
         HB_NO_BUFFER_VERIFY

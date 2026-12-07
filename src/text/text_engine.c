@@ -375,6 +375,23 @@ static void sfnt_parse_metadata_and_metrics(LnvFontFace *face, const char *overr
     }
 
     face->is_variable = hb_ot_var_has_data(hf) != 0;
+
+    /* Detect color glyph tables (RFC-0008 §7): COLR+CPAL, and CBDT/CBLC or sbix PNG strikes. */
+    {
+        hb_blob_t *b_colr = hb_face_reference_table(hf, HB_TAG('C', 'O', 'L', 'R'));
+        hb_blob_t *b_cpal = hb_face_reference_table(hf, HB_TAG('C', 'P', 'A', 'L'));
+        unsigned int colr_len = hb_blob_get_length(b_colr);
+        unsigned int cpal_len = hb_blob_get_length(b_cpal);
+        hb_blob_destroy(b_colr);
+        hb_blob_destroy(b_cpal);
+        face->has_colr = (colr_len >= 14u && cpal_len >= 12u);
+        face->has_bitmap_color = (hb_ot_color_has_png(hf) != 0);
+#if defined(LNV_HAS_IMAGE)
+        face->has_color = face->has_colr || face->has_bitmap_color;
+#else
+        face->has_color = face->has_colr;
+#endif
+    }
 }
 
 static bool sfnt_header_looks_valid(const uint8_t *data, size_t size)
@@ -536,6 +553,7 @@ LnvResult lnv_text_face_create_(LnvTextEngine *engine, LnvTextBlob_ *blob, uint3
     }
 
     lnv_text_blob_retain_(blob);
+    face->owner_engine = engine;
     face->blob = blob;
     face->face_index = face_index;
     face->hb_face = hf;
@@ -710,7 +728,8 @@ static void engine_purge_fallback_for_collection(LnvTextEngine *e, uint64_t col_
             LnvTextFallbackNode_ *n = &e->fb_nodes[idx];
             if (!n->occupied) continue;
             {
-                uint64_t h = lnv_hash_u64(n->key.collection_id ^ n->key.cluster_hash ^ n->key.query_hash);
+                uint64_t h = lnv_hash_u64(n->key.collection_id ^ n->key.cluster_hash ^ n->key.query_hash ^
+                                          ((uint64_t)n->key.presentation * 0x9E3779B97F4A7C15ull));
                 uint32_t s = (uint32_t)h & mask;
                 while (e->fb_buckets[s] != UINT32_MAX) s = (s + 1u) & mask;
                 e->fb_buckets[s] = idx;
@@ -1212,4 +1231,9 @@ uint32_t lnv_font_face_id(const LnvFontFace *face)
 const char *lnv_font_face_family(const LnvFontFace *face)
 {
     return face != NULL ? face->family : "";
+}
+
+bool lnv_font_face_has_color(const LnvFontFace *face)
+{
+    return face != NULL ? face->has_color : false;
 }

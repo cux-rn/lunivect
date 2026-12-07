@@ -2259,7 +2259,7 @@ LnvMat3 lnv_r2d_canvas_phys_transform_(const LnvCanvas *c)
 
 void lnv_r2d_canvas_emit_glyph_quad_phys_(LnvCanvas *c, float px, float py, float pw, float ph,
                                           float u0, float v0, float u1, float v1,
-                                          uint8_t array_idx, uint16_t layer_idx, LnvColor8 color)
+                                          uint8_t array_idx, uint16_t layer_idx, bool is_rgba, LnvColor8 color)
 {
     LnvR2dInstance_ inst;
     uint32_t tex_src;
@@ -2285,17 +2285,29 @@ void lnv_r2d_canvas_emit_glyph_quad_phys_(LnvCanvas *c, float px, float py, floa
     inst.params[2] = u1;
     inst.params[3] = v1;
     inst.extra[1] = (float)layer_idx;
-    r2d_premul_color(color, c->opacity, inst.paint0);
-    tex_src = (array_idx == 0u) ? LNV_R2D_TEX_A8_0_LIN : LNV_R2D_TEX_A8_1_LIN;
-    inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_A8;
-    inst.meta[1] = 1.0f; /* enable text gamma/contrast enhancement in render2d.hlsl */
+    if (is_rgba) {
+        /* RFC-0008 §8: color glyphs modulate alpha only (no RGB tint, no text contrast curve). */
+        float a = ((float)color.a / 255.0f) * c->opacity;
+        inst.paint0[0] = a;
+        inst.paint0[1] = a;
+        inst.paint0[2] = a;
+        inst.paint0[3] = a;
+        tex_src = (array_idx == 0u) ? LNV_R2D_TEX_RGBA_0_LIN : LNV_R2D_TEX_RGBA_1_LIN;
+        inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_RGBA;
+        inst.meta[1] = 0.0f;
+    } else {
+        r2d_premul_color(color, c->opacity, inst.paint0);
+        tex_src = (array_idx == 0u) ? LNV_R2D_TEX_A8_0_LIN : LNV_R2D_TEX_A8_1_LIN;
+        inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_A8;
+        inst.meta[1] = 1.0f; /* enable text gamma/contrast enhancement in render2d.hlsl */
+    }
     inst.meta[2] = (float)tex_src;
     r2d_emit_item_tex(c, &inst, 0u);
 }
 
 void lnv_r2d_canvas_emit_glyph_quad_dip_(LnvCanvas *c, LnvRect dst_dip,
                                          float u0, float v0, float u1, float v1,
-                                         uint8_t array_idx, uint16_t layer_idx, LnvColor8 color)
+                                         uint8_t array_idx, uint16_t layer_idx, bool is_rgba, LnvColor8 color)
 {
     LnvR2dInstance_ inst;
     LnvMat3 mp = r2d_phys_transform(c);
@@ -2329,10 +2341,21 @@ void lnv_r2d_canvas_emit_glyph_quad_dip_(LnvCanvas *c, LnvRect dst_dip,
     inst.params[2] = u1;
     inst.params[3] = v1;
     inst.extra[1] = (float)layer_idx;
-    r2d_premul_color(color, c->opacity, inst.paint0);
-    tex_src = (array_idx == 0u) ? LNV_R2D_TEX_A8_0_LIN : LNV_R2D_TEX_A8_1_LIN;
-    inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_A8;
-    inst.meta[1] = 1.0f; /* enable text gamma/contrast enhancement in render2d.hlsl */
+    if (is_rgba) {
+        float a = ((float)color.a / 255.0f) * c->opacity;
+        inst.paint0[0] = a;
+        inst.paint0[1] = a;
+        inst.paint0[2] = a;
+        inst.paint0[3] = a;
+        tex_src = (array_idx == 0u) ? LNV_R2D_TEX_RGBA_0_LIN : LNV_R2D_TEX_RGBA_1_LIN;
+        inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_RGBA;
+        inst.meta[1] = 0.0f;
+    } else {
+        r2d_premul_color(color, c->opacity, inst.paint0);
+        tex_src = (array_idx == 0u) ? LNV_R2D_TEX_A8_0_LIN : LNV_R2D_TEX_A8_1_LIN;
+        inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_A8;
+        inst.meta[1] = 1.0f; /* enable text gamma/contrast enhancement in render2d.hlsl */
+    }
     inst.meta[2] = (float)tex_src;
     r2d_emit_item_tex(c, &inst, 0u);
 }

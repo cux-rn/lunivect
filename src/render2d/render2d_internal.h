@@ -192,7 +192,7 @@ typedef struct LnvR2dAtlasPage_ {
     uint64_t lru_frame;
     uint64_t lru_seq;
     uint64_t last_canvas_seq;
-    uint8_t *cpu_pixels;         /* lazy page_size * page_size A8 shadow for batch uploads */
+    uint8_t *cpu_pixels;         /* lazy page_size * page_size * bpp shadow for batch uploads */
     uint32_t dirty_x0, dirty_y0, dirty_x1, dirty_y1;
 } LnvR2dAtlasPage_;
 
@@ -481,35 +481,35 @@ void lnv_r2d_atlas_destroy_(LnvRender2D *r);
 void lnv_r2d_atlas_reclaim_retired_(LnvRender2D *r);
 LnvResult lnv_r2d_atlas_on_recovery_(LnvRender2D *r, uint64_t new_gen);
 LnvResult lnv_r2d_atlas_flush_uploads_(LnvRender2D *r, uint64_t *out_upload_bytes);
-LnvResult lnv_r2d_atlas_alloc_glyph_slot_(LnvRender2D *r, uint16_t rw, uint16_t rh,
+LnvResult lnv_r2d_atlas_alloc_glyph_slot_(LnvRender2D *r, uint32_t fmt_idx, uint16_t rw, uint16_t rh,
                                           uint8_t *out_arr, uint16_t *out_layer,
                                           uint16_t *out_x, uint16_t *out_y, uint32_t *out_gen,
                                           bool *out_evicted, uint8_t *out_ev_arr, uint16_t *out_ev_layer);
-void lnv_r2d_atlas_touch_glyph_page_(LnvRender2D *r, uint8_t arr_idx, uint16_t layer_idx);
-void lnv_r2d_atlas_write_glyph_pixels_(LnvRender2D *r, uint8_t arr_idx, uint16_t layer_idx,
+void lnv_r2d_atlas_touch_glyph_page_(LnvRender2D *r, uint32_t fmt_idx, uint8_t arr_idx, uint16_t layer_idx);
+void lnv_r2d_atlas_write_glyph_pixels_(LnvRender2D *r, uint32_t fmt_idx, uint8_t arr_idx, uint16_t layer_idx,
                                        uint16_t slot_x, uint16_t slot_y,
                                        uint32_t glyph_w, uint32_t glyph_h,
                                        const uint8_t *pixels, uint32_t pitch);
 LnvResult lnv_r2d_atlas_flush_glyph_pages_(LnvRender2D *r, uint64_t *out_upload_bytes);
 LnvR2dImageRec_ *lnv_r2d_image_get_(LnvRender2D *r, LnvRender2DImage image);
 
-/* Canvas internal emitters shared with glyph.c (T2-R2D-03) */
+/* Canvas internal emitters shared with glyph.c (T2-R2D-03, T2-TEXT-02) */
 bool lnv_r2d_canvas_usable_(LnvCanvas *c);
 bool lnv_r2d_canvas_is_axis_aligned_positive_(const LnvMat3 *m);
 LnvMat3 lnv_r2d_canvas_phys_transform_(const LnvCanvas *c);
 void lnv_r2d_canvas_emit_glyph_quad_phys_(LnvCanvas *c, float px, float py, float pw, float ph,
                                           float u0, float v0, float u1, float v1,
-                                          uint8_t array_idx, uint16_t layer_idx, LnvColor8 color);
+                                          uint8_t array_idx, uint16_t layer_idx, bool is_rgba, LnvColor8 color);
 void lnv_r2d_canvas_emit_glyph_quad_dip_(LnvCanvas *c, LnvRect dst_dip,
                                          float u0, float v0, float u1, float v1,
-                                         uint8_t array_idx, uint16_t layer_idx, LnvColor8 color);
+                                         uint8_t array_idx, uint16_t layer_idx, bool is_rgba, LnvColor8 color);
 void lnv_r2d_canvas_emit_glyph_mesh_(LnvCanvas *c, const LnvR2dTessMesh_ *mesh,
                                      float offset_px_x, float offset_px_y, LnvColor8 color);
 
 #if defined(LNV_HAS_TEXT)
 void lnv_r2d_glyph_destroy_(LnvRender2D *r);
 void lnv_r2d_glyph_on_recovery_(LnvRender2D *r);
-void lnv_r2d_glyph_cache_evict_page_(LnvRender2D *r, uint8_t ev_arr, uint16_t ev_layer);
+void lnv_r2d_glyph_cache_evict_page_(LnvRender2D *r, uint32_t fmt_idx, uint8_t ev_arr, uint16_t ev_layer);
 size_t lnv_r2d_glyph_mesh_cache_bytes_(const LnvRender2D *r);
 #endif
 

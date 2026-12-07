@@ -85,22 +85,26 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     memset(&ld, 0, sizeof(ld));
     ld.size = (uint32_t)sizeof(ld);
     ld.fonts = col;
-    ld.text = "Ab1 \xD7\xA9\xE3\x81\x82";
+    ld.text = "SFLRTB1 \xD7\xA9\xE3\x81\x82";
     ld.text_len = strlen(ld.text);
     ld.styles = &st;
     ld.style_count = 1u;
     ld.max_width = 120.0f;
 
     if (lnv_text_layout_create(g_fuzz_font_eng, &ld, &ly) == LNV_OK) {
+        const LnvFontFace *first_face = NULL;
         rc = lnv_text_layout_run_count(ly);
         for (ri = 0u; ri < rc && tested < 8u; ++ri) {
             LnvGlyphRun gr;
             uint32_t gi;
             if (!lnv_text_layout_run(ly, ri, &gr) || gr.face == NULL) continue;
+            if (first_face == NULL) first_face = gr.face;
             for (gi = 0u; gi < gr.glyph_count && tested < 8u; ++gi) {
+                static const float k_color_sizes[3] = {16.0f, 32.0f, 64.0f};
                 LnvGlyphRasterDesc rd;
                 LnvGlyphBitmap bm;
                 LnvPathData path;
+                uint32_t si;
 
                 memset(&rd, 0, sizeof(rd));
                 rd.size_px = 16.0f;
@@ -110,6 +114,17 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 rd.hinting = (gi & 2u) ? LNV_GLYPH_HINTING_LIGHT : LNV_GLYPH_HINTING_NONE;
                 (void)lnv_text_rasterize_glyph(g_fuzz_font_eng, gr.face, gr.glyphs[gi], &rd, &bm);
 
+                /* Exercise COLOR rasterization (COLRv1/COLRv0/CBDT/sbix) at 3 sizes (RFC-0008 §7). */
+                for (si = 0u; si < 3u; ++si) {
+                    memset(&rd, 0, sizeof(rd));
+                    rd.size_px = k_color_sizes[si];
+                    rd.synthesis = (si == 2u) ? LNV_FONT_SYNTHETIC_ITALIC : 0u;
+                    rd.mode = LNV_GLYPH_RASTER_COLOR;
+                    rd.foreground = lnv_color8(200u, 120u, 60u, 220u);
+                    rd.palette = si;
+                    (void)lnv_text_rasterize_glyph(g_fuzz_font_eng, gr.face, gr.glyphs[gi], &rd, &bm);
+                }
+
                 if (lnv_text_glyph_outline(g_fuzz_font_eng, gr.face, gr.glyphs[gi], 32.0f, rd.synthesis, &path) ==
                     LNV_OK) {
                     if (lnv_path_validate(&path) != LNV_OK) {
@@ -117,6 +132,22 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                     }
                 }
                 tested++;
+            }
+        }
+        /* Also directly probe the first 6 glyph IDs in COLOR mode at 3 sizes regardless of cmap. */
+        if (first_face != NULL) {
+            static const float k_probe_sizes[3] = {16.0f, 32.0f, 64.0f};
+            uint32_t gid, si;
+            for (gid = 1u; gid <= 6u; ++gid) {
+                for (si = 0u; si < 3u; ++si) {
+                    LnvGlyphRasterDesc rd;
+                    LnvGlyphBitmap bm;
+                    memset(&rd, 0, sizeof(rd));
+                    rd.size_px = k_probe_sizes[si];
+                    rd.mode = LNV_GLYPH_RASTER_COLOR;
+                    rd.foreground = lnv_color8(180u, 90u, 220u, 255u);
+                    (void)lnv_text_rasterize_glyph(g_fuzz_font_eng, first_face, gid, &rd, &bm);
+                }
             }
         }
         lnv_text_layout_destroy(ly);

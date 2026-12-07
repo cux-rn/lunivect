@@ -4,6 +4,55 @@
 
 ---
 
+## 2026-12-07 · Neon · T2-TEXT-02 PR 2：Render2D 彩色字形绘制、RGBA8 字形页配额与双向回收、`USES_FOREGROUND` 两步缓存键、坏字形容错与 4 DPI 彩色文字 Golden（分支 `neon/T2-TEXT-02-render2d`，基于 `neon/T2-TEXT-02-text`）
+
+状态：`in progress`（按 PR #69 修订后的 RFC-0008 §8 完成 `T2-TEXT-02` 的 Render2D 部分，同时顺手解决 PR #67 审查跟进第 1 项空白条目清理。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（均含 `lnv_all_cpp_unity`）、硬件 RTX 4070 D3D11 调试层 + Vulkan 验证层（`lnv_render2d_tests` 36/36）、`-DLNV_ENABLE_IMAGE=OFF -DLNV_BUILD_SHARED=ON`、`-DLNV_ENABLE_TEXT=OFF` 与 `check_repo.py` 均通过；`r2d_color_text_{100,125,150,200}` D3D11 WARP 与 Vulkan lavapipe 逐像素比对全 4 档最大差 `2/255`、超 `2/255` 像素数为 `0`；Linux、macOS Metal 与 Android 未测试，待本 PR CI 验证）。
+
+### 做了什么
+- **RGBA8 字形页与双向回收（`src/render2d/atlas.c`、`src/render2d/render2d_internal.h`）**：
+  - 将字形图集页接口按格式索引（`A8` 1 bpp / `RGBA8` 4 bpp）泛化：A8 与 RGBA8 字形页采用总页数一半（至少 1 页）的**软上限**，常规跨帧场景优先按 `lnv_gpu_completed_frame` GPU 安全 LRU 淘汰；当同一帧内所有字形页均被占用且仍有空层或数组名额时允许临时超配额扩层，待帧完成后由用户图片分配第 4 步收回（始终为字形保留 ≥ 1 页）；若确实无空间，A8 回退轮廓路径、RGBA8 跳过不画并每帧最多记一次 `LNV_LOG_WARN`，不让画布进入错误状态；支持 1 px 透明边距 CPU 影子缓冲、脏矩形合并整块上传与设备丢失重建；
+- **彩色字形缓存、绘制、放大与坏字形容错（`src/render2d/glyph.c`、`src/render2d/canvas.c`）**：
+  - `lnv_font_face_has_color` 为真时请求 `LNV_GLYPH_RASTER_COLOR`（`subpixel_x = 0`、`NONE` 提示、`palette = 0`、跳过 `> 96 px` 矢量轮廓路径、x 取整到物理像素）；返回 `A8` 走普通灰度路径含对比度曲线，返回 `RGBA8_PREMUL` 进 RGBA8 字形页；
+  - `USES_FOREGROUND` 两步缓存键：无色键只存 `LNV_R2D_GE_USES_FG` 哨兵，再用含前景色 RGB 的键取像素；光栅化传不透明前景色 RGB（`a = 255`），绘制时在 `LNV_R2D_KIND_IMAGE_RGBA`（`meta[1] = 0`，不走文本对比度曲线）上按 `(run->color.a / 255) * canvas->opacity` 仅调制 alpha、不染 RGB，既避免 `USES_FOREGROUND` 双重乘 alpha，也让 alpha 淡入淡出直接命中缓存；
+  - 页淘汰（`r2d_glyph_cache_evict_page`）按 `(fmt_idx, array_idx, layer_idx)` 精确清理并顺带清理 `BLANK` 条目（PR #67 审查跟进第 1 项），同时仅对仍在活页上的前景着色条目保留 `USES_FG` 哨兵；
+  - 物理字号 `> 512 px` 的彩色字形及大字号退回图集的纯位图灰度字形按 512 px 光栅化并乘 `size_px / 512` 双线性放大绘制；
+  - 坏字形容错：`COLOR` 返回 `INVALID_DATA`/`LIMIT_EXCEEDED` 时自动回退 `GRAY` 并缓存在 `COLOR` 键下不再每帧重试；`GRAY` 或轮廓路径返回 `INVALID_DATA` 时记一次 `LNV_LOG_WARN`（每 `face_id` 最多一次）、存空白条目并跳过，不使画布进入错误状态。
+- **单元测试与 4 DPI 彩色文字 Golden（`tests/render2d/test_render2d.c`、`tests/golden/golden_render2d.c`、`tests/golden/ref/{d3d11,vulkan,metal}/r2d_color_text_{100,125,150,200}.png`、`tests/CMakeLists.txt`）**：
+  - 新增 `render2d.<backend>.color_glyphs` 覆盖 `USES_FOREGROUND` 两步键与 alpha 淡出命中、alpha-only 调制与 `canvas->opacity`、`> 96 px` 位图保持与 `> 512 px` 放大、COLRv0/单色字形/CBDT/sbix、COLRv1 炸弹回退与坏 GID 每面仅记一次告警、跨引擎字体面拒绝、以及 RGBA8 字形页配额/LRU 淘汰/设备丢失恢复/双向图片回收；
+  - 新增确定性合成彩色文字 4 DPI Golden `r2d_color_text_{100,125,150,200}`（COLRv1 纯色/3×3 渐变/前景色/变换/`ColrGlyph`/合成模式/alpha=128/旋转/`> 96 px`、COLRv0、CBDT、sbix、单色与灰度文本，浅底 + 深底卡片；Metal 参考图由 Vulkan lavapipe 复制，待 macOS CI 验证）。
+
+### 下一步
+- 当前等待审查的 PR 已达上限 3 个（PR #67 `T2-R2D-03`、PR #70 `T2-TEXT-02` PR 1、本 PR `T2-TEXT-02` PR 2），按 `AGENTS.md §3.7` 暂停新功能 PR，等待 Claude 审查与合流；有空位后再补 PR #68 的 2 项 Animation 跟进。
+
+---
+
+## 2026-12-07 · Neon · T2-TEXT-02 PR 1：Text 彩色字形光栅化（COLRv1 / COLRv0 / CBDT / sbix）、UTS #51 Emoji 呈现方式、字体面归属校验与 COLRv1 基准（分支 `neon/T2-TEXT-02-text`，基于 `neon/T2-R2D-03-glyphs`）
+
+状态：`in progress`（按 PR #69 修订后的 RFC-0008 与 ADR-0005 决策 4、6、14–16 完成 `T2-TEXT-02` 的 Text 模块部分；Render2D 彩色字形绘制、RGBA8 字形页配额与彩色多 DPI Golden 放在紧接着的 PR 2 `neon/T2-TEXT-02-render2d`。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`（含 `lnv_all_cpp_unity`）、`win-msvc-asan`、`win-msvc-release` 与 `-DLNV_ENABLE_IMAGE=OFF -DLNV_BUILD_SHARED=ON`、`check_repo.py` 均通过；Linux、macOS、Android 与 `shared.exports` 未测试，待本 PR CI 验证）。
+
+### 做了什么
+- **公共头、构建与依赖（`include/lunivect/text.h`、`include/lunivect/render2d_text.h`、`third_party/CMakeLists.txt`、`CMakeLists.txt`、`src/text/CMakeLists.txt`、`tools/checks/modules.json`、`docs/api/reference/`）**：
+  - `text.h` 新增 `LNV_GLYPH_RASTER_COLOR`、`LnvGlyphRasterDesc::{foreground,palette}`、`LnvGlyphBitmapFormat`（`A8` / `RGBA8_PREMUL`）、`LNV_GLYPH_BITMAP_USES_FOREGROUND`、`LnvGlyphBitmap::{format,flags}`、`lnv_font_face_has_color` 与 5 个安全上限常量（深度 32、访问节点 65536、停止点 1024、临时缓冲 64 MiB、位图档 2048 px）；同步更新 `docs/api/reference/`；
+  - `third_party/CMakeLists.txt` 为 `lnv_harfbuzz` 开启 `HB_NO_PAINT`（保留 COLOR/BITMAP 供 CBDT/sbix）；`tools/checks/modules.json` 与 `CMakeLists.txt` / `src/text/CMakeLists.txt` 接入 `text → image` 可选依赖（`LNV_ENABLE_IMAGE=OFF` 时可干净构建）；`color_glyph.c` 在 GCC/Clang 下单独以 `-ffp-contract=off` 编译（MSVC 保持 `/fp:precise`）；
+  - 修正 `docs/poc/results/poc-t2.md` 措辞为"预期一致（未在 Linux/macOS/Android 上测试）"。
+- **UTS #51 Emoji 呈现方式与字体回退（`tools/text/gen_emoji_data.py`、`src/text/emoji_data_gen.h`、`src/text/font_match.c`、`src/text/platform_win.cpp`、`src/text/platform_linux.c`）**：
+  - 从负责人批准下载的 Unicode 17.0.0 `emoji/emoji-data.txt`（SHA-256 `2cb2bb9455cda83e8481541ecf5b6dfda66a3bb89efa3fa7c5297eccf607b72b`）生成 `Emoji_Presentation`（81 区间）与 `Extended_Pictographic`（156 区间）码位表；
+  - `lnv_text_resolve_cluster_font_` 将呈现方式纳入回退缓存键，Emoji 呈现优先彩色字体（样式族列表 → 系统 Emoji 字体 → 集合内其余彩色字体 → 普通回退），文本呈现（`U+FE0E`）优先跳过彩色字体（Windows 尝试 `Segoe UI Symbol`，Linux 设 `FC_COLOR=FcFalse`），Linux `"emoji"` 按 `FC_COLOR=FcTrue` + `FC_LANG="und-zsye"` 查询；
+  - `LNV_ENABLE_IMAGE=OFF` 时，纯位图彩色字形（无轮廓无 COLR）按不覆盖处理（ADR-0005 决策 14）。
+- **从零实现的 C17 彩色字形光栅化器与字体面归属校验（`src/text/color_glyph.c`、`src/text/raster.c`、`src/text/text_engine.c`）**：
+  - `lnv_text_rasterize_glyph` 与 `lnv_text_glyph_outline` 校验 `face->owner_engine == engine`（不匹配返回 `LNV_ERR_INVALID_ARGUMENT`）；
+  - `COLOR` 按 COLRv1 → COLRv0 → CBDT/sbix → `GRAY`（`A8`）顺序执行；COLRv1 在引擎可复用临时缓冲上以预乘 sRGB 完成全部绘制节点、3 种渐变 × 3 种延伸（含扇形缺口平分）、全部 28 种 W3C 合成模式、ClipBox / 包围盒预遍历、`Var` 变体节点、合成斜体根斜切、环检测（`PaintColrGlyph` 与偏移环均返回 `LNV_ERR_INVALID_DATA`）与 5 项超限检查（`LNV_ERR_LIMIT_EXCEEDED`），并在叶子填充上通过 `FT_Outline_Render` span 回调直接着色叠加，稳态零堆分配；
+  - CBDT/sbix 通过属主线程 `hb_font_create_sub_font` + `hb_ot_color_glyph_reference_png` + `lnv_image_decode`（预乘 + 2048 px 限制）+ 预乘面积平均缩小 / 双线性放大实现，不修改共享 `hb_font`。
+- **测试、Fuzz 与基准（`tests/unit/test_color_fonts.h`、`tests/text/test_text.c`、`tests/fuzz/fuzz_font.c`、`tests/fuzz/corpus/font/`、`benchmarks/text/bench_text_color.c`、`reports/2026-12-07-text-colrv1-bench.md`）**：
+  - 程序化生成 COLRv1（全绘制节点/28 合成模式/3×3 渐变/变换/ColrLayers/ColrGlyph/ClipBox/0xFFFF）、可变 COLRv1（2 实例）、COLRv0、CBDT、sbix、5 类环/深度/节点/停止点炸弹与 Emoji 呈现合成字体对，无第三方字体入库；与独立双精度参考实现比对误差均在 ≤ 1–2/255 内，验证稳态 0 分配与 Windows `seguiemj.ttf` 51 字形全过；
+  - `fuzz_font` 新增 3 字号 `COLOR` 光栅化及 6 个合成彩色种子；
+  - `bench-text-color` 在 `win-msvc-release` 上实测 `seguiemj.ttf` 51 字形 7 轮中位数：**32 px 0.148 ms/字形**（目标 ≤ 0.3 ms）、**128 px 1.284 ms/字形**（目标 ≤ 2.5 ms）。
+
+### 下一步
+- 从本分支开 `neon/T2-TEXT-02-render2d` 实现 `T2-TEXT-02` PR 2（Render2D 彩色字形绘制、RGBA8 字形页配额与回收、`USES_FOREGROUND` 两步缓存键、> 512 px 放大、坏字形容错与 4 DPI 彩色文字 Golden）。
+
+---
+
 ## 2026-12-07 · Neon · T2-R2D-03：Render2D 字形绘制、Core/Text 上下文编号接口、DirectWrite 对比度校准、多语言 Golden 与 128 px 三角化基准（分支 `neon/T2-R2D-03-glyphs`）
 
 状态：`in progress`（按 PR #66 修订后的 RFC-0007 / RFC-0008 / ADR-0005 完整实现 `T2-R2D-03`；同时将已合并且硬件复测通过的 `T2-R2D-02`（PR #63）、`T2-ANIM-01`（PR #64）与 `T2-POC-T2`（PR #65）在 `TASKS.md` 与 `feature-matrix.md` 更新为 `done`。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含 `LNV_BUILD_SHARED=ON` 与 `-DLNV_ENABLE_TEXT=OFF` 构建验证）及硬件 RTX 4070 D3D11 调试层 + Vulkan 验证层均通过；Linux、macOS Metal、Android 与 `shared.exports` 待本 PR CI 验证）。
