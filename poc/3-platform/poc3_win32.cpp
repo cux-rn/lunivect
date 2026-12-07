@@ -106,13 +106,20 @@ static LRESULT hit_test_custom_titlebar(Win32App *app, POINT pt_screen)
     if (app->ly.btn_max().contains(pt.x, pt.y)) return HTMAXBUTTON;
     if (app->ly.btn_min().contains(pt.x, pt.y)) return HTMINBUTTON;
 
-    /* Resize borders (disabled when maximized) */
+    /* Resize borders (disabled when maximized); match Windows frame + padded border (>= 8 DIP). */
     if (!IsZoomed(app->hwnd)) {
-        const int b = app->ly.dip(6.0f);
+        RECT crc = {};
+        GetClientRect(app->hwnd, &crc);
+        const int cw = crc.right - crc.left;
+        const int ch = crc.bottom - crc.top;
+        const UINT dpi = GetDpiForWindow(app->hwnd);
+        const int sys_b = GetSystemMetricsForDpi(SM_CXFRAME, dpi) +
+                          GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        const int b = (std::max)(sys_b, app->ly.dip(8.0f));
         const bool left = pt.x < b;
-        const bool right = pt.x >= app->ly.width - b;
+        const bool right = pt.x >= cw - b;
         const bool top = pt.y < b;
-        const bool bottom = pt.y >= app->ly.height - b;
+        const bool bottom = pt.y >= ch - b;
         if (top && left) return HTTOPLEFT;
         if (top && right) return HTTOPRIGHT;
         if (bottom && left) return HTBOTTOMLEFT;

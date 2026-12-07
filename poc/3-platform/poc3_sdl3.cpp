@@ -119,7 +119,10 @@ static SDL_HitTestResult SDLCALL sdl_hit_test_cb(SDL_Window *win, const SDL_Poin
     }
 
     if (!zoomed) {
-        const int b = app->ly.dip(6.0f);
+        const UINT dpi = app->hwnd ? GetDpiForWindow(app->hwnd) : 96u;
+        const int sys_b = GetSystemMetricsForDpi(SM_CXFRAME, dpi) +
+                          GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        const int b = (std::max)(sys_b, app->ly.dip(8.0f));
         const bool left = pt->x < b;
         const bool right = pt->x >= app->ly.width - b;
         const bool top = pt->y < b;
@@ -168,11 +171,18 @@ static LRESULT CALLBACK sdl_win32_subclass_proc(HWND hwnd, UINT msg, WPARAM wPar
         if (app->ly.btn_max().contains(pt.x, pt.y)) return HTMAXBUTTON;
         if (app->ly.btn_min().contains(pt.x, pt.y)) return HTMINBUTTON;
         if (!IsZoomed(hwnd)) {
-            const int b = app->ly.dip(6.0f);
+            RECT crc = {};
+            GetClientRect(hwnd, &crc);
+            const int cw = crc.right - crc.left;
+            const int ch = crc.bottom - crc.top;
+            const UINT dpi = GetDpiForWindow(hwnd);
+            const int sys_b = GetSystemMetricsForDpi(SM_CXFRAME, dpi) +
+                              GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            const int b = (std::max)(sys_b, app->ly.dip(8.0f));
             const bool left = pt.x < b;
-            const bool right = pt.x >= app->ly.width - b;
+            const bool right = pt.x >= cw - b;
             const bool top = pt.y < b;
-            const bool bottom = pt.y >= app->ly.height - b;
+            const bool bottom = pt.y >= ch - b;
             if (top && left) return HTTOPLEFT;
             if (top && right) return HTTOPRIGHT;
             if (bottom && left) return HTBOTTOMLEFT;
@@ -375,10 +385,14 @@ int main(int argc, char **argv)
     app.hwnd = static_cast<HWND>(SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
 
     /* Scale initial window size by display scale (same as Lunivect backend_sdl3.c) */
+    int want_w = 960;
+    int want_h = 640;
     {
         float sc = SDL_GetWindowDisplayScale(app.win);
         if (sc > 0.0f && sc != 1.0f) {
-            SDL_SetWindowSize(app.win, static_cast<int>(960.0f * sc + 0.5f), static_cast<int>(640.0f * sc + 0.5f));
+            want_w = static_cast<int>(960.0f * sc + 0.5f);
+            want_h = static_cast<int>(640.0f * sc + 0.5f);
+            SDL_SetWindowSize(app.win, want_w, want_h);
         }
     }
 
@@ -388,8 +402,13 @@ int main(int argc, char **argv)
         SetWindowSubclass(app.hwnd, sdl_win32_subclass_proc, 1, reinterpret_cast<DWORD_PTR>(&app));
         MARGINS margins = {0, 0, 0, 1};
         DwmExtendFrameIntoClientArea(app.hwnd, &margins);
-        SetWindowPos(app.hwnd, nullptr, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        /*
+         * Re-apply desired client dimensions after WM_NCCALCSIZE removes the standard frame;
+         * otherwise the outer window rect (which included standard frame/caption) becomes the
+         * client area (e.g. 1462x1016 instead of 1440x960 at 150% DPI).
+         */
+        SetWindowPos(app.hwnd, nullptr, 0, 0, want_w, want_h,
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
     }
 
     if (app.bench_mode) {

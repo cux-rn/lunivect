@@ -3,11 +3,11 @@
     "file_bytes": 53760,
     "sections": {
       ".text": {
-        "virtual_bytes": 36674,
+        "virtual_bytes": 36834,
         "raw_bytes": 36864
       },
       ".rdata": {
-        "virtual_bytes": 12182,
+        "virtual_bytes": 12230,
         "raw_bytes": 12288
       },
       ".data": {
@@ -15,7 +15,7 @@
         "raw_bytes": 512
       },
       ".pdata": {
-        "virtual_bytes": 1920,
+        "virtual_bytes": 1944,
         "raw_bytes": 2048
       },
       ".rsrc": {
@@ -32,11 +32,11 @@
     "file_bytes": 1456640,
     "sections": {
       ".text": {
-        "virtual_bytes": 1126418,
+        "virtual_bytes": 1126546,
         "raw_bytes": 1126912
       },
       ".rdata": {
-        "virtual_bytes": 216506,
+        "virtual_bytes": 216562,
         "raw_bytes": 216576
       },
       ".data": {
@@ -44,7 +44,7 @@
         "raw_bytes": 34304
       },
       ".pdata": {
-        "virtual_bytes": 70788,
+        "virtual_bytes": 70836,
         "raw_bytes": 71168
       },
       ".rsrc": {
