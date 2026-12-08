@@ -48,7 +48,6 @@ LnvUiNode_ *lnv_ui_get_node_(const LnvUi *ui, LnvNode handle)
     n = (LnvUiNode_ *)lnv_handle_table_get(&ui->nodes, raw);
     if (n == NULL) return NULL;
     if ((n->flags & LNV_UI_NODE_FLAG_DESTROYING) != 0u) return NULL;
-    LNV_ASSERT(n->owner_ui == ui);
     return n;
 }
 
@@ -56,13 +55,13 @@ void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits)
 {
     LnvUiNode_ *cur = n;
     uint32_t up_bits = dirty_bits & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
-    n->dirty |= dirty_bits;
+    n->dirty |= (uint16_t)dirty_bits;
     ui->tree_dirty |= dirty_bits;
     while (up_bits != 0u && cur->parent.id != 0u) {
         LnvUiNode_ *p = lnv_ui_get_node_(ui, cur->parent);
         if (p == NULL) break;
         if ((p->dirty & up_bits) == up_bits) break;
-        p->dirty |= up_bits;
+        p->dirty |= (uint16_t)up_bits;
         cur = p;
     }
 }
@@ -171,12 +170,12 @@ static LnvResult lnv_uitree_create_node_(LnvUi *ui, const LnvUiClassEntry_ *cls,
     if (r != LNV_OK) return r;
     n = (LnvUiNode_ *)payload;
     memset(n, 0, sizeof(*n));
-    n->owner_ui = ui;
     n->self_handle.id = lnv_ui_encode_handle_(ui, raw);
     n->widget_id = cls->id;
     n->class_slot = cls->slot;
     n->flags = is_root ? LNV_UI_NODE_FLAG_ROOT : 0u;
     n->dirty = LNV_UI_DIRTY_ALL;
+    lnv_uiprop_node_init_(ui, n);
 
     if (cls->state_size > 0u) {
         n->widget_state = lnv_alloc(ui->alloc, cls->state_size, cls->state_align);
@@ -491,7 +490,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
     /* 2. Step UI clock on internal LnvAnimDriver. */
     r = lnv_uianim_step_(ui);
 
-    /* 3. Reconcile styles, subtree themes, disabled propagation, and inherited properties top-down. */
+    /* 3. Reconcile styles, subtree themes, disabled propagation, and hot layout/inherited caches top-down. */
     if (r == LNV_OK && (ui->tree_dirty & (LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT)) != 0u) {
         r = lnv_uistyle_reconcile_(ui);
     }

@@ -136,75 +136,123 @@ typedef struct LnvUiClassEntry_ {
     uint32_t attached_prop_count;
 } LnvUiClassEntry_;
 
-/* ==== Per-Node Sparse Property Slot (8-layer priority, RFC-0011 §4.3) ======================== */
+/* ==== Per-Node Compact Own Property Slot (LOCAL / BINDING only, RFC-0011 §4.3) =============== */
 
-#define LNV_UI_LAYER_HAS_INHERITED 0x01u
-#define LNV_UI_LAYER_HAS_STYLE_TYPE 0x02u
-#define LNV_UI_LAYER_HAS_STYLE_CLASS 0x04u
-#define LNV_UI_LAYER_HAS_STYLE_STATE 0x08u
-#define LNV_UI_LAYER_HAS_LOCAL 0x10u
-#define LNV_UI_LAYER_HAS_BINDING 0x20u
-#define LNV_UI_LAYER_HAS_ANIMATION 0x40u
+typedef struct LnvUiOwnPropSlot_ {
+    LnvPropId prop_id;           /* sorted ascending in LnvUiNode_.own_props */
+    uint8_t source;              /* LNV_SOURCE_LOCAL or LNV_SOURCE_BINDING */
+    uint8_t pad_[3];
+    uint32_t write_seq;          /* monotonic write sequence (later writer wins) */
+    LnvUiStoredVal_ value;
+} LnvUiOwnPropSlot_;
 
-typedef struct LnvUiPropSlot_ {
-    LnvPropId prop_id;
-    uint32_t present_mask;       /* bitmask of LNV_UI_LAYER_HAS_* */
-    uint32_t local_seq;          /* tie-breaker: LOCAL vs BINDING (higher wins) */
-    uint32_t binding_seq;
-    LnvUiStoredVal_ inherited_val;
-    LnvUiStoredVal_ style_type_val;
-    LnvUiStoredVal_ style_class_val;
-    LnvUiStoredVal_ style_state_val;
-    LnvUiStoredVal_ local_val;
-    LnvUiStoredVal_ binding_val;
-    LnvUiStoredVal_ anim_val;
-    LnvValueSource effective_source;
-} LnvUiPropSlot_;
+/* ==== Cached Resolved Style Set (Shared Immutable Entry Across Matching Nodes) =============== */
 
-/* ==== Node Record (Stored in LnvHandleTable) ================================================= */
+typedef struct LnvUiStylePropEntry_ {
+    LnvPropId prop_id;           /* sorted ascending for binary search */
+    uint32_t prop_slot;
+    const LnvUiStoredVal_ *val;  /* borrowed from compiled theme; ZERO copy */
+    LnvValueSource source;       /* STYLE_STATE, STYLE_CLASS, or STYLE_TYPE */
+    int64_t transition_ns;
+    LnvEasing transition_easing;
+} LnvUiStylePropEntry_;
+
+typedef struct LnvUiStyleSet_ {
+    uint64_t key_hash;
+    uint64_t theme_id;
+    uint32_t registry_version;
+    uint32_t class_slot;
+    LnvStates states;
+    uint32_t *class_str_ids;     /* sorted interned style class IDs */
+    uint32_t class_str_count;
+    LnvUiStylePropEntry_ *entries;
+    uint32_t entry_count;
+    uint32_t entry_cap;
+} LnvUiStyleSet_;
+
+/* ==== Hot Fixed Caches on LnvUiNode_ (Layout & Inherited Typography, RFC-0011 §4.3) ========== */
+
+#define LNV_UI_HOT_FLAG_ENABLED 0x01u
+#define LNV_UI_HOT_FLAG_CLIP 0x02u
+#define LNV_UI_HOT_FLAG_HIT_TEST 0x04u
+#define LNV_UI_HOT_FLAG_MIRROR 0x08u
+
+typedef struct LnvUiHotLayout_ {
+    LnvLength width;
+    LnvLength height;
+    LnvLength min_width;
+    LnvLength min_height;
+    LnvLength max_width;
+    LnvLength max_height;
+    LnvThickness margin;
+    uint8_t h_align;
+    uint8_t v_align;
+    uint8_t visibility;
+    uint8_t direction;           /* resolved LTR (1) / RTL (2) */
+    uint8_t flags;               /* LNV_UI_HOT_FLAG_* */
+    uint8_t pad_[3];
+} LnvUiHotLayout_;
+
+typedef struct LnvUiHotInherited_ {
+    LnvColor8 foreground;
+    float font_size;
+    uint32_t font_family_str;    /* retained interned ID in ui->strings (0 = "") */
+    uint32_t lang_str;           /* retained interned ID in ui->strings (0 = "") */
+    int16_t font_weight;
+    uint8_t font_style;
+    uint8_t pad_;
+} LnvUiHotInherited_;
+
+/* ==== Node Record (Stored in LnvHandleTable, Target <= 256 B Fixed Footprint) ================ */
 
 typedef struct LnvUiNode_ {
-    LnvUi *owner_ui;             /* verified in Debug builds */
     LnvNode self_handle;
-    LnvWidgetClassId widget_id;
-    uint32_t class_slot;
-    uint32_t flags;              /* LNV_UI_NODE_FLAG_* */
-    uint32_t dirty;              /* LNV_UI_DIRTY_* */
-    LnvStates states;
-    LnvStates styled_states;     /* states at last style evaluation (for transition detection) */
-    uint64_t styled_theme_id;    /* effective theme_id at last style evaluation */
-    uint32_t styled_reg_version; /* ui->registry_version at last style evaluation */
-    bool has_styled_once;
-    LnvTheme *theme;             /* retained subtree theme scope; NULL = inherit from parent/ui */
-    uint32_t *style_classes;     /* interned string IDs attached via lnv_node_add_class */
-    uint32_t style_class_count;
-    uint32_t style_class_cap;
     LnvNode parent;
     LnvNode first_child;
     LnvNode last_child;
     LnvNode next_sibling;
     LnvNode prev_sibling;
-    uint32_t child_count;
-    uint32_t name_str_id;        /* 0 = unnamed */
     void *user;
     void *widget_state;          /* class->state_size bytes if > 0 */
-    LnvUiPropSlot_ *props;       /* small sparse array sorted by prop_id */
-    uint32_t prop_count;
-    uint32_t prop_cap;
+
+    LnvWidgetClassId widget_id;
+    uint32_t class_slot;
+    uint32_t child_count;
+    uint32_t name_str_id;        /* 0 = unnamed */
+    LnvStates states;
+    LnvStates styled_states;     /* states at last style evaluation (for transition detection) */
+    uint32_t anim_count;         /* active or fill-forwards-holding animations on this node */
+    uint16_t flags;              /* LNV_UI_NODE_FLAG_* */
+    uint16_t dirty;              /* LNV_UI_DIRTY_* */
+    uint16_t own_prop_count;     /* sparse local/binding array count */
+    uint16_t own_prop_cap;
+    uint16_t style_class_count;  /* sorted interned style class IDs */
+    uint16_t style_class_cap;
+
+    LnvUiOwnPropSlot_ *own_props;/* NULL until local/binding set on THIS node */
+    const LnvUiStyleSet_ *style_set; /* borrowed from UI style-set cache (NULL until first style pass) */
+    LnvTheme *theme;             /* retained subtree theme scope; NULL = inherit from parent/ui */
+    uint32_t *style_classes;     /* NULL until lnv_node_add_class called; kept sorted ascending */
+
+    LnvUiHotLayout_ layout_cache;
+    LnvUiHotInherited_ inherit_cache;
 } LnvUiNode_;
 
-/* ==== Animation Binding Slot (Reusable Pool, Zero Steady-State Allocs) ======================= */
+/* ==== Animation Binding Slot (Reusable Pool Owns Animated Values, Zero Node Footprint) ======= */
 
 typedef struct LnvUiAnimSlot_ {
-    bool active;
+    bool active;                 /* currently ticking on LnvAnimDriver */
+    bool holding;                /* finished with FILL_FORWARDS/BOTH; value retained until cancel/replace */
+    bool has_val;                /* current_val holds a materialized animated value */
+    bool auto_destroy;
+    bool is_transition;          /* true for style transitions (never clobbers explicit lnv_node_animate) */
     LnvAnim anim;
     LnvNode node;
     LnvPropId prop_id;
     LnvValueType prop_type;
     LnvLengthUnit length_unit;   /* DP or PX when prop_type == LNV_VALUE_LENGTH */
     LnvAnimFillMode fill_mode;
-    bool auto_destroy;
-    bool is_transition;          /* true for style transitions (never clobbers explicit lnv_node_animate) */
+    LnvUiStoredVal_ current_val; /* animated value lives here, NOT on LnvUiNode_ */
     LnvAnimCallbackFn user_on_complete;
     LnvAnimCallbackFn user_on_cancel;
     void *user_data;
@@ -237,6 +285,7 @@ struct LnvUi {
     /* Registries */
     LnvVec classes;              /* LnvUiClassEntry_ */
     LnvVec props;                /* LnvUiPropEntry_ */
+    LnvVec inheritable_props;    /* uint32_t prop_slots with LNV_PROP_INHERITS */
     LnvVec events;               /* LnvUiEventEntry_ */
     uint32_t next_custom_widget_id;
     uint32_t next_custom_prop_id;
@@ -245,10 +294,13 @@ struct LnvUi {
     uint32_t registry_version;   /* bumped on widget/property registration; invalidates compiled themes */
     uint32_t write_seq;          /* monotonic sequence for local vs binding precedence */
 
-    /* Compiled themes cache & reusable style evaluation scratch (zero steady-state allocs) */
-    LnvVec compiled_themes;      /* LnvUiCompiledTheme_ */
-    LnvVec style_scratch;        /* LnvUiStyleAccum_ */
-    LnvVec style_prop_scratch;   /* uint32_t prop_slot scratch */
+    /* Pointer-stable compiled themes, resolved style-set cache & reusable scratch */
+    LnvVec compiled_themes;      /* LnvUiCompiledTheme_ * (pointer-stable) */
+    LnvVec style_sets;           /* LnvUiStyleSet_ * (pointer-stable) */
+    uint32_t *style_set_buckets; /* open-addressing hash index (0 = empty, else idx + 1) */
+    uint32_t style_set_bucket_cap;
+    LnvVec style_scratch;        /* LnvUiStyleAccum_ (only used on style-set cache miss) */
+    LnvVec style_diff_scratch;   /* LnvUiStyleDiff_ (reused across style swaps, 0 allocs) */
 
     /* Frame & dirty state */
     LnvUiFrameInfo frame;
@@ -339,23 +391,27 @@ bool lnv_uireg_class_has_prop_(const LnvUi *ui, uint32_t class_slot, LnvPropId p
 bool lnv_uireg_class_has_attached_(const LnvUi *ui, uint32_t class_slot, LnvPropId prop_id);
 
 /* ui_props.c */
+void lnv_uiprop_node_init_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uiprop_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
+const LnvUiStylePropEntry_ *lnv_uistyle_set_find_(const LnvUiStyleSet_ *ss, LnvPropId prop_id);
+bool lnv_uiprop_has_own_(const LnvUiNode_ *n, LnvPropId prop_id);
 bool lnv_uiprop_is_applicable_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 LnvValueSource lnv_uiprop_eval_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValue *out_value);
 LnvValueSource lnv_uiprop_eval_base_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop,
                                      LnvValue *out_value);
-LnvResult lnv_uiprop_set_layer_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValueSource layer,
-                                const LnvValue *val, bool notify_widget);
-void lnv_uiprop_clear_layer_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValueSource layer,
-                             bool notify_widget);
+LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValueSource layer,
+                              const LnvValue *val, bool notify_widget);
+void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, bool notify_widget);
 void lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
+void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
+void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent);
 LnvResult lnv_uiprop_reconcile_inherited_(LnvUi *ui);
-LnvResult lnv_uiprop_reconcile_node_inherited_(LnvUi *ui, LnvUiNode_ *parent, LnvUiNode_ *child);
 
 /* ui_anim.c */
 LnvResult lnv_uianim_init_(LnvUi *ui);
 void lnv_uianim_destroy_(LnvUi *ui);
 void lnv_uianim_cancel_for_node_(LnvUi *ui, LnvNode node);
+const LnvUiStoredVal_ *lnv_uianim_find_val_(const LnvUi *ui, LnvNode node, LnvPropId prop_id);
 void lnv_uianim_start_transition_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *pe,
                                   const LnvValue *from_val, const LnvValue *to_val,
                                   int64_t duration_ns, LnvEasing easing);

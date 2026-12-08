@@ -866,6 +866,102 @@ static void test_randomized_tree_ops(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== 7. Compact Storage & 10,000-Node Memory Budget (<= 512 B/node, RFC-0011 §4.3) ========== */
+
+static void test_compact_storage_10k_nodes(void)
+{
+    CountAllocState cas;
+    LnvAllocator ca;
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    LnvWidgetClassId row_id = 0u, col_id = 0u, text_id = 0u, btn_id = 0u;
+    LnvWidgetClassDesc wd;
+    LnvNode root;
+    uint64_t bytes_before, bytes_after, per_node;
+    uint32_t i, j, created = 0u;
+
+    memset(&cas, 0, sizeof(cas));
+    memset(&ca, 0, sizeof(ca));
+    ca.alloc = ca_alloc;
+    ca.realloc = ca_realloc;
+    ca.free = ca_free;
+    ca.user = &cas;
+
+    cd.allocator = &ca;
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.base = "Control";
+    wd.content = LNV_CONTENT_MULTIPLE;
+    wd.name = "Row";
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &row_id) == LNV_OK);
+    wd.name = "Column";
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &col_id) == LNV_OK);
+    wd.content = LNV_CONTENT_NONE;
+    wd.name = "Text";
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &text_id) == LNV_OK);
+    wd.content = LNV_CONTENT_SINGLE;
+    wd.focusable = true;
+    wd.name = "Button";
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &btn_id) == LNV_OK);
+
+    /* Set inheritable properties on Root: must NOT copy property slots into descendants. */
+    root = lnv_ui_root(ui);
+    LNV_CHECK_OK(lnv_node_set_float(ui, root, LNV_PROP_FONT_SIZE, 16.0f));
+    LNV_CHECK_OK(lnv_node_set_color(ui, root, LNV_PROP_FOREGROUND, lnv_color8(20u, 30u, 40u, 255u)));
+    LNV_CHECK_OK(lnv_node_set_string(ui, root, LNV_PROP_FONT_FAMILY, "Inter"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, root, LNV_PROP_LANG, "en-US"));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, root, LNV_PROP_DIRECTION, 2u)); /* rtl */
+
+    bytes_before = cas.live_bytes;
+    /* Build 10,000 mixed nodes: 200 Columns * (1 Row + 48 leaf Text/Button) = 10,000 nodes. */
+    for (i = 0u; i < 200u; ++i) {
+        LnvNode col = {0u}, row = {0u};
+        LNV_REQUIRE(lnv_node_create(ui, col_id, &col) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, root, col) == LNV_OK);
+        created++;
+        LNV_REQUIRE(lnv_node_create(ui, row_id, &row) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, row) == LNV_OK);
+        created++;
+        for (j = 0u; j < 48u; ++j) {
+            LnvNode leaf = {0u};
+            LnvWidgetClassId cid = (j & 1u) == 0u ? text_id : btn_id;
+            LNV_REQUIRE(lnv_node_create(ui, cid, &leaf) == LNV_OK);
+            LNV_REQUIRE(lnv_node_append(ui, row, leaf) == LNV_OK);
+            created++;
+        }
+    }
+    LNV_CHECK_EQ_U64(created, 10000u);
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    /* Verify inherited properties resolve accurately on deep leaf without slot copies. */
+    {
+        LnvNode sample_col = lnv_node_first_child(ui, root);
+        LnvNode sample_row = lnv_node_first_child(ui, sample_col);
+        LnvNode sample_leaf = lnv_node_first_child(ui, sample_row);
+        LnvValue v;
+        LNV_CHECK_NEAR(lnv_node_get_float(ui, sample_leaf, LNV_PROP_FONT_SIZE), 16.0f, 1e-5f);
+        LNV_CHECK_EQ_U64(lnv_node_value_source(ui, sample_leaf, LNV_PROP_FONT_SIZE), LNV_SOURCE_INHERITED);
+        LNV_CHECK_OK(lnv_node_get(ui, sample_leaf, LNV_PROP_FOREGROUND, &v));
+        LNV_CHECK_EQ_U64(v.u.color.r, 20u);
+        LNV_CHECK_EQ_U64(lnv_node_value_source(ui, sample_leaf, LNV_PROP_FOREGROUND), LNV_SOURCE_INHERITED);
+        LNV_CHECK_OK(lnv_node_get(ui, sample_leaf, LNV_PROP_DIRECTION, &v));
+        LNV_CHECK_EQ_U64(v.u.bits, 2u);
+    }
+
+    bytes_after = cas.live_bytes;
+    per_node = (bytes_after - bytes_before) / (uint64_t)created;
+    LNV_CHECK(per_node <= 512u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_core) = {
     {"ui.core.lifecycle_and_threads", test_lifecycle_and_threads},
     {"ui.core.registry_and_callbacks", test_registry_and_callbacks},
@@ -873,5 +969,6 @@ LNV_TEST_SUITE(ui_core) = {
     {"ui.core.property_system", test_property_system},
     {"ui.core.animation_and_zero_alloc", test_animation_layer_and_zero_alloc},
     {"ui.core.randomized_tree_ops", test_randomized_tree_ops},
+    {"ui.core.compact_storage_10k_nodes", test_compact_storage_10k_nodes},
 };
 LNV_TEST_SUITE_COUNT(ui_core);

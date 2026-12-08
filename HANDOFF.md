@@ -14,11 +14,12 @@
 - **不可变跨线程主题与内置三套主题（`src/ui/ui_theme.c`）**：
   - `LnvTheme` 采用原子引用计数、深拷贝全部 20 种值类型与 O(1) 哈希令牌索引，支持 `[any-thread]` 创建/查询/保留/释放，并校验跨 `LnvContext` 误用与 `LNV_THEME_MAX_TOKENS`/`LNV_THEME_MAX_RULES` 上限；
   - `lnv_theme_create_builtin` 接入 `src/ui/generated/builtin_themes.c`（Light / Dark / High Contrast × regular/compact/comfortable 三档密度，以及自定义 `accent` 自动派生 `accentHover`/`accentPressed`/`accentText`/`focusRing`）；`lnv_ui_create` / `lnv_ui_set_theme(NULL)` 默认启用 Light Regular 主题。
-- **规则编译缓存、三层样式解析、子树作用域与过渡（`src/ui/{ui_theme.c,ui_props.c,ui_anim.c,ui_value.c,ui_registry.c,ui_tree.c}`）**：
-  - 按 `(theme_id, registry_version)` 编译并缓存选择器规则，从基主题到派生主题展开，派生主题覆盖的令牌自动作用于基主题规则；未知属性/缺失令牌/类型不匹配单次 `WARN` 跳过不让主题失败；支持 `COLOR` 令牌/字面量自动转为实心 `BRUSH`；
-  - 支持 `类型 [.类]* [:状态]*`（含控件类继承与多类匹配），优先级严格按 `STYLE_STATE > STYLE_CLASS > STYLE_TYPE` 且同层后出现/派生优先；
-  - `lnv_ui_update` 单遍自顶向下完成：子树主题作用域解析、`LNV_PROP_ENABLED → LNV_STATE_DISABLED` 传播、样式重算、可继承属性对账，以及状态变更触发的样式过渡（含实心 `BRUSH` 颜色插值、`reduced_motion` 立即完成、不覆盖显式 `lnv_node_animate`、稳态零堆分配）。
-- **单元测试（`tests/ui/test_ui_style.c` → `ui.style`）**：覆盖内置主题/密度/自定义强调色/多线程并发安全、8 层优先级/派生令牌覆盖/多类与继承匹配/非法设置项容错/子树主题作用域、受管状态位拒绝/类名校验/`enabled` 禁用传播，以及标量+实心画刷过渡、减少动画与计数分配器 5 轮完整状态过渡 **0 堆分配**证明。
+- **规则编译缓存、共享解析样式集、子树作用域与过渡（`src/ui/{ui_theme.c,ui_props.c,ui_anim.c,ui_value.c,ui_registry.c,ui_tree.c}`）**：
+  - 合并 PR #83 紧凑属性存储后，按审查意见改用指针稳定的 `LnvUiCompiledTheme_` 与共享不可变 `LnvUiStyleSet_` 缓存（以 `(theme_id, registry_version, class_slot, sorted style_classes[], states)` O(1) 哈希索引，条目直接借用编译后主题的不可变值，零拷贝）；
+  - 状态切换（含 3 停靠点渐变画刷规则）仅交换 `node->style_set` 指针并做排序双指针 diff 触发过渡/通知，不再对每个节点线性扫描全部规则、不再复制样式值到节点；
+  - `lnv_ui_update` 单遍自顶向下完成：子树主题作用域解析、`LNV_PROP_ENABLED → LNV_STATE_DISABLED` 传播、样式集指针切换与热布局/热继承字段刷新，以及状态过渡（含实心 `BRUSH` 颜色插值、`reduced_motion` 立即完成、不覆盖显式 `lnv_node_animate`、稳态零堆分配）。
+- **单元测试与 1 万节点内存基准（`tests/ui/test_ui_style.c` → `ui.style`、`benchmarks/ui/bench_ui_memory.c`、`reports/2026-12-08-ui-10k-node-memory.md`）**：
+  - 覆盖内置主题/密度/自定义强调色/多线程并发安全、8 层优先级/派生令牌覆盖/多类与继承匹配/非法设置项容错/子树主题作用域、受管状态位拒绝/类名校验/`enabled` 禁用传播、标量+实心画刷过渡与 5 轮零分配、**3 停靠点渐变画刷 10 轮状态切换零分配**，以及 **1 万节点内置主题混合树内存验收**（Windows Release 实测 `241.71 B/节点`，叠加 20% 本地属性 `270.51 B/节点`，均远低于 `≤ 512 B/节点` 目标）。
 
 ### 下一步
 - 待审 PR 已达 3 个上限（PR #80、PR #83、本 PR），暂停开新实现 PR，等待 Claude 审查意见并及时响应；PR #83 合并后继续推进 `T2-UI-01` PR 3/5（布局引擎）。
@@ -42,9 +43,9 @@
 - **核心实现（`src/ui/{ui_internal.h,ui_value.c,ui_registry.c,ui_tree.c,ui_props.c,ui_anim.c}`）**：
   - **节点树与生命周期（`ui_tree.c`）**：`LnvHandleTable`（tag `0x38` + 每 UI 24 位随机 `handle_salt` 检测跨 UI `STALE_HANDLE`）、`lnv_ui_begin_frame`/`update`/`needs_frame`/`invalidate`、线程安全的 `lnv_ui_post`（`LnvAtomicU32 post_count` 无锁查询 + `post_drain` 复用零稳态分配 + 唤醒 `host.request_frame`）、递归销毁与回调重入期延迟销毁、循环父子/内容模型（`NONE`/`SINGLE`/`MULTIPLE`）/最大深度 256 校验与 `lnv_node_find`；
   - **控件/属性/事件注册表（`ui_registry.c`）**：启动自动注册生成的 `Node`/`Control`/`Root` 及其全部内置属性与核心事件（含 `maxWidth`/`maxHeight` 的 `AUTO` 语义）；支持第三方自定义控件/属性/事件注册（ID ≥ `0x10000`）、基类回调合并继承与冲突拒绝；
-  - **值与 8 层属性系统（`ui_value.c`、`ui_props.c`）**：引用计数 UTF-8 字符串驻留池（受 `LNV_UI_MAX_STRING_BYTES` 限制）、全部 20 种 `LnvValueType` 校验与深拷贝、`ANIMATION > LOCAL/BINDING（同层按 seq） > STYLE_STATE > STYLE_CLASS > STYLE_TYPE > INHERITED > DEFAULT` 优先级解析、`Control` 派生类 `focusable` 默认覆盖、附加属性与可继承属性在 `lnv_ui_update` 统一对账、`property_changed` 回调以及全部类型化读写便捷接口；
-  - **动画层（`ui_anim.c`）**：内置 `LnvAnimDriver`（同步 `reduced_motion`）、可复用 `anim_slots` 池、`lnv_node_animate` / `lnv_node_animate_to`、`FILL_NONE` 完成移除与 `FILL_FORWARDS` 保持、节点销毁自动取消动画、与 `lnv_ui_needs_frame` / `out_deadline_ns` 对接。
-- **单元测试（`tests/ui/{ui_main.c,test_ui_core.c}` → `ui.core`）**：覆盖生命周期/跨线程/跨 UI/`post` FIFO、注册表/继承/延迟销毁、树操作/环路/内容模型/深度 256、全部属性类型/校验/附加属性/继承传播/深拷贝、动画驱动 + 计数分配器稳态零分配证明 + `reduced_motion` + 延迟截止时间，以及 1000 步随机树操作属性测试。
+  - **值与 8 层属性系统（`ui_value.c`、`ui_props.c`）**：引用计数 UTF-8 字符串驻留池（受 `LNV_UI_MAX_STRING_BYTES` 限制）、全部 20 种 `LnvValueType` 校验与深拷贝；按审查意见重构紧凑存储：节点上仅存单槽稀疏数组 `own_props`（`LOCAL`/`BINDING` 合并、惰性初始容量 2）、动画值存进 `ui->anim_slots` 池（节点仅记 `anim_count`）、样式层预留指向共享不可变 `LnvUiStyleSet_` 的借用指针（零拷贝）、继承值不复制到后代（取值沿祖先链查找，预计算 `inheritable_props` 列表并把热布局属性 `layout_cache` 与热继承字体/前景色 `inherit_cache` 缓存到节点固定字段）；
+  - **动画层（`ui_anim.c`）**：内置 `LnvAnimDriver`（同步 `reduced_motion`）、可复用 `anim_slots` 池（直接持有动画值及 `FILL_FORWARDS` 保持状态）、`lnv_node_animate` / `lnv_node_animate_to`、节点销毁自动取消动画、与 `lnv_ui_needs_frame` / `out_deadline_ns` 对接。
+- **单元测试（`tests/ui/{ui_main.c,test_ui_core.c}` → `ui.core`）**：覆盖生命周期/跨线程/跨 UI/`post` FIFO、注册表/继承/延迟销毁、树操作/环路/内容模型/深度 256、全部属性类型/校验/附加属性/继承传播/深拷贝、动画驱动 + 计数分配器稳态零分配证明 + `reduced_motion` + 延迟截止时间、1000 步随机树操作属性测试，以及 1 万混合节点（Row/Column/Text/Button，根节点设可继承属性）计数分配器内存预算验收（≤ 512 字节/节点）。
 
 ### 下一步
 - 等待本 PR 与 PR #80（`T2-PLAT-03`）审查合并；

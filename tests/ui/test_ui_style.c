@@ -17,13 +17,17 @@ typedef struct StyleCountAlloc {
     uint64_t allocs;
     uint64_t reallocs;
     uint64_t frees;
+    uint64_t live_bytes;
 } StyleCountAlloc;
 
 static void *sca_alloc(void *user, size_t size, size_t align)
 {
     StyleCountAlloc *s = (StyleCountAlloc *)user;
     void *p = lnv_alloc(lnv_default_allocator(), size, align);
-    if (p != NULL) s->allocs++;
+    if (p != NULL) {
+        s->allocs++;
+        s->live_bytes += size;
+    }
     return p;
 }
 
@@ -31,14 +35,20 @@ static void *sca_realloc(void *user, void *ptr, size_t old_size, size_t new_size
 {
     StyleCountAlloc *s = (StyleCountAlloc *)user;
     void *p = lnv_realloc(lnv_default_allocator(), ptr, old_size, new_size, align);
-    if (p != NULL) s->reallocs++;
+    if (p != NULL) {
+        s->reallocs++;
+        s->live_bytes = s->live_bytes - old_size + new_size;
+    }
     return p;
 }
 
 static void sca_free(void *user, void *ptr, size_t size, size_t align)
 {
     StyleCountAlloc *s = (StyleCountAlloc *)user;
-    if (ptr != NULL) s->frees++;
+    if (ptr != NULL) {
+        s->frees++;
+        s->live_bytes -= size;
+    }
     lnv_free(lnv_default_allocator(), ptr, size, align);
 }
 
@@ -614,10 +624,256 @@ static void test_transitions_reduced_motion_and_zero_alloc(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== 5. Gradient Brush State Toggle Zero-Alloc Proof ======================================== */
+
+static void test_gradient_brush_state_zero_alloc(void)
+{
+    StyleCountAlloc cas;
+    LnvAllocator ca;
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    LnvTheme *th = NULL;
+    LnvWidgetClassId panel_id = 0u, btn_id = 0u;
+    LnvNode btn = {0u};
+    LnvValue v;
+    uint64_t allocs_before, reallocs_before;
+    uint32_t i;
+
+    memset(&cas, 0, sizeof(cas));
+    memset(&ca, 0, sizeof(ca));
+    ca.alloc = sca_alloc;
+    ca.realloc = sca_realloc;
+    ca.free = sca_free;
+    ca.user = &cas;
+
+    cd.allocator = &ca;
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    {
+        LnvGradientStop base_stops[3] = {
+            {0.0f, {20u, 30u, 40u, 255u}},
+            {0.5f, {60u, 90u, 120u, 255u}},
+            {1.0f, {10u, 15u, 20u, 255u}},
+        };
+        LnvGradientStop state_stops[3] = {
+            {0.0f, {250u, 80u, 40u, 255u}},
+            {0.5f, {240u, 180u, 60u, 255u}},
+            {1.0f, {220u, 240u, 90u, 255u}},
+        };
+        LnvValue b_base, b_state;
+        LnvStyleSetter s_base[1], s_state[1];
+        LnvStyleRule rules[2];
+        LnvThemeDesc td = lnv_theme_desc_default();
+
+        memset(&b_base, 0, sizeof(b_base));
+        b_base.type = LNV_VALUE_BRUSH;
+        b_base.u.brush.kind = LNV_PAINT_LINEAR_GRADIENT;
+        b_base.u.brush.p0 = lnv_vec2(0.0f, 0.0f);
+        b_base.u.brush.p1 = lnv_vec2(1.0f, 1.0f);
+        b_base.u.brush.stops = base_stops;
+        b_base.u.brush.stop_count = 3u;
+        b_base.u.brush.spread = LNV_GRADIENT_PAD;
+
+        memset(&b_state, 0, sizeof(b_state));
+        b_state.type = LNV_VALUE_BRUSH;
+        b_state.u.brush.kind = LNV_PAINT_RADIAL_GRADIENT;
+        b_state.u.brush.p0 = lnv_vec2(0.5f, 0.5f);
+        b_state.u.brush.radius = 0.8f;
+        b_state.u.brush.stops = state_stops;
+        b_state.u.brush.stop_count = 3u;
+        b_state.u.brush.spread = LNV_GRADIENT_PAD;
+
+        s_base[0].property = "background";
+        s_base[0].value = b_base;
+        s_base[0].token = NULL;
+        s_base[0].transition_ns = 0;
+        s_base[0].transition_easing = lnv_easing_preset(LNV_EASE_LINEAR);
+
+        s_state[0].property = "background";
+        s_state[0].value = b_state;
+        s_state[0].token = NULL;
+        s_state[0].transition_ns = 0;
+        s_state[0].transition_easing = lnv_easing_preset(LNV_EASE_LINEAR);
+
+        rules[0].widget = "Button";
+        rules[0].style_class = NULL;
+        rules[0].states = 0u;
+        rules[0].setters = s_base;
+        rules[0].setter_count = 1u;
+
+        rules[1].widget = "Button";
+        rules[1].style_class = NULL;
+        rules[1].states = LNV_STATE_CHECKED;
+        rules[1].setters = s_state;
+        rules[1].setter_count = 1u;
+
+        td.rules = rules;
+        td.rule_count = 2u;
+        LNV_REQUIRE(lnv_theme_create(ctx, &td, &th) == LNV_OK);
+    }
+
+    {
+        LnvUiDesc ud = lnv_ui_desc_default();
+        ud.theme = th;
+        LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    }
+    LNV_REQUIRE(register_styled_widgets(ui, &panel_id, &btn_id) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, btn_id, &btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), btn) == LNV_OK);
+
+    /* Warm up both style sets (base linear gradient + checked radial gradient). */
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK_EQ_U64(v.u.brush.kind, LNV_PAINT_LINEAR_GRADIENT);
+    LNV_CHECK_EQ_U64(v.u.brush.stop_count, 3u);
+    LNV_CHECK_EQ_U64(v.u.brush.stops[0].color.r, 20u);
+
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK_EQ_U64(v.u.brush.kind, LNV_PAINT_RADIAL_GRADIENT);
+    LNV_CHECK_EQ_U64(v.u.brush.stop_count, 3u);
+    LNV_CHECK_EQ_U64(v.u.brush.stops[0].color.r, 250u);
+
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, false));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    /* Steady state: 10 back-and-forth gradient state switches MUST allocate ZERO heap bytes! */
+    allocs_before = cas.allocs;
+    reallocs_before = cas.reallocs;
+    for (i = 0u; i < 10u; ++i) {
+        LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &v));
+        LNV_CHECK_EQ_U64(v.u.brush.kind, LNV_PAINT_RADIAL_GRADIENT);
+        LNV_CHECK_EQ_U64(v.u.brush.stops[0].color.r, 250u);
+
+        LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, false));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &v));
+        LNV_CHECK_EQ_U64(v.u.brush.kind, LNV_PAINT_LINEAR_GRADIENT);
+        LNV_CHECK_EQ_U64(v.u.brush.stops[0].color.r, 20u);
+    }
+    LNV_CHECK_EQ_U64(cas.allocs - allocs_before, 0u);
+    LNV_CHECK_EQ_U64(cas.reallocs - reallocs_before, 0u);
+
+    lnv_theme_release(th);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== 6. 10,000-Node Themed Mixed Tree Memory Budget (<= 512 B/node) ========================= */
+
+static void test_themed_10k_node_memory_budget(void)
+{
+    StyleCountAlloc cas;
+    LnvAllocator ca;
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    LnvWidgetClassId row_id = 0u, col_id = 0u, text_id = 0u, btn_id = 0u;
+    LnvWidgetClassDesc wd;
+    LnvNode root;
+    uint64_t bytes_before, bytes_after, per_node;
+    uint32_t i, j, created = 0u;
+
+    memset(&cas, 0, sizeof(cas));
+    memset(&ca, 0, sizeof(ca));
+    ca.alloc = sca_alloc;
+    ca.realloc = sca_realloc;
+    ca.free = sca_free;
+    ca.user = &cas;
+
+    cd.allocator = &ca;
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    /* Uses built-in Default Light theme automatically. */
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.base = "Control";
+    wd.content = LNV_CONTENT_MULTIPLE;
+    wd.name = "Row";
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &row_id) == LNV_OK);
+    wd.name = "Column";
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &col_id) == LNV_OK);
+    wd.content = LNV_CONTENT_NONE;
+    wd.name = "Text";
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &text_id) == LNV_OK);
+    wd.content = LNV_CONTENT_SINGLE;
+    wd.focusable = true;
+    wd.name = "Button";
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &btn_id) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_CHECK_OK(lnv_node_set_float(ui, root, LNV_PROP_FONT_SIZE, 15.0f));
+    LNV_CHECK_OK(lnv_node_set_color(ui, root, LNV_PROP_FOREGROUND, lnv_color8(24u, 28u, 36u, 255u)));
+    LNV_CHECK_OK(lnv_node_set_string(ui, root, LNV_PROP_FONT_FAMILY, "Inter"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, root, LNV_PROP_LANG, "zh-CN"));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, root, LNV_PROP_DIRECTION, 1u));
+
+    bytes_before = cas.live_bytes;
+    /* 200 Columns * (1 Row + 24 Text + 24 Button, half primary) = 10,000 themed nodes. */
+    for (i = 0u; i < 200u; ++i) {
+        LnvNode col = {0u}, row = {0u};
+        LNV_REQUIRE(lnv_node_create(ui, col_id, &col) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, root, col) == LNV_OK);
+        created++;
+        LNV_REQUIRE(lnv_node_create(ui, row_id, &row) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, row) == LNV_OK);
+        created++;
+        for (j = 0u; j < 48u; ++j) {
+            LnvNode leaf = {0u};
+            LnvWidgetClassId cid = (j & 1u) == 0u ? text_id : btn_id;
+            LNV_REQUIRE(lnv_node_create(ui, cid, &leaf) == LNV_OK);
+            if (cid == btn_id && (j & 2u) != 0u) {
+                LNV_REQUIRE(lnv_node_add_class(ui, leaf, "primary") == LNV_OK);
+            }
+            LNV_REQUIRE(lnv_node_append(ui, row, leaf) == LNV_OK);
+            created++;
+        }
+    }
+    LNV_CHECK_EQ_U64(created, 10000u);
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    /* Spot-check themed Button & primary Button + inherited Text values. */
+    {
+        LnvNode col = lnv_node_first_child(ui, root);
+        LnvNode row = lnv_node_first_child(ui, col);
+        LnvNode txt = lnv_node_first_child(ui, row);
+        LnvNode btn0 = lnv_node_next_sibling(ui, txt);
+        LnvNode txt1 = lnv_node_next_sibling(ui, btn0);
+        LnvNode btn1 = lnv_node_next_sibling(ui, txt1);
+        LnvValue v;
+        LNV_CHECK_NEAR(lnv_node_get_float(ui, txt, LNV_PROP_FONT_SIZE), 15.0f, 1e-5f);
+        LNV_CHECK_EQ_U64(lnv_node_value_source(ui, txt, LNV_PROP_FONT_SIZE), LNV_SOURCE_INHERITED);
+        LNV_CHECK_OK(lnv_node_get(ui, btn0, LNV_PROP_MIN_HEIGHT, &v));
+        LNV_CHECK_NEAR(v.u.length.value, 28.0f, 1e-5f);
+        LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn0, LNV_PROP_MIN_HEIGHT), LNV_SOURCE_STYLE_TYPE);
+        LNV_CHECK_OK(lnv_node_get(ui, btn1, LNV_PROP_BACKGROUND, &v));
+        LNV_CHECK_EQ_U64(v.u.brush.color.r, 37u); /* Light theme color.accent #2563EB */
+        LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn1, LNV_PROP_BACKGROUND), LNV_SOURCE_STYLE_CLASS);
+    }
+
+    bytes_after = cas.live_bytes;
+    per_node = (bytes_after - bytes_before) / (uint64_t)created;
+    LNV_CHECK(per_node <= 512u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_style) = {
     {"ui.style.builtin_themes_and_threads", test_builtin_themes_and_threads},
     {"ui.style.selector_precedence_and_scopes", test_selector_precedence_and_scopes},
     {"ui.style.states_classes_and_disabled", test_states_classes_and_disabled},
     {"ui.style.transitions_reduced_motion_and_zero_alloc", test_transitions_reduced_motion_and_zero_alloc},
+    {"ui.style.gradient_brush_state_zero_alloc", test_gradient_brush_state_zero_alloc},
+    {"ui.style.themed_10k_node_memory_budget", test_themed_10k_node_memory_budget},
 };
 LNV_TEST_SUITE_COUNT(ui_style);

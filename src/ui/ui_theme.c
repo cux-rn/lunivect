@@ -108,6 +108,13 @@ typedef struct LnvUiStyleAccum_ {
     const LnvUiCompiledSetter_ *win[3];
 } LnvUiStyleAccum_;
 
+typedef struct LnvUiStyleDiff_ {
+    uint32_t prop_slot;
+    LnvValue old_disp;
+    LnvValue old_base;
+    const LnvUiStylePropEntry_ *new_entry;
+} LnvUiStyleDiff_;
+
 /* ==== Hashing & Color Helpers ================================================================ */
 
 static uint64_t lnv_theme_fnv1a_(const char *s, size_t len)
@@ -711,11 +718,12 @@ uint64_t lnv_theme_id_(const LnvTheme *theme)
     return theme != NULL ? theme->theme_id : 0u;
 }
 
-/* ==== Compiled Theme Cache & Style Evaluation (Owner-Thread) ================================= */
+/* ==== Compiled Theme Cache & Cached Style Sets (Owner-Thread) ================================ */
 
 static void lnv_uistyle_free_compiled_(LnvUi *ui, LnvUiCompiledTheme_ *ct)
 {
     uint32_t i, j;
+    if (ct == NULL) return;
     if (ct->rules != NULL) {
         for (i = 0u; i < ct->rule_count; ++i) {
             LnvUiCompiledRule_ *cr = &ct->rules[i];
@@ -737,29 +745,60 @@ static void lnv_uistyle_free_compiled_(LnvUi *ui, LnvUiCompiledTheme_ *ct)
         lnv_free(ui->alloc, ct->rules, (size_t)ct->rule_cap * sizeof(LnvUiCompiledRule_),
                  LNV_ALIGNOF(LnvUiCompiledRule_));
     }
-    memset(ct, 0, sizeof(*ct));
+    lnv_free(ui->alloc, ct, sizeof(LnvUiCompiledTheme_), LNV_ALIGNOF(LnvUiCompiledTheme_));
+}
+
+static void lnv_uistyle_free_set_(LnvUi *ui, LnvUiStyleSet_ *ss)
+{
+    uint32_t i;
+    if (ss == NULL) return;
+    if (ss->class_str_ids != NULL) {
+        for (i = 0u; i < ss->class_str_count; ++i) {
+            lnv_uival_str_release_(&ui->strings, ss->class_str_ids[i]);
+        }
+        lnv_free(ui->alloc, ss->class_str_ids, (size_t)ss->class_str_count * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    }
+    if (ss->entries != NULL) {
+        lnv_free(ui->alloc, ss->entries, (size_t)ss->entry_cap * sizeof(LnvUiStylePropEntry_),
+                 LNV_ALIGNOF(LnvUiStylePropEntry_));
+    }
+    lnv_free(ui->alloc, ss, sizeof(LnvUiStyleSet_), LNV_ALIGNOF(LnvUiStyleSet_));
 }
 
 LnvResult lnv_uistyle_init_(LnvUi *ui)
 {
-    lnv_vec_init(&ui->compiled_themes, ui->alloc, sizeof(LnvUiCompiledTheme_), LNV_ALIGNOF(LnvUiCompiledTheme_));
+    lnv_vec_init(&ui->compiled_themes, ui->alloc, sizeof(LnvUiCompiledTheme_ *), LNV_ALIGNOF(LnvUiCompiledTheme_ *));
+    lnv_vec_init(&ui->style_sets, ui->alloc, sizeof(LnvUiStyleSet_ *), LNV_ALIGNOF(LnvUiStyleSet_ *));
+    ui->style_set_buckets = NULL;
+    ui->style_set_bucket_cap = 0u;
     lnv_vec_init(&ui->style_scratch, ui->alloc, sizeof(LnvUiStyleAccum_), LNV_ALIGNOF(LnvUiStyleAccum_));
-    lnv_vec_init(&ui->style_prop_scratch, ui->alloc, sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    lnv_vec_init(&ui->style_diff_scratch, ui->alloc, sizeof(LnvUiStyleDiff_), LNV_ALIGNOF(LnvUiStyleDiff_));
     (void)lnv_vec_reserve(&ui->style_scratch, 32u);
-    (void)lnv_vec_reserve(&ui->style_prop_scratch, 32u);
+    (void)lnv_vec_reserve(&ui->style_diff_scratch, 32u);
     return LNV_OK;
 }
 
 void lnv_uistyle_destroy_(LnvUi *ui)
 {
     size_t i;
+    for (i = 0u; i < ui->style_sets.count; ++i) {
+        LnvUiStyleSet_ *ss = *LNV_VEC_AT(&ui->style_sets, LnvUiStyleSet_ *, i);
+        lnv_uistyle_free_set_(ui, ss);
+    }
+    lnv_vec_destroy(&ui->style_sets);
+    if (ui->style_set_buckets != NULL) {
+        lnv_free(ui->alloc, ui->style_set_buckets, (size_t)ui->style_set_bucket_cap * sizeof(uint32_t),
+                 LNV_ALIGNOF(uint32_t));
+        ui->style_set_buckets = NULL;
+        ui->style_set_bucket_cap = 0u;
+    }
     for (i = 0u; i < ui->compiled_themes.count; ++i) {
-        LnvUiCompiledTheme_ *ct = LNV_VEC_AT(&ui->compiled_themes, LnvUiCompiledTheme_, i);
+        LnvUiCompiledTheme_ *ct = *LNV_VEC_AT(&ui->compiled_themes, LnvUiCompiledTheme_ *, i);
         lnv_uistyle_free_compiled_(ui, ct);
     }
     lnv_vec_destroy(&ui->compiled_themes);
     lnv_vec_destroy(&ui->style_scratch);
-    lnv_vec_destroy(&ui->style_prop_scratch);
+    lnv_vec_destroy(&ui->style_diff_scratch);
 }
 
 void lnv_uistyle_free_node_(LnvUi *ui, LnvUiNode_ *n)
@@ -770,7 +809,7 @@ void lnv_uistyle_free_node_(LnvUi *ui, LnvUiNode_ *n)
         n->theme = NULL;
     }
     if (n->style_classes != NULL) {
-        for (i = 0u; i < n->style_class_count; ++i) {
+        for (i = 0u; i < (uint32_t)n->style_class_count; ++i) {
             lnv_uival_str_release_(&ui->strings, n->style_classes[i]);
         }
         lnv_free(ui->alloc, n->style_classes, (size_t)n->style_class_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
@@ -778,6 +817,7 @@ void lnv_uistyle_free_node_(LnvUi *ui, LnvUiNode_ *n)
         n->style_class_count = 0u;
         n->style_class_cap = 0u;
     }
+    n->style_set = NULL;
 }
 
 void lnv_uistyle_mark_subtree_dirty_(LnvUi *ui, LnvNode root)
@@ -785,7 +825,7 @@ void lnv_uistyle_mark_subtree_dirty_(LnvUi *ui, LnvNode root)
     LnvUiNode_ *n = lnv_ui_get_node_(ui, root);
     LnvNode child;
     if (n == NULL) return;
-    n->dirty |= LNV_UI_DIRTY_STYLE;
+    n->dirty |= (uint16_t)LNV_UI_DIRTY_STYLE;
     ui->tree_dirty |= LNV_UI_DIRTY_STYLE;
     child = n->first_child;
     while (child.id != 0u) {
@@ -846,19 +886,15 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
     uint32_t chain_len = 0u;
     const LnvTheme *cur = theme;
     uint32_t total_rules = 0u;
-    LnvUiCompiledTheme_ ct;
-    LnvUiCompiledTheme_ *slot_ptr = NULL;
+    LnvUiCompiledTheme_ *ct;
     uint32_t out_rule_idx = 0u;
     int32_t ci;
 
-    /* Check cache for exact (theme_id, registry_version). */
+    /* Check pointer-stable cache for exact (theme_id, registry_version). */
     for (i = 0u; i < ui->compiled_themes.count; ++i) {
-        LnvUiCompiledTheme_ *e = LNV_VEC_AT(&ui->compiled_themes, LnvUiCompiledTheme_, i);
-        if (e->theme_id == theme->theme_id) {
-            if (e->registry_version == ui->registry_version) return e;
-            lnv_uistyle_free_compiled_(ui, e);
-            slot_ptr = e;
-            break;
+        LnvUiCompiledTheme_ *e = *LNV_VEC_AT(&ui->compiled_themes, LnvUiCompiledTheme_ *, i);
+        if (e->theme_id == theme->theme_id && e->registry_version == ui->registry_version) {
+            return e;
         }
     }
 
@@ -869,18 +905,26 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
         cur = cur->base;
     }
 
-    memset(&ct, 0, sizeof(ct));
-    ct.theme_id = theme->theme_id;
-    ct.registry_version = ui->registry_version;
+    ct = (LnvUiCompiledTheme_ *)lnv_alloc(ui->alloc, sizeof(LnvUiCompiledTheme_), LNV_ALIGNOF(LnvUiCompiledTheme_));
+    if (ct == NULL) return NULL;
+    memset(ct, 0, sizeof(*ct));
+    ct->theme_id = theme->theme_id;
+    ct->registry_version = ui->registry_version;
 
     if (total_rules > 0u) {
         size_t rbytes;
-        if (lnv_mul_overflow_size((size_t)total_rules, sizeof(LnvUiCompiledRule_), &rbytes)) return NULL;
-        ct.rules = (LnvUiCompiledRule_ *)lnv_alloc(ui->alloc, rbytes, LNV_ALIGNOF(LnvUiCompiledRule_));
-        if (ct.rules == NULL) return NULL;
-        memset(ct.rules, 0, rbytes);
-        ct.rule_cap = total_rules;
-        ct.rule_count = 0u;
+        if (lnv_mul_overflow_size((size_t)total_rules, sizeof(LnvUiCompiledRule_), &rbytes)) {
+            lnv_uistyle_free_compiled_(ui, ct);
+            return NULL;
+        }
+        ct->rules = (LnvUiCompiledRule_ *)lnv_alloc(ui->alloc, rbytes, LNV_ALIGNOF(LnvUiCompiledRule_));
+        if (ct->rules == NULL) {
+            lnv_uistyle_free_compiled_(ui, ct);
+            return NULL;
+        }
+        memset(ct->rules, 0, rbytes);
+        ct->rule_cap = total_rules;
+        ct->rule_count = 0u;
 
         /* Walk oldest ancestor -> derived so derived rules appear later and win ties (RFC-0011 §8). */
         for (ci = (int32_t)chain_len - 1; ci >= 0; --ci) {
@@ -888,7 +932,7 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
             uint32_t ri;
             for (ri = 0u; ri < layer_th->rule_count; ++ri) {
                 const LnvThemeOwnedRule_ *sr = &layer_th->rules[ri];
-                LnvUiCompiledRule_ *dr = &ct.rules[out_rule_idx];
+                LnvUiCompiledRule_ *dr = &ct->rules[out_rule_idx];
                 uint32_t si, valid_setters = 0u;
 
                 dr->class_slot = UINT32_MAX;
@@ -907,7 +951,7 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
                 if (sr->style_class != NULL) {
                     if (lnv_uistyle_parse_classes_(ui, sr->style_class, &dr->class_str_ids, &dr->class_str_count) !=
                         LNV_OK) {
-                        lnv_uistyle_free_compiled_(ui, &ct);
+                        lnv_uistyle_free_compiled_(ui, ct);
                         return NULL;
                     }
                 }
@@ -919,12 +963,12 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
                 if (sr->setter_count > 0u) {
                     size_t sbytes;
                     if (lnv_mul_overflow_size((size_t)sr->setter_count, sizeof(LnvUiCompiledSetter_), &sbytes)) {
-                        lnv_uistyle_free_compiled_(ui, &ct);
+                        lnv_uistyle_free_compiled_(ui, ct);
                         return NULL;
                     }
                     dr->setters = (LnvUiCompiledSetter_ *)lnv_alloc(ui->alloc, sbytes, LNV_ALIGNOF(LnvUiCompiledSetter_));
                     if (dr->setters == NULL) {
-                        lnv_uistyle_free_compiled_(ui, &ct);
+                        lnv_uistyle_free_compiled_(ui, ct);
                         return NULL;
                     }
                     memset(dr->setters, 0, sbytes);
@@ -942,7 +986,6 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
                             continue;
                         }
                         if (ss->token != NULL) {
-                            /* Resolve tokens against the final derived theme (RFC-0011 §8). */
                             if (lnv_theme_token(theme, ss->token, &raw) != LNV_OK) {
                                 lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_WARN, "ui", NULL, 0,
                                               "style setter for '%s' references missing token '%s'; skipped",
@@ -952,7 +995,6 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
                         } else {
                             raw = ss->owned.val;
                         }
-                        /* Coerce COLOR token/literal to solid BRUSH when property expects BRUSH. */
                         if (pe->type == LNV_VALUE_BRUSH && raw.type == LNV_VALUE_COLOR) {
                             raw = lnv_theme_make_brush_(lnv_paint_solid(raw.u.color));
                         }
@@ -966,8 +1008,8 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
                         ds->prop_id = pe->id;
                         if (lnv_uival_copy_in_(ui, &raw, &ds->value) != LNV_OK) {
                             dr->setter_count = valid_setters;
-                            ct.rule_count = out_rule_idx + 1u;
-                            lnv_uistyle_free_compiled_(ui, &ct);
+                            ct->rule_count = out_rule_idx + 1u;
+                            lnv_uistyle_free_compiled_(ui, ct);
                             return NULL;
                         }
                         ds->transition_ns = ss->transition_ns;
@@ -984,50 +1026,74 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
                 }
                 if (dr->setter_count > 0u) {
                     out_rule_idx++;
-                    ct.rule_count = out_rule_idx;
-                } else {
-                    /* Release class strings for skipped/empty rule slot. */
-                    if (dr->class_str_ids != NULL) {
-                        uint32_t k;
-                        for (k = 0u; k < dr->class_str_count; ++k) {
-                            lnv_uival_str_release_(&ui->strings, dr->class_str_ids[k]);
-                        }
-                        lnv_free(ui->alloc, dr->class_str_ids, (size_t)dr->class_str_count * sizeof(uint32_t),
-                                 LNV_ALIGNOF(uint32_t));
-                        dr->class_str_ids = NULL;
-                        dr->class_str_count = 0u;
+                    ct->rule_count = out_rule_idx;
+                } else if (dr->class_str_ids != NULL) {
+                    uint32_t k;
+                    for (k = 0u; k < dr->class_str_count; ++k) {
+                        lnv_uival_str_release_(&ui->strings, dr->class_str_ids[k]);
                     }
+                    lnv_free(ui->alloc, dr->class_str_ids, (size_t)dr->class_str_count * sizeof(uint32_t),
+                             LNV_ALIGNOF(uint32_t));
+                    dr->class_str_ids = NULL;
+                    dr->class_str_count = 0u;
                 }
             }
         }
-        ct.rule_count = out_rule_idx;
+        ct->rule_count = out_rule_idx;
         if (out_rule_idx == 0u) {
-            lnv_free(ui->alloc, ct.rules, (size_t)ct.rule_cap * sizeof(LnvUiCompiledRule_),
+            lnv_free(ui->alloc, ct->rules, (size_t)ct->rule_cap * sizeof(LnvUiCompiledRule_),
                      LNV_ALIGNOF(LnvUiCompiledRule_));
-            ct.rules = NULL;
-            ct.rule_cap = 0u;
+            ct->rules = NULL;
+            ct->rule_cap = 0u;
         }
     }
 
-    if (slot_ptr != NULL) {
-        *slot_ptr = ct;
-        return slot_ptr;
-    }
     if (lnv_vec_push(&ui->compiled_themes, &ct) != LNV_OK) {
-        lnv_uistyle_free_compiled_(ui, &ct);
+        lnv_uistyle_free_compiled_(ui, ct);
         return NULL;
     }
-    return LNV_VEC_AT(&ui->compiled_themes, LnvUiCompiledTheme_, ui->compiled_themes.count - 1u);
+    return ct;
 }
 
-static bool lnv_uistyle_node_matches_classes_(const LnvUiNode_ *n, const LnvUiCompiledRule_ *rule)
+/* ==== Resolved Style-Set Cache Keyed by (theme, reg_ver, class, classes[], states) =========== */
+
+static uint64_t lnv_uistyle_hash_key_(uint64_t theme_id, uint32_t reg_ver, uint32_t class_slot, LnvStates states,
+                                      const uint32_t *class_ids, uint32_t class_count)
+{
+    uint64_t h = 14695981039346656037ULL;
+    uint32_t i;
+    h = (h ^ theme_id) * 1099511628211ULL;
+    h = (h ^ (uint64_t)reg_ver) * 1099511628211ULL;
+    h = (h ^ (uint64_t)class_slot) * 1099511628211ULL;
+    h = (h ^ (uint64_t)states) * 1099511628211ULL;
+    h = (h ^ (uint64_t)class_count) * 1099511628211ULL;
+    for (i = 0u; i < class_count; ++i) {
+        h = (h ^ (uint64_t)class_ids[i]) * 1099511628211ULL;
+    }
+    return h != 0u ? h : 1u;
+}
+
+static bool lnv_uistyle_key_eq_(const LnvUiStyleSet_ *ss, uint64_t key_hash, uint64_t theme_id, uint32_t reg_ver,
+                                uint32_t class_slot, LnvStates states, const uint32_t *class_ids, uint32_t class_count)
+{
+    if (ss->key_hash != key_hash || ss->theme_id != theme_id || ss->registry_version != reg_ver ||
+        ss->class_slot != class_slot || ss->states != states || ss->class_str_count != class_count) {
+        return false;
+    }
+    if (class_count > 0u && memcmp(ss->class_str_ids, class_ids, (size_t)class_count * sizeof(uint32_t)) != 0) {
+        return false;
+    }
+    return true;
+}
+
+static bool lnv_uistyle_classes_match_(const uint32_t *node_ids, uint32_t node_count, const LnvUiCompiledRule_ *rule)
 {
     uint32_t i, j;
     for (i = 0u; i < rule->class_str_count; ++i) {
         uint32_t want = rule->class_str_ids[i];
         bool found = false;
-        for (j = 0u; j < n->style_class_count; ++j) {
-            if (n->style_classes[j] == want) {
+        for (j = 0u; j < node_count; ++j) {
+            if (node_ids[j] == want) {
                 found = true;
                 break;
             }
@@ -1037,48 +1103,75 @@ static bool lnv_uistyle_node_matches_classes_(const LnvUiNode_ *n, const LnvUiCo
     return true;
 }
 
-static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvUiNode_ *n, const LnvTheme *eff_theme)
+static LnvResult lnv_uistyle_rehash_sets_(LnvUi *ui, uint32_t new_cap)
 {
+    size_t bytes;
+    uint32_t *nb;
+    size_t i;
+    if (lnv_mul_overflow_size((size_t)new_cap, sizeof(uint32_t), &bytes)) return LNV_ERR_OUT_OF_MEMORY;
+    nb = (uint32_t *)lnv_alloc(ui->alloc, bytes, LNV_ALIGNOF(uint32_t));
+    if (nb == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(nb, 0, bytes);
+    for (i = 0u; i < ui->style_sets.count; ++i) {
+        const LnvUiStyleSet_ *ss = *LNV_VEC_AT(&ui->style_sets, LnvUiStyleSet_ *, i);
+        uint32_t mask = new_cap - 1u;
+        uint32_t slot = (uint32_t)ss->key_hash & mask;
+        while (nb[slot] != 0u) slot = (slot + 1u) & mask;
+        nb[slot] = (uint32_t)(i + 1u);
+    }
+    if (ui->style_set_buckets != NULL) {
+        lnv_free(ui->alloc, ui->style_set_buckets, (size_t)ui->style_set_bucket_cap * sizeof(uint32_t),
+                 LNV_ALIGNOF(uint32_t));
+    }
+    ui->style_set_buckets = nb;
+    ui->style_set_bucket_cap = new_cap;
+    return LNV_OK;
+}
+
+static const LnvUiStyleSet_ *lnv_uistyle_get_or_build_set_(LnvUi *ui, const LnvTheme *eff_theme, uint32_t class_slot,
+                                                           const uint32_t *class_ids, uint32_t class_count,
+                                                           LnvStates states)
+{
+    uint64_t kh = lnv_uistyle_hash_key_(eff_theme->theme_id, ui->registry_version, class_slot, states, class_ids,
+                                        class_count);
     const LnvUiCompiledTheme_ *ct;
+    LnvUiStyleSet_ *ss;
     uint32_t i, j, k;
-    bool states_changed = n->has_styled_once && (n->states != n->styled_states);
 
-    ct = lnv_uistyle_compile_theme_(ui, eff_theme);
-    if (ct == NULL) return LNV_ERR_OUT_OF_MEMORY;
-
-    ui->style_scratch.count = 0u;
-
-    /* 1. Seed scratch with every property currently carrying any STYLE_* layer on `n` so removed
-          rules cleanly clear stale style layers. */
-    for (i = 0u; i < n->prop_count; ++i) {
-        const LnvUiPropSlot_ *ps = &n->props[i];
-        if ((ps->present_mask &
-             (LNV_UI_LAYER_HAS_STYLE_TYPE | LNV_UI_LAYER_HAS_STYLE_CLASS | LNV_UI_LAYER_HAS_STYLE_STATE)) != 0u) {
-            const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, ps->prop_id);
-            if (pe != NULL) {
-                LnvUiStyleAccum_ acc;
-                memset(&acc, 0, sizeof(acc));
-                acc.prop_slot = pe->slot;
-                acc.prop_id = pe->id;
-                if (lnv_vec_push(&ui->style_scratch, &acc) != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
+    /* 1. O(1) hash lookup in style-set cache (ZERO allocations on warm hit). */
+    if (ui->style_set_buckets != NULL && ui->style_set_bucket_cap > 0u) {
+        uint32_t mask = ui->style_set_bucket_cap - 1u;
+        uint32_t slot = (uint32_t)kh & mask;
+        while (ui->style_set_buckets[slot] != 0u) {
+            const LnvUiStyleSet_ *cand =
+                *LNV_VEC_AT(&ui->style_sets, LnvUiStyleSet_ *, (size_t)(ui->style_set_buckets[slot] - 1u));
+            if (lnv_uistyle_key_eq_(cand, kh, eff_theme->theme_id, ui->registry_version, class_slot, states, class_ids,
+                                    class_count)) {
+                return cand;
             }
+            slot = (slot + 1u) & mask;
         }
     }
 
-    /* 2. Match rules in order (base -> derived); later rule in same layer overwrites earlier. */
+    /* 2. Cache miss: compile theme (cached) and scan rules ONCE for this combination. */
+    ct = lnv_uistyle_compile_theme_(ui, eff_theme);
+    if (ct == NULL) return NULL;
+
+    ui->style_scratch.count = 0u;
     for (i = 0u; i < ct->rule_count; ++i) {
         const LnvUiCompiledRule_ *cr = &ct->rules[i];
         uint32_t layer_idx;
-        if (cr->class_slot != UINT32_MAX && !lnv_uireg_class_is_a_(ui, n->class_slot, cr->class_slot)) continue;
-        if (cr->states != 0u && (n->states & cr->states) != cr->states) continue;
-        if (cr->class_str_count > 0u && !lnv_uistyle_node_matches_classes_(n, cr)) continue;
+        if (cr->class_slot != UINT32_MAX && !lnv_uireg_class_is_a_(ui, class_slot, cr->class_slot)) continue;
+        if (cr->states != 0u && (states & cr->states) != cr->states) continue;
+        if (cr->class_str_count > 0u && !lnv_uistyle_classes_match_(class_ids, class_count, cr)) continue;
 
         layer_idx = (uint32_t)(cr->layer - LNV_SOURCE_STYLE_TYPE);
         for (j = 0u; j < cr->setter_count; ++j) {
             const LnvUiCompiledSetter_ *cs = &cr->setters[j];
             const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_slot_(ui, cs->prop_slot);
             LnvUiStyleAccum_ *acc = NULL;
-            if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) continue;
+            if (pe == NULL) continue;
+            if (!lnv_uireg_class_has_prop_(ui, class_slot, pe->id) && (pe->flags & LNV_PROP_INHERITS) == 0u) continue;
 
             for (k = 0u; k < (uint32_t)ui->style_scratch.count; ++k) {
                 LnvUiStyleAccum_ *e = LNV_VEC_AT(&ui->style_scratch, LnvUiStyleAccum_, k);
@@ -1092,7 +1185,7 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvUiNode_ *n, const LnvThem
                 memset(&fresh, 0, sizeof(fresh));
                 fresh.prop_slot = cs->prop_slot;
                 fresh.prop_id = cs->prop_id;
-                if (lnv_vec_push(&ui->style_scratch, &fresh) != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
+                if (lnv_vec_push(&ui->style_scratch, &fresh) != LNV_OK) return NULL;
                 acc = LNV_VEC_AT(&ui->style_scratch, LnvUiStyleAccum_, ui->style_scratch.count - 1u);
             }
             acc->has_layer[layer_idx] = true;
@@ -1100,82 +1193,235 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvUiNode_ *n, const LnvThem
         }
     }
 
-    /* 3. Apply winning style layers to `n`, trigger state transitions where declared, and notify
-          widgets if effective values changed. */
-    for (i = 0u; i < (uint32_t)ui->style_scratch.count; ++i) {
-        const LnvUiStyleAccum_ *acc = LNV_VEC_AT(&ui->style_scratch, LnvUiStyleAccum_, i);
-        const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_slot_(ui, acc->prop_slot);
-        LnvValue old_disp, old_base, new_base, new_disp;
+    /* 3. Materialize immutable pointer-stable LnvUiStyleSet_ referencing compiled theme values (ZERO copy). */
+    ss = (LnvUiStyleSet_ *)lnv_alloc(ui->alloc, sizeof(LnvUiStyleSet_), LNV_ALIGNOF(LnvUiStyleSet_));
+    if (ss == NULL) return NULL;
+    memset(ss, 0, sizeof(*ss));
+    ss->key_hash = kh;
+    ss->theme_id = eff_theme->theme_id;
+    ss->registry_version = ui->registry_version;
+    ss->class_slot = class_slot;
+    ss->states = states;
+
+    if (class_count > 0u) {
+        size_t cbytes;
+        if (lnv_mul_overflow_size((size_t)class_count, sizeof(uint32_t), &cbytes)) {
+            lnv_uistyle_free_set_(ui, ss);
+            return NULL;
+        }
+        ss->class_str_ids = (uint32_t *)lnv_alloc(ui->alloc, cbytes, LNV_ALIGNOF(uint32_t));
+        if (ss->class_str_ids == NULL) {
+            lnv_uistyle_free_set_(ui, ss);
+            return NULL;
+        }
+        for (i = 0u; i < class_count; ++i) {
+            ss->class_str_ids[i] = class_ids[i];
+            lnv_uival_str_retain_(&ui->strings, class_ids[i]);
+        }
+        ss->class_str_count = class_count;
+    }
+
+    if (ui->style_scratch.count > 0u) {
+        uint32_t n_ent = (uint32_t)ui->style_scratch.count;
+        size_t ebytes;
+        if (lnv_mul_overflow_size((size_t)n_ent, sizeof(LnvUiStylePropEntry_), &ebytes)) {
+            lnv_uistyle_free_set_(ui, ss);
+            return NULL;
+        }
+        ss->entries = (LnvUiStylePropEntry_ *)lnv_alloc(ui->alloc, ebytes, LNV_ALIGNOF(LnvUiStylePropEntry_));
+        if (ss->entries == NULL) {
+            lnv_uistyle_free_set_(ui, ss);
+            return NULL;
+        }
+        ss->entry_cap = n_ent;
+        ss->entry_count = 0u;
+
+        for (i = 0u; i < n_ent; ++i) {
+            const LnvUiStyleAccum_ *acc = LNV_VEC_AT(&ui->style_scratch, LnvUiStyleAccum_, i);
+            const LnvUiCompiledSetter_ *win = NULL;
+            LnvValueSource src = LNV_SOURCE_STYLE_TYPE;
+            LnvUiStylePropEntry_ ent;
+            uint32_t ins;
+            /* Highest layer wins: STYLE_STATE (2) > STYLE_CLASS (1) > STYLE_TYPE (0). */
+            if (acc->has_layer[2] && acc->win[2] != NULL) {
+                win = acc->win[2];
+                src = LNV_SOURCE_STYLE_STATE;
+            } else if (acc->has_layer[1] && acc->win[1] != NULL) {
+                win = acc->win[1];
+                src = LNV_SOURCE_STYLE_CLASS;
+            } else if (acc->has_layer[0] && acc->win[0] != NULL) {
+                win = acc->win[0];
+                src = LNV_SOURCE_STYLE_TYPE;
+            }
+            if (win == NULL) continue;
+            memset(&ent, 0, sizeof(ent));
+            ent.prop_id = acc->prop_id;
+            ent.prop_slot = acc->prop_slot;
+            ent.val = &win->value; /* BORROWED pointer into compiled theme: ZERO copy! */
+            ent.source = src;
+            ent.transition_ns = win->transition_ns;
+            ent.transition_easing = win->transition_easing;
+
+            /* Insertion-sort by prop_id ascending for O(log k) lookup and linear merge diffs. */
+            ins = ss->entry_count;
+            while (ins > 0u && ss->entries[ins - 1u].prop_id > ent.prop_id) {
+                ss->entries[ins] = ss->entries[ins - 1u];
+                ins--;
+            }
+            ss->entries[ins] = ent;
+            ss->entry_count++;
+        }
+    }
+
+    if (ui->style_set_bucket_cap == 0u || (ui->style_sets.count + 1u) * 10u >= (size_t)ui->style_set_bucket_cap * 6u) {
+        uint32_t new_cap = ui->style_set_bucket_cap == 0u ? 64u : ui->style_set_bucket_cap * 2u;
+        if (lnv_uistyle_rehash_sets_(ui, new_cap) != LNV_OK) {
+            lnv_uistyle_free_set_(ui, ss);
+            return NULL;
+        }
+    }
+    if (lnv_vec_push(&ui->style_sets, &ss) != LNV_OK) {
+        lnv_uistyle_free_set_(ui, ss);
+        return NULL;
+    }
+    {
+        uint32_t mask = ui->style_set_bucket_cap - 1u;
+        uint32_t slot = (uint32_t)kh & mask;
+        while (ui->style_set_buckets[slot] != 0u) slot = (slot + 1u) & mask;
+        ui->style_set_buckets[slot] = (uint32_t)ui->style_sets.count;
+    }
+    return ss;
+}
+
+static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent, const LnvTheme *eff_theme)
+{
+    const LnvUiStyleSet_ *old_set = n->style_set;
+    const LnvUiStyleSet_ *new_set;
+    bool states_changed = (old_set != NULL) && (n->states != n->styled_states);
+    uint32_t oi = 0u, ni = 0u;
+    uint32_t oc = old_set != NULL ? old_set->entry_count : 0u;
+    uint32_t nc = 0u;
+    size_t i;
+
+    new_set = lnv_uistyle_get_or_build_set_(ui, eff_theme, n->class_slot, n->style_classes, (uint32_t)n->style_class_count,
+                                            n->states);
+    if (new_set == NULL) return LNV_ERR_OUT_OF_MEMORY;
+
+    if (new_set == old_set) {
+        n->styled_states = n->states;
+        n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_STYLE);
+        lnv_uiprop_refresh_node_caches_(ui, n, parent);
+        return LNV_OK;
+    }
+
+    /* Diff sorted old_set vs new_set in linear time (reusing style_diff_scratch -> ZERO allocs). */
+    ui->style_diff_scratch.count = 0u;
+    nc = new_set->entry_count;
+    while (oi < oc || ni < nc) {
+        const LnvUiStylePropEntry_ *oe = oi < oc ? &old_set->entries[oi] : NULL;
+        const LnvUiStylePropEntry_ *ne = ni < nc ? &new_set->entries[ni] : NULL;
+        LnvPropId pid;
+        uint32_t pslot;
+        const LnvUiStylePropEntry_ *matched_ne = NULL;
+        bool same = false;
+
+        if (oe != NULL && (ne == NULL || oe->prop_id < ne->prop_id)) {
+            pid = oe->prop_id;
+            pslot = oe->prop_slot;
+            matched_ne = NULL;
+            oi++;
+        } else if (ne != NULL && (oe == NULL || ne->prop_id < oe->prop_id)) {
+            pid = ne->prop_id;
+            pslot = ne->prop_slot;
+            matched_ne = ne;
+            ni++;
+        } else {
+            pid = oe->prop_id;
+            pslot = oe->prop_slot;
+            matched_ne = ne;
+            same = (oe->val == ne->val && oe->source == ne->source);
+            oi++;
+            ni++;
+        }
+
+        if (same) continue;
+        if (lnv_uiprop_has_own_(n, pid)) continue;
+
+        {
+            const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_slot_(ui, pslot);
+            LnvUiStyleDiff_ diff;
+            if (pe == NULL) continue;
+            memset(&diff, 0, sizeof(diff));
+            diff.prop_slot = pslot;
+            diff.new_entry = matched_ne;
+            (void)lnv_uiprop_eval_(ui, n, pe, &diff.old_disp);
+            (void)lnv_uiprop_eval_base_(ui, n, pe, &diff.old_base);
+            if (lnv_vec_push(&ui->style_diff_scratch, &diff) != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
+        }
+    }
+
+    /* Atomic pointer swap — ZERO value copies (even for multi-stop gradient brushes)! */
+    n->style_set = new_set;
+    n->styled_states = n->states;
+    n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_STYLE);
+
+    /* Trigger transitions where states changed and notify widgets of effective value changes. */
+    for (i = 0u; i < ui->style_diff_scratch.count; ++i) {
+        const LnvUiStyleDiff_ *diff = LNV_VEC_AT(&ui->style_diff_scratch, LnvUiStyleDiff_, i);
+        const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_slot_(ui, diff->prop_slot);
+        LnvValue new_base, new_disp;
         LnvValueSource new_base_src;
         if (pe == NULL) continue;
 
-        (void)lnv_uiprop_eval_(ui, n, pe, &old_disp);
-        (void)lnv_uiprop_eval_base_(ui, n, pe, &old_base);
-
-        for (k = 0u; k < 3u; ++k) {
-            LnvValueSource layer = (LnvValueSource)(LNV_SOURCE_STYLE_TYPE + k);
-            if (acc->has_layer[k] && acc->win[k] != NULL) {
-                LnvValue mv;
-                LnvResult r;
-                lnv_uival_materialize_(ui, &acc->win[k]->value, &mv);
-                r = lnv_uiprop_set_layer_(ui, n, pe, layer, &mv, false);
-                if (r != LNV_OK) return r;
-            } else {
-                lnv_uiprop_clear_layer_(ui, n, pe, layer, false);
-            }
-        }
-
         new_base_src = lnv_uiprop_eval_base_(ui, n, pe, &new_base);
-
-        if (states_changed && !lnv_uival_pub_equals_(&old_base, &new_base)) {
-            const LnvUiCompiledSetter_ *win_setter = NULL;
-            if (new_base_src >= LNV_SOURCE_STYLE_TYPE && new_base_src <= LNV_SOURCE_STYLE_STATE) {
-                uint32_t widx = (uint32_t)(new_base_src - LNV_SOURCE_STYLE_TYPE);
-                if (acc->has_layer[widx]) win_setter = acc->win[widx];
-            }
-            if (win_setter != NULL && win_setter->transition_ns > 0) {
-                lnv_uianim_start_transition_(ui, n, pe, &old_disp, &new_base, win_setter->transition_ns,
-                                             win_setter->transition_easing);
+        if (states_changed && !lnv_uival_pub_equals_(&diff->old_base, &new_base)) {
+            if (diff->new_entry != NULL && diff->new_entry->transition_ns > 0 &&
+                new_base_src >= LNV_SOURCE_STYLE_TYPE && new_base_src <= LNV_SOURCE_STYLE_STATE) {
+                lnv_uianim_start_transition_(ui, n, pe, &diff->old_disp, &new_base, diff->new_entry->transition_ns,
+                                             diff->new_entry->transition_easing);
             } else {
                 lnv_uianim_cancel_transition_(ui, n->self_handle, pe->id);
             }
         }
 
         (void)lnv_uiprop_eval_(ui, n, pe, &new_disp);
-        if (!lnv_uival_pub_equals_(&old_disp, &new_disp)) {
+        if (!lnv_uival_pub_equals_(&diff->old_disp, &new_disp)) {
             lnv_uiprop_notify_change_(ui, n, pe);
         }
     }
 
-    n->styled_states = n->states;
-    n->styled_theme_id = eff_theme->theme_id;
-    n->styled_reg_version = ui->registry_version;
-    n->has_styled_once = true;
-    n->dirty &= ~LNV_UI_DIRTY_STYLE;
+    lnv_uiprop_refresh_node_caches_(ui, n, parent);
     return LNV_OK;
 }
 
-static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, LnvUiNode_ *parent,
-                                            const LnvTheme *inherited_theme, bool parent_disabled)
+static bool lnv_uistyle_inherit_cache_eq_(const LnvUiHotInherited_ *a, const LnvUiHotInherited_ *b, uint8_t dir_a,
+                                          uint8_t dir_b)
+{
+    return a->foreground.r == b->foreground.r && a->foreground.g == b->foreground.g &&
+           a->foreground.b == b->foreground.b && a->foreground.a == b->foreground.a &&
+           a->font_size == b->font_size && a->font_family_str == b->font_family_str &&
+           a->lang_str == b->lang_str && a->font_weight == b->font_weight && a->font_style == b->font_style &&
+           dir_a == dir_b;
+}
+
+static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent,
+                                            const LnvTheme *inherited_theme, bool parent_disabled,
+                                            bool cascade_inherit)
 {
     const LnvTheme *eff_theme = n->theme != NULL ? n->theme : inherited_theme;
     const LnvUiPropEntry_ *p_enabled = lnv_uireg_prop_by_id_(ui, LNV_PROP_ENABLED);
+    LnvUiHotInherited_ prev_inh = n->inherit_cache;
+    uint8_t prev_dir = n->layout_cache.direction;
     LnvValue ev;
     bool self_disabled = false;
     bool eff_disabled;
     LnvStates desired_disabled_bit;
+    bool need_style;
+    bool child_cascade = cascade_inherit || ((n->dirty & LNV_UI_DIRTY_INHERIT) != 0u);
     LnvNode child;
     LnvResult r;
 
-    /* 1. Reconcile inherited properties from parent (whose styles are already finalized). */
-    if (parent != NULL) {
-        r = lnv_uiprop_reconcile_node_inherited_(ui, parent, n);
-        if (r != LNV_OK) return r;
-    } else {
-        n->dirty &= ~LNV_UI_DIRTY_INHERIT;
-    }
-
-    /* 2. Sync LNV_STATE_DISABLED from parent disabled state and node's own `enabled` property. */
+    /* 1. Sync LNV_STATE_DISABLED from parent disabled state and node's own `enabled` property. */
     if (p_enabled != NULL) {
         (void)lnv_uiprop_eval_(ui, n, p_enabled, &ev);
         if (ev.type == LNV_VALUE_BOOL && !ev.u.b) self_disabled = true;
@@ -1184,14 +1430,16 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, LnvUiNode_
     desired_disabled_bit = eff_disabled ? LNV_STATE_DISABLED : 0u;
     if ((n->states & LNV_STATE_DISABLED) != desired_disabled_bit) {
         n->states = (n->states & ~LNV_STATE_DISABLED) | desired_disabled_bit;
-        n->dirty |= LNV_UI_DIRTY_STYLE;
+        n->dirty |= (uint16_t)LNV_UI_DIRTY_STYLE;
     }
 
-    /* 3. Evaluate styles on `n` if dirty, never styled, theme changed, or registry updated. */
-    if (eff_theme != NULL &&
-        ((n->dirty & LNV_UI_DIRTY_STYLE) != 0u || !n->has_styled_once ||
-         n->styled_theme_id != eff_theme->theme_id || n->styled_reg_version != ui->registry_version)) {
-        r = lnv_uistyle_apply_node_(ui, n, eff_theme);
+    /* 2. Apply cached style set on `n` if dirty, never styled, theme changed, or registry updated. */
+    need_style = eff_theme != NULL &&
+                 ((n->dirty & LNV_UI_DIRTY_STYLE) != 0u || n->style_set == NULL ||
+                  n->style_set->theme_id != eff_theme->theme_id ||
+                  n->style_set->registry_version != ui->registry_version);
+    if (need_style) {
+        r = lnv_uistyle_apply_node_(ui, n, parent, eff_theme);
         if (r != LNV_OK) return r;
 
         /* If a style rule changed `enabled` on `n`, sync LNV_STATE_DISABLED once more. */
@@ -1204,18 +1452,25 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, LnvUiNode_
             if (new_eff_disabled != eff_disabled) {
                 eff_disabled = new_eff_disabled;
                 n->states = (n->states & ~LNV_STATE_DISABLED) | (eff_disabled ? LNV_STATE_DISABLED : 0u);
-                r = lnv_uistyle_apply_node_(ui, n, eff_theme);
+                r = lnv_uistyle_apply_node_(ui, n, parent, eff_theme);
                 if (r != LNV_OK) return r;
             }
         }
+    } else if (child_cascade) {
+        lnv_uiprop_refresh_node_caches_(ui, n, parent);
+    }
+    n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_INHERIT);
+
+    if (!lnv_uistyle_inherit_cache_eq_(&prev_inh, &n->inherit_cache, prev_dir, n->layout_cache.direction)) {
+        child_cascade = true;
     }
 
-    /* 4. Recurse into children top-down. */
+    /* 3. Recurse into children top-down. */
     child = n->first_child;
     while (child.id != 0u) {
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
         if (cn == NULL) break;
-        r = lnv_uistyle_reconcile_rec_(ui, cn, n, eff_theme, eff_disabled);
+        r = lnv_uistyle_reconcile_rec_(ui, cn, n, eff_theme, eff_disabled, child_cascade);
         if (r != LNV_OK) return r;
         child = cn->next_sibling;
     }
@@ -1226,7 +1481,7 @@ LnvResult lnv_uistyle_reconcile_(LnvUi *ui)
 {
     LnvUiNode_ *root = lnv_ui_get_node_(ui, ui->root);
     if (root == NULL) return LNV_OK;
-    return lnv_uistyle_reconcile_rec_(ui, root, NULL, ui->theme, false);
+    return lnv_uistyle_reconcile_rec_(ui, root, NULL, ui->theme, false, false);
 }
 
 /* ==== Public Node State, Style Class & Theme Scope APIs (RFC-0011 §8) ======================== */
@@ -1294,18 +1549,18 @@ LnvResult lnv_node_add_class(LnvUi *ui, LnvNode node, const char *style_class)
 
     r = lnv_uival_intern_(&ui->strings, style_class, len, &sid);
     if (r != LNV_OK) return r;
-    for (i = 0u; i < n->style_class_count; ++i) {
+    for (i = 0u; i < (uint32_t)n->style_class_count; ++i) {
         if (n->style_classes[i] == sid) {
             lnv_uival_str_release_(&ui->strings, sid);
             return LNV_OK;
         }
     }
     if (n->style_class_count >= n->style_class_cap) {
-        uint32_t new_cap = n->style_class_cap == 0u ? 4u : n->style_class_cap * 2u;
+        uint32_t new_cap = n->style_class_cap == 0u ? 2u : (uint32_t)n->style_class_cap * 2u;
         size_t old_b = (size_t)n->style_class_cap * sizeof(uint32_t);
         size_t new_b;
         uint32_t *nc;
-        if (lnv_mul_overflow_size((size_t)new_cap, sizeof(uint32_t), &new_b)) {
+        if (new_cap > 0xFFFFu || lnv_mul_overflow_size((size_t)new_cap, sizeof(uint32_t), &new_b)) {
             lnv_uival_str_release_(&ui->strings, sid);
             return LNV_ERR_OUT_OF_MEMORY;
         }
@@ -1315,9 +1570,18 @@ LnvResult lnv_node_add_class(LnvUi *ui, LnvNode node, const char *style_class)
             return LNV_ERR_OUT_OF_MEMORY;
         }
         n->style_classes = nc;
-        n->style_class_cap = new_cap;
+        n->style_class_cap = (uint16_t)new_cap;
     }
-    n->style_classes[n->style_class_count++] = sid;
+    /* Keep style_classes sorted ascending so class sets share canonical LnvUiStyleSet_ keys. */
+    {
+        uint32_t ins = (uint32_t)n->style_class_count;
+        while (ins > 0u && n->style_classes[ins - 1u] > sid) {
+            n->style_classes[ins] = n->style_classes[ins - 1u];
+            ins--;
+        }
+        n->style_classes[ins] = sid;
+        n->style_class_count++;
+    }
     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_STYLE);
     return LNV_OK;
 }
