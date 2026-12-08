@@ -193,19 +193,21 @@ static void test_app_args(void)
     LNV_CHECK_EQ_INT(lnv_app_create(ctx, &d, NULL), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_app_create(ctx, NULL, &app), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK(app == NULL);
-    LNV_CHECK_EQ_INT(lnv_app_create(ctx, &d, &app), LNV_ERR_INVALID_ARGUMENT);   /* no frame callback */
-    LNV_CHECK(strstr(lnv_context_last_error(ctx), "callbacks.frame") != NULL);
     d.callbacks.frame = null_frame;
     d.size = 4;
     LNV_CHECK_EQ_INT(lnv_app_create(ctx, &d, &app), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK(app == NULL);
     LNV_CHECK_EQ_INT(lnv_app_run(NULL), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_app_poll(NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_app_set_theme(NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
     lnv_app_destroy(NULL);
     lnv_app_quit(NULL);
     lnv_app_wake(NULL);
     lnv_window_destroy(NULL);
     LNV_CHECK(lnv_window_platform(NULL) == NULL);
+    LNV_CHECK(lnv_window_ui(NULL) == NULL);
+    LNV_CHECK(lnv_app_render2d(NULL) == NULL);
+    LNV_CHECK(lnv_app_text_engine(NULL) == NULL);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0);
     lnv_context_destroy(ctx);
 }
@@ -540,6 +542,380 @@ static void test_device_loss(void)
     fx_destroy(&f);
 }
 
+/* ==== T2-APP-02: App hosting UI (RFC-0011 §15.1–§15.2) ========================================== */
+
+typedef struct UiTestSpy {
+    uint32_t clicks;
+    uint32_t keys;
+    uint32_t timers;
+    uint32_t posted;
+    LnvApp *app_to_quit;
+} UiTestSpy;
+
+static void ui_spy_click(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    ((UiTestSpy *)user)->clicks++;
+}
+
+static void ui_spy_key(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    ((UiTestSpy *)user)->keys++;
+}
+
+static bool ui_spy_widget_event(const LnvWidgetSelf *self, LnvUiEvent *ev)
+{
+    if (ev->type == LNV_UI_EVENT_FOCUS_GAINED) {
+        /* Arm a 60 ms timer to test deadline wake-up in lnv_app_run. */
+        lnv_widget_request_timer(self, lnv_time_now_ns() + 60 * LNV_NS_PER_MS);
+    } else if (ev->type == LNV_UI_EVENT_TIMER) {
+        UiTestSpy *spy = (UiTestSpy *)lnv_node_user(self->ui, self->node);
+        if (spy != NULL) {
+            spy->timers++;
+            if (spy->app_to_quit != NULL) lnv_app_quit(spy->app_to_quit);
+        }
+    }
+    return false;
+}
+
+static void ui_spy_post_task(LnvUi *ui, void *user)
+{
+    UiTestSpy *spy = (UiTestSpy *)user;
+    LNV_UNUSED(ui);
+    spy->posted++;
+    if (spy->app_to_quit != NULL) lnv_app_quit(spy->app_to_quit);
+}
+
+typedef struct UiPostWorker {
+    LnvUi *ui;
+    UiTestSpy *spy;
+} UiPostWorker;
+
+static void ui_post_later(void *user)
+{
+    UiPostWorker *w = (UiPostWorker *)user;
+    lnv_sleep_ns(120 * LNV_NS_PER_MS);
+    (void)lnv_ui_post(w->ui, ui_spy_post_task, w->spy);
+}
+
+static void ui_dummy_cmd(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    LNV_UNUSED(user);
+}
+
+static bool fx_init_pure_ui(AppFx *f, bool *skipped)
+{
+    LnvAppDesc d = lnv_app_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvResult r;
+    *skipped = false;
+    memset(f, 0, sizeof(*f));
+    if (lnv_context_create(NULL, &f->ctx) != LNV_OK) return false;
+#if defined(__APPLE__)
+    gd.flags = LNV_GPU_DEVICE_DEBUG;
+#else
+    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    d.app_name = "Lunivect app UI tests";
+    d.gpu = &gd;
+    d.callbacks.user = f;
+    d.callbacks.event = fx_event;
+    d.callbacks.frame = NULL; /* Pure UI app: frame callback is optional (RFC-0011 §15.1) */
+    r = lnv_app_create(f->ctx, &d, &f->app);
+    if (r == LNV_ERR_UNSUPPORTED && env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+        printf("  SKIP: %s\n", lnv_context_last_error(f->ctx));
+        lnv_context_destroy(f->ctx);
+        *skipped = true;
+        return false;
+    }
+    if (r != LNV_OK) printf("  app(ui): %s\n", lnv_context_last_error(f->ctx));
+    return r == LNV_OK;
+}
+
+static void settle_app_frames(AppFx *f)
+{
+    int quiet = 0, i;
+    LnvAppCounters c;
+    uint64_t last = 0u;
+    lnv_app_counters(f->app, &c);
+    last = c.frames;
+    for (i = 0; i < 120 && quiet < 5; ++i) {
+        LNV_CHECK_OK(lnv_app_poll(f->app, NULL));
+        lnv_sleep_ns(5 * LNV_NS_PER_MS);
+        lnv_app_counters(f->app, &c);
+        quiet = (c.frames == last) ? quiet + 1 : 0;
+        last = c.frames;
+    }
+}
+
+static void test_ui_input_layout_and_chrome(void)
+{
+    AppFx f;
+    bool skipped = false;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *w = NULL, *bad_w = NULL;
+    LnvUi *ui;
+    LnvTheme *dark = NULL;
+    LnvWidgetClassId btn_cls = 0u;
+    LnvNode root, bar = {0u}, title_lbl = {0u}, btn = {0u}, close_btn = {0u};
+    LnvRect bb;
+    UiTestSpy spy;
+    LnvEvent ev;
+    int i;
+
+    if (!fx_init_pure_ui(&f, &skipped)) {
+        if (!skipped) lnv_test_failf(__FILE__, __LINE__, "no pure-UI app (see above)");
+        return;
+    }
+    /* Before first UI window: render2d and text_engine are NULL. */
+    LNV_CHECK(lnv_app_render2d(f.app) == NULL);
+    LNV_CHECK(lnv_app_text_engine(f.app) == NULL);
+
+    /* Non-UI window on a pure-UI app (callbacks.frame == NULL) is rejected. */
+    wd.ui = false;
+    LNV_CHECK_EQ_INT(lnv_window_create(f.app, &wd, &bad_w), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(bad_w == NULL);
+
+    /* Create a UI window with custom chrome enabled. */
+    wd = lnv_window_desc_default();
+    wd.title = "Lunivect UI test";
+    wd.width = 360;
+    wd.height = 240;
+    wd.flags = LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_CUSTOM_CHROME;
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &w) == LNV_OK);
+    ui = lnv_window_ui(w);
+    LNV_REQUIRE(ui != NULL);
+    LNV_CHECK(lnv_app_render2d(f.app) != NULL);
+    LNV_CHECK(lnv_app_text_engine(f.app) != NULL);
+
+    /* The 3 global window commands MUST be pre-registered on the UI (RFC-0011 §15.2). */
+    {
+        LnvCommand dup = {0u};
+        LnvCommandDesc cd = lnv_command_desc_default();
+        cd.execute = ui_dummy_cmd;
+        cd.name = "window.minimize";
+        LNV_CHECK_EQ_INT(lnv_ui_command_create(ui, &cd, &dup), LNV_ERR_ALREADY_EXISTS);
+        cd.name = "window.maximize";
+        LNV_CHECK_EQ_INT(lnv_ui_command_create(ui, &cd, &dup), LNV_ERR_ALREADY_EXISTS);
+        cd.name = "window.close";
+        LNV_CHECK_EQ_INT(lnv_ui_command_create(ui, &cd, &dup), LNV_ERR_ALREADY_EXISTS);
+    }
+
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+    {
+        LnvWidgetClassDesc cls;
+        memset(&cls, 0, sizeof(cls));
+        cls.size = (uint32_t)sizeof(cls);
+        cls.name = "AppUiButton";
+        cls.base = "Control";
+        cls.content = LNV_CONTENT_NONE;
+        cls.focusable = true;
+        cls.semantic_role = LNV_ROLE_BUTTON;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &cls, &btn_cls) == LNV_OK);
+    }
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ROW, &bar) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &title_lbl) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, btn_cls, &btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, btn_cls, &close_btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, root, bar) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, bar, title_lbl) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, bar, btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, bar, close_btn) == LNV_OK);
+
+    LNV_CHECK_OK(lnv_node_set_length(ui, bar, LNV_PROP_WIDTH, lnv_length(100.0f, LNV_UNIT_PERCENT)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, bar, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, bar, LNV_PROP_WINDOW_CHROME, LNV_WINDOW_HIT_CAPTION));
+    LNV_CHECK_OK(lnv_node_set_length(ui, title_lbl, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, title_lbl, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, close_btn, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, close_btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, close_btn, LNV_PROP_WINDOW_CHROME, LNV_WINDOW_HIT_CLOSE));
+
+    memset(&spy, 0, sizeof(spy));
+    LNV_CHECK_OK(lnv_node_on(ui, btn, LNV_UI_EVENT_CLICK, 0u, ui_spy_click, &spy, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, btn, LNV_UI_EVENT_KEY_DOWN, 0u, ui_spy_key, &spy, NULL));
+
+    settle_app_frames(&f);
+    bb = lnv_node_window_bounds(ui, btn);
+    LNV_CHECK(bb.w >= 99.0f && bb.h >= 39.0f);
+
+    /* Custom chrome hit-test through UI: title label -> CAPTION, focusable btn -> CLIENT, close -> CLOSE. */
+    LNV_CHECK_EQ_U64(lnv_ui_window_hit_test(ui, lnv_vec2(20.0f, 20.0f)), LNV_WINDOW_HIT_CAPTION);
+    LNV_CHECK_EQ_U64(lnv_ui_window_hit_test(ui, lnv_vec2(bb.x + 10.0f, bb.y + 10.0f)), LNV_WINDOW_HIT_CLIENT);
+    LNV_CHECK_EQ_U64(lnv_ui_window_hit_test(ui, lnv_vec2(bb.x + bb.w + 10.0f, 20.0f)), LNV_WINDOW_HIT_CLOSE);
+
+    /* Pointer click pushed through Platform -> forwarded by App -> UI fires CLICK! */
+    memset(&ev, 0, sizeof(ev));
+    ev.window_id = lnv_window_id(w);
+    ev.timestamp_ns = lnv_time_now_ns();
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.clicks = 1u;
+    ev.u.pointer.x = bb.x + 10.0f;
+    ev.u.pointer.y = bb.y + 10.0f;
+    LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(f.app), &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(f.app), &ev));
+    poll_n(&f, 2);
+    LNV_CHECK_EQ_U64(spy.clicks, 1u);
+
+    /* Keyboard event pushed through Platform -> forwarded by App -> focused UI node receives KEY_DOWN! */
+    LNV_CHECK_OK(lnv_node_focus(ui, btn, LNV_FOCUS_PROGRAM));
+    memset(&ev, 0, sizeof(ev));
+    ev.window_id = lnv_window_id(w);
+    ev.timestamp_ns = lnv_time_now_ns();
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.u.key.key = LNV_KEY_SPACE;
+    LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(f.app), &ev));
+    poll_n(&f, 2);
+    LNV_CHECK_EQ_U64(spy.keys, 1u);
+
+    /* Resize & DPI scale-changed event triggers UI re-layout cleanly. */
+    LNV_CHECK_OK(lnv_platform_window_set_size(lnv_window_platform(w), 480, 300));
+    for (i = 0; i < 100; ++i) {
+        LnvRect rb;
+        LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+        rb = lnv_node_window_bounds(ui, bar);
+        if (rb.w >= 475.0f) break;
+        lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    }
+    LNV_CHECK(lnv_node_window_bounds(ui, bar).w >= 475.0f);
+
+    /* App theme switching (explicit dark theme -> back to NULL system follow). */
+    LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_DARK, NULL, &dark) == LNV_OK);
+    LNV_CHECK_OK(lnv_app_set_theme(f.app, dark));
+    poll_n(&f, 1);
+    LNV_CHECK_OK(lnv_app_set_theme(f.app, NULL));
+    poll_n(&f, 1);
+    lnv_theme_release(dark);
+
+    lnv_window_destroy(w);
+    fx_destroy(&f);
+}
+
+static void test_ui_idle_deadline_and_wake(void)
+{
+    AppFx f;
+    bool skipped = false;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *w = NULL;
+    LnvUi *ui;
+    LnvWidgetClassId timer_cls = 0u;
+    LnvNode root, tn = {0u};
+    LnvAppCounters c0, c1;
+    UiTestSpy spy;
+    UiPostWorker worker;
+    LnvThread *th = NULL;
+
+    if (!fx_init_pure_ui(&f, &skipped)) {
+        if (!skipped) lnv_test_failf(__FILE__, __LINE__, "no pure-UI app (see above)");
+        return;
+    }
+    wd.title = "Lunivect UI idle test";
+    wd.width = 240;
+    wd.height = 180;
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &w) == LNV_OK);
+    ui = lnv_window_ui(w);
+    LNV_REQUIRE(ui != NULL);
+
+    {
+        static const LnvWidgetCallbacks tcb = {
+            (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, ui_spy_widget_event, NULL, NULL, NULL
+        };
+        LnvWidgetClassDesc cls;
+        memset(&cls, 0, sizeof(cls));
+        cls.size = (uint32_t)sizeof(cls);
+        cls.name = "TimerWidget";
+        cls.base = "Control";
+        cls.content = LNV_CONTENT_NONE;
+        cls.focusable = true;
+        cls.callbacks = &tcb;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &cls, &timer_cls) == LNV_OK);
+    }
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, timer_cls, &tn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, root, tn) == LNV_OK);
+    memset(&spy, 0, sizeof(spy));
+    lnv_node_set_user(ui, tn, &spy);
+
+    /* 1. Idle ON_DEMAND UI renders 0 frames across polls. */
+    settle_app_frames(&f);
+    lnv_app_counters(f.app, &c0);
+    poll_n(&f, 5);
+    lnv_app_counters(f.app, &c1);
+    LNV_CHECK_EQ_U64(c1.frames, c0.frames);
+
+    /* 2. Deadline wake-up: focusing `tn` requests a 60 ms timer; sleeping lnv_app_run wakes at deadline! */
+    spy.app_to_quit = f.app;
+    LNV_CHECK_OK(lnv_node_focus(ui, tn, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_app_run(f.app));
+    LNV_CHECK_EQ_U64(spy.timers, 1u);
+
+    /* 3. Cross-thread lnv_ui_post -> host.request_frame -> atomic flag + lnv_app_wake wakes sleeping loop! */
+    settle_app_frames(&f);
+    worker.ui = ui;
+    worker.spy = &spy;
+    LNV_REQUIRE(lnv_thread_create(NULL, ui_post_later, &worker, "ui_poster", &th) == LNV_OK);
+    LNV_CHECK_OK(lnv_app_run(f.app));
+    lnv_thread_join(th);
+    LNV_CHECK_EQ_U64(spy.posted, 1u);
+
+    lnv_window_destroy(w);
+    fx_destroy(&f);
+}
+
+static void test_ui_frame_overlay(void)
+{
+    AppFx f;
+    WinState ws;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *w = NULL;
+    LnvUi *ui;
+    LnvNode box = {0u};
+    LnvValue v;
+    memset(&ws, 0, sizeof(ws));
+    FX_INIT(&f); /* App WITH callbacks.frame != NULL */
+
+    wd.title = "Lunivect UI overlay test";
+    wd.width = 240;
+    wd.height = 180;
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    wd.user = &ws;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &w) == LNV_OK);
+    ui = lnv_window_ui(w);
+    LNV_REQUIRE(ui != NULL);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &box) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, box, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, box, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_BRUSH;
+    v.u.brush = lnv_paint_solid(lnv_color8(220u, 80u, 60u, 255u));
+    LNV_CHECK_OK(lnv_node_set(ui, box, LNV_PROP_BACKGROUND, &v));
+
+    settle(&f, &ws);
+    LNV_CHECK(ws.frames >= 1u);
+    lnv_window_destroy(w);
+    fx_destroy(&f);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"conformance.app.modes_requests_animation", test_modes_requests_animation},
@@ -552,5 +928,8 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.live_resize", test_live_resize},
 #endif
     {"conformance.app.device_loss", test_device_loss},
+    {"conformance.app.ui_input_layout_and_chrome", test_ui_input_layout_and_chrome},
+    {"conformance.app.ui_idle_deadline_and_wake", test_ui_idle_deadline_and_wake},
+    {"conformance.app.ui_frame_overlay", test_ui_frame_overlay},
 };
 LNV_TEST_SUITE_COUNT(app);

@@ -304,6 +304,21 @@
           "signature": "LNV_API LnvGpuDevice *lnv_app_device(const LnvApp *app);"
         },
         {
+          "name": "lnv_app_render2d",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvRender2D *lnv_app_render2d(LnvApp *app);"
+        },
+        {
+          "name": "lnv_app_text_engine",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvTextEngine *lnv_app_text_engine(LnvApp *app);"
+        },
+        {
+          "name": "lnv_app_set_theme",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_app_set_theme(LnvApp *app, LnvTheme *theme);"
+        },
+        {
           "name": "lnv_app_counters",
           "header": "lunivect/app.h",
           "signature": "LNV_API void lnv_app_counters(const LnvApp *app, LnvAppCounters *out_counters);"
@@ -342,6 +357,11 @@
           "name": "lnv_window_platform",
           "header": "lunivect/app.h",
           "signature": "LNV_API LnvPlatformWindow *lnv_window_platform(const LnvWindow *window);"
+        },
+        {
+          "name": "lnv_window_ui",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvUi *lnv_window_ui(const LnvWindow *window);"
         },
         {
           "name": "lnv_window_user",

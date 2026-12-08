@@ -4,6 +4,40 @@
 
 ---
 
+## 2026-12-09 · Neon · T2-APP-02：App 接入 UI、三个窗口命令、自定义标题栏接线与嵌入 UI 配置（分支 `neon/T2-APP-02-app-ui`，基于并指向 `neon/T2-UI-01-p5-bind-popup-sem`）
+
+状态：`in progress`（按 RFC-0011 §15.1–§15.2 完成 `T2-APP-02` 全部交付，并收口 PR #88 审查意见中的全部 5 项非阻塞跟进项；目标分支设为 `neon/T2-UI-01-p5-bind-popup-sem`，待 PR #88 合并后由合并脚本自动切回 `main`。本机验证：Windows 全部 4 个预设 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`app.args`、`conformance.app`（含 3 组新 UI 一致性用例）、`ui.*`、`config.embed_ui`、`example.hello_ui`、`example.embed_ui`、`bench.ui_memory`、`bench.ui_layout` 与 `lnv_all_cpp_unity`；独立配置构建 `tests/configs/embed-ui/`（`LNV_ENABLE_PLATFORM=OFF LNV_ENABLE_APP=OFF`）从零配置、编译、运行通过；`metagen.py`、`api_reference.py`、`check_repo.py` 全过；Linux / macOS / Android 及 `shared.exports` 待本 PR CI 验证）。
+
+### 做了什么
+- **PR #88 非阻塞跟进全部收口（Commit 1）**：
+  - `ui_binding.c` / `ui_internal.h`：节点绑定改为侵入式单向链表（`first_bind`/`next_node_bind`），消除写入/清除/取消订阅/销毁节点的全表 O(N×B) 扫描；
+  - `ui_binding.c`：`LnvStore` 条目与订阅均改用按路径（及 token）的哈希表，精确与前缀通知按路径分段（≤16 段）查哈希，实现 O(1) `get`/`set`/`subscribe`/`unsubscribe`；
+  - `ui_semantics.c`：`lnv_ui_semantic_action` 先校验 `(sem.actions & action) != 0`，不支持的动作返回 `LNV_ERR_UNSUPPORTED`；
+  - `ui_events.c` / `ui_semantics.c`：`LNV_UI_EVENT_CLICK` 冒泡结束仍未处理时统一在 `lnv_uiev_dispatch_internal_` 执行绑定 `LNV_PROP_COMMAND`，指针点击与语义点击共用同一条路径；
+  - `ui_tree.c`：`lnv_node_destroy` 销毁打开中的弹出内容前先走 `lnv_ui_close_popup`，补发 `LNV_UI_EVENT_POPUP_CLOSED` 并恢复 `prev_focus`；
+  - 同步更新 `TASKS.md`（标 `T2-PLAT-03` done、`T2-APP-02` in progress）。
+- **App 接入 UI、三个窗口命令与自定义标题栏（`include/lunivect/app.h`、`src/app/app.c`、`src/app/CMakeLists.txt`、`CMakeLists.txt`）**：
+  - 公共头文件按 RFC-0011 §15.1 增补 `LnvWindowDesc::ui`、`LnvAppDesc::{theme, theme_options}` 与 4 个函数（`lnv_window_ui`、`lnv_app_render2d`、`lnv_app_text_engine`、`lnv_app_set_theme`），`callbacks.frame` 对纯 UI 窗口改为可选（非 UI 窗口仍要求非空）；同步更新 `docs/api/reference/` 与 `schemas/api.schema.json`；
+  - 模块拓扑按 `tools/checks/modules.json` 将 `Lunivect::App` 链接 `Lunivect::Platform` + `Lunivect::UI`；
+  - 首个 UI 窗口创建时懒初始化共享 `LnvTextEngine`（带系统字体）与 `LnvRender2D`，销毁顺序保证 UI → 交换链/窗口 → 共享 `LnvRender2D`/`LnvTextEngine` → GPU 设备；
+  - 接线 `LnvUiHostServices`（剪贴板、光标、输入法位置、`open_url`、跨线程安全 `request_frame` 原子标志 + `lnv_app_wake`）、未处理平台事件向窗口 UI 转发（`window_id == 0` 广播给全部 UI）、`THEME_CHANGED` 跟随系统浅/深内置主题、`GPU_DEVICE_RESTORED` 调用 `lnv_ui_invalidate`；
+  - 帧循环在 GPU 帧外执行 `lnv_ui_begin_frame`/`lnv_ui_update`（避免窗口命令或回调在 GPU 帧内重入），`callbacks.frame != NULL` 时以 `LNV_GPU_LOAD_LOAD` 叠加绘制，否则按主题令牌 `window.background` 以 `LNV_GPU_LOAD_CLEAR` 清屏；空闲调度合并全部 UI 截止时刻并刷新睡眠后时间戳（无截止时刻时无限等待，维持 B-IDLE）；
+  - 为每个 UI 窗口预注册三个全局窗口命令（`window.minimize`、`window.maximize` 含已最大化还原、`window.close` 经 `WINDOW_CLOSE_REQUESTED` 允许 `callbacks.event` 拦截），并在带 `LNV_PLATFORM_WINDOW_CUSTOM_CHROME` 时安装命中测试回调转调 `lnv_ui_window_hit_test`（`LNV_ERR_UNSUPPORTED` 时回退系统标题栏）。
+- **示例、一致性测试与最小模块配置（`examples/hello-ui/`、`examples/embed-ui/`、`tests/app/test_app.c`、`tests/configs/embed-ui/`）**：
+  - 新增 `examples/hello-ui`（纯 UI 独立窗口示例，`example.hello_ui`）与 `examples/embed-ui`（仅链接 `Lunivect::UI` 的离屏嵌入示例，`example.embed_ui`）；
+  - 新增 `tests/configs/embed-ui/`（不链接 Platform/App 的最小模块组合验证，含编译期 `#error` 防回归与独立 `CMakeLists.txt`，接入 `config.embed_ui`）；
+  - `tests/app/test_app.c` 更新 `app.args` 并新增 `conformance.app.ui_input_layout_and_chrome`、`conformance.app.ui_idle_deadline_and_wake`（空闲零帧 + 60 ms 定时器截止唤醒 + 跨线程 `lnv_ui_post` 唤醒）、`conformance.app.ui_frame_overlay`。
+
+### 待架构决定
+- **按名字查找预注册窗口命令的公共 API（RFC-0011 §7.4 / §15.2 缺口）**：RFC-0011 §15.2 规定 App 预先在 UI 上注册 `window.minimize`、`window.maximize`、`window.close` 三个全局命令供按钮通过 `command` 属性（`LnvCommand` 句柄）绑定，但目前 `ui.h` 与 `app.h` 均无按名字取回 `LnvCommand` 句柄的函数（C 调用方拿不到这三个命令的句柄，Phase 3 Layout 运行时也需要按名解析命令）。
+  - **建议方案 A（推荐）**：在 `include/lunivect/ui.h` 新增 `LNV_API LnvResult lnv_ui_find_command(const LnvUi *ui, const char *name, LnvNode scope, LnvCommand *out_command);`（与 `lnv_ui_find_widget`/`find_property`/`find_event` 对称，同时服务 C 调用方与 Phase 3 Layout）。
+  - **备选方案 B**：在 `include/lunivect/app.h` 新增 `LNV_API LnvCommand lnv_window_command(const LnvWindow *window, const char *name);`（仅覆盖 App 窗口命令，不解决用户命令与 Layout 查找）。
+
+### 下一步
+- 等待 PR #88 复审合并与本 PR 审查（当前共 2 个待审 PR，未达 3 PR 上限）；继续按 `TASKS.md` 队列启动 `T2-UI-02`（Phase 2 内置控件，可从 PR #88 分支开出独立子任务分支）。
+
+---
+
 ## 2026-12-09 · Neon · T2-UI-01 PR 5/5：数据绑定、弹出层、语义树、绘制与自定义标题栏命中测试（分支 `neon/T2-UI-01-p5-bind-popup-sem`，目标 `main`）
 
 状态：`in progress`（按 RFC-0011 §2、§9、§10、§11、§14、§15.2 完成 `T2-UI-01` 最后一个 PR 的全部功能，收口 PR #84/#85/#86 全部 6 项非阻塞跟进项，并已完成 PR #88 审查意见的 2 项必改修复。PR #86/#87 已合并入 `main`，本分支已同步 `main`。本机验证：Windows 全部 4 个预设 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`ui.core`、`ui.style`、`ui.layout`、`ui.events`、`ui.binding`、`ui.popup`、`ui.semantics`、`ui.draw`、`bench.ui_memory`、`bench.ui_layout` 与 `lnv_all_cpp_unity`；`metagen.py`、`test_metagen.py`、`api_reference.py`、`check_repo.py` 全过；Linux / macOS / Android 及 `shared.exports` 待本 PR CI 验证）。

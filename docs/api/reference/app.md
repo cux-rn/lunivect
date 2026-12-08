@@ -73,9 +73,12 @@ typedef struct LnvAppCallbacks {
      */
     bool (*event)(void *user, LnvApp *app, const LnvEvent *event);
     /*
-     * Required. Record one frame of a window into frame->cmd (render passes on frame->target).
+     * Optional when every window has LnvWindowDesc::ui == true; required for non-UI windows.
+     * Record one frame of a window into frame->cmd (render passes on frame->target). For UI windows,
+     * App runs this first (if non-NULL) and then draws the UI on top with LNV_GPU_LOAD_LOAD; when
+     * NULL, App clears to the active theme's "window.background" token before drawing the UI.
      * Return true to get another frame (animation); otherwise an ON_DEMAND window sleeps until the
-     * next request.
+     * next request or UI deadline.
      */
     bool (*frame)(void *user, LnvApp *app, const LnvAppFrame *frame);
 } LnvAppCallbacks;
@@ -90,6 +93,8 @@ typedef struct LnvAppDesc {
     const LnvGpuDeviceDesc *gpu;        /* NULL = defaults */
     LnvAppCallbacks callbacks;
     uint32_t frame_stats_capacity;      /* frames kept for lnv_app_frame_stats; 0 = 10000 */
+    LnvTheme *theme;                    /* retained; NULL = follow system light/dark (built-in themes) */
+    LnvBuiltinThemeOptions theme_options; /* accent and density for built-in themes */
 } LnvAppDesc;
 ```
 
@@ -107,7 +112,7 @@ LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp
 ```
 
 Create the platform (SDL3) and the GPU device.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (no frame callback, desc->size too small),
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (desc->size too small),
         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_BUSY (an app or SDL3 platform exists),
         LNV_ERR_UNSUPPORTED (no platform backend with windows in this build, no display, or no GPU
         backend: the message says which), or the GPU device's error.
@@ -181,6 +186,42 @@ The platform App created: use it for clipboard, dialogs, displays, and to push L
 ```c
 LNV_API LnvGpuDevice *lnv_app_device(const LnvApp *app);
 ```
+
+#### `lnv_app_render2d`
+
+```c
+LNV_API LnvRender2D *lnv_app_render2d(LnvApp *app);
+```
+
+Shared Render2D created with the first UI window (one per GPU device), or NULL before any UI window is created.
+@return Borrowed LnvRender2D pointer, or NULL.
+@ownership Owned by `app`; destroyed after the last UI window.
+@thread app thread
+@stability experimental
+
+#### `lnv_app_text_engine`
+
+```c
+LNV_API LnvTextEngine *lnv_app_text_engine(LnvApp *app);
+```
+
+Shared TextEngine created with the first UI window (with system fonts), or NULL before any UI window is created.
+@return Borrowed LnvTextEngine pointer, or NULL.
+@ownership Owned by `app`; destroyed after the last UI window.
+@thread app thread
+@stability experimental
+
+#### `lnv_app_set_theme`
+
+```c
+LNV_API LnvResult lnv_app_set_theme(LnvApp *app, LnvTheme *theme);
+```
+
+Set the theme applied to all UI windows (`NULL` follows the system light/dark preference using built-in themes).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership Retains `theme` if non-NULL; releases any previously retained app theme.
+@thread app thread
+@stability experimental
 
 #### `LnvAppCounters`
 
@@ -261,6 +302,7 @@ typedef struct LnvWindowDesc {
     LnvGpuPresentMode present_mode;     /* FIFO (vsync) is always supported */
     LnvGpuFormat format;                /* swapchain format; 0 = BGRA8_UNORM */
     void *user;                         /* LnvAppFrame::window_user */
+    bool ui;                            /* App creates an LnvUi for this window (RFC-0011 §15.1) */
 } LnvWindowDesc;
 ```
 
@@ -314,6 +356,18 @@ LNV_API LnvPlatformWindow *lnv_window_platform(const LnvWindow *window);
 ```
 
 The platform window, for lnv_platform_window_* (title, size, cursor, text input). Do not destroy it.
+
+#### `lnv_window_ui`
+
+```c
+LNV_API LnvUi *lnv_window_ui(const LnvWindow *window);
+```
+
+The LnvUi hosted by this window, or NULL unless LnvWindowDesc::ui was true.
+@return Borrowed LnvUi pointer, or NULL.
+@ownership Owned by `window`; destroyed when `window` is destroyed. Do not destroy it directly.
+@thread app thread
+@stability experimental
 
 #### `lnv_window_user`
 

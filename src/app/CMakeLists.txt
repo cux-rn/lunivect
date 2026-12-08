@@ -16,7 +16,7 @@ endfunction()
 add_library(lunivect_app STATIC ${LNV_APP_SOURCES})
 add_library(Lunivect::App ALIAS lunivect_app)
 set_target_properties(lunivect_app PROPERTIES EXPORT_NAME App OUTPUT_NAME lunivect_app)
-target_link_libraries(lunivect_app PUBLIC Lunivect::Platform Lunivect::GPU)
+target_link_libraries(lunivect_app PUBLIC Lunivect::Platform Lunivect::UI)
 lnv_app_setup(lunivect_app)
 lnv_apply_defaults(lunivect_app)
 
