@@ -421,7 +421,7 @@ LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWin
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: size %dx%d must be 1..65536 in each dimension", fn,
                                   (int)desc->width, (int)desc->height);
     }
-    if (desc->flags & ~(uint32_t)0xFu) {
+    if (desc->flags & ~(uint32_t)0x1Fu) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: unknown flags 0x%x", fn, (unsigned)desc->flags);
     }
     if (!(desc->host_scale >= 0.0f) || desc->host_scale > 16.0f) {
@@ -431,6 +431,7 @@ LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWin
     if (w == NULL) return lnv_platform_fail_(platform, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
     memset(w, 0, sizeof(*w));
     w->platform = platform;
+    w->flags = desc->flags;
     w->width = desc->width;
     w->height = desc->height;
     w->scale = 1.0f;
@@ -556,6 +557,46 @@ LnvResult lnv_platform_window_hide(LnvPlatformWindow *window)
     LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_hide", window_show, false);
 }
 
+static LnvResult lnv_platform_window_op0_(LnvPlatformWindow *window, const char *fn_name,
+                                          LnvResult (*fn)(LnvPlatform *, LnvPlatformWindow *))
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(window != NULL);
+    r = lnv_platform_enter_(window->platform, fn_name);
+    if (r != LNV_OK) return r;
+    if (fn == NULL) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
+                                  fn_name, window->platform->be->name);
+    }
+    return fn(window->platform, window);
+}
+
+LnvResult lnv_platform_window_minimize(LnvPlatformWindow *window)
+{
+    LNV_VERIFY_ARG(window != NULL);
+    return lnv_platform_window_op0_(window, "lnv_platform_window_minimize", window->platform->be->window_minimize);
+}
+
+LnvResult lnv_platform_window_maximize(LnvPlatformWindow *window)
+{
+    LNV_VERIFY_ARG(window != NULL);
+    return lnv_platform_window_op0_(window, "lnv_platform_window_maximize", window->platform->be->window_maximize);
+}
+
+LnvResult lnv_platform_window_restore(LnvPlatformWindow *window)
+{
+    LNV_VERIFY_ARG(window != NULL);
+    return lnv_platform_window_op0_(window, "lnv_platform_window_restore", window->platform->be->window_restore);
+}
+
+bool lnv_platform_window_is_maximized(const LnvPlatformWindow *window)
+{
+    LNV_VERIFY_ARG_RET(window != NULL, false);
+    if (lnv_platform_enter_(window->platform, "lnv_platform_window_is_maximized") != LNV_OK) return false;
+    if (window->platform->be->window_is_maximized == NULL) return false;
+    return window->platform->be->window_is_maximized(window->platform, window);
+}
+
 LnvResult lnv_platform_window_set_fullscreen(LnvPlatformWindow *window, bool fullscreen)
 {
     LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_fullscreen", window_set_fullscreen, fullscreen);
@@ -574,6 +615,19 @@ LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCur
                                   (unsigned)cursor);
     }
     LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_cursor", window_set_cursor, cursor);
+}
+
+LnvResult lnv_platform_window_set_hit_test(LnvPlatformWindow *window, LnvPlatformHitTestFn fn, void *user)
+{
+    LNV_VERIFY_ARG(window != NULL);
+    if ((window->flags & LNV_PLATFORM_WINDOW_CUSTOM_CHROME) == 0u) {
+        LnvResult r = lnv_platform_enter_(window->platform, "lnv_platform_window_set_hit_test");
+        if (r != LNV_OK) return r;
+        return lnv_platform_fail_(window->platform, LNV_ERR_PRECONDITION,
+                                  "lnv_platform_window_set_hit_test: window %u was not created with LNV_PLATFORM_WINDOW_CUSTOM_CHROME",
+                                  (unsigned)window->id);
+    }
+    LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_hit_test", window_set_hit_test, fn, user);
 }
 
 /* ==== Clipboard, dialogs, displays, theme ======================================================= */
@@ -666,4 +720,56 @@ LnvSystemTheme lnv_platform_system_theme(LnvPlatform *platform)
         return LNV_THEME_UNKNOWN;
     }
     return platform->be->system_theme(platform);
+}
+
+#define LNV_PLATFORM_URL_MAX 8192u
+
+static bool lnv_platform_ascii_prefix_eq_(const char *s, size_t len, const char *lit)
+{
+    size_t i;
+    for (i = 0; lit[i] != '\0'; ++i) {
+        unsigned char c;
+        if (i >= len) return false;
+        c = (unsigned char)s[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        if (c != (unsigned char)lit[i]) return false;
+    }
+    return true;
+}
+
+static bool lnv_platform_url_allowed_(const char *url, size_t len)
+{
+    size_t i;
+    if (len == 0 || len > LNV_PLATFORM_URL_MAX) return false;
+    if (!lnv_utf8_validate(url, len, NULL)) return false;
+    for (i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)url[i];
+        if (c < 0x20u || c == 0x7Fu) return false;
+    }
+    if (lnv_platform_ascii_prefix_eq_(url, len, "http://")) return len > 7u;
+    if (lnv_platform_ascii_prefix_eq_(url, len, "https://")) return len > 8u;
+    if (lnv_platform_ascii_prefix_eq_(url, len, "mailto:")) return len > 7u;
+    return false;
+}
+
+LnvResult lnv_platform_open_url(LnvPlatform *platform, const char *url)
+{
+    static const char fn[] = "lnv_platform_open_url";
+    LnvResult r;
+    size_t len;
+    LNV_VERIFY_ARG(platform != NULL && url != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    len = strlen(url);
+    if (len > LNV_PLATFORM_URL_MAX) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: url exceeds %u bytes", fn, (unsigned)LNV_PLATFORM_URL_MAX);
+    }
+    if (!lnv_platform_url_allowed_(url, len)) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: url must be valid UTF-8 with an allowed scheme (http, https, mailto)", fn);
+    }
+    if (platform->be->open_url == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn, platform->be->name);
+    }
+    return platform->be->open_url(platform, url);
 }

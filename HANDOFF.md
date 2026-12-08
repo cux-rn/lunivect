@@ -31,6 +31,25 @@
 
 ---
 
+## 2026-12-08 · Neon · T2-PLAT-03：Core 共享类型（`LnvSystemCursor`、`LnvWindowHit`）、`lnv_platform_open_url` 与自定义标题栏命中测试（分支 `neon/T2-PLAT-03-core-types`、`neon/T2-PLAT-03-platform`）
+
+状态：`in progress`（按 RFC-0011 §15.2 与 ADR-0004 决策 6 拆成 2 个 PR 实现。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含 `lnv_all_cpp_unity`）、`core.base`、`cpp.headers`、`platform.host`、`conformance.platform` 与 `check_repo.py` 均通过；Linux/macOS 的 `SDL_SetWindowHitTest` 与 Android 构建待本 PR CI 验证，Windows 11 默认桌面交互式贴靠布局/拖动待体验验收）。
+
+### 做了什么
+- **PR 1（`neon/T2-PLAT-03-core-types`）**：
+  - 将 `LnvSystemCursor`（`0..13`，取值不变）从 `include/lunivect/platform.h` 移至 `include/lunivect/core/event.h`，并在 `core/event.h` 新增 `LnvWindowHit`（`LNV_WINDOW_HIT_CLIENT` 0u .. `LNV_WINDOW_HIT_CLOSE` 4u，`@stability experimental`）；
+  - 补充 `base.event_shared_types`（不引入 `platform.h`）与 C++17 头文件测试，同步更新 `docs/api/reference/{core,platform}.md`。
+- **PR 2（`neon/T2-PLAT-03-platform`，基于 PR 1）**：
+  - `include/lunivect/platform.h` 新增 `LNV_PLATFORM_WINDOW_CUSTOM_CHROME`（`0x10u`）、`LnvPlatformHitTestFn`、`lnv_platform_window_set_hit_test`（非 `CUSTOM_CHROME` 窗口返回 `LNV_ERR_PRECONDITION`）、`lnv_platform_open_url` 及 `lnv_platform_window_minimize`/`maximize`/`restore`/`is_maximized`（均 `@stability experimental`）；`platform_internal.h` 末尾新增对应可选 SPI 成员（`host` 后端置 `NULL` 返回 `LNV_ERR_UNSUPPORTED` / `false`）；
+  - `lnv_platform_open_url` 严格校验合法 UTF-8、长度 ≤ 8192 字节、无 ASCII 控制字符、仅放行 `http://`/`https://`/`mailto:`（按 RFC-0011 修订拒绝 `file:`），SDL3 后端调用 `SDL_OpenURL`；
+  - `CUSTOM_CHROME` + `set_hit_test`：Windows 按 ADR-0004 决策 6 + PoC-3 场景 3 修复方案使用 `SetWindowSubclass`（保留 `WS_OVERLAPPEDWINDOW`、`DwmExtendFrameIntoClientArea`、`WM_NCCALCSIZE=0` + 最大化工作区夹紧、`WM_NCHITTEST` 先判 `max(SM_CXFRAME+SM_CXPADDEDBORDER, 8 DIP)` 缩放边再调回调、拦截 `HTMINBUTTON`/`HTMAXBUTTON`/`HTCLOSE` 的 `WM_NC*` 转发为 `LNV_EVENT_POINTER_*` 避免经典边框重绘、`WM_NCMOUSELEAVE` 在光标位于客户区外时发送 `LNV_EVENT_WINDOW_POINTER_LEAVE` 避免按钮悬停卡死、`lnv_sdl_set_size` 直调 `SetWindowPos` 避免边框膨胀）；Linux/macOS 使用 `SDL_WINDOW_BORDERLESS` + `SDL_SetWindowHitTest`（不支持时退回系统标题栏并返回 `LNV_ERR_UNSUPPORTED`）；
+  - 补齐 `platform.host.open_url_and_hit_test`、`conformance.platform.open_url_validation`、`conformance.platform.window_state_ops`、`conformance.platform.custom_chrome` 测试及 `docs/api/reference/{README,platform}.md`。
+
+### 下一步
+- 等待 PR 1、PR 2 及 `T2-META-01`（共 3 个待审 PR）CI 与审查推进；合并后在 `TASKS.md` 标 `done`，再按 RFC-0011 §十六 依次实现 `T2-UI-01`。
+
+---
+
 ## 2026-12-08 · Neon · T2-META-01：元数据管线、24 控件/3 内置主题定义与 `tools/metagen`（分支 `neon/T2-META-01-metagen`）
 
 状态：`in progress`（按 RFC-0011 §十三 实现元数据 Schema、24 个 Phase 2 控件与 3 套内置主题 JSON、只追加 ID 注册表、`tools/metagen/metagen.py` 生成器与全部反例/变异自测；运行时不含任何 JSON 解析器。本机验证：`python tools/metagen/test_metagen.py` 通过（含全部规则故意违规反例、只追加 ID 校验、双目录字节一致确定性、600 次随机变异冒烟）、`check_repo.py` 通过、生成的 `widget_tables.c` + `builtin_themes.c` 合并编译在 MSVC C17/C++17 `/W4 /WX` 与 clang-cl C17/C++17 `/W4 -Wpedantic /WX` 下均零警告通过、`win-msvc-debug`（含 `lnv_all_cpp_unity`、amalgamation）通过；Linux/macOS/Android 与 CI `python3-jsonschema` 严格校验待本 PR CI 验证）。
