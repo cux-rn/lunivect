@@ -510,27 +510,114 @@ static void lnv_uiev_sync_cursor_(LnvUi *ui, LnvNode hit_h)
     }
 }
 
+static uint32_t lnv_uiev_collect_chain_(const LnvUi *ui, LnvNode leaf, LnvNode out_chain[LNV_UI_MAX_DEPTH + 2u])
+{
+    uint32_t len = 0u;
+    uint32_t i;
+    LnvNode cur = leaf;
+    while (cur.id != 0u && len < LNV_UI_MAX_DEPTH + 2u) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
+        if (cn == NULL) break;
+        out_chain[len++] = cur;
+        cur = cn->parent;
+    }
+    /* Reverse in-place so out_chain[0] is shallowest (root) and out_chain[len-1] is leaf. */
+    for (i = 0u; i < len / 2u; ++i) {
+        LnvNode tmp = out_chain[i];
+        out_chain[i] = out_chain[len - 1u - i];
+        out_chain[len - 1u - i] = tmp;
+    }
+    return len;
+}
+
+static void lnv_uiev_set_chain_state_(LnvUi *ui, LnvNode leaf, LnvStates bit, bool on)
+{
+    uint32_t guard = 0u;
+    LnvNode cur = leaf;
+    while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
+        if (cn == NULL) break;
+        lnv_uiev_set_managed_state_(ui, cn, bit, on);
+        cur = cn->parent;
+    }
+}
+
+static void lnv_uiev_clear_chain_until_(LnvUi *ui, LnvNode leaf, LnvNode stop_inclusive, LnvStates bit)
+{
+    uint32_t guard = 0u;
+    LnvNode cur = leaf;
+    while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
+        LnvNode next;
+        if (cn == NULL) break;
+        next = cn->parent;
+        lnv_uiev_set_managed_state_(ui, cn, bit, false);
+        if (cur.id == stop_inclusive.id) break;
+        cur = next;
+    }
+}
+
+static void lnv_uiev_clear_pressed_from_(LnvUi *ui, LnvNode start_leaf)
+{
+    uint32_t guard = 0u;
+    LnvNode cur = start_leaf;
+    while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
+        uint32_t j;
+        bool held_by_other = false;
+        if (cn == NULL) break;
+        for (j = 0u; j < LNV_UI_MAX_ACTIVE_POINTERS; ++j) {
+            const LnvUiPointerTrack_ *op = &ui->pointers[j];
+            if (op->active && op->pressed && op->pressed_node.id != 0u &&
+                lnv_uiev_is_ancestor_(ui, cur, op->pressed_node)) {
+                held_by_other = true;
+                break;
+            }
+        }
+        /* Since tree parents are unique, if cur is held by another pointer then all ancestors above cur are too. */
+        if (held_by_other) break;
+        lnv_uiev_set_managed_state_(ui, cn, LNV_STATE_PRESSED, false);
+        cur = cn->parent;
+    }
+}
+
 static void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 vp_pt, const LnvEvent *in_ev)
 {
     LnvNode old_h = ui->hovered_node;
+    LnvNode old_chain[LNV_UI_MAX_DEPTH + 2u];
+    LnvNode new_chain[LNV_UI_MAX_DEPTH + 2u];
+    uint32_t old_len, new_len, common = 0u, i;
+
     if (old_h.id == new_hit.id) {
         lnv_uiev_sync_cursor_(ui, new_hit);
         return;
     }
+    old_len = lnv_uiev_collect_chain_(ui, old_h, old_chain);
+    new_len = lnv_uiev_collect_chain_(ui, new_hit, new_chain);
+    while (common < old_len && common < new_len && old_chain[common].id == new_chain[common].id) {
+        common++;
+    }
+
     ui->hovered_node = new_hit;
-    if (old_h.id != 0u) {
-        LnvUiNode_ *on = lnv_ui_get_node_(ui, old_h);
+
+    /* 1. Leave old non-overlapping suffix from deep to shallow (RFC-0011 §7.2). */
+    for (i = old_len; i > common; --i) {
+        LnvNode h = old_chain[i - 1u];
+        LnvUiNode_ *on = lnv_ui_get_node_(ui, h);
         if (on != NULL) {
             lnv_uiev_set_managed_state_(ui, on, LNV_STATE_HOVER, false);
-            (void)lnv_uiev_dispatch_internal_(ui, old_h, LNV_UI_EVENT_POINTER_LEAVE, LNV_ROUTING_DIRECT, ts_ns, true,
+            (void)lnv_uiev_dispatch_internal_(ui, h, LNV_UI_EVENT_POINTER_LEAVE, LNV_ROUTING_DIRECT, ts_ns, true,
                                               vp_pt, in_ev, NULL);
         }
     }
-    if (new_hit.id != 0u) {
-        LnvUiNode_ *nn = lnv_ui_get_node_(ui, new_hit);
+
+    /* 2. Enter new non-overlapping suffix from shallow to deep (RFC-0011 §7.2). */
+    for (i = common; i < new_len; ++i) {
+        LnvNode h = new_chain[i];
+        LnvUiNode_ *nn = lnv_ui_get_node_(ui, h);
         if (nn != NULL) {
             lnv_uiev_set_managed_state_(ui, nn, LNV_STATE_HOVER, true);
-            (void)lnv_uiev_dispatch_internal_(ui, new_hit, LNV_UI_EVENT_POINTER_ENTER, LNV_ROUTING_DIRECT, ts_ns, true,
+            (void)lnv_uiev_dispatch_internal_(ui, h, LNV_UI_EVENT_POINTER_ENTER, LNV_ROUTING_DIRECT, ts_ns, true,
                                               vp_pt, in_ev, NULL);
         }
     }
@@ -554,12 +641,12 @@ static LnvUiPointerTrack_ *lnv_uiev_find_pointer_(LnvUi *ui, uint64_t pointer_id
 
 static void lnv_uiev_clear_pointer_(LnvUi *ui, LnvUiPointerTrack_ *pt)
 {
-    if (pt->pressed && pt->capture_node.id != 0u) {
-        LnvUiNode_ *cn = lnv_ui_get_node_(ui, pt->capture_node);
-        if (cn != NULL) lnv_uiev_set_managed_state_(ui, cn, LNV_STATE_PRESSED, false);
-    }
+    LnvNode old_pressed = pt->pressed ? pt->pressed_node : lnv_uiev_null_node_();
     memset(pt, 0, sizeof(*pt));
     pt->long_press_deadline_ns = INT64_MAX;
+    if (old_pressed.id != 0u) {
+        lnv_uiev_clear_pressed_from_(ui, old_pressed);
+    }
 }
 
 static float lnv_uiev_drag_threshold_(const LnvUi *ui, LnvPointerType ptype)
@@ -636,10 +723,9 @@ static bool lnv_uiev_focus_cand_less_(const LnvUiFocusCand_ *a, const LnvUiFocus
     return a->doc_order < b->doc_order;
 }
 
-static void lnv_uiev_fallback_focus_from_(LnvUi *ui, LnvNode lost_node)
+static void lnv_uiev_fallback_focus_at_(LnvUi *ui, LnvNode start_anc)
 {
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, lost_node);
-    LnvNode anc_h = n != NULL ? n->parent : lnv_uiev_null_node_();
+    LnvNode anc_h = start_anc;
     uint32_t guard = 0u;
     while (anc_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *an = lnv_ui_get_node_(ui, anc_h);
@@ -651,6 +737,12 @@ static void lnv_uiev_fallback_focus_from_(LnvUi *ui, LnvNode lost_node)
         anc_h = an->parent;
     }
     (void)lnv_node_focus(ui, lnv_uiev_null_node_(), LNV_FOCUS_PROGRAM);
+}
+
+static void lnv_uiev_fallback_focus_from_(LnvUi *ui, LnvNode lost_node)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, lost_node);
+    lnv_uiev_fallback_focus_at_(ui, n != NULL ? n->parent : lnv_uiev_null_node_());
 }
 
 /* ==== Command & Shortcut Matching (RFC-0011 §7.4) ============================================ */
@@ -796,6 +888,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
         if (tr != NULL && tr->capture_node.id != 0u) {
             target = tr->capture_node;
             tr->last_pos = pt;
+            tr->has_last_pos = true;
             if (tr->pressed) {
                 float dx = pt.x - tr->down_pos.x;
                 float dy = pt.y - tr->down_pos.y;
@@ -840,7 +933,6 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
         lnv_uiev_update_hover_(ui, hit, ev->timestamp_ns, pt, ev);
         if (hit.id != 0u) {
             LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, ev->u.pointer.pointer_id, true);
-            LnvUiNode_ *hn = lnv_ui_get_node_(ui, hit);
             /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3). */
             {
                 LnvNode fh = hit;
@@ -861,6 +953,12 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
                 }
             }
             if (tr != NULL) {
+                if (tr->pressed && tr->pressed_node.id != 0u) {
+                    LnvNode prev_p = tr->pressed_node;
+                    tr->pressed = false;
+                    tr->pressed_node.id = 0u;
+                    lnv_uiev_clear_pressed_from_(ui, prev_p);
+                }
                 tr->pressed = true;
                 tr->dragging = false;
                 tr->long_pressed = false;
@@ -869,8 +967,10 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
                 tr->clicks = ev->u.pointer.clicks > 0u ? ev->u.pointer.clicks : 1u;
                 tr->mods = ev->u.pointer.mods;
                 tr->capture_node = hit;
+                tr->pressed_node = hit;
                 tr->down_pos = pt;
                 tr->last_pos = pt;
+                tr->has_last_pos = true;
                 tr->down_time_ns = ev->timestamp_ns;
                 if (ev->u.pointer.pointer_type != LNV_POINTER_MOUSE) {
                     int64_t base_t = ev->timestamp_ns > 0 ? ev->timestamp_ns : (ui->has_frame ? ui->frame.time_ns : 0);
@@ -879,7 +979,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
                     tr->long_press_deadline_ns = INT64_MAX;
                 }
             }
-            if (hn != NULL) lnv_uiev_set_managed_state_(ui, hn, LNV_STATE_PRESSED, true);
+            /* Apply LNV_STATE_PRESSED to hit node and its entire ancestor chain (RFC-0011 §7.2). */
+            lnv_uiev_set_chain_state_(ui, hit, LNV_STATE_PRESSED, true);
             (void)lnv_uiev_dispatch_internal_(ui, hit, LNV_UI_EVENT_POINTER_DOWN, LNV_ROUTING_TUNNEL_BUBBLE,
                                               ev->timestamp_ns, true, pt, ev, NULL);
         }
@@ -1084,20 +1185,54 @@ void lnv_uiev_destroy_(LnvUi *ui)
     lnv_vec_destroy(&ui->timers);
 }
 
-void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n)
+void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent)
 {
     uint32_t i;
+    bool old_parent_attached = false;
+    if (old_parent.id != 0u) {
+        const LnvUiNode_ *opn = lnv_ui_get_node_(ui, old_parent);
+        if (opn != NULL && lnv_uiev_node_attached_to_root_(ui, opn)) old_parent_attached = true;
+    }
+
     if (ui->focused_node.id != 0u) {
-        /* If focused node is n or inside n's detached subtree, fall back out of n. */
+        /* If focused node is n or inside n's detached subtree, fall back from old_parent. */
         const LnvUiNode_ *fn = lnv_ui_get_node_(ui, ui->focused_node);
         if (fn == NULL || !lnv_uiev_node_attached_to_root_(ui, fn)) {
-            lnv_uiev_fallback_focus_from_(ui, n->self_handle);
+            lnv_uiev_fallback_focus_at_(ui, old_parent_attached ? old_parent : lnv_uiev_null_node_());
         }
     }
-    if (ui->hovered_node.id == n->self_handle.id) ui->hovered_node.id = 0u;
+
+    /* Fix hover chain if hovered_node is n or inside n's detached subtree (RFC-0011 §7.2). */
+    if (ui->hovered_node.id != 0u && lnv_uiev_is_ancestor_(ui, n->self_handle, ui->hovered_node)) {
+        lnv_uiev_clear_chain_until_(ui, ui->hovered_node, n->self_handle, LNV_STATE_HOVER);
+        ui->hovered_node = old_parent_attached ? old_parent : lnv_uiev_null_node_();
+        lnv_uiev_sync_cursor_(ui, ui->hovered_node);
+    }
+
+    /* Fix capture and pressed chains for all active pointers referencing n's detached subtree. */
     for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
-        if (ui->pointers[i].active && ui->pointers[i].capture_node.id == n->self_handle.id) {
-            lnv_uiev_clear_pointer_(ui, &ui->pointers[i]);
+        LnvUiPointerTrack_ *tr = &ui->pointers[i];
+        bool cap_in_sub, press_in_sub;
+        if (!tr->active) continue;
+        cap_in_sub = tr->capture_node.id != 0u && lnv_uiev_is_ancestor_(ui, n->self_handle, tr->capture_node);
+        press_in_sub = tr->pressed && tr->pressed_node.id != 0u &&
+                       lnv_uiev_is_ancestor_(ui, n->self_handle, tr->pressed_node);
+        if (cap_in_sub) {
+            LnvNode orig_pressed = tr->pressed ? tr->pressed_node : lnv_uiev_null_node_();
+            if (press_in_sub) {
+                lnv_uiev_clear_chain_until_(ui, orig_pressed, n->self_handle, LNV_STATE_PRESSED);
+            }
+            memset(tr, 0, sizeof(*tr));
+            tr->long_press_deadline_ns = INT64_MAX;
+            if (press_in_sub) {
+                if (old_parent_attached) lnv_uiev_clear_pressed_from_(ui, old_parent);
+            } else if (orig_pressed.id != 0u) {
+                lnv_uiev_clear_pressed_from_(ui, orig_pressed);
+            }
+        } else if (press_in_sub) {
+            /* Capture is still held by an attached ancestor (e.g. Button), while pressed leaf (Text) detached. */
+            lnv_uiev_clear_chain_until_(ui, tr->pressed_node, n->self_handle, LNV_STATE_PRESSED);
+            tr->pressed_node = old_parent_attached ? old_parent : lnv_uiev_null_node_();
         }
     }
 }
@@ -1143,7 +1278,9 @@ void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
     if (ui->focused_node.id == n->self_handle.id) ui->focused_node.id = 0u;
     if (ui->hovered_node.id == n->self_handle.id) ui->hovered_node.id = 0u;
     for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
-        if (ui->pointers[i].active && ui->pointers[i].capture_node.id == n->self_handle.id) {
+        if (ui->pointers[i].active &&
+            (ui->pointers[i].capture_node.id == n->self_handle.id ||
+             ui->pointers[i].pressed_node.id == n->self_handle.id)) {
             memset(&ui->pointers[i], 0, sizeof(LnvUiPointerTrack_));
             ui->pointers[i].long_press_deadline_ns = INT64_MAX;
         }
@@ -1337,8 +1474,12 @@ LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event)
     qe.ev.window_id = 0u; /* ignored per RFC-0011 §2 */
 
     if (ui->ev_queue.count >= LNV_UI_MAX_QUEUED_EVENTS) {
-        /* Retain POINTER_UP and POINTER_CANCEL even when queue is full (RFC-0011 §14). */
+        /* Retain POINTER_UP and POINTER_CANCEL even when queue is full, up to LNV_UI_MAX_CRITICAL_EVENTS (RFC-0011 §14). */
         if (event->type == LNV_EVENT_POINTER_UP || event->type == LNV_EVENT_POINTER_CANCEL) {
+            if (ui->ev_critical.count >= LNV_UI_MAX_CRITICAL_EVENTS) {
+                ui->ev_dropped_count++;
+                return LNV_ERR_LIMIT_EXCEEDED;
+            }
             return lnv_vec_push(&ui->ev_critical, &qe);
         }
         ui->ev_dropped_count++;
@@ -1357,9 +1498,18 @@ LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event)
     if (src_str != NULL) {
         size_t len = strlen(src_str);
         size_t next_sz = 0u;
-        if (len > LNV_UI_MAX_STRING_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
-        if (lnv_add_overflow_size(ui->ev_str_buf.count, len + 1u, &next_sz) ||
-            lnv_vec_reserve(&ui->ev_str_buf, next_sz) != LNV_OK) {
+        if (len > LNV_UI_MAX_STRING_BYTES ||
+            lnv_add_overflow_size(ui->ev_str_buf.count, len + 1u, &next_sz) ||
+            next_sz > (size_t)LNV_UI_MAX_STRING_BYTES) {
+            ui->ev_dropped_count++;
+            if (!ui->ev_overflow_warned) {
+                ui->ev_overflow_warned = true;
+                LNV_LOG_WARNF(ui->ctx, "ui", "lnv_ui_push_event: string buffer limit (%u bytes) reached; dropping event",
+                              (unsigned)LNV_UI_MAX_STRING_BYTES);
+            }
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
+        if (lnv_vec_reserve(&ui->ev_str_buf, next_sz) != LNV_OK) {
             return LNV_ERR_OUT_OF_MEMORY;
         }
         qe.str_offset = (uint32_t)ui->ev_str_buf.count;
@@ -1513,7 +1663,16 @@ void lnv_ui_release_pointer(LnvUi *ui, uint64_t pointer_id)
     LnvUiPointerTrack_ *tr;
     if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return;
     tr = lnv_uiev_find_pointer_(ui, pointer_id, false);
-    if (tr != NULL) lnv_uiev_clear_pointer_(ui, tr);
+    if (tr != NULL) {
+        bool had_pos = tr->has_last_pos;
+        LnvVec2 last_pt = tr->last_pos;
+        int64_t ts = ui->has_frame ? ui->frame.time_ns : 0;
+        lnv_uiev_clear_pointer_(ui, tr);
+        /* Recompute hover at current pointer position after releasing capture (RFC-0011 §7.2). */
+        if (had_pos) {
+            lnv_uiev_update_hover_(ui, lnv_ui_hit_test(ui, last_pt), ts, last_pt, NULL);
+        }
+    }
 }
 
 void lnv_widget_set_text_input(const LnvWidgetSelf *self, bool enabled, LnvRect caret)

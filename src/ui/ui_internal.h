@@ -31,6 +31,7 @@
 #define LNV_UI_BUILTIN_PROP_TABLE_SIZE 128u
 #define LNV_UI_ANIM_SLOT_NONE UINT32_MAX
 #define LNV_UI_MAX_ACTIVE_POINTERS 16u
+#define LNV_UI_MAX_CRITICAL_EVENTS 256u
 
 /* ==== Interned String Pool =================================================================== */
 
@@ -298,8 +299,10 @@ typedef struct LnvUiPointerTrack_ {
     uint32_t clicks;
     LnvKeyMods mods;
     LnvNode capture_node;
+    LnvNode pressed_node;
     LnvVec2 down_pos;
     LnvVec2 last_pos;
+    bool has_last_pos;
     int64_t down_time_ns;
     int64_t long_press_deadline_ns;
 } LnvUiPointerTrack_;
@@ -546,7 +549,7 @@ LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
 LnvResult lnv_uiev_init_(LnvUi *ui);
 void lnv_uiev_destroy_(LnvUi *ui);
 void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
-void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n);
+void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent);
 void lnv_uiev_fire_timers_(LnvUi *ui);
 void lnv_uiev_process_queue_(LnvUi *ui);
 void lnv_uiev_validate_focus_after_reconcile_(LnvUi *ui);

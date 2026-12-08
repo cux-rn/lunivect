@@ -15,15 +15,15 @@
   - `#85`：⑥ `ui_layout.c` 移除节点上 16 B `window_bounds`（改按父链即时求和）并在 `slot_rect == last_slot` 且节点干净时跳过干净子树 `arrange`（`LNV_PROP_AFFECTS_MEASURE` 及重测后同步置位 `LNV_UI_DIRTY_ARRANGE`）；⑦ `LnvUiHotLayout_` 缓存预求和 `inset`（`padding + borderThickness`，净增 0 B）；⑧ 增加 `LNV_UI_NODE_FLAG_SHARED_GRID` + `layout_shared_dirty` 仅在含 `shared_group` 的 Grid 变脏时才重测共享组。
 - **事件、命中测试、焦点、命令与定时器子系统（`include/lunivect/ui.h`、`src/ui/ui_events.c`、`ui_internal.h`、`ui_registry.c`、`ui_tree.c`、`ui_theme.c`、`ui_props.c`、`ui_anim.c`、`docs/api/reference/{README,ui}.md`、`schemas/api.schema.json`）**：
   - 公开头文件补齐 §7 / §6.2 全部类型与 17 个 `LNV_API` 函数（`lnv_ui_push_event`、`lnv_node_on`/`lnv_ui_unsubscribe`/`lnv_ui_dispatch`、`lnv_ui_hit_test`、`lnv_node_capture_pointer`/`lnv_ui_release_pointer`、`lnv_widget_set_text_input`/`lnv_widget_request_timer`、`lnv_node_focus`/`lnv_ui_focused`/`lnv_ui_move_focus`、`lnv_ui_command_{create,destroy,set_enabled,is_enabled,execute}`、`lnv_ui_shortcut_text`）；
-  - 事件队列拷贝文本事件 UTF-8 串、队列满 `LNV_UI_MAX_QUEUED_EVENTS` 时丢弃普通事件返回 `LNV_ERR_LIMIT_EXCEEDED` 但始终保留 `POINTER_UP`/`POINTER_CANCEL`；
+  - 事件队列拷贝文本事件 UTF-8 串、对队列中字符串总字节数设上限 `LNV_UI_MAX_STRING_BYTES` 且对满队列后的 `ev_critical` 设上限 `256`（超出均计入丢弃数并返回 `LNV_ERR_LIMIT_EXCEEDED`），满队列时仍保留 `POINTER_UP`/`POINTER_CANCEL`；
   - 隧道（`PREVIEW`）→ 目标（控件类 `event` 回调先于实例处理器）→ 冒泡路由、`handled`/`HANDLED_TOO`、可复用暂存栈保证重入期取消订阅与延迟销毁安全；`LNV_UI_EVENT_PROPERTY_CHANGED` 同帧合并并在 `lnv_ui_update` 布局之后通过双缓冲 drain 派发；
-  - 命中测试支持 `zIndex` + 逆文档序（O(1) 栈零分配选择）、`transform` 逆变换、`clip` 剪枝、`hitTestVisible` 与自定义 `hit_test` 回调；悬停状态与宿主 `set_cursor` 同步；指针捕获与鼠标/触摸手势（单击/双击/触摸 500 ms 长按截止时间接入 `lnv_ui_needs_frame`/4 dp 鼠标与 8 dp 触摸拖拽阈值/滚轮驱动最近 `ScrollView` 并冒泡 `SCROLL`）；
+  - 命中测试支持 `zIndex` + 逆文档序（O(1) 栈零分配选择）、`transform` 逆变换、`clip` 剪枝、`hitTestVisible` 与自定义 `hit_test` 回调；按 RFC-0011 §7.2（PR #87 修订）实现整条祖先链 `LNV_STATE_HOVER`/`LNV_STATE_PRESSED`（命中变化时仅改新旧链不重合部分：离开由深到浅发 `POINTER_LEAVE`，进入由浅到深发 `POINTER_ENTER`；指针跟踪记录 `pressed_node` 使捕获转移不影响按下链；多指针松开一个后保留其他指针仍按着的共同祖先；节点分离/销毁/重挂父节点同步修正两条链）与宿主 `set_cursor` 同步；捕获与鼠标/触摸手势（单击/双击/触摸 500 ms 长按截止时间接入 `lnv_ui_needs_frame`/4 dp 鼠标与 8 dp 触摸拖拽阈值/滚轮驱动最近 `ScrollView` 并冒泡 `SCROLL`）；
   - 焦点系统支持 `tabIndex > 0` 先于 `0` 文档序、负 `tabIndex` 跳过 Tab 但可编程聚焦、`focusScope` 循环、几何方向键导航、`LNV_STATE_FOCUS_VISIBLE`、隐藏/禁用/脱离/销毁自动回退、`TEXT_INPUT`/`TEXT_EDITING` 路由、`lnv_widget_set_text_input` 局部→视口坐标转换及 `lnv_widget_request_timer`；命令与作用域快捷键匹配（`LNV_MOD_PRIMARY` 平台格式化、`Tab` 优先于命令、禁用命令自动同步绑定控件 `LNV_STATE_DISABLED`）。
 - **单元测试（`tests/ui/test_ui_events.c` → `ui.events`，补充 `test_ui_core.c`/`test_ui_style.c`）**：
-  - 5 组 `ui.events` 测试覆盖全部路由/重入/延迟 `PROPERTY_CHANGED`、命中测试/变换/裁剪/悬停/光标、捕获/手势/滚轮、焦点/作用域/方向键/IME/定时器、命令/快捷键/队列溢出保留 `POINTER_UP` 及计数分配器 20 轮交互零堆分配；补充 33 样式类上限拒绝与相等渐变画刷零分配测试。
+  - 7 组 `ui.events` 测试覆盖全部路由/重入/延迟 `PROPERTY_CHANGED`、命中测试/变换/裁剪/悬停/光标、捕获/手势/滚轮、焦点/作用域/方向键/IME/定时器、命令/快捷键/队列溢出保留 `POINTER_UP` 及计数分配器 20 轮交互零堆分配、祖先链悬停/按下/捕获转移/双指针兄弟/分离修复/悬停零分配，以及队列总字符串上限与 `ev_critical` 上限；补充 33 样式类上限拒绝与相等渐变画刷零分配测试。
 
 ### 下一步
-- 待审 PR 已达 3 个上限（PR #84、PR #85、本 PR），暂停开启 `T2-UI-01` PR 5/5（绘制流水线、语义树与基础控件接入），等待 Claude 审查推进。
+- PR #84/#85 已合入 `main`，PR #86 目标分支已自动切回 `main`，修改已推送待复审；继续按序从 `neon/T2-UI-01-p4-events` 开出 `T2-UI-01` PR 5/5（数据绑定、弹出层、语义树、绘制流水线及 #84/#85/#86 不阻塞跟进）。
 
 ---
 

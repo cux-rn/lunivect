@@ -1056,11 +1056,304 @@ static void test_commands_shortcuts_queue_overflow_and_zero_alloc(void)
     LNV_CHECK_EQ_U64(cas.live_bytes, 0u);
 }
 
+/* ==== 6. Hover & Pressed Ancestor Chains, Multi-Pointer, Detach & Zero-Alloc (RFC-0011 §7.2) = */
+
+typedef struct ChainEvLog {
+    char items[32][24];
+    uint32_t count;
+} ChainEvLog;
+
+typedef struct ChainTag {
+    ChainEvLog *log;
+    const char *label;
+} ChainTag;
+
+static void chain_ev_cb(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    ChainTag *t = (ChainTag *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    if (t->log->count < 32u) {
+        size_t len = strlen(t->label);
+        if (len >= 24u) len = 23u;
+        memcpy(t->log->items[t->log->count], t->label, len);
+        t->log->items[t->log->count][len] = '\0';
+        t->log->count++;
+    }
+}
+
+static void test_hover_pressed_chains_and_detach(void)
+{
+    EvCountAlloc cas;
+    LnvAllocator ca;
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    LnvWidgetClassId btn_cls = 0u, txt_cls = 0u;
+    LnvWidgetClassDesc wd;
+    LnvNode root, row, btn, txt, sib1, sib2;
+    ChainEvLog log;
+    ChainTag t_btn_enter, t_btn_leave, t_txt_enter, t_txt_leave;
+    LnvEvent ev;
+    uint32_t i;
+
+    memset(&cas, 0, sizeof(cas));
+    memset(&ca, 0, sizeof(ca));
+    ca.alloc = ev_alloc;
+    ca.realloc = ev_realloc;
+    ca.free = ev_free;
+    ca.user = &cas;
+    cd.allocator = &ca;
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.name = "ChainButton";
+    wd.base = "Control";
+    wd.content = LNV_CONTENT_SINGLE;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &btn_cls) == LNV_OK);
+
+    wd.name = "ChainText";
+    wd.content = LNV_CONTENT_NONE;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &txt_cls) == LNV_OK);
+
+    /* Root -> Row(200x100) -> [btn(100x100, padding 20) -> txt(60x60), sib1(50x50), sib2(50x50)] */
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, btn_cls, &btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, txt_cls, &txt) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, txt_cls, &sib1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, txt_cls, &sib2) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_append(ui, root, row) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, row, btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, btn, txt) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, row, sib1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, row, sib2) == LNV_OK);
+
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+    {
+        LnvValue pv;
+        memset(&pv, 0, sizeof(pv));
+        pv.type = LNV_VALUE_THICKNESS;
+        pv.u.thickness = lnv_thickness_all(20.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, btn, LNV_PROP_PADDING, &pv));
+    }
+    LNV_CHECK_OK(lnv_node_set_length(ui, txt, LNV_PROP_WIDTH, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, txt, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, sib1, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, sib1, LNV_PROP_HEIGHT, lnv_length_dp(50.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, sib2, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, sib2, LNV_PROP_HEIGHT, lnv_length_dp(50.0f)));
+
+    memset(&log, 0, sizeof(log));
+    t_btn_enter = (ChainTag){&log, "btn:enter"};
+    t_btn_leave = (ChainTag){&log, "btn:leave"};
+    t_txt_enter = (ChainTag){&log, "txt:enter"};
+    t_txt_leave = (ChainTag){&log, "txt:leave"};
+    LNV_CHECK_OK(lnv_node_on(ui, btn, LNV_UI_EVENT_POINTER_ENTER, 0u, chain_ev_cb, &t_btn_enter, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, btn, LNV_UI_EVENT_POINTER_LEAVE, 0u, chain_ev_cb, &t_btn_leave, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, txt, LNV_UI_EVENT_POINTER_ENTER, 0u, chain_ev_cb, &t_txt_enter, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, txt, LNV_UI_EVENT_POINTER_LEAVE, 0u, chain_ev_cb, &t_txt_leave, NULL));
+
+    step_frame(ui, 800.0f, 600.0f, 10 * LNV_NS_PER_MS);
+
+    /* 1. Hover on Text (50, 50): BOTH Button and Text have HOVER; ENTER fires shallow->deep (btn then txt). */
+    ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 50.0f, 50.0f, 20 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 800.0f, 600.0f, 20 * LNV_NS_PER_MS);
+    LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_HOVER) != 0u);
+    LNV_CHECK((lnv_node_states(ui, txt) & LNV_STATE_HOVER) != 0u);
+    LNV_CHECK_EQ_U64(log.count, 2u);
+    LNV_CHECK(strcmp(log.items[0], "btn:enter") == 0);
+    LNV_CHECK(strcmp(log.items[1], "txt:enter") == 0);
+
+    /* 2. Move from Text to Button padding (5, 5): ONLY Text gets LEAVE; Button gets NO LEAVE/ENTER and stays HOVER! */
+    memset(&log, 0, sizeof(log));
+    ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 5.0f, 5.0f, 30 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 800.0f, 600.0f, 30 * LNV_NS_PER_MS);
+    LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_HOVER) != 0u);
+    LNV_CHECK((lnv_node_states(ui, txt) & LNV_STATE_HOVER) == 0u);
+    LNV_CHECK_EQ_U64(log.count, 1u);
+    LNV_CHECK(strcmp(log.items[0], "txt:leave") == 0);
+
+    /* Move back to Text then completely out (500, 500): LEAVE fires deep->shallow (txt then btn). */
+    ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 50.0f, 50.0f, 40 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 800.0f, 600.0f, 40 * LNV_NS_PER_MS);
+    memset(&log, 0, sizeof(log));
+    ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 500.0f, 500.0f, 50 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 800.0f, 600.0f, 50 * LNV_NS_PER_MS);
+    LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_HOVER) == 0u);
+    LNV_CHECK((lnv_node_states(ui, txt) & LNV_STATE_HOVER) == 0u);
+    LNV_CHECK_EQ_U64(log.count, 2u);
+    LNV_CHECK(strcmp(log.items[0], "txt:leave") == 0);
+    LNV_CHECK(strcmp(log.items[1], "btn:leave") == 0);
+
+    /* 3. Press on Text -> Button & Text are PRESSED; transfer capture to Button -> pressed chain unchanged; UP clears both! */
+    ev = make_ptr_ev(LNV_EVENT_POINTER_DOWN, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_LEFT, 1u, 50.0f, 50.0f, 60 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 800.0f, 600.0f, 60 * LNV_NS_PER_MS);
+    LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_PRESSED) != 0u);
+    LNV_CHECK((lnv_node_states(ui, txt) & LNV_STATE_PRESSED) != 0u);
+
+    LNV_CHECK_OK(lnv_node_capture_pointer(ui, btn, 1u));
+    LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_PRESSED) != 0u);
+    LNV_CHECK((lnv_node_states(ui, txt) & LNV_STATE_PRESSED) != 0u);
+
+    ev = make_ptr_ev(LNV_EVENT_POINTER_UP, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_LEFT, 1u, 50.0f, 50.0f, 70 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 800.0f, 600.0f, 70 * LNV_NS_PER_MS);
+    LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_PRESSED) == 0u);
+    LNV_CHECK((lnv_node_states(ui, txt) & LNV_STATE_PRESSED) == 0u);
+
+    /* 4. Multi-pointer: ptr 10 presses sib1 (125, 25), ptr 11 presses sib2 (175, 25).
+          Release ptr 10 -> sib1 cleared, common ancestor `row` & `sib2` STAY PRESSED! */
+    ev = make_ptr_ev(LNV_EVENT_POINTER_DOWN, 10u, LNV_POINTER_TOUCH, LNV_BUTTON_LEFT, 1u, 125.0f, 25.0f, 80 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev = make_ptr_ev(LNV_EVENT_POINTER_DOWN, 11u, LNV_POINTER_TOUCH, LNV_BUTTON_LEFT, 1u, 175.0f, 25.0f, 85 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 800.0f, 600.0f, 85 * LNV_NS_PER_MS);
+    LNV_CHECK((lnv_node_states(ui, row) & LNV_STATE_PRESSED) != 0u);
+    LNV_CHECK((lnv_node_states(ui, sib1) & LNV_STATE_PRESSED) != 0u);
+    LNV_CHECK((lnv_node_states(ui, sib2) & LNV_STATE_PRESSED) != 0u);
+
+    ev = make_ptr_ev(LNV_EVENT_POINTER_UP, 10u, LNV_POINTER_TOUCH, LNV_BUTTON_LEFT, 1u, 125.0f, 25.0f, 90 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 800.0f, 600.0f, 90 * LNV_NS_PER_MS);
+    LNV_CHECK((lnv_node_states(ui, sib1) & LNV_STATE_PRESSED) == 0u);
+    LNV_CHECK((lnv_node_states(ui, sib2) & LNV_STATE_PRESSED) != 0u);
+    LNV_CHECK((lnv_node_states(ui, row) & LNV_STATE_PRESSED) != 0u);
+
+    ev = make_ptr_ev(LNV_EVENT_POINTER_UP, 11u, LNV_POINTER_TOUCH, LNV_BUTTON_LEFT, 1u, 175.0f, 25.0f, 95 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 800.0f, 600.0f, 95 * LNV_NS_PER_MS);
+    LNV_CHECK((lnv_node_states(ui, sib2) & LNV_STATE_PRESSED) == 0u);
+    LNV_CHECK((lnv_node_states(ui, row) & LNV_STATE_PRESSED) == 0u);
+
+    /* 5. Hover movement back-and-forth across Text <-> Button padding <-> outside is ZERO heap allocations! */
+    for (i = 0u; i < 2u; ++i) {
+        int64_t t = (1000 + (int64_t)i * 100) * LNV_NS_PER_MS;
+        ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 50.0f, 50.0f, t);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        step_frame(ui, 800.0f, 600.0f, t);
+        ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 5.0f, 5.0f, t + 20);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        step_frame(ui, 800.0f, 600.0f, t + 20);
+        ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 500.0f, 500.0f, t + 40);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        step_frame(ui, 800.0f, 600.0f, t + 40);
+    }
+    {
+        uint64_t a0 = cas.allocs;
+        uint64_t r0 = cas.reallocs;
+        for (i = 0u; i < 20u; ++i) {
+            int64_t t = (2000 + (int64_t)i * 100) * LNV_NS_PER_MS;
+            ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 50.0f, 50.0f, t);
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            step_frame(ui, 800.0f, 600.0f, t);
+            ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 5.0f, 5.0f, t + 20);
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            step_frame(ui, 800.0f, 600.0f, t + 20);
+            ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 500.0f, 500.0f, t + 40);
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            step_frame(ui, 800.0f, 600.0f, t + 40);
+        }
+        LNV_CHECK_EQ_U64(cas.allocs - a0, 0u);
+        LNV_CHECK_EQ_U64(cas.reallocs - r0, 0u);
+    }
+
+    /* 6. Detach/destroy fixes hover & pressed chains cleanly! */
+    ev = make_ptr_ev(LNV_EVENT_POINTER_DOWN, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_LEFT, 1u, 50.0f, 50.0f, 5000 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 800.0f, 600.0f, 5000 * LNV_NS_PER_MS);
+    LNV_CHECK((lnv_node_states(ui, txt) & (LNV_STATE_HOVER | LNV_STATE_PRESSED)) == (LNV_STATE_HOVER | LNV_STATE_PRESSED));
+    LNV_CHECK((lnv_node_states(ui, btn) & (LNV_STATE_HOVER | LNV_STATE_PRESSED)) == (LNV_STATE_HOVER | LNV_STATE_PRESSED));
+    /* Detach txt (which holds capture & hover): txt loses both, btn loses PRESSED and keeps HOVER until pointer leaves! */
+    LNV_CHECK_OK(lnv_node_detach(ui, txt));
+    LNV_CHECK((lnv_node_states(ui, txt) & (LNV_STATE_HOVER | LNV_STATE_PRESSED)) == 0u);
+    LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_PRESSED) == 0u);
+    LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_HOVER) != 0u);
+    ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 500.0f, 500.0f, 5010 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 800.0f, 600.0f, 5010 * LNV_NS_PER_MS);
+    LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_HOVER) == 0u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(cas.live_bytes, 0u);
+}
+
+/* ==== 7. Event Queue Total String Bytes & Critical Queue Bounds (RFC-0011 §14) =============== */
+
+static void test_queue_string_and_critical_limits(void)
+{
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    LnvEvent ev;
+    char *chunk = NULL;
+    const size_t chunk_len = 1024u * 1024u; /* 1 MiB */
+    uint32_t i;
+
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+
+    /* 1. Total queued string bytes capped at LNV_UI_MAX_STRING_BYTES (16 MiB). */
+    chunk = (char *)malloc(chunk_len + 1u);
+    LNV_REQUIRE(chunk != NULL);
+    memset(chunk, 'a', chunk_len);
+    chunk[chunk_len] = '\0';
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_DROP_TEXT;
+    ev.u.drop.text = chunk;
+
+    /* 15 * (1 MiB + 1) < 16 MiB -> accepted; 16th exceeds 16 MiB -> LNV_ERR_LIMIT_EXCEEDED! */
+    for (i = 0u; i < 15u; ++i) {
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    }
+    LNV_CHECK_EQ_INT(lnv_ui_push_event(ui, &ev), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* After lnv_ui_update drains the queue, pushing a 1 MiB string succeeds again. */
+    step_frame(ui, 800.0f, 600.0f, 10 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 800.0f, 600.0f, 20 * LNV_NS_PER_MS);
+    free(chunk);
+
+    /* 2. Critical UP/CANCEL overflow buffer is also bounded (256 entries). */
+    ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 10.0f, 10.0f, 30 * LNV_NS_PER_MS);
+    for (i = 0u; i < LNV_UI_MAX_QUEUED_EVENTS; ++i) {
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    }
+    ev = make_ptr_ev(LNV_EVENT_POINTER_UP, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_LEFT, 1u, 10.0f, 10.0f, 40 * LNV_NS_PER_MS);
+    for (i = 0u; i < 256u; ++i) {
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    }
+    /* 257th critical event must be rejected with LNV_ERR_LIMIT_EXCEEDED! */
+    LNV_CHECK_EQ_INT(lnv_ui_push_event(ui, &ev), LNV_ERR_LIMIT_EXCEEDED);
+    step_frame(ui, 800.0f, 600.0f, 40 * LNV_NS_PER_MS);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_events) = {
     {"ui.events.routing_handled_and_reentrancy", test_routing_handled_and_reentrancy},
     {"ui.events.hit_test_zindex_transform_clip_hover_cursor", test_hit_test_zindex_transform_clip_hover_cursor},
     {"ui.events.capture_gestures_and_wheel_scroll", test_capture_gestures_and_wheel_scroll},
     {"ui.events.focus_tab_scope_arrow_ime_and_timers", test_focus_tab_scope_arrow_ime_and_timers},
     {"ui.events.commands_shortcuts_queue_overflow_and_zero_alloc", test_commands_shortcuts_queue_overflow_and_zero_alloc},
+    {"ui.events.hover_pressed_chains_and_detach", test_hover_pressed_chains_and_detach},
+    {"ui.events.queue_string_and_critical_limits", test_queue_string_and_critical_limits},
 };
 LNV_TEST_SUITE_COUNT(ui_events);

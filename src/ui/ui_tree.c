@@ -667,8 +667,11 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
         (void)lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_destroy: root node cannot be destroyed");
         return;
     }
-    lnv_uitree_unlink_(ui, n);
-    lnv_uiev_on_node_detach_(ui, n);
+    {
+        LnvNode old_parent = n->parent;
+        lnv_uitree_unlink_(ui, n);
+        lnv_uiev_on_node_detach_(ui, n, old_parent);
+    }
     lnv_uitree_mark_destroying_rec_(ui, n);
     if (ui->callback_depth > 0u) {
         (void)lnv_vec_push(&ui->deferred_destroys, &node);
@@ -730,7 +733,13 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
                             (unsigned)LNV_UI_MAX_DEPTH);
     }
 
-    lnv_uitree_unlink_(ui, cn);
+    {
+        LnvNode old_parent = cn->parent;
+        lnv_uitree_unlink_(ui, cn);
+        if (old_parent.id != 0u && old_parent.id != parent.id) {
+            lnv_uiev_on_node_detach_(ui, cn, old_parent);
+        }
+    }
     cn->parent = parent;
     if (bn != NULL) {
         cn->next_sibling = before;
@@ -777,8 +786,11 @@ LnvResult lnv_node_detach(LnvUi *ui, LnvNode node)
     if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_detach: root node cannot be detached");
     }
-    lnv_uitree_unlink_(ui, n);
-    lnv_uiev_on_node_detach_(ui, n);
+    {
+        LnvNode old_parent = n->parent;
+        lnv_uitree_unlink_(ui, n);
+        lnv_uiev_on_node_detach_(ui, n, old_parent);
+    }
     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_STYLE);
     return LNV_OK;
 }
