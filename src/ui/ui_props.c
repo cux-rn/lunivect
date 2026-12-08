@@ -210,6 +210,7 @@ void lnv_uiprop_node_init_(LnvUi *ui, LnvUiNode_ *n)
     n->layout_cache.visibility = 0u;   /* visible */
     n->layout_cache.direction = 1u;    /* ltr */
     n->layout_cache.flags = LNV_UI_HOT_FLAG_ENABLED | LNV_UI_HOT_FLAG_HIT_TEST | LNV_UI_HOT_FLAG_MIRROR;
+    n->layout_cache.z_index = 0;
 
     n->inherit_cache.foreground = lnv_color8(26u, 29u, 33u, 255u);
     n->inherit_cache.font_size = 14.0f;
@@ -261,6 +262,7 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         n->layout_cache.visibility = 0u;
         n->layout_cache.direction = parent != NULL ? parent->layout_cache.direction : 1u;
         n->layout_cache.flags = flags;
+        n->layout_cache.z_index = 0;
     } else {
         sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_WIDTH, true, NULL);
         n->layout_cache.width = (sv != NULL && sv->type == LNV_VALUE_LENGTH) ? sv->u.length : lnv_length_auto();
@@ -319,6 +321,13 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_MIRROR, true, NULL);
         if (sv != NULL && sv->type == LNV_VALUE_BOOL && !sv->u.b) flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_MIRROR);
         n->layout_cache.flags = flags;
+
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_Z_INDEX, true, NULL);
+        n->layout_cache.z_index = (sv != NULL && sv->type == LNV_VALUE_INT32) ? sv->u.i : 0;
+        if (n->layout_cache.z_index != 0 && n->parent.id != 0u) {
+            LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
+            if (pn != NULL) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
+        }
     }
 
     /* Hot inherited typography & foreground fields (inherited from parent cache in O(1), zero copy!). */
@@ -450,6 +459,14 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
         if (v.u.b) n->layout_cache.flags |= LNV_UI_HOT_FLAG_MIRROR;
         else n->layout_cache.flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_MIRROR);
+        break;
+    case LNV_PROP_Z_INDEX:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        n->layout_cache.z_index = (v.type == LNV_VALUE_INT32) ? v.u.i : 0;
+        if (n->layout_cache.z_index != 0 && n->parent.id != 0u) {
+            LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
+            if (pn != NULL) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
+        }
         break;
     case LNV_PROP_FOREGROUND:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);

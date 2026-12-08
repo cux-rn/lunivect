@@ -325,6 +325,10 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
     outer_m.size.y = fmaxf(0.0f, border_m.size.y + my);
     outer_m.baseline = isnan(border_m.baseline) ? NAN : (border_m.baseline + m.top);
 
+    if (ui->layout_error != LNV_OK) {
+        return outer_m;
+    }
+
     n->layout.last_constraints = outer_c;
     n->layout.measured = outer_m;
     n->layout.has_measured = 1u;
@@ -1774,6 +1778,9 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
     ui->layout_flex_scratch.count = 0u;
     ui->layout_grid_tracks.count = 0u;
     ui->layout_grid_cells.count = 0u;
+    if (ui->layout_error != LNV_OK) {
+        ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE;
+    }
     return ui->layout_error;
 }
 

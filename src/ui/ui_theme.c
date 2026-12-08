@@ -821,9 +821,7 @@ static void lnv_uistyle_set_node_style_(LnvUi *ui, LnvUiNode_ *n, LnvUiStyleSet_
     if (next != NULL) next->ref_count++;
     if (prev != NULL) {
         if (prev->ref_count > 0u) prev->ref_count--;
-        if (prev->ref_count == 0u &&
-            (prev->registry_version != ui->registry_version ||
-             (ui->theme != NULL && prev->theme_id != ui->theme->theme_id))) {
+        if (prev->ref_count == 0u && prev->registry_version != ui->registry_version) {
             ui->style_gc_needed = true;
         }
     }
@@ -1452,6 +1450,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
     const LnvUiPropEntry_ *p_enabled;
     LnvUiHotInherited_ prev_inh = n->inherit_cache;
     uint8_t prev_dir = n->layout_cache.direction;
+    bool track_inh_prop = (n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u;
     LnvValue ev;
     bool self_disabled = false;
     bool cmd_disabled = false;
@@ -1472,6 +1471,11 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
     /* Dirty-path pruning: skip completely clean subtrees (PR #84 review #3). */
     if (!need_style && !child_cascade && !subtree_dirty && !disabled_mismatch) {
         return LNV_OK;
+    }
+
+    if (track_inh_prop) {
+        lnv_uival_str_retain_(&ui->strings, prev_inh.font_family_str);
+        lnv_uival_str_retain_(&ui->strings, prev_inh.lang_str);
     }
 
     p_enabled = lnv_uireg_prop_by_id_(ui, LNV_PROP_ENABLED);
@@ -1504,7 +1508,13 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
     /* 2. Apply cached style set on `n` if dirty, never styled, theme changed, or registry updated. */
     if (need_style) {
         r = lnv_uistyle_apply_node_(ui, n, parent, eff_theme);
-        if (r != LNV_OK) return r;
+        if (r != LNV_OK) {
+            if (track_inh_prop) {
+                lnv_uival_str_release_(&ui->strings, prev_inh.font_family_str);
+                lnv_uival_str_release_(&ui->strings, prev_inh.lang_str);
+            }
+            return r;
+        }
 
         /* If a style rule changed `enabled` on `n`, sync LNV_STATE_DISABLED once more. */
         if (p_enabled != NULL) {
@@ -1518,7 +1528,13 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
                 n->states = (n->states & ~LNV_STATE_DISABLED) | (eff_disabled ? LNV_STATE_DISABLED : 0u);
                 child_cascade = true;
                 r = lnv_uistyle_apply_node_(ui, n, parent, eff_theme);
-                if (r != LNV_OK) return r;
+                if (r != LNV_OK) {
+                    if (track_inh_prop) {
+                        lnv_uival_str_release_(&ui->strings, prev_inh.font_family_str);
+                        lnv_uival_str_release_(&ui->strings, prev_inh.lang_str);
+                    }
+                    return r;
+                }
             }
         }
     } else if (child_cascade) {
@@ -1546,6 +1562,60 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
         } else if (fg_changed) {
             lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER);
             child_cascade = true;
+        }
+        /* Emit deferred LNV_UI_EVENT_PROPERTY_CHANGED when effective inherited values change (#86 review #3). */
+        if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u && (font_changed || dir_changed || fg_changed)) {
+            LnvValue ov;
+            if (fg_changed) {
+                memset(&ov, 0, sizeof(ov));
+                ov.type = LNV_VALUE_COLOR;
+                ov.u.color = prev_inh.foreground;
+                lnv_uiev_record_prop_change_(ui, n->self_handle, LNV_PROP_FOREGROUND, &ov);
+            }
+            if (prev_inh.font_size != n->inherit_cache.font_size) {
+                memset(&ov, 0, sizeof(ov));
+                ov.type = LNV_VALUE_FLOAT;
+                ov.u.f = prev_inh.font_size;
+                lnv_uiev_record_prop_change_(ui, n->self_handle, LNV_PROP_FONT_SIZE, &ov);
+            }
+            if (prev_inh.font_weight != n->inherit_cache.font_weight) {
+                memset(&ov, 0, sizeof(ov));
+                ov.type = LNV_VALUE_INT32;
+                ov.u.i = prev_inh.font_weight;
+                lnv_uiev_record_prop_change_(ui, n->self_handle, LNV_PROP_FONT_WEIGHT, &ov);
+            }
+            if (prev_inh.font_style != n->inherit_cache.font_style) {
+                memset(&ov, 0, sizeof(ov));
+                ov.type = LNV_VALUE_ENUM;
+                ov.u.bits = prev_inh.font_style;
+                lnv_uiev_record_prop_change_(ui, n->self_handle, LNV_PROP_FONT_STYLE, &ov);
+            }
+            if (prev_inh.font_family_str != n->inherit_cache.font_family_str) {
+                size_t slen = 0u;
+                memset(&ov, 0, sizeof(ov));
+                ov.type = LNV_VALUE_STRING;
+                ov.u.str.ptr = lnv_uival_str_cstr_(&ui->strings, prev_inh.font_family_str, &slen);
+                ov.u.str.len = slen;
+                lnv_uiev_record_prop_change_(ui, n->self_handle, LNV_PROP_FONT_FAMILY, &ov);
+            }
+            if (prev_inh.lang_str != n->inherit_cache.lang_str) {
+                size_t slen = 0u;
+                memset(&ov, 0, sizeof(ov));
+                ov.type = LNV_VALUE_STRING;
+                ov.u.str.ptr = lnv_uival_str_cstr_(&ui->strings, prev_inh.lang_str, &slen);
+                ov.u.str.len = slen;
+                lnv_uiev_record_prop_change_(ui, n->self_handle, LNV_PROP_LANG, &ov);
+            }
+            if (dir_changed) {
+                memset(&ov, 0, sizeof(ov));
+                ov.type = LNV_VALUE_ENUM;
+                ov.u.bits = prev_dir;
+                lnv_uiev_record_prop_change_(ui, n->self_handle, LNV_PROP_DIRECTION, &ov);
+            }
+        }
+        if (track_inh_prop) {
+            lnv_uival_str_release_(&ui->strings, prev_inh.font_family_str);
+            lnv_uival_str_release_(&ui->strings, prev_inh.lang_str);
         }
     }
 

@@ -27,6 +27,7 @@
 #define LNV_UI_NODE_FLAG_DESTROYING 0x02u
 #define LNV_UI_NODE_FLAG_SHARED_GRID 0x04u
 #define LNV_UI_NODE_FLAG_HAS_PROP_SUB 0x08u
+#define LNV_UI_NODE_FLAG_NONZERO_Z_CHILD 0x10u
 
 #define LNV_UI_BUILTIN_PROP_TABLE_SIZE 128u
 #define LNV_UI_ANIM_SLOT_NONE UINT32_MAX
@@ -201,6 +202,7 @@ typedef struct LnvUiHotLayout_ {
     uint8_t direction;           /* resolved LTR (1) / RTL (2) */
     uint8_t flags;               /* LNV_UI_HOT_FLAG_* */
     uint8_t pad_[3];
+    int32_t z_index;             /* cached LNV_PROP_Z_INDEX for O(1) hit-test & draw */
 } LnvUiHotLayout_;
 
 typedef struct LnvUiHotInherited_ {
@@ -325,6 +327,12 @@ typedef struct LnvUiPropChange_ {
     LnvUiStoredVal_ old_val;
 } LnvUiPropChange_;
 
+typedef struct LnvUiZChild_ {
+    LnvNode node;
+    int32_t z_index;
+    uint32_t doc_order;
+} LnvUiZChild_;
+
 /* ==== LnvUi Object =========================================================================== */
 
 struct LnvUi {
@@ -412,9 +420,13 @@ struct LnvUi {
     uint64_t ev_dropped_count;
     bool ev_overflow_warned;
     LnvVec ev_dispatch_scratch;  /* monotonic LnvSubscription snapshot stack (zero steady-state allocs) */
+    LnvVec ev_zorder_scratch;    /* monotonic LnvUiZChild_ scratch stack shared by hit-test & draw */
     LnvVec ev_focus_scratch;     /* reusable LnvUiFocusCand_ scratch */
     LnvVec ev_prop_changes;      /* LnvUiPropChange_ deferred until after layout in lnv_ui_update */
     LnvVec ev_prop_drain;        /* reused drain buffer for re-entrancy-safe PROPERTY_CHANGED flush */
+    uint32_t *ev_prop_buckets;   /* open-addressing hash index into ev_prop_changes (0 = empty, else idx + 1) */
+    uint32_t ev_prop_bucket_cap;
+    LnvResult ev_dispatch_error; /* sticky OOM error during handler snapshot */
     LnvVec timers;               /* LnvUiTimerEntry_ */
     LnvNode focused_node;
     LnvNode hovered_node;

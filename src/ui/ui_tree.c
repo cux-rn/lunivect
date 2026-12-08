@@ -548,7 +548,9 @@ LnvResult lnv_ui_update(LnvUi *ui)
         lnv_uistyle_gc_(ui);
     }
 
-    ui->tree_dirty = 0u;
+    if (r == LNV_OK) {
+        ui->tree_dirty = 0u;
+    }
     ui->in_update = false;
     lnv_ui_flush_deferred_destroys_(ui);
     return r;
@@ -763,6 +765,7 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
         pn->last_child = child;
     }
     pn->child_count++;
+    if (cn->layout_cache.z_index != 0) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
     lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
     lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     return LNV_OK;
