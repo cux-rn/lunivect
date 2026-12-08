@@ -109,26 +109,30 @@ static bool lnv_lay_is_rtl_mirror_(const LnvUiNode_ *n)
     return n->layout_cache.direction == 2u && (n->layout_cache.flags & LNV_UI_HOT_FLAG_MIRROR) != 0u;
 }
 
-static LnvThickness lnv_lay_get_thickness_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid)
+static bool lnv_lay_rect_eq_(LnvRect a, LnvRect b)
 {
-    LnvThickness zero = lnv_thickness_all(0.0f);
-    const LnvUiPropEntry_ *pe;
-    LnvValue v;
-    if (n->anim_count == 0u && n->own_prop_count == 0u && n->style_set == NULL) return zero;
-    pe = lnv_uireg_prop_by_id_(ui, pid);
-    if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) return zero;
-    (void)lnv_uiprop_eval_(ui, n, pe, &v);
-    return v.type == LNV_VALUE_THICKNESS ? v.u.thickness : zero;
+    return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+
+static LnvRect lnv_uilay_compute_window_bounds_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    LnvRect wb = n->layout.bounds;
+    LnvNode p = n->parent;
+    uint32_t guard = 0u;
+    while (p.id != 0u && guard++ <= LNV_UI_MAX_DEPTH) {
+        const LnvUiNode_ *pn = lnv_ui_get_node_(ui, p);
+        if (pn == NULL) break;
+        wb.x += pn->layout.bounds.x;
+        wb.y += pn->layout.bounds.y;
+        p = pn->parent;
+    }
+    return wb;
 }
 
 static void lnv_lay_node_insets_(const LnvUi *ui, const LnvUiNode_ *n, LnvThickness *out_inset)
 {
-    LnvThickness pad = lnv_lay_get_thickness_prop_(ui, n, LNV_PROP_PADDING);
-    LnvThickness brd = lnv_lay_get_thickness_prop_(ui, n, LNV_PROP_BORDER_THICKNESS);
-    out_inset->left = fmaxf(0.0f, pad.left) + fmaxf(0.0f, brd.left);
-    out_inset->top = fmaxf(0.0f, pad.top) + fmaxf(0.0f, brd.top);
-    out_inset->right = fmaxf(0.0f, pad.right) + fmaxf(0.0f, brd.right);
-    out_inset->bottom = fmaxf(0.0f, pad.bottom) + fmaxf(0.0f, brd.bottom);
+    LNV_UNUSED(ui);
+    *out_inset = n->layout_cache.inset;
 }
 
 static float lnv_lay_prop_float_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, float def_val)
@@ -324,7 +328,7 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
     n->layout.last_constraints = outer_c;
     n->layout.measured = outer_m;
     n->layout.has_measured = 1u;
-    n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_MEASURE);
+    n->dirty = (uint16_t)((n->dirty & (0xFFFFu ^ LNV_UI_DIRTY_MEASURE)) | LNV_UI_DIRTY_ARRANGE);
     return outer_m;
 }
 
@@ -347,9 +351,16 @@ static void lnv_uilay_arrange_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect,
 
     if (n->layout_cache.visibility == 2u) {
         n->layout.bounds = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
-        n->layout.window_bounds = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+        n->layout.last_slot = slot_rect;
         n->layout.has_arranged = 1u;
         n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_ARRANGE);
+        return;
+    }
+
+    /* Clean-subtree arrange skip (PR #85 review #5): since parent_win_origin is pixel-snapped and
+       window_bounds is summed on query, unchanged local slot_rect keeps exact pixel-snapped bounds! */
+    if (n->layout.has_arranged && (n->dirty & LNV_UI_DIRTY_ARRANGE) == 0u &&
+        lnv_lay_rect_eq_(slot_rect, n->layout.last_slot)) {
         return;
     }
 
@@ -409,15 +420,15 @@ static void lnv_uilay_arrange_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect,
     if (sx1 < sx0) sx1 = sx0;
     if (sy1 < sy0) sy1 = sy0;
 
-    n->layout.window_bounds = lnv_rect(sx0, sy0, sx1 - sx0, sy1 - sy0);
     n->layout.bounds = lnv_rect(sx0 - parent_win_origin.x, sy0 - parent_win_origin.y, sx1 - sx0, sy1 - sy0);
+    n->layout.last_slot = slot_rect;
     n->layout.has_arranged = 1u;
     n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_ARRANGE);
 
     lnv_lay_node_insets_(ui, n, &inset);
     content_rect = lnv_rect(inset.left, inset.top, fmaxf(0.0f, n->layout.bounds.w - (inset.left + inset.right)),
                             fmaxf(0.0f, n->layout.bounds.h - (inset.top + inset.bottom)));
-    self_win_origin = lnv_vec2(n->layout.window_bounds.x, n->layout.window_bounds.y);
+    self_win_origin = lnv_vec2(sx0, sy0);
 
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls != NULL && cls->resolved_cb.arrange != NULL) {
@@ -1087,19 +1098,26 @@ static void lnv_lay_grid_solve_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvCon
         }
 
         /* 2. Sync shared_group tracks across all Grids in the UI (RFC-0011 §5.3). */
-        for (i = 0u; i < col_cnt; ++i) {
-            if (cols[i].shared_group_id != 0u) {
-                cols[i].size = lnv_lay_clamp_(lnv_lay_shared_group_sync_(ui, cols[i].shared_group_id, cols[i].size),
-                                              cols[i].spec.min_size, cols[i].spec.max_size);
-                if (ui->layout_error != LNV_OK) goto cleanup;
+        {
+            bool has_shared = false;
+            for (i = 0u; i < col_cnt; ++i) {
+                if (cols[i].shared_group_id != 0u) {
+                    has_shared = true;
+                    cols[i].size = lnv_lay_clamp_(lnv_lay_shared_group_sync_(ui, cols[i].shared_group_id, cols[i].size),
+                                                  cols[i].spec.min_size, cols[i].spec.max_size);
+                    if (ui->layout_error != LNV_OK) goto cleanup;
+                }
             }
-        }
-        for (i = 0u; i < row_cnt; ++i) {
-            if (rows[i].shared_group_id != 0u) {
-                rows[i].size = lnv_lay_clamp_(lnv_lay_shared_group_sync_(ui, rows[i].shared_group_id, rows[i].size),
-                                              rows[i].spec.min_size, rows[i].spec.max_size);
-                if (ui->layout_error != LNV_OK) goto cleanup;
+            for (i = 0u; i < row_cnt; ++i) {
+                if (rows[i].shared_group_id != 0u) {
+                    has_shared = true;
+                    rows[i].size = lnv_lay_clamp_(lnv_lay_shared_group_sync_(ui, rows[i].shared_group_id, rows[i].size),
+                                                  rows[i].spec.min_size, rows[i].spec.max_size);
+                    if (ui->layout_error != LNV_OK) goto cleanup;
+                }
             }
+            if (has_shared) n->flags |= (uint16_t)LNV_UI_NODE_FLAG_SHARED_GRID;
+            else n->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_SHARED_GRID);
         }
 
         /* 3. Distribute remaining space to star (*) tracks. */
@@ -1670,7 +1688,8 @@ static void lnv_uilay_invalidate_all_measure_(LnvUi *ui, LnvNode handle)
     LnvNode ch;
     if (n == NULL) return;
     n->layout.has_measured = 0u;
-    n->dirty |= (uint16_t)LNV_UI_DIRTY_MEASURE;
+    n->layout.has_arranged = 0u;
+    n->dirty |= (uint16_t)(LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE);
     ch = n->first_child;
     while (ch.id != 0u) {
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
@@ -1685,7 +1704,7 @@ static void lnv_uilay_invalidate_shared_grids_(LnvUi *ui, LnvNode handle)
     LnvUiNode_ *n = lnv_ui_get_node_(ui, handle);
     LnvNode ch;
     if (n == NULL) return;
-    if (n->widget_id == LNV_WIDGET_GRID) {
+    if (n->widget_id == LNV_WIDGET_GRID && (n->flags & LNV_UI_NODE_FLAG_SHARED_GRID) != 0u) {
         n->layout.has_measured = 0u;
         n->dirty |= (uint16_t)LNV_UI_DIRTY_MEASURE;
         /* Mark ancestors dirty so measure reaches this grid cleanly. */
@@ -1715,14 +1734,16 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
     if (ui->layout_last_scale != ui->frame.content_scale) {
         lnv_uilay_invalidate_all_measure_(ui, ui->root);
         ui->layout_last_scale = ui->frame.content_scale;
+        if (ui->layout_shared_groups.count > 0u) ui->layout_shared_dirty = true;
     }
 
-    /* Reset shared track group maxima and monotonic scratch stacks without freeing capacity (zero steady-state allocs). */
+    /* Reset monotonic scratch stacks without freeing capacity; only re-measure shared_group Grids
+       when a shared-group Grid was dirtied (PR #85 review #7). */
     ui->layout_error = LNV_OK;
     ui->layout_flex_scratch.count = 0u;
     ui->layout_grid_tracks.count = 0u;
     ui->layout_grid_cells.count = 0u;
-    if (ui->layout_shared_groups.count > 0u) {
+    if (ui->layout_shared_dirty && ui->layout_shared_groups.count > 0u) {
         lnv_uilay_invalidate_shared_grids_(ui, ui->root);
         for (i = 0u; i < ui->layout_shared_groups.count; ++i) {
             LnvUiSharedTrackGroup_ *g = LNV_VEC_AT(&ui->layout_shared_groups, LnvUiSharedTrackGroup_, i);
@@ -1730,6 +1751,7 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
             g->seen_count = 0u;
         }
     }
+    ui->layout_shared_dirty = false;
     ui->layout_shared_grew = false;
 
     ui->in_layout_depth++;
@@ -1774,7 +1796,7 @@ LnvRect lnv_node_window_bounds(const LnvUi *ui, LnvNode node)
     if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return zero;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL || !n->layout.has_arranged) return zero;
-    return n->layout.window_bounds;
+    return lnv_uilay_compute_window_bounds_(ui, n);
 }
 
 LnvMeasureResult lnv_widget_measure_child(const LnvWidgetSelf *self, LnvNode child, LnvConstraints c)
@@ -1865,7 +1887,7 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
     if (target == NULL) return LNV_ERR_STALE_HANDLE;
     if (!target->layout.has_arranged) return LNV_OK;
 
-    tb = target->layout.window_bounds;
+    tb = lnv_uilay_compute_window_bounds_(ui, target);
     anc_h = target->parent;
     while (anc_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH) {
         LnvUiNode_ *anc = lnv_ui_get_node_(ui, anc_h);
@@ -1873,12 +1895,13 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
         if (anc->widget_id == LNV_WIDGET_SCROLL_VIEW && anc->layout.has_arranged) {
             const LnvUiScrollViewState_ *sv = (const LnvUiScrollViewState_ *)anc->widget_state;
             LnvThickness inset;
-            LnvRect vp;
+            LnvRect awb, vp;
             LnvVec2 cur_off, next_off, clamped_off;
             lnv_lay_node_insets_(ui, anc, &inset);
-            vp = lnv_rect(anc->layout.window_bounds.x + inset.left, anc->layout.window_bounds.y + inset.top,
-                          fmaxf(0.0f, anc->layout.window_bounds.w - (inset.left + inset.right)),
-                          fmaxf(0.0f, anc->layout.window_bounds.h - (inset.top + inset.bottom)));
+            awb = lnv_uilay_compute_window_bounds_(ui, anc);
+            vp = lnv_rect(awb.x + inset.left, awb.y + inset.top,
+                          fmaxf(0.0f, awb.w - (inset.left + inset.right)),
+                          fmaxf(0.0f, awb.h - (inset.top + inset.bottom)));
             cur_off = lnv_scroll_get_offset_(ui, anc);
             next_off = cur_off;
 

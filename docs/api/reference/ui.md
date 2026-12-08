@@ -346,6 +346,134 @@ typedef struct LnvUiEvent {
 } LnvUiEvent;
 ```
 
+#### `LnvUiHandlerFn`
+
+```c
+typedef void (*LnvUiHandlerFn)(LnvUi *ui, LnvUiEvent *event, void *user);
+```
+
+```c
+#define LNV_HANDLER_PREVIEW 0x1u      /* run in the tunnel phase */
+#define LNV_HANDLER_HANDLED_TOO 0x2u  /* run even if an earlier handler set handled */
+```
+
+#### `LnvFocusReason`
+
+```c
+typedef uint32_t LnvFocusReason;
+```
+
+```c
+#define LNV_FOCUS_PROGRAM 0u
+#define LNV_FOCUS_POINTER 1u
+#define LNV_FOCUS_TAB 2u
+#define LNV_FOCUS_ARROW 3u
+```
+
+#### `LnvFocusMove`
+
+```c
+typedef uint32_t LnvFocusMove;
+```
+
+```c
+#define LNV_FOCUS_NEXT 0u
+#define LNV_FOCUS_PREV 1u
+#define LNV_FOCUS_LEFT 2u
+#define LNV_FOCUS_RIGHT 3u
+#define LNV_FOCUS_UP 4u
+#define LNV_FOCUS_DOWN 5u
+```
+
+#### `LnvFocusEventArgs`
+
+```c
+typedef struct LnvFocusEventArgs {
+    LnvFocusReason reason;
+} LnvFocusEventArgs;
+```
+
+#### `LnvClickEventArgs`
+
+```c
+typedef struct LnvClickEventArgs {
+    LnvPointerButton button;
+    uint32_t clicks;
+    LnvKeyMods mods;
+} LnvClickEventArgs;
+```
+
+#### `LnvDragEventArgs`
+
+```c
+typedef struct LnvDragEventArgs {
+    LnvVec2 start;                    /* viewport DIP */
+    LnvVec2 current;                  /* viewport DIP */
+    LnvVec2 delta;                    /* cumulative displacement from start, DIP */
+    LnvPointerType pointer_type;
+    uint64_t pointer_id;
+} LnvDragEventArgs;
+```
+
+#### `LnvScrollEventArgs`
+
+```c
+typedef struct LnvScrollEventArgs {
+    LnvVec2 offset;                   /* new scroll offset, DIP */
+    LnvVec2 delta;                    /* change from previous offset, DIP */
+} LnvScrollEventArgs;
+```
+
+#### `LnvValueChangedEventArgs`
+
+```c
+typedef struct LnvValueChangedEventArgs {
+    LnvPropId property;
+    LnvValue old_value;
+    LnvValue new_value;
+} LnvValueChangedEventArgs;
+```
+
+```c
+#define LNV_MOD_PRIMARY 0x100u        /* Ctrl on Windows and Linux, Command (SUPER) on macOS */
+```
+
+#### `LnvShortcut`
+
+```c
+typedef struct LnvShortcut {
+    LnvKey key;
+    LnvKeyMods mods;
+} LnvShortcut;
+```
+
+#### `LnvCommandFn`
+
+```c
+typedef void (*LnvCommandFn)(LnvUi *ui, LnvCommand command, void *user);
+```
+
+#### `LnvCommandDesc`
+
+```c
+typedef struct LnvCommandDesc {
+    uint32_t size;
+    const char *name;                 /* "file.save"; unique within its scope */
+    const char *label;                /* display text; may contain the mnemonic '&' */
+    LnvShortcut shortcut;             /* key 0 = none */
+    LnvNode scope;                    /* {0} = whole UI; otherwise active while focus is inside scope */
+    LnvCommandFn execute;
+    void *user;
+} LnvCommandDesc;
+```
+
+#### `lnv_command_desc_default`
+
+```c
+LNV_INLINE LnvCommandDesc lnv_command_desc_default(void)
+;
+```
+
 #### `LnvStates`
 
 ```c
@@ -1478,6 +1606,240 @@ LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme);
 Set or clear a subtree-scoped theme override on `node` (RFC-0011 §8). Passing NULL clears the override.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership `node` retains `theme` and releases any previously bound override.
+@thread owner-thread
+@stability experimental
+
+### Events, Hit-Testing, Capture, Focus, Gestures & Commands (RFC-0011 §2, §6.2, §7)
+
+#### `lnv_ui_push_event`
+
+```c
+LNV_API LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event);
+```
+
+Push a platform/host input event into `ui`'s pending event queue (RFC-0011 §2, §14).
+Event payloads and UTF-8 strings are copied into `ui` and processed in arrival order by the next
+`lnv_ui_update`. When the queue reaches LNV_UI_MAX_QUEUED_EVENTS, new events are dropped with a
+warning except POINTER_UP and POINTER_CANCEL which are always retained to prevent stuck capture.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
+@ownership Copies `event` and any referenced strings into `ui`; does not retain `event`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_on`
+
+```c
+LNV_API LnvResult lnv_node_on(LnvUi *ui, LnvNode node, LnvUiEventType type, uint32_t flags,
+                              LnvUiHandlerFn fn, void *user, LnvSubscription *out_sub);
+```
+
+Subscribe `fn` to events of `type` on `node` (RFC-0011 §7.1).
+Use LNV_HANDLER_PREVIEW for tunnel phase and LNV_HANDLER_HANDLED_TOO to run after `event->handled`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
+@ownership Writes an optional subscription handle to `*out_sub` (cancel via lnv_ui_unsubscribe); auto-removed when `node` is destroyed.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_unsubscribe`
+
+```c
+LNV_API void lnv_ui_unsubscribe(LnvUi *ui, LnvSubscription sub);
+```
+
+Cancel an event handler (or binding) subscription returned by `lnv_node_on` (RFC-0011 §7.1).
+Guaranteed no further callbacks after return; safe to call from inside a handler; stale/null handle is a no-op.
+@return None.
+@ownership Releases the subscription owned by `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_dispatch`
+
+```c
+LNV_API LnvResult lnv_ui_dispatch(LnvUi *ui, LnvNode target, LnvUiEventType type, const void *args);
+```
+
+Synthesize and route an event of `type` targeting `target` (RFC-0011 §7.1).
+Follows the registered routing mode (DIRECT, BUBBLE, or TUNNEL_BUBBLE).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+@ownership Borrows `args` only for the duration of the synchronous dispatch.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_hit_test`
+
+```c
+LNV_API LnvNode lnv_ui_hit_test(const LnvUi *ui, LnvVec2 point);
+```
+
+Hit-test `point` (viewport DIP) against the most recent completed layout (RFC-0011 §7.2).
+Respects zIndex and reverse document order, transform inverse, clip, visibility, enabled,
+hitTestVisible, and custom `hit_test` callbacks.
+@return The hit LnvNode handle, or `{0}` if nothing was hit or on invalid arguments/wrong thread.
+@ownership Pure query.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_capture_pointer`
+
+```c
+LNV_API LnvResult lnv_node_capture_pointer(LnvUi *ui, LnvNode node, uint64_t pointer_id);
+```
+
+Capture pointer `pointer_id` onto `node` so all subsequent events for that pointer route directly
+to `node` without hit-testing until released or pointer up/cancel (RFC-0011 §7.2).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
+@ownership Borrows `node` handle; automatically released if `node` is destroyed, hidden, or disabled.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_release_pointer`
+
+```c
+LNV_API void lnv_ui_release_pointer(LnvUi *ui, uint64_t pointer_id);
+```
+
+Release pointer capture for `pointer_id` (RFC-0011 §7.2). No-op if not captured.
+@return None.
+@ownership Releases internal capture entry.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_widget_set_text_input`
+
+```c
+LNV_API void lnv_widget_set_text_input(const LnvWidgetSelf *self, bool enabled, LnvRect caret);
+```
+
+Enable or disable IME text input for a text widget, passing `caret` in `self->node`'s local DIP
+coordinates (RFC-0011 §6.2, §7.6). UI converts `caret` to viewport DIP and forwards to host services.
+@return None.
+@ownership Borrows `self`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_widget_request_timer`
+
+```c
+LNV_API void lnv_widget_request_timer(const LnvWidgetSelf *self, int64_t time_ns);
+```
+
+Schedule a one-shot LNV_UI_EVENT_TIMER delivery to `self->node` at `time_ns` on the UI clock
+(RFC-0011 §6.2). The earliest pending timer deadline is surfaced through `lnv_ui_needs_frame`.
+@return None.
+@ownership Borrows `self`; timer is automatically cancelled if `self->node` is destroyed.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_focus`
+
+```c
+LNV_API LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason);
+```
+
+Move keyboard focus to `node` (or clear focus when `node` is `{0}`) with `reason` (RFC-0011 §7.3).
+Sets LNV_STATE_FOCUSED (and LNV_STATE_FOCUS_VISIBLE for TAB/ARROW) and dispatches FOCUS_LOST / FOCUS_GAINED.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+@ownership Updates UI focus state in place.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_focused`
+
+```c
+LNV_API LnvNode lnv_ui_focused(const LnvUi *ui);
+```
+
+Query the currently focused node, or `{0}` if no node has focus (RFC-0011 §7.3).
+@return Focused LnvNode handle or `{0}`.
+@ownership Pure query.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_move_focus`
+
+```c
+LNV_API bool lnv_ui_move_focus(LnvUi *ui, LnvFocusMove move);
+```
+
+Move focus relative to the currently focused node by Tab order (NEXT/PREV) or geometry (LEFT/RIGHT/UP/DOWN)
+within the active focus scope (RFC-0011 §7.3).
+@return true if focus moved to a valid focusable node, false otherwise.
+@ownership Updates UI focus state in place.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_command_create`
+
+```c
+LNV_API LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, LnvCommand *out_command);
+```
+
+Register a scoped or global UI command with optional keyboard shortcut (RFC-0011 §7.4).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
+@ownership Writes command handle to `*out_command`; destroy via lnv_ui_command_destroy or let `ui` reclaim on destroy.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_command_destroy`
+
+```c
+LNV_API void lnv_ui_command_destroy(LnvUi *ui, LnvCommand command);
+```
+
+Destroy a registered command (RFC-0011 §7.4). Stale/null handle is a no-op.
+@return None.
+@ownership Releases the command owned by `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_command_set_enabled`
+
+```c
+LNV_API void lnv_ui_command_set_enabled(LnvUi *ui, LnvCommand command, bool enabled);
+```
+
+Enable or disable a command (RFC-0011 §7.4). Stale/null handle is a no-op.
+@return None.
+@ownership Mutates command state in place; nodes bound to the command reflect disabled state on next update.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_command_is_enabled`
+
+```c
+LNV_API bool lnv_ui_command_is_enabled(const LnvUi *ui, LnvCommand command);
+```
+
+Query whether `command` is valid and currently enabled (RFC-0011 §7.4).
+@return true if valid and enabled, false otherwise.
+@ownership Pure query.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_command_execute`
+
+```c
+LNV_API LnvResult lnv_ui_command_execute(LnvUi *ui, LnvCommand command);
+```
+
+Execute `command` synchronously (RFC-0011 §7.4). Returns LNV_ERR_PRECONDITION if disabled.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+@ownership Invokes the command callback; `command` remains valid unless destroyed by the callback.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_shortcut_text`
+
+```c
+LNV_API LnvResult lnv_ui_shortcut_text(const LnvUi *ui, LnvShortcut shortcut, char *buf, size_t cap, size_t *out_len);
+```
+
+Format `shortcut` as a human-readable UTF-8 string using platform modifier conventions (RFC-0011 §7.4).
+Maps LNV_MOD_PRIMARY to "Cmd" on Apple targets and "Ctrl" on Windows/Linux/Android.
+Passing `buf == NULL` or `cap == 0` queries the required byte length (excluding NUL) in `*out_len`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUFFER_TOO_SMALL, or LNV_ERR_WRONG_THREAD.
+@ownership Writes NUL-terminated UTF-8 into caller-owned `buf`.
 @thread owner-thread
 @stability experimental
 

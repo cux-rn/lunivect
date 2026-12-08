@@ -20,10 +20,18 @@
 #define LNV_UI_DIRTY_RENDER 0x08u
 #define LNV_UI_DIRTY_SEMANTICS 0x10u
 #define LNV_UI_DIRTY_INHERIT 0x20u
-#define LNV_UI_DIRTY_ALL 0x3Fu
+#define LNV_UI_DIRTY_SUBTREE_STYLE 0x40u
+#define LNV_UI_DIRTY_ALL 0x7Fu
 
 #define LNV_UI_NODE_FLAG_ROOT 0x01u
 #define LNV_UI_NODE_FLAG_DESTROYING 0x02u
+#define LNV_UI_NODE_FLAG_SHARED_GRID 0x04u
+#define LNV_UI_NODE_FLAG_HAS_PROP_SUB 0x08u
+
+#define LNV_UI_BUILTIN_PROP_TABLE_SIZE 128u
+#define LNV_UI_ANIM_SLOT_NONE UINT32_MAX
+#define LNV_UI_MAX_ACTIVE_POINTERS 16u
+#define LNV_UI_MAX_CRITICAL_EVENTS 256u
 
 /* ==== Interned String Pool =================================================================== */
 
@@ -186,6 +194,7 @@ typedef struct LnvUiHotLayout_ {
     LnvLength max_width;
     LnvLength max_height;
     LnvThickness margin;
+    LnvThickness inset;          /* pre-summed max(0, padding) + max(0, borderThickness) */
     uint8_t h_align;
     uint8_t v_align;
     uint8_t visibility;
@@ -211,7 +220,7 @@ typedef struct LnvUiLayoutState_ {
     uint8_t has_arranged;
     uint8_t pad_[2];
     LnvRect bounds;              /* parent-local border box (DIP, pixel-snapped) */
-    LnvRect window_bounds;       /* viewport-space border box (DIP, pixel-snapped) */
+    LnvRect last_slot;           /* last slot_rect passed to arrange (for clean-subtree skip) */
 } LnvUiLayoutState_;
 
 /* ==== Node Record (Stored in LnvHandleTable, Target <= 320 B Fixed Footprint) ================ */
@@ -232,7 +241,7 @@ typedef struct LnvUiNode_ {
     uint32_t name_str_id;        /* 0 = unnamed */
     LnvStates states;
     LnvStates styled_states;     /* states at last style evaluation (for transition detection) */
-    uint32_t anim_count;         /* active or fill-forwards-holding animations on this node */
+    uint32_t first_anim_slot;    /* head of intrusive animation slot list (LNV_UI_ANIM_SLOT_NONE = none) */
     uint16_t flags;              /* LNV_UI_NODE_FLAG_* */
     uint16_t dirty;              /* LNV_UI_DIRTY_* */
     uint16_t own_prop_count;     /* sparse local/binding array count */
@@ -244,6 +253,7 @@ typedef struct LnvUiNode_ {
     LnvUiStyleSet_ *style_set;   /* refcounted handle into UI style-set cache (NULL until first style pass) */
     LnvTheme *theme;             /* retained subtree theme scope; NULL = inherit from parent/ui */
     uint32_t *style_classes;     /* NULL until lnv_node_add_class called; kept sorted ascending */
+    LnvSubscription first_sub;   /* intrusive per-node event subscription list ({0} = none) */
 
     LnvUiHotLayout_ layout_cache;
     LnvUiHotInherited_ inherit_cache;
@@ -268,6 +278,7 @@ typedef struct LnvUiAnimSlot_ {
     LnvAnimCallbackFn user_on_complete;
     LnvAnimCallbackFn user_on_cancel;
     void *user_data;
+    uint32_t next_node_slot;     /* intrusive singly-linked list of active/holding slots per node */
 } LnvUiAnimSlot_;
 
 /* ==== Posted Task Entry ====================================================================== */
@@ -277,9 +288,47 @@ typedef struct LnvUiPostedTask_ {
     void *user;
 } LnvUiPostedTask_;
 
+typedef struct LnvUiPointerTrack_ {
+    bool active;
+    bool pressed;
+    bool dragging;
+    bool long_pressed;
+    uint64_t pointer_id;
+    LnvPointerType pointer_type;
+    LnvPointerButton button;
+    uint32_t clicks;
+    LnvKeyMods mods;
+    LnvNode capture_node;
+    LnvNode pressed_node;
+    LnvVec2 down_pos;
+    LnvVec2 last_pos;
+    bool has_last_pos;
+    int64_t down_time_ns;
+    int64_t long_press_deadline_ns;
+} LnvUiPointerTrack_;
+
+typedef struct LnvUiQueuedEvent_ {
+    LnvEvent ev;
+    uint32_t str_offset;
+    uint32_t str_len;
+    bool has_str;
+} LnvUiQueuedEvent_;
+
+typedef struct LnvUiTimerEntry_ {
+    LnvNode node;
+    int64_t deadline_ns;
+} LnvUiTimerEntry_;
+
+typedef struct LnvUiPropChange_ {
+    LnvNode node;
+    LnvPropId prop_id;
+    LnvUiStoredVal_ old_val;
+} LnvUiPropChange_;
+
 /* ==== LnvUi Object =========================================================================== */
 
 struct LnvUi {
+    struct LnvUi *self_mut;      /* points to self; avoids const-cast in widget hit_test callback */
     LnvContext *ctx;
     const LnvAllocator *alloc;
     LnvRender2D *render2d;
@@ -299,6 +348,7 @@ struct LnvUi {
     LnvVec props;                /* LnvUiPropEntry_ */
     LnvVec inheritable_props;    /* uint32_t prop_slots with LNV_PROP_INHERITS */
     LnvVec events;               /* LnvUiEventEntry_ */
+    uint32_t builtin_prop_slots[LNV_UI_BUILTIN_PROP_TABLE_SIZE]; /* O(1) lookup for built-in prop IDs */
     uint32_t next_custom_widget_id;
     uint32_t next_custom_prop_id;
     uint32_t next_custom_event_id;
@@ -334,6 +384,7 @@ struct LnvUi {
     LnvVec layout_grid_cells;    /* monotonic LnvUiGridCell_ scratch stack (mark/rewind) */
     LnvResult layout_error;      /* sticky error (e.g. OOM) propagated out of lnv_uilay_run_ */
     bool layout_shared_grew;     /* set during pass 1 if any shared track group increased */
+    bool layout_shared_dirty;    /* set when a Grid with shared_group tracks was dirtied */
     float layout_last_scale;     /* last content_scale used for layout measure cache */
 
     /* Deferred destroys during re-entrant callbacks */
@@ -349,6 +400,27 @@ struct LnvUi {
     LnvAnimDriver *anim_driver;
     LnvVec anim_slots;           /* LnvUiAnimSlot_ */
     uint32_t active_anim_count;
+
+    /* Events, subscriptions, commands, timers, focus & gestures (RFC-0011 §7) */
+    LnvHandleTable subs;         /* payload: LnvUiSubEntry_, tag: LNV_HANDLE_TAG_UI_SUBSCRIPTION */
+    LnvHandleTable commands;     /* payload: LnvUiCmdEntry_, tag: LNV_HANDLE_TAG_UI_COMMAND */
+    LnvVec ev_queue;             /* LnvUiQueuedEvent_ */
+    LnvVec ev_drain;             /* LnvUiQueuedEvent_ (reused) */
+    LnvVec ev_critical;          /* LnvUiQueuedEvent_ (UP/CANCEL preserved on queue overflow) */
+    LnvVec ev_str_buf;           /* char (copied UTF-8 strings for ev_queue) */
+    LnvVec ev_str_drain;         /* char (reused for ev_drain) */
+    uint64_t ev_dropped_count;
+    bool ev_overflow_warned;
+    LnvVec ev_dispatch_scratch;  /* monotonic LnvSubscription snapshot stack (zero steady-state allocs) */
+    LnvVec ev_focus_scratch;     /* reusable LnvUiFocusCand_ scratch */
+    LnvVec ev_prop_changes;      /* LnvUiPropChange_ deferred until after layout in lnv_ui_update */
+    LnvVec ev_prop_drain;        /* reused drain buffer for re-entrancy-safe PROPERTY_CHANGED flush */
+    LnvVec timers;               /* LnvUiTimerEntry_ */
+    LnvNode focused_node;
+    LnvNode hovered_node;
+    LnvSystemCursor active_cursor;
+    bool has_active_cursor;
+    LnvUiPointerTrack_ pointers[LNV_UI_MAX_ACTIVE_POINTERS];
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
@@ -423,6 +495,7 @@ bool lnv_uireg_class_is_a_(const LnvUi *ui, uint32_t derived_slot, uint32_t base
 const LnvUiPropEntry_ *lnv_uireg_prop_by_id_(const LnvUi *ui, LnvPropId id);
 const LnvUiPropEntry_ *lnv_uireg_prop_by_slot_(const LnvUi *ui, uint32_t slot);
 const LnvUiPropEntry_ *lnv_uireg_prop_by_name_(const LnvUi *ui, const char *name);
+const LnvUiEventEntry_ *lnv_uireg_event_by_id_(const LnvUi *ui, LnvUiEventType id);
 bool lnv_uireg_class_has_prop_(const LnvUi *ui, uint32_t class_slot, LnvPropId prop_id);
 bool lnv_uireg_class_has_attached_(const LnvUi *ui, uint32_t class_slot, LnvPropId prop_id);
 
@@ -471,5 +544,18 @@ LnvResult lnv_uilay_init_(LnvUi *ui);
 void lnv_uilay_destroy_(LnvUi *ui);
 LnvResult lnv_uilay_run_(LnvUi *ui);
 LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
+
+/* ui_events.c */
+LnvResult lnv_uiev_init_(LnvUi *ui);
+void lnv_uiev_destroy_(LnvUi *ui);
+void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
+void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent);
+void lnv_uiev_fire_timers_(LnvUi *ui);
+void lnv_uiev_process_queue_(LnvUi *ui);
+void lnv_uiev_validate_focus_after_reconcile_(LnvUi *ui);
+void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *old_val);
+void lnv_uiev_flush_prop_changes_(LnvUi *ui);
+bool lnv_uiev_needs_frame_(const LnvUi *ui, int64_t *out_deadline_ns);
+bool lnv_uiev_is_command_disabled_(const LnvUi *ui, LnvCommand cmd);
 
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */

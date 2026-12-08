@@ -65,11 +65,20 @@ void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits)
 {
     LnvUiNode_ *cur = n;
     uint32_t up_bits = dirty_bits & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    if ((dirty_bits & (LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE)) != 0u) {
+        up_bits |= LNV_UI_DIRTY_SUBTREE_STYLE;
+    }
+    if ((n->flags & LNV_UI_NODE_FLAG_SHARED_GRID) != 0u && (dirty_bits & LNV_UI_DIRTY_MEASURE) != 0u) {
+        ui->layout_shared_dirty = true;
+    }
     n->dirty |= (uint16_t)dirty_bits;
     ui->tree_dirty |= dirty_bits;
     while (up_bits != 0u && cur->parent.id != 0u) {
         LnvUiNode_ *p = lnv_ui_get_node_(ui, cur->parent);
         if (p == NULL) break;
+        if ((p->flags & LNV_UI_NODE_FLAG_SHARED_GRID) != 0u && (up_bits & LNV_UI_DIRTY_MEASURE) != 0u) {
+            ui->layout_shared_dirty = true;
+        }
         if ((p->dirty & up_bits) == up_bits) break;
         p->dirty |= (uint16_t)up_bits;
         cur = p;
@@ -150,6 +159,7 @@ static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
         lnv_free(ui->alloc, n->widget_state, cls->state_size, cls->state_align);
         n->widget_state = NULL;
     }
+    lnv_uiev_on_node_destroy_(ui, n);
     lnv_uival_str_release_(&ui->strings, n->name_str_id);
     n->name_str_id = 0u;
     lnv_uistyle_free_node_(ui, n);
@@ -319,6 +329,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     ui = (LnvUi *)lnv_alloc(alloc, sizeof(LnvUi), LNV_ALIGNOF(LnvUi));
     if (ui == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
     memset(ui, 0, sizeof(*ui));
+    ui->self_mut = ui;
     ui->ctx = ctx;
     ui->alloc = alloc;
     ui->render2d = d.render2d;
@@ -349,6 +360,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     if (r == LNV_OK) r = lnv_uianim_init_(ui);
     if (r == LNV_OK) r = lnv_uistyle_init_(ui);
     if (r == LNV_OK) r = lnv_uilay_init_(ui);
+    if (r == LNV_OK) r = lnv_uiev_init_(ui);
     if (r == LNV_OK) {
         if (d.theme != NULL) {
             lnv_theme_retain(d.theme);
@@ -362,6 +374,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         r = root_cls != NULL ? lnv_uitree_create_node_(ui, root_cls, true, &ui->root) : LNV_ERR_NOT_FOUND;
     }
     if (r != LNV_OK) {
+        lnv_uiev_destroy_(ui);
         lnv_uilay_destroy_(ui);
         lnv_uistyle_destroy_(ui);
         if (ui->theme != NULL) {
@@ -425,6 +438,7 @@ void lnv_ui_destroy(LnvUi *ui)
         lnv_uitree_reclaim_rec_(ui, n->self_handle);
     }
 
+    lnv_uiev_destroy_(ui);
     lnv_uilay_destroy_(ui);
     lnv_uistyle_destroy_(ui);
     if (ui->theme != NULL) {
@@ -500,20 +514,36 @@ LnvResult lnv_ui_update(LnvUi *ui)
     }
     ui->post_drain.count = 0u;
 
-    /* 2. Step UI clock on internal LnvAnimDriver. */
+    /* 1b. Fire due widget timers (RFC-0011 §2, §6.2). */
+    lnv_uiev_fire_timers_(ui);
+
+    /* 2. Dispatch queued platform/host input events against the previous layout (RFC-0011 §2, §7). */
+    lnv_uiev_process_queue_(ui);
+
+    /* 3. Step UI clock on internal LnvAnimDriver. */
     r = lnv_uianim_step_(ui);
 
-    /* 3. Reconcile styles, subtree themes, disabled propagation, and hot layout/inherited caches top-down. */
+    /* 4. Reconcile styles, subtree themes, disabled propagation, and hot layout/inherited caches top-down. */
     if (r == LNV_OK && (ui->tree_dirty & (LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT)) != 0u) {
         r = lnv_uistyle_reconcile_(ui);
     }
 
-    /* 4. Measure & arrange dirty subtrees against current viewport (RFC-0011 §5). */
+    /* 4b. Move focus out if the focused node became hidden/collapsed/disabled during reconcile (RFC-0011 §7.3). */
+    if (r == LNV_OK) {
+        lnv_uiev_validate_focus_after_reconcile_(ui);
+    }
+
+    /* 5. Measure & arrange dirty subtrees against current viewport (RFC-0011 §5). */
     if (r == LNV_OK && ui->has_frame && (ui->tree_dirty & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE)) != 0u) {
         r = lnv_uilay_run_(ui);
     }
 
-    /* 5. Reclaim unused stale style sets and compiled themes only when themes or registry changed. */
+    /* 5b. Emit deferred LNV_UI_EVENT_PROPERTY_CHANGED after layout so subscribers see new bounds (RFC-0011 §7.1). */
+    if (r == LNV_OK && ui->ev_prop_changes.count > 0u) {
+        lnv_uiev_flush_prop_changes_(ui);
+    }
+
+    /* 6. Reclaim unused stale style sets and compiled themes only when themes or registry changed. */
     if (r == LNV_OK && ui->style_gc_needed) {
         lnv_uistyle_gc_(ui);
     }
@@ -535,7 +565,12 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
     has_posted = lnv_atomic_load_u32(&ui->post_count, LNV_ORDER_ACQUIRE) != 0u;
 
     if (ui->tree_dirty != 0u || has_posted) return true;
-    if (lnv_uianim_needs_frame_(ui, &deadline)) return true;
+    if (lnv_uiev_needs_frame_(ui, &deadline)) return true;
+    {
+        int64_t anim_deadline = INT64_MAX;
+        if (lnv_uianim_needs_frame_(ui, &anim_deadline)) return true;
+        if (anim_deadline < deadline) deadline = anim_deadline;
+    }
     if (out_deadline_ns != NULL) *out_deadline_ns = deadline;
     return false;
 }
@@ -632,7 +667,11 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
         (void)lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_destroy: root node cannot be destroyed");
         return;
     }
-    lnv_uitree_unlink_(ui, n);
+    {
+        LnvNode old_parent = n->parent;
+        lnv_uitree_unlink_(ui, n);
+        lnv_uiev_on_node_detach_(ui, n, old_parent);
+    }
     lnv_uitree_mark_destroying_rec_(ui, n);
     if (ui->callback_depth > 0u) {
         (void)lnv_vec_push(&ui->deferred_destroys, &node);
@@ -694,7 +733,13 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
                             (unsigned)LNV_UI_MAX_DEPTH);
     }
 
-    lnv_uitree_unlink_(ui, cn);
+    {
+        LnvNode old_parent = cn->parent;
+        lnv_uitree_unlink_(ui, cn);
+        if (old_parent.id != 0u && old_parent.id != parent.id) {
+            lnv_uiev_on_node_detach_(ui, cn, old_parent);
+        }
+    }
     cn->parent = parent;
     if (bn != NULL) {
         cn->next_sibling = before;
@@ -741,7 +786,11 @@ LnvResult lnv_node_detach(LnvUi *ui, LnvNode node)
     if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_detach: root node cannot be detached");
     }
-    lnv_uitree_unlink_(ui, n);
+    {
+        LnvNode old_parent = n->parent;
+        lnv_uitree_unlink_(ui, n);
+        lnv_uiev_on_node_detach_(ui, n, old_parent);
+    }
     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_STYLE);
     return LNV_OK;
 }
