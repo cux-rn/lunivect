@@ -168,6 +168,7 @@ typedef struct LnvUiStyleSet_ {
     LnvUiStylePropEntry_ *entries;
     uint32_t entry_count;
     uint32_t entry_cap;
+    uint32_t ref_count;            /* number of live LnvUiNode_ pointing to this style set */
 } LnvUiStyleSet_;
 
 /* ==== Hot Fixed Caches on LnvUiNode_ (Layout & Inherited Typography, RFC-0011 §4.3) ========== */
@@ -230,7 +231,7 @@ typedef struct LnvUiNode_ {
     uint16_t style_class_cap;
 
     LnvUiOwnPropSlot_ *own_props;/* NULL until local/binding set on THIS node */
-    const LnvUiStyleSet_ *style_set; /* borrowed from UI style-set cache (NULL until first style pass) */
+    LnvUiStyleSet_ *style_set;   /* refcounted handle into UI style-set cache (NULL until first style pass) */
     LnvTheme *theme;             /* retained subtree theme scope; NULL = inherit from parent/ui */
     uint32_t *style_classes;     /* NULL until lnv_node_add_class called; kept sorted ascending */
 
@@ -301,6 +302,8 @@ struct LnvUi {
     uint32_t style_set_bucket_cap;
     LnvVec style_scratch;        /* LnvUiStyleAccum_ (only used on style-set cache miss) */
     LnvVec style_diff_scratch;   /* LnvUiStyleDiff_ (reused across style swaps, 0 allocs) */
+    uint32_t subtree_theme_node_count; /* live nodes with non-NULL n->theme */
+    bool style_gc_needed;        /* set on theme/subtree-theme/registry changes or stale set unref */
 
     /* Frame & dirty state */
     LnvUiFrameInfo frame;
@@ -425,6 +428,7 @@ void lnv_uistyle_destroy_(LnvUi *ui);
 void lnv_uistyle_free_node_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uistyle_mark_subtree_dirty_(LnvUi *ui, LnvNode root);
 LnvResult lnv_uistyle_reconcile_(LnvUi *ui);
+void lnv_uistyle_gc_(LnvUi *ui);
 LnvContext *lnv_theme_context_(const LnvTheme *theme);
 uint64_t lnv_theme_id_(const LnvTheme *theme);
 

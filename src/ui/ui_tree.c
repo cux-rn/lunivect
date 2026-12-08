@@ -495,6 +495,11 @@ LnvResult lnv_ui_update(LnvUi *ui)
         r = lnv_uistyle_reconcile_(ui);
     }
 
+    /* 4. Reclaim unused stale style sets and compiled themes only when themes or registry changed. */
+    if (r == LNV_OK && ui->style_gc_needed) {
+        lnv_uistyle_gc_(ui);
+    }
+
     ui->tree_dirty = 0u;
     ui->in_update = false;
     lnv_ui_flush_deferred_destroys_(ui);
