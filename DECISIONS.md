@@ -215,3 +215,7 @@
 - 2026-12-08 · Claude（架构）：**RFC-0011 修订**（审查 PR #80 时发现的两处缺口）。
   - `lnv_platform_open_url` 不再放行 `file:`：Windows 上 `SDL_OpenURL` 走 ShellExecute，`file:` 指向可执行文件会被运行，指向 UNC 路径会泄露 NTLM 凭据。打开本地文件以后另设按路径校验的函数。
   - 补上 `lnv_platform_window_minimize`/`maximize`/`restore`/`is_maximized`：App 的三个窗口命令要用，初版漏了。
+- 2026-12-09 · Claude（架构）：**悬停和按下状态作用于整条祖先链**（RFC-0011 §7.2 修订，审查 PR #86 时发现）。
+  - 初版只写了"缓存命中结果，用来设置 `hover` 状态"。PR #86 按字面只给最深的命中节点设 `hover`/`pressed`：Button 里放 Text 时，指针落在 Text 上，Button 既不显示悬停也不显示按下；控件也改不了这两个由 UI 管理的状态位。
+  - 定为：`hover` 设在命中节点和所有祖先上（同 CSS `:hover`），`pressed` 同理（同 CSS `:active`）；`POINTER_ENTER`/`POINTER_LEAVE` 仍是直接事件，对悬停链上进出的每个节点各发一次，先离开（由深到浅）再进入（由浅到深）。
+  - 代价：命中结果变化时只改动新旧祖先链不重合的部分，在同一个控件内移动不会让祖先的样式变脏。
