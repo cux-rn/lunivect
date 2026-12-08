@@ -555,17 +555,29 @@ def validate_theme_structure(t, label):
                 raise MetagenError(f"{sctx}: 'easing' must be string")
 
 
+_WARNED_NO_JSONSCHEMA = False
+
+
 def load_json_checked(path, schema, label):
+    global _WARNED_NO_JSONSCHEMA
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise MetagenError(f"{label}: unreadable JSON ({e})") from e
-    if jsonschema is not None and schema is not None:
-        try:
-            jsonschema.validate(data, schema)
-        except jsonschema.ValidationError as e:
-            loc = ".".join(str(p) for p in e.absolute_path) or "<root>"
-            raise MetagenError(f"{label} ({loc}): schema error: {e.message}") from e
+    if schema is not None:
+        if jsonschema is not None:
+            try:
+                jsonschema.validate(data, schema)
+            except jsonschema.ValidationError as e:
+                loc = ".".join(str(p) for p in e.absolute_path) or "<root>"
+                raise MetagenError(f"{label} ({loc}): schema error: {e.message}") from e
+        elif not _WARNED_NO_JSONSCHEMA:
+            _WARNED_NO_JSONSCHEMA = True
+            print(
+                "metagen: note: python 'jsonschema' is not installed; skipping JSON Schema validation "
+                "(built-in structural and semantic checks still run)",
+                file=sys.stderr,
+            )
     return data
 
 

@@ -33,5 +33,8 @@
 #if defined(LNV_HAS_RENDER2D) && defined(LNV_HAS_TEXT)
 #  include "lunivect/render2d_text.h"
 #endif
+#if defined(LNV_HAS_UI)
+#  include "lunivect/ui.h"
+#endif
 
 #endif /* LUNIVECT_H */

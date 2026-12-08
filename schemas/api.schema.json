@@ -3390,9 +3390,275 @@
     },
     "ui": {
       "headers": [
+        "lunivect/ui.h",
         "lunivect/ui_widgets.h"
       ],
       "functions": [
+        {
+          "name": "lnv_ui_create",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);"
+        },
+        {
+          "name": "lnv_ui_destroy",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API void lnv_ui_destroy(LnvUi *ui);"
+        },
+        {
+          "name": "lnv_ui_begin_frame",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info);"
+        },
+        {
+          "name": "lnv_ui_update",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_update(LnvUi *ui);"
+        },
+        {
+          "name": "lnv_ui_needs_frame",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns);"
+        },
+        {
+          "name": "lnv_ui_invalidate",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API void lnv_ui_invalidate(LnvUi *ui);"
+        },
+        {
+          "name": "lnv_ui_post",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_post(LnvUi *ui, LnvUiTaskFn fn, void *user);"
+        },
+        {
+          "name": "lnv_ui_anim_driver",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvAnimDriver *lnv_ui_anim_driver(LnvUi *ui);"
+        },
+        {
+          "name": "lnv_ui_context",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvContext *lnv_ui_context(const LnvUi *ui);"
+        },
+        {
+          "name": "lnv_node_create",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *out_node);"
+        },
+        {
+          "name": "lnv_node_create_by_name",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_create_by_name(LnvUi *ui, const char *widget_name, LnvNode *out_node);"
+        },
+        {
+          "name": "lnv_node_destroy",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API void lnv_node_destroy(LnvUi *ui, LnvNode node);"
+        },
+        {
+          "name": "lnv_ui_root",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvNode lnv_ui_root(const LnvUi *ui);"
+        },
+        {
+          "name": "lnv_node_append",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_append(LnvUi *ui, LnvNode parent, LnvNode child);"
+        },
+        {
+          "name": "lnv_node_insert_before",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before);"
+        },
+        {
+          "name": "lnv_node_detach",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_detach(LnvUi *ui, LnvNode node);"
+        },
+        {
+          "name": "lnv_node_parent",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvNode lnv_node_parent(const LnvUi *ui, LnvNode node);"
+        },
+        {
+          "name": "lnv_node_first_child",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvNode lnv_node_first_child(const LnvUi *ui, LnvNode node);"
+        },
+        {
+          "name": "lnv_node_last_child",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvNode lnv_node_last_child(const LnvUi *ui, LnvNode node);"
+        },
+        {
+          "name": "lnv_node_next_sibling",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvNode lnv_node_next_sibling(const LnvUi *ui, LnvNode node);"
+        },
+        {
+          "name": "lnv_node_prev_sibling",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvNode lnv_node_prev_sibling(const LnvUi *ui, LnvNode node);"
+        },
+        {
+          "name": "lnv_node_child_count",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API uint32_t lnv_node_child_count(const LnvUi *ui, LnvNode node);"
+        },
+        {
+          "name": "lnv_node_is_valid",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API bool lnv_node_is_valid(const LnvUi *ui, LnvNode node);"
+        },
+        {
+          "name": "lnv_node_widget",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node);"
+        },
+        {
+          "name": "lnv_node_set_name",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_set_name(LnvUi *ui, LnvNode node, const char *name);"
+        },
+        {
+          "name": "lnv_ui_find",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvNode lnv_ui_find(const LnvUi *ui, LnvNode scope, const char *name);"
+        },
+        {
+          "name": "lnv_node_set_user",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API void lnv_node_set_user(LnvUi *ui, LnvNode node, void *user);"
+        },
+        {
+          "name": "lnv_node_user",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API void *lnv_node_user(const LnvUi *ui, LnvNode node);"
+        },
+        {
+          "name": "lnv_ui_register_widget",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget(LnvUi *ui, const LnvWidgetClassDesc *desc, LnvWidgetClassId *out_widget);"
+        },
+        {
+          "name": "lnv_ui_find_widget",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_find_widget(const LnvUi *ui, const char *name, LnvWidgetClassId *out_widget);"
+        },
+        {
+          "name": "lnv_ui_find_event",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_find_event(const LnvUi *ui, const char *name, LnvUiEventType *out_type);"
+        },
+        {
+          "name": "lnv_ui_register_event",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t routing, LnvUiEventType *out_type);"
+        },
+        {
+          "name": "lnv_ui_find_property",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_find_property(const LnvUi *ui, const char *name, LnvPropId *out_prop);"
+        },
+        {
+          "name": "lnv_ui_property_info",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_property_info(const LnvUi *ui, LnvPropId prop, LnvPropertyInfo *out_info);"
+        },
+        {
+          "name": "lnv_ui_widget_has_property",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API bool lnv_ui_widget_has_property(const LnvUi *ui, LnvWidgetClassId widget, LnvPropId prop);"
+        },
+        {
+          "name": "lnv_node_set",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_set(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *value);"
+        },
+        {
+          "name": "lnv_node_clear",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_clear(LnvUi *ui, LnvNode node, LnvPropId prop);"
+        },
+        {
+          "name": "lnv_node_get",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_get(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out_value);"
+        },
+        {
+          "name": "lnv_node_value_source",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvValueSource lnv_node_value_source(const LnvUi *ui, LnvNode node, LnvPropId prop);"
+        },
+        {
+          "name": "lnv_node_set_bool",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_set_bool(LnvUi *ui, LnvNode node, LnvPropId prop, bool v);"
+        },
+        {
+          "name": "lnv_node_set_int",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_set_int(LnvUi *ui, LnvNode node, LnvPropId prop, int32_t v);"
+        },
+        {
+          "name": "lnv_node_set_float",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_set_float(LnvUi *ui, LnvNode node, LnvPropId prop, float v);"
+        },
+        {
+          "name": "lnv_node_set_length",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_set_length(LnvUi *ui, LnvNode node, LnvPropId prop, LnvLength v);"
+        },
+        {
+          "name": "lnv_node_set_color",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_set_color(LnvUi *ui, LnvNode node, LnvPropId prop, LnvColor8 v);"
+        },
+        {
+          "name": "lnv_node_set_string",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_set_string(LnvUi *ui, LnvNode node, LnvPropId prop, const char *utf8);"
+        },
+        {
+          "name": "lnv_node_set_string_n",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_set_string_n(LnvUi *ui, LnvNode node, LnvPropId prop, const char *utf8, size_t len);"
+        },
+        {
+          "name": "lnv_node_set_enum",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_set_enum(LnvUi *ui, LnvNode node, LnvPropId prop, uint32_t v);"
+        },
+        {
+          "name": "lnv_node_get_bool",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API bool lnv_node_get_bool(const LnvUi *ui, LnvNode node, LnvPropId prop);"
+        },
+        {
+          "name": "lnv_node_get_int",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API int32_t lnv_node_get_int(const LnvUi *ui, LnvNode node, LnvPropId prop);"
+        },
+        {
+          "name": "lnv_node_get_float",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API float lnv_node_get_float(const LnvUi *ui, LnvNode node, LnvPropId prop);"
+        },
+        {
+          "name": "lnv_node_get_string",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API const char *lnv_node_get_string(const LnvUi *ui, LnvNode node, LnvPropId prop, size_t *out_len);"
+        },
+        {
+          "name": "lnv_node_animate",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_animate(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvAnimDesc *desc, LnvAnim *out_anim);"
+        },
+        {
+          "name": "lnv_node_animate_to",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *to, int64_t duration_ns, LnvEasing easing, LnvAnim *out_anim);"
+        },
         {
           "name": "lnv_ui_register_widget_absolute",
           "header": "lunivect/ui_widgets.h",
@@ -3500,6 +3766,134 @@
         }
       ],
       "types": [
+        {
+          "name": "LnvCommand",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvSubscription",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvUiHostServices",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvValueType",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvLengthUnit",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvLength",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvThickness",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvGridTrack",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvValue",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvPropFlags",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvPropertyInfo",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvValueSource",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvConstraints",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvMeasureResult",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvUiEvent",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvStates",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvSemanticRole",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvSemantics",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvThemeToken",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvStyleSetter",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvStyleRule",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvDensity",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvBuiltinTheme",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvWidgetSelf",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvWidgetCallbacks",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvWidgetContent",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvPropertyDesc",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvEventDesc",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvWidgetClassDesc",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvUiDesc",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvUiFrameInfo",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvUiTaskFn",
+          "header": "lunivect/ui.h"
+        },
         {
           "name": "LnvUi",
           "header": "lunivect/ui_widgets.h"

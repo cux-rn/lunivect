@@ -1,0 +1,762 @@
+/*
+ * Lunivect UI - compact per-node property storage, 8-layer resolution, hot fixed caches,
+ * and typed shorthands (T2-UI-01, RFC-0011 §4).
+ * SPDX-License-Identifier: MIT
+ *
+ * Storage model:
+ * - Per-node sparse array `own_props` stores ONLY LOCAL and BINDING layers (one slot with
+ *   source tag + write sequence; allocated lazily, initial cap 2).
+ * - Animation values live in `ui->anim_slots` (nodes only carry `anim_count`).
+ * - Style values live in shared immutable `LnvUiStyleSet_` entries referencing compiled themes
+ *   (zero copy per node).
+ * - Inherited values are NEVER copied into descendant slots; lookups walk the ancestor chain,
+ *   while hot inherited typography & hot layout fields are cached directly on `LnvUiNode_`.
+ */
+#include "ui_internal.h"
+
+#include <string.h>
+
+static uint32_t lnv_uiprop_dirty_from_flags_(LnvPropFlags flags)
+{
+    uint32_t d = 0u;
+    if (flags & LNV_PROP_AFFECTS_MEASURE) d |= LNV_UI_DIRTY_MEASURE;
+    if (flags & LNV_PROP_AFFECTS_ARRANGE) d |= LNV_UI_DIRTY_ARRANGE;
+    if (flags & LNV_PROP_AFFECTS_RENDER) d |= LNV_UI_DIRTY_RENDER;
+    if (flags & LNV_PROP_AFFECTS_SEMANTICS) d |= LNV_UI_DIRTY_SEMANTICS;
+    if (flags & LNV_PROP_INHERITS) d |= LNV_UI_DIRTY_INHERIT;
+    return d;
+}
+
+static LnvUiOwnPropSlot_ *lnv_uiprop_find_own_(const LnvUiNode_ *n, LnvPropId prop_id)
+{
+    uint32_t lo = 0u, hi = (uint32_t)n->own_prop_count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        LnvPropId mid_id = n->own_props[mid].prop_id;
+        if (mid_id == prop_id) return &n->own_props[mid];
+        if (mid_id < prop_id) lo = mid + 1u;
+        else hi = mid;
+    }
+    return NULL;
+}
+
+static LnvUiOwnPropSlot_ *lnv_uiprop_get_or_create_own_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_id)
+{
+    uint32_t lo = 0u, hi = (uint32_t)n->own_prop_count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        LnvPropId mid_id = n->own_props[mid].prop_id;
+        if (mid_id == prop_id) return &n->own_props[mid];
+        if (mid_id < prop_id) lo = mid + 1u;
+        else hi = mid;
+    }
+    if (n->own_prop_count >= n->own_prop_cap) {
+        uint32_t new_cap = n->own_prop_cap == 0u ? 2u : (uint32_t)n->own_prop_cap * 2u;
+        size_t old_bytes = (size_t)n->own_prop_cap * sizeof(LnvUiOwnPropSlot_);
+        size_t new_bytes;
+        LnvUiOwnPropSlot_ *np;
+        if (new_cap > 0xFFFFu || lnv_mul_overflow_size((size_t)new_cap, sizeof(LnvUiOwnPropSlot_), &new_bytes)) {
+            return NULL;
+        }
+        np = (LnvUiOwnPropSlot_ *)lnv_realloc(ui->alloc, n->own_props, old_bytes, new_bytes,
+                                              LNV_ALIGNOF(LnvUiOwnPropSlot_));
+        if (np == NULL) return NULL;
+        n->own_props = np;
+        n->own_prop_cap = (uint16_t)new_cap;
+    }
+    if (lo < (uint32_t)n->own_prop_count) {
+        memmove(&n->own_props[lo + 1u], &n->own_props[lo],
+                (size_t)((uint32_t)n->own_prop_count - lo) * sizeof(LnvUiOwnPropSlot_));
+    }
+    memset(&n->own_props[lo], 0, sizeof(LnvUiOwnPropSlot_));
+    n->own_props[lo].prop_id = prop_id;
+    n->own_prop_count++;
+    return &n->own_props[lo];
+}
+
+const LnvUiStylePropEntry_ *lnv_uistyle_set_find_(const LnvUiStyleSet_ *ss, LnvPropId prop_id)
+{
+    uint32_t lo, hi;
+    if (ss == NULL || ss->entry_count == 0u) return NULL;
+    lo = 0u;
+    hi = ss->entry_count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        LnvPropId mid_id = ss->entries[mid].prop_id;
+        if (mid_id == prop_id) return &ss->entries[mid];
+        if (mid_id < prop_id) lo = mid + 1u;
+        else hi = mid;
+    }
+    return NULL;
+}
+
+bool lnv_uiprop_is_applicable_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
+{
+    if (lnv_uireg_class_has_prop_(ui, n->class_slot, prop->id)) return true;
+    if ((prop->flags & LNV_PROP_INHERITS) != 0u) return true;
+    if ((prop->flags & LNV_PROP_ATTACHED) != 0u && n->parent.id != 0u) {
+        const LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
+        if (pn != NULL && lnv_uireg_class_has_attached_(ui, pn->class_slot, prop->id)) return true;
+    }
+    return false;
+}
+
+/* Look up non-inherited layers on a single node: ANIMATION > LOCAL/BINDING > STYLE_SET. */
+static const LnvUiStoredVal_ *lnv_uiprop_find_non_inherited_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id,
+                                                             bool include_anim, LnvValueSource *out_source)
+{
+    if (include_anim && n->anim_count > 0u) {
+        const LnvUiStoredVal_ *av = lnv_uianim_find_val_(ui, n->self_handle, prop_id);
+        if (av != NULL) {
+            if (out_source != NULL) *out_source = LNV_SOURCE_ANIMATION;
+            return av;
+        }
+    }
+    if (n->own_prop_count > 0u) {
+        const LnvUiOwnPropSlot_ *os = lnv_uiprop_find_own_(n, prop_id);
+        if (os != NULL) {
+            if (out_source != NULL) *out_source = (LnvValueSource)os->source;
+            return &os->value;
+        }
+    }
+    if (n->style_set != NULL) {
+        const LnvUiStylePropEntry_ *se = lnv_uistyle_set_find_(n->style_set, prop_id);
+        if (se != NULL && se->val != NULL) {
+            if (out_source != NULL) *out_source = se->source;
+            return se->val;
+        }
+    }
+    return NULL;
+}
+
+static void lnv_uiprop_get_effective_ex_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop,
+                                         bool include_anim, LnvValue *out_value, LnvValueSource *out_source)
+{
+    LnvValueSource src = LNV_SOURCE_DEFAULT;
+    const LnvUiStoredVal_ *sv = lnv_uiprop_find_non_inherited_(ui, n, prop->id, include_anim, &src);
+    if (sv != NULL) {
+        if (out_source != NULL) *out_source = src;
+        lnv_uival_materialize_(ui, sv, out_value);
+        return;
+    }
+    if ((prop->flags & LNV_PROP_INHERITS) != 0u && n->parent.id != 0u) {
+        LnvNode anc_h = n->parent;
+        uint32_t guard = 0u;
+        while (anc_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH) {
+            const LnvUiNode_ *anc = lnv_ui_get_node_(ui, anc_h);
+            LnvValueSource asrc = LNV_SOURCE_DEFAULT;
+            if (anc == NULL) break;
+            sv = lnv_uiprop_find_non_inherited_(ui, anc, prop->id, include_anim, &asrc);
+            if (sv != NULL) {
+                if (out_source != NULL) *out_source = LNV_SOURCE_INHERITED;
+                lnv_uival_materialize_(ui, sv, out_value);
+                return;
+            }
+            anc_h = anc->parent;
+        }
+    }
+    if (out_source != NULL) *out_source = LNV_SOURCE_DEFAULT;
+    lnv_uival_materialize_(ui, &prop->default_val, out_value);
+    if (prop->id == LNV_PROP_FOCUSABLE && out_value->type == LNV_VALUE_BOOL) {
+        const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+        if (cls != NULL) out_value->u.b = cls->focusable;
+    }
+}
+
+LnvValueSource lnv_uiprop_eval_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValue *out_value)
+{
+    LnvValueSource src = LNV_SOURCE_DEFAULT;
+    lnv_uiprop_get_effective_ex_(ui, n, prop, true, out_value, &src);
+    return src;
+}
+
+LnvValueSource lnv_uiprop_eval_base_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop,
+                                     LnvValue *out_value)
+{
+    LnvValueSource src = LNV_SOURCE_DEFAULT;
+    lnv_uiprop_get_effective_ex_(ui, n, prop, false, out_value, &src);
+    return src;
+}
+
+/* ==== Hot Fixed Layout & Inherited Caches (RFC-0011 §4.3) ==================================== */
+
+static void lnv_uiprop_set_cached_str_(LnvUi *ui, uint32_t *dst_id, uint32_t new_id)
+{
+    if (*dst_id == new_id) return;
+    lnv_uival_str_retain_(&ui->strings, new_id);
+    lnv_uival_str_release_(&ui->strings, *dst_id);
+    *dst_id = new_id;
+}
+
+void lnv_uiprop_node_init_(LnvUi *ui, LnvUiNode_ *n)
+{
+    LNV_UNUSED(ui);
+    n->layout_cache.width = lnv_length_auto();
+    n->layout_cache.height = lnv_length_auto();
+    n->layout_cache.min_width = lnv_length_dp(0.0f);
+    n->layout_cache.min_height = lnv_length_dp(0.0f);
+    n->layout_cache.max_width = lnv_length_auto();
+    n->layout_cache.max_height = lnv_length_auto();
+    n->layout_cache.margin = lnv_thickness_all(0.0f);
+    n->layout_cache.h_align = 0u;      /* stretch */
+    n->layout_cache.v_align = 0u;      /* stretch */
+    n->layout_cache.visibility = 0u;   /* visible */
+    n->layout_cache.direction = 1u;    /* ltr */
+    n->layout_cache.flags = LNV_UI_HOT_FLAG_ENABLED | LNV_UI_HOT_FLAG_HIT_TEST | LNV_UI_HOT_FLAG_MIRROR;
+
+    n->inherit_cache.foreground = lnv_color8(26u, 29u, 33u, 255u);
+    n->inherit_cache.font_size = 14.0f;
+    n->inherit_cache.font_family_str = 0u;
+    n->inherit_cache.lang_str = 0u;
+    n->inherit_cache.font_weight = 400;
+    n->inherit_cache.font_style = 0u;
+}
+
+void lnv_uiprop_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
+{
+    uint32_t i;
+    lnv_uival_str_release_(&ui->strings, n->inherit_cache.font_family_str);
+    lnv_uival_str_release_(&ui->strings, n->inherit_cache.lang_str);
+    n->inherit_cache.font_family_str = 0u;
+    n->inherit_cache.lang_str = 0u;
+
+    if (n->own_props != NULL) {
+        for (i = 0u; i < (uint32_t)n->own_prop_count; ++i) {
+            lnv_uival_free_(ui, &n->own_props[i].value);
+        }
+        lnv_free(ui->alloc, n->own_props, (size_t)n->own_prop_cap * sizeof(LnvUiOwnPropSlot_),
+                 LNV_ALIGNOF(LnvUiOwnPropSlot_));
+        n->own_props = NULL;
+        n->own_prop_count = 0u;
+        n->own_prop_cap = 0u;
+    }
+    n->style_set = NULL;
+}
+
+void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent)
+{
+    const LnvUiStoredVal_ *sv;
+    uint8_t flags = LNV_UI_HOT_FLAG_ENABLED | LNV_UI_HOT_FLAG_HIT_TEST | LNV_UI_HOT_FLAG_MIRROR;
+    bool has_any_override = (n->anim_count > 0u || n->own_prop_count > 0u || n->style_set != NULL);
+
+    /* Hot layout fields. */
+    if (!has_any_override) {
+        n->layout_cache.width = lnv_length_auto();
+        n->layout_cache.height = lnv_length_auto();
+        n->layout_cache.min_width = lnv_length_dp(0.0f);
+        n->layout_cache.min_height = lnv_length_dp(0.0f);
+        n->layout_cache.max_width = lnv_length_auto();
+        n->layout_cache.max_height = lnv_length_auto();
+        n->layout_cache.margin = lnv_thickness_all(0.0f);
+        n->layout_cache.h_align = 0u;
+        n->layout_cache.v_align = 0u;
+        n->layout_cache.visibility = 0u;
+        n->layout_cache.direction = parent != NULL ? parent->layout_cache.direction : 1u;
+        n->layout_cache.flags = flags;
+    } else {
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_WIDTH, true, NULL);
+        n->layout_cache.width = (sv != NULL && sv->type == LNV_VALUE_LENGTH) ? sv->u.length : lnv_length_auto();
+
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_HEIGHT, true, NULL);
+        n->layout_cache.height = (sv != NULL && sv->type == LNV_VALUE_LENGTH) ? sv->u.length : lnv_length_auto();
+
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_MIN_WIDTH, true, NULL);
+        n->layout_cache.min_width = (sv != NULL && sv->type == LNV_VALUE_LENGTH) ? sv->u.length : lnv_length_dp(0.0f);
+
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_MIN_HEIGHT, true, NULL);
+        n->layout_cache.min_height = (sv != NULL && sv->type == LNV_VALUE_LENGTH) ? sv->u.length : lnv_length_dp(0.0f);
+
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_MAX_WIDTH, true, NULL);
+        n->layout_cache.max_width = (sv != NULL && sv->type == LNV_VALUE_LENGTH) ? sv->u.length : lnv_length_auto();
+
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_MAX_HEIGHT, true, NULL);
+        n->layout_cache.max_height = (sv != NULL && sv->type == LNV_VALUE_LENGTH) ? sv->u.length : lnv_length_auto();
+
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_MARGIN, true, NULL);
+        n->layout_cache.margin = (sv != NULL && sv->type == LNV_VALUE_THICKNESS) ? sv->u.thickness : lnv_thickness_all(0.0f);
+
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_H_ALIGN, true, NULL);
+        n->layout_cache.h_align = (sv != NULL && sv->type == LNV_VALUE_ENUM) ? (uint8_t)sv->u.bits : 0u;
+
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_V_ALIGN, true, NULL);
+        n->layout_cache.v_align = (sv != NULL && sv->type == LNV_VALUE_ENUM) ? (uint8_t)sv->u.bits : 0u;
+
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_VISIBILITY, true, NULL);
+        n->layout_cache.visibility = (sv != NULL && sv->type == LNV_VALUE_ENUM) ? (uint8_t)sv->u.bits : 0u;
+
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_DIRECTION, true, NULL);
+        if (sv != NULL && sv->type == LNV_VALUE_ENUM && (sv->u.bits == 1u || sv->u.bits == 2u)) {
+            n->layout_cache.direction = (uint8_t)sv->u.bits;
+        } else {
+            n->layout_cache.direction = parent != NULL ? parent->layout_cache.direction : 1u;
+        }
+
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_ENABLED, true, NULL);
+        if (sv != NULL && sv->type == LNV_VALUE_BOOL && !sv->u.b) flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_ENABLED);
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_CLIP, true, NULL);
+        if (sv != NULL && sv->type == LNV_VALUE_BOOL && sv->u.b) flags |= LNV_UI_HOT_FLAG_CLIP;
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_HIT_TEST_VISIBLE, true, NULL);
+        if (sv != NULL && sv->type == LNV_VALUE_BOOL && !sv->u.b) flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_HIT_TEST);
+        sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_MIRROR, true, NULL);
+        if (sv != NULL && sv->type == LNV_VALUE_BOOL && !sv->u.b) flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_MIRROR);
+        n->layout_cache.flags = flags;
+    }
+
+    /* Hot inherited typography & foreground fields (inherited from parent cache in O(1), zero copy!). */
+    if (!has_any_override && parent != NULL) {
+        n->inherit_cache.foreground = parent->inherit_cache.foreground;
+        n->inherit_cache.font_size = parent->inherit_cache.font_size;
+        n->inherit_cache.font_weight = parent->inherit_cache.font_weight;
+        n->inherit_cache.font_style = parent->inherit_cache.font_style;
+        lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.font_family_str, parent->inherit_cache.font_family_str);
+        lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.lang_str, parent->inherit_cache.lang_str);
+    } else {
+        sv = has_any_override ? lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_FOREGROUND, true, NULL) : NULL;
+        if (sv != NULL && sv->type == LNV_VALUE_COLOR) n->inherit_cache.foreground = sv->u.color;
+        else if (parent != NULL) n->inherit_cache.foreground = parent->inherit_cache.foreground;
+        else n->inherit_cache.foreground = lnv_color8(26u, 29u, 33u, 255u);
+
+        sv = has_any_override ? lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_FONT_SIZE, true, NULL) : NULL;
+        if (sv != NULL && sv->type == LNV_VALUE_FLOAT) n->inherit_cache.font_size = sv->u.f;
+        else if (parent != NULL) n->inherit_cache.font_size = parent->inherit_cache.font_size;
+        else n->inherit_cache.font_size = 14.0f;
+
+        sv = has_any_override ? lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_FONT_WEIGHT, true, NULL) : NULL;
+        if (sv != NULL && sv->type == LNV_VALUE_INT32) n->inherit_cache.font_weight = (int16_t)sv->u.i;
+        else if (parent != NULL) n->inherit_cache.font_weight = parent->inherit_cache.font_weight;
+        else n->inherit_cache.font_weight = 400;
+
+        sv = has_any_override ? lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_FONT_STYLE, true, NULL) : NULL;
+        if (sv != NULL && sv->type == LNV_VALUE_ENUM) n->inherit_cache.font_style = (uint8_t)sv->u.bits;
+        else if (parent != NULL) n->inherit_cache.font_style = parent->inherit_cache.font_style;
+        else n->inherit_cache.font_style = 0u;
+
+        sv = has_any_override ? lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_FONT_FAMILY, true, NULL) : NULL;
+        if (sv != NULL && sv->type == LNV_VALUE_STRING) {
+            lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.font_family_str, sv->u.str_id);
+        } else {
+            lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.font_family_str,
+                                       parent != NULL ? parent->inherit_cache.font_family_str : 0u);
+        }
+
+        sv = has_any_override ? lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_LANG, true, NULL) : NULL;
+        if (sv != NULL && sv->type == LNV_VALUE_STRING) {
+            lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.lang_str, sv->u.str_id);
+        } else {
+            lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.lang_str,
+                                       parent != NULL ? parent->inherit_cache.lang_str : 0u);
+        }
+    }
+}
+
+void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
+{
+    LnvValue v;
+    switch (prop->id) {
+    case LNV_PROP_WIDTH:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        n->layout_cache.width = v.u.length;
+        break;
+    case LNV_PROP_HEIGHT:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        n->layout_cache.height = v.u.length;
+        break;
+    case LNV_PROP_MIN_WIDTH:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        n->layout_cache.min_width = v.u.length;
+        break;
+    case LNV_PROP_MIN_HEIGHT:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        n->layout_cache.min_height = v.u.length;
+        break;
+    case LNV_PROP_MAX_WIDTH:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        n->layout_cache.max_width = v.u.length;
+        break;
+    case LNV_PROP_MAX_HEIGHT:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        n->layout_cache.max_height = v.u.length;
+        break;
+    case LNV_PROP_MARGIN:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        n->layout_cache.margin = v.u.thickness;
+        break;
+    case LNV_PROP_H_ALIGN:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        n->layout_cache.h_align = (uint8_t)v.u.bits;
+        break;
+    case LNV_PROP_V_ALIGN:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        n->layout_cache.v_align = (uint8_t)v.u.bits;
+        break;
+    case LNV_PROP_VISIBILITY:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        n->layout_cache.visibility = (uint8_t)v.u.bits;
+        break;
+    case LNV_PROP_DIRECTION: {
+        const LnvUiNode_ *pn = n->parent.id != 0u ? lnv_ui_get_node_(ui, n->parent) : NULL;
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        if (v.u.bits == 1u || v.u.bits == 2u) n->layout_cache.direction = (uint8_t)v.u.bits;
+        else n->layout_cache.direction = pn != NULL ? pn->layout_cache.direction : 1u;
+        break;
+    }
+    case LNV_PROP_ENABLED:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        if (v.u.b) n->layout_cache.flags |= LNV_UI_HOT_FLAG_ENABLED;
+        else n->layout_cache.flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_ENABLED);
+        break;
+    case LNV_PROP_CLIP:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        if (v.u.b) n->layout_cache.flags |= LNV_UI_HOT_FLAG_CLIP;
+        else n->layout_cache.flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_CLIP);
+        break;
+    case LNV_PROP_HIT_TEST_VISIBLE:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        if (v.u.b) n->layout_cache.flags |= LNV_UI_HOT_FLAG_HIT_TEST;
+        else n->layout_cache.flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_HIT_TEST);
+        break;
+    case LNV_PROP_MIRROR:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        if (v.u.b) n->layout_cache.flags |= LNV_UI_HOT_FLAG_MIRROR;
+        else n->layout_cache.flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_MIRROR);
+        break;
+    case LNV_PROP_FOREGROUND:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        n->inherit_cache.foreground = v.u.color;
+        break;
+    case LNV_PROP_FONT_SIZE:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        n->inherit_cache.font_size = v.u.f;
+        break;
+    case LNV_PROP_FONT_WEIGHT:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        n->inherit_cache.font_weight = (int16_t)v.u.i;
+        break;
+    case LNV_PROP_FONT_STYLE:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        n->inherit_cache.font_style = (uint8_t)v.u.bits;
+        break;
+    case LNV_PROP_FONT_FAMILY: {
+        uint32_t sid = 0u;
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        if (v.u.str.len > 0u && lnv_uival_intern_(&ui->strings, v.u.str.ptr, v.u.str.len, &sid) == LNV_OK) {
+            lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.font_family_str, sid);
+            lnv_uival_str_release_(&ui->strings, sid);
+        } else {
+            lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.font_family_str, 0u);
+        }
+        break;
+    }
+    case LNV_PROP_LANG: {
+        uint32_t sid = 0u;
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        if (v.u.str.len > 0u && lnv_uival_intern_(&ui->strings, v.u.str.ptr, v.u.str.len, &sid) == LNV_OK) {
+            lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.lang_str, sid);
+            lnv_uival_str_release_(&ui->strings, sid);
+        } else {
+            lnv_uiprop_set_cached_str_(ui, &n->inherit_cache.lang_str, 0u);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* ==== Mutation, Notifications & Inherited Reconciliation ===================================== */
+
+static void lnv_uiprop_notify_widget_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_id)
+{
+    const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    if (cls != NULL && cls->resolved_cb.property_changed != NULL) {
+        LnvWidgetSelf self;
+        self.ui = ui;
+        self.node = n->self_handle;
+        self.state = n->widget_state;
+        ui->callback_depth++;
+        cls->resolved_cb.property_changed(&self, prop_id);
+        ui->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(ui);
+    }
+}
+
+void lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
+{
+    uint32_t d = lnv_uiprop_dirty_from_flags_(prop->flags);
+    if (prop->id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
+    lnv_ui_mark_node_dirty_(ui, n, d);
+    lnv_uiprop_notify_widget_(ui, n, prop->id);
+}
+
+LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValueSource layer,
+                              const LnvValue *val, bool notify_widget)
+{
+    LnvUiOwnPropSlot_ *slot;
+    LnvUiStoredVal_ incoming;
+    LnvResult r;
+    bool existed;
+
+    if (layer != LNV_SOURCE_LOCAL && layer != LNV_SOURCE_BINDING) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_uival_validate_(prop, val);
+    if (r != LNV_OK) return r;
+
+    memset(&incoming, 0, sizeof(incoming));
+    r = lnv_uival_copy_in_(ui, val, &incoming);
+    if (r != LNV_OK) return r;
+
+    slot = lnv_uiprop_find_own_(n, prop->id);
+    existed = (slot != NULL);
+    if (existed && slot->source == (uint8_t)layer && lnv_uival_equals_(&slot->value, &incoming)) {
+        lnv_uival_free_(ui, &incoming);
+        return LNV_OK;
+    }
+    if (!existed) {
+        slot = lnv_uiprop_get_or_create_own_(ui, n, prop->id);
+        if (slot == NULL) {
+            lnv_uival_free_(ui, &incoming);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+    } else {
+        lnv_uival_free_(ui, &slot->value);
+    }
+
+    slot->value = incoming;
+    slot->source = (uint8_t)layer;
+    slot->write_seq = ++ui->write_seq;
+    lnv_uiprop_refresh_hot_prop_(ui, n, prop);
+
+    {
+        uint32_t d = lnv_uiprop_dirty_from_flags_(prop->flags);
+        if (prop->id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
+        lnv_ui_mark_node_dirty_(ui, n, d);
+    }
+    if (notify_widget) lnv_uiprop_notify_widget_(ui, n, prop->id);
+    return LNV_OK;
+}
+
+void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, bool notify_widget)
+{
+    uint32_t lo = 0u, hi = (uint32_t)n->own_prop_count;
+    uint32_t d;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        LnvPropId mid_id = n->own_props[mid].prop_id;
+        if (mid_id == prop->id) {
+            lnv_uival_free_(ui, &n->own_props[mid].value);
+            if (mid + 1u < (uint32_t)n->own_prop_count) {
+                memmove(&n->own_props[mid], &n->own_props[mid + 1u],
+                        (size_t)((uint32_t)n->own_prop_count - mid - 1u) * sizeof(LnvUiOwnPropSlot_));
+            }
+            n->own_prop_count--;
+            lnv_uiprop_refresh_hot_prop_(ui, n, prop);
+            d = lnv_uiprop_dirty_from_flags_(prop->flags);
+            if (prop->id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
+            lnv_ui_mark_node_dirty_(ui, n, d);
+            if (notify_widget) lnv_uiprop_notify_widget_(ui, n, prop->id);
+            return;
+        }
+        if (mid_id < prop->id) lo = mid + 1u;
+        else hi = mid;
+    }
+}
+
+/* Reconcile hot layout & inherited caches top-down without copying any slots into descendants.
+   Uses precomputed `ui->inheritable_props` when inspecting inherited changes. */
+static void lnv_uiprop_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent, bool subtree_dirty)
+{
+    LnvNode child;
+    bool cascade = subtree_dirty || ((n->dirty & (LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT)) != 0u);
+    if (cascade) {
+        lnv_uiprop_refresh_node_caches_(ui, n, parent);
+        n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_INHERIT);
+    }
+    child = n->first_child;
+    while (child.id != 0u) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
+        if (cn == NULL) break;
+        lnv_uiprop_reconcile_rec_(ui, cn, n, cascade);
+        child = cn->next_sibling;
+    }
+}
+
+LnvResult lnv_uiprop_reconcile_inherited_(LnvUi *ui)
+{
+    LnvUiNode_ *root = lnv_ui_get_node_(ui, ui->root);
+    if (root == NULL) return LNV_OK;
+    /* Touch ui->inheritable_props count for clarity; hot inherited fields live directly on nodes. */
+    (void)ui->inheritable_props.count;
+    lnv_uiprop_reconcile_rec_(ui, root, NULL, false);
+    return LNV_OK;
+}
+
+/* ==== Public Property APIs (RFC-0011 §4.3) =================================================== */
+
+LnvResult lnv_node_set(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *value)
+{
+    LnvUiNode_ *n;
+    const LnvUiPropEntry_ *pe;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL && value != NULL);
+    r = lnv_ui_enter_(ui, "lnv_node_set");
+    if (r != LNV_OK) return r;
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    pe = lnv_uireg_prop_by_id_(ui, prop);
+    if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_set: property %u not applicable to node", (unsigned)prop);
+    }
+    return lnv_uiprop_set_own_(ui, n, pe, LNV_SOURCE_LOCAL, value, true);
+}
+
+LnvResult lnv_node_clear(LnvUi *ui, LnvNode node, LnvPropId prop)
+{
+    LnvUiNode_ *n;
+    const LnvUiPropEntry_ *pe;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_enter_(ui, "lnv_node_clear");
+    if (r != LNV_OK) return r;
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    pe = lnv_uireg_prop_by_id_(ui, prop);
+    if (pe == NULL) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_clear: unknown property %u", (unsigned)prop);
+    }
+    lnv_uiprop_clear_own_(ui, n, pe, true);
+    return LNV_OK;
+}
+
+LnvResult lnv_node_get(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out_value)
+{
+    const LnvUiNode_ *n;
+    const LnvUiPropEntry_ *pe;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL && out_value != NULL);
+    r = lnv_ui_enter_(ui, "lnv_node_get");
+    if (r != LNV_OK) return r;
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    pe = lnv_uireg_prop_by_id_(ui, prop);
+    if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_get: property %u not applicable to node", (unsigned)prop);
+    }
+    (void)lnv_uiprop_eval_(ui, n, pe, out_value);
+    return LNV_OK;
+}
+
+LnvValueSource lnv_node_value_source(const LnvUi *ui, LnvNode node, LnvPropId prop)
+{
+    const LnvUiNode_ *n;
+    const LnvUiPropEntry_ *pe;
+    LnvValueSource src = LNV_SOURCE_DEFAULT;
+    LnvValue dummy;
+    if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return LNV_SOURCE_DEFAULT;
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL) return LNV_SOURCE_DEFAULT;
+    pe = lnv_uireg_prop_by_id_(ui, prop);
+    if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) return LNV_SOURCE_DEFAULT;
+    lnv_uiprop_get_effective_ex_(ui, n, pe, true, &dummy, &src);
+    return src;
+}
+
+/* ==== Typed Shorthands (RFC-0011 §4.3) ======================================================= */
+
+LnvResult lnv_node_set_bool(LnvUi *ui, LnvNode node, LnvPropId prop, bool v)
+{
+    LnvValue val;
+    memset(&val, 0, sizeof(val));
+    val.type = LNV_VALUE_BOOL;
+    val.u.b = v;
+    return lnv_node_set(ui, node, prop, &val);
+}
+
+LnvResult lnv_node_set_int(LnvUi *ui, LnvNode node, LnvPropId prop, int32_t v)
+{
+    LnvValue val;
+    memset(&val, 0, sizeof(val));
+    val.type = LNV_VALUE_INT32;
+    val.u.i = v;
+    return lnv_node_set(ui, node, prop, &val);
+}
+
+LnvResult lnv_node_set_float(LnvUi *ui, LnvNode node, LnvPropId prop, float v)
+{
+    LnvValue val;
+    memset(&val, 0, sizeof(val));
+    val.type = LNV_VALUE_FLOAT;
+    val.u.f = v;
+    return lnv_node_set(ui, node, prop, &val);
+}
+
+LnvResult lnv_node_set_length(LnvUi *ui, LnvNode node, LnvPropId prop, LnvLength v)
+{
+    LnvValue val;
+    memset(&val, 0, sizeof(val));
+    val.type = LNV_VALUE_LENGTH;
+    val.u.length = v;
+    return lnv_node_set(ui, node, prop, &val);
+}
+
+LnvResult lnv_node_set_color(LnvUi *ui, LnvNode node, LnvPropId prop, LnvColor8 v)
+{
+    LnvValue val;
+    memset(&val, 0, sizeof(val));
+    val.type = LNV_VALUE_COLOR;
+    val.u.color = v;
+    return lnv_node_set(ui, node, prop, &val);
+}
+
+LnvResult lnv_node_set_string_n(LnvUi *ui, LnvNode node, LnvPropId prop, const char *utf8, size_t len)
+{
+    LnvValue val;
+    memset(&val, 0, sizeof(val));
+    val.type = LNV_VALUE_STRING;
+    val.u.str.ptr = utf8;
+    val.u.str.len = len;
+    return lnv_node_set(ui, node, prop, &val);
+}
+
+LnvResult lnv_node_set_string(LnvUi *ui, LnvNode node, LnvPropId prop, const char *utf8)
+{
+    size_t len = utf8 != NULL ? strlen(utf8) : 0u;
+    return lnv_node_set_string_n(ui, node, prop, utf8 != NULL ? utf8 : "", len);
+}
+
+LnvResult lnv_node_set_enum(LnvUi *ui, LnvNode node, LnvPropId prop, uint32_t v)
+{
+    LnvValue val;
+    memset(&val, 0, sizeof(val));
+    val.type = LNV_VALUE_ENUM;
+    val.u.bits = v;
+    return lnv_node_set(ui, node, prop, &val);
+}
+
+bool lnv_node_get_bool(const LnvUi *ui, LnvNode node, LnvPropId prop)
+{
+    LnvValue val;
+    if (lnv_node_get(ui, node, prop, &val) != LNV_OK || val.type != LNV_VALUE_BOOL) return false;
+    return val.u.b;
+}
+
+int32_t lnv_node_get_int(const LnvUi *ui, LnvNode node, LnvPropId prop)
+{
+    LnvValue val;
+    if (lnv_node_get(ui, node, prop, &val) != LNV_OK || val.type != LNV_VALUE_INT32) return 0;
+    return val.u.i;
+}
+
+float lnv_node_get_float(const LnvUi *ui, LnvNode node, LnvPropId prop)
+{
+    LnvValue val;
+    if (lnv_node_get(ui, node, prop, &val) != LNV_OK || val.type != LNV_VALUE_FLOAT) return 0.0f;
+    return val.u.f;
+}
+
+const char *lnv_node_get_string(const LnvUi *ui, LnvNode node, LnvPropId prop, size_t *out_len)
+{
+    LnvValue val;
+    if (out_len != NULL) *out_len = 0u;
+    if (lnv_node_get(ui, node, prop, &val) != LNV_OK || val.type != LNV_VALUE_STRING) return NULL;
+    if (out_len != NULL) *out_len = val.u.str.len;
+    return val.u.str.ptr;
+}

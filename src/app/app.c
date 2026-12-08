@@ -309,6 +309,7 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
         r2 = lnv_gpu_swapchain_present(w->sc);
         st.t_present_end_ns = lnv_time_now_ns();
         if (w->frame_number == 1u) {
+            /* Benchmark-only trace markers ("app.startup"); message text is not a stable API. */
             lnv_context_log(app->ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "first_present_done");
         }
         if (r == LNV_OK) r = r2;
@@ -537,6 +538,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     pd.app_name = desc->app_name;
     r = lnv_platform_create(ctx, &pd, &app->platform);
     if (r == LNV_OK) {
+        /* Benchmark-only trace markers ("app.startup"); message text is not a stable API. */
         lnv_context_log(ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "platform_created");
         lnv_platform_caps(app->platform, &caps);
         if (!caps.windows) {

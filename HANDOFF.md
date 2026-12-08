@@ -4,6 +4,33 @@
 
 ---
 
+## 2026-12-08 · Neon · T2-UI-01 PR 1：UI 核心节点树、8 层属性系统、动画层与生成表接入（分支 `neon/T2-UI-01-p1-core`）
+
+状态：`in progress`（按 RFC-0011 §1–§4、§6.2、§11、§16 实现 `T2-UI-01` 第一批基础层，同时收口 PR #76/#78/#81 审查中的非阻塞跟进项。本机验证：Windows 全部 4 个预设 `win-msvc-debug`、`win-clang-debug`（LLVM 21 `-Werror -Wpedantic -Wcast-qual -Wcomment`）、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）均零警告通过 `ui.core`（6 组测试含 1000 步随机树操作与计数分配器稳态零分配证明）、`cpp.headers` 与 `lnv_all_cpp_unity`；`python tools/metagen/metagen.py`、`test_metagen.py`、`api_reference.py` 与 `check_repo.py` 全过；Linux / macOS / Android 与 `shared.exports` 导出核对待本 PR CI 验证）。
+
+### 做了什么
+- **非阻塞收口与状态同步（提交 `aa408ce`）**：
+  - `TASKS.md`：将已合并的 `T2-META-01`（PR #81）与 `T2-POC-3`（PR #73/#74/#75）标为 `done`，`T2-PLAT-03` 与 `T2-UI-01` 标为 `in progress`；
+  - `KNOWN_ISSUES.md`（KI-030）：对齐 PR #78 确立的预算拆分口径（框架增量 ≤ 50 ms，当前 20.5 ms；绝对 150 / 100 ms 仅适用于无虚拟显示适配器的基准机；不做并行初始化；后续对照 `NULL` 适配器 vs `EnumAdapterByGpuPreference` 并细拆 `CreateDXGIFactory2`/枚举/WARP）；
+  - `src/app/app.c`：在 `"app.startup"` TRACE 日志旁加注释说明仅用于基准测试、文本格式不保证稳定；
+  - `tools/metagen/metagen.py`：未安装 `jsonschema` 时向 stderr 输出一行跳过 Schema 校验的提示（每进程一次）。
+- **公共头文件与构建接入（`include/lunivect/ui.h`、`src/ui/CMakeLists.txt`、`CMakeLists.txt`、`include/lunivect.h`、`tests/CMakeLists.txt`）**：
+  - 按 RFC-0011 定义 UI 公共类型、结构体、核心事件 ID（`1..24`，与 `ui_widgets.h` 对齐）、全部 `LNV_UI_MAX_*` 上限常量，以及 PR 1 已实现的全部 `LNV_API` 函数（不含任何 stub/未实现函数）；
+  - 接入 `Lunivect::UI`（`LNV_HAS_UI=1`），正式编译 `src/ui/generated/widget_tables.c` 与 `src/ui/generated/builtin_themes.c`，在 C17 与 C++17（`lnv_all_cpp_unity`、`cpp.headers`）下验证与 `ui.h` 结构定义完全一致，同时接入 `liblunivect` 共享库与 `shared.exports` 检查；
+  - 同步生成 `docs/api/reference/{README,ui}.md` 与 `schemas/api.schema.json`。
+- **核心实现（`src/ui/{ui_internal.h,ui_value.c,ui_registry.c,ui_tree.c,ui_props.c,ui_anim.c}`）**：
+  - **节点树与生命周期（`ui_tree.c`）**：`LnvHandleTable`（tag `0x38` + 每 UI 24 位随机 `handle_salt` 检测跨 UI `STALE_HANDLE`）、`lnv_ui_begin_frame`/`update`/`needs_frame`/`invalidate`、线程安全的 `lnv_ui_post`（`LnvAtomicU32 post_count` 无锁查询 + `post_drain` 复用零稳态分配 + 唤醒 `host.request_frame`）、递归销毁与回调重入期延迟销毁、循环父子/内容模型（`NONE`/`SINGLE`/`MULTIPLE`）/最大深度 256 校验与 `lnv_node_find`；
+  - **控件/属性/事件注册表（`ui_registry.c`）**：启动自动注册生成的 `Node`/`Control`/`Root` 及其全部内置属性与核心事件（含 `maxWidth`/`maxHeight` 的 `AUTO` 语义）；支持第三方自定义控件/属性/事件注册（ID ≥ `0x10000`）、基类回调合并继承与冲突拒绝；
+  - **值与 8 层属性系统（`ui_value.c`、`ui_props.c`）**：引用计数 UTF-8 字符串驻留池（受 `LNV_UI_MAX_STRING_BYTES` 限制）、全部 20 种 `LnvValueType` 校验与深拷贝；按审查意见重构紧凑存储：节点上仅存单槽稀疏数组 `own_props`（`LOCAL`/`BINDING` 合并、惰性初始容量 2）、动画值存进 `ui->anim_slots` 池（节点仅记 `anim_count`）、样式层预留指向共享不可变 `LnvUiStyleSet_` 的借用指针（零拷贝）、继承值不复制到后代（取值沿祖先链查找，预计算 `inheritable_props` 列表并把热布局属性 `layout_cache` 与热继承字体/前景色 `inherit_cache` 缓存到节点固定字段）；
+  - **动画层（`ui_anim.c`）**：内置 `LnvAnimDriver`（同步 `reduced_motion`）、可复用 `anim_slots` 池（直接持有动画值及 `FILL_FORWARDS` 保持状态）、`lnv_node_animate` / `lnv_node_animate_to`、节点销毁自动取消动画、与 `lnv_ui_needs_frame` / `out_deadline_ns` 对接。
+- **单元测试（`tests/ui/{ui_main.c,test_ui_core.c}` → `ui.core`）**：覆盖生命周期/跨线程/跨 UI/`post` FIFO、注册表/继承/延迟销毁、树操作/环路/内容模型/深度 256、全部属性类型/校验/附加属性/继承传播/深拷贝、动画驱动 + 计数分配器稳态零分配证明 + `reduced_motion` + 延迟截止时间、1000 步随机树操作属性测试，以及 1 万混合节点（Row/Column/Text/Button，根节点设可继承属性）计数分配器内存预算验收（≤ 512 字节/节点）。
+
+### 下一步
+- 等待本 PR 与 PR #80（`T2-PLAT-03`）审查合并；
+- 待审 PR 目前共 2 个（PR #80 与本 PR），未达 3 个上限，可继续基于本分支推进 `T2-UI-01` PR 2（样式与主题层：选择器匹配、内置三套主题与密度令牌、状态位与令牌订阅）。
+
+---
+
 ## 2026-12-08 · Neon · T2-PLAT-03：Core 共享类型（`LnvSystemCursor`、`LnvWindowHit`）、`lnv_platform_open_url` 与自定义标题栏命中测试（分支 `neon/T2-PLAT-03-core-types`、`neon/T2-PLAT-03-platform`）
 
 状态：`in progress`（按 RFC-0011 §15.2 与 ADR-0004 决策 6 拆成 2 个 PR 实现。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含 `lnv_all_cpp_unity`）、`core.base`、`cpp.headers`、`platform.host`、`conformance.platform` 与 `check_repo.py` 均通过；Linux/macOS 的 `SDL_SetWindowHitTest` 与 Android 构建待本 PR CI 验证，Windows 11 默认桌面交互式贴靠布局/拖动待体验验收）。
