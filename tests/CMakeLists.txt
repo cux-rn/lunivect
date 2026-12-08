@@ -392,6 +392,7 @@ if(TARGET Lunivect::UI)
         ui/ui_main.c
         ui/test_ui_core.c
         ui/test_ui_style.c
+        ui/test_ui_layout.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_ui_tests PRIVATE unit)
     target_link_libraries(lnv_ui_tests PRIVATE Lunivect::UI)
@@ -400,6 +401,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.core PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.style COMMAND lnv_ui_tests ui.style)
     set_tests_properties(ui.style PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.layout COMMAND lnv_ui_tests ui.layout)
+    set_tests_properties(ui.layout PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
 
 # ---- Third-party libraries (T1-DEP-01) --------------------------------------------------
@@ -474,6 +477,7 @@ if(LNV_BUILD_SHARED AND NOT WIN32)
     endif()
     if(LNV_ENABLE_UI)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_widgets.h")
     endif()
     list(JOIN _lnv_api_headers "|" _lnv_api_headers_arg)
     if(CMAKE_NM)

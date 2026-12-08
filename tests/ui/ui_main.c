@@ -6,10 +6,12 @@
 
 LNV_DECLARE_SUITE(ui_core)
 LNV_DECLARE_SUITE(ui_style)
+LNV_DECLARE_SUITE(ui_layout)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_core),
     LNV_SUITE_REF(ui_style),
+    LNV_SUITE_REF(ui_layout),
 };
 
 int main(int argc, char **argv)

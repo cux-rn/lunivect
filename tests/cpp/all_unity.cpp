@@ -47,6 +47,7 @@
 #  include "../../src/ui/ui_props.c"
 #  include "../../src/ui/ui_anim.c"
 #  include "../../src/ui/ui_theme.c"
+#  include "../../src/ui/ui_layout.c"
 #endif
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"

@@ -203,7 +203,17 @@ typedef struct LnvUiHotInherited_ {
     uint8_t pad_;
 } LnvUiHotInherited_;
 
-/* ==== Node Record (Stored in LnvHandleTable, Target <= 256 B Fixed Footprint) ================ */
+typedef struct LnvUiLayoutState_ {
+    LnvConstraints last_constraints;
+    LnvMeasureResult measured;
+    uint8_t has_measured;
+    uint8_t has_arranged;
+    uint8_t pad_[2];
+    LnvRect bounds;              /* parent-local border box (DIP, pixel-snapped) */
+    LnvRect window_bounds;       /* viewport-space border box (DIP, pixel-snapped) */
+} LnvUiLayoutState_;
+
+/* ==== Node Record (Stored in LnvHandleTable, Target <= 320 B Fixed Footprint) ================ */
 
 typedef struct LnvUiNode_ {
     LnvNode self_handle;
@@ -236,6 +246,7 @@ typedef struct LnvUiNode_ {
 
     LnvUiHotLayout_ layout_cache;
     LnvUiHotInherited_ inherit_cache;
+    LnvUiLayoutState_ layout;
 } LnvUiNode_;
 
 /* ==== Animation Binding Slot (Reusable Pool Owns Animated Values, Zero Node Footprint) ======= */
@@ -309,6 +320,15 @@ struct LnvUi {
     uint32_t callback_depth;
     uint32_t tree_dirty;         /* union of dirty flags across tree */
 
+    /* Layout pass state & reusable scratch buffers (zero steady-state allocs) */
+    uint32_t in_layout_depth;
+    uint8_t layout_phase;        /* 0 = none, 1 = measure, 2 = arrange */
+    LnvNode layout_active_node;
+    LnvVec2 layout_parent_origin;/* viewport origin of active arrange parent */
+    LnvVec layout_shared_groups; /* LnvUiSharedTrackGroup_ (Grid shared_group sync) */
+    bool layout_shared_grew;     /* set during pass 1 if any shared track group increased */
+    float layout_last_scale;     /* last content_scale used for layout measure cache */
+
     /* Deferred destroys during re-entrant callbacks */
     LnvVec deferred_destroys;    /* LnvNode */
 
@@ -329,6 +349,13 @@ struct LnvUi {
 extern const LnvWidgetClassDesc lnv_meta_widget_node_;
 extern const LnvWidgetClassDesc lnv_meta_widget_control_;
 extern const LnvWidgetClassDesc lnv_meta_widget_root_;
+extern const LnvWidgetClassDesc lnv_meta_widget_row_;
+extern const LnvWidgetClassDesc lnv_meta_widget_column_;
+extern const LnvWidgetClassDesc lnv_meta_widget_grid_;
+extern const LnvWidgetClassDesc lnv_meta_widget_stack_;
+extern const LnvWidgetClassDesc lnv_meta_widget_absolute_;
+extern const LnvWidgetClassDesc lnv_meta_widget_dock_;
+extern const LnvWidgetClassDesc lnv_meta_widget_scroll_view_;
 
 typedef struct LnvMetaBuiltinTheme_ {
     LnvBuiltinTheme id;
@@ -380,6 +407,8 @@ LnvResult lnv_uival_validate_raw_(const LnvValue *val);
 /* ui_registry.c */
 LnvResult lnv_uireg_init_(LnvUi *ui);
 void lnv_uireg_destroy_(LnvUi *ui);
+LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc *meta_desc,
+                                            const LnvWidgetCallbacks *callbacks, size_t state_size, size_t state_align);
 const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId id);
 const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot);
 const LnvUiClassEntry_ *lnv_uireg_class_by_name_(const LnvUi *ui, const char *name);
@@ -416,6 +445,7 @@ void lnv_uianim_start_transition_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
                                   const LnvValue *from_val, const LnvValue *to_val,
                                   int64_t duration_ns, LnvEasing easing);
 void lnv_uianim_cancel_transition_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
+void lnv_uianim_cancel_prop_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
 LnvResult lnv_uianim_step_(LnvUi *ui);
 bool lnv_uianim_needs_frame_(const LnvUi *ui, int64_t *out_deadline_ns);
 
@@ -427,5 +457,11 @@ void lnv_uistyle_mark_subtree_dirty_(LnvUi *ui, LnvNode root);
 LnvResult lnv_uistyle_reconcile_(LnvUi *ui);
 LnvContext *lnv_theme_context_(const LnvTheme *theme);
 uint64_t lnv_theme_id_(const LnvTheme *theme);
+
+/* ui_layout.c */
+LnvResult lnv_uilay_init_(LnvUi *ui);
+void lnv_uilay_destroy_(LnvUi *ui);
+void lnv_uilay_run_(LnvUi *ui);
+LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
 
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */

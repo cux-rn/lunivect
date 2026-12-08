@@ -154,7 +154,7 @@ static const LnvUiCoreEventSeed_ lnv_uireg_core_events_[] = {
     {"onDragStart", LNV_UI_EVENT_DRAG_START, LNV_ROUTING_BUBBLE},
     {"onDragMove", LNV_UI_EVENT_DRAG_MOVE, LNV_ROUTING_BUBBLE},
     {"onDragEnd", LNV_UI_EVENT_DRAG_END, LNV_ROUTING_BUBBLE},
-    {"onScroll", LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE},
+    {"onScroll", LNV_UI_EVENT_SCROLL, LNV_ROUTING_DIRECT},
     {"onValueChanged", LNV_UI_EVENT_VALUE_CHANGED, LNV_ROUTING_BUBBLE},
     {"onPropertyChanged", LNV_UI_EVENT_PROPERTY_CHANGED, LNV_ROUTING_DIRECT},
     {"onTimer", LNV_UI_EVENT_TIMER, LNV_ROUTING_DIRECT},
@@ -652,6 +652,21 @@ void lnv_uireg_destroy_(LnvUi *ui)
         lnv_uival_strfree_(ui->alloc, e->name);
     }
     lnv_vec_destroy(&ui->events);
+}
+
+LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc *meta_desc,
+                                            const LnvWidgetCallbacks *callbacks, size_t state_size, size_t state_align)
+{
+    LnvWidgetClassDesc d;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL && meta_desc != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_register_widget_builtin");
+    if (r != LNV_OK) return r;
+    d = *meta_desc;
+    d.callbacks = callbacks;
+    d.state_size = state_size;
+    d.state_align = state_align;
+    return lnv_uireg_register_internal_(ui, &d, true, false, NULL);
 }
 
 /* ==== Public Registry APIs =================================================================== */

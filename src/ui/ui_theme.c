@@ -1502,7 +1502,7 @@ LnvResult lnv_node_set_state(LnvUi *ui, LnvNode node, LnvStates states, bool on)
     LnvStates next;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_node_set_state");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_set_state");
     if (r != LNV_OK) return r;
     if ((states & (LNV_UI_MANAGED_STATES_ | LNV_UI_RESERVED_STATES_)) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
@@ -1541,7 +1541,7 @@ LnvResult lnv_node_add_class(LnvUi *ui, LnvNode node, const char *style_class)
     uint32_t sid = 0u, i;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_node_add_class");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_add_class");
     if (r != LNV_OK) return r;
     if (!lnv_uistyle_valid_class_name_(style_class, &len)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_add_class: invalid style class name");
@@ -1595,7 +1595,7 @@ LnvResult lnv_node_remove_class(LnvUi *ui, LnvNode node, const char *style_class
     uint32_t i;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_node_remove_class");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_remove_class");
     if (r != LNV_OK) return r;
     if (!lnv_uistyle_valid_class_name_(style_class, &len)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_remove_class: invalid style class name");
@@ -1643,7 +1643,7 @@ LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme)
     LnvTheme *next = NULL;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_set_theme");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_set_theme");
     if (r != LNV_OK) return r;
     if (theme != NULL) {
         if (theme->ctx != ui->ctx) {
@@ -1666,7 +1666,7 @@ LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme)
     LnvUiNode_ *n;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_node_set_theme");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_set_theme");
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;

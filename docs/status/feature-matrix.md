@@ -76,7 +76,7 @@
 | Text | FreeType 属主线程灰度光栅化（1/4 px 亚像素、`NONE`/`LIGHT` 提示、合体粗体/斜体、`> 512 px` 超限保护）、`FT_Outline_Decompose` y 向下矢量轮廓（`LnvPathData`）、`lnv_text_layout_engine`/`lnv_text_engine_context` 与上下文唯一 `lnv_font_face_id`、`fuzz_font` 与 `fuzz_text_layout`（T2-TEXT-01 PR 4 + T2-R2D-03，RFC-0008 §7–§8） | done（PR #57、#58、#67，CI） | 2 |
 | Text | 彩色字形（`LNV_GLYPH_RASTER_COLOR`、`lnv_font_face_has_color`、COLRv1 全节点/28 合成模式/3 渐变×3 延伸/Var 节点/ClipBox 与防环超限保护、> 4 MiB 临时缓冲自动释放、COLRv0、CBDT/sbix 经 HarfBuzz 子字体 + 可选 `Lunivect::Image`、UTS #51 Emoji 呈现方式与系统 Emoji 字体、字体面引擎归属校验，T2-TEXT-02 PR 1，RFC-0008 §4/§7） | done（PR #70、#71、#72，CI：Windows 4 配置含 ASan、Linux 4 配置含 ASan/TSan、macOS、Android arm64 构建、`LNV_ENABLE_IMAGE=OFF`、`LNV_BUILD_SHARED=ON`、`fuzz_font` 与 `seguiemj.ttf` 51 字形全过；Release 实测 32 px 0.148 ms/字形、128 px 1.284 ms/字形，见 `reports/2026-12-07-text-colrv1-bench.md`；未在 Android 实机上运行） | 2 |
 | Text | 竖排、断字、Ruby、SVG-in-OT | not planned (1.0) | — |
-| UI | 核心与基础控件 | in progress（T2-UI-01 PR 1：节点树、8 层属性系统、动画层、控件/属性/事件注册表与生成表接入；样式主题/布局/输入绘制/控件集待 PR 2–5 实现） | 2 |
+| UI | 核心与基础控件 | in progress（T2-UI-01 PR 1–3：节点树、8 层属性系统、动画层、样式主题、两遍布局引擎与 7 个内置布局容器；输入绘制与基础控件待 PR 4–5 与 T2-UI-02 实现） | 2 |
 | UI | 高级控件（Studio 所需） | not started | 3 |
 | UI | 无障碍（Windows UIA） | not started | 4 |
 | Layout | 语言、编译器、LSP、二进制、热重载 | not started | 3 |
@@ -128,3 +128,18 @@ AGENTS §2.1：未完成的功能返回 `LNV_ERR_NOT_IMPLEMENTED` 并在此登�
 | `lnv_gpu_buffer_create` | `LNV_GPU_BUFFER_STORAGE`、`LNV_GPU_BUFFER_INDIRECT` 用途 | 6 |
 | `lnv_gpu_texture_create` | 多重采样纹理；`LNV_GPU_TEXTURE_STORAGE`、`LNV_GPU_TEXTURE_DEPTH_STENCIL` 用途；`2D_ARRAY` 带 `LNV_GPU_TEXTURE_RENDER_TARGET` 用途（RFC-0005） | 2 / 6 |
 | `lnv_gpu_pipeline_create` | 多重采样管线（`sample_count` ≠ 1） | 2 |
+| `lnv_ui_register_builtin_widgets` | 请求 `LNV_WIDGETS_BASIC` 组（基础控件待 T2-UI-02 实现；`LNV_WIDGETS_LAYOUT` 已实现） | 2 |
+| `lnv_ui_register_widget_button` | 基础控件 `Button` 尚未实现（T2-UI-02） | 2 |
+| `lnv_ui_register_widget_canvas` | 基础控件 `Canvas` 尚未实现（T2-UI-02） | 2 |
+| `lnv_ui_register_widget_check_box` | 基础控件 `CheckBox` 尚未实现（T2-UI-02） | 2 |
+| `lnv_ui_register_widget_icon` | 基础控件 `Icon` 尚未实现（T2-UI-02） | 2 |
+| `lnv_ui_register_widget_image` | 基础控件 `Image` 尚未实现（T2-UI-02） | 2 |
+| `lnv_ui_register_widget_panel` | 基础控件 `Panel` 尚未实现（T2-UI-01 PR 5 / T2-UI-02） | 2 |
+| `lnv_ui_register_widget_progress_bar` | 基础控件 `ProgressBar` 尚未实现（T2-UI-02） | 2 |
+| `lnv_ui_register_widget_radio_button` | 基础控件 `RadioButton` 尚未实现（T2-UI-02） | 2 |
+| `lnv_ui_register_widget_slider` | 基础控件 `Slider` 尚未实现（T2-UI-02） | 2 |
+| `lnv_ui_register_widget_switch` | 基础控件 `Switch` 尚未实现（T2-UI-02） | 2 |
+| `lnv_ui_register_widget_text` | 基础控件 `Text` 尚未实现（T2-UI-02） | 2 |
+| `lnv_ui_register_widget_text_field` | 基础控件 `TextField` 尚未实现（T2-UI-02） | 2 |
+| `lnv_ui_register_widget_tooltip` | 基础控件 `Tooltip` 尚未实现（T2-UI-02） | 2 |
+| `lnv_ui_register_widget_window` | 窗口控件 `Window` 尚未实现（T2-UI-01 PR 5） | 2 |
