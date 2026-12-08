@@ -213,7 +213,7 @@ T2-POC-3、T2-AND-02（独立）
 
 #### T2-PLAT-03 Platform 增补（2026-12-08 随 RFC-0011 新增）
 - **范围**：`include/lunivect/core/event.h`、`include/lunivect/platform.h`、`include/lunivect/backend/platform.h`、`src/platform/`、`tests/conformance/platform/`、`tests/platform/`
-- **交付**（RFC-0011 §十二、§十五.2、§十五.3）：`LnvSystemCursor` 移到 Core（值不变）、新增 `LnvWindowHit`；`lnv_platform_open_url`（SDL3 用 `SDL_OpenURL`，只放行 http/https/mailto/file）；`LNV_PLATFORM_WINDOW_CUSTOM_CHROME` 与 `lnv_platform_window_set_hit_test`：Windows 按 ADR-0004 决策 6 给 SDL 的 HWND 加子类（`WM_NCCALCSIZE`、`WM_NCHITTEST` 返回 `HTMINBUTTON`/`HTMAXBUTTON`/`HTCLOSE`，缩放边宽 `max(SM_CXFRAME + SM_CXPADDEDBORDER, 8 DIP)`，去边框后按期望客户区重设尺寸）；Linux、macOS 用 `SDL_SetWindowHitTest`（按钮区按 CLIENT）；host 后端返回 `UNSUPPORTED`
+- **交付**（RFC-0011 §十二、§十五.2、§十五.3）：`LnvSystemCursor` 移到 Core（值不变）、新增 `LnvWindowHit`；`lnv_platform_open_url`（SDL3 用 `SDL_OpenURL`，只放行 http/https/mailto，见 RFC-0011 的修订）；窗口的最小化、最大化、还原与查询；`LNV_PLATFORM_WINDOW_CUSTOM_CHROME` 与 `lnv_platform_window_set_hit_test`：Windows 按 ADR-0004 决策 6 给 SDL 的 HWND 加子类（`WM_NCCALCSIZE`、`WM_NCHITTEST` 返回 `HTMINBUTTON`/`HTMAXBUTTON`/`HTCLOSE`，缩放边宽 `max(SM_CXFRAME + SM_CXPADDEDBORDER, 8 DIP)`，去边框后按期望客户区重设尺寸）；Linux、macOS 用 `SDL_SetWindowHitTest`（按钮区按 CLIENT）；host 后端返回 `UNSUPPORTED`
 - **验收**：注入 `WM_NCHITTEST` 核对返回值；最大化后不越出工作区；`open_url` 的参数校验（非法协议、超长、非 UTF-8）；贴靠布局的真机验收由负责人在正式版 Windows 11 上做（人工项，ADR-0004 决策 8）
 - **依赖**：RFC-0011 · **尺寸**：M
 
