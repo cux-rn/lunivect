@@ -106,6 +106,12 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     NULL,   /* display_count */
     NULL,   /* display_info */
     NULL,   /* system_theme */
+    NULL,   /* window_set_hit_test */
+    NULL,   /* open_url */
+    NULL,   /* window_minimize */
+    NULL,   /* window_maximize */
+    NULL,   /* window_restore */
+    NULL,   /* window_is_maximized */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

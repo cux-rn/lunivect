@@ -801,12 +801,30 @@ void lnv_uistyle_destroy_(LnvUi *ui)
     lnv_vec_destroy(&ui->style_diff_scratch);
 }
 
+static void lnv_uistyle_set_node_style_(LnvUi *ui, LnvUiNode_ *n, LnvUiStyleSet_ *next)
+{
+    LnvUiStyleSet_ *prev = n->style_set;
+    if (prev == next) return;
+    if (next != NULL) next->ref_count++;
+    if (prev != NULL) {
+        if (prev->ref_count > 0u) prev->ref_count--;
+        if (prev->ref_count == 0u &&
+            (prev->registry_version != ui->registry_version ||
+             (ui->theme != NULL && prev->theme_id != ui->theme->theme_id))) {
+            ui->style_gc_needed = true;
+        }
+    }
+    n->style_set = next;
+}
+
 void lnv_uistyle_free_node_(LnvUi *ui, LnvUiNode_ *n)
 {
     uint32_t i;
     if (n->theme != NULL) {
         lnv_theme_release(n->theme);
         n->theme = NULL;
+        if (ui->subtree_theme_node_count > 0u) ui->subtree_theme_node_count--;
+        ui->style_gc_needed = true;
     }
     if (n->style_classes != NULL) {
         for (i = 0u; i < (uint32_t)n->style_class_count; ++i) {
@@ -817,7 +835,7 @@ void lnv_uistyle_free_node_(LnvUi *ui, LnvUiNode_ *n)
         n->style_class_count = 0u;
         n->style_class_cap = 0u;
     }
-    n->style_set = NULL;
+    lnv_uistyle_set_node_style_(ui, n, NULL);
 }
 
 void lnv_uistyle_mark_subtree_dirty_(LnvUi *ui, LnvNode root)
@@ -1128,9 +1146,9 @@ static LnvResult lnv_uistyle_rehash_sets_(LnvUi *ui, uint32_t new_cap)
     return LNV_OK;
 }
 
-static const LnvUiStyleSet_ *lnv_uistyle_get_or_build_set_(LnvUi *ui, const LnvTheme *eff_theme, uint32_t class_slot,
-                                                           const uint32_t *class_ids, uint32_t class_count,
-                                                           LnvStates states)
+static LnvUiStyleSet_ *lnv_uistyle_get_or_build_set_(LnvUi *ui, const LnvTheme *eff_theme, uint32_t class_slot,
+                                                     const uint32_t *class_ids, uint32_t class_count,
+                                                     LnvStates states)
 {
     uint64_t kh = lnv_uistyle_hash_key_(eff_theme->theme_id, ui->registry_version, class_slot, states, class_ids,
                                         class_count);
@@ -1143,7 +1161,7 @@ static const LnvUiStyleSet_ *lnv_uistyle_get_or_build_set_(LnvUi *ui, const LnvT
         uint32_t mask = ui->style_set_bucket_cap - 1u;
         uint32_t slot = (uint32_t)kh & mask;
         while (ui->style_set_buckets[slot] != 0u) {
-            const LnvUiStyleSet_ *cand =
+            LnvUiStyleSet_ *cand =
                 *LNV_VEC_AT(&ui->style_sets, LnvUiStyleSet_ *, (size_t)(ui->style_set_buckets[slot] - 1u));
             if (lnv_uistyle_key_eq_(cand, kh, eff_theme->theme_id, ui->registry_version, class_slot, states, class_ids,
                                     class_count)) {
@@ -1295,8 +1313,8 @@ static const LnvUiStyleSet_ *lnv_uistyle_get_or_build_set_(LnvUi *ui, const LnvT
 
 static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent, const LnvTheme *eff_theme)
 {
-    const LnvUiStyleSet_ *old_set = n->style_set;
-    const LnvUiStyleSet_ *new_set;
+    LnvUiStyleSet_ *old_set = n->style_set;
+    LnvUiStyleSet_ *new_set;
     bool states_changed = (old_set != NULL) && (n->states != n->styled_states);
     uint32_t oi = 0u, ni = 0u;
     uint32_t oc = old_set != NULL ? old_set->entry_count : 0u;
@@ -1362,8 +1380,8 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNo
         }
     }
 
-    /* Atomic pointer swap — ZERO value copies (even for multi-stop gradient brushes)! */
-    n->style_set = new_set;
+    /* Atomic pointer swap with refcount update — ZERO value copies (even for multi-stop gradient brushes)! */
+    lnv_uistyle_set_node_style_(ui, n, new_set);
     n->styled_states = n->states;
     n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_STYLE);
 
@@ -1484,6 +1502,120 @@ LnvResult lnv_uistyle_reconcile_(LnvUi *ui)
     LnvUiNode_ *root = lnv_ui_get_node_(ui, ui->root);
     if (root == NULL) return LNV_OK;
     return lnv_uistyle_reconcile_rec_(ui, root, NULL, ui->theme, false, false);
+}
+
+static bool lnv_uistyle_id_in_list_(const uint64_t *ids, size_t count, uint64_t id)
+{
+    size_t i;
+    for (i = 0u; i < count; ++i) {
+        if (ids[i] == id) return true;
+    }
+    return false;
+}
+
+void lnv_uistyle_gc_(LnvUi *ui)
+{
+    uint64_t stack_themes[64];
+    uint64_t *active_themes = stack_themes;
+    size_t active_count = 0u, active_cap = 64u;
+    bool heap_themes = false;
+    size_t i, write_idx;
+    bool sets_changed = false;
+
+    ui->style_gc_needed = false;
+
+    /* 1. Collect active theme IDs (ui->theme + any live node->theme). */
+    if (ui->theme != NULL) {
+        active_themes[active_count++] = ui->theme->theme_id;
+    }
+    if (ui->subtree_theme_node_count > 0u) {
+        uint32_t cursor = 0u;
+        uint64_t raw = 0u;
+        void *payload = NULL;
+        while (lnv_handle_table_next(&ui->nodes, &cursor, &raw, &payload)) {
+            const LnvUiNode_ *n = (const LnvUiNode_ *)payload;
+            if (n->theme != NULL && !lnv_uistyle_id_in_list_(active_themes, active_count, n->theme->theme_id)) {
+                if (active_count >= active_cap) {
+                    size_t new_cap = active_cap * 2u;
+                    size_t new_bytes;
+                    uint64_t *nb;
+                    if (lnv_mul_overflow_size(new_cap, sizeof(uint64_t), &new_bytes)) {
+                        /* Conservatively abort GC on OOM rather than freeing an active theme. */
+                        goto cleanup;
+                    }
+                    nb = (uint64_t *)lnv_alloc(ui->alloc, new_bytes, LNV_ALIGNOF(uint64_t));
+                    if (nb == NULL) goto cleanup;
+                    memcpy(nb, active_themes, active_count * sizeof(uint64_t));
+                    if (heap_themes) {
+                        lnv_free(ui->alloc, active_themes, active_cap * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
+                    }
+                    active_themes = nb;
+                    active_cap = new_cap;
+                    heap_themes = true;
+                }
+                active_themes[active_count++] = n->theme->theme_id;
+            }
+        }
+    }
+
+    /* 2. Reclaim style sets with ref_count == 0 whose theme is no longer active OR registry_version is outdated.
+          Keep ref_count == 0 sets belonging to active themes at current registry_version so hover stays zero-alloc,
+          and NEVER free any style set with ref_count > 0. */
+    write_idx = 0u;
+    for (i = 0u; i < ui->style_sets.count; ++i) {
+        LnvUiStyleSet_ *ss = *LNV_VEC_AT(&ui->style_sets, LnvUiStyleSet_ *, i);
+        bool active_theme = lnv_uistyle_id_in_list_(active_themes, active_count, ss->theme_id);
+        bool keep = (ss->ref_count > 0u) || (ss->registry_version == ui->registry_version && active_theme);
+        if (keep) {
+            *LNV_VEC_AT(&ui->style_sets, LnvUiStyleSet_ *, write_idx) = ss;
+            write_idx++;
+        } else {
+            lnv_uistyle_free_set_(ui, ss);
+            sets_changed = true;
+        }
+    }
+    ui->style_sets.count = write_idx;
+
+    if (sets_changed && ui->style_set_buckets != NULL && ui->style_set_bucket_cap > 0u) {
+        memset(ui->style_set_buckets, 0, (size_t)ui->style_set_bucket_cap * sizeof(uint32_t));
+        for (i = 0u; i < ui->style_sets.count; ++i) {
+            const LnvUiStyleSet_ *ss = *LNV_VEC_AT(&ui->style_sets, LnvUiStyleSet_ *, i);
+            uint32_t mask = ui->style_set_bucket_cap - 1u;
+            uint32_t slot = (uint32_t)ss->key_hash & mask;
+            while (ui->style_set_buckets[slot] != 0u) slot = (slot + 1u) & mask;
+            ui->style_set_buckets[slot] = (uint32_t)(i + 1u);
+        }
+    }
+
+    /* 3. Reclaim compiled themes that are neither active at current registry_version nor referenced by any surviving style set. */
+    write_idx = 0u;
+    for (i = 0u; i < ui->compiled_themes.count; ++i) {
+        LnvUiCompiledTheme_ *ct = *LNV_VEC_AT(&ui->compiled_themes, LnvUiCompiledTheme_ *, i);
+        bool keep = (ct->registry_version == ui->registry_version) &&
+                    lnv_uistyle_id_in_list_(active_themes, active_count, ct->theme_id);
+        if (!keep) {
+            size_t j;
+            for (j = 0u; j < ui->style_sets.count; ++j) {
+                const LnvUiStyleSet_ *ss = *LNV_VEC_AT(&ui->style_sets, LnvUiStyleSet_ *, j);
+                if (ss->theme_id == ct->theme_id && ss->registry_version == ct->registry_version) {
+                    keep = true;
+                    break;
+                }
+            }
+        }
+        if (keep) {
+            *LNV_VEC_AT(&ui->compiled_themes, LnvUiCompiledTheme_ *, write_idx) = ct;
+            write_idx++;
+        } else {
+            lnv_uistyle_free_compiled_(ui, ct);
+        }
+    }
+    ui->compiled_themes.count = write_idx;
+
+cleanup:
+    if (heap_themes) {
+        lnv_free(ui->alloc, active_themes, active_cap * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
+    }
 }
 
 /* ==== Public Node State, Style Class & Theme Scope APIs (RFC-0011 §8) ======================== */
@@ -1657,6 +1789,7 @@ LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme)
     }
     if (ui->theme != NULL) lnv_theme_release(ui->theme);
     ui->theme = next;
+    ui->style_gc_needed = true;
     lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
     return LNV_OK;
 }
@@ -1664,6 +1797,7 @@ LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme)
 LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme)
 {
     LnvUiNode_ *n;
+    bool had_theme;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_node_set_theme");
@@ -1676,8 +1810,12 @@ LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme)
         }
         lnv_theme_retain(theme);
     }
+    had_theme = (n->theme != NULL);
     if (n->theme != NULL) lnv_theme_release(n->theme);
     n->theme = theme;
+    if (!had_theme && theme != NULL) ui->subtree_theme_node_count++;
+    else if (had_theme && theme == NULL && ui->subtree_theme_node_count > 0u) ui->subtree_theme_node_count--;
+    ui->style_gc_needed = true;
     lnv_uistyle_mark_subtree_dirty_(ui, node);
     return LNV_OK;
 }

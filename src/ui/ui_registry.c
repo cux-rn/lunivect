@@ -594,6 +594,7 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
     }
     if (!is_builtin) ui->custom_widget_count++;
     ui->registry_version++;
+    ui->style_gc_needed = true;
     if (out_widget != NULL) *out_widget = cid;
     return LNV_OK;
 }

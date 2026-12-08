@@ -326,7 +326,7 @@ LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, c
 |---|---|---|---|
 | `width`、`height` | Length | `auto` | `fill`/权重只在父容器分配剩余空间时有意义，其余容器按 `auto` 处理 |
 | `minWidth`、`minHeight` | Length | 0 | 只允许 `dp`、`px`、`%`、`em` |
-| `maxWidth`、`maxHeight` | Length | ∞ | 同上 |
+| `maxWidth`、`maxHeight` | Length | `auto`（不限） | 同上；`auto` 表示不限（2026-12-08 修订） |
 | `margin` | Thickness | 0 | |
 | `hAlign`、`vAlign` | Enum：`stretch`、`start`、`center`、`end` | `stretch` | 父容器给的格子比节点大时的位置 |
 | `visibility` | Enum：`visible`、`hidden`、`collapsed` | `visible` | `hidden` 占位不画，`collapsed` 不占位 |
@@ -1031,24 +1031,36 @@ LNV_API LnvWindowHit lnv_ui_window_hit_test(const LnvUi *ui, LnvVec2 point);
   - Windows 按 ADR-0004 决策 6 做：给 SDL 的 HWND 加子类，处理 `WM_NCCALCSIZE` 和 `WM_NCHITTEST`，按钮返回 `HTMINBUTTON`/`HTMAXBUTTON`/`HTCLOSE`，所以贴靠布局可用；
   - Linux 和 macOS 用 `SDL_SetWindowHitTest`：`CAPTION` 对应 `DRAGGABLE`，按钮区按 `CLIENT` 处理，由控件自己执行最小化、最大化和关闭；
   - 平台不支持时，`lnv_platform_window_set_hit_test` 返回 `LNV_ERR_UNSUPPORTED`，窗口退回系统标题栏。
-- **按钮的动作**：按钮控件通过窗口命令执行最小化、最大化和关闭。App 预先注册三个全局命令（`window.minimize`、`window.maximize`、`window.close`），UI 里的按钮用 `command` 属性绑定它们。
+- **按钮的动作**：按钮控件通过窗口命令执行最小化、最大化和关闭。App 预先注册三个全局命令（`window.minimize`、`window.maximize`、`window.close`），UI 里的按钮用 `command` 属性绑定它们。这三个命令用到下面的 Platform 函数（2026-12-08 修订：初版漏了它们）：
+
+  ```c
+  LNV_API LnvResult lnv_platform_window_minimize(LnvPlatformWindow *window);   /* @thread platform thread */
+  LNV_API LnvResult lnv_platform_window_maximize(LnvPlatformWindow *window);
+  LNV_API LnvResult lnv_platform_window_restore(LnvPlatformWindow *window);    /* from minimized or maximized */
+  LNV_API bool lnv_platform_window_is_maximized(const LnvPlatformWindow *window);
+  ```
+
+  - SDL3 后端分别用 `SDL_MinimizeWindow`、`SDL_MaximizeWindow`、`SDL_RestoreWindow` 和 `SDL_WINDOW_MAXIMIZED` 标志；状态变化照旧通过 `WINDOW_MINIMIZED`/`MAXIMIZED`/`RESTORED` 事件报告。host 后端返回 `LNV_ERR_UNSUPPORTED`（`is_maximized` 返回 `false`）。
+  - `window.maximize` 在已最大化时还原；`window.close` 不直接销毁窗口，而是走与 `WINDOW_CLOSE_REQUESTED` 相同的路径，应用的 `event` 回调可以拦下。
+- **Windows 上按钮区的指针**：`HTMINBUTTON`/`HTMAXBUTTON`/`HTCLOSE` 上的非客户区指针移动和按键，转成普通的 `POINTER_*` 事件交给 UI（系统默认的按钮处理被屏蔽），这样 UI 能显示悬停和按下状态、执行命令。指针离开按钮区时，如果不是进入客户区，要发 `WINDOW_POINTER_LEAVE`，否则悬停状态会卡住。
 
 #### 15.3 Platform：打开 URL
 
 ```c
-/* Open a URL (http, https, mailto, file) with the system handler. @thread platform thread */
+/* Open a URL (http, https, mailto) with the system handler. @thread platform thread */
 LNV_API LnvResult lnv_platform_open_url(LnvPlatform *platform, const char *url);
 ```
 
 - **SDL3 后端**：用 `SDL_OpenURL`。
 - **host 后端**：没有这个函数对应的宿主服务，返回 `LNV_ERR_UNSUPPORTED`。
-- **限制**：URL 必须是合法的 UTF-8，最长 8 KiB；不允许 `javascript:` 等脚本协议，只放行 `http`、`https`、`mailto`、`file`。
+- **限制**：URL 必须是合法的 UTF-8，最长 8 KiB，不含控制字符；只放行 `http`、`https`、`mailto`。
+- **不放行 `file:`**（2026-12-08 修订，初版放行了它）：在 Windows 上，`SDL_OpenURL` 走 ShellExecute，`file:` 指向可执行文件时会直接运行它，指向 UNC 路径（`file://server/share/...`）时会向外发送 NTLM 凭据。应用显示不可信内容（例如 Markdown 里的链接）时，这就是一个漏洞。打开本地文件或在文件管理器里显示，以后另设专门的函数，按路径校验（Phase 3 按需）。
 
 ### 十六、实现分工
 
 | 任务 | 内容 | 依赖 |
 |---|---|---|
-| T2-PLAT-03（新） | Core：`LnvSystemCursor` 移到 `core/event.h`，新增 `LnvWindowHit`；Platform：`lnv_platform_open_url`、`LNV_PLATFORM_WINDOW_CUSTOM_CHROME`、`lnv_platform_window_set_hit_test`（Windows 子类，其他平台用 SDL 命中测试），后端 SPI 的两个可选成员 | 本 RFC；可以立即开始 |
+| T2-PLAT-03（新） | Core：`LnvSystemCursor` 移到 `core/event.h`，新增 `LnvWindowHit`；Platform：`lnv_platform_open_url`、`LNV_PLATFORM_WINDOW_CUSTOM_CHROME`、`lnv_platform_window_set_hit_test`（Windows 子类，其他平台用 SDL 命中测试）、窗口的最小化/最大化/还原/查询（2026-12-08 修订），后端 SPI 的可选成员 | 本 RFC；可以立即开始 |
 | T2-META-01 | §十三 | 本 RFC；可以立即开始 |
 | T2-UI-01 | §一–§十二、§十四 | META-01；Core 的两处类型先由 PLAT-03 合入 |
 | T2-UI-02 | Phase 2 控件，按 §六 注册，元数据按 §十三 | UI-01 |
@@ -1069,7 +1081,7 @@ T2-UI-01 建议拆成 5 个 PR，按顺序：
   - `LnvSystemCursor` 及其常量从 `platform.h` 移到 `core/event.h`，值不变；
   - 新增 `LnvWindowHit`。
   - 源码层面兼容：包含 `platform.h` 的代码照常编译。
-- **Platform**（修订 RFC-0002）：新增 `LNV_PLATFORM_WINDOW_CUSTOM_CHROME`、`lnv_platform_window_set_hit_test`、`lnv_platform_open_url`。后端 SPI 末尾增加两个可选成员（`size` 判断版本）。
+- **Platform**（修订 RFC-0002）：新增 `LNV_PLATFORM_WINDOW_CUSTOM_CHROME`、`lnv_platform_window_set_hit_test`、`lnv_platform_open_url`，以及 `lnv_platform_window_minimize`/`maximize`/`restore`/`is_maximized`。后端 SPI 末尾增加对应的可选成员。
 - **App**（修订 RFC-0003）：
   - `LnvWindowDesc` 末尾新增 `ui`；
   - `LnvAppDesc` 末尾新增 `theme`、`theme_options`；
@@ -1129,3 +1141,8 @@ T2-UI-01 建议拆成 5 个 PR，按顺序：
 ## 修订
 
 - 2026-12-08：初版，Accepted。
+- 2026-12-08（审查 PR #80 后）：
+  - `lnv_platform_open_url` 不再放行 `file:`（Windows 上会运行可执行文件、泄露 NTLM 凭据）；
+  - 补上窗口命令要用的 `lnv_platform_window_minimize`/`maximize`/`restore`/`is_maximized`；
+  - 写明 Windows 按钮区的指针事件和离开时的 `WINDOW_POINTER_LEAVE`；
+  - `maxWidth`/`maxHeight` 的默认值写成 `auto`（不限），与 PR #81 的元数据一致。

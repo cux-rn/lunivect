@@ -34,12 +34,13 @@
 - **不可变跨线程主题与内置三套主题（`src/ui/ui_theme.c`）**：
   - `LnvTheme` 采用原子引用计数、深拷贝全部 20 种值类型与 O(1) 哈希令牌索引，支持 `[any-thread]` 创建/查询/保留/释放，并校验跨 `LnvContext` 误用与 `LNV_THEME_MAX_TOKENS`/`LNV_THEME_MAX_RULES` 上限；
   - `lnv_theme_create_builtin` 接入 `src/ui/generated/builtin_themes.c`（Light / Dark / High Contrast × regular/compact/comfortable 三档密度，以及自定义 `accent` 自动派生 `accentHover`/`accentPressed`/`accentText`/`focusRing`）；`lnv_ui_create` / `lnv_ui_set_theme(NULL)` 默认启用 Light Regular 主题。
-- **规则编译缓存、共享解析样式集、子树作用域与过渡（`src/ui/{ui_theme.c,ui_props.c,ui_anim.c,ui_value.c,ui_registry.c,ui_tree.c}`）**：
-  - 合并 PR #83 紧凑属性存储后，按审查意见改用指针稳定的 `LnvUiCompiledTheme_` 与共享不可变 `LnvUiStyleSet_` 缓存（以 `(theme_id, registry_version, class_slot, sorted style_classes[], states)` O(1) 哈希索引，条目直接借用编译后主题的不可变值，零拷贝）；
+- **规则编译缓存、共享解析样式集、引用计数回收、子树作用域与过渡（`src/ui/{ui_theme.c,ui_props.c,ui_anim.c,ui_value.c,ui_registry.c,ui_tree.c}`）**：
+  - 合并 PR #83 紧凑属性存储后，按审查意见改用指针稳定的 `LnvUiCompiledTheme_` 与带 `ref_count` 的共享不可变 `LnvUiStyleSet_` 缓存（以 `(theme_id, registry_version, class_slot, sorted style_classes[], states)` O(1) 哈希索引，条目直接借用编译后主题的不可变值，零拷贝）；
+  - 在 `lnv_ui_update` 末尾仅当主题、子树主题、注册表版本变更或过期样式集引用归零时执行 `lnv_uistyle_gc_`：回收 `ref_count == 0` 且主题不在用或 `registry_version` 已过期的样式集，再回收无任何样式集引用的旧编译主题；当前在用主题下 `ref_count == 0` 的样式集保留以维持悬停零分配，被节点引用的绝不释放；
   - 状态切换（含 3 停靠点渐变画刷规则）仅交换 `node->style_set` 指针并做排序双指针 diff 触发过渡/通知，不再对每个节点线性扫描全部规则、不再复制样式值到节点；
   - `lnv_ui_update` 单遍自顶向下完成：子树主题作用域解析、`LNV_PROP_ENABLED → LNV_STATE_DISABLED` 传播、样式集指针切换与热布局/热继承字段刷新，以及状态过渡（含实心 `BRUSH` 颜色插值、`reduced_motion` 立即完成、不覆盖显式 `lnv_node_animate`、稳态零堆分配）。
 - **单元测试与 1 万节点内存基准（`tests/ui/test_ui_style.c` → `ui.style`、`benchmarks/ui/bench_ui_memory.c`、`reports/2026-12-08-ui-10k-node-memory.md`）**：
-  - 覆盖内置主题/密度/自定义强调色/多线程并发安全、8 层优先级/派生令牌覆盖/多类与继承匹配/非法设置项容错/子树主题作用域、受管状态位拒绝/类名校验/`enabled` 禁用传播、标量+实心画刷过渡与 5 轮零分配、**3 停靠点渐变画刷 10 轮状态切换零分配**，以及 **1 万节点内置主题混合树内存验收**（Windows Release 实测 `241.71 B/节点`，叠加 20% 本地属性 `270.51 B/节点`，均远低于 `≤ 512 B/节点` 目标）。
+  - 覆盖内置主题/密度/自定义强调色/多线程并发安全、8 层优先级/派生令牌覆盖/多类与继承匹配/非法设置项容错/子树主题作用域、受管状态位拒绝/类名校验/`enabled` 禁用传播、标量+实心画刷过渡与 5 轮零分配、**3 停靠点渐变画刷 10 轮状态切换零分配**、**样式缓存 GC（100 轮新建主题活跃字节封顶、新控件注册后旧集回收且在用节点安全、回收后状态切换零分配）**，以及 **1 万节点内置主题混合树内存验收**（Windows Release 实测 `241.71 B/节点`，叠加 20% 本地属性 `270.51 B/节点`，均远低于 `≤ 512 B/节点` 目标）。
 
 ### 下一步
 - 待审 PR 已达 3 个上限（PR #80、PR #83、本 PR），暂停开新实现 PR，等待 Claude 审查意见并及时响应；PR #83 合并后继续推进 `T2-UI-01` PR 3/5（布局引擎）。
@@ -70,6 +71,25 @@
 ### 下一步
 - 等待本 PR 与 PR #80（`T2-PLAT-03`）审查合并；
 - 待审 PR 目前共 2 个（PR #80 与本 PR），未达 3 个上限，可继续基于本分支推进 `T2-UI-01` PR 2（样式与主题层：选择器匹配、内置三套主题与密度令牌、状态位与令牌订阅）。
+
+---
+
+## 2026-12-08 · Neon · T2-PLAT-03：Core 共享类型（`LnvSystemCursor`、`LnvWindowHit`）、`lnv_platform_open_url` 与自定义标题栏命中测试（分支 `neon/T2-PLAT-03-core-types`、`neon/T2-PLAT-03-platform`）
+
+状态：`in progress`（按 RFC-0011 §15.2 与 ADR-0004 决策 6 拆成 2 个 PR 实现。本机 Windows 四配置 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含 `lnv_all_cpp_unity`）、`core.base`、`cpp.headers`、`platform.host`、`conformance.platform` 与 `check_repo.py` 均通过；Linux/macOS 的 `SDL_SetWindowHitTest` 与 Android 构建待本 PR CI 验证，Windows 11 默认桌面交互式贴靠布局/拖动待体验验收）。
+
+### 做了什么
+- **PR 1（`neon/T2-PLAT-03-core-types`）**：
+  - 将 `LnvSystemCursor`（`0..13`，取值不变）从 `include/lunivect/platform.h` 移至 `include/lunivect/core/event.h`，并在 `core/event.h` 新增 `LnvWindowHit`（`LNV_WINDOW_HIT_CLIENT` 0u .. `LNV_WINDOW_HIT_CLOSE` 4u，`@stability experimental`）；
+  - 补充 `base.event_shared_types`（不引入 `platform.h`）与 C++17 头文件测试，同步更新 `docs/api/reference/{core,platform}.md`。
+- **PR 2（`neon/T2-PLAT-03-platform`，基于 PR 1）**：
+  - `include/lunivect/platform.h` 新增 `LNV_PLATFORM_WINDOW_CUSTOM_CHROME`（`0x10u`）、`LnvPlatformHitTestFn`、`lnv_platform_window_set_hit_test`（非 `CUSTOM_CHROME` 窗口返回 `LNV_ERR_PRECONDITION`）、`lnv_platform_open_url` 及 `lnv_platform_window_minimize`/`maximize`/`restore`/`is_maximized`（均 `@stability experimental`）；`platform_internal.h` 末尾新增对应可选 SPI 成员（`host` 后端置 `NULL` 返回 `LNV_ERR_UNSUPPORTED` / `false`）；
+  - `lnv_platform_open_url` 严格校验合法 UTF-8、长度 ≤ 8192 字节、无 ASCII 控制字符、仅放行 `http://`/`https://`/`mailto:`（按 RFC-0011 修订拒绝 `file:`），SDL3 后端调用 `SDL_OpenURL`；
+  - `CUSTOM_CHROME` + `set_hit_test`：Windows 按 ADR-0004 决策 6 + PoC-3 场景 3 修复方案使用 `SetWindowSubclass`（保留 `WS_OVERLAPPEDWINDOW`、`DwmExtendFrameIntoClientArea`、`WM_NCCALCSIZE=0` + 最大化工作区夹紧、`WM_NCHITTEST` 先判 `max(SM_CXFRAME+SM_CXPADDEDBORDER, 8 DIP)` 缩放边再调回调、拦截 `HTMINBUTTON`/`HTMAXBUTTON`/`HTCLOSE` 的 `WM_NC*` 转发为 `LNV_EVENT_POINTER_*` 避免经典边框重绘、`WM_NCMOUSELEAVE` 在光标位于客户区外时发送 `LNV_EVENT_WINDOW_POINTER_LEAVE` 避免按钮悬停卡死、`lnv_sdl_set_size` 直调 `SetWindowPos` 避免边框膨胀）；Linux/macOS 使用 `SDL_WINDOW_BORDERLESS` + `SDL_SetWindowHitTest`（不支持时退回系统标题栏并返回 `LNV_ERR_UNSUPPORTED`）；
+  - 补齐 `platform.host.open_url_and_hit_test`、`conformance.platform.open_url_validation`、`conformance.platform.window_state_ops`、`conformance.platform.custom_chrome` 测试及 `docs/api/reference/{README,platform}.md`。
+
+### 下一步
+- 等待 PR 1、PR 2 及 `T2-META-01`（共 3 个待审 PR）CI 与审查推进；合并后在 `TASKS.md` 标 `done`，再按 RFC-0011 §十六 依次实现 `T2-UI-01`。
 
 ---
 

@@ -868,6 +868,112 @@ static void test_themed_10k_node_memory_budget(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== 7. Style Cache Refcounting & GC (Theme Churn, Widget Registration, Post-GC 0-Alloc) ==== */
+
+static void test_cache_gc_themes_registry_and_zero_alloc(void)
+{
+    StyleCountAlloc cas;
+    LnvAllocator alloc;
+    LnvContextDesc cdesc = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvWidgetClassId panel_cls = 0u, btn_cls = 0u, extra_cls = 0u;
+    LnvNode root, btn;
+    LnvValue v;
+    uint64_t bytes_round5 = 0u, bytes_round100 = 0u;
+    uint64_t bytes_before_gc = 0u, bytes_after_gc = 0u, bytes_after_restyle = 0u;
+    uint32_t r_idx;
+
+    memset(&cas, 0, sizeof(cas));
+    memset(&alloc, 0, sizeof(alloc));
+    alloc.alloc = sca_alloc;
+    alloc.realloc = sca_realloc;
+    alloc.free = sca_free;
+    alloc.user = &cas;
+    cdesc.allocator = &alloc;
+
+    LNV_REQUIRE(lnv_context_create(&cdesc, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(register_styled_widgets(ui, &panel_cls, &btn_cls) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, btn_cls, &btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_add_class(ui, btn, "primary") == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, root, btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    /* 1. 100 rounds of newly created themes + update + release old theme: live bytes must plateau! */
+    for (r_idx = 0u; r_idx < 100u; ++r_idx) {
+        LnvBuiltinThemeOptions opt = lnv_builtin_theme_options_default();
+        LnvTheme *t = NULL;
+        LnvBuiltinTheme which = (r_idx & 1u) ? LNV_BUILTIN_THEME_DARK : LNV_BUILTIN_THEME_LIGHT;
+        opt.accent = lnv_color8((uint8_t)(40u + (r_idx % 100u)), 100u, 220u, 255u);
+        LNV_REQUIRE(lnv_theme_create_builtin(ctx, which, &opt, &t) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_set_theme(ui, t));
+        lnv_theme_release(t);
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        if (r_idx == 5u) bytes_round5 = cas.live_bytes;
+    }
+    bytes_round100 = cas.live_bytes;
+    LNV_CHECK(bytes_round100 <= bytes_round5);
+
+    /* 2. Warm multiple state combinations on current theme, then register a new widget & update:
+          - Unreferenced old-registry style sets (ref_count == 0) MUST be reclaimed immediately;
+          - Live node's referenced old-registry style set MUST remain valid (no UAF under ASan);
+          - Once live node transitions to new registry version, old style set & compiled theme are reclaimed. */
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_SELECTED, true));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED | LNV_STATE_SELECTED, false));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    {
+        LnvWidgetClassDesc extra;
+        memset(&extra, 0, sizeof(extra));
+        extra.size = (uint32_t)sizeof(extra);
+        extra.name = "ExtraCard";
+        extra.base = "Control";
+        extra.content = LNV_CONTENT_SINGLE;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &extra, &extra_cls) == LNV_OK);
+    }
+    bytes_before_gc = cas.live_bytes;
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    bytes_after_gc = cas.live_bytes;
+    LNV_CHECK(bytes_after_gc < bytes_before_gc);
+
+    /* Live `btn` still references its old-version style set safely until re-styled! */
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK_EQ_U64(v.type, LNV_VALUE_BRUSH);
+
+    /* Re-style `btn` onto the new registry version -> old compiled theme & old normal set are reclaimed! */
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, false));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    bytes_after_restyle = cas.live_bytes;
+    LNV_CHECK(bytes_after_restyle < bytes_before_gc);
+
+    /* 3. After GC, active-theme style sets with ref_count == 0 stay cached -> toggling state is ZERO alloc! */
+    cas.allocs = 0u;
+    cas.reallocs = 0u;
+    cas.frees = 0u;
+    for (r_idx = 0u; r_idx < 10u; ++r_idx) {
+        LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, false));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+    }
+    LNV_CHECK_EQ_U64(cas.allocs, 0u);
+    LNV_CHECK_EQ_U64(cas.reallocs, 0u);
+    LNV_CHECK_EQ_U64(cas.frees, 0u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_style) = {
     {"ui.style.builtin_themes_and_threads", test_builtin_themes_and_threads},
     {"ui.style.selector_precedence_and_scopes", test_selector_precedence_and_scopes},
@@ -875,5 +981,6 @@ LNV_TEST_SUITE(ui_style) = {
     {"ui.style.transitions_reduced_motion_and_zero_alloc", test_transitions_reduced_motion_and_zero_alloc},
     {"ui.style.gradient_brush_state_zero_alloc", test_gradient_brush_state_zero_alloc},
     {"ui.style.themed_10k_node_memory_budget", test_themed_10k_node_memory_budget},
+    {"ui.style.cache_gc_themes_registry_and_zero_alloc", test_cache_gc_themes_registry_and_zero_alloc},
 };
 LNV_TEST_SUITE_COUNT(ui_style);
