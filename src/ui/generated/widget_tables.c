@@ -450,7 +450,7 @@ static const LnvPropertyDesc lnv_meta_scroll_view_props_[] = {
     { "scrollOffset", LNV_VALUE_POINT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_POINT_(0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
 };
 static const LnvEventDesc lnv_meta_scroll_view_events_[] = {
-    { "onScroll", LNV_ROUTING_DIRECT },
+    { "onScroll", LNV_ROUTING_BUBBLE },
 };
 const LnvWidgetClassDesc lnv_meta_widget_scroll_view_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),

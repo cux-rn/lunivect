@@ -154,7 +154,7 @@ static const LnvUiCoreEventSeed_ lnv_uireg_core_events_[] = {
     {"onDragStart", LNV_UI_EVENT_DRAG_START, LNV_ROUTING_BUBBLE},
     {"onDragMove", LNV_UI_EVENT_DRAG_MOVE, LNV_ROUTING_BUBBLE},
     {"onDragEnd", LNV_UI_EVENT_DRAG_END, LNV_ROUTING_BUBBLE},
-    {"onScroll", LNV_UI_EVENT_SCROLL, LNV_ROUTING_DIRECT},
+    {"onScroll", LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE},
     {"onValueChanged", LNV_UI_EVENT_VALUE_CHANGED, LNV_ROUTING_BUBBLE},
     {"onPropertyChanged", LNV_UI_EVENT_PROPERTY_CHANGED, LNV_ROUTING_DIRECT},
     {"onTimer", LNV_UI_EVENT_TIMER, LNV_ROUTING_DIRECT},

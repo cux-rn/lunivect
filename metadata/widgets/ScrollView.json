@@ -13,6 +13,6 @@
     { "name": "scrollOffset", "type": "Point", "default": [0.0, 0.0], "affects": ["arrange", "render"], "bindable": true, "animatable": true, "doc": "Current scroll offset in DIP." }
   ],
   "events": [
-    { "name": "onScroll", "args": null, "routing": "direct", "doc": "Raised when scrollOffset changes." }
+    { "name": "onScroll", "args": null, "routing": "bubble", "doc": "Raised when scrollOffset changes." }
   ]
 }

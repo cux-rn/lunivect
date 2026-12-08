@@ -102,17 +102,20 @@ static LnvMeasureResult baseline_leaf_measure(const LnvWidgetSelf *self, LnvCons
     return r;
 }
 
-/* Counting allocator to verify zero steady-state relayout heap allocations. */
+/* Counting allocator (with optional OOM injection) to verify zero steady-state allocs and OOM propagation. */
 typedef struct LayAllocStats {
     uint32_t alloc_count;
     uint32_t realloc_count;
     uint32_t free_count;
+    bool fail_next_alloc;
 } LayAllocStats;
 
 static void *lay_alloc_fn(void *user, size_t size, size_t align)
 {
     LayAllocStats *st = (LayAllocStats *)user;
-    void *p = lnv_alloc(lnv_default_allocator(), size, align);
+    void *p;
+    if (st->fail_next_alloc) return NULL;
+    p = lnv_alloc(lnv_default_allocator(), size, align);
     if (p != NULL) st->alloc_count++;
     return p;
 }
@@ -120,7 +123,9 @@ static void *lay_alloc_fn(void *user, size_t size, size_t align)
 static void *lay_realloc_fn(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
 {
     LayAllocStats *st = (LayAllocStats *)user;
-    void *p = lnv_realloc(lnv_default_allocator(), ptr, old_size, new_size, align);
+    void *p;
+    if (st->fail_next_alloc) return NULL;
+    p = lnv_realloc(lnv_default_allocator(), ptr, old_size, new_size, align);
     if (p != NULL) st->realloc_count++;
     return p;
 }
@@ -295,6 +300,13 @@ static void test_units_box_visibility_snap(void)
     rb = lnv_node_bounds(ui, c_node);
     LNV_CHECK_NEAR(rb.x, 110.0f, 1e-4f); /* immediately after hidden_n (85 + 25), skipping collapsed_n */
     LNV_CHECK_NEAR(rb.w, 20.0f, 1e-4f);
+
+    /* Changing inherited root fontSize 20 -> 10 MUST dirty descendants and shrink A (height: 2em) from 40dp to 20dp! */
+    v = v_f(10.0f);
+    LNV_CHECK_OK(lnv_node_set(ui, root, LNV_PROP_FONT_SIZE, &v));
+    step_frame(ui, 1500000LL, 800.0f, 600.0f, 1.0f);
+    rb = lnv_node_bounds(ui, a);
+    LNV_CHECK_NEAR(rb.h, 20.0f, 1e-4f);
 
     /* Switching content_scale to 2.0 invalidates px measures -> 40px becomes 20dp! */
     step_frame(ui, 2000000LL, 800.0f, 600.0f, 2.0f);
@@ -988,6 +1000,129 @@ static void test_custom_widget_cache_immutability_and_zero_alloc(void)
     lnv_context_destroy(ctx);
 }
 
+/* --------------------------------------------------------------------------------------------- */
+static void test_scroll_1000_zero_alloc_deep_256_and_oom(void)
+{
+    LayAllocStats stats;
+    LnvAllocator alloc;
+    LnvContextDesc cd;
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud;
+    LnvNode root, sv, col;
+    LnvValue v;
+    uint32_t i;
+
+    memset(&stats, 0, sizeof(stats));
+    memset(&alloc, 0, sizeof(alloc));
+    alloc.alloc = lay_alloc_fn;
+    alloc.realloc = lay_realloc_fn;
+    alloc.free = lay_free_fn;
+    alloc.user = &stats;
+
+    memset(&cd, 0, sizeof(cd));
+    cd.size = (uint32_t)sizeof(cd);
+    cd.allocator = &alloc;
+    LNV_CHECK_OK(lnv_context_create(&cd, &ctx));
+
+    /* 1. 1,000-child Column inside ScrollView: warmup then scroll 20 frames with ZERO allocations! */
+    memset(&ud, 0, sizeof(ud));
+    ud.size = (uint32_t)sizeof(ud);
+    LNV_CHECK_OK(lnv_ui_create(ctx, &ud, &ui));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT));
+
+    root = lnv_ui_root(ui);
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &sv));
+    v = v_len_dp(400.0f);
+    LNV_CHECK_OK(lnv_node_set(ui, sv, LNV_PROP_WIDTH, &v));
+    v = v_len_dp(300.0f);
+    LNV_CHECK_OK(lnv_node_set(ui, sv, LNV_PROP_HEIGHT, &v));
+    LNV_CHECK_OK(lnv_node_append(ui, root, sv));
+
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col));
+    LNV_CHECK_OK(lnv_node_append(ui, sv, col));
+
+    for (i = 0u; i < 1000u; ++i) {
+        LnvNode item;
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &item));
+        v = v_len_dp(28.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, item, LNV_PROP_HEIGHT, &v));
+        LNV_CHECK_OK(lnv_node_append(ui, col, item));
+    }
+
+    /* Warmup layout + local scrollOffset slot. */
+    step_frame(ui, 1000000LL, 800.0f, 600.0f, 1.0f);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(ui, sv, lnv_vec2(0.0f, 10.0f), false));
+    step_frame(ui, 2000000LL, 800.0f, 600.0f, 1.0f);
+
+    stats.alloc_count = 0u;
+    stats.realloc_count = 0u;
+    stats.free_count = 0u;
+    for (i = 0u; i < 20u; ++i) {
+        LNV_CHECK_OK(lnv_scroll_view_scroll_to(ui, sv, lnv_vec2(0.0f, (float)((i + 1u) * 50u)), false));
+        step_frame(ui, (int64_t)(3u + i) * 1000000LL, 800.0f, 600.0f, 1.0f);
+    }
+    LNV_CHECK_EQ_U64(stats.alloc_count, 0u);
+    LNV_CHECK_EQ_U64(stats.realloc_count, 0u);
+    LNV_CHECK_EQ_U64(stats.free_count, 0u);
+    lnv_ui_destroy(ui);
+    ui = NULL;
+
+    /* 2. 256-level deep nested Grid/Row tree (LNV_UI_MAX_DEPTH): must complete layout cleanly even under ASan! */
+    LNV_CHECK_OK(lnv_ui_create(ctx, &ud, &ui));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT));
+    {
+        LnvNode cur = lnv_ui_root(ui);
+        for (i = 0u; i < LNV_UI_MAX_DEPTH; ++i) {
+            LnvNode nxt;
+            LnvWidgetClassId cid = (i & 1u) ? LNV_WIDGET_GRID : LNV_WIDGET_ROW;
+            LNV_CHECK_OK(lnv_node_create(ui, cid, &nxt));
+            LNV_CHECK_OK(lnv_node_append(ui, cur, nxt));
+            cur = nxt;
+        }
+        v = v_len_dp(42.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, cur, LNV_PROP_WIDTH, &v));
+        v = v_len_dp(24.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, cur, LNV_PROP_HEIGHT, &v));
+        step_frame(ui, 1000000LL, 800.0f, 600.0f, 1.0f);
+        LNV_CHECK_NEAR(lnv_node_bounds(ui, cur).w, 42.0f, 1e-3f);
+        LNV_CHECK_NEAR(lnv_node_bounds(ui, cur).h, 24.0f, 1e-3f);
+    }
+    lnv_ui_destroy(ui);
+    ui = NULL;
+
+    /* 3. OOM during layout scratch growth MUST propagate LNV_ERR_OUT_OF_MEMORY out of lnv_ui_update! */
+    LNV_CHECK_OK(lnv_ui_create(ctx, &ud, &ui));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT));
+    root = lnv_ui_root(ui);
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col));
+    LNV_CHECK_OK(lnv_node_append(ui, root, col));
+    for (i = 0u; i < 128u; ++i) {
+        LnvNode item;
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &item));
+        LNV_CHECK_OK(lnv_node_append(ui, col, item));
+    }
+    /* First update without frame reconciles styles cleanly so only layout scratch needs to grow on next frame. */
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    {
+        LnvUiFrameInfo fi;
+        memset(&fi, 0, sizeof(fi));
+        fi.size = (uint32_t)sizeof(fi);
+        fi.time_ns = 1000000LL;
+        fi.width = 800.0f;
+        fi.height = 600.0f;
+        fi.content_scale = 1.0f;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        stats.fail_next_alloc = true;
+        LNV_CHECK(lnv_ui_update(ui) == LNV_ERR_OUT_OF_MEMORY);
+        stats.fail_next_alloc = false;
+    }
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.units_box_visibility_snap", test_units_box_visibility_snap},
     {"ui.layout.row_and_column", test_row_and_column},
@@ -995,5 +1130,6 @@ LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.scroll_view", test_scroll_view},
     {"ui.layout.custom_widget_cache_immutability_and_zero_alloc",
      test_custom_widget_cache_immutability_and_zero_alloc},
+    {"ui.layout.scroll_1000_zero_alloc_deep_256_and_oom", test_scroll_1000_zero_alloc_deep_256_and_oom},
 };
 LNV_TEST_SUITE_COUNT(ui_layout);

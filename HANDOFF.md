@@ -6,21 +6,22 @@
 
 ## 2026-12-08 · Neon · T2-UI-01 PR 3/5：两遍布局引擎与 7 个内置布局容器（分支 `neon/T2-UI-01-p3-layout`，基于 `neon/T2-UI-01-p2-style`）
 
-状态：`in progress`（按 RFC-0011 §5 与 §6.2 实现两遍布局引擎与 7 个内置布局容器，目标分支设为 `neon/T2-UI-01-p2-style`，待 PR #84 合并后自动切回 `main`。本机验证：Windows 全部 4 个预设 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`ui.core`、`ui.style`、`ui.layout`、`bench.ui_memory` 与 `lnv_all_cpp_unity`；Windows Release 1 万节点主题树实测 `305.61 B/节点`（加 20% 本地属性 `334.41 B/节点`，仍远低于 `≤ 512 B/节点`）；`metagen.py`、`test_metagen.py`、`api_reference.py`、`check_repo.py`（含第 9 项 `not_implemented.py`）全过；Linux / macOS / Android 与含 `ui_widgets.h` 的 `shared.exports` 待本 PR CI 验证）。
+状态：`in progress`（按 RFC-0011 §5 与 §6.2 实现两遍布局引擎与 7 个内置布局容器，并完成 Claude 审查提出的全部 4 项修改，目标分支 `neon/T2-UI-01-p2-style`。本机验证：Windows 全部 4 个预设 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`ui.core`、`ui.style`、`ui.layout`、`bench.ui_memory`、`bench.ui_layout` 与 `lnv_all_cpp_unity`；Windows Release 实测 `full_relayout_1000` P50 `0.2295 ms`、`scroll_frame_1000` P50 `0.1007 ms`（均 0 稳态分配，对照 `01-budget` ≤ 2 ms，见 `reports/2026-12-08-ui-layout-1k-bench.md`），1 万节点主题树 `305.61 B/节点`；`metagen.py`、`test_metagen.py`、`api_reference.py`、`check_repo.py` 全过；Linux / macOS / Android 及 `shared.exports` 待本 PR CI 验证）。
 
 ### 做了什么
 - **公共头文件、导出与未实现登记（`include/lunivect/ui.h`、`tests/CMakeLists.txt`、`docs/status/feature-matrix.md`、`docs/api/reference/{README,ui}.md`、`schemas/api.schema.json`）**：
   - 新增 `LNV_WIDGETS_LAYOUT` / `LNV_WIDGETS_BASIC`、`lnv_ui_register_builtin_widgets`、`lnv_node_bounds` / `lnv_node_window_bounds`、`lnv_widget_measure_child` / `lnv_widget_arrange_child`、`lnv_scroll_view_scroll_to`、`lnv_node_scroll_into_view`；
   - `tests/CMakeLists.txt` 的 `shared.exports` 纳入 `include/lunivect/ui_widgets.h`；已实现 7 个布局容器注册函数，其余 14 个基础/窗口控件注册函数与 `LNV_WIDGETS_BASIC` 诚实返回 `LNV_ERR_NOT_IMPLEMENTED` 并在 `docs/status/feature-matrix.md`「未实现登记」中逐一登记（AGENTS §2.1）。
 - **两遍布局引擎与 7 个内置布局容器（`src/ui/ui_layout.c`、`ui_internal.h`、`ui_registry.c`、`ui_tree.c`、`ui_props.c`、`ui_anim.c`、`ui_theme.c`）**：
-  - 核心引擎：单位换算（`dp`/`px`/`%` 对 `INFINITY` 退化为 `auto`/`em`/`fill`/`auto`）、`Control` 盒模型（`margin`/`borderThickness`/`padding`）、`visibility`（`visible`/`hidden`/`collapsed`）、约束缓存（`content_scale` 变化自动失效）、双角物理像素对齐（`floorf(dip * scale + 0.5f) / scale`，消除相邻兄弟 1 px 裂缝）、RTL + `mirror` 镜像、`measure`/`arrange` 期间写树或写属性统一返回 `LNV_ERR_PRECONDITION`（RFC §6），稳态重排零堆分配（64 子项 / 32 轨道栈缓冲）；
-  - 7 个内置布局容器：`Row` / `Column`（`gap`、加权 `fill`、6 种 `mainAlign`、`crossAlign` 含 `baseline`、`wrap` 多行折行、RTL 镜像）、`Grid`（`dp`/`auto`/`*` 轨道、行列间距、多跨 WPF 分配、跨 `Grid` 的 `shared_group` 两遍收敛与引用计数字符串安全、RTL 列镜像）、`Stack`、`Absolute`（`left`/`top`/`right`/`bottom` 双边拉伸且 RTL 不翻转）、`Dock`（`lastChildFill` + RTL 翻转）、`ScrollView`（滚动轴无限约束测量、`scroll_to` 钳制与平滑动画/`reduced_motion`、`scroll_into_view` 支持嵌套滚动视图）；
-  - 修复 `ui_registry.c` 中预注册事件 `onScroll` 路由为 `LNV_ROUTING_DIRECT`，与 `metadata/widgets/ScrollView.json` 一致。
-- **单元测试（`tests/ui/test_ui_layout.c` → `ui.layout`）**：
-  - 5 组测试覆盖单位/盒模型/可见性/DPI 缩放失效/1.5× 像素对齐零缝隙、`Row`/`Column` 全部主轴与交叉轴对齐/`baseline`/折行/RTL、`Grid`（含 `shared_group` 跨帧保持与多跨）/`Stack`/`Absolute`/`Dock`、`ScrollView` 钳制/平滑滚动/嵌套 `scroll_into_view`、自定义控件测量缓存命中/布局期不可变性校验与 20 帧重排零堆分配证明。
+  - 核心引擎：单位换算（`dp`/`px`/`%` 对 `INFINITY` 退化为 `auto`/`em`/`fill`/`auto`）、`Control` 盒模型（`margin`/`borderThickness`/`padding`）、`visibility`（`visible`/`hidden`/`collapsed`）、约束缓存（`content_scale` 变化自动失效）、双角物理像素对齐（`floorf(dip * scale + 0.5f) / scale`，消除相邻兄弟 1 px 裂缝）、RTL + `mirror` 镜像、`measure`/`arrange` 期间写树或写属性统一返回 `LNV_ERR_PRECONDITION`（RFC §6）；
+  - 按审查意见加固：① 样式协调中 `inherit_cache`（字号/字族/字重/字形/语言）变化时给节点标记 `MEASURE|ARRANGE|RENDER`，方向变化标记 `ARRANGE|RENDER`，确保 `em` 等后代正确重测；② 取消容器栈数组与每遍堆分配，改用 UI 自有的只增不减暂存栈（`layout_flex_scratch`/`layout_grid_tracks`/`layout_grid_cells` 按位标记/回退），扩容失败经 `lnv_uilay_run_` → `lnv_ui_update` 返回 `LNV_ERR_OUT_OF_MEMORY`；③ `onScroll` 在 `ui_registry.c` 与 `metadata/widgets/ScrollView.json` 中统一为冒泡路由（`LNV_ROUTING_BUBBLE`，对齐 RFC-0011 §7）并重新生成表与文档；
+  - 7 个内置布局容器：`Row` / `Column`（`gap`、加权 `fill`、6 种 `mainAlign`、`crossAlign` 含 `baseline`、`wrap` 多行折行、RTL 镜像）、`Grid`（`dp`/`auto`/`*` 轨道、行列间距、多跨 WPF 分配、跨 `Grid` 的 `shared_group` 两遍收敛与引用计数字符串安全、RTL 列镜像）、`Stack`、`Absolute`（`left`/`top`/`right`/`bottom` 双边拉伸且 RTL 不翻转）、`Dock`（`lastChildFill` + RTL 翻转）、`ScrollView`（滚动轴无限约束测量、`scroll_to` 钳制与平滑动画/`reduced_motion`、`scroll_into_view` 支持嵌套滚动视图）。
+- **单元测试与布局基准（`tests/ui/test_ui_layout.c` → `ui.layout`、`benchmarks/ui/bench_ui_layout.c` → `bench.ui_layout`、`reports/2026-12-08-ui-layout-1k-bench.md`）**：
+  - 6 组测试覆盖单位/盒模型/可见性/根 `fontSize 20→10` 继承重测/DPI 缩放失效/1.5× 零缝隙对齐、`Row`/`Column` 全对齐与 `baseline`/折行/RTL、`Grid`/`Stack`/`Absolute`/`Dock`、`ScrollView` 与嵌套 `scroll_into_view`、自定义控件测量缓存命中/布局期不可变性/20 帧零分配、以及 **1,000 子节点 `ScrollView` 滚动零分配 + 256 层嵌套 `Grid`/`Row`（ASan 通过）+ 暂存栈 OOM 传递**；
+  - 新增 `bench-ui-layout`（`full_relayout_1000` P50 `0.2295 ms`、`scroll_frame_1000` P50 `0.1007 ms`，均 0 稳态分配）。
 
 ### 下一步
-- 待审 PR 已达 3 个上限（PR #83、PR #84、本 PR），暂停开新实现 PR，等待 Claude 审查并推进；后续按 RFC-0011 §十六 继续 `T2-UI-01` PR 4/5（输入路由、焦点/键盘/IME、剪贴板/光标、绘制流水线）。
+- 等待 PR #83 自动合并及 PR #84/#85 复审；PR #83 合并后（待审 PR 降至 2 个）继续推进 `T2-UI-01` PR 4/5（输入路由、焦点/键盘/IME、剪贴板/光标、绘制流水线，顺带收口 #83/#84/#85 审查意见中的非阻塞优化项）。
 
 ---
 

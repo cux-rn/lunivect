@@ -510,7 +510,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
 
     /* 4. Measure & arrange dirty subtrees against current viewport (RFC-0011 §5). */
     if (r == LNV_OK && ui->has_frame && (ui->tree_dirty & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE)) != 0u) {
-        lnv_uilay_run_(ui);
+        r = lnv_uilay_run_(ui);
     }
 
     /* 5. Reclaim unused stale style sets and compiled themes only when themes or registry changed. */

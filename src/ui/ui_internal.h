@@ -329,6 +329,10 @@ struct LnvUi {
     LnvNode layout_active_node;
     LnvVec2 layout_parent_origin;/* viewport origin of active arrange parent */
     LnvVec layout_shared_groups; /* LnvUiSharedTrackGroup_ (Grid shared_group sync) */
+    LnvVec layout_flex_scratch;  /* monotonic LnvUiFlexItem_ scratch stack (mark/rewind) */
+    LnvVec layout_grid_tracks;   /* monotonic LnvUiGridTrackCalc_ scratch stack (mark/rewind) */
+    LnvVec layout_grid_cells;    /* monotonic LnvUiGridCell_ scratch stack (mark/rewind) */
+    LnvResult layout_error;      /* sticky error (e.g. OOM) propagated out of lnv_uilay_run_ */
     bool layout_shared_grew;     /* set during pass 1 if any shared track group increased */
     float layout_last_scale;     /* last content_scale used for layout measure cache */
 
@@ -465,7 +469,7 @@ uint64_t lnv_theme_id_(const LnvTheme *theme);
 /* ui_layout.c */
 LnvResult lnv_uilay_init_(LnvUi *ui);
 void lnv_uilay_destroy_(LnvUi *ui);
-void lnv_uilay_run_(LnvUi *ui);
+LnvResult lnv_uilay_run_(LnvUi *ui);
 LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
 
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */
