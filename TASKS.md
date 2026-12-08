@@ -90,12 +90,12 @@
 | T2-TEXT-02 | 彩色字形 | POC-T2, R2D-03 | done（PR #70、#71、#72，CI：COLRv1/COLRv0/CBDT/sbix 与 UTS #51 Emoji 呈现方式、Render2D RGBA8 软配额字形页与 `r2d_color_text_{100,125,150,200}` 三后端四 DPI Golden 全过，硬件 RTX 4070 D3D11/Vulkan 通过，`seguiemj.ttf` 32 px 0.148 ms / 128 px 1.284 ms；未在 Android 实机上运行） |
 | T2-ANIM-01 | Animation 基础 | RFC-04 | done（PR #64、#68、#72，CI） |
 | T2-META-01 | 元数据管线 `tools/metagen` | RFC-03 | done（PR #81，CI） |
-| T2-UI-01 | UI 核心 | RFC-03, META-01, R2D-01, TEXT-01, ANIM-01 | in progress（Neon，2026-12-08；PR 1：节点树、属性系统、动画层） |
+| T2-UI-01 | UI 核心 | RFC-03, META-01, R2D-01, TEXT-01, ANIM-01 | in progress（Neon，2026-12-08；PR #83–#86 已合入，PR #88 审查修复已推送） |
 | T2-UI-02 | Phase 2 控件 | UI-01, R2D-03 | not started |
-| T2-APP-02 | App 接入 UI | UI-01, PLAT-03 | not started |
+| T2-APP-02 | App 接入 UI | UI-01, PLAT-03 | in progress（Neon，2026-12-09） |
 | T2-GAL-01 | Gallery v1 | UI-02, APP-02 | not started |
 | T2-AI-01 | `SKILL.md` 与 `llms.txt` v0 | META-01, APP-02 | not started |
 | T2-BENCH-02 | 基准扩展与启动时间分解（KI-030） | GPU-01, GAL-01 | not started |
 | T2-POC-3 | 平台 PoC 剩余部分（输入法、标题栏、时间戳） | — | done（PR #73、#74、#75，CI；详见 `docs/poc/results/poc-3.md` 与 ADR-0004） |
-| T2-PLAT-03 | Platform 增补：打开 URL、自定义标题栏命中测试（Windows 子类，ADR-0004 决策 6）；Core 的 `LnvSystemCursor` 移动与 `LnvWindowHit` | RFC-0011 | in progress（Neon，2026-12-08；Core 类型已于 PR #79 合入，Platform 增补见 PR #80） |
+| T2-PLAT-03 | Platform 增补：打开 URL、自定义标题栏命中测试（Windows 子类，ADR-0004 决策 6）；Core 的 `LnvSystemCursor` 移动与 `LnvWindowHit` | RFC-0011 | done（PR #79、#80，CI；Windows 子类实测通过，Linux/macOS `SDL_SetWindowHitTest` 与真机 Win11 贴靠布局留真机验收） |
 | T2-AND-02 | Android 窗口 PoC（PoC-7 剩余部分） | 负责人确认下载 GameActivity（已批准，DECISIONS.md 2026-12-05） | done（Neon，2026-12-05；小米 14 Pro Android 16 / Adreno 750 实体机实测通过，见 `docs/poc/results/poc-7.md`；未在其他 Android 机型/API 26–35/模拟器测试） |

@@ -681,6 +681,12 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
         (void)lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_destroy: root node cannot be destroyed");
         return;
     }
+    if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+        /* Close open popup first so POPUP_CLOSED fires and focus restores to prev_focus. */
+        lnv_ui_close_popup(ui, node);
+        n = lnv_ui_get_node_(ui, node);
+        if (n == NULL) return;
+    }
     {
         LnvNode old_parent = n->parent;
         lnv_uitree_unlink_(ui, n);

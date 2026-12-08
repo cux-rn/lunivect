@@ -487,6 +487,26 @@ static bool lnv_uiev_dispatch_internal_(LnvUi *ui, LnvNode target, LnvUiEventTyp
         }
     }
 
+    /* 4. Unhandled CLICK executes the first bound LNV_PROP_COMMAND along the bubble chain (shared by pointer & semantic clicks). */
+    if (type == LNV_UI_EVENT_CLICK && !ev.handled) {
+        const LnvUiPropEntry_ *p_cmd = lnv_uireg_prop_by_id_(ui, LNV_PROP_COMMAND);
+        if (p_cmd != NULL) {
+            for (i = len; i > 0u; --i) {
+                const LnvUiNode_ *cn = lnv_ui_get_node_(ui, chain[i - 1u]);
+                if (cn != NULL && lnv_uiprop_is_applicable_(ui, cn, p_cmd)) {
+                    LnvValue cv;
+                    (void)lnv_uiprop_eval_(ui, cn, p_cmd, &cv);
+                    if (cv.type == LNV_VALUE_COMMAND && cv.u.command.id != 0u &&
+                        lnv_ui_command_is_enabled(ui, cv.u.command)) {
+                        (void)lnv_ui_command_execute(ui, cv.u.command);
+                        ev.handled = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     return ev.handled;
 }
 

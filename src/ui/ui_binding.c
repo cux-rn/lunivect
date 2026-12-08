@@ -48,13 +48,6 @@ static LnvResult lnv_uibind_validate_path_(const char *path, size_t *out_len)
     return LNV_OK;
 }
 
-static bool lnv_store_path_matches_(const char *sub_path, size_t sub_len, const char *changed_path, size_t chg_len)
-{
-    if (chg_len < sub_len) return false;
-    if (memcmp(changed_path, sub_path, sub_len) != 0) return false;
-    return chg_len == sub_len || changed_path[sub_len] == '.';
-}
-
 /* ==== Self-Contained Value Deep Copy for LnvStore (Independent of Any LnvUi) ================= */
 
 typedef struct LnvStoreVal_ {
@@ -267,11 +260,35 @@ static void lnv_store_val_materialize_(const LnvStoreVal_ *sv, LnvValue *dst)
     }
 }
 
+static uint64_t lnv_store_hash_path_(const char *s, size_t len)
+{
+    uint64_t h = 14695981039346656037ULL;
+    size_t i;
+    for (i = 0u; i < len; ++i) {
+        h ^= (uint8_t)s[i];
+        h *= 1099511628211ULL;
+    }
+    return h != 0u ? h : 1u;
+}
+
+static uint64_t lnv_store_hash_u64_(uint64_t x)
+{
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return x != 0u ? x : 1u;
+}
+
 /* ==== LnvStore Standard Observable Store (RFC-0011 §9) ======================================= */
+
+#define LNV_STORE_SUB_NONE UINT32_MAX
 
 typedef struct LnvStoreItem_ {
     char *path;
     size_t path_len;
+    uint64_t hash;
     LnvStoreVal_ val;
 } LnvStoreItem_;
 
@@ -279,8 +296,12 @@ typedef struct LnvStoreSub_ {
     uint64_t token;
     char *path;
     size_t path_len;
+    uint64_t path_hash;
     LnvModelChangedFn fn;
     void *user;
+    uint32_t next_path;          /* bucket chain in sub_path_buckets (LNV_STORE_SUB_NONE = end) */
+    uint32_t next_tok;           /* bucket chain in sub_tok_buckets OR free-slot chain */
+    bool alive;
 } LnvStoreSub_;
 
 struct LnvStore {
@@ -288,10 +309,97 @@ struct LnvStore {
     LnvContext *ctx;
     const LnvAllocator *alloc;
     LnvVec items;                /* LnvStoreItem_ */
-    LnvVec subs;                 /* LnvStoreSub_ */
+    uint32_t *item_buckets;      /* open-addressing index into items (0 = empty, else idx + 1) */
+    uint32_t item_bucket_cap;
+    LnvVec subs;                 /* LnvStoreSub_ (slot-stable with free-list) */
+    uint32_t sub_alive_count;
+    uint32_t sub_free_head;      /* LNV_STORE_SUB_NONE = none */
+    uint32_t *sub_path_buckets;  /* chained bucket heads by path (LNV_STORE_SUB_NONE = empty) */
+    uint32_t sub_path_cap;
+    uint32_t *sub_tok_buckets;   /* chained bucket heads by token (LNV_STORE_SUB_NONE = empty) */
+    uint32_t sub_tok_cap;
     LnvVec notify_scratch;       /* uint64_t tokens snapshot */
     uint64_t next_token;
 };
+
+static LnvResult lnv_store_rehash_items_(LnvStore *st, uint32_t new_cap)
+{
+    uint32_t *nb;
+    size_t bytes = 0u, i;
+    if (lnv_mul_overflow_size((size_t)new_cap, sizeof(uint32_t), &bytes)) return LNV_ERR_OVERFLOW;
+    nb = (uint32_t *)lnv_alloc(st->alloc, bytes, LNV_ALIGNOF(uint32_t));
+    if (nb == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(nb, 0, bytes);
+    for (i = 0u; i < st->items.count; ++i) {
+        const LnvStoreItem_ *it = LNV_VEC_AT(&st->items, LnvStoreItem_, i);
+        uint32_t mask = new_cap - 1u;
+        uint32_t slot = (uint32_t)(it->hash & mask);
+        while (nb[slot] != 0u) slot = (slot + 1u) & mask;
+        nb[slot] = (uint32_t)(i + 1u);
+    }
+    if (st->item_buckets != NULL) {
+        lnv_free(st->alloc, st->item_buckets, (size_t)st->item_bucket_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    }
+    st->item_buckets = nb;
+    st->item_bucket_cap = new_cap;
+    return LNV_OK;
+}
+
+static size_t lnv_store_find_item_(const LnvStore *st, const char *path, size_t plen, uint64_t hash)
+{
+    uint32_t mask, slot;
+    if (st->item_bucket_cap == 0u) return SIZE_MAX;
+    mask = st->item_bucket_cap - 1u;
+    slot = (uint32_t)(hash & mask);
+    while (st->item_buckets[slot] != 0u) {
+        size_t idx = (size_t)(st->item_buckets[slot] - 1u);
+        const LnvStoreItem_ *it = LNV_VEC_AT(&st->items, LnvStoreItem_, idx);
+        if (it->hash == hash && it->path_len == plen && memcmp(it->path, path, plen) == 0) return idx;
+        slot = (slot + 1u) & mask;
+    }
+    return SIZE_MAX;
+}
+
+static LnvResult lnv_store_rehash_subs_(LnvStore *st, uint32_t new_cap)
+{
+    uint32_t *pb = NULL, *tb = NULL;
+    size_t bytes = 0u, i;
+    if (lnv_mul_overflow_size((size_t)new_cap, sizeof(uint32_t), &bytes)) return LNV_ERR_OVERFLOW;
+    pb = (uint32_t *)lnv_alloc(st->alloc, bytes, LNV_ALIGNOF(uint32_t));
+    tb = (uint32_t *)lnv_alloc(st->alloc, bytes, LNV_ALIGNOF(uint32_t));
+    if (pb == NULL || tb == NULL) {
+        if (pb != NULL) lnv_free(st->alloc, pb, bytes, LNV_ALIGNOF(uint32_t));
+        if (tb != NULL) lnv_free(st->alloc, tb, bytes, LNV_ALIGNOF(uint32_t));
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    for (i = 0u; i < (size_t)new_cap; ++i) {
+        pb[i] = LNV_STORE_SUB_NONE;
+        tb[i] = LNV_STORE_SUB_NONE;
+    }
+    for (i = 0u; i < st->subs.count; ++i) {
+        LnvStoreSub_ *s = LNV_VEC_AT(&st->subs, LnvStoreSub_, i);
+        uint32_t mask = new_cap - 1u;
+        uint32_t pslot, tslot;
+        if (!s->alive) continue;
+        pslot = (uint32_t)(s->path_hash & mask);
+        s->next_path = pb[pslot];
+        pb[pslot] = (uint32_t)i;
+        tslot = (uint32_t)(lnv_store_hash_u64_(s->token) & mask);
+        s->next_tok = tb[tslot];
+        tb[tslot] = (uint32_t)i;
+    }
+    if (st->sub_path_buckets != NULL) {
+        lnv_free(st->alloc, st->sub_path_buckets, (size_t)st->sub_path_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    }
+    if (st->sub_tok_buckets != NULL) {
+        lnv_free(st->alloc, st->sub_tok_buckets, (size_t)st->sub_tok_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    }
+    st->sub_path_buckets = pb;
+    st->sub_path_cap = new_cap;
+    st->sub_tok_buckets = tb;
+    st->sub_tok_cap = new_cap;
+    return LNV_OK;
+}
 
 static LnvResult lnv_store_model_get_(LnvModel *model, const char *path, LnvValue *out_value)
 {
@@ -307,8 +415,11 @@ static LnvResult lnv_store_model_subscribe_(LnvModel *model, const char *path, L
                                             uint64_t *out_token)
 {
     LnvStore *st = (LnvStore *)model;
-    LnvStoreSub_ sub;
+    LnvStoreSub_ *s;
     size_t plen = 0u;
+    uint32_t idx, pslot, tslot;
+    uint64_t phash;
+    char *pcopy;
     LnvResult r;
     LNV_VERIFY_ARG(st != NULL && path != NULL && fn != NULL && out_token != NULL);
     *out_token = 0u;
@@ -317,39 +428,93 @@ static LnvResult lnv_store_model_subscribe_(LnvModel *model, const char *path, L
     r = lnv_uibind_validate_path_(path, &plen);
     if (r != LNV_OK) return r;
 
-    memset(&sub, 0, sizeof(sub));
-    sub.path = lnv_uival_strdup_(st->alloc, path, plen);
-    if (sub.path == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    sub.path_len = plen;
-    sub.token = ++st->next_token;
-    sub.fn = fn;
-    sub.user = user;
-    r = lnv_vec_push(&st->subs, &sub);
-    if (r != LNV_OK) {
-        lnv_uival_strfree_(st->alloc, sub.path);
-        return r;
+    if (st->sub_path_cap == 0u || (st->sub_alive_count + 1u) * 10u >= st->sub_path_cap * 7u) {
+        uint32_t new_cap = st->sub_path_cap == 0u ? 16u : st->sub_path_cap * 2u;
+        r = lnv_store_rehash_subs_(st, new_cap);
+        if (r != LNV_OK) return r;
     }
-    *out_token = sub.token;
+
+    pcopy = lnv_uival_strdup_(st->alloc, path, plen);
+    if (pcopy == NULL) return LNV_ERR_OUT_OF_MEMORY;
+
+    if (st->sub_free_head != LNV_STORE_SUB_NONE) {
+        idx = st->sub_free_head;
+        s = LNV_VEC_AT(&st->subs, LnvStoreSub_, idx);
+        st->sub_free_head = s->next_tok;
+    } else {
+        LnvStoreSub_ empty;
+        memset(&empty, 0, sizeof(empty));
+        r = lnv_vec_push(&st->subs, &empty);
+        if (r != LNV_OK) {
+            lnv_uival_strfree_(st->alloc, pcopy);
+            return r;
+        }
+        idx = (uint32_t)(st->subs.count - 1u);
+        s = LNV_VEC_AT(&st->subs, LnvStoreSub_, idx);
+    }
+
+    phash = lnv_store_hash_path_(pcopy, plen);
+    s->token = ++st->next_token;
+    s->path = pcopy;
+    s->path_len = plen;
+    s->path_hash = phash;
+    s->fn = fn;
+    s->user = user;
+    s->alive = true;
+
+    pslot = (uint32_t)(phash & (st->sub_path_cap - 1u));
+    s->next_path = st->sub_path_buckets[pslot];
+    st->sub_path_buckets[pslot] = idx;
+
+    tslot = (uint32_t)(lnv_store_hash_u64_(s->token) & (st->sub_tok_cap - 1u));
+    s->next_tok = st->sub_tok_buckets[tslot];
+    st->sub_tok_buckets[tslot] = idx;
+
+    st->sub_alive_count++;
+    *out_token = s->token;
     return LNV_OK;
 }
 
 static void lnv_store_model_unsubscribe_(LnvModel *model, uint64_t token)
 {
     LnvStore *st = (LnvStore *)model;
-    size_t i;
-    if (st == NULL || token == 0u) return;
+    uint32_t tslot, pslot, *pp, idx = LNV_STORE_SUB_NONE;
+    LnvStoreSub_ *s = NULL;
+    if (st == NULL || token == 0u || st->sub_tok_cap == 0u) return;
     if (lnv_context_check_thread(st->ctx) != LNV_OK) return;
-    for (i = 0u; i < st->subs.count; ++i) {
-        LnvStoreSub_ *s = LNV_VEC_AT(&st->subs, LnvStoreSub_, i);
-        if (s->token == token) {
-            lnv_uival_strfree_(st->alloc, s->path);
-            if (i + 1u < st->subs.count) {
-                *s = *LNV_VEC_AT(&st->subs, LnvStoreSub_, st->subs.count - 1u);
-            }
-            st->subs.count--;
-            return;
+
+    tslot = (uint32_t)(lnv_store_hash_u64_(token) & (st->sub_tok_cap - 1u));
+    pp = &st->sub_tok_buckets[tslot];
+    while (*pp != LNV_STORE_SUB_NONE) {
+        idx = *pp;
+        s = LNV_VEC_AT(&st->subs, LnvStoreSub_, idx);
+        if (s->token == token && s->alive) {
+            *pp = s->next_tok;
+            break;
         }
+        pp = &s->next_tok;
+        s = NULL;
     }
+    if (s == NULL) return;
+
+    pslot = (uint32_t)(s->path_hash & (st->sub_path_cap - 1u));
+    pp = &st->sub_path_buckets[pslot];
+    while (*pp != LNV_STORE_SUB_NONE) {
+        if (*pp == idx) {
+            *pp = s->next_path;
+            break;
+        }
+        pp = &LNV_VEC_AT(&st->subs, LnvStoreSub_, *pp)->next_path;
+    }
+
+    lnv_uival_strfree_(st->alloc, s->path);
+    s->path = NULL;
+    s->path_len = 0u;
+    s->alive = false;
+    s->next_path = LNV_STORE_SUB_NONE;
+    s->next_tok = st->sub_free_head;
+    st->sub_free_head = idx;
+    if (st->sub_alive_count > 0u) st->sub_alive_count--;
 }
 
 static const LnvModelVtbl lnv_store_vtbl_ = {
@@ -385,6 +550,7 @@ LnvResult lnv_store_create(LnvContext *ctx, const LnvStoreDesc *desc, LnvStore *
     st->model.vtbl = &lnv_store_vtbl_;
     st->ctx = ctx;
     st->alloc = alloc;
+    st->sub_free_head = LNV_STORE_SUB_NONE;
     lnv_vec_init(&st->items, alloc, sizeof(LnvStoreItem_), LNV_ALIGNOF(LnvStoreItem_));
     lnv_vec_init(&st->subs, alloc, sizeof(LnvStoreSub_), LNV_ALIGNOF(LnvStoreSub_));
     lnv_vec_init(&st->notify_scratch, alloc, sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
@@ -418,7 +584,16 @@ void lnv_store_destroy(LnvStore *store)
     }
     for (i = 0u; i < store->subs.count; ++i) {
         LnvStoreSub_ *s = LNV_VEC_AT(&store->subs, LnvStoreSub_, i);
-        lnv_uival_strfree_(alloc, s->path);
+        if (s->alive) lnv_uival_strfree_(alloc, s->path);
+    }
+    if (store->item_buckets != NULL) {
+        lnv_free(alloc, store->item_buckets, (size_t)store->item_bucket_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    }
+    if (store->sub_path_buckets != NULL) {
+        lnv_free(alloc, store->sub_path_buckets, (size_t)store->sub_path_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    }
+    if (store->sub_tok_buckets != NULL) {
+        lnv_free(alloc, store->sub_tok_buckets, (size_t)store->sub_tok_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
     }
     lnv_vec_destroy(&store->items);
     lnv_vec_destroy(&store->subs);
@@ -432,12 +607,29 @@ LnvModel *lnv_store_model(LnvStore *store)
     return store != NULL ? &store->model : NULL;
 }
 
+static void lnv_store_collect_path_subs_(LnvStore *st, const char *prefix, size_t prefix_len)
+{
+    uint64_t h;
+    uint32_t idx;
+    if (st->sub_path_cap == 0u) return;
+    h = lnv_store_hash_path_(prefix, prefix_len);
+    idx = st->sub_path_buckets[(uint32_t)(h & (st->sub_path_cap - 1u))];
+    while (idx != LNV_STORE_SUB_NONE) {
+        const LnvStoreSub_ *s = LNV_VEC_AT(&st->subs, LnvStoreSub_, idx);
+        if (s->alive && s->path_hash == h && s->path_len == prefix_len && memcmp(s->path, prefix, prefix_len) == 0) {
+            uint64_t tok = s->token;
+            (void)lnv_vec_push(&st->notify_scratch, &tok);
+        }
+        idx = s->next_path;
+    }
+}
+
 LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValue *value)
 {
-    size_t plen = 0u, i, mark;
+    size_t plen = 0u, i, mark, idx;
+    uint64_t hash;
     LnvStoreVal_ copy;
     LnvResult r;
-    bool updated = false;
 
     LNV_VERIFY_ARG(store != NULL && path != NULL && value != NULL);
     r = lnv_context_check_thread(store->ctx);
@@ -449,23 +641,30 @@ LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValue *value
     r = lnv_store_val_copy_(store->alloc, value, &copy);
     if (r != LNV_OK) return r;
 
-    for (i = 0u; i < store->items.count; ++i) {
-        LnvStoreItem_ *it = LNV_VEC_AT(&store->items, LnvStoreItem_, i);
-        if (it->path_len == plen && memcmp(it->path, path, plen) == 0) {
-            lnv_store_val_free_(store->alloc, &it->val);
-            it->val = copy;
-            updated = true;
-            break;
-        }
-    }
-    if (!updated) {
+    hash = lnv_store_hash_path_(path, plen);
+    idx = lnv_store_find_item_(store, path, plen, hash);
+    if (idx != SIZE_MAX) {
+        LnvStoreItem_ *it = LNV_VEC_AT(&store->items, LnvStoreItem_, idx);
+        lnv_store_val_free_(store->alloc, &it->val);
+        it->val = copy;
+    } else {
         LnvStoreItem_ ni;
+        uint32_t mask, slot;
+        if (store->item_bucket_cap == 0u || (store->items.count + 1u) * 10u >= (size_t)store->item_bucket_cap * 7u) {
+            uint32_t new_cap = store->item_bucket_cap == 0u ? 16u : store->item_bucket_cap * 2u;
+            r = lnv_store_rehash_items_(store, new_cap);
+            if (r != LNV_OK) {
+                lnv_store_val_free_(store->alloc, &copy);
+                return r;
+            }
+        }
         ni.path = lnv_uival_strdup_(store->alloc, path, plen);
         if (ni.path == NULL) {
             lnv_store_val_free_(store->alloc, &copy);
             return LNV_ERR_OUT_OF_MEMORY;
         }
         ni.path_len = plen;
+        ni.hash = hash;
         ni.val = copy;
         r = lnv_vec_push(&store->items, &ni);
         if (r != LNV_OK) {
@@ -473,28 +672,34 @@ LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValue *value
             lnv_store_val_free_(store->alloc, &ni.val);
             return r;
         }
+        mask = store->item_bucket_cap - 1u;
+        slot = (uint32_t)(hash & mask);
+        while (store->item_buckets[slot] != 0u) slot = (slot + 1u) & mask;
+        store->item_buckets[slot] = (uint32_t)store->items.count;
     }
 
-    /* Notify exact AND prefix subscribers safely via monotonic token snapshot (RFC-0011 §9). */
+    /* Notify exact AND all segment-prefix subscribers in O(segments + matches) via path hash table! */
     mark = store->notify_scratch.count;
-    for (i = 0u; i < store->subs.count; ++i) {
-        const LnvStoreSub_ *s = LNV_VEC_AT(&store->subs, LnvStoreSub_, i);
-        if (lnv_store_path_matches_(s->path, s->path_len, path, plen)) {
-            uint64_t tok = s->token;
-            (void)lnv_vec_push(&store->notify_scratch, &tok);
+    if (store->sub_alive_count > 0u) {
+        for (i = 0u; i < plen; ++i) {
+            if (path[i] == '.') lnv_store_collect_path_subs_(store, path, i);
         }
+        lnv_store_collect_path_subs_(store, path, plen);
     }
     for (i = mark; i < store->notify_scratch.count; ++i) {
         uint64_t tok = *LNV_VEC_AT(&store->notify_scratch, uint64_t, i);
-        size_t j;
         LnvModelChangedFn fn = NULL;
         void *user = NULL;
-        for (j = 0u; j < store->subs.count; ++j) {
-            const LnvStoreSub_ *s = LNV_VEC_AT(&store->subs, LnvStoreSub_, j);
-            if (s->token == tok) {
-                fn = s->fn;
-                user = s->user;
-                break;
+        if (store->sub_tok_cap > 0u) {
+            uint32_t sidx = store->sub_tok_buckets[(uint32_t)(lnv_store_hash_u64_(tok) & (store->sub_tok_cap - 1u))];
+            while (sidx != LNV_STORE_SUB_NONE) {
+                const LnvStoreSub_ *s = LNV_VEC_AT(&store->subs, LnvStoreSub_, sidx);
+                if (s->alive && s->token == tok) {
+                    fn = s->fn;
+                    user = s->user;
+                    break;
+                }
+                sidx = s->next_tok;
             }
         }
         if (fn != NULL) fn(user, path);
@@ -505,7 +710,7 @@ LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValue *value
 
 LnvResult lnv_store_get(LnvStore *store, const char *path, LnvValue *out_value)
 {
-    size_t plen = 0u, i;
+    size_t plen = 0u, idx;
     LnvResult r;
     LNV_VERIFY_ARG(store != NULL && path != NULL && out_value != NULL);
     memset(out_value, 0, sizeof(*out_value));
@@ -513,12 +718,10 @@ LnvResult lnv_store_get(LnvStore *store, const char *path, LnvValue *out_value)
     if (r != LNV_OK) return r;
     r = lnv_uibind_validate_path_(path, &plen);
     if (r != LNV_OK) return r;
-    for (i = 0u; i < store->items.count; ++i) {
-        const LnvStoreItem_ *it = LNV_VEC_AT(&store->items, LnvStoreItem_, i);
-        if (it->path_len == plen && memcmp(it->path, path, plen) == 0) {
-            lnv_store_val_materialize_(&it->val, out_value);
-            return LNV_OK;
-        }
+    idx = lnv_store_find_item_(store, path, plen, lnv_store_hash_path_(path, plen));
+    if (idx != SIZE_MAX) {
+        lnv_store_val_materialize_(&LNV_VEC_AT(&store->items, LnvStoreItem_, idx)->val, out_value);
+        return LNV_OK;
     }
     return LNV_ERR_NOT_FOUND;
 }
@@ -528,6 +731,7 @@ LnvResult lnv_store_get(LnvStore *store, const char *path, LnvValue *out_value)
 typedef struct LnvUiBindEntry_ {
     LnvUi *ui;
     LnvSubscription self_handle;
+    LnvSubscription next_node_bind; /* intrusive per-node singly-linked list */
     LnvNode node;
     LnvPropId prop_id;
     LnvModel *model;
@@ -625,9 +829,39 @@ static void lnv_uibind_release_raw_(LnvUi *ui, uint64_t raw)
     LnvUiBindEntry_ **slot = (LnvUiBindEntry_ **)lnv_handle_table_get(&ui->bindings, raw);
     LnvUiBindEntry_ *be;
     LnvNode owner_node;
+    LnvSubscription self_h;
+    LnvSubscription next_h;
     if (slot == NULL || *slot == NULL) return;
     be = *slot;
     owner_node = be->node;
+    self_h = be->self_handle;
+    next_h = be->next_node_bind;
+
+    /* Unlink from owner node's intrusive binding list in O(node bindings). */
+    {
+        uint64_t nraw = lnv_ui_decode_handle_(ui, owner_node.id);
+        LnvUiNode_ *n = nraw != 0u ? (LnvUiNode_ *)lnv_handle_table_get(&ui->nodes, nraw) : NULL;
+        if (n != NULL) {
+            if (n->first_bind.id == self_h.id) {
+                n->first_bind = next_h;
+            } else {
+                LnvSubscription cur = n->first_bind;
+                while (cur.id != 0u) {
+                    LnvUiBindEntry_ *ce = lnv_uibind_get_(ui, cur);
+                    if (ce == NULL) break;
+                    if (ce->next_node_bind.id == self_h.id) {
+                        ce->next_node_bind = next_h;
+                        break;
+                    }
+                    cur = ce->next_node_bind;
+                }
+            }
+            if (n->first_bind.id == 0u) {
+                n->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HAS_BINDING);
+            }
+        }
+    }
+
     if (be->subscribed && be->model != NULL && be->model->vtbl != NULL && be->model->vtbl->unsubscribe != NULL) {
         be->model->vtbl->unsubscribe(be->model, be->model_token);
         be->subscribed = false;
@@ -636,25 +870,6 @@ static void lnv_uibind_release_raw_(LnvUi *ui, uint64_t raw)
     lnv_free(ui->alloc, be, sizeof(LnvUiBindEntry_), LNV_ALIGNOF(LnvUiBindEntry_));
     *slot = NULL;
     (void)lnv_handle_table_release(&ui->bindings, raw);
-
-    /* Update HAS_BINDING flag on owner node if no bindings remain on it. */
-    {
-        LnvUiNode_ *n = lnv_ui_get_node_(ui, owner_node);
-        if (n != NULL) {
-            uint32_t cur = 0u;
-            uint64_t r2 = 0u;
-            void *p2 = NULL;
-            bool any = false;
-            while (lnv_handle_table_next(&ui->bindings, &cur, &r2, &p2)) {
-                LnvUiBindEntry_ *e2 = *(LnvUiBindEntry_ **)p2;
-                if (e2 != NULL && e2->node.id == owner_node.id) {
-                    any = true;
-                    break;
-                }
-            }
-            if (!any) n->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HAS_BINDING);
-        }
-    }
 }
 
 LnvResult lnv_uibind_init_(LnvUi *ui)
@@ -717,27 +932,35 @@ bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub)
 
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id)
 {
-    uint32_t cursor = 0u;
-    uint64_t raw = 0u;
-    void *payload = NULL;
-    while (lnv_handle_table_next(&ui->bindings, &cursor, &raw, &payload)) {
-        LnvUiBindEntry_ *be = *(LnvUiBindEntry_ **)payload;
-        if (be != NULL && be->node.id == node.id && be->prop_id == prop_id) {
-            lnv_uibind_release_raw_(ui, raw);
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvSubscription cur;
+    if (n == NULL) return;
+    cur = n->first_bind;
+    while (cur.id != 0u) {
+        LnvUiBindEntry_ *be = lnv_uibind_get_(ui, cur);
+        LnvSubscription next;
+        if (be == NULL) break;
+        next = be->next_node_bind;
+        if (be->prop_id == prop_id) {
+            lnv_uibind_release_raw_(ui, lnv_uibind_decode_(ui, cur.id));
             return;
         }
+        cur = next;
     }
 }
 
 void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *val)
 {
-    uint32_t cursor = 0u;
-    uint64_t raw = 0u;
-    void *payload = NULL;
+    LnvUiNode_ *n;
+    LnvSubscription cur;
     if (ui->in_binding_apply) return;
-    while (lnv_handle_table_next(&ui->bindings, &cursor, &raw, &payload)) {
-        LnvUiBindEntry_ *be = *(LnvUiBindEntry_ **)payload;
-        if (be != NULL && be->node.id == node.id && be->prop_id == prop_id && be->mode == LNV_BINDING_TWO_WAY) {
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL) return;
+    cur = n->first_bind;
+    while (cur.id != 0u) {
+        LnvUiBindEntry_ *be = lnv_uibind_get_(ui, cur);
+        if (be == NULL) break;
+        if (be->prop_id == prop_id && be->mode == LNV_BINDING_TWO_WAY) {
             if (be->model != NULL && be->model->vtbl != NULL && be->model->vtbl->set != NULL) {
                 LnvValue conv_val;
                 const LnvValue *out_v = val;
@@ -758,20 +981,20 @@ void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const L
             }
             return;
         }
+        cur = be->next_node_bind;
     }
 }
 
 void lnv_uibind_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
 {
-    uint32_t cursor = 0u;
-    uint64_t raw = 0u;
-    void *payload = NULL;
-    if ((n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) == 0u) return;
-    while (lnv_handle_table_next(&ui->bindings, &cursor, &raw, &payload)) {
-        LnvUiBindEntry_ *be = *(LnvUiBindEntry_ **)payload;
-        if (be != NULL && be->node.id == n->self_handle.id) {
-            lnv_uibind_release_raw_(ui, raw);
+    if ((n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) == 0u && n->first_bind.id == 0u) return;
+    while (n->first_bind.id != 0u) {
+        uint64_t raw = lnv_uibind_decode_(ui, n->first_bind.id);
+        if (raw == 0u) {
+            n->first_bind.id = 0u;
+            break;
         }
+        lnv_uibind_release_raw_(ui, raw);
     }
     n->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HAS_BINDING);
 }
@@ -861,6 +1084,8 @@ LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvBindin
         return r;
     }
     be->subscribed = true;
+    be->next_node_bind = n->first_bind;
+    n->first_bind = be->self_handle;
     n->flags |= (uint16_t)LNV_UI_NODE_FLAG_HAS_BINDING;
 
     r = lnv_uibind_pull_and_apply_(ui, be, NULL, true);
