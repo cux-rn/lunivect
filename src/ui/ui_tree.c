@@ -27,6 +27,16 @@ LnvResult lnv_ui_enter_(const LnvUi *ui, const char *fn)
     return LNV_OK;
 }
 
+LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn)
+{
+    LnvResult r = lnv_ui_enter_(ui, fn);
+    if (r != LNV_OK) return r;
+    if (ui->in_layout_depth > 0u) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "%s: cannot mutate UI tree or properties during layout", fn);
+    }
+    return LNV_OK;
+}
+
 uint64_t lnv_ui_encode_handle_(const LnvUi *ui, uint64_t raw_handle)
 {
     if (raw_handle == 0u) return 0u;
@@ -338,6 +348,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     if (r == LNV_OK) r = lnv_uireg_init_(ui);
     if (r == LNV_OK) r = lnv_uianim_init_(ui);
     if (r == LNV_OK) r = lnv_uistyle_init_(ui);
+    if (r == LNV_OK) r = lnv_uilay_init_(ui);
     if (r == LNV_OK) {
         if (d.theme != NULL) {
             lnv_theme_retain(d.theme);
@@ -351,6 +362,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         r = root_cls != NULL ? lnv_uitree_create_node_(ui, root_cls, true, &ui->root) : LNV_ERR_NOT_FOUND;
     }
     if (r != LNV_OK) {
+        lnv_uilay_destroy_(ui);
         lnv_uistyle_destroy_(ui);
         if (ui->theme != NULL) {
             lnv_theme_release(ui->theme);
@@ -413,6 +425,7 @@ void lnv_ui_destroy(LnvUi *ui)
         lnv_uitree_reclaim_rec_(ui, n->self_handle);
     }
 
+    lnv_uilay_destroy_(ui);
     lnv_uistyle_destroy_(ui);
     if (ui->theme != NULL) {
         lnv_theme_release(ui->theme);
@@ -495,7 +508,12 @@ LnvResult lnv_ui_update(LnvUi *ui)
         r = lnv_uistyle_reconcile_(ui);
     }
 
-    /* 4. Reclaim unused stale style sets and compiled themes only when themes or registry changed. */
+    /* 4. Measure & arrange dirty subtrees against current viewport (RFC-0011 §5). */
+    if (r == LNV_OK && ui->has_frame && (ui->tree_dirty & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE)) != 0u) {
+        r = lnv_uilay_run_(ui);
+    }
+
+    /* 5. Reclaim unused stale style sets and compiled themes only when themes or registry changed. */
     if (r == LNV_OK && ui->style_gc_needed) {
         lnv_uistyle_gc_(ui);
     }
@@ -580,7 +598,7 @@ LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *out_node)
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && out_node != NULL);
     out_node->id = 0u;
-    r = lnv_ui_enter_(ui, "lnv_node_create");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_create");
     if (r != LNV_OK) return r;
     cls = lnv_uireg_class_by_id_(ui, widget);
     if (cls == NULL) {
@@ -607,7 +625,7 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
 {
     LnvUiNode_ *n;
     if (ui == NULL || node.id == 0u) return;
-    if (lnv_ui_enter_(ui, "lnv_node_destroy") != LNV_OK) return;
+    if (lnv_ui_check_mutable_(ui, "lnv_node_destroy") != LNV_OK) return;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return;
     if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
@@ -639,7 +657,7 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
     uint32_t pdepth, cheight;
 
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_node_insert_before");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_insert_before");
     if (r != LNV_OK) return r;
     pn = lnv_ui_get_node_(ui, parent);
     cn = lnv_ui_get_node_(ui, child);
@@ -716,7 +734,7 @@ LnvResult lnv_node_detach(LnvUi *ui, LnvNode node)
     LnvUiNode_ *n;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_node_detach");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_detach");
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;

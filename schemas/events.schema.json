@@ -29,7 +29,7 @@
     "onScroll": {
       "id": 20,
       "macro": "LNV_UI_EVENT_SCROLL",
-      "routing": "direct",
+      "routing": "bubble",
       "args": null,
       "doc": "Raised when scrollOffset changes."
     },

@@ -3555,6 +3555,41 @@
           "signature": "LNV_API LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t routing, LnvUiEventType *out_type);"
         },
         {
+          "name": "lnv_ui_register_builtin_widgets",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups);"
+        },
+        {
+          "name": "lnv_node_bounds",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvRect lnv_node_bounds(const LnvUi *ui, LnvNode node);"
+        },
+        {
+          "name": "lnv_node_window_bounds",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvRect lnv_node_window_bounds(const LnvUi *ui, LnvNode node);"
+        },
+        {
+          "name": "lnv_widget_measure_child",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvMeasureResult lnv_widget_measure_child(const LnvWidgetSelf *self, LnvNode child, LnvConstraints c);"
+        },
+        {
+          "name": "lnv_widget_arrange_child",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API void lnv_widget_arrange_child(const LnvWidgetSelf *self, LnvNode child, LnvRect rect);"
+        },
+        {
+          "name": "lnv_scroll_view_scroll_to",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_scroll_view_scroll_to(LnvUi *ui, LnvNode scroll_view, LnvVec2 offset, bool animate);"
+        },
+        {
+          "name": "lnv_node_scroll_into_view",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate);"
+        },
+        {
           "name": "lnv_ui_find_property",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_ui_find_property(const LnvUi *ui, const char *name, LnvPropId *out_prop);"

@@ -602,7 +602,7 @@ LnvResult lnv_node_set(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *
     const LnvUiPropEntry_ *pe;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && value != NULL);
-    r = lnv_ui_enter_(ui, "lnv_node_set");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_set");
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
@@ -619,7 +619,7 @@ LnvResult lnv_node_clear(LnvUi *ui, LnvNode node, LnvPropId prop)
     const LnvUiPropEntry_ *pe;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_node_clear");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_clear");
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;

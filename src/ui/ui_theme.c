@@ -1414,16 +1414,6 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNo
     return LNV_OK;
 }
 
-static bool lnv_uistyle_inherit_cache_eq_(const LnvUiHotInherited_ *a, const LnvUiHotInherited_ *b, uint8_t dir_a,
-                                          uint8_t dir_b)
-{
-    return a->foreground.r == b->foreground.r && a->foreground.g == b->foreground.g &&
-           a->foreground.b == b->foreground.b && a->foreground.a == b->foreground.a &&
-           a->font_size == b->font_size && a->font_family_str == b->font_family_str &&
-           a->lang_str == b->lang_str && a->font_weight == b->font_weight && a->font_style == b->font_style &&
-           dir_a == dir_b;
-}
-
 static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent,
                                             const LnvTheme *inherited_theme, bool parent_disabled,
                                             bool cascade_inherit)
@@ -1481,8 +1471,27 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
     }
     n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_INHERIT);
 
-    if (!lnv_uistyle_inherit_cache_eq_(&prev_inh, &n->inherit_cache, prev_dir, n->layout_cache.direction)) {
-        child_cascade = true;
+    {
+        bool font_changed = prev_inh.font_size != n->inherit_cache.font_size ||
+                            prev_inh.font_family_str != n->inherit_cache.font_family_str ||
+                            prev_inh.font_weight != n->inherit_cache.font_weight ||
+                            prev_inh.font_style != n->inherit_cache.font_style ||
+                            prev_inh.lang_str != n->inherit_cache.lang_str;
+        bool dir_changed = prev_dir != n->layout_cache.direction;
+        bool fg_changed = prev_inh.foreground.r != n->inherit_cache.foreground.r ||
+                          prev_inh.foreground.g != n->inherit_cache.foreground.g ||
+                          prev_inh.foreground.b != n->inherit_cache.foreground.b ||
+                          prev_inh.foreground.a != n->inherit_cache.foreground.a;
+        if (font_changed) {
+            lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+            child_cascade = true;
+        } else if (dir_changed) {
+            lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+            child_cascade = true;
+        } else if (fg_changed) {
+            lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER);
+            child_cascade = true;
+        }
     }
 
     /* 3. Recurse into children top-down. */
@@ -1634,7 +1643,7 @@ LnvResult lnv_node_set_state(LnvUi *ui, LnvNode node, LnvStates states, bool on)
     LnvStates next;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_node_set_state");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_set_state");
     if (r != LNV_OK) return r;
     if ((states & (LNV_UI_MANAGED_STATES_ | LNV_UI_RESERVED_STATES_)) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
@@ -1673,7 +1682,7 @@ LnvResult lnv_node_add_class(LnvUi *ui, LnvNode node, const char *style_class)
     uint32_t sid = 0u, i;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_node_add_class");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_add_class");
     if (r != LNV_OK) return r;
     if (!lnv_uistyle_valid_class_name_(style_class, &len)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_add_class: invalid style class name");
@@ -1727,7 +1736,7 @@ LnvResult lnv_node_remove_class(LnvUi *ui, LnvNode node, const char *style_class
     uint32_t i;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_node_remove_class");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_remove_class");
     if (r != LNV_OK) return r;
     if (!lnv_uistyle_valid_class_name_(style_class, &len)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_remove_class: invalid style class name");
@@ -1775,7 +1784,7 @@ LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme)
     LnvTheme *next = NULL;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_set_theme");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_set_theme");
     if (r != LNV_OK) return r;
     if (theme != NULL) {
         if (theme->ctx != ui->ctx) {
@@ -1800,7 +1809,7 @@ LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme)
     bool had_theme;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_node_set_theme");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_set_theme");
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;

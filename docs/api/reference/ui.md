@@ -1002,6 +1002,100 @@ Register a custom UI event type on `ui` (RFC-0011 §7.1).
 @thread owner-thread
 @stability experimental
 
+```c
+#define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView */
+#define LNV_WIDGETS_BASIC 0x2u        /* the other Phase 2 widgets (UI §13) */
+```
+
+#### `lnv_ui_register_builtin_widgets`
+
+```c
+LNV_API LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups);
+```
+
+Register a bitmask of built-in widget groups (LNV_WIDGETS_LAYOUT, LNV_WIDGETS_BASIC) on `ui` (RFC-0011 §6).
+Already-registered classes in the requested group are skipped idempotently.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_IMPLEMENTED, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership Registers static built-in metadata into `ui`.
+@thread owner-thread
+@stability experimental
+
+### Layout Queries, ScrollView & Custom Widget Layout Helpers (RFC-0011 §5, §6.2)
+
+#### `lnv_node_bounds`
+
+```c
+LNV_API LnvRect lnv_node_bounds(const LnvUi *ui, LnvNode node);
+```
+
+Return `node`'s border-box rectangle from the last layout pass in its parent's space (DIP, pixel-snapped).
+@return Zero rect if `ui`/`node` is invalid, collapsed, never laid out, or called off the owner thread.
+@ownership Pure query.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_window_bounds`
+
+```c
+LNV_API LnvRect lnv_node_window_bounds(const LnvUi *ui, LnvNode node);
+```
+
+Return `node`'s border-box rectangle from the last layout pass in viewport coordinates (DIP, pixel-snapped).
+@return Zero rect if `ui`/`node` is invalid, collapsed, never laid out, or called off the owner thread.
+@ownership Pure query.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_widget_measure_child`
+
+```c
+LNV_API LnvMeasureResult lnv_widget_measure_child(const LnvWidgetSelf *self, LnvNode child, LnvConstraints c);
+```
+
+Measure a direct child of `self->node` under `c` (DIP). Callable ONLY inside `self->node`'s `measure` callback.
+@return Desired border-box size and optional baseline (NaN = none); zero size if called out of phase or invalid.
+@ownership Pure layout computation; caches result on `child`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_widget_arrange_child`
+
+```c
+LNV_API void lnv_widget_arrange_child(const LnvWidgetSelf *self, LnvNode child, LnvRect rect);
+```
+
+Arrange a direct child of `self->node` inside `rect` (in `self->node`'s local DIP coordinates).
+Callable ONLY inside `self->node`'s `arrange` callback.
+@return None.
+@ownership Updates `child`'s arranged bounds and recurses into `child`'s `arrange` callback.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_scroll_view_scroll_to`
+
+```c
+LNV_API LnvResult lnv_scroll_view_scroll_to(LnvUi *ui, LnvNode scroll_view, LnvVec2 offset, bool animate);
+```
+
+Scroll `scroll_view` to `offset` (clamped to valid scroll bounds, RFC-0011 §5.3).
+When `animate` is true (and reduced motion is off), smoothly animates `scrollOffset` on the UI clock.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership Updates `scrollOffset` property or starts an animation owned by `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_scroll_into_view`
+
+```c
+LNV_API LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate);
+```
+
+Scroll all enclosing ScrollView ancestors minimally so `node` becomes visible in their viewports (RFC-0011 §5.3).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership Updates ancestor `scrollOffset` properties or starts animations owned by `ui`.
+@thread owner-thread
+@stability experimental
+
 #### `lnv_ui_find_property`
 
 ```c
