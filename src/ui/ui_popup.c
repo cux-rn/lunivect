@@ -34,6 +34,35 @@ static size_t lnv_uipop_find_idx_(const LnvUi *ui, LnvNode content)
     return SIZE_MAX;
 }
 
+LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root)
+{
+    size_t idx = lnv_uipop_find_idx_(ui, popup_root);
+    if (idx != SIZE_MAX) {
+        LnvNode anchor = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, idx)->anchor;
+        if (anchor.id != 0u && lnv_ui_get_node_(ui, anchor) != NULL &&
+            !lnv_uiev_is_ancestor_ext_(ui, popup_root, anchor)) {
+            return anchor;
+        }
+    }
+    return ui->root;
+}
+
+void lnv_uipop_mark_children_dirty_(LnvUi *ui, LnvNode inherit_parent)
+{
+    size_t i;
+    for (i = 0u; i < ui->popups.count; ++i) {
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        if (lnv_uipop_inherit_parent_(ui, pe->content).id == inherit_parent.id) {
+            LnvUiNode_ *cn = lnv_ui_get_node_(ui, pe->content);
+            if (cn != NULL) {
+                lnv_ui_mark_node_dirty_(ui, cn,
+                                        LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE | LNV_UI_DIRTY_ARRANGE |
+                                            LNV_UI_DIRTY_RENDER);
+            }
+        }
+    }
+}
+
 static float lnv_uipop_clamp_(float v, float lo, float hi)
 {
     if (hi < lo) return lo;
@@ -47,12 +76,13 @@ void lnv_uipop_layout_all_(LnvUi *ui)
     size_t i;
     float vp_w = ui->frame.width;
     float vp_h = ui->frame.height;
-    const LnvUiNode_ *root = lnv_ui_get_node_(ui, ui->root);
-    bool is_rtl = (root != NULL && root->layout_cache.direction == 2u);
 
     for (i = 0u; i < ui->popups.count; ++i) {
         const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, pe->content);
+        LnvNode ip_h = lnv_uipop_inherit_parent_(ui, pe->content);
+        const LnvUiNode_ *ip_n = lnv_ui_get_node_(ui, ip_h);
+        bool is_rtl = (ip_n != NULL && ip_n->layout_cache.direction == 2u);
         LnvConstraints c;
         LnvMeasureResult m;
         LnvRect anchor_r;
@@ -249,6 +279,7 @@ bool lnv_uipop_on_escape_(LnvUi *ui)
 
 void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
 {
+    size_t i;
     size_t idx = lnv_uipop_find_idx_(ui, n->self_handle);
     if (idx != SIZE_MAX) {
         if (idx + 1u < ui->popups.count) {
@@ -258,6 +289,19 @@ void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
         }
         ui->popups.count--;
         n->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_POPUP_ROOT);
+    }
+    /* If any open popup was anchored to the destroyed node, re-inherit from ui->root on next update. */
+    for (i = 0u; i < ui->popups.count; ++i) {
+        LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        if (pe->anchor.id == n->self_handle.id) {
+            LnvUiNode_ *cn = lnv_ui_get_node_(ui, pe->content);
+            pe->anchor.id = 0u;
+            if (cn != NULL) {
+                lnv_ui_mark_node_dirty_(ui, cn,
+                                        LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE |
+                                            LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+            }
+        }
     }
 }
 

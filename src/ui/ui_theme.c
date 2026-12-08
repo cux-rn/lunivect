@@ -1619,6 +1619,11 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
         }
     }
 
+    /* 2b. Propagate inherited/disabled changes on this node to any open popup anchored here (RFC-0011 §10). */
+    if (child_cascade && ui->popups.count > 0u) {
+        lnv_uipop_mark_children_dirty_(ui, n->self_handle);
+    }
+
     /* 3. Recurse into children top-down. */
     child = n->first_child;
     while (child.id != 0u) {
@@ -1631,11 +1636,22 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
     return LNV_OK;
 }
 
-LnvResult lnv_uistyle_reconcile_subtree_(LnvUi *ui, LnvNode root_h)
+static const LnvTheme *lnv_uistyle_effective_theme_(const LnvUi *ui, const LnvUiNode_ *n)
 {
-    LnvUiNode_ *n = lnv_ui_get_node_(ui, root_h);
-    if (n == NULL) return LNV_OK;
-    return lnv_uistyle_reconcile_rec_(ui, n, NULL, ui->theme, false, false);
+    const LnvUiNode_ *cur = n;
+    uint32_t guard = 0u;
+    while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        if (cur->theme != NULL) return cur->theme;
+        if (cur->parent.id != 0u) {
+            cur = lnv_ui_get_node_(ui, cur->parent);
+        } else if ((cur->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+            LnvNode ip = lnv_uipop_inherit_parent_(ui, cur->self_handle);
+            cur = ip.id != 0u ? lnv_ui_get_node_(ui, ip) : NULL;
+        } else {
+            break;
+        }
+    }
+    return ui->theme;
 }
 
 LnvResult lnv_uistyle_reconcile_(LnvUi *ui)
@@ -1648,7 +1664,14 @@ LnvResult lnv_uistyle_reconcile_(LnvUi *ui)
     }
     for (i = 0u; r == LNV_OK && i < ui->popups.count; ++i) {
         LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
-        r = lnv_uistyle_reconcile_subtree_(ui, ph);
+        LnvUiNode_ *pn = lnv_ui_get_node_(ui, ph);
+        if (pn != NULL) {
+            LnvNode ip_h = lnv_uipop_inherit_parent_(ui, ph);
+            const LnvUiNode_ *ip_n = ip_h.id != 0u ? lnv_ui_get_node_(ui, ip_h) : NULL;
+            const LnvTheme *ip_theme = lnv_uistyle_effective_theme_(ui, ip_n);
+            bool ip_disabled = (ip_n != NULL && (ip_n->states & LNV_STATE_DISABLED) != 0u);
+            r = lnv_uistyle_reconcile_rec_(ui, pn, ip_n, ip_theme, ip_disabled, false);
+        }
     }
     return r;
 }

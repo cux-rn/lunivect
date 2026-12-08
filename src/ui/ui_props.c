@@ -144,9 +144,12 @@ static void lnv_uiprop_get_effective_ex_(const LnvUi *ui, const LnvUiNode_ *n, c
         lnv_uival_materialize_(ui, sv, out_value);
         return;
     }
-    if ((prop->flags & LNV_PROP_INHERITS) != 0u && n->parent.id != 0u) {
+    if ((prop->flags & LNV_PROP_INHERITS) != 0u) {
         LnvNode anc_h = n->parent;
         uint32_t guard = 0u;
+        if (anc_h.id == 0u && (n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+            anc_h = lnv_uipop_inherit_parent_(ui, n->self_handle);
+        }
         while (anc_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH) {
             const LnvUiNode_ *anc = lnv_ui_get_node_(ui, anc_h);
             LnvValueSource asrc = LNV_SOURCE_DEFAULT;
@@ -158,6 +161,9 @@ static void lnv_uiprop_get_effective_ex_(const LnvUi *ui, const LnvUiNode_ *n, c
                 return;
             }
             anc_h = anc->parent;
+            if (anc_h.id == 0u && (anc->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+                anc_h = lnv_uipop_inherit_parent_(ui, anc->self_handle);
+            }
         }
     }
     if (out_source != NULL) *out_source = LNV_SOURCE_DEFAULT;
@@ -434,7 +440,12 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
         n->layout_cache.visibility = (uint8_t)v.u.bits;
         break;
     case LNV_PROP_DIRECTION: {
-        const LnvUiNode_ *pn = n->parent.id != 0u ? lnv_ui_get_node_(ui, n->parent) : NULL;
+        LnvNode ph = n->parent;
+        const LnvUiNode_ *pn;
+        if (ph.id == 0u && (n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+            ph = lnv_uipop_inherit_parent_(ui, n->self_handle);
+        }
+        pn = ph.id != 0u ? lnv_ui_get_node_(ui, ph) : NULL;
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
         if (v.u.bits == 1u || v.u.bits == 2u) n->layout_cache.direction = (uint8_t)v.u.bits;
         else n->layout_cache.direction = pn != NULL ? pn->layout_cache.direction : 1u;

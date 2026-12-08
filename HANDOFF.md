@@ -4,11 +4,14 @@
 
 ---
 
-## 2026-12-09 · Neon · T2-UI-01 PR 5/5：数据绑定、弹出层、语义树、绘制与自定义标题栏命中测试（分支 `neon/T2-UI-01-p5-bind-popup-sem`，基于 `neon/T2-UI-01-p4-events`）
+## 2026-12-09 · Neon · T2-UI-01 PR 5/5：数据绑定、弹出层、语义树、绘制与自定义标题栏命中测试（分支 `neon/T2-UI-01-p5-bind-popup-sem`，目标 `main`）
 
-状态：`in progress`（按 RFC-0011 §2、§9、§10、§11、§14、§15.2 完成 `T2-UI-01` 最后一个 PR 的全部功能，并收口 PR #84/#85/#86 审查意见中的全部 6 项非阻塞跟进项；目标分支设为 `neon/T2-UI-01-p4-events`，待 PR #86 合并后由合并脚本自动切回 `main`。本机验证：Windows 全部 4 个预设 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`ui.core`、`ui.style`、`ui.layout`、`ui.events`、`ui.binding`、`ui.popup`、`ui.semantics`、`ui.draw`、`bench.ui_memory`、`bench.ui_layout` 与 `lnv_all_cpp_unity`；`metagen.py`、`test_metagen.py`、`api_reference.py`、`check_repo.py` 全过；Linux / macOS / Android 及 `shared.exports` 待本 PR CI 验证）。
+状态：`in progress`（按 RFC-0011 §2、§9、§10、§11、§14、§15.2 完成 `T2-UI-01` 最后一个 PR 的全部功能，收口 PR #84/#85/#86 全部 6 项非阻塞跟进项，并已完成 PR #88 审查意见的 2 项必改修复。PR #86/#87 已合并入 `main`，本分支已同步 `main`。本机验证：Windows 全部 4 个预设 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`ui.core`、`ui.style`、`ui.layout`、`ui.events`、`ui.binding`、`ui.popup`、`ui.semantics`、`ui.draw`、`bench.ui_memory`、`bench.ui_layout` 与 `lnv_all_cpp_unity`；`metagen.py`、`test_metagen.py`、`api_reference.py`、`check_repo.py` 全过；Linux / macOS / Android 及 `shared.exports` 待本 PR CI 验证）。
 
 ### 做了什么
+- **PR #88 审查必改修复（弹出层继承父节点与标题栏祖先链命中测试）**：
+  - 弹出层继承父节点（`ui_popup.c`、`ui_props.c`、`ui_theme.c`）：新增 `lnv_uipop_inherit_parent_`（锚点存活且不构成环时取锚点，否则取 `ui->root`），统一用于样式协调（`parent`/`eff_theme`/`parent_disabled`）、继承属性查找（遇 `LNV_UI_NODE_FLAG_POPUP_ROOT` 跳至继承父节点）与放置 RTL 判定；锚点或其祖先继承缓存变化（以及锚点被销毁回退到根节点）时自动标脏打开中的弹出层；`hover`/`pressed` 链、事件路由与 `lnv_uiev_node_attached_to_root_` 不变；新增 `ui.popup.inheritance_theme_rtl_and_dynamic_update` 验证根 RTL+`fontSize=18` 继承、深色主题子树锚点继承与 RTL 放置翻转、打开后动态修改根 `fontSize` 自动更新与销毁锚点回退。
+  - 自定义标题栏命中测试（`ui_draw.c`）：`lnv_ui_window_hit_test` 改为从最深命中节点沿祖先向上零分配查找——先判 `windowChrome != none`（保证可聚焦的关闭按钮返回 `CLOSE`），再判可聚焦节点返回 `CLIENT`（如标题栏搜索框），普通不可聚焦子节点（如标题文字）继续向上落入 `caption` Row 返回 `CAPTION`，弹出层内命中仍返回 `CLIENT`；已在 `ui.draw` 补齐对应断言及零分配检查。
 - **PR #84/#85/#86 非阻塞跟进收口（提交 `5bcadb7`）**：
   - `#84`：`ui_theme.c` 中 `lnv_uistyle_set_node_style_` 仅在过期的 `registry_version` 样式集引用归零时置 `style_gc_needed`，子树主题节点悬停切换不再触发全树遍历回收；
   - `#85`：`ui_layout.c`/`ui_tree.c` 在布局 OOM（`ui->layout_error != LNV_OK`）时不写入 0 尺寸测量缓存、不清 `LNV_UI_DIRTY_MEASURE`/`ui->tree_dirty`，内存恢复后下一次 `lnv_ui_update` 自动重算正确尺寸（已在 `test_ui_layout.c` 增补恢复断言）；
@@ -25,7 +28,7 @@
   - 按 RFC-0011 兼容性一节同步更新 `docs/api/01-c-api-conventions.md` 示例为带 `ui` 参数形式，并新增 `tests/ui/test_ui_extra.c`（`ui.binding`/`ui.popup`/`ui.semantics`/`ui.draw` 4 组测试，含真实 `LnvRender2D` 录制验证）。
 
 ### 下一步
-- 等待 PR #86 与本 PR 审查合并（当前共 2 个待审 PR，均未达上限）；合并后在 `TASKS.md` 与 `docs/status/feature-matrix.md` 标 `T2-UI-01` 为 `done`，并推进 `T2-UI-02`（Phase 2 基础控件）与 `T2-APP-02`（App 承载 UI）。
+- PR #88 审查 2 项必改修复已推送待复审（5 项不阻塞跟进带入下一个 PR）；继续按 `TASKS.md` 队列推进 `T2-APP-02`（App 承载 UI）与 `T2-UI-02`（Phase 2 基础控件）。
 
 ---
 

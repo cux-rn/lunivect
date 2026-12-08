@@ -614,14 +614,13 @@ void lnv_uibind_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 /* ui_popup.c */
 LnvResult lnv_uipop_init_(LnvUi *ui);
 void lnv_uipop_destroy_(LnvUi *ui);
+LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root);
+void lnv_uipop_mark_children_dirty_(LnvUi *ui, LnvNode inherit_parent);
 void lnv_uipop_layout_all_(LnvUi *ui);
 LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvVec2 pt, bool *out_blocked_below);
 LnvNode lnv_uipop_top_modal_(const LnvUi *ui);
 bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvVec2 pt);
 bool lnv_uipop_on_escape_(LnvUi *ui);
 void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
-
-/* ui_theme.c (popup reconcile helper) */
-LnvResult lnv_uistyle_reconcile_subtree_(LnvUi *ui, LnvNode root_h);
 
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */

@@ -517,6 +517,166 @@ static void test_popup_placement_flip_clamp_modal_and_dismiss(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct PopupFontLog {
+    uint32_t font_hits;
+    float old_size;
+    float new_size;
+} PopupFontLog;
+
+static void popup_font_changed_cb(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    const LnvValueChangedEventArgs *a = (const LnvValueChangedEventArgs *)ev->args;
+    PopupFontLog *pl = (PopupFontLog *)user;
+    LNV_UNUSED(ui);
+    LNV_REQUIRE(a != NULL);
+    if (a->property == LNV_PROP_FONT_SIZE) {
+        pl->font_hits++;
+        pl->old_size = a->old_value.u.f;
+        pl->new_size = a->new_value.u.f;
+    }
+}
+
+static void test_popup_inheritance_theme_rtl_and_dynamic_update(void)
+{
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    LnvTheme *dark = NULL;
+    LnvWidgetClassId item_cls = 0u;
+    LnvWidgetClassDesc wd;
+    LnvNode root, abs_p, dark_sub, anchor, pop1, pop1_child, pop2, pop2_child;
+    LnvPopupDesc pd;
+    LnvRect pb;
+    LnvValue v, bg_light, bg_dark;
+    PopupFontLog fl;
+
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+
+    /* Custom theme with a distinctive PopItem background color to verify dark-subtree inheritance. */
+    {
+        LnvThemeDesc td = lnv_theme_desc_default();
+        LnvStyleSetter setters[1];
+        LnvStyleRule rules[1];
+        memset(setters, 0, sizeof(setters));
+        setters[0].property = "background";
+        setters[0].value.type = LNV_VALUE_BRUSH;
+        setters[0].value.u.brush = lnv_paint_solid(lnv_color8(12u, 34u, 56u, 255u));
+        memset(rules, 0, sizeof(rules));
+        rules[0].widget = "PopItem";
+        rules[0].setters = setters;
+        rules[0].setter_count = 1u;
+        td.rules = rules;
+        td.rule_count = 1u;
+        LNV_REQUIRE(lnv_theme_create(ctx, &td, &dark) == LNV_OK);
+    }
+
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.name = "PopItem";
+    wd.base = "Control";
+    wd.content = LNV_CONTENT_NONE;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &item_cls) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    /* 1. Root has direction=rtl (2) and fontSize=18. */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, root, LNV_PROP_DIRECTION, 2u));
+    LNV_CHECK_OK(lnv_node_set_float(ui, root, LNV_PROP_FONT_SIZE, 18.0f));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &abs_p) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &dark_sub) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, item_cls, &anchor) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, root, abs_p) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, abs_p, dark_sub) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, dark_sub, anchor) == LNV_OK);
+
+    LNV_CHECK_OK(lnv_node_set_theme(ui, dark_sub, dark));
+    LNV_CHECK_OK(lnv_node_set_length(ui, dark_sub, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(300.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, dark_sub, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, dark_sub, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, dark_sub, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, anchor, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, anchor, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+
+    /* Popup 1: anchorless (inherits from root: rtl + fontSize=18 + default theme). */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &pop1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, item_cls, &pop1_child) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, pop1, pop1_child) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, pop1, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pop1, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+
+    /* Popup 2: anchored inside dark_sub (inherits dark theme + RTL placement mirroring). */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &pop2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, item_cls, &pop2_child) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, pop2, pop2_child) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, pop2, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pop2, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+
+    p5_step(ui, 800.0f, 600.0f, 10 * LNV_NS_PER_MS);
+
+    pd = lnv_popup_desc_default();
+    pd.content = pop1;
+    pd.placement = LNV_POPUP_CENTER;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+
+    pd = lnv_popup_desc_default();
+    pd.content = pop2;
+    pd.anchor = anchor;
+    pd.placement = LNV_POPUP_END; /* In RTL, END mirrors to START (left of anchor at x=300 -> x=200)! */
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+
+    p5_step(ui, 800.0f, 600.0f, 20 * LNV_NS_PER_MS);
+
+    /* (a) Popup 1 child inherits direction=rtl (2) and fontSize=18 from root. */
+    LNV_CHECK_OK(lnv_node_get(ui, pop1, LNV_PROP_DIRECTION, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, 2u);
+    LNV_CHECK_OK(lnv_node_get(ui, pop1_child, LNV_PROP_DIRECTION, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, 2u);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, pop1, LNV_PROP_FONT_SIZE), 18.0f, 1e-5f);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, pop1_child, LNV_PROP_FONT_SIZE), 18.0f, 1e-5f);
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, pop1_child, LNV_PROP_FONT_SIZE), LNV_SOURCE_INHERITED);
+
+    /* (b) Popup 2 anchored in dark_sub inherits dark theme style AND RTL END -> left of anchor (x=200). */
+    LNV_CHECK_OK(lnv_node_get(ui, pop1_child, LNV_PROP_BACKGROUND, &bg_light));
+    LNV_CHECK_OK(lnv_node_get(ui, pop2_child, LNV_PROP_BACKGROUND, &bg_dark));
+    LNV_CHECK_EQ_U64(bg_dark.type, LNV_VALUE_BRUSH);
+    LNV_CHECK_EQ_U64(bg_dark.u.brush.kind, LNV_PAINT_SOLID);
+    LNV_CHECK_EQ_U64(bg_dark.u.brush.color.r, 12u);
+    LNV_CHECK_EQ_U64(bg_dark.u.brush.color.g, 34u);
+    LNV_CHECK_EQ_U64(bg_dark.u.brush.color.b, 56u);
+    LNV_CHECK(bg_light.u.brush.kind != LNV_PAINT_SOLID || bg_light.u.brush.color.r != 12u);
+    pb = lnv_node_bounds(ui, pop2);
+    LNV_CHECK_NEAR(pb.x, 200.0f, 1e-3f);
+    LNV_CHECK_NEAR(pb.y, 100.0f, 1e-3f);
+
+    /* (c) Changing root fontSize while popups are already open updates both popups on next lnv_ui_update! */
+    memset(&fl, 0, sizeof(fl));
+    LNV_CHECK_OK(lnv_node_on(ui, pop1_child, LNV_UI_EVENT_PROPERTY_CHANGED, 0u, popup_font_changed_cb, &fl, NULL));
+    LNV_CHECK_OK(lnv_node_set_float(ui, root, LNV_PROP_FONT_SIZE, 24.0f));
+    p5_step(ui, 800.0f, 600.0f, 30 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(fl.font_hits, 1u);
+    LNV_CHECK_NEAR(fl.old_size, 18.0f, 1e-5f);
+    LNV_CHECK_NEAR(fl.new_size, 24.0f, 1e-5f);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, pop2_child, LNV_PROP_FONT_SIZE), 24.0f, 1e-5f);
+
+    /* Destroying anchor falls back to root theme on next update. */
+    lnv_node_destroy(ui, anchor);
+    p5_step(ui, 800.0f, 600.0f, 40 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_get(ui, pop2_child, LNV_PROP_BACKGROUND, &bg_dark));
+    LNV_CHECK(bg_dark.u.brush.kind != LNV_PAINT_SOLID || bg_dark.u.brush.color.r != 12u);
+
+    lnv_ui_close_popup(ui, pop2);
+    lnv_ui_close_popup(ui, pop1);
+    lnv_node_destroy(ui, pop2);
+    lnv_node_destroy(ui, pop1);
+    lnv_theme_release(dark);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 /* ==== Suite 3: Derived Semantics Tree & Actions (RFC-0011 §11) =============================== */
 
 static void sem_click_cb(LnvUi *ui, LnvUiEvent *ev, void *user)
@@ -757,31 +917,33 @@ static void test_window_chrome_inherited_prop_and_draw(void)
     LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &box_cls) == LNV_OK);
 
     root = lnv_ui_root(ui);
-    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &titlebar) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ROW, &titlebar) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, box_cls, &label) == LNV_OK);
     LNV_REQUIRE(lnv_node_create(ui, box_cls, &search) == LNV_OK);
     LNV_REQUIRE(lnv_node_create(ui, box_cls, &close_btn) == LNV_OK);
-    LNV_REQUIRE(lnv_node_create(ui, box_cls, &label) == LNV_OK);
     LNV_REQUIRE(lnv_node_append(ui, root, titlebar) == LNV_OK);
     LNV_REQUIRE(lnv_node_append(ui, titlebar, label) == LNV_OK);
     LNV_REQUIRE(lnv_node_append(ui, titlebar, search) == LNV_OK);
     LNV_REQUIRE(lnv_node_append(ui, titlebar, close_btn) == LNV_OK);
 
-    /* Titlebar (800x40, caption), non-hit-testable label (0..100), search box (200..400, client), close (760..800, close). */
+    /* Titlebar Row (800x40, caption):
+     * - label (0..100): normal hit-testable non-focusable title Text (windowChrome=none) -> walks up to CAPTION!
+     * - search (100..300): focusable search input (windowChrome=none) -> stops walk at CLIENT!
+     * - close_btn (300..340): focusable Close button with windowChrome=close -> returns CLOSE (chrome before focusable)! */
     LNV_CHECK_OK(lnv_node_set_length(ui, titlebar, LNV_PROP_WIDTH, lnv_length_dp(800.0f)));
     LNV_CHECK_OK(lnv_node_set_length(ui, titlebar, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
     LNV_CHECK_OK(lnv_node_set_enum(ui, titlebar, LNV_PROP_WINDOW_CHROME, LNV_WINDOW_HIT_CAPTION));
 
     LNV_CHECK_OK(lnv_node_set_length(ui, label, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
     LNV_CHECK_OK(lnv_node_set_length(ui, label, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
-    LNV_CHECK_OK(lnv_node_set_bool(ui, label, LNV_PROP_HIT_TEST_VISIBLE, false));
 
-    LNV_CHECK_OK(lnv_node_set_length(ui, search, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(200.0f)));
     LNV_CHECK_OK(lnv_node_set_length(ui, search, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
     LNV_CHECK_OK(lnv_node_set_length(ui, search, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, search, LNV_PROP_FOCUSABLE, true));
 
-    LNV_CHECK_OK(lnv_node_set_length(ui, close_btn, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(760.0f)));
     LNV_CHECK_OK(lnv_node_set_length(ui, close_btn, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
     LNV_CHECK_OK(lnv_node_set_length(ui, close_btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, close_btn, LNV_PROP_FOCUSABLE, true));
     LNV_CHECK_OK(lnv_node_set_enum(ui, close_btn, LNV_PROP_WINDOW_CHROME, LNV_WINDOW_HIT_CLOSE));
 
     /* 2. Subtree-themed branch (#84 follow-up) placed below titlebar & inherited PROPERTY_CHANGED (#86 follow-up). */
@@ -806,12 +968,18 @@ static void test_window_chrome_inherited_prop_and_draw(void)
 
     p5_step(ui, 800.0f, 600.0f, 10 * LNV_NS_PER_MS);
 
-    /* Custom window chrome hit-testing (RFC-0011 §15.2). */
-    LNV_CHECK_EQ_U64(lnv_ui_window_hit_test(ui, lnv_vec2(50.0f, 20.0f)), LNV_WINDOW_HIT_CAPTION); /* through label */
-    LNV_CHECK_EQ_U64(lnv_ui_window_hit_test(ui, lnv_vec2(150.0f, 20.0f)), LNV_WINDOW_HIT_CAPTION);
-    LNV_CHECK_EQ_U64(lnv_ui_window_hit_test(ui, lnv_vec2(250.0f, 15.0f)), LNV_WINDOW_HIT_CLIENT); /* search box */
-    LNV_CHECK_EQ_U64(lnv_ui_window_hit_test(ui, lnv_vec2(780.0f, 20.0f)), LNV_WINDOW_HIT_CLOSE);
-    LNV_CHECK_EQ_U64(lnv_ui_window_hit_test(ui, lnv_vec2(400.0f, 300.0f)), LNV_WINDOW_HIT_CLIENT);
+    /* Custom window chrome hit-testing (RFC-0011 §15.2, zero allocations!). */
+    {
+        uint64_t ha0 = cas.allocs;
+        uint64_t hr0 = cas.reallocs;
+        LNV_CHECK_EQ_U64(lnv_ui_window_hit_test(ui, lnv_vec2(50.0f, 20.0f)), LNV_WINDOW_HIT_CAPTION); /* hit-testable label -> walks up to caption Row */
+        LNV_CHECK_EQ_U64(lnv_ui_window_hit_test(ui, lnv_vec2(200.0f, 15.0f)), LNV_WINDOW_HIT_CLIENT); /* focusable search box -> CLIENT */
+        LNV_CHECK_EQ_U64(lnv_ui_window_hit_test(ui, lnv_vec2(320.0f, 20.0f)), LNV_WINDOW_HIT_CLOSE);  /* focusable close button -> CLOSE */
+        LNV_CHECK_EQ_U64(lnv_ui_window_hit_test(ui, lnv_vec2(500.0f, 20.0f)), LNV_WINDOW_HIT_CAPTION);/* bare titlebar area -> CAPTION */
+        LNV_CHECK_EQ_U64(lnv_ui_window_hit_test(ui, lnv_vec2(400.0f, 300.0f)), LNV_WINDOW_HIT_CLIENT);
+        LNV_CHECK_EQ_U64(cas.allocs - ha0, 0u);
+        LNV_CHECK_EQ_U64(cas.reallocs - hr0, 0u);
+    }
 
     /* Inherited PROPERTY_CHANGED on child when root foreground changes (#86 follow-up)! */
     memset(&inh_rec, 0, sizeof(inh_rec));
@@ -979,6 +1147,7 @@ LNV_TEST_SUITE_COUNT(ui_binding);
 
 LNV_TEST_SUITE(ui_popup) = {
     {"ui.popup.placement_flip_clamp_modal_and_dismiss", test_popup_placement_flip_clamp_modal_and_dismiss},
+    {"ui.popup.inheritance_theme_rtl_and_dynamic_update", test_popup_inheritance_theme_rtl_and_dynamic_update},
 };
 LNV_TEST_SUITE_COUNT(ui_popup);
 

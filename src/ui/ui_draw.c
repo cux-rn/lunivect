@@ -274,10 +274,12 @@ LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas)
 LnvWindowHit lnv_ui_window_hit_test(const LnvUi *ui, LnvVec2 point)
 {
     LnvNode hit;
-    const LnvUiNode_ *hn;
+    LnvNode cur;
     const LnvUiPropEntry_ *pwc;
+    const LnvUiPropEntry_ *pf;
     LnvValue v;
     size_t i;
+    uint32_t guard = 0u;
 
     if (ui == NULL || !isfinite(point.x) || !isfinite(point.y)) return LNV_WINDOW_HIT_CLIENT;
     if (lnv_context_check_thread(ui->ctx) != LNV_OK) return LNV_WINDOW_HIT_CLIENT;
@@ -285,19 +287,36 @@ LnvWindowHit lnv_ui_window_hit_test(const LnvUi *ui, LnvVec2 point)
     hit = lnv_ui_hit_test(ui, point);
     if (hit.id == 0u) return LNV_WINDOW_HIT_CLIENT;
 
-    /* Hits inside any open overlay popup are always client hits. */
+    /* Hits inside any open overlay popup are always client hits (RFC-0011 §15.2). */
     for (i = 0u; i < ui->popups.count; ++i) {
         LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
         if (lnv_uiev_is_ancestor_ext_(ui, ph, hit)) return LNV_WINDOW_HIT_CLIENT;
     }
 
-    hn = lnv_ui_get_node_(ui, hit);
     pwc = lnv_uireg_prop_by_id_(ui, LNV_PROP_WINDOW_CHROME);
-    if (hn == NULL || pwc == NULL) return LNV_WINDOW_HIT_CLIENT;
+    pf = lnv_uireg_prop_by_id_(ui, LNV_PROP_FOCUSABLE);
 
-    (void)lnv_uiprop_eval_(ui, hn, pwc, &v);
-    if (v.type == LNV_VALUE_ENUM && v.u.bits >= LNV_WINDOW_HIT_CAPTION && v.u.bits <= LNV_WINDOW_HIT_CLOSE) {
-        return (LnvWindowHit)v.u.bits;
+    /* Walk ancestors from deepest hit up to root (fast, zero-allocation):
+     * 1. Non-none windowChrome returns its hit role immediately (even on a focusable Close button).
+     * 2. Otherwise, any focusable node stops the walk and returns CLIENT (e.g. titlebar search input).
+     * 3. Non-focusable chrome children (e.g. title Text) walk up to the enclosing caption Row. */
+    cur = hit;
+    while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
+        if (cn == NULL) break;
+        if (pwc != NULL) {
+            (void)lnv_uiprop_eval_(ui, cn, pwc, &v);
+            if (v.type == LNV_VALUE_ENUM && v.u.bits >= LNV_WINDOW_HIT_CAPTION && v.u.bits <= LNV_WINDOW_HIT_CLOSE) {
+                return (LnvWindowHit)v.u.bits;
+            }
+        }
+        if (pf != NULL) {
+            (void)lnv_uiprop_eval_(ui, cn, pf, &v);
+            if (v.type == LNV_VALUE_BOOL && v.u.b) {
+                return LNV_WINDOW_HIT_CLIENT;
+            }
+        }
+        cur = cn->parent;
     }
     return LNV_WINDOW_HIT_CLIENT;
 }
