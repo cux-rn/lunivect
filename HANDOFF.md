@@ -21,9 +21,9 @@
 - **核心实现（`src/ui/{ui_internal.h,ui_value.c,ui_registry.c,ui_tree.c,ui_props.c,ui_anim.c}`）**：
   - **节点树与生命周期（`ui_tree.c`）**：`LnvHandleTable`（tag `0x38` + 每 UI 24 位随机 `handle_salt` 检测跨 UI `STALE_HANDLE`）、`lnv_ui_begin_frame`/`update`/`needs_frame`/`invalidate`、线程安全的 `lnv_ui_post`（`LnvAtomicU32 post_count` 无锁查询 + `post_drain` 复用零稳态分配 + 唤醒 `host.request_frame`）、递归销毁与回调重入期延迟销毁、循环父子/内容模型（`NONE`/`SINGLE`/`MULTIPLE`）/最大深度 256 校验与 `lnv_node_find`；
   - **控件/属性/事件注册表（`ui_registry.c`）**：启动自动注册生成的 `Node`/`Control`/`Root` 及其全部内置属性与核心事件（含 `maxWidth`/`maxHeight` 的 `AUTO` 语义）；支持第三方自定义控件/属性/事件注册（ID ≥ `0x10000`）、基类回调合并继承与冲突拒绝；
-  - **值与 8 层属性系统（`ui_value.c`、`ui_props.c`）**：引用计数 UTF-8 字符串驻留池（受 `LNV_UI_MAX_STRING_BYTES` 限制）、全部 20 种 `LnvValueType` 校验与深拷贝、`ANIMATION > LOCAL/BINDING（同层按 seq） > STYLE_STATE > STYLE_CLASS > STYLE_TYPE > INHERITED > DEFAULT` 优先级解析、`Control` 派生类 `focusable` 默认覆盖、附加属性与可继承属性在 `lnv_ui_update` 统一对账、`property_changed` 回调以及全部类型化读写便捷接口；
-  - **动画层（`ui_anim.c`）**：内置 `LnvAnimDriver`（同步 `reduced_motion`）、可复用 `anim_slots` 池、`lnv_node_animate` / `lnv_node_animate_to`、`FILL_NONE` 完成移除与 `FILL_FORWARDS` 保持、节点销毁自动取消动画、与 `lnv_ui_needs_frame` / `out_deadline_ns` 对接。
-- **单元测试（`tests/ui/{ui_main.c,test_ui_core.c}` → `ui.core`）**：覆盖生命周期/跨线程/跨 UI/`post` FIFO、注册表/继承/延迟销毁、树操作/环路/内容模型/深度 256、全部属性类型/校验/附加属性/继承传播/深拷贝、动画驱动 + 计数分配器稳态零分配证明 + `reduced_motion` + 延迟截止时间，以及 1000 步随机树操作属性测试。
+  - **值与 8 层属性系统（`ui_value.c`、`ui_props.c`）**：引用计数 UTF-8 字符串驻留池（受 `LNV_UI_MAX_STRING_BYTES` 限制）、全部 20 种 `LnvValueType` 校验与深拷贝；按审查意见重构紧凑存储：节点上仅存单槽稀疏数组 `own_props`（`LOCAL`/`BINDING` 合并、惰性初始容量 2）、动画值存进 `ui->anim_slots` 池（节点仅记 `anim_count`）、样式层预留指向共享不可变 `LnvUiStyleSet_` 的借用指针（零拷贝）、继承值不复制到后代（取值沿祖先链查找，预计算 `inheritable_props` 列表并把热布局属性 `layout_cache` 与热继承字体/前景色 `inherit_cache` 缓存到节点固定字段）；
+  - **动画层（`ui_anim.c`）**：内置 `LnvAnimDriver`（同步 `reduced_motion`）、可复用 `anim_slots` 池（直接持有动画值及 `FILL_FORWARDS` 保持状态）、`lnv_node_animate` / `lnv_node_animate_to`、节点销毁自动取消动画、与 `lnv_ui_needs_frame` / `out_deadline_ns` 对接。
+- **单元测试（`tests/ui/{ui_main.c,test_ui_core.c}` → `ui.core`）**：覆盖生命周期/跨线程/跨 UI/`post` FIFO、注册表/继承/延迟销毁、树操作/环路/内容模型/深度 256、全部属性类型/校验/附加属性/继承传播/深拷贝、动画驱动 + 计数分配器稳态零分配证明 + `reduced_motion` + 延迟截止时间、1000 步随机树操作属性测试，以及 1 万混合节点（Row/Column/Text/Button，根节点设可继承属性）计数分配器内存预算验收（≤ 512 字节/节点）。
 
 ### 下一步
 - 等待本 PR 与 PR #80（`T2-PLAT-03`）审查合并；

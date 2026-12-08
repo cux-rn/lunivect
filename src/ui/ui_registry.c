@@ -209,6 +209,12 @@ const LnvUiPropEntry_ *lnv_uireg_prop_by_id_(const LnvUi *ui, LnvPropId id)
     return NULL;
 }
 
+const LnvUiPropEntry_ *lnv_uireg_prop_by_slot_(const LnvUi *ui, uint32_t slot)
+{
+    if (slot >= ui->props.count) return NULL;
+    return LNV_VEC_AT(&ui->props, LnvUiPropEntry_, slot);
+}
+
 const LnvUiPropEntry_ *lnv_uireg_prop_by_name_(const LnvUi *ui, const char *name)
 {
     size_t i;
@@ -528,12 +534,20 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
                 }
                 if (r == LNV_OK) {
                     r = lnv_vec_push(&ui->props, &pe);
+                    if (r == LNV_OK && (pe.flags & LNV_PROP_INHERITS) != 0u) {
+                        uint32_t pslot = pe.slot;
+                        r = lnv_vec_push(&ui->inheritable_props, &pslot);
+                    }
                 }
             }
             if (r != LNV_OK) {
                 lnv_uireg_free_prop_entry_(ui, &pe);
                 while (ui->props.count > props_before) {
                     LnvUiPropEntry_ *last = LNV_VEC_AT(&ui->props, LnvUiPropEntry_, ui->props.count - 1u);
+                    if ((last->flags & LNV_PROP_INHERITS) != 0u && ui->inheritable_props.count > 0u) {
+                        uint32_t last_inh = *LNV_VEC_AT(&ui->inheritable_props, uint32_t, ui->inheritable_props.count - 1u);
+                        if (last_inh == last->slot) ui->inheritable_props.count--;
+                    }
                     lnv_uireg_free_prop_entry_(ui, last);
                     ui->props.count--;
                 }
@@ -576,6 +590,7 @@ LnvResult lnv_uireg_init_(LnvUi *ui)
     LnvResult r;
     lnv_vec_init(&ui->classes, ui->alloc, sizeof(LnvUiClassEntry_), LNV_ALIGNOF(LnvUiClassEntry_));
     lnv_vec_init(&ui->props, ui->alloc, sizeof(LnvUiPropEntry_), LNV_ALIGNOF(LnvUiPropEntry_));
+    lnv_vec_init(&ui->inheritable_props, ui->alloc, sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
     lnv_vec_init(&ui->events, ui->alloc, sizeof(LnvUiEventEntry_), LNV_ALIGNOF(LnvUiEventEntry_));
     ui->next_custom_widget_id = LNV_UI_CUSTOM_ID_FIRST;
     ui->next_custom_prop_id = LNV_UI_CUSTOM_ID_FIRST;
@@ -615,6 +630,7 @@ void lnv_uireg_destroy_(LnvUi *ui)
         LnvUiPropEntry_ *p = LNV_VEC_AT(&ui->props, LnvUiPropEntry_, i);
         lnv_uireg_free_prop_entry_(ui, p);
     }
+    lnv_vec_destroy(&ui->inheritable_props);
     lnv_vec_destroy(&ui->props);
 
     for (i = 0u; i < ui->events.count; ++i) {
