@@ -1774,6 +1774,9 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
         lnv_uilay_arrange_node_(ui, root, lnv_rect(0.0f, 0.0f, ui->frame.width, ui->frame.height),
                                 lnv_vec2(0.0f, 0.0f));
     }
+    if (ui->layout_error == LNV_OK && ui->popups.count > 0u) {
+        lnv_uipop_layout_all_(ui);
+    }
     ui->in_layout_depth--;
     ui->layout_flex_scratch.count = 0u;
     ui->layout_grid_tracks.count = 0u;
@@ -1782,6 +1785,16 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
         ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE;
     }
     return ui->layout_error;
+}
+
+LnvMeasureResult lnv_uilay_measure_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvConstraints outer_c)
+{
+    return lnv_uilay_measure_node_(ui, n, outer_c);
+}
+
+void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin)
+{
+    lnv_uilay_arrange_node_(ui, n, slot_rect, parent_win_origin);
 }
 
 /* ==== Public Layout Query & Helper APIs (RFC-0011 §5.2, §5.3, §6.2) ========================== */

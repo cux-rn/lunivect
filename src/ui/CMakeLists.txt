@@ -11,7 +11,11 @@ set(LNV_UI_SOURCES
     ui_anim.c
     ui_theme.c
     ui_layout.c
-    ui_events.c)
+    ui_events.c
+    ui_binding.c
+    ui_popup.c
+    ui_semantics.c
+    ui_draw.c)
 list(TRANSFORM LNV_UI_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_UI_SOURCES ${LNV_UI_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 

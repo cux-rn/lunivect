@@ -28,6 +28,10 @@
 #define LNV_UI_NODE_FLAG_SHARED_GRID 0x04u
 #define LNV_UI_NODE_FLAG_HAS_PROP_SUB 0x08u
 #define LNV_UI_NODE_FLAG_NONZERO_Z_CHILD 0x10u
+#define LNV_UI_NODE_FLAG_HAS_BINDING 0x20u
+#define LNV_UI_NODE_FLAG_POPUP_ROOT 0x40u
+
+#define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
 
 #define LNV_UI_BUILTIN_PROP_TABLE_SIZE 128u
 #define LNV_UI_ANIM_SLOT_NONE UINT32_MAX
@@ -333,6 +337,17 @@ typedef struct LnvUiZChild_ {
     uint32_t doc_order;
 } LnvUiZChild_;
 
+typedef struct LnvUiPopupEntry_ {
+    LnvNode content;
+    LnvNode anchor;
+    LnvPopupPlacement placement;
+    LnvVec2 offset;
+    uint32_t flags;
+    LnvNode prev_focus;
+    LnvVec2 open_pointer_pos;
+    bool has_open_pointer_pos;
+} LnvUiPopupEntry_;
+
 /* ==== LnvUi Object =========================================================================== */
 
 struct LnvUi {
@@ -378,6 +393,7 @@ struct LnvUi {
     LnvUiFrameInfo frame;
     bool has_frame;
     bool in_update;
+    bool in_draw;
     uint32_t callback_depth;
     uint32_t tree_dirty;         /* union of dirty flags across tree */
 
@@ -432,7 +448,17 @@ struct LnvUi {
     LnvNode hovered_node;
     LnvSystemCursor active_cursor;
     bool has_active_cursor;
+    LnvVec2 last_pointer_pos;
+    bool has_last_pointer_pos;
     LnvUiPointerTrack_ pointers[LNV_UI_MAX_ACTIVE_POINTERS];
+
+    /* Data bindings (RFC-0011 §9) */
+    LnvHandleTable bindings;     /* payload: LnvUiBindEntry_, tag: LNV_HANDLE_TAG_UI_BINDING_ */
+    LnvVec dirty_bindings;       /* LnvSubscription */
+    bool in_binding_apply;
+
+    /* Same-surface overlay popups (RFC-0011 §10) */
+    LnvVec popups;               /* LnvUiPopupEntry_ (open order, bottom -> top) */
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
@@ -555,6 +581,8 @@ uint64_t lnv_theme_id_(const LnvTheme *theme);
 LnvResult lnv_uilay_init_(LnvUi *ui);
 void lnv_uilay_destroy_(LnvUi *ui);
 LnvResult lnv_uilay_run_(LnvUi *ui);
+LnvMeasureResult lnv_uilay_measure_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvConstraints outer_c);
+void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin);
 LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
 
 /* ui_events.c */
@@ -569,5 +597,31 @@ void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, co
 void lnv_uiev_flush_prop_changes_(LnvUi *ui);
 bool lnv_uiev_needs_frame_(const LnvUi *ui, int64_t *out_deadline_ns);
 bool lnv_uiev_is_command_disabled_(const LnvUi *ui, LnvCommand cmd);
+LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt);
+bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
+bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, const void *args);
+
+/* ui_binding.c */
+LnvResult lnv_uibind_init_(LnvUi *ui);
+void lnv_uibind_destroy_(LnvUi *ui);
+void lnv_uibind_flush_(LnvUi *ui);
+bool lnv_uibind_needs_frame_(const LnvUi *ui);
+bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
+void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
+void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *val);
+void lnv_uibind_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
+
+/* ui_popup.c */
+LnvResult lnv_uipop_init_(LnvUi *ui);
+void lnv_uipop_destroy_(LnvUi *ui);
+void lnv_uipop_layout_all_(LnvUi *ui);
+LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvVec2 pt, bool *out_blocked_below);
+LnvNode lnv_uipop_top_modal_(const LnvUi *ui);
+bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvVec2 pt);
+bool lnv_uipop_on_escape_(LnvUi *ui);
+void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
+
+/* ui_theme.c (popup reconcile helper) */
+LnvResult lnv_uistyle_reconcile_subtree_(LnvUi *ui, LnvNode root_h);
 
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */

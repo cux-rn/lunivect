@@ -49,6 +49,10 @@
 #  include "../../src/ui/ui_theme.c"
 #  include "../../src/ui/ui_layout.c"
 #  include "../../src/ui/ui_events.c"
+#  include "../../src/ui/ui_binding.c"
+#  include "../../src/ui/ui_popup.c"
+#  include "../../src/ui/ui_semantics.c"
+#  include "../../src/ui/ui_draw.c"
 #endif
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"

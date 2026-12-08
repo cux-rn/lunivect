@@ -1631,11 +1631,26 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
     return LNV_OK;
 }
 
+LnvResult lnv_uistyle_reconcile_subtree_(LnvUi *ui, LnvNode root_h)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, root_h);
+    if (n == NULL) return LNV_OK;
+    return lnv_uistyle_reconcile_rec_(ui, n, NULL, ui->theme, false, false);
+}
+
 LnvResult lnv_uistyle_reconcile_(LnvUi *ui)
 {
     LnvUiNode_ *root = lnv_ui_get_node_(ui, ui->root);
-    if (root == NULL) return LNV_OK;
-    return lnv_uistyle_reconcile_rec_(ui, root, NULL, ui->theme, false, false);
+    LnvResult r = LNV_OK;
+    size_t i;
+    if (root != NULL) {
+        r = lnv_uistyle_reconcile_rec_(ui, root, NULL, ui->theme, false, false);
+    }
+    for (i = 0u; r == LNV_OK && i < ui->popups.count; ++i) {
+        LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
+        r = lnv_uistyle_reconcile_subtree_(ui, ph);
+    }
+    return r;
 }
 
 static bool lnv_uistyle_id_in_list_(const uint64_t *ids, size_t count, uint64_t id)

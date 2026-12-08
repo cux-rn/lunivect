@@ -31,8 +31,9 @@ LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn)
 {
     LnvResult r = lnv_ui_enter_(ui, fn);
     if (r != LNV_OK) return r;
-    if (ui->in_layout_depth > 0u) {
-        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "%s: cannot mutate UI tree or properties during layout", fn);
+    if (ui->in_layout_depth > 0u || ui->in_draw) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "%s: cannot mutate UI tree or properties during layout or draw",
+                            fn);
     }
     return LNV_OK;
 }
@@ -159,6 +160,8 @@ static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
         lnv_free(ui->alloc, n->widget_state, cls->state_size, cls->state_align);
         n->widget_state = NULL;
     }
+    lnv_uipop_on_node_destroy_(ui, n);
+    lnv_uibind_on_node_destroy_(ui, n);
     lnv_uiev_on_node_destroy_(ui, n);
     lnv_uival_str_release_(&ui->strings, n->name_str_id);
     n->name_str_id = 0u;
@@ -361,6 +364,8 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     if (r == LNV_OK) r = lnv_uistyle_init_(ui);
     if (r == LNV_OK) r = lnv_uilay_init_(ui);
     if (r == LNV_OK) r = lnv_uiev_init_(ui);
+    if (r == LNV_OK) r = lnv_uibind_init_(ui);
+    if (r == LNV_OK) r = lnv_uipop_init_(ui);
     if (r == LNV_OK) {
         if (d.theme != NULL) {
             lnv_theme_retain(d.theme);
@@ -374,6 +379,8 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         r = root_cls != NULL ? lnv_uitree_create_node_(ui, root_cls, true, &ui->root) : LNV_ERR_NOT_FOUND;
     }
     if (r != LNV_OK) {
+        lnv_uipop_destroy_(ui);
+        lnv_uibind_destroy_(ui);
         lnv_uiev_destroy_(ui);
         lnv_uilay_destroy_(ui);
         lnv_uistyle_destroy_(ui);
@@ -438,6 +445,8 @@ void lnv_ui_destroy(LnvUi *ui)
         lnv_uitree_reclaim_rec_(ui, n->self_handle);
     }
 
+    lnv_uipop_destroy_(ui);
+    lnv_uibind_destroy_(ui);
     lnv_uiev_destroy_(ui);
     lnv_uilay_destroy_(ui);
     lnv_uistyle_destroy_(ui);
@@ -517,6 +526,9 @@ LnvResult lnv_ui_update(LnvUi *ui)
     /* 1b. Fire due widget timers (RFC-0011 §2, §6.2). */
     lnv_uiev_fire_timers_(ui);
 
+    /* 1c. Flush batched data-binding updates from models before input dispatch (RFC-0011 §2, §9). */
+    lnv_uibind_flush_(ui);
+
     /* 2. Dispatch queued platform/host input events against the previous layout (RFC-0011 §2, §7). */
     lnv_uiev_process_queue_(ui);
 
@@ -566,7 +578,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
 
     has_posted = lnv_atomic_load_u32(&ui->post_count, LNV_ORDER_ACQUIRE) != 0u;
 
-    if (ui->tree_dirty != 0u || has_posted) return true;
+    if (ui->tree_dirty != 0u || has_posted || lnv_uibind_needs_frame_(ui)) return true;
     if (lnv_uiev_needs_frame_(ui, &deadline)) return true;
     {
         int64_t anim_deadline = INT64_MAX;
@@ -705,6 +717,9 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
     if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
     if ((cn->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_insert_before: root node cannot be moved");
+    }
+    if ((cn->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_node_insert_before: node is currently open as a popup");
     }
     if (before.id != 0u) {
         bn = lnv_ui_get_node_(ui, before);

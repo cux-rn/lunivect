@@ -194,7 +194,7 @@ static bool lnv_uiev_node_attached_to_root_(const LnvUi *ui, const LnvUiNode_ *n
     const LnvUiNode_ *cur = n;
     uint32_t guard = 0u;
     while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
-        if (cur->self_handle.id == ui->root.id) return true;
+        if (cur->self_handle.id == ui->root.id || (cur->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) return true;
         if (cur->parent.id == 0u) return false;
         cur = lnv_ui_get_node_(ui, cur->parent);
     }
@@ -210,7 +210,7 @@ static bool lnv_uiev_node_is_interactable_(const LnvUi *ui, const LnvUiNode_ *n)
         if ((cur->layout_cache.flags & LNV_UI_HOT_FLAG_ENABLED) == 0u || (cur->states & LNV_STATE_DISABLED) != 0u) {
             return false;
         }
-        if (cur->self_handle.id == ui->root.id) return true;
+        if (cur->self_handle.id == ui->root.id || (cur->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) return true;
         if (cur->parent.id == 0u) return false;
         cur = lnv_ui_get_node_(ui, cur->parent);
     }
@@ -673,17 +673,22 @@ static float lnv_uiev_drag_threshold_(const LnvUi *ui, LnvPointerType ptype)
 static LnvNode lnv_uiev_find_focus_scope_(const LnvUi *ui, LnvNode start)
 {
     const LnvUiPropEntry_ *ps = lnv_uireg_prop_by_id_(ui, LNV_PROP_FOCUS_SCOPE);
+    LnvNode modal = lnv_uipop_top_modal_(ui);
     LnvNode cur_h = start;
     uint32_t guard = 0u;
+    if (modal.id != 0u) {
+        if (!lnv_uiev_is_ancestor_(ui, modal, start)) return modal;
+    }
     while (ps != NULL && cur_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
         LnvValue v;
         if (cn == NULL) break;
+        if (modal.id != 0u && cur_h.id == modal.id) return modal;
         (void)lnv_uiprop_eval_(ui, cn, ps, &v);
         if (v.type == LNV_VALUE_BOOL && v.u.b) return cur_h;
         cur_h = cn->parent;
     }
-    return ui->root;
+    return modal.id != 0u ? modal : ui->root;
 }
 
 static void lnv_uiev_collect_focusables_rec_(LnvUi *ui, LnvNode cur_h, bool include_neg_tab, uint32_t *doc_counter)
@@ -892,6 +897,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
         LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
         LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, ev->u.pointer.pointer_id, false);
         LnvNode target = {0u};
+        ui->last_pointer_pos = pt;
+        ui->has_last_pointer_pos = true;
         if (tr != NULL && tr->capture_node.id != 0u) {
             target = tr->capture_node;
             tr->last_pos = pt;
@@ -936,7 +943,11 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
 
     case LNV_EVENT_POINTER_DOWN: {
         LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
-        LnvNode hit = lnv_ui_hit_test(ui, pt);
+        LnvNode hit;
+        ui->last_pointer_pos = pt;
+        ui->has_last_pointer_pos = true;
+        (void)lnv_uipop_on_pointer_down_(ui, pt);
+        hit = lnv_ui_hit_test(ui, pt);
         lnv_uiev_update_hover_(ui, hit, ev->timestamp_ns, pt, ev);
         if (hit.id != 0u) {
             LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, ev->u.pointer.pointer_id, true);
@@ -1088,8 +1099,12 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
 
     case LNV_EVENT_KEY_DOWN: {
         LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : ui->root;
-        bool handled = lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_KEY_DOWN, LNV_ROUTING_TUNNEL_BUBBLE,
-                                                   ev->timestamp_ns, false, lnv_vec2(0.0f, 0.0f), ev, NULL);
+        bool handled;
+        if (ev->u.key.key == LNV_KEY_ESCAPE && lnv_uipop_on_escape_(ui)) {
+            break;
+        }
+        handled = lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_KEY_DOWN, LNV_ROUTING_TUNNEL_BUBBLE,
+                                              ev->timestamp_ns, false, lnv_vec2(0.0f, 0.0f), ev, NULL);
         if (!handled) {
             /* Default Tab/Shift+Tab runs AFTER bubble and BEFORE command matching (RFC-0011 §7.3). */
             if (ev->u.key.key == LNV_KEY_TAB &&
@@ -1650,6 +1665,7 @@ void lnv_ui_unsubscribe(LnvUi *ui, LnvSubscription sub)
     LnvUiNode_ *n;
     if (ui == NULL || sub.id == 0u) return;
     if (lnv_context_check_thread(ui->ctx) != LNV_OK) return;
+    if (lnv_uibind_unsubscribe_(ui, sub)) return;
     raw = lnv_uiev_decode_sub_(ui, sub.id);
     if (raw == 0u) return;
     se = (LnvUiSubEntry_ *)lnv_handle_table_get(&ui->subs, raw);
@@ -1703,12 +1719,34 @@ LnvResult lnv_ui_dispatch(LnvUi *ui, LnvNode target, LnvUiEventType type, const 
     return ui->ev_dispatch_error;
 }
 
+LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt)
+{
+    return lnv_uiev_hit_test_rec_(ui, n, parent_pt);
+}
+
+bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node)
+{
+    return lnv_uiev_is_ancestor_(ui, ancestor, node);
+}
+
+bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, const void *args)
+{
+    return lnv_uiev_dispatch_internal_(ui, target, type, routing, ui->has_frame ? ui->frame.time_ns : 0, false,
+                                       lnv_vec2(0.0f, 0.0f), NULL, args);
+}
+
 LnvNode lnv_ui_hit_test(const LnvUi *ui, LnvVec2 point)
 {
     LnvNode none = {0u};
     const LnvUiNode_ *root;
+    bool blocked_below = false;
     if (ui == NULL || !isfinite(point.x) || !isfinite(point.y)) return none;
     if (lnv_context_check_thread(ui->ctx) != LNV_OK) return none;
+    if (ui->popups.count > 0u) {
+        LnvNode phit = lnv_uipop_hit_test_(ui, point, &blocked_below);
+        if (phit.id != 0u) return phit;
+        if (blocked_below) return none;
+    }
     root = lnv_ui_get_node_(ui, ui->root);
     if (root == NULL || !root->layout.has_arranged) return none;
     return lnv_uiev_hit_test_rec_(ui, root, point);

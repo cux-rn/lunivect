@@ -588,6 +588,9 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
         lnv_ui_mark_node_dirty_(ui, n, d);
     }
     if (notify_widget) lnv_uiprop_notify_widget_(ui, n, prop->id);
+    if (!ui->in_binding_apply && layer == LNV_SOURCE_LOCAL && (n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
+        lnv_uibind_on_prop_set_(ui, n->self_handle, prop->id, val);
+    }
     return LNV_OK;
 }
 
@@ -683,6 +686,9 @@ LnvResult lnv_node_clear(LnvUi *ui, LnvNode node, LnvPropId prop)
     pe = lnv_uireg_prop_by_id_(ui, prop);
     if (pe == NULL) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_clear: unknown property %u", (unsigned)prop);
+    }
+    if ((n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
+        lnv_uibind_on_prop_cleared_(ui, node, prop);
     }
     lnv_uiprop_clear_own_(ui, n, pe, true);
     return LNV_OK;

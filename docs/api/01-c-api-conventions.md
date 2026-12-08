@@ -7,7 +7,7 @@
 
 | 元素 | 规则 | 例 |
 |---|---|---|
-| 函数 | `lnv_<模块或对象>_<动词>[_<限定>]`，全小写下划线 | `lnv_window_create`、`lnv_node_set_text`、`lnv_gpu_cmd_draw_indexed` |
+| 函数 | `lnv_<模块或对象>_<动词>[_<限定>]`，全小写下划线 | `lnv_window_create`、`lnv_node_set_string`、`lnv_gpu_cmd_draw_indexed` |
 | 类型 | `Lnv` + 帕斯卡命名 | `LnvWindow`、`LnvGpuTextureDesc` |
 | 枚举值、宏 | `LNV_` + 大写 | `LNV_WINDOW_RESIZABLE`、`LNV_ERR_STALE_HANDLE` |
 | 描述结构 | `<对象>Desc`，首字段 `uint32_t size` | `LnvWindowDesc` |
@@ -44,15 +44,16 @@ d.height = 720;
 
 ### 2.2 字符串
 
-- 输入：`const char *` UTF-8，NUL 结尾；需要长度的场景提供 `_n` 变体（`lnv_node_set_text_n(node, ptr, len)`）。
+- 输入：`const char *` UTF-8，NUL 结尾；需要长度的场景提供 `_n` 变体（`lnv_node_set_string_n(ui, node, prop, ptr, len)`）。
 - 输出：①返回内部只读指针（注明有效期）；或②调用方提供缓冲区 `(char *buf, size_t cap, size_t *out_len)`，`out_len` 总是返回所需长度（含截断时）。
 
 ### 2.3 回调
 
 ```c
-typedef void (*LnvClickFn)(LnvNode node, const LnvClickEvent *ev, void *user);
-LNV_API LnvResult lnv_node_on_click(LnvNode node, LnvClickFn fn, void *user, LnvSubscription *out_sub);
-LNV_API void      lnv_subscription_cancel(LnvSubscription sub);  /* 返回后保证不再回调 */
+typedef void (*LnvUiHandlerFn)(LnvUi *ui, LnvUiEvent *ev, void *user);
+LNV_API LnvResult lnv_node_on(LnvUi *ui, LnvNode node, LnvUiEventType type, uint32_t flags,
+                              LnvUiHandlerFn fn, void *user, LnvSubscription *out_sub);
+LNV_API void      lnv_ui_unsubscribe(LnvUi *ui, LnvSubscription sub);  /* 返回后保证不再回调 */
 ```
 
 回调中允许调用同一 Context 的大部分 API（包括销毁触发回调的节点——销毁延迟到事件分发结束）；文档对每个回调列出禁止调用的函数。
@@ -88,11 +89,11 @@ LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvW
 #include <lunivect.h>
 #include <stdio.h>
 
-/* 布局事件处理器的统一签名：typedef void (*LnvHandlerFn)(LnvNode sender, const LnvEvent *ev, void *user); */
-static void handle_start(LnvNode sender, const LnvEvent *ev, void *user)
+/* 事件处理器的统一签名：typedef void (*LnvUiHandlerFn)(LnvUi *ui, LnvUiEvent *ev, void *user); */
+static void handle_start(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
-    (void)ev; (void)user;
-    lnv_node_set_text(sender, "Started");
+    (void)user;
+    lnv_node_set_string(ui, ev->target, LNV_PROP_TEXT, "Started");
 }
 
 int main(int argc, char **argv)

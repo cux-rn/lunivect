@@ -3845,6 +3845,71 @@
           "signature": "LNV_API LnvResult lnv_ui_shortcut_text(const LnvUi *ui, LnvShortcut shortcut, char *buf, size_t cap, size_t *out_len);"
         },
         {
+          "name": "lnv_ui_draw",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas);"
+        },
+        {
+          "name": "lnv_ui_window_hit_test",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvWindowHit lnv_ui_window_hit_test(const LnvUi *ui, LnvVec2 point);"
+        },
+        {
+          "name": "lnv_store_create",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_store_create(LnvContext *ctx, const LnvStoreDesc *desc, LnvStore **out_store);"
+        },
+        {
+          "name": "lnv_store_destroy",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API void lnv_store_destroy(LnvStore *store);"
+        },
+        {
+          "name": "lnv_store_model",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvModel *lnv_store_model(LnvStore *store);"
+        },
+        {
+          "name": "lnv_store_set",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValue *value);"
+        },
+        {
+          "name": "lnv_store_get",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_store_get(LnvStore *store, const char *path, LnvValue *out_value);"
+        },
+        {
+          "name": "lnv_node_bind",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvBindingDesc *desc, LnvSubscription *out_sub);"
+        },
+        {
+          "name": "lnv_ui_open_popup",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_open_popup(LnvUi *ui, const LnvPopupDesc *desc);"
+        },
+        {
+          "name": "lnv_ui_close_popup",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API void lnv_ui_close_popup(LnvUi *ui, LnvNode content);"
+        },
+        {
+          "name": "lnv_ui_semantics",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out);"
+        },
+        {
+          "name": "lnv_ui_semantic_children",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API uint32_t lnv_ui_semantic_children(const LnvUi *ui, LnvNode node, LnvNode *out, uint32_t max);"
+        },
+        {
+          "name": "lnv_ui_semantic_action",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_semantic_action(LnvUi *ui, LnvNode node, uint32_t action, const LnvValue *arg);"
+        },
+        {
           "name": "lnv_ui_register_widget_absolute",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_absolute(LnvUi *ui);"
@@ -4065,6 +4130,50 @@
         },
         {
           "name": "LnvSemantics",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvModel",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvModelChangedFn",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvModelVtbl",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvStoreDesc",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvBindingMode",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvBindingConvertFn",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvBindingDesc",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvPopupPlacement",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvPopupCloseReason",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvPopupClosedEventArgs",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvPopupDesc",
           "header": "lunivect/ui.h"
         },
         {
