@@ -560,6 +560,10 @@ LNV_API void lnv_ui_release_pointer(LnvUi *ui, uint64_t pointer_id);
   - 同级按 `zIndex` 和文档顺序的逆序；
   - 考虑 `transform` 的逆、`clip`、`visibility`、`enabled`、`hitTestVisible` 和控件的 `hit_test` 回调。
 - **悬停**：每次指针移动后缓存命中结果，用来设置 `hover` 状态。
+  - `hover` 设在命中节点**和它的所有祖先**上（同 CSS 的 `:hover`），所以带子节点的控件（Button 里的 Text）在指针落到子节点上时仍处于悬停状态；
+  - 命中结果变化时，只改动新旧两条祖先链不重合的部分：先对离开的节点从深到浅逐个发 `POINTER_LEAVE`，再对进入的节点从浅到深逐个发 `POINTER_ENTER`；这两个事件都是直接事件，不冒泡；
+  - 捕获期间命中结果不更新，悬停链保持按下时的样子，释放捕获后按当前指针位置重算。
+- **按下**：`POINTER_DOWN` 把 `pressed` 状态设在目标节点和它的所有祖先上（同 CSS 的 `:active`），`UP` 或 `CANCEL` 时清除。之后用 `lnv_node_capture_pointer` 把捕获转给祖先（例如 Button 抓给自己）时，`pressed` 链不变。
 - **捕获**：`POINTER_DOWN` 自动把该指针捕获到目标节点，`UP` 或 `CANCEL` 时释放。捕获期间，这个指针的事件都发给捕获节点，不再做命中测试。
 
 #### 7.3 焦点
@@ -1146,3 +1150,4 @@ T2-UI-01 建议拆成 5 个 PR，按顺序：
   - 补上窗口命令要用的 `lnv_platform_window_minimize`/`maximize`/`restore`/`is_maximized`；
   - 写明 Windows 按钮区的指针事件和离开时的 `WINDOW_POINTER_LEAVE`；
   - `maxWidth`/`maxHeight` 的默认值写成 `auto`（不限），与 PR #81 的元数据一致。
+- 2026-12-09（审查 PR #86 后）：§7.2 写明 `hover`、`pressed` 设在命中节点和它的所有祖先上，`POINTER_ENTER`/`POINTER_LEAVE` 对悬停链上进出的每个节点各发一次。
