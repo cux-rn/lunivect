@@ -20,10 +20,15 @@
 #define LNV_UI_DIRTY_RENDER 0x08u
 #define LNV_UI_DIRTY_SEMANTICS 0x10u
 #define LNV_UI_DIRTY_INHERIT 0x20u
-#define LNV_UI_DIRTY_ALL 0x3Fu
+#define LNV_UI_DIRTY_SUBTREE_STYLE 0x40u
+#define LNV_UI_DIRTY_ALL 0x7Fu
 
 #define LNV_UI_NODE_FLAG_ROOT 0x01u
 #define LNV_UI_NODE_FLAG_DESTROYING 0x02u
+#define LNV_UI_NODE_FLAG_SHARED_GRID 0x04u
+
+#define LNV_UI_BUILTIN_PROP_TABLE_SIZE 128u
+#define LNV_UI_ANIM_SLOT_NONE UINT32_MAX
 
 /* ==== Interned String Pool =================================================================== */
 
@@ -186,6 +191,7 @@ typedef struct LnvUiHotLayout_ {
     LnvLength max_width;
     LnvLength max_height;
     LnvThickness margin;
+    LnvThickness inset;          /* pre-summed max(0, padding) + max(0, borderThickness) */
     uint8_t h_align;
     uint8_t v_align;
     uint8_t visibility;
@@ -211,7 +217,7 @@ typedef struct LnvUiLayoutState_ {
     uint8_t has_arranged;
     uint8_t pad_[2];
     LnvRect bounds;              /* parent-local border box (DIP, pixel-snapped) */
-    LnvRect window_bounds;       /* viewport-space border box (DIP, pixel-snapped) */
+    LnvRect last_slot;           /* last slot_rect passed to arrange (for clean-subtree skip) */
 } LnvUiLayoutState_;
 
 /* ==== Node Record (Stored in LnvHandleTable, Target <= 320 B Fixed Footprint) ================ */
@@ -232,7 +238,7 @@ typedef struct LnvUiNode_ {
     uint32_t name_str_id;        /* 0 = unnamed */
     LnvStates states;
     LnvStates styled_states;     /* states at last style evaluation (for transition detection) */
-    uint32_t anim_count;         /* active or fill-forwards-holding animations on this node */
+    uint32_t first_anim_slot;    /* head of intrusive animation slot list (LNV_UI_ANIM_SLOT_NONE = none) */
     uint16_t flags;              /* LNV_UI_NODE_FLAG_* */
     uint16_t dirty;              /* LNV_UI_DIRTY_* */
     uint16_t own_prop_count;     /* sparse local/binding array count */
@@ -268,6 +274,7 @@ typedef struct LnvUiAnimSlot_ {
     LnvAnimCallbackFn user_on_complete;
     LnvAnimCallbackFn user_on_cancel;
     void *user_data;
+    uint32_t next_node_slot;     /* intrusive singly-linked list of active/holding slots per node */
 } LnvUiAnimSlot_;
 
 /* ==== Posted Task Entry ====================================================================== */
@@ -299,6 +306,7 @@ struct LnvUi {
     LnvVec props;                /* LnvUiPropEntry_ */
     LnvVec inheritable_props;    /* uint32_t prop_slots with LNV_PROP_INHERITS */
     LnvVec events;               /* LnvUiEventEntry_ */
+    uint32_t builtin_prop_slots[LNV_UI_BUILTIN_PROP_TABLE_SIZE]; /* O(1) lookup for built-in prop IDs */
     uint32_t next_custom_widget_id;
     uint32_t next_custom_prop_id;
     uint32_t next_custom_event_id;
@@ -334,6 +342,7 @@ struct LnvUi {
     LnvVec layout_grid_cells;    /* monotonic LnvUiGridCell_ scratch stack (mark/rewind) */
     LnvResult layout_error;      /* sticky error (e.g. OOM) propagated out of lnv_uilay_run_ */
     bool layout_shared_grew;     /* set during pass 1 if any shared track group increased */
+    bool layout_shared_dirty;    /* set when a Grid with shared_group tracks was dirtied */
     float layout_last_scale;     /* last content_scale used for layout measure cache */
 
     /* Deferred destroys during re-entrant callbacks */

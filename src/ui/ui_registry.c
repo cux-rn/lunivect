@@ -221,6 +221,13 @@ const LnvUiPropEntry_ *lnv_uireg_prop_by_slot_(const LnvUi *ui, uint32_t slot)
 const LnvUiPropEntry_ *lnv_uireg_prop_by_id_(const LnvUi *ui, LnvPropId id)
 {
     size_t i;
+    if (id < LNV_UI_BUILTIN_PROP_TABLE_SIZE) {
+        uint32_t slot = ui->builtin_prop_slots[id];
+        if (slot != UINT32_MAX && slot < ui->props.count) {
+            return LNV_VEC_AT(&ui->props, LnvUiPropEntry_, slot);
+        }
+        return NULL;
+    }
     for (i = 0u; i < ui->props.count; ++i) {
         const LnvUiPropEntry_ *p = LNV_VEC_AT(&ui->props, LnvUiPropEntry_, i);
         if (p->id == id) return p;
@@ -547,6 +554,9 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
                 }
                 if (r == LNV_OK) {
                     r = lnv_vec_push(&ui->props, &pe);
+                    if (r == LNV_OK && pe.id < LNV_UI_BUILTIN_PROP_TABLE_SIZE) {
+                        ui->builtin_prop_slots[pe.id] = pe.slot;
+                    }
                     if (r == LNV_OK && (pe.flags & LNV_PROP_INHERITS) != 0u) {
                         uint32_t pslot = pe.slot;
                         r = lnv_vec_push(&ui->inheritable_props, &pslot);
@@ -557,6 +567,7 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
                 lnv_uireg_free_prop_entry_(ui, &pe);
                 while (ui->props.count > props_before) {
                     LnvUiPropEntry_ *last = LNV_VEC_AT(&ui->props, LnvUiPropEntry_, ui->props.count - 1u);
+                    if (last->id < LNV_UI_BUILTIN_PROP_TABLE_SIZE) ui->builtin_prop_slots[last->id] = UINT32_MAX;
                     if ((last->flags & LNV_PROP_INHERITS) != 0u && ui->inheritable_props.count > 0u) {
                         uint32_t last_inh = *LNV_VEC_AT(&ui->inheritable_props, uint32_t, ui->inheritable_props.count - 1u);
                         if (last_inh == last->slot) ui->inheritable_props.count--;
@@ -607,6 +618,7 @@ LnvResult lnv_uireg_init_(LnvUi *ui)
     lnv_vec_init(&ui->props, ui->alloc, sizeof(LnvUiPropEntry_), LNV_ALIGNOF(LnvUiPropEntry_));
     lnv_vec_init(&ui->inheritable_props, ui->alloc, sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
     lnv_vec_init(&ui->events, ui->alloc, sizeof(LnvUiEventEntry_), LNV_ALIGNOF(LnvUiEventEntry_));
+    for (i = 0u; i < LNV_UI_BUILTIN_PROP_TABLE_SIZE; ++i) ui->builtin_prop_slots[i] = UINT32_MAX;
     ui->next_custom_widget_id = LNV_UI_CUSTOM_ID_FIRST;
     ui->next_custom_prop_id = LNV_UI_CUSTOM_ID_FIRST;
     ui->next_custom_event_id = LNV_UI_CUSTOM_ID_FIRST;

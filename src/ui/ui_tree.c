@@ -65,11 +65,20 @@ void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits)
 {
     LnvUiNode_ *cur = n;
     uint32_t up_bits = dirty_bits & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    if ((dirty_bits & (LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE)) != 0u) {
+        up_bits |= LNV_UI_DIRTY_SUBTREE_STYLE;
+    }
+    if ((n->flags & LNV_UI_NODE_FLAG_SHARED_GRID) != 0u && (dirty_bits & LNV_UI_DIRTY_MEASURE) != 0u) {
+        ui->layout_shared_dirty = true;
+    }
     n->dirty |= (uint16_t)dirty_bits;
     ui->tree_dirty |= dirty_bits;
     while (up_bits != 0u && cur->parent.id != 0u) {
         LnvUiNode_ *p = lnv_ui_get_node_(ui, cur->parent);
         if (p == NULL) break;
+        if ((p->flags & LNV_UI_NODE_FLAG_SHARED_GRID) != 0u && (up_bits & LNV_UI_DIRTY_MEASURE) != 0u) {
+            ui->layout_shared_dirty = true;
+        }
         if ((p->dirty & up_bits) == up_bits) break;
         p->dirty |= (uint16_t)up_bits;
         cur = p;

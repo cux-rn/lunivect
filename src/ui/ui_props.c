@@ -110,7 +110,7 @@ bool lnv_uiprop_is_applicable_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUi
 static const LnvUiStoredVal_ *lnv_uiprop_find_non_inherited_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id,
                                                              bool include_anim, LnvValueSource *out_source)
 {
-    if (include_anim && n->anim_count > 0u) {
+    if (include_anim && n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE) {
         const LnvUiStoredVal_ *av = lnv_uianim_find_val_(ui, n->self_handle, prop_id);
         if (av != NULL) {
             if (out_source != NULL) *out_source = LNV_SOURCE_ANIMATION;
@@ -196,6 +196,7 @@ static void lnv_uiprop_set_cached_str_(LnvUi *ui, uint32_t *dst_id, uint32_t new
 void lnv_uiprop_node_init_(LnvUi *ui, LnvUiNode_ *n)
 {
     LNV_UNUSED(ui);
+    n->first_anim_slot = LNV_UI_ANIM_SLOT_NONE;
     n->layout_cache.width = lnv_length_auto();
     n->layout_cache.height = lnv_length_auto();
     n->layout_cache.min_width = lnv_length_dp(0.0f);
@@ -203,6 +204,7 @@ void lnv_uiprop_node_init_(LnvUi *ui, LnvUiNode_ *n)
     n->layout_cache.max_width = lnv_length_auto();
     n->layout_cache.max_height = lnv_length_auto();
     n->layout_cache.margin = lnv_thickness_all(0.0f);
+    n->layout_cache.inset = lnv_thickness_all(0.0f);
     n->layout_cache.h_align = 0u;      /* stretch */
     n->layout_cache.v_align = 0u;      /* stretch */
     n->layout_cache.visibility = 0u;   /* visible */
@@ -242,7 +244,7 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
 {
     const LnvUiStoredVal_ *sv;
     uint8_t flags = LNV_UI_HOT_FLAG_ENABLED | LNV_UI_HOT_FLAG_HIT_TEST | LNV_UI_HOT_FLAG_MIRROR;
-    bool has_any_override = (n->anim_count > 0u || n->own_prop_count > 0u || n->style_set != NULL);
+    bool has_any_override = (n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE || n->own_prop_count > 0u || n->style_set != NULL);
 
     /* Hot layout fields. */
     if (!has_any_override) {
@@ -253,6 +255,7 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         n->layout_cache.max_width = lnv_length_auto();
         n->layout_cache.max_height = lnv_length_auto();
         n->layout_cache.margin = lnv_thickness_all(0.0f);
+        n->layout_cache.inset = lnv_thickness_all(0.0f);
         n->layout_cache.h_align = 0u;
         n->layout_cache.v_align = 0u;
         n->layout_cache.visibility = 0u;
@@ -279,6 +282,17 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
 
         sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_MARGIN, true, NULL);
         n->layout_cache.margin = (sv != NULL && sv->type == LNV_VALUE_THICKNESS) ? sv->u.thickness : lnv_thickness_all(0.0f);
+
+        {
+            const LnvUiStoredVal_ *sv_pad = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_PADDING, true, NULL);
+            const LnvUiStoredVal_ *sv_brd = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_BORDER_THICKNESS, true, NULL);
+            LnvThickness pad = (sv_pad != NULL && sv_pad->type == LNV_VALUE_THICKNESS) ? sv_pad->u.thickness : lnv_thickness_all(0.0f);
+            LnvThickness brd = (sv_brd != NULL && sv_brd->type == LNV_VALUE_THICKNESS) ? sv_brd->u.thickness : lnv_thickness_all(0.0f);
+            n->layout_cache.inset.left = (pad.left > 0.0f ? pad.left : 0.0f) + (brd.left > 0.0f ? brd.left : 0.0f);
+            n->layout_cache.inset.top = (pad.top > 0.0f ? pad.top : 0.0f) + (brd.top > 0.0f ? brd.top : 0.0f);
+            n->layout_cache.inset.right = (pad.right > 0.0f ? pad.right : 0.0f) + (brd.right > 0.0f ? brd.right : 0.0f);
+            n->layout_cache.inset.bottom = (pad.bottom > 0.0f ? pad.bottom : 0.0f) + (brd.bottom > 0.0f ? brd.bottom : 0.0f);
+        }
 
         sv = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_H_ALIGN, true, NULL);
         n->layout_cache.h_align = (sv != NULL && sv->type == LNV_VALUE_ENUM) ? (uint8_t)sv->u.bits : 0u;
@@ -386,6 +400,18 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
         n->layout_cache.margin = v.u.thickness;
         break;
+    case LNV_PROP_PADDING:
+    case LNV_PROP_BORDER_THICKNESS: {
+        const LnvUiStoredVal_ *sv_pad = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_PADDING, true, NULL);
+        const LnvUiStoredVal_ *sv_brd = lnv_uiprop_find_non_inherited_(ui, n, LNV_PROP_BORDER_THICKNESS, true, NULL);
+        LnvThickness pad = (sv_pad != NULL && sv_pad->type == LNV_VALUE_THICKNESS) ? sv_pad->u.thickness : lnv_thickness_all(0.0f);
+        LnvThickness brd = (sv_brd != NULL && sv_brd->type == LNV_VALUE_THICKNESS) ? sv_brd->u.thickness : lnv_thickness_all(0.0f);
+        n->layout_cache.inset.left = (pad.left > 0.0f ? pad.left : 0.0f) + (brd.left > 0.0f ? brd.left : 0.0f);
+        n->layout_cache.inset.top = (pad.top > 0.0f ? pad.top : 0.0f) + (brd.top > 0.0f ? brd.top : 0.0f);
+        n->layout_cache.inset.right = (pad.right > 0.0f ? pad.right : 0.0f) + (brd.right > 0.0f ? brd.right : 0.0f);
+        n->layout_cache.inset.bottom = (pad.bottom > 0.0f ? pad.bottom : 0.0f) + (brd.bottom > 0.0f ? brd.bottom : 0.0f);
+        break;
+    }
     case LNV_PROP_H_ALIGN:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
         n->layout_cache.h_align = (uint8_t)v.u.bits;
@@ -505,16 +531,19 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     r = lnv_uival_validate_(prop, val);
     if (r != LNV_OK) return r;
 
+    /* Fast-path equality check BEFORE deep copy (avoids temporary stop/track allocs on equal writes). */
+    slot = lnv_uiprop_find_own_(n, prop->id);
+    existed = (slot != NULL);
+    if (existed && slot->source == (uint8_t)layer) {
+        LnvValue cur_pub;
+        lnv_uival_materialize_(ui, &slot->value, &cur_pub);
+        if (lnv_uival_pub_equals_(&cur_pub, val)) return LNV_OK;
+    }
+
     memset(&incoming, 0, sizeof(incoming));
     r = lnv_uival_copy_in_(ui, val, &incoming);
     if (r != LNV_OK) return r;
 
-    slot = lnv_uiprop_find_own_(n, prop->id);
-    existed = (slot != NULL);
-    if (existed && slot->source == (uint8_t)layer && lnv_uival_equals_(&slot->value, &incoming)) {
-        lnv_uival_free_(ui, &incoming);
-        return LNV_OK;
-    }
     if (!existed) {
         slot = lnv_uiprop_get_or_create_own_(ui, n, prop->id);
         if (slot == NULL) {
