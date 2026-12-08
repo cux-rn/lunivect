@@ -19,6 +19,13 @@
 
 #include <SDL3/SDL.h>
 
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -697,6 +704,311 @@ static void test_ime_multichar_commit(void)
     sfx_destroy(&f);
 }
 
+typedef struct ChromeHitFx {
+    uint32_t expected_window_id;
+    float width_dip;
+    uint32_t calls;
+} ChromeHitFx;
+
+static LnvWindowHit chrome_hit_cb(void *user, uint32_t window_id, float x_dip, float y_dip)
+{
+    ChromeHitFx *cx = (ChromeHitFx *)user;
+    cx->calls++;
+    if (window_id != cx->expected_window_id) return LNV_WINDOW_HIT_CLIENT;
+    if (y_dip >= 0.0f && y_dip < 36.0f) {
+        if (x_dip >= cx->width_dip - 46.0f) return LNV_WINDOW_HIT_CLOSE;
+        if (x_dip >= cx->width_dip - 92.0f) return LNV_WINDOW_HIT_MAXIMIZE;
+        if (x_dip >= cx->width_dip - 138.0f) return LNV_WINDOW_HIT_MINIMIZE;
+        return LNV_WINDOW_HIT_CAPTION;
+    }
+    return LNV_WINDOW_HIT_CLIENT;
+}
+
+static void test_open_url_validation(void)
+{
+    SdlFx f;
+    char over_max[8194];
+    SFX_INIT(&f);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, ""), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "javascript:alert(1)"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "data:text/plain,hi"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "ftp://example.com"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "file:///tmp/test.txt"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "file://server/share/x"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "FILE:///C:/Windows/notepad.exe"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "https://example.com/\xFF"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, "https://example.com/\n"), LNV_ERR_INVALID_ARGUMENT);
+    memcpy(over_max, "https://a/", 10);
+    memset(over_max + 10, 'x', 8193 - 10);
+    over_max[8193] = '\0';
+    LNV_CHECK_EQ_INT(lnv_platform_open_url(f.p, over_max), LNV_ERR_INVALID_ARGUMENT);
+    sfx_destroy(&f);
+}
+
+/*
+ * T2-PLAT-03 / RFC-0011 §15.2: minimize, maximize, restore, and is_maximized.
+ * Note: SDL3 defers maximize/minimize into pending_flags on HIDDEN windows, so we use a shown
+ * resizable window (as in window_size_and_scale) and hide it before destroying. On bare Xvfb
+ * without a window manager, X11 _NET_WM_STATE is not answered; real WM / Windows / macOS assert
+ * the full state and event round-trip.
+ */
+static void test_window_state_ops(void)
+{
+    SdlFx f;
+    LnvPlatformWindow *w;
+    LnvEvent ev;
+    uint32_t id;
+    SFX_INIT(&f);
+    w = mk_window(&f, 320, 200, LNV_PLATFORM_WINDOW_RESIZABLE);
+    LNV_REQUIRE(w != NULL);
+    id = lnv_platform_window_id(w);
+    drain(&f);
+    LNV_CHECK(!lnv_platform_window_is_maximized(w));
+    LNV_CHECK_OK(lnv_platform_window_maximize(w));
+#if defined(_WIN32) || defined(__APPLE__)
+    {
+        bool got = wait_for(&f, LNV_EVENT_WINDOW_MAXIMIZED, 2000, &ev);
+        LNV_CHECK(got);
+        if (got) {
+            LNV_CHECK_EQ_U64(ev.window_id, id);
+            LNV_CHECK(lnv_platform_window_is_maximized(w));
+        }
+    }
+
+    LNV_CHECK_OK(lnv_platform_window_restore(w));
+    {
+        bool got = wait_for(&f, LNV_EVENT_WINDOW_RESTORED, 2000, &ev);
+        LNV_CHECK(got);
+        if (got) {
+            LNV_CHECK_EQ_U64(ev.window_id, id);
+            LNV_CHECK(!lnv_platform_window_is_maximized(w));
+        }
+    }
+
+    LNV_CHECK_OK(lnv_platform_window_minimize(w));
+    {
+        bool got = wait_for(&f, LNV_EVENT_WINDOW_MINIMIZED, 2000, &ev);
+        LNV_CHECK(got);
+        if (got) {
+            LNV_CHECK_EQ_U64(ev.window_id, id);
+        }
+    }
+
+    LNV_CHECK_OK(lnv_platform_window_restore(w));
+    {
+        bool got = wait_for(&f, LNV_EVENT_WINDOW_RESTORED, 2000, &ev);
+        LNV_CHECK(got);
+        if (got) {
+            LNV_CHECK_EQ_U64(ev.window_id, id);
+            LNV_CHECK(!lnv_platform_window_is_maximized(w));
+        }
+    }
+#else
+    if (wait_for(&f, LNV_EVENT_WINDOW_MAXIMIZED, 500, &ev)) {
+        LNV_CHECK_EQ_U64(ev.window_id, id);
+        LNV_CHECK(lnv_platform_window_is_maximized(w));
+        LNV_CHECK_OK(lnv_platform_window_restore(w));
+        /* Headless Wayland compositors (Weston) may defer unset_maximized configure until a wl_buffer is committed. */
+        if (wait_for(&f, LNV_EVENT_WINDOW_RESTORED, 500, &ev)) {
+            LNV_CHECK_EQ_U64(ev.window_id, id);
+            LNV_CHECK(!lnv_platform_window_is_maximized(w));
+        } else {
+            printf("  SKIP restore event assertion: compositor did not ack unset_maximized without a committed buffer\n");
+        }
+        LNV_CHECK_OK(lnv_platform_window_minimize(w));
+        LNV_CHECK_OK(lnv_platform_window_restore(w));
+    } else {
+        printf("  SKIP maximize/restore state assertion: no window manager answered _NET_WM_STATE\n");
+        LNV_CHECK_OK(lnv_platform_window_restore(w));
+        LNV_CHECK_OK(lnv_platform_window_minimize(w));
+        LNV_CHECK_OK(lnv_platform_window_restore(w));
+        LNV_CHECK(!lnv_platform_window_is_maximized(w));
+    }
+#endif
+    (void)lnv_platform_window_hide(w);
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+}
+
+/*
+ * T2-PLAT-03 / RFC-0011 §15.2: custom chrome hit-test & maximized work-area clamp.
+ * On Windows, injects WM_NCHITTEST and WM_NCLBUTTON* directly into the subclassed HWND and verifies
+ * exact client dimensions, resize border precedence, HTCAPTION/HTMINBUTTON/HTMAXBUTTON/HTCLOSE,
+ * non-client button pointer routing, and maximized bounds <= MONITORINFO::rcWork.
+ * Real Windows 11 Snap Layouts flyout requires manual verification on retail Windows 11 (ADR-0004).
+ */
+static void test_custom_chrome(void)
+{
+    SdlFx f;
+    LnvPlatformWindow *w;
+    LnvPlatformWindow *plain_w;
+    ChromeHitFx cx;
+    LnvResult r;
+    SFX_INIT(&f);
+    plain_w = mk_window(&f, 200, 150, LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_HIDDEN);
+    LNV_REQUIRE(plain_w != NULL);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_hit_test(plain_w, chrome_hit_cb, NULL), LNV_ERR_PRECONDITION);
+    lnv_platform_window_destroy(plain_w);
+
+    w = mk_window(&f, 400, 300,
+                  LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_CUSTOM_CHROME | LNV_PLATFORM_WINDOW_HIDDEN);
+    LNV_REQUIRE(w != NULL);
+    memset(&cx, 0, sizeof(cx));
+    cx.expected_window_id = lnv_platform_window_id(w);
+    cx.width_dip = 400.0f;
+
+    r = lnv_platform_window_set_hit_test(w, chrome_hit_cb, &cx);
+#if defined(_WIN32)
+    LNV_REQUIRE(r == LNV_OK);
+    {
+        LnvNativeSurface surf;
+        HWND hwnd;
+        RECT crc;
+        float sc;
+        int want_w, want_h, cw, ch;
+        POINT pt;
+        LRESULT ht;
+        LnvEvent ev;
+        uint32_t calls_before;
+        LNV_REQUIRE(lnv_platform_window_native_surface(w, &surf) == LNV_OK);
+        LNV_REQUIRE(surf.kind == LNV_NATIVE_SURFACE_WIN32 && surf.window != NULL);
+        hwnd = (HWND)surf.window;
+        sc = lnv_platform_window_content_scale(w);
+        want_w = (int)(400.0f * sc + 0.5f);
+        want_h = (int)(300.0f * sc + 0.5f);
+        LNV_REQUIRE(GetClientRect(hwnd, &crc));
+        cw = crc.right - crc.left;
+        ch = crc.bottom - crc.top;
+        /* Initial client size must match requested DIP without phantom standard frame inflation. */
+        LNV_CHECK(cw >= want_w - 2 && cw <= want_w + 2);
+        LNV_CHECK(ch >= want_h - 2 && ch <= want_h + 2);
+
+        /* Helper lambda-style block: client (x,y) -> screen LPARAM for WM_NCHITTEST. */
+        calls_before = cx.calls;
+        pt.x = 1; pt.y = 1; ClientToScreen(hwnd, &pt);
+        ht = SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y));
+        LNV_CHECK_EQ_INT((int)ht, HTTOPLEFT);
+
+        pt.x = cw - 2; pt.y = ch - 2; ClientToScreen(hwnd, &pt);
+        ht = SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y));
+        LNV_CHECK_EQ_INT((int)ht, HTBOTTOMRIGHT);
+
+        pt.x = 2; pt.y = ch / 2; ClientToScreen(hwnd, &pt);
+        ht = SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y));
+        LNV_CHECK_EQ_INT((int)ht, HTLEFT);
+
+        pt.x = cw / 2; pt.y = ch - 2; ClientToScreen(hwnd, &pt);
+        ht = SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y));
+        LNV_CHECK_EQ_INT((int)ht, HTBOTTOM);
+        /* Resize borders are owned by Platform and must NOT invoke the hit-test callback. */
+        LNV_CHECK_EQ_U64(cx.calls, calls_before);
+
+        /* Caption and buttons (well inside resize borders). */
+        pt.x = (int)(80.0f * sc); pt.y = (int)(20.0f * sc); ClientToScreen(hwnd, &pt);
+        LNV_CHECK_EQ_INT((int)SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)), HTCAPTION);
+
+        pt.x = (int)(280.0f * sc); pt.y = (int)(20.0f * sc); ClientToScreen(hwnd, &pt);
+        LNV_CHECK_EQ_INT((int)SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)), HTMINBUTTON);
+
+        pt.x = (int)(330.0f * sc); pt.y = (int)(20.0f * sc); ClientToScreen(hwnd, &pt);
+        LNV_CHECK_EQ_INT((int)SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)), HTMAXBUTTON);
+
+        pt.x = (int)(370.0f * sc); pt.y = (int)(20.0f * sc); ClientToScreen(hwnd, &pt);
+        LNV_CHECK_EQ_INT((int)SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)), HTCLOSE);
+
+        pt.x = cw / 2; pt.y = ch / 2; ClientToScreen(hwnd, &pt);
+        LNV_CHECK_EQ_INT((int)SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)), HTCLIENT);
+        LNV_CHECK(cx.calls >= calls_before + 5u);
+
+        /* Non-client button hover/click routes into Platform pointer events without DefWindowProc chrome. */
+        drain(&f);
+        pt.x = (int)(330.0f * sc); pt.y = (int)(20.0f * sc); ClientToScreen(hwnd, &pt);
+        LNV_CHECK_EQ_INT((int)SendMessageW(hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, MAKELPARAM(pt.x, pt.y)), 0);
+        LNV_CHECK_EQ_INT((int)SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, MAKELPARAM(pt.x, pt.y)), 0);
+        LNV_CHECK_EQ_INT((int)SendMessageW(hwnd, WM_NCLBUTTONUP, HTMAXBUTTON, MAKELPARAM(pt.x, pt.y)), 0);
+        LNV_REQUIRE(wait_for(&f, LNV_EVENT_POINTER_MOVE, 1000, &ev));
+        LNV_CHECK(ev.window_id == cx.expected_window_id);
+        LNV_REQUIRE(wait_for(&f, LNV_EVENT_POINTER_DOWN, 1000, &ev));
+        LNV_CHECK(ev.window_id == cx.expected_window_id && ev.u.pointer.button == LNV_BUTTON_LEFT);
+        LNV_REQUIRE(wait_for(&f, LNV_EVENT_POINTER_UP, 1000, &ev));
+        LNV_CHECK(ev.window_id == cx.expected_window_id && ev.u.pointer.button == LNV_BUTTON_LEFT);
+
+        /*
+         * WM_NCMOUSELEAVE when cursor is outside the client rect must emit WINDOW_POINTER_LEAVE
+         * so caption button hover state does not get stuck. Move the hidden window away from the
+         * live cursor rather than warping the user's cursor.
+         */
+        {
+            POINT cur = {0, 0};
+            if (GetCursorPos(&cur)) {
+                int nx = cur.x > 600 ? cur.x - 500 : cur.x + 200;
+                int ny = cur.y > 500 ? cur.y - 400 : cur.y + 200;
+                (void)SetWindowPos(hwnd, NULL, nx, ny, 0, 0,
+                                   SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            drain(&f);
+            pt.x = (int)(370.0f * sc); pt.y = (int)(20.0f * sc); ClientToScreen(hwnd, &pt);
+            LNV_CHECK_EQ_INT((int)SendMessageW(hwnd, WM_NCMOUSEMOVE, HTCLOSE, MAKELPARAM(pt.x, pt.y)), 0);
+            LNV_CHECK_EQ_INT((int)SendMessageW(hwnd, WM_NCMOUSELEAVE, 0, 0), 0);
+            LNV_CHECK(wait_for(&f, LNV_EVENT_WINDOW_POINTER_LEAVE, 1000, &ev));
+            LNV_CHECK_EQ_U64(ev.window_id, cx.expected_window_id);
+        }
+
+        /* Clearing the callback falls back to HTCLIENT for caption/buttons while keeping resize edges. */
+        LNV_CHECK_OK(lnv_platform_window_set_hit_test(w, NULL, NULL));
+        pt.x = (int)(330.0f * sc); pt.y = (int)(20.0f * sc); ClientToScreen(hwnd, &pt);
+        LNV_CHECK_EQ_INT((int)SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)), HTCLIENT);
+        pt.x = 2; pt.y = ch / 2; ClientToScreen(hwnd, &pt);
+        LNV_CHECK_EQ_INT((int)SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)), HTLEFT);
+
+        /* set_size must also preserve exact client size without standard frame inflation. */
+        LNV_CHECK_OK(lnv_platform_window_set_size(w, 500, 360));
+        LNV_REQUIRE(GetClientRect(hwnd, &crc));
+        want_w = (int)(500.0f * sc + 0.5f);
+        want_h = (int)(360.0f * sc + 0.5f);
+        LNV_CHECK((crc.right - crc.left) >= want_w - 2 && (crc.right - crc.left) <= want_w + 2);
+        LNV_CHECK((crc.bottom - crc.top) >= want_h - 2 && (crc.bottom - crc.top) <= want_h + 2);
+
+        /* Maximized client area must stay within the monitor work area (no off-screen overflow). */
+        LNV_CHECK_OK(lnv_platform_window_show(w));
+        LNV_CHECK_OK(lnv_platform_window_maximize(w));
+        (void)wait_for(&f, LNV_EVENT_WINDOW_MAXIMIZED, 2000, &ev);
+        LNV_CHECK(IsZoomed(hwnd) && lnv_platform_window_is_maximized(w));
+        {
+            POINT tl = {0, 0}, br;
+            HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi;
+            memset(&mi, 0, sizeof(mi));
+            mi.cbSize = sizeof(mi);
+            if (GetClientRect(hwnd, &crc) != 0) {
+                bool ok;
+                br.x = crc.right;
+                br.y = crc.bottom;
+                ok = ClientToScreen(hwnd, &tl) != 0 && ClientToScreen(hwnd, &br) != 0 &&
+                     mon != NULL && GetMonitorInfoW(mon, &mi) != 0;
+                LNV_CHECK(ok);
+                if (ok) {
+                    LNV_CHECK(tl.x >= mi.rcWork.left && tl.y >= mi.rcWork.top);
+                    LNV_CHECK(br.x <= mi.rcWork.right && br.y <= mi.rcWork.bottom);
+                    LNV_CHECK(br.x > tl.x && br.y > tl.y);
+                }
+            } else {
+                lnv_test_fail(__FILE__, __LINE__, "GetClientRect failed");
+            }
+        }
+        (void)lnv_platform_window_hide(w);
+    }
+#else
+    /* On Linux/macOS (or headless drivers), hit-test either succeeds or returns LNV_ERR_UNSUPPORTED. */
+    LNV_CHECK(r == LNV_OK || r == LNV_ERR_UNSUPPORTED);
+    if (r == LNV_OK) {
+        LNV_CHECK_OK(lnv_platform_window_set_hit_test(w, NULL, NULL));
+    }
+#endif
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -707,6 +1019,9 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.clipboard", test_clipboard_roundtrip},
     {"conformance.platform.wait_and_wake", test_wait_and_wake},
     {"conformance.platform.file_dialog_args", test_file_dialog_args},
+    {"conformance.platform.open_url_validation", test_open_url_validation},
+    {"conformance.platform.window_state_ops", test_window_state_ops},
+    {"conformance.platform.custom_chrome", test_custom_chrome},
     {"conformance.platform.live_resize", test_live_resize},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},

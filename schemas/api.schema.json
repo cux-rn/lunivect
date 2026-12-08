@@ -1635,6 +1635,14 @@
           "header": "lunivect/core/event.h"
         },
         {
+          "name": "LnvSystemCursor",
+          "header": "lunivect/core/event.h"
+        },
+        {
+          "name": "LnvWindowHit",
+          "header": "lunivect/core/event.h"
+        },
+        {
           "name": "LnvFile",
           "header": "lunivect/core/fs.h"
         },
@@ -2661,6 +2669,26 @@
           "signature": "LNV_API LnvResult lnv_platform_window_hide(LnvPlatformWindow *window);"
         },
         {
+          "name": "lnv_platform_window_minimize",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_minimize(LnvPlatformWindow *window);"
+        },
+        {
+          "name": "lnv_platform_window_maximize",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_maximize(LnvPlatformWindow *window);"
+        },
+        {
+          "name": "lnv_platform_window_restore",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_restore(LnvPlatformWindow *window);"
+        },
+        {
+          "name": "lnv_platform_window_is_maximized",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API bool lnv_platform_window_is_maximized(const LnvPlatformWindow *window);"
+        },
+        {
           "name": "lnv_platform_window_set_fullscreen",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_window_set_fullscreen(LnvPlatformWindow *window, bool fullscreen);"
@@ -2674,6 +2702,11 @@
           "name": "lnv_platform_window_set_cursor",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor);"
+        },
+        {
+          "name": "lnv_platform_window_set_hit_test",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_hit_test(LnvPlatformWindow *window, LnvPlatformHitTestFn fn, void *user);"
         },
         {
           "name": "lnv_platform_clipboard_set_text",
@@ -2704,6 +2737,11 @@
           "name": "lnv_platform_system_theme",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvSystemTheme lnv_platform_system_theme(LnvPlatform *platform);"
+        },
+        {
+          "name": "lnv_platform_open_url",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_open_url(LnvPlatform *platform, const char *url);"
         }
       ],
       "types": [
@@ -2717,10 +2755,6 @@
         },
         {
           "name": "LnvPlatformBackend",
-          "header": "lunivect/platform.h"
-        },
-        {
-          "name": "LnvSystemCursor",
           "header": "lunivect/platform.h"
         },
         {
@@ -2749,6 +2783,10 @@
         },
         {
           "name": "LnvPlatformWindowDesc",
+          "header": "lunivect/platform.h"
+        },
+        {
+          "name": "LnvPlatformHitTestFn",
           "header": "lunivect/platform.h"
         },
         {
