@@ -1335,13 +1335,15 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNo
             pslot = ne->prop_slot;
             matched_ne = ne;
             ni++;
-        } else {
+        } else if (oe != NULL && ne != NULL) {
             pid = oe->prop_id;
             pslot = oe->prop_slot;
             matched_ne = ne;
             same = (oe->val == ne->val && oe->source == ne->source);
             oi++;
             ni++;
+        } else {
+            break;
         }
 
         if (same) continue;
