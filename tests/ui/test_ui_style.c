@@ -969,6 +969,22 @@ static void test_cache_gc_themes_registry_and_zero_alloc(void)
     LNV_CHECK_EQ_U64(cas.reallocs, 0u);
     LNV_CHECK_EQ_U64(cas.frees, 0u);
 
+    /* 4. Theme rule with > 32 style classes is rejected with LNV_ERR_LIMIT_EXCEEDED (#84 follow-up). */
+    {
+        LnvThemeDesc bad_td = lnv_theme_desc_default();
+        LnvStyleRule bad_rule;
+        LnvTheme *bad_th = NULL;
+        memset(&bad_rule, 0, sizeof(bad_rule));
+        bad_rule.widget = "Button";
+        bad_rule.style_class =
+            "c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 c12 c13 c14 c15 "
+            "c16 c17 c18 c19 c20 c21 c22 c23 c24 c25 c26 c27 c28 c29 c30 c31 c32";
+        bad_td.rules = &bad_rule;
+        bad_td.rule_count = 1u;
+        LNV_CHECK_EQ_INT(lnv_theme_create(ctx, &bad_td, &bad_th), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(bad_th == NULL);
+    }
+
     lnv_ui_destroy(ui);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
     lnv_context_destroy(ctx);

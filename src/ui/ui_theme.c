@@ -1433,6 +1433,9 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNo
 
         (void)lnv_uiprop_eval_(ui, n, pe, &new_disp);
         if (!lnv_uival_pub_equals_(&diff->old_disp, &new_disp)) {
+            if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
+                lnv_uiev_record_prop_change_(ui, n->self_handle, pe->id, &diff->old_disp);
+            }
             lnv_uiprop_notify_change_(ui, n, pe);
         }
     }
@@ -1451,6 +1454,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
     uint8_t prev_dir = n->layout_cache.direction;
     LnvValue ev;
     bool self_disabled = false;
+    bool cmd_disabled = false;
     bool eff_disabled;
     LnvStates desired_disabled_bit;
     bool need_style;
@@ -1471,10 +1475,22 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
     }
 
     p_enabled = lnv_uireg_prop_by_id_(ui, LNV_PROP_ENABLED);
-    /* 1. Sync LNV_STATE_DISABLED from parent disabled state and node's own `enabled` property. */
+    /* 1. Sync LNV_STATE_DISABLED from parent disabled state, node's `enabled` property, and bound command (RFC §7.4). */
     if (p_enabled != NULL) {
         (void)lnv_uiprop_eval_(ui, n, p_enabled, &ev);
         if (ev.type == LNV_VALUE_BOOL && !ev.u.b) self_disabled = true;
+    }
+    if (!self_disabled) {
+        const LnvUiPropEntry_ *p_cmd = lnv_uireg_prop_by_id_(ui, LNV_PROP_COMMAND);
+        if (p_cmd != NULL && lnv_uiprop_is_applicable_(ui, n, p_cmd)) {
+            LnvValue cv;
+            (void)lnv_uiprop_eval_(ui, n, p_cmd, &cv);
+            if (cv.type == LNV_VALUE_COMMAND && cv.u.command.id != 0u &&
+                lnv_uiev_is_command_disabled_(ui, cv.u.command)) {
+                cmd_disabled = true;
+                self_disabled = true;
+            }
+        }
     }
     eff_disabled = parent_disabled || self_disabled;
     desired_disabled_bit = eff_disabled ? LNV_STATE_DISABLED : 0u;
@@ -1492,7 +1508,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
 
         /* If a style rule changed `enabled` on `n`, sync LNV_STATE_DISABLED once more. */
         if (p_enabled != NULL) {
-            bool new_self_disabled = false;
+            bool new_self_disabled = cmd_disabled;
             bool new_eff_disabled;
             (void)lnv_uiprop_eval_(ui, n, p_enabled, &ev);
             if (ev.type == LNV_VALUE_BOOL && !ev.u.b) new_self_disabled = true;

@@ -255,6 +255,16 @@ static const LnvUiEventEntry_ *lnv_uireg_event_by_name_(const LnvUi *ui, const c
     return NULL;
 }
 
+const LnvUiEventEntry_ *lnv_uireg_event_by_id_(const LnvUi *ui, LnvUiEventType id)
+{
+    size_t i;
+    for (i = 0u; i < ui->events.count; ++i) {
+        const LnvUiEventEntry_ *e = LNV_VEC_AT(&ui->events, LnvUiEventEntry_, i);
+        if (e->id == id) return e;
+    }
+    return NULL;
+}
+
 bool lnv_uireg_class_has_prop_(const LnvUi *ui, uint32_t class_slot, LnvPropId prop_id)
 {
     uint32_t cur = class_slot;

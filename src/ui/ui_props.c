@@ -19,7 +19,7 @@
 static uint32_t lnv_uiprop_dirty_from_flags_(LnvPropFlags flags)
 {
     uint32_t d = 0u;
-    if (flags & LNV_PROP_AFFECTS_MEASURE) d |= LNV_UI_DIRTY_MEASURE;
+    if (flags & LNV_PROP_AFFECTS_MEASURE) d |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE;
     if (flags & LNV_PROP_AFFECTS_ARRANGE) d |= LNV_UI_DIRTY_ARRANGE;
     if (flags & LNV_PROP_AFFECTS_RENDER) d |= LNV_UI_DIRTY_RENDER;
     if (flags & LNV_PROP_AFFECTS_SEMANTICS) d |= LNV_UI_DIRTY_SEMANTICS;
@@ -540,6 +540,12 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
         if (lnv_uival_pub_equals_(&cur_pub, val)) return LNV_OK;
     }
 
+    if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
+        LnvValue old_eff;
+        (void)lnv_uiprop_eval_(ui, n, prop, &old_eff);
+        lnv_uiev_record_prop_change_(ui, n->self_handle, prop->id, &old_eff);
+    }
+
     memset(&incoming, 0, sizeof(incoming));
     r = lnv_uival_copy_in_(ui, val, &incoming);
     if (r != LNV_OK) return r;
@@ -576,6 +582,11 @@ void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop
         uint32_t mid = lo + (hi - lo) / 2u;
         LnvPropId mid_id = n->own_props[mid].prop_id;
         if (mid_id == prop->id) {
+            if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
+                LnvValue old_eff;
+                (void)lnv_uiprop_eval_(ui, n, prop, &old_eff);
+                lnv_uiev_record_prop_change_(ui, n->self_handle, prop->id, &old_eff);
+            }
             lnv_uival_free_(ui, &n->own_props[mid].value);
             if (mid + 1u < (uint32_t)n->own_prop_count) {
                 memmove(&n->own_props[mid], &n->own_props[mid + 1u],

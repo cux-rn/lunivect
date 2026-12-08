@@ -328,7 +328,7 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
     n->layout.last_constraints = outer_c;
     n->layout.measured = outer_m;
     n->layout.has_measured = 1u;
-    n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_MEASURE);
+    n->dirty = (uint16_t)((n->dirty & (0xFFFFu ^ LNV_UI_DIRTY_MEASURE)) | LNV_UI_DIRTY_ARRANGE);
     return outer_m;
 }
 

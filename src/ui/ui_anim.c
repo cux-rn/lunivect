@@ -116,6 +116,11 @@ const LnvUiStoredVal_ *lnv_uianim_find_val_(const LnvUi *ui, LnvNode node, LnvPr
 static void lnv_uianim_store_val_(LnvUi *ui, LnvUiAnimSlot_ *slot, LnvUiNode_ *n, const LnvUiPropEntry_ *pe,
                                   const LnvValue *val, bool notify)
 {
+    if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
+        LnvValue old_eff;
+        (void)lnv_uiprop_eval_(ui, n, pe, &old_eff);
+        lnv_uiev_record_prop_change_(ui, n->self_handle, pe->id, &old_eff);
+    }
     if (lnv_uival_copy_in_(ui, val, &slot->current_val) == LNV_OK) {
         slot->has_val = true;
         lnv_uiprop_refresh_hot_prop_(ui, n, pe);

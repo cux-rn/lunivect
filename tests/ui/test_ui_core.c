@@ -726,6 +726,30 @@ static void test_animation_layer_and_zero_alloc(void)
     LNV_CHECK(!lnv_ui_needs_frame(ui, &deadline));
     LNV_CHECK_EQ_INT(deadline, INT64_MAX);
 
+    /* Writing an equal gradient brush performs ZERO temporary heap allocations (#83 follow-up). */
+    {
+        LnvGradientStop stops[2];
+        LnvValue bv;
+        uint64_t a0, r0;
+        stops[0].offset = 0.0f;
+        stops[0].color = lnv_color8(255u, 0u, 0u, 255u);
+        stops[1].offset = 1.0f;
+        stops[1].color = lnv_color8(0u, 0u, 255u, 255u);
+        memset(&bv, 0, sizeof(bv));
+        bv.type = LNV_VALUE_BRUSH;
+        bv.u.brush.kind = LNV_PAINT_LINEAR_GRADIENT;
+        bv.u.brush.stops = stops;
+        bv.u.brush.stop_count = 2u;
+        bv.u.brush.spread = LNV_GRADIENT_PAD;
+        LNV_CHECK_OK(lnv_node_set(ui, box, LNV_PROP_BACKGROUND, &bv));
+        a0 = cas.allocs;
+        r0 = cas.reallocs;
+        LNV_CHECK_OK(lnv_node_set(ui, box, LNV_PROP_BACKGROUND, &bv));
+        LNV_CHECK_EQ_U64(cas.allocs - a0, 0u);
+        LNV_CHECK_EQ_U64(cas.reallocs - r0, 0u);
+        LNV_CHECK_OK(lnv_ui_update(ui));
+    }
+
     /* FILL_FORWARDS + delayed start deadline + user on_complete + reduced motion. */
     {
         LnvAnimDesc ad;
