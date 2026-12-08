@@ -33,6 +33,7 @@ T2-RFC-01 ─> T2-GPU-01 ─> T2-R2D-01 ─┬─> T2-R2D-02
                                       └─> T2-R2D-03 <─ T2-TEXT-01 <─ T2-RFC-02 <─ T2-POC-T1 <─ T2-DEP-01
 T2-RFC-04 ─> T2-ANIM-01
 T2-RFC-03 ─> T2-META-01 ─> T2-UI-01 ─> T2-UI-02 ─> T2-GAL-01 ─> T2-BENCH-02
+T2-RFC-03 ─> T2-PLAT-03 ─────────────────────────┘（APP-02 也依赖它）
                                  └─> T2-APP-02 ─> T2-AI-01
 T2-RFC-01 ─> T2-MTL-01（独立，随时并行）
 T2-POC-3、T2-AND-02（独立）
@@ -184,9 +185,9 @@ T2-POC-3、T2-AND-02（独立）
 
 #### T2-APP-02 App 接入 UI
 - **范围**：`src/app/`、`include/lunivect/app.h`（按 T2-RFC-03）、`examples/`、`tests/app/`、`tests/configs/`
-- **交付**：App 窗口承载 `LnvUi`；`LnvUiHostServices`（剪贴板、光标、输入法位置、打开 URL）由 Platform 实现；Platform 事件 → UI；动画与脏标记驱动按需重绘；`examples/hello-ui`；"嵌入 UI"示例（不链接 Platform/App）
+- **交付**：App 窗口承载 `LnvUi`；`LnvUiHostServices`（剪贴板、光标、输入法位置、打开 URL）由 Platform 实现；Platform 事件 → UI；动画与脏标记驱动按需重绘；`examples/hello-ui`；"嵌入 UI"示例（不链接 Platform/App）。接口按 RFC-0011 §十五.1，包括三个窗口命令和自定义标题栏回调的接法
 - **验收**：`conformance.app` 新增 UI 用例（点击、键盘、DPI 变化后布局、空闲零帧）；`tests/configs/` 的"嵌入 UI"组合（04-modules §3）构建并运行
-- **依赖**：T2-UI-01 · **尺寸**：M
+- **依赖**：T2-UI-01、T2-PLAT-03 · **尺寸**：M
 
 ### Gallery、AI 文档与基准
 
@@ -209,6 +210,13 @@ T2-POC-3、T2-AND-02（独立）
 - **依赖**：T2-GPU-01、T2-GAL-01 · **尺寸**：M
 
 ### 平台与 Android
+
+#### T2-PLAT-03 Platform 增补（2026-12-08 随 RFC-0011 新增）
+- **范围**：`include/lunivect/core/event.h`、`include/lunivect/platform.h`、`include/lunivect/backend/platform.h`、`src/platform/`、`tests/conformance/platform/`、`tests/platform/`
+- **交付**（RFC-0011 §十二、§十五.2、§十五.3）：`LnvSystemCursor` 移到 Core（值不变）、新增 `LnvWindowHit`；`lnv_platform_open_url`（SDL3 用 `SDL_OpenURL`，只放行 http/https/mailto，见 RFC-0011 的修订）；窗口的最小化、最大化、还原与查询；`LNV_PLATFORM_WINDOW_CUSTOM_CHROME` 与 `lnv_platform_window_set_hit_test`：Windows 按 ADR-0004 决策 6 给 SDL 的 HWND 加子类（`WM_NCCALCSIZE`、`WM_NCHITTEST` 返回 `HTMINBUTTON`/`HTMAXBUTTON`/`HTCLOSE`，缩放边宽 `max(SM_CXFRAME + SM_CXPADDEDBORDER, 8 DIP)`，去边框后按期望客户区重设尺寸）；Linux、macOS 用 `SDL_SetWindowHitTest`（按钮区按 CLIENT）；host 后端返回 `UNSUPPORTED`
+- **验收**：注入 `WM_NCHITTEST` 核对返回值；最大化后不越出工作区；`open_url` 的参数校验（非法协议、超长、非 UTF-8）；贴靠布局的真机验收由负责人在正式版 Windows 11 上做（人工项，ADR-0004 决策 8）
+- **依赖**：RFC-0011 · **尺寸**：M
+
 
 #### T2-POC-3 平台 PoC 剩余部分
 - **范围**：`poc/3-platform/`、`docs/poc/results/`

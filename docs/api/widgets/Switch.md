@@ -1,0 +1,24 @@
+# `Switch`
+
+Immediate-effect on/off toggle switch with animated thumb transition.
+
+- **ID**: `LNV_WIDGET_SWITCH` (`20`)
+- **Base**: `Control`
+- **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.1`)
+
+## Properties
+
+| Name | Macro | Type | Default | Flags | Description |
+|---|---|---|---|---|---|
+| `text` | `LNV_PROP_TEXT` | `String` | `""` | bindable | Label text. |
+| `checked` | `LNV_PROP_CHECKED` | `Bool` | `false` | bindable | On/off toggle state. |
+
+## Events
+
+| Name | Macro | Routing | Description |
+|---|---|---|---|
+| `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | Raised when the switch state toggles. |
+
+## States
+
+`hover`, `pressed`, `focused`, `focusVisible`, `disabled`, `checked`

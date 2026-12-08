@@ -23,6 +23,21 @@
 
 ---
 
+## 2026-12-08 · Neon · T2-META-01：元数据管线、24 控件/3 内置主题定义与 `tools/metagen`（分支 `neon/T2-META-01-metagen`）
+
+状态：`in progress`（按 RFC-0011 §十三 实现元数据 Schema、24 个 Phase 2 控件与 3 套内置主题 JSON、只追加 ID 注册表、`tools/metagen/metagen.py` 生成器与全部反例/变异自测；运行时不含任何 JSON 解析器。本机验证：`python tools/metagen/test_metagen.py` 通过（含全部规则故意违规反例、只追加 ID 校验、双目录字节一致确定性、600 次随机变异冒烟）、`check_repo.py` 通过、生成的 `widget_tables.c` + `builtin_themes.c` 合并编译在 MSVC C17/C++17 `/W4 /WX` 与 clang-cl C17/C++17 `/W4 -Wpedantic /WX` 下均零警告通过、`win-msvc-debug`（含 `lnv_all_cpp_unity`、amalgamation）通过；Linux/macOS/Android 与 CI `python3-jsonschema` 严格校验待本 PR CI 验证）。
+
+### 做了什么
+- **Schema 与元数据**：新增 `metadata/metadata.schema.json`、`metadata/theme.schema.json`、只追加 `metadata/ids.json`（保留 `1..255` 给核心 UI 事件，其中 `onClick=14`、`onScroll=20` 与 `ui.h` 对齐；控件私有事件自 `256` 起）、24 个内置控件 `metadata/widgets/*.json`（`Node`、`Control`、`Root`、`Row`、`Column`、`Grid`、`Stack`、`Absolute`、`Dock`、`ScrollView`、`Window`、`Panel`、`Text`、`Image`、`Icon`、`Button`、`CheckBox`、`RadioButton`、`Switch`、`Slider`、`ProgressBar`、`TextField`、`Canvas`、`Tooltip`）与 3 套内置主题 `metadata/themes/{light,dark,high_contrast}.json`（含 `compact`/`regular`/`comfortable` 密度令牌）。
+- **生成器与产物（`tools/metagen/metagen.py`）**：确定性生成 `include/lunivect/ui_widgets.h`、`src/ui/generated/widget_tables.c`、`src/ui/generated/builtin_themes.c`、`schemas/{widgets,properties,events,api}.schema.json`、`docs/api/widgets/{README,<Name>}.md` 与 `metadata/generated/ai_index.json`；同步更新 `docs/api/reference/{README,ui}.md`。
+- **校验与 CI 集成**：新增 `tools/metagen/test_metagen.py` 覆盖 RFC-0011 §13.3 每条规则的故意违规反例、只追加 ID 规则、确定性与随机变异解析冒烟；在 `tools/checks/generated.json` 中登记全部 33 个生成文件及 `docs/api/reference/ui.md`，在 `.github/workflows/ci.yml` 的 `Repository checks` 中接入 `test_metagen.py`。
+
+### 下一步
+- 等待本 PR 审查合并（若 PR #77 尚未合并或 `T2-PLAT-03` 先合并，合并前同步 `TASKS.md` 与 `schemas/api.schema.json`）；
+- 待审 PR 已达 3 个上限（`T2-PLAT-03` Core、`T2-PLAT-03` Platform、`T2-META-01`），待审查推进后按 RFC-0011 §十六 依次实现 `T2-UI-01` 的 5 个 PR。
+
+---
+
 ## 2026-12-07 · Neon · T2-BENCH-02（部分）：KI-030 热启动耗时分解 + PR #75 两项小跟进（分支 `neon/T2-BENCH-02-startup-breakdown`）
 
 状态：`in progress`（完成 KI-030 启动打点、30 次热启动 `bench.py` 报告与分析，不改动业务启动逻辑；同时收口 PR #75 审查意见中的 2 项非阻塞小点。本机 Windows 四配置 `win-msvc-release`、`win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`tools/bench/test_bench.py`（11/11）与 `check_repo.py` 均通过；冷启动、无虚拟显示适配器的干净机器与 Linux/macOS/Android 均为 `not tested`，其中构建与单元测试待本 PR CI 验证）。

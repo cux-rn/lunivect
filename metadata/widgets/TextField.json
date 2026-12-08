@@ -1,0 +1,23 @@
+{
+  "name": "TextField",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "input",
+  "summary": "Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "text_field", "valueFrom": "text" },
+  "properties": [
+    { "name": "text", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Current UTF-8 text value." },
+    { "name": "placeholder", "type": "String", "default": "", "affects": ["render", "semantics"], "bindable": true, "doc": "Placeholder hint shown when text is empty." },
+    { "name": "readOnly", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Prevent edits while still allowing focus and selection." },
+    { "name": "password", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Mask displayed characters." },
+    { "name": "maxLength", "type": "Int32", "default": 0, "min": 0, "affects": ["semantics"], "bindable": true, "doc": "Maximum character length (0 = unlimited)." }
+  ],
+  "events": [
+    { "name": "onChange", "args": null, "routing": "bubble", "doc": "Raised when committed text changes." },
+    { "name": "onSubmit", "args": null, "routing": "bubble", "doc": "Raised when the user presses Enter." }
+  ],
+  "states": ["hover", "focused", "focusVisible", "disabled", "invalid"]
+}

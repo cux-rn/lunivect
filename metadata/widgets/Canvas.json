@@ -1,0 +1,11 @@
+{
+  "name": "Canvas",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "display",
+  "summary": "Custom Render2D drawing surface participating in UI layout and clipping.",
+  "base": "Control",
+  "content": "none",
+  "semantics": { "role": "canvas" },
+  "properties": []
+}

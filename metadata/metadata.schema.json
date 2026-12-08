@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lunivect.dev/schemas/metadata.schema.json",
+  "title": "Lunivect Widget Metadata",
+  "description": "Schema for metadata/widgets/<Name>.json (RFC-0011 §13.1). Single source of truth for metagen. SPDX-License-Identifier: MIT",
+  "type": "object",
+  "required": ["name", "since", "stability", "category", "summary", "content", "properties"],
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Za-z0-9]*$",
+      "description": "PascalCase widget class name, globally unique and matching the file stem."
+    },
+    "since": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$",
+      "description": "Version when this widget was introduced (major.minor)."
+    },
+    "stability": {
+      "type": "string",
+      "enum": ["experimental", "stable", "deprecated"]
+    },
+    "category": {
+      "type": "string",
+      "enum": ["layout", "basic", "input", "display", "container", "advanced"]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "description": "One-sentence English summary (<= 120 chars)."
+    },
+    "doc": {
+      "type": "string",
+      "description": "Longer English documentation (Markdown)."
+    },
+    "base": {
+      "type": ["string", "null"],
+      "pattern": "^[A-Z][A-Za-z0-9]*$",
+      "description": "Base class name; omitted defaults to Control; Node sets null."
+    },
+    "abstract": {
+      "type": "boolean",
+      "default": false
+    },
+    "content": {
+      "type": "string",
+      "enum": ["none", "single", "multiple"]
+    },
+    "focusable": {
+      "type": "boolean",
+      "default": false
+    },
+    "properties": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/property" }
+    },
+    "events": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/event" }
+    },
+    "states": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][A-Za-z0-9]*$"
+      },
+      "uniqueItems": true
+    },
+    "semantics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": [
+            "generic", "group", "window", "text", "image", "button", "checkbox",
+            "radio", "switch", "slider", "progress", "text_field", "scroll_view",
+            "tooltip", "link", "list", "canvas"
+          ]
+        },
+        "nameFrom": {
+          "type": "string",
+          "pattern": "^[a-z][A-Za-z0-9]*$"
+        },
+        "valueFrom": {
+          "type": "string",
+          "pattern": "^[a-z][A-Za-z0-9]*$"
+        }
+      }
+    },
+    "studio": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "icon": { "type": "string" },
+        "group": { "type": "string" },
+        "defaultSize": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      }
+    },
+    "examples": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    }
+  },
+  "$defs": {
+    "property": {
+      "type": "object",
+      "required": ["name", "type", "default"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][A-Za-z0-9]*$"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "Bool", "Int32", "Float", "Length", "Color", "String", "Enum", "Flags",
+            "Thickness", "CornerRadii", "Size", "Point", "Transform2D", "ImageRef",
+            "Brush", "Duration", "Easing", "NodeRef", "CommandRef", "Tracks"
+          ]
+        },
+        "default": {},
+        "values": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][A-Za-z0-9]*$"
+          }
+        },
+        "min": { "type": "number" },
+        "max": { "type": "number" },
+        "affects": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["measure", "arrange", "render", "semantics"]
+          }
+        },
+        "inherits": { "type": "boolean", "default": false },
+        "bindable": { "type": "boolean", "default": false },
+        "animatable": { "type": "boolean", "default": false },
+        "attached": { "type": "boolean", "default": false },
+        "since": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+$" },
+        "deprecated": { "type": ["boolean", "string"] },
+        "doc": { "type": "string" }
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": ["name", "routing"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^on[A-Z][A-Za-z0-9]*$"
+        },
+        "args": { "type": ["string", "null"] },
+        "routing": {
+          "type": "string",
+          "enum": ["direct", "bubble", "tunnelBubble"]
+        },
+        "doc": { "type": "string" }
+      }
+    }
+  }
+}

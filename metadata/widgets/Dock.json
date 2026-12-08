@@ -1,0 +1,14 @@
+{
+  "name": "Dock",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "layout",
+  "summary": "Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area.",
+  "base": "Control",
+  "content": "multiple",
+  "semantics": { "role": "generic" },
+  "properties": [
+    { "name": "lastChildFill", "type": "Bool", "default": true, "affects": ["measure", "arrange"], "bindable": true, "doc": "Whether the final child automatically fills the remaining space." },
+    { "name": "side", "type": "Enum", "default": "left", "values": ["left", "top", "right", "bottom", "fill"], "affects": ["measure", "arrange"], "attached": true, "bindable": true, "doc": "Attached edge to dock the child against." }
+  ]
+}

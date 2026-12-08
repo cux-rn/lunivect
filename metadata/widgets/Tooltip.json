@@ -1,0 +1,14 @@
+{
+  "name": "Tooltip",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "display",
+  "summary": "Transient non-focusable overlay label displaying explanatory text near a hovered target.",
+  "base": "Control",
+  "content": "single",
+  "focusable": false,
+  "semantics": { "role": "tooltip", "nameFrom": "text" },
+  "properties": [
+    { "name": "text", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Tooltip text when no explicit child content is set." }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "name": "RadioButton",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "input",
+  "summary": "Mutually exclusive option control grouped by groupName within an enclosing container.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "radio", "nameFrom": "text" },
+  "properties": [
+    { "name": "text", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Label text." },
+    { "name": "checked", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Whether this option is selected." },
+    { "name": "groupName", "type": "String", "default": "", "affects": ["semantics"], "bindable": true, "doc": "Radio group identifier (empty = sibling group)." }
+  ],
+  "events": [
+    { "name": "onChange", "args": null, "routing": "bubble", "doc": "Raised when this option becomes checked." }
+  ],
+  "states": ["hover", "pressed", "focused", "focusVisible", "disabled", "checked"]
+}

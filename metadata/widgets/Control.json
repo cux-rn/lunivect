@@ -1,0 +1,25 @@
+{
+  "name": "Control",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "basic",
+  "summary": "Abstract base class for styled controls, adding box model, brush, and inherited typography properties.",
+  "base": "Node",
+  "abstract": true,
+  "content": "none",
+  "focusable": false,
+  "semantics": { "role": "generic" },
+  "properties": [
+    { "name": "padding", "type": "Thickness", "default": 0, "affects": ["measure", "arrange"], "bindable": true, "animatable": true, "doc": "Inner padding between the border and content (DIP)." },
+    { "name": "background", "type": "Brush", "default": "#00000000", "affects": ["render"], "bindable": true, "doc": "Background fill brush." },
+    { "name": "borderBrush", "type": "Brush", "default": "#00000000", "affects": ["render"], "bindable": true, "doc": "Border stroke brush." },
+    { "name": "borderThickness", "type": "Thickness", "default": 0, "affects": ["measure", "render"], "bindable": true, "animatable": true, "doc": "Border widths (DIP)." },
+    { "name": "cornerRadius", "type": "CornerRadii", "default": 0, "affects": ["render"], "bindable": true, "animatable": true, "doc": "Corner radii (DIP)." },
+    { "name": "foreground", "type": "Color", "default": "#1A1D21FF", "affects": ["render"], "inherits": true, "bindable": true, "animatable": true, "doc": "Inherited foreground text and icon color." },
+    { "name": "fontFamily", "type": "String", "default": "", "affects": ["measure", "render"], "inherits": true, "bindable": true, "doc": "Inherited font family list (empty = system UI font)." },
+    { "name": "fontSize", "type": "Float", "default": 14.0, "min": 1.0, "max": 512.0, "affects": ["measure", "render"], "inherits": true, "bindable": true, "animatable": true, "doc": "Inherited font size in DIP." },
+    { "name": "fontWeight", "type": "Int32", "default": 400, "min": 100, "max": 900, "affects": ["measure", "render"], "inherits": true, "bindable": true, "doc": "Inherited font weight (100..900)." },
+    { "name": "fontStyle", "type": "Enum", "default": "normal", "values": ["normal", "italic", "oblique"], "affects": ["measure", "render"], "inherits": true, "bindable": true, "doc": "Inherited font style." },
+    { "name": "lang", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "inherits": true, "bindable": true, "doc": "Inherited BCP-47 language tag." }
+  ]
+}

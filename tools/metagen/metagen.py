@@ -1,0 +1,1591 @@
+#!/usr/bin/env python3
+"""Lunivect metadata validator and code/schema/doc generator (T2-META-01, RFC-0011 §13).
+
+Usage:
+    python tools/metagen/metagen.py --out .
+    python tools/metagen/metagen.py --out . --update-ids
+    python tools/metagen/metagen.py --root DIR --out OUTDIR
+
+Validates metadata/widgets/*.json and metadata/themes/*.json against metadata/metadata.schema.json
+and metadata/theme.schema.json plus all RFC-0011 §13.3 semantic rules, enforces the append-only ID
+registry (metadata/ids.json), and deterministically generates:
+  - include/lunivect/ui_widgets.h
+  - src/ui/generated/widget_tables.c
+  - src/ui/generated/builtin_themes.c
+  - schemas/widgets.schema.json, schemas/properties.schema.json, schemas/events.schema.json
+  - schemas/api.schema.json (reusing tools/docs/api_reference.py header parsing)
+  - docs/api/widgets/README.md and docs/api/widgets/<Name>.md
+  - metadata/generated/ai_index.json (intermediate data for T2-AI-01)
+
+Runtime code does NOT parse metadata JSON (RFC-0011 §6, §13.3).
+SPDX-License-Identifier: MIT
+"""
+import argparse
+import json
+import math
+import pathlib
+import re
+import sys
+
+try:
+    import jsonschema
+except ImportError:
+    jsonschema = None
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools" / "docs"))
+import api_reference  # noqa: E402
+
+
+class MetagenError(Exception):
+    """Raised on any schema, semantic, literal, or append-only ID violation."""
+
+
+ANIMATABLE_TYPES = frozenset({
+    "Float", "Color", "Length", "Thickness", "CornerRadii", "Size", "Point", "Transform2D",
+})
+NUMERIC_TYPES = frozenset({"Int32", "Float"})
+REF_TYPES = frozenset({"ImageRef", "NodeRef", "CommandRef"})
+BUILTIN_STATES = (
+    ("hover", "LNV_STATE_HOVER", 0x01),
+    ("pressed", "LNV_STATE_PRESSED", 0x02),
+    ("focused", "LNV_STATE_FOCUSED", 0x04),
+    ("focusVisible", "LNV_STATE_FOCUS_VISIBLE", 0x08),
+    ("disabled", "LNV_STATE_DISABLED", 0x10),
+    ("checked", "LNV_STATE_CHECKED", 0x20),
+    ("selected", "LNV_STATE_SELECTED", 0x40),
+    ("invalid", "LNV_STATE_INVALID", 0x80),
+)
+BUILTIN_STATE_MAP = {name: (macro, bit) for name, macro, bit in BUILTIN_STATES}
+
+EASING_PRESETS = {
+    "linear": "LNV_EASE_LINEAR",
+    "ease": "LNV_EASE_EASE",
+    "easeIn": "LNV_EASE_EASE_IN",
+    "easeOut": "LNV_EASE_EASE_OUT",
+    "easeInOut": "LNV_EASE_EASE_IN_OUT",
+    "standard": "LNV_EASE_STANDARD",
+    "emphasized": "LNV_EASE_EMPHASIZED",
+    "decelerate": "LNV_EASE_DECELERATE",
+    "accelerate": "LNV_EASE_ACCELERATE",
+}
+
+VALUE_TYPE_C = {
+    "Bool": "LNV_VALUE_BOOL",
+    "Int32": "LNV_VALUE_INT32",
+    "Float": "LNV_VALUE_FLOAT",
+    "Length": "LNV_VALUE_LENGTH",
+    "Color": "LNV_VALUE_COLOR",
+    "String": "LNV_VALUE_STRING",
+    "Enum": "LNV_VALUE_ENUM",
+    "Flags": "LNV_VALUE_FLAGS",
+    "Thickness": "LNV_VALUE_THICKNESS",
+    "CornerRadii": "LNV_VALUE_CORNER_RADII",
+    "Size": "LNV_VALUE_SIZE",
+    "Point": "LNV_VALUE_POINT",
+    "Transform2D": "LNV_VALUE_TRANSFORM",
+    "ImageRef": "LNV_VALUE_IMAGE",
+    "Brush": "LNV_VALUE_BRUSH",
+    "Duration": "LNV_VALUE_DURATION",
+    "Easing": "LNV_VALUE_EASING",
+    "NodeRef": "LNV_VALUE_NODE",
+    "CommandRef": "LNV_VALUE_COMMAND",
+    "Tracks": "LNV_VALUE_TRACKS",
+}
+
+CONTENT_C = {
+    "none": "LNV_CONTENT_NONE",
+    "single": "LNV_CONTENT_SINGLE",
+    "multiple": "LNV_CONTENT_MULTIPLE",
+}
+
+ROUTING_C = {
+    "direct": "LNV_ROUTING_DIRECT",
+    "bubble": "LNV_ROUTING_BUBBLE",
+    "tunnelBubble": "LNV_ROUTING_TUNNEL_BUBBLE",
+}
+
+ROLE_C = {
+    "generic": "LNV_ROLE_GENERIC",
+    "group": "LNV_ROLE_GROUP",
+    "window": "LNV_ROLE_WINDOW",
+    "text": "LNV_ROLE_TEXT",
+    "image": "LNV_ROLE_IMAGE",
+    "button": "LNV_ROLE_BUTTON",
+    "checkbox": "LNV_ROLE_CHECKBOX",
+    "radio": "LNV_ROLE_RADIO",
+    "switch": "LNV_ROLE_SWITCH",
+    "slider": "LNV_ROLE_SLIDER",
+    "progress": "LNV_ROLE_PROGRESS",
+    "text_field": "LNV_ROLE_TEXT_FIELD",
+    "scroll_view": "LNV_ROLE_SCROLL_VIEW",
+    "tooltip": "LNV_ROLE_TOOLTIP",
+    "link": "LNV_ROLE_LINK",
+    "list": "LNV_ROLE_LIST",
+    "canvas": "LNV_ROLE_CANVAS",
+}
+
+LENGTH_RE = re.compile(r"^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(dp|px|%|em|\*)$")
+COLOR_RE = re.compile(r"^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")
+DURATION_RE = re.compile(r"^(\d+(?:\.\d+)?)(ms|s)$")
+BEZIER_RE = re.compile(
+    r"^cubic-bezier\(\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*,\s*"
+    r"([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*,\s*"
+    r"([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*,\s*"
+    r"([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*\)$"
+)
+
+
+def to_snake(name):
+    """CamelCase / PascalCase / Dotted.name -> LOWER_SNAKE (or lower_snake)."""
+    s = name.replace(".", "_")
+    s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", s)
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s)
+    return s.lower()
+
+
+def to_upper_snake(name):
+    return to_snake(name).upper()
+
+
+def event_macro_name(event_name):
+    """onClick -> LNV_UI_EVENT_CLICK, onValueCommitted -> LNV_UI_EVENT_VALUE_COMMITTED."""
+    stem = event_name[2:] if event_name.startswith("on") and len(event_name) > 2 else event_name
+    return "LNV_UI_EVENT_" + to_upper_snake(stem)
+
+
+def is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+
+
+def parse_color(v, ctx):
+    if not isinstance(v, str) or not COLOR_RE.match(v):
+        raise MetagenError(f"{ctx}: invalid Color literal {v!r} (expected #RRGGBB or #RRGGBBAA)")
+    hex_str = v[1:]
+    r = int(hex_str[0:2], 16)
+    g = int(hex_str[2:4], 16)
+    b = int(hex_str[4:6], 16)
+    a = int(hex_str[6:8], 16) if len(hex_str) == 8 else 255
+    return (r, g, b, a)
+
+
+def parse_length(v, ctx):
+    if is_num(v):
+        return (float(v), "LNV_UNIT_DP")
+    if isinstance(v, str):
+        if v == "auto":
+            return (0.0, "LNV_UNIT_AUTO")
+        if v == "fill":
+            return (1.0, "LNV_UNIT_FILL")
+        m = LENGTH_RE.match(v)
+        if m:
+            num = float(m.group(1))
+            if not math.isfinite(num):
+                raise MetagenError(f"{ctx}: non-finite Length {v!r}")
+            unit_map = {
+                "dp": "LNV_UNIT_DP",
+                "px": "LNV_UNIT_PX",
+                "%": "LNV_UNIT_PERCENT",
+                "em": "LNV_UNIT_EM",
+                "*": "LNV_UNIT_FILL",
+            }
+            return (num, unit_map[m.group(2)])
+    raise MetagenError(f"{ctx}: invalid Length literal {v!r}")
+
+
+def parse_quad(v, ctx, kind):
+    if is_num(v):
+        f = float(v)
+        return (f, f, f, f)
+    if isinstance(v, list) and len(v) == 4 and all(is_num(x) for x in v):
+        return tuple(float(x) for x in v)
+    raise MetagenError(f"{ctx}: invalid {kind} literal {v!r} (expected number or [a,b,c,d])")
+
+
+def parse_vec2(v, ctx, kind):
+    if isinstance(v, list) and len(v) == 2 and all(is_num(x) for x in v):
+        return (float(v[0]), float(v[1]))
+    raise MetagenError(f"{ctx}: invalid {kind} literal {v!r} (expected [x,y])")
+
+
+def parse_transform(v, ctx):
+    if isinstance(v, list) and len(v) == 6 and all(is_num(x) for x in v):
+        return tuple(float(x) for x in v)
+    raise MetagenError(f"{ctx}: invalid Transform2D literal {v!r} (expected [a,b,c,d,tx,ty])")
+
+
+def parse_duration_ns(v, ctx):
+    if isinstance(v, str):
+        m = DURATION_RE.match(v)
+        if m:
+            num = float(m.group(1))
+            if math.isfinite(num) and num >= 0.0:
+                mult = 1_000_000.0 if m.group(2) == "ms" else 1_000_000_000.0
+                return int(round(num * mult))
+    raise MetagenError(f"{ctx}: invalid Duration literal {v!r} (expected '<num>ms' or '<num>s')")
+
+
+def parse_easing(v, ctx):
+    if isinstance(v, str):
+        if v in EASING_PRESETS:
+            return ("preset", EASING_PRESETS[v])
+        m = BEZIER_RE.match(v)
+        if m:
+            x1, y1, x2, y2 = (float(m.group(i)) for i in range(1, 5))
+            if all(math.isfinite(x) for x in (x1, y1, x2, y2)) and 0.0 <= x1 <= 1.0 and 0.0 <= x2 <= 1.0:
+                return ("bezier", (x1, y1, x2, y2))
+    raise MetagenError(f"{ctx}: invalid Easing literal {v!r}")
+
+
+def parse_brush(v, ctx):
+    if isinstance(v, str):
+        return ("solid", parse_color(v, ctx))
+    if isinstance(v, dict) and set(v.keys()) == {"linear", "stops"}:
+        lin = v["linear"]
+        stops = v["stops"]
+        if not (isinstance(lin, list) and len(lin) == 2 and all(isinstance(p, list) and len(p) == 2 and all(is_num(c) for c in p) for p in lin)):
+            raise MetagenError(f"{ctx}: Brush linear must be [[x0,y0],[x1,y1]]")
+        if not (isinstance(stops, list) and len(stops) >= 2):
+            raise MetagenError(f"{ctx}: Brush stops must have at least 2 stops")
+        parsed_stops = []
+        for s in stops:
+            if not (isinstance(s, list) and len(s) == 2 and is_num(s[0])):
+                raise MetagenError(f"{ctx}: invalid Brush stop {s!r}")
+            off = float(s[0])
+            if not (0.0 <= off <= 1.0):
+                raise MetagenError(f"{ctx}: Brush stop offset {off} out of [0,1]")
+            parsed_stops.append((off, parse_color(s[1], ctx)))
+        return ("linear", ((float(lin[0][0]), float(lin[0][1])), (float(lin[1][0]), float(lin[1][1])), parsed_stops))
+    raise MetagenError(f"{ctx}: invalid Brush literal {v!r}")
+
+
+def parse_tracks(v, ctx):
+    if not isinstance(v, str) or not v.strip():
+        raise MetagenError(f"{ctx}: invalid Tracks literal {v!r}")
+    out = []
+    for tok in v.split():
+        if tok == "auto":
+            out.append((0.0, "LNV_UNIT_AUTO"))
+        elif tok == "fill":
+            out.append((1.0, "LNV_UNIT_FILL"))
+        else:
+            try:
+                f = float(tok)
+                if math.isfinite(f) and f >= 0.0:
+                    out.append((f, "LNV_UNIT_DP"))
+                    continue
+            except ValueError:
+                pass
+            m = LENGTH_RE.match(tok)
+            if m and m.group(2) in ("dp", "px", "*"):
+                num = float(m.group(1))
+                if math.isfinite(num) and num >= 0.0:
+                    unit = {"dp": "LNV_UNIT_DP", "px": "LNV_UNIT_PX", "*": "LNV_UNIT_FILL"}[m.group(2)]
+                    out.append((num, unit))
+                    continue
+            raise MetagenError(f"{ctx}: invalid Tracks token {tok!r}")
+    return out
+
+
+def validate_literal(ptype, value, ctx, values=None, min_v=None, max_v=None):
+    """Validate and parse a typed literal per RFC-0011 §13.2."""
+    if ptype == "Bool":
+        if not isinstance(value, bool):
+            raise MetagenError(f"{ctx}: Bool default must be true/false, got {value!r}")
+        return value
+    if ptype == "Int32":
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise MetagenError(f"{ctx}: Int32 default must be an integer, got {value!r}")
+        if value < -(1 << 31) or value > (1 << 31) - 1:
+            raise MetagenError(f"{ctx}: Int32 default {value} out of 32-bit range")
+        if min_v is not None and value < min_v:
+            raise MetagenError(f"{ctx}: default {value} < min {min_v}")
+        if max_v is not None and value > max_v:
+            raise MetagenError(f"{ctx}: default {value} > max {max_v}")
+        return value
+    if ptype == "Float":
+        if not is_num(value):
+            raise MetagenError(f"{ctx}: Float default must be a finite number, got {value!r}")
+        fv = float(value)
+        if min_v is not None and fv < float(min_v):
+            raise MetagenError(f"{ctx}: default {fv} < min {min_v}")
+        if max_v is not None and fv > float(max_v):
+            raise MetagenError(f"{ctx}: default {fv} > max {max_v}")
+        return fv
+    if ptype == "Length":
+        return parse_length(value, ctx)
+    if ptype == "Color":
+        return parse_color(value, ctx)
+    if ptype == "String":
+        if not isinstance(value, str):
+            raise MetagenError(f"{ctx}: String default must be a string, got {value!r}")
+        return value
+    if ptype == "Enum":
+        if not values or not isinstance(value, str) or value not in values:
+            raise MetagenError(f"{ctx}: Enum default {value!r} not in values {values!r}")
+        return values.index(value)
+    if ptype == "Flags":
+        if not values or not isinstance(value, list):
+            raise MetagenError(f"{ctx}: Flags default must be a list of flag names, got {value!r}")
+        mask = 0
+        for item in value:
+            if not isinstance(item, str) or item not in values:
+                raise MetagenError(f"{ctx}: Flags default item {item!r} not in values {values!r}")
+            mask |= 1 << values.index(item)
+        return mask
+    if ptype == "Thickness":
+        return parse_quad(value, ctx, "Thickness")
+    if ptype == "CornerRadii":
+        return parse_quad(value, ctx, "CornerRadii")
+    if ptype == "Size":
+        return parse_vec2(value, ctx, "Size")
+    if ptype == "Point":
+        return parse_vec2(value, ctx, "Point")
+    if ptype == "Transform2D":
+        return parse_transform(value, ctx)
+    if ptype in REF_TYPES:
+        if value is not None:
+            raise MetagenError(f"{ctx}: {ptype} default must be null, got {value!r}")
+        return None
+    if ptype == "Brush":
+        return parse_brush(value, ctx)
+    if ptype == "Duration":
+        return parse_duration_ns(value, ctx)
+    if ptype == "Easing":
+        return parse_easing(value, ctx)
+    if ptype == "Tracks":
+        return parse_tracks(value, ctx)
+    raise MetagenError(f"{ctx}: unknown property type {ptype!r}")
+
+
+PASCAL_RE = re.compile(r"^[A-Z][A-Za-z0-9]*$")
+CAMEL_RE = re.compile(r"^[a-z][A-Za-z0-9]*$")
+EVENT_NAME_RE = re.compile(r"^on[A-Z][A-Za-z0-9]*$")
+VER_RE = re.compile(r"^[0-9]+\.[0-9]+$")
+TOKEN_NAME_RE = re.compile(r"^[a-z][A-Za-z0-9._-]*$")
+PROP_REF_RE = re.compile(r"^([A-Z][A-Za-z0-9]*\.)?[a-z][A-Za-z0-9]*$")
+STYLE_CLASS_RE = re.compile(r"^[a-z][A-Za-z0-9_-]*$")
+
+WIDGET_KEYS = frozenset({
+    "name", "since", "stability", "category", "summary", "doc", "base", "abstract",
+    "content", "focusable", "properties", "events", "states", "semantics", "studio", "examples",
+})
+WIDGET_REQUIRED = ("name", "since", "stability", "category", "summary", "content", "properties")
+PROP_KEYS = frozenset({
+    "name", "type", "default", "values", "min", "max", "affects",
+    "inherits", "bindable", "animatable", "attached", "since", "deprecated", "doc",
+})
+EVENT_KEYS = frozenset({"name", "routing", "args", "doc"})
+SEMANTICS_KEYS = frozenset({"role", "nameFrom", "valueFrom"})
+STUDIO_KEYS = frozenset({"icon", "group", "defaultSize"})
+AFFECTS_ENUM = frozenset({"measure", "arrange", "render", "semantics"})
+STABILITY_ENUM = frozenset({"experimental", "stable", "deprecated"})
+CATEGORY_ENUM = frozenset({"layout", "basic", "input", "display", "container", "advanced"})
+THEME_KEYS = frozenset({"name", "builtin", "summary", "tokens", "densities", "rules"})
+TOKEN_KEYS = frozenset({"name", "type", "value"})
+RULE_KEYS = frozenset({"widget", "styleClass", "states", "setters"})
+SETTER_KEYS = frozenset({"property", "value", "token", "transition", "easing"})
+BUILTIN_THEMES_ENUM = frozenset({"light", "dark", "highContrast"})
+DENSITY_KEYS = frozenset({"compact", "regular", "comfortable"})
+
+
+def _check_keys(obj, allowed, required, ctx):
+    if not isinstance(obj, dict):
+        raise MetagenError(f"{ctx}: expected JSON object")
+    unknown = sorted(set(obj.keys()) - allowed)
+    if unknown:
+        raise MetagenError(f"{ctx}: unknown field(s): {', '.join(unknown)}")
+    for k in required:
+        if k not in obj:
+            raise MetagenError(f"{ctx}: missing required field '{k}'")
+
+
+def validate_widget_structure(w, label):
+    _check_keys(w, WIDGET_KEYS, WIDGET_REQUIRED, label)
+    if not isinstance(w["name"], str) or not PASCAL_RE.match(w["name"]):
+        raise MetagenError(f"{label}: invalid widget name {w['name']!r}")
+    if not isinstance(w["since"], str) or not VER_RE.match(w["since"]):
+        raise MetagenError(f"{label}: invalid 'since' version {w['since']!r}")
+    if not isinstance(w["stability"], str) or w["stability"] not in STABILITY_ENUM:
+        raise MetagenError(f"{label}: invalid stability {w['stability']!r}")
+    if not isinstance(w["category"], str) or w["category"] not in CATEGORY_ENUM:
+        raise MetagenError(f"{label}: invalid category {w['category']!r}")
+    if not isinstance(w["summary"], str) or not (1 <= len(w["summary"]) <= 120):
+        raise MetagenError(f"{label}: summary must be a non-empty string <= 120 chars")
+    if "doc" in w and not isinstance(w["doc"], str):
+        raise MetagenError(f"{label}: 'doc' must be a string")
+    if "base" in w and w["base"] is not None:
+        if not isinstance(w["base"], str) or not PASCAL_RE.match(w["base"]):
+            raise MetagenError(f"{label}: invalid 'base' {w['base']!r}")
+    for bfield in ("abstract", "focusable"):
+        if bfield in w and not isinstance(w[bfield], bool):
+            raise MetagenError(f"{label}: '{bfield}' must be boolean")
+    if not isinstance(w["content"], str) or w["content"] not in CONTENT_C:
+        raise MetagenError(f"{label}: invalid content {w['content']!r}")
+    if not isinstance(w["properties"], list):
+        raise MetagenError(f"{label}: 'properties' must be an array")
+    for idx, p in enumerate(w["properties"]):
+        pctx = f"{label}:properties[{idx}]"
+        _check_keys(p, PROP_KEYS, ("name", "type", "default"), pctx)
+        if not isinstance(p["name"], str) or not CAMEL_RE.match(p["name"]):
+            raise MetagenError(f"{pctx}: invalid property name {p['name']!r}")
+        if not isinstance(p["type"], str) or p["type"] not in VALUE_TYPE_C:
+            raise MetagenError(f"{pctx}: unknown property type {p['type']!r}")
+        if "values" in p:
+            vals = p["values"]
+            if not isinstance(vals, list) or not vals or any(not isinstance(x, str) or not CAMEL_RE.match(x) for x in vals):
+                raise MetagenError(f"{pctx}: invalid 'values' array")
+            if len(set(vals)) != len(vals):
+                raise MetagenError(f"{pctx}: duplicate entries in 'values'")
+        for nf in ("min", "max"):
+            if nf in p and not is_num(p[nf]):
+                raise MetagenError(f"{pctx}: '{nf}' must be a finite number")
+        if "affects" in p:
+            aff = p["affects"]
+            if not isinstance(aff, list) or any(not isinstance(x, str) or x not in AFFECTS_ENUM for x in aff) or len(set(aff)) != len(aff):
+                raise MetagenError(f"{pctx}: invalid 'affects' array")
+        for bf in ("inherits", "bindable", "animatable", "attached"):
+            if bf in p and not isinstance(p[bf], bool):
+                raise MetagenError(f"{pctx}: '{bf}' must be boolean")
+        if "since" in p and (not isinstance(p["since"], str) or not VER_RE.match(p["since"])):
+            raise MetagenError(f"{pctx}: invalid 'since'")
+        if "deprecated" in p and not isinstance(p["deprecated"], (bool, str)):
+            raise MetagenError(f"{pctx}: invalid 'deprecated'")
+        if "doc" in p and not isinstance(p["doc"], str):
+            raise MetagenError(f"{pctx}: 'doc' must be a string")
+    if "events" in w:
+        if not isinstance(w["events"], list):
+            raise MetagenError(f"{label}: 'events' must be an array")
+        for idx, ev in enumerate(w["events"]):
+            ectx = f"{label}:events[{idx}]"
+            _check_keys(ev, EVENT_KEYS, ("name", "routing"), ectx)
+            if not isinstance(ev["name"], str) or not EVENT_NAME_RE.match(ev["name"]):
+                raise MetagenError(f"{ectx}: invalid event name {ev['name']!r}")
+            if not isinstance(ev["routing"], str) or ev["routing"] not in ROUTING_C:
+                raise MetagenError(f"{ectx}: invalid routing {ev['routing']!r}")
+            if "args" in ev and ev["args"] is not None and not isinstance(ev["args"], str):
+                raise MetagenError(f"{ectx}: 'args' must be string or null")
+            if "doc" in ev and not isinstance(ev["doc"], str):
+                raise MetagenError(f"{ectx}: 'doc' must be string")
+    if "states" in w:
+        st = w["states"]
+        if not isinstance(st, list) or any(not isinstance(x, str) or not CAMEL_RE.match(x) for x in st) or len(set(st)) != len(st):
+            raise MetagenError(f"{label}: invalid 'states' array")
+    if "semantics" in w:
+        sem = w["semantics"]
+        _check_keys(sem, SEMANTICS_KEYS, (), f"{label}:semantics")
+        if "role" in sem and (not isinstance(sem["role"], str) or sem["role"] not in ROLE_C):
+            raise MetagenError(f"{label}:semantics: invalid role {sem['role']!r}")
+        for f in ("nameFrom", "valueFrom"):
+            if f in sem and (not isinstance(sem[f], str) or not CAMEL_RE.match(sem[f])):
+                raise MetagenError(f"{label}:semantics: invalid {f}")
+    if "studio" in w:
+        st = w["studio"]
+        _check_keys(st, STUDIO_KEYS, (), f"{label}:studio")
+        for f in ("icon", "group"):
+            if f in st and not isinstance(st[f], str):
+                raise MetagenError(f"{label}:studio.{f}: must be string")
+        if "defaultSize" in st:
+            ds = st["defaultSize"]
+            if not (isinstance(ds, list) and len(ds) == 2 and all(is_num(x) for x in ds)):
+                raise MetagenError(f"{label}:studio.defaultSize: must be [w, h]")
+    if "examples" in w:
+        exs = w["examples"]
+        if not isinstance(exs, list) or any(not isinstance(x, str) or not x for x in exs):
+            raise MetagenError(f"{label}: 'examples' must be array of non-empty strings")
+
+
+def validate_theme_structure(t, label):
+    _check_keys(t, THEME_KEYS, ("name", "builtin", "tokens", "rules"), label)
+    if not isinstance(t["name"], str) or not t["name"]:
+        raise MetagenError(f"{label}: 'name' must be non-empty string")
+    if not isinstance(t["builtin"], str) or t["builtin"] not in BUILTIN_THEMES_ENUM:
+        raise MetagenError(f"{label}: invalid builtin {t['builtin']!r}")
+    if "summary" in t and not isinstance(t["summary"], str):
+        raise MetagenError(f"{label}: 'summary' must be string")
+    if not isinstance(t["tokens"], list):
+        raise MetagenError(f"{label}: 'tokens' must be array")
+    for idx, tok in enumerate(t["tokens"]):
+        tctx = f"{label}:tokens[{idx}]"
+        _check_keys(tok, TOKEN_KEYS, ("name", "type", "value"), tctx)
+        if not isinstance(tok["name"], str) or not TOKEN_NAME_RE.match(tok["name"]):
+            raise MetagenError(f"{tctx}: invalid token name {tok['name']!r}")
+        if not isinstance(tok["type"], str) or tok["type"] not in VALUE_TYPE_C or tok["type"] in REF_TYPES:
+            raise MetagenError(f"{tctx}: invalid token type {tok['type']!r}")
+    if "densities" in t:
+        dens = t["densities"]
+        _check_keys(dens, DENSITY_KEYS, (), f"{label}:densities")
+        for dname, dlist in dens.items():
+            if not isinstance(dlist, list):
+                raise MetagenError(f"{label}:densities.{dname}: must be array")
+            for idx, tok in enumerate(dlist):
+                tctx = f"{label}:densities.{dname}[{idx}]"
+                _check_keys(tok, TOKEN_KEYS, ("name", "type", "value"), tctx)
+                if not isinstance(tok["name"], str) or not TOKEN_NAME_RE.match(tok["name"]):
+                    raise MetagenError(f"{tctx}: invalid token name")
+                if not isinstance(tok["type"], str) or tok["type"] not in VALUE_TYPE_C or tok["type"] in REF_TYPES:
+                    raise MetagenError(f"{tctx}: invalid token type")
+    if not isinstance(t["rules"], list):
+        raise MetagenError(f"{label}: 'rules' must be array")
+    for ridx, rule in enumerate(t["rules"]):
+        rctx = f"{label}:rules[{ridx}]"
+        _check_keys(rule, RULE_KEYS, ("setters",), rctx)
+        if "widget" in rule and rule["widget"] is not None:
+            if not isinstance(rule["widget"], str) or not PASCAL_RE.match(rule["widget"]):
+                raise MetagenError(f"{rctx}: invalid widget {rule['widget']!r}")
+        if "styleClass" in rule and rule["styleClass"] is not None:
+            if not isinstance(rule["styleClass"], str) or not STYLE_CLASS_RE.match(rule["styleClass"]):
+                raise MetagenError(f"{rctx}: invalid styleClass {rule['styleClass']!r}")
+        if "states" in rule:
+            sts = rule["states"]
+            if not isinstance(sts, list) or any(not isinstance(s, str) for s in sts) or len(set(sts)) != len(sts):
+                raise MetagenError(f"{rctx}: invalid 'states'")
+        if not isinstance(rule["setters"], list) or not rule["setters"]:
+            raise MetagenError(f"{rctx}: 'setters' must be non-empty array")
+        for sidx, setter in enumerate(rule["setters"]):
+            sctx = f"{rctx}.setters[{sidx}]"
+            _check_keys(setter, SETTER_KEYS, ("property",), sctx)
+            if not isinstance(setter["property"], str) or not PROP_REF_RE.match(setter["property"]):
+                raise MetagenError(f"{sctx}: invalid property name {setter['property']!r}")
+            if "token" in setter and (not isinstance(setter["token"], str) or not TOKEN_NAME_RE.match(setter["token"])):
+                raise MetagenError(f"{sctx}: invalid token reference {setter['token']!r}")
+            if "transition" in setter and not isinstance(setter["transition"], str):
+                raise MetagenError(f"{sctx}: 'transition' must be string")
+            if "easing" in setter and not isinstance(setter["easing"], str):
+                raise MetagenError(f"{sctx}: 'easing' must be string")
+
+
+def load_json_checked(path, schema, label):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise MetagenError(f"{label}: unreadable JSON ({e})") from e
+    if jsonschema is not None and schema is not None:
+        try:
+            jsonschema.validate(data, schema)
+        except jsonschema.ValidationError as e:
+            loc = ".".join(str(p) for p in e.absolute_path) or "<root>"
+            raise MetagenError(f"{label} ({loc}): schema error: {e.message}") from e
+    return data
+
+
+def check_ids_append_only(old_ids, new_ids):
+    """Verify new_ids is strictly append-only vs old_ids (RFC-0011 §13.3)."""
+    for section in ("widgets", "properties", "events", "custom_states"):
+        old_sec = old_ids.get(section, {})
+        new_sec = new_ids.get(section, {})
+        for name, old_val in old_sec.items():
+            if name not in new_sec:
+                raise MetagenError(f"ids.json ({section}): '{name}' (id {old_val}) was deleted; IDs are append-only")
+            if new_sec[name] != old_val:
+                raise MetagenError(
+                    f"ids.json ({section}): '{name}' changed id {old_val} -> {new_sec[name]}; IDs cannot be renumbered"
+                )
+        seen = {}
+        for name, val in new_sec.items():
+            if not isinstance(val, int) or isinstance(val, bool) or not (1 <= val <= 0xFFFF):
+                raise MetagenError(f"ids.json ({section}): '{name}' has invalid id {val!r} (must be 1..65535)")
+            if val in seen:
+                raise MetagenError(f"ids.json ({section}): duplicate id {val} for '{seen[val]}' and '{name}'")
+            seen[val] = name
+
+
+# Core UI event IDs reserved in ui.h (1..255; RFC-0011 §7). Widget-specific events from metadata
+# allocate from 0x0100 (256..65535); custom runtime events start at 0x10000.
+CORE_EVENT_IDS = {
+    "onClick": 14,
+    "onScroll": 20,
+}
+WIDGET_EVENT_ID_BASE = 256
+
+
+def resolve_ids(ids_path, widget_names, prop_names, event_names, custom_state_names, update_ids):
+    if ids_path.is_file():
+        old_ids = load_json_checked(ids_path, None, str(ids_path.name))
+        if not isinstance(old_ids, dict):
+            raise MetagenError(f"{ids_path.name}: expected JSON object")
+        for sec_name in ("widgets", "properties", "events", "custom_states"):
+            if sec_name in old_ids and not isinstance(old_ids[sec_name], dict):
+                raise MetagenError(f"{ids_path.name}: section '{sec_name}' must be a JSON object")
+    else:
+        old_ids = {"widgets": {}, "properties": {}, "events": {}, "custom_states": {}}
+    new_ids = {
+        "widgets": dict(old_ids.get("widgets", {})),
+        "properties": dict(old_ids.get("properties", {})),
+        "events": dict(old_ids.get("events", {})),
+        "custom_states": dict(old_ids.get("custom_states", {})),
+    }
+    check_ids_append_only(old_ids, new_ids)
+
+    missing = []
+    for section, names in (
+        ("widgets", widget_names),
+        ("properties", prop_names),
+        ("events", event_names),
+        ("custom_states", custom_state_names),
+    ):
+        sec = new_ids[section]
+        if section == "events":
+            next_id = max([v for v in sec.values() if v >= WIDGET_EVENT_ID_BASE], default=WIDGET_EVENT_ID_BASE - 1) + 1
+        else:
+            next_id = max(sec.values(), default=0) + 1
+        for name in names:
+            if name not in sec:
+                if not update_ids:
+                    missing.append(f"{section}:{name}")
+                elif section == "events" and name in CORE_EVENT_IDS:
+                    sec[name] = CORE_EVENT_IDS[name]
+                else:
+                    if next_id > 0xFFFF:
+                        raise MetagenError(f"ids.json ({section}): built-in ID space exhausted (> 65535)")
+                    sec[name] = next_id
+                    next_id += 1
+    if missing:
+        raise MetagenError(
+            "metadata/ids.json is missing new entries (run with --update-ids): " + ", ".join(missing)
+        )
+    check_ids_append_only(old_ids, new_ids)
+    return new_ids
+
+
+def load_and_validate(root, update_ids=False):
+    meta_dir = root / "metadata"
+    widget_schema = load_json_checked(meta_dir / "metadata.schema.json", None, "metadata.schema.json")
+    theme_schema = load_json_checked(meta_dir / "theme.schema.json", None, "theme.schema.json")
+
+    widgets_dir = meta_dir / "widgets"
+    widget_files = sorted(widgets_dir.glob("*.json"))
+    if not widget_files:
+        raise MetagenError(f"no widget metadata files found in {widgets_dir}")
+
+    widgets = {}
+    for wf in widget_files:
+        w = load_json_checked(wf, widget_schema, wf.name)
+        validate_widget_structure(w, wf.name)
+        name = w["name"]
+        if wf.stem != name:
+            raise MetagenError(f"{wf.name}: widget name '{name}' does not match filename stem '{wf.stem}'")
+        if name in widgets:
+            raise MetagenError(f"{wf.name}: duplicate widget name '{name}'")
+        # Check examples exist relative to repo root
+        for ex in w.get("examples", []):
+            if not (root / ex).is_file():
+                raise MetagenError(f"{wf.name}: example file '{ex}' does not exist")
+        widgets[name] = w
+
+    # Resolve base classes and detect inheritance cycles
+    for name, w in widgets.items():
+        if name == "Node":
+            if w.get("base") is not None:
+                raise MetagenError("Node.json: Node must have base: null")
+            w["_base"] = None
+        else:
+            base = w.get("base", "Control")
+            if base is None:
+                raise MetagenError(f"{name}.json: only Node may have base: null")
+            if base not in widgets:
+                raise MetagenError(f"{name}.json: unknown base class '{base}'")
+            w["_base"] = base
+
+    for name in widgets:
+        visited = []
+        cur = name
+        while cur is not None:
+            if cur in visited:
+                cycle = " -> ".join(visited[visited.index(cur):] + [cur])
+                raise MetagenError(f"inheritance cycle detected: {cycle}")
+            visited.append(cur)
+            cur = widgets[cur]["_base"]
+
+    # Validate properties, events, states and cross-widget property consistency
+    global_props = {}   # full_name -> canonical property dict (parsed)
+    global_events = {}  # name -> event dict
+    custom_states = set()
+
+    for wname in sorted(widgets):
+        w = widgets[wname]
+        seen_props = set()
+        seen_events = set()
+        for prop in w["properties"]:
+            pname = prop["name"]
+            attached = bool(prop.get("attached", False))
+            full_name = f"{wname}.{pname}" if attached else pname
+            ctx = f"{wname}.{pname}"
+            if full_name in seen_props:
+                raise MetagenError(f"{wname}.json: duplicate property '{full_name}'")
+            seen_props.add(full_name)
+
+            ptype = prop["type"]
+            values = prop.get("values")
+            if ptype in ("Enum", "Flags"):
+                if not values:
+                    raise MetagenError(f"{ctx}: {ptype} property requires 'values'")
+                if ptype == "Flags" and len(values) > 32:
+                    raise MetagenError(f"{ctx}: Flags property has {len(values)} values (max 32)")
+            elif values is not None:
+                raise MetagenError(f"{ctx}: 'values' is only allowed for Enum or Flags")
+
+            min_v = prop.get("min")
+            max_v = prop.get("max")
+            if (min_v is not None or max_v is not None) and ptype not in NUMERIC_TYPES:
+                raise MetagenError(f"{ctx}: min/max is only allowed for numeric types (got {ptype})")
+            if min_v is not None and max_v is not None and min_v > max_v:
+                raise MetagenError(f"{ctx}: min ({min_v}) > max ({max_v})")
+
+            if prop.get("animatable", False) and ptype not in ANIMATABLE_TYPES:
+                raise MetagenError(f"{ctx}: type '{ptype}' does not support animatable: true (RFC-0011 §4.4)")
+
+            parsed_default = validate_literal(ptype, prop["default"], ctx, values=values, min_v=min_v, max_v=max_v)
+            prop["_full_name"] = full_name
+            prop["_parsed_default"] = parsed_default
+
+            if full_name in global_props:
+                prev = global_props[full_name]
+                if prev["type"] != ptype or prev.get("values") != values or bool(prev.get("attached", False)) != attached:
+                    raise MetagenError(
+                        f"{ctx}: property '{full_name}' conflicts with {prev['_owner']}: "
+                        f"type/values/attached must match across widgets"
+                    )
+            else:
+                prop_copy = dict(prop)
+                prop_copy["_owner"] = wname
+                global_props[full_name] = prop_copy
+
+        for ev in w.get("events", []):
+            ename = ev["name"]
+            if ename in seen_events:
+                raise MetagenError(f"{wname}.json: duplicate event '{ename}'")
+            seen_events.add(ename)
+            if ename in global_events and global_events[ename]["routing"] != ev["routing"]:
+                raise MetagenError(f"{wname}.{ename}: routing '{ev['routing']}' conflicts with earlier definition")
+            global_events.setdefault(ename, dict(ev))
+
+        for st in w.get("states", []):
+            if st not in BUILTIN_STATE_MAP:
+                custom_states.add(st)
+
+        sem = w.get("semantics") or {}
+        for field in ("nameFrom", "valueFrom"):
+            if field in sem:
+                ref_prop = sem[field]
+                # Walk inheritance chain to confirm property exists
+                found = False
+                cur = wname
+                while cur is not None:
+                    if any(p["name"] == ref_prop and not p.get("attached", False) for p in widgets[cur]["properties"]):
+                        found = True
+                        break
+                    cur = widgets[cur]["_base"]
+                if not found:
+                    raise MetagenError(f"{wname}.json: semantics.{field} references unknown property '{ref_prop}'")
+
+    # Load and validate themes
+    themes_dir = meta_dir / "themes"
+    themes = []
+    if themes_dir.is_dir():
+        for tf in sorted(themes_dir.glob("*.json")):
+            t = load_json_checked(tf, theme_schema, tf.name)
+            validate_theme_structure(t, tf.name)
+            tok_map = {}
+            for tok in t["tokens"]:
+                tctx = f"{tf.name}:token:{tok['name']}"
+                if tok["name"] in tok_map:
+                    raise MetagenError(f"{tctx}: duplicate token name")
+                tok["_parsed"] = validate_literal(tok["type"], tok["value"], tctx)
+                tok_map[tok["name"]] = tok
+            for dname, dtoks in (t.get("densities") or {}).items():
+                for tok in dtoks:
+                    tctx = f"{tf.name}:density:{dname}:{tok['name']}"
+                    tok["_parsed"] = validate_literal(tok["type"], tok["value"], tctx)
+            for ridx, rule in enumerate(t["rules"]):
+                rw = rule.get("widget")
+                if rw is not None and rw not in widgets:
+                    raise MetagenError(f"{tf.name}:rule[{ridx}]: unknown widget '{rw}'")
+                for st in rule.get("states", []):
+                    if st not in BUILTIN_STATE_MAP:
+                        raise MetagenError(f"{tf.name}:rule[{ridx}]: unknown state '{st}'")
+                for sidx, setter in enumerate(rule["setters"]):
+                    sctx = f"{tf.name}:rule[{ridx}].setters[{sidx}]"
+                    prop_name = setter["property"]
+                    if prop_name not in global_props:
+                        raise MetagenError(f"{sctx}: unknown property '{prop_name}'")
+                    gp = global_props[prop_name]
+                    if ("token" in setter) == ("value" in setter):
+                        raise MetagenError(f"{sctx}: setter must specify exactly one of 'token' or 'value'")
+                    if "token" in setter:
+                        if setter["token"] not in tok_map:
+                            raise MetagenError(f"{sctx}: unknown token '{setter['token']}'")
+                        tok_type = tok_map[setter["token"]]["type"]
+                        if tok_type != gp["type"] and not (gp["type"] == "Brush" and tok_type == "Color"):
+                            raise MetagenError(
+                                f"{sctx}: token '{setter['token']}' has type {tok_type}, incompatible with property '{prop_name}' ({gp['type']})"
+                            )
+                    else:
+                        setter["_parsed"] = validate_literal(
+                            gp["type"], setter["value"], sctx,
+                            values=gp.get("values"), min_v=gp.get("min"), max_v=gp.get("max"),
+                        )
+                    if "transition" in setter:
+                        setter["_transition_ns"] = parse_duration_ns(setter["transition"], sctx)
+                    else:
+                        setter["_transition_ns"] = 0
+                    if "easing" in setter:
+                        setter["_easing"] = parse_easing(setter["easing"], sctx)
+                    else:
+                        setter["_easing"] = ("preset", "LNV_EASE_STANDARD")
+            themes.append(t)
+
+    # Topological order for widgets: inheritance depth ascending, then alphabetical by name
+    def depth_of(wname):
+        d = 0
+        cur = widgets[wname]["_base"]
+        while cur is not None:
+            d += 1
+            cur = widgets[cur]["_base"]
+        return d
+
+    ordered_widgets = sorted(widgets, key=lambda n: (depth_of(n), n))
+
+    ids = resolve_ids(
+        meta_dir / "ids.json",
+        ordered_widgets,
+        sorted(global_props),
+        sorted(global_events),
+        sorted(custom_states),
+        update_ids=update_ids,
+    )
+    return {
+        "widgets": widgets,
+        "ordered_widgets": ordered_widgets,
+        "properties": global_props,
+        "events": global_events,
+        "custom_states": sorted(custom_states),
+        "themes": themes,
+        "ids": ids,
+    }
+
+
+# ==== C literal formatting helpers ==============================================================
+
+def c_str(s):
+    escaped = s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return f'"{escaped}"'
+
+
+def c_float(v):
+    fv = float(v)
+    if fv == int(fv) and abs(fv) < 1e7:
+        return f"{fv:.1f}f"
+    return f"{fv:.6g}f"
+
+
+def c_value_expr(ptype, parsed, str_raw=None, tracks_sym=None, stops_sym=None):
+    """Render a C17/C++17-compatible LnvValue initializer expression via helper macros."""
+    if ptype == "Bool":
+        return f"LNV_VAL_BOOL_({'true' if parsed else 'false'})"
+    if ptype == "Int32":
+        return f"LNV_VAL_INT32_({parsed})"
+    if ptype == "Float":
+        return f"LNV_VAL_FLOAT_({c_float(parsed)})"
+    if ptype == "Length":
+        return f"LNV_VAL_LENGTH_({c_float(parsed[0])}, {parsed[1]})"
+    if ptype == "Color":
+        r, g, b, a = parsed
+        return f"LNV_VAL_COLOR_({r}u, {g}u, {b}u, {a}u)"
+    if ptype == "String":
+        raw = parsed if str_raw is None else str_raw
+        return f"LNV_VAL_STR_({c_str(raw)}, {len(raw.encode('utf-8'))}u)"
+    if ptype == "Enum":
+        return f"LNV_VAL_ENUM_({parsed}u)"
+    if ptype == "Flags":
+        return f"LNV_VAL_FLAGS_({parsed}u)"
+    if ptype == "Thickness":
+        return f"LNV_VAL_THICK_({c_float(parsed[0])}, {c_float(parsed[1])}, {c_float(parsed[2])}, {c_float(parsed[3])})"
+    if ptype == "CornerRadii":
+        return f"LNV_VAL_RADII_({c_float(parsed[0])}, {c_float(parsed[1])}, {c_float(parsed[2])}, {c_float(parsed[3])})"
+    if ptype == "Size":
+        return f"LNV_VAL_SIZE_({c_float(parsed[0])}, {c_float(parsed[1])})"
+    if ptype == "Point":
+        return f"LNV_VAL_POINT_({c_float(parsed[0])}, {c_float(parsed[1])})"
+    if ptype == "Transform2D":
+        return "LNV_VAL_XFORM_(" + ", ".join(c_float(x) for x in parsed) + ")"
+    if ptype in REF_TYPES:
+        return f"LNV_VAL_NONE_({VALUE_TYPE_C[ptype]})"
+    if ptype == "Brush":
+        if parsed[0] == "solid":
+            r, g, b, a = parsed[1]
+            return f"LNV_VAL_BRUSH_SOLID_({r}u, {g}u, {b}u, {a}u)"
+        p0, p1, stops = parsed[1]
+        return (
+            f"LNV_VAL_BRUSH_LINEAR_({c_float(p0[0])}, {c_float(p0[1])}, "
+            f"{c_float(p1[0])}, {c_float(p1[1])}, {stops_sym}, {len(stops)}u)"
+        )
+    if ptype == "Duration":
+        return f"LNV_VAL_DURATION_({parsed}LL)"
+    if ptype == "Easing":
+        if parsed[0] == "preset":
+            return f"LNV_VAL_EASING_PRESET_({parsed[1]})"
+        x1, y1, x2, y2 = parsed[1]
+        return f"LNV_VAL_EASING_BEZIER_({c_float(x1)}, {c_float(y1)}, {c_float(x2)}, {c_float(y2)})"
+    if ptype == "Tracks":
+        return f"LNV_VAL_TRACKS_({tracks_sym}, {len(parsed)}u)"
+    raise MetagenError(f"cannot emit C value for {ptype}")
+
+
+VALUE_HELPER_MACROS = """/* C17 & C++17 static LnvValue initializer helpers (metagen generated). */
+#ifndef LNV_META_VAL_HELPERS_DEFINED
+#define LNV_META_VAL_HELPERS_DEFINED
+#if defined(__cplusplus)
+static inline LnvValue lnv_mval_none_(LnvValueType t) { LnvValue r = {}; r.type = t; return r; }
+static inline LnvValue lnv_mval_bool_(bool v) { LnvValue r = {}; r.type = LNV_VALUE_BOOL; r.u.b = v; return r; }
+static inline LnvValue lnv_mval_int32_(int32_t v) { LnvValue r = {}; r.type = LNV_VALUE_INT32; r.u.i = v; return r; }
+static inline LnvValue lnv_mval_float_(float v) { LnvValue r = {}; r.type = LNV_VALUE_FLOAT; r.u.f = v; return r; }
+static inline LnvValue lnv_mval_length_(float v, LnvLengthUnit u) { LnvValue r = {}; r.type = LNV_VALUE_LENGTH; r.u.length = { v, u }; return r; }
+static inline LnvValue lnv_mval_color_(uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca) { LnvValue r = {}; r.type = LNV_VALUE_COLOR; r.u.color = { cr, cg, cb, ca }; return r; }
+static inline LnvValue lnv_mval_str_(const char *s, size_t n) { LnvValue r = {}; r.type = LNV_VALUE_STRING; r.u.str.ptr = s; r.u.str.len = n; return r; }
+static inline LnvValue lnv_mval_enum_(uint32_t v) { LnvValue r = {}; r.type = LNV_VALUE_ENUM; r.u.bits = v; return r; }
+static inline LnvValue lnv_mval_flags_(uint32_t v) { LnvValue r = {}; r.type = LNV_VALUE_FLAGS; r.u.bits = v; return r; }
+static inline LnvValue lnv_mval_thick_(float l, float t, float ri, float b) { LnvValue r = {}; r.type = LNV_VALUE_THICKNESS; r.u.thickness = { l, t, ri, b }; return r; }
+static inline LnvValue lnv_mval_radii_(float tl, float tr, float br, float bl) { LnvValue r = {}; r.type = LNV_VALUE_CORNER_RADII; r.u.radii = { tl, tr, br, bl }; return r; }
+static inline LnvValue lnv_mval_size_(float x, float y) { LnvValue r = {}; r.type = LNV_VALUE_SIZE; r.u.vec2 = { x, y }; return r; }
+static inline LnvValue lnv_mval_point_(float x, float y) { LnvValue r = {}; r.type = LNV_VALUE_POINT; r.u.vec2 = { x, y }; return r; }
+static inline LnvValue lnv_mval_xform_(float a, float b, float c, float d, float tx, float ty) {
+    LnvValue r = {}; r.type = LNV_VALUE_TRANSFORM;
+    r.u.transform = { { a, b, 0.0f, c, d, 0.0f, tx, ty, 1.0f } };
+    return r;
+}
+static inline LnvValue lnv_mval_brush_solid_(uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca) {
+    LnvValue r = {}; r.type = LNV_VALUE_BRUSH;
+    r.u.brush = { LNV_PAINT_SOLID, { cr, cg, cb, ca }, { 0.0f, 0.0f }, { 0.0f, 0.0f }, 0.0f, 0.0f, NULL, 0u, LNV_GRADIENT_PAD };
+    return r;
+}
+static inline LnvValue lnv_mval_brush_linear_(float x0, float y0, float x1, float y1, const LnvGradientStop *st, uint32_t cnt) {
+    LnvValue r = {}; r.type = LNV_VALUE_BRUSH;
+    r.u.brush = { LNV_PAINT_LINEAR_GRADIENT, { 0u, 0u, 0u, 0u }, { x0, y0 }, { x1, y1 }, 0.0f, 0.0f, st, cnt, LNV_GRADIENT_PAD };
+    return r;
+}
+static inline LnvValue lnv_mval_duration_(int64_t ns) { LnvValue r = {}; r.type = LNV_VALUE_DURATION; r.u.duration_ns = ns; return r; }
+static inline LnvValue lnv_mval_easing_preset_(LnvEaseKind p) {
+    LnvValue r = {}; r.type = LNV_VALUE_EASING;
+    r.u.easing = { p, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END };
+    return r;
+}
+static inline LnvValue lnv_mval_easing_bezier_(float x1, float y1, float x2, float y2) {
+    LnvValue r = {}; r.type = LNV_VALUE_EASING;
+    r.u.easing = { LNV_EASE_CUBIC_BEZIER, x1, y1, x2, y2, 0u, LNV_STEP_JUMP_END };
+    return r;
+}
+static inline LnvValue lnv_mval_tracks_(const LnvGridTrack *arr, uint32_t cnt) {
+    LnvValue r = {}; r.type = LNV_VALUE_TRACKS; r.u.tracks.items = arr; r.u.tracks.count = cnt; return r;
+}
+#define LNV_VAL_NONE_(t_) lnv_mval_none_(t_)
+#define LNV_VAL_BOOL_(v_) lnv_mval_bool_(v_)
+#define LNV_VAL_INT32_(v_) lnv_mval_int32_(v_)
+#define LNV_VAL_FLOAT_(v_) lnv_mval_float_(v_)
+#define LNV_VAL_LENGTH_(v_, u_) lnv_mval_length_((v_), (u_))
+#define LNV_VAL_COLOR_(r_, g_, b_, a_) lnv_mval_color_((r_), (g_), (b_), (a_))
+#define LNV_VAL_STR_(s_, n_) lnv_mval_str_((s_), (n_))
+#define LNV_VAL_ENUM_(v_) lnv_mval_enum_(v_)
+#define LNV_VAL_FLAGS_(v_) lnv_mval_flags_(v_)
+#define LNV_VAL_THICK_(l_, t_, r_, b_) lnv_mval_thick_((l_), (t_), (r_), (b_))
+#define LNV_VAL_RADII_(tl_, tr_, br_, bl_) lnv_mval_radii_((tl_), (tr_), (br_), (bl_))
+#define LNV_VAL_SIZE_(x_, y_) lnv_mval_size_((x_), (y_))
+#define LNV_VAL_POINT_(x_, y_) lnv_mval_point_((x_), (y_))
+#define LNV_VAL_XFORM_(a_, b_, c_, d_, tx_, ty_) lnv_mval_xform_((a_), (b_), (c_), (d_), (tx_), (ty_))
+#define LNV_VAL_BRUSH_SOLID_(r_, g_, b_, a_) lnv_mval_brush_solid_((r_), (g_), (b_), (a_))
+#define LNV_VAL_BRUSH_LINEAR_(x0_, y0_, x1_, y1_, st_, cnt_) lnv_mval_brush_linear_((x0_), (y0_), (x1_), (y1_), (st_), (cnt_))
+#define LNV_VAL_DURATION_(ns_) lnv_mval_duration_(ns_)
+#define LNV_VAL_EASING_PRESET_(p_) lnv_mval_easing_preset_(p_)
+#define LNV_VAL_EASING_BEZIER_(x1_, y1_, x2_, y2_) lnv_mval_easing_bezier_((x1_), (y1_), (x2_), (y2_))
+#define LNV_VAL_TRACKS_(arr_, cnt_) lnv_mval_tracks_((arr_), (cnt_))
+#else
+#define LNV_VAL_NONE_(t_) { (t_), { false } }
+#define LNV_VAL_BOOL_(v_) { LNV_VALUE_BOOL, { .b = (v_) } }
+#define LNV_VAL_INT32_(v_) { LNV_VALUE_INT32, { .i = (v_) } }
+#define LNV_VAL_FLOAT_(v_) { LNV_VALUE_FLOAT, { .f = (v_) } }
+#define LNV_VAL_LENGTH_(v_, u_) { LNV_VALUE_LENGTH, { .length = { (v_), (u_) } } }
+#define LNV_VAL_COLOR_(r_, g_, b_, a_) { LNV_VALUE_COLOR, { .color = { (r_), (g_), (b_), (a_) } } }
+#define LNV_VAL_STR_(s_, n_) { LNV_VALUE_STRING, { .str = { (s_), (n_) } } }
+#define LNV_VAL_ENUM_(v_) { LNV_VALUE_ENUM, { .bits = (v_) } }
+#define LNV_VAL_FLAGS_(v_) { LNV_VALUE_FLAGS, { .bits = (v_) } }
+#define LNV_VAL_THICK_(l_, t_, r_, b_) { LNV_VALUE_THICKNESS, { .thickness = { (l_), (t_), (r_), (b_) } } }
+#define LNV_VAL_RADII_(tl_, tr_, br_, bl_) { LNV_VALUE_CORNER_RADII, { .radii = { (tl_), (tr_), (br_), (bl_) } } }
+#define LNV_VAL_SIZE_(x_, y_) { LNV_VALUE_SIZE, { .vec2 = { (x_), (y_) } } }
+#define LNV_VAL_POINT_(x_, y_) { LNV_VALUE_POINT, { .vec2 = { (x_), (y_) } } }
+#define LNV_VAL_XFORM_(a_, b_, c_, d_, tx_, ty_) \\
+    { LNV_VALUE_TRANSFORM, { .transform = { { (a_), (b_), 0.0f, (c_), (d_), 0.0f, (tx_), (ty_), 1.0f } } } }
+#define LNV_VAL_BRUSH_SOLID_(r_, g_, b_, a_) \\
+    { LNV_VALUE_BRUSH, { .brush = { LNV_PAINT_SOLID, { (r_), (g_), (b_), (a_) }, { 0.0f, 0.0f }, { 0.0f, 0.0f }, 0.0f, 0.0f, NULL, 0u, LNV_GRADIENT_PAD } } }
+#define LNV_VAL_BRUSH_LINEAR_(x0_, y0_, x1_, y1_, st_, cnt_) \\
+    { LNV_VALUE_BRUSH, { .brush = { LNV_PAINT_LINEAR_GRADIENT, { 0u, 0u, 0u, 0u }, { (x0_), (y0_) }, { (x1_), (y1_) }, 0.0f, 0.0f, (st_), (cnt_), LNV_GRADIENT_PAD } } }
+#define LNV_VAL_DURATION_(ns_) { LNV_VALUE_DURATION, { .duration_ns = (ns_) } }
+#define LNV_VAL_EASING_PRESET_(p_) \\
+    { LNV_VALUE_EASING, { .easing = { (p_), 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } } }
+#define LNV_VAL_EASING_BEZIER_(x1_, y1_, x2_, y2_) \\
+    { LNV_VALUE_EASING, { .easing = { LNV_EASE_CUBIC_BEZIER, (x1_), (y1_), (x2_), (y2_), 0u, LNV_STEP_JUMP_END } } }
+#define LNV_VAL_TRACKS_(arr_, cnt_) { LNV_VALUE_TRACKS, { .tracks = { (arr_), (cnt_) } } }
+#endif
+#endif /* LNV_META_VAL_HELPERS_DEFINED */
+"""
+
+
+# ==== Generators ================================================================================
+
+def gen_ui_widgets_h(model):
+    ids = model["ids"]
+    lines = [
+        "/*",
+        " * Lunivect UI - generated built-in widget, property, and event IDs (RFC-0011 §13.3).",
+        " * Generated by tools/metagen/metagen.py from metadata/widgets/; do not edit.",
+        " * SPDX-License-Identifier: MIT",
+        " */",
+        "#ifndef LUNIVECT_UI_WIDGETS_H",
+        "#define LUNIVECT_UI_WIDGETS_H",
+        "",
+        '#include "lunivect/core/base.h"',
+        "",
+        "LNV_EXTERN_C_BEGIN",
+        "",
+        "typedef struct LnvUi LnvUi;",
+        "",
+        "/* ==== Built-in widget class IDs ============================================================= */",
+        "",
+    ]
+    for name in sorted(ids["widgets"], key=lambda k: ids["widgets"][k]):
+        lines.append(f"#define LNV_WIDGET_{to_upper_snake(name)} {ids['widgets'][name]}u")
+    lines += [
+        "",
+        "/* ==== Built-in property IDs ================================================================ */",
+        "",
+    ]
+    for name in sorted(ids["properties"], key=lambda k: ids["properties"][k]):
+        lines.append(f"#define LNV_PROP_{to_upper_snake(name)} {ids['properties'][name]}u")
+    lines += [
+        "",
+        "/* ==== Built-in widget event IDs ============================================================ */",
+        "",
+    ]
+    for name in sorted(ids["events"], key=lambda k: ids["events"][k]):
+        lines.append(f"#define {event_macro_name(name)} {ids['events'][name]}u")
+    if ids["custom_states"]:
+        lines += [
+            "",
+            "/* ==== Built-in custom state bits =========================================================== */",
+            "",
+        ]
+        for idx, name in enumerate(sorted(ids["custom_states"], key=lambda k: ids["custom_states"][k])):
+            lines.append(f"#define LNV_STATE_{to_upper_snake(name)} (1u << {16 + idx}u)")
+    lines += [
+        "",
+        "/* ==== Per-widget registration (linker strips unused widgets; @stability experimental) ======= */",
+        "",
+    ]
+    for wname in model["ordered_widgets"]:
+        w = model["widgets"][wname]
+        if w.get("abstract", False) or wname == "Root":
+            continue
+        lines += [
+            "/**",
+            f" * Register the built-in `{wname}` widget class on `ui` (RFC-0011 §6).",
+            " * @thread ui-thread",
+            " * @ownership Borrows `ui`; static class metadata is owned by the library.",
+            " * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.",
+            " * @stability experimental",
+            " */",
+            f"LNV_API LnvResult lnv_ui_register_widget_{to_snake(wname)}(LnvUi *ui);",
+        ]
+    lines += ["", "LNV_EXTERN_C_END", "", "#endif /* LUNIVECT_UI_WIDGETS_H */", ""]
+    return "\n".join(lines)
+
+
+def gen_widget_tables_c(model):
+    ids = model["ids"]
+    lines = [
+        "/*",
+        " * Lunivect UI - generated built-in widget class metadata tables (RFC-0011 §6, §13.3).",
+        " * Generated by tools/metagen/metagen.py from metadata/widgets/; do not edit.",
+        " * Callbacks are supplied by hand-written widget implementations under src/ui/widgets/.",
+        " * SPDX-License-Identifier: MIT",
+        " */",
+        '#include "lunivect/ui.h"',
+        '#include "lunivect/ui_widgets.h"',
+        "",
+        "#include <math.h>",
+        "#include <stddef.h>",
+        "",
+        VALUE_HELPER_MACROS,
+    ]
+    for wname in model["ordered_widgets"]:
+        w = model["widgets"][wname]
+        sn = to_snake(wname)
+        # Emit value name arrays and grid track default arrays for this widget's properties
+        for prop in w["properties"]:
+            psn = to_snake(prop["_full_name"])
+            if prop.get("values"):
+                vlist = ", ".join(c_str(v) for v in prop["values"])
+                lines.append(f"static const char *const lnv_meta_{sn}_{psn}_vals_[] = {{ {vlist} }};")
+            if prop["type"] == "Tracks":
+                tlist = ", ".join(f"{{ {{ {c_float(val)}, {unit} }}, 0.0f, INFINITY, NULL }}" for val, unit in prop["_parsed_default"])
+                lines.append(f"static const LnvGridTrack lnv_meta_{sn}_{psn}_tracks_[] = {{ {tlist} }};")
+            if prop["type"] == "Brush" and prop["_parsed_default"][0] == "linear":
+                stops = prop["_parsed_default"][1][2]
+                slist = ", ".join(
+                    f"{{ {c_float(off)}, {{ {c[0]}u, {c[1]}u, {c[2]}u, {c[3]}u }} }}" for off, c in stops
+                )
+                lines.append(f"static const LnvGradientStop lnv_meta_{sn}_{psn}_stops_[] = {{ {slist} }};")
+        if w["properties"]:
+            lines.append(f"static const LnvPropertyDesc lnv_meta_{sn}_props_[] = {{")
+            for prop in w["properties"]:
+                psn = to_snake(prop["_full_name"])
+                flags = []
+                for aff in prop.get("affects", []):
+                    flags.append("LNV_PROP_AFFECTS_" + aff.upper())
+                if prop.get("inherits", False):
+                    flags.append("LNV_PROP_INHERITS")
+                if prop.get("bindable", False):
+                    flags.append("LNV_PROP_BINDABLE")
+                if prop.get("animatable", False):
+                    flags.append("LNV_PROP_ANIMATABLE")
+                if prop.get("attached", False):
+                    flags.append("LNV_PROP_ATTACHED")
+                fexpr = " | ".join(flags) if flags else "0u"
+                vnames = f"lnv_meta_{sn}_{psn}_vals_" if prop.get("values") else "NULL"
+                vcount = f"{len(prop['values'])}u" if prop.get("values") else "0u"
+                min_e = c_float(prop["min"]) if "min" in prop else "-INFINITY"
+                max_e = c_float(prop["max"]) if "max" in prop else "INFINITY"
+                tsym = f"lnv_meta_{sn}_{psn}_tracks_" if prop["type"] == "Tracks" else None
+                ssym = f"lnv_meta_{sn}_{psn}_stops_" if (prop["type"] == "Brush" and prop["_parsed_default"][0] == "linear") else None
+                dexpr = c_value_expr(prop["type"], prop["_parsed_default"], tracks_sym=tsym, stops_sym=ssym)
+                lines.append(
+                    f"    {{ {c_str(prop['_full_name'])}, {VALUE_TYPE_C[prop['type']]}, {fexpr}, "
+                    f"{dexpr}, {vnames}, {vcount}, {min_e}, {max_e} }},"
+                )
+            lines.append("};")
+        if w.get("events"):
+            lines.append(f"static const LnvEventDesc lnv_meta_{sn}_events_[] = {{")
+            for ev in w["events"]:
+                lines.append(f"    {{ {c_str(ev['name'])}, {ROUTING_C[ev['routing']]} }},")
+            lines.append("};")
+        state_macros = [BUILTIN_STATE_MAP[s][0] if s in BUILTIN_STATE_MAP else f"LNV_STATE_{to_upper_snake(s)}"
+                        for s in w.get("states", [])]
+        sexpr = " | ".join(state_macros) if state_macros else "0u"
+        role = ROLE_C[(w.get("semantics") or {}).get("role", "generic")]
+        base_expr = c_str(w["_base"]) if w["_base"] is not None else "NULL"
+        props_ptr = f"lnv_meta_{sn}_props_" if w["properties"] else "NULL"
+        ev_ptr = f"lnv_meta_{sn}_events_" if w.get("events") else "NULL"
+        lines += [
+            f"const LnvWidgetClassDesc lnv_meta_widget_{sn}_ = {{",
+            "    (uint32_t)sizeof(LnvWidgetClassDesc),",
+            f"    {c_str(wname)},",
+            f"    {base_expr},",
+            f"    {CONTENT_C[w['content']]},",
+            f"    {props_ptr}, {len(w['properties'])}u,",
+            f"    {ev_ptr}, {len(w.get('events', []))}u,",
+            f"    {sexpr},",
+            f"    {role},",
+            f"    {'true' if w.get('focusable', False) else 'false'},",
+            "    NULL, 0u, 0u",
+            "};",
+            "",
+        ]
+
+    lines += [
+        "typedef struct LnvMetaBuiltinEntry_ {",
+        "    uint32_t widget_id;",
+        "    const LnvWidgetClassDesc *desc;",
+        "} LnvMetaBuiltinEntry_;",
+        "",
+        "const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {",
+    ]
+    for wname in model["ordered_widgets"]:
+        lines.append(f"    {{ LNV_WIDGET_{to_upper_snake(wname)}, &lnv_meta_widget_{to_snake(wname)}_ }},")
+    lines += [
+        "};",
+        f"const uint32_t lnv_meta_builtin_widget_count_ = {len(model['ordered_widgets'])}u;",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def gen_builtin_themes_c(model):
+    lines = [
+        "/*",
+        " * Lunivect UI - generated built-in theme tables (Light, Dark, High Contrast; RFC-0011 §8, §13.3).",
+        " * Generated by tools/metagen/metagen.py from metadata/themes/; do not edit.",
+        " * SPDX-License-Identifier: MIT",
+        " */",
+        '#include "lunivect/ui.h"',
+        "",
+        "#include <stddef.h>",
+        "",
+        VALUE_HELPER_MACROS,
+    ]
+    props = model["properties"]
+    builtin_enum = {
+        "light": "LNV_BUILTIN_THEME_LIGHT",
+        "dark": "LNV_BUILTIN_THEME_DARK",
+        "highContrast": "LNV_BUILTIN_THEME_HIGH_CONTRAST",
+    }
+    for t in model["themes"]:
+        tsn = to_snake(t["builtin"])
+        lines.append(f"static const LnvThemeToken lnv_theme_{tsn}_tokens_[] = {{")
+        for tok in t["tokens"]:
+            lines.append(f"    {{ {c_str(tok['name'])}, {c_value_expr(tok['type'], tok['_parsed'])} }},")
+        lines.append("};")
+        for dname in ("compact", "regular", "comfortable"):
+            dtoks = (t.get("densities") or {}).get(dname, [])
+            if dtoks:
+                lines.append(f"static const LnvThemeToken lnv_theme_{tsn}_{dname}_tokens_[] = {{")
+                for tok in dtoks:
+                    lines.append(f"    {{ {c_str(tok['name'])}, {c_value_expr(tok['type'], tok['_parsed'])} }},")
+                lines.append("};")
+        for ridx, rule in enumerate(t["rules"]):
+            for sidx, setter in enumerate(rule["setters"]):
+                if "value" in setter:
+                    pname = setter["property"]
+                    if props[pname]["type"] == "Brush" and setter["_parsed"][0] == "linear":
+                        stops = setter["_parsed"][1][2]
+                        slist = ", ".join(
+                            f"{{ {c_float(off)}, {{ {c[0]}u, {c[1]}u, {c[2]}u, {c[3]}u }} }}" for off, c in stops
+                        )
+                        lines.append(f"static const LnvGradientStop lnv_theme_{tsn}_r{ridx}_s{sidx}_stops_[] = {{ {slist} }};")
+            lines.append(f"static const LnvStyleSetter lnv_theme_{tsn}_r{ridx}_setters_[] = {{")
+            for sidx, setter in enumerate(rule["setters"]):
+                pname = setter["property"]
+                if "token" in setter:
+                    vexpr = "LNV_VAL_NONE_(LNV_VALUE_NONE)"
+                    texpr = c_str(setter["token"])
+                else:
+                    ssym = (
+                        f"lnv_theme_{tsn}_r{ridx}_s{sidx}_stops_"
+                        if (props[pname]["type"] == "Brush" and setter["_parsed"][0] == "linear")
+                        else None
+                    )
+                    vexpr = c_value_expr(props[pname]["type"], setter["_parsed"], stops_sym=ssym)
+                    texpr = "NULL"
+                tns = setter["_transition_ns"]
+                ekind, eval_ = setter["_easing"]
+                if ekind == "preset":
+                    eexpr = f"{{ {eval_}, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END }}"
+                else:
+                    eexpr = (
+                        f"{{ LNV_EASE_CUBIC_BEZIER, {c_float(eval_[0])}, {c_float(eval_[1])}, "
+                        f"{c_float(eval_[2])}, {c_float(eval_[3])}, 0u, LNV_STEP_JUMP_END }}"
+                    )
+                lines.append(f"    {{ {c_str(pname)}, {vexpr}, {texpr}, {tns}LL, {eexpr} }},")
+            lines.append("};")
+        lines.append(f"static const LnvStyleRule lnv_theme_{tsn}_rules_[] = {{")
+        for ridx, rule in enumerate(t["rules"]):
+            wexpr = c_str(rule["widget"]) if rule.get("widget") else "NULL"
+            cexpr = c_str(rule["styleClass"]) if rule.get("styleClass") else "NULL"
+            smacros = [BUILTIN_STATE_MAP[s][0] for s in rule.get("states", [])]
+            sexpr = " | ".join(smacros) if smacros else "0u"
+            lines.append(
+                f"    {{ {wexpr}, {cexpr}, {sexpr}, lnv_theme_{tsn}_r{ridx}_setters_, {len(rule['setters'])}u }},"
+            )
+        lines.append("};")
+        lines.append("")
+
+    lines += [
+        "typedef struct LnvMetaBuiltinTheme_ {",
+        "    LnvBuiltinTheme id;",
+        "    const char *name;",
+        "    const LnvThemeToken *tokens;",
+        "    uint32_t token_count;",
+        "    const LnvThemeToken *density_tokens[3];",
+        "    uint32_t density_token_counts[3];",
+        "    const LnvStyleRule *rules;",
+        "    uint32_t rule_count;",
+        "} LnvMetaBuiltinTheme_;",
+        "",
+        "const LnvMetaBuiltinTheme_ lnv_meta_builtin_themes_[] = {",
+    ]
+    for t in model["themes"]:
+        tsn = to_snake(t["builtin"])
+        dens = t.get("densities") or {}
+        d_ptrs = []
+        d_cnts = []
+        # Order matches LnvDensity: REGULAR(0), COMPACT(1), COMFORTABLE(2)
+        for dname in ("regular", "compact", "comfortable"):
+            dtoks = dens.get(dname, [])
+            d_ptrs.append(f"lnv_theme_{tsn}_{dname}_tokens_" if dtoks else "NULL")
+            d_cnts.append(f"{len(dtoks)}u")
+        lines.append(
+            f"    {{ {builtin_enum[t['builtin']]}, {c_str(t['name'])}, "
+            f"lnv_theme_{tsn}_tokens_, {len(t['tokens'])}u, "
+            f"{{ {', '.join(d_ptrs)} }}, {{ {', '.join(d_cnts)} }}, "
+            f"lnv_theme_{tsn}_rules_, {len(t['rules'])}u }},"
+        )
+    lines += [
+        "};",
+        f"const uint32_t lnv_meta_builtin_theme_count_ = {len(model['themes'])}u;",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def gen_schemas(model, root, out_root):
+    ids = model["ids"]
+    widgets_schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lunivect.dev/schemas/widgets.schema.json",
+        "title": "Lunivect Built-in Widgets",
+        "description": "Generated by tools/metagen/metagen.py; do not edit. SPDX-License-Identifier: MIT",
+        "type": "string",
+        "enum": model["ordered_widgets"],
+        "x-widgets": {
+            wname: {
+                "id": ids["widgets"][wname],
+                "base": model["widgets"][wname]["_base"],
+                "abstract": bool(model["widgets"][wname].get("abstract", False)),
+                "category": model["widgets"][wname]["category"],
+                "content": model["widgets"][wname]["content"],
+                "focusable": bool(model["widgets"][wname].get("focusable", False)),
+                "summary": model["widgets"][wname]["summary"],
+                "properties": [p["_full_name"] for p in model["widgets"][wname]["properties"]],
+                "events": [e["name"] for e in model["widgets"][wname].get("events", [])],
+                "states": model["widgets"][wname].get("states", []),
+            }
+            for wname in model["ordered_widgets"]
+        },
+    }
+
+    properties_schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lunivect.dev/schemas/properties.schema.json",
+        "title": "Lunivect Built-in Widget Properties",
+        "description": "Generated by tools/metagen/metagen.py; do not edit. SPDX-License-Identifier: MIT",
+        "type": "string",
+        "enum": sorted(model["properties"]),
+        "x-properties": {
+            pname: {
+                "id": ids["properties"][pname],
+                "owner": p["_owner"],
+                "type": p["type"],
+                "default": p["default"],
+                "attached": bool(p.get("attached", False)),
+                "inherits": bool(p.get("inherits", False)),
+                "bindable": bool(p.get("bindable", False)),
+                "animatable": bool(p.get("animatable", False)),
+                "affects": p.get("affects", []),
+                **({"values": p["values"]} if p.get("values") else {}),
+                **({"min": p["min"]} if "min" in p else {}),
+                **({"max": p["max"]} if "max" in p else {}),
+            }
+            for pname, p in sorted(model["properties"].items())
+        },
+    }
+
+    events_schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lunivect.dev/schemas/events.schema.json",
+        "title": "Lunivect Built-in Widget Events",
+        "description": "Generated by tools/metagen/metagen.py; do not edit. SPDX-License-Identifier: MIT",
+        "type": "string",
+        "enum": sorted(model["events"]),
+        "x-events": {
+            ename: {
+                "id": ids["events"][ename],
+                "macro": event_macro_name(ename),
+                "routing": ev["routing"],
+                "args": ev.get("args"),
+                "doc": ev.get("doc", ""),
+            }
+            for ename, ev in sorted(model["events"].items())
+        },
+    }
+
+    # schemas/api.schema.json from public headers reusing tools/docs/api_reference.py
+    inc_dir = root / "include" / "lunivect"
+    header_paths = {}
+    if inc_dir.is_dir():
+        for p in inc_dir.rglob("*.h"):
+            header_paths[p.relative_to(inc_dir).as_posix()] = p
+    fresh_ui_widgets = out_root / "include" / "lunivect" / "ui_widgets.h"
+    if fresh_ui_widgets.is_file():
+        header_paths["ui_widgets.h"] = fresh_ui_widgets
+
+    api_modules = {}
+    for rel in sorted(header_paths):
+        mod = api_reference.module_of(rel)
+        entry = api_modules.setdefault(mod, {"headers": [], "functions": [], "types": []})
+        entry["headers"].append(f"lunivect/{rel}")
+        for it in api_reference.parse(header_paths[rel]):
+            if it[0] != "item":
+                continue
+            _, name, code, comment = it
+            flat = " ".join(code.split())
+            if flat.startswith("LNV_API") and name:
+                entry["functions"].append({"name": name, "header": f"lunivect/{rel}", "signature": flat})
+            elif flat.startswith("typedef") and name:
+                entry["types"].append({"name": name, "header": f"lunivect/{rel}"})
+    api_schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lunivect.dev/schemas/api.schema.json",
+        "title": "Lunivect Public C API Index",
+        "description": "Generated by tools/metagen/metagen.py via tools/docs/api_reference.py; do not edit. SPDX-License-Identifier: MIT",
+        "type": "object",
+        "x-modules": {k: api_modules[k] for k in sorted(api_modules)},
+    }
+    return {
+        "widgets.schema.json": widgets_schema,
+        "properties.schema.json": properties_schema,
+        "events.schema.json": events_schema,
+        "api.schema.json": api_schema,
+    }
+
+
+def gen_widget_docs(model):
+    ids = model["ids"]
+    files = {}
+    idx = [
+        "# Lunivect Built-in Widgets",
+        "",
+        "Generated by `tools/metagen/metagen.py` from `metadata/widgets/*.json`; do not edit.",
+        "",
+        "| Widget | ID | Base | Category | Content | Summary |",
+        "|---|---|---|---|---|---|",
+    ]
+    for wname in model["ordered_widgets"]:
+        w = model["widgets"][wname]
+        base = f"`{w['_base']}`" if w["_base"] else "—"
+        idx.append(
+            f"| [{wname}]({wname}.md) | `{ids['widgets'][wname]}` | {base} | `{w['category']}` | "
+            f"`{w['content']}` | {w['summary']} |"
+        )
+        md = [
+            f"# `{wname}`",
+            "",
+            w["summary"],
+            "",
+            f"- **ID**: `LNV_WIDGET_{to_upper_snake(wname)}` (`{ids['widgets'][wname]}`)",
+            f"- **Base**: {base}",
+            f"- **Category**: `{w['category']}` · **Content**: `{w['content']}` · **Focusable**: `{str(bool(w.get('focusable', False))).lower()}` · **Stability**: `{w['stability']}` (since `{w['since']}`)",
+        ]
+        if w.get("doc"):
+            md += ["", w["doc"]]
+        md += ["", "## Properties", ""]
+        if w["properties"]:
+            md += ["| Name | Macro | Type | Default | Flags | Description |", "|---|---|---|---|---|---|"]
+            for p in w["properties"]:
+                flags = []
+                if p.get("attached"):
+                    flags.append("attached")
+                if p.get("inherits"):
+                    flags.append("inherits")
+                if p.get("bindable"):
+                    flags.append("bindable")
+                if p.get("animatable"):
+                    flags.append("animatable")
+                md.append(
+                    f"| `{p['_full_name']}` | `LNV_PROP_{to_upper_snake(p['_full_name'])}` | `{p['type']}` | "
+                    f"`{json.dumps(p['default'])}` | {', '.join(flags) or '—'} | {p.get('doc', '')} |"
+                )
+        else:
+            md.append("*(No own properties; inherits all properties from base class.)*")
+        if w.get("events"):
+            md += ["", "## Events", "", "| Name | Macro | Routing | Description |", "|---|---|---|---|"]
+            for ev in w["events"]:
+                md.append(
+                    f"| `{ev['name']}` | `{event_macro_name(ev['name'])}` | `{ev['routing']}` | {ev.get('doc', '')} |"
+                )
+        if w.get("states"):
+            md += ["", "## States", "", ", ".join(f"`{s}`" for s in w["states"])]
+        files[f"{wname}.md"] = "\n".join(md) + "\n"
+    files["README.md"] = "\n".join(idx) + "\n"
+    return files
+
+
+def gen_ai_index(model):
+    return {
+        "schema_version": 1,
+        "generator": "tools/metagen/metagen.py",
+        "widgets": [
+            {
+                "name": wname,
+                "id": model["ids"]["widgets"][wname],
+                "base": model["widgets"][wname]["_base"],
+                "abstract": bool(model["widgets"][wname].get("abstract", False)),
+                "category": model["widgets"][wname]["category"],
+                "content": model["widgets"][wname]["content"],
+                "summary": model["widgets"][wname]["summary"],
+                "properties": [p["_full_name"] for p in model["widgets"][wname]["properties"]],
+                "events": [e["name"] for e in model["widgets"][wname].get("events", [])],
+            }
+            for wname in model["ordered_widgets"]
+        ],
+        "themes": [
+            {"name": t["name"], "builtin": t["builtin"], "tokens": [tk["name"] for tk in t["tokens"]]}
+            for t in model["themes"]
+        ],
+    }
+
+
+def write_text_lf(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(content)
+
+
+def run_generate(root, out_root, update_ids=False):
+    model = load_and_validate(root, update_ids=update_ids)
+    written = []
+
+    if update_ids:
+        ids_path = out_root / "metadata" / "ids.json"
+        write_text_lf(ids_path, json.dumps(model["ids"], indent=2) + "\n")
+        written.append(ids_path)
+
+    # 1. Public widget IDs header (write first so api.schema.json sees the current header if out_root == root)
+    ui_widgets_h = out_root / "include" / "lunivect" / "ui_widgets.h"
+    write_text_lf(ui_widgets_h, gen_ui_widgets_h(model))
+    written.append(ui_widgets_h)
+
+    # 2. C tables
+    wt_c = out_root / "src" / "ui" / "generated" / "widget_tables.c"
+    write_text_lf(wt_c, gen_widget_tables_c(model))
+    written.append(wt_c)
+
+    bt_c = out_root / "src" / "ui" / "generated" / "builtin_themes.c"
+    write_text_lf(bt_c, gen_builtin_themes_c(model))
+    written.append(bt_c)
+
+    # 3. JSON Schemas
+    schemas = gen_schemas(model, root, out_root)
+    for fname, obj in schemas.items():
+        p = out_root / "schemas" / fname
+        write_text_lf(p, json.dumps(obj, indent=2, ensure_ascii=False) + "\n")
+        written.append(p)
+
+    # 4. Widget reference docs
+    docs = gen_widget_docs(model)
+    for fname, md in docs.items():
+        p = out_root / "docs" / "api" / "widgets" / fname
+        write_text_lf(p, md)
+        written.append(p)
+
+    # 5. AI intermediate index
+    ai_p = out_root / "metadata" / "generated" / "ai_index.json"
+    write_text_lf(ai_p, json.dumps(gen_ai_index(model), indent=2, ensure_ascii=False) + "\n")
+    written.append(ai_p)
+
+    return written
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--root", type=pathlib.Path, default=ROOT, help="Repository root containing metadata/")
+    ap.add_argument("--out", type=pathlib.Path, required=True, help="Output root directory")
+    ap.add_argument("--update-ids", action="store_true", help="Append new names to metadata/ids.json")
+    a = ap.parse_args(argv)
+    try:
+        written = run_generate(a.root.resolve(), a.out.resolve(), update_ids=a.update_ids)
+    except MetagenError as e:
+        print(f"metagen: error: {e}", file=sys.stderr)
+        return 1
+    print(f"metagen: generated {len(written)} files under {a.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

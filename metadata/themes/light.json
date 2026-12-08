@@ -1,0 +1,160 @@
+{
+  "name": "Default Light",
+  "builtin": "light",
+  "summary": "Default built-in light theme for Lunivect UI (RFC-0011 §8).",
+  "tokens": [
+    { "name": "window.background", "type": "Color", "value": "#F6F7F9FF" },
+    { "name": "color.surface", "type": "Color", "value": "#FFFFFFFF" },
+    { "name": "color.surfaceSubtle", "type": "Color", "value": "#EFF2F6FF" },
+    { "name": "color.surfaceHover", "type": "Color", "value": "#E6EAF0FF" },
+    { "name": "color.surfacePressed", "type": "Color", "value": "#D8DEE8FF" },
+    { "name": "color.border", "type": "Color", "value": "#CBD2DCFF" },
+    { "name": "color.borderStrong", "type": "Color", "value": "#94A0B0FF" },
+    { "name": "color.text", "type": "Color", "value": "#1A1D21FF" },
+    { "name": "color.textMuted", "type": "Color", "value": "#596370FF" },
+    { "name": "color.textDisabled", "type": "Color", "value": "#9AA4B2FF" },
+    { "name": "color.accent", "type": "Color", "value": "#2563EBFF" },
+    { "name": "color.accentHover", "type": "Color", "value": "#1D4ED8FF" },
+    { "name": "color.accentPressed", "type": "Color", "value": "#1E40AFFF" },
+    { "name": "color.accentText", "type": "Color", "value": "#FFFFFFFF" },
+    { "name": "color.danger", "type": "Color", "value": "#DC2626FF" },
+    { "name": "color.focusRing", "type": "Color", "value": "#2563EBFF" },
+    { "name": "font.size", "type": "Float", "value": 14.0 },
+    { "name": "radius.sm", "type": "CornerRadii", "value": 4 },
+    { "name": "radius.md", "type": "CornerRadii", "value": 6 },
+    { "name": "border.thin", "type": "Thickness", "value": 1 },
+    { "name": "control.height", "type": "Length", "value": "28dp" },
+    { "name": "control.padding", "type": "Thickness", "value": [10, 4, 10, 4] }
+  ],
+  "densities": {
+    "compact": [
+      { "name": "control.height", "type": "Length", "value": "24dp" },
+      { "name": "control.padding", "type": "Thickness", "value": [8, 2, 8, 2] },
+      { "name": "font.size", "type": "Float", "value": 13.0 }
+    ],
+    "regular": [
+      { "name": "control.height", "type": "Length", "value": "28dp" },
+      { "name": "control.padding", "type": "Thickness", "value": [10, 4, 10, 4] },
+      { "name": "font.size", "type": "Float", "value": 14.0 }
+    ],
+    "comfortable": [
+      { "name": "control.height", "type": "Length", "value": "36dp" },
+      { "name": "control.padding", "type": "Thickness", "value": [14, 7, 14, 7] },
+      { "name": "font.size", "type": "Float", "value": 15.0 }
+    ]
+  },
+  "rules": [
+    {
+      "widget": "Root",
+      "setters": [
+        { "property": "background", "token": "window.background" },
+        { "property": "foreground", "token": "color.text" },
+        { "property": "fontSize", "token": "font.size" }
+      ]
+    },
+    {
+      "widget": "Panel",
+      "setters": [
+        { "property": "background", "token": "color.surface" },
+        { "property": "borderBrush", "token": "color.border" },
+        { "property": "borderThickness", "token": "border.thin" },
+        { "property": "cornerRadius", "token": "radius.md" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "setters": [
+        { "property": "minHeight", "token": "control.height" },
+        { "property": "padding", "token": "control.padding" },
+        { "property": "background", "token": "color.surface" },
+        { "property": "borderBrush", "token": "color.border" },
+        { "property": "borderThickness", "token": "border.thin" },
+        { "property": "cornerRadius", "token": "radius.sm" },
+        { "property": "foreground", "token": "color.text" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "states": ["hover"],
+      "setters": [
+        { "property": "background", "token": "color.surfaceHover", "transition": "100ms", "easing": "standard" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "states": ["pressed"],
+      "setters": [
+        { "property": "background", "token": "color.surfacePressed", "transition": "60ms", "easing": "standard" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "states": ["disabled"],
+      "setters": [
+        { "property": "foreground", "token": "color.textDisabled" },
+        { "property": "opacity", "value": 0.6 }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "primary",
+      "setters": [
+        { "property": "background", "token": "color.accent" },
+        { "property": "borderBrush", "token": "color.accent" },
+        { "property": "foreground", "token": "color.accentText" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "primary",
+      "states": ["hover"],
+      "setters": [
+        { "property": "background", "token": "color.accentHover", "transition": "100ms", "easing": "standard" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "primary",
+      "states": ["pressed"],
+      "setters": [
+        { "property": "background", "token": "color.accentPressed", "transition": "60ms", "easing": "standard" }
+      ]
+    },
+    {
+      "widget": "TextField",
+      "setters": [
+        { "property": "minHeight", "token": "control.height" },
+        { "property": "padding", "token": "control.padding" },
+        { "property": "background", "token": "color.surface" },
+        { "property": "borderBrush", "token": "color.border" },
+        { "property": "borderThickness", "token": "border.thin" },
+        { "property": "cornerRadius", "token": "radius.sm" },
+        { "property": "cursor", "value": "text" }
+      ]
+    },
+    {
+      "widget": "TextField",
+      "states": ["focused"],
+      "setters": [
+        { "property": "borderBrush", "token": "color.focusRing" }
+      ]
+    },
+    {
+      "widget": "TextField",
+      "states": ["invalid"],
+      "setters": [
+        { "property": "borderBrush", "token": "color.danger" }
+      ]
+    },
+    {
+      "widget": "Tooltip",
+      "setters": [
+        { "property": "background", "token": "color.surface" },
+        { "property": "borderBrush", "token": "color.borderStrong" },
+        { "property": "borderThickness", "token": "border.thin" },
+        { "property": "cornerRadius", "token": "radius.sm" },
+        { "property": "padding", "value": [8, 4, 8, 4] }
+      ]
+    }
+  ]
+}
