@@ -590,6 +590,191 @@ bool lnv_uival_equals_(const LnvUiStoredVal_ *a, const LnvUiStoredVal_ *b)
     }
 }
 
+bool lnv_uival_utf8_valid_(const char *s, size_t len)
+{
+    if (len == 0u) return true;
+    if (s == NULL) return false;
+    return lnv_utf8_validate(s, len, NULL);
+}
+
+LnvResult lnv_uival_validate_raw_(const LnvValue *val)
+{
+    uint32_t i;
+    if (val == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    switch (val->type) {
+    case LNV_VALUE_NONE:
+    case LNV_VALUE_BOOL:
+    case LNV_VALUE_INT32:
+    case LNV_VALUE_COLOR:
+    case LNV_VALUE_ENUM:
+    case LNV_VALUE_FLAGS:
+    case LNV_VALUE_IMAGE:
+    case LNV_VALUE_NODE:
+    case LNV_VALUE_COMMAND:
+        return LNV_OK;
+    case LNV_VALUE_FLOAT:
+        return lnv_uival_finite_(val->u.f) ? LNV_OK : LNV_ERR_INVALID_ARGUMENT;
+    case LNV_VALUE_LENGTH:
+        if (val->u.length.unit > LNV_UNIT_AUTO) return LNV_ERR_INVALID_ARGUMENT;
+        if (val->u.length.unit != LNV_UNIT_AUTO && !lnv_uival_finite_(val->u.length.value)) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
+        return LNV_OK;
+    case LNV_VALUE_STRING:
+        if (val->u.str.len > LNV_UI_MAX_STRING_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
+        if (val->u.str.len > 0u && val->u.str.ptr == NULL) return LNV_ERR_INVALID_ARGUMENT;
+        if (!lnv_uival_utf8_valid_(val->u.str.ptr, val->u.str.len)) return LNV_ERR_INVALID_ARGUMENT;
+        return LNV_OK;
+    case LNV_VALUE_THICKNESS:
+        if (!lnv_uival_finite_(val->u.thickness.left) || !lnv_uival_finite_(val->u.thickness.top) ||
+            !lnv_uival_finite_(val->u.thickness.right) || !lnv_uival_finite_(val->u.thickness.bottom)) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
+        return LNV_OK;
+    case LNV_VALUE_CORNER_RADII:
+        if (!lnv_uival_finite_(val->u.radii.top_left) || !lnv_uival_finite_(val->u.radii.top_right) ||
+            !lnv_uival_finite_(val->u.radii.bottom_right) || !lnv_uival_finite_(val->u.radii.bottom_left)) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
+        return LNV_OK;
+    case LNV_VALUE_SIZE:
+    case LNV_VALUE_POINT:
+        return (lnv_uival_finite_(val->u.vec2.x) && lnv_uival_finite_(val->u.vec2.y)) ? LNV_OK
+                                                                                       : LNV_ERR_INVALID_ARGUMENT;
+    case LNV_VALUE_TRANSFORM:
+        for (i = 0u; i < 9u; ++i) {
+            if (!lnv_uival_finite_(val->u.transform.m[i])) return LNV_ERR_INVALID_ARGUMENT;
+        }
+        return LNV_OK;
+    case LNV_VALUE_BRUSH:
+        if (val->u.brush.kind > LNV_PAINT_CONIC_GRADIENT || val->u.brush.spread > LNV_GRADIENT_REFLECT) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
+        if (!lnv_uival_finite_(val->u.brush.p0.x) || !lnv_uival_finite_(val->u.brush.p0.y) ||
+            !lnv_uival_finite_(val->u.brush.p1.x) || !lnv_uival_finite_(val->u.brush.p1.y) ||
+            !lnv_uival_finite_(val->u.brush.radius) || !lnv_uival_finite_(val->u.brush.angle)) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
+        if (val->u.brush.kind != LNV_PAINT_SOLID) {
+            if (val->u.brush.stop_count < 2u || val->u.brush.stop_count > LNV_CANVAS_MAX_GRADIENT_STOPS ||
+                val->u.brush.stops == NULL) {
+                return LNV_ERR_INVALID_ARGUMENT;
+            }
+            for (i = 0u; i < val->u.brush.stop_count; ++i) {
+                float off = val->u.brush.stops[i].offset;
+                if (!lnv_uival_finite_(off) || off < 0.0f || off > 1.0f) return LNV_ERR_INVALID_ARGUMENT;
+                if (i > 0u && off < val->u.brush.stops[i - 1u].offset) return LNV_ERR_INVALID_ARGUMENT;
+            }
+        }
+        return LNV_OK;
+    case LNV_VALUE_DURATION:
+        return val->u.duration_ns >= 0 ? LNV_OK : LNV_ERR_INVALID_ARGUMENT;
+    case LNV_VALUE_EASING:
+        return lnv_ease_validate(&val->u.easing);
+    case LNV_VALUE_TRACKS:
+        if (val->u.tracks.count > 0u && val->u.tracks.items == NULL) return LNV_ERR_INVALID_ARGUMENT;
+        for (i = 0u; i < val->u.tracks.count; ++i) {
+            const LnvGridTrack *t = &val->u.tracks.items[i];
+            if (t->size.unit > LNV_UNIT_AUTO) return LNV_ERR_INVALID_ARGUMENT;
+            if (t->size.unit != LNV_UNIT_AUTO && !lnv_uival_finite_(t->size.value)) return LNV_ERR_INVALID_ARGUMENT;
+            if (isnan(t->min_size) || isnan(t->max_size) || t->min_size < 0.0f || t->max_size < t->min_size) {
+                return LNV_ERR_INVALID_ARGUMENT;
+            }
+            if (t->shared_group != NULL) {
+                size_t slen = strlen(t->shared_group);
+                if (slen > LNV_UI_MAX_STRING_BYTES || !lnv_utf8_validate(t->shared_group, slen, NULL)) {
+                    return LNV_ERR_INVALID_ARGUMENT;
+                }
+            }
+        }
+        return LNV_OK;
+    default:
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+}
+
+bool lnv_uival_pub_equals_(const LnvValue *a, const LnvValue *b)
+{
+    uint32_t i;
+    if (a->type != b->type) return false;
+    switch (a->type) {
+    case LNV_VALUE_NONE: return true;
+    case LNV_VALUE_BOOL: return a->u.b == b->u.b;
+    case LNV_VALUE_INT32: return a->u.i == b->u.i;
+    case LNV_VALUE_FLOAT: return a->u.f == b->u.f;
+    case LNV_VALUE_LENGTH:
+        if (a->u.length.unit != b->u.length.unit) return false;
+        return a->u.length.unit == LNV_UNIT_AUTO || a->u.length.value == b->u.length.value;
+    case LNV_VALUE_COLOR:
+        return a->u.color.r == b->u.color.r && a->u.color.g == b->u.color.g &&
+               a->u.color.b == b->u.color.b && a->u.color.a == b->u.color.a;
+    case LNV_VALUE_STRING:
+        if (a->u.str.len != b->u.str.len) return false;
+        if (a->u.str.len == 0u) return true;
+        return memcmp(a->u.str.ptr, b->u.str.ptr, a->u.str.len) == 0;
+    case LNV_VALUE_ENUM:
+    case LNV_VALUE_FLAGS: return a->u.bits == b->u.bits;
+    case LNV_VALUE_THICKNESS:
+        return a->u.thickness.left == b->u.thickness.left && a->u.thickness.top == b->u.thickness.top &&
+               a->u.thickness.right == b->u.thickness.right && a->u.thickness.bottom == b->u.thickness.bottom;
+    case LNV_VALUE_CORNER_RADII:
+        return a->u.radii.top_left == b->u.radii.top_left && a->u.radii.top_right == b->u.radii.top_right &&
+               a->u.radii.bottom_right == b->u.radii.bottom_right && a->u.radii.bottom_left == b->u.radii.bottom_left;
+    case LNV_VALUE_SIZE:
+    case LNV_VALUE_POINT:
+        return a->u.vec2.x == b->u.vec2.x && a->u.vec2.y == b->u.vec2.y;
+    case LNV_VALUE_TRANSFORM:
+        for (i = 0u; i < 9u; ++i) {
+            if (a->u.transform.m[i] != b->u.transform.m[i]) return false;
+        }
+        return true;
+    case LNV_VALUE_IMAGE: return a->u.image.id == b->u.image.id;
+    case LNV_VALUE_BRUSH:
+        if (a->u.brush.kind != b->u.brush.kind || a->u.brush.spread != b->u.brush.spread ||
+            a->u.brush.stop_count != b->u.brush.stop_count ||
+            a->u.brush.color.r != b->u.brush.color.r || a->u.brush.color.g != b->u.brush.color.g ||
+            a->u.brush.color.b != b->u.brush.color.b || a->u.brush.color.a != b->u.brush.color.a ||
+            a->u.brush.p0.x != b->u.brush.p0.x || a->u.brush.p0.y != b->u.brush.p0.y ||
+            a->u.brush.p1.x != b->u.brush.p1.x || a->u.brush.p1.y != b->u.brush.p1.y ||
+            a->u.brush.radius != b->u.brush.radius || a->u.brush.angle != b->u.brush.angle) {
+            return false;
+        }
+        for (i = 0u; i < a->u.brush.stop_count; ++i) {
+            if (a->u.brush.stops[i].offset != b->u.brush.stops[i].offset ||
+                a->u.brush.stops[i].color.r != b->u.brush.stops[i].color.r ||
+                a->u.brush.stops[i].color.g != b->u.brush.stops[i].color.g ||
+                a->u.brush.stops[i].color.b != b->u.brush.stops[i].color.b ||
+                a->u.brush.stops[i].color.a != b->u.brush.stops[i].color.a) {
+                return false;
+            }
+        }
+        return true;
+    case LNV_VALUE_DURATION: return a->u.duration_ns == b->u.duration_ns;
+    case LNV_VALUE_EASING:
+        return a->u.easing.kind == b->u.easing.kind && a->u.easing.x1 == b->u.easing.x1 &&
+               a->u.easing.y1 == b->u.easing.y1 && a->u.easing.x2 == b->u.easing.x2 &&
+               a->u.easing.y2 == b->u.easing.y2 && a->u.easing.step_count == b->u.easing.step_count &&
+               a->u.easing.step_pos == b->u.easing.step_pos;
+    case LNV_VALUE_NODE: return a->u.node.id == b->u.node.id;
+    case LNV_VALUE_COMMAND: return a->u.command.id == b->u.command.id;
+    case LNV_VALUE_TRACKS:
+        if (a->u.tracks.count != b->u.tracks.count) return false;
+        for (i = 0u; i < a->u.tracks.count; ++i) {
+            const LnvGridTrack *ta = &a->u.tracks.items[i];
+            const LnvGridTrack *tb = &b->u.tracks.items[i];
+            if (ta->size.unit != tb->size.unit || ta->size.value != tb->size.value ||
+                ta->min_size != tb->min_size || ta->max_size != tb->max_size) {
+                return false;
+            }
+            if ((ta->shared_group == NULL) != (tb->shared_group == NULL)) return false;
+            if (ta->shared_group != NULL && strcmp(ta->shared_group, tb->shared_group) != 0) return false;
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
 /* ==== Animation Value Conversion (RFC-0011 §4.4) ============================================= */
 
 static LnvTransform2D lnv_uival_mat3_decompose_(const LnvMat3 *m)
@@ -628,6 +813,10 @@ bool lnv_uival_to_anim_(const LnvValue *src, LnvAnimValue *out_anim, LnvLengthUn
     case LNV_VALUE_COLOR:
         *out_anim = lnv_anim_value_color8(src->u.color);
         return true;
+    case LNV_VALUE_BRUSH:
+        if (src->u.brush.kind != LNV_PAINT_SOLID) return false;
+        *out_anim = lnv_anim_value_color8(src->u.brush.color);
+        return true;
     case LNV_VALUE_THICKNESS:
         *out_anim = lnv_anim_value_vec4(lnv_vec4(src->u.thickness.left, src->u.thickness.top,
                                                  src->u.thickness.right, src->u.thickness.bottom));
@@ -661,6 +850,9 @@ void lnv_uival_from_anim_(LnvValueType prop_type, LnvLengthUnit unit, const LnvA
         break;
     case LNV_VALUE_COLOR:
         dst->u.color = lnv_color_to_srgb8(src->v.color);
+        break;
+    case LNV_VALUE_BRUSH:
+        dst->u.brush = lnv_paint_solid(lnv_color_to_srgb8(src->v.color));
         break;
     case LNV_VALUE_THICKNESS:
         dst->u.thickness = lnv_thickness(src->v.vec4.x, src->v.vec4.y, src->v.vec4.z, src->v.vec4.w);

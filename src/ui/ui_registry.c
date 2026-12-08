@@ -189,7 +189,7 @@ const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot)
     return LNV_VEC_AT(&ui->classes, LnvUiClassEntry_, slot);
 }
 
-static const LnvUiClassEntry_ *lnv_uireg_class_by_name_(const LnvUi *ui, const char *name)
+const LnvUiClassEntry_ *lnv_uireg_class_by_name_(const LnvUi *ui, const char *name)
 {
     size_t i;
     for (i = 0u; i < ui->classes.count; ++i) {
@@ -197,6 +197,25 @@ static const LnvUiClassEntry_ *lnv_uireg_class_by_name_(const LnvUi *ui, const c
         if (strcmp(c->name, name) == 0) return c;
     }
     return NULL;
+}
+
+bool lnv_uireg_class_is_a_(const LnvUi *ui, uint32_t derived_slot, uint32_t base_slot)
+{
+    uint32_t cur = derived_slot;
+    uint32_t guard = 0u;
+    while (cur != UINT32_MAX && cur < ui->classes.count && guard++ < 64u) {
+        const LnvUiClassEntry_ *c;
+        if (cur == base_slot) return true;
+        c = LNV_VEC_AT(&ui->classes, LnvUiClassEntry_, cur);
+        cur = c->base_slot;
+    }
+    return false;
+}
+
+const LnvUiPropEntry_ *lnv_uireg_prop_by_slot_(const LnvUi *ui, uint32_t slot)
+{
+    if (slot >= ui->props.count) return NULL;
+    return LNV_VEC_AT(&ui->props, LnvUiPropEntry_, slot);
 }
 
 const LnvUiPropEntry_ *lnv_uireg_prop_by_id_(const LnvUi *ui, LnvPropId id)
@@ -207,12 +226,6 @@ const LnvUiPropEntry_ *lnv_uireg_prop_by_id_(const LnvUi *ui, LnvPropId id)
         if (p->id == id) return p;
     }
     return NULL;
-}
-
-const LnvUiPropEntry_ *lnv_uireg_prop_by_slot_(const LnvUi *ui, uint32_t slot)
-{
-    if (slot >= ui->props.count) return NULL;
-    return LNV_VEC_AT(&ui->props, LnvUiPropEntry_, slot);
 }
 
 const LnvUiPropEntry_ *lnv_uireg_prop_by_name_(const LnvUi *ui, const char *name)
@@ -580,6 +593,8 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
         return LNV_ERR_OUT_OF_MEMORY;
     }
     if (!is_builtin) ui->custom_widget_count++;
+    ui->registry_version++;
+    ui->style_gc_needed = true;
     if (out_widget != NULL) *out_widget = cid;
     return LNV_OK;
 }

@@ -1,0 +1,986 @@
+/*
+ * Lunivect UI style & theme unit tests (T2-UI-01 PR 2, RFC-0011 §8, §14):
+ * built-in themes/densities/accent, any-thread theme safety, selector precedence,
+ * derived-token override, subtree theme scoping, disabled propagation, style transitions
+ * (incl. solid Brush color interpolation + reduced motion), and steady-state zero-alloc proof.
+ * SPDX-License-Identifier: MIT
+ */
+#include "lnv_test.h"
+#include "lunivect/ui.h"
+
+#include <math.h>
+#include <string.h>
+
+/* ==== Counting allocator wrapper ============================================================= */
+
+typedef struct StyleCountAlloc {
+    uint64_t allocs;
+    uint64_t reallocs;
+    uint64_t frees;
+    uint64_t live_bytes;
+} StyleCountAlloc;
+
+static void *sca_alloc(void *user, size_t size, size_t align)
+{
+    StyleCountAlloc *s = (StyleCountAlloc *)user;
+    void *p = lnv_alloc(lnv_default_allocator(), size, align);
+    if (p != NULL) {
+        s->allocs++;
+        s->live_bytes += size;
+    }
+    return p;
+}
+
+static void *sca_realloc(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    StyleCountAlloc *s = (StyleCountAlloc *)user;
+    void *p = lnv_realloc(lnv_default_allocator(), ptr, old_size, new_size, align);
+    if (p != NULL) {
+        s->reallocs++;
+        s->live_bytes = s->live_bytes - old_size + new_size;
+    }
+    return p;
+}
+
+static void sca_free(void *user, void *ptr, size_t size, size_t align)
+{
+    StyleCountAlloc *s = (StyleCountAlloc *)user;
+    if (ptr != NULL) {
+        s->frees++;
+        s->live_bytes -= size;
+    }
+    lnv_free(lnv_default_allocator(), ptr, size, align);
+}
+
+/* ==== Helpers ================================================================================ */
+
+static LnvValue tv_none(void)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_NONE;
+    return v;
+}
+
+static LnvValue tv_float(float f)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_FLOAT;
+    v.u.f = f;
+    return v;
+}
+
+static LnvValue tv_color(LnvColor8 c)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_COLOR;
+    v.u.color = c;
+    return v;
+}
+
+static LnvResult register_styled_widgets(LnvUi *ui, LnvWidgetClassId *out_panel, LnvWidgetClassId *out_btn)
+{
+    LnvWidgetClassDesc pd, bd;
+    LnvResult r;
+
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.name = "Panel";
+    pd.base = "Control";
+    pd.content = LNV_CONTENT_MULTIPLE;
+    r = lnv_ui_register_widget(ui, &pd, out_panel);
+    if (r != LNV_OK) return r;
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.name = "Button";
+    bd.base = "Control";
+    bd.content = LNV_CONTENT_SINGLE;
+    bd.focusable = true;
+    return lnv_ui_register_widget(ui, &bd, out_btn);
+}
+
+/* ==== 1. Built-in Themes, Densities, Custom Accent & Any-Thread Safety ======================= */
+
+typedef struct ThemeThreadArg {
+    LnvContext *ctx;
+    LnvTheme *shared_theme;
+    LnvResult create_res;
+    LnvResult token_res;
+    float font_size;
+} ThemeThreadArg;
+
+static void theme_worker_fn(void *user)
+{
+    ThemeThreadArg *a = (ThemeThreadArg *)user;
+    LnvTheme *local = NULL;
+    LnvValue v;
+    lnv_theme_retain(a->shared_theme);
+    a->token_res = lnv_theme_token(a->shared_theme, "font.size", &v);
+    if (a->token_res == LNV_OK && v.type == LNV_VALUE_FLOAT) a->font_size = v.u.f;
+    a->create_res = lnv_theme_create_builtin(a->ctx, LNV_BUILTIN_THEME_DARK, NULL, &local);
+    if (local != NULL) lnv_theme_release(local);
+    lnv_theme_release(a->shared_theme);
+}
+
+static void test_builtin_themes_and_threads(void)
+{
+    LnvContext *ctx = NULL, *ctx2 = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvTheme *light = NULL, *dark = NULL, *hc = NULL, *compact = NULL, *comfortable = NULL, *accented = NULL;
+    LnvTheme *bad = NULL;
+    LnvBuiltinThemeOptions opts;
+    LnvValue v;
+    LnvUi *ui = NULL;
+    LnvThread *t1 = NULL, *t2 = NULL;
+    ThemeThreadArg a1, a2;
+
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx2) == LNV_OK);
+
+    /* Invalid built-in theme / options rejected. */
+    LNV_CHECK_EQ_INT(lnv_theme_create_builtin(ctx, 99u, NULL, &bad), LNV_ERR_INVALID_ARGUMENT);
+    opts = lnv_builtin_theme_options_default();
+    opts.size = 4u;
+    LNV_CHECK_EQ_INT(lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_LIGHT, &opts, &bad), LNV_ERR_INVALID_ARGUMENT);
+    opts = lnv_builtin_theme_options_default();
+    opts.density = 9u;
+    LNV_CHECK_EQ_INT(lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_LIGHT, &opts, &bad), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Light, Dark, High Contrast + 3 densities. */
+    LNV_REQUIRE(lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &light) == LNV_OK);
+    LNV_REQUIRE(lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, NULL, &dark) == LNV_OK);
+    LNV_REQUIRE(lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_HIGH_CONTRAST, NULL, &hc) == LNV_OK);
+
+    LNV_CHECK_OK(lnv_theme_token(light, "control.height", &v));
+    LNV_CHECK_EQ_U64(v.type, LNV_VALUE_LENGTH);
+    LNV_CHECK_NEAR(v.u.length.value, 28.0f, 1e-5f);
+    LNV_CHECK_EQ_U64(v.u.length.unit, LNV_UNIT_DP);
+
+    opts = lnv_builtin_theme_options_default();
+    opts.density = LNV_DENSITY_COMPACT;
+    LNV_REQUIRE(lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, &opts, &compact) == LNV_OK);
+    LNV_CHECK_OK(lnv_theme_token(compact, "control.height", &v));
+    LNV_CHECK_NEAR(v.u.length.value, 24.0f, 1e-5f);
+
+    opts.density = LNV_DENSITY_COMFORTABLE;
+    LNV_REQUIRE(lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_LIGHT, &opts, &comfortable) == LNV_OK);
+    LNV_CHECK_OK(lnv_theme_token(comfortable, "control.height", &v));
+    LNV_CHECK_NEAR(v.u.length.value, 36.0f, 1e-5f);
+
+    /* Dark vs Light background differs; High Contrast has distinct border. */
+    {
+        LnvValue bg_l, bg_d, bg_h;
+        LNV_CHECK_OK(lnv_theme_token(light, "window.background", &bg_l));
+        LNV_CHECK_OK(lnv_theme_token(dark, "window.background", &bg_d));
+        LNV_CHECK_OK(lnv_theme_token(hc, "window.background", &bg_h));
+        LNV_CHECK(bg_l.u.color.r > 200u);
+        LNV_CHECK(bg_d.u.color.r < 40u);
+        LNV_CHECK_EQ_U64(bg_h.u.color.r, 0u);
+    }
+
+    /* Custom accent overrides accent tokens + chooses high-contrast accentText. */
+    opts = lnv_builtin_theme_options_default();
+    opts.accent = lnv_color8(245u, 235u, 120u, 255u); /* bright yellow -> black text */
+    LNV_REQUIRE(lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, &opts, &accented) == LNV_OK);
+    LNV_CHECK_OK(lnv_theme_token(accented, "color.accent", &v));
+    LNV_CHECK_EQ_U64(v.u.color.r, 245u);
+    LNV_CHECK_EQ_U64(v.u.color.g, 235u);
+    LNV_CHECK_OK(lnv_theme_token(accented, "color.accentText", &v));
+    LNV_CHECK_EQ_U64(v.u.color.r, 0u);
+    LNV_CHECK_EQ_U64(v.u.color.g, 0u);
+    LNV_CHECK_EQ_U64(v.u.color.b, 0u);
+    LNV_CHECK_EQ_INT(lnv_theme_token(accented, "no.such.token", &v), LNV_ERR_NOT_FOUND);
+
+    /* Any-thread safety: two worker threads create, query, retain, and release themes concurrently. */
+    memset(&a1, 0, sizeof(a1));
+    memset(&a2, 0, sizeof(a2));
+    a1.ctx = ctx;
+    a1.shared_theme = light;
+    a2.ctx = ctx;
+    a2.shared_theme = compact;
+    LNV_REQUIRE(lnv_thread_create(NULL, theme_worker_fn, &a1, "th_w1", &t1) == LNV_OK);
+    LNV_REQUIRE(lnv_thread_create(NULL, theme_worker_fn, &a2, "th_w2", &t2) == LNV_OK);
+    lnv_thread_join(t1);
+    lnv_thread_join(t2);
+    LNV_CHECK_OK(a1.create_res);
+    LNV_CHECK_OK(a1.token_res);
+    LNV_CHECK_NEAR(a1.font_size, 14.0f, 1e-5f);
+    LNV_CHECK_OK(a2.create_res);
+    LNV_CHECK_OK(a2.token_res);
+    LNV_CHECK_NEAR(a2.font_size, 13.0f, 1e-5f);
+
+    /* Cross-context theme rejected. */
+    LNV_REQUIRE(lnv_ui_create(ctx2, NULL, &ui) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_ui_set_theme(ui, dark), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_node_set_theme(ui, lnv_ui_root(ui), dark), LNV_ERR_INVALID_ARGUMENT);
+    {
+        LnvThemeDesc td = lnv_theme_desc_default();
+        td.base = dark;
+        LNV_CHECK_EQ_INT(lnv_theme_create(ctx2, &td, &bad), LNV_ERR_INVALID_ARGUMENT);
+    }
+    lnv_ui_destroy(ui);
+
+    lnv_theme_release(accented);
+    lnv_theme_release(comfortable);
+    lnv_theme_release(compact);
+    lnv_theme_release(hc);
+    lnv_theme_release(dark);
+    lnv_theme_release(light);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx2), 0u);
+    lnv_context_destroy(ctx2);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== 2. Selector Precedence, Derived-Token Override, Subtree Scope & Bad-Setter Tolerance === */
+
+static void test_selector_precedence_and_scopes(void)
+{
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    LnvWidgetClassId panel_id = 0u, btn_id = 0u;
+    LnvNode root, panel = {0u}, btn = {0u}, btn2 = {0u};
+    LnvTheme *base_th = NULL, *derived_th = NULL, *sub_th = NULL;
+    LnvValue v;
+
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(register_styled_widgets(ui, &panel_id, &btn_id) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, panel_id, &panel) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, btn_id, &btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, btn_id, &btn2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, root, panel) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, panel, btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, root, btn2) == LNV_OK);
+
+    /* Built-in Default Light theme automatically styles Root, Panel, and Button! */
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_BACKGROUND), LNV_SOURCE_STYLE_TYPE);
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_MIN_HEIGHT, &v));
+    LNV_CHECK_NEAR(v.u.length.value, 28.0f, 1e-5f);
+
+    /* Adding "primary" class promotes btn background to STYLE_CLASS with color.accent. */
+    LNV_CHECK_OK(lnv_node_add_class(ui, btn, "primary"));
+    LNV_CHECK(lnv_node_has_class(ui, btn, "primary"));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_BACKGROUND), LNV_SOURCE_STYLE_CLASS);
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK_EQ_U64(v.u.brush.kind, LNV_PAINT_SOLID);
+    LNV_CHECK_EQ_U64(v.u.brush.color.r, 37u); /* Light theme color.accent #2563EB */
+    LNV_CHECK_EQ_U64(v.u.brush.color.g, 99u);
+    LNV_CHECK_EQ_U64(v.u.brush.color.b, 235u);
+
+    /* Custom base + derived theme:
+       - Base defines token "my.color" = red and rule Control -> foreground = token("my.color")
+         plus invalid/unknown setters (skipped with warning, theme still succeeds).
+       - Derived overrides "my.color" = green, adds multi-class rule Button.primary.large,
+         and adds state rule Button:checked (beats class rule). */
+    {
+        LnvThemeToken base_tokens[1] = {
+            {"my.color", tv_color(lnv_color8(200u, 10u, 10u, 255u))},
+        };
+        LnvStyleSetter s_ctrl[4] = {
+            {"foreground", tv_none(), "my.color", 0, lnv_easing_preset(LNV_EASE_LINEAR)},
+            {"opacity", tv_float(0.9f), NULL, 0, lnv_easing_preset(LNV_EASE_LINEAR)},
+            {"noSuchProperty", tv_float(1.0f), NULL, 0, lnv_easing_preset(LNV_EASE_LINEAR)},
+            {"opacity", tv_color(lnv_color8(1u, 2u, 3u, 255u)), NULL, 0, lnv_easing_preset(LNV_EASE_LINEAR)},
+        };
+        LnvStyleSetter s_bad_tok[1] = {
+            {"foreground", tv_none(), "missing.token", 0, lnv_easing_preset(LNV_EASE_LINEAR)},
+        };
+        LnvStyleRule base_rules[3] = {
+            {"Control", NULL, 0u, s_ctrl, 4u},
+            {"Button", NULL, 0u, s_bad_tok, 1u},
+            {"GhostWidget", NULL, 0u, s_ctrl, 1u},
+        };
+        LnvThemeDesc td = lnv_theme_desc_default();
+        td.tokens = base_tokens;
+        td.token_count = 1u;
+        td.rules = base_rules;
+        td.rule_count = 3u;
+        LNV_REQUIRE(lnv_theme_create(ctx, &td, &base_th) == LNV_OK);
+    }
+    {
+        LnvThemeToken drv_tokens[1] = {
+            {"my.color", tv_color(lnv_color8(10u, 180u, 20u, 255u))},
+        };
+        LnvStyleSetter s_cls[1] = {
+            {"opacity", tv_float(0.75f), NULL, 0, lnv_easing_preset(LNV_EASE_LINEAR)},
+        };
+        LnvStyleSetter s_state[1] = {
+            {"opacity", tv_float(0.5f), NULL, 0, lnv_easing_preset(LNV_EASE_LINEAR)},
+        };
+        LnvStyleRule drv_rules[2] = {
+            {"Button", "primary.large", 0u, s_cls, 1u},
+            {"Button", NULL, LNV_STATE_CHECKED, s_state, 1u},
+        };
+        LnvThemeDesc td = lnv_theme_desc_default();
+        td.base = base_th;
+        td.tokens = drv_tokens;
+        td.token_count = 1u;
+        td.rules = drv_rules;
+        td.rule_count = 2u;
+        LNV_REQUIRE(lnv_theme_create(ctx, &td, &derived_th) == LNV_OK);
+    }
+
+    LNV_CHECK_OK(lnv_ui_set_theme(ui, derived_th));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    /* Base rule on "Control" matched subclass "Button" AND resolved derived token "my.color" = green! */
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_FOREGROUND, &v));
+    LNV_CHECK_EQ_U64(v.u.color.r, 10u);
+    LNV_CHECK_EQ_U64(v.u.color.g, 180u);
+    LNV_CHECK_EQ_U64(v.u.color.b, 20u);
+    /* Only "primary" attached so far -> multi-class "primary.large" does NOT match yet -> 0.9 from Control. */
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 0.9f, 1e-5f);
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_OPACITY), LNV_SOURCE_STYLE_TYPE);
+
+    /* Add "large" -> "primary.large" matches -> STYLE_CLASS (0.75) beats STYLE_TYPE (0.9). */
+    LNV_CHECK_OK(lnv_node_add_class(ui, btn, "large"));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 0.75f, 1e-5f);
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_OPACITY), LNV_SOURCE_STYLE_CLASS);
+
+    /* Set CHECKED -> STYLE_STATE (0.5) beats STYLE_CLASS (0.75). */
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 0.5f, 1e-5f);
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_OPACITY), LNV_SOURCE_STYLE_STATE);
+
+    /* LOCAL (0.25) beats STYLE_STATE (0.5); clear reverts to STYLE_STATE (0.5). */
+    LNV_CHECK_OK(lnv_node_set_float(ui, btn, LNV_PROP_OPACITY, 0.25f));
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 0.25f, 1e-5f);
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_OPACITY), LNV_SOURCE_LOCAL);
+    LNV_CHECK_OK(lnv_node_clear(ui, btn, LNV_PROP_OPACITY));
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 0.5f, 1e-5f);
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_OPACITY), LNV_SOURCE_STYLE_STATE);
+
+    /* Subtree theme scope on `panel`: overrides "my.color" to blue ONLY for panel & btn, not btn2! */
+    {
+        LnvThemeToken sub_tokens[1] = {
+            {"my.color", tv_color(lnv_color8(15u, 25u, 240u, 255u))},
+        };
+        LnvThemeDesc td = lnv_theme_desc_default();
+        td.base = derived_th;
+        td.tokens = sub_tokens;
+        td.token_count = 1u;
+        LNV_REQUIRE(lnv_theme_create(ctx, &td, &sub_th) == LNV_OK);
+    }
+    LNV_CHECK_OK(lnv_node_set_theme(ui, panel, sub_th));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_FOREGROUND, &v));
+    LNV_CHECK_EQ_U64(v.u.color.b, 240u);
+    LNV_CHECK_OK(lnv_node_get(ui, btn2, LNV_PROP_FOREGROUND, &v));
+    LNV_CHECK_EQ_U64(v.u.color.g, 180u); /* unaffected outside subtree */
+
+    /* Clear subtree theme scope -> reverts to derived_th (green). */
+    LNV_CHECK_OK(lnv_node_set_theme(ui, panel, NULL));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_FOREGROUND, &v));
+    LNV_CHECK_EQ_U64(v.u.color.g, 180u);
+
+    lnv_theme_release(sub_th);
+    lnv_theme_release(derived_th);
+    lnv_theme_release(base_th);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== 3. Node States, Class Validation & Subtree Disabled Propagation ======================== */
+
+static void test_states_classes_and_disabled(void)
+{
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    LnvWidgetClassId panel_id = 0u, btn_id = 0u;
+    LnvNode root, panel = {0u}, btn = {0u};
+
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(register_styled_widgets(ui, &panel_id, &btn_id) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, panel_id, &panel) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, btn_id, &btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, root, panel) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, panel, btn) == LNV_OK);
+
+    /* Reject UI-managed & reserved state bits; allow CHECKED/SELECTED/INVALID/CUSTOM. */
+    LNV_CHECK_EQ_INT(lnv_node_set_state(ui, btn, LNV_STATE_HOVER, true), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_node_set_state(ui, btn, LNV_STATE_PRESSED, true), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_node_set_state(ui, btn, LNV_STATE_FOCUSED, true), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_node_set_state(ui, btn, LNV_STATE_FOCUS_VISIBLE, true), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_node_set_state(ui, btn, LNV_STATE_DISABLED, true), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_node_set_state(ui, btn, 0x0100u, true), LNV_ERR_INVALID_ARGUMENT);
+
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED | LNV_STATE_CUSTOM_FIRST, true));
+    LNV_CHECK_EQ_U64(lnv_node_states(ui, btn), LNV_STATE_CHECKED | LNV_STATE_CUSTOM_FIRST);
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, false));
+    LNV_CHECK_EQ_U64(lnv_node_states(ui, btn), LNV_STATE_CUSTOM_FIRST);
+
+    /* Class name validation & idempotence. */
+    LNV_CHECK_EQ_INT(lnv_node_add_class(ui, btn, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_node_add_class(ui, btn, ""), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_node_add_class(ui, btn, "bad name"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_node_add_class(ui, btn, "bad.name"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_node_add_class(ui, btn, "\xFF"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_node_add_class(ui, btn, "pill"));
+    LNV_CHECK_OK(lnv_node_add_class(ui, btn, "pill")); /* idempotent */
+    LNV_CHECK(lnv_node_has_class(ui, btn, "pill"));
+    LNV_CHECK_OK(lnv_node_remove_class(ui, btn, "pill"));
+    LNV_CHECK_OK(lnv_node_remove_class(ui, btn, "pill")); /* idempotent */
+    LNV_CHECK(!lnv_node_has_class(ui, btn, "pill"));
+
+    /* Disabling parent propagates LNV_STATE_DISABLED to child & applies built-in Button:disabled rule! */
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 1.0f, 1e-5f);
+    LNV_CHECK_OK(lnv_node_set_bool(ui, panel, LNV_PROP_ENABLED, false));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK((lnv_node_states(ui, panel) & LNV_STATE_DISABLED) != 0u);
+    LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_DISABLED) != 0u);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 0.6f, 1e-5f);
+
+    /* Re-enabling parent clears LNV_STATE_DISABLED and restores opacity to 1.0. */
+    LNV_CHECK_OK(lnv_node_set_bool(ui, panel, LNV_PROP_ENABLED, true));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_DISABLED) == 0u);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 1.0f, 1e-5f);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== 4. Style Transitions (Solid Brush & Scalar), Reduced Motion & Zero Steady-State Allocs = */
+
+static void test_transitions_reduced_motion_and_zero_alloc(void)
+{
+    StyleCountAlloc cas;
+    LnvAllocator ca;
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    LnvTheme *th = NULL;
+    LnvWidgetClassId panel_id = 0u, btn_id = 0u;
+    LnvNode btn = {0u};
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvValue v;
+    uint64_t allocs_before, reallocs_before;
+
+    memset(&cas, 0, sizeof(cas));
+    memset(&ca, 0, sizeof(ca));
+    ca.alloc = sca_alloc;
+    ca.realloc = sca_realloc;
+    ca.free = sca_free;
+    ca.user = &cas;
+
+    cd.allocator = &ca;
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    {
+        LnvStyleSetter s_base[2] = {
+            {"opacity", tv_float(1.0f), NULL, 100000000LL, lnv_easing_preset(LNV_EASE_LINEAR)},
+            {"background", tv_color(lnv_color8(20u, 20u, 20u, 255u)), NULL, 100000000LL,
+             lnv_easing_preset(LNV_EASE_LINEAR)},
+        };
+        LnvStyleSetter s_checked[2] = {
+            {"opacity", tv_float(0.5f), NULL, 100000000LL, lnv_easing_preset(LNV_EASE_LINEAR)},
+            {"background", tv_color(lnv_color8(220u, 220u, 220u, 255u)), NULL, 100000000LL,
+             lnv_easing_preset(LNV_EASE_LINEAR)},
+        };
+        LnvStyleRule rules[2] = {
+            {"Button", NULL, 0u, s_base, 2u},
+            {"Button", NULL, LNV_STATE_CHECKED, s_checked, 2u},
+        };
+        LnvThemeDesc td = lnv_theme_desc_default();
+        td.rules = rules;
+        td.rule_count = 2u;
+        LNV_REQUIRE(lnv_theme_create(ctx, &td, &th) == LNV_OK);
+    }
+
+    {
+        LnvUiDesc ud = lnv_ui_desc_default();
+        ud.theme = th;
+        LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    }
+    LNV_REQUIRE(register_styled_widgets(ui, &panel_id, &btn_id) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, btn_id, &btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), btn) == LNV_OK);
+
+    /* Initial warm-up frame: base style applied (slots created, theme compiled). */
+    fi.width = 800.0f;
+    fi.height = 600.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = 1000000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 1.0f, 1e-5f);
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK_EQ_U64(v.u.brush.color.r, 20u);
+
+    /* First transition cycle (verifies smooth interpolation + warms LnvAnimDriver's lazy buffers). */
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    /* At t=0ms of transition: animation layer holds old value (1.0 / rgb=20) so no 1-frame jump. */
+    LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_OPACITY), LNV_SOURCE_ANIMATION);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 1.0f, 1e-4f);
+
+    /* Advance 50ms -> halfway through linear transition! */
+    fi.time_ns += 50000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 0.75f, 1e-3f);
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK(v.u.brush.kind == LNV_PAINT_SOLID && v.u.brush.color.r > 60u && v.u.brush.color.r < 210u);
+
+    /* Advance another 50ms -> transition completes, animation layer clears, STYLE_STATE shines through. */
+    fi.time_ns += 50000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_OPACITY), LNV_SOURCE_STYLE_STATE);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 0.5f, 1e-5f);
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK_EQ_U64(v.u.brush.color.r, 220u);
+    LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+
+    /* Return to unchecked before measuring steady-state zero allocations. */
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, false));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    fi.time_ns += 100000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 1.0f, 1e-5f);
+
+    /* Steady state: 5 full ON/OFF state transition cycles MUST allocate ZERO heap bytes (RFC-0011 §14). */
+    allocs_before = cas.allocs;
+    reallocs_before = cas.reallocs;
+    {
+        uint32_t cyc;
+        for (cyc = 0u; cyc < 5u; ++cyc) {
+            LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            fi.time_ns += 50000000LL;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 0.75f, 1e-3f);
+            fi.time_ns += 50000000LL;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 0.5f, 1e-5f);
+
+            LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, false));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            fi.time_ns += 50000000LL;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 0.75f, 1e-3f);
+            fi.time_ns += 50000000LL;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 1.0f, 1e-5f);
+        }
+    }
+    LNV_CHECK_EQ_U64(cas.allocs - allocs_before, 0u);
+    LNV_CHECK_EQ_U64(cas.reallocs - reallocs_before, 0u);
+
+    /* Reduced motion: style transition completes immediately on the same update without animation. */
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(ui), true);
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_OPACITY), LNV_SOURCE_STYLE_STATE);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 0.5f, 1e-5f);
+    LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(ui), false);
+
+    /* Explicit lnv_node_animate is NOT clobbered by a state transition. */
+    {
+        LnvValue to_val = tv_float(0.2f);
+        LNV_CHECK_OK(lnv_node_animate_to(ui, btn, LNV_PROP_OPACITY, &to_val, 200000000LL,
+                                         lnv_easing_preset(LNV_EASE_LINEAR), NULL));
+        LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, false));
+        fi.time_ns += 100000000LL;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_OPACITY), LNV_SOURCE_ANIMATION);
+        LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 0.35f, 1e-3f);
+    }
+
+    lnv_theme_release(th);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== 5. Gradient Brush State Toggle Zero-Alloc Proof ======================================== */
+
+static void test_gradient_brush_state_zero_alloc(void)
+{
+    StyleCountAlloc cas;
+    LnvAllocator ca;
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    LnvTheme *th = NULL;
+    LnvWidgetClassId panel_id = 0u, btn_id = 0u;
+    LnvNode btn = {0u};
+    LnvValue v;
+    uint64_t allocs_before, reallocs_before;
+    uint32_t i;
+
+    memset(&cas, 0, sizeof(cas));
+    memset(&ca, 0, sizeof(ca));
+    ca.alloc = sca_alloc;
+    ca.realloc = sca_realloc;
+    ca.free = sca_free;
+    ca.user = &cas;
+
+    cd.allocator = &ca;
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    {
+        LnvGradientStop base_stops[3] = {
+            {0.0f, {20u, 30u, 40u, 255u}},
+            {0.5f, {60u, 90u, 120u, 255u}},
+            {1.0f, {10u, 15u, 20u, 255u}},
+        };
+        LnvGradientStop state_stops[3] = {
+            {0.0f, {250u, 80u, 40u, 255u}},
+            {0.5f, {240u, 180u, 60u, 255u}},
+            {1.0f, {220u, 240u, 90u, 255u}},
+        };
+        LnvValue b_base, b_state;
+        LnvStyleSetter s_base[1], s_state[1];
+        LnvStyleRule rules[2];
+        LnvThemeDesc td = lnv_theme_desc_default();
+
+        memset(&b_base, 0, sizeof(b_base));
+        b_base.type = LNV_VALUE_BRUSH;
+        b_base.u.brush.kind = LNV_PAINT_LINEAR_GRADIENT;
+        b_base.u.brush.p0 = lnv_vec2(0.0f, 0.0f);
+        b_base.u.brush.p1 = lnv_vec2(1.0f, 1.0f);
+        b_base.u.brush.stops = base_stops;
+        b_base.u.brush.stop_count = 3u;
+        b_base.u.brush.spread = LNV_GRADIENT_PAD;
+
+        memset(&b_state, 0, sizeof(b_state));
+        b_state.type = LNV_VALUE_BRUSH;
+        b_state.u.brush.kind = LNV_PAINT_RADIAL_GRADIENT;
+        b_state.u.brush.p0 = lnv_vec2(0.5f, 0.5f);
+        b_state.u.brush.radius = 0.8f;
+        b_state.u.brush.stops = state_stops;
+        b_state.u.brush.stop_count = 3u;
+        b_state.u.brush.spread = LNV_GRADIENT_PAD;
+
+        s_base[0].property = "background";
+        s_base[0].value = b_base;
+        s_base[0].token = NULL;
+        s_base[0].transition_ns = 0;
+        s_base[0].transition_easing = lnv_easing_preset(LNV_EASE_LINEAR);
+
+        s_state[0].property = "background";
+        s_state[0].value = b_state;
+        s_state[0].token = NULL;
+        s_state[0].transition_ns = 0;
+        s_state[0].transition_easing = lnv_easing_preset(LNV_EASE_LINEAR);
+
+        rules[0].widget = "Button";
+        rules[0].style_class = NULL;
+        rules[0].states = 0u;
+        rules[0].setters = s_base;
+        rules[0].setter_count = 1u;
+
+        rules[1].widget = "Button";
+        rules[1].style_class = NULL;
+        rules[1].states = LNV_STATE_CHECKED;
+        rules[1].setters = s_state;
+        rules[1].setter_count = 1u;
+
+        td.rules = rules;
+        td.rule_count = 2u;
+        LNV_REQUIRE(lnv_theme_create(ctx, &td, &th) == LNV_OK);
+    }
+
+    {
+        LnvUiDesc ud = lnv_ui_desc_default();
+        ud.theme = th;
+        LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    }
+    LNV_REQUIRE(register_styled_widgets(ui, &panel_id, &btn_id) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, btn_id, &btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), btn) == LNV_OK);
+
+    /* Warm up both style sets (base linear gradient + checked radial gradient). */
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK_EQ_U64(v.u.brush.kind, LNV_PAINT_LINEAR_GRADIENT);
+    LNV_CHECK_EQ_U64(v.u.brush.stop_count, 3u);
+    LNV_CHECK_EQ_U64(v.u.brush.stops[0].color.r, 20u);
+
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK_EQ_U64(v.u.brush.kind, LNV_PAINT_RADIAL_GRADIENT);
+    LNV_CHECK_EQ_U64(v.u.brush.stop_count, 3u);
+    LNV_CHECK_EQ_U64(v.u.brush.stops[0].color.r, 250u);
+
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, false));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    /* Steady state: 10 back-and-forth gradient state switches MUST allocate ZERO heap bytes! */
+    allocs_before = cas.allocs;
+    reallocs_before = cas.reallocs;
+    for (i = 0u; i < 10u; ++i) {
+        LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &v));
+        LNV_CHECK_EQ_U64(v.u.brush.kind, LNV_PAINT_RADIAL_GRADIENT);
+        LNV_CHECK_EQ_U64(v.u.brush.stops[0].color.r, 250u);
+
+        LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, false));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &v));
+        LNV_CHECK_EQ_U64(v.u.brush.kind, LNV_PAINT_LINEAR_GRADIENT);
+        LNV_CHECK_EQ_U64(v.u.brush.stops[0].color.r, 20u);
+    }
+    LNV_CHECK_EQ_U64(cas.allocs - allocs_before, 0u);
+    LNV_CHECK_EQ_U64(cas.reallocs - reallocs_before, 0u);
+
+    lnv_theme_release(th);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== 6. 10,000-Node Themed Mixed Tree Memory Budget (<= 512 B/node) ========================= */
+
+static void test_themed_10k_node_memory_budget(void)
+{
+    StyleCountAlloc cas;
+    LnvAllocator ca;
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    LnvWidgetClassId row_id = 0u, col_id = 0u, text_id = 0u, btn_id = 0u;
+    LnvWidgetClassDesc wd;
+    LnvNode root;
+    uint64_t bytes_before, bytes_after, per_node;
+    uint32_t i, j, created = 0u;
+
+    memset(&cas, 0, sizeof(cas));
+    memset(&ca, 0, sizeof(ca));
+    ca.alloc = sca_alloc;
+    ca.realloc = sca_realloc;
+    ca.free = sca_free;
+    ca.user = &cas;
+
+    cd.allocator = &ca;
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    /* Uses built-in Default Light theme automatically. */
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.base = "Control";
+    wd.content = LNV_CONTENT_MULTIPLE;
+    wd.name = "Row";
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &row_id) == LNV_OK);
+    wd.name = "Column";
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &col_id) == LNV_OK);
+    wd.content = LNV_CONTENT_NONE;
+    wd.name = "Text";
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &text_id) == LNV_OK);
+    wd.content = LNV_CONTENT_SINGLE;
+    wd.focusable = true;
+    wd.name = "Button";
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &btn_id) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_CHECK_OK(lnv_node_set_float(ui, root, LNV_PROP_FONT_SIZE, 15.0f));
+    LNV_CHECK_OK(lnv_node_set_color(ui, root, LNV_PROP_FOREGROUND, lnv_color8(24u, 28u, 36u, 255u)));
+    LNV_CHECK_OK(lnv_node_set_string(ui, root, LNV_PROP_FONT_FAMILY, "Inter"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, root, LNV_PROP_LANG, "zh-CN"));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, root, LNV_PROP_DIRECTION, 1u));
+
+    bytes_before = cas.live_bytes;
+    /* 200 Columns * (1 Row + 24 Text + 24 Button, half primary) = 10,000 themed nodes. */
+    for (i = 0u; i < 200u; ++i) {
+        LnvNode col = {0u}, row = {0u};
+        LNV_REQUIRE(lnv_node_create(ui, col_id, &col) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, root, col) == LNV_OK);
+        created++;
+        LNV_REQUIRE(lnv_node_create(ui, row_id, &row) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, row) == LNV_OK);
+        created++;
+        for (j = 0u; j < 48u; ++j) {
+            LnvNode leaf = {0u};
+            LnvWidgetClassId cid = (j & 1u) == 0u ? text_id : btn_id;
+            LNV_REQUIRE(lnv_node_create(ui, cid, &leaf) == LNV_OK);
+            if (cid == btn_id && (j & 2u) != 0u) {
+                LNV_REQUIRE(lnv_node_add_class(ui, leaf, "primary") == LNV_OK);
+            }
+            LNV_REQUIRE(lnv_node_append(ui, row, leaf) == LNV_OK);
+            created++;
+        }
+    }
+    LNV_CHECK_EQ_U64(created, 10000u);
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    /* Spot-check themed Button & primary Button + inherited Text values. */
+    {
+        LnvNode col = lnv_node_first_child(ui, root);
+        LnvNode row = lnv_node_first_child(ui, col);
+        LnvNode txt = lnv_node_first_child(ui, row);
+        LnvNode btn0 = lnv_node_next_sibling(ui, txt);
+        LnvNode txt1 = lnv_node_next_sibling(ui, btn0);
+        LnvNode btn1 = lnv_node_next_sibling(ui, txt1);
+        LnvValue v;
+        LNV_CHECK_NEAR(lnv_node_get_float(ui, txt, LNV_PROP_FONT_SIZE), 15.0f, 1e-5f);
+        LNV_CHECK_EQ_U64(lnv_node_value_source(ui, txt, LNV_PROP_FONT_SIZE), LNV_SOURCE_INHERITED);
+        LNV_CHECK_OK(lnv_node_get(ui, btn0, LNV_PROP_MIN_HEIGHT, &v));
+        LNV_CHECK_NEAR(v.u.length.value, 28.0f, 1e-5f);
+        LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn0, LNV_PROP_MIN_HEIGHT), LNV_SOURCE_STYLE_TYPE);
+        LNV_CHECK_OK(lnv_node_get(ui, btn1, LNV_PROP_BACKGROUND, &v));
+        LNV_CHECK_EQ_U64(v.u.brush.color.r, 37u); /* Light theme color.accent #2563EB */
+        LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn1, LNV_PROP_BACKGROUND), LNV_SOURCE_STYLE_CLASS);
+    }
+
+    bytes_after = cas.live_bytes;
+    per_node = (bytes_after - bytes_before) / (uint64_t)created;
+    LNV_CHECK(per_node <= 512u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== 7. Style Cache Refcounting & GC (Theme Churn, Widget Registration, Post-GC 0-Alloc) ==== */
+
+static void test_cache_gc_themes_registry_and_zero_alloc(void)
+{
+    StyleCountAlloc cas;
+    LnvAllocator alloc;
+    LnvContextDesc cdesc = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvWidgetClassId panel_cls = 0u, btn_cls = 0u, extra_cls = 0u;
+    LnvNode root, btn;
+    LnvValue v;
+    uint64_t bytes_round5 = 0u, bytes_round100 = 0u;
+    uint64_t bytes_before_gc = 0u, bytes_after_gc = 0u, bytes_after_restyle = 0u;
+    uint32_t r_idx;
+
+    memset(&cas, 0, sizeof(cas));
+    memset(&alloc, 0, sizeof(alloc));
+    alloc.alloc = sca_alloc;
+    alloc.realloc = sca_realloc;
+    alloc.free = sca_free;
+    alloc.user = &cas;
+    cdesc.allocator = &alloc;
+
+    LNV_REQUIRE(lnv_context_create(&cdesc, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(register_styled_widgets(ui, &panel_cls, &btn_cls) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, btn_cls, &btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_add_class(ui, btn, "primary") == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, root, btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    /* 1. 100 rounds of newly created themes + update + release old theme: live bytes must plateau! */
+    for (r_idx = 0u; r_idx < 100u; ++r_idx) {
+        LnvBuiltinThemeOptions opt = lnv_builtin_theme_options_default();
+        LnvTheme *t = NULL;
+        LnvBuiltinTheme which = (r_idx & 1u) ? LNV_BUILTIN_THEME_DARK : LNV_BUILTIN_THEME_LIGHT;
+        opt.accent = lnv_color8((uint8_t)(40u + (r_idx % 100u)), 100u, 220u, 255u);
+        LNV_REQUIRE(lnv_theme_create_builtin(ctx, which, &opt, &t) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_set_theme(ui, t));
+        lnv_theme_release(t);
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        if (r_idx == 5u) bytes_round5 = cas.live_bytes;
+    }
+    bytes_round100 = cas.live_bytes;
+    LNV_CHECK(bytes_round100 <= bytes_round5);
+
+    /* 2. Warm multiple state combinations on current theme, then register a new widget & update:
+          - Unreferenced old-registry style sets (ref_count == 0) MUST be reclaimed immediately;
+          - Live node's referenced old-registry style set MUST remain valid (no UAF under ASan);
+          - Once live node transitions to new registry version, old style set & compiled theme are reclaimed. */
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_SELECTED, true));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED | LNV_STATE_SELECTED, false));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    {
+        LnvWidgetClassDesc extra;
+        memset(&extra, 0, sizeof(extra));
+        extra.size = (uint32_t)sizeof(extra);
+        extra.name = "ExtraCard";
+        extra.base = "Control";
+        extra.content = LNV_CONTENT_SINGLE;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &extra, &extra_cls) == LNV_OK);
+    }
+    bytes_before_gc = cas.live_bytes;
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    bytes_after_gc = cas.live_bytes;
+    LNV_CHECK(bytes_after_gc < bytes_before_gc);
+
+    /* Live `btn` still references its old-version style set safely until re-styled! */
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK_EQ_U64(v.type, LNV_VALUE_BRUSH);
+
+    /* Re-style `btn` onto the new registry version -> old compiled theme & old normal set are reclaimed! */
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, false));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    bytes_after_restyle = cas.live_bytes;
+    LNV_CHECK(bytes_after_restyle < bytes_before_gc);
+
+    /* 3. After GC, active-theme style sets with ref_count == 0 stay cached -> toggling state is ZERO alloc! */
+    cas.allocs = 0u;
+    cas.reallocs = 0u;
+    cas.frees = 0u;
+    for (r_idx = 0u; r_idx < 10u; ++r_idx) {
+        LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, false));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+    }
+    LNV_CHECK_EQ_U64(cas.allocs, 0u);
+    LNV_CHECK_EQ_U64(cas.reallocs, 0u);
+    LNV_CHECK_EQ_U64(cas.frees, 0u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+LNV_TEST_SUITE(ui_style) = {
+    {"ui.style.builtin_themes_and_threads", test_builtin_themes_and_threads},
+    {"ui.style.selector_precedence_and_scopes", test_selector_precedence_and_scopes},
+    {"ui.style.states_classes_and_disabled", test_states_classes_and_disabled},
+    {"ui.style.transitions_reduced_motion_and_zero_alloc", test_transitions_reduced_motion_and_zero_alloc},
+    {"ui.style.gradient_brush_state_zero_alloc", test_gradient_brush_state_zero_alloc},
+    {"ui.style.themed_10k_node_memory_budget", test_themed_10k_node_memory_budget},
+    {"ui.style.cache_gc_themes_registry_and_zero_alloc", test_cache_gc_themes_registry_and_zero_alloc},
+};
+LNV_TEST_SUITE_COUNT(ui_style);

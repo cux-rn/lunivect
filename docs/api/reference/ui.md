@@ -487,6 +487,29 @@ typedef uint32_t LnvBuiltinTheme;
 #define LNV_BUILTIN_THEME_HIGH_CONTRAST 2u
 ```
 
+#### `LnvThemeDesc`
+
+```c
+typedef struct LnvThemeDesc {
+    uint32_t size;
+    LnvTheme *base;                   /* retained; tokens and rules are layered on top of it; NULL = none */
+    const LnvThemeToken *tokens;
+    uint32_t token_count;
+    const LnvStyleRule *rules;
+    uint32_t rule_count;
+} LnvThemeDesc;
+```
+
+#### `LnvBuiltinThemeOptions`
+
+```c
+typedef struct LnvBuiltinThemeOptions {
+    uint32_t size;
+    LnvColor8 accent;                 /* alpha 0 = the default (not a brand color, BRAND §4.4) */
+    LnvDensity density;
+} LnvBuiltinThemeOptions;
+```
+
 ### Widget Class Descriptor & Callbacks (RFC-0011 §6)
 
 #### `LnvWidgetSelf`
@@ -1193,6 +1216,174 @@ Shorthand to animate `prop` on `node` from its current effective value to `*to` 
 Uses LNV_ANIM_FILL_NONE so the animation layer clears on completion unless `desc` overrides via lnv_node_animate.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Animation is owned by the UI's driver and cancelled when `node` is destroyed.
+@thread owner-thread
+@stability experimental
+
+### Styles & Themes (RFC-0011 §8)
+
+#### `lnv_theme_desc_default`
+
+```c
+LNV_INLINE LnvThemeDesc lnv_theme_desc_default(void)
+;
+```
+
+@return Default LnvThemeDesc with `size` initialized. @ownership Value return. @thread any-thread @stability experimental
+
+#### `lnv_builtin_theme_options_default`
+
+```c
+LNV_INLINE LnvBuiltinThemeOptions lnv_builtin_theme_options_default(void)
+;
+```
+
+@return Default LnvBuiltinThemeOptions (default accent, LNV_DENSITY_REGULAR). @ownership Value return. @thread any-thread @stability experimental
+
+#### `lnv_node_states`
+
+```c
+LNV_API LnvStates lnv_node_states(const LnvUi *ui, LnvNode node);
+```
+
+Query the current interaction/application state bitmask on `node` (RFC-0011 §8).
+@return State bitmask, or 0 if `ui`/`node` is invalid or called off the owner thread.
+@ownership Pure query.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_set_state`
+
+```c
+LNV_API LnvResult lnv_node_set_state(LnvUi *ui, LnvNode node, LnvStates states, bool on);
+```
+
+Set or clear non-UI-managed state bits on `node` (e.g. CHECKED, SELECTED, INVALID, or custom bits >= LNV_STATE_CUSTOM_FIRST).
+Rejects UI-managed bits (HOVER, PRESSED, FOCUSED, FOCUS_VISIBLE, DISABLED) and reserved bits with LNV_ERR_INVALID_ARGUMENT.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@ownership Mutates node state in place; marks the node style-dirty when the bitmask changes.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_add_class`
+
+```c
+LNV_API LnvResult lnv_node_add_class(LnvUi *ui, LnvNode node, const char *style_class);
+```
+
+Attach a style class name (non-empty UTF-8 without whitespace or '.') to `node` (RFC-0011 §8).
+Idempotent if the class is already attached.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership String is interned inside `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_remove_class`
+
+```c
+LNV_API LnvResult lnv_node_remove_class(LnvUi *ui, LnvNode node, const char *style_class);
+```
+
+Remove a style class name from `node` (RFC-0011 §8). Idempotent if the class is not attached.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@ownership Releases the node's reference to the interned class name.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_has_class`
+
+```c
+LNV_API bool lnv_node_has_class(const LnvUi *ui, LnvNode node, const char *style_class);
+```
+
+Test whether `node` currently has `style_class` attached (RFC-0011 §8).
+@return true if attached, false otherwise or on invalid arguments/wrong thread.
+@ownership Pure query.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_theme_create`
+
+```c
+LNV_API LnvResult lnv_theme_create(LnvContext *ctx, const LnvThemeDesc *desc, LnvTheme **out_theme);
+```
+
+Create an immutable, reference-counted theme (RFC-0011 §8).
+Tokens and rules are deep-copied; `desc->base` (if non-NULL) is retained and layered underneath.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
+@ownership Caller owns one reference in `*out_theme` and releases it via lnv_theme_release.
+@thread any-thread
+@stability experimental
+
+#### `lnv_theme_create_builtin`
+
+```c
+LNV_API LnvResult lnv_theme_create_builtin(LnvContext *ctx, LnvBuiltinTheme which,
+                                           const LnvBuiltinThemeOptions *options, LnvTheme **out_theme);
+```
+
+Create one of the generated built-in themes (Light, Dark, High Contrast) with optional accent and density (RFC-0011 §8).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY.
+@ownership Caller owns one reference in `*out_theme` and releases it via lnv_theme_release.
+@thread any-thread
+@stability experimental
+
+#### `lnv_theme_retain`
+
+```c
+LNV_API void lnv_theme_retain(LnvTheme *theme);
+```
+
+Increment the reference count of `theme` (RFC-0011 §8). NULL is a no-op.
+@return None.
+@ownership Caller acquires an additional reference balanced by lnv_theme_release.
+@thread any-thread
+@stability experimental
+
+#### `lnv_theme_release`
+
+```c
+LNV_API void lnv_theme_release(LnvTheme *theme);
+```
+
+Decrement the reference count of `theme` and free it when the count reaches zero (RFC-0011 §8). NULL is a no-op.
+@return None.
+@ownership Releases one reference to `theme`.
+@thread any-thread
+@stability experimental
+
+#### `lnv_theme_token`
+
+```c
+LNV_API LnvResult lnv_theme_token(const LnvTheme *theme, const char *name, LnvValue *out_value);
+```
+
+Look up a token by name in `theme` (searching derived tokens before `base`, RFC-0011 §8).
+@return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_INVALID_ARGUMENT.
+@ownership Any pointers inside `*out_value` (string, gradient stops, tracks) are borrowed from `theme` while it remains alive.
+@thread any-thread
+@stability experimental
+
+#### `lnv_ui_set_theme`
+
+```c
+LNV_API LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme);
+```
+
+Set the root theme of `ui` (RFC-0011 §8). Passing NULL resets to built-in Default Light (regular density).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership `ui` retains `theme` and releases any previously bound root theme.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_set_theme`
+
+```c
+LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme);
+```
+
+Set or clear a subtree-scoped theme override on `node` (RFC-0011 §8). Passing NULL clears the override.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership `node` retains `theme` and releases any previously bound override.
 @thread owner-thread
 @stability experimental
 

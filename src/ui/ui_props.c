@@ -40,6 +40,11 @@ static LnvUiOwnPropSlot_ *lnv_uiprop_find_own_(const LnvUiNode_ *n, LnvPropId pr
     return NULL;
 }
 
+bool lnv_uiprop_has_own_(const LnvUiNode_ *n, LnvPropId prop_id)
+{
+    return n->own_prop_count > 0u && lnv_uiprop_find_own_(n, prop_id) != NULL;
+}
+
 static LnvUiOwnPropSlot_ *lnv_uiprop_get_or_create_own_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_id)
 {
     uint32_t lo = 0u, hi = (uint32_t)n->own_prop_count;
