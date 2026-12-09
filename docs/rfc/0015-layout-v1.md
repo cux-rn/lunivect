@@ -245,7 +245,7 @@ primary     = "true" | "false" | "nil" | number | string
   - `OP_LOAD_PATH (0x10)`（按静态路径表索引从 `LnvModel` 读取，含 `dataContext`/`Repeat` 前缀）
   - `OP_LOAD_INDEX (0x11)`（`Repeat` 当前行号）
   - `OP_LOAD_PARAM (0x12)`（组件参数槽）
-  - `OP_INDEX_GET (0x13)`（动态下标拼接 `"[i]"` 并查询模型）
+  - `OP_INDEX_GET (0x13)`（带 2 字节小端 `u16` 静态后缀字符串常量索引，无后缀时为空串 `""`；弹出动态下标 `i` 与静态路径基址 `P`，拼成 `P[i]S` 并查询模型；v1 仅支持静态路径基址且单条路径最多一个动态下标）
   - `OP_ADD (0x20)`, `OP_SUB (0x21)`, `OP_MUL (0x22)`, `OP_DIV (0x23)`, `OP_MOD (0x24)`, `OP_NEG (0x25)`, `OP_CONCAT (0x26)`
   - `OP_EQ (0x30)`, `OP_NE (0x31)`, `OP_LT (0x32)`, `OP_LE (0x33)`, `OP_GT (0x34)`, `OP_GE (0x35)`, `OP_NOT (0x36)`
   - `OP_JMP (0x40)`, `OP_JMP_IF_FALSE (0x41)`, `OP_JMP_IF_TRUE (0x42)`（支持 `if`/`and`/`or` 短路）

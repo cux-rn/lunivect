@@ -646,10 +646,265 @@ static void test_perf_10k_lines(void)
     free(src);
 }
 
+/* ==== Test 5: PR #118 Blocking Fixes (OP_INDEX_GET suffix, COMP cycle, two-array OOM) ======= */
+
+typedef struct SizeTrackRec_ {
+    void  *ptr;
+    size_t size;
+} SizeTrackRec_;
+
+typedef struct SizeCheckAlloc_ {
+    const LnvAllocator *inner;
+    SizeTrackRec_       recs[2048];
+    uint32_t            live_count;
+    uint32_t            size_mismatches;
+    int64_t             fail_after;
+    bool                failed_once;
+} SizeCheckAlloc_;
+
+static void *sca_alloc_(void *user, size_t size, size_t align)
+{
+    SizeCheckAlloc_ *a = (SizeCheckAlloc_ *)user;
+    void *p;
+    if (a->fail_after >= 0) {
+        if (a->fail_after == 0) { a->failed_once = true; return NULL; }
+        a->fail_after--;
+    }
+    p = a->inner->alloc(a->inner->user, size, align);
+    if (p != NULL && a->live_count < 2048u) {
+        a->recs[a->live_count].ptr = p;
+        a->recs[a->live_count].size = size;
+        a->live_count++;
+    }
+    return p;
+}
+
+static void sca_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    SizeCheckAlloc_ *a = (SizeCheckAlloc_ *)user;
+    uint32_t i;
+    if (ptr == NULL) return;
+    for (i = 0u; i < a->live_count; i++) {
+        if (a->recs[i].ptr == ptr) {
+            if (a->recs[i].size != size) a->size_mismatches++;
+            a->recs[i] = a->recs[--a->live_count];
+            break;
+        }
+    }
+    a->inner->free(a->inner->user, ptr, size, align);
+}
+
+static void *sca_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    SizeCheckAlloc_ *a = (SizeCheckAlloc_ *)user;
+    void *np;
+    uint32_t i;
+    if (a->fail_after >= 0) {
+        if (a->fail_after == 0) { a->failed_once = true; return NULL; }
+        a->fail_after--;
+    }
+    if (ptr != NULL) {
+        for (i = 0u; i < a->live_count; i++) {
+            if (a->recs[i].ptr == ptr) {
+                if (a->recs[i].size != old_size) a->size_mismatches++;
+                break;
+            }
+        }
+    }
+    np = a->inner->realloc(a->inner->user, ptr, old_size, new_size, align);
+    if (np != NULL) {
+        bool updated = false;
+        for (i = 0u; i < a->live_count; i++) {
+            if (a->recs[i].ptr == ptr) {
+                a->recs[i].ptr = np;
+                a->recs[i].size = new_size;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated && a->live_count < 2048u) {
+            a->recs[a->live_count].ptr = np;
+            a->recs[a->live_count].size = new_size;
+            a->live_count++;
+        }
+    }
+    return np;
+}
+
+static void test_review_blocking_fixes(void)
+{
+    const LnvAllocator *al = lnv_default_allocator();
+
+    /* 1. OP_INDEX_GET with 2-byte suffix operand, static-base enforcement, single-dynamic-subscript. */
+    {
+        LnvlBindCompileOpts opts;
+        LnvlBindProg prog;
+        LnvlBindError err;
+        uint16_t max_s = 0u;
+        memset(&opts, 0, sizeof(opts));
+        opts.mode = LNVL_BIND_MODE_ONEWAY;
+
+        /* Positive: tracks[sel].name -> single OP_INDEX_GET with ".name" suffix & deps {"tracks", "sel"}. */
+        LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "tracks[sel].name", 16u, &opts, &prog, &err), LNV_OK);
+        LNV_CHECK_EQ_INT(lnvl_bind_verify_bytecode(prog.code, prog.code_len, prog.i64_count, prog.f64_count,
+                                                   prog.str_count, prog.dep_count, 0u, &max_s), LNV_OK);
+        {
+            bool has_tracks = false, has_sel = false, has_suffix = false;
+            uint32_t i;
+            for (i = 0u; i < prog.dep_count; i++) {
+                if (strcmp(prog.dep_paths[i], "tracks") == 0) has_tracks = true;
+                if (strcmp(prog.dep_paths[i], "sel") == 0) has_sel = true;
+            }
+            for (i = 0u; i < prog.str_count; i++) {
+                if (strcmp(prog.str_consts[i], ".name") == 0) has_suffix = true;
+            }
+            LNV_CHECK(has_tracks && has_sel && has_suffix);
+        }
+        lnvl_bind_prog_destroy(al, &prog);
+
+        /* Positive: multi-segment static suffix tracks[sel].meta[0].label */
+        LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "tracks[sel].meta[0].label", 25u, &opts, &prog, &err), LNV_OK);
+        {
+            bool has_suf = false;
+            uint32_t i;
+            for (i = 0u; i < prog.str_count; i++) {
+                if (strcmp(prog.str_consts[i], ".meta[0].label") == 0) has_suf = true;
+            }
+            LNV_CHECK(has_suf);
+        }
+        lnvl_bind_prog_destroy(al, &prog);
+
+        /* Negative: literal / function-call / parenthesized base -> LNVL4001. */
+        LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "(\"secret\")[0]", 13u, &opts, &prog, &err), LNV_ERR_PARSE);
+        LNV_CHECK(strcmp(err.code, "LNVL4001") == 0);
+        LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "fmt('{0}', x)[0]", 16u, &opts, &prog, &err), LNV_ERR_PARSE);
+        LNV_CHECK(strcmp(err.code, "LNVL4001") == 0);
+        LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "(\"abc\").foo", 11u, &opts, &prog, &err), LNV_ERR_PARSE);
+        LNV_CHECK(strcmp(err.code, "LNVL4001") == 0);
+
+        /* Negative: second dynamic subscript in same path -> LNVL4003. */
+        LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "a[i].b[j]", 9u, &opts, &prog, &err), LNV_ERR_PARSE);
+        LNV_CHECK(strcmp(err.code, "LNVL4003") == 0);
+        LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "a[i][j]", 7u, &opts, &prog, &err), LNV_ERR_PARSE);
+        LNV_CHECK(strcmp(err.code, "LNVL4003") == 0);
+
+        /* Verifier rejects OP_INDEX_GET with out-of-range suffix string index. */
+        {
+            static const uint8_t bad_ig[8] = {
+                LNVL_OP_PUSH_STR, 0, 0,
+                LNVL_OP_LOAD_INDEX,
+                LNVL_OP_INDEX_GET, 5, 0, /* str_count == 1 -> out of bounds */
+                LNVL_OP_RET
+            };
+            LNV_CHECK_EQ_INT(lnvl_bind_verify_bytecode(bad_ig, sizeof(bad_ig), 0u, 0u, 1u, 0u, 0u, &max_s),
+                             LNV_ERR_INVALID_DATA);
+        }
+    }
+
+    /* 2. Hand-crafted self-referencing and mutual-cycle Component .lnvlb rejected by decoder. */
+    {
+        /* Build a valid 2-component doc where CompB references CompA, then mutate CompA's template
+         * in-memory to reference CompA (self-cycle) and CompB (mutual cycle), encode & decode! */
+        static const char k_comp_src[] =
+            "--! lnvl 1\n"
+            "{ Library;\n"
+            "    { Component; name = \"CompA\"; { Row; { Text; text = \"A\"; }; }; };\n"
+            "    { Component; name = \"CompB\"; { Row; { CompA; }; }; };\n"
+            "}\n";
+        LnvlSemaDoc *doc = NULL, *dec = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        uint8_t *bin = NULL;
+        size_t bin_len = 0u;
+        char err_buf[128];
+
+        LNV_CHECK_EQ_INT(run_sema_(k_comp_src, NULL, &doc, &diags), LNV_OK);
+        lnvl_sema_diag_list_destroy(diags);
+        LNV_CHECK(doc != NULL && doc->comp_count == 2u);
+
+        /* Mutate CompA's child Text node into COMPONENT_REF -> CompA (self-cycle 0 -> 0). */
+        {
+            uint32_t root_a = doc->comps[0].template_root_node;
+            uint32_t child_a = doc->nodes[root_a].first_child_idx;
+            doc->nodes[child_a].kind = LNVL_SNODE_COMPONENT_REF;
+            doc->nodes[child_a].sym_widget = 0u;
+            doc->nodes[child_a].prop_count = 0u;
+            LNV_CHECK_EQ_INT(lnvl_binary_encode(doc, true, al, &bin, &bin_len), LNV_OK);
+            LNV_CHECK_EQ_INT(lnvl_binary_decode(bin, bin_len, al, &dec, err_buf, sizeof(err_buf)),
+                             LNV_ERR_INVALID_DATA);
+            LNV_CHECK(dec == NULL);
+            lnv_free(al, bin, bin_len, 1u);
+
+            /* Mutate CompA -> CompB (mutual cycle 0 -> 1 -> 0). */
+            doc->nodes[child_a].sym_widget = 1u;
+            LNV_CHECK_EQ_INT(lnvl_binary_encode(doc, true, al, &bin, &bin_len), LNV_OK);
+            LNV_CHECK_EQ_INT(lnvl_binary_decode(bin, bin_len, al, &dec, err_buf, sizeof(err_buf)),
+                             LNV_ERR_INVALID_DATA);
+            LNV_CHECK(dec == NULL);
+            lnv_free(al, bin, bin_len, 1u);
+        }
+        lnvl_sema_doc_destroy(doc);
+    }
+
+    /* 3. Two-array realloc OOM size-consistency test for lnvl_sema_doc_intern_str_ & bc_add_str_. */
+    {
+        SizeCheckAlloc_ sca;
+        LnvAllocator cal;
+        int64_t fail_at;
+
+        cal.alloc = sca_alloc_;
+        cal.realloc = sca_realloc_;
+        cal.free = sca_free_;
+        cal.user = &sca;
+
+        /* 3a. Trigger OOM at every allocation across 40 string interns (grows past initial cap 32). */
+        for (fail_at = 0; fail_at < 60; fail_at++) {
+            LnvlSemaDoc *doc;
+            uint32_t k;
+            memset(&sca, 0, sizeof(sca));
+            sca.inner = al;
+            sca.fail_after = fail_at;
+            doc = lnvl_sema_doc_new_(&cal);
+            if (doc != NULL) {
+                for (k = 0u; k < 40u; k++) {
+                    char buf[32];
+                    uint32_t id = 0u;
+                    snprintf(buf, sizeof(buf), "str_%u", (unsigned)k);
+                    if (!lnvl_sema_doc_intern_str_(doc, buf, strlen(buf), &id)) break;
+                }
+                lnvl_sema_doc_destroy(doc);
+            }
+            LNV_CHECK_EQ_INT(sca.size_mismatches, 0u);
+            LNV_CHECK_EQ_INT(sca.live_count, 0u);
+        }
+
+        /* 3b. Trigger OOM at every allocation across bc_add_str_ growing past initial cap 16 (> 16 strings). */
+        {
+            static const char k_many_strs[] =
+                "'s0'..'s1'..'s2'..'s3'..'s4'..'s5'..'s6'..'s7'..'s8'..'s9'.."
+                "'s10'..'s11'..'s12'..'s13'..'s14'..'s15'..'s16'..'s17'..'s18'";
+            LnvlBindCompileOpts opts;
+            memset(&opts, 0, sizeof(opts));
+            for (fail_at = 0; fail_at < 80; fail_at++) {
+                LnvlBindProg prog;
+                LnvlBindError err;
+                memset(&sca, 0, sizeof(sca));
+                sca.inner = al;
+                sca.fail_after = fail_at;
+                if (lnvl_bind_compile(&cal, k_many_strs, strlen(k_many_strs), &opts, &prog, &err) == LNV_OK) {
+                    lnvl_bind_prog_destroy(&cal, &prog);
+                }
+                LNV_CHECK_EQ_INT(sca.size_mismatches, 0u);
+                LNV_CHECK_EQ_INT(sca.live_count, 0u);
+            }
+        }
+    }
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
     { "layout.sema.binary_roundtrip_security",  test_binary_roundtrip_and_security },
     { "layout.sema.perf_10k_lines",             test_perf_10k_lines },
+    { "layout.sema.review_blocking_fixes",      test_review_blocking_fixes },
 };
 LNV_TEST_SUITE_COUNT(layout_sema);

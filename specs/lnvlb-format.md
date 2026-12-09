@@ -97,7 +97,7 @@ Required sections by `doc_kind`:
   - `u32 str_count` + `u32 str_idx[str_count]` (indices into `STRT`)
   - `u32 dep_count` (`<= 64`) + `u32 dep_str_idx[dep_count]` (indices into `STRT`, validated as model paths)
   - `u32 code_len` (`1..2048`) + `u8 code[code_len]`
-- Every program is statically verified by `lnvl_bind_verify_bytecode`: valid opcodes, forward-only jumps landing on instruction boundaries, exact consistent stack height in `[0..64]`, ending at `OP_RET (0xFF)` with height `1`.
+- Every program is statically verified by `lnvl_bind_verify_bytecode`: valid opcodes (`OP_INDEX_GET (0x13)` carries a 2-byte LE `u16` suffix string-constant index, `""` if none, and pops dynamic index + static base path to query `P[i]S`), forward-only jumps landing on instruction boundaries, exact consistent stack height in `[0..64]`, ending at `OP_RET (0xFF)` with height `1`.
 
 ### 3.5 `NODE` — Flat Preorder Node Table (Required for `UI`/`Component`)
 - `u32 root_node_idx` (`0xFFFFFFFF` if none), `u32 node_count` (`<= 200 000`).

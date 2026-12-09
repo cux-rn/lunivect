@@ -296,22 +296,25 @@ static bool bc_add_str_(BCompiler_ *C, const char *s, uint32_t len, uint32_t *ou
     }
     if (C->str_cnt == C->str_cap) {
         uint32_t nc = C->str_cap == 0u ? 16u : C->str_cap * 2u;
-        char **ns = (char **)lnv_realloc(C->alloc, C->strs,
-                                         (size_t)C->str_cap * sizeof(char *),
-                                         (size_t)nc * sizeof(char *), LNV_ALIGNOF(char *));
-        uint32_t *nl;
-        if (ns == NULL) {
+        size_t old_s_bytes = (size_t)C->str_cap * sizeof(char *);
+        size_t new_s_bytes = (size_t)nc * sizeof(char *);
+        size_t old_l_bytes = (size_t)C->str_cap * sizeof(uint32_t);
+        size_t new_l_bytes = (size_t)nc * sizeof(uint32_t);
+        char **ns = (char **)lnv_alloc(C->alloc, new_s_bytes, LNV_ALIGNOF(char *));
+        uint32_t *nl = (uint32_t *)lnv_alloc(C->alloc, new_l_bytes, LNV_ALIGNOF(uint32_t));
+        if (ns == NULL || nl == NULL) {
+            if (ns != NULL) lnv_free(C->alloc, ns, new_s_bytes, LNV_ALIGNOF(char *));
+            if (nl != NULL) lnv_free(C->alloc, nl, new_l_bytes, LNV_ALIGNOF(uint32_t));
             bc_set_err_(C, LNV_ERR_OUT_OF_MEMORY, "LNVL4004", 0u, 0u, "out of memory", NULL);
             return false;
         }
+        if (C->str_cnt > 0u) {
+            memcpy(ns, C->strs, (size_t)C->str_cnt * sizeof(char *));
+            memcpy(nl, C->str_lens, (size_t)C->str_cnt * sizeof(uint32_t));
+        }
+        if (C->strs != NULL) lnv_free(C->alloc, C->strs, old_s_bytes, LNV_ALIGNOF(char *));
+        if (C->str_lens != NULL) lnv_free(C->alloc, C->str_lens, old_l_bytes, LNV_ALIGNOF(uint32_t));
         C->strs = ns;
-        nl = (uint32_t *)lnv_realloc(C->alloc, C->str_lens,
-                                     (size_t)C->str_cap * sizeof(uint32_t),
-                                     (size_t)nc * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
-        if (nl == NULL) {
-            bc_set_err_(C, LNV_ERR_OUT_OF_MEMORY, "LNVL4004", 0u, 0u, "out of memory", NULL);
-            return false;
-        }
         C->str_lens = nl;
         C->str_cap = nc;
     }
@@ -1175,6 +1178,135 @@ static void bc_patch_u16_(BCompiler_ *C, uint32_t pos, uint16_t v)
     C->code[pos + 1u] = (uint8_t)((v >> 8) & 0xFFu);
 }
 
+static bool bc_emit_(BCompiler_ *C, uint32_t node_id);
+
+static bool bc_contains_dynamic_subscript_(const BCompiler_ *C, uint32_t id)
+{
+    uint32_t cur = id;
+    uint32_t guard = 0u;
+    while (guard++ < LNVL_BIND_MAX_EXPR_AST) {
+        const BAstNode_ *n = &C->ast[cur];
+        if (n->kind == BA_MEMBER) {
+            cur = n->lhs;
+            continue;
+        }
+        if (n->kind == BA_SUBSCRIPT) {
+            const BAstNode_ *idx = &C->ast[n->rhs];
+            if (idx->kind != BA_I64 || idx->i64val < 0 || idx->i64val > INT32_MAX) return true;
+            cur = n->lhs;
+            continue;
+        }
+        break;
+    }
+    return false;
+}
+
+static bool bc_emit_dynamic_path_(BCompiler_ *C, uint32_t node_id)
+{
+    /* Peel trailing static suffix segments (.ident and constant [n]) until the dynamic BA_SUBSCRIPT. */
+    uint32_t suf_nodes[LNVL_BIND_MAX_PATH_SEGS];
+    uint32_t suf_cnt = 0u;
+    uint32_t cur = node_id;
+    const BAstNode_ *dyn = NULL;
+    char base_buf[LNVL_BIND_MAX_PATH_BYTES + 4u];
+    size_t base_len = 0u;
+    char suf_buf[LNVL_BIND_MAX_PATH_BYTES + 4u];
+    size_t suf_len = 0u;
+    uint16_t didx = 0u;
+    uint32_t base_sidx = 0u, suf_sidx = 0u;
+    uint32_t i;
+
+    while (true) {
+        const BAstNode_ *cn = &C->ast[cur];
+        if (cn->kind == BA_MEMBER) {
+            if (suf_cnt >= LNVL_BIND_MAX_PATH_SEGS) {
+                bc_set_err_(C, LNV_ERR_LIMIT_EXCEEDED, "LNVL4004", cn->off, cn->len,
+                            "binding path exceeds 16 segments", NULL);
+                return false;
+            }
+            suf_nodes[suf_cnt++] = cur;
+            cur = cn->lhs;
+            continue;
+        }
+        if (cn->kind == BA_SUBSCRIPT) {
+            const BAstNode_ *idx = &C->ast[cn->rhs];
+            if (idx->kind == BA_I64 && idx->i64val >= 0 && idx->i64val <= INT32_MAX) {
+                if (suf_cnt >= LNVL_BIND_MAX_PATH_SEGS) {
+                    bc_set_err_(C, LNV_ERR_LIMIT_EXCEEDED, "LNVL4004", cn->off, cn->len,
+                                "binding path exceeds 16 segments", NULL);
+                    return false;
+                }
+                suf_nodes[suf_cnt++] = cur;
+                cur = cn->lhs;
+                continue;
+            }
+            dyn = cn;
+            break;
+        }
+        /* Hit a non-path base (e.g. literal/call/paren) without any dynamic subscript. */
+        bc_set_err_(C, LNV_ERR_PARSE, "LNVL4001", cn->off, cn->len,
+                    "member/subscript base must be a static model path", NULL);
+        return false;
+    }
+
+    if (!bc_try_flatten_path_(C, dyn->lhs, base_buf, sizeof(base_buf), &base_len)) {
+        if (bc_contains_dynamic_subscript_(C, dyn->lhs)) {
+            bc_set_err_(C, LNV_ERR_PARSE, "LNVL4003", dyn->off, dyn->len,
+                        "v1 binding expressions allow at most one dynamic subscript per model path", NULL);
+        } else {
+            bc_set_err_(C, LNV_ERR_PARSE, "LNVL4001", dyn->off, dyn->len,
+                        "subscript base must be a static model path", NULL);
+        }
+        return false;
+    }
+
+    /* Assemble static suffix S in forward order (e.g. ".name" or ".items[0].title", or "" if none). */
+    suf_buf[0] = '\0';
+    for (i = suf_cnt; i > 0u; i--) {
+        const BAstNode_ *sn = &C->ast[suf_nodes[i - 1u]];
+        if (sn->kind == BA_MEMBER) {
+            const char *f = C->strs[sn->str_idx];
+            uint32_t fl = C->str_lens[sn->str_idx];
+            if (suf_len + 1u + fl > LNVL_BIND_MAX_PATH_BYTES) {
+                bc_set_err_(C, LNV_ERR_LIMIT_EXCEEDED, "LNVL4004", sn->off, sn->len,
+                            "binding path suffix exceeds 256 bytes", NULL);
+                return false;
+            }
+            suf_buf[suf_len++] = '.';
+            memcpy(suf_buf + suf_len, f, fl);
+            suf_len += fl;
+            suf_buf[suf_len] = '\0';
+        } else {
+            const BAstNode_ *idx = &C->ast[sn->rhs];
+            char seg[24];
+            int nch = snprintf(seg, sizeof(seg), "[%lld]", (long long)idx->i64val);
+            if (nch <= 0 || suf_len + (size_t)nch > LNVL_BIND_MAX_PATH_BYTES) {
+                bc_set_err_(C, LNV_ERR_LIMIT_EXCEEDED, "LNVL4004", sn->off, sn->len,
+                            "binding path suffix exceeds 256 bytes", NULL);
+                return false;
+            }
+            memcpy(suf_buf + suf_len, seg, (size_t)nch);
+            suf_len += (size_t)nch;
+            suf_buf[suf_len] = '\0';
+        }
+    }
+
+    if (base_len + 3u + suf_len > LNVL_BIND_MAX_PATH_BYTES) {
+        bc_set_err_(C, LNV_ERR_LIMIT_EXCEEDED, "LNVL4004", dyn->off, dyn->len,
+                    "binding dynamic path exceeds 256 bytes", NULL);
+        return false;
+    }
+
+    /* Register base collection path P as a dependency so prefix updates (e.g. tracks[k].name) refresh! */
+    if (!bc_add_dep_(C, base_buf, base_len, dyn->off, &didx)) return false;
+    if (!bc_add_str_(C, base_buf, (uint32_t)base_len, &base_sidx)) return false;
+    if (!bc_add_str_(C, suf_buf, (uint32_t)suf_len, &suf_sidx)) return false;
+
+    if (!bc_emit_u8_(C, LNVL_OP_PUSH_STR, dyn->off) || !bc_emit_u16_(C, (uint16_t)base_sidx, dyn->off)) return false;
+    if (!bc_emit_(C, dyn->rhs)) return false;
+    return bc_emit_u8_(C, LNVL_OP_INDEX_GET, dyn->off) && bc_emit_u16_(C, (uint16_t)suf_sidx, dyn->off);
+}
+
 static bool bc_emit_(BCompiler_ *C, uint32_t node_id)
 {
     const BAstNode_ *n = &C->ast[node_id];
@@ -1214,42 +1346,9 @@ static bool bc_emit_(BCompiler_ *C, uint32_t node_id)
     case BA_PARAM:
         return bc_emit_u8_(C, LNVL_OP_LOAD_PARAM, n->off)
             && bc_emit_u16_(C, n->param_slot, n->off);
-    case BA_SUBSCRIPT: {
-        /* Dynamic subscript: base must be a path prefix (or dynamic path) + index expr -> OP_INDEX_GET. */
-        char pbuf[LNVL_BIND_MAX_PATH_BYTES + 4u];
-        size_t plen = 0u;
-        if (bc_try_flatten_path_(C, n->lhs, pbuf, sizeof(pbuf), &plen)) {
-            uint16_t didx = 0u;
-            uint32_t sidx = 0u;
-            /* Subscribe to base collection path too so updates propagate! */
-            if (!bc_add_dep_(C, pbuf, plen, n->off, &didx)) return false;
-            if (!bc_add_str_(C, pbuf, (uint32_t)plen, &sidx)) return false;
-            if (!bc_emit_u8_(C, LNVL_OP_PUSH_STR, n->off) || !bc_emit_u16_(C, (uint16_t)sidx, n->off)) return false;
-        } else {
-            if (!bc_emit_(C, n->lhs)) return false;
-        }
-        if (!bc_emit_(C, n->rhs)) return false;
-        return bc_emit_u8_(C, LNVL_OP_INDEX_GET, n->off);
-    }
+    case BA_SUBSCRIPT:
     case BA_MEMBER:
-        /* Member on non-static-path base (e.g., tracks[i].name): push base + "." + field -> OP_INDEX_GET?
-         * For v1, emit base, push ".field", OP_INDEX_GET so runtime resolves "<path>.<field>" cleanly! */
-        if (!bc_emit_(C, n->lhs)) return false;
-        {
-            char fbuf[LNVL_BIND_MAX_PATH_BYTES + 4u];
-            uint32_t fl = C->str_lens[n->str_idx];
-            uint32_t sidx = 0u;
-            if (fl + 2u >= sizeof(fbuf)) {
-                bc_set_err_(C, LNV_ERR_LIMIT_EXCEEDED, "LNVL4004", n->off, n->len, "member name too long", NULL);
-                return false;
-            }
-            fbuf[0] = '.';
-            memcpy(fbuf + 1, C->strs[n->str_idx], fl);
-            fbuf[fl + 1u] = '\0';
-            if (!bc_add_str_(C, fbuf, fl + 1u, &sidx)) return false;
-            if (!bc_emit_u8_(C, LNVL_OP_PUSH_STR, n->off) || !bc_emit_u16_(C, (uint16_t)sidx, n->off)) return false;
-            return bc_emit_u8_(C, LNVL_OP_INDEX_GET, n->off);
-        }
+        return bc_emit_dynamic_path_(C, node_id);
     case BA_UNARY_NOT:
         return bc_emit_(C, n->lhs) && bc_emit_u8_(C, LNVL_OP_NOT, n->off);
     case BA_UNARY_NEG:
@@ -1330,7 +1429,6 @@ static bool bc_instr_size_(uint8_t op, uint32_t *out_sz)
     case LNVL_OP_DUP:
     case LNVL_OP_POP:
     case LNVL_OP_LOAD_INDEX:
-    case LNVL_OP_INDEX_GET:
     case LNVL_OP_ADD: case LNVL_OP_SUB: case LNVL_OP_MUL: case LNVL_OP_DIV:
     case LNVL_OP_MOD: case LNVL_OP_NEG: case LNVL_OP_CONCAT:
     case LNVL_OP_EQ: case LNVL_OP_NE: case LNVL_OP_LT: case LNVL_OP_LE:
@@ -1344,6 +1442,7 @@ static bool bc_instr_size_(uint8_t op, uint32_t *out_sz)
     case LNVL_OP_PUSH_STR:
     case LNVL_OP_LOAD_PATH:
     case LNVL_OP_LOAD_PARAM:
+    case LNVL_OP_INDEX_GET:
     case LNVL_OP_JMP:
     case LNVL_OP_JMP_IF_FALSE:
     case LNVL_OP_JMP_IF_TRUE:
@@ -1425,6 +1524,8 @@ LnvResult lnvl_bind_verify_bytecode(const uint8_t *code, uint32_t code_len,
         case LNVL_OP_NOT:
             pop_n = 1; push_n = 1; break;
         case LNVL_OP_INDEX_GET:
+            if (rd_u16le_(code + cur + 1u) >= str_count) return LNV_ERR_INVALID_DATA;
+            pop_n = 2; push_n = 1; break;
         case LNVL_OP_ADD: case LNVL_OP_SUB: case LNVL_OP_MUL: case LNVL_OP_DIV:
         case LNVL_OP_MOD: case LNVL_OP_CONCAT:
         case LNVL_OP_EQ: case LNVL_OP_NE: case LNVL_OP_LT: case LNVL_OP_LE:
