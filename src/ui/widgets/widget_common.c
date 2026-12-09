@@ -107,33 +107,8 @@ LnvColor8 lnv_w_color_with_alpha_(LnvColor8 c, float alpha_scale)
 
 LnvColor8 lnv_w_effective_fg_(const LnvUi *ui, const LnvUiNode_ *n)
 {
+    (void)ui;
     if (n == NULL) return lnv_color8(26u, 29u, 33u, 255u);
-    if (!lnv_w_has_local_or_binding_(n, LNV_PROP_FOREGROUND)) {
-        const LnvUiNode_ *cur = n;
-        uint32_t guard = 0u;
-        while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
-            if (cur->widget_id == LNV_WIDGET_BUTTON) {
-                const LnvUiPropEntry_ *pv = lnv_uireg_prop_by_id_(ui, LNV_PROP_VARIANT);
-                if (pv != NULL) {
-                    LnvValue vv;
-                    (void)lnv_uiprop_eval_(ui, cur, pv, &vv);
-                    if (vv.type == LNV_VALUE_ENUM && (vv.u.bits == 0u || vv.u.bits == 3u)) {
-                        LnvColor8 on_accent = (vv.u.bits == 0u)
-                                                  ? lnv_w_theme_color_(ui, cur, "color.accentText",
-                                                                       lnv_color8(255u, 255u, 255u, 255u))
-                                                  : lnv_color8(255u, 255u, 255u, 255u);
-                        return ((n->states & LNV_STATE_DISABLED) != 0u) ? lnv_w_color_with_alpha_(on_accent, 0.7f)
-                                                                        : on_accent;
-                    }
-                }
-                break;
-            }
-            cur = cur->parent.id != 0u ? lnv_ui_get_node_(ui, cur->parent) : NULL;
-        }
-    }
-    if ((n->states & LNV_STATE_DISABLED) != 0u) {
-        return lnv_w_theme_color_(ui, n, "color.textDisabled", lnv_color8(154u, 164u, 178u, 255u));
-    }
     return n->inherit_cache.foreground;
 }
 
@@ -249,9 +224,9 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
           tc->lang_str_id == n->inherit_cache.lang_str && tc->font_size == fs &&
           tc->font_weight == n->inherit_cache.font_weight && tc->font_style == n->inherit_cache.font_style &&
           tc->direction == n->layout_cache.direction && tc->align == p->align && tc->wrap == p->wrap &&
-          tc->overflow == p->overflow && tc->color.r == p->color.r && tc->color.g == p->color.g &&
-          tc->color.b == p->color.b && tc->color.a == p->color.a && tc->max_lines == p->max_lines &&
-          tc->line_height == p->line_height && fabsf(tc->max_width - norm_max_w) < 0.01f;
+          tc->overflow == p->overflow && tc->fonts_version == ui->fonts_version &&
+          tc->max_lines == p->max_lines && tc->line_height == p->line_height &&
+          fabsf(tc->max_width - norm_max_w) < 0.01f;
 
     if (hit) {
         lnv_uival_str_release_(&ui->strings, new_text_id);
@@ -281,7 +256,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     tc->align = p->align;
     tc->wrap = p->wrap;
     tc->overflow = p->overflow;
-    tc->color = p->color;
+    tc->fonts_version = ui->fonts_version;
     tc->max_lines = p->max_lines;
     tc->line_height = p->line_height;
     tc->max_width = norm_max_w;
@@ -307,12 +282,12 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         style.font.weight = (tc->font_weight > 0) ? (uint16_t)tc->font_weight : 400u;
         style.font.style = (LnvFontStyle)tc->font_style;
         style.size = fs;
-        style.color = p->color;
+        style.color = lnv_color8(255u, 255u, 255u, 255u); /* overridden at draw time via lnv_canvas_draw_glyph_run */
         style.lang = (llen > 0u) ? lang : NULL;
 
         memset(&ld, 0, sizeof(ld));
         ld.size = (uint32_t)sizeof(ld);
-        ld.fonts = NULL;
+        ld.fonts = ui->fonts;
         ld.text = p->text;
         ld.text_len = p->text_len;
         ld.styles = &style;
@@ -365,14 +340,70 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     return res;
 }
 
-void lnv_w_text_cache_draw_(LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin, LnvRect clip_rect,
-                            bool should_clip)
+void lnv_w_text_cache_draw_(const LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
+                            LnvRect clip_rect, bool should_clip, LnvColor8 color)
 {
-    if (canvas == NULL || tc == NULL || tc->layout == NULL) return;
+    LnvTextEngine *engine;
+    uint32_t run_count, dec_count, i;
+
+    if (canvas == NULL || tc == NULL || tc->layout == NULL || color.a == 0u) return;
+    engine = lnv_text_layout_engine(tc->layout);
+    if (engine == NULL) return;
+
     if (should_clip) {
         lnv_canvas_push_clip_rect(canvas, clip_rect);
     }
-    lnv_canvas_draw_text_layout(canvas, tc->layout, origin);
+
+    run_count = lnv_text_layout_run_count(tc->layout);
+    for (i = 0u; i < run_count; ++i) {
+        LnvGlyphRun run;
+        if (lnv_text_layout_run(tc->layout, i, &run)) {
+            run.color = color;
+            lnv_canvas_draw_glyph_run(canvas, engine, &run, origin);
+        }
+    }
+
+    dec_count = lnv_text_layout_decoration_count(tc->layout);
+    if (dec_count > 0u) {
+        float scale = (ui != NULL && ui->frame.content_scale > 1e-6f) ? ui->frame.content_scale : 1.0f;
+        float min_h = 1.0f / scale;
+        LnvPaint paint = lnv_paint_solid(color);
+        for (i = 0u; i < dec_count; ++i) {
+            LnvTextDecorationRect dec;
+            if (lnv_text_layout_decoration(tc->layout, i, &dec)) {
+                LnvRect r = dec.rect;
+                r.x += origin.x;
+                r.y += origin.y;
+                if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h)) continue;
+                if (r.w <= 0.0f || r.h <= 0.0f) continue;
+                if (r.h < min_h) r.h = min_h;
+                if (dec.style == LNV_TEXT_DECORATION_DOTTED) {
+                    double dot = (double)r.h;
+                    double step = dot * 2.0;
+                    double count_d = ceil((double)r.w / step);
+                    uint32_t dot_count, di;
+                    if (!isfinite(count_d) || count_d <= 0.0) continue;
+                    if (count_d > 4096.0) {
+                        dot_count = 4096u;
+                        step = (double)r.w / (double)dot_count;
+                    } else {
+                        dot_count = (uint32_t)count_d;
+                    }
+                    for (di = 0u; di < dot_count; ++di) {
+                        double dx = (double)r.x + (double)di * step;
+                        double rem = ((double)r.x + (double)r.w) - dx;
+                        double dw;
+                        if (rem <= 0.0) break;
+                        dw = (rem < dot) ? rem : dot;
+                        lnv_canvas_fill_rect(canvas, lnv_rect((float)dx, r.y, (float)dw, r.h), &paint);
+                    }
+                } else {
+                    lnv_canvas_fill_rect(canvas, r, &paint);
+                }
+            }
+        }
+    }
+
     if (should_clip) {
         lnv_canvas_pop(canvas);
     }

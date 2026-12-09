@@ -12,7 +12,7 @@ Clickable push button supporting text, optional child content, and command bindi
 |---|---|---|---|---|---|
 | `text` | `LNV_PROP_TEXT` | `String` | `""` | bindable | Button label text when no explicit child content is set. |
 | `command` | `LNV_PROP_COMMAND` | `CommandRef` | `null` | bindable | Command invoked when the button is clicked. |
-| `variant` | `LNV_PROP_VARIANT` | `Enum` | `"secondary"` | bindable | Visual style variant. |
+| `variant` | `LNV_PROP_VARIANT` | `Enum` | `"secondary"` | bindable | Visual style variant. Mapped by Button to a matching style class (default 'secondary' adds no class); applications should not manually remove variant classes. |
 
 ## Events
 

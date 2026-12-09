@@ -3425,6 +3425,11 @@
           "signature": "LNV_API void lnv_ui_destroy(LnvUi *ui);"
         },
         {
+          "name": "lnv_ui_set_fonts",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_fonts(LnvUi *ui, LnvFontCollection *fonts);"
+        },
+        {
           "name": "lnv_ui_begin_frame",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info);"

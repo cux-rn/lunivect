@@ -1732,6 +1732,17 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
     return ui->layout_error;
 }
 
+void lnv_uilay_invalidate_all_measure_ext_(LnvUi *ui)
+{
+    size_t i;
+    if (ui == NULL) return;
+    if (ui->root.id != 0u) lnv_uilay_invalidate_all_measure_(ui, ui->root);
+    for (i = 0u; i < ui->popups.count; ++i) {
+        LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
+        if (ph.id != 0u) lnv_uilay_invalidate_all_measure_(ui, ph);
+    }
+}
+
 LnvMeasureResult lnv_uilay_measure_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvConstraints outer_c)
 {
     return lnv_uilay_measure_node_(ui, n, outer_c);

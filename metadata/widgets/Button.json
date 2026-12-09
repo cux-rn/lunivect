@@ -11,7 +11,7 @@
   "properties": [
     { "name": "text", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Button label text when no explicit child content is set." },
     { "name": "command", "type": "CommandRef", "default": null, "affects": ["semantics"], "bindable": true, "doc": "Command invoked when the button is clicked." },
-    { "name": "variant", "type": "Enum", "default": "secondary", "values": ["primary", "secondary", "ghost", "danger"], "affects": ["render"], "bindable": true, "doc": "Visual style variant." }
+    { "name": "variant", "type": "Enum", "default": "secondary", "values": ["primary", "secondary", "ghost", "danger"], "affects": ["render"], "bindable": true, "doc": "Visual style variant. Mapped by Button to a matching style class (default 'secondary' adds no class); applications should not manually remove variant classes." }
   ],
   "events": [
     { "name": "onClick", "args": null, "routing": "bubble", "doc": "Raised when the button is activated by pointer or keyboard." }
