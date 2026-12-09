@@ -11,6 +11,7 @@
 - [Public C API Signatures](#public-c-api-signatures)
   - [Module animation](#module-animation) (31 functions, 21 types)
   - [Module app](#module-app) (24 functions, 9 types)
+  - [Module audio](#module-audio) (46 functions, 31 types)
   - [Module core](#module-core) (214 functions, 85 types)
   - [Module gpu](#module-gpu) (80 functions, 64 types)
   - [Module image](#module-image) (5 functions, 6 types)
@@ -554,6 +555,61 @@ LNV_API LnvUi *lnv_window_ui(const LnvWindow *window);;
 LNV_API void *lnv_window_user(const LnvWindow *window);;
 LNV_API void lnv_window_request_frame(LnvWindow *window);;
 LNV_API void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode);;
+```
+
+### Module audio
+
+Headers: `lunivect/audio.h`
+
+Types: `LnvAudioBus`, `LnvAudioDsp`, `LnvAudioTap`, `LnvAudioFormat`, `LnvAudioSpec`, `LnvAudioMode`, `LnvAudioChainInfo`, `LnvAudioStreamState`, `LnvAudioPosition`, `LnvAudioEngineFlags`, `LnvAudioEngineDesc`, `LnvAudioDeviceInfo`, `LnvAudioDisconnectPolicy`, `LnvAudioEventKind`, `LnvAudioEvent`, `LnvAudioEventFn`, `LnvAudioOutputDesc`, `LnvAudioStreamDesc`, `LnvAudioBusDesc`, `LnvAudioDspKind`, `LnvAudioEqBandType`, `LnvAudioEqBand`, `LnvAudioLimiterParams`, `LnvAudioStretchParams`, `LnvAudioDspDesc`, `LnvAudioFftWindow`, `LnvAudioTapDesc`, `LnvAudioMeter`, `LnvAudioPeak`, `LnvAudioWaveformDesc`, `LnvAudioBpmResult`
+
+```c
+LNV_API LnvResult lnv_audio_engine_create(LnvContext *ctx, const LnvAudioEngineDesc *desc, LnvAudioEngine **out_engine);;
+LNV_API void lnv_audio_engine_destroy(LnvAudioEngine *engine);;
+LNV_API LnvResult lnv_audio_engine_list_devices(LnvAudioEngine *engine, LnvAudioDeviceInfo *out_devices, uint32_t max, uint32_t *out_count);;
+LNV_API LnvResult lnv_audio_engine_probe_format(LnvAudioEngine *engine, const char *device_id, LnvAudioMode mode, LnvAudioSpec spec);;
+LNV_API LnvResult lnv_audio_output_open(LnvAudioEngine *engine, const LnvAudioOutputDesc *desc, LnvAudioOutput **out_output);;
+LNV_API void lnv_audio_output_close(LnvAudioOutput *output);;
+LNV_API LnvResult lnv_audio_output_poll(LnvAudioOutput *output);;
+LNV_API LnvResult lnv_audio_output_chain_info(const LnvAudioOutput *output, LnvAudioChainInfo *out_info);;
+LNV_API LnvAudioBus lnv_audio_output_master_bus(const LnvAudioOutput *output);;
+LNV_API LnvResult lnv_audio_output_set_hardware_volume(LnvAudioOutput *output, float volume);;
+LNV_API LnvResult lnv_audio_output_render_offline(LnvAudioOutput *output, void *out_pcm, uint32_t frame_count);;
+LNV_API LnvResult lnv_audio_stream_create(LnvAudioOutput *output, const LnvAudioStreamDesc *desc, LnvAudioStream *out_stream);;
+LNV_API void lnv_audio_stream_destroy(LnvAudioOutput *output, LnvAudioStream stream);;
+LNV_API LnvResult lnv_audio_stream_play(LnvAudioOutput *output, LnvAudioStream stream);;
+LNV_API LnvResult lnv_audio_stream_pause(LnvAudioOutput *output, LnvAudioStream stream);;
+LNV_API LnvResult lnv_audio_stream_stop(LnvAudioOutput *output, LnvAudioStream stream);;
+LNV_API LnvResult lnv_audio_stream_seek_reset(LnvAudioOutput *output, LnvAudioStream stream, int64_t content_ns);;
+LNV_API LnvResult lnv_audio_stream_set_gain(LnvAudioOutput *output, LnvAudioStream stream, float linear_gain);;
+LNV_API LnvResult lnv_audio_stream_set_pan(LnvAudioOutput *output, LnvAudioStream stream, float pan);;
+LNV_API LnvResult lnv_audio_stream_set_muted(LnvAudioOutput *output, LnvAudioStream stream, bool muted);;
+LNV_API LnvResult lnv_audio_stream_position(const LnvAudioOutput *output, LnvAudioStream stream, LnvAudioPosition *out_pos);;
+LNV_API uint32_t lnv_audio_stream_writable_frames(const LnvAudioOutput *output, LnvAudioStream stream);;
+LNV_API LnvResult lnv_audio_stream_write_pcm(LnvAudioOutput *output, LnvAudioStream stream, const void *pcm, uint32_t frame_count, uint32_t *out_written);;
+LNV_API LnvResult lnv_audio_stream_mark_eos(LnvAudioOutput *output, LnvAudioStream stream);;
+LNV_API LnvResult lnv_audio_bus_create(LnvAudioOutput *output, const LnvAudioBusDesc *desc, LnvAudioBus *out_bus);;
+LNV_API void lnv_audio_bus_destroy(LnvAudioOutput *output, LnvAudioBus bus);;
+LNV_API LnvResult lnv_audio_bus_set_gain(LnvAudioOutput *output, LnvAudioBus bus, float linear_gain);;
+LNV_API LnvResult lnv_audio_bus_set_muted(LnvAudioOutput *output, LnvAudioBus bus, bool muted);;
+LNV_API LnvResult lnv_audio_dsp_create(LnvAudioOutput *output, const LnvAudioDspDesc *desc, LnvAudioDsp *out_dsp);;
+LNV_API void lnv_audio_dsp_destroy(LnvAudioOutput *output, LnvAudioDsp dsp);;
+LNV_API LnvResult lnv_audio_dsp_set_bypass(LnvAudioOutput *output, LnvAudioDsp dsp, bool bypass);;
+LNV_API LnvResult lnv_audio_dsp_set_eq_bands(LnvAudioOutput *output, LnvAudioDsp dsp, const LnvAudioEqBand *bands, uint32_t count);;
+LNV_API LnvResult lnv_audio_dsp_set_limiter(LnvAudioOutput *output, LnvAudioDsp dsp, const LnvAudioLimiterParams *params);;
+LNV_API LnvResult lnv_audio_dsp_set_stretch(LnvAudioOutput *output, LnvAudioDsp dsp, const LnvAudioStretchParams *params);;
+LNV_API LnvResult lnv_audio_tap_create(LnvAudioOutput *output, const LnvAudioTapDesc *desc, LnvAudioTap *out_tap);;
+LNV_API void lnv_audio_tap_destroy(LnvAudioOutput *output, LnvAudioTap tap);;
+LNV_API LnvResult lnv_audio_tap_read_meter(LnvAudioOutput *output, LnvAudioTap tap, LnvAudioMeter *out_meter);;
+LNV_API LnvResult lnv_audio_tap_read_spectrum(LnvAudioOutput *output, LnvAudioTap tap, float *out_bins_db, uint32_t bin_count, uint32_t *out_written);;
+LNV_API LnvResult lnv_audio_waveform_builder_create(LnvContext *ctx, const LnvAudioWaveformDesc *desc, uint32_t channels, LnvAudioWaveformBuilder **out_builder);;
+LNV_API LnvResult lnv_audio_waveform_builder_push_f32(LnvAudioWaveformBuilder *b, const float *interleaved_pcm, uint32_t frame_count);;
+LNV_API LnvResult lnv_audio_waveform_builder_finish(LnvAudioWaveformBuilder *b, LnvAudioWaveform **out_waveform);;
+LNV_API void lnv_audio_waveform_builder_destroy(LnvAudioWaveformBuilder *b);;
+LNV_API void lnv_audio_waveform_destroy(LnvAudioWaveform *wf);;
+LNV_API uint32_t lnv_audio_waveform_level_count(const LnvAudioWaveform *wf);;
+LNV_API uint32_t lnv_audio_waveform_level_peaks(const LnvAudioWaveform *wf, uint32_t level, const LnvAudioPeak **out_peaks);;
+LNV_API LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved_pcm, uint32_t frame_count, uint32_t sample_rate, uint32_t channels, LnvAudioBpmResult *out_result);;
 ```
 
 ### Module core
