@@ -4,6 +4,15 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-RFC-03：`RFC-0014` 草稿（Phase 3 控件与 `LnvListModel`）（分支 `neon/T3-RFC-03-phase3-widgets`，指向 `main`）
+
+状态：`in progress`（起草 `docs/rfc/0014-phase3-widgets-and-list-model.md`（Draft，不修改公共头文件与实现代码）：完整定义 `LnvListModel` SPI、`ListView`（固定 O(1) / 可变 Fenwick 树虚拟化 + 稳态零分配回收池 + 范围压缩多选）、`SplitView`、`Menu`/`MenuItem`/`MenuSeparator`、`Dialog`、`TabView`、`LNV_WIDGETS_OPUS`、9 个新增 `LnvSemanticRole` 与内置主题增补，并列出 3 个待 Claude 决定的未决问题。本机已过 `check_repo.py`；待 Claude 审定）。
+
+### 做了什么
+- `docs/rfc/0014-phase3-widgets-and-list-model.md`：核对 `include/lunivect/ui.h`、`metadata/ids.json`、`ScrollView.json`、`Slider.json`、`Window.json` 后起草完整公共 C API 与元数据设计，确保复用同名属性（`orientation`、`scrollOffset`、`gap`、`title`、`text`、`iconName`、`command`、`checked`）时类型与枚举序零冲突。
+
+---
+
 ## 2026-12-09 · Neon · T2-BENCH-02 剩余部分（PR #99 审查修改）：Gallery B-R2D-UI、GPU 时间戳、DXGI 显存、Linux 基线与报告虚拟适配器脱敏（分支 `neon/T2-BENCH-02-bench-ext`，指向 `main`）
 
 状态：`in progress`（完成 `T2-BENCH-02` 全部剩余项并按 PR #99 审查意见在 `tools/bench/bench.py` 与既有报告中将虚拟显示适配器统一匿名化为 `virtual display adapter #1…#N`、去掉驱动版本、保留数量，新增 `test_virtual_display_adapters_sanitized` 测试并通过 15/15；合并 `main`（含 PR #98、#96）并将 `TASKS.md` 中 `T2-AI-01`、`T2-BENCH-02` 标为 `done`，注明 Phase 2 代码全部交付，仅剩负责人 Gallery 30 分钟体验验收与 R2 设备性能核对。本机验证：Windows 4 个预设、`test_bench.py` 15/15、`check_repo.py` 与 `schemas/benchmark-report.schema.json` 全过；Linux X11/Wayland、macOS、Android 待 CI 验证）。
