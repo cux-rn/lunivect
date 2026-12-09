@@ -6,12 +6,28 @@
 
 ## 2026-12-09 · Neon · T3-RFC-02：`RFC-0013` 按审查意见定稿转 `Accepted`（Media 音频解码、元数据解析与 `LnvAudioStream` 供流桥接公共 API）（分支 `neon/T3-RFC-02-media-audio-api`，指向 `main`）
 
-状态：`in progress`（已按 PR #109 全部 12 条审查意见与 2 项未决问题决定修订 `docs/rfc/0013-media-audio-api.md` 并转 `Accepted（2026-12-09，Claude）`，同步登记 `DECISIONS.md` 并合并 `origin/main` 解决 PR #110 合入后的 `HANDOFF.md` 冲突；已获 Claude 审查通过并打 `merge-on-green`，冲突解决提交待 Claude 复核后自动合并）。
+状态：`in progress`（已按 PR #109 全部 12 条审查意见与 2 项未决问题决定修订 `docs/rfc/0013-media-audio-api.md` 并转 `Accepted（2026-12-09，Claude）`，同步登记 `DECISIONS.md` 并合并 `origin/main` 解决 PR #110 与 PR #108 合入后的 `DECISIONS.md`/`HANDOFF.md` 冲突；已获 Claude 审查通过并打 `merge-on-green`，冲突解决提交待 Claude 复核后自动合并）。
 
 ### 做了什么（PR #109 审查 12 条 + 2 项未决问题落实）
 - **未决问题 1 & 2 定稿（记入 `DECISIONS.md`）**：每活跃 feeder 一条独立轻线程 + 环满时定时等待（`clamp(buffered_ms/2, 2 ms, 20 ms)`，音频线程永不发信号）；采纳 `lnv_media_audio_feeder_take_finished(feeder, &out_decoder, &out_boundary_frame, &out_boundary_ns)` 并在真实切换时刻记录流 content 时间边界（删去 `queue_next` 的边界输出参数）；
 - **Feeder（#3–#6）**：`feeder_seek` 改为异步零 IO（暂停写环 → `seek_reset(target_ns)` → 投递精确 seek 至供流线程立即返回，仅支持 `EXACT`、`FAST` 返回 `UNSUPPORTED`）；补全 `LnvMediaReader` / `LnvFileSystem`（已核对 `src/core/fs.c` 跨线程与原生 64 位 seek/无 mmap 规则）与挂载 feeder 期间禁调解码器（Debug 断言）；后台解码/IO 错误停止推送、调用 `mark_eos` 并上报 `last_decode_error`；`LnvMediaReader` 新增可选线程安全 `cancel` 回调以缩短 `feeder_destroy` 最坏阻塞；
 - **解码与元数据（#7–#12）**：明确 MP3（已核对 `dr_mp3.h` LAME/Xing delay+padding 自动裁剪）、AAC/ALAC（`iTunSMPB`/`elst`）与 Opus（`pre_skip` + 末页 `granulepos`）无缝裁剪规则并在测试计划补两曲 MP3/AAC 逐样本连续测项；明确 Windows Layer 3 COM（容忍 STA `RPC_E_CHANGED_MODE`）与 `MFStartup` 配对调用（T3-MED-01 实现时按对象配对调用、不维护全局计数，且 `write_pcm` 前先以 `acquire` 检 seek 请求）；明确 Opus 默认应用 `output_gain` 且 `R128_*` 相对其后电平；禁止有损整数变窄（返回 `INVALID_ARGUMENT`）；`audio_feeder.c` 独立 TU 仅在 `LNV_ENABLE_AUDIO=ON` 编译支持 `MEDIA=ON` + `AUDIO=OFF`；多值标签首值入字段、其余进 `extra_tags`，封面类型 `0..20` 原样透传。
+
+---
+
+## 2026-12-09 · Neon · T3-ADR-04：`ADR-0016` 按审查意见定稿转 `Accepted`（SpeexDSP 1.2.1 复现程序与原始输出入库、`os_support.h` 分配器钩子实核、官方 1.2.1 tarball 锁定）+ `RFC-0012` 第 210 行措辞修正（分支 `neon/T3-ADR-04-audio-resampler`，指向 `main`）
+
+状态：`done (CI)`（PR #108 已合并入 `main`；已按 PR #108 全部 3 条审查意见修订，将 `docs/adr/0016-audio-resampler.md` 转为 `Accepted（2026-12-09，Claude）`，同步登记 `DECISIONS.md`；复现程序与原始输出已入库）。
+
+### 做了什么（PR #108 审查 3 条落实）
+1. **测量程序与原始输出入库**：新增 `tools/bench/bench_speex_resampler.c`、`reports/2026-12-09-adr0016-speexdsp/measurement_output.txt` 与 `reports/2026-12-09-adr0016-speexdsp/README.md`（写明官方 tarball 下载、SHA-256 核验与复现命令），ADR 表格全部注明数据来源；
+2. **源码实核 `resample.c:64–79` 与 `os_support.h` 分配器钩子路径**：明确禁止定义 `OUTSIDE_SPEEX`，最小文件集增至 7 文件（纳入 `os_support.h`），通过 `OVERRIDE_SPEEX_*` + 16 字节对齐大小前缀头 + 属主线程短生命周期线程局部 `LnvAllocator *`（Debug 断言非音频实时线程）路由分配，`live_after_destroy == 0` 且 RT 期间 `0 alloc / 0 realloc / 0 free`；
+3. **版本锁定**：删去 `7a158783df` 分支，严格锁定官方 `speexdsp-1.2.1.tar.gz`（包裹 TU 先 `#include <stdint.h>` 再 `#include "resample.c"`，不打补丁）。
+
+### 官方下载核验记录（AGENTS.md §3 第 7 条，仅用于本地复现评估未入库）
+- 文件：`speexdsp-1.2.1.tar.gz`（922,584 B）
+- 来源：`https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz`（官方校验文件 `https://downloads.xiph.org/releases/speex/SHA256SUMS.txt`）
+- SHA-256：`8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d`（与官方 `SHA256SUMS.txt` 逐位一致）
 
 ---
 
@@ -33,7 +49,7 @@
   - `src/ui/widgets/widget_tab_view.c`（`TabView`）：非激活页保留全部状态且通过 `HIDDEN_BY_PARENT` 跳过测量/排列/绘制/命中/焦点/语义（切换时若焦点在被隐藏页则移出）、禁用页签跳过、`LNV_SEM_ACTION_SET_VALUE`（Int32/Float 及禁用项 `PRECONDITION`）、`onTabCloseRequested` 不自动销毁页节点、删页自动修正 `selectedIndex` 与 `onTabChange`、`Ctrl+Tab`/`Ctrl+Shift+Tab`、四方位 `tabPlacement`（含 RTL）与 `scroll`/`shrink` 溢出，稳态切页零堆分配。
 - **测试与 Gallery**：
   - `tests/ui/widgets/test_widgets_overlays.c`（`ui.widgets.overlays`）：4 组测试覆盖上述全部语义与 `TabView` 100 次 `Ctrl+Tab` 切页 **0 堆分配 / 0 realloc / 0 free**；
-  - `apps/gallery/gallery_pages.{h,c}` 与 `tests/apps/test_gallery.c`：新增第 10 页 `Tabs & Overlays`（3 页签 `TabView` + 可交互 `Menu`/子菜单 + 模态 `Dialog`），新增 3 张 Golden（`gallery_overlays_tabs_100`、`gallery_overlays_menu_100`、`gallery_overlays_dialog_dark_100`）并更新既有 13 张页的侧边栏（共 16×3 = 48 张 Gallery Golden，D3D11 与 Vulkan lavapipe 均已通过并目视复核，Metal 参考图已同步待 CI 验证）。
+  - `apps/gallery/gallery_pages.{h,c}` 与 `tests/apps/test_gallery.c`：新增第 10 页 `Tabs & Overlays`（3 页签 `TabView` + 可交互 `Menu`/子菜单 + 模态 `Dialog`），新增 3 张 Golden（`gallery_overlays_tabs_100`、`gallery_overlays_menu_100`、`gallery_overlays_dialog_dark_100`）并更新既有 13 张页的侧边栏（共 16×3 = 48 张 Gallery Golden，D3D11 与 Vulkan lavapipe 均已通过并目视复核，Metal CI 已过）。
 
 ---
 

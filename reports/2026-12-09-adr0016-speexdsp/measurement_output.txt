@@ -1,0 +1,192 @@
+=== SpeexDSP 1.2.1 Resampler Real Measurement Harness (os_support.h OVERRIDE_SPEEX_* path) ===
+  [Linear Q=0] 44100 -> 48000 Hz Passband:
+    frac=0.02 (441 Hz): gain=-0.0029 dB
+    frac=0.10 (2205 Hz): gain=-0.0715 dB
+    frac=0.25 (5512 Hz): gain=-0.4488 dB
+    frac=0.50 (11025 Hz): gain=-1.8241 dB
+    frac=0.70 (15435 Hz): gain=-3.6533 dB
+    frac=0.80 (17640 Hz): gain=-4.8400 dB
+    frac=0.85 (18742 Hz): gain=-5.5079 dB
+    frac=0.88 (19404 Hz): gain=-5.9343 dB
+    frac=0.90 (19845 Hz): gain=-6.2295 dB
+    frac=0.92 (20286 Hz): gain=-6.5336 dB | image@23814 Hz = -9.32 dB
+    frac=0.94 (20727 Hz): gain=-6.8469 dB | image@23373 Hz = -8.93 dB
+    frac=0.95 (20948 Hz): gain=-7.0071 dB | image@23152 Hz = -8.75 dB
+  => Passband [0..0.90*Nyq]: min=-6.2295 dB, max=-0.0029 dB, ripple=6.2266 dB | worst image (<=0.90*Nyq) = -200.00 dB (in=0 Hz -> img=0 Hz)
+  [Linear Q=0] 96000 -> 48000 Hz Passband:
+    frac=0.02 (480 Hz): gain=-0.0000 dB
+    frac=0.10 (2400 Hz): gain=+0.0000 dB
+    frac=0.25 (6000 Hz): gain=-0.0000 dB
+    frac=0.50 (12000 Hz): gain=+0.0000 dB
+    frac=0.70 (16800 Hz): gain=+0.0000 dB
+    frac=0.80 (19200 Hz): gain=+0.0000 dB
+    frac=0.85 (20400 Hz): gain=+0.0000 dB
+    frac=0.88 (21120 Hz): gain=+0.0000 dB
+    frac=0.90 (21600 Hz): gain=+0.0000 dB
+    frac=0.92 (22080 Hz): gain=+0.0000 dB
+    frac=0.94 (22560 Hz): gain=+0.0000 dB
+    frac=0.95 (22800 Hz): gain=+0.0000 dB
+  => Passband [0..0.90*Nyq]: min=-0.0000 dB, max=+0.0000 dB, ripple=0.0000 dB
+  [Linear Q=0] 96000 -> 48000 Hz Stopband Alias Rejection:
+    stop_in=24500 Hz -> alias@23500 Hz: -0.00 dB
+    stop_in=25000 Hz -> alias@23000 Hz: -0.00 dB
+    stop_in=26000 Hz -> alias@22000 Hz: -0.00 dB
+    stop_in=28000 Hz -> alias@20000 Hz: -0.00 dB
+    stop_in=32000 Hz -> alias@16000 Hz: -0.00 dB
+    stop_in=40000 Hz -> alias@8000 Hz: -0.00 dB
+    stop_in=44000 Hz -> alias@4000 Hz: -0.00 dB
+  => Worst stopband alias (>=25 kHz): -0.00 dB
+  [SpeexDSP Q=6] 44100 -> 48000 Hz Passband:
+    frac=0.02 (441 Hz): gain=-0.0000 dB
+    frac=0.10 (2205 Hz): gain=-0.0000 dB
+    frac=0.25 (5512 Hz): gain=-0.0000 dB
+    frac=0.50 (11025 Hz): gain=-0.0000 dB
+    frac=0.70 (15435 Hz): gain=-0.0000 dB
+    frac=0.80 (17640 Hz): gain=-0.0001 dB
+    frac=0.85 (18742 Hz): gain=-0.0001 dB
+    frac=0.88 (19404 Hz): gain=-0.0005 dB
+    frac=0.90 (19845 Hz): gain=-0.1011 dB
+    frac=0.92 (20286 Hz): gain=-1.0648 dB | image@23814 Hz = -108.67 dB
+    frac=0.94 (20727 Hz): gain=-4.5379 dB | image@23373 Hz = -120.50 dB
+    frac=0.95 (20948 Hz): gain=-7.8099 dB | image@23152 Hz = -102.32 dB
+  => Passband [0..0.90*Nyq]: min=-0.1011 dB, max=-0.0000 dB, ripple=0.1011 dB | worst image (<=0.90*Nyq) = -200.00 dB (in=0 Hz -> img=0 Hz)
+  [SpeexDSP Q=6] 96000 -> 48000 Hz Passband:
+    frac=0.02 (480 Hz): gain=-0.0000 dB
+    frac=0.10 (2400 Hz): gain=-0.0000 dB
+    frac=0.25 (6000 Hz): gain=-0.0000 dB
+    frac=0.50 (12000 Hz): gain=+0.0000 dB
+    frac=0.70 (16800 Hz): gain=+0.0000 dB
+    frac=0.80 (19200 Hz): gain=-0.0001 dB
+    frac=0.85 (20400 Hz): gain=+0.0001 dB
+    frac=0.88 (21120 Hz): gain=-0.0037 dB
+    frac=0.90 (21600 Hz): gain=-0.2077 dB
+    frac=0.92 (22080 Hz): gain=-1.6236 dB
+    frac=0.94 (22560 Hz): gain=-6.0206 dB
+    frac=0.95 (22800 Hz): gain=-9.9382 dB
+  => Passband [0..0.90*Nyq]: min=-0.2077 dB, max=+0.0001 dB, ripple=0.2077 dB
+  [SpeexDSP Q=6] 96000 -> 48000 Hz Stopband Alias Rejection:
+    stop_in=24500 Hz -> alias@23500 Hz: -101.10 dB
+    stop_in=25000 Hz -> alias@23000 Hz: -105.05 dB
+    stop_in=26000 Hz -> alias@22000 Hz: -103.53 dB
+    stop_in=28000 Hz -> alias@20000 Hz: -111.19 dB
+    stop_in=32000 Hz -> alias@16000 Hz: -120.16 dB
+    stop_in=40000 Hz -> alias@8000 Hz: -124.16 dB
+    stop_in=44000 Hz -> alias@4000 Hz: -112.16 dB
+  => Worst stopband alias (>=25 kHz): -103.53 dB
+  [SpeexDSP Q=8] 44100 -> 48000 Hz Passband:
+    frac=0.02 (441 Hz): gain=-0.0000 dB
+    frac=0.10 (2205 Hz): gain=-0.0000 dB
+    frac=0.25 (5512 Hz): gain=-0.0000 dB
+    frac=0.50 (11025 Hz): gain=-0.0000 dB
+    frac=0.70 (15435 Hz): gain=-0.0001 dB
+    frac=0.80 (17640 Hz): gain=-0.0001 dB
+    frac=0.85 (18742 Hz): gain=-0.0001 dB
+    frac=0.88 (19404 Hz): gain=-0.0001 dB
+    frac=0.90 (19845 Hz): gain=-0.0002 dB
+    frac=0.92 (20286 Hz): gain=-0.0002 dB | image@23814 Hz = -113.48 dB
+    frac=0.94 (20727 Hz): gain=-0.4658 dB | image@23373 Hz = -119.96 dB
+    frac=0.95 (20948 Hz): gain=-2.0982 dB | image@23152 Hz = -112.35 dB
+  => Passband [0..0.90*Nyq]: min=-0.0002 dB, max=-0.0000 dB, ripple=0.0002 dB | worst image (<=0.90*Nyq) = -200.00 dB (in=0 Hz -> img=0 Hz)
+  [SpeexDSP Q=8] 96000 -> 48000 Hz Passband:
+    frac=0.02 (480 Hz): gain=-0.0000 dB
+    frac=0.10 (2400 Hz): gain=-0.0000 dB
+    frac=0.25 (6000 Hz): gain=-0.0000 dB
+    frac=0.50 (12000 Hz): gain=-0.0000 dB
+    frac=0.70 (16800 Hz): gain=-0.0000 dB
+    frac=0.80 (19200 Hz): gain=-0.0000 dB
+    frac=0.85 (20400 Hz): gain=-0.0000 dB
+    frac=0.88 (21120 Hz): gain=-0.0000 dB
+    frac=0.90 (21600 Hz): gain=-0.0000 dB
+    frac=0.92 (22080 Hz): gain=-0.0001 dB
+    frac=0.94 (22560 Hz): gain=-0.4657 dB
+    frac=0.95 (22800 Hz): gain=-2.0980 dB
+  => Passband [0..0.90*Nyq]: min=-0.0000 dB, max=-0.0000 dB, ripple=0.0000 dB
+  [SpeexDSP Q=8] 96000 -> 48000 Hz Stopband Alias Rejection:
+    stop_in=24500 Hz -> alias@23500 Hz: -105.70 dB
+    stop_in=25000 Hz -> alias@23000 Hz: -106.60 dB
+    stop_in=26000 Hz -> alias@22000 Hz: -130.61 dB
+    stop_in=28000 Hz -> alias@20000 Hz: -108.97 dB
+    stop_in=32000 Hz -> alias@16000 Hz: -112.18 dB
+    stop_in=40000 Hz -> alias@8000 Hz: -112.00 dB
+    stop_in=44000 Hz -> alias@4000 Hz: -117.02 dB
+  => Worst stopband alias (>=25 kHz): -106.60 dB
+  [SpeexDSP Q=9] 44100 -> 48000 Hz Passband:
+    frac=0.02 (441 Hz): gain=-0.0000 dB
+    frac=0.10 (2205 Hz): gain=-0.0000 dB
+    frac=0.25 (5512 Hz): gain=-0.0000 dB
+    frac=0.50 (11025 Hz): gain=-0.0000 dB
+    frac=0.70 (15435 Hz): gain=-0.0000 dB
+    frac=0.80 (17640 Hz): gain=-0.0000 dB
+    frac=0.85 (18742 Hz): gain=-0.0000 dB
+    frac=0.88 (19404 Hz): gain=-0.0000 dB
+    frac=0.90 (19845 Hz): gain=-0.0000 dB
+    frac=0.92 (20286 Hz): gain=-0.0000 dB | image@23814 Hz = -124.21 dB
+    frac=0.94 (20727 Hz): gain=-0.0400 dB | image@23373 Hz = -122.90 dB
+    frac=0.95 (20948 Hz): gain=-0.4964 dB | image@23152 Hz = -125.25 dB
+  => Passband [0..0.90*Nyq]: min=-0.0000 dB, max=-0.0000 dB, ripple=0.0000 dB | worst image (<=0.90*Nyq) = -200.00 dB (in=0 Hz -> img=0 Hz)
+  [SpeexDSP Q=9] 96000 -> 48000 Hz Passband:
+    frac=0.02 (480 Hz): gain=-0.0000 dB
+    frac=0.10 (2400 Hz): gain=-0.0000 dB
+    frac=0.25 (6000 Hz): gain=-0.0000 dB
+    frac=0.50 (12000 Hz): gain=-0.0000 dB
+    frac=0.70 (16800 Hz): gain=-0.0000 dB
+    frac=0.80 (19200 Hz): gain=-0.0000 dB
+    frac=0.85 (20400 Hz): gain=+0.0000 dB
+    frac=0.88 (21120 Hz): gain=-0.0000 dB
+    frac=0.90 (21600 Hz): gain=+0.0000 dB
+    frac=0.92 (22080 Hz): gain=+0.0000 dB
+    frac=0.94 (22560 Hz): gain=-0.0400 dB
+    frac=0.95 (22800 Hz): gain=-0.4964 dB
+  => Passband [0..0.90*Nyq]: min=-0.0000 dB, max=+0.0000 dB, ripple=0.0000 dB
+  [SpeexDSP Q=9] 96000 -> 48000 Hz Stopband Alias Rejection:
+    stop_in=24500 Hz -> alias@23500 Hz: -129.98 dB
+    stop_in=25000 Hz -> alias@23000 Hz: -120.15 dB
+    stop_in=26000 Hz -> alias@22000 Hz: -128.46 dB
+    stop_in=28000 Hz -> alias@20000 Hz: -138.49 dB
+    stop_in=32000 Hz -> alias@16000 Hz: -146.49 dB
+    stop_in=40000 Hz -> alias@8000 Hz: -137.52 dB
+    stop_in=44000 Hz -> alias@4000 Hz: -132.67 dB
+  => Worst stopband alias (>=25 kHz): -120.15 dB
+  [SpeexDSP Q=10] 44100 -> 48000 Hz Passband:
+    frac=0.02 (441 Hz): gain=-0.0000 dB
+    frac=0.10 (2205 Hz): gain=-0.0000 dB
+    frac=0.25 (5512 Hz): gain=-0.0000 dB
+    frac=0.50 (11025 Hz): gain=-0.0000 dB
+    frac=0.70 (15435 Hz): gain=-0.0000 dB
+    frac=0.80 (17640 Hz): gain=-0.0000 dB
+    frac=0.85 (18742 Hz): gain=-0.0000 dB
+    frac=0.88 (19404 Hz): gain=-0.0000 dB
+    frac=0.90 (19845 Hz): gain=-0.0000 dB
+    frac=0.92 (20286 Hz): gain=-0.0000 dB | image@23814 Hz = -131.62 dB
+    frac=0.94 (20727 Hz): gain=-0.0000 dB | image@23373 Hz = -125.60 dB
+    frac=0.95 (20948 Hz): gain=-0.0049 dB | image@23152 Hz = -131.58 dB
+  => Passband [0..0.90*Nyq]: min=-0.0000 dB, max=-0.0000 dB, ripple=0.0000 dB | worst image (<=0.90*Nyq) = -200.00 dB (in=0 Hz -> img=0 Hz)
+  [SpeexDSP Q=10] 96000 -> 48000 Hz Passband:
+    frac=0.02 (480 Hz): gain=-0.0000 dB
+    frac=0.10 (2400 Hz): gain=-0.0000 dB
+    frac=0.25 (6000 Hz): gain=-0.0000 dB
+    frac=0.50 (12000 Hz): gain=-0.0000 dB
+    frac=0.70 (16800 Hz): gain=-0.0000 dB
+    frac=0.80 (19200 Hz): gain=-0.0000 dB
+    frac=0.85 (20400 Hz): gain=-0.0000 dB
+    frac=0.88 (21120 Hz): gain=-0.0000 dB
+    frac=0.90 (21600 Hz): gain=+0.0000 dB
+    frac=0.92 (22080 Hz): gain=-0.0000 dB
+    frac=0.94 (22560 Hz): gain=-0.0000 dB
+    frac=0.95 (22800 Hz): gain=-0.0048 dB
+  => Passband [0..0.90*Nyq]: min=-0.0000 dB, max=+0.0000 dB, ripple=0.0000 dB
+  [SpeexDSP Q=10] 96000 -> 48000 Hz Stopband Alias Rejection:
+    stop_in=24500 Hz -> alias@23500 Hz: -126.96 dB
+    stop_in=25000 Hz -> alias@23000 Hz: -125.45 dB
+    stop_in=26000 Hz -> alias@22000 Hz: -137.04 dB
+    stop_in=28000 Hz -> alias@20000 Hz: -130.93 dB
+    stop_in=32000 Hz -> alias@16000 Hz: -142.09 dB
+    stop_in=40000 Hz -> alias@8000 Hz: -127.41 dB
+    stop_in=44000 Hz -> alias@4000 Hz: -134.48 dB
+  => Worst stopband alias (>=25 kHz): -125.45 dB
+
+=== Real-Time Zero-Allocation Probe & CPU Cost ===
+[RT Probe Q=6, 44.1->48k stereo, 1000x256 frames] init_allocs=6 init_bytes=8368 | RT allocs=0 reallocs=0 frees=0 | live_after_destroy=0 | latency(in=48,out=52) | 32.79 us/block (0.61% of 5.33ms) | out_frames=278639
+[RT Probe Q=8, 44.1->48k stereo, 1000x256 frames] init_allocs=6 init_bytes=12976 | RT allocs=0 reallocs=0 frees=0 | live_after_destroy=0 | latency(in=80,out=87) | 55.39 us/block (1.04% of 5.33ms) | out_frames=278639
+[RT Probe Q=9, 44.1->48k stereo, 1000x256 frames] init_allocs=6 init_bytes=27568 | RT allocs=0 reallocs=0 frees=0 | live_after_destroy=0 | latency(in=96,out=104) | 127.47 us/block (2.39% of 5.33ms) | out_frames=278639
+[RT Probe Q=10, 44.1->48k stereo, 1000x256 frames] init_allocs=6 init_bytes=36272 | RT allocs=0 reallocs=0 frees=0 | live_after_destroy=0 | latency(in=128,out=139) | 169.37 us/block (3.18% of 5.33ms) | out_frames=278639

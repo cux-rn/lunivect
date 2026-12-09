@@ -207,7 +207,7 @@ typedef struct LnvAudioChainInfo {
   - 通带纹波（Passband ripple）：`0` 至 `0.90 × Nyquist` 内 **≤ ±0.05 dB**；
   - 阻带衰减（Stopband attenuation）：**≥ 100 dB**；
   - 实时约束：`process()` 期间 **0 堆分配、0 锁**，仅在流创建/采样率变化时于非实时线程初始化。
-- **选定方案与 ADR 约束**：选定 **`SpeexDSP` 重采样器**（仅取单文件 `resample.c` + `speex_resampler.h`，BSD-3-Clause，约 +12–16 KiB，质量档 8–10 实测通带纹波 `< 0.01 dB`、阻带衰减 `> 100 dB`，`speex_resampler_process_interleaved_float` 零堆分配，且支持固定延迟查询纳入 `dsp_latency_ns`）；按 `AGENTS.md` §2 第 7 条，在 `T3-AUD-01` 正式入库前须另写 **`ADR-0016`** 实测验证许可证、体积、通带/阻带实测曲线与零分配探针并获 Claude 批准（若 ADR 评审倾向零新增第三方依赖，则备选为在 `src/audio/` 自研 Kaiser 窗多相 sinc 重采样器并达同等指标）。
+- **选定方案与 ADR 约束**：选定 **`SpeexDSP` 重采样器**（仅取单文件 `resample.c` + `speex_resampler.h` 等最小集合，BSD-3-Clause，约 +11–16 KiB，质量档 8–10 上游给出的指标满足通带平坦与 > 100 dB 阻带衰减，待 `ADR-0016` 审定后回填实测值，`speex_resampler_process_interleaved_float` 零堆分配，且支持固定延迟查询纳入 `dsp_latency_ns`）；按 `AGENTS.md` §2 第 7 条，在 `T3-AUD-01` 正式入库前须经 **`ADR-0016`** 实测验证许可证、体积、通带/阻带实测曲线与零分配探针并获 Claude 批准（若 ADR 评审倾向零新增第三方依赖，则备选为在 `src/audio/` 自研 Kaiser 窗多相 sinc 重采样器并达同等指标）。
 
 ---
 
