@@ -23,7 +23,9 @@
     "Text": 21,
     "TextField": 22,
     "Tooltip": 23,
-    "Window": 24
+    "Window": 24,
+    "ListView": 25,
+    "SplitView": 26
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -111,14 +113,30 @@
     "width": 83,
     "windowChrome": 84,
     "wrap": 85,
-    "zIndex": 86
+    "zIndex": 86,
+    "SplitView.collapsed": 87,
+    "SplitView.collapsible": 88,
+    "SplitView.maxSize": 89,
+    "SplitView.minSize": 90,
+    "SplitView.size": 91,
+    "estimatedItemExtent": 92,
+    "itemExtent": 93,
+    "liveResize": 94,
+    "overscan": 95,
+    "scrollBarVisibility": 96,
+    "selectionMode": 97,
+    "splitterHitThickness": 98,
+    "splitterThickness": 99
   },
   "events": {
     "onChange": 256,
     "onClick": 14,
     "onScroll": 20,
     "onSubmit": 257,
-    "onValueCommitted": 258
+    "onValueCommitted": 258,
+    "onItemActivate": 259,
+    "onResize": 260,
+    "onSelectionChange": 261
   },
   "custom_states": {}
 }

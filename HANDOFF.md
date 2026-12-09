@@ -4,9 +4,39 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-UI-03：`ListView`、`LnvListModel` 与 `SplitView` 实现及 PR #107 审查修改（分支 `neon/T3-UI-03-listview-splitview`，指向 `main`）
+
+状态：`in progress`（按已接受的 RFC-0014 完成实现并完成 PR #107 全部 16 条审查意见；已由 Claude 审查通过并打 `merge-on-green`，合并 `origin/main`（含 PR #105/#106）解决 `HANDOFF.md` 冲突）。
+
+### 做了什么
+- **PR #107 审查修改（16 条逐项落实）**：
+  - **#1（`MOVE` 完整实现）**：`src/ui/widgets/widget_list_view.c` 按 `to_index` 语义实现 `LNV_LIST_CHANGE_MOVE`（含 O(R log R) 选区区间重排、Fenwick 三次翻转零分配块旋转、主选/焦点/锚点与已实例化行下标同步及滚动锚点补偿，仅非法区间降级 `RESET`），补测有/无 `index_of_key` 两种模型；
+  - **#2 + #3（变更下标即时生效与多变更键准确）**：`lnv_wlv_on_model_changed_` 在非重入时即时应用计数/选区/焦点/锚点/已实例化下标/Fenwick 平移，将节点回收、`bind_item`、布局与 `onSelectionChange` 留到 `lnv_ui_update` 阶段 1d，补测通知 `INSERT` 后立刻 `set_selection` 及同帧 `REMOVE`+`INSERT`+`RESET`；
+  - **#4（>4096 选区键上限）**：写入 `metadata/widgets/ListView.json`、重生成 `docs/api/widgets/ListView.md`、`docs/rfc/0014-phase3-widgets-and-list-model.md`，登记 `KI-049` 并补 5,000 行 `Ctrl+A` + `RESET` 测试；
+  - **#5（变高向上滚动锚点稳定）**：`lnv_wlv_sync_window_` 在 Pass 3 测量前后累计锚点行前高度增量差补回 `scroll_pos_d`，补测估高 32 / 实高 60 跳到第 500 行后上滚一格位移恰为 +48 dp；
+  - **#6（语义角色）**：`src/ui/ui_semantics.c` 为 `ListView` 已实例化直接子行赋 `LNV_ROLE_LIST_ITEM` 并映射 `LNV_STATE_SELECTED` → `LNV_SEM_STATE_SELECTED`（已补测）；`SplitView` 虚拟分隔条子语义节点在 `docs/status/feature-matrix.md` 与 `KI-050` 登记；
+  - **#7 + #8（DOM 子节点序与焦点行指示）**：`lnv_wlv_sync_window_` 零分配按升序 `index` 重连子链表（补上滚顺序测试）；`lnv_wlv_draw_` 在 `LNV_STATE_FOCUS_VISIBLE` 时为焦点行绘制 `color.focusRing` 1.5 dp 边框；
+  - **#9 + #10 + #11 + #12（`SplitView` 四项修复）**：`src/ui/widgets/widget_split_view.c` 记录未钳位 `fill` 面板的 `px_per_fill` 并在拖拽时按 `new_px / px_per_fill` 换算权重（补测 `p0≈200, p1≈100, p2≈300`）；保留已折叠面板边缘分隔条并在展开时清除 `LNV_PROP_SPLIT_VIEW_COLLAPSED`（补测同一次拖拽折叠再展开 + 折叠后再拖展开）；支持 `Tab`/`Shift+Tab` 遍历内部分隔条并绘制焦点指示；`Home`/`End` 同时钳位两侧 `[min_px, max_px]`；
+  - **#13 + #14 + #15 + #16**：`include/lunivect/ui.h` 补齐 `LnvListViewDelegate` 所有权注释并重生成 `docs/api/reference/ui.md`；`float scrollOffset` 精度登记 `KI-051`；Fenwick 改为 2× 扩容并在修改 `orientation` 时清空；PR 描述补充 39 张 Gallery Golden 变更说明与 CI run id。
+- **公共 C API 与元数据管线（RFC-0014 §2–§6）**：
+  - `include/lunivect/ui.h`：新增 `LNV_WIDGETS_EXTENDED = 0x4u`、9 个语义角色（`LNV_ROLE_LIST_ITEM`..`LNV_ROLE_TAB_PANEL`）、`LNV_POPUP_SCRIM = 0x8u`、`LnvListModel` SPI（含可选 `index_of_key`）、`LnvListViewDelegate`、`LnvListSelectionEventArgs` / `LnvListItemEventArgs` / `LnvSplitResizeEventArgs` 及 9 个 `lnv_list_view_*` 函数；
+  - `metadata/widgets/{ListView,SplitView}.json`、`metadata/ids.json`、`metadata/metadata.schema.json`、`metadata/themes/{light,dark,high_contrast}.json`、`tools/metagen/`：新增 `ListView`/`SplitView` 元数据与主题令牌（`color.scrim`、`color.splitter`、`color.splitter.hover`、`color.list.selected`、`color.list.hover`），重生成全部 38 份元数据产物与 API 参考文档；
+  - `src/ui/ui_registry.c` / `src/ui/ui_props.c`：支持同名共享属性的类级默认值覆盖（如 `ListView.orientation` 默认 `vertical`，与 `Slider`/`SplitView` 默认 `horizontal` 互不干扰）；`src/ui/ui_draw.c` 与 `src/ui/ui_popup.c` 接入 `LNV_POPUP_SCRIM` 模态遮罩绘制。
+- **`ListView` 虚拟化实现（`src/ui/widgets/widget_list_view.c`）**：
+  - 仅实例化可见区 + 两侧过扫描区行并按 `viewType` 池化复用；等高（`itemExtent > 0`）O(1) 定位、零行数组；变高（`itemExtent == 0`）惰性分配 Fenwick 树支持 100 万行 O(log N) 定位与测量更新；
+  - `lnv_ui_update` 阶段 1d 批量合并模型变更（`INSERT`/`REMOVE`/`UPDATE`/`MOVE`/`RESET`）、按锚点维护滚动位置；提供 `index_of_key` 时 `RESET` 按键重映射选区/焦点/锚点，否则清空选区并回顶；范围压缩多选（含 `Shift`/`Ctrl`/`Ctrl+A`）与键盘导航/回车激活；仅暴露已实例化行语义。
+- **`SplitView` 实现（`src/ui/widgets/widget_split_view.c`）**：
+  - 支持横/纵多面板、`SplitView.size`/`minSize`（默认 `48 dp`）/`maxSize`（默认 `auto`）/`collapsible`/`collapsed` 附加属性、嵌套 `SplitView` 安全复用暂存栈（ASan 实测通过）、`liveResize=true/false` 拖拽与悬停光标切换、键盘微调与 `Home`/`End` 折叠、RTL 镜像。
+- **测试、基准与 Gallery**：
+  - `tests/ui/widgets/test_widgets_extended.c`（`ui.widgets.extended`）：覆盖注册与语义、两层稳态分配口径（Tier 1 无文字行 200 帧滚动 **0 堆分配**；Tier 2 带文字行来回滚动 10,000 行活跃字节增长 **0**）、100 万行等高与变高、`RESET`（有/无 `index_of_key`）与滚动锚定、`SplitView` 拖拽零分配/折叠/嵌套/RTL/键盘、`LNV_POPUP_SCRIM`；
+  - `benchmarks/ui/bench_list_1m.c` 与 `tools/bench/bench.py`（`B-LIST-1M`，标准报告 `reports/2026-12-09-list1m-nvidia-geforce-rtx-4070-laptop-gpu-98e8e246aa1b.{json,md}`）：Windows Release 实测 100 万行等高 P50 **0.021 ms** / P99 **0.057 ms** / `steady_state_heap_allocs=0` / `live_heap=0.2168 MiB`；100 万行变高 Fenwick P50 **0.019 ms** / P99 **0.080 ms** / `steady_state_heap_allocs=0` / `live_heap=7.8403 MiB`；
+  - `apps/gallery/gallery_pages.{h,c}` 与 `tests/apps/test_gallery.c`：新增第 9 页 `List & Split`（2,000 条合成曲目 `ListView` + 嵌套横/纵 `SplitView` 详情联动），新增 `gallery_extended_100` 与 `gallery_extended_dark_100`（D3D11 + Vulkan lavapipe 均已通过并目视复核，Metal CI 已过）。
+
+---
+
 ## 2026-12-09 · Neon · T3-ADR-03：`ADR-0015` 按审查意见修改并转 `Accepted`（Media 音频四层边界、自研元数据解析器、输入上限与链接器 map 零链接验证）（分支 `neon/T3-ADR-03-media-audio-layers`，指向 `main`）
 
-状态：`in progress`（已按 PR #105 审查意见完成全部 12 项修改，将 `docs/adr/0015-media-audio-layers-and-metadata.md` 状态改为 `Accepted（2026-12-09，Claude）`，同步登记 `DECISIONS.md` 与 `docs/status/feature-matrix.md`（Layer 4 `LNV_MEDIA_FFMPEG` 登记 `not started`），并合并 `origin/main`（含 PR #101/#102/#104/#106）解决冲突。本机已过 `check_repo.py`；已由 Claude 审查通过并打 `merge-on-green`）。
+状态：`done (CI)`（PR #105 已合并；已按 PR #105 审查意见完成全部 12 项修改，将 `docs/adr/0015-media-audio-layers-and-metadata.md` 状态改为 `Accepted（2026-12-09，Claude）`，同步登记 `DECISIONS.md` 与 `docs/status/feature-matrix.md`（Layer 4 `LNV_MEDIA_FFMPEG` 登记 `not started`））。
 
 ### 做了什么
 - `docs/adr/0015-media-audio-layers-and-metadata.md`（12 条逐项落实）：

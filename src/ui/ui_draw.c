@@ -124,8 +124,9 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
         }
     }
 
-    /* 2. Clip to border box when `clip` is enabled or on ScrollView. */
-    if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u || n->widget_id == LNV_WIDGET_SCROLL_VIEW) {
+    /* 2. Clip to border box when `clip` is enabled or on ScrollView/ListView. */
+    if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u || n->widget_id == LNV_WIDGET_SCROLL_VIEW ||
+        n->widget_id == LNV_WIDGET_LIST_VIEW) {
         if (lnv_uidraw_radii_nonzero_(radii)) {
             lnv_canvas_push_clip_rounded_rect(canvas, local_r, radii);
         } else {
@@ -235,6 +236,10 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
         }
     }
 
+    if (n->widget_id == LNV_WIDGET_SPLIT_VIEW) {
+        lnv_w_split_view_post_draw_(ui, n, canvas, local_r);
+    }
+
     while (pushes > 0u) {
         lnv_canvas_pop(canvas);
         pushes--;
@@ -262,11 +267,25 @@ LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas)
     if (root != NULL) {
         lnv_uidraw_node_rec_(ui, canvas, root);
     }
-    /* Draw overlay popups on top of the root tree in open order (RFC-0011 §10). */
+    /* Draw overlay popups on top of the root tree in open order (RFC-0011 §10, RFC-0014 LNV_POPUP_SCRIM). */
     for (i = 0u; i < ui->popups.count; ++i) {
-        LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
-        const LnvUiNode_ *pn = lnv_ui_get_node_(ui, ph);
-        if (pn != NULL) lnv_uidraw_node_rec_(ui, canvas, pn);
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        const LnvUiNode_ *pn = lnv_ui_get_node_(ui, pe->content);
+        if (pn == NULL) continue;
+        if ((pe->flags & LNV_POPUP_SCRIM) != 0u && ui->has_frame && ui->frame.width > 0.0f && ui->frame.height > 0.0f) {
+            const LnvTheme *th = lnv_uistyle_effective_theme_ext_(ui, pn);
+            LnvColor8 scrim = lnv_color8(0u, 0u, 0u, 89u);
+            LnvValue tv;
+            LnvPaint sp;
+            if (th != NULL && lnv_theme_token(th, "color.scrim", &tv) == LNV_OK && tv.type == LNV_VALUE_COLOR) {
+                scrim = tv.u.color;
+            }
+            if (scrim.a > 0u) {
+                sp = lnv_paint_solid(scrim);
+                lnv_canvas_fill_rect(canvas, lnv_rect(0.0f, 0.0f, ui->frame.width, ui->frame.height), &sp);
+            }
+        }
+        lnv_uidraw_node_rec_(ui, canvas, pn);
     }
     ui->in_draw = false;
     return lnv_canvas_error(canvas);

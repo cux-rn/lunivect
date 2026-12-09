@@ -1,0 +1,26 @@
+{
+  "name": "SplitView",
+  "since": "0.2",
+  "stability": "experimental",
+  "category": "layout",
+  "summary": "Multi-pane split container with draggable splitters, Length min/max bounds, collapse, and RTL support.",
+  "base": "Control",
+  "content": "multiple",
+  "focusable": true,
+  "semantics": { "role": "group" },
+  "properties": [
+    { "name": "orientation", "type": "Enum", "default": "horizontal", "values": ["horizontal", "vertical"], "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Pane layout direction (horizontal = left-to-right, vertical = top-to-bottom)." },
+    { "name": "splitterThickness", "type": "Float", "default": 4.0, "min": 1.0, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Visual and layout thickness of each splitter bar in DIP." },
+    { "name": "splitterHitThickness", "type": "Float", "default": 8.0, "min": 1.0, "affects": ["render"], "bindable": true, "doc": "Pointer hit-test thickness centered on each splitter in DIP." },
+    { "name": "liveResize", "type": "Bool", "default": true, "affects": ["render"], "bindable": true, "doc": "When true, panes relayout during drag; when false, shows a preview bar until release." },
+    { "name": "size", "type": "Length", "default": "fill", "affects": ["measure", "arrange"], "attached": true, "bindable": true, "doc": "Attached initial or current pane size along the split axis." },
+    { "name": "minSize", "type": "Length", "default": 48, "affects": ["measure", "arrange"], "attached": true, "bindable": true, "doc": "Attached minimum pane size (dp, px, %, em)." },
+    { "name": "maxSize", "type": "Length", "default": "auto", "affects": ["measure", "arrange"], "attached": true, "bindable": true, "doc": "Attached maximum pane size (auto = unconstrained; dp, px, %, em)." },
+    { "name": "collapsible", "type": "Bool", "default": false, "affects": ["arrange"], "attached": true, "bindable": true, "doc": "Attached flag enabling collapse when dragged below half minSize or on splitter double-click." },
+    { "name": "collapsed", "type": "Bool", "default": false, "affects": ["measure", "arrange", "render", "semantics"], "attached": true, "bindable": true, "doc": "Attached collapsed state; collapsed panes occupy 0 DIP and are hidden." }
+  ],
+  "events": [
+    { "name": "onResize", "args": "LnvSplitResizeEventArgs", "routing": "bubble", "doc": "Raised when a splitter drag or keyboard adjustment changes adjacent pane sizes." }
+  ],
+  "states": ["hover", "focused", "focusVisible", "disabled"]
+}
