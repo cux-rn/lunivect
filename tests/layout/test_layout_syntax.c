@@ -1017,6 +1017,38 @@ static void test_incremental_diag_preservation(void)
         lnvl_cst_destroy(orig);
     }
 
+    /* 4. CRLF merge across prefix newline boundary: inserting '\n' immediately after standalone '\r'
+     * must not reuse the standalone '\r' token in the prefix (full lex merges "\r\n" into one token). */
+    {
+        const char *doc = "--! lnvl 1\n\n\r{ Text; text = \"ok\"; }\n";
+        const char *cr_pos = strchr(doc, '\r');
+        const char lf = '\n';
+        LnvlCst *orig = NULL, *inc = NULL, *full = NULL;
+        LnvlIncrementalStats stats;
+        LnvlTextEdit ed;
+        LnvlStr s;
+
+        LNV_CHECK(cr_pos != NULL);
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, doc, strlen(doc), LNVL_PARSE_DEFAULT, &orig), LNV_OK);
+        LNV_CHECK(!lnvl_cst_has_errors(orig));
+
+        ed.offset = (uint32_t)(cr_pos - doc) + 1u;
+        ed.old_len = 0u;
+        ed.new_text = &lf;
+        ed.new_len = 1u;
+        memset(&stats, 0, sizeof(stats));
+        LNV_CHECK_EQ_INT(lnvl_parse_incremental(orig, &ed, LNVL_PARSE_DEFAULT, &inc, &stats), LNV_OK);
+        s = lnvl_cst_source(inc);
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, s.data, (size_t)s.len, LNVL_PARSE_DEFAULT, &full), LNV_OK);
+
+        assert_diags_equal_(inc, full);
+        LNV_CHECK(stats.lex_reused_prefix_tokens > 0u);
+
+        lnvl_cst_destroy(full);
+        lnvl_cst_destroy(inc);
+        lnvl_cst_destroy(orig);
+    }
+
     LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
 }
 
