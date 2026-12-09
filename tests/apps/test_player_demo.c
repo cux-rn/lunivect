@@ -72,6 +72,22 @@ static void test_player_demo_functional(void)
         /* Virtualized ListView must realize only visible + overscan rows, NOT 20,000! */
         realized = lnv_node_child_count(ui, st.n_list);
         LNV_CHECK(realized > 5u && realized < 120u);
+        {
+            /* Verify each realized row's text cells enforce single-line ellipsis (no 2nd-line clip). */
+            LnvNode first_row = lnv_node_first_child(ui, st.n_list);
+            LnvNode t_title = lnv_node_first_child(ui, first_row);
+            LnvNode t_fmt = lnv_node_next_sibling(ui, t_title);
+            LnvValue v;
+            LNV_CHECK(!lnv_node_is_null(t_title) && !lnv_node_is_null(t_fmt));
+            LNV_CHECK_OK(lnv_node_get(ui, t_title, LNV_PROP_MAX_LINES, &v));
+            LNV_CHECK_EQ_INT(v.u.i, 1);
+            LNV_CHECK_OK(lnv_node_get(ui, t_title, LNV_PROP_TEXT_OVERFLOW, &v));
+            LNV_CHECK_EQ_U64((uint64_t)v.u.bits, (uint64_t)LNV_TEXT_OVERFLOW_ELLIPSIS);
+            LNV_CHECK_OK(lnv_node_get(ui, t_fmt, LNV_PROP_MAX_LINES, &v));
+            LNV_CHECK_EQ_INT(v.u.i, 1);
+            LNV_CHECK_OK(lnv_node_get(ui, t_fmt, LNV_PROP_TEXT_OVERFLOW, &v));
+            LNV_CHECK_EQ_U64((uint64_t)v.u.bits, (uint64_t)LNV_TEXT_OVERFLOW_ELLIPSIS);
+        }
 
         /* Instant search over 20,000 tracks (<= 50 ms target in Release). */
         LNV_CHECK_OK(lnv_player_set_filter(&st, "Nocturne", &search_ms));

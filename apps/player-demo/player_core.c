@@ -280,6 +280,8 @@ static LnvResult pl_create_row_item_(LnvUi *ui, uint32_t view_type, void *user, 
     v.u.length = lnv_length(1.0f, LNV_UNIT_FILL);
     (void)lnv_node_set(ui, t_title, LNV_PROP_WIDTH, &v);
     (void)lnv_node_set_float(ui, t_title, LNV_PROP_FONT_SIZE, 12.5f);
+    (void)lnv_node_set_int(ui, t_title, LNV_PROP_MAX_LINES, 1);
+    (void)lnv_node_set_enum(ui, t_title, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS);
     (void)lnv_node_append(ui, row, t_title);
 
     r = lnv_node_create(ui, LNV_WIDGET_TEXT, &t_fmt);
@@ -289,6 +291,8 @@ static LnvResult pl_create_row_item_(LnvUi *ui, uint32_t view_type, void *user, 
     v.u.length = lnv_length_dp(92.0f);
     (void)lnv_node_set(ui, t_fmt, LNV_PROP_WIDTH, &v);
     (void)lnv_node_set_float(ui, t_fmt, LNV_PROP_FONT_SIZE, 11.0f);
+    (void)lnv_node_set_int(ui, t_fmt, LNV_PROP_MAX_LINES, 1);
+    (void)lnv_node_set_enum(ui, t_fmt, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS);
     (void)lnv_node_append(ui, row, t_fmt);
 
     *out_node = row;

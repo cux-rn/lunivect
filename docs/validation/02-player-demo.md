@@ -21,7 +21,7 @@
    - 真实 Media 解码 → Audio 离线渲染 → 波形峰值金字塔非零峰值、FFT 频谱峰值 > -45 dBFS、内容时钟推进与 50% Seek；
    - `STANDARD`（EQ + Stretch 1.25×/+2 st，`dsp_active=true, is_bitperfect=false`）与 `BITPERFECT`（S16 整数直通，`is_bitperfect=true, dsp_active=false, is_resampled=false`）切换与零泄漏。
 2. **`app.player_demo.golden.{d3d11,vulkan,metal}`**：
-   - 跨三后端离屏 Golden：`player_demo_standard_100`（深色主题、20,000 曲库、实时波形与 FFT 频谱、`STANDARD + DSP` 信号链条）与 `player_demo_bitperfect_100`（`BITPERFECT` 整数直通 + `"Nocturne"` 检索过滤）。
+   - 各后端使用自身软件/CI 渲染器生成参考图（`d3d11` 用 WARP、`vulkan` 用 CI lavapipe、`metal` 用 macOS CI Metal）：`player_demo_standard_100`（深色主题、20,000 曲库单行省略显示、实时波形与 FFT 频谱、`STANDARD + DSP` 信号链条）与 `player_demo_bitperfect_100`（`BITPERFECT` 整数直通 + `"Nocturne"` 检索过滤）。
 3. **`app.player_demo.smoke`**：
    - `lunivect-player-demo --offline --frames 5 --software` 真实窗口启动与退出冒烟。
 4. **Phase 3 基准套件（`T3-BENCH-03`，接入 `tools/bench/bench.py`）**：
