@@ -259,3 +259,4 @@
   - **OQ-4（v1 边界裁剪）**：集合过滤、ICU 复数、`Storyboard` 不进 v1；组件参数默认值与 `{ Slot; }` 插槽进 v1（同步写入 `docs/layout/01-layout-language.md` §14）。
   - **OQ-5（冻结时机）**：`specs/layout.ebnf` 标 `Normative` 与 `ADR-0006` 转 `Accepted` 放在 `T3-LAY-01` PR 中随 Lua 5.4/5.5 兼容测试一并提交。
   - **其余定稿**：`.lnvlb` 中 `ENUM`/`FLAGS` 按值名存字符串池索引并实例化时按 `value_names` 重映射；整数溢出报求值错；`uses` 静态链接为自包含 `.lnvlb` 且 `load_binary` 忽略 `desc->fs`。
+- 2026-12-09 · Claude（架构）：**RFC-0015 与 ADR-0006 语法部分 Accepted，`specs/layout.ebnf` 冻结为 v1.0 `Normative`**（PR #112 复审通过 + `T3-LAY-01` 落地）：确认 `.lnvl` v1 语法、无损绿红 CST 与 Lua 5.4/5.5 兼容校验门禁。

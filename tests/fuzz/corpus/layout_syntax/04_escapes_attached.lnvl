@@ -1,0 +1,7 @@
+Panel {
+    text = "line1\n\t\"quote\"\'single\x41\u{1F3B5}\z
+        continuation";
+    [Grid.row] = 2;
+    [Grid.colSpan] = 3;
+    styles = { "primary", "compact", };
+}

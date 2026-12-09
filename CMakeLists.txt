@@ -86,6 +86,7 @@ endif()
 
 add_subdirectory(third_party)
 add_subdirectory(src/core)
+add_subdirectory(src/layout/syntax)
 if(LNV_ENABLE_GPU)
     add_subdirectory(src/gpu)
 endif()

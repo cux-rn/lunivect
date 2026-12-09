@@ -4,6 +4,27 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-LAY-01：Layout v1 词法/语法/无损 Green-Red CST/增量解析/格式化与 `specs/layout.ebnf` 冻结（分支 `neon/T3-LAY-01-layout-syntax`，基于并指向 `neon/T3-RFC-04-layout-v1`）
+
+状态：`in progress`（按已接受的 `RFC-0015` 实现独立 `lunivect_layout_syntax` 静态库，仅依赖 `Lunivect::Core`；将 `specs/layout.ebnf` 冻结为 v1.0 Normative、`ADR-0006` 转为 `Accepted` 并登记 `DECISIONS.md`；已通过 Windows 四预设与 `check_repo.py`，CI Lua 5.4 正例解析校验与 `fuzz_layout_syntax` 60 秒冒烟待 CI 验证）。
+
+### 做了什么
+- **文法冻结与决策落地**：
+  - `specs/layout.ebnf`：标注为 **v1.0 Normative**，补齐 `[ bom ]`、修正 `ws`（至少一空格/制表）、`version_pragma` 尾随 `[ ws ] , ( newline | eof )` 及带可选一元负号的数字字面量 `[ "-" ] , number`，与 `RFC-0015` §2–§3 完全一致；
+  - `docs/adr/0006-layout-language.md`：状态更新为 **Accepted**（扩展名 2026-12-01 负责人；文法 2026-12-09 Claude，`RFC-0015`），并在 `DECISIONS.md` 登记；
+- **`src/layout/syntax/`（`lunivect_layout_syntax`，仅依赖 `Lunivect::Core`）**：
+  - `lnvl_syntax.h` / `lnvl_syntax_internal.h`：定义全量词法/语法/绿色不可变树/扁平红色视图、零拷贝 AST 视图、增量编辑、格式化与 `RFC-0015` 全部限制（16 MiB 源码、256 层深度、65,536 节点、256 诊断）；
+  - `lnvl_lexer.c`：单遍无损 UTF-8 词法器，覆盖偏移 0 BOM 校验、首行 `--! lnvl <N>`、短/长字符串与完整 Lua 转义（含 `\z`、`\xHH`、`\u{...}`、`\ddd`）、十进制/十六进制浮点与整数、行/长块注释、7 个内建函数、22 个 Lua 保留字与 `LNVL1001`–`LNVL1009` 诊断；提供 `lnvl_unescape_string` / `lnvl_parse_number_i64` / `lnvl_parse_number_f64`；
+  - `lnvl_parser.c`：LL(2) 递归下降解析器、100% 字节无损 Green CST 构建、`{ "}", ";", "," }` 同步点错误恢复（`LNVL2001`–`LNVL2008` + `LNVL6001`）、安全点增量词法复用与引用计数 `LnvlGreenStore_` 跨版本绿色子树复用；
+  - `lnvl_ast.c`：O(log L) 行号表、扁平连续兄弟红树与无损打印 `lnvl_cst_print`、零拷贝 `LnvlNodeView`/`LnvlFieldView`/`LnvlValueView`/`LnvlTableView`/`LnvlIntrinsicView`；
+  - `lnvl_format.c`：保注释/BOM/版本头格式化（规范 4 空格 + `;` 与 `preserve_local_style` 局部风格推断，幂等，含错文档原样输出）；
+- **测试、Fuzz 与 CI 校验**：
+  - `tests/layout/test_layout_syntax.c`（`layout.syntax`）：333 份正例（覆盖全部文法分支与真实 UI 树）、≥ 320 份负例（覆盖全部 `LNVL1xxx`/`LNVL2xxx` 错误码）、120 步增量解析与全量解析严格等价（断言绿色节点复用 `>= 2` 与词法复用）、AST 视图/解转义/数值解析、格式化保注释与幂等、257 层超深嵌套 `LNVL2003`、`LNVL_PARSE_FAST` 与 60 步 OOM 注入零泄漏；
+  - `tools/checks/check_layout_lua.py` + `.github/workflows/ci.yml`：Linux `linux-clang-debug` 安装 `lua5.4` 并用 `lua5.4` 的 `load()` 验证全部 ≥ 300 份正例均为合法 Lua 语法；
+  - `tests/fuzz/fuzz_layout_syntax.c` + `tests/fuzz/corpus/layout_syntax/`：libFuzzer 目标验证任意字节输入不崩溃、`print(parse(s)) == s`、单字节增量等价与格式化幂等，已接入 CI 60 秒 fuzz 冒烟与所有平台语料回放。
+
+---
+
 ## 2026-12-09 · Neon · T3-RFC-04（PR #112 审查修改）：`RFC-0015` 按全部 12 条审查意见与 OQ-1–OQ-5 决定修订并转 `Accepted`（分支 `neon/T3-RFC-04-layout-v1`，指向 `main`）
 
 状态：`in progress`（已合并最新 `main` 并落实 PR #112 全部 OQ-1–OQ-5 决定、第 1–7 条必改项与第 8–12 条细节修订，同步修订 `docs/rfc/0011-ui-core-api.md` §9、`docs/layout/01-layout-language.md` §14 LQ-2–LQ-5 与 `DECISIONS.md`；已按复审要求单独提交将 `docs/rfc/0015-layout-v1.md:3` 状态改为 `Accepted（2026-12-09，Claude）`，待 Claude 核对打 `merge-on-green`）。

@@ -406,6 +406,24 @@ if(TARGET Lunivect::Audio)
     add_test(NAME audio.rt_probe COMMAND lnv_audio_rt_probe)
     set_tests_properties(audio.rt_probe PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
+# ---- Layout v1 syntax layer (T3-LAY-01, RFC-0015, Core-only) ---------------------------------
+if(TARGET lunivect_layout_syntax)
+    add_executable(lnv_layout_syntax_tests
+        layout/layout_syntax_main.c
+        layout/test_layout_syntax.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_layout_syntax_tests PRIVATE unit)
+    target_link_libraries(lnv_layout_syntax_tests PRIVATE lunivect_layout_syntax)
+    if(WIN32)
+        target_compile_definitions(lnv_layout_syntax_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(lnv_layout_syntax_tests PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_layout_syntax_tests)
+    add_test(NAME layout.syntax COMMAND lnv_layout_syntax_tests layout.syntax.)
+    set_tests_properties(layout.syntax PROPERTIES TIMEOUT 120 LABELS "unit")
+endif()
+
 # ---- App (T1-APP-01) ------------------------------------------------------------------------
 # app.args: argument checks, everywhere. conformance.app: the main loop on real windows; needs a
 # display and the SDL3 backend, so it carries the "conformance" label like conformance.platform.
@@ -645,6 +663,10 @@ endif()
 if(TARGET Lunivect::UI)
     list(APPEND LNV_FUZZ_TARGETS text_field)             # T2-UI-02
     set(LNV_FUZZ_LIB_text_field Lunivect::UI)
+endif()
+if(TARGET lunivect_layout_syntax)
+    list(APPEND LNV_FUZZ_TARGETS layout_syntax)          # T3-LAY-01
+    set(LNV_FUZZ_LIB_layout_syntax lunivect_layout_syntax)
 endif()
 
 # ---- Gallery v1 offscreen page Goldens & 10-window stress test (T2-GAL-01) -----------------

@@ -1,0 +1,12 @@
+﻿--! lnvl 1
+--[[ multi-line
+     comment with [=[ nested ]=] delimiters ]]
+Column {
+    -- line comment
+    id = "bom_doc";
+    text = [==[long string with \n literal and "quotes"]==];
+    hex = 0x1.8p+2;
+    neg = -42.5e-1;
+    flag = true;
+    opt = nil;
+}
