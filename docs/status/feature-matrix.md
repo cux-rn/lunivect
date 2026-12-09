@@ -128,13 +128,7 @@ AGENTS §2.1：未完成的功能返回 `LNV_ERR_NOT_IMPLEMENTED` 并在此登�
 | `lnv_gpu_buffer_create` | `LNV_GPU_BUFFER_STORAGE`、`LNV_GPU_BUFFER_INDIRECT` 用途 | 6 |
 | `lnv_gpu_texture_create` | 多重采样纹理；`LNV_GPU_TEXTURE_STORAGE`、`LNV_GPU_TEXTURE_DEPTH_STENCIL` 用途；`2D_ARRAY` 带 `LNV_GPU_TEXTURE_RENDER_TARGET` 用途（RFC-0005） | 2 / 6 |
 | `lnv_gpu_pipeline_create` | 多重采样管线（`sample_count` ≠ 1） | 2 |
-| `lnv_ui_register_builtin_widgets` | 请求 `LNV_WIDGETS_BASIC` 组（基础控件待 T2-UI-02 全部完成后接入；`LNV_WIDGETS_LAYOUT` 及 `Panel`/`Window`/`Text`/`Icon`/`Button` 已实现） | 2 |
+| `lnv_ui_register_builtin_widgets` | 请求 `LNV_WIDGETS_BASIC` 组（基础控件待 T2-UI-02 全部完成后接入；`LNV_WIDGETS_LAYOUT` 及 `Panel`/`Window`/`Text`/`Icon`/`Button`/`CheckBox`/`RadioButton`/`Switch`/`ProgressBar`/`Slider`/`Tooltip` 已实现） | 2 |
 | `lnv_ui_register_widget_canvas` | 基础控件 `Canvas` 尚未实现（T2-UI-02） | 2 |
-| `lnv_ui_register_widget_check_box` | 基础控件 `CheckBox` 尚未实现（T2-UI-02） | 2 |
 | `lnv_ui_register_widget_image` | 基础控件 `Image` 尚未实现（T2-UI-02） | 2 |
-| `lnv_ui_register_widget_progress_bar` | 基础控件 `ProgressBar` 尚未实现（T2-UI-02） | 2 |
-| `lnv_ui_register_widget_radio_button` | 基础控件 `RadioButton` 尚未实现（T2-UI-02） | 2 |
-| `lnv_ui_register_widget_slider` | 基础控件 `Slider` 尚未实现（T2-UI-02） | 2 |
-| `lnv_ui_register_widget_switch` | 基础控件 `Switch` 尚未实现（T2-UI-02） | 2 |
 | `lnv_ui_register_widget_text_field` | 基础控件 `TextField` 尚未实现（T2-UI-02） | 2 |
-| `lnv_ui_register_widget_tooltip` | 基础控件 `Tooltip` 尚未实现（T2-UI-02） | 2 |

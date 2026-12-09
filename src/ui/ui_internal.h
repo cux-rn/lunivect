@@ -460,6 +460,12 @@ struct LnvUi {
 
     /* Same-surface overlay popups (RFC-0011 §10) */
     LnvVec popups;               /* LnvUiPopupEntry_ (open order, bottom -> top) */
+
+    /* Built-in hover Tooltip popup state (LNV_PROP_TOOL_TIP, T2-UI-02) */
+    LnvNode tooltip_node;        /* lazily created reusable LNV_WIDGET_TOOLTIP */
+    LnvNode tooltip_target;      /* hovered node owning non-empty LNV_PROP_TOOL_TIP */
+    int64_t tooltip_deadline_ns; /* INT64_MAX when no hover tooltip pending */
+    bool tooltip_open;
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */

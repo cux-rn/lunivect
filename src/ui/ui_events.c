@@ -608,6 +608,56 @@ static void lnv_uiev_clear_pressed_from_(LnvUi *ui, LnvNode start_leaf)
     }
 }
 
+#define LNV_UI_TOOLTIP_DELAY_NS (500LL * LNV_NS_PER_MS)
+
+static LnvNode lnv_uiev_find_tooltip_target_(const LnvUi *ui, LnvNode start_h, const char **out_text)
+{
+    const LnvUiPropEntry_ *pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TOOL_TIP);
+    LnvNode cur = start_h;
+    uint32_t guard = 0u;
+    if (out_text != NULL) *out_text = NULL;
+    if (pt == NULL) return lnv_uiev_null_node_();
+    while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
+        if (cn == NULL) break;
+        if (cn->own_prop_count > 0u || cn->style_set != NULL) {
+            LnvValue v;
+            (void)lnv_uiprop_eval_(ui, cn, pt, &v);
+            if (v.type == LNV_VALUE_STRING && v.u.str.ptr != NULL && v.u.str.len > 0u) {
+                if (out_text != NULL) *out_text = v.u.str.ptr;
+                return cur;
+            }
+        }
+        cur = cn->parent;
+    }
+    return lnv_uiev_null_node_();
+}
+
+static void lnv_uiev_hide_tooltip_(LnvUi *ui)
+{
+    ui->tooltip_deadline_ns = INT64_MAX;
+    ui->tooltip_target.id = 0u;
+    if (ui->tooltip_open) {
+        ui->tooltip_open = false;
+        if (ui->tooltip_node.id != 0u && lnv_ui_get_node_(ui, ui->tooltip_node) != NULL) {
+            lnv_ui_close_popup(ui, ui->tooltip_node);
+        }
+    }
+}
+
+static void lnv_uiev_update_tooltip_for_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns)
+{
+    const char *txt = NULL;
+    LnvNode tt_target = lnv_uiev_find_tooltip_target_(ui, new_hit, &txt);
+    if (tt_target.id == ui->tooltip_target.id) return;
+    lnv_uiev_hide_tooltip_(ui);
+    if (tt_target.id != 0u && txt != NULL && lnv_uireg_class_by_id_(ui, LNV_WIDGET_TOOLTIP) != NULL) {
+        int64_t base = ui->has_frame ? ui->frame.time_ns : ts_ns;
+        ui->tooltip_target = tt_target;
+        ui->tooltip_deadline_ns = base + LNV_UI_TOOLTIP_DELAY_NS;
+    }
+}
+
 static void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 vp_pt, const LnvEvent *in_ev)
 {
     LnvNode old_h = ui->hovered_node;
@@ -649,6 +699,7 @@ static void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, Ln
         }
     }
     lnv_uiev_sync_cursor_(ui, new_hit);
+    lnv_uiev_update_tooltip_for_hover_(ui, new_hit, ts_ns);
 }
 
 static LnvUiPointerTrack_ *lnv_uiev_find_pointer_(LnvUi *ui, uint64_t pointer_id, bool create)
@@ -966,6 +1017,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
         LnvNode hit;
         ui->last_pointer_pos = pt;
         ui->has_last_pointer_pos = true;
+        lnv_uiev_hide_tooltip_(ui);
         (void)lnv_uipop_on_pointer_down_(ui, pt);
         hit = lnv_ui_hit_test(ui, pt);
         lnv_uiev_update_hover_(ui, hit, ev->timestamp_ns, pt, ev);
@@ -1120,6 +1172,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
     case LNV_EVENT_KEY_DOWN: {
         LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : ui->root;
         bool handled;
+        lnv_uiev_hide_tooltip_(ui);
         if (ev->u.key.key == LNV_KEY_ESCAPE && lnv_uipop_on_escape_(ui)) {
             break;
         }
@@ -1194,6 +1247,7 @@ LnvResult lnv_uiev_init_(LnvUi *ui)
     for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
         ui->pointers[i].long_press_deadline_ns = INT64_MAX;
     }
+    ui->tooltip_deadline_ns = INT64_MAX;
     return LNV_OK;
 }
 
@@ -1255,6 +1309,9 @@ void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent)
     }
 
     /* Fix hover chain if hovered_node is n or inside n's detached subtree (RFC-0011 §7.2). */
+    if (ui->tooltip_target.id != 0u && lnv_uiev_is_ancestor_(ui, n->self_handle, ui->tooltip_target)) {
+        lnv_uiev_hide_tooltip_(ui);
+    }
     if (ui->hovered_node.id != 0u && lnv_uiev_is_ancestor_(ui, n->self_handle, ui->hovered_node)) {
         lnv_uiev_clear_chain_until_(ui, ui->hovered_node, n->self_handle, LNV_STATE_HOVER);
         ui->hovered_node = old_parent_attached ? old_parent : lnv_uiev_null_node_();
@@ -1324,6 +1381,11 @@ void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
     }
     if (ui->focused_node.id == n->self_handle.id) ui->focused_node.id = 0u;
     if (ui->hovered_node.id == n->self_handle.id) ui->hovered_node.id = 0u;
+    if (ui->tooltip_target.id == n->self_handle.id) lnv_uiev_hide_tooltip_(ui);
+    if (ui->tooltip_node.id == n->self_handle.id) {
+        ui->tooltip_node.id = 0u;
+        ui->tooltip_open = false;
+    }
     for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
         if (ui->pointers[i].active &&
             (ui->pointers[i].capture_node.id == n->self_handle.id ||
@@ -1374,6 +1436,36 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
                 (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_LONG_PRESS, LNV_ROUTING_BUBBLE, now_ns, true,
                                                   pt, NULL, &ca);
             }
+        }
+    }
+
+    /* 3. Open built-in hover Tooltip popup when 500ms hover delay expires (T2-UI-02). */
+    if (!ui->tooltip_open && ui->tooltip_target.id != 0u && ui->tooltip_deadline_ns <= now_ns) {
+        const char *txt = NULL;
+        const LnvUiNode_ *tn = lnv_ui_get_node_(ui, ui->tooltip_target);
+        ui->tooltip_deadline_ns = INT64_MAX;
+        if (tn != NULL && lnv_uiev_node_attached_to_root_(ui, tn) &&
+            lnv_uiev_find_tooltip_target_(ui, ui->tooltip_target, &txt).id == ui->tooltip_target.id && txt != NULL) {
+            if (ui->tooltip_node.id == 0u || lnv_ui_get_node_(ui, ui->tooltip_node) == NULL) {
+                ui->tooltip_node.id = 0u;
+                if (lnv_node_create(ui, LNV_WIDGET_TOOLTIP, &ui->tooltip_node) == LNV_OK) {
+                    (void)lnv_node_set_bool(ui, ui->tooltip_node, LNV_PROP_HIT_TEST_VISIBLE, false);
+                }
+            }
+            if (ui->tooltip_node.id != 0u) {
+                LnvPopupDesc pd = lnv_popup_desc_default();
+                (void)lnv_node_set_string(ui, ui->tooltip_node, LNV_PROP_TEXT, txt);
+                pd.content = ui->tooltip_node;
+                pd.anchor = ui->tooltip_target;
+                pd.placement = LNV_POPUP_BELOW;
+                pd.offset = lnv_vec2(0.0f, 4.0f);
+                pd.flags = LNV_POPUP_NO_FOCUS;
+                if (lnv_ui_open_popup(ui, &pd) == LNV_OK) {
+                    ui->tooltip_open = true;
+                }
+            }
+        } else {
+            ui->tooltip_target.id = 0u;
         }
     }
 }
@@ -1552,6 +1644,9 @@ bool lnv_uiev_needs_frame_(const LnvUi *ui, int64_t *out_deadline_ns)
         if (tr->active && tr->pressed && !tr->dragging && !tr->long_pressed && tr->long_press_deadline_ns < earliest) {
             earliest = tr->long_press_deadline_ns;
         }
+    }
+    if (!ui->tooltip_open && ui->tooltip_target.id != 0u && ui->tooltip_deadline_ns < earliest) {
+        earliest = ui->tooltip_deadline_ns;
     }
     if (ui->has_frame && earliest <= ui->frame.time_ns) return true;
     if (out_deadline_ns != NULL && earliest < *out_deadline_ns) *out_deadline_ns = earliest;

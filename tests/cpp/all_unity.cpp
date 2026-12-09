@@ -55,6 +55,7 @@
 #  include "../../src/ui/ui_draw.c"
 #  include "../../src/ui/widgets/widget_common.c"
 #  include "../../src/ui/widgets/widget_basic.c"
+#  include "../../src/ui/widgets/widget_controls.c"
 #endif
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"

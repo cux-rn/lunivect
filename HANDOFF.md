@@ -4,6 +4,46 @@
 
 ---
 
+## 2026-12-09 · Neon · T2-UI-02 PR 2/3：`CheckBox`、`RadioButton`、`Switch`、`ProgressBar`、`Slider`、`Tooltip` 与全局 `toolTip`（分支 `neon/T2-UI-02-p2-controls-tooltip`，基于并指向 `neon/T2-UI-02-p1-find-cmd-widgets`）
+
+状态：`in progress`（完成 `T2-UI-02` 第二批 6 个内置控件与全局 `LNV_PROP_TOOL_TIP` 悬停弹出层集成，新增 `ui.widgets.controls` 单元测试、稳态零分配测试及跨后端 Golden 场景 `ui_widgets_p2_100`；目标分支设为 `neon/T2-UI-02-p1-find-cmd-widgets`，待 PR #91 合并后自动切回 `main`。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`golden.d3d11`、`golden.vulkan`（lavapipe）、`shared.golden.{d3d11,vulkan}`、`app.args`、`conformance.app`、`ui.*`（含 `ui.widgets.controls`）、`config.embed_ui`、`example.{hello_ui,embed_ui}` 与 `lnv_all_cpp_unity`；`check_repo.py` 全过；Linux / macOS / Android 与 `shared.exports` 待本 PR CI 验证）。
+
+### 做了什么
+- **第二批 6 个内置控件（`src/ui/widgets/widget_controls.c`、`src/ui/CMakeLists.txt`、`tests/cpp/all_unity.cpp`、`src/ui/ui_layout.c`、`docs/status/feature-matrix.md`）**：
+  - `CheckBox`：选中/未选中/三态 `indeterminate`（语义暴露 `LNV_SEM_STATE_MIXED` 且清 `CHECKED`）、左键捕获点击与 `Space` 切换、同步 `LNV_STATE_CHECKED`、派发 `VALUE_CHANGED` + `CHANGE`、RTL 标签镜像与聚焦外圈；
+  - `RadioButton`：未命名按直接兄弟互斥、命名 `groupName` 按最近 `focusScope`（或根节点）子树互斥、方向键组内跳过禁用项循环移动并选中、已选中再点不重复发 `onChange`；
+  - `Switch`：左键点击/`Space`/`Return` 切换、交互切换经 `lnv_widget_request_timer` 驱动 120 ms 平滑拇指过渡并在结束后回到 B-IDLE（尊重 `reduced_motion`，程序设值立即到位）、RTL 方向翻转；
+  - `ProgressBar`：确定态 `[min, max]` 进度条（含 RTL 镜像）与不定态 `indeterminate` 扫描动画（经 `lnv_widget_request_timer` 驱动，切回确定态/隐藏/减少动画时立即停止定时回归 B-IDLE）；
+  - `Slider`：水平/垂直方向、连续或 `step` 步进吸附、左键按下/捕获拖拽连续发 `CHANGE` 与抬起发 `VALUE_COMMITTED`、键盘 `Left`/`Right`/`Up`/`Down`/`PageUp`/`PageDown`/`Home`/`End`（水平 RTL 镜像左右键与坐标）、圆形拇指与聚焦光晕；
+  - `Tooltip`：单子容器或最长 320 dp 折行文本标签（`LNV_ROLE_TOOLTIP`），并从 `ui_layout.c` 与 `docs/status/feature-matrix.md` 未实现登记中移除这 6 项。
+- **全局 `LNV_PROP_TOOL_TIP` 悬停提示集成（`src/ui/ui_internal.h`、`src/ui/ui_events.c`）**：
+  - 悬停到带非空 `toolTip` 的节点或其后代时预约 500 ms 截止时刻（接入 `lnv_uiev_needs_frame_` 保持空闲休眠），到期懒创建并复用内部 `LNV_WIDGET_TOOLTIP` 节点以 `LNV_POPUP_NO_FOCUS` 在锚点下方打开；指针离开、按下、按键、节点脱离或销毁时立即关闭，无泄漏且常态悬停零分配。
+- **测试与 Golden（`tests/ui/widgets/test_widgets_controls.c`、`tests/ui/ui_main.c`、`tests/CMakeLists.txt`、`tests/golden/golden_ui.c`）**：
+  - 新增 `ui.widgets.controls` 5 组测试覆盖 6 个控件交互/键盘/RTL/语义/空闲截止/`CheckBox` 与 `Slider` 稳态零分配，以及全局 `toolTip` 500 ms 延迟弹出与关闭；
+  - 新增 `ui_widgets_p2_100` 跨后端 Golden 场景（覆盖 6 个控件及正常/悬停/禁用/聚焦外圈状态，已目视审阅 `d3d11`/`vulkan` 图并生成 `metal` 参考图）。
+
+### 待架构决定（T2-UI-02 PR 3/3 启动前）
+以下 3 处涉及已接受 RFC 之外的公共头文件增补，按 AGENTS §3 第 7 条与 §8 停下来提请架构师决定，决定后再开 PR 3/3（`TextField`、`Image`、`Canvas`、`LNV_WIDGETS_BASIC` 与含文字控件 Golden）：
+
+1. **`render2d.h`（RFC-0007）— `Image` 控件查询图片自然像素尺寸**：
+   - 现状：`Image` 控件的 `source` 为 `LnvRender2DImage` 句柄，固有尺寸测量与 `fit`（`contain`/`cover`/`none`/`scaleDown`）需要图片宽高，但 `render2d.h` 无尺寸查询函数，且模块边界禁止 `src/ui/` 包含 `src/render2d/` 内部头。
+   - **建议方案 A（推荐）**：在 `include/lunivect/render2d.h` 新增 `LNV_API LnvResult lnv_render2d_image_size(const LnvRender2D *render2d, LnvRender2DImage image, uint32_t *out_width, uint32_t *out_height);`。
+   - **备选方案 B**：要求用户在 `Image` 上显式指定 `width`/`height` 且 `fit` 不支持 `none`/`scaleDown`（违背 `metadata/widgets/Image.json` 既有语义）。
+2. **`ui.h`（RFC-0011）— `LnvUiDesc::fonts` 可选字体集（跨平台确定性文字测试与应用内嵌字体）**：
+   - 现状：`LnvUiDesc` 只有 `LnvTextEngine *text`，无法指定默认 `LnvFontCollection *`，控件只能传 `ld.fonts = NULL`（系统字体）。macOS / Android 尚未实现系统字体发现（PR #91 macOS CI 已实证无系统字体时无换行长文本行宽为 0），且 Windows/Linux/macOS 系统字体不同，无法为含文字控件（`Text`/`Button`/`CheckBox`/`TextField`）建立跨平台一致的 Golden 参考图；真实应用也需要全局内嵌字体。
+   - **建议方案 A（推荐）**：在 `LnvUiDesc` 末尾追加 `LnvFontCollection *fonts; /* optional, retained; NULL = system fonts */`（由 `size` 字段保 ABI 兼容），必要时配 `lnv_ui_set_fonts`。
+   - **备选方案 B**：暂不加字段，UI Golden 保持纯矢量/无文字，应用层只能逐个文字系统外绕（但 `TextField` 等控件无法在无系统字体的 macOS/Android CI 上测真实字形排版）。
+3. **`ui.h`（RFC-0011）— `Canvas` 控件的 C 侧自定义绘制挂钩**：
+   - 现状：`metadata/widgets/Canvas.json` 仅有 0 属性、0 事件，`ui.h` 无任何给 `LNV_WIDGET_CANVAS` 节点绑定绘制回调的公共 API。
+   - **建议方案 A（推荐）**：在 `include/lunivect/ui.h` 新增 `typedef void (*LnvCanvasWidgetDrawFn)(LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect bounds, void *user);` 与 `LNV_API LnvResult lnv_canvas_widget_set_draw(LnvUi *ui, LnvNode node, LnvCanvasWidgetDrawFn fn, void *user);`（对非 `Canvas` 节点返回 `LNV_ERR_INVALID_ARGUMENT`，`fn == NULL` 清除）。
+   - **备选方案 B**：新增内置事件 `LNV_UI_EVENT_DRAW`（需在 `ui.h` 增补事件常量与 `LnvDrawEventArgs`，并注意 `in_draw` 期间回调限制）。
+   - **备选方案 C**：`Canvas` 仅作空基类，要求用户用 `lnv_ui_register_widget` 子类化实现 `draw`（对简单自定义绘图场景略繁琐）。
+
+### 下一步
+- 等待 PR #91 与本 PR 审查，以及 Claude 对上述 3 处 RFC 缺口的决定；决定后立即推进 `T2-UI-02` PR 3/3（`TextField`、`Image`、`Canvas`、`LNV_WIDGETS_BASIC` 与含文字 Golden）。
+
+---
+
 ## 2026-12-09 · Neon · T2-UI-02 PR 1/3：`lnv_ui_find_command`、#89 退避跟进与前 5 个内置基础控件（分支 `neon/T2-UI-02-p1-find-cmd-widgets`，目标 `main`）
 
 状态：`in progress`（完成 PR #88/#89 的 `TASKS.md` 结项、PR #90 接受的 `lnv_ui_find_command`、PR #89 审查不阻塞跟进项，以及 `T2-UI-02` 第一批 5 个内置控件 `Panel`/`Window`/`Text`/`Icon`/`Button`；`hello-ui` 升级为内置控件与经 `lnv_ui_find_command` 绑定的自定义标题栏按钮；新增 UI Golden 场景 `ui_widgets_p1_100`。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`golden.d3d11`、`golden.vulkan`（lavapipe）、`shared.golden.{d3d11,vulkan}`、`app.args`、`conformance.app`、`ui.*`（含 `ui.widgets.basic`）、`config.embed_ui`、`example.{hello_ui,embed_ui}` 与 `lnv_all_cpp_unity`；`metagen.py`、`api_reference.py`、`check_repo.py` 全过；Linux / macOS / Android 与 `shared.exports` 待本 PR CI 验证）。
