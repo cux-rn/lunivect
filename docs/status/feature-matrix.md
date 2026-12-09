@@ -92,7 +92,8 @@
 | Animation | 缓动函数（9 预设、CSS 三次贝塞尔、4 种阶跃）、闭式解析弹簧（欠/临界/过阻尼、重设目标 C0/C1 连续）、类型化值与三色域预乘颜色插值（默认 OKLab / sRGB / 线性 sRGB）、`LnvTransform2D`、关键帧轨道、多时钟驱动器（按时钟活跃查询、`DELAYED` 截止时刻、`ABSOLUTE_CLOCK`、减少动画偏好、稳态零堆分配，T2-ANIM-01，RFC-0010） | done（PR #64、#68、#72，CI：Windows 4 配置、Linux 4 配置含 ASan/TSan、macOS、Android `shared.exports` 通过） | 2 |
 | Animation | 时间线（Storyboard 多轨道编排与标记事件） | not started | 4 |
 | Audio | 全部 | not started | 4 |
-| Media | 全部 | not started | 5 |
+| Media | 音频解码（Layer 1–3：`dr_libs`、`xiph`、平台框架）与自研只读元数据解析器（ADR-0015） | not started | 3 |
+| Media | 可选动态 FFmpeg 后端（Layer 4、`LNV_MEDIA_FFMPEG`；Linux 桌面 AAC/ALAC 等扩展容器与视频，ADR-0008 / ADR-0015） | not started（Phase 3 不提供该开关；Linux 桌面 AAC/ALAC 返回 `LNV_ERR_UNSUPPORTED`） | 4–5 |
 | Game2D | 全部 | not started | 4 |
 | Render3D / Scene3D | 全部 | not started | 6 |
 | Inspect | 全部 | not started | 3 |
