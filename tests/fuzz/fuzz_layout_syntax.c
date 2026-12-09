@@ -92,9 +92,21 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         if (lnvl_parse_incremental(cst, &ed, LNVL_PARSE_DEFAULT, &inc, NULL) == LNV_OK && inc != NULL) {
             LnvlStr s = lnvl_cst_source(inc);
             if (lnvl_parse(al, s.data, (size_t)s.len, LNVL_PARSE_DEFAULT, &full) == LNV_OK && full != NULL) {
+                uint32_t dcnt = lnvl_cst_diag_count(inc);
+                uint32_t di;
                 if (lnvl_cst_green_root(inc)->hash != lnvl_cst_green_root(full)->hash
-                    || lnvl_cst_diag_count(inc) != lnvl_cst_diag_count(full)) {
+                    || dcnt != lnvl_cst_diag_count(full)) {
                     abort();
+                }
+                for (di = 0u; di < dcnt; di++) {
+                    const LnvlDiag *da = lnvl_cst_diag(inc, di);
+                    const LnvlDiag *db = lnvl_cst_diag(full, di);
+                    if (da == NULL || db == NULL
+                        || da->offset != db->offset
+                        || da->length != db->length
+                        || strcmp(da->code, db->code) != 0) {
+                        abort();
+                    }
                 }
                 lnvl_cst_destroy(full);
             }

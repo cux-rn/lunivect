@@ -13,6 +13,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 int main(int argc, char **argv)
 {
     int i;
+#if defined(_WIN32) && defined(_MSC_VER)
+    /* Prevent MSVC Debug CRT from popping a blocking modal dialog on abort(). */
+    _set_abort_behavior(0u, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
     for (i = 1; i < argc; ++i) {
         FILE *f = fopen(argv[i], "rb");
         long len;
