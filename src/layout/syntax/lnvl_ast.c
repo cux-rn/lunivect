@@ -581,7 +581,7 @@ LnvlValueKind lnvl_value_kind(LnvlValueView v)
         cnt = lnvl_red_child_count(rv);
         for (i = 0u; i < cnt; i++) {
             LnvlRedNode c = lnvl_red_child(rv, i);
-            if (c.green->kind != LNVL_CST_TOKEN) continue;
+            if (lnvl_red_is_null(c) || c.green->kind != LNVL_CST_TOKEN) continue;
             switch (c.green->token_kind) {
             case LNVL_TOK_STRING:   return LNVL_VAL_STRING;
             case LNVL_TOK_NUMBER:   return LNVL_VAL_NUMBER;
@@ -613,6 +613,7 @@ LnvlStr lnvl_value_text(LnvlValueView v)
         uint32_t i, cnt = lnvl_red_child_count(rv);
         for (i = 0u; i < cnt; i++) {
             LnvlRedNode c = lnvl_red_child(rv, i);
+            if (lnvl_red_is_null(c)) continue;
             if (c.green->kind == LNVL_CST_TOKEN && c.green->token_kind == LNVL_TOK_NUMBER) {
                 return lnvl_red_text(c);
             }
@@ -636,7 +637,7 @@ bool lnvl_value_is_negative_number(LnvlValueView v)
     cnt = lnvl_red_child_count(rv);
     for (i = 0u; i < cnt; i++) {
         LnvlRedNode c = lnvl_red_child(rv, i);
-        if (c.green->kind == LNVL_CST_TOKEN && c.green->token_kind == LNVL_TOK_MINUS) return true;
+        if (!lnvl_red_is_null(c) && c.green->kind == LNVL_CST_TOKEN && c.green->token_kind == LNVL_TOK_MINUS) return true;
     }
     return false;
 }
@@ -651,7 +652,7 @@ bool lnvl_value_bool(LnvlValueView v)
     cnt = lnvl_red_child_count(rv);
     for (i = 0u; i < cnt; i++) {
         LnvlRedNode c = lnvl_red_child(rv, i);
-        if (c.green->kind == LNVL_CST_TOKEN && c.green->token_kind == LNVL_TOK_KW_TRUE) return true;
+        if (!lnvl_red_is_null(c) && c.green->kind == LNVL_CST_TOKEN && c.green->token_kind == LNVL_TOK_KW_TRUE) return true;
     }
     return false;
 }
@@ -770,7 +771,7 @@ LnvlStr lnvl_intrinsic_name(LnvlIntrinsicView iv)
     cnt = lnvl_red_child_count(ri);
     for (i = 0u; i < cnt; i++) {
         LnvlRedNode c = lnvl_red_child(ri, i);
-        if (c.green->kind == LNVL_CST_TOKEN && c.green->token_kind == LNVL_TOK_INTRINSIC) {
+        if (!lnvl_red_is_null(c) && c.green->kind == LNVL_CST_TOKEN && c.green->token_kind == LNVL_TOK_INTRINSIC) {
             return lnvl_red_text(c);
         }
     }
