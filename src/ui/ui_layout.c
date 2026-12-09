@@ -1561,13 +1561,8 @@ LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui)
                                              sizeof(LnvUiScrollViewState_), LNV_ALIGNOF(LnvUiScrollViewState_));
 }
 
-/* Remaining basic widgets not yet implemented (scheduled for T2-UI-02 PR 2 & PR 3). */
+/* Remaining basic widgets not yet implemented (scheduled for T2-UI-02 PR 3, pending RFC gaps). */
 LnvResult lnv_ui_register_widget_canvas(LnvUi *ui)
-{
-    LNV_VERIFY_ARG(ui != NULL);
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
-LnvResult lnv_ui_register_widget_check_box(LnvUi *ui)
 {
     LNV_VERIFY_ARG(ui != NULL);
     return LNV_ERR_NOT_IMPLEMENTED;
@@ -1577,32 +1572,7 @@ LnvResult lnv_ui_register_widget_image(LnvUi *ui)
     LNV_VERIFY_ARG(ui != NULL);
     return LNV_ERR_NOT_IMPLEMENTED;
 }
-LnvResult lnv_ui_register_widget_progress_bar(LnvUi *ui)
-{
-    LNV_VERIFY_ARG(ui != NULL);
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
-LnvResult lnv_ui_register_widget_radio_button(LnvUi *ui)
-{
-    LNV_VERIFY_ARG(ui != NULL);
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
-LnvResult lnv_ui_register_widget_slider(LnvUi *ui)
-{
-    LNV_VERIFY_ARG(ui != NULL);
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
-LnvResult lnv_ui_register_widget_switch(LnvUi *ui)
-{
-    LNV_VERIFY_ARG(ui != NULL);
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
 LnvResult lnv_ui_register_widget_text_field(LnvUi *ui)
-{
-    LNV_VERIFY_ARG(ui != NULL);
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
-LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui)
 {
     LNV_VERIFY_ARG(ui != NULL);
     return LNV_ERR_NOT_IMPLEMENTED;
