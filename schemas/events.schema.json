@@ -7,11 +7,14 @@
   "enum": [
     "onChange",
     "onClick",
+    "onClose",
     "onItemActivate",
     "onResize",
     "onScroll",
     "onSelectionChange",
     "onSubmit",
+    "onTabChange",
+    "onTabCloseRequested",
     "onValueCommitted"
   ],
   "x-events": {
@@ -28,6 +31,13 @@
       "routing": "bubble",
       "args": null,
       "doc": "Raised when the button is activated by pointer or keyboard."
+    },
+    "onClose": {
+      "id": 262,
+      "macro": "LNV_UI_EVENT_CLOSE",
+      "routing": "direct",
+      "args": "LnvDialogCloseEventArgs",
+      "doc": "Raised when the dialog closes programmatically or via Escape/backdrop/close button."
     },
     "onItemActivate": {
       "id": 259,
@@ -63,6 +73,20 @@
       "routing": "bubble",
       "args": null,
       "doc": "Raised when the user presses Enter."
+    },
+    "onTabChange": {
+      "id": 263,
+      "macro": "LNV_UI_EVENT_TAB_CHANGE",
+      "routing": "bubble",
+      "args": "LnvTabChangeEventArgs",
+      "doc": "Raised when selectedIndex changes."
+    },
+    "onTabCloseRequested": {
+      "id": 264,
+      "macro": "LNV_UI_EVENT_TAB_CLOSE_REQUESTED",
+      "routing": "bubble",
+      "args": "LnvTabCloseEventArgs",
+      "doc": "Raised when the user requests closing a closable tab (close button, middle-click, Delete, Ctrl+W)."
     },
     "onValueCommitted": {
       "id": 258,

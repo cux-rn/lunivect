@@ -993,13 +993,43 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         uint32_t cnt = c->count;
         uint32_t to = c->to_index;
         double anchor_off_before = 0.0;
+        bool use_anchor_for_move = false;
         if (cnt == 0u || from >= old_count || cnt > old_count - from || to > old_count - cnt) {
             lnv_wlv_apply_reset_state_(ui, n, st);
             return;
         }
         if (to == from) return;
+        /* PR #107 follow-up 1: if the current scroll anchor falls inside the moved slice [from, from+cnt),
+         * do NOT let the viewport chase the moved item; instead pick the first visible non-moved row as anchor. */
         if (st->has_anchor && st->anchor_index < old_count) {
-            anchor_off_before = lnv_wlv_offset_of_(st, fixed_ext, est, gap, st->anchor_index);
+            if (st->anchor_index >= from && st->anchor_index < from + cnt) {
+                uint32_t alt = LNV_LIST_NO_INDEX;
+                uint32_t vis_start = st->anchor_index;
+                uint32_t vis_end = old_count;
+                uint32_t k;
+                if (st->last_viewport_main > 0.0f) {
+                    vis_start = lnv_wlv_index_at_offset_(st, old_count, fixed_ext, est, gap, st->scroll_pos_d);
+                    vis_end = lnv_wlv_index_at_offset_(st, old_count, fixed_ext, est, gap,
+                                                       st->scroll_pos_d + (double)st->last_viewport_main) +
+                              1u;
+                    if (vis_end > old_count) vis_end = old_count;
+                }
+                for (k = vis_start; k < vis_end; ++k) {
+                    if (k < from || k >= from + cnt) {
+                        alt = k;
+                        break;
+                    }
+                }
+                if (alt != LNV_LIST_NO_INDEX) {
+                    st->anchor_index = alt;
+                    st->anchor_key = lnv_wlv_model_key_(st, alt);
+                    anchor_off_before = lnv_wlv_offset_of_(st, fixed_ext, est, gap, alt);
+                    use_anchor_for_move = true;
+                }
+            } else {
+                anchor_off_before = lnv_wlv_offset_of_(st, fixed_ext, est, gap, st->anchor_index);
+                use_anchor_for_move = true;
+            }
         }
         /* Rotate Fenwick deltas in-place via 3-reversal block rotate (zero heap allocs). */
         if (st->fenwick_delta != NULL && st->fenwick_len > 0u) {
@@ -1092,7 +1122,7 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         if (st->focused_index != LNV_LIST_NO_INDEX) {
             st->focused_index = lnv_wlv_map_move_index_(st->focused_index, from, cnt, to);
         }
-        if (st->has_anchor && st->anchor_index < old_count) {
+        if (use_anchor_for_move && st->has_anchor && st->anchor_index < old_count) {
             double anchor_off_after;
             st->anchor_index = lnv_wlv_map_move_index_(st->anchor_index, from, cnt, to);
             anchor_off_after = lnv_wlv_offset_of_(st, fixed_ext, est, gap, st->anchor_index);
@@ -1412,28 +1442,15 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         st->active_tmp = swap_v;
     }
 
-    /* Keep realized child sibling order strictly matching ascending row index (for Tab & semantic tree order). */
-    if (st->active.count > 0u) {
-        LnvNode prev_h;
-        prev_h.id = 0u;
-        n->first_child.id = 0u;
-        n->last_child.id = 0u;
-        n->child_count = 0u;
-        for (i = 0u; i < st->active.count; ++i) {
-            LnvNode cur_h = LNV_VEC_AT(&st->active, LnvUiListActive_, i)->node;
-            LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
-            if (cn == NULL) continue;
-            cn->prev_sibling = prev_h;
-            cn->next_sibling.id = 0u;
-            if (prev_h.id != 0u) {
-                LnvUiNode_ *pn = lnv_ui_get_node_(ui, prev_h);
-                if (pn != NULL) pn->next_sibling = cur_h;
-            } else {
-                n->first_child = cur_h;
-            }
-            n->last_child = cur_h;
-            n->child_count++;
-            prev_h = cur_h;
+    /* Keep realized child sibling order strictly matching ascending row index (for Tab & semantic tree order)
+     * via ui_tree.c internal helper (PR #107 follow-up 2). */
+    if (st->active.count > 1u) {
+        LnvNode next_h;
+        next_h.id = 0u;
+        for (i = st->active.count; i > 0u; --i) {
+            LnvNode cur_h = LNV_VEC_AT(&st->active, LnvUiListActive_, i - 1u)->node;
+            lnv_uitree_move_child_before_(ui, self->node, cur_h, next_h);
+            next_h = cur_h;
         }
     }
 

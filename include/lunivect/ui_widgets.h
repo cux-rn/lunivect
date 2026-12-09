@@ -40,6 +40,11 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_WINDOW 24u
 #define LNV_WIDGET_LIST_VIEW 25u
 #define LNV_WIDGET_SPLIT_VIEW 26u
+#define LNV_WIDGET_DIALOG 27u
+#define LNV_WIDGET_MENU 28u
+#define LNV_WIDGET_MENU_ITEM 29u
+#define LNV_WIDGET_MENU_SEPARATOR 30u
+#define LNV_WIDGET_TAB_VIEW 31u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -142,6 +147,20 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_SELECTION_MODE 97u
 #define LNV_PROP_SPLITTER_HIT_THICKNESS 98u
 #define LNV_PROP_SPLITTER_THICKNESS 99u
+#define LNV_PROP_TAB_VIEW_CLOSABLE 100u
+#define LNV_PROP_TAB_VIEW_DISABLED 101u
+#define LNV_PROP_TAB_VIEW_ICON_NAME 102u
+#define LNV_PROP_TAB_VIEW_TITLE 103u
+#define LNV_PROP_CHECKABLE 104u
+#define LNV_PROP_DISMISSIBLE 105u
+#define LNV_PROP_MODAL 106u
+#define LNV_PROP_SELECTED_INDEX 107u
+#define LNV_PROP_SHORTCUT_TEXT 108u
+#define LNV_PROP_SHOW_CLOSE_BUTTON 109u
+#define LNV_PROP_SUBMENU 110u
+#define LNV_PROP_TAB_BAR_ALIGNMENT 111u
+#define LNV_PROP_TAB_OVERFLOW 112u
+#define LNV_PROP_TAB_PLACEMENT 113u
 
 /* ==== Built-in widget event IDs ============================================================ */
 
@@ -153,9 +172,20 @@ typedef struct LnvUi LnvUi;
 #define LNV_UI_EVENT_ITEM_ACTIVATE 259u
 #define LNV_UI_EVENT_RESIZE 260u
 #define LNV_UI_EVENT_SELECTION_CHANGE 261u
+#define LNV_UI_EVENT_CLOSE 262u
+#define LNV_UI_EVENT_TAB_CHANGE 263u
+#define LNV_UI_EVENT_TAB_CLOSE_REQUESTED 264u
 
 /* ==== Per-widget registration (linker strips unused widgets; @stability experimental) ======= */
 
+/**
+ * Register the built-in `MenuSeparator` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);
 /**
  * Register the built-in `Absolute` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread
@@ -197,6 +227,14 @@ LNV_API LnvResult lnv_ui_register_widget_check_box(LnvUi *ui);
  */
 LNV_API LnvResult lnv_ui_register_widget_column(LnvUi *ui);
 /**
+ * Register the built-in `Dialog` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_dialog(LnvUi *ui);
+/**
  * Register the built-in `Dock` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread
  * @ownership Borrows `ui`; static class metadata is owned by the library.
@@ -236,6 +274,22 @@ LNV_API LnvResult lnv_ui_register_widget_image(LnvUi *ui);
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_register_widget_list_view(LnvUi *ui);
+/**
+ * Register the built-in `Menu` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_menu(LnvUi *ui);
+/**
+ * Register the built-in `MenuItem` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_menu_item(LnvUi *ui);
 /**
  * Register the built-in `Panel` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread
@@ -308,6 +362,14 @@ LNV_API LnvResult lnv_ui_register_widget_stack(LnvUi *ui);
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_register_widget_switch(LnvUi *ui);
+/**
+ * Register the built-in `TabView` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui);
 /**
  * Register the built-in `Text` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

@@ -418,7 +418,7 @@ def test_negative_rules():
 
 def test_real_repo_and_determinism():
     model = metagen.load_and_validate(ROOT, update_ids=False)
-    assert len(model["widgets"]) == 26, f"expected 26 built-in widgets, got {len(model['widgets'])}"
+    assert len(model["widgets"]) == 31, f"expected 31 built-in widgets, got {len(model['widgets'])}"
     assert len(model["themes"]) == 3, f"expected 3 built-in themes, got {len(model['themes'])}"
     assert model["ids"]["events"]["onClick"] == 14
     assert model["ids"]["events"]["onScroll"] == 20
@@ -444,7 +444,7 @@ def test_real_repo_and_determinism():
             assert "json" not in txt.lower() or "metadata/" in txt.lower()
             assert "#include <json" not in txt and "cJSON" not in txt and "yyjson" not in txt
 
-    print("PASS: real repo metadata (26 widgets, 3 themes) & byte-identical determinism")
+    print("PASS: real repo metadata (31 widgets, 3 themes) & byte-identical determinism")
 
 
 def test_mutation_parser_smoke():

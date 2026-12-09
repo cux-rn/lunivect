@@ -4000,6 +4000,41 @@
           "signature": "LNV_API uint32_t lnv_list_view_focused_index(const LnvUi *ui, LnvNode list_view);"
         },
         {
+          "name": "lnv_menu_open",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_menu_open(LnvUi *ui, LnvNode menu, LnvNode anchor, LnvPopupPlacement placement, LnvVec2 offset);"
+        },
+        {
+          "name": "lnv_menu_open_context",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_menu_open_context(LnvUi *ui, LnvNode menu, LnvNode anchor, LnvVec2 viewport_point);"
+        },
+        {
+          "name": "lnv_menu_close",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API void lnv_menu_close(LnvUi *ui, LnvNode menu);"
+        },
+        {
+          "name": "lnv_dialog_open",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_dialog_open(LnvUi *ui, LnvNode dialog, LnvNode anchor);"
+        },
+        {
+          "name": "lnv_dialog_close",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API void lnv_dialog_close(LnvUi *ui, LnvNode dialog, int32_t result);"
+        },
+        {
+          "name": "lnv_dialog_is_open",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API bool lnv_dialog_is_open(const LnvUi *ui, LnvNode dialog);"
+        },
+        {
+          "name": "lnv_ui_register_widget_menu_separator",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);"
+        },
+        {
           "name": "lnv_ui_register_widget_absolute",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_absolute(LnvUi *ui);"
@@ -4025,6 +4060,11 @@
           "signature": "LNV_API LnvResult lnv_ui_register_widget_column(LnvUi *ui);"
         },
         {
+          "name": "lnv_ui_register_widget_dialog",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_dialog(LnvUi *ui);"
+        },
+        {
           "name": "lnv_ui_register_widget_dock",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_dock(LnvUi *ui);"
@@ -4048,6 +4088,16 @@
           "name": "lnv_ui_register_widget_list_view",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_list_view(LnvUi *ui);"
+        },
+        {
+          "name": "lnv_ui_register_widget_menu",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_menu(LnvUi *ui);"
+        },
+        {
+          "name": "lnv_ui_register_widget_menu_item",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_menu_item(LnvUi *ui);"
         },
         {
           "name": "lnv_ui_register_widget_panel",
@@ -4093,6 +4143,11 @@
           "name": "lnv_ui_register_widget_switch",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_switch(LnvUi *ui);"
+        },
+        {
+          "name": "lnv_ui_register_widget_tab_view",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui);"
         },
         {
           "name": "lnv_ui_register_widget_text",
@@ -4382,6 +4437,18 @@
         },
         {
           "name": "LnvListScrollAlign",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvDialogCloseEventArgs",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvTabChangeEventArgs",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvTabCloseEventArgs",
           "header": "lunivect/ui.h"
         },
         {

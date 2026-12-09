@@ -1,0 +1,21 @@
+{
+  "name": "Dialog",
+  "since": "0.2",
+  "stability": "experimental",
+  "category": "container",
+  "summary": "Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap.",
+  "base": "Control",
+  "content": "single",
+  "focusable": true,
+  "semantics": { "role": "dialog", "nameFrom": "title" },
+  "properties": [
+    { "name": "title", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Dialog header title; header is hidden when title is empty and showCloseButton is false." },
+    { "name": "modal", "type": "Bool", "default": true, "affects": ["semantics"], "bindable": false, "doc": "When true, blocks lower input (LNV_POPUP_MODAL) and draws the theme color.scrim backdrop (LNV_POPUP_SCRIM)." },
+    { "name": "dismissible", "type": "Bool", "default": true, "affects": [], "bindable": false, "doc": "When true, allows closing via Escape or clicking the backdrop (LNV_POPUP_LIGHT_DISMISS)." },
+    { "name": "showCloseButton", "type": "Bool", "default": true, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Displays a close button in the top-trailing corner of the dialog title bar." }
+  ],
+  "events": [
+    { "name": "onClose", "args": "LnvDialogCloseEventArgs", "routing": "direct", "doc": "Raised when the dialog closes programmatically or via Escape/backdrop/close button." }
+  ],
+  "states": ["hover", "focused", "focusVisible", "disabled"]
+}
