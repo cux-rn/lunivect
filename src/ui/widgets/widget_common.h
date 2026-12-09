@@ -1,0 +1,77 @@
+/*
+ * Lunivect UI - Shared internal helpers for Phase 2 built-in widgets (T2-UI-02).
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef LUNIVECT_SRC_UI_WIDGET_COMMON_H
+#define LUNIVECT_SRC_UI_WIDGET_COMMON_H
+
+#include "../ui_internal.h"
+#include "lunivect/render2d_text.h"
+
+/* Cached text layout state shared by Text, Button, CheckBox, RadioButton, Switch, Tooltip. */
+typedef struct LnvUiTextCache_ {
+    LnvTextLayout *layout;
+    uint32_t text_str_id;
+    uint32_t family_str_id;
+    uint32_t lang_str_id;
+    float font_size;
+    int16_t font_weight;
+    uint8_t font_style;
+    uint8_t direction;
+    uint8_t align;
+    uint8_t wrap;
+    uint8_t overflow;
+    uint32_t fonts_version;
+    uint32_t max_lines;
+    float line_height;
+    float max_width;
+    float measured_w;
+    float measured_h;
+    float baseline;
+    bool valid;
+} LnvUiTextCache_;
+
+typedef struct LnvUiTextParams_ {
+    const char *text;
+    size_t text_len;
+    float max_width;
+    uint32_t max_lines;
+    float line_height;
+    uint8_t align;     /* 0=start, 1=center, 2=end, 3=justify */
+    uint8_t wrap;      /* 0=none, 1=word, 2=character */
+    uint8_t overflow;  /* 0=clip, 1=ellipsis */
+} LnvUiTextParams_;
+
+/* Effective theme token queries (with safe fallback when token is absent). */
+const LnvTheme *lnv_w_node_theme_(const LnvUi *ui, const LnvUiNode_ *n);
+LnvColor8 lnv_w_theme_color_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, LnvColor8 fallback);
+LnvCornerRadii lnv_w_theme_radii_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, float fallback);
+float lnv_w_theme_float_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, float fallback);
+
+/* Common node geometry & property queries. */
+LnvRect lnv_w_content_rect_(const LnvUiNode_ *n, LnvRect bounds);
+LnvCornerRadii lnv_w_node_radii_(const LnvUi *ui, const LnvUiNode_ *n);
+bool lnv_w_has_local_or_binding_(const LnvUiNode_ *n, LnvPropId prop_id);
+LnvColor8 lnv_w_color_darken_(LnvColor8 c, float factor);
+LnvColor8 lnv_w_color_with_alpha_(LnvColor8 c, float alpha_scale);
+LnvColor8 lnv_w_effective_fg_(const LnvUi *ui, const LnvUiNode_ *n);
+
+/* Focus ring (drawn on LNV_STATE_FOCUS_VISIBLE). */
+void lnv_w_draw_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds,
+                            LnvCornerRadii radii);
+
+/* Single-child container measure & arrange helpers (Panel, Window, Button, Tooltip). */
+LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConstraints constraints);
+void lnv_w_arrange_single_child_(const LnvWidgetSelf *self, LnvRect content_rect, bool center_if_smaller);
+
+/* Cached LnvTextLayout builder, drawer, and cleanup (0 steady-state allocations). */
+void lnv_w_text_cache_fini_(LnvUi *ui, LnvUiTextCache_ *tc);
+LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextCache_ *tc,
+                                           const LnvUiTextParams_ *p);
+void lnv_w_text_cache_draw_(const LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
+                            LnvRect clip_rect, bool should_clip, LnvColor8 color);
+
+/* Crisp vector icon renderer (DPI-independent, uses inherited foreground). */
+void lnv_w_draw_icon_(LnvCanvas *canvas, const char *name, LnvRect box, LnvColor8 color);
+
+#endif /* LUNIVECT_SRC_UI_WIDGET_COMMON_H */

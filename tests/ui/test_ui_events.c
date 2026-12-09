@@ -1347,6 +1347,87 @@ static void test_queue_string_and_critical_limits(void)
     lnv_context_destroy(ctx);
 }
 
+static void find_cmd_noop(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    LNV_UNUSED(user);
+}
+
+static void test_find_command_scopes_and_disabled(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, parent, child, other;
+    LnvNode null_scope = {0u};
+    LnvCommand g_save = {0u}, p_save = {0u}, c_save = {0u}, g_dis = {0u}, found = {99u};
+    LnvCommandDesc cd = lnv_command_desc_default();
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &parent) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &child) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &other) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, parent));
+    LNV_CHECK_OK(lnv_node_append(ui, parent, child));
+    LNV_CHECK_OK(lnv_node_append(ui, root, other));
+
+    cd.execute = find_cmd_noop;
+    cd.name = "file.save";
+    cd.scope = null_scope;
+    LNV_REQUIRE(lnv_ui_command_create(ui, &cd, &g_save) == LNV_OK);
+    cd.scope = parent;
+    LNV_REQUIRE(lnv_ui_command_create(ui, &cd, &p_save) == LNV_OK);
+    cd.scope = child;
+    LNV_REQUIRE(lnv_ui_command_create(ui, &cd, &c_save) == LNV_OK);
+
+    cd.name = "edit.disabled";
+    cd.scope = null_scope;
+    LNV_REQUIRE(lnv_ui_command_create(ui, &cd, &g_dis) == LNV_OK);
+    lnv_ui_command_set_enabled(ui, g_dis, false);
+
+    /* 1. scope == {0} searches global commands only. */
+    LNV_CHECK_OK(lnv_ui_find_command(ui, "file.save", null_scope, &found));
+    LNV_CHECK_EQ_U64(found.id, g_save.id);
+
+    /* 2. Nearest ancestor scope wins along chain: child -> c_save, parent -> p_save, other -> global g_save. */
+    LNV_CHECK_OK(lnv_ui_find_command(ui, "file.save", child, &found));
+    LNV_CHECK_EQ_U64(found.id, c_save.id);
+    LNV_CHECK_OK(lnv_ui_find_command(ui, "file.save", parent, &found));
+    LNV_CHECK_EQ_U64(found.id, p_save.id);
+    LNV_CHECK_OK(lnv_ui_find_command(ui, "file.save", other, &found));
+    LNV_CHECK_EQ_U64(found.id, g_save.id);
+
+    /* Destroying c_save causes lookup from child to fall back to parent's p_save! */
+    lnv_ui_command_destroy(ui, c_save);
+    LNV_CHECK_OK(lnv_ui_find_command(ui, "file.save", child, &found));
+    LNV_CHECK_EQ_U64(found.id, p_save.id);
+
+    /* 3. Disabled commands are still found (RFC-0011 §7.4). */
+    found.id = 0u;
+    LNV_CHECK_OK(lnv_ui_find_command(ui, "edit.disabled", child, &found));
+    LNV_CHECK_EQ_U64(found.id, g_dis.id);
+    LNV_CHECK(!lnv_ui_command_is_enabled(ui, found));
+
+    /* 4. Missing name returns LNV_ERR_NOT_FOUND and zeroes *out_command. */
+    found.id = 12345u;
+    LNV_CHECK_EQ_INT(lnv_ui_find_command(ui, "no.such.cmd", child, &found), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_U64(found.id, 0u);
+
+    /* 5. Stale scope node returns LNV_ERR_STALE_HANDLE and zeroes *out_command. */
+    lnv_node_destroy(ui, other);
+    found.id = 12345u;
+    LNV_CHECK_EQ_INT(lnv_ui_find_command(ui, "file.save", other, &found), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_U64(found.id, 0u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_events) = {
     {"ui.events.routing_handled_and_reentrancy", test_routing_handled_and_reentrancy},
     {"ui.events.hit_test_zindex_transform_clip_hover_cursor", test_hit_test_zindex_transform_clip_hover_cursor},
@@ -1355,5 +1436,6 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.commands_shortcuts_queue_overflow_and_zero_alloc", test_commands_shortcuts_queue_overflow_and_zero_alloc},
     {"ui.events.hover_pressed_chains_and_detach", test_hover_pressed_chains_and_detach},
     {"ui.events.queue_string_and_critical_limits", test_queue_string_and_critical_limits},
+    {"ui.events.find_command_scopes_and_disabled", test_find_command_scopes_and_disabled},
 };
 LNV_TEST_SUITE_COUNT(ui_events);

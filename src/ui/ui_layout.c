@@ -1561,12 +1561,7 @@ LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui)
                                              sizeof(LnvUiScrollViewState_), LNV_ALIGNOF(LnvUiScrollViewState_));
 }
 
-/* Basic and window widgets (declared in ui_widgets.h, scheduled for T2-UI-01 PR 5 / T2-UI-02). */
-LnvResult lnv_ui_register_widget_button(LnvUi *ui)
-{
-    LNV_VERIFY_ARG(ui != NULL);
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
+/* Remaining basic widgets not yet implemented (scheduled for T2-UI-02 PR 2 & PR 3). */
 LnvResult lnv_ui_register_widget_canvas(LnvUi *ui)
 {
     LNV_VERIFY_ARG(ui != NULL);
@@ -1577,17 +1572,7 @@ LnvResult lnv_ui_register_widget_check_box(LnvUi *ui)
     LNV_VERIFY_ARG(ui != NULL);
     return LNV_ERR_NOT_IMPLEMENTED;
 }
-LnvResult lnv_ui_register_widget_icon(LnvUi *ui)
-{
-    LNV_VERIFY_ARG(ui != NULL);
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
 LnvResult lnv_ui_register_widget_image(LnvUi *ui)
-{
-    LNV_VERIFY_ARG(ui != NULL);
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
-LnvResult lnv_ui_register_widget_panel(LnvUi *ui)
 {
     LNV_VERIFY_ARG(ui != NULL);
     return LNV_ERR_NOT_IMPLEMENTED;
@@ -1612,22 +1597,12 @@ LnvResult lnv_ui_register_widget_switch(LnvUi *ui)
     LNV_VERIFY_ARG(ui != NULL);
     return LNV_ERR_NOT_IMPLEMENTED;
 }
-LnvResult lnv_ui_register_widget_text(LnvUi *ui)
-{
-    LNV_VERIFY_ARG(ui != NULL);
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
 LnvResult lnv_ui_register_widget_text_field(LnvUi *ui)
 {
     LNV_VERIFY_ARG(ui != NULL);
     return LNV_ERR_NOT_IMPLEMENTED;
 }
 LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui)
-{
-    LNV_VERIFY_ARG(ui != NULL);
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
-LnvResult lnv_ui_register_widget_window(LnvUi *ui)
 {
     LNV_VERIFY_ARG(ui != NULL);
     return LNV_ERR_NOT_IMPLEMENTED;
@@ -1785,6 +1760,17 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
         ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE;
     }
     return ui->layout_error;
+}
+
+void lnv_uilay_invalidate_all_measure_ext_(LnvUi *ui)
+{
+    size_t i;
+    if (ui == NULL) return;
+    if (ui->root.id != 0u) lnv_uilay_invalidate_all_measure_(ui, ui->root);
+    for (i = 0u; i < ui->popups.count; ++i) {
+        LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
+        if (ph.id != 0u) lnv_uilay_invalidate_all_measure_(ui, ph);
+    }
 }
 
 LnvMeasureResult lnv_uilay_measure_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvConstraints outer_c)

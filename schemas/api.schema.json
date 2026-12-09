@@ -3425,6 +3425,11 @@
           "signature": "LNV_API void lnv_ui_destroy(LnvUi *ui);"
         },
         {
+          "name": "lnv_ui_set_fonts",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_fonts(LnvUi *ui, LnvFontCollection *fonts);"
+        },
+        {
           "name": "lnv_ui_begin_frame",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info);"
@@ -3858,6 +3863,11 @@
           "name": "lnv_ui_command_execute",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_ui_command_execute(LnvUi *ui, LnvCommand command);"
+        },
+        {
+          "name": "lnv_ui_find_command",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_find_command(const LnvUi *ui, const char *name, LnvNode scope, LnvCommand *out_command);"
         },
         {
           "name": "lnv_ui_shortcut_text",

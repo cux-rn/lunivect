@@ -4,6 +4,28 @@
 
 ---
 
+## 2026-12-09 · Neon · T2-UI-02 PR 1/3：`lnv_ui_find_command`、#89 退避跟进与前 5 个内置基础控件（分支 `neon/T2-UI-02-p1-find-cmd-widgets`，目标 `main`）
+
+状态：`in progress`（完成 PR #88/#89 的 `TASKS.md` 结项、PR #90 接受的 `lnv_ui_find_command`、PR #89 审查不阻塞跟进项，以及 `T2-UI-02` 第一批 5 个内置控件 `Panel`/`Window`/`Text`/`Icon`/`Button`；`hello-ui` 升级为内置控件与经 `lnv_ui_find_command` 绑定的自定义标题栏按钮；新增 UI Golden 场景 `ui_widgets_p1_100`。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`golden.d3d11`、`golden.vulkan`（lavapipe）、`shared.golden.{d3d11,vulkan}`、`app.args`、`conformance.app`、`ui.*`（含 `ui.widgets.basic`）、`config.embed_ui`、`example.{hello_ui,embed_ui}` 与 `lnv_all_cpp_unity`；`metagen.py`、`api_reference.py`、`check_repo.py` 全过；Linux / macOS / Android 与 `shared.exports` 待本 PR CI 验证）。
+
+### 做了什么
+- **结项与 `lnv_ui_find_command`（RFC-0011 §7.4，PR #90）**：
+  - `TASKS.md`：`T2-UI-01`（PR #83–#86、#88）与 `T2-APP-02`（PR #89）标为 `done`，`T2-UI-02` 标为 `in-progress (Neon)`；
+  - `include/lunivect/ui.h`、`src/ui/ui_events.c`：实现 `lnv_ui_find_command`（`scope == {0}` 仅查全局；否则沿 `scope` 祖先链近者优先再查全局；禁用命令可找到；未找到返回 `LNV_ERR_NOT_FOUND` 并置 `*out_command = {0}`；过期非空 `scope` 返回 `LNV_ERR_STALE_HANDLE`）；同步更新 `docs/api/reference/` 与 `schemas/api.schema.json`；
+  - `tests/ui/test_ui_events.c`：新增 `ui.events.find_command_scopes_and_disabled`。
+- **PR #89 非阻塞跟进（`src/app/app.c`）**：
+  - `lnv_app_render_` 中 `lnv_ui_update` 失败时不再每轮空转重试：首次失败记录错误日志并设置 `ui_retry_ns`（`LNV_APP_RETRY_NS` 退避），纳入 `lnv_app_wants_frame_` 与 `lnv_app_earliest_ui_deadline_` 以保持 B-IDLE 空闲休眠；更新恢复成功后清除重试/日志状态。
+- **前 5 个内置控件与公共基础设施（`src/ui/widgets/widget_common.{h,c}`、`src/ui/widgets/widget_basic.c`、`src/ui/ui_draw.c`、`src/ui/ui_layout.c`、`docs/status/feature-matrix.md`）**：
+  - `widget_common.{h,c}`：主题令牌读取、按钮主/危险变体前景色解析、焦点可见外圈（2 dp 描边 + 2 dp 外扩光晕）、单子容器测量/排列、`LnvUiTextCache_`（按键缓存 `LnvTextLayout` 保证稳态零分配，无 `text` 引擎时确定性无头回退）与 DPI 无关矢量图标绘制；
+  - `widget_basic.c`：实现 `Panel`、`Window`、`Text`（对齐/折行/截断/`maxLines`/`lineHeight`/可选标记与稳态零分配）、`Icon`（`iconName`/`iconSize`）与 `Button`（`primary`/`secondary`/`ghost`/`danger` 四变体、左键捕获点击、`Space`/`Return` 激活、绑定 `command` 与禁用态同步、聚焦外圈）；从 `ui_layout.c` 与 `docs/status/feature-matrix.md` 未实现登记中移除这 5 项；
+  - `examples/hello-ui/main.c` 与 `tests/app/test_app.c`：切换为内置 `Window`/`Panel`/`Text`/`Icon`/`Button`，自定义标题栏最小化/最大化/关闭按钮通过 `lnv_ui_find_command` 绑定 `window.minimize`/`window.maximize`/`window.close`；
+  - `tests/ui/widgets/test_widgets_basic.c`（`ui.widgets.basic`）与 `tests/golden/golden_ui.c`（`ui_widgets_p1_100`）：补齐单元测试、稳态零分配测试与跨后端 Golden 场景（已审阅 `d3d11`/`vulkan` 输出图并生成 `metal` 参考图）。
+
+### 下一步
+- 不等审查，从本分支继续开 `T2-UI-02` PR 2/3（`CheckBox`、`RadioButton`、`Switch`、`ProgressBar`、`Slider`、`Tooltip` + 全局 `toolTip` 悬停提示），随后汇总本轮 PR 状态与 PR 3 前需架构师决定的 3 处 RFC 缺口向 Claude 汇报。
+
+---
+
 ## 2026-12-09 · Neon · T2-APP-02：App 接入 UI、三个窗口命令、自定义标题栏接线与嵌入 UI 配置（分支 `neon/T2-APP-02-app-ui`，基于并指向 `neon/T2-UI-01-p5-bind-popup-sem`）
 
 状态：`in progress`（按 RFC-0011 §15.1–§15.2 完成 `T2-APP-02` 全部交付，并收口 PR #88 审查意见中的全部 5 项非阻塞跟进项；目标分支设为 `neon/T2-UI-01-p5-bind-popup-sem`，待 PR #88 合并后由合并脚本自动切回 `main`。本机验证：Windows 全部 4 个预设 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`app.args`、`conformance.app`（含 3 组新 UI 一致性用例）、`ui.*`、`config.embed_ui`、`example.hello_ui`、`example.embed_ui`、`bench.ui_memory`、`bench.ui_layout` 与 `lnv_all_cpp_unity`；独立配置构建 `tests/configs/embed-ui/`（`LNV_ENABLE_PLATFORM=OFF LNV_ENABLE_APP=OFF`）从零配置、编译、运行通过；`metagen.py`、`api_reference.py`、`check_repo.py` 全过；Linux / macOS / Android 及 `shared.exports` 待本 PR CI 验证）。

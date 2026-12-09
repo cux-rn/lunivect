@@ -39,6 +39,8 @@ struct LnvWindow {
     void *user;
     uint64_t frame_number;
     LnvAtomicU32 ui_frame_requested; /* set from any thread by LnvUiHostServices::request_frame */
+    int64_t ui_retry_ns; /* B-IDLE backoff deadline after lnv_ui_update failure (0 = healthy) */
+    bool ui_error_logged;
     bool dirty;          /* a frame was requested */
     bool animating;      /* the last frame callback asked for another */
     bool visible;
@@ -105,6 +107,7 @@ static LnvWindow *lnv_app_find_(const LnvApp *app, uint32_t id)
 static bool lnv_app_wants_frame_(const LnvWindow *w, int64_t now_ns)
 {
     if (w->dead || !w->visible || w->minimized || w->blocked) return false;
+    if (w->ui_retry_ns > 0) return now_ns >= w->ui_retry_ns;
     if (w->dirty || w->animating || w->mode == LNV_FRAME_CONTINUOUS) return true;
     if (lnv_atomic_load_u32(&w->ui_frame_requested, LNV_ORDER_ACQUIRE) != 0u) return true;
     if (w->ui != NULL) {
@@ -122,6 +125,10 @@ static int64_t lnv_app_earliest_ui_deadline_(const LnvApp *app)
     for (w = app->windows; w != NULL; w = w->next) {
         int64_t dl = INT64_MAX;
         if (w->dead || !w->visible || w->minimized || w->blocked || w->ui == NULL) continue;
+        if (w->ui_retry_ns > 0) {
+            if (w->ui_retry_ns < earliest) earliest = w->ui_retry_ns;
+            continue;
+        }
         if (lnv_ui_needs_frame(w->ui, &dl)) return 0;
         if (dl < earliest) earliest = dl;
     }
@@ -488,7 +495,18 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
         r = lnv_ui_begin_frame(w->ui, &ufi);
         if (r == LNV_OK) r = lnv_ui_update(w->ui);
         app->depth--;
-        if (r != LNV_OK) return r;
+        if (r != LNV_OK) {
+            /* Log once and back off per B-IDLE instead of spinning on persistent UI failure (PR #89 follow-up). */
+            if (!w->ui_error_logged) {
+                LNV_LOG_ERRORF(app->ctx, "app", "UI update failed on window %u (%s); backing off",
+                               (unsigned)w->id, lnv_result_name(r));
+                w->ui_error_logged = true;
+            }
+            w->ui_retry_ns = lnv_time_now_ns() + LNV_APP_RETRY_NS;
+            return LNV_OK;
+        }
+        w->ui_retry_ns = 0;
+        w->ui_error_logged = false;
         if (w->dead || !w->visible || w->minimized) {
             w->dirty = false;
             return LNV_OK;

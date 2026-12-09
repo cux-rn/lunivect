@@ -1,0 +1,517 @@
+/*
+ * Lunivect UI - Shared helpers for Phase 2 built-in widgets (T2-UI-02).
+ * SPDX-License-Identifier: MIT
+ */
+#include "widget_common.h"
+
+#include <math.h>
+#include <string.h>
+
+const LnvTheme *lnv_w_node_theme_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiNode_ *cur = n;
+    uint32_t guard = 0u;
+    while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        if (cur->theme != NULL) return cur->theme;
+        if (cur->parent.id != 0u) {
+            cur = lnv_ui_get_node_(ui, cur->parent);
+        } else if ((cur->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+            LnvNode ip = lnv_uipop_inherit_parent_(ui, cur->self_handle);
+            cur = ip.id != 0u ? lnv_ui_get_node_(ui, ip) : NULL;
+        } else {
+            break;
+        }
+    }
+    return ui->theme;
+}
+
+LnvColor8 lnv_w_theme_color_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, LnvColor8 fallback)
+{
+    const LnvTheme *th = lnv_w_node_theme_(ui, n);
+    LnvValue v;
+    if (th != NULL && token != NULL && lnv_theme_token(th, token, &v) == LNV_OK) {
+        if (v.type == LNV_VALUE_COLOR) return v.u.color;
+        if (v.type == LNV_VALUE_BRUSH && v.u.brush.kind == LNV_PAINT_SOLID) return v.u.brush.color;
+    }
+    return fallback;
+}
+
+LnvCornerRadii lnv_w_theme_radii_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, float fallback)
+{
+    const LnvTheme *th = lnv_w_node_theme_(ui, n);
+    LnvValue v;
+    if (th != NULL && token != NULL && lnv_theme_token(th, token, &v) == LNV_OK) {
+        if (v.type == LNV_VALUE_CORNER_RADII) return v.u.radii;
+        if (v.type == LNV_VALUE_FLOAT && isfinite(v.u.f)) return lnv_corner_radii(v.u.f);
+    }
+    return lnv_corner_radii(fallback);
+}
+
+float lnv_w_theme_float_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, float fallback)
+{
+    const LnvTheme *th = lnv_w_node_theme_(ui, n);
+    LnvValue v;
+    if (th != NULL && token != NULL && lnv_theme_token(th, token, &v) == LNV_OK) {
+        if (v.type == LNV_VALUE_FLOAT && isfinite(v.u.f)) return v.u.f;
+        if (v.type == LNV_VALUE_LENGTH && v.u.length.unit == LNV_UNIT_DP && isfinite(v.u.length.value)) {
+            return v.u.length.value;
+        }
+    }
+    return fallback;
+}
+
+LnvRect lnv_w_content_rect_(const LnvUiNode_ *n, LnvRect bounds)
+{
+    float x = bounds.x + n->layout_cache.inset.left;
+    float y = bounds.y + n->layout_cache.inset.top;
+    float w = bounds.w - (n->layout_cache.inset.left + n->layout_cache.inset.right);
+    float h = bounds.h - (n->layout_cache.inset.top + n->layout_cache.inset.bottom);
+    if (w < 0.0f) w = 0.0f;
+    if (h < 0.0f) h = 0.0f;
+    return lnv_rect(x, y, w, h);
+}
+
+LnvCornerRadii lnv_w_node_radii_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiPropEntry_ *pr = lnv_uireg_prop_by_id_(ui, LNV_PROP_CORNER_RADIUS);
+    if (pr != NULL && lnv_uiprop_is_applicable_(ui, n, pr)) {
+        LnvValue v;
+        (void)lnv_uiprop_eval_(ui, n, pr, &v);
+        if (v.type == LNV_VALUE_CORNER_RADII) return v.u.radii;
+    }
+    return lnv_corner_radii(0.0f);
+}
+
+bool lnv_w_has_local_or_binding_(const LnvUiNode_ *n, LnvPropId prop_id)
+{
+    return lnv_uiprop_has_own_(n, prop_id);
+}
+
+static uint8_t lnv_w_clamp_u8_(float v)
+{
+    if (v <= 0.0f) return 0u;
+    if (v >= 255.0f) return 255u;
+    return (uint8_t)(v + 0.5f);
+}
+
+LnvColor8 lnv_w_color_darken_(LnvColor8 c, float factor)
+{
+    return lnv_color8(lnv_w_clamp_u8_((float)c.r * factor), lnv_w_clamp_u8_((float)c.g * factor),
+                      lnv_w_clamp_u8_((float)c.b * factor), c.a);
+}
+
+LnvColor8 lnv_w_color_with_alpha_(LnvColor8 c, float alpha_scale)
+{
+    return lnv_color8(c.r, c.g, c.b, lnv_w_clamp_u8_((float)c.a * alpha_scale));
+}
+
+LnvColor8 lnv_w_effective_fg_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    (void)ui;
+    if (n == NULL) return lnv_color8(26u, 29u, 33u, 255u);
+    return n->inherit_cache.foreground;
+}
+
+void lnv_w_draw_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds,
+                            LnvCornerRadii radii)
+{
+    LnvColor8 ring_c;
+    LnvPaint paint;
+    LnvStroke st;
+    LnvRect rr;
+    LnvCornerRadii cr;
+    if (n == NULL || (n->states & LNV_STATE_FOCUS_VISIBLE) == 0u) return;
+    if (bounds.w <= 0.0f || bounds.h <= 0.0f) return;
+    ring_c = lnv_w_theme_color_(ui, n, "color.focusRing", lnv_color8(37u, 99u, 235u, 255u));
+    paint = lnv_paint_solid(ring_c);
+    memset(&st, 0, sizeof(st));
+    st.width = 2.0f;
+    st.align = LNV_STROKE_OUTSIDE;
+    rr = lnv_rect(bounds.x - 2.0f, bounds.y - 2.0f, bounds.w + 4.0f, bounds.h + 4.0f);
+    cr.top_left = radii.top_left > 0.0f ? radii.top_left + 2.0f : 3.0f;
+    cr.top_right = radii.top_right > 0.0f ? radii.top_right + 2.0f : 3.0f;
+    cr.bottom_right = radii.bottom_right > 0.0f ? radii.bottom_right + 2.0f : 3.0f;
+    cr.bottom_left = radii.bottom_left > 0.0f ? radii.bottom_left + 2.0f : 3.0f;
+    lnv_canvas_stroke_rounded_rect(canvas, rr, cr, &st, &paint);
+}
+
+LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConstraints constraints)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    LnvMeasureResult res;
+    res.size = lnv_vec2(0.0f, 0.0f);
+    res.baseline = NAN;
+    if (n != NULL && n->first_child.id != 0u) {
+        LnvMeasureResult cm = lnv_widget_measure_child(self, n->first_child, constraints);
+        res.size.x = fmaxf(constraints.min_width, fminf(cm.size.x, constraints.max_width));
+        res.size.y = fmaxf(constraints.min_height, fminf(cm.size.y, constraints.max_height));
+        res.baseline = cm.baseline;
+    } else {
+        res.size.x = isfinite(constraints.min_width) ? constraints.min_width : 0.0f;
+        res.size.y = isfinite(constraints.min_height) ? constraints.min_height : 0.0f;
+    }
+    return res;
+}
+
+void lnv_w_arrange_single_child_(const LnvWidgetSelf *self, LnvRect content_rect, bool center_if_smaller)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    if (n == NULL || n->first_child.id == 0u) return;
+    if (center_if_smaller) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(self->ui, n->first_child);
+        if (cn != NULL && cn->layout.has_measured) {
+            float cw = fminf(cn->layout.measured.size.x, content_rect.w);
+            float ch = fminf(cn->layout.measured.size.y, content_rect.h);
+            float cx = content_rect.x + (content_rect.w - cw) * 0.5f;
+            float cy = content_rect.y + (content_rect.h - ch) * 0.5f;
+            lnv_widget_arrange_child(self, n->first_child, lnv_rect(cx, cy, cw, ch));
+            return;
+        }
+    }
+    lnv_widget_arrange_child(self, n->first_child, content_rect);
+}
+
+/* ==== Cached LnvTextLayout Builder =========================================================== */
+
+void lnv_w_text_cache_fini_(LnvUi *ui, LnvUiTextCache_ *tc)
+{
+    if (tc == NULL) return;
+    if (tc->layout != NULL) {
+        lnv_text_layout_destroy(tc->layout);
+        tc->layout = NULL;
+    }
+    if (ui != NULL) {
+        lnv_uival_str_release_(&ui->strings, tc->text_str_id);
+        lnv_uival_str_release_(&ui->strings, tc->family_str_id);
+        lnv_uival_str_release_(&ui->strings, tc->lang_str_id);
+    }
+    tc->text_str_id = 0u;
+    tc->family_str_id = 0u;
+    tc->lang_str_id = 0u;
+    tc->valid = false;
+}
+
+static uint32_t lnv_w_count_utf8_cps_(const char *s, size_t len)
+{
+    size_t i;
+    uint32_t cps = 0u;
+    for (i = 0u; i < len; ++i) {
+        if (((uint8_t)s[i] & 0xC0u) != 0x80u) cps++;
+    }
+    return cps;
+}
+
+LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextCache_ *tc,
+                                           const LnvUiTextParams_ *p)
+{
+    LnvMeasureResult res;
+    uint32_t new_text_id = 0u;
+    float norm_max_w = (isfinite(p->max_width) && p->max_width > 0.0f) ? p->max_width : 0.0f;
+    float fs = n->inherit_cache.font_size > 0.0f ? n->inherit_cache.font_size : 14.0f;
+    bool hit;
+
+    res.size = lnv_vec2(0.0f, 0.0f);
+    res.baseline = NAN;
+
+    if (p->text != NULL && p->text_len > 0u) {
+        if (lnv_uival_intern_(&ui->strings, p->text, p->text_len, &new_text_id) != LNV_OK) {
+            new_text_id = 0u;
+        }
+    }
+
+    hit = tc->valid && tc->text_str_id == new_text_id &&
+          tc->family_str_id == n->inherit_cache.font_family_str &&
+          tc->lang_str_id == n->inherit_cache.lang_str && tc->font_size == fs &&
+          tc->font_weight == n->inherit_cache.font_weight && tc->font_style == n->inherit_cache.font_style &&
+          tc->direction == n->layout_cache.direction && tc->align == p->align && tc->wrap == p->wrap &&
+          tc->overflow == p->overflow && tc->fonts_version == ui->fonts_version &&
+          tc->max_lines == p->max_lines && tc->line_height == p->line_height &&
+          fabsf(tc->max_width - norm_max_w) < 0.01f;
+
+    if (hit) {
+        lnv_uival_str_release_(&ui->strings, new_text_id);
+        res.size.x = tc->measured_w;
+        res.size.y = tc->measured_h;
+        res.baseline = tc->baseline;
+        return res;
+    }
+
+    if (tc->layout != NULL) {
+        lnv_text_layout_destroy(tc->layout);
+        tc->layout = NULL;
+    }
+    lnv_uival_str_release_(&ui->strings, tc->text_str_id);
+    lnv_uival_str_release_(&ui->strings, tc->family_str_id);
+    lnv_uival_str_release_(&ui->strings, tc->lang_str_id);
+
+    tc->text_str_id = new_text_id;
+    tc->family_str_id = n->inherit_cache.font_family_str;
+    tc->lang_str_id = n->inherit_cache.lang_str;
+    lnv_uival_str_retain_(&ui->strings, tc->family_str_id);
+    lnv_uival_str_retain_(&ui->strings, tc->lang_str_id);
+    tc->font_size = fs;
+    tc->font_weight = n->inherit_cache.font_weight;
+    tc->font_style = n->inherit_cache.font_style;
+    tc->direction = n->layout_cache.direction;
+    tc->align = p->align;
+    tc->wrap = p->wrap;
+    tc->overflow = p->overflow;
+    tc->fonts_version = ui->fonts_version;
+    tc->max_lines = p->max_lines;
+    tc->line_height = p->line_height;
+    tc->max_width = norm_max_w;
+    tc->measured_w = 0.0f;
+    tc->measured_h = 0.0f;
+    tc->baseline = NAN;
+    tc->valid = true;
+
+    if (p->text == NULL || p->text_len == 0u) {
+        return res;
+    }
+
+    if (ui->text != NULL) {
+        LnvTextStyle style;
+        LnvTextLayoutDesc ld;
+        LnvTextMetrics tm;
+        size_t flen = 0u, llen = 0u;
+        const char *fam = lnv_uival_str_cstr_(&ui->strings, tc->family_str_id, &flen);
+        const char *lang = lnv_uival_str_cstr_(&ui->strings, tc->lang_str_id, &llen);
+
+        memset(&style, 0, sizeof(style));
+        style.font.family = (flen > 0u) ? fam : NULL;
+        style.font.weight = (tc->font_weight > 0) ? (uint16_t)tc->font_weight : 400u;
+        style.font.style = (LnvFontStyle)tc->font_style;
+        style.size = fs;
+        style.color = lnv_color8(255u, 255u, 255u, 255u); /* overridden at draw time via lnv_canvas_draw_glyph_run */
+        style.lang = (llen > 0u) ? lang : NULL;
+
+        memset(&ld, 0, sizeof(ld));
+        ld.size = (uint32_t)sizeof(ld);
+        ld.fonts = ui->fonts;
+        ld.text = p->text;
+        ld.text_len = p->text_len;
+        ld.styles = &style;
+        ld.style_count = 1u;
+        ld.max_width = (p->wrap == 0u) ? 0.0f : norm_max_w;
+        ld.max_lines = p->max_lines;
+        ld.direction = (tc->direction == 2u) ? LNV_TEXT_DIRECTION_RTL
+                                             : ((tc->direction == 1u) ? LNV_TEXT_DIRECTION_LTR : LNV_TEXT_DIRECTION_AUTO);
+        switch (p->align) {
+        case 1u: ld.align = LNV_TEXT_ALIGN_CENTER; break;
+        case 2u: ld.align = LNV_TEXT_ALIGN_END; break;
+        case 0u:
+        case 3u:
+        default: ld.align = LNV_TEXT_ALIGN_START; break;
+        }
+        switch (p->wrap) {
+        case 0u: ld.wrap = LNV_TEXT_WRAP_NONE; break;
+        case 2u: ld.wrap = LNV_TEXT_WRAP_CHAR; break;
+        case 1u:
+        default: ld.wrap = LNV_TEXT_WRAP_WORD; break;
+        }
+        ld.overflow = (p->overflow == 1u) ? LNV_TEXT_OVERFLOW_ELLIPSIS : LNV_TEXT_OVERFLOW_CLIP;
+        ld.line_height = p->line_height > 0.0f ? p->line_height : 0.0f;
+
+        if (lnv_text_layout_create(ui->text, &ld, &tc->layout) == LNV_OK && tc->layout != NULL) {
+            lnv_text_layout_metrics(tc->layout, &tm);
+            tc->measured_w = tm.width;
+            tc->measured_h = tm.height;
+            tc->baseline = tm.first_baseline;
+        }
+    } else {
+        /* Deterministic headless metrics when ui->text == NULL (RFC-0011 §2). */
+        uint32_t cps = lnv_w_count_utf8_cps_(p->text, p->text_len);
+        float lh = fs * (p->line_height > 0.0f ? p->line_height : 1.3f);
+        float raw_w = (float)cps * fs * 0.55f;
+        uint32_t lines = 1u;
+        if (p->wrap != 0u && norm_max_w > 0.0f && raw_w > norm_max_w) {
+            lines = (uint32_t)ceilf(raw_w / norm_max_w);
+            raw_w = norm_max_w;
+        }
+        if (p->max_lines > 0u && lines > p->max_lines) lines = p->max_lines;
+        tc->measured_w = raw_w;
+        tc->measured_h = (float)lines * lh;
+        tc->baseline = fs * 1.0f;
+    }
+
+    res.size.x = tc->measured_w;
+    res.size.y = tc->measured_h;
+    res.baseline = tc->baseline;
+    return res;
+}
+
+void lnv_w_text_cache_draw_(const LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
+                            LnvRect clip_rect, bool should_clip, LnvColor8 color)
+{
+    LnvTextEngine *engine;
+    uint32_t run_count, dec_count, i;
+
+    if (canvas == NULL || tc == NULL || tc->layout == NULL || color.a == 0u) return;
+    engine = lnv_text_layout_engine(tc->layout);
+    if (engine == NULL) return;
+
+    if (should_clip) {
+        lnv_canvas_push_clip_rect(canvas, clip_rect);
+    }
+
+    run_count = lnv_text_layout_run_count(tc->layout);
+    for (i = 0u; i < run_count; ++i) {
+        LnvGlyphRun run;
+        if (lnv_text_layout_run(tc->layout, i, &run)) {
+            run.color = color;
+            lnv_canvas_draw_glyph_run(canvas, engine, &run, origin);
+        }
+    }
+
+    dec_count = lnv_text_layout_decoration_count(tc->layout);
+    if (dec_count > 0u) {
+        float scale = (ui != NULL && ui->frame.content_scale > 1e-6f) ? ui->frame.content_scale : 1.0f;
+        float min_h = 1.0f / scale;
+        LnvPaint paint = lnv_paint_solid(color);
+        for (i = 0u; i < dec_count; ++i) {
+            LnvTextDecorationRect dec;
+            if (lnv_text_layout_decoration(tc->layout, i, &dec)) {
+                LnvRect r = dec.rect;
+                r.x += origin.x;
+                r.y += origin.y;
+                if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h)) continue;
+                if (r.w <= 0.0f || r.h <= 0.0f) continue;
+                if (r.h < min_h) r.h = min_h;
+                if (dec.style == LNV_TEXT_DECORATION_DOTTED) {
+                    double dot = (double)r.h;
+                    double step = dot * 2.0;
+                    double count_d = ceil((double)r.w / step);
+                    uint32_t dot_count, di;
+                    if (!isfinite(count_d) || count_d <= 0.0) continue;
+                    if (count_d > 4096.0) {
+                        dot_count = 4096u;
+                        step = (double)r.w / (double)dot_count;
+                    } else {
+                        dot_count = (uint32_t)count_d;
+                    }
+                    for (di = 0u; di < dot_count; ++di) {
+                        double dx = (double)r.x + (double)di * step;
+                        double rem = ((double)r.x + (double)r.w) - dx;
+                        double dw;
+                        if (rem <= 0.0) break;
+                        dw = (rem < dot) ? rem : dot;
+                        lnv_canvas_fill_rect(canvas, lnv_rect((float)dx, r.y, (float)dw, r.h), &paint);
+                    }
+                } else {
+                    lnv_canvas_fill_rect(canvas, r, &paint);
+                }
+            }
+        }
+    }
+
+    if (should_clip) {
+        lnv_canvas_pop(canvas);
+    }
+}
+
+/* ==== Crisp Vector Icon Renderer ============================================================= */
+
+void lnv_w_draw_icon_(LnvCanvas *canvas, const char *name, LnvRect box, LnvColor8 color)
+{
+    LnvPaint paint;
+    LnvStroke st;
+    float x = box.x;
+    float y = box.y;
+    float s = fminf(box.w, box.h);
+    float sw;
+
+    if (canvas == NULL || name == NULL || name[0] == '\0' || s <= 0.5f || color.a == 0u) return;
+    paint = lnv_paint_solid(color);
+    sw = fmaxf(1.25f, s * 0.1f);
+    memset(&st, 0, sizeof(st));
+    st.width = sw;
+    st.align = LNV_STROKE_CENTER;
+    st.cap = LNV_STROKE_CAP_ROUND;
+    st.join = LNV_STROKE_JOIN_ROUND;
+
+    if (strcmp(name, "close") == 0 || strcmp(name, "x") == 0) {
+        float m = s * 0.22f;
+        lnv_canvas_stroke_line(canvas, lnv_vec2(x + m, y + m), lnv_vec2(x + s - m, y + s - m), &st, &paint);
+        lnv_canvas_stroke_line(canvas, lnv_vec2(x + s - m, y + m), lnv_vec2(x + m, y + s - m), &st, &paint);
+    } else if (strcmp(name, "minimize") == 0 || strcmp(name, "minus") == 0) {
+        float m = s * 0.2f;
+        float cy = y + s * 0.5f;
+        lnv_canvas_stroke_line(canvas, lnv_vec2(x + m, cy), lnv_vec2(x + s - m, cy), &st, &paint);
+    } else if (strcmp(name, "maximize") == 0) {
+        float m = s * 0.2f;
+        st.align = LNV_STROKE_INSIDE;
+        lnv_canvas_stroke_rect(canvas, lnv_rect(x + m, y + m, s - 2.0f * m, s - 2.0f * m), &st, &paint);
+    } else if (strcmp(name, "restore") == 0) {
+        float m = s * 0.18f;
+        float w = s * 0.5f;
+        st.align = LNV_STROKE_INSIDE;
+        lnv_canvas_stroke_rect(canvas, lnv_rect(x + m, y + s - m - w, w, w), &st, &paint);
+        lnv_canvas_stroke_line(canvas, lnv_vec2(x + m + s * 0.14f, y + m), lnv_vec2(x + s - m, y + m), &st, &paint);
+        lnv_canvas_stroke_line(canvas, lnv_vec2(x + s - m, y + m), lnv_vec2(x + s - m, y + s - m - s * 0.14f), &st, &paint);
+    } else if (strcmp(name, "plus") == 0 || strcmp(name, "add") == 0) {
+        float m = s * 0.2f;
+        float cx = x + s * 0.5f;
+        float cy = y + s * 0.5f;
+        lnv_canvas_stroke_line(canvas, lnv_vec2(x + m, cy), lnv_vec2(x + s - m, cy), &st, &paint);
+        lnv_canvas_stroke_line(canvas, lnv_vec2(cx, y + m), lnv_vec2(cx, y + s - m), &st, &paint);
+    } else if (strcmp(name, "check") == 0) {
+        LnvVec2 p0 = lnv_vec2(x + s * 0.18f, y + s * 0.52f);
+        LnvVec2 p1 = lnv_vec2(x + s * 0.42f, y + s * 0.76f);
+        LnvVec2 p2 = lnv_vec2(x + s * 0.84f, y + s * 0.26f);
+        lnv_canvas_stroke_line(canvas, p0, p1, &st, &paint);
+        lnv_canvas_stroke_line(canvas, p1, p2, &st, &paint);
+    } else if (strcmp(name, "chevron-down") == 0) {
+        LnvVec2 p0 = lnv_vec2(x + s * 0.22f, y + s * 0.36f);
+        LnvVec2 p1 = lnv_vec2(x + s * 0.50f, y + s * 0.66f);
+        LnvVec2 p2 = lnv_vec2(x + s * 0.78f, y + s * 0.36f);
+        lnv_canvas_stroke_line(canvas, p0, p1, &st, &paint);
+        lnv_canvas_stroke_line(canvas, p1, p2, &st, &paint);
+    } else if (strcmp(name, "chevron-up") == 0) {
+        LnvVec2 p0 = lnv_vec2(x + s * 0.22f, y + s * 0.64f);
+        LnvVec2 p1 = lnv_vec2(x + s * 0.50f, y + s * 0.34f);
+        LnvVec2 p2 = lnv_vec2(x + s * 0.78f, y + s * 0.64f);
+        lnv_canvas_stroke_line(canvas, p0, p1, &st, &paint);
+        lnv_canvas_stroke_line(canvas, p1, p2, &st, &paint);
+    } else if (strcmp(name, "chevron-right") == 0) {
+        LnvVec2 p0 = lnv_vec2(x + s * 0.36f, y + s * 0.22f);
+        LnvVec2 p1 = lnv_vec2(x + s * 0.66f, y + s * 0.50f);
+        LnvVec2 p2 = lnv_vec2(x + s * 0.36f, y + s * 0.78f);
+        lnv_canvas_stroke_line(canvas, p0, p1, &st, &paint);
+        lnv_canvas_stroke_line(canvas, p1, p2, &st, &paint);
+    } else if (strcmp(name, "chevron-left") == 0) {
+        LnvVec2 p0 = lnv_vec2(x + s * 0.64f, y + s * 0.22f);
+        LnvVec2 p1 = lnv_vec2(x + s * 0.34f, y + s * 0.50f);
+        LnvVec2 p2 = lnv_vec2(x + s * 0.64f, y + s * 0.78f);
+        lnv_canvas_stroke_line(canvas, p0, p1, &st, &paint);
+        lnv_canvas_stroke_line(canvas, p1, p2, &st, &paint);
+    } else if (strcmp(name, "search") == 0) {
+        float r = s * 0.28f;
+        float cx = x + s * 0.44f;
+        float cy = y + s * 0.44f;
+        lnv_canvas_stroke_ellipse(canvas, lnv_rect(cx - r, cy - r, r * 2.0f, r * 2.0f), &st, &paint);
+        lnv_canvas_stroke_line(canvas, lnv_vec2(cx + r * 0.72f, cy + r * 0.72f),
+                               lnv_vec2(x + s * 0.84f, y + s * 0.84f), &st, &paint);
+    } else if (strcmp(name, "info") == 0 || strcmp(name, "warning") == 0 || strcmp(name, "error") == 0) {
+        float m = s * 0.14f;
+        float cx = x + s * 0.5f;
+        lnv_canvas_stroke_ellipse(canvas, lnv_rect(x + m, y + m, s - 2.0f * m, s - 2.0f * m), &st, &paint);
+        if (strcmp(name, "info") == 0) {
+            lnv_canvas_fill_ellipse(canvas, lnv_rect(cx - sw * 0.6f, y + s * 0.28f, sw * 1.2f, sw * 1.2f), &paint);
+            lnv_canvas_stroke_line(canvas, lnv_vec2(cx, y + s * 0.46f), lnv_vec2(cx, y + s * 0.72f), &st, &paint);
+        } else {
+            lnv_canvas_stroke_line(canvas, lnv_vec2(cx, y + s * 0.28f), lnv_vec2(cx, y + s * 0.56f), &st, &paint);
+            lnv_canvas_fill_ellipse(canvas, lnv_rect(cx - sw * 0.6f, y + s * 0.66f, sw * 1.2f, sw * 1.2f), &paint);
+        }
+    } else if (strcmp(name, "settings") == 0) {
+        float m1 = s * 0.20f;
+        float m2 = s * 0.38f;
+        lnv_canvas_stroke_ellipse(canvas, lnv_rect(x + m1, y + m1, s - 2.0f * m1, s - 2.0f * m1), &st, &paint);
+        lnv_canvas_stroke_ellipse(canvas, lnv_rect(x + m2, y + m2, s - 2.0f * m2, s - 2.0f * m2), &st, &paint);
+    } else {
+        /* Fallback glyph for any custom iconName: crisp rounded square outline. */
+        float m = s * 0.20f;
+        st.align = LNV_STROKE_INSIDE;
+        lnv_canvas_stroke_rounded_rect(canvas, lnv_rect(x + m, y + m, s - 2.0f * m, s - 2.0f * m),
+                                       lnv_corner_radii(s * 0.16f), &st, &paint);
+    }
+}

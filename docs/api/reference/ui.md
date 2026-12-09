@@ -878,6 +878,7 @@ typedef struct LnvUiDesc {
     const LnvUiHostServices *host;    /* borrowed; NULL = every service returns LNV_ERR_UNSUPPORTED */
     uint32_t flags;                   /* none yet; must be 0 */
     uint32_t initial_node_capacity;   /* 0 = 256 */
+    LnvFontCollection *fonts;         /* retained; collection of `text`; NULL = system fonts (check with LNV_DESC_HAS) */
 } LnvUiDesc;
 ```
 
@@ -936,6 +937,19 @@ Must not be called re-entrantly from inside a widget or task callback.
 @return none.
 @ownership Releases `ui`.
 @thread owner-thread
+@stability experimental
+
+#### `lnv_ui_set_fonts`
+
+```c
+LNV_API LnvResult lnv_ui_set_fonts(LnvUi *ui, LnvFontCollection *fonts);
+```
+
+Replace the default font collection used by text-rendering widgets on `ui` (RFC-0011 §2).
+Passing NULL reverts to the text engine's system font collection. All text nodes re-measure.
+@thread ui-thread
+@ownership Retains `fonts` if non-NULL and releases any previously retained collection.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `lnv_ui_begin_frame`
@@ -1969,6 +1983,22 @@ LNV_API LnvResult lnv_ui_command_execute(LnvUi *ui, LnvCommand command);
 Execute `command` synchronously (RFC-0011 §7.4). Returns LNV_ERR_PRECONDITION if disabled.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
 @ownership Invokes the command callback; `command` remains valid unless destroyed by the callback.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_find_command`
+
+```c
+LNV_API LnvResult lnv_ui_find_command(const LnvUi *ui, const char *name, LnvNode scope, LnvCommand *out_command);
+```
+
+Look up a registered command by `name` visible from `scope` (RFC-0011 §7.4).
+When `scope` is `{0}`, searches only global commands. Otherwise walks `scope` and its ancestors
+up to the root (nearest scope wins) and finally falls back to global commands. Disabled commands
+are also returned so controls can bind them and display their disabled state.
+@return LNV_OK, LNV_ERR_NOT_FOUND (`*out_command` set to `{0}`), LNV_ERR_STALE_HANDLE,
+        LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@ownership Writes borrowed handle to `*out_command` (valid until destroyed with lnv_ui_command_destroy or `ui`).
 @thread owner-thread
 @stability experimental
 

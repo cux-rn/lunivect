@@ -12,6 +12,7 @@ LNV_DECLARE_SUITE(ui_binding)
 LNV_DECLARE_SUITE(ui_popup)
 LNV_DECLARE_SUITE(ui_semantics)
 LNV_DECLARE_SUITE(ui_draw)
+LNV_DECLARE_SUITE(ui_widgets_basic)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_core),
@@ -22,6 +23,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_popup),
     LNV_SUITE_REF(ui_semantics),
     LNV_SUITE_REF(ui_draw),
+    LNV_SUITE_REF(ui_widgets_basic),
 };
 
 int main(int argc, char **argv)
