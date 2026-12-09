@@ -670,6 +670,123 @@ static bool validate_node_dag_(const LnvlSemaDoc *doc)
     return true;
 }
 
+static bool validate_comp_dag_(const LnvlSemaDoc *doc, const LnvAllocator *alloc, bool *out_oom)
+{
+    uint32_t *edge_start = NULL;
+    uint32_t *edge_tgt = NULL;
+    uint8_t  *troot_seen = NULL;
+    uint8_t  *color = NULL;
+    uint32_t *dfs_comp = NULL;
+    uint32_t *dfs_edge = NULL;
+    uint32_t  node_stk[LNVL_MAX_NESTING_DEPTH + 4u];
+    uint32_t  ci, total_edges = 0u, cursor = 0u;
+    bool      ok = false;
+
+    *out_oom = false;
+    if (doc->comp_count == 0u || doc->node_count == 0u) return true;
+
+    edge_start = (uint32_t *)lnv_alloc(alloc, (size_t)(doc->comp_count + 1u) * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    troot_seen = (uint8_t *)lnv_alloc(alloc, doc->node_count, 1u);
+    if (edge_start == NULL || troot_seen == NULL) { *out_oom = true; goto done; }
+    memset(troot_seen, 0, doc->node_count);
+
+    /* Pass 1: verify each component owns a disjoint root template subtree and count COMP->COMP edges. */
+    for (ci = 0u; ci < doc->comp_count; ci++) {
+        uint32_t root = doc->comps[ci].template_root_node;
+        uint32_t sp = 0u;
+        edge_start[ci] = total_edges;
+        if (root == UINT32_MAX) continue;
+        if (root >= doc->node_count) goto done;
+        if (doc->nodes[root].parent_idx != UINT32_MAX) goto done;
+        if (troot_seen[root] != 0u) goto done;
+        troot_seen[root] = 1u;
+
+        node_stk[sp++] = root;
+        while (sp > 0u) {
+            uint32_t u = node_stk[--sp];
+            const LnvlSemaNode *un = &doc->nodes[u];
+            uint32_t ch;
+            if (un->kind == LNVL_SNODE_COMPONENT_REF) {
+                if (un->sym_widget >= doc->comp_count) goto done;
+                total_edges++;
+            }
+            for (ch = un->first_child_idx; ch != UINT32_MAX; ch = doc->nodes[ch].next_sibling_idx) {
+                if (sp >= LNVL_MAX_NESTING_DEPTH + 4u) goto done;
+                node_stk[sp++] = ch;
+            }
+        }
+    }
+    edge_start[doc->comp_count] = total_edges;
+
+    if (total_edges > 0u) {
+        edge_tgt = (uint32_t *)lnv_alloc(alloc, (size_t)total_edges * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        if (edge_tgt == NULL) { *out_oom = true; goto done; }
+
+        /* Pass 2: populate adjacency targets. */
+        for (ci = 0u; ci < doc->comp_count; ci++) {
+            uint32_t root = doc->comps[ci].template_root_node;
+            uint32_t sp = 0u;
+            if (root == UINT32_MAX) continue;
+            node_stk[sp++] = root;
+            while (sp > 0u) {
+                uint32_t u = node_stk[--sp];
+                const LnvlSemaNode *un = &doc->nodes[u];
+                uint32_t ch;
+                if (un->kind == LNVL_SNODE_COMPONENT_REF) {
+                    edge_tgt[cursor++] = un->sym_widget;
+                }
+                for (ch = un->first_child_idx; ch != UINT32_MAX; ch = doc->nodes[ch].next_sibling_idx) {
+                    node_stk[sp++] = ch;
+                }
+            }
+        }
+    }
+
+    /* Pass 3: iterative 3-color DFS cycle detection over component reference graph. */
+    color = (uint8_t *)lnv_alloc(alloc, doc->comp_count, 1u);
+    dfs_comp = (uint32_t *)lnv_alloc(alloc, (size_t)doc->comp_count * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    dfs_edge = (uint32_t *)lnv_alloc(alloc, (size_t)doc->comp_count * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    if (color == NULL || dfs_comp == NULL || dfs_edge == NULL) { *out_oom = true; goto done; }
+    memset(color, 0, doc->comp_count);
+
+    for (ci = 0u; ci < doc->comp_count; ci++) {
+        uint32_t top = 0u;
+        if (color[ci] != 0u) continue;
+        color[ci] = 1u;
+        dfs_comp[0] = ci;
+        dfs_edge[0] = edge_start[ci];
+        top = 1u;
+        while (top > 0u) {
+            uint32_t u = dfs_comp[top - 1u];
+            uint32_t ei = dfs_edge[top - 1u];
+            if (ei < edge_start[u + 1u]) {
+                uint32_t v = edge_tgt[ei];
+                dfs_edge[top - 1u] = ei + 1u;
+                if (color[v] == 1u) goto done; /* cycle detected! */
+                if (color[v] == 0u) {
+                    color[v] = 1u;
+                    dfs_comp[top] = v;
+                    dfs_edge[top] = edge_start[v];
+                    top++;
+                }
+            } else {
+                color[u] = 2u;
+                top--;
+            }
+        }
+    }
+    ok = true;
+
+done:
+    if (dfs_edge != NULL) lnv_free(alloc, dfs_edge, (size_t)doc->comp_count * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    if (dfs_comp != NULL) lnv_free(alloc, dfs_comp, (size_t)doc->comp_count * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    if (color != NULL) lnv_free(alloc, color, doc->comp_count, 1u);
+    if (edge_tgt != NULL) lnv_free(alloc, edge_tgt, (size_t)total_edges * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    if (troot_seen != NULL) lnv_free(alloc, troot_seen, doc->node_count, 1u);
+    if (edge_start != NULL) lnv_free(alloc, edge_start, (size_t)(doc->comp_count + 1u) * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    return ok;
+}
+
 LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                              const LnvAllocator *alloc,
                              LnvlSemaDoc **out_doc,
@@ -1336,6 +1453,17 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
     }
     for (i = 0u; i < doc->comp_count; i++) {
         if (doc->comps[i].template_root_node != UINT32_MAX && doc->comps[i].template_root_node >= doc->node_count) goto fail;
+    }
+    {
+        bool comp_oom = false;
+        if (!validate_comp_dag_(doc, alloc, &comp_oom)) {
+            if (comp_oom) {
+                res = LNV_ERR_OUT_OF_MEMORY;
+            } else {
+                set_err_(out_err_buf, err_cap, "lnvlb: cyclic or overlapping Component reference graph");
+            }
+            goto fail;
+        }
     }
 
     /* 8. Decode RESR (validate normalized res:// URIs) */

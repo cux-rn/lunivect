@@ -116,16 +116,24 @@ bool lnvl_sema_doc_intern_str_(LnvlSemaDoc *doc, const char *s, size_t len, uint
     char *cp;
     if (doc->string_count == doc->string_cap) {
         uint32_t nc = doc->string_cap == 0u ? 32u : doc->string_cap * 2u;
-        char **ns = (char **)lnv_realloc(doc->alloc, doc->strings,
-                                         (size_t)doc->string_cap * sizeof(char *),
-                                         (size_t)nc * sizeof(char *), LNV_ALIGNOF(char *));
-        uint32_t *nl;
-        if (ns == NULL) return false;
+        size_t old_s_bytes = (size_t)doc->string_cap * sizeof(char *);
+        size_t new_s_bytes = (size_t)nc * sizeof(char *);
+        size_t old_l_bytes = (size_t)doc->string_cap * sizeof(uint32_t);
+        size_t new_l_bytes = (size_t)nc * sizeof(uint32_t);
+        char **ns = (char **)lnv_alloc(doc->alloc, new_s_bytes, LNV_ALIGNOF(char *));
+        uint32_t *nl = (uint32_t *)lnv_alloc(doc->alloc, new_l_bytes, LNV_ALIGNOF(uint32_t));
+        if (ns == NULL || nl == NULL) {
+            if (ns != NULL) lnv_free(doc->alloc, ns, new_s_bytes, LNV_ALIGNOF(char *));
+            if (nl != NULL) lnv_free(doc->alloc, nl, new_l_bytes, LNV_ALIGNOF(uint32_t));
+            return false;
+        }
+        if (doc->string_count > 0u) {
+            memcpy(ns, doc->strings, (size_t)doc->string_count * sizeof(char *));
+            memcpy(nl, doc->string_lens, (size_t)doc->string_count * sizeof(uint32_t));
+        }
+        if (doc->strings != NULL) lnv_free(doc->alloc, doc->strings, old_s_bytes, LNV_ALIGNOF(char *));
+        if (doc->string_lens != NULL) lnv_free(doc->alloc, doc->string_lens, old_l_bytes, LNV_ALIGNOF(uint32_t));
         doc->strings = ns;
-        nl = (uint32_t *)lnv_realloc(doc->alloc, doc->string_lens,
-                                     (size_t)doc->string_cap * sizeof(uint32_t),
-                                     (size_t)nc * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
-        if (nl == NULL) return false;
         doc->string_lens = nl;
         doc->string_cap = nc;
     }

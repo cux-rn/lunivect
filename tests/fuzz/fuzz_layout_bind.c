@@ -5,7 +5,8 @@
  * Exercises three untrusted-input surfaces with zero crashes, OOB, timeouts, or leaks:
  * 1. Binding expression sub-parser + bytecode compiler (`lnvl_bind_compile`) under Repeat/Component scopes;
  * 2. Static bytecode verifier (`lnvl_bind_verify_bytecode`) on raw fuzzed bytecode slices;
- * 3. `.lnvlb` binary decoder (`lnvl_binary_decode`) on arbitrary fuzzed byte streams.
+ * 3. `.lnvlb` binary decoder (`lnvl_binary_decode`) on raw inputs AND on CRC/size-fixed copies so
+ *    fuzzer mutations actually reach all section decoders and cross-section validators.
  */
 #include "lnvl_binary.h"
 #include "lnvl_bind.h"
@@ -13,6 +14,15 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
+
+static void put_u32le_(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
@@ -52,9 +62,27 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         (void)lnvl_bind_verify_bytecode(data, (uint32_t)size, 8u, 8u, 8u, 8u, 4u, &max_stack);
     }
 
-    /* 3. Fuzz untrusted .lnvlb binary decoder directly on arbitrary bytes. */
+    /* 3a. Fuzz untrusted .lnvlb binary decoder directly on raw bytes. */
     if (lnvl_binary_decode(data, size, al, &bdoc, NULL, 0u) == LNV_OK && bdoc != NULL) {
         lnvl_sema_doc_destroy(bdoc);
+        bdoc = NULL;
+    }
+
+    /* 3b. Fix total_size [12..16) and CRC32C [24..28) on a copy so mutations penetrate section decoders. */
+    if (size >= LNVLB_HEADER_SIZE) {
+        uint8_t *copy = (uint8_t *)malloc(size);
+        if (copy != NULL) {
+            uint32_t crc;
+            memcpy(copy, data, size);
+            put_u32le_(copy + 12u, (uint32_t)size);
+            memset(copy + 24u, 0, 4u);
+            crc = lnvl_crc32c(copy, size);
+            put_u32le_(copy + 24u, crc);
+            if (lnvl_binary_decode(copy, size, al, &bdoc, NULL, 0u) == LNV_OK && bdoc != NULL) {
+                lnvl_sema_doc_destroy(bdoc);
+            }
+            free(copy);
+        }
     }
 
     return 0;

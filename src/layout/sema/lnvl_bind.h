@@ -44,7 +44,7 @@ typedef uint8_t LnvlBindMode;
 #define LNVL_OP_LOAD_PATH    0x10u /* u16 LE dep_path idx; stack +1 */
 #define LNVL_OP_LOAD_INDEX   0x11u /* 0 bytes (Repeat row index); stack +1 */
 #define LNVL_OP_LOAD_PARAM   0x12u /* u16 LE component param slot; stack +1 */
-#define LNVL_OP_INDEX_GET    0x13u /* 0 bytes (pops index + base_path_str -> model lookup); stack -1 */
+#define LNVL_OP_INDEX_GET    0x13u /* u16 LE suffix_str_idx ("" if none); pops index + base_path_str -> model lookup P[i]S; stack -1 */
 #define LNVL_OP_ADD          0x20u /* 0 bytes; stack -1 */
 #define LNVL_OP_SUB          0x21u /* 0 bytes; stack -1 */
 #define LNVL_OP_MUL          0x22u /* 0 bytes; stack -1 */
