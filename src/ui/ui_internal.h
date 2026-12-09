@@ -474,6 +474,20 @@ extern const LnvWidgetClassDesc lnv_meta_widget_stack_;
 extern const LnvWidgetClassDesc lnv_meta_widget_absolute_;
 extern const LnvWidgetClassDesc lnv_meta_widget_dock_;
 extern const LnvWidgetClassDesc lnv_meta_widget_scroll_view_;
+extern const LnvWidgetClassDesc lnv_meta_widget_panel_;
+extern const LnvWidgetClassDesc lnv_meta_widget_window_;
+extern const LnvWidgetClassDesc lnv_meta_widget_text_;
+extern const LnvWidgetClassDesc lnv_meta_widget_icon_;
+extern const LnvWidgetClassDesc lnv_meta_widget_button_;
+extern const LnvWidgetClassDesc lnv_meta_widget_image_;
+extern const LnvWidgetClassDesc lnv_meta_widget_canvas_;
+extern const LnvWidgetClassDesc lnv_meta_widget_check_box_;
+extern const LnvWidgetClassDesc lnv_meta_widget_radio_button_;
+extern const LnvWidgetClassDesc lnv_meta_widget_switch_;
+extern const LnvWidgetClassDesc lnv_meta_widget_progress_bar_;
+extern const LnvWidgetClassDesc lnv_meta_widget_slider_;
+extern const LnvWidgetClassDesc lnv_meta_widget_tooltip_;
+extern const LnvWidgetClassDesc lnv_meta_widget_text_field_;
 
 typedef struct LnvMetaBuiltinTheme_ {
     LnvBuiltinTheme id;

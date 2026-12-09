@@ -136,6 +136,18 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
 
     /* 3. Paint background & border decoration if present on this node. */
     if (has_override && local_r.w > 0.0f && local_r.h > 0.0f) {
+        bool skip_theme_chrome = false;
+        if (n->widget_id == LNV_WIDGET_BUTTON && !lnv_uiprop_has_own_(n, LNV_PROP_BACKGROUND) &&
+            !lnv_uiprop_has_own_(n, LNV_PROP_BORDER_BRUSH)) {
+            const LnvUiPropEntry_ *pv = lnv_uireg_prop_by_id_(ui, LNV_PROP_VARIANT);
+            if (pv != NULL) {
+                LnvValue vv;
+                (void)lnv_uiprop_eval_(ui, n, pv, &vv);
+                /* Non-secondary Button variants (primary/ghost/danger) paint their own chrome. */
+                if (vv.type == LNV_VALUE_ENUM && vv.u.bits != 1u) skip_theme_chrome = true;
+            }
+        }
+        if (!skip_theme_chrome) {
         const LnvUiPropEntry_ *pbg = lnv_uireg_prop_by_id_(ui, LNV_PROP_BACKGROUND);
         if (pbg != NULL && lnv_uiprop_is_applicable_(ui, n, pbg)) {
             LnvValue bv;
@@ -175,6 +187,7 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
                     }
                 }
             }
+        }
         }
     }
 

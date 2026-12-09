@@ -166,6 +166,13 @@ if(TARGET Lunivect::GPU)
                 target_link_libraries(${target} PRIVATE Lunivect::Render2D)
             endif()
         endif()
+        if(TARGET Lunivect::UI)
+            target_sources(${target} PRIVATE golden/golden_ui.c)
+            target_compile_definitions(${target} PRIVATE LNV_GOLDEN_UI=1)
+            if(NOT library STREQUAL "Lunivect::Lunivect")
+                target_link_libraries(${target} PRIVATE Lunivect::UI)
+            endif()
+        endif()
         target_compile_definitions(${target} PRIVATE
             _CRT_SECURE_NO_WARNINGS
             LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
@@ -395,6 +402,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_layout.c
         ui/test_ui_events.c
         ui/test_ui_extra.c
+        ui/widgets/test_widgets_basic.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_ui_tests PRIVATE unit)
     target_link_libraries(lnv_ui_tests PRIVATE Lunivect::UI)
@@ -409,6 +417,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.events PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.binding COMMAND lnv_ui_tests ui.binding)
     set_tests_properties(ui.binding PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.widgets.basic COMMAND lnv_ui_tests ui.widgets.basic)
+    set_tests_properties(ui.widgets.basic PROPERTIES TIMEOUT 60 LABELS "unit")
 
     # Minimal module-combination test: Embed UI without Platform or App (04-modules §3, T2-APP-02).
     if(NOT ANDROID)

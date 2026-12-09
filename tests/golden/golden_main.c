@@ -13,17 +13,26 @@ LNV_DECLARE_SUITE(golden_d3d11)
 #  if defined(LNV_GOLDEN_RENDER2D)
 LNV_DECLARE_SUITE(golden_render2d_d3d11)
 #  endif
+#  if defined(LNV_GOLDEN_UI)
+LNV_DECLARE_SUITE(golden_ui_d3d11)
+#  endif
 #endif
 #if defined(LNV_GOLDEN_VULKAN)
 LNV_DECLARE_SUITE(golden_vulkan)
 #  if defined(LNV_GOLDEN_RENDER2D)
 LNV_DECLARE_SUITE(golden_render2d_vulkan)
 #  endif
+#  if defined(LNV_GOLDEN_UI)
+LNV_DECLARE_SUITE(golden_ui_vulkan)
+#  endif
 #endif
 #if defined(LNV_GOLDEN_METAL)
 LNV_DECLARE_SUITE(golden_metal)
 #  if defined(LNV_GOLDEN_RENDER2D)
 LNV_DECLARE_SUITE(golden_render2d_metal)
+#  endif
+#  if defined(LNV_GOLDEN_UI)
+LNV_DECLARE_SUITE(golden_ui_metal)
 #  endif
 #endif
 
@@ -34,17 +43,26 @@ static const LnvTestSuiteRef g_suites[] = {
 #  if defined(LNV_GOLDEN_RENDER2D)
     LNV_SUITE_REF(golden_render2d_d3d11),
 #  endif
+#  if defined(LNV_GOLDEN_UI)
+    LNV_SUITE_REF(golden_ui_d3d11),
+#  endif
 #endif
 #if defined(LNV_GOLDEN_VULKAN)
     LNV_SUITE_REF(golden_vulkan),
 #  if defined(LNV_GOLDEN_RENDER2D)
     LNV_SUITE_REF(golden_render2d_vulkan),
 #  endif
+#  if defined(LNV_GOLDEN_UI)
+    LNV_SUITE_REF(golden_ui_vulkan),
+#  endif
 #endif
 #if defined(LNV_GOLDEN_METAL)
     LNV_SUITE_REF(golden_metal),
 #  if defined(LNV_GOLDEN_RENDER2D)
     LNV_SUITE_REF(golden_render2d_metal),
+#  endif
+#  if defined(LNV_GOLDEN_UI)
+    LNV_SUITE_REF(golden_ui_metal),
 #  endif
 #endif
 };

@@ -695,10 +695,15 @@ static void test_ui_input_layout_and_chrome(void)
     LNV_CHECK(lnv_app_render2d(f.app) != NULL);
     LNV_CHECK(lnv_app_text_engine(f.app) != NULL);
 
-    /* The 3 global window commands MUST be pre-registered on the UI (RFC-0011 §15.2). */
+    /* The 3 global window commands MUST be pre-registered and discoverable via lnv_ui_find_command (RFC-0011 §15.2). */
     {
-        LnvCommand dup = {0u};
+        LnvNode null_scope = {0u};
+        LnvCommand c_min = {0u}, c_max = {0u}, c_close = {0u}, dup = {0u};
         LnvCommandDesc cd = lnv_command_desc_default();
+        LNV_CHECK_OK(lnv_ui_find_command(ui, "window.minimize", null_scope, &c_min));
+        LNV_CHECK_OK(lnv_ui_find_command(ui, "window.maximize", null_scope, &c_max));
+        LNV_CHECK_OK(lnv_ui_find_command(ui, "window.close", null_scope, &c_close));
+        LNV_CHECK(c_min.id != 0u && c_max.id != 0u && c_close.id != 0u);
         cd.execute = ui_dummy_cmd;
         cd.name = "window.minimize";
         LNV_CHECK_EQ_INT(lnv_ui_command_create(ui, &cd, &dup), LNV_ERR_ALREADY_EXISTS);
@@ -709,17 +714,8 @@ static void test_ui_input_layout_and_chrome(void)
     }
 
     LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
-    {
-        LnvWidgetClassDesc cls;
-        memset(&cls, 0, sizeof(cls));
-        cls.size = (uint32_t)sizeof(cls);
-        cls.name = "AppUiButton";
-        cls.base = "Control";
-        cls.content = LNV_CONTENT_NONE;
-        cls.focusable = true;
-        cls.semantic_role = LNV_ROLE_BUTTON;
-        LNV_REQUIRE(lnv_ui_register_widget(ui, &cls, &btn_cls) == LNV_OK);
-    }
+    LNV_REQUIRE(lnv_ui_register_widget_button(ui) == LNV_OK);
+    btn_cls = LNV_WIDGET_BUTTON;
 
     root = lnv_ui_root(ui);
     LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ROW, &bar) == LNV_OK);
@@ -741,6 +737,17 @@ static void test_ui_input_layout_and_chrome(void)
     LNV_CHECK_OK(lnv_node_set_length(ui, close_btn, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
     LNV_CHECK_OK(lnv_node_set_length(ui, close_btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
     LNV_CHECK_OK(lnv_node_set_enum(ui, close_btn, LNV_PROP_WINDOW_CHROME, LNV_WINDOW_HIT_CLOSE));
+    /* Bind close_btn to App's pre-registered window.close command via lnv_ui_find_command! */
+    {
+        LnvNode null_scope = {0u};
+        LnvCommand c_close = {0u};
+        LnvValue cv;
+        LNV_CHECK_OK(lnv_ui_find_command(ui, "window.close", null_scope, &c_close));
+        memset(&cv, 0, sizeof(cv));
+        cv.type = LNV_VALUE_COMMAND;
+        cv.u.command = c_close;
+        LNV_CHECK_OK(lnv_node_set(ui, close_btn, LNV_PROP_COMMAND, &cv));
+    }
 
     memset(&spy, 0, sizeof(spy));
     LNV_CHECK_OK(lnv_node_on(ui, btn, LNV_UI_EVENT_CLICK, 0u, ui_spy_click, &spy, NULL));
@@ -771,16 +778,42 @@ static void test_ui_input_layout_and_chrome(void)
     poll_n(&f, 2);
     LNV_CHECK_EQ_U64(spy.clicks, 1u);
 
-    /* Keyboard event pushed through Platform -> forwarded by App -> focused UI node receives KEY_DOWN! */
+    /* Clicking close_btn executes window.close -> WINDOW_CLOSE_REQUESTED (vetoed by callbacks.event)! */
+    {
+        LnvRect cb = lnv_node_window_bounds(ui, close_btn);
+        f.veto_close = true;
+        memset(&ev, 0, sizeof(ev));
+        ev.window_id = lnv_window_id(w);
+        ev.timestamp_ns = lnv_time_now_ns();
+        ev.type = LNV_EVENT_POINTER_DOWN;
+        ev.u.pointer.pointer_id = 1u;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.clicks = 1u;
+        ev.u.pointer.x = cb.x + 10.0f;
+        ev.u.pointer.y = cb.y + 10.0f;
+        LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(f.app), &ev));
+        ev.type = LNV_EVENT_POINTER_UP;
+        LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(f.app), &ev));
+        poll_n(&f, 2);
+        LNV_CHECK_EQ_U64(f.close_events, 1u);
+        f.veto_close = false;
+    }
+
+    /* Keyboard event pushed through Platform -> forwarded by App -> focused UI node receives KEY_DOWN and Space clicks Button! */
     LNV_CHECK_OK(lnv_node_focus(ui, btn, LNV_FOCUS_PROGRAM));
     memset(&ev, 0, sizeof(ev));
     ev.window_id = lnv_window_id(w);
     ev.timestamp_ns = lnv_time_now_ns();
     ev.type = LNV_EVENT_KEY_DOWN;
+    ev.u.key.key = (LnvKey)'a';
+    ev.u.key.scancode = LNV_SCANCODE_A;
+    LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(f.app), &ev));
     ev.u.key.key = LNV_KEY_SPACE;
+    ev.u.key.scancode = LNV_SCANCODE_SPACE;
     LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(f.app), &ev));
     poll_n(&f, 2);
     LNV_CHECK_EQ_U64(spy.keys, 1u);
+    LNV_CHECK_EQ_U64(spy.clicks, 2u);
 
     /* Resize & DPI scale-changed event triggers UI re-layout cleanly. */
     LNV_CHECK_OK(lnv_platform_window_set_size(lnv_window_platform(w), 480, 300));
