@@ -23,6 +23,9 @@
 #if defined(LNV_BASELINE_HAS_WAYLAND)
 #  define VK_USE_PLATFORM_WAYLAND_KHR
 #  include <wayland-client.h>
+#  if defined(LNV_BASELINE_HAS_XDG_SHELL)
+#    include "xdg-shell-client-protocol.h"
+#  endif
 #endif
 #include <vulkan/vulkan.h>
 
@@ -57,7 +60,56 @@ typedef struct WlState {
     struct wl_registry *registry;
     struct wl_compositor *compositor;
     struct wl_surface *surface;
+#if defined(LNV_BASELINE_HAS_XDG_SHELL)
+    struct xdg_wm_base *wm_base;
+    struct xdg_surface *xdg_surface;
+    struct xdg_toplevel *xdg_toplevel;
+    bool configured;
+    bool close_requested;
+#endif
 } WlState;
+
+#if defined(LNV_BASELINE_HAS_XDG_SHELL)
+static void xdg_wm_base_ping(void *data, struct xdg_wm_base *wm_base, uint32_t serial)
+{
+    (void)data;
+    xdg_wm_base_pong(wm_base, serial);
+}
+
+static const struct xdg_wm_base_listener g_xdg_wm_base_listener = {
+    xdg_wm_base_ping,
+};
+
+static void xdg_surface_configure(void *data, struct xdg_surface *surface, uint32_t serial)
+{
+    WlState *ws = (WlState *)data;
+    xdg_surface_ack_configure(surface, serial);
+    ws->configured = true;
+}
+
+static const struct xdg_surface_listener g_xdg_surface_listener = {
+    xdg_surface_configure,
+};
+
+static void xdg_toplevel_configure(void *data, struct xdg_toplevel *toplevel, int32_t width, int32_t height,
+                                   struct wl_array *states)
+{
+    (void)data;
+    (void)toplevel;
+    (void)width;
+    (void)height;
+    (void)states;
+}
+
+static void xdg_toplevel_close(void *data, struct xdg_toplevel *toplevel)
+{
+    WlState *ws = (WlState *)data;
+    (void)toplevel;
+    ws->close_requested = true;
+}
+
+static struct xdg_toplevel_listener g_xdg_toplevel_listener;
+#endif
 
 static void wl_reg_global(void *data, struct wl_registry *reg, uint32_t name,
                           const char *iface, uint32_t version)
@@ -67,6 +119,14 @@ static void wl_reg_global(void *data, struct wl_registry *reg, uint32_t name,
         uint32_t v = version < 4u ? version : 4u;
         ws->compositor = (struct wl_compositor *)wl_registry_bind(reg, name, &wl_compositor_interface, v);
     }
+#if defined(LNV_BASELINE_HAS_XDG_SHELL)
+    else if (strcmp(iface, xdg_wm_base_interface.name) == 0 && ws->wm_base == NULL) {
+        ws->wm_base = (struct xdg_wm_base *)wl_registry_bind(reg, name, &xdg_wm_base_interface, 1u);
+        if (ws->wm_base != NULL) {
+            xdg_wm_base_add_listener(ws->wm_base, &g_xdg_wm_base_listener, ws);
+        }
+    }
+#endif
 }
 
 static void wl_reg_global_remove(void *data, struct wl_registry *reg, uint32_t name)
@@ -221,6 +281,24 @@ static bool create_window(LinuxBaseline *b)
         if (b->wl.compositor == NULL) return false;
         b->wl.surface = wl_compositor_create_surface(b->wl.compositor);
         if (b->wl.surface == NULL) return false;
+#if defined(LNV_BASELINE_HAS_XDG_SHELL)
+        if (b->wl.wm_base != NULL) {
+            int round;
+            b->wl.xdg_surface = xdg_wm_base_get_xdg_surface(b->wl.wm_base, b->wl.surface);
+            if (b->wl.xdg_surface == NULL) return false;
+            xdg_surface_add_listener(b->wl.xdg_surface, &g_xdg_surface_listener, &b->wl);
+            b->wl.xdg_toplevel = xdg_surface_get_toplevel(b->wl.xdg_surface);
+            if (b->wl.xdg_toplevel == NULL) return false;
+            g_xdg_toplevel_listener.configure = xdg_toplevel_configure;
+            g_xdg_toplevel_listener.close = xdg_toplevel_close;
+            xdg_toplevel_add_listener(b->wl.xdg_toplevel, &g_xdg_toplevel_listener, &b->wl);
+            xdg_toplevel_set_title(b->wl.xdg_toplevel, "Lunivect benchmark baseline (Linux Vulkan clear)");
+            wl_surface_commit(b->wl.surface);
+            for (round = 0; round < 5 && !b->wl.configured; ++round) {
+                wl_display_roundtrip(b->wl.display);
+            }
+        }
+#endif
         wl_display_flush(b->wl.display);
         b->display_fd = wl_display_get_fd(b->wl.display);
         return true;
@@ -614,6 +692,9 @@ static void pump_events(LinuxBaseline *b)
         if (b->wl.display != NULL) {
             wl_display_dispatch_pending(b->wl.display);
             wl_display_flush(b->wl.display);
+#if defined(LNV_BASELINE_HAS_XDG_SHELL)
+            if (b->wl.close_requested) b->quit = true;
+#endif
         }
 #endif
     } else {
@@ -648,6 +729,11 @@ static void cleanup(LinuxBaseline *b)
     if (b->vk_lib != NULL) dlclose(b->vk_lib);
 
 #if defined(LNV_BASELINE_HAS_WAYLAND)
+#if defined(LNV_BASELINE_HAS_XDG_SHELL)
+    if (b->wl.xdg_toplevel != NULL) xdg_toplevel_destroy(b->wl.xdg_toplevel);
+    if (b->wl.xdg_surface != NULL) xdg_surface_destroy(b->wl.xdg_surface);
+    if (b->wl.wm_base != NULL) xdg_wm_base_destroy(b->wl.wm_base);
+#endif
     if (b->wl.surface != NULL) wl_surface_destroy(b->wl.surface);
     if (b->wl.compositor != NULL) wl_compositor_destroy(b->wl.compositor);
     if (b->wl.registry != NULL) wl_registry_destroy(b->wl.registry);

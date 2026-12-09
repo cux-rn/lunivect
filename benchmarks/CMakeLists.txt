@@ -29,6 +29,28 @@ elseif(UNIX AND NOT APPLE AND NOT ANDROID AND TARGET lnv_vulkan_headers)
             target_compile_definitions(baseline-linux PRIVATE LNV_BASELINE_HAS_WAYLAND=1)
             target_include_directories(baseline-linux PRIVATE ${LNV_WAYLAND_CLIENT_INC})
             target_link_libraries(baseline-linux PRIVATE ${LNV_WAYLAND_CLIENT_LIB})
+            find_program(LNV_WAYLAND_SCANNER wayland-scanner)
+            set(LNV_XDG_SHELL_XML "${PROJECT_SOURCE_DIR}/third_party/SDL3/wayland-protocols/xdg-shell.xml")
+            if(LNV_WAYLAND_SCANNER AND EXISTS "${LNV_XDG_SHELL_XML}")
+                set(_wl_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/baseline-wayland")
+                set(_xdg_h "${_wl_gen_dir}/xdg-shell-client-protocol.h")
+                set(_xdg_c "${_wl_gen_dir}/xdg-shell-protocol.c")
+                file(MAKE_DIRECTORY "${_wl_gen_dir}")
+                add_custom_command(
+                    OUTPUT "${_xdg_h}"
+                    COMMAND "${LNV_WAYLAND_SCANNER}" client-header "${LNV_XDG_SHELL_XML}" "${_xdg_h}"
+                    DEPENDS "${LNV_XDG_SHELL_XML}"
+                    COMMENT "Generating Wayland xdg-shell client header for baseline-linux")
+                add_custom_command(
+                    OUTPUT "${_xdg_c}"
+                    COMMAND "${LNV_WAYLAND_SCANNER}" private-code "${LNV_XDG_SHELL_XML}" "${_xdg_c}"
+                    DEPENDS "${LNV_XDG_SHELL_XML}" "${_xdg_h}"
+                    COMMENT "Generating Wayland xdg-shell protocol code for baseline-linux")
+                add_library(lnv_baseline_xdg STATIC "${_xdg_c}" "${_xdg_h}")
+                target_include_directories(lnv_baseline_xdg PUBLIC "${_wl_gen_dir}" PRIVATE ${LNV_WAYLAND_CLIENT_INC})
+                target_compile_definitions(baseline-linux PRIVATE LNV_BASELINE_HAS_XDG_SHELL=1)
+                target_link_libraries(baseline-linux PRIVATE lnv_baseline_xdg)
+            endif()
         endif()
         lnv_apply_defaults(baseline-linux)
         if(LNV_BUILD_TESTS)
