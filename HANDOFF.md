@@ -4,6 +4,12 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-ADR-03：`ADR-0015` 草稿（Media 音频四层解码边界、自研元数据解析器、尺寸上限与零链接验证）（分支 `neon/T3-ADR-03-media-audio-layers`，指向 `main`）
+
+状态：`in progress`（起草 `docs/adr/0015-media-audio-layers-and-metadata.md`（Proposed，未入库任何源码）：定清 `dr_libs` / `xiph` / 平台解码器（MF / AudioToolbox / MediaCodec）/ 可选动态 FFmpeg 四层边界与路由、纯 C17 自研只读元数据解析器范围（ID3v2、FLAC、Ogg、MP4 atoms）、12 项不可信输入硬上限与 9 个 fuzz 目标，以及三平台 CI 零链接自动化验证脚本设计。本机已过 `check_repo.py`；待 Claude 审定）。
+
+---
+
 ## 2026-12-09 · Neon · T2-BENCH-02 剩余部分（PR #99 审查修改）：Gallery B-R2D-UI、GPU 时间戳、DXGI 显存、Linux 基线与报告虚拟适配器脱敏（分支 `neon/T2-BENCH-02-bench-ext`，指向 `main`）
 
 状态：`in progress`（完成 `T2-BENCH-02` 全部剩余项并按 PR #99 审查意见在 `tools/bench/bench.py` 与既有报告中将虚拟显示适配器统一匿名化为 `virtual display adapter #1…#N`、去掉驱动版本、保留数量，新增 `test_virtual_display_adapters_sanitized` 测试并通过 15/15；合并 `main`（含 PR #98、#96）并将 `TASKS.md` 中 `T2-AI-01`、`T2-BENCH-02` 标为 `done`，注明 Phase 2 代码全部交付，仅剩负责人 Gallery 30 分钟体验验收与 R2 设备性能核对。本机验证：Windows 4 个预设、`test_bench.py` 15/15、`check_repo.py` 与 `schemas/benchmark-report.schema.json` 全过；Linux X11/Wayland、macOS、Android 待 CI 验证）。
