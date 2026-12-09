@@ -11,7 +11,7 @@
 ## 1. 测试环境与范围声明
 
 - **硬件与系统**：Intel Core i7-14650HX（16C/24T）、64 GiB RAM、NVIDIA GeForce RTX 4070 Laptop GPU（驱动 `32.0.16.2124`）、Windows 11 10.0.26300、高性能电源计划、接交流电；单激活显示模式 `2560×1600 @ 165 Hz`。
-- **虚拟显示适配器（重要环境因素）**：本机 `Win32_VideoController` 装有 **4 个虚拟显示适配器**（`MuMuPlayer Virtual Display Adapter`、`GameViewer Virtual Display Adapter`、`Todesk Virtual Display Adapter`、`USB Mobile Monitor Virtual Display`）。
+- **虚拟显示适配器（重要环境因素）**：本机 `Win32_VideoController` 装有 **4 个虚拟显示适配器**（`virtual display adapter #1`…`#4`，按 `AGENTS.md §7` 匿名化）。
 - **构建与运行配置**：`win-msvc-release`（MSVC 19.44 Release，`/O2 /Ob2 /DNDEBUG`，静态链接，未开 LTO，提交 `cf50681907fb`）；D3D11 硬件后端、FIFO、`640×480 DIP` 窗口；热启动各丢弃 3 次预热后连续实测 **30 次**（`python tools/bench/bench.py --build-dir build/win-msvc-release --out reports --suites start --start-runs 30`）。
 - **未覆盖项（`not tested`）**：
   - **冷启动**：`not tested`（需每次重启后静置 2 分钟，见 `02-benchmark-spec.md §2.5`）；
@@ -55,7 +55,7 @@
      - `app_setup_ms`：**+0.71 ms**（着色器/管线/刷新率）；
      - `first_present_ms`：**+1.48 ms**（RHI 首帧录制提交）。
 3. **为何与 `2026-12-03` 报告（488.6 ms vs 374.5 ms）绝对值不同**：
-   - 对比两份报告的 `Environment: display`：`2026-12-03` 测量时 `USB Mobile Monitor Virtual Display: 2560x1440 @ 60 Hz` 处于激活状态（双激活显示输出），且系统/驱动状态不同；本次仅主屏 `2560×1600 @ 165 Hz` 激活，两程序绝对耗时同步下降，但 `D3D11CreateDevice` 仍是 217–238 ms 的唯一主导项。
+   - 对比两份报告的 `Environment: display`：`2026-12-03` 测量时 `virtual display adapter #4: 2560x1440 @ 60 Hz` 处于激活状态（双激活显示输出），且系统/驱动状态不同；本次仅主屏 `2560×1600 @ 165 Hz` 激活，两程序绝对耗时同步下降，但 `D3D11CreateDevice` 仍是 217–238 ms 的唯一主导项。
 
 ---
 

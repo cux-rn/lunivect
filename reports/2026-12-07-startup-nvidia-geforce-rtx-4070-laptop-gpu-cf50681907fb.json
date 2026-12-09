@@ -31,22 +31,22 @@
    },
    "gpus": {
     "value": [
-     "MuMuPlayer Virtual Display Adapter (driver 22.3.52.447)",
-     "GameViewer Virtual Display Adapter (driver 15.6.5.199)",
-     "Todesk Virtual Display Adapter (driver 16.44.2.509)",
-     "USB Mobile Monitor Virtual Display (driver 2.0.0.1)",
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4",
      "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)"
     ],
-    "source": "Win32_VideoController"
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
    },
    "virtual_display_adapters": {
     "value": [
-     "MuMuPlayer Virtual Display Adapter",
-     "GameViewer Virtual Display Adapter",
-     "Todesk Virtual Display Adapter",
-     "USB Mobile Monitor Virtual Display"
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4"
     ],
-    "source": "Win32_VideoController filtered for virtual display adapters"
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
    },
    "storage": {
     "value": [
@@ -102,13 +102,13 @@
    },
    "gpu_driver": {
     "value": [
-     "MuMuPlayer Virtual Display Adapter (driver 22.3.52.447)",
-     "GameViewer Virtual Display Adapter (driver 15.6.5.199)",
-     "Todesk Virtual Display Adapter (driver 16.44.2.509)",
-     "USB Mobile Monitor Virtual Display (driver 2.0.0.1)",
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4",
      "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)"
     ],
-    "source": "Win32_VideoController"
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
    },
    "top_processes": {
     "value": [

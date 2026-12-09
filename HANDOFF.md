@@ -4,12 +4,31 @@
 
 ---
 
-## 2026-12-09 · Neon · T2-AI-01（PR #96 审查修改）：`SKILL.md`、`llms.txt`、`llms-full.txt` v0 与 CI 示例编译检验（分支 `neon/T2-AI-01-skill-llms`，基于并指向 `neon/T2-UI-01-attached-props`）
+## 2026-12-09 · Neon · T2-BENCH-02 剩余部分（PR #99 审查修改）：Gallery B-R2D-UI、GPU 时间戳、DXGI 显存、Linux 基线与报告虚拟适配器脱敏（分支 `neon/T2-BENCH-02-bench-ext`，指向 `main`）
 
-状态：`in progress`（已按 PR #96 审查意见修改并合入 PR #98：在 `tools/metagen/skill_rules.md` 全部 C17 示例中引入 `TRY` / `TRY_RET` 错误检查宏，失败时打印 `lnv_context_last_error` 并统一跳往清理路径，消除对可失败调用的无理由 `(void)` 忽略；移除第 1 节旧的“先挂再设附加属性”限制并将 Pattern B 改为“创建 → 设附加属性 → 挂树”；为 `llms-full.txt` 顶部增加按模块分节的目录。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `doc.skill.examples`、`test_metagen.py` 与 `check_repo.py`；Linux / macOS / Android 待 CI 验证）。
+状态：`in progress`（完成 `T2-BENCH-02` 全部剩余项并按 PR #99 审查意见在 `tools/bench/bench.py` 与既有报告中将虚拟显示适配器统一匿名化为 `virtual display adapter #1…#N`、去掉驱动版本、保留数量，新增 `test_virtual_display_adapters_sanitized` 测试并通过 15/15；合并 `main`（含 PR #98、#96）并将 `TASKS.md` 中 `T2-AI-01`、`T2-BENCH-02` 标为 `done`，注明 Phase 2 代码全部交付，仅剩负责人 Gallery 30 分钟体验验收与 R2 设备性能核对。本机验证：Windows 4 个预设、`test_bench.py` 15/15、`check_repo.py` 与 `schemas/benchmark-report.schema.json` 全过；Linux X11/Wayland、macOS、Android 待 CI 验证）。
 
 ### 做了什么
-- `tools/metagen/skill_rules.md`：最小可运行应用定义 `TRY(x)` 宏失败跳 `goto fail;` 统一释放资源，其余 4 个模式用 `TRY_RET(x)` 向上传播 `LnvResult`（事件回调中无返回值处注释说明忽略原因）；删去旧的“先挂再设附加属性”规则，Pattern B 按 PR #97 新规则改为创建后先设 `LNV_PROP_DOCK_SIDE` 再挂入 `Dock`；
+- **虚拟显示适配器脱敏（AGENTS.md §7，PR #99 必改项）**：`tools/bench/bench.py` 新增 `sanitize_win_video_controllers`、`sanitize_report_adapters` 与 `--sanitize-report` 命令，在 `gpus`、`gpu_driver`、`virtual_display_adapters`、`display.modes` 中将虚拟显示适配器改写为 `virtual display adapter #1…#N`（保留数量、去掉驱动版本，真实 GPU 照常记录）；用同一规则重写本 PR 报告及 `main` 上既有 `reports/2026-12-{03,05,06,07}-*.{json,md}` 与 `reports/2026-12-07-ki030-startup-analysis.md`；`test_bench.py` 新增 `test_virtual_display_adapters_sanitized`；
+- **B-R2D-UI（Gallery 脚本化滚动与悬停）**：新增 `benchmarks/ui/bench_gallery_ui.c` 及 `bench.py` `gallery` 套件（1920×1080，60 预热 + 600 帧实测）；
+- **GPU 时间（RHI 时间戳查询）**：`bench-gallery-ui`、`bench-render2d` 与 `bench.py`（`B-FRAMES`、`B-R2D-UI`）启用并统计真实 `lnv_gpu_frame_timing`；
+- **显存（DXGI `QueryVideoMemoryInfo`）**：`benchmarks/common/bench_vram_win.h` 采集 `baseline-d3d11`、`hello-quad`、`bench-gallery-ui`、`bench-render2d` 的 Local/NonLocal/Budget 显存，`bench.py` 写入 `B-MEM`（含增量）与 `B-R2D-UI`；
+- **Linux 基线程序与环境采集**：新增 `benchmarks/baseline/baseline_linux.c`（X11 + Wayland `xdg_toplevel` + Vulkan FIFO 清屏，`bench.baseline_linux` 接入 CTest）与 `collect_linux_environment` / `elf_sections`。
+
+### 本机 R1（RTX 4070 Laptop，D3D11 Release）实测摘要（`fefc20b175a9`）
+- **B-R2D-UI（`bench-gallery-ui`，1920×1080，600 帧）**：`frame_cpu_ms` P50 0.239 ms / P99 0.730 ms / max 1.101 ms；`gpu_time_ms` P50 0.160 ms / P99 0.224 ms；`batches=6`；`steady_state_heap_allocs=0`；DXGI Local VRAM 29.887 MiB（预算 ≤ 48 MB）；
+- **B-R2D-UI（`bench-render2d`，2560×1440，300 帧）**：`cpu_total_ms` P50 1.183 ms / P99 1.411 ms；`gpu_time_ms` P50 0.803 ms / P99 0.833 ms；DXGI Local VRAM 46.449 MiB；
+- **B-MEM（`hello-quad` vs `baseline-d3d11`，60 s 静置）**：私有工作集 15.496 vs 10.404 MiB（框架增量 5.092 MiB，预算 ≤ 15 MB）；DXGI Local VRAM 10.836 vs 8.273 MiB（增量 2.563 MiB）；
+- **B-FRAMES（`hello-quad`，3 × 60 s，24,748 帧）**：`frame_interval_ms` P50 6.060 ms / P99 6.192 ms / 0 掉帧；`gpu_time_ms` P50 0.056 ms / P99 1.019 ms。
+
+---
+
+## 2026-12-09 · Neon · T2-AI-01（PR #96 审查修改）：`SKILL.md`、`llms.txt`、`llms-full.txt` v0 与 CI 示例编译检验（分支 `neon/T2-AI-01-skill-llms`，基于并指向 `neon/T2-UI-01-attached-props`）
+
+状态：`done (CI)`（PR #96 已合并）。
+
+### 做了什么
+- `tools/metagen/skill_rules.md`：最小可运行应用定义 `TRY(x)` 宏失败跳 `goto fail;` 统一释放资源，其余 4 个模式用 `TRY_GOTO(x)` 向上传播 `LnvResult`；删去旧的“先挂再设附加属性”规则，Pattern B 按 PR #97 新规则改为创建后先设 `LNV_PROP_DOCK_SIDE` 再挂入 `Dock`；
 - `tools/metagen/metagen.py`、`tools/checks/generated.json`、`tools/metagen/test_metagen.py`：生成 `SKILL.md`、`llms.txt`（补入 `apps/gallery/main.c`）、带顶部目录与按模块分节的 `llms-full.txt`；
 - `tools/metagen/extract_skill_examples.py`、`tests/CMakeLists.txt`：从 `SKILL.md` 抽取全部 5 个 C17 示例并在 CI 编译链接 `doc.skill.examples`。
 
@@ -17,7 +36,7 @@
 
 ## 2026-12-09 · Neon · UI 附加属性规则修订（RFC-0011 §4.2 / PR #97）与 `KI-048` 登记（分支 `neon/T2-UI-01-attached-props`，指向 `main`）
 
-状态：`in progress`（按 PR #97 修订的 RFC-0011 §4.2 实现附加属性新规则，登记 macOS/Android 系统字体发现缺失为 `KI-048`，并更新 `TASKS.md` 中 `T2-GAL-01` 状态为“代码 done（PR #95，CI），30 分钟交互体验验收待负责人”。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `ui.core`、`ui.layout`（含 `ui.layout.attached_props_reparent`）、`ui.*`、`app.gallery.*` 与 `check_repo.py`；Linux / macOS / Android 待 CI 验证）。
+状态：`done (CI)`（PR #98 已合并）。
 
 ### 做了什么
 - `src/ui/ui_props.c`：`lnv_uiprop_is_applicable_` 对 `LNV_PROP_ATTACHED` 一律返回 `true`，允许在任意节点（含未挂树节点）上设置并经 `lnv_node_get` 读回附加属性（类型、范围与枚举边界仍照常校验），换父节点时值保留，容器只读取自己声明的附加属性；
