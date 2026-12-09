@@ -4,6 +4,18 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-ADR-02：`ADR-0014` 写入决定转 `Accepted`（Audio DSP 变速变调/FFT 与扩展编解码归属 Media）（分支 `neon/T3-ADR-02-audio-dsp-codecs`，指向 `main`）
+
+状态：`in progress`（已按 PR #104 审查意见将 Claude 决定写入 `docs/adr/0014-audio-dsp-and-codecs.md` 并转 `Accepted（2026-12-09，Claude）`：Signalsmith Stretch 1.4.0 入口 `try/catch (std::bad_alloc)` 与全局 `operator new`/`delete` + `malloc` 实时探针、FFT 选 `KISS FFT 131.2.0`、`xiph/ogg+opus+vorbis` 归属 Media（`LNV_MEDIA_CODEC_OPUS`/`LNV_MEDIA_CODEC_VORBIS`）、体积按 Audio/Media 分列；同步登记 `DECISIONS.md` 与 `TECH_DEBT.md`（`TD-020` PFFFT）。本机已过 `check_repo.py`；待 Claude 核对后打 `merge-on-green`）。
+
+### 做了什么
+- `docs/adr/0014-audio-dsp-and-codecs.md`：
+  - 变速变调实测推荐 `Signalsmith Stretch 1.4.0`（MIT，+69.5 KiB，`process()` 零堆分配，精确延迟上报）；
+  - FFT 同机实测三项方案：`KISS FFT 131.2.0`（+8.0 KiB、6.38 µs/FFT、BSD-3-Clause，推荐）、`PFFFT v1.3.2`（+20.5 KiB、1.25 µs/FFT、SIMD SSE/NEON、`LicenseRef-PFFFT`，备选）、`signalsmith-linear/fft.h`（独立 +9.0 KiB / 增量 ~0–2 KiB、10.18 µs/FFT、MIT 零额外依赖，备选）；
+  - 扩展编解码推荐可选静态接入 `xiph/ogg + opus + vorbis`（BSD-3-Clause，配 fuzz），不入库已停更 > 6 年的 `macosforge/alac` 与专利受限 AAC（改由平台媒体框架或可选动态 FFmpeg 提供）。
+
+---
+
 ## 2026-12-09 · Neon · T3-ADR-01：`ADR-0013` 写入决定转 `Accepted`（Audio 设备后端与基础解码归属 Media）+ `phase3-taskbook.md` 4 处更新（分支 `neon/T3-ADR-01-audio-backend`，基于并指向 `neon/T3-DOC-phase3-taskbook`）
 
 状态：`in progress`（已按 PR #102 审查意见将 Claude 的方案 A + 5 条强制条件写入 `docs/adr/0013-audio-backend-and-decoders.md` 并转 `Accepted（2026-12-09，Claude）`，体积拆分为 Audio 约 +156 KiB / Media 基础解码约 +196 KiB，同步登记 `DECISIONS.md` 与 `TECH_DEBT.md`（`TD-018` 原生 PipeWire），并合入已解决 `HANDOFF.md` 冲突的 PR #101 分支。本机已过 `check_repo.py`；待 Claude 核对后打 `merge-on-green`）。
