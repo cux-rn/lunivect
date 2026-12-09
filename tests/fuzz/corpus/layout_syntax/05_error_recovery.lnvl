@@ -1,0 +1,7 @@
+--! lnvl 99
+Column {
+    id = ;
+    width = 12px;
+    bad = "unterminated
+    Text { text = "recovered"; };
+}

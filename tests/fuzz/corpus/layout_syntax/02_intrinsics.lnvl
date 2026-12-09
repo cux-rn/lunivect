@@ -1,0 +1,15 @@
+--! lnvl 1
+{
+    version = 1,
+    uses = { "common/theme.lnvl" },
+    root = Row {
+        width = "100%",
+        color = token("color.accent"),
+        text = tr("play.label", bind("track.title")),
+        visible = expr("not is_empty and count > 0"),
+        icon = asset("icons/play.svg"),
+        items = repeat(bind("tracks"), "track", Text { text = bind("track.name") }),
+        extra = when(bind("show_extra"), Spacer {}),
+        onKey = on_key,
+    },
+}

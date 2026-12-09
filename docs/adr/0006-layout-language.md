@@ -1,6 +1,6 @@
 # ADR-0006: Layout 语言为 Lua 表构造器严格子集，不嵌入 VM；扩展名改为 `.lnvl`
 
-- 状态：扩展名 **Accepted**（负责人 2026-12-01）；语法部分 **Proposed**（待 PoC-L）
+- 状态：**Accepted**（扩展名 2026-12-01 负责人；语法部分 2026-12-09 Claude，随 `RFC-0015` 与 `specs/layout.ebnf` v1.0 `Normative` 定稿）
 - 日期：2026-12-01
 - 提出：Claude
 
