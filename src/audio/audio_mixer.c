@@ -246,6 +246,34 @@ static LnvAudioBusRt_ *lnv_rt_find_bus_(const LnvAudioGraphSnapshot_ *snap, uint
     return NULL;
 }
 
+static void lnv_rt_reset_stream_dsps_(const LnvAudioGraphSnapshot_ *snap, uint64_t stream_id)
+{
+    uint32_t si;
+    for (si = 0u; si < snap->stream_count; si++) {
+        if (snap->streams[si] != NULL && snap->streams[si]->handle_id == stream_id) {
+            uint32_t di;
+            snap->streams[si]->stretch_in_accum = 0.0;
+            for (di = 0u; di < snap->stream_dsp_counts[si]; di++) {
+                LnvAudioDspRt_ *dsp = snap->stream_dsps[si][di];
+                if (dsp == NULL) continue;
+                if (dsp->kind == LNV_AUDIO_DSP_EQ && dsp->eq != NULL) {
+                    lnv_audio_eq_reset_rt_(dsp->eq);
+                } else if (dsp->kind == LNV_AUDIO_DSP_LIMITER && dsp->limiter != NULL) {
+                    lnv_audio_limiter_reset_rt_(dsp->limiter);
+                }
+#if defined(LNV_AUDIO_HAS_STRETCH)
+                else if (dsp->kind == LNV_AUDIO_DSP_STRETCH && dsp->stretch != NULL) {
+                    LnvAudioStretchInst_ *inst = (LnvAudioStretchInst_ *)lnv_atomic_load_ptr(
+                        &dsp->stretch->active_inst, LNV_ORDER_ACQUIRE);
+                    if (inst != NULL) lnv_audio_stretch_inst_reset_rt_(inst);
+                }
+#endif
+            }
+            break;
+        }
+    }
+}
+
 static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSnapshot_ *snap)
 {
     LnvAudioCmd_ cmd;
@@ -276,6 +304,7 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
                 s->rt_content_ns_exact = 0.0;
                 s->rt_ended_notified = false;
                 if (s->resampler != NULL) lnv_audio_resampler_reset_(s->resampler);
+                lnv_rt_reset_stream_dsps_(snap, s->handle_id);
             }
             break;
         }
@@ -295,6 +324,7 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
                     s->rt_state = LNV_AUDIO_STREAM_PLAYING;
                 }
                 if (s->resampler != NULL) lnv_audio_resampler_reset_(s->resampler);
+                lnv_rt_reset_stream_dsps_(snap, s->handle_id);
             }
             break;
         }
@@ -520,6 +550,101 @@ static void lnv_rt_render_bitperfect_chunk_(LnvAudioOutput *output,
 
 /* ==== Float Mixing Graph Block (STANDARD / LOW_LATENCY / CREATIVE) =========================== */
 
+/* Pull `want_frames` at device sample rate (directly or via SpeexDSP Q8 resampler; strictly RT-safe). */
+static uint32_t lnv_rt_pull_stream_dev_rate_(LnvAudioStreamRt_ *s,
+                                             uint32_t dev_sample_rate,
+                                             float *dst_f32,
+                                             uint32_t want_frames,
+                                             uint32_t *out_consumed_src,
+                                             bool *out_reached_eos)
+{
+    uint32_t src_ch = s->source_spec.channels;
+    uint32_t consumed = 0u;
+    bool eos = false;
+    uint32_t produced = 0u;
+
+    if (s->resampler == NULL) {
+        produced = lnv_rt_pull_stream_f32_(s, dst_f32, want_frames, &eos);
+        consumed = produced;
+    } else {
+        uint32_t out_done = 0u;
+        uint32_t guard_iters = 0u;
+        while (out_done < want_frames && guard_iters < 32u) {
+            uint32_t need_out = want_frames - out_done;
+            double ratio = (double)s->source_spec.sample_rate / (double)dev_sample_rate;
+            uint32_t est_in = (uint32_t)((double)need_out * ratio) + 4u;
+            uint64_t rp = 0u;
+            uint64_t eos_pos = UINT64_MAX;
+            uint32_t got_in;
+            uint32_t in_used;
+            uint32_t out_got;
+
+            if (est_in > s->resample_in_cap) est_in = s->resample_in_cap;
+            got_in = lnv_rt_peek_stream_f32_(s, s->resample_in_buf, est_in, &rp, &eos_pos);
+            if (got_in == 0u) {
+                if (eos_pos != UINT64_MAX && rp >= eos_pos) eos = true;
+                break;
+            }
+
+            in_used = got_in;
+            out_got = need_out;
+            if (out_got > s->resample_out_cap) out_got = s->resample_out_cap;
+            lnv_audio_resampler_process_(s->resampler,
+                                         s->resample_in_buf, &in_used,
+                                         dst_f32 + (size_t)out_done * (size_t)src_ch, &out_got);
+            if (in_used > 0u) {
+                rp += (uint64_t)in_used;
+                lnv_atomic_store_u64(&s->read_pos, rp, LNV_ORDER_RELEASE);
+            }
+            if (eos_pos != UINT64_MAX && rp >= eos_pos) {
+                eos = true;
+            }
+            consumed += in_used;
+            out_done += out_got;
+            guard_iters++;
+            if (in_used == 0u && out_got == 0u) break;
+        }
+        produced = out_done;
+    }
+
+    *out_consumed_src = consumed;
+    *out_reached_eos = eos;
+    return produced;
+}
+
+/* Compute downstream bus-chain inherent DSP latency (limiter / bus stretch) in device frames. */
+static uint32_t lnv_rt_bus_chain_latency_frames_(const LnvAudioGraphSnapshot_ *snap, uint32_t start_bus_idx)
+{
+    uint32_t cur = start_bus_idx;
+    uint32_t depth = 0u;
+    uint32_t total_frames = 0u;
+
+    while (cur != UINT32_MAX && cur < LNV_AUDIO_MAX_BUSES && depth < LNV_AUDIO_MAX_BUSES) {
+        uint32_t di;
+        for (di = 0u; di < snap->bus_dsp_counts[cur]; di++) {
+            LnvAudioDspRt_ *dsp = snap->bus_dsps[cur][di];
+            if (dsp == NULL || lnv_atomic_load_u32(&dsp->bypass, LNV_ORDER_ACQUIRE) != 0u) continue;
+            if (dsp->kind == LNV_AUDIO_DSP_LIMITER && dsp->limiter != NULL) {
+                total_frames += lnv_atomic_load_u32(&dsp->limiter->lookahead_frames, LNV_ORDER_RELAXED);
+            }
+#if defined(LNV_AUDIO_HAS_STRETCH)
+            else if (dsp->kind == LNV_AUDIO_DSP_STRETCH && dsp->stretch != NULL) {
+                LnvAudioStretchInst_ *inst = (LnvAudioStretchInst_ *)lnv_atomic_load_ptr(
+                    &dsp->stretch->active_inst, LNV_ORDER_ACQUIRE);
+                if (inst != NULL) {
+                    total_frames += lnv_audio_stretch_inst_input_latency_(inst)
+                                  + lnv_audio_stretch_inst_output_latency_(inst);
+                }
+            }
+#endif
+        }
+        if (cur == 0u || snap->buses[cur] == NULL) break;
+        cur = lnv_atomic_load_u32(&snap->buses[cur]->parent_index, LNV_ORDER_RELAXED);
+        depth++;
+    }
+    return total_frames;
+}
+
 static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
                                        const LnvAudioGraphSnapshot_ *snap,
                                        unsigned char *dst_bytes,
@@ -542,17 +667,23 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
         }
     }
 
-    /* 2. Pull, resample (if needed), ramp gain & pan, accumulate into target bus. */
+    /* 2. Pull, resample (if needed), apply stream DSP chain (Stretch / EQ / Limiter), ramp gain & pan. */
     for (i = 0u; i < snap->stream_count; i++) {
         LnvAudioStreamRt_ *s = snap->streams[i];
         float *bus_buf;
         float *src_f32 = output->stream_scratch;
         uint32_t src_ch;
+        uint32_t sb = 0u;
         uint32_t produced = 0u;
         uint32_t consumed_src_frames = 0u;
         bool reached_eos = false;
         int64_t start_content_ns;
         float eff_rate = 0.0f;
+        double extra_dsp_lat_ns = 0.0;
+#if defined(LNV_AUDIO_HAS_STRETCH)
+        LnvAudioDspRt_ *stretch_dsp = NULL;
+#endif
+        uint32_t di;
         uint32_t f;
         float g_cur;
         float g_step;
@@ -573,86 +704,149 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
         }
 
         src_ch = s->source_spec.channels;
-        {
-            uint32_t sb = lnv_atomic_load_u32(&s->bus_index, LNV_ORDER_RELAXED);
-            bus_buf = (sb < LNV_AUDIO_MAX_BUSES) ? output->bus_scratch[sb] : NULL;
-        }
+        sb = lnv_atomic_load_u32(&s->bus_index, LNV_ORDER_RELAXED);
+        bus_buf = (sb < LNV_AUDIO_MAX_BUSES) ? output->bus_scratch[sb] : NULL;
 
-        if (s->resampler == NULL) {
-            produced = lnv_rt_pull_stream_f32_(s, src_f32, chunk_frames, &reached_eos);
-            consumed_src_frames = produced;
-        } else {
-            /* Peek & advance ONLY consumed frames through SpeexDSP Q8 (strictly monotonic SPSC read_pos). */
-            uint32_t out_done = 0u;
-            uint32_t guard_iters = 0u;
-            while (out_done < chunk_frames && guard_iters < 16u) {
-                uint32_t need_out = chunk_frames - out_done;
-                double ratio = (double)s->source_spec.sample_rate / (double)dev.sample_rate;
-                uint32_t est_in = (uint32_t)((double)need_out * ratio) + 4u;
-                uint64_t rp = 0u;
-                uint64_t eos_pos = UINT64_MAX;
-                uint32_t got_in;
-                uint32_t in_used;
-                uint32_t out_got;
-
-                if (est_in > s->resample_in_cap) est_in = s->resample_in_cap;
-                got_in = lnv_rt_peek_stream_f32_(s, s->resample_in_buf, est_in, &rp, &eos_pos);
-                if (got_in == 0u) {
-                    if (eos_pos != UINT64_MAX && rp >= eos_pos) reached_eos = true;
-                    break;
-                }
-
-                in_used = got_in;
-                out_got = need_out;
-                if (out_got > s->resample_out_cap) out_got = s->resample_out_cap;
-                lnv_audio_resampler_process_(s->resampler,
-                                             s->resample_in_buf, &in_used,
-                                             src_f32 + (size_t)out_done * (size_t)src_ch, &out_got);
-                if (in_used > 0u) {
-                    rp += (uint64_t)in_used;
-                    lnv_atomic_store_u64(&s->read_pos, rp, LNV_ORDER_RELEASE);
-                }
-                if (eos_pos != UINT64_MAX && rp >= eos_pos) {
-                    reached_eos = true;
-                }
-                consumed_src_frames += in_used;
-                out_done += out_got;
-                guard_iters++;
-                if (in_used == 0u && out_got == 0u) break;
+        /* Check for an active (non-bypassed) Stretch DSP attached to this stream. */
+#if defined(LNV_AUDIO_HAS_STRETCH)
+        for (di = 0u; di < snap->stream_dsp_counts[i]; di++) {
+            LnvAudioDspRt_ *dsp = snap->stream_dsps[i][di];
+            if (dsp != NULL && dsp->kind == LNV_AUDIO_DSP_STRETCH && dsp->stretch != NULL
+                && lnv_atomic_load_u32(&dsp->bypass, LNV_ORDER_ACQUIRE) == 0u) {
+                stretch_dsp = dsp;
+                break;
             }
-            produced = out_done;
         }
+#endif
 
-        if (produced < chunk_frames) {
-            memset(src_f32 + (size_t)produced * (size_t)src_ch, 0,
-                   (size_t)(chunk_frames - produced) * (size_t)src_ch * sizeof(float));
-            if (reached_eos) {
+#if defined(LNV_AUDIO_HAS_STRETCH)
+        if (stretch_dsp != NULL && s->stretch_in_buf != NULL) {
+            LnvAudioStretchState_ *st = stretch_dsp->stretch;
+            LnvAudioStretchInst_ *inst = (LnvAudioStretchInst_ *)lnv_atomic_load_ptr(
+                &st->active_inst, LNV_ORDER_ACQUIRE);
+            float tempo = lnv_audio_u32_to_f32_(lnv_atomic_load_u32(&st->tempo_bits, LNV_ORDER_ACQUIRE));
+            float pitch = lnv_audio_u32_to_f32_(lnv_atomic_load_u32(&st->pitch_bits, LNV_ORDER_ACQUIRE));
+            uint32_t rgen = lnv_atomic_load_u32(&st->reset_req_gen, LNV_ORDER_ACQUIRE);
+            double exact_in;
+            uint32_t want_in;
+            uint32_t got_in;
+
+            if (tempo < 0.5f || tempo > 2.0f || !isfinite(tempo)) tempo = 1.0f;
+            if (pitch < -12.0f || pitch > 12.0f || !isfinite(pitch)) pitch = 0.0f;
+
+            if (inst != NULL) {
+                if (inst != st->rt_last_inst) {
+                    st->rt_last_inst = inst;
+                    st->rt_last_pitch = pitch;
+                    lnv_audio_stretch_inst_set_pitch_rt_(inst, pitch);
+                } else if (pitch != st->rt_last_pitch) {
+                    st->rt_last_pitch = pitch;
+                    lnv_audio_stretch_inst_set_pitch_rt_(inst, pitch);
+                }
+                if (rgen != st->rt_seen_reset_gen) {
+                    st->rt_seen_reset_gen = rgen;
+                    lnv_audio_stretch_inst_reset_rt_(inst);
+                }
+            }
+
+            exact_in = (double)chunk_frames * (double)tempo + s->stretch_in_accum;
+            want_in = (uint32_t)floor(exact_in);
+            if (want_in > s->stretch_in_cap) want_in = s->stretch_in_cap;
+            s->stretch_in_accum = exact_in - (double)want_in;
+
+            got_in = lnv_rt_pull_stream_dev_rate_(s, dev.sample_rate, s->stretch_in_buf, want_in,
+                                                  &consumed_src_frames, &reached_eos);
+            if (got_in < want_in) {
+                memset(s->stretch_in_buf + (size_t)got_in * (size_t)src_ch, 0,
+                       (size_t)(want_in - got_in) * (size_t)src_ch * sizeof(float));
+                if (reached_eos) {
+                    s->rt_state = LNV_AUDIO_STREAM_ENDED;
+                    if (!s->rt_ended_notified) {
+                        s->rt_ended_notified = true;
+                        lnv_rt_post_event_(output, LNV_AUDIO_EVENT_STREAM_ENDED, s->handle_id, 0u);
+                    }
+                } else {
+                    s->rt_underrun_count++;
+                    lnv_rt_post_event_(output, LNV_AUDIO_EVENT_UNDERRUN, s->handle_id, s->rt_underrun_count);
+                }
+            } else if (reached_eos) {
                 s->rt_state = LNV_AUDIO_STREAM_ENDED;
                 if (!s->rt_ended_notified) {
                     s->rt_ended_notified = true;
                     lnv_rt_post_event_(output, LNV_AUDIO_EVENT_STREAM_ENDED, s->handle_id, 0u);
                 }
-            } else {
-                s->rt_underrun_count++;
-                lnv_rt_post_event_(output, LNV_AUDIO_EVENT_UNDERRUN, s->handle_id, s->rt_underrun_count);
             }
-        } else if (reached_eos) {
-            s->rt_state = LNV_AUDIO_STREAM_ENDED;
-            if (!s->rt_ended_notified) {
-                s->rt_ended_notified = true;
-                lnv_rt_post_event_(output, LNV_AUDIO_EVENT_STREAM_ENDED, s->handle_id, 0u);
+
+            if (inst != NULL) {
+                uint32_t in_lat = lnv_audio_stretch_inst_input_latency_(inst);
+                uint32_t out_lat = lnv_audio_stretch_inst_output_latency_(inst);
+                lnv_audio_stretch_inst_process_rt_(inst, s->stretch_in_buf, want_in, src_f32, chunk_frames);
+                /* Stretch latency on source-content timeline = inputLatency + outputLatency * tempo. */
+                extra_dsp_lat_ns += (((double)in_lat + (double)out_lat * (double)tempo) * 1e9)
+                                  / (double)dev.sample_rate;
+            } else {
+                memset(src_f32, 0, (size_t)chunk_frames * (size_t)src_ch * sizeof(float));
+            }
+
+            produced = chunk_frames;
+            s->rt_frames_played += (uint64_t)consumed_src_frames;
+            if (got_in > 0u) {
+                s->rt_content_ns_exact += ((double)got_in * 1e9) / (double)dev.sample_rate;
+                eff_rate = (want_in > 0u) ? (tempo * ((float)got_in / (float)want_in)) : tempo;
+            } else {
+                eff_rate = 0.0f;
+            }
+        } else
+#endif
+        {
+            produced = lnv_rt_pull_stream_dev_rate_(s, dev.sample_rate, src_f32, chunk_frames,
+                                                    &consumed_src_frames, &reached_eos);
+
+            if (produced < chunk_frames) {
+                memset(src_f32 + (size_t)produced * (size_t)src_ch, 0,
+                       (size_t)(chunk_frames - produced) * (size_t)src_ch * sizeof(float));
+                if (reached_eos) {
+                    s->rt_state = LNV_AUDIO_STREAM_ENDED;
+                    if (!s->rt_ended_notified) {
+                        s->rt_ended_notified = true;
+                        lnv_rt_post_event_(output, LNV_AUDIO_EVENT_STREAM_ENDED, s->handle_id, 0u);
+                    }
+                } else {
+                    s->rt_underrun_count++;
+                    lnv_rt_post_event_(output, LNV_AUDIO_EVENT_UNDERRUN, s->handle_id, s->rt_underrun_count);
+                }
+            } else if (reached_eos) {
+                s->rt_state = LNV_AUDIO_STREAM_ENDED;
+                if (!s->rt_ended_notified) {
+                    s->rt_ended_notified = true;
+                    lnv_rt_post_event_(output, LNV_AUDIO_EVENT_STREAM_ENDED, s->handle_id, 0u);
+                }
+            }
+
+            if (produced > 0u) {
+                float rate = s->rt_sim_rate > 0.0f ? s->rt_sim_rate : 1.0f;
+                s->rt_frames_played += (uint64_t)consumed_src_frames;
+                if (s->resampler == NULL) {
+                    s->rt_content_ns_exact += ((double)produced * 1e9 * (double)rate) / (double)s->source_spec.sample_rate;
+                } else {
+                    s->rt_content_ns_exact += ((double)produced * 1e9 * (double)rate) / (double)dev.sample_rate;
+                }
+                eff_rate = (produced == chunk_frames) ? rate : (rate * ((float)produced / (float)chunk_frames));
             }
         }
 
-        if (produced > 0u) {
-            float rate = s->rt_sim_rate > 0.0f ? s->rt_sim_rate : 1.0f;
-            s->rt_frames_played += (uint64_t)consumed_src_frames;
-            if (s->resampler == NULL) {
-                s->rt_content_ns_exact += ((double)produced * 1e9 * (double)rate) / (double)s->source_spec.sample_rate;
-            } else {
-                s->rt_content_ns_exact += ((double)produced * 1e9 * (double)rate) / (double)dev.sample_rate;
+        /* Run stream-attached in-place DSPs (EQ, Limiter) in creation order. */
+        for (di = 0u; di < snap->stream_dsp_counts[i]; di++) {
+            LnvAudioDspRt_ *dsp = snap->stream_dsps[i][di];
+            if (dsp == NULL || lnv_atomic_load_u32(&dsp->bypass, LNV_ORDER_ACQUIRE) != 0u) continue;
+            if (dsp->kind == LNV_AUDIO_DSP_EQ && dsp->eq != NULL) {
+                lnv_audio_eq_process_rt_(dsp->eq, src_f32, chunk_frames);
+            } else if (dsp->kind == LNV_AUDIO_DSP_LIMITER && dsp->limiter != NULL) {
+                uint32_t la = lnv_atomic_load_u32(&dsp->limiter->lookahead_frames, LNV_ORDER_RELAXED);
+                lnv_audio_limiter_process_rt_(dsp->limiter, src_f32, chunk_frames);
+                extra_dsp_lat_ns += ((double)la * 1e9 * (double)(eff_rate > 0.0f ? eff_rate : 1.0f))
+                                  / (double)dev.sample_rate;
             }
-            eff_rate = (produced == chunk_frames) ? rate : (rate * ((float)produced / (float)chunk_frames));
         }
 
         /* 5 ms linear gain ramp & stereo pan. */
@@ -710,15 +904,20 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
             s->rt_gain_current = g_cur;
         }
 
-        /* Subtract resampler latency from published audible source_content_ns (RFC-0012 §4.1). */
+        /* Subtract resampler + stream DSP + downstream bus DSP latency from audible content_ns. */
         {
             int64_t adj_content_ns = start_content_ns;
+            double total_lat_ns = extra_dsp_lat_ns;
+            uint32_t bus_lat_frames = lnv_rt_bus_chain_latency_frames_(snap, sb);
             if (s->resampler_latency_frames > 0u) {
-                int64_t lat_ns = (int64_t)(((double)s->resampler_latency_frames * 1e9)
-                                           / (double)s->source_spec.sample_rate);
-                adj_content_ns -= lat_ns;
-                if (adj_content_ns < 0) adj_content_ns = 0;
+                total_lat_ns += ((double)s->resampler_latency_frames * 1e9) / (double)s->source_spec.sample_rate;
             }
+            if (bus_lat_frames > 0u) {
+                total_lat_ns += ((double)bus_lat_frames * 1e9 * (double)(eff_rate > 0.0f ? eff_rate : 1.0f))
+                              / (double)dev.sample_rate;
+            }
+            adj_content_ns -= (int64_t)total_lat_ns;
+            if (adj_content_ns < 0) adj_content_ns = 0;
             lnv_rt_publish_stream_clock_(s, device_frame_start, adj_content_ns, eff_rate, s->rt_generation);
         }
     }
@@ -730,6 +929,7 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
         float *buf = output->bus_scratch[bidx];
         uint32_t f;
         uint32_t c;
+        uint32_t di;
         uint32_t ti;
         float g_cur;
         float target_g;
@@ -755,6 +955,40 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
                 }
             }
             b->gain_current = g_cur;
+        }
+
+        /* Run bus-attached DSP chain in creation order (EQ, Limiter, or pitch-only Stretch). */
+        for (di = 0u; di < snap->bus_dsp_counts[bidx]; di++) {
+            LnvAudioDspRt_ *dsp = snap->bus_dsps[bidx][di];
+            if (dsp == NULL || lnv_atomic_load_u32(&dsp->bypass, LNV_ORDER_ACQUIRE) != 0u) continue;
+            if (dsp->kind == LNV_AUDIO_DSP_EQ && dsp->eq != NULL) {
+                lnv_audio_eq_process_rt_(dsp->eq, buf, chunk_frames);
+            } else if (dsp->kind == LNV_AUDIO_DSP_LIMITER && dsp->limiter != NULL) {
+                lnv_audio_limiter_process_rt_(dsp->limiter, buf, chunk_frames);
+            }
+#if defined(LNV_AUDIO_HAS_STRETCH)
+            else if (dsp->kind == LNV_AUDIO_DSP_STRETCH && dsp->stretch != NULL && output->stream_scratch != NULL) {
+                LnvAudioStretchState_ *st = dsp->stretch;
+                LnvAudioStretchInst_ *inst = (LnvAudioStretchInst_ *)lnv_atomic_load_ptr(
+                    &st->active_inst, LNV_ORDER_ACQUIRE);
+                float pitch = lnv_audio_u32_to_f32_(lnv_atomic_load_u32(&st->pitch_bits, LNV_ORDER_ACQUIRE));
+                uint32_t rgen = lnv_atomic_load_u32(&st->reset_req_gen, LNV_ORDER_ACQUIRE);
+                if (pitch < -12.0f || pitch > 12.0f || !isfinite(pitch)) pitch = 0.0f;
+                if (inst != NULL) {
+                    if (inst != st->rt_last_inst || pitch != st->rt_last_pitch) {
+                        st->rt_last_inst = inst;
+                        st->rt_last_pitch = pitch;
+                        lnv_audio_stretch_inst_set_pitch_rt_(inst, pitch);
+                    }
+                    if (rgen != st->rt_seen_reset_gen) {
+                        st->rt_seen_reset_gen = rgen;
+                        lnv_audio_stretch_inst_reset_rt_(inst);
+                    }
+                    lnv_audio_stretch_inst_process_rt_(inst, buf, chunk_frames, output->stream_scratch, chunk_frames);
+                    memcpy(buf, output->stream_scratch, (size_t)dev_samples * sizeof(float));
+                }
+            }
+#endif
         }
 
         /* Feed any taps attached to this bus. */
@@ -849,8 +1083,9 @@ void lnv_audio_rt_render_(LnvAudioOutput *output,
     lnv_atomic_store_u64(&output->clock_snap_dsp_latency_ns, (uint64_t)snap->dsp_latency_ns, LNV_ORDER_RELAXED);
     lnv_atomic_store_u64(&output->clock_snap_seq, cseq + 2u, LNV_ORDER_RELEASE);
 
-    /* Publish completed epoch so owner can safely reclaim retired snapshots/streams/buses/taps. */
+    /* Publish completed epoch & RT callback sequence so owner can safely reclaim retired objects. */
     lnv_atomic_store_u64(&output->completed_epoch, snap->epoch, LNV_ORDER_RELEASE);
+    (void)lnv_atomic_fetch_add_u64(&output->rt_callback_seq, 1u, LNV_ORDER_SEQ_CST);
 
     lnv_audio_rt_thread_leave_();
 }
