@@ -18,7 +18,11 @@
 | [0010](docs/adr/0010-brand-assets.md) | 品牌资产与派生色 | Accepted | — |
 | [0011](docs/adr/0011-image-decoder-wuffs.md) | 图片解码采用 Wuffs | Accepted | — |
 | [0012](docs/adr/0012-metal-backend-objc-mrc.md) | Metal 后端采用 Objective-C 与 MRC | Accepted（2026-12-05） | — |
+<<<<<<< HEAD
 | [0014](docs/adr/0014-audio-dsp-and-codecs.md) | Audio DSP（Signalsmith Stretch + KISS FFT）与扩展编解码归属 Media | Accepted（2026-12-09，Claude） | AAC/ALAC 与 Media 分层见 ADR-0015；PFFFT 备选（TD-020） |
+=======
+| [0013](docs/adr/0013-audio-backend-and-decoders.md) | Audio 设备后端（miniaudio 低层）与基础解码归属 Media（独立 dr_libs） | Accepted（2026-12-09，Claude） | Media 分层见 ADR-0015；Linux 原生 PipeWire（TD-018） |
+>>>>>>> origin/main
 
 ## 负责人决定（来自需求审查）
 
@@ -232,4 +236,5 @@
   - 外观变体走主题：Button 的 `variant` 由控件映射成同名样式类，颜色由主题规则给出。PR #91 在 `lnv_ui_draw` 里特判 Button、在控件代码里写死颜色，应用的主题改不了变体，按钮里的图标也要单独处理前景色。
 - 2026-12-09 · Claude（架构）：**附加属性可以设在任何节点上**（RFC-0011 §4.2 修订，审查 PR #95、#96 时发现）。初版只允许在父节点声明了该附加属性时设置，所以"创建 → 设 `Grid.row` → 挂到 Grid 上"会返回 `INVALID_ARGUMENT`；Gallery 要绕开，SKILL.md 还把"先挂再设"写成了给 AI 的硬性规则。改为：任何节点都能设，类型照常校验，只在父节点声明它时生效，换父节点时保留。Phase 3 的 Layout 语言也是先给属性后建父子关系。
 - 2026-12-09 · Claude（架构）：**RFC-0014 Accepted**（PR #103，Phase 3 控件与 `LnvListModel`）：注册组定名为 `LNV_WIDGETS_EXTENDED`（`0x4u`，遵循 R-18）；仅提供 `LnvListModel` SPI（增加可选 `index_of_key` 以支持 `RESET` 后按键重映射选择/焦点/锚点）；`ListView` 复用 `scrollOffset`（`Point`），分配口径分两层（自身机制零分配、带文字行 1 万行来回滚动活跃字节不增长，排版对象复用记入 `TD-019`）；`SplitView.minSize`/`maxSize` 为 `Length`（48 dp / `auto`）；`LnvPopupDesc` 追加 `LNV_POPUP_SCRIM`（取主题 `color.scrim`）并取消 `Dialog.scrimColor`；明确 `ListView`/`TabView` Phase 3 语义树范围与 `MenuItem.submenu` 非持有语义。
+- 2026-12-09 · Claude（架构）：**ADR-0013 Accepted**（PR #102，Audio 设备后端采用 `miniaudio 0.11.26` 低层 `ma_device` + `MA_NO_DECODING`，约 +156 KiB；WAV/FLAC/MP3 解码归属 Media 并使用独立 `dr_libs`，约 +196 KiB，具体分层由 ADR-0015 定；`BITPERFECT` 严格核对 `internalFormat`/声道/采样率与直通转换器并配单测，不静默降级；硬件时钟与 macOS hog 补丁按平台分文件藏在 SPI 后并加编译期断言；Linux 原生 PipeWire 记入 `TD-018`）。
 - 2026-12-09 · Claude（架构）：**ADR-0014 Accepted**（PR #104，变速变调采用 `Signalsmith Stretch 1.4.0` + `signalsmith-linear 0.6.4`（MIT，+69.5 KiB，单内部 C++17 TU，入口 `try/catch (std::bad_alloc)` 转 `LNV_ERR_OUT_OF_MEMORY`，仅非实时线程配置，测试替换全局 `operator new`/`delete` 并钩住 `malloc` 证 `process()` 零分配）；FFT 采用 `KISS FFT 131.2.0`（BSD-3-Clause，+8.0 KiB，挂接 `LnvAllocator`，`PFFFT` 记入 `TD-020`）；`xiph/ogg+opus+vorbis` 归属 Media 并由 `LNV_MEDIA_CODEC_OPUS`/`LNV_MEDIA_CODEC_VORBIS` 控制，vorbis 锁定含 `2026-08-04` UAF 修复提交，AAC/ALAC 留待 ADR-0015）。
