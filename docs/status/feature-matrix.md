@@ -91,7 +91,8 @@
 | 示例 | `examples/hello-quad`（App，1–4 个窗口，连续/按需切换）、`examples/embed-d3d11`（Win32 + D3D11 宿主，核对宿主管线状态不变）、`examples/embed-vulkan`（离屏 Vulkan 宿主，录制到宿主命令缓冲，核对像素，验证层零消息）；后两者不链接 Platform/App | done（PR #16、#41，CI：`example.*` 在 Windows（WARP/lavapipe）、Linux（lavapipe；`hello_quad` 在 Xvfb 与 weston 上）与 macOS（`hello_quad` 在 Metal 上双窗口 60 帧）；本机另在 RTX 4070 上运行） | 1 |
 | Animation | 缓动函数（9 预设、CSS 三次贝塞尔、4 种阶跃）、闭式解析弹簧（欠/临界/过阻尼、重设目标 C0/C1 连续）、类型化值与三色域预乘颜色插值（默认 OKLab / sRGB / 线性 sRGB）、`LnvTransform2D`、关键帧轨道、多时钟驱动器（按时钟活跃查询、`DELAYED` 截止时刻、`ABSOLUTE_CLOCK`、减少动画偏好、稳态零堆分配，T2-ANIM-01，RFC-0010） | done（PR #64、#68、#72，CI：Windows 4 配置、Linux 4 配置含 ASan/TSan、macOS、Android `shared.exports` 通过） | 2 |
 | Animation | 时间线（Storyboard 多轨道编排与标记事件） | not started | 4 |
-| Audio | 全部 | not started | 4 |
+| Audio | 输出设备、四种播放模式、内容时钟、混音/DSP/分析（RFC-0012、ADR-0013/0014） | not started | 3 |
+| Audio | Android `BITPERFECT`（API 34+ Java `AudioMixerAttributes`，仅限 USB 设备） | not started（Phase 3 Android 上 `LNV_AUDIO_MODE_BITPERFECT` 返回 `LNV_ERR_UNSUPPORTED`，因 AAudio 独占不等于 bit-perfect；RFC-0012 §3.2） | 4+ |
 | Media | 音频解码（Layer 1–3：`dr_libs`、`xiph`、平台框架）与自研只读元数据解析器（ADR-0015） | not started | 3 |
 | Media | 可选动态 FFmpeg 后端（Layer 4、`LNV_MEDIA_FFMPEG`；Linux 桌面 AAC/ALAC 等扩展容器与视频，ADR-0008 / ADR-0015） | not started（Phase 3 不提供该开关；Linux 桌面 AAC/ALAC 返回 `LNV_ERR_UNSUPPORTED`） | 4–5 |
 | Game2D | 全部 | not started | 4 |

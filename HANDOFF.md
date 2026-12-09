@@ -6,7 +6,7 @@
 
 ## 2026-12-09 · Neon · T3-ADR-03：`ADR-0015` 按审查意见修改并转 `Accepted`（Media 音频四层边界、自研元数据解析器、输入上限与链接器 map 零链接验证）（分支 `neon/T3-ADR-03-media-audio-layers`，指向 `main`）
 
-状态：`in progress`（已按 PR #105 审查意见完成全部 12 项修改，将 `docs/adr/0015-media-audio-layers-and-metadata.md` 状态改为 `Accepted（2026-12-09，Claude）`，同步登记 `DECISIONS.md` 与 `docs/status/feature-matrix.md`（Layer 4 `LNV_MEDIA_FFMPEG` 登记 `not started`），并合并 `origin/main`（含 PR #101/#102/#104）解决 `HANDOFF.md` 冲突。本机已过 `check_repo.py`；待 Claude 复查后打 `merge-on-green`）。
+状态：`in progress`（已按 PR #105 审查意见完成全部 12 项修改，将 `docs/adr/0015-media-audio-layers-and-metadata.md` 状态改为 `Accepted（2026-12-09，Claude）`，同步登记 `DECISIONS.md` 与 `docs/status/feature-matrix.md`（Layer 4 `LNV_MEDIA_FFMPEG` 登记 `not started`），并合并 `origin/main`（含 PR #101/#102/#104/#106）解决冲突。本机已过 `check_repo.py`；已由 Claude 审查通过并打 `merge-on-green`）。
 
 ### 做了什么
 - `docs/adr/0015-media-audio-layers-and-metadata.md`（12 条逐项落实）：
@@ -14,6 +14,21 @@
   - **#5–#6（元数据规则）**：ID3v2 编码 0 与 ID3v1 除转 UTF-8 外保留原始字节与旧式 8 位编码标志（由应用按用户代码页解码，Media 不内置码表）；串接 Ogg 时长报告 `0`（未知），Opus 时长减去 `pre-skip`（具体 API 留给 `RFC-0013`）；
   - **#7–#10（输入硬上限确定性规则）**：音频流参数按损坏（0 声道/0 采样率 → `INVALID_DATA`）、超支持（>8 声道或采样率不在 8k–384k Hz → `UNSUPPORTED`）、帧数超限/溢出（`LIMIT_EXCEEDED`）各定唯一错误码；`read_frames > 65,536` 自动短读返回最多 65,536 帧；区分保留字节（单封面 ≤ 16 MiB、封面总计 ≤ 32 MiB/8 张、文本总计 ≤ 1 MiB）与读取字节（可 seek 跳过不计入，超大 ID3v2 最高 256 MiB 按头跳过保证音频照常播放），元数据单项超限仅跳过并置 `truncated = true` 返回 `LNV_OK`；取消流式源 4 GiB 上限以保 RF64 > 4 GiB 支持（仅限内存源 ≤ 1 GiB 与解析器内部缓冲）；
   - **#11–#12（零链接验证）**：改为三桌面平台独立 `LNV_ENABLE_MEDIA=OFF` CI 构建任务，主用链接器 map 文件（MSVC `/MAP`、GNU ld/LLD `-Wl,-Map=`、ld64 `-Wl,-map,`）验证零 `lnv_dr_libs`/`lnv_ogg`/`lnv_opus`/`lnv_vorbis`/`src/media/` 目标文件，并在 `LNV_ENABLE_MEDIA=ON` 构建用 `--expect-present` 反证，同时保留导入表/`DT_NEEDED`/`otool -L` 检查动态依赖。
+
+---
+
+## 2026-12-09 · Neon · T3-RFC-01：`RFC-0012` 按审查意见修改并转 `Accepted`（Audio 公共 API + `07-memory-and-lifetime.md` 句柄标签拆分 + `DECISIONS.md`）（分支 `neon/T3-RFC-01-audio-api`，指向 `main`）
+
+状态：`done (CI)`（PR #106 已合并；已完成 Claude 3 项未决问题定稿与全部 16 项修改，将 `docs/rfc/0012-audio-api.md` 状态改为 `Accepted（2026-12-09，Claude）`，并在同 PR 同步更新 `docs/architecture/07-memory-and-lifetime.md` §1（`0x60–0x67` Audio / `0x68–0x6F` Media）、`DECISIONS.md` 与 `docs/status/feature-matrix.md`（Android `BITPERFECT` 登记 `not started` / Phase 3 返回 `LNV_ERR_UNSUPPORTED`））。
+
+### 做了什么
+- `docs/rfc/0012-audio-api.md`（16 条逐项落实）：
+  - **#1–#3（3 项未决问题定稿）**：`Signalsmith Stretch` 允许于 `STANDARD` 与 `CREATIVE`（§3.2 明确 `CREATIVE` 相对 `STANDARD` 的核心区别为支持低延迟设备配置同时挂接 Stretch）；`BITPERFECT` 下允许主总线只读 `LnvAudioTap`（拷贝在写入设备缓冲后、浮点转换仅在 Tap 环内、`is_bitperfect` 保持 `true`）；全部 `on_event` 仅在 `lnv_audio_output_poll` 派发；
+  - **#4–#5（线程生命周期与无竞态 Seek）**：规定预分配固定流槽位数组 `LNV_AUDIO_MAX_STREAMS` + 原子代数读、`stream_destroy`/`output_close` 前提为 feeder 已停（Debug 原子在途计数断言）；`seek_reset` 锁存当前写游标 `flush_to_write_pos`，音频线程只推进读游标至此并补测"立刻写入新帧零丢失"；
+  - **#6（高延迟变速内容时钟）**：规定每流每回调发布 `(device_frame_start, source_content_ns, playback_rate, generation)` 至历史环并在属主线程按可听见设备帧插值，测试计划新增 200 ms 蓝牙量级延迟变速测项；
+  - **#7–#9（`BITPERFECT` 真实性与硬件音量）**：明确 Android Phase 3 返回 `LNV_ERR_UNSUPPORTED`、macOS 校验 hog/采样率/物理整数格式并拒绝满 32 位 `S32`、Linux 仅 `hw:` 算数、流 `source_spec` 不匹配返回 `LNV_ERR_INVALID_ARGUMENT`、不支持跨格式无缝；去 `S24_IN_32` 改用 `LnvAudioSpec::valid_bits` 并定义 bit-perfect 为样本值不变（仅允许无损补零加宽容器）；新增 `lnv_audio_output_set_hardware_volume` 与 `LnvAudioChainInfo::has_hardware_volume`；
+  - **#10–#16（其他 7 条）**：§3.4 定性定量选定 SpeexDSP 重采样器（≤ ±0.05 dB / ≥ 100 dB，入库前另写 `ADR-0016`）；§5.3 补充同格式无缝播放流程与逐样本连续测试；统一 `tap_read_*` 为 `[owner-thread]`；拆分 `NOT_FOUND` 与 `IO`；`LnvAudioDeviceInfo::id` 扩至 256 字节（超长跳过并记警告）；§5.6 补齐全部公共函数 `@thread`/`@ownership`/`@return` 规范表（含 `ctx` 分配器线程安全说明）；明确 `BITPERFECT` + `SWITCH_TO_DEFAULT` 新设备不匹配时暂停并派发 `DEVICE_DISCONNECTED`；
+- `docs/architecture/07-memory-and-lifetime.md`、`DECISIONS.md`、`docs/status/feature-matrix.md`：按审查要求同步更新。
 
 ---
 
