@@ -13,15 +13,27 @@ set(LNV_AUDIO_SOURCES
     analysis/analysis_fft.c
     analysis/analysis_waveform.c
     analysis/analysis_bpm.c)
-if(LNV_AUDIO_STRETCH)
-    list(APPEND LNV_AUDIO_SOURCES dsp/dsp_stretch.cpp)
-endif()
 list(TRANSFORM LNV_AUDIO_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_AUDIO_SOURCES ${LNV_AUDIO_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 
+# Signalsmith Stretch is compiled in its own static archive (like lnv_vma / lnv_harfbuzz) so
+# LINKER:--exclude-libs,ALL hides libstdc++'s explicit default-visibility std::vector template
+# instantiations when linking liblunivect.so under GCC Release (shared.exports stays pure LNV_API).
+if(LNV_AUDIO_STRETCH)
+    add_library(lunivect_audio_stretch STATIC dsp/dsp_stretch.cpp)
+    target_link_libraries(lunivect_audio_stretch PRIVATE
+        Lunivect::Core
+        $<BUILD_INTERFACE:lnv_signalsmith_stretch>)
+    lnv_apply_defaults(lunivect_audio_stretch)
+    install(TARGETS lunivect_audio_stretch EXPORT LunivectTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+
 # miniaudio (MA_API static), SpeexDSP (hidden-visibility prefixed), KISS FFT (prefixed inside
-# analysis_fft.c), and Signalsmith Stretch (single internal C++17 TU) are compiled directly into
-# internal TUs, so none of these third-party INTERFACE targets are installed externally.
+# analysis_fft.c), and Signalsmith Stretch (isolated internal static C++17 archive) are all
+# hidden from external exports.
 function(lnv_audio_setup target)
     target_compile_definitions(${target} PUBLIC LNV_HAS_AUDIO=1)
     target_link_libraries(${target} PRIVATE
@@ -30,7 +42,7 @@ function(lnv_audio_setup target)
         $<BUILD_INTERFACE:lnv_kissfft>)
     if(LNV_AUDIO_STRETCH)
         target_compile_definitions(${target} PRIVATE LNV_AUDIO_HAS_STRETCH=1)
-        target_link_libraries(${target} PRIVATE $<BUILD_INTERFACE:lnv_signalsmith_stretch>)
+        target_link_libraries(${target} PRIVATE lunivect_audio_stretch)
     endif()
     if(APPLE)
         target_link_libraries(${target} PRIVATE "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
