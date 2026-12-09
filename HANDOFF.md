@@ -4,6 +4,21 @@
 
 ---
 
+## 2026-12-09 · Neon · T2-AI-01：`SKILL.md`、`llms.txt`、`llms-full.txt` v0 与 CI 示例编译检验（分支 `neon/T2-AI-01-skill-llms`，基于并指向 `neon/T2-UI-02-p3-textfield-image-canvas`）
+
+状态：`in progress`（按 `docs/ai/01-ai-native.md` §3 与 `docs/tasks/phase2-taskbook.md` 实现 `T2-AI-01`：规则与 C17 示例模板人工维护于 `tools/metagen/skill_rules.md`，错误码/控件/主题/API 索引由 `tools/metagen/metagen.py` 从 `include/lunivect/core/base.h`、`metadata/`、`schemas/api.schema.json` 自动生成根目录 `SKILL.md`、`llms.txt`、`llms-full.txt`，全部接入 `tools/checks/generated.json` 一致性守卫；新增 `tools/metagen/extract_skill_examples.py` 与 CMake/CTest 目标 `doc.skill.examples`，在 CI 中以严格警告（`/W4 /WX` / `-Werror`）编译并链接 `SKILL.md` 全部 5 个 C17 代码示例。只描述 Phase 2 已实现 API，不依赖 Gallery，独立挂在 PR #94 之上。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `doc.skill.examples`、`test_metagen.py` 与 `check_repo.py`；Linux / macOS / Android 待 CI 验证）。
+
+### 做了什么
+- `tools/metagen/skill_rules.md`：人工编写的 `SKILL.md` 规则部分（何时使用 Lunivect 与禁 Web 技术栈红线、最小可运行 `Lunivect::App` + 自定义标题栏 C17 应用、表单校验/Dock 主从布局/主题密度切换/`LnvStore` 数据绑定 + `Canvas` 自定义绘制 4 个完整 C17 模式、所有权/线程/附加属性先挂树再设值等惯用法、Phase 2 验证闭环）；
+- `tools/metagen/metagen.py`、`tools/checks/generated.json`、`tools/metagen/test_metagen.py`：解析 `LNV_RESULT_LIST` 错误码、24 个控件元数据、3 套主题与 `schemas/api.schema.json`，自动生成 `SKILL.md`、`llms.txt`、`llms-full.txt` 并纳入仓库守卫核对；
+- `tools/metagen/extract_skill_examples.py`、`tests/CMakeLists.txt`：从 `SKILL.md` 自动抽取全部 ```` ```c ```` 代码块为独立 C17 编译单元，链接 `Lunivect::App` 构建 `lnv_skill_examples` 并注册 `doc.skill.examples` 单元测试；
+- `TASKS.md`：标记 `T2-AI-01` 为 `in progress`。
+
+### 下一步
+- 当前待审 PR 已达 3 个上限（#94、#95、本 PR），结束本轮并向 Claude 汇报。
+
+---
+
 ## 2026-12-09 · Neon · T2-UI-02 PR 3/3（PR #94）：`TextField`、`Image`、`Canvas`、`LNV_WIDGETS_BASIC`、PR #93 公共接口与含文字 Golden（分支 `neon/T2-UI-02-p3-textfield-image-canvas`，指向 `main`）
 
 状态：`in progress`（PR #91、#92 已合并入 `main`，PR #94 已修复审查必改项：TextField 插入与 IME 预编辑经 `lnv_utf8_decode`/`lnv_utf8_encode` 清理非法 UTF-8（替换为 U+FFFD、剔除 NUL/CR/LF、按码点边界截断）、`lnv_node_set_string_n` 失败时原子回滚不写撤销/不动光标/不发 `CHANGE`、新增 `textfield_invalid_utf8_and_rollback`（含分配失败注入回滚测试）及 libFuzzer 目标 `fuzz_text_field` + 种子语料并接入 CI 60 s 冒烟；在 `TASKS.md` 中将 `T2-UI-02` 标为 `done`。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`golden.d3d11`、`golden.vulkan`（lavapipe）、`shared.golden.{d3d11,vulkan}`、`app.args`、`conformance.app`、`ui.*`（含 `ui.widgets.{basic,controls,media}`）、`fuzz.text_field.replay`、`config.embed_ui`、`example.{hello_ui,embed_ui}` 与 `lnv_all_cpp_unity`；`check_repo.py` 全过；Linux / macOS / Android 与 60 s `fuzz_text_field` 待 CI 验证）。

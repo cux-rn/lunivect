@@ -552,6 +552,33 @@ if(TARGET Lunivect::UI)
     list(APPEND LNV_FUZZ_TARGETS text_field)             # T2-UI-02
     set(LNV_FUZZ_LIB_text_field Lunivect::UI)
 endif()
+
+# ---- Compile & link every C code example in SKILL.md (T2-AI-01) ----------------------------
+if(TARGET Lunivect::App AND NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/SKILL.md")
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        set(_lnv_skill_dir "${CMAKE_CURRENT_BINARY_DIR}/skill_examples")
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/metagen/extract_skill_examples.py"
+                    --skill "${PROJECT_SOURCE_DIR}/SKILL.md" --out "${_lnv_skill_dir}"
+            RESULT_VARIABLE _lnv_skill_rc)
+        if(NOT _lnv_skill_rc EQUAL 0)
+            message(FATAL_ERROR "Failed to extract C examples from SKILL.md")
+        endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/SKILL.md")
+        file(GLOB _lnv_skill_sources "${_lnv_skill_dir}/skill_ex_*.c")
+        add_executable(lnv_skill_examples ${_lnv_skill_sources} "${_lnv_skill_dir}/skill_examples_main.c")
+        target_link_libraries(lnv_skill_examples PRIVATE Lunivect::App)
+        if(WIN32)
+            target_compile_definitions(lnv_skill_examples PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_libraries(lnv_skill_examples PRIVATE m)
+        endif()
+        lnv_apply_defaults(lnv_skill_examples)
+        add_test(NAME doc.skill.examples COMMAND lnv_skill_examples)
+        set_tests_properties(doc.skill.examples PROPERTIES TIMEOUT 30 LABELS "unit")
+    endif()
+endif()
 foreach(t ${LNV_FUZZ_TARGETS})
     # Corpus replay (all compilers): regression test over the checked-in seed corpus.
     add_executable(lnv_fuzz_${t}_replay fuzz/fuzz_${t}.c fuzz/replay_main.c)

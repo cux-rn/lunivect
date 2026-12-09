@@ -524,10 +524,32 @@ def test_mutation_parser_smoke():
     print("PASS: randomized mutation parser smoke test (600 iterations, zero crashes)")
 
 
+def test_ai_docs_generation():
+    import extract_skill_examples
+
+    skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+    llms = (ROOT / "llms.txt").read_text(encoding="utf-8")
+    llms_full = (ROOT / "llms-full.txt").read_text(encoding="utf-8")
+
+    assert "LNV_ERR_STALE_HANDLE" in skill, "SKILL.md missing generated error codes"
+    assert "LNV_WIDGET_TEXT_FIELD" in skill, "SKILL.md missing generated widgets table"
+    assert "LNV_BUILTIN_THEME_DARK" in skill, "SKILL.md missing generated themes table"
+    blocks = extract_skill_examples.extract_c_blocks(skill)
+    assert len(blocks) >= 5, f"expected >= 5 C examples in SKILL.md, got {len(blocks)}"
+
+    assert "SKILL.md" in llms and "llms-full.txt" in llms, "llms.txt missing core links"
+    assert "docs/api/widgets/TextField.md" in llms, "llms.txt missing widget docs"
+    assert "lnv_ui_canvas_set_draw" in llms_full, "llms-full.txt missing public C API signatures"
+    assert "lnv_render2d_image_size" in llms_full, "llms-full.txt missing Render2D C API signatures"
+    assert "LNV_PROP_DOCK_SIDE" in llms_full, "llms-full.txt missing widget property macros"
+    print(f"PASS: AI docs generation (SKILL.md {len(blocks)} C examples, llms.txt, llms-full.txt)")
+
+
 def main():
     test_negative_rules()
     test_real_repo_and_determinism()
     test_mutation_parser_smoke()
+    test_ai_docs_generation()
     print("ALL METAGEN TESTS PASSED")
     return 0
 
