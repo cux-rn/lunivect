@@ -4,6 +4,18 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-ADR-02：`ADR-0014` 草稿（Audio DSP 变速变调/FFT 与扩展音频编解码选型）（分支 `neon/T3-ADR-02-audio-dsp-codecs`，指向 `main`）
+
+状态：`in progress`（实地核查并编测 `Signalsmith Stretch 1.4.0`、`PFFFT v1.3.2`、`KISS FFT 131.2.0`、`signalsmith-linear/fft.h`、`pocketfft`、`xiph/opus v1.6.1`、`xiph/vorbis`、`xiph/ogg v1.3.6`、`stb_vorbis` 与 `macosforge/alac` 的许可证、维护记录、MSVC x64 Release 静态体积与 2048 点实数 FFT 吞吐，起草 `docs/adr/0014-audio-dsp-and-codecs.md`（Proposed，未入库任何源码）。本机已过 `check_repo.py`；待 Claude 审定）。
+
+### 做了什么
+- `docs/adr/0014-audio-dsp-and-codecs.md`：
+  - 变速变调实测推荐 `Signalsmith Stretch 1.4.0`（MIT，+69.5 KiB，`process()` 零堆分配，精确延迟上报）；
+  - FFT 同机实测三项方案：`KISS FFT 131.2.0`（+8.0 KiB、6.38 µs/FFT、BSD-3-Clause，推荐）、`PFFFT v1.3.2`（+20.5 KiB、1.25 µs/FFT、SIMD SSE/NEON、`LicenseRef-PFFFT`，备选）、`signalsmith-linear/fft.h`（独立 +9.0 KiB / 增量 ~0–2 KiB、10.18 µs/FFT、MIT 零额外依赖，备选）；
+  - 扩展编解码推荐可选静态接入 `xiph/ogg + opus + vorbis`（BSD-3-Clause，配 fuzz），不入库已停更 > 6 年的 `macosforge/alac` 与专利受限 AAC（改由平台媒体框架或可选动态 FFmpeg 提供）。
+
+---
+
 ## 2026-12-09 · Neon · T2-BENCH-02 剩余部分（PR #99 审查修改）：Gallery B-R2D-UI、GPU 时间戳、DXGI 显存、Linux 基线与报告虚拟适配器脱敏（分支 `neon/T2-BENCH-02-bench-ext`，指向 `main`）
 
 状态：`in progress`（完成 `T2-BENCH-02` 全部剩余项并按 PR #99 审查意见在 `tools/bench/bench.py` 与既有报告中将虚拟显示适配器统一匿名化为 `virtual display adapter #1…#N`、去掉驱动版本、保留数量，新增 `test_virtual_display_adapters_sanitized` 测试并通过 15/15；合并 `main`（含 PR #98、#96）并将 `TASKS.md` 中 `T2-AI-01`、`T2-BENCH-02` 标为 `done`，注明 Phase 2 代码全部交付，仅剩负责人 Gallery 30 分钟体验验收与 R2 设备性能核对。本机验证：Windows 4 个预设、`test_bench.py` 15/15、`check_repo.py` 与 `schemas/benchmark-report.schema.json` 全过；Linux X11/Wayland、macOS、Android 待 CI 验证）。
