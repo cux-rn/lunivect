@@ -4,6 +4,12 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-RFC-02：`RFC-0013` 草稿（Media 音频解码、自研元数据解析与 `LnvAudioStream` 供流桥接公共 API）（分支 `neon/T3-RFC-02-media-audio-api`，指向 `main`）
+
+状态：`in progress`（按已接受的 `ADR-0015` 与 `RFC-0012` 起草 `docs/rfc/0013-media-audio-api.md`（Draft，不改公共头文件与实现代码）：完整定义 `include/lunivect/media.h` Phase 3 音频子集——`LnvMediaReader`（含 Android API 26–27 fd 支持）、运行时探测 `lnv_media_audio_caps`、`LnvMediaSource`、只读 `LnvMediaMetadata`（CJK 旧式 8 位原始字节 + `is_legacy_8bit`、串接 Ogg `duration_ns=0`、Opus 减 `pre_skip`、`truncated_flags` 位掩码与硬上限常量）、拉取式 `LnvMediaAudioDecoder`（65,536 短读、精确/快速 Seek、`BITPERFECT` 整数直通）、`LnvMediaAudioFeeder` 供流桥接（含无竞态 Seek、同格式无缝续播与 `MANUAL` 离线测试模式）、全函数 `@thread`/`@ownership`/`@return` 规范表及 2 项未决问题。本机已过 `check_repo.py`；待 Claude 审定）。
+
+---
+
 ## 2026-12-09 · Neon · T3-RFC-01：`RFC-0012` 按审查意见修改并转 `Accepted`（Audio 公共 API + `07-memory-and-lifetime.md` 句柄标签拆分 + `DECISIONS.md`）（分支 `neon/T3-RFC-01-audio-api`，指向 `main`）
 
 状态：`in progress`（已按 PR #106 审查意见完成 Claude 3 项未决问题定稿与全部 16 项修改，将 `docs/rfc/0012-audio-api.md` 状态改为 `Accepted（2026-12-09，Claude）`，并在同 PR 同步更新 `docs/architecture/07-memory-and-lifetime.md` §1（`0x60–0x67` Audio / `0x68–0x6F` Media）、`DECISIONS.md` 与 `docs/status/feature-matrix.md`（Android `BITPERFECT` 登记 `not started` / Phase 3 返回 `LNV_ERR_UNSUPPORTED`），合并 `origin/main`（含 PR #104）。本机已过 `check_repo.py`；待 Claude 复查后打 `merge-on-green`）。
