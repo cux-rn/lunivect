@@ -95,6 +95,17 @@ class CheckRepoTest(unittest.TestCase):
         self.t.write("third_party/CMakeLists.txt", "", raw=b"add_library(x)\r\n")
         self.assertFlags("third_party/CMakeLists.txt: CRLF line endings")
 
+    # 10
+    def test_conflict_marker(self):
+        lt, gt = "<" * 7, ">" * 7
+        self.t.write("docs/merged.md", f"a\n{lt} HEAD\nb\n=======\nc\n{gt} origin/main\n")
+        self.assertFlags("docs/merged.md:2: unresolved merge conflict marker")
+        self.assertFlags("docs/merged.md:6: unresolved merge conflict marker")
+
+    def test_markdown_heading_underline_passes(self):
+        self.t.write("docs/heading.md", "Title\n=======\n\ntext\n")
+        self.assertEqual(self.t.errors(), [])
+
     # 2
     def test_cross_module_internal_include(self):
         self.t.write("src/gpu/bad.c", SPDX + '#include "../core/os.h"\n')
