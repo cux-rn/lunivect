@@ -21,6 +21,17 @@ static std::atomic<uint64_t> g_rt_alloc_calls{0};
 static std::atomic<uint64_t> g_rt_free_calls{0};
 static std::atomic<uint64_t> g_rt_log_calls{0};
 
+#if defined(__SANITIZE_THREAD__)
+#  define LNV_RT_PROBE_HAS_TSAN_ 1
+#elif defined(__has_feature)
+#  if __has_feature(thread_sanitizer)
+#    define LNV_RT_PROBE_HAS_TSAN_ 1
+#  endif
+#endif
+
+#if !defined(LNV_RT_PROBE_HAS_TSAN_)
+/* TSan runtime (libclang_rt.tsan_cxx) provides non-weak operator new/delete definitions;
+   override global operator new/delete on all non-TSan builds (Debug/Release/ASan/MSVC/Clang/GCC). */
 void *operator new(std::size_t n)
 {
     if (g_rt_armed.load(std::memory_order_acquire)) {
@@ -46,6 +57,7 @@ void operator delete(void *p, std::size_t) noexcept
     }
     std::free(p);
 }
+#endif
 
 static void *probe_alloc_(void *user, size_t size, size_t align)
 {

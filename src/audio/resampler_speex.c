@@ -155,6 +155,11 @@ static void lnv_spx_free_hook_(void *ptr)
 #  define USE_SSE2
 #elif defined(LNV_ARCH_ARM64) || defined(__ARM_NEON)
 #  define USE_NEON
+#  if !defined(_MSC_VER)
+     /* Upstream resample_neon.h uses GNU `asm (...)` which is disabled under strict -std=c17. */
+#    define asm __asm__
+#    define LNV_SPX_UNDEF_ASM_ 1
+#  endif
 #endif
 
 /* Prefix symbols and mark hidden so upstream speex_resampler.h matches resample.c across GCC/Clang/MSVC. */
@@ -204,6 +209,10 @@ static void lnv_spx_free_hook_(void *ptr)
 #  pragma warning(push, 0)
 #endif
 #include <resample.c>
+#if defined(LNV_SPX_UNDEF_ASM_)
+#  undef asm
+#  undef LNV_SPX_UNDEF_ASM_
+#endif
 #if defined(__clang__)
 #  pragma clang diagnostic pop
 #elif defined(__GNUC__)
