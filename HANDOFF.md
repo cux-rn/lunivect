@@ -6,7 +6,7 @@
 
 ## 2026-12-09 · Neon · T3-UI-03：`ListView`、`LnvListModel` 与 `SplitView` 实现及 PR #107 审查修改（分支 `neon/T3-UI-03-listview-splitview`，指向 `main`）
 
-状态：`in progress`（按已接受的 RFC-0014 完成实现，并完成 PR #107 全部 16 条审查意见（5 条阻塞项 #1/#2/#6/#9/#10 及 #3/#5/#7/#8/#11/#12/#13/#15 全部落实并补测；#4 4096 键上限、#6 `LNV_ROLE_SPLITTER` 虚拟子节点、#14 `float scrollOffset` 精度分别写入文档/特性矩阵与 `KNOWN_ISSUES.md` 的 `KI-049`/`KI-050`/`KI-051`；#16 说明 39 张 Gallery Golden 变更来源与 CI run id）。本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 四个 Windows 预设、D3D11 + Vulkan (lavapipe) Gallery 13 页 Golden、`test_metagen.py`、`check_repo.py` 全部通过；Linux/macOS/Android 待 CI 复测，待 Claude 复查后打 `merge-on-green`）。
+状态：`in progress`（按已接受的 RFC-0014 完成实现并完成 PR #107 全部 16 条审查意见；已由 Claude 审查通过并打 `merge-on-green`，合并 `origin/main`（含 PR #106）解决 `HANDOFF.md` 冲突）。
 
 ### 做了什么
 - **PR #107 审查修改（16 条逐项落实）**：
@@ -34,9 +34,24 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-RFC-01：`RFC-0012` 按审查意见修改并转 `Accepted`（Audio 公共 API + `07-memory-and-lifetime.md` 句柄标签拆分 + `DECISIONS.md`）（分支 `neon/T3-RFC-01-audio-api`，指向 `main`）
+
+状态：`done (CI)`（PR #106 已合并；已完成 Claude 3 项未决问题定稿与全部 16 项修改，将 `docs/rfc/0012-audio-api.md` 状态改为 `Accepted（2026-12-09，Claude）`，并在同 PR 同步更新 `docs/architecture/07-memory-and-lifetime.md` §1（`0x60–0x67` Audio / `0x68–0x6F` Media）、`DECISIONS.md` 与 `docs/status/feature-matrix.md`（Android `BITPERFECT` 登记 `not started` / Phase 3 返回 `LNV_ERR_UNSUPPORTED`））。
+
+### 做了什么
+- `docs/rfc/0012-audio-api.md`（16 条逐项落实）：
+  - **#1–#3（3 项未决问题定稿）**：`Signalsmith Stretch` 允许于 `STANDARD` 与 `CREATIVE`（§3.2 明确 `CREATIVE` 相对 `STANDARD` 的核心区别为支持低延迟设备配置同时挂接 Stretch）；`BITPERFECT` 下允许主总线只读 `LnvAudioTap`（拷贝在写入设备缓冲后、浮点转换仅在 Tap 环内、`is_bitperfect` 保持 `true`）；全部 `on_event` 仅在 `lnv_audio_output_poll` 派发；
+  - **#4–#5（线程生命周期与无竞态 Seek）**：规定预分配固定流槽位数组 `LNV_AUDIO_MAX_STREAMS` + 原子代数读、`stream_destroy`/`output_close` 前提为 feeder 已停（Debug 原子在途计数断言）；`seek_reset` 锁存当前写游标 `flush_to_write_pos`，音频线程只推进读游标至此并补测"立刻写入新帧零丢失"；
+  - **#6（高延迟变速内容时钟）**：规定每流每回调发布 `(device_frame_start, source_content_ns, playback_rate, generation)` 至历史环并在属主线程按可听见设备帧插值，测试计划新增 200 ms 蓝牙量级延迟变速测项；
+  - **#7–#9（`BITPERFECT` 真实性与硬件音量）**：明确 Android Phase 3 返回 `LNV_ERR_UNSUPPORTED`、macOS 校验 hog/采样率/物理整数格式并拒绝满 32 位 `S32`、Linux 仅 `hw:` 算数、流 `source_spec` 不匹配返回 `LNV_ERR_INVALID_ARGUMENT`、不支持跨格式无缝；去 `S24_IN_32` 改用 `LnvAudioSpec::valid_bits` 并定义 bit-perfect 为样本值不变（仅允许无损补零加宽容器）；新增 `lnv_audio_output_set_hardware_volume` 与 `LnvAudioChainInfo::has_hardware_volume`；
+  - **#10–#16（其他 7 条）**：§3.4 定性定量选定 SpeexDSP 重采样器（≤ ±0.05 dB / ≥ 100 dB，入库前另写 `ADR-0016`）；§5.3 补充同格式无缝播放流程与逐样本连续测试；统一 `tap_read_*` 为 `[owner-thread]`；拆分 `NOT_FOUND` 与 `IO`；`LnvAudioDeviceInfo::id` 扩至 256 字节（超长跳过并记警告）；§5.6 补齐全部公共函数 `@thread`/`@ownership`/`@return` 规范表（含 `ctx` 分配器线程安全说明）；明确 `BITPERFECT` + `SWITCH_TO_DEFAULT` 新设备不匹配时暂停并派发 `DEVICE_DISCONNECTED`；
+- `docs/architecture/07-memory-and-lifetime.md`、`DECISIONS.md`、`docs/status/feature-matrix.md`：按审查要求同步更新。
+
+---
+
 ## 2026-12-09 · Neon · T3-ADR-02：`ADR-0014` 写入决定转 `Accepted`（Audio DSP 变速变调/FFT 与扩展编解码归属 Media）（分支 `neon/T3-ADR-02-audio-dsp-codecs`，指向 `main`）
 
-状态：`done (CI)`（PR #104 已合并；已按 PR #104 审查意见将 Claude 决定写入 `docs/adr/0014-audio-dsp-and-codecs.md` 并转 `Accepted（2026-12-09，Claude）`：Signalsmith Stretch 1.4.0 入口 `try/catch (std::bad_alloc)` 与全局 `operator new`/`delete` + `malloc` 实时探针、FFT 选 `KISS FFT 131.2.0`、`xiph/ogg+opus+vorbis` 归属 Media（`LNV_MEDIA_CODEC_OPUS`/`LNV_MEDIA_CODEC_VORBIS`）、体积按 Audio/Media 分列；同步登记 `DECISIONS.md` 与 `TECH_DEBT.md`（`TD-020` PFFFT））。
+状态：`done (CI)`（PR #104 已合并；已将 Claude 决定写入 `docs/adr/0014-audio-dsp-and-codecs.md` 并转 `Accepted（2026-12-09，Claude）`：Signalsmith Stretch 1.4.0 入口 `try/catch (std::bad_alloc)` 与全局 `operator new`/`delete` + `malloc` 实时探针、FFT 选 `KISS FFT 131.2.0`、`xiph/ogg+opus+vorbis` 归属 Media（`LNV_MEDIA_CODEC_OPUS`/`LNV_MEDIA_CODEC_VORBIS`）、体积按 Audio/Media 分列；同步登记 `DECISIONS.md` 与 `TECH_DEBT.md`（`TD-020` PFFFT））。
 
 ### 做了什么
 - `docs/adr/0014-audio-dsp-and-codecs.md`：
