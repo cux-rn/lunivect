@@ -2633,6 +2633,29 @@ static void run_path_followups(LnvGpuBackend backend)
         CHECK_PX_TOL(px, 64, 64, 40, 120, 240, 255, 2);
         CHECK_PX_TOL(px, 4, 4, 0, 0, 0, 255, 2);
 
+        /* 1c. 65535-point horizontal sawtooth waveform (top edge alternates y=24 / y=68, flat bottom y=104)
+         *     Exercises high-aspect axis-spanning teeth that previously degraded Morton z-order hashing. */
+        {
+            const uint32_t top_n = n - 2u;
+            for (i = 0u; i < top_n; ++i) {
+                pts[i].x = (float)(8.0 + 112.0 * (double)i / (double)(top_n - 1u));
+                pts[i].y = ((i & 1u) == 0u) ? 24.0f : 68.0f;
+            }
+            pts[top_n].x = 120.0f;
+            pts[top_n].y = 104.0f;
+            pts[top_n + 1u].x = 8.0f;
+            pts[top_n + 1u].y = 104.0f;
+            LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+            lnv_canvas_fill_path(c, &p, LNV_FILL_NONZERO, &red);
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            LNV_REQUIRE(r2d_readback(&f, px));
+            CHECK_PX_TOL(px, 64, 88, 240, 40, 40, 255, 2);
+            CHECK_PX_TOL(px, 64, 12, 0, 0, 0, 255, 2);
+            CHECK_PX_TOL(px, 64, 118, 0, 0, 0, 255, 2);
+        }
+
         free(pts);
         free(verbs);
     }
