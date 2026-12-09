@@ -58,6 +58,8 @@
 #  include "../../src/ui/widgets/widget_controls.c"
 #  include "../../src/ui/widgets/widget_media.c"
 #  include "../../src/ui/widgets/widget_text_field.c"
+#  include "../../src/ui/widgets/widget_list_view.c"
+#  include "../../src/ui/widgets/widget_split_view.c"
 #endif
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"

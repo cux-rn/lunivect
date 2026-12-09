@@ -33,7 +33,7 @@
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
 
-#define LNV_UI_BUILTIN_PROP_TABLE_SIZE 128u
+#define LNV_UI_BUILTIN_PROP_TABLE_SIZE 256u
 #define LNV_UI_ANIM_SLOT_NONE UINT32_MAX
 #define LNV_UI_MAX_ACTIVE_POINTERS 16u
 #define LNV_UI_MAX_CRITICAL_EVENTS 256u
@@ -130,6 +130,11 @@ typedef struct LnvUiEventEntry_ {
     uint32_t routing;
 } LnvUiEventEntry_;
 
+typedef struct LnvUiClassPropDefault_ {
+    LnvPropId prop_id;
+    LnvUiStoredVal_ value;
+} LnvUiClassPropDefault_;
+
 typedef struct LnvUiClassEntry_ {
     LnvWidgetClassId id;
     uint32_t slot;
@@ -147,6 +152,9 @@ typedef struct LnvUiClassEntry_ {
     uint32_t own_prop_count;
     LnvPropId *attached_props;
     uint32_t attached_prop_count;
+    LnvUiClassPropDefault_ *prop_defaults;
+    uint32_t prop_default_count;
+    uint32_t prop_default_cap;
 } LnvUiClassEntry_;
 
 /* ==== Per-Node Compact Own Property Slot (LOCAL / BINDING only, RFC-0011 §4.3) =============== */
@@ -478,6 +486,10 @@ struct LnvUi {
 
     /* Sparse Canvas widget draw callbacks (lnv_ui_canvas_set_draw, RFC-0011 §6) */
     LnvVec canvas_draws;         /* LnvUiCanvasDrawEntry_ */
+
+    /* Phase 3 extended widget trackers & monotonic scratch (RFC-0014) */
+    LnvVec list_views;           /* LnvNode (live ListView instances for model-change flush) */
+    LnvVec split_scratch;        /* monotonic scratch stack for SplitView layout & drag */
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
@@ -506,6 +518,8 @@ extern const LnvWidgetClassDesc lnv_meta_widget_progress_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_slider_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tooltip_;
 extern const LnvWidgetClassDesc lnv_meta_widget_text_field_;
+extern const LnvWidgetClassDesc lnv_meta_widget_list_view_;
+extern const LnvWidgetClassDesc lnv_meta_widget_split_view_;
 
 typedef struct LnvMetaBuiltinTheme_ {
     LnvBuiltinTheme id;
@@ -532,6 +546,8 @@ uint64_t lnv_ui_decode_handle_(const LnvUi *ui, uint64_t pub_handle);
 LnvUiNode_ *lnv_ui_get_node_(const LnvUi *ui, LnvNode handle);
 void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits);
 void lnv_ui_flush_deferred_destroys_(LnvUi *ui);
+LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child);
+void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child);
 
 /* ui_value.c */
 LnvResult lnv_uival_pool_init_(LnvUiStrPool_ *pool, const LnvAllocator *alloc);
@@ -606,6 +622,8 @@ void lnv_uistyle_destroy_(LnvUi *ui);
 void lnv_uistyle_free_node_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uistyle_mark_subtree_dirty_(LnvUi *ui, LnvNode root);
 LnvResult lnv_uistyle_reconcile_(LnvUi *ui);
+LnvResult lnv_uistyle_reconcile_node_ext_(LnvUi *ui, LnvNode node);
+const LnvTheme *lnv_uistyle_effective_theme_ext_(const LnvUi *ui, const LnvUiNode_ *n);
 void lnv_uistyle_gc_(LnvUi *ui);
 LnvContext *lnv_theme_context_(const LnvTheme *theme);
 uint64_t lnv_theme_id_(const LnvTheme *theme);
@@ -660,5 +678,13 @@ void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 /* widgets/widget_media.c */
 void lnv_wm_canvas_invoke_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
 void lnv_wm_canvas_on_node_destroy_(LnvUi *ui, LnvNode handle);
+
+/* widgets/widget_list_view.c (RFC-0014 §3) */
+void lnv_w_list_view_flush_models_(LnvUi *ui);
+bool lnv_w_list_view_needs_frame_(const LnvUi *ui);
+
+/* widgets/widget_split_view.c (RFC-0014 §4) */
+LnvSystemCursor lnv_w_split_view_cursor_(const LnvUi *ui, const LnvUiNode_ *n);
+void lnv_w_split_view_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
 
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */

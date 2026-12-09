@@ -1,0 +1,341 @@
+{
+ "schema_version": 1,
+ "generator": {
+  "tool": "tools/bench/bench.py",
+  "arguments": [
+   "--build-dir",
+   "D:\\Project\\Lunivect-neon\\build\\win-msvc-release",
+   "--out",
+   "D:\\Project\\Lunivect-neon\\reports",
+   "--suites",
+   "list1m"
+  ],
+  "quick": false
+ },
+ "created_utc": "2026-12-09T05:16:13Z",
+ "environment": {
+  "hardware": {
+   "cpu": {
+    "value": "Intel(R) Core(TM) i7-14650HX",
+    "source": "Win32_Processor"
+   },
+   "cpu_cores": {
+    "value": "16 cores / 24 threads",
+    "source": "Win32_Processor"
+   },
+   "memory": {
+    "value": "64 GiB, 5600 MT/s",
+    "source": "Win32_PhysicalMemory"
+   },
+   "gpus": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "virtual_display_adapters": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "storage": {
+    "value": [
+     "CT1000P3PSSD8 (SSD)",
+     "Samsung SSD 990 PRO 2TB (SSD)"
+    ],
+    "source": "MSFT_PhysicalDisk"
+   },
+   "device": {
+    "value": "THUNDEROBOT R16",
+    "source": "Win32_ComputerSystem"
+   },
+   "core_types": {
+    "not_measured": "P/E core split needs GetLogicalProcessorInformationEx (EfficiencyClass); not read yet"
+   }
+  },
+  "display": {
+   "modes": {
+    "value": [
+     "NVIDIA GeForce RTX 4070 Laptop GPU: 2560x1600 @ 165 Hz"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "scale": {
+    "value": "100%",
+    "source": "GetDpiForSystem"
+   },
+   "render_gpu_vs_output_gpu": {
+    "not_measured": "needs DXGI adapter/output enumeration inside the app; not reported yet"
+   },
+   "mux_direct_mode": {
+    "not_measured": "not exposed by a public API; enter by hand"
+   },
+   "vrr": {
+    "not_measured": "not queried yet (DXGI_FEATURE_PRESENT_ALLOW_TEARING is a capability, not the setting)"
+   },
+   "hdr": {
+    "not_measured": "not queried yet (IDXGIOutput6::GetDesc1 color space)"
+   }
+  },
+  "software": {
+   "os": {
+    "value": "Microsoft Windows 11 家庭版 中文版 10.0.26300",
+    "source": "Win32_OperatingSystem"
+   },
+   "power_plan": {
+    "value": "a9932169-f1fb-4dff-9034-fe1c4ca1886e  (高性能)",
+    "source": "powercfg /getactivescheme"
+   },
+   "on_ac_power": {
+    "value": true,
+    "source": "Win32_Battery.BatteryStatus (2 = AC)"
+   },
+   "gpu_driver": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "top_processes": {
+    "value": [
+     "System Idle Process 1118.9%",
+     "svchost.exe 272.7%",
+     "(other) 65.0%",
+     "svchost.exe 58.5%",
+     "dwm.exe 51.0%",
+     "System 37.6%",
+     "msedgewebview2.exe 36.5%",
+     "svchost.exe 36.2%",
+     "svchost.exe 23.3%",
+     "(other) 23.2%",
+     "explorer.exe 19.4%",
+     "(other) 19.3%",
+     "svchost.exe 19.2%",
+     "msedgewebview2.exe 18.5%",
+     "(other) 16.6%",
+     "svchost.exe 16.5%",
+     "NVDisplay.Container.exe 15.5%",
+     "(other) 14.6%",
+     "svchost.exe 14.4%",
+     "(other) 13.9%"
+    ],
+    "source": "psutil, 1 s CPU sample; names of programs other than operating-system and GPU-driver processes are reported as '(other)'"
+   }
+  },
+  "build": {
+   "commit": {
+    "value": "98e8e246aa1b52c6b87f87159df3907d8c4b3bc2-modified",
+    "source": "git rev-parse HEAD"
+   },
+   "compiler": {
+    "value": "MSVC 19.44.35222.0",
+    "source": "CMakeFiles/*/CMakeCCompiler.cmake"
+   },
+   "build_type": {
+    "value": "Release",
+    "source": "CMakeCache.txt"
+   },
+   "c_flags": {
+    "value": "/DWIN32 /D_WINDOWS /O2 /Ob2 /DNDEBUG",
+    "source": "CMakeCache.txt (plus lnv_apply_defaults in cmake/LunivectCompilerOptions.cmake)"
+   },
+   "modules": {
+    "value": [
+     "animation",
+     "app",
+     "core",
+     "gpu",
+     "image",
+     "platform",
+     "render2d",
+     "text",
+     "ui"
+    ],
+    "source": "CMakeCache.txt LNV_ENABLE_*"
+   },
+   "gpu_backends": {
+    "value": [
+     "d3d11",
+     "vulkan"
+    ],
+    "source": "CMakeCache.txt LNV_GPU_*"
+   },
+   "lto": {
+    "value": false,
+    "source": "CMakeCache.txt CMAKE_INTERPROCEDURAL_OPTIMIZATION"
+   }
+  },
+  "run": {
+   "backend": {
+    "not_measured": "headless CPU UI layout & virtualization benchmark (no GPU)"
+   },
+   "rasterizer": {
+    "not_measured": "CPU-only UI layout pass"
+   },
+   "present_mode": {
+    "not_measured": "headless (no swapchain)"
+   },
+   "frames_in_flight": {
+    "not_measured": "headless (no GPU)"
+   },
+   "window": {
+    "value": "headless, 1280x720 DIP",
+    "source": "bench-list-1m viewport"
+   }
+  }
+ },
+ "suites": [
+  {
+   "id": "B-LIST-1M",
+   "subject": {
+    "program": "bench-list-1m (fixed)",
+    "path": "bench-list-1m.exe",
+    "arguments": [
+     "--rows",
+     "1000000",
+     "--frames",
+     "200",
+     "--warmup",
+     "20",
+     "--mode",
+     "fixed"
+    ]
+   },
+   "method": "Virtualized ListView with 1000000 synthetic rows (fixed-extent 28 dp), 20 warm-up + 200 measured frames mixing inertial wheel scrolling and large scrollbar-thumb jumps across the full span (1280x720 DIP)",
+   "metrics": [
+    {
+     "name": "frame_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 200,
+      "min": 0.0003,
+      "p50": 0.0212,
+      "p95": 0.028115,
+      "p99": 0.057166,
+      "max": 0.0637,
+      "mean": 0.020996,
+      "stdev": 0.009675,
+      "p50_ci95": [
+       0.021,
+       0.0216
+      ]
+     },
+     "raw": "2026-12-09-list1m-nvidia-geforce-rtx-4070-laptop-gpu-98e8e246aa1b/bench-list-1m.csv",
+     "source": "bench-list-1m --csv (fixed): lnv_ui_update + scroll step CPU time"
+    },
+    {
+     "name": "max_frame_ms",
+     "unit": "ms",
+     "value": 0.0637,
+     "source": "maximum frame_ms across 200 measured frames (fixed)"
+    },
+    {
+     "name": "steady_state_heap_allocs",
+     "unit": "count",
+     "value": 0,
+     "source": "LnvAllocator allocation delta across all measured frames (fixed)"
+    },
+    {
+     "name": "live_heap_mib",
+     "unit": "MiB",
+     "value": 0.2168,
+     "source": "LnvAllocator live bytes at end of measured window (fixed)"
+    },
+    {
+     "name": "live_heap_delta_bytes",
+     "unit": "bytes",
+     "value": 0,
+     "source": "LnvAllocator live bytes change across measured window (fixed)"
+    },
+    {
+     "name": "max_realized_rows",
+     "unit": "count",
+     "value": 78,
+     "source": "maximum lnv_node_child_count(ListView) during scrolling (fixed)"
+    }
+   ]
+  },
+  {
+   "id": "B-LIST-1M",
+   "subject": {
+    "program": "bench-list-1m (variable)",
+    "path": "bench-list-1m.exe",
+    "arguments": [
+     "--rows",
+     "1000000",
+     "--frames",
+     "200",
+     "--warmup",
+     "20",
+     "--mode",
+     "variable"
+    ]
+   },
+   "method": "Virtualized ListView with 1000000 synthetic rows (variable-extent Fenwick 24..64 dp), 20 warm-up + 200 measured frames mixing inertial wheel scrolling and large scrollbar-thumb jumps across the full span (1280x720 DIP)",
+   "metrics": [
+    {
+     "name": "frame_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 200,
+      "min": 0.0004,
+      "p50": 0.019,
+      "p95": 0.0225,
+      "p99": 0.079509,
+      "max": 0.0807,
+      "mean": 0.019015,
+      "stdev": 0.011013,
+      "p50_ci95": [
+       0.0189,
+       0.0192
+      ]
+     },
+     "raw": "2026-12-09-list1m-nvidia-geforce-rtx-4070-laptop-gpu-98e8e246aa1b/bench-list-1m.csv",
+     "source": "bench-list-1m --csv (variable): lnv_ui_update + scroll step CPU time"
+    },
+    {
+     "name": "max_frame_ms",
+     "unit": "ms",
+     "value": 0.0807,
+     "source": "maximum frame_ms across 200 measured frames (variable)"
+    },
+    {
+     "name": "steady_state_heap_allocs",
+     "unit": "count",
+     "value": 0,
+     "source": "LnvAllocator allocation delta across all measured frames (variable)"
+    },
+    {
+     "name": "live_heap_mib",
+     "unit": "MiB",
+     "value": 7.8403,
+     "source": "LnvAllocator live bytes at end of measured window (variable)"
+    },
+    {
+     "name": "live_heap_delta_bytes",
+     "unit": "bytes",
+     "value": 0,
+     "source": "LnvAllocator live bytes change across measured window (variable)"
+    },
+    {
+     "name": "max_realized_rows",
+     "unit": "count",
+     "value": 68,
+     "source": "maximum lnv_node_child_count(ListView) during scrolling (variable)"
+    }
+   ]
+  }
+ ]
+}

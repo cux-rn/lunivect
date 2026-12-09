@@ -16,6 +16,7 @@
     "Grid",
     "Icon",
     "Image",
+    "ListView",
     "Panel",
     "ProgressBar",
     "RadioButton",
@@ -23,6 +24,7 @@
     "Row",
     "ScrollView",
     "Slider",
+    "SplitView",
     "Stack",
     "Switch",
     "Text",
@@ -263,6 +265,36 @@
       "events": [],
       "states": []
     },
+    "ListView": {
+      "id": 25,
+      "base": "Control",
+      "abstract": false,
+      "category": "advanced",
+      "content": "none",
+      "focusable": true,
+      "summary": "Virtualized scrollable list supporting fixed and variable item extents, view-type recycling, and range selection.",
+      "properties": [
+        "orientation",
+        "itemExtent",
+        "estimatedItemExtent",
+        "overscan",
+        "gap",
+        "selectionMode",
+        "scrollOffset",
+        "scrollBarVisibility"
+      ],
+      "events": [
+        "onSelectionChange",
+        "onItemActivate",
+        "onScroll"
+      ],
+      "states": [
+        "hover",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
+    },
     "Panel": {
       "id": 12,
       "base": "Control",
@@ -386,6 +418,35 @@
       "states": [
         "hover",
         "pressed",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
+    },
+    "SplitView": {
+      "id": 26,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "focusable": true,
+      "summary": "Multi-pane split container with draggable splitters, Length min/max bounds, collapse, and RTL support.",
+      "properties": [
+        "orientation",
+        "splitterThickness",
+        "splitterHitThickness",
+        "liveResize",
+        "SplitView.size",
+        "SplitView.minSize",
+        "SplitView.maxSize",
+        "SplitView.collapsible",
+        "SplitView.collapsed"
+      ],
+      "events": [
+        "onResize"
+      ],
+      "states": [
+        "hover",
         "focused",
         "focusVisible",
         "disabled"

@@ -7,7 +7,10 @@
   "enum": [
     "onChange",
     "onClick",
+    "onItemActivate",
+    "onResize",
     "onScroll",
+    "onSelectionChange",
     "onSubmit",
     "onValueCommitted"
   ],
@@ -26,12 +29,33 @@
       "args": null,
       "doc": "Raised when the button is activated by pointer or keyboard."
     },
+    "onItemActivate": {
+      "id": 259,
+      "macro": "LNV_UI_EVENT_ITEM_ACTIVATE",
+      "routing": "bubble",
+      "args": "LnvListItemEventArgs",
+      "doc": "Raised when an item is activated by double-click or Enter."
+    },
+    "onResize": {
+      "id": 260,
+      "macro": "LNV_UI_EVENT_RESIZE",
+      "routing": "bubble",
+      "args": "LnvSplitResizeEventArgs",
+      "doc": "Raised when a splitter drag or keyboard adjustment changes adjacent pane sizes."
+    },
     "onScroll": {
       "id": 20,
       "macro": "LNV_UI_EVENT_SCROLL",
       "routing": "bubble",
-      "args": null,
+      "args": "LnvScrollEventArgs",
       "doc": "Raised when scrollOffset changes."
+    },
+    "onSelectionChange": {
+      "id": 261,
+      "macro": "LNV_UI_EVENT_SELECTION_CHANGE",
+      "routing": "bubble",
+      "args": "LnvListSelectionEventArgs",
+      "doc": "Raised when the selected index set changes."
     },
     "onSubmit": {
       "id": 257,

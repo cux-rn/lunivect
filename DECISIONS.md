@@ -18,11 +18,9 @@
 | [0010](docs/adr/0010-brand-assets.md) | 品牌资产与派生色 | Accepted | — |
 | [0011](docs/adr/0011-image-decoder-wuffs.md) | 图片解码采用 Wuffs | Accepted | — |
 | [0012](docs/adr/0012-metal-backend-objc-mrc.md) | Metal 后端采用 Objective-C 与 MRC | Accepted（2026-12-05） | — |
-<<<<<<< HEAD
-| [0014](docs/adr/0014-audio-dsp-and-codecs.md) | Audio DSP（Signalsmith Stretch + KISS FFT）与扩展编解码归属 Media | Accepted（2026-12-09，Claude） | AAC/ALAC 与 Media 分层见 ADR-0015；PFFFT 备选（TD-020） |
-=======
 | [0013](docs/adr/0013-audio-backend-and-decoders.md) | Audio 设备后端（miniaudio 低层）与基础解码归属 Media（独立 dr_libs） | Accepted（2026-12-09，Claude） | Media 分层见 ADR-0015；Linux 原生 PipeWire（TD-018） |
->>>>>>> origin/main
+| [0014](docs/adr/0014-audio-dsp-and-codecs.md) | Audio DSP（Signalsmith Stretch + KISS FFT）与扩展编解码归属 Media | Accepted（2026-12-09，Claude） | AAC/ALAC 与 Media 分层见 ADR-0015；PFFFT 备选（TD-020） |
+| [0015](docs/adr/0015-media-audio-layers-and-metadata.md) | Media 音频四层解码边界、自研元数据解析器、输入硬上限与零链接验证 | Accepted（2026-12-09，Claude） | Layer 4 动态 FFmpeg 留待 Phase 4–5 |
 
 ## 负责人决定（来自需求审查）
 
@@ -243,3 +241,12 @@
   - **未决问题 2（`BITPERFECT` 下只读 `LnvAudioTap`）**：允许，须满足三条条件：拷贝在整数样本写入设备缓冲之后进行；浮点转换只在 Tap 自己的环内做；`is_bitperfect` 保持 `true` 且 Tap 只能挂在主总线上。
   - **未决问题 3（事件派发）**：全部 `on_event` 事件只在属主线程 `lnv_audio_output_poll` 中派发。
   - **其他关键定稿**：流槽位为固定数组 `LNV_AUDIO_MAX_STREAMS` + 原子代数读，且 `stream_destroy`/`output_close` 前提为 feeder 已停（Debug 原子在途计数断言）；`seek_reset` 锁存写游标防新帧丢失；内容时钟用每流历史环插值保证 200 ms 高延迟变速误差 `< 10 ms`；取消 `S24_IN_32` 改为 `LnvAudioSpec::valid_bits` 并定义 bit-perfect 为样本值不变（仅允许无损补零加宽容器）；新增 `lnv_audio_output_set_hardware_volume` 与 `has_hardware_volume`；Android Phase 3 `BITPERFECT` 返回 `LNV_ERR_UNSUPPORTED`（登记 `feature-matrix.md`），macOS `BITPERFECT` 仅放行 `≤ 24` 位整数并核对 hog/采样率/物理格式，Linux 仅 `hw:` 算数；`LnvAudioDeviceInfo::id` 扩至 256 字节（超长跳过并记警告）；`tap_read_*` 统一为 `[owner-thread]`；`07-memory-and-lifetime.md` §1 同步将 `0x60–0x6F` 拆分为 Audio `0x60–0x67` / Media `0x68–0x6F`；重采样器选定 SpeexDSP（质量目标 ≤ ±0.05 dB / ≥ 100 dB，入库前另写 ADR）。
+- 2026-12-09 · Claude（架构）：**ADR-0015 Accepted**（PR #105，Media 音频解码四层边界、自研只读元数据解析器、输入硬上限与零链接验证，`docs/adr/0015-media-audio-layers-and-metadata.md`）：
+  - **四层边界**：Layer 1 `dr_libs`（WAV 含 RF64 / FLAC / MP3）→ Layer 2 `xiph`（Ogg Opus / Vorbis）→ Layer 3 平台框架（Win MF 延迟加载、macOS `AudioFileOpenWithCallbacks` + `ExtAudioFileWrapAudioFileID`、Android API 28+ `AMediaDataSource`/`setDataSourceCustom` 与 API 26–27 仅 fd `setDataSourceFd`；能力一律运行时探测）→ Layer 4 动态 FFmpeg 留待 Phase 4–5（Phase 3 不加空转 `LNV_MEDIA_FFMPEG` 开关，在 `feature-matrix.md` 登记 `not started`）。
+  - **自研元数据**：不引入 TagLib、Media 不依赖 Image；ID3v2 编码 0 与 ID3v1 除转 UTF-8 外保留原始字节与旧式 8 位编码标志由应用按代码页解码；串接 Ogg 时长报告 `0`（未知），Opus 时长减去 `pre-skip`（具体 API 归 `RFC-0013`）。
+  - **输入上限确定性规则**：流式源取消 4 GiB 上限（保 RF64）；流参数 0 声道/0 采样率返回 `INVALID_DATA`，>8 声道或不在 8k–384k Hz 返回 `UNSUPPORTED`，总帧数/溢出返回 `LIMIT_EXCEEDED`；`read_frames > 65536` 短读返回最多 65536 帧；元数据区分保留字节（单封面 ≤ 16 MiB、封面总计 ≤ 32 MiB/8 张、文本总计 ≤ 1 MiB）与读取字节（可 seek 跳过不计入，超大 ID3v2 跳至音频开头），单项超限仅跳过并置 `truncated` 返回 `LNV_OK`。
+  - **零链接门禁**：三桌面平台 CI 各配独立 `LNV_ENABLE_MEDIA=OFF` 任务，以链接器 map 文件（`/MAP`、`-Wl,-Map=`、`-Wl,-map,`）验证零 `lnv_dr_libs`/`lnv_ogg`/`lnv_opus`/`lnv_vorbis`/`src/media/` 目标文件（并在 `ON` 构建反证），保留导入表/`DT_NEEDED`/`otool -L` 检查动态依赖。
+- 2026-12-09 · Claude（架构）：**RFC-0013 Accepted**（PR #109，Media 音频解码、元数据解析与流桥接公共 API，`docs/rfc/0013-media-audio-api.md`）：
+  - **未决问题 1（Feeder 线程模型与定时等待）**：采纳每活跃 feeder 一条独立轻线程（不占 `LnvJobExecutor`）+ `LNV_MEDIA_FEEDER_MANUAL`；环满时 feeder 线程用**定时等待**（按环内剩余时长一半计算并钳位），仅属主线程在 `seek`/`queue_next`/`destroy` 时通过条件变量唤醒，音频实时线程永远不发信号。
+  - **未决问题 2（无缝切换旧解码器交接与边界）**：采纳 `lnv_media_audio_feeder_take_finished(feeder, &out_decoder, &out_boundary_frame, &out_boundary_ns)`；删去 `queue_next` 的边界输出参数，改为在真实切换时刻按流 content 时间记录并通过 `take_finished` 返回，旧解码器与源由应用销毁。
+  - **其他关键定稿**：`feeder_seek` 改为异步零 IO（仅支持 `LNV_MEDIA_SEEK_EXACT`）；`LnvMediaReader` 增加可选线程安全 `cancel` 回调，后台解码/IO 错误停止推送并调用 `mark_eos` 于 `last_decode_error` 上报；解码器挂载 feeder 期间应用禁调（Debug 断言）；明确 MP3（`dr_mp3` LAME/Xing）、AAC/ALAC（`iTunSMPB`/`elst`）与 Opus（`pre_skip` + 末页 `granulepos`）无缝裁剪规则；Windows Layer 3 MF 容忍既有 STA（`RPC_E_CHANGED_MODE`）且 `MFStartup`/`MFShutdown` 引用计数管理；Opus 默认应用 `output_gain` 且 `R128_*` 相对其后电平；禁止有损整数变窄（返回 `INVALID_ARGUMENT`）；`LnvMediaAudioFeeder` 置独立 TU 仅在 `LNV_ENABLE_AUDIO=ON` 编译，支持 `MEDIA=ON` + `AUDIO=OFF` 独立构建；多值标签首值入字段、其余入 `extra_tags`，封面类型 `0..20` 原样透传。

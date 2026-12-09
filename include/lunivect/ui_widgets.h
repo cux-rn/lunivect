@@ -38,6 +38,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_TEXT_FIELD 22u
 #define LNV_WIDGET_TOOLTIP 23u
 #define LNV_WIDGET_WINDOW 24u
+#define LNV_WIDGET_LIST_VIEW 25u
+#define LNV_WIDGET_SPLIT_VIEW 26u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -127,6 +129,19 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_WINDOW_CHROME 84u
 #define LNV_PROP_WRAP 85u
 #define LNV_PROP_Z_INDEX 86u
+#define LNV_PROP_SPLIT_VIEW_COLLAPSED 87u
+#define LNV_PROP_SPLIT_VIEW_COLLAPSIBLE 88u
+#define LNV_PROP_SPLIT_VIEW_MAX_SIZE 89u
+#define LNV_PROP_SPLIT_VIEW_MIN_SIZE 90u
+#define LNV_PROP_SPLIT_VIEW_SIZE 91u
+#define LNV_PROP_ESTIMATED_ITEM_EXTENT 92u
+#define LNV_PROP_ITEM_EXTENT 93u
+#define LNV_PROP_LIVE_RESIZE 94u
+#define LNV_PROP_OVERSCAN 95u
+#define LNV_PROP_SCROLL_BAR_VISIBILITY 96u
+#define LNV_PROP_SELECTION_MODE 97u
+#define LNV_PROP_SPLITTER_HIT_THICKNESS 98u
+#define LNV_PROP_SPLITTER_THICKNESS 99u
 
 /* ==== Built-in widget event IDs ============================================================ */
 
@@ -135,6 +150,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_UI_EVENT_CHANGE 256u
 #define LNV_UI_EVENT_SUBMIT 257u
 #define LNV_UI_EVENT_VALUE_COMMITTED 258u
+#define LNV_UI_EVENT_ITEM_ACTIVATE 259u
+#define LNV_UI_EVENT_RESIZE 260u
+#define LNV_UI_EVENT_SELECTION_CHANGE 261u
 
 /* ==== Per-widget registration (linker strips unused widgets; @stability experimental) ======= */
 
@@ -211,6 +229,14 @@ LNV_API LnvResult lnv_ui_register_widget_icon(LnvUi *ui);
  */
 LNV_API LnvResult lnv_ui_register_widget_image(LnvUi *ui);
 /**
+ * Register the built-in `ListView` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_list_view(LnvUi *ui);
+/**
  * Register the built-in `Panel` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread
  * @ownership Borrows `ui`; static class metadata is owned by the library.
@@ -258,6 +284,14 @@ LNV_API LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui);
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_register_widget_slider(LnvUi *ui);
+/**
+ * Register the built-in `SplitView` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_split_view(LnvUi *ui);
 /**
  * Register the built-in `Stack` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

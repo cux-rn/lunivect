@@ -37,6 +37,7 @@
 - [Grid](docs/api/widgets/Grid.md): Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups.
 - [Icon](docs/api/widgets/Icon.md): Vector or glyph icon rendered at a specified DIP size using the inherited foreground color.
 - [Image](docs/api/widgets/Image.md): Displays a borrowed Render2D image with configurable fit mode and optional tint.
+- [ListView](docs/api/widgets/ListView.md): Virtualized scrollable list supporting fixed and variable item extents, view-type recycling, and range selection.
 - [Panel](docs/api/widgets/Panel.md): Styled single-child surface container with background, border, corner radius, and padding.
 - [ProgressBar](docs/api/widgets/ProgressBar.md): Determinate or indeterminate linear progress indicator.
 - [RadioButton](docs/api/widgets/RadioButton.md): Mutually exclusive option control grouped by groupName within an enclosing container.
@@ -44,6 +45,7 @@
 - [Row](docs/api/widgets/Row.md): Horizontal flex-like linear layout container with optional wrapping and baseline alignment.
 - [ScrollView](docs/api/widgets/ScrollView.md): Scrollable viewport container clipping a single content child with configurable horizontal and vertical scrollbars.
 - [Slider](docs/api/widgets/Slider.md): Continuous or stepped range input control supporting pointer drag and keyboard stepping.
+- [SplitView](docs/api/widgets/SplitView.md): Multi-pane split container with draggable splitters, Length min/max bounds, collapse, and RTL support.
 - [Stack](docs/api/widgets/Stack.md): Overlay layout container that stacks children on top of each other using their hAlign and vAlign.
 - [Switch](docs/api/widgets/Switch.md): Immediate-effect on/off toggle switch with animated thumb transition.
 - [Text](docs/api/widgets/Text.md): Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering.

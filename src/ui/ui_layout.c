@@ -1567,7 +1567,7 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_enter_(ui, "lnv_ui_register_builtin_widgets");
     if (r != LNV_OK) return r;
-    if ((groups & ~(LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC)) != 0u) {
+    if ((groups & ~(LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED)) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_builtin_widgets: unknown group bit");
     }
     if ((groups & LNV_WIDGETS_LAYOUT) != 0u) {
@@ -1594,6 +1594,17 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
         };
         uint32_t i;
         for (i = 0u; i < 14u; ++i) {
+            r = fns[i](ui);
+            if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
+        }
+    }
+    if ((groups & LNV_WIDGETS_EXTENDED) != 0u) {
+        LnvResult (*const fns[2])(LnvUi *) = {
+            lnv_ui_register_widget_list_view,
+            lnv_ui_register_widget_split_view,
+        };
+        uint32_t i;
+        for (i = 0u; i < 2u; ++i) {
             r = fns[i](ui);
             if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
         }

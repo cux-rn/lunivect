@@ -62,6 +62,8 @@ static const GalGoldenCase g_gal_golden_cases[] = {
     {"gallery_buttons_dark_100", LNV_GAL_PAGE_BUTTONS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false},
     {"gallery_selection_hc_100", LNV_GAL_PAGE_SELECTION, LNV_BUILTIN_THEME_HIGH_CONTRAST, LNV_DENSITY_COMFORTABLE,
      1.0f, false},
+    {"gallery_extended_100", LNV_GAL_PAGE_EXTENDED, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false},
+    {"gallery_extended_dark_100", LNV_GAL_PAGE_EXTENDED, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false},
 };
 
 static void gal_run_golden_suite(LnvGpuBackend backend)

@@ -205,6 +205,30 @@
       "events": []
     },
     {
+      "name": "ListView",
+      "id": 25,
+      "base": "Control",
+      "abstract": false,
+      "category": "advanced",
+      "content": "none",
+      "summary": "Virtualized scrollable list supporting fixed and variable item extents, view-type recycling, and range selection.",
+      "properties": [
+        "orientation",
+        "itemExtent",
+        "estimatedItemExtent",
+        "overscan",
+        "gap",
+        "selectionMode",
+        "scrollOffset",
+        "scrollBarVisibility"
+      ],
+      "events": [
+        "onSelectionChange",
+        "onItemActivate",
+        "onScroll"
+      ]
+    },
+    {
       "name": "Panel",
       "id": 12,
       "base": "Control",
@@ -310,6 +334,29 @@
       "events": [
         "onChange",
         "onValueCommitted"
+      ]
+    },
+    {
+      "name": "SplitView",
+      "id": 26,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "summary": "Multi-pane split container with draggable splitters, Length min/max bounds, collapse, and RTL support.",
+      "properties": [
+        "orientation",
+        "splitterThickness",
+        "splitterHitThickness",
+        "liveResize",
+        "SplitView.size",
+        "SplitView.minSize",
+        "SplitView.maxSize",
+        "SplitView.collapsible",
+        "SplitView.collapsed"
+      ],
+      "events": [
+        "onResize"
       ]
     },
     {
@@ -428,6 +475,11 @@
         "color.dangerHover",
         "color.dangerPressed",
         "color.focusRing",
+        "color.scrim",
+        "color.splitter",
+        "color.splitter.hover",
+        "color.list.selected",
+        "color.list.hover",
         "font.size",
         "radius.sm",
         "radius.md",
@@ -458,6 +510,11 @@
         "color.dangerHover",
         "color.dangerPressed",
         "color.focusRing",
+        "color.scrim",
+        "color.splitter",
+        "color.splitter.hover",
+        "color.list.selected",
+        "color.list.hover",
         "font.size",
         "radius.sm",
         "radius.md",
@@ -488,6 +545,11 @@
         "color.dangerHover",
         "color.dangerPressed",
         "color.focusRing",
+        "color.scrim",
+        "color.splitter",
+        "color.splitter.hover",
+        "color.list.selected",
+        "color.list.hover",
         "font.size",
         "radius.sm",
         "radius.md",

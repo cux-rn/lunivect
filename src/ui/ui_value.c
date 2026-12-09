@@ -258,6 +258,17 @@ LnvResult lnv_uival_validate_(const LnvUiPropEntry_ *prop, const LnvValue *val)
         if (val->u.length.unit != LNV_UNIT_AUTO && !lnv_uival_finite_(val->u.length.value)) {
             return LNV_ERR_INVALID_ARGUMENT;
         }
+        if (prop->id == LNV_PROP_SPLIT_VIEW_MIN_SIZE) {
+            if (val->u.length.unit == LNV_UNIT_FILL || val->u.length.unit == LNV_UNIT_AUTO ||
+                val->u.length.value < 0.0f) {
+                return LNV_ERR_INVALID_ARGUMENT;
+            }
+        } else if (prop->id == LNV_PROP_SPLIT_VIEW_MAX_SIZE) {
+            if (val->u.length.unit == LNV_UNIT_FILL ||
+                (val->u.length.unit != LNV_UNIT_AUTO && val->u.length.value < 0.0f)) {
+                return LNV_ERR_INVALID_ARGUMENT;
+            }
+        }
         return LNV_OK;
     case LNV_VALUE_STRING:
         if (val->u.str.len > LNV_UI_MAX_STRING_BYTES) return LNV_ERR_LIMIT_EXCEEDED;

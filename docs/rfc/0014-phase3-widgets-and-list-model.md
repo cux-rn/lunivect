@@ -612,4 +612,5 @@ LNV_API bool lnv_dialog_is_open(const LnvUi *ui, LnvNode dialog);
 3. **`LnvPopupDesc` 追加 `LNV_POPUP_SCRIM = 0x8u`**：遮罩颜色统一取弹出层有效主题的 `color.scrim` 令牌，移除 `Dialog.scrimColor`；
 4. **`LNV_WIDGETS_EXTENDED`（`0x4u`）**：替代 `LNV_WIDGETS_OPUS`（遵循 `DECISIONS.md` R-18）；
 5. **两层稳态分配口径 + `TD-019`**：`ListView` 自身机制严格零分配，带文字行来回滚动 1 万行活跃字节不增长；Text 模块排版对象复用记入 `TECH_DEBT.md`（`TD-019`）；
-6. **放到实现阶段评估（不阻塞）**：`ListView` 按键首字母跳转（type-ahead）在 `T3-UI-03` 实现时评估，不在此 RFC 中提前增加公共 API。
+6. **放到实现阶段评估（不阻塞）**：`ListView` 按键首字母跳转（type-ahead）在 `T3-UI-03` 实现时评估，不在此 RFC 中提前增加公共 API；
+7. **兼容性说明（PR #107 审定补充）**：`ListView` 内部缓存选中行键的上限为 `4096` 行；当单次选中超过 4096 行（如 `Ctrl+A` 全选大列表）并收到 `LNV_LIST_CHANGE_RESET` 时，即便模型提供 `index_of_key`，也退化为仅按 `primary_key` 恢复主选行（见 `KI-049`）。

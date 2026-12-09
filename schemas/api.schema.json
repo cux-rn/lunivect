@@ -3955,6 +3955,51 @@
           "signature": "LNV_API LnvResult lnv_ui_semantic_action(LnvUi *ui, LnvNode node, uint32_t action, const LnvValue *arg);"
         },
         {
+          "name": "lnv_list_view_set_model",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *model);"
+        },
+        {
+          "name": "lnv_list_view_set_delegate",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const LnvListViewDelegate *delegate);"
+        },
+        {
+          "name": "lnv_list_view_scroll_to_index",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, uint32_t index, LnvListScrollAlign align, bool animate);"
+        },
+        {
+          "name": "lnv_list_view_set_selection",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_list_view_set_selection(LnvUi *ui, LnvNode list_view, const uint32_t *indices, uint32_t count);"
+        },
+        {
+          "name": "lnv_list_view_clear_selection",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_list_view_clear_selection(LnvUi *ui, LnvNode list_view);"
+        },
+        {
+          "name": "lnv_list_view_is_selected",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API bool lnv_list_view_is_selected(const LnvUi *ui, LnvNode list_view, uint32_t index);"
+        },
+        {
+          "name": "lnv_list_view_selected_count",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API uint32_t lnv_list_view_selected_count(const LnvUi *ui, LnvNode list_view);"
+        },
+        {
+          "name": "lnv_list_view_selected_indices",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API uint32_t lnv_list_view_selected_indices(const LnvUi *ui, LnvNode list_view, uint32_t *out_indices, uint32_t max);"
+        },
+        {
+          "name": "lnv_list_view_focused_index",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API uint32_t lnv_list_view_focused_index(const LnvUi *ui, LnvNode list_view);"
+        },
+        {
           "name": "lnv_ui_register_widget_absolute",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_absolute(LnvUi *ui);"
@@ -4000,6 +4045,11 @@
           "signature": "LNV_API LnvResult lnv_ui_register_widget_image(LnvUi *ui);"
         },
         {
+          "name": "lnv_ui_register_widget_list_view",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_list_view(LnvUi *ui);"
+        },
+        {
           "name": "lnv_ui_register_widget_panel",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_panel(LnvUi *ui);"
@@ -4028,6 +4078,11 @@
           "name": "lnv_ui_register_widget_slider",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_slider(LnvUi *ui);"
+        },
+        {
+          "name": "lnv_ui_register_widget_split_view",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_split_view(LnvUi *ui);"
         },
         {
           "name": "lnv_ui_register_widget_stack",
@@ -4287,6 +4342,46 @@
         },
         {
           "name": "LnvUiCanvasDrawFn",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvListModel",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvListChangeKind",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvListChange",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvListModelChangedFn",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvListModelVtbl",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvListSelectionEventArgs",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvListItemEventArgs",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvSplitResizeEventArgs",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvListViewDelegate",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvListScrollAlign",
           "header": "lunivect/ui.h"
         },
         {

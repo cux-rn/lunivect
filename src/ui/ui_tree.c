@@ -407,6 +407,8 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     lnv_vec_init(&ui->deferred_destroys, alloc, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
     lnv_vec_init(&ui->widget_node_scratch, alloc, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
     lnv_vec_init(&ui->canvas_draws, alloc, sizeof(LnvUiCanvasDrawEntry_), LNV_ALIGNOF(LnvUiCanvasDrawEntry_));
+    lnv_vec_init(&ui->list_views, alloc, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
+    lnv_vec_init(&ui->split_scratch, alloc, 1u, 8u);
 
     r = lnv_uival_pool_init_(&ui->strings, alloc);
     if (r == LNV_OK) {
@@ -450,6 +452,8 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         lnv_uireg_destroy_(ui);
         lnv_handle_table_destroy(&ui->nodes);
         lnv_uival_pool_destroy_(&ui->strings);
+        lnv_vec_destroy(&ui->split_scratch);
+        lnv_vec_destroy(&ui->list_views);
         lnv_vec_destroy(&ui->canvas_draws);
         lnv_vec_destroy(&ui->widget_node_scratch);
         lnv_vec_destroy(&ui->deferred_destroys);
@@ -521,6 +525,8 @@ void lnv_ui_destroy(LnvUi *ui)
     lnv_uireg_destroy_(ui);
     lnv_handle_table_destroy(&ui->nodes);
     lnv_uival_pool_destroy_(&ui->strings);
+    lnv_vec_destroy(&ui->split_scratch);
+    lnv_vec_destroy(&ui->list_views);
     lnv_vec_destroy(&ui->canvas_draws);
     lnv_vec_destroy(&ui->widget_node_scratch);
     lnv_vec_destroy(&ui->deferred_destroys);
@@ -620,6 +626,9 @@ LnvResult lnv_ui_update(LnvUi *ui)
     /* 1c. Flush batched data-binding updates from models before input dispatch (RFC-0011 §2, §9). */
     lnv_uibind_flush_(ui);
 
+    /* 1d. Flush batched ListView model-change notifications before input & style reconcile (RFC-0014 §2). */
+    lnv_w_list_view_flush_models_(ui);
+
     /* 2. Dispatch queued platform/host input events against the previous layout (RFC-0011 §2, §7). */
     lnv_uiev_process_queue_(ui);
 
@@ -669,7 +678,9 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
 
     has_posted = lnv_atomic_load_u32(&ui->post_count, LNV_ORDER_ACQUIRE) != 0u;
 
-    if (ui->tree_dirty != 0u || has_posted || lnv_uibind_needs_frame_(ui)) return true;
+    if (ui->tree_dirty != 0u || has_posted || lnv_uibind_needs_frame_(ui) || lnv_w_list_view_needs_frame_(ui)) {
+        return true;
+    }
     if (lnv_uiev_needs_frame_(ui, &deadline)) return true;
     {
         int64_t anim_deadline = INT64_MAX;
@@ -892,6 +903,44 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
     lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
     lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     return LNV_OK;
+}
+
+LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
+{
+    LnvUiNode_ *pn = lnv_ui_get_node_(ui, parent);
+    LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
+    if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
+    if (cn->parent.id == parent.id) return LNV_OK;
+    if (cn->parent.id != 0u) {
+        LnvNode old_parent = cn->parent;
+        lnv_uitree_unlink_(ui, cn);
+        lnv_uiev_on_node_detach_(ui, cn, old_parent);
+    }
+    cn->parent = parent;
+    cn->prev_sibling = pn->last_child;
+    cn->next_sibling.id = 0u;
+    if (pn->last_child.id != 0u) {
+        LnvUiNode_ *last = lnv_ui_get_node_(ui, pn->last_child);
+        if (last != NULL) last->next_sibling = child;
+    } else {
+        pn->first_child = child;
+    }
+    pn->last_child = child;
+    pn->child_count++;
+    if (cn->layout_cache.z_index != 0) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
+    cn->dirty |= (uint16_t)(LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                            LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    return LNV_OK;
+}
+
+void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child)
+{
+    LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
+    LnvNode old_parent;
+    if (cn == NULL || cn->parent.id == 0u) return;
+    old_parent = cn->parent;
+    lnv_uitree_unlink_(ui, cn);
+    lnv_uiev_on_node_detach_(ui, cn, old_parent);
 }
 
 LnvResult lnv_node_append(LnvUi *ui, LnvNode parent, LnvNode child)
