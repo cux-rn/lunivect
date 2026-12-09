@@ -612,111 +612,94 @@ static bool r2d_splice_hole(LnvArena *arena, R2dEarNode_ *bridge_v, R2dEarNode_ 
     return true;
 }
 
-/* ---- Stage 3: Robust Earcut-style ear-clipping triangulation with Morton z-order index ------- */
+/* ---- Stage 3: Ear-clipping triangulation with 64x64 bitmasked reflex-only spatial grid -------- */
 
-static int32_t r2d_z_order(double x, double y, double min_x, double min_y, double inv_size)
+#define R2D_GRID_DIM 64u
+#define R2D_GRID_CELLS (R2D_GRID_DIM * R2D_GRID_DIM)
+
+typedef struct R2dReflexGrid_ {
+    R2dEarNode_ **cells;
+    uint64_t row_mask[R2D_GRID_DIM];
+    double min_x, min_y;
+    double inv_dx, inv_dy;
+    uint32_t reflex_count;
+} R2dReflexGrid_;
+
+static uint32_t r2d_ctz64(uint64_t x)
 {
-    double fx = (x - min_x) * inv_size;
-    double fy = (y - min_y) * inv_size;
-    uint32_t ix, iy;
-    if (fx <= 0.0) ix = 0u;
-    else if (fx >= 32767.0) ix = 32767u;
-    else ix = (uint32_t)fx;
-    if (fy <= 0.0) iy = 0u;
-    else if (fy >= 32767.0) iy = 32767u;
-    else iy = (uint32_t)fy;
-
-    ix = (ix | (ix << 8)) & 0x00FF00FFu;
-    ix = (ix | (ix << 4)) & 0x0F0F0F0Fu;
-    ix = (ix | (ix << 2)) & 0x33333333u;
-    ix = (ix | (ix << 1)) & 0x55555555u;
-
-    iy = (iy | (iy << 8)) & 0x00FF00FFu;
-    iy = (iy | (iy << 4)) & 0x0F0F0F0Fu;
-    iy = (iy | (iy << 2)) & 0x33333333u;
-    iy = (iy | (iy << 1)) & 0x55555555u;
-
-    return (int32_t)(ix | (iy << 1));
+    static const uint8_t debruijn[64] = {
+        0u,  1u, 48u,  2u, 57u, 49u, 28u,  3u,
+       61u, 58u, 50u, 42u, 38u, 29u, 17u,  4u,
+       62u, 55u, 59u, 36u, 53u, 51u, 43u, 22u,
+       45u, 39u, 33u, 30u, 24u, 18u, 12u,  5u,
+       63u, 47u, 56u, 27u, 60u, 41u, 37u, 16u,
+       54u, 35u, 52u, 21u, 44u, 32u, 23u, 11u,
+       46u, 26u, 40u, 15u, 34u, 20u, 31u, 10u,
+       25u, 14u, 19u,  9u, 13u,  8u,  7u,  6u,
+    };
+    return (uint32_t)debruijn[((x & (0ULL - x)) * 0x03F79D71B4CB0A89ULL) >> 58];
 }
 
-/* Simon Tatham's iterative O(n log n) bottom-up merge sort on the z-order doubly-linked list. */
-static R2dEarNode_ *r2d_sort_linked_z(R2dEarNode_ *list)
+static uint32_t r2d_grid_coord(double v, double vmin, double inv_span)
 {
-    uint32_t in_size = 1u;
-    uint32_t num_merges;
-    do {
-        R2dEarNode_ *p = list;
-        R2dEarNode_ *tail = NULL;
-        list = NULL;
-        num_merges = 0u;
-
-        while (p != NULL) {
-            R2dEarNode_ *q = p;
-            uint32_t p_size = 0u;
-            uint32_t q_size = in_size;
-            uint32_t i;
-            num_merges++;
-
-            for (i = 0u; i < in_size; ++i) {
-                p_size++;
-                q = q->next_z;
-                if (q == NULL) break;
-            }
-
-            while (p_size > 0u || (q_size > 0u && q != NULL)) {
-                R2dEarNode_ *e;
-                if (p_size == 0u) {
-                    e = q;
-                    q = q->next_z;
-                    q_size--;
-                } else if (q_size == 0u || q == NULL) {
-                    e = p;
-                    p = p->next_z;
-                    p_size--;
-                } else if (p->z <= q->z) {
-                    e = p;
-                    p = p->next_z;
-                    p_size--;
-                } else {
-                    e = q;
-                    q = q->next_z;
-                    q_size--;
-                }
-                if (tail != NULL) tail->next_z = e;
-                else list = e;
-                e->prev_z = tail;
-                tail = e;
-            }
-            p = q;
-        }
-        if (tail != NULL) tail->next_z = NULL;
-        in_size *= 2u;
-    } while (num_merges > 1u);
-
-    return list;
+    double f = (v - vmin) * inv_span;
+    if (f <= 0.0) return 0u;
+    if (f >= 63.0) return 63u;
+    return (uint32_t)f;
 }
 
-static void r2d_index_curve(R2dEarNode_ *start, double min_x, double min_y, double inv_size)
+static bool r2d_node_is_reflex(const R2dEarNode_ *n)
 {
-    R2dEarNode_ *p = start;
-    do {
-        p->z = r2d_z_order(p->pt.px, p->pt.py, min_x, min_y, inv_size);
-        p->prev_z = p->prev;
-        p->next_z = p->next;
-        p = p->next;
-    } while (p != start);
+    /* Conservative threshold: treat reflex and near-collinear vertices as potential blockers. */
+    return r2d_cross2(n->prev->pt.px, n->prev->pt.py, n->pt.px, n->pt.py, n->next->pt.px, n->next->pt.py) <= 1e-9;
+}
 
-    p->prev_z->next_z = NULL;
-    p->prev_z = NULL;
-    (void)r2d_sort_linked_z(p);
+static void r2d_grid_insert(R2dReflexGrid_ *g, R2dEarNode_ *node)
+{
+    uint32_t cx = r2d_grid_coord(node->pt.px, g->min_x, g->inv_dx);
+    uint32_t cy = r2d_grid_coord(node->pt.py, g->min_y, g->inv_dy);
+    uint32_t cell = (cy << 6) | cx;
+    R2dEarNode_ *head = g->cells[cell];
+    node->z = (int32_t)cell;
+    node->prev_z = NULL;
+    node->next_z = head;
+    if (head != NULL) head->prev_z = node;
+    g->cells[cell] = node;
+    g->row_mask[cy] |= (1ULL << cx);
+    g->reflex_count++;
+}
+
+static void r2d_grid_remove(R2dReflexGrid_ *g, R2dEarNode_ *node)
+{
+    uint32_t cell, cy, cx;
+    if (node->z < 0) return;
+    cell = (uint32_t)node->z;
+    cy = cell >> 6;
+    cx = cell & 63u;
+    if (node->prev_z != NULL) node->prev_z->next_z = node->next_z;
+    else g->cells[cell] = node->next_z;
+    if (node->next_z != NULL) node->next_z->prev_z = node->prev_z;
+    if (g->cells[cell] == NULL) g->row_mask[cy] &= ~(1ULL << cx);
+    node->z = -1;
+    node->prev_z = NULL;
+    node->next_z = NULL;
+    if (g->reflex_count > 0u) g->reflex_count--;
+}
+
+static void r2d_grid_update_vertex(R2dReflexGrid_ *g, R2dEarNode_ *node)
+{
+    bool reflex = r2d_node_is_reflex(node);
+    if (reflex && node->z < 0) {
+        r2d_grid_insert(g, node);
+    } else if (!reflex && node->z >= 0) {
+        r2d_grid_remove(g, node);
+    }
 }
 
 static void r2d_remove_node(R2dEarNode_ *p)
 {
     p->next->prev = p->prev;
     p->prev->next = p->next;
-    if (p->prev_z != NULL) p->prev_z->next_z = p->next_z;
-    if (p->next_z != NULL) p->next_z->prev_z = p->prev_z;
 }
 
 static R2dEarNode_ *r2d_filter_ring(R2dEarNode_ *start, uint32_t *io_count)
@@ -780,18 +763,19 @@ static bool r2d_is_ear(const R2dEarNode_ *ear)
     return true;
 }
 
-static bool r2d_is_ear_hashed(const R2dEarNode_ *ear, double min_x, double min_y, double inv_size)
+static bool r2d_is_ear_grid(const R2dEarNode_ *ear, const R2dReflexGrid_ *g)
 {
     const R2dEarNode_ *a = ear->prev;
     const R2dEarNode_ *b = ear;
     const R2dEarNode_ *c = ear->next;
     double area = r2d_cross2(a->pt.px, a->pt.py, b->pt.px, b->pt.py, c->pt.px, c->pt.py);
     double tmin_x, tmax_x, tmin_y, tmax_y;
-    int32_t min_z, max_z;
-    const R2dEarNode_ *p;
-    const R2dEarNode_ *n;
+    uint32_t cx0, cx1, cy0, cy1, cy, span;
+    uint64_t xmask;
 
     if (area <= 1e-12) return false; /* reflex or collinear */
+    /* Convex polygon fast path: if no reflex vertices remain, every convex triple is an ear. */
+    if (g->reflex_count == 0u) return true;
 
     tmin_x = a->pt.px < b->pt.px ? a->pt.px : b->pt.px;
     if (c->pt.px < tmin_x) tmin_x = c->pt.px;
@@ -802,59 +786,34 @@ static bool r2d_is_ear_hashed(const R2dEarNode_ *ear, double min_x, double min_y
     tmax_y = a->pt.py > b->pt.py ? a->pt.py : b->pt.py;
     if (c->pt.py > tmax_y) tmax_y = c->pt.py;
 
-    min_z = r2d_z_order(tmin_x, tmin_y, min_x, min_y, inv_size);
-    max_z = r2d_z_order(tmax_x, tmax_y, min_x, min_y, inv_size);
+    cx0 = r2d_grid_coord(tmin_x, g->min_x, g->inv_dx);
+    cx1 = r2d_grid_coord(tmax_x, g->min_x, g->inv_dx);
+    cy0 = r2d_grid_coord(tmin_y, g->min_y, g->inv_dy);
+    cy1 = r2d_grid_coord(tmax_y, g->min_y, g->inv_dy);
+    span = cx1 - cx0 + 1u;
+    xmask = (span >= 64u) ? ~0ULL : (((1ULL << span) - 1ULL) << cx0);
 
-    p = ear->prev_z;
-    n = ear->next_z;
-
-    /* Bidirectional lockstep scan within [min_z, max_z] finds nearby blockers immediately. */
-    while (p != NULL && p->z >= min_z && n != NULL && n->z <= max_z) {
-        if (p != a && p != c &&
-            p->pt.px >= tmin_x && p->pt.px <= tmax_x && p->pt.py >= tmin_y && p->pt.py <= tmax_y &&
-            r2d_point_in_tri(a->pt, b->pt, c->pt, p->pt) &&
-            !r2d_pts_equal(p->pt, a->pt, 1e-12) &&
-            !r2d_pts_equal(p->pt, b->pt, 1e-12) &&
-            !r2d_pts_equal(p->pt, c->pt, 1e-12)) {
-            return false;
+    for (cy = cy0; cy <= cy1; ++cy) {
+        uint64_t bits = g->row_mask[cy] & xmask;
+        uint32_t row_base = cy << 6;
+        while (bits != 0ULL) {
+            uint32_t cx = r2d_ctz64(bits);
+            const R2dEarNode_ *p = g->cells[row_base | cx];
+            bits &= (bits - 1ULL);
+            while (p != NULL) {
+                if (p != a && p != b && p != c &&
+                    p->pt.px >= tmin_x && p->pt.px <= tmax_x &&
+                    p->pt.py >= tmin_y && p->pt.py <= tmax_y &&
+                    r2d_point_in_tri(a->pt, b->pt, c->pt, p->pt) &&
+                    !r2d_pts_equal(p->pt, a->pt, 1e-12) &&
+                    !r2d_pts_equal(p->pt, b->pt, 1e-12) &&
+                    !r2d_pts_equal(p->pt, c->pt, 1e-12)) {
+                    return false;
+                }
+                p = p->next_z;
+            }
         }
-        p = p->prev_z;
-
-        if (n != a && n != c &&
-            n->pt.px >= tmin_x && n->pt.px <= tmax_x && n->pt.py >= tmin_y && n->pt.py <= tmax_y &&
-            r2d_point_in_tri(a->pt, b->pt, c->pt, n->pt) &&
-            !r2d_pts_equal(n->pt, a->pt, 1e-12) &&
-            !r2d_pts_equal(n->pt, b->pt, 1e-12) &&
-            !r2d_pts_equal(n->pt, c->pt, 1e-12)) {
-            return false;
-        }
-        n = n->next_z;
     }
-
-    while (p != NULL && p->z >= min_z) {
-        if (p != a && p != c &&
-            p->pt.px >= tmin_x && p->pt.px <= tmax_x && p->pt.py >= tmin_y && p->pt.py <= tmax_y &&
-            r2d_point_in_tri(a->pt, b->pt, c->pt, p->pt) &&
-            !r2d_pts_equal(p->pt, a->pt, 1e-12) &&
-            !r2d_pts_equal(p->pt, b->pt, 1e-12) &&
-            !r2d_pts_equal(p->pt, c->pt, 1e-12)) {
-            return false;
-        }
-        p = p->prev_z;
-    }
-
-    while (n != NULL && n->z <= max_z) {
-        if (n != a && n != c &&
-            n->pt.px >= tmin_x && n->pt.px <= tmax_x && n->pt.py >= tmin_y && n->pt.py <= tmax_y &&
-            r2d_point_in_tri(a->pt, b->pt, c->pt, n->pt) &&
-            !r2d_pts_equal(n->pt, a->pt, 1e-12) &&
-            !r2d_pts_equal(n->pt, b->pt, 1e-12) &&
-            !r2d_pts_equal(n->pt, c->pt, 1e-12)) {
-            return false;
-        }
-        n = n->next_z;
-    }
-
     return true;
 }
 
@@ -899,33 +858,46 @@ static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count, b
 {
     R2dEarNode_ *stop;
     uint32_t pass = 0u;
-    double min_x = 0.0, min_y = 0.0, inv_size = 0.0;
-    bool hashed = false;
+    R2dReflexGrid_ grid;
+    bool use_grid = false;
 
     if (ear == NULL || count < 3u) return true;
     ear = r2d_filter_ring(ear, &count);
     if (count < 3u) return true;
 
-    if (count > 80u) {
+    memset(&grid, 0, sizeof(grid));
+    if (count > 64u) {
         double max_x = ear->pt.px, max_y = ear->pt.py;
-        double dx, dy, sz;
+        double dx, dy;
         R2dEarNode_ *p = ear->next;
-        min_x = ear->pt.px;
-        min_y = ear->pt.py;
+        grid.min_x = ear->pt.px;
+        grid.min_y = ear->pt.py;
         while (p != ear) {
-            if (p->pt.px < min_x) min_x = p->pt.px;
+            if (p->pt.px < grid.min_x) grid.min_x = p->pt.px;
             if (p->pt.px > max_x) max_x = p->pt.px;
-            if (p->pt.py < min_y) min_y = p->pt.py;
+            if (p->pt.py < grid.min_y) grid.min_y = p->pt.py;
             if (p->pt.py > max_y) max_y = p->pt.py;
             p = p->next;
         }
-        dx = max_x - min_x;
-        dy = max_y - min_y;
-        sz = dx > dy ? dx : dy;
-        if (isfinite(sz) && sz > 1e-12) {
-            inv_size = 32767.0 / sz;
-            r2d_index_curve(ear, min_x, min_y, inv_size);
-            hashed = true;
+        dx = max_x - grid.min_x;
+        dy = max_y - grid.min_y;
+        grid.cells = (R2dEarNode_ **)lnv_arena_alloc(
+            tb->arena, R2D_GRID_CELLS * sizeof(R2dEarNode_ *), LNV_R2D_ALIGNOF(R2dEarNode_ *));
+        if (grid.cells != NULL && isfinite(dx) && isfinite(dy)) {
+            memset(grid.cells, 0, R2D_GRID_CELLS * sizeof(R2dEarNode_ *));
+            grid.inv_dx = (dx > 1e-12) ? (63.999999 / dx) : 0.0;
+            grid.inv_dy = (dy > 1e-12) ? (63.999999 / dy) : 0.0;
+            p = ear;
+            do {
+                p->z = -1;
+                p->prev_z = NULL;
+                p->next_z = NULL;
+                if (r2d_node_is_reflex(p)) {
+                    r2d_grid_insert(&grid, p);
+                }
+                p = p->next;
+            } while (p != ear);
+            use_grid = true;
         }
     }
 
@@ -938,12 +910,16 @@ static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count, b
             return r2d_emit_interior_tri(tb, prev->pt, ear->pt, next->pt, use_inset);
         }
 
-        if (hashed ? r2d_is_ear_hashed(ear, min_x, min_y, inv_size) : r2d_is_ear(ear)) {
+        if (use_grid ? r2d_is_ear_grid(ear, &grid) : r2d_is_ear(ear)) {
             if (!r2d_emit_interior_tri(tb, prev->pt, ear->pt, next->pt, use_inset)) return false;
+            if (use_grid) r2d_grid_remove(&grid, ear);
             r2d_remove_node(ear);
+            if (use_grid) {
+                r2d_grid_update_vertex(&grid, prev);
+                r2d_grid_update_vertex(&grid, next);
+            }
             count--;
-            /* Advance by 2 (Earcut stride-2) to produce balanced chord triangles instead of a
-             * diameter-spanning fan whose z-order range covers the entire polygon. */
+            /* Advance by 2 (Earcut stride-2) to produce balanced chord triangles. */
             ear = next->next;
             stop = next->next;
             pass = 0u;
@@ -962,7 +938,13 @@ static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count, b
                     double c_area = r2d_cross2(cur->prev->pt.px, cur->prev->pt.py,
                                                cur->pt.px, cur->pt.py, cn->pt.px, cn->pt.py);
                     if (fabs(c_area) <= 1e-9 || r2d_pts_equal(cur->pt, cn->pt, 1e-12)) {
+                        R2dEarNode_ *cp = cur->prev;
+                        if (use_grid) r2d_grid_remove(&grid, cur);
                         r2d_remove_node(cur);
+                        if (use_grid) {
+                            r2d_grid_update_vertex(&grid, cp);
+                            r2d_grid_update_vertex(&grid, cn);
+                        }
                         count--;
                         removed++;
                     }
@@ -983,6 +965,7 @@ static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count, b
                 double best_abs = DBL_MAX;
                 R2dEarNode_ *cur = ear;
                 uint32_t steps = count;
+                R2dEarNode_ *bp, *bn;
                 while (steps > 0u) {
                     double a = r2d_cross2(cur->prev->pt.px, cur->prev->pt.py,
                                           cur->pt.px, cur->pt.py, cur->next->pt.px, cur->next->pt.py);
@@ -998,9 +981,16 @@ static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count, b
                      * clip deterministically and preserve non-flipped orientation. */
                     best = ear;
                 }
-                if (!r2d_emit_interior_tri(tb, best->prev->pt, best->pt, best->next->pt, use_inset)) return false;
+                bp = best->prev;
+                bn = best->next;
+                if (!r2d_emit_interior_tri(tb, bp->pt, best->pt, bn->pt, use_inset)) return false;
+                if (use_grid) r2d_grid_remove(&grid, best);
                 r2d_remove_node(best);
-                ear = best->next;
+                if (use_grid) {
+                    r2d_grid_update_vertex(&grid, bp);
+                    r2d_grid_update_vertex(&grid, bn);
+                }
+                ear = bn;
                 stop = ear;
                 count--;
                 pass = 0u;

@@ -16,6 +16,31 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-RFC-03：`RFC-0014` 按审查意见修改并转 `Accepted`（Phase 3 控件与 `LnvListModel`）（分支 `neon/T3-RFC-03-phase3-widgets`，指向 `main`）
+
+状态：`in progress`（已按 PR #103 审查意见完成全部 6 项修改与 3 项未决问题定稿并转 `Accepted（2026-12-09，Claude）`：`LNV_WIDGETS_EXTENDED`、两层稳态分配口径 + `TD-019`、可选 `index_of_key` 与 `RESET` 规则、`SplitView.minSize`/`maxSize` 改 `Length`（48 dp / `auto`）、明确 `ListView`/`TabView` 语义树范围、`MenuItem.submenu` 非持有语义、`LNV_POPUP_SCRIM` 并删 `Dialog.scrimColor`；同步登记 `DECISIONS.md` 与 `TECH_DEBT.md`。本机已过 `check_repo.py`；待 Claude 核对后打 `merge-on-green`）。
+
+### 做了什么
+- `docs/rfc/0014-phase3-widgets-and-list-model.md`：核对 `include/lunivect/ui.h`、`metadata/ids.json`、`ScrollView.json`、`Slider.json`、`Window.json` 后起草完整公共 C API 与元数据设计，确保复用同名属性（`orientation`、`scrollOffset`、`gap`、`title`、`text`、`iconName`、`command`、`checked`）时类型与枚举序零冲突。
+
+---
+
+## 2026-12-09 · Neon · KI-043 剪耳空间索引优化：64×64 位掩码仅凹点 2D 网格（分支 `neon/KI-043-sawtooth-earclip`，指向 `main`）
+
+状态：`done (CI)`（PR #100 已合并；针对 PR #99 审查注记的 `sawtooth_65535_tess_ms` 244 ms 瓶颈，将 `src/render2d/path.c` 的 Morton z-order 线性扫描替换为 64×64 位掩码仅凹点 2D 空间网格，并在 `tests/render2d/test_render2d.c` 新增 65,535 点水平锯齿波形测试）。
+
+### 做了什么
+- `src/render2d/path.c`：
+  - 将 `r2d_earclip_ring` 的大环（`count > 64`）索引改为 64×64 仅凹点（reflex-only）2D 网格（独立归一化 X/Y 轴、512 字节 `uint64_t row_mask[64]` 驻留 L1 缓存、32 KiB 桶头数组从帧 `LnvArena` 分配保持稳态零堆分配、纯标准 C17 De Bruijn `r2d_ctz64` 无编译器扩展）；
+  - 当剩余凹点数 `reflex_count == 0`（凸多边形或剥完外齿后的内圈）时 `r2d_is_ear_grid` O(1) 返回；裁剪顶点及 Pass 1/Pass 2 退化清理后 O(1) 更新相邻顶点凹/凸状态（含自交多边形保守回插）；
+- `tests/render2d/test_render2d.c`：`render2d.<backend>.path_followups` 补充 65,535 点水平锯齿波形（顶边 y=24/68 交替、底边 y=104）填充像素验收；
+- `KNOWN_ISSUES.md`：更新 `KI-043` 记录与 Release 实测对比（`sawtooth_65535` 244.240 ms → **35.080 ms**，7.0× 加速；`sawtooth_4096` 1.520 ms → **0.710 ms**；`convex_4096` 0.751 ms → **0.553 ms**；`convex_65535` **19.709 ms**）。
+
+### 顺带核实（供 Claude 知悉）
+- 复核 `KNOWN_ISSUES.md` 时确认：`KI-040`（PR #51/#52）、`KI-041`（PR #57）、`KI-044`/`KI-045`/`KI-046`（PR #63）均已在前期 PR 中实现并带回归测试标为“已解决”。
+
+---
+
 ## 2026-12-09 · Neon · T2-BENCH-02 剩余部分（PR #99 审查修改）：Gallery B-R2D-UI、GPU 时间戳、DXGI 显存、Linux 基线与报告虚拟适配器脱敏（分支 `neon/T2-BENCH-02-bench-ext`，指向 `main`）
 
 状态：`in progress`（完成 `T2-BENCH-02` 全部剩余项并按 PR #99 审查意见在 `tools/bench/bench.py` 与既有报告中将虚拟显示适配器统一匿名化为 `virtual display adapter #1…#N`、去掉驱动版本、保留数量，新增 `test_virtual_display_adapters_sanitized` 测试并通过 15/15；合并 `main`（含 PR #98、#96）并将 `TASKS.md` 中 `T2-AI-01`、`T2-BENCH-02` 标为 `done`，注明 Phase 2 代码全部交付，仅剩负责人 Gallery 30 分钟体验验收与 R2 设备性能核对。本机验证：Windows 4 个预设、`test_bench.py` 15/15、`check_repo.py` 与 `schemas/benchmark-report.schema.json` 全过；Linux X11/Wayland、macOS、Android 待 CI 验证）。
