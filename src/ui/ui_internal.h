@@ -357,6 +357,8 @@ struct LnvUi {
     const LnvAllocator *alloc;
     LnvRender2D *render2d;
     LnvTextEngine *text;
+    LnvFontCollection *fonts;    /* retained; NULL = system fonts (RFC-0011 §2) */
+    uint32_t fonts_version;      /* bumped on lnv_ui_set_fonts to invalidate text caches */
     LnvTheme *theme;
     LnvUiHostServices host;
     bool has_host;
@@ -596,6 +598,7 @@ uint64_t lnv_theme_id_(const LnvTheme *theme);
 LnvResult lnv_uilay_init_(LnvUi *ui);
 void lnv_uilay_destroy_(LnvUi *ui);
 LnvResult lnv_uilay_run_(LnvUi *ui);
+void lnv_uilay_invalidate_all_measure_ext_(LnvUi *ui);
 LnvMeasureResult lnv_uilay_measure_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvConstraints outer_c);
 void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin);
 LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);

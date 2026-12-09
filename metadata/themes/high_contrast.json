@@ -18,6 +18,8 @@
     { "name": "color.accentPressed", "type": "Color", "value": "#FFFFFFFF" },
     { "name": "color.accentText", "type": "Color", "value": "#000000FF" },
     { "name": "color.danger", "type": "Color", "value": "#FF4040FF" },
+    { "name": "color.dangerHover", "type": "Color", "value": "#1AEBFFFF" },
+    { "name": "color.dangerPressed", "type": "Color", "value": "#FFFFFFFF" },
     { "name": "color.focusRing", "type": "Color", "value": "#FFFF00FF" },
     { "name": "font.size", "type": "Float", "value": 14.0 },
     { "name": "radius.sm", "type": "CornerRadii", "value": 2 },
@@ -104,6 +106,114 @@
         { "property": "background", "token": "color.accent" },
         { "property": "borderBrush", "token": "color.border" },
         { "property": "foreground", "token": "color.accentText" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "primary",
+      "states": ["hover"],
+      "setters": [
+        { "property": "background", "token": "color.accentHover" },
+        { "property": "borderBrush", "token": "color.border" },
+        { "property": "foreground", "token": "color.accentText" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "primary",
+      "states": ["pressed"],
+      "setters": [
+        { "property": "background", "token": "color.accentPressed" },
+        { "property": "borderBrush", "token": "color.border" },
+        { "property": "foreground", "token": "color.accentText" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "primary",
+      "states": ["disabled"],
+      "setters": [
+        { "property": "background", "token": "color.surface" },
+        { "property": "borderBrush", "token": "color.textDisabled" },
+        { "property": "foreground", "token": "color.textDisabled" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "ghost",
+      "setters": [
+        { "property": "background", "value": "#00000000" },
+        { "property": "borderBrush", "value": "#00000000" },
+        { "property": "foreground", "token": "color.text" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "ghost",
+      "states": ["hover"],
+      "setters": [
+        { "property": "background", "token": "color.surfaceHover" },
+        { "property": "borderBrush", "token": "color.border" },
+        { "property": "foreground", "token": "color.accentText" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "ghost",
+      "states": ["pressed"],
+      "setters": [
+        { "property": "background", "token": "color.surfacePressed" },
+        { "property": "borderBrush", "token": "color.border" },
+        { "property": "foreground", "token": "color.accentText" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "ghost",
+      "states": ["disabled"],
+      "setters": [
+        { "property": "background", "value": "#00000000" },
+        { "property": "borderBrush", "value": "#00000000" },
+        { "property": "foreground", "token": "color.textDisabled" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "danger",
+      "setters": [
+        { "property": "background", "token": "color.danger" },
+        { "property": "borderBrush", "token": "color.border" },
+        { "property": "foreground", "token": "color.accentText" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "danger",
+      "states": ["hover"],
+      "setters": [
+        { "property": "background", "token": "color.dangerHover" },
+        { "property": "borderBrush", "token": "color.danger" },
+        { "property": "foreground", "token": "color.accentText" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "danger",
+      "states": ["pressed"],
+      "setters": [
+        { "property": "background", "token": "color.dangerPressed" },
+        { "property": "borderBrush", "token": "color.danger" },
+        { "property": "foreground", "token": "color.accentText" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "danger",
+      "states": ["disabled"],
+      "setters": [
+        { "property": "background", "token": "color.surface" },
+        { "property": "borderBrush", "token": "color.textDisabled" },
+        { "property": "foreground", "token": "color.textDisabled" }
       ]
     },
     {

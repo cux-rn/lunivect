@@ -316,16 +316,31 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         return lnv_context_fail(ctx, LNV_ERR_WRONG_THREAD, "%s: called from wrong thread", fn);
     }
     if (desc != NULL) {
-        if (desc->size < sizeof(LnvUiDesc) || desc->flags != 0u) {
+        size_t min_sz = offsetof(LnvUiDesc, fonts);
+        if (desc->size < min_sz || desc->flags != 0u) {
             return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: invalid desc size or flags", fn);
         }
-        d = *desc;
+        d.render2d = desc->render2d;
+        d.text = desc->text;
+        d.theme = desc->theme;
+        d.host = desc->host;
+        d.flags = desc->flags;
+        d.initial_node_capacity = desc->initial_node_capacity;
+        if (LNV_DESC_HAS(desc, LnvUiDesc, fonts)) {
+            d.fonts = desc->fonts;
+        }
     }
     if (d.host != NULL && d.host->size < sizeof(LnvUiHostServices)) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: invalid host services size", fn);
     }
     if (d.theme != NULL && lnv_theme_context_(d.theme) != ctx) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: theme belongs to a different LnvContext", fn);
+    }
+    if (d.text != NULL && lnv_text_engine_context(d.text) != ctx) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: text engine belongs to a different LnvContext", fn);
+    }
+    if (d.fonts != NULL && d.text == NULL) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: fonts requires a non-NULL text engine", fn);
     }
 
     alloc = lnv_context_allocator(ctx);
@@ -337,6 +352,11 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     ui->alloc = alloc;
     ui->render2d = d.render2d;
     ui->text = d.text;
+    if (d.fonts != NULL) {
+        lnv_font_collection_retain(d.fonts);
+        ui->fonts = d.fonts;
+    }
+    ui->fonts_version = 1u;
     if (d.host != NULL) {
         ui->host = *d.host;
         ui->has_host = true;
@@ -387,6 +407,10 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         if (ui->theme != NULL) {
             lnv_theme_release(ui->theme);
             ui->theme = NULL;
+        }
+        if (ui->fonts != NULL) {
+            lnv_font_collection_release(ui->fonts);
+            ui->fonts = NULL;
         }
         lnv_uianim_destroy_(ui);
         lnv_uireg_destroy_(ui);
@@ -454,6 +478,10 @@ void lnv_ui_destroy(LnvUi *ui)
         lnv_theme_release(ui->theme);
         ui->theme = NULL;
     }
+    if (ui->fonts != NULL) {
+        lnv_font_collection_release(ui->fonts);
+        ui->fonts = NULL;
+    }
     lnv_uireg_destroy_(ui);
     lnv_handle_table_destroy(&ui->nodes);
     lnv_uival_pool_destroy_(&ui->strings);
@@ -463,6 +491,25 @@ void lnv_ui_destroy(LnvUi *ui)
     lnv_mutex_destroy(&ui->post_mutex);
     lnv_free(alloc, ui, sizeof(LnvUi), LNV_ALIGNOF(LnvUi));
     lnv_context_object_destroyed(ctx);
+}
+
+LnvResult lnv_ui_set_fonts(LnvUi *ui, LnvFontCollection *fonts)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_set_fonts");
+    if (r != LNV_OK) return r;
+    if (fonts != NULL && ui->text == NULL) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_set_fonts: UI has no text engine");
+    }
+    if (ui->fonts == fonts) return LNV_OK;
+    if (fonts != NULL) lnv_font_collection_retain(fonts);
+    if (ui->fonts != NULL) lnv_font_collection_release(ui->fonts);
+    ui->fonts = fonts;
+    ui->fonts_version++;
+    lnv_uilay_invalidate_all_measure_ext_(ui);
+    ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
+    return LNV_OK;
 }
 
 LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info)

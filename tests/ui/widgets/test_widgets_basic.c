@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lnv_test.h"
+#include "test_synth_font.h"
 #include "lunivect/ui.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -305,9 +307,247 @@ static void test_button_keyboard_pointer_command_and_variants(void)
     lnv_context_destroy(ctx);
 }
 
+static LnvColor8 wb_get_color(const LnvUi *ui, LnvNode node, LnvPropId prop)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    LNV_CHECK_OK(lnv_node_get(ui, node, prop, &v));
+    LNV_CHECK_EQ_U64(v.type, LNV_VALUE_COLOR);
+    return v.u.color;
+}
+
+static void test_button_variant_theme_and_text_hover_zero_alloc(void)
+{
+    WbAllocStats stats;
+    LnvAllocator alloc;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvTextEngine *te = NULL;
+    LnvFontCollection *fc = NULL;
+    uint8_t *ttf = NULL;
+    size_t ttf_size = 0u;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvNode root, col, btn_prim, ico, btn_txt;
+    LnvTheme *custom = NULL;
+    LnvColor8 fg_ico, fg_rest, fg_mid;
+    LnvValue bg_v;
+    LnvRect bb;
+    LnvEvent ev;
+    int64_t t_ms;
+    int cycle, step;
+
+    memset(&stats, 0, sizeof(stats));
+    alloc.alloc = wb_alloc;
+    alloc.realloc = wb_realloc;
+    alloc.free = wb_free;
+    alloc.user = &stats;
+    cd.allocator = &alloc;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ttf = lnv_build_synth_multiscript_ttf("LnvTestSans", &ttf_size);
+    LNV_REQUIRE(ttf != NULL && ttf_size > 0u);
+    {
+        LnvFontSource src;
+        LnvFontCollectionDesc fcd;
+        memset(&src, 0, sizeof(src));
+        memset(&fcd, 0, sizeof(fcd));
+        src.data = ttf;
+        src.data_size = ttf_size;
+        fcd.size = (uint32_t)sizeof(fcd);
+        fcd.sources = &src;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_REQUIRE(lnv_font_collection_create(te, &fcd, &fc) == LNV_OK);
+    }
+
+    /* 1. Verify Button variant maps to style classes and inherits white foreground to child Icon. */
+    ud.text = te;
+    ud.fonts = fc;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget_button(ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget_icon(ui) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn_prim) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ICON, &ico) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn_txt) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, ico, LNV_PROP_ICON_NAME, "check"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, btn_txt, LNV_PROP_TEXT, "Hover Button"));
+    LNV_CHECK_OK(lnv_node_append(ui, root, col));
+    LNV_CHECK_OK(lnv_node_append(ui, col, btn_prim));
+    LNV_CHECK_OK(lnv_node_append(ui, btn_prim, ico));
+    LNV_CHECK_OK(lnv_node_append(ui, col, btn_txt));
+
+    /* Default variant is secondary -> no variant class added. */
+    LNV_CHECK(!lnv_node_has_class(ui, btn_prim, "primary"));
+    LNV_CHECK(!lnv_node_has_class(ui, btn_prim, "secondary"));
+    LNV_CHECK(!lnv_node_has_class(ui, btn_prim, "danger"));
+
+    LNV_CHECK_OK(lnv_node_set_enum(ui, btn_prim, LNV_PROP_VARIANT, 0u)); /* primary */
+    LNV_CHECK(lnv_node_has_class(ui, btn_prim, "primary"));
+    wb_step(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+    fg_ico = wb_get_color(ui, ico, LNV_PROP_FOREGROUND);
+    LNV_CHECK_EQ_U64(fg_ico.r, 255u);
+    LNV_CHECK_EQ_U64(fg_ico.g, 255u);
+    LNV_CHECK_EQ_U64(fg_ico.b, 255u);
+
+    /* Switching variant removes old class and adds new class; secondary removes all variant classes. */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, btn_prim, LNV_PROP_VARIANT, 3u)); /* danger */
+    LNV_CHECK(!lnv_node_has_class(ui, btn_prim, "primary"));
+    LNV_CHECK(lnv_node_has_class(ui, btn_prim, "danger"));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, btn_prim, LNV_PROP_VARIANT, 1u)); /* secondary */
+    LNV_CHECK(!lnv_node_has_class(ui, btn_prim, "danger"));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, btn_prim, LNV_PROP_VARIANT, 0u)); /* back to primary */
+
+    /* 2. Custom theme overriding Button.primary background + Button:hover foreground transition! */
+    {
+        LnvStyleSetter s_base[2];
+        LnvStyleSetter s_prim[1];
+        LnvStyleSetter s_hover[2];
+        LnvStyleRule rules[3];
+        LnvThemeDesc td;
+        memset(s_base, 0, sizeof(s_base));
+        memset(s_prim, 0, sizeof(s_prim));
+        memset(s_hover, 0, sizeof(s_hover));
+        memset(rules, 0, sizeof(rules));
+        memset(&td, 0, sizeof(td));
+
+        s_base[0].property = "foreground";
+        s_base[0].value.type = LNV_VALUE_COLOR;
+        s_base[0].value.u.color = lnv_color8(20u, 20u, 20u, 255u);
+        s_base[1].property = "background";
+        s_base[1].value.type = LNV_VALUE_BRUSH;
+        s_base[1].value.u.brush.kind = LNV_PAINT_SOLID;
+        s_base[1].value.u.brush.color = lnv_color8(240u, 240u, 240u, 255u);
+
+        s_prim[0].property = "background";
+        s_prim[0].value.type = LNV_VALUE_BRUSH;
+        s_prim[0].value.u.brush.kind = LNV_PAINT_SOLID;
+        s_prim[0].value.u.brush.color = lnv_color8(18u, 148u, 88u, 255u); /* custom green primary */
+
+        s_hover[0].property = "foreground";
+        s_hover[0].value.type = LNV_VALUE_COLOR;
+        s_hover[0].value.u.color = lnv_color8(220u, 40u, 40u, 255u);
+        s_hover[0].transition_ns = 100LL * LNV_NS_PER_MS;
+        s_hover[0].transition_easing = lnv_easing_preset(LNV_EASE_STANDARD);
+        s_hover[1].property = "background";
+        s_hover[1].value.type = LNV_VALUE_BRUSH;
+        s_hover[1].value.u.brush.kind = LNV_PAINT_SOLID;
+        s_hover[1].value.u.brush.color = lnv_color8(210u, 220u, 235u, 255u);
+        s_hover[1].transition_ns = 100LL * LNV_NS_PER_MS;
+        s_hover[1].transition_easing = lnv_easing_preset(LNV_EASE_STANDARD);
+
+        rules[0].widget = "Button";
+        rules[0].setters = s_base;
+        rules[0].setter_count = 2u;
+        rules[1].widget = "Button";
+        rules[1].style_class = "primary";
+        rules[1].setters = s_prim;
+        rules[1].setter_count = 1u;
+        rules[2].widget = "Button";
+        rules[2].states = LNV_STATE_HOVER;
+        rules[2].setters = s_hover;
+        rules[2].setter_count = 2u;
+
+        td.size = (uint32_t)sizeof(td);
+        td.rules = rules;
+        td.rule_count = 3u;
+        LNV_REQUIRE(lnv_theme_create(ctx, &td, &custom) == LNV_OK);
+    }
+    LNV_CHECK_OK(lnv_ui_set_theme(ui, custom));
+    wb_step(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
+
+    LNV_CHECK_OK(lnv_node_get(ui, btn_prim, LNV_PROP_BACKGROUND, &bg_v));
+    LNV_CHECK_EQ_U64(bg_v.type, LNV_VALUE_BRUSH);
+    LNV_CHECK_EQ_U64(bg_v.u.brush.color.r, 18u);
+    LNV_CHECK_EQ_U64(bg_v.u.brush.color.g, 148u);
+    LNV_CHECK_EQ_U64(bg_v.u.brush.color.b, 88u);
+
+    /* 3. Warm up hover style set + animation slot, then prove ZERO allocs & ZERO frees across
+       repeated hover toggles and every frame of the 100ms foreground transition (layout pointer unchanged!). */
+    bb = lnv_node_window_bounds(ui, btn_txt);
+    LNV_CHECK(bb.w > 10.0f && bb.h > 10.0f);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.x = bb.x + bb.w * 0.5f;
+    ev.u.pointer.y = bb.y + bb.h * 0.5f;
+    ev.timestamp_ns = 48 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wb_step(ui, 400.0f, 300.0f, 48 * LNV_NS_PER_MS);
+    wb_step(ui, 400.0f, 300.0f, 200 * LNV_NS_PER_MS);
+    ev.u.pointer.x = 395.0f;
+    ev.u.pointer.y = 295.0f;
+    ev.timestamp_ns = 216 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wb_step(ui, 400.0f, 300.0f, 216 * LNV_NS_PER_MS);
+    wb_step(ui, 400.0f, 300.0f, 400 * LNV_NS_PER_MS);
+
+    fg_rest = wb_get_color(ui, btn_txt, LNV_PROP_FOREGROUND);
+    fg_mid = fg_rest;
+    t_ms = 416;
+    {
+        uint64_t a0 = stats.allocs;
+        uint64_t r0 = stats.reallocs;
+        uint64_t f0 = stats.frees;
+        for (cycle = 0; cycle < 3; ++cycle) {
+            ev.u.pointer.x = bb.x + bb.w * 0.5f;
+            ev.u.pointer.y = bb.y + bb.h * 0.5f;
+            ev.timestamp_ns = t_ms * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            for (step = 0; step < 8; ++step) {
+                wb_step(ui, 400.0f, 300.0f, t_ms * LNV_NS_PER_MS);
+                if (cycle == 0 && step == 3) {
+                    fg_mid = wb_get_color(ui, btn_txt, LNV_PROP_FOREGROUND);
+                }
+                t_ms += 16;
+            }
+            ev.u.pointer.x = 395.0f;
+            ev.u.pointer.y = 295.0f;
+            ev.timestamp_ns = t_ms * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            for (step = 0; step < 8; ++step) {
+                wb_step(ui, 400.0f, 300.0f, t_ms * LNV_NS_PER_MS);
+                t_ms += 16;
+            }
+        }
+        LNV_CHECK(fg_mid.r > fg_rest.r); /* foreground transition actually animated */
+        LNV_CHECK_EQ_U64(stats.allocs - a0, 0u);
+        LNV_CHECK_EQ_U64(stats.reallocs - r0, 0u);
+        LNV_CHECK_EQ_U64(stats.frees - f0, 0u);
+    }
+
+    /* 4. lnv_ui_set_fonts swaps font collection and re-measures cleanly; old LnvUiDesc size works via LNV_DESC_HAS. */
+    LNV_CHECK_OK(lnv_ui_set_fonts(ui, NULL));
+    wb_step(ui, 400.0f, 300.0f, (t_ms + 16) * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_set_fonts(ui, fc));
+    wb_step(ui, 400.0f, 300.0f, (t_ms + 32) * LNV_NS_PER_MS);
+    {
+        LnvUi *old_ui = NULL;
+        LnvUiDesc old_d = lnv_ui_desc_default();
+        old_d.size = (uint32_t)offsetof(LnvUiDesc, fonts);
+        LNV_CHECK_OK(lnv_ui_create(ctx, &old_d, &old_ui));
+        LNV_CHECK_EQ_INT(lnv_ui_set_fonts(old_ui, fc), LNV_ERR_INVALID_ARGUMENT); /* no text engine */
+        lnv_ui_destroy(old_ui);
+    }
+
+    lnv_theme_release(custom);
+    lnv_ui_destroy(ui);
+    lnv_font_collection_release(fc);
+    free(ttf);
+    lnv_text_engine_destroy(te);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_widgets_basic) = {
     {"ui.widgets.basic.panel_window_icon_and_semantics", test_panel_window_icon_and_semantics},
     {"ui.widgets.basic.text_wrap_max_lines_engine_and_zero_alloc", test_text_wrap_max_lines_engine_and_zero_alloc},
     {"ui.widgets.basic.button_keyboard_pointer_command_and_variants", test_button_keyboard_pointer_command_and_variants},
+    {"ui.widgets.basic.button_variant_theme_and_text_hover_zero_alloc", test_button_variant_theme_and_text_hover_zero_alloc},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_basic);

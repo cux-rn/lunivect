@@ -21,7 +21,7 @@ typedef struct LnvUiTextCache_ {
     uint8_t align;
     uint8_t wrap;
     uint8_t overflow;
-    LnvColor8 color;
+    uint32_t fonts_version;
     uint32_t max_lines;
     float line_height;
     float max_width;
@@ -34,7 +34,6 @@ typedef struct LnvUiTextCache_ {
 typedef struct LnvUiTextParams_ {
     const char *text;
     size_t text_len;
-    LnvColor8 color;
     float max_width;
     uint32_t max_lines;
     float line_height;
@@ -69,8 +68,8 @@ void lnv_w_arrange_single_child_(const LnvWidgetSelf *self, LnvRect content_rect
 void lnv_w_text_cache_fini_(LnvUi *ui, LnvUiTextCache_ *tc);
 LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextCache_ *tc,
                                            const LnvUiTextParams_ *p);
-void lnv_w_text_cache_draw_(LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin, LnvRect clip_rect,
-                            bool should_clip);
+void lnv_w_text_cache_draw_(const LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
+                            LnvRect clip_rect, bool should_clip, LnvColor8 color);
 
 /* Crisp vector icon renderer (DPI-independent, uses inherited foreground). */
 void lnv_w_draw_icon_(LnvCanvas *canvas, const char *name, LnvRect box, LnvColor8 color);

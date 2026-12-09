@@ -2158,7 +2158,7 @@ LnvResult lnv_ui_find_command(const LnvUi *ui, const char *name, LnvNode scope, 
         while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
             const LnvUiCmdEntry_ *ce = (const LnvUiCmdEntry_ *)payload;
             if (ce->scope.id == want_scope && ce->name != NULL && strcmp(ce->name, name) == 0) {
-                out_command->id = lnv_ui_encode_handle_(ui, raw);
+                out_command->id = lnv_uiev_encode_cmd_(ui, raw);
                 return LNV_OK;
             }
         }

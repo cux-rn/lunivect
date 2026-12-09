@@ -103,7 +103,6 @@ static LnvMeasureResult lnv_wb_text_measure_(const LnvWidgetSelf *self, LnvConst
         (void)lnv_uiprop_eval_(self->ui, n, p_lh, &v);
         if (v.type == LNV_VALUE_FLOAT && isfinite(v.u.f) && v.u.f > 0.0f) tp.line_height = v.u.f;
     }
-    tp.color = lnv_w_effective_fg_(self->ui, n);
     tp.max_width = constraints.max_width;
 
     m = lnv_w_text_cache_measure_(self->ui, n, &st->cache, &tp);
@@ -122,7 +121,8 @@ static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
     if (cr.w <= 0.0f || cr.h <= 0.0f) return;
     {
         bool clip_it = (st->cache.measured_w > cr.w + 0.5f || st->cache.measured_h > cr.h + 0.5f);
-        lnv_w_text_cache_draw_(canvas, &st->cache, lnv_vec2(cr.x, cr.y), cr, clip_it);
+        lnv_w_text_cache_draw_(self->ui, canvas, &st->cache, lnv_vec2(cr.x, cr.y), cr, clip_it,
+                               lnv_w_effective_fg_(self->ui, n));
     }
 }
 
@@ -193,7 +193,19 @@ static const LnvWidgetCallbacks lnv_cb_icon_ = {
 
 typedef struct LnvUiButtonState_ {
     LnvUiTextCache_ label_cache;
+    uint8_t applied_variant; /* LNV_BTN_VARIANT_* currently mapped to a style class */
 } LnvUiButtonState_;
+
+static const char *lnv_wb_button_variant_class_(uint32_t variant)
+{
+    switch (variant) {
+    case LNV_BTN_VARIANT_PRIMARY: return "primary";
+    case LNV_BTN_VARIANT_GHOST: return "ghost";
+    case LNV_BTN_VARIANT_DANGER: return "danger";
+    case LNV_BTN_VARIANT_SECONDARY:
+    default: return NULL;
+    }
+}
 
 static uint32_t lnv_wb_button_variant_(const LnvUi *ui, const LnvUiNode_ *n)
 {
@@ -206,20 +218,35 @@ static uint32_t lnv_wb_button_variant_(const LnvUi *ui, const LnvUiNode_ *n)
     return LNV_BTN_VARIANT_SECONDARY;
 }
 
-static LnvColor8 lnv_wb_button_fg_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t variant)
+static void lnv_wb_button_sync_variant_(const LnvWidgetSelf *self)
 {
-    if ((n->states & LNV_STATE_DISABLED) != 0u) {
-        return lnv_w_theme_color_(ui, n, "color.textDisabled", lnv_color8(154u, 164u, 178u, 255u));
+    LnvUiButtonState_ *st = (LnvUiButtonState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    uint32_t next_v;
+    const char *old_cls, *new_cls;
+    if (st == NULL || n == NULL) return;
+    next_v = lnv_wb_button_variant_(self->ui, n);
+    if (next_v == (uint32_t)st->applied_variant) return;
+    old_cls = lnv_wb_button_variant_class_(st->applied_variant);
+    new_cls = lnv_wb_button_variant_class_(next_v);
+    if (old_cls != NULL) (void)lnv_node_remove_class(self->ui, self->node, old_cls);
+    if (new_cls != NULL) (void)lnv_node_add_class(self->ui, self->node, new_cls);
+    st->applied_variant = (uint8_t)next_v;
+}
+
+static LnvResult lnv_wb_button_init_(const LnvWidgetSelf *self)
+{
+    LnvUiButtonState_ *st = (LnvUiButtonState_ *)self->state;
+    if (st != NULL) st->applied_variant = (uint8_t)LNV_BTN_VARIANT_SECONDARY;
+    lnv_wb_button_sync_variant_(self);
+    return LNV_OK;
+}
+
+static void lnv_wb_button_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    if (prop == LNV_PROP_VARIANT) {
+        lnv_wb_button_sync_variant_(self);
     }
-    if (!lnv_w_has_local_or_binding_(n, LNV_PROP_FOREGROUND)) {
-        if (variant == LNV_BTN_VARIANT_PRIMARY) {
-            return lnv_w_theme_color_(ui, n, "color.accentText", lnv_color8(255u, 255u, 255u, 255u));
-        }
-        if (variant == LNV_BTN_VARIANT_DANGER) {
-            return lnv_color8(255u, 255u, 255u, 255u);
-        }
-    }
-    return n->inherit_cache.foreground;
 }
 
 static void lnv_wb_button_fini_(const LnvWidgetSelf *self)
@@ -249,11 +276,9 @@ static LnvMeasureResult lnv_wb_button_measure_(const LnvWidgetSelf *self, LnvCon
         (void)lnv_uiprop_eval_(self->ui, n, p_text, &v);
         if (v.type == LNV_VALUE_STRING && v.u.str.len > 0u) {
             LnvUiTextParams_ tp;
-            uint32_t variant = lnv_wb_button_variant_(self->ui, n);
             memset(&tp, 0, sizeof(tp));
             tp.text = v.u.str.ptr;
             tp.text_len = v.u.str.len;
-            tp.color = lnv_wb_button_fg_(self->ui, n, variant);
             tp.max_width = constraints.max_width;
             tp.max_lines = 1u;
             tp.align = 1u; /* center */
@@ -279,55 +304,20 @@ static void lnv_wb_button_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, Ln
 {
     const LnvUiButtonState_ *st = (const LnvUiButtonState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    uint32_t variant;
     LnvCornerRadii radii;
 
     if (st == NULL || n == NULL || bounds.w <= 0.0f || bounds.h <= 0.0f) return;
-    variant = lnv_wb_button_variant_(self->ui, n);
     radii = lnv_w_node_radii_(self->ui, n);
 
-    /* Variant-driven surface override when caller did not set an explicit local background. */
-    if (!lnv_w_has_local_or_binding_(n, LNV_PROP_BACKGROUND) && variant != LNV_BTN_VARIANT_SECONDARY) {
-        LnvColor8 fill = lnv_color8(0u, 0u, 0u, 0u);
-        bool draw_fill = false;
-        if (variant == LNV_BTN_VARIANT_PRIMARY) {
-            if ((n->states & LNV_STATE_PRESSED) != 0u) {
-                fill = lnv_w_theme_color_(self->ui, n, "color.accentPressed", lnv_color8(30u, 64u, 175u, 255u));
-            } else if ((n->states & LNV_STATE_HOVER) != 0u) {
-                fill = lnv_w_theme_color_(self->ui, n, "color.accentHover", lnv_color8(29u, 78u, 216u, 255u));
-            } else {
-                fill = lnv_w_theme_color_(self->ui, n, "color.accent", lnv_color8(37u, 99u, 235u, 255u));
-            }
-            draw_fill = true;
-        } else if (variant == LNV_BTN_VARIANT_DANGER) {
-            LnvColor8 base = lnv_w_theme_color_(self->ui, n, "color.danger", lnv_color8(220u, 38u, 38u, 255u));
-            if ((n->states & LNV_STATE_PRESSED) != 0u) fill = lnv_w_color_darken_(base, 0.78f);
-            else if ((n->states & LNV_STATE_HOVER) != 0u) fill = lnv_w_color_darken_(base, 0.88f);
-            else fill = base;
-            draw_fill = true;
-        } else if (variant == LNV_BTN_VARIANT_GHOST) {
-            /* Clear secondary surface by painting window background? No: ghost paints hover/press pill only. */
-            if ((n->states & LNV_STATE_PRESSED) != 0u) {
-                fill = lnv_w_theme_color_(self->ui, n, "color.surfacePressed", lnv_color8(216u, 222u, 232u, 255u));
-                draw_fill = true;
-            } else if ((n->states & LNV_STATE_HOVER) != 0u) {
-                fill = lnv_w_theme_color_(self->ui, n, "color.surfaceHover", lnv_color8(230u, 234u, 240u, 255u));
-                draw_fill = true;
-            }
-        }
-        if (draw_fill && fill.a > 0u) {
-            LnvPaint p = lnv_paint_solid(fill);
-            lnv_canvas_fill_rounded_rect(canvas, bounds, radii, &p);
-        }
-    }
-
-    /* Draw label when no explicit child content is attached. */
+    /* Surface & border are painted by the generic draw pass from theme rules (Button, Button.primary/ghost/danger).
+       Draw label when no explicit child content is attached. */
     if (n->first_child.id == 0u && st->label_cache.layout != NULL) {
         LnvRect cr = lnv_w_content_rect_(n, bounds);
         float tx = cr.x + fmaxf(0.0f, (cr.w - st->label_cache.measured_w) * 0.5f);
         float ty = cr.y + fmaxf(0.0f, (cr.h - st->label_cache.measured_h) * 0.5f);
         bool clip_it = (st->label_cache.measured_w > cr.w + 0.5f || st->label_cache.measured_h > cr.h + 0.5f);
-        lnv_w_text_cache_draw_(canvas, &st->label_cache, lnv_vec2(tx, ty), cr, clip_it);
+        lnv_w_text_cache_draw_(self->ui, canvas, &st->label_cache, lnv_vec2(tx, ty), cr, clip_it,
+                               lnv_w_effective_fg_(self->ui, n));
     }
 
     lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, radii);
@@ -360,8 +350,8 @@ static bool lnv_wb_button_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
 }
 
 static const LnvWidgetCallbacks lnv_cb_button_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, lnv_wb_button_fini_, lnv_wb_button_measure_, lnv_wb_button_arrange_,
-    lnv_wb_button_draw_, lnv_wb_button_event_, NULL, NULL, NULL
+    (uint32_t)sizeof(LnvWidgetCallbacks), lnv_wb_button_init_, lnv_wb_button_fini_, lnv_wb_button_measure_,
+    lnv_wb_button_arrange_, lnv_wb_button_draw_, lnv_wb_button_event_, NULL, lnv_wb_button_prop_changed_, NULL
 };
 
 /* ==== Registration Functions (Declared in include/lunivect/ui_widgets.h) ===================== */
