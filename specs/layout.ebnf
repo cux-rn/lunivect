@@ -1,14 +1,18 @@
-(* Lunivect Layout language (.lnvl) -- grammar draft v0.1, 2026-12-01
-   Status: DRAFT, not frozen. Normative once ADR-0006 is Accepted and Phase 3 freezes v1.
+(* Lunivect Layout language (.lnvl) -- grammar v1.0, frozen 2026-12-09
+   Status: Normative (v1.0 frozen per RFC-0015 & ADR-0006 Accepted, 2026-12-09, Claude).
    Notation: ISO/IEC 14977 EBNF. Whitespace and comments may appear between any two tokens
-   and are preserved as trivia in the CST.
+   and are preserved as trivia in the lossless CST.
 
-   Design constraint: every document is a strict subset of a Lua table constructor, so that
-   "return " .. document is a valid Lua expression. Lunivect never executes Lua. *)
+   Design constraint: every valid document is a strict subset of a Lua 5.4/5.5 table
+   constructor, so that (after stripping an optional leading UTF-8 BOM) prepending "return "
+   if absent yields a valid Lua chunk accepted by load(). Lunivect never executes Lua and
+   has zero Lua runtime dependency. *)
 
 (* ---------- Document ---------- *)
-document       = [ version_pragma ] , [ "return" ] , node , [ ";" ] ;
-version_pragma = "--!" , ws , "lnvl" , ws , digit , { digit } , newline ;   (* lexically a Lua comment *)
+document       = [ bom ] , [ version_pragma ] , [ "return" ] , node , [ ";" ] ;
+bom            = ? UTF-8 byte order mark 0xEF 0xBB 0xBF, valid ONLY at byte offset 0 ? ;
+version_pragma = "--!" , ws , "lnvl" , ws , digit , { digit } , [ ws ] , ( newline | eof ) ;
+                 (* lexically a Lua line comment; valid only on line 1 (after optional BOM) *)
 
 (* ---------- Nodes ---------- *)
 node           = "{" , type_name , [ sep , [ elements ] ] , "}" ;
@@ -18,15 +22,15 @@ type_name      = name , { "." , name } ;
 
 (* ---------- Fields and values ---------- *)
 field          = name , "=" , value
-               | "[" , string , "]" , "=" , value ;
+               | "[" , string , "]" , "=" , value ;  (* attached properties: ["Grid.row"] = 1 *)
 value          = literal | node | value_table | intrinsic ;
-literal        = string | number | "true" | "false" | "nil" ;
+literal        = string | [ "-" ] , number | "true" | "false" | "nil" ;
 
-(* A value table never starts with a bare name; this is what distinguishes it from a node.
-   Disambiguation needs two tokens of lookahead after "{":
+(* A value table never starts with a bare node type_name; disambiguation requires LL(2) after "{":
      name followed by ";" "," "}" "."               -> node
      name followed by "="                            -> value_table (field item)
-     intrinsic_name followed by string "{" "("       -> value_table (intrinsic item) *)
+     intrinsic_name followed by string "{" "("       -> value_table (intrinsic item)
+     anything else (literal, "[", "{", "}")          -> value_table *)
 value_table    = "{" , [ items ] , "}" ;
 items          = item , { sep , item } , [ sep ] ;
 item           = field | value ;
@@ -58,8 +62,9 @@ hexadecimal    = "0" , ( "x" | "X" ) , ( hex , { hex } , [ "." , { hex } ] | "."
 hex            = digit | "a" | ... | "f" | "A" | ... | "F" ;
 
 comment        = "--" , ( long_string | { any_char - newline } ) ;
-ws             = " " | "\t" , { " " | "\t" } ;
+ws             = ( " " | "\t" ) , { " " | "\t" } ;
 newline        = "\n" | "\r\n" | "\r" ;
+eof            = ? end of input ? ;
 
-(* Binding expression strings (the string argument of `bind`) use a separate grammar,
-   see docs/layout/01-layout-language.md section 6. It is pure and bounded. *)
+(* Binding expression strings (the decoded string argument of `bind`) use a separate pure,
+   bounded expression grammar; see docs/rfc/0015-layout-v1.md §3.1. *)

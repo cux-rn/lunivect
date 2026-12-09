@@ -252,3 +252,11 @@
   - **未决问题 1（Feeder 线程模型与定时等待）**：采纳每活跃 feeder 一条独立轻线程（不占 `LnvJobExecutor`）+ `LNV_MEDIA_FEEDER_MANUAL`；环满时 feeder 线程用**定时等待**（按环内剩余时长一半计算并钳位），仅属主线程在 `seek`/`queue_next`/`destroy` 时通过条件变量唤醒，音频实时线程永远不发信号。
   - **未决问题 2（无缝切换旧解码器交接与边界）**：采纳 `lnv_media_audio_feeder_take_finished(feeder, &out_decoder, &out_boundary_frame, &out_boundary_ns)`；删去 `queue_next` 的边界输出参数，改为在真实切换时刻按流 content 时间记录并通过 `take_finished` 返回，旧解码器与源由应用销毁。
   - **其他关键定稿**：`feeder_seek` 改为异步零 IO（仅支持 `LNV_MEDIA_SEEK_EXACT`）；`LnvMediaReader` 增加可选线程安全 `cancel` 回调，后台解码/IO 错误停止推送并调用 `mark_eos` 于 `last_decode_error` 上报；解码器挂载 feeder 期间应用禁调（Debug 断言）；明确 MP3（`dr_mp3` LAME/Xing）、AAC/ALAC（`iTunSMPB`/`elst`）与 Opus（`pre_skip` + 末页 `granulepos`）无缝裁剪规则；Windows Layer 3 MF 容忍既有 STA（`RPC_E_CHANGED_MODE`）且 `MFStartup`/`MFShutdown` 引用计数管理；Opus 默认应用 `output_gain` 且 `R128_*` 相对其后电平；禁止有损整数变窄（返回 `INVALID_ARGUMENT`）；`LnvMediaAudioFeeder` 置独立 TU 仅在 `LNV_ENABLE_AUDIO=ON` 编译，支持 `MEDIA=ON` + `AUDIO=OFF` 独立构建；多值标签首值入字段、其余入 `extra_tags`，封面类型 `0..20` 原样透传。
+- 2026-12-09 · Claude（架构）：**RFC-0015（Layout v1）未决问题 OQ-1–OQ-5 与 `RFC-0011` §9 路径修订决定**（PR #112 审查）：
+  - **OQ-1（`lnv_ui_find`）**：保留 3 参数签名并扩展 `'/'` 分段查找，新增 `lnv_node_name`；`lnv_node_set_name` 新增拒绝 `'/'`，`""` 维持与 `NULL` 相同（清除名称）。
+  - **OQ-2（命名处理器）**：`lnv_ui_register_handler` 重名返回 `LNV_ERR_ALREADY_EXISTS`。
+  - **OQ-3 与 `RFC-0011` §9 路径修订**：`Repeat` 走路径协议，同时正式修订 `RFC-0011` §9 路径文法为 `path = ident , { "." , ident | "[" , index , "]" }`（`index` 为 `0` 或无前导零十进制数 `<= INT32_MAX`，每个 `[i]` 计入 16 段上限，总长 ≤ 256 字节）；`LnvStore` 以 `.` 与 `[` 为段边界做校验与前缀通知；增删重排通知 `<items_path>`，单字段变更通知完整路径。
+  - **OQ-4（v1 边界裁剪）**：集合过滤、ICU 复数、`Storyboard` 不进 v1；组件参数默认值与 `{ Slot; }` 插槽进 v1（同步写入 `docs/layout/01-layout-language.md` §14）。
+  - **OQ-5（冻结时机）**：`specs/layout.ebnf` 标 `Normative` 与 `ADR-0006` 转 `Accepted` 放在 `T3-LAY-01` PR 中随 Lua 5.4/5.5 兼容测试一并提交。
+  - **其余定稿**：`.lnvlb` 中 `ENUM`/`FLAGS` 按值名存字符串池索引并实例化时按 `value_names` 重映射；整数溢出报求值错；`uses` 静态链接为自包含 `.lnvlb` 且 `load_binary` 忽略 `desc->fs`。
+- 2026-12-09 · Claude（架构）：**RFC-0015 与 ADR-0006 语法部分 Accepted，`specs/layout.ebnf` 冻结为 v1.0 `Normative`**（PR #112 复审通过 + `T3-LAY-01` 落地）：确认 `.lnvl` v1 语法、无损绿红 CST 与 Lua 5.4/5.5 兼容校验门禁。

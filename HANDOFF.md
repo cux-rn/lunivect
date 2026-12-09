@@ -6,7 +6,7 @@
 
 ## 2026-12-09 · Neon · T3-MED-01：Media 音频解码（Layer 1–3）、自研只读元数据解析器、`LnvMediaAudioFeeder`、9 项 Fuzz 与零链接门禁（分支 `neon/T3-MED-01-media-audio`，指向 `main`）
 
-状态：`in progress`（按已接受的 `RFC-0013`、`ADR-0015` 实现 `Lunivect::Media` 全部公共 API，落实 PR #113 非阻塞项 #1（`lnv_opus` 仅编译解码器、编码器拆至测试专用 `lnv_opus_test_enc` 且零链接校验断言无 `opus_encode*`/`silk_Encode*`）及 PR #109 两项非阻塞项（`write_pcm` 前 `acquire` 检查 `seek_pending` 并补单测；Windows MF 按对象配对调用 `MFStartup`/`MFShutdown` 零全局状态）。本机 Windows 四预设、`MEDIA=OFF` 零链接 + `MEDIA=ON --expect-present` 反证与 `MEDIA=ON + AUDIO=OFF` 独立构建验证通过；Linux/macOS/Android 与 9 项 libFuzzer 待 CI 验证）。
+状态：`in progress`（按已接受的 `RFC-0013`、`ADR-0015` 实现 `Lunivect::Media` 全部公共 API，落实 PR #113 非阻塞项 #1（`lnv_opus` 仅编译解码器、编码器拆至测试专用 `lnv_opus_test_enc` 且零链接校验断言无 `opus_encode*`/`silk_Encode*`）、PR #109 两项非阻塞项（`write_pcm` 前 `acquire` 检查 `seek_pending` 并补单测；Windows MF 按对象配对调用 `MFStartup`/`MFShutdown` 零全局状态），以及 PR #117 审查 2 项修改（Windows MF 改为每个入口配对 `CoInitializeEx(MTA)`/`CoUninitialize` 跨线程安全 + STA 打开→真实 feeder 线程解码与 Seek→第三线程销毁单测；清理 `media_metadata.c` 注释）。本机 Windows 四预设、`MEDIA=OFF` 零链接 + `MEDIA=ON --expect-present` 反证与 `MEDIA=ON + AUDIO=OFF` 独立构建验证通过；Linux/macOS/Android 与 9 项 libFuzzer 待 CI 验证）。
 
 ### 做了什么
 - **公共头文件、构建隔离与生成文档（`include/lunivect/media.h`、`include/lunivect.h`、`CMakeLists.txt`、`src/media/CMakeLists.txt`、`third_party/CMakeLists.txt`）**：
@@ -17,21 +17,53 @@
   - 64 位原生 OS 文件读（永不 mmap，支持 RF64 > 4 GiB）、非原生 `LnvFileSystem` 前向流、≤ 1 GiB 内存源、自定义 `LnvMediaReader`（含线程安全 `cancel`）；魔数嗅探 + 256 MiB 以内超大 ID3v2 跳过；严格按 `ADR-0015` §3 区分 `INVALID_DATA`/`UNSUPPORTED`/`LIMIT_EXCEEDED`、拒绝有损整数变窄（`INVALID_ARGUMENT`）、`read_frames > 65536` 拉取式短读；
   - Layer 1 `dr_libs`（`DR*_API static` 隐藏符号 + `LnvAllocator` 桥接）：WAV/RF64、FLAC 16/24-bit 无损直通、MP3（LAME/Xing 延迟与尾部填充自动裁剪）；
   - Layer 2 `xiph`：Ogg Opus（默认应用 `OpusHead.output_gain`、`pre_skip`、EOS 页 `granulepos` 尾裁剪、80 ms 预滚精确 Seek、串接 Ogg 检出）与 Ogg Vorbis；
-  - Layer 3 平台框架（运行时探测，绝不写死）：Windows `LoadLibraryW` 延迟加载 `mfplat.dll`/`mfreadwrite.dll`（零静态导入）+ 自定义 `IMFByteStream` + `RPC_E_CHANGED_MODE` STA 容忍 + **按对象配对 `MFStartup`/`MFShutdown`（PR #109 #2）**；macOS `AudioFileOpenWithCallbacks` + `ExtAudioFileWrapAudioFileID`；Android 运行时探测 API 级别；Linux 返回 `LNV_ERR_UNSUPPORTED`。
+  - Layer 3 平台框架（运行时探测，绝不写死）：Windows `LoadLibraryW` 延迟加载 `mfplat.dll`/`mfreadwrite.dll`（零静态导入）+ 自定义 `IMFByteStream` + **每个 MF 入口（caps/open/read/seek/close）按线程配对 `CoInitializeEx(MTA)`/`CoUninitialize`（`RPC_E_CHANGED_MODE` STA 容忍不减计数，RFC-0013 §3.5 / PR #117 #1）** + **按对象配对 `MFStartup`/`MFShutdown`（PR #109 #2）**；macOS `AudioFileOpenWithCallbacks` + `ExtAudioFileWrapAudioFileID`；Android 运行时探测 API 级别；Linux 返回 `LNV_ERR_UNSUPPORTED`。
 - **自研只读元数据解析器（`src/media/media_metadata.c`）**：
   - 纯 C17 Arena 分配不可变快照（与 `source` 解耦），覆盖 ID3v2.2/2.3/2.4（synchsafe、unsync、UTF-16 BOM/BE、UTF-8 + `U+FFFD`、enc=0 原始字节保留 + `is_legacy_8bit`）+ ID3v1 + WAV `ID3 `、FLAC Vorbis Comment + PICTURE、Ogg Vorbis/Opus 标签（`R128_*` + Base64 ≤ 22 MiB 前置检查）、MP4/M4A atoms（`moov`/`udta`/`meta`/`ilst`/`covr`/`iTunSMPB`/`elst`）；多值字段首值入字段、其余进 `extra_tags`；21 种封面类型 `0..20` 透传；单项超限跳过置精确 `LNV_MEDIA_TRUNC_*` 返回 `LNV_OK`。
 - **`LnvMediaAudioFeeder` 供流桥接（`src/media/audio_feeder.c`）**：
   - 独立轻线程 + 定时等待 `clamp(buffered_ms/2, 2 ms, 20 ms)`（音频线程永不发信号）+ `LNV_MEDIA_FEEDER_MANUAL`；异步零 IO `feeder_seek`（仅 `EXACT`）；**每次 `write_pcm` 前以 `LNV_ATOMIC_ACQUIRE` 检查 `seek_pending` 并立即丢弃旧位置未写出缓冲（PR #109 #1）**；无缝 `queue_next` + `take_finished` 精确切换点；后台错误转 `mark_eos` + `last_decode_error`；`feeder_destroy` 调 `reader->cancel` 打断阻塞读并安全回收。
 - **测试、9 项 Fuzz 与零链接门禁（`tests/media/test_media.c`、`tests/fuzz/fuzz_media_*.c`、`tools/checks/check_media_zero_link.py`、`.github/workflows/ci.yml`）**：
-  - `media.decode`、`media.metadata`、`media.feeder`、`media.platform` 覆盖全部解码/裁剪/超限/元数据/1000 次异步 Seek/PR #109 #1 竞态/无缝交接/`cancel`/Windows STA+MTA；
+  - `media.decode`、`media.metadata`、`media.feeder`、`media.platform` 覆盖全部解码/裁剪/超限/元数据/1000 次异步 Seek/PR #109 #1 竞态/无缝交接/`cancel`/Windows STA 打开→真实 feeder 线程解码与 Seek→第三线程（STA 与无 COM）销毁并校验 COM 引用计数平衡；
   - 9 个 libFuzzer 目标（5 解码 + 4 元数据）及种子语料接入 CTest 回放与 CI 60 s 冒烟；
   - `tools/checks/check_media_zero_link.py` 在 Windows / Linux / macOS CI 检验 `MEDIA=OFF` 零链接 + `MEDIA=ON --expect-present` 反证（含无 Opus 编码器与无静态 MF 导入），并在 Linux CI 验证 `MEDIA=ON + AUDIO=OFF` 独立构建。
 
 ---
 
+## 2026-12-09 · Neon · T3-LAY-01：Layout v1 词法/语法/无损 Green-Red CST/增量解析/格式化与 `specs/layout.ebnf` 冻结（分支 `neon/T3-LAY-01-layout-syntax`，基于并指向 `neon/T3-RFC-04-layout-v1`）
+
+状态：`done (CI)`（PR #116 已合并入 `main`；按已接受的 `RFC-0015` 实现独立 `lunivect_layout_syntax` 静态库，仅依赖 `Lunivect::Core`；将 `specs/layout.ebnf` 冻结为 v1.0 Normative、`ADR-0006` 转为 `Accepted` 并登记 `DECISIONS.md`；已通过全部 CI 含 Lua 5.4 正例解析校验与 `fuzz_layout_syntax` 60 秒冒烟）。
+
+### 做了什么
+- **文法冻结与决策落地**：
+  - `specs/layout.ebnf`：标注为 **v1.0 Normative**，补齐 `[ bom ]`、修正 `ws`（至少一空格/制表）、`version_pragma` 尾随 `[ ws ] , ( newline | eof )` 及带可选一元负号的数字字面量 `[ "-" ] , number`，与 `RFC-0015` §2–§3 完全一致；
+  - `docs/adr/0006-layout-language.md`：状态更新为 **Accepted**（扩展名 2026-12-01 负责人；文法 2026-12-09 Claude，`RFC-0015`），并在 `DECISIONS.md` 登记；
+- **`src/layout/syntax/`（`lunivect_layout_syntax`，仅依赖 `Lunivect::Core`）**：
+  - `lnvl_syntax.h` / `lnvl_syntax_internal.h`：定义全量词法/语法/绿色不可变树/扁平红色视图、零拷贝 AST 视图、增量编辑、格式化与 `RFC-0015` 全部限制（16 MiB 源码、256 层深度、65,536 节点、256 诊断）；
+  - `lnvl_lexer.c`：单遍无损 UTF-8 词法器，覆盖偏移 0 BOM 校验、首行 `--! lnvl <N>`、短/长字符串与完整 Lua 转义（含 `\z`、`\xHH`、`\u{...}`、`\ddd`）、十进制/十六进制浮点与整数、行/长块注释、7 个内建函数、22 个 Lua 保留字与 `LNVL1001`–`LNVL1009` 诊断；提供 `lnvl_unescape_string` / `lnvl_parse_number_i64` / `lnvl_parse_number_f64`；
+  - `lnvl_parser.c`：LL(2) 递归下降解析器、100% 字节无损 Green CST 构建、`{ "}", ";", "," }` 同步点错误恢复（`LNVL2001`–`LNVL2008` + `LNVL6001`）、安全点增量词法复用与引用计数 `LnvlGreenStore_` 跨版本绿色子树复用；
+  - `lnvl_ast.c`：O(log L) 行号表、扁平连续兄弟红树与无损打印 `lnvl_cst_print`、零拷贝 `LnvlNodeView`/`LnvlFieldView`/`LnvlValueView`/`LnvlTableView`/`LnvlIntrinsicView`；
+  - `lnvl_format.c`：保注释/BOM/版本头格式化（规范 4 空格 + `;` 与 `preserve_local_style` 局部风格推断，幂等，含错文档原样输出）；
+- **测试、Fuzz 与 CI 校验**：
+  - `tests/layout/test_layout_syntax.c`（`layout.syntax`）：333 份正例（覆盖全部文法分支与真实 UI 树）、≥ 320 份负例（覆盖全部 `LNVL1xxx`/`LNVL2xxx` 错误码）、120 步增量解析与全量解析严格等价（断言绿色节点复用 `>= 2` 与词法复用）、AST 视图/解转义/数值解析、格式化保注释与幂等、257 层超深嵌套 `LNVL2003`、`LNVL_PARSE_FAST` 与 60 步 OOM 注入零泄漏；
+  - `tools/checks/check_layout_lua.py` + `.github/workflows/ci.yml`：Linux `linux-clang-debug` 安装 `lua5.4` 并用 `lua5.4` 的 `load()` 验证全部 ≥ 300 份正例均为合法 Lua 语法；
+  - `tests/fuzz/fuzz_layout_syntax.c` + `tests/fuzz/corpus/layout_syntax/`：libFuzzer 目标验证任意字节输入不崩溃、`print(parse(s)) == s`、单字节增量等价与格式化幂等，已接入 CI 60 秒 fuzz 冒烟与所有平台语料回放。
+
+---
+
+## 2026-12-09 · Neon · T3-RFC-04（PR #112 审查修改）：`RFC-0015` 按全部 12 条审查意见与 OQ-1–OQ-5 决定修订并转 `Accepted`（分支 `neon/T3-RFC-04-layout-v1`，指向 `main`）
+
+状态：`done (CI)`（PR #112 已合并入 `main`；落实全部 OQ-1–OQ-5 决定、第 1–7 条必改项与第 8–12 条细节修订，同步修订 `docs/rfc/0011-ui-core-api.md` §9、`docs/layout/01-layout-language.md` §14 LQ-2–LQ-5 与 `DECISIONS.md`，并将 `docs/rfc/0015-layout-v1.md:3` 标为 `Accepted（2026-12-09，Claude）`）。
+
+### 做了什么
+- 落实 OQ-1–OQ-5 决定并记入 `DECISIONS.md`：`lnv_ui_find` 三参扩展 `'/'` 路径 + `lnv_node_name` + `lnv_node_set_name` 拒绝 `'/'`、`""` 等同 `NULL` 清除；`lnv_ui_register_handler` 重名返回 `LNV_ERR_ALREADY_EXISTS`；同意 v1 裁剪并在 `docs/layout/01-layout-language.md` §14 LQ-2–LQ-5 写明结论；`specs/layout.ebnf` 标 `Normative` 与 `ADR-0006` 转 `Accepted` 随 `T3-LAY-01` 同交；
+- 必改项 1–7：`RFC-0015` 正式修订 `RFC-0011` §9 路径文法（支持 `[index]`，`.` 与 `[` 均为段边界，16 段/256 B 上限）与集合变更通知协议并在 `RFC-0011` §9 加注；`.lnvlb` `VALP` 中 `ENUM`/`FLAGS` 改为按值名存字符串池索引并在实例化时按 `value_names` 重映射；定义 `lnv_layout_apply_patch` 失败后实例有效性/节点双态一致性/收敛性/多文档引用保活契约及 OOM 注入测试；整数溢出唯一定为报求值错；`fmt`（locale 无关、`DOUBLE` 固定 `%.14g` 并给例）、`round`/`floor`/`ceil`（返回 `INT64`、0.5 远离零、越界报错）、`len`（纯字符串，去掉集合双重语义）；补全表达式单/双引号解码规则、保留标识符列表、`param.<ident>` 语法与 `tr()` 接受 `bind` 参数；`uses` 静态链接为自包含 `.lnvlb` 且 `load_binary` 忽略 `desc->fs`；
+- 细节项 8–12：写明 `LnvLayoutDiag` 字符串生命周期、`load_*` `desc->fs` 调用线程语义、CRC32 覆盖全文件（crc32 字段置 0）且解码器逐字段小端读取、`layoutc check --handlers`/`--model-schema` 文件格式与 CI Lua `load()` 去 BOM 说明。
+
+---
+
 ## 2026-12-09 · Neon · T3-AUD-02：Audio DSP 混音图（EQ / 限幅器 / Signalsmith Stretch）、KISS FFT 频谱抽头、波形峰值金字塔与 BPM 检测（分支 `neon/T3-AUD-02-audio-dsp-analysis`，基于并指向 `neon/T3-AUD-01-audio-core`）
 
-状态：`in progress`（按已接受的 `RFC-0012` §5.4–§5.5 与 `ADR-0014` 完整实现全部 10 个原延期 `T3-AUD-02` Audio API，清空 `docs/status/feature-matrix.md` 中全部 10 条 Audio `LNV_ERR_NOT_IMPLEMENTED` 登记，并顺带落实 PR #113 非阻塞项 #3 将 `libogg 1.3.6` `framing.c:649` Clang UBSan 例外登记为 `KNOWN_ISSUES.md` `KI-052`。本机 Windows 全部 4 个预设 `win-msvc-debug`、`win-msvc-release`（含动态库 `lunivect.dll`）、`win-msvc-asan`、`win-clang-debug`（开 `-DLNV_WARNINGS_AS_ERRORS=ON`）与独立 `LNV_AUDIO_STRETCH=OFF` 均通过全部 8 组 Audio 测试（含 `audio.dsp`、`audio.analysis` 与挂载 10 段 EQ + 5 ms 前视限幅器 + Signalsmith Stretch 实时变速变调的 `audio.rt_probe` 1,000 次回调 `0 allocs / 0 frees / 0 new / 0 delete / 0 logs`），`check_repo.py` 全绿；Linux / macOS / Android 与 TSan / `shared.exports` 待 CI 验证；0.5×–2.0× 变速与 ±12 半音变调盲听评估待负责人实机验收）。
+状态：`done (CI)`（PR #115 已合并入 `main`；按已接受的 `RFC-0012` §5.4–§5.5 与 `ADR-0014` 完整实现全部 10 个原延期 `T3-AUD-02` Audio API，清空 `docs/status/feature-matrix.md` 中全部 10 条 Audio `LNV_ERR_NOT_IMPLEMENTED` 登记，并顺带落实 PR #113 非阻塞项 #3 将 `libogg 1.3.6` `framing.c:649` Clang UBSan 例外登记为 `KNOWN_ISSUES.md` `KI-052`。本机 Windows 全部 4 个预设 `win-msvc-debug`、`win-msvc-release`（含动态库 `lunivect.dll`）、`win-msvc-asan`、`win-clang-debug`（开 `-DLNV_WARNINGS_AS_ERRORS=ON`）与独立 `LNV_AUDIO_STRETCH=OFF` 均通过全部 8 组 Audio 测试（含 `audio.dsp`、`audio.analysis` 与挂载 10 段 EQ + 5 ms 前视限幅器 + Signalsmith Stretch 实时变速变调的 `audio.rt_probe` 1,000 次回调 `0 allocs / 0 frees / 0 new / 0 delete / 0 logs`），`check_repo.py` 全绿；0.5×–2.0× 变速与 ±12 半音变调盲听评估待负责人实机验收）。
 
 ### 做了什么
 - **DSP 节点与实时混音图集成（`src/audio/dsp/dsp_eq.c`、`dsp_limiter.c`、`dsp_stretch.cpp`、`src/audio/audio_mixer.c`、`src/audio/audio_engine.c`、`src/audio/audio_internal.h`、`src/audio/CMakeLists.txt`）**：
@@ -52,7 +84,7 @@
 
 ## 2026-12-09 · Neon · T3-AUD-01：Audio 核心引擎、设备管理、内容时钟、4 种播放模式与离线/miniaudio 后端（分支 `neon/T3-AUD-01-audio-core`，基于并指向 `neon/T3-DEP-01-audio-media-deps`）
 
-状态：`in progress`（按已接受的 `RFC-0012`、`ADR-0013`、`ADR-0016` 实现 `Lunivect::Audio` 核心模块及离线/miniaudio 后端；同时顺带修复 PR #113 在 Linux/macOS/Android 上的 SpeexDSP `EXPORT` 链接错误并推送至 `neon/T3-DEP-01-audio-media-deps`。本机 Windows 全部 4 个预设 `win-msvc-debug`、`win-msvc-release`、`win-msvc-asan`、`win-clang-debug` 均开 `-DLNV_WARNINGS_AS_ERRORS=ON` 通过 `audio.{core,bitperfect,clock,resampler,concurrency,rt_probe}`、`cpp.headers`、`deps.{audio,media}` 及 `lunivect.dll` 动态库构建，`deps.py verify` 与 `check_repo.py` 全绿；Linux / macOS / Android 与 `shared.exports` / TSan 待 CI 验证；真实硬件 WASAPI/Core Audio 独占 `BITPERFECT` 回采待负责人实机验收）。
+状态：`done (CI)`（PR #114 已合并；按已接受的 `RFC-0012`、`ADR-0013`、`ADR-0016` 实现 `Lunivect::Audio` 核心模块及离线/miniaudio 后端；真实硬件 WASAPI/Core Audio 独占 `BITPERFECT` 回采待负责人实机验收）。
 
 ### 做了什么
 - **公共头文件与构建集成（`include/lunivect/audio.h`、`include/lunivect.h`、`src/audio/CMakeLists.txt`、`CMakeLists.txt`）**：

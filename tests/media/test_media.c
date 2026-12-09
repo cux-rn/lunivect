@@ -1421,9 +1421,88 @@ static void sta_thread_fn_(void *arg)
     uint32_t cnt = 0u;
     if (SUCCEEDED(hr)) {
         a->ok = (lnv_media_audio_caps(a->ctx, caps, 8u, &cnt) == LNV_OK && cnt == 7u);
+        /* Verify STA apartment is still intact (not torn down by caps probe). */
+        if (CoInitializeEx(NULL, COINIT_APARTMENTTHREADED) == S_FALSE) {
+            CoUninitialize();
+        } else {
+            a->ok = false;
+        }
         CoUninitialize();
     }
 }
+
+#  if defined(LNV_HAS_AUDIO)
+/* 13-byte valid AAC-LC 44.1 kHz stereo silent ADTS frame (7-byte ADTS header + 6-byte CPE silence). */
+static const uint8_t K_ADTS_AAC_FRAME[13] = {
+    0xFFu, 0xF1u, 0x50u, 0x80u, 0x01u, 0xBFu, 0xFCu,
+    0x21u, 0x00u, 0x00u, 0x00u, 0x00u, 0x1Cu
+};
+
+typedef struct WinMfStaOpenArg_ {
+    LnvContext           *ctx;
+    const uint8_t        *adts_data;
+    size_t                adts_size;
+    LnvMediaSource       *src;
+    LnvMediaAudioDecoder *dec;
+    bool                  ok;
+} WinMfStaOpenArg_;
+
+static void win_mf_sta_open_fn_(void *arg)
+{
+    WinMfStaOpenArg_ *a = (WinMfStaOpenArg_ *)arg;
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (FAILED(hr)) return;
+    if (lnv_media_source_open_memory(a->ctx, a->adts_data, a->adts_size, NULL, &a->src) == LNV_OK
+        && lnv_media_audio_decoder_create(a->src, NULL, &a->dec) == LNV_OK) {
+        /* Confirm our STA COM refcount was NOT decremented by MF open. */
+        HRESULT chk = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+        if (chk == S_FALSE) {
+            CoUninitialize();
+            a->ok = true;
+        } else if (chk == S_OK) {
+            CoUninitialize();
+        }
+    }
+    CoUninitialize();
+}
+
+typedef struct WinMfDestroyArg_ {
+    LnvMediaAudioDecoder *dec;
+    bool                  pre_init_sta;
+    bool                  ok;
+} WinMfDestroyArg_;
+
+static void win_mf_destroy_thread_fn_(void *arg)
+{
+    WinMfDestroyArg_ *a = (WinMfDestroyArg_ *)arg;
+    if (a->pre_init_sta) {
+        HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+        HRESULT chk;
+        if (FAILED(hr)) return;
+        lnv_media_audio_decoder_destroy(a->dec);
+        /* STA refcount must remain 1 (CoInitializeEx returns S_FALSE, not S_OK). */
+        chk = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+        if (chk == S_FALSE) {
+            CoUninitialize();
+            a->ok = true;
+        } else if (chk == S_OK) {
+            CoUninitialize();
+        }
+        CoUninitialize();
+    } else {
+        /* Thread starts without COM; destroy must pair MTA enter/leave so STA init succeeds with S_OK. */
+        HRESULT chk;
+        lnv_media_audio_decoder_destroy(a->dec);
+        chk = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+        if (chk == S_OK) {
+            CoUninitialize();
+            a->ok = true;
+        } else if (chk == S_FALSE) {
+            CoUninitialize();
+        }
+    }
+}
+#  endif
 #endif
 
 static void test_media_platform_caps(void)
@@ -1452,6 +1531,117 @@ static void test_media_platform_caps(void)
         lnv_thread_join(th);
         LNV_CHECK(a.ok);
     }
+
+#  if defined(LNV_HAS_AUDIO)
+    /* PR #117 review #1 (RFC-0013 §3.5): open MF AAC decoder on STA thread -> decode & seek on
+     * real feeder thread (never COM-initialized) -> destroy decoder on a 3rd thread (STA & bare). */
+    {
+        bool aac_supported = false;
+        for (i = 0u; i < cnt; i++) {
+            if (caps[i].codec == LNV_MEDIA_CODEC_AAC && caps[i].supported) {
+                aac_supported = true;
+            }
+        }
+        if (aac_supported) {
+            const uint32_t nframes = 120u; /* ~2.78 s of 44.1 kHz stereo AAC-LC */
+            size_t adts_sz = (size_t)nframes * sizeof(K_ADTS_AAC_FRAME);
+            uint8_t *adts = (uint8_t *)malloc(adts_sz);
+            int pass;
+            LNV_CHECK(adts != NULL);
+            for (i = 0u; i < nframes; i++) {
+                memcpy(adts + (size_t)i * sizeof(K_ADTS_AAC_FRAME), K_ADTS_AAC_FRAME, sizeof(K_ADTS_AAC_FRAME));
+            }
+
+            for (pass = 0; pass < 2; pass++) {
+                WinMfStaOpenArg_ oa;
+                WinMfDestroyArg_ da;
+                LnvThread *th_open = NULL;
+                LnvThread *th_destroy = NULL;
+                LnvAudioEngine *eng = NULL;
+                LnvAudioOutput *out = NULL;
+                LnvAudioStream st = { 0 };
+                LnvMediaAudioFeeder *feeder = NULL;
+                LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+                LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+                LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+                LnvAudioSpec spec;
+                LnvMediaFeederStats fstats;
+                float scratch[2048 * 2];
+                uint32_t spin = 0u;
+                uint64_t pushed_before_seek = 0u;
+
+                memset(&oa, 0, sizeof(oa));
+                memset(&fstats, 0, sizeof(fstats));
+                oa.ctx = ctx;
+                oa.adts_data = adts;
+                oa.adts_size = adts_sz;
+
+                /* Thread 1 (STA): open source and MF AAC decoder. */
+                LNV_CHECK_EQ_INT(lnv_thread_create(lnv_context_allocator(ctx), win_mf_sta_open_fn_, &oa,
+                                                   "win-mf-sta-open", &th_open), LNV_OK);
+                lnv_thread_join(th_open);
+                LNV_CHECK(oa.ok);
+                LNV_CHECK(oa.src != NULL);
+                LNV_CHECK(oa.dec != NULL);
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_spec(oa.dec, &spec), LNV_OK);
+
+                /* Real feeder thread (no pre-existing COM): decode frames and execute an async seek. */
+                ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+                LNV_CHECK_EQ_INT(lnv_audio_engine_create(ctx, &ed, &eng), LNV_OK);
+                od.mode = LNV_AUDIO_MODE_STANDARD;
+                od.spec = spec;
+                od.desired_period_frames = 512u;
+                LNV_CHECK_EQ_INT(lnv_audio_output_open(eng, &od, &out), LNV_OK);
+                sd.source_spec = spec;
+                sd.ring_capacity_frames = 8192u;
+                LNV_CHECK_EQ_INT(lnv_audio_stream_create(out, &sd, &st), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_audio_stream_play(out, st), LNV_OK);
+
+                LNV_CHECK_EQ_INT(lnv_media_audio_feeder_create(ctx, out, st, oa.dec, NULL, &feeder), LNV_OK);
+                while (spin++ < 2000u) {
+                    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, scratch, 512u), LNV_OK);
+                    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_stats(feeder, &fstats), LNV_OK);
+                    if (fstats.total_frames_pushed >= 4096u) break;
+                    lnv_sleep_ns(1000000ULL);
+                }
+                LNV_CHECK(fstats.total_frames_pushed >= 4096u);
+                LNV_CHECK_EQ_INT(fstats.last_decode_error, LNV_OK);
+                pushed_before_seek = fstats.total_frames_pushed;
+
+                /* Async seek on feeder thread, then verify decoding continues cleanly. */
+                LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(feeder, 16384u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+                spin = 0u;
+                while (spin++ < 2000u) {
+                    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, scratch, 512u), LNV_OK);
+                    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_stats(feeder, &fstats), LNV_OK);
+                    if (!fstats.seek_pending && fstats.total_frames_pushed > pushed_before_seek) break;
+                    lnv_sleep_ns(1000000ULL);
+                }
+                LNV_CHECK(!fstats.seek_pending);
+                LNV_CHECK(fstats.total_frames_pushed > pushed_before_seek);
+                LNV_CHECK_EQ_INT(fstats.last_decode_error, LNV_OK);
+
+                lnv_media_audio_feeder_destroy(feeder);
+                lnv_audio_stream_destroy(out, st);
+                lnv_audio_output_close(out);
+                lnv_audio_engine_destroy(eng);
+
+                /* Thread 3: destroy MF decoder (pass 0: STA thread; pass 1: uninitialized thread). */
+                memset(&da, 0, sizeof(da));
+                da.dec = oa.dec;
+                da.pre_init_sta = (pass == 0);
+                LNV_CHECK_EQ_INT(lnv_thread_create(lnv_context_allocator(ctx), win_mf_destroy_thread_fn_, &da,
+                                                   "win-mf-destroy", &th_destroy), LNV_OK);
+                lnv_thread_join(th_destroy);
+                LNV_CHECK(da.ok);
+
+                lnv_media_source_destroy(oa.src);
+            }
+
+            free(adts);
+        }
+    }
+#  endif
 #endif
 
     lnv_context_destroy(ctx);

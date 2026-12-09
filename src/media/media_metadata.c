@@ -790,9 +790,7 @@ static bool meta_parse_id3v2_at_(MetaBuild_ *b, LnvMediaReader_ *r, int64_t offs
 
     /* Stream frame-by-frame so huge seekable tags (e.g. 20 MiB cover / padding) seek-skip cleanly! */
     if (body_sz > scan_cap && b->is_seekable) {
-        /* Still record oversized skip flag if the tag exceeds scan cap, while scanning frames
-         * selectively via seek-skip for oversized payloads! Wait: ADR-0015 says > 16 MiB oversized
-         * ID3v2 sets truncated=true (ID3V2_OVERSIZED_SKIP) and audio still plays! */
+        /* Tags larger than the scan cap are skipped as a whole and flagged ID3V2_OVERSIZED_SKIP (ADR-0015 §3). */
         meta_set_trunc_(b, LNV_MEDIA_TRUNC_ID3V2_OVERSIZED_SKIP);
         return true;
     }

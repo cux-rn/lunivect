@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: MIT
  *
  *   - Windows: runtime LoadLibraryW delay-loaded Media Foundation (IMFSourceReader + custom IMFByteStream),
- *              per-object paired MFStartup/MFShutdown (PR #109 #2, zero global state), STA RPC_E_CHANGED_MODE tolerance;
+ *              per-entry CoInitializeEx(MTA)/CoUninitialize (RFC-0013 §3.5, STA RPC_E_CHANGED_MODE tolerant),
+ *              per-object paired MFStartup/MFShutdown (PR #109 #2, zero global state);
  *   - macOS:   AudioToolbox (AudioFileOpenWithCallbacks + ExtAudioFileWrapAudioFileID, ADR-0015);
  *   - Android: NDK AMediaExtractor + AMediaCodec (API 28+ AMediaDataSource via dlsym, API 26-27 fd-only);
  *   - Linux:   explicitly reports unsupported (ADR-0015 §1).
@@ -58,6 +59,35 @@ typedef HRESULT (WINAPI *PFN_MFTEnumEx_)(GUID, UINT32, const MFT_REGISTER_TYPE_I
                                          const MFT_REGISTER_TYPE_INFO *, IMFActivate ***, UINT32 *);
 typedef HRESULT (WINAPI *PFN_MFCreateSourceReaderFromByteStream_)(IMFByteStream *, IMFAttributes *, IMFSourceReader **);
 
+typedef struct WinComScope_ {
+    bool need_uninit;
+} WinComScope_;
+
+/* RFC-0013 §3.5: enter COM MTA on every MF entry point; accept STA (RPC_E_CHANGED_MODE)
+ * without pairing CoUninitialize so decoders remain safe across arbitrary threads. */
+static bool win_com_enter_(WinComScope_ *s)
+{
+    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (hr == S_OK || hr == S_FALSE) {
+        s->need_uninit = true;
+        return true;
+    }
+    if (hr == RPC_E_CHANGED_MODE) {
+        s->need_uninit = false;
+        return true;
+    }
+    s->need_uninit = false;
+    return false;
+}
+
+static void win_com_leave_(WinComScope_ *s)
+{
+    if (s->need_uninit) {
+        CoUninitialize();
+        s->need_uninit = false;
+    }
+}
+
 typedef struct WinMfRuntime_ {
     HMODULE                                h_mfplat;
     HMODULE                                h_mfreadwrite;
@@ -67,7 +97,6 @@ typedef struct WinMfRuntime_ {
     PFN_MFCreateAsyncResult_               p_MFCreateAsyncResult;
     PFN_MFTEnumEx_                         p_MFTEnumEx;
     PFN_MFCreateSourceReaderFromByteStream_ p_MFCreateSourceReaderFromByteStream;
-    bool                                   com_inited;
     bool                                   mf_started;
 } WinMfRuntime_;
 
@@ -75,14 +104,6 @@ static bool win_mf_open_(WinMfRuntime_ *rt)
 {
     HRESULT hr;
     memset(rt, 0, sizeof(*rt));
-
-    /* RFC-0013 §3.5: accept RPC_E_CHANGED_MODE (caller is STA) without calling CoUninitialize. */
-    hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    if (hr == S_OK || hr == S_FALSE) {
-        rt->com_inited = true;
-    } else if (hr != RPC_E_CHANGED_MODE) {
-        return false;
-    }
 
     rt->h_mfplat = LoadLibraryW(L"mfplat.dll");
     rt->h_mfreadwrite = LoadLibraryW(L"mfreadwrite.dll");
@@ -110,7 +131,6 @@ static bool win_mf_open_(WinMfRuntime_ *rt)
 fail:
     if (rt->h_mfreadwrite != NULL) FreeLibrary(rt->h_mfreadwrite);
     if (rt->h_mfplat != NULL) FreeLibrary(rt->h_mfplat);
-    if (rt->com_inited) CoUninitialize();
     memset(rt, 0, sizeof(*rt));
     return false;
 }
@@ -122,7 +142,6 @@ static void win_mf_close_(WinMfRuntime_ *rt)
     }
     if (rt->h_mfreadwrite != NULL) FreeLibrary(rt->h_mfreadwrite);
     if (rt->h_mfplat != NULL) FreeLibrary(rt->h_mfplat);
-    if (rt->com_inited) CoUninitialize();
     memset(rt, 0, sizeof(*rt));
 }
 
@@ -459,8 +478,13 @@ static LnvResult win_mf_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
     uint32_t bpf = imp->bytes_per_frame;
     uint32_t written = 0u;
     uint8_t *dst = (uint8_t *)out_pcm;
+    WinComScope_ com;
+    LnvResult res = LNV_OK;
 
     *out_read = 0u;
+    if (!win_com_enter_(&com)) {
+        return LNV_ERR_IO;
+    }
     while (written < max_frames) {
         if (imp->max_output_frames > 0u && imp->emitted_frames >= imp->max_output_frames) {
             imp->eof = true;
@@ -499,7 +523,10 @@ static LnvResult win_mf_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
             IMFMediaBuffer *mbuf = NULL;
             HRESULT hr = IMFSourceReader_ReadSample(imp->reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM,
                                                     0, &sidx, &flags, &ts, &sample);
-            if (FAILED(hr)) return LNV_ERR_IO;
+            if (FAILED(hr)) {
+                res = LNV_ERR_IO;
+                goto done;
+            }
             if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0u || sample == NULL) {
                 if (sample != NULL) IMFSample_Release(sample);
                 imp->eof = true;
@@ -524,7 +551,8 @@ static LnvResult win_mf_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
                             IMFMediaBuffer_Unlock(mbuf);
                             IMFMediaBuffer_Release(mbuf);
                             IMFSample_Release(sample);
-                            return LNV_ERR_OUT_OF_MEMORY;
+                            res = LNV_ERR_OUT_OF_MEMORY;
+                            goto done;
                         }
                         imp->buf = nb;
                         imp->buf_cap = ncap;
@@ -540,7 +568,9 @@ static LnvResult win_mf_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
     }
 
     *out_read = written;
-    return LNV_OK;
+done:
+    win_com_leave_(&com);
+    return res;
 }
 
 static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
@@ -551,14 +581,19 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     uint64_t sr = dec->output_spec.sample_rate;
     uint64_t raw_target = target_frame + (dec->source->mp4_info.has_gapless ? dec->source->mp4_info.encoder_delay : 0u);
     LONGLONG hns = (LONGLONG)((raw_target * 10000000ULL) / (sr > 0u ? sr : 48000u));
+    WinComScope_ com;
     HRESULT hr;
     (void)mode;
 
+    if (!win_com_enter_(&com)) {
+        return LNV_ERR_IO;
+    }
     PropVariantInit(&var);
     var.vt = VT_I8;
     var.hVal.QuadPart = hns;
     hr = IMFSourceReader_SetCurrentPosition(imp->reader, &GUID_NULL, &var);
     PropVariantClear(&var);
+    win_com_leave_(&com);
     if (FAILED(hr)) return LNV_ERR_IO;
 
     imp->buf_head = 0u;
@@ -573,11 +608,14 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
 static void win_mf_destroy_(LnvMediaAudioDecoder *dec)
 {
     WinMfDecImpl_ *imp = (WinMfDecImpl_ *)dec->impl;
+    WinComScope_ com;
     if (imp == NULL) return;
+    (void)win_com_enter_(&com);
     if (imp->reader != NULL) IMFSourceReader_Release(imp->reader);
     if (imp->bs != NULL) IMFByteStream_Release((IMFByteStream *)imp->bs);
     if (imp->buf != NULL) lnv_free(dec->alloc, imp->buf, imp->buf_cap, 16u);
     win_mf_close_(&imp->rt);
+    win_com_leave_(&com);
     lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(WinMfDecImpl_));
     dec->impl = NULL;
 }
@@ -710,8 +748,10 @@ void lnv_media_platform_probe_caps_(LnvContext *ctx, LnvMediaCodecCaps *out_aac,
     snprintf(out_alac->detail, sizeof(out_alac->detail), "%s", "disabled (LNV_MEDIA_PLATFORM=OFF)");
 #elif defined(_WIN32)
     {
+        WinComScope_ com;
         WinMfRuntime_ rt;
-        if (!win_mf_open_(&rt)) {
+        if (!win_com_enter_(&com) || !win_mf_open_(&rt)) {
+            win_com_leave_(&com);
             out_aac->layer = LNV_MEDIA_LAYER_PLATFORM;
             out_aac->supported = false;
             snprintf(out_aac->detail, sizeof(out_aac->detail), "%s", "mf:unavailable (no mfplat.dll)");
@@ -736,6 +776,7 @@ void lnv_media_platform_probe_caps_(LnvContext *ctx, LnvMediaCodecCaps *out_aac,
         snprintf(out_alac->detail, sizeof(out_alac->detail), "%s",
                  out_alac->supported ? "win-mf (delay-loaded ALAC)" : "win-mf:alac-mft-missing");
         win_mf_close_(&rt);
+        win_com_leave_(&com);
     }
 #elif defined(__APPLE__)
     out_aac->layer = LNV_MEDIA_LAYER_PLATFORM;
@@ -846,22 +887,31 @@ LnvResult lnv_media_platform_probe_(LnvMediaSource *src)
 LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
 {
 #if defined(LNV_MEDIA_HAS_PLATFORM) && defined(_WIN32)
-    WinMfDecImpl_ *imp = (WinMfDecImpl_ *)lnv_alloc(dec->alloc, sizeof(*imp), LNV_ALIGNOF(WinMfDecImpl_));
+    WinComScope_ com;
+    WinMfDecImpl_ *imp = NULL;
     IMFMediaType *req_mt = NULL;
     HRESULT hr;
-    if (imp == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    LnvResult res = LNV_OK;
+
+    if (!win_com_enter_(&com)) {
+        return LNV_ERR_UNSUPPORTED;
+    }
+    imp = (WinMfDecImpl_ *)lnv_alloc(dec->alloc, sizeof(*imp), LNV_ALIGNOF(WinMfDecImpl_));
+    if (imp == NULL) {
+        res = LNV_ERR_OUT_OF_MEMORY;
+        goto win_fail;
+    }
     memset(imp, 0, sizeof(*imp));
     if (!win_mf_open_(&imp->rt)) {
-        lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(WinMfDecImpl_));
-        return LNV_ERR_UNSUPPORTED;
+        res = LNV_ERR_UNSUPPORTED;
+        goto win_fail;
     }
 
     (void)lnv_mr_seek_(&dec->source->reader, 0, LNV_MEDIA_SEEK_SET);
     imp->bs = (LnvMfByteStream_ *)lnv_alloc(dec->alloc, sizeof(*imp->bs), LNV_ALIGNOF(LnvMfByteStream_));
     if (imp->bs == NULL) {
-        win_mf_close_(&imp->rt);
-        lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(WinMfDecImpl_));
-        return LNV_ERR_OUT_OF_MEMORY;
+        res = LNV_ERR_OUT_OF_MEMORY;
+        goto win_fail;
     }
     memset(imp->bs, 0, sizeof(*imp->bs));
     imp->bs->lpVtbl = &g_mfbs_vtbl_;
@@ -875,10 +925,8 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
 
     hr = imp->rt.p_MFCreateSourceReaderFromByteStream((IMFByteStream *)imp->bs, NULL, &imp->reader);
     if (FAILED(hr)) {
-        IMFByteStream_Release((IMFByteStream *)imp->bs);
-        win_mf_close_(&imp->rt);
-        lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(WinMfDecImpl_));
-        return LNV_ERR_INVALID_DATA;
+        res = LNV_ERR_INVALID_DATA;
+        goto win_fail;
     }
 
     hr = imp->rt.p_MFCreateMediaType(&req_mt);
@@ -892,11 +940,8 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
         IMFMediaType_Release(req_mt);
     }
     if (FAILED(hr)) {
-        IMFSourceReader_Release(imp->reader);
-        IMFByteStream_Release((IMFByteStream *)imp->bs);
-        win_mf_close_(&imp->rt);
-        lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(WinMfDecImpl_));
-        return LNV_ERR_UNSUPPORTED;
+        res = LNV_ERR_UNSUPPORTED;
+        goto win_fail;
     }
 
     imp->bytes_per_frame = lnv_media_bytes_per_sample_(dec->output_spec.format) * dec->output_spec.channels;
@@ -906,7 +951,18 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
     }
     dec->vtbl = &g_win_mf_vtbl_;
     dec->impl = imp;
+    win_com_leave_(&com);
     return LNV_OK;
+
+win_fail:
+    if (imp != NULL) {
+        if (imp->reader != NULL) IMFSourceReader_Release(imp->reader);
+        if (imp->bs != NULL) IMFByteStream_Release((IMFByteStream *)imp->bs);
+        win_mf_close_(&imp->rt);
+        lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(WinMfDecImpl_));
+    }
+    win_com_leave_(&com);
+    return res;
 
 #elif defined(LNV_MEDIA_HAS_PLATFORM) && defined(__APPLE__)
     MacAtDecImpl_ *imp = (MacAtDecImpl_ *)lnv_alloc(dec->alloc, sizeof(*imp), LNV_ALIGNOF(MacAtDecImpl_));

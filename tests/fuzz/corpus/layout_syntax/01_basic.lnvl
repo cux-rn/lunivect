@@ -1,0 +1,8 @@
+--! lnvl 1
+Column {
+    id = "root";
+    padding = { 12, 16 };
+    gap = 8;
+    Text { text = "Hello Lunivect"; fontSize = 18; };
+    Button { text = "Play"; onClick = on_play; };
+}

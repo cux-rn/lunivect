@@ -409,7 +409,6 @@ if(TARGET Lunivect::Audio)
     add_test(NAME audio.rt_probe COMMAND lnv_audio_rt_probe)
     set_tests_properties(audio.rt_probe PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
-
 # ---- Media (T3-MED-01, RFC-0013, ADR-0015) --------------------------------------------------
 if(TARGET Lunivect::Media)
     add_executable(lnv_media_tests media/media_main.c media/test_media.c unit/lnv_test_runner.c)
@@ -438,6 +437,24 @@ if(TARGET Lunivect::Media)
         add_test(NAME media.feeder COMMAND lnv_media_tests media.feeder.)
         set_tests_properties(media.feeder PROPERTIES TIMEOUT 180 LABELS "unit")
     endif()
+endif()
+
+# ---- Layout v1 syntax layer (T3-LAY-01, RFC-0015, Core-only) ---------------------------------
+if(TARGET lunivect_layout_syntax)
+    add_executable(lnv_layout_syntax_tests
+        layout/layout_syntax_main.c
+        layout/test_layout_syntax.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_layout_syntax_tests PRIVATE unit)
+    target_link_libraries(lnv_layout_syntax_tests PRIVATE lunivect_layout_syntax)
+    if(WIN32)
+        target_compile_definitions(lnv_layout_syntax_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(lnv_layout_syntax_tests PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_layout_syntax_tests)
+    add_test(NAME layout.syntax COMMAND lnv_layout_syntax_tests layout.syntax.)
+    set_tests_properties(layout.syntax PROPERTIES TIMEOUT 120 LABELS "unit")
 endif()
 # ---- App (T1-APP-01) ------------------------------------------------------------------------
 # app.args: argument checks, everywhere. conformance.app: the main loop on real windows; needs a
@@ -692,6 +709,10 @@ if(TARGET Lunivect::Media)
         list(APPEND LNV_FUZZ_TARGETS ${_mft})
         set(LNV_FUZZ_LIB_${_mft} Lunivect::Media)
     endforeach()
+endif()
+if(TARGET lunivect_layout_syntax)
+    list(APPEND LNV_FUZZ_TARGETS layout_syntax)          # T3-LAY-01
+    set(LNV_FUZZ_LIB_layout_syntax lunivect_layout_syntax)
 endif()
 
 # ---- Gallery v1 offscreen page Goldens & 10-window stress test (T2-GAL-01) -----------------
