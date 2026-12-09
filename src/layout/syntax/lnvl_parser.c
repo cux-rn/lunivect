@@ -1329,10 +1329,16 @@ static LnvResult lnvl_lex_incremental_(const LnvAllocator *alloc,
             const LnvlToken *t = &old_cst->tokens[i];
             if (t->offset + t->length > edit_start) break;
             if (t->kind == LNVL_TOK_NEWLINE) {
+                uint32_t after = t->offset + t->length;
+                /* Do not split between a standalone '\r' in the prefix and a newly inserted '\n'
+                 * at `after`: full lex merges them into a single CRLF LNVL_TOK_NEWLINE token. */
+                if (after > 0u && after < new_len && new_src[after - 1u] == '\r' && new_src[after] == '\n') {
+                    continue;
+                }
                 past_line1 = true;
                 /* The token right after a NEWLINE is guaranteed outside any multi-line string/comment. */
                 prefix_toks = i + 1u;
-                lex_start_off = t->offset + t->length;
+                lex_start_off = after;
             }
         }
         if (!past_line1) {
