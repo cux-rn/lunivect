@@ -8,12 +8,20 @@ LNV_DECLARE_SUITE(ui_core)
 LNV_DECLARE_SUITE(ui_style)
 LNV_DECLARE_SUITE(ui_layout)
 LNV_DECLARE_SUITE(ui_events)
+LNV_DECLARE_SUITE(ui_binding)
+LNV_DECLARE_SUITE(ui_popup)
+LNV_DECLARE_SUITE(ui_semantics)
+LNV_DECLARE_SUITE(ui_draw)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_core),
     LNV_SUITE_REF(ui_style),
     LNV_SUITE_REF(ui_layout),
     LNV_SUITE_REF(ui_events),
+    LNV_SUITE_REF(ui_binding),
+    LNV_SUITE_REF(ui_popup),
+    LNV_SUITE_REF(ui_semantics),
+    LNV_SUITE_REF(ui_draw),
 };
 
 int main(int argc, char **argv)

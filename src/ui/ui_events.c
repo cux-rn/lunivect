@@ -10,6 +10,7 @@
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define LNV_UI_LONG_PRESS_NS 500000000LL /* 500 ms (RFC-0011 §7.5) */
@@ -193,7 +194,7 @@ static bool lnv_uiev_node_attached_to_root_(const LnvUi *ui, const LnvUiNode_ *n
     const LnvUiNode_ *cur = n;
     uint32_t guard = 0u;
     while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
-        if (cur->self_handle.id == ui->root.id) return true;
+        if (cur->self_handle.id == ui->root.id || (cur->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) return true;
         if (cur->parent.id == 0u) return false;
         cur = lnv_ui_get_node_(ui, cur->parent);
     }
@@ -209,7 +210,7 @@ static bool lnv_uiev_node_is_interactable_(const LnvUi *ui, const LnvUiNode_ *n)
         if ((cur->layout_cache.flags & LNV_UI_HOT_FLAG_ENABLED) == 0u || (cur->states & LNV_STATE_DISABLED) != 0u) {
             return false;
         }
-        if (cur->self_handle.id == ui->root.id) return true;
+        if (cur->self_handle.id == ui->root.id || (cur->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) return true;
         if (cur->parent.id == 0u) return false;
         cur = lnv_ui_get_node_(ui, cur->parent);
     }
@@ -227,17 +228,6 @@ static bool lnv_uiev_node_is_focusable_(const LnvUi *ui, const LnvUiNode_ *n)
     return v.type == LNV_VALUE_BOOL && v.u.b;
 }
 
-static int32_t lnv_uiev_node_z_index_(const LnvUi *ui, const LnvUiNode_ *n)
-{
-    const LnvUiPropEntry_ *pz;
-    LnvValue v;
-    if (n->first_anim_slot == LNV_UI_ANIM_SLOT_NONE && n->own_prop_count == 0u && n->style_set == NULL) return 0;
-    pz = lnv_uireg_prop_by_id_(ui, LNV_PROP_Z_INDEX);
-    if (pz == NULL) return 0;
-    (void)lnv_uiprop_eval_(ui, n, pz, &v);
-    return v.type == LNV_VALUE_INT32 ? v.u.i : 0;
-}
-
 static void lnv_uiev_set_managed_state_(LnvUi *ui, LnvUiNode_ *n, LnvStates bits, bool on)
 {
     LnvStates next = on ? (n->states | bits) : (n->states & ~bits);
@@ -248,6 +238,15 @@ static void lnv_uiev_set_managed_state_(LnvUi *ui, LnvUiNode_ *n, LnvStates bits
 }
 
 /* ==== Hit Testing (zIndex + Reverse Document Order + Transform Inverse + Clip, RFC §7.2) ===== */
+
+static int lnv_uiev_zchild_desc_cmp_(const void *a, const void *b)
+{
+    const LnvUiZChild_ *za = (const LnvUiZChild_ *)a;
+    const LnvUiZChild_ *zb = (const LnvUiZChild_ *)b;
+    if (za->z_index != zb->z_index) return (za->z_index > zb->z_index) ? -1 : 1;
+    if (za->doc_order != zb->doc_order) return (za->doc_order > zb->doc_order) ? -1 : 1;
+    return 0;
+}
 
 static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt)
 {
@@ -270,22 +269,11 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
     /* ScrollView implicitly clips its viewport content. */
     if (n->widget_id == LNV_WIDGET_SCROLL_VIEW && !in_box) return none;
 
-    /* Test children in descending zIndex, then reverse document order. */
+    /* Test children in descending zIndex, then reverse document order (O(1) hot z_index, #86 review #4). */
     if (n->child_count > 0u) {
-        bool any_nonzero_z = false;
-        LnvNode ch = n->first_child;
-        while (ch.id != 0u) {
-            const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
-            if (cn == NULL) break;
-            if (lnv_uiev_node_z_index_(ui, cn) != 0) {
-                any_nonzero_z = true;
-                break;
-            }
-            ch = cn->next_sibling;
-        }
-
-        if (!any_nonzero_z) {
-            /* Fast path (zero scratch): reverse document order via prev_sibling! */
+        LnvNode ch;
+        if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
+            /* Fast path (zero scratch, zero zIndex eval): reverse document order via prev_sibling! */
             ch = n->last_child;
             while (ch.id != 0u) {
                 const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
@@ -296,43 +284,40 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
                 ch = cn->prev_sibling;
             }
         } else {
-            /* Strictly descending (z_index, doc_order) selection with O(1) stack and 0 allocs. */
-            int32_t ceiling_z = INT32_MAX;
-            uint32_t ceiling_doc = UINT32_MAX;
-            bool has_ceiling = false;
-            uint32_t visited = 0u;
-            for (visited = 0u; visited < n->child_count; ++visited) {
-                LnvNode best_h = lnv_uiev_null_node_();
-                int32_t best_z = INT32_MIN;
-                uint32_t best_doc = 0u;
-                bool found = false;
-                uint32_t doc = 0u;
+            /* Sort children into UI-owned monotonic scratch stack in O(k log k) (no const-cast via self_mut). */
+            LnvVec *zvec = &ui->self_mut->ev_zorder_scratch;
+            size_t mark = zvec->count;
+            size_t next_cnt = 0u;
+            if (!lnv_add_overflow_size(mark, (size_t)n->child_count, &next_cnt) &&
+                lnv_vec_reserve(zvec, next_cnt) == LNV_OK) {
+                uint32_t cnt = 0u, i;
+                zvec->count = next_cnt;
                 ch = n->first_child;
-                while (ch.id != 0u) {
+                while (ch.id != 0u && cnt < n->child_count) {
                     const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
-                    int32_t z;
+                    LnvUiZChild_ *item;
                     if (cn == NULL) break;
-                    z = lnv_uiev_node_z_index_(ui, cn);
-                    if (!has_ceiling || z < ceiling_z || (z == ceiling_z && doc < ceiling_doc)) {
-                        if (!found || z > best_z || (z == best_z && doc > best_doc)) {
-                            best_h = ch;
-                            best_z = z;
-                            best_doc = doc;
-                            found = true;
-                        }
-                    }
-                    doc++;
+                    item = LNV_VEC_AT(zvec, LnvUiZChild_, mark + cnt);
+                    item->node = ch;
+                    item->z_index = cn->layout_cache.z_index;
+                    item->doc_order = cnt;
+                    cnt++;
                     ch = cn->next_sibling;
                 }
-                if (!found) break;
-                {
-                    const LnvUiNode_ *bn = lnv_ui_get_node_(ui, best_h);
-                    LnvNode hit = lnv_uiev_hit_test_rec_(ui, bn, local_pt);
-                    if (hit.id != 0u) return hit;
+                zvec->count = mark + cnt;
+                if (cnt > 1u) {
+                    qsort(LNV_VEC_AT(zvec, LnvUiZChild_, mark), cnt, sizeof(LnvUiZChild_), lnv_uiev_zchild_desc_cmp_);
                 }
-                ceiling_z = best_z;
-                ceiling_doc = best_doc;
-                has_ceiling = true;
+                for (i = 0u; i < cnt; ++i) {
+                    LnvNode c_h = LNV_VEC_AT(zvec, LnvUiZChild_, mark + i)->node;
+                    const LnvUiNode_ *cn = lnv_ui_get_node_(ui, c_h);
+                    LnvNode hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt);
+                    if (hit.id != 0u) {
+                        zvec->count = mark;
+                        return hit;
+                    }
+                }
+                zvec->count = mark;
             }
         }
     }
@@ -381,39 +366,61 @@ static void lnv_uiev_invoke_node_handlers_(LnvUi *ui, LnvNode cur_h, LnvUiEvent 
         }
     }
 
-    /* 2. Snapshot matching subscriptions on `n` into monotonic scratch (re-entrancy safe, zero steady allocs). */
+    /* 2. Snapshot matching subscriptions on `n` into monotonic scratch (with 64-slot stack fallback, #86 review #6). */
     if (n->first_sub.id == 0u) return;
     mark = ui->ev_dispatch_scratch.count;
-    sh = n->first_sub;
-    while (sh.id != 0u) {
-        const LnvUiSubEntry_ *se = lnv_uiev_get_sub_(ui, sh);
-        if (se == NULL) break;
-        if (se->type == ev->type) {
-            bool is_prev = (se->flags & LNV_HANDLER_PREVIEW) != 0u;
-            if (is_prev == preview_only) {
-                if (lnv_vec_push(&ui->ev_dispatch_scratch, &sh) == LNV_OK) snap_cnt++;
+    {
+        LnvSubscription stack_snap[64];
+        bool using_stack = false;
+        sh = n->first_sub;
+        while (sh.id != 0u) {
+            const LnvUiSubEntry_ *se = lnv_uiev_get_sub_(ui, sh);
+            if (se == NULL) break;
+            if (se->type == ev->type) {
+                bool is_prev = (se->flags & LNV_HANDLER_PREVIEW) != 0u;
+                if (is_prev == preview_only) {
+                    if (!using_stack && lnv_vec_push(&ui->ev_dispatch_scratch, &sh) == LNV_OK) {
+                        snap_cnt++;
+                    } else {
+                        if (!using_stack && snap_cnt <= 64u) {
+                            if (snap_cnt > 0u) {
+                                memcpy(stack_snap, LNV_VEC_AT(&ui->ev_dispatch_scratch, LnvSubscription, mark),
+                                       (size_t)snap_cnt * sizeof(LnvSubscription));
+                            }
+                            ui->ev_dispatch_scratch.count = mark;
+                            using_stack = true;
+                        }
+                        if (using_stack && snap_cnt < 64u) {
+                            stack_snap[snap_cnt++] = sh;
+                        } else {
+                            ui->ev_dispatch_error = LNV_ERR_OUT_OF_MEMORY;
+                            LNV_LOG_WARNF(ui->ctx, "ui", "event dispatch snapshot OOM; handler skipped");
+                        }
+                    }
+                }
             }
+            sh = se->next_on_node;
         }
-        sh = se->next_on_node;
-    }
 
-    for (i = 0u; i < snap_cnt; ++i) {
-        LnvSubscription sub_h = *LNV_VEC_AT(&ui->ev_dispatch_scratch, LnvSubscription, mark + i);
-        const LnvUiSubEntry_ *se = lnv_uiev_get_sub_(ui, sub_h);
-        LnvUiHandlerFn fn;
-        void *user;
-        uint32_t flags;
-        if (se == NULL) continue; /* unsubscribed during an earlier handler! */
-        flags = se->flags;
-        if (ev->handled && (flags & LNV_HANDLER_HANDLED_TOO) == 0u) continue;
-        fn = se->fn;
-        user = se->user;
-        ui->callback_depth++;
-        fn(ui, ev, user);
-        ui->callback_depth--;
-        lnv_ui_flush_deferred_destroys_(ui);
+        for (i = 0u; i < snap_cnt; ++i) {
+            LnvSubscription sub_h =
+                using_stack ? stack_snap[i] : *LNV_VEC_AT(&ui->ev_dispatch_scratch, LnvSubscription, mark + i);
+            const LnvUiSubEntry_ *se = lnv_uiev_get_sub_(ui, sub_h);
+            LnvUiHandlerFn fn;
+            void *user;
+            uint32_t flags;
+            if (se == NULL) continue; /* unsubscribed during an earlier handler! */
+            flags = se->flags;
+            if (ev->handled && (flags & LNV_HANDLER_HANDLED_TOO) == 0u) continue;
+            fn = se->fn;
+            user = se->user;
+            ui->callback_depth++;
+            fn(ui, ev, user);
+            ui->callback_depth--;
+            lnv_ui_flush_deferred_destroys_(ui);
+        }
+        if (!using_stack) ui->ev_dispatch_scratch.count = mark;
     }
-    ui->ev_dispatch_scratch.count = mark;
 }
 
 static bool lnv_uiev_dispatch_internal_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing,
@@ -666,17 +673,22 @@ static float lnv_uiev_drag_threshold_(const LnvUi *ui, LnvPointerType ptype)
 static LnvNode lnv_uiev_find_focus_scope_(const LnvUi *ui, LnvNode start)
 {
     const LnvUiPropEntry_ *ps = lnv_uireg_prop_by_id_(ui, LNV_PROP_FOCUS_SCOPE);
+    LnvNode modal = lnv_uipop_top_modal_(ui);
     LnvNode cur_h = start;
     uint32_t guard = 0u;
+    if (modal.id != 0u) {
+        if (!lnv_uiev_is_ancestor_(ui, modal, start)) return modal;
+    }
     while (ps != NULL && cur_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
         LnvValue v;
         if (cn == NULL) break;
+        if (modal.id != 0u && cur_h.id == modal.id) return modal;
         (void)lnv_uiprop_eval_(ui, cn, ps, &v);
         if (v.type == LNV_VALUE_BOOL && v.u.b) return cur_h;
         cur_h = cn->parent;
     }
-    return ui->root;
+    return modal.id != 0u ? modal : ui->root;
 }
 
 static void lnv_uiev_collect_focusables_rec_(LnvUi *ui, LnvNode cur_h, bool include_neg_tab, uint32_t *doc_counter)
@@ -885,6 +897,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
         LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
         LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, ev->u.pointer.pointer_id, false);
         LnvNode target = {0u};
+        ui->last_pointer_pos = pt;
+        ui->has_last_pointer_pos = true;
         if (tr != NULL && tr->capture_node.id != 0u) {
             target = tr->capture_node;
             tr->last_pos = pt;
@@ -929,7 +943,11 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
 
     case LNV_EVENT_POINTER_DOWN: {
         LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
-        LnvNode hit = lnv_ui_hit_test(ui, pt);
+        LnvNode hit;
+        ui->last_pointer_pos = pt;
+        ui->has_last_pointer_pos = true;
+        (void)lnv_uipop_on_pointer_down_(ui, pt);
+        hit = lnv_ui_hit_test(ui, pt);
         lnv_uiev_update_hover_(ui, hit, ev->timestamp_ns, pt, ev);
         if (hit.id != 0u) {
             LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, ev->u.pointer.pointer_id, true);
@@ -1081,8 +1099,12 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
 
     case LNV_EVENT_KEY_DOWN: {
         LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : ui->root;
-        bool handled = lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_KEY_DOWN, LNV_ROUTING_TUNNEL_BUBBLE,
-                                                   ev->timestamp_ns, false, lnv_vec2(0.0f, 0.0f), ev, NULL);
+        bool handled;
+        if (ev->u.key.key == LNV_KEY_ESCAPE && lnv_uipop_on_escape_(ui)) {
+            break;
+        }
+        handled = lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_KEY_DOWN, LNV_ROUTING_TUNNEL_BUBBLE,
+                                              ev->timestamp_ns, false, lnv_vec2(0.0f, 0.0f), ev, NULL);
         if (!handled) {
             /* Default Tab/Shift+Tab runs AFTER bubble and BEFORE command matching (RFC-0011 §7.3). */
             if (ev->u.key.key == LNV_KEY_TAB &&
@@ -1142,10 +1164,13 @@ LnvResult lnv_uiev_init_(LnvUi *ui)
     lnv_vec_init(&ui->ev_str_buf, ui->alloc, sizeof(char), 1u);
     lnv_vec_init(&ui->ev_str_drain, ui->alloc, sizeof(char), 1u);
     lnv_vec_init(&ui->ev_dispatch_scratch, ui->alloc, sizeof(LnvSubscription), LNV_ALIGNOF(LnvSubscription));
+    lnv_vec_init(&ui->ev_zorder_scratch, ui->alloc, sizeof(LnvUiZChild_), LNV_ALIGNOF(LnvUiZChild_));
     lnv_vec_init(&ui->ev_focus_scratch, ui->alloc, sizeof(LnvUiFocusCand_), LNV_ALIGNOF(LnvUiFocusCand_));
     lnv_vec_init(&ui->ev_prop_changes, ui->alloc, sizeof(LnvUiPropChange_), LNV_ALIGNOF(LnvUiPropChange_));
     lnv_vec_init(&ui->ev_prop_drain, ui->alloc, sizeof(LnvUiPropChange_), LNV_ALIGNOF(LnvUiPropChange_));
     lnv_vec_init(&ui->timers, ui->alloc, sizeof(LnvUiTimerEntry_), LNV_ALIGNOF(LnvUiTimerEntry_));
+    (void)lnv_vec_reserve(&ui->ev_dispatch_scratch, 64u);
+    ui->ev_dispatch_error = LNV_OK;
     for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
         ui->pointers[i].long_press_deadline_ns = INT64_MAX;
     }
@@ -1179,9 +1204,16 @@ void lnv_uiev_destroy_(LnvUi *ui)
         }
     }
     lnv_vec_destroy(&ui->ev_dispatch_scratch);
+    lnv_vec_destroy(&ui->ev_zorder_scratch);
     lnv_vec_destroy(&ui->ev_focus_scratch);
     lnv_vec_destroy(&ui->ev_prop_changes);
     lnv_vec_destroy(&ui->ev_prop_drain);
+    if (ui->ev_prop_buckets != NULL) {
+        lnv_free(ui->alloc, ui->ev_prop_buckets, (size_t)ui->ev_prop_bucket_cap * sizeof(uint32_t),
+                 LNV_ALIGNOF(uint32_t));
+        ui->ev_prop_buckets = NULL;
+        ui->ev_prop_bucket_cap = 0u;
+    }
     lnv_vec_destroy(&ui->timers);
 }
 
@@ -1249,18 +1281,13 @@ void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
         if (raw != 0u) (void)lnv_handle_table_release(&ui->subs, raw);
         sh = next;
     }
-    /* Remove pending property-change records for this node. */
-    i = 0u;
-    while (i < ui->ev_prop_changes.count) {
+    /* Tombstone pending property-change records for this node (preserves ev_prop_buckets indices). */
+    for (i = 0u; i < ui->ev_prop_changes.count; ++i) {
         LnvUiPropChange_ *pc = LNV_VEC_AT(&ui->ev_prop_changes, LnvUiPropChange_, i);
         if (pc->node.id == n->self_handle.id) {
             lnv_uival_free_(ui, &pc->old_val);
-            if (i + 1u < ui->ev_prop_changes.count) {
-                *pc = *LNV_VEC_AT(&ui->ev_prop_changes, LnvUiPropChange_, ui->ev_prop_changes.count - 1u);
-            }
-            ui->ev_prop_changes.count--;
-        } else {
-            i++;
+            memset(&pc->old_val, 0, sizeof(pc->old_val));
+            pc->node.id = 0u;
         }
     }
     /* Remove pending timers for this node. */
@@ -1380,22 +1407,75 @@ void lnv_uiev_validate_focus_after_reconcile_(LnvUi *ui)
     }
 }
 
+static uint64_t lnv_uiev_prop_change_hash_(uint64_t node_id, LnvPropId prop_id)
+{
+    uint64_t h = node_id ^ ((uint64_t)prop_id * 11400714819323198485ULL);
+    h ^= h >> 30;
+    h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= h >> 27;
+    return h;
+}
+
+static bool lnv_uiev_prop_buckets_grow_(LnvUi *ui, uint32_t min_cap)
+{
+    uint32_t cap = ui->ev_prop_bucket_cap > 0u ? ui->ev_prop_bucket_cap : 64u;
+    uint32_t *nb;
+    size_t i;
+    while (cap < min_cap) {
+        if (cap > (UINT32_MAX >> 1)) return false;
+        cap <<= 1;
+    }
+    nb = (uint32_t *)lnv_alloc(ui->alloc, (size_t)cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    if (nb == NULL) return false;
+    memset(nb, 0, (size_t)cap * sizeof(uint32_t));
+    for (i = 0u; i < ui->ev_prop_changes.count; ++i) {
+        const LnvUiPropChange_ *pc = LNV_VEC_AT(&ui->ev_prop_changes, LnvUiPropChange_, i);
+        uint32_t mask = cap - 1u;
+        uint32_t slot;
+        if (pc->node.id == 0u) continue;
+        slot = (uint32_t)lnv_uiev_prop_change_hash_(pc->node.id, pc->prop_id) & mask;
+        while (nb[slot] != 0u) slot = (slot + 1u) & mask;
+        nb[slot] = (uint32_t)(i + 1u);
+    }
+    if (ui->ev_prop_buckets != NULL) {
+        lnv_free(ui->alloc, ui->ev_prop_buckets, (size_t)ui->ev_prop_bucket_cap * sizeof(uint32_t),
+                 LNV_ALIGNOF(uint32_t));
+    }
+    ui->ev_prop_buckets = nb;
+    ui->ev_prop_bucket_cap = cap;
+    return true;
+}
+
 void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *old_val)
 {
-    size_t i;
     LnvUiPropChange_ pc;
-    /* Coalesce multiple mutations to the same (node, prop_id) within one frame: keep initial old_val. */
-    for (i = 0u; i < ui->ev_prop_changes.count; ++i) {
-        const LnvUiPropChange_ *ex = LNV_VEC_AT(&ui->ev_prop_changes, LnvUiPropChange_, i);
-        if (ex->node.id == node.id && ex->prop_id == prop_id) return;
+    uint64_t h;
+    uint32_t mask, slot;
+
+    if (node.id == 0u) return;
+    /* O(1) coalescing via open-addressing hash index (#86 review #5). */
+    if (ui->ev_prop_bucket_cap == 0u || (ui->ev_prop_changes.count + 1u) * 2u > (size_t)ui->ev_prop_bucket_cap) {
+        uint32_t need = ui->ev_prop_bucket_cap == 0u ? 64u : ui->ev_prop_bucket_cap * 2u;
+        if (!lnv_uiev_prop_buckets_grow_(ui, need)) return;
     }
+    h = lnv_uiev_prop_change_hash_(node.id, prop_id);
+    mask = ui->ev_prop_bucket_cap - 1u;
+    slot = (uint32_t)h & mask;
+    while (ui->ev_prop_buckets[slot] != 0u) {
+        const LnvUiPropChange_ *ex = LNV_VEC_AT(&ui->ev_prop_changes, LnvUiPropChange_, ui->ev_prop_buckets[slot] - 1u);
+        if (ex->node.id == node.id && ex->prop_id == prop_id) return;
+        slot = (slot + 1u) & mask;
+    }
+
     memset(&pc, 0, sizeof(pc));
     pc.node = node;
     pc.prop_id = prop_id;
     if (lnv_uival_copy_in_(ui, old_val, &pc.old_val) != LNV_OK) return;
     if (lnv_vec_push(&ui->ev_prop_changes, &pc) != LNV_OK) {
         lnv_uival_free_(ui, &pc.old_val);
+        return;
     }
+    ui->ev_prop_buckets[slot] = (uint32_t)ui->ev_prop_changes.count;
 }
 
 void lnv_uiev_flush_prop_changes_(LnvUi *ui)
@@ -1403,28 +1483,34 @@ void lnv_uiev_flush_prop_changes_(LnvUi *ui)
     LnvVec tmp;
     size_t i;
     if (ui->ev_prop_changes.count == 0u) return;
-    /* Swap into ev_prop_drain so handlers may freely mutate properties or destroy nodes. */
+    /* Swap into ev_prop_drain and clear hash table (zero steady-state allocs). */
     tmp = ui->ev_prop_drain;
     ui->ev_prop_drain = ui->ev_prop_changes;
     ui->ev_prop_changes = tmp;
     ui->ev_prop_changes.count = 0u;
+    if (ui->ev_prop_buckets != NULL && ui->ev_prop_bucket_cap > 0u) {
+        memset(ui->ev_prop_buckets, 0, (size_t)ui->ev_prop_bucket_cap * sizeof(uint32_t));
+    }
 
     for (i = 0u; i < ui->ev_prop_drain.count; ++i) {
         LnvUiPropChange_ pc = *LNV_VEC_AT(&ui->ev_prop_drain, LnvUiPropChange_, i);
-        const LnvUiNode_ *n = lnv_ui_get_node_(ui, pc.node);
-        const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pc.prop_id);
-        if (n != NULL && pe != NULL && (n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
-            LnvValue old_pub, new_pub;
-            lnv_uival_materialize_(ui, &pc.old_val, &old_pub);
-            (void)lnv_uiprop_eval_(ui, n, pe, &new_pub);
-            if (!lnv_uival_pub_equals_(&old_pub, &new_pub)) {
-                LnvValueChangedEventArgs args;
-                args.property = pc.prop_id;
-                args.old_value = old_pub;
-                args.new_value = new_pub;
-                (void)lnv_uiev_dispatch_internal_(ui, pc.node, LNV_UI_EVENT_PROPERTY_CHANGED, LNV_ROUTING_DIRECT,
-                                                  ui->has_frame ? ui->frame.time_ns : 0, false, lnv_vec2(0.0f, 0.0f),
-                                                  NULL, &args);
+        if (pc.node.id == 0u) continue;
+        {
+            const LnvUiNode_ *n = lnv_ui_get_node_(ui, pc.node);
+            const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pc.prop_id);
+            if (n != NULL && pe != NULL && (n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
+                LnvValue old_pub, new_pub;
+                lnv_uival_materialize_(ui, &pc.old_val, &old_pub);
+                (void)lnv_uiprop_eval_(ui, n, pe, &new_pub);
+                if (!lnv_uival_pub_equals_(&old_pub, &new_pub)) {
+                    LnvValueChangedEventArgs args;
+                    args.property = pc.prop_id;
+                    args.old_value = old_pub;
+                    args.new_value = new_pub;
+                    (void)lnv_uiev_dispatch_internal_(ui, pc.node, LNV_UI_EVENT_PROPERTY_CHANGED, LNV_ROUTING_DIRECT,
+                                                      ui->has_frame ? ui->frame.time_ns : 0, false,
+                                                      lnv_vec2(0.0f, 0.0f), NULL, &args);
+                }
             }
         }
         lnv_uival_free_(ui, &pc.old_val);
@@ -1579,6 +1665,7 @@ void lnv_ui_unsubscribe(LnvUi *ui, LnvSubscription sub)
     LnvUiNode_ *n;
     if (ui == NULL || sub.id == 0u) return;
     if (lnv_context_check_thread(ui->ctx) != LNV_OK) return;
+    if (lnv_uibind_unsubscribe_(ui, sub)) return;
     raw = lnv_uiev_decode_sub_(ui, sub.id);
     if (raw == 0u) return;
     se = (LnvUiSubEntry_ *)lnv_handle_table_get(&ui->subs, raw);
@@ -1627,16 +1714,39 @@ LnvResult lnv_ui_dispatch(LnvUi *ui, LnvNode target, LnvUiEventType type, const 
     if (ee == NULL) {
         return lnv_ui_fail_(ui, LNV_ERR_NOT_FOUND, "lnv_ui_dispatch: unknown event type %u", (unsigned)type);
     }
+    ui->ev_dispatch_error = LNV_OK;
     (void)lnv_uiev_dispatch_internal_(ui, target, type, ee->routing, 0, false, lnv_vec2(0.0f, 0.0f), NULL, args);
-    return LNV_OK;
+    return ui->ev_dispatch_error;
+}
+
+LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt)
+{
+    return lnv_uiev_hit_test_rec_(ui, n, parent_pt);
+}
+
+bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node)
+{
+    return lnv_uiev_is_ancestor_(ui, ancestor, node);
+}
+
+bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, const void *args)
+{
+    return lnv_uiev_dispatch_internal_(ui, target, type, routing, ui->has_frame ? ui->frame.time_ns : 0, false,
+                                       lnv_vec2(0.0f, 0.0f), NULL, args);
 }
 
 LnvNode lnv_ui_hit_test(const LnvUi *ui, LnvVec2 point)
 {
     LnvNode none = {0u};
     const LnvUiNode_ *root;
+    bool blocked_below = false;
     if (ui == NULL || !isfinite(point.x) || !isfinite(point.y)) return none;
     if (lnv_context_check_thread(ui->ctx) != LNV_OK) return none;
+    if (ui->popups.count > 0u) {
+        LnvNode phit = lnv_uipop_hit_test_(ui, point, &blocked_below);
+        if (phit.id != 0u) return phit;
+        if (blocked_below) return none;
+    }
     root = lnv_ui_get_node_(ui, ui->root);
     if (root == NULL || !root->layout.has_arranged) return none;
     return lnv_uiev_hit_test_rec_(ui, root, point);

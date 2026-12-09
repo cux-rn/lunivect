@@ -399,6 +399,108 @@ typedef struct LnvSemantics {
     LnvNode labelled_by;
 } LnvSemantics;
 
+/* ==== Data Binding & Store Types (RFC-0011 §9) =============================================== */
+
+typedef struct LnvModel LnvModel;
+typedef void (*LnvModelChangedFn)(void *user, const char *path);
+
+typedef struct LnvModelVtbl {
+    uint32_t size;
+    LnvResult (*get)(LnvModel *model, const char *path, LnvValue *out_value);
+    LnvResult (*set)(LnvModel *model, const char *path, const LnvValue *value);
+    LnvResult (*subscribe)(LnvModel *model, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token);
+    void (*unsubscribe)(LnvModel *model, uint64_t token);
+} LnvModelVtbl;
+
+struct LnvModel {
+    const LnvModelVtbl *vtbl;         /* embed as the first member of your model */
+};
+
+typedef struct LnvStoreDesc {
+    uint32_t size;
+    uint32_t initial_capacity;
+} LnvStoreDesc;
+
+LNV_INLINE LnvStoreDesc lnv_store_desc_default(void)
+{
+    LnvStoreDesc d;
+    d.size = (uint32_t)sizeof(LnvStoreDesc);
+    d.initial_capacity = 0u;
+    return d;
+}
+
+typedef uint32_t LnvBindingMode;
+#define LNV_BINDING_ONE_WAY 0u        /* model -> property (default) */
+#define LNV_BINDING_TWO_WAY 1u        /* and property -> model when the widget changes it */
+#define LNV_BINDING_ONE_TIME 2u
+
+typedef LnvResult (*LnvBindingConvertFn)(void *user, const LnvValue *in, LnvValue *out, bool to_model);
+
+typedef struct LnvBindingDesc {
+    uint32_t size;
+    LnvModel *model;                  /* borrowed; must outlive the binding */
+    const char *path;
+    LnvBindingMode mode;
+    LnvBindingConvertFn convert;      /* NULL = values must already have the property's type */
+    void *user;
+} LnvBindingDesc;
+
+LNV_INLINE LnvBindingDesc lnv_binding_desc_default(void)
+{
+    LnvBindingDesc d;
+    d.size = (uint32_t)sizeof(LnvBindingDesc);
+    d.model = NULL;
+    d.path = NULL;
+    d.mode = LNV_BINDING_ONE_WAY;
+    d.convert = NULL;
+    d.user = NULL;
+    return d;
+}
+
+/* ==== Popup / Overlay Types (RFC-0011 §10) =================================================== */
+
+typedef uint32_t LnvPopupPlacement;
+#define LNV_POPUP_BELOW 0u
+#define LNV_POPUP_ABOVE 1u
+#define LNV_POPUP_START 2u            /* left in LTR */
+#define LNV_POPUP_END 3u
+#define LNV_POPUP_CENTER 4u           /* centered in the viewport (dialogs) */
+#define LNV_POPUP_POINTER 5u          /* at the last pointer position (context menus, tooltips) */
+
+#define LNV_POPUP_MODAL 0x1u          /* block input to everything below; focus scope */
+#define LNV_POPUP_LIGHT_DISMISS 0x2u  /* close on outside pointer down or Escape */
+#define LNV_POPUP_NO_FOCUS 0x4u       /* do not take focus (tooltips) */
+
+typedef uint32_t LnvPopupCloseReason;
+#define LNV_POPUP_CLOSE_PROGRAM 0u
+#define LNV_POPUP_CLOSE_OUTSIDE 1u
+#define LNV_POPUP_CLOSE_ESCAPE 2u
+
+typedef struct LnvPopupClosedEventArgs {
+    LnvPopupCloseReason reason;
+} LnvPopupClosedEventArgs;
+
+typedef struct LnvPopupDesc {
+    uint32_t size;
+    LnvNode content;                  /* a detached node; attached to the overlay layer while open */
+    LnvNode anchor;                   /* {0} = viewport */
+    LnvPopupPlacement placement;
+    LnvVec2 offset;                   /* DIP */
+    uint32_t flags;
+} LnvPopupDesc;
+
+LNV_INLINE LnvPopupDesc lnv_popup_desc_default(void)
+{
+    LnvPopupDesc d;
+    d.size = (uint32_t)sizeof(LnvPopupDesc);
+    d.content.id = 0u;
+    d.anchor.id = 0u;
+    d.placement = LNV_POPUP_BELOW;
+    d.offset = lnv_vec2(0.0f, 0.0f);
+    d.flags = 0u;
+    return d;
+}
+
 typedef struct LnvThemeToken {
     const char *name;                 /* "color.accent" */
     LnvValue value;
@@ -1284,12 +1386,147 @@ LNV_API LnvResult lnv_ui_command_execute(LnvUi *ui, LnvCommand command);
  * Format `shortcut` as a human-readable UTF-8 string using platform modifier conventions (RFC-0011 §7.4).
  * Maps LNV_MOD_PRIMARY to "Cmd" on Apple targets and "Ctrl" on Windows/Linux/Android.
  * Passing `buf == NULL` or `cap == 0` queries the required byte length (excluding NUL) in `*out_len`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUFFER_TOO_SMALL, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_WRONG_THREAD.
  * @ownership Writes NUL-terminated UTF-8 into caller-owned `buf`.
  * @thread owner-thread
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_shortcut_text(const LnvUi *ui, LnvShortcut shortcut, char *buf, size_t cap, size_t *out_len);
+
+/* ==== Drawing & Custom Window Chrome Hit-Testing (RFC-0011 §2, §15.2) ======================== */
+
+/**
+ * Record the UI tree and open overlay popups onto `canvas` in DIP coordinates (RFC-0011 §2).
+ * Returns LNV_ERR_PRECONDITION if the UI was created headless (`render2d == NULL`).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `canvas` for the duration of the call; widget `draw` callbacks are read-only.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas);
+
+/**
+ * Query the custom window-chrome region under viewport DIP `point` using the last layout (RFC-0011 §15.2).
+ * Returns LNV_WINDOW_HIT_CLIENT if no chrome node is hit or a hit-testable normal control sits on top.
+ * @return LnvWindowHit (LNV_WINDOW_HIT_CLIENT..LNV_WINDOW_HIT_CLOSE).
+ * @ownership Pure query; safe to call from the platform hit-test callback without pumping events.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvWindowHit lnv_ui_window_hit_test(const LnvUi *ui, LnvVec2 point);
+
+/* ==== Data Binding & Standard Observable Store (RFC-0011 §9) ================================= */
+
+/**
+ * Create a standard path-based observable key-value store (RFC-0011 §9).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @ownership Caller owns `*out_store` and must destroy it with `lnv_store_destroy`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_store_create(LnvContext *ctx, const LnvStoreDesc *desc, LnvStore **out_store);
+
+/**
+ * Destroy a store created by `lnv_store_create` (RFC-0011 §9). NULL is a no-op.
+ * @return None.
+ * @ownership Releases all stored values and subscriptions owned by `store`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_store_destroy(LnvStore *store);
+
+/**
+ * Return the embedded `LnvModel` interface pointer for `store` (RFC-0011 §9).
+ * @return Borrowed `LnvModel *` valid until `lnv_store_destroy(store)`, or NULL if `store` is NULL.
+ * @ownership Borrowed pointer owned by `store`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvModel *lnv_store_model(LnvStore *store);
+
+/**
+ * Store a deep copy of `value` at dot-separated `path` and notify matching/prefix subscribers (RFC-0011 §9).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @ownership Copies `value` into `store`; caller retains ownership of input buffers.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValue *value);
+
+/**
+ * Read the value stored at `path` (RFC-0011 §9).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, or LNV_ERR_WRONG_THREAD.
+ * @ownership Returned views (strings, brush stops, tracks) are borrowed and valid until the next `lnv_store_set` or destroy.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_store_get(LnvStore *store, const char *path, LnvValue *out_value);
+
+/**
+ * Bind `prop` on `node` to `desc->model` at `desc->path` (RFC-0011 §9).
+ * Pulls the initial value immediately; subsequent model changes batch until the next `lnv_ui_update`.
+ * Cancel with `lnv_ui_unsubscribe` or `lnv_node_clear`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @ownership `desc->model` is borrowed and must outlive the binding; optional `*out_sub` receives the subscription handle.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvBindingDesc *desc,
+                                LnvSubscription *out_sub);
+
+/* ==== Same-Surface Overlay Popups (RFC-0011 §10) ============================================= */
+
+/**
+ * Open a detached node in the same-surface overlay layer above the root tree (RFC-0011 §10).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY,
+ *         or LNV_ERR_WRONG_THREAD.
+ * @ownership `desc->content` must be a valid detached non-root node; remains owned by `ui` and is detached on close.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_open_popup(LnvUi *ui, const LnvPopupDesc *desc);
+
+/**
+ * Close an open popup by its `content` node, detaching it (not destroying it) and emitting `LNV_UI_EVENT_POPUP_CLOSED` (RFC-0011 §10).
+ * Closing a node that is not currently an open popup is a no-op.
+ * @return None.
+ * @ownership `content` remains alive and detached; caller may reuse or destroy it.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_ui_close_popup(LnvUi *ui, LnvNode content);
+
+/* ==== Derived Semantics Tree (RFC-0011 §11) ================================================== */
+
+/**
+ * Query derived accessibility/testing semantics for `node` (RFC-0011 §11).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @ownership Returned string pointers in `*out` are borrowed and valid until the next `lnv_ui_update` or node mutation.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out);
+
+/**
+ * Enumerate semantic children of `node`, skipping unnamed `LNV_ROLE_GENERIC` containers by hoisting their children (RFC-0011 §11).
+ * Passing `out == NULL` or `max == 0` returns the total count without writing.
+ * @return Total number of semantic children (may exceed `max`).
+ * @ownership Writes up to `max` node handles into caller-owned `out`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_ui_semantic_children(const LnvUi *ui, LnvNode node, LnvNode *out, uint32_t max);
+
+/**
+ * Invoke a semantic action (`LNV_SEM_ACTION_*`) on `node` (RFC-0011 §11).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED,
+ *         or LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows optional `arg` (required for `LNV_SEM_ACTION_SET_VALUE`) for the duration of the call.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_semantic_action(LnvUi *ui, LnvNode node, uint32_t action, const LnvValue *arg);
 
 LNV_EXTERN_C_END
 

@@ -4,6 +4,34 @@
 
 ---
 
+## 2026-12-09 · Neon · T2-UI-01 PR 5/5：数据绑定、弹出层、语义树、绘制与自定义标题栏命中测试（分支 `neon/T2-UI-01-p5-bind-popup-sem`，目标 `main`）
+
+状态：`in progress`（按 RFC-0011 §2、§9、§10、§11、§14、§15.2 完成 `T2-UI-01` 最后一个 PR 的全部功能，收口 PR #84/#85/#86 全部 6 项非阻塞跟进项，并已完成 PR #88 审查意见的 2 项必改修复。PR #86/#87 已合并入 `main`，本分支已同步 `main`。本机验证：Windows 全部 4 个预设 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`ui.core`、`ui.style`、`ui.layout`、`ui.events`、`ui.binding`、`ui.popup`、`ui.semantics`、`ui.draw`、`bench.ui_memory`、`bench.ui_layout` 与 `lnv_all_cpp_unity`；`metagen.py`、`test_metagen.py`、`api_reference.py`、`check_repo.py` 全过；Linux / macOS / Android 及 `shared.exports` 待本 PR CI 验证）。
+
+### 做了什么
+- **PR #88 审查必改修复（弹出层继承父节点与标题栏祖先链命中测试）**：
+  - 弹出层继承父节点（`ui_popup.c`、`ui_props.c`、`ui_theme.c`）：新增 `lnv_uipop_inherit_parent_`（锚点存活且不构成环时取锚点，否则取 `ui->root`），统一用于样式协调（`parent`/`eff_theme`/`parent_disabled`）、继承属性查找（遇 `LNV_UI_NODE_FLAG_POPUP_ROOT` 跳至继承父节点）与放置 RTL 判定；锚点或其祖先继承缓存变化（以及锚点被销毁回退到根节点）时自动标脏打开中的弹出层；`hover`/`pressed` 链、事件路由与 `lnv_uiev_node_attached_to_root_` 不变；新增 `ui.popup.inheritance_theme_rtl_and_dynamic_update` 验证根 RTL+`fontSize=18` 继承、深色主题子树锚点继承与 RTL 放置翻转、打开后动态修改根 `fontSize` 自动更新与销毁锚点回退。
+  - 自定义标题栏命中测试（`ui_draw.c`）：`lnv_ui_window_hit_test` 改为从最深命中节点沿祖先向上零分配查找——先判 `windowChrome != none`（保证可聚焦的关闭按钮返回 `CLOSE`），再判可聚焦节点返回 `CLIENT`（如标题栏搜索框），普通不可聚焦子节点（如标题文字）继续向上落入 `caption` Row 返回 `CAPTION`，弹出层内命中仍返回 `CLIENT`；已在 `ui.draw` 补齐对应断言及零分配检查。
+- **PR #84/#85/#86 非阻塞跟进收口（提交 `5bcadb7`）**：
+  - `#84`：`ui_theme.c` 中 `lnv_uistyle_set_node_style_` 仅在过期的 `registry_version` 样式集引用归零时置 `style_gc_needed`，子树主题节点悬停切换不再触发全树遍历回收；
+  - `#85`：`ui_layout.c`/`ui_tree.c` 在布局 OOM（`ui->layout_error != LNV_OK`）时不写入 0 尺寸测量缓存、不清 `LNV_UI_DIRTY_MEASURE`/`ui->tree_dirty`，内存恢复后下一次 `lnv_ui_update` 自动重算正确尺寸（已在 `test_ui_layout.c` 增补恢复断言）；
+  - `#86`：① `ui_theme.c` 在继承缓存变化时对带订阅的后代节点补发延迟 `LNV_UI_EVENT_PROPERTY_CHANGED`（`foreground`/`fontSize`/`fontFamily`/`fontWeight`/`fontStyle`/`lang`/`direction`）；② `zIndex` 缓存入 `LnvUiHotLayout_` 并在父节点维护 `LNV_UI_NODE_FLAG_NONZERO_Z_CHILD`，命中测试与绘制共用 `ev_zorder_scratch` O(k log k) 排序；③ `lnv_uiev_record_prop_change_` 改为 O(1) 开放寻址哈希去重；④ `ev_dispatch_scratch` 预留 64 槽并增加 64 槽栈回退，极端 OOM 时记录警告并经 `lnv_ui_dispatch` 返回 `LNV_ERR_OUT_OF_MEMORY`。
+- **数据绑定与 `LnvStore`（`include/lunivect/ui.h`、`src/ui/ui_binding.c`、`ui_props.c`、`ui_tree.c`、`ui_events.c`）**：
+  - 实现标准可观测存储 `LnvStore`（支持 20 种值类型深拷贝、点分路径合法性校验、≤ 256 字节 / ≤ 16 段上限、精确及前缀匹配订阅、重入安全快照通知）；
+  - 实现 `lnv_node_bind`（`ONE_WAY`/`TWO_WAY`/`ONE_TIME`、绑定时立即拉取初值、帧内批处理合并在 `lnv_ui_update` 事件分发前统一应用、双向写回一次回声抑制、转换失败记警告跳过并保留绑定、`lnv_ui_unsubscribe` 与 `lnv_node_clear` 统一解除）。
+- **同表面覆盖层弹出层（`src/ui/ui_popup.c`、`ui_layout.c`、`ui_theme.c`、`ui_events.c`、`ui_tree.c`）**：
+  - 实现 `lnv_ui_open_popup`/`lnv_ui_close_popup`、`BELOW`/`ABOVE`/`START`/`END`（含 RTL 翻转）/ `CENTER` / `POINTER` 定位与视口翻转/夹紧、`LNV_POPUP_MODAL` 屏蔽下层输入与焦点作用域囚禁、`LNV_POPUP_LIGHT_DISMISS` 外部点击与 Escape 关闭并派发 `LNV_UI_EVENT_POPUP_CLOSED`（关闭仅脱离不销毁，支持复用）。
+- **派生语义树与语义动作（`src/ui/ui_semantics.c`）**：
+  - 实现 `lnv_ui_semantics`、`lnv_ui_semantic_children`（跳过无名 `LNV_ROLE_GENERIC` 容器上提子节点，排除隐藏节点，根节点包含已打开弹出层）、`lnv_ui_semantic_action`（`CLICK`/`FOCUS`/`SET_VALUE`/`INCREMENT`/`DECREMENT`/`SCROLL_INTO_VIEW`）与 `accessibleName` 覆盖。
+- **绘制流水线、自定义标题栏命中测试与文档同步（`src/ui/ui_draw.c`、`docs/api/01-c-api-conventions.md`、`docs/api/reference/`、`schemas/api.schema.json`）**：
+  - 实现 `lnv_ui_draw`（无头 UI 返回 `LNV_ERR_PRECONDITION`、按升序 `(zIndex, doc_order)` 录制变换/不透明度/圆角裁剪/背景与边框画刷/控件 `draw` 回调与覆盖层弹出层、`in_draw` 期间写树/写属性返回 `LNV_ERR_PRECONDITION`）与 `lnv_ui_window_hit_test`（RFC-0011 §15.2）；
+  - 按 RFC-0011 兼容性一节同步更新 `docs/api/01-c-api-conventions.md` 示例为带 `ui` 参数形式，并新增 `tests/ui/test_ui_extra.c`（`ui.binding`/`ui.popup`/`ui.semantics`/`ui.draw` 4 组测试，含真实 `LnvRender2D` 录制验证）。
+
+### 下一步
+- PR #88 审查 2 项必改修复已推送待复审（5 项不阻塞跟进带入下一个 PR）；继续按 `TASKS.md` 队列推进 `T2-APP-02`（App 承载 UI）与 `T2-UI-02`（Phase 2 基础控件）。
+
+---
+
 ## 2026-12-08 · Neon · T2-UI-01 PR 4/5：事件路由、命中测试、手势、焦点、命令与 #83/#84/#85 非阻塞跟进（分支 `neon/T2-UI-01-p4-events`，基于 `neon/T2-UI-01-p3-layout`）
 
 状态：`in progress`（按 RFC-0011 §2、§6.2、§7、§14 实现 UI 事件队列、隧道/目标/冒泡分发、命中测试、指针捕获、悬停/光标同步、手势、焦点/Tab/方向键/IME 转发、命令/快捷键与控件定时器，并收口 PR #83/#84/#85 审查意见中的全部 8 项非阻塞优化；目标分支设为 `neon/T2-UI-01-p3-layout`。本机验证：Windows 全部 4 个预设 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`ui.core`、`ui.style`、`ui.layout`、`ui.events`、`bench.ui_memory`、`bench.ui_layout` 与 `lnv_all_cpp_unity`；Windows Release 实测 `full_relayout_1000` P50 `0.1230 ms`、`scroll_frame_1000` P50 `0.0182 ms`（均 0 稳态分配），1 万节点主题树 `329.57 B/节点`（叠加 20% 本地属性 `358.37 B/节点`）；`metagen.py`、`test_metagen.py`、`api_reference.py`、`check_repo.py` 全过；Linux / macOS / Android 及 `shared.exports` 待本 PR CI 验证）。

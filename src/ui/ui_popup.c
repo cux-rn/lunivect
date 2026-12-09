@@ -1,0 +1,372 @@
+/*
+ * Lunivect UI - Same-surface overlay popups (placement, viewport flip/clamp, modal & light-dismiss)
+ * (T2-UI-01 PR 5/5, RFC-0011 §10).
+ * SPDX-License-Identifier: MIT
+ */
+#include "ui_internal.h"
+
+#include <math.h>
+#include <string.h>
+
+LnvResult lnv_uipop_init_(LnvUi *ui)
+{
+    lnv_vec_init(&ui->popups, ui->alloc, sizeof(LnvUiPopupEntry_), LNV_ALIGNOF(LnvUiPopupEntry_));
+    return LNV_OK;
+}
+
+void lnv_uipop_destroy_(LnvUi *ui)
+{
+    size_t i;
+    for (i = 0u; i < ui->popups.count; ++i) {
+        LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        LnvUiNode_ *n = lnv_ui_get_node_(ui, pe->content);
+        if (n != NULL) n->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_POPUP_ROOT);
+    }
+    lnv_vec_destroy(&ui->popups);
+}
+
+static size_t lnv_uipop_find_idx_(const LnvUi *ui, LnvNode content)
+{
+    size_t i;
+    for (i = 0u; i < ui->popups.count; ++i) {
+        if (LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content.id == content.id) return i;
+    }
+    return SIZE_MAX;
+}
+
+LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root)
+{
+    size_t idx = lnv_uipop_find_idx_(ui, popup_root);
+    if (idx != SIZE_MAX) {
+        LnvNode anchor = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, idx)->anchor;
+        if (anchor.id != 0u && lnv_ui_get_node_(ui, anchor) != NULL &&
+            !lnv_uiev_is_ancestor_ext_(ui, popup_root, anchor)) {
+            return anchor;
+        }
+    }
+    return ui->root;
+}
+
+void lnv_uipop_mark_children_dirty_(LnvUi *ui, LnvNode inherit_parent)
+{
+    size_t i;
+    for (i = 0u; i < ui->popups.count; ++i) {
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        if (lnv_uipop_inherit_parent_(ui, pe->content).id == inherit_parent.id) {
+            LnvUiNode_ *cn = lnv_ui_get_node_(ui, pe->content);
+            if (cn != NULL) {
+                lnv_ui_mark_node_dirty_(ui, cn,
+                                        LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE | LNV_UI_DIRTY_ARRANGE |
+                                            LNV_UI_DIRTY_RENDER);
+            }
+        }
+    }
+}
+
+static float lnv_uipop_clamp_(float v, float lo, float hi)
+{
+    if (hi < lo) return lo;
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+void lnv_uipop_layout_all_(LnvUi *ui)
+{
+    size_t i;
+    float vp_w = ui->frame.width;
+    float vp_h = ui->frame.height;
+
+    for (i = 0u; i < ui->popups.count; ++i) {
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, pe->content);
+        LnvNode ip_h = lnv_uipop_inherit_parent_(ui, pe->content);
+        const LnvUiNode_ *ip_n = lnv_ui_get_node_(ui, ip_h);
+        bool is_rtl = (ip_n != NULL && ip_n->layout_cache.direction == 2u);
+        LnvConstraints c;
+        LnvMeasureResult m;
+        LnvRect anchor_r;
+        float pw, ph, x, y;
+        LnvPopupPlacement pl = pe->placement;
+
+        if (cn == NULL) continue;
+        c.min_width = 0.0f;
+        c.min_height = 0.0f;
+        c.max_width = vp_w;
+        c.max_height = vp_h;
+        m = lnv_uilay_measure_node_ext_(ui, cn, c);
+        if (ui->layout_error != LNV_OK) return;
+
+        pw = fminf(m.size.x, vp_w);
+        ph = fminf(m.size.y, vp_h);
+
+        if (pl == LNV_POPUP_POINTER) {
+            LnvVec2 pt = pe->has_open_pointer_pos ? pe->open_pointer_pos : lnv_vec2(0.0f, 0.0f);
+            anchor_r = lnv_rect(pt.x, pt.y, 0.0f, 0.0f);
+        } else if (pe->anchor.id != 0u && lnv_ui_get_node_(ui, pe->anchor) != NULL) {
+            anchor_r = lnv_node_window_bounds(ui, pe->anchor);
+        } else {
+            anchor_r = lnv_rect(0.0f, 0.0f, vp_w, vp_h);
+        }
+
+        /* Mirror START/END in RTL. */
+        if (is_rtl) {
+            if (pl == LNV_POPUP_START) pl = LNV_POPUP_END;
+            else if (pl == LNV_POPUP_END) pl = LNV_POPUP_START;
+        }
+
+        switch (pl) {
+        case LNV_POPUP_BELOW:
+            x = anchor_r.x + pe->offset.x;
+            y = anchor_r.y + anchor_r.h + pe->offset.y;
+            /* Flip to ABOVE if overflowing bottom and ABOVE has more room (RFC-0011 §10). */
+            if (y + ph > vp_h && anchor_r.y - pe->offset.y >= ph) {
+                y = anchor_r.y - ph - pe->offset.y;
+            }
+            break;
+        case LNV_POPUP_ABOVE:
+            x = anchor_r.x + pe->offset.x;
+            y = anchor_r.y - ph - pe->offset.y;
+            if (y < 0.0f && anchor_r.y + anchor_r.h + pe->offset.y + ph <= vp_h) {
+                y = anchor_r.y + anchor_r.h + pe->offset.y;
+            }
+            break;
+        case LNV_POPUP_START:
+            x = anchor_r.x - pw - pe->offset.x;
+            y = anchor_r.y + pe->offset.y;
+            if (x < 0.0f && anchor_r.x + anchor_r.w + pe->offset.x + pw <= vp_w) {
+                x = anchor_r.x + anchor_r.w + pe->offset.x;
+            }
+            break;
+        case LNV_POPUP_END:
+            x = anchor_r.x + anchor_r.w + pe->offset.x;
+            y = anchor_r.y + pe->offset.y;
+            if (x + pw > vp_w && anchor_r.x - pe->offset.x >= pw) {
+                x = anchor_r.x - pw - pe->offset.x;
+            }
+            break;
+        case LNV_POPUP_CENTER:
+            x = anchor_r.x + (anchor_r.w - pw) * 0.5f + pe->offset.x;
+            y = anchor_r.y + (anchor_r.h - ph) * 0.5f + pe->offset.y;
+            break;
+        case LNV_POPUP_POINTER:
+        default:
+            x = anchor_r.x + pe->offset.x;
+            y = anchor_r.y + pe->offset.y;
+            if (x + pw > vp_w && anchor_r.x - pe->offset.x >= pw) x = anchor_r.x - pw - pe->offset.x;
+            if (y + ph > vp_h && anchor_r.y - pe->offset.y >= ph) y = anchor_r.y - ph - pe->offset.y;
+            break;
+        }
+
+        /* Final viewport clamp if neither side fits cleanly (RFC-0011 §10). */
+        x = lnv_uipop_clamp_(x, 0.0f, vp_w - pw);
+        y = lnv_uipop_clamp_(y, 0.0f, vp_h - ph);
+
+        lnv_uilay_arrange_node_ext_(ui, cn, lnv_rect(x, y, pw, ph), lnv_vec2(0.0f, 0.0f));
+    }
+}
+
+LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvVec2 pt, bool *out_blocked_below)
+{
+    LnvNode none;
+    size_t i;
+    none.id = 0u;
+    if (out_blocked_below != NULL) *out_blocked_below = false;
+
+    for (i = ui->popups.count; i > 0u; --i) {
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i - 1u);
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, pe->content);
+        LnvNode hit;
+        if (cn == NULL) continue;
+        hit = lnv_uiev_hit_test_node_(ui, cn, pt);
+        if (hit.id != 0u) return hit;
+        if ((pe->flags & LNV_POPUP_MODAL) != 0u) {
+            if (out_blocked_below != NULL) *out_blocked_below = true;
+            return none;
+        }
+    }
+    return none;
+}
+
+LnvNode lnv_uipop_top_modal_(const LnvUi *ui)
+{
+    LnvNode none;
+    size_t i;
+    none.id = 0u;
+    for (i = ui->popups.count; i > 0u; --i) {
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i - 1u);
+        if ((pe->flags & LNV_POPUP_MODAL) != 0u && lnv_ui_get_node_(ui, pe->content) != NULL) {
+            return pe->content;
+        }
+    }
+    return none;
+}
+
+static void lnv_uipop_close_idx_(LnvUi *ui, size_t idx, LnvPopupCloseReason reason)
+{
+    LnvUiPopupEntry_ pe;
+    LnvUiNode_ *cn;
+    LnvPopupClosedEventArgs args;
+    bool focus_was_inside = false;
+    LnvNode none;
+    none.id = 0u;
+
+    if (idx >= ui->popups.count) return;
+    pe = *LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, idx);
+    if (idx + 1u < ui->popups.count) {
+        memmove(LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, idx),
+                LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, idx + 1u),
+                (ui->popups.count - idx - 1u) * sizeof(LnvUiPopupEntry_));
+    }
+    ui->popups.count--;
+
+    if (ui->focused_node.id != 0u && lnv_uiev_is_ancestor_ext_(ui, pe.content, ui->focused_node)) {
+        focus_was_inside = true;
+    }
+
+    cn = lnv_ui_get_node_(ui, pe.content);
+    if (cn != NULL) {
+        cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_POPUP_ROOT);
+        lnv_uiev_on_node_detach_(ui, cn, none);
+    }
+
+    if (focus_was_inside && (pe.flags & LNV_POPUP_NO_FOCUS) == 0u && pe.prev_focus.id != 0u &&
+        lnv_ui_get_node_(ui, pe.prev_focus) != NULL) {
+        (void)lnv_node_focus(ui, pe.prev_focus, LNV_FOCUS_PROGRAM);
+    }
+
+    ui->tree_dirty |= LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS;
+    args.reason = reason;
+    if (lnv_ui_get_node_(ui, pe.content) != NULL) {
+        (void)lnv_uiev_dispatch_ext_(ui, pe.content, LNV_UI_EVENT_POPUP_CLOSED, LNV_ROUTING_DIRECT, &args);
+    }
+}
+
+bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvVec2 pt)
+{
+    bool closed_any = false;
+    size_t guard = 0u;
+    while (ui->popups.count > 0u && guard++ < 64u) {
+        size_t top = ui->popups.count - 1u;
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, top);
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, pe->content);
+        LnvNode hit = cn != NULL ? lnv_uiev_hit_test_node_(ui, cn, pt) : pe->content;
+        if (hit.id != 0u) break; /* click landed inside topmost popup */
+        if ((pe->flags & LNV_POPUP_LIGHT_DISMISS) != 0u) {
+            lnv_uipop_close_idx_(ui, top, LNV_POPUP_CLOSE_OUTSIDE);
+            closed_any = true;
+            continue;
+        }
+        if ((pe->flags & LNV_POPUP_MODAL) != 0u) break; /* modal blocks clicks below */
+        break;
+    }
+    return closed_any;
+}
+
+bool lnv_uipop_on_escape_(LnvUi *ui)
+{
+    if (ui->popups.count == 0u) return false;
+    {
+        size_t top = ui->popups.count - 1u;
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, top);
+        if ((pe->flags & LNV_POPUP_LIGHT_DISMISS) != 0u) {
+            lnv_uipop_close_idx_(ui, top, LNV_POPUP_CLOSE_ESCAPE);
+            return true;
+        }
+    }
+    return false;
+}
+
+void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
+{
+    size_t i;
+    size_t idx = lnv_uipop_find_idx_(ui, n->self_handle);
+    if (idx != SIZE_MAX) {
+        if (idx + 1u < ui->popups.count) {
+            memmove(LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, idx),
+                    LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, idx + 1u),
+                    (ui->popups.count - idx - 1u) * sizeof(LnvUiPopupEntry_));
+        }
+        ui->popups.count--;
+        n->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_POPUP_ROOT);
+    }
+    /* If any open popup was anchored to the destroyed node, re-inherit from ui->root on next update. */
+    for (i = 0u; i < ui->popups.count; ++i) {
+        LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        if (pe->anchor.id == n->self_handle.id) {
+            LnvUiNode_ *cn = lnv_ui_get_node_(ui, pe->content);
+            pe->anchor.id = 0u;
+            if (cn != NULL) {
+                lnv_ui_mark_node_dirty_(ui, cn,
+                                        LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE |
+                                            LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+            }
+        }
+    }
+}
+
+LnvResult lnv_ui_open_popup(LnvUi *ui, const LnvPopupDesc *desc)
+{
+    LnvUiNode_ *cn;
+    LnvUiPopupEntry_ pe;
+    LnvResult r;
+
+    LNV_VERIFY_ARG(ui != NULL && desc != NULL);
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_open_popup");
+    if (r != LNV_OK) return r;
+    if (desc->size < sizeof(LnvPopupDesc) || desc->placement > LNV_POPUP_POINTER ||
+        (desc->flags & ~(LNV_POPUP_MODAL | LNV_POPUP_LIGHT_DISMISS | LNV_POPUP_NO_FOCUS)) != 0u ||
+        !isfinite(desc->offset.x) || !isfinite(desc->offset.y)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_open_popup: invalid popup desc");
+    }
+
+    cn = lnv_ui_get_node_(ui, desc->content);
+    if (cn == NULL) return LNV_ERR_STALE_HANDLE;
+    if ((cn->flags & LNV_UI_NODE_FLAG_ROOT) != 0u || cn->parent.id != 0u ||
+        (cn->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
+                            "lnv_ui_open_popup: content must be a detached non-root node not already open as a popup");
+    }
+    if (desc->anchor.id != 0u && lnv_ui_get_node_(ui, desc->anchor) == NULL) {
+        return LNV_ERR_STALE_HANDLE;
+    }
+
+    memset(&pe, 0, sizeof(pe));
+    pe.content = desc->content;
+    pe.anchor = desc->anchor;
+    pe.placement = desc->placement;
+    pe.offset = desc->offset;
+    pe.flags = desc->flags;
+    pe.prev_focus = ui->focused_node;
+    pe.open_pointer_pos = ui->last_pointer_pos;
+    pe.has_open_pointer_pos = ui->has_last_pointer_pos;
+
+    r = lnv_vec_push(&ui->popups, &pe);
+    if (r != LNV_OK) return r;
+
+    cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_POPUP_ROOT;
+    lnv_uistyle_mark_subtree_dirty_(ui, desc->content);
+    lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
+
+    /* Modal popup takes focus into its scope unless NO_FOCUS is set (RFC-0011 §10). */
+    if ((desc->flags & LNV_POPUP_MODAL) != 0u && (desc->flags & LNV_POPUP_NO_FOCUS) == 0u) {
+        if (!lnv_ui_move_focus(ui, LNV_FOCUS_NEXT)) {
+            LnvNode none;
+            none.id = 0u;
+            (void)lnv_node_focus(ui, none, LNV_FOCUS_PROGRAM);
+        }
+    }
+    return LNV_OK;
+}
+
+void lnv_ui_close_popup(LnvUi *ui, LnvNode content)
+{
+    size_t idx;
+    if (ui == NULL || content.id == 0u) return;
+    if (lnv_context_check_thread(ui->ctx) != LNV_OK) return;
+    if (ui->in_layout_depth > 0u || ui->in_draw) return;
+    idx = lnv_uipop_find_idx_(ui, content);
+    if (idx != SIZE_MAX) {
+        lnv_uipop_close_idx_(ui, idx, LNV_POPUP_CLOSE_PROGRAM);
+    }
+}

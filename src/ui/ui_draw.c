@@ -1,0 +1,322 @@
+/*
+ * Lunivect UI - Render2D draw recording & custom window-chrome hit-testing
+ * (T2-UI-01 PR 5/5, RFC-0011 §2, §15.2).
+ * SPDX-License-Identifier: MIT
+ */
+#include "ui_internal.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int lnv_uidraw_zchild_asc_cmp_(const void *a, const void *b)
+{
+    const LnvUiZChild_ *za = (const LnvUiZChild_ *)a;
+    const LnvUiZChild_ *zb = (const LnvUiZChild_ *)b;
+    if (za->z_index != zb->z_index) return (za->z_index < zb->z_index) ? -1 : 1;
+    if (za->doc_order != zb->doc_order) return (za->doc_order < zb->doc_order) ? -1 : 1;
+    return 0;
+}
+
+static bool lnv_uidraw_value_to_paint_(const LnvValue *v, LnvPaint *out_paint)
+{
+    memset(out_paint, 0, sizeof(*out_paint));
+    if (v->type == LNV_VALUE_COLOR) {
+        if (v->u.color.a == 0u) return false;
+        *out_paint = lnv_paint_solid(v->u.color);
+        return true;
+    }
+    if (v->type == LNV_VALUE_BRUSH) {
+        if (v->u.brush.kind == LNV_PAINT_SOLID) {
+            if (v->u.brush.color.a == 0u) return false;
+            *out_paint = lnv_paint_solid(v->u.brush.color);
+            return true;
+        }
+        if (v->u.brush.stop_count < 2u || v->u.brush.stops == NULL) return false;
+        out_paint->kind = v->u.brush.kind;
+        out_paint->color = v->u.brush.color;
+        out_paint->p0 = v->u.brush.p0;
+        out_paint->p1 = v->u.brush.p1;
+        out_paint->radius = v->u.brush.radius;
+        out_paint->stops = v->u.brush.stops;
+        out_paint->stop_count = v->u.brush.stop_count;
+        out_paint->spread = v->u.brush.spread;
+        return true;
+    }
+    return false;
+}
+
+static bool lnv_uidraw_radii_nonzero_(LnvCornerRadii r)
+{
+    return r.top_left > 0.0f || r.top_right > 0.0f || r.bottom_right > 0.0f || r.bottom_left > 0.0f;
+}
+
+static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
+{
+    uint32_t pushes = 0u;
+    float opacity = 1.0f;
+    LnvRect local_r;
+    LnvCornerRadii radii = lnv_corner_radii(0.0f);
+    bool has_override;
+    const LnvUiClassEntry_ *cls;
+
+    if (n == NULL || !n->layout.has_arranged) return;
+    if (n->layout_cache.visibility != 0u) return;
+
+    has_override = (n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE || n->own_prop_count > 0u || n->style_set != NULL);
+    if (has_override) {
+        const LnvUiPropEntry_ *po = lnv_uireg_prop_by_id_(ui, LNV_PROP_OPACITY);
+        if (po != NULL) {
+            LnvValue ov;
+            (void)lnv_uiprop_eval_(ui, n, po, &ov);
+            if (ov.type == LNV_VALUE_FLOAT) opacity = ov.u.f;
+        }
+    }
+    if (opacity <= 0.0f) return;
+
+    /* 1. Push position & optional node transform around transformOrigin. */
+    {
+        bool need_xform = (n->layout.bounds.x != 0.0f || n->layout.bounds.y != 0.0f);
+        LnvMat3 xf = lnv_mat3_translate(n->layout.bounds.x, n->layout.bounds.y);
+        if (has_override) {
+            const LnvUiPropEntry_ *pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM);
+            if (pt != NULL) {
+                LnvValue tv;
+                (void)lnv_uiprop_eval_(ui, n, pt, &tv);
+                if (tv.type == LNV_VALUE_TRANSFORM &&
+                    !(tv.u.transform.m[0] == 1.0f && tv.u.transform.m[1] == 0.0f && tv.u.transform.m[3] == 0.0f &&
+                      tv.u.transform.m[4] == 1.0f && tv.u.transform.m[6] == 0.0f && tv.u.transform.m[7] == 0.0f)) {
+                    LnvVec2 orig = lnv_vec2(0.5f, 0.5f);
+                    const LnvUiPropEntry_ *porg = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM_ORIGIN);
+                    float ox, oy;
+                    if (porg != NULL) {
+                        LnvValue ogv;
+                        (void)lnv_uiprop_eval_(ui, n, porg, &ogv);
+                        if (ogv.type == LNV_VALUE_POINT) orig = ogv.u.vec2;
+                    }
+                    ox = orig.x * n->layout.bounds.w;
+                    oy = orig.y * n->layout.bounds.h;
+                    xf = lnv_mat3_mul(lnv_mat3_translate(n->layout.bounds.x + ox, n->layout.bounds.y + oy),
+                                      lnv_mat3_mul(tv.u.transform, lnv_mat3_translate(-ox, -oy)));
+                    need_xform = true;
+                }
+            }
+        }
+        if (need_xform) {
+            lnv_canvas_push_transform(canvas, &xf);
+            pushes++;
+        }
+    }
+
+    if (opacity < 1.0f) {
+        lnv_canvas_push_opacity(canvas, opacity);
+        pushes++;
+    }
+
+    local_r = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
+
+    if (has_override) {
+        const LnvUiPropEntry_ *pr = lnv_uireg_prop_by_id_(ui, LNV_PROP_CORNER_RADIUS);
+        if (pr != NULL && lnv_uiprop_is_applicable_(ui, n, pr)) {
+            LnvValue rv;
+            (void)lnv_uiprop_eval_(ui, n, pr, &rv);
+            if (rv.type == LNV_VALUE_CORNER_RADII) radii = rv.u.radii;
+        }
+    }
+
+    /* 2. Clip to border box when `clip` is enabled or on ScrollView. */
+    if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u || n->widget_id == LNV_WIDGET_SCROLL_VIEW) {
+        if (lnv_uidraw_radii_nonzero_(radii)) {
+            lnv_canvas_push_clip_rounded_rect(canvas, local_r, radii);
+        } else {
+            lnv_canvas_push_clip_rect(canvas, local_r);
+        }
+        pushes++;
+    }
+
+    /* 3. Paint background & border decoration if present on this node. */
+    if (has_override && local_r.w > 0.0f && local_r.h > 0.0f) {
+        const LnvUiPropEntry_ *pbg = lnv_uireg_prop_by_id_(ui, LNV_PROP_BACKGROUND);
+        if (pbg != NULL && lnv_uiprop_is_applicable_(ui, n, pbg)) {
+            LnvValue bv;
+            LnvPaint paint;
+            (void)lnv_uiprop_eval_(ui, n, pbg, &bv);
+            if (lnv_uidraw_value_to_paint_(&bv, &paint)) {
+                if (lnv_uidraw_radii_nonzero_(radii)) {
+                    lnv_canvas_fill_rounded_rect(canvas, local_r, radii, &paint);
+                } else {
+                    lnv_canvas_fill_rect(canvas, local_r, &paint);
+                }
+            }
+        }
+        {
+            const LnvUiPropEntry_ *pbt = lnv_uireg_prop_by_id_(ui, LNV_PROP_BORDER_THICKNESS);
+            const LnvUiPropEntry_ *pbc = lnv_uireg_prop_by_id_(ui, LNV_PROP_BORDER_BRUSH);
+            if (pbt != NULL && pbc != NULL && lnv_uiprop_is_applicable_(ui, n, pbt)) {
+                LnvValue btv, bcv;
+                (void)lnv_uiprop_eval_(ui, n, pbt, &btv);
+                if (btv.type == LNV_VALUE_THICKNESS) {
+                    float bw = fmaxf(fmaxf(btv.u.thickness.left, btv.u.thickness.right),
+                                     fmaxf(btv.u.thickness.top, btv.u.thickness.bottom));
+                    if (bw > 0.0f) {
+                        LnvPaint bp;
+                        (void)lnv_uiprop_eval_(ui, n, pbc, &bcv);
+                        if (lnv_uidraw_value_to_paint_(&bcv, &bp)) {
+                            LnvStroke st;
+                            memset(&st, 0, sizeof(st));
+                            st.width = bw;
+                            st.align = LNV_STROKE_INSIDE;
+                            if (lnv_uidraw_radii_nonzero_(radii)) {
+                                lnv_canvas_stroke_rounded_rect(canvas, local_r, radii, &st, &bp);
+                            } else {
+                                lnv_canvas_stroke_rect(canvas, local_r, &st, &bp);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* 4. Widget class custom draw callback (read-only: ui->in_draw == true, RFC-0011 §6). */
+    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    if (cls != NULL && cls->resolved_cb.draw != NULL) {
+        LnvWidgetSelf self;
+        self.ui = ui;
+        self.node = n->self_handle;
+        self.state = n->widget_state;
+        cls->resolved_cb.draw(&self, canvas, local_r);
+    }
+
+    /* 5. Draw children in ascending (z_index, doc_order) with zero steady-state allocations. */
+    if (n->child_count > 0u) {
+        if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
+            LnvNode ch = n->first_child;
+            while (ch.id != 0u) {
+                const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+                if (cn == NULL) break;
+                lnv_uidraw_node_rec_(ui, canvas, cn);
+                ch = cn->next_sibling;
+            }
+        } else {
+            LnvVec *zvec = &ui->ev_zorder_scratch;
+            size_t mark = zvec->count;
+            size_t next_cnt = 0u;
+            if (!lnv_add_overflow_size(mark, (size_t)n->child_count, &next_cnt) &&
+                lnv_vec_reserve(zvec, next_cnt) == LNV_OK) {
+                uint32_t cnt = 0u, i;
+                LnvNode ch = n->first_child;
+                zvec->count = next_cnt;
+                while (ch.id != 0u && cnt < n->child_count) {
+                    const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+                    LnvUiZChild_ *item;
+                    if (cn == NULL) break;
+                    item = LNV_VEC_AT(zvec, LnvUiZChild_, mark + cnt);
+                    item->node = ch;
+                    item->z_index = cn->layout_cache.z_index;
+                    item->doc_order = cnt;
+                    cnt++;
+                    ch = cn->next_sibling;
+                }
+                zvec->count = mark + cnt;
+                if (cnt > 1u) {
+                    qsort(LNV_VEC_AT(zvec, LnvUiZChild_, mark), cnt, sizeof(LnvUiZChild_), lnv_uidraw_zchild_asc_cmp_);
+                }
+                for (i = 0u; i < cnt; ++i) {
+                    LnvNode c_h = LNV_VEC_AT(zvec, LnvUiZChild_, mark + i)->node;
+                    const LnvUiNode_ *cn = lnv_ui_get_node_(ui, c_h);
+                    lnv_uidraw_node_rec_(ui, canvas, cn);
+                }
+                zvec->count = mark;
+            }
+        }
+    }
+
+    while (pushes > 0u) {
+        lnv_canvas_pop(canvas);
+        pushes--;
+    }
+}
+
+LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas)
+{
+    const LnvUiNode_ *root;
+    size_t i;
+    LnvResult r;
+
+    LNV_VERIFY_ARG(ui != NULL && canvas != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_draw");
+    if (r != LNV_OK) return r;
+    if (ui->render2d == NULL) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_draw: UI was created headless (render2d == NULL)");
+    }
+    if (ui->in_draw || ui->in_layout_depth > 0u) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_draw: called re-entrantly or during layout");
+    }
+
+    ui->in_draw = true;
+    root = lnv_ui_get_node_(ui, ui->root);
+    if (root != NULL) {
+        lnv_uidraw_node_rec_(ui, canvas, root);
+    }
+    /* Draw overlay popups on top of the root tree in open order (RFC-0011 §10). */
+    for (i = 0u; i < ui->popups.count; ++i) {
+        LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
+        const LnvUiNode_ *pn = lnv_ui_get_node_(ui, ph);
+        if (pn != NULL) lnv_uidraw_node_rec_(ui, canvas, pn);
+    }
+    ui->in_draw = false;
+    return lnv_canvas_error(canvas);
+}
+
+/* ==== Custom Window Chrome Hit-Testing (RFC-0011 §15.2) ====================================== */
+
+LnvWindowHit lnv_ui_window_hit_test(const LnvUi *ui, LnvVec2 point)
+{
+    LnvNode hit;
+    LnvNode cur;
+    const LnvUiPropEntry_ *pwc;
+    const LnvUiPropEntry_ *pf;
+    LnvValue v;
+    size_t i;
+    uint32_t guard = 0u;
+
+    if (ui == NULL || !isfinite(point.x) || !isfinite(point.y)) return LNV_WINDOW_HIT_CLIENT;
+    if (lnv_context_check_thread(ui->ctx) != LNV_OK) return LNV_WINDOW_HIT_CLIENT;
+
+    hit = lnv_ui_hit_test(ui, point);
+    if (hit.id == 0u) return LNV_WINDOW_HIT_CLIENT;
+
+    /* Hits inside any open overlay popup are always client hits (RFC-0011 §15.2). */
+    for (i = 0u; i < ui->popups.count; ++i) {
+        LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
+        if (lnv_uiev_is_ancestor_ext_(ui, ph, hit)) return LNV_WINDOW_HIT_CLIENT;
+    }
+
+    pwc = lnv_uireg_prop_by_id_(ui, LNV_PROP_WINDOW_CHROME);
+    pf = lnv_uireg_prop_by_id_(ui, LNV_PROP_FOCUSABLE);
+
+    /* Walk ancestors from deepest hit up to root (fast, zero-allocation):
+     * 1. Non-none windowChrome returns its hit role immediately (even on a focusable Close button).
+     * 2. Otherwise, any focusable node stops the walk and returns CLIENT (e.g. titlebar search input).
+     * 3. Non-focusable chrome children (e.g. title Text) walk up to the enclosing caption Row. */
+    cur = hit;
+    while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
+        if (cn == NULL) break;
+        if (pwc != NULL) {
+            (void)lnv_uiprop_eval_(ui, cn, pwc, &v);
+            if (v.type == LNV_VALUE_ENUM && v.u.bits >= LNV_WINDOW_HIT_CAPTION && v.u.bits <= LNV_WINDOW_HIT_CLOSE) {
+                return (LnvWindowHit)v.u.bits;
+            }
+        }
+        if (pf != NULL) {
+            (void)lnv_uiprop_eval_(ui, cn, pf, &v);
+            if (v.type == LNV_VALUE_BOOL && v.u.b) {
+                return LNV_WINDOW_HIT_CLIENT;
+            }
+        }
+        cur = cn->parent;
+    }
+    return LNV_WINDOW_HIT_CLIENT;
+}

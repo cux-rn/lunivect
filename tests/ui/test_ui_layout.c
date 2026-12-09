@@ -1100,12 +1100,15 @@ static void test_scroll_1000_zero_alloc_deep_256_and_oom(void)
     for (i = 0u; i < 128u; ++i) {
         LnvNode item;
         LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &item));
+        v = v_len_dp(10.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, item, LNV_PROP_HEIGHT, &v));
         LNV_CHECK_OK(lnv_node_append(ui, col, item));
     }
     /* First update without frame reconciles styles cleanly so only layout scratch needs to grow on next frame. */
     LNV_CHECK_OK(lnv_ui_update(ui));
     {
         LnvUiFrameInfo fi;
+        LnvNode first_item = lnv_node_first_child(ui, col);
         memset(&fi, 0, sizeof(fi));
         fi.size = (uint32_t)sizeof(fi);
         fi.time_ns = 1000000LL;
@@ -1116,6 +1119,10 @@ static void test_scroll_1000_zero_alloc_deep_256_and_oom(void)
         stats.fail_next_alloc = true;
         LNV_CHECK(lnv_ui_update(ui) == LNV_ERR_OUT_OF_MEMORY);
         stats.fail_next_alloc = false;
+        /* After memory recovers, next update MUST recompute exact layout without stale 0-size measure caches (#85 follow-up)! */
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        LNV_CHECK_NEAR(lnv_node_bounds(ui, col).w, 800.0f, 1e-3f);
+        LNV_CHECK_NEAR(lnv_node_bounds(ui, first_item).h, 10.0f, 1e-3f);
     }
 
     lnv_ui_destroy(ui);
