@@ -259,10 +259,10 @@ LnvResult lnv_layout_build_main(LnvUi *ui, LnvNode parent, LnvNode *out_root);
 
 ## 14. 开放问题（Phase 3 冻结前解决）
 
-| 编号 | 问题 |
-|---|---|
-| LQ-1 | 扩展名最终确认（ADR-0006） |
-| LQ-2 | `bind` 的路径语法是否支持集合过滤（如 `tracks[?liked]`）——倾向不支持，交给模型层 |
-| LQ-3 | 本地化键的复数/性别规则（ICU MessageFormat 子集？）|
-| LQ-4 | 动画/Storyboard 是否在 `.lnvl` 中声明，还是独立文件（倾向 `.lnvl` 中 `Storyboard` 节点） |
-| LQ-5 | 组件参数是否支持默认值与插槽（倾向支持） |
+| 编号 | 问题 | 结论（`RFC-0015`） |
+|---|---|---|
+| LQ-1 | 扩展名最终确认（ADR-0006） | 已确定为 `.lnvl` / `.lnvlb`（`ADR-0006`） |
+| LQ-2 | `bind` 的路径语法是否支持集合过滤（如 `tracks[?liked]`） | **不纳入 v1**，过滤由模型层提供（`RFC-0015` §十 OQ-4） |
+| LQ-3 | 本地化键的复数/性别规则（ICU MessageFormat 子集？） | **不纳入 v1**，不内嵌 ICU 复数引擎，由宿主 `resolve_tr` 回调处理（`RFC-0015` §2.4 / §十 OQ-4） |
+| LQ-4 | 动画/Storyboard 是否在 `.lnvl` 中声明，还是独立文件 | **`Storyboard` 不纳入 v1**（留 Phase 4+）；v1 仅保留 `StyleSheet` 中的属性 `transition`（`RFC-0015` §十 OQ-4） |
+| LQ-5 | 组件参数是否支持默认值与插槽 | **纳入 v1**：支持组件参数默认值（`default`）与默认/具名 `{ Slot; }` 插槽（`RFC-0015` §2.6 / §十 OQ-4） |

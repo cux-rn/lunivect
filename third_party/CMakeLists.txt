@@ -205,3 +205,291 @@ if(LNV_ENABLE_IMAGE)
     add_library(lnv_wuffs INTERFACE)
     target_include_directories(lnv_wuffs SYSTEM INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/wuffs/release/c")
 endif()
+
+# ---- Audio third-party stack: miniaudio, SpeexDSP, KISS FFT, Signalsmith Stretch (T3-DEP-01) ---
+# All Audio dependencies are gated by LNV_ENABLE_AUDIO so disabling Audio builds and links none.
+if(LNV_ENABLE_AUDIO)
+    # miniaudio 0.11.26 (ADR-0013): low-level device layer only (MA_NO_DECODING), compiled inside
+    # one internal src/audio/ TU with MA_API static (zero exported ma_* symbols).
+    add_library(lnv_miniaudio INTERFACE)
+    target_include_directories(lnv_miniaudio SYSTEM INTERFACE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/miniaudio>)
+
+    # SpeexDSP 1.2.1 resampler (ADR-0016): exact 7-file subset compiled inside one internal
+    # src/audio/ TU with hidden-visibility prefixed symbols and os_support.h OVERRIDE_SPEEX_* hooks.
+    # Generate portable speexdsp_types.h via <stdint.h> so upstream files stay unmodified.
+    set(_lnv_spx_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/speexdsp-gen")
+    file(MAKE_DIRECTORY "${_lnv_spx_gen_dir}/speex")
+    file(WRITE "${_lnv_spx_gen_dir}/speex/speexdsp_types.h"
+        "#ifndef LNV_SPEEXDSP_TYPES_H\n"
+        "#define LNV_SPEEXDSP_TYPES_H\n"
+        "#include <stdint.h>\n"
+        "typedef int16_t spx_int16_t;\n"
+        "typedef uint16_t spx_uint16_t;\n"
+        "typedef int32_t spx_int32_t;\n"
+        "typedef uint32_t spx_uint32_t;\n"
+        "#endif\n")
+    add_library(lnv_speexdsp INTERFACE)
+    target_include_directories(lnv_speexdsp SYSTEM INTERFACE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/speexdsp/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/speexdsp/libspeexdsp>
+        $<BUILD_INTERFACE:${_lnv_spx_gen_dir}>
+        $<BUILD_INTERFACE:${_lnv_spx_gen_dir}/speex>)
+
+    # KISS FFT 131.2.0 (ADR-0014): minimal 1D complex/real C sources compiled inside src/audio/
+    # with custom KISS_FFT_MALLOC/FREE macros routed through LnvAllocator (zero exported symbols).
+    add_library(lnv_kissfft INTERFACE)
+    target_include_directories(lnv_kissfft SYSTEM INTERFACE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/kissfft>)
+
+    # Signalsmith Stretch 1.4.0 + signalsmith-linear 0.6.4 (ADR-0014): header-only C++11/17
+    # time-stretch/pitch-shift wrapped in a single internal C++17 TU in src/audio/.
+    if(LNV_AUDIO_STRETCH)
+        add_library(lnv_signalsmith_stretch INTERFACE)
+        target_include_directories(lnv_signalsmith_stretch SYSTEM INTERFACE
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/signalsmith-stretch>
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
+    endif()
+endif()
+
+# ---- Media third-party stack: dr_libs, libogg, libopus, libvorbis (T3-DEP-01) ------------------
+# Strictly gated by LNV_ENABLE_MEDIA so disabling Media compiles and links zero codec objects.
+if(LNV_ENABLE_MEDIA)
+    # dr_libs (ADR-0013, ADR-0015): Layer 1 WAV/RF64, FLAC, MP3 single-header decoders compiled
+    # inside src/media/ internal TUs with DR*_API static (zero exported dr* symbols).
+    add_library(lnv_dr_libs INTERFACE)
+    target_include_directories(lnv_dr_libs SYSTEM INTERFACE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/dr_libs>)
+
+    if(LNV_MEDIA_CODEC_OPUS OR LNV_MEDIA_CODEC_VORBIS)
+        # libogg 1.3.6 (ADR-0014, ADR-0015): generate portable <ogg/config_types.h> via <stdint.h>
+        # so Linux/Android/macOS/Windows share identical fixed-width types with unmodified upstream.
+        set(_lnv_ogg_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/ogg-gen")
+        file(MAKE_DIRECTORY "${_lnv_ogg_gen_dir}/ogg")
+        file(WRITE "${_lnv_ogg_gen_dir}/ogg/config_types.h"
+            "#ifndef LNV_OGG_CONFIG_TYPES_H\n"
+            "#define LNV_OGG_CONFIG_TYPES_H\n"
+            "#include <stdint.h>\n"
+            "typedef int16_t ogg_int16_t;\n"
+            "typedef uint16_t ogg_uint16_t;\n"
+            "typedef int32_t ogg_int32_t;\n"
+            "typedef uint32_t ogg_uint32_t;\n"
+            "typedef int64_t ogg_int64_t;\n"
+            "typedef uint64_t ogg_uint64_t;\n"
+            "#endif\n")
+
+        add_library(lnv_ogg STATIC
+            ogg/src/bitwise.c
+            ogg/src/framing.c)
+        target_include_directories(lnv_ogg SYSTEM PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/ogg/include>
+            $<BUILD_INTERFACE:${_lnv_ogg_gen_dir}>)
+        lnv_apply_third_party_defaults(lnv_ogg)
+        if(NOT MSVC AND "undefined" IN_LIST LNV_SANITIZE)
+            # Upstream libogg 1.3.6 framing.c:649 computes `oy->data + oy->returned` (`NULL + 0`)
+            # before the first buffer fill (called by vorbisfile.c), triggering Clang UBSan
+            # pointer-overflow. Keep ASan and all other UBSan checks enabled.
+            target_compile_options(lnv_ogg PRIVATE -fno-sanitize=pointer-overflow)
+        endif()
+    endif()
+
+    if(LNV_MEDIA_CODEC_OPUS)
+        # libopus 1.6.1 (ADR-0014, ADR-0015): core floating-point C sources with OPUS_EXPORT empty
+        # (hidden visibility, zero opus_* exports in liblunivect) and ENABLE_HARDENING enabled.
+        add_library(lnv_opus STATIC
+            opus/src/opus.c
+            opus/src/opus_decoder.c
+            opus/src/opus_encoder.c
+            opus/src/extensions.c
+            opus/src/opus_multistream.c
+            opus/src/opus_multistream_encoder.c
+            opus/src/opus_multistream_decoder.c
+            opus/src/repacketizer.c
+            opus/src/opus_projection_encoder.c
+            opus/src/opus_projection_decoder.c
+            opus/src/mapping_matrix.c
+            opus/src/analysis.c
+            opus/src/mlp.c
+            opus/src/mlp_data.c
+            opus/celt/bands.c
+            opus/celt/celt.c
+            opus/celt/celt_encoder.c
+            opus/celt/celt_decoder.c
+            opus/celt/cwrs.c
+            opus/celt/entcode.c
+            opus/celt/entdec.c
+            opus/celt/entenc.c
+            opus/celt/kiss_fft.c
+            opus/celt/laplace.c
+            opus/celt/mathops.c
+            opus/celt/mdct.c
+            opus/celt/modes.c
+            opus/celt/pitch.c
+            opus/celt/celt_lpc.c
+            opus/celt/quant_bands.c
+            opus/celt/rate.c
+            opus/celt/vq.c
+            opus/silk/CNG.c
+            opus/silk/code_signs.c
+            opus/silk/init_decoder.c
+            opus/silk/decode_core.c
+            opus/silk/decode_frame.c
+            opus/silk/decode_parameters.c
+            opus/silk/decode_indices.c
+            opus/silk/decode_pulses.c
+            opus/silk/decoder_set_fs.c
+            opus/silk/dec_API.c
+            opus/silk/enc_API.c
+            opus/silk/encode_indices.c
+            opus/silk/encode_pulses.c
+            opus/silk/gain_quant.c
+            opus/silk/interpolate.c
+            opus/silk/LP_variable_cutoff.c
+            opus/silk/NLSF_decode.c
+            opus/silk/NSQ.c
+            opus/silk/NSQ_del_dec.c
+            opus/silk/PLC.c
+            opus/silk/shell_coder.c
+            opus/silk/tables_gain.c
+            opus/silk/tables_LTP.c
+            opus/silk/tables_NLSF_CB_NB_MB.c
+            opus/silk/tables_NLSF_CB_WB.c
+            opus/silk/tables_other.c
+            opus/silk/tables_pitch_lag.c
+            opus/silk/tables_pulses_per_block.c
+            opus/silk/VAD.c
+            opus/silk/control_audio_bandwidth.c
+            opus/silk/quant_LTP_gains.c
+            opus/silk/VQ_WMat_EC.c
+            opus/silk/HP_variable_cutoff.c
+            opus/silk/NLSF_encode.c
+            opus/silk/NLSF_VQ.c
+            opus/silk/NLSF_unpack.c
+            opus/silk/NLSF_del_dec_quant.c
+            opus/silk/process_NLSFs.c
+            opus/silk/stereo_LR_to_MS.c
+            opus/silk/stereo_MS_to_LR.c
+            opus/silk/check_control_input.c
+            opus/silk/control_SNR.c
+            opus/silk/init_encoder.c
+            opus/silk/control_codec.c
+            opus/silk/A2NLSF.c
+            opus/silk/ana_filt_bank_1.c
+            opus/silk/biquad_alt.c
+            opus/silk/bwexpander_32.c
+            opus/silk/bwexpander.c
+            opus/silk/debug.c
+            opus/silk/decode_pitch.c
+            opus/silk/inner_prod_aligned.c
+            opus/silk/lin2log.c
+            opus/silk/log2lin.c
+            opus/silk/LPC_analysis_filter.c
+            opus/silk/LPC_inv_pred_gain.c
+            opus/silk/table_LSF_cos.c
+            opus/silk/NLSF2A.c
+            opus/silk/NLSF_stabilize.c
+            opus/silk/NLSF_VQ_weights_laroia.c
+            opus/silk/pitch_est_tables.c
+            opus/silk/resampler.c
+            opus/silk/resampler_down2_3.c
+            opus/silk/resampler_down2.c
+            opus/silk/resampler_private_AR2.c
+            opus/silk/resampler_private_down_FIR.c
+            opus/silk/resampler_private_IIR_FIR.c
+            opus/silk/resampler_private_up2_HQ.c
+            opus/silk/resampler_rom.c
+            opus/silk/sigm_Q15.c
+            opus/silk/sort.c
+            opus/silk/sum_sqr_shift.c
+            opus/silk/stereo_decode_pred.c
+            opus/silk/stereo_encode_pred.c
+            opus/silk/stereo_find_predictor.c
+            opus/silk/stereo_quant_pred.c
+            opus/silk/LPC_fit.c
+            opus/silk/float/apply_sine_window_FLP.c
+            opus/silk/float/corrMatrix_FLP.c
+            opus/silk/float/encode_frame_FLP.c
+            opus/silk/float/find_LPC_FLP.c
+            opus/silk/float/find_LTP_FLP.c
+            opus/silk/float/find_pitch_lags_FLP.c
+            opus/silk/float/find_pred_coefs_FLP.c
+            opus/silk/float/LPC_analysis_filter_FLP.c
+            opus/silk/float/LTP_analysis_filter_FLP.c
+            opus/silk/float/LTP_scale_ctrl_FLP.c
+            opus/silk/float/noise_shape_analysis_FLP.c
+            opus/silk/float/process_gains_FLP.c
+            opus/silk/float/regularize_correlations_FLP.c
+            opus/silk/float/residual_energy_FLP.c
+            opus/silk/float/warped_autocorrelation_FLP.c
+            opus/silk/float/wrappers_FLP.c
+            opus/silk/float/autocorrelation_FLP.c
+            opus/silk/float/burg_modified_FLP.c
+            opus/silk/float/bwexpander_FLP.c
+            opus/silk/float/energy_FLP.c
+            opus/silk/float/inner_product_FLP.c
+            opus/silk/float/k2a_FLP.c
+            opus/silk/float/LPC_inv_pred_gain_FLP.c
+            opus/silk/float/pitch_analysis_core_FLP.c
+            opus/silk/float/scale_copy_vector_FLP.c
+            opus/silk/float/scale_vector_FLP.c
+            opus/silk/float/schur_FLP.c
+            opus/silk/float/sort_FLP.c)
+        target_include_directories(lnv_opus SYSTEM
+            PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/opus/include>
+            PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/opus/celt
+                ${CMAKE_CURRENT_SOURCE_DIR}/opus/silk
+                ${CMAKE_CURRENT_SOURCE_DIR}/opus/silk/float
+                ${CMAKE_CURRENT_SOURCE_DIR}/opus/src)
+        target_compile_definitions(lnv_opus
+            PUBLIC OPUS_EXPORT=
+            PRIVATE
+                OPUS_BUILD
+                USE_ALLOCA
+                ENABLE_HARDENING
+                DISABLE_DEBUG_FLOAT
+                HAVE_LRINTF
+                HAVE_LRINT
+                "PACKAGE_VERSION=\"1.6.1\"")
+        if(NOT WIN32)
+            target_compile_definitions(lnv_opus PRIVATE HAVE_ALLOCA_H)
+            target_link_libraries(lnv_opus PRIVATE m)
+        endif()
+        lnv_apply_third_party_defaults(lnv_opus)
+    endif()
+
+    if(LNV_MEDIA_CODEC_VORBIS)
+        # libvorbis + libvorbisfile decoder sources (ADR-0014, ADR-0015; commit 1b75110b5a UAF fix).
+        # vorbisenc.c is omitted because Phase 3 Media is decode-only.
+        add_library(lnv_vorbis STATIC
+            vorbis/lib/mdct.c
+            vorbis/lib/smallft.c
+            vorbis/lib/block.c
+            vorbis/lib/envelope.c
+            vorbis/lib/window.c
+            vorbis/lib/lsp.c
+            vorbis/lib/lpc.c
+            vorbis/lib/analysis.c
+            vorbis/lib/synthesis.c
+            vorbis/lib/psy.c
+            vorbis/lib/info.c
+            vorbis/lib/floor1.c
+            vorbis/lib/floor0.c
+            vorbis/lib/res0.c
+            vorbis/lib/mapping0.c
+            vorbis/lib/registry.c
+            vorbis/lib/codebook.c
+            vorbis/lib/sharedbook.c
+            vorbis/lib/lookup.c
+            vorbis/lib/bitrate.c
+            vorbis/lib/vorbisfile.c)
+        target_include_directories(lnv_vorbis SYSTEM
+            PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/vorbis/include>
+            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vorbis/lib)
+        target_link_libraries(lnv_vorbis PUBLIC lnv_ogg)
+        if(NOT WIN32)
+            target_link_libraries(lnv_vorbis PRIVATE m)
+        endif()
+        lnv_apply_third_party_defaults(lnv_vorbis)
+    endif()
+endif()

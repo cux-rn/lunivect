@@ -114,6 +114,7 @@ sep            = "," | ";" ;
 | `LNV_LAYOUT_DOC_THEME` | `Theme` | 主题令牌与规则集合 |
 
 - `uses` 中每一项必须是合法 `res://` URI（经 `lnv_res_uri_to_path` 规范化，禁止路径逃逸），最大递归导入深度 **16**，检测到环报 `LNVL5002`。
+- **`.lnvlb` 静态链接与自包含规则**：`layoutc build` 编译 `.lnvl` 为 `.lnvlb` 时，在编译期通过 `--res-root` 递归展开全部 `uses` 引入的 `Component`、`StyleSheet` 与 `Theme`，合并链接进同一个**自包含的 `.lnvlb`**（`COMP`/`STYL` 节内含全部传递依赖的定义，不再在运行时解析 `uses`）。因此 `lnv_layout_load_binary` 不访问文件系统，忽略 `desc->fs`；仅 `lnv_layout_load_text`（当含 `uses` 时）与 `lnv_layout_load_uri` 使用 `desc->fs`。
 
 #### 2.4 七个冻结内建形式（`intrinsic_name`）
 
@@ -122,7 +123,7 @@ sep            = "," | ";" ;
 | `bind` | `bind "expr"` 或 `bind { "expr", mode = "oneway"\|"twoway"\|"onetime", fallback = <val> }` | 数据绑定（见 §三）；`mode` 缺省为 `"oneway"` |
 | `res` | `res "res://path"` | 资源 URI 引用（仅 `res://`）；用于 `Image.source`、`uses` 等 |
 | `theme` | `theme "token.name"` | 引用当前有效主题中的命名令牌；编译期按内置令牌表校验类型，运行期通过 `lnv_theme_token` 实时求值并在主题切换时自动更新 |
-| `tr` | `tr "msg.key"` 或 `tr("msg.key", arg0, ...)` | 本地化文本；运行期调 `LnvLayoutResolveHooks::resolve_tr`（无回调时回退原键字符串） |
+| `tr` | `tr "msg.key"` 或 `tr("msg.key", arg0, ...)` | 本地化文本；运行期调 `LnvLayoutResolveHooks::resolve_tr`（无回调时回退原键字符串）。`arg0, ...` 可以是静态字面量，也**允许是 `bind "..."` 表达式**（编译为依赖对应绑定路径的响应式求值节点，任一参数变更时重新调用 `resolve_tr` 更新属性；位置键 `"msg.key"` 必须为静态字符串字面量） |
 | `cmd` | `cmd "window.close"` | 按名解析 `LnvCommand`（通过 `lnv_ui_find_command(ui, name, node)`，支持 `Button.command`、`MenuItem.command` 及事件字段 `onClick = cmd "..."`） |
 | `param` | `param "title"` | 仅在 `Component` 模板内合法；引用组件声明的参数值 |
 | `style` | `style { ... }` | 内联样式覆盖表（用于节点 `style` 字段或 `StyleSheet` 规则值表，可含 `transition = { duration = 150, easing = "easeOut" }`） |
@@ -170,15 +171,18 @@ sep            = "," | ";" ;
 
 **内建结构节点**：
 
-1. **`Repeat`**：
-   - 字段：`items = bind "recentProjects"`（必须为纯路径 `bind`）、`key = "id"`（可选稳定键子字段名，用于差量更新与热重载）、唯一子节点作为项模板。
-   - **与 `LnvModel`（`RFC-0011` §9）的衔接协议**：`LnvModel` 当前按路径提供标量/结构值，没有列表数组类型。`Repeat` 约定通过路径协议访问 `LnvModel`：
-     - 读 `"<items_path>.count"`（`LNV_VALUE_INT32`，合法范围 `0..4096`，超过 `4096` 截断并报告诊断提示改用 `ListView`）；
+1. **`Repeat` 与 `RFC-0011` §9 路径文法修订**：
+   - 字段：`items = bind "recentProjects"`（必须为纯静态路径 `bind`）、`key = "id"`（可选稳定键子字段名，用于差量更新与热重载）、唯一子节点作为项模板。
+   - **正式修订 `RFC-0011` §9 路径文法与 `LnvStore` 通知协议**（已同步标注于 `docs/rfc/0011-ui-core-api.md` §9 及修订记录，并在 `T3-LAY-03` 落地测试）：
+     - **规范路径文法**：`path = ident , { "." , ident | "[" , index , "]" }`，其中 `index` 为 `"0"` 或不以 `"0"` 开头的十进制非负整数且 `<= INT32_MAX`（拒绝前导零如 `[01]`、负数、空白或超 `INT32_MAX`）。每个 `[i]` 算作 1 个段，与点分标识符共同计入最多 **16 段**上限，路径总长度仍 **≤ 256 字节**；
+     - **`LnvStore` 校验与前缀通知**：放宽 `LnvStore` 路径校验以接受上述 `[index]` 段（向后兼容全部现有 Phase 2 调用）；前缀匹配同时以 `.` 与 `[` 为段边界——订阅 `"tracks"` 的监听者会收到 `"tracks"`、`"tracks.count"` 与 `"tracks[3].name"` 的通知，但**不会**收到 `"tracks2"` 的通知；
+     - **集合变更通知协议（`LnvModel` 实现者与 `LnvStore` 共同遵守）**：
+       1. 集合发生增删或重排时，应用/模型更新元素与 `.count` 后向 `"<items_path>"` 发出变更通知；`Repeat` 订阅 `"<items_path>"`（及 `"<items_path>.count"`），收到后重新读取 `"<items_path>.count"`（`LNV_VALUE_INT32`，合法范围 `0..4096`，超 `4096` 截断并记诊断提示改用 `ListView`）与各行键 `"<items_path>[<i>].<key>"` 执行差量 diff；
+       2. 仅单行某字段变更时，应用/模型向该字段完整路径（如 `"tracks[3].name"`）发出通知，仅触发对应行绑定更新而无需全量 diff；
      - 项模板内 `index` 为当前 `int32` 下标（`0..count-1`），`item` 指向路径前缀 `"<items_path>[<i>]"`，因此 `item.name` 在运行期解析为 `LnvModel::get("<items_path>[<i>].name")`；
-     - `key = "path"` 时，读取 `"<items_path>[<i>].path"`（字符串或整数）作为稳定行键；变更通知订阅 `"<items_path>"` 与 `"<items_path>.count"`；
      - 超过 1 000 项的动态列表应使用 `ListView` + `LnvListModel`（`RFC-0014`），`layoutc` 在可静态识别的大列表上给出 lint 警告 `LNVL6004`。
 2. **`Component`**：
-   - 字段：`name = "TrackRow"`（PascalCase，不能与内置控件重名）、`params = { title = "String", duration = { type = "Float", default = 0 } }`、唯一子节点作为模板；模板内用 `param "title"` 引用参数，用 `{ Slot; }`（最多一个默认插槽，可选 `name = "footer"` 具名插槽）承接调用方传入的子节点。
+   - 字段：`name = "TrackRow"`（PascalCase，不能与内置控件重名）、`params = { title = "String", duration = { type = "Float", default = 0 } }`、唯一子节点作为模板；模板内在字段位置可用 `param "title"` 引用参数，在绑定表达式内可用 **`param.title`**（编译为 `OP_LOAD_PARAM`）参与求值，并用 `{ Slot; }`（最多一个默认插槽，可选 `name = "footer"` 具名插槽）承接调用方传入的子节点。
    - 组件实例化时，其根节点以调用方指定的 `id`（若提供）命名，组件内部后代的 `id` 形成 `id` 路径层级（如 `"header/playBtn"`），外部通过 `lnv_ui_find(ui, root, "header/playBtn")` 定位。
    - 禁止直接或间接递归引用自身（编译期循环检测报 `LNVL3009`）。
 3. **`StyleSheet` & `Theme`**：
@@ -202,29 +206,37 @@ mul_expr    = unary_expr , { ( "*" | "/" | "%" ) , unary_expr } ;
 unary_expr  = ( "not" | "-" ) , unary_expr | postfix ;
 postfix     = primary , { "." , ident | "[" , expr , "]" } ;
 primary     = "true" | "false" | "nil" | number | string
+            | "param" , "." , ident
             | ident , "(" , [ expr , { "," , expr } ] , ")"
             | ident
             | "(" , expr , ")" ;
 ```
 
-- **双向绑定约束**：`mode = "twoway"` 时，表达式**必须**是纯静态路径（`ident { "." ident | "[" int_literal "]" }`），禁止运算符、函数调用或动态下标（违者编译期报 `LNVL4003`）。
+- **外层解码与表达式字符串字面量**：绑定表达式解析器的输入是外层 `.lnvl` 字符串字面量**完成转义解码之后**的 UTF-8 文本。表达式内部同时支持单引号 `'...'` 与双引号 `"..."` 字符串字面量，二者转义规则与外层 `.lnvl` 完全一致（例如 `bind "fmt('{0} / {1}', item.title, item.artist)"` 合法）。
+- **保留标识符列表**：`true`、`false`、`nil`、`and`、`or`、`not`、`item`、`index`、`param`。
+  - `item` 与 `index` 仅在 `Repeat` 项模板内合法（在外部引用报编译错误 `LNVL4001`）；
+  - `param.<ident>` 仅在 `Component` 模板内合法且 `<ident>` 必须为该组件已声明参数（否则报 `LNVL4001`），编译为 `OP_LOAD_PARAM`；单独出现未跟 `.ident` 的 `param` 报语法错误 `LNVL4001`。
+- **双向绑定约束**：`mode = "twoway"` 时，表达式**必须**是符合 §2.6 路径文法的纯静态路径（`ident { "." ident | "[" index "]" }`），禁止运算符、函数调用、`param.*` 或动态下标（违者编译期报 `LNVL4003`）。
 
 #### 3.2 求值类型与白名单纯函数（14 个）
 
 栈槽类型：`LNV_BVAL_NULL`、`LNV_BVAL_BOOL`、`LNV_BVAL_INT64`、`LNV_BVAL_DOUBLE`、`LNV_BVAL_STRING`（UTF-8，≤ 64 KiB）。
 
-- 数值算术：`INT64` 与 `INT64` 的 `+ - * %` 在 `INT64` 内做溢出检查（溢出转 `DOUBLE` 或报求值错，拒绝 C 有符号溢出 UB）；`/` 始终产生 `DOUBLE`；除数为 0（含浮点 `0.0`）停止求值并保持旧值；`NaN`/`Inf` 拒绝写入数值属性。
-- 逻辑真值：与 Lua 语义一致——仅 `nil` 与 `false` 为假，其余（含 `0`、`""`）为真；`and` / `or` 短路求值。
-- 14 个白名单函数（全部确定性、无 IO、无全局状态）：
+- **数值算术与溢出规则（唯一确定）**：`INT64` 与 `INT64` 的 `+`、`-`、`*`、`%` 与一元 `-`（`INT64_MIN`）一律做溢出检查，**溢出即报求值错误**（不隐式转 `DOUBLE`，禁止 C 有符号溢出 UB）：属性保持旧值（若有 `fallback` 则回退至 `fallback`），并调用 `on_eval_error`。`/` 始终产生 `DOUBLE`；除数为 `0`（含浮点 `0.0`）或结果产生 `NaN`/`Inf` 均报求值错误。
+- **逻辑真值**：与 Lua 语义一致——仅 `nil` 与 `false` 为假，其余（含 `0`、`""`）为真；`and` / `or` 短路求值。
+- **14 个白名单函数**（全部确定性、无 IO、无全局状态、与 OS locale 无关）：
   1. `if(cond, then_expr, else_expr)`：短路分支（只求值命中的一支，编译为条件跳转）；
-  2. `fmt(pattern, a0, ...)`：位置格式化（`{0}`..`{15}`，`{{`/`}}` 转义，最多 16 参，输出 ≤ 64 KiB）；
-  3. `len(s)`：UTF-8 码点数（或路径指向集合时读 `.count`）；
+  2. `fmt(pattern, a0, ...)`：位置格式化（`{0}`..`{15}`，`{{`/`}}` 转义，最多 16 参，输出 ≤ 64 KiB），**严格与 locale 无关**：
+     - `NULL` → `""`；`BOOL` → `"true"` / `"false"`；`STRING` → 原样插入；
+     - `INT64` → 十进制整数（不加千分位，如 `-42` → `"-42"`）；
+     - `DOUBLE` → 固定 C locale **`%.14g`** 格式（小数点固定为 `.`，无尾随零，指数固定使用 `e+NN`/`e-NN` 且 2 位指数不补多余零）：例 `0.5` → `"0.5"`、`1.0` → `"1"`、`1e21` → `"1e+21"`（`NaN`/`Inf` 报求值错误）；
+  3. `len(s)`：仅接受 `STRING`，返回 UTF-8 码点数（`INT64`）；非字符串参数报求值错误（集合元素个数请直接写 `bind "tracks.count"`，不设双重语义）；
   4. `upper(s)` / 5. `lower(s)`：v1 为 ASCII 大小写转换（明确文档化，不在 Layout 内嵌完整 Unicode 大小写折叠表）；
   6. `trim(s)`：去除首尾 ASCII 空白（` `, `\t`, `\r`, `\n`）；
   7. `clamp(x, lo, hi)` / 8. `min(a, b)` / 9. `max(a, b)`：数值比较；
-  10. `round(x)` / 11. `floor(x)` / 12. `ceil(x)`：浮点取整；
-  13. `time(seconds)`：将非负秒数格式化为 `"m:ss"`（< 1 小时）或 `"h:mm:ss"`（≥ 1 小时），负值钳位 0；
-  14. `bytes(n)`：按 IEC 二进制单位格式化（`B`、`KiB`、`MiB`、`GiB`、`TiB`，保留 1 位小数）。
+  10. `round(x)` / 11. `floor(x)` / 12. `ceil(x)`：**均返回 `INT64`**；结果超出 `[INT64_MIN, INT64_MAX]` 或输入为 `NaN`/`Inf` 时报求值错误。`round(x)` 为**四舍五入、0.5 远离零**（即 C 标准 `llround` 语义：`round(0.5) == 1`、`round(-0.5) == -1`）；
+  13. `time(seconds)`：将非负秒数（向零取整）格式化为 `"m:ss"`（< 1 小时）或 `"h:mm:ss"`（≥ 1 小时），负值钳位 0；
+  14. `bytes(n)`：按 IEC 二进制单位格式化（`B`、`KiB`、`MiB`、`GiB`、`TiB`，与 locale 无关，非 B 单位固定保留 1 位小数）。
 
 #### 3.3 字节码指令集与安全上限
 
@@ -251,7 +263,7 @@ primary     = "true" | "false" | "nil" | number | string
 
 ### 四、`.lnvlb` 二进制格式规范（v1）
 
-所有多字节整数均为 **Little-Endian**，所有偏移从文件字节 0 计算，节起始偏移必须 4 字节对齐。详细二进制布局表将在 `T3-LAY-02` 同步写入 `specs/lnvlb-format.md`。
+所有多字节整数均为 **Little-Endian**，所有偏移从文件字节 0 计算，节起始偏移必须 4 字节对齐。**解码器必须逐字段按小端字节序解析，严禁将输入缓冲直接 `memcpy` 或强转为 C 结构体**（避免对齐/填充/字节序差异与未定义行为）。详细二进制布局表将在 `T3-LAY-02` 同步写入 `specs/lnvlb-format.md`。
 
 #### 4.1 文件头（64 字节）
 
@@ -263,7 +275,7 @@ typedef struct LnvlbHeader_ {
     uint32_t flags;            /* bit0: HAS_DEBUG; bit1: HAS_THEME; others reserved (must be 0) */
     uint32_t total_size;       /* must equal input byte length; <= 8 MiB */
     uint64_t metadata_hash;    /* 64-bit hash of widget/prop/event schema at compile time */
-    uint32_t crc32c;           /* CRC32C of bytes [28..total_size) */
+    uint32_t crc32c;           /* CRC32C of entire file [0..total_size) with bytes [24..28) zeroed */
     uint16_t doc_kind;         /* LnvLayoutDocKind */
     uint16_t section_count;    /* <= 32 */
     uint32_t reserved[8];      /* must be 0 */
@@ -287,7 +299,7 @@ typedef struct LnvlbSectionEntry_ {
 |---|---|---|
 | `STRT` | 是 | UTF-8 字符串池（每个字符串以 `\0` 结尾，加载期整池校验 UTF-8 与结尾 NUL） |
 | `SYMT` | 是 | 符号表：本文件引用的控件名、属性名、事件名、主题令牌名（字符串池索引 + 期望 `LnvValueType`）。**按名绑定**，即使运行时控件/属性 ID 新增或调整，也能在加载/实例化时按名重映射到当前 `LnvUi` 注册表 |
-| `VALP` | 是 | 常量值池（固定头部 + 类型化载荷，支持全部 20 种 `LnvValueType`） |
+| `VALP` | 是 | 常量值池（固定头部 + 类型化载荷，支持全部 20 种 `LnvValueType`）。**`ENUM` 与 `FLAGS` 不存数字下标/位掩码，而按值名存字符串池索引**（`ENUM` 存 1 个 `uint32_t` 字符串池索引；`FLAGS` 存 `uint32_t count` + `uint32_t name_str_idx[count]`），防止控件元数据插入新枚举值导致静默错位 |
 | `BCOD` | 否 | 绑定字节码程序表（依赖路径列表 + 常量索引 + 字节码切片 + 模式 + 可选 `fallback` 值索引） |
 | `NODE` | 否* | 扁平前序节点表（节点类别：普通控件 / `Repeat` / `Slot` / 组件实例化；`sym_widget`、`id_str`、`class` 区间、属性区间、事件区间、绑定区间、`when_bcod`、`data_context_str`、父/子计数） |
 | `COMP` | 否 | 组件定义表（名称、参数表含类型与默认值、模板节点区间） |
@@ -301,7 +313,7 @@ typedef struct LnvlbSectionEntry_ {
 
 - 严格校验：文件长度 `[64, 8 MiB]`、魔数、`format_version == 1`、`lang_major == 1`、`total_size == input_len`、保留字段为 0、CRC32C 匹配、节表无越界/无重叠、所有字符串/符号/值/节点索引在界内、节点树无环且深度 ≤ 256、节点总数 ≤ 200 000、字节码跳转目标与栈深静态验证（验证器确保执行不会栈下溢或栈上溢超 64）。
 - 任一结构校验失败返回 `LNV_ERR_INVALID_DATA`（超资源上限返回 `LNV_ERR_LIMIT_EXCEEDED`；不支持的新版本或未知 `REQUIRED` 节返回 `LNV_ERR_UNSUPPORTED`），绝不崩溃或越界读取。
-- **`metadata_hash` 不匹配**：不直接拒载，而是按 `SYMT` 名称在 `lnv_layout_instantiate` 时逐项查询 `lnv_ui_find_widget`/`lnv_ui_find_property`/`lnv_ui_find_event` 并核对 `LnvValueType`：类型一致的照常生效，缺失或类型变化的属性产出警告/错误诊断并跳过该属性（若控件本身不存在则返回 `LNV_ERR_NOT_FOUND`）。
+- **`metadata_hash` 不匹配与 `ENUM`/`FLAGS` 按名重映射**：`metadata_hash` 不匹配时不直接拒载，而是按 `SYMT` 名称在 `lnv_layout_instantiate` 时逐项查询 `lnv_ui_find_widget`/`lnv_ui_find_property`/`lnv_ui_find_event` 并核对 `LnvValueType`；同时 `VALP` 中所有 `ENUM`/`FLAGS` 常量在实例化时一律按值名对照当前属性的 `value_names` 重映射为运行时下标/位掩码（无论 `metadata_hash` 是否变化）。属性缺失、类型变化或枚举/标志值名找不到时，均按同一规则处理：产出诊断并跳过该属性（若控件本身不存在则返回 `LNV_ERR_NOT_FOUND`）。
 
 ---
 
@@ -332,7 +344,7 @@ LNV_API LnvNode   lnv_ui_find(const LnvUi *ui, LnvNode scope, const char *path);
 LNV_API const char *lnv_node_name(const LnvUi *ui, LnvNode node);
 ```
 
-- **`lnv_node_set_name` 约束补充**：`name` 不得包含 `'/'` 字符（否则返回 `LNV_ERR_INVALID_ARGUMENT`），且不得为空串（`NULL` 表示清除；与现有行为一致，若传 `""` 改为清除或报错保持现有测试兼容，仅新增拒绝 `'/'`）。
+- **`lnv_node_set_name` 约束补充（OQ-1 定稿）**：`name` 不得包含 `'/'` 字符（否则返回 `LNV_ERR_INVALID_ARGUMENT`）；传 `""` 维持现有行为（与 `NULL` 一样表示清除名称，见 `src/ui/ui_tree.c:1103`）。
 - **`lnv_ui_find(ui, scope, path)` 路径规则**：
   - `scope` 为 `{0}` 时从 `lnv_ui_root(ui)` 开始搜索；
   - `path` 不含 `'/'` 时：与 RFC-0011 §3 完全一致——在 `scope` 子树（含 `scope` 自身）按文档前序返回第一个 `name == path` 的节点；
@@ -424,7 +436,7 @@ typedef struct LnvLayoutDiag {
 } LnvLayoutDiag;
 ```
 
-诊断列表查询（`[any-thread]` 只读，通过 `lnv_layout_diag_list_destroy` 释放）：
+诊断列表查询（`[any-thread]` 只读，通过 `lnv_layout_diag_list_destroy` 释放）；`LnvLayoutDiag` 中的 `code`、`file`、`message`、`hint` 指针均借用自 `list`，在 `lnv_layout_diag_list_destroy(list)` 之前保持有效：
 
 ```c
 LNV_API uint32_t lnv_layout_diag_count(const LnvLayoutDiagList *list);
@@ -442,7 +454,7 @@ LNV_API void lnv_layout_diag_list_destroy(LnvLayoutDiagList *list);
 typedef struct LnvLayoutLoadDesc {
     uint32_t size;
     const char *source_name;         /* diagnostic label, e.g. "res://ui/main.lnvl"; NULL = "<memory>" */
-    const LnvFileSystem *fs;         /* borrowed for resolving `uses` during load; NULL = `uses` fails */
+    const LnvFileSystem *fs;         /* load_text (uses) / load_uri only; IGNORED by load_binary (self-contained .lnvlb) */
     uint32_t flags;                  /* LNV_LAYOUT_LOAD_* */
 } LnvLayoutLoadDesc;
 
@@ -468,6 +480,7 @@ LNV_API LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_
                                               LnvTheme **out_theme);
 ```
 
+- **线程与 `desc->fs` 规则**：`lnv_layout_load_text/binary/uri` 标记 `[any-thread]`，其中 `desc->fs` 的回调在**调用线程**上同步执行；同一 `LnvFileSystem` 实例能否跨线程共用遵循 `include/lunivect/core/fs.h` 的约定。`lnv_layout_load_binary` 因为 `.lnvlb` 已在编译期静态链接全部 `uses`（自包含），**忽略 `desc->fs`**。
 - **失败与诊断**：当文档存在语法或语义错误时，`lnv_layout_load_*` 返回 `LNV_ERR_PARSE`（或 `LNV_ERR_INVALID_DATA` / `LNV_ERR_LIMIT_EXCEEDED`），`*out_doc` 置 `NULL`，若 `out_diags != NULL` 则**仍然**输出完整诊断列表供调用方或开发叠加层展示；即使加载成功，若存在 warning/info，`*out_diags` 也会携带它们（无诊断时可写 `NULL` 或空列表，调用方统一用 `lnv_layout_diag_list_destroy` 释放）。
 - **`lnv_layout_load_uri`**：用 `lnv_res_uri_to_path` 规范化 `res_uri`，经 `desc->fs`（必须非 `NULL`）读入全文件（上限 8 MiB），若前 4 字节为 `"LNVL"` 走 `load_binary`，否则走 `load_text`。
 
@@ -526,7 +539,12 @@ LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *
   4. 匹配但控件类改变：销毁旧节点子树并在相同兄弟位置插入新节点；
   5. 新增/删除节点：仅增删变化子树；删除节点含焦点时，按 `RFC-0011` §7.3 由 UI 将焦点安全移至最近可聚焦祖先或清空；
   6. 仅样式/主题变更：重建实例局部 `LnvTheme` 并调用 `lnv_node_set_theme`，触发最小范围重新协调；
-  7. 补丁若因 OOM 失败：记录错误日志并返回 `LNV_ERR_OUT_OF_MEMORY`（不留悬空订阅）。
+  7. **补丁失败后的契约（如中途 OOM，须在 `T3-LAY-03` 配 OOM 注入测试验证）**：
+     - 失败后返回 `LNV_ERR_OUT_OF_MEMORY`（或对应错误码）并记错误日志，**`inst` 仍然有效**（可继续渲染、交互、再次打补丁或正常销毁）；
+     - 树上每个节点要么完整保持旧状态，要么完整处于新状态，绝不遗留半初始化节点或悬空订阅；
+     - 实例内部映射表、绑定记录与实际 UI 节点树保持严格一致；
+     - 再次调用 `lnv_layout_apply_patch`（无论传入同一份 `new_doc` 还是更新的文档）都能可靠收敛到目标状态；
+     - **文档引用保活防 UAF**：实例持有的 `LnvLayoutDoc` 引用集合必须覆盖树上仍在使用的全部字节码与字符串（部分应用失败时同时保留对旧文档与新文档的 `retain` 引用，直至下一次成功的 `apply_patch` 替换全部引用或 `lnv_layout_instance_destroy` 统一释放），确保调用方在 `apply_patch` 返回后立刻 `release(new_doc)` 绝不触发 UAF。
 
 #### 6.4 公共 API 契约汇总表（`@thread` / `@ownership` / `@return`）
 
@@ -561,6 +579,8 @@ LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *
 | `layoutc build <input.lnvl> -o <out.lnvlb>` | `[--res-root DIR]` `[--strip-debug]` `[--format text\|json]` | 同上 |
 | `layoutc fmt <files...>` | `[--check \| --write]` `[--indent 4]` | `0` 格式已规范/写回成功；`1` `--check` 检测到差异或存在语法错误；`2` CLI/IO 错误 |
 | `layoutc --version` | — | `0`（输出版本号与 `metadata_hash`） |
+
+- `--handlers FILE` 与 `--model-schema FILE` 文件格式：`--handlers` 为 UTF-8 JSON 字符串数组（如 `["handleStart", "handleStop"]`）；`--model-schema` 为 UTF-8 JSON 对象（键为点分/数组路径模板，值为 `LnvValueType` 名，如 `{ "tracks.count": "INT32", "tracks[].name": "STRING" }`），完整 Schema 与校验细节由 `T3-LAY-02` 的 `specs/` 文档定义。
 
 #### 7.2 诊断码分段（`LNVL1xxx`–`6xxx`）
 
@@ -620,20 +640,18 @@ LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *
 
 | 阶段 | 任务 ID | 核心交付与自动化验收 |
 |---|---|---|
-| 1 | `T3-LAY-01` | 冻结 `specs/layout.ebnf`（`Normative`）与 `ADR-0006`；实现 `src/layout/syntax/`（Lexer、LL(2) Parser、错误恢复、绿/红 CST、增量解析、AST 视图、格式化器）；正/反例各 ≥ 300 条覆盖全部 `LNVL1xxx`/`2xxx`；性质测试（`print(parse(s)) == s` 逐字节无损、单字符增量 == 全量）；CI 以 Lua 5.4/5.5 校验全部正例加 `return ` 可 `load`；`fuzz_layout_syntax` 60 s 冒烟；`check_repo.py` 确认 `syntax/` 仅依赖 Core |
-| 2 | `T3-LAY-02` | `metagen` 生成 `layout_schema_tables.c` 与 `schemas/layout.schema.json`；实现 `src/layout/sema/`（语义、绑定子解析器、字节码编译器）、`src/layout/binary/`（`.lnvlb` 编码/解码器 + `specs/lnvlb-format.md`）与 `tools/layoutc/`（`check`/`build`/`fmt`）；每个 `LNVL3xxx`–`6xxx` 诊断码至少 1 条正/反例；`fuzz_layout_bind` 60 s 冒烟；`B-LAYOUT-PARSE` 基准验证 1 万行 `.lnvl` Release 单线程解析+语义 ≤ 20 ms |
-| 3 | `T3-LAY-03` | `ui.h` 增补（`lnv_ui_find` 路径查找、`lnv_node_name`、`lnv_ui_register_handler`/`unregister_handler`）；实现 `include/lunivect/layout.h` 与 `src/layout/runtime/`（加载器、字节码求值器、`Repeat`/`when`/`Component`/`Theme`、差量热重载）；新增 `examples/layout-demo/`；验收：`.lnvl` 与 `.lnvlb` 实例化同界面产生**逐像素一致**的离屏 Golden、热重载保留焦点/滚动位置/文本框内容与光标且零泄漏、稳态数值绑定求值 0 堆分配、`.lnvlb` 加载+实例化 1 000 节点 ≤ 5 ms、`fuzz_layout_binary` 60 s 冒烟 |
+| 1 | `T3-LAY-01` | 冻结 `specs/layout.ebnf`（`Normative`）与 `ADR-0006`（转 `Accepted`）；实现 `src/layout/syntax/`（Lexer、LL(2) Parser、错误恢复、绿/红 CST、增量解析、AST 视图、格式化器）；正/反例各 ≥ 300 条覆盖全部 `LNVL1xxx`/`2xxx`；性质测试（`print(parse(s)) == s` 逐字节无损、单字符增量 == 全量）；CI 以 Lua 5.4/5.5 校验全部正例加 `return ` 可 `load`（注：Lua `load()` 对字符串不自动跳过 UTF-8 BOM，CI 测试脚本在拼接 `return ` 前先剥离首部 3 字节 BOM）；`fuzz_layout_syntax` 60 s 冒烟；`check_repo.py` 确认 `syntax/` 仅依赖 Core |
+| 2 | `T3-LAY-02` | `metagen` 生成 `layout_schema_tables.c` 与 `schemas/layout.schema.json`；实现 `src/layout/sema/`（语义、绑定子解析器、字节码编译器）、`src/layout/binary/`（`.lnvlb` 逐字段小端编码/解码器、全文件 CRC32C、`ENUM`/`FLAGS` 按值名编码、`uses` 静态链接自包含与 `specs/lnvlb-format.md`）与 `tools/layoutc/`（`check`/`build`/`fmt`）；每个 `LNVL3xxx`–`6xxx` 诊断码至少 1 条正/反例；`fuzz_layout_bind` 60 s 冒烟；`B-LAYOUT-PARSE` 基准验证 1 万行 `.lnvl` Release 单线程解析+语义 ≤ 20 ms |
+| 3 | `T3-LAY-03` | `ui.h` 增补（`lnv_ui_find` 路径查找、`lnv_node_name`、`lnv_node_set_name` 拒绝 `'/'`、`lnv_ui_register_handler`/`unregister_handler`）与 `LnvStore` 数组下标路径及 `[` 段边界前缀通知测试；实现 `include/lunivect/layout.h` 与 `src/layout/runtime/`（加载器、字节码求值器、`Repeat`/`when`/`Component`/`Theme`、差量热重载）；新增 `examples/layout-demo/`；验收：`.lnvl` 与 `.lnvlb` 实例化同界面产生**逐像素一致**的离屏 Golden、热重载保留焦点/滚动位置/文本框内容与光标、`lnv_layout_apply_patch` OOM 注入失败契约与文档引用保活零泄漏/零 UAF、稳态数值绑定求值 0 堆分配、`.lnvlb` 加载+实例化 1 000 节点 ≤ 5 ms、`fuzz_layout_binary` 60 s 冒烟 |
 
 ---
 
-### 十、待架构决定的未决问题（Open Questions）
+### 十、未决问题决定（2026-12-09，Claude 审定，已记入 `DECISIONS.md`）
 
-请 Claude 审定以下 5 项，写入决定后本 RFC 转 `Accepted`：
-
-| 编号 | 问题 | 建议方案 | 备选方案 |
-|---|---|---|---|
-| OQ-1 | **`lnv_ui_find` 路径查找接口形式**：`ui.h` 已有 `lnv_ui_find(ui, scope, name)`（RFC-0011 §3）。 | **方案 A（推荐）**：保留现有 3 参数签名，扩展 `path` 含 `'/'` 时按段逐级查找，并让 `lnv_node_set_name` 拒绝含 `'/'` 的名称；同时新增 `lnv_node_name`。与所有既有 Phase 2/3 调用零破坏兼容。 | **方案 B**：保持 `lnv_ui_find` 严格单段匹配，另新增 `lnv_ui_find_path(ui, scope, path)`。 |
-| OQ-2 | **`lnv_ui_register_handler` 重名时的行为**。 | **方案 A（推荐）**：返回 `LNV_ERR_ALREADY_EXISTS`，防止不同模块静默覆盖彼此处理器；需替换时先调用 `lnv_ui_unregister_handler`。 | **方案 B**：静默覆盖旧回调与 `user` 指针。 |
-| OQ-3 | **`Repeat` 与 `LnvModel`（RFC-0011 §9）的集合协议**：现有 `LnvModel` 仅按字符串路径读写标量，无列表类型。 | **方案 A（推荐）**：按路径约定访问 `LnvModel`（`"<base>.count"` + `"<base>[i].<field>"`，上限 4 096 项），零修改 `LnvModelVtbl` 且与绑定表达式下标语法 `a.b[3].c` 一致；大列表交由 `ListView` + `LnvListModel`。 | **方案 B**：在 `LnvModelVtbl` 或 `LnvValue` 中新增集合/列表查询能力（破坏 Phase 2 模型接口，范围扩大）。 |
-| OQ-4 | **`docs/layout/01-layout-language.md` §14 遗留项 LQ-2～LQ-5 的 v1 边界**。 | **推荐裁剪**：v1 不支持集合过滤（`tracks[?liked]`，交模型层）、不在 Layout 内嵌 ICU 复数引擎（`tr` 经宿主 `resolve_tr` 回调）、不在 `.lnvl` 新增 `Storyboard` 节点（仅 `StyleSheet` 的 `transition`）；v1 **支持**组件参数默认值与 `{ Slot; }` 插槽。 | 将其中某项纳入 v1（会明显扩大 `T3-LAY-02/03` 范围）。 |
-| OQ-5 | **`ADR-0006` 语法部分与 `specs/layout.ebnf` 冻结时机**。 | **方案 A（推荐）**：本 RFC 接受后，在 `T3-LAY-01` 实现并跑通 Lua 5.4/5.5 兼容测试与 300+ 正/反例的同一个 PR 中将 `specs/layout.ebnf` 标为 `Normative`、将 `ADR-0006` 整体转 `Accepted`（符合 `ADR-0006` 原"待 PoC-L 验证"条件）。 | **方案 B**：随本 RFC 接受时即把 `ADR-0006` 转 `Accepted`。 |
+| 编号 | 问题 | 定稿决定 |
+|---|---|---|
+| OQ-1 | `lnv_ui_find` 路径查找接口形式 | **方案 A**：保留 3 参数签名并扩展 `'/'` 分段查找，新增 `lnv_node_name`；`lnv_node_set_name` 新增拒绝 `'/'`，`""` 维持与 `NULL` 相同（清除名称）。 |
+| OQ-2 | `lnv_ui_register_handler` 重名时的行为 | **方案 A**：重名返回 `LNV_ERR_ALREADY_EXISTS`。 |
+| OQ-3 | `Repeat` 与 `LnvModel` 集合协议 | **方案 A + 路径修订**：沿用路径协议并正式修订 `RFC-0011` §9 路径文法（支持 `[index]`，`.` 与 `[` 均为段边界）及集合变更通知协议（见 §2.6）。 |
+| OQ-4 | `docs/layout/01-layout-language.md` §14 LQ-2～LQ-5 v1 边界 | **同意裁剪**：集合过滤、ICU 复数、`Storyboard` 不进 v1；组件参数默认值与 `{ Slot; }` 插槽进 v1（已同步写入 `01-layout-language.md` §14）。 |
+| OQ-5 | `ADR-0006` 语法部分与 `specs/layout.ebnf` 冻结时机 | **方案 A**：`specs/layout.ebnf` 标 `Normative` 与 `ADR-0006` 转 `Accepted` 放在 `T3-LAY-01` PR 中随 Lua 5.4/5.5 兼容测试一并提交。 |

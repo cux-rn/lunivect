@@ -4,19 +4,65 @@
 
 ---
 
-## 2026-12-09 · Neon · T3-RFC-04：`RFC-0015` 草案（Layout v1 文法冻结、绑定字节码、`.lnvlb` 二进制格式、`ui.h` 路径查找/命名处理器增补、运行时加载器与热重载 API、`layoutc` CLI）（分支 `neon/T3-RFC-04-layout-v1`，指向 `main`）
+## 2026-12-09 · Neon · T3-RFC-04（PR #112 审查修改）：`RFC-0015` 按全部 12 条审查意见与 OQ-1–OQ-5 决定修订（分支 `neon/T3-RFC-04-layout-v1`，指向 `main`）
 
-状态：`in progress`（`docs/rfc/0015-layout-v1.md` 以 `Proposed` 起草，待 Claude 审定 5 项未决问题后转 `Accepted`；不涉及实现代码，待本 RFC 接受后开工 `T3-LAY-01`）。
+状态：`in progress`（已合并最新 `main` 并落实 PR #112 全部 OQ-1–OQ-5 决定、第 1–7 条必改项与第 8–12 条细节修订，同步修订 `docs/rfc/0011-ui-core-api.md` §9、`docs/layout/01-layout-language.md` §14 LQ-2–LQ-5 与 `DECISIONS.md`；状态保持 `Proposed`，待 Claude 复查后转 `Accepted`）。
 
 ### 做了什么
-- 起草 `docs/rfc/0015-layout-v1.md`：
-  1. **模块分层与零图形编译**：`Lunivect::LayoutSyntax`（`syntax/` + `sema/` + `binary/` + `metagen` 生成的 Core-only `layout_schema_tables.c`）仅依赖 `Core`，供 `layoutc`/LSP/Studio 无图形链接；`Lunivect::Layout`（`runtime/`）依赖 `UI`；
-  2. **`.lnvl` v1 文法冻结**：修补 `specs/layout.ebnf` 4 处细节（字面量负号、空白 EBNF 括号与 BOM 位置、版本指令、附加属性 `["Grid.row"] = 1` 保证 100% Lua 5.4/5.5 兼容），列出全部 7 个内建形式与 20 种 `LnvValueType` 字面量映射；
-  3. **绑定表达式与有界字节码虚拟机**：完整文法、14 个白名单纯函数、24 条字节码指令与 `07-memory` §6 硬上限（4 KiB / 512 AST / 10 000 步 / 栈深 64 / 64 KiB 字符串 / 稳态数值零分配）；
-  4. **`.lnvlb` v1 二进制格式**：64 B 固定头（魔数 `LNVL`、`metadata_hash`、CRC32C）、9 个标准节（按 `SYMT` 名称绑定防 ID 漂移）与不可信输入校验规则；
-  5. **`include/lunivect/ui.h` 增补**：扩展既有 `lnv_ui_find(ui, scope, path)` 支持 `'/'` 分段组件路径（并新增 `lnv_node_name`），新增 `lnv_ui_register_handler` / `lnv_ui_unregister_handler`（经间接表安全解析，注销后无悬空回调）；
-  6. **`include/lunivect/layout.h` 运行时 API 与 `layoutc` CLI**：`LnvLayoutDoc`（`[any-thread]` 引用计数）、`LnvLayoutInstance`（`[owner-thread]`）、`lnv_layout_load_text/binary/uri`、`lnv_layout_instantiate`、`lnv_layout_apply_patch`（按稳定键差量热重载保留焦点/滚动/输入框状态）、`layoutc check/build/fmt` 与 `LNVL1xxx`–`6xxx` JSON 诊断格式；
-  7. **5 项未决问题（OQ-1～OQ-5）**：请 Claude 拍板 `lnv_ui_find` 扩展 vs 新函数、命名处理器重名策略、`Repeat` 与 `LnvModel` 路径集合协议、v1 特性裁剪与 `ADR-0006` 转 `Accepted` 时机。
+- 落实 OQ-1–OQ-5 决定并记入 `DECISIONS.md`：`lnv_ui_find` 三参扩展 `'/'` 路径 + `lnv_node_name` + `lnv_node_set_name` 拒绝 `'/'`、`""` 等同 `NULL` 清除；`lnv_ui_register_handler` 重名返回 `LNV_ERR_ALREADY_EXISTS`；同意 v1 裁剪并在 `docs/layout/01-layout-language.md` §14 LQ-2–LQ-5 写明结论；`specs/layout.ebnf` 标 `Normative` 与 `ADR-0006` 转 `Accepted` 随 `T3-LAY-01` 同交；
+- 必改项 1–7：`RFC-0015` 正式修订 `RFC-0011` §9 路径文法（支持 `[index]`，`.` 与 `[` 均为段边界，16 段/256 B 上限）与集合变更通知协议并在 `RFC-0011` §9 加注；`.lnvlb` `VALP` 中 `ENUM`/`FLAGS` 改为按值名存字符串池索引并在实例化时按 `value_names` 重映射；定义 `lnv_layout_apply_patch` 失败后实例有效性/节点双态一致性/收敛性/多文档引用保活契约及 OOM 注入测试；整数溢出唯一定为报求值错；`fmt`（locale 无关、`DOUBLE` 固定 `%.14g` 并给例）、`round`/`floor`/`ceil`（返回 `INT64`、0.5 远离零、越界报错）、`len`（纯字符串，去掉集合双重语义）；补全表达式单/双引号解码规则、保留标识符列表、`param.<ident>` 语法与 `tr()` 接受 `bind` 参数；`uses` 静态链接为自包含 `.lnvlb` 且 `load_binary` 忽略 `desc->fs`；
+- 细节项 8–12：写明 `LnvLayoutDiag` 字符串生命周期、`load_*` `desc->fs` 调用线程语义、CRC32 覆盖全文件（crc32 字段置 0）且解码器逐字段小端读取、`layoutc check --handlers`/`--model-schema` 文件格式与 CI Lua `load()` 去 BOM 说明。
+
+---
+
+## 2026-12-09 · Neon · T3-DEP-01：Audio 与 Media 第三方依赖入库、许可声明生成与跨编译器冒烟验证（分支 `neon/T3-DEP-01-audio-media-deps`，指向 `main`）
+
+状态：`in progress`（按已合并的 `ADR-0013`–`0016` 入库全部 9 项 Audio/Media 上游最小源码集，未修改任何上游文件；本机 Windows 全部 4 个预设 `win-msvc-debug`、`win-msvc-release`、`win-msvc-asan`、`win-clang-debug` 均开 `-DLNV_WARNINGS_AS_ERRORS=ON` 通过 `deps.audio` 与 `deps.media`，独立 `-DLNV_ENABLE_AUDIO=OFF -DLNV_ENABLE_MEDIA=OFF` 构建确认零 `ogg`/`opus`/`vorbis` 目标编译，`tools/deps/test_deps.py` 15/15、`deps.py verify` 与 `check_repo.py` 全绿；Linux / macOS / Android 交叉编译待 CI 验证）。
+
+### 做了什么
+- **`tools/deps/deps.py` 与 `tools/deps/test_deps.py`**：新增无标签上游按固定 40 位提交哈希导入支持（`tag == commit` 时 `git fetch --depth 1 --filter=blob:none origin <commit>`，用于 `dr_libs` 与含 UAF 修复的 `xiph/vorbis`），补充 `test_import_from_commit` 并修正 Windows `file://` 本地 URI 兼容（15/15 全过）；
+- **9 项官方上游依赖入库（`third_party/MANIFEST.json`、`THIRD_PARTY_NOTICES.txt`、`docs/architecture/14-dependencies.md`）**：
+  - **Audio（受 `LNV_ENABLE_AUDIO` / `LNV_AUDIO_STRETCH` 门控）**：
+    1. `miniaudio 0.11.26`（`https://github.com/mackron/miniaudio`，提交 `877ea4a7c2601c7b0f2a44e83dfac42e6470fea6`，`MIT-0`，`tree_sha256` `468a402eaf99a05d7dd17839315a9214a7d78b2f56674b78b22d253b0c1961ed`）；
+    2. `Signalsmith Stretch 1.4.0`（`https://github.com/Signalsmith-Audio/signalsmith-stretch`，提交 `a670068d9aeb64913331d5cc29337b19a457a7df`，`MIT`，`tree_sha256` `edc5f94a4dc4554c1331f5e061aa5cedae59be6ff088bc77029c0042765a6d08`）；
+    3. `signalsmith-linear 0.6.4`（`https://github.com/Signalsmith-Audio/linear`，提交 `de55e6a50ffcf6f8f43f649692d94691c7025151`，`MIT`，`tree_sha256` `7ee0e36a346fa6049cc8467fb2b5b71a275f70b787fffbb284f236afd614bb66`）；
+    4. `KISS FFT 131.2.0`（`https://github.com/mborgerding/kissfft`，提交 `7bce4153c6bc8aba2db0e889e576f9d00505cbe1`，`BSD-3-Clause`，`tree_sha256` `4282a9e1a6cf234736735ea56b6dc9129e91065921ff68a5b49d5ddbc92c2309`）；
+    5. `SpeexDSP 1.2.1` 精确 7 文件集（`https://github.com/xiph/speexdsp` 标签 `SpeexDSP-1.2.1` 提交 `1b28a0f61bc31162979e1f26f3981fc3637095c8`，`BSD-3-Clause`，`tree_sha256` `a43e6a5823df14c651d20e864e0823804fc17713d2bc8b80a0e2fd6455159ec0`；已逐文件比对与官方 `https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz`（SHA-256 `8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d`）逐字节一致）；
+  - **Media（受 `LNV_ENABLE_MEDIA` / `LNV_MEDIA_CODEC_OPUS` / `LNV_MEDIA_CODEC_VORBIS` 门控）**：
+    6. `dr_libs`（`https://github.com/mackron/dr_libs`，提交 `dfbebc36e7a17a0f9511798c1bd77d96f0e74413`，`MIT-0`，`tree_sha256` `c18b0f2b3f1e7a24d19d0e9641af765d7978229a61b7574af267fc8bdd08d61e`）；
+    7. `libogg 1.3.6`（`https://github.com/xiph/ogg`，提交 `be05b13e98b048f0b5a0f5fa8ce514d56db5f822`，`BSD-3-Clause`，`tree_sha256` `613fb0cd19d82403d872c491b7f949ebcd6d4c6a55c3b580c1f3cb6697ecf1d5`）；
+    8. `libopus 1.6.1`（`https://github.com/xiph/opus`，提交 `22244de5a79bd1d6d623c32e72bf1954b56235be`，`BSD-3-Clause` + 免版税专利许可，`tree_sha256` `f27189382b127ab799b26bc3894775f9e10d53398fc955897f68cbce61903cb7`；CMake 编译设 `OPUS_EXPORT=` 隐藏符号 + `ENABLE_HARDENING` + `USE_ALLOCA`）；
+    9. `libvorbis 1.3.7+2026-08-04`（`https://github.com/xiph/vorbis`，提交 `1b75110b5a2754ba1931d82dd83cb822b266a21d` 含 `ov_pcm_page_seek` UAF 修复，`BSD-3-Clause`，`tree_sha256` `c644dd7e5d55af1cbaabd5d320a3e5896739b34af6fdd0e9818c73b98a6474ea`；仅编译解码与 `vorbisfile`，不含 `vorbisenc.c`）；
+- **CMake 构建与冒烟测试**：
+  - `CMakeLists.txt` 与 `third_party/CMakeLists.txt` 接入上述全部开关与目标（为 `ogg` 和 `speexdsp` 在构建目录生成基于 `<stdint.h>` 的 `config_types.h` / `speexdsp_types.h`，上游零修改）；
+  - 新增 `tests/deps/test_audio_deps.c` + `tests/deps/test_audio_deps_stretch.cpp`（`deps.audio`）与 `tests/deps/test_media_deps.c`（`deps.media`）；Windows x64 Release 实测 `lnv_deps_audio_tests.exe` 合计 `253.5 KiB`、`lnv_deps_media_tests.exe` 合计 `680.5 KiB`。
+
+---
+
+## 2026-12-09 · Neon · T3-RFC-02：`RFC-0013` 按审查意见定稿转 `Accepted`（Media 音频解码、元数据解析与 `LnvAudioStream` 供流桥接公共 API）（分支 `neon/T3-RFC-02-media-audio-api`，指向 `main`）
+
+状态：`done (CI)`（PR #109 已合并入 `main`；已按 PR #109 全部 12 条审查意见与 2 项未决问题决定修订 `docs/rfc/0013-media-audio-api.md` 并转 `Accepted（2026-12-09，Claude）`，同步登记 `DECISIONS.md`）。
+
+### 做了什么（PR #109 审查 12 条 + 2 项未决问题落实）
+- **未决问题 1 & 2 定稿（记入 `DECISIONS.md`）**：每活跃 feeder 一条独立轻线程 + 环满时定时等待（`clamp(buffered_ms/2, 2 ms, 20 ms)`，音频线程永不发信号）；采纳 `lnv_media_audio_feeder_take_finished(feeder, &out_decoder, &out_boundary_frame, &out_boundary_ns)` 并在真实切换时刻记录流 content 时间边界（删去 `queue_next` 的边界输出参数）；
+- **Feeder（#3–#6）**：`feeder_seek` 改为异步零 IO（暂停写环 → `seek_reset(target_ns)` → 投递精确 seek 至供流线程立即返回，仅支持 `EXACT`、`FAST` 返回 `UNSUPPORTED`）；补全 `LnvMediaReader` / `LnvFileSystem`（已核对 `src/core/fs.c` 跨线程与原生 64 位 seek/无 mmap 规则）与挂载 feeder 期间禁调解码器（Debug 断言）；后台解码/IO 错误停止推送、调用 `mark_eos` 并上报 `last_decode_error`；`LnvMediaReader` 新增可选线程安全 `cancel` 回调以缩短 `feeder_destroy` 最坏阻塞；
+- **解码与元数据（#7–#12）**：明确 MP3（已核对 `dr_mp3.h` LAME/Xing delay+padding 自动裁剪）、AAC/ALAC（`iTunSMPB`/`elst`）与 Opus（`pre_skip` + 末页 `granulepos`）无缝裁剪规则并在测试计划补两曲 MP3/AAC 逐样本连续测项；明确 Windows Layer 3 COM（容忍 STA `RPC_E_CHANGED_MODE`）与 `MFStartup` 配对调用（T3-MED-01 实现时按对象配对调用、不维护全局计数，且 `write_pcm` 前先以 `acquire` 检 seek 请求）；明确 Opus 默认应用 `output_gain` 且 `R128_*` 相对其后电平；禁止有损整数变窄（返回 `INVALID_ARGUMENT`）；`audio_feeder.c` 独立 TU 仅在 `LNV_ENABLE_AUDIO=ON` 编译支持 `MEDIA=ON` + `AUDIO=OFF`；多值标签首值入字段、其余进 `extra_tags`，封面类型 `0..20` 原样透传。
+
+---
+
+## 2026-12-09 · Neon · T3-ADR-04：`ADR-0016` 按审查意见定稿转 `Accepted`（SpeexDSP 1.2.1 复现程序与原始输出入库、`os_support.h` 分配器钩子实核、官方 1.2.1 tarball 锁定）+ `RFC-0012` 第 210 行措辞修正（分支 `neon/T3-ADR-04-audio-resampler`，指向 `main`）
+
+状态：`done (CI)`（PR #108 已合并入 `main`；已按 PR #108 全部 3 条审查意见修订，将 `docs/adr/0016-audio-resampler.md` 转为 `Accepted（2026-12-09，Claude）`，同步登记 `DECISIONS.md`；复现程序与原始输出已入库）。
+
+### 做了什么（PR #108 审查 3 条落实）
+1. **测量程序与原始输出入库**：新增 `tools/bench/bench_speex_resampler.c`、`reports/2026-12-09-adr0016-speexdsp/measurement_output.txt` 与 `reports/2026-12-09-adr0016-speexdsp/README.md`（写明官方 tarball 下载、SHA-256 核验与复现命令），ADR 表格全部注明数据来源；
+2. **源码实核 `resample.c:64–79` 与 `os_support.h` 分配器钩子路径**：明确禁止定义 `OUTSIDE_SPEEX`，最小文件集增至 7 文件（纳入 `os_support.h`），通过 `OVERRIDE_SPEEX_*` + 16 字节对齐大小前缀头 + 属主线程短生命周期线程局部 `LnvAllocator *`（Debug 断言非音频实时线程）路由分配，`live_after_destroy == 0` 且 RT 期间 `0 alloc / 0 realloc / 0 free`；
+3. **版本锁定**：删去 `7a158783df` 分支，严格锁定官方 `speexdsp-1.2.1.tar.gz`（包裹 TU 先 `#include <stdint.h>` 再 `#include "resample.c"`，不打补丁）。
+
+### 官方下载核验记录（AGENTS.md §3 第 7 条，仅用于本地复现评估未入库）
+- 文件：`speexdsp-1.2.1.tar.gz`（922,584 B）
+- 来源：`https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz`（官方校验文件 `https://downloads.xiph.org/releases/speex/SHA256SUMS.txt`）
+- SHA-256：`8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d`（与官方 `SHA256SUMS.txt` 逐位一致）
 
 ---
 
@@ -38,7 +84,7 @@
   - `src/ui/widgets/widget_tab_view.c`（`TabView`）：非激活页保留全部状态且通过 `HIDDEN_BY_PARENT` 跳过测量/排列/绘制/命中/焦点/语义（切换时若焦点在被隐藏页则移出）、禁用页签跳过、`LNV_SEM_ACTION_SET_VALUE`（Int32/Float 及禁用项 `PRECONDITION`）、`onTabCloseRequested` 不自动销毁页节点、删页自动修正 `selectedIndex` 与 `onTabChange`、`Ctrl+Tab`/`Ctrl+Shift+Tab`、四方位 `tabPlacement`（含 RTL）与 `scroll`/`shrink` 溢出，稳态切页零堆分配。
 - **测试与 Gallery**：
   - `tests/ui/widgets/test_widgets_overlays.c`（`ui.widgets.overlays`）：4 组测试覆盖上述全部语义与 `TabView` 100 次 `Ctrl+Tab` 切页 **0 堆分配 / 0 realloc / 0 free**；
-  - `apps/gallery/gallery_pages.{h,c}` 与 `tests/apps/test_gallery.c`：新增第 10 页 `Tabs & Overlays`（3 页签 `TabView` + 可交互 `Menu`/子菜单 + 模态 `Dialog`），新增 3 张 Golden（`gallery_overlays_tabs_100`、`gallery_overlays_menu_100`、`gallery_overlays_dialog_dark_100`）并更新既有 13 张页的侧边栏（共 16×3 = 48 张 Gallery Golden，D3D11 与 Vulkan lavapipe 均已通过并目视复核，Metal 参考图已同步待 CI 验证）。
+  - `apps/gallery/gallery_pages.{h,c}` 与 `tests/apps/test_gallery.c`：新增第 10 页 `Tabs & Overlays`（3 页签 `TabView` + 可交互 `Menu`/子菜单 + 模态 `Dialog`），新增 3 张 Golden（`gallery_overlays_tabs_100`、`gallery_overlays_menu_100`、`gallery_overlays_dialog_dark_100`）并更新既有 13 张页的侧边栏（共 16×3 = 48 张 Gallery Golden，D3D11 与 Vulkan lavapipe 均已通过并目视复核，Metal CI 已过）。
 
 ---
 
