@@ -123,6 +123,15 @@ ROLE_C = {
     "link": "LNV_ROLE_LINK",
     "list": "LNV_ROLE_LIST",
     "canvas": "LNV_ROLE_CANVAS",
+    "list_item": "LNV_ROLE_LIST_ITEM",
+    "splitter": "LNV_ROLE_SPLITTER",
+    "menu": "LNV_ROLE_MENU",
+    "menu_item": "LNV_ROLE_MENU_ITEM",
+    "separator": "LNV_ROLE_SEPARATOR",
+    "dialog": "LNV_ROLE_DIALOG",
+    "tab_list": "LNV_ROLE_TAB_LIST",
+    "tab": "LNV_ROLE_TAB",
+    "tab_panel": "LNV_ROLE_TAB_PANEL",
 }
 
 LENGTH_RE = re.compile(r"^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(dp|px|%|em|\*)$")

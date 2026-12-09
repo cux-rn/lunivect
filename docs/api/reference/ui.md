@@ -516,6 +516,15 @@ typedef uint32_t LnvSemanticRole;
 #define LNV_ROLE_LINK 14u
 #define LNV_ROLE_LIST 15u
 #define LNV_ROLE_CANVAS 16u
+#define LNV_ROLE_LIST_ITEM 17u
+#define LNV_ROLE_SPLITTER 18u
+#define LNV_ROLE_MENU 19u
+#define LNV_ROLE_MENU_ITEM 20u
+#define LNV_ROLE_SEPARATOR 21u
+#define LNV_ROLE_DIALOG 22u
+#define LNV_ROLE_TAB_LIST 23u
+#define LNV_ROLE_TAB 24u
+#define LNV_ROLE_TAB_PANEL 25u
 ```
 
 ```c
@@ -659,6 +668,7 @@ typedef uint32_t LnvPopupPlacement;
 #define LNV_POPUP_MODAL 0x1u          /* block input to everything below; focus scope */
 #define LNV_POPUP_LIGHT_DISMISS 0x2u  /* close on outside pointer down or Escape */
 #define LNV_POPUP_NO_FOCUS 0x4u       /* do not take focus (tooltips) */
+#define LNV_POPUP_SCRIM 0x8u          /* draw viewport backdrop scrim using effective theme color.scrim (RFC-0014) */
 ```
 
 #### `LnvPopupCloseReason`
@@ -1303,6 +1313,7 @@ Register a custom UI event type on `ui` (RFC-0011 §7.1).
 ```c
 #define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView */
 #define LNV_WIDGETS_BASIC 0x2u        /* the other Phase 2 widgets (UI §13) */
+#define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView (RFC-0014; Menu, Dialog, TabView in T3-UI-04) */
 ```
 
 #### `lnv_ui_register_builtin_widgets`
@@ -2226,6 +2237,237 @@ Invoke a semantic action (`LNV_SEM_ACTION_*`) on `node` (RFC-0011 §11).
 @thread owner-thread
 @stability experimental
 
+### Phase 3 Extended Widgets: LnvListModel, ListView & SplitView (RFC-0014)
+
+```c
+#define LNV_LIST_NO_INDEX UINT32_MAX
+#define LNV_LIST_MAX_ITEMS 10000000u  /* 10M hard safety cap */
+```
+
+#### `LnvListModel`
+
+```c
+typedef struct LnvListModel LnvListModel;
+```
+
+#### `LnvListChangeKind`
+
+```c
+typedef uint32_t LnvListChangeKind;
+```
+
+```c
+#define LNV_LIST_CHANGE_RESET 0u      /* whole model replaced/sorted/filtered; index/count/to_index ignored */
+#define LNV_LIST_CHANGE_INSERT 1u     /* [index, index + count) inserted */
+#define LNV_LIST_CHANGE_REMOVE 2u     /* [index, index + count) removed */
+#define LNV_LIST_CHANGE_MOVE 3u       /* [index, index + count) moved to to_index (post-remove coordinates) */
+#define LNV_LIST_CHANGE_UPDATE 4u     /* [index, index + count) mutated in place; count and keys unchanged */
+```
+
+#### `LnvListChange`
+
+```c
+typedef struct LnvListChange {
+    LnvListChangeKind kind;
+    uint32_t index;
+    uint32_t count;
+    uint32_t to_index;                /* MOVE only; 0 for other kinds */
+} LnvListChange;
+```
+
+#### `LnvListModelChangedFn`
+
+```c
+typedef void (*LnvListModelChangedFn)(void *user, const LnvListChange *change);
+```
+
+#### `LnvListModelVtbl`
+
+```c
+typedef struct LnvListModelVtbl {
+    uint32_t size;
+    uint32_t (*count)(const LnvListModel *model);
+    uint64_t (*item_key)(const LnvListModel *model, uint32_t index);        /* optional: NULL -> (uint64_t)index + 1u */
+    uint32_t (*item_view_type)(const LnvListModel *model, uint32_t index);  /* optional: NULL -> 0u */
+    uint32_t (*index_of_key)(const LnvListModel *model, uint64_t key);      /* optional: NULL -> RESET clears selection */
+    LnvResult (*subscribe)(LnvListModel *model, LnvListModelChangedFn fn, void *user, uint64_t *out_token);
+    void (*unsubscribe)(LnvListModel *model, uint64_t token);
+} LnvListModelVtbl;
+```
+
+#### `LnvListSelectionEventArgs`
+
+```c
+typedef struct LnvListSelectionEventArgs {
+    uint32_t primary_index;           /* anchor/focused selected index, or LNV_LIST_NO_INDEX */
+    uint32_t selected_count;
+} LnvListSelectionEventArgs;
+```
+
+#### `LnvListItemEventArgs`
+
+```c
+typedef struct LnvListItemEventArgs {
+    uint32_t index;
+    uint64_t key;
+} LnvListItemEventArgs;
+```
+
+#### `LnvSplitResizeEventArgs`
+
+```c
+typedef struct LnvSplitResizeEventArgs {
+    uint32_t splitter_index;          /* 0 = between pane 0 and pane 1 */
+    float before_size;                /* DIP of pane before splitter */
+    float after_size;                 /* DIP of pane after splitter */
+} LnvSplitResizeEventArgs;
+```
+
+#### `LnvListViewDelegate`
+
+```c
+typedef struct LnvListViewDelegate {
+    uint32_t size;
+    LnvResult (*create_item)(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out_node);
+    void (*bind_item)(LnvUi *ui, LnvNode item_node, const LnvListModel *model, uint32_t index, void *user);
+    void (*unbind_item)(LnvUi *ui, LnvNode item_node, void *user);          /* optional */
+    void *user;
+} LnvListViewDelegate;
+```
+
+#### `lnv_list_view_delegate_default`
+
+```c
+LNV_INLINE LnvListViewDelegate lnv_list_view_delegate_default(void)
+;
+```
+
+#### `LnvListScrollAlign`
+
+```c
+typedef uint32_t LnvListScrollAlign;
+```
+
+```c
+#define LNV_LIST_SCROLL_NEAREST 0u
+#define LNV_LIST_SCROLL_START 1u
+#define LNV_LIST_SCROLL_CENTER 2u
+#define LNV_LIST_SCROLL_END 3u
+```
+
+#### `lnv_list_view_set_model`
+
+```c
+LNV_API LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *model);
+```
+
+Attach or clear the borrowed data model of `list_view` (passing NULL detaches and recycles realized items, RFC-0014 §3).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@ownership Borrows `model`; caller must keep `model` alive until detached or `list_view` is destroyed.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_list_view_set_delegate`
+
+```c
+LNV_API LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const LnvListViewDelegate *delegate);
+```
+
+Set or clear the item factory/binder delegate of `list_view` (passing NULL destroys pooled items, RFC-0014 §3).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@ownership Copies `*delegate`; `delegate->user` is borrowed until replaced or `list_view` is destroyed.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_list_view_scroll_to_index`
+
+```c
+LNV_API LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, uint32_t index,
+                                                LnvListScrollAlign align, bool animate);
+```
+
+Scroll `list_view` so row `index` is aligned per `align` (RFC-0014 §3).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@ownership Updates `scrollOffset` directly or via UI clock animation when `animate` is true.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_list_view_set_selection`
+
+```c
+LNV_API LnvResult lnv_list_view_set_selection(LnvUi *ui, LnvNode list_view,
+                                              const uint32_t *indices, uint32_t count);
+```
+
+Replace the selection set of `list_view` (RFC-0014 §3).
+In `single` mode, `count > 1` returns LNV_ERR_INVALID_ARGUMENT; in `none` mode, `count > 0` returns LNV_ERR_PRECONDITION.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@ownership Copies indices into internal range-compressed storage.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_list_view_clear_selection`
+
+```c
+LNV_API LnvResult lnv_list_view_clear_selection(LnvUi *ui, LnvNode list_view);
+```
+
+Clear all selected indices on `list_view` (RFC-0014 §3).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+@ownership Mutates internal selection state in place.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_list_view_is_selected`
+
+```c
+LNV_API bool lnv_list_view_is_selected(const LnvUi *ui, LnvNode list_view, uint32_t index);
+```
+
+Return whether row `index` is currently selected in `list_view` (RFC-0014 §3).
+@return true if selected, false otherwise.
+@ownership Pure query.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_list_view_selected_count`
+
+```c
+LNV_API uint32_t lnv_list_view_selected_count(const LnvUi *ui, LnvNode list_view);
+```
+
+Return total number of selected indices in `list_view` (RFC-0014 §3).
+@return Selected row count (0 if invalid or none).
+@ownership Pure query.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_list_view_selected_indices`
+
+```c
+LNV_API uint32_t lnv_list_view_selected_indices(const LnvUi *ui, LnvNode list_view,
+                                                uint32_t *out_indices, uint32_t max);
+```
+
+Copy up to `max` selected indices (ascending) into `out_indices`; passing `out_indices == NULL`
+or `max == 0` queries the total count (RFC-0014 §3).
+@return Total number of selected indices (may exceed `max`).
+@ownership Writes into caller-owned `out_indices`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_list_view_focused_index`
+
+```c
+LNV_API uint32_t lnv_list_view_focused_index(const LnvUi *ui, LnvNode list_view);
+```
+
+Return current keyboard-focused row index in `list_view`, or LNV_LIST_NO_INDEX if none (RFC-0014 §3).
+@return Focused row index or LNV_LIST_NO_INDEX.
+@ownership Pure query.
+@thread owner-thread
+@stability experimental
+
 ## `lunivect/ui_widgets.h`
 
 Lunivect UI - generated built-in widget, property, and event IDs (RFC-0011 §13.3).
@@ -2265,6 +2507,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_TEXT_FIELD 22u
 #define LNV_WIDGET_TOOLTIP 23u
 #define LNV_WIDGET_WINDOW 24u
+#define LNV_WIDGET_LIST_VIEW 25u
+#define LNV_WIDGET_SPLIT_VIEW 26u
 ```
 
 ### Built-in property IDs
@@ -2356,6 +2600,19 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_WINDOW_CHROME 84u
 #define LNV_PROP_WRAP 85u
 #define LNV_PROP_Z_INDEX 86u
+#define LNV_PROP_SPLIT_VIEW_COLLAPSED 87u
+#define LNV_PROP_SPLIT_VIEW_COLLAPSIBLE 88u
+#define LNV_PROP_SPLIT_VIEW_MAX_SIZE 89u
+#define LNV_PROP_SPLIT_VIEW_MIN_SIZE 90u
+#define LNV_PROP_SPLIT_VIEW_SIZE 91u
+#define LNV_PROP_ESTIMATED_ITEM_EXTENT 92u
+#define LNV_PROP_ITEM_EXTENT 93u
+#define LNV_PROP_LIVE_RESIZE 94u
+#define LNV_PROP_OVERSCAN 95u
+#define LNV_PROP_SCROLL_BAR_VISIBILITY 96u
+#define LNV_PROP_SELECTION_MODE 97u
+#define LNV_PROP_SPLITTER_HIT_THICKNESS 98u
+#define LNV_PROP_SPLITTER_THICKNESS 99u
 ```
 
 ### Built-in widget event IDs
@@ -2366,6 +2623,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_UI_EVENT_CHANGE 256u
 #define LNV_UI_EVENT_SUBMIT 257u
 #define LNV_UI_EVENT_VALUE_COMMITTED 258u
+#define LNV_UI_EVENT_ITEM_ACTIVATE 259u
+#define LNV_UI_EVENT_RESIZE 260u
+#define LNV_UI_EVENT_SELECTION_CHANGE 261u
 ```
 
 ### Per-widget registration (linker strips unused widgets; @stability experimental)
@@ -2478,6 +2738,18 @@ Register the built-in `Image` widget class on `ui` (RFC-0011 §6).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
 
+#### `lnv_ui_register_widget_list_view`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_list_view(LnvUi *ui);
+```
+
+Register the built-in `ListView` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
 #### `lnv_ui_register_widget_panel`
 
 ```c
@@ -2545,6 +2817,18 @@ LNV_API LnvResult lnv_ui_register_widget_slider(LnvUi *ui);
 ```
 
 Register the built-in `Slider` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_ui_register_widget_split_view`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_split_view(LnvUi *ui);
+```
+
+Register the built-in `SplitView` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.

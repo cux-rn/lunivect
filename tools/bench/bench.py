@@ -1135,6 +1135,56 @@ def suite_gallery(prog, raw_dir, quick, page="overview", width=1920, height=1080
     }]
 
 
+def suite_list1m(prog, raw_dir, quick, rows=1000000):
+    frames, warmup = (30, 5) if quick else (200, 20)
+    out_csv = raw_dir / "bench-list-1m.csv"
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    args = prog.args("--rows", str(rows), "--frames", str(frames), "--warmup", str(warmup),
+                     "--mode", "both", "--csv", str(out_csv))
+    res = subprocess.run(args, capture_output=True, text=True, timeout=180)
+    if res.returncode != 0 or not out_csv.exists():
+        raise BenchError(f"bench-list-1m failed (exit {res.returncode}): {res.stdout[-300:]} {res.stderr[-300:]}")
+    with open(out_csv, newline="", encoding="utf-8") as f:
+        all_rows = list(csv.DictReader(f))
+    if not all_rows:
+        raise BenchError("bench-list-1m wrote no samples")
+    raw_rel = f"{raw_dir.name}/bench-list-1m.csv"
+    suites = []
+    for mode, label in (("fixed", "fixed-extent 28 dp"), ("variable", "variable-extent Fenwick 24..64 dp")):
+        mrows = [r for r in all_rows if r.get("mode") == mode]
+        if not mrows:
+            continue
+        fms = [float(r["frame_ms"]) for r in mrows]
+        allocs = sum(int(r["alloc_delta"]) for r in mrows)
+        live_end = int(mrows[-1]["live_bytes"])
+        live_delta = live_end - int(mrows[0]["live_bytes"])
+        max_realized = max(int(r["realized_children"]) for r in mrows)
+        suites.append({
+            "id": "B-LIST-1M",
+            "subject": {"program": f"bench-list-1m ({mode})", "path": prog.path.name,
+                        "arguments": ["--rows", str(rows), "--frames", str(frames), "--warmup", str(warmup),
+                                      "--mode", mode]},
+            "method": (f"Virtualized ListView with {rows} synthetic rows ({label}), "
+                       f"{warmup} warm-up + {frames} measured frames mixing inertial wheel scrolling and "
+                       f"large scrollbar-thumb jumps across the full span (1280x720 DIP)"),
+            "metrics": [
+                {"name": "frame_ms", "unit": "ms", "stats": stats(fms), "raw": raw_rel,
+                 "source": f"bench-list-1m --csv ({mode}): lnv_ui_update + scroll step CPU time"},
+                {"name": "max_frame_ms", "unit": "ms", "value": round(max(fms), 4),
+                 "source": f"maximum frame_ms across {frames} measured frames ({mode})"},
+                {"name": "steady_state_heap_allocs", "unit": "count", "value": allocs,
+                 "source": f"LnvAllocator allocation delta across all measured frames ({mode})"},
+                {"name": "live_heap_mib", "unit": "MiB", "value": round(live_end / (1024.0 * 1024.0), 4),
+                 "source": f"LnvAllocator live bytes at end of measured window ({mode})"},
+                {"name": "live_heap_delta_bytes", "unit": "bytes", "value": live_delta,
+                 "source": f"LnvAllocator live bytes change across measured window ({mode})"},
+                {"name": "max_realized_rows", "unit": "count", "value": max_realized,
+                 "source": f"maximum lnv_node_child_count(ListView) during scrolling ({mode})"},
+            ],
+        })
+    return suites
+
+
 # ==== Report ====================================================================================
 
 def device_slug(env):
@@ -1191,7 +1241,7 @@ def main(argv=None):
     ap.add_argument("--out", type=pathlib.Path)
     ap.add_argument("--sanitize-report", nargs="+", type=pathlib.Path,
                     help="anonymize virtual display adapters in existing report JSON file(s) and re-render .md")
-    ap.add_argument("--suites", default="size,start,mem,frames", help="size,start,mem (with idle),frames,render2d,gallery")
+    ap.add_argument("--suites", default="size,start,mem,frames", help="size,start,mem (with idle),frames,render2d,gallery,list1m")
     ap.add_argument("--quick", action="store_true", help="short durations (self-test only)")
     ap.add_argument("--software", action="store_true", help="WARP/lavapipe instead of the hardware GPU")
     ap.add_argument("--presentmon", type=pathlib.Path)
@@ -1199,6 +1249,8 @@ def main(argv=None):
     ap.add_argument("--baseline", type=pathlib.Path, help="override the baseline path (self-test); 'none' to skip")
     ap.add_argument("--bench-render2d", type=pathlib.Path, help="override bench-render2d path (self-test)")
     ap.add_argument("--bench-gallery-ui", type=pathlib.Path, help="override bench-gallery-ui path (self-test)")
+    ap.add_argument("--bench-list-1m", type=pathlib.Path, help="override bench-list-1m path (self-test)")
+    ap.add_argument("--list1m-rows", type=int, default=1000000, help="row count for list1m suite (default 1000000)")
     ap.add_argument("--gallery-page", default="overview", help="Gallery page slug for gallery suite (default overview)")
     ap.add_argument("--gallery-width", type=int, default=1920, help="Gallery target width in px (default 1920)")
     ap.add_argument("--gallery-height", type=int, default=1080, help="Gallery target height in px (default 1080)")
@@ -1258,6 +1310,13 @@ def main(argv=None):
             print(f"bench: {gal_path} not found (build benchmarks)", file=sys.stderr)
             return 1
         gal_prog = Program("bench-gallery-ui", pathlib.Path(gal_path), r"^bench-gallery-ui:", extra)
+    list1m_prog = None
+    if "list1m" in chosen:
+        l1m_path = a.bench_list_1m or build / "benchmarks" / f"bench-list-1m{EXE}"
+        if not pathlib.Path(l1m_path).exists():
+            print(f"bench: {l1m_path} not found (build benchmarks)", file=sys.stderr)
+            return 1
+        list1m_prog = Program("bench-list-1m", pathlib.Path(l1m_path), r"^bench-list-1m:", [])
     try:
         env = environment(build, psutil, a.keep_process_names)
         if chosen == {"render2d"}:
@@ -1276,6 +1335,13 @@ def main(argv=None):
                           "frames_in_flight": val(2, "LnvGpuDeviceDesc default"),
                           "window": val(f"offscreen, {a.gallery_width}x{a.gallery_height} px", "bench-gallery-ui target")}
             tag = "gallery"
+        elif chosen == {"list1m"}:
+            env["run"] = {"backend": nm("headless CPU UI layout & virtualization benchmark (no GPU)"),
+                          "rasterizer": nm("CPU-only UI layout pass"),
+                          "present_mode": nm("headless (no swapchain)"),
+                          "frames_in_flight": nm("headless (no GPU)"),
+                          "window": val("headless, 1280x720 DIP", "bench-list-1m viewport")}
+            tag = "list1m"
         else:
             env["run"] = {"backend": val("D3D11" if os.name == "nt" else ("Metal" if sys.platform == "darwin" else "Vulkan"),
                                          "the platform default of hello-quad (--backend not given)"),
@@ -1306,6 +1372,8 @@ def main(argv=None):
         if "gallery" in chosen:
             suites += suite_gallery(gal_prog, raw_dir, a.quick,
                                     page=a.gallery_page, width=a.gallery_width, height=a.gallery_height)
+        if "list1m" in chosen:
+            suites += suite_list1m(list1m_prog, raw_dir, a.quick, rows=a.list1m_rows)
         report = {"schema_version": 1, "generator": {"tool": "tools/bench/bench.py", "arguments": list(argv or sys.argv[1:]),
                                                      "quick": a.quick},
                   "created_utc": f"{date:%Y-%m-%dT%H:%M:%SZ}", "environment": env, "suites": suites}

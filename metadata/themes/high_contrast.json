@@ -21,6 +21,11 @@
     { "name": "color.dangerHover", "type": "Color", "value": "#1AEBFFFF" },
     { "name": "color.dangerPressed", "type": "Color", "value": "#FFFFFFFF" },
     { "name": "color.focusRing", "type": "Color", "value": "#FFFF00FF" },
+    { "name": "color.scrim", "type": "Color", "value": "#000000BF" },
+    { "name": "color.splitter", "type": "Color", "value": "#FFFFFFFF" },
+    { "name": "color.splitter.hover", "type": "Color", "value": "#1AEBFFFF" },
+    { "name": "color.list.selected", "type": "Color", "value": "#004080FF" },
+    { "name": "color.list.hover", "type": "Color", "value": "#1A1A1AFF" },
     { "name": "font.size", "type": "Float", "value": 14.0 },
     { "name": "radius.sm", "type": "CornerRadii", "value": 2 },
     { "name": "radius.md", "type": "CornerRadii", "value": 2 },
@@ -250,6 +255,22 @@
         { "property": "borderThickness", "token": "border.thin" },
         { "property": "cornerRadius", "token": "radius.sm" },
         { "property": "padding", "value": [8, 4, 8, 4] }
+      ]
+    },
+    {
+      "widget": "ListView",
+      "setters": [
+        { "property": "clip", "value": true },
+        { "property": "background", "token": "color.surface" },
+        { "property": "borderBrush", "token": "color.border" },
+        { "property": "borderThickness", "token": "border.thin" },
+        { "property": "cornerRadius", "token": "radius.sm" }
+      ]
+    },
+    {
+      "widget": "SplitView",
+      "setters": [
+        { "property": "clip", "value": true }
       ]
     }
   ]

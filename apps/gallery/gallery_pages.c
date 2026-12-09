@@ -24,6 +24,7 @@ static const GalPageInfo g_gal_pages[LNV_GAL_PAGE_COUNT] = {
     {LNV_GAL_PAGE_MEDIA, "media", "Image & Canvas", "Image & Canvas"},
     {LNV_GAL_PAGE_TEXT, "text", "Text Multi-Script Showcase", "Multi-Script Text"},
     {LNV_GAL_PAGE_DPI_THEME, "dpi_theme", "DPI, Density & Themes", "DPI & Themes"},
+    {LNV_GAL_PAGE_EXTENDED, "extended", "ListView & SplitView", "List & Split"},
 };
 
 const char *lnv_gallery_page_slug(LnvGalleryPageId id)
@@ -750,6 +751,219 @@ static void gal_build_dpi_theme_page(LnvGalleryState *st, LnvNode page)
                                         12.0f));
 }
 
+/* ==== Page 8: Extended Widgets (ListView & SplitView, T3-UI-03) ============================== */
+
+static uint32_t gal_lm_count(const LnvListModel *m)
+{
+    return ((const LnvGalleryListModel *)m)->count;
+}
+
+static uint64_t gal_lm_key(const LnvListModel *m, uint32_t index)
+{
+    LNV_UNUSED(m);
+    return (uint64_t)index + 1u;
+}
+
+static uint32_t gal_lm_index_of_key(const LnvListModel *m, uint64_t key)
+{
+    const LnvGalleryListModel *gm = (const LnvGalleryListModel *)m;
+    if (key == 0u || key > (uint64_t)gm->count) return LNV_LIST_NO_INDEX;
+    return (uint32_t)(key - 1u);
+}
+
+static LnvResult gal_lm_subscribe(LnvListModel *m, LnvListModelChangedFn cb, void *user, uint64_t *out_token)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(cb);
+    LNV_UNUSED(user);
+    if (out_token != NULL) *out_token = 1u;
+    return LNV_OK;
+}
+
+static void gal_lm_unsubscribe(LnvListModel *m, uint64_t token)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(token);
+}
+
+static const LnvListModelVtbl g_gal_lm_vtbl = {
+    (uint32_t)sizeof(LnvListModelVtbl),
+    gal_lm_count,
+    gal_lm_key,
+    NULL,
+    gal_lm_index_of_key,
+    gal_lm_subscribe,
+    gal_lm_unsubscribe,
+};
+
+static void gal_format_track_title(uint32_t index, char *buf, size_t cap)
+{
+    static const char *const titles[8] = {
+        "Nocturne in E-flat",   "Prelude in C Minor",  "Autumn Resonance",    "Midnight Etude",
+        "Glass Harbor",         "Acoustic Horizon",    "Still Water Suite",   "Solstice Variations",
+    };
+    snprintf(buf, cap, "%04u  %s", (unsigned)(index + 1u), titles[index % 8u]);
+}
+
+static void gal_format_track_meta(uint32_t index, char *buf, size_t cap)
+{
+    static const char *const codecs[4] = {"FLAC 96kHz/24b", "Opus 320 kbps", "WAV 48kHz/24b", "FLAC 44.1kHz/16b"};
+    unsigned mins = 2u + (index % 5u);
+    unsigned secs = (index * 17u) % 60u;
+    snprintf(buf, cap, "Track #%u  |  %s  |  %u:%02u", (unsigned)(index + 1u), codecs[index % 4u], mins, secs);
+}
+
+static LnvResult gal_lv_create_item(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out_node)
+{
+    LnvNode row = {0u}, badge = {0u}, txt = {0u};
+    LnvResult r;
+    LNV_UNUSED(view_type);
+    LNV_UNUSED(user);
+
+    r = lnv_node_create(ui, LNV_WIDGET_ROW, &row);
+    if (r != LNV_OK) return r;
+    (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 8.0f);
+    (void)lnv_node_set_enum(ui, row, LNV_PROP_CROSS_ALIGN, 1u);
+    gal_set_padding(ui, row, 8.0f, 3.0f, 8.0f, 3.0f);
+
+    if (lnv_node_create(ui, LNV_WIDGET_PANEL, &badge) == LNV_OK) {
+        (void)lnv_node_set_length(ui, badge, LNV_PROP_WIDTH, lnv_length_dp(6.0f));
+        (void)lnv_node_set_length(ui, badge, LNV_PROP_HEIGHT, lnv_length_dp(14.0f));
+        gal_set_border(ui, badge, lnv_color8(0u, 0u, 0u, 0u), 0.0f, 3.0f);
+        (void)lnv_node_append(ui, row, badge);
+    }
+    if (lnv_node_create(ui, LNV_WIDGET_TEXT, &txt) == LNV_OK) {
+        (void)lnv_node_set_float(ui, txt, LNV_PROP_FONT_SIZE, 12.0f);
+        (void)lnv_node_append(ui, row, txt);
+    }
+    *out_node = row;
+    return LNV_OK;
+}
+
+static void gal_lv_bind_item(LnvUi *ui, LnvNode item, const LnvListModel *model, uint32_t index, void *user)
+{
+    static const LnvColor8 palette[4] = {
+        {59u, 130u, 246u, 255u},
+        {16u, 185u, 129u, 255u},
+        {245u, 158u, 11u, 255u},
+        {139u, 92u, 246u, 255u},
+    };
+    LnvNode badge = lnv_node_first_child(ui, item);
+    LnvNode txt = badge.id != 0u ? lnv_node_next_sibling(ui, badge) : (LnvNode){0u};
+    char line[96];
+    LNV_UNUSED(model);
+    LNV_UNUSED(user);
+
+    if (badge.id != 0u) gal_set_bg(ui, badge, palette[index % 4u]);
+    if (txt.id != 0u) {
+        gal_format_track_title(index, line, sizeof(line));
+        (void)lnv_node_set_string(ui, txt, LNV_PROP_TEXT, line);
+    }
+}
+
+static void gal_on_ext_selection_change(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    uint32_t sel = 0u;
+    char title[96], meta[128];
+    LNV_UNUSED(ev);
+    if (st == NULL || st->ext_list_view.id == 0u) return;
+    if (lnv_list_view_selected_indices(ui, st->ext_list_view, &sel, 1u) > 0u) {
+        gal_format_track_title(sel, title, sizeof(title));
+        gal_format_track_meta(sel, meta, sizeof(meta));
+    } else {
+        snprintf(title, sizeof(title), "No track selected");
+        snprintf(meta, sizeof(meta), "Click a row or press Up/Down to select");
+    }
+    if (st->ext_detail_title.id != 0u) (void)lnv_node_set_string(ui, st->ext_detail_title, LNV_PROP_TEXT, title);
+    if (st->ext_detail_meta.id != 0u) (void)lnv_node_set_string(ui, st->ext_detail_meta, LNV_PROP_TEXT, meta);
+}
+
+static void gal_build_extended_page(LnvGalleryState *st, LnvNode page)
+{
+    LnvUi *ui = st->ui;
+    LnvNode hsplit = {0u}, lv = {0u}, vsplit = {0u};
+    LnvNode top_panel = {0u}, top_col = {0u}, bot_panel = {0u}, bot_col = {0u};
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+    uint32_t init_sel = 2u;
+    char title[96], meta[128];
+
+    st->ext_model.base.vtbl = &g_gal_lm_vtbl;
+    st->ext_model.count = 2000u;
+
+    if (lnv_node_create(ui, LNV_WIDGET_SPLIT_VIEW, &hsplit) != LNV_OK) return;
+    (void)lnv_node_set_length(ui, hsplit, LNV_PROP_WIDTH, lnv_length(100.0f, LNV_UNIT_PERCENT));
+    (void)lnv_node_set_length(ui, hsplit, LNV_PROP_HEIGHT, lnv_length_dp(300.0f));
+    (void)lnv_node_set_enum(ui, hsplit, LNV_PROP_ORIENTATION, 0u); /* horizontal */
+    (void)lnv_node_set_float(ui, hsplit, LNV_PROP_SPLITTER_THICKNESS, 6.0f);
+    gal_set_border(ui, hsplit, lnv_color8(148u, 163u, 184u, 96u), 1.0f, 6.0f);
+
+    /* Left pane: virtualized ListView (2,000 tracks, fixed 28 dp row height). */
+    if (lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &lv) == LNV_OK) {
+        (void)lnv_node_set_length(ui, lv, LNV_PROP_SPLIT_VIEW_SIZE, lnv_length_dp(230.0f));
+        (void)lnv_node_set_length(ui, lv, LNV_PROP_SPLIT_VIEW_MIN_SIZE, lnv_length_dp(110.0f));
+        (void)lnv_node_set_float(ui, lv, LNV_PROP_ITEM_EXTENT, 28.0f);
+        (void)lnv_node_set_enum(ui, lv, LNV_PROP_SELECTION_MODE, 1u); /* single */
+        del.create_item = gal_lv_create_item;
+        del.bind_item = gal_lv_bind_item;
+        del.user = st;
+        (void)lnv_list_view_set_delegate(ui, lv, &del);
+        (void)lnv_list_view_set_model(ui, lv, &st->ext_model.base);
+        (void)lnv_list_view_set_selection(ui, lv, &init_sel, 1u);
+        (void)lnv_node_on(ui, lv, LNV_UI_EVENT_SELECTION_CHANGE, 0u, gal_on_ext_selection_change, st, NULL);
+        (void)lnv_node_append(ui, hsplit, lv);
+        st->ext_list_view = lv;
+    }
+
+    /* Right pane: nested vertical SplitView with Inspector (top) and Info (bottom). */
+    if (lnv_node_create(ui, LNV_WIDGET_SPLIT_VIEW, &vsplit) == LNV_OK) {
+        (void)lnv_node_set_enum(ui, vsplit, LNV_PROP_ORIENTATION, 1u); /* vertical */
+        (void)lnv_node_set_length(ui, vsplit, LNV_PROP_SPLIT_VIEW_MIN_SIZE, lnv_length_dp(120.0f));
+        (void)lnv_node_set_float(ui, vsplit, LNV_PROP_SPLITTER_THICKNESS, 6.0f);
+
+        if (lnv_node_create(ui, LNV_WIDGET_PANEL, &top_panel) == LNV_OK) {
+            (void)lnv_node_set_length(ui, top_panel, LNV_PROP_SPLIT_VIEW_MIN_SIZE, lnv_length_dp(72.0f));
+            gal_set_padding(ui, top_panel, 10.0f, 8.0f, 10.0f, 8.0f);
+            if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &top_col) == LNV_OK) {
+                LnvNode hdr = gal_make_text(ui, "Selected Track", 13.0f);
+                (void)lnv_node_set_int(ui, hdr, LNV_PROP_FONT_WEIGHT, 600);
+                (void)lnv_node_set_float(ui, top_col, LNV_PROP_GAP, 6.0f);
+                (void)lnv_node_append(ui, top_col, hdr);
+
+                gal_format_track_title(init_sel, title, sizeof(title));
+                gal_format_track_meta(init_sel, meta, sizeof(meta));
+                st->ext_detail_title = gal_make_text(ui, title, 14.0f);
+                st->ext_detail_meta = gal_make_text(ui, meta, 11.0f);
+                (void)lnv_node_set_color(ui, st->ext_detail_meta, LNV_PROP_FOREGROUND, lnv_color8(100u, 116u, 139u, 255u));
+                (void)lnv_node_append(ui, top_col, st->ext_detail_title);
+                (void)lnv_node_append(ui, top_col, st->ext_detail_meta);
+                (void)lnv_node_append(ui, top_panel, top_col);
+            }
+            (void)lnv_node_append(ui, vsplit, top_panel);
+        }
+
+        if (lnv_node_create(ui, LNV_WIDGET_PANEL, &bot_panel) == LNV_OK) {
+            gal_set_padding(ui, bot_panel, 10.0f, 8.0f, 10.0f, 8.0f);
+            if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &bot_col) == LNV_OK) {
+                LnvNode hdr = gal_make_text(ui, "Virtualization & SplitView", 13.0f);
+                (void)lnv_node_set_int(ui, hdr, LNV_PROP_FONT_WEIGHT, 600);
+                (void)lnv_node_set_float(ui, bot_col, LNV_PROP_GAP, 4.0f);
+                (void)lnv_node_append(ui, bot_col, hdr);
+                (void)lnv_node_append(ui, bot_col,
+                                      gal_make_text(ui, "2,000 rows via LnvListModel (O(1) fixed 28 dp)", 11.0f));
+                (void)lnv_node_append(ui, bot_col,
+                                      gal_make_text(ui, "Drag splitters or press arrows to resize panes", 11.0f));
+                (void)lnv_node_append(ui, bot_panel, bot_col);
+            }
+            (void)lnv_node_append(ui, vsplit, bot_panel);
+        }
+
+        (void)lnv_node_append(ui, hsplit, vsplit);
+    }
+
+    (void)lnv_node_append(ui, page, hsplit);
+}
+
 /* ==== Shell & Public API ===================================================================== */
 
 static LnvNode gal_make_chrome_button(LnvUi *ui, const char *icon_name, const char *cmd_name, LnvWindowHit hit)
@@ -805,6 +1019,12 @@ LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page)
     if (st == NULL || st->ui == NULL || st->content_host.id == 0u) return LNV_ERR_INVALID_ARGUMENT;
     if ((unsigned)page >= (unsigned)LNV_GAL_PAGE_COUNT) page = LNV_GAL_PAGE_OVERVIEW;
 
+    if (st->ext_list_view.id != 0u) {
+        (void)lnv_list_view_set_model(st->ui, st->ext_list_view, NULL);
+        st->ext_list_view.id = 0u;
+    }
+    st->ext_detail_title.id = 0u;
+    st->ext_detail_meta.id = 0u;
     if (st->active_page_node.id != 0u) {
         (void)lnv_node_destroy(st->ui, st->active_page_node);
         st->active_page_node.id = 0u;
@@ -830,6 +1050,7 @@ LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page)
     case LNV_GAL_PAGE_MEDIA: gal_build_media_page(st, container); break;
     case LNV_GAL_PAGE_TEXT: gal_build_text_page(st, container); break;
     case LNV_GAL_PAGE_DPI_THEME: gal_build_dpi_theme_page(st, container); break;
+    case LNV_GAL_PAGE_EXTENDED: gal_build_extended_page(st, container); break;
     default: break;
     }
 
@@ -890,7 +1111,7 @@ LnvResult lnv_gallery_init(LnvContext *ctx, LnvUi *ui, LnvRender2D *r2d, const L
     out_state->current_theme = out_state->opts.initial_theme;
     out_state->current_density = out_state->opts.initial_density;
 
-    r = lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC);
+    r = lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED);
     if (r != LNV_OK) return r;
 
     /* Create procedural 64x32 RGBA test pattern for the Image page. */
@@ -1047,6 +1268,10 @@ LnvResult lnv_gallery_init(LnvContext *ctx, LnvUi *ui, LnvRender2D *r2d, const L
 void lnv_gallery_fini(LnvGalleryState *st)
 {
     if (st == NULL) return;
+    if (st->ui != NULL && st->ext_list_view.id != 0u) {
+        (void)lnv_list_view_set_model(st->ui, st->ext_list_view, NULL);
+        st->ext_list_view.id = 0u;
+    }
     if (st->owns_sample_image && st->r2d != NULL && st->sample_image.id != 0u) {
         lnv_render2d_image_destroy(st->r2d, st->sample_image);
         st->sample_image.id = 0u;

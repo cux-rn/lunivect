@@ -523,6 +523,13 @@ static void lnv_uiev_sync_cursor_(LnvUi *ui, LnvNode hit_h)
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
         LnvValue v;
         if (cn == NULL) break;
+        if (cn->widget_id == LNV_WIDGET_SPLIT_VIEW) {
+            LnvSystemCursor sc = lnv_w_split_view_cursor_(ui, cn);
+            if (sc != LNV_CURSOR_DEFAULT) {
+                desired = sc;
+                break;
+            }
+        }
         (void)lnv_uiprop_eval_(ui, cn, pc, &v);
         if (v.type == LNV_VALUE_ENUM && v.u.bits < LNV_CURSOR_COUNT && v.u.bits != LNV_CURSOR_DEFAULT) {
             desired = (LnvSystemCursor)v.u.bits;

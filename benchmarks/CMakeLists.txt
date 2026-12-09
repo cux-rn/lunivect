@@ -126,6 +126,20 @@ if(TARGET Lunivect::UI)
         add_test(NAME bench.ui_layout COMMAND bench-ui-layout --warmup 5 --frames 50)
         set_tests_properties(bench.ui_layout PROPERTIES TIMEOUT 60 LABELS "unit")
     endif()
+
+    # 1,000,000-row virtualized ListView benchmark (T3-UI-03, B-LIST-1M).
+    add_executable(bench-list-1m ui/bench_list_1m.c)
+    target_link_libraries(bench-list-1m PRIVATE Lunivect::UI)
+    if(WIN32)
+        target_compile_definitions(bench-list-1m PRIVATE _CRT_SECURE_NO_WARNINGS)
+    elseif(NOT APPLE)
+        target_link_libraries(bench-list-1m PRIVATE m)
+    endif()
+    lnv_apply_defaults(bench-list-1m)
+    if(LNV_BUILD_TESTS)
+        add_test(NAME bench.list_1m COMMAND bench-list-1m --rows 1000000 --warmup 5 --frames 30)
+        set_tests_properties(bench.list_1m PROPERTIES TIMEOUT 60 LABELS "unit")
+    endif()
 endif()
 
 # Gallery v1 scripted UI scrolling & hover benchmark (T2-BENCH-02, B-R2D-UI).

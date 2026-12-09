@@ -14,6 +14,11 @@
     "Grid.columnSpan",
     "Grid.row",
     "Grid.rowSpan",
+    "SplitView.collapsed",
+    "SplitView.collapsible",
+    "SplitView.maxSize",
+    "SplitView.minSize",
+    "SplitView.size",
     "accessibleDescription",
     "accessibleName",
     "background",
@@ -29,6 +34,7 @@
     "cursor",
     "direction",
     "enabled",
+    "estimatedItemExtent",
     "fit",
     "focusScope",
     "focusable",
@@ -45,9 +51,11 @@
     "iconName",
     "iconSize",
     "indeterminate",
+    "itemExtent",
     "lang",
     "lastChildFill",
     "lineHeight",
+    "liveResize",
     "mainAlign",
     "margin",
     "max",
@@ -61,17 +69,22 @@
     "mirror",
     "opacity",
     "orientation",
+    "overscan",
     "padding",
     "password",
     "placeholder",
     "readOnly",
     "rowGap",
     "rows",
+    "scrollBarVisibility",
     "scrollOffset",
     "scrollX",
     "scrollY",
     "selectable",
+    "selectionMode",
     "source",
+    "splitterHitThickness",
+    "splitterThickness",
     "step",
     "tabIndex",
     "text",
@@ -225,6 +238,77 @@
         "arrange"
       ],
       "min": 1
+    },
+    "SplitView.collapsed": {
+      "id": 87,
+      "owner": "SplitView",
+      "type": "Bool",
+      "default": false,
+      "attached": true,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render",
+        "semantics"
+      ]
+    },
+    "SplitView.collapsible": {
+      "id": 88,
+      "owner": "SplitView",
+      "type": "Bool",
+      "default": false,
+      "attached": true,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "arrange"
+      ]
+    },
+    "SplitView.maxSize": {
+      "id": 89,
+      "owner": "SplitView",
+      "type": "Length",
+      "default": "auto",
+      "attached": true,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange"
+      ]
+    },
+    "SplitView.minSize": {
+      "id": 90,
+      "owner": "SplitView",
+      "type": "Length",
+      "default": 48,
+      "attached": true,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange"
+      ]
+    },
+    "SplitView.size": {
+      "id": 91,
+      "owner": "SplitView",
+      "type": "Length",
+      "default": "fill",
+      "attached": true,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange"
+      ]
     },
     "accessibleDescription": {
       "id": 10,
@@ -456,6 +540,21 @@
         "render",
         "semantics"
       ]
+    },
+    "estimatedItemExtent": {
+      "id": 92,
+      "owner": "ListView",
+      "type": "Float",
+      "default": 32.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange"
+      ],
+      "min": 1.0
     },
     "fit": {
       "id": 25,
@@ -700,6 +799,22 @@
         "semantics"
       ]
     },
+    "itemExtent": {
+      "id": 93,
+      "owner": "ListView",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ],
+      "min": 0.0
+    },
     "lang": {
       "id": 41,
       "owner": "Control",
@@ -743,6 +858,19 @@
         "render"
       ],
       "min": 0.0
+    },
+    "liveResize": {
+      "id": 94,
+      "owner": "SplitView",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ]
     },
     "mainAlign": {
       "id": 44,
@@ -918,9 +1046,9 @@
     },
     "orientation": {
       "id": 56,
-      "owner": "Slider",
+      "owner": "ListView",
       "type": "Enum",
-      "default": "horizontal",
+      "default": "vertical",
       "attached": false,
       "inherits": false,
       "bindable": true,
@@ -928,13 +1056,26 @@
       "affects": [
         "measure",
         "arrange",
-        "render",
-        "semantics"
+        "render"
       ],
       "values": [
         "horizontal",
         "vertical"
       ]
+    },
+    "overscan": {
+      "id": 95,
+      "owner": "ListView",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "arrange"
+      ],
+      "min": 0.0
     },
     "padding": {
       "id": 57,
@@ -1021,9 +1162,27 @@
         "arrange"
       ]
     },
+    "scrollBarVisibility": {
+      "id": 96,
+      "owner": "ListView",
+      "type": "Enum",
+      "default": "auto",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ],
+      "values": [
+        "auto",
+        "always",
+        "never"
+      ]
+    },
     "scrollOffset": {
       "id": 63,
-      "owner": "ScrollView",
+      "owner": "ListView",
       "type": "Point",
       "default": [
         0.0,
@@ -1092,6 +1251,24 @@
         "semantics"
       ]
     },
+    "selectionMode": {
+      "id": 97,
+      "owner": "ListView",
+      "type": "Enum",
+      "default": "single",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "semantics"
+      ],
+      "values": [
+        "none",
+        "single",
+        "multiple"
+      ]
+    },
     "source": {
       "id": 67,
       "owner": "Image",
@@ -1105,6 +1282,36 @@
         "measure",
         "render"
       ]
+    },
+    "splitterHitThickness": {
+      "id": 98,
+      "owner": "SplitView",
+      "type": "Float",
+      "default": 8.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ],
+      "min": 1.0
+    },
+    "splitterThickness": {
+      "id": 99,
+      "owner": "SplitView",
+      "type": "Float",
+      "default": 4.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ],
+      "min": 1.0
     },
     "step": {
       "id": 68,

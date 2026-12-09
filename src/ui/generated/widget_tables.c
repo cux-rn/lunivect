@@ -355,6 +355,37 @@ const LnvWidgetClassDesc lnv_meta_widget_image_ = {
     NULL, 0u, 0u
 };
 
+static const char *const lnv_meta_list_view_orientation_vals_[] = { "horizontal", "vertical" };
+static const char *const lnv_meta_list_view_selection_mode_vals_[] = { "none", "single", "multiple" };
+static const char *const lnv_meta_list_view_scroll_bar_visibility_vals_[] = { "auto", "always", "never" };
+static const LnvPropertyDesc lnv_meta_list_view_props_[] = {
+    { "orientation", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(1u), lnv_meta_list_view_orientation_vals_, 2u, -INFINITY, INFINITY },
+    { "itemExtent", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
+    { "estimatedItemExtent", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(32.0f), NULL, 0u, 1.0f, INFINITY },
+    { "overscan", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
+    { "gap", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
+    { "selectionMode", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(1u), lnv_meta_list_view_selection_mode_vals_, 3u, -INFINITY, INFINITY },
+    { "scrollOffset", LNV_VALUE_POINT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_POINT_(0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
+    { "scrollBarVisibility", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_list_view_scroll_bar_visibility_vals_, 3u, -INFINITY, INFINITY },
+};
+static const LnvEventDesc lnv_meta_list_view_events_[] = {
+    { "onSelectionChange", LNV_ROUTING_BUBBLE },
+    { "onItemActivate", LNV_ROUTING_BUBBLE },
+    { "onScroll", LNV_ROUTING_BUBBLE },
+};
+const LnvWidgetClassDesc lnv_meta_widget_list_view_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "ListView",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_list_view_props_, 8u,
+    lnv_meta_list_view_events_, 3u,
+    LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_LIST,
+    true,
+    NULL, 0u, 0u
+};
+
 const LnvWidgetClassDesc lnv_meta_widget_panel_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "Panel",
@@ -490,6 +521,34 @@ const LnvWidgetClassDesc lnv_meta_widget_slider_ = {
     NULL, 0u, 0u
 };
 
+static const char *const lnv_meta_split_view_orientation_vals_[] = { "horizontal", "vertical" };
+static const LnvPropertyDesc lnv_meta_split_view_props_[] = {
+    { "orientation", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_split_view_orientation_vals_, 2u, -INFINITY, INFINITY },
+    { "splitterThickness", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(4.0f), NULL, 0u, 1.0f, INFINITY },
+    { "splitterHitThickness", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(8.0f), NULL, 0u, 1.0f, INFINITY },
+    { "liveResize", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+    { "SplitView.size", LNV_VALUE_LENGTH, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_LENGTH_(1.0f, LNV_UNIT_FILL), NULL, 0u, -INFINITY, INFINITY },
+    { "SplitView.minSize", LNV_VALUE_LENGTH, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_LENGTH_(48.0f, LNV_UNIT_DP), NULL, 0u, -INFINITY, INFINITY },
+    { "SplitView.maxSize", LNV_VALUE_LENGTH, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_LENGTH_(0.0f, LNV_UNIT_AUTO), NULL, 0u, -INFINITY, INFINITY },
+    { "SplitView.collapsible", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "SplitView.collapsed", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+};
+static const LnvEventDesc lnv_meta_split_view_events_[] = {
+    { "onResize", LNV_ROUTING_BUBBLE },
+};
+const LnvWidgetClassDesc lnv_meta_widget_split_view_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "SplitView",
+    "Control",
+    LNV_CONTENT_MULTIPLE,
+    lnv_meta_split_view_props_, 9u,
+    lnv_meta_split_view_events_, 1u,
+    LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_GROUP,
+    true,
+    NULL, 0u, 0u
+};
+
 const LnvWidgetClassDesc lnv_meta_widget_stack_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "Stack",
@@ -621,6 +680,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_GRID, &lnv_meta_widget_grid_ },
     { LNV_WIDGET_ICON, &lnv_meta_widget_icon_ },
     { LNV_WIDGET_IMAGE, &lnv_meta_widget_image_ },
+    { LNV_WIDGET_LIST_VIEW, &lnv_meta_widget_list_view_ },
     { LNV_WIDGET_PANEL, &lnv_meta_widget_panel_ },
     { LNV_WIDGET_PROGRESS_BAR, &lnv_meta_widget_progress_bar_ },
     { LNV_WIDGET_RADIO_BUTTON, &lnv_meta_widget_radio_button_ },
@@ -628,6 +688,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_ROW, &lnv_meta_widget_row_ },
     { LNV_WIDGET_SCROLL_VIEW, &lnv_meta_widget_scroll_view_ },
     { LNV_WIDGET_SLIDER, &lnv_meta_widget_slider_ },
+    { LNV_WIDGET_SPLIT_VIEW, &lnv_meta_widget_split_view_ },
     { LNV_WIDGET_STACK, &lnv_meta_widget_stack_ },
     { LNV_WIDGET_SWITCH, &lnv_meta_widget_switch_ },
     { LNV_WIDGET_TEXT, &lnv_meta_widget_text_ },
@@ -635,4 +696,4 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_TOOLTIP, &lnv_meta_widget_tooltip_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 24u;
+const uint32_t lnv_meta_builtin_widget_count_ = 26u;

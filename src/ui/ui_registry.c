@@ -37,6 +37,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"TextField", LNV_WIDGET_TEXT_FIELD},
     {"Tooltip", LNV_WIDGET_TOOLTIP},
     {"Window", LNV_WIDGET_WINDOW},
+    {"ListView", LNV_WIDGET_LIST_VIEW},
+    {"SplitView", LNV_WIDGET_SPLIT_VIEW},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -126,6 +128,19 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"windowChrome", LNV_PROP_WINDOW_CHROME},
     {"wrap", LNV_PROP_WRAP},
     {"zIndex", LNV_PROP_Z_INDEX},
+    {"SplitView.collapsed", LNV_PROP_SPLIT_VIEW_COLLAPSED},
+    {"SplitView.collapsible", LNV_PROP_SPLIT_VIEW_COLLAPSIBLE},
+    {"SplitView.maxSize", LNV_PROP_SPLIT_VIEW_MAX_SIZE},
+    {"SplitView.minSize", LNV_PROP_SPLIT_VIEW_MIN_SIZE},
+    {"SplitView.size", LNV_PROP_SPLIT_VIEW_SIZE},
+    {"estimatedItemExtent", LNV_PROP_ESTIMATED_ITEM_EXTENT},
+    {"itemExtent", LNV_PROP_ITEM_EXTENT},
+    {"liveResize", LNV_PROP_LIVE_RESIZE},
+    {"overscan", LNV_PROP_OVERSCAN},
+    {"scrollBarVisibility", LNV_PROP_SCROLL_BAR_VISIBILITY},
+    {"selectionMode", LNV_PROP_SELECTION_MODE},
+    {"splitterHitThickness", LNV_PROP_SPLITTER_HIT_THICKNESS},
+    {"splitterThickness", LNV_PROP_SPLITTER_THICKNESS},
 };
 
 typedef struct LnvUiCoreEventSeed_ {
@@ -162,6 +177,9 @@ static const LnvUiCoreEventSeed_ lnv_uireg_core_events_[] = {
     {"onChange", LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE},
     {"onSubmit", LNV_UI_EVENT_SUBMIT, LNV_ROUTING_BUBBLE},
     {"onValueCommitted", LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE},
+    {"onItemActivate", LNV_UI_EVENT_ITEM_ACTIVATE, LNV_ROUTING_BUBBLE},
+    {"onResize", LNV_UI_EVENT_RESIZE, LNV_ROUTING_BUBBLE},
+    {"onSelectionChange", LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE},
 };
 
 static uint32_t lnv_uireg_lookup_map_(const LnvUiBuiltinIdMap_ *map, size_t count, const char *name)
@@ -376,6 +394,53 @@ static void lnv_uireg_merge_callbacks_(LnvWidgetCallbacks *dst, const LnvWidgetC
     }
 }
 
+static void lnv_uireg_free_class_defaults_(LnvUi *ui, LnvUiClassEntry_ *c)
+{
+    uint32_t k;
+    if (c->prop_defaults != NULL) {
+        for (k = 0u; k < c->prop_default_count; ++k) {
+            lnv_uival_free_(ui, &c->prop_defaults[k].value);
+        }
+        lnv_free(ui->alloc, c->prop_defaults, (size_t)c->prop_default_cap * sizeof(LnvUiClassPropDefault_),
+                 LNV_ALIGNOF(LnvUiClassPropDefault_));
+        c->prop_defaults = NULL;
+    }
+    c->prop_default_count = 0u;
+    c->prop_default_cap = 0u;
+}
+
+static LnvResult lnv_uireg_add_class_default_(LnvUi *ui, LnvUiClassEntry_ *c, const LnvUiPropEntry_ *prev,
+                                              const LnvValue *def_val)
+{
+    LnvValue prev_pub;
+    LnvResult r;
+    LnvUiStoredVal_ sv;
+    lnv_uival_materialize_(ui, &prev->default_val, &prev_pub);
+    if (lnv_uival_pub_equals_(&prev_pub, def_val)) return LNV_OK;
+    r = lnv_uival_validate_(prev, def_val);
+    if (r != LNV_OK) return r;
+    memset(&sv, 0, sizeof(sv));
+    r = lnv_uival_copy_in_(ui, def_val, &sv);
+    if (r != LNV_OK) return r;
+    if (c->prop_default_count >= c->prop_default_cap) {
+        uint32_t new_cap = c->prop_default_cap == 0u ? 2u : c->prop_default_cap * 2u;
+        size_t old_bytes = (size_t)c->prop_default_cap * sizeof(LnvUiClassPropDefault_);
+        size_t new_bytes = (size_t)new_cap * sizeof(LnvUiClassPropDefault_);
+        LnvUiClassPropDefault_ *np = (LnvUiClassPropDefault_ *)lnv_realloc(
+            ui->alloc, c->prop_defaults, old_bytes, new_bytes, LNV_ALIGNOF(LnvUiClassPropDefault_));
+        if (np == NULL) {
+            lnv_uival_free_(ui, &sv);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        c->prop_defaults = np;
+        c->prop_default_cap = new_cap;
+    }
+    c->prop_defaults[c->prop_default_count].prop_id = prev->id;
+    c->prop_defaults[c->prop_default_count].value = sv;
+    c->prop_default_count++;
+    return LNV_OK;
+}
+
 static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDesc *desc, bool is_builtin,
                                               bool abstract_class, LnvWidgetClassId *out_widget)
 {
@@ -511,6 +576,14 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
         const LnvUiPropEntry_ *prev = lnv_uireg_prop_by_name_(ui, pd->name);
         LnvPropId pid;
         if (prev != NULL) {
+            LnvResult dr = lnv_uireg_add_class_default_(ui, &cls, prev, &pd->default_value);
+            if (dr != LNV_OK) {
+                lnv_uireg_free_class_defaults_(ui, &cls);
+                if (cls.own_props != NULL) lnv_free(ui->alloc, cls.own_props, (size_t)own_cnt * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
+                if (cls.attached_props != NULL) lnv_free(ui->alloc, cls.attached_props, (size_t)att_cnt * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
+                lnv_uival_strfree_(ui->alloc, cls.name);
+                return dr;
+            }
             pid = prev->id;
         } else {
             LnvUiPropEntry_ pe;
@@ -585,6 +658,7 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
                     lnv_uireg_free_prop_entry_(ui, last);
                     ui->props.count--;
                 }
+                lnv_uireg_free_class_defaults_(ui, &cls);
                 if (cls.own_props != NULL) lnv_free(ui->alloc, cls.own_props, (size_t)own_cnt * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
                 if (cls.attached_props != NULL) lnv_free(ui->alloc, cls.attached_props, (size_t)att_cnt * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
                 lnv_uival_strfree_(ui->alloc, cls.name);
@@ -600,6 +674,7 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
         const LnvEventDesc *ed = &desc->events[i];
         LnvResult er = lnv_uireg_add_event_(ui, ed->name, ed->routing, 0u, NULL);
         if (er != LNV_OK && er != LNV_ERR_ALREADY_EXISTS) {
+            lnv_uireg_free_class_defaults_(ui, &cls);
             if (cls.own_props != NULL) lnv_free(ui->alloc, cls.own_props, (size_t)own_cnt * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
             if (cls.attached_props != NULL) lnv_free(ui->alloc, cls.attached_props, (size_t)att_cnt * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
             lnv_uival_strfree_(ui->alloc, cls.name);
@@ -608,6 +683,7 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
     }
 
     if (lnv_vec_push(&ui->classes, &cls) != LNV_OK) {
+        lnv_uireg_free_class_defaults_(ui, &cls);
         if (cls.own_props != NULL) lnv_free(ui->alloc, cls.own_props, (size_t)own_cnt * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
         if (cls.attached_props != NULL) lnv_free(ui->alloc, cls.attached_props, (size_t)att_cnt * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
         lnv_uival_strfree_(ui->alloc, cls.name);
@@ -657,6 +733,7 @@ void lnv_uireg_destroy_(LnvUi *ui)
         if (c->own_props != NULL) {
             lnv_free(ui->alloc, c->own_props, (size_t)c->own_prop_count * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
         }
+        lnv_uireg_free_class_defaults_(ui, c);
         if (c->attached_props != NULL) {
             lnv_free(ui->alloc, c->attached_props, (size_t)c->attached_prop_count * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
         }

@@ -1654,6 +1654,24 @@ static const LnvTheme *lnv_uistyle_effective_theme_(const LnvUi *ui, const LnvUi
     return ui->theme;
 }
 
+const LnvTheme *lnv_uistyle_effective_theme_ext_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    return lnv_uistyle_effective_theme_(ui, n);
+}
+
+LnvResult lnv_uistyle_reconcile_node_ext_(LnvUi *ui, LnvNode node)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiNode_ *parent;
+    const LnvTheme *eff_theme;
+    bool parent_disabled;
+    if (n == NULL) return LNV_OK;
+    parent = n->parent.id != 0u ? lnv_ui_get_node_(ui, n->parent) : NULL;
+    eff_theme = lnv_uistyle_effective_theme_(ui, parent);
+    parent_disabled = (parent != NULL && (parent->states & LNV_STATE_DISABLED) != 0u);
+    return lnv_uistyle_reconcile_rec_(ui, n, parent, eff_theme, parent_disabled, false);
+}
+
 LnvResult lnv_uistyle_reconcile_(LnvUi *ui)
 {
     LnvUiNode_ *root = lnv_ui_get_node_(ui, ui->root);

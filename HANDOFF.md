@@ -4,6 +4,27 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-UI-03：`ListView`、`LnvListModel` 与 `SplitView` 实现（`LNV_WIDGETS_EXTENDED`、`B-LIST-1M`、Gallery 新增页）（分支 `neon/T3-UI-03-listview-splitview`，指向 `main`）
+
+状态：`in progress`（按已接受的 RFC-0014 完成 `ListView` + `LnvListModel`、`SplitView`、`LNV_WIDGETS_EXTENDED`、`LNV_POPUP_SCRIM`、9 个新增语义角色、`B-LIST-1M` 基准与标准报告、Gallery 新增 `List & Split` 页及三后端 Golden；`win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 四个 Windows 预设及 `lunivect.dll`、`lnv_all_cpp_unity`、D3D11 + Vulkan (lavapipe) Gallery 13 页 Golden、`test_metagen.py`、`test_bench.py`、`check_repo.py` 全部通过；Linux / macOS Metal Golden / Android 待 CI 验证）。
+
+### 做了什么
+- **公共 C API 与元数据管线（RFC-0014 §2–§6）**：
+  - `include/lunivect/ui.h`：新增 `LNV_WIDGETS_EXTENDED = 0x4u`、9 个语义角色（`LNV_ROLE_LIST_ITEM`..`LNV_ROLE_TAB_PANEL`）、`LNV_POPUP_SCRIM = 0x8u`、`LnvListModel` SPI（含可选 `index_of_key`）、`LnvListViewDelegate`、`LnvListSelectionEventArgs` / `LnvListItemEventArgs` / `LnvSplitResizeEventArgs` 及 9 个 `lnv_list_view_*` 函数；
+  - `metadata/widgets/{ListView,SplitView}.json`、`metadata/ids.json`、`metadata/metadata.schema.json`、`metadata/themes/{light,dark,high_contrast}.json`、`tools/metagen/`：新增 `ListView`/`SplitView` 元数据与主题令牌（`color.scrim`、`color.splitter`、`color.splitter.hover`、`color.list.selected`、`color.list.hover`），重生成全部 38 份元数据产物与 API 参考文档；
+  - `src/ui/ui_registry.c` / `src/ui/ui_props.c`：支持同名共享属性的类级默认值覆盖（如 `ListView.orientation` 默认 `vertical`，与 `Slider`/`SplitView` 默认 `horizontal` 互不干扰）；`src/ui/ui_draw.c` 与 `src/ui/ui_popup.c` 接入 `LNV_POPUP_SCRIM` 模态遮罩绘制。
+- **`ListView` 虚拟化实现（`src/ui/widgets/widget_list_view.c`）**：
+  - 仅实例化可见区 + 两侧过扫描区行并按 `viewType` 池化复用；等高（`itemExtent > 0`）O(1) 定位、零行数组；变高（`itemExtent == 0`）惰性分配 Fenwick 树支持 100 万行 O(log N) 定位与测量更新；
+  - `lnv_ui_update` 阶段 1d 批量合并模型变更（`INSERT`/`REMOVE`/`UPDATE`/`MOVE`/`RESET`）、按锚点维护滚动位置；提供 `index_of_key` 时 `RESET` 按键重映射选区/焦点/锚点，否则清空选区并回顶；范围压缩多选（含 `Shift`/`Ctrl`/`Ctrl+A`）与键盘导航/回车激活；仅暴露已实例化行语义。
+- **`SplitView` 实现（`src/ui/widgets/widget_split_view.c`）**：
+  - 支持横/纵多面板、`SplitView.size`/`minSize`（默认 `48 dp`）/`maxSize`（默认 `auto`）/`collapsible`/`collapsed` 附加属性、嵌套 `SplitView` 安全复用暂存栈（ASan 实测通过）、`liveResize=true/false` 拖拽与悬停光标切换、键盘微调与 `Home`/`End` 折叠、RTL 镜像。
+- **测试、基准与 Gallery**：
+  - `tests/ui/widgets/test_widgets_extended.c`（`ui.widgets.extended`）：覆盖注册与语义、两层稳态分配口径（Tier 1 无文字行 200 帧滚动 **0 堆分配**；Tier 2 带文字行来回滚动 10,000 行活跃字节增长 **0**）、100 万行等高与变高、`RESET`（有/无 `index_of_key`）与滚动锚定、`SplitView` 拖拽零分配/折叠/嵌套/RTL/键盘、`LNV_POPUP_SCRIM`；
+  - `benchmarks/ui/bench_list_1m.c` 与 `tools/bench/bench.py`（`B-LIST-1M`，标准报告 `reports/2026-12-09-list1m-nvidia-geforce-rtx-4070-laptop-gpu-98e8e246aa1b.{json,md}`）：Windows Release 实测 100 万行等高 P50 **0.021 ms** / P99 **0.057 ms** / `steady_state_heap_allocs=0` / `live_heap=0.2168 MiB`；100 万行变高 Fenwick P50 **0.019 ms** / P99 **0.080 ms** / `steady_state_heap_allocs=0` / `live_heap=7.8403 MiB`；
+  - `apps/gallery/gallery_pages.{h,c}` 与 `tests/apps/test_gallery.c`：新增第 9 页 `List & Split`（2,000 条合成曲目 `ListView` + 嵌套横/纵 `SplitView` 详情联动），新增 `gallery_extended_100` 与 `gallery_extended_dark_100`（D3D11 + Vulkan lavapipe 均已通过并目视复核，Metal 待 CI）。
+
+---
+
 ## 2026-12-09 · Neon · T3-RFC-03：`RFC-0014` 按审查意见修改并转 `Accepted`（Phase 3 控件与 `LnvListModel`）（分支 `neon/T3-RFC-03-phase3-widgets`，指向 `main`）
 
 状态：`in progress`（已按 PR #103 审查意见完成全部 6 项修改与 3 项未决问题定稿并转 `Accepted（2026-12-09，Claude）`：`LNV_WIDGETS_EXTENDED`、两层稳态分配口径 + `TD-019`、可选 `index_of_key` 与 `RESET` 规则、`SplitView.minSize`/`maxSize` 改 `Length`（48 dp / `auto`）、明确 `ListView`/`TabView` 语义树范围、`MenuItem.submenu` 非持有语义、`LNV_POPUP_SCRIM` 并删 `Dialog.scrimColor`；同步登记 `DECISIONS.md` 与 `TECH_DEBT.md`。本机已过 `check_repo.py`；待 Claude 核对后打 `merge-on-green`）。
