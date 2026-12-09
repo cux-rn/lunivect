@@ -11,11 +11,35 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 static LnvContext *g_ctx = NULL;
 static LnvUi      *g_ui  = NULL;
 static LnvStore   *g_st  = NULL;
+
+static uint32_t fuzz_crc32c_(const uint8_t *buf, size_t len)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    size_t i;
+    for (i = 0u; i < len; ++i) {
+        int b;
+        crc ^= (uint32_t)buf[i];
+        for (b = 0; b < 8; ++b) {
+            uint32_t mask = (uint32_t)(-(int32_t)(crc & 1u));
+            crc = (crc >> 1) ^ (0x82F63B78u & mask);
+        }
+    }
+    return ~crc;
+}
+
+static void fuzz_put_u32le_(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
 
 static void ensure_init_(void)
 {
@@ -32,6 +56,7 @@ static void ensure_init_(void)
     v.u.i = 2;
     (void)lnv_store_set(g_st, "count", &v);
     (void)lnv_store_set(g_st, "items.count", &v);
+    (void)lnv_store_set(g_st, "sel", &v);
     v.type = LNV_VALUE_STRING;
     v.u.str.ptr = "fuzz";
     v.u.str.len = 4u;
@@ -40,20 +65,16 @@ static void ensure_init_(void)
     (void)lnv_store_set(g_st, "items[1].name", &v);
 }
 
-int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+static void fuzz_exercise_bytes_(const uint8_t *buf, size_t len)
 {
     LnvLayoutLoadDesc ld;
     LnvLayoutDoc *doc = NULL;
     LnvLayoutDiagList *diags = NULL;
     LnvResult r;
 
-    if (size > 131072u) return 0; /* keep fuzz iteration fast while exercising full limits */
-    ensure_init_();
-    if (g_ctx == NULL || g_ui == NULL || g_st == NULL) return 0;
-
     ld = lnv_layout_load_desc_default();
     ld.source_name = "<fuzz.lnvlb>";
-    r = lnv_layout_load_binary(g_ctx, data, size, &ld, &doc, &diags);
+    r = lnv_layout_load_binary(g_ctx, buf, len, &ld, &doc, &diags);
     lnv_layout_diag_list_destroy(diags);
 
     if (r == LNV_OK && doc != NULL) {
@@ -80,6 +101,32 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             }
         }
         lnv_layout_doc_release(doc);
+    }
+}
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
+    if (size > 131072u) return 0; /* keep fuzz iteration fast while exercising full limits */
+    ensure_init_();
+    if (g_ctx == NULL || g_ui == NULL || g_st == NULL) return 0;
+
+    /* 1. Exercise raw untrusted bytes directly (checks magic/size/CRC rejection paths). */
+    fuzz_exercise_bytes_(data, size);
+
+    /* 2. Fix total_size [12..16) and CRC32C [24..28) on a copy so mutations penetrate past
+     *    the header into section decoders, instantiation, bindings, themes, and hot reload. */
+    if (size >= 64u) {
+        uint8_t *copy = (uint8_t *)malloc(size);
+        if (copy != NULL) {
+            uint32_t crc;
+            memcpy(copy, data, size);
+            fuzz_put_u32le_(copy + 12u, (uint32_t)size);
+            memset(copy + 24u, 0, 4u);
+            crc = fuzz_crc32c_(copy, size);
+            fuzz_put_u32le_(copy + 24u, crc);
+            fuzz_exercise_bytes_(copy, size);
+            free(copy);
+        }
     }
     return 0;
 }

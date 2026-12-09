@@ -19,8 +19,13 @@
   - `layout_runtime.c`：`lnv_layout_instantiate`（中途失败原子回滚）、通过嵌入式代理 `LnvModel` 走 `lnv_node_bind`（真实 `LNV_SOURCE_BINDING` 层 + `lnv_ui_update` 批处理 + 错误保旧值/回退 `fallback` + 按错误码节流 `on_eval_error`）、`twoway` 双向绑定、`tr` 静态/动态 `bind` 参数、`Repeat`（≤ 4096 项按键 diff）、`when`、`Component`（`param`/`param.*`/`Slot` 与嵌套 `id` 路径）与差量热重载 `lnv_layout_apply_patch`（按 RFC-0015 §6.3 稳定键保留 `LnvNode` 与交互状态、多文档引用集合保活保证 OOM 失败后调用方立即 `release(new_doc)` 零 UAF 且重试可收敛）；
 - **示例、Fuzz、测试与文档**：
   - 新增 `examples/layout-demo/`（`demo.lnvl` / `demo_v2.lnvl` / `main.c`，接入 `example.layout_demo` 测试）；
-  - 新增 `tests/layout/test_layout_runtime.c`（6 组测试覆盖加载/主题、14 函数/限额/零分配、Repeat/when/Component/uses/Slot、热重载与 13 点 OOM 注入零 UAF 收敛、`.lnvl == .lnvlb` 离屏 Golden 逐像素一致与 1,000 节点 `.lnvlb` 性能）；
-  - 新增 `tests/fuzz/fuzz_layout_binary.c` 与 5 份语料种子（接入 CTest 回放与 CI 60 s 冒烟），更新 `tools/docs/api_reference.py`、`tools/checks/generated.json`、`docs/api/reference/layout.md`、`SKILL.md`/`llms.txt`/`llms-full.txt` 与 `docs/status/feature-matrix.md`。
+  - 新增 `tests/layout/test_layout_runtime.c`（7 组测试覆盖加载/主题、14 函数/限额/零分配、Repeat/when/Component/uses/Slot、热重载与 13 点 OOM 注入零 UAF 收敛、`.lnvl == .lnvlb` 离屏 Golden 逐像素一致、1,000 节点 `.lnvlb` 性能及 PR #119 审查修复全覆盖）；
+  - 新增 `tests/fuzz/fuzz_layout_binary.c` 与 9 份语料种子（含原始输入与修正 `total_size`/CRC32C 副本双路径，接入 CTest 回放与 CI 60 s 冒烟），更新 `tools/docs/api_reference.py`、`tools/checks/generated.json`、`docs/api/reference/layout.md`、`SKILL.md`/`llms.txt`/`llms-full.txt` 与 `docs/status/feature-matrix.md`；
+  - **PR #119 审查修复（合并 #118 `fa0d985` 后）**：
+    - 阻塞 #1（`linux-gcc-release` `-Werror=format-truncation`）：`layout_runtime.c` 的 `Repeat` 路径拼接（`count_path`/`cpath`/`item_prefix`/`kpath`）扩充目标缓冲并显式检查 `snprintf` 返回值，超 `LNVL_BIND_MAX_PATH_BYTES` 或截断时原子回滚并返回 `LNV_ERR_LIMIT_EXCEEDED`；
+    - 阻塞 #2（组件展开深度与节点数防线）：`InstScope_` 追踪组件+节点总深度（超 `LNVL_MAX_NESTING_DEPTH = 256` 报 `LNV_ERR_LIMIT_EXCEEDED`），`LnvLayoutInstance::live_node_count` 追踪展开节点总数（超 `LNVL_SEMA_MAX_NODES = 200000` 报 `LNV_ERR_LIMIT_EXCEEDED`），同时将 `inst_build_node_` 拆分为按节点类型的小栈帧辅助函数（消除 MSVC ASan 256 层栈溢出），两种超限均原子回滚零泄漏；
+    - 阻塞 #3（`OP_INDEX_GET` 与 `DOUBLE` 下标安全）：同步 #118 的 2 字节静态后缀操作数拼接；`DOUBLE` 下标在强转 `int64_t` 前先校验 `isfinite(d) && 0 <= d <= INT32_MAX && d == floor(d)`，消除 `1e300` UB 并拒绝非整数下标；顺带落实两条非阻塞项（`round()` 改用 C99 `round()` 修复 `0.49999999999999994` 边界；`bytes()` 先四舍五入至 0.1 再进位使 `1023.96 KiB -> "1.0 MiB"`）；
+    - 阻塞 #4：`fuzz_layout_binary.c` 先测原始输入，再对 `size >= 64` 副本修正 `total_size` 和 Castagnoli CRC32C 后解码/实例化/热重载，并补入 `06_seed_ui`–`09_seed_stylesheet.lnvlb` 种子。
 
 ---
 

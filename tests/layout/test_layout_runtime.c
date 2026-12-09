@@ -1110,6 +1110,392 @@ static void test_perf_1000_nodes_lnvlb(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== Test 7: PR #119 Review Blocking Fixes (OP_INDEX_GET, Depth/Count Guards, Repeat Path) == */
+
+static bool test_self_res_exists_(void *user, const char *rel_path)
+{
+    LNV_UNUSED(user);
+    return rel_path != NULL && strcmp(rel_path, "self.lnvl") == 0;
+}
+
+static LnvResult test_self_res_read_(void *user, const char *rel_path, const LnvAllocator *alloc,
+                                     char **out_utf8, size_t *out_len)
+{
+    const char *src = (const char *)user;
+    size_t len;
+    char *buf;
+    if (rel_path == NULL || strcmp(rel_path, "self.lnvl") != 0) return LNV_ERR_NOT_FOUND;
+    len = strlen(src);
+    buf = (char *)lnv_alloc(alloc, len + 1u, 1u);
+    if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memcpy(buf, src, len + 1u);
+    *out_utf8 = buf;
+    *out_len = len;
+    return LNV_OK;
+}
+
+static void test_review_blocking_fixes(void)
+{
+    /* 1. OP_INDEX_GET with static suffix + DOUBLE index validation + round() / bytes() edge cases. */
+    {
+        static const char k_src[] =
+            "--! lnvl 1\n"
+            "{ Column;\n"
+            "    id = \"root\";\n"
+            "    { Text; id = \"t1\"; text = bind { \"tracks[sel].title\", fallback = \"NONE\" }; };\n"
+            "    { Text; id = \"t2\"; text = bind { \"tracks[sel].meta[0].label\", fallback = \"NONE\" }; };\n"
+            "    { Text; id = \"t_frac\"; text = bind { \"tracks[1.5].title\", fallback = \"BAD_FRAC\" }; };\n"
+            "    { Text; id = \"t_huge\"; text = bind { \"tracks[1e300].title\", fallback = \"BAD_HUGE\" }; };\n"
+            "    { Text; id = \"t_neg\"; text = bind { \"tracks[-1.0].title\", fallback = \"BAD_NEG\" }; };\n"
+            "    { Text; id = \"t_intd\"; text = bind { \"tracks[2.0].title\", fallback = \"NONE\" }; };\n"
+            "    { Text; id = \"t_rnd\"; text = bind \"fmt('{0}', round(0.49999999999999994))\"; };\n"
+            "    { Text; id = \"t_b1\"; text = bind \"bytes(1048535.04)\"; };\n"
+            "    { Text; id = \"t_b2\"; text = bind \"bytes(1048514.56)\"; };\n"
+            "}\n";
+        int pass;
+        for (pass = 0; pass < 2; ++pass) {
+            LnvContext *ctx = NULL;
+            LnvContextDesc cd = lnv_context_desc_default();
+            LnvStore *store = NULL;
+            LnvUi *ui = NULL;
+            LnvLayoutDoc *doc = NULL;
+            LnvLayoutDiagList *diags = NULL;
+            LnvLayoutInstance *inst = NULL;
+            LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+            EvalErrRec_ err_rec;
+            const char *s;
+            LnvNode n1, n2;
+
+            LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+            LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+            {
+                LnvValue v;
+                v = mk_i32_(0);      LNV_CHECK_OK(lnv_store_set(store, "sel", &v));
+                v = mk_str_("Alpha");LNV_CHECK_OK(lnv_store_set(store, "tracks[0].title", &v));
+                v = mk_str_("Beta"); LNV_CHECK_OK(lnv_store_set(store, "tracks[1].title", &v));
+                v = mk_str_("Gamma");LNV_CHECK_OK(lnv_store_set(store, "tracks[2].title", &v));
+                v = mk_str_("FLAC"); LNV_CHECK_OK(lnv_store_set(store, "tracks[0].meta[0].label", &v));
+                v = mk_str_("DSD");  LNV_CHECK_OK(lnv_store_set(store, "tracks[1].meta[0].label", &v));
+            }
+
+            if (pass == 0) {
+                LNV_REQUIRE(lnv_layout_load_text(ctx, k_src, strlen(k_src), NULL, &doc, &diags) == LNV_OK);
+            } else {
+                uint8_t *bin = NULL;
+                size_t bin_len = 0u;
+                LNV_REQUIRE(compile_text_to_lnvlb_(k_src, &bin, &bin_len) == LNV_OK);
+                LNV_REQUIRE(lnv_layout_load_binary(ctx, bin, bin_len, NULL, &doc, &diags) == LNV_OK);
+                lnv_free(lnv_default_allocator(), bin, bin_len, 1u);
+            }
+            lnv_layout_diag_list_destroy(diags);
+
+            memset(&err_rec, 0, sizeof(err_rec));
+            idesc.model = lnv_store_model(store);
+            idesc.on_eval_error = eval_err_cb_;
+            idesc.user = &err_rec;
+            LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+            step_ui_(ui, 640.0f, 480.0f, 16 * LNV_NS_PER_MS);
+
+            n1 = lnv_ui_find(ui, (LnvNode){0}, "root/t1");
+            n2 = lnv_ui_find(ui, (LnvNode){0}, "root/t2");
+            s = lnv_node_get_string(ui, n1, LNV_PROP_TEXT, NULL);
+            LNV_CHECK(s != NULL && strcmp(s, "Alpha") == 0);
+            s = lnv_node_get_string(ui, n2, LNV_PROP_TEXT, NULL);
+            LNV_CHECK(s != NULL && strcmp(s, "FLAC") == 0);
+            s = lnv_node_get_string(ui, lnv_ui_find(ui, (LnvNode){0}, "root/t_frac"), LNV_PROP_TEXT, NULL);
+            LNV_CHECK(s != NULL && strcmp(s, "BAD_FRAC") == 0);
+            s = lnv_node_get_string(ui, lnv_ui_find(ui, (LnvNode){0}, "root/t_huge"), LNV_PROP_TEXT, NULL);
+            LNV_CHECK(s != NULL && strcmp(s, "BAD_HUGE") == 0);
+            s = lnv_node_get_string(ui, lnv_ui_find(ui, (LnvNode){0}, "root/t_neg"), LNV_PROP_TEXT, NULL);
+            LNV_CHECK(s != NULL && strcmp(s, "BAD_NEG") == 0);
+            s = lnv_node_get_string(ui, lnv_ui_find(ui, (LnvNode){0}, "root/t_intd"), LNV_PROP_TEXT, NULL);
+            LNV_CHECK(s != NULL && strcmp(s, "Gamma") == 0);
+            s = lnv_node_get_string(ui, lnv_ui_find(ui, (LnvNode){0}, "root/t_rnd"), LNV_PROP_TEXT, NULL);
+            LNV_CHECK(s != NULL && strcmp(s, "0") == 0);
+            s = lnv_node_get_string(ui, lnv_ui_find(ui, (LnvNode){0}, "root/t_b1"), LNV_PROP_TEXT, NULL);
+            LNV_CHECK(s != NULL && strcmp(s, "1.0 MiB") == 0);
+            s = lnv_node_get_string(ui, lnv_ui_find(ui, (LnvNode){0}, "root/t_b2"), LNV_PROP_TEXT, NULL);
+            LNV_CHECK(s != NULL && strcmp(s, "1023.9 KiB") == 0);
+            LNV_CHECK(err_rec.count >= 3u);
+
+            /* Switch sel 0 -> 1: both tracks[sel].title and tracks[sel].meta[0].label react. */
+            {
+                LnvValue v = mk_i32_(1);
+                LNV_CHECK_OK(lnv_store_set(store, "sel", &v));
+                step_ui_(ui, 640.0f, 480.0f, 32 * LNV_NS_PER_MS);
+                s = lnv_node_get_string(ui, n1, LNV_PROP_TEXT, NULL);
+                LNV_CHECK(s != NULL && strcmp(s, "Beta") == 0);
+                s = lnv_node_get_string(ui, n2, LNV_PROP_TEXT, NULL);
+                LNV_CHECK(s != NULL && strcmp(s, "DSD") == 0);
+            }
+
+            /* Update tracks[1].title & tracks[1].meta[0].label: propagates via `tracks` prefix boundary. */
+            {
+                LnvValue v1 = mk_str_("Beta-Edit");
+                LnvValue v2 = mk_str_("PCM");
+                LNV_CHECK_OK(lnv_store_set(store, "tracks[1].title", &v1));
+                LNV_CHECK_OK(lnv_store_set(store, "tracks[1].meta[0].label", &v2));
+                step_ui_(ui, 640.0f, 480.0f, 48 * LNV_NS_PER_MS);
+                s = lnv_node_get_string(ui, n1, LNV_PROP_TEXT, NULL);
+                LNV_CHECK(s != NULL && strcmp(s, "Beta-Edit") == 0);
+                s = lnv_node_get_string(ui, n2, LNV_PROP_TEXT, NULL);
+                LNV_CHECK(s != NULL && strcmp(s, "PCM") == 0);
+            }
+
+            lnv_layout_instance_destroy(inst);
+            lnv_layout_doc_release(doc);
+            lnv_ui_destroy(ui);
+            lnv_store_destroy(store);
+            LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+            lnv_context_destroy(ctx);
+        }
+    }
+
+    /* 2a. Hand-crafted self-referencing component .lnvlb rejected at binary load with zero leaks. */
+    {
+        static const char k_lib[] =
+            "--! lnvl 1\n"
+            "{ Library; { Component; name = \"Self\"; { Column; { Text; text = \"x\"; }; }; }; }\n";
+        static const char k_ui[] =
+            "--! lnvl 1\n"
+            "{ Column; uses = { \"res://self.lnvl\" }; { Self; }; }\n";
+        LnvlSemaResResolver rres;
+        LnvlCst *cst = NULL;
+        LnvlSemaDoc *sdoc = NULL;
+        LnvlSemaDiagList *sdiags = NULL;
+        LnvlSemaOptions sopts;
+        uint8_t *bin = NULL;
+        size_t bin_len = 0u;
+        const LnvAllocator *dal = lnv_default_allocator();
+        TestAllocCtx_ tac;
+        LnvAllocator tal;
+        LnvContext *ctx = NULL;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvLayoutDoc *doc = NULL;
+        LnvLayoutDiagList *diags = NULL;
+
+        memset(&rres, 0, sizeof(rres));
+        rres.user = (void *)(uintptr_t)k_lib;
+        rres.exists = test_self_res_exists_;
+        rres.read_all = test_self_res_read_;
+        memset(&sopts, 0, sizeof(sopts));
+        sopts.res_resolver = &rres;
+
+        LNV_REQUIRE(lnvl_parse(dal, k_ui, strlen(k_ui), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+        LNV_REQUIRE(lnvl_sema_analyze(dal, cst, &sopts, &sdoc, &sdiags) == LNV_OK);
+        lnvl_sema_diag_list_destroy(sdiags);
+        lnvl_cst_destroy(cst);
+        LNV_REQUIRE(sdoc != NULL && sdoc->comp_count == 1u);
+
+        /* Mutate Self's child Text into COMPONENT_REF -> Self (self-cycle 0 -> 0) and encode. */
+        {
+            uint32_t croot = sdoc->comps[0].template_root_node;
+            uint32_t cchild = sdoc->nodes[croot].first_child_idx;
+            sdoc->nodes[cchild].kind = LNVL_SNODE_COMPONENT_REF;
+            sdoc->nodes[cchild].sym_widget = 0u;
+            sdoc->nodes[cchild].prop_count = 0u;
+            LNV_REQUIRE(lnvl_binary_encode(sdoc, true, dal, &bin, &bin_len) == LNV_OK);
+        }
+        lnvl_sema_doc_destroy(sdoc);
+
+        ta_init_(&tac, &tal);
+        cd.allocator = &tal;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_layout_load_binary(ctx, bin, bin_len, NULL, &doc, &diags), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(doc == NULL);
+        lnv_layout_diag_list_destroy(diags);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+        LNV_CHECK_EQ_U64(tac.alloc_calls, tac.free_calls);
+        lnv_free(dal, bin, bin_len, 1u);
+    }
+
+    /* 2b. Acyclic component chain > LNVL_MAX_NESTING_DEPTH (256) rejected at runtime with full rollback. */
+    {
+        const uint32_t chain_len = 135u; /* 135 * 2 = 270 > 256 */
+        size_t cap = 32u * 1024u;
+        char *lib_src = (char *)malloc(cap);
+        size_t pos = 0u;
+        uint32_t i;
+        static const char k_ui[] =
+            "--! lnvl 1\n"
+            "{ Column; uses = { \"res://deep.lnvl\" }; { C134; }; }\n";
+        MemFsFile_ files[1];
+        MemFsCtx_ mctx;
+        LnvFileSystem mfs;
+        LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+        TestAllocCtx_ tac;
+        LnvAllocator tal;
+        LnvContext *ctx = NULL;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvUi *ui = NULL;
+        LnvLayoutDoc *doc = NULL;
+        LnvLayoutDiagList *diags = NULL;
+        LnvLayoutInstance *inst = NULL;
+
+        LNV_REQUIRE(lib_src != NULL);
+        pos += (size_t)snprintf(lib_src + pos, cap - pos,
+                                "--! lnvl 1\n{ Library;\n  { Component; name = \"C0\"; { Row; }; };\n");
+        for (i = 1u; i < chain_len; ++i) {
+            pos += (size_t)snprintf(lib_src + pos, cap - pos,
+                                    "  { Component; name = \"C%u\"; { Column; { C%u; }; }; };\n",
+                                    (unsigned)i, (unsigned)(i - 1u));
+        }
+        pos += (size_t)snprintf(lib_src + pos, cap - pos, "}\n");
+
+        files[0].path = "deep.lnvl";
+        files[0].data = lib_src;
+        files[0].len = pos;
+        mctx.files = files;
+        mctx.count = 1u;
+        memset(&mfs, 0, sizeof(mfs));
+        mfs.open_read = memfs_open_;
+        mfs.read = memfs_read_;
+        mfs.size = memfs_size_;
+        mfs.close = memfs_close_;
+        mfs.user = &mctx;
+        ld.fs = &mfs;
+
+        ta_init_(&tac, &tal);
+        cd.allocator = &tal;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(lnv_layout_load_text(ctx, k_ui, strlen(k_ui), &ld, &doc, &diags) == LNV_OK);
+        lnv_layout_diag_list_destroy(diags);
+
+        LNV_CHECK_EQ_INT(lnv_layout_instantiate(ui, doc, NULL, &inst), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(inst == NULL);
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, lnv_ui_root(ui)), 0u);
+
+        lnv_layout_doc_release(doc);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+        LNV_CHECK_EQ_U64(tac.alloc_calls, tac.free_calls);
+        free(lib_src);
+    }
+
+    /* 2c. Exponential acyclic component DAG (2^19 - 1 > 200,000 nodes) hits limit & rolls back cleanly. */
+    {
+        const uint32_t levels = 19u;
+        size_t cap = 8u * 1024u;
+        char *lib_src = (char *)malloc(cap);
+        size_t pos = 0u;
+        uint32_t i;
+        static const char k_ui[] =
+            "--! lnvl 1\n"
+            "{ Column; uses = { \"res://exp.lnvl\" }; { E18; }; }\n";
+        MemFsFile_ files[1];
+        MemFsCtx_ mctx;
+        LnvFileSystem mfs;
+        LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+        TestAllocCtx_ tac;
+        LnvAllocator tal;
+        LnvContext *ctx = NULL;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvUi *ui = NULL;
+        LnvLayoutDoc *doc = NULL;
+        LnvLayoutDiagList *diags = NULL;
+        LnvLayoutInstance *inst = NULL;
+
+        LNV_REQUIRE(lib_src != NULL);
+        pos += (size_t)snprintf(lib_src + pos, cap - pos,
+                                "--! lnvl 1\n{ Library;\n  { Component; name = \"E0\"; { Row; }; };\n");
+        for (i = 1u; i < levels; ++i) {
+            pos += (size_t)snprintf(lib_src + pos, cap - pos,
+                                    "  { Component; name = \"E%u\"; { Column; { E%u; }; { E%u; }; }; };\n",
+                                    (unsigned)i, (unsigned)(i - 1u), (unsigned)(i - 1u));
+        }
+        pos += (size_t)snprintf(lib_src + pos, cap - pos, "}\n");
+
+        files[0].path = "exp.lnvl";
+        files[0].data = lib_src;
+        files[0].len = pos;
+        mctx.files = files;
+        mctx.count = 1u;
+        memset(&mfs, 0, sizeof(mfs));
+        mfs.open_read = memfs_open_;
+        mfs.read = memfs_read_;
+        mfs.size = memfs_size_;
+        mfs.close = memfs_close_;
+        mfs.user = &mctx;
+        ld.fs = &mfs;
+
+        ta_init_(&tac, &tal);
+        cd.allocator = &tal;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(lnv_layout_load_text(ctx, k_ui, strlen(k_ui), &ld, &doc, &diags) == LNV_OK);
+        lnv_layout_diag_list_destroy(diags);
+
+        LNV_CHECK_EQ_INT(lnv_layout_instantiate(ui, doc, NULL, &inst), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(inst == NULL);
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, lnv_ui_root(ui)), 0u);
+
+        lnv_layout_doc_release(doc);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+        LNV_CHECK_EQ_U64(tac.alloc_calls, tac.free_calls);
+        free(lib_src);
+    }
+
+    /* 3. Repeat path exceeding LNVL_BIND_MAX_PATH_BYTES returns LNV_ERR_LIMIT_EXCEEDED with zero leaks. */
+    {
+        char long_path[252];
+        char src[640];
+        char cnt_path[264];
+        TestAllocCtx_ tac;
+        LnvAllocator tal;
+        LnvContext *ctx = NULL;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvStore *store = NULL;
+        LnvUi *ui = NULL;
+        LnvLayoutDoc *doc = NULL;
+        LnvLayoutDiagList *diags = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+
+        memset(long_path, 'a', 248u);
+        long_path[248] = '\0'; /* 248 + ".count" = 254 <= 256, but + "[0].longkeyname" > 256! */
+        snprintf(cnt_path, sizeof(cnt_path), "%s.count", long_path);
+        snprintf(src, sizeof(src),
+                 "--! lnvl 1\n{ Column; { Repeat; items = bind \"%s\"; key = \"longkeyname\"; { Text; text = \"x\"; }; }; }\n",
+                 long_path);
+
+        ta_init_(&tac, &tal);
+        cd.allocator = &tal;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        {
+            LnvValue v = mk_i32_(1);
+            LNV_CHECK_OK(lnv_store_set(store, cnt_path, &v));
+        }
+
+        LNV_REQUIRE(lnv_layout_load_text(ctx, src, strlen(src), NULL, &doc, &diags) == LNV_OK);
+        lnv_layout_diag_list_destroy(diags);
+
+        idesc.model = lnv_store_model(store);
+        LNV_CHECK_EQ_INT(lnv_layout_instantiate(ui, doc, &idesc, &inst), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(inst == NULL);
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, lnv_ui_root(ui)), 0u);
+
+        lnv_layout_doc_release(doc);
+        lnv_ui_destroy(ui);
+        lnv_store_destroy(store);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+        LNV_CHECK_EQ_U64(tac.alloc_calls, tac.free_calls);
+    }
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -1117,5 +1503,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.hot_reload_and_oom_contract",      test_hot_reload_and_oom_contract },
     { "layout.runtime.golden_text_equals_binary",        test_golden_text_equals_binary },
     { "layout.runtime.perf_1000_nodes_lnvlb",            test_perf_1000_nodes_lnvlb },
+    { "layout.runtime.review_blocking_fixes",            test_review_blocking_fixes },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

@@ -506,8 +506,8 @@ static LnvResult vm_call_builtin_(LnvLayoutVmScratch_ *vm, uint8_t fn_id,
             return LNV_ERR_INVALID_ARGUMENT;
         }
         if (fn_id == LNVL_BFN_ROUND) {
-            /* Half away from zero (RFC-0015 §3.2: round(0.5)==1, round(-0.5)==-1). */
-            res_d = (x >= 0.0) ? floor(x + 0.5) : ceil(x - 0.5);
+            /* C99 round(): half away from zero without x+0.5 rounding drift (RFC-0015 §3.2). */
+            res_d = round(x);
         } else if (fn_id == LNVL_BFN_FLOOR) {
             res_d = floor(x);
         } else {
@@ -580,17 +580,22 @@ static LnvResult vm_call_builtin_(LnvLayoutVmScratch_ *vm, uint8_t fn_id,
         } else if (val < 1024.0) {
             sn = snprintf(buf, sizeof(buf), "%llu B", (unsigned long long)val);
         } else {
+            double scaled;
+            unsigned long long tenths;
             while (val >= 1024.0 && unit < 4) {
                 val /= 1024.0;
                 unit++;
             }
-            /* Locale-independent 1-decimal formatting (integer tenths to avoid OS decimal separator). */
-            {
-                double scaled = floor(val * 10.0 + 0.5);
-                unsigned long long tenths = (scaled >= 0.0 && scaled < 1e18) ? (unsigned long long)scaled : 0ULL;
-                sn = snprintf(buf, sizeof(buf), "%llu.%llu %s",
-                              tenths / 10ULL, tenths % 10ULL, k_units[unit]);
+            /* Locale-independent 1-decimal formatting: round to tenths first, carry if >= 1024.0. */
+            scaled = round(val * 10.0);
+            if (scaled >= 10240.0 && unit < 4) {
+                val /= 1024.0;
+                unit++;
+                scaled = round(val * 10.0);
             }
+            tenths = (scaled >= 0.0 && scaled < 1e18) ? (unsigned long long)scaled : 0ULL;
+            sn = snprintf(buf, sizeof(buf), "%llu.%llu %s",
+                          tenths / 10ULL, tenths % 10ULL, k_units[unit]);
         }
         if (sn < 0) return LNV_ERR_INVALID_ARGUMENT;
         return vm_push_scratch_str_(vm, buf, (size_t)sn, out);
@@ -766,15 +771,27 @@ LnvResult lnv_layout_vm_eval_(LnvLayoutVmScratch_ *vm,
         }
 
         case LNVL_OP_INDEX_GET: {
+            uint16_t suf_idx;
+            uint32_t suf_sidx;
+            const char *suf_s;
+            size_t suf_len;
             const LnvLayoutBVal_ *base_v;
             const LnvLayoutBVal_ *idx_v;
             size_t blen = 0u;
             const char *base_s;
+            char base_tmp[LNVL_BIND_MAX_PATH_BYTES + 1u];
             int64_t idx_i = 0;
-            char dyn_path[LNVL_BIND_MAX_PATH_BYTES + 4u];
+            char dyn_path[LNVL_BIND_MAX_PATH_BYTES + 32u];
             int sn;
             LnvValue mv;
+            if (pc + 2u > code_len) return LNV_ERR_INVALID_DATA;
+            suf_idx = rd_u16_(code + pc);
+            pc += 2u;
+            if (suf_idx >= bcod->str_count) return LNV_ERR_INVALID_DATA;
             if (sp < 2u) return LNV_ERR_INVALID_DATA;
+            suf_sidx = doc->u32_pool[bcod->str_start + suf_idx];
+            suf_s = doc->strings[suf_sidx];
+            suf_len = doc->string_lens[suf_sidx];
             idx_v = &vm->stack[sp - 1u];
             base_v = &vm->stack[sp - 2u];
             if (base_v->kind != LNV_BVAL_STRING_) {
@@ -783,20 +800,37 @@ LnvResult lnv_layout_vm_eval_(LnvLayoutVmScratch_ *vm,
             }
             if (idx_v->kind == LNV_BVAL_INT64_) {
                 idx_i = idx_v->u.i64;
-            } else if (idx_v->kind == LNV_BVAL_DOUBLE_ && isfinite(idx_v->u.f64)) {
-                idx_i = (int64_t)idx_v->u.f64;
+                if (idx_i < 0 || idx_i > (int64_t)INT32_MAX) {
+                    snprintf(vm->err_msg, sizeof(vm->err_msg), "dynamic index out of range [0..INT32_MAX]");
+                    return LNV_ERR_INVALID_ARGUMENT;
+                }
+            } else if (idx_v->kind == LNV_BVAL_DOUBLE_) {
+                double d = idx_v->u.f64;
+                if (!isfinite(d) || d < 0.0 || d > (double)INT32_MAX || d != floor(d)) {
+                    snprintf(vm->err_msg, sizeof(vm->err_msg),
+                             "dynamic index must be an integer in [0..INT32_MAX]");
+                    return LNV_ERR_INVALID_ARGUMENT;
+                }
+                idx_i = (int64_t)d;
             } else {
                 snprintf(vm->err_msg, sizeof(vm->err_msg), "dynamic index must be a non-negative integer");
                 return LNV_ERR_INVALID_ARGUMENT;
             }
-            if (idx_i < 0 || idx_i > (int64_t)INT32_MAX) {
-                snprintf(vm->err_msg, sizeof(vm->err_msg), "dynamic index out of range [0..INT32_MAX]");
-                return LNV_ERR_INVALID_ARGUMENT;
-            }
             base_s = bval_str_ptr_(vm, base_v, &blen);
-            base_s = resolve_runtime_path_(vm, env, base_s, &blen);
-            sn = snprintf(dyn_path, sizeof(dyn_path), "%.*s[%lld]", (int)blen, base_s, (long long)idx_i);
-            if (sn < 0 || (size_t)sn > LNVL_BIND_MAX_PATH_BYTES) {
+            if (blen > LNVL_BIND_MAX_PATH_BYTES || suf_len > LNVL_BIND_MAX_PATH_BYTES) {
+                snprintf(vm->err_msg, sizeof(vm->err_msg), "dynamic path exceeds 256 bytes");
+                return LNV_ERR_LIMIT_EXCEEDED;
+            }
+            if (base_v->u.str.is_scratch) {
+                memcpy(base_tmp, base_s, blen);
+                base_tmp[blen] = '\0';
+                base_s = resolve_runtime_path_(vm, env, base_tmp, &blen);
+            } else {
+                base_s = resolve_runtime_path_(vm, env, base_s, &blen);
+            }
+            sn = snprintf(dyn_path, sizeof(dyn_path), "%.*s[%lld]%.*s",
+                          (int)blen, base_s, (long long)idx_i, (int)suf_len, suf_s);
+            if (sn < 0 || (size_t)sn > LNVL_BIND_MAX_PATH_BYTES || (size_t)sn >= sizeof(dyn_path)) {
                 snprintf(vm->err_msg, sizeof(vm->err_msg), "dynamic path exceeds 256 bytes");
                 return LNV_ERR_LIMIT_EXCEEDED;
             }
