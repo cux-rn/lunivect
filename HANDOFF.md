@@ -4,6 +4,18 @@
 
 ---
 
+## 2026-12-09 · Neon · UI 附加属性规则修订（RFC-0011 §4.2 / PR #97）与 `KI-048` 登记（分支 `neon/T2-UI-01-attached-props`，指向 `main`）
+
+状态：`in progress`（按 PR #97 修订的 RFC-0011 §4.2 实现附加属性新规则，登记 macOS/Android 系统字体发现缺失为 `KI-048`，并更新 `TASKS.md` 中 `T2-GAL-01` 状态为“代码 done（PR #95，CI），30 分钟交互体验验收待负责人”。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `ui.core`、`ui.layout`（含 `ui.layout.attached_props_reparent`）、`ui.*`、`app.gallery.*` 与 `check_repo.py`；Linux / macOS / Android 待 CI 验证）。
+
+### 做了什么
+- `src/ui/ui_props.c`：`lnv_uiprop_is_applicable_` 对 `LNV_PROP_ATTACHED` 一律返回 `true`，允许在任意节点（含未挂树节点）上设置并经 `lnv_node_get` 读回附加属性（类型、范围与枚举边界仍照常校验），换父节点时值保留，容器只读取自己声明的附加属性；
+- `tests/ui/test_ui_core.c`、`tests/ui/test_ui_layout.c`：更新 `TestBox.order` 适用性用例，新增 `ui.layout.attached_props_reparent` 覆盖先设 `Grid.row=1` 再挂 `Grid` 生效、改挂 `Row` 被忽略且值保留、移回 `Grid` 再次生效；
+- `KNOWN_ISSUES.md`：新增 `KI-048` 登记 macOS（`Core Text`）与 Android（`AFontMatcher`）无系统字体发现导致 Gallery 多脚本页缺字方块问题，指向各自平台文本任务；
+- `TASKS.md`：更新 `T2-GAL-01` 为代码 done（PR #95，CI），30 分钟交互体验验收待负责人。
+
+---
+
 ## 2026-12-09 · Neon · T2-GAL-01：Gallery v1 与 PR #91/#94 四项不阻塞跟进（分支 `neon/T2-GAL-01-gallery-v1`，基于并指向 `neon/T2-UI-02-p3-textfield-image-canvas`）
 
 状态：`in progress`（完成 PR #91 与 PR #94 的全部 4 项不阻塞跟进与 `T2-GAL-01` Gallery v1 主体及自动化测试；目标分支设为 `neon/T2-UI-02-p3-textfield-image-canvas`，待 PR #94 合并后自动切回 `main`。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll` 与 `lnv_all_cpp_unity`）零警告通过 `app.gallery.smoke`、`app.gallery.golden.{d3d11,vulkan}`（11 张离屏页 Golden）、`app.gallery.multi_window_10`、`golden.{d3d11,vulkan}`（含真实 OFL 字体 `ui_widgets_real_font_100`）、`shared.golden.{d3d11,vulkan}`、`ui.*`、`fuzz.text_field.replay`、`conformance.app`、`cpp.headers`；`deps.py verify`、`metagen.py`、`check_repo.py` 全过；Linux / macOS（含 Metal Golden）/ Android 待 CI 验证；负责人 30 分钟交互体验验收待负责人操作）。

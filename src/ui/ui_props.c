@@ -98,11 +98,8 @@ const LnvUiStylePropEntry_ *lnv_uistyle_set_find_(const LnvUiStyleSet_ *ss, LnvP
 bool lnv_uiprop_is_applicable_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
 {
     if (lnv_uireg_class_has_prop_(ui, n->class_slot, prop->id)) return true;
-    if ((prop->flags & LNV_PROP_INHERITS) != 0u) return true;
-    if ((prop->flags & LNV_PROP_ATTACHED) != 0u && n->parent.id != 0u) {
-        const LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
-        if (pn != NULL && lnv_uireg_class_has_attached_(ui, pn->class_slot, prop->id)) return true;
-    }
+    /* Inheritable and attached properties may be set on any node (RFC-0011 §4.2, PR #97). */
+    if ((prop->flags & (LNV_PROP_INHERITS | LNV_PROP_ATTACHED)) != 0u) return true;
     return false;
 }
 

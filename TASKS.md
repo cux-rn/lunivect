@@ -93,7 +93,7 @@
 | T2-UI-01 | UI 核心 | RFC-03, META-01, R2D-01, TEXT-01, ANIM-01 | done（PR #83、#84、#85、#86、#88，CI；节点树、8 层属性与动画层、主题与样式缓存、两遍布局与 7 容器、事件/焦点/命令/手势、数据绑定/弹出层/语义树/绘制与标题栏命中测试；全部 4 个 Windows 预设 + Linux + macOS + Android + 基准通过） |
 | T2-UI-02 | Phase 2 控件 | UI-01, R2D-03 | done（PR #91、#92、#94，CI；全部 14 个 Phase 2 基础控件 `Window`/`Panel`/`Text`/`Icon`/`Button`/`CheckBox`/`RadioButton`/`Switch`/`ProgressBar`/`Slider`/`Tooltip`/`Image`/`Canvas`/`TextField`、`LNV_WIDGETS_BASIC`、PR #93 公共接口、`fuzz_text_field` 与跨后端 Golden `ui_widgets_p1_100`/`p2_100`/`p3_text_100`；真实中文/日文/韩文输入法验收留 Gallery/人工验收，KI-025） |
 | T2-APP-02 | App 接入 UI | UI-01, PLAT-03 | done（PR #89，CI；App 承载 `LnvUi`、宿主服务、三个窗口命令、自定义标题栏命中接线、`hello-ui`/`embed-ui` 与 `tests/configs/embed-ui`） |
-| T2-GAL-01 | Gallery v1 | UI-02, APP-02 | in progress（Neon，2026-12-09；`apps/gallery/` 8 个演示页含全部 Phase 2 控件/状态/Text §9 多脚本/DPI/主题与密度切换/自定义标题栏/多窗口，`tests/apps/test_gallery.c` 11 张离屏 Golden 与 10 窗口任意顺序关闭零泄漏测试；并收口 PR #91/#94 四项不阻塞跟进；负责人 30 分钟交互体验验收待办） |
+| T2-GAL-01 | Gallery v1 | UI-02, APP-02 | 代码 done（PR #95，CI），30 分钟交互体验验收待负责人 |
 | T2-AI-01 | `SKILL.md` 与 `llms.txt` v0 | META-01, APP-02 | not started |
 | T2-BENCH-02 | 基准扩展与启动时间分解（KI-030） | GPU-01, GAL-01 | not started |
 | T2-POC-3 | 平台 PoC 剩余部分（输入法、标题栏、时间戳） | — | done（PR #73、#74、#75，CI；详见 `docs/poc/results/poc-3.md` 与 ADR-0004） |

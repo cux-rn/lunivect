@@ -527,11 +527,12 @@ static void test_property_system(void)
     LNV_REQUIRE(lnv_node_create(ui, leaf_id, &leaf) == LNV_OK);
     LNV_REQUIRE(lnv_node_append(ui, root, box) == LNV_OK);
 
-    /* Applicability: leaf does not have TestBox's label or attached TestBox.order until attached to box. */
+    /* Applicability: own non-attached prop rejected on leaf; attached TestBox.order accepted before append (RFC-0011 §4.2). */
     LNV_CHECK_EQ_INT(lnv_node_set_string(ui, leaf, p_label, "nope"), LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK_EQ_INT(lnv_node_set_int(ui, leaf, p_order, 3), LNV_ERR_INVALID_ARGUMENT);
-    LNV_REQUIRE(lnv_node_append(ui, box, leaf) == LNV_OK);
     LNV_CHECK_OK(lnv_node_set_int(ui, leaf, p_order, 3));
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, leaf, p_order), 3);
+    LNV_CHECK_EQ_INT(lnv_node_set_int(ui, leaf, p_order, 999), LNV_ERR_INVALID_ARGUMENT); /* range still validated */
+    LNV_REQUIRE(lnv_node_append(ui, box, leaf) == LNV_OK);
     LNV_CHECK_EQ_INT(lnv_node_get_int(ui, leaf, p_order), 3);
 
     /* Validation: type mismatch, min/max, NaN, Enum/Flags bounds, bad UTF-8 all rejected. */
