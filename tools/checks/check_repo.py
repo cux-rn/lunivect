@@ -259,7 +259,8 @@ def run_checks(root):
             for lineno, line in enumerate(lines, 1):
                 for m in CMAKE_TARGET.finditer(line):
                     target = "Lunivect::" + m.group(1)
-                    dep = next((k for k, v in modules.items() if v.get("target") == target), None)
+                    dep = next((k for k, v in modules.items()
+                                if v.get("target") == target or target in v.get("extra_targets", [])), None)
                     if dep is None:
                         errors.append(f"{rel(path)}:{lineno}: links unknown target {target}")
                     elif dep not in allowed:

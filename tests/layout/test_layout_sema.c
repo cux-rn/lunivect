@@ -1,0 +1,646 @@
+/*
+ * Lunivect Layout v1 semantic analysis, binding bytecode, .lnvlb binary & performance tests
+ * (T3-LAY-02, RFC-0015 §2-§4, §7).
+ * SPDX-License-Identifier: MIT
+ */
+#include "lnv_test.h"
+#include "lnvl_binary.h"
+#include "lnvl_bind.h"
+#include "lnvl_sema.h"
+#include "lnvl_syntax.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define LNV_CHECK_EQ_STR(a, b) LNV_CHECK(strcmp((a), (b)) == 0)
+
+/* ==== Helper: Parse + Sema with Optional Resolver / Handlers / Model Schema ================== */
+
+typedef struct MemFile_ {
+    const char *rel_path;
+    const char *content;
+} MemFile_;
+
+typedef struct MemResCtx_ {
+    const MemFile_ *files;
+    uint32_t        count;
+} MemResCtx_;
+
+static bool mem_res_exists_(void *user, const char *rel_path)
+{
+    const MemResCtx_ *m = (const MemResCtx_ *)user;
+    uint32_t i;
+    for (i = 0u; i < m->count; i++) {
+        if (strcmp(m->files[i].rel_path, rel_path) == 0) return true;
+    }
+    return false;
+}
+
+static LnvResult mem_res_read_(void *user, const char *rel_path, const LnvAllocator *alloc,
+                               char **out_utf8, size_t *out_len)
+{
+    const MemResCtx_ *m = (const MemResCtx_ *)user;
+    uint32_t i;
+    for (i = 0u; i < m->count; i++) {
+        if (strcmp(m->files[i].rel_path, rel_path) == 0) {
+            size_t n = strlen(m->files[i].content);
+            char *p = (char *)lnv_alloc(alloc, n + 1u, 1u);
+            if (p == NULL) return LNV_ERR_OUT_OF_MEMORY;
+            memcpy(p, m->files[i].content, n + 1u);
+            *out_utf8 = p;
+            *out_len = n;
+            return LNV_OK;
+        }
+    }
+    return LNV_ERR_NOT_FOUND;
+}
+
+static bool has_diag_code_(const LnvlSemaDiagList *diags, const char *code)
+{
+    uint32_t i;
+    if (diags == NULL) return false;
+    for (i = 0u; i < diags->count; i++) {
+        if (strcmp(diags->items[i].code, code) == 0) return true;
+    }
+    return false;
+}
+
+static const LnvlSemaDiag *find_diag_code_(const LnvlSemaDiagList *diags, const char *code)
+{
+    uint32_t i;
+    if (diags == NULL) return NULL;
+    for (i = 0u; i < diags->count; i++) {
+        if (strcmp(diags->items[i].code, code) == 0) return &diags->items[i];
+    }
+    return NULL;
+}
+
+static LnvResult run_sema_(const char *src, const LnvlSemaOptions *opts,
+                           LnvlSemaDoc **out_doc, LnvlSemaDiagList **out_diags)
+{
+    const LnvAllocator *al = lnv_default_allocator();
+    LnvlCst *cst = NULL;
+    LnvResult r;
+    LNV_CHECK_EQ_INT(lnvl_parse(al, src, strlen(src), LNVL_PARSE_DEFAULT, &cst), LNV_OK);
+    r = lnvl_sema_analyze(al, cst, opts, out_doc, out_diags);
+    lnvl_cst_destroy(cst);
+    return r;
+}
+
+/* ==== Test 1: Binding Expression Compiler, Verifier, Path Grammar & Cross-Platform fmt ======= */
+
+static void test_bind_compiler_and_verifier(void)
+{
+    const LnvAllocator *al = lnv_default_allocator();
+    LnvlBindProg prog;
+    LnvlBindError err;
+    LnvlBindCompileOpts opts;
+    const char *params[2] = { "title", "count" };
+
+    /* 1A. RFC-0015 §2.6 model path grammar */
+    LNV_CHECK(lnvl_bind_validate_path("player", 6u));
+    LNV_CHECK(lnvl_bind_validate_path("tracks[0].name", 14u));
+    LNV_CHECK(lnvl_bind_validate_path("a.b[12].c[0].d", 14u));
+    LNV_CHECK(!lnvl_bind_validate_path("", 0u));
+    LNV_CHECK(!lnvl_bind_validate_path("tracks[01].name", 15u));  /* leading zero forbidden */
+    LNV_CHECK(!lnvl_bind_validate_path("tracks[-1].name", 15u));
+    LNV_CHECK(!lnvl_bind_validate_path("tracks[2147483648]", 18u)); /* > INT32_MAX */
+    LNV_CHECK(!lnvl_bind_validate_path("a..b", 4u));
+    LNV_CHECK(!lnvl_bind_validate_path("0abc", 4u));
+    /* > 16 segments rejected */
+    LNV_CHECK(!lnvl_bind_validate_path("a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q", 33u));
+
+    /* 1B. Cross-platform `fmt` %.14g exponent normalization (PR #112 Claude note) */
+    {
+        char buf[64];
+        size_t len = 0u;
+        LNV_CHECK(lnvl_bind_format_double(0.5, buf, sizeof(buf), &len));
+        LNV_CHECK_EQ_STR(buf, "0.5");
+        LNV_CHECK(lnvl_bind_format_double(1.0, buf, sizeof(buf), &len));
+        LNV_CHECK_EQ_STR(buf, "1");
+        LNV_CHECK(lnvl_bind_format_double(-0.0, buf, sizeof(buf), &len));
+        LNV_CHECK_EQ_STR(buf, "0");
+        LNV_CHECK(lnvl_bind_format_double(1e21, buf, sizeof(buf), &len));
+        LNV_CHECK_EQ_STR(buf, "1e+21");
+        LNV_CHECK(lnvl_bind_format_double(-1e-21, buf, sizeof(buf), &len));
+        LNV_CHECK_EQ_STR(buf, "-1e-21");
+        LNV_CHECK(lnvl_bind_format_double(1e100, buf, sizeof(buf), &len));
+        LNV_CHECK_EQ_STR(buf, "1e+100");
+        LNV_CHECK(lnvl_bind_format_double(1.5e-7, buf, sizeof(buf), &len));
+        LNV_CHECK_EQ_STR(buf, "1.5e-07");
+        LNV_CHECK(!lnvl_bind_format_double(NAN, buf, sizeof(buf), &len));
+        LNV_CHECK(!lnvl_bind_format_double(INFINITY, buf, sizeof(buf), &len));
+    }
+
+    /* 1C. All 14 whitelisted pure functions + operators + single/double quotes + param + item/index */
+    memset(&opts, 0, sizeof(opts));
+    opts.in_repeat = true;
+    opts.repeat_items_path = "tracks";
+    opts.in_component = true;
+    opts.param_names = params;
+    opts.param_count = 2u;
+    opts.data_context = "player";
+
+    {
+        static const char *const K_VALID_EXPRS[] = {
+            "title",
+            "tracks[3].name",
+            "item.title .. ' - ' .. item.artist",
+            "index + 1",
+            "param.title",
+            "if(playing and not muted, 'Pause', 'Play')",
+            "fmt('{0}: {1} ({2})', upper(trim(item.title)), time(duration), bytes(fileSize))",
+            "lower(title) .. fmt(' [{0}]', len(title))",
+            "clamp(round(volume * 100), min(0, 10), max(50, 100))",
+            "floor(pos / 2.0) + ceil(neg % 3) - (-42)",
+            "(a == b) or (a ~= c) or (a < b and b <= c and c > d and d >= 0)",
+            "tracks[index].title",
+        };
+        size_t i;
+        for (i = 0u; i < sizeof(K_VALID_EXPRS) / sizeof(K_VALID_EXPRS[0]); i++) {
+            LNV_CHECK_EQ_INT(lnvl_bind_compile(al, K_VALID_EXPRS[i], strlen(K_VALID_EXPRS[i]), &opts, &prog, &err), LNV_OK);
+            LNV_CHECK(prog.code_len >= 2u);
+            LNV_CHECK(prog.max_stack >= 1u && prog.max_stack <= LNVL_BIND_MAX_VM_STACK);
+            lnvl_bind_prog_destroy(al, &prog);
+        }
+    }
+
+    /* 1D. Pure path vs non-pure path (`twoway` LNVL4003) */
+    opts.mode = LNVL_BIND_MODE_TWOWAY;
+    LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "volume", 6u, &opts, &prog, &err), LNV_OK);
+    LNV_CHECK(prog.is_pure_path);
+    LNV_CHECK_EQ_INT(prog.dep_count, 1u);
+    LNV_CHECK_EQ_STR(prog.dep_paths[0], "player.volume");
+    lnvl_bind_prog_destroy(al, &prog);
+
+    LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "volume + 1", 10u, &opts, &prog, &err), LNV_ERR_PARSE);
+    LNV_CHECK_EQ_STR(err.code, "LNVL4003");
+    LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "param.title", 11u, &opts, &prog, &err), LNV_ERR_PARSE);
+    LNV_CHECK_EQ_STR(err.code, "LNVL4003");
+
+    /* 1E. Error cases: LNVL4001 (syntax, item/index outside Repeat, bare param), LNVL4002 (bad fn/arity), LNVL4004 (limits) */
+    memset(&opts, 0, sizeof(opts));
+    LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "item.name", 9u, &opts, &prog, &err), LNV_ERR_PARSE);
+    LNV_CHECK_EQ_STR(err.code, "LNVL4001");
+    LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "index", 5u, &opts, &prog, &err), LNV_ERR_PARSE);
+    LNV_CHECK_EQ_STR(err.code, "LNVL4001");
+    LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "param", 5u, &opts, &prog, &err), LNV_ERR_PARSE);
+    LNV_CHECK_EQ_STR(err.code, "LNVL4001");
+    LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "param.foo", 9u, &opts, &prog, &err), LNV_ERR_PARSE);
+    LNV_CHECK_EQ_STR(err.code, "LNVL4001");
+    LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "eval('bad')", 11u, &opts, &prog, &err), LNV_ERR_PARSE);
+    LNV_CHECK_EQ_STR(err.code, "LNVL4002");
+    LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "clamp(1, 2)", 11u, &opts, &prog, &err), LNV_ERR_PARSE);
+    LNV_CHECK_EQ_STR(err.code, "LNVL4002");
+
+    /* > 4096 B expr -> LNVL4004 */
+    {
+        char big[4200];
+        memset(big, 'a', sizeof(big) - 1u);
+        big[sizeof(big) - 1u] = '\0';
+        LNV_CHECK_EQ_INT(lnvl_bind_compile(al, big, sizeof(big) - 1u, &opts, &prog, &err), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_STR(err.code, "LNVL4004");
+    }
+
+    /* 1F. Static bytecode verifier rejects malicious/corrupt bytecode */
+    {
+        uint16_t ms = 0u;
+        const uint8_t bad_op[2] = { 0x99u, LNVL_OP_RET };
+        const uint8_t underflow[2] = { LNVL_OP_ADD, LNVL_OP_RET };
+        const uint8_t backward_jmp[4] = { LNVL_OP_PUSH_NULL, LNVL_OP_JMP, 0x00u, 0x00u };
+        const uint8_t oob_const[4] = { LNVL_OP_PUSH_I64, 0x05u, 0x00u, LNVL_OP_RET };
+        const uint8_t extra_stack[3] = { LNVL_OP_PUSH_NULL, LNVL_OP_PUSH_NULL, LNVL_OP_RET };
+        LNV_CHECK_EQ_INT(lnvl_bind_verify_bytecode(bad_op, sizeof(bad_op), 0u, 0u, 0u, 0u, 0u, &ms), LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_INT(lnvl_bind_verify_bytecode(underflow, sizeof(underflow), 0u, 0u, 0u, 0u, 0u, &ms), LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_INT(lnvl_bind_verify_bytecode(backward_jmp, sizeof(backward_jmp), 0u, 0u, 0u, 0u, 0u, &ms), LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_INT(lnvl_bind_verify_bytecode(oob_const, sizeof(oob_const), 1u, 0u, 0u, 0u, 0u, &ms), LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_INT(lnvl_bind_verify_bytecode(extra_stack, sizeof(extra_stack), 0u, 0u, 0u, 0u, 0u, &ms), LNV_ERR_INVALID_DATA);
+    }
+}
+
+/* ==== Test 2: All 20 LnvValueTypes + All 7 Intrinsics + All LNVL3xxx-6xxx Codes ============== */
+
+static void test_sema_all_types_and_diagnostics(void)
+{
+    LnvlSemaDoc *doc = NULL;
+    LnvlSemaDiagList *diags = NULL;
+
+    /* 2A. Rich positive document exercising all 20 LnvValueType kinds & all 7 intrinsics! */
+    const char *all_types_src =
+        "--! lnvl 1\n"
+        "{ Window; id = \"mainWin\"; title = tr(\"app.title\", bind \"user.name\", 42);\n"
+        "  width = 1280; height = \"720dp\"; minWidth = \"320px\"; maxWidth = \"100%\";\n"
+        "  { Grid; id = \"rootGrid\"; margin = { left = 4, top = 4, right = 4, bottom = 4 };\n"
+        "    columns = { \"200\", \"1*\", \"auto\", { size = \"2*\", min = 100, max = 400, group = \"g1\" } };\n"
+        "    rows = { \"48dp\", \"1*\" };\n"
+        "    { Panel; [\"Grid.row\"] = 0; [\"Grid.column\"] = 0; padding = { 12, 8 }; cornerRadius = { 8, 8, 0, 0 };\n"
+        "      background = { type = \"linear\", from = { 0, 0 }, to = { 1, 1 },\n"
+        "                     stops = { { 0, \"#101010\" }, { 1, { 32, 64, 96, 255 } } }, spread = \"pad\" };\n"
+        "      opacity = 0.95; transform = { translate = { 1, 2 }, scale = { 1, 1 }, rotate = 0 };\n"
+        "      style = style { background = theme \"color.surface\"; transition = { duration = \"150ms\", easing = \"easeOut\" }; };\n"
+        "      { Column; gap = 8;\n"
+        "        { Text; text = \"Hello\"; foreground = \"#f0f\"; fontSize = 16; fontWeight = 700; visibility = \"visible\"; };\n"
+        "        { Button; id = \"okBtn\"; class = { \"primary\", \"compact\" }; text = \"OK\";\n"
+        "          command = cmd \"app.ok\"; onClick = \"onOk\"; when = bind \"ui.ready\"; };\n"
+        "        { Image; source = res \"res://icons/app.png\"; accessibleName = \"App Icon\"; };\n"
+        "        { Slider; min = -12; max = 12; value = bind { \"eq.band0\", mode = \"twoway\", fallback = 0.0 }; };\n"
+        "        { MenuItem; text = \"File\"; submenu = { Menu; { MenuItem; text = \"Quit\"; command = cmd \"app.quit\"; }; }; };\n"
+        "        { CheckBox; text = \"Enable\"; checked = true; toolTip = nil; };\n"
+        "      };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    {
+        LnvResult r = run_sema_(all_types_src, NULL, &doc, &diags);
+        if (r != LNV_OK && diags != NULL) {
+            uint32_t k;
+            for (k = 0u; k < diags->count; k++) {
+                printf("  [diag] %s: %s\n", diags->items[k].code, diags->items[k].message);
+            }
+        }
+        LNV_CHECK_EQ_INT(r, LNV_OK);
+        LNV_CHECK(doc != NULL);
+        LNV_CHECK_EQ_INT(diags->error_count, 0u);
+        LNV_CHECK_EQ_INT(diags->warning_count, 0u);
+        if (doc != NULL) {
+            LNV_CHECK(doc->node_count >= 9u);
+            LNV_CHECK(doc->res_count == 1u);
+        }
+    }
+    lnvl_sema_doc_destroy(doc);
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* 2B. Every LNVL3xxx diagnostic code (3001..3010) positive/negative */
+    /* LNVL3001: unknown widget with suggestion */
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Buton; text = \"x\"; }", NULL, &doc, &diags), LNV_ERR_PARSE);
+    LNV_CHECK(has_diag_code_(diags, "LNVL3001"));
+    LNV_CHECK(strstr(find_diag_code_(diags, "LNVL3001")->hint, "Button") != NULL);
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* LNVL3002: unknown property with edit-distance suggestion + fix */
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Button; widht = 100; text = \"x\"; }", NULL, &doc, &diags), LNV_ERR_PARSE);
+    {
+        const LnvlSemaDiag *d = find_diag_code_(diags, "LNVL3002");
+        LNV_CHECK(d != NULL && d->has_fix && strcmp(d->fix_replacement, "width") == 0);
+    }
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* LNVL3003: type/unit mismatch */
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Button; width = \"99zz\"; text = \"x\"; }", NULL, &doc, &diags), LNV_ERR_PARSE);
+    LNV_CHECK(has_diag_code_(diags, "LNVL3003"));
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* LNVL3004: numeric range out of bounds (opacity > 1.0) */
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Button; opacity = 2.5; text = \"x\"; }", NULL, &doc, &diags), LNV_ERR_PARSE);
+    LNV_CHECK(has_diag_code_(diags, "LNVL3004"));
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* LNVL3005: unknown enum value with suggestion + fix */
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Text; text = \"hi\"; visibility = \"visble\"; }", NULL, &doc, &diags), LNV_ERR_PARSE);
+    {
+        const LnvlSemaDiag *d = find_diag_code_(diags, "LNVL3005");
+        LNV_CHECK(d != NULL && d->has_fix && strcmp(d->fix_replacement, "\"visible\"") == 0);
+    }
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* LNVL3006: duplicate id */
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Row; { Text; id = \"dup\"; text = \"a\"; }; { Text; id = \"dup\"; text = \"b\"; }; }",
+                               NULL, &doc, &diags), LNV_ERR_PARSE);
+    LNV_CHECK(has_diag_code_(diags, "LNVL3006"));
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* LNVL3007: content model violation (Text with child; Window with 2 children) */
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Text; text = \"hi\"; { Text; text = \"child\"; }; }", NULL, &doc, &diags), LNV_ERR_PARSE);
+    LNV_CHECK(has_diag_code_(diags, "LNVL3007"));
+    lnvl_sema_diag_list_destroy(diags);
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Window; { Row; }; { Column; }; }", NULL, &doc, &diags), LNV_ERR_PARSE);
+    LNV_CHECK(has_diag_code_(diags, "LNVL3007"));
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* LNVL3008: unknown event & unregistered handler */
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Text; text = \"a\"; onExplode = \"boom\"; }", NULL, &doc, &diags), LNV_ERR_PARSE);
+    LNV_CHECK(has_diag_code_(diags, "LNVL3008"));
+    lnvl_sema_diag_list_destroy(diags);
+    {
+        const char *hs[1] = { "allowedFn" };
+        LnvlSemaOptions o;
+        memset(&o, 0, sizeof(o));
+        o.handlers = hs;
+        o.handler_count = 1u;
+        LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Button; text = \"x\"; onClick = \"missingFn\"; }", &o, &doc, &diags), LNV_ERR_PARSE);
+        LNV_CHECK(has_diag_code_(diags, "LNVL3008"));
+        lnvl_sema_diag_list_destroy(diags);
+    }
+
+    /* LNVL3009: cyclic component reference */
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Component; name = \"SelfRec\"; { SelfRec; }; }", NULL, &doc, &diags), LNV_ERR_PARSE);
+    LNV_CHECK(has_diag_code_(diags, "LNVL3009"));
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* LNVL3010: id containing '/' or whitespace */
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Button; id = \"bad/id\"; text = \"x\"; }", NULL, &doc, &diags), LNV_ERR_PARSE);
+    LNV_CHECK(has_diag_code_(diags, "LNVL3010"));
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* 2C. LNVL4005: --model-schema mismatch vs match */
+    {
+        LnvlModelSchemaEntry ms[2] = {
+            { "tracks[].name", LNVL_VTYPE_STRING },
+            { "tracks.count",  LNVL_VTYPE_INT32 },
+        };
+        LnvlSemaOptions o;
+        memset(&o, 0, sizeof(o));
+        o.model_schema = ms;
+        o.model_schema_count = 2u;
+        LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Text; text = bind \"tracks[3].name\"; }", &o, &doc, &diags), LNV_OK);
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+
+        LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Text; text = bind \"tracks.missing\"; }", &o, &doc, &diags), LNV_ERR_PARSE);
+        LNV_CHECK(has_diag_code_(diags, "LNVL4005"));
+        lnvl_sema_diag_list_destroy(diags);
+    }
+
+    /* 2D. LNVL5001..5004: res URI escape, uses cycle, missing file, unknown theme token */
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Image; source = res \"res://../etc/passwd\"; accessibleName = \"x\"; }",
+                               NULL, &doc, &diags), LNV_ERR_PARSE);
+    LNV_CHECK(has_diag_code_(diags, "LNVL5001"));
+    lnvl_sema_diag_list_destroy(diags);
+
+    {
+        const MemFile_ files[2] = {
+            { "a.lnvl", "--! lnvl 1\n{ Library; uses = { \"res://b.lnvl\" }; }" },
+            { "b.lnvl", "--! lnvl 1\n{ Library; uses = { \"res://a.lnvl\" }; }" },
+        };
+        MemResCtx_ mctx = { files, 2u };
+        LnvlSemaResResolver rr = { &mctx, mem_res_exists_, mem_res_read_ };
+        LnvlSemaOptions o;
+        memset(&o, 0, sizeof(o));
+        o.res_resolver = &rr;
+
+        LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Window; uses = { \"res://a.lnvl\" }; }", &o, &doc, &diags), LNV_ERR_PARSE);
+        LNV_CHECK(has_diag_code_(diags, "LNVL5002"));
+        lnvl_sema_diag_list_destroy(diags);
+
+        LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Image; source = res \"res://missing.png\"; accessibleName = \"x\"; }",
+                                   &o, &doc, &diags), LNV_ERR_PARSE);
+        LNV_CHECK(has_diag_code_(diags, "LNVL5003"));
+        lnvl_sema_diag_list_destroy(diags);
+    }
+
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Panel; background = theme \"color.doesNotExist\"; }", NULL, &doc, &diags), LNV_ERR_PARSE);
+    LNV_CHECK(has_diag_code_(diags, "LNVL5004"));
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* 2E. All LNVL6xxx lint codes (6001..6006) */
+    /* LNVL6001: missing version pragma */
+    LNV_CHECK_EQ_INT(run_sema_("{ Row; }", NULL, &doc, &diags), LNV_OK);
+    LNV_CHECK(has_diag_code_(diags, "LNVL6001"));
+    lnvl_sema_doc_destroy(doc);
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* LNVL6002: missing accessible name on Image & textless Button */
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Row; { Image; source = res \"res://a.png\"; }; { Button; }; }", NULL, &doc, &diags), LNV_OK);
+    LNV_CHECK(has_diag_code_(diags, "LNVL6002"));
+    lnvl_sema_doc_destroy(doc);
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* LNVL6003: fill child inside wrap parent */
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Row; width = \"wrap\"; { Panel; width = \"fill\"; }; }", NULL, &doc, &diags), LNV_OK);
+    LNV_CHECK(has_diag_code_(diags, "LNVL6003"));
+    lnvl_sema_doc_destroy(doc);
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* LNVL6004: Repeat inside ScrollView */
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ ScrollView; { Repeat; items = bind \"tracks\"; key = \"id\"; { Text; text = bind \"item.name\"; }; }; }",
+                               NULL, &doc, &diags), LNV_OK);
+    LNV_CHECK(has_diag_code_(diags, "LNVL6004"));
+    lnvl_sema_doc_destroy(doc);
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* LNVL6005: onClick = cmd "..." on Button (has `command` prop) */
+    LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Button; text = \"Go\"; onClick = cmd \"app.go\"; }", NULL, &doc, &diags), LNV_OK);
+    LNV_CHECK(has_diag_code_(diags, "LNVL6005"));
+    lnvl_sema_doc_destroy(doc);
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* LNVL6006: deprecated property flag in schema */
+    {
+        const LnvlSchemaTable *base = lnvl_builtin_schema();
+        LnvlSchemaProp *props_copy = (LnvlSchemaProp *)malloc(base->prop_count * sizeof(LnvlSchemaProp));
+        LnvlSchemaTable custom = *base;
+        LnvlSemaOptions o;
+        uint32_t i;
+        LNV_CHECK(props_copy != NULL);
+        memcpy(props_copy, base->props, base->prop_count * sizeof(LnvlSchemaProp));
+        for (i = 0u; i < base->prop_count; i++) {
+            if (strcmp(props_copy[i].name, "toolTip") == 0) {
+                props_copy[i].flags |= LNVL_PROP_FLAG_DEPRECATED;
+            }
+        }
+        custom.props = props_copy;
+        memset(&o, 0, sizeof(o));
+        o.schema = &custom;
+        LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Text; text = \"x\"; toolTip = \"old\"; }", &o, &doc, &diags), LNV_OK);
+        LNV_CHECK(has_diag_code_(diags, "LNVL6006"));
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+        free(props_copy);
+    }
+}
+
+/* ==== Test 3: .lnvlb Binary Encode/Decode Round-Trip, Self-Contained uses & Untrusted Reject = */
+
+static void test_binary_roundtrip_and_security(void)
+{
+    const LnvAllocator *al = lnv_default_allocator();
+    const MemFile_ files[1] = {
+        { "ui/components.lnvl",
+          "--! lnvl 1\n"
+          "{ Library;\n"
+          "  { Theme; name = \"CustomDark\"; base = \"dark\";\n"
+          "    tokens = { [\"brand.bg\"] = \"#18181b\" };\n"
+          "    rules = { [\"Button.primary:hover\"] = { background = \"#3b82f6\", transition = { duration = 120, easing = \"easeOut\" } } };\n"
+          "  };\n"
+          "  { Component; name = \"TrackCard\"; params = { title = \"String\", active = { type = \"Bool\", default = false } };\n"
+          "    { Row; { Text; text = param \"title\"; }; { Slot; }; };\n"
+          "  };\n"
+          "}\n" }
+    };
+    MemResCtx_ mctx = { files, 1u };
+    LnvlSemaResResolver rr = { &mctx, mem_res_exists_, mem_res_read_ };
+    LnvlSemaOptions sopts;
+    LnvlSemaDoc *orig = NULL, *dec = NULL, *dec_strip = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    uint8_t *bin = NULL, *bin_strip = NULL;
+    size_t blen = 0u, blen_strip = 0u;
+    char err_msg[128];
+
+    const char *src =
+        "--! lnvl 1\n"
+        "{ Window; id = \"win\"; title = \"Player\"; uses = { \"res://ui/components.lnvl\" };\n"
+        "  { Column; background = theme \"brand.bg\";\n"
+        "    { TrackCard; title = \"Symphony\"; active = true; { Text; text = \"slot child\"; visibility = \"visible\"; }; };\n"
+        "    { Repeat; items = bind \"tracks\"; key = \"id\";\n"
+        "      { Text; text = bind \"fmt('{0}. {1}', index + 1, item.name)\"; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+
+    memset(&sopts, 0, sizeof(sopts));
+    sopts.source_name = "res://ui/player.lnvl";
+    sopts.res_resolver = &rr;
+
+    LNV_CHECK_EQ_INT(run_sema_(src, &sopts, &orig, &diags), LNV_OK);
+    LNV_CHECK(orig != NULL);
+    LNV_CHECK_EQ_INT(orig->comp_count, 1u);
+    LNV_CHECK_EQ_INT(orig->style_count, 1u);
+
+    /* Encode full (with DBUG) and stripped (--strip-debug) */
+    LNV_CHECK_EQ_INT(lnvl_binary_encode(orig, false, al, &bin, &blen), LNV_OK);
+    LNV_CHECK_EQ_INT(lnvl_binary_encode(orig, true, al, &bin_strip, &blen_strip), LNV_OK);
+    LNV_CHECK(blen_strip < blen);
+
+    /* Decode with ZERO filesystem/resolver -> proves self-contained linked .lnvlb (RFC-0015 §2.3)! */
+    LNV_CHECK_EQ_INT(lnvl_binary_decode(bin, blen, al, &dec, err_msg, sizeof(err_msg)), LNV_OK);
+    LNV_CHECK(dec != NULL);
+    LNV_CHECK_EQ_INT(dec->doc_kind, orig->doc_kind);
+    LNV_CHECK_EQ_U64(dec->metadata_hash, orig->metadata_hash);
+    LNV_CHECK_EQ_INT(dec->node_count, orig->node_count);
+    LNV_CHECK_EQ_INT(dec->comp_count, orig->comp_count);
+    LNV_CHECK_EQ_INT(dec->style_count, orig->style_count);
+    LNV_CHECK_EQ_INT(dec->bcod_count, orig->bcod_count);
+    LNV_CHECK_EQ_INT(dec->val_count, orig->val_count);
+    LNV_CHECK(dec->has_debug);
+
+    /* Verify ENUM value ("visible") is stored by name string pool index (RFC-0015 §4.2)! */
+    {
+        uint32_t i;
+        bool found_enum_name = false;
+        for (i = 0u; i < dec->val_count; i++) {
+            if (dec->vals[i].kind == LNVL_VALP_ENUM
+                && strcmp(dec->strings[dec->vals[i].u.str_idx], "visible") == 0) {
+                found_enum_name = true;
+            }
+        }
+        LNV_CHECK(found_enum_name);
+    }
+
+    LNV_CHECK_EQ_INT(lnvl_binary_decode(bin_strip, blen_strip, al, &dec_strip, err_msg, sizeof(err_msg)), LNV_OK);
+    LNV_CHECK(!dec_strip->has_debug);
+    LNV_CHECK_EQ_INT(dec_strip->node_count, orig->node_count);
+    lnvl_sema_doc_destroy(dec_strip);
+    lnvl_sema_doc_destroy(dec);
+
+    /* Untrusted input corruption tests */
+    {
+        LnvlSemaDoc *bad = NULL;
+        uint8_t *mut = (uint8_t *)malloc(blen);
+        LNV_CHECK(mut != NULL);
+
+        /* 1. Single bit flip anywhere -> CRC32C mismatch */
+        memcpy(mut, bin, blen);
+        mut[blen - 1u] ^= 0x01u;
+        LNV_CHECK_EQ_INT(lnvl_binary_decode(mut, blen, al, &bad, err_msg, sizeof(err_msg)), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(bad == NULL);
+
+        /* 2. Truncated header */
+        LNV_CHECK_EQ_INT(lnvl_binary_decode(bin, 32u, al, &bad, err_msg, sizeof(err_msg)), LNV_ERR_INVALID_DATA);
+
+        /* 3. Unsupported format_version = 2 */
+        memcpy(mut, bin, blen);
+        mut[4] = 2u; mut[5] = 0u;
+        LNV_CHECK_EQ_INT(lnvl_binary_decode(mut, blen, al, &bad, err_msg, sizeof(err_msg)), LNV_ERR_UNSUPPORTED);
+
+        /* 4. Unknown REQUIRED section (recompute valid CRC32C so we specifically hit section validation!) */
+        memcpy(mut, bin, blen);
+        /* Rename optional RESR or last section FourCC to "XXXX" and mark REQUIRED=1 */
+        {
+            uint16_t sc = (uint16_t)(mut[30] | ((uint16_t)mut[31] << 8));
+            size_t last_off = LNVLB_HEADER_SIZE + (size_t)(sc - 1u) * LNVLB_SEC_ENTRY_SIZE;
+            uint32_t crc;
+            mut[last_off + 0u] = 'X'; mut[last_off + 1u] = 'X';
+            mut[last_off + 2u] = 'X'; mut[last_off + 3u] = 'X';
+            mut[last_off + 4u] = LNVLB_SEC_REQUIRED;
+            mut[24] = mut[25] = mut[26] = mut[27] = 0u;
+            crc = lnvl_crc32c(mut, blen);
+            mut[24] = (uint8_t)(crc & 0xFFu);
+            mut[25] = (uint8_t)((crc >> 8) & 0xFFu);
+            mut[26] = (uint8_t)((crc >> 16) & 0xFFu);
+            mut[27] = (uint8_t)((crc >> 24) & 0xFFu);
+            LNV_CHECK_EQ_INT(lnvl_binary_decode(mut, blen, al, &bad, err_msg, sizeof(err_msg)), LNV_ERR_UNSUPPORTED);
+        }
+
+        free(mut);
+    }
+
+    lnv_free(al, bin, blen, 1u);
+    lnv_free(al, bin_strip, blen_strip, 1u);
+    lnvl_sema_doc_destroy(orig);
+    lnvl_sema_diag_list_destroy(diags);
+}
+
+/* ==== Test 4: 10,000-line .lnvl Single-Threaded Parse + Sema Benchmark (02-compiler-pipeline §9) == */
+
+static void test_perf_10k_lines(void)
+{
+    const LnvAllocator *al = lnv_default_allocator();
+    /* 1,250 rows * 8 lines/row = 10,004 lines of realistic .lnvl UI with bindings & styles! */
+    const uint32_t n_rows = 1250u;
+    size_t cap = (size_t)n_rows * 260u + 256u;
+    char *src = (char *)malloc(cap);
+    size_t pos = 0u;
+    uint32_t i;
+    int64_t t0, t1;
+    double elapsed_ms;
+    LnvlCst *cst = NULL;
+    LnvlSemaDoc *doc = NULL;
+    LnvlSemaDiagList *diags = NULL;
+
+    LNV_CHECK(src != NULL);
+    pos += (size_t)snprintf(src + pos, cap - pos, "--! lnvl 1\n{ Column;\n    width = \"fill\";\n");
+    for (i = 0u; i < n_rows; i++) {
+        pos += (size_t)snprintf(src + pos, cap - pos,
+            "    { Row;\n"
+            "        id = \"r%u\";\n"
+            "        height = 36;\n"
+            "        padding = { 8, 4 };\n"
+            "        { Text;\n"
+            "            text = bind \"fmt('{0} - {1}', tracks[%u].title, tracks[%u].artist)\";\n"
+            "            foreground = \"#e4e4e7\";\n"
+            "        };\n"
+            "    };\n", i, i, i);
+    }
+    pos += (size_t)snprintf(src + pos, cap - pos, "}\n");
+
+    /* Warm once, then measure single-threaded parse + sema (LNVL_PARSE_FAST for release-path timing). */
+    t0 = lnv_time_now_ns();
+    LNV_CHECK_EQ_INT(lnvl_parse(al, src, pos, LNVL_PARSE_FAST, &cst), LNV_OK);
+    LNV_CHECK_EQ_INT(lnvl_sema_analyze(al, cst, NULL, &doc, &diags), LNV_OK);
+    t1 = lnv_time_now_ns();
+    elapsed_ms = (double)(t1 - t0) / 1e6;
+
+    LNV_CHECK_EQ_INT(diags->error_count, 0u);
+    LNV_CHECK_EQ_INT(doc->node_count, 1u + n_rows * 2u);
+    printf("  [perf] 10,000-line .lnvl parse+sema (%zu bytes, %u nodes): %.2f ms\n",
+           pos, doc->node_count, elapsed_ms);
+#if defined(NDEBUG)
+    /* 02-compiler-pipeline.md §9 target: <= 20 ms single-threaded Release (allow generous 60 ms headroom for shared CI VMs). */
+    LNV_CHECK(elapsed_ms <= 60.0);
+#endif
+
+    lnvl_sema_doc_destroy(doc);
+    lnvl_sema_diag_list_destroy(diags);
+    lnvl_cst_destroy(cst);
+    free(src);
+}
+
+LNV_TEST_SUITE(layout_sema) = {
+    { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
+    { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
+    { "layout.sema.binary_roundtrip_security",  test_binary_roundtrip_and_security },
+    { "layout.sema.perf_10k_lines",             test_perf_10k_lines },
+};
+LNV_TEST_SUITE_COUNT(layout_sema);

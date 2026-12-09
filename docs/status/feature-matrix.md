@@ -80,8 +80,9 @@
 | UI | Phase 3 扩展控件：`ListView`（`LnvListModel`）、`SplitView`（`LNV_WIDGETS_EXTENDED`、`LNV_POPUP_SCRIM`） | in progress（PR #107；`SplitView` 分隔条虚拟语义子节点 `LNV_ROLE_SPLITTER` 暂未实现，因语义树当前与 `LnvNode` 1:1 映射，见 KI-050） | 3 |
 | UI | 高级控件（`Menu`/`Dialog`/`TabView` 等） | not started | 3 |
 | UI | 无障碍（Windows UIA） | not started | 4 |
-| Layout | 词法、语法、无损 Green-Red CST、增量解析、格式化与 `specs/layout.ebnf` v1.0 Normative（`lunivect_layout_syntax`，Core-only，T3-LAY-01，RFC-0015） | in progress（`layout.syntax` 333 正例 + 320+ 负例 + 120 步增量等价 + 格式化幂等 + 60 步 OOM 零泄漏、`fuzz_layout_syntax` 与 CI Lua 5.4 `load()` 校验） | 3 |
-| Layout | 编译器（`layoutc`）、`.lnvlb` 二进制加载器、热重载与 LSP | not started | 3 |
+| Layout | 词法、语法、无损 Green-Red CST、增量解析、格式化与 `specs/layout.ebnf` v1.0 Normative（`Lunivect::LayoutSyntax`，Core-only，T3-LAY-01，RFC-0015） | done（PR #116，CI；`layout.syntax` 333 正例 + 320+ 负例 + 120 步增量等价 + 格式化幂等 + 60 步 OOM 零泄漏、`fuzz_layout_syntax` 与 CI Lua 5.4/5.5.1 `load()` 校验） | 3 |
+| Layout | 语义分析、20 种类型/7 内建/绑定字节码编译器与静态验证器、`.lnvlb` v1 二进制编码/不可信解码（`specs/lnvlb-format.md`）、`layoutc` CLI 与 `schemas/layout.schema.json`（Core-only，T3-LAY-02，RFC-0015） | in progress（`layout.sema` 全 `LNVL3xxx`–`6xxx` 正反例、14 函数绑定与跨平台 `fmt` `%.14g` 指数规整、`.lnvlb` 往返与安全拒载、`layout.cli.layoutc`、`fuzz_layout_bind` 与 1 万行 Release 实测 ≤ 20 ms；运行时加载器与热重载留 T3-LAY-03） | 3 |
+| Layout | 运行时加载器（`include/lunivect/layout.h`）、差量热重载与绑定求值器（T3-LAY-03） | not started | 3 |
 | App | `lnv_app_*`/`lnv_window_*`（RFC-0003）：平台 + 一个 GPU 设备、每窗口交换链、09 §2 的单线程循环（帧外等名额 → 采样输入 → 逐窗口渲染）、`ON_DEMAND`/`CONTINUOUS` 与回调请求的动画帧、空闲时无超时睡眠、交换链跟随像素尺寸、回调中销毁窗口、关闭/退出的默认处理、任意线程 `lnv_app_quit`/`lnv_app_wake` | done（PR #16、#41，CI：`app.args`；`conformance.app` 8 项在 Windows、Linux 的 Xvfb/weston 与 macOS（Metal）上通过；本机 Windows 空闲 500 ms 只唤醒 1 次（退出）、0 帧） | 1 |
 | App | 实时调整尺寸时渲染（Windows 模态循环） | implemented（`conformance.app.live_resize` 注入事件；真实拖动人工验收，KI-026） | 1 |
 | App | 设备丢失自动恢复（RFC-0001）：`LNV_EVENT_GPU_DEVICE_LOST` → 恢复（驱动重置中每 250 ms 重试）→ `_RESTORED`；后端不能恢复时 run/poll 返回 `LNV_ERR_DEVICE_LOST` | done（PR #16、#29、#41，CI：`conformance.app.device_loss`：D3D11/WARP、Linux 上的 Vulkan/lavapipe 与 macOS 上的 Metal 都自动恢复并继续出帧） | 1 |

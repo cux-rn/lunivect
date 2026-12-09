@@ -1,0 +1,113 @@
+/*
+ * Lunivect Layout Sema - internal shared helpers for semantic analyzer TUs (T3-LAY-02).
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef LUNIVECT_LAYOUT_SEMA_INTERNAL_H
+#define LUNIVECT_LAYOUT_SEMA_INTERNAL_H
+
+#include "lnvl_sema.h"
+
+#include <limits.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct SemaStrHash_ {
+    uint32_t *buckets; /* 1-based string index, 0 = empty */
+    uint32_t  cap;     /* power of 2 */
+} SemaStrHash_;
+
+typedef struct SemaScope_ {
+    const char *const *param_names;
+    const uint8_t     *param_types;
+    uint32_t           param_count;
+    bool               in_component;
+    bool               in_repeat;
+    const char        *repeat_items_path;
+    const char        *data_context;
+    /* Duplicate id tracking in current document/component scope */
+    uint32_t          *seen_ids;
+    uint32_t           seen_id_cnt;
+    uint32_t           seen_id_cap;
+} SemaScope_;
+
+typedef struct SemaCtx_ {
+    const LnvAllocator    *alloc;
+    const LnvlSchemaTable *schema;
+    const LnvlSemaOptions *opts;
+    LnvlSemaDoc           *doc;
+    LnvlSemaDiagList      *diags;
+    SemaStrHash_           str_hash;
+    const char            *cur_file;
+    const LnvlCst         *cur_cst;
+
+    /* Active `uses` stack for cycle detection (LNVL5002, depth <= 16) */
+    const char            *uses_stack[LNVL_SEMA_MAX_USES_DEPTH + 1u];
+    uint32_t               uses_depth;
+    /* Already-loaded `uses` canonical rel paths to avoid re-importing diamond deps */
+    char                 **loaded_uses;
+    uint32_t               loaded_uses_cnt;
+    uint32_t               loaded_uses_cap;
+
+    /* Custom component definitions collected so far (for lookup & cycle detection) */
+    bool                  *comp_visiting;
+    uint32_t               comp_visit_cap;
+
+    bool                   oom;
+} SemaCtx_;
+
+/* Diagnostic emission */
+void sema_diag_(SemaCtx_ *S, const char *code, LnvlSemaSeverity sev, LnvlRange span,
+                const char *msg, const char *hint);
+void sema_diag_fix_(SemaCtx_ *S, const char *code, LnvlSemaSeverity sev, LnvlRange span,
+                    const char *msg, const char *hint, LnvlRange fix_span, const char *fix_repl);
+
+/* Pool append helpers */
+bool sema_intern_(SemaCtx_ *S, const char *s, size_t len, uint32_t *out_idx);
+bool sema_intern_sym_(SemaCtx_ *S, LnvlSymKind kind, const char *name, size_t len,
+                      uint8_t vtype, bool is_attached, uint32_t *out_sym);
+bool sema_add_res_(SemaCtx_ *S, const char *uri, size_t len, uint32_t *out_str_idx);
+bool sema_push_u32_(LnvlSemaDoc *doc, uint32_t v, uint32_t *out_pos);
+bool sema_push_val_(LnvlSemaDoc *doc, const LnvlSemaVal *v, uint32_t *out_idx);
+bool sema_push_grad_stop_(LnvlSemaDoc *doc, const LnvlSemaGradStop *st);
+bool sema_push_track_(LnvlSemaDoc *doc, const LnvlSemaTrack *tr);
+bool sema_push_tr_arg_(LnvlSemaDoc *doc, const LnvlSemaTrArg *ta);
+bool sema_push_bcod_(SemaCtx_ *S, const LnvlBindProg *prog, LnvlBindMode mode,
+                     bool has_fallback, uint32_t fallback_val, uint32_t *out_idx);
+
+/* Schema & lookup helpers */
+uint32_t sema_edit_distance_(const char *a, size_t alen, const char *b, size_t blen);
+int32_t  sema_find_widget_(const LnvlSchemaTable *sc, const char *name, size_t len);
+int32_t  sema_find_prop_for_widget_(const LnvlSchemaTable *sc, int32_t widx, const char *name, size_t len);
+int32_t  sema_find_attached_prop_(const LnvlSchemaTable *sc, const char *name, size_t len);
+int32_t  sema_find_event_for_widget_(const LnvlSchemaTable *sc, int32_t widx, const char *name, size_t len);
+int32_t  sema_find_token_(const SemaCtx_ *S, const char *name, size_t len, uint8_t *out_vtype);
+int32_t  sema_find_comp_(const SemaCtx_ *S, const char *name, size_t len);
+const char *sema_suggest_widget_(const SemaCtx_ *S, const char *name, size_t len);
+const char *sema_suggest_prop_(const LnvlSchemaTable *sc, int32_t widx, const char *name, size_t len);
+const char *sema_suggest_enum_(const LnvlSchemaProp *p, const char *name, size_t len);
+
+/* Value / intrinsic / style / theme parsers (lnvl_sema_values.c) */
+bool sema_decode_str_view_(SemaCtx_ *S, LnvlValueView v, char **out_s, size_t *out_len);
+bool sema_parse_color_str_(const char *s, size_t len, uint8_t out_rgba[4]);
+bool sema_parse_length_val_(SemaCtx_ *S, LnvlValueView v, float *out_val, uint8_t *out_unit);
+bool sema_parse_duration_val_(SemaCtx_ *S, LnvlValueView v, int64_t *out_ns);
+bool sema_parse_easing_val_(SemaCtx_ *S, LnvlValueView v, uint8_t *out_kind,
+                            uint8_t *out_jump, uint32_t *out_steps, float out_bezier[4]);
+bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtype,
+                             const LnvlSchemaProp *prop_meta, const SemaScope_ *scope,
+                             bool allow_bind, bool *out_is_bind, uint32_t *out_idx);
+bool sema_parse_style_block_(SemaCtx_ *S, LnvlNodeView node, bool is_theme,
+                             const SemaScope_ *scope, uint32_t *out_style_idx);
+bool sema_parse_inline_style_table_(SemaCtx_ *S, LnvlTableView tbl, int32_t widget_idx,
+                                    const SemaScope_ *scope, uint32_t *out_style_idx);
+
+/* Node analyzer entry (used by NODE-typed slot properties like MenuItem.submenu) */
+bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
+                           SemaScope_ *scope, uint32_t *out_node_idx);
+
+/* Model schema check for compiled bindings (LNVL4005) */
+void sema_check_model_schema_(SemaCtx_ *S, const LnvlBindProg *prog, uint8_t expected_vtype, LnvlRange span);
+
+#endif /* LUNIVECT_LAYOUT_SEMA_INTERNAL_H */

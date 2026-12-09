@@ -1,0 +1,431 @@
+/*
+ * Lunivect Layout Sema - semantic model, analyzer, uses static linker, and lint pass
+ * (T3-LAY-02, RFC-0015 §2-§4, §7).
+ * SPDX-License-Identifier: MIT
+ *
+ * Depends ONLY on Lunivect::Core and src/layout/syntax/.
+ */
+#ifndef LUNIVECT_LAYOUT_SEMA_H
+#define LUNIVECT_LAYOUT_SEMA_H
+
+#include "lnvl_bind.h"
+#include "lnvl_schema.h"
+#include "../syntax/lnvl_syntax.h"
+
+LNV_EXTERN_C_BEGIN
+
+#define LNVL_SEMA_MAX_FILE_BYTES  (8u * 1024u * 1024u)
+#define LNVL_SEMA_MAX_NODES       200000u
+#define LNVL_SEMA_MAX_USES_DEPTH  16u
+#define LNVL_SEMA_MAX_CLASSES     32u
+#define LNVL_SEMA_MAX_TRACKS      256u
+#define LNVL_SEMA_MAX_GRAD_STOPS  64u
+
+/* Document kind (matches RFC-0015 §6.1 LnvLayoutDocKind 0..4) */
+typedef uint16_t LnvlDocKind;
+#define LNVL_DOC_UI          0u
+#define LNVL_DOC_LIBRARY     1u
+#define LNVL_DOC_COMPONENT   2u
+#define LNVL_DOC_STYLE_SHEET 3u
+#define LNVL_DOC_THEME       4u
+
+/* Unified diagnostic severity (matches RFC-0015 §6.1 LnvLayoutSeverity 0..3) */
+typedef uint32_t LnvlSemaSeverity;
+#define LNVL_SEMA_DIAG_ERROR   0u
+#define LNVL_SEMA_DIAG_WARNING 1u
+#define LNVL_SEMA_DIAG_INFO    2u
+#define LNVL_SEMA_DIAG_HINT    3u
+
+typedef struct LnvlSemaDiag {
+    char             code[12];
+    LnvlSemaSeverity severity;
+    char             file[256];
+    uint32_t         offset;
+    uint32_t         length;
+    uint32_t         start_line;
+    uint32_t         start_col;
+    uint32_t         end_line;
+    uint32_t         end_col;
+    char             message[224];
+    char             hint[160];
+    bool             has_fix;
+    uint32_t         fix_offset;
+    uint32_t         fix_length;
+    char             fix_replacement[96];
+} LnvlSemaDiag;
+
+typedef struct LnvlSemaDiagList {
+    const LnvAllocator *alloc;
+    LnvlSemaDiag       *items;
+    uint32_t            count;
+    uint32_t            cap;
+    uint32_t            error_count;
+    uint32_t            warning_count;
+} LnvlSemaDiagList;
+
+void lnvl_sema_diag_list_destroy(LnvlSemaDiagList *list);
+
+/* ==== Compiled Semantic Model (shared by .lnvl text analyzer, .lnvlb binary loader, layoutc, runtime) ==== */
+
+typedef uint8_t LnvlSymKind;
+#define LNVL_SYM_WIDGET 0u
+#define LNVL_SYM_PROP   1u
+#define LNVL_SYM_EVENT  2u
+#define LNVL_SYM_TOKEN  3u
+
+typedef struct LnvlSemaSym {
+    LnvlSymKind kind;
+    uint8_t     vtype;       /* LNVL_VTYPE_* */
+    uint8_t     is_attached; /* 1 if attached property */
+    uint8_t     reserved;
+    uint32_t    name_str;    /* index in doc->strings */
+} LnvlSemaSym;
+
+/* Compiled constant / intrinsic value kind (VALP entries) */
+typedef uint8_t LnvlValpKind;
+#define LNVL_VALP_NONE         0u /* nil / clear */
+#define LNVL_VALP_BOOL         1u
+#define LNVL_VALP_INT32        2u
+#define LNVL_VALP_FLOAT        3u
+#define LNVL_VALP_LENGTH       4u
+#define LNVL_VALP_COLOR        5u
+#define LNVL_VALP_STRING       6u
+#define LNVL_VALP_ENUM         7u  /* stores value-name string pool index (RFC-0015 §4.2) */
+#define LNVL_VALP_FLAGS        8u  /* stores u32_pool[start..start+count] value-name string indices */
+#define LNVL_VALP_THICKNESS    9u
+#define LNVL_VALP_CORNER_RADII 10u
+#define LNVL_VALP_SIZE         11u
+#define LNVL_VALP_POINT        12u
+#define LNVL_VALP_TRANSFORM    13u
+#define LNVL_VALP_IMAGE        14u /* res:// string pool index */
+#define LNVL_VALP_BRUSH        15u
+#define LNVL_VALP_DURATION     16u
+#define LNVL_VALP_EASING       17u
+#define LNVL_VALP_NODE         18u /* node index in doc->nodes */
+#define LNVL_VALP_COMMAND      19u /* command name string pool index */
+#define LNVL_VALP_TRACKS       20u
+#define LNVL_VALP_THEME_TOKEN  21u /* theme token name string pool index */
+#define LNVL_VALP_TR           22u /* key str_idx + tr_args[start..start+count] */
+#define LNVL_VALP_PARAM        23u /* component param slot index */
+
+typedef struct LnvlSemaGradStop {
+    float   offset;
+    uint8_t rgba[4];
+} LnvlSemaGradStop;
+
+typedef struct LnvlSemaTrack {
+    float    size_val;
+    uint8_t  size_unit; /* LNVL_UNIT_* */
+    float    min_size;
+    float    max_size;  /* < 0 or INFINITY = unconstrained */
+    uint32_t group_str; /* 0 = none */
+} LnvlSemaTrack;
+
+typedef struct LnvlSemaTrArg {
+    uint8_t  is_bind; /* 0 = val_idx, 1 = bcod_idx */
+    uint32_t index;
+} LnvlSemaTrArg;
+
+typedef struct LnvlSemaVal {
+    LnvlValpKind kind;
+    union {
+        bool     b;
+        int32_t  i32;
+        float    f32;
+        struct { float value; uint8_t unit; } length;
+        uint8_t  rgba[4];
+        uint32_t str_idx;       /* STRING / ENUM (value name!) / IMAGE (res://) / COMMAND / THEME_TOKEN */
+        struct { uint32_t start; uint32_t count; } list; /* FLAGS (u32_pool str_idx), TRACKS (tracks), TR (tr_args) */
+        struct { uint32_t key_str; uint32_t arg_start; uint32_t arg_count; } tr;
+        float    quad[4];       /* THICKNESS (l,t,r,b) / CORNER_RADII (tl,tr,br,bl) */
+        float    vec2[2];       /* SIZE / POINT */
+        float    mat6[6];       /* TRANSFORM affine (a,b,c,d,tx,ty) */
+        struct {
+            uint8_t  brush_type; /* 0=solid, 1=linear, 2=radial */
+            uint8_t  spread;     /* 0=pad, 1=repeat, 2=reflect */
+            uint8_t  rgba[4];
+            float    p0[2];      /* from / center */
+            float    p1[2];      /* to / (radius, 0) */
+            uint32_t stop_start;
+            uint32_t stop_count;
+        } brush;
+        int64_t  duration_ns;
+        struct {
+            uint8_t  ease_kind; /* LNVL_EASE_* */
+            uint8_t  step_jump; /* LNVL_STEP_JUMP_* */
+            uint32_t step_count;
+            float    bezier[4];
+        } easing;
+        uint32_t node_idx;      /* NODE */
+        uint16_t param_slot;    /* PARAM */
+    } u;
+} LnvlSemaVal;
+
+typedef struct LnvlSemaBcod {
+    LnvlBindMode mode;
+    uint8_t      has_fallback;
+    uint8_t      is_pure_path;
+    uint8_t      flags;            /* bit0: uses_repeat_item, bit1: uses_repeat_index */
+    uint16_t     max_stack;
+    uint32_t     fallback_val_idx; /* valid iff has_fallback != 0 */
+    uint32_t     code_start;
+    uint32_t     code_len;
+    uint32_t     i64_start;
+    uint32_t     i64_count;
+    uint32_t     f64_start;
+    uint32_t     f64_count;
+    uint32_t     str_start;        /* slice into u32_pool (each entry is a doc->strings index) */
+    uint32_t     str_count;
+    uint32_t     dep_start;        /* slice into u32_pool (each entry is a doc->strings index) */
+    uint32_t     dep_count;
+} LnvlSemaBcod;
+
+typedef uint8_t LnvlSemaNodeKind;
+#define LNVL_SNODE_WIDGET        0u
+#define LNVL_SNODE_REPEAT        1u
+#define LNVL_SNODE_SLOT          2u
+#define LNVL_SNODE_COMPONENT_REF 3u
+
+typedef struct LnvlSemaPropAssign {
+    uint32_t sym_prop;       /* index in doc->syms */
+    uint8_t  is_bind;        /* 0 = val_idx, 1 = bcod_idx */
+    uint32_t val_or_bcod;
+    uint32_t src_off;
+    uint32_t src_len;
+} LnvlSemaPropAssign;
+
+typedef struct LnvlSemaEventAssign {
+    uint32_t sym_event;      /* index in doc->syms */
+    uint8_t  is_cmd;         /* 0 = handler name, 1 = cmd name */
+    uint32_t target_str;
+} LnvlSemaEventAssign;
+
+typedef struct LnvlSemaNode {
+    LnvlSemaNodeKind kind;
+    uint8_t          has_when;
+    uint8_t          when_is_bind;
+    uint8_t          reserved;
+    uint32_t         parent_idx;      /* UINT32_MAX for root */
+    uint32_t         first_child_idx; /* UINT32_MAX if none */
+    uint32_t         next_sibling_idx;/* UINT32_MAX if none */
+    uint32_t         child_count;
+    uint32_t         sym_widget;      /* WIDGET: sym idx; COMPONENT_REF: comp_idx; else UINT32_MAX */
+    uint32_t         id_str;          /* 0 if unnamed */
+    uint32_t         slot_name_str;   /* SLOT: 0 = default slot */
+    uint32_t         data_context_str;/* 0 if none */
+    uint32_t         class_start;     /* slice into u32_pool (str indices) */
+    uint32_t         class_count;
+    uint32_t         prop_start;      /* slice into prop_assigns */
+    uint32_t         prop_count;
+    uint32_t         event_start;     /* slice into event_assigns */
+    uint32_t         event_count;
+    uint32_t         when_val_or_bcod;
+    uint32_t         repeat_items_bcod; /* UINT32_MAX unless REPEAT */
+    uint32_t         repeat_key_str;    /* 0 if none */
+    uint32_t         inline_style_idx;  /* UINT32_MAX if none */
+    /* Debug metadata (stripped when --strip-debug) */
+    uint32_t         src_file_str;
+    uint32_t         src_off;
+    uint32_t         src_len;
+    uint32_t         src_line;
+    uint32_t         src_col;
+} LnvlSemaNode;
+
+typedef struct LnvlSemaCompParam {
+    uint32_t name_str;
+    uint8_t  vtype;
+    uint8_t  has_default;
+    uint32_t default_val_idx;
+} LnvlSemaCompParam;
+
+typedef struct LnvlSemaComp {
+    uint32_t name_str;
+    uint32_t param_start;
+    uint32_t param_count;
+    uint32_t template_root_node; /* index into doc->nodes */
+} LnvlSemaComp;
+
+typedef struct LnvlSemaThemeToken {
+    uint32_t name_str;
+    uint8_t  vtype;
+    uint32_t val_idx;
+} LnvlSemaThemeToken;
+
+typedef struct LnvlSemaStyleSetter {
+    uint32_t sym_prop;
+    uint32_t val_idx;
+} LnvlSemaStyleSetter;
+
+typedef struct LnvlSemaTransition {
+    uint32_t sym_prop; /* UINT32_MAX = rule-wide transition */
+    int64_t  duration_ns;
+    uint8_t  ease_kind;
+    uint8_t  step_jump;
+    uint32_t step_count;
+    float    bezier[4];
+} LnvlSemaTransition;
+
+typedef struct LnvlSemaStyleRule {
+    uint32_t widget_str;   /* 0 = wildcard */
+    uint32_t class_str;    /* 0 = none */
+    uint32_t state_mask;   /* LNV_STATE_* bits */
+    uint32_t setter_start;
+    uint32_t setter_count;
+    uint32_t trans_start;
+    uint32_t trans_count;
+} LnvlSemaStyleRule;
+
+typedef struct LnvlSemaStyleBlock {
+    uint8_t  is_theme;
+    uint32_t name_str;
+    uint32_t base_str;     /* "light" / "dark" / "high_contrast" / "" */
+    uint32_t token_start;
+    uint32_t token_count;
+    uint32_t rule_start;
+    uint32_t rule_count;
+} LnvlSemaStyleBlock;
+
+typedef struct LnvlSemaDoc {
+    const LnvAllocator   *alloc;
+    LnvlDocKind           doc_kind;
+    uint64_t              metadata_hash;
+    bool                  has_debug;
+    uint32_t              root_node_idx; /* UINT32_MAX if none (e.g. StyleSheet/Theme/Library) */
+
+    /* String pool (index 0 is always "") */
+    char                **strings;
+    uint32_t             *string_lens;
+    uint32_t              string_count;
+    uint32_t              string_cap;
+
+    /* Generic uint32 index pool (for flags value-name indices, class lists, bcod str/dep indices) */
+    uint32_t             *u32_pool;
+    uint32_t              u32_count;
+    uint32_t              u32_cap;
+
+    LnvlSemaSym          *syms;
+    uint32_t              sym_count;
+    uint32_t              sym_cap;
+
+    LnvlSemaVal          *vals;
+    uint32_t              val_count;
+    uint32_t              val_cap;
+
+    LnvlSemaGradStop     *grad_stops;
+    uint32_t              grad_stop_count;
+    uint32_t              grad_stop_cap;
+
+    LnvlSemaTrack        *tracks;
+    uint32_t              track_count;
+    uint32_t              track_cap;
+
+    LnvlSemaTrArg        *tr_args;
+    uint32_t              tr_arg_count;
+    uint32_t              tr_arg_cap;
+
+    LnvlSemaBcod         *bcods;
+    uint32_t              bcod_count;
+    uint32_t              bcod_cap;
+
+    uint8_t              *bcod_bytes;
+    uint32_t              bcod_byte_count;
+    uint32_t              bcod_byte_cap;
+
+    int64_t              *bcod_i64s;
+    uint32_t              bcod_i64_count;
+    uint32_t              bcod_i64_cap;
+
+    double               *bcod_f64s;
+    uint32_t              bcod_f64_count;
+    uint32_t              bcod_f64_cap;
+
+    LnvlSemaNode         *nodes;
+    uint32_t              node_count;
+    uint32_t              node_cap;
+
+    LnvlSemaPropAssign   *prop_assigns;
+    uint32_t              prop_assign_count;
+    uint32_t              prop_assign_cap;
+
+    LnvlSemaEventAssign  *event_assigns;
+    uint32_t              event_assign_count;
+    uint32_t              event_assign_cap;
+
+    LnvlSemaComp         *comps;
+    uint32_t              comp_count;
+    uint32_t              comp_cap;
+
+    LnvlSemaCompParam    *comp_params;
+    uint32_t              comp_param_count;
+    uint32_t              comp_param_cap;
+
+    LnvlSemaStyleBlock   *styles;
+    uint32_t              style_count;
+    uint32_t              style_cap;
+
+    LnvlSemaThemeToken   *theme_tokens;
+    uint32_t              theme_token_count;
+    uint32_t              theme_token_cap;
+
+    LnvlSemaStyleRule    *style_rules;
+    uint32_t              style_rule_count;
+    uint32_t              style_rule_cap;
+
+    LnvlSemaStyleSetter  *style_setters;
+    uint32_t              style_setter_count;
+    uint32_t              style_setter_cap;
+
+    LnvlSemaTransition   *style_transitions;
+    uint32_t              style_transition_count;
+    uint32_t              style_transition_cap;
+
+    uint32_t             *res_uris; /* string pool indices of unique res:// URIs */
+    uint32_t              res_count;
+    uint32_t              res_cap;
+} LnvlSemaDoc;
+
+/* Optional resource resolver callback (for `uses` loading and `LNVL5003` existence checks). */
+typedef struct LnvlSemaResResolver {
+    void *user;
+    bool (*exists)(void *user, const char *rel_path);
+    LnvResult (*read_all)(void *user, const char *rel_path, const LnvAllocator *alloc,
+                          char **out_utf8, size_t *out_len);
+} LnvlSemaResResolver;
+
+/* Optional model schema entry for `--model-schema` (LNVL4005). */
+typedef struct LnvlModelSchemaEntry {
+    const char *path_pattern; /* e.g. "tracks.count" or "tracks[].name" */
+    uint8_t     vtype;        /* LNVL_VTYPE_* */
+} LnvlModelSchemaEntry;
+
+typedef struct LnvlSemaOptions {
+    const char                 *source_name;   /* NULL = "<memory>" */
+    const LnvlSchemaTable      *schema;        /* NULL = lnvl_builtin_schema() */
+    const LnvlSemaResResolver  *res_resolver;  /* NULL = skip LNVL5003 / cannot load uses files */
+    const char *const          *handlers;      /* optional --handlers whitelist; NULL = accept any valid ident */
+    uint32_t                    handler_count;
+    const LnvlModelSchemaEntry *model_schema;  /* optional --model-schema; NULL = skip LNVL4005 */
+    uint32_t                    model_schema_count;
+    bool                        disable_lint;  /* --no-lint */
+} LnvlSemaOptions;
+
+/* Validate a `res://` URI using core `lnv_res_uri_to_path` (RFC-0015 §2.3, LNVL5001). */
+bool lnvl_sema_validate_res_uri(const char *uri, size_t uri_len, char *out_rel_path, size_t rel_cap);
+
+/* Analyze a parsed CST into a compiled LnvlSemaDoc.
+ * On syntax/semantic errors: returns LNV_ERR_PARSE (or LNV_ERR_LIMIT_EXCEEDED / OOM), *out_doc = NULL,
+ * and populates *out_diags (if non-NULL). On success: *out_doc is owned by caller, *out_diags carries
+ * any warnings/info/hints. */
+LnvResult lnvl_sema_analyze(const LnvAllocator *alloc, const LnvlCst *cst,
+                            const LnvlSemaOptions *opts,
+                            LnvlSemaDoc **out_doc, LnvlSemaDiagList **out_diags);
+
+void lnvl_sema_doc_destroy(LnvlSemaDoc *doc);
+
+/* Internal allocation helper shared with binary decoder. */
+LnvlSemaDoc *lnvl_sema_doc_new_(const LnvAllocator *alloc);
+bool lnvl_sema_doc_intern_str_(LnvlSemaDoc *doc, const char *s, size_t len, uint32_t *out_idx);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_LAYOUT_SEMA_H */

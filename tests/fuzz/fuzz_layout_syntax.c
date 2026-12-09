@@ -15,6 +15,47 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Compare two green CST subtrees modulo trivia and canonical separator normalization (';' vs ','). */
+static bool lnvl_fuzz_collect_sig_toks_(const LnvlGreenNode *g, const LnvlGreenNode **out,
+                                        uint32_t *io_cnt, uint32_t cap)
+{
+    uint32_t i;
+    if (g == NULL) return true;
+    if (g->kind == LNVL_CST_TOKEN) {
+        if (lnvl_token_is_trivia(g->token_kind)
+            || g->token_kind == LNVL_TOK_SEMI
+            || g->token_kind == LNVL_TOK_COMMA
+            || g->token_kind == LNVL_TOK_EOF) {
+            return true;
+        }
+        if (*io_cnt >= cap) return false;
+        out[(*io_cnt)++] = g;
+        return true;
+    }
+    for (i = 0u; i < g->child_count; i++) {
+        if (!lnvl_fuzz_collect_sig_toks_(g->children[i], out, io_cnt, cap)) return false;
+    }
+    return true;
+}
+
+static bool lnvl_fuzz_ast_equiv_(const LnvlCst *a, const LnvlCst *b)
+{
+    enum { MAX_TOKS = 16384 };
+    static const LnvlGreenNode *ta[MAX_TOKS];
+    static const LnvlGreenNode *tb[MAX_TOKS];
+    uint32_t na = 0u, nb = 0u, i;
+    if (!lnvl_fuzz_collect_sig_toks_(lnvl_cst_green_root(a), ta, &na, MAX_TOKS)) return true;
+    if (!lnvl_fuzz_collect_sig_toks_(lnvl_cst_green_root(b), tb, &nb, MAX_TOKS)) return true;
+    if (na != nb) return false;
+    for (i = 0u; i < na; i++) {
+        if (ta[i]->token_kind != tb[i]->token_kind || ta[i]->text_len != tb[i]->text_len) return false;
+        if (ta[i]->text_len > 0u && memcmp(ta[i]->token_text, tb[i]->token_text, ta[i]->text_len) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     const LnvAllocator *al = lnv_default_allocator();
@@ -61,25 +102,33 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
     }
 
-    /* Property 3: formatter idempotence on valid documents. */
+    /* Property 3 (PR #116 #1 tightened): formatter on valid documents MUST produce error-free output,
+     * preserve the non-trivia AST token sequence verbatim, and be strictly idempotent. */
     if (!lnvl_cst_has_errors(cst)) {
         char *f1 = NULL;
         size_t l1 = 0u;
         if (lnvl_format_cst(cst, NULL, al, &f1, &l1) == LNV_OK && f1 != NULL) {
             LnvlCst *c2 = NULL;
-            if (lnvl_parse(al, f1, l1, LNVL_PARSE_DEFAULT, &c2) == LNV_OK && c2 != NULL) {
-                if (!lnvl_cst_has_errors(c2)) {
-                    char *f2 = NULL;
-                    size_t l2 = 0u;
-                    if (lnvl_format_cst(c2, NULL, al, &f2, &l2) == LNV_OK && f2 != NULL) {
-                        if (l1 != l2 || (l1 > 0u && memcmp(f1, f2, l1) != 0)) {
-                            abort();
-                        }
-                        lnv_free(al, f2, l2 + 1u, 1u);
-                    }
-                }
-                lnvl_cst_destroy(c2);
+            if (lnvl_parse(al, f1, l1, LNVL_PARSE_DEFAULT, &c2) != LNV_OK || c2 == NULL) {
+                abort();
             }
+            if (lnvl_cst_has_errors(c2)) {
+                abort();
+            }
+            if (!lnvl_fuzz_ast_equiv_(cst, c2)) {
+                abort();
+            }
+            {
+                char *f2 = NULL;
+                size_t l2 = 0u;
+                if (lnvl_format_cst(c2, NULL, al, &f2, &l2) == LNV_OK && f2 != NULL) {
+                    if (l1 != l2 || (l1 > 0u && memcmp(f1, f2, l1) != 0)) {
+                        abort();
+                    }
+                    lnv_free(al, f2, l2 + 1u, 1u);
+                }
+            }
+            lnvl_cst_destroy(c2);
             lnv_free(al, f1, l1 + 1u, 1u);
         }
     }
