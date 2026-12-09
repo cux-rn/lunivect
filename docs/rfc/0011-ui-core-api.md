@@ -618,9 +618,16 @@ LNV_API void lnv_ui_command_set_enabled(LnvUi *ui, LnvCommand command, bool enab
 LNV_API bool lnv_ui_command_is_enabled(const LnvUi *ui, LnvCommand command);
 LNV_API LnvResult lnv_ui_command_execute(LnvUi *ui, LnvCommand command);   /* PRECONDITION if disabled */
 LNV_API LnvResult lnv_ui_shortcut_text(const LnvUi *ui, LnvShortcut shortcut, char *buf, size_t cap, size_t *out_len);
+/* NOT_FOUND if no command with `name` is visible from `scope` (2026-12-09 revision) */
+LNV_API LnvResult lnv_ui_find_command(const LnvUi *ui, const char *name, LnvNode scope, LnvCommand *out_command);
 ```
 
 - **匹配**：`KEY_DOWN` 冒泡完仍没被处理时，UI 从焦点节点沿祖先链向上，依次找 `scope` 是这些祖先的可用命令；找不到再找全局命令。第一个快捷键匹配的命令被执行。
+- **按名字查找**（2026-12-09 修订）：`lnv_ui_find_command` 用和快捷键匹配相同的可见范围。
+  - `scope` 为 `{0}` 时只找全局命令；否则从 `scope` 开始沿祖先向上，找作用域是这些节点的同名命令，近的优先，最后找全局命令；
+  - 不看命令是否可用：禁用的命令也能找到，按钮绑上之后据此进入 `disabled` 状态；
+  - 找不到返回 `LNV_ERR_NOT_FOUND`，`*out_command` 置 `{0}`；
+  - 用途：App 预先注册的 `window.minimize`/`window.maximize`/`window.close`（§15.2）要靠它拿到句柄、绑到标题栏按钮；Phase 3 的 Layout 语言也按名字引用命令。
 - **`LNV_MOD_PRIMARY`**：在匹配和显示文字时换成平台约定（`ui.h` 按编译目标决定）。
 - **绑到控件**：Button 等控件的 `command` 属性（CommandRef）在点击时执行命令；命令不可用时，控件进入 `disabled` 状态。
 
@@ -1156,3 +1163,4 @@ T2-UI-01 建议拆成 5 个 PR，按顺序：
   - `maxWidth`/`maxHeight` 的默认值写成 `auto`（不限），与 PR #81 的元数据一致。
 - 2026-12-09（审查 PR #86 后）：§7.2 写明 `hover`、`pressed` 设在命中节点和它的所有祖先上，`POINTER_ENTER`/`POINTER_LEAVE` 对悬停链上进出的每个节点各发一次。
 - 2026-12-09（审查 PR #88 后）：§10 写明弹出层内容的继承来源是锚点（没有锚点时是根节点）；§15.2 写明 `lnv_ui_window_hit_test` 沿祖先链的判定顺序，纯展示节点不挡标题栏拖动。
+- 2026-12-09（审查 PR #89 后）：§7.4 新增 `lnv_ui_find_command`，按名字查找命令，可见范围同快捷键匹配。§15.2 要求 App 预先注册窗口命令，但初版没给 C 代码拿到这些句柄的办法。
