@@ -4,9 +4,33 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-DEP-01：Audio 与 Media 第三方依赖入库、许可声明生成与跨编译器冒烟验证（分支 `neon/T3-DEP-01-audio-media-deps`，指向 `main`）
+
+状态：`in progress`（按已合并的 `ADR-0013`–`0016` 入库全部 9 项 Audio/Media 上游最小源码集，未修改任何上游文件；本机 Windows 全部 4 个预设 `win-msvc-debug`、`win-msvc-release`、`win-msvc-asan`、`win-clang-debug` 均开 `-DLNV_WARNINGS_AS_ERRORS=ON` 通过 `deps.audio` 与 `deps.media`，独立 `-DLNV_ENABLE_AUDIO=OFF -DLNV_ENABLE_MEDIA=OFF` 构建确认零 `ogg`/`opus`/`vorbis` 目标编译，`tools/deps/test_deps.py` 15/15、`deps.py verify` 与 `check_repo.py` 全绿；Linux / macOS / Android 交叉编译待 CI 验证）。
+
+### 做了什么
+- **`tools/deps/deps.py` 与 `tools/deps/test_deps.py`**：新增无标签上游按固定 40 位提交哈希导入支持（`tag == commit` 时 `git fetch --depth 1 --filter=blob:none origin <commit>`，用于 `dr_libs` 与含 UAF 修复的 `xiph/vorbis`），补充 `test_import_from_commit` 并修正 Windows `file://` 本地 URI 兼容（15/15 全过）；
+- **9 项官方上游依赖入库（`third_party/MANIFEST.json`、`THIRD_PARTY_NOTICES.txt`、`docs/architecture/14-dependencies.md`）**：
+  - **Audio（受 `LNV_ENABLE_AUDIO` / `LNV_AUDIO_STRETCH` 门控）**：
+    1. `miniaudio 0.11.26`（`https://github.com/mackron/miniaudio`，提交 `877ea4a7c2601c7b0f2a44e83dfac42e6470fea6`，`MIT-0`，`tree_sha256` `468a402eaf99a05d7dd17839315a9214a7d78b2f56674b78b22d253b0c1961ed`）；
+    2. `Signalsmith Stretch 1.4.0`（`https://github.com/Signalsmith-Audio/signalsmith-stretch`，提交 `a670068d9aeb64913331d5cc29337b19a457a7df`，`MIT`，`tree_sha256` `edc5f94a4dc4554c1331f5e061aa5cedae59be6ff088bc77029c0042765a6d08`）；
+    3. `signalsmith-linear 0.6.4`（`https://github.com/Signalsmith-Audio/linear`，提交 `de55e6a50ffcf6f8f43f649692d94691c7025151`，`MIT`，`tree_sha256` `7ee0e36a346fa6049cc8467fb2b5b71a275f70b787fffbb284f236afd614bb66`）；
+    4. `KISS FFT 131.2.0`（`https://github.com/mborgerding/kissfft`，提交 `7bce4153c6bc8aba2db0e889e576f9d00505cbe1`，`BSD-3-Clause`，`tree_sha256` `4282a9e1a6cf234736735ea56b6dc9129e91065921ff68a5b49d5ddbc92c2309`）；
+    5. `SpeexDSP 1.2.1` 精确 7 文件集（`https://github.com/xiph/speexdsp` 标签 `SpeexDSP-1.2.1` 提交 `1b28a0f61bc31162979e1f26f3981fc3637095c8`，`BSD-3-Clause`，`tree_sha256` `a43e6a5823df14c651d20e864e0823804fc17713d2bc8b80a0e2fd6455159ec0`；已逐文件比对与官方 `https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz`（SHA-256 `8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d`）逐字节一致）；
+  - **Media（受 `LNV_ENABLE_MEDIA` / `LNV_MEDIA_CODEC_OPUS` / `LNV_MEDIA_CODEC_VORBIS` 门控）**：
+    6. `dr_libs`（`https://github.com/mackron/dr_libs`，提交 `dfbebc36e7a17a0f9511798c1bd77d96f0e74413`，`MIT-0`，`tree_sha256` `c18b0f2b3f1e7a24d19d0e9641af765d7978229a61b7574af267fc8bdd08d61e`）；
+    7. `libogg 1.3.6`（`https://github.com/xiph/ogg`，提交 `be05b13e98b048f0b5a0f5fa8ce514d56db5f822`，`BSD-3-Clause`，`tree_sha256` `613fb0cd19d82403d872c491b7f949ebcd6d4c6a55c3b580c1f3cb6697ecf1d5`）；
+    8. `libopus 1.6.1`（`https://github.com/xiph/opus`，提交 `22244de5a79bd1d6d623c32e72bf1954b56235be`，`BSD-3-Clause` + 免版税专利许可，`tree_sha256` `f27189382b127ab799b26bc3894775f9e10d53398fc955897f68cbce61903cb7`；CMake 编译设 `OPUS_EXPORT=` 隐藏符号 + `ENABLE_HARDENING` + `USE_ALLOCA`）；
+    9. `libvorbis 1.3.7+2026-08-04`（`https://github.com/xiph/vorbis`，提交 `1b75110b5a2754ba1931d82dd83cb822b266a21d` 含 `ov_pcm_page_seek` UAF 修复，`BSD-3-Clause`，`tree_sha256` `c644dd7e5d55af1cbaabd5d320a3e5896739b34af6fdd0e9818c73b98a6474ea`；仅编译解码与 `vorbisfile`，不含 `vorbisenc.c`）；
+- **CMake 构建与冒烟测试**：
+  - `CMakeLists.txt` 与 `third_party/CMakeLists.txt` 接入上述全部开关与目标（为 `ogg` 和 `speexdsp` 在构建目录生成基于 `<stdint.h>` 的 `config_types.h` / `speexdsp_types.h`，上游零修改）；
+  - 新增 `tests/deps/test_audio_deps.c` + `tests/deps/test_audio_deps_stretch.cpp`（`deps.audio`）与 `tests/deps/test_media_deps.c`（`deps.media`）；Windows x64 Release 实测 `lnv_deps_audio_tests.exe` 合计 `253.5 KiB`、`lnv_deps_media_tests.exe` 合计 `680.5 KiB`。
+
+---
+
 ## 2026-12-09 · Neon · T3-RFC-02：`RFC-0013` 按审查意见定稿转 `Accepted`（Media 音频解码、元数据解析与 `LnvAudioStream` 供流桥接公共 API）（分支 `neon/T3-RFC-02-media-audio-api`，指向 `main`）
 
-状态：`in progress`（已按 PR #109 全部 12 条审查意见与 2 项未决问题决定修订 `docs/rfc/0013-media-audio-api.md` 并转 `Accepted（2026-12-09，Claude）`，同步登记 `DECISIONS.md` 并合并 `origin/main` 解决 PR #110 与 PR #108 合入后的 `DECISIONS.md`/`HANDOFF.md` 冲突；已获 Claude 审查通过并打 `merge-on-green`，冲突解决提交待 Claude 复核后自动合并）。
+状态：`done (CI)`（PR #109 已合并入 `main`；已按 PR #109 全部 12 条审查意见与 2 项未决问题决定修订 `docs/rfc/0013-media-audio-api.md` 并转 `Accepted（2026-12-09，Claude）`，同步登记 `DECISIONS.md`）。
 
 ### 做了什么（PR #109 审查 12 条 + 2 项未决问题落实）
 - **未决问题 1 & 2 定稿（记入 `DECISIONS.md`）**：每活跃 feeder 一条独立轻线程 + 环满时定时等待（`clamp(buffered_ms/2, 2 ms, 20 ms)`，音频线程永不发信号）；采纳 `lnv_media_audio_feeder_take_finished(feeder, &out_decoder, &out_boundary_frame, &out_boundary_ns)` 并在真实切换时刻记录流 content 时间边界（删去 `queue_next` 的边界输出参数）；

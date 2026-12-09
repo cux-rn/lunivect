@@ -198,9 +198,18 @@ def import_dep(root, name):
     d = find(data, name)
     with tempfile.TemporaryDirectory() as tmp:
         repo = pathlib.Path(tmp) / "src"
-        print(f"deps: cloning {d['upstream']} at {d['tag']}", flush=True)
-        git(["-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--filter=blob:none",
-             "--no-checkout", "--branch", d["tag"], d["upstream"], str(repo)])
+        if d["tag"] == d["commit"]:
+            repo.mkdir(parents=True, exist_ok=True)
+            print(f"deps: fetching {d['upstream']} at commit {d['commit']}", flush=True)
+            git(["init", "-q"], cwd=repo)
+            git(["remote", "add", "origin", d["upstream"]], cwd=repo)
+            git(["fetch", "--quiet", "--depth", "1", "--filter=blob:none", "--no-tags", "origin", d["commit"]],
+                cwd=repo)
+            git(["update-ref", "HEAD", "FETCH_HEAD"], cwd=repo)
+        else:
+            print(f"deps: cloning {d['upstream']} at {d['tag']}", flush=True)
+            git(["-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--filter=blob:none",
+                 "--no-checkout", "--branch", d["tag"], d["upstream"], str(repo)])
         head = git(["rev-parse", "HEAD"], cwd=repo).strip()
         if head != d["commit"]:
             raise DepsError(f"{d['name']}: tag {d['tag']} is commit {head}, but {MANIFEST} pins {d['commit']}")
