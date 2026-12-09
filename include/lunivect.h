@@ -39,5 +39,8 @@
 #if defined(LNV_HAS_AUDIO)
 #  include "lunivect/audio.h"
 #endif
+#if defined(LNV_HAS_MEDIA)
+#  include "lunivect/media.h"
+#endif
 
 #endif /* LUNIVECT_H */

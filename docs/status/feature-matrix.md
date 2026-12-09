@@ -96,7 +96,7 @@
 | Audio | 核心引擎、设备管理、四种播放模式、`BITPERFECT` 整数直通、内容时钟与离线测试后端（T3-AUD-01，RFC-0012、ADR-0013、ADR-0016） | in progress（PR #114：离线后端与 `miniaudio 0.11.26` 后端、`SpeexDSP 1.2.1` Q8 重采样、`BITPERFECT` 协商校验单测、S16/S24/S32 逐样本直通 + 主总线只读 Tap、200 ms 延迟变速历史环时钟 < 10 ms、100 次断开/切换热插拔零泄漏、`audio.rt_probe` 1000 次回调零分配/零 new/零日志；真实硬件独占回采待负责人人工验收） | 3 |
 | Audio | DSP 节点（级联双二阶 EQ、前视砖墙限幅器、Signalsmith Stretch 独立变速变调）、KISS FFT 频谱抽头、波形峰值金字塔与自研 BPM 检测（T3-AUD-02，RFC-0012 §5.4–5.5、ADR-0014） | in progress（PR #115：级联双二阶 5 类滤波器 EQ、O(1) 单调队列前视砖墙限幅器、Signalsmith Stretch 1.4.0 0.5×–2.0× 变速与 ±12 半音变调 + 内容时钟延迟补偿、KISS FFT 131.2.0 频谱抽头（Hann/Blackman-Harris/A 计权/平滑）、流式峰值金字塔波形与自研 BPM 检测；0.5×–2.0× 与 ±12 半音盲听验收待负责人） | 3 |
 | Audio | Android `BITPERFECT`（API 34+ Java `AudioMixerAttributes`，仅限 USB 设备） | not started（Phase 3 Android 上 `LNV_AUDIO_MODE_BITPERFECT` 返回 `LNV_ERR_UNSUPPORTED`，因 AAudio 独占不等于 bit-perfect；RFC-0012 §3.2） | 4+ |
-| Media | 音频解码（Layer 1–3：`dr_libs`、`xiph`、平台框架）与自研只读元数据解析器（ADR-0015） | not started | 3 |
+| Media | 音频解码（Layer 1–3：`dr_libs`、`xiph`、平台框架）、自研只读元数据解析器与 `LnvMediaAudioFeeder` 供流桥接（T3-MED-01，RFC-0013、ADR-0015） | in progress（Layer 1 WAV/RF64/FLAC/MP3、Layer 2 Ogg Opus/Vorbis 仅解码器、`LNV_ENABLE_MEDIA=ON` + `AUDIO=OFF` 独立构建、Layer 3 Win MF 延迟加载/macOS AudioToolbox/Android 探测、自研 ID3v2/v1/FLAC/Ogg/MP4 元数据、异步零 IO Seek + 无缝 `take_finished` + 9 个 libFuzzer 与三桌面 `MEDIA=OFF` 零链接校验） | 3 |
 | Media | 可选动态 FFmpeg 后端（Layer 4、`LNV_MEDIA_FFMPEG`；Linux 桌面 AAC/ALAC 等扩展容器与视频，ADR-0008 / ADR-0015） | not started（Phase 3 不提供该开关；Linux 桌面 AAC/ALAC 返回 `LNV_ERR_UNSUPPORTED`） | 4–5 |
 | Game2D | 全部 | not started | 4 |
 | Render3D / Scene3D | 全部 | not started | 6 |
