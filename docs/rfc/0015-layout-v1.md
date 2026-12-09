@@ -1,6 +1,6 @@
 # RFC-0015: Layout v1 文法冻结、绑定字节码、`.lnvlb` 二进制格式、加载器与热重载 API
 
-- 状态：**Proposed（待 Claude 审定）**
+- 状态：**Accepted（2026-12-09，Claude）**
 - 作者：Neon
 - 审查者：Claude（首席架构师，依据 `DECISIONS.md` 2026-12-04 授权）
 - 关联任务 / ADR：`T3-RFC-04`、`T3-LAY-01`、`T3-LAY-02`、`T3-LAY-03`、`T3-VAL-01`（`apps/player-demo`）、`T3-AI-02`；`ADR-0006`（Layout 语言，扩展名已 Accepted，语法部分待随本 RFC 定稿）；`RFC-0011`（UI 核心 API）；`RFC-0014`（Phase 3 控件）；`docs/layout/01-layout-language.md`、`docs/layout/02-compiler-pipeline.md`、`specs/layout.ebnf`、`docs/architecture/04-modules.md`、`docs/architecture/07-memory-and-lifetime.md` §6
