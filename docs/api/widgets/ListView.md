@@ -15,7 +15,7 @@ Virtualized scrollable list supporting fixed and variable item extents, view-typ
 | `estimatedItemExtent` | `LNV_PROP_ESTIMATED_ITEM_EXTENT` | `Float` | `32.0` | bindable | Estimated item extent in DIP for unmeasured rows in variable-extent mode. |
 | `overscan` | `LNV_PROP_OVERSCAN` | `Float` | `0.0` | bindable | Extra offscreen buffer in DIP on each side (0 = auto 1x viewport extent). |
 | `gap` | `LNV_PROP_GAP` | `Float` | `0.0` | bindable | Spacing between consecutive items in DIP. |
-| `selectionMode` | `LNV_PROP_SELECTION_MODE` | `Enum` | `"single"` | bindable | Item selection policy. |
+| `selectionMode` | `LNV_PROP_SELECTION_MODE` | `Enum` | `"single"` | bindable | Item selection policy. On RESET with index_of_key, key-remapping preserves up to 4096 selected rows; larger selections degrade to preserving only the primary row (KI-049). |
 | `scrollOffset` | `LNV_PROP_SCROLL_OFFSET` | `Point` | `[0.0, 0.0]` | bindable, animatable | Current scroll offset in DIP (active axis is y for vertical, x for horizontal). |
 | `scrollBarVisibility` | `LNV_PROP_SCROLL_BAR_VISIBILITY` | `Enum` | `"auto"` | bindable | Main-axis scrollbar display policy. |
 

@@ -822,8 +822,57 @@ static void test_split_view_layout_drag_collapse_rtl_and_keys(void)
         t_ns += 16000000LL;
     }
     b0 = lnv_node_bounds(ui, p0);
+    b1 = lnv_node_bounds(ui, p1);
+    b2 = lnv_node_bounds(ui, p2);
     LNV_CHECK(fabsf(b0.w - 200.0f) < 2.0f);
+    LNV_CHECK(fabsf(b1.w - 100.0f) < 2.0f);
+    LNV_CHECK(fabsf(b2.w - 300.0f) < 2.0f);
     LNV_CHECK(fabsf(last_rs.before_size - 200.0f) < 2.0f);
+
+    /* Same-drag collapse and reverse-drag automatic expand (RFC-0014 §4.2, PR #107 #10). */
+    {
+        LnvEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_DOWN;
+        ev.timestamp_ns = t_ns;
+        ev.u.pointer.x = 202.0f;
+        ev.u.pointer.y = 100.0f;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        wx_step(ui, 608.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+
+        /* Drag past 50% minSize (80 * 0.5 = 40) -> collapses p0. */
+        ev.type = LNV_EVENT_POINTER_MOVE;
+        ev.timestamp_ns = t_ns;
+        ev.u.pointer.x = 20.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        wx_step(ui, 608.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+        LNV_CHECK(lnv_node_get_bool(ui, p0, LNV_PROP_SPLIT_VIEW_COLLAPSED));
+        LNV_CHECK(lnv_node_bounds(ui, p0).w < 0.5f);
+
+        /* Without releasing, drag back past threshold -> auto-expands p0! */
+        ev.timestamp_ns = t_ns;
+        ev.u.pointer.x = 120.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        wx_step(ui, 608.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+        LNV_CHECK(!lnv_node_get_bool(ui, p0, LNV_PROP_SPLIT_VIEW_COLLAPSED));
+        LNV_CHECK(fabsf(lnv_node_bounds(ui, p0).w - 118.0f) < 3.0f);
+
+        /* Return to 200 and release for subsequent tests. */
+        ev.timestamp_ns = t_ns;
+        ev.u.pointer.x = 202.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        ev.type = LNV_EVENT_POINTER_UP;
+        ev.timestamp_ns = t_ns + 1000000LL;
+        ev.u.pointer.buttons = 0u;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        wx_step(ui, 608.0f, 300.0f, t_ns + 1000000LL);
+        t_ns += 16000000LL;
+    }
 
     /* Non-live resize: drag does not relayout until POINTER_UP. */
     LNV_CHECK_OK(lnv_node_set_bool(ui, sv, LNV_PROP_LIVE_RESIZE, false));
@@ -853,7 +902,7 @@ static void test_split_view_layout_drag_collapse_rtl_and_keys(void)
         LNV_CHECK(fabsf(lnv_node_bounds(ui, p0).w - 180.0f) < 2.0f); /* applied on release! */
     }
 
-    /* Keyboard Home collapses collapsible p0 (width -> 0), then uncollapse and test RTL mirror! */
+    /* Keyboard Home collapses collapsible p0 (width -> 0), then drag edge splitter back open (PR #107 #10). */
     LNV_CHECK_OK(lnv_node_focus(ui, sv, LNV_FOCUS_TAB));
     {
         LnvEvent ke;
@@ -868,7 +917,54 @@ static void test_split_view_layout_drag_collapse_rtl_and_keys(void)
     LNV_CHECK(lnv_node_get_bool(ui, p0, LNV_PROP_SPLIT_VIEW_COLLAPSED));
     LNV_CHECK(lnv_node_bounds(ui, p0).w < 0.5f);
 
-    LNV_CHECK_OK(lnv_node_set_bool(ui, p0, LNV_PROP_SPLIT_VIEW_COLLAPSED, false));
+    /* Grab edge splitter 0 (at x=2) and drag right past threshold -> expands collapsed p0! */
+    LNV_CHECK_OK(lnv_node_set_bool(ui, sv, LNV_PROP_LIVE_RESIZE, true));
+    {
+        LnvEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_DOWN;
+        ev.timestamp_ns = t_ns;
+        ev.u.pointer.x = 2.0f;
+        ev.u.pointer.y = 100.0f;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        ev.type = LNV_EVENT_POINTER_MOVE;
+        ev.timestamp_ns = t_ns + 1000000LL;
+        ev.u.pointer.x = 102.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        ev.type = LNV_EVENT_POINTER_UP;
+        ev.timestamp_ns = t_ns + 2000000LL;
+        ev.u.pointer.buttons = 0u;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        wx_step(ui, 608.0f, 300.0f, t_ns + 2000000LL);
+        t_ns += 16000000LL;
+    }
+    LNV_CHECK(!lnv_node_get_bool(ui, p0, LNV_PROP_SPLIT_VIEW_COLLAPSED));
+    LNV_CHECK(fabsf(lnv_node_bounds(ui, p0).w - 100.0f) < 3.0f);
+
+    /* Tab traverses from splitter 0 to splitter 1, then Right resizes p1/p2 while leaving p0 untouched (PR #107 #11). */
+    {
+        float p0_before = lnv_node_bounds(ui, p0).w;
+        float p1_before = lnv_node_bounds(ui, p1).w;
+        float p2_before = lnv_node_bounds(ui, p2).w;
+        LnvEvent ke;
+        LNV_CHECK_OK(lnv_node_focus(ui, sv, LNV_FOCUS_TAB));
+        memset(&ke, 0, sizeof(ke));
+        ke.type = LNV_EVENT_KEY_DOWN;
+        ke.timestamp_ns = t_ns;
+        ke.u.key.key = LNV_KEY_TAB;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ke));
+        ke.timestamp_ns = t_ns + 1000000LL;
+        ke.u.key.key = LNV_KEY_RIGHT;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ke));
+        wx_step(ui, 608.0f, 300.0f, t_ns + 2000000LL);
+        t_ns += 16000000LL;
+        LNV_CHECK(fabsf(lnv_node_bounds(ui, p0).w - p0_before) < 1.5f);
+        LNV_CHECK(fabsf((lnv_node_bounds(ui, p1).w - p1_before) - 10.0f) < 2.0f);
+        LNV_CHECK(fabsf((p2_before - lnv_node_bounds(ui, p2).w) - 10.0f) < 2.0f);
+    }
+
     LNV_CHECK_OK(lnv_node_set_enum(ui, sv, LNV_PROP_DIRECTION, 2u)); /* RTL */
     wx_step(ui, 608.0f, 300.0f, t_ns);
     b0 = lnv_node_bounds(ui, p0);
@@ -911,6 +1007,348 @@ static void test_split_view_layout_drag_collapse_rtl_and_keys(void)
     LNV_CHECK_EQ_INT(stats.live_bytes, 0);
 }
 
+/* ==== Test 7: MOVE, Immediate Index Sync, Multi-Change Keys, Semantics, DOM Order & Var Anchor */
+
+typedef struct WxArrModel {
+    LnvListModel base;
+    uint64_t keys[512];
+    uint32_t count;
+    LnvListModelChangedFn cb;
+    void *cb_user;
+} WxArrModel;
+
+static uint32_t wx_am_count(const LnvListModel *m) { return ((const WxArrModel *)m)->count; }
+static uint64_t wx_am_key(const LnvListModel *m, uint32_t idx)
+{
+    const WxArrModel *am = (const WxArrModel *)m;
+    return idx < am->count ? am->keys[idx] : 0u;
+}
+static uint32_t wx_am_index_of_key(const LnvListModel *m, uint64_t key)
+{
+    const WxArrModel *am = (const WxArrModel *)m;
+    uint32_t i;
+    for (i = 0u; i < am->count; ++i) {
+        if (am->keys[i] == key) return i;
+    }
+    return LNV_LIST_NO_INDEX;
+}
+static LnvResult wx_am_subscribe(LnvListModel *m, LnvListModelChangedFn cb, void *user, uint64_t *out_tok)
+{
+    WxArrModel *am = (WxArrModel *)m;
+    am->cb = cb;
+    am->cb_user = user;
+    if (out_tok != NULL) *out_tok = 1u;
+    return LNV_OK;
+}
+static void wx_am_unsubscribe(LnvListModel *m, uint64_t tok)
+{
+    WxArrModel *am = (WxArrModel *)m;
+    LNV_UNUSED(tok);
+    am->cb = NULL;
+    am->cb_user = NULL;
+}
+
+static const LnvListModelVtbl g_wx_am_vtbl_with_lookup = {
+    (uint32_t)sizeof(LnvListModelVtbl), wx_am_count, wx_am_key, NULL, wx_am_index_of_key, wx_am_subscribe, wx_am_unsubscribe,
+};
+static const LnvListModelVtbl g_wx_am_vtbl_no_lookup = {
+    (uint32_t)sizeof(LnvListModelVtbl), wx_am_count, wx_am_key, NULL, NULL, wx_am_subscribe, wx_am_unsubscribe,
+};
+
+static void wx_am_move(WxArrModel *am, uint32_t from, uint32_t cnt, uint32_t to)
+{
+    uint64_t tmp[64];
+    LnvListChange ch;
+    memcpy(tmp, &am->keys[from], (size_t)cnt * sizeof(uint64_t));
+    if (to > from) {
+        memmove(&am->keys[from], &am->keys[from + cnt], (size_t)(to - from) * sizeof(uint64_t));
+    } else if (to < from) {
+        memmove(&am->keys[to + cnt], &am->keys[to], (size_t)(from - to) * sizeof(uint64_t));
+    }
+    memcpy(&am->keys[to], tmp, (size_t)cnt * sizeof(uint64_t));
+    memset(&ch, 0, sizeof(ch));
+    ch.kind = LNV_LIST_CHANGE_MOVE;
+    ch.index = from;
+    ch.count = cnt;
+    ch.to_index = to;
+    if (am->cb != NULL) am->cb(am->cb_user, &ch);
+}
+
+static void wx_del_tall60_bind(LnvUi *ui, LnvNode item, const LnvListModel *m, uint32_t index, void *user)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(index);
+    LNV_UNUSED(user);
+    (void)lnv_node_set_length(ui, item, LNV_PROP_HEIGHT, lnv_length_dp(60.0f));
+}
+
+static void test_list_view_move_immediate_semantics_and_var_anchor(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode lv = {0u};
+    WxArrModel am;
+    WxDelegateStats ds;
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+    uint32_t i;
+    int64_t t_ns = 16000000LL;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &lv));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), lv));
+    LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_ITEM_EXTENT, 30.0f));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, lv, LNV_PROP_SELECTION_MODE, 2u));
+
+    memset(&ds, 0, sizeof(ds));
+    del.create_item = wx_del_notext_create;
+    del.bind_item = wx_del_notext_bind;
+    del.user = &ds;
+    LNV_CHECK_OK(lnv_list_view_set_delegate(ui, lv, &del));
+
+    /* A. MOVE with AND without index_of_key: preserves selection, focus, and scroll anchor (PR #107 #1). */
+    for (i = 0u; i < 2u; ++i) {
+        uint32_t k, sel_in[2] = {2u, 3u};
+        LnvValue off_before, off_after;
+        memset(&am, 0, sizeof(am));
+        am.base.vtbl = (i == 0u) ? &g_wx_am_vtbl_with_lookup : &g_wx_am_vtbl_no_lookup;
+        am.count = 100u;
+        for (k = 0u; k < am.count; ++k) am.keys[k] = (uint64_t)(k + 1000u);
+
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, &am.base));
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+
+        LNV_CHECK_OK(lnv_list_view_set_selection(ui, lv, sel_in, 2u));
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, lv, 20u, LNV_LIST_SCROLL_START, false));
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+        LNV_CHECK_OK(lnv_node_get(ui, lv, LNV_PROP_SCROLL_OFFSET, &off_before));
+
+        /* Move [2, 3] to index 8 -> selected rows must remap to [8, 9], scroll anchor must NOT reset to 0! */
+        wx_am_move(&am, 2u, 2u, 8u);
+        LNV_CHECK_EQ_U64(lnv_list_view_selected_count(ui, lv), 2u);
+        LNV_CHECK(lnv_list_view_is_selected(ui, lv, 8u));
+        LNV_CHECK(lnv_list_view_is_selected(ui, lv, 9u));
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+        LNV_CHECK_OK(lnv_node_get(ui, lv, LNV_PROP_SCROLL_OFFSET, &off_after));
+        LNV_CHECK(fabsf(off_after.u.vec2.y - off_before.u.vec2.y) < 1.0f);
+
+        /* Move [8, 9] backward to index 1 -> selected rows remap to [1, 2]. */
+        wx_am_move(&am, 8u, 2u, 1u);
+        LNV_CHECK_EQ_U64(lnv_list_view_selected_count(ui, lv), 2u);
+        LNV_CHECK(lnv_list_view_is_selected(ui, lv, 1u));
+        LNV_CHECK(lnv_list_view_is_selected(ui, lv, 2u));
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+    }
+
+    /* B. Immediate index sync on INSERT / REMOVE and multi-change key accuracy before RESET (PR #107 #2 & #3). */
+    {
+        uint32_t k, sel_one;
+        LnvListChange ch;
+        memset(&am, 0, sizeof(am));
+        am.base.vtbl = &g_wx_am_vtbl_with_lookup;
+        am.count = 100u;
+        for (k = 0u; k < am.count; ++k) am.keys[k] = (uint64_t)(k + 2000u);
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, &am.base));
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+
+        /* Notify INSERT(100, 1) -> immediately set_selection({100}) BEFORE lnv_ui_update must succeed! */
+        am.keys[100] = 9999u;
+        am.count = 101u;
+        memset(&ch, 0, sizeof(ch));
+        ch.kind = LNV_LIST_CHANGE_INSERT;
+        ch.index = 100u;
+        ch.count = 1u;
+        am.cb(am.cb_user, &ch);
+        sel_one = 100u;
+        LNV_CHECK_OK(lnv_list_view_set_selection(ui, lv, &sel_one, 1u));
+        LNV_CHECK(lnv_list_view_is_selected(ui, lv, 100u));
+
+        /* Notify REMOVE(0, 1) -> immediately select new index 5 -> after update, selection MUST stay 5 (not 4)! */
+        memmove(&am.keys[0], &am.keys[1], 100u * sizeof(uint64_t));
+        am.count = 100u;
+        ch.kind = LNV_LIST_CHANGE_REMOVE;
+        ch.index = 0u;
+        ch.count = 1u;
+        am.cb(am.cb_user, &ch);
+        sel_one = 5u;
+        LNV_CHECK_OK(lnv_list_view_set_selection(ui, lv, &sel_one, 1u));
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+        LNV_CHECK_EQ_U64(lnv_list_view_selected_count(ui, lv), 1u);
+        LNV_CHECK(lnv_list_view_is_selected(ui, lv, 5u));
+
+        /* Same-frame REMOVE(5, 1) + INSERT(0, 1) then RESET (reverse): selected key must map accurately! */
+        {
+            uint32_t s2[2] = {5u, 7u};
+            uint64_t kept_key = am.keys[7];
+            LNV_CHECK_OK(lnv_list_view_set_selection(ui, lv, s2, 2u));
+
+            /* Remove index 5 (selected) -> only kept_key (now at index 6) remains selected. */
+            memmove(&am.keys[5], &am.keys[6], (size_t)(am.count - 6u) * sizeof(uint64_t));
+            am.count--;
+            ch.kind = LNV_LIST_CHANGE_REMOVE;
+            ch.index = 5u;
+            ch.count = 1u;
+            am.cb(am.cb_user, &ch);
+
+            /* Insert new row at 0 in the SAME frame -> kept_key moves to index 7. */
+            memmove(&am.keys[1], &am.keys[0], (size_t)am.count * sizeof(uint64_t));
+            am.keys[0] = 8888u;
+            am.count++;
+            ch.kind = LNV_LIST_CHANGE_INSERT;
+            ch.index = 0u;
+            ch.count = 1u;
+            am.cb(am.cb_user, &ch);
+
+            /* Reverse model + RESET -> kept_key moves to (count - 1 - 7) = 92! */
+            for (k = 0u; k < am.count / 2u; ++k) {
+                uint64_t tmp = am.keys[k];
+                am.keys[k] = am.keys[am.count - 1u - k];
+                am.keys[am.count - 1u - k] = tmp;
+            }
+            ch.kind = LNV_LIST_CHANGE_RESET;
+            ch.index = 0u;
+            ch.count = 0u;
+            am.cb(am.cb_user, &ch);
+            wx_step(ui, 400.0f, 300.0f, t_ns);
+            t_ns += 16000000LL;
+            LNV_CHECK_EQ_U64(lnv_list_view_selected_count(ui, lv), 1u);
+            LNV_CHECK(lnv_list_view_is_selected(ui, lv, wx_am_index_of_key(&am.base, kept_key)));
+        }
+    }
+
+    /* C. Semantics LNV_ROLE_LIST_ITEM + LNV_SEM_STATE_SELECTED & ascending DOM child order on upward scroll (#6, #7). */
+    {
+        LnvNode sem_children[64];
+        uint32_t sc, s0 = 10u;
+        LnvNode ch_h;
+        float prev_y = -1e9f;
+        uint32_t seen_selected = 0u;
+
+        LNV_CHECK_OK(lnv_list_view_set_selection(ui, lv, &s0, 1u));
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, lv, 30u, LNV_LIST_SCROLL_START, false));
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+        /* Scroll UP to row 8 so new top rows are inserted above existing realized rows. */
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, lv, 8u, LNV_LIST_SCROLL_START, false));
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+
+        sc = lnv_ui_semantic_children(ui, lv, sem_children, 64u);
+        LNV_CHECK(sc > 0u);
+        for (i = 0u; i < sc && i < 64u; ++i) {
+            LnvSemantics sem;
+            LNV_CHECK_OK(lnv_ui_semantics(ui, sem_children[i], &sem));
+            LNV_CHECK_EQ_U64(sem.role, LNV_ROLE_LIST_ITEM);
+            if ((sem.states & LNV_SEM_STATE_SELECTED) != 0u) seen_selected++;
+        }
+        LNV_CHECK_EQ_U64(seen_selected, 1u);
+
+        ch_h = lnv_node_first_child(ui, lv);
+        while (ch_h.id != 0u) {
+            LnvRect b = lnv_node_bounds(ui, ch_h);
+            LNV_CHECK(b.y > prev_y);
+            prev_y = b.y;
+            ch_h = lnv_node_next_sibling(ui, ch_h);
+        }
+    }
+
+    /* D. >4096 selection cap on RESET degrades cleanly to primary row (KI-049, PR #107 #4). */
+    {
+        WxListModel big_m;
+        uint32_t all_cnt;
+        LnvEvent ke;
+        memset(&big_m, 0, sizeof(big_m));
+        big_m.base.vtbl = &g_wx_lm_vtbl_with_lookup;
+        big_m.count = 5000u;
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, &big_m.base));
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+        LNV_CHECK_OK(lnv_node_focus(ui, lv, LNV_FOCUS_TAB));
+        memset(&ke, 0, sizeof(ke));
+        ke.type = LNV_EVENT_KEY_DOWN;
+        ke.timestamp_ns = t_ns;
+        ke.u.key.key = (LnvKey)'a';
+        ke.u.key.mods = LNV_MOD_CTRL;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ke));
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+        all_cnt = lnv_list_view_selected_count(ui, lv);
+        LNV_CHECK_EQ_U64(all_cnt, 5000u);
+        big_m.reversed = true;
+        wx_lm_notify(&big_m, LNV_LIST_CHANGE_RESET, 0u, 0u);
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+        LNV_CHECK(lnv_list_view_selected_count(ui, lv) <= 1u);
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, NULL));
+    }
+
+    /* E. Variable-height upward scroll anchor stability: est=32, actual=60 -> scroll up 1 wheel step = +48 dp (PR #107 #5). */
+    {
+        WxListModel vm;
+        LnvListViewDelegate vdel = lnv_list_view_delegate_default();
+        LnvNode anchor_child = {0u};
+        float anchor_y_before = 0.0f, anchor_y_after = 0.0f;
+        LnvNode ch_h;
+        LnvEvent we;
+        memset(&vm, 0, sizeof(vm));
+        vm.base.vtbl = &g_wx_lm_vtbl_with_lookup;
+        vm.count = 1000u;
+        vdel.create_item = wx_del_notext_create;
+        vdel.bind_item = wx_del_tall60_bind;
+        vdel.user = &ds;
+        LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_ITEM_EXTENT, 0.0f));
+        LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_ESTIMATED_ITEM_EXTENT, 32.0f));
+        LNV_CHECK_OK(lnv_list_view_set_delegate(ui, lv, &vdel));
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, &vm.base));
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+
+        /* Jump to middle (row 500) where rows above 500 are still unmeasured (est=32). */
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, lv, 500u, LNV_LIST_SCROLL_START, false));
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+
+        /* Find first visible child (bounds.y closest to >= 0). */
+        ch_h = lnv_node_first_child(ui, lv);
+        while (ch_h.id != 0u) {
+            LnvRect b = lnv_node_bounds(ui, ch_h);
+            if (b.y >= -1.0f && b.y < 60.0f) {
+                anchor_child = ch_h;
+                anchor_y_before = b.y;
+                break;
+            }
+            ch_h = lnv_node_next_sibling(ui, ch_h);
+        }
+        LNV_REQUIRE(anchor_child.id != 0u);
+
+        /* Scroll UP by 1 wheel notch (+1.0 -> -48 dp scroll offset -> visible row moves DOWN by +48 dp). */
+        memset(&we, 0, sizeof(we));
+        we.type = LNV_EVENT_POINTER_WHEEL;
+        we.timestamp_ns = t_ns;
+        we.u.pointer.x = 200.0f;
+        we.u.pointer.y = 150.0f;
+        we.u.pointer.wheel_y = 1.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &we));
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+
+        anchor_y_after = lnv_node_bounds(ui, anchor_child).y;
+        LNV_CHECK(fabsf((anchor_y_after - anchor_y_before) - 48.0f) < 1.5f);
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, NULL));
+    }
+
+    LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, NULL));
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_widgets_extended) = {
     {"ui.widgets.extended.list_view_registration_and_semantics", test_list_view_registration_and_semantics},
     {"ui.widgets.extended.list_view_tier1_zero_alloc_scroll", test_list_view_tier1_zero_alloc_scroll},
@@ -918,5 +1356,6 @@ LNV_TEST_SUITE(ui_widgets_extended) = {
     {"ui.widgets.extended.list_view_one_million_fixed_and_variable", test_list_view_one_million_fixed_and_variable},
     {"ui.widgets.extended.list_view_reset_anchoring_selection_and_keys", test_list_view_reset_anchoring_selection_and_keys},
     {"ui.widgets.extended.split_view_layout_drag_collapse_rtl_and_keys", test_split_view_layout_drag_collapse_rtl_and_keys},
+    {"ui.widgets.extended.list_view_move_immediate_semantics_and_var_anchor", test_list_view_move_immediate_semantics_and_var_anchor},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_extended);

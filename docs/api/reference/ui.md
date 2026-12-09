@@ -2335,6 +2335,18 @@ typedef struct LnvListViewDelegate {
 } LnvListViewDelegate;
 ```
 
+Item factory and binding delegate for `ListView` (RFC-0014 §3.2).
+
+Ownership & lifetime rules:
+- `create_item` (required): allocates and returns a detached subtree root in `*out_node` for `view_type`.
+  Ownership transfers to the `ListView`, which attaches, recycles, and eventually destroys the node.
+  Must not fail silently; return a non-OK `LnvResult` on error without setting `*out_node`.
+- `bind_item` (required): binds `model` row `index` into `item_node`. The `ListView` retains ownership of
+  `item_node`; `bind_item` must not destroy or reparent `item_node`.
+- `unbind_item` (optional): called before `item_node` is detached into the recycle pool or destroyed so the
+  application can detach bindings or release row-attached resources. Must not destroy or reparent `item_node`.
+- `user`: opaque caller context passed to all callbacks; must outlive the delegate registration.
+
 #### `lnv_list_view_delegate_default`
 
 ```c

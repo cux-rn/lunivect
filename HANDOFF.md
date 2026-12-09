@@ -4,11 +4,20 @@
 
 ---
 
-## 2026-12-09 · Neon · T3-UI-03：`ListView`、`LnvListModel` 与 `SplitView` 实现（`LNV_WIDGETS_EXTENDED`、`B-LIST-1M`、Gallery 新增页）（分支 `neon/T3-UI-03-listview-splitview`，指向 `main`）
+## 2026-12-09 · Neon · T3-UI-03：`ListView`、`LnvListModel` 与 `SplitView` 实现及 PR #107 审查修改（分支 `neon/T3-UI-03-listview-splitview`，指向 `main`）
 
-状态：`in progress`（按已接受的 RFC-0014 完成 `ListView` + `LnvListModel`、`SplitView`、`LNV_WIDGETS_EXTENDED`、`LNV_POPUP_SCRIM`、9 个新增语义角色、`B-LIST-1M` 基准与标准报告、Gallery 新增 `List & Split` 页及三后端 Golden；已修复 GCC `-O3 -Wnull-dereference` 警告并合并 `main`（含 PR #101/#102）；`win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 四个 Windows 预设及 `lunivect.dll`、`lnv_all_cpp_unity`、D3D11 + Vulkan (lavapipe) Gallery 13 页 Golden、`test_metagen.py`、`test_bench.py`、`check_repo.py` 全部通过；Linux GCC Release 复测待 CI）。
+状态：`in progress`（按已接受的 RFC-0014 完成实现，并完成 PR #107 全部 16 条审查意见（5 条阻塞项 #1/#2/#6/#9/#10 及 #3/#5/#7/#8/#11/#12/#13/#15 全部落实并补测；#4 4096 键上限、#6 `LNV_ROLE_SPLITTER` 虚拟子节点、#14 `float scrollOffset` 精度分别写入文档/特性矩阵与 `KNOWN_ISSUES.md` 的 `KI-049`/`KI-050`/`KI-051`；#16 说明 39 张 Gallery Golden 变更来源与 CI run id）。本机 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 四个 Windows 预设、D3D11 + Vulkan (lavapipe) Gallery 13 页 Golden、`test_metagen.py`、`check_repo.py` 全部通过；Linux/macOS/Android 待 CI 复测，待 Claude 复查后打 `merge-on-green`）。
 
 ### 做了什么
+- **PR #107 审查修改（16 条逐项落实）**：
+  - **#1（`MOVE` 完整实现）**：`src/ui/widgets/widget_list_view.c` 按 `to_index` 语义实现 `LNV_LIST_CHANGE_MOVE`（含 O(R log R) 选区区间重排、Fenwick 三次翻转零分配块旋转、主选/焦点/锚点与已实例化行下标同步及滚动锚点补偿，仅非法区间降级 `RESET`），补测有/无 `index_of_key` 两种模型；
+  - **#2 + #3（变更下标即时生效与多变更键准确）**：`lnv_wlv_on_model_changed_` 在非重入时即时应用计数/选区/焦点/锚点/已实例化下标/Fenwick 平移，将节点回收、`bind_item`、布局与 `onSelectionChange` 留到 `lnv_ui_update` 阶段 1d，补测通知 `INSERT` 后立刻 `set_selection` 及同帧 `REMOVE`+`INSERT`+`RESET`；
+  - **#4（>4096 选区键上限）**：写入 `metadata/widgets/ListView.json`、重生成 `docs/api/widgets/ListView.md`、`docs/rfc/0014-phase3-widgets-and-list-model.md`，登记 `KI-049` 并补 5,000 行 `Ctrl+A` + `RESET` 测试；
+  - **#5（变高向上滚动锚点稳定）**：`lnv_wlv_sync_window_` 在 Pass 3 测量前后累计锚点行前高度增量差补回 `scroll_pos_d`，补测估高 32 / 实高 60 跳到第 500 行后上滚一格位移恰为 +48 dp；
+  - **#6（语义角色）**：`src/ui/ui_semantics.c` 为 `ListView` 已实例化直接子行赋 `LNV_ROLE_LIST_ITEM` 并映射 `LNV_STATE_SELECTED` → `LNV_SEM_STATE_SELECTED`（已补测）；`SplitView` 虚拟分隔条子语义节点在 `docs/status/feature-matrix.md` 与 `KI-050` 登记；
+  - **#7 + #8（DOM 子节点序与焦点行指示）**：`lnv_wlv_sync_window_` 零分配按升序 `index` 重连子链表（补上滚顺序测试）；`lnv_wlv_draw_` 在 `LNV_STATE_FOCUS_VISIBLE` 时为焦点行绘制 `color.focusRing` 1.5 dp 边框；
+  - **#9 + #10 + #11 + #12（`SplitView` 四项修复）**：`src/ui/widgets/widget_split_view.c` 记录未钳位 `fill` 面板的 `px_per_fill` 并在拖拽时按 `new_px / px_per_fill` 换算权重（补测 `p0≈200, p1≈100, p2≈300`）；保留已折叠面板边缘分隔条并在展开时清除 `LNV_PROP_SPLIT_VIEW_COLLAPSED`（补测同一次拖拽折叠再展开 + 折叠后再拖展开）；支持 `Tab`/`Shift+Tab` 遍历内部分隔条并绘制焦点指示；`Home`/`End` 同时钳位两侧 `[min_px, max_px]`；
+  - **#13 + #14 + #15 + #16**：`include/lunivect/ui.h` 补齐 `LnvListViewDelegate` 所有权注释并重生成 `docs/api/reference/ui.md`；`float scrollOffset` 精度登记 `KI-051`；Fenwick 改为 2× 扩容并在修改 `orientation` 时清空；PR 描述补充 39 张 Gallery Golden 变更说明与 CI run id。
 - **公共 C API 与元数据管线（RFC-0014 §2–§6）**：
   - `include/lunivect/ui.h`：新增 `LNV_WIDGETS_EXTENDED = 0x4u`、9 个语义角色（`LNV_ROLE_LIST_ITEM`..`LNV_ROLE_TAB_PANEL`）、`LNV_POPUP_SCRIM = 0x8u`、`LnvListModel` SPI（含可选 `index_of_key`）、`LnvListViewDelegate`、`LnvListSelectionEventArgs` / `LnvListItemEventArgs` / `LnvSplitResizeEventArgs` 及 9 个 `lnv_list_view_*` 函数；
   - `metadata/widgets/{ListView,SplitView}.json`、`metadata/ids.json`、`metadata/metadata.schema.json`、`metadata/themes/{light,dark,high_contrast}.json`、`tools/metagen/`：新增 `ListView`/`SplitView` 元数据与主题令牌（`color.scrim`、`color.splitter`、`color.splitter.hover`、`color.list.selected`、`color.list.hover`），重生成全部 38 份元数据产物与 API 参考文档；

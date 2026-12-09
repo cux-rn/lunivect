@@ -26,6 +26,8 @@ typedef struct LnvUiListActive_ {
     LnvNode node;
     float extent;
     bool keep;
+    bool pending_recycle;
+    bool pending_rebind;
 } LnvUiListActive_;
 
 typedef struct LnvUiListPoolBucket_ {
@@ -56,10 +58,13 @@ typedef struct LnvUiListViewState_ {
     float *fenwick_delta; /* measured[i] - est */
     float *fenwick_bit;   /* 1-indexed Fenwick tree of fenwick_delta */
 
-    /* Batched model notifications flushed in lnv_ui_update step 1d. */
+    /* Batched/re-entrant model notifications flushed in lnv_ui_update step 1d. */
     LnvListChange pending[LNV_WLV_PENDING_CAP];
     uint32_t pending_count;
     bool pending_reset;
+    bool pending_work;
+    bool pending_sel_event;
+    bool in_sync_or_flush;
     bool needs_rebind_all;
 
     /* Scroll state (double-precision main-axis offset for exact 1M-row positioning). */
@@ -81,8 +86,9 @@ typedef struct LnvUiListViewState_ {
     double anchor_offset;
 
     /* Range-compressed selection + cached keys for RESET remapping. */
-    LnvVec sel_ranges; /* LnvUiListRange_ */
-    LnvVec sel_keys;   /* uint64_t (cached when selected_count <= LNV_WLV_KEY_CACHE_CAP) */
+    LnvVec sel_ranges;     /* LnvUiListRange_ */
+    LnvVec sel_ranges_tmp; /* LnvUiListRange_ (reused scratch for MOVE) */
+    LnvVec sel_keys;       /* uint64_t (cached when selected_count <= LNV_WLV_KEY_CACHE_CAP) */
     bool sel_keys_complete;
     uint32_t primary_index;
     uint64_t primary_key;
@@ -225,10 +231,12 @@ static LnvResult lnv_wlv_fenwick_ensure_(LnvUi *ui, LnvUiListViewState_ *st, uin
         return LNV_OK;
     }
     if (count > st->fenwick_cap) {
+        uint32_t new_cap = (st->fenwick_cap == 0u) ? count : (st->fenwick_cap > LNV_LIST_MAX_ITEMS / 2u ? LNV_LIST_MAX_ITEMS : st->fenwick_cap * 2u);
         size_t d_bytes = 0u, b_bytes = 0u;
         float *nd, *nb;
-        if (lnv_mul_overflow_size((size_t)count, sizeof(float), &d_bytes) ||
-            lnv_mul_overflow_size((size_t)count + 1u, sizeof(float), &b_bytes)) {
+        if (new_cap < count) new_cap = count;
+        if (lnv_mul_overflow_size((size_t)new_cap, sizeof(float), &d_bytes) ||
+            lnv_mul_overflow_size((size_t)new_cap + 1u, sizeof(float), &b_bytes)) {
             return LNV_ERR_OUT_OF_MEMORY;
         }
         nd = (float *)lnv_alloc(ui->alloc, d_bytes, LNV_ALIGNOF(float));
@@ -246,7 +254,7 @@ static LnvResult lnv_wlv_fenwick_ensure_(LnvUi *ui, LnvUiListViewState_ *st, uin
         lnv_wlv_fenwick_free_(ui, st);
         st->fenwick_delta = nd;
         st->fenwick_bit = nb;
-        st->fenwick_cap = count;
+        st->fenwick_cap = new_cap;
         st->fenwick_len = count;
         lnv_wlv_fenwick_rebuild_(st);
     } else if (count > st->fenwick_len) {
@@ -642,24 +650,57 @@ static void lnv_wlv_capture_anchor_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiL
 
 /* ==== Model Change Notification & Batch Flush (RFC-0014 §2) ================================== */
 
-static void lnv_wlv_on_model_changed_(void *user, const LnvListChange *change)
+static void lnv_wlv_reverse_floats_(float *arr, uint32_t lo, uint32_t hi_excl)
 {
-    LnvUiListViewState_ *st = (LnvUiListViewState_ *)user;
-    LnvUiNode_ *n;
-    if (st == NULL || st->ui == NULL || change == NULL) return;
-    n = lnv_ui_get_node_(st->ui, st->self_node);
-    if (n == NULL) return;
-    if (change->kind == LNV_LIST_CHANGE_RESET || st->pending_reset || st->pending_count >= LNV_WLV_PENDING_CAP) {
-        st->pending_reset = true;
-        st->pending_count = 0u;
-    } else {
-        st->pending[st->pending_count++] = *change;
+    while (lo + 1u < hi_excl) {
+        float tmp = arr[lo];
+        arr[lo] = arr[hi_excl - 1u];
+        arr[hi_excl - 1u] = tmp;
+        lo++;
+        hi_excl--;
     }
-    lnv_ui_mark_node_dirty_(st->ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
-                                           LNV_UI_DIRTY_SEMANTICS);
 }
 
-static void lnv_wlv_apply_reset_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ *st)
+static uint32_t lnv_wlv_map_move_index_(uint32_t idx, uint32_t from, uint32_t cnt, uint32_t to)
+{
+    if (idx == LNV_LIST_NO_INDEX) return LNV_LIST_NO_INDEX;
+    if (idx >= from && idx < from + cnt) return to + (idx - from);
+    if (to > from) {
+        if (idx >= from + cnt && idx < to + cnt) return idx - cnt;
+    } else if (to < from) {
+        if (idx >= to && idx < from) return idx + cnt;
+    }
+    return idx;
+}
+
+static int lnv_wlv_range_cmp_(const void *a, const void *b)
+{
+    const LnvUiListRange_ *ra = (const LnvUiListRange_ *)a;
+    const LnvUiListRange_ *rb = (const LnvUiListRange_ *)b;
+    if (ra->start < rb->start) return -1;
+    if (ra->start > rb->start) return 1;
+    if (ra->end < rb->end) return -1;
+    if (ra->end > rb->end) return 1;
+    return 0;
+}
+
+static void lnv_wlv_sort_active_by_index_(LnvUiListViewState_ *st)
+{
+    size_t i, j;
+    for (i = 1u; i < st->active.count; ++i) {
+        LnvUiListActive_ key = *LNV_VEC_AT(&st->active, LnvUiListActive_, i);
+        j = i;
+        while (j > 0u) {
+            LnvUiListActive_ *prev = LNV_VEC_AT(&st->active, LnvUiListActive_, j - 1u);
+            if (prev->index <= key.index) break;
+            *LNV_VEC_AT(&st->active, LnvUiListActive_, j) = *prev;
+            j--;
+        }
+        *LNV_VEC_AT(&st->active, LnvUiListActive_, j) = key;
+    }
+}
+
+static void lnv_wlv_apply_reset_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ *st)
 {
     uint32_t new_count = lnv_wlv_model_count_(st);
     uint32_t old_sel_count = lnv_wlv_sel_count_(st);
@@ -667,14 +708,21 @@ static void lnv_wlv_apply_reset_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ *
     double fixed_ext = lnv_wlv_item_extent_(ui, n);
     double est = lnv_wlv_est_extent_(ui, n);
     double gap = lnv_wlv_gap_(ui, n);
+    size_t i;
 
     /* Reset Fenwick deltas (rows have changed identity/order). */
     if (st->fenwick_delta != NULL) {
         lnv_wlv_fenwick_free_(ui, st);
     }
     st->cached_count = new_count;
-    lnv_wlv_recycle_all_active_(ui, st, false);
+    for (i = 0u; i < st->active.count; ++i) {
+        LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
+        a->pending_recycle = true;
+        a->pending_rebind = false;
+        a->index = LNV_LIST_NO_INDEX;
+    }
     st->needs_rebind_all = true;
+    st->pending_work = true;
 
     if (has_lookup && new_count > 0u) {
         /* 1. Remap scroll anchor by anchor_key. */
@@ -702,7 +750,7 @@ static void lnv_wlv_apply_reset_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ *
             st->focused_key = 0u;
         }
 
-        /* 3. Remap selection by cached keys (or primary_key). */
+        /* 3. Remap selection by cached keys (or primary_key when > LNV_WLV_KEY_CACHE_CAP). */
         st->sel_ranges.count = 0u;
         if (st->primary_key != 0u) {
             uint32_t np = st->model->vtbl->index_of_key(st->model, st->primary_key);
@@ -712,7 +760,6 @@ static void lnv_wlv_apply_reset_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ *
             st->primary_index = LNV_LIST_NO_INDEX;
         }
         if (st->sel_keys_complete && st->sel_keys.count > 0u) {
-            size_t i;
             for (i = 0u; i < st->sel_keys.count; ++i) {
                 uint64_t k = *LNV_VEC_AT(&st->sel_keys, uint64_t, i);
                 uint32_t ni = st->model->vtbl->index_of_key(st->model, k);
@@ -725,7 +772,7 @@ static void lnv_wlv_apply_reset_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ *
         }
         lnv_wlv_sel_snapshot_keys_(st);
         if (old_sel_count > 0u || lnv_wlv_sel_count_(st) > 0u) {
-            lnv_wlv_emit_selection_change_(ui, st);
+            st->pending_sel_event = true;
         }
     } else {
         /* No index_of_key (or empty model): clear selection, reset focus, scroll back to top (RFC-0014 §2). */
@@ -739,12 +786,12 @@ static void lnv_wlv_apply_reset_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ *
         st->has_anchor = false;
         lnv_wlv_set_scroll_d_(ui, n, st, 0.0, false);
         if (old_sel_count > 0u) {
-            lnv_wlv_emit_selection_change_(ui, st);
+            st->pending_sel_event = true;
         }
     }
 }
 
-static void lnv_wlv_apply_one_change_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ *st, const LnvListChange *c)
+static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ *st, const LnvListChange *c)
 {
     double fixed_ext = lnv_wlv_item_extent_(ui, n);
     double est = lnv_wlv_est_extent_(ui, n);
@@ -756,12 +803,9 @@ static void lnv_wlv_apply_one_change_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSta
         if (c->count == 0u) return;
         for (i = 0u; i < st->active.count; ++i) {
             LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
-            if (a->index >= c->index && a->index < c->index + c->count) {
-                if (st->has_delegate && st->delegate.bind_item != NULL && st->model != NULL) {
-                    ui->callback_depth++;
-                    st->delegate.bind_item(ui, a->node, st->model, a->index, st->delegate.user);
-                    ui->callback_depth--;
-                }
+            if (!a->pending_recycle && a->index >= c->index && a->index < c->index + c->count) {
+                a->pending_rebind = true;
+                st->pending_work = true;
             }
         }
         return;
@@ -772,33 +816,32 @@ static void lnv_wlv_apply_one_change_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSta
         uint32_t cnt = c->count;
         uint32_t new_count;
         if (cnt == 0u || idx > old_count) {
-            lnv_wlv_apply_reset_(ui, n, st);
+            lnv_wlv_apply_reset_state_(ui, n, st);
             return;
         }
-        new_count = old_count + cnt;
-        if (new_count > LNV_LIST_MAX_ITEMS) new_count = LNV_LIST_MAX_ITEMS;
+        new_count = (old_count <= LNV_LIST_MAX_ITEMS - cnt) ? (old_count + cnt) : LNV_LIST_MAX_ITEMS;
         if (st->fenwick_delta != NULL) {
             if (lnv_wlv_fenwick_ensure_(ui, st, new_count) == LNV_OK && idx < old_count) {
-                memmove(st->fenwick_delta + idx + cnt, st->fenwick_delta + idx,
-                        (size_t)(old_count - idx) * sizeof(float));
+                uint32_t move_n = (old_count - idx <= new_count - idx - cnt) ? (old_count - idx) : (new_count - idx - cnt);
+                if (move_n > 0u) {
+                    memmove(st->fenwick_delta + idx + cnt, st->fenwick_delta + idx, (size_t)move_n * sizeof(float));
+                }
                 memset(st->fenwick_delta + idx, 0, (size_t)cnt * sizeof(float));
                 lnv_wlv_fenwick_rebuild_(st);
             }
         }
         st->cached_count = new_count;
-        /* Shift realized indices >= idx. */
+        st->pending_work = true;
         for (i = 0u; i < st->active.count; ++i) {
             LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
-            if (a->index >= idx) a->index += cnt;
+            if (!a->pending_recycle && a->index >= idx) a->index += cnt;
         }
-        /* Shift selection ranges. */
         for (i = 0u; i < st->sel_ranges.count; ++i) {
             LnvUiListRange_ *r = LNV_VEC_AT(&st->sel_ranges, LnvUiListRange_, i);
             if (r->start >= idx) {
                 r->start += cnt;
                 r->end += cnt;
             } else if (r->end >= idx) {
-                /* Split range around inserted gap. */
                 LnvUiListRange_ right;
                 right.start = idx + cnt;
                 right.end = r->end + cnt;
@@ -816,7 +859,6 @@ static void lnv_wlv_apply_one_change_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSta
         }
         if (st->primary_index != LNV_LIST_NO_INDEX && st->primary_index >= idx) st->primary_index += cnt;
         if (st->focused_index != LNV_LIST_NO_INDEX && st->focused_index >= idx) st->focused_index += cnt;
-        /* Scroll anchoring: if inserted at or above anchor, compensate scroll_pos_d so viewport doesn't jump. */
         if (st->has_anchor && idx <= st->anchor_index) {
             double shift = (double)cnt * ((fixed_ext > 0.0 ? fixed_ext : est) + gap);
             st->anchor_index += cnt;
@@ -832,7 +874,7 @@ static void lnv_wlv_apply_one_change_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSta
         double removed_extent = 0.0;
         bool sel_changed = false;
         if (cnt == 0u || idx >= old_count || cnt > old_count - idx) {
-            lnv_wlv_apply_reset_(ui, n, st);
+            lnv_wlv_apply_reset_state_(ui, n, st);
             return;
         }
         end_excl = idx + cnt;
@@ -850,23 +892,18 @@ static void lnv_wlv_apply_one_change_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSta
             lnv_wlv_fenwick_rebuild_(st);
         }
         st->cached_count = old_count - cnt;
-        /* Recycle active rows in [idx, end_excl), shift active rows >= end_excl. */
-        st->active_tmp.count = 0u;
+        st->pending_work = true;
         for (i = 0u; i < st->active.count; ++i) {
-            LnvUiListActive_ a = *LNV_VEC_AT(&st->active, LnvUiListActive_, i);
-            if (a.index >= idx && a.index < end_excl) {
-                lnv_wlv_recycle_node_(ui, st, a.view_type, a.node, 256u);
-            } else {
-                if (a.index >= end_excl) a.index -= cnt;
-                (void)lnv_vec_push(&st->active_tmp, &a);
+            LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
+            if (a->pending_recycle) continue;
+            if (a->index >= idx && a->index < end_excl) {
+                a->pending_recycle = true;
+                a->pending_rebind = false;
+                a->index = LNV_LIST_NO_INDEX;
+            } else if (a->index >= end_excl) {
+                a->index -= cnt;
             }
         }
-        {
-            LnvVec tmp = st->active;
-            st->active = st->active_tmp;
-            st->active_tmp = tmp;
-        }
-        /* Update selection ranges. */
         {
             size_t w = 0u;
             for (i = 0u; i < st->sel_ranges.count; ++i) {
@@ -878,7 +915,6 @@ static void lnv_wlv_apply_one_change_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSta
                     r.end -= cnt;
                     *LNV_VEC_AT(&st->sel_ranges, LnvUiListRange_, w++) = r;
                 } else {
-                    /* Overlaps [idx, end_excl). */
                     uint32_t keep_left = (r.start < idx) ? (idx - r.start) : 0u;
                     uint32_t keep_right = (r.end >= end_excl) ? (r.end - end_excl + 1u) : 0u;
                     sel_changed = true;
@@ -891,7 +927,6 @@ static void lnv_wlv_apply_one_change_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSta
                 }
             }
             st->sel_ranges.count = w;
-            /* Coalesce touching ranges created by removing a gap between two selected ranges. */
             if (st->sel_ranges.count > 1u) {
                 size_t cw = 0u;
                 for (i = 1u; i < st->sel_ranges.count; ++i) {
@@ -924,53 +959,246 @@ static void lnv_wlv_apply_one_change_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSta
                 st->focused_index -= cnt;
             }
         }
-        if (st->has_anchor && idx < st->anchor_index) {
-            st->anchor_index = (end_excl <= st->anchor_index) ? (st->anchor_index - cnt) : idx;
-            lnv_wlv_set_scroll_d_(ui, n, st, st->scroll_pos_d - removed_extent, false);
-        } else {
-            lnv_wlv_set_scroll_d_(ui, n, st, st->scroll_pos_d, false);
+        if (st->has_anchor) {
+            if (idx < st->anchor_index) {
+                st->anchor_index = (end_excl <= st->anchor_index) ? (st->anchor_index - cnt) : idx;
+                if (st->cached_count == 0u) {
+                    st->has_anchor = false;
+                } else {
+                    if (st->anchor_index >= st->cached_count) st->anchor_index = st->cached_count - 1u;
+                    st->anchor_key = lnv_wlv_model_key_(st, st->anchor_index);
+                }
+                lnv_wlv_set_scroll_d_(ui, n, st, st->scroll_pos_d - removed_extent, false);
+            } else {
+                if (st->anchor_index >= idx && st->anchor_index < end_excl) {
+                    if (st->cached_count == 0u) {
+                        st->has_anchor = false;
+                    } else {
+                        if (st->anchor_index >= st->cached_count) st->anchor_index = st->cached_count - 1u;
+                        st->anchor_key = lnv_wlv_model_key_(st, st->anchor_index);
+                    }
+                }
+                lnv_wlv_set_scroll_d_(ui, n, st, st->scroll_pos_d, false);
+            }
         }
         if (sel_changed) {
             lnv_wlv_sel_snapshot_keys_(st);
-            lnv_wlv_emit_selection_change_(ui, st);
+            st->pending_sel_event = true;
         }
         return;
     }
 
-    /* MOVE or unknown: cleanly reconcile via RESET (uses index_of_key when available). */
-    lnv_wlv_apply_reset_(ui, n, st);
+    if (c->kind == LNV_LIST_CHANGE_MOVE) {
+        uint32_t from = c->index;
+        uint32_t cnt = c->count;
+        uint32_t to = c->to_index;
+        double anchor_off_before = 0.0;
+        if (cnt == 0u || from >= old_count || cnt > old_count - from || to > old_count - cnt) {
+            lnv_wlv_apply_reset_state_(ui, n, st);
+            return;
+        }
+        if (to == from) return;
+        if (st->has_anchor && st->anchor_index < old_count) {
+            anchor_off_before = lnv_wlv_offset_of_(st, fixed_ext, est, gap, st->anchor_index);
+        }
+        /* Rotate Fenwick deltas in-place via 3-reversal block rotate (zero heap allocs). */
+        if (st->fenwick_delta != NULL && st->fenwick_len > 0u) {
+            uint32_t flen = st->fenwick_len;
+            if (to > from && to + cnt <= flen) {
+                lnv_wlv_reverse_floats_(st->fenwick_delta, from, from + cnt);
+                lnv_wlv_reverse_floats_(st->fenwick_delta, from + cnt, to + cnt);
+                lnv_wlv_reverse_floats_(st->fenwick_delta, from, to + cnt);
+                lnv_wlv_fenwick_rebuild_(st);
+            } else if (to < from && from + cnt <= flen) {
+                lnv_wlv_reverse_floats_(st->fenwick_delta, to, from);
+                lnv_wlv_reverse_floats_(st->fenwick_delta, from, from + cnt);
+                lnv_wlv_reverse_floats_(st->fenwick_delta, to, from + cnt);
+                lnv_wlv_fenwick_rebuild_(st);
+            }
+        }
+        /* Remap realized active row indices & keep sorted ascending (pending_recycle rows sit at LNV_LIST_NO_INDEX). */
+        for (i = 0u; i < st->active.count; ++i) {
+            LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
+            if (!a->pending_recycle) {
+                a->index = lnv_wlv_map_move_index_(a->index, from, cnt, to);
+            }
+        }
+        lnv_wlv_sort_active_by_index_(st);
+
+        /* Remap range-compressed selection in O(R log R) without expanding ranges. */
+        if (st->sel_ranges.count > 0u) {
+            uint32_t span_lo = (to < from) ? to : from;
+            uint32_t span_hi = (to > from) ? (to + cnt - 1u) : (from + cnt - 1u);
+            uint32_t moved_lo = from;
+            uint32_t moved_hi = from + cnt - 1u;
+            st->sel_ranges_tmp.count = 0u;
+            for (i = 0u; i < st->sel_ranges.count; ++i) {
+                LnvUiListRange_ r = *LNV_VEC_AT(&st->sel_ranges, LnvUiListRange_, i);
+                /* Cut points dividing [r.start, r.end] into uniformly-shifted sub-intervals. */
+                uint32_t cuts[6];
+                uint32_t nc = 0u, ci;
+                uint32_t cur_s = r.start;
+                if (span_lo > r.start && span_lo <= r.end) cuts[nc++] = span_lo;
+                if (moved_lo > r.start && moved_lo <= r.end) cuts[nc++] = moved_lo;
+                if (moved_hi + 1u > r.start && moved_hi + 1u <= r.end) cuts[nc++] = moved_hi + 1u;
+                if (span_hi + 1u > r.start && span_hi + 1u <= r.end) cuts[nc++] = span_hi + 1u;
+                /* Sort up to 4 cut points ascending and deduplicate. */
+                for (ci = 1u; ci < nc; ++ci) {
+                    uint32_t v = cuts[ci], j = ci;
+                    while (j > 0u && cuts[j - 1u] > v) {
+                        cuts[j] = cuts[j - 1u];
+                        j--;
+                    }
+                    cuts[j] = v;
+                }
+                for (ci = 0u; ci <= nc; ++ci) {
+                    uint32_t seg_end = (ci < nc) ? (cuts[ci] - 1u) : r.end;
+                    if (ci < nc && cuts[ci] <= cur_s) continue;
+                    if (cur_s <= seg_end) {
+                        LnvUiListRange_ mr;
+                        mr.start = lnv_wlv_map_move_index_(cur_s, from, cnt, to);
+                        mr.end = lnv_wlv_map_move_index_(seg_end, from, cnt, to);
+                        (void)lnv_vec_push(&st->sel_ranges_tmp, &mr);
+                        cur_s = seg_end + 1u;
+                    }
+                }
+            }
+            if (st->sel_ranges_tmp.count > 1u) {
+                qsort(st->sel_ranges_tmp.data, st->sel_ranges_tmp.count, sizeof(LnvUiListRange_), lnv_wlv_range_cmp_);
+                {
+                    size_t cw = 0u;
+                    for (i = 1u; i < st->sel_ranges_tmp.count; ++i) {
+                        LnvUiListRange_ *prev = LNV_VEC_AT(&st->sel_ranges_tmp, LnvUiListRange_, cw);
+                        LnvUiListRange_ *cur = LNV_VEC_AT(&st->sel_ranges_tmp, LnvUiListRange_, i);
+                        if (prev->end + 1u >= cur->start) {
+                            if (cur->end > prev->end) prev->end = cur->end;
+                        } else {
+                            *LNV_VEC_AT(&st->sel_ranges_tmp, LnvUiListRange_, ++cw) = *cur;
+                        }
+                    }
+                    st->sel_ranges_tmp.count = cw + 1u;
+                }
+            }
+            {
+                LnvVec sw = st->sel_ranges;
+                st->sel_ranges = st->sel_ranges_tmp;
+                st->sel_ranges_tmp = sw;
+            }
+        }
+
+        if (st->primary_index != LNV_LIST_NO_INDEX) {
+            st->primary_index = lnv_wlv_map_move_index_(st->primary_index, from, cnt, to);
+        }
+        if (st->focused_index != LNV_LIST_NO_INDEX) {
+            st->focused_index = lnv_wlv_map_move_index_(st->focused_index, from, cnt, to);
+        }
+        if (st->has_anchor && st->anchor_index < old_count) {
+            double anchor_off_after;
+            st->anchor_index = lnv_wlv_map_move_index_(st->anchor_index, from, cnt, to);
+            anchor_off_after = lnv_wlv_offset_of_(st, fixed_ext, est, gap, st->anchor_index);
+            lnv_wlv_set_scroll_d_(ui, n, st, st->scroll_pos_d + (anchor_off_after - anchor_off_before), false);
+        }
+        lnv_wlv_sel_snapshot_keys_(st);
+        st->pending_work = true;
+        return;
+    }
+
+    lnv_wlv_apply_reset_state_(ui, n, st);
+}
+
+static void lnv_wlv_on_model_changed_(void *user, const LnvListChange *change)
+{
+    LnvUiListViewState_ *st = (LnvUiListViewState_ *)user;
+    LnvUiNode_ *n;
+    if (st == NULL || st->ui == NULL || change == NULL) return;
+    n = lnv_ui_get_node_(st->ui, st->self_node);
+    if (n == NULL) return;
+
+    /* Update index-based state immediately while model reflects this exact change (RFC-0014 §2);
+     * defer node recycling, rebinding, layout, and onSelectionChange dispatch to lnv_ui_update step 1d.
+     * Re-entrant notifications arriving during sync/flush queue into st->pending[]. */
+    if (st->in_sync_or_flush || st->pending_reset || st->pending_count > 0u) {
+        if (change->kind == LNV_LIST_CHANGE_RESET || st->pending_reset || st->pending_count >= LNV_WLV_PENDING_CAP) {
+            st->pending_reset = true;
+            st->pending_count = 0u;
+        } else {
+            st->pending[st->pending_count++] = *change;
+        }
+    } else {
+        lnv_wlv_apply_change_state_(st->ui, n, st, change);
+    }
+
+    lnv_ui_mark_node_dirty_(st->ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
+                                           LNV_UI_DIRTY_SEMANTICS);
 }
 
 static void lnv_wlv_flush_one_(LnvUi *ui, LnvNode handle)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, handle);
     LnvUiListViewState_ *st;
-    uint32_t i;
+    size_t i;
     if (n == NULL || n->widget_state == NULL) return;
     st = (LnvUiListViewState_ *)n->widget_state;
-    if (!st->pending_reset && st->pending_count == 0u) return;
+    if (!st->pending_reset && st->pending_count == 0u && !st->pending_work && !st->pending_sel_event) return;
 
+    st->in_sync_or_flush = true;
+
+    /* 1. Drain any re-entrant queued model changes. */
     if (st->pending_reset) {
         st->pending_reset = false;
         st->pending_count = 0u;
-        lnv_wlv_apply_reset_(ui, n, st);
-    } else {
+        lnv_wlv_apply_reset_state_(ui, n, st);
+    } else if (st->pending_count > 0u) {
         LnvListChange local[LNV_WLV_PENDING_CAP];
         uint32_t cnt = st->pending_count;
+        uint32_t k;
         memcpy(local, st->pending, (size_t)cnt * sizeof(LnvListChange));
         st->pending_count = 0u;
-        for (i = 0u; i < cnt; ++i) {
-            lnv_wlv_apply_one_change_(ui, n, st, &local[i]);
+        for (k = 0u; k < cnt; ++k) {
+            lnv_wlv_apply_change_state_(ui, n, st, &local[k]);
             if (st->pending_reset) {
                 st->pending_reset = false;
                 st->pending_count = 0u;
-                lnv_wlv_apply_reset_(ui, n, st);
+                lnv_wlv_apply_reset_state_(ui, n, st);
                 break;
             }
         }
-        /* Reconcile cached_count with live model count in case caller coalesced changes. */
-        st->cached_count = lnv_wlv_model_count_(st);
     }
+
+    /* 2. Recycle active rows marked removed/reset & rebind rows marked updated. */
+    if (st->pending_work) {
+        st->pending_work = false;
+        st->active_tmp.count = 0u;
+        for (i = 0u; i < st->active.count; ++i) {
+            LnvUiListActive_ a = *LNV_VEC_AT(&st->active, LnvUiListActive_, i);
+            if (a.pending_recycle) {
+                lnv_wlv_recycle_node_(ui, st, a.view_type, a.node, 256u);
+            } else {
+                if (a.pending_rebind && st->has_delegate && st->delegate.bind_item != NULL && st->model != NULL &&
+                    a.index < st->cached_count) {
+                    a.pending_rebind = false;
+                    ui->callback_depth++;
+                    st->delegate.bind_item(ui, a.node, st->model, a.index, st->delegate.user);
+                    ui->callback_depth--;
+                }
+                (void)lnv_vec_push(&st->active_tmp, &a);
+            }
+        }
+        {
+            LnvVec tmp = st->active;
+            st->active = st->active_tmp;
+            st->active_tmp = tmp;
+        }
+        lnv_wlv_sort_active_by_index_(st);
+    }
+
+    /* 3. Emit deferred selection-change event safely on owner thread in update step 1d. */
+    if (st->pending_sel_event) {
+        st->pending_sel_event = false;
+        lnv_wlv_emit_selection_change_(ui, st);
+    }
+
+    st->in_sync_or_flush = false;
     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
                                        LNV_UI_DIRTY_SEMANTICS);
 }
@@ -993,7 +1221,7 @@ bool lnv_w_list_view_needs_frame_(const LnvUi *ui)
         const LnvUiListViewState_ *st;
         if (n == NULL || n->widget_state == NULL) continue;
         st = (const LnvUiListViewState_ *)n->widget_state;
-        if (st->pending_reset || st->pending_count > 0u) return true;
+        if (st->pending_reset || st->pending_count > 0u || st->pending_work || st->pending_sel_event) return true;
     }
     return false;
 }
@@ -1072,10 +1300,11 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     pool_cap = vis_est * 2u;
     if (pool_cap < 64u) pool_cap = 64u;
 
+    st->in_sync_or_flush = true;
     /* Pass 1: mark active entries that remain in [first_idx, last_idx] with matching view_type; recycle others. */
     for (i = 0u; i < st->active.count; ++i) {
         LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
-        bool in_range = (a->index >= first_idx && a->index <= last_idx);
+        bool in_range = (!a->pending_recycle && a->index >= first_idx && a->index <= last_idx);
         uint32_t vt = in_range ? lnv_wlv_model_view_type_(st, a->index) : 0u;
         if (in_range && vt == a->view_type) {
             a->keep = true;
@@ -1088,6 +1317,7 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     /* Pass 2: build sorted active_tmp for [first_idx, last_idx], reusing kept or pooled nodes (0 allocs when warm). */
     st->active_tmp.count = 0u;
     if (lnv_vec_reserve(&st->active_tmp, (size_t)(last_idx - first_idx + 1u)) != LNV_OK) {
+        st->in_sync_or_flush = false;
         ui->layout_error = LNV_ERR_OUT_OF_MEMORY;
         return;
     }
@@ -1099,7 +1329,10 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         if (existing != NULL && existing->keep) {
             entry = *existing;
             entry.keep = false;
-            if (st->needs_rebind_all) need_bind = true;
+            if (st->needs_rebind_all || entry.pending_rebind) {
+                entry.pending_rebind = false;
+                need_bind = true;
+            }
         } else {
             uint32_t vt = lnv_wlv_model_view_type_(st, idx);
             LnvUiListPoolBucket_ *bucket = lnv_wlv_find_pool_(st, vt, false);
@@ -1134,6 +1367,8 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
             entry.node = node;
             entry.extent = (float)lnv_wlv_row_extent_(st, fixed_ext, est, idx);
             entry.keep = false;
+            entry.pending_recycle = false;
+            entry.pending_rebind = false;
             need_bind = true;
         }
 
@@ -1177,36 +1412,75 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         st->active_tmp = swap_v;
     }
 
-    /* Pass 3: measure each active item & update Fenwick delta in variable-extent mode, then arrange! */
-    for (i = 0u; i < st->active.count; ++i) {
-        LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
-        LnvConstraints ic;
-        LnvMeasureResult mr;
-        float measured_main;
-        if (horiz) {
-            ic.min_width = fixed_ext > 0.0 ? (float)fixed_ext : 0.0f;
-            ic.max_width = fixed_ext > 0.0 ? (float)fixed_ext : INFINITY;
-            ic.min_height = item_cross;
-            ic.max_height = item_cross;
-        } else {
-            ic.min_width = item_cross;
-            ic.max_width = item_cross;
-            ic.min_height = fixed_ext > 0.0 ? (float)fixed_ext : 0.0f;
-            ic.max_height = fixed_ext > 0.0 ? (float)fixed_ext : INFINITY;
-        }
-        {
-            LnvUiNode_ *an = lnv_ui_get_node_(ui, a->node);
-            if (an != NULL) {
-                mr = lnv_uilay_measure_node_ext_(ui, an, ic);
+    /* Keep realized child sibling order strictly matching ascending row index (for Tab & semantic tree order). */
+    if (st->active.count > 0u) {
+        LnvNode prev_h;
+        prev_h.id = 0u;
+        n->first_child.id = 0u;
+        n->last_child.id = 0u;
+        n->child_count = 0u;
+        for (i = 0u; i < st->active.count; ++i) {
+            LnvNode cur_h = LNV_VEC_AT(&st->active, LnvUiListActive_, i)->node;
+            LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
+            if (cn == NULL) continue;
+            cn->prev_sibling = prev_h;
+            cn->next_sibling.id = 0u;
+            if (prev_h.id != 0u) {
+                LnvUiNode_ *pn = lnv_ui_get_node_(ui, prev_h);
+                if (pn != NULL) pn->next_sibling = cur_h;
             } else {
-                memset(&mr, 0, sizeof(mr));
+                n->first_child = cur_h;
+            }
+            n->last_child = cur_h;
+            n->child_count++;
+            prev_h = cur_h;
+        }
+    }
+
+    /* Pass 3: measure each active item & update Fenwick delta in variable-extent mode, compensating
+     * scroll_pos_d when newly measured rows above the anchor change its cumulative offset (no viewport jump!). */
+    {
+        bool track_var_anchor = (fixed_ext == 0.0 && st->has_anchor && st->anchor_index < count);
+        double var_anchor_before = track_var_anchor ? lnv_wlv_offset_of_(st, fixed_ext, est, gap, st->anchor_index) : 0.0;
+
+        for (i = 0u; i < st->active.count; ++i) {
+            LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
+            LnvConstraints ic;
+            LnvMeasureResult mr;
+            float measured_main;
+            if (horiz) {
+                ic.min_width = fixed_ext > 0.0 ? (float)fixed_ext : 0.0f;
+                ic.max_width = fixed_ext > 0.0 ? (float)fixed_ext : INFINITY;
+                ic.min_height = item_cross;
+                ic.max_height = item_cross;
+            } else {
+                ic.min_width = item_cross;
+                ic.max_width = item_cross;
+                ic.min_height = fixed_ext > 0.0 ? (float)fixed_ext : 0.0f;
+                ic.max_height = fixed_ext > 0.0 ? (float)fixed_ext : INFINITY;
+            }
+            {
+                LnvUiNode_ *an = lnv_ui_get_node_(ui, a->node);
+                if (an != NULL) {
+                    mr = lnv_uilay_measure_node_ext_(ui, an, ic);
+                } else {
+                    memset(&mr, 0, sizeof(mr));
+                }
+            }
+            measured_main = fixed_ext > 0.0 ? (float)fixed_ext : (horiz ? mr.size.x : mr.size.y);
+            if (measured_main < 1.0f) measured_main = (float)(fixed_ext > 0.0 ? fixed_ext : est);
+            a->extent = measured_main;
+            if (fixed_ext == 0.0) {
+                lnv_wlv_fenwick_set_delta_(ui, st, a->index, (float)((double)measured_main - est), count);
             }
         }
-        measured_main = fixed_ext > 0.0 ? (float)fixed_ext : (horiz ? mr.size.x : mr.size.y);
-        if (measured_main < 1.0f) measured_main = (float)(fixed_ext > 0.0 ? fixed_ext : est);
-        a->extent = measured_main;
-        if (fixed_ext == 0.0) {
-            lnv_wlv_fenwick_set_delta_(ui, st, a->index, (float)((double)measured_main - est), count);
+
+        if (track_var_anchor) {
+            double var_anchor_after = lnv_wlv_offset_of_(st, fixed_ext, est, gap, st->anchor_index);
+            double delta = var_anchor_after - var_anchor_before;
+            if (fabs(delta) > 1e-4) {
+                lnv_wlv_set_scroll_d_(ui, n, st, st->scroll_pos_d + delta, false);
+            }
         }
     }
 
@@ -1223,6 +1497,7 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     }
 
     lnv_wlv_capture_anchor_(ui, n, st);
+    st->in_sync_or_flush = false;
 }
 
 /* ==== Widget Callbacks ======================================================================= */
@@ -1240,6 +1515,7 @@ static LnvResult lnv_wlv_init_(const LnvWidgetSelf *self)
     lnv_vec_init(&st->active_tmp, ui->alloc, sizeof(LnvUiListActive_), LNV_ALIGNOF(LnvUiListActive_));
     lnv_vec_init(&st->pools, ui->alloc, sizeof(LnvUiListPoolBucket_), LNV_ALIGNOF(LnvUiListPoolBucket_));
     lnv_vec_init(&st->sel_ranges, ui->alloc, sizeof(LnvUiListRange_), LNV_ALIGNOF(LnvUiListRange_));
+    lnv_vec_init(&st->sel_ranges_tmp, ui->alloc, sizeof(LnvUiListRange_), LNV_ALIGNOF(LnvUiListRange_));
     lnv_vec_init(&st->sel_keys, ui->alloc, sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
     return lnv_vec_push(&ui->list_views, &self->node);
 }
@@ -1262,6 +1538,7 @@ static void lnv_wlv_fini_(const LnvWidgetSelf *self)
     lnv_vec_destroy(&st->active_tmp);
     lnv_vec_destroy(&st->pools);
     lnv_vec_destroy(&st->sel_ranges);
+    lnv_vec_destroy(&st->sel_ranges_tmp);
     lnv_vec_destroy(&st->sel_keys);
 
     for (i = 0u; i < ui->list_views.count; ++i) {
@@ -1383,6 +1660,25 @@ static void lnv_wlv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     }
 
     if ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u) {
+        /* Draw per-row focus indicator on the focused realized row (crucial in multiple-selection mode). */
+        if (st->focused_index != LNV_LIST_NO_INDEX) {
+            for (i = 0u; i < st->active.count; ++i) {
+                const LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
+                if (!a->pending_recycle && a->index == st->focused_index) {
+                    const LnvUiNode_ *in = lnv_ui_get_node_(ui, a->node);
+                    if (in != NULL && in->layout.has_arranged) {
+                        LnvColor8 fc = lnv_w_theme_color_(ui, n, "color.focusRing", lnv_color8(37u, 99u, 235u, 255u));
+                        LnvPaint fp = lnv_paint_solid(fc);
+                        LnvStroke fs;
+                        memset(&fs, 0, sizeof(fs));
+                        fs.width = 1.5f;
+                        fs.align = LNV_STROKE_INSIDE;
+                        lnv_canvas_stroke_rect(canvas, in->layout.bounds, &fs, &fp);
+                    }
+                    break;
+                }
+            }
+        }
         lnv_w_draw_focus_ring_(ui, n, canvas, bounds, lnv_w_node_radii_(ui, n));
     }
 }
@@ -1672,7 +1968,7 @@ static void lnv_wlv_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
                 st->scroll_pos_d = pos;
             }
         }
-    } else if (prop == LNV_PROP_ITEM_EXTENT || prop == LNV_PROP_ESTIMATED_ITEM_EXTENT) {
+    } else if (prop == LNV_PROP_ITEM_EXTENT || prop == LNV_PROP_ESTIMATED_ITEM_EXTENT || prop == LNV_PROP_ORIENTATION) {
         if (st->fenwick_delta != NULL) lnv_wlv_fenwick_free_(ui, st);
     } else if (prop == LNV_PROP_SELECTION_MODE) {
         uint32_t mode = lnv_wlv_sel_mode_(ui, n);
@@ -1758,6 +2054,8 @@ LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *mo
     st->model = NULL;
     st->pending_count = 0u;
     st->pending_reset = false;
+    st->pending_work = false;
+    st->pending_sel_event = false;
     lnv_wlv_recycle_all_active_(ui, st, false);
     lnv_wlv_fenwick_free_(ui, st);
     st->sel_ranges.count = 0u;

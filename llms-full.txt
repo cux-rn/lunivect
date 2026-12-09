@@ -182,7 +182,7 @@ Source: `include/lunivect/core/base.h`
   - `estimatedItemExtent` (`LNV_PROP_ESTIMATED_ITEM_EXTENT`): `Float` default=`32.0` [min=1.0; flags=bindable] — Estimated item extent in DIP for unmeasured rows in variable-extent mode.
   - `overscan` (`LNV_PROP_OVERSCAN`): `Float` default=`0.0` [min=0.0; flags=bindable] — Extra offscreen buffer in DIP on each side (0 = auto 1x viewport extent).
   - `gap` (`LNV_PROP_GAP`): `Float` default=`0.0` [min=0.0; flags=bindable] — Spacing between consecutive items in DIP.
-  - `selectionMode` (`LNV_PROP_SELECTION_MODE`): `Enum` default=`"single"` [values=none/single/multiple; flags=bindable] — Item selection policy.
+  - `selectionMode` (`LNV_PROP_SELECTION_MODE`): `Enum` default=`"single"` [values=none/single/multiple; flags=bindable] — Item selection policy. On RESET with index_of_key, key-remapping preserves up to 4096 selected rows; larger selections degrade to preserving only the primary row (KI-049).
   - `scrollOffset` (`LNV_PROP_SCROLL_OFFSET`): `Point` default=`[0.0, 0.0]` [flags=bindable,animatable] — Current scroll offset in DIP (active axis is y for vertical, x for horizontal).
   - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Main-axis scrollbar display policy.
 - Events:

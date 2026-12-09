@@ -48,6 +48,8 @@ typedef struct LnvUiSplitViewState_ {
     bool drag_pending_collapse_after;
     LnvRect last_content;
     float last_avail_main;
+    float last_px_per_fill;
+    float drag_px_per_fill;
 } LnvUiSplitViewState_;
 
 static bool lnv_wsv_is_vertical_(const LnvUi *ui, const LnvUiNode_ *n)
@@ -327,7 +329,7 @@ static LnvMeasureResult lnv_wsv_measure_(const LnvWidgetSelf *self, LnvConstrain
         if (cn == NULL) break;
         if (cn->layout_cache.visibility != 2u) {
             lnv_wsv_read_pane_props_(ui, cn, avail_main, scale, &panes[i]);
-            if (!panes[i].collapsed) active_panes++;
+            if (!panes[i].collapsed || panes[i].collapsible) active_panes++;
             i++;
         }
         ch = cn->next_sibling;
@@ -456,12 +458,40 @@ static void lnv_wsv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
 
     lnv_wsv_solve_sizes_(panes, count, pane_avail, scale, ui);
 
+    /* Record px-per-fill-weight ratio from unlocked fill panes (fallback: all fill panes -> avail_main)
+     * so dragging a splitter next to a fill pane preserves the pixel sizes of other fill panes (RFC-0014 §4). */
+    {
+        float sum_px = 0.0f, sum_w = 0.0f;
+        float all_px = 0.0f, all_w = 0.0f;
+        for (i = 0u; i < count; ++i) {
+            if (!panes[i].collapsed && panes[i].is_fill && panes[i].fill_weight > 0.0f) {
+                all_px += panes[i].final_size;
+                all_w += panes[i].fill_weight;
+                if (!panes[i].locked) {
+                    sum_px += panes[i].final_size;
+                    sum_w += panes[i].fill_weight;
+                }
+            }
+        }
+        if (sum_w > 0.0f && sum_px > 0.0f) st->last_px_per_fill = sum_px / sum_w;
+        else if (all_w > 0.0f && all_px > 0.0f) st->last_px_per_fill = all_px / all_w;
+        else st->last_px_per_fill = pane_avail > 0.0f ? pane_avail : 1.0f;
+    }
+
     cursor = 0.0f;
     for (i = 0u; i < count; ++i) {
         LnvUiSplitPaneCalc_ cur = lnv_wsv_scratch_at_(ui, off)[i];
         LnvRect r;
         if (cur.collapsed) {
-            lnv_widget_arrange_child(self, cur.node, lnv_rect(content_rect.x, content_rect.y, 0.0f, 0.0f));
+            if (vertical) {
+                r = lnv_rect(content_rect.x, content_rect.y + cursor, content_rect.w, 0.0f);
+            } else if (mirror) {
+                r = lnv_rect(content_rect.x + content_rect.w - cursor, content_rect.y, 0.0f, content_rect.h);
+            } else {
+                r = lnv_rect(content_rect.x + cursor, content_rect.y, 0.0f, content_rect.h);
+            }
+            lnv_widget_arrange_child(self, cur.node, r);
+            if (cur.collapsible) cursor += thick;
             continue;
         }
         if (vertical) {
@@ -504,7 +534,9 @@ static uint32_t lnv_wsv_enumerate_splitters_(const LnvUi *ui, const LnvUiNode_ *
     while (ch.id != 0u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
         const LnvUiPropEntry_ *pced = lnv_uireg_prop_by_id_(ui, LNV_PROP_SPLIT_VIEW_COLLAPSED);
+        const LnvUiPropEntry_ *pcol = lnv_uireg_prop_by_id_(ui, LNV_PROP_SPLIT_VIEW_COLLAPSIBLE);
         bool collapsed = false;
+        bool collapsible = false;
         if (cn == NULL) break;
         if (cn->layout_cache.visibility != 2u) {
             if (pced != NULL) {
@@ -512,7 +544,13 @@ static uint32_t lnv_wsv_enumerate_splitters_(const LnvUi *ui, const LnvUiNode_ *
                 (void)lnv_uiprop_eval_(ui, cn, pced, &cv);
                 if (cv.type == LNV_VALUE_BOOL) collapsed = cv.u.b;
             }
-            if (!collapsed) {
+            if (pcol != NULL) {
+                LnvValue cv;
+                (void)lnv_uiprop_eval_(ui, cn, pcol, &cv);
+                if (cv.type == LNV_VALUE_BOOL) collapsible = cv.u.b;
+            }
+            /* Include collapsed panes that are collapsible so their edge splitter remains draggable to expand. */
+            if (!collapsed || collapsible) {
                 if (prev_active.id != 0u && out_cnt < max_out) {
                     const LnvUiNode_ *pn = lnv_ui_get_node_(ui, prev_active);
                     LnvWsvSplitterGeom_ *g = &out[out_cnt];
@@ -563,7 +601,7 @@ static int32_t lnv_wsv_hit_splitter_(const LnvUi *ui, const LnvUiNode_ *n, LnvVe
     return -1;
 }
 
-static void lnv_wsv_write_pane_size_(LnvUi *ui, LnvNode pane, float new_px, float avail_main)
+static void lnv_wsv_write_pane_size_(LnvUi *ui, LnvNode pane, float new_px, float avail_main, float px_per_fill)
 {
     const LnvUiNode_ *cn = lnv_ui_get_node_(ui, pane);
     const LnvUiPropEntry_ *ps = lnv_uireg_prop_by_id_(ui, LNV_PROP_SPLIT_VIEW_SIZE);
@@ -581,8 +619,8 @@ static void lnv_wsv_write_pane_size_(LnvUi *ui, LnvNode pane, float new_px, floa
         next = lnv_length((new_px / avail_main) * 100.0f, LNV_UNIT_PERCENT);
     } else if (cur.unit == LNV_UNIT_PX) {
         next = lnv_length(new_px * scale, LNV_UNIT_PX);
-    } else if (cur.unit == LNV_UNIT_FILL && avail_main > 0.0f) {
-        next = lnv_length_fill(fmaxf(0.01f, new_px / avail_main));
+    } else if (cur.unit == LNV_UNIT_FILL && px_per_fill > 0.0f) {
+        next = lnv_length_fill(fmaxf(0.01f, new_px / px_per_fill));
     } else {
         next = lnv_length_dp(new_px);
     }
@@ -590,18 +628,22 @@ static void lnv_wsv_write_pane_size_(LnvUi *ui, LnvNode pane, float new_px, floa
 }
 
 static void lnv_wsv_apply_resize_(LnvUi *ui, LnvNode split_node, LnvUiSplitViewState_ *st, float new_before,
-                                  float new_after, bool collapse_before, bool collapse_after)
+                                  float new_after, bool collapse_before, bool collapse_after, float px_per_fill)
 {
     LnvSplitResizeEventArgs args;
     if (collapse_before) {
         (void)lnv_node_set_bool(ui, st->drag_before_node, LNV_PROP_SPLIT_VIEW_COLLAPSED, true);
+        (void)lnv_node_set_bool(ui, st->drag_after_node, LNV_PROP_SPLIT_VIEW_COLLAPSED, false);
         new_before = 0.0f;
     } else if (collapse_after) {
+        (void)lnv_node_set_bool(ui, st->drag_before_node, LNV_PROP_SPLIT_VIEW_COLLAPSED, false);
         (void)lnv_node_set_bool(ui, st->drag_after_node, LNV_PROP_SPLIT_VIEW_COLLAPSED, true);
         new_after = 0.0f;
     } else {
-        lnv_wsv_write_pane_size_(ui, st->drag_before_node, new_before, st->last_avail_main);
-        lnv_wsv_write_pane_size_(ui, st->drag_after_node, new_after, st->last_avail_main);
+        (void)lnv_node_set_bool(ui, st->drag_before_node, LNV_PROP_SPLIT_VIEW_COLLAPSED, false);
+        (void)lnv_node_set_bool(ui, st->drag_after_node, LNV_PROP_SPLIT_VIEW_COLLAPSED, false);
+        lnv_wsv_write_pane_size_(ui, st->drag_before_node, new_before, st->last_avail_main, px_per_fill);
+        lnv_wsv_write_pane_size_(ui, st->drag_after_node, new_after, st->last_avail_main, px_per_fill);
     }
     args.splitter_index = (uint32_t)(st->drag_splitter >= 0 ? st->drag_splitter : 0);
     args.before_size = new_before;
@@ -655,7 +697,7 @@ static bool lnv_wsv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             st->drag_pending_collapse_before = cb;
             st->drag_pending_collapse_after = ca;
             if (st->drag_live) {
-                lnv_wsv_apply_resize_(ui, self->node, st, nb, na, cb, ca);
+                lnv_wsv_apply_resize_(ui, self->node, st, nb, na, cb, ca, st->drag_px_per_fill);
             } else {
                 st->drag_preview_pos = coord;
                 lnv_node_invalidate_render(ui, self->node);
@@ -709,8 +751,9 @@ static bool lnv_wsv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             st->drag_pointer_id = event->input->u.pointer.pointer_id;
             st->drag_start_coord = st->drag_vertical ? event->position.y : event->position.x;
             st->drag_preview_pos = st->drag_start_coord;
-            st->drag_before_start = st->drag_vertical ? bn->layout.bounds.h : bn->layout.bounds.w;
-            st->drag_after_start = st->drag_vertical ? an->layout.bounds.h : an->layout.bounds.w;
+            st->drag_px_per_fill = st->last_px_per_fill > 0.0f ? st->last_px_per_fill : st->last_avail_main;
+            st->drag_before_start = bc.collapsed ? 0.0f : (st->drag_vertical ? bn->layout.bounds.h : bn->layout.bounds.w);
+            st->drag_after_start = ac.collapsed ? 0.0f : (st->drag_vertical ? an->layout.bounds.h : an->layout.bounds.w);
             st->drag_before_min = bc.min_px;
             st->drag_before_max = bc.max_px;
             st->drag_after_min = ac.min_px;
@@ -762,7 +805,8 @@ static bool lnv_wsv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         bool commit = (event->type == LNV_UI_EVENT_POINTER_UP && !st->drag_live);
         if (commit) {
             lnv_wsv_apply_resize_(ui, self->node, st, st->drag_pending_before, st->drag_pending_after,
-                                  st->drag_pending_collapse_before, st->drag_pending_collapse_after);
+                                  st->drag_pending_collapse_before, st->drag_pending_collapse_after,
+                                  st->drag_px_per_fill);
         }
         lnv_ui_release_pointer(ui, st->drag_pointer_id);
         st->drag_splitter = -1;
@@ -774,11 +818,35 @@ static bool lnv_wsv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (event->type == LNV_UI_EVENT_KEY_DOWN && event->target.id == self->node.id && event->input != NULL) {
         LnvKey key = event->input->u.key.key;
         bool shift = (event->input->u.key.mods & LNV_MOD_SHIFT) != 0u;
+        bool ctrl_or_alt = (event->input->u.key.mods & (LNV_MOD_CTRL | LNV_MOD_ALT)) != 0u;
         bool vertical = lnv_wsv_is_vertical_(ui, n);
         bool mirror = lnv_wsv_is_mirrored_(n, vertical);
         float step = shift ? 40.0f : 10.0f;
         float delta = 0.0f;
         bool to_min = false, to_max = false;
+
+        /* Tab / Shift+Tab traverses internal splitters before leaving SplitView (RFC-0014 §4.2). */
+        if (key == LNV_KEY_TAB && !ctrl_or_alt) {
+            LnvWsvSplitterGeom_ stack_geoms[16];
+            LnvRect content = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+            uint32_t cnt = lnv_wsv_enumerate_splitters_(ui, n, content, stack_geoms, 16u);
+            if (cnt > 1u) {
+                int32_t cur = (st->active_splitter >= 0 && (uint32_t)st->active_splitter < cnt) ? st->active_splitter : 0;
+                if (!shift && (uint32_t)(cur + 1) < cnt) {
+                    st->active_splitter = cur + 1;
+                    lnv_node_invalidate_render(ui, self->node);
+                    event->handled = true;
+                    return true;
+                }
+                if (shift && cur > 0) {
+                    st->active_splitter = cur - 1;
+                    lnv_node_invalidate_render(ui, self->node);
+                    event->handled = true;
+                    return true;
+                }
+            }
+            return false;
+        }
 
         if ((!vertical && key == LNV_KEY_LEFT) || (vertical && key == LNV_KEY_UP)) {
             delta = mirror ? step : -step;
@@ -809,8 +877,8 @@ static bool lnv_wsv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 if (bn == NULL || an == NULL) return false;
                 lnv_wsv_read_pane_props_(ui, bn, st->last_avail_main, scale, &bc);
                 lnv_wsv_read_pane_props_(ui, an, st->last_avail_main, scale, &ac);
-                bs = vertical ? bn->layout.bounds.h : bn->layout.bounds.w;
-                as = vertical ? an->layout.bounds.h : an->layout.bounds.w;
+                bs = bc.collapsed ? 0.0f : (vertical ? bn->layout.bounds.h : bn->layout.bounds.w);
+                as = ac.collapsed ? 0.0f : (vertical ? an->layout.bounds.h : an->layout.bounds.w);
                 total = bs + as;
                 if (to_min) {
                     if (bc.collapsible) {
@@ -820,6 +888,18 @@ static bool lnv_wsv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                     } else {
                         nb = bc.min_px;
                         na = total - nb;
+                        if (na > ac.max_px) {
+                            na = ac.max_px;
+                            nb = total - na;
+                        }
+                        if (na < ac.min_px) {
+                            na = ac.min_px;
+                            nb = total - na;
+                        }
+                        if (nb > bc.max_px) {
+                            nb = bc.max_px;
+                            na = total - nb;
+                        }
                     }
                 } else if (to_max) {
                     if (ac.collapsible) {
@@ -829,6 +909,18 @@ static bool lnv_wsv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                     } else {
                         na = ac.min_px;
                         nb = total - na;
+                        if (nb > bc.max_px) {
+                            nb = bc.max_px;
+                            na = total - nb;
+                        }
+                        if (nb < bc.min_px) {
+                            nb = bc.min_px;
+                            na = total - nb;
+                        }
+                        if (na > ac.max_px) {
+                            na = ac.max_px;
+                            nb = total - na;
+                        }
                     }
                 } else {
                     nb = bs + delta;
@@ -847,7 +939,8 @@ static bool lnv_wsv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 st->drag_splitter = (int32_t)idx;
                 st->drag_before_node = g->before;
                 st->drag_after_node = g->after;
-                lnv_wsv_apply_resize_(ui, self->node, st, nb, na, cb, ca);
+                lnv_wsv_apply_resize_(ui, self->node, st, nb, na, cb, ca,
+                                      st->last_px_per_fill > 0.0f ? st->last_px_per_fill : st->last_avail_main);
                 st->drag_splitter = -1;
                 event->handled = true;
                 return true;
@@ -879,7 +972,9 @@ static void lnv_wsv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     c_hover = lnv_w_theme_color_(ui, n, "color.splitter.hover", lnv_color8(37u, 99u, 235u, 255u));
 
     for (i = 0u; i < cnt; ++i) {
-        bool hot = (st->hover_splitter == (int32_t)i || st->drag_splitter == (int32_t)i);
+        bool focused_sp = ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u) &&
+                          (st->active_splitter >= 0 ? (uint32_t)st->active_splitter == i : i == 0u);
+        bool hot = (st->hover_splitter == (int32_t)i || st->drag_splitter == (int32_t)i || focused_sp);
         LnvPaint p = lnv_paint_solid(hot ? c_hover : c_norm);
         LnvRect vr = stack_geoms[i].vis_rect;
         lnv_canvas_fill_rect(canvas, vr, &p);

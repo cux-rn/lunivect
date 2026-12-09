@@ -57,6 +57,14 @@ LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     memset(out, 0, sizeof(*out));
     out->role = cls != NULL ? cls->semantic_role : LNV_ROLE_GENERIC;
+    /* Direct realized children of a ListView expose LNV_ROLE_LIST_ITEM (RFC-0014 §3.3). */
+    if (n->parent.id != 0u) {
+        const LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
+        const LnvUiClassEntry_ *lv_cls = lnv_uireg_class_by_id_(ui, LNV_WIDGET_LIST_VIEW);
+        if (pn != NULL && lv_cls != NULL && lnv_uireg_class_is_a_(ui, pn->class_slot, lv_cls->slot)) {
+            out->role = LNV_ROLE_LIST_ITEM;
+        }
+    }
     out->value = NAN;
     out->min_value = NAN;
     out->max_value = NAN;
