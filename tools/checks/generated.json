@@ -30,7 +30,7 @@
       "command": ["python", "tools/docs/api_reference.py", "--out", "{out}/docs/api/reference"],
       "outputs": ["docs/api/reference/README.md", "docs/api/reference/core.md", "docs/api/reference/gpu.md",
                   "docs/api/reference/render2d.md", "docs/api/reference/text.md",
-                  "docs/api/reference/audio.md",
+                  "docs/api/reference/audio.md", "docs/api/reference/media.md",
                   "docs/api/reference/platform.md", "docs/api/reference/image.md",
                   "docs/api/reference/app.md", "docs/api/reference/ui.md"]
     },

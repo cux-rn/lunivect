@@ -1,0 +1,265 @@
+/*
+ * Lunivect Media - internal structures, reader abstraction & Layer 1-3 SPI (T3-MED-01, RFC-0013).
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef LUNIVECT_MEDIA_INTERNAL_H
+#define LUNIVECT_MEDIA_INTERNAL_H
+
+#include "lunivect/media.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+LNV_EXTERN_C_BEGIN
+
+/* ==== Limits & Integer Helpers =============================================================== */
+
+LNV_INLINE uint32_t lnv_media_clamp_limit_(uint32_t requested, uint32_t hard_cap)
+{
+    if (requested == 0u || requested > hard_cap) return hard_cap;
+    return requested;
+}
+
+LNV_INLINE LnvMediaLimits lnv_media_resolve_limits_(const LnvMediaLimits *in)
+{
+    LnvMediaLimits out;
+    memset(&out, 0, sizeof(out));
+    out.size = (uint32_t)sizeof(out);
+    if (in == NULL || in->size == 0u) {
+        out.max_tag_value_bytes    = LNV_MEDIA_MAX_TAG_VALUE_BYTES;
+        out.max_text_total_bytes   = LNV_MEDIA_MAX_TEXT_TOTAL_BYTES;
+        out.max_tag_entries        = LNV_MEDIA_MAX_TAG_ENTRIES;
+        out.max_cover_bytes        = LNV_MEDIA_MAX_COVER_BYTES;
+        out.max_covers_total_bytes = LNV_MEDIA_MAX_COVERS_TOTAL_BYTES;
+        out.max_covers             = LNV_MEDIA_MAX_COVERS;
+        out.max_nonseek_meta_bytes = LNV_MEDIA_MAX_NONSEEK_META_BYTES;
+        return out;
+    }
+    out.max_tag_value_bytes    = lnv_media_clamp_limit_(in->max_tag_value_bytes,    LNV_MEDIA_MAX_TAG_VALUE_BYTES);
+    out.max_text_total_bytes   = lnv_media_clamp_limit_(in->max_text_total_bytes,   LNV_MEDIA_MAX_TEXT_TOTAL_BYTES);
+    out.max_tag_entries        = lnv_media_clamp_limit_(in->max_tag_entries,        LNV_MEDIA_MAX_TAG_ENTRIES);
+    out.max_cover_bytes        = lnv_media_clamp_limit_(in->max_cover_bytes,        LNV_MEDIA_MAX_COVER_BYTES);
+    out.max_covers_total_bytes = lnv_media_clamp_limit_(in->max_covers_total_bytes, LNV_MEDIA_MAX_COVERS_TOTAL_BYTES);
+    out.max_covers             = lnv_media_clamp_limit_(in->max_covers,             LNV_MEDIA_MAX_COVERS);
+    out.max_nonseek_meta_bytes = lnv_media_clamp_limit_(in->max_nonseek_meta_bytes, LNV_MEDIA_MAX_NONSEEK_META_BYTES);
+    return out;
+}
+
+LNV_INLINE uint16_t lnv_media_rd_u16be_(const uint8_t *p)
+{
+    return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
+}
+
+LNV_INLINE uint32_t lnv_media_rd_u32be_(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16)
+         | ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
+}
+
+LNV_INLINE uint64_t lnv_media_rd_u64be_(const uint8_t *p)
+{
+    return ((uint64_t)lnv_media_rd_u32be_(p) << 32) | (uint64_t)lnv_media_rd_u32be_(p + 4);
+}
+
+LNV_INLINE uint16_t lnv_media_rd_u16le_(const uint8_t *p)
+{
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+LNV_INLINE uint32_t lnv_media_rd_u32le_(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8)
+         | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+LNV_INLINE uint64_t lnv_media_rd_u64le_(const uint8_t *p)
+{
+    return (uint64_t)lnv_media_rd_u32le_(p) | ((uint64_t)lnv_media_rd_u32le_(p + 4) << 32);
+}
+
+LNV_INLINE int64_t lnv_media_frames_to_ns_(uint64_t frames, uint32_t sample_rate)
+{
+    if (frames == 0u || sample_rate == 0u) return 0;
+    {
+        uint64_t secs = frames / (uint64_t)sample_rate;
+        uint64_t rem  = frames % (uint64_t)sample_rate;
+        uint64_t ns_sec = secs * 1000000000ULL;
+        uint64_t ns_rem = (rem * 1000000000ULL) / (uint64_t)sample_rate;
+        return (int64_t)(ns_sec + ns_rem);
+    }
+}
+
+LNV_INLINE uint32_t lnv_media_bytes_per_sample_(LnvAudioFormat fmt)
+{
+    switch (fmt) {
+        case LNV_AUDIO_FMT_S16:        return 2u;
+        case LNV_AUDIO_FMT_S24_PACKED: return 3u;
+        case LNV_AUDIO_FMT_S32:        return 4u;
+        case LNV_AUDIO_FMT_F32:        return 4u;
+        default:                       return 0u;
+    }
+}
+
+LNV_INLINE uint32_t lnv_media_bits_per_sample_(LnvAudioFormat fmt)
+{
+    return lnv_media_bytes_per_sample_(fmt) * 8u;
+}
+
+/* ==== Internal Reader Wrapper ================================================================ */
+
+typedef enum LnvMediaReaderKind_ {
+    LNV_MR_NONE = 0,
+    LNV_MR_NATIVE_FILE,
+    LNV_MR_VFS,
+    LNV_MR_MEMORY,
+    LNV_MR_CUSTOM
+} LnvMediaReaderKind_;
+
+typedef struct LnvMediaReader_ {
+    const LnvAllocator *alloc;
+    LnvMediaReaderKind_ kind;
+    bool                is_seekable;
+    int64_t             total_size; /* >= 0 if known, -1 if unknown */
+
+    /* Native file handle (Windows HANDLE cast to void *, POSIX fd). */
+    void               *win_handle;
+    int                 posix_fd;
+
+    /* Non-native LnvFileSystem stream. */
+    LnvFileSystem      *vfs;
+    LnvFile            *vfs_file;
+    int64_t             vfs_pos;
+
+    /* Memory view (optionally owned copy). */
+    const uint8_t      *mem_data;
+    uint8_t            *mem_owned;
+    size_t              mem_size;
+    size_t              mem_pos;
+
+    /* Custom reader. */
+    LnvMediaReader      custom;
+
+    /* Buffered initial peek window for unseekable streams so sniffing + metadata + decode share byte 0. */
+    uint8_t            *prefix_buf;
+    size_t              prefix_len;
+    size_t              prefix_pos;
+    bool                use_prefix;
+} LnvMediaReader_;
+
+int64_t lnv_mr_read_(LnvMediaReader_ *r, void *out_buf, size_t bytes);
+bool    lnv_mr_read_exact_(LnvMediaReader_ *r, void *out_buf, size_t bytes);
+int64_t lnv_mr_seek_(LnvMediaReader_ *r, int64_t offset, LnvMediaSeekOrigin origin);
+int64_t lnv_mr_tell_(LnvMediaReader_ *r);
+int64_t lnv_mr_size_(LnvMediaReader_ *r);
+bool    lnv_mr_get_fd_(LnvMediaReader_ *r, LnvMediaReaderFd *out_fd);
+void    lnv_mr_cancel_(LnvMediaReader_ *r);
+void    lnv_mr_close_(LnvMediaReader_ *r);
+
+/* ==== Internal Source & Decoder Structs ====================================================== */
+
+typedef struct LnvMediaMp4Info_ {
+    bool     valid;
+    uint32_t audio_codec;       /* LNV_MEDIA_CODEC_AAC or LNV_MEDIA_CODEC_ALAC */
+    uint32_t sample_rate;
+    uint32_t channels;
+    uint32_t bits_per_sample;
+    uint32_t timescale;
+    uint64_t duration_ticks;
+    uint32_t bitrate_bps;
+    bool     has_gapless;
+    uint32_t encoder_delay;
+    uint32_t encoder_padding;
+    uint64_t original_samples;
+} LnvMediaMp4Info_;
+
+typedef struct LnvMediaOpusHead_ {
+    bool     valid;
+    uint8_t  channels;
+    uint16_t pre_skip;
+    uint32_t input_sample_rate;
+    int16_t  output_gain_q8;
+    uint8_t  mapping_family;
+    uint8_t  stream_count;
+    uint8_t  coupled_count;
+    uint8_t  channel_mapping[8];
+    uint32_t serial;
+} LnvMediaOpusHead_;
+
+struct LnvMediaSource {
+    LnvContext             *ctx;
+    const LnvAllocator     *alloc;
+    LnvMediaLimits          limits;
+    LnvMediaReader_         reader;
+
+    uint32_t                track_count;
+    LnvMediaAudioTrackInfo  track;
+
+    /* Byte offset of the actual audio stream (after any leading ID3v2 tag). */
+    uint64_t                audio_start_offset;
+    bool                    id3v2_oversized_skipped;
+    bool                    has_leading_id3v2;
+    uint64_t                id3v2_total_bytes;
+
+    /* Container-specific cached probe data. */
+    LnvMediaOpusHead_       opus_head;
+    LnvMediaMp4Info_        mp4_info;
+    bool                    is_adts_aac;
+
+    /* Exclusive attachment state. */
+    LnvAtomicU32            attached_to_feeder;
+    LnvMediaAudioDecoder   *active_decoder;
+};
+
+typedef struct LnvMediaAudioDecoderVtbl_ {
+    LnvResult (*read_frames)(LnvMediaAudioDecoder *dec, void *out_pcm, uint32_t max_frames, uint32_t *out_read);
+    LnvResult (*seek)(LnvMediaAudioDecoder *dec, uint64_t target_frame, LnvMediaSeekMode mode, uint64_t *out_actual);
+    void      (*destroy)(LnvMediaAudioDecoder *dec);
+} LnvMediaAudioDecoderVtbl_;
+
+struct LnvMediaAudioDecoder {
+    LnvContext                       *ctx;
+    const LnvAllocator               *alloc;
+    LnvMediaSource                   *source;
+    LnvAudioSpec                      native_spec;
+    LnvAudioSpec                      output_spec;
+    LnvAtomicU32                      attached_to_feeder;
+    const LnvMediaAudioDecoderVtbl_  *vtbl;
+    void                             *impl;
+};
+
+/* ==== Validation & Layer Internal Entry Points =============================================== */
+
+LnvResult lnv_media_validate_audio_params_(LnvContext *ctx, uint32_t channels, uint32_t sample_rate,
+                                           uint64_t total_frames);
+
+LnvResult lnv_media_negotiate_spec_(LnvContext *ctx, const LnvAudioSpec *native_spec,
+                                    const LnvMediaAudioDecoderDesc *desc, LnvAudioSpec *out_spec);
+
+/* Layer 1: dr_libs (WAV / RF64 / FLAC / MP3) */
+LnvResult lnv_media_drlibs_probe_(LnvMediaSource *src, LnvMediaCodec hint);
+LnvResult lnv_media_drlibs_create_(LnvMediaAudioDecoder *dec);
+
+/* Layer 2: xiph (Ogg Opus / Ogg Vorbis) */
+LnvResult lnv_media_xiph_probe_(LnvMediaSource *src);
+LnvResult lnv_media_xiph_create_(LnvMediaAudioDecoder *dec);
+
+/* Layer 3: Platform frameworks (Win MF / macOS AudioToolbox / Android MediaCodec) */
+void      lnv_media_platform_probe_caps_(LnvContext *ctx, LnvMediaCodecCaps *out_aac, LnvMediaCodecCaps *out_alac);
+LnvResult lnv_media_platform_probe_(LnvMediaSource *src);
+LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec);
+
+/* Container MP4 quick probe (shared by source sniffing & metadata parser) */
+LnvResult lnv_media_mp4_probe_tracks_(LnvMediaSource *src);
+
+/* Read-only metadata parser internal entry */
+LnvResult lnv_media_parse_metadata_internal_(LnvMediaSource *src, const LnvMediaLimits *limits,
+                                             bool skip_covers, LnvMediaMetadata **out_meta);
+
+/* Leading ID3v2 header size inspector (returns total tag size incl. 10-byte header + optional footer, 0 if none) */
+bool lnv_media_peek_id3v2_size_(const uint8_t *hdr10, uint64_t *out_total_size, uint8_t *out_ver_major);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_MEDIA_INTERNAL_H */
