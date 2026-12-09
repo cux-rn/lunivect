@@ -678,7 +678,6 @@ static bool validate_comp_dag_(const LnvlSemaDoc *doc, const LnvAllocator *alloc
     uint8_t  *color = NULL;
     uint32_t *dfs_comp = NULL;
     uint32_t *dfs_edge = NULL;
-    uint32_t  node_stk[LNVL_MAX_NESTING_DEPTH + 4u];
     uint32_t  ci, total_edges = 0u, cursor = 0u;
     bool      ok = false;
 
@@ -690,10 +689,12 @@ static bool validate_comp_dag_(const LnvlSemaDoc *doc, const LnvAllocator *alloc
     if (edge_start == NULL || troot_seen == NULL) { *out_oom = true; goto done; }
     memset(troot_seen, 0, doc->node_count);
 
-    /* Pass 1: verify each component owns a disjoint root template subtree and count COMP->COMP edges. */
+    /* Pass 1: verify each component owns a disjoint root template subtree and count COMP->COMP edges.
+     * Uses stackless parent-pointer pre-order traversal (first_child -> next_sibling -> parent backtrack)
+     * so arbitrarily wide subtrees (e.g. > 260 children under one node) never overflow a fixed stack. */
     for (ci = 0u; ci < doc->comp_count; ci++) {
         uint32_t root = doc->comps[ci].template_root_node;
-        uint32_t sp = 0u;
+        uint32_t u, visited = 0u;
         edge_start[ci] = total_edges;
         if (root == UINT32_MAX) continue;
         if (root >= doc->node_count) goto done;
@@ -701,18 +702,24 @@ static bool validate_comp_dag_(const LnvlSemaDoc *doc, const LnvAllocator *alloc
         if (troot_seen[root] != 0u) goto done;
         troot_seen[root] = 1u;
 
-        node_stk[sp++] = root;
-        while (sp > 0u) {
-            uint32_t u = node_stk[--sp];
-            const LnvlSemaNode *un = &doc->nodes[u];
-            uint32_t ch;
+        u = root;
+        for (;;) {
+            const LnvlSemaNode *un;
+            if (u >= doc->node_count || ++visited > doc->node_count) goto done;
+            un = &doc->nodes[u];
             if (un->kind == LNVL_SNODE_COMPONENT_REF) {
                 if (un->sym_widget >= doc->comp_count) goto done;
                 total_edges++;
             }
-            for (ch = un->first_child_idx; ch != UINT32_MAX; ch = doc->nodes[ch].next_sibling_idx) {
-                if (sp >= LNVL_MAX_NESTING_DEPTH + 4u) goto done;
-                node_stk[sp++] = ch;
+            if (un->first_child_idx != UINT32_MAX) {
+                u = un->first_child_idx;
+            } else {
+                while (u != root && doc->nodes[u].next_sibling_idx == UINT32_MAX) {
+                    u = doc->nodes[u].parent_idx;
+                    if (u == UINT32_MAX || u >= doc->node_count) goto done;
+                }
+                if (u == root) break;
+                u = doc->nodes[u].next_sibling_idx;
             }
         }
     }
@@ -722,21 +729,29 @@ static bool validate_comp_dag_(const LnvlSemaDoc *doc, const LnvAllocator *alloc
         edge_tgt = (uint32_t *)lnv_alloc(alloc, (size_t)total_edges * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
         if (edge_tgt == NULL) { *out_oom = true; goto done; }
 
-        /* Pass 2: populate adjacency targets. */
+        /* Pass 2: populate adjacency targets with the same stackless pre-order traversal. */
         for (ci = 0u; ci < doc->comp_count; ci++) {
             uint32_t root = doc->comps[ci].template_root_node;
-            uint32_t sp = 0u;
+            uint32_t u, visited = 0u;
             if (root == UINT32_MAX) continue;
-            node_stk[sp++] = root;
-            while (sp > 0u) {
-                uint32_t u = node_stk[--sp];
-                const LnvlSemaNode *un = &doc->nodes[u];
-                uint32_t ch;
+            u = root;
+            for (;;) {
+                const LnvlSemaNode *un;
+                if (u >= doc->node_count || ++visited > doc->node_count) goto done;
+                un = &doc->nodes[u];
                 if (un->kind == LNVL_SNODE_COMPONENT_REF) {
+                    if (cursor >= total_edges) goto done;
                     edge_tgt[cursor++] = un->sym_widget;
                 }
-                for (ch = un->first_child_idx; ch != UINT32_MAX; ch = doc->nodes[ch].next_sibling_idx) {
-                    node_stk[sp++] = ch;
+                if (un->first_child_idx != UINT32_MAX) {
+                    u = un->first_child_idx;
+                } else {
+                    while (u != root && doc->nodes[u].next_sibling_idx == UINT32_MAX) {
+                        u = doc->nodes[u].parent_idx;
+                        if (u == UINT32_MAX || u >= doc->node_count) goto done;
+                    }
+                    if (u == root) break;
+                    u = doc->nodes[u].next_sibling_idx;
                 }
             }
         }
