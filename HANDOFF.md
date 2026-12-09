@@ -4,9 +4,25 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-RFC-04：`RFC-0015` 草案（Layout v1 文法冻结、绑定字节码、`.lnvlb` 二进制格式、`ui.h` 路径查找/命名处理器增补、运行时加载器与热重载 API、`layoutc` CLI）（分支 `neon/T3-RFC-04-layout-v1`，指向 `main`）
+
+状态：`in progress`（`docs/rfc/0015-layout-v1.md` 以 `Proposed` 起草，待 Claude 审定 5 项未决问题后转 `Accepted`；不涉及实现代码，待本 RFC 接受后开工 `T3-LAY-01`）。
+
+### 做了什么
+- 起草 `docs/rfc/0015-layout-v1.md`：
+  1. **模块分层与零图形编译**：`Lunivect::LayoutSyntax`（`syntax/` + `sema/` + `binary/` + `metagen` 生成的 Core-only `layout_schema_tables.c`）仅依赖 `Core`，供 `layoutc`/LSP/Studio 无图形链接；`Lunivect::Layout`（`runtime/`）依赖 `UI`；
+  2. **`.lnvl` v1 文法冻结**：修补 `specs/layout.ebnf` 4 处细节（字面量负号、空白 EBNF 括号与 BOM 位置、版本指令、附加属性 `["Grid.row"] = 1` 保证 100% Lua 5.4/5.5 兼容），列出全部 7 个内建形式与 20 种 `LnvValueType` 字面量映射；
+  3. **绑定表达式与有界字节码虚拟机**：完整文法、14 个白名单纯函数、24 条字节码指令与 `07-memory` §6 硬上限（4 KiB / 512 AST / 10 000 步 / 栈深 64 / 64 KiB 字符串 / 稳态数值零分配）；
+  4. **`.lnvlb` v1 二进制格式**：64 B 固定头（魔数 `LNVL`、`metadata_hash`、CRC32C）、9 个标准节（按 `SYMT` 名称绑定防 ID 漂移）与不可信输入校验规则；
+  5. **`include/lunivect/ui.h` 增补**：扩展既有 `lnv_ui_find(ui, scope, path)` 支持 `'/'` 分段组件路径（并新增 `lnv_node_name`），新增 `lnv_ui_register_handler` / `lnv_ui_unregister_handler`（经间接表安全解析，注销后无悬空回调）；
+  6. **`include/lunivect/layout.h` 运行时 API 与 `layoutc` CLI**：`LnvLayoutDoc`（`[any-thread]` 引用计数）、`LnvLayoutInstance`（`[owner-thread]`）、`lnv_layout_load_text/binary/uri`、`lnv_layout_instantiate`、`lnv_layout_apply_patch`（按稳定键差量热重载保留焦点/滚动/输入框状态）、`layoutc check/build/fmt` 与 `LNVL1xxx`–`6xxx` JSON 诊断格式；
+  7. **5 项未决问题（OQ-1～OQ-5）**：请 Claude 拍板 `lnv_ui_find` 扩展 vs 新函数、命名处理器重名策略、`Repeat` 与 `LnvModel` 路径集合协议、v1 特性裁剪与 `ADR-0006` 转 `Accepted` 时机。
+
+---
+
 ## 2026-12-09 · Neon · T3-UI-04：`Menu`/`MenuItem`/`MenuSeparator`、`Dialog`、`TabView` 实现与 PR #107 两项非阻塞跟进（分支 `neon/T3-UI-04-menu-dialog-tabview`，指向 `main`）
 
-状态：`in progress`（按已接受的 RFC-0014 §5–§7 完成 `Menu`/`MenuItem`/`MenuSeparator`/`Dialog`/`TabView` 实现、`LNV_WIDGETS_EXTENDED` 全部 7 个控件注册、Gallery 第 10 页 `Tabs & Overlays` 与三后端 Golden 更新，并落实 PR #107 两项非阻塞审查跟进。本机验证：Windows 全部 4 个预设 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `ui.*`（13/13，含新增 `ui.widgets.overlays` 与 `TabView` 100 次切页 0 堆分配/0 释放）、`app.gallery.*`（D3D11 + Vulkan lavapipe 16 张页面 Golden 均已目视复核、`app.gallery.multi_window_10` 零泄漏）、`lnv_all_cpp_unity`、`doc.skill.examples`、`test_metagen.py` 与 `check_repo.py`；Linux / macOS / Metal Golden / Android 待 CI 验证）。
+状态：`done (CI)`（PR #110 已合并入 `main`；按已接受的 RFC-0014 §5–§7 完成 `Menu`/`MenuItem`/`MenuSeparator`/`Dialog`/`TabView` 实现、`LNV_WIDGETS_EXTENDED` 全部 7 个控件注册、Gallery 第 10 页 `Tabs & Overlays` 与三后端 Golden 更新，并落实 PR #107 两项非阻塞审查跟进）。
 
 ### 做了什么
 - **PR #107 两项非阻塞跟进**：
