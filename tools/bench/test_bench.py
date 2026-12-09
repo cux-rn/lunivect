@@ -204,6 +204,133 @@ class SuitesTest(unittest.TestCase):
         self.assertIn("not_measured", hq_m["cold_start_ms"])
         self.assertTrue((raw / "hello-quad-start.csv").exists() and (raw / "baseline-d3d11-start.csv").exists())
 
+    def test_gallery_suite_gpu_time_and_vram(self):
+        fake_gal = self.dir / "fake_gal.py"
+        fake_gal.write_text(textwrap.dedent("""\
+            import pathlib, sys
+            args = sys.argv[1:]
+            csv_path = pathlib.Path(args[args.index("--csv") + 1])
+            csv_path.write_text(
+                "frame,ui_update_ms,render_cpu_ms,frame_cpu_ms,gpu_time_ms,batches,instances,upload_bytes,alloc_delta\\n"
+                "0,0.22,0.40,0.65,0.31,6,820,104960,0\\n"
+                "1,0.20,0.38,0.61,0.29,6,820,104960,0\\n"
+                "2,0.24,0.42,0.69,0.33,6,820,104960,0\\n",
+                encoding="utf-8",
+            )
+            print("vram_info: local_usage_mib=24.500 local_budget_mib=7200.000 nonlocal_usage_mib=1.250 nonlocal_budget_mib=16000.000")
+            print("bench-gallery-ui: ok")
+            """), encoding="utf-8")
+        prog = bench.Program("bench-gallery-ui", pathlib.Path(sys.executable), r"^bench-gallery-ui:", prefix=[str(fake_gal)])
+        raw = self.dir / "raw_gal"
+        suites = bench.suite_gallery(prog, raw, quick=True, page="overview", width=1920, height=1080)
+        report = copy.deepcopy(minimal_report())
+        report["suites"] = suites
+        jsonschema.validate(report, SCHEMA)
+        metrics = {m["name"]: m for m in suites[0]["metrics"]}
+        self.assertAlmostEqual(metrics["frame_cpu_ms"]["stats"]["p50"], 0.65)
+        self.assertAlmostEqual(metrics["gpu_time_ms"]["stats"]["p50"], 0.31)
+        self.assertAlmostEqual(metrics["video_memory_local_mib"]["value"], 24.5)
+        self.assertEqual(metrics["batches"]["value"], 6)
+        self.assertEqual(metrics["steady_state_heap_allocs"]["value"], 0)
+        self.assertTrue((raw / "bench-gallery-ui.csv").exists())
+
+    def test_frames_gpu_time_parsing(self):
+        fake_fr = self.dir / "fake_fr.py"
+        fake_fr.write_text(textwrap.dedent("""\
+            import pathlib, sys
+            args = sys.argv[1:]
+            csv_path = pathlib.Path(args[args.index("--stats") + 1])
+            csv_path.write_text(
+                "frame,t_submit_end_ns,t_present_end_ns,t_present_predicted_ns,gpu_time_ns\\n"
+                "1,1000000,16666667,16666667,420000\\n"
+                "2,17666667,33333334,33333334,450000\\n"
+                "3,34333334,50000001,50000001,410000\\n"
+                "4,51000001,66666668,66666668,-1\\n",
+                encoding="utf-8",
+            )
+            """), encoding="utf-8")
+        prog = bench.Program("hello-quad", pathlib.Path(sys.executable), r"^$", prefix=[str(fake_fr)])
+        raw = self.dir / "raw_fr"
+        suites = bench.suite_frames(prog, raw, quick=True, pm=None)
+        report = copy.deepcopy(minimal_report())
+        report["suites"] = suites
+        jsonschema.validate(report, SCHEMA)
+        metrics = {m["name"]: m for m in suites[0]["metrics"]}
+        self.assertAlmostEqual(metrics["gpu_time_ms"]["stats"]["p50"], 0.42)
+        self.assertEqual(metrics["gpu_time_ms"]["stats"]["n"], 3)
+
+    def test_linux_environment_and_elf_sections(self):
+        files = {
+            "/proc/cpuinfo": (
+                "processor\t: 0\nmodel name\t: AMD Ryzen 7 7840U\nphysical id\t: 0\ncore id\t\t: 0\n\n"
+                "processor\t: 1\nmodel name\t: AMD Ryzen 7 7840U\nphysical id\t: 0\ncore id\t\t: 1\n"
+            ),
+            "/proc/meminfo": "MemTotal:       16777216 kB\n",
+            "/sys/block/nvme0n1/queue/rotational": "0\n",
+            "/sys/block/nvme0n1/device/model": "Test NVMe SSD\n",
+            "/sys/devices/virtual/dmi/id/sys_vendor": "ExampleVendor\n",
+            "/sys/devices/virtual/dmi/id/product_name": "Laptop-R4\n",
+            "/etc/os-release": 'PRETTY_NAME="Ubuntu 24.04.1 LTS"\n',
+            "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor": "performance\n",
+            "/sys/class/power_supply/AC/type": "Mains\n",
+            "/sys/class/power_supply/AC/online": "1\n",
+        }
+        dirs = {"/sys/block": ["loop0", "nvme0n1"], "/sys/class/power_supply": ["AC", "BAT0"]}
+        cmds = {
+            ("lspci",): "03:00.0 VGA compatible controller: AMD Radeon 780M\n",
+            ("vulkaninfo", "--summary"): "deviceName = AMD Radeon 780M (RADV PHOENIX)\ndriverName = radv\ndriverInfo = Mesa 24.2.0\n",
+            ("xrandr", "--current"): "eDP-1 connected primary 1920x1080+0+0\n   1920x1080     60.00*+\n",
+            ("xrdb", "-query"): "Xft.dpi:\t144\n",
+            ("uname", "-r"): "6.8.0-generic\n",
+        }
+        hw, disp, sw = bench.collect_linux_environment(
+            read_file=lambda p: files.get(p),
+            run_cmd=lambda argv: cmds.get(tuple(argv)),
+            env_vars={"DISPLAY": ":0", "XDG_SESSION_TYPE": "x11"},
+            list_dir=lambda p: dirs.get(p, []),
+            cpu_count=16,
+        )
+        self.assertEqual(hw["cpu"]["value"], "AMD Ryzen 7 7840U")
+        self.assertEqual(hw["cpu_cores"]["value"], "2 cores / 16 threads")
+        self.assertEqual(hw["memory"]["value"], "16 GiB")
+        self.assertEqual(hw["storage"]["value"], ["Test NVMe SSD (SSD)"])
+        self.assertEqual(hw["device"]["value"], "ExampleVendor Laptop-R4")
+        self.assertEqual(disp["modes"]["value"], ["eDP-1: 1920x1080 @ 60.00 Hz"])
+        self.assertEqual(disp["scale"]["value"], "150%")
+        self.assertEqual(sw["gpu_driver"]["value"], ["radv (Mesa 24.2.0)"])
+        self.assertEqual(sw["power_plan"]["value"], "performance")
+        self.assertEqual(sw["on_ac_power"]["value"], True)
+        self.assertEqual(sw["display_server"]["value"], "x11")
+
+        # Validate schema compatibility with the collected Linux environment
+        report = copy.deepcopy(minimal_report())
+        report["environment"]["hardware"] = hw
+        report["environment"]["display"] = disp
+        report["environment"]["software"] = sw
+        jsonschema.validate(report, SCHEMA)
+
+        # Synthetic minimal ELF64 binary with .text (4096 B) and .shstrtab
+        import struct
+        shstrtab = b"\x00.text\x00.shstrtab\x00"
+        shoff = 64 + len(shstrtab)
+        ehdr = bytearray(64)
+        ehdr[0:4] = b"\x7fELF"
+        ehdr[4] = 2  # 64-bit
+        ehdr[5] = 1  # little-endian
+        struct.pack_into("<Q", ehdr, 40, shoff)
+        struct.pack_into("<HHH", ehdr, 58, 64, 3, 2)
+        sh_null = bytes(64)
+        sh_text = bytearray(64)
+        struct.pack_into("<II", sh_text, 0, 1, 1)    # .text, SHT_PROGBITS
+        struct.pack_into("<Q", sh_text, 32, 4096)    # sh_size
+        sh_str = bytearray(64)
+        struct.pack_into("<II", sh_str, 0, 7, 3)     # .shstrtab, SHT_STRTAB
+        struct.pack_into("<QQ", sh_str, 24, 64, len(shstrtab))
+        elf_path = self.dir / "tiny.elf"
+        elf_path.write_bytes(bytes(ehdr) + shstrtab + sh_null + bytes(sh_text) + bytes(sh_str))
+        secs = bench.elf_sections(elf_path)
+        self.assertEqual(secs, {".text": 4096})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
