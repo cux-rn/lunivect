@@ -260,6 +260,7 @@ typedef struct LnvUiNode_ {
     LnvTheme *theme;             /* retained subtree theme scope; NULL = inherit from parent/ui */
     uint32_t *style_classes;     /* NULL until lnv_node_add_class called; kept sorted ascending */
     LnvSubscription first_sub;   /* intrusive per-node event subscription list ({0} = none) */
+    LnvSubscription first_bind;  /* intrusive per-node data-binding list ({0} = none) */
 
     LnvUiHotLayout_ layout_cache;
     LnvUiHotInherited_ inherit_cache;

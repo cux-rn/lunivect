@@ -194,6 +194,10 @@ LnvResult lnv_ui_semantic_action(LnvUi *ui, LnvNode node, uint32_t action, const
     if ((sem.states & (LNV_SEM_STATE_DISABLED | LNV_SEM_STATE_HIDDEN)) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_semantic_action: node is disabled or hidden");
     }
+    if ((sem.actions & action) == 0u) {
+        return lnv_ui_fail_(ui, LNV_ERR_UNSUPPORTED, "lnv_ui_semantic_action: action 0x%x is not supported on node",
+                            (unsigned)action);
+    }
 
     if (action == LNV_SEM_ACTION_FOCUS) {
         return lnv_node_focus(ui, node, LNV_FOCUS_PROGRAM);
@@ -203,22 +207,10 @@ LnvResult lnv_ui_semantic_action(LnvUi *ui, LnvNode node, uint32_t action, const
     }
     if (action == LNV_SEM_ACTION_CLICK) {
         LnvClickEventArgs ca;
-        bool handled;
         ca.button = LNV_BUTTON_LEFT;
         ca.clicks = 1u;
         ca.mods = 0u;
-        handled = lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CLICK, LNV_ROUTING_BUBBLE, &ca);
-        if (!handled && lnv_ui_get_node_(ui, node) != NULL) {
-            const LnvUiPropEntry_ *p_cmd = lnv_uireg_prop_by_id_(ui, LNV_PROP_COMMAND);
-            if (p_cmd != NULL && lnv_uiprop_is_applicable_(ui, n, p_cmd)) {
-                LnvValue cv;
-                (void)lnv_uiprop_eval_(ui, n, p_cmd, &cv);
-                if (cv.type == LNV_VALUE_COMMAND && cv.u.command.id != 0u &&
-                    lnv_ui_command_is_enabled(ui, cv.u.command)) {
-                    (void)lnv_ui_command_execute(ui, cv.u.command);
-                }
-            }
-        }
+        (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CLICK, LNV_ROUTING_BUBBLE, &ca);
         return LNV_OK;
     }
     if (action == LNV_SEM_ACTION_SET_VALUE) {

@@ -12,5 +12,5 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [animation](animation.md) | `animation.h` | 31 |
 | [platform](platform.md) | `platform.h` | 35 |
 | [image](image.md) | `image.h` | 5 |
-| [app](app.md) | `app.h` | 20 |
+| [app](app.md) | `app.h` | 24 |
 | [ui](ui.md) | `ui.h`, `ui_widgets.h` | 124 |

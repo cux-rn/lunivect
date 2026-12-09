@@ -511,7 +511,19 @@ static void test_popup_placement_flip_clamp_modal_and_dismiss(void)
     LNV_CHECK_EQ_U64(pcl.count, 3u);
     LNV_CHECK_EQ_U64(pcl.last_reason, LNV_POPUP_CLOSE_PROGRAM);
 
+    /* Re-open modal popup and destroy its content directly -> fires POPUP_CLOSED and restores focus (#88 follow-up #7)! */
+    LNV_CHECK_OK(lnv_node_focus(ui, bg_btn, LNV_FOCUS_PROGRAM));
+    pd = lnv_popup_desc_default();
+    pd.content = pop;
+    pd.placement = LNV_POPUP_CENTER;
+    pd.flags = LNV_POPUP_MODAL;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+    p5_step(ui, 800.0f, 600.0f, 70 * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_node_eq(lnv_ui_focused(ui), pop_b1));
     lnv_node_destroy(ui, pop);
+    LNV_CHECK_EQ_U64(pcl.count, 4u);
+    LNV_CHECK_EQ_U64(pcl.last_reason, LNV_POPUP_CLOSE_PROGRAM);
+    LNV_CHECK(lnv_node_eq(lnv_ui_focused(ui), bg_btn));
     lnv_ui_destroy(ui);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
     lnv_context_destroy(ctx);
@@ -679,6 +691,13 @@ static void test_popup_inheritance_theme_rtl_and_dynamic_update(void)
 
 /* ==== Suite 3: Derived Semantics Tree & Actions (RFC-0011 §11) =============================== */
 
+static void sem_cmd_cb(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    (*(uint32_t *)user)++;
+}
+
 static void sem_click_cb(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     LNV_UNUSED(ui);
@@ -701,7 +720,7 @@ static void test_semantics_derivation_hoisting_and_actions(void)
     LnvUi *ui = NULL;
     LnvWidgetClassId btn_cls = 0u, slider_cls = 0u;
     LnvWidgetClassDesc wd;
-    LnvPropertyDesc btn_props[1];
+    LnvPropertyDesc btn_props[2];
     LnvPropertyDesc sld_props[4];
     LnvNode root, row, col, btn, sld, hidden_btn;
     LnvNode sem_kids[8];
@@ -720,6 +739,10 @@ static void test_semantics_derivation_hoisting_and_actions(void)
     btn_props[0].type = LNV_VALUE_STRING;
     btn_props[0].default_value = p5_val_str("");
     btn_props[0].flags = LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS;
+    btn_props[1].name = "command";
+    btn_props[1].type = LNV_VALUE_COMMAND;
+    btn_props[1].default_value.type = LNV_VALUE_COMMAND;
+    btn_props[1].flags = LNV_PROP_AFFECTS_RENDER;
 
     memset(&wd, 0, sizeof(wd));
     wd.size = (uint32_t)sizeof(wd);
@@ -729,7 +752,7 @@ static void test_semantics_derivation_hoisting_and_actions(void)
     wd.focusable = true;
     wd.semantic_role = LNV_ROLE_BUTTON;
     wd.properties = btn_props;
-    wd.property_count = 1u;
+    wd.property_count = 2u;
     LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &btn_cls) == LNV_OK);
 
     memset(sld_props, 0, sizeof(sld_props));
@@ -780,6 +803,8 @@ static void test_semantics_derivation_hoisting_and_actions(void)
     LNV_REQUIRE(lnv_node_append(ui, col, hidden_btn) == LNV_OK);
 
     LNV_CHECK_OK(lnv_node_set_string(ui, btn, LNV_PROP_TEXT, "Submit"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
     LNV_CHECK_OK(lnv_node_set_enum(ui, hidden_btn, LNV_PROP_VISIBILITY, 1u)); /* hidden */
 
     p5_step(ui, 800.0f, 600.0f, 10 * LNV_NS_PER_MS);
@@ -826,6 +851,41 @@ static void test_semantics_derivation_hoisting_and_actions(void)
         LNV_CHECK_NEAR(last_val, 85.0f, 1e-4f);
         LNV_CHECK_OK(lnv_ui_semantics(ui, sld, &sem));
         LNV_CHECK_NEAR(sem.value, 85.0f, 1e-4f);
+    }
+
+    /* Action not in sem.actions (e.g. CLICK on a plain Row) returns LNV_ERR_UNSUPPORTED (#88 follow-up #5)! */
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_action(ui, row, LNV_SEM_ACTION_CLICK, NULL), LNV_ERR_UNSUPPORTED);
+
+    /* Unhandled CLICK executes bound LNV_PROP_COMMAND for BOTH pointer clicks and semantic clicks (#88 follow-up #6)! */
+    {
+        uint32_t cmd_hits = 0u;
+        LnvCommand cmd = {0u};
+        LnvCommandDesc cdsc;
+        LnvValue cv;
+        LnvEvent pev;
+        LnvRect bb;
+        memset(&cdsc, 0, sizeof(cdsc));
+        cdsc.size = (uint32_t)sizeof(cdsc);
+        cdsc.name = "form.submit";
+        cdsc.execute = sem_cmd_cb;
+        cdsc.user = &cmd_hits;
+        LNV_REQUIRE(lnv_ui_command_create(ui, &cdsc, &cmd) == LNV_OK);
+        memset(&cv, 0, sizeof(cv));
+        cv.type = LNV_VALUE_COMMAND;
+        cv.u.command = cmd;
+        LNV_CHECK_OK(lnv_node_set(ui, btn, LNV_PROP_COMMAND, &cv));
+        /* Semantic click executes command */
+        LNV_CHECK_OK(lnv_ui_semantic_action(ui, btn, LNV_SEM_ACTION_CLICK, NULL));
+        LNV_CHECK_EQ_U64(cmd_hits, 1u);
+        /* Real pointer click executes command via the same shared CLICK path */
+        bb = lnv_node_window_bounds(ui, btn);
+        pev = p5_ptr_ev(LNV_EVENT_POINTER_DOWN, 1u, bb.x + 10.0f, bb.y + 10.0f, 15 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &pev));
+        pev = p5_ptr_ev(LNV_EVENT_POINTER_UP, 1u, bb.x + 10.0f, bb.y + 10.0f, 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &pev));
+        p5_step(ui, 800.0f, 600.0f, 16 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(cmd_hits, 2u);
+        lnv_ui_command_destroy(ui, cmd);
     }
 
     /* Disabled button rejects semantic actions with LNV_ERR_PRECONDITION. */
