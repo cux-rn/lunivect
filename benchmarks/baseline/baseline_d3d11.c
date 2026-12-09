@@ -21,7 +21,8 @@
 #endif
 #include <windows.h>
 #include <d3d11.h>
-#include <dxgi1_2.h>
+#include <dxgi1_4.h>
+#include "bench_vram_win.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -241,6 +242,18 @@ int main(int argc, char **argv)
             break;
         }
         if (max_frames != 0 && g_b.frames >= max_frames) break;
+    }
+    {
+        IDXGIDevice *dxgi = NULL;
+        IDXGIAdapter *adapter = NULL;
+        BenchVramInfo vram;
+        if (g_b.device != NULL &&
+            SUCCEEDED(ID3D11Device_QueryInterface(g_b.device, &IID_IDXGIDevice, (void **)&dxgi)) &&
+            SUCCEEDED(IDXGIDevice_GetAdapter(dxgi, &adapter))) {
+            if (bench_vram_query_adapter(adapter, &vram)) bench_vram_print(&vram);
+        }
+        if (adapter != NULL) IDXGIAdapter_Release(adapter);
+        if (dxgi != NULL) IDXGIDevice_Release(dxgi);
     }
     printf("baseline: %llu frames\n", g_b.frames);
     if (g_b.rtv != NULL) ID3D11RenderTargetView_Release(g_b.rtv);

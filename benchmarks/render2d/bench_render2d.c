@@ -14,6 +14,9 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#if defined(_WIN32)
+#  include "bench_vram_win.h"
+#endif
 #if defined(LNV_HAS_TEXT)
 #  include "lunivect/text.h"
 #  include "lunivect/render2d_text.h"
@@ -146,11 +149,25 @@ int main(int argc, char **argv)
     double *rec_ms = NULL;
     double *sub_ms = NULL;
     double *tot_ms = NULL;
+    double *gpu_ms = NULL;
+    uint64_t *gpu_frames = NULL;
+    uint32_t *row_batches = NULL;
+    uint32_t *row_instances = NULL;
+    uint64_t *row_upload = NULL;
+    uint64_t *row_allocs = NULL;
+    LnvGpuCaps caps;
+    bool timing_enabled = false;
+    uint32_t next_unresolved = 0u;
     LnvAllocStats alloc_before = {0}, alloc_after = {0};
     LnvRender2DStats last_stats;
     FILE *csv = NULL;
     uint32_t i, f, total_frames;
     LnvResult r;
+#if defined(_WIN32)
+    BenchVramInfo vram;
+    memset(&vram, 0, sizeof(vram));
+#endif
+    memset(&caps, 0, sizeof(caps));
 
     if (!parse_args(argc, argv, &opt)) return 2;
 
@@ -179,6 +196,10 @@ int main(int argc, char **argv)
         lnv_context_destroy(ctx);
         lnv_tracking_allocator_destroy(&tracker);
         return 1;
+    }
+    lnv_gpu_device_caps(dev, &caps);
+    if (caps.timestamp_queries && lnv_gpu_set_timing(dev, true) == LNV_OK) {
+        timing_enabled = true;
     }
 
     r = lnv_render2d_create(dev, NULL, &r2d);
@@ -281,24 +302,23 @@ int main(int argc, char **argv)
     rec_ms = (double *)malloc((size_t)opt.frames * sizeof(double));
     sub_ms = (double *)malloc((size_t)opt.frames * sizeof(double));
     tot_ms = (double *)malloc((size_t)opt.frames * sizeof(double));
-    if (rec_ms == NULL || sub_ms == NULL || tot_ms == NULL) {
+    gpu_ms = (double *)malloc((size_t)opt.frames * sizeof(double));
+    gpu_frames = (uint64_t *)calloc((size_t)opt.frames, sizeof(uint64_t));
+    row_batches = (uint32_t *)calloc((size_t)opt.frames, sizeof(uint32_t));
+    row_instances = (uint32_t *)calloc((size_t)opt.frames, sizeof(uint32_t));
+    row_upload = (uint64_t *)calloc((size_t)opt.frames, sizeof(uint64_t));
+    row_allocs = (uint64_t *)calloc((size_t)opt.frames, sizeof(uint64_t));
+    if (rec_ms == NULL || sub_ms == NULL || tot_ms == NULL || gpu_ms == NULL || gpu_frames == NULL ||
+        row_batches == NULL || row_instances == NULL || row_upload == NULL || row_allocs == NULL) {
         fprintf(stderr, "bench-render2d: out of memory\n");
         return 1;
-    }
-
-    if (opt.csv_path != NULL) {
-        csv = fopen(opt.csv_path, "wb");
-        if (csv == NULL) {
-            fprintf(stderr, "bench-render2d: cannot open '%s' for writing\n", opt.csv_path);
-            return 1;
-        }
-        fprintf(csv, "frame,record_ms,batch_submit_ms,total_ms,batches,instances,upload_bytes,alloc_delta\n");
     }
 
     total_frames = opt.warmup + opt.frames;
     memset(&last_stats, 0, sizeof(last_stats));
     for (f = 0u; f < total_frames; ++f) {
         LnvCanvas *c = NULL;
+        LnvGpuFrameInfo ginfo;
         LnvAllocStats f_before = {0}, f_after = {0};
         uint64_t t0, t1, t2;
         uint32_t sec;
@@ -308,10 +328,28 @@ int main(int argc, char **argv)
         }
         lnv_tracking_allocator_stats(&tracker, &f_before);
 
-        r = lnv_gpu_begin_frame(dev, NULL);
+        memset(&ginfo, 0, sizeof(ginfo));
+        r = lnv_gpu_begin_frame(dev, &ginfo);
         if (r != LNV_OK) {
             fprintf(stderr, "bench-render2d: begin_frame failed: %s\n", lnv_result_name(r));
             return 1;
+        }
+        if (timing_enabled && ginfo.completed_frame > 0u && f > opt.warmup) {
+            uint32_t ready = f - opt.warmup;
+            while (next_unresolved < ready && gpu_frames[next_unresolved] > 0u &&
+                   gpu_frames[next_unresolved] <= ginfo.completed_frame) {
+                LnvGpuFrameTiming ft;
+                LnvResult tr = lnv_gpu_frame_timing(dev, gpu_frames[next_unresolved], &ft, NULL, 0u);
+                if (tr == LNV_OK) {
+                    gpu_ms[next_unresolved] = (double)ft.gpu_ns * 1e-6;
+                    next_unresolved++;
+                } else if (tr == LNV_ERR_BUSY) {
+                    break;
+                } else {
+                    gpu_ms[next_unresolved] = -1.0;
+                    next_unresolved++;
+                }
+            }
         }
 
         t0 = lnv_time_now_ns();
@@ -403,25 +441,49 @@ int main(int argc, char **argv)
 
         if (f >= opt.warmup) {
             uint32_t idx = f - opt.warmup;
-            double rm = (double)(t1 - t0) / 1e6;
-            double sm = (double)(t2 - t1) / 1e6;
-            double tm = (double)(t2 - t0) / 1e6;
-            rec_ms[idx] = rm;
-            sub_ms[idx] = sm;
-            tot_ms[idx] = tm;
-            if (csv != NULL) {
-                fprintf(csv, "%u,%.6f,%.6f,%.6f,%u,%u,%llu,%llu\n",
-                        idx, rm, sm, tm,
-                        (unsigned)last_stats.batches,
-                        (unsigned)last_stats.instances,
-                        (unsigned long long)last_stats.upload_bytes,
-                        (unsigned long long)(f_after.total_count - f_before.total_count));
-            }
+            rec_ms[idx] = (double)(t1 - t0) / 1e6;
+            sub_ms[idx] = (double)(t2 - t1) / 1e6;
+            tot_ms[idx] = (double)(t2 - t0) / 1e6;
+            gpu_ms[idx] = -1.0;
+            gpu_frames[idx] = timing_enabled ? ginfo.frame : 0u;
+            row_batches[idx] = last_stats.batches;
+            row_instances[idx] = last_stats.instances;
+            row_upload[idx] = last_stats.upload_bytes;
+            row_allocs[idx] = (uint64_t)(f_after.total_count - f_before.total_count);
         }
     }
 
     lnv_tracking_allocator_stats(&tracker, &alloc_after);
-    if (csv != NULL) fclose(csv);
+    (void)lnv_gpu_wait_idle(dev);
+    if (timing_enabled) {
+        while (next_unresolved < opt.frames) {
+            LnvGpuFrameTiming ft;
+            if (gpu_frames[next_unresolved] > 0u &&
+                lnv_gpu_frame_timing(dev, gpu_frames[next_unresolved], &ft, NULL, 0u) == LNV_OK) {
+                gpu_ms[next_unresolved] = (double)ft.gpu_ns * 1e-6;
+            }
+            next_unresolved++;
+        }
+    }
+#if defined(_WIN32)
+    (void)bench_vram_query_process(caps.device_name, opt.software, &vram);
+    bench_vram_print(&vram);
+#endif
+    if (opt.csv_path != NULL) {
+        csv = fopen(opt.csv_path, "wb");
+        if (csv == NULL) {
+            fprintf(stderr, "bench-render2d: cannot open '%s' for writing\n", opt.csv_path);
+            return 1;
+        }
+        fprintf(csv, "frame,record_ms,batch_submit_ms,total_ms,gpu_time_ms,batches,instances,upload_bytes,alloc_delta\n");
+        for (i = 0u; i < opt.frames; ++i) {
+            fprintf(csv, "%u,%.6f,%.6f,%.6f,%.6f,%u,%u,%llu,%llu\n",
+                    i, rec_ms[i], sub_ms[i], tot_ms[i], gpu_ms[i],
+                    (unsigned)row_batches[i], (unsigned)row_instances[i],
+                    (unsigned long long)row_upload[i], (unsigned long long)row_allocs[i]);
+        }
+        fclose(csv);
+    }
 
     qsort(rec_ms, opt.frames, sizeof(double), cmp_double);
     qsort(sub_ms, opt.frames, sizeof(double), cmp_double);
@@ -441,6 +503,12 @@ int main(int argc, char **argv)
            pct_sorted(tot_ms, opt.frames, 95.0),
            pct_sorted(tot_ms, opt.frames, 99.0));
 
+    free(row_allocs);
+    free(row_upload);
+    free(row_instances);
+    free(row_batches);
+    free(gpu_frames);
+    free(gpu_ms);
     free(rec_ms);
     free(sub_ms);
     free(tot_ms);
