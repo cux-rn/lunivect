@@ -4,6 +4,33 @@
 
 ---
 
+## 2026-12-09 · Neon · T2-GAL-01：Gallery v1 与 PR #91/#94 四项不阻塞跟进（分支 `neon/T2-GAL-01-gallery-v1`，基于并指向 `neon/T2-UI-02-p3-textfield-image-canvas`）
+
+状态：`in progress`（完成 PR #91 与 PR #94 的全部 4 项不阻塞跟进与 `T2-GAL-01` Gallery v1 主体及自动化测试；目标分支设为 `neon/T2-UI-02-p3-textfield-image-canvas`，待 PR #94 合并后自动切回 `main`。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll` 与 `lnv_all_cpp_unity`）零警告通过 `app.gallery.smoke`、`app.gallery.golden.{d3d11,vulkan}`（11 张离屏页 Golden）、`app.gallery.multi_window_10`、`golden.{d3d11,vulkan}`（含真实 OFL 字体 `ui_widgets_real_font_100`）、`shared.golden.{d3d11,vulkan}`、`ui.*`、`fuzz.text_field.replay`、`conformance.app`、`cpp.headers`；`deps.py verify`、`metagen.py`、`check_repo.py` 全过；Linux / macOS（含 Metal Golden）/ Android 待 CI 验证；负责人 30 分钟交互体验验收待负责人操作）。
+
+### 做了什么
+- **PR #91 / #94 四项不阻塞跟进**：
+  1. `src/text/layout.c`、`src/ui/ui_tree.c`：`lnv_text_layout_create`、`lnv_ui_create`、`lnv_ui_set_fonts` 校验 `LnvFontCollection` 必须属于同一 `LnvTextEngine`，跨引擎返回 `LNV_ERR_INVALID_ARGUMENT`；
+  2. `src/ui/widgets/widget_text_field.c`：撤销/重做改为原子区间增量存储（`LNV_WTF_UNDO_MAX = 64`），1 秒内连续同类输入/退格/前删自动合并为一步，并在撤销/重做边界断组合并；
+  3. `metadata/widgets/TextField.json`（及重生成的 `widget_tables.c`/`schemas/`/`docs/api/widgets/TextField.md`）：`TextField.maxLength` 默认值改为 `65536`（超长粘贴按码点边界截断；设为 `0` 时仍受 `LNV_UI_MAX_STRING_BYTES` 保护）；
+  4. 引入真实开源字体 **IBM Plex Sans Regular 1.3.6**（OFL-1.1，仅测试与 Gallery 离屏 Golden 用，非运行时依赖），并新增人工核对 Golden `ui_widgets_real_font_100`（D3D11/Vulkan/Metal，已目视复核 D3D11 与 Vulkan 图）：
+     - 文件：`third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf`（207,768 字节）与 `LICENSE.txt`
+     - 来源：`https://github.com/IBM/plex`，tag `@ibm/plex-sans@1.3.6`，commit `2e90fe366fdc27c12682db13e5aa20ded3d90908`（由 `tools/deps/deps.py import ibm-plex-sans` 从锁定提交拉取并更新 `THIRD_PARTY_NOTICES.txt`）
+     - 文件 SHA-256：`b47ebd72b5ce53b60f909033ff84d6fc12358cc147e2981f8c321ad3f36246b6`
+     - `tree_sha256`：`be7b05cf1fb1538462d76e69cd56a136c5920f43adc4d692a80967eec06a6f33`
+- **Gallery v1（`apps/gallery/`、`tests/apps/test_gallery.c`、根 `CMakeLists.txt` `LNV_BUILD_APPS`）**：
+  - 共享构建库 `lunivect_gallery_ui`（`gallery_pages.h/.c`）实现 8 个页面：`overview`（全部布局容器）、`buttons`（4 变体含禁用、图标、省略号）、`selection`（CheckBox 三态、RadioButton 组、Switch）、`range`（Slider 横/竖/禁用联动 ProgressBar 与不定态）、`input`（TextField 正常/占位/密码/错误态/只读/禁用与 Tooltip）、`media`（Image 五种 fit+tint 与 Canvas 波形裁剪）、`text`（Text §9 多脚本与双向/缺字）、`dpi_theme`（字号阶梯与 1 px 像素对齐标尺）；顶部工具栏支持 Light/Dark/HC 主题与 Regular/Compact/Comfy 密度实时切换、自定义标题栏与 `+ Window` 多窗口；
+  - 独立应用 `lunivect-gallery`（`apps/gallery/main.c`）与 `app.gallery.smoke` 测试；
+  - `tests/apps/test_gallery.c`：11 张离屏 Golden（8 页 + 150% DPI + Dark/Compact + HC/Comfy，已逐张目视核对）与 `app.gallery.multi_window_10`（同 `LnvApp` 打开 10 个独立 Gallery 窗口、非顺序逐个关闭并确认其余窗口持续正常渲染、`lnv_context_live_objects == 0`）。
+
+### 实测顺带发现的文档要点
+- 附加属性（`Dock.side`、`Grid.row/column/span`、`Absolute.left/top`）必须在 `lnv_node_append` 把子节点挂到对应容器之后再设置，否则 `lnv_uiprop_is_applicable_` 会返回 `LNV_ERR_INVALID_ARGUMENT`（已记入接下来的 `T2-AI-01` `SKILL.md` 规范中）。
+
+### 下一步
+- 开出本 PR，接着开出 `T2-AI-01`（`SKILL.md`、`llms.txt`、`llms-full.txt` v0）达到 3 个待审 PR 上限后汇报。
+
+---
+
 ## 2026-12-09 · Neon · T2-UI-02 PR 3/3（PR #94）：`TextField`、`Image`、`Canvas`、`LNV_WIDGETS_BASIC`、PR #93 公共接口与含文字 Golden（分支 `neon/T2-UI-02-p3-textfield-image-canvas`，指向 `main`）
 
 状态：`in progress`（PR #91、#92 已合并入 `main`，PR #94 已修复审查必改项：TextField 插入与 IME 预编辑经 `lnv_utf8_decode`/`lnv_utf8_encode` 清理非法 UTF-8（替换为 U+FFFD、剔除 NUL/CR/LF、按码点边界截断）、`lnv_node_set_string_n` 失败时原子回滚不写撤销/不动光标/不发 `CHANGE`、新增 `textfield_invalid_utf8_and_rollback`（含分配失败注入回滚测试）及 libFuzzer 目标 `fuzz_text_field` + 种子语料并接入 CI 60 s 冒烟；在 `TASKS.md` 中将 `T2-UI-02` 标为 `done`。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`golden.d3d11`、`golden.vulkan`（lavapipe）、`shared.golden.{d3d11,vulkan}`、`app.args`、`conformance.app`、`ui.*`（含 `ui.widgets.{basic,controls,media}`）、`fuzz.text_field.replay`、`config.embed_ui`、`example.{hello_ui,embed_ui}` 与 `lnv_all_cpp_unity`；`check_repo.py` 全过；Linux / macOS / Android 与 60 s `fuzz_text_field` 待 CI 验证）。

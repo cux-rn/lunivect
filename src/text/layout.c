@@ -836,6 +836,10 @@ static LnvResult ly_validate_desc(LnvTextEngine *engine, const LnvTextLayoutDesc
         return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT, "lnv_text_layout_create: desc->size %u is too small",
                               (unsigned)desc->size);
     }
+    if (desc->fonts != NULL && desc->fonts->engine != engine) {
+        return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
+                              "lnv_text_layout_create: font collection belongs to a different LnvTextEngine");
+    }
     if (desc->text_len == SIZE_MAX) {
         const char *nul;
         if (desc->text == NULL) {

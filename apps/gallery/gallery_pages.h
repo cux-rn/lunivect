@@ -1,0 +1,91 @@
+/*
+ * Lunivect Gallery v1 - shared UI shell and showcase page builders (T2-GAL-01).
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef LUNIVECT_GALLERY_PAGES_H
+#define LUNIVECT_GALLERY_PAGES_H
+
+#include "lunivect/ui.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+LNV_EXTERN_C_BEGIN
+
+typedef enum LnvGalleryPageId {
+    LNV_GAL_PAGE_OVERVIEW = 0,
+    LNV_GAL_PAGE_BUTTONS = 1,
+    LNV_GAL_PAGE_SELECTION = 2,
+    LNV_GAL_PAGE_RANGE = 3,
+    LNV_GAL_PAGE_INPUT = 4,
+    LNV_GAL_PAGE_MEDIA = 5,
+    LNV_GAL_PAGE_TEXT = 6,
+    LNV_GAL_PAGE_DPI_THEME = 7,
+    LNV_GAL_PAGE_COUNT = 8
+} LnvGalleryPageId;
+
+typedef void (*LnvGalleryThemeChangedFn)(void *user, LnvBuiltinTheme theme, LnvDensity density);
+typedef void (*LnvGalleryNewWindowFn)(void *user);
+
+typedef struct LnvGalleryOptions {
+    bool include_chrome;
+    bool show_new_window_button;
+    const char *window_title;
+    LnvGalleryPageId initial_page;
+    LnvBuiltinTheme initial_theme;
+    LnvDensity initial_density;
+    LnvGalleryThemeChangedFn on_theme_changed;
+    LnvGalleryNewWindowFn on_new_window;
+    void *callback_user;
+} LnvGalleryOptions;
+
+typedef struct LnvGalleryState {
+    LnvContext *ctx;
+    LnvUi *ui;
+    LnvRender2D *r2d;
+    LnvGalleryOptions opts;
+
+    LnvNode window_node;
+    LnvNode content_host;
+    LnvNode active_page_node;
+    LnvNode nav_buttons[LNV_GAL_PAGE_COUNT];
+    LnvNode theme_buttons[3];
+    LnvNode density_buttons[3];
+
+    /* Live interactive page handles (cleared when switching page). */
+    LnvNode range_slider;
+    LnvNode range_progress;
+    LnvNode range_readout;
+    LnvNode input_primary_tf;
+
+    LnvRender2DImage sample_image;
+    bool owns_sample_image;
+
+    LnvGalleryPageId current_page;
+    LnvBuiltinTheme current_theme;
+    LnvDensity current_density;
+} LnvGalleryState;
+
+const char *lnv_gallery_page_slug(LnvGalleryPageId id);
+const char *lnv_gallery_page_title(LnvGalleryPageId id);
+bool lnv_gallery_parse_page(const char *slug, LnvGalleryPageId *out_id);
+
+/**
+ * Build the Gallery v1 shell into `ui` (must already have LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC registered,
+ * or this function registers them idempotently). Caller must call lnv_gallery_fini() before destroying `r2d`.
+ */
+LnvResult lnv_gallery_init(LnvContext *ctx, LnvUi *ui, LnvRender2D *r2d, const LnvGalleryOptions *opts,
+                           LnvGalleryState *out_state);
+
+/** Switch the active showcase page cleanly. */
+LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page);
+
+/** Apply a built-in theme and density to this Gallery's UI (and notify opts.on_theme_changed if set). */
+LnvResult lnv_gallery_apply_theme(LnvGalleryState *st, LnvBuiltinTheme theme, LnvDensity density);
+
+/** Release Gallery-owned Render2D resources (such as the procedural sample image). */
+void lnv_gallery_fini(LnvGalleryState *st);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_GALLERY_PAGES_H */

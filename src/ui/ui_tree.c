@@ -301,6 +301,31 @@ static LnvNode lnv_uitree_find_rec_(const LnvUi *ui, const LnvUiNode_ *n, const 
 
 /* ==== Public UI Lifecycle & Frame Protocol =================================================== */
 
+static LnvResult lnv_ui_validate_fonts_(LnvTextEngine *te, LnvFontCollection *fonts)
+{
+    LnvTextStyle st;
+    LnvTextLayoutDesc ld;
+    LnvTextLayout *ly = NULL;
+    LnvResult pr;
+    if (fonts == NULL) return LNV_OK;
+    if (te == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    memset(&st, 0, sizeof(st));
+    st.size = 12.0f;
+    memset(&ld, 0, sizeof(ld));
+    ld.size = (uint32_t)sizeof(ld);
+    ld.fonts = fonts;
+    ld.text = "";
+    ld.text_len = 0u;
+    ld.styles = &st;
+    ld.style_count = 1u;
+    pr = lnv_text_layout_create(te, &ld, &ly);
+    if (pr == LNV_OK) {
+        lnv_text_layout_destroy(ly);
+        return LNV_OK;
+    }
+    return pr == LNV_ERR_OUT_OF_MEMORY ? LNV_ERR_OUT_OF_MEMORY : LNV_ERR_INVALID_ARGUMENT;
+}
+
 LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
 {
     static const char fn[] = "lnv_ui_create";
@@ -342,6 +367,12 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     }
     if (d.fonts != NULL && d.text == NULL) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: fonts requires a non-NULL text engine", fn);
+    }
+    if (d.fonts != NULL) {
+        LnvResult fr = lnv_ui_validate_fonts_(d.text, d.fonts);
+        if (fr != LNV_OK) {
+            return lnv_context_fail(ctx, fr, "%s: fonts must belong to desc->text engine", fn);
+        }
     }
 
     alloc = lnv_context_allocator(ctx);
@@ -508,6 +539,12 @@ LnvResult lnv_ui_set_fonts(LnvUi *ui, LnvFontCollection *fonts)
     if (r != LNV_OK) return r;
     if (fonts != NULL && ui->text == NULL) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_set_fonts: UI has no text engine");
+    }
+    if (fonts != NULL) {
+        r = lnv_ui_validate_fonts_(ui->text, fonts);
+        if (r != LNV_OK) {
+            return lnv_ui_fail_(ui, r, "lnv_ui_set_fonts: fonts must belong to ui->text engine");
+        }
     }
     if (ui->fonts == fonts) return LNV_OK;
     if (fonts != NULL) lnv_font_collection_retain(fonts);
