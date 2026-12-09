@@ -24,6 +24,15 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-RFC-03：`RFC-0014` 按审查意见修改并转 `Accepted`（Phase 3 控件与 `LnvListModel`）（分支 `neon/T3-RFC-03-phase3-widgets`，指向 `main`）
+
+状态：`in progress`（已按 PR #103 审查意见完成全部 6 项修改与 3 项未决问题定稿并转 `Accepted（2026-12-09，Claude）`：`LNV_WIDGETS_EXTENDED`、两层稳态分配口径 + `TD-019`、可选 `index_of_key` 与 `RESET` 规则、`SplitView.minSize`/`maxSize` 改 `Length`（48 dp / `auto`）、明确 `ListView`/`TabView` 语义树范围、`MenuItem.submenu` 非持有语义、`LNV_POPUP_SCRIM` 并删 `Dialog.scrimColor`；同步登记 `DECISIONS.md` 与 `TECH_DEBT.md`。本机已过 `check_repo.py`；待 Claude 核对后打 `merge-on-green`）。
+
+### 做了什么
+- `docs/rfc/0014-phase3-widgets-and-list-model.md`：核对 `include/lunivect/ui.h`、`metadata/ids.json`、`ScrollView.json`、`Slider.json`、`Window.json` 后起草完整公共 C API 与元数据设计，确保复用同名属性（`orientation`、`scrollOffset`、`gap`、`title`、`text`、`iconName`、`command`、`checked`）时类型与枚举序零冲突。
+
+---
+
 ## 2026-12-09 · Neon · KI-043 剪耳空间索引优化：64×64 位掩码仅凹点 2D 网格（分支 `neon/KI-043-sawtooth-earclip`，指向 `main`）
 
 状态：`done (CI)`（PR #100 已合并；针对 PR #99 审查注记的 `sawtooth_65535_tess_ms` 244 ms 瓶颈，将 `src/render2d/path.c` 的 Morton z-order 线性扫描替换为 64×64 位掩码仅凹点 2D 空间网格，并在 `tests/render2d/test_render2d.c` 新增 65,535 点水平锯齿波形测试）。
