@@ -1213,11 +1213,51 @@ static bool lnvl_reuse_push_(const LnvAllocator *alloc, LnvlReuseTable_ *tbl,
     return true;
 }
 
+static int lnvl_cmp_u32_(const void *a, const void *b)
+{
+    uint32_t va = *(const uint32_t *)a;
+    uint32_t vb = *(const uint32_t *)b;
+    return (va > vb) - (va < vb);
+}
+
+static bool lnvl_has_diag_in_range_(const uint32_t *sorted_offs, uint32_t count,
+                                    uint32_t start, uint32_t end)
+{
+    uint32_t lo = 0u;
+    uint32_t hi = count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (sorted_offs[mid] < start) {
+            lo = mid + 1u;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo < count && sorted_offs[lo] < end;
+}
+
 static void lnvl_collect_reusable_(const LnvAllocator *alloc, const LnvlCst *old_cst,
                                    uint32_t edit_start, uint32_t edit_old_end, int64_t delta,
                                    LnvlReuseTable_ *tbl)
 {
     uint32_t i;
+    uint32_t diag_offs[LNVL_MAX_DIAGNOSTICS];
+    uint32_t dcount = old_cst->diag_count;
+
+    /* If the old parse saturated LNVL_MAX_DIAGNOSTICS, some diagnostics in later subtrees
+     * may have been truncated, so we cannot safely tell which subtrees were diagnostic-free. */
+    if (dcount >= LNVL_MAX_DIAGNOSTICS) {
+        return;
+    }
+    if (dcount > 0u) {
+        for (i = 0u; i < dcount; i++) {
+            diag_offs[i] = old_cst->diags[i].offset;
+        }
+        if (dcount > 1u) {
+            qsort(diag_offs, (size_t)dcount, sizeof(uint32_t), lnvl_cmp_u32_);
+        }
+    }
+
     /* Red entries are already in pre-order (strictly non-decreasing offset!). */
     for (i = 0u; i < old_cst->red_count; i++) {
         const LnvlRedEntry_ *re = &old_cst->red_entries[i];
@@ -1242,6 +1282,10 @@ static void lnvl_collect_reusable_(const LnvAllocator *alloc, const LnvlCst *old
         } else {
             continue; /* overlaps edit */
         }
+
+        /* Must not reuse any subtree containing an old diagnostic (some diagnostics such as
+         * LNVL2001 missing type name do not emit an ERROR CST node). */
+        if (dcount > 0u && lnvl_has_diag_in_range_(diag_offs, dcount, s, e)) continue;
 
         /* Must not duplicate an offset already recorded (outermost clean node wins). */
         if (tbl->count > 0u && tbl->entries[tbl->count - 1u].new_offset == new_off) continue;

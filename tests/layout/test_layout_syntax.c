@@ -911,6 +911,115 @@ static void test_limits_fast_mode_and_oom(void)
     LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
 }
 
+/* ==== Test 7: Incremental Reuse Must Never Drop Diagnostics in Erroneous Subtrees ============ */
+
+static void assert_diags_equal_(const LnvlCst *inc, const LnvlCst *full)
+{
+    uint32_t n = lnvl_cst_diag_count(full);
+    uint32_t i;
+    LNV_CHECK_EQ_U64(lnvl_cst_green_root(inc)->hash, lnvl_cst_green_root(full)->hash);
+    LNV_CHECK_EQ_INT(lnvl_cst_diag_count(inc), n);
+    if (lnvl_cst_diag_count(inc) != n) return;
+    for (i = 0u; i < n; i++) {
+        const LnvlDiag *da = lnvl_cst_diag(inc, i);
+        const LnvlDiag *db = lnvl_cst_diag(full, i);
+        LNV_CHECK(da != NULL && db != NULL);
+        if (da == NULL || db == NULL) continue;
+        LNV_CHECK(strcmp(da->code, db->code) == 0);
+        LNV_CHECK_EQ_INT(da->offset, db->offset);
+        LNV_CHECK_EQ_INT(da->length, db->length);
+    }
+}
+
+static void test_incremental_diag_preservation(void)
+{
+    TestLayAlloc_ ast;
+    LnvAllocator al;
+    tlay_init_alloc_(&ast, &al);
+
+    /* 1. Exact 8-byte fuzz crash reproducer: `{}\0{{{{\x0f` with offset=4, old_len=1, new="{" */
+    {
+        static const unsigned char k_crash1[8] = { 0x7bu, 0x7du, 0x00u, 0x7bu, 0x7bu, 0x7bu, 0x7bu, 0x0fu };
+        const char repl = '{';
+        LnvlCst *orig = NULL, *inc = NULL, *full = NULL;
+        LnvlTextEdit ed;
+        LnvlStr s;
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, (const char *)k_crash1, sizeof(k_crash1), LNVL_PARSE_DEFAULT, &orig), LNV_OK);
+        ed.offset = 4u;
+        ed.old_len = 1u;
+        ed.new_text = &repl;
+        ed.new_len = 1u;
+        LNV_CHECK_EQ_INT(lnvl_parse_incremental(orig, &ed, LNVL_PARSE_DEFAULT, &inc, NULL), LNV_OK);
+        s = lnvl_cst_source(inc);
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, s.data, (size_t)s.len, LNVL_PARSE_DEFAULT, &full), LNV_OK);
+        assert_diags_equal_(inc, full);
+        lnvl_cst_destroy(full);
+        lnvl_cst_destroy(inc);
+        lnvl_cst_destroy(orig);
+    }
+
+    /* 2. Exact 4-byte fuzz crash reproducer: `{}\x91\x64` with offset=0 empty edit */
+    {
+        static const unsigned char k_crash2[4] = { 0x7bu, 0x7du, 0x91u, 0x64u };
+        LnvlCst *orig = NULL, *inc = NULL, *full = NULL;
+        LnvlTextEdit ed;
+        LnvlStr s;
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, (const char *)k_crash2, sizeof(k_crash2), LNVL_PARSE_DEFAULT, &orig), LNV_OK);
+        ed.offset = 0u;
+        ed.old_len = 0u;
+        ed.new_text = "";
+        ed.new_len = 0u;
+        LNV_CHECK_EQ_INT(lnvl_parse_incremental(orig, &ed, LNVL_PARSE_DEFAULT, &inc, NULL), LNV_OK);
+        s = lnvl_cst_source(inc);
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, s.data, (size_t)s.len, LNVL_PARSE_DEFAULT, &full), LNV_OK);
+        assert_diags_equal_(inc, full);
+        lnvl_cst_destroy(full);
+        lnvl_cst_destroy(inc);
+        lnvl_cst_destroy(orig);
+    }
+
+    /* 3. Readable multi-line document: missing type name in root node BEFORE the edit point,
+     * with a clean child subtree `{ Text; text = "kept"; }` that MUST still be reused! */
+    {
+        const char *doc =
+            "--! lnvl 1\n"
+            "{\n"
+            "    ;\n"
+            "    { Text; text = \"kept\"; };\n"
+            "}\n"
+            "-- trailing comment v1\n";
+        const char *v1_pos = strstr(doc, "v1");
+        LnvlCst *orig = NULL, *inc = NULL, *full = NULL;
+        LnvlIncrementalStats stats;
+        LnvlTextEdit ed;
+        LnvlStr s;
+
+        LNV_CHECK(v1_pos != NULL);
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, doc, strlen(doc), LNVL_PARSE_DEFAULT, &orig), LNV_OK);
+        LNV_CHECK(tlay_has_diag_code_(orig, "LNVL2001"));
+
+        ed.offset = (uint32_t)(v1_pos - doc);
+        ed.old_len = 2u;
+        ed.new_text = "v2";
+        ed.new_len = 2u;
+        memset(&stats, 0, sizeof(stats));
+        LNV_CHECK_EQ_INT(lnvl_parse_incremental(orig, &ed, LNVL_PARSE_DEFAULT, &inc, &stats), LNV_OK);
+        s = lnvl_cst_source(inc);
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, s.data, (size_t)s.len, LNVL_PARSE_DEFAULT, &full), LNV_OK);
+
+        /* Must preserve LNVL2001 AND still reuse the clean child subtree! */
+        assert_diags_equal_(inc, full);
+        LNV_CHECK(tlay_has_diag_code_(inc, "LNVL2001"));
+        LNV_CHECK(stats.cst_reused_green_nodes > 0u);
+
+        lnvl_cst_destroy(full);
+        lnvl_cst_destroy(inc);
+        lnvl_cst_destroy(orig);
+    }
+
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+}
+
 LNV_TEST_SUITE(layout_syntax) = {
     { "layout.syntax.positive_corpus_300_plus", test_positive_corpus_300_plus },
     { "layout.syntax.negative_corpus_300_plus", test_negative_corpus_300_plus },
@@ -918,5 +1027,6 @@ LNV_TEST_SUITE(layout_syntax) = {
     { "layout.syntax.ast_views_and_literals", test_ast_views_and_literals },
     { "layout.syntax.formatter_comments_and_idempotence", test_formatter_comments_and_idempotence },
     { "layout.syntax.limits_fast_mode_and_oom", test_limits_fast_mode_and_oom },
+    { "layout.syntax.incremental_diag_preservation", test_incremental_diag_preservation },
 };
 LNV_TEST_SUITE_COUNT(layout_syntax);
