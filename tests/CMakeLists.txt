@@ -67,6 +67,9 @@ endif()
 if(TARGET Lunivect::Animation)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Animation) # and animation.h
 endif()
+if(TARGET Lunivect::Audio)
+    target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Audio)     # and audio.h
+endif()
 if(TARGET Lunivect::UI)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::UI)        # and ui.h + ui_widgets.h
 endif()
@@ -369,6 +372,30 @@ if(TARGET Lunivect::Animation)
     add_test(NAME anim.core COMMAND lnv_anim_tests anim.)
     set_tests_properties(anim.core PROPERTIES TIMEOUT 120 LABELS "unit")
 endif()
+
+# ---- Audio (T3-AUD-01, RFC-0012, ADR-0013, ADR-0016) ----------------------------------------
+if(TARGET Lunivect::Audio)
+    add_executable(lnv_audio_tests audio/audio_main.c audio/test_audio.c unit/lnv_test_runner.c)
+    target_include_directories(lnv_audio_tests PRIVATE unit "${PROJECT_SOURCE_DIR}/src/audio")
+    target_link_libraries(lnv_audio_tests PRIVATE Lunivect::Audio)
+    if(WIN32)
+        target_compile_definitions(lnv_audio_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(lnv_audio_tests PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_audio_tests)
+    foreach(suite core bitperfect clock resampler concurrency)
+        add_test(NAME audio.${suite} COMMAND lnv_audio_tests audio.${suite}.)
+        set_tests_properties(audio.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
+    endforeach()
+
+    # Dedicated C++17 real-time callback safety probe (global operator new/delete + LnvAllocator + log sink).
+    add_executable(lnv_audio_rt_probe audio/test_audio_rt_probe.cpp)
+    target_link_libraries(lnv_audio_rt_probe PRIVATE Lunivect::Audio)
+    lnv_apply_defaults(lnv_audio_rt_probe)
+    add_test(NAME audio.rt_probe COMMAND lnv_audio_rt_probe)
+    set_tests_properties(audio.rt_probe PROPERTIES TIMEOUT 60 LABELS "unit")
+endif()
 # ---- App (T1-APP-01) ------------------------------------------------------------------------
 # app.args: argument checks, everywhere. conformance.app: the main loop on real windows; needs a
 # display and the SDL3 backend, so it carries the "conformance" label like conformance.platform.
@@ -562,6 +589,9 @@ if(LNV_BUILD_SHARED AND NOT WIN32)
     endif()
     if(LNV_ENABLE_ANIMATION)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/animation.h")
+    endif()
+    if(LNV_ENABLE_AUDIO)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/audio.h")
     endif()
     if(LNV_ENABLE_RENDER2D AND LNV_ENABLE_TEXT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/render2d_text.h")

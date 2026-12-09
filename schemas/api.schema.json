@@ -418,6 +418,369 @@
         }
       ]
     },
+    "audio": {
+      "headers": [
+        "lunivect/audio.h"
+      ],
+      "functions": [
+        {
+          "name": "lnv_audio_engine_create",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_engine_create(LnvContext *ctx, const LnvAudioEngineDesc *desc, LnvAudioEngine **out_engine);"
+        },
+        {
+          "name": "lnv_audio_engine_destroy",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API void lnv_audio_engine_destroy(LnvAudioEngine *engine);"
+        },
+        {
+          "name": "lnv_audio_engine_list_devices",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_engine_list_devices(LnvAudioEngine *engine, LnvAudioDeviceInfo *out_devices, uint32_t max, uint32_t *out_count);"
+        },
+        {
+          "name": "lnv_audio_engine_probe_format",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_engine_probe_format(LnvAudioEngine *engine, const char *device_id, LnvAudioMode mode, LnvAudioSpec spec);"
+        },
+        {
+          "name": "lnv_audio_output_open",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_output_open(LnvAudioEngine *engine, const LnvAudioOutputDesc *desc, LnvAudioOutput **out_output);"
+        },
+        {
+          "name": "lnv_audio_output_close",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API void lnv_audio_output_close(LnvAudioOutput *output);"
+        },
+        {
+          "name": "lnv_audio_output_poll",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_output_poll(LnvAudioOutput *output);"
+        },
+        {
+          "name": "lnv_audio_output_chain_info",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_output_chain_info(const LnvAudioOutput *output, LnvAudioChainInfo *out_info);"
+        },
+        {
+          "name": "lnv_audio_output_master_bus",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvAudioBus lnv_audio_output_master_bus(const LnvAudioOutput *output);"
+        },
+        {
+          "name": "lnv_audio_output_set_hardware_volume",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_output_set_hardware_volume(LnvAudioOutput *output, float volume);"
+        },
+        {
+          "name": "lnv_audio_output_render_offline",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_output_render_offline(LnvAudioOutput *output, void *out_pcm, uint32_t frame_count);"
+        },
+        {
+          "name": "lnv_audio_stream_create",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_stream_create(LnvAudioOutput *output, const LnvAudioStreamDesc *desc, LnvAudioStream *out_stream);"
+        },
+        {
+          "name": "lnv_audio_stream_destroy",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API void lnv_audio_stream_destroy(LnvAudioOutput *output, LnvAudioStream stream);"
+        },
+        {
+          "name": "lnv_audio_stream_play",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_stream_play(LnvAudioOutput *output, LnvAudioStream stream);"
+        },
+        {
+          "name": "lnv_audio_stream_pause",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_stream_pause(LnvAudioOutput *output, LnvAudioStream stream);"
+        },
+        {
+          "name": "lnv_audio_stream_stop",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_stream_stop(LnvAudioOutput *output, LnvAudioStream stream);"
+        },
+        {
+          "name": "lnv_audio_stream_seek_reset",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_stream_seek_reset(LnvAudioOutput *output, LnvAudioStream stream, int64_t content_ns);"
+        },
+        {
+          "name": "lnv_audio_stream_set_gain",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_stream_set_gain(LnvAudioOutput *output, LnvAudioStream stream, float linear_gain);"
+        },
+        {
+          "name": "lnv_audio_stream_set_pan",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_stream_set_pan(LnvAudioOutput *output, LnvAudioStream stream, float pan);"
+        },
+        {
+          "name": "lnv_audio_stream_set_muted",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_stream_set_muted(LnvAudioOutput *output, LnvAudioStream stream, bool muted);"
+        },
+        {
+          "name": "lnv_audio_stream_position",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_stream_position(const LnvAudioOutput *output, LnvAudioStream stream, LnvAudioPosition *out_pos);"
+        },
+        {
+          "name": "lnv_audio_stream_writable_frames",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API uint32_t lnv_audio_stream_writable_frames(const LnvAudioOutput *output, LnvAudioStream stream);"
+        },
+        {
+          "name": "lnv_audio_stream_write_pcm",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_stream_write_pcm(LnvAudioOutput *output, LnvAudioStream stream, const void *pcm, uint32_t frame_count, uint32_t *out_written);"
+        },
+        {
+          "name": "lnv_audio_stream_mark_eos",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_stream_mark_eos(LnvAudioOutput *output, LnvAudioStream stream);"
+        },
+        {
+          "name": "lnv_audio_bus_create",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_bus_create(LnvAudioOutput *output, const LnvAudioBusDesc *desc, LnvAudioBus *out_bus);"
+        },
+        {
+          "name": "lnv_audio_bus_destroy",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API void lnv_audio_bus_destroy(LnvAudioOutput *output, LnvAudioBus bus);"
+        },
+        {
+          "name": "lnv_audio_bus_set_gain",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_bus_set_gain(LnvAudioOutput *output, LnvAudioBus bus, float linear_gain);"
+        },
+        {
+          "name": "lnv_audio_bus_set_muted",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_bus_set_muted(LnvAudioOutput *output, LnvAudioBus bus, bool muted);"
+        },
+        {
+          "name": "lnv_audio_dsp_create",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_dsp_create(LnvAudioOutput *output, const LnvAudioDspDesc *desc, LnvAudioDsp *out_dsp);"
+        },
+        {
+          "name": "lnv_audio_dsp_destroy",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API void lnv_audio_dsp_destroy(LnvAudioOutput *output, LnvAudioDsp dsp);"
+        },
+        {
+          "name": "lnv_audio_dsp_set_bypass",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_dsp_set_bypass(LnvAudioOutput *output, LnvAudioDsp dsp, bool bypass);"
+        },
+        {
+          "name": "lnv_audio_dsp_set_eq_bands",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_dsp_set_eq_bands(LnvAudioOutput *output, LnvAudioDsp dsp, const LnvAudioEqBand *bands, uint32_t count);"
+        },
+        {
+          "name": "lnv_audio_dsp_set_limiter",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_dsp_set_limiter(LnvAudioOutput *output, LnvAudioDsp dsp, const LnvAudioLimiterParams *params);"
+        },
+        {
+          "name": "lnv_audio_dsp_set_stretch",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_dsp_set_stretch(LnvAudioOutput *output, LnvAudioDsp dsp, const LnvAudioStretchParams *params);"
+        },
+        {
+          "name": "lnv_audio_tap_create",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_tap_create(LnvAudioOutput *output, const LnvAudioTapDesc *desc, LnvAudioTap *out_tap);"
+        },
+        {
+          "name": "lnv_audio_tap_destroy",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API void lnv_audio_tap_destroy(LnvAudioOutput *output, LnvAudioTap tap);"
+        },
+        {
+          "name": "lnv_audio_tap_read_meter",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_tap_read_meter(LnvAudioOutput *output, LnvAudioTap tap, LnvAudioMeter *out_meter);"
+        },
+        {
+          "name": "lnv_audio_tap_read_spectrum",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_tap_read_spectrum(LnvAudioOutput *output, LnvAudioTap tap, float *out_bins_db, uint32_t bin_count, uint32_t *out_written);"
+        },
+        {
+          "name": "lnv_audio_waveform_builder_create",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_waveform_builder_create(LnvContext *ctx, const LnvAudioWaveformDesc *desc, uint32_t channels, LnvAudioWaveformBuilder **out_builder);"
+        },
+        {
+          "name": "lnv_audio_waveform_builder_push_f32",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_waveform_builder_push_f32(LnvAudioWaveformBuilder *b, const float *interleaved_pcm, uint32_t frame_count);"
+        },
+        {
+          "name": "lnv_audio_waveform_builder_finish",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_waveform_builder_finish(LnvAudioWaveformBuilder *b, LnvAudioWaveform **out_waveform);"
+        },
+        {
+          "name": "lnv_audio_waveform_builder_destroy",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API void lnv_audio_waveform_builder_destroy(LnvAudioWaveformBuilder *b);"
+        },
+        {
+          "name": "lnv_audio_waveform_destroy",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API void lnv_audio_waveform_destroy(LnvAudioWaveform *wf);"
+        },
+        {
+          "name": "lnv_audio_waveform_level_count",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API uint32_t lnv_audio_waveform_level_count(const LnvAudioWaveform *wf);"
+        },
+        {
+          "name": "lnv_audio_waveform_level_peaks",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API uint32_t lnv_audio_waveform_level_peaks(const LnvAudioWaveform *wf, uint32_t level, const LnvAudioPeak **out_peaks);"
+        },
+        {
+          "name": "lnv_audio_bpm_detect",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved_pcm, uint32_t frame_count, uint32_t sample_rate, uint32_t channels, LnvAudioBpmResult *out_result);"
+        }
+      ],
+      "types": [
+        {
+          "name": "LnvAudioBus",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioDsp",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioTap",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioFormat",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioSpec",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioMode",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioChainInfo",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioStreamState",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioPosition",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioEngineFlags",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioEngineDesc",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioDeviceInfo",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioDisconnectPolicy",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioEventKind",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioEvent",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioEventFn",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioOutputDesc",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioStreamDesc",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioBusDesc",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioDspKind",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioEqBandType",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioEqBand",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioLimiterParams",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioStretchParams",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioDspDesc",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioFftWindow",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioTapDesc",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioMeter",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioPeak",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioWaveformDesc",
+          "header": "lunivect/audio.h"
+        },
+        {
+          "name": "LnvAudioBpmResult",
+          "header": "lunivect/audio.h"
+        }
+      ]
+    },
     "core": {
       "headers": [
         "lunivect/config.h",

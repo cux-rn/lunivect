@@ -54,6 +54,17 @@ int main()
         lnv_anim_driver_destroy(drv);
     }
 #endif
+#if defined(LNV_HAS_AUDIO)
+    {
+        LnvAudioEngineDesc aed = lnv_audio_engine_desc_default();
+        LnvAudioEngine *aeng = nullptr;
+        uint32_t dev_cnt = 0;
+        aed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+        ok = ok && lnv_audio_engine_create(ctx, &aed, &aeng) == LNV_OK && aeng != nullptr;
+        ok = ok && lnv_audio_engine_list_devices(aeng, nullptr, 0, &dev_cnt) == LNV_OK && dev_cnt >= 1u;
+        lnv_audio_engine_destroy(aeng);
+    }
+#endif
 #if defined(LNV_HAS_UI)
     {
         LnvUi *ui = nullptr;

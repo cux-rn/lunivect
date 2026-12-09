@@ -10,6 +10,7 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [render2d](render2d.md) | `render2d.h`, `render2d_text.h` | 41 |
 | [text](text.md) | `text.h` | 30 |
 | [animation](animation.md) | `animation.h` | 31 |
+| [audio](audio.md) | `audio.h` | 46 |
 | [platform](platform.md) | `platform.h` | 35 |
 | [image](image.md) | `image.h` | 5 |
 | [app](app.md) | `app.h` | 24 |
