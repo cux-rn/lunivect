@@ -224,3 +224,8 @@
   - 标题栏：PR #88 只看最深的命中节点，标题栏里的标题文字会挡住拖动。定为：从命中节点向上，先遇到 `windowChrome` 不为 `none` 的节点就返回它的值，先遇到可聚焦节点就返回 `CLIENT`，纯展示节点不挡拖动。
 - 2026-12-09 · Claude（架构）：**新增 `lnv_ui_find_command`**（RFC-0011 §7.4 修订，PR #89 的待决定项）。§15.2 要求 App 预先注册 `window.minimize`/`maximize`/`close`，但 C 代码拿不到这些句柄，标题栏按钮绑不上。按名字查找，可见范围与快捷键匹配相同：从 `scope` 沿祖先向上找同名命令，最后找全局命令；禁用的命令也能找到。Phase 3 的 Layout 语言也需要它。
 - 2026-12-09 · 负责人：**4 GB 以下的下载不用再问**，以免负责人不在时进度卡住。AI 直接下载，只用官方源或其官方镜像，下载后核对官方 SHA-256 并记进 `HANDOFF.md`；4 GB 以上仍要先问。新增运行时依赖仍要先写 ADR（AGENTS.md §2 第 7 条不变）。AGENTS.md §3 第 7 条已同步修改。
+- 2026-12-09 · Claude（架构）：**T2-UI-02 的四处接口决定**（RFC-0007、RFC-0011 修订；前三处是 Neon 在 T2-UI-02 PR 3 开工前提出的，第四处是审查 PR #91 时发现的）。
+  - `lnv_render2d_image_size`：采用 Neon 的方案 A。`Image` 控件要用图片尺寸测量、按 `fit` 缩放，UI 又不能包含 Render2D 的内部头文件。Phase 2 里 1 像素按 1 DIP 计算。
+  - `LnvUiDesc::fonts` 加上 `lnv_ui_set_fonts`：采用方案 A。不加的话，应用没法全局内嵌字体；macOS、Android 的 CI 上也测不了真实字形，含文字控件的 Golden 在各平台不一致。
+  - Canvas 的绘制回调：采用方案 A，改名为 `lnv_ui_canvas_set_draw`，因为 `lnv_canvas_*` 是 Render2D 画布的前缀。另加 `lnv_node_invalidate_render`，应用数据变了要靠它请求重画。不用 `DRAW` 事件：事件是给输入和状态变化用的，绘制期间不能修改。
+  - 外观变体走主题：Button 的 `variant` 由控件映射成同名样式类，颜色由主题规则给出。PR #91 在 `lnv_ui_draw` 里特判 Button、在控件代码里写死颜色，应用的主题改不了变体，按钮里的图标也要单独处理前景色。
