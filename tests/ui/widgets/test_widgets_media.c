@@ -173,6 +173,8 @@ static void test_builtin_groups_and_canvas_api(void)
 typedef struct WmMockHost {
     char clipboard[256];
     size_t clipboard_len;
+    const char *ext_clip;
+    size_t ext_clip_len;
     bool ime_enabled;
     uint32_t ime_calls;
     LnvRect last_caret;
@@ -180,6 +182,8 @@ typedef struct WmMockHost {
 
 static void wm_host_set_clip_raw(WmMockHost *h, const void *bytes, size_t n)
 {
+    h->ext_clip = NULL;
+    h->ext_clip_len = 0u;
     if (n >= sizeof(h->clipboard)) n = sizeof(h->clipboard) - 1u;
     if (n > 0u) memcpy(h->clipboard, bytes, n);
     h->clipboard[n] = '\0';
@@ -197,6 +201,9 @@ static LnvResult wm_host_set_clip(void *user, const char *utf8)
 static LnvResult wm_host_get_clip(void *user, LnvStrBuf *out)
 {
     WmMockHost *h = (WmMockHost *)user;
+    if (h->ext_clip != NULL) {
+        return lnv_strbuf_append(out, lnv_str_make(h->ext_clip, h->ext_clip_len));
+    }
     return lnv_strbuf_append(out, lnv_str_make(h->clipboard, h->clipboard_len));
 }
 
@@ -635,10 +642,142 @@ static void test_textfield_invalid_utf8_and_rollback(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_fonts_engine_check_and_textfield_delta_undo_limit(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *te1 = NULL, *te2 = NULL;
+    LnvFontCollection *fc1 = NULL, *fc2 = NULL;
+    uint8_t *ttf = NULL;
+    size_t ttf_sz = 0u;
+    WmMockHost host_data;
+    LnvUiHostServices host;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUi *ui = NULL;
+    LnvNode root, tf;
+    int64_t t_ms = 16;
+
+    memset(&host_data, 0, sizeof(host_data));
+    memset(&host, 0, sizeof(host));
+    host.size = (uint32_t)sizeof(host);
+    host.user = &host_data;
+    host.set_clipboard_text = wm_host_set_clip;
+    host.get_clipboard_text = wm_host_get_clip;
+    host.set_text_input = wm_host_set_ime;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te1) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te2) == LNV_OK);
+    ttf = lnv_build_synth_multiscript_ttf("OwnerSans", &ttf_sz);
+    LNV_REQUIRE(ttf != NULL && ttf_sz > 0u);
+    {
+        LnvFontSource src;
+        LnvFontCollectionDesc fcd;
+        memset(&src, 0, sizeof(src));
+        memset(&fcd, 0, sizeof(fcd));
+        src.data = ttf;
+        src.data_size = ttf_sz;
+        fcd.size = (uint32_t)sizeof(fcd);
+        fcd.sources = &src;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_REQUIRE(lnv_font_collection_create(te1, &fcd, &fc1) == LNV_OK);
+        LNV_REQUIRE(lnv_font_collection_create(te2, &fcd, &fc2) == LNV_OK);
+    }
+
+    /* 1. Cross-engine LnvFontCollection must be rejected by lnv_ui_create & lnv_ui_set_fonts. */
+    ud.text = te1;
+    ud.fonts = fc2;
+    ud.host = &host;
+    LNV_CHECK_EQ_INT(lnv_ui_create(ctx, &ud, &ui), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(ui == NULL);
+
+    ud.fonts = fc1;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_ui_set_fonts(ui, fc2), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_ui_set_fonts(ui, fc1));
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, tf));
+    wm_step(ui, 300.0f, 100.0f, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_TAB));
+    wm_step(ui, 300.0f, 100.0f, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+
+    /* 2. Coalesced typing undo: contiguous inserts within 1 s merge into one step; >1 s splits. */
+    wm_push_text(ui, "h", t_ms * LNV_NS_PER_MS);
+    t_ms += 50;
+    wm_push_text(ui, "i", t_ms * LNV_NS_PER_MS);
+    t_ms += 50;
+    wm_push_text(ui, "!", t_ms * LNV_NS_PER_MS);
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "hi!") == 0);
+
+    /* Pause > 1 s -> separate undo step. */
+    t_ms += 1200;
+    wm_push_text(ui, "X", t_ms * LNV_NS_PER_MS);
+    t_ms += 50;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "hi!X") == 0);
+
+    wm_push_key(ui, (LnvKey)'z', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+    t_ms += 50;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "hi!") == 0);
+    wm_push_key(ui, (LnvKey)'z', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+    t_ms += 50;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "") == 0);
+    wm_push_key(ui, (LnvKey)'y', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+    t_ms += 50;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "hi!") == 0);
+
+    /* Contiguous Backspace within 1 s also coalesces into one undo step. */
+    wm_push_key(ui, LNV_KEY_BACKSPACE, 0u, t_ms * LNV_NS_PER_MS);
+    t_ms += 50;
+    wm_push_key(ui, LNV_KEY_BACKSPACE, 0u, t_ms * LNV_NS_PER_MS);
+    t_ms += 50;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "h") == 0);
+    wm_push_key(ui, (LnvKey)'z', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+    t_ms += 50;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "hi!") == 0);
+
+    /* 3. Default maxLength = 65536 truncates huge pastes cleanly at 65536 code points. */
+    {
+        size_t big_len = 70000u;
+        char *big = (char *)malloc(big_len + 1u);
+        const char *res;
+        LNV_REQUIRE(big != NULL);
+        memset(big, 'a', big_len);
+        big[big_len] = '\0';
+        LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, ""));
+        wm_step(ui, 300.0f, 100.0f, t_ms * LNV_NS_PER_MS);
+        t_ms += 50;
+        host_data.ext_clip = big;
+        host_data.ext_clip_len = big_len;
+        wm_push_key(ui, (LnvKey)'v', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+        t_ms += 50;
+        host_data.ext_clip = NULL;
+        host_data.ext_clip_len = 0u;
+        res = wm_node_str(ui, tf, LNV_PROP_TEXT);
+        LNV_CHECK_EQ_U64(strlen(res), 65536u);
+        free(big);
+    }
+
+    lnv_ui_destroy(ui);
+    lnv_font_collection_release(fc2);
+    lnv_font_collection_release(fc1);
+    free(ttf);
+    lnv_text_engine_destroy(te2);
+    lnv_text_engine_destroy(te1);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_widgets_media) = {
     {"ui.widgets.media.builtin_groups_and_canvas_api", test_builtin_groups_and_canvas_api},
     {"ui.widgets.media.textfield_edit_grapheme_ime_clipboard_undo_and_zero_alloc",
      test_textfield_edit_grapheme_ime_clipboard_undo_and_zero_alloc},
     {"ui.widgets.media.textfield_invalid_utf8_and_rollback", test_textfield_invalid_utf8_and_rollback},
+    {"ui.widgets.media.fonts_engine_check_and_textfield_delta_undo_limit",
+     test_fonts_engine_check_and_textfield_delta_undo_limit},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_media);

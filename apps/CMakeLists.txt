@@ -1,0 +1,4 @@
+# Lunivect reference applications (docs/validation/01-reference-apps.md)
+# SPDX-License-Identifier: MIT
+
+add_subdirectory(gallery)

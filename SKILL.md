@@ -13,8 +13,7 @@ Use Lunivect for native desktop/mobile GUI applications, developer tools, multim
 2. **Never invent or guess APIs, widget names, or property IDs.** Look them up in `llms-full.txt`, `schemas/api.schema.json`, `schemas/widgets.schema.json`, or `docs/api/widgets/*.md`.
 3. **Never ignore `LnvResult` return codes.** Check every fallible call and inspect `lnv_context_last_error(ctx)` on failure.
 4. **Always zero-initialize descriptors via `*_desc_default()`** (which sets `.size = sizeof(...)` for ABI forward compatibility).
-5. **Attach children BEFORE setting attached properties.** Properties like `LNV_PROP_DOCK_SIDE`, `LNV_PROP_GRID_ROW`, `LNV_PROP_GRID_COLUMN`, and `LNV_PROP_ABSOLUTE_LEFT` require the child to already be attached to its parent container via `lnv_node_append` — setting them on a detached node fails with `LNV_ERR_INVALID_ARGUMENT`.
-6. **Keep `lnv_ui_canvas_set_draw` callbacks strictly read-only.** Calling mutating UI APIs inside a draw callback fails with `LNV_ERR_PRECONDITION`.
+5. **Keep `lnv_ui_canvas_set_draw` callbacks strictly read-only.** Calling mutating UI APIs inside a draw callback fails with `LNV_ERR_PRECONDITION`.
 
 ## 2. Minimal Runnable Application (`Lunivect::App` + Custom Chrome)
 
@@ -32,17 +31,27 @@ Minimal pure-UI C17 application with custom title bar and system window commands
 #include <stdio.h>
 #include <string.h>
 
-static void bind_window_command(LnvUi *ui, LnvNode btn, const char *cmd_name)
+#define TRY(ctx, expr)                                                                  \
+    do {                                                                                \
+        LnvResult lnv_r_ = (expr);                                                      \
+        if (lnv_r_ != LNV_OK) {                                                         \
+            fprintf(stderr, "%s failed (%d): %s\n", #expr, (int)lnv_r_,                 \
+                    (ctx) ? lnv_context_last_error(ctx) : "no context");                \
+            goto fail;                                                                  \
+        }                                                                               \
+    } while (0)
+
+static LnvResult bind_window_command(LnvUi *ui, LnvNode btn, const char *cmd_name)
 {
     LnvNode global_scope = {0u};
     LnvCommand cmd = {0u};
-    if (lnv_ui_find_command(ui, cmd_name, global_scope, &cmd) == LNV_OK) {
-        LnvValue v;
-        memset(&v, 0, sizeof(v));
-        v.type = LNV_VALUE_COMMAND;
-        v.u.command = cmd;
-        (void)lnv_node_set(ui, btn, LNV_PROP_COMMAND, &v);
-    }
+    LnvValue v;
+    LnvResult r = lnv_ui_find_command(ui, cmd_name, global_scope, &cmd);
+    if (r != LNV_OK) return r;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_COMMAND;
+    v.u.command = cmd;
+    return lnv_node_set(ui, btn, LNV_PROP_COMMAND, &v);
 }
 
 int main(void)
@@ -53,16 +62,14 @@ int main(void)
     LnvUi *ui = NULL;
     LnvAppDesc ad = lnv_app_desc_default();
     LnvWindowDesc wd = lnv_window_desc_default();
-    LnvNode root, win_node, col, bar, title, close_btn, hello;
+    LnvNode root = {0u}, win_node = {0u}, col = {0u}, bar = {0u};
+    LnvNode title = {0u}, close_btn = {0u}, hello = {0u};
+    int exit_code = 1;
 
-    if (lnv_context_create(NULL, &ctx) != LNV_OK) return 1;
+    TRY(ctx, lnv_context_create(NULL, &ctx));
 
     ad.app_name = "Lunivect Minimal App";
-    if (lnv_app_create(ctx, &ad, &app) != LNV_OK) {
-        fprintf(stderr, "app create failed: %s\n", lnv_context_last_error(ctx));
-        lnv_context_destroy(ctx);
-        return 1;
-    }
+    TRY(ctx, lnv_app_create(ctx, &ad, &app));
 
     wd.title = "Lunivect Minimal";
     wd.width = 640;
@@ -70,48 +77,47 @@ int main(void)
     wd.flags = LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_CUSTOM_CHROME;
     wd.ui = true;
     wd.frame_mode = LNV_FRAME_ON_DEMAND;
-    if (lnv_window_create(app, &wd, &win) != LNV_OK) {
-        lnv_app_destroy(app);
-        lnv_context_destroy(ctx);
-        return 1;
-    }
+    TRY(ctx, lnv_window_create(app, &wd, &win));
 
     ui = lnv_window_ui(win);
-    (void)lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC);
+    TRY(ctx, lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
 
     root = lnv_ui_root(ui);
-    (void)lnv_node_create(ui, LNV_WIDGET_WINDOW, &win_node);
-    (void)lnv_node_set_length(ui, win_node, LNV_PROP_WIDTH, lnv_length(100.0f, LNV_UNIT_PERCENT));
-    (void)lnv_node_set_length(ui, win_node, LNV_PROP_HEIGHT, lnv_length(100.0f, LNV_UNIT_PERCENT));
-    (void)lnv_node_append(ui, root, win_node);
+    TRY(ctx, lnv_node_create(ui, LNV_WIDGET_WINDOW, &win_node));
+    TRY(ctx, lnv_node_set_length(ui, win_node, LNV_PROP_WIDTH, lnv_length(100.0f, LNV_UNIT_PERCENT)));
+    TRY(ctx, lnv_node_set_length(ui, win_node, LNV_PROP_HEIGHT, lnv_length(100.0f, LNV_UNIT_PERCENT)));
+    TRY(ctx, lnv_node_append(ui, root, win_node));
 
-    (void)lnv_node_create(ui, LNV_WIDGET_COLUMN, &col);
-    (void)lnv_node_set_float(ui, col, LNV_PROP_GAP, 12.0f);
-    (void)lnv_node_append(ui, win_node, col);
+    TRY(ctx, lnv_node_create(ui, LNV_WIDGET_COLUMN, &col));
+    TRY(ctx, lnv_node_set_float(ui, col, LNV_PROP_GAP, 12.0f));
+    TRY(ctx, lnv_node_append(ui, win_node, col));
 
-    (void)lnv_node_create(ui, LNV_WIDGET_ROW, &bar);
-    (void)lnv_node_set_enum(ui, bar, LNV_PROP_WINDOW_CHROME, LNV_WINDOW_HIT_CAPTION);
-    (void)lnv_node_append(ui, col, bar);
+    TRY(ctx, lnv_node_create(ui, LNV_WIDGET_ROW, &bar));
+    TRY(ctx, lnv_node_set_enum(ui, bar, LNV_PROP_WINDOW_CHROME, LNV_WINDOW_HIT_CAPTION));
+    TRY(ctx, lnv_node_append(ui, col, bar));
 
-    (void)lnv_node_create(ui, LNV_WIDGET_TEXT, &title);
-    (void)lnv_node_set_string(ui, title, LNV_PROP_TEXT, "Lunivect Minimal");
-    (void)lnv_node_append(ui, bar, title);
+    TRY(ctx, lnv_node_create(ui, LNV_WIDGET_TEXT, &title));
+    TRY(ctx, lnv_node_set_string(ui, title, LNV_PROP_TEXT, "Lunivect Minimal"));
+    TRY(ctx, lnv_node_append(ui, bar, title));
 
-    (void)lnv_node_create(ui, LNV_WIDGET_BUTTON, &close_btn);
-    (void)lnv_node_set_string(ui, close_btn, LNV_PROP_TEXT, "X");
-    (void)lnv_node_set_enum(ui, close_btn, LNV_PROP_WINDOW_CHROME, LNV_WINDOW_HIT_CLOSE);
-    bind_window_command(ui, close_btn, "window.close");
-    (void)lnv_node_append(ui, bar, close_btn);
+    TRY(ctx, lnv_node_create(ui, LNV_WIDGET_BUTTON, &close_btn));
+    TRY(ctx, lnv_node_set_string(ui, close_btn, LNV_PROP_TEXT, "X"));
+    TRY(ctx, lnv_node_set_enum(ui, close_btn, LNV_PROP_WINDOW_CHROME, LNV_WINDOW_HIT_CLOSE));
+    TRY(ctx, bind_window_command(ui, close_btn, "window.close"));
+    TRY(ctx, lnv_node_append(ui, bar, close_btn));
 
-    (void)lnv_node_create(ui, LNV_WIDGET_TEXT, &hello);
-    (void)lnv_node_set_string(ui, hello, LNV_PROP_TEXT, "Hello from Lunivect!");
-    (void)lnv_node_append(ui, col, hello);
+    TRY(ctx, lnv_node_create(ui, LNV_WIDGET_TEXT, &hello));
+    TRY(ctx, lnv_node_set_string(ui, hello, LNV_PROP_TEXT, "Hello from Lunivect!"));
+    TRY(ctx, lnv_node_append(ui, col, hello));
 
-    (void)lnv_app_run(app);
-    lnv_window_destroy(win);
-    lnv_app_destroy(app);
-    lnv_context_destroy(ctx);
-    return 0;
+    TRY(ctx, lnv_app_run(app));
+    exit_code = 0;
+
+fail:
+    if (win) lnv_window_destroy(win);
+    if (app) lnv_app_destroy(app);
+    if (ctx) lnv_context_destroy(ctx);
+    return exit_code;
 }
 ```
 
@@ -121,47 +127,65 @@ int main(void)
 
 ```c
 #include "lunivect/ui.h"
+#include <stdio.h>
 #include <string.h>
+
+#define TRY_GOTO(expr)                   \
+    do {                                 \
+        r = (expr);                      \
+        if (r != LNV_OK) goto fail;      \
+    } while (0)
 
 static void on_validate_click(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     LnvNode *tf = (LnvNode *)user;
     LnvValue v;
+    LnvResult r;
     LNV_UNUSED(ev);
     memset(&v, 0, sizeof(v));
-    if (lnv_node_get(ui, *tf, LNV_PROP_TEXT, &v) == LNV_OK && v.type == LNV_VALUE_STRING) {
+    r = lnv_node_get(ui, *tf, LNV_PROP_TEXT, &v);
+    if (r == LNV_OK && v.type == LNV_VALUE_STRING) {
         bool invalid = (v.u.str.len < 3u);
-        (void)lnv_node_set_state(ui, *tf, LNV_STATE_INVALID, invalid);
+        /* Void event callback: report failure to stderr if target handle became stale. */
+        r = lnv_node_set_state(ui, *tf, LNV_STATE_INVALID, invalid);
+        if (r != LNV_OK) fprintf(stderr, "lnv_node_set_state failed: %d\n", (int)r);
     }
 }
 
 LnvResult lnv_skill_build_form(LnvUi *ui, LnvNode parent, LnvNode *out_name_field)
 {
     LnvNode col = {0u}, tf = {0u}, agree = {0u}, submit = {0u};
-    LnvResult r = lnv_node_create(ui, LNV_WIDGET_COLUMN, &col);
-    if (r != LNV_OK) return r;
-    (void)lnv_node_set_float(ui, col, LNV_PROP_GAP, 8.0f);
+    LnvResult r = LNV_OK;
 
-    r = lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf);
-    if (r != LNV_OK) return r;
-    (void)lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(280.0f));
-    (void)lnv_node_set_string(ui, tf, LNV_PROP_PLACEHOLDER, "Enter at least 3 characters...");
-    (void)lnv_node_append(ui, col, tf);
+    TRY_GOTO(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col));
+    TRY_GOTO(lnv_node_set_float(ui, col, LNV_PROP_GAP, 8.0f));
 
-    r = lnv_node_create(ui, LNV_WIDGET_CHECK_BOX, &agree);
-    if (r != LNV_OK) return r;
-    (void)lnv_node_set_string(ui, agree, LNV_PROP_TEXT, "Accept terms");
-    (void)lnv_node_append(ui, col, agree);
+    TRY_GOTO(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf));
+    TRY_GOTO(lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(280.0f)));
+    TRY_GOTO(lnv_node_set_string(ui, tf, LNV_PROP_PLACEHOLDER, "Enter at least 3 characters..."));
+    TRY_GOTO(lnv_node_append(ui, col, tf));
 
-    r = lnv_node_create(ui, LNV_WIDGET_BUTTON, &submit);
-    if (r != LNV_OK) return r;
-    (void)lnv_node_set_enum(ui, submit, LNV_PROP_VARIANT, 0u); /* primary */
-    (void)lnv_node_set_string(ui, submit, LNV_PROP_TEXT, "Submit");
-    (void)lnv_node_on(ui, submit, LNV_UI_EVENT_CLICK, 0u, on_validate_click, out_name_field, NULL);
-    (void)lnv_node_append(ui, col, submit);
+    TRY_GOTO(lnv_node_create(ui, LNV_WIDGET_CHECK_BOX, &agree));
+    TRY_GOTO(lnv_node_set_string(ui, agree, LNV_PROP_TEXT, "Accept terms"));
+    TRY_GOTO(lnv_node_append(ui, col, agree));
 
+    TRY_GOTO(lnv_node_create(ui, LNV_WIDGET_BUTTON, &submit));
+    TRY_GOTO(lnv_node_set_enum(ui, submit, LNV_PROP_VARIANT, 0u)); /* primary */
+    TRY_GOTO(lnv_node_set_string(ui, submit, LNV_PROP_TEXT, "Submit"));
+    TRY_GOTO(lnv_node_on(ui, submit, LNV_UI_EVENT_CLICK, 0u, on_validate_click, out_name_field, NULL));
+    TRY_GOTO(lnv_node_append(ui, col, submit));
+
+    TRY_GOTO(lnv_node_append(ui, parent, col));
     *out_name_field = tf;
-    return lnv_node_append(ui, parent, col);
+    return LNV_OK;
+
+fail:
+    /* Clean up any created nodes on partial construction failure (safe even if already attached). */
+    if (submit.id != 0u) lnv_node_destroy(ui, submit);
+    if (agree.id != 0u) lnv_node_destroy(ui, agree);
+    if (tf.id != 0u) lnv_node_destroy(ui, tf);
+    if (col.id != 0u) lnv_node_destroy(ui, col);
+    return r;
 }
 ```
 
@@ -170,32 +194,40 @@ LnvResult lnv_skill_build_form(LnvUi *ui, LnvNode parent, LnvNode *out_name_fiel
 ```c
 #include "lunivect/ui.h"
 
+#define TRY_GOTO(expr)                   \
+    do {                                 \
+        r = (expr);                      \
+        if (r != LNV_OK) goto fail;      \
+    } while (0)
+
 LnvResult lnv_skill_build_master_detail(LnvUi *ui, LnvNode parent, LnvNode *out_detail_host)
 {
     LnvNode dock = {0u}, sidebar = {0u}, detail = {0u};
-    LnvResult r = lnv_node_create(ui, LNV_WIDGET_DOCK, &dock);
-    if (r != LNV_OK) return r;
-    (void)lnv_node_set_length(ui, dock, LNV_PROP_WIDTH, lnv_length(100.0f, LNV_UNIT_PERCENT));
-    (void)lnv_node_set_length(ui, dock, LNV_PROP_HEIGHT, lnv_length(100.0f, LNV_UNIT_PERCENT));
-    r = lnv_node_append(ui, parent, dock);
-    if (r != LNV_OK) return r;
+    LnvResult r = LNV_OK;
 
-    /* Append to Dock BEFORE setting attached property LNV_PROP_DOCK_SIDE. */
-    r = lnv_node_create(ui, LNV_WIDGET_PANEL, &sidebar);
-    if (r != LNV_OK) return r;
-    r = lnv_node_append(ui, dock, sidebar);
-    if (r != LNV_OK) return r;
-    (void)lnv_node_set_enum(ui, sidebar, LNV_PROP_DOCK_SIDE, 0u); /* left */
-    (void)lnv_node_set_length(ui, sidebar, LNV_PROP_WIDTH, lnv_length_dp(180.0f));
+    TRY_GOTO(lnv_node_create(ui, LNV_WIDGET_DOCK, &dock));
+    TRY_GOTO(lnv_node_set_length(ui, dock, LNV_PROP_WIDTH, lnv_length(100.0f, LNV_UNIT_PERCENT)));
+    TRY_GOTO(lnv_node_set_length(ui, dock, LNV_PROP_HEIGHT, lnv_length(100.0f, LNV_UNIT_PERCENT)));
 
-    r = lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &detail);
-    if (r != LNV_OK) return r;
-    r = lnv_node_append(ui, dock, detail);
-    if (r != LNV_OK) return r;
-    (void)lnv_node_set_enum(ui, detail, LNV_PROP_DOCK_SIDE, 4u); /* fill */
+    /* Attached properties (Dock.side, Grid.row, ...) can be set before or after lnv_node_append. */
+    TRY_GOTO(lnv_node_create(ui, LNV_WIDGET_PANEL, &sidebar));
+    TRY_GOTO(lnv_node_set_enum(ui, sidebar, LNV_PROP_DOCK_SIDE, 0u)); /* left */
+    TRY_GOTO(lnv_node_set_length(ui, sidebar, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
+    TRY_GOTO(lnv_node_append(ui, dock, sidebar));
 
+    TRY_GOTO(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &detail));
+    TRY_GOTO(lnv_node_set_enum(ui, detail, LNV_PROP_DOCK_SIDE, 4u)); /* fill */
+    TRY_GOTO(lnv_node_append(ui, dock, detail));
+
+    TRY_GOTO(lnv_node_append(ui, parent, dock));
     *out_detail_host = detail;
     return LNV_OK;
+
+fail:
+    if (detail.id != 0u) lnv_node_destroy(ui, detail);
+    if (sidebar.id != 0u) lnv_node_destroy(ui, sidebar);
+    if (dock.id != 0u) lnv_node_destroy(ui, dock);
+    return r;
 }
 ```
 
@@ -224,6 +256,12 @@ LnvResult lnv_skill_apply_dark_compact(LnvContext *ctx, LnvUi *ui)
 #include "lunivect/ui.h"
 #include <string.h>
 
+#define TRY_GOTO(expr)                   \
+    do {                                 \
+        r = (expr);                      \
+        if (r != LNV_OK) goto fail;      \
+    } while (0)
+
 static void draw_accent_bar(LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect bounds, void *user)
 {
     LnvPaint bg = lnv_paint_solid(lnv_color8(30u, 41u, 59u, 255u));
@@ -241,34 +279,37 @@ LnvResult lnv_skill_bind_and_canvas(LnvContext *ctx, LnvUi *ui, LnvNode parent, 
     LnvNode label = {0u}, canvas_node = {0u};
     LnvValue v;
     LnvBindingDesc bd = lnv_binding_desc_default();
-    LnvResult r = lnv_store_create(ctx, NULL, &store);
-    if (r != LNV_OK) return r;
+    LnvResult r = LNV_OK;
+
+    TRY_GOTO(lnv_store_create(ctx, NULL, &store));
 
     memset(&v, 0, sizeof(v));
     v.type = LNV_VALUE_STRING;
     v.u.str.ptr = "Bound text from LnvStore";
     v.u.str.len = strlen(v.u.str.ptr);
-    r = lnv_store_set(store, "status.text", &v);
-    if (r != LNV_OK) {
-        lnv_store_destroy(store);
-        return r;
-    }
+    TRY_GOTO(lnv_store_set(store, "status.text", &v));
 
     bd.model = lnv_store_model(store);
     bd.path = "status.text";
     bd.mode = LNV_BINDING_ONE_WAY;
-    (void)lnv_node_create(ui, LNV_WIDGET_TEXT, &label);
-    (void)lnv_node_bind(ui, label, LNV_PROP_TEXT, &bd, NULL);
-    (void)lnv_node_append(ui, parent, label);
+    TRY_GOTO(lnv_node_create(ui, LNV_WIDGET_TEXT, &label));
+    TRY_GOTO(lnv_node_bind(ui, label, LNV_PROP_TEXT, &bd, NULL));
+    TRY_GOTO(lnv_node_append(ui, parent, label));
 
-    (void)lnv_node_create(ui, LNV_WIDGET_CANVAS, &canvas_node);
-    (void)lnv_node_set_length(ui, canvas_node, LNV_PROP_WIDTH, lnv_length_dp(200.0f));
-    (void)lnv_node_set_length(ui, canvas_node, LNV_PROP_HEIGHT, lnv_length_dp(48.0f));
-    (void)lnv_ui_canvas_set_draw(ui, canvas_node, draw_accent_bar, NULL);
-    (void)lnv_node_append(ui, parent, canvas_node);
+    TRY_GOTO(lnv_node_create(ui, LNV_WIDGET_CANVAS, &canvas_node));
+    TRY_GOTO(lnv_node_set_length(ui, canvas_node, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    TRY_GOTO(lnv_node_set_length(ui, canvas_node, LNV_PROP_HEIGHT, lnv_length_dp(48.0f)));
+    TRY_GOTO(lnv_ui_canvas_set_draw(ui, canvas_node, draw_accent_bar, NULL));
+    TRY_GOTO(lnv_node_append(ui, parent, canvas_node));
 
     *out_store = store;
     return LNV_OK;
+
+fail:
+    if (canvas_node.id != 0u) lnv_node_destroy(ui, canvas_node);
+    if (label.id != 0u) lnv_node_destroy(ui, label);
+    if (store) lnv_store_destroy(store);
+    return r;
 }
 ```
 
@@ -281,6 +322,8 @@ LnvResult lnv_skill_bind_and_canvas(LnvContext *ctx, LnvUi *ui, LnvNode parent, 
 - **Threading**:
   - `LnvUi`, `LnvApp`, `LnvWindow`, `LnvPlatform`, `LnvTextEngine` are **owner-thread** bound (`LNV_ERR_WRONG_THREAD` if called off-thread).
   - Cross-thread wakeup: call `lnv_ui_post(ui, fn, user)` + `lnv_app_wake(app)` (both `@thread any-thread`).
+- **Attached Properties**:
+  - Container-attached properties (`Dock.side`, `Grid.row`, `Grid.column`, `Grid.rowSpan`, `Grid.columnSpan`, `Absolute.left`, `Absolute.top`) can be set on any node before or after `lnv_node_append`; they take effect when the parent container declares them and are preserved across reparenting.
 - **Determinism & Testing**:
   - Pass a custom `LnvFontCollection` via `LnvUiDesc::fonts` (with `LNV_FONT_COLLECTION_NO_SYSTEM`) or `lnv_ui_set_fonts` for deterministic cross-platform rendering tests.
 
@@ -296,7 +339,7 @@ python tools/checks/check_repo.py
 ```
 
 Key verification targets shipped in Phase 2:
-- `example.hello_ui` and `example.embed_ui`: standalone App+UI and headless embedded UI smoke tests.
+- `example.hello_ui`, `example.embed_ui`, and `app.gallery.smoke` (`lunivect-gallery`): standalone App+UI, headless embedded UI, and full widget Gallery smoke tests.
 - `ui.*` and `conformance.app`: UI core, widget, IME, and App conformance suites.
 - `golden.<backend>`: offscreen pixel-exact visual regression checks.
 - `python tools/checks/check_repo.py`: verifies module boundaries, generated schemas/docs/notices, and `feature-matrix.md` consistency.

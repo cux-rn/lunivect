@@ -176,7 +176,8 @@ if(TARGET Lunivect::GPU)
         target_compile_definitions(${target} PRIVATE
             _CRT_SECURE_NO_WARNINGS
             LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
-            LNV_GOLDEN_OUT_DIR="${out_dir}")
+            LNV_GOLDEN_OUT_DIR="${out_dir}"
+            LNV_GOLDEN_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
         if(NOT WIN32)
             target_link_libraries(${target} PRIVATE m)
         endif()
@@ -551,6 +552,39 @@ endif()
 if(TARGET Lunivect::UI)
     list(APPEND LNV_FUZZ_TARGETS text_field)             # T2-UI-02
     set(LNV_FUZZ_LIB_text_field Lunivect::UI)
+endif()
+
+# ---- Gallery v1 offscreen page Goldens & 10-window stress test (T2-GAL-01) -----------------
+if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID)
+    add_executable(lnv_gallery_tests
+        apps/test_gallery.c
+        golden/golden.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_gallery_tests PRIVATE unit golden)
+    target_link_libraries(lnv_gallery_tests PRIVATE lunivect_gallery_ui)
+    target_compile_definitions(lnv_gallery_tests PRIVATE
+        _CRT_SECURE_NO_WARNINGS
+        LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
+        LNV_GOLDEN_OUT_DIR="${CMAKE_BINARY_DIR}/golden-out-gallery"
+        LNV_GOLDEN_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    if(NOT WIN32)
+        target_link_libraries(lnv_gallery_tests PRIVATE m)
+    endif()
+    foreach(_gbackend d3d11 vulkan metal)
+        string(TOUPPER ${_gbackend} _gupper)
+        if(LNV_GPU_${_gupper})
+            target_compile_definitions(lnv_gallery_tests PRIVATE LNV_GOLDEN_${_gupper}=1)
+            add_test(NAME app.gallery.golden.${_gbackend} COMMAND lnv_gallery_tests app.gallery.golden.${_gbackend})
+            set_tests_properties(app.gallery.golden.${_gbackend} PROPERTIES TIMEOUT 300 LABELS "golden")
+        endif()
+    endforeach()
+    if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static)
+        target_link_libraries(lnv_gallery_tests PRIVATE Lunivect::App)
+        target_compile_definitions(lnv_gallery_tests PRIVATE LNV_GALLERY_HAS_APP=1)
+        add_test(NAME app.gallery.multi_window_10 COMMAND lnv_gallery_tests app.gallery.multi_window_10)
+        set_tests_properties(app.gallery.multi_window_10 PROPERTIES TIMEOUT 180 LABELS "conformance")
+    endif()
+    lnv_apply_defaults(lnv_gallery_tests)
 endif()
 
 # ---- Compile & link every C code example in SKILL.md (T2-AI-01) ----------------------------

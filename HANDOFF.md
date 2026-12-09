@@ -4,18 +4,53 @@
 
 ---
 
-## 2026-12-09 · Neon · T2-AI-01：`SKILL.md`、`llms.txt`、`llms-full.txt` v0 与 CI 示例编译检验（分支 `neon/T2-AI-01-skill-llms`，基于并指向 `neon/T2-UI-02-p3-textfield-image-canvas`）
+## 2026-12-09 · Neon · T2-AI-01（PR #96 审查修改）：`SKILL.md`、`llms.txt`、`llms-full.txt` v0 与 CI 示例编译检验（分支 `neon/T2-AI-01-skill-llms`，基于并指向 `neon/T2-UI-01-attached-props`）
 
-状态：`in progress`（按 `docs/ai/01-ai-native.md` §3 与 `docs/tasks/phase2-taskbook.md` 实现 `T2-AI-01`：规则与 C17 示例模板人工维护于 `tools/metagen/skill_rules.md`，错误码/控件/主题/API 索引由 `tools/metagen/metagen.py` 从 `include/lunivect/core/base.h`、`metadata/`、`schemas/api.schema.json` 自动生成根目录 `SKILL.md`、`llms.txt`、`llms-full.txt`，全部接入 `tools/checks/generated.json` 一致性守卫；新增 `tools/metagen/extract_skill_examples.py` 与 CMake/CTest 目标 `doc.skill.examples`，在 CI 中以严格警告（`/W4 /WX` / `-Werror`）编译并链接 `SKILL.md` 全部 5 个 C17 代码示例。只描述 Phase 2 已实现 API，不依赖 Gallery，独立挂在 PR #94 之上。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `doc.skill.examples`、`test_metagen.py` 与 `check_repo.py`；Linux / macOS / Android 待 CI 验证）。
+状态：`in progress`（已按 PR #96 审查意见修改并合入 PR #98：在 `tools/metagen/skill_rules.md` 全部 C17 示例中引入 `TRY` / `TRY_RET` 错误检查宏，失败时打印 `lnv_context_last_error` 并统一跳往清理路径，消除对可失败调用的无理由 `(void)` 忽略；移除第 1 节旧的“先挂再设附加属性”限制并将 Pattern B 改为“创建 → 设附加属性 → 挂树”；为 `llms-full.txt` 顶部增加按模块分节的目录。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `doc.skill.examples`、`test_metagen.py` 与 `check_repo.py`；Linux / macOS / Android 待 CI 验证）。
 
 ### 做了什么
-- `tools/metagen/skill_rules.md`：人工编写的 `SKILL.md` 规则部分（何时使用 Lunivect 与禁 Web 技术栈红线、最小可运行 `Lunivect::App` + 自定义标题栏 C17 应用、表单校验/Dock 主从布局/主题密度切换/`LnvStore` 数据绑定 + `Canvas` 自定义绘制 4 个完整 C17 模式、所有权/线程/附加属性先挂树再设值等惯用法、Phase 2 验证闭环）；
-- `tools/metagen/metagen.py`、`tools/checks/generated.json`、`tools/metagen/test_metagen.py`：解析 `LNV_RESULT_LIST` 错误码、24 个控件元数据、3 套主题与 `schemas/api.schema.json`，自动生成 `SKILL.md`、`llms.txt`、`llms-full.txt` 并纳入仓库守卫核对；
-- `tools/metagen/extract_skill_examples.py`、`tests/CMakeLists.txt`：从 `SKILL.md` 自动抽取全部 ```` ```c ```` 代码块为独立 C17 编译单元，链接 `Lunivect::App` 构建 `lnv_skill_examples` 并注册 `doc.skill.examples` 单元测试；
-- `TASKS.md`：标记 `T2-AI-01` 为 `in progress`。
+- `tools/metagen/skill_rules.md`：最小可运行应用定义 `TRY(x)` 宏失败跳 `goto fail;` 统一释放资源，其余 4 个模式用 `TRY_RET(x)` 向上传播 `LnvResult`（事件回调中无返回值处注释说明忽略原因）；删去旧的“先挂再设附加属性”规则，Pattern B 按 PR #97 新规则改为创建后先设 `LNV_PROP_DOCK_SIDE` 再挂入 `Dock`；
+- `tools/metagen/metagen.py`、`tools/checks/generated.json`、`tools/metagen/test_metagen.py`：生成 `SKILL.md`、`llms.txt`（补入 `apps/gallery/main.c`）、带顶部目录与按模块分节的 `llms-full.txt`；
+- `tools/metagen/extract_skill_examples.py`、`tests/CMakeLists.txt`：从 `SKILL.md` 抽取全部 5 个 C17 示例并在 CI 编译链接 `doc.skill.examples`。
+
+---
+
+## 2026-12-09 · Neon · UI 附加属性规则修订（RFC-0011 §4.2 / PR #97）与 `KI-048` 登记（分支 `neon/T2-UI-01-attached-props`，指向 `main`）
+
+状态：`in progress`（按 PR #97 修订的 RFC-0011 §4.2 实现附加属性新规则，登记 macOS/Android 系统字体发现缺失为 `KI-048`，并更新 `TASKS.md` 中 `T2-GAL-01` 状态为“代码 done（PR #95，CI），30 分钟交互体验验收待负责人”。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `ui.core`、`ui.layout`（含 `ui.layout.attached_props_reparent`）、`ui.*`、`app.gallery.*` 与 `check_repo.py`；Linux / macOS / Android 待 CI 验证）。
+
+### 做了什么
+- `src/ui/ui_props.c`：`lnv_uiprop_is_applicable_` 对 `LNV_PROP_ATTACHED` 一律返回 `true`，允许在任意节点（含未挂树节点）上设置并经 `lnv_node_get` 读回附加属性（类型、范围与枚举边界仍照常校验），换父节点时值保留，容器只读取自己声明的附加属性；
+- `tests/ui/test_ui_core.c`、`tests/ui/test_ui_layout.c`：更新 `TestBox.order` 适用性用例，新增 `ui.layout.attached_props_reparent` 覆盖先设 `Grid.row=1` 再挂 `Grid` 生效、改挂 `Row` 被忽略且值保留、移回 `Grid` 再次生效；
+- `KNOWN_ISSUES.md`：新增 `KI-048` 登记 macOS（`Core Text`）与 Android（`AFontMatcher`）无系统字体发现导致 Gallery 多脚本页缺字方块问题，指向各自平台文本任务；
+- `TASKS.md`：更新 `T2-GAL-01` 为代码 done（PR #95，CI），30 分钟交互体验验收待负责人。
+
+---
+
+## 2026-12-09 · Neon · T2-GAL-01：Gallery v1 与 PR #91/#94 四项不阻塞跟进（分支 `neon/T2-GAL-01-gallery-v1`，基于并指向 `neon/T2-UI-02-p3-textfield-image-canvas`）
+
+状态：`in progress`（完成 PR #91 与 PR #94 的全部 4 项不阻塞跟进与 `T2-GAL-01` Gallery v1 主体及自动化测试；目标分支设为 `neon/T2-UI-02-p3-textfield-image-canvas`，待 PR #94 合并后自动切回 `main`。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll` 与 `lnv_all_cpp_unity`）零警告通过 `app.gallery.smoke`、`app.gallery.golden.{d3d11,vulkan}`（11 张离屏页 Golden）、`app.gallery.multi_window_10`、`golden.{d3d11,vulkan}`（含真实 OFL 字体 `ui_widgets_real_font_100`）、`shared.golden.{d3d11,vulkan}`、`ui.*`、`fuzz.text_field.replay`、`conformance.app`、`cpp.headers`；`deps.py verify`、`metagen.py`、`check_repo.py` 全过；Linux / macOS（含 Metal Golden）/ Android 待 CI 验证；负责人 30 分钟交互体验验收待负责人操作）。
+
+### 做了什么
+- **PR #91 / #94 四项不阻塞跟进**：
+  1. `src/text/layout.c`、`src/ui/ui_tree.c`：`lnv_text_layout_create`、`lnv_ui_create`、`lnv_ui_set_fonts` 校验 `LnvFontCollection` 必须属于同一 `LnvTextEngine`，跨引擎返回 `LNV_ERR_INVALID_ARGUMENT`；
+  2. `src/ui/widgets/widget_text_field.c`：撤销/重做改为原子区间增量存储（`LNV_WTF_UNDO_MAX = 64`），1 秒内连续同类输入/退格/前删自动合并为一步，并在撤销/重做边界断组合并；
+  3. `metadata/widgets/TextField.json`（及重生成的 `widget_tables.c`/`schemas/`/`docs/api/widgets/TextField.md`）：`TextField.maxLength` 默认值改为 `65536`（超长粘贴按码点边界截断；设为 `0` 时仍受 `LNV_UI_MAX_STRING_BYTES` 保护）；
+  4. 引入真实开源字体 **IBM Plex Sans Regular 1.3.6**（OFL-1.1，仅测试与 Gallery 离屏 Golden 用，非运行时依赖），并新增人工核对 Golden `ui_widgets_real_font_100`（D3D11/Vulkan/Metal，已目视复核 D3D11 与 Vulkan 图）：
+     - 文件：`third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf`（207,768 字节）与 `LICENSE.txt`
+     - 来源：`https://github.com/IBM/plex`，tag `@ibm/plex-sans@1.3.6`，commit `2e90fe366fdc27c12682db13e5aa20ded3d90908`（由 `tools/deps/deps.py import ibm-plex-sans` 从锁定提交拉取并更新 `THIRD_PARTY_NOTICES.txt`）
+     - 文件 SHA-256：`b47ebd72b5ce53b60f909033ff84d6fc12358cc147e2981f8c321ad3f36246b6`
+     - `tree_sha256`：`be7b05cf1fb1538462d76e69cd56a136c5920f43adc4d692a80967eec06a6f33`
+- **Gallery v1（`apps/gallery/`、`tests/apps/test_gallery.c`、根 `CMakeLists.txt` `LNV_BUILD_APPS`）**：
+  - 共享构建库 `lunivect_gallery_ui`（`gallery_pages.h/.c`）实现 8 个页面：`overview`（全部布局容器）、`buttons`（4 变体含禁用、图标、省略号）、`selection`（CheckBox 三态、RadioButton 组、Switch）、`range`（Slider 横/竖/禁用联动 ProgressBar 与不定态）、`input`（TextField 正常/占位/密码/错误态/只读/禁用与 Tooltip）、`media`（Image 五种 fit+tint 与 Canvas 波形裁剪）、`text`（Text §9 多脚本与双向/缺字）、`dpi_theme`（字号阶梯与 1 px 像素对齐标尺）；顶部工具栏支持 Light/Dark/HC 主题与 Regular/Compact/Comfy 密度实时切换、自定义标题栏与 `+ Window` 多窗口；
+  - 独立应用 `lunivect-gallery`（`apps/gallery/main.c`）与 `app.gallery.smoke` 测试；
+  - `tests/apps/test_gallery.c`：11 张离屏 Golden（8 页 + 150% DPI + Dark/Compact + HC/Comfy，已逐张目视核对）与 `app.gallery.multi_window_10`（同 `LnvApp` 打开 10 个独立 Gallery 窗口、非顺序逐个关闭并确认其余窗口持续正常渲染、`lnv_context_live_objects == 0`）。
+
+### 实测顺带发现的文档要点
+- 附加属性（`Dock.side`、`Grid.row/column/span`、`Absolute.left/top`）此前要求先挂树再设值，PR #97 / PR #98 已修订为可在任意节点上设置并在父容器声明时生效。
 
 ### 下一步
-- 当前待审 PR 已达 3 个上限（#94、#95、本 PR），结束本轮并向 Claude 汇报。
+- 开出本 PR，接着开出 `T2-AI-01`（`SKILL.md`、`llms.txt`、`llms-full.txt` v0）达到 3 个待审 PR 上限后汇报。
 
 ---
 
