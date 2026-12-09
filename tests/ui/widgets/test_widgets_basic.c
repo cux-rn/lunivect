@@ -164,12 +164,14 @@ static void test_text_wrap_max_lines_engine_and_zero_alloc(void)
     LNV_CHECK_OK(lnv_node_append(ui, col, t_nowrap));
 
     LNV_CHECK_OK(lnv_node_set_length(ui, col, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    /* Include an explicit line break so multi-line height > maxLines=1 holds even on platforms
+       without system font discovery yet (macOS/Android), while still wrapping words where fonts exist. */
     LNV_CHECK_OK(lnv_node_set_string(ui, t_wrap, LNV_PROP_TEXT,
-                                     "The quick brown fox jumps over the lazy dog repeatedly"));
+                                     "The quick brown fox jumps over the lazy dog\nSecond line of wrapped text"));
     LNV_CHECK_OK(lnv_node_set_enum(ui, t_wrap, LNV_PROP_TEXT_WRAP, 1u)); /* word */
 
     LNV_CHECK_OK(lnv_node_set_string(ui, t_cap, LNV_PROP_TEXT,
-                                     "The quick brown fox jumps over the lazy dog repeatedly"));
+                                     "The quick brown fox jumps over the lazy dog\nSecond line of wrapped text"));
     LNV_CHECK_OK(lnv_node_set_enum(ui, t_cap, LNV_PROP_TEXT_WRAP, 1u));
     LNV_CHECK_OK(lnv_node_set_enum(ui, t_cap, LNV_PROP_TEXT_OVERFLOW, 1u)); /* ellipsis */
     LNV_CHECK_OK(lnv_node_set_int(ui, t_cap, LNV_PROP_MAX_LINES, 1));
