@@ -1,8 +1,8 @@
 # RFC-0014: Phase 3 控件（ListView / SplitView / Menu / Dialog / TabView）与列表数据源 `LnvListModel`
 
-- 状态：Draft（2026-12-09，待 Claude 审定；获批前不修改公共头文件与实现代码）
+- 状态：**Accepted（2026-12-09，Claude）**
 - 作者：Neon
-- 审查者：待 Claude 审定
+- 审查者：Claude（首席架构师，依据 `DECISIONS.md` 2026-12-04 授权）
 - 关联任务 / ADR：`T3-RFC-03`、`T3-UI-03`、`T3-UI-04`、`T3-VAL-01`（`apps/player-demo`）；`RFC-0011`（UI 核心 API）；`docs/ui/01-ui-object-model.md` §5.3、§7、§9、§10、§13；`docs/tasks/phase3-taskbook.md`
 
 ---
@@ -27,7 +27,7 @@ Phase 2 完成了 UI 核心（`RFC-0011`）与 24 个基础/布局控件（`LNV_
 |---|---|---|
 | `LnvListModel` SPI（零拷贝列表数据源 + 差异变更通知） | 完整定义 | — |
 | `ListView`、`SplitView`、`Menu`/`MenuItem`/`MenuSeparator`、`Dialog`、`TabView` | 完整定义 | — |
-| 注册组 `LNV_WIDGETS_OPUS`、新增 `LnvSemanticRole`、事件参数结构体 | 完整定义 | — |
+| 注册组 `LNV_WIDGETS_EXTENDED`、新增 `LnvSemanticRole`、`LNV_POPUP_SCRIM`、事件参数结构体 | 完整定义 | — |
 | 内置三套主题（Light / Dark / High Contrast）对上述控件的默认规则与令牌 | 完整定义 | — |
 | 独立 OS 原生弹出窗口（超出主窗口边界） | 不定义（沿用 RFC-0011 §10 同表面覆盖层） | 后续按桌面需求另立 RFC |
 | `TreeView`、`TableView`、`ComboBox`、`TextArea`、`DockSpace` | 不定义 | Phase 4 / 后续增补 |
@@ -46,10 +46,11 @@ Phase 2 完成了 UI 核心（`RFC-0011`）与 24 个基础/布局控件（`LNV_
  * #define LNV_WIDGETS_LAYOUT 0x1u
  * #define LNV_WIDGETS_BASIC  0x2u
  */
-#define LNV_WIDGETS_OPUS 0x4u /* ListView, SplitView, Menu, MenuItem, MenuSeparator, Dialog, TabView */
+#define LNV_WIDGETS_EXTENDED 0x4u /* ListView, SplitView, Menu, MenuItem, MenuSeparator, Dialog, TabView */
 ```
 
-- 与 Phase 2 一致，每个控件同时由 `tools/metagen` 在 `include/lunivect/ui_widgets.h` 生成独立的 `lnv_ui_register_widget_<snake>(LnvUi *ui)`，应用可按需单选注册以便链接器裁剪未用控件；调用 `lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_OPUS)` 则幂等注册整组。
+- 与 Phase 2 一致，每个控件同时由 `tools/metagen` 在 `include/lunivect/ui_widgets.h` 生成独立的 `lnv_ui_register_widget_<snake>(LnvUi *ui)`，应用可按需单选注册以便链接器裁剪未用控件；调用 `lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_EXTENDED)` 则幂等注册整组。
+- 命名遵循 `DECISIONS.md` R-18（代码中 `opus` 仅指 Opus 编解码器，且控件组不以具体应用命名）。
 - `metadata/ids.json` 严格只追加，不重排或复用 Phase 2 已分配的 ID。
 
 #### 1.2 新增 `LnvSemanticRole`（`include/lunivect/ui.h`，追加在 `LNV_ROLE_CANVAS = 16u` 之后）
@@ -110,6 +111,12 @@ typedef struct LnvListModelVtbl {
      * (e.g., 0 = track row, 1 = section header). Optional: NULL treats all rows as view_type 0.
      */
     uint32_t (*item_view_type)(const LnvListModel *model, uint32_t index);
+    /**
+     * Optional reverse lookup for stable keys after LNV_LIST_CHANGE_RESET (e.g., sorting or
+     * filtering). Returns the current row index of `key`, or LNV_LIST_NO_INDEX if absent.
+     * Optional: NULL means RESET clears selection and scrolls back to top.
+     */
+    uint32_t (*index_of_key)(const LnvListModel *model, uint64_t key);
     /** Subscribe to structural/data changes. Required. */
     LnvResult (*subscribe)(LnvListModel *model, LnvListModelChangedFn fn, void *user, uint64_t *out_token);
     /** Cancel a subscription returned by `subscribe`. Required. */
@@ -123,7 +130,11 @@ struct LnvListModel {
 
 #### 规则与线程约定
 
-- **为什么没有 `item(i) -> LnvValue`**：播放器曲库等真实列表的每一行包含 5–10 个字段（曲名、艺人、专辑、时长、码率徽章、正在播放图标）。若强制通过单一 `LnvValue` 传出，要么需要嵌套字典（堆分配），要么无法表达复合行。采用 `LnvListModel`（提供结构、稳定键、模板类型与变更通知）+ `LnvListViewDelegate::bind_item`（由应用通过 `model` 指针直接读取结构体字段并写入复用项节点）可在滚动时做到**严格零堆分配**。
+- **为什么没有 `item(i) -> LnvValue`**：播放器曲库等真实列表的每一行包含 5–10 个字段（曲名、艺人、专辑、时长、码率徽章、正在播放图标）。若强制通过单一 `LnvValue` 传出，要么需要嵌套字典（堆分配），要么无法表达复合行。采用 `LnvListModel`（提供结构、稳定键、模板类型与变更通知）+ `LnvListViewDelegate::bind_item`（由应用通过 `model` 指针直接读取结构体字段并写入复用项节点）可避免复制整份列表并最小化热路径开销。
+- **只提供 SPI，不内置 `LnvStringListModel`**：Phase 3 仅暴露 `LnvListModel` 虚表接口，由应用与测试嵌入自定义业务模型（保持公共 API 精简）。
+- **整体重置（`LNV_LIST_CHANGE_RESET`）后的选择、焦点与锚定**：
+  - 当 `vtbl->index_of_key != NULL` 时：在应用 `RESET` 前记下当前选中键集合、焦点行键与滚动锚点键（`anchor_key` + `anchor_offset_in_viewport`）；`RESET` 后通过 `index_of_key` 逐一重映射到新下标（不存在返回 `LNV_LIST_NO_INDEX` 的项被剔除），恢复选中集合、焦点行与滚动锚点；若映射后选中集合变化则触发 `onSelectionChange`；
+  - 当 `vtbl->index_of_key == NULL` 时：`RESET` 清空全部选择、焦点行置为 `LNV_LIST_NO_INDEX`、滚动偏移回到顶部（`(0, 0)`）；若重置前存在选中项则触发 `onSelectionChange`。
 - **线程**：所有虚表函数与 `LnvListModelChangedFn` 通知都在 UI 属主线程（`owner-thread`）调用；后台线程更新曲库后应通过 `lnv_ui_post` 切回属主线程再触发变更通知。
 - **所有权**：`ListView` 借用 `LnvListModel *`；应用必须在销毁 `model` 前先调用 `lnv_list_view_set_model(ui, list, NULL)` 或销毁该 `ListView` / `LnvUi`。
 - **变更批处理**：同一帧内连续收到的多次 `LnvListModelChangedFn` 通知只记入 `ListView` 的轻量待处理队列（上限 256 条；超出或遇到 `RESET` 时折叠为单次 `RESET`），在 `lnv_ui_update` 的模型同步阶段统一应用，避免重复布局。
@@ -286,16 +297,18 @@ LNV_API uint32_t lnv_list_view_focused_index(const LnvUi *ui, LnvNode list_view)
    - **不分配任何按行数组**：100 万行列表的几何索引占用 **0 字节**，仅实例化 `[first_visible - overscan, last_visible + overscan]` 约 30–80 个节点。
 2. **可变行高路径（`itemExtent == 0`）**：
    - 采用增量 Fenwick 树（树状数组）存储每行相对 `estimatedItemExtent` 的差值 `delta[i] = measured[i] - estimatedItemExtent`（首次有实际测量偏离估计值时按需分配；每行 8 字节：原始 `float` + BIT `float`，100 万行约 8 MB，与 `01-ui-object-model.md` §9 一致）；前缀和与偏移二分查找（Fenwick 二进制提升）均为 **O(log N)**。
-3. **回收池与稳态零分配**：
+3. **回收池与两层稳态分配口径**：
    - 离开 `[first_keep, last_keep]` 的项节点调用 `unbind_item` 并移入按 `view_type` 分桶的回收池（仅藏起/脱出渲染布局链，**不销毁节点**，每桶池上限默认为 `max(64, 2 * visible_count)`）。
    - 进入范围的新索引先从对应 `view_type` 回收池取复用节点，仅池空时调 `create_item`；随后调 `bind_item` 刷新内容、同步 `LNV_STATE_SELECTED` 状态位并参与布局。
-   - 池预热后的稳态滚轮/拖动/键盘滚动：**每帧 0 次堆分配**（前提是应用的 `bind_item` 本身不分配或仅更新已有节点属性且文本/字符串复用）。
+   - **第 1 层（`ListView` 自身机制严格零分配）**：回收池、几何索引、选择状态、滚动锚定与可见范围计算在池预热后的稳态滚动中**每帧 0 次堆分配**（用不设文字的行测试，连续滚动 200 帧分配次数 = 0）。
+   - **第 2 层（带文字的行有界稳态）**：由于 `bind_item` 给复用行设置新文字时需驻留字符串并重建 `LnvTextLayout`，每次绑定允许分配；但在一定范围内来回滚动 **1 万行**时，**前后活跃堆字节数不增长**（分配与释放完全相抵，无累积泄漏），且帧耗时满足 `01-budget.md` 预算。待后续 Text 模块实现排版对象复用（`TD-019`）后再收紧此口径。
 4. **滚动锚定**：
-   - 在应用 `INSERT`/`REMOVE`/`MOVE` 变更前，记录首可见项的 `(anchor_index, anchor_key, anchor_offset_in_viewport)`；变更后通过变更区间或 `anchor_key` 重新定位新索引并补偿 `scrollOffset`，保证视口上方增删项时可见内容不跳动。
+   - 在应用 `INSERT`/`REMOVE`/`MOVE` 变更前，记录首可见项的 `(anchor_index, anchor_key, anchor_offset_in_viewport)`；变更后通过变更区间或 `anchor_key` 重新定位新索引并补偿 `scrollOffset`，保证视口上方增删项时可见内容不跳动；`RESET` 时的锚定与选择重映射按 §二 `index_of_key` 规则执行。
 5. **选择存储**：
    - `multiple` 模式用有序互不相交的闭区间 `[start, end]` 数组存储选中集合，Shift+Click 选中 50 万行只占 1 个区间（8 字节）；`INSERT`/`REMOVE` 时同步平移/裁剪区间，避免 O(N) 位图或哈希表。
-6. **键盘导航与焦点**：
-   - `Up`/`Down`（横向时 `Left`/`Right`）移动焦点行并滚动入视口；`PageUp`/`PageDown` 翻页；`Home`/`End` 跳首尾；`Enter`/`Space` 触发 `onItemActivate`（或切换选中）；`multiple` 模式下 `Shift+方向键` 扩选、`Ctrl+Space` 切换单行、`Ctrl+A` 全选。
+6. **键盘导航、焦点与语义树范围**：
+   - `Up`/`Down`（横向时 `Left`/`Right`）移动焦点行并滚动入视口；`PageUp`/`PageDown` 翻页；`Home`/`End` 跳首尾；`Enter`/`Space` 触发 `onItemActivate`（或切换选中）；`multiple` 模式下 `Shift+方向键` 扩选、`Ctrl+Space` 切换单行、`Ctrl+A` 全选；
+   - **语义树范围（Phase 3）**：`ListView` 的派生语义树**仅暴露当前已实例化的行**（`LNV_ROLE_LIST_ITEM`），不为未实例化行合成语义节点；`LnvSemantics` 尚无集合总大小与项索引字段（`setsize` / `posinset`），留待 Phase 4 无障碍阶段增补（见 §兼容性）。
 
 ---
 
@@ -315,9 +328,9 @@ LNV_API uint32_t lnv_list_view_focused_index(const LnvUi *ui, LnvNode list_view)
 - **附加属性**（挂在子节点上，遵循 `RFC-0011` §4.2，先设再挂与换父保留均有效）：
   | 附加属性名 | 类型 | 默认值 | 影响 | 说明 |
   |---|---|---|---|---|
-  | `SplitView.size` | `Length` | `fill(1)` | `measure`, `arrange` | 窗格主轴初始/当前尺寸（支持 `dp`、`%`、`fill`/`*`、`auto`） |
-  | `SplitView.minSize` | `Float`（min `0.0`） | `48.0` | `measure`, `arrange` | 窗格最小主轴尺寸（DIP） |
-  | `SplitView.maxSize` | `Float`（min `0.0`） | `INFINITY` | `measure`, `arrange` | 窗格最大主轴尺寸（DIP） |
+  | `SplitView.size` | `Length` | `fill(1)` | `measure`, `arrange` | 窗格主轴初始/当前尺寸（支持 `dp`、`px`、`%`、`em`、`fill`/`*`、`auto`） |
+  | `SplitView.minSize` | `Length` | `48 dp` | `measure`, `arrange` | 窗格最小主轴尺寸；只允许 `dp`、`px`、`%`、`em`（不允许 `fill`、`auto`，与 `minWidth`/`minHeight` 一致） |
+  | `SplitView.maxSize` | `Length` | `auto`（不限） | `measure`, `arrange` | 窗格最大主轴尺寸；`auto` 表示不限（实现时按 `INFINITY` 处理，与 `maxWidth`/`maxHeight` 一致）；其余只允许 `dp`、`px`、`%`、`em` |
   | `SplitView.collapsible` | `Bool` | `false` | `arrange` | 是否允许拖动过阈值或双击折叠 |
   | `SplitView.collapsed` | `Bool` | `false` | `measure`, `arrange`, `render`, `semantics` | 折叠状态；为 `true` 时主轴占 0 DIP 且跳过绘制/命中 |
 - **事件**：
@@ -368,7 +381,7 @@ LNV_API uint32_t lnv_list_view_focused_index(const LnvUi *ui, LnvNode list_view)
      | `shortcutText` | `String` | `""` | 未绑定 `command` 时手动显示的快捷键文本 |
      | `checkable` | `Bool` | `false` | 是否为可勾选菜单项 |
      | `checked`（复用） | `Bool` | `false` | 勾选状态（`bindable`，同步 `LNV_STATE_CHECKED` 与 `LNV_SEM_STATE_CHECKED`） |
-     | `submenu` | `NodeRef` | `{0}` | 指向一个**游离的** `Menu` 节点；非 `{0}` 时显示子菜单箭头，激活或悬停后级联打开 |
+     | `submenu` | `NodeRef` | `{0}` | 指向一个**游离的** `Menu` 节点；非 `{0}` 时显示子菜单箭头，激活或悬停后级联打开。**所有权**：`NodeRef` 仅为非持有引用，销毁父 `Menu` 或 `MenuItem` **不会**销毁被 `submenu` 指向的子菜单节点（由应用自行销毁或复用；`lnv_ui_destroy` 时会统一回收 UI 内全部存活节点） |
    - 事件：`onClick`（复用 `LNV_UI_EVENT_CLICK`，仅非子菜单项激活时触发）。
 3. **`MenuSeparator`**（`metadata/widgets/MenuSeparator.json`）：
    - `base`: `"Node"`，`content`: `"none"`，`focusable`: `false`，`hitTestVisible`: `false`，`semantics`: `{ "role": "separator" }`。
@@ -431,7 +444,7 @@ LNV_API void lnv_menu_close(LnvUi *ui, LnvNode menu);
   | `modal` | `Bool` | `true` | `semantics` | `true` 时使用 `LNV_POPUP_MODAL` 阻断下层输入并绘制遮罩层 |
   | `dismissible` | `Bool` | `true` | — | `true` 时允许按 `Esc` 或点击遮罩关闭（`LNV_POPUP_LIGHT_DISMISS`） |
   | `showCloseButton` | `Bool` | `true` | `measure`, `arrange`, `render` | 标题栏右上角关闭按钮 |
-  | `scrimColor` | `Color` | 主题令牌 `color.scrim` | `render` | 模态遮罩颜色（半透明） |
+- 注：**不设 `Dialog.scrimColor` 属性**；模态遮罩颜色统一由弹出层有效主题的 `color.scrim` 令牌决定（如需定制某对话框遮罩色，可通过派生主题 + `lnv_node_set_theme` 覆盖 `color.scrim`）。
 - **事件**：
   - `onClose`（`direct`，参数 `LnvDialogCloseEventArgs`）：
     ```c
@@ -448,6 +461,9 @@ LNV_API void lnv_menu_close(LnvUi *ui, LnvNode menu);
 #### 6.2 C API（`include/lunivect/ui.h`）
 
 ```c
+/* Popup overlay flag addition in include/lunivect/ui.h (RFC-0011 §10): */
+#define LNV_POPUP_SCRIM 0x8u /* draw a viewport backdrop scrim using the popup's effective `color.scrim` theme token */
+
 /**
  * Open a detached `Dialog` node centered in the viewport via the UI overlay layer.
  * Inherits theme/font/RTL from `anchor` (or root when `anchor` is `{0}`).
@@ -478,7 +494,8 @@ LNV_API bool lnv_dialog_is_open(const LnvUi *ui, LnvNode dialog);
 
 #### 6.3 弹出层遮罩与焦点陷阱补充
 
-- 在 `src/ui/ui_popup.c` 中，当 `Dialog` 以 `modal == true` 打开时，覆盖层在其内容正下方绘制全视口 `scrimColor` 矩形（与 `LNV_POPUP_MODAL` 命中阻断一致）；非模态 `Dialog` 不画遮罩且不阻断下层输入。
+- 在 `LnvPopupDesc::flags` 新增 `LNV_POPUP_SCRIM = 0x8u`；在 `src/ui/ui_popup.c` 中，凡带 `LNV_POPUP_SCRIM` 的弹出层均在其内容正下方绘制全视口遮罩矩形，颜色取该弹出层有效主题的 `color.scrim` 令牌。
+- `lnv_dialog_open` 当 `modal == true` 时组合 `LNV_POPUP_MODAL | LNV_POPUP_SCRIM`（若 `dismissible == true` 再叠加 `LNV_POPUP_LIGHT_DISMISS`）；非模态 `Dialog` 不设 `LNV_POPUP_MODAL` 与 `LNV_POPUP_SCRIM`，不画遮罩且不阻断下层输入。自定义模态弹出层（命令面板、抽屉等）同样可直接复用 `LNV_POPUP_SCRIM`。
 - 当用户通过 `Esc`、点击遮罩或点击标题栏关闭按钮关闭时，`result` 固定为 `LNV_DIALOG_RESULT_CANCEL`，并分别上报对应的 `LnvPopupCloseReason`（关闭按钮报 `LNV_POPUP_CLOSE_PROGRAM`），触发 `onClose` 并恢复先前焦点。
 - 多层嵌套模态对话框按 LIFO 栈顺序恢复焦点与遮罩。
 
@@ -489,7 +506,7 @@ LNV_API bool lnv_dialog_is_open(const LnvUi *ui, LnvNode dialog);
 #### 7.1 元数据（`metadata/widgets/TabView.json`）
 
 - `base`: `"Control"`，`content`: `"multiple"`（每个直接子节点是一页内容，无需额外 `TabPage` 包装节点，与 `Dock`/`Grid` 的附加属性设计一致）。
-- `semantics`: `{ "role": "tab_list" }`（页签项暴露 `LNV_ROLE_TAB` 与 `LNV_SEM_STATE_SELECTED`，活动页区域暴露 `LNV_ROLE_TAB_PANEL`）。
+- `semantics`: `{ "role": "tab_list" }`。**Phase 3 语义树范围**：由于页签头由 `TabView` 自行绘制而非独立 `LnvNode`，Phase 3 中 `TabView` 暴露为单个 `LNV_ROLE_TAB_LIST` 节点，其 `value` 为当前 `selectedIndex`（`min_value = 0`、`max_value = count - 1`，无页时 `NaN`），`value_text` 为当前页签 `TabView.title`，支持 `LNV_SEM_ACTION_SET_VALUE`（参数为 `Int32` 或 `Float` 目标索引，跳过禁用页签或返回 `LNV_ERR_PRECONDITION`）切换页签；每个页签头单独成为 `LNV_ROLE_TAB` 语义节点与活动页暴露为 `LNV_ROLE_TAB_PANEL` 留到 Phase 4 无障碍桥阶段实现。
 - **自身属性**：
   | 属性名 | 类型 | 默认值 | 影响 | 说明 |
   |---|---|---|---|---|
@@ -543,7 +560,10 @@ LNV_API bool lnv_dialog_is_open(const LnvUi *ui, LnvNode dialog);
 - **严格向后兼容（仅追加）**：
   - `include/lunivect/ui.h` 仅新增宏、结构体与函数声明，不修改任何 Phase 2 已有签名或结构体字段布局；
   - `metadata/ids.json` 仅追加新控件、属性与事件 ID，不改动任何已有 ID；
-  - `LNV_WIDGETS_LAYOUT` 与 `LNV_WIDGETS_BASIC` 行为不变，不使用 `LNV_WIDGETS_OPUS` 的 Phase 2 程序零体积增量。
+  - `LNV_WIDGETS_LAYOUT` 与 `LNV_WIDGETS_BASIC` 行为不变，不使用 `LNV_WIDGETS_EXTENDED` 的 Phase 2 程序零体积增量。
+- **语义树 Phase 3 范围与 Phase 4 演进**：
+  - `ListView` 在 Phase 3 仅将已实例化行暴露到派生语义树中；`LnvSemantics` 尚无"集合大小（setsize）/ 项位置（posinset）"字段，将在 Phase 4 接入 Windows UIA / 无障碍桥时追加（向后兼容扩展结构体）；
+  - `TabView` 在 Phase 3 暴露为 `LNV_ROLE_TAB_LIST` + `value`（`selectedIndex`）+ `LNV_SEM_ACTION_SET_VALUE`，逐页签语义节点留到 Phase 4。
 - **文档对齐**：本 RFC 获批并实现后，同步在 `docs/ui/01-ui-object-model.md` §7 标注 `LnvListSource` 在 C API 中命名为 `LnvListModel`。
 
 ---
@@ -568,25 +588,28 @@ LNV_API bool lnv_dialog_is_open(const LnvUi *ui, LnvNode dialog);
 2. **`ListView` 专项单测与基准**：
    - 100 万行固定行高：内存占用验证（无按行数组，活跃 + 池节点数有界）、跳到第 999,999 行与来回滚动；
    - 可变行高 Fenwick 树：混合高度随机滚动、偏移↔索引双向一致、插入/删除/移动后滚动锚定不跳动；
-   - 稳态零分配计数分配器测试：回收池预热后连续滚动 200 帧（含不同 `view_type` 切换）堆分配计数 = 0；
+   - `RESET` 重映射：`index_of_key != NULL` 时排序/过滤后选择、焦点行与滚动锚点按键保持；`index_of_key == NULL` 时清空选择、回到顶部并派发 `onSelectionChange`；
+   - **两层分配计数测试**：
+     - 机制层零分配：使用**不设文字的行**，回收池预热后连续滚动 200 帧（含不同 `view_type` 切换），堆分配次数 = 0；
+     - 带文字行稳态无增长：在固定范围内来回滚动 **1 万行**带文字项，验证前后活跃字节数不增长（分配与释放相抵）且单帧耗时达标；
    - 选择（`none`/`single`/`multiple`、范围选择 50 万行、删除选中项后区间修正）与键盘导航；
    - 基准 `B-LIST-1M`（写入 `tools/bench/bench.py` 与标准报告）。
-3. **`SplitView` 单测**：多窗格比例与 `minSize`/`maxSize` 钳位、拖动零分配、折叠/展开、RTL 镜像、键盘调宽、`liveResize = false` 预览。
+3. **`SplitView` 单测**：多窗格比例与 `Length` 类型的 `minSize`/`maxSize`（含 `auto` 不限、非法 `fill` 拒绝）钳位、拖动零分配、折叠/展开、RTL 镜像、键盘调宽、`liveResize = false` 预览。
 4. **`Menu` / `Dialog` / `TabView` 单测**：
-   - 级联子菜单打开/关闭、环检测、`LnvCommand` 禁用态与快捷键文本同步、Esc/外部点击关闭链与焦点恢复；
-   - 模态对话框遮罩拦截下层点击、Tab 焦点陷阱、Esc/取消/确定结果码、嵌套对话框 LIFO 焦点恢复；
-   - `TabView` 切换保留非活动页状态、`TabView.disabled` 跳过、`onTabCloseRequested` 不自动销毁、移除当前页后自动修正 `selectedIndex`、滚轮溢出滚动。
+   - 级联子菜单打开/关闭、环检测、父菜单销毁不销毁 `submenu` 节点、`LnvCommand` 禁用态与快捷键文本同步、Esc/外部点击关闭链与焦点恢复；
+   - 模态对话框 `LNV_POPUP_SCRIM`（使用主题 `color.scrim`）与遮罩拦截下层点击、Tab 焦点陷阱、Esc/取消/确定结果码、嵌套对话框 LIFO 焦点恢复；
+   - `TabView` 切换保留非活动页状态、`TabView.disabled` 跳过、`LNV_SEM_ACTION_SET_VALUE` 语义切页、`onTabCloseRequested` 不自动销毁、移除当前页后自动修正 `selectedIndex`、滚轮溢出滚动。
 5. **视觉与集成验证**：
    - 离屏 Golden（使用仓库内 OFL 测试字体，覆盖 Light / Dark 主题下的 `ListView`、`SplitView`、`Menu`、`Dialog`、`TabView`）；
    - Gallery 新增 Phase 3 控件演示页；`apps/player-demo` 以 2 万首合成曲库验证 `ListView` + `SplitView` + `Menu` + `Dialog` + `TabView` 综合交互。
 
 ---
 
-## 未决问题（请 Claude 决定）
+## 审定决定与后续记录（2026-12-09，Claude）
 
-1. **是否提供内置 `LnvStringListModel` 便捷实现**：类似 `LnvStore` 之于 `LnvModel`，是否希望在 `ui.h` 中额外提供一个轻量内置列表模型（如仅存 `const char *` 列表的 `LnvStringListModel`），还是 Phase 3 只暴露 `LnvListModel` SPI，由应用和测试自行嵌入实现？
-   - Neon 建议：Phase 3 **只提供 `LnvListModel` SPI**（保持公共 API 精简；真实列表几乎都需要多字段结构，单字符串模型用处有限），若后续 `ComboBox` 需要简单字符串项再评估。
-2. **`ListView` 的 `scrollOffset`**：本 RFC 复用已有 `LNV_PROP_SCROLL_OFFSET`（`Point`，竖向用 `.y`、横向用 `.x`）以与 `ScrollView` 和 `LnvScrollEventArgs` 保持一致；是否接受复用 `Point`，还是希望为 `ListView` 新增独立的 `Float` 属性（例如 `scrollPosition`）？
-   - Neon 建议：复用 `LNV_PROP_SCROLL_OFFSET`（与 `ScrollView`、`onScroll` 统一，避免两个近似属性名并存）。
-3. **`Dialog` 遮罩层实现位置**：在 `LnvPopupDesc` 新增 `LNV_POPUP_SCRIM` 标志并由 `ui_popup.c` 统一绘制（默认用主题 `color.scrim`），还是仅由 `Dialog` 自身在 `ui_popup.c` 的模态路径下绘制？
-   - Neon 建议：在 `LnvPopupDesc` 增加 `LNV_POPUP_SCRIM = 0x8u`（仅追加一位，零破坏），这样自定义模态弹出层（如命令面板、抽屉）也能直接复用遮罩，不必重复实现。
+1. **只提供 `LnvListModel` SPI**：不做内置 `LnvStringListModel`；
+2. **`ListView` 复用 `LNV_PROP_SCROLL_OFFSET`（`Point`）**；
+3. **`LnvPopupDesc` 追加 `LNV_POPUP_SCRIM = 0x8u`**：遮罩颜色统一取弹出层有效主题的 `color.scrim` 令牌，移除 `Dialog.scrimColor`；
+4. **`LNV_WIDGETS_EXTENDED`（`0x4u`）**：替代 `LNV_WIDGETS_OPUS`（遵循 `DECISIONS.md` R-18）；
+5. **两层稳态分配口径 + `TD-019`**：`ListView` 自身机制严格零分配，带文字行来回滚动 1 万行活跃字节不增长；Text 模块排版对象复用记入 `TECH_DEBT.md`（`TD-019`）；
+6. **放到实现阶段评估（不阻塞）**：`ListView` 按键首字母跳转（type-ahead）在 `T3-UI-03` 实现时评估，不在此 RFC 中提前增加公共 API。

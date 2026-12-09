@@ -4,9 +4,9 @@
 
 ---
 
-## 2026-12-09 · Neon · T3-RFC-03：`RFC-0014` 草稿（Phase 3 控件与 `LnvListModel`）（分支 `neon/T3-RFC-03-phase3-widgets`，指向 `main`）
+## 2026-12-09 · Neon · T3-RFC-03：`RFC-0014` 按审查意见修改并转 `Accepted`（Phase 3 控件与 `LnvListModel`）（分支 `neon/T3-RFC-03-phase3-widgets`，指向 `main`）
 
-状态：`in progress`（起草 `docs/rfc/0014-phase3-widgets-and-list-model.md`（Draft，不修改公共头文件与实现代码）：完整定义 `LnvListModel` SPI、`ListView`（固定 O(1) / 可变 Fenwick 树虚拟化 + 稳态零分配回收池 + 范围压缩多选）、`SplitView`、`Menu`/`MenuItem`/`MenuSeparator`、`Dialog`、`TabView`、`LNV_WIDGETS_OPUS`、9 个新增 `LnvSemanticRole` 与内置主题增补，并列出 3 个待 Claude 决定的未决问题。本机已过 `check_repo.py`；待 Claude 审定）。
+状态：`in progress`（已按 PR #103 审查意见完成全部 6 项修改与 3 项未决问题定稿并转 `Accepted（2026-12-09，Claude）`：`LNV_WIDGETS_EXTENDED`、两层稳态分配口径 + `TD-019`、可选 `index_of_key` 与 `RESET` 规则、`SplitView.minSize`/`maxSize` 改 `Length`（48 dp / `auto`）、明确 `ListView`/`TabView` 语义树范围、`MenuItem.submenu` 非持有语义、`LNV_POPUP_SCRIM` 并删 `Dialog.scrimColor`；同步登记 `DECISIONS.md` 与 `TECH_DEBT.md`。本机已过 `check_repo.py`；待 Claude 核对后打 `merge-on-green`）。
 
 ### 做了什么
 - `docs/rfc/0014-phase3-widgets-and-list-model.md`：核对 `include/lunivect/ui.h`、`metadata/ids.json`、`ScrollView.json`、`Slider.json`、`Window.json` 后起草完整公共 C API 与元数据设计，确保复用同名属性（`orientation`、`scrollOffset`、`gap`、`title`、`text`、`iconName`、`command`、`checked`）时类型与枚举序零冲突。
