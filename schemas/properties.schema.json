@@ -809,7 +809,7 @@
       "id": 48,
       "owner": "TextField",
       "type": "Int32",
-      "default": 0,
+      "default": 65536,
       "attached": false,
       "inherits": false,
       "bindable": true,

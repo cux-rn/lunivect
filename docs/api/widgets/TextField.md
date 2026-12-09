@@ -14,7 +14,7 @@ Single-line text input widget with Unicode grapheme editing, selection, clipboar
 | `placeholder` | `LNV_PROP_PLACEHOLDER` | `String` | `""` | bindable | Placeholder hint shown when text is empty. |
 | `readOnly` | `LNV_PROP_READ_ONLY` | `Bool` | `false` | bindable | Prevent edits while still allowing focus and selection. |
 | `password` | `LNV_PROP_PASSWORD` | `Bool` | `false` | bindable | Mask displayed characters. |
-| `maxLength` | `LNV_PROP_MAX_LENGTH` | `Int32` | `0` | bindable | Maximum character length (0 = unlimited). |
+| `maxLength` | `LNV_PROP_MAX_LENGTH` | `Int32` | `65536` | bindable | Maximum character (code point) length (default 65536; 0 = unlimited up to LNV_UI_MAX_STRING_BYTES). |
 
 ## Events
 
