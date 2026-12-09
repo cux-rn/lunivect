@@ -94,7 +94,7 @@
 | Animation | 缓动函数（9 预设、CSS 三次贝塞尔、4 种阶跃）、闭式解析弹簧（欠/临界/过阻尼、重设目标 C0/C1 连续）、类型化值与三色域预乘颜色插值（默认 OKLab / sRGB / 线性 sRGB）、`LnvTransform2D`、关键帧轨道、多时钟驱动器（按时钟活跃查询、`DELAYED` 截止时刻、`ABSOLUTE_CLOCK`、减少动画偏好、稳态零堆分配，T2-ANIM-01，RFC-0010） | done（PR #64、#68、#72，CI：Windows 4 配置、Linux 4 配置含 ASan/TSan、macOS、Android `shared.exports` 通过） | 2 |
 | Animation | 时间线（Storyboard 多轨道编排与标记事件） | not started | 4 |
 | Audio | 核心引擎、设备管理、四种播放模式、`BITPERFECT` 整数直通、内容时钟与离线测试后端（T3-AUD-01，RFC-0012、ADR-0013、ADR-0016） | in progress（PR #114：离线后端与 `miniaudio 0.11.26` 后端、`SpeexDSP 1.2.1` Q8 重采样、`BITPERFECT` 协商校验单测、S16/S24/S32 逐样本直通 + 主总线只读 Tap、200 ms 延迟变速历史环时钟 < 10 ms、100 次断开/切换热插拔零泄漏、`audio.rt_probe` 1000 次回调零分配/零 new/零日志；真实硬件独占回采待负责人人工验收） | 3 |
-| Audio | DSP 节点（EQ、限幅器、变速变调）、FFT 频谱抽头、波形金字塔与 BPM 检测（T3-AUD-02，RFC-0012 §5.4–5.5） | not started（对应接口返回 `LNV_ERR_NOT_IMPLEMENTED`，见文末登记） | 3 |
+| Audio | DSP 节点（级联双二阶 EQ、前视砖墙限幅器、Signalsmith Stretch 独立变速变调）、KISS FFT 频谱抽头、波形峰值金字塔与自研 BPM 检测（T3-AUD-02，RFC-0012 §5.4–5.5、ADR-0014） | in progress（PR #115：级联双二阶 5 类滤波器 EQ、O(1) 单调队列前视砖墙限幅器、Signalsmith Stretch 1.4.0 0.5×–2.0× 变速与 ±12 半音变调 + 内容时钟延迟补偿、KISS FFT 131.2.0 频谱抽头（Hann/Blackman-Harris/A 计权/平滑）、流式峰值金字塔波形与自研 BPM 检测；0.5×–2.0× 与 ±12 半音盲听验收待负责人） | 3 |
 | Audio | Android `BITPERFECT`（API 34+ Java `AudioMixerAttributes`，仅限 USB 设备） | not started（Phase 3 Android 上 `LNV_AUDIO_MODE_BITPERFECT` 返回 `LNV_ERR_UNSUPPORTED`，因 AAudio 独占不等于 bit-perfect；RFC-0012 §3.2） | 4+ |
 | Media | 音频解码（Layer 1–3：`dr_libs`、`xiph`、平台框架）与自研只读元数据解析器（ADR-0015） | not started | 3 |
 | Media | 可选动态 FFmpeg 后端（Layer 4、`LNV_MEDIA_FFMPEG`；Linux 桌面 AAC/ALAC 等扩展容器与视频，ADR-0008 / ADR-0015） | not started（Phase 3 不提供该开关；Linux 桌面 AAC/ALAC 返回 `LNV_ERR_UNSUPPORTED`） | 4–5 |
@@ -133,13 +133,3 @@ AGENTS §2.1：未完成的功能返回 `LNV_ERR_NOT_IMPLEMENTED` 并在此登�
 | `lnv_gpu_buffer_create` | `LNV_GPU_BUFFER_STORAGE`、`LNV_GPU_BUFFER_INDIRECT` 用途 | 6 |
 | `lnv_gpu_texture_create` | 多重采样纹理；`LNV_GPU_TEXTURE_STORAGE`、`LNV_GPU_TEXTURE_DEPTH_STENCIL` 用途；`2D_ARRAY` 带 `LNV_GPU_TEXTURE_RENDER_TARGET` 用途（RFC-0005） | 2 / 6 |
 | `lnv_gpu_pipeline_create` | 多重采样管线（`sample_count` ≠ 1） | 2 |
-| `lnv_audio_dsp_create` | Phase 3 `T3-AUD-02` DSP 节点（EQ / 限幅器 / 变速变调）尚未实现（`BITPERFECT` 下先返回 `LNV_ERR_PRECONDITION`） | 3 |
-| `lnv_audio_dsp_set_bypass` | Phase 3 `T3-AUD-02` DSP 节点尚未实现 | 3 |
-| `lnv_audio_dsp_set_eq_bands` | Phase 3 `T3-AUD-02` EQ 节点尚未实现 | 3 |
-| `lnv_audio_dsp_set_limiter` | Phase 3 `T3-AUD-02` 限幅器节点尚未实现 | 3 |
-| `lnv_audio_dsp_set_stretch` | Phase 3 `T3-AUD-02` 变速变调节点尚未实现 | 3 |
-| `lnv_audio_tap_read_spectrum` | Phase 3 `T3-AUD-02` FFT 频谱抽头计算尚未实现（`fft_size == 0` 先返回 `LNV_ERR_PRECONDITION`） | 3 |
-| `lnv_audio_waveform_builder_create` | Phase 3 `T3-AUD-02` 波形峰值金字塔构建器尚未实现 | 3 |
-| `lnv_audio_waveform_builder_push_f32` | Phase 3 `T3-AUD-02` 波形峰值金字塔构建器尚未实现 | 3 |
-| `lnv_audio_waveform_builder_finish` | Phase 3 `T3-AUD-02` 波形峰值金字塔构建器尚未实现 | 3 |
-| `lnv_audio_bpm_detect` | Phase 3 `T3-AUD-02` BPM 节拍检测尚未实现 | 3 |

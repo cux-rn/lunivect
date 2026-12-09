@@ -148,24 +148,72 @@ int main()
     LnvAudioStream s2 = { 0 };
     if (lnv_audio_stream_create(out, &sd2, &s2) != LNV_OK) return 7;
 
+    /* Attach active T3-AUD-02 DSP chain: 10-band EQ + lookahead brickwall Limiter + Signalsmith Stretch! */
+    LnvAudioDsp eq_dsp = { 0 };
+    {
+        LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
+        dd.kind = LNV_AUDIO_DSP_EQ;
+        dd.bus = sub;
+        dd.eq_band_count = 10u;
+        if (lnv_audio_dsp_create(out, &dd, &eq_dsp) != LNV_OK) return 12;
+        LnvAudioEqBand bands[10];
+        const float freqs[10] = { 31.0f, 62.0f, 125.0f, 250.0f, 500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f, 16000.0f };
+        for (int b = 0; b < 10; ++b) {
+            bands[b].type = LNV_AUDIO_EQ_PEAK;
+            bands[b].frequency_hz = freqs[b];
+            bands[b].gain_db = (b % 2 == 0) ? 3.0f : -2.0f;
+            bands[b].q = 1.4f;
+            bands[b].enabled = true;
+        }
+        if (lnv_audio_dsp_set_eq_bands(out, eq_dsp, bands, 10u) != LNV_OK) return 13;
+    }
+
+    LnvAudioDsp lim_dsp = { 0 };
+    {
+        LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
+        dd.kind = LNV_AUDIO_DSP_LIMITER;
+        dd.bus = lnv_audio_output_master_bus(out);
+        if (lnv_audio_dsp_create(out, &dd, &lim_dsp) != LNV_OK) return 14;
+        LnvAudioLimiterParams lp = { -0.3f, 5.0f, 50.0f };
+        if (lnv_audio_dsp_set_limiter(out, lim_dsp, &lp) != LNV_OK) return 15;
+    }
+
+#if defined(LNV_AUDIO_HAS_STRETCH)
+    LnvAudioDsp stretch_dsp = { 0 };
+    {
+        LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
+        dd.kind = LNV_AUDIO_DSP_STRETCH;
+        dd.stream = s1;
+        if (lnv_audio_dsp_create(out, &dd, &stretch_dsp) != LNV_OK) return 16;
+        LnvAudioStretchParams sp = { 1.5f, 3.0f, false };
+        if (lnv_audio_dsp_set_stretch(out, stretch_dsp, &sp) != LNV_OK) return 17;
+    }
+#endif
+
     if (lnv_audio_stream_play(out, s1) != LNV_OK) return 8;
     if (lnv_audio_stream_play(out, s2) != LNV_OK) return 9;
 
-    float f32_in[256 * 2];
+    float f32_in[512 * 2];
     int16_t s16_in[256 * 2];
     float out_pcm[256 * 2];
+    for (int i = 0; i < 512 * 2; ++i) {
+        f32_in[i] = 0.25f * ((i % 16) < 8 ? 1.0f : -1.0f);
+    }
     for (int i = 0; i < 256 * 2; ++i) {
-        f32_in[i] = 0.2f;
         s16_in[i] = 4000;
     }
 
-    /* Run 1,000 callbacks under strict RT probe! */
+    /* Run 1,000 callbacks under strict RT probe (including Stretch tempo/pitch changes)! */
     for (int iter = 0; iter < 1000; ++iter) {
         uint32_t w = 0;
-        (void)lnv_audio_stream_write_pcm(out, s1, f32_in, 256u, &w);
+        (void)lnv_audio_stream_write_pcm(out, s1, f32_in, 512u, &w);
         (void)lnv_audio_stream_write_pcm(out, s2, s16_in, 256u, &w);
         if (iter % 100 == 50) {
             (void)lnv_audio_stream_set_gain(out, s1, (iter % 200 == 50) ? 0.5f : 1.0f);
+#if defined(LNV_AUDIO_HAS_STRETCH)
+            LnvAudioStretchParams sp = { (iter % 200 == 50) ? 0.75f : 1.5f, (iter % 200 == 50) ? -4.0f : 3.0f, false };
+            (void)lnv_audio_dsp_set_stretch(out, stretch_dsp, &sp);
+#endif
         }
 
         g_rt_armed.store(true, std::memory_order_release);

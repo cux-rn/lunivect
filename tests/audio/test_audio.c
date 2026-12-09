@@ -215,22 +215,38 @@ static void test_core_lifecycle_and_modes(void)
         LNV_CHECK((prev - cur) < 0.01f);
     }
 
-    /* T3-AUD-02 deferred APIs return LNV_ERR_NOT_IMPLEMENTED (registered in feature-matrix.md). */
+    /* T3-AUD-02 DSP, FFT spectrum tap, waveform builder, and BPM APIs are active. */
     {
         LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
         LnvAudioDsp dsp = { 0u };
         LnvAudioTapDesc td = lnv_audio_tap_desc_default();
         LnvAudioTap tap = { 0u };
         float bins[64];
+        uint32_t written_bins = 0u;
         LnvAudioWaveformBuilder *wb = NULL;
+        LnvAudioWaveform *wf = NULL;
         LnvAudioBpmResult bpm;
-        LNV_CHECK_EQ_INT(lnv_audio_dsp_create(out, &dd, &dsp), LNV_ERR_NOT_IMPLEMENTED);
+
+        dd.kind = LNV_AUDIO_DSP_EQ;
+        dd.bus = lnv_audio_output_master_bus(out);
+        dd.eq_band_count = 3u;
+        LNV_CHECK_EQ_INT(lnv_audio_dsp_create(out, &dd, &dsp), LNV_OK);
+        lnv_audio_dsp_destroy(out, dsp);
+
         td.fft_size = 512u;
         LNV_CHECK_EQ_INT(lnv_audio_tap_create(out, &td, &tap), LNV_OK);
-        LNV_CHECK_EQ_INT(lnv_audio_tap_read_spectrum(out, tap, bins, 64u, NULL), LNV_ERR_NOT_IMPLEMENTED);
+        LNV_CHECK_EQ_INT(lnv_audio_tap_read_spectrum(out, tap, bins, 64u, &written_bins), LNV_OK);
+        LNV_CHECK_EQ_INT(written_bins, 64u);
         lnv_audio_tap_destroy(out, tap);
-        LNV_CHECK_EQ_INT(lnv_audio_waveform_builder_create(ctx, NULL, 2u, &wb), LNV_ERR_NOT_IMPLEMENTED);
-        LNV_CHECK_EQ_INT(lnv_audio_bpm_detect(ctx, mixed, 256u, 48000u, 2u, &bpm), LNV_ERR_NOT_IMPLEMENTED);
+
+        LNV_CHECK_EQ_INT(lnv_audio_waveform_builder_create(ctx, NULL, 2u, &wb), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_waveform_builder_push_f32(wb, mixed, 256u), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_waveform_builder_finish(wb, &wf), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_waveform_level_count(wf), 1u);
+        lnv_audio_waveform_destroy(wf);
+        lnv_audio_waveform_builder_destroy(wb);
+
+        LNV_CHECK_EQ_INT(lnv_audio_bpm_detect(ctx, mixed, 256u, 48000u, 2u, &bpm), LNV_OK);
     }
 
     lnv_audio_stream_destroy(out, s1);

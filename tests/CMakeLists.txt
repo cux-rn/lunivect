@@ -373,18 +373,25 @@ if(TARGET Lunivect::Animation)
     set_tests_properties(anim.core PROPERTIES TIMEOUT 120 LABELS "unit")
 endif()
 
-# ---- Audio (T3-AUD-01, RFC-0012, ADR-0013, ADR-0016) ----------------------------------------
+# ---- Audio (T3-AUD-01 / T3-AUD-02, RFC-0012, ADR-0013, ADR-0014, ADR-0016) --------------------
 if(TARGET Lunivect::Audio)
-    add_executable(lnv_audio_tests audio/audio_main.c audio/test_audio.c unit/lnv_test_runner.c)
+    add_executable(lnv_audio_tests
+        audio/audio_main.c
+        audio/test_audio.c
+        audio/test_audio_dsp.c
+        unit/lnv_test_runner.c)
     target_include_directories(lnv_audio_tests PRIVATE unit "${PROJECT_SOURCE_DIR}/src/audio")
     target_link_libraries(lnv_audio_tests PRIVATE Lunivect::Audio)
+    if(LNV_AUDIO_STRETCH)
+        target_compile_definitions(lnv_audio_tests PRIVATE LNV_AUDIO_HAS_STRETCH=1)
+    endif()
     if(WIN32)
         target_compile_definitions(lnv_audio_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()
         target_link_libraries(lnv_audio_tests PRIVATE m)
     endif()
     lnv_apply_defaults(lnv_audio_tests)
-    foreach(suite core bitperfect clock resampler concurrency)
+    foreach(suite core bitperfect clock resampler concurrency dsp analysis)
         add_test(NAME audio.${suite} COMMAND lnv_audio_tests audio.${suite}.)
         set_tests_properties(audio.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
     endforeach()
@@ -392,6 +399,9 @@ if(TARGET Lunivect::Audio)
     # Dedicated C++17 real-time callback safety probe (global operator new/delete + LnvAllocator + log sink).
     add_executable(lnv_audio_rt_probe audio/test_audio_rt_probe.cpp)
     target_link_libraries(lnv_audio_rt_probe PRIVATE Lunivect::Audio)
+    if(LNV_AUDIO_STRETCH)
+        target_compile_definitions(lnv_audio_rt_probe PRIVATE LNV_AUDIO_HAS_STRETCH=1)
+    endif()
     lnv_apply_defaults(lnv_audio_rt_probe)
     add_test(NAME audio.rt_probe COMMAND lnv_audio_rt_probe)
     set_tests_properties(audio.rt_probe PROPERTIES TIMEOUT 60 LABELS "unit")
