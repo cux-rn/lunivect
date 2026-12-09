@@ -178,7 +178,7 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
         }
     }
 
-    /* 4. Widget class custom draw callback (read-only: ui->in_draw == true, RFC-0011 §6). */
+    /* 4. Widget class custom draw callback + optional Canvas draw callback (read-only: ui->in_draw == true). */
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls != NULL && cls->resolved_cb.draw != NULL) {
         LnvWidgetSelf self;
@@ -186,6 +186,9 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
         self.node = n->self_handle;
         self.state = n->widget_state;
         cls->resolved_cb.draw(&self, canvas, local_r);
+    }
+    if (ui->canvas_draws.count > 0u) {
+        lnv_wm_canvas_invoke_draw_(ui, n, canvas, local_r);
     }
 
     /* 5. Draw children in ascending (z_index, doc_order) with zero steady-state allocations. */

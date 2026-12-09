@@ -209,11 +209,11 @@ static void test_units_box_visibility_snap(void)
     ud.size = (uint32_t)sizeof(ud);
     LNV_CHECK_OK(lnv_ui_create(ctx, &ud, &ui));
 
-    /* Register layout group twice (idempotent); basic group honestly returns NOT_IMPLEMENTED. */
+    /* Register layout and basic groups twice (both idempotent). */
     LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT));
     LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT));
-    LNV_CHECK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_BASIC) == LNV_ERR_NOT_IMPLEMENTED);
-    LNV_CHECK(lnv_ui_register_widget_text_field(ui) == LNV_ERR_NOT_IMPLEMENTED);
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_BASIC));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_BASIC));
 
     root = lnv_ui_root(ui);
     v = v_f(20.0f);

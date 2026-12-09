@@ -349,6 +349,12 @@ typedef struct LnvUiPopupEntry_ {
     bool has_open_pointer_pos;
 } LnvUiPopupEntry_;
 
+typedef struct LnvUiCanvasDrawEntry_ {
+    LnvNode node;
+    LnvUiCanvasDrawFn fn;
+    void *user;
+} LnvUiCanvasDrawEntry_;
+
 /* ==== LnvUi Object =========================================================================== */
 
 struct LnvUi {
@@ -469,6 +475,9 @@ struct LnvUi {
     LnvNode tooltip_target;      /* hovered node owning non-empty LNV_PROP_TOOL_TIP */
     int64_t tooltip_deadline_ns; /* INT64_MAX when no hover tooltip pending */
     bool tooltip_open;
+
+    /* Sparse Canvas widget draw callbacks (lnv_ui_canvas_set_draw, RFC-0011 §6) */
+    LnvVec canvas_draws;         /* LnvUiCanvasDrawEntry_ */
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
@@ -647,5 +656,9 @@ LnvNode lnv_uipop_top_modal_(const LnvUi *ui);
 bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvVec2 pt);
 bool lnv_uipop_on_escape_(LnvUi *ui);
 void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
+
+/* widgets/widget_media.c */
+void lnv_wm_canvas_invoke_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
+void lnv_wm_canvas_on_node_destroy_(LnvUi *ui, LnvNode handle);
 
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */

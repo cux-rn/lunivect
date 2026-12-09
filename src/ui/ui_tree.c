@@ -160,6 +160,7 @@ static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
         lnv_free(ui->alloc, n->widget_state, cls->state_size, cls->state_align);
         n->widget_state = NULL;
     }
+    lnv_wm_canvas_on_node_destroy_(ui, handle);
     lnv_uipop_on_node_destroy_(ui, n);
     lnv_uibind_on_node_destroy_(ui, n);
     lnv_uiev_on_node_destroy_(ui, n);
@@ -374,6 +375,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     lnv_vec_init(&ui->post_drain, alloc, sizeof(LnvUiPostedTask_), LNV_ALIGNOF(LnvUiPostedTask_));
     lnv_vec_init(&ui->deferred_destroys, alloc, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
     lnv_vec_init(&ui->widget_node_scratch, alloc, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
+    lnv_vec_init(&ui->canvas_draws, alloc, sizeof(LnvUiCanvasDrawEntry_), LNV_ALIGNOF(LnvUiCanvasDrawEntry_));
 
     r = lnv_uival_pool_init_(&ui->strings, alloc);
     if (r == LNV_OK) {
@@ -417,6 +419,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         lnv_uireg_destroy_(ui);
         lnv_handle_table_destroy(&ui->nodes);
         lnv_uival_pool_destroy_(&ui->strings);
+        lnv_vec_destroy(&ui->canvas_draws);
         lnv_vec_destroy(&ui->widget_node_scratch);
         lnv_vec_destroy(&ui->deferred_destroys);
         lnv_vec_destroy(&ui->post_drain);
@@ -487,6 +490,7 @@ void lnv_ui_destroy(LnvUi *ui)
     lnv_uireg_destroy_(ui);
     lnv_handle_table_destroy(&ui->nodes);
     lnv_uival_pool_destroy_(&ui->strings);
+    lnv_vec_destroy(&ui->canvas_draws);
     lnv_vec_destroy(&ui->widget_node_scratch);
     lnv_vec_destroy(&ui->deferred_destroys);
     lnv_vec_destroy(&ui->post_drain);
@@ -647,6 +651,17 @@ void lnv_ui_invalidate(LnvUi *ui)
     root = lnv_ui_get_node_(ui, ui->root);
     if (root != NULL) root->dirty |= LNV_UI_DIRTY_ALL;
     ui->tree_dirty |= LNV_UI_DIRTY_ALL;
+}
+
+void lnv_node_invalidate_render(LnvUi *ui, LnvNode node)
+{
+    LnvUiNode_ *n;
+    if (ui == NULL || node.id == 0u) return;
+    if (lnv_ui_enter_(ui, "lnv_node_invalidate_render") != LNV_OK) return;
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL) return;
+    n->dirty |= (uint16_t)LNV_UI_DIRTY_RENDER;
+    ui->tree_dirty |= LNV_UI_DIRTY_RENDER;
 }
 
 LnvResult lnv_ui_post(LnvUi *ui, LnvUiTaskFn fn, void *user)

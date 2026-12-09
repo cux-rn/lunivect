@@ -1561,23 +1561,6 @@ LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui)
                                              sizeof(LnvUiScrollViewState_), LNV_ALIGNOF(LnvUiScrollViewState_));
 }
 
-/* Remaining basic widgets not yet implemented (scheduled for T2-UI-02 PR 3, pending RFC gaps). */
-LnvResult lnv_ui_register_widget_canvas(LnvUi *ui)
-{
-    LNV_VERIFY_ARG(ui != NULL);
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
-LnvResult lnv_ui_register_widget_image(LnvUi *ui)
-{
-    LNV_VERIFY_ARG(ui != NULL);
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
-LnvResult lnv_ui_register_widget_text_field(LnvUi *ui)
-{
-    LNV_VERIFY_ARG(ui != NULL);
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
-
 LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
 {
     LnvResult r;
@@ -1600,7 +1583,20 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
         }
     }
     if ((groups & LNV_WIDGETS_BASIC) != 0u) {
-        return LNV_ERR_NOT_IMPLEMENTED;
+        LnvResult (*const fns[14])(LnvUi *) = {
+            lnv_ui_register_widget_panel,       lnv_ui_register_widget_window,
+            lnv_ui_register_widget_text,        lnv_ui_register_widget_icon,
+            lnv_ui_register_widget_button,      lnv_ui_register_widget_image,
+            lnv_ui_register_widget_canvas,      lnv_ui_register_widget_check_box,
+            lnv_ui_register_widget_radio_button, lnv_ui_register_widget_switch,
+            lnv_ui_register_widget_progress_bar, lnv_ui_register_widget_slider,
+            lnv_ui_register_widget_tooltip,     lnv_ui_register_widget_text_field,
+        };
+        uint32_t i;
+        for (i = 0u; i < 14u; ++i) {
+            r = fns[i](ui);
+            if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
+        }
     }
     return LNV_OK;
 }

@@ -404,6 +404,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_extra.c
         ui/widgets/test_widgets_basic.c
         ui/widgets/test_widgets_controls.c
+        ui/widgets/test_widgets_media.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_ui_tests PRIVATE unit)
     target_link_libraries(lnv_ui_tests PRIVATE Lunivect::UI)
@@ -422,6 +423,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.widgets.basic PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.widgets.controls COMMAND lnv_ui_tests ui.widgets.controls)
     set_tests_properties(ui.widgets.controls PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.widgets.media COMMAND lnv_ui_tests ui.widgets.media)
+    set_tests_properties(ui.widgets.media PROPERTIES TIMEOUT 60 LABELS "unit")
 
     # Minimal module-combination test: Embed UI without Platform or App (04-modules §3, T2-APP-02).
     if(NOT ANDROID)
@@ -544,6 +547,10 @@ if(TARGET Lunivect::Text)
     list(APPEND LNV_FUZZ_TARGETS font text_layout)       # T2-TEXT-01
     set(LNV_FUZZ_LIB_font Lunivect::Text)
     set(LNV_FUZZ_LIB_text_layout Lunivect::Text)
+endif()
+if(TARGET Lunivect::UI)
+    list(APPEND LNV_FUZZ_TARGETS text_field)             # T2-UI-02
+    set(LNV_FUZZ_LIB_text_field Lunivect::UI)
 endif()
 foreach(t ${LNV_FUZZ_TARGETS})
     # Corpus replay (all compilers): regression test over the checked-in seed corpus.
