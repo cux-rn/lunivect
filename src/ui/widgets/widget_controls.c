@@ -131,7 +131,6 @@ static LnvMeasureResult lnv_wc_measure_labeled_(LnvUi *ui, const LnvUiNode_ *n, 
         memset(&tp, 0, sizeof(tp));
         tp.text = txt;
         tp.text_len = tlen;
-        tp.color = lnv_w_effective_fg_(ui, n);
         tp.max_width = isfinite(c.max_width) ? fmaxf(0.0f, c.max_width - ind_w - gap) : INFINITY;
         tp.wrap = 0u;
         tm = lnv_w_text_cache_measure_(ui, n, tc, &tp);
@@ -165,7 +164,16 @@ static void lnv_wc_labeled_rects_(const LnvUiNode_ *n, LnvRect bounds, float ind
     }
 }
 
-static void lnv_wc_draw_cached_label_(LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvRect text_r, bool rtl)
+static LnvColor8 lnv_wc_label_color_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    if (lnv_wc_is_disabled_(n) && !lnv_w_has_local_or_binding_(n, LNV_PROP_FOREGROUND)) {
+        return lnv_w_theme_color_(ui, n, "color.textDisabled", lnv_color8(154u, 164u, 178u, 255u));
+    }
+    return lnv_w_effective_fg_(ui, n);
+}
+
+static void lnv_wc_draw_cached_label_(const LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvRect text_r,
+                                      bool rtl, LnvColor8 color)
 {
     float ox, oy;
     bool clip_it;
@@ -173,7 +181,7 @@ static void lnv_wc_draw_cached_label_(LnvCanvas *canvas, const LnvUiTextCache_ *
     oy = text_r.y + (text_r.h - tc->measured_h) * 0.5f;
     ox = rtl ? (text_r.x + fmaxf(0.0f, text_r.w - tc->measured_w)) : text_r.x;
     clip_it = (tc->measured_w > text_r.w + 0.5f || tc->measured_h > text_r.h + 0.5f);
-    lnv_w_text_cache_draw_(canvas, tc, lnv_vec2(ox, oy), text_r, clip_it);
+    lnv_w_text_cache_draw_(ui, canvas, tc, lnv_vec2(ox, oy), text_r, clip_it, color);
 }
 
 /* ==== CheckBox =============================================================================== */
@@ -321,7 +329,8 @@ static void lnv_wc_cb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
         lnv_canvas_stroke_rounded_rect(canvas, ind_r, rr, &bs, &bp);
     }
 
-    lnv_wc_draw_cached_label_(canvas, &st->cache, txt_r, lnv_wc_is_rtl_(n));
+    lnv_wc_draw_cached_label_(self->ui, canvas, &st->cache, txt_r, lnv_wc_is_rtl_(n),
+                              lnv_wc_label_color_(self->ui, n));
     lnv_w_draw_focus_ring_(self->ui, n, canvas, ind_r, rr);
 }
 
@@ -375,61 +384,62 @@ static LnvNode lnv_wc_rb_scope_root_(const LnvUi *ui, const LnvUiNode_ *n)
     return ui->root;
 }
 
-static void lnv_wc_rb_collect_peers_rec_(const LnvUi *ui, LnvNode cur_h, const LnvUiNode_ *ref, bool named,
-                                         LnvNode *out, uint32_t max_out, uint32_t *count)
+static void lnv_wc_rb_collect_peers_rec_(LnvUi *ui, LnvNode cur_h, const LnvUiNode_ *ref, bool named)
 {
     const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
     LnvNode ch;
-    if (cn == NULL || *count >= max_out) return;
+    if (cn == NULL) return;
     ch = cn->first_child;
-    while (ch.id != 0u && *count < max_out) {
+    while (ch.id != 0u) {
         const LnvUiNode_ *child = lnv_ui_get_node_(ui, ch);
         if (child == NULL) break;
         if (child->widget_id == LNV_WIDGET_RADIO_BUTTON && lnv_wc_rb_same_group_(ui, ref, child)) {
-            out[(*count)++] = ch;
+            if (lnv_vec_push(&ui->widget_node_scratch, &ch) != LNV_OK) return;
         }
         if (named && child->first_child.id != 0u) {
-            lnv_wc_rb_collect_peers_rec_(ui, ch, ref, true, out, max_out, count);
+            lnv_wc_rb_collect_peers_rec_(ui, ch, ref, true);
         }
         ch = child->next_sibling;
     }
 }
 
-static uint32_t lnv_wc_rb_collect_peers_(const LnvUi *ui, const LnvUiNode_ *n, LnvNode *out, uint32_t max_out)
+static size_t lnv_wc_rb_collect_peers_(LnvUi *ui, const LnvUiNode_ *n)
 {
     size_t gl = 0u;
-    uint32_t count = 0u;
+    size_t mark = ui->widget_node_scratch.count;
     LnvNode scope;
     if (n == NULL) return 0u;
     (void)lnv_wc_str_prop_(ui, n, LNV_PROP_GROUP_NAME, &gl);
     scope = lnv_wc_rb_scope_root_(ui, n);
     if (scope.id == 0u) return 0u;
-    lnv_wc_rb_collect_peers_rec_(ui, scope, n, gl > 0u, out, max_out, &count);
-    return count;
+    lnv_wc_rb_collect_peers_rec_(ui, scope, n, gl > 0u);
+    return ui->widget_node_scratch.count - mark;
 }
 
 static void lnv_wc_rb_uncheck_peers_(LnvUi *ui, LnvNode chosen, bool emit_peer_change)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, chosen);
-    LnvNode peers[64];
-    uint32_t cnt, i;
+    size_t mark, cnt, i;
     if (n == NULL) return;
-    cnt = lnv_wc_rb_collect_peers_(ui, n, peers, 64u);
+    mark = ui->widget_node_scratch.count;
+    cnt = lnv_wc_rb_collect_peers_(ui, n);
     for (i = 0u; i < cnt; ++i) {
+        LnvNode peer = *LNV_VEC_AT(&ui->widget_node_scratch, LnvNode, mark + i);
         LnvUiNode_ *pn;
         LnvUiToggleState_ *pst;
-        if (peers[i].id == chosen.id) continue;
-        pn = lnv_ui_get_node_(ui, peers[i]);
+        if (peer.id == chosen.id) continue;
+        pn = lnv_ui_get_node_(ui, peer);
         if (pn == NULL || !lnv_wc_bool_prop_(ui, pn, LNV_PROP_CHECKED, false)) continue;
         pst = (LnvUiToggleState_ *)pn->widget_state;
         if (pst != NULL) pst->in_sync = true;
-        (void)lnv_node_set_bool(ui, peers[i], LNV_PROP_CHECKED, false);
-        lnv_wc_sync_checked_state_(ui, peers[i], false);
+        (void)lnv_node_set_bool(ui, peer, LNV_PROP_CHECKED, false);
+        lnv_wc_sync_checked_state_(ui, peer, false);
         if (pst != NULL) pst->in_sync = false;
         if (emit_peer_change) {
-            lnv_wc_emit_bool_change_(ui, peers[i], LNV_PROP_CHECKED, true, false);
+            lnv_wc_emit_bool_change_(ui, peer, LNV_PROP_CHECKED, true, false);
         }
     }
+    ui->widget_node_scratch.count = mark;
 }
 
 static LnvResult lnv_wc_rb_init_(const LnvWidgetSelf *self)
@@ -496,25 +506,32 @@ static bool lnv_wc_rb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         }
         if (k == LNV_KEY_UP || k == LNV_KEY_DOWN || k == LNV_KEY_LEFT || k == LNV_KEY_RIGHT) {
             int dir = (k == LNV_KEY_DOWN || k == LNV_KEY_RIGHT) ? 1 : -1;
-            LnvNode peers[64];
-            uint32_t cnt = lnv_wc_rb_collect_peers_(self->ui, n, peers, 64u);
-            uint32_t idx = cnt, step;
+            size_t mark = self->ui->widget_node_scratch.count;
+            size_t cnt = lnv_wc_rb_collect_peers_(self->ui, n);
+            size_t idx = cnt, step;
+            LnvNode chosen = {0u};
             for (step = 0u; step < cnt; ++step) {
-                if (peers[step].id == self->node.id) {
+                LnvNode p = *LNV_VEC_AT(&self->ui->widget_node_scratch, LnvNode, mark + step);
+                if (p.id == self->node.id) {
                     idx = step;
                     break;
                 }
             }
             if (idx < cnt && cnt > 1u) {
                 for (step = 1u; step < cnt; ++step) {
-                    uint32_t next = (uint32_t)(((int)idx + dir * (int)step + (int)cnt * 64) % (int)cnt);
-                    const LnvUiNode_ *pn = lnv_ui_get_node_(self->ui, peers[next]);
+                    size_t next = (dir > 0) ? ((idx + step) % cnt) : ((idx + cnt - (step % cnt)) % cnt);
+                    LnvNode cand = *LNV_VEC_AT(&self->ui->widget_node_scratch, LnvNode, mark + next);
+                    const LnvUiNode_ *pn = lnv_ui_get_node_(self->ui, cand);
                     if (pn != NULL && !lnv_wc_is_disabled_(pn) && pn->layout_cache.visibility == 0u) {
-                        (void)lnv_node_focus(self->ui, peers[next], LNV_FOCUS_ARROW);
-                        lnv_wc_rb_select_(self->ui, peers[next]);
-                        return true;
+                        chosen = cand;
+                        break;
                     }
                 }
+            }
+            self->ui->widget_node_scratch.count = mark;
+            if (chosen.id != 0u) {
+                (void)lnv_node_focus(self->ui, chosen, LNV_FOCUS_ARROW);
+                lnv_wc_rb_select_(self->ui, chosen);
             }
             return true;
         }
@@ -573,7 +590,8 @@ static void lnv_wc_rb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
         }
     }
 
-    lnv_wc_draw_cached_label_(canvas, &st->cache, txt_r, lnv_wc_is_rtl_(n));
+    lnv_wc_draw_cached_label_(self->ui, canvas, &st->cache, txt_r, lnv_wc_is_rtl_(n),
+                              lnv_wc_label_color_(self->ui, n));
     lnv_w_draw_focus_ring_(self->ui, n, canvas, ind_r, circ_r);
 }
 
@@ -765,7 +783,7 @@ static void lnv_wc_sw_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
         lnv_canvas_fill_rounded_rect(canvas, thumb_r, lnv_corner_radii(7.0f), &tp);
     }
 
-    lnv_wc_draw_cached_label_(canvas, &st->cache, txt_r, rtl);
+    lnv_wc_draw_cached_label_(self->ui, canvas, &st->cache, txt_r, rtl, lnv_wc_label_color_(self->ui, n));
     lnv_w_draw_focus_ring_(self->ui, n, canvas, tr, pill_r);
 }
 
@@ -1155,7 +1173,6 @@ static LnvMeasureResult lnv_wc_tt_measure_(const LnvWidgetSelf *self, LnvConstra
         memset(&tp, 0, sizeof(tp));
         tp.text = txt;
         tp.text_len = tlen;
-        tp.color = lnv_w_effective_fg_(self->ui, n);
         tp.max_width = fminf(c.max_width, 320.0f);
         tp.wrap = 1u;
         m = lnv_w_text_cache_measure_(self->ui, n, &st->cache, &tp);
@@ -1187,7 +1204,8 @@ static void lnv_wc_tt_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
     if (cr.w <= 0.0f || cr.h <= 0.0f) return;
     {
         bool clip_it = (st->cache.measured_w > cr.w + 0.5f || st->cache.measured_h > cr.h + 0.5f);
-        lnv_w_text_cache_draw_(canvas, &st->cache, lnv_vec2(cr.x, cr.y), cr, clip_it);
+        lnv_w_text_cache_draw_(self->ui, canvas, &st->cache, lnv_vec2(cr.x, cr.y), cr, clip_it,
+                               lnv_w_effective_fg_(self->ui, n));
     }
 }
 

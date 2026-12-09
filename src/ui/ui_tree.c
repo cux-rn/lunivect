@@ -373,6 +373,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     lnv_vec_init(&ui->post_queue, alloc, sizeof(LnvUiPostedTask_), LNV_ALIGNOF(LnvUiPostedTask_));
     lnv_vec_init(&ui->post_drain, alloc, sizeof(LnvUiPostedTask_), LNV_ALIGNOF(LnvUiPostedTask_));
     lnv_vec_init(&ui->deferred_destroys, alloc, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
+    lnv_vec_init(&ui->widget_node_scratch, alloc, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
 
     r = lnv_uival_pool_init_(&ui->strings, alloc);
     if (r == LNV_OK) {
@@ -416,6 +417,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         lnv_uireg_destroy_(ui);
         lnv_handle_table_destroy(&ui->nodes);
         lnv_uival_pool_destroy_(&ui->strings);
+        lnv_vec_destroy(&ui->widget_node_scratch);
         lnv_vec_destroy(&ui->deferred_destroys);
         lnv_vec_destroy(&ui->post_drain);
         lnv_vec_destroy(&ui->post_queue);
@@ -485,6 +487,7 @@ void lnv_ui_destroy(LnvUi *ui)
     lnv_uireg_destroy_(ui);
     lnv_handle_table_destroy(&ui->nodes);
     lnv_uival_pool_destroy_(&ui->strings);
+    lnv_vec_destroy(&ui->widget_node_scratch);
     lnv_vec_destroy(&ui->deferred_destroys);
     lnv_vec_destroy(&ui->post_drain);
     lnv_vec_destroy(&ui->post_queue);

@@ -416,6 +416,7 @@ struct LnvUi {
 
     /* Deferred destroys during re-entrant callbacks */
     LnvVec deferred_destroys;    /* LnvNode */
+    LnvVec widget_node_scratch;  /* monotonic LnvNode scratch stack for widgets (e.g. RadioButton groups) */
 
     /* Thread-safe posted tasks (lnv_ui_post) */
     LnvMutex post_mutex;
