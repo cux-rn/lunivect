@@ -45,16 +45,16 @@ Phase 3 准备（ADR + RFC，可与 Phase 2 已知问题清理交替推进）：
                                                                                                          └──────> T3-AI-02
 ```
 
-建议批次（每批严格 ≤ 3 个活跃模块）：
+建议批次（每批严格 ≤ 3 个活跃模块；**准备阶段顺序**：先写 `ADR-0013` 以定 Audio API 形状，不依赖音频的 `RFC-0014`（控件）可与 `ADR-0014`、`ADR-0015` 交替起草）：
 
 | 批次 | Neon（主要执行） | Claude（架构与审查） | 负责人 |
 |---|---|---|---|
-| 0（准备） | 起草 `phase3-taskbook.md`、ADR-0013/0014/0015 草稿、RFC-0012～0015 草稿 | 逐份审定任务书、ADR、RFC（决定依赖与公共 API） | 确认超 4 GB（如有）或专利/法律相关依赖项 |
+| 0（准备） | `phase3-taskbook.md` → `ADR-0013` → `RFC-0014` / `ADR-0014` / `ADR-0015` 交替 → `RFC-0012` / `RFC-0013` / `RFC-0015` | 逐份审定任务书、ADR、RFC（决定依赖与公共 API） | 确认 Opus 仓库与迁移方式、AI 多模型评测预算 |
 | 1 | `T3-DEP-01`（依赖入库与许可核验）；`T3-LAY-01`（Layout 词法/语法/绿红 CST） | 审查；将 `ADR-0006` 转 Accepted | — |
 | 2 | `T3-AUD-01`（Audio 引擎/设备/时钟/4 模式与 BITPERFECT）；`T3-UI-03`（`ListView` 虚拟化 + `SplitView`） | 审查 | — |
 | 3 | `T3-AUD-02`（DSP 混音图/EQ/限幅/变速变调/FFT/波形/BPM）；`T3-LAY-02`（语义/绑定字节码/`layoutc`/`.lnvlb`） | 审查 | — |
 | 4 | `T3-MED-01`（Media 音频解码与元数据）；`T3-UI-04`（`Menu`/`Dialog`/`TabView` + Gallery 页）；`T3-LAY-03`（加载器 + 热重载） | 审查 | — |
-| 5 | `T3-AI-02`（`SKILL.md` v1 + 30 任务 AI 评测集与首轮报告）；`T3-VAL-01`（Opus 核心播放路径验证 + `T3-BENCH-03`） | 审查；核对 Phase 3 DoD | BITPERFECT 硬件回采、变速变调盲听、Opus 首期体验验收 |
+| 5 | `T3-AI-02`（`SKILL.md` v1 + 30 任务 AI 评测集，首轮用现有工具）；`T3-VAL-01`（`apps/player-demo` 验收 + `T3-BENCH-03`） | 审查；核对 Phase 3 DoD | BITPERFECT 硬件回采、变速变调盲听、`player-demo` 体验验收与 Opus 迁移启动决定 |
 
 ---
 
@@ -77,7 +77,7 @@ Phase 3 准备（ADR + RFC，可与 Phase 2 已知问题清理交替推进）：
 | T3-RFC-01 | RFC-0012 | Audio 公共 API | `LnvAudioEngine` / `LnvAudioOutput` / `LnvAudioStream`（句柄标签分配进 `07-memory`）；4 种播放模式（`BITPERFECT`/`STANDARD`/`LOW_LATENCY`/`CREATIVE`）与格式协商/错误码；`LnvAudioChainInfo` 信号链透明性结构；内容时钟 `LnvAudioPosition`（`generation` + 延迟补偿）；DSP 节点图（增益/EQ/限幅/变速变调）、分析抽头（FFT 频谱）、离线波形金字塔与 BPM 检测 API；实时线程安全契约 | T3-ADR-01, T3-ADR-02 | M |
 | T3-RFC-02 | RFC-0013 | Media 音频解码与元数据公共 API | `LnvMediaSource`（文件/内存/自定义读回调）、音频轨道描述 `LnvMediaAudioTrack`、标准化元数据 `LnvMediaMetadata`（标题/艺人/专辑/曲目号/ReplayGain/内嵌封面字节与尺寸上限）、精确/快速 Seek、`LnvMediaAudioDecoder` 与 `LnvAudioStream` 的推流/拉流桥接；与 Phase 4 视频扩展的前向 ABI 预留 | T3-RFC-01, T3-ADR-03 | S |
 | T3-RFC-03 | RFC-0014 | Phase 3 UI 控件（Opus 增补） | 虚拟化数据模型 `LnvListModel`（行计数/变高估算/按索引绑定与回收池接口）；`ListView`、`Menu`/`ContextMenu`（含子菜单/分隔线/命令与快捷键绑定/锚点弹出）、`Dialog`（模态焦点陷阱/遮罩/标准按钮结果）、`TabView`（标签栏/键盘切页/关闭按钮）、`SplitView`（2+ 窗格/分隔条拖动/最小最大约束/折叠）；新增控件元数据与 `LNV_WIDGETS_OPUS` 集合 | — | M |
-| T3-RFC-04 | RFC-0015 | Layout v1 文法冻结、`.lnvlb` 与加载器 API | 冻结 `specs/layout.ebnf` v1（标记 `Normative`）；绑定表达式子语言与字节码指令集/求值上限（10 000 步、栈深 64、64 KiB 字符串）；`.lnvlb` 二进制格式头/节表/校验/向前兼容规则；`lnv_layout_load_text` / `lnv_layout_load_binary` / `lnv_layout_instantiate` / `lnv_layout_apply_patch`（热重载）公共 C API；`layoutc` CLI 参数与 JSON 诊断格式（`LNVL1xxx`–`6xxx`） | T3-RFC-03（控件元数据对齐） | M |
+| T3-RFC-04 | RFC-0015 | Layout v1 文法冻结、`.lnvlb` 与加载器 API | 冻结 `specs/layout.ebnf` v1（标记 `Normative`）；绑定表达式子语言与字节码指令集/求值上限（10 000 步、栈深 64、64 KiB 字符串）；`.lnvlb` 二进制格式头/节表/校验/向前兼容规则；`lnv_layout_load_text` / `lnv_layout_load_binary` / `lnv_layout_instantiate` / `lnv_layout_apply_patch`（热重载）公共 C API；**新增 UI 公共 API `lnv_ui_find`（按路径查 `id`）与 `lnv_ui_register_handler`（注册布局事件处理器）的签名、所有权与生命周期**；`layoutc` CLI 参数与 JSON 诊断格式（`LNVL1xxx`–`6xxx`） | T3-RFC-03（控件元数据对齐） | M |
 
 每个 RFC `Accepted` 后在 `DECISIONS.md` 记一行。
 
@@ -207,33 +207,36 @@ Phase 3 准备（ADR + RFC，可与 Phase 2 已知问题清理交替推进）：
 - **交付**：
   - 更新 `tools/metagen/skill_rules.md` 与生成器：补齐 Layout v1 `.lnvl` 语法要点、10 个常见 `.lnvl` 界面模式、Phase 3 控件与 Audio/Media 摘要、`layoutc --check` 验证闭环；
   - 建立 30 个标准化 AI 编程评测任务（覆盖表单、设置页、主从列表、对话框、Tab/Split 工作区、`.lnvl` 组件与绑定、音频播放与频谱可视化等），每项配自动验收脚本（`layoutc --check` 零错 + CMake 编译 + 离屏渲染/状态断言 + 布局越界/零尺寸检查）；
-  - 评测运行器（输出符合规范的 JSON/Markdown 报告，不手工汇总）并记录首轮基线结果（注：无额外上下文，仅提供 `SKILL.md` 与 `llms.txt`）。
+  - 评测运行器（输出符合规范的 JSON/Markdown 报告，不手工汇总）；**首轮仅使用现有工具（Claude Code、agy）执行，不产生额外 API 费用**（无额外上下文，仅提供 `SKILL.md` 与 `llms.txt`）；后续多模型扩展的模型清单与额度由负责人决定。
 - **验收**：
   - 自动化（CI）：评测框架自测（对参考解 30/30 全过，对故意违规解可靠拦截）；`SKILL.md` 内全部 C 与 `.lnvl` 示例在 CI 通过编译与 `layoutc --check`；
-  - 首轮多模型实测报告入库（真实跑出，不伪造数字）。
+  - 首轮基于现有工具（Claude Code、agy）的实测报告入库（真实跑出，不伪造数字）。
 - **依赖**：T3-LAY-03, T3-AUD-02 · **尺寸**：M
 
-#### T3-VAL-01 Opus 播放器核心播放路径验证与 Phase 3 性能基准（`T3-BENCH-03`）
-- **范围**：`benchmarks/`、`tools/bench/`、`reports/`、`docs/validation/`
+#### T3-VAL-01 仓库内播放器验证应用 `apps/player-demo` 与 Phase 3 性能基准（`T3-BENCH-03`）
+- **范围**：`apps/player-demo/`、`benchmarks/`、`tools/bench/`、`reports/`、`docs/validation/`
 - **交付**：
+  - 在本仓库新增 `apps/player-demo/`（Opus 独立仓库之外的框架验证载体）：使用合成 2 万首曲库（虚拟化 `ListView` + 即时搜索过滤）、播放/暂停/Seek/音量控制、波形峰值金字塔、实时 FFT 频谱可视化、`BITPERFECT`/变速变调切换与信号链透明性显示，并以 `.lnvl`/`.lnvlb` 描述主界面；
   - 新增 Phase 3 基准套件并接入 `tools/bench/bench.py`（符合 `schemas/benchmark-report.schema.json`）：
     - `B-LIST-1M`：100 万行 `ListView` 滚动与内存增量；
     - `B-LAYOUT-PARSE`：1 万行 `.lnvl` 解析与 `.lnvlb` 1000 节点实例化耗时；
     - `B-AUDIO-DSP`：离线 10 段 EQ + 变速变调 + FFT 回调 CPU 占比与零分配核验；
-  - 协同 Opus 独立仓库完成首期迁移接入核对：2 万首曲库虚拟化列表、播放控制、波形与频谱可视化、`BITPERFECT`/变速变调信号链，将迁移中发现的框架缺口逐条登记至 `KNOWN_ISSUES.md` / `TASKS.md`。
+  - 注：Opus 为负责人的独立项目（`DECISIONS.md` R-18），Opus 实际迁移任务待负责人决定仓库位置与迁移方式后另立任务。
 - **验收**：
-  - 自动化（CI）：所有新增基准程序作为单元/冒烟测试通过，报告通过 `benchmark-report.schema.json` 校验且无个人程序名（AGENTS.md §7）；
-  - 人工/硬件项：Opus 首期核心播放路径（Hi-Fi、变速变调、2 万首曲库、波形频谱）由负责人实机验收。
+  - 自动化（CI）：`apps/player-demo` 离屏冒烟与 Golden 测试通过（含 2 万首合成曲库加载与过滤响应 ≤ 50 ms）；所有新增基准程序作为单元/冒烟测试通过，报告通过 `benchmark-report.schema.json` 校验且无个人程序名（AGENTS.md §7）；
+  - 人工/硬件项：`apps/player-demo` 核心播放路径（Hi-Fi、变速变调、2 万首合成曲库、波形频谱）由负责人实机验收。
 - **依赖**：T3-AUD-02, T3-MED-01, T3-UI-04, T3-LAY-03 · **尺寸**：M
 
 ---
 
 ## 5. 需要负责人的事
 
-1. **第三方依赖下载与许可确认**：若 `ADR-0013` / `ADR-0014` 涉及新引入运行时库（全部预计远小于 4 GB，按 `AGENTS.md` §3 第 7 条可由开发直接从官方源拉取并核对 SHA-256；仅在涉及专利/法律边界或 > 4 GB 时需负责人决策）。
-2. **BITPERFECT 硬件回采验收**：使用 SPDIF / USB 硬件回环验证 16/24-bit、44.1/48/96 kHz 逐样本一致（`02-audio.md` §10）。
-3. **音频硬件回环延迟与变速变调盲听**：验证 0.5×–2.0× 变速与 ±12 半音变调音质及低延迟输出实测（`02-audio.md` §8、`01-reference-apps.md` §3）。
-4. **Opus 迁移首期体验验收** 与 **Phase 2 遗留人工项**（Gallery 30 分钟交互体验验收、R2 参考设备性能核对）。
+1. **Opus 仓库位置与迁移方式（`DECISIONS.md` R-18）**：Opus 是负责人的独立项目，其仓库位置、分支策略与实际迁移启动时机由负责人决定（决定后另立迁移任务；本阶段框架验收先以本仓库 `apps/player-demo` 完成）。
+2. **AI 多模型评测范围与费用预算**：`T3-AI-02` 需评测哪些外部模型与 API 额度由负责人决定；首轮先用已有工具（Claude Code、agy）执行，不产生额外费用。
+3. **第三方依赖下载与许可确认**：若 `ADR-0013` / `ADR-0014` 涉及新引入运行时库（全部预计远小于 4 GB，按 `AGENTS.md` §3 第 7 条可由开发直接从官方源拉取并核对 SHA-256；仅在涉及专利/法律边界或 > 4 GB 时需负责人决策）。
+4. **BITPERFECT 硬件回采验收**：使用 SPDIF / USB 硬件回环验证 16/24-bit、44.1/48/96 kHz 逐样本一致（`02-audio.md` §10）。
+5. **音频硬件回环延迟与变速变调盲听**：验证 0.5×–2.0× 变速与 ±12 半音变调音质及低延迟输出实测（`02-audio.md` §8、`01-reference-apps.md` §3）。
+6. **`apps/player-demo` 核心播放路径体验验收** 与 **Phase 2 遗留人工项**（Gallery 30 分钟交互体验验收、R2 参考设备性能核对）。
 
 其余技术决策与 RFC/ADR 定稿由 Claude 负责并记入 `DECISIONS.md`（2026-12-04 授权）。
 
