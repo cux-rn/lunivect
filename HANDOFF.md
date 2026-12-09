@@ -4,14 +4,45 @@
 
 ---
 
-## 2026-12-09 · Neon · T3-RFC-04（PR #112 审查修改）：`RFC-0015` 按全部 12 条审查意见与 OQ-1–OQ-5 决定修订（分支 `neon/T3-RFC-04-layout-v1`，指向 `main`）
+## 2026-12-09 · Neon · T3-RFC-04（PR #112 审查修改）：`RFC-0015` 按全部 12 条审查意见与 OQ-1–OQ-5 决定修订并转 `Accepted`（分支 `neon/T3-RFC-04-layout-v1`，指向 `main`）
 
-状态：`in progress`（已合并最新 `main` 并落实 PR #112 全部 OQ-1–OQ-5 决定、第 1–7 条必改项与第 8–12 条细节修订，同步修订 `docs/rfc/0011-ui-core-api.md` §9、`docs/layout/01-layout-language.md` §14 LQ-2–LQ-5 与 `DECISIONS.md`；状态保持 `Proposed`，待 Claude 复查后转 `Accepted`）。
+状态：`in progress`（已合并最新 `main` 并落实 PR #112 全部 OQ-1–OQ-5 决定、第 1–7 条必改项与第 8–12 条细节修订，同步修订 `docs/rfc/0011-ui-core-api.md` §9、`docs/layout/01-layout-language.md` §14 LQ-2–LQ-5 与 `DECISIONS.md`；已按复审要求单独提交将 `docs/rfc/0015-layout-v1.md:3` 状态改为 `Accepted（2026-12-09，Claude）`，待 Claude 核对打 `merge-on-green`）。
 
 ### 做了什么
 - 落实 OQ-1–OQ-5 决定并记入 `DECISIONS.md`：`lnv_ui_find` 三参扩展 `'/'` 路径 + `lnv_node_name` + `lnv_node_set_name` 拒绝 `'/'`、`""` 等同 `NULL` 清除；`lnv_ui_register_handler` 重名返回 `LNV_ERR_ALREADY_EXISTS`；同意 v1 裁剪并在 `docs/layout/01-layout-language.md` §14 LQ-2–LQ-5 写明结论；`specs/layout.ebnf` 标 `Normative` 与 `ADR-0006` 转 `Accepted` 随 `T3-LAY-01` 同交；
 - 必改项 1–7：`RFC-0015` 正式修订 `RFC-0011` §9 路径文法（支持 `[index]`，`.` 与 `[` 均为段边界，16 段/256 B 上限）与集合变更通知协议并在 `RFC-0011` §9 加注；`.lnvlb` `VALP` 中 `ENUM`/`FLAGS` 改为按值名存字符串池索引并在实例化时按 `value_names` 重映射；定义 `lnv_layout_apply_patch` 失败后实例有效性/节点双态一致性/收敛性/多文档引用保活契约及 OOM 注入测试；整数溢出唯一定为报求值错；`fmt`（locale 无关、`DOUBLE` 固定 `%.14g` 并给例）、`round`/`floor`/`ceil`（返回 `INT64`、0.5 远离零、越界报错）、`len`（纯字符串，去掉集合双重语义）；补全表达式单/双引号解码规则、保留标识符列表、`param.<ident>` 语法与 `tr()` 接受 `bind` 参数；`uses` 静态链接为自包含 `.lnvlb` 且 `load_binary` 忽略 `desc->fs`；
 - 细节项 8–12：写明 `LnvLayoutDiag` 字符串生命周期、`load_*` `desc->fs` 调用线程语义、CRC32 覆盖全文件（crc32 字段置 0）且解码器逐字段小端读取、`layoutc check --handlers`/`--model-schema` 文件格式与 CI Lua `load()` 去 BOM 说明。
+
+---
+
+## 2026-12-09 · Neon · T3-AUD-01：Audio 核心引擎、设备管理、内容时钟、4 种播放模式与离线/miniaudio 后端（分支 `neon/T3-AUD-01-audio-core`，基于并指向 `neon/T3-DEP-01-audio-media-deps`）
+
+状态：`done (CI)`（PR #114 已合并；按已接受的 `RFC-0012`、`ADR-0013`、`ADR-0016` 实现 `Lunivect::Audio` 核心模块及离线/miniaudio 后端；真实硬件 WASAPI/Core Audio 独占 `BITPERFECT` 回采待负责人实机验收）。
+
+### 做了什么
+- **公共头文件与构建集成（`include/lunivect/audio.h`、`include/lunivect.h`、`src/audio/CMakeLists.txt`、`CMakeLists.txt`）**：
+  - 按 `RFC-0012` §1–§5 完整声明句柄标签 `0x61`–`0x64`、4 种播放模式、`LnvAudioChainInfo`、`LnvAudioPosition` + `lnv_audio_position_at`、Engine/Output/Stream/Bus/Tap/DSP/Waveform/BPM 全部 `LNV_API` 接口与 `@thread`/`@ownership`/`@return`/`@stability` 注释；接入 `Lunivect::Audio` 静态库、`LNV_BUILD_SHARED` 动态库 `lunivect` 与 `shared.exports` 导出检验；
+  - 重生成 `docs/api/reference/audio.md`（及 `README.md`）、`schemas/api.schema.json`、`SKILL.md`、`llms.txt`、`llms-full.txt`，在 `docs/status/feature-matrix.md` 登记全部 `T3-AUD-02` 延迟实现的 10 个 `LNV_ERR_NOT_IMPLEMENTED` 函数。
+- **实时音频回调与混音核心（`src/audio/audio_mixer.c`、`src/audio/audio_internal.h`）**：
+  - 严格零堆分配、零加锁、零日志、零系统调用：`LnvAudioStreamSlot_` 固定地址 64 槽表 + 不可变 `LnvAudioGraphSnapshot_` 原子指针交换 + epoch 延迟回收；
+  - `BITPERFECT` 整数直通路径（`S16`/`S24_PACKED`/`S32` 逐样本拷贝及无损零填充拓宽 `S16→S32`、`S24_PACKED→S32(24)`），写完整数输出后再为挂载在主总线的只读 `LnvAudioTap` 单独转浮点并计算峰/RMS 电平，保持 `is_bitperfect == true`；
+  - `STANDARD`/`LOW_LATENCY`/`CREATIVE` 多总线拓扑混音、5 ms 线性音量斜坡平滑、声像控制、无竞态 `seek_reset`（锁存 `flush_to_write_pos` 保留 seek 后新推帧）、单调 `read_pos` SPSC 推环与每流 512 条历史环发布；
+- **SpeexDSP 1.2.1 Q8 重采样器封装（`src/audio/resampler_speex.c`，ADR-0016）**：
+  - 单内部 TU 隐藏可见性前缀编译（不定义 `OUTSIDE_SPEEX`），通过 16 字节大小前缀头 + 属主线程 TLS `LnvAllocator` 接管 `OVERRIDE_SPEEX_*` 分配钩子，属主线程创建时预热滤波表，Debug 下对实时线程任何分配触发断言。
+- **离线确定性后端与 `miniaudio 0.11.26` 后端（`src/audio/backend_offline.c`、`src/audio/backend_miniaudio.c`、`src/audio/audio_engine.c`，ADR-0013）**：
+  - 独立可单测的 `lnv_audio_verify_bitperfect_negotiation_` 严格核对独占、`internalFormat`/`Channels`/`SampleRate`、`converter.isPassthrough` 及平台边界（Android 拒、macOS 拒满 32-bit、Linux 仅放行 ALSA `hw:`），不静默降级；
+  - `miniaudio` 仅编译设备层（`MA_NO_DECODING`、`MA_API static`），经 `ma_allocation_callbacks` 接入 `LnvAllocator`，附 `ma_device` 平台字段编译期 `LNV_STATIC_ASSERT` 断言；设备 ID 超过 255 UTF-8 字节按 `RFC-0012` §5.1 跳过并记告警不截断；
+  - 属主线程 `lnv_audio_output_poll` 同步派发全部 `on_event`、回收已完成 epoch、驱动 `LnvClockMap` + 512 条历史环高延迟变速插值与 `PAUSE` / `SWITCH_TO_DEFAULT`（含 `BITPERFECT` 不匹配回落）断开恢复。
+- **测试套件与实时安全探针（`tests/audio/test_audio.c`、`tests/audio/test_audio_rt_probe.cpp`、`tests/cpp/header_cpp.cpp`）**：
+  - `audio.core`（生命周期、4 模式、多总线、5 ms 音量斜坡、跨线程拒绝、真实 `miniaudio` 后端初始化/枚举零泄漏冒烟）；
+  - `audio.bitperfect`（`ADR-0013` 条件 2 假描述协商单测 + `S16`/`S24_PACKED`/`S32(24)` 逐样本 bit-exact 与主总线只读 Tap）；
+  - `audio.clock`（无竞态 `seek_reset`、同格式无缝衔接、200 ms 模拟蓝牙延迟 + `1.0×→2.0×→0.5×` 变速 + 250 ppm 漂移/抖动误差 `< 10 ms`、欠载与 EOS 仅在 `poll` 派发、100 次断开/切换热插拔零泄漏）；
+  - `audio.resampler`（SpeexDSP Q8 `44.1→48 kHz` 通带纹波 `≤ ±0.05 dB` 与 `96→48 kHz` 30 kHz 阻带衰减 `≥ 100 dB`）；
+  - `audio.concurrency`（多线程 feeder 并发 `write_pcm` + 属主线程创建/销毁兄弟流与轮询）；
+  - `audio.rt_probe`（C++17 覆盖全局 `operator new`/`delete` + 计数 `LnvAllocator` + 日志接收器，1,000 次多流 + SpeexDSP Q8 + Tap 回调实测 `0 allocs / 0 frees / 0 new / 0 delete / 0 logs`）。
+
+### PR #113 顺带修复
+- `tests/deps/test_audio_deps.c`：将 `#define EXPORT static` 改为隐藏可见性 + 前缀宏（`lnv_spx_depstest_*`），修复 GCC/Linux Clang/macOS/Android 上 `static declaration follows non-static declaration` 编译错误并已推送到 `neon/T3-DEP-01-audio-media-deps`（`380e54a`）。
 
 ---
 
