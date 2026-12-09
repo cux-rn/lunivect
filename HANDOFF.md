@@ -4,6 +4,26 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-LAY-03：Layout v1 运行时加载器、绑定字节码求值器、差量热重载、`ui.h` 增补与 `examples/layout-demo/`（分支 `neon/T3-LAY-03-layout-runtime`，基于并指向 `neon/T3-LAY-02-layout-sema-compiler`）
+
+状态：`in progress`（按已接受的 `RFC-0015` §3、§5、§6 实现 `ui.h` 路径查找/命名处理器增补、`LnvStore` `[index]` 路径与 `[` 段边界前缀通知、`include/lunivect/layout.h`、`Lunivect::Layout`（`src/layout/runtime/`）、`examples/layout-demo/` 与 `fuzz_layout_binary`，并重生成 `docs/api/reference/layout.md`、`schemas/api.schema.json`、`SKILL.md`、`llms.txt`、`llms-full.txt`。本机 Windows 全部 4 个预设 `win-msvc-debug`、`win-msvc-release`（含 `lunivect.dll` 动态库）、`win-msvc-asan`、`win-clang-debug`（开 `-DLNV_WARNINGS_AS_ERRORS=ON` 与 `lnv_all_cpp_unity`）及 `test_check_repo.py`/`test_metagen.py` 全部通过；1,000 节点 `.lnvlb` 加载+实例化在 `win-msvc-release` 实测 **1.62 ms**（≤ 5 ms 目标）；稳态数值绑定 100 轮实测 **0 堆分配**；`.lnvl` 与 `.lnvlb` 离屏渲染逐像素 `memcmp == 0`；`lnv_layout_apply_patch` OOM 注入后立即释放 `new_doc` 在 ASan 下零 UAF、重试收敛且零泄漏；Linux/macOS/Android、`shared.exports` 与 `fuzz_layout_binary` 60 s 冒烟待 CI 验证）。
+
+### 做了什么
+- **`include/lunivect/ui.h` 与 `src/ui/` 增补（RFC-0015 §5、§2.6）**：
+  - `src/ui/ui_tree.c`：新增 `lnv_node_name`；`lnv_node_set_name` 拒绝含 `'/'` 的名称（`LNV_ERR_INVALID_ARGUMENT`）；`lnv_ui_find` 扩展 `'/'` 多段路径查找（上限 64 段，空段返回 `{0}`，第 0 段含 `scope` 自身前序、后续段严格后代前序）；
+  - `src/ui/ui_events.c`：新增 `lnv_ui_register_handler` / `lnv_ui_unregister_handler`（上限 `LNV_UI_MAX_HANDLERS = 4096`，重名 `LNV_ERR_ALREADY_EXISTS`，回调内自注销安全）与包内分发桥 `lnv_ui_dispatch_named_handler_`（未注册时记 Debug 日志跳过）；`src/ui/ui_theme.c` 新增包内有效主题查询 `lnv_ui_effective_theme_`；
+  - `src/ui/ui_binding.c`：`LnvStore` 与 `lnv_node_bind` 路径校验放宽至 `ident { "." ident | "[" index "]" }`（`index <= INT32_MAX`、禁前导零、≤ 16 段、≤ 256 B），前缀通知同时以 `.` 与 `[` 为段边界；在 `tests/ui/test_ui_extra.c` 补齐单测 `ui.binding.rfc0015_paths_handlers_and_array_store`；
+- **`include/lunivect/layout.h` 与 `src/layout/runtime/`（`Lunivect::Layout`，接入 `LNV_ENABLE_LAYOUT` 与 `LNV_BUILD_SHARED`）**：
+  - `layout_doc.c`：`lnv_layout_diag_count/get/destroy`、`lnv_layout_load_text/binary/uri`（`load_binary` 忽略 `desc->fs`，`load_uri` 按 `"LNVL"` 魔数自动分发）、原子引用计数 `retain/release`、`lnv_layout_doc_create_theme` 与按 `value_names` 重映射 `ENUM`/`FLAGS` 的全类型静态值转换；
+  - `layout_vm.c`：有界栈机字节码求值器（预分配 64 槽栈 + 复用 `LnvStrBuf`，稳态数值/布尔/枚举绑定 0 堆分配；全部 14 个白名单纯函数；有符号 `int64_t` 溢出检查零 UB；除零/`NaN`/`Inf`/步数/栈深/64 KiB 字符串超限报求值错）；
+  - `layout_runtime.c`：`lnv_layout_instantiate`（中途失败原子回滚）、通过嵌入式代理 `LnvModel` 走 `lnv_node_bind`（真实 `LNV_SOURCE_BINDING` 层 + `lnv_ui_update` 批处理 + 错误保旧值/回退 `fallback` + 按错误码节流 `on_eval_error`）、`twoway` 双向绑定、`tr` 静态/动态 `bind` 参数、`Repeat`（≤ 4096 项按键 diff）、`when`、`Component`（`param`/`param.*`/`Slot` 与嵌套 `id` 路径）与差量热重载 `lnv_layout_apply_patch`（按 RFC-0015 §6.3 稳定键保留 `LnvNode` 与交互状态、多文档引用集合保活保证 OOM 失败后调用方立即 `release(new_doc)` 零 UAF 且重试可收敛）；
+- **示例、Fuzz、测试与文档**：
+  - 新增 `examples/layout-demo/`（`demo.lnvl` / `demo_v2.lnvl` / `main.c`，接入 `example.layout_demo` 测试）；
+  - 新增 `tests/layout/test_layout_runtime.c`（6 组测试覆盖加载/主题、14 函数/限额/零分配、Repeat/when/Component/uses/Slot、热重载与 13 点 OOM 注入零 UAF 收敛、`.lnvl == .lnvlb` 离屏 Golden 逐像素一致与 1,000 节点 `.lnvlb` 性能）；
+  - 新增 `tests/fuzz/fuzz_layout_binary.c` 与 5 份语料种子（接入 CTest 回放与 CI 60 s 冒烟），更新 `tools/docs/api_reference.py`、`tools/checks/generated.json`、`docs/api/reference/layout.md`、`SKILL.md`/`llms.txt`/`llms-full.txt` 与 `docs/status/feature-matrix.md`。
+
+---
+
 ## 2026-12-09 · Neon · T3-LAY-02：Layout v1 语义分析、绑定字节码、`.lnvlb` 二进制格式、`layoutc` CLI 与 `schemas/layout.schema.json`（分支 `neon/T3-LAY-02-layout-sema-compiler`，指向 `main`）
 
 状态：`in progress`（按已接受的 `RFC-0015` 实现无图形依赖的语义分析、绑定字节码编译器与静态验证器、`.lnvlb` v1 逐字段小端编解码器、`tools/layoutc/` CLI 与 `metagen` 生成的 `layout_schema_tables.c` / `schemas/layout.schema.json`，并同步落实 PR #116 全部 3 条非阻塞意见（收紧 `fuzz_layout_syntax.c` 格式化断言与去 trivia 等价、新增 `Lunivect::LayoutSyntax` CMake 别名、在 Linux CI 补齐 **Lua 5.5.1** 正例校验）及 PR #112 `fmt` `%.14g` 跨平台 2 位指数规整。本机 Windows 四预设 + Core-only 零图形独立 Release 构建、`test_check_repo.py`、`test_metagen.py` 全部通过；1 万行 `.lnvl` 单线程 Release 解析+语义分析实测 10.56 ms（Clang 21 Release，≤ 20 ms 目标）；Linux/macOS/Android、Lua 5.5.1 与 `fuzz_layout_bind` 待 CI 验证）。

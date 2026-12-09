@@ -2946,6 +2946,122 @@
         }
       ]
     },
+    "layout": {
+      "headers": [
+        "lunivect/layout.h"
+      ],
+      "functions": [
+        {
+          "name": "lnv_layout_diag_count",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API uint32_t lnv_layout_diag_count(const LnvLayoutDiagList *list);"
+        },
+        {
+          "name": "lnv_layout_diag_get",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvResult lnv_layout_diag_get(const LnvLayoutDiagList *list, uint32_t index, LnvLayoutDiag *out_diag);"
+        },
+        {
+          "name": "lnv_layout_diag_list_destroy",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API void lnv_layout_diag_list_destroy(LnvLayoutDiagList *list);"
+        },
+        {
+          "name": "lnv_layout_load_text",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);"
+        },
+        {
+          "name": "lnv_layout_load_binary",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);"
+        },
+        {
+          "name": "lnv_layout_load_uri",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);"
+        },
+        {
+          "name": "lnv_layout_doc_retain",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API void lnv_layout_doc_retain(LnvLayoutDoc *doc);"
+        },
+        {
+          "name": "lnv_layout_doc_release",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API void lnv_layout_doc_release(LnvLayoutDoc *doc);"
+        },
+        {
+          "name": "lnv_layout_doc_kind",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvLayoutDocKind lnv_layout_doc_kind(const LnvLayoutDoc *doc);"
+        },
+        {
+          "name": "lnv_layout_doc_create_theme",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override, LnvTheme **out_theme);"
+        },
+        {
+          "name": "lnv_layout_instantiate",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc, const LnvLayoutInstantiateDesc *desc, LnvLayoutInstance **out_instance);"
+        },
+        {
+          "name": "lnv_layout_instance_destroy",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API void lnv_layout_instance_destroy(LnvLayoutInstance *inst);"
+        },
+        {
+          "name": "lnv_layout_instance_root",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvNode lnv_layout_instance_root(const LnvLayoutInstance *inst);"
+        },
+        {
+          "name": "lnv_layout_instance_set_model",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvModel *model);"
+        },
+        {
+          "name": "lnv_layout_apply_patch",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *new_doc, LnvLayoutPatchStats *out_stats);"
+        }
+      ],
+      "types": [
+        {
+          "name": "LnvLayoutDocKind",
+          "header": "lunivect/layout.h"
+        },
+        {
+          "name": "LnvLayoutSeverity",
+          "header": "lunivect/layout.h"
+        },
+        {
+          "name": "LnvLayoutDiag",
+          "header": "lunivect/layout.h"
+        },
+        {
+          "name": "LnvLayoutLoadDesc",
+          "header": "lunivect/layout.h"
+        },
+        {
+          "name": "LnvLayoutResolveHooks",
+          "header": "lunivect/layout.h"
+        },
+        {
+          "name": "LnvLayoutEvalErrorFn",
+          "header": "lunivect/layout.h"
+        },
+        {
+          "name": "LnvLayoutInstantiateDesc",
+          "header": "lunivect/layout.h"
+        },
+        {
+          "name": "LnvLayoutPatchStats",
+          "header": "lunivect/layout.h"
+        }
+      ]
+    },
     "platform": {
       "headers": [
         "lunivect/platform.h"
@@ -3918,9 +4034,14 @@
           "signature": "LNV_API LnvResult lnv_node_set_name(LnvUi *ui, LnvNode node, const char *name);"
         },
         {
+          "name": "lnv_node_name",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API const char *lnv_node_name(const LnvUi *ui, LnvNode node);"
+        },
+        {
           "name": "lnv_ui_find",
           "header": "lunivect/ui.h",
-          "signature": "LNV_API LnvNode lnv_ui_find(const LnvUi *ui, LnvNode scope, const char *name);"
+          "signature": "LNV_API LnvNode lnv_ui_find(const LnvUi *ui, LnvNode scope, const char *path);"
         },
         {
           "name": "lnv_node_set_user",
@@ -4171,6 +4292,16 @@
           "name": "lnv_ui_unsubscribe",
           "header": "lunivect/ui.h",
           "signature": "LNV_API void lnv_ui_unsubscribe(LnvUi *ui, LnvSubscription sub);"
+        },
+        {
+          "name": "lnv_ui_register_handler",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_handler(LnvUi *ui, const char *name, LnvUiHandlerFn fn, void *user);"
+        },
+        {
+          "name": "lnv_ui_unregister_handler",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API void lnv_ui_unregister_handler(LnvUi *ui, const char *name);"
         },
         {
           "name": "lnv_ui_dispatch",

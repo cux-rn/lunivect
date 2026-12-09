@@ -36,6 +36,9 @@
 #if defined(LNV_HAS_UI)
 #  include "lunivect/ui.h"
 #endif
+#if defined(LNV_HAS_LAYOUT)
+#  include "lunivect/layout.h"
+#endif
 #if defined(LNV_HAS_AUDIO)
 #  include "lunivect/audio.h"
 #endif

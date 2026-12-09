@@ -1,0 +1,39 @@
+--! lnvl 1
+-- Layout v1 demo UI (v2): hot-reload patch adding a badge and updating button text while
+-- preserving the TextField's live user input and keyboard focus.
+{ Column;
+    id = "rootPanel";
+    width = 480;
+    height = 320;
+    padding = 20;
+    gap = 12;
+    { Text;
+        id = "headline";
+        text = bind "fmt('Library: {0} items ({1})', count, time(elapsed))";
+        fontSize = 20;
+    };
+    { TextField;
+        id = "searchBox";
+        placeholder = "Search tracks...";
+        width = "fill";
+    };
+    { Row;
+        id = "controls";
+        gap = 8;
+        { Button;
+            id = "playBtn";
+            text = "Play Now";
+            variant = "primary";
+            onClick = "onPlay";
+        };
+        { Button;
+            id = "resetBtn";
+            text = "Reset";
+            onClick = "onReset";
+        };
+        { Text;
+            id = "statusBadge";
+            text = "Hot-reloaded";
+        };
+    };
+}

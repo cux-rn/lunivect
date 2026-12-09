@@ -425,7 +425,8 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/path.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h` | 214 | 85 |
 | `gpu` | `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h` | 80 | 64 |
 | `image` | `lunivect/image.h` | 5 | 6 |
+| `layout` | `lunivect/layout.h` | 15 | 8 |
 | `platform` | `lunivect/platform.h` | 35 | 16 |
 | `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 41 | 17 |
 | `text` | `lunivect/text.h` | 30 | 35 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_widgets.h` | 150 | 71 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_widgets.h` | 153 | 71 |

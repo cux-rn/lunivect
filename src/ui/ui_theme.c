@@ -2009,3 +2009,18 @@ LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme)
     lnv_uistyle_mark_subtree_dirty_(ui, node);
     return LNV_OK;
 }
+
+LnvTheme *lnv_ui_effective_theme_(const LnvUi *ui, LnvNode node)
+{
+    LnvNode cur;
+    uint32_t guard = 0u;
+    if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return NULL;
+    cur = node.id != 0u ? node : ui->root;
+    while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
+        if (n == NULL) break;
+        if (n->theme != NULL) return n->theme;
+        cur = n->parent;
+    }
+    return ui->theme;
+}

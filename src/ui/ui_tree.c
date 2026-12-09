@@ -1101,7 +1101,12 @@ LnvResult lnv_node_set_name(LnvUi *ui, LnvNode node, const char *name)
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
     if (name != NULL && name[0] != '\0') {
-        r = lnv_uival_intern_(&ui->strings, name, strlen(name), &new_id);
+        size_t len = strlen(name);
+        if (memchr(name, '/', len) != NULL) {
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_node_set_name: node name must not contain '/' (RFC-0015 §5.1)");
+        }
+        r = lnv_uival_intern_(&ui->strings, name, len, &new_id);
         if (r != LNV_OK) return r;
     }
     lnv_uival_str_release_(&ui->strings, n->name_str_id);
@@ -1109,14 +1114,61 @@ LnvResult lnv_node_set_name(LnvUi *ui, LnvNode node, const char *name)
     return LNV_OK;
 }
 
-LnvNode lnv_ui_find(const LnvUi *ui, LnvNode scope, const char *name)
+const char *lnv_node_name(const LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n;
+    if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return NULL;
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL || n->name_str_id == 0u) return NULL;
+    return lnv_uival_str_cstr_(&ui->strings, n->name_str_id, NULL);
+}
+
+static LnvNode lnv_uitree_find_strict_desc_(const LnvUi *ui, const LnvUiNode_ *parent,
+                                            const char *name, size_t name_len)
+{
+    LnvNode c = parent->first_child;
+    while (c.id != 0u) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, c);
+        LnvNode hit;
+        if (cn == NULL) break;
+        hit = lnv_uitree_find_rec_(ui, cn, name, name_len);
+        if (hit.id != 0u) return hit;
+        c = cn->next_sibling;
+    }
+    {
+        LnvNode none = {0u};
+        return none;
+    }
+}
+
+LnvNode lnv_ui_find(const LnvUi *ui, LnvNode scope, const char *path)
 {
     LnvNode none = {0u};
-    const LnvUiNode_ *start;
-    if (ui == NULL || name == NULL || name[0] == '\0' || lnv_context_check_thread(ui->ctx) != LNV_OK) return none;
-    start = lnv_ui_get_node_(ui, scope.id != 0u ? scope : ui->root);
-    if (start == NULL) return none;
-    return lnv_uitree_find_rec_(ui, start, name, strlen(name));
+    const LnvUiNode_ *cur;
+    const char *p;
+    uint32_t seg_idx = 0u;
+    if (ui == NULL || path == NULL || path[0] == '\0' || lnv_context_check_thread(ui->ctx) != LNV_OK) return none;
+    cur = lnv_ui_get_node_(ui, scope.id != 0u ? scope : ui->root);
+    if (cur == NULL) return none;
+
+    p = path;
+    while (true) {
+        const char *slash = strchr(p, '/');
+        size_t seg_len = (slash != NULL) ? (size_t)(slash - p) : strlen(p);
+        LnvNode found;
+        if (seg_len == 0u || seg_idx >= 64u) return none; /* empty segment or > 64 segments */
+        if (seg_idx == 0u) {
+            found = lnv_uitree_find_rec_(ui, cur, p, seg_len);
+        } else {
+            found = lnv_uitree_find_strict_desc_(ui, cur, p, seg_len);
+        }
+        if (found.id == 0u) return none;
+        if (slash == NULL) return found;
+        cur = lnv_ui_get_node_(ui, found);
+        if (cur == NULL) return none;
+        p = slash + 1;
+        seg_idx++;
+    }
 }
 
 void lnv_node_set_user(LnvUi *ui, LnvNode node, void *user)

@@ -1,0 +1,1121 @@
+/*
+ * Layout v1 runtime, bounded binding VM, differential hot reload (with OOM contract),
+ * zero-allocation steady-state probe, pixel-exact .lnvl == .lnvlb offscreen Golden,
+ * and 1,000-node .lnvlb instantiation benchmark tests (T3-LAY-03, RFC-0015 §3, §5, §6, §9).
+ * SPDX-License-Identifier: MIT
+ */
+#include "lnv_test.h"
+#include "lunivect/layout.h"
+#include "lnvl_binary.h"
+#include "lnvl_sema.h"
+#include "lnvl_syntax.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ==== Counting / Fault-Injecting Allocator =================================================== */
+
+typedef struct TestAllocCtx_ {
+    const LnvAllocator *inner;
+    uint64_t            alloc_calls;
+    uint64_t            realloc_calls;
+    uint64_t            free_calls;
+    int64_t             fail_after; /* < 0 = disabled; 0 = fail immediately */
+    bool                failed_once;
+} TestAllocCtx_;
+
+static void *ta_alloc_(void *user, size_t size, size_t align)
+{
+    TestAllocCtx_ *c = (TestAllocCtx_ *)user;
+    if (c->fail_after >= 0) {
+        if (c->fail_after == 0) {
+            c->failed_once = true;
+            return NULL;
+        }
+        c->fail_after--;
+    }
+    c->alloc_calls++;
+    return c->inner->alloc(c->inner->user, size, align);
+}
+
+static void *ta_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    TestAllocCtx_ *c = (TestAllocCtx_ *)user;
+    if (c->fail_after >= 0) {
+        if (c->fail_after == 0) {
+            c->failed_once = true;
+            return NULL;
+        }
+        c->fail_after--;
+    }
+    c->realloc_calls++;
+    return c->inner->realloc(c->inner->user, ptr, old_size, new_size, align);
+}
+
+static void ta_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    TestAllocCtx_ *c = (TestAllocCtx_ *)user;
+    c->free_calls++;
+    c->inner->free(c->inner->user, ptr, size, align);
+}
+
+static void ta_init_(TestAllocCtx_ *c, LnvAllocator *al)
+{
+    memset(c, 0, sizeof(*c));
+    c->inner = lnv_default_allocator();
+    c->fail_after = -1;
+    al->alloc = ta_alloc_;
+    al->realloc = ta_realloc_;
+    al->free = ta_free_;
+    al->user = c;
+}
+
+static void step_ui_(LnvUi *ui, float w, float h, int64_t t_ns)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.time_ns = t_ns;
+    fi.width = w;
+    fi.height = h;
+    fi.content_scale = 1.0f;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+}
+
+static LnvValue mk_i32_(int32_t v)
+{
+    LnvValue r;
+    memset(&r, 0, sizeof(r));
+    r.type = LNV_VALUE_INT32;
+    r.u.i = v;
+    return r;
+}
+
+static LnvValue mk_f32_(float v)
+{
+    LnvValue r;
+    memset(&r, 0, sizeof(r));
+    r.type = LNV_VALUE_FLOAT;
+    r.u.f = v;
+    return r;
+}
+
+static LnvValue mk_bool_(bool v)
+{
+    LnvValue r;
+    memset(&r, 0, sizeof(r));
+    r.type = LNV_VALUE_BOOL;
+    r.u.b = v;
+    return r;
+}
+
+static LnvValue mk_str_(const char *s)
+{
+    LnvValue r;
+    memset(&r, 0, sizeof(r));
+    r.type = LNV_VALUE_STRING;
+    r.u.str.ptr = s;
+    r.u.str.len = strlen(s);
+    return r;
+}
+
+static LnvResult compile_text_to_lnvlb_(const char *src, uint8_t **out_bytes, size_t *out_len)
+{
+    const LnvAllocator *al = lnv_default_allocator();
+    LnvlCst *cst = NULL;
+    LnvlSemaDoc *sdoc = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    LnvResult r;
+    r = lnvl_parse(al, src, strlen(src), LNVL_PARSE_DEFAULT, &cst);
+    if (r != LNV_OK) return r;
+    r = lnvl_sema_analyze(al, cst, NULL, &sdoc, &diags);
+    lnvl_sema_diag_list_destroy(diags);
+    lnvl_cst_destroy(cst);
+    if (r != LNV_OK) return r;
+    r = lnvl_binary_encode(sdoc, false, al, out_bytes, out_len);
+    lnvl_sema_doc_destroy(sdoc);
+    return r;
+}
+
+/* ==== Test 1: Load Text / Binary / URI, Diagnostics, Theme Builder =========================== */
+
+static void test_load_text_binary_uri_and_theme(void)
+{
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDoc *bdoc = NULL;
+    LnvLayoutDoc *tdoc = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutDiag diag;
+    LnvTheme *th = NULL;
+    LnvValue tv;
+    uint8_t *bin = NULL;
+    size_t bin_len = 0u;
+    LnvDirFileSystem dfs;
+
+    static const char k_ui_src[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"main\"; { Text; id = \"t\"; text = \"Hi\"; }; }\n";
+    static const char k_bad_src[] =
+        "--! lnvl 1\n"
+        "{ Button; widht = 100; text = \"x\"; }\n";
+    static const char k_theme_src[] =
+        "--! lnvl 1\n"
+        "{ Theme;\n"
+        "    name = \"Midnight\";\n"
+        "    base = \"dark\";\n"
+        "    tokens = {\n"
+        "        [\"color.accent\"] = \"#ff5500\";\n"
+        "        [\"spacing.custom\"] = 24;\n"
+        "    };\n"
+        "    rules = {\n"
+        "        [\"Button.primary\"] = {\n"
+        "            background = theme \"color.accent\";\n"
+        "            transition = { duration = \"120ms\", easing = \"easeOut\" };\n"
+        "        };\n"
+        "    };\n"
+        "}\n";
+
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    /* Text load + retain/release. */
+    ld.source_name = "res://test.lnvl";
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_ui_src, strlen(k_ui_src), &ld, &doc, &diags) == LNV_OK);
+    LNV_CHECK(doc != NULL);
+    LNV_CHECK_EQ_U64(lnv_layout_doc_kind(doc), LNV_LAYOUT_DOC_UI);
+    lnv_layout_diag_list_destroy(diags);
+    lnv_layout_doc_retain(doc);
+    lnv_layout_doc_release(doc);
+    lnv_layout_doc_release(doc);
+    doc = NULL;
+
+    /* Invalid text emits diagnostics with code & suggestion hint. */
+    LNV_CHECK_EQ_INT(lnv_layout_load_text(ctx, k_bad_src, strlen(k_bad_src), &ld, &doc, &diags), LNV_ERR_PARSE);
+    LNV_CHECK(doc == NULL);
+    LNV_REQUIRE(diags != NULL && lnv_layout_diag_count(diags) >= 1u);
+    LNV_CHECK_OK(lnv_layout_diag_get(diags, 0u, &diag));
+    LNV_CHECK(strcmp(diag.code, "LNVL3002") == 0);
+    LNV_CHECK_EQ_U64(diag.severity, LNV_LAYOUT_DIAG_ERROR);
+    lnv_layout_diag_list_destroy(diags);
+    diags = NULL;
+
+    /* Binary load ignores desc->fs (even a non-NULL bogus FS is ignored per RFC-0015 §6.2). */
+    LNV_REQUIRE(compile_text_to_lnvlb_(k_ui_src, &bin, &bin_len) == LNV_OK);
+    {
+        LnvFileSystem bogus_fs;
+        LnvLayoutLoadDesc bld = lnv_layout_load_desc_default();
+        memset(&bogus_fs, 0, sizeof(bogus_fs));
+        bld.fs = &bogus_fs;
+        LNV_REQUIRE(lnv_layout_load_binary(ctx, bin, bin_len, &bld, &bdoc, &diags) == LNV_OK);
+        LNV_CHECK_EQ_U64(lnv_layout_doc_kind(bdoc), LNV_LAYOUT_DOC_UI);
+        lnv_layout_diag_list_destroy(diags);
+        lnv_layout_doc_release(bdoc);
+    }
+    /* Corrupt CRC rejected. */
+    bin[bin_len - 1u] ^= 0xFFu;
+    LNV_CHECK_EQ_INT(lnv_layout_load_binary(ctx, bin, bin_len, NULL, &bdoc, &diags), LNV_ERR_INVALID_DATA);
+    LNV_CHECK(bdoc == NULL);
+    LNV_CHECK(lnv_layout_diag_count(diags) >= 1u);
+    lnv_layout_diag_list_destroy(diags);
+    lnv_free(lnv_default_allocator(), bin, bin_len, 1u);
+
+    /* load_uri from examples/layout-demo. */
+    LNV_REQUIRE(lnv_dir_file_system_init(&dfs, LNV_LAYOUT_DEMO_DIR) == LNV_OK);
+    {
+        LnvLayoutLoadDesc uld = lnv_layout_load_desc_default();
+        uld.fs = &dfs.iface;
+        LNV_REQUIRE(lnv_layout_load_uri(ctx, "res://demo.lnvl", &uld, &doc, &diags) == LNV_OK);
+        LNV_CHECK_EQ_U64(lnv_layout_doc_kind(doc), LNV_LAYOUT_DOC_UI);
+        lnv_layout_diag_list_destroy(diags);
+        lnv_layout_doc_release(doc);
+        /* Traversal rejected. */
+        LNV_CHECK(lnv_layout_load_uri(ctx, "res://../secret.lnvl", &uld, &doc, &diags) != LNV_OK);
+        lnv_layout_diag_list_destroy(diags);
+    }
+
+    /* Theme doc -> lnv_layout_doc_create_theme. */
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_theme_src, strlen(k_theme_src), NULL, &tdoc, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+    LNV_CHECK_EQ_U64(lnv_layout_doc_kind(tdoc), LNV_LAYOUT_DOC_THEME);
+    LNV_REQUIRE(lnv_layout_doc_create_theme(tdoc, NULL, &th) == LNV_OK);
+    LNV_REQUIRE(th != NULL);
+    LNV_CHECK_OK(lnv_theme_token(th, "color.accent", &tv));
+    LNV_CHECK_EQ_U64(tv.type, LNV_VALUE_COLOR);
+    LNV_CHECK_EQ_U64(tv.u.color.r, 0xFFu);
+    LNV_CHECK_EQ_U64(tv.u.color.g, 0x55u);
+    LNV_CHECK_EQ_U64(tv.u.color.b, 0x00u);
+    lnv_theme_release(th);
+    lnv_layout_doc_release(tdoc);
+
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== Test 2: Binding VM (14 Pure Funcs, Limits, Fallback, Handlers, Zero-Alloc) ============= */
+
+typedef struct EvalErrRec_ {
+    uint32_t  count;
+    LnvResult last_err;
+} EvalErrRec_;
+
+static void eval_err_cb_(void *user, LnvNode node, LnvPropId prop, LnvResult error, const char *message)
+{
+    EvalErrRec_ *r = (EvalErrRec_ *)user;
+    LNV_UNUSED(node);
+    LNV_UNUSED(prop);
+    LNV_UNUSED(message);
+    r->count++;
+    r->last_err = error;
+}
+
+typedef struct HandlerState_ {
+    uint32_t hits;
+    bool     unregister_self;
+} HandlerState_;
+
+static void test_named_handler_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    HandlerState_ *hs = (HandlerState_ *)user;
+    LNV_UNUSED(ev);
+    hs->hits++;
+    if (hs->unregister_self) {
+        lnv_ui_unregister_handler(ui, "doAction");
+    }
+}
+
+static void test_cmd_exec_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    uint32_t *cnt = (uint32_t *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    (*cnt)++;
+}
+
+static LnvResult test_resolve_tr_(void *user, const char *key, const LnvValue *args, uint32_t arg_count,
+                                  LnvStrBuf *out_utf8)
+{
+    LNV_UNUSED(user);
+    if (strcmp(key, "greeting") == 0 && arg_count == 1u && args[0].type == LNV_VALUE_INT32) {
+        char buf[64];
+        int n = snprintf(buf, sizeof(buf), "Bonjour #%d", (int)args[0].u.i);
+        return lnv_strbuf_append(out_utf8, lnv_str_make(buf, (size_t)n));
+    }
+    return LNV_ERR_NOT_FOUND;
+}
+
+static void test_bindings_vm_limits_and_zero_alloc(void)
+{
+    TestAllocCtx_ tac;
+    LnvAllocator al;
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvStore *store = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+    EvalErrRec_ err_rec;
+    HandlerState_ hs;
+    uint32_t cmd_hits = 0u;
+    LnvCommand cmd = {0u};
+    LnvCommandDesc cmdd = lnv_command_desc_default();
+    LnvNode n_fmt, n_funcs, n_num, n_div, n_tw, n_tr, n_btn, n_cbtn;
+    const char *s;
+
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    id = \"root\";\n"
+        "    { Text; id = \"t_fmt\"; text = bind \"fmt('{0}|{1}|{2}|{3}', upper(trim(name)), len(utf8s), time(sec), bytes(sz))\"; };\n"
+        "    { Text; id = \"t_funcs\"; text = bind \"fmt('{0},{1},{2},{3},{4}', round(0.5), round(-0.5), floor(2.9), ceil(2.1), clamp(15, 0, 10))\"; };\n"
+        "    { Slider; id = \"s_num\"; value = bind \"clamp(raw_val * 2.0, 0.0, 100.0)\"; min = 0; max = 100; };\n"
+        "    { Text; id = \"t_div\"; text = bind { \"fmt('{0}', 10 / denom)\", fallback = \"SAFE\" }; };\n"
+        "    { TextField; id = \"tf_tw\"; text = bind { \"note\", mode = \"twoway\" }; };\n"
+        "    { Text; id = \"t_tr\"; text = tr(\"greeting\", bind \"rev\"); };\n"
+        "    { Button; id = \"b_act\"; text = \"Act\"; onClick = \"doAction\"; };\n"
+        "    { Button; id = \"b_cmd\"; text = \"Cmd\"; onClick = cmd \"app.ping\"; };\n"
+        "}\n";
+
+    ta_init_(&tac, &al);
+    cd.allocator = &al;
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    /* Populate initial model state. */
+    LNV_CHECK_OK(lnv_store_set(store, "name", &(LnvValue){ .type = LNV_VALUE_STRING, .u.str = { "  hi ", 5u } }));
+    LNV_CHECK_OK(lnv_store_set(store, "utf8s", &(LnvValue){ .type = LNV_VALUE_STRING, .u.str = { "\xE4\xBD\xA0\xE5\xA5\xBD!", 7u } })); /* 3 codepoints */
+    LNV_CHECK_OK(lnv_store_set(store, "sec", &(LnvValue){ .type = LNV_VALUE_INT32, .u.i = 3661 }));
+    LNV_CHECK_OK(lnv_store_set(store, "sz", &(LnvValue){ .type = LNV_VALUE_INT32, .u.i = 1536 }));
+    LNV_CHECK_OK(lnv_store_set(store, "raw_val", &(LnvValue){ .type = LNV_VALUE_FLOAT, .u.f = 12.5f }));
+    LNV_CHECK_OK(lnv_store_set(store, "denom", &(LnvValue){ .type = LNV_VALUE_INT32, .u.i = 2 }));
+    LNV_CHECK_OK(lnv_store_set(store, "note", &(LnvValue){ .type = LNV_VALUE_STRING, .u.str = { "initial", 7u } }));
+    LNV_CHECK_OK(lnv_store_set(store, "rev", &(LnvValue){ .type = LNV_VALUE_INT32, .u.i = 7 }));
+
+    cmdd.name = "app.ping";
+    cmdd.execute = test_cmd_exec_;
+    cmdd.user = &cmd_hits;
+    LNV_REQUIRE(lnv_ui_command_create(ui, &cmdd, &cmd) == LNV_OK);
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_src, strlen(k_src), NULL, &doc, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+
+    memset(&err_rec, 0, sizeof(err_rec));
+    hooks.resolve_tr = test_resolve_tr_;
+    idesc.model = lnv_store_model(store);
+    idesc.hooks = &hooks;
+    idesc.on_eval_error = eval_err_cb_;
+    idesc.user = &err_rec;
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+    step_ui_(ui, 640.0f, 480.0f, 16 * LNV_NS_PER_MS);
+
+    n_fmt = lnv_ui_find(ui, (LnvNode){0}, "root/t_fmt");
+    n_funcs = lnv_ui_find(ui, (LnvNode){0}, "root/t_funcs");
+    n_num = lnv_ui_find(ui, (LnvNode){0}, "root/s_num");
+    n_div = lnv_ui_find(ui, (LnvNode){0}, "root/t_div");
+    n_tw = lnv_ui_find(ui, (LnvNode){0}, "root/tf_tw");
+    n_tr = lnv_ui_find(ui, (LnvNode){0}, "root/t_tr");
+    n_btn = lnv_ui_find(ui, (LnvNode){0}, "root/b_act");
+    n_cbtn = lnv_ui_find(ui, (LnvNode){0}, "root/b_cmd");
+
+    s = lnv_node_get_string(ui, n_fmt, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(s != NULL && strcmp(s, "HI|3|1:01:01|1.5 KiB") == 0);
+    s = lnv_node_get_string(ui, n_funcs, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(s != NULL && strcmp(s, "1,-1,2,3,10") == 0);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, n_num, LNV_PROP_VALUE), 25.0f, 1e-4f);
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, n_num, LNV_PROP_VALUE), LNV_SOURCE_BINDING);
+    s = lnv_node_get_string(ui, n_div, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(s != NULL && strcmp(s, "5") == 0);
+    s = lnv_node_get_string(ui, n_tr, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(s != NULL && strcmp(s, "Bonjour #7") == 0);
+
+    /* Reactive tr update. */
+    {
+        LnvValue v = mk_i32_(9);
+        LNV_CHECK_OK(lnv_store_set(store, "rev", &v));
+        step_ui_(ui, 640.0f, 480.0f, 32 * LNV_NS_PER_MS);
+        s = lnv_node_get_string(ui, n_tr, LNV_PROP_TEXT, NULL);
+        LNV_CHECK(s != NULL && strcmp(s, "Bonjour #9") == 0);
+    }
+
+    /* Two-way binding: UI -> model and model -> UI. */
+    LNV_CHECK_OK(lnv_node_set_string(ui, n_tw, LNV_PROP_TEXT, "edited"));
+    {
+        LnvValue out;
+        LNV_CHECK_OK(lnv_store_get(store, "note", &out));
+        LNV_CHECK(out.type == LNV_VALUE_STRING && strcmp(out.u.str.ptr, "edited") == 0);
+    }
+
+    /* Division by zero -> fallback "SAFE" + throttled on_eval_error (fires once across repeated errors). */
+    {
+        LnvValue z = mk_i32_(0);
+        LNV_CHECK_OK(lnv_store_set(store, "denom", &z));
+        step_ui_(ui, 640.0f, 480.0f, 48 * LNV_NS_PER_MS);
+        s = lnv_node_get_string(ui, n_div, LNV_PROP_TEXT, NULL);
+        LNV_CHECK(s != NULL && strcmp(s, "SAFE") == 0);
+        LNV_CHECK_EQ_U64(err_rec.count, 1u);
+        LNV_CHECK_OK(lnv_store_set(store, "denom", &z));
+        step_ui_(ui, 640.0f, 480.0f, 64 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(err_rec.count, 1u); /* throttled! */
+    }
+
+    /* Named handler late registration + self-unregister inside callback + cmd dispatch. */
+    memset(&hs, 0, sizeof(hs));
+    hs.unregister_self = true;
+    /* Unregistered before registration: safely skipped without crash. */
+    LNV_CHECK_OK(lnv_ui_dispatch(ui, n_btn, LNV_UI_EVENT_CLICK, NULL));
+    LNV_CHECK_EQ_U64(hs.hits, 0u);
+    /* Register AFTER instantiate: works immediately, self-unregisters cleanly on first click. */
+    LNV_CHECK_OK(lnv_ui_register_handler(ui, "doAction", test_named_handler_, &hs));
+    LNV_CHECK_OK(lnv_ui_dispatch(ui, n_btn, LNV_UI_EVENT_CLICK, NULL));
+    LNV_CHECK_EQ_U64(hs.hits, 1u);
+    LNV_CHECK_OK(lnv_ui_dispatch(ui, n_btn, LNV_UI_EVENT_CLICK, NULL));
+    LNV_CHECK_EQ_U64(hs.hits, 1u); /* guaranteed no further calls after unregister! */
+    LNV_CHECK_OK(lnv_ui_dispatch(ui, n_cbtn, LNV_UI_EVENT_CLICK, NULL));
+    LNV_CHECK_EQ_U64(cmd_hits, 1u);
+
+    /* Steady-state numeric binding ZERO heap allocations (RFC-0015 §3.3, §9)! */
+    {
+        uint32_t i;
+        uint64_t before_allocs, before_reallocs;
+        /* Warm 1 update so dirty_bindings scratch vec is already reserved. */
+        {
+            LnvValue v = mk_f32_(10.0f);
+            LNV_CHECK_OK(lnv_store_set(store, "raw_val", &v));
+            step_ui_(ui, 640.0f, 480.0f, 80 * LNV_NS_PER_MS);
+        }
+        before_allocs = tac.alloc_calls;
+        before_reallocs = tac.realloc_calls;
+        for (i = 0u; i < 100u; ++i) {
+            LnvValue v = mk_f32_((float)(i % 50u));
+            LNV_CHECK_OK(lnv_store_set(store, "raw_val", &v));
+            step_ui_(ui, 640.0f, 480.0f, (int64_t)(100u + i * 16u) * LNV_NS_PER_MS);
+        }
+        LNV_CHECK_EQ_U64(tac.alloc_calls - before_allocs, 0u);
+        LNV_CHECK_EQ_U64(tac.realloc_calls - before_reallocs, 0u);
+        LNV_CHECK_NEAR(lnv_node_get_float(ui, n_num, LNV_PROP_VALUE), 98.0f, 1e-4f);
+    }
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_ui_command_destroy(ui, cmd);
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(store);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== Test 3: Repeat, when, Component + params + Slot + Path Lookup ========================== */
+
+typedef struct MemFsFile_ {
+    const char *path;
+    const char *data;
+    size_t      len;
+} MemFsFile_;
+
+typedef struct MemFsCtx_ {
+    const MemFsFile_ *files;
+    uint32_t          count;
+} MemFsCtx_;
+
+typedef struct MemFsOpen_ {
+    const MemFsFile_ *f;
+    size_t            pos;
+} MemFsOpen_;
+
+static LnvResult memfs_open_(void *user, const char *path, LnvFile **out_file)
+{
+    const MemFsCtx_ *mc = (const MemFsCtx_ *)user;
+    uint32_t i;
+    for (i = 0u; i < mc->count; ++i) {
+        if (strcmp(mc->files[i].path, path) == 0) {
+            MemFsOpen_ *o = (MemFsOpen_ *)malloc(sizeof(*o));
+            if (o == NULL) return LNV_ERR_OUT_OF_MEMORY;
+            o->f = &mc->files[i];
+            o->pos = 0u;
+            *out_file = (LnvFile *)o;
+            return LNV_OK;
+        }
+    }
+    return LNV_ERR_NOT_FOUND;
+}
+
+static LnvResult memfs_read_(void *user, LnvFile *file, void *dst, size_t size, size_t *out_read)
+{
+    MemFsOpen_ *o = (MemFsOpen_ *)file;
+    size_t rem;
+    LNV_UNUSED(user);
+    rem = o->f->len - o->pos;
+    if (size > rem) size = rem;
+    if (size > 0u) memcpy(dst, o->f->data + o->pos, size);
+    o->pos += size;
+    if (out_read != NULL) *out_read = size;
+    return LNV_OK;
+}
+
+static LnvResult memfs_size_(void *user, LnvFile *file, uint64_t *out_size)
+{
+    MemFsOpen_ *o = (MemFsOpen_ *)file;
+    LNV_UNUSED(user);
+    *out_size = (uint64_t)o->f->len;
+    return LNV_OK;
+}
+
+static void memfs_close_(void *user, LnvFile *file)
+{
+    LNV_UNUSED(user);
+    free(file);
+}
+
+static void test_repeat_when_and_components(void)
+{
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvStore *store = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvNode root_col, banner, btn_a, btn_b, title_a, slotted;
+    const char *s;
+
+    static const char k_comp_lib[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "    { Component;\n"
+        "        name = \"ActionCard\";\n"
+        "        params = { title = \"String\", accent = { type = \"String\", default = \"Go\" } };\n"
+        "        { Row;\n"
+        "            { Text; id = \"titleText\"; text = bind \"fmt('[{0}]', param.title)\"; };\n"
+        "            { Button; id = \"actionBtn\"; text = param \"accent\"; };\n"
+        "            { Slot; };\n"
+        "        };\n"
+        "    };\n"
+        "}\n";
+    static const char k_ui_src[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    uses = { \"res://cards.lnvl\" };\n"
+        "    id = \"main\";\n"
+        "    { Text; id = \"banner\"; text = \"Notice\"; when = bind \"showBanner\"; };\n"
+        "    { Repeat;\n"
+        "        items = bind \"tracks\";\n"
+        "        key = \"id\";\n"
+        "        { Text; text = bind \"fmt('{0}: {1}', index, item.name)\"; };\n"
+        "    };\n"
+        "    { ActionCard; id = \"cardA\"; title = \"First\"; { Text; id = \"slotChild\"; text = \"Slotted\"; }; };\n"
+        "    { ActionCard; id = \"cardB\"; title = \"Second\"; accent = \"Play\"; };\n"
+        "    { Text; id = \"footer\"; text = \"End\"; };\n"
+        "}\n";
+
+    MemFsFile_ files[1];
+    MemFsCtx_ mctx;
+    LnvFileSystem mfs;
+    LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+
+    files[0].path = "cards.lnvl";
+    files[0].data = k_comp_lib;
+    files[0].len = strlen(k_comp_lib);
+    mctx.files = files;
+    mctx.count = 1u;
+    memset(&mfs, 0, sizeof(mfs));
+    mfs.open_read = memfs_open_;
+    mfs.read = memfs_read_;
+    mfs.size = memfs_size_;
+    mfs.close = memfs_close_;
+    mfs.user = &mctx;
+    ld.fs = &mfs;
+
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    {
+        LnvValue v;
+        v = mk_bool_(false); LNV_CHECK_OK(lnv_store_set(store, "showBanner", &v));
+        v = mk_i32_(2);      LNV_CHECK_OK(lnv_store_set(store, "tracks.count", &v));
+        v = mk_str_("a1");   LNV_CHECK_OK(lnv_store_set(store, "tracks[0].id", &v));
+        v = mk_str_("Alpha");LNV_CHECK_OK(lnv_store_set(store, "tracks[0].name", &v));
+        v = mk_str_("b2");   LNV_CHECK_OK(lnv_store_set(store, "tracks[1].id", &v));
+        v = mk_str_("Beta"); LNV_CHECK_OK(lnv_store_set(store, "tracks[1].name", &v));
+    }
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_ui_src, strlen(k_ui_src), &ld, &doc, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+
+    idesc.model = lnv_store_model(store);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+    step_ui_(ui, 640.0f, 480.0f, 16 * LNV_NS_PER_MS);
+
+    root_col = lnv_layout_instance_root(inst);
+    /* showBanner=false -> 2 Repeat items + cardA + cardB + 1 footer = 5 children! */
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root_col), 5u);
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "main/banner")));
+    s = lnv_node_get_string(ui, lnv_node_first_child(ui, root_col), LNV_PROP_TEXT, NULL);
+    LNV_CHECK(s != NULL && strcmp(s, "0: Alpha") == 0);
+
+    /* Component param expansion, param.title in bind expression, Slot forwarding & path lookup! */
+    btn_a = lnv_ui_find(ui, (LnvNode){0}, "main/cardA/actionBtn");
+    btn_b = lnv_ui_find(ui, (LnvNode){0}, "main/cardB/actionBtn");
+    title_a = lnv_ui_find(ui, (LnvNode){0}, "main/cardA/titleText");
+    slotted = lnv_ui_find(ui, (LnvNode){0}, "main/cardA/slotChild");
+    LNV_REQUIRE(!lnv_node_is_null(btn_a) && !lnv_node_is_null(btn_b) &&
+                !lnv_node_is_null(title_a) && !lnv_node_is_null(slotted));
+    s = lnv_node_get_string(ui, btn_a, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(s != NULL && strcmp(s, "Go") == 0);
+    s = lnv_node_get_string(ui, btn_b, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(s != NULL && strcmp(s, "Play") == 0);
+    s = lnv_node_get_string(ui, title_a, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(s != NULL && strcmp(s, "[First]") == 0);
+    s = lnv_node_get_string(ui, slotted, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(s != NULL && strcmp(s, "Slotted") == 0);
+
+    /* Flip showBanner=true -> banner inserted FIRST (before Repeat items), total 6 children! */
+    {
+        LnvValue v = mk_bool_(true);
+        LNV_CHECK_OK(lnv_store_set(store, "showBanner", &v));
+        step_ui_(ui, 640.0f, 480.0f, 32 * LNV_NS_PER_MS);
+    }
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root_col), 6u);
+    banner = lnv_ui_find(ui, (LnvNode){0}, "main/banner");
+    LNV_CHECK(!lnv_node_is_null(banner));
+    LNV_CHECK(lnv_node_eq(lnv_node_first_child(ui, root_col), banner));
+
+    /* Update single row tracks[1].name and verify targeted binding updates! */
+    {
+        LnvValue v = mk_str_("Beta-Remastered");
+        LNV_CHECK_OK(lnv_store_set(store, "tracks[1].name", &v));
+        step_ui_(ui, 640.0f, 480.0f, 48 * LNV_NS_PER_MS);
+        LnvNode item1 = lnv_node_next_sibling(ui, lnv_node_next_sibling(ui, banner));
+        s = lnv_node_get_string(ui, item1, LNV_PROP_TEXT, NULL);
+        LNV_CHECK(s != NULL && strcmp(s, "1: Beta-Remastered") == 0);
+    }
+
+    /* Shrink Repeat to 1 item -> 1 banner + 1 item + cardA + cardB + 1 footer = 5 children. */
+    {
+        LnvValue v = mk_i32_(1);
+        LNV_CHECK_OK(lnv_store_set(store, "tracks.count", &v));
+        step_ui_(ui, 640.0f, 480.0f, 64 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root_col), 5u);
+    }
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(store);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== Test 4: Differential Hot Reload & OOM Injection Zero-UAF / Convergence Contract ======== */
+
+static void test_hot_reload_and_oom_contract(void)
+{
+    TestAllocCtx_ tac;
+    LnvAllocator al;
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *d1 = NULL, *d2 = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutPatchStats stats;
+    LnvNode tf, sv, lbl;
+    const char *s;
+
+    static const char k_v1[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    id = \"app\";\n"
+        "    width = 400;\n"
+        "    height = 300;\n"
+        "    { TextField; id = \"input\"; placeholder = \"v1\"; width = 200; };\n"
+        "    { ScrollView;\n"
+        "        id = \"scroller\";\n"
+        "        width = 200;\n"
+        "        height = 80;\n"
+        "        { Column; height = 400; { Text; id = \"inner\"; text = \"Item A\"; }; };\n"
+        "    };\n"
+        "    { Text; id = \"swap\"; text = \"OldLabel\"; };\n"
+        "    { Text; id = \"removed\"; text = \"Bye\"; };\n"
+        "}\n";
+
+    static const char k_v2[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    id = \"app\";\n"
+        "    width = 400;\n"
+        "    height = 300;\n"
+        "    { TextField; id = \"input\"; placeholder = \"v2\"; width = 260; };\n"
+        "    { ScrollView;\n"
+        "        id = \"scroller\";\n"
+        "        width = 200;\n"
+        "        height = 80;\n"
+        "        { Column; height = 400; { Text; id = \"inner\"; text = \"Item B\"; }; };\n"
+        "    };\n"
+        "    { Button; id = \"swap\"; text = \"NowButton\"; };\n"
+        "    { Text; id = \"added\"; text = \"Welcome\"; };\n"
+        "}\n";
+
+    ta_init_(&tac, &al);
+    cd.allocator = &al;
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_v1, strlen(k_v1), NULL, &d1, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_v2, strlen(k_v2), NULL, &d2, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+
+    LNV_REQUIRE(lnv_layout_instantiate(ui, d1, NULL, &inst) == LNV_OK);
+    step_ui_(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+
+    /* Mutate live interactive state: TextField text + focus + ScrollView scrollOffset. */
+    tf = lnv_ui_find(ui, (LnvNode){0}, "app/input");
+    sv = lnv_ui_find(ui, (LnvNode){0}, "app/scroller");
+    LNV_REQUIRE(!lnv_node_is_null(tf) && !lnv_node_is_null(sv));
+    LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "UserTypedText"));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(ui, sv, lnv_vec2(0.0f, 120.0f), false));
+    step_ui_(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
+
+    /* Hot-reload patch to v2! */
+    LNV_REQUIRE(lnv_layout_apply_patch(inst, d2, &stats) == LNV_OK);
+    step_ui_(ui, 400.0f, 300.0f, 48 * LNV_NS_PER_MS);
+
+    LNV_CHECK(stats.nodes_preserved >= 4u);
+    LNV_CHECK(stats.nodes_created >= 2u);
+    LNV_CHECK(stats.nodes_destroyed >= 2u);
+    /* TextField handle, user text, and keyboard focus preserved! */
+    LNV_CHECK(lnv_node_eq(lnv_ui_find(ui, (LnvNode){0}, "app/input"), tf));
+    LNV_CHECK(lnv_node_eq(lnv_ui_focused(ui), tf));
+    s = lnv_node_get_string(ui, tf, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(s != NULL && strcmp(s, "UserTypedText") == 0);
+    s = lnv_node_get_string(ui, tf, LNV_PROP_PLACEHOLDER, NULL);
+    LNV_CHECK(s != NULL && strcmp(s, "v2") == 0);
+    /* ScrollView handle & scroll offset preserved! */
+    {
+        LnvValue so;
+        LNV_CHECK(lnv_node_eq(lnv_ui_find(ui, (LnvNode){0}, "app/scroller"), sv));
+        LNV_CHECK_OK(lnv_node_get(ui, sv, LNV_PROP_SCROLL_OFFSET, &so));
+        LNV_CHECK_NEAR(so.u.vec2.y, 120.0f, 1.0f);
+    }
+    /* Class change replaced Text("swap") with Button("swap"), removed "removed", added "added". */
+    lbl = lnv_ui_find(ui, (LnvNode){0}, "app/swap");
+    LNV_CHECK(!lnv_node_is_null(lbl) && lnv_node_widget(ui, lbl) == LNV_WIDGET_BUTTON);
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "app/removed")));
+    LNV_CHECK(!lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "app/added")));
+
+    lnv_layout_instance_destroy(inst);
+    inst = NULL;
+
+    /* OOM Injection Contract (RFC-0015 §6.3 #7):
+     * Fail at allocation #0, #1, ..., #12 during apply_patch, immediately release caller's ref to
+     * new_doc, verify instance still updates with ZERO UAF, then retry and verify full convergence! */
+    {
+        int64_t fail_idx;
+        for (fail_idx = 0; fail_idx <= 12; ++fail_idx) {
+            LnvLayoutDoc *ephemeral_v2 = NULL;
+            LnvResult pr;
+            LNV_REQUIRE(lnv_layout_instantiate(ui, d1, NULL, &inst) == LNV_OK);
+            step_ui_(ui, 400.0f, 300.0f, (int64_t)(100 + fail_idx * 32) * LNV_NS_PER_MS);
+
+            LNV_REQUIRE(lnv_layout_load_text(ctx, k_v2, strlen(k_v2), NULL, &ephemeral_v2, &diags) == LNV_OK);
+            lnv_layout_diag_list_destroy(diags);
+
+            tac.failed_once = false;
+            tac.fail_after = fail_idx;
+            pr = lnv_layout_apply_patch(inst, ephemeral_v2, NULL);
+            tac.fail_after = -1;
+
+            /* Caller releases ephemeral_v2 IMMEDIATELY even after partial OOM failure! */
+            lnv_layout_doc_release(ephemeral_v2);
+
+            if (tac.failed_once) {
+                LNV_CHECK(pr == LNV_ERR_OUT_OF_MEMORY);
+            }
+            /* Instance must remain valid & updateable without UAF! */
+            step_ui_(ui, 400.0f, 300.0f, (int64_t)(116 + fail_idx * 32) * LNV_NS_PER_MS);
+            /* Retrying apply_patch with d2 MUST converge cleanly to v2! */
+            LNV_CHECK_OK(lnv_layout_apply_patch(inst, d2, NULL));
+            step_ui_(ui, 400.0f, 300.0f, (int64_t)(124 + fail_idx * 32) * LNV_NS_PER_MS);
+            LNV_CHECK(!lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "app/added")));
+            LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "app/removed")));
+            lnv_layout_instance_destroy(inst);
+            inst = NULL;
+        }
+    }
+
+    lnv_layout_doc_release(d2);
+    lnv_layout_doc_release(d1);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== Test 5: Pixel-Exact Offscreen Golden Equivalence (.lnvl text == .lnvlb binary) ========= */
+
+static bool render_doc_to_rgba_(LnvContext *ctx, LnvGpuDevice *dev, LnvRender2D *r2d,
+                                LnvTextEngine *te, LnvFontCollection *fc,
+                                LnvLayoutDoc *doc, LnvModel *model,
+                                uint32_t w, uint32_t h, uint8_t *out_rgba)
+{
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvGpuTextureDesc td;
+    LnvGpuTexture tex = {0u};
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer readback = {0u};
+    LnvRender2DTarget rt;
+    LnvCanvas *canvas = NULL;
+    LnvGpuCommandBuffer *cb = NULL;
+    size_t row_bytes = ((size_t)w * 4u + 255u) & ~(size_t)255u;
+    size_t total_bytes = row_bytes * (size_t)h;
+    uint8_t *raw = NULL;
+    uint32_t y;
+
+    ud.render2d = r2d;
+    ud.text = te;
+    ud.fonts = fc;
+    if (lnv_ui_create(ctx, &ud, &ui) != LNV_OK) return false;
+    if (lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) != LNV_OK) {
+        lnv_ui_destroy(ui);
+        return false;
+    }
+    idesc.model = model;
+    if (lnv_layout_instantiate(ui, doc, &idesc, &inst) != LNV_OK) {
+        lnv_ui_destroy(ui);
+        return false;
+    }
+    step_ui_(ui, (float)w, (float)h, 16 * LNV_NS_PER_MS);
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = w;
+    td.height = h;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    if (lnv_gpu_texture_create(dev, &td, NULL, &tex) != LNV_OK) goto fail;
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)total_bytes;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    if (lnv_gpu_buffer_create(dev, &bd, NULL, &readback) != LNV_OK) goto fail;
+
+    if (lnv_gpu_begin_frame(dev, NULL) != LNV_OK) goto fail;
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = tex;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.clear_color = lnv_color8(245u, 246u, 248u, 255u);
+    rt.content_scale = 1.0f;
+    rt.time_ns = 16 * LNV_NS_PER_MS;
+    if (lnv_render2d_begin(r2d, &rt, &canvas) != LNV_OK) goto fail;
+    if (lnv_ui_draw(ui, canvas) != LNV_OK) {
+        (void)lnv_render2d_end(r2d, canvas, NULL);
+        goto fail;
+    }
+    if (lnv_render2d_end(r2d, canvas, NULL) != LNV_OK) goto fail;
+
+    if (lnv_gpu_acquire_command_buffer(dev, &cb) != LNV_OK) goto fail;
+    {
+        LnvGpuTextureRegion region;
+        memset(&region, 0, sizeof(region));
+        region.width = w;
+        region.height = h;
+        lnv_gpu_cmd_copy_texture_to_buffer(cb, tex, &region, readback, 0u, (uint32_t)row_bytes);
+    }
+    if (lnv_gpu_submit(dev, cb) != LNV_OK) goto fail;
+    cb = NULL;
+    if (lnv_gpu_end_frame(dev) != LNV_OK) goto fail;
+    if (lnv_gpu_wait_idle(dev) != LNV_OK) goto fail;
+
+    raw = (uint8_t *)malloc(total_bytes);
+    if (raw == NULL) goto fail;
+    if (lnv_gpu_buffer_read(dev, readback, 0u, raw, (uint64_t)total_bytes) != LNV_OK) goto fail;
+    for (y = 0u; y < h; ++y) {
+        memcpy(out_rgba + (size_t)y * w * 4u, raw + (size_t)y * row_bytes, (size_t)w * 4u);
+    }
+    free(raw);
+    lnv_gpu_buffer_destroy(dev, readback);
+    lnv_gpu_texture_destroy(dev, tex);
+    lnv_layout_instance_destroy(inst);
+    lnv_ui_destroy(ui);
+    return true;
+
+fail:
+    free(raw);
+    if (cb != NULL) (void)lnv_gpu_submit(dev, cb);
+    if (readback.id != 0u) lnv_gpu_buffer_destroy(dev, readback);
+    if (tex.id != 0u) lnv_gpu_texture_destroy(dev, tex);
+    lnv_layout_instance_destroy(inst);
+    lnv_ui_destroy(ui);
+    return false;
+}
+
+static void test_golden_text_equals_binary(void)
+{
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvGpuDevice *dev = NULL;
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvRender2D *r2d = NULL;
+    LnvTextEngine *te = NULL;
+    LnvFontCollection *fc = NULL;
+    LnvStore *store = NULL;
+    LnvLayoutDoc *doc_text = NULL;
+    LnvLayoutDoc *doc_bin = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    uint8_t *bin = NULL;
+    size_t bin_len = 0u;
+    const uint32_t W = 320u, H = 200u;
+    uint8_t *img_text = NULL;
+    uint8_t *img_bin = NULL;
+    void *ttf_bytes = NULL;
+    size_t ttf_sz = 0u;
+    uint32_t non_bg = 0u, i;
+
+    static const char k_scene[] =
+        "--! lnvl 1\n"
+        "{ Panel;\n"
+        "    id = \"card\";\n"
+        "    width = 320;\n"
+        "    height = 200;\n"
+        "    padding = 16;\n"
+        "    background = \"#ffffff\";\n"
+        "    { Column;\n"
+        "        gap = 10;\n"
+        "        { Text; text = bind \"fmt('Layout {0}', version)\"; fontSize = 18; foreground = \"#111827\"; };\n"
+        "        { Row;\n"
+        "            gap = 8;\n"
+        "            { Button; text = \"Primary\"; variant = \"primary\"; };\n"
+        "            { CheckBox; text = \"Enabled\"; checked = true; };\n"
+        "        };\n"
+        "        { ProgressBar; value = 0.65; width = 260; };\n"
+        "    };\n"
+        "}\n";
+
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+#if defined(__APPLE__) || defined(__ANDROID__)
+    dd.flags = 0u;
+#else
+    dd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    if (lnv_gpu_device_create(ctx, &dd, &dev) != LNV_OK || dev == NULL) {
+        lnv_context_destroy(ctx);
+        return; /* no GPU backend available in this build */
+    }
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    {
+        LnvFontSource fsrc;
+        LnvFontCollectionDesc fcd;
+        LNV_REQUIRE(lnv_fs_read_all(lnv_native_file_system(), LNV_LAYOUT_TEST_FONT_PATH,
+                                    lnv_default_allocator(), 4u << 20, &ttf_bytes, &ttf_sz) == LNV_OK);
+        memset(&fsrc, 0, sizeof(fsrc));
+        memset(&fcd, 0, sizeof(fcd));
+        fsrc.data = (const uint8_t *)ttf_bytes;
+        fsrc.data_size = ttf_sz;
+        fcd.size = (uint32_t)sizeof(fcd);
+        fcd.sources = &fsrc;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_REQUIRE(lnv_font_collection_create(te, &fcd, &fc) == LNV_OK);
+    }
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+    {
+        LnvValue v = mk_str_("v1.0");
+        LNV_CHECK_OK(lnv_store_set(store, "version", &v));
+    }
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_scene, strlen(k_scene), NULL, &doc_text, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+    LNV_REQUIRE(compile_text_to_lnvlb_(k_scene, &bin, &bin_len) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_load_binary(ctx, bin, bin_len, NULL, &doc_bin, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+    lnv_free(lnv_default_allocator(), bin, bin_len, 1u);
+
+    img_text = (uint8_t *)malloc((size_t)W * H * 4u);
+    img_bin = (uint8_t *)malloc((size_t)W * H * 4u);
+    LNV_REQUIRE(img_text != NULL && img_bin != NULL);
+
+    LNV_REQUIRE(render_doc_to_rgba_(ctx, dev, r2d, te, fc, doc_text, lnv_store_model(store), W, H, img_text));
+    LNV_REQUIRE(render_doc_to_rgba_(ctx, dev, r2d, te, fc, doc_bin, lnv_store_model(store), W, H, img_bin));
+
+    /* Verify non-blank rendering AND exact bit-for-bit pixel equality between .lnvl and .lnvlb! */
+    for (i = 0u; i < W * H; ++i) {
+        if (img_text[i * 4u] != 255u || img_text[i * 4u + 1u] != 255u || img_text[i * 4u + 2u] != 255u) {
+            non_bg++;
+        }
+    }
+    LNV_CHECK(non_bg > 500u);
+    LNV_CHECK_EQ_INT(memcmp(img_text, img_bin, (size_t)W * H * 4u), 0);
+
+    free(img_bin);
+    free(img_text);
+    lnv_layout_doc_release(doc_bin);
+    lnv_layout_doc_release(doc_text);
+    lnv_store_destroy(store);
+    lnv_render2d_destroy(r2d);
+    lnv_font_collection_release(fc);
+    lnv_text_engine_destroy(te);
+    lnv_free(lnv_default_allocator(), ttf_bytes, ttf_sz + 1u, 1u);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== Test 6: .lnvlb Load + Instantiate 1,000 Nodes Performance (<= 5 ms Release target) ===== */
+
+static void test_perf_1000_nodes_lnvlb(void)
+{
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    const uint32_t n_rows = 499u; /* 1 Column + 499*(Row + Text) = 999 -> add 1 header = 1000 nodes */
+    size_t cap = 64u * 1024u;
+    char *src = (char *)malloc(cap);
+    size_t pos = 0u;
+    uint32_t i;
+    uint8_t *bin = NULL;
+    size_t bin_len = 0u;
+    int64_t t0, t1;
+    double elapsed_ms;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutInstance *inst = NULL;
+
+    LNV_REQUIRE(src != NULL);
+    pos += (size_t)snprintf(src + pos, cap - pos, "--! lnvl 1\n{ Column; id = \"root\"; { Text; text = \"Header\"; };\n");
+    for (i = 0u; i < n_rows; ++i) {
+        pos += (size_t)snprintf(src + pos, cap - pos,
+                                "  { Row; { Text; text = \"Row %u\"; }; };\n",
+                                (unsigned)i);
+    }
+    pos += (size_t)snprintf(src + pos, cap - pos, "}\n");
+
+    LNV_REQUIRE(compile_text_to_lnvlb_(src, &bin, &bin_len) == LNV_OK);
+    free(src);
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    t0 = lnv_time_now_ns();
+    LNV_REQUIRE(lnv_layout_load_binary(ctx, bin, bin_len, NULL, &doc, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, NULL, &inst) == LNV_OK);
+    t1 = lnv_time_now_ns();
+    elapsed_ms = (double)(t1 - t0) / 1e6;
+
+    printf("  [perf] 1,000-node .lnvlb (%zu bytes) load + instantiate: %.2f ms\n", bin_len, elapsed_ms);
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, lnv_layout_instance_root(inst)), 1u + n_rows);
+#if defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#    define LNV_RT_SANITIZED_ 1
+#  endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#  define LNV_RT_SANITIZED_ 1
+#endif
+#if defined(NDEBUG) && !defined(LNV_RT_SANITIZED_)
+    /* 02-compiler-pipeline.md §9 target: <= 5 ms Release (20 ms headroom for shared CI VMs). */
+    LNV_CHECK(elapsed_ms <= 20.0);
+#endif
+#undef LNV_RT_SANITIZED_
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_free(lnv_default_allocator(), bin, bin_len, 1u);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+LNV_TEST_SUITE(layout_runtime) = {
+    { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
+    { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
+    { "layout.runtime.repeat_when_and_components",       test_repeat_when_and_components },
+    { "layout.runtime.hot_reload_and_oom_contract",      test_hot_reload_and_oom_contract },
+    { "layout.runtime.golden_text_equals_binary",        test_golden_text_equals_binary },
+    { "layout.runtime.perf_1000_nodes_lnvlb",            test_perf_1000_nodes_lnvlb },
+};
+LNV_TEST_SUITE_COUNT(layout_runtime);

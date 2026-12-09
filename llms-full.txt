@@ -15,10 +15,11 @@
   - [Module core](#module-core) (214 functions, 85 types)
   - [Module gpu](#module-gpu) (80 functions, 64 types)
   - [Module image](#module-image) (5 functions, 6 types)
+  - [Module layout](#module-layout) (15 functions, 8 types)
   - [Module platform](#module-platform) (35 functions, 16 types)
   - [Module render2d](#module-render2d) (41 functions, 17 types)
   - [Module text](#module-text) (30 functions, 35 types)
-  - [Module ui](#module-ui) (150 functions, 71 types)
+  - [Module ui](#module-ui) (153 functions, 71 types)
 
 ## Error Codes
 
@@ -938,6 +939,30 @@ LNV_API void lnv_image_free(LnvImage *image);;
 LNV_API void lnv_image_premultiply_rgba8(uint8_t *pixels, size_t pixel_count);;
 ```
 
+### Module layout
+
+Headers: `lunivect/layout.h`
+
+Types: `LnvLayoutDocKind`, `LnvLayoutSeverity`, `LnvLayoutDiag`, `LnvLayoutLoadDesc`, `LnvLayoutResolveHooks`, `LnvLayoutEvalErrorFn`, `LnvLayoutInstantiateDesc`, `LnvLayoutPatchStats`
+
+```c
+LNV_API uint32_t lnv_layout_diag_count(const LnvLayoutDiagList *list);;
+LNV_API LnvResult lnv_layout_diag_get(const LnvLayoutDiagList *list, uint32_t index, LnvLayoutDiag *out_diag);;
+LNV_API void lnv_layout_diag_list_destroy(LnvLayoutDiagList *list);;
+LNV_API LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);;
+LNV_API LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);;
+LNV_API LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);;
+LNV_API void lnv_layout_doc_retain(LnvLayoutDoc *doc);;
+LNV_API void lnv_layout_doc_release(LnvLayoutDoc *doc);;
+LNV_API LnvLayoutDocKind lnv_layout_doc_kind(const LnvLayoutDoc *doc);;
+LNV_API LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override, LnvTheme **out_theme);;
+LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc, const LnvLayoutInstantiateDesc *desc, LnvLayoutInstance **out_instance);;
+LNV_API void lnv_layout_instance_destroy(LnvLayoutInstance *inst);;
+LNV_API LnvNode lnv_layout_instance_root(const LnvLayoutInstance *inst);;
+LNV_API LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvModel *model);;
+LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *new_doc, LnvLayoutPatchStats *out_stats);;
+```
+
 ### Module platform
 
 Headers: `lunivect/platform.h`
@@ -1105,7 +1130,8 @@ LNV_API uint32_t lnv_node_child_count(const LnvUi *ui, LnvNode node);;
 LNV_API bool lnv_node_is_valid(const LnvUi *ui, LnvNode node);;
 LNV_API LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node);;
 LNV_API LnvResult lnv_node_set_name(LnvUi *ui, LnvNode node, const char *name);;
-LNV_API LnvNode lnv_ui_find(const LnvUi *ui, LnvNode scope, const char *name);;
+LNV_API const char *lnv_node_name(const LnvUi *ui, LnvNode node);;
+LNV_API LnvNode lnv_ui_find(const LnvUi *ui, LnvNode scope, const char *path);;
 LNV_API void lnv_node_set_user(LnvUi *ui, LnvNode node, void *user);;
 LNV_API void *lnv_node_user(const LnvUi *ui, LnvNode node);;
 LNV_API LnvResult lnv_ui_register_widget(LnvUi *ui, const LnvWidgetClassDesc *desc, LnvWidgetClassId *out_widget);;
@@ -1156,6 +1182,8 @@ LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme);;
 LNV_API LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event);;
 LNV_API LnvResult lnv_node_on(LnvUi *ui, LnvNode node, LnvUiEventType type, uint32_t flags, LnvUiHandlerFn fn, void *user, LnvSubscription *out_sub);;
 LNV_API void lnv_ui_unsubscribe(LnvUi *ui, LnvSubscription sub);;
+LNV_API LnvResult lnv_ui_register_handler(LnvUi *ui, const char *name, LnvUiHandlerFn fn, void *user);;
+LNV_API void lnv_ui_unregister_handler(LnvUi *ui, const char *name);;
 LNV_API LnvResult lnv_ui_dispatch(LnvUi *ui, LnvNode target, LnvUiEventType type, const void *args);;
 LNV_API LnvNode lnv_ui_hit_test(const LnvUi *ui, LnvVec2 point);;
 LNV_API LnvResult lnv_node_capture_pointer(LnvUi *ui, LnvNode node, uint64_t pointer_id);;

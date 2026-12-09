@@ -1199,9 +1199,130 @@ static void test_window_chrome_inherited_prop_and_draw(void)
     lnv_context_destroy(ctx);
 }
 
+static void rfc15_dummy_handler_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    uint32_t *cnt = (uint32_t *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    if (cnt != NULL) (*cnt)++;
+}
+
+static void test_rfc0015_paths_handlers_and_array_store(void)
+{
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvStore *st = NULL;
+    LnvModel *m = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, p1, p2, b1, b2, deep;
+    LnvValue v, out;
+    PrefixRec rec_tracks, rec_item;
+    uint64_t tok_tracks = 0u, tok_item = 0u;
+    uint32_t dummy = 0u;
+
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    /* 1. LnvStore array index paths & '[' boundary prefix notifications (RFC-0015 §2.6). */
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    m = lnv_store_model(st);
+
+    v = p5_val_str("Nocturne");
+    LNV_CHECK_OK(lnv_store_set(st, "tracks[0].name", &v));
+    LNV_CHECK_OK(lnv_store_set(st, "tracks[3].name", &v));
+    LNV_CHECK_OK(lnv_store_set(st, "matrix[0][1]", &v));
+    /* Invalid array syntax rejected. */
+    LNV_CHECK_EQ_INT(lnv_store_set(st, "[0].name", &v), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_store_set(st, "tracks[].name", &v), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_store_set(st, "tracks[01].name", &v), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_store_set(st, "tracks[-1].name", &v), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_store_set(st, "tracks[3]name", &v), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_store_set(st, "tracks[2147483648]", &v), LNV_ERR_INVALID_ARGUMENT);
+
+    memset(&rec_tracks, 0, sizeof(rec_tracks));
+    memset(&rec_item, 0, sizeof(rec_item));
+    LNV_REQUIRE(m->vtbl->subscribe(m, "tracks", prefix_cb, &rec_tracks, &tok_tracks) == LNV_OK);
+    LNV_REQUIRE(m->vtbl->subscribe(m, "tracks[3]", prefix_cb, &rec_item, &tok_item) == LNV_OK);
+
+    v = p5_val_str("Prelude");
+    LNV_CHECK_OK(lnv_store_set(st, "tracks[3].name", &v));
+    LNV_CHECK_EQ_U64(rec_tracks.count, 1u);
+    LNV_CHECK(strcmp(rec_tracks.last_path, "tracks[3].name") == 0);
+    LNV_CHECK_EQ_U64(rec_item.count, 1u);
+    LNV_CHECK_OK(lnv_store_get(st, "tracks[3].name", &out));
+    LNV_CHECK(strcmp(out.u.str.ptr, "Prelude") == 0);
+
+    /* "tracks2" must NOT notify "tracks" subscriber. */
+    LNV_CHECK_OK(lnv_store_set(st, "tracks2", &v));
+    LNV_CHECK_EQ_U64(rec_tracks.count, 1u);
+    /* "tracks.count" MUST notify "tracks", NOT "tracks[3]". */
+    v = p5_val_f32(4.0f);
+    LNV_CHECK_OK(lnv_store_set(st, "tracks.count", &v));
+    LNV_CHECK_EQ_U64(rec_tracks.count, 2u);
+    LNV_CHECK_EQ_U64(rec_item.count, 1u);
+
+    m->vtbl->unsubscribe(m, tok_tracks);
+    m->vtbl->unsubscribe(m, tok_item);
+    lnv_store_destroy(st);
+
+    /* 2. lnv_node_name, lnv_node_set_name rejecting '/', and lnv_ui_find multi-segment paths (RFC-0015 §5.1). */
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+    root = lnv_ui_root(ui);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &p1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &p2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ROW, &b1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ROW, &b2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ROW, &deep) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, p1));
+    LNV_CHECK_OK(lnv_node_append(ui, root, p2));
+    LNV_CHECK_OK(lnv_node_append(ui, p1, b1));
+    LNV_CHECK_OK(lnv_node_append(ui, p2, b2));
+    LNV_CHECK_OK(lnv_node_append(ui, b2, deep));
+
+    LNV_CHECK(lnv_node_name(ui, p1) == NULL);
+    LNV_CHECK_EQ_INT(lnv_node_set_name(ui, p1, "bad/name"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(lnv_node_name(ui, p1) == NULL);
+
+    LNV_CHECK_OK(lnv_node_set_name(ui, p1, "left"));
+    LNV_CHECK_OK(lnv_node_set_name(ui, p2, "player"));
+    LNV_CHECK_OK(lnv_node_set_name(ui, b1, "playBtn"));
+    LNV_CHECK_OK(lnv_node_set_name(ui, b2, "playBtn"));
+    LNV_CHECK_OK(lnv_node_set_name(ui, deep, "icon"));
+
+    LNV_CHECK(strcmp(lnv_node_name(ui, p2), "player") == 0);
+    LNV_CHECK(lnv_node_eq(lnv_ui_find(ui, (LnvNode){0}, "playBtn"), b1));
+    LNV_CHECK(lnv_node_eq(lnv_ui_find(ui, (LnvNode){0}, "player/playBtn"), b2));
+    LNV_CHECK(lnv_node_eq(lnv_ui_find(ui, (LnvNode){0}, "player/playBtn/icon"), deep));
+    /* Empty segments rejected. */
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "/player")));
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "player/")));
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "player//playBtn")));
+    /* Strict descendant for seg >= 1: "player/player" must not match p2 itself. */
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "player/player")));
+    /* Empty string clears name. */
+    LNV_CHECK_OK(lnv_node_set_name(ui, p1, ""));
+    LNV_CHECK(lnv_node_name(ui, p1) == NULL);
+
+    /* 3. lnv_ui_register_handler / unregister_handler (RFC-0015 §5.2). */
+    LNV_CHECK_EQ_INT(lnv_ui_register_handler(ui, "", rfc15_dummy_handler_, &dummy), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_ui_register_handler(ui, "onPlay", NULL, &dummy), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_ui_register_handler(ui, "onPlay", rfc15_dummy_handler_, &dummy));
+    LNV_CHECK_EQ_INT(lnv_ui_register_handler(ui, "onPlay", rfc15_dummy_handler_, &dummy), LNV_ERR_ALREADY_EXISTS);
+    lnv_ui_unregister_handler(ui, "onPlay");
+    lnv_ui_unregister_handler(ui, "onPlay"); /* idempotent no-op */
+    LNV_CHECK_OK(lnv_ui_register_handler(ui, "onPlay", rfc15_dummy_handler_, &dummy));
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.one_way_batching_two_way_converter_and_clear", test_binding_batching_two_way_converter_and_clear},
+    {"ui.binding.rfc0015_paths_handlers_and_array_store", test_rfc0015_paths_handlers_and_array_store},
 };
 LNV_TEST_SUITE_COUNT(ui_binding);
 

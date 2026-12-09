@@ -18,13 +18,14 @@ static LnvResult lnv_uibind_validate_path_(const char *path, size_t *out_len)
     const char *p;
     if (path == NULL || path[0] == '\0') return LNV_ERR_INVALID_ARGUMENT;
     p = path;
+    /* First segment must be an identifier: [A-Za-z_][A-Za-z0-9_]* (RFC-0011 §9, RFC-0015 §2.6). */
     while (*p != '\0') {
         size_t seg_len = 0u;
         char c = *p;
         if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_')) {
             return LNV_ERR_INVALID_ARGUMENT;
         }
-        while (*p != '\0' && *p != '.') {
+        while (*p != '\0' && *p != '.' && *p != '[') {
             c = *p;
             if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
                 return LNV_ERR_INVALID_ARGUMENT;
@@ -37,11 +38,40 @@ static LnvResult lnv_uibind_validate_path_(const char *path, size_t *out_len)
         if (seg_len == 0u) return LNV_ERR_INVALID_ARGUMENT;
         segs++;
         if (segs > LNV_UI_MAX_BINDING_SEGMENTS) return LNV_ERR_LIMIT_EXCEEDED;
+
+        /* Optional consecutive [index] segments immediately following an identifier or another [index]. */
+        while (*p == '[') {
+            uint64_t idx_val = 0u;
+            size_t digits = 0u;
+            p++;
+            len++;
+            if (len > LNV_UI_MAX_BINDING_PATH) return LNV_ERR_LIMIT_EXCEEDED;
+            if (*p == '\0' || *p == ']') return LNV_ERR_INVALID_ARGUMENT;
+            if (*p == '0' && p[1] != ']') return LNV_ERR_INVALID_ARGUMENT; /* no leading zeros */
+            while (*p != '\0' && *p != ']') {
+                if (*p < '0' || *p > '9') return LNV_ERR_INVALID_ARGUMENT;
+                idx_val = idx_val * 10u + (uint64_t)(*p - '0');
+                if (idx_val > (uint64_t)INT32_MAX) return LNV_ERR_INVALID_ARGUMENT;
+                p++;
+                len++;
+                digits++;
+                if (len > LNV_UI_MAX_BINDING_PATH) return LNV_ERR_LIMIT_EXCEEDED;
+            }
+            if (digits == 0u || *p != ']') return LNV_ERR_INVALID_ARGUMENT;
+            p++;
+            len++;
+            if (len > LNV_UI_MAX_BINDING_PATH) return LNV_ERR_LIMIT_EXCEEDED;
+            segs++;
+            if (segs > LNV_UI_MAX_BINDING_SEGMENTS) return LNV_ERR_LIMIT_EXCEEDED;
+        }
+
         if (*p == '.') {
             p++;
             len++;
             if (len > LNV_UI_MAX_BINDING_PATH) return LNV_ERR_LIMIT_EXCEEDED;
             if (*p == '\0') return LNV_ERR_INVALID_ARGUMENT; /* trailing dot */
+        } else if (*p != '\0') {
+            return LNV_ERR_INVALID_ARGUMENT;
         }
     }
     if (out_len != NULL) *out_len = len;
@@ -678,11 +708,12 @@ LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValue *value
         store->item_buckets[slot] = (uint32_t)store->items.count;
     }
 
-    /* Notify exact AND all segment-prefix subscribers in O(segments + matches) via path hash table! */
+    /* Notify exact AND all segment-prefix subscribers in O(segments + matches) via path hash table!
+     * Both '.' and '[' act as segment boundaries (RFC-0011 §9, RFC-0015 §2.6). */
     mark = store->notify_scratch.count;
     if (store->sub_alive_count > 0u) {
         for (i = 0u; i < plen; ++i) {
-            if (path[i] == '.') lnv_store_collect_path_subs_(store, path, i);
+            if (path[i] == '.' || path[i] == '[') lnv_store_collect_path_subs_(store, path, i);
         }
         lnv_store_collect_path_subs_(store, path, plen);
     }
