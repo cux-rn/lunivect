@@ -1744,7 +1744,7 @@ LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *mo
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_set_model");
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_set_model", &n, &st);
-    if (r != LNV_OK) return r;
+    if (r != LNV_OK || n == NULL || st == NULL) return r != LNV_OK ? r : LNV_ERR_INVALID_ARGUMENT;
     if (model != NULL && (model->vtbl == NULL || model->vtbl->size < sizeof(LnvListModelVtbl) ||
                           model->vtbl->count == NULL || model->vtbl->subscribe == NULL ||
                           model->vtbl->unsubscribe == NULL)) {
@@ -1795,7 +1795,7 @@ LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const LnvList
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_set_delegate");
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_set_delegate", &n, &st);
-    if (r != LNV_OK) return r;
+    if (r != LNV_OK || n == NULL || st == NULL) return r != LNV_OK ? r : LNV_ERR_INVALID_ARGUMENT;
     if (delegate != NULL &&
         (delegate->size < sizeof(LnvListViewDelegate) || delegate->create_item == NULL || delegate->bind_item == NULL)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_list_view_set_delegate: invalid delegate");
@@ -1827,7 +1827,7 @@ LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, uint32_t i
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_scroll_to_index");
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_scroll_to_index", &n, &st);
-    if (r != LNV_OK) return r;
+    if (r != LNV_OK || n == NULL || st == NULL) return r != LNV_OK ? r : LNV_ERR_INVALID_ARGUMENT;
     if (align > LNV_LIST_SCROLL_END || index >= st->cached_count) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_list_view_scroll_to_index: invalid index or align");
     }
@@ -1879,7 +1879,7 @@ LnvResult lnv_list_view_set_selection(LnvUi *ui, LnvNode list_view, const uint32
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_set_selection");
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_set_selection", &n, &st);
-    if (r != LNV_OK) return r;
+    if (r != LNV_OK || n == NULL || st == NULL) return r != LNV_OK ? r : LNV_ERR_INVALID_ARGUMENT;
     if (count > 0u && indices == NULL) return LNV_ERR_INVALID_ARGUMENT;
 
     mode = lnv_wlv_sel_mode_(ui, n);
@@ -1935,14 +1935,13 @@ LnvResult lnv_list_view_set_selection(LnvUi *ui, LnvNode list_view, const uint32
 
 LnvResult lnv_list_view_clear_selection(LnvUi *ui, LnvNode list_view)
 {
-    LnvUiNode_ *n = NULL;
     LnvUiListViewState_ *st = NULL;
     LnvResult r;
     bool had;
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_clear_selection");
     if (r != LNV_OK) return r;
-    r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_clear_selection", &n, &st);
-    if (r != LNV_OK) return r;
+    r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_clear_selection", NULL, &st);
+    if (r != LNV_OK || st == NULL) return r != LNV_OK ? r : LNV_ERR_INVALID_ARGUMENT;
     had = (st->sel_ranges.count > 0u);
     st->sel_ranges.count = 0u;
     st->sel_keys.count = 0u;
@@ -1959,14 +1958,14 @@ LnvResult lnv_list_view_clear_selection(LnvUi *ui, LnvNode list_view)
 bool lnv_list_view_is_selected(const LnvUi *ui, LnvNode list_view, uint32_t index)
 {
     LnvUiListViewState_ *st = NULL;
-    if (lnv_wlv_get_state_(ui, list_view, "lnv_list_view_is_selected", NULL, &st) != LNV_OK) return false;
+    if (lnv_wlv_get_state_(ui, list_view, "lnv_list_view_is_selected", NULL, &st) != LNV_OK || st == NULL) return false;
     return lnv_wlv_sel_contains_(st, index);
 }
 
 uint32_t lnv_list_view_selected_count(const LnvUi *ui, LnvNode list_view)
 {
     LnvUiListViewState_ *st = NULL;
-    if (lnv_wlv_get_state_(ui, list_view, "lnv_list_view_selected_count", NULL, &st) != LNV_OK) return 0u;
+    if (lnv_wlv_get_state_(ui, list_view, "lnv_list_view_selected_count", NULL, &st) != LNV_OK || st == NULL) return 0u;
     return lnv_wlv_sel_count_(st);
 }
 
@@ -1975,7 +1974,7 @@ uint32_t lnv_list_view_selected_indices(const LnvUi *ui, LnvNode list_view, uint
     LnvUiListViewState_ *st = NULL;
     uint32_t total, written = 0u;
     size_t i;
-    if (lnv_wlv_get_state_(ui, list_view, "lnv_list_view_selected_indices", NULL, &st) != LNV_OK) return 0u;
+    if (lnv_wlv_get_state_(ui, list_view, "lnv_list_view_selected_indices", NULL, &st) != LNV_OK || st == NULL) return 0u;
     total = lnv_wlv_sel_count_(st);
     if (out_indices == NULL || max == 0u) return total;
     for (i = 0u; i < st->sel_ranges.count && written < max; ++i) {
@@ -1992,6 +1991,8 @@ uint32_t lnv_list_view_selected_indices(const LnvUi *ui, LnvNode list_view, uint
 uint32_t lnv_list_view_focused_index(const LnvUi *ui, LnvNode list_view)
 {
     LnvUiListViewState_ *st = NULL;
-    if (lnv_wlv_get_state_(ui, list_view, "lnv_list_view_focused_index", NULL, &st) != LNV_OK) return LNV_LIST_NO_INDEX;
+    if (lnv_wlv_get_state_(ui, list_view, "lnv_list_view_focused_index", NULL, &st) != LNV_OK || st == NULL) {
+        return LNV_LIST_NO_INDEX;
+    }
     return st->focused_index;
 }
