@@ -1185,6 +1185,81 @@ def suite_list1m(prog, raw_dir, quick, rows=1000000):
     return suites
 
 
+def suite_layout_parse(prog, raw_dir, quick, lines=10000, nodes=1000):
+    rounds, warmup = (3, 1) if quick else (15, 3)
+    out_csv = raw_dir / "bench-layout-parse.csv"
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    args = prog.args("--lines", str(lines), "--nodes", str(nodes),
+                     "--rounds", str(rounds), "--warmup", str(warmup), "--csv", str(out_csv))
+    res = subprocess.run(args, capture_output=True, text=True, timeout=180)
+    if res.returncode != 0 or not out_csv.exists():
+        raise BenchError(f"bench-layout-parse failed (exit {res.returncode}): {res.stdout[-300:]} {res.stderr[-300:]}")
+    with open(out_csv, newline="", encoding="utf-8") as f:
+        all_rows = list(csv.DictReader(f))
+    if not all_rows:
+        raise BenchError("bench-layout-parse wrote no samples")
+    raw_rel = f"{raw_dir.name}/bench-layout-parse.csv"
+    parse_ms = [float(r["elapsed_ms"]) for r in all_rows if r.get("phase") == "parse_sema"]
+    inst_ms = [float(r["elapsed_ms"]) for r in all_rows if r.get("phase") == "lnvlb_instantiate"]
+    parse_bytes = int(next((r["input_bytes"] for r in all_rows if r.get("phase") == "parse_sema"), 0))
+    bin_bytes = int(next((r["input_bytes"] for r in all_rows if r.get("phase") == "lnvlb_instantiate"), 0))
+    metrics = []
+    if parse_ms:
+        metrics.append({"name": "parse_sema_10k_lines_ms", "unit": "ms", "stats": stats(parse_ms), "raw": raw_rel,
+                        "source": f"bench-layout-parse --csv (parse_sema, {lines} lines, {parse_bytes} B)"})
+    if inst_ms:
+        metrics.append({"name": "lnvlb_instantiate_1000_nodes_ms", "unit": "ms", "stats": stats(inst_ms), "raw": raw_rel,
+                        "source": f"bench-layout-parse --csv (lnvlb_instantiate, {nodes} nodes, {bin_bytes} B)"})
+    return [{
+        "id": "B-LAYOUT-PARSE",
+        "subject": {"program": "bench-layout-parse", "path": prog.path.name,
+                    "arguments": ["--lines", str(lines), "--nodes", str(nodes),
+                                  "--rounds", str(rounds), "--warmup", str(warmup)]},
+        "method": (f"Single-threaded Layout v1 parse+semantic analysis ({lines} lines .lnvl, target <= 20 ms) and "
+                   f".lnvlb load+instantiation ({nodes} nodes, target <= 5 ms), {warmup} warm-up + {rounds} rounds"),
+        "metrics": metrics,
+    }]
+
+
+def suite_audio_dsp(prog, raw_dir, quick, block_frames=512, sample_rate=48000):
+    blocks, warmup = (30, 5) if quick else (400, 40)
+    out_csv = raw_dir / "bench-audio-dsp.csv"
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    args = prog.args("--blocks", str(blocks), "--warmup", str(warmup),
+                     "--block-frames", str(block_frames), "--rate", str(sample_rate), "--csv", str(out_csv))
+    res = subprocess.run(args, capture_output=True, text=True, timeout=180)
+    if res.returncode != 0 or not out_csv.exists():
+        raise BenchError(f"bench-audio-dsp failed (exit {res.returncode}): {res.stdout[-300:]} {res.stderr[-300:]}")
+    with open(out_csv, newline="", encoding="utf-8") as f:
+        all_rows = list(csv.DictReader(f))
+    if not all_rows:
+        raise BenchError("bench-audio-dsp wrote no samples")
+    raw_rel = f"{raw_dir.name}/bench-audio-dsp.csv"
+    block_us = [float(r["block_us"]) for r in all_rows]
+    cpu_pct = [float(r["cpu_pct"]) for r in all_rows]
+    fft_us = [float(r["fft_us"]) for r in all_rows]
+    rt_allocs = sum(int(r["rt_allocs"]) for r in all_rows)
+    return [{
+        "id": "B-AUDIO-DSP",
+        "subject": {"program": "bench-audio-dsp", "path": prog.path.name,
+                    "arguments": ["--blocks", str(blocks), "--warmup", str(warmup),
+                                  "--block-frames", str(block_frames), "--rate", str(sample_rate)]},
+        "method": (f"Offline deterministic audio DSP callback ({block_frames} frames @ {sample_rate} Hz stereo F32): "
+                   f"10-band cascaded biquad EQ + Signalsmith Stretch (1.25x/+2st) + lookahead limiter + "
+                   f"2048-pt Hann FFT tap, {warmup} warm-up + {blocks} measured blocks with counting LnvAllocator"),
+        "metrics": [
+            {"name": "callback_cpu_pct", "unit": "%", "stats": stats(cpu_pct), "raw": raw_rel,
+             "source": "bench-audio-dsp --csv: offline RT render wall time / audio block duration * 100"},
+            {"name": "callback_block_us", "unit": "us", "stats": stats(block_us), "raw": raw_rel,
+             "source": "bench-audio-dsp --csv: lnv_audio_output_render_offline per-block CPU time"},
+            {"name": "fft_read_us", "unit": "us", "stats": stats(fft_us), "raw": raw_rel,
+             "source": "bench-audio-dsp --csv: lnv_audio_tap_read_spectrum (2048-pt Hann + A-weighting)"},
+            {"name": "rt_callback_heap_allocs", "unit": "count", "value": rt_allocs,
+             "source": "counting LnvAllocator alloc+realloc delta during lnv_audio_output_render_offline"},
+        ],
+    }]
+
+
 # ==== Report ====================================================================================
 
 def device_slug(env):
@@ -1241,7 +1316,8 @@ def main(argv=None):
     ap.add_argument("--out", type=pathlib.Path)
     ap.add_argument("--sanitize-report", nargs="+", type=pathlib.Path,
                     help="anonymize virtual display adapters in existing report JSON file(s) and re-render .md")
-    ap.add_argument("--suites", default="size,start,mem,frames", help="size,start,mem (with idle),frames,render2d,gallery,list1m")
+    ap.add_argument("--suites", default="size,start,mem,frames",
+                    help="size,start,mem (with idle),frames,render2d,gallery,list1m,layoutparse,audiodsp")
     ap.add_argument("--quick", action="store_true", help="short durations (self-test only)")
     ap.add_argument("--software", action="store_true", help="WARP/lavapipe instead of the hardware GPU")
     ap.add_argument("--presentmon", type=pathlib.Path)
@@ -1250,6 +1326,8 @@ def main(argv=None):
     ap.add_argument("--bench-render2d", type=pathlib.Path, help="override bench-render2d path (self-test)")
     ap.add_argument("--bench-gallery-ui", type=pathlib.Path, help="override bench-gallery-ui path (self-test)")
     ap.add_argument("--bench-list-1m", type=pathlib.Path, help="override bench-list-1m path (self-test)")
+    ap.add_argument("--bench-layout-parse", type=pathlib.Path, help="override bench-layout-parse path (self-test)")
+    ap.add_argument("--bench-audio-dsp", type=pathlib.Path, help="override bench-audio-dsp path (self-test)")
     ap.add_argument("--list1m-rows", type=int, default=1000000, help="row count for list1m suite (default 1000000)")
     ap.add_argument("--gallery-page", default="overview", help="Gallery page slug for gallery suite (default overview)")
     ap.add_argument("--gallery-width", type=int, default=1920, help="Gallery target width in px (default 1920)")
@@ -1317,6 +1395,20 @@ def main(argv=None):
             print(f"bench: {l1m_path} not found (build benchmarks)", file=sys.stderr)
             return 1
         list1m_prog = Program("bench-list-1m", pathlib.Path(l1m_path), r"^bench-list-1m:", [])
+    layout_prog = None
+    if "layoutparse" in chosen:
+        lp_path = a.bench_layout_parse or build / "benchmarks" / f"bench-layout-parse{EXE}"
+        if not pathlib.Path(lp_path).exists():
+            print(f"bench: {lp_path} not found (build benchmarks)", file=sys.stderr)
+            return 1
+        layout_prog = Program("bench-layout-parse", pathlib.Path(lp_path), r"^B-LAYOUT-PARSE", [])
+    audiodsp_prog = None
+    if "audiodsp" in chosen:
+        ad_path = a.bench_audio_dsp or build / "benchmarks" / f"bench-audio-dsp{EXE}"
+        if not pathlib.Path(ad_path).exists():
+            print(f"bench: {ad_path} not found (build benchmarks)", file=sys.stderr)
+            return 1
+        audiodsp_prog = Program("bench-audio-dsp", pathlib.Path(ad_path), r"^B-AUDIO-DSP", [])
     try:
         env = environment(build, psutil, a.keep_process_names)
         if chosen == {"render2d"}:
@@ -1335,13 +1427,13 @@ def main(argv=None):
                           "frames_in_flight": val(2, "LnvGpuDeviceDesc default"),
                           "window": val(f"offscreen, {a.gallery_width}x{a.gallery_height} px", "bench-gallery-ui target")}
             tag = "gallery"
-        elif chosen == {"list1m"}:
-            env["run"] = {"backend": nm("headless CPU UI layout & virtualization benchmark (no GPU)"),
-                          "rasterizer": nm("CPU-only UI layout pass"),
+        elif chosen <= {"list1m", "layoutparse", "audiodsp"}:
+            env["run"] = {"backend": nm("headless CPU Phase 3 suites (no GPU)"),
+                          "rasterizer": nm("CPU-only (ListView / Layout / Offline Audio DSP)"),
                           "present_mode": nm("headless (no swapchain)"),
                           "frames_in_flight": nm("headless (no GPU)"),
-                          "window": val("headless, 1280x720 DIP", "bench-list-1m viewport")}
-            tag = "list1m"
+                          "window": val("headless, 1280x720 DIP (ListView) / offline", "Phase 3 suite defaults")}
+            tag = "list1m" if chosen == {"list1m"} else "phase3"
         else:
             env["run"] = {"backend": val("D3D11" if os.name == "nt" else ("Metal" if sys.platform == "darwin" else "Vulkan"),
                                          "the platform default of hello-quad (--backend not given)"),
@@ -1374,6 +1466,10 @@ def main(argv=None):
                                     page=a.gallery_page, width=a.gallery_width, height=a.gallery_height)
         if "list1m" in chosen:
             suites += suite_list1m(list1m_prog, raw_dir, a.quick, rows=a.list1m_rows)
+        if "layoutparse" in chosen:
+            suites += suite_layout_parse(layout_prog, raw_dir, a.quick)
+        if "audiodsp" in chosen:
+            suites += suite_audio_dsp(audiodsp_prog, raw_dir, a.quick)
         report = {"schema_version": 1, "generator": {"tool": "tools/bench/bench.py", "arguments": list(argv or sys.argv[1:]),
                                                      "quick": a.quick},
                   "created_utc": f"{date:%Y-%m-%dT%H:%M:%SZ}", "environment": env, "suites": suites}

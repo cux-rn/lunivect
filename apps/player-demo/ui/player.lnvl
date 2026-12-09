@@ -1,0 +1,254 @@
+--! lnvl 1
+-- Lunivect Phase 3 Player Demo main interface (T3-VAL-01, RFC-0015 / RFC-0014 / RFC-0012 / RFC-0013).
+{ Column;
+    id = "playerRoot";
+    width = "100%";
+    height = "100%";
+    padding = { 12, 14, 12, 14 };
+    gap = 10;
+
+    -- Top Header: Title + Instant Search over 20,000 tracks + Filter stats
+    { Row;
+        id = "headerBar";
+        width = "100%";
+        height = 40;
+        gap = 10;
+        crossAlign = "center";
+
+        { Text;
+            id = "appTitle";
+            text = "Lunivect Player Demo";
+            fontSize = 18;
+            fontWeight = 700;
+        };
+        { TextField;
+            id = "searchInput";
+            width = "fill";
+            height = 34;
+            placeholder = "Search 20,000 synthetic tracks (title / artist / format)...";
+            onChange = "onSearchChanged";
+        };
+        { Text;
+            id = "trackCount";
+            text = bind "fmt('{0} / {1} tracks', lib.filtered, lib.total)";
+            fontSize = 13;
+        };
+        { Text;
+            id = "searchLatency";
+            text = bind "lib.search_ms_text";
+            fontSize = 12;
+        };
+    };
+
+    -- Main Workspace: Virtualized 20k ListView (left) | Player + Waveform + FFT + DSP (right)
+    { SplitView;
+        id = "mainSplit";
+        width = "100%";
+        height = "fill";
+        orientation = "horizontal";
+        splitterThickness = 6;
+        liveResize = true;
+
+        { Column;
+            id = "libraryPane";
+            ["SplitView.size"] = 360;
+            ["SplitView.minSize"] = 220;
+            height = "100%";
+            gap = 6;
+
+            { Text;
+                id = "libraryHeading";
+                text = "Library (Virtualized ListView)";
+                fontSize = 13;
+                fontWeight = 600;
+            };
+            { ListView;
+                id = "trackList";
+                width = "100%";
+                height = "fill";
+                orientation = "vertical";
+                itemExtent = 34;
+                gap = 2;
+                selectionMode = "single";
+                onItemActivate = "onTrackActivate";
+                onSelectionChange = "onTrackSelect";
+            };
+        };
+
+        { Column;
+            id = "playerPane";
+            ["SplitView.size"] = "fill";
+            ["SplitView.minSize"] = 340;
+            height = "100%";
+            padding = { 0, 0, 0, 10 };
+            gap = 10;
+
+            -- Now Playing metadata summary
+            { Panel;
+                id = "nowPlayingCard";
+                width = "100%";
+                padding = { 10, 12, 10, 12 };
+                cornerRadius = 6;
+                { Column;
+                    width = "100%";
+                    gap = 4;
+                    { Text;
+                        id = "nowTitle";
+                        text = bind "now.title";
+                        fontSize = 16;
+                        fontWeight = 700;
+                    };
+                    { Text;
+                        id = "nowSubtitle";
+                        text = bind "now.subtitle";
+                        fontSize = 13;
+                    };
+                    { Text;
+                        id = "nowFormat";
+                        text = bind "now.format";
+                        fontSize = 12;
+                    };
+                };
+            };
+
+            -- Waveform Peak Pyramid Canvas
+            { Column;
+                width = "100%";
+                gap = 4;
+                { Text; text = "Waveform Peak Pyramid"; fontSize = 12; fontWeight = 600; };
+                { Canvas;
+                    id = "waveformCanvas";
+                    width = "100%";
+                    height = 84;
+                };
+            };
+
+            -- Real-Time FFT Spectrum Canvas
+            { Column;
+                width = "100%";
+                height = "fill";
+                gap = 4;
+                { Text; text = "Real-Time FFT Spectrum (2048-pt Hann)"; fontSize = 12; fontWeight = 600; };
+                { Canvas;
+                    id = "spectrumCanvas";
+                    width = "100%";
+                    height = "fill";
+                };
+            };
+
+            -- Transport & Seek Controls
+            { Row;
+                id = "transportBar";
+                width = "100%";
+                height = 38;
+                gap = 8;
+                crossAlign = "center";
+
+                { Button; id = "prevBtn"; text = "Prev"; width = 64; onClick = "onPrevTrack"; };
+                { Button; id = "playBtn"; text = bind "transport.play_label"; variant = "primary"; width = 82; onClick = "onPlayPause"; };
+                { Button; id = "nextBtn"; text = "Next"; width = 64; onClick = "onNextTrack"; };
+                { Slider;
+                    id = "seekSlider";
+                    width = "fill";
+                    min = 0;
+                    max = 1000;
+                    value = bind "transport.seek_permille";
+                    onValueCommitted = "onSeekCommit";
+                };
+                { Text;
+                    id = "timeLabel";
+                    text = bind "fmt('{0} / {1}', time(transport.pos_sec), time(transport.dur_sec))";
+                    fontSize = 12;
+                    width = 96;
+                };
+            };
+
+            -- Volume, BITPERFECT, EQ, Tempo & Pitch Controls (2 clean rows so nothing clips at 960px)
+            { Row;
+                id = "dspBarTop";
+                width = "100%";
+                height = 34;
+                gap = 12;
+                crossAlign = "center";
+
+                { Text; text = "Vol"; fontSize = 12; };
+                { Slider;
+                    id = "volSlider";
+                    width = 110;
+                    min = 0;
+                    max = 100;
+                    value = bind "dsp.volume_pct";
+                    onChange = "onVolumeChange";
+                };
+                { Switch;
+                    id = "bitperfectSwitch";
+                    text = "BITPERFECT";
+                    checked = bind "dsp.bitperfect";
+                    onChange = "onBitperfectToggle";
+                };
+                { Switch;
+                    id = "eqSwitch";
+                    text = "10-Band EQ";
+                    checked = bind "dsp.eq_enabled";
+                    onChange = "onEqToggle";
+                };
+            };
+            { Row;
+                id = "dspBarStretch";
+                width = "100%";
+                height = 34;
+                gap = 12;
+                crossAlign = "center";
+
+                { Text; text = bind "dsp.tempo_label"; fontSize = 12; width = 84; };
+                { Slider;
+                    id = "tempoSlider";
+                    width = "fill";
+                    min = 50;
+                    max = 200;
+                    value = bind "dsp.tempo_pct";
+                    onChange = "onTempoChange";
+                };
+                { Text; text = bind "dsp.pitch_label"; fontSize = 12; width = 76; };
+                { Slider;
+                    id = "pitchSlider";
+                    width = "fill";
+                    min = -12;
+                    max = 12;
+                    value = bind "dsp.pitch_st";
+                    onChange = "onPitchChange";
+                };
+            };
+        };
+    };
+
+    -- Bottom Signal Chain Transparency Bar (LnvAudioChainInfo)
+    { Panel;
+        id = "chainPanel";
+        width = "100%";
+        padding = { 8, 12, 8, 12 };
+        cornerRadius = 6;
+        { Row;
+            width = "100%";
+            gap = 12;
+            crossAlign = "center";
+            { Text;
+                id = "chainBadge";
+                text = bind "chain.badge";
+                fontSize = 12;
+                fontWeight = 700;
+            };
+            { Text;
+                id = "chainSummary";
+                text = bind "chain.summary";
+                fontSize = 12;
+                width = "fill";
+            };
+            { Text;
+                id = "chainStatus";
+                text = bind "chain.status";
+                fontSize = 12;
+            };
+        };
+    };
+}

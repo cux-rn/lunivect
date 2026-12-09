@@ -2,3 +2,4 @@
 # SPDX-License-Identifier: MIT
 
 add_subdirectory(gallery)
+add_subdirectory(player-demo)

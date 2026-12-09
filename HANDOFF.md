@@ -4,6 +4,21 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-VAL-01：`apps/player-demo` 播放器验证应用与 Phase 3 性能基准套件（`T3-BENCH-03`，分支 `neon/T3-VAL-01-player-demo-bench`，基于并指向 `neon/T3-LAY-03-layout-runtime`）
+
+状态：`in progress`（按 `docs/tasks/phase3-taskbook.md` T3-VAL-01 完成本仓库参考播放器 `apps/player-demo/`、三后端离屏 Golden、功能/冒烟测试与 Phase 3 基准套件 `B-LIST-1M`/`B-LAYOUT-PARSE`/`B-AUDIO-DSP` 接入 `tools/bench/bench.py` 并生成首份符合 Schema 且已匿名化的实测报告；本机 Windows `win-clang-debug`（`-Werror`）、`win-msvc-release`、`win-msvc-asan` 及 `test_bench.py` 16/16 全绿；Linux/macOS/Android 与 Vulkan/Metal 离屏 Golden 待 CI 验证；硬件 `BITPERFECT` 回采、变速变调盲听与交互体验验收待负责人）。
+
+### 做了什么
+- **仓库内播放器验证应用（`apps/player-demo/`）**：
+  - `apps/player-demo/ui/player.lnvl`：完整 Layout v1 `.lnvl` 界面（构建期由 `layoutc build` 编译生成 `player.lnvlb`），涵盖顶栏 20,000 首曲库即时检索、`SplitView` 工作区、虚拟化 `ListView`、波形峰值金字塔与 2048 点 Hann FFT 频谱双 `Canvas`、播放/Seek/音量/`BITPERFECT`/10 段 EQ/变速（0.5×–2.0×）/变调（±12 半音）控制栏与底部 `LnvAudioChainInfo` 信号链透明性展示条；
+  - `apps/player-demo/player_core.{h,c}`（`lunivect_player_demo_core`）与 `main.c`（`lunivect-player-demo`）：确定性生成 20,000 首合成曲库（`LnvListModel` 虚拟化 + 大小写不敏感子串检索，本机 Debug 4.84 ms、Release ≤ 50 ms）、内存合成 WAV 经真实 `LnvMediaSource` → `LnvMediaAudioDecoder` → `LnvMediaAudioFeeder` → `LnvAudioEngine`/`Output`/`Stream`（10 段 EQ + 前视限幅 + Signalsmith Stretch + 2048 点 FFT Tap + `LnvAudioWaveformBuilder`）、`BITPERFECT` 整数直通切换与失败诚实回退报告；支持 `--software`/`--offline`/`--binary`/`--bitperfect`/`--frames`/`--theme`；
+  - `tests/apps/test_player_demo.c`：`app.player_demo.functional`（`.lnvl` 与 `.lnvlb` 双路径、20k 虚拟化、检索 ≤ 50 ms、波形/FFT/Seek/`STANDARD` vs `BITPERFECT` 信号链与零泄漏）、`app.player_demo.golden.{d3d11,vulkan,metal}`（`player_demo_standard_100` 与 `player_demo_bitperfect_100` 经人工目视复核）及 `app.player_demo.smoke`。
+- **Phase 3 性能基准套件（`benchmarks/`、`tools/bench/`、`reports/`、`docs/validation/02-player-demo.md`、`KNOWN_ISSUES.md`）**：
+  - 新增 `benchmarks/layout/bench_layout_parse.c`（`bench.layout_parse` / `B-LAYOUT-PARSE`）与 `benchmarks/audio/bench_audio_dsp.c`（`bench.audio_dsp` / `B-AUDIO-DSP`，带计数分配器断言实时回调 0 堆分配），接入 `tools/bench/bench.py`（`--suites list1m,layoutparse,audiodsp`）并在 `tools/bench/test_bench.py` 补齐 Schema 校验单测；
+  - 运行 `bench.py` 生成真实报告 `reports/2026-12-09-phase3-nvidia-geforce-rtx-4070-laptop-gpu-3f69e22eff4c.{json,md}`（已通过 Schema 校验、虚拟显示适配器已匿名化）：`B-LIST-1M` fixed P50 0.019 ms / variable P50 0.015 ms（0 分配）；`B-LAYOUT-PARSE` `.lnvlb` 1,000 节点实例化 P50 1.645 ms（达标），10,000 行 `.lnvl`（6,250 控件 / 1,250 唯一串）解析+语义 P50 57.365 ms（超 20 ms 目标，已诚实登记 **KI-053**）；`B-AUDIO-DSP` P50 0.427% CPU（45.6 µs）/ FFT 16.7 µs / **0 实时堆分配**。
+
+---
+
 ## 2026-12-09 · Neon · T3-LAY-03：Layout v1 运行时加载器、绑定字节码求值器、差量热重载、`ui.h` 增补与 `examples/layout-demo/`（分支 `neon/T3-LAY-03-layout-runtime`，基于并指向 `neon/T3-LAY-02-layout-sema-compiler`）
 
 状态：`in progress`（按已接受的 `RFC-0015` §3、§5、§6 实现 `ui.h` 路径查找/命名处理器增补、`LnvStore` `[index]` 路径与 `[` 段边界前缀通知、`include/lunivect/layout.h`、`Lunivect::Layout`（`src/layout/runtime/`）、`examples/layout-demo/` 与 `fuzz_layout_binary`，并重生成 `docs/api/reference/layout.md`、`schemas/api.schema.json`、`SKILL.md`、`llms.txt`、`llms-full.txt`。本机 Windows 全部 4 个预设 `win-msvc-debug`、`win-msvc-release`（含 `lunivect.dll` 动态库）、`win-msvc-asan`、`win-clang-debug`（开 `-DLNV_WARNINGS_AS_ERRORS=ON` 与 `lnv_all_cpp_unity`）及 `test_check_repo.py`/`test_metagen.py` 全部通过；1,000 节点 `.lnvlb` 加载+实例化在 `win-msvc-release` 实测 **1.62 ms**（≤ 5 ms 目标）；稳态数值绑定 100 轮实测 **0 堆分配**；`.lnvl` 与 `.lnvlb` 离屏渲染逐像素 `memcmp == 0`；`lnv_layout_apply_patch` OOM 注入后立即释放 `new_doc` 在 ASan 下零 UAF、重试收敛且零泄漏；Linux/macOS/Android、`shared.exports` 与 `fuzz_layout_binary` 60 s 冒烟待 CI 验证）。
