@@ -4,20 +4,68 @@
 
 ---
 
-## 2026-12-09 · Neon · T3-ADR-04：`ADR-0016` 草稿（Audio 高质量重采样器选型 + SpeexDSP 1.2.1 实测通带/阻带曲线与零分配探针）+ `RFC-0012` 第 210 行措辞修正（分支 `neon/T3-ADR-04-audio-resampler`，指向 `main`）
+## 2026-12-09 · Neon · T3-ADR-04：`ADR-0016` 按审查意见定稿转 `Accepted`（SpeexDSP 1.2.1 复现程序与原始输出入库、`os_support.h` 分配器钩子实核、官方 1.2.1 tarball 锁定）+ `RFC-0012` 第 210 行措辞修正（分支 `neon/T3-ADR-04-audio-resampler`，指向 `main`）
 
-状态：`in progress`（起草 `docs/adr/0016-audio-resampler.md`（Proposed，未入库任何源码）：在 Windows x64 MSVC `/O2` 下对官方 `SpeexDSP 1.2.1` 实测编译体积（SSE2 11.0 KiB / 标量 12.0 KiB）、44.1→48 kHz 与 96→48 kHz 通带纹波曲线（Q8 仅 `0.0002 dB` / `< 0.0001 dB`）、阻带镜像/混叠衰减（Q8 `≥ 105.7 dB`、`≥ 25 kHz` 最坏 `−106.60 dB`）以及 1,000×256 帧立体声实时零分配探针（`0 alloc / 0 realloc / 0 free`，33.46 µs/块 = 0.63% 周期），并按 PR #106 非阻塞意见将 `docs/rfc/0012-audio-api.md:210` 的"实测"改为"上游给出的指标，待 `ADR-0016` 审定后回填实测值"。本机已过 `check_repo.py`；待 Claude 审定）。
+状态：`in progress`（已按 PR #108 全部 3 条审查意见修订，将 `docs/adr/0016-audio-resampler.md` 转为 `Accepted（2026-12-09，Claude）`，同步登记 `DECISIONS.md` 并合并 `origin/main` 解决 `HANDOFF.md` 冲突；未入库任何 SpeexDSP 源码。本机已用真实 `os_support.h` + 16 字节大小前缀头 + 线程局部守卫路径重跑 `tools/bench/bench_speex_resampler.c` 生成 `reports/2026-12-09-adr0016-speexdsp/measurement_output.txt` 并过 `check_repo.py`；待 Claude 复查打 `merge-on-green`）。
 
-### 官方下载核验记录（AGENTS.md §3 第 7 条，仅用于本地评估未入库）
+### 做了什么（PR #108 审查 3 条落实）
+1. **测量程序与原始输出入库**：新增 `tools/bench/bench_speex_resampler.c`、`reports/2026-12-09-adr0016-speexdsp/measurement_output.txt` 与 `reports/2026-12-09-adr0016-speexdsp/README.md`（写明官方 tarball 下载、SHA-256 核验与复现命令），ADR 表格全部注明数据来源；
+2. **源码实核 `resample.c:64–79` 与 `os_support.h` 分配器钩子路径**：明确禁止定义 `OUTSIDE_SPEEX`，最小文件集增至 7 文件（纳入 `os_support.h`），通过 `OVERRIDE_SPEEX_*` + 16 字节对齐大小前缀头 + 属主线程短生命周期线程局部 `LnvAllocator *`（Debug 断言非音频实时线程）路由分配，`live_after_destroy == 0` 且 RT 期间 `0 alloc / 0 realloc / 0 free`；
+3. **版本锁定**：删去 `7a158783df` 分支，严格锁定官方 `speexdsp-1.2.1.tar.gz`（包裹 TU 先 `#include <stdint.h>` 再 `#include "resample.c"`，不打补丁）。
+
+### 官方下载核验记录（AGENTS.md §3 第 7 条，仅用于本地复现评估未入库）
 - 文件：`speexdsp-1.2.1.tar.gz`（922,584 B）
 - 来源：`https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz`（官方校验文件 `https://downloads.xiph.org/releases/speex/SHA256SUMS.txt`）
 - SHA-256：`8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d`（与官方 `SHA256SUMS.txt` 逐位一致）
 
 ---
 
+## 2026-12-09 · Neon · T3-UI-03：`ListView`、`LnvListModel` 与 `SplitView` 实现及 PR #107 审查修改（分支 `neon/T3-UI-03-listview-splitview`，指向 `main`）
+
+状态：`done (CI)`（PR #107 已合并入 `main`）。
+
+### 做了什么
+- **PR #107 审查修改（16 条逐项落实）**：
+  - **#1（`MOVE` 完整实现）**：`src/ui/widgets/widget_list_view.c` 按 `to_index` 语义实现 `LNV_LIST_CHANGE_MOVE`（含 O(R log R) 选区区间重排、Fenwick 三次翻转零分配块旋转、主选/焦点/锚点与已实例化行下标同步及滚动锚点补偿，仅非法区间降级 `RESET`），补测有/无 `index_of_key` 两种模型；
+  - **#2 + #3（变更下标即时生效与多变更键准确）**：`lnv_wlv_on_model_changed_` 在非重入时即时应用计数/选区/焦点/锚点/已实例化下标/Fenwick 平移，将节点回收、`bind_item`、布局与 `onSelectionChange` 留到 `lnv_ui_update` 阶段 1d，补测通知 `INSERT` 后立刻 `set_selection` 及同帧 `REMOVE`+`INSERT`+`RESET`；
+  - **#4（>4096 选区键上限）**：写入 `metadata/widgets/ListView.json`、重生成 `docs/api/widgets/ListView.md`、`docs/rfc/0014-phase3-widgets-and-list-model.md`，登记 `KI-049` 并补 5,000 行 `Ctrl+A` + `RESET` 测试；
+  - **#5（变高向上滚动锚点稳定）**：`lnv_wlv_sync_window_` 在 Pass 3 测量前后累计锚点行前高度增量差补回 `scroll_pos_d`，补测估高 32 / 实高 60 跳到第 500 行后上滚一格位移恰为 +48 dp；
+  - **#6（语义角色）**：`src/ui/ui_semantics.c` 为 `ListView` 已实例化直接子行赋 `LNV_ROLE_LIST_ITEM` 并映射 `LNV_STATE_SELECTED` → `LNV_SEM_STATE_SELECTED`（已补测）；`SplitView` 虚拟分隔条子语义节点在 `docs/status/feature-matrix.md` 与 `KI-050` 登记；
+  - **#7 + #8（DOM 子节点序与焦点行指示）**：`lnv_wlv_sync_window_` 零分配按升序 `index` 重连子链表（补上滚顺序测试）；`lnv_wlv_draw_` 在 `LNV_STATE_FOCUS_VISIBLE` 时为焦点行绘制 `color.focusRing` 1.5 dp 边框；
+  - **#9 + #10 + #11 + #12（`SplitView` 四项修复）**：`src/ui/widgets/widget_split_view.c` 记录未钳位 `fill` 面板的 `px_per_fill` 并在拖拽时按 `new_px / px_per_fill` 换算权重（补测 `p0≈200, p1≈100, p2≈300`）；保留已折叠面板边缘分隔条并在展开时清除 `LNV_PROP_SPLIT_VIEW_COLLAPSED`（补测同一次拖拽折叠再展开 + 折叠后再拖展开）；支持 `Tab`/`Shift+Tab` 遍历内部分隔条并绘制焦点指示；`Home`/`End` 同时钳位两侧 `[min_px, max_px]`；
+  - **#13 + #14 + #15 + #16**：`include/lunivect/ui.h` 补齐 `LnvListViewDelegate` 所有权注释并重生成 `docs/api/reference/ui.md`；`float scrollOffset` 精度登记 `KI-051`；Fenwick 改为 2× 扩容并在修改 `orientation` 时清空；PR 描述补充 39 张 Gallery Golden 变更说明与 CI run id。
+- **公共 C API 与元数据管线（RFC-0014 §2–§6）**：
+  - `include/lunivect/ui.h`：新增 `LNV_WIDGETS_EXTENDED = 0x4u`、9 个语义角色（`LNV_ROLE_LIST_ITEM`..`LNV_ROLE_TAB_PANEL`）、`LNV_POPUP_SCRIM = 0x8u`、`LnvListModel` SPI（含可选 `index_of_key`）、`LnvListViewDelegate`、`LnvListSelectionEventArgs` / `LnvListItemEventArgs` / `LnvSplitResizeEventArgs` 及 9 个 `lnv_list_view_*` 函数；
+  - `metadata/widgets/{ListView,SplitView}.json`、`metadata/ids.json`、`metadata/metadata.schema.json`、`metadata/themes/{light,dark,high_contrast}.json`、`tools/metagen/`：新增 `ListView`/`SplitView` 元数据与主题令牌（`color.scrim`、`color.splitter`、`color.splitter.hover`、`color.list.selected`、`color.list.hover`），重生成全部 38 份元数据产物与 API 参考文档；
+  - `src/ui/ui_registry.c` / `src/ui/ui_props.c`：支持同名共享属性的类级默认值覆盖（如 `ListView.orientation` 默认 `vertical`，与 `Slider`/`SplitView` 默认 `horizontal` 互不干扰）；`src/ui/ui_draw.c` 与 `src/ui/ui_popup.c` 接入 `LNV_POPUP_SCRIM` 模态遮罩绘制。
+- **`ListView` 虚拟化实现（`src/ui/widgets/widget_list_view.c`）**：
+  - 仅实例化可见区 + 两侧过扫描区行并按 `viewType` 池化复用；等高（`itemExtent > 0`）O(1) 定位、零行数组；变高（`itemExtent == 0`）惰性分配 Fenwick 树支持 100 万行 O(log N) 定位与测量更新；
+  - `lnv_ui_update` 阶段 1d 批量合并模型变更（`INSERT`/`REMOVE`/`UPDATE`/`MOVE`/`RESET`）、按锚点维护滚动位置；提供 `index_of_key` 时 `RESET` 按键重映射选区/焦点/锚点，否则清空选区并回顶；范围压缩多选（含 `Shift`/`Ctrl`/`Ctrl+A`）与键盘导航/回车激活；仅暴露已实例化行语义。
+- **`SplitView` 实现（`src/ui/widgets/widget_split_view.c`）**：
+  - 支持横/纵多面板、`SplitView.size`/`minSize`（默认 `48 dp`）/`maxSize`（默认 `auto`）/`collapsible`/`collapsed` 附加属性、嵌套 `SplitView` 安全复用暂存栈（ASan 实测通过）、`liveResize=true/false` 拖拽与悬停光标切换、键盘微调与 `Home`/`End` 折叠、RTL 镜像。
+- **测试、基准与 Gallery**：
+  - `tests/ui/widgets/test_widgets_extended.c`（`ui.widgets.extended`）：覆盖注册与语义、两层稳态分配口径（Tier 1 无文字行 200 帧滚动 **0 堆分配**；Tier 2 带文字行来回滚动 10,000 行活跃字节增长 **0**）、100 万行等高与变高、`RESET`（有/无 `index_of_key`）与滚动锚定、`SplitView` 拖拽零分配/折叠/嵌套/RTL/键盘、`LNV_POPUP_SCRIM`；
+  - `benchmarks/ui/bench_list_1m.c` 与 `tools/bench/bench.py`（`B-LIST-1M`，标准报告 `reports/2026-12-09-list1m-nvidia-geforce-rtx-4070-laptop-gpu-98e8e246aa1b.{json,md}`）：Windows Release 实测 100 万行等高 P50 **0.021 ms** / P99 **0.057 ms** / `steady_state_heap_allocs=0` / `live_heap=0.2168 MiB`；100 万行变高 Fenwick P50 **0.019 ms** / P99 **0.080 ms** / `steady_state_heap_allocs=0` / `live_heap=7.8403 MiB`；
+  - `apps/gallery/gallery_pages.{h,c}` 与 `tests/apps/test_gallery.c`：新增第 9 页 `List & Split`（2,000 条合成曲目 `ListView` + 嵌套横/纵 `SplitView` 详情联动），新增 `gallery_extended_100` 与 `gallery_extended_dark_100`（D3D11 + Vulkan lavapipe 均已通过并目视复核，Metal CI 已过）。
+
+---
+
+## 2026-12-09 · Neon · T3-ADR-03：`ADR-0015` 按审查意见修改并转 `Accepted`（Media 音频四层边界、自研元数据解析器、输入上限与链接器 map 零链接验证）（分支 `neon/T3-ADR-03-media-audio-layers`，指向 `main`）
+
+状态：`done (CI)`（PR #105 已合并；已按 PR #105 审查意见完成全部 12 项修改，将 `docs/adr/0015-media-audio-layers-and-metadata.md` 状态改为 `Accepted（2026-12-09，Claude）`，同步登记 `DECISIONS.md` 与 `docs/status/feature-matrix.md`（Layer 4 `LNV_MEDIA_FFMPEG` 登记 `not started`））。
+
+### 做了什么
+- `docs/adr/0015-media-audio-layers-and-metadata.md`（12 条逐项落实）：
+  - **#1–#4（平台接口与 Layer 4）**：macOS 改为 `AudioFileOpenWithCallbacks` + `ExtAudioFileWrapAudioFileID`；Android 区分 API 28+（`AMediaDataSource` + `AMediaExtractor_setDataSourceCustom`）与 API 26–27（仅 fd 的 `AMediaExtractor_setDataSourceFd`，其余返回 `LNV_ERR_UNSUPPORTED`）；Layer 3 改为运行时探测（`lnv_media_audio_caps()` 报告实测结果）；Phase 3 不加空转 `LNV_MEDIA_FFMPEG` 开关并登记 `feature-matrix.md` 为 `not started`；
+  - **#5–#6（元数据规则）**：ID3v2 编码 0 与 ID3v1 除转 UTF-8 外保留原始字节与旧式 8 位编码标志（由应用按用户代码页解码，Media 不内置码表）；串接 Ogg 时长报告 `0`（未知），Opus 时长减去 `pre-skip`（具体 API 留给 `RFC-0013`）；
+  - **#7–#10（输入硬上限确定性规则）**：音频流参数按损坏（0 声道/0 采样率 → `INVALID_DATA`）、超支持（>8 声道或采样率不在 8k–384k Hz → `UNSUPPORTED`）、帧数超限/溢出（`LIMIT_EXCEEDED`）各定唯一错误码；`read_frames > 65,536` 自动短读返回最多 65,536 帧；区分保留字节（单封面 ≤ 16 MiB、封面总计 ≤ 32 MiB/8 张、文本总计 ≤ 1 MiB）与读取字节（可 seek 跳过不计入，超大 ID3v2 最高 256 MiB 按头跳过保证音频照常播放），元数据单项超限仅跳过并置 `truncated = true` 返回 `LNV_OK`；取消流式源 4 GiB 上限以保 RF64 > 4 GiB 支持（仅限内存源 ≤ 1 GiB 与解析器内部缓冲）；
+  - **#11–#12（零链接验证）**：改为三桌面平台独立 `LNV_ENABLE_MEDIA=OFF` CI 构建任务，主用链接器 map 文件（MSVC `/MAP`、GNU ld/LLD `-Wl,-Map=`、ld64 `-Wl,-map,`）验证零 `lnv_dr_libs`/`lnv_ogg`/`lnv_opus`/`lnv_vorbis`/`src/media/` 目标文件，并在 `LNV_ENABLE_MEDIA=ON` 构建用 `--expect-present` 反证，同时保留导入表/`DT_NEEDED`/`otool -L` 检查动态依赖。
+
+---
+
 ## 2026-12-09 · Neon · T3-RFC-01：`RFC-0012` 按审查意见修改并转 `Accepted`（Audio 公共 API + `07-memory-and-lifetime.md` 句柄标签拆分 + `DECISIONS.md`）（分支 `neon/T3-RFC-01-audio-api`，指向 `main`）
 
-状态：`in progress`（已按 PR #106 审查意见完成 Claude 3 项未决问题定稿与全部 16 项修改，将 `docs/rfc/0012-audio-api.md` 状态改为 `Accepted（2026-12-09，Claude）`，并在同 PR 同步更新 `docs/architecture/07-memory-and-lifetime.md` §1（`0x60–0x67` Audio / `0x68–0x6F` Media）、`DECISIONS.md` 与 `docs/status/feature-matrix.md`（Android `BITPERFECT` 登记 `not started` / Phase 3 返回 `LNV_ERR_UNSUPPORTED`），合并 `origin/main`（含 PR #104）。本机已过 `check_repo.py`；待 Claude 复查后打 `merge-on-green`）。
+状态：`done (CI)`（PR #106 已合并；已完成 Claude 3 项未决问题定稿与全部 16 项修改，将 `docs/rfc/0012-audio-api.md` 状态改为 `Accepted（2026-12-09，Claude）`，并在同 PR 同步更新 `docs/architecture/07-memory-and-lifetime.md` §1（`0x60–0x67` Audio / `0x68–0x6F` Media）、`DECISIONS.md` 与 `docs/status/feature-matrix.md`（Android `BITPERFECT` 登记 `not started` / Phase 3 返回 `LNV_ERR_UNSUPPORTED`））。
 
 ### 做了什么
 - `docs/rfc/0012-audio-api.md`（16 条逐项落实）：
@@ -44,7 +92,7 @@
 
 ## 2026-12-09 · Neon · T3-ADR-01：`ADR-0013` 写入决定转 `Accepted`（Audio 设备后端与基础解码归属 Media）+ `phase3-taskbook.md` 4 处更新（分支 `neon/T3-ADR-01-audio-backend`，基于并指向 `neon/T3-DOC-phase3-taskbook`）
 
-状态：`in progress`（已按 PR #102 审查意见将 Claude 的方案 A + 5 条强制条件写入 `docs/adr/0013-audio-backend-and-decoders.md` 并转 `Accepted（2026-12-09，Claude）`，体积拆分为 Audio 约 +156 KiB / Media 基础解码约 +196 KiB，同步登记 `DECISIONS.md` 与 `TECH_DEBT.md`（`TD-018` 原生 PipeWire），并合入已解决 `HANDOFF.md` 冲突的 PR #101 分支。本机已过 `check_repo.py`；待 Claude 核对后打 `merge-on-green`）。
+状态：`done (CI)`（PR #102 已合并；已将 Claude 的方案 A + 5 条强制条件写入 `docs/adr/0013-audio-backend-and-decoders.md` 并转 `Accepted（2026-12-09，Claude）`，体积拆分为 Audio 约 +156 KiB / Media 基础解码约 +196 KiB，同步登记 `DECISIONS.md` 与 `TECH_DEBT.md`（`TD-018` 原生 PipeWire））。
 
 ### 做了什么
 - `docs/adr/0013-audio-backend-and-decoders.md`：完整对比 6 个设备后端候选与 3 类基础解码候选，实测 `miniaudio` 仅设备层 +156.5 KiB、含 WAV/FLAC/MP3 解码 +352.0 KiB，逐项点出 `miniaudio 0.11.26` 两处源码实测缺口（回调不传硬件呈现时间戳、Core Audio 无 `kAudioDevicePropertyHogMode`，但 `ma_device` 公开底层后端句柄），推荐方案 A（`miniaudio` 低层 `ma_device` + 内置解码 + 薄平台时钟/hog 补充，零 `ma_*` 符号导出）；
@@ -54,7 +102,7 @@
 
 ## 2026-12-09 · Neon · Phase 3 准备：`docs/tasks/phase3-taskbook.md` 草稿（分支 `neon/T3-DOC-phase3-taskbook`，指向 `main`）
 
-状态：`in progress`（按 `ROADMAP.md` Phase 3 Opus 路线与 `docs/tasks/phase2-taskbook.md` 格式起草 `docs/tasks/phase3-taskbook.md` 并在 `docs/README.md` 登记索引；仅文档，不含实现代码。本机已通过 `check_repo.py`；待 Claude 审定）。
+状态：`done (CI)`（PR #101 已合并；按 `ROADMAP.md` Phase 3 Opus 路线与 `docs/tasks/phase2-taskbook.md` 格式起草 `docs/tasks/phase3-taskbook.md` 并在 `docs/README.md` 登记索引）。
 
 ### 做了什么
 - `docs/tasks/phase3-taskbook.md`：覆盖方向与取舍、通用规则（含实时音频安全与 fuzz 门禁）、执行顺序依赖图与分批计划、3 份前置依赖 ADR 草稿（`ADR-0013` Audio 输出/基础解码、`ADR-0014` 变速变调/FFT/扩展解码、`ADR-0015` Media 音频与元数据）、4 份前置 RFC 编号规划（`RFC-0012` Audio、`RFC-0013` Media 音频、`RFC-0014` Phase 3 控件、`RFC-0015` Layout v1）、全部 11 项执行任务（范围/交付/可自动化验收与人工验收项区分）、负责人事项清单及对齐 `ROADMAP.md` 的 Phase 3 DoD；

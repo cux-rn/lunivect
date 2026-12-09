@@ -76,8 +76,9 @@
 | Text | FreeType 属主线程灰度光栅化（1/4 px 亚像素、`NONE`/`LIGHT` 提示、合体粗体/斜体、`> 512 px` 超限保护）、`FT_Outline_Decompose` y 向下矢量轮廓（`LnvPathData`）、`lnv_text_layout_engine`/`lnv_text_engine_context` 与上下文唯一 `lnv_font_face_id`、`fuzz_font` 与 `fuzz_text_layout`（T2-TEXT-01 PR 4 + T2-R2D-03，RFC-0008 §7–§8） | done（PR #57、#58、#67，CI） | 2 |
 | Text | 彩色字形（`LNV_GLYPH_RASTER_COLOR`、`lnv_font_face_has_color`、COLRv1 全节点/28 合成模式/3 渐变×3 延伸/Var 节点/ClipBox 与防环超限保护、> 4 MiB 临时缓冲自动释放、COLRv0、CBDT/sbix 经 HarfBuzz 子字体 + 可选 `Lunivect::Image`、UTS #51 Emoji 呈现方式与系统 Emoji 字体、字体面引擎归属校验，T2-TEXT-02 PR 1，RFC-0008 §4/§7） | done（PR #70、#71、#72，CI：Windows 4 配置含 ASan、Linux 4 配置含 ASan/TSan、macOS、Android arm64 构建、`LNV_ENABLE_IMAGE=OFF`、`LNV_BUILD_SHARED=ON`、`fuzz_font` 与 `seguiemj.ttf` 51 字形全过；Release 实测 32 px 0.148 ms/字形、128 px 1.284 ms/字形，见 `reports/2026-12-07-text-colrv1-bench.md`；未在 Android 实机上运行） | 2 |
 | Text | 竖排、断字、Ruby、SVG-in-OT | not planned (1.0) | — |
-| UI | 核心与基础控件 | in progress（T2-UI-01 PR 1–3：节点树、8 层属性系统、动画层、样式主题、两遍布局引擎与 7 个内置布局容器；输入绘制与基础控件待 PR 4–5 与 T2-UI-02 实现） | 2 |
-| UI | 高级控件（Studio 所需） | not started | 3 |
+| UI | 核心与基础控件 | done（PR #83–#94，CI：节点树、8 层属性与动画层、主题样式缓存、两遍布局、事件/焦点/命令/手势、绑定/弹出层/语义树与 14 个 Phase 2 基础控件） | 2 |
+| UI | Phase 3 扩展控件：`ListView`（`LnvListModel`）、`SplitView`（`LNV_WIDGETS_EXTENDED`、`LNV_POPUP_SCRIM`） | in progress（PR #107；`SplitView` 分隔条虚拟语义子节点 `LNV_ROLE_SPLITTER` 暂未实现，因语义树当前与 `LnvNode` 1:1 映射，见 KI-050） | 3 |
+| UI | 高级控件（`Menu`/`Dialog`/`TabView` 等） | not started | 3 |
 | UI | 无障碍（Windows UIA） | not started | 4 |
 | Layout | 语言、编译器、LSP、二进制、热重载 | not started | 3 |
 | App | `lnv_app_*`/`lnv_window_*`（RFC-0003）：平台 + 一个 GPU 设备、每窗口交换链、09 §2 的单线程循环（帧外等名额 → 采样输入 → 逐窗口渲染）、`ON_DEMAND`/`CONTINUOUS` 与回调请求的动画帧、空闲时无超时睡眠、交换链跟随像素尺寸、回调中销毁窗口、关闭/退出的默认处理、任意线程 `lnv_app_quit`/`lnv_app_wake` | done（PR #16、#41，CI：`app.args`；`conformance.app` 8 项在 Windows、Linux 的 Xvfb/weston 与 macOS（Metal）上通过；本机 Windows 空闲 500 ms 只唤醒 1 次（退出）、0 帧） | 1 |
@@ -93,7 +94,8 @@
 | Animation | 时间线（Storyboard 多轨道编排与标记事件） | not started | 4 |
 | Audio | 输出设备、四种播放模式、内容时钟、混音/DSP/分析（RFC-0012、ADR-0013/0014） | not started | 3 |
 | Audio | Android `BITPERFECT`（API 34+ Java `AudioMixerAttributes`，仅限 USB 设备） | not started（Phase 3 Android 上 `LNV_AUDIO_MODE_BITPERFECT` 返回 `LNV_ERR_UNSUPPORTED`，因 AAudio 独占不等于 bit-perfect；RFC-0012 §3.2） | 4+ |
-| Media | 全部 | not started | 5 |
+| Media | 音频解码（Layer 1–3：`dr_libs`、`xiph`、平台框架）与自研只读元数据解析器（ADR-0015） | not started | 3 |
+| Media | 可选动态 FFmpeg 后端（Layer 4、`LNV_MEDIA_FFMPEG`；Linux 桌面 AAC/ALAC 等扩展容器与视频，ADR-0008 / ADR-0015） | not started（Phase 3 不提供该开关；Linux 桌面 AAC/ALAC 返回 `LNV_ERR_UNSUPPORTED`） | 4–5 |
 | Game2D | 全部 | not started | 4 |
 | Render3D / Scene3D | 全部 | not started | 6 |
 | Inspect | 全部 | not started | 3 |

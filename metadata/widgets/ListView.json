@@ -1,0 +1,27 @@
+{
+  "name": "ListView",
+  "since": "0.2",
+  "stability": "experimental",
+  "category": "advanced",
+  "summary": "Virtualized scrollable list supporting fixed and variable item extents, view-type recycling, and range selection.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "list" },
+  "properties": [
+    { "name": "orientation", "type": "Enum", "default": "vertical", "values": ["horizontal", "vertical"], "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Primary scroll and item layout axis." },
+    { "name": "itemExtent", "type": "Float", "default": 0.0, "min": 0.0, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Fixed item extent in DIP (> 0 enables O(1) path; 0 uses variable-extent Fenwick tree)." },
+    { "name": "estimatedItemExtent", "type": "Float", "default": 32.0, "min": 1.0, "affects": ["measure", "arrange"], "bindable": true, "doc": "Estimated item extent in DIP for unmeasured rows in variable-extent mode." },
+    { "name": "overscan", "type": "Float", "default": 0.0, "min": 0.0, "affects": ["arrange"], "bindable": true, "doc": "Extra offscreen buffer in DIP on each side (0 = auto 1x viewport extent)." },
+    { "name": "gap", "type": "Float", "default": 0.0, "min": 0.0, "affects": ["measure", "arrange"], "bindable": true, "doc": "Spacing between consecutive items in DIP." },
+    { "name": "selectionMode", "type": "Enum", "default": "single", "values": ["none", "single", "multiple"], "affects": ["semantics"], "bindable": true, "doc": "Item selection policy. On RESET with index_of_key, key-remapping preserves up to 4096 selected rows; larger selections degrade to preserving only the primary row (KI-049)." },
+    { "name": "scrollOffset", "type": "Point", "default": [0.0, 0.0], "affects": ["arrange", "render"], "bindable": true, "animatable": true, "doc": "Current scroll offset in DIP (active axis is y for vertical, x for horizontal)." },
+    { "name": "scrollBarVisibility", "type": "Enum", "default": "auto", "values": ["auto", "always", "never"], "affects": ["render"], "bindable": true, "doc": "Main-axis scrollbar display policy." }
+  ],
+  "events": [
+    { "name": "onSelectionChange", "args": "LnvListSelectionEventArgs", "routing": "bubble", "doc": "Raised when the selected index set changes." },
+    { "name": "onItemActivate", "args": "LnvListItemEventArgs", "routing": "bubble", "doc": "Raised when an item is activated by double-click or Enter." },
+    { "name": "onScroll", "args": "LnvScrollEventArgs", "routing": "bubble", "doc": "Raised when scrollOffset changes." }
+  ],
+  "states": ["hover", "focused", "focusVisible", "disabled"]
+}

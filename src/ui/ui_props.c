@@ -164,6 +164,21 @@ static void lnv_uiprop_get_effective_ex_(const LnvUi *ui, const LnvUiNode_ *n, c
         }
     }
     if (out_source != NULL) *out_source = LNV_SOURCE_DEFAULT;
+    {
+        uint32_t cslot = n->class_slot;
+        while (cslot != UINT32_MAX) {
+            const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, cslot);
+            uint32_t k;
+            if (cls == NULL) break;
+            for (k = 0u; k < cls->prop_default_count; ++k) {
+                if (cls->prop_defaults[k].prop_id == prop->id) {
+                    lnv_uival_materialize_(ui, &cls->prop_defaults[k].value, out_value);
+                    return;
+                }
+            }
+            cslot = cls->base_slot;
+        }
+    }
     lnv_uival_materialize_(ui, &prop->default_val, out_value);
     if (prop->id == LNV_PROP_FOCUSABLE && out_value->type == LNV_VALUE_BOOL) {
         const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);

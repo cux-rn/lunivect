@@ -77,7 +77,9 @@
           "enum": [
             "generic", "group", "window", "text", "image", "button", "checkbox",
             "radio", "switch", "slider", "progress", "text_field", "scroll_view",
-            "tooltip", "link", "list", "canvas"
+            "tooltip", "link", "list", "canvas",
+            "list_item", "splitter", "menu", "menu_item", "separator", "dialog",
+            "tab_list", "tab", "tab_panel"
           ]
         },
         "nameFrom": {

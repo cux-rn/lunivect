@@ -315,7 +315,7 @@ LnvResult lnv_ui_open_popup(LnvUi *ui, const LnvPopupDesc *desc)
     r = lnv_ui_check_mutable_(ui, "lnv_ui_open_popup");
     if (r != LNV_OK) return r;
     if (desc->size < sizeof(LnvPopupDesc) || desc->placement > LNV_POPUP_POINTER ||
-        (desc->flags & ~(LNV_POPUP_MODAL | LNV_POPUP_LIGHT_DISMISS | LNV_POPUP_NO_FOCUS)) != 0u ||
+        (desc->flags & ~(LNV_POPUP_MODAL | LNV_POPUP_LIGHT_DISMISS | LNV_POPUP_NO_FOCUS | LNV_POPUP_SCRIM)) != 0u ||
         !isfinite(desc->offset.x) || !isfinite(desc->offset.y)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_open_popup: invalid popup desc");
     }

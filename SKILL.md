@@ -384,6 +384,7 @@ Key verification targets shipped in Phase 2:
 | `Grid` | `LNV_WIDGET_GRID` | `Control` | `layout` | `multiple` | no | Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups. |
 | `Icon` | `LNV_WIDGET_ICON` | `Control` | `display` | `none` | no | Vector or glyph icon rendered at a specified DIP size using the inherited foreground color. |
 | `Image` | `LNV_WIDGET_IMAGE` | `Control` | `display` | `none` | no | Displays a borrowed Render2D image with configurable fit mode and optional tint. |
+| `ListView` | `LNV_WIDGET_LIST_VIEW` | `Control` | `advanced` | `none` | yes | Virtualized scrollable list supporting fixed and variable item extents, view-type recycling, and range selection. |
 | `Panel` | `LNV_WIDGET_PANEL` | `Control` | `container` | `single` | no | Styled single-child surface container with background, border, corner radius, and padding. |
 | `ProgressBar` | `LNV_WIDGET_PROGRESS_BAR` | `Control` | `display` | `none` | no | Determinate or indeterminate linear progress indicator. |
 | `RadioButton` | `LNV_WIDGET_RADIO_BUTTON` | `Control` | `input` | `none` | yes | Mutually exclusive option control grouped by groupName within an enclosing container. |
@@ -391,6 +392,7 @@ Key verification targets shipped in Phase 2:
 | `Row` | `LNV_WIDGET_ROW` | `Control` | `layout` | `multiple` | no | Horizontal flex-like linear layout container with optional wrapping and baseline alignment. |
 | `ScrollView` | `LNV_WIDGET_SCROLL_VIEW` | `Control` | `layout` | `single` | no | Scrollable viewport container clipping a single content child with configurable horizontal and vertical scrollbars. |
 | `Slider` | `LNV_WIDGET_SLIDER` | `Control` | `input` | `none` | yes | Continuous or stepped range input control supporting pointer drag and keyboard stepping. |
+| `SplitView` | `LNV_WIDGET_SPLIT_VIEW` | `Control` | `layout` | `multiple` | yes | Multi-pane split container with draggable splitters, Length min/max bounds, collapse, and RTL support. |
 | `Stack` | `LNV_WIDGET_STACK` | `Control` | `layout` | `multiple` | no | Overlay layout container that stacks children on top of each other using their hAlign and vAlign. |
 | `Switch` | `LNV_WIDGET_SWITCH` | `Control` | `input` | `none` | yes | Immediate-effect on/off toggle switch with animated thumb transition. |
 | `Text` | `LNV_WIDGET_TEXT` | `Control` | `display` | `none` | no | Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering. |
@@ -402,9 +404,9 @@ Key verification targets shipped in Phase 2:
 
 | Theme | Enum | Tokens | Rules |
 |---|---|---|---|
-| Default Dark | `LNV_BUILTIN_THEME_DARK` | 24 | 22 |
-| High Contrast | `LNV_BUILTIN_THEME_HIGH_CONTRAST` | 24 | 22 |
-| Default Light | `LNV_BUILTIN_THEME_LIGHT` | 24 | 22 |
+| Default Dark | `LNV_BUILTIN_THEME_DARK` | 29 | 24 |
+| High Contrast | `LNV_BUILTIN_THEME_HIGH_CONTRAST` | 29 | 24 |
+| Default Light | `LNV_BUILTIN_THEME_LIGHT` | 29 | 24 |
 
 ## 9. Public C API Module Index (Generated)
 
@@ -420,4 +422,4 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `platform` | `lunivect/platform.h` | 35 | 16 |
 | `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 41 | 17 |
 | `text` | `lunivect/text.h` | 30 | 35 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_widgets.h` | 128 | 58 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_widgets.h` | 139 | 68 |
