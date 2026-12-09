@@ -1,5 +1,5 @@
 /*
- * Lunivect Audio tests entry point (T3-AUD-01, RFC-0012).
+ * Lunivect Audio tests entry point (T3-AUD-01 / T3-AUD-02, RFC-0012).
  * SPDX-License-Identifier: MIT
  */
 #include "lnv_test.h"
@@ -9,6 +9,8 @@ LNV_DECLARE_SUITE(audio_bitperfect)
 LNV_DECLARE_SUITE(audio_clock)
 LNV_DECLARE_SUITE(audio_resampler)
 LNV_DECLARE_SUITE(audio_concurrency)
+LNV_DECLARE_SUITE(audio_dsp)
+LNV_DECLARE_SUITE(audio_analysis)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(audio_core),
@@ -16,6 +18,8 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(audio_clock),
     LNV_SUITE_REF(audio_resampler),
     LNV_SUITE_REF(audio_concurrency),
+    LNV_SUITE_REF(audio_dsp),
+    LNV_SUITE_REF(audio_analysis),
 };
 
 int main(int argc, char **argv)

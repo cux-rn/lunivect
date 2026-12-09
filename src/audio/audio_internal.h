@@ -17,6 +17,7 @@ LNV_EXTERN_C_BEGIN
 /* ==== Internal Constants ===================================================================== */
 
 #define LNV_AUDIO_MAX_TAPS              16u
+#define LNV_AUDIO_MAX_DSPS              128u
 #define LNV_AUDIO_CMD_RING_CAP          512u   /* power of 2 */
 #define LNV_AUDIO_RT_EVENT_RING_CAP     256u   /* power of 2 */
 #define LNV_AUDIO_CLOCK_HIST_CAP        512u   /* power of 2; >= 2.7 s @ 48 kHz / 256 frames */
@@ -233,6 +234,11 @@ typedef struct LnvAudioStreamRt_ {
     uint32_t            resample_out_cap;
     uint32_t            resampler_latency_frames;
 
+    /* Pre-allocated scratch for stream-attached Stretch DSP (up to 2x tempo input; zero RT alloc). */
+    float              *stretch_in_buf;
+    uint32_t            stretch_in_cap;
+    double              stretch_in_accum;
+
     /* Owner-only pending seek, gain/pan & disconnect state (NEVER touched by RT thread). */
     float               owner_gain_target;
     float               owner_pan;
@@ -284,17 +290,21 @@ typedef struct LnvAudioBusRt_ {
     bool         active;
 } LnvAudioBusRt_;
 
+typedef struct LnvAudioFftState_ LnvAudioFftState_;
+
 typedef struct LnvAudioTapRt_ {
     /* Intrusive epoch-retirement links (owner-thread only; zero heap alloc on destroy). */
     struct LnvAudioTapRt_ *retire_next;
     uint64_t               retire_epoch;
 
-    uint64_t     handle_id;
-    uint32_t     slot_index;
-    uint32_t     bus_index;
-    uint32_t     channels;
-    uint32_t     fft_size;
-    float        smoothing;
+    uint64_t          handle_id;
+    uint32_t          slot_index;
+    uint32_t          bus_index;
+    uint32_t          channels;
+    uint32_t          fft_size;
+    LnvAudioFftWindow window;
+    bool              a_weighting;
+    float             smoothing;
 
     /* RT-owned smoothing accumulator (not shared). */
     float        rt_peak_lin[LNV_AUDIO_MAX_CHANNELS];
@@ -312,7 +322,116 @@ typedef struct LnvAudioTapRt_ {
     uint32_t     ring_mask;
     LnvAtomicU64 ring_write_pos;
     LnvAtomicU64 ring_read_pos;
+
+    /* Owner-only FFT engine state (NEVER touched by RT thread). */
+    LnvAudioFftState_ *fft_state;
 } LnvAudioTapRt_;
+
+/* ==== DSP Node Runtime Structures (T3-AUD-02, RFC-0012 §5.4, ADR-0014) ======================= */
+
+typedef struct LnvAudioDspRetireBlob_ {
+    struct LnvAudioDspRetireBlob_ *next;
+    uint64_t                       retire_cb_seq;
+    void                         (*free_fn)(const LnvAllocator *alloc, void *ptr);
+    void                          *ptr;
+} LnvAudioDspRetireBlob_;
+
+typedef struct LnvAudioEqBandCoeff_ {
+    float b0;
+    float b1;
+    float b2;
+    float a1;
+    float a2;
+    bool  active;
+} LnvAudioEqBandCoeff_;
+
+typedef struct LnvAudioEqConfig_ {
+    LnvAudioDspRetireBlob_ retire_node; /* intrusive node so retiring never allocates */
+    uint32_t               band_count;
+    LnvAudioEqBandCoeff_   bands[LNV_AUDIO_MAX_EQ_BANDS];
+} LnvAudioEqConfig_;
+
+typedef struct LnvAudioEqState_ {
+    uint32_t     max_bands;
+    uint32_t     channels;
+    uint32_t     sample_rate;
+    LnvAtomicPtr active_cfg;    /* const LnvAudioEqConfig_ * */
+    LnvAudioEqConfig_ *owner_cfg;
+    float        z1[LNV_AUDIO_MAX_EQ_BANDS][LNV_AUDIO_MAX_CHANNELS];
+    float        z2[LNV_AUDIO_MAX_EQ_BANDS][LNV_AUDIO_MAX_CHANNELS];
+} LnvAudioEqState_;
+
+typedef struct LnvAudioLimiterState_ {
+    uint32_t     channels;
+    uint32_t     sample_rate;
+    uint32_t     max_lookahead_frames;
+    uint32_t     delay_cap; /* power of 2 > max_lookahead_frames */
+    uint32_t     delay_mask;
+
+    /* Atomic scalar config (owner writes via seqlock, RT reads lock-free). */
+    LnvAtomicU64 cfg_seq;
+    LnvAtomicU32 ceiling_lin_bits;
+    LnvAtomicU32 lookahead_frames;
+    LnvAtomicU32 release_coeff_bits;
+
+    /* Owner-side shadow copy for chain latency computation. */
+    uint32_t     owner_lookahead_frames;
+
+    /* Pre-allocated RT buffers (NEVER allocated on RT thread). */
+    float       *delay_buf;   /* [delay_cap * channels] */
+    uint64_t    *deque_idx;   /* [delay_cap] monotonic max-peak deque frame indices */
+    float       *deque_val;   /* [delay_cap] monotonic max-peak deque peak amplitudes */
+    uint32_t     deque_head;
+    uint32_t     deque_tail;
+    uint64_t     frame_cursor;
+    float        rt_env_gain;
+    uint32_t     rt_applied_lookahead;
+} LnvAudioLimiterState_;
+
+typedef struct LnvAudioStretchInst_ LnvAudioStretchInst_;
+
+typedef struct LnvAudioStretchState_ {
+    uint32_t               channels;
+    uint32_t               sample_rate;
+    LnvAtomicPtr           active_inst; /* LnvAudioStretchInst_ * */
+    LnvAudioStretchInst_  *owner_inst;
+    bool                   owner_cheaper_mode;
+    float                  owner_tempo;
+    float                  owner_pitch_semitones;
+    uint32_t               owner_input_latency;
+    uint32_t               owner_output_latency;
+
+    /* Atomic RT parameters (owner writes, RT reads). */
+    LnvAtomicU32           tempo_bits;
+    LnvAtomicU32           pitch_bits;
+    LnvAtomicU32           reset_req_gen;
+
+    /* RT-owned shadow to detect pitch changes & reset requests. */
+    float                  rt_last_pitch;
+    uint32_t               rt_seen_reset_gen;
+    LnvAudioStretchInst_  *rt_last_inst;
+} LnvAudioStretchState_;
+
+typedef struct LnvAudioDspRt_ {
+    /* Intrusive epoch-retirement links (owner-thread only; zero heap alloc on destroy). */
+    struct LnvAudioDspRt_ *retire_next;
+    uint64_t               retire_epoch;
+
+    uint64_t        handle_id;
+    uint32_t        slot_index;
+    LnvAudioDspKind kind;
+    bool            attached_to_stream;
+    uint64_t        target_handle_id; /* stream or bus handle id */
+    uint32_t        target_slot;      /* stream slot or bus slot */
+    uint64_t        creation_order;   /* preserves chain execution order */
+
+    bool            owner_bypass;
+    LnvAtomicU32    bypass;           /* 0 = active, 1 = bypassed */
+
+    LnvAudioEqState_      *eq;
+    LnvAudioLimiterState_ *limiter;
+    LnvAudioStretchState_ *stretch;
+} LnvAudioDspRt_;
 
 /* Immutable mixing graph snapshot swapped atomically by owner, reclaimed via epoch. */
 typedef struct LnvAudioGraphSnapshot_ {
@@ -325,9 +444,13 @@ typedef struct LnvAudioGraphSnapshot_ {
     uint64_t           epoch;
     uint32_t           stream_count;
     LnvAudioStreamRt_ *streams[LNV_AUDIO_MAX_STREAMS];
+    uint32_t           stream_dsp_counts[LNV_AUDIO_MAX_STREAMS];
+    LnvAudioDspRt_    *stream_dsps[LNV_AUDIO_MAX_STREAMS][LNV_AUDIO_MAX_DSPS_PER_NODE];
     uint32_t           bus_count;
     uint32_t           bus_order[LNV_AUDIO_MAX_BUSES]; /* topological child -> parent, master last */
     LnvAudioBusRt_    *buses[LNV_AUDIO_MAX_BUSES];
+    uint32_t           bus_dsp_counts[LNV_AUDIO_MAX_BUSES];
+    LnvAudioDspRt_    *bus_dsps[LNV_AUDIO_MAX_BUSES][LNV_AUDIO_MAX_DSPS_PER_NODE];
     uint32_t           tap_count;
     LnvAudioTapRt_    *taps[LNV_AUDIO_MAX_TAPS];
     int64_t            dsp_latency_ns;
@@ -384,6 +507,12 @@ typedef struct LnvAudioTapSlot_ {
     LnvAudioTapRt_ *rt;
 } LnvAudioTapSlot_;
 
+typedef struct LnvAudioDspSlot_ {
+    bool            occupied;
+    uint32_t        generation;
+    LnvAudioDspRt_ *rt;
+} LnvAudioDspSlot_;
+
 /* ==== Backend SPI ============================================================================ */
 
 typedef struct LnvAudioBackendVtbl_ LnvAudioBackendVtbl_;
@@ -416,11 +545,14 @@ struct LnvAudioOutput {
     LnvAudioStreamSlot_  streams[LNV_AUDIO_MAX_STREAMS];
     LnvAudioBusSlot_     buses[LNV_AUDIO_MAX_BUSES];
     LnvAudioTapSlot_     taps[LNV_AUDIO_MAX_TAPS];
+    LnvAudioDspSlot_     dsps[LNV_AUDIO_MAX_DSPS];
+    uint64_t             next_dsp_order;
 
     /* Pre-allocated snapshot pool + intrusive epoch retirement lists (ZERO alloc on destroy!). */
     LnvAudioGraphSnapshot_ *snapshot_pool; /* [LNV_AUDIO_SNAPSHOT_POOL_SIZE] */
     LnvAtomicPtr            active_graph;
     LnvAtomicU64            completed_epoch;
+    LnvAtomicU64            rt_callback_seq; /* incremented SEQ_CST at end of every RT render */
     uint64_t                next_epoch;
     LnvAudioGraphSnapshot_ *owner_graph;
     bool                    graph_swap_pending;
@@ -430,11 +562,14 @@ struct LnvAudioOutput {
     LnvAudioStreamRt_      *retire_streams;
     LnvAudioBusRt_         *retire_buses;
     LnvAudioTapRt_         *retire_taps;
+    LnvAudioDspRt_         *retire_dsps;
+    LnvAudioDspRetireBlob_ *retire_dsp_blobs;
 
     /* Intrusive pending-retire lists (waiting for next successful graph swap under extreme OOM). */
     LnvAudioStreamRt_      *pending_retire_streams;
     LnvAudioBusRt_         *pending_retire_buses;
     LnvAudioTapRt_         *pending_retire_taps;
+    LnvAudioDspRt_         *pending_retire_dsps;
 
     /* Lock-free command & RT event rings. */
     LnvSpscRing          cmd_ring;
@@ -496,11 +631,58 @@ void lnv_audio_rt_render_(LnvAudioOutput *output,
                           int64_t callback_host_ns,
                           int64_t device_latency_ns);
 
-/* Internal stream/bus/tap destroy helpers (called by epoch reclamation & close). */
+/* Internal stream/bus/tap/dsp destroy helpers (called by epoch reclamation & close). */
 void lnv_audio_free_stream_rt_(const LnvAllocator *alloc, LnvAudioStreamRt_ *rt);
 void lnv_audio_free_bus_rt_(const LnvAllocator *alloc, LnvAudioBusRt_ *rt);
 void lnv_audio_free_tap_rt_(const LnvAllocator *alloc, LnvAudioTapRt_ *rt);
+void lnv_audio_free_dsp_rt_(const LnvAllocator *alloc, LnvAudioDspRt_ *rt);
 void lnv_audio_rebuild_chain_summary_(LnvAudioOutput *output);
+
+/* ==== DSP Submodules (src/audio/dsp/) ======================================================== */
+
+/* EQ (dsp_eq.c) */
+LnvResult lnv_audio_eq_create_(const LnvAllocator *alloc, uint32_t max_bands,
+                               uint32_t channels, uint32_t sample_rate,
+                               LnvAudioEqState_ **out_eq);
+void      lnv_audio_eq_destroy_(const LnvAllocator *alloc, LnvAudioEqState_ *eq);
+LnvResult lnv_audio_eq_build_config_(const LnvAllocator *alloc, const LnvAudioEqState_ *eq,
+                                     const LnvAudioEqBand *bands, uint32_t count,
+                                     LnvAudioEqConfig_ **out_cfg);
+void      lnv_audio_eq_free_config_(const LnvAllocator *alloc, void *ptr);
+void      lnv_audio_eq_reset_rt_(LnvAudioEqState_ *eq);
+void      lnv_audio_eq_process_rt_(LnvAudioEqState_ *eq, float *interleaved_f32, uint32_t frames);
+
+/* Lookahead brickwall limiter (dsp_limiter.c) */
+LnvResult lnv_audio_limiter_create_(const LnvAllocator *alloc, uint32_t channels, uint32_t sample_rate,
+                                    LnvAudioLimiterState_ **out_lim);
+void      lnv_audio_limiter_destroy_(const LnvAllocator *alloc, LnvAudioLimiterState_ *lim);
+LnvResult lnv_audio_limiter_set_params_(LnvAudioLimiterState_ *lim, const LnvAudioLimiterParams *params);
+void      lnv_audio_limiter_reset_rt_(LnvAudioLimiterState_ *lim);
+void      lnv_audio_limiter_process_rt_(LnvAudioLimiterState_ *lim, float *interleaved_f32, uint32_t frames);
+uint32_t  lnv_audio_limiter_latency_frames_(const LnvAudioLimiterState_ *lim);
+
+/* Signalsmith Stretch wrapper (dsp_stretch.cpp; compiled when LNV_AUDIO_HAS_STRETCH=1) */
+LnvResult lnv_audio_stretch_inst_create_(const LnvAllocator *alloc, uint32_t channels,
+                                         uint32_t sample_rate, bool cheaper_mode,
+                                         LnvAudioStretchInst_ **out_inst);
+void      lnv_audio_stretch_inst_free_(const LnvAllocator *alloc, void *ptr);
+LnvAudioDspRetireBlob_ *lnv_audio_stretch_inst_retire_node_(LnvAudioStretchInst_ *inst);
+uint32_t  lnv_audio_stretch_inst_input_latency_(const LnvAudioStretchInst_ *inst);
+uint32_t  lnv_audio_stretch_inst_output_latency_(const LnvAudioStretchInst_ *inst);
+void      lnv_audio_stretch_inst_reset_rt_(LnvAudioStretchInst_ *inst);
+void      lnv_audio_stretch_inst_set_pitch_rt_(LnvAudioStretchInst_ *inst, float semitones);
+void      lnv_audio_stretch_inst_process_rt_(LnvAudioStretchInst_ *inst,
+                                             const float *in_interleaved, uint32_t in_frames,
+                                             float *out_interleaved, uint32_t out_frames);
+
+/* ==== Analysis Submodules (src/audio/analysis/) ============================================== */
+
+LnvResult lnv_audio_fft_create_(const LnvAllocator *alloc, uint32_t fft_size, uint32_t sample_rate,
+                                LnvAudioFftWindow window, bool a_weighting, float smoothing,
+                                LnvAudioFftState_ **out_fft);
+void      lnv_audio_fft_destroy_(const LnvAllocator *alloc, LnvAudioFftState_ *fft);
+LnvResult lnv_audio_fft_compute_tap_(LnvAudioTapRt_ *tap, float *out_bins_db,
+                                     uint32_t bin_count, uint32_t *out_written);
 
 /* Internal test hooks (non-LNV_API; used by tests/audio/). */
 void      lnv_audio_offline_set_sim_latency_ns_(LnvAudioOutput *output, int64_t latency_ns);
