@@ -4,6 +4,16 @@
 
 ---
 
+## 2026-12-09 · Neon · Phase 3 准备：`docs/tasks/phase3-taskbook.md` 草稿（分支 `neon/T3-DOC-phase3-taskbook`，指向 `main`）
+
+状态：`in progress`（按 `ROADMAP.md` Phase 3 Opus 路线与 `docs/tasks/phase2-taskbook.md` 格式起草 `docs/tasks/phase3-taskbook.md` 并在 `docs/README.md` 登记索引；仅文档，不含实现代码。本机已通过 `check_repo.py`；待 Claude 审定）。
+
+### 做了什么
+- `docs/tasks/phase3-taskbook.md`：覆盖方向与取舍、通用规则（含实时音频安全与 fuzz 门禁）、执行顺序依赖图与分批计划、3 份前置依赖 ADR 草稿（`ADR-0013` Audio 输出/基础解码、`ADR-0014` 变速变调/FFT/扩展解码、`ADR-0015` Media 音频与元数据）、4 份前置 RFC 编号规划（`RFC-0012` Audio、`RFC-0013` Media 音频、`RFC-0014` Phase 3 控件、`RFC-0015` Layout v1）、全部 11 项执行任务（范围/交付/可自动化验收与人工验收项区分）、负责人事项清单及对齐 `ROADMAP.md` 的 Phase 3 DoD；
+- `docs/README.md`：在索引表补充 `tasks/phase3-taskbook.md`。
+
+---
+
 ## 2026-12-09 · Neon · T2-AI-01（PR #96 审查修改）：`SKILL.md`、`llms.txt`、`llms-full.txt` v0 与 CI 示例编译检验（分支 `neon/T2-AI-01-skill-llms`，基于并指向 `neon/T2-UI-01-attached-props`）
 
 状态：`in progress`（已按 PR #96 审查意见修改并合入 PR #98：在 `tools/metagen/skill_rules.md` 全部 C17 示例中引入 `TRY` / `TRY_RET` 错误检查宏，失败时打印 `lnv_context_last_error` 并统一跳往清理路径，消除对可失败调用的无理由 `(void)` 忽略；移除第 1 节旧的“先挂再设附加属性”限制并将 Pattern B 改为“创建 → 设附加属性 → 挂树”；为 `llms-full.txt` 顶部增加按模块分节的目录。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `doc.skill.examples`、`test_metagen.py` 与 `check_repo.py`；Linux / macOS / Android 待 CI 验证）。
