@@ -2946,6 +2946,237 @@
         }
       ]
     },
+    "media": {
+      "headers": [
+        "lunivect/media.h"
+      ],
+      "functions": [
+        {
+          "name": "lnv_media_audio_caps",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_audio_caps(LnvContext *ctx, LnvMediaCodecCaps *out_caps, uint32_t max, uint32_t *out_count);"
+        },
+        {
+          "name": "lnv_media_source_open_fs",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_source_open_fs(LnvContext *ctx, LnvFileSystem *fs, const char *path, const LnvMediaSourceDesc *desc, LnvMediaSource **out_source);"
+        },
+        {
+          "name": "lnv_media_source_open_memory",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_source_open_memory(LnvContext *ctx, const void *data, size_t size, const LnvMediaSourceDesc *desc, LnvMediaSource **out_source);"
+        },
+        {
+          "name": "lnv_media_source_open_reader",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_source_open_reader(LnvContext *ctx, const LnvMediaReader *reader, const LnvMediaSourceDesc *desc, LnvMediaSource **out_source);"
+        },
+        {
+          "name": "lnv_media_source_destroy",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API void lnv_media_source_destroy(LnvMediaSource *source);"
+        },
+        {
+          "name": "lnv_media_source_audio_track_count",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API uint32_t lnv_media_source_audio_track_count(const LnvMediaSource *source);"
+        },
+        {
+          "name": "lnv_media_source_audio_track_info",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_source_audio_track_info(const LnvMediaSource *source, uint32_t track_index, LnvMediaAudioTrackInfo *out_info);"
+        },
+        {
+          "name": "lnv_media_source_read_metadata",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_source_read_metadata(LnvMediaSource *source, const LnvMediaMetaReadDesc *desc, LnvMediaMetadata **out_meta);"
+        },
+        {
+          "name": "lnv_media_metadata_view",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_metadata_view(const LnvMediaMetadata *meta, LnvMediaMetadataView *out_view);"
+        },
+        {
+          "name": "lnv_media_metadata_destroy",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API void lnv_media_metadata_destroy(LnvMediaMetadata *meta);"
+        },
+        {
+          "name": "lnv_media_audio_decoder_create",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_audio_decoder_create(LnvMediaSource *source, const LnvMediaAudioDecoderDesc *desc, LnvMediaAudioDecoder **out_decoder);"
+        },
+        {
+          "name": "lnv_media_audio_decoder_destroy",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API void lnv_media_audio_decoder_destroy(LnvMediaAudioDecoder *decoder);"
+        },
+        {
+          "name": "lnv_media_audio_decoder_spec",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_audio_decoder_spec(const LnvMediaAudioDecoder *decoder, LnvAudioSpec *out_spec);"
+        },
+        {
+          "name": "lnv_media_audio_decoder_read_frames",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_audio_decoder_read_frames(LnvMediaAudioDecoder *decoder, void *out_pcm, uint32_t max_frames, uint32_t *out_frames_read);"
+        },
+        {
+          "name": "lnv_media_audio_decoder_seek",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_audio_decoder_seek(LnvMediaAudioDecoder *decoder, uint64_t target_frame, LnvMediaSeekMode mode, uint64_t *out_actual_frame);"
+        },
+        {
+          "name": "lnv_media_audio_feeder_create",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_audio_feeder_create(LnvContext *ctx, LnvAudioOutput *output, LnvAudioStream stream, LnvMediaAudioDecoder *decoder, const LnvMediaAudioFeederDesc *desc, LnvMediaAudioFeeder **out_feeder);"
+        },
+        {
+          "name": "lnv_media_audio_feeder_destroy",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API void lnv_media_audio_feeder_destroy(LnvMediaAudioFeeder *feeder);"
+        },
+        {
+          "name": "lnv_media_audio_feeder_seek",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_audio_feeder_seek(LnvMediaAudioFeeder *feeder, uint64_t target_frame, LnvMediaSeekMode mode, int64_t *out_target_ns);"
+        },
+        {
+          "name": "lnv_media_audio_feeder_queue_next",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_audio_feeder_queue_next(LnvMediaAudioFeeder *feeder, LnvMediaAudioDecoder *next_decoder);"
+        },
+        {
+          "name": "lnv_media_audio_feeder_take_finished",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_audio_feeder_take_finished(LnvMediaAudioFeeder *feeder, LnvMediaAudioDecoder **out_decoder, uint64_t *out_boundary_frame, int64_t *out_boundary_ns);"
+        },
+        {
+          "name": "lnv_media_audio_feeder_pump",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_audio_feeder_pump(LnvMediaAudioFeeder *feeder, uint32_t max_frames, uint32_t *out_pushed);"
+        },
+        {
+          "name": "lnv_media_audio_feeder_stats",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder, LnvMediaFeederStats *out_stats);"
+        }
+      ],
+      "types": [
+        {
+          "name": "LnvMediaSource",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaMetadata",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaAudioDecoder",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaAudioFeeder",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaLimits",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaCodec",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaBackendLayer",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaCodecCaps",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaSeekOrigin",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaReaderFd",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaReader",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaSourceDesc",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaTrackKind",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaAudioTrackInfo",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaMetaSourceFormat",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaMetaTruncatedFlags",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaTextField",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaTagPair",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaCoverType",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaCoverArt",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaReplayGain",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaMetadataView",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaMetaReadDesc",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaSeekMode",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaAudioDecoderDesc",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaFeederFlags",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaAudioFeederDesc",
+          "header": "lunivect/media.h"
+        },
+        {
+          "name": "LnvMediaFeederStats",
+          "header": "lunivect/media.h"
+        }
+      ]
+    },
     "platform": {
       "headers": [
         "lunivect/platform.h"

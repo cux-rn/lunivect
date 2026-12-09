@@ -15,6 +15,7 @@
   - [Module core](#module-core) (214 functions, 85 types)
   - [Module gpu](#module-gpu) (80 functions, 64 types)
   - [Module image](#module-image) (5 functions, 6 types)
+  - [Module media](#module-media) (22 functions, 28 types)
   - [Module platform](#module-platform) (35 functions, 16 types)
   - [Module render2d](#module-render2d) (41 functions, 17 types)
   - [Module text](#module-text) (30 functions, 35 types)
@@ -936,6 +937,37 @@ LNV_API LnvResult lnv_image_info(LnvContext *ctx, const void *data, size_t size,
 LNV_API LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc, LnvImage *out_image);;
 LNV_API void lnv_image_free(LnvImage *image);;
 LNV_API void lnv_image_premultiply_rgba8(uint8_t *pixels, size_t pixel_count);;
+```
+
+### Module media
+
+Headers: `lunivect/media.h`
+
+Types: `LnvMediaSource`, `LnvMediaMetadata`, `LnvMediaAudioDecoder`, `LnvMediaAudioFeeder`, `LnvMediaLimits`, `LnvMediaCodec`, `LnvMediaBackendLayer`, `LnvMediaCodecCaps`, `LnvMediaSeekOrigin`, `LnvMediaReaderFd`, `LnvMediaReader`, `LnvMediaSourceDesc`, `LnvMediaTrackKind`, `LnvMediaAudioTrackInfo`, `LnvMediaMetaSourceFormat`, `LnvMediaMetaTruncatedFlags`, `LnvMediaTextField`, `LnvMediaTagPair`, `LnvMediaCoverType`, `LnvMediaCoverArt`, `LnvMediaReplayGain`, `LnvMediaMetadataView`, `LnvMediaMetaReadDesc`, `LnvMediaSeekMode`, `LnvMediaAudioDecoderDesc`, `LnvMediaFeederFlags`, `LnvMediaAudioFeederDesc`, `LnvMediaFeederStats`
+
+```c
+LNV_API LnvResult lnv_media_audio_caps(LnvContext *ctx, LnvMediaCodecCaps *out_caps, uint32_t max, uint32_t *out_count);;
+LNV_API LnvResult lnv_media_source_open_fs(LnvContext *ctx, LnvFileSystem *fs, const char *path, const LnvMediaSourceDesc *desc, LnvMediaSource **out_source);;
+LNV_API LnvResult lnv_media_source_open_memory(LnvContext *ctx, const void *data, size_t size, const LnvMediaSourceDesc *desc, LnvMediaSource **out_source);;
+LNV_API LnvResult lnv_media_source_open_reader(LnvContext *ctx, const LnvMediaReader *reader, const LnvMediaSourceDesc *desc, LnvMediaSource **out_source);;
+LNV_API void lnv_media_source_destroy(LnvMediaSource *source);;
+LNV_API uint32_t lnv_media_source_audio_track_count(const LnvMediaSource *source);;
+LNV_API LnvResult lnv_media_source_audio_track_info(const LnvMediaSource *source, uint32_t track_index, LnvMediaAudioTrackInfo *out_info);;
+LNV_API LnvResult lnv_media_source_read_metadata(LnvMediaSource *source, const LnvMediaMetaReadDesc *desc, LnvMediaMetadata **out_meta);;
+LNV_API LnvResult lnv_media_metadata_view(const LnvMediaMetadata *meta, LnvMediaMetadataView *out_view);;
+LNV_API void lnv_media_metadata_destroy(LnvMediaMetadata *meta);;
+LNV_API LnvResult lnv_media_audio_decoder_create(LnvMediaSource *source, const LnvMediaAudioDecoderDesc *desc, LnvMediaAudioDecoder **out_decoder);;
+LNV_API void lnv_media_audio_decoder_destroy(LnvMediaAudioDecoder *decoder);;
+LNV_API LnvResult lnv_media_audio_decoder_spec(const LnvMediaAudioDecoder *decoder, LnvAudioSpec *out_spec);;
+LNV_API LnvResult lnv_media_audio_decoder_read_frames(LnvMediaAudioDecoder *decoder, void *out_pcm, uint32_t max_frames, uint32_t *out_frames_read);;
+LNV_API LnvResult lnv_media_audio_decoder_seek(LnvMediaAudioDecoder *decoder, uint64_t target_frame, LnvMediaSeekMode mode, uint64_t *out_actual_frame);;
+LNV_API LnvResult lnv_media_audio_feeder_create(LnvContext *ctx, LnvAudioOutput *output, LnvAudioStream stream, LnvMediaAudioDecoder *decoder, const LnvMediaAudioFeederDesc *desc, LnvMediaAudioFeeder **out_feeder);;
+LNV_API void lnv_media_audio_feeder_destroy(LnvMediaAudioFeeder *feeder);;
+LNV_API LnvResult lnv_media_audio_feeder_seek(LnvMediaAudioFeeder *feeder, uint64_t target_frame, LnvMediaSeekMode mode, int64_t *out_target_ns);;
+LNV_API LnvResult lnv_media_audio_feeder_queue_next(LnvMediaAudioFeeder *feeder, LnvMediaAudioDecoder *next_decoder);;
+LNV_API LnvResult lnv_media_audio_feeder_take_finished(LnvMediaAudioFeeder *feeder, LnvMediaAudioDecoder **out_decoder, uint64_t *out_boundary_frame, int64_t *out_boundary_ns);;
+LNV_API LnvResult lnv_media_audio_feeder_pump(LnvMediaAudioFeeder *feeder, uint32_t max_frames, uint32_t *out_pushed);;
+LNV_API LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder, LnvMediaFeederStats *out_stats);;
 ```
 
 ### Module platform

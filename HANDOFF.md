@@ -25,9 +25,34 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-MED-01：Media 音频解码（Layer 1–3）、自研只读元数据解析器、`LnvMediaAudioFeeder`、9 项 Fuzz 与零链接门禁（分支 `neon/T3-MED-01-media-audio`，指向 `main`）
+
+状态：`done (CI)`（PR #117 已合并入 `main`；按已接受的 `RFC-0013`、`ADR-0015` 实现 `Lunivect::Media` 全部公共 API，落实 PR #113 非阻塞项 #1（`lnv_opus` 仅编译解码器、编码器拆至测试专用 `lnv_opus_test_enc` 且零链接校验断言无 `opus_encode*`/`silk_Encode*`）、PR #109 两项非阻塞项（`write_pcm` 前 `acquire` 检查 `seek_pending` 并补单测；Windows MF 按对象配对调用 `MFStartup`/`MFShutdown` 零全局状态），以及 PR #117 审查 2 项修改（Windows MF 改为每个入口配对 `CoInitializeEx(MTA)`/`CoUninitialize` 跨线程安全 + STA 打开→真实 feeder 线程解码与 Seek→第三线程销毁单测；清理 `media_metadata.c` 注释））。
+
+### 做了什么
+- **公共头文件、构建隔离与生成文档（`include/lunivect/media.h`、`include/lunivect.h`、`CMakeLists.txt`、`src/media/CMakeLists.txt`、`third_party/CMakeLists.txt`）**：
+  - 完整声明 `RFC-0013` 全部 `LNV_API` 接口、硬上限常量与 `@thread`/`@ownership`/`@return`/`@stability` 注释，接入 `Lunivect::Media`、`LNV_BUILD_SHARED` `lunivect` 与 `shared.exports`；重生成 `docs/api/reference/media.md`（及 `README.md`）、`schemas/api.schema.json`、`SKILL.md`、`llms.txt`、`llms-full.txt`；
+  - `audio_feeder.c` 独立 TU 仅在 `LNV_ENABLE_AUDIO=ON` 编译，支持 `LNV_ENABLE_MEDIA=ON` + `LNV_ENABLE_AUDIO=OFF` 零 `Lunivect::Audio` 符号依赖编译（`RFC-0013` §4）；
+  - **PR #113 非阻塞项 #1**：将 `third_party/CMakeLists.txt` 中 `lnv_opus` 裁剪为纯解码器，编码器源码拆入仅在 `LNV_BUILD_TESTS=ON` 构建的 `lnv_opus_test_enc` 供 `deps.media` 与 `media.*` 合成测试流。
+- **输入源与三层音频解码（`src/media/media_source.c`、`media_decoder.c`、`media_dec_drlibs.c`、`media_dec_xiph.c`、`media_dec_platform.c`）**：
+  - 64 位原生 OS 文件读（永不 mmap，支持 RF64 > 4 GiB）、非原生 `LnvFileSystem` 前向流、≤ 1 GiB 内存源、自定义 `LnvMediaReader`（含线程安全 `cancel`）；魔数嗅探 + 256 MiB 以内超大 ID3v2 跳过；严格按 `ADR-0015` §3 区分 `INVALID_DATA`/`UNSUPPORTED`/`LIMIT_EXCEEDED`、拒绝有损整数变窄（`INVALID_ARGUMENT`）、`read_frames > 65536` 拉取式短读；
+  - Layer 1 `dr_libs`（`DR*_API static` 隐藏符号 + `LnvAllocator` 桥接）：WAV/RF64、FLAC 16/24-bit 无损直通、MP3（LAME/Xing 延迟与尾部填充自动裁剪）；
+  - Layer 2 `xiph`：Ogg Opus（默认应用 `OpusHead.output_gain`、`pre_skip`、EOS 页 `granulepos` 尾裁剪、80 ms 预滚精确 Seek、串接 Ogg 检出）与 Ogg Vorbis；
+  - Layer 3 平台框架（运行时探测，绝不写死）：Windows `LoadLibraryW` 延迟加载 `mfplat.dll`/`mfreadwrite.dll`（零静态导入）+ 自定义 `IMFByteStream` + **每个 MF 入口（caps/open/read/seek/close）按线程配对 `CoInitializeEx(MTA)`/`CoUninitialize`（`RPC_E_CHANGED_MODE` STA 容忍不减计数，RFC-0013 §3.5 / PR #117 #1）** + **按对象配对 `MFStartup`/`MFShutdown`（PR #109 #2）**；macOS `AudioFileOpenWithCallbacks` + `ExtAudioFileWrapAudioFileID`；Android 运行时探测 API 级别；Linux 返回 `LNV_ERR_UNSUPPORTED`。
+- **自研只读元数据解析器（`src/media/media_metadata.c`）**：
+  - 纯 C17 Arena 分配不可变快照（与 `source` 解耦），覆盖 ID3v2.2/2.3/2.4（synchsafe、unsync、UTF-16 BOM/BE、UTF-8 + `U+FFFD`、enc=0 原始字节保留 + `is_legacy_8bit`）+ ID3v1 + WAV `ID3 `、FLAC Vorbis Comment + PICTURE、Ogg Vorbis/Opus 标签（`R128_*` + Base64 ≤ 22 MiB 前置检查）、MP4/M4A atoms（`moov`/`udta`/`meta`/`ilst`/`covr`/`iTunSMPB`/`elst`）；多值字段首值入字段、其余进 `extra_tags`；21 种封面类型 `0..20` 透传；单项超限跳过置精确 `LNV_MEDIA_TRUNC_*` 返回 `LNV_OK`。
+- **`LnvMediaAudioFeeder` 供流桥接（`src/media/audio_feeder.c`）**：
+  - 独立轻线程 + 定时等待 `clamp(buffered_ms/2, 2 ms, 20 ms)`（音频线程永不发信号）+ `LNV_MEDIA_FEEDER_MANUAL`；异步零 IO `feeder_seek`（仅 `EXACT`）；**每次 `write_pcm` 前以 `LNV_ATOMIC_ACQUIRE` 检查 `seek_pending` 并立即丢弃旧位置未写出缓冲（PR #109 #1）**；无缝 `queue_next` + `take_finished` 精确切换点；后台错误转 `mark_eos` + `last_decode_error`；`feeder_destroy` 调 `reader->cancel` 打断阻塞读并安全回收。
+- **测试、9 项 Fuzz 与零链接门禁（`tests/media/test_media.c`、`tests/fuzz/fuzz_media_*.c`、`tools/checks/check_media_zero_link.py`、`.github/workflows/ci.yml`）**：
+  - `media.decode`、`media.metadata`、`media.feeder`、`media.platform` 覆盖全部解码/裁剪/超限/元数据/1000 次异步 Seek/PR #109 #1 竞态/无缝交接/`cancel`/Windows STA 打开→真实 feeder 线程解码与 Seek→第三线程（STA 与无 COM）销毁并校验 COM 引用计数平衡；
+  - 9 个 libFuzzer 目标（5 解码 + 4 元数据）及种子语料接入 CTest 回放与 CI 60 s 冒烟；
+  - `tools/checks/check_media_zero_link.py` 在 Windows / Linux / macOS CI 检验 `MEDIA=OFF` 零链接 + `MEDIA=ON --expect-present` 反证（含无 Opus 编码器与无静态 MF 导入），并在 Linux CI 验证 `MEDIA=ON + AUDIO=OFF` 独立构建。
+
+---
+
 ## 2026-12-09 · Neon · T3-LAY-01：Layout v1 词法/语法/无损 Green-Red CST/增量解析/格式化与 `specs/layout.ebnf` 冻结（分支 `neon/T3-LAY-01-layout-syntax`，基于并指向 `neon/T3-RFC-04-layout-v1`）
 
-状态：`in progress`（按已接受的 `RFC-0015` 实现独立 `lunivect_layout_syntax` 静态库，仅依赖 `Lunivect::Core`；将 `specs/layout.ebnf` 冻结为 v1.0 Normative、`ADR-0006` 转为 `Accepted` 并登记 `DECISIONS.md`；已通过 Windows 四预设与 `check_repo.py`，CI Lua 5.4 正例解析校验与 `fuzz_layout_syntax` 60 秒冒烟待 CI 验证）。
+状态：`done (CI)`（PR #116 已合并入 `main`；按已接受的 `RFC-0015` 实现独立 `lunivect_layout_syntax` 静态库，仅依赖 `Lunivect::Core`；将 `specs/layout.ebnf` 冻结为 v1.0 Normative、`ADR-0006` 转为 `Accepted` 并登记 `DECISIONS.md`；已通过全部 CI 含 Lua 5.4 正例解析校验与 `fuzz_layout_syntax` 60 秒冒烟）。
 
 ### 做了什么
 - **文法冻结与决策落地**：
@@ -48,7 +73,7 @@
 
 ## 2026-12-09 · Neon · T3-RFC-04（PR #112 审查修改）：`RFC-0015` 按全部 12 条审查意见与 OQ-1–OQ-5 决定修订并转 `Accepted`（分支 `neon/T3-RFC-04-layout-v1`，指向 `main`）
 
-状态：`in progress`（已合并最新 `main` 并落实 PR #112 全部 OQ-1–OQ-5 决定、第 1–7 条必改项与第 8–12 条细节修订，同步修订 `docs/rfc/0011-ui-core-api.md` §9、`docs/layout/01-layout-language.md` §14 LQ-2–LQ-5 与 `DECISIONS.md`；已按复审要求单独提交将 `docs/rfc/0015-layout-v1.md:3` 状态改为 `Accepted（2026-12-09，Claude）`，待 Claude 核对打 `merge-on-green`）。
+状态：`done (CI)`（PR #112 已合并入 `main`；落实全部 OQ-1–OQ-5 决定、第 1–7 条必改项与第 8–12 条细节修订，同步修订 `docs/rfc/0011-ui-core-api.md` §9、`docs/layout/01-layout-language.md` §14 LQ-2–LQ-5 与 `DECISIONS.md`，并将 `docs/rfc/0015-layout-v1.md:3` 标为 `Accepted（2026-12-09，Claude）`）。
 
 ### 做了什么
 - 落实 OQ-1–OQ-5 决定并记入 `DECISIONS.md`：`lnv_ui_find` 三参扩展 `'/'` 路径 + `lnv_node_name` + `lnv_node_set_name` 拒绝 `'/'`、`""` 等同 `NULL` 清除；`lnv_ui_register_handler` 重名返回 `LNV_ERR_ALREADY_EXISTS`；同意 v1 裁剪并在 `docs/layout/01-layout-language.md` §14 LQ-2–LQ-5 写明结论；`specs/layout.ebnf` 标 `Normative` 与 `ADR-0006` 转 `Accepted` 随 `T3-LAY-01` 同交；
