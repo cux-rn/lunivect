@@ -21,7 +21,11 @@
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #  endif
+#  ifndef COBJMACROS
+#    define COBJMACROS
+#  endif
 #  include <windows.h>
+#  include <dxgi1_4.h>
 #endif
 #include "lunivect/app.h"
 #include "shaders/generated/quad.h"
@@ -219,6 +223,72 @@ static int hq_usage(void)
     return 2;
 }
 
+#if defined(_WIN32)
+static void hq_print_vram_win(LnvGpuDevice *dev, bool software)
+{
+    LnvGpuCaps caps;
+    IDXGIFactory4 *factory = NULL;
+    IDXGIAdapter *chosen = NULL;
+    IDXGIAdapter1 *fallback = NULL;
+    IDXGIAdapter3 *a3 = NULL;
+    DXGI_QUERY_VIDEO_MEMORY_INFO local_mi, nonlocal_mi;
+    UINT idx;
+    if (dev == NULL) return;
+    lnv_gpu_device_caps(dev, &caps);
+    if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory4, (void **)&factory)) || factory == NULL) return;
+    if (software) {
+        (void)IDXGIFactory4_EnumWarpAdapter(factory, &IID_IDXGIAdapter, (void **)&chosen);
+    } else {
+        for (idx = 0u;; ++idx) {
+            IDXGIAdapter1 *a1 = NULL;
+            DXGI_ADAPTER_DESC1 d1;
+            char utf8[128];
+            if (IDXGIFactory4_EnumAdapters1(factory, idx, &a1) == DXGI_ERROR_NOT_FOUND) break;
+            if (a1 == NULL) continue;
+            memset(&d1, 0, sizeof(d1));
+            if (SUCCEEDED(IDXGIAdapter1_GetDesc1(a1, &d1))) {
+                if ((d1.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u) {
+                    IDXGIAdapter1_Release(a1);
+                    continue;
+                }
+                if (fallback == NULL) {
+                    fallback = a1;
+                    IDXGIAdapter1_AddRef(fallback);
+                }
+                memset(utf8, 0, sizeof(utf8));
+                (void)WideCharToMultiByte(CP_UTF8, 0u, d1.Description, -1, utf8, (int)sizeof(utf8), NULL, NULL);
+                if (caps.device_name[0] != '\0' && strstr(utf8, caps.device_name) != NULL) {
+                    chosen = (IDXGIAdapter *)a1;
+                    break;
+                }
+            }
+            IDXGIAdapter1_Release(a1);
+        }
+        if (chosen == NULL && fallback != NULL) {
+            chosen = (IDXGIAdapter *)fallback;
+            fallback = NULL;
+        }
+    }
+    if (chosen != NULL && SUCCEEDED(IDXGIAdapter_QueryInterface(chosen, &IID_IDXGIAdapter3, (void **)&a3)) && a3 != NULL) {
+        memset(&local_mi, 0, sizeof(local_mi));
+        memset(&nonlocal_mi, 0, sizeof(nonlocal_mi));
+        if (SUCCEEDED(IDXGIAdapter3_QueryVideoMemoryInfo(a3, 0u, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local_mi))) {
+            (void)IDXGIAdapter3_QueryVideoMemoryInfo(a3, 0u, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &nonlocal_mi);
+            printf("vram_info: local_usage_mib=%.3f local_budget_mib=%.3f nonlocal_usage_mib=%.3f nonlocal_budget_mib=%.3f\n",
+                   (double)local_mi.CurrentUsage / (1024.0 * 1024.0),
+                   (double)local_mi.Budget / (1024.0 * 1024.0),
+                   (double)nonlocal_mi.CurrentUsage / (1024.0 * 1024.0),
+                   (double)nonlocal_mi.Budget / (1024.0 * 1024.0));
+            fflush(stdout);
+        }
+        IDXGIAdapter3_Release(a3);
+    }
+    if (chosen != NULL) IDXGIAdapter_Release(chosen);
+    if (fallback != NULL) IDXGIAdapter1_Release(fallback);
+    IDXGIFactory4_Release(factory);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     StartupTimings st;
@@ -368,6 +438,9 @@ int main(int argc, char **argv)
             if (lnv_app_write_frame_stats_csv(hq.app, stats) == LNV_OK) printf("hello-quad: frame statistics in %s\n", stats);
             else code = 1;
         }
+#if defined(_WIN32)
+        hq_print_vram_win(lnv_app_device(hq.app), (gd.flags & LNV_GPU_DEVICE_SOFTWARE) != 0u);
+#endif
     }
     for (i = 0; i < hq.window_count; ++i) lnv_window_destroy(hq.windows[i]);
     if (lnv_app_device(hq.app) != NULL) {

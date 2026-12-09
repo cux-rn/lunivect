@@ -191,6 +191,97 @@ def top_processes(psutil, keep_names=False):
 PROCESS_SOURCE = "psutil, 1 s CPU sample; names of programs other than operating-system and GPU-driver processes " \
                  "are reported as '(other)'"
 
+# Virtual display adapters often come from third-party remote-desktop / emulator apps whose names
+# are personal (AGENTS.md §7). Replace them with "virtual display adapter #1..#N" (no driver version)
+# while preserving the count (needed for KI-030) and keeping real GPU names/drivers intact.
+VIRTUAL_ADAPTER_RE = re.compile(
+    r"virtual|mumu|todesk|gameviewer|usb mobile monitor|parsec|spacedesk|sunshine|anydesk|teamviewer|oray",
+    re.I,
+)
+
+
+def is_virtual_display_adapter(name):
+    return bool(VIRTUAL_ADAPTER_RE.search(name or ""))
+
+
+def sanitize_win_video_controllers(gpus):
+    """Sanitize Win32_VideoController rows -> (gpus_list, vdisp_list, active_modes_list)."""
+    gpu_out, vdisp_out, modes_out = [], [], []
+    v_idx = 0
+    for g in gpus or []:
+        raw_name = str(g.get("Name") or "").strip()
+        drv = g.get("DriverVersion")
+        if is_virtual_display_adapter(raw_name):
+            v_idx += 1
+            label = f"virtual display adapter #{v_idx}"
+            gpu_out.append(label)
+            vdisp_out.append(label)
+        else:
+            label = raw_name
+            gpu_out.append(f"{raw_name} (driver {drv})" if drv else raw_name)
+        if g.get("CurrentHorizontalResolution"):
+            modes_out.append(
+                f"{label}: {g['CurrentHorizontalResolution']}x{g['CurrentVerticalResolution']} "
+                f"@ {g['CurrentRefreshRate']} Hz"
+            )
+    return gpu_out, (vdisp_out if vdisp_out else ["none"]), modes_out
+
+
+def sanitize_report_adapters(report):
+    """Rewrite virtual display adapter names inside an existing report dict in place (idempotent)."""
+    env = report.get("environment", {})
+    hw = env.get("hardware", {})
+    disp = env.get("display", {})
+    sw = env.get("software", {})
+    name_map = {}
+
+    def map_virtual(raw_name):
+        base = re.sub(r"\s*\(driver\s+[^)]*\)\s*$", "", str(raw_name)).strip()
+        m = re.match(r"^virtual display adapter #(\d+)$", base, re.I)
+        if m:
+            return f"virtual display adapter #{m.group(1)}"
+        key = base.lower()
+        if key not in name_map:
+            name_map[key] = f"virtual display adapter #{len(name_map) + 1}"
+        return name_map[key]
+
+    def clean_gpu_list(items):
+        out = []
+        for item in items:
+            s = str(item)
+            if is_virtual_display_adapter(s):
+                out.append(map_virtual(s))
+            else:
+                out.append(s)
+        return out
+
+    if isinstance(hw.get("gpus"), dict) and isinstance(hw["gpus"].get("value"), list):
+        hw["gpus"]["value"] = clean_gpu_list(hw["gpus"]["value"])
+        hw["gpus"]["source"] = "Win32_VideoController (virtual display adapters anonymized)"
+    if isinstance(hw.get("virtual_display_adapters"), dict) and isinstance(hw["virtual_display_adapters"].get("value"), list):
+        vals = hw["virtual_display_adapters"]["value"]
+        if vals != ["none"]:
+            hw["virtual_display_adapters"]["value"] = [
+                map_virtual(v) if is_virtual_display_adapter(str(v)) else str(v) for v in vals
+            ]
+        hw["virtual_display_adapters"]["source"] = "Win32_VideoController (virtual display adapters anonymized)"
+    if isinstance(sw.get("gpu_driver"), dict) and isinstance(sw["gpu_driver"].get("value"), list):
+        sw["gpu_driver"]["value"] = clean_gpu_list(sw["gpu_driver"]["value"])
+        if "Win32_VideoController" in sw["gpu_driver"].get("source", ""):
+            sw["gpu_driver"]["source"] = "Win32_VideoController (virtual display adapters anonymized)"
+    if isinstance(disp.get("modes"), dict) and isinstance(disp["modes"].get("value"), list):
+        new_modes = []
+        for entry in disp["modes"]["value"]:
+            s = str(entry)
+            if ":" in s:
+                head, rest = s.split(":", 1)
+                if is_virtual_display_adapter(head):
+                    new_modes.append(f"{map_virtual(head)}:{rest}")
+                    continue
+            new_modes.append(s)
+        disp["modes"]["value"] = new_modes
+    return report
+
 
 def environment(build, psutil, keep_names=False):
     hw, disp, sw, bld = {}, {}, {}, {}
@@ -208,13 +299,13 @@ def environment(build, psutil, keep_names=False):
             hw["memory"] = nm("Win32_PhysicalMemory query failed")
         gpus = cim("Win32_VideoController", ["Name", "DriverVersion", "CurrentHorizontalResolution",
                                              "CurrentVerticalResolution", "CurrentRefreshRate"])
-        hw["gpus"] = val([f"{g['Name']} (driver {g['DriverVersion']})" for g in gpus], "Win32_VideoController") if gpus \
-            else nm("Win32_VideoController query failed")
         if gpus:
-            vdisp = [g["Name"] for g in gpus if re.search(r"virtual|mumu|todesk|gameviewer|usb mobile monitor", g["Name"], re.I)]
-            hw["virtual_display_adapters"] = val(vdisp if vdisp else ["none"],
-                                                 "Win32_VideoController filtered for virtual display adapters")
+            gpu_list, vdisp_list, active_modes = sanitize_win_video_controllers(gpus)
+            hw["gpus"] = val(gpu_list, "Win32_VideoController (virtual display adapters anonymized)")
+            hw["virtual_display_adapters"] = val(vdisp_list, "Win32_VideoController (virtual display adapters anonymized)")
         else:
+            active_modes = []
+            hw["gpus"] = nm("Win32_VideoController query failed")
             hw["virtual_display_adapters"] = nm("Win32_VideoController query failed")
         disks = cim("MSFT_PhysicalDisk -Namespace root/Microsoft/Windows/Storage", ["FriendlyName", "MediaType"])
         media = {0: "unspecified", 3: "HDD", 4: "SSD", 5: "SCM"}
@@ -223,9 +314,7 @@ def environment(build, psutil, keep_names=False):
         cs = cim("Win32_ComputerSystem", ["Manufacturer", "Model"])
         hw["device"] = val(f"{cs[0]['Manufacturer']} {cs[0]['Model']}", "Win32_ComputerSystem") if cs else nm("query failed")
         hw["core_types"] = nm("P/E core split needs GetLogicalProcessorInformationEx (EfficiencyClass); not read yet")
-        active = [g for g in (gpus or []) if g.get("CurrentHorizontalResolution")]
-        disp["modes"] = val([f"{g['Name']}: {g['CurrentHorizontalResolution']}x{g['CurrentVerticalResolution']} "
-                             f"@ {g['CurrentRefreshRate']} Hz" for g in active], "Win32_VideoController") if active \
+        disp["modes"] = val(active_modes, "Win32_VideoController") if active_modes \
             else nm("no active display mode reported")
         try:
             import ctypes
@@ -250,24 +339,10 @@ def environment(build, psutil, keep_names=False):
         else:
             sw["on_ac_power"] = val(bat[0].get("BatteryStatus") == 2, "Win32_Battery.BatteryStatus (2 = AC)")
     else:
-        info = pathlib.Path("/proc/cpuinfo").read_text() if pathlib.Path("/proc/cpuinfo").exists() else ""
-        m = re.search(r"model name\s*:\s*(.*)", info)
-        hw["cpu"] = val(m.group(1).strip(), "/proc/cpuinfo") if m else nm("/proc/cpuinfo has no model name")
-        hw["cpu_cores"] = val(f"{os.cpu_count()} logical", "os.cpu_count")
-        mi = pathlib.Path("/proc/meminfo").read_text() if pathlib.Path("/proc/meminfo").exists() else ""
-        m = re.search(r"MemTotal:\s*(\d+) kB", mi)
-        hw["memory"] = val(f"{int(m.group(1)) // 2**20} GiB", "/proc/meminfo") if m else nm("/proc/meminfo unreadable")
-        lspci = run_text(["lspci"])
-        hw["gpus"] = val([l.split(": ", 1)[-1] for l in lspci.splitlines() if re.search(r"VGA|3D|Display", l)], "lspci") \
-            if lspci else nm("lspci not available")
-        for key in ["storage", "device", "core_types"]:
-            hw[key] = nm("not collected on this platform yet")
-        for key in ["modes", "scale", "render_gpu_vs_output_gpu", "mux_direct_mode", "vrr", "hdr"]:
-            disp[key] = nm("not collected on this platform yet")
-        sw["os"] = val(platform.platform(), "platform.platform")
-        sw["power_plan"] = nm("not collected on this platform yet")
-        sw["on_ac_power"] = nm("not collected on this platform yet")
-    sw["gpu_driver"] = val(hw["gpus"]["value"], hw["gpus"]["source"]) if "value" in hw["gpus"] else nm("see hardware.gpus")
+        hw, disp, sw = collect_linux_environment()
+    sw["gpu_driver"] = sw.get("gpu_driver") or (
+        val(hw["gpus"]["value"], hw["gpus"]["source"]) if "value" in hw["gpus"] else nm("see hardware.gpus")
+    )
     sw["top_processes"] = (val(top_processes(psutil, keep_names),
                                "psutil, 1 s CPU sample (all names kept: --keep-process-names)" if keep_names
                                else PROCESS_SOURCE)
@@ -288,6 +363,230 @@ def environment(build, psutil, keep_names=False):
     bld["lto"] = val(cache.get("CMAKE_INTERPROCEDURAL_OPTIMIZATION", "OFF") in ("ON", "TRUE", "1"),
                      "CMakeCache.txt CMAKE_INTERPROCEDURAL_OPTIMIZATION")
     return {"hardware": hw, "display": disp, "software": sw, "build": bld}
+
+
+def collect_linux_environment(read_file=None, run_cmd=None, env_vars=None, list_dir=None, cpu_count=None):
+    """Collect Linux hardware, display, and software environment (testable via dependency injection)."""
+    if read_file is None:
+        def read_file(path):
+            p = pathlib.Path(path)
+            return p.read_text(encoding="utf-8", errors="replace") if p.is_file() else None
+    if run_cmd is None:
+        run_cmd = run_text
+    if env_vars is None:
+        env_vars = os.environ
+    if list_dir is None:
+        def list_dir(path):
+            p = pathlib.Path(path)
+            return sorted(c.name for c in p.iterdir()) if p.is_dir() else []
+    if cpu_count is None:
+        cpu_count = os.cpu_count() or 0
+
+    hw, disp, sw = {}, {}, {}
+
+    # CPU model & physical/logical core topology
+    cpuinfo = read_file("/proc/cpuinfo") or ""
+    m = re.search(r"^model name\s*:\s*(.+)$", cpuinfo, re.M)
+    hw["cpu"] = val(m.group(1).strip(), "/proc/cpuinfo") if m else nm("/proc/cpuinfo has no model name")
+    phys_pairs = set()
+    cur_phys = cur_core = None
+    for line in cpuinfo.splitlines():
+        if not line.strip():
+            if cur_phys is not None and cur_core is not None:
+                phys_pairs.add((cur_phys, cur_core))
+            cur_phys = cur_core = None
+        elif line.startswith("physical id"):
+            cur_phys = line.split(":", 1)[-1].strip()
+        elif line.startswith("core id"):
+            cur_core = line.split(":", 1)[-1].strip()
+    if cur_phys is not None and cur_core is not None:
+        phys_pairs.add((cur_phys, cur_core))
+    if phys_pairs and cpu_count:
+        hw["cpu_cores"] = val(f"{len(phys_pairs)} cores / {cpu_count} threads", "/proc/cpuinfo + os.cpu_count")
+    elif cpu_count:
+        hw["cpu_cores"] = val(f"{cpu_count} logical", "os.cpu_count")
+    else:
+        hw["cpu_cores"] = nm("cpu count unavailable")
+
+    # Memory
+    meminfo = read_file("/proc/meminfo") or ""
+    m = re.search(r"^MemTotal:\s*(\d+)\s*kB", meminfo, re.M)
+    hw["memory"] = val(f"{int(m.group(1)) // 2**20} GiB", "/proc/meminfo") if m else nm("/proc/meminfo unreadable")
+
+    # GPUs & driver
+    lspci = run_cmd(["lspci"])
+    gpu_list = [l.split(": ", 1)[-1].strip() for l in (lspci or "").splitlines()
+                if re.search(r"VGA|3D|Display", l)]
+    vkinfo = run_cmd(["vulkaninfo", "--summary"])
+    vk_devs = [m.group(1).strip() for m in re.finditer(r"^\s*deviceName\s*=\s*(.+)$", vkinfo or "", re.M)]
+    if gpu_list:
+        hw["gpus"] = val(gpu_list, "lspci")
+    elif vk_devs:
+        hw["gpus"] = val(vk_devs, "vulkaninfo --summary")
+    else:
+        hw["gpus"] = nm("lspci and vulkaninfo unavailable")
+
+    drv_names = [m.group(1).strip() for m in re.finditer(r"^\s*driverName\s*=\s*(.+)$", vkinfo or "", re.M)]
+    drv_infos = [m.group(1).strip() for m in re.finditer(r"^\s*driverInfo\s*=\s*(.+)$", vkinfo or "", re.M)]
+    if drv_names:
+        combined = [f"{n} ({i})" if i else n for n, i in zip(drv_names, drv_infos + [""] * len(drv_names))]
+        sw["gpu_driver"] = val(combined, "vulkaninfo --summary")
+    else:
+        glx = run_cmd(["glxinfo", "-B"])
+        gm = re.search(r"OpenGL version string:\s*(.+)", glx or "")
+        if gm:
+            sw["gpu_driver"] = val(gm.group(1).strip(), "glxinfo -B")
+
+    # Storage devices from /sys/block
+    disks = []
+    for dev in list_dir("/sys/block"):
+        if re.match(r"^(loop|ram|dm-|sr|zram)", dev):
+            continue
+        rot = read_file(f"/sys/block/{dev}/queue/rotational")
+        if rot is None:
+            continue
+        model = (read_file(f"/sys/block/{dev}/device/model") or dev).strip()
+        kind = "SSD" if rot.strip() == "0" else "HDD"
+        disks.append(f"{model} ({kind})")
+    hw["storage"] = val(disks, "/sys/block/*/queue/rotational") if disks else nm("no block devices reported in /sys/block")
+
+    # Device vendor / model via DMI
+    vendor = (read_file("/sys/devices/virtual/dmi/id/sys_vendor") or "").strip()
+    prod = (read_file("/sys/devices/virtual/dmi/id/product_name") or "").strip()
+    if vendor or prod:
+        hw["device"] = val(" ".join(x for x in (vendor, prod) if x), "/sys/devices/virtual/dmi/id")
+    else:
+        hw["device"] = nm("DMI sys_vendor/product_name unavailable")
+    hw["core_types"] = nm("Linux heterogeneous P/E core split not queried yet")
+
+    # Display modes & scale
+    modes = []
+    xrandr = run_cmd(["xrandr", "--current"]) if env_vars.get("DISPLAY") else None
+    if xrandr:
+        cur_out = None
+        for line in xrandr.splitlines():
+            om = re.match(r"^(\S+)\s+connected\b", line)
+            if om:
+                cur_out = om.group(1)
+            elif cur_out:
+                mm = re.match(r"^\s+(\d+x\d+)\s+([\d.]+)\*", line)
+                if mm:
+                    modes.append(f"{cur_out}: {mm.group(1)} @ {mm.group(2)} Hz")
+                    cur_out = None
+    if not modes and env_vars.get("WAYLAND_DISPLAY"):
+        wlr = run_cmd(["wlr-randr"])
+        if wlr:
+            cur_out = None
+            for line in wlr.splitlines():
+                if line and not line[0].isspace():
+                    cur_out = line.split()[0]
+                elif cur_out and "current" in line:
+                    mm = re.search(r"(\d+x\d+)\s+px,\s*([\d.]+)\s*Hz", line)
+                    if mm:
+                        modes.append(f"{cur_out}: {mm.group(1)} @ {mm.group(2)} Hz")
+    disp["modes"] = val(modes, "xrandr / wlr-randr") if modes else nm("no active display mode reported (headless or no randr tool)")
+
+    scale_env = env_vars.get("GDK_SCALE") or env_vars.get("QT_SCALE_FACTOR")
+    if scale_env:
+        disp["scale"] = val(scale_env, "GDK_SCALE / QT_SCALE_FACTOR")
+    else:
+        xrdb = run_cmd(["xrdb", "-query"]) if env_vars.get("DISPLAY") else None
+        dm = re.search(r"^Xft\.dpi:\s*([\d.]+)", xrdb or "", re.M)
+        if dm:
+            disp["scale"] = val(f"{float(dm.group(1)) / 96.0 * 100.0:.0f}%", "xrdb Xft.dpi")
+        else:
+            disp["scale"] = nm("display scale not exposed (no GDK_SCALE / Xft.dpi)")
+    for key, why in [("render_gpu_vs_output_gpu", "needs Vulkan DRM/KMS connector mapping; not queried yet"),
+                     ("mux_direct_mode", "not exposed by a public Linux API; enter by hand"),
+                     ("vrr", "compositor VRR state not queried yet"),
+                     ("hdr", "compositor HDR state not queried yet")]:
+        disp[key] = nm(why)
+
+    # Software: OS, display server, CPU governor, AC power
+    os_rel = read_file("/etc/os-release") or ""
+    pm = re.search(r'^PRETTY_NAME="?([^"\n]+)"?', os_rel, re.M)
+    krel = (run_cmd(["uname", "-r"]) or "").strip()
+    if pm:
+        sw["os"] = val(f"{pm.group(1)} (kernel {krel})" if krel else pm.group(1), "/etc/os-release + uname -r")
+    else:
+        sw["os"] = val(platform.platform(), "platform.platform")
+
+    sess = env_vars.get("XDG_SESSION_TYPE")
+    if sess:
+        sw["display_server"] = val(sess, "XDG_SESSION_TYPE")
+    elif env_vars.get("WAYLAND_DISPLAY"):
+        sw["display_server"] = val("wayland", "WAYLAND_DISPLAY")
+    elif env_vars.get("DISPLAY"):
+        sw["display_server"] = val("x11", "DISPLAY")
+    else:
+        sw["display_server"] = nm("no WAYLAND_DISPLAY or DISPLAY set")
+
+    gov = read_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+    sw["power_plan"] = val(gov.strip(), "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor") if gov \
+        else nm("cpufreq scaling_governor unavailable (VM or container)")
+
+    ac_found = None
+    for ps_name in list_dir("/sys/class/power_supply"):
+        ptype = (read_file(f"/sys/class/power_supply/{ps_name}/type") or "").strip()
+        if ptype == "Mains":
+            online = (read_file(f"/sys/class/power_supply/{ps_name}/online") or "").strip()
+            if online in ("0", "1"):
+                ac_found = (online == "1")
+                break
+    sw["on_ac_power"] = val(ac_found, "/sys/class/power_supply/*/online") if ac_found is not None \
+        else nm("no Mains power_supply entry in /sys/class/power_supply")
+
+    return hw, disp, sw
+
+
+def parse_vram_info(lines):
+    """Parse 'vram_info: local_usage_mib=... local_budget_mib=... nonlocal_usage_mib=...' from stdout."""
+    for line in lines:
+        m = re.match(r"^vram_info:\s+(.*)$", line)
+        if m:
+            out = {}
+            for tok in m.group(1).split():
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    try:
+                        out[k] = float(v)
+                    except ValueError:
+                        pass
+            if "local_usage_mib" in out:
+                return out
+    return None
+
+
+def elf_sections(path):
+    """Parse ELF64 little-endian section headers (for Linux B-SIZE section breakdown)."""
+    data = path.read_bytes()
+    if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        return None
+    shoff = struct.unpack_from("<Q", data, 40)[0]
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 58)
+    if shoff == 0 or shnum == 0 or shentsize < 64 or shstrndx >= shnum:
+        return None
+    str_off = shoff + shstrndx * shentsize
+    if str_off + 64 > len(data):
+        return None
+    strtab_off, strtab_sz = struct.unpack_from("<QQ", data, str_off + 24)
+    if strtab_off + strtab_sz > len(data):
+        return None
+    strtab = data[strtab_off:strtab_off + strtab_sz]
+    out = {}
+    for i in range(shnum):
+        off = shoff + i * shentsize
+        if off + 64 > len(data):
+            break
+        sh_name, sh_type = struct.unpack_from("<II", data, off)
+        sh_size = struct.unpack_from("<Q", data, off + 32)[0]
+        if sh_type == 0 or sh_size == 0 or sh_name >= len(strtab):
+            continue
+        end = strtab.find(b"\0", sh_name)
+        name = strtab[sh_name:end if end != -1 else len(strtab)].decode("ascii", "replace")
+        if name in (".text", ".rodata", ".data", ".bss", ".rela.dyn", ".eh_frame"):
+            out[name] = sh_size
+    return out or None
 
 
 # ==== Programs ==================================================================================
@@ -365,13 +664,14 @@ def suite_size(programs, build):
     suites = []
     for prog in programs:
         metrics = [{"name": "file_bytes", "unit": "bytes", "value": prog.path.stat().st_size, "source": "file size on disk"}]
-        sections = pe_sections(prog.path) if os.name == "nt" else None
+        sections = pe_sections(prog.path) if os.name == "nt" else elf_sections(prog.path)
+        sec_src = "PE section table (SizeOfRawData)" if os.name == "nt" else "ELF64 section header table (sh_size)"
         if sections:
             for sec, size in sorted(sections.items()):
                 metrics.append({"name": "section_" + re.sub(r"[^a-z0-9]", "", sec.lower()) + "_bytes", "unit": "bytes",
-                                "value": size, "source": "PE section table (SizeOfRawData)"})
+                                "value": size, "source": sec_src})
         else:
-            metrics.append({"name": "sections", "not_measured": "section sizes are read from PE files only so far"})
+            metrics.append({"name": "sections", "not_measured": "section sizes could not be read from this binary format"})
         metrics.append({"name": "attribution_by_module", "not_measured":
                         "needs a link-map parser (MSVC /MAP, ld -Map); not implemented in Phase 1"})
         suites.append({"id": "B-SIZE", "subject": {"program": prog.name, "path": prog.path.name}, "metrics": metrics,
@@ -462,19 +762,20 @@ def suite_start(programs, raw_dir, quick, start_runs=30, has_virtual_adapters=Fa
                        "method": f"warm starts: {warmup} discarded, then {runs} measured" +
                                  ("; in-process QPC + GetProcessTimes milestone breakdown" if has_bd else ""),
                        "metrics": metrics})
-    if "hello-quad" in medians and "baseline-d3d11" in medians:
+    base_name = next((n for n in ("baseline-d3d11", "baseline-linux") if n in medians), None)
+    if "hello-quad" in medians and base_name is not None:
         hq_m = medians["hello-quad"]
-        bs_m = medians["baseline-d3d11"]
+        bs_m = medians[base_name]
         suites[0]["metrics"].append({
             "name": "framework_increment_warm_start_ms", "unit": "ms",
             "value": round(hq_m["warm_start_ms"] - bs_m["warm_start_ms"], 3),
-            "source": "median warm_start_ms: hello-quad minus baseline-d3d11",
+            "source": f"median warm_start_ms: hello-quad minus {base_name}",
         })
         if "main_to_present_ms" in hq_m and "main_to_present_ms" in bs_m:
             suites[0]["metrics"].append({
                 "name": "framework_increment_main_to_present_ms", "unit": "ms",
                 "value": round(hq_m["main_to_present_ms"] - bs_m["main_to_present_ms"], 3),
-                "source": "median main_to_present_ms (QPC): hello-quad minus baseline-d3d11",
+                "source": f"median main_to_present_ms: hello-quad minus {base_name}",
             })
     return suites
 
@@ -482,6 +783,7 @@ def suite_start(programs, raw_dir, quick, start_runs=30, has_virtual_adapters=Fa
 def suite_mem_idle(programs, raw_dir, quick, psutil):
     settle, sample = (2.0, 3.0) if quick else (30.0, 60.0)
     results = {}
+    vram_results = {}
     mem_suites, idle_suites = [], []
     for prog in programs:
         args = prog.args("--seconds", f"{settle + sample + 2:g}") + (["--on-demand"] if prog.name == "hello-quad" else [])
@@ -504,36 +806,59 @@ def suite_mem_idle(programs, raw_dir, quick, psutil):
         raw = f"{prog.name}-memory.csv"
         write_csv(raw_dir / raw, ["t_s", "private_working_set_mib", "private_commit_mib", "working_set_mib"], rows)
         results[prog.name] = stats(uss)["p50"]
+        vram = parse_vram_info((out or "").splitlines())
+        mem_metrics = [
+            {"name": "private_working_set_mib", "unit": "MiB", "stats": stats(uss), "raw": f"{raw_dir.name}/{raw}",
+             "source": "psutil memory_full_info().uss (private working set)"},
+            {"name": "private_commit_mib", "unit": "MiB", "stats": stats(private), "raw": f"{raw_dir.name}/{raw}",
+             "source": "psutil memory_full_info().private (Windows PrivateUsage) or rss"},
+            {"name": "working_set_mib", "unit": "MiB", "stats": stats(ws), "raw": f"{raw_dir.name}/{raw}",
+             "source": "psutil memory_full_info().rss"},
+        ]
+        if vram is not None:
+            vram_results[prog.name] = vram["local_usage_mib"]
+            mem_metrics.append({"name": "video_memory_local_mib", "unit": "MiB",
+                                "value": round(vram["local_usage_mib"], 3),
+                                "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (DXGI_MEMORY_SEGMENT_GROUP_LOCAL)"})
+            if "nonlocal_usage_mib" in vram:
+                mem_metrics.append({"name": "video_memory_nonlocal_mib", "unit": "MiB",
+                                    "value": round(vram["nonlocal_usage_mib"], 3),
+                                    "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)"})
+            if "local_budget_mib" in vram:
+                mem_metrics.append({"name": "video_memory_budget_mib", "unit": "MiB",
+                                    "value": round(vram["local_budget_mib"], 3),
+                                    "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (Budget)"})
+        else:
+            mem_metrics.append({"name": "video_memory_local_mib",
+                                "not_measured": "DXGI QueryVideoMemoryInfo is Windows-only or not reported by this program"})
         mem_suites.append({"id": "B-MEM", "subject": {"program": prog.name, "path": prog.path.name, "arguments": args[1:]},
                            "method": f"idle (on demand); settle {settle:g} s, then sample every second for {sample:g} s",
-                           "metrics": [
-                               {"name": "private_working_set_mib", "unit": "MiB", "stats": stats(uss), "raw": f"{raw_dir.name}/{raw}",
-                                "source": "psutil memory_full_info().uss (private working set)"},
-                               {"name": "private_commit_mib", "unit": "MiB", "stats": stats(private), "raw": f"{raw_dir.name}/{raw}",
-                                "source": "psutil memory_full_info().private (Windows PrivateUsage) or rss"},
-                               {"name": "working_set_mib", "unit": "MiB", "stats": stats(ws), "raw": f"{raw_dir.name}/{raw}",
-                                "source": "psutil memory_full_info().rss"},
-                               {"name": "video_memory_mib", "not_measured": "needs DXGI QueryVideoMemoryInfo inside the process (Phase 2)"}]})
+                           "metrics": mem_metrics})
         wake = re.search(r"(\d+) loop wake-ups", out or "")
         idle_metrics = [{"name": "cpu_percent_one_core", "unit": "%", "value": round(cpu_pct, 4),
                          "source": f"psutil cpu_times() over the {sample:g} s sampling window"},
                         {"name": "os_wakeups_per_s", "not_measured": "needs ETW (Windows Performance Recorder) or perf, with "
                                                                     "administrator rights; not available to the harness"},
                         {"name": "gpu_activity", "not_measured": "needs ETW GPU events (administrator rights)"},
-                        {"name": "cursor_blink_cpu_percent", "not_measured": "no text input UI exists in Phase 1"}]
+                        {"name": "cursor_blink_cpu_percent", "not_measured": "cursor-blink idle profile not wired into harness yet"}]
         if wake and prog.name == "hello-quad":
             idle_metrics.append({"name": "app_loop_wakeups_whole_run", "unit": "count", "value": int(wake.group(1)),
                                  "source": "hello-quad's lnv_app_counters at exit (start-up included)",
                                  "note": "Lunivect's own loop wake-ups, not OS thread wake-ups"})
         idle_suites.append({"id": "B-IDLE", "subject": {"program": prog.name, "path": prog.path.name, "arguments": args[1:]},
                             "method": f"same run as B-MEM; idle {sample:g} s after {settle:g} s settling", "metrics": idle_metrics})
-    if "hello-quad" in results and "baseline-d3d11" in results:
+    base_name = next((n for n in ("baseline-d3d11", "baseline-linux") if n in results), None)
+    if "hello-quad" in results and base_name is not None:
         mem_suites[0]["metrics"].append({"name": "framework_increment_mib", "unit": "MiB",
-                                         "value": round(results["hello-quad"] - results["baseline-d3d11"], 3),
-                                         "source": "median private working set: hello-quad minus baseline-d3d11 (01-budget §2)"})
+                                         "value": round(results["hello-quad"] - results[base_name], 3),
+                                         "source": f"median private working set: hello-quad minus {base_name} (01-budget §2)"})
+        if "hello-quad" in vram_results and base_name in vram_results:
+            mem_suites[0]["metrics"].append({"name": "video_memory_increment_mib", "unit": "MiB",
+                                             "value": round(vram_results["hello-quad"] - vram_results[base_name], 3),
+                                             "source": f"DXGI local VRAM: hello-quad minus {base_name}"})
     elif mem_suites:
         mem_suites[0]["metrics"].append({"name": "framework_increment_mib",
-                                         "not_measured": "no baseline program on this platform (baseline-d3d11 is Windows only)"})
+                                         "not_measured": "no baseline program available on this platform"})
     return mem_suites + idle_suites
 
 
@@ -570,6 +895,7 @@ def presentmon(pm, prog, raw_dir, seconds):
 def suite_frames(prog, raw_dir, quick, pm):
     rounds, seconds = (1, 3.0) if quick else (3, 60.0)
     intervals = []
+    gpu_ms = []
     for r in range(rounds):
         stats_csv = raw_dir / f"hello-quad-frames-{r + 1}.csv"
         stats_csv.parent.mkdir(parents=True, exist_ok=True)
@@ -578,10 +904,21 @@ def suite_frames(prog, raw_dir, quick, pm):
         if res.returncode != 0 or not stats_csv.exists():
             raise BenchError(f"hello-quad frame run failed: {res.stdout[-300:]} {res.stderr[-300:]}")
         with open(stats_csv, newline="", encoding="utf-8") as f:
-            ends = [int(row["t_present_end_ns"]) for row in csv.DictReader(f)]
+            rows = list(csv.DictReader(f))
+        ends = [int(row["t_present_end_ns"]) for row in rows]
         skip = 0 if quick else next((i for i, t in enumerate(ends) if t - ends[0] >= 10e9), 0)   # 10 s warm-up (02 §2.1)
+        rows = rows[skip:]
         ends = ends[skip:]
         intervals += [(b - a) / 1e6 for a, b in zip(ends, ends[1:])]
+        for row in rows:
+            g = row.get("gpu_time_ns")
+            if g is not None:
+                try:
+                    gns = int(g)
+                    if gns > 0:
+                        gpu_ms.append(gns / 1e6)
+                except ValueError:
+                    pass
     if len(intervals) < 2:
         raise BenchError("hello-quad recorded fewer than three frames")
     st = stats(intervals)
@@ -590,8 +927,14 @@ def suite_frames(prog, raw_dir, quick, pm):
                 "source": "hello-quad --stats (App frame statistics): intervals between lnv_gpu_swapchain_present returns",
                 "note": "time the present call returned, not the time the image reached the display"},
                {"name": "intervals_over_1_5x_median", "unit": "count", "value": dropped,
-                "source": "frame_interval_ms samples (09-frame-scheduling §5 drop rule)"},
-               {"name": "gpu_time_ms", "not_measured": "needs RHI timestamp queries (Phase 2)"}]
+                "source": "frame_interval_ms samples (09-frame-scheduling §5 drop rule)"}]
+    if gpu_ms:
+        metrics.append({"name": "gpu_time_ms", "unit": "ms", "stats": stats(gpu_ms),
+                        "raw": f"{raw_dir.name}/hello-quad-frames-1.csv",
+                        "source": "hello-quad --stats: RHI timestamp queries (lnv_gpu_frame_timing)"})
+    else:
+        metrics.append({"name": "gpu_time_ms",
+                        "not_measured": "RHI timestamp queries returned no positive samples (LnvGpuCaps::timestamp_queries=false)"})
     metrics += presentmon(pm, prog, raw_dir, min(seconds, 10.0))
     return [{"id": "B-FRAMES", "subject": {"program": "hello-quad", "path": prog.path.name, "arguments": ["--seconds", f"{seconds:g}"]},
              "method": f"continuous rendering, {rounds} x {seconds:g} s" + ("" if quick else ", first 10 s of each run discarded"),
@@ -621,6 +964,8 @@ def suite_render2d(prog, raw_dir, quick, gradients=16):
     instances = int(rows[-1]["instances"])
     upload_bytes = int(rows[-1]["upload_bytes"])
     allocs = sum(int(r["alloc_delta"]) for r in rows)
+    gpu_ms = [float(r["gpu_time_ms"]) for r in rows if "gpu_time_ms" in r and float(r["gpu_time_ms"]) >= 0.0]
+    vram = parse_vram_info((res.stdout or "").splitlines())
     raw_rel = f"{raw_dir.name}/bench-render2d.csv"
     metrics = [
         {"name": "cpu_record_ms", "unit": "ms", "stats": stats(rec), "raw": raw_rel,
@@ -635,8 +980,19 @@ def suite_render2d(prog, raw_dir, quick, gradients=16):
          "source": "LnvRender2DStats::upload_bytes"},
         {"name": "steady_state_heap_allocs", "unit": "count", "value": allocs,
          "source": "LnvTrackingAllocator allocation delta across all measured frames"},
-        {"name": "gpu_time_ms", "not_measured": "CPU record+batch microbenchmark; GPU timing belongs to T2-BENCH-02"},
     ]
+    if gpu_ms:
+        metrics.append({"name": "gpu_time_ms", "unit": "ms", "stats": stats(gpu_ms), "raw": raw_rel,
+                        "source": "bench-render2d --csv: RHI timestamp queries (lnv_gpu_frame_timing)"})
+    else:
+        metrics.append({"name": "gpu_time_ms",
+                        "not_measured": "RHI timestamp queries unavailable on this device/backend"})
+    if vram is not None:
+        metrics.append({"name": "video_memory_local_mib", "unit": "MiB", "value": round(vram["local_usage_mib"], 3),
+                        "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (DXGI_MEMORY_SEGMENT_GROUP_LOCAL)"})
+    else:
+        metrics.append({"name": "video_memory_local_mib",
+                        "not_measured": "DXGI QueryVideoMemoryInfo is Windows-only or not reported"})
     suites = [{
         "id": "B-R2D-UI",
         "subject": {"program": "bench-render2d", "path": prog.path.name,
@@ -706,6 +1062,79 @@ def suite_render2d(prog, raw_dir, quick, gradients=16):
     return suites
 
 
+def suite_gallery(prog, raw_dir, quick, page="overview", width=1920, height=1080):
+    frames, warmup = (30, 5) if quick else (600, 60)
+    out_csv = raw_dir / "bench-gallery-ui.csv"
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    args = prog.args("--page", page, "--width", str(width), "--height", str(height),
+                     "--frames", str(frames), "--warmup", str(warmup), "--csv", str(out_csv))
+    res = subprocess.run(args, capture_output=True, text=True, timeout=300)
+    if res.returncode != 0 or not out_csv.exists():
+        raise BenchError(f"bench-gallery-ui failed (exit {res.returncode}): {res.stdout[-300:]} {res.stderr[-300:]}")
+    with open(out_csv, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    if not rows:
+        raise BenchError("bench-gallery-ui wrote no samples")
+    upd = [float(r["ui_update_ms"]) for r in rows]
+    ren = [float(r["render_cpu_ms"]) for r in rows]
+    tot = [float(r["frame_cpu_ms"]) for r in rows]
+    gpu = [float(r["gpu_time_ms"]) for r in rows if "gpu_time_ms" in r and float(r["gpu_time_ms"]) >= 0.0]
+    batches = max(int(r["batches"]) for r in rows)
+    instances = max(int(r["instances"]) for r in rows)
+    upload_bytes = max(int(r["upload_bytes"]) for r in rows)
+    allocs = sum(int(r["alloc_delta"]) for r in rows)
+    vram = parse_vram_info((res.stdout or "").splitlines())
+    raw_rel = f"{raw_dir.name}/bench-gallery-ui.csv"
+    metrics = [
+        {"name": "ui_update_ms", "unit": "ms", "stats": stats(upd), "raw": raw_rel,
+         "source": "bench-gallery-ui --csv: scripted hover+scroll events, style reconciliation & layout"},
+        {"name": "render_cpu_ms", "unit": "ms", "stats": stats(ren), "raw": raw_rel,
+         "source": "bench-gallery-ui --csv: lnv_render2d_begin + lnv_ui_draw + lnv_render2d_end"},
+        {"name": "frame_cpu_ms", "unit": "ms", "stats": stats(tot), "raw": raw_rel,
+         "source": "bench-gallery-ui --csv: full UI update + Render2D + GPU submit CPU time"},
+        {"name": "max_frame_cpu_ms", "unit": "ms", "value": round(max(tot), 4),
+         "source": "maximum frame_cpu_ms across measured frames (01-budget §2 max hitch)"},
+    ]
+    if gpu:
+        metrics.append({"name": "gpu_time_ms", "unit": "ms", "stats": stats(gpu), "raw": raw_rel,
+                        "source": "bench-gallery-ui --csv: RHI timestamp queries (lnv_gpu_frame_timing)"})
+    else:
+        metrics.append({"name": "gpu_time_ms",
+                        "not_measured": "RHI timestamp queries unavailable on this device/backend"})
+    metrics += [
+        {"name": "batches", "unit": "count", "value": batches,
+         "source": "max LnvRender2DStats::batches per frame (01-budget §2 target <= 30)"},
+        {"name": "instances", "unit": "count", "value": instances, "source": "max LnvRender2DStats::instances per frame"},
+        {"name": "upload_bytes_per_frame", "unit": "bytes", "value": upload_bytes,
+         "source": "max LnvRender2DStats::upload_bytes per frame"},
+        {"name": "steady_state_heap_allocs", "unit": "count", "value": allocs,
+         "source": "LnvTrackingAllocator allocation delta across all measured frames (01-budget §2 target 0)"},
+    ]
+    if vram is not None:
+        metrics.append({"name": "video_memory_local_mib", "unit": "MiB", "value": round(vram["local_usage_mib"], 3),
+                        "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (DXGI_MEMORY_SEGMENT_GROUP_LOCAL)"})
+        if "nonlocal_usage_mib" in vram:
+            metrics.append({"name": "video_memory_nonlocal_mib", "unit": "MiB",
+                            "value": round(vram["nonlocal_usage_mib"], 3),
+                            "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)"})
+        if "local_budget_mib" in vram:
+            metrics.append({"name": "video_memory_budget_mib", "unit": "MiB",
+                            "value": round(vram["local_budget_mib"], 3),
+                            "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (Budget)"})
+    else:
+        metrics.append({"name": "video_memory_local_mib",
+                        "not_measured": "DXGI QueryVideoMemoryInfo is Windows-only or not reported"})
+    return [{
+        "id": "B-R2D-UI",
+        "subject": {"program": "bench-gallery-ui", "path": prog.path.name,
+                    "arguments": ["--page", page, "--width", str(width), "--height", str(height),
+                                  "--frames", str(frames), "--warmup", str(warmup)]},
+        "method": (f"Gallery v1 ({page} + 24 scrollable interactive cards) on offscreen {width}x{height} RGBA8_UNORM target, "
+                   f"deterministic scripted wheel scrolling & toolbar/sidebar hover sweep, {warmup} warm-up + {frames} measured frames"),
+        "metrics": metrics,
+    }]
+
+
 # ==== Report ====================================================================================
 
 def device_slug(env):
@@ -758,20 +1187,38 @@ def validate(report):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--build-dir", required=True, type=pathlib.Path)
-    ap.add_argument("--out", required=True, type=pathlib.Path)
-    ap.add_argument("--suites", default="size,start,mem,frames", help="size,start,mem (with idle),frames,render2d")
+    ap.add_argument("--build-dir", type=pathlib.Path)
+    ap.add_argument("--out", type=pathlib.Path)
+    ap.add_argument("--sanitize-report", nargs="+", type=pathlib.Path,
+                    help="anonymize virtual display adapters in existing report JSON file(s) and re-render .md")
+    ap.add_argument("--suites", default="size,start,mem,frames", help="size,start,mem (with idle),frames,render2d,gallery")
     ap.add_argument("--quick", action="store_true", help="short durations (self-test only)")
     ap.add_argument("--software", action="store_true", help="WARP/lavapipe instead of the hardware GPU")
     ap.add_argument("--presentmon", type=pathlib.Path)
     ap.add_argument("--hello-quad", type=pathlib.Path, help="override the program path (self-test)")
     ap.add_argument("--baseline", type=pathlib.Path, help="override the baseline path (self-test); 'none' to skip")
     ap.add_argument("--bench-render2d", type=pathlib.Path, help="override bench-render2d path (self-test)")
+    ap.add_argument("--bench-gallery-ui", type=pathlib.Path, help="override bench-gallery-ui path (self-test)")
+    ap.add_argument("--gallery-page", default="overview", help="Gallery page slug for gallery suite (default overview)")
+    ap.add_argument("--gallery-width", type=int, default=1920, help="Gallery target width in px (default 1920)")
+    ap.add_argument("--gallery-height", type=int, default=1080, help="Gallery target height in px (default 1080)")
     ap.add_argument("--gradients", type=int, default=16, help="distinct gradients for render2d suite (default 16)")
     ap.add_argument("--start-runs", type=int, default=30, help="measured warm starts in B-START (default 30)")
     ap.add_argument("--keep-process-names", action="store_true",
                     help="report every background process by name (local investigation only; do not commit)")
     a = ap.parse_args(argv)
+    if a.sanitize_report:
+        for jp in a.sanitize_report:
+            report = json.loads(jp.read_text(encoding="utf-8"))
+            sanitize_report_adapters(report)
+            note = validate(report)
+            jp.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+            md_path = jp.with_suffix(".md")
+            md_path.write_text(render_md(report), encoding="utf-8", newline="\n")
+            print(f"bench: sanitized {jp} and {md_path}" + (f" ({note})" if note else " (valid against the schema)"))
+        return 0
+    if a.build_dir is None or a.out is None:
+        ap.error("--build-dir and --out are required unless --sanitize-report is given")
     try:
         import psutil
     except ImportError:
@@ -790,9 +1237,13 @@ def main(argv=None):
             return 1
         hq = Program("hello-quad", pathlib.Path(hq_path), r"^hello-quad: .*\d+ frames", extra)
         programs.append(hq)
-        base_path = a.baseline if a.baseline is not None else build / "benchmarks" / f"baseline-d3d11{EXE}"
+        default_base_name = "baseline-d3d11" if os.name == "nt" else "baseline-linux"
+        base_path = a.baseline if a.baseline is not None else build / "benchmarks" / f"{default_base_name}{EXE}"
         if str(base_path) != "none" and pathlib.Path(base_path).exists():
-            programs.append(Program("baseline-d3d11", pathlib.Path(base_path), r"^baseline: first frame presented", extra))
+            base_prog_name = pathlib.Path(base_path).stem
+            if base_prog_name not in ("baseline-d3d11", "baseline-linux"):
+                base_prog_name = default_base_name
+            programs.append(Program(base_prog_name, pathlib.Path(base_path), r"^baseline: first frame presented", extra))
     r2d_prog = None
     if "render2d" in chosen:
         r2d_path = a.bench_render2d or build / "benchmarks" / f"bench-render2d{EXE}"
@@ -800,6 +1251,13 @@ def main(argv=None):
             print(f"bench: {r2d_path} not found (build benchmarks)", file=sys.stderr)
             return 1
         r2d_prog = Program("bench-render2d", pathlib.Path(r2d_path), r"^bench-render2d:", extra)
+    gal_prog = None
+    if "gallery" in chosen:
+        gal_path = a.bench_gallery_ui or build / "benchmarks" / f"bench-gallery-ui{EXE}"
+        if not pathlib.Path(gal_path).exists():
+            print(f"bench: {gal_path} not found (build benchmarks)", file=sys.stderr)
+            return 1
+        gal_prog = Program("bench-gallery-ui", pathlib.Path(gal_path), r"^bench-gallery-ui:", extra)
     try:
         env = environment(build, psutil, a.keep_process_names)
         if chosen == {"render2d"}:
@@ -810,13 +1268,22 @@ def main(argv=None):
                           "frames_in_flight": val(2, "LnvGpuDeviceDesc default"),
                           "window": val("offscreen, 2560x1440 px (1440p)", "bench-render2d target")}
             tag = "render2d"
+        elif chosen == {"gallery"}:
+            env["run"] = {"backend": val("D3D11" if os.name == "nt" else ("Metal" if sys.platform == "darwin" else "Vulkan"),
+                                         "default backend of bench-gallery-ui"),
+                          "rasterizer": val("software (WARP/lavapipe)" if a.software else "hardware", "--software flag"),
+                          "present_mode": nm("offscreen render target (no swapchain)"),
+                          "frames_in_flight": val(2, "LnvGpuDeviceDesc default"),
+                          "window": val(f"offscreen, {a.gallery_width}x{a.gallery_height} px", "bench-gallery-ui target")}
+            tag = "gallery"
         else:
-            env["run"] = {"backend": val("D3D11" if os.name == "nt" else "Vulkan", "the platform default of hello-quad (--backend not given)"),
+            env["run"] = {"backend": val("D3D11" if os.name == "nt" else ("Metal" if sys.platform == "darwin" else "Vulkan"),
+                                         "the platform default of hello-quad (--backend not given)"),
                           "rasterizer": val("software (WARP/lavapipe)" if a.software else "hardware", "--software flag"),
                           "present_mode": val("FIFO", "LnvWindowDesc default"),
                           "frames_in_flight": val(2, "LnvGpuDeviceDesc default"),
-                          "window": val("windowed, 640x480 DIP", "hello-quad and baseline defaults")}
-            tag = "startup" if chosen == {"start"} else "phase1"
+                          "window": val("windowed, 640x480 DIP (plus offscreen suites if selected)", "benchmark suite defaults")}
+            tag = "startup" if chosen == {"start"} else ("phase2" if "gallery" in chosen else "phase1")
         date = datetime.datetime.now(datetime.timezone.utc)
         commit = (env["build"]["commit"].get("value") or "nocommit")[:12]
         base = f"{date:%Y-%m-%d}-{tag}-{device_slug(env)}-{commit}"
@@ -836,6 +1303,9 @@ def main(argv=None):
             suites += suite_frames(hq, raw_dir, a.quick, pm)
         if "render2d" in chosen:
             suites += suite_render2d(r2d_prog, raw_dir, a.quick, gradients=a.gradients)
+        if "gallery" in chosen:
+            suites += suite_gallery(gal_prog, raw_dir, a.quick,
+                                    page=a.gallery_page, width=a.gallery_width, height=a.gallery_height)
         report = {"schema_version": 1, "generator": {"tool": "tools/bench/bench.py", "arguments": list(argv or sys.argv[1:]),
                                                      "quick": a.quick},
                   "created_utc": f"{date:%Y-%m-%dT%H:%M:%SZ}", "environment": env, "suites": suites}
