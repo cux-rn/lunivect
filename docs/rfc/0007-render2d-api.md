@@ -287,6 +287,9 @@ LNV_API LnvResult lnv_render2d_image_create(LnvRender2D *render2d, const LnvRend
 LNV_API LnvResult lnv_render2d_image_update(LnvRender2D *render2d, LnvRender2DImage image, uint32_t x, uint32_t y,
                                             uint32_t width, uint32_t height, const void *pixels, uint32_t row_pitch);
 LNV_API void lnv_render2d_image_destroy(LnvRender2D *render2d, LnvRender2DImage image);
+/** Pixel size given at creation (2026-12-09 revision). STALE_HANDLE if `image` was destroyed. */
+LNV_API LnvResult lnv_render2d_image_size(const LnvRender2D *render2d, LnvRender2DImage image,
+                                          uint32_t *out_width, uint32_t *out_height);
 
 typedef uint32_t LnvCanvasSampling;
 #define LNV_CANVAS_SAMPLING_LINEAR 0u
@@ -510,3 +513,4 @@ LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *o
 ## 修订
 
 - 2026-12-07：`LnvRender2DStats` 末尾加入三个字形统计字段（`glyph_cache_hits`、`glyph_cache_misses`、`glyph_paths`），在 T2-R2D-03 实现。起因是 Neon 在 R2D-03 开工前的提问。
+- 2026-12-09：新增 `lnv_render2d_image_size`（属主线程，只读）。UI 的 `Image` 控件只拿到图片句柄，测量固有尺寸和按 `fit` 缩放都要知道像素宽高；UI 模块不能包含 Render2D 的内部头文件。Phase 2 里图片的固有尺寸按 1 像素 = 1 DIP 计算（同 CSS 的 `<img>`）；@2x 资源以后由控件属性声明。起因是 T2-UI-02 PR 3 开工前 Neon 的提问。
