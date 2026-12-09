@@ -618,9 +618,16 @@ LNV_API void lnv_ui_command_set_enabled(LnvUi *ui, LnvCommand command, bool enab
 LNV_API bool lnv_ui_command_is_enabled(const LnvUi *ui, LnvCommand command);
 LNV_API LnvResult lnv_ui_command_execute(LnvUi *ui, LnvCommand command);   /* PRECONDITION if disabled */
 LNV_API LnvResult lnv_ui_shortcut_text(const LnvUi *ui, LnvShortcut shortcut, char *buf, size_t cap, size_t *out_len);
+/* NOT_FOUND if no command with `name` is visible from `scope` (2026-12-09 revision) */
+LNV_API LnvResult lnv_ui_find_command(const LnvUi *ui, const char *name, LnvNode scope, LnvCommand *out_command);
 ```
 
 - **匹配**：`KEY_DOWN` 冒泡完仍没被处理时，UI 从焦点节点沿祖先链向上，依次找 `scope` 是这些祖先的可用命令；找不到再找全局命令。第一个快捷键匹配的命令被执行。
+- **按名字查找**（2026-12-09 修订）：`lnv_ui_find_command` 用和快捷键匹配相同的可见范围。
+  - `scope` 为 `{0}` 时只找全局命令；否则从 `scope` 开始沿祖先向上，找作用域是这些节点的同名命令，近的优先，最后找全局命令；
+  - 不看命令是否可用：禁用的命令也能找到，按钮绑上之后据此进入 `disabled` 状态；
+  - 找不到返回 `LNV_ERR_NOT_FOUND`，`*out_command` 置 `{0}`；
+  - 用途：App 预先注册的 `window.minimize`/`window.maximize`/`window.close`（§15.2）要靠它拿到句柄、绑到标题栏按钮；Phase 3 的 Layout 语言也按名字引用命令。
 - **`LNV_MOD_PRIMARY`**：在匹配和显示文字时换成平台约定（`ui.h` 按编译目标决定）。
 - **绑到控件**：Button 等控件的 `command` 属性（CommandRef）在点击时执行命令；命令不可用时，控件进入 `disabled` 状态。
 
@@ -809,6 +816,7 @@ LNV_API void lnv_ui_close_popup(LnvUi *ui, LnvNode content);     /* the node is 
 ```
 
 - 覆盖层在根节点之上绘制，按打开顺序叠放。
+- **继承来源**：`content` 打开期间没有父节点，但可继承属性（字体、字号、前景色、语言、方向）、主题作用域和 `enabled` 都按"父节点是锚点"来取；没有锚点（或锚点已销毁）时取根节点。这样 RTL 应用里的菜单仍是 RTL，深色面板里的下拉框跟着用深色主题。`hover`、`pressed` 链和事件路由仍在 `content` 处结束，不经过锚点。
 - 放不下时翻到锚点的另一侧，仍放不下时贴着视口边缘。
 - 关闭时发 `LNV_UI_EVENT_POPUP_CLOSED`（直接路由，发给 `content`），参数是关闭原因（程序、点击外部、Escape）。
 - Tooltip 控件和 `toolTip` 属性用这一套。原生弹出窗口（UI 文档 §10）在 Phase 3 共用同一个接口，由宿主能力决定用哪种。
@@ -1031,6 +1039,9 @@ LNV_API LnvWindowHit lnv_ui_window_hit_test(const LnvUi *ui, LnvVec2 point);
 - **职责划分**：标题栏和按钮的位置由 UI 决定，也就是节点的 `windowChrome` 属性；Platform 只负责把它交给操作系统。缩放边框由 Platform 自己判定，不经过回调。
 - **App 的接法**：窗口的 `flags` 带 `LNV_PLATFORM_WINDOW_CUSTOM_CHROME`、且 `ui` 为真时，App 安装回调，回调里调用 `lnv_ui_window_hit_test`。
 - **命中规则**：`lnv_ui_window_hit_test` 找到最上层的 `windowChrome` 不为 `none` 的节点。如果其上有可命中的普通控件（例如标题栏里的搜索框），返回 `CLIENT`。
+  - 具体做法（2026-12-09 补充）：从命中节点沿祖先链向上，逐个检查：先看 `windowChrome`，不为 `none` 就返回它的值；再看是否可聚焦，可聚焦（普通控件）就返回 `CLIENT`；到根节点仍没有结果就返回 `CLIENT`；
+  - 所以标题栏里的标题文字、图标这类纯展示节点不挡拖动；搜索框挡；最小化、最大化、关闭按钮自己带 `windowChrome`，按按钮区处理；
+  - 命中落在弹出层里时一律返回 `CLIENT`。
 - **各平台的实现**（新任务 T2-PLAT-03）：
   - Windows 按 ADR-0004 决策 6 做：给 SDL 的 HWND 加子类，处理 `WM_NCCALCSIZE` 和 `WM_NCHITTEST`，按钮返回 `HTMINBUTTON`/`HTMAXBUTTON`/`HTCLOSE`，所以贴靠布局可用；
   - Linux 和 macOS 用 `SDL_SetWindowHitTest`：`CAPTION` 对应 `DRAGGABLE`，按钮区按 `CLIENT` 处理，由控件自己执行最小化、最大化和关闭；
@@ -1151,3 +1162,5 @@ T2-UI-01 建议拆成 5 个 PR，按顺序：
   - 写明 Windows 按钮区的指针事件和离开时的 `WINDOW_POINTER_LEAVE`；
   - `maxWidth`/`maxHeight` 的默认值写成 `auto`（不限），与 PR #81 的元数据一致。
 - 2026-12-09（审查 PR #86 后）：§7.2 写明 `hover`、`pressed` 设在命中节点和它的所有祖先上，`POINTER_ENTER`/`POINTER_LEAVE` 对悬停链上进出的每个节点各发一次。
+- 2026-12-09（审查 PR #88 后）：§10 写明弹出层内容的继承来源是锚点（没有锚点时是根节点）；§15.2 写明 `lnv_ui_window_hit_test` 沿祖先链的判定顺序，纯展示节点不挡标题栏拖动。
+- 2026-12-09（审查 PR #89 后）：§7.4 新增 `lnv_ui_find_command`，按名字查找命令，可见范围同快捷键匹配。§15.2 要求 App 预先注册窗口命令，但初版没给 C 代码拿到这些句柄的办法。
