@@ -179,7 +179,7 @@ class ImportTest(unittest.TestCase):
             t = Tree()
             try:
                 d = t.manifest["dependencies"][0]
-                d.update(upstream=up.as_uri(), commit=commit, tree_sha256="")
+                d.update(upstream="file://" + up.as_posix(), commit=commit, tree_sha256="")
                 t.write("third_party/lib/stale.c", b"old\n")      # import replaces the whole directory
                 t.save()
                 deps.import_dep(t.root, "Lib")
@@ -207,6 +207,38 @@ class ImportTest(unittest.TestCase):
                 with self.assertRaises(deps.DepsError) as cm:
                     deps.import_dep(t.root, "Lib")
                 self.assertIn(f"is commit {commit}", str(cm.exception))
+            finally:
+                t.close()
+
+    def test_import_from_commit(self):
+        """When upstream has no tag for the pinned revision (tag == commit), import fetches that commit directly."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            up = tmp / "upstream"
+            up.mkdir()
+            (up / "LICENSE").write_bytes(LICENSE)
+            (up / "src").mkdir()
+            (up / "src" / "lib.c").write_bytes(b"int lib(void) { return 1; }\n")
+            self.git("init", "-q", cwd=up)
+            self.git("add", "-A", cwd=up)
+            self.git("commit", "-q", "-m", "v1", cwd=up)
+            self.git("config", "uploadpack.allowFilter", "true", cwd=up)
+            self.git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=up)
+            commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=up, capture_output=True, text=True).stdout.strip()
+            # Advance HEAD so the pinned commit is no longer branch tip.
+            (up / "src" / "lib.c").write_bytes(b"int lib(void) { return 2; }\n")
+            self.git("add", "-A", cwd=up)
+            self.git("commit", "-q", "-m", "v2", cwd=up)
+
+            t = Tree()
+            try:
+                d = t.manifest["dependencies"][0]
+                d.update(upstream="file://" + up.as_posix(), tag=commit, commit=commit, tree_sha256="")
+                t.save()
+                deps.import_dep(t.root, "Lib")
+                lib = t.root / "third_party/lib"
+                self.assertEqual((lib / "src/lib.c").read_bytes(), b"int lib(void) { return 1; }\n")
+                self.assertEqual(deps.verify(t.root), [])
             finally:
                 t.close()
 

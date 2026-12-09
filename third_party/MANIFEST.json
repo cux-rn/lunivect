@@ -291,6 +291,266 @@
         "packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf"
       ],
       "tree_sha256": "be7b05cf1fb1538462d76e69cd56a136c5920f43adc4d692a80967eec06a6f33"
+    },
+    {
+      "name": "miniaudio",
+      "dir": "miniaudio",
+      "version": "0.11.26",
+      "upstream": "https://github.com/mackron/miniaudio",
+      "tag": "0.11.26",
+      "commit": "877ea4a7c2601c7b0f2a44e83dfac42e6470fea6",
+      "spdx": "Unlicense OR MIT-0",
+      "license_choice": "MIT-0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "reviewed": "2026-12-09: Public Domain (Unlicense) or MIT No Attribution (MIT-0) at the user's choice, Copyright David Reid. Chosen in ADR-0013 as the low-level audio device layer only (compiled with MA_NO_DECODING, MA_NO_ENCODING, MA_NO_ENGINE, MA_NO_NODE_GRAPH, MA_NO_RESOURCE_MANAGER, MA_NO_GENERATION). Vendored: LICENSE and miniaudio.h only.",
+      "modules": [
+        "audio (low-level device layer with MA_NO_DECODING, ADR-0013)"
+      ],
+      "files": [
+        "LICENSE",
+        "miniaudio.h"
+      ],
+      "tree_sha256": "468a402eaf99a05d7dd17839315a9214a7d78b2f56674b78b22d253b0c1961ed"
+    },
+    {
+      "name": "Signalsmith Stretch",
+      "dir": "signalsmith-stretch",
+      "version": "1.4.0",
+      "upstream": "https://github.com/Signalsmith-Audio/signalsmith-stretch",
+      "tag": "1.4.0",
+      "commit": "a670068d9aeb64913331d5cc29337b19a457a7df",
+      "spdx": "MIT",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "reviewed": "2026-12-09: MIT (LICENSE.txt), Copyright Signalsmith Audio Ltd. Chosen in ADR-0014 for independent time-stretch and pitch-shift DSP (wrapped in a single internal C++17 TU with try/catch bad_alloc). Vendored: LICENSE.txt and signalsmith-stretch.h only.",
+      "modules": [
+        "audio (time-stretch and pitch-shift DSP, ADR-0014)"
+      ],
+      "files": [
+        "LICENSE.txt",
+        "signalsmith-stretch.h"
+      ],
+      "tree_sha256": "edc5f94a4dc4554c1331f5e061aa5cedae59be6ff088bc77029c0042765a6d08"
+    },
+    {
+      "name": "signalsmith-linear",
+      "dir": "signalsmith-linear",
+      "version": "0.6.4",
+      "upstream": "https://github.com/Signalsmith-Audio/linear",
+      "tag": "0.6.4",
+      "commit": "de55e6a50ffcf6f8f43f649692d94691c7025151",
+      "spdx": "MIT",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "reviewed": "2026-12-09: MIT (LICENSE.txt), Copyright Signalsmith Audio Ltd. STFT/FFT header dependency included by Signalsmith Stretch 1.4.0 (ADR-0014). Vendored: LICENSE.txt, stft.h, and fft.h only.",
+      "modules": [
+        "audio (STFT/FFT dependency of Signalsmith Stretch, ADR-0014)"
+      ],
+      "files": [
+        "LICENSE.txt",
+        "stft.h",
+        "fft.h"
+      ],
+      "tree_sha256": "7ee0e36a346fa6049cc8467fb2b5b71a275f70b787fffbb284f236afd614bb66"
+    },
+    {
+      "name": "KISS FFT",
+      "dir": "kissfft",
+      "version": "131.2.0",
+      "upstream": "https://github.com/mborgerding/kissfft",
+      "tag": "131.2.0",
+      "commit": "7bce4153c6bc8aba2db0e889e576f9d00505cbe1",
+      "spdx": "BSD-3-Clause",
+      "license_files": [
+        "COPYING"
+      ],
+      "reviewed": "2026-12-09: BSD-3-Clause (COPYING), Copyright (c) 2003-2010 Mark Borgerding. Chosen in ADR-0014 (Option 2A) for Audio spectrum and BPM FFT analysis. Vendored: COPYING and the minimal 1D complex/real C sources and headers only.",
+      "modules": [
+        "audio (spectrum FFT and BPM analysis, ADR-0014)"
+      ],
+      "files": [
+        "COPYING",
+        "kiss_fft.h",
+        "kiss_fft.c",
+        "kiss_fftr.h",
+        "kiss_fftr.c",
+        "_kiss_fft_guts.h",
+        "kiss_fft_log.h"
+      ],
+      "tree_sha256": "4282a9e1a6cf234736735ea56b6dc9129e91065921ff68a5b49d5ddbc92c2309"
+    },
+    {
+      "name": "SpeexDSP",
+      "dir": "speexdsp",
+      "version": "1.2.1",
+      "upstream": "https://github.com/xiph/speexdsp",
+      "tag": "SpeexDSP-1.2.1",
+      "commit": "1b28a0f61bc31162979e1f26f3981fc3637095c8",
+      "spdx": "BSD-3-Clause",
+      "license_files": [
+        "COPYING"
+      ],
+      "reviewed": "2026-12-09: BSD-3-Clause (COPYING), Copyright Jean-Marc Valin / Xiph.Org Foundation. Chosen in ADR-0016 for Audio high-quality resampling (Q8 default). All 7 vendored files verified byte-for-byte identical to the official release tarball https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz (SHA-256 8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d). Compiled without OUTSIDE_SPEEX via os_support.h OVERRIDE_SPEEX_* hooks.",
+      "modules": [
+        "audio (high-quality resampler, ADR-0016)"
+      ],
+      "files": [
+        "COPYING",
+        "include/speex/speex_resampler.h",
+        "libspeexdsp/resample.c",
+        "libspeexdsp/arch.h",
+        "libspeexdsp/os_support.h",
+        "libspeexdsp/resample_sse.h",
+        "libspeexdsp/resample_neon.h"
+      ],
+      "tree_sha256": "a43e6a5823df14c651d20e864e0823804fc17713d2bc8b80a0e2fd6455159ec0"
+    },
+    {
+      "name": "dr_libs",
+      "dir": "dr_libs",
+      "version": "2026-11-26",
+      "upstream": "https://github.com/mackron/dr_libs",
+      "tag": "dfbebc36e7a17a0f9511798c1bd77d96f0e74413",
+      "commit": "dfbebc36e7a17a0f9511798c1bd77d96f0e74413",
+      "spdx": "Unlicense OR MIT-0",
+      "license_choice": "MIT-0",
+      "license_files": [
+        "LICENSE"
+      ],
+      "reviewed": "2026-12-09: Public Domain (Unlicense) or MIT No Attribution (MIT-0) at the user's choice, Copyright David Reid. Chosen in ADR-0013 and ADR-0015 for Media Layer 1 WAV/RF64, FLAC, and MP3 decoding (isolated inside src/media/ with static symbols and strict input caps). Upstream does not tag releases; pinned to commit dfbebc36e7a17a0f9511798c1bd77d96f0e74413.",
+      "modules": [
+        "media (Layer 1 WAV, FLAC, and MP3 decoding, ADR-0013, ADR-0015)"
+      ],
+      "files": [
+        "LICENSE",
+        "dr_wav.h",
+        "dr_flac.h",
+        "dr_mp3.h"
+      ],
+      "tree_sha256": "c18b0f2b3f1e7a24d19d0e9641af765d7978229a61b7574af267fc8bdd08d61e"
+    },
+    {
+      "name": "libogg",
+      "dir": "ogg",
+      "version": "1.3.6",
+      "upstream": "https://github.com/xiph/ogg",
+      "tag": "v1.3.6",
+      "commit": "be05b13e98b048f0b5a0f5fa8ce514d56db5f822",
+      "spdx": "BSD-3-Clause",
+      "license_files": [
+        "COPYING"
+      ],
+      "reviewed": "2026-12-09: BSD-3-Clause (COPYING), Copyright (c) 2002 Xiph.Org Foundation. Chosen in ADR-0014 and ADR-0015 for Media Layer 2 Ogg container framing (shared by Opus and Vorbis). Vendored: COPYING, headers, and framing/bitwise C sources only.",
+      "modules": [
+        "media (Layer 2 Ogg container framing for Opus and Vorbis, ADR-0014, ADR-0015)"
+      ],
+      "files": [
+        "COPYING",
+        "include/ogg/ogg.h",
+        "include/ogg/os_types.h",
+        "src/bitwise.c",
+        "src/crctable.h",
+        "src/framing.c"
+      ],
+      "tree_sha256": "613fb0cd19d82403d872c491b7f949ebcd6d4c6a55c3b580c1f3cb6697ecf1d5"
+    },
+    {
+      "name": "libopus",
+      "dir": "opus",
+      "version": "1.6.1",
+      "upstream": "https://github.com/xiph/opus",
+      "tag": "v1.6.1",
+      "commit": "22244de5a79bd1d6d623c32e72bf1954b56235be",
+      "spdx": "BSD-3-Clause",
+      "license_files": [
+        "COPYING",
+        "LICENSE_PLEASE_READ.txt"
+      ],
+      "reviewed": "2026-12-09: BSD-3-Clause (COPYING) with royalty-free patent grants documented in LICENSE_PLEASE_READ.txt, Copyright Xiph.Org Foundation, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo. Chosen in ADR-0014 and ADR-0015 for Media Layer 2 Ogg Opus decoding (gated by LNV_MEDIA_CODEC_OPUS, compiled with OPUS_EXPORT empty for hidden visibility and ENABLE_HARDENING). Vendored: licence texts, public headers, and core CELT/SILK/Opus C sources without tests, training, or DNN weights.",
+      "modules": [
+        "media (Layer 2 Ogg Opus decoding, ADR-0014, ADR-0015)"
+      ],
+      "files": [
+        "COPYING",
+        "LICENSE_PLEASE_READ.txt",
+        "include/*.h",
+        "celt/*.c",
+        "celt/*.h",
+        "silk/*.c",
+        "silk/*.h",
+        "silk/float/*.c",
+        "silk/float/*.h",
+        "src/*.c",
+        "src/*.h"
+      ],
+      "tree_sha256": "f27189382b127ab799b26bc3894775f9e10d53398fc955897f68cbce61903cb7"
+    },
+    {
+      "name": "libvorbis",
+      "dir": "vorbis",
+      "version": "1.3.7+2026-08-04",
+      "upstream": "https://github.com/xiph/vorbis",
+      "tag": "1b75110b5a2754ba1931d82dd83cb822b266a21d",
+      "commit": "1b75110b5a2754ba1931d82dd83cb822b266a21d",
+      "spdx": "BSD-3-Clause",
+      "license_files": [
+        "COPYING"
+      ],
+      "reviewed": "2026-12-09: BSD-3-Clause (COPYING), Copyright (c) 2002-2020 Xiph.Org Foundation. Chosen in ADR-0014 and ADR-0015 for Media Layer 2 Ogg Vorbis decoding (gated by LNV_MEDIA_CODEC_VORBIS). Pinned to commit 1b75110b5a2754ba1931d82dd83cb822b266a21d which includes the 2026-08-04 fix for use-after-free in ov_pcm_page_seek. Vendored: COPYING, decoder headers, and libvorbis + libvorbisfile decoder sources (vorbisenc encoder tables omitted).",
+      "modules": [
+        "media (Layer 2 Ogg Vorbis decoding, ADR-0014, ADR-0015)"
+      ],
+      "files": [
+        "COPYING",
+        "include/vorbis/codec.h",
+        "include/vorbis/vorbisfile.h",
+        "lib/analysis.c",
+        "lib/backends.h",
+        "lib/bitrate.c",
+        "lib/bitrate.h",
+        "lib/block.c",
+        "lib/codebook.c",
+        "lib/codebook.h",
+        "lib/codec_internal.h",
+        "lib/envelope.c",
+        "lib/envelope.h",
+        "lib/floor0.c",
+        "lib/floor1.c",
+        "lib/highlevel.h",
+        "lib/info.c",
+        "lib/lookup.c",
+        "lib/lookup.h",
+        "lib/lookup_data.h",
+        "lib/lpc.c",
+        "lib/lpc.h",
+        "lib/lsp.c",
+        "lib/lsp.h",
+        "lib/mapping0.c",
+        "lib/masking.h",
+        "lib/mdct.c",
+        "lib/mdct.h",
+        "lib/misc.c",
+        "lib/misc.h",
+        "lib/os.h",
+        "lib/psy.c",
+        "lib/psy.h",
+        "lib/registry.c",
+        "lib/registry.h",
+        "lib/res0.c",
+        "lib/scales.h",
+        "lib/sharedbook.c",
+        "lib/smallft.c",
+        "lib/smallft.h",
+        "lib/synthesis.c",
+        "lib/vorbisfile.c",
+        "lib/window.c",
+        "lib/window.h"
+      ],
+      "tree_sha256": "c644dd7e5d55af1cbaabd5d320a3e5896739b34af6fdd0e9818c73b98a6474ea"
     }
   ]
 }
