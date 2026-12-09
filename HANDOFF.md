@@ -6,7 +6,7 @@
 
 ## 2026-12-09 · Neon · T3-UI-03：`ListView`、`LnvListModel` 与 `SplitView` 实现（`LNV_WIDGETS_EXTENDED`、`B-LIST-1M`、Gallery 新增页）（分支 `neon/T3-UI-03-listview-splitview`，指向 `main`）
 
-状态：`in progress`（按已接受的 RFC-0014 完成 `ListView` + `LnvListModel`、`SplitView`、`LNV_WIDGETS_EXTENDED`、`LNV_POPUP_SCRIM`、9 个新增语义角色、`B-LIST-1M` 基准与标准报告、Gallery 新增 `List & Split` 页及三后端 Golden；`win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 四个 Windows 预设及 `lunivect.dll`、`lnv_all_cpp_unity`、D3D11 + Vulkan (lavapipe) Gallery 13 页 Golden、`test_metagen.py`、`test_bench.py`、`check_repo.py` 全部通过；Linux / macOS Metal Golden / Android 待 CI 验证）。
+状态：`in progress`（按已接受的 RFC-0014 完成 `ListView` + `LnvListModel`、`SplitView`、`LNV_WIDGETS_EXTENDED`、`LNV_POPUP_SCRIM`、9 个新增语义角色、`B-LIST-1M` 基准与标准报告、Gallery 新增 `List & Split` 页及三后端 Golden；已修复 GCC `-O3 -Wnull-dereference` 警告并合并 `main`（含 PR #101/#102）；`win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 四个 Windows 预设及 `lunivect.dll`、`lnv_all_cpp_unity`、D3D11 + Vulkan (lavapipe) Gallery 13 页 Golden、`test_metagen.py`、`test_bench.py`、`check_repo.py` 全部通过；Linux GCC Release 复测待 CI）。
 
 ### 做了什么
 - **公共 C API 与元数据管线（RFC-0014 §2–§6）**：
@@ -21,7 +21,27 @@
 - **测试、基准与 Gallery**：
   - `tests/ui/widgets/test_widgets_extended.c`（`ui.widgets.extended`）：覆盖注册与语义、两层稳态分配口径（Tier 1 无文字行 200 帧滚动 **0 堆分配**；Tier 2 带文字行来回滚动 10,000 行活跃字节增长 **0**）、100 万行等高与变高、`RESET`（有/无 `index_of_key`）与滚动锚定、`SplitView` 拖拽零分配/折叠/嵌套/RTL/键盘、`LNV_POPUP_SCRIM`；
   - `benchmarks/ui/bench_list_1m.c` 与 `tools/bench/bench.py`（`B-LIST-1M`，标准报告 `reports/2026-12-09-list1m-nvidia-geforce-rtx-4070-laptop-gpu-98e8e246aa1b.{json,md}`）：Windows Release 实测 100 万行等高 P50 **0.021 ms** / P99 **0.057 ms** / `steady_state_heap_allocs=0` / `live_heap=0.2168 MiB`；100 万行变高 Fenwick P50 **0.019 ms** / P99 **0.080 ms** / `steady_state_heap_allocs=0` / `live_heap=7.8403 MiB`；
-  - `apps/gallery/gallery_pages.{h,c}` 与 `tests/apps/test_gallery.c`：新增第 9 页 `List & Split`（2,000 条合成曲目 `ListView` + 嵌套横/纵 `SplitView` 详情联动），新增 `gallery_extended_100` 与 `gallery_extended_dark_100`（D3D11 + Vulkan lavapipe 均已通过并目视复核，Metal 待 CI）。
+  - `apps/gallery/gallery_pages.{h,c}` 与 `tests/apps/test_gallery.c`：新增第 9 页 `List & Split`（2,000 条合成曲目 `ListView` + 嵌套横/纵 `SplitView` 详情联动），新增 `gallery_extended_100` 与 `gallery_extended_dark_100`（D3D11 + Vulkan lavapipe 均已通过并目视复核，Metal CI 已过）。
+
+---
+
+## 2026-12-09 · Neon · T3-ADR-01：`ADR-0013` 写入决定转 `Accepted`（Audio 设备后端与基础解码归属 Media）+ `phase3-taskbook.md` 4 处更新（分支 `neon/T3-ADR-01-audio-backend`，基于并指向 `neon/T3-DOC-phase3-taskbook`）
+
+状态：`in progress`（已按 PR #102 审查意见将 Claude 的方案 A + 5 条强制条件写入 `docs/adr/0013-audio-backend-and-decoders.md` 并转 `Accepted（2026-12-09，Claude）`，体积拆分为 Audio 约 +156 KiB / Media 基础解码约 +196 KiB，同步登记 `DECISIONS.md` 与 `TECH_DEBT.md`（`TD-018` 原生 PipeWire），并合入已解决 `HANDOFF.md` 冲突的 PR #101 分支。本机已过 `check_repo.py`；待 Claude 核对后打 `merge-on-green`）。
+
+### 做了什么
+- `docs/adr/0013-audio-backend-and-decoders.md`：完整对比 6 个设备后端候选与 3 类基础解码候选，实测 `miniaudio` 仅设备层 +156.5 KiB、含 WAV/FLAC/MP3 解码 +352.0 KiB，逐项点出 `miniaudio 0.11.26` 两处源码实测缺口（回调不传硬件呈现时间戳、Core Audio 无 `kAudioDevicePropertyHogMode`，但 `ma_device` 公开底层后端句柄），推荐方案 A（`miniaudio` 低层 `ma_device` + 内置解码 + 薄平台时钟/hog 补充，零 `ma_*` 符号导出）；
+- `docs/tasks/phase3-taskbook.md`：按 PR #101 意见补入 4 处修改（Opus 独立仓库归负责人决定、`T3-VAL-01` 改为本仓库 `apps/player-demo`；`T3-AI-02` 多模型费用由负责人决定、首轮仅用 Claude Code/agy；`RFC-0015` 明确纳入 `lnv_ui_find` / `lnv_ui_register_handler`；写明先 `ADR-0013` 再 `RFC-0014`/`ADR-0014`/`ADR-0015` 交替的顺序）。
+
+---
+
+## 2026-12-09 · Neon · Phase 3 准备：`docs/tasks/phase3-taskbook.md` 草稿（分支 `neon/T3-DOC-phase3-taskbook`，指向 `main`）
+
+状态：`in progress`（按 `ROADMAP.md` Phase 3 Opus 路线与 `docs/tasks/phase2-taskbook.md` 格式起草 `docs/tasks/phase3-taskbook.md` 并在 `docs/README.md` 登记索引；仅文档，不含实现代码。本机已通过 `check_repo.py`；待 Claude 审定）。
+
+### 做了什么
+- `docs/tasks/phase3-taskbook.md`：覆盖方向与取舍、通用规则（含实时音频安全与 fuzz 门禁）、执行顺序依赖图与分批计划、3 份前置依赖 ADR 草稿（`ADR-0013` Audio 输出/基础解码、`ADR-0014` 变速变调/FFT/扩展解码、`ADR-0015` Media 音频与元数据）、4 份前置 RFC 编号规划（`RFC-0012` Audio、`RFC-0013` Media 音频、`RFC-0014` Phase 3 控件、`RFC-0015` Layout v1）、全部 11 项执行任务（范围/交付/可自动化验收与人工验收项区分）、负责人事项清单及对齐 `ROADMAP.md` 的 Phase 3 DoD；
+- `docs/README.md`：在索引表补充 `tasks/phase3-taskbook.md`。
 
 ---
 
