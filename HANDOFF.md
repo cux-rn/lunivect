@@ -4,9 +4,9 @@
 
 ---
 
-## 2026-12-09 · Neon · T3-ADR-01：`ADR-0013` 草稿（Audio 设备后端与基础解码选型）与 `phase3-taskbook.md` 4 处更新（分支 `neon/T3-ADR-01-audio-backend`，基于并指向 `neon/T3-DOC-phase3-taskbook`）
+## 2026-12-09 · Neon · T3-ADR-01：`ADR-0013` 写入决定转 `Accepted`（Audio 设备后端与基础解码归属 Media）+ `phase3-taskbook.md` 4 处更新（分支 `neon/T3-ADR-01-audio-backend`，基于并指向 `neon/T3-DOC-phase3-taskbook`）
 
-状态：`in progress`（实地核查 `miniaudio 0.11.26`、`dr_libs`、`cubeb`、`RtAudio 6.0.1`、`PortAudio v19.7.0`、`SDL3 Audio` 与纯自研后端源码、许可证、近一年提交记录与 MSVC x64 Release 静态体积增量，起草 `docs/adr/0013-audio-backend-and-decoders.md`（Proposed，未入库任何源码）；同步补齐 PR #101 审查的 4 处 `docs/tasks/phase3-taskbook.md` 修改。本机已过 `check_repo.py`；待 Claude 审定）。
+状态：`in progress`（已按 PR #102 审查意见将 Claude 的方案 A + 5 条强制条件写入 `docs/adr/0013-audio-backend-and-decoders.md` 并转 `Accepted（2026-12-09，Claude）`，体积拆分为 Audio 约 +156 KiB / Media 基础解码约 +196 KiB，同步登记 `DECISIONS.md` 与 `TECH_DEBT.md`（`TD-018` 原生 PipeWire），并合入已解决 `HANDOFF.md` 冲突的 PR #101 分支。本机已过 `check_repo.py`；待 Claude 核对后打 `merge-on-green`）。
 
 ### 做了什么
 - `docs/adr/0013-audio-backend-and-decoders.md`：完整对比 6 个设备后端候选与 3 类基础解码候选，实测 `miniaudio` 仅设备层 +156.5 KiB、含 WAV/FLAC/MP3 解码 +352.0 KiB，逐项点出 `miniaudio 0.11.26` 两处源码实测缺口（回调不传硬件呈现时间戳、Core Audio 无 `kAudioDevicePropertyHogMode`，但 `ma_device` 公开底层后端句柄），推荐方案 A（`miniaudio` 低层 `ma_device` + 内置解码 + 薄平台时钟/hog 补充，零 `ma_*` 符号导出）；

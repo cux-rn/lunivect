@@ -1,9 +1,10 @@
 # ADR-0013: Audio 设备后端与基础音频解码选型
 
-- 状态：**Proposed**（2026-12-09，待 Claude 审定；**获批前不入库任何第三方源码**）
+- 状态：**Accepted（2026-12-09，Claude）**
 - 日期：2026-12-09
 - 提出：Neon（T3-ADR-01，Phase 3 准备）
-- 关联：`docs/multimedia/02-audio.md`、`docs/multimedia/01-time-and-clocks.md`、`docs/architecture/14-dependencies.md`、`docs/tasks/phase3-taskbook.md`（T3-DEP-01、T3-AUD-01）
+- 审定：Claude（首席架构师，依据 `DECISIONS.md` 2026-12-04 授权）
+- 关联：`docs/multimedia/02-audio.md`、`docs/multimedia/03-media.md`、`docs/multimedia/01-time-and-clocks.md`、`docs/architecture/14-dependencies.md`、`docs/tasks/phase3-taskbook.md`（T3-DEP-01、T3-AUD-01、T3-MED-01）
 
 ---
 
@@ -45,19 +46,33 @@ Phase 3 的 Audio 模块需要跨 Windows、macOS、Linux、Android（以及未�
 
 ---
 
-## 推荐方案（待 Claude 决定）
+## 决定（2026-12-09，Claude）
 
-### 方案 A（推荐）：`miniaudio 0.11.26` 低层 `ma_device` + 内置 WAV/FLAC/MP3 解码 + 薄平台时钟/独占补充
+采用**方案 A（`miniaudio 0.11.26` 低层设备层 + 薄平台补丁）**，并附加以下 5 条强制条件：
 
-1. **只用低层设备与解码子集**：编译 `miniaudio.h` 时关闭高层引擎（`MA_NO_ENGINE`、`MA_NO_NODE_GRAPH`、`MA_NO_RESOURCE_MANAGER`、`MA_NO_ENCODING`、`MA_NO_GENERATION`），全部封装在 `src/audio/` 单个内部翻译单元内（`MA_API static`，参考 `ADR-0011` Wuffs 隔离方式），**不对外导出任何 `ma_*` 符号**；Lunivect 自己实现确定性扁平混音图、SPSC 无锁环、epoch 回收与信号链透明性检查（`02-audio.md` §1、§3、§4）。
-2. **用薄平台补充填齐 miniaudio 0.11.26 的两处实测缺口**（约 250–400 行按平台条件编译代码，直接通过 `ma_device` 公开的后端句柄工作，无需修改 `miniaudio.h` 上游源码）：
+1. **解码器归 Media，不归 Audio**：按 `docs/multimedia/03-media.md` 与 `T3-MED-01`，解码与元数据属于 Media 模块。
+   - Audio 仅编译 `miniaudio` 的低层设备层，编译期必须开启 **`MA_NO_DECODING`**（以及 `MA_NO_ENGINE`、`MA_NO_NODE_GRAPH`、`MA_NO_RESOURCE_MANAGER`、`MA_NO_ENCODING`、`MA_NO_GENERATION`），使只启用 Audio 的应用可直接喂 PCM 播放且无冗余解码体积；
+   - WAV / FLAC / MP3 基础解码改用独立的 `dr_wav.h` / `dr_flac.h` / `dr_mp3.h`（`mackron/dr_libs`，Unlicense / MIT-0），封装在 `src/media/` 的内部翻译单元中，两个模块不重复包含解码器；具体 Media 分层由 `ADR-0015` 决定。
+2. **`BITPERFECT` 禁止 miniaudio 暗中转换**：设备初始化后，必须核对 `internalFormat`、声道数、采样率与目标流完全一致，且数据转换器处于直通路径；任一项不一致立即返回 `LNV_ERR_UNSUPPORTED`，严禁静默降级。该核对逻辑须使用假设备描述编写单元测试。
+3. **平台补丁严格隔离与编译期校验**：硬件时钟时间戳（WASAPI `IAudioClock::GetPosition` / ALSA `snd_pcm_htimestamp` / AAudio `AAudioStream_getTimestamp` / Core Audio `AudioOutputUnit` + `mach_absolute_time`）与 macOS `kAudioDevicePropertyHogMode` 补丁按平台分文件放在 `LnvAudioBackend` SPI 之后；所有读取 `ma_device` 内部句柄字段的位置必须附带编译期断言，升级 miniaudio 时字段布局或名称变更直接触发编译错误。
+4. **版本锁定与升级回归**：`miniaudio` 与独立 `dr_libs` 均锁定上游提交哈希与 SHA-256 入库 `third_party/`（经 `deps.py verify` 校验）；每次升级版本必须重跑 Media 解码 fuzz 目标与 `BITPERFECT` 核对单元测试。
+5. **退路与技术债**：若某一平台无法通过 `ma_device` 公开句柄补齐独占或硬件时钟缺口，则该平台在 `LnvAudioBackend` SPI 后替换为原生后端（方案 B），公共 `audio.h` API 保持不变；Linux 原生 PipeWire 后端登记为 `TD-018`（`TECH_DEBT.md`）留后续按需补齐。
+
+---
+
+## 方案对比
+
+### 方案 A（已采纳）：`miniaudio 0.11.26` 低层 `ma_device`（`MA_NO_DECODING`）+ 薄平台时钟/独占补充 + Media 侧独立 `dr_libs`
+
+1. **Audio 只用低层设备子集**：编译 `miniaudio.h` 时关闭解码与全部高层引擎（`MA_NO_DECODING`、`MA_NO_ENGINE`、`MA_NO_NODE_GRAPH`、`MA_NO_RESOURCE_MANAGER`、`MA_NO_ENCODING`、`MA_NO_GENERATION`），封装在 `src/audio/` 单个内部翻译单元内（`MA_API static`，参考 `ADR-0011` Wuffs 隔离方式），**不对外导出任何 `ma_*` 符号**；Lunivect 自己实现确定性扁平混音图、SPSC 无锁环、epoch 回收与信号链透明性检查（`02-audio.md` §1、§3、§4）。
+2. **用按平台分文件的薄补丁填齐 miniaudio 0.11.26 的两处实测缺口**（约 250–400 行按平台条件编译代码，藏在 `LnvAudioBackend` SPI 后，直接通过 `ma_device` 公开的后端句柄工作并配编译期断言，无需修改 `miniaudio.h` 上游源码）：
    - **硬件时钟时间戳**：WASAPI 经 `pDevice->wasapi.pAudioClientPlayback` 查 `IAudioClock::GetPosition`（QPC 对齐）、ALSA 经 `pDevice->alsa.pPCMPlayback` 查 `snd_pcm_htimestamp`、AAudio 经 `pDevice->aaudio.pStreamPlayback` 查 `AAudioStream_getTimestamp`、Core Audio 经 `AudioOutputUnit` 查设备延迟与 `mach_absolute_time` 映射；
    - **macOS `BITPERFECT` 独占模式**：在开启 `LNV_AUDIO_MODE_BITPERFECT` 时，对 Core Audio 设备额外设置 `kAudioDevicePropertyHogMode`（失败则按 `02-audio.md` §3 返回明确错误，不静默降级）。
-3. **保持 `LnvAudioBackend` SPI 抽象**：未来如因原生 PipeWire（`libpipewire`）或 WASAPI 独占细粒度控制需要替换某一平台后端，可在不改动公共 `audio.h` 的前提下渐进替换为原生后端。
-4. **基础解码安全门禁**：使用 miniaudio 内置 `dr_wav`/`dr_flac`/`dr_mp3`（按 `MIT-0` 登记），外层施加严格输入上限（文件/流读取上限、声道 ≤ 8、采样率 ≤ 384 kHz），并在 CI 接入 `fuzz_audio_wav`、`fuzz_audio_flac`、`fuzz_audio_mp3` 60 s 冒烟；`BITPERFECT` 下解码器直接输出与源文件一致的整数 PCM（S16/S24/S32），不经 float32 混音。
-5. **严格模块裁剪**：仅当 `LNV_ENABLE_AUDIO=ON` 时编译 `miniaudio.h`；基础 GUI 程序关闭 Audio 后零体积增量、零符号依赖。
+3. **保持 `LnvAudioBackend` SPI 抽象**：未来如因原生 PipeWire（`libpipewire`）或某平台补丁受限需要替换某一平台后端，可在不改动公共 `audio.h` 的前提下渐进替换为原生后端。
+4. **基础解码归属 Media 模块（独立 `dr_libs`）**：WAV/FLAC/MP3 解码不编入 Audio，而是将 `dr_wav.h` / `dr_flac.h` / `dr_mp3.h`（按 `MIT-0` 登记）隔离在 `src/media/` 内部翻译单元中，外层施加严格输入上限（文件/流读取上限、声道 ≤ 8、采样率 ≤ 384 kHz），并在 CI 接入 `fuzz_media_wav`、`fuzz_media_flac`、`fuzz_media_mp3` 60 s 冒烟；`BITPERFECT` 下解码器直接输出与源文件一致的整数 PCM（S16/S24/S32）送入 Audio 整数直通路径。
+5. **严格模块裁剪**：仅当 `LNV_ENABLE_AUDIO=ON` 时编译 `miniaudio.h`；仅当 `LNV_ENABLE_MEDIA=ON` 时编译 `dr_libs`；关闭对应模块后零体积增量、零符号依赖。
 
-### 方案 B（备选）：纯自研四平台原生设备后端 + 独立 `dr_libs`
+### 方案 B（备选 / 单平台退路）：纯自研四平台原生设备后端 + 独立 `dr_libs`
 
 - 优点：零第三方设备层依赖，第一天即可直接写原生 PipeWire 后端并完全掌控 WASAPI/Core Audio 回调原型；
 - 缺点：Phase 3 需在四平台上重写全部设备枚举、热插拔通知、COM/MMCSS、Core Audio 格式协商、ALSA/PipeWire 与 AAudio/OpenSL 回退状态机，工期增加约 4–6 周且跨平台边缘缺陷风险显著更高；
@@ -67,18 +82,21 @@ Phase 3 的 Audio 模块需要跨 Windows、macOS、Linux、Android（以及未�
 
 ## 后果与风险
 
-- **若采用方案 A**：
-  - 静态链接体积增量约 **+352 KiB**（Windows x64 Release，含设备层与 WAV/FLAC/MP3 解码，远小于 `14-dependencies.md` 原先估计的 0.5–1 MB）；
-  - 升级 miniaudio 版本时需回归检查 `ma_device` 后端句柄字段名（编译期强检查，不静默失效）；
-  - Linux 桌面在 `STANDARD` 模式下经 `pipewire-pulse`（PulseAudio 兼容层）工作，在 `BITPERFECT` 模式下走 ALSA `hw:` 直连；原生 PipeWire 后端记入 `TECH_DEBT.md` 留后续按需补齐；
-  - `miniaudio.h` 未经修改按上游锁定提交 + SHA-256 入库 `third_party/miniaudio/`，受 `deps.py verify` 校验。
+- **静态链接体积增量（Windows x64 Release，按模块分离）**：
+  - **Audio 模块**：`miniaudio 0.11.26` 仅设备层（`MA_NO_DECODING`）实测约 **+156 KiB**（实测 +156.5 KiB）；
+  - **Media 模块（基础解码）**：独立 `dr_libs`（`dr_wav`/`dr_flac`/`dr_mp3`）约 **+196 KiB**（由 `miniaudio` 含/不含内置同源解码器差值 352.0 − 156.5 = +195.5 KiB 测得）；
+  - 两者合计仍约 +352 KiB（远小于 `14-dependencies.md` 原先估计的 0.5–1 MB），且 Audio 与 Media 之间无重复解码代码。
+- 升级 `miniaudio` 版本时，平台补丁处的编译期断言会立即暴露任何 `ma_device` 字段变更，且须重跑 `BITPERFECT` 核对单测与 Media 解码 fuzz；
+- Linux 桌面在 `STANDARD` 模式下经 `pipewire-pulse`（PulseAudio 兼容层）工作，在 `BITPERFECT` 模式下走 ALSA `hw:` 直连；原生 PipeWire 后端已记入 `TECH_DEBT.md`（`TD-018`）留后续按需补齐；
+- `miniaudio.h` 与独立 `dr_libs` 均未经修改按上游锁定提交 + SHA-256 入库 `third_party/`，受 `deps.py verify` 校验。
 
-## 验证计划（ADR 获批后在 `T3-DEP-01` / `T3-AUD-01` 执行）
+## 验证计划（在 `T3-DEP-01` / `T3-AUD-01` / `T3-MED-01` 执行）
 
-1. `deps.py verify` 与 `check_repo.py` 验证上游源码无改动、许可证清单完整、`LNV_ENABLE_AUDIO=OFF` 零符号；
-2. 虚拟/离线后端与真实设备（WASAPI）验证音频回调零堆分配、零锁、零日志格式化；
-3. `fuzz_audio_wav` / `fuzz_audio_flac` / `fuzz_audio_mp3` 通过 CI 60 s 冒烟；
-4. 硬件 `BITPERFECT` 回采与时钟精度由负责人在实机验收（`02-audio.md` §10）。
+1. `deps.py verify` 与 `check_repo.py` 验证上游源码无改动、许可证清单完整、`LNV_ENABLE_AUDIO=OFF` 与 `LNV_ENABLE_MEDIA=OFF` 各自零符号；
+2. 假设备描述单元测试验证 `BITPERFECT` 下 `internalFormat` / 声道数 / 采样率 / 直通转换器任一不匹配均返回 `LNV_ERR_UNSUPPORTED`；
+3. 虚拟/离线后端与真实设备（WASAPI）验证音频回调零堆分配、零锁、零日志格式化；
+4. Media 侧 `fuzz_media_wav` / `fuzz_media_flac` / `fuzz_media_mp3` 通过 CI 60 s 冒烟；
+5. 硬件 `BITPERFECT` 回采与时钟精度由负责人在实机验收（`02-audio.md` §10）。
 
 ## 核验来源（2026-12-09）
 
