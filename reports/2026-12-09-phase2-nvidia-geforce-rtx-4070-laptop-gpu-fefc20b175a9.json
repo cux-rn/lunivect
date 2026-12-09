@@ -1,0 +1,1085 @@
+{
+ "schema_version": 1,
+ "generator": {
+  "tool": "tools/bench/bench.py",
+  "arguments": [
+   "--build-dir",
+   "build/win-msvc-release",
+   "--out",
+   "reports",
+   "--suites",
+   "gallery,render2d,mem,frames"
+  ],
+  "quick": false
+ },
+ "created_utc": "2026-12-09T03:11:03Z",
+ "environment": {
+  "hardware": {
+   "cpu": {
+    "value": "Intel(R) Core(TM) i7-14650HX",
+    "source": "Win32_Processor"
+   },
+   "cpu_cores": {
+    "value": "16 cores / 24 threads",
+    "source": "Win32_Processor"
+   },
+   "memory": {
+    "value": "64 GiB, 5600 MT/s",
+    "source": "Win32_PhysicalMemory"
+   },
+   "gpus": {
+    "value": [
+     "MuMuPlayer Virtual Display Adapter (driver 22.3.52.447)",
+     "GameViewer Virtual Display Adapter (driver 15.6.5.199)",
+     "Todesk Virtual Display Adapter (driver 16.44.2.509)",
+     "USB Mobile Monitor Virtual Display (driver 2.0.0.1)",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "virtual_display_adapters": {
+    "value": [
+     "MuMuPlayer Virtual Display Adapter",
+     "GameViewer Virtual Display Adapter",
+     "Todesk Virtual Display Adapter",
+     "USB Mobile Monitor Virtual Display"
+    ],
+    "source": "Win32_VideoController filtered for virtual display adapters"
+   },
+   "storage": {
+    "value": [
+     "CT1000P3PSSD8 (SSD)",
+     "Samsung SSD 990 PRO 2TB (SSD)"
+    ],
+    "source": "MSFT_PhysicalDisk"
+   },
+   "device": {
+    "value": "THUNDEROBOT R16",
+    "source": "Win32_ComputerSystem"
+   },
+   "core_types": {
+    "not_measured": "P/E core split needs GetLogicalProcessorInformationEx (EfficiencyClass); not read yet"
+   }
+  },
+  "display": {
+   "modes": {
+    "value": [
+     "NVIDIA GeForce RTX 4070 Laptop GPU: 2560x1600 @ 165 Hz"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "scale": {
+    "value": "100%",
+    "source": "GetDpiForSystem"
+   },
+   "render_gpu_vs_output_gpu": {
+    "not_measured": "needs DXGI adapter/output enumeration inside the app; not reported yet"
+   },
+   "mux_direct_mode": {
+    "not_measured": "not exposed by a public API; enter by hand"
+   },
+   "vrr": {
+    "not_measured": "not queried yet (DXGI_FEATURE_PRESENT_ALLOW_TEARING is a capability, not the setting)"
+   },
+   "hdr": {
+    "not_measured": "not queried yet (IDXGIOutput6::GetDesc1 color space)"
+   }
+  },
+  "software": {
+   "os": {
+    "value": "Microsoft Windows 11 家庭版 中文版 10.0.26300",
+    "source": "Win32_OperatingSystem"
+   },
+   "power_plan": {
+    "value": "a9932169-f1fb-4dff-9034-fe1c4ca1886e  (高性能)",
+    "source": "powercfg /getactivescheme"
+   },
+   "on_ac_power": {
+    "value": true,
+    "source": "Win32_Battery.BatteryStatus (2 = AC)"
+   },
+   "gpu_driver": {
+    "value": [
+     "MuMuPlayer Virtual Display Adapter (driver 22.3.52.447)",
+     "GameViewer Virtual Display Adapter (driver 15.6.5.199)",
+     "Todesk Virtual Display Adapter (driver 16.44.2.509)",
+     "USB Mobile Monitor Virtual Display (driver 2.0.0.1)",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "top_processes": {
+    "value": [
+     "System Idle Process 2182.7%",
+     "svchost.exe 66.4%",
+     "msedgewebview2.exe 30.2%",
+     "msedgewebview2.exe 28.7%",
+     "System 24.4%",
+     "(other) 6.2%",
+     "NVDisplay.Container.exe 5.6%",
+     "(other) 5.4%",
+     "dwm.exe 4.9%",
+     "(other) 4.6%",
+     "(other) 2.3%",
+     "(other) 2.3%",
+     "(other) 1.6%",
+     "(other) 1.6%",
+     "(other) 1.6%",
+     "svchost.exe 1.6%",
+     "(other) 1.6%",
+     "(other) 1.5%",
+     "(other) 0.8%",
+     "(other) 0.8%"
+    ],
+    "source": "psutil, 1 s CPU sample; names of programs other than operating-system and GPU-driver processes are reported as '(other)'"
+   }
+  },
+  "build": {
+   "commit": {
+    "value": "fefc20b175a9b056b4a8bf0940beadac5cd05556",
+    "source": "git rev-parse HEAD"
+   },
+   "compiler": {
+    "value": "MSVC 19.44.35222.0",
+    "source": "CMakeFiles/*/CMakeCCompiler.cmake"
+   },
+   "build_type": {
+    "value": "Release",
+    "source": "CMakeCache.txt"
+   },
+   "c_flags": {
+    "value": "/DWIN32 /D_WINDOWS /O2 /Ob2 /DNDEBUG",
+    "source": "CMakeCache.txt (plus lnv_apply_defaults in cmake/LunivectCompilerOptions.cmake)"
+   },
+   "modules": {
+    "value": [
+     "animation",
+     "app",
+     "core",
+     "gpu",
+     "image",
+     "platform",
+     "render2d",
+     "text",
+     "ui"
+    ],
+    "source": "CMakeCache.txt LNV_ENABLE_*"
+   },
+   "gpu_backends": {
+    "value": [
+     "d3d11",
+     "vulkan"
+    ],
+    "source": "CMakeCache.txt LNV_GPU_*"
+   },
+   "lto": {
+    "value": false,
+    "source": "CMakeCache.txt CMAKE_INTERPROCEDURAL_OPTIMIZATION"
+   }
+  },
+  "run": {
+   "backend": {
+    "value": "D3D11",
+    "source": "the platform default of hello-quad (--backend not given)"
+   },
+   "rasterizer": {
+    "value": "hardware",
+    "source": "--software flag"
+   },
+   "present_mode": {
+    "value": "FIFO",
+    "source": "LnvWindowDesc default"
+   },
+   "frames_in_flight": {
+    "value": 2,
+    "source": "LnvGpuDeviceDesc default"
+   },
+   "window": {
+    "value": "windowed, 640x480 DIP (plus offscreen suites if selected)",
+    "source": "benchmark suite defaults"
+   }
+  }
+ },
+ "suites": [
+  {
+   "id": "B-MEM",
+   "subject": {
+    "program": "hello-quad",
+    "path": "hello-quad.exe",
+    "arguments": [
+     "--seconds",
+     "92",
+     "--on-demand"
+    ]
+   },
+   "method": "idle (on demand); settle 30 s, then sample every second for 60 s",
+   "metrics": [
+    {
+     "name": "private_working_set_mib",
+     "unit": "MiB",
+     "stats": {
+      "n": 60,
+      "min": 15.464844,
+      "p50": 15.496094,
+      "p95": 15.511719,
+      "p99": 15.518125,
+      "max": 15.527344,
+      "mean": 15.489583,
+      "stdev": 0.023245,
+      "p50_ci95": [
+       15.464844,
+       15.511719
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/hello-quad-memory.csv",
+     "source": "psutil memory_full_info().uss (private working set)"
+    },
+    {
+     "name": "private_commit_mib",
+     "unit": "MiB",
+     "stats": {
+      "n": 60,
+      "min": 59.859375,
+      "p50": 59.916016,
+      "p95": 59.945312,
+      "p99": 59.961328,
+      "max": 59.984375,
+      "mean": 59.904818,
+      "stdev": 0.04296,
+      "p50_ci95": [
+       59.859375,
+       59.945312
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/hello-quad-memory.csv",
+     "source": "psutil memory_full_info().private (Windows PrivateUsage) or rss"
+    },
+    {
+     "name": "working_set_mib",
+     "unit": "MiB",
+     "stats": {
+      "n": 60,
+      "min": 51.140625,
+      "p50": 51.171875,
+      "p95": 51.1875,
+      "p99": 51.190703,
+      "max": 51.195312,
+      "mean": 51.165234,
+      "stdev": 0.023051,
+      "p50_ci95": [
+       51.140625,
+       51.1875
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/hello-quad-memory.csv",
+     "source": "psutil memory_full_info().rss"
+    },
+    {
+     "name": "video_memory_local_mib",
+     "unit": "MiB",
+     "value": 10.836,
+     "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (DXGI_MEMORY_SEGMENT_GROUP_LOCAL)"
+    },
+    {
+     "name": "video_memory_nonlocal_mib",
+     "unit": "MiB",
+     "value": 2.934,
+     "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)"
+    },
+    {
+     "name": "video_memory_budget_mib",
+     "unit": "MiB",
+     "value": 7180.0,
+     "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (Budget)"
+    },
+    {
+     "name": "framework_increment_mib",
+     "unit": "MiB",
+     "value": 5.092,
+     "source": "median private working set: hello-quad minus baseline-d3d11 (01-budget §2)"
+    },
+    {
+     "name": "video_memory_increment_mib",
+     "unit": "MiB",
+     "value": 2.563,
+     "source": "DXGI local VRAM: hello-quad minus baseline-d3d11"
+    }
+   ]
+  },
+  {
+   "id": "B-MEM",
+   "subject": {
+    "program": "baseline-d3d11",
+    "path": "baseline-d3d11.exe",
+    "arguments": [
+     "--seconds",
+     "92"
+    ]
+   },
+   "method": "idle (on demand); settle 30 s, then sample every second for 60 s",
+   "metrics": [
+    {
+     "name": "private_working_set_mib",
+     "unit": "MiB",
+     "stats": {
+      "n": 60,
+      "min": 10.375,
+      "p50": 10.404297,
+      "p95": 10.4375,
+      "p99": 10.4375,
+      "max": 10.4375,
+      "mean": 10.407813,
+      "stdev": 0.029829,
+      "p50_ci95": [
+       10.375,
+       10.4375
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/baseline-d3d11-memory.csv",
+     "source": "psutil memory_full_info().uss (private working set)"
+    },
+    {
+     "name": "private_commit_mib",
+     "unit": "MiB",
+     "stats": {
+      "n": 60,
+      "min": 51.535156,
+      "p50": 51.583984,
+      "p95": 51.640625,
+      "p99": 51.640625,
+      "max": 51.640625,
+      "mean": 51.59069,
+      "stdev": 0.050231,
+      "p50_ci95": [
+       51.535156,
+       51.640625
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/baseline-d3d11-memory.csv",
+     "source": "psutil memory_full_info().private (Windows PrivateUsage) or rss"
+    },
+    {
+     "name": "working_set_mib",
+     "unit": "MiB",
+     "stats": {
+      "n": 60,
+      "min": 41.800781,
+      "p50": 41.826172,
+      "p95": 41.863281,
+      "p99": 41.863281,
+      "max": 41.863281,
+      "mean": 41.833464,
+      "stdev": 0.029818,
+      "p50_ci95": [
+       41.800781,
+       41.863281
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/baseline-d3d11-memory.csv",
+     "source": "psutil memory_full_info().rss"
+    },
+    {
+     "name": "video_memory_local_mib",
+     "unit": "MiB",
+     "value": 8.273,
+     "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (DXGI_MEMORY_SEGMENT_GROUP_LOCAL)"
+    },
+    {
+     "name": "video_memory_nonlocal_mib",
+     "unit": "MiB",
+     "value": 0.762,
+     "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)"
+    },
+    {
+     "name": "video_memory_budget_mib",
+     "unit": "MiB",
+     "value": 7180.0,
+     "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (Budget)"
+    }
+   ]
+  },
+  {
+   "id": "B-IDLE",
+   "subject": {
+    "program": "hello-quad",
+    "path": "hello-quad.exe",
+    "arguments": [
+     "--seconds",
+     "92",
+     "--on-demand"
+    ]
+   },
+   "method": "same run as B-MEM; idle 60 s after 30 s settling",
+   "metrics": [
+    {
+     "name": "cpu_percent_one_core",
+     "unit": "%",
+     "value": 0.2063,
+     "source": "psutil cpu_times() over the 60 s sampling window"
+    },
+    {
+     "name": "os_wakeups_per_s",
+     "not_measured": "needs ETW (Windows Performance Recorder) or perf, with administrator rights; not available to the harness"
+    },
+    {
+     "name": "gpu_activity",
+     "not_measured": "needs ETW GPU events (administrator rights)"
+    },
+    {
+     "name": "cursor_blink_cpu_percent",
+     "not_measured": "cursor-blink idle profile not wired into harness yet"
+    },
+    {
+     "name": "app_loop_wakeups_whole_run",
+     "unit": "count",
+     "value": 1,
+     "source": "hello-quad's lnv_app_counters at exit (start-up included)",
+     "note": "Lunivect's own loop wake-ups, not OS thread wake-ups"
+    }
+   ]
+  },
+  {
+   "id": "B-IDLE",
+   "subject": {
+    "program": "baseline-d3d11",
+    "path": "baseline-d3d11.exe",
+    "arguments": [
+     "--seconds",
+     "92"
+    ]
+   },
+   "method": "same run as B-MEM; idle 60 s after 30 s settling",
+   "metrics": [
+    {
+     "name": "cpu_percent_one_core",
+     "unit": "%",
+     "value": 0.0773,
+     "source": "psutil cpu_times() over the 60 s sampling window"
+    },
+    {
+     "name": "os_wakeups_per_s",
+     "not_measured": "needs ETW (Windows Performance Recorder) or perf, with administrator rights; not available to the harness"
+    },
+    {
+     "name": "gpu_activity",
+     "not_measured": "needs ETW GPU events (administrator rights)"
+    },
+    {
+     "name": "cursor_blink_cpu_percent",
+     "not_measured": "cursor-blink idle profile not wired into harness yet"
+    }
+   ]
+  },
+  {
+   "id": "B-FRAMES",
+   "subject": {
+    "program": "hello-quad",
+    "path": "hello-quad.exe",
+    "arguments": [
+     "--seconds",
+     "60"
+    ]
+   },
+   "method": "continuous rendering, 3 x 60 s, first 10 s of each run discarded",
+   "metrics": [
+    {
+     "name": "frame_interval_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 24748,
+      "min": 4.4924,
+      "p50": 6.0599,
+      "p95": 6.1379,
+      "p99": 6.191865,
+      "max": 7.6357,
+      "mean": 6.060602,
+      "stdev": 0.051374,
+      "p50_ci95": [
+       6.0595,
+       6.0604
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/hello-quad-frames-1.csv",
+     "source": "hello-quad --stats (App frame statistics): intervals between lnv_gpu_swapchain_present returns",
+     "note": "time the present call returned, not the time the image reached the display"
+    },
+    {
+     "name": "intervals_over_1_5x_median",
+     "unit": "count",
+     "value": 0,
+     "source": "frame_interval_ms samples (09-frame-scheduling §5 drop rule)"
+    },
+    {
+     "name": "gpu_time_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 24748,
+      "min": 0.04096,
+      "p50": 0.05632,
+      "p95": 0.24576,
+      "p99": 1.01888,
+      "max": 3.007488,
+      "mean": 0.098441,
+      "stdev": 0.182466,
+      "p50_ci95": [
+       0.05632,
+       0.05632
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/hello-quad-frames-1.csv",
+     "source": "hello-quad --stats: RHI timestamp queries (lnv_gpu_frame_timing)"
+    },
+    {
+     "name": "presentmon_ms_between_presents",
+     "not_measured": "PresentMon not given (--presentmon) or not on Windows"
+    }
+   ]
+  },
+  {
+   "id": "B-R2D-UI",
+   "subject": {
+    "program": "bench-render2d",
+    "path": "bench-render2d.exe",
+    "arguments": [
+     "--frames",
+     "300",
+     "--warmup",
+     "30",
+     "--gradients",
+     "16"
+    ]
+   },
+   "method": "offscreen 2560x1440 RGBA8_UNORM target, 10 scissor sections x 50 UI cards (10,000 mixed UI primitives + 2,000 A8 glyph quads, 16 distinct gradients), 30 warm-up + 300 measured frames",
+   "metrics": [
+    {
+     "name": "cpu_record_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 300,
+      "min": 0.7166,
+      "p50": 0.76425,
+      "p95": 0.829045,
+      "p99": 0.87135,
+      "max": 0.9213,
+      "mean": 0.770565,
+      "stdev": 0.033436,
+      "p50_ci95": [
+       0.7603,
+       0.76985
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d.csv",
+     "source": "bench-render2d --csv: lnv_render2d_begin + 10,000 mixed UI primitives + 2,000 A8 glyph quads"
+    },
+    {
+     "name": "cpu_batch_submit_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 300,
+      "min": 0.3711,
+      "p50": 0.4171,
+      "p95": 0.50504,
+      "p99": 0.57455,
+      "max": 0.7315,
+      "mean": 0.428869,
+      "stdev": 0.042737,
+      "p50_ci95": [
+       0.41375,
+       0.42075
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d.csv",
+     "source": "bench-render2d --csv: lnv_render2d_end (batching, instance upload, RHI command recording)"
+    },
+    {
+     "name": "cpu_total_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 300,
+      "min": 1.0989,
+      "p50": 1.1833,
+      "p95": 1.330545,
+      "p99": 1.411316,
+      "max": 1.5233,
+      "mean": 1.199433,
+      "stdev": 0.068215,
+      "p50_ci95": [
+       1.17755,
+       1.189
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d.csv",
+     "source": "bench-render2d --csv: begin -> end total CPU time (02-renderer2d.md §11 row 1)"
+    },
+    {
+     "name": "batches",
+     "unit": "count",
+     "value": 10,
+     "source": "LnvRender2DStats::batches"
+    },
+    {
+     "name": "instances",
+     "unit": "count",
+     "value": 17000,
+     "source": "LnvRender2DStats::instances"
+    },
+    {
+     "name": "upload_bytes_per_frame",
+     "unit": "bytes",
+     "value": 2176032,
+     "source": "LnvRender2DStats::upload_bytes"
+    },
+    {
+     "name": "steady_state_heap_allocs",
+     "unit": "count",
+     "value": 0,
+     "source": "LnvTrackingAllocator allocation delta across all measured frames"
+    },
+    {
+     "name": "gpu_time_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 300,
+      "min": 0.719552,
+      "p50": 0.803184,
+      "p95": 0.822059,
+      "p99": 0.83254,
+      "max": 0.844736,
+      "mean": 0.775579,
+      "stdev": 0.041411,
+      "p50_ci95": [
+       0.775376,
+       0.806704
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d.csv",
+     "source": "bench-render2d --csv: RHI timestamp queries (lnv_gpu_frame_timing)"
+    },
+    {
+     "name": "video_memory_local_mib",
+     "unit": "MiB",
+     "value": 46.449,
+     "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (DXGI_MEMORY_SEGMENT_GROUP_LOCAL)"
+    }
+   ]
+  },
+  {
+   "id": "B-R2D-PATH",
+   "subject": {
+    "program": "bench-render2d",
+    "path": "bench-render2d.exe",
+    "arguments": [
+     "--path-csv",
+     "bench-render2d-paths.csv"
+    ]
+   },
+   "method": "lnv_canvas_fill_path CPU flattening + Morton z-order ear-clipping + centered AA fringe",
+   "metrics": [
+    {
+     "name": "convex_4096_tess_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 0.7111,
+      "p50": 0.75145,
+      "p95": 0.881275,
+      "p99": 0.897792,
+      "max": 0.8993,
+      "mean": 0.766647,
+      "stdev": 0.050242,
+      "p50_ci95": [
+       0.7435,
+       0.7602
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d-paths.csv",
+     "source": "bench-render2d --path-csv: lnv_canvas_fill_path CPU tessellation (12286 triangles)"
+    },
+    {
+     "name": "convex_65535_tess_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 10,
+      "min": 16.9225,
+      "p50": 17.5617,
+      "p95": 18.94118,
+      "p99": 19.601276,
+      "max": 19.7663,
+      "mean": 17.69764,
+      "stdev": 0.781476,
+      "p50_ci95": [
+       17.2708,
+       17.80695
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d-paths.csv",
+     "source": "bench-render2d --path-csv: lnv_canvas_fill_path CPU tessellation (189274 triangles)"
+    },
+    {
+     "name": "sawtooth_4096_tess_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 30,
+      "min": 1.4625,
+      "p50": 1.52035,
+      "p95": 1.651625,
+      "p99": 1.849354,
+      "max": 1.9269,
+      "mean": 1.543007,
+      "stdev": 0.090151,
+      "p50_ci95": [
+       1.496185,
+       1.54215
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d-paths.csv",
+     "source": "bench-render2d --path-csv: lnv_canvas_fill_path CPU tessellation (14334 triangles)"
+    },
+    {
+     "name": "sawtooth_65535_tess_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 10,
+      "min": 237.9773,
+      "p50": 244.24015,
+      "p95": 265.326495,
+      "p99": 269.696499,
+      "max": 270.789,
+      "mean": 248.21612,
+      "stdev": 10.617801,
+      "p50_ci95": [
+       240.3275,
+       256.7361
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d-paths.csv",
+     "source": "bench-render2d --path-csv: lnv_canvas_fill_path CPU tessellation (222936 triangles)"
+    }
+   ]
+  },
+  {
+   "id": "B-R2D-TEXT-128",
+   "subject": {
+    "program": "bench-render2d",
+    "path": "bench-render2d.exe",
+    "arguments": [
+     "--text128-csv",
+     "bench-render2d-text128.csv"
+    ]
+   },
+   "method": "32-char 128 px text line (>96 px outline path fill, RFC-0008 §8): uncached per-frame triangulation vs 256-slot LRU triangulation cache",
+   "metrics": [
+    {
+     "name": "synth_128px_uncached_record_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 300,
+      "min": 0.1501,
+      "p50": 0.2027,
+      "p95": 0.328385,
+      "p99": 0.400776,
+      "max": 0.5559,
+      "mean": 0.210764,
+      "stdev": 0.057865,
+      "p50_ci95": [
+       0.1943,
+       0.2094
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d-text128.csv",
+     "source": "bench-render2d --text128-csv: 128 px line recording (32 glyphs, 2745 triangles)"
+    },
+    {
+     "name": "synth_128px_uncached_total_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 300,
+      "min": 0.209,
+      "p50": 0.27975,
+      "p95": 0.464545,
+      "p99": 0.564886,
+      "max": 0.7214,
+      "mean": 0.294836,
+      "stdev": 0.081556,
+      "p50_ci95": [
+       0.26915,
+       0.28865
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d-text128.csv",
+     "source": "bench-render2d --text128-csv: 128 px line begin->end CPU (32 glyphs, 2745 triangles)"
+    },
+    {
+     "name": "synth_128px_cached_record_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 300,
+      "min": 0.0248,
+      "p50": 0.0445,
+      "p95": 0.0604,
+      "p99": 0.092762,
+      "max": 0.1397,
+      "mean": 0.043686,
+      "stdev": 0.013096,
+      "p50_ci95": [
+       0.0444,
+       0.0446
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d-text128.csv",
+     "source": "bench-render2d --text128-csv: 128 px line recording (32 glyphs, 2745 triangles)"
+    },
+    {
+     "name": "synth_128px_cached_total_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 300,
+      "min": 0.0807,
+      "p50": 0.10725,
+      "p95": 0.17767,
+      "p99": 0.212758,
+      "max": 0.3539,
+      "mean": 0.116631,
+      "stdev": 0.031115,
+      "p50_ci95": [
+       0.10485,
+       0.1091
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d-text128.csv",
+     "source": "bench-render2d --text128-csv: 128 px line begin->end CPU (32 glyphs, 2745 triangles)"
+    },
+    {
+     "name": "system_128px_uncached_record_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 300,
+      "min": 0.1475,
+      "p50": 0.1831,
+      "p95": 0.26464,
+      "p99": 0.404374,
+      "max": 0.4915,
+      "mean": 0.196205,
+      "stdev": 0.044645,
+      "p50_ci95": [
+       0.1791,
+       0.18765
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d-text128.csv",
+     "source": "bench-render2d --text128-csv: 128 px line recording (32 glyphs, 2374 triangles)"
+    },
+    {
+     "name": "system_128px_uncached_total_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 300,
+      "min": 0.1989,
+      "p50": 0.23845,
+      "p95": 0.3676,
+      "p99": 0.515215,
+      "max": 0.6045,
+      "mean": 0.258278,
+      "stdev": 0.058737,
+      "p50_ci95": [
+       0.23345,
+       0.24405
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d-text128.csv",
+     "source": "bench-render2d --text128-csv: 128 px line begin->end CPU (32 glyphs, 2374 triangles)"
+    },
+    {
+     "name": "system_128px_cached_record_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 300,
+      "min": 0.0226,
+      "p50": 0.0392,
+      "p95": 0.08817,
+      "p99": 0.119944,
+      "max": 0.1896,
+      "mean": 0.046422,
+      "stdev": 0.020597,
+      "p50_ci95": [
+       0.0391,
+       0.03955
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d-text128.csv",
+     "source": "bench-render2d --text128-csv: 128 px line recording (32 glyphs, 2374 triangles)"
+    },
+    {
+     "name": "system_128px_cached_total_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 300,
+      "min": 0.0715,
+      "p50": 0.10095,
+      "p95": 0.228395,
+      "p99": 0.294064,
+      "max": 0.339,
+      "mean": 0.123977,
+      "stdev": 0.051034,
+      "p50_ci95": [
+       0.09585,
+       0.1062
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-render2d-text128.csv",
+     "source": "bench-render2d --text128-csv: 128 px line begin->end CPU (32 glyphs, 2374 triangles)"
+    }
+   ]
+  },
+  {
+   "id": "B-R2D-UI",
+   "subject": {
+    "program": "bench-gallery-ui",
+    "path": "bench-gallery-ui.exe",
+    "arguments": [
+     "--page",
+     "overview",
+     "--width",
+     "1920",
+     "--height",
+     "1080",
+     "--frames",
+     "600",
+     "--warmup",
+     "60"
+    ]
+   },
+   "method": "Gallery v1 (overview + 24 scrollable interactive cards) on offscreen 1920x1080 RGBA8_UNORM target, deterministic scripted wheel scrolling & toolbar/sidebar hover sweep, 60 warm-up + 600 measured frames",
+   "metrics": [
+    {
+     "name": "ui_update_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 600,
+      "min": 0.0015,
+      "p50": 0.013,
+      "p95": 0.040925,
+      "p99": 0.093624,
+      "max": 0.2248,
+      "mean": 0.017005,
+      "stdev": 0.018257,
+      "p50_ci95": [
+       0.0118,
+       0.0139
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-gallery-ui.csv",
+     "source": "bench-gallery-ui --csv: scripted hover+scroll events, style reconciliation & layout"
+    },
+    {
+     "name": "render_cpu_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 600,
+      "min": 0.1369,
+      "p50": 0.1636,
+      "p95": 0.31491,
+      "p99": 0.490634,
+      "max": 1.0096,
+      "mean": 0.186331,
+      "stdev": 0.072325,
+      "p50_ci95": [
+       0.16175,
+       0.1658
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-gallery-ui.csv",
+     "source": "bench-gallery-ui --csv: lnv_render2d_begin + lnv_ui_draw + lnv_render2d_end"
+    },
+    {
+     "name": "frame_cpu_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 600,
+      "min": 0.1611,
+      "p50": 0.2394,
+      "p95": 0.48967,
+      "p99": 0.729969,
+      "max": 1.1009,
+      "mean": 0.272868,
+      "stdev": 0.11394,
+      "p50_ci95": [
+       0.234449,
+       0.2447
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-gallery-ui.csv",
+     "source": "bench-gallery-ui --csv: full UI update + Render2D + GPU submit CPU time"
+    },
+    {
+     "name": "max_frame_cpu_ms",
+     "unit": "ms",
+     "value": 1.1009,
+     "source": "maximum frame_cpu_ms across measured frames (01-budget §2 max hitch)"
+    },
+    {
+     "name": "gpu_time_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 600,
+      "min": 0.153248,
+      "p50": 0.15968,
+      "p95": 0.169984,
+      "p99": 0.224276,
+      "max": 0.274432,
+      "mean": 0.161724,
+      "stdev": 0.010766,
+      "p50_ci95": [
+       0.15952,
+       0.159744
+      ]
+     },
+     "raw": "2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9/bench-gallery-ui.csv",
+     "source": "bench-gallery-ui --csv: RHI timestamp queries (lnv_gpu_frame_timing)"
+    },
+    {
+     "name": "batches",
+     "unit": "count",
+     "value": 6,
+     "source": "max LnvRender2DStats::batches per frame (01-budget §2 target <= 30)"
+    },
+    {
+     "name": "instances",
+     "unit": "count",
+     "value": 1758,
+     "source": "max LnvRender2DStats::instances per frame"
+    },
+    {
+     "name": "upload_bytes_per_frame",
+     "unit": "bytes",
+     "value": 225056,
+     "source": "max LnvRender2DStats::upload_bytes per frame"
+    },
+    {
+     "name": "steady_state_heap_allocs",
+     "unit": "count",
+     "value": 0,
+     "source": "LnvTrackingAllocator allocation delta across all measured frames (01-budget §2 target 0)"
+    },
+    {
+     "name": "video_memory_local_mib",
+     "unit": "MiB",
+     "value": 29.887,
+     "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (DXGI_MEMORY_SEGMENT_GROUP_LOCAL)"
+    },
+    {
+     "name": "video_memory_nonlocal_mib",
+     "unit": "MiB",
+     "value": 21.387,
+     "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)"
+    },
+    {
+     "name": "video_memory_budget_mib",
+     "unit": "MiB",
+     "value": 7180.0,
+     "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (Budget)"
+    }
+   ]
+  }
+ ]
+}

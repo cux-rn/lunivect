@@ -95,7 +95,7 @@
 | T2-APP-02 | App 接入 UI | UI-01, PLAT-03 | done（PR #89，CI；App 承载 `LnvUi`、宿主服务、三个窗口命令、自定义标题栏命中接线、`hello-ui`/`embed-ui` 与 `tests/configs/embed-ui`） |
 | T2-GAL-01 | Gallery v1 | UI-02, APP-02 | in progress（Neon，2026-12-09；`apps/gallery/` 8 个演示页含全部 Phase 2 控件/状态/Text §9 多脚本/DPI/主题与密度切换/自定义标题栏/多窗口，`tests/apps/test_gallery.c` 11 张离屏 Golden 与 10 窗口任意顺序关闭零泄漏测试；并收口 PR #91/#94 四项不阻塞跟进；负责人 30 分钟交互体验验收待办） |
 | T2-AI-01 | `SKILL.md` 与 `llms.txt` v0 | META-01, APP-02 | not started |
-| T2-BENCH-02 | 基准扩展与启动时间分解（KI-030） | GPU-01, GAL-01 | not started |
+| T2-BENCH-02 | 基准扩展与启动时间分解（KI-030） | GPU-01, GAL-01 | in progress（Neon，2026-12-09；PR #76 已完成 KI-030 启动时间分解，本 PR 补齐 B-R2D-UI Gallery 脚本化滚动/悬停、RHI GPU 时间戳查询、DXGI `QueryVideoMemoryInfo` 显存统计与 Linux 基线程序/环境采集，并附 R1 实机 Schema 合规报告；未在 R2/R3/Linux 实机上运行基准） |
 | T2-POC-3 | 平台 PoC 剩余部分（输入法、标题栏、时间戳） | — | done（PR #73、#74、#75，CI；详见 `docs/poc/results/poc-3.md` 与 ADR-0004） |
 | T2-PLAT-03 | Platform 增补：打开 URL、自定义标题栏命中测试（Windows 子类，ADR-0004 决策 6）；Core 的 `LnvSystemCursor` 移动与 `LnvWindowHit` | RFC-0011 | done（PR #79、#80，CI；Windows 子类实测通过，Linux/macOS `SDL_SetWindowHitTest` 与真机 Win11 贴靠布局留真机验收） |
 | T2-AND-02 | Android 窗口 PoC（PoC-7 剩余部分） | 负责人确认下载 GameActivity（已批准，DECISIONS.md 2026-12-05） | done（Neon，2026-12-05；小米 14 Pro Android 16 / Adreno 750 实体机实测通过，见 `docs/poc/results/poc-7.md`；未在其他 Android 机型/API 26–35/模拟器测试） |

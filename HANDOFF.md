@@ -4,6 +4,24 @@
 
 ---
 
+## 2026-12-09 · Neon · T2-BENCH-02 剩余部分：Gallery B-R2D-UI、GPU 时间戳、DXGI 显存、Linux 基线与环境采集（分支 `neon/T2-BENCH-02-bench-ext`，指向 `main`）
+
+状态：`in progress`（完成 `T2-BENCH-02` 除 PR #76 KI-030 启动分解外的全部 4 项交付并在本机 R1（i7-14650HX + RTX 4070 Laptop，Windows 11 10.0.26300）Release 跑出正式 Schema 合规报告 `reports/2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9.{json,md}`。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `bench.gallery_ui`、`bench.render2d`、`bench.baseline_d3d11`、`cpp.headers`；`tools/bench/test_bench.py` 14/14 通过；`check_repo.py` 通过；`baseline-linux` 编译与 X11/Wayland 运行、Linux / macOS / Android 待 CI 验证；未在 R2/R3 设备与 Linux 实机运行性能基准）。
+
+### 做了什么
+- **B-R2D-UI（Gallery 脚本化滚动与悬停）**：新增 `benchmarks/ui/bench_gallery_ui.c`（复用 `lunivect_gallery_ui` 与离线 IBM Plex Sans + 多脚本回退字体，1920×1080 离屏目标，在 Gallery `overview` 页加 24 张可滚动交互卡片，按真实布局边界脚本化驱动导航栏/工具栏悬停扫掠与 ScrollView 滚轮往复滚动）及 `tools/bench/bench.py` `gallery` 套件（60 帧预热 + 600 帧实测）；
+- **GPU 时间（RHI 时间戳查询）**：`bench-gallery-ui` 与 `bench-render2d` 启用 `lnv_gpu_set_timing` + 异步 `lnv_gpu_frame_timing` 写入 CSV `gpu_time_ms`；`bench.py` 在 `B-FRAMES`（解析 `hello-quad --stats` 中的 `gpu_time_ns`）、`B-R2D-UI`（`bench-gallery-ui` 与 `bench-render2d`）统计真实 GPU 时间（无硬件时间戳支持时写 `not_measured`）；
+- **显存（DXGI `QueryVideoMemoryInfo`）**：新增 `benchmarks/common/bench_vram_win.h`，在 `baseline-d3d11`、`hello-quad`、`bench-gallery-ui`、`bench-render2d` 释放 GPU 资源前查询 `IDXGIAdapter3::QueryVideoMemoryInfo`（Local / NonLocal / Budget），`bench.py` 解析写入 `B-MEM`（含相对基线的 `video_memory_increment_mib`）与 `B-R2D-UI`；
+- **Linux 基线程序与环境采集**：新增 `benchmarks/baseline/baseline_linux.c`（零 Lunivect 代码，支持 X11 `VK_KHR_xlib_surface` 与 Wayland `VK_KHR_wayland_surface`，`--frames`/`--seconds`/`--software`/`--startup-timings` 与 `baseline-d3d11` 对齐，接入 CTest `bench.baseline_linux`）；扩展 `bench.py` 的 `collect_linux_environment`（`/proc/cpuinfo` 物理核数、`/proc/meminfo`、`/sys/block`、DMI、`lspci`/`vulkaninfo`/`glxinfo`、`xrandr`/`wlr-randr`/`xrdb`、`/etc/os-release`、`cpufreq`、`power_supply`）、`elf_sections`（ELF64 段大小）与 `baseline-linux` 自动配对，并在 `test_bench.py` 补全 14 项单元测试（均验证 Schema）。
+
+### 本机 R1（RTX 4070 Laptop，D3D11 Release）实测摘要（`fefc20b175a9`）
+- **B-R2D-UI（`bench-gallery-ui`，1920×1080，600 帧）**：`frame_cpu_ms` P50 0.239 ms / P99 0.730 ms / max 1.101 ms；`gpu_time_ms` P50 0.160 ms / P99 0.224 ms；`batches=6`；`steady_state_heap_allocs=0`；DXGI Local VRAM 29.887 MiB（预算 ≤ 48 MB）；
+- **B-R2D-UI（`bench-render2d`，2560×1440，300 帧）**：`cpu_total_ms` P50 1.183 ms / P99 1.411 ms；`gpu_time_ms` P50 0.803 ms / P99 0.833 ms；DXGI Local VRAM 46.449 MiB；
+- **B-MEM（`hello-quad` vs `baseline-d3d11`，60 s 静置）**：私有工作集 15.496 vs 10.404 MiB（框架增量 5.092 MiB，预算 ≤ 15 MB）；DXGI Local VRAM 10.836 vs 8.273 MiB（增量 2.563 MiB）；
+- **B-FRAMES（`hello-quad`，3 × 60 s，24,748 帧）**：`frame_interval_ms` P50 6.060 ms / P99 6.192 ms / 0 掉帧；`gpu_time_ms` P50 0.056 ms / P99 1.019 ms。
+
+---
+
 ## 2026-12-09 · Neon · T2-GAL-01：Gallery v1 与 PR #91/#94 四项不阻塞跟进（分支 `neon/T2-GAL-01-gallery-v1`，基于并指向 `neon/T2-UI-02-p3-textfield-image-canvas`）
 
 状态：`in progress`（完成 PR #91 与 PR #94 的全部 4 项不阻塞跟进与 `T2-GAL-01` Gallery v1 主体及自动化测试；目标分支设为 `neon/T2-UI-02-p3-textfield-image-canvas`，待 PR #94 合并后自动切回 `main`。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll` 与 `lnv_all_cpp_unity`）零警告通过 `app.gallery.smoke`、`app.gallery.golden.{d3d11,vulkan}`（11 张离屏页 Golden）、`app.gallery.multi_window_10`、`golden.{d3d11,vulkan}`（含真实 OFL 字体 `ui_widgets_real_font_100`）、`shared.golden.{d3d11,vulkan}`、`ui.*`、`fuzz.text_field.replay`、`conformance.app`、`cpp.headers`；`deps.py verify`、`metagen.py`、`check_repo.py` 全过；Linux / macOS（含 Metal Golden）/ Android 待 CI 验证；负责人 30 分钟交互体验验收待负责人操作）。
