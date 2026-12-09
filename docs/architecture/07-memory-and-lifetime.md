@@ -11,7 +11,7 @@
 
 句柄编码：`[32 位 槽索引 | 24 位 代数 | 8 位 类型标签]`。每次 API 调用校验类型标签与代数，失败返回 `LNV_ERR_STALE_HANDLE`（Debug 额外记录创建/销毁调用栈）。零值 `{0}` 永远是无效句柄。
 
-类型标签按模块分段，避免不同模块的句柄被误认（2026-12-02 起）：Core 0x01–0x1F（保留）、GPU 0x20–0x2F（`LNV_HANDLE_TAG_GPU_*`，见 `gpu.h`）、Render2D 0x30–0x37（`LNV_HANDLE_TAG_RENDER2D_*`，见 `render2d.h`）、UI 0x38–0x3F（`LNV_HANDLE_TAG_UI_*`，RFC-0011；2026-12-08 从原来的 0x30–0x3F 拆分）、Text 0x40–0x4F、Image 0x50–0x5F、Audio/Media 0x60–0x6F、Animation 0x70–0x7F（`LNV_HANDLE_TAG_ANIM`，见 RFC-0010）、其余模块按需在本表登记。
+类型标签按模块分段，避免不同模块的句柄被误认（2026-12-02 起）：Core 0x01–0x1F（保留）、GPU 0x20–0x2F（`LNV_HANDLE_TAG_GPU_*`，见 `gpu.h`）、Render2D 0x30–0x37（`LNV_HANDLE_TAG_RENDER2D_*`，见 `render2d.h`）、UI 0x38–0x3F（`LNV_HANDLE_TAG_UI_*`，RFC-0011；2026-12-08 从原来的 0x30–0x3F 拆分）、Text 0x40–0x4F、Image 0x50–0x5F、Audio 0x60–0x67（`LNV_HANDLE_TAG_AUDIO_*`，RFC-0012；2026-12-09 从原来的 0x60–0x6F 拆分）、Media 0x68–0x6F（预留给 RFC-0013）、Animation 0x70–0x7F（`LNV_HANDLE_TAG_ANIM`，见 RFC-0010）、其余模块按需在本表登记。
 
 ## 2. 所有权规则
 
