@@ -1972,6 +1972,22 @@ Execute `command` synchronously (RFC-0011 §7.4). Returns LNV_ERR_PRECONDITION i
 @thread owner-thread
 @stability experimental
 
+#### `lnv_ui_find_command`
+
+```c
+LNV_API LnvResult lnv_ui_find_command(const LnvUi *ui, const char *name, LnvNode scope, LnvCommand *out_command);
+```
+
+Look up a registered command by `name` visible from `scope` (RFC-0011 §7.4).
+When `scope` is `{0}`, searches only global commands. Otherwise walks `scope` and its ancestors
+up to the root (nearest scope wins) and finally falls back to global commands. Disabled commands
+are also returned so controls can bind them and display their disabled state.
+@return LNV_OK, LNV_ERR_NOT_FOUND (`*out_command` set to `{0}`), LNV_ERR_STALE_HANDLE,
+        LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@ownership Writes borrowed handle to `*out_command` (valid until destroyed with lnv_ui_command_destroy or `ui`).
+@thread owner-thread
+@stability experimental
+
 #### `lnv_ui_shortcut_text`
 
 ```c

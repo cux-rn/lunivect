@@ -3860,6 +3860,11 @@
           "signature": "LNV_API LnvResult lnv_ui_command_execute(LnvUi *ui, LnvCommand command);"
         },
         {
+          "name": "lnv_ui_find_command",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_find_command(const LnvUi *ui, const char *name, LnvNode scope, LnvCommand *out_command);"
+        },
+        {
           "name": "lnv_ui_shortcut_text",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_ui_shortcut_text(const LnvUi *ui, LnvShortcut shortcut, char *buf, size_t cap, size_t *out_len);"

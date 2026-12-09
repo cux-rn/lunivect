@@ -2125,6 +2125,47 @@ LnvResult lnv_ui_command_execute(LnvUi *ui, LnvCommand command)
     return LNV_OK;
 }
 
+LnvResult lnv_ui_find_command(const LnvUi *ui, const char *name, LnvNode scope, LnvCommand *out_command)
+{
+    LnvNode chain[LNV_UI_MAX_DEPTH + 2u];
+    uint32_t chain_len = 0u;
+    uint32_t i;
+    LnvResult r;
+
+    LNV_VERIFY_ARG(out_command != NULL);
+    out_command->id = 0u;
+    LNV_VERIFY_ARG(ui != NULL && name != NULL && name[0] != '\0');
+    r = lnv_ui_enter_(ui, "lnv_ui_find_command");
+    if (r != LNV_OK) return r;
+
+    if (scope.id != 0u) {
+        LnvNode cur_h = scope;
+        if (lnv_ui_get_node_(ui, scope) == NULL) return LNV_ERR_STALE_HANDLE;
+        while (cur_h.id != 0u && chain_len < LNV_UI_MAX_DEPTH + 2u) {
+            const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
+            if (cn == NULL) break;
+            chain[chain_len++] = cur_h;
+            cur_h = cn->parent;
+        }
+    }
+
+    /* Nearest scope first along ancestor chain, then global commands (scope == {0}). Disabled commands match too. */
+    for (i = 0u; i <= chain_len; ++i) {
+        uint64_t want_scope = (i < chain_len) ? chain[i].id : 0u;
+        uint32_t cursor = 0u;
+        uint64_t raw = 0u;
+        void *payload = NULL;
+        while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
+            const LnvUiCmdEntry_ *ce = (const LnvUiCmdEntry_ *)payload;
+            if (ce->scope.id == want_scope && ce->name != NULL && strcmp(ce->name, name) == 0) {
+                out_command->id = lnv_ui_encode_handle_(ui, raw);
+                return LNV_OK;
+            }
+        }
+    }
+    return LNV_ERR_NOT_FOUND;
+}
+
 static const char *lnv_uiev_key_name_(LnvKey key, char tmp[16])
 {
     switch (key) {
