@@ -15,6 +15,27 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-AUD-02：Audio DSP 混音图（EQ / 限幅器 / Signalsmith Stretch）、KISS FFT 频谱抽头、波形峰值金字塔与 BPM 检测（分支 `neon/T3-AUD-02-audio-dsp-analysis`，基于并指向 `neon/T3-AUD-01-audio-core`）
+
+状态：`done (CI)`（PR #115 已合并入 `main`；按已接受的 `RFC-0012` §5.4–§5.5 与 `ADR-0014` 完整实现全部 10 个原延期 `T3-AUD-02` Audio API，清空 `docs/status/feature-matrix.md` 中全部 10 条 Audio `LNV_ERR_NOT_IMPLEMENTED` 登记，并顺带落实 PR #113 非阻塞项 #3 将 `libogg 1.3.6` `framing.c:649` Clang UBSan 例外登记为 `KNOWN_ISSUES.md` `KI-052`。本机 Windows 全部 4 个预设 `win-msvc-debug`、`win-msvc-release`（含动态库 `lunivect.dll`）、`win-msvc-asan`、`win-clang-debug`（开 `-DLNV_WARNINGS_AS_ERRORS=ON`）与独立 `LNV_AUDIO_STRETCH=OFF` 均通过全部 8 组 Audio 测试（含 `audio.dsp`、`audio.analysis` 与挂载 10 段 EQ + 5 ms 前视限幅器 + Signalsmith Stretch 实时变速变调的 `audio.rt_probe` 1,000 次回调 `0 allocs / 0 frees / 0 new / 0 delete / 0 logs`），`check_repo.py` 全绿；0.5×–2.0× 变速与 ±12 半音变调盲听评估待负责人实机验收）。
+
+### 做了什么
+- **DSP 节点与实时混音图集成（`src/audio/dsp/dsp_eq.c`、`dsp_limiter.c`、`dsp_stretch.cpp`、`src/audio/audio_mixer.c`、`src/audio/audio_engine.c`、`src/audio/audio_internal.h`、`src/audio/CMakeLists.txt`）**：
+  - **级联双二阶参数/图示 EQ（`dsp_eq.c`）**：支持 `PEAK`/`LOW_SHELF`/`HIGH_SHELF`/`LOW_PASS`/`HIGH_PASS` 共 5 类滤波器与最多 32 段（Direct Form II Transposed + 次正规数清零）；属主线程预计算 RBJ 系数块并经 `SEQ_CST` 指针替换发布，旧配置块按 `rt_callback_seq` 延迟回收，RT 线程零分配、零三角运算；
+  - **前视砖墙限幅器（`dsp_limiter.c`）**：预分配环形延迟线 + $O(1)$ 均摊单调双端队列滑动窗口最大峰值检测 + 无锁原子参数 seqlock；硬砖墙保证输出峰值严格 `≤ ceiling_lin`（≤ 0 dBFS），固有前视延迟上报至 `LnvAudioChainInfo::dsp_latency_ns` 与内容时钟补偿；
+  - **独立变速变调（`dsp_stretch.cpp`，受 `LNV_AUDIO_STRETCH` 门控）**：单内部 C++17 TU 封装 `Signalsmith Stretch 1.4.0` + `signalsmith-linear 0.6.4`（零 C++ 符号泄漏）；属主线程构造/配置用 `try/catch (const std::bad_alloc &)` 转 `LNV_ERR_OUT_OF_MEMORY`；支持 `0.5×–2.0×` 变速、`±12` 半音变调、`presetDefault`/`presetCheaper` 热切换；流级变速实时更新有效 `playback_rate` 并按 `inputLatency + outputLatency * tempo` 补偿源内容时钟；`BITPERFECT` 与 `LOW_LATENCY` 拒绝创建（`LNV_ERR_PRECONDITION`），关闭 `LNV_AUDIO_STRETCH` 时返回 `LNV_ERR_UNSUPPORTED`；
+  - **零堆分配销毁与图快照**：`LnvAudioDsp` 采用固定地址 128 槽表 + 快照内按创建顺序扁平存储（每节点最多 8 个 DSP），销毁流/总线/DSP 全部走预分配快照池 + 侵入式延迟回收链表（`OOM` 下零堆分配、零 UAF）。
+- **实时频谱与离线分析（`src/audio/analysis/analysis_fft.c`、`analysis_waveform.c`、`analysis_bpm.c`）**：
+  - **KISS FFT 131.2.0 频谱抽头（`analysis_fft.c`）**：单内部 TU 隐藏前缀编译（避免与 `libopus` 内部 `kiss_fft.c` 符号冲突），FFT plan 全部落入 `LnvAllocator` 预分配块（零 `malloc`）；支持 512–16384 2 的幂次 FFT、Hann / Blackman-Harris 相干增益归一化窗（0 dBFS 正弦波 ≈ 0.0 dBFS）、IEC 61672-1 A 计权曲线与指数时间平滑；`BITPERFECT` 主总线 FFT 抽头保持整数输出逐样本无损；
+  - **流式峰值金字塔波形（`analysis_waveform.c`）**：`@thread any-thread`，支持 64–4096 2 的幂次基桶大小与最多 16 层 2× 下采样 mip 金字塔；
+  - **自研 BPM 检测（`analysis_bpm.c`）**：`@thread any-thread`，200 Hz 对数压缩预加重起始包络 + 60–200 BPM 归一化自相关 + 抛物线亚 bin 细化 + 周期折叠相位估计与置信度，静音/过短音频返回 0。
+- **测试与文档（`tests/audio/test_audio_dsp.c`、`tests/audio/test_audio_rt_probe.cpp`、`tests/audio/test_audio.c`、`KNOWN_ISSUES.md`、`docs/status/feature-matrix.md`）**：
+  - 新增 `audio.dsp`（5 项：模式/边界校验、5 类 EQ 频响 + bypass、+18 dB 过载砖墙限幅、Signalsmith Stretch 0.5×/1.0×/2.0× + ±12 st + 200 ms 延迟时钟误差 `< 10 ms`、1,000 次真实回调热替换 TSan 压测 + 永久 OOM 销毁零分配）与 `audio.analysis`（3 项：FFT 精度/A 计权/BITPERFECT、波形金字塔全层逐位对照暴力扫描、90/120/140 BPM 与相位）；
+  - 升级 `audio.rt_probe` 挂载 10 段 EQ + 限幅器 + Signalsmith Stretch 实时变速变调跑 1,000 次回调实测零违规；
+  - `KNOWN_ISSUES.md` 新增 `KI-052`（落实 PR #113 审查非阻塞项 #3）；`docs/status/feature-matrix.md` 清空全部 10 条 Audio `LNV_ERR_NOT_IMPLEMENTED` 登记。
+
+---
+
 ## 2026-12-09 · Neon · T3-AUD-01：Audio 核心引擎、设备管理、内容时钟、4 种播放模式与离线/miniaudio 后端（分支 `neon/T3-AUD-01-audio-core`，基于并指向 `neon/T3-DEP-01-audio-media-deps`）
 
 状态：`done (CI)`（PR #114 已合并；按已接受的 `RFC-0012`、`ADR-0013`、`ADR-0016` 实现 `Lunivect::Audio` 核心模块及离线/miniaudio 后端；真实硬件 WASAPI/Core Audio 独占 `BITPERFECT` 回采待负责人实机验收）。

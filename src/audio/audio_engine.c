@@ -82,6 +82,11 @@ void lnv_audio_free_stream_rt_(const LnvAllocator *alloc, LnvAudioStreamRt_ *rt)
                  (size_t)rt->resample_out_cap * (size_t)rt->source_spec.channels * sizeof(float),
                  16u);
     }
+    if (rt->stretch_in_buf != NULL) {
+        lnv_free(alloc, rt->stretch_in_buf,
+                 (size_t)rt->stretch_in_cap * (size_t)rt->source_spec.channels * sizeof(float),
+                 16u);
+    }
     if (rt->pcm_ring != NULL) {
         lnv_free(alloc, rt->pcm_ring,
                  (size_t)rt->ring_cap_frames * (size_t)rt->frame_bytes,
@@ -99,6 +104,10 @@ void lnv_audio_free_bus_rt_(const LnvAllocator *alloc, LnvAudioBusRt_ *rt)
 void lnv_audio_free_tap_rt_(const LnvAllocator *alloc, LnvAudioTapRt_ *rt)
 {
     if (rt == NULL) return;
+    if (rt->fft_state != NULL) {
+        lnv_audio_fft_destroy_(alloc, rt->fft_state);
+        rt->fft_state = NULL;
+    }
     if (rt->sample_ring != NULL) {
         lnv_free(alloc, rt->sample_ring,
                  (size_t)rt->ring_cap_frames * (size_t)rt->channels * sizeof(float),
@@ -107,9 +116,34 @@ void lnv_audio_free_tap_rt_(const LnvAllocator *alloc, LnvAudioTapRt_ *rt)
     lnv_free(alloc, rt, sizeof(LnvAudioTapRt_), LNV_ALIGNOF(LnvAudioTapRt_));
 }
 
+void lnv_audio_free_dsp_rt_(const LnvAllocator *alloc, LnvAudioDspRt_ *rt)
+{
+    if (rt == NULL) return;
+    if (rt->eq != NULL) {
+        lnv_audio_eq_destroy_(alloc, rt->eq);
+        rt->eq = NULL;
+    }
+    if (rt->limiter != NULL) {
+        lnv_audio_limiter_destroy_(alloc, rt->limiter);
+        rt->limiter = NULL;
+    }
+    if (rt->stretch != NULL) {
+#if defined(LNV_AUDIO_HAS_STRETCH)
+        if (rt->stretch->owner_inst != NULL) {
+            lnv_audio_stretch_inst_free_(alloc, rt->stretch->owner_inst);
+            rt->stretch->owner_inst = NULL;
+        }
+#endif
+        lnv_free(alloc, rt->stretch, sizeof(LnvAudioStretchState_), LNV_ALIGNOF(LnvAudioStretchState_));
+        rt->stretch = NULL;
+    }
+    lnv_free(alloc, rt, sizeof(LnvAudioDspRt_), LNV_ALIGNOF(LnvAudioDspRt_));
+}
+
 static void lnv_audio_reclaim_epochs_(LnvAudioOutput *output, bool force_all)
 {
     uint64_t done = lnv_atomic_load_u64(&output->completed_epoch, LNV_ORDER_ACQUIRE);
+    uint64_t cb_done = lnv_atomic_load_u64(&output->rt_callback_seq, LNV_ORDER_ACQUIRE);
 
     /* 1. Reclaim retired snapshots (pooled ones simply return to snapshot_pool). */
     {
@@ -176,7 +210,41 @@ static void lnv_audio_reclaim_epochs_(LnvAudioOutput *output, bool force_all)
         }
     }
 
-    /* 5. On forced teardown (backend already stopped), also free any pending-retire items. */
+    /* 5. Reclaim retired DSP nodes. */
+    {
+        LnvAudioDspRt_ **pp = &output->retire_dsps;
+        while (*pp != NULL) {
+            LnvAudioDspRt_ *cur = *pp;
+            if (force_all || cur->retire_epoch <= done) {
+                *pp = cur->retire_next;
+                cur->retire_next = NULL;
+                lnv_audio_free_dsp_rt_(output->alloc, cur);
+            } else {
+                pp = &cur->retire_next;
+            }
+        }
+    }
+
+    /* 6. Reclaim retired DSP parameter blobs once rt_callback_seq has advanced past retire_cb_seq. */
+    {
+        LnvAudioDspRetireBlob_ **pp = &output->retire_dsp_blobs;
+        while (*pp != NULL) {
+            LnvAudioDspRetireBlob_ *cur = *pp;
+            if (force_all || cb_done >= cur->retire_cb_seq) {
+                void (*fn)(const LnvAllocator *, void *) = cur->free_fn;
+                void *ptr = cur->ptr;
+                *pp = cur->next;
+                cur->next = NULL;
+                if (fn != NULL && ptr != NULL) {
+                    fn(output->alloc, ptr);
+                }
+            } else {
+                pp = &cur->next;
+            }
+        }
+    }
+
+    /* 7. On forced teardown (backend already stopped), also free any pending-retire items. */
     if (force_all) {
         while (output->pending_retire_streams != NULL) {
             LnvAudioStreamRt_ *cur = output->pending_retire_streams;
@@ -192,6 +260,11 @@ static void lnv_audio_reclaim_epochs_(LnvAudioOutput *output, bool force_all)
             LnvAudioTapRt_ *cur = output->pending_retire_taps;
             output->pending_retire_taps = cur->retire_next;
             lnv_audio_free_tap_rt_(output->alloc, cur);
+        }
+        while (output->pending_retire_dsps != NULL) {
+            LnvAudioDspRt_ *cur = output->pending_retire_dsps;
+            output->pending_retire_dsps = cur->retire_next;
+            lnv_audio_free_dsp_rt_(output->alloc, cur);
         }
     }
 }
@@ -253,6 +326,132 @@ static void lnv_audio_flush_pending_retires_(LnvAudioOutput *output, uint64_t ne
         cur->retire_next = output->retire_taps;
         output->retire_taps = cur;
     }
+    while (output->pending_retire_dsps != NULL) {
+        LnvAudioDspRt_ *cur = output->pending_retire_dsps;
+        output->pending_retire_dsps = cur->retire_next;
+        cur->retire_epoch = new_epoch;
+        cur->retire_next = output->retire_dsps;
+        output->retire_dsps = cur;
+    }
+}
+
+static void lnv_audio_sort_dsp_list_(LnvAudioDspRt_ **list, uint32_t count)
+{
+    uint32_t i;
+    for (i = 1u; i < count; i++) {
+        LnvAudioDspRt_ *key = list[i];
+        uint32_t j = i;
+        while (j > 0u && list[j - 1u]->creation_order > key->creation_order) {
+            list[j] = list[j - 1u];
+            j--;
+        }
+        list[j] = key;
+    }
+}
+
+static void lnv_audio_compute_chain_dsp_metrics_(LnvAudioOutput *output,
+                                                 bool *out_dsp_active,
+                                                 int64_t *out_max_dsp_lat_ns)
+{
+    uint32_t i;
+    uint32_t dev_rate = output->chain_info.device_spec.sample_rate;
+    bool dsp_active = false;
+    int64_t max_lat = 0;
+    int64_t bus_lat[LNV_AUDIO_MAX_BUSES];
+
+    memset(bus_lat, 0, sizeof(bus_lat));
+    if (dev_rate == 0u) dev_rate = 48000u;
+
+    for (i = 0u; i < LNV_AUDIO_MAX_BUSES; i++) {
+        if (output->buses[i].occupied && output->buses[i].rt != NULL
+            && output->desc.mode != LNV_AUDIO_MODE_BITPERFECT
+            && output->buses[i].rt->owner_gain_target != 1.0f) {
+            dsp_active = true;
+        }
+    }
+
+    for (i = 0u; i < LNV_AUDIO_MAX_DSPS; i++) {
+        LnvAudioDspRt_ *dsp;
+        if (!output->dsps[i].occupied || output->dsps[i].rt == NULL) continue;
+        dsp = output->dsps[i].rt;
+        if (dsp->owner_bypass) continue;
+        dsp_active = true;
+        if (!dsp->attached_to_stream && dsp->target_slot < LNV_AUDIO_MAX_BUSES) {
+            int64_t lat = 0;
+            if (dsp->kind == LNV_AUDIO_DSP_LIMITER && dsp->limiter != NULL) {
+                lat = (int64_t)(((double)lnv_audio_limiter_latency_frames_(dsp->limiter) * 1e9)
+                                / (double)dev_rate);
+            } else if (dsp->kind == LNV_AUDIO_DSP_STRETCH && dsp->stretch != NULL) {
+                uint32_t total = dsp->stretch->owner_input_latency + dsp->stretch->owner_output_latency;
+                lat = (int64_t)(((double)total * 1e9) / (double)dev_rate);
+            }
+            bus_lat[dsp->target_slot] += lat;
+        }
+    }
+
+    /* Include standalone bus latency in max_lat even if no streams are active yet. */
+    for (i = 0u; i < LNV_AUDIO_MAX_BUSES; i++) {
+        if (output->buses[i].occupied && output->buses[i].rt != NULL) {
+            int64_t chain_lat = 0;
+            uint32_t cur = i;
+            uint32_t depth = 0u;
+            while (cur != UINT32_MAX && cur < LNV_AUDIO_MAX_BUSES && depth < LNV_AUDIO_MAX_BUSES) {
+                chain_lat += bus_lat[cur];
+                if (cur == 0u || !output->buses[cur].occupied || output->buses[cur].rt == NULL) break;
+                cur = lnv_atomic_load_u32(&output->buses[cur].rt->parent_index, LNV_ORDER_RELAXED);
+                depth++;
+            }
+            if (chain_lat > max_lat) max_lat = chain_lat;
+        }
+    }
+
+    for (i = 0u; i < LNV_AUDIO_MAX_STREAMS; i++) {
+        LnvAudioStreamRt_ *rt;
+        int64_t s_lat = 0;
+        uint32_t j;
+        uint32_t cur_bus;
+        uint32_t depth = 0u;
+
+        if (!output->streams[i].occupied) continue;
+        rt = (LnvAudioStreamRt_ *)lnv_atomic_load_ptr(&output->streams[i].rt_ptr, LNV_ORDER_RELAXED);
+        if (rt == NULL) continue;
+
+        if (output->desc.mode != LNV_AUDIO_MODE_BITPERFECT
+            && (rt->owner_gain_target != 1.0f || rt->owner_pan != 0.0f)) {
+            dsp_active = true;
+        }
+        if (rt->resampler != NULL) {
+            s_lat += (int64_t)(((double)rt->resampler_latency_frames * 1e9)
+                               / (double)rt->source_spec.sample_rate);
+        }
+        for (j = 0u; j < LNV_AUDIO_MAX_DSPS; j++) {
+            LnvAudioDspRt_ *dsp = output->dsps[j].occupied ? output->dsps[j].rt : NULL;
+            if (dsp == NULL || dsp->owner_bypass || !dsp->attached_to_stream
+                || dsp->target_handle_id != rt->handle_id) {
+                continue;
+            }
+            if (dsp->kind == LNV_AUDIO_DSP_LIMITER && dsp->limiter != NULL) {
+                s_lat += (int64_t)(((double)lnv_audio_limiter_latency_frames_(dsp->limiter) * 1e9)
+                                   / (double)dev_rate);
+            } else if (dsp->kind == LNV_AUDIO_DSP_STRETCH && dsp->stretch != NULL) {
+                double lat_frames = (double)dsp->stretch->owner_input_latency
+                                  + (double)dsp->stretch->owner_output_latency
+                                    * (double)dsp->stretch->owner_tempo;
+                s_lat += (int64_t)((lat_frames * 1e9) / (double)dev_rate);
+            }
+        }
+        cur_bus = lnv_atomic_load_u32(&rt->bus_index, LNV_ORDER_RELAXED);
+        while (cur_bus != UINT32_MAX && cur_bus < LNV_AUDIO_MAX_BUSES && depth < LNV_AUDIO_MAX_BUSES) {
+            s_lat += bus_lat[cur_bus];
+            if (cur_bus == 0u || !output->buses[cur_bus].occupied || output->buses[cur_bus].rt == NULL) break;
+            cur_bus = lnv_atomic_load_u32(&output->buses[cur_bus].rt->parent_index, LNV_ORDER_RELAXED);
+            depth++;
+        }
+        if (s_lat > max_lat) max_lat = s_lat;
+    }
+
+    *out_dsp_active = dsp_active;
+    *out_max_dsp_lat_ns = max_lat;
 }
 
 static LnvResult lnv_audio_swap_graph_(LnvAudioOutput *output, bool allow_heap)
@@ -275,33 +474,38 @@ static LnvResult lnv_audio_swap_graph_(LnvAudioOutput *output, bool allow_heap)
 
     snap->epoch = ++output->next_epoch;
 
-    /* Collect active streams (reading ONLY owner-thread fields, never RT-mutated fields). */
+    /* Collect active streams & their attached DSPs (reading ONLY owner-thread fields). */
     for (i = 0u; i < LNV_AUDIO_MAX_STREAMS; i++) {
         if (output->streams[i].occupied) {
             LnvAudioStreamRt_ *rt = (LnvAudioStreamRt_ *)lnv_atomic_load_ptr(&output->streams[i].rt_ptr,
                                                                               LNV_ORDER_RELAXED);
             if (rt != NULL) {
-                snap->streams[snap->stream_count++] = rt;
+                uint32_t s_idx = snap->stream_count++;
+                uint32_t j;
+                snap->streams[s_idx] = rt;
                 if (rt->resampler != NULL) {
-                    int64_t rlat = (int64_t)(((double)rt->resampler_latency_frames * 1e9)
-                                             / (double)rt->source_spec.sample_rate);
                     resampled = true;
-                    if (rlat > max_dsp_lat_ns) max_dsp_lat_ns = rlat;
                 }
-                if (output->desc.mode != LNV_AUDIO_MODE_BITPERFECT
-                    && (rt->owner_gain_target != 1.0f || rt->owner_pan != 0.0f)) {
-                    dsp_active = true;
+                for (j = 0u; j < LNV_AUDIO_MAX_DSPS; j++) {
+                    LnvAudioDspRt_ *dsp = output->dsps[j].occupied ? output->dsps[j].rt : NULL;
+                    if (dsp != NULL && dsp->attached_to_stream && dsp->target_handle_id == rt->handle_id) {
+                        if (snap->stream_dsp_counts[s_idx] < LNV_AUDIO_MAX_DSPS_PER_NODE) {
+                            snap->stream_dsps[s_idx][snap->stream_dsp_counts[s_idx]++] = dsp;
+                        }
+                    }
                 }
+                lnv_audio_sort_dsp_list_(snap->stream_dsps[s_idx], snap->stream_dsp_counts[s_idx]);
             }
         }
     }
 
-    /* Collect active buses & compute topological order (deepest child first, master 0 last). */
+    /* Collect active buses, their attached DSPs & topological order (deepest child first, master 0 last). */
     memset(bus_depth, 0, sizeof(bus_depth));
     for (i = 0u; i < LNV_AUDIO_MAX_BUSES; i++) {
         if (output->buses[i].occupied && output->buses[i].rt != NULL) {
             uint32_t depth = 0u;
             uint32_t cur = i;
+            uint32_t j;
             snap->buses[i] = output->buses[i].rt;
             while (cur != 0u && depth < LNV_AUDIO_MAX_BUSES) {
                 uint32_t p = lnv_atomic_load_u32(&output->buses[cur].rt->parent_index, LNV_ORDER_RELAXED);
@@ -313,10 +517,16 @@ static LnvResult lnv_audio_swap_graph_(LnvAudioOutput *output, bool allow_heap)
             }
             bus_depth[i] = depth;
             if (depth > max_depth) max_depth = depth;
-            if (output->desc.mode != LNV_AUDIO_MODE_BITPERFECT
-                && output->buses[i].rt->owner_gain_target != 1.0f) {
-                dsp_active = true;
+            for (j = 0u; j < LNV_AUDIO_MAX_DSPS; j++) {
+                LnvAudioDspRt_ *dsp = output->dsps[j].occupied ? output->dsps[j].rt : NULL;
+                if (dsp != NULL && !dsp->attached_to_stream
+                    && dsp->target_handle_id == output->buses[i].rt->handle_id) {
+                    if (snap->bus_dsp_counts[i] < LNV_AUDIO_MAX_DSPS_PER_NODE) {
+                        snap->bus_dsps[i][snap->bus_dsp_counts[i]++] = dsp;
+                    }
+                }
             }
+            lnv_audio_sort_dsp_list_(snap->bus_dsps[i], snap->bus_dsp_counts[i]);
         }
     }
     for (d = max_depth + 1u; d > 0u; d--) {
@@ -335,6 +545,7 @@ static LnvResult lnv_audio_swap_graph_(LnvAudioOutput *output, bool allow_heap)
         }
     }
 
+    lnv_audio_compute_chain_dsp_metrics_(output, &dsp_active, &max_dsp_lat_ns);
     snap->is_resampled = resampled;
     snap->dsp_active = dsp_active;
     snap->dsp_latency_ns = max_dsp_lat_ns;
@@ -680,6 +891,12 @@ void lnv_audio_output_close(LnvAudioOutput *output)
         if (output->taps[i].rt != NULL) {
             lnv_audio_free_tap_rt_(alloc, output->taps[i].rt);
             output->taps[i].rt = NULL;
+        }
+    }
+    for (i = 0u; i < LNV_AUDIO_MAX_DSPS; i++) {
+        if (output->dsps[i].rt != NULL) {
+            lnv_audio_free_dsp_rt_(alloc, output->dsps[i].rt);
+            output->dsps[i].rt = NULL;
         }
     }
 
@@ -1136,6 +1353,23 @@ void lnv_audio_stream_destroy(LnvAudioOutput *output, LnvAudioStream stream)
     output->streams[slot].occupied = false;
     lnv_atomic_store_u32(&output->streams[slot].generation, 0u, LNV_ORDER_RELEASE);
     lnv_atomic_store_ptr(&output->streams[slot].rt_ptr, NULL, LNV_ORDER_RELEASE);
+
+    /* Detach any DSP nodes attached to this stream (zero-alloc intrusive pending list). */
+    {
+        uint32_t j;
+        for (j = 0u; j < LNV_AUDIO_MAX_DSPS; j++) {
+            if (output->dsps[j].occupied && output->dsps[j].rt != NULL
+                && output->dsps[j].rt->attached_to_stream
+                && output->dsps[j].rt->target_handle_id == stream.id) {
+                LnvAudioDspRt_ *drt = output->dsps[j].rt;
+                output->dsps[j].occupied = false;
+                output->dsps[j].rt = NULL;
+                drt->retire_epoch = UINT64_MAX;
+                drt->retire_next = output->pending_retire_dsps;
+                output->pending_retire_dsps = drt;
+            }
+        }
+    }
 
     /* ZERO heap allocations on destroy: use pre-allocated snapshot pool + intrusive lists! */
     sr = lnv_audio_swap_graph_(output, false);
@@ -1671,6 +1905,20 @@ void lnv_audio_bus_destroy(LnvAudioOutput *output, LnvAudioBus bus)
     output->buses[slot].occupied = false;
     output->buses[slot].rt = NULL;
 
+    /* Detach any DSP nodes attached to this sub-bus (zero-alloc intrusive pending list). */
+    for (i = 0u; i < LNV_AUDIO_MAX_DSPS; i++) {
+        if (output->dsps[i].occupied && output->dsps[i].rt != NULL
+            && !output->dsps[i].rt->attached_to_stream
+            && output->dsps[i].rt->target_handle_id == bus.id) {
+            LnvAudioDspRt_ *drt = output->dsps[i].rt;
+            output->dsps[i].occupied = false;
+            output->dsps[i].rt = NULL;
+            drt->retire_epoch = UINT64_MAX;
+            drt->retire_next = output->pending_retire_dsps;
+            output->pending_retire_dsps = drt;
+        }
+    }
+
     /* ZERO heap allocations on destroy: snapshot pool + intrusive retirement lists! */
     sr = lnv_audio_swap_graph_(output, false);
     if (sr == LNV_OK) {
@@ -1778,7 +2026,8 @@ LnvResult lnv_audio_tap_create(LnvAudioOutput *output, const LnvAudioTapDesc *de
         return LNV_ERR_INVALID_ARGUMENT;
     }
     if (d.fft_size != 0u) {
-        if (d.fft_size < 512u || d.fft_size > LNV_AUDIO_MAX_FFT_SIZE || !lnv_is_pow2_size((size_t)d.fft_size)) {
+        if (d.fft_size < 512u || d.fft_size > LNV_AUDIO_MAX_FFT_SIZE || !lnv_is_pow2_size((size_t)d.fft_size)
+            || d.window > LNV_AUDIO_WINDOW_BLACKMAN_HARRIS) {
             return LNV_ERR_INVALID_ARGUMENT;
         }
     }
@@ -1808,6 +2057,8 @@ LnvResult lnv_audio_tap_create(LnvAudioOutput *output, const LnvAudioTapDesc *de
     rt->bus_index = bus_slot;
     rt->channels = output->chain_info.device_spec.channels;
     rt->fft_size = d.fft_size;
+    rt->window = d.window;
+    rt->a_weighting = d.a_weighting;
     rt->smoothing = d.smoothing;
     rt->handle_id = lnv_audio_handle_make_(free_slot, new_gen, LNV_HANDLE_TAG_AUDIO_TAP);
 
@@ -1826,6 +2077,14 @@ LnvResult lnv_audio_tap_create(LnvAudioOutput *output, const LnvAudioTapDesc *de
         memset(rt->sample_ring, 0, bytes);
         rt->ring_cap_frames = (uint32_t)cap;
         rt->ring_mask = (uint32_t)(cap - 1u);
+
+        r = lnv_audio_fft_create_(output->alloc, d.fft_size,
+                                  output->chain_info.device_spec.sample_rate,
+                                  d.window, d.a_weighting, d.smoothing, &rt->fft_state);
+        if (r != LNV_OK) {
+            lnv_audio_free_tap_rt_(output->alloc, rt);
+            return r;
+        }
     }
 
     output->taps[free_slot].occupied = true;
@@ -1925,56 +2184,376 @@ LnvResult lnv_audio_tap_read_meter(LnvAudioOutput *output, LnvAudioTap tap, LnvA
     return LNV_OK;
 }
 
-/* ==== T3-AUD-02 Deferred APIs (registered in docs/status/feature-matrix.md) ================== */
+/* ==== DSP Node API (T3-AUD-02, RFC-0012 §5.4, ADR-0014) ====================================== */
+
+static LnvAudioDspRt_ *lnv_audio_lookup_dsp_owner_(const LnvAudioOutput *output, LnvAudioDsp dsp, uint32_t *out_slot)
+{
+    uint32_t slot;
+    uint32_t gen;
+    if (dsp.id == 0u || lnv_audio_handle_tag_(dsp.id) != LNV_HANDLE_TAG_AUDIO_DSP) return NULL;
+    slot = lnv_audio_handle_slot_(dsp.id);
+    gen = lnv_audio_handle_gen_(dsp.id);
+    if (slot >= LNV_AUDIO_MAX_DSPS || !output->dsps[slot].occupied || output->dsps[slot].generation != gen) {
+        return NULL;
+    }
+    if (out_slot != NULL) *out_slot = slot;
+    return output->dsps[slot].rt;
+}
+
+static void lnv_audio_retire_dsp_blob_(LnvAudioOutput *output,
+                                       LnvAudioDspRetireBlob_ *node,
+                                       void (*free_fn)(const LnvAllocator *, void *),
+                                       void *ptr)
+{
+    uint64_t cb_seq;
+    if (output == NULL || node == NULL || free_fn == NULL || ptr == NULL) return;
+    /* Owner published new pointer with SEQ_CST before calling here; wait +2 callbacks so any
+     * in-flight RT callback that observed the old pointer is guaranteed to have exited. */
+    cb_seq = lnv_atomic_load_u64(&output->rt_callback_seq, LNV_ORDER_SEQ_CST);
+    node->retire_cb_seq = cb_seq + 2u;
+    node->free_fn = free_fn;
+    node->ptr = ptr;
+    node->next = output->retire_dsp_blobs;
+    output->retire_dsp_blobs = node;
+}
+
+static void lnv_audio_refresh_chain_dsp_metrics_(LnvAudioOutput *output)
+{
+    bool dsp_active = false;
+    int64_t max_lat = 0;
+    lnv_audio_compute_chain_dsp_metrics_(output, &dsp_active, &max_lat);
+    output->chain_info.dsp_active = dsp_active;
+    output->chain_info.dsp_latency_ns = max_lat;
+    lnv_audio_rebuild_chain_summary_(output);
+}
 
 LnvResult lnv_audio_dsp_create(LnvAudioOutput *output, const LnvAudioDspDesc *desc,
                                LnvAudioDsp *out_dsp)
 {
+    LnvAudioDspDesc d;
+    bool attach_stream;
+    uint64_t target_id = 0u;
+    uint32_t target_slot = 0u;
+    uint32_t target_channels = 0u;
+    uint32_t dev_rate;
+    LnvAudioStreamRt_ *target_stream_rt = NULL;
+    uint32_t attached_count = 0u;
+    bool has_stretch = false;
+    uint32_t free_slot = UINT32_MAX;
+    uint32_t i;
+    LnvAudioDspRt_ *rt = NULL;
+    uint32_t new_gen;
+    LnvResult r;
+
     if (out_dsp != NULL) out_dsp->id = 0u;
     if (output == NULL || desc == NULL || out_dsp == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!lnv_audio_check_output_thread_(output)) return LNV_ERR_WRONG_THREAD;
     if (output->desc.mode == LNV_AUDIO_MODE_BITPERFECT) return LNV_ERR_PRECONDITION;
-    return LNV_ERR_NOT_IMPLEMENTED;
+
+    if (desc->size < sizeof(uint32_t) || desc->size > sizeof(LnvAudioDspDesc)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    d = lnv_audio_dsp_desc_default();
+    memcpy(&d, desc, desc->size);
+
+    if (d.kind < LNV_AUDIO_DSP_EQ || d.kind > LNV_AUDIO_DSP_STRETCH) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    /* Exactly one of stream or bus must be non-null (RFC-0012 §5.4). */
+    if ((d.stream.id != 0u) == (d.bus.id != 0u)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    attach_stream = (d.stream.id != 0u);
+
+    if (d.kind == LNV_AUDIO_DSP_STRETCH) {
+#if !defined(LNV_AUDIO_HAS_STRETCH)
+        return LNV_ERR_UNSUPPORTED;
+#else
+        if (output->desc.mode != LNV_AUDIO_MODE_STANDARD && output->desc.mode != LNV_AUDIO_MODE_CREATIVE) {
+            return LNV_ERR_PRECONDITION;
+        }
+#endif
+    }
+    if (d.kind == LNV_AUDIO_DSP_EQ) {
+        if (d.eq_band_count == 0u || d.eq_band_count > LNV_AUDIO_MAX_EQ_BANDS) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
+    }
+
+    dev_rate = output->chain_info.device_spec.sample_rate;
+    if (attach_stream) {
+        target_stream_rt = lnv_audio_lookup_stream_owner_(output, d.stream);
+        if (target_stream_rt == NULL) return LNV_ERR_STALE_HANDLE;
+        target_id = target_stream_rt->handle_id;
+        target_slot = target_stream_rt->slot_index;
+        target_channels = target_stream_rt->source_spec.channels;
+    } else {
+        LnvAudioBusRt_ *brt = lnv_audio_lookup_bus_owner_(output, d.bus, &target_slot);
+        if (brt == NULL) return LNV_ERR_STALE_HANDLE;
+        target_id = brt->handle_id;
+        target_channels = output->chain_info.device_spec.channels;
+    }
+
+    for (i = 0u; i < LNV_AUDIO_MAX_DSPS; i++) {
+        if (output->dsps[i].occupied && output->dsps[i].rt != NULL) {
+            if (output->dsps[i].rt->attached_to_stream == attach_stream
+                && output->dsps[i].rt->target_handle_id == target_id) {
+                attached_count++;
+                if (output->dsps[i].rt->kind == LNV_AUDIO_DSP_STRETCH) {
+                    has_stretch = true;
+                }
+            }
+        } else if (free_slot == UINT32_MAX) {
+            free_slot = i;
+        }
+    }
+    if (attached_count >= LNV_AUDIO_MAX_DSPS_PER_NODE || free_slot == UINT32_MAX) {
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    if (d.kind == LNV_AUDIO_DSP_STRETCH && has_stretch) {
+        return LNV_ERR_PRECONDITION;
+    }
+
+    /* For stream-attached Stretch, pre-allocate stretch_in_buf BEFORE publishing graph snapshot. */
+#if defined(LNV_AUDIO_HAS_STRETCH)
+    if (d.kind == LNV_AUDIO_DSP_STRETCH && attach_stream && target_stream_rt->stretch_in_buf == NULL) {
+        uint32_t cap = LNV_AUDIO_MAX_RT_BLOCK_FRAMES * 2u + 64u;
+        size_t bytes = 0u;
+        if (lnv_mul_overflow_size((size_t)cap, (size_t)target_channels * sizeof(float), &bytes)) {
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        target_stream_rt->stretch_in_buf = (float *)lnv_alloc(output->alloc, bytes, 16u);
+        if (target_stream_rt->stretch_in_buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        memset(target_stream_rt->stretch_in_buf, 0, bytes);
+        target_stream_rt->stretch_in_cap = cap;
+    }
+#endif
+
+    rt = (LnvAudioDspRt_ *)lnv_alloc(output->alloc, sizeof(LnvAudioDspRt_), LNV_ALIGNOF(LnvAudioDspRt_));
+    if (rt == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(rt, 0, sizeof(*rt));
+
+    rt->slot_index = free_slot;
+    rt->kind = d.kind;
+    rt->attached_to_stream = attach_stream;
+    rt->target_handle_id = target_id;
+    rt->target_slot = target_slot;
+    rt->creation_order = ++output->next_dsp_order;
+    rt->owner_bypass = d.bypass;
+    lnv_atomic_store_u32(&rt->bypass, d.bypass ? 1u : 0u, LNV_ORDER_RELEASE);
+
+    if (d.kind == LNV_AUDIO_DSP_EQ) {
+        r = lnv_audio_eq_create_(output->alloc, d.eq_band_count, target_channels, dev_rate, &rt->eq);
+        if (r != LNV_OK) {
+            lnv_audio_free_dsp_rt_(output->alloc, rt);
+            return r;
+        }
+    } else if (d.kind == LNV_AUDIO_DSP_LIMITER) {
+        r = lnv_audio_limiter_create_(output->alloc, target_channels, dev_rate, &rt->limiter);
+        if (r != LNV_OK) {
+            lnv_audio_free_dsp_rt_(output->alloc, rt);
+            return r;
+        }
+    }
+#if defined(LNV_AUDIO_HAS_STRETCH)
+    else if (d.kind == LNV_AUDIO_DSP_STRETCH) {
+        LnvAudioStretchState_ *st = (LnvAudioStretchState_ *)lnv_alloc(
+            output->alloc, sizeof(LnvAudioStretchState_), LNV_ALIGNOF(LnvAudioStretchState_));
+        if (st == NULL) {
+            lnv_audio_free_dsp_rt_(output->alloc, rt);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        memset(st, 0, sizeof(*st));
+        st->channels = target_channels;
+        st->sample_rate = dev_rate;
+        st->owner_cheaper_mode = false;
+        st->owner_tempo = 1.0f;
+        st->owner_pitch_semitones = 0.0f;
+        lnv_atomic_store_u32(&st->tempo_bits, lnv_audio_f32_to_u32_(1.0f), LNV_ORDER_RELEASE);
+        lnv_atomic_store_u32(&st->pitch_bits, lnv_audio_f32_to_u32_(0.0f), LNV_ORDER_RELEASE);
+
+        r = lnv_audio_stretch_inst_create_(output->alloc, target_channels, dev_rate, false, &st->owner_inst);
+        if (r != LNV_OK) {
+            lnv_free(output->alloc, st, sizeof(LnvAudioStretchState_), LNV_ALIGNOF(LnvAudioStretchState_));
+            lnv_audio_free_dsp_rt_(output->alloc, rt);
+            return r;
+        }
+        st->owner_input_latency = lnv_audio_stretch_inst_input_latency_(st->owner_inst);
+        st->owner_output_latency = lnv_audio_stretch_inst_output_latency_(st->owner_inst);
+        lnv_atomic_store_ptr(&st->active_inst, st->owner_inst, LNV_ORDER_RELEASE);
+        rt->stretch = st;
+    }
+#endif
+
+    new_gen = output->dsps[free_slot].generation + 1u;
+    if (new_gen == 0u || new_gen > LNV_HANDLE_MAX_GENERATION) new_gen = 1u;
+    rt->handle_id = lnv_audio_handle_make_(free_slot, new_gen, LNV_HANDLE_TAG_AUDIO_DSP);
+
+    output->dsps[free_slot].occupied = true;
+    output->dsps[free_slot].generation = new_gen;
+    output->dsps[free_slot].rt = rt;
+
+    r = lnv_audio_swap_graph_(output, true);
+    if (r != LNV_OK) {
+        output->dsps[free_slot].occupied = false;
+        output->dsps[free_slot].rt = NULL;
+        lnv_audio_free_dsp_rt_(output->alloc, rt);
+        return r;
+    }
+
+    out_dsp->id = rt->handle_id;
+    return LNV_OK;
 }
 
 void lnv_audio_dsp_destroy(LnvAudioOutput *output, LnvAudioDsp dsp)
 {
-    (void)output;
-    (void)dsp;
+    uint32_t slot = 0u;
+    LnvAudioDspRt_ *rt;
+    LnvResult sr;
+
+    if (output == NULL || dsp.id == 0u) return;
+    LNV_ASSERT(lnv_audio_check_output_thread_(output) && "lnv_audio_dsp_destroy called off owner-thread");
+
+    rt = lnv_audio_lookup_dsp_owner_(output, dsp, &slot);
+    if (rt == NULL) return;
+
+    output->dsps[slot].occupied = false;
+    output->dsps[slot].rt = NULL;
+
+    /* ZERO heap allocations on destroy: snapshot pool + intrusive retirement lists! */
+    sr = lnv_audio_swap_graph_(output, false);
+    if (sr == LNV_OK) {
+        rt->retire_epoch = output->owner_graph->epoch;
+        rt->retire_next = output->retire_dsps;
+        output->retire_dsps = rt;
+    } else {
+        rt->retire_epoch = UINT64_MAX;
+        rt->retire_next = output->pending_retire_dsps;
+        output->pending_retire_dsps = rt;
+    }
 }
 
 LnvResult lnv_audio_dsp_set_bypass(LnvAudioOutput *output, LnvAudioDsp dsp, bool bypass)
 {
-    (void)bypass;
+    LnvAudioDspRt_ *rt;
+    uint32_t slot = 0u;
+
     if (output == NULL || dsp.id == 0u) return LNV_ERR_INVALID_ARGUMENT;
     if (!lnv_audio_check_output_thread_(output)) return LNV_ERR_WRONG_THREAD;
-    return LNV_ERR_NOT_IMPLEMENTED;
+    rt = lnv_audio_lookup_dsp_owner_(output, dsp, &slot);
+    if (rt == NULL) return LNV_ERR_STALE_HANDLE;
+
+    rt->owner_bypass = bypass;
+    lnv_atomic_store_u32(&rt->bypass, bypass ? 1u : 0u, LNV_ORDER_RELEASE);
+    lnv_audio_refresh_chain_dsp_metrics_(output);
+    return LNV_OK;
 }
 
 LnvResult lnv_audio_dsp_set_eq_bands(LnvAudioOutput *output, LnvAudioDsp dsp,
                                      const LnvAudioEqBand *bands, uint32_t count)
 {
-    (void)bands;
-    (void)count;
+    LnvAudioDspRt_ *rt;
+    uint32_t slot = 0u;
+    LnvAudioEqConfig_ *new_cfg = NULL;
+    LnvAudioEqConfig_ *old_cfg;
+    LnvResult r;
+
     if (output == NULL || dsp.id == 0u) return LNV_ERR_INVALID_ARGUMENT;
     if (!lnv_audio_check_output_thread_(output)) return LNV_ERR_WRONG_THREAD;
-    return LNV_ERR_NOT_IMPLEMENTED;
+    rt = lnv_audio_lookup_dsp_owner_(output, dsp, &slot);
+    if (rt == NULL) return LNV_ERR_STALE_HANDLE;
+    if (rt->kind != LNV_AUDIO_DSP_EQ || rt->eq == NULL) return LNV_ERR_PRECONDITION;
+
+    lnv_audio_reclaim_epochs_(output, false);
+
+    r = lnv_audio_eq_build_config_(output->alloc, rt->eq, bands, count, &new_cfg);
+    if (r != LNV_OK) return r;
+
+    old_cfg = rt->eq->owner_cfg;
+    rt->eq->owner_cfg = new_cfg;
+    lnv_atomic_store_ptr(&rt->eq->active_cfg, new_cfg, LNV_ORDER_SEQ_CST);
+    if (old_cfg != NULL) {
+        lnv_audio_retire_dsp_blob_(output, &old_cfg->retire_node, lnv_audio_eq_free_config_, old_cfg);
+    }
+    return LNV_OK;
 }
 
 LnvResult lnv_audio_dsp_set_limiter(LnvAudioOutput *output, LnvAudioDsp dsp,
                                     const LnvAudioLimiterParams *params)
 {
+    LnvAudioDspRt_ *rt;
+    uint32_t slot = 0u;
+    LnvResult r;
+
     if (output == NULL || dsp.id == 0u || params == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!lnv_audio_check_output_thread_(output)) return LNV_ERR_WRONG_THREAD;
-    return LNV_ERR_NOT_IMPLEMENTED;
+    rt = lnv_audio_lookup_dsp_owner_(output, dsp, &slot);
+    if (rt == NULL) return LNV_ERR_STALE_HANDLE;
+    if (rt->kind != LNV_AUDIO_DSP_LIMITER || rt->limiter == NULL) return LNV_ERR_PRECONDITION;
+
+    r = lnv_audio_limiter_set_params_(rt->limiter, params);
+    if (r == LNV_OK) {
+        lnv_audio_refresh_chain_dsp_metrics_(output);
+    }
+    return r;
 }
 
 LnvResult lnv_audio_dsp_set_stretch(LnvAudioOutput *output, LnvAudioDsp dsp,
                                     const LnvAudioStretchParams *params)
 {
+    LnvAudioDspRt_ *rt;
+    uint32_t slot = 0u;
+
     if (output == NULL || dsp.id == 0u || params == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!lnv_audio_check_output_thread_(output)) return LNV_ERR_WRONG_THREAD;
-    return LNV_ERR_NOT_IMPLEMENTED;
+    rt = lnv_audio_lookup_dsp_owner_(output, dsp, &slot);
+    if (rt == NULL) return LNV_ERR_STALE_HANDLE;
+#if !defined(LNV_AUDIO_HAS_STRETCH)
+    (void)rt;
+    return LNV_ERR_UNSUPPORTED;
+#else
+    if (rt->kind != LNV_AUDIO_DSP_STRETCH || rt->stretch == NULL) return LNV_ERR_PRECONDITION;
+    if (!lnv_audio_is_finite_f32_(params->tempo) || params->tempo < 0.5f || params->tempo > 2.0f
+        || !lnv_audio_is_finite_f32_(params->pitch_semitones)
+        || params->pitch_semitones < -12.0f || params->pitch_semitones > 12.0f) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    /* Bus-attached Stretch processes fixed-size mixed frames: pitch shift allowed, tempo must be 1.0. */
+    if (!rt->attached_to_stream && fabsf(params->tempo - 1.0f) > 1e-5f) {
+        return LNV_ERR_PRECONDITION;
+    }
+
+    lnv_audio_reclaim_epochs_(output, false);
+
+    if (params->cheaper_mode != rt->stretch->owner_cheaper_mode) {
+        LnvAudioStretchInst_ *new_inst = NULL;
+        LnvAudioStretchInst_ *old_inst = rt->stretch->owner_inst;
+        LnvResult r = lnv_audio_stretch_inst_create_(output->alloc,
+                                                     rt->stretch->channels,
+                                                     rt->stretch->sample_rate,
+                                                     params->cheaper_mode,
+                                                     &new_inst);
+        if (r != LNV_OK) return r;
+        rt->stretch->owner_cheaper_mode = params->cheaper_mode;
+        rt->stretch->owner_inst = new_inst;
+        rt->stretch->owner_input_latency = lnv_audio_stretch_inst_input_latency_(new_inst);
+        rt->stretch->owner_output_latency = lnv_audio_stretch_inst_output_latency_(new_inst);
+        lnv_atomic_store_ptr(&rt->stretch->active_inst, new_inst, LNV_ORDER_SEQ_CST);
+        if (old_inst != NULL) {
+            lnv_audio_retire_dsp_blob_(output,
+                                       lnv_audio_stretch_inst_retire_node_(old_inst),
+                                       lnv_audio_stretch_inst_free_,
+                                       old_inst);
+        }
+    }
+
+    rt->stretch->owner_tempo = params->tempo;
+    rt->stretch->owner_pitch_semitones = params->pitch_semitones;
+    lnv_atomic_store_u32(&rt->stretch->tempo_bits, lnv_audio_f32_to_u32_(params->tempo), LNV_ORDER_RELEASE);
+    lnv_atomic_store_u32(&rt->stretch->pitch_bits, lnv_audio_f32_to_u32_(params->pitch_semitones), LNV_ORDER_RELEASE);
+    lnv_audio_refresh_chain_dsp_metrics_(output);
+    return LNV_OK;
+#endif
 }
 
 LnvResult lnv_audio_tap_read_spectrum(LnvAudioOutput *output, LnvAudioTap tap,
@@ -1989,69 +2568,6 @@ LnvResult lnv_audio_tap_read_spectrum(LnvAudioOutput *output, LnvAudioTap tap,
     if (!lnv_audio_check_output_thread_(output)) return LNV_ERR_WRONG_THREAD;
     rt = lnv_audio_lookup_tap_owner_(output, tap, &slot);
     if (rt == NULL) return LNV_ERR_STALE_HANDLE;
-    if (rt->fft_size == 0u) return LNV_ERR_PRECONDITION;
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
-
-LnvResult lnv_audio_waveform_builder_create(LnvContext *ctx, const LnvAudioWaveformDesc *desc,
-                                            uint32_t channels, LnvAudioWaveformBuilder **out_builder)
-{
-    (void)desc;
-    if (out_builder != NULL) *out_builder = NULL;
-    if (ctx == NULL || out_builder == NULL || channels == 0u || channels > LNV_AUDIO_MAX_CHANNELS) {
-        return LNV_ERR_INVALID_ARGUMENT;
-    }
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
-
-LnvResult lnv_audio_waveform_builder_push_f32(LnvAudioWaveformBuilder *b, const float *interleaved_pcm,
-                                              uint32_t frame_count)
-{
-    if (b == NULL || (frame_count > 0u && interleaved_pcm == NULL)) return LNV_ERR_INVALID_ARGUMENT;
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
-
-LnvResult lnv_audio_waveform_builder_finish(LnvAudioWaveformBuilder *b,
-                                            LnvAudioWaveform **out_waveform)
-{
-    if (out_waveform != NULL) *out_waveform = NULL;
-    if (b == NULL || out_waveform == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    return LNV_ERR_NOT_IMPLEMENTED;
-}
-
-void lnv_audio_waveform_builder_destroy(LnvAudioWaveformBuilder *b)
-{
-    (void)b;
-}
-
-void lnv_audio_waveform_destroy(LnvAudioWaveform *wf)
-{
-    (void)wf;
-}
-
-uint32_t lnv_audio_waveform_level_count(const LnvAudioWaveform *wf)
-{
-    (void)wf;
-    return 0u;
-}
-
-uint32_t lnv_audio_waveform_level_peaks(const LnvAudioWaveform *wf, uint32_t level,
-                                        const LnvAudioPeak **out_peaks)
-{
-    (void)wf;
-    (void)level;
-    if (out_peaks != NULL) *out_peaks = NULL;
-    return 0u;
-}
-
-LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved_pcm, uint32_t frame_count,
-                               uint32_t sample_rate, uint32_t channels, LnvAudioBpmResult *out_result)
-{
-    if (out_result != NULL) memset(out_result, 0, sizeof(*out_result));
-    if (ctx == NULL || out_result == NULL || (frame_count > 0u && interleaved_pcm == NULL)
-        || sample_rate < LNV_AUDIO_MIN_SAMPLE_RATE || sample_rate > LNV_AUDIO_MAX_SAMPLE_RATE
-        || channels == 0u || channels > LNV_AUDIO_MAX_CHANNELS) {
-        return LNV_ERR_INVALID_ARGUMENT;
-    }
-    return LNV_ERR_NOT_IMPLEMENTED;
+    if (rt->fft_size == 0u || rt->fft_state == NULL) return LNV_ERR_PRECONDITION;
+    return lnv_audio_fft_compute_tap_(rt, out_bins_db, bin_count, out_written);
 }
