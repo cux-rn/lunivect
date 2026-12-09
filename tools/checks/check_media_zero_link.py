@@ -111,7 +111,7 @@ def parse_pe_imports(path: pathlib.Path) -> list[str]:
     return dlls
 
 
-def check_binary_deps(binary: pathlib.Path, no_audio: bool, errors: list[str]) -> None:
+def check_binary_deps(binary: pathlib.Path, no_audio: bool, no_platform: bool, errors: list[str]) -> None:
     if not binary.is_file():
         errors.append(f"binary not found: {binary}")
         return
@@ -125,7 +125,11 @@ def check_binary_deps(binary: pathlib.Path, no_audio: bool, errors: list[str]) -
                     errors.append(f"{binary.name}: forbidden static PE import '{d}'")
     elif sys.platform == "darwin":
         out = subprocess.check_output(["otool", "-L", str(binary)], text=True)
-        forbidden = ["AVFoundation", "CoreMedia", "VideoToolbox"]
+        # Note: third_party/SDL3/CMakeLists.txt:2767 unconditionally links CoreMedia via SDL3's
+        # corevideo dependency when LNV_ENABLE_PLATFORM=ON; only require CoreMedia absent when --no-platform.
+        forbidden = ["AVFoundation", "VideoToolbox"]
+        if no_platform:
+            forbidden.append("CoreMedia")
         if no_audio:
             forbidden.append("AudioToolbox")
         for bad in forbidden:
@@ -150,6 +154,8 @@ def main(argv=None) -> int:
                     help="Counter-proof mode (MEDIA=ON): assert media/codec objects ARE in map and Opus encoder is ABSENT")
     ap.add_argument("--no-audio", action="store_true",
                     help="Also assert macOS AudioToolbox is absent (when LNV_ENABLE_AUDIO=OFF)")
+    ap.add_argument("--no-platform", action="store_true",
+                    help="Also assert macOS CoreMedia is absent (when LNV_ENABLE_PLATFORM=OFF; SDL3 corevideo links it)")
     args = ap.parse_args(argv)
 
     errors: list[str] = []
@@ -175,7 +181,7 @@ def main(argv=None) -> int:
                         errors.append(f"{mp.name}: forbidden Media object/symbol '{m.group(0)}' found in MEDIA=OFF build")
 
     if args.binary:
-        check_binary_deps(pathlib.Path(args.binary), args.no_audio, errors)
+        check_binary_deps(pathlib.Path(args.binary), args.no_audio, args.no_platform, errors)
 
     if errors:
         print("check_media_zero_link FAILED:", file=sys.stderr)
