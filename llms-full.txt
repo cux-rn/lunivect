@@ -17,7 +17,7 @@
   - [Module platform](#module-platform) (35 functions, 16 types)
   - [Module render2d](#module-render2d) (41 functions, 17 types)
   - [Module text](#module-text) (30 functions, 35 types)
-  - [Module ui](#module-ui) (139 functions, 68 types)
+  - [Module ui](#module-ui) (150 functions, 71 types)
 
 ## Error Codes
 
@@ -94,6 +94,10 @@ Source: `include/lunivect/core/base.h`
   - `fontStyle` (`LNV_PROP_FONT_STYLE`): `Enum` default=`"normal"` [values=normal/italic/oblique; flags=inherits,bindable] — Inherited font style.
   - `lang` (`LNV_PROP_LANG`): `String` default=`""` [flags=inherits,bindable] — Inherited BCP-47 language tag.
 
+### MenuSeparator (`LNV_WIDGET_MENU_SEPARATOR` = 30)
+- Base: `Node` | Category: `display` | Content: `none` | Focusable: `false` | Abstract: `false`
+- Summary: Non-focusable horizontal rule separating groups of items inside a Menu.
+
 ### Absolute (`LNV_WIDGET_ABSOLUTE` = 3)
 - Base: `Control` | Category: `layout` | Content: `multiple` | Focusable: `false` | Abstract: `false`
 - Summary: Coordinate layout container positioning children by attached left, top, right, and bottom offsets.
@@ -137,6 +141,18 @@ Source: `include/lunivect/core/base.h`
   - `mainAlign` (`LNV_PROP_MAIN_ALIGN`): `Enum` default=`"start"` [values=start/center/end/spaceBetween/spaceAround/spaceEvenly; flags=bindable] — Child distribution along the vertical main axis.
   - `crossAlign` (`LNV_PROP_CROSS_ALIGN`): `Enum` default=`"stretch"` [values=stretch/start/center/end/baseline; flags=bindable] — Child alignment along the horizontal cross axis (baseline behaves as start).
   - `wrap` (`LNV_PROP_WRAP`): `Bool` default=`false` [flags=bindable] — Wrap overflowing children onto additional columns.
+
+### Dialog (`LNV_WIDGET_DIALOG` = 27)
+- Base: `Control` | Category: `container` | Content: `single` | Focusable: `true` | Abstract: `false`
+- Summary: Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap.
+- Own properties:
+  - `title` (`LNV_PROP_TITLE`): `String` default=`""` [flags=bindable] — Dialog header title; header is hidden when title is empty and showCloseButton is false.
+  - `modal` (`LNV_PROP_MODAL`): `Bool` default=`true` — When true, blocks lower input (LNV_POPUP_MODAL) and draws the theme color.scrim backdrop (LNV_POPUP_SCRIM).
+  - `dismissible` (`LNV_PROP_DISMISSIBLE`): `Bool` default=`true` — When true, allows closing via Escape or clicking the backdrop (LNV_POPUP_LIGHT_DISMISS).
+  - `showCloseButton` (`LNV_PROP_SHOW_CLOSE_BUTTON`): `Bool` default=`true` [flags=bindable] — Displays a close button in the top-trailing corner of the dialog title bar.
+- Events:
+  - `onClose` (`LNV_UI_EVENT_CLOSE`, routing=`direct`): Raised when the dialog closes programmatically or via Escape/backdrop/close button.
+- States: `hover`, `focused`, `focusVisible`, `disabled`
 
 ### Dock (`LNV_WIDGET_DOCK` = 8)
 - Base: `Control` | Category: `layout` | Content: `multiple` | Focusable: `false` | Abstract: `false`
@@ -190,6 +206,26 @@ Source: `include/lunivect/core/base.h`
   - `onItemActivate` (`LNV_UI_EVENT_ITEM_ACTIVATE`, routing=`bubble`): Raised when an item is activated by double-click or Enter.
   - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scrollOffset changes.
 - States: `hover`, `focused`, `focusVisible`, `disabled`
+
+### Menu (`LNV_WIDGET_MENU` = 28)
+- Base: `Control` | Category: `container` | Content: `multiple` | Focusable: `true` | Abstract: `false`
+- Summary: Overlay menu container aligning MenuItem columns with keyboard navigation and cascading submenus.
+- States: `hover`, `focused`, `focusVisible`, `disabled`
+
+### MenuItem (`LNV_WIDGET_MENU_ITEM` = 29)
+- Base: `Control` | Category: `basic` | Content: `none` | Focusable: `true` | Abstract: `false`
+- Summary: Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu.
+- Own properties:
+  - `text` (`LNV_PROP_TEXT`): `String` default=`""` [flags=bindable] — Display label; falls back to bound command label when empty.
+  - `iconName` (`LNV_PROP_ICON_NAME`): `String` default=`""` [flags=bindable] — Optional leading icon glyph name.
+  - `command` (`LNV_PROP_COMMAND`): `CommandRef` default=`null` [flags=bindable] — Bound LnvCommand syncing enabled state, fallback label, and shortcut text.
+  - `shortcutText` (`LNV_PROP_SHORTCUT_TEXT`): `String` default=`""` [flags=bindable] — Manual shortcut hint text displayed when no command is bound.
+  - `checkable` (`LNV_PROP_CHECKABLE`): `Bool` default=`false` [flags=bindable] — When true, activating the item toggles its checked state.
+  - `checked` (`LNV_PROP_CHECKED`): `Bool` default=`false` [flags=bindable] — Checked state for checkable menu items.
+  - `submenu` (`LNV_PROP_SUBMENU`): `NodeRef` default=`null` — Non-owning NodeRef to a detached child Menu opened on hover or activation; destroying the parent Menu or MenuItem does not destroy the submenu node.
+- Events:
+  - `onClick` (`LNV_UI_EVENT_CLICK`, routing=`bubble`): Raised when a non-submenu MenuItem is activated by pointer or keyboard.
+- States: `hover`, `pressed`, `focused`, `focusVisible`, `selected`, `checked`, `disabled`
 
 ### Panel (`LNV_WIDGET_PANEL` = 12)
 - Base: `Control` | Category: `container` | Content: `single` | Focusable: `false` | Abstract: `false`
@@ -283,6 +319,23 @@ Source: `include/lunivect/core/base.h`
   - `onChange` (`LNV_UI_EVENT_CHANGE`, routing=`bubble`): Raised when the switch state toggles.
 - States: `hover`, `pressed`, `focused`, `focusVisible`, `disabled`, `checked`
 
+### TabView (`LNV_WIDGET_TAB_VIEW` = 31)
+- Base: `Control` | Category: `container` | Content: `multiple` | Focusable: `true` | Abstract: `false`
+- Summary: Multi-page tabbed container preserving inactive page state with attached tab metadata and keyboard switching.
+- Own properties:
+  - `selectedIndex` (`LNV_PROP_SELECTED_INDEX`): `Int32` default=`0` [min=-1; flags=bindable] — Active page index (-1 = none); clamped to the nearest enabled page when pages are removed.
+  - `tabPlacement` (`LNV_PROP_TAB_PLACEMENT`): `Enum` default=`"top"` [values=top/bottom/start/end; flags=bindable] — Edge where the tab bar is placed (start/end mirror in RTL).
+  - `tabBarAlignment` (`LNV_PROP_TAB_BAR_ALIGNMENT`): `Enum` default=`"start"` [values=start/center/end/stretch; flags=bindable] — Alignment of tabs inside the tab bar.
+  - `tabOverflow` (`LNV_PROP_TAB_OVERFLOW`): `Enum` default=`"scroll"` [values=scroll/shrink; flags=bindable] — Behavior when tabs exceed the tab bar extent (scroll or shrink).
+  - `TabView.title` (`LNV_PROP_TAB_VIEW_TITLE`): `String` default=`""` [flags=attached,bindable] — Attached tab label text on each page child.
+  - `TabView.iconName` (`LNV_PROP_TAB_VIEW_ICON_NAME`): `String` default=`""` [flags=attached,bindable] — Attached tab icon name on each page child.
+  - `TabView.closable` (`LNV_PROP_TAB_VIEW_CLOSABLE`): `Bool` default=`false` [flags=attached,bindable] — Attached flag showing a close button on the tab; raises onTabCloseRequested without auto-destroying the page.
+  - `TabView.disabled` (`LNV_PROP_TAB_VIEW_DISABLED`): `Bool` default=`false` [flags=attached,bindable] — Attached flag disabling selection of the tab.
+- Events:
+  - `onTabChange` (`LNV_UI_EVENT_TAB_CHANGE`, routing=`bubble`): Raised when selectedIndex changes.
+  - `onTabCloseRequested` (`LNV_UI_EVENT_TAB_CLOSE_REQUESTED`, routing=`bubble`): Raised when the user requests closing a closable tab (close button, middle-click, Delete, Ctrl+W).
+- States: `hover`, `focused`, `focusVisible`, `disabled`
+
 ### Text (`LNV_WIDGET_TEXT` = 21)
 - Base: `Control` | Category: `display` | Content: `none` | Focusable: `false` | Abstract: `false`
 - Summary: Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering.
@@ -347,6 +400,10 @@ Source: `include/lunivect/core/base.h`
 - `color.splitter.hover` (`Color`): `"#60A5FAFF"`
 - `color.list.selected` (`Color`): `"#1E3A5FFF"`
 - `color.list.hover` (`Color`): `"#262E3BFF"`
+- `color.surface.menu` (`Color`): `"#202630FF"`
+- `color.surface.dialog` (`Color`): `"#1E242EFF"`
+- `color.tab.active` (`Color`): `"#1B2028FF"`
+- `color.tab.inactive` (`Color`): `"#14181FFF"`
 - `font.size` (`Float`): `14.0`
 - `radius.sm` (`CornerRadii`): `4`
 - `radius.md` (`CornerRadii`): `6`
@@ -378,6 +435,10 @@ Source: `include/lunivect/core/base.h`
 - `color.splitter.hover` (`Color`): `"#1AEBFFFF"`
 - `color.list.selected` (`Color`): `"#004080FF"`
 - `color.list.hover` (`Color`): `"#1A1A1AFF"`
+- `color.surface.menu` (`Color`): `"#000000FF"`
+- `color.surface.dialog` (`Color`): `"#000000FF"`
+- `color.tab.active` (`Color`): `"#000000FF"`
+- `color.tab.inactive` (`Color`): `"#121212FF"`
 - `font.size` (`Float`): `14.0`
 - `radius.sm` (`CornerRadii`): `2`
 - `radius.md` (`CornerRadii`): `2`
@@ -409,6 +470,10 @@ Source: `include/lunivect/core/base.h`
 - `color.splitter.hover` (`Color`): `"#2563EBFF"`
 - `color.list.selected` (`Color`): `"#DBEAFEFF"`
 - `color.list.hover` (`Color`): `"#EFF2F6FF"`
+- `color.surface.menu` (`Color`): `"#FFFFFFFF"`
+- `color.surface.dialog` (`Color`): `"#FFFFFFFF"`
+- `color.tab.active` (`Color`): `"#FFFFFFFF"`
+- `color.tab.inactive` (`Color`): `"#EFF2F6FF"`
 - `font.size` (`Float`): `14.0`
 - `radius.sm` (`CornerRadii`): `4`
 - `radius.md` (`CornerRadii`): `6`
@@ -954,7 +1019,7 @@ LNV_API size_t lnv_text_prev_word(const char *text, size_t len, size_t offset, c
 
 Headers: `lunivect/ui.h`, `lunivect/ui_widgets.h`
 
-Types: `LnvCommand`, `LnvSubscription`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvUi`
+Types: `LnvCommand`, `LnvSubscription`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvUi`
 
 ```c
 LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);;
@@ -1073,16 +1138,26 @@ LNV_API bool lnv_list_view_is_selected(const LnvUi *ui, LnvNode list_view, uint3
 LNV_API uint32_t lnv_list_view_selected_count(const LnvUi *ui, LnvNode list_view);;
 LNV_API uint32_t lnv_list_view_selected_indices(const LnvUi *ui, LnvNode list_view, uint32_t *out_indices, uint32_t max);;
 LNV_API uint32_t lnv_list_view_focused_index(const LnvUi *ui, LnvNode list_view);;
+LNV_API LnvResult lnv_menu_open(LnvUi *ui, LnvNode menu, LnvNode anchor, LnvPopupPlacement placement, LnvVec2 offset);;
+LNV_API LnvResult lnv_menu_open_context(LnvUi *ui, LnvNode menu, LnvNode anchor, LnvVec2 viewport_point);;
+LNV_API void lnv_menu_close(LnvUi *ui, LnvNode menu);;
+LNV_API LnvResult lnv_dialog_open(LnvUi *ui, LnvNode dialog, LnvNode anchor);;
+LNV_API void lnv_dialog_close(LnvUi *ui, LnvNode dialog, int32_t result);;
+LNV_API bool lnv_dialog_is_open(const LnvUi *ui, LnvNode dialog);;
+LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_absolute(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_button(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_canvas(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_check_box(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_column(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_dialog(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_dock(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_grid(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_icon(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_image(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_list_view(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_menu(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_menu_item(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_panel(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_progress_bar(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_radio_button(LnvUi *ui);;
@@ -1092,6 +1167,7 @@ LNV_API LnvResult lnv_ui_register_widget_slider(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_split_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_stack(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_switch(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_text(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_text_field(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui);;

@@ -61,7 +61,7 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
     const LnvUiClassEntry_ *cls;
 
     if (n == NULL || !n->layout.has_arranged) return;
-    if (n->layout_cache.visibility != 0u) return;
+    if (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) return;
 
     has_override = (n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE || n->own_prop_count > 0u || n->style_set != NULL);
     if (has_override) {

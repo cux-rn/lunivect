@@ -28,16 +28,20 @@
 - [Widget Index](docs/api/widgets/README.md): Overview of all built-in widgets.
 - [Node](docs/api/widgets/Node.md): Abstract base class of every UI node, providing layout, visibility, transform, input, and chrome properties.
 - [Control](docs/api/widgets/Control.md): Abstract base class for styled controls, adding box model, brush, and inherited typography properties.
+- [MenuSeparator](docs/api/widgets/MenuSeparator.md): Non-focusable horizontal rule separating groups of items inside a Menu.
 - [Absolute](docs/api/widgets/Absolute.md): Coordinate layout container positioning children by attached left, top, right, and bottom offsets.
 - [Button](docs/api/widgets/Button.md): Clickable push button supporting text, optional child content, and command binding.
 - [Canvas](docs/api/widgets/Canvas.md): Custom Render2D drawing surface participating in UI layout and clipping.
 - [CheckBox](docs/api/widgets/CheckBox.md): Boolean or tri-state toggle control with an optional text label.
 - [Column](docs/api/widgets/Column.md): Vertical flex-like linear layout container with optional wrapping.
+- [Dialog](docs/api/widgets/Dialog.md): Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap.
 - [Dock](docs/api/widgets/Dock.md): Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area.
 - [Grid](docs/api/widgets/Grid.md): Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups.
 - [Icon](docs/api/widgets/Icon.md): Vector or glyph icon rendered at a specified DIP size using the inherited foreground color.
 - [Image](docs/api/widgets/Image.md): Displays a borrowed Render2D image with configurable fit mode and optional tint.
 - [ListView](docs/api/widgets/ListView.md): Virtualized scrollable list supporting fixed and variable item extents, view-type recycling, and range selection.
+- [Menu](docs/api/widgets/Menu.md): Overlay menu container aligning MenuItem columns with keyboard navigation and cascading submenus.
+- [MenuItem](docs/api/widgets/MenuItem.md): Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu.
 - [Panel](docs/api/widgets/Panel.md): Styled single-child surface container with background, border, corner radius, and padding.
 - [ProgressBar](docs/api/widgets/ProgressBar.md): Determinate or indeterminate linear progress indicator.
 - [RadioButton](docs/api/widgets/RadioButton.md): Mutually exclusive option control grouped by groupName within an enclosing container.
@@ -48,6 +52,7 @@
 - [SplitView](docs/api/widgets/SplitView.md): Multi-pane split container with draggable splitters, Length min/max bounds, collapse, and RTL support.
 - [Stack](docs/api/widgets/Stack.md): Overlay layout container that stacks children on top of each other using their hAlign and vAlign.
 - [Switch](docs/api/widgets/Switch.md): Immediate-effect on/off toggle switch with animated thumb transition.
+- [TabView](docs/api/widgets/TabView.md): Multi-page tabbed container preserving inactive page state with attached tab metadata and keyboard switching.
 - [Text](docs/api/widgets/Text.md): Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering.
 - [TextField](docs/api/widgets/TextField.md): Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition.
 - [Tooltip](docs/api/widgets/Tooltip.md): Transient non-focusable overlay label displaying explanatory text near a hovered target.

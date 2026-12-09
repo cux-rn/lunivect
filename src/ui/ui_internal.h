@@ -30,6 +30,7 @@
 #define LNV_UI_NODE_FLAG_NONZERO_Z_CHILD 0x10u
 #define LNV_UI_NODE_FLAG_HAS_BINDING 0x20u
 #define LNV_UI_NODE_FLAG_POPUP_ROOT 0x40u
+#define LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT 0x80u
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
 
@@ -355,6 +356,7 @@ typedef struct LnvUiPopupEntry_ {
     LnvNode prev_focus;
     LnvVec2 open_pointer_pos;
     bool has_open_pointer_pos;
+    bool center_in_viewport;
 } LnvUiPopupEntry_;
 
 typedef struct LnvUiCanvasDrawEntry_ {
@@ -520,6 +522,11 @@ extern const LnvWidgetClassDesc lnv_meta_widget_tooltip_;
 extern const LnvWidgetClassDesc lnv_meta_widget_text_field_;
 extern const LnvWidgetClassDesc lnv_meta_widget_list_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_split_view_;
+extern const LnvWidgetClassDesc lnv_meta_widget_menu_;
+extern const LnvWidgetClassDesc lnv_meta_widget_menu_item_;
+extern const LnvWidgetClassDesc lnv_meta_widget_menu_separator_;
+extern const LnvWidgetClassDesc lnv_meta_widget_dialog_;
+extern const LnvWidgetClassDesc lnv_meta_widget_tab_view_;
 
 typedef struct LnvMetaBuiltinTheme_ {
     LnvBuiltinTheme id;
@@ -548,6 +555,7 @@ void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits);
 void lnv_ui_flush_deferred_destroys_(LnvUi *ui);
 LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child);
 void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child);
+void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before);
 
 /* ui_value.c */
 LnvResult lnv_uival_pool_init_(LnvUiStrPool_ *pool, const LnvAllocator *alloc);
@@ -649,6 +657,9 @@ void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, co
 void lnv_uiev_flush_prop_changes_(LnvUi *ui);
 bool lnv_uiev_needs_frame_(const LnvUi *ui, int64_t *out_deadline_ns);
 bool lnv_uiev_is_command_disabled_(const LnvUi *ui, LnvCommand cmd);
+bool lnv_uiev_command_info_(const LnvUi *ui, LnvCommand cmd, const char **out_label, LnvShortcut *out_shortcut,
+                            bool *out_enabled);
+LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source);
 LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt);
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, const void *args);
@@ -674,6 +685,10 @@ LnvNode lnv_uipop_top_modal_(const LnvUi *ui);
 bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvVec2 pt);
 bool lnv_uipop_on_escape_(LnvUi *ui);
 void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
+bool lnv_uipop_is_open_(const LnvUi *ui, LnvNode content);
+LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_point, LnvVec2 point,
+                                 bool center_in_viewport);
+void lnv_uipop_close_with_reason_(LnvUi *ui, LnvNode content, LnvPopupCloseReason reason);
 
 /* widgets/widget_media.c */
 void lnv_wm_canvas_invoke_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
@@ -686,5 +701,9 @@ bool lnv_w_list_view_needs_frame_(const LnvUi *ui);
 /* widgets/widget_split_view.c (RFC-0014 §4) */
 LnvSystemCursor lnv_w_split_view_cursor_(const LnvUi *ui, const LnvUiNode_ *n);
 void lnv_w_split_view_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
+
+/* widgets/widget_tab_view.c (RFC-0014 §7) */
+void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index);
+LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg);
 
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */

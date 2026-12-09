@@ -180,6 +180,19 @@ const LnvWidgetClassDesc lnv_meta_widget_control_ = {
     NULL, 0u, 0u
 };
 
+const LnvWidgetClassDesc lnv_meta_widget_menu_separator_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "MenuSeparator",
+    "Node",
+    LNV_CONTENT_NONE,
+    NULL, 0u,
+    NULL, 0u,
+    0u,
+    LNV_ROLE_SEPARATOR,
+    false,
+    NULL, 0u, 0u
+};
+
 static const LnvPropertyDesc lnv_meta_absolute_props_[] = {
     { "Absolute.left", LNV_VALUE_LENGTH, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE | LNV_PROP_ATTACHED, LNV_VAL_LENGTH_(0.0f, LNV_UNIT_AUTO), NULL, 0u, -INFINITY, INFINITY },
     { "Absolute.top", LNV_VALUE_LENGTH, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE | LNV_PROP_ATTACHED, LNV_VAL_LENGTH_(0.0f, LNV_UNIT_AUTO), NULL, 0u, -INFINITY, INFINITY },
@@ -273,6 +286,28 @@ const LnvWidgetClassDesc lnv_meta_widget_column_ = {
     0u,
     LNV_ROLE_GENERIC,
     false,
+    NULL, 0u, 0u
+};
+
+static const LnvPropertyDesc lnv_meta_dialog_props_[] = {
+    { "title", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "modal", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+    { "dismissible", LNV_VALUE_BOOL, 0u, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+    { "showCloseButton", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+};
+static const LnvEventDesc lnv_meta_dialog_events_[] = {
+    { "onClose", LNV_ROUTING_DIRECT },
+};
+const LnvWidgetClassDesc lnv_meta_widget_dialog_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "Dialog",
+    "Control",
+    LNV_CONTENT_SINGLE,
+    lnv_meta_dialog_props_, 4u,
+    lnv_meta_dialog_events_, 1u,
+    LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_DIALOG,
+    true,
     NULL, 0u, 0u
 };
 
@@ -382,6 +417,44 @@ const LnvWidgetClassDesc lnv_meta_widget_list_view_ = {
     lnv_meta_list_view_events_, 3u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_LIST,
+    true,
+    NULL, 0u, 0u
+};
+
+const LnvWidgetClassDesc lnv_meta_widget_menu_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "Menu",
+    "Control",
+    LNV_CONTENT_MULTIPLE,
+    NULL, 0u,
+    NULL, 0u,
+    LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_MENU,
+    true,
+    NULL, 0u, 0u
+};
+
+static const LnvPropertyDesc lnv_meta_menu_item_props_[] = {
+    { "text", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "iconName", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "command", LNV_VALUE_COMMAND, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_NONE_(LNV_VALUE_COMMAND), NULL, 0u, -INFINITY, INFINITY },
+    { "shortcutText", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "checkable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "checked", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "submenu", LNV_VALUE_NODE, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS, LNV_VAL_NONE_(LNV_VALUE_NODE), NULL, 0u, -INFINITY, INFINITY },
+};
+static const LnvEventDesc lnv_meta_menu_item_events_[] = {
+    { "onClick", LNV_ROUTING_BUBBLE },
+};
+const LnvWidgetClassDesc lnv_meta_widget_menu_item_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "MenuItem",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_menu_item_props_, 7u,
+    lnv_meta_menu_item_events_, 1u,
+    LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_SELECTED | LNV_STATE_CHECKED | LNV_STATE_DISABLED,
+    LNV_ROLE_MENU_ITEM,
     true,
     NULL, 0u, 0u
 };
@@ -582,6 +655,36 @@ const LnvWidgetClassDesc lnv_meta_widget_switch_ = {
     NULL, 0u, 0u
 };
 
+static const char *const lnv_meta_tab_view_tab_placement_vals_[] = { "top", "bottom", "start", "end" };
+static const char *const lnv_meta_tab_view_tab_bar_alignment_vals_[] = { "start", "center", "end", "stretch" };
+static const char *const lnv_meta_tab_view_tab_overflow_vals_[] = { "scroll", "shrink" };
+static const LnvPropertyDesc lnv_meta_tab_view_props_[] = {
+    { "selectedIndex", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_INT32_(0), NULL, 0u, -1.0f, INFINITY },
+    { "tabPlacement", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_tab_view_tab_placement_vals_, 4u, -INFINITY, INFINITY },
+    { "tabBarAlignment", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_tab_view_tab_bar_alignment_vals_, 4u, -INFINITY, INFINITY },
+    { "tabOverflow", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_tab_view_tab_overflow_vals_, 2u, -INFINITY, INFINITY },
+    { "TabView.title", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "TabView.iconName", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "TabView.closable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "TabView.disabled", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+};
+static const LnvEventDesc lnv_meta_tab_view_events_[] = {
+    { "onTabChange", LNV_ROUTING_BUBBLE },
+    { "onTabCloseRequested", LNV_ROUTING_BUBBLE },
+};
+const LnvWidgetClassDesc lnv_meta_widget_tab_view_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "TabView",
+    "Control",
+    LNV_CONTENT_MULTIPLE,
+    lnv_meta_tab_view_props_, 8u,
+    lnv_meta_tab_view_events_, 2u,
+    LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_TAB_LIST,
+    true,
+    NULL, 0u, 0u
+};
+
 static const char *const lnv_meta_text_text_align_vals_[] = { "start", "center", "end", "justify" };
 static const char *const lnv_meta_text_text_wrap_vals_[] = { "none", "word", "character" };
 static const char *const lnv_meta_text_text_overflow_vals_[] = { "clip", "ellipsis" };
@@ -671,16 +774,20 @@ typedef struct LnvMetaBuiltinEntry_ {
 const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_NODE, &lnv_meta_widget_node_ },
     { LNV_WIDGET_CONTROL, &lnv_meta_widget_control_ },
+    { LNV_WIDGET_MENU_SEPARATOR, &lnv_meta_widget_menu_separator_ },
     { LNV_WIDGET_ABSOLUTE, &lnv_meta_widget_absolute_ },
     { LNV_WIDGET_BUTTON, &lnv_meta_widget_button_ },
     { LNV_WIDGET_CANVAS, &lnv_meta_widget_canvas_ },
     { LNV_WIDGET_CHECK_BOX, &lnv_meta_widget_check_box_ },
     { LNV_WIDGET_COLUMN, &lnv_meta_widget_column_ },
+    { LNV_WIDGET_DIALOG, &lnv_meta_widget_dialog_ },
     { LNV_WIDGET_DOCK, &lnv_meta_widget_dock_ },
     { LNV_WIDGET_GRID, &lnv_meta_widget_grid_ },
     { LNV_WIDGET_ICON, &lnv_meta_widget_icon_ },
     { LNV_WIDGET_IMAGE, &lnv_meta_widget_image_ },
     { LNV_WIDGET_LIST_VIEW, &lnv_meta_widget_list_view_ },
+    { LNV_WIDGET_MENU, &lnv_meta_widget_menu_ },
+    { LNV_WIDGET_MENU_ITEM, &lnv_meta_widget_menu_item_ },
     { LNV_WIDGET_PANEL, &lnv_meta_widget_panel_ },
     { LNV_WIDGET_PROGRESS_BAR, &lnv_meta_widget_progress_bar_ },
     { LNV_WIDGET_RADIO_BUTTON, &lnv_meta_widget_radio_button_ },
@@ -691,9 +798,10 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_SPLIT_VIEW, &lnv_meta_widget_split_view_ },
     { LNV_WIDGET_STACK, &lnv_meta_widget_stack_ },
     { LNV_WIDGET_SWITCH, &lnv_meta_widget_switch_ },
+    { LNV_WIDGET_TAB_VIEW, &lnv_meta_widget_tab_view_ },
     { LNV_WIDGET_TEXT, &lnv_meta_widget_text_ },
     { LNV_WIDGET_TEXT_FIELD, &lnv_meta_widget_text_field_ },
     { LNV_WIDGET_TOOLTIP, &lnv_meta_widget_tooltip_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 26u;
+const uint32_t lnv_meta_builtin_widget_count_ = 31u;
