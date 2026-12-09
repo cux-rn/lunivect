@@ -94,7 +94,7 @@
 | T2-UI-02 | Phase 2 控件 | UI-01, R2D-03 | done（PR #91、#92、#94，CI；全部 14 个 Phase 2 基础控件 `Window`/`Panel`/`Text`/`Icon`/`Button`/`CheckBox`/`RadioButton`/`Switch`/`ProgressBar`/`Slider`/`Tooltip`/`Image`/`Canvas`/`TextField`、`LNV_WIDGETS_BASIC`、PR #93 公共接口、`fuzz_text_field` 与跨后端 Golden `ui_widgets_p1_100`/`p2_100`/`p3_text_100`；真实中文/日文/韩文输入法验收留 Gallery/人工验收，KI-025） |
 | T2-APP-02 | App 接入 UI | UI-01, PLAT-03 | done（PR #89，CI；App 承载 `LnvUi`、宿主服务、三个窗口命令、自定义标题栏命中接线、`hello-ui`/`embed-ui` 与 `tests/configs/embed-ui`） |
 | T2-GAL-01 | Gallery v1 | UI-02, APP-02 | 代码 done（PR #95，CI），30 分钟交互体验验收待负责人 |
-| T2-AI-01 | `SKILL.md` 与 `llms.txt` v0 | META-01, APP-02 | not started |
+| T2-AI-01 | `SKILL.md` 与 `llms.txt` v0 | META-01, APP-02 | in progress（Neon，2026-12-09；`tools/metagen/` 从元数据、`core/base.h` 与 `api.schema.json` 生成根目录 `SKILL.md`、`llms.txt`、`llms-full.txt` 并纳入 `generated.json`；`extract_skill_examples.py` 与 `doc.skill.examples` 在 CI 中编译并链接 `SKILL.md` 全部 C17 示例） |
 | T2-BENCH-02 | 基准扩展与启动时间分解（KI-030） | GPU-01, GAL-01 | not started |
 | T2-POC-3 | 平台 PoC 剩余部分（输入法、标题栏、时间戳） | — | done（PR #73、#74、#75，CI；详见 `docs/poc/results/poc-3.md` 与 ADR-0004） |
 | T2-PLAT-03 | Platform 增补：打开 URL、自定义标题栏命中测试（Windows 子类，ADR-0004 决策 6）；Core 的 `LnvSystemCursor` 移动与 `LnvWindowHit` | RFC-0011 | done（PR #79、#80，CI；Windows 子类实测通过，Linux/macOS `SDL_SetWindowHitTest` 与真机 Win11 贴靠布局留真机验收） |

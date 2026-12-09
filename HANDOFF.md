@@ -4,6 +4,17 @@
 
 ---
 
+## 2026-12-09 · Neon · T2-AI-01（PR #96 审查修改）：`SKILL.md`、`llms.txt`、`llms-full.txt` v0 与 CI 示例编译检验（分支 `neon/T2-AI-01-skill-llms`，基于并指向 `neon/T2-UI-01-attached-props`）
+
+状态：`in progress`（已按 PR #96 审查意见修改并合入 PR #98：在 `tools/metagen/skill_rules.md` 全部 C17 示例中引入 `TRY` / `TRY_RET` 错误检查宏，失败时打印 `lnv_context_last_error` 并统一跳往清理路径，消除对可失败调用的无理由 `(void)` 忽略；移除第 1 节旧的“先挂再设附加属性”限制并将 Pattern B 改为“创建 → 设附加属性 → 挂树”；为 `llms-full.txt` 顶部增加按模块分节的目录。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `doc.skill.examples`、`test_metagen.py` 与 `check_repo.py`；Linux / macOS / Android 待 CI 验证）。
+
+### 做了什么
+- `tools/metagen/skill_rules.md`：最小可运行应用定义 `TRY(x)` 宏失败跳 `goto fail;` 统一释放资源，其余 4 个模式用 `TRY_RET(x)` 向上传播 `LnvResult`（事件回调中无返回值处注释说明忽略原因）；删去旧的“先挂再设附加属性”规则，Pattern B 按 PR #97 新规则改为创建后先设 `LNV_PROP_DOCK_SIDE` 再挂入 `Dock`；
+- `tools/metagen/metagen.py`、`tools/checks/generated.json`、`tools/metagen/test_metagen.py`：生成 `SKILL.md`、`llms.txt`（补入 `apps/gallery/main.c`）、带顶部目录与按模块分节的 `llms-full.txt`；
+- `tools/metagen/extract_skill_examples.py`、`tests/CMakeLists.txt`：从 `SKILL.md` 抽取全部 5 个 C17 示例并在 CI 编译链接 `doc.skill.examples`。
+
+---
+
 ## 2026-12-09 · Neon · UI 附加属性规则修订（RFC-0011 §4.2 / PR #97）与 `KI-048` 登记（分支 `neon/T2-UI-01-attached-props`，指向 `main`）
 
 状态：`in progress`（按 PR #97 修订的 RFC-0011 §4.2 实现附加属性新规则，登记 macOS/Android 系统字体发现缺失为 `KI-048`，并更新 `TASKS.md` 中 `T2-GAL-01` 状态为“代码 done（PR #95，CI），30 分钟交互体验验收待负责人”。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `ui.core`、`ui.layout`（含 `ui.layout.attached_props_reparent`）、`ui.*`、`app.gallery.*` 与 `check_repo.py`；Linux / macOS / Android 待 CI 验证）。
@@ -36,7 +47,7 @@
   - `tests/apps/test_gallery.c`：11 张离屏 Golden（8 页 + 150% DPI + Dark/Compact + HC/Comfy，已逐张目视核对）与 `app.gallery.multi_window_10`（同 `LnvApp` 打开 10 个独立 Gallery 窗口、非顺序逐个关闭并确认其余窗口持续正常渲染、`lnv_context_live_objects == 0`）。
 
 ### 实测顺带发现的文档要点
-- 附加属性（`Dock.side`、`Grid.row/column/span`、`Absolute.left/top`）必须在 `lnv_node_append` 把子节点挂到对应容器之后再设置，否则 `lnv_uiprop_is_applicable_` 会返回 `LNV_ERR_INVALID_ARGUMENT`（已记入接下来的 `T2-AI-01` `SKILL.md` 规范中）。
+- 附加属性（`Dock.side`、`Grid.row/column/span`、`Absolute.left/top`）此前要求先挂树再设值，PR #97 / PR #98 已修订为可在任意节点上设置并在父容器声明时生效。
 
 ### 下一步
 - 开出本 PR，接着开出 `T2-AI-01`（`SKILL.md`、`llms.txt`、`llms-full.txt` v0）达到 3 个待审 PR 上限后汇报。
