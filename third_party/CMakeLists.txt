@@ -285,6 +285,12 @@ if(LNV_ENABLE_MEDIA)
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/ogg/include>
             $<BUILD_INTERFACE:${_lnv_ogg_gen_dir}>)
         lnv_apply_third_party_defaults(lnv_ogg)
+        if(NOT MSVC AND "undefined" IN_LIST LNV_SANITIZE)
+            # Upstream libogg 1.3.6 framing.c:649 computes `oy->data + oy->returned` (`NULL + 0`)
+            # before the first buffer fill (called by vorbisfile.c), triggering Clang UBSan
+            # pointer-overflow. Keep ASan and all other UBSan checks enabled.
+            target_compile_options(lnv_ogg PRIVATE -fno-sanitize=pointer-overflow)
+        endif()
     endif()
 
     if(LNV_MEDIA_CODEC_OPUS)
