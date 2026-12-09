@@ -110,6 +110,64 @@ class ProcessNamesTest(unittest.TestCase):
             name = row.rsplit(" ", 1)[0]
             self.assertTrue(name == "(other)" or bench.process_label(name) == name, row)
 
+    def test_virtual_display_adapters_sanitized(self):
+        cim_gpus = [
+            {"Name": "MuMuPlayer Virtual Display Adapter", "DriverVersion": "22.3.52.447"},
+            {"Name": "GameViewer Virtual Display Adapter", "DriverVersion": "15.6.5.199"},
+            {"Name": "Todesk Virtual Display Adapter", "DriverVersion": "16.44.2.509"},
+            {"Name": "USB Mobile Monitor Virtual Display", "DriverVersion": "2.0.0.1",
+             "CurrentHorizontalResolution": 2560, "CurrentVerticalResolution": 1440, "CurrentRefreshRate": 60},
+            {"Name": "NVIDIA GeForce RTX 4070 Laptop GPU", "DriverVersion": "32.0.16.2124",
+             "CurrentHorizontalResolution": 2560, "CurrentVerticalResolution": 1600, "CurrentRefreshRate": 165},
+        ]
+        gpus, vdisp, modes = bench.sanitize_win_video_controllers(cim_gpus)
+        self.assertEqual(gpus, [
+            "virtual display adapter #1",
+            "virtual display adapter #2",
+            "virtual display adapter #3",
+            "virtual display adapter #4",
+            "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)",
+        ])
+        self.assertEqual(vdisp, [
+            "virtual display adapter #1",
+            "virtual display adapter #2",
+            "virtual display adapter #3",
+            "virtual display adapter #4",
+        ])
+        self.assertEqual(modes, [
+            "virtual display adapter #4: 2560x1440 @ 60 Hz",
+            "NVIDIA GeForce RTX 4070 Laptop GPU: 2560x1600 @ 165 Hz",
+        ])
+
+        # Also verify in-place sanitization of legacy reports and rendered Markdown
+        rep = minimal_report()
+        rep["environment"]["hardware"]["gpus"] = bench.val([
+            "MuMuPlayer Virtual Display Adapter (driver 22.3.52.447)",
+            "GameViewer Virtual Display Adapter (driver 15.6.5.199)",
+            "Todesk Virtual Display Adapter (driver 16.44.2.509)",
+            "USB Mobile Monitor Virtual Display (driver 2.0.0.1)",
+            "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)",
+        ], "Win32_VideoController")
+        rep["environment"]["hardware"]["virtual_display_adapters"] = bench.val([
+            "MuMuPlayer Virtual Display Adapter",
+            "GameViewer Virtual Display Adapter",
+            "Todesk Virtual Display Adapter",
+            "USB Mobile Monitor Virtual Display",
+        ], "Win32_VideoController")
+        rep["environment"]["software"]["gpu_driver"] = copy.deepcopy(rep["environment"]["hardware"]["gpus"])
+        rep["environment"]["display"]["modes"] = bench.val([
+            "USB Mobile Monitor Virtual Display: 2560x1440 @ 60 Hz",
+            "NVIDIA GeForce RTX 4070 Laptop GPU: 2560x1600 @ 165 Hz",
+        ], "Win32_VideoController")
+
+        bench.sanitize_report_adapters(rep)
+        jsonschema.validate(rep, SCHEMA)
+        serialized = json.dumps(rep) + "\n" + bench.render_md(rep)
+        for forbidden in ("mumu", "gameviewer", "todesk", "usb mobile monitor", "22.3.52.447", "15.6.5.199", "16.44.2.509", "2.0.0.1"):
+            self.assertNotIn(forbidden, serialized.lower())
+        self.assertEqual(len(rep["environment"]["hardware"]["virtual_display_adapters"]["value"]), 4)
+        self.assertIn("NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)", serialized)
+
 
 class SuitesTest(unittest.TestCase):
     def setUp(self):

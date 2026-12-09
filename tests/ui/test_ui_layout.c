@@ -1130,6 +1130,76 @@ static void test_scroll_1000_zero_alloc_deep_256_and_oom(void)
     lnv_context_destroy(ctx);
 }
 
+/* --------------------------------------------------------------------------------------------- */
+static void test_attached_props_reparent(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, grid, row, item;
+    LnvGridTrack rows[2] = {
+        {lnv_length_dp(40.0f), 0.0f, INFINITY, NULL},
+        {lnv_length_dp(40.0f), 0.0f, INFINITY, NULL},
+    };
+    LnvGridTrack cols[1] = {
+        {lnv_length_dp(120.0f), 0.0f, INFINITY, NULL},
+    };
+    LnvValue tv;
+    LnvRect b;
+
+    LNV_CHECK_OK(lnv_context_create(NULL, &ctx));
+    LNV_CHECK_OK(lnv_ui_create(ctx, NULL, &ui));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT));
+
+    root = lnv_ui_root(ui);
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_GRID, &grid));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ROW, &row));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &item));
+
+    memset(&tv, 0, sizeof(tv));
+    tv.type = LNV_VALUE_TRACKS;
+    tv.u.tracks.items = rows;
+    tv.u.tracks.count = 2u;
+    LNV_CHECK_OK(lnv_node_set(ui, grid, LNV_PROP_ROWS, &tv));
+    tv.u.tracks.items = cols;
+    tv.u.tracks.count = 1u;
+    LNV_CHECK_OK(lnv_node_set(ui, grid, LNV_PROP_COLUMNS, &tv));
+
+    LNV_CHECK_OK(lnv_node_append(ui, root, grid));
+    LNV_CHECK_OK(lnv_node_append(ui, root, row));
+
+    /* Set Grid.row on detached node BEFORE appending (RFC-0011 §4.2, PR #97); range still validated. */
+    LNV_CHECK_EQ_INT(lnv_node_set_int(ui, item, LNV_PROP_GRID_ROW, -1), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_node_set_int(ui, item, LNV_PROP_GRID_ROW, 1));
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, item, LNV_PROP_GRID_ROW), 1);
+    LNV_CHECK_OK(lnv_node_set_length(ui, item, LNV_PROP_WIDTH, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, item, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+
+    /* 1. Append to Grid -> Grid.row=1 takes effect (placed at y = 40 dp). */
+    LNV_CHECK_OK(lnv_node_append(ui, grid, item));
+    step_frame(ui, 16LL * LNV_NS_PER_MS, 200.0f, 120.0f, 1.0f);
+    b = lnv_node_bounds(ui, item);
+    LNV_CHECK_NEAR(b.y, 40.0f, 1e-3f);
+
+    /* 2. Reparent to Row -> Row ignores Grid.row (y = 0 dp), value preserved by lnv_node_get. */
+    LNV_CHECK_OK(lnv_node_detach(ui, item));
+    LNV_CHECK_OK(lnv_node_append(ui, row, item));
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, item, LNV_PROP_GRID_ROW), 1);
+    step_frame(ui, 32LL * LNV_NS_PER_MS, 200.0f, 120.0f, 1.0f);
+    b = lnv_node_bounds(ui, item);
+    LNV_CHECK_NEAR(b.y, 0.0f, 1e-3f);
+
+    /* 3. Reparent back to Grid -> preserved Grid.row=1 takes effect again (y = 40 dp). */
+    LNV_CHECK_OK(lnv_node_detach(ui, item));
+    LNV_CHECK_OK(lnv_node_append(ui, grid, item));
+    step_frame(ui, 48LL * LNV_NS_PER_MS, 200.0f, 120.0f, 1.0f);
+    b = lnv_node_bounds(ui, item);
+    LNV_CHECK_NEAR(b.y, 40.0f, 1e-3f);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.units_box_visibility_snap", test_units_box_visibility_snap},
     {"ui.layout.row_and_column", test_row_and_column},
@@ -1138,5 +1208,6 @@ LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.custom_widget_cache_immutability_and_zero_alloc",
      test_custom_widget_cache_immutability_and_zero_alloc},
     {"ui.layout.scroll_1000_zero_alloc_deep_256_and_oom", test_scroll_1000_zero_alloc_deep_256_and_oom},
+    {"ui.layout.attached_props_reparent", test_attached_props_reparent},
 };
 LNV_TEST_SUITE_COUNT(ui_layout);

@@ -191,6 +191,97 @@ def top_processes(psutil, keep_names=False):
 PROCESS_SOURCE = "psutil, 1 s CPU sample; names of programs other than operating-system and GPU-driver processes " \
                  "are reported as '(other)'"
 
+# Virtual display adapters often come from third-party remote-desktop / emulator apps whose names
+# are personal (AGENTS.md §7). Replace them with "virtual display adapter #1..#N" (no driver version)
+# while preserving the count (needed for KI-030) and keeping real GPU names/drivers intact.
+VIRTUAL_ADAPTER_RE = re.compile(
+    r"virtual|mumu|todesk|gameviewer|usb mobile monitor|parsec|spacedesk|sunshine|anydesk|teamviewer|oray",
+    re.I,
+)
+
+
+def is_virtual_display_adapter(name):
+    return bool(VIRTUAL_ADAPTER_RE.search(name or ""))
+
+
+def sanitize_win_video_controllers(gpus):
+    """Sanitize Win32_VideoController rows -> (gpus_list, vdisp_list, active_modes_list)."""
+    gpu_out, vdisp_out, modes_out = [], [], []
+    v_idx = 0
+    for g in gpus or []:
+        raw_name = str(g.get("Name") or "").strip()
+        drv = g.get("DriverVersion")
+        if is_virtual_display_adapter(raw_name):
+            v_idx += 1
+            label = f"virtual display adapter #{v_idx}"
+            gpu_out.append(label)
+            vdisp_out.append(label)
+        else:
+            label = raw_name
+            gpu_out.append(f"{raw_name} (driver {drv})" if drv else raw_name)
+        if g.get("CurrentHorizontalResolution"):
+            modes_out.append(
+                f"{label}: {g['CurrentHorizontalResolution']}x{g['CurrentVerticalResolution']} "
+                f"@ {g['CurrentRefreshRate']} Hz"
+            )
+    return gpu_out, (vdisp_out if vdisp_out else ["none"]), modes_out
+
+
+def sanitize_report_adapters(report):
+    """Rewrite virtual display adapter names inside an existing report dict in place (idempotent)."""
+    env = report.get("environment", {})
+    hw = env.get("hardware", {})
+    disp = env.get("display", {})
+    sw = env.get("software", {})
+    name_map = {}
+
+    def map_virtual(raw_name):
+        base = re.sub(r"\s*\(driver\s+[^)]*\)\s*$", "", str(raw_name)).strip()
+        m = re.match(r"^virtual display adapter #(\d+)$", base, re.I)
+        if m:
+            return f"virtual display adapter #{m.group(1)}"
+        key = base.lower()
+        if key not in name_map:
+            name_map[key] = f"virtual display adapter #{len(name_map) + 1}"
+        return name_map[key]
+
+    def clean_gpu_list(items):
+        out = []
+        for item in items:
+            s = str(item)
+            if is_virtual_display_adapter(s):
+                out.append(map_virtual(s))
+            else:
+                out.append(s)
+        return out
+
+    if isinstance(hw.get("gpus"), dict) and isinstance(hw["gpus"].get("value"), list):
+        hw["gpus"]["value"] = clean_gpu_list(hw["gpus"]["value"])
+        hw["gpus"]["source"] = "Win32_VideoController (virtual display adapters anonymized)"
+    if isinstance(hw.get("virtual_display_adapters"), dict) and isinstance(hw["virtual_display_adapters"].get("value"), list):
+        vals = hw["virtual_display_adapters"]["value"]
+        if vals != ["none"]:
+            hw["virtual_display_adapters"]["value"] = [
+                map_virtual(v) if is_virtual_display_adapter(str(v)) else str(v) for v in vals
+            ]
+        hw["virtual_display_adapters"]["source"] = "Win32_VideoController (virtual display adapters anonymized)"
+    if isinstance(sw.get("gpu_driver"), dict) and isinstance(sw["gpu_driver"].get("value"), list):
+        sw["gpu_driver"]["value"] = clean_gpu_list(sw["gpu_driver"]["value"])
+        if "Win32_VideoController" in sw["gpu_driver"].get("source", ""):
+            sw["gpu_driver"]["source"] = "Win32_VideoController (virtual display adapters anonymized)"
+    if isinstance(disp.get("modes"), dict) and isinstance(disp["modes"].get("value"), list):
+        new_modes = []
+        for entry in disp["modes"]["value"]:
+            s = str(entry)
+            if ":" in s:
+                head, rest = s.split(":", 1)
+                if is_virtual_display_adapter(head):
+                    new_modes.append(f"{map_virtual(head)}:{rest}")
+                    continue
+            new_modes.append(s)
+        disp["modes"]["value"] = new_modes
+    return report
+
 
 def environment(build, psutil, keep_names=False):
     hw, disp, sw, bld = {}, {}, {}, {}
@@ -208,13 +299,13 @@ def environment(build, psutil, keep_names=False):
             hw["memory"] = nm("Win32_PhysicalMemory query failed")
         gpus = cim("Win32_VideoController", ["Name", "DriverVersion", "CurrentHorizontalResolution",
                                              "CurrentVerticalResolution", "CurrentRefreshRate"])
-        hw["gpus"] = val([f"{g['Name']} (driver {g['DriverVersion']})" for g in gpus], "Win32_VideoController") if gpus \
-            else nm("Win32_VideoController query failed")
         if gpus:
-            vdisp = [g["Name"] for g in gpus if re.search(r"virtual|mumu|todesk|gameviewer|usb mobile monitor", g["Name"], re.I)]
-            hw["virtual_display_adapters"] = val(vdisp if vdisp else ["none"],
-                                                 "Win32_VideoController filtered for virtual display adapters")
+            gpu_list, vdisp_list, active_modes = sanitize_win_video_controllers(gpus)
+            hw["gpus"] = val(gpu_list, "Win32_VideoController (virtual display adapters anonymized)")
+            hw["virtual_display_adapters"] = val(vdisp_list, "Win32_VideoController (virtual display adapters anonymized)")
         else:
+            active_modes = []
+            hw["gpus"] = nm("Win32_VideoController query failed")
             hw["virtual_display_adapters"] = nm("Win32_VideoController query failed")
         disks = cim("MSFT_PhysicalDisk -Namespace root/Microsoft/Windows/Storage", ["FriendlyName", "MediaType"])
         media = {0: "unspecified", 3: "HDD", 4: "SSD", 5: "SCM"}
@@ -223,9 +314,7 @@ def environment(build, psutil, keep_names=False):
         cs = cim("Win32_ComputerSystem", ["Manufacturer", "Model"])
         hw["device"] = val(f"{cs[0]['Manufacturer']} {cs[0]['Model']}", "Win32_ComputerSystem") if cs else nm("query failed")
         hw["core_types"] = nm("P/E core split needs GetLogicalProcessorInformationEx (EfficiencyClass); not read yet")
-        active = [g for g in (gpus or []) if g.get("CurrentHorizontalResolution")]
-        disp["modes"] = val([f"{g['Name']}: {g['CurrentHorizontalResolution']}x{g['CurrentVerticalResolution']} "
-                             f"@ {g['CurrentRefreshRate']} Hz" for g in active], "Win32_VideoController") if active \
+        disp["modes"] = val(active_modes, "Win32_VideoController") if active_modes \
             else nm("no active display mode reported")
         try:
             import ctypes
@@ -1098,8 +1187,10 @@ def validate(report):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--build-dir", required=True, type=pathlib.Path)
-    ap.add_argument("--out", required=True, type=pathlib.Path)
+    ap.add_argument("--build-dir", type=pathlib.Path)
+    ap.add_argument("--out", type=pathlib.Path)
+    ap.add_argument("--sanitize-report", nargs="+", type=pathlib.Path,
+                    help="anonymize virtual display adapters in existing report JSON file(s) and re-render .md")
     ap.add_argument("--suites", default="size,start,mem,frames", help="size,start,mem (with idle),frames,render2d,gallery")
     ap.add_argument("--quick", action="store_true", help="short durations (self-test only)")
     ap.add_argument("--software", action="store_true", help="WARP/lavapipe instead of the hardware GPU")
@@ -1116,6 +1207,18 @@ def main(argv=None):
     ap.add_argument("--keep-process-names", action="store_true",
                     help="report every background process by name (local investigation only; do not commit)")
     a = ap.parse_args(argv)
+    if a.sanitize_report:
+        for jp in a.sanitize_report:
+            report = json.loads(jp.read_text(encoding="utf-8"))
+            sanitize_report_adapters(report)
+            note = validate(report)
+            jp.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+            md_path = jp.with_suffix(".md")
+            md_path.write_text(render_md(report), encoding="utf-8", newline="\n")
+            print(f"bench: sanitized {jp} and {md_path}" + (f" ({note})" if note else " (valid against the schema)"))
+        return 0
+    if a.build_dir is None or a.out is None:
+        ap.error("--build-dir and --out are required unless --sanitize-report is given")
     try:
         import psutil
     except ImportError:

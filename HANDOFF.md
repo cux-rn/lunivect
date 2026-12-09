@@ -4,21 +4,45 @@
 
 ---
 
-## 2026-12-09 · Neon · T2-BENCH-02 剩余部分：Gallery B-R2D-UI、GPU 时间戳、DXGI 显存、Linux 基线与环境采集（分支 `neon/T2-BENCH-02-bench-ext`，指向 `main`）
+## 2026-12-09 · Neon · T2-BENCH-02 剩余部分（PR #99 审查修改）：Gallery B-R2D-UI、GPU 时间戳、DXGI 显存、Linux 基线与报告虚拟适配器脱敏（分支 `neon/T2-BENCH-02-bench-ext`，指向 `main`）
 
-状态：`in progress`（完成 `T2-BENCH-02` 除 PR #76 KI-030 启动分解外的全部 4 项交付并在本机 R1（i7-14650HX + RTX 4070 Laptop，Windows 11 10.0.26300）Release 跑出正式 Schema 合规报告 `reports/2026-12-09-phase2-nvidia-geforce-rtx-4070-laptop-gpu-fefc20b175a9.{json,md}`。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `bench.gallery_ui`、`bench.render2d`、`bench.baseline_d3d11`、`cpp.headers`；`tools/bench/test_bench.py` 14/14 通过；`check_repo.py` 通过；`baseline-linux` 编译与 X11/Wayland 运行、Linux / macOS / Android 待 CI 验证；未在 R2/R3 设备与 Linux 实机运行性能基准）。
+状态：`in progress`（完成 `T2-BENCH-02` 全部剩余项并按 PR #99 审查意见在 `tools/bench/bench.py` 与既有报告中将虚拟显示适配器统一匿名化为 `virtual display adapter #1…#N`、去掉驱动版本、保留数量，新增 `test_virtual_display_adapters_sanitized` 测试并通过 15/15；合并 `main`（含 PR #98、#96）并将 `TASKS.md` 中 `T2-AI-01`、`T2-BENCH-02` 标为 `done`，注明 Phase 2 代码全部交付，仅剩负责人 Gallery 30 分钟体验验收与 R2 设备性能核对。本机验证：Windows 4 个预设、`test_bench.py` 15/15、`check_repo.py` 与 `schemas/benchmark-report.schema.json` 全过；Linux X11/Wayland、macOS、Android 待 CI 验证）。
 
 ### 做了什么
-- **B-R2D-UI（Gallery 脚本化滚动与悬停）**：新增 `benchmarks/ui/bench_gallery_ui.c`（复用 `lunivect_gallery_ui` 与离线 IBM Plex Sans + 多脚本回退字体，1920×1080 离屏目标，在 Gallery `overview` 页加 24 张可滚动交互卡片，按真实布局边界脚本化驱动导航栏/工具栏悬停扫掠与 ScrollView 滚轮往复滚动）及 `tools/bench/bench.py` `gallery` 套件（60 帧预热 + 600 帧实测）；
-- **GPU 时间（RHI 时间戳查询）**：`bench-gallery-ui` 与 `bench-render2d` 启用 `lnv_gpu_set_timing` + 异步 `lnv_gpu_frame_timing` 写入 CSV `gpu_time_ms`；`bench.py` 在 `B-FRAMES`（解析 `hello-quad --stats` 中的 `gpu_time_ns`）、`B-R2D-UI`（`bench-gallery-ui` 与 `bench-render2d`）统计真实 GPU 时间（无硬件时间戳支持时写 `not_measured`）；
-- **显存（DXGI `QueryVideoMemoryInfo`）**：新增 `benchmarks/common/bench_vram_win.h`，在 `baseline-d3d11`、`hello-quad`、`bench-gallery-ui`、`bench-render2d` 释放 GPU 资源前查询 `IDXGIAdapter3::QueryVideoMemoryInfo`（Local / NonLocal / Budget），`bench.py` 解析写入 `B-MEM`（含相对基线的 `video_memory_increment_mib`）与 `B-R2D-UI`；
-- **Linux 基线程序与环境采集**：新增 `benchmarks/baseline/baseline_linux.c`（零 Lunivect 代码，支持 X11 `VK_KHR_xlib_surface` 与 Wayland `VK_KHR_wayland_surface`，`--frames`/`--seconds`/`--software`/`--startup-timings` 与 `baseline-d3d11` 对齐，接入 CTest `bench.baseline_linux`）；扩展 `bench.py` 的 `collect_linux_environment`（`/proc/cpuinfo` 物理核数、`/proc/meminfo`、`/sys/block`、DMI、`lspci`/`vulkaninfo`/`glxinfo`、`xrandr`/`wlr-randr`/`xrdb`、`/etc/os-release`、`cpufreq`、`power_supply`）、`elf_sections`（ELF64 段大小）与 `baseline-linux` 自动配对，并在 `test_bench.py` 补全 14 项单元测试（均验证 Schema）。
+- **虚拟显示适配器脱敏（AGENTS.md §7，PR #99 必改项）**：`tools/bench/bench.py` 新增 `sanitize_win_video_controllers`、`sanitize_report_adapters` 与 `--sanitize-report` 命令，在 `gpus`、`gpu_driver`、`virtual_display_adapters`、`display.modes` 中将虚拟显示适配器改写为 `virtual display adapter #1…#N`（保留数量、去掉驱动版本，真实 GPU 照常记录）；用同一规则重写本 PR 报告及 `main` 上既有 `reports/2026-12-{03,05,06,07}-*.{json,md}` 与 `reports/2026-12-07-ki030-startup-analysis.md`；`test_bench.py` 新增 `test_virtual_display_adapters_sanitized`；
+- **B-R2D-UI（Gallery 脚本化滚动与悬停）**：新增 `benchmarks/ui/bench_gallery_ui.c` 及 `bench.py` `gallery` 套件（1920×1080，60 预热 + 600 帧实测）；
+- **GPU 时间（RHI 时间戳查询）**：`bench-gallery-ui`、`bench-render2d` 与 `bench.py`（`B-FRAMES`、`B-R2D-UI`）启用并统计真实 `lnv_gpu_frame_timing`；
+- **显存（DXGI `QueryVideoMemoryInfo`）**：`benchmarks/common/bench_vram_win.h` 采集 `baseline-d3d11`、`hello-quad`、`bench-gallery-ui`、`bench-render2d` 的 Local/NonLocal/Budget 显存，`bench.py` 写入 `B-MEM`（含增量）与 `B-R2D-UI`；
+- **Linux 基线程序与环境采集**：新增 `benchmarks/baseline/baseline_linux.c`（X11 + Wayland `xdg_toplevel` + Vulkan FIFO 清屏，`bench.baseline_linux` 接入 CTest）与 `collect_linux_environment` / `elf_sections`。
 
 ### 本机 R1（RTX 4070 Laptop，D3D11 Release）实测摘要（`fefc20b175a9`）
 - **B-R2D-UI（`bench-gallery-ui`，1920×1080，600 帧）**：`frame_cpu_ms` P50 0.239 ms / P99 0.730 ms / max 1.101 ms；`gpu_time_ms` P50 0.160 ms / P99 0.224 ms；`batches=6`；`steady_state_heap_allocs=0`；DXGI Local VRAM 29.887 MiB（预算 ≤ 48 MB）；
 - **B-R2D-UI（`bench-render2d`，2560×1440，300 帧）**：`cpu_total_ms` P50 1.183 ms / P99 1.411 ms；`gpu_time_ms` P50 0.803 ms / P99 0.833 ms；DXGI Local VRAM 46.449 MiB；
 - **B-MEM（`hello-quad` vs `baseline-d3d11`，60 s 静置）**：私有工作集 15.496 vs 10.404 MiB（框架增量 5.092 MiB，预算 ≤ 15 MB）；DXGI Local VRAM 10.836 vs 8.273 MiB（增量 2.563 MiB）；
 - **B-FRAMES（`hello-quad`，3 × 60 s，24,748 帧）**：`frame_interval_ms` P50 6.060 ms / P99 6.192 ms / 0 掉帧；`gpu_time_ms` P50 0.056 ms / P99 1.019 ms。
+
+---
+
+## 2026-12-09 · Neon · T2-AI-01（PR #96 审查修改）：`SKILL.md`、`llms.txt`、`llms-full.txt` v0 与 CI 示例编译检验（分支 `neon/T2-AI-01-skill-llms`，基于并指向 `neon/T2-UI-01-attached-props`）
+
+状态：`done (CI)`（PR #96 已合并）。
+
+### 做了什么
+- `tools/metagen/skill_rules.md`：最小可运行应用定义 `TRY(x)` 宏失败跳 `goto fail;` 统一释放资源，其余 4 个模式用 `TRY_GOTO(x)` 向上传播 `LnvResult`；删去旧的“先挂再设附加属性”规则，Pattern B 按 PR #97 新规则改为创建后先设 `LNV_PROP_DOCK_SIDE` 再挂入 `Dock`；
+- `tools/metagen/metagen.py`、`tools/checks/generated.json`、`tools/metagen/test_metagen.py`：生成 `SKILL.md`、`llms.txt`（补入 `apps/gallery/main.c`）、带顶部目录与按模块分节的 `llms-full.txt`；
+- `tools/metagen/extract_skill_examples.py`、`tests/CMakeLists.txt`：从 `SKILL.md` 抽取全部 5 个 C17 示例并在 CI 编译链接 `doc.skill.examples`。
+
+---
+
+## 2026-12-09 · Neon · UI 附加属性规则修订（RFC-0011 §4.2 / PR #97）与 `KI-048` 登记（分支 `neon/T2-UI-01-attached-props`，指向 `main`）
+
+状态：`done (CI)`（PR #98 已合并）。
+
+### 做了什么
+- `src/ui/ui_props.c`：`lnv_uiprop_is_applicable_` 对 `LNV_PROP_ATTACHED` 一律返回 `true`，允许在任意节点（含未挂树节点）上设置并经 `lnv_node_get` 读回附加属性（类型、范围与枚举边界仍照常校验），换父节点时值保留，容器只读取自己声明的附加属性；
+- `tests/ui/test_ui_core.c`、`tests/ui/test_ui_layout.c`：更新 `TestBox.order` 适用性用例，新增 `ui.layout.attached_props_reparent` 覆盖先设 `Grid.row=1` 再挂 `Grid` 生效、改挂 `Row` 被忽略且值保留、移回 `Grid` 再次生效；
+- `KNOWN_ISSUES.md`：新增 `KI-048` 登记 macOS（`Core Text`）与 Android（`AFontMatcher`）无系统字体发现导致 Gallery 多脚本页缺字方块问题，指向各自平台文本任务；
+- `TASKS.md`：更新 `T2-GAL-01` 为代码 done（PR #95，CI），30 分钟交互体验验收待负责人。
 
 ---
 
@@ -42,7 +66,7 @@
   - `tests/apps/test_gallery.c`：11 张离屏 Golden（8 页 + 150% DPI + Dark/Compact + HC/Comfy，已逐张目视核对）与 `app.gallery.multi_window_10`（同 `LnvApp` 打开 10 个独立 Gallery 窗口、非顺序逐个关闭并确认其余窗口持续正常渲染、`lnv_context_live_objects == 0`）。
 
 ### 实测顺带发现的文档要点
-- 附加属性（`Dock.side`、`Grid.row/column/span`、`Absolute.left/top`）必须在 `lnv_node_append` 把子节点挂到对应容器之后再设置，否则 `lnv_uiprop_is_applicable_` 会返回 `LNV_ERR_INVALID_ARGUMENT`（已记入接下来的 `T2-AI-01` `SKILL.md` 规范中）。
+- 附加属性（`Dock.side`、`Grid.row/column/span`、`Absolute.left/top`）此前要求先挂树再设值，PR #97 / PR #98 已修订为可在任意节点上设置并在父容器声明时生效。
 
 ### 下一步
 - 开出本 PR，接着开出 `T2-AI-01`（`SKILL.md`、`llms.txt`、`llms-full.txt` v0）达到 3 个待审 PR 上限后汇报。
