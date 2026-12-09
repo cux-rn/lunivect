@@ -89,9 +89,21 @@ void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits)
 static void lnv_uitree_unlink_(LnvUi *ui, LnvUiNode_ *n)
 {
     LnvUiNode_ *p;
+    uint32_t removed_idx = 0u;
+    bool notify_tab_view = false;
     if (n->parent.id == 0u) return;
     p = lnv_ui_get_node_(ui, n->parent);
     if (p != NULL) {
+        if (p->widget_id == LNV_WIDGET_TAB_VIEW && (p->flags & LNV_UI_NODE_FLAG_DESTROYING) == 0u) {
+            LnvNode cur = p->first_child;
+            while (cur.id != 0u && cur.id != n->self_handle.id) {
+                const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
+                if (cn == NULL) break;
+                removed_idx++;
+                cur = cn->next_sibling;
+            }
+            notify_tab_view = true;
+        }
         if (n->prev_sibling.id != 0u) {
             LnvUiNode_ *prev = lnv_ui_get_node_(ui, n->prev_sibling);
             if (prev != NULL) prev->next_sibling = n->next_sibling;
@@ -110,6 +122,10 @@ static void lnv_uitree_unlink_(LnvUi *ui, LnvUiNode_ *n)
     n->parent.id = 0u;
     n->prev_sibling.id = 0u;
     n->next_sibling.id = 0u;
+    n->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT);
+    if (notify_tab_view && p != NULL) {
+        lnv_w_tab_view_on_child_removed_(ui, p, removed_idx);
+    }
 }
 
 static void lnv_uitree_mark_destroying_rec_(LnvUi *ui, LnvUiNode_ *n)
@@ -941,6 +957,57 @@ void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child)
     old_parent = cn->parent;
     lnv_uitree_unlink_(ui, cn);
     lnv_uiev_on_node_detach_(ui, cn, old_parent);
+}
+
+void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before)
+{
+    LnvUiNode_ *pn = lnv_ui_get_node_(ui, parent);
+    LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
+    LnvUiNode_ *bn = (before.id != 0u) ? lnv_ui_get_node_(ui, before) : NULL;
+    if (pn == NULL || cn == NULL || cn->parent.id != parent.id) return;
+    if (before.id != 0u && (bn == NULL || bn->parent.id != parent.id || before.id == child.id)) return;
+    /* Already in position? */
+    if (before.id == 0u && pn->last_child.id == child.id) return;
+    if (before.id != 0u && cn->next_sibling.id == before.id) return;
+
+    /* Unlink child from parent's sibling list without clearing parent or firing detach events. */
+    if (cn->prev_sibling.id != 0u) {
+        LnvUiNode_ *prev = lnv_ui_get_node_(ui, cn->prev_sibling);
+        if (prev != NULL) prev->next_sibling = cn->next_sibling;
+    } else if (pn->first_child.id == child.id) {
+        pn->first_child = cn->next_sibling;
+    }
+    if (cn->next_sibling.id != 0u) {
+        LnvUiNode_ *next = lnv_ui_get_node_(ui, cn->next_sibling);
+        if (next != NULL) next->prev_sibling = cn->prev_sibling;
+    } else if (pn->last_child.id == child.id) {
+        pn->last_child = cn->prev_sibling;
+    }
+    cn->prev_sibling.id = 0u;
+    cn->next_sibling.id = 0u;
+
+    /* Re-insert before `before` (or at tail if before == {0}). */
+    if (bn != NULL) {
+        cn->prev_sibling = bn->prev_sibling;
+        cn->next_sibling = before;
+        if (bn->prev_sibling.id != 0u) {
+            LnvUiNode_ *prev = lnv_ui_get_node_(ui, bn->prev_sibling);
+            if (prev != NULL) prev->next_sibling = child;
+        } else {
+            pn->first_child = child;
+        }
+        bn->prev_sibling = child;
+    } else {
+        cn->prev_sibling = pn->last_child;
+        cn->next_sibling.id = 0u;
+        if (pn->last_child.id != 0u) {
+            LnvUiNode_ *last = lnv_ui_get_node_(ui, pn->last_child);
+            if (last != NULL) last->next_sibling = child;
+        } else {
+            pn->first_child = child;
+        }
+        pn->last_child = child;
+    }
 }
 
 LnvResult lnv_node_append(LnvUi *ui, LnvNode parent, LnvNode child)

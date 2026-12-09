@@ -7,16 +7,20 @@
   "enum": [
     "Node",
     "Control",
+    "MenuSeparator",
     "Absolute",
     "Button",
     "Canvas",
     "CheckBox",
     "Column",
+    "Dialog",
     "Dock",
     "Grid",
     "Icon",
     "Image",
     "ListView",
+    "Menu",
+    "MenuItem",
     "Panel",
     "ProgressBar",
     "RadioButton",
@@ -27,6 +31,7 @@
     "SplitView",
     "Stack",
     "Switch",
+    "TabView",
     "Text",
     "TextField",
     "Tooltip",
@@ -100,6 +105,18 @@
         "fontStyle",
         "lang"
       ],
+      "events": [],
+      "states": []
+    },
+    "MenuSeparator": {
+      "id": 30,
+      "base": "Node",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "focusable": false,
+      "summary": "Non-focusable horizontal rule separating groups of items inside a Menu.",
+      "properties": [],
       "events": [],
       "states": []
     },
@@ -198,6 +215,30 @@
       "events": [],
       "states": []
     },
+    "Dialog": {
+      "id": 27,
+      "base": "Control",
+      "abstract": false,
+      "category": "container",
+      "content": "single",
+      "focusable": true,
+      "summary": "Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap.",
+      "properties": [
+        "title",
+        "modal",
+        "dismissible",
+        "showCloseButton"
+      ],
+      "events": [
+        "onClose"
+      ],
+      "states": [
+        "hover",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
+    },
     "Dock": {
       "id": 8,
       "base": "Control",
@@ -292,6 +333,53 @@
         "hover",
         "focused",
         "focusVisible",
+        "disabled"
+      ]
+    },
+    "Menu": {
+      "id": 28,
+      "base": "Control",
+      "abstract": false,
+      "category": "container",
+      "content": "multiple",
+      "focusable": true,
+      "summary": "Overlay menu container aligning MenuItem columns with keyboard navigation and cascading submenus.",
+      "properties": [],
+      "events": [],
+      "states": [
+        "hover",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
+    },
+    "MenuItem": {
+      "id": 29,
+      "base": "Control",
+      "abstract": false,
+      "category": "basic",
+      "content": "none",
+      "focusable": true,
+      "summary": "Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu.",
+      "properties": [
+        "text",
+        "iconName",
+        "command",
+        "shortcutText",
+        "checkable",
+        "checked",
+        "submenu"
+      ],
+      "events": [
+        "onClick"
+      ],
+      "states": [
+        "hover",
+        "pressed",
+        "focused",
+        "focusVisible",
+        "selected",
+        "checked",
         "disabled"
       ]
     },
@@ -486,6 +574,35 @@
         "focusVisible",
         "disabled",
         "checked"
+      ]
+    },
+    "TabView": {
+      "id": 31,
+      "base": "Control",
+      "abstract": false,
+      "category": "container",
+      "content": "multiple",
+      "focusable": true,
+      "summary": "Multi-page tabbed container preserving inactive page state with attached tab metadata and keyboard switching.",
+      "properties": [
+        "selectedIndex",
+        "tabPlacement",
+        "tabBarAlignment",
+        "tabOverflow",
+        "TabView.title",
+        "TabView.iconName",
+        "TabView.closable",
+        "TabView.disabled"
+      ],
+      "events": [
+        "onTabChange",
+        "onTabCloseRequested"
+      ],
+      "states": [
+        "hover",
+        "focused",
+        "focusVisible",
+        "disabled"
       ]
     },
     "Text": {

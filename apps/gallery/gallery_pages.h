@@ -22,7 +22,8 @@ typedef enum LnvGalleryPageId {
     LNV_GAL_PAGE_TEXT = 6,
     LNV_GAL_PAGE_DPI_THEME = 7,
     LNV_GAL_PAGE_EXTENDED = 8,
-    LNV_GAL_PAGE_COUNT = 9
+    LNV_GAL_PAGE_OVERLAYS_TABS = 9,
+    LNV_GAL_PAGE_COUNT = 10
 } LnvGalleryPageId;
 
 typedef struct LnvGalleryListModel {
@@ -67,6 +68,13 @@ typedef struct LnvGalleryState {
     LnvNode ext_detail_title;
     LnvNode ext_detail_meta;
     LnvGalleryListModel ext_model;
+    LnvNode ov_tab_view;
+    LnvNode ov_menu_btn;
+    LnvNode ov_dialog_btn;
+    LnvNode ov_menu;
+    LnvNode ov_submenu;
+    LnvNode ov_dialog;
+    LnvNode ov_status_text;
 
     LnvRender2DImage sample_image;
     bool owns_sample_image;

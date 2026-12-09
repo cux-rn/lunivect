@@ -1599,12 +1599,14 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
         }
     }
     if ((groups & LNV_WIDGETS_EXTENDED) != 0u) {
-        LnvResult (*const fns[2])(LnvUi *) = {
-            lnv_ui_register_widget_list_view,
-            lnv_ui_register_widget_split_view,
+        LnvResult (*const fns[7])(LnvUi *) = {
+            lnv_ui_register_widget_list_view,      lnv_ui_register_widget_split_view,
+            lnv_ui_register_widget_menu,           lnv_ui_register_widget_menu_item,
+            lnv_ui_register_widget_menu_separator, lnv_ui_register_widget_dialog,
+            lnv_ui_register_widget_tab_view,
         };
         uint32_t i;
-        for (i = 0u; i < 2u; ++i) {
+        for (i = 0u; i < 7u; ++i) {
             r = fns[i](ui);
             if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
         }

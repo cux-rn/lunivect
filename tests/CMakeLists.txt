@@ -407,6 +407,7 @@ if(TARGET Lunivect::UI)
         ui/widgets/test_widgets_controls.c
         ui/widgets/test_widgets_media.c
         ui/widgets/test_widgets_extended.c
+        ui/widgets/test_widgets_overlays.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_ui_tests PRIVATE unit)
     target_link_libraries(lnv_ui_tests PRIVATE Lunivect::UI)
@@ -429,6 +430,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.widgets.media PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.widgets.extended COMMAND lnv_ui_tests ui.widgets.extended)
     set_tests_properties(ui.widgets.extended PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.widgets.overlays COMMAND lnv_ui_tests ui.widgets.overlays)
+    set_tests_properties(ui.widgets.overlays PROPERTIES TIMEOUT 60 LABELS "unit")
 
     # Minimal module-combination test: Embed UI without Platform or App (04-modules §3, T2-APP-02).
     if(NOT ANDROID)
