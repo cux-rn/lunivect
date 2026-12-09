@@ -626,10 +626,19 @@ static void test_perf_10k_lines(void)
     LNV_CHECK_EQ_INT(doc->node_count, 1u + n_rows * 2u);
     printf("  [perf] 10,000-line .lnvl parse+sema (%zu bytes, %u nodes): %.2f ms\n",
            pos, doc->node_count, elapsed_ms);
-#if defined(NDEBUG)
-    /* 02-compiler-pipeline.md §9 target: <= 20 ms single-threaded Release (allow generous 60 ms headroom for shared CI VMs). */
+#if defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#    define LNV_LAYOUT_TEST_SANITIZED_ 1
+#  endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#  define LNV_LAYOUT_TEST_SANITIZED_ 1
+#endif
+#if defined(NDEBUG) && !defined(LNV_LAYOUT_TEST_SANITIZED_)
+    /* 02-compiler-pipeline.md §9 target: <= 20 ms single-threaded unsanitized Release (60 ms headroom for shared CI VMs). */
     LNV_CHECK(elapsed_ms <= 60.0);
 #endif
+#undef LNV_LAYOUT_TEST_SANITIZED_
 
     lnvl_sema_doc_destroy(doc);
     lnvl_sema_diag_list_destroy(diags);

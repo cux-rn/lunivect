@@ -994,7 +994,8 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
             if (S->opts != NULL && S->opts->res_resolver != NULL && S->opts->res_resolver->exists != NULL) {
                 if (!S->opts->res_resolver->exists(S->opts->res_resolver->user, rel)) {
                     char msg[224];
-                    snprintf(msg, sizeof(msg), "resource file not found: '%.*s' (%s)", (int)ulen, uri, rel);
+                    int pu = (ulen > 80u) ? 80 : (int)ulen;
+                    snprintf(msg, sizeof(msg), "resource file not found: '%.*s' (%.80s)", pu, uri, rel);
                     sema_diag_(S, "LNVL5003", LNVL_SEMA_DIAG_ERROR, span, msg, NULL);
                     lnv_free(S->alloc, uri, ulen + 1u, 1u);
                     return false;

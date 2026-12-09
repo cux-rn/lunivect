@@ -750,7 +750,7 @@ static bool sema_import_uses_file_(SemaCtx_ *S, const char *uri, size_t ulen, Ln
     for (i = 0u; i < S->uses_depth; i++) {
         if (strcmp(S->uses_stack[i], rel) == 0) {
             char msg[224];
-            snprintf(msg, sizeof(msg), "cyclic uses import detected involving '%s'", rel);
+            snprintf(msg, sizeof(msg), "cyclic uses import detected involving '%.128s'", rel);
             sema_diag_(S, "LNVL5002", LNVL_SEMA_DIAG_ERROR, span, msg, NULL);
             return false;
         }
@@ -779,7 +779,8 @@ static bool sema_import_uses_file_(SemaCtx_ *S, const char *uri, size_t ulen, Ln
 
     if (S->opts->res_resolver->read_all(S->opts->res_resolver->user, rel, S->alloc, &src, &slen) != LNV_OK || src == NULL) {
         char msg[224];
-        snprintf(msg, sizeof(msg), "imported uses file not found: '%.*s' (%s)", (int)ulen, uri, rel);
+        int pu = (ulen > 80u) ? 80 : (int)ulen;
+        snprintf(msg, sizeof(msg), "imported uses file not found: '%.*s' (%.80s)", pu, uri, rel);
         sema_diag_(S, "LNVL5003", LNVL_SEMA_DIAG_ERROR, span, msg, NULL);
         return false;
     }
