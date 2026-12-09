@@ -3008,6 +3008,11 @@
           "signature": "LNV_API void lnv_render2d_image_destroy(LnvRender2D *render2d, LnvRender2DImage image);"
         },
         {
+          "name": "lnv_render2d_image_size",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API LnvResult lnv_render2d_image_size(const LnvRender2D *render2d, LnvRender2DImage image, uint32_t *out_width, uint32_t *out_height);"
+        },
+        {
           "name": "lnv_canvas_draw_image",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_draw_image(LnvCanvas *canvas, LnvRender2DImage image, const LnvRect *src, LnvRect dst, LnvColor8 tint, LnvCanvasSampling sampling);"
@@ -3450,6 +3455,11 @@
           "signature": "LNV_API void lnv_ui_invalidate(LnvUi *ui);"
         },
         {
+          "name": "lnv_node_invalidate_render",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API void lnv_node_invalidate_render(LnvUi *ui, LnvNode node);"
+        },
+        {
           "name": "lnv_ui_post",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_ui_post(LnvUi *ui, LnvUiTaskFn fn, void *user);"
@@ -3583,6 +3593,11 @@
           "name": "lnv_ui_register_builtin_widgets",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups);"
+        },
+        {
+          "name": "lnv_ui_canvas_set_draw",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_canvas_set_draw(LnvUi *ui, LnvNode node, LnvUiCanvasDrawFn fn, void *user);"
         },
         {
           "name": "lnv_node_bounds",
@@ -4268,6 +4283,10 @@
         },
         {
           "name": "LnvUiTaskFn",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvUiCanvasDrawFn",
           "header": "lunivect/ui.h"
         },
         {

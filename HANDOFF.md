@@ -4,6 +4,30 @@
 
 ---
 
+## 2026-12-09 · Neon · T2-UI-02 PR 3/3：`TextField`、`Image`、`Canvas`、`LNV_WIDGETS_BASIC`、PR #93 公共接口与含文字 Golden（分支 `neon/T2-UI-02-p3-textfield-image-canvas`，基于并指向 `neon/T2-UI-02-p2-controls-tooltip`）
+
+状态：`in progress`（按 PR #93 修订的 RFC-0007 与 RFC-0011 完成 `T2-UI-02` 全部 14 个基础控件收口，先完成 PR #91 与 PR #92 全部审查必改项并推送，再从 PR #92 分支开出 PR 3/3 实现 `lnv_render2d_image_size`、`lnv_node_invalidate_render`、`lnv_ui_canvas_set_draw`、`Image`、`Canvas`、`TextField`、`LNV_WIDGETS_BASIC` 与跨平台含文字 Golden `ui_widgets_p3_text_100`；目标分支设为 `neon/T2-UI-02-p2-controls-tooltip`。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`golden.d3d11`、`golden.vulkan`（lavapipe）、`shared.golden.{d3d11,vulkan}`、`app.args`、`conformance.app`、`ui.*`（含 `ui.widgets.{basic,controls,media}`）、`config.embed_ui`、`example.{hello_ui,embed_ui}` 与 `lnv_all_cpp_unity`；`api_reference.py`、`metagen.py`、`check_repo.py` 全过；Linux / macOS / Android 与 `shared.exports` 待本 PR CI 验证）。
+
+### 做了什么
+- **PR #91 审查必改项（已推送至 `neon/T2-UI-02-p1-find-cmd-widgets` 并合入 PR #92）**：
+  - `Button` 外观变体改走主题样式类（`primary`/`ghost`/`danger`，默认 `secondary` 不加类），补齐三套内置主题的变体与状态规则，移除 `ui_draw.c`、`widget_basic.c`、`widget_common.c` 中的硬编码变体特判；子 `Icon`/`Text` 前景色纯靠继承；
+  - `LnvUiTextCache_` 移出颜色字段，绘制改为经 `lnv_text_layout_run` + `lnv_canvas_draw_glyph_run`（及当前色装饰线）逐段重绘；按 PR #93 接入 `LnvUiDesc::fonts`（`LNV_DESC_HAS` 向后兼容）与 `lnv_ui_set_fonts`，新增带真实文本引擎与 `test_synth_font.h` 的悬停/前景色过渡零分配零释放测试与自定义主题变体测试；
+  - 收口非阻塞项 #3：`lnv_ui_find_command` 改用 `lnv_uiev_encode_cmd_`。
+- **PR #92 审查必改项（已推送至 `neon/T2-UI-02-p2-controls-tooltip`）**：
+  - `RadioButton` 组收集改用 UI 自有只增不减暂存栈 `ui->widget_node_scratch`（无 64 项上限），补齐 100 项单选组互斥与方向键走到最后一项测试，以及 `CheckBox`/`RadioButton`/`Switch`/`Tooltip` 真实文本引擎悬停与前景色过渡零分配测试。
+- **PR #93 剩余公共接口与 PR 3/3 控件（本分支）**：
+  - `include/lunivect/render2d.h`、`src/render2d/atlas.c`：实现 `lnv_render2d_image_size`（已销毁句柄返回 `LNV_ERR_STALE_HANDLE`，Phase 2 按 1 px = 1 DIP）；
+  - `include/lunivect/ui.h`、`src/ui/ui_tree.c`、`src/ui/ui_draw.c`、`src/ui/widgets/widget_media.c`：实现 `lnv_node_invalidate_render`（仅置 `RENDER`，不重协调/不重排）、`LnvUiCanvasDrawFn` 与 `lnv_ui_canvas_set_draw`（支持 `Canvas` 及子类，只读期调用，`Canvas` 默认 `clip = true`）；
+  - `src/ui/widgets/widget_media.c`：实现 `Image`（5 种 `fit` 模式 + `tint` + `lnv_render2d_image_size` 固有测量）与 `Canvas`；
+  - `src/ui/widgets/widget_text_field.c`：实现单行 `TextField`（UAX #29 字素簇/词编辑、选区、双击选词/三击全选、剪贴板复制/剪切/粘贴去换行、32 级撤销/重做、`maxLength`、`readOnly`、`password` 掩码与语义隐藏、内联 IME 组合与 `lnv_widget_set_text_input`、530 ms 定时闪烁失焦归零空闲、水平自动滚屏与稳态零分配）；
+  - `src/ui/ui_layout.c`、`docs/status/feature-matrix.md`：接入 `LNV_WIDGETS_BASIC`（全部 14 个基础控件），清空 `feature-matrix.md` 未实现登记表中的全部 UI 项；同步更新 `docs/api/reference/` 与 `schemas/api.schema.json`；
+  - `tests/ui/widgets/test_widgets_media.c`（`ui.widgets.media`）与 `tests/golden/golden_ui.c`（`ui_widgets_p3_text_100`）：补齐全部接口/控件/IME/剪贴板/撤销/零分配测试，以及通过 `LnvUiDesc::fonts` + `test_synth_font.h` 渲染的跨平台含文字 Golden 场景（已审阅 `d3d11`/`vulkan` 图并生成 `metal` 参考图）。
+
+### 下一步
+- 当前待审 PR 已达 3 个上限（#91、#92、本 PR），结束本轮并向 Claude 汇报三个 PR 的 CI 状态。
+
+---
+
 ## 2026-12-09 · Neon · T2-UI-02 PR 2/3：`CheckBox`、`RadioButton`、`Switch`、`ProgressBar`、`Slider`、`Tooltip` 与全局 `toolTip`（分支 `neon/T2-UI-02-p2-controls-tooltip`，基于并指向 `neon/T2-UI-02-p1-find-cmd-widgets`）
 
 状态：`in progress`（完成 `T2-UI-02` 第二批 6 个内置控件与全局 `LNV_PROP_TOOL_TIP` 悬停弹出层集成，新增 `ui.widgets.controls` 单元测试、稳态零分配测试及跨后端 Golden 场景 `ui_widgets_p2_100`；目标分支设为 `neon/T2-UI-02-p1-find-cmd-widgets`，待 PR #91 合并后自动切回 `main`。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`golden.d3d11`、`golden.vulkan`（lavapipe）、`shared.golden.{d3d11,vulkan}`、`app.args`、`conformance.app`、`ui.*`（含 `ui.widgets.controls`）、`config.embed_ui`、`example.{hello_ui,embed_ui}` 与 `lnv_all_cpp_unity`；`check_repo.py` 全过；Linux / macOS / Android 与 `shared.exports` 待本 PR CI 验证）。

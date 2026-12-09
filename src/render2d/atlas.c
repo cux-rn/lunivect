@@ -1283,3 +1283,23 @@ void lnv_render2d_image_destroy(LnvRender2D *r, LnvRender2DImage image)
 
     (void)lnv_handle_table_release(&r->images, image.id);
 }
+
+LnvResult lnv_render2d_image_size(const LnvRender2D *r, LnvRender2DImage image,
+                                  uint32_t *out_width, uint32_t *out_height)
+{
+    const LnvR2dImageRec_ *rec;
+    if (out_width != NULL) *out_width = 0u;
+    if (out_height != NULL) *out_height = 0u;
+    if (r == NULL || out_width == NULL || out_height == NULL || image.id == 0u) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (lnv_context_check_thread(r->ctx) != LNV_OK) {
+        return LNV_ERR_WRONG_THREAD;
+    }
+    if (!r->images_init) return LNV_ERR_STALE_HANDLE;
+    rec = (const LnvR2dImageRec_ *)lnv_handle_table_get(&r->images, image.id);
+    if (rec == NULL) return LNV_ERR_STALE_HANDLE;
+    *out_width = rec->width;
+    *out_height = rec->height;
+    return LNV_OK;
+}

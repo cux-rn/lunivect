@@ -1,0 +1,455 @@
+/*
+ * Lunivect UI - Phase 2 media, Canvas & TextField widget tests + LNV_WIDGETS_BASIC
+ * (T2-UI-02 PR 3, RFC-0011 §2, §6, §13).
+ * SPDX-License-Identifier: MIT
+ */
+#include "lnv_test.h"
+#include "test_synth_font.h"
+#include "lunivect/core.h"
+#include "lunivect/ui.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct WmAllocStats {
+    uint64_t allocs;
+    uint64_t reallocs;
+    uint64_t frees;
+} WmAllocStats;
+
+static void *wm_alloc(void *user, size_t size, size_t align)
+{
+    WmAllocStats *s = (WmAllocStats *)user;
+    (void)align;
+    s->allocs++;
+    return malloc(size > 0u ? size : 1u);
+}
+
+static void *wm_realloc(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    WmAllocStats *s = (WmAllocStats *)user;
+    (void)old_size;
+    (void)align;
+    s->reallocs++;
+    return realloc(ptr, new_size > 0u ? new_size : 1u);
+}
+
+static void wm_free(void *user, void *ptr, size_t size, size_t align)
+{
+    WmAllocStats *s = (WmAllocStats *)user;
+    (void)size;
+    (void)align;
+    if (ptr != NULL) {
+        s->frees++;
+        free(ptr);
+    }
+}
+
+static void wm_step(LnvUi *ui, float w, float h, int64_t t_ns)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = w;
+    fi.height = h;
+    fi.content_scale = 1.0f;
+    fi.time_ns = t_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+}
+
+static void wm_dummy_canvas_draw(LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect bounds, void *user)
+{
+    (void)ui;
+    (void)node;
+    (void)canvas;
+    (void)bounds;
+    (void)user;
+}
+
+typedef struct WmSubCanvasState {
+    uint32_t measure_count;
+} WmSubCanvasState;
+
+static LnvMeasureResult wm_subcanvas_measure(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    WmSubCanvasState *st = (WmSubCanvasState *)self->state;
+    LnvMeasureResult m;
+    if (st != NULL) st->measure_count++;
+    m.size.x = fmaxf(c.min_width, fminf(80.0f, c.max_width));
+    m.size.y = fmaxf(c.min_height, fminf(40.0f, c.max_height));
+    m.baseline = NAN;
+    return m;
+}
+
+static uint32_t g_subcanvas_measures = 0u;
+static LnvMeasureResult wm_subcanvas_measure_cnt(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    g_subcanvas_measures++;
+    return wm_subcanvas_measure(self, c);
+}
+
+static void test_builtin_groups_and_canvas_api(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, cv, btn, sub_cv, stale;
+    LnvWidgetClassId sub_id = 0u;
+    LnvWidgetCallbacks sub_cb;
+    LnvWidgetClassDesc sub_desc;
+    int64_t deadline = INT64_MAX;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_CANVAS, &cv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, cv));
+    LNV_CHECK_OK(lnv_node_append(ui, root, btn));
+
+    /* Canvas defaults clip = true (RFC-0011 §6, 2026-12-09). */
+    LNV_CHECK(lnv_node_get_bool(ui, cv, LNV_PROP_CLIP));
+
+    /* lnv_ui_canvas_set_draw accepts Canvas, rejects non-Canvas, accepts NULL to clear, rejects stale. */
+    LNV_CHECK_EQ_INT(lnv_ui_canvas_set_draw(ui, btn, wm_dummy_canvas_draw, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_ui_canvas_set_draw(ui, cv, wm_dummy_canvas_draw, NULL));
+    LNV_CHECK_OK(lnv_ui_canvas_set_draw(ui, cv, NULL, NULL));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_CANVAS, &stale) == LNV_OK);
+    lnv_node_destroy(ui, stale);
+    LNV_CHECK_EQ_INT(lnv_ui_canvas_set_draw(ui, stale, wm_dummy_canvas_draw, NULL), LNV_ERR_STALE_HANDLE);
+    /* lnv_node_invalidate_render ignores stale handles silently. */
+    lnv_node_invalidate_render(ui, stale);
+
+    /* Subclass of Canvas is accepted by lnv_ui_canvas_set_draw; lnv_node_invalidate_render does NOT relayout! */
+    memset(&sub_cb, 0, sizeof(sub_cb));
+    sub_cb.size = (uint32_t)sizeof(sub_cb);
+    sub_cb.measure = wm_subcanvas_measure_cnt;
+    memset(&sub_desc, 0, sizeof(sub_desc));
+    sub_desc.size = (uint32_t)sizeof(sub_desc);
+    sub_desc.name = "MyChartCanvas";
+    sub_desc.base = "Canvas";
+    sub_desc.content = LNV_CONTENT_NONE;
+    sub_desc.semantic_role = LNV_ROLE_CANVAS;
+    sub_desc.callbacks = &sub_cb;
+    sub_desc.state_size = sizeof(WmSubCanvasState);
+    sub_desc.state_align = LNV_ALIGNOF(WmSubCanvasState);
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &sub_desc, &sub_id) == LNV_OK);
+
+    g_subcanvas_measures = 0u;
+    LNV_REQUIRE(lnv_node_create(ui, sub_id, &sub_cv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, sub_cv));
+    LNV_CHECK_OK(lnv_ui_canvas_set_draw(ui, sub_cv, wm_dummy_canvas_draw, NULL));
+    wm_step(ui, 300.0f, 200.0f, 16 * LNV_NS_PER_MS);
+    LNV_CHECK(g_subcanvas_measures >= 1u);
+    LNV_CHECK(!lnv_ui_needs_frame(ui, &deadline));
+
+    {
+        uint32_t m_before = g_subcanvas_measures;
+        lnv_node_invalidate_render(ui, sub_cv);
+        LNV_CHECK(lnv_ui_needs_frame(ui, &deadline));
+        wm_step(ui, 300.0f, 200.0f, 32 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(g_subcanvas_measures, m_before); /* no relayout triggered! */
+        LNV_CHECK(!lnv_ui_needs_frame(ui, &deadline));
+    }
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+typedef struct WmMockHost {
+    char clipboard[256];
+    bool ime_enabled;
+    uint32_t ime_calls;
+    LnvRect last_caret;
+} WmMockHost;
+
+static LnvResult wm_host_set_clip(void *user, const char *utf8)
+{
+    WmMockHost *h = (WmMockHost *)user;
+    size_t n = utf8 != NULL ? strlen(utf8) : 0u;
+    if (n >= sizeof(h->clipboard)) n = sizeof(h->clipboard) - 1u;
+    if (n > 0u) memcpy(h->clipboard, utf8, n);
+    h->clipboard[n] = '\0';
+    return LNV_OK;
+}
+
+static LnvResult wm_host_get_clip(void *user, LnvStrBuf *out)
+{
+    WmMockHost *h = (WmMockHost *)user;
+    return lnv_strbuf_append(out, lnv_str_from_cstr(h->clipboard));
+}
+
+static LnvResult wm_host_set_ime(void *user, bool enabled, LnvRect caret)
+{
+    WmMockHost *h = (WmMockHost *)user;
+    h->ime_enabled = enabled;
+    h->ime_calls++;
+    h->last_caret = caret;
+    return LNV_OK;
+}
+
+static void wm_push_text(LnvUi *ui, const char *s, int64_t t_ns)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = t_ns;
+    ev.u.text.text = s;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wm_step(ui, 400.0f, 300.0f, t_ns + LNV_NS_PER_MS);
+}
+
+static void wm_push_editing(LnvUi *ui, const char *s, int32_t cursor, int32_t sel, int64_t t_ns)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_EDITING;
+    ev.timestamp_ns = t_ns;
+    ev.u.editing.text = s;
+    ev.u.editing.cursor = cursor;
+    ev.u.editing.selection_length = sel;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wm_step(ui, 400.0f, 300.0f, t_ns + LNV_NS_PER_MS);
+}
+
+static void wm_push_key(LnvUi *ui, LnvKey key, LnvKeyMods mods, int64_t t_ns)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = t_ns;
+    ev.u.key.key = key;
+    ev.u.key.mods = mods;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wm_step(ui, 400.0f, 300.0f, t_ns + LNV_NS_PER_MS);
+}
+
+static const char *wm_node_str(const LnvUi *ui, LnvNode node, LnvPropId prop)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    if (lnv_node_get(ui, node, prop, &v) == LNV_OK && v.type == LNV_VALUE_STRING && v.u.str.ptr != NULL) {
+        return v.u.str.ptr;
+    }
+    return "";
+}
+
+typedef struct WmTfSpy {
+    uint32_t changes;
+    uint32_t submits;
+} WmTfSpy;
+
+static void wm_tf_on_change(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    (void)ui;
+    (void)ev;
+    ((WmTfSpy *)user)->changes++;
+}
+
+static void wm_tf_on_submit(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    (void)ui;
+    (void)ev;
+    ((WmTfSpy *)user)->submits++;
+}
+
+static void test_textfield_edit_grapheme_ime_clipboard_undo_and_zero_alloc(void)
+{
+    WmAllocStats stats;
+    LnvAllocator alloc;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvTextEngine *te = NULL;
+    LnvFontCollection *fc = NULL;
+    uint8_t *ttf = NULL;
+    size_t ttf_size = 0u;
+    WmMockHost host_data;
+    LnvUiHostServices host;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUi *ui = NULL;
+    LnvNode root, col, tf;
+    WmTfSpy spy;
+    LnvSemantics sem;
+    int64_t t_ms = 16;
+    int64_t deadline = INT64_MAX;
+
+    memset(&stats, 0, sizeof(stats));
+    memset(&host_data, 0, sizeof(host_data));
+    memset(&host, 0, sizeof(host));
+    memset(&spy, 0, sizeof(spy));
+    alloc.alloc = wm_alloc;
+    alloc.realloc = wm_realloc;
+    alloc.free = wm_free;
+    alloc.user = &stats;
+    cd.allocator = &alloc;
+
+    host.size = (uint32_t)sizeof(host);
+    host.user = &host_data;
+    host.set_clipboard_text = wm_host_set_clip;
+    host.get_clipboard_text = wm_host_get_clip;
+    host.set_text_input = wm_host_set_ime;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ttf = lnv_build_synth_multiscript_ttf("LnvTestSans", &ttf_size);
+    LNV_REQUIRE(ttf != NULL && ttf_size > 0u);
+    {
+        LnvFontSource src;
+        LnvFontCollectionDesc fcd;
+        memset(&src, 0, sizeof(src));
+        memset(&fcd, 0, sizeof(fcd));
+        src.data = ttf;
+        src.data_size = ttf_size;
+        fcd.size = (uint32_t)sizeof(fcd);
+        fcd.sources = &src;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_REQUIRE(lnv_font_collection_create(te, &fcd, &fc) == LNV_OK);
+    }
+
+    ud.text = te;
+    ud.fonts = fc;
+    ud.host = &host;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_PLACEHOLDER, "Type here..."));
+    LNV_CHECK_OK(lnv_node_on(ui, tf, LNV_UI_EVENT_CHANGE, 0u, wm_tf_on_change, &spy, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, tf, LNV_UI_EVENT_SUBMIT, 0u, wm_tf_on_submit, &spy, NULL));
+    LNV_CHECK_OK(lnv_node_append(ui, root, col));
+    LNV_CHECK_OK(lnv_node_append(ui, col, tf));
+    wm_step(ui, 400.0f, 300.0f, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+
+    /* Focus enables IME and arms blink timer. */
+    LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_TAB));
+    wm_step(ui, 400.0f, 300.0f, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK(host_data.ime_enabled);
+    LNV_CHECK(host_data.ime_calls >= 1u);
+
+    /* Type ASCII + combining grapheme cluster "e\xCC\x81" -> one Backspace deletes entire cluster! */
+    wm_push_text(ui, "Caf", t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    wm_push_text(ui, "e\xCC\x81", t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "Cafe\xCC\x81") == 0);
+    wm_push_key(ui, LNV_KEY_BACKSPACE, 0u, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "Caf") == 0);
+
+    /* Undo restores "Cafe\xCC\x81", Redo re-deletes to "Caf". */
+    wm_push_key(ui, (LnvKey)'z', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "Cafe\xCC\x81") == 0);
+    wm_push_key(ui, (LnvKey)'y', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "Caf") == 0);
+
+    /* Select all + Copy + End + Paste (strips newlines!). */
+    wm_push_key(ui, (LnvKey)'a', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    wm_push_key(ui, (LnvKey)'c', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK(strcmp(host_data.clipboard, "Caf") == 0);
+    (void)wm_host_set_clip(&host_data, "e\n123");
+    wm_push_key(ui, LNV_KEY_END, 0u, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    wm_push_key(ui, (LnvKey)'v', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "Cafe123") == 0);
+
+    /* IME inline composition preedit followed by commit replaces selection cleanly. */
+    wm_push_editing(ui, "nihon", 5, 0, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "Cafe123") == 0); /* preedit not yet committed */
+    wm_push_text(ui, "!", t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "Cafe123!") == 0);
+
+    /* Return emits onSubmit. */
+    wm_push_key(ui, LNV_KEY_RETURN, 0u, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK_EQ_U64(spy.submits, 1u);
+
+    /* maxLength caps insertions. */
+    LNV_CHECK_OK(lnv_node_set_int(ui, tf, LNV_PROP_MAX_LENGTH, 10));
+    wm_push_text(ui, "ABCDEF", t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "Cafe123!AB") == 0);
+
+    /* readOnly blocks edits while allowing semantics READ_ONLY. */
+    LNV_CHECK_OK(lnv_node_set_bool(ui, tf, LNV_PROP_READ_ONLY, true));
+    wm_step(ui, 400.0f, 300.0f, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK_OK(lnv_ui_semantics(ui, tf, &sem));
+    LNV_CHECK((sem.states & LNV_SEM_STATE_READ_ONLY) != 0u);
+    wm_push_key(ui, LNV_KEY_BACKSPACE, 0u, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "Cafe123!AB") == 0);
+
+    /* password hides semantic value_text and prevents clipboard copy! */
+    LNV_CHECK_OK(lnv_node_set_bool(ui, tf, LNV_PROP_READ_ONLY, false));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, tf, LNV_PROP_PASSWORD, true));
+    wm_step(ui, 400.0f, 300.0f, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK_OK(lnv_ui_semantics(ui, tf, &sem));
+    LNV_CHECK(sem.value_text == NULL);
+    (void)wm_host_set_clip(&host_data, "untouched");
+    wm_push_key(ui, (LnvKey)'a', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    wm_push_key(ui, (LnvKey)'c', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK(strcmp(host_data.clipboard, "untouched") == 0);
+
+    /* Steady-state caret blink + hover performs ZERO heap allocations & ZERO frees! */
+    LNV_CHECK_OK(lnv_node_set_bool(ui, tf, LNV_PROP_PASSWORD, false));
+    wm_step(ui, 400.0f, 300.0f, t_ms * LNV_NS_PER_MS);
+    t_ms += 600;
+    wm_step(ui, 400.0f, 300.0f, t_ms * LNV_NS_PER_MS);
+    {
+        uint64_t a0 = stats.allocs;
+        uint64_t r0 = stats.reallocs;
+        uint64_t f0 = stats.frees;
+        int k;
+        for (k = 0; k < 10; ++k) {
+            t_ms += 550;
+            wm_step(ui, 400.0f, 300.0f, t_ms * LNV_NS_PER_MS);
+        }
+        LNV_CHECK_EQ_U64(stats.allocs - a0, 0u);
+        LNV_CHECK_EQ_U64(stats.reallocs - r0, 0u);
+        LNV_CHECK_EQ_U64(stats.frees - f0, 0u);
+    }
+
+    /* Blur disables IME and stops blink timer -> returns to B-IDLE! */
+    {
+        LnvNode null_node = {0u};
+        LNV_CHECK_OK(lnv_node_focus(ui, null_node, LNV_FOCUS_PROGRAM));
+    }
+    t_ms += 600;
+    wm_step(ui, 400.0f, 300.0f, t_ms * LNV_NS_PER_MS);
+    LNV_CHECK(!host_data.ime_enabled);
+    LNV_CHECK(!lnv_ui_needs_frame(ui, &deadline));
+    LNV_CHECK(deadline == INT64_MAX);
+
+    lnv_ui_destroy(ui);
+    lnv_font_collection_release(fc);
+    free(ttf);
+    lnv_text_engine_destroy(te);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+LNV_TEST_SUITE(ui_widgets_media) = {
+    {"ui.widgets.media.builtin_groups_and_canvas_api", test_builtin_groups_and_canvas_api},
+    {"ui.widgets.media.textfield_edit_grapheme_ime_clipboard_undo_and_zero_alloc",
+     test_textfield_edit_grapheme_ime_clipboard_undo_and_zero_alloc},
+};
+LNV_TEST_SUITE_COUNT(ui_widgets_media);

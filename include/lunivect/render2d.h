@@ -566,6 +566,16 @@ LNV_API LnvResult lnv_render2d_image_update(LnvRender2D *render2d, LnvRender2DIm
  */
 LNV_API void lnv_render2d_image_destroy(LnvRender2D *render2d, LnvRender2DImage image);
 
+/**
+ * Query the pixel dimensions given at image creation (RFC-0007 2026-12-09 revision).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (if destroyed), or LNV_ERR_WRONG_THREAD.
+ * @ownership Writes to caller-provided `out_width` and `out_height` (zeroed on error).
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_render2d_image_size(const LnvRender2D *render2d, LnvRender2DImage image,
+                                          uint32_t *out_width, uint32_t *out_height);
+
 typedef uint32_t LnvCanvasSampling;
 #define LNV_CANVAS_SAMPLING_LINEAR 0u
 #define LNV_CANVAS_SAMPLING_NEAREST 1u

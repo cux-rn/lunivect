@@ -1001,6 +1001,19 @@ Mark the entire UI tree as needing restyle, relayout, and redraw (RFC-0011 §2).
 @thread owner-thread
 @stability experimental
 
+#### `lnv_node_invalidate_render`
+
+```c
+LNV_API void lnv_node_invalidate_render(LnvUi *ui, LnvNode node);
+```
+
+Mark `node` as needing redraw without restyling or relayout (RFC-0011 §2, 2026-12-09 revision).
+Intended for Canvas widgets and custom widgets drawing external application data. Ignores stale handles.
+@thread ui-thread
+@ownership Borrows `ui`.
+@return void.
+@stability experimental
+
 #### `lnv_ui_post`
 
 ```c
@@ -1303,6 +1316,29 @@ Already-registered classes in the requested group are skipped idempotently.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_IMPLEMENTED, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Registers static built-in metadata into `ui`.
 @thread owner-thread
+@stability experimental
+
+#### `LnvUiCanvasDrawFn`
+
+```c
+typedef void (*LnvUiCanvasDrawFn)(LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect bounds, void *user);
+```
+
+Custom draw callback for a Canvas widget node (RFC-0011 §6, 2026-12-09 revision).
+Called in `lnv_ui_draw` after background/border and before children, with read-only UI access.
+
+#### `lnv_ui_canvas_set_draw`
+
+```c
+LNV_API LnvResult lnv_ui_canvas_set_draw(LnvUi *ui, LnvNode node, LnvUiCanvasDrawFn fn, void *user);
+```
+
+Attach or clear a custom draw callback on a `Canvas` widget (or subclass) node (RFC-0011 §6).
+Passing `fn == NULL` removes any installed callback.
+@thread ui-thread
+@ownership Borrows `ui` and `user`; `user` must remain valid while the callback is installed.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not a Canvas/subclass), LNV_ERR_STALE_HANDLE,
+        LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 ### Layout Queries, ScrollView & Custom Widget Layout Helpers (RFC-0011 §5, §6.2)

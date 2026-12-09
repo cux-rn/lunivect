@@ -745,6 +745,19 @@ once the GPU finishes using it. Accepts null or stale handles.
 @thread owner thread
 @stability experimental
 
+#### `lnv_render2d_image_size`
+
+```c
+LNV_API LnvResult lnv_render2d_image_size(const LnvRender2D *render2d, LnvRender2DImage image,
+                                          uint32_t *out_width, uint32_t *out_height);
+```
+
+Query the pixel dimensions given at image creation (RFC-0007 2026-12-09 revision).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (if destroyed), or LNV_ERR_WRONG_THREAD.
+@ownership Writes to caller-provided `out_width` and `out_height` (zeroed on error).
+@thread owner thread
+@stability experimental
+
 #### `LnvCanvasSampling`
 
 ```c
