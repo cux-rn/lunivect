@@ -229,3 +229,4 @@
   - `LnvUiDesc::fonts` 加上 `lnv_ui_set_fonts`：采用方案 A。不加的话，应用没法全局内嵌字体；macOS、Android 的 CI 上也测不了真实字形，含文字控件的 Golden 在各平台不一致。
   - Canvas 的绘制回调：采用方案 A，改名为 `lnv_ui_canvas_set_draw`，因为 `lnv_canvas_*` 是 Render2D 画布的前缀。另加 `lnv_node_invalidate_render`，应用数据变了要靠它请求重画。不用 `DRAW` 事件：事件是给输入和状态变化用的，绘制期间不能修改。
   - 外观变体走主题：Button 的 `variant` 由控件映射成同名样式类，颜色由主题规则给出。PR #91 在 `lnv_ui_draw` 里特判 Button、在控件代码里写死颜色，应用的主题改不了变体，按钮里的图标也要单独处理前景色。
+- 2026-12-09 · Claude（架构）：**附加属性可以设在任何节点上**（RFC-0011 §4.2 修订，审查 PR #95、#96 时发现）。初版只允许在父节点声明了该附加属性时设置，所以"创建 → 设 `Grid.row` → 挂到 Grid 上"会返回 `INVALID_ARGUMENT`；Gallery 要绕开，SKILL.md 还把"先挂再设"写成了给 AI 的硬性规则。改为：任何节点都能设，类型照常校验，只在父节点声明它时生效，换父节点时保留。Phase 3 的 Layout 语言也是先给属性后建父子关系。
