@@ -845,6 +845,53 @@ static void test_review_blocking_fixes(void)
         lnvl_sema_doc_destroy(doc);
     }
 
+    /* 2b. Wide component template (300 direct children under template root, plus COMP_REF child)
+     * must encode and decode cleanly with LNV_OK (stackless traversal has no width cap). */
+    {
+        size_t cap = 32u * 1024u;
+        char *src = (char *)malloc(cap);
+        size_t pos = 0u;
+        uint32_t i;
+        LnvlSemaDoc *doc = NULL, *dec = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        uint8_t *bin = NULL;
+        size_t bin_len = 0u;
+        char err_buf[128];
+
+        LNV_CHECK(src != NULL);
+        if (src != NULL) {
+            pos += (size_t)snprintf(src + pos, cap - pos,
+                                    "--! lnvl 1\n{ Library;\n"
+                                    "  { Component; name = \"LeafItem\"; { Text; text = \"L\"; }; };\n"
+                                    "  { Component; name = \"WideGrid\"; { Column;\n");
+            for (i = 0u; i < 299u; ++i) {
+                pos += (size_t)snprintf(src + pos, cap - pos,
+                                        "    { Text; text = \"c%u\"; };\n", (unsigned)i);
+            }
+            /* Include a COMPONENT_REF as the 300th child so Pass 2 is exercised on the 300-wide subtree too! */
+            pos += (size_t)snprintf(src + pos, cap - pos,
+                                    "    { LeafItem; };\n"
+                                    "  }; };\n}\n");
+
+            LNV_CHECK_EQ_INT(run_sema_(src, NULL, &doc, &diags), LNV_OK);
+            lnvl_sema_diag_list_destroy(diags);
+            LNV_CHECK(doc != NULL && doc->comp_count == 2u);
+            if (doc != NULL) {
+                LNV_CHECK_EQ_INT(lnvl_binary_encode(doc, true, al, &bin, &bin_len), LNV_OK);
+                LNV_CHECK_EQ_INT(lnvl_binary_decode(bin, bin_len, al, &dec, err_buf, sizeof(err_buf)), LNV_OK);
+                LNV_CHECK(dec != NULL && dec->comp_count == 2u);
+                if (dec != NULL) {
+                    uint32_t wroot = dec->comps[1].template_root_node;
+                    LNV_CHECK_EQ_INT(dec->nodes[wroot].child_count, 300u);
+                    lnvl_sema_doc_destroy(dec);
+                }
+                lnv_free(al, bin, bin_len, 1u);
+                lnvl_sema_doc_destroy(doc);
+            }
+            free(src);
+        }
+    }
+
     /* 3. Two-array realloc OOM size-consistency test for lnvl_sema_doc_intern_str_ & bc_add_str_. */
     {
         SizeCheckAlloc_ sca;
