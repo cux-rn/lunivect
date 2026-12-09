@@ -74,10 +74,14 @@ typedef struct LnvUiDesc {
     const LnvUiHostServices *host;    /* borrowed; NULL = every service returns LNV_ERR_UNSUPPORTED */
     uint32_t flags;                   /* none yet; must be 0 */
     uint32_t initial_node_capacity;   /* 0 = 256 */
+    LnvFontCollection *fonts;         /* retained; collection of `text`; NULL = the engine's system collection
+                                         (appended 2026-12-09; check with LNV_DESC_HAS) */
 } LnvUiDesc;
 
 LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);
 LNV_API void lnv_ui_destroy(LnvUi *ui);
+/* Replace the default font collection (retained; NULL = system); every text node re-measures (2026-12-09). */
+LNV_API LnvResult lnv_ui_set_fonts(LnvUi *ui, LnvFontCollection *fonts);
 
 typedef struct LnvUiFrameInfo {
     uint32_t size;
@@ -93,6 +97,9 @@ LNV_API LnvResult lnv_ui_update(LnvUi *ui);
 LNV_API LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas);
 LNV_API bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns);
 LNV_API void lnv_ui_invalidate(LnvUi *ui);    /* everything needs restyle, relayout and redraw */
+/* `node` must be redrawn although none of its properties changed (Canvas, custom widgets drawing app data);
+   no restyle or relayout. Owner thread; ignores stale handles (2026-12-09). */
+LNV_API void lnv_node_invalidate_render(LnvUi *ui, LnvNode node);
 
 typedef void (*LnvUiTaskFn)(LnvUi *ui, void *user);
 LNV_API LnvResult lnv_ui_post(LnvUi *ui, LnvUiTaskFn fn, void *user);    /* [any-thread] */
@@ -486,6 +493,25 @@ LNV_API LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups);
   - `event` 和 `property_changed` 可以修改。
 - **失败**：`init` 失败时 `lnv_node_create` 返回同一个错误，节点不创建。
 
+#### Canvas 控件的绘制回调（2026-12-09 修订）
+
+简单的自定义绘图不必注册一个控件类。`Canvas` 节点可以直接挂一个绘制回调：
+
+```c
+typedef void (*LnvUiCanvasDrawFn)(LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect bounds, void *user);
+/* fn == NULL removes the callback. INVALID_ARGUMENT if `node` is not a Canvas (or a subclass). */
+LNV_API LnvResult lnv_ui_canvas_set_draw(LnvUi *ui, LnvNode node, LnvUiCanvasDrawFn fn, void *user);
+```
+
+- **调用时机**：在 `lnv_ui_draw` 里，和控件类的 `draw` 回调同一位置：背景和边框之后，子节点之前。`bounds` 是节点自己的坐标（原点在左上角，单位 DIP）。
+- **限制**：和类的 `draw` 回调一样只能读；修改树或属性的调用返回 `LNV_ERR_PRECONDITION`。
+- **裁剪**：`Canvas` 的 `clip` 默认为 `true`，画出边界的部分被裁掉。
+- **重画**：回调画的是应用自己的数据，数据变了 UI 不知道，所以要调用 `lnv_node_invalidate_render`（§二）。
+- **生命周期**：`user` 由应用管理；节点销毁或回调被替换后，不再调用旧的回调。
+- **不采用的方案**：
+  - 新增 `DRAW` 事件：事件系统是给输入和状态变化用的，绘制期间不允许修改，放进路由反而要加一堆例外；
+  - 只允许子类化：画一条曲线也要写一张控件描述表，太重。
+
 ### 七、事件、焦点与命令
 
 #### 7.1 事件与处理器
@@ -735,6 +761,11 @@ LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme); 
   - 本地值的变化不触发过渡，要动画请用 §4.4。
   - 系统开启"减少动画"时，宿主调用 `lnv_anim_driver_set_reduced_motion`，过渡立即完成（RFC-0010）。
 - **内置主题**：Light、Dark、High Contrast 由 `metadata/themes/*.json` 生成，与控件元数据走同一条管线（§十三）。
+- **控件的外观变体走主题**（2026-12-09 修订）：
+  - 元数据里表示外观变体的枚举属性（例如 Button 的 `variant`：`primary`/`secondary`/`ghost`/`danger`），由控件自己映射成同名样式类：变体改变时，控件去掉旧类、加上新类；默认值不加类；
+  - 背景、边框、前景色这些外观全部由主题里的 `Button.primary`、`Button.primary:hover` 之类的规则给出；控件代码和 `lnv_ui_draw` 不按变体硬编码颜色，也不跳过主题画的背景和边框；
+  - 好处：应用的主题能改每一种变体；前景色走继承，按钮里的 Icon、Text 自动跟着变色；
+  - 这些类对应用可见（`lnv_node_has_class` 能查到），元数据文档里写明，应用不要手动去掉。
 
 ### 九、数据绑定
 
@@ -1164,3 +1195,9 @@ T2-UI-01 建议拆成 5 个 PR，按顺序：
 - 2026-12-09（审查 PR #86 后）：§7.2 写明 `hover`、`pressed` 设在命中节点和它的所有祖先上，`POINTER_ENTER`/`POINTER_LEAVE` 对悬停链上进出的每个节点各发一次。
 - 2026-12-09（审查 PR #88 后）：§10 写明弹出层内容的继承来源是锚点（没有锚点时是根节点）；§15.2 写明 `lnv_ui_window_hit_test` 沿祖先链的判定顺序，纯展示节点不挡标题栏拖动。
 - 2026-12-09（审查 PR #89 后）：§7.4 新增 `lnv_ui_find_command`，按名字查找命令，可见范围同快捷键匹配。§15.2 要求 App 预先注册窗口命令，但初版没给 C 代码拿到这些句柄的办法。
+- 2026-12-09（T2-UI-02 PR 3 开工前，Neon 提出的三处缺口，审查 PR #91 时一并决定）：
+  - §二：`LnvUiDesc` 末尾加 `fonts`，并新增 `lnv_ui_set_fonts`。应用要内嵌字体；macOS、Android 还没有系统字体发现，含文字控件的 Golden 需要确定的字体；
+  - §二：新增 `lnv_node_invalidate_render`，给 Canvas 和画应用数据的自定义控件请求重画；
+  - §六：新增 Canvas 的绘制回调 `lnv_ui_canvas_set_draw`；
+  - §八：控件的外观变体（Button 的 `variant`）映射成样式类，由主题规则给出外观。PR #91 在 `lnv_ui_draw` 里对 Button 特判、在控件代码里硬编码变体颜色，应用的主题改不了；
+  - RFC-0007 同日新增 `lnv_render2d_image_size`，供 `Image` 控件使用。
