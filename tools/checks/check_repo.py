@@ -17,7 +17,9 @@ Checks:
      (an entry with "platforms" runs only there, e.g. ["win32"] for fxc);
   9. every function in src/ that returns LNV_ERR_NOT_IMPLEMENTED is registered in
      docs/status/feature-matrix.md, and every registered function still returns it
-     (not_implemented.py; AGENTS.md §2.1).
+     (not_implemented.py; AGENTS.md §2.1);
+ 10. no text file contains an unresolved merge conflict marker (a line starting with
+     <<<<<<<, ||||||| or >>>>>>>; a bare ======= line is a Markdown heading underline, so it is allowed).
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -47,6 +49,7 @@ INCLUDE_LUNIVECT = re.compile(r'#\s*include\s*[<"]lunivect/([A-Za-z0-9_]+)(/|\.h
 CMAKE_TARGET = re.compile(r"\bLunivect::([A-Za-z0-9_]+)")
 TODO = re.compile(r"\b(TODO|FIXME)\b")
 TODO_OK = re.compile(r"\b(TODO|FIXME)\(T\d+-[A-Z0-9]+(-[A-Z0-9]+)*\)")
+CONFLICT_MARKER = re.compile(r"^(<{7}|\|{7}|>{7})(?: |$)")
 # Headers under include/lunivect/ that belong to no module.
 SHARED_HEADERS = {"config", "backend"}
 
@@ -233,6 +236,10 @@ def run_checks(root):
 
         parts = path.relative_to(root).parts
         lines = text.splitlines()
+
+        for lineno, line in enumerate(lines, 1):
+            if CONFLICT_MARKER.match(line):
+                errors.append(f"{rel(path)}:{lineno}: unresolved merge conflict marker")
 
         # Code and build files only: documents legitimately talk *about* the TODO rule.
         if suffix in CODE_SUFFIXES or suffix in {".py", ".cmake"} or name == "CMakeLists.txt":
