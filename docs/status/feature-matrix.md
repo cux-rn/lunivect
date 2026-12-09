@@ -93,7 +93,8 @@
 | Animation | 时间线（Storyboard 多轨道编排与标记事件） | not started | 4 |
 | Audio | 输出设备、四种播放模式、内容时钟、混音/DSP/分析（RFC-0012、ADR-0013/0014） | not started | 3 |
 | Audio | Android `BITPERFECT`（API 34+ Java `AudioMixerAttributes`，仅限 USB 设备） | not started（Phase 3 Android 上 `LNV_AUDIO_MODE_BITPERFECT` 返回 `LNV_ERR_UNSUPPORTED`，因 AAudio 独占不等于 bit-perfect；RFC-0012 §3.2） | 4+ |
-| Media | 全部 | not started | 5 |
+| Media | 音频解码（Layer 1–3：`dr_libs`、`xiph`、平台框架）与自研只读元数据解析器（ADR-0015） | not started | 3 |
+| Media | 可选动态 FFmpeg 后端（Layer 4、`LNV_MEDIA_FFMPEG`；Linux 桌面 AAC/ALAC 等扩展容器与视频，ADR-0008 / ADR-0015） | not started（Phase 3 不提供该开关；Linux 桌面 AAC/ALAC 返回 `LNV_ERR_UNSUPPORTED`） | 4–5 |
 | Game2D | 全部 | not started | 4 |
 | Render3D / Scene3D | 全部 | not started | 6 |
 | Inspect | 全部 | not started | 3 |
