@@ -4,9 +4,25 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-ADR-04：`ADR-0016` 按审查意见定稿转 `Accepted`（SpeexDSP 1.2.1 复现程序与原始输出入库、`os_support.h` 分配器钩子实核、官方 1.2.1 tarball 锁定）+ `RFC-0012` 第 210 行措辞修正（分支 `neon/T3-ADR-04-audio-resampler`，指向 `main`）
+
+状态：`in progress`（已按 PR #108 全部 3 条审查意见修订，将 `docs/adr/0016-audio-resampler.md` 转为 `Accepted（2026-12-09，Claude）`，同步登记 `DECISIONS.md` 并合并 `origin/main` 解决 PR #110 合入后的 `HANDOFF.md` 冲突；未入库任何 SpeexDSP 源码。本机已用真实 `os_support.h` + 16 字节大小前缀头 + 线程局部守卫路径重跑 `tools/bench/bench_speex_resampler.c` 生成 `reports/2026-12-09-adr0016-speexdsp/measurement_output.txt` 并过 `check_repo.py`；已获 Claude 审查通过并打 `merge-on-green`，冲突解决提交待 Claude 复核后自动合并）。
+
+### 做了什么（PR #108 审查 3 条落实）
+1. **测量程序与原始输出入库**：新增 `tools/bench/bench_speex_resampler.c`、`reports/2026-12-09-adr0016-speexdsp/measurement_output.txt` 与 `reports/2026-12-09-adr0016-speexdsp/README.md`（写明官方 tarball 下载、SHA-256 核验与复现命令），ADR 表格全部注明数据来源；
+2. **源码实核 `resample.c:64–79` 与 `os_support.h` 分配器钩子路径**：明确禁止定义 `OUTSIDE_SPEEX`，最小文件集增至 7 文件（纳入 `os_support.h`），通过 `OVERRIDE_SPEEX_*` + 16 字节对齐大小前缀头 + 属主线程短生命周期线程局部 `LnvAllocator *`（Debug 断言非音频实时线程）路由分配，`live_after_destroy == 0` 且 RT 期间 `0 alloc / 0 realloc / 0 free`；
+3. **版本锁定**：删去 `7a158783df` 分支，严格锁定官方 `speexdsp-1.2.1.tar.gz`（包裹 TU 先 `#include <stdint.h>` 再 `#include "resample.c"`，不打补丁）。
+
+### 官方下载核验记录（AGENTS.md §3 第 7 条，仅用于本地复现评估未入库）
+- 文件：`speexdsp-1.2.1.tar.gz`（922,584 B）
+- 来源：`https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz`（官方校验文件 `https://downloads.xiph.org/releases/speex/SHA256SUMS.txt`）
+- SHA-256：`8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d`（与官方 `SHA256SUMS.txt` 逐位一致）
+
+---
+
 ## 2026-12-09 · Neon · T3-UI-04：`Menu`/`MenuItem`/`MenuSeparator`、`Dialog`、`TabView` 实现与 PR #107 两项非阻塞跟进（分支 `neon/T3-UI-04-menu-dialog-tabview`，指向 `main`）
 
-状态：`in progress`（按已接受的 RFC-0014 §5–§7 完成 `Menu`/`MenuItem`/`MenuSeparator`/`Dialog`/`TabView` 实现、`LNV_WIDGETS_EXTENDED` 全部 7 个控件注册、Gallery 第 10 页 `Tabs & Overlays` 与三后端 Golden 更新，并落实 PR #107 两项非阻塞审查跟进。本机验证：Windows 全部 4 个预设 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `ui.*`（13/13，含新增 `ui.widgets.overlays` 与 `TabView` 100 次切页 0 堆分配/0 释放）、`app.gallery.*`（D3D11 + Vulkan lavapipe 16 张页面 Golden 均已目视复核、`app.gallery.multi_window_10` 零泄漏）、`lnv_all_cpp_unity`、`doc.skill.examples`、`test_metagen.py` 与 `check_repo.py`；Linux / macOS / Metal Golden / Android 待 CI 验证）。
+状态：`done (CI)`（PR #110 已合并入 `main`；按已接受的 RFC-0014 §5–§7 完成 `Menu`/`MenuItem`/`MenuSeparator`/`Dialog`/`TabView` 实现、`LNV_WIDGETS_EXTENDED` 全部 7 个控件注册、Gallery 第 10 页 `Tabs & Overlays` 与三后端 Golden 更新，并落实 PR #107 两项非阻塞审查跟进）。
 
 ### 做了什么
 - **PR #107 两项非阻塞跟进**：
@@ -22,7 +38,7 @@
   - `src/ui/widgets/widget_tab_view.c`（`TabView`）：非激活页保留全部状态且通过 `HIDDEN_BY_PARENT` 跳过测量/排列/绘制/命中/焦点/语义（切换时若焦点在被隐藏页则移出）、禁用页签跳过、`LNV_SEM_ACTION_SET_VALUE`（Int32/Float 及禁用项 `PRECONDITION`）、`onTabCloseRequested` 不自动销毁页节点、删页自动修正 `selectedIndex` 与 `onTabChange`、`Ctrl+Tab`/`Ctrl+Shift+Tab`、四方位 `tabPlacement`（含 RTL）与 `scroll`/`shrink` 溢出，稳态切页零堆分配。
 - **测试与 Gallery**：
   - `tests/ui/widgets/test_widgets_overlays.c`（`ui.widgets.overlays`）：4 组测试覆盖上述全部语义与 `TabView` 100 次 `Ctrl+Tab` 切页 **0 堆分配 / 0 realloc / 0 free**；
-  - `apps/gallery/gallery_pages.{h,c}` 与 `tests/apps/test_gallery.c`：新增第 10 页 `Tabs & Overlays`（3 页签 `TabView` + 可交互 `Menu`/子菜单 + 模态 `Dialog`），新增 3 张 Golden（`gallery_overlays_tabs_100`、`gallery_overlays_menu_100`、`gallery_overlays_dialog_dark_100`）并更新既有 13 张页的侧边栏（共 16×3 = 48 张 Gallery Golden，D3D11 与 Vulkan lavapipe 均已通过并目视复核，Metal 参考图已同步待 CI 验证）。
+  - `apps/gallery/gallery_pages.{h,c}` 与 `tests/apps/test_gallery.c`：新增第 10 页 `Tabs & Overlays`（3 页签 `TabView` + 可交互 `Menu`/子菜单 + 模态 `Dialog`），新增 3 张 Golden（`gallery_overlays_tabs_100`、`gallery_overlays_menu_100`、`gallery_overlays_dialog_dark_100`）并更新既有 13 张页的侧边栏（共 16×3 = 48 张 Gallery Golden，D3D11 与 Vulkan lavapipe 均已通过并目视复核，Metal CI 已过）。
 
 ---
 
