@@ -25,7 +25,12 @@
     "Tooltip": 23,
     "Window": 24,
     "ListView": 25,
-    "SplitView": 26
+    "SplitView": 26,
+    "Dialog": 27,
+    "Menu": 28,
+    "MenuItem": 29,
+    "MenuSeparator": 30,
+    "TabView": 31
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -126,7 +131,21 @@
     "scrollBarVisibility": 96,
     "selectionMode": 97,
     "splitterHitThickness": 98,
-    "splitterThickness": 99
+    "splitterThickness": 99,
+    "TabView.closable": 100,
+    "TabView.disabled": 101,
+    "TabView.iconName": 102,
+    "TabView.title": 103,
+    "checkable": 104,
+    "dismissible": 105,
+    "modal": 106,
+    "selectedIndex": 107,
+    "shortcutText": 108,
+    "showCloseButton": 109,
+    "submenu": 110,
+    "tabBarAlignment": 111,
+    "tabOverflow": 112,
+    "tabPlacement": 113
   },
   "events": {
     "onChange": 256,
@@ -136,7 +155,10 @@
     "onValueCommitted": 258,
     "onItemActivate": 259,
     "onResize": 260,
-    "onSelectionChange": 261
+    "onSelectionChange": 261,
+    "onClose": 262,
+    "onTabChange": 263,
+    "onTabCloseRequested": 264
   },
   "custom_states": {}
 }

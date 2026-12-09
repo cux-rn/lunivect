@@ -65,6 +65,17 @@
       "events": []
     },
     {
+      "name": "MenuSeparator",
+      "id": 30,
+      "base": "Node",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Non-focusable horizontal rule separating groups of items inside a Menu.",
+      "properties": [],
+      "events": []
+    },
+    {
       "name": "Absolute",
       "id": 3,
       "base": "Control",
@@ -140,6 +151,24 @@
         "wrap"
       ],
       "events": []
+    },
+    {
+      "name": "Dialog",
+      "id": 27,
+      "base": "Control",
+      "abstract": false,
+      "category": "container",
+      "content": "single",
+      "summary": "Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap.",
+      "properties": [
+        "title",
+        "modal",
+        "dismissible",
+        "showCloseButton"
+      ],
+      "events": [
+        "onClose"
+      ]
     },
     {
       "name": "Dock",
@@ -226,6 +255,38 @@
         "onSelectionChange",
         "onItemActivate",
         "onScroll"
+      ]
+    },
+    {
+      "name": "Menu",
+      "id": 28,
+      "base": "Control",
+      "abstract": false,
+      "category": "container",
+      "content": "multiple",
+      "summary": "Overlay menu container aligning MenuItem columns with keyboard navigation and cascading submenus.",
+      "properties": [],
+      "events": []
+    },
+    {
+      "name": "MenuItem",
+      "id": 29,
+      "base": "Control",
+      "abstract": false,
+      "category": "basic",
+      "content": "none",
+      "summary": "Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu.",
+      "properties": [
+        "text",
+        "iconName",
+        "command",
+        "shortcutText",
+        "checkable",
+        "checked",
+        "submenu"
+      ],
+      "events": [
+        "onClick"
       ]
     },
     {
@@ -387,6 +448,29 @@
       ]
     },
     {
+      "name": "TabView",
+      "id": 31,
+      "base": "Control",
+      "abstract": false,
+      "category": "container",
+      "content": "multiple",
+      "summary": "Multi-page tabbed container preserving inactive page state with attached tab metadata and keyboard switching.",
+      "properties": [
+        "selectedIndex",
+        "tabPlacement",
+        "tabBarAlignment",
+        "tabOverflow",
+        "TabView.title",
+        "TabView.iconName",
+        "TabView.closable",
+        "TabView.disabled"
+      ],
+      "events": [
+        "onTabChange",
+        "onTabCloseRequested"
+      ]
+    },
+    {
       "name": "Text",
       "id": 21,
       "base": "Control",
@@ -480,6 +564,10 @@
         "color.splitter.hover",
         "color.list.selected",
         "color.list.hover",
+        "color.surface.menu",
+        "color.surface.dialog",
+        "color.tab.active",
+        "color.tab.inactive",
         "font.size",
         "radius.sm",
         "radius.md",
@@ -515,6 +603,10 @@
         "color.splitter.hover",
         "color.list.selected",
         "color.list.hover",
+        "color.surface.menu",
+        "color.surface.dialog",
+        "color.tab.active",
+        "color.tab.inactive",
         "font.size",
         "radius.sm",
         "radius.md",
@@ -550,6 +642,10 @@
         "color.splitter.hover",
         "color.list.selected",
         "color.list.hover",
+        "color.surface.menu",
+        "color.surface.dialog",
+        "color.tab.active",
+        "color.tab.inactive",
         "font.size",
         "radius.sm",
         "radius.md",

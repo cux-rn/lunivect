@@ -4,9 +4,31 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-UI-04：`Menu`/`MenuItem`/`MenuSeparator`、`Dialog`、`TabView` 实现与 PR #107 两项非阻塞跟进（分支 `neon/T3-UI-04-menu-dialog-tabview`，指向 `main`）
+
+状态：`in progress`（按已接受的 RFC-0014 §5–§7 完成 `Menu`/`MenuItem`/`MenuSeparator`/`Dialog`/`TabView` 实现、`LNV_WIDGETS_EXTENDED` 全部 7 个控件注册、Gallery 第 10 页 `Tabs & Overlays` 与三后端 Golden 更新，并落实 PR #107 两项非阻塞审查跟进。本机验证：Windows 全部 4 个预设 `win-msvc-debug`、`win-clang-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `ui.*`（13/13，含新增 `ui.widgets.overlays` 与 `TabView` 100 次切页 0 堆分配/0 释放）、`app.gallery.*`（D3D11 + Vulkan lavapipe 16 张页面 Golden 均已目视复核、`app.gallery.multi_window_10` 零泄漏）、`lnv_all_cpp_unity`、`doc.skill.examples`、`test_metagen.py` 与 `check_repo.py`；Linux / macOS / Metal Golden / Android 待 CI 验证）。
+
+### 做了什么
+- **PR #107 两项非阻塞跟进**：
+  1. `src/ui/widgets/widget_list_view.c`：`LNV_LIST_CHANGE_MOVE` 当当前滚动锚点本身落在被移动区间 `[from, from+cnt)` 内时，改选首个可见非移动行作为滚动锚点（不再随被移走的行跳至末尾），在 `tests/ui/widgets/test_widgets_extended.c` 补测把顶部可见锚点行移至末尾视口偏移稳定；
+  2. `src/ui/ui_tree.c`、`src/ui/ui_internal.h`、`src/ui/widgets/widget_list_view.c`：新增树内部辅助函数 `lnv_uitree_move_child_before_`，替换 `widget_list_view.c` 中直接改写兄弟链表的代码。
+- **元数据、主题令牌与公共 C API（RFC-0014 §5–§7）**：
+  - 新增 `metadata/widgets/{Menu,MenuItem,MenuSeparator,Dialog,TabView}.json`，追加 `metadata/ids.json`（控件 27–31、属性 100–113、事件 262–264），在 `metadata/themes/{light,dark,high_contrast}.json` 补充 `color.surface.menu`、`color.surface.dialog`、`color.tab.active`、`color.tab.inactive` 及控件默认规则，重生成全部 43 份元数据产物与 10 份 API 参考文档；
+  - `include/lunivect/ui.h`：新增 `lnv_menu_open`、`lnv_menu_open_context`、`lnv_menu_close`、`LNV_DIALOG_RESULT_{NONE,ACCEPT,CANCEL}`、`LnvDialogCloseEventArgs`、`lnv_dialog_open`、`lnv_dialog_close`、`lnv_dialog_is_open`、`LnvTabChangeEventArgs`、`LnvTabCloseEventArgs`；
+  - `src/ui/ui_internal.h`、`ui_tree.c`、`ui_popup.c`、`ui_events.c`、`ui_draw.c`、`ui_semantics.c`、`ui_registry.c`、`ui_layout.c`：新增 `LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT` 贯穿绘制/命中/焦点/语义/脱离清理；弹窗支持视口居中同时沿锚点继承主题与 RTL（`center_in_viewport`）以及模态遮罩点击吸收（不再穿透底层按钮）；`LNV_WIDGETS_EXTENDED` 注册全部 7 个 Phase 3 扩展控件。
+- **控件实现**：
+  - `src/ui/widgets/widget_menu.c`（`Menu`/`MenuItem`/`MenuSeparator`）：对齐图标/标签/快捷键/子菜单箭头四列、150 ms 悬停延时开合级联子菜单、循环引用 `LNV_ERR_PRECONDITION` 检测、非持有 `submenu` 节点（销毁父菜单不销毁子菜单）、`LnvCommand` 禁用/默认标签/快捷键联动与单次执行、`checkable` 切换、键盘导航与 `Esc`/外部点击整链关闭还原焦点、`LNV_SEM_ACTION_CLICK`；
+  - `src/ui/widgets/widget_dialog.c`（`Dialog`）：`modal` 启用 `LNV_POPUP_MODAL | LNV_POPUP_SCRIM`（`dismissible` 叠加 `LNV_POPUP_LIGHT_DISMISS`）与 Tab 焦点闭环（无聚焦后代时退回聚焦 Dialog 自身）；非模态对话框不叠加 `LIGHT_DISMISS`（底层主窗口点击照常生效且不关闭对话框，仅焦点位于对话框内按 Esc 时以 `LNV_DIALOG_RESULT_CANCEL` / `LNV_POPUP_CLOSE_ESCAPE` 关闭，PR #110 审查修正）；标题栏关闭按钮、程序关闭携带自定义 `int32_t result` 派发 `LNV_UI_EVENT_CLOSE`、嵌套对话框 LIFO 焦点还原；同步更新 `docs/rfc/0014-phase3-widgets-and-list-model.md` §5.4 叶子菜单项“先关闭恢复焦点再执行命令”顺序；
+  - `src/ui/widgets/widget_tab_view.c`（`TabView`）：非激活页保留全部状态且通过 `HIDDEN_BY_PARENT` 跳过测量/排列/绘制/命中/焦点/语义（切换时若焦点在被隐藏页则移出）、禁用页签跳过、`LNV_SEM_ACTION_SET_VALUE`（Int32/Float 及禁用项 `PRECONDITION`）、`onTabCloseRequested` 不自动销毁页节点、删页自动修正 `selectedIndex` 与 `onTabChange`、`Ctrl+Tab`/`Ctrl+Shift+Tab`、四方位 `tabPlacement`（含 RTL）与 `scroll`/`shrink` 溢出，稳态切页零堆分配。
+- **测试与 Gallery**：
+  - `tests/ui/widgets/test_widgets_overlays.c`（`ui.widgets.overlays`）：4 组测试覆盖上述全部语义与 `TabView` 100 次 `Ctrl+Tab` 切页 **0 堆分配 / 0 realloc / 0 free**；
+  - `apps/gallery/gallery_pages.{h,c}` 与 `tests/apps/test_gallery.c`：新增第 10 页 `Tabs & Overlays`（3 页签 `TabView` + 可交互 `Menu`/子菜单 + 模态 `Dialog`），新增 3 张 Golden（`gallery_overlays_tabs_100`、`gallery_overlays_menu_100`、`gallery_overlays_dialog_dark_100`）并更新既有 13 张页的侧边栏（共 16×3 = 48 张 Gallery Golden，D3D11 与 Vulkan lavapipe 均已通过并目视复核，Metal 参考图已同步待 CI 验证）。
+
+---
+
 ## 2026-12-09 · Neon · T3-UI-03：`ListView`、`LnvListModel` 与 `SplitView` 实现及 PR #107 审查修改（分支 `neon/T3-UI-03-listview-splitview`，指向 `main`）
 
-状态：`in progress`（按已接受的 RFC-0014 完成实现并完成 PR #107 全部 16 条审查意见；已由 Claude 审查通过并打 `merge-on-green`，合并 `origin/main`（含 PR #105/#106）解决 `HANDOFF.md` 冲突）。
+状态：`done (CI)`（PR #107 已合并入 `main`；合并 `origin/main` 解决 PR #105 带来的 `HANDOFF.md` 冲突后 CI 12/12 全绿自动合并）。
 
 ### 做了什么
 - **PR #107 审查修改（16 条逐项落实）**：

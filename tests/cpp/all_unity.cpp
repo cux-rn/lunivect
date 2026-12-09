@@ -60,6 +60,9 @@
 #  include "../../src/ui/widgets/widget_text_field.c"
 #  include "../../src/ui/widgets/widget_list_view.c"
 #  include "../../src/ui/widgets/widget_split_view.c"
+#  include "../../src/ui/widgets/widget_menu.c"
+#  include "../../src/ui/widgets/widget_dialog.c"
+#  include "../../src/ui/widgets/widget_tab_view.c"
 #endif
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"

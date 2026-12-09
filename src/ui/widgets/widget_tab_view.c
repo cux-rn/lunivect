@@ -1,0 +1,910 @@
+/*
+ * Lunivect UI - Phase 3 TabView widget (T3-UI-04, RFC-0014 §7).
+ * SPDX-License-Identifier: MIT
+ */
+#include "widget_common.h"
+
+#include <math.h>
+#include <string.h>
+
+#define LNV_WTAB_BAR_H           32.0f
+#define LNV_WTAB_SIDE_BAR_W      148.0f
+#define LNV_WTAB_PAD_X           12.0f
+#define LNV_WTAB_ICON_SZ         14.0f
+#define LNV_WTAB_CLOSE_SZ        16.0f
+#define LNV_WTAB_ARROW_SZ        24.0f
+#define LNV_WTAB_MIN_SHRINK_W    44.0f
+#define LNV_WTAB_WHEEL_STEP      48.0f
+
+typedef struct LnvUiTabSlot_ {
+    LnvUiTextCache_ tc;
+    LnvRect rect;
+    LnvRect close_rect;
+    float natural_extent;
+    bool has_icon;
+    bool closable;
+    bool disabled;
+} LnvUiTabSlot_;
+
+typedef struct LnvUiTabViewState_ {
+    LnvVec slots; /* LnvUiTabSlot_, monotonic growth (0 steady-state allocs on tab switch) */
+    int32_t last_selected;
+    int32_t hovered_tab;
+    int32_t hovered_close;
+    int32_t pressed_tab;
+    int32_t pressed_close;
+    float bar_scroll;
+    float bar_content_extent;
+    float bar_viewport_extent;
+    LnvRect bar_rect;
+    LnvRect body_rect;
+    LnvRect arrow_prev_rect;
+    LnvRect arrow_next_rect;
+    bool has_arrows;
+    bool vertical_bar;
+    bool suppressing_change;
+} LnvUiTabViewState_;
+
+/* ==== Helpers ================================================================================ */
+
+static bool lnv_wtab_pt_in_(LnvVec2 pt, LnvRect r)
+{
+    return r.w > 0.0f && r.h > 0.0f && pt.x >= r.x && pt.y >= r.y && pt.x < r.x + r.w && pt.y < r.y + r.h;
+}
+
+static int32_t lnv_wtab_int_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, int32_t def_v)
+{
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pid);
+    LnvValue v;
+    if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) return def_v;
+    (void)lnv_uiprop_eval_(ui, n, pe, &v);
+    return v.type == LNV_VALUE_INT32 ? v.u.i : def_v;
+}
+
+static uint32_t lnv_wtab_enum_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, uint32_t def_v)
+{
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pid);
+    LnvValue v;
+    if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) return def_v;
+    (void)lnv_uiprop_eval_(ui, n, pe, &v);
+    return v.type == LNV_VALUE_ENUM ? v.u.bits : def_v;
+}
+
+static bool lnv_wtab_child_bool_(const LnvUi *ui, const LnvUiNode_ *cn, LnvPropId pid, bool def_v)
+{
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pid);
+    LnvValue v;
+    if (pe == NULL || cn == NULL) return def_v;
+    (void)lnv_uiprop_eval_(ui, cn, pe, &v);
+    return v.type == LNV_VALUE_BOOL ? v.u.b : def_v;
+}
+
+static const char *lnv_wtab_child_str_(const LnvUi *ui, const LnvUiNode_ *cn, LnvPropId pid, size_t *out_len)
+{
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pid);
+    LnvValue v;
+    if (out_len != NULL) *out_len = 0u;
+    if (pe == NULL || cn == NULL) return "";
+    (void)lnv_uiprop_eval_(ui, cn, pe, &v);
+    if (v.type == LNV_VALUE_STRING && v.u.str.ptr != NULL) {
+        if (out_len != NULL) *out_len = v.u.str.len;
+        return v.u.str.ptr;
+    }
+    return "";
+}
+
+static LnvUiNode_ *lnv_wtab_child_at_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t index)
+{
+    LnvNode ch;
+    uint32_t i = 0u;
+    if (n == NULL) return NULL;
+    ch = n->first_child;
+    while (ch.id != 0u) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        if (cn == NULL) break;
+        if (i == index) return cn;
+        i++;
+        ch = cn->next_sibling;
+    }
+    return NULL;
+}
+
+static bool lnv_wtab_is_page_disabled_(const LnvUi *ui, const LnvUiNode_ *cn)
+{
+    return cn == NULL || lnv_wtab_child_bool_(ui, cn, LNV_PROP_TAB_VIEW_DISABLED, false);
+}
+
+static int32_t lnv_wtab_find_nearest_enabled_(const LnvUi *ui, const LnvUiNode_ *n, int32_t start_idx, int dir)
+{
+    int32_t cnt = (int32_t)n->child_count;
+    int32_t i;
+    if (cnt <= 0) return -1;
+    if (dir >= 0) {
+        for (i = start_idx < 0 ? 0 : start_idx; i < cnt; ++i) {
+            if (!lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)i))) return i;
+        }
+        for (i = (start_idx >= cnt ? cnt - 1 : start_idx - 1); i >= 0; --i) {
+            if (!lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)i))) return i;
+        }
+    } else {
+        for (i = (start_idx >= cnt ? cnt - 1 : start_idx); i >= 0; --i) {
+            if (!lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)i))) return i;
+        }
+        for (i = start_idx < 0 ? 0 : start_idx + 1; i < cnt; ++i) {
+            if (!lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)i))) return i;
+        }
+    }
+    return -1;
+}
+
+static int32_t lnv_wtab_step_enabled_(const LnvUi *ui, const LnvUiNode_ *n, int32_t cur, int step, bool wrap)
+{
+    int32_t cnt = (int32_t)n->child_count;
+    int32_t k, idx;
+    if (cnt <= 0) return -1;
+    idx = cur;
+    for (k = 0; k < cnt; ++k) {
+        idx += step;
+        if (idx >= cnt) {
+            if (!wrap) return cur;
+            idx = 0;
+        } else if (idx < 0) {
+            if (!wrap) return cur;
+            idx = cnt - 1;
+        }
+        if (!lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)idx))) {
+            return idx;
+        }
+    }
+    return cur;
+}
+
+static int32_t lnv_wtab_effective_selected_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    int32_t raw = lnv_wtab_int_prop_(ui, n, LNV_PROP_SELECTED_INDEX, 0);
+    int32_t cnt = (int32_t)n->child_count;
+    if (cnt <= 0 || raw < 0) return -1;
+    if (raw >= cnt) raw = cnt - 1;
+    if (lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)raw))) {
+        return lnv_wtab_find_nearest_enabled_(ui, n, raw, +1);
+    }
+    return raw;
+}
+
+static void lnv_wtab_sync_child_visibility_(LnvUi *ui, LnvUiNode_ *n, int32_t active_idx)
+{
+    LnvNode ch = n->first_child;
+    int32_t idx = 0;
+    while (ch.id != 0u) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        if (cn == NULL) break;
+        if (idx == active_idx) {
+            if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
+                cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT);
+                lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
+                                                    LNV_UI_DIRTY_SEMANTICS);
+            }
+        } else {
+            if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
+                cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+                if (ui->focused_node.id != 0u && lnv_uiev_is_ancestor_ext_(ui, ch, ui->focused_node)) {
+                    (void)lnv_node_focus(ui, n->self_handle, LNV_FOCUS_PROGRAM);
+                }
+                lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+            }
+        }
+        idx++;
+        ch = cn->next_sibling;
+    }
+}
+
+static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bool emit_event)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_h);
+    LnvUiTabViewState_ *st;
+    int32_t old_idx;
+    if (n == NULL) return;
+    st = (LnvUiTabViewState_ *)n->widget_state;
+    if (st == NULL) return;
+
+    old_idx = st->last_selected;
+    if (new_idx >= 0 && (uint32_t)new_idx < n->child_count) {
+        if (lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)new_idx))) return;
+    }
+
+    st->suppressing_change = true;
+    (void)lnv_node_set_int(ui, tab_h, LNV_PROP_SELECTED_INDEX, new_idx);
+    st->suppressing_change = false;
+    n = lnv_ui_get_node_(ui, tab_h);
+    if (n == NULL) return;
+    st->last_selected = new_idx;
+    lnv_wtab_sync_child_visibility_(ui, n, new_idx);
+    lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
+                                       LNV_UI_DIRTY_SEMANTICS);
+
+    if (emit_event && new_idx != old_idx) {
+        LnvTabChangeEventArgs args;
+        args.old_index = old_idx;
+        args.new_index = new_idx;
+        (void)lnv_uiev_dispatch_ext_(ui, tab_h, LNV_UI_EVENT_TAB_CHANGE, LNV_ROUTING_BUBBLE, &args);
+    }
+}
+
+static void lnv_wtab_request_close_(LnvUi *ui, LnvNode tab_h, int32_t idx)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_h);
+    const LnvUiNode_ *cn;
+    LnvTabCloseEventArgs args;
+    if (n == NULL || idx < 0 || (uint32_t)idx >= n->child_count) return;
+    cn = lnv_wtab_child_at_(ui, n, (uint32_t)idx);
+    if (cn == NULL || !lnv_wtab_child_bool_(ui, cn, LNV_PROP_TAB_VIEW_CLOSABLE, false)) return;
+    args.index = idx;
+    args.page = cn->self_handle;
+    (void)lnv_uiev_dispatch_ext_(ui, tab_h, LNV_UI_EVENT_TAB_CLOSE_REQUESTED, LNV_ROUTING_BUBBLE, &args);
+}
+
+static LnvResult lnv_wtab_ensure_slots_(LnvUi *ui, LnvUiTabViewState_ *st, uint32_t count)
+{
+    while (st->slots.count < (size_t)count) {
+        LnvUiTabSlot_ zero;
+        LnvResult r;
+        memset(&zero, 0, sizeof(zero));
+        r = lnv_vec_push(&st->slots, &zero);
+        if (r != LNV_OK) return r;
+    }
+    (void)ui;
+    return LNV_OK;
+}
+
+static uint32_t lnv_wtab_resolved_placement_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    uint32_t p = lnv_wtab_enum_prop_(ui, n, LNV_PROP_TAB_PLACEMENT, 0u);
+    bool is_rtl = (n->layout_cache.direction == 2u);
+    /* 0=top, 1=bottom, 2=start(left in LTR / right in RTL), 3=end(right in LTR / left in RTL) */
+    if (is_rtl) {
+        if (p == 2u) return 3u;
+        if (p == 3u) return 2u;
+    }
+    return p;
+}
+
+/* ==== Internal Hooks ========================================================================= */
+
+void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index)
+{
+    LnvUiTabViewState_ *st;
+    int32_t cur_sel, next_sel;
+    if (tab_node == NULL || tab_node->widget_state == NULL) return;
+    st = (LnvUiTabViewState_ *)tab_node->widget_state;
+    cur_sel = st->last_selected;
+    if (tab_node->child_count == 0u) {
+        next_sel = -1;
+    } else if ((int32_t)removed_index < cur_sel) {
+        next_sel = cur_sel - 1;
+    } else if ((int32_t)removed_index == cur_sel) {
+        next_sel = lnv_wtab_find_nearest_enabled_(ui, tab_node, (int32_t)removed_index, +1);
+    } else {
+        next_sel = cur_sel;
+    }
+    if (next_sel != cur_sel) {
+        lnv_wtab_select_index_(ui, tab_node->self_handle, next_sel, true);
+    } else {
+        lnv_wtab_sync_child_visibility_(ui, tab_node, next_sel);
+    }
+}
+
+LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_node);
+    int32_t idx;
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    if (arg->type == LNV_VALUE_INT32) {
+        idx = arg->u.i;
+    } else if (arg->type == LNV_VALUE_FLOAT && isfinite(arg->u.f)) {
+        idx = (int32_t)lroundf(arg->u.f);
+    } else {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "TabView SET_VALUE expects Int32 or Float index");
+    }
+    if (idx < 0 || (uint32_t)idx >= n->child_count) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "TabView SET_VALUE index %d out of range", (int)idx);
+    }
+    if (lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)idx))) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "TabView SET_VALUE target tab %d is disabled", (int)idx);
+    }
+    lnv_wtab_select_index_(ui, tab_node, idx, true);
+    return LNV_OK;
+}
+
+/* ==== Widget Callbacks ======================================================================= */
+
+static LnvResult lnv_wtab_init_(const LnvWidgetSelf *self)
+{
+    LnvUiTabViewState_ *st = (LnvUiTabViewState_ *)self->state;
+    memset(st, 0, sizeof(*st));
+    lnv_vec_init(&st->slots, self->ui->alloc, sizeof(LnvUiTabSlot_), LNV_ALIGNOF(LnvUiTabSlot_));
+    st->last_selected = 0;
+    st->hovered_tab = -1;
+    st->hovered_close = -1;
+    st->pressed_tab = -1;
+    st->pressed_close = -1;
+    return LNV_OK;
+}
+
+static void lnv_wtab_fini_(const LnvWidgetSelf *self)
+{
+    LnvUiTabViewState_ *st = (LnvUiTabViewState_ *)self->state;
+    size_t i;
+    for (i = 0u; i < st->slots.count; ++i) {
+        LnvUiTabSlot_ *sl = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, i);
+        lnv_w_text_cache_fini_(self->ui, &sl->tc);
+    }
+    lnv_vec_destroy(&st->slots);
+}
+
+static LnvMeasureResult lnv_wtab_measure_(const LnvWidgetSelf *self, LnvConstraints constraints)
+{
+    LnvUi *ui = self->ui;
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvUiTabViewState_ *st = (LnvUiTabViewState_ *)self->state;
+    LnvMeasureResult res;
+    uint32_t place, i;
+    bool vert;
+    int32_t active_idx;
+    float bar_w = 0.0f, bar_h = 0.0f, body_w = 0.0f, body_h = 0.0f;
+    float sum_tab_w = 0.0f;
+    LnvNode ch;
+
+    res.size = lnv_vec2(0.0f, 0.0f);
+    res.baseline = 0.0f;
+    if (n == NULL) return res;
+
+    place = lnv_wtab_resolved_placement_(ui, n);
+    vert = (place == 2u || place == 3u);
+    st->vertical_bar = vert;
+
+    active_idx = lnv_wtab_effective_selected_(ui, n);
+    st->last_selected = active_idx;
+    lnv_wtab_sync_child_visibility_(ui, n, active_idx);
+
+    if (lnv_wtab_ensure_slots_(ui, st, n->child_count) != LNV_OK) {
+        ui->layout_error = LNV_ERR_OUT_OF_MEMORY;
+        return res;
+    }
+
+    ch = n->first_child;
+    for (i = 0u; i < n->child_count && ch.id != 0u; ++i) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        LnvUiTabSlot_ *sl = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, i);
+        size_t tlen = 0u, ilen = 0u;
+        const char *title;
+        LnvUiTextParams_ tp;
+        LnvMeasureResult tm;
+        float w;
+        if (cn == NULL) break;
+        title = lnv_wtab_child_str_(ui, cn, LNV_PROP_TAB_VIEW_TITLE, &tlen);
+        (void)lnv_wtab_child_str_(ui, cn, LNV_PROP_TAB_VIEW_ICON_NAME, &ilen);
+        sl->has_icon = (ilen > 0u);
+        sl->closable = lnv_wtab_child_bool_(ui, cn, LNV_PROP_TAB_VIEW_CLOSABLE, false);
+        sl->disabled = lnv_wtab_child_bool_(ui, cn, LNV_PROP_TAB_VIEW_DISABLED, false);
+
+        memset(&tp, 0, sizeof(tp));
+        tp.text = title;
+        tp.text_len = tlen;
+        tp.max_width = INFINITY;
+        tp.max_lines = 1u;
+        tm = lnv_w_text_cache_measure_(ui, n, &sl->tc, &tp);
+
+        w = LNV_WTAB_PAD_X * 2.0f + tm.size.x + (sl->has_icon ? LNV_WTAB_ICON_SZ + 6.0f : 0.0f) +
+            (sl->closable ? LNV_WTAB_CLOSE_SZ + 6.0f : 0.0f);
+        if (w < 64.0f) w = 64.0f;
+        sl->natural_extent = vert ? LNV_WTAB_BAR_H : w;
+        sum_tab_w += sl->natural_extent;
+        ch = cn->next_sibling;
+    }
+
+    if (vert) {
+        bar_w = LNV_WTAB_SIDE_BAR_W;
+        bar_h = sum_tab_w;
+    } else {
+        bar_w = sum_tab_w;
+        bar_h = LNV_WTAB_BAR_H;
+    }
+
+    /* Measure ONLY the active page child (RFC-0014 §7.2). */
+    if (active_idx >= 0 && (uint32_t)active_idx < n->child_count) {
+        LnvUiNode_ *ac = lnv_wtab_child_at_(ui, n, (uint32_t)active_idx);
+        if (ac != NULL && ac->layout_cache.visibility == 0u) {
+            LnvConstraints cc;
+            LnvMeasureResult cm;
+            float aw = isfinite(constraints.max_width) ? fmaxf(0.0f, constraints.max_width - (vert ? bar_w : 0.0f)) : INFINITY;
+            float ah = isfinite(constraints.max_height) ? fmaxf(0.0f, constraints.max_height - (vert ? 0.0f : bar_h)) : INFINITY;
+            cc.min_width = 0.0f;
+            cc.min_height = 0.0f;
+            cc.max_width = aw;
+            cc.max_height = ah;
+            cm = lnv_widget_measure_child(self, ac->self_handle, cc);
+            body_w = cm.size.x;
+            body_h = cm.size.y;
+        }
+    }
+
+    {
+        float cw = vert ? (bar_w + body_w) : fmaxf(bar_w, body_w);
+        float ch_sz = vert ? fmaxf(bar_h, body_h) : (bar_h + body_h);
+        res.size.x = fminf(fmaxf(cw, constraints.min_width), constraints.max_width);
+        res.size.y = fminf(fmaxf(ch_sz, constraints.min_height), constraints.max_height);
+    }
+    return res;
+}
+
+static void lnv_wtab_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
+{
+    LnvUi *ui = self->ui;
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvUiTabViewState_ *st = (LnvUiTabViewState_ *)self->state;
+    LnvRect cr = content_rect;
+    uint32_t place, align, overflow, cnt, i;
+    bool vert, is_rtl;
+    float total_nat = 0.0f, vp_ext, pos, scale = 1.0f;
+    int32_t active_idx;
+
+    if (n == NULL) return;
+    place = lnv_wtab_resolved_placement_(ui, n);
+    align = lnv_wtab_enum_prop_(ui, n, LNV_PROP_TAB_BAR_ALIGNMENT, 0u);
+    overflow = lnv_wtab_enum_prop_(ui, n, LNV_PROP_TAB_OVERFLOW, 0u);
+    vert = (place == 2u || place == 3u);
+    is_rtl = (n->layout_cache.direction == 2u);
+    st->vertical_bar = vert;
+
+    if (place == 0u) {
+        st->bar_rect = lnv_rect(cr.x, cr.y, cr.w, fminf(LNV_WTAB_BAR_H, cr.h));
+        st->body_rect = lnv_rect(cr.x, cr.y + st->bar_rect.h, cr.w, fmaxf(0.0f, cr.h - st->bar_rect.h));
+    } else if (place == 1u) {
+        float bh = fminf(LNV_WTAB_BAR_H, cr.h);
+        st->body_rect = lnv_rect(cr.x, cr.y, cr.w, fmaxf(0.0f, cr.h - bh));
+        st->bar_rect = lnv_rect(cr.x, cr.y + st->body_rect.h, cr.w, bh);
+    } else if (place == 2u) {
+        float bw = fminf(LNV_WTAB_SIDE_BAR_W, cr.w);
+        st->bar_rect = lnv_rect(cr.x, cr.y, bw, cr.h);
+        st->body_rect = lnv_rect(cr.x + bw, cr.y, fmaxf(0.0f, cr.w - bw), cr.h);
+    } else {
+        float bw = fminf(LNV_WTAB_SIDE_BAR_W, cr.w);
+        st->body_rect = lnv_rect(cr.x, cr.y, fmaxf(0.0f, cr.w - bw), cr.h);
+        st->bar_rect = lnv_rect(cr.x + st->body_rect.w, cr.y, bw, cr.h);
+    }
+
+    cnt = n->child_count;
+    if (cnt > (uint32_t)st->slots.count) cnt = (uint32_t)st->slots.count;
+    for (i = 0u; i < cnt; ++i) {
+        total_nat += LNV_VEC_AT(&st->slots, LnvUiTabSlot_, i)->natural_extent;
+    }
+
+    vp_ext = vert ? st->bar_rect.h : st->bar_rect.w;
+    st->bar_content_extent = total_nat;
+    st->has_arrows = (overflow == 0u && total_nat > vp_ext + 0.5f && vp_ext > LNV_WTAB_ARROW_SZ * 2.0f + 16.0f);
+    if (st->has_arrows) {
+        if (vert) {
+            st->arrow_prev_rect = lnv_rect(st->bar_rect.x, st->bar_rect.y, st->bar_rect.w, LNV_WTAB_ARROW_SZ);
+            st->arrow_next_rect = lnv_rect(st->bar_rect.x, st->bar_rect.y + st->bar_rect.h - LNV_WTAB_ARROW_SZ,
+                                           st->bar_rect.w, LNV_WTAB_ARROW_SZ);
+        } else {
+            st->arrow_prev_rect = lnv_rect(st->bar_rect.x, st->bar_rect.y, LNV_WTAB_ARROW_SZ, st->bar_rect.h);
+            st->arrow_next_rect = lnv_rect(st->bar_rect.x + st->bar_rect.w - LNV_WTAB_ARROW_SZ, st->bar_rect.y,
+                                           LNV_WTAB_ARROW_SZ, st->bar_rect.h);
+        }
+        vp_ext -= LNV_WTAB_ARROW_SZ * 2.0f;
+    } else {
+        st->arrow_prev_rect = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+        st->arrow_next_rect = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    st->bar_viewport_extent = vp_ext;
+
+    if (overflow == 1u && total_nat > vp_ext && total_nat > 0.0f) {
+        scale = vp_ext / total_nat;
+        st->bar_scroll = 0.0f;
+    } else {
+        float max_s = fmaxf(0.0f, total_nat - vp_ext);
+        if (st->bar_scroll < 0.0f) st->bar_scroll = 0.0f;
+        if (st->bar_scroll > max_s) st->bar_scroll = max_s;
+    }
+
+    {
+        float origin = (vert ? st->bar_rect.y : st->bar_rect.x) + (st->has_arrows ? LNV_WTAB_ARROW_SZ : 0.0f);
+        float used_ext = total_nat * scale;
+        float free_ext = fmaxf(0.0f, vp_ext - used_ext);
+        float start_off = 0.0f;
+        if (align == 1u) start_off = free_ext * 0.5f;
+        else if (align == 2u) start_off = free_ext;
+        pos = origin + start_off - st->bar_scroll;
+
+        for (i = 0u; i < cnt; ++i) {
+            uint32_t draw_idx = (!vert && is_rtl) ? (cnt - 1u - i) : i;
+            LnvUiTabSlot_ *sl = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, draw_idx);
+            float ext = (align == 3u && cnt > 0u && total_nat <= vp_ext) ? (vp_ext / (float)cnt) : (sl->natural_extent * scale);
+            if (overflow == 1u && ext < LNV_WTAB_MIN_SHRINK_W && !vert) ext = LNV_WTAB_MIN_SHRINK_W;
+            if (vert) {
+                sl->rect = lnv_rect(st->bar_rect.x, pos, st->bar_rect.w, ext);
+            } else {
+                sl->rect = lnv_rect(pos, st->bar_rect.y, ext, st->bar_rect.h);
+            }
+            if (sl->closable) {
+                float cx = is_rtl ? (sl->rect.x + 6.0f) : (sl->rect.x + sl->rect.w - LNV_WTAB_CLOSE_SZ - 6.0f);
+                float cy = sl->rect.y + (sl->rect.h - LNV_WTAB_CLOSE_SZ) * 0.5f;
+                sl->close_rect = lnv_rect(cx, cy, LNV_WTAB_CLOSE_SZ, LNV_WTAB_CLOSE_SZ);
+            } else {
+                sl->close_rect = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+            }
+            pos += ext;
+        }
+    }
+
+    /* Arrange ONLY the active page child. */
+    active_idx = lnv_wtab_effective_selected_(ui, n);
+    if (active_idx >= 0 && (uint32_t)active_idx < n->child_count) {
+        LnvUiNode_ *ac = lnv_wtab_child_at_(ui, n, (uint32_t)active_idx);
+        if (ac != NULL && ac->layout_cache.visibility == 0u) {
+            lnv_widget_arrange_child(self, ac->self_handle, st->body_rect);
+        }
+    }
+}
+
+static void lnv_wtab_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    const LnvUiTabViewState_ *st = (const LnvUiTabViewState_ *)self->state;
+    LnvColor8 bg_bar, bg_active, bg_hover, border_col, fg, muted, disabled_col, accent;
+    LnvRect bar_abs, tabs_clip;
+    uint32_t cnt, i, place;
+    int32_t active_idx;
+    bool is_rtl;
+
+    if (n == NULL) return;
+    bg_bar = lnv_w_theme_color_(ui, n, "color.tab.inactive", lnv_color8(239u, 242u, 246u, 255u));
+    bg_active = lnv_w_theme_color_(ui, n, "color.tab.active", lnv_color8(255u, 255u, 255u, 255u));
+    bg_hover = lnv_w_theme_color_(ui, n, "color.surfaceHover", lnv_color8(230u, 234u, 240u, 255u));
+    border_col = lnv_w_theme_color_(ui, n, "color.border", lnv_color8(203u, 210u, 220u, 255u));
+    fg = lnv_w_effective_fg_(ui, n);
+    muted = lnv_w_theme_color_(ui, n, "color.textMuted", lnv_color8(90u, 100u, 114u, 255u));
+    disabled_col = lnv_w_theme_color_(ui, n, "color.textDisabled", lnv_color8(154u, 164u, 178u, 255u));
+    accent = lnv_w_theme_color_(ui, n, "color.accent", lnv_color8(37u, 99u, 235u, 255u));
+    place = lnv_wtab_resolved_placement_(ui, n);
+    is_rtl = (n->layout_cache.direction == 2u);
+    active_idx = st->last_selected;
+
+    LnvPaint p_bar = lnv_paint_solid(bg_bar);
+    LnvPaint p_active = lnv_paint_solid(bg_active);
+    LnvPaint p_hover = lnv_paint_solid(bg_hover);
+    LnvPaint p_border = lnv_paint_solid(border_col);
+    LnvPaint p_accent = lnv_paint_solid(accent);
+    bar_abs = lnv_rect(bounds.x + st->bar_rect.x, bounds.y + st->bar_rect.y, st->bar_rect.w, st->bar_rect.h);
+    lnv_canvas_fill_rect(canvas, bar_abs, &p_bar);
+
+    /* Separator between tab bar and body */
+    if (place == 0u) {
+        lnv_canvas_fill_rect(canvas, lnv_rect(bar_abs.x, bar_abs.y + bar_abs.h - 1.0f, bar_abs.w, 1.0f), &p_border);
+    } else if (place == 1u) {
+        lnv_canvas_fill_rect(canvas, lnv_rect(bar_abs.x, bar_abs.y, bar_abs.w, 1.0f), &p_border);
+    } else if (place == 2u) {
+        lnv_canvas_fill_rect(canvas, lnv_rect(bar_abs.x + bar_abs.w - 1.0f, bar_abs.y, 1.0f, bar_abs.h), &p_border);
+    } else {
+        lnv_canvas_fill_rect(canvas, lnv_rect(bar_abs.x, bar_abs.y, 1.0f, bar_abs.h), &p_border);
+    }
+
+    tabs_clip = bar_abs;
+    if (st->has_arrows) {
+        if (st->vertical_bar) {
+            tabs_clip.y += LNV_WTAB_ARROW_SZ;
+            tabs_clip.h = fmaxf(0.0f, tabs_clip.h - LNV_WTAB_ARROW_SZ * 2.0f);
+        } else {
+            tabs_clip.x += LNV_WTAB_ARROW_SZ;
+            tabs_clip.w = fmaxf(0.0f, tabs_clip.w - LNV_WTAB_ARROW_SZ * 2.0f);
+        }
+    }
+
+    lnv_canvas_push_clip_rect(canvas, tabs_clip);
+    cnt = n->child_count;
+    if (cnt > (uint32_t)st->slots.count) cnt = (uint32_t)st->slots.count;
+    for (i = 0u; i < cnt; ++i) {
+        const LnvUiTabSlot_ *sl = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, i);
+        const LnvUiNode_ *cn = lnv_wtab_child_at_(ui, n, i);
+        LnvRect tr = lnv_rect(bounds.x + sl->rect.x, bounds.y + sl->rect.y, sl->rect.w, sl->rect.h);
+        bool is_sel = ((int32_t)i == active_idx);
+        bool is_hov = ((int32_t)i == st->hovered_tab && !sl->disabled);
+        LnvColor8 tcol = sl->disabled ? disabled_col : (is_sel ? fg : muted);
+        float text_x;
+
+        if (is_sel) {
+            lnv_canvas_fill_rect(canvas, tr, &p_active);
+            if (place == 0u) {
+                lnv_canvas_fill_rect(canvas, lnv_rect(tr.x, tr.y + tr.h - 2.0f, tr.w, 2.0f), &p_accent);
+            } else if (place == 1u) {
+                lnv_canvas_fill_rect(canvas, lnv_rect(tr.x, tr.y, tr.w, 2.0f), &p_accent);
+            } else if (place == 2u) {
+                lnv_canvas_fill_rect(canvas, lnv_rect(tr.x + tr.w - 2.0f, tr.y, 2.0f, tr.h), &p_accent);
+            } else {
+                lnv_canvas_fill_rect(canvas, lnv_rect(tr.x, tr.y, 2.0f, tr.h), &p_accent);
+            }
+        } else if (is_hov) {
+            lnv_canvas_fill_rect(canvas, tr, &p_hover);
+        }
+
+        text_x = tr.x + LNV_WTAB_PAD_X;
+        if (sl->has_icon && cn != NULL) {
+            size_t ilen = 0u;
+            const char *iname = lnv_wtab_child_str_(ui, cn, LNV_PROP_TAB_VIEW_ICON_NAME, &ilen);
+            LnvRect ib = lnv_rect(text_x, tr.y + (tr.h - LNV_WTAB_ICON_SZ) * 0.5f, LNV_WTAB_ICON_SZ, LNV_WTAB_ICON_SZ);
+            lnv_w_draw_icon_(canvas, iname, ib, tcol);
+            text_x += LNV_WTAB_ICON_SZ + 6.0f;
+        }
+        if (sl->tc.valid) {
+            float ty = tr.y + (tr.h - sl->tc.measured_h) * 0.5f;
+            float max_tx = is_rtl ? (tr.x + tr.w - LNV_WTAB_PAD_X - sl->tc.measured_w) : text_x;
+            lnv_w_text_cache_draw_(ui, canvas, &sl->tc, lnv_vec2(max_tx, ty), tr, true, tcol);
+        }
+        if (sl->closable && sl->close_rect.w > 0.0f) {
+            LnvRect cr = lnv_rect(bounds.x + sl->close_rect.x, bounds.y + sl->close_rect.y,
+                                  sl->close_rect.w, sl->close_rect.h);
+            LnvRect ir = lnv_rect(cr.x + 3.0f, cr.y + 3.0f, cr.w - 6.0f, cr.h - 6.0f);
+            if ((int32_t)i == st->hovered_close) {
+                lnv_canvas_fill_rounded_rect(canvas, cr, lnv_corner_radii(3.0f), &p_hover);
+            }
+            lnv_w_draw_icon_(canvas, "close", ir, tcol);
+        }
+    }
+    lnv_canvas_pop(canvas);
+
+    if (st->has_arrows) {
+        LnvRect pabs = lnv_rect(bounds.x + st->arrow_prev_rect.x, bounds.y + st->arrow_prev_rect.y,
+                                st->arrow_prev_rect.w, st->arrow_prev_rect.h);
+        LnvRect nabs = lnv_rect(bounds.x + st->arrow_next_rect.x, bounds.y + st->arrow_next_rect.y,
+                                st->arrow_next_rect.w, st->arrow_next_rect.h);
+        lnv_canvas_fill_rect(canvas, pabs, &p_bar);
+        lnv_canvas_fill_rect(canvas, nabs, &p_bar);
+        lnv_w_draw_icon_(canvas, st->vertical_bar ? "chevron-up" : "chevron-left",
+                         lnv_rect(pabs.x + 5.0f, pabs.y + 5.0f, pabs.w - 10.0f, pabs.h - 10.0f), fg);
+        lnv_w_draw_icon_(canvas, st->vertical_bar ? "chevron-down" : "chevron-right",
+                         lnv_rect(nabs.x + 5.0f, nabs.y + 5.0f, nabs.w - 10.0f, nabs.h - 10.0f), fg);
+    }
+
+    if ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u) {
+        lnv_w_draw_focus_ring_(ui, n, canvas, bar_abs, lnv_corner_radii(2.0f));
+    }
+}
+
+static int32_t lnv_wtab_hit_tab_(const LnvUiNode_ *n, const LnvUiTabViewState_ *st, LnvVec2 pt, bool *out_close)
+{
+    uint32_t cnt = n->child_count;
+    uint32_t i;
+    if (out_close != NULL) *out_close = false;
+    if (!lnv_wtab_pt_in_(pt, st->bar_rect)) return -1;
+    if (st->has_arrows && (lnv_wtab_pt_in_(pt, st->arrow_prev_rect) || lnv_wtab_pt_in_(pt, st->arrow_next_rect))) {
+        return -1;
+    }
+    if (cnt > (uint32_t)st->slots.count) cnt = (uint32_t)st->slots.count;
+    for (i = 0u; i < cnt; ++i) {
+        const LnvUiTabSlot_ *sl = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, i);
+        if (lnv_wtab_pt_in_(pt, sl->rect)) {
+            if (out_close != NULL && sl->closable && lnv_wtab_pt_in_(pt, sl->close_rect)) {
+                *out_close = true;
+            }
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
+static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
+{
+    LnvUi *ui = self->ui;
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvUiTabViewState_ *st = (LnvUiTabViewState_ *)self->state;
+    if (n == NULL) return false;
+
+    if (event->type == LNV_UI_EVENT_POINTER_MOVE && event->target.id == self->node.id) {
+        bool on_close = false;
+        int32_t ht = lnv_wtab_hit_tab_(n, st, event->position, &on_close);
+        int32_t hc = on_close ? ht : -1;
+        if (ht != st->hovered_tab || hc != st->hovered_close) {
+            st->hovered_tab = ht;
+            st->hovered_close = hc;
+            lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER);
+        }
+        return false;
+    }
+
+    if (event->type == LNV_UI_EVENT_POINTER_LEAVE && event->target.id == self->node.id) {
+        if (st->hovered_tab != -1 || st->hovered_close != -1) {
+            st->hovered_tab = -1;
+            st->hovered_close = -1;
+            lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER);
+        }
+        return false;
+    }
+
+    if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL && event->target.id == self->node.id) {
+        const LnvPointerEventData *pe = &event->input->u.pointer;
+        LnvVec2 pt = event->position;
+        if (pe->button == LNV_BUTTON_LEFT && st->has_arrows) {
+            float max_s = fmaxf(0.0f, st->bar_content_extent - st->bar_viewport_extent);
+            if (lnv_wtab_pt_in_(pt, st->arrow_prev_rect)) {
+                st->bar_scroll = fmaxf(0.0f, st->bar_scroll - LNV_WTAB_WHEEL_STEP);
+                lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+                return true;
+            }
+            if (lnv_wtab_pt_in_(pt, st->arrow_next_rect)) {
+                st->bar_scroll = fminf(max_s, st->bar_scroll + LNV_WTAB_WHEEL_STEP);
+                lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+                return true;
+            }
+        }
+        {
+            bool on_close = false;
+            int32_t ht = lnv_wtab_hit_tab_(n, st, pt, &on_close);
+            if (ht >= 0) {
+                if (pe->button == LNV_BUTTON_MIDDLE) {
+                    lnv_wtab_request_close_(ui, self->node, ht);
+                    return true;
+                }
+                if (pe->button == LNV_BUTTON_LEFT) {
+                    (void)lnv_node_focus(ui, self->node, LNV_FOCUS_POINTER);
+                    st->pressed_tab = ht;
+                    st->pressed_close = on_close ? ht : -1;
+                    if (!on_close) {
+                        lnv_wtab_select_index_(ui, self->node, ht, true);
+                    }
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    if (event->type == LNV_UI_EVENT_POINTER_UP && event->input != NULL && event->target.id == self->node.id) {
+        const LnvPointerEventData *pe = &event->input->u.pointer;
+        if (pe->button == LNV_BUTTON_LEFT && st->pressed_close >= 0) {
+            bool on_close = false;
+            int32_t ht = lnv_wtab_hit_tab_(n, st, event->position, &on_close);
+            int32_t pc = st->pressed_close;
+            st->pressed_tab = -1;
+            st->pressed_close = -1;
+            if (on_close && ht == pc) {
+                lnv_wtab_request_close_(ui, self->node, pc);
+            }
+            return true;
+        }
+        st->pressed_tab = -1;
+        st->pressed_close = -1;
+        return false;
+    }
+
+    if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL && event->target.id == self->node.id) {
+        const LnvPointerEventData *pe = &event->input->u.pointer;
+        if (lnv_wtab_pt_in_(event->position, st->bar_rect) &&
+            lnv_wtab_enum_prop_(ui, n, LNV_PROP_TAB_OVERFLOW, 0u) == 0u) {
+            float max_s = fmaxf(0.0f, st->bar_content_extent - st->bar_viewport_extent);
+            if (max_s > 0.0f) {
+                float delta = (fabsf(pe->wheel_x) > fabsf(pe->wheel_y)) ? -pe->wheel_x : -pe->wheel_y;
+                float ns = st->bar_scroll + delta * LNV_WTAB_WHEEL_STEP;
+                if (ns < 0.0f) ns = 0.0f;
+                if (ns > max_s) ns = max_s;
+                if (ns != st->bar_scroll) {
+                    st->bar_scroll = ns;
+                    lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (event->type == LNV_UI_EVENT_KEY_DOWN && event->input != NULL) {
+        const LnvKeyEventData *ke = &event->input->u.key;
+        /* Ctrl+Tab / Ctrl+Shift+Tab works from anywhere inside TabView or its descendants (RFC-0014 §7.2). */
+        if (ke->key == LNV_KEY_TAB && (ke->mods & LNV_MOD_CTRL) != 0u) {
+            int step = ((ke->mods & LNV_MOD_SHIFT) != 0u) ? -1 : +1;
+            int32_t next = lnv_wtab_step_enabled_(ui, n, st->last_selected, step, true);
+            lnv_wtab_select_index_(ui, self->node, next, true);
+            return true;
+        }
+        /* Tab-bar-focused navigation (only when TabView itself holds focus). */
+        if (event->target.id == self->node.id) {
+            bool is_rtl = (n->layout_cache.direction == 2u);
+            LnvKey prev_k = st->vertical_bar ? LNV_KEY_UP : (is_rtl ? LNV_KEY_RIGHT : LNV_KEY_LEFT);
+            LnvKey next_k = st->vertical_bar ? LNV_KEY_DOWN : (is_rtl ? LNV_KEY_LEFT : LNV_KEY_RIGHT);
+            if (ke->key == next_k) {
+                int32_t next = lnv_wtab_step_enabled_(ui, n, st->last_selected, +1, false);
+                lnv_wtab_select_index_(ui, self->node, next, true);
+                return true;
+            }
+            if (ke->key == prev_k) {
+                int32_t prev = lnv_wtab_step_enabled_(ui, n, st->last_selected, -1, false);
+                lnv_wtab_select_index_(ui, self->node, prev, true);
+                return true;
+            }
+            if (ke->key == LNV_KEY_HOME) {
+                int32_t first = lnv_wtab_find_nearest_enabled_(ui, n, 0, +1);
+                lnv_wtab_select_index_(ui, self->node, first, true);
+                return true;
+            }
+            if (ke->key == LNV_KEY_END) {
+                int32_t last = lnv_wtab_find_nearest_enabled_(ui, n, (int32_t)n->child_count - 1, -1);
+                lnv_wtab_select_index_(ui, self->node, last, true);
+                return true;
+            }
+            if (ke->key == LNV_KEY_DELETE ||
+                ((ke->key == (LnvKey)'w' || ke->key == (LnvKey)'W') && (ke->mods & LNV_MOD_CTRL) != 0u)) {
+                lnv_wtab_request_close_(ui, self->node, st->last_selected);
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+static void lnv_wtab_on_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop_id)
+{
+    LnvUi *ui = self->ui;
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvUiTabViewState_ *st = (LnvUiTabViewState_ *)self->state;
+    if (n == NULL || st == NULL) return;
+    if (prop_id == LNV_PROP_SELECTED_INDEX && !st->suppressing_change) {
+        int32_t old_idx = st->last_selected;
+        int32_t eff = lnv_wtab_effective_selected_(ui, n);
+        st->last_selected = eff;
+        lnv_wtab_sync_child_visibility_(ui, n, eff);
+        if (eff != old_idx) {
+            LnvTabChangeEventArgs args;
+            args.old_index = old_idx;
+            args.new_index = eff;
+            (void)lnv_uiev_dispatch_ext_(ui, self->node, LNV_UI_EVENT_TAB_CHANGE, LNV_ROUTING_BUBBLE, &args);
+        }
+    }
+}
+
+static void lnv_wtab_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
+{
+    LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    int32_t sel;
+    if (n == NULL) return;
+    out->role = LNV_ROLE_TAB_LIST;
+    if (n->child_count == 0u) {
+        out->value = NAN;
+        out->min_value = NAN;
+        out->max_value = NAN;
+        out->value_text = NULL;
+        return;
+    }
+    sel = lnv_wtab_effective_selected_(ui, n);
+    out->min_value = 0.0f;
+    out->max_value = (float)(n->child_count - 1u);
+    out->value = (sel >= 0) ? (float)sel : NAN;
+    if (sel >= 0 && (uint32_t)sel < n->child_count) {
+        size_t tlen = 0u;
+        const char *title = lnv_wtab_child_str_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)sel),
+                                                LNV_PROP_TAB_VIEW_TITLE, &tlen);
+        out->value_text = (tlen > 0u) ? title : NULL;
+    }
+    out->actions |= LNV_SEM_ACTION_SET_VALUE;
+}
+
+static const LnvWidgetCallbacks lnv_cb_tab_view_ = {
+    (uint32_t)sizeof(LnvWidgetCallbacks),
+    lnv_wtab_init_,
+    lnv_wtab_fini_,
+    lnv_wtab_measure_,
+    lnv_wtab_arrange_,
+    lnv_wtab_draw_,
+    lnv_wtab_on_event_,
+    lnv_wtab_semantics_,
+    lnv_wtab_on_prop_changed_,
+    NULL,
+};
+
+LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui)
+{
+    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_tab_view_, &lnv_cb_tab_view_,
+                                             sizeof(LnvUiTabViewState_), LNV_ALIGNOF(LnvUiTabViewState_));
+}

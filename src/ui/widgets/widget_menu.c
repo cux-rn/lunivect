@@ -1,0 +1,976 @@
+/*
+ * Lunivect UI - Phase 3 Menu, MenuItem, and MenuSeparator widgets (T3-UI-04, RFC-0014 §5).
+ * SPDX-License-Identifier: MIT
+ */
+#include "widget_common.h"
+
+#include <math.h>
+#include <string.h>
+
+#define LNV_WMENU_HOVER_OPEN_NS 150000000LL /* 150 ms cascading submenu hover delay (RFC-0014 §5.4) */
+#define LNV_WMENU_MIN_WIDTH     140.0f
+#define LNV_WMENU_ICON_COL_W    20.0f
+#define LNV_WMENU_ARROW_COL_W   16.0f
+#define LNV_WMENU_COL_GAP       8.0f
+#define LNV_WMENU_SHORTCUT_GAP  20.0f
+
+typedef struct LnvUiMenuState_ {
+    LnvNode parent_menu;
+    LnvNode parent_item;
+    LnvNode open_child_menu;
+    LnvNode open_child_item;
+    LnvNode hover_pending_item;
+    float col_icon_w;
+    float col_label_w;
+    float col_shortcut_w;
+    bool has_any_submenu;
+} LnvUiMenuState_;
+
+typedef struct LnvUiMenuItemState_ {
+    LnvUiTextCache_ label_tc;
+    LnvUiTextCache_ shortcut_tc;
+    char shortcut_buf[64];
+    bool activating;
+} LnvUiMenuItemState_;
+
+/* ==== Helpers ================================================================================ */
+
+static bool lnv_wmenu_is_menu_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiClassEntry_ *cls;
+    if (n == NULL) return false;
+    cls = lnv_uireg_class_by_id_(ui, LNV_WIDGET_MENU);
+    return cls != NULL && lnv_uireg_class_is_a_(ui, n->class_slot, cls->slot);
+}
+
+static bool lnv_wmenu_is_item_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiClassEntry_ *cls;
+    if (n == NULL) return false;
+    cls = lnv_uireg_class_by_id_(ui, LNV_WIDGET_MENU_ITEM);
+    return cls != NULL && lnv_uireg_class_is_a_(ui, n->class_slot, cls->slot);
+}
+
+static LnvUiMenuState_ *lnv_wmenu_state_(const LnvUi *ui, LnvNode menu)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, menu);
+    if (n == NULL || !lnv_wmenu_is_menu_(ui, n)) return NULL;
+    return (LnvUiMenuState_ *)n->widget_state;
+}
+
+static bool lnv_wmenu_bool_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, bool def_v)
+{
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pid);
+    LnvValue v;
+    if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) return def_v;
+    (void)lnv_uiprop_eval_(ui, n, pe, &v);
+    return v.type == LNV_VALUE_BOOL ? v.u.b : def_v;
+}
+
+static const char *lnv_wmenu_str_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, size_t *out_len)
+{
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pid);
+    LnvValue v;
+    if (out_len != NULL) *out_len = 0u;
+    if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) return "";
+    (void)lnv_uiprop_eval_(ui, n, pe, &v);
+    if (v.type == LNV_VALUE_STRING && v.u.str.ptr != NULL) {
+        if (out_len != NULL) *out_len = v.u.str.len;
+        return v.u.str.ptr;
+    }
+    return "";
+}
+
+static LnvCommand lnv_wmenu_cmd_prop_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    LnvCommand none;
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_COMMAND);
+    LnvValue v;
+    none.id = 0u;
+    if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) return none;
+    (void)lnv_uiprop_eval_(ui, n, pe, &v);
+    return v.type == LNV_VALUE_COMMAND ? v.u.command : none;
+}
+
+static LnvNode lnv_wmenu_submenu_prop_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    LnvNode none;
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_SUBMENU);
+    LnvValue v;
+    none.id = 0u;
+    if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) return none;
+    (void)lnv_uiprop_eval_(ui, n, pe, &v);
+    return v.type == LNV_VALUE_NODE ? v.u.node : none;
+}
+
+static bool lnv_wmenu_item_is_enabled_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    LnvCommand cmd;
+    if (n == NULL) return false;
+    if (n->layout_cache.visibility != 0u) return false;
+    if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_ENABLED) == 0u || (n->states & LNV_STATE_DISABLED) != 0u) {
+        return false;
+    }
+    cmd = lnv_wmenu_cmd_prop_(ui, n);
+    if (cmd.id != 0u && lnv_uiev_is_command_disabled_(ui, cmd)) return false;
+    return true;
+}
+
+static const char *lnv_wmenu_item_label_(const LnvUi *ui, const LnvUiNode_ *n, size_t *out_len)
+{
+    size_t len = 0u;
+    const char *s = lnv_wmenu_str_prop_(ui, n, LNV_PROP_TEXT, &len);
+    if (len > 0u) {
+        if (out_len != NULL) *out_len = len;
+        return s;
+    }
+    {
+        LnvCommand cmd = lnv_wmenu_cmd_prop_(ui, n);
+        const char *lbl = NULL;
+        if (cmd.id != 0u && lnv_uiev_command_info_(ui, cmd, &lbl, NULL, NULL) && lbl != NULL && lbl[0] != '\0') {
+            if (out_len != NULL) *out_len = strlen(lbl);
+            return lbl;
+        }
+    }
+    if (out_len != NULL) *out_len = 0u;
+    return "";
+}
+
+static const char *lnv_wmenu_item_shortcut_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiMenuItemState_ *st,
+                                            size_t *out_len)
+{
+    LnvCommand cmd = lnv_wmenu_cmd_prop_(ui, n);
+    if (cmd.id != 0u) {
+        LnvShortcut sc;
+        memset(&sc, 0, sizeof(sc));
+        if (lnv_uiev_command_info_(ui, cmd, NULL, &sc, NULL) && sc.key != 0u) {
+            size_t slen = 0u;
+            if (lnv_ui_shortcut_text(ui, sc, st->shortcut_buf, sizeof(st->shortcut_buf), &slen) == LNV_OK &&
+                slen > 0u) {
+                if (out_len != NULL) *out_len = slen;
+                return st->shortcut_buf;
+            }
+        }
+    }
+    return lnv_wmenu_str_prop_(ui, n, LNV_PROP_SHORTCUT_TEXT, out_len);
+}
+
+static bool lnv_wmenu_is_in_chain_(const LnvUi *ui, LnvNode menu, LnvNode candidate)
+{
+    LnvNode cur = menu;
+    uint32_t guard = 0u;
+    while (cur.id != 0u && guard++ < 64u) {
+        const LnvUiMenuState_ *ms;
+        if (cur.id == candidate.id) return true;
+        ms = lnv_wmenu_state_(ui, cur);
+        if (ms == NULL) break;
+        cur = ms->parent_menu;
+    }
+    return false;
+}
+
+static LnvNode lnv_wmenu_root_menu_(const LnvUi *ui, LnvNode menu)
+{
+    LnvNode cur = menu;
+    uint32_t guard = 0u;
+    while (cur.id != 0u && guard++ < 64u) {
+        const LnvUiMenuState_ *ms = lnv_wmenu_state_(ui, cur);
+        if (ms == NULL || ms->parent_menu.id == 0u) break;
+        cur = ms->parent_menu;
+    }
+    return cur;
+}
+
+static void lnv_wmenu_focus_first_item_(LnvUi *ui, LnvNode menu, bool from_end)
+{
+    LnvUiNode_ *mn = lnv_ui_get_node_(ui, menu);
+    LnvNode ch;
+    if (mn == NULL) return;
+    ch = from_end ? mn->last_child : mn->first_child;
+    while (ch.id != 0u) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        if (cn == NULL) break;
+        if (lnv_wmenu_is_item_(ui, cn) && lnv_wmenu_item_is_enabled_(ui, cn)) {
+            (void)lnv_node_focus(ui, ch, LNV_FOCUS_ARROW);
+            return;
+        }
+        ch = from_end ? cn->prev_sibling : cn->next_sibling;
+    }
+}
+
+static void lnv_wmenu_move_item_focus_(LnvUi *ui, LnvNode menu, LnvNode cur_item, int dir)
+{
+    LnvUiNode_ *mn = lnv_ui_get_node_(ui, menu);
+    LnvNode start_h, it;
+    uint32_t guard = 0u;
+    if (mn == NULL || mn->child_count == 0u) return;
+
+    if (cur_item.id == 0u || cur_item.id == menu.id) {
+        lnv_wmenu_focus_first_item_(ui, menu, dir < 0);
+        return;
+    }
+    start_h = cur_item;
+    it = cur_item;
+    while (guard++ <= mn->child_count + 1u) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, it);
+        if (cn == NULL) break;
+        it = (dir > 0) ? cn->next_sibling : cn->prev_sibling;
+        if (it.id == 0u) it = (dir > 0) ? mn->first_child : mn->last_child;
+        if (it.id == 0u) break;
+        cn = lnv_ui_get_node_(ui, it);
+        if (cn != NULL && lnv_wmenu_is_item_(ui, cn) && lnv_wmenu_item_is_enabled_(ui, cn)) {
+            (void)lnv_node_focus(ui, it, LNV_FOCUS_ARROW);
+            return;
+        }
+        if (it.id == start_h.id) break;
+    }
+}
+
+static LnvResult lnv_wmenu_open_submenu_(LnvUi *ui, LnvNode parent_menu, LnvNode item, bool focus_first)
+{
+    LnvUiMenuState_ *pms = lnv_wmenu_state_(ui, parent_menu);
+    LnvUiNode_ *in = lnv_ui_get_node_(ui, item);
+    LnvNode sub_h;
+    LnvUiNode_ *sub_n;
+    LnvUiMenuState_ *sms;
+    LnvPopupDesc pd;
+    LnvResult r;
+
+    if (pms == NULL || in == NULL) return LNV_ERR_STALE_HANDLE;
+    sub_h = lnv_wmenu_submenu_prop_(ui, in);
+    if (sub_h.id == 0u) return LNV_ERR_INVALID_ARGUMENT;
+    sub_n = lnv_ui_get_node_(ui, sub_h);
+    if (sub_n == NULL) return LNV_ERR_STALE_HANDLE;
+    if (!lnv_wmenu_is_menu_(ui, sub_n)) return LNV_ERR_INVALID_ARGUMENT;
+
+    if (pms->open_child_menu.id == sub_h.id && lnv_uipop_is_open_(ui, sub_h)) {
+        if (focus_first) lnv_wmenu_focus_first_item_(ui, sub_h, false);
+        return LNV_OK;
+    }
+
+    /* Cycle detection: reject if submenu is already open anywhere in this chain or overlay (RFC-0014 §5.4). */
+    if (lnv_wmenu_is_in_chain_(ui, parent_menu, sub_h) || lnv_uipop_is_open_(ui, sub_h)) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "Menu: cascading submenu cycle or submenu already open");
+    }
+
+    /* At most one open child submenu per level. */
+    if (pms->open_child_menu.id != 0u) {
+        lnv_menu_close(ui, pms->open_child_menu);
+    }
+
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.content = sub_h;
+    pd.anchor = item;
+    pd.placement = LNV_POPUP_END;
+    pd.offset = lnv_vec2(0.0f, 0.0f);
+    pd.flags = LNV_POPUP_LIGHT_DISMISS | (focus_first ? 0u : LNV_POPUP_NO_FOCUS);
+
+    r = lnv_uipop_open_custom_(ui, &pd, false, lnv_vec2(0.0f, 0.0f), false);
+    if (r != LNV_OK) return r;
+
+    sms = lnv_wmenu_state_(ui, sub_h);
+    if (sms != NULL) {
+        sms->parent_menu = parent_menu;
+        sms->parent_item = item;
+    }
+    pms->open_child_menu = sub_h;
+    pms->open_child_item = item;
+    in->states |= LNV_STATE_SELECTED;
+    lnv_ui_mark_node_dirty_(ui, in, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_RENDER);
+    if (focus_first) {
+        lnv_wmenu_focus_first_item_(ui, sub_h, false);
+    }
+    return LNV_OK;
+}
+
+static bool lnv_wmenu_handle_click_(LnvUi *ui, LnvNode menu, LnvNode item, bool from_keyboard)
+{
+    LnvUiNode_ *in = lnv_ui_get_node_(ui, item);
+    LnvNode sub_h;
+    LnvNode root_menu;
+
+    if (in == NULL || !lnv_wmenu_item_is_enabled_(ui, in)) return true; /* swallow disabled click */
+    sub_h = lnv_wmenu_submenu_prop_(ui, in);
+    if (sub_h.id != 0u) {
+        (void)lnv_wmenu_open_submenu_(ui, menu, item, from_keyboard);
+        return true;
+    }
+
+    if (lnv_wmenu_bool_prop_(ui, in, LNV_PROP_CHECKABLE, false)) {
+        bool cur_chk = lnv_wmenu_bool_prop_(ui, in, LNV_PROP_CHECKED, false);
+        (void)lnv_node_set_bool(ui, item, LNV_PROP_CHECKED, !cur_chk);
+        in = lnv_ui_get_node_(ui, item);
+        if (in != NULL) {
+            if (!cur_chk) in->states |= LNV_STATE_CHECKED;
+            else in->states &= ~LNV_STATE_CHECKED;
+            lnv_ui_mark_node_dirty_(ui, in, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+        }
+    }
+
+    root_menu = lnv_wmenu_root_menu_(ui, menu);
+    /* Close entire menu chain and restore pre-open focus (RFC-0014 §5.4).
+     * Return false so ui_events.c step 4 executes any bound LNV_PROP_COMMAND once (shared by pointer/key/semantic). */
+    lnv_menu_close(ui, root_menu);
+    return false;
+}
+
+/* ==== Menu Widget Callbacks ================================================================== */
+
+static LnvResult lnv_wmenu_init_(const LnvWidgetSelf *self)
+{
+    LnvUiMenuState_ *ms = (LnvUiMenuState_ *)self->state;
+    memset(ms, 0, sizeof(*ms));
+    return LNV_OK;
+}
+
+static void lnv_wmenu_fini_(const LnvWidgetSelf *self)
+{
+    LnvUiMenuState_ *ms = (LnvUiMenuState_ *)self->state;
+    /* Destroying a Menu detaches any open child submenu popups but NEVER destroys submenu nodes (RFC-0014 §5.2). */
+    if (ms->open_child_menu.id != 0u) {
+        lnv_menu_close(self->ui, ms->open_child_menu);
+        ms->open_child_menu.id = 0u;
+        ms->open_child_item.id = 0u;
+    }
+    if (ms->parent_menu.id != 0u) {
+        LnvUiMenuState_ *pms = lnv_wmenu_state_(self->ui, ms->parent_menu);
+        if (pms != NULL && pms->open_child_menu.id == self->node.id) {
+            pms->open_child_menu.id = 0u;
+            pms->open_child_item.id = 0u;
+        }
+    }
+}
+
+static LnvMeasureResult lnv_wmenu_measure_(const LnvWidgetSelf *self, LnvConstraints constraints)
+{
+    LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvUiMenuState_ *ms = (LnvUiMenuState_ *)self->state;
+    LnvMeasureResult res;
+    LnvNode ch;
+    float max_icon = 0.0f, max_label = 0.0f, max_shortcut = 0.0f;
+    float total_h = 0.0f;
+    bool any_sub = false;
+    float item_w;
+
+    res.size = lnv_vec2(0.0f, 0.0f);
+    res.baseline = 0.0f;
+    if (n == NULL) return res;
+
+    /* Pass 1: align all MenuItem columns (icon/check, label, shortcut, submenu arrow). */
+    ch = n->first_child;
+    while (ch.id != 0u) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        if (cn == NULL) break;
+        if (cn->layout_cache.visibility == 0u && lnv_wmenu_is_item_(ui, cn)) {
+            LnvUiMenuItemState_ *ist = (LnvUiMenuItemState_ *)cn->widget_state;
+            size_t llen = 0u, ilen = 0u, slen = 0u;
+            const char *lbl = lnv_wmenu_item_label_(ui, cn, &llen);
+            const char *sc = ist != NULL ? lnv_wmenu_item_shortcut_(ui, cn, ist, &slen) : "";
+            (void)lnv_wmenu_str_prop_(ui, cn, LNV_PROP_ICON_NAME, &ilen);
+            if (ilen > 0u || lnv_wmenu_bool_prop_(ui, cn, LNV_PROP_CHECKABLE, false)) {
+                max_icon = LNV_WMENU_ICON_COL_W;
+            }
+            if (lnv_wmenu_submenu_prop_(ui, cn).id != 0u) {
+                any_sub = true;
+            }
+            if (ist != NULL) {
+                LnvUiTextParams_ tp;
+                LnvMeasureResult tm;
+                memset(&tp, 0, sizeof(tp));
+                tp.text = lbl;
+                tp.text_len = llen;
+                tp.max_width = INFINITY;
+                tp.max_lines = 1u;
+                tm = lnv_w_text_cache_measure_(ui, cn, &ist->label_tc, &tp);
+                if (tm.size.x > max_label) max_label = tm.size.x;
+                if (slen > 0u) {
+                    tp.text = sc;
+                    tp.text_len = slen;
+                    tm = lnv_w_text_cache_measure_(ui, cn, &ist->shortcut_tc, &tp);
+                    if (tm.size.x > max_shortcut) max_shortcut = tm.size.x;
+                }
+            }
+        }
+        ch = cn->next_sibling;
+    }
+
+    ms->col_icon_w = max_icon;
+    ms->col_label_w = max_label;
+    ms->col_shortcut_w = max_shortcut;
+    ms->has_any_submenu = any_sub;
+
+    item_w = 16.0f + max_icon + (max_icon > 0.0f ? LNV_WMENU_COL_GAP : 0.0f) + max_label +
+             (max_shortcut > 0.0f ? LNV_WMENU_SHORTCUT_GAP + max_shortcut : 0.0f) +
+             (any_sub ? LNV_WMENU_COL_GAP + LNV_WMENU_ARROW_COL_W : 0.0f);
+    if (item_w < LNV_WMENU_MIN_WIDTH) item_w = LNV_WMENU_MIN_WIDTH;
+    if (isfinite(constraints.max_width)) {
+        float avail = fmaxf(0.0f, constraints.max_width);
+        if (item_w > avail) item_w = avail;
+    }
+
+    /* Pass 2: measure each child with unified column width. */
+    ch = n->first_child;
+    while (ch.id != 0u) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        if (cn == NULL) break;
+        if (cn->layout_cache.visibility == 0u) {
+            LnvConstraints cc;
+            LnvMeasureResult cm;
+            cc.min_width = item_w;
+            cc.max_width = item_w;
+            cc.min_height = 0.0f;
+            cc.max_height = INFINITY;
+            cm = lnv_widget_measure_child(self, ch, cc);
+            total_h += cm.size.y;
+            if (cm.size.x > item_w) item_w = cm.size.x;
+        }
+        ch = cn->next_sibling;
+    }
+
+    res.size.x = fminf(fmaxf(item_w, constraints.min_width), constraints.max_width);
+    res.size.y = fminf(fmaxf(total_h, constraints.min_height), constraints.max_height);
+    return res;
+}
+
+static void lnv_wmenu_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
+{
+    LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    float y;
+    LnvNode ch;
+    if (n == NULL) return;
+    y = content_rect.y;
+    ch = n->first_child;
+    while (ch.id != 0u) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        if (cn == NULL) break;
+        if (cn->layout_cache.visibility == 0u) {
+            float ch_h = cn->layout.measured.size.y;
+            lnv_widget_arrange_child(self, ch, lnv_rect(content_rect.x, y, content_rect.w, ch_h));
+            y += ch_h;
+        }
+        ch = cn->next_sibling;
+    }
+}
+
+static bool lnv_wmenu_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
+{
+    LnvUi *ui = self->ui;
+    LnvUiMenuState_ *ms = (LnvUiMenuState_ *)self->state;
+    const LnvUiNode_ *mn = lnv_ui_get_node_(ui, self->node);
+    bool is_rtl = (mn != NULL && mn->layout_cache.direction == 2u);
+
+    if (event->type == LNV_UI_EVENT_POPUP_CLOSED) {
+        const LnvPopupClosedEventArgs *pa = (const LnvPopupClosedEventArgs *)event->args;
+        LnvNode restore_pitem = ms->parent_item;
+        /* Detach open descendants and clear parent link on close (RFC-0014 §5.4). */
+        if (ms->open_child_menu.id != 0u) {
+            LnvNode child_m = ms->open_child_menu;
+            ms->open_child_menu.id = 0u;
+            ms->open_child_item.id = 0u;
+            lnv_menu_close(ui, child_m);
+        }
+        if (ms->parent_item.id != 0u) {
+            LnvUiNode_ *pin = lnv_ui_get_node_(ui, ms->parent_item);
+            if (pin != NULL) {
+                pin->states &= ~LNV_STATE_SELECTED;
+                lnv_ui_mark_node_dirty_(ui, pin, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_RENDER);
+            }
+        }
+        if (ms->parent_menu.id != 0u) {
+            LnvUiMenuState_ *pms = lnv_wmenu_state_(ui, ms->parent_menu);
+            if (pms != NULL && pms->open_child_menu.id == self->node.id) {
+                pms->open_child_menu.id = 0u;
+                pms->open_child_item.id = 0u;
+            }
+        }
+        ms->parent_menu.id = 0u;
+        ms->parent_item.id = 0u;
+        ms->hover_pending_item.id = 0u;
+        if (pa != NULL && pa->reason == LNV_POPUP_CLOSE_ESCAPE && restore_pitem.id != 0u &&
+            lnv_ui_get_node_(ui, restore_pitem) != NULL) {
+            (void)lnv_node_focus(ui, restore_pitem, LNV_FOCUS_ARROW);
+        }
+        return false;
+    }
+
+    if (event->type == LNV_UI_EVENT_KEY_DOWN && event->input != NULL) {
+        const LnvKeyEventData *ke = &event->input->u.key;
+        LnvKey close_dir = is_rtl ? LNV_KEY_RIGHT : LNV_KEY_LEFT;
+        LnvKey open_dir = is_rtl ? LNV_KEY_LEFT : LNV_KEY_RIGHT;
+        LnvNode focused = ui->focused_node;
+
+        if (ke->key == LNV_KEY_DOWN) {
+            lnv_wmenu_move_item_focus_(ui, self->node, focused, +1);
+            return true;
+        }
+        if (ke->key == LNV_KEY_UP) {
+            lnv_wmenu_move_item_focus_(ui, self->node, focused, -1);
+            return true;
+        }
+        if (ke->key == LNV_KEY_HOME) {
+            lnv_wmenu_focus_first_item_(ui, self->node, false);
+            return true;
+        }
+        if (ke->key == LNV_KEY_END) {
+            lnv_wmenu_focus_first_item_(ui, self->node, true);
+            return true;
+        }
+        if (ke->key == open_dir) {
+            const LnvUiNode_ *fn = lnv_ui_get_node_(ui, focused);
+            if (fn != NULL && fn->parent.id == self->node.id && lnv_wmenu_is_item_(ui, fn) &&
+                lnv_wmenu_submenu_prop_(ui, fn).id != 0u && lnv_wmenu_item_is_enabled_(ui, fn)) {
+                (void)lnv_wmenu_open_submenu_(ui, self->node, focused, true);
+                return true;
+            }
+            return false;
+        }
+        if (ke->key == close_dir && ms->parent_menu.id != 0u) {
+            LnvNode pitem = ms->parent_item;
+            lnv_menu_close(ui, self->node);
+            if (pitem.id != 0u && lnv_ui_get_node_(ui, pitem) != NULL) {
+                (void)lnv_node_focus(ui, pitem, LNV_FOCUS_ARROW);
+            }
+            return true;
+        }
+        if (ke->key == LNV_KEY_ESCAPE) {
+            LnvNode pitem = ms->parent_item;
+            bool is_sub = (ms->parent_menu.id != 0u);
+            lnv_menu_close(ui, self->node);
+            if (is_sub && pitem.id != 0u && lnv_ui_get_node_(ui, pitem) != NULL) {
+                (void)lnv_node_focus(ui, pitem, LNV_FOCUS_ARROW);
+            }
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* ==== MenuItem Widget Callbacks ============================================================== */
+
+static LnvResult lnv_wmi_init_(const LnvWidgetSelf *self)
+{
+    LnvUiMenuItemState_ *st = (LnvUiMenuItemState_ *)self->state;
+    memset(st, 0, sizeof(*st));
+    return LNV_OK;
+}
+
+static void lnv_wmi_fini_(const LnvWidgetSelf *self)
+{
+    LnvUiMenuItemState_ *st = (LnvUiMenuItemState_ *)self->state;
+    lnv_w_text_cache_fini_(self->ui, &st->label_tc);
+    lnv_w_text_cache_fini_(self->ui, &st->shortcut_tc);
+}
+
+static LnvMeasureResult lnv_wmi_measure_(const LnvWidgetSelf *self, LnvConstraints constraints)
+{
+    LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvUiMenuItemState_ *st = (LnvUiMenuItemState_ *)self->state;
+    LnvMeasureResult res;
+    size_t llen = 0u;
+    const char *lbl;
+    LnvUiTextParams_ tp;
+    LnvMeasureResult tm;
+    float w, h;
+
+    res.size = lnv_vec2(0.0f, 0.0f);
+    res.baseline = 0.0f;
+    if (n == NULL) return res;
+
+    lbl = lnv_wmenu_item_label_(ui, n, &llen);
+    memset(&tp, 0, sizeof(tp));
+    tp.text = lbl;
+    tp.text_len = llen;
+    tp.max_width = INFINITY;
+    tp.max_lines = 1u;
+    tm = lnv_w_text_cache_measure_(ui, n, &st->label_tc, &tp);
+
+    w = tm.size.x;
+    h = tm.size.y;
+    if (h < 18.0f) h = 18.0f;
+
+    res.size.x = fminf(fmaxf(w, constraints.min_width), constraints.max_width);
+    res.size.y = fminf(fmaxf(h, constraints.min_height), constraints.max_height);
+    res.baseline = tm.baseline;
+    return res;
+}
+
+static void lnv_wmi_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvUiMenuItemState_ *st = (LnvUiMenuItemState_ *)self->state;
+    const LnvUiMenuState_ *ms;
+    LnvRect cr;
+    LnvColor8 fg, muted;
+    bool enabled, is_rtl, has_sub, is_checkable, is_checked;
+    float icon_w = 0.0f, arrow_w = 0.0f, sc_w = 0.0f;
+    size_t ilen = 0u, slen = 0u;
+    const char *icon_name, *sc_text;
+
+    if (n == NULL || st == NULL) return;
+    ms = lnv_wmenu_state_(ui, n->parent);
+    if (ms != NULL) {
+        icon_w = ms->col_icon_w;
+        arrow_w = ms->has_any_submenu ? LNV_WMENU_ARROW_COL_W : 0.0f;
+        sc_w = ms->col_shortcut_w;
+    }
+
+    enabled = lnv_wmenu_item_is_enabled_(ui, n);
+    is_rtl = (n->layout_cache.direction == 2u);
+    has_sub = (lnv_wmenu_submenu_prop_(ui, n).id != 0u);
+    is_checkable = lnv_wmenu_bool_prop_(ui, n, LNV_PROP_CHECKABLE, false);
+    is_checked = lnv_wmenu_bool_prop_(ui, n, LNV_PROP_CHECKED, false);
+    icon_name = lnv_wmenu_str_prop_(ui, n, LNV_PROP_ICON_NAME, &ilen);
+    sc_text = lnv_wmenu_item_shortcut_(ui, n, st, &slen);
+
+    fg = enabled ? lnv_w_effective_fg_(ui, n)
+                 : lnv_w_theme_color_(ui, n, "color.textDisabled", lnv_color8(154u, 164u, 178u, 255u));
+    muted = enabled ? lnv_w_theme_color_(ui, n, "color.textMuted", lnv_color8(90u, 100u, 114u, 255u)) : fg;
+    cr = lnv_w_content_rect_(n, bounds);
+
+    /* Ensure text caches are fresh even if drawn without prior Menu measure. */
+    {
+        size_t llen = 0u;
+        const char *lbl = lnv_wmenu_item_label_(ui, n, &llen);
+        LnvUiTextParams_ tp;
+        memset(&tp, 0, sizeof(tp));
+        tp.text = lbl;
+        tp.text_len = llen;
+        tp.max_width = INFINITY;
+        tp.max_lines = 1u;
+        (void)lnv_w_text_cache_measure_(ui, n, &st->label_tc, &tp);
+        if (slen > 0u) {
+            tp.text = sc_text;
+            tp.text_len = slen;
+            (void)lnv_w_text_cache_measure_(ui, n, &st->shortcut_tc, &tp);
+        }
+    }
+
+    /* Leading check / icon column */
+    if (icon_w > 0.0f) {
+        float ix = is_rtl ? (cr.x + cr.w - icon_w) : cr.x;
+        float iy = cr.y + (cr.h - 14.0f) * 0.5f;
+        LnvRect ibox = lnv_rect(ix + (icon_w - 14.0f) * 0.5f, iy, 14.0f, 14.0f);
+        if (is_checkable && is_checked) {
+            lnv_w_draw_icon_(canvas, "check", ibox, fg);
+        } else if (ilen > 0u) {
+            lnv_w_draw_icon_(canvas, icon_name, ibox, fg);
+        }
+    }
+
+    /* Label text */
+    if (st->label_tc.valid) {
+        float lx;
+        float ly = cr.y + (cr.h - st->label_tc.measured_h) * 0.5f;
+        if (!is_rtl) {
+            lx = cr.x + (icon_w > 0.0f ? icon_w + LNV_WMENU_COL_GAP : 0.0f);
+        } else {
+            lx = cr.x + cr.w - (icon_w > 0.0f ? icon_w + LNV_WMENU_COL_GAP : 0.0f) - st->label_tc.measured_w;
+        }
+        lnv_w_text_cache_draw_(ui, canvas, &st->label_tc, lnv_vec2(lx, ly), cr, true, fg);
+    }
+
+    /* Shortcut hint text */
+    if (slen > 0u && st->shortcut_tc.valid) {
+        float sx;
+        float sy = cr.y + (cr.h - st->shortcut_tc.measured_h) * 0.5f;
+        if (!is_rtl) {
+            sx = cr.x + cr.w - (arrow_w > 0.0f ? arrow_w + LNV_WMENU_COL_GAP : 0.0f) - st->shortcut_tc.measured_w;
+        } else {
+            sx = cr.x + (arrow_w > 0.0f ? arrow_w + LNV_WMENU_COL_GAP : 0.0f);
+        }
+        (void)sc_w;
+        lnv_w_text_cache_draw_(ui, canvas, &st->shortcut_tc, lnv_vec2(sx, sy), cr, true, muted);
+    }
+
+    /* Submenu arrow indicator */
+    if (has_sub) {
+        float ax = is_rtl ? (cr.x + 2.0f) : (cr.x + cr.w - LNV_WMENU_ARROW_COL_W + 2.0f);
+        float ay = cr.y + cr.h * 0.5f;
+        LnvVec2 pts[3];
+        if (!is_rtl) {
+            pts[0] = lnv_vec2(ax + 3.0f, ay - 4.0f);
+            pts[1] = lnv_vec2(ax + 8.0f, ay);
+            pts[2] = lnv_vec2(ax + 3.0f, ay + 4.0f);
+        } else {
+            pts[0] = lnv_vec2(ax + 8.0f, ay - 4.0f);
+            pts[1] = lnv_vec2(ax + 3.0f, ay);
+            pts[2] = lnv_vec2(ax + 8.0f, ay + 4.0f);
+        }
+        LnvStroke stk;
+        LnvPaint sp = lnv_paint_solid(muted);
+        stk.width = 1.5f;
+        stk.align = LNV_STROKE_CENTER;
+        stk.cap = LNV_STROKE_CAP_ROUND;
+        stk.join = LNV_STROKE_JOIN_MITER;
+        stk.miter_limit = 4.0f;
+        lnv_canvas_stroke_polyline(canvas, pts, 3u, &stk, &sp);
+    }
+
+    if ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u) {
+        lnv_w_draw_focus_ring_(ui, n, canvas, bounds, lnv_w_node_radii_(ui, n));
+    }
+}
+
+static bool lnv_wmi_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
+{
+    LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvNode parent_menu;
+    LnvUiMenuState_ *ms;
+
+    if (n == NULL) return false;
+    parent_menu = n->parent;
+    ms = lnv_wmenu_state_(ui, parent_menu);
+
+    if (event->type == LNV_UI_EVENT_POINTER_ENTER) {
+        if (ms != NULL && lnv_wmenu_item_is_enabled_(ui, n)) {
+            if (lnv_wmenu_submenu_prop_(ui, n).id != 0u || ms->open_child_menu.id != 0u) {
+                ms->hover_pending_item = self->node;
+                lnv_widget_request_timer(self, ui->frame.time_ns + LNV_WMENU_HOVER_OPEN_NS);
+            } else {
+                ms->hover_pending_item.id = 0u;
+            }
+        }
+        return false;
+    }
+
+    if (event->type == LNV_UI_EVENT_TIMER) {
+        if (ms != NULL && ms->hover_pending_item.id == self->node.id) {
+            ms->hover_pending_item.id = 0u;
+            if ((n->states & LNV_STATE_HOVER) != 0u && lnv_wmenu_item_is_enabled_(ui, n)) {
+                if (lnv_wmenu_submenu_prop_(ui, n).id != 0u) {
+                    (void)lnv_wmenu_open_submenu_(ui, parent_menu, self->node, false);
+                } else if (ms->open_child_menu.id != 0u) {
+                    lnv_menu_close(ui, ms->open_child_menu);
+                }
+            }
+        }
+        return true;
+    }
+
+    if (event->type == LNV_UI_EVENT_CLICK) {
+        bool from_kb = (event->input != NULL && event->input->type == LNV_EVENT_KEY_DOWN);
+        return lnv_wmenu_handle_click_(ui, parent_menu, self->node, from_kb);
+    }
+
+    if (event->type == LNV_UI_EVENT_KEY_DOWN && event->input != NULL) {
+        const LnvKeyEventData *ke = &event->input->u.key;
+        if (ke->key == LNV_KEY_RETURN || ke->key == LNV_KEY_SPACE) {
+            if (lnv_wmenu_item_is_enabled_(ui, n)) {
+                LnvNode sub_h = lnv_wmenu_submenu_prop_(ui, n);
+                if (sub_h.id != 0u) {
+                    (void)lnv_wmenu_open_submenu_(ui, parent_menu, self->node, true);
+                } else {
+                    LnvClickEventArgs ca;
+                    ca.button = LNV_BUTTON_LEFT;
+                    ca.clicks = 1u;
+                    ca.mods = ke->mods;
+                    (void)lnv_uiev_dispatch_ext_(ui, self->node, LNV_UI_EVENT_CLICK, LNV_ROUTING_BUBBLE, &ca);
+                }
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+static void lnv_wmi_on_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop_id)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    if (n == NULL) return;
+    if (prop_id == LNV_PROP_CHECKED) {
+        bool chk = lnv_wmenu_bool_prop_(self->ui, n, LNV_PROP_CHECKED, false);
+        if (chk) n->states |= LNV_STATE_CHECKED;
+        else n->states &= ~LNV_STATE_CHECKED;
+        lnv_ui_mark_node_dirty_(self->ui, n, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    }
+}
+
+static void lnv_wmi_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
+{
+    LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    if (n == NULL) return;
+    if (out->name == NULL || out->name[0] == '\0') {
+        size_t llen = 0u;
+        const char *lbl = lnv_wmenu_item_label_(ui, n, &llen);
+        if (llen > 0u) out->name = lbl;
+    }
+    if (lnv_wmenu_bool_prop_(ui, n, LNV_PROP_CHECKED, false)) {
+        out->states |= LNV_SEM_STATE_CHECKED;
+    }
+    if (!lnv_wmenu_item_is_enabled_(ui, n)) {
+        out->states |= LNV_SEM_STATE_DISABLED;
+    }
+}
+
+/* ==== MenuSeparator Widget Callbacks ========================================================= */
+
+static LnvMeasureResult lnv_wsep_measure_(const LnvWidgetSelf *self, LnvConstraints constraints)
+{
+    LnvMeasureResult res;
+    (void)self;
+    res.size.x = fminf(fmaxf(16.0f, constraints.min_width), constraints.max_width);
+    res.size.y = fminf(fmaxf(9.0f, constraints.min_height), constraints.max_height);
+    res.baseline = 0.0f;
+    return res;
+}
+
+static void lnv_wsep_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    LnvColor8 col = lnv_w_theme_color_(self->ui, n, "color.border", lnv_color8(203u, 210u, 220u, 255u));
+    LnvPaint p = lnv_paint_solid(col);
+    float y = floorf(bounds.y + bounds.h * 0.5f);
+    lnv_canvas_fill_rect(canvas, lnv_rect(bounds.x + 4.0f, y, fmaxf(0.0f, bounds.w - 8.0f), 1.0f), &p);
+}
+
+/* ==== Registration =========================================================================== */
+
+static const LnvWidgetCallbacks lnv_cb_menu_ = {
+    (uint32_t)sizeof(LnvWidgetCallbacks),
+    lnv_wmenu_init_,
+    lnv_wmenu_fini_,
+    lnv_wmenu_measure_,
+    lnv_wmenu_arrange_,
+    NULL,
+    lnv_wmenu_on_event_,
+    NULL,
+    NULL,
+    NULL,
+};
+
+static const LnvWidgetCallbacks lnv_cb_menu_item_ = {
+    (uint32_t)sizeof(LnvWidgetCallbacks),
+    lnv_wmi_init_,
+    lnv_wmi_fini_,
+    lnv_wmi_measure_,
+    NULL,
+    lnv_wmi_draw_,
+    lnv_wmi_on_event_,
+    lnv_wmi_semantics_,
+    lnv_wmi_on_prop_changed_,
+    NULL,
+};
+
+static const LnvWidgetCallbacks lnv_cb_menu_separator_ = {
+    (uint32_t)sizeof(LnvWidgetCallbacks),
+    NULL,
+    NULL,
+    lnv_wsep_measure_,
+    NULL,
+    lnv_wsep_draw_,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+};
+
+LnvResult lnv_ui_register_widget_menu(LnvUi *ui)
+{
+    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_menu_, &lnv_cb_menu_, sizeof(LnvUiMenuState_),
+                                             LNV_ALIGNOF(LnvUiMenuState_));
+}
+
+LnvResult lnv_ui_register_widget_menu_item(LnvUi *ui)
+{
+    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_menu_item_, &lnv_cb_menu_item_,
+                                             sizeof(LnvUiMenuItemState_), LNV_ALIGNOF(LnvUiMenuItemState_));
+}
+
+LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui)
+{
+    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_menu_separator_, &lnv_cb_menu_separator_, 0u, 1u);
+}
+
+/* ==== Public Menu C API (RFC-0014 §5.3) ====================================================== */
+
+static LnvResult lnv_wmenu_open_impl_(LnvUi *ui, LnvNode menu, LnvNode anchor, LnvPopupPlacement placement,
+                                      LnvVec2 offset, bool has_point, LnvVec2 point)
+{
+    LnvUiNode_ *mn;
+    LnvPopupDesc pd;
+    LnvResult r;
+
+    LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_check_mutable_(ui, "lnv_menu_open");
+    if (r != LNV_OK) return r;
+    mn = lnv_ui_get_node_(ui, menu);
+    if (mn == NULL) return LNV_ERR_STALE_HANDLE;
+    if (!lnv_wmenu_is_menu_(ui, mn)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_menu_open: node is not a Menu");
+    }
+    if (mn->parent.id != 0u) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_menu_open: Menu must be detached");
+    }
+    if (lnv_uipop_is_open_(ui, menu)) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_menu_open: Menu is already open");
+    }
+
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.content = menu;
+    pd.anchor = anchor;
+    pd.placement = placement;
+    pd.offset = offset;
+    pd.flags = LNV_POPUP_LIGHT_DISMISS;
+
+    r = lnv_uipop_open_custom_(ui, &pd, has_point, point, false);
+    if (r != LNV_OK) return r;
+
+    {
+        LnvUiMenuState_ *ms = (LnvUiMenuState_ *)mn->widget_state;
+        if (ms != NULL) {
+            ms->parent_menu.id = 0u;
+            ms->parent_item.id = 0u;
+            ms->open_child_menu.id = 0u;
+            ms->open_child_item.id = 0u;
+            ms->hover_pending_item.id = 0u;
+        }
+    }
+    /* Move focus into the menu (first enabled item, or menu itself) so keyboard nav works immediately. */
+    lnv_wmenu_focus_first_item_(ui, menu, false);
+    if (!lnv_uiev_is_ancestor_ext_(ui, menu, ui->focused_node)) {
+        (void)lnv_node_focus(ui, menu, LNV_FOCUS_PROGRAM);
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_menu_open(LnvUi *ui, LnvNode menu, LnvNode anchor, LnvPopupPlacement placement, LnvVec2 offset)
+{
+    return lnv_wmenu_open_impl_(ui, menu, anchor, placement, offset, false, lnv_vec2(0.0f, 0.0f));
+}
+
+LnvResult lnv_menu_open_context(LnvUi *ui, LnvNode menu, LnvNode anchor, LnvVec2 viewport_point)
+{
+    if (!isfinite(viewport_point.x) || !isfinite(viewport_point.y)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    return lnv_wmenu_open_impl_(ui, menu, anchor, LNV_POPUP_POINTER, lnv_vec2(0.0f, 0.0f), true, viewport_point);
+}
+
+void lnv_menu_close(LnvUi *ui, LnvNode menu)
+{
+    LnvUiMenuState_ *ms;
+    if (ui == NULL || menu.id == 0u) return;
+    if (lnv_context_check_thread(ui->ctx) != LNV_OK) return;
+    if (ui->in_layout_depth > 0u || ui->in_draw) return;
+
+    ms = lnv_wmenu_state_(ui, menu);
+    if (ms != NULL && ms->open_child_menu.id != 0u) {
+        LnvNode child_m = ms->open_child_menu;
+        ms->open_child_menu.id = 0u;
+        ms->open_child_item.id = 0u;
+        lnv_menu_close(ui, child_m);
+    }
+    if (lnv_uipop_is_open_(ui, menu)) {
+        lnv_ui_close_popup(ui, menu);
+    }
+}

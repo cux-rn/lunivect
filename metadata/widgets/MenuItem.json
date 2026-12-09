@@ -1,0 +1,24 @@
+{
+  "name": "MenuItem",
+  "since": "0.2",
+  "stability": "experimental",
+  "category": "basic",
+  "summary": "Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "menu_item", "nameFrom": "text" },
+  "properties": [
+    { "name": "text", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Display label; falls back to bound command label when empty." },
+    { "name": "iconName", "type": "String", "default": "", "affects": ["measure", "render"], "bindable": true, "doc": "Optional leading icon glyph name." },
+    { "name": "command", "type": "CommandRef", "default": null, "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Bound LnvCommand syncing enabled state, fallback label, and shortcut text." },
+    { "name": "shortcutText", "type": "String", "default": "", "affects": ["measure", "render"], "bindable": true, "doc": "Manual shortcut hint text displayed when no command is bound." },
+    { "name": "checkable", "type": "Bool", "default": false, "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "When true, activating the item toggles its checked state." },
+    { "name": "checked", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Checked state for checkable menu items." },
+    { "name": "submenu", "type": "NodeRef", "default": null, "affects": ["measure", "render", "semantics"], "bindable": false, "doc": "Non-owning NodeRef to a detached child Menu opened on hover or activation; destroying the parent Menu or MenuItem does not destroy the submenu node." }
+  ],
+  "events": [
+    { "name": "onClick", "args": null, "routing": "bubble", "doc": "Raised when a non-submenu MenuItem is activated by pointer or keyboard." }
+  ],
+  "states": ["hover", "pressed", "focused", "focusVisible", "selected", "checked", "disabled"]
+}

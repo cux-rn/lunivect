@@ -25,6 +25,7 @@ static const GalPageInfo g_gal_pages[LNV_GAL_PAGE_COUNT] = {
     {LNV_GAL_PAGE_TEXT, "text", "Text Multi-Script Showcase", "Multi-Script Text"},
     {LNV_GAL_PAGE_DPI_THEME, "dpi_theme", "DPI, Density & Themes", "DPI & Themes"},
     {LNV_GAL_PAGE_EXTENDED, "extended", "ListView & SplitView", "List & Split"},
+    {LNV_GAL_PAGE_OVERLAYS_TABS, "overlays", "TabView, Menu & Dialog", "Tabs & Overlays"},
 };
 
 const char *lnv_gallery_page_slug(LnvGalleryPageId id)
@@ -991,6 +992,257 @@ static LnvNode gal_make_chrome_button(LnvUi *ui, const char *icon_name, const ch
     return btn;
 }
 
+static void gal_cleanup_overlays(LnvGalleryState *st)
+{
+    if (st == NULL || st->ui == NULL) return;
+    if (st->ov_dialog.id != 0u) {
+        if (lnv_dialog_is_open(st->ui, st->ov_dialog)) {
+            lnv_dialog_close(st->ui, st->ov_dialog, LNV_DIALOG_RESULT_CANCEL);
+        }
+        if (lnv_node_is_valid(st->ui, st->ov_dialog)) {
+            (void)lnv_node_destroy(st->ui, st->ov_dialog);
+        }
+        st->ov_dialog.id = 0u;
+    }
+    if (st->ov_menu.id != 0u) {
+        lnv_menu_close(st->ui, st->ov_menu);
+        if (lnv_node_is_valid(st->ui, st->ov_menu)) {
+            (void)lnv_node_destroy(st->ui, st->ov_menu);
+        }
+        st->ov_menu.id = 0u;
+    }
+    if (st->ov_submenu.id != 0u) {
+        lnv_menu_close(st->ui, st->ov_submenu);
+        if (lnv_node_is_valid(st->ui, st->ov_submenu)) {
+            (void)lnv_node_destroy(st->ui, st->ov_submenu);
+        }
+        st->ov_submenu.id = 0u;
+    }
+    st->ov_tab_view.id = 0u;
+    st->ov_menu_btn.id = 0u;
+    st->ov_dialog_btn.id = 0u;
+    st->ov_status_text.id = 0u;
+}
+
+static void gal_on_open_menu_click(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    (void)ev;
+    if (st != NULL && st->ov_menu.id != 0u && st->ov_menu_btn.id != 0u) {
+        (void)lnv_menu_open(ui, st->ov_menu, st->ov_menu_btn, LNV_POPUP_BELOW, lnv_vec2(0.0f, 4.0f));
+    }
+}
+
+static void gal_on_open_dialog_click(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    (void)ev;
+    if (st != NULL && st->ov_dialog.id != 0u && st->ov_dialog_btn.id != 0u) {
+        (void)lnv_dialog_open(ui, st->ov_dialog, st->ov_dialog_btn);
+    }
+}
+
+static void gal_on_dialog_accept_click(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    (void)ev;
+    if (st != NULL && st->ov_dialog.id != 0u) {
+        lnv_dialog_close(ui, st->ov_dialog, LNV_DIALOG_RESULT_ACCEPT);
+    }
+}
+
+static void gal_on_dialog_cancel_click(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    (void)ev;
+    if (st != NULL && st->ov_dialog.id != 0u) {
+        lnv_dialog_close(ui, st->ov_dialog, LNV_DIALOG_RESULT_CANCEL);
+    }
+}
+
+static void gal_on_dialog_closed(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    const LnvDialogCloseEventArgs *a = (const LnvDialogCloseEventArgs *)ev->args;
+    if (st != NULL && st->ov_status_text.id != 0u && a != NULL) {
+        (void)lnv_node_set_string(ui, st->ov_status_text, LNV_PROP_TEXT,
+                                  a->result == LNV_DIALOG_RESULT_ACCEPT ? "Dialog accepted" : "Dialog cancelled");
+    }
+}
+
+static void gal_on_menu_item_click(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    (void)ev;
+    if (st != NULL && st->ov_status_text.id != 0u) {
+        (void)lnv_node_set_string(ui, st->ov_status_text, LNV_PROP_TEXT, "Menu action executed");
+    }
+}
+
+static void gal_build_overlays_page(LnvGalleryState *st, LnvNode parent)
+{
+    LnvUi *ui = st->ui;
+    LnvNode bar, mbtn, dbtn, status, tv, p0, p1, p2, col0, tf0, cb0, col1, s1, s2;
+    LnvNode menu, sub, mi1, sep, mi2, mi3, smi1, smi2;
+    LnvNode dlg, dcol, drow, dok, dcancel;
+    LnvValue v;
+
+    /* Action bar with Menu trigger, Dialog trigger, and live status readout. */
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &bar) == LNV_OK) {
+        (void)lnv_node_set_float(ui, bar, LNV_PROP_GAP, 8.0f);
+        (void)lnv_node_set_enum(ui, bar, LNV_PROP_CROSS_ALIGN, 1u);
+        if (lnv_node_create(ui, LNV_WIDGET_BUTTON, &mbtn) == LNV_OK) {
+            (void)lnv_node_set_string(ui, mbtn, LNV_PROP_TEXT, "Open Menu");
+            (void)lnv_node_on(ui, mbtn, LNV_UI_EVENT_CLICK, 0u, gal_on_open_menu_click, st, NULL);
+            (void)lnv_node_append(ui, bar, mbtn);
+            st->ov_menu_btn = mbtn;
+        }
+        if (lnv_node_create(ui, LNV_WIDGET_BUTTON, &dbtn) == LNV_OK) {
+            (void)lnv_node_set_string(ui, dbtn, LNV_PROP_TEXT, "Open Dialog");
+            (void)lnv_node_set_enum(ui, dbtn, LNV_PROP_VARIANT, 0u); /* primary */
+            (void)lnv_node_on(ui, dbtn, LNV_UI_EVENT_CLICK, 0u, gal_on_open_dialog_click, st, NULL);
+            (void)lnv_node_append(ui, bar, dbtn);
+            st->ov_dialog_btn = dbtn;
+        }
+        status = gal_make_text(ui, "Ready", 12.0f);
+        if (status.id != 0u) {
+            (void)lnv_node_append(ui, bar, status);
+            st->ov_status_text = status;
+        }
+        (void)lnv_node_append(ui, parent, bar);
+    }
+
+    /* Detached Menu + Submenu. */
+    if (lnv_node_create(ui, LNV_WIDGET_MENU, &sub) == LNV_OK) {
+        st->ov_submenu = sub;
+        if (lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &smi1) == LNV_OK) {
+            (void)lnv_node_set_string(ui, smi1, LNV_PROP_TEXT, "FLAC 24-bit");
+            (void)lnv_node_on(ui, smi1, LNV_UI_EVENT_CLICK, 0u, gal_on_menu_item_click, st, NULL);
+            (void)lnv_node_append(ui, sub, smi1);
+        }
+        if (lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &smi2) == LNV_OK) {
+            (void)lnv_node_set_string(ui, smi2, LNV_PROP_TEXT, "Opus 192 kbps");
+            (void)lnv_node_on(ui, smi2, LNV_UI_EVENT_CLICK, 0u, gal_on_menu_item_click, st, NULL);
+            (void)lnv_node_append(ui, sub, smi2);
+        }
+    }
+    if (lnv_node_create(ui, LNV_WIDGET_MENU, &menu) == LNV_OK) {
+        st->ov_menu = menu;
+        if (lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &mi1) == LNV_OK) {
+            (void)lnv_node_set_string(ui, mi1, LNV_PROP_TEXT, "Gapless Playback");
+            (void)lnv_node_set_bool(ui, mi1, LNV_PROP_CHECKABLE, true);
+            (void)lnv_node_set_bool(ui, mi1, LNV_PROP_CHECKED, true);
+            (void)lnv_node_on(ui, mi1, LNV_UI_EVENT_CLICK, 0u, gal_on_menu_item_click, st, NULL);
+            (void)lnv_node_append(ui, menu, mi1);
+        }
+        if (lnv_node_create(ui, LNV_WIDGET_MENU_SEPARATOR, &sep) == LNV_OK) {
+            (void)lnv_node_append(ui, menu, sep);
+        }
+        if (lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &mi2) == LNV_OK) {
+            (void)lnv_node_set_string(ui, mi2, LNV_PROP_TEXT, "Export Audio");
+            v.type = LNV_VALUE_NODE;
+            v.u.node = st->ov_submenu;
+            (void)lnv_node_set(ui, mi2, LNV_PROP_SUBMENU, &v);
+            (void)lnv_node_append(ui, menu, mi2);
+        }
+        if (lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &mi3) == LNV_OK) {
+            (void)lnv_node_set_string(ui, mi3, LNV_PROP_TEXT, "Normalize Peak");
+            (void)lnv_node_set_string(ui, mi3, LNV_PROP_SHORTCUT_TEXT, "Ctrl+N");
+            (void)lnv_node_on(ui, mi3, LNV_UI_EVENT_CLICK, 0u, gal_on_menu_item_click, st, NULL);
+            (void)lnv_node_append(ui, menu, mi3);
+        }
+    }
+
+    /* Detached Modal Dialog. */
+    if (lnv_node_create(ui, LNV_WIDGET_DIALOG, &dlg) == LNV_OK) {
+        st->ov_dialog = dlg;
+        (void)lnv_node_set_string(ui, dlg, LNV_PROP_TITLE, "Audio Output Settings");
+        (void)lnv_node_set_length(ui, dlg, LNV_PROP_WIDTH, lnv_length_dp(320.0f));
+        (void)lnv_node_on(ui, dlg, LNV_UI_EVENT_CLOSE, 0u, gal_on_dialog_closed, st, NULL);
+        if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &dcol) == LNV_OK) {
+            (void)lnv_node_set_float(ui, dcol, LNV_PROP_GAP, 10.0f);
+            (void)lnv_node_append(ui, dcol, gal_make_text(ui, "Switch to exclusive WASAPI bit-perfect mode?", 13.0f));
+            if (lnv_node_create(ui, LNV_WIDGET_ROW, &drow) == LNV_OK) {
+                (void)lnv_node_set_float(ui, drow, LNV_PROP_GAP, 8.0f);
+                (void)lnv_node_set_enum(ui, drow, LNV_PROP_MAIN_ALIGN, 2u); /* end */
+                if (lnv_node_create(ui, LNV_WIDGET_BUTTON, &dcancel) == LNV_OK) {
+                    (void)lnv_node_set_string(ui, dcancel, LNV_PROP_TEXT, "Cancel");
+                    (void)lnv_node_on(ui, dcancel, LNV_UI_EVENT_CLICK, 0u, gal_on_dialog_cancel_click, st, NULL);
+                    (void)lnv_node_append(ui, drow, dcancel);
+                }
+                if (lnv_node_create(ui, LNV_WIDGET_BUTTON, &dok) == LNV_OK) {
+                    (void)lnv_node_set_string(ui, dok, LNV_PROP_TEXT, "Apply");
+                    (void)lnv_node_set_enum(ui, dok, LNV_PROP_VARIANT, 0u); /* primary */
+                    (void)lnv_node_on(ui, dok, LNV_UI_EVENT_CLICK, 0u, gal_on_dialog_accept_click, st, NULL);
+                    (void)lnv_node_append(ui, drow, dok);
+                }
+                (void)lnv_node_append(ui, dcol, drow);
+            }
+            (void)lnv_node_append(ui, dlg, dcol);
+        }
+    }
+
+    /* TabView with 3 tabs: Overview (default), Equalizer (closable), Locked (disabled). */
+    if (lnv_node_create(ui, LNV_WIDGET_TAB_VIEW, &tv) == LNV_OK) {
+        st->ov_tab_view = tv;
+        (void)lnv_node_set_length(ui, tv, LNV_PROP_WIDTH, lnv_length_dp(440.0f));
+        (void)lnv_node_set_length(ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(230.0f));
+
+        if (lnv_node_create(ui, LNV_WIDGET_PANEL, &p0) == LNV_OK) {
+            (void)lnv_node_set_string(ui, p0, LNV_PROP_TAB_VIEW_TITLE, "Overview");
+            (void)lnv_node_set_string(ui, p0, LNV_PROP_TAB_VIEW_ICON_NAME, "info");
+            gal_set_padding(ui, p0, 12.0f, 10.0f, 12.0f, 10.0f);
+            if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &col0) == LNV_OK) {
+                (void)lnv_node_set_float(ui, col0, LNV_PROP_GAP, 8.0f);
+                (void)lnv_node_append(ui, col0, gal_make_text(ui, "Inactive tab pages keep their state intact.", 13.0f));
+                if (lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf0) == LNV_OK) {
+                    (void)lnv_node_set_string(ui, tf0, LNV_PROP_TEXT, "Preserved draft");
+                    (void)lnv_node_set_length(ui, tf0, LNV_PROP_WIDTH, lnv_length_dp(240.0f));
+                    (void)lnv_node_append(ui, col0, tf0);
+                }
+                if (lnv_node_create(ui, LNV_WIDGET_CHECK_BOX, &cb0) == LNV_OK) {
+                    (void)lnv_node_set_string(ui, cb0, LNV_PROP_TEXT, "Keep scroll & edit state");
+                    (void)lnv_node_set_bool(ui, cb0, LNV_PROP_CHECKED, true);
+                    (void)lnv_node_append(ui, col0, cb0);
+                }
+                (void)lnv_node_append(ui, p0, col0);
+            }
+            (void)lnv_node_append(ui, tv, p0);
+        }
+
+        if (lnv_node_create(ui, LNV_WIDGET_PANEL, &p1) == LNV_OK) {
+            (void)lnv_node_set_string(ui, p1, LNV_PROP_TAB_VIEW_TITLE, "Equalizer");
+            (void)lnv_node_set_string(ui, p1, LNV_PROP_TAB_VIEW_ICON_NAME, "settings");
+            (void)lnv_node_set_bool(ui, p1, LNV_PROP_TAB_VIEW_CLOSABLE, true);
+            gal_set_padding(ui, p1, 12.0f, 10.0f, 12.0f, 10.0f);
+            if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &col1) == LNV_OK) {
+                (void)lnv_node_set_float(ui, col1, LNV_PROP_GAP, 8.0f);
+                (void)lnv_node_append(ui, col1, gal_make_text(ui, "10-Band Parametric EQ", 13.0f));
+                if (lnv_node_create(ui, LNV_WIDGET_SLIDER, &s1) == LNV_OK) {
+                    (void)lnv_node_set_float(ui, s1, LNV_PROP_VALUE, 0.65f);
+                    (void)lnv_node_set_length(ui, s1, LNV_PROP_WIDTH, lnv_length_dp(260.0f));
+                    (void)lnv_node_append(ui, col1, s1);
+                }
+                if (lnv_node_create(ui, LNV_WIDGET_SLIDER, &s2) == LNV_OK) {
+                    (void)lnv_node_set_float(ui, s2, LNV_PROP_VALUE, 0.45f);
+                    (void)lnv_node_set_length(ui, s2, LNV_PROP_WIDTH, lnv_length_dp(260.0f));
+                    (void)lnv_node_append(ui, col1, s2);
+                }
+                (void)lnv_node_append(ui, p1, col1);
+            }
+            (void)lnv_node_append(ui, tv, p1);
+        }
+
+        if (lnv_node_create(ui, LNV_WIDGET_PANEL, &p2) == LNV_OK) {
+            (void)lnv_node_set_string(ui, p2, LNV_PROP_TAB_VIEW_TITLE, "Locked");
+            (void)lnv_node_set_bool(ui, p2, LNV_PROP_TAB_VIEW_DISABLED, true);
+            (void)lnv_node_append(ui, tv, p2);
+        }
+
+        (void)lnv_node_append(ui, parent, tv);
+    }
+}
+
 static void gal_sync_toolbar_variants(LnvGalleryState *st)
 {
     unsigned i;
@@ -1019,6 +1271,7 @@ LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page)
     if (st == NULL || st->ui == NULL || st->content_host.id == 0u) return LNV_ERR_INVALID_ARGUMENT;
     if ((unsigned)page >= (unsigned)LNV_GAL_PAGE_COUNT) page = LNV_GAL_PAGE_OVERVIEW;
 
+    gal_cleanup_overlays(st);
     if (st->ext_list_view.id != 0u) {
         (void)lnv_list_view_set_model(st->ui, st->ext_list_view, NULL);
         st->ext_list_view.id = 0u;
@@ -1051,6 +1304,7 @@ LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page)
     case LNV_GAL_PAGE_TEXT: gal_build_text_page(st, container); break;
     case LNV_GAL_PAGE_DPI_THEME: gal_build_dpi_theme_page(st, container); break;
     case LNV_GAL_PAGE_EXTENDED: gal_build_extended_page(st, container); break;
+    case LNV_GAL_PAGE_OVERLAYS_TABS: gal_build_overlays_page(st, container); break;
     default: break;
     }
 
@@ -1268,6 +1522,7 @@ LnvResult lnv_gallery_init(LnvContext *ctx, LnvUi *ui, LnvRender2D *r2d, const L
 void lnv_gallery_fini(LnvGalleryState *st)
 {
     if (st == NULL) return;
+    gal_cleanup_overlays(st);
     if (st->ui != NULL && st->ext_list_view.id != 0u) {
         (void)lnv_list_view_set_model(st->ui, st->ext_list_view, NULL);
         st->ext_list_view.id = 0u;

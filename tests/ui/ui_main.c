@@ -16,6 +16,7 @@ LNV_DECLARE_SUITE(ui_widgets_basic)
 LNV_DECLARE_SUITE(ui_widgets_controls)
 LNV_DECLARE_SUITE(ui_widgets_media)
 LNV_DECLARE_SUITE(ui_widgets_extended)
+LNV_DECLARE_SUITE(ui_widgets_overlays)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_core),
@@ -30,6 +31,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_widgets_controls),
     LNV_SUITE_REF(ui_widgets_media),
     LNV_SUITE_REF(ui_widgets_extended),
+    LNV_SUITE_REF(ui_widgets_overlays),
 };
 
 int main(int argc, char **argv)
