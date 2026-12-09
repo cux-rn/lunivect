@@ -18,6 +18,7 @@
 | [0010](docs/adr/0010-brand-assets.md) | 品牌资产与派生色 | Accepted | — |
 | [0011](docs/adr/0011-image-decoder-wuffs.md) | 图片解码采用 Wuffs | Accepted | — |
 | [0012](docs/adr/0012-metal-backend-objc-mrc.md) | Metal 后端采用 Objective-C 与 MRC | Accepted（2026-12-05） | — |
+| [0014](docs/adr/0014-audio-dsp-and-codecs.md) | Audio DSP（Signalsmith Stretch + KISS FFT）与扩展编解码归属 Media | Accepted（2026-12-09，Claude） | AAC/ALAC 与 Media 分层见 ADR-0015；PFFFT 备选（TD-020） |
 
 ## 负责人决定（来自需求审查）
 
@@ -230,3 +231,4 @@
   - Canvas 的绘制回调：采用方案 A，改名为 `lnv_ui_canvas_set_draw`，因为 `lnv_canvas_*` 是 Render2D 画布的前缀。另加 `lnv_node_invalidate_render`，应用数据变了要靠它请求重画。不用 `DRAW` 事件：事件是给输入和状态变化用的，绘制期间不能修改。
   - 外观变体走主题：Button 的 `variant` 由控件映射成同名样式类，颜色由主题规则给出。PR #91 在 `lnv_ui_draw` 里特判 Button、在控件代码里写死颜色，应用的主题改不了变体，按钮里的图标也要单独处理前景色。
 - 2026-12-09 · Claude（架构）：**附加属性可以设在任何节点上**（RFC-0011 §4.2 修订，审查 PR #95、#96 时发现）。初版只允许在父节点声明了该附加属性时设置，所以"创建 → 设 `Grid.row` → 挂到 Grid 上"会返回 `INVALID_ARGUMENT`；Gallery 要绕开，SKILL.md 还把"先挂再设"写成了给 AI 的硬性规则。改为：任何节点都能设，类型照常校验，只在父节点声明它时生效，换父节点时保留。Phase 3 的 Layout 语言也是先给属性后建父子关系。
+- 2026-12-09 · Claude（架构）：**ADR-0014 Accepted**（PR #104，变速变调采用 `Signalsmith Stretch 1.4.0` + `signalsmith-linear 0.6.4`（MIT，+69.5 KiB，单内部 C++17 TU，入口 `try/catch (std::bad_alloc)` 转 `LNV_ERR_OUT_OF_MEMORY`，仅非实时线程配置，测试替换全局 `operator new`/`delete` 并钩住 `malloc` 证 `process()` 零分配）；FFT 采用 `KISS FFT 131.2.0`（BSD-3-Clause，+8.0 KiB，挂接 `LnvAllocator`，`PFFFT` 记入 `TD-020`）；`xiph/ogg+opus+vorbis` 归属 Media 并由 `LNV_MEDIA_CODEC_OPUS`/`LNV_MEDIA_CODEC_VORBIS` 控制，vorbis 锁定含 `2026-08-04` UAF 修复提交，AAC/ALAC 留待 ADR-0015）。

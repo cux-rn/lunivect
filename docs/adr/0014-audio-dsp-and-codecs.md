@@ -1,9 +1,10 @@
 # ADR-0014: Audio DSP（变速变调 / FFT）与扩展音频编解码选型
 
-- 状态：**Proposed**（2026-12-09，待 Claude 审定；**获批前不入库任何第三方源码**）
+- 状态：**Accepted（2026-12-09，Claude）**
 - 日期：2026-12-09
 - 提出：Neon（T3-ADR-02，Phase 3 准备）
-- 关联：`ADR-0013`（Audio 设备后端与基础 WAV/FLAC/MP3 解码）、`docs/multimedia/02-audio.md` §6–§7、`docs/architecture/14-dependencies.md`、`docs/tasks/phase3-taskbook.md`（T3-DEP-01、T3-AUD-02）
+- 审定：Claude（首席架构师，依据 `DECISIONS.md` 2026-12-04 授权）
+- 关联：`ADR-0013`（Audio 设备后端与基础解码归属 Media）、`ADR-0015`（Media 音频分层与元数据）、`docs/multimedia/02-audio.md` §6–§7、`docs/multimedia/03-media.md`、`docs/architecture/14-dependencies.md`、`docs/tasks/phase3-taskbook.md`（T3-DEP-01、T3-AUD-02、T3-MED-01）
 
 ---
 
@@ -55,49 +56,64 @@
 
 ---
 
-## 推荐方案（待 Claude 决定）
+## 决定（2026-12-09，Claude）
 
-### 1. 独立变速变调：采纳 **Signalsmith Stretch 1.4.0**（MIT）
+1. **独立变速变调：采用 `Signalsmith Stretch 1.4.0` + `signalsmith-linear 0.6.4`（MIT）**，附以下强制条件：
+   - 封装在 `src/audio/` 单个内部 C++17 翻译单元中，对外仅暴露纯 C17 API，不导出任何 C++ 符号（同 HarfBuzz、VMA）；支持 CMake 开关 `LNV_AUDIO_STRETCH`（默认随 `LNV_ENABLE_AUDIO` 开启，关闭时相关接口返回 `LNV_ERR_UNSUPPORTED` 且零代码编入）；
+   - `configure()`、`presetDefault()`、`presetCheaper()`、`seek()` 内部使用 `std::vector`，走全局 `operator new` 而非 `LnvAllocator`：
+     - 核对 `cmake/LunivectCompilerOptions.cmake`：项目全局 C++17 保持开启 C++ 异常（仅 `third_party` 的 `lnv_harfbuzz` 单独设 `-fno-exceptions`）；该内部 C++17 翻译单元的每个入口必须用 `try / catch (const std::bad_alloc &)` 将内存不足转为 `LNV_ERR_OUT_OF_MEMORY` 返回（禁止任何 C++ 异常跨 C ABI 边界传播；若下游宿主在无异常环境下构建，可关 `LNV_AUDIO_STRETCH=OFF`）；
+     - 上述配置/重置调用仅允许在非实时线程执行，严禁进入音频回调；
+   - **实时零分配探针必须覆盖全局 `operator new`/`delete` 与 `malloc`**：计数 `LnvAllocator` 看不到 `std::vector` 分配，因此音频测试程序必须替换全局 `operator new`/`delete` 并钩住 `malloc` 族函数，在音频回调运行期间计数，实测证明 `process()` 严格零分配。
+2. **FFT：采用 `KISS FFT 131.2.0`（BSD-3-Clause，方案 2A）**。
+   - 理由：仅 4 个纯 C99 文件、实测 +8.0 KiB、6.38 µs / 2048 点实数 FFT（60 Hz 频谱占单核 0.038%）、可通过 `KISS_FFT_MALLOC/FREE` 挂接 `LnvAllocator`、与 `LNV_AUDIO_STRETCH` 彻底解耦、标准 SPDX `BSD-3-Clause`；
+   - `PFFFT` 留待未来若需在音频线程上实现实时卷积混响或高通道 STFT 时再评估，记入 `TECH_DEBT.md`（`TD-020`）。
+3. **扩展音频编解码归属 Media 模块（按两层处理）**：
+   - **第 1 层（免版税开源静态可选）**：`xiph/ogg`（v1.3.6，BSD-3-Clause）+ `xiph/opus`（v1.6.1，BSD-3-Clause + 免版税专利许可）+ `xiph/vorbis`（锁定包含 `2026-08-04` `ov_pcm_page_seek` UAF 修复提交 `1b75110b5a`，BSD-3-Clause）归属 **Media** 模块，受 CMake 开关 **`LNV_MEDIA_CODEC_OPUS`**、**`LNV_MEDIA_CODEC_VORBIS`** 独立控制，全部配外层输入上限与 `fuzz_media_ogg_opus`、`fuzz_media_ogg_vorbis` 60 s CI 冒烟；
+   - **第 2 层（专利或停更格式，不入库源码）**：不入库已停更 > 6 年的 `macosforge/alac` 与专利受限 AAC，统一交由平台解码框架（Windows Media Foundation / macOS AudioToolbox / Android MediaCodec）或可选动态链接 FFmpeg（LGPL-2.1+），具体分层由 `ADR-0015` 定。
+
+---
+
+## 方案细则（已采纳项与备选记录）
+
+### 1. 独立变速变调（已采纳）：**Signalsmith Stretch 1.4.0**（MIT）
 
 - 与 `signalsmith-linear`（`0.6.4`，MIT）按上游锁定提交 + SHA-256 入库 `third_party/signalsmith-stretch/`（总计 3 个纯头文件，~105 KB 源码，实测静态增量 **+69.5 KiB**）；
-- 全部封装在 `src/audio/` 单个内部 C++17 翻译单元（与 HarfBuzz/VMA 隔离策略一致），**对外暴露纯 C17 API，不导出任何 C++ 符号**；
-- 提供 CMake 开关 `LNV_AUDIO_STRETCH`（默认随 `LNV_ENABLE_AUDIO` 开启；关闭时 `lnv_audio_stream_set_pitch`/`set_tempo` 返回 `LNV_ERR_UNSUPPORTED`，零代码编入）；
+- 全部封装在 `src/audio/` 单个内部 C++17 翻译单元，入口 `try/catch (const std::bad_alloc &)` 转 `LNV_ERR_OUT_OF_MEMORY`，**不导出任何 C++ 符号**；
 - 所有缓冲配置在流打开/参数初始化的非实时线程完成，音频回调仅调用零分配的 `process()`，并将 `inputLatency() + outputLatency()` 上报内容时钟。
 
-### 2. FFT：提供三项实测方案供 Claude 择一
+### 2. FFT（已采纳方案 2A：`KISS FFT 131.2.0`）
 
-- **方案 2A（推荐）：`KISS FFT 131.2.0`（BSD-3-Clause）**
+- **方案 2A（已采纳）：`KISS FFT 131.2.0`（BSD-3-Clause）**
   - 仅 4 个纯 C 文件、实测 **+8.0 KiB**、**6.38 µs / 2048 点 FFT**（60 Hz 频谱仅占单核 0.038%）；
   - 纯 C99、标准 SPDX `BSD-3-Clause`、支持自定义分配器宏（直接挂接 `LnvAllocator`），且**不耦合 C++11 的 Signalsmith Stretch**（即使关闭 `LNV_AUDIO_STRETCH`，频谱与 BPM 仍可用）。
-- **方案 2B（高性能 SIMD 备选）：`PFFFT v1.3.2`（`LicenseRef-PFFFT`）**
+- **方案 2B（未采纳，记入 `TD-020`）：`PFFFT v1.3.2`（`LicenseRef-PFFFT`）**
   - 实测 **+20.5 KiB**、**1.25 µs / 2048 点 FFT**（SSE/NEON SIMD，5.1× 快于 KISS FFT）；
-  - 代价是 `third_party/pffft/` 需收录 36 个源文件与非标准 SPDX 的 `LicenseRef-PFFFT`（UCAR 声明）；若计划在 Phase 4 之前引入实时卷积混响，选 2B 更省事。
-- **方案 2C（零额外依赖备选）：直接复用 `signalsmith-linear/fft.h`（MIT）**
-  - 与 Signalsmith Stretch 共享同一套头文件与 MIT 许可，实测增量 ~0–2 KiB、**10.18 µs / 2048 点 FFT**（60 Hz 占单核 0.061%）；
-  - 唯一约束：关闭 `LNV_AUDIO_STRETCH` 时仍需编译该 45 KB C++ 头文件。
+  - 代价是 `third_party/pffft/` 需收录 36 个源文件与非标准 SPDX 的 `LicenseRef-PFFFT`（UCAR 声明）；留待未来需要音频线程实时卷积时再评估。
+- **方案 2C（未采纳）：直接复用 `signalsmith-linear/fft.h`（MIT）**
+  - 与 Signalsmith Stretch 共享头文件，增量 ~0–2 KiB、**10.18 µs / 2048 点 FFT**，但会让 FFT 耦合 C++ Stretch 头文件。
 
-### 3. 扩展音频编解码：分两层处理
+### 3. 扩展音频编解码（已采纳，归属 Media 模块）
 
-- **第 1 层（免版税开源静态可选，随 `T3-DEP-01` 或 `T3-MED-01` 接入）**：
-  - `xiph/ogg`（v1.3.6，BSD-3-Clause）+ `xiph/opus`（v1.6.1，BSD-3-Clause + 免版税专利许可）+ `xiph/vorbis`（主干含 `2026-08-04` UAF 修复，BSD-3-Clause），受 CMake 开关 `LNV_AUDIO_CODEC_VORBIS` / `LNV_AUDIO_CODEC_OPUS` 控制（随 `LNV_ENABLE_MEDIA` 或 `LNV_ENABLE_AUDIO` 按需开启）；全部解码器外层加尺寸/通道/采样率上限并配 `fuzz_audio_ogg_vorbis`、`fuzz_audio_ogg_opus`。
-- **第 2 层（专利或停更格式，不入库源码）**：
-  - **AAC 与 ALAC** 不入库任何第三方解码源码（不采用停更 6 年以上的 `macosforge/alac`），由 `Media` 模块通过平台原生解码框架（Windows Media Foundation / macOS AudioToolbox / Android MediaCodec）或可选动态链接 FFmpeg（LGPL-2.1+，按 `ADR-0008` 与后续 `ADR-0015`）提供。
+- **第 1 层**：`xiph/ogg`（v1.3.6）+ `xiph/opus`（v1.6.1）+ `xiph/vorbis`（锁定含 `2026-08-04` UAF 修复 `1b75110b5a`），受 Media 开关 **`LNV_MEDIA_CODEC_OPUS`** / **`LNV_MEDIA_CODEC_VORBIS`** 控制，配 `fuzz_media_ogg_vorbis`、`fuzz_media_ogg_opus`；
+- **第 2 层**：**AAC 与 ALAC** 不入库源码，由 Media 通过平台原生框架或可选动态 FFmpeg 提供（见 `ADR-0015`）。
 
 ---
 
 ## 后果与风险
 
-- **体积可控**：基础 Audio（`ADR-0013` +352 KiB）+ Signalsmith Stretch（+69.5 KiB）+ KISS FFT（+8.0 KiB）总计约 **+430 KiB**（Windows x64 Release），关闭 `LNV_ENABLE_AUDIO` 后仍为零增量；
-- **内部 C++ TU 边界**：引入 Signalsmith Stretch 会在 `src/audio/` 增加 1 个内部 C++17 翻译单元（与现有 `src/text/` 的 HarfBuzz、`src/gpu/` 的 VMA 一致），公共头文件与 ABI 保持 100% C17/C++17 兼容；
+- **静态链接体积增量（Windows x64 Release，按模块分离）**：
+  - **Audio 模块**：`miniaudio` 设备层（约 +156 KiB，`ADR-0013`）+ `Signalsmith Stretch`（+69.5 KiB，可由 `LNV_AUDIO_STRETCH=OFF` 裁剪）+ `KISS FFT`（+8.0 KiB）≈ **+234 KiB**；关闭 `LNV_ENABLE_AUDIO` 后零增量；
+  - **Media 模块**：基础解码 `dr_libs`（约 +196 KiB，`ADR-0013`）+ 可选 `xiph/ogg + opus + vorbis`（仅在 `LNV_MEDIA_CODEC_OPUS` / `LNV_MEDIA_CODEC_VORBIS` 开启时编入）；关闭 `LNV_ENABLE_MEDIA` 后零增量；
+- **内部 C++ TU 与异常边界**：`src/audio/` 增加 1 个内部 C++17 翻译单元，入口全面捕获 `std::bad_alloc` 转为 `LNV_ERR_OUT_OF_MEMORY`；公共头文件与 ABI 保持 100% C17/C++17 兼容；
 - **安全与升级**：`libvorbis` / `libogg` / `libopus` 均面向不可信输入，须通过 `deps.py verify` 锁定版本与哈希、在 CI 运行 60 s libFuzzer 冒烟，并遵守 `14-dependencies.md` §2 的 7 日安全更新响应原则；
 - **ALAC 在无 FFmpeg 的 Linux 桌面**：由于不入库 `macosforge/alac`，Linux 桌面未启用可选动态 FFmpeg 时播放 ALAC 将返回 `LNV_ERR_UNSUPPORTED`（如实登记至 `docs/status/feature-matrix.md`）。
 
-## 验证计划（ADR 获批后在 `T3-DEP-01` / `T3-AUD-02` / `T3-MED-01` 执行）
+## 验证计划（在 `T3-DEP-01` / `T3-AUD-02` / `T3-MED-01` 执行）
 
 1. `deps.py verify`、`check_repo.py` 与 `THIRD_PARTY_NOTICES.txt` 自动生成核对全部许可证与哈希；
-2. 实时探针测试验证 Signalsmith Stretch `process()` 在 0.5×–2.0× 变速与 ±12 半音变调下零堆分配，且内容时钟误差 < 10 ms；
-3. FFT 频谱与窗口函数（Hann / Blackman-Harris）单测验证正弦波峰值 bin 与能量守恒；
-4. `fuzz_audio_ogg_vorbis`、`fuzz_audio_ogg_opus` 通过 CI 60 s 冒烟；
+2. 实时探针测试程序替换全局 `operator new`/`delete` 并钩住 `malloc` 族函数，验证 `Signalsmith Stretch::process()` 在 0.5×–2.0× 变速与 ±12 半音变调下零分配，且内容时钟误差 < 10 ms；另测 `configure()` 注入分配失败返回 `LNV_ERR_OUT_OF_MEMORY`；
+3. `KISS FFT` 频谱与窗口函数（Hann / Blackman-Harris）单测验证正弦波峰值 bin、能量守恒与 `LnvAllocator` 路由；
+4. Media 侧 `fuzz_media_ogg_vorbis`、`fuzz_media_ogg_opus` 通过 CI 60 s 冒烟；
 5. 变速变调主观盲听由负责人在实机完成（`phase3-taskbook.md` §5）。
 
 ## 核验来源（2026-12-09）

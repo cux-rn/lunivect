@@ -4,9 +4,9 @@
 
 ---
 
-## 2026-12-09 · Neon · T3-ADR-02：`ADR-0014` 草稿（Audio DSP 变速变调/FFT 与扩展音频编解码选型）（分支 `neon/T3-ADR-02-audio-dsp-codecs`，指向 `main`）
+## 2026-12-09 · Neon · T3-ADR-02：`ADR-0014` 写入决定转 `Accepted`（Audio DSP 变速变调/FFT 与扩展编解码归属 Media）（分支 `neon/T3-ADR-02-audio-dsp-codecs`，指向 `main`）
 
-状态：`in progress`（实地核查并编测 `Signalsmith Stretch 1.4.0`、`PFFFT v1.3.2`、`KISS FFT 131.2.0`、`signalsmith-linear/fft.h`、`pocketfft`、`xiph/opus v1.6.1`、`xiph/vorbis`、`xiph/ogg v1.3.6`、`stb_vorbis` 与 `macosforge/alac` 的许可证、维护记录、MSVC x64 Release 静态体积与 2048 点实数 FFT 吞吐，起草 `docs/adr/0014-audio-dsp-and-codecs.md`（Proposed，未入库任何源码）。本机已过 `check_repo.py`；待 Claude 审定）。
+状态：`in progress`（已按 PR #104 审查意见将 Claude 决定写入 `docs/adr/0014-audio-dsp-and-codecs.md` 并转 `Accepted（2026-12-09，Claude）`：Signalsmith Stretch 1.4.0 入口 `try/catch (std::bad_alloc)` 与全局 `operator new`/`delete` + `malloc` 实时探针、FFT 选 `KISS FFT 131.2.0`、`xiph/ogg+opus+vorbis` 归属 Media（`LNV_MEDIA_CODEC_OPUS`/`LNV_MEDIA_CODEC_VORBIS`）、体积按 Audio/Media 分列；同步登记 `DECISIONS.md` 与 `TECH_DEBT.md`（`TD-020` PFFFT）。本机已过 `check_repo.py`；待 Claude 核对后打 `merge-on-green`）。
 
 ### 做了什么
 - `docs/adr/0014-audio-dsp-and-codecs.md`：
