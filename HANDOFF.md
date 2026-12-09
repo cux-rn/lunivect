@@ -4,9 +4,20 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-RFC-04（PR #112 审查修改）：`RFC-0015` 按全部 12 条审查意见与 OQ-1–OQ-5 决定修订并转 `Accepted`（分支 `neon/T3-RFC-04-layout-v1`，指向 `main`）
+
+状态：`in progress`（已合并最新 `main` 并落实 PR #112 全部 OQ-1–OQ-5 决定、第 1–7 条必改项与第 8–12 条细节修订，同步修订 `docs/rfc/0011-ui-core-api.md` §9、`docs/layout/01-layout-language.md` §14 LQ-2–LQ-5 与 `DECISIONS.md`；已按复审要求单独提交将 `docs/rfc/0015-layout-v1.md:3` 状态改为 `Accepted（2026-12-09，Claude）`，待 Claude 核对打 `merge-on-green`）。
+
+### 做了什么
+- 落实 OQ-1–OQ-5 决定并记入 `DECISIONS.md`：`lnv_ui_find` 三参扩展 `'/'` 路径 + `lnv_node_name` + `lnv_node_set_name` 拒绝 `'/'`、`""` 等同 `NULL` 清除；`lnv_ui_register_handler` 重名返回 `LNV_ERR_ALREADY_EXISTS`；同意 v1 裁剪并在 `docs/layout/01-layout-language.md` §14 LQ-2–LQ-5 写明结论；`specs/layout.ebnf` 标 `Normative` 与 `ADR-0006` 转 `Accepted` 随 `T3-LAY-01` 同交；
+- 必改项 1–7：`RFC-0015` 正式修订 `RFC-0011` §9 路径文法（支持 `[index]`，`.` 与 `[` 均为段边界，16 段/256 B 上限）与集合变更通知协议并在 `RFC-0011` §9 加注；`.lnvlb` `VALP` 中 `ENUM`/`FLAGS` 改为按值名存字符串池索引并在实例化时按 `value_names` 重映射；定义 `lnv_layout_apply_patch` 失败后实例有效性/节点双态一致性/收敛性/多文档引用保活契约及 OOM 注入测试；整数溢出唯一定为报求值错；`fmt`（locale 无关、`DOUBLE` 固定 `%.14g` 并给例）、`round`/`floor`/`ceil`（返回 `INT64`、0.5 远离零、越界报错）、`len`（纯字符串，去掉集合双重语义）；补全表达式单/双引号解码规则、保留标识符列表、`param.<ident>` 语法与 `tr()` 接受 `bind` 参数；`uses` 静态链接为自包含 `.lnvlb` 且 `load_binary` 忽略 `desc->fs`；
+- 细节项 8–12：写明 `LnvLayoutDiag` 字符串生命周期、`load_*` `desc->fs` 调用线程语义、CRC32 覆盖全文件（crc32 字段置 0）且解码器逐字段小端读取、`layoutc check --handlers`/`--model-schema` 文件格式与 CI Lua `load()` 去 BOM 说明。
+
+---
+
 ## 2026-12-09 · Neon · T3-AUD-02：Audio DSP 混音图（EQ / 限幅器 / Signalsmith Stretch）、KISS FFT 频谱抽头、波形峰值金字塔与 BPM 检测（分支 `neon/T3-AUD-02-audio-dsp-analysis`，基于并指向 `neon/T3-AUD-01-audio-core`）
 
-状态：`in progress`（按已接受的 `RFC-0012` §5.4–§5.5 与 `ADR-0014` 完整实现全部 10 个原延期 `T3-AUD-02` Audio API，清空 `docs/status/feature-matrix.md` 中全部 10 条 Audio `LNV_ERR_NOT_IMPLEMENTED` 登记，并顺带落实 PR #113 非阻塞项 #3 将 `libogg 1.3.6` `framing.c:649` Clang UBSan 例外登记为 `KNOWN_ISSUES.md` `KI-052`。本机 Windows 全部 4 个预设 `win-msvc-debug`、`win-msvc-release`（含动态库 `lunivect.dll`）、`win-msvc-asan`、`win-clang-debug`（开 `-DLNV_WARNINGS_AS_ERRORS=ON`）与独立 `LNV_AUDIO_STRETCH=OFF` 均通过全部 8 组 Audio 测试（含 `audio.dsp`、`audio.analysis` 与挂载 10 段 EQ + 5 ms 前视限幅器 + Signalsmith Stretch 实时变速变调的 `audio.rt_probe` 1,000 次回调 `0 allocs / 0 frees / 0 new / 0 delete / 0 logs`），`check_repo.py` 全绿；Linux / macOS / Android 与 TSan / `shared.exports` 待 CI 验证；0.5×–2.0× 变速与 ±12 半音变调盲听评估待负责人实机验收）。
+状态：`done (CI)`（PR #115 已合并入 `main`；按已接受的 `RFC-0012` §5.4–§5.5 与 `ADR-0014` 完整实现全部 10 个原延期 `T3-AUD-02` Audio API，清空 `docs/status/feature-matrix.md` 中全部 10 条 Audio `LNV_ERR_NOT_IMPLEMENTED` 登记，并顺带落实 PR #113 非阻塞项 #3 将 `libogg 1.3.6` `framing.c:649` Clang UBSan 例外登记为 `KNOWN_ISSUES.md` `KI-052`。本机 Windows 全部 4 个预设 `win-msvc-debug`、`win-msvc-release`（含动态库 `lunivect.dll`）、`win-msvc-asan`、`win-clang-debug`（开 `-DLNV_WARNINGS_AS_ERRORS=ON`）与独立 `LNV_AUDIO_STRETCH=OFF` 均通过全部 8 组 Audio 测试（含 `audio.dsp`、`audio.analysis` 与挂载 10 段 EQ + 5 ms 前视限幅器 + Signalsmith Stretch 实时变速变调的 `audio.rt_probe` 1,000 次回调 `0 allocs / 0 frees / 0 new / 0 delete / 0 logs`），`check_repo.py` 全绿；0.5×–2.0× 变速与 ±12 半音变调盲听评估待负责人实机验收）。
 
 ### 做了什么
 - **DSP 节点与实时混音图集成（`src/audio/dsp/dsp_eq.c`、`dsp_limiter.c`、`dsp_stretch.cpp`、`src/audio/audio_mixer.c`、`src/audio/audio_engine.c`、`src/audio/audio_internal.h`、`src/audio/CMakeLists.txt`）**：
@@ -27,7 +38,7 @@
 
 ## 2026-12-09 · Neon · T3-AUD-01：Audio 核心引擎、设备管理、内容时钟、4 种播放模式与离线/miniaudio 后端（分支 `neon/T3-AUD-01-audio-core`，基于并指向 `neon/T3-DEP-01-audio-media-deps`）
 
-状态：`in progress`（按已接受的 `RFC-0012`、`ADR-0013`、`ADR-0016` 实现 `Lunivect::Audio` 核心模块及离线/miniaudio 后端；同时顺带修复 PR #113 在 Linux/macOS/Android 上的 SpeexDSP `EXPORT` 链接错误并推送至 `neon/T3-DEP-01-audio-media-deps`。本机 Windows 全部 4 个预设 `win-msvc-debug`、`win-msvc-release`、`win-msvc-asan`、`win-clang-debug` 均开 `-DLNV_WARNINGS_AS_ERRORS=ON` 通过 `audio.{core,bitperfect,clock,resampler,concurrency,rt_probe}`、`cpp.headers`、`deps.{audio,media}` 及 `lunivect.dll` 动态库构建，`deps.py verify` 与 `check_repo.py` 全绿；Linux / macOS / Android 与 `shared.exports` / TSan 待 CI 验证；真实硬件 WASAPI/Core Audio 独占 `BITPERFECT` 回采待负责人实机验收）。
+状态：`done (CI)`（PR #114 已合并；按已接受的 `RFC-0012`、`ADR-0013`、`ADR-0016` 实现 `Lunivect::Audio` 核心模块及离线/miniaudio 后端；真实硬件 WASAPI/Core Audio 独占 `BITPERFECT` 回采待负责人实机验收）。
 
 ### 做了什么
 - **公共头文件与构建集成（`include/lunivect/audio.h`、`include/lunivect.h`、`src/audio/CMakeLists.txt`、`CMakeLists.txt`）**：
