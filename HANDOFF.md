@@ -4,6 +4,16 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-ADR-01：`ADR-0013` 草稿（Audio 设备后端与基础解码选型）与 `phase3-taskbook.md` 4 处更新（分支 `neon/T3-ADR-01-audio-backend`，基于并指向 `neon/T3-DOC-phase3-taskbook`）
+
+状态：`in progress`（实地核查 `miniaudio 0.11.26`、`dr_libs`、`cubeb`、`RtAudio 6.0.1`、`PortAudio v19.7.0`、`SDL3 Audio` 与纯自研后端源码、许可证、近一年提交记录与 MSVC x64 Release 静态体积增量，起草 `docs/adr/0013-audio-backend-and-decoders.md`（Proposed，未入库任何源码）；同步补齐 PR #101 审查的 4 处 `docs/tasks/phase3-taskbook.md` 修改。本机已过 `check_repo.py`；待 Claude 审定）。
+
+### 做了什么
+- `docs/adr/0013-audio-backend-and-decoders.md`：完整对比 6 个设备后端候选与 3 类基础解码候选，实测 `miniaudio` 仅设备层 +156.5 KiB、含 WAV/FLAC/MP3 解码 +352.0 KiB，逐项点出 `miniaudio 0.11.26` 两处源码实测缺口（回调不传硬件呈现时间戳、Core Audio 无 `kAudioDevicePropertyHogMode`，但 `ma_device` 公开底层后端句柄），推荐方案 A（`miniaudio` 低层 `ma_device` + 内置解码 + 薄平台时钟/hog 补充，零 `ma_*` 符号导出）；
+- `docs/tasks/phase3-taskbook.md`：按 PR #101 意见补入 4 处修改（Opus 独立仓库归负责人决定、`T3-VAL-01` 改为本仓库 `apps/player-demo`；`T3-AI-02` 多模型费用由负责人决定、首轮仅用 Claude Code/agy；`RFC-0015` 明确纳入 `lnv_ui_find` / `lnv_ui_register_handler`；写明先 `ADR-0013` 再 `RFC-0014`/`ADR-0014`/`ADR-0015` 交替的顺序）。
+
+---
+
 ## 2026-12-09 · Neon · Phase 3 准备：`docs/tasks/phase3-taskbook.md` 草稿（分支 `neon/T3-DOC-phase3-taskbook`，指向 `main`）
 
 状态：`in progress`（按 `ROADMAP.md` Phase 3 Opus 路线与 `docs/tasks/phase2-taskbook.md` 格式起草 `docs/tasks/phase3-taskbook.md` 并在 `docs/README.md` 登记索引；仅文档，不含实现代码。本机已通过 `check_repo.py`；待 Claude 审定）。
