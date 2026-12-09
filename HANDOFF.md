@@ -18,7 +18,7 @@
   - `src/ui/ui_internal.h`、`ui_tree.c`、`ui_popup.c`、`ui_events.c`、`ui_draw.c`、`ui_semantics.c`、`ui_registry.c`、`ui_layout.c`：新增 `LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT` 贯穿绘制/命中/焦点/语义/脱离清理；弹窗支持视口居中同时沿锚点继承主题与 RTL（`center_in_viewport`）以及模态遮罩点击吸收（不再穿透底层按钮）；`LNV_WIDGETS_EXTENDED` 注册全部 7 个 Phase 3 扩展控件。
 - **控件实现**：
   - `src/ui/widgets/widget_menu.c`（`Menu`/`MenuItem`/`MenuSeparator`）：对齐图标/标签/快捷键/子菜单箭头四列、150 ms 悬停延时开合级联子菜单、循环引用 `LNV_ERR_PRECONDITION` 检测、非持有 `submenu` 节点（销毁父菜单不销毁子菜单）、`LnvCommand` 禁用/默认标签/快捷键联动与单次执行、`checkable` 切换、键盘导航与 `Esc`/外部点击整链关闭还原焦点、`LNV_SEM_ACTION_CLICK`；
-  - `src/ui/widgets/widget_dialog.c`（`Dialog`）：`modal` 启用 `LNV_POPUP_MODAL | LNV_POPUP_SCRIM` 与 Tab 焦点闭环（无聚焦后代时退回聚焦 Dialog 自身）、`dismissible` 控制 Esc/背景关闭、标题栏关闭按钮、程序关闭携带自定义 `int32_t result` 派发 `LNV_UI_EVENT_CLOSE`、嵌套对话框 LIFO 焦点还原；
+  - `src/ui/widgets/widget_dialog.c`（`Dialog`）：`modal` 启用 `LNV_POPUP_MODAL | LNV_POPUP_SCRIM`（`dismissible` 叠加 `LNV_POPUP_LIGHT_DISMISS`）与 Tab 焦点闭环（无聚焦后代时退回聚焦 Dialog 自身）；非模态对话框不叠加 `LIGHT_DISMISS`（底层主窗口点击照常生效且不关闭对话框，仅焦点位于对话框内按 Esc 时以 `LNV_DIALOG_RESULT_CANCEL` / `LNV_POPUP_CLOSE_ESCAPE` 关闭，PR #110 审查修正）；标题栏关闭按钮、程序关闭携带自定义 `int32_t result` 派发 `LNV_UI_EVENT_CLOSE`、嵌套对话框 LIFO 焦点还原；同步更新 `docs/rfc/0014-phase3-widgets-and-list-model.md` §5.4 叶子菜单项“先关闭恢复焦点再执行命令”顺序；
   - `src/ui/widgets/widget_tab_view.c`（`TabView`）：非激活页保留全部状态且通过 `HIDDEN_BY_PARENT` 跳过测量/排列/绘制/命中/焦点/语义（切换时若焦点在被隐藏页则移出）、禁用页签跳过、`LNV_SEM_ACTION_SET_VALUE`（Int32/Float 及禁用项 `PRECONDITION`）、`onTabCloseRequested` 不自动销毁页节点、删页自动修正 `selectedIndex` 与 `onTabChange`、`Ctrl+Tab`/`Ctrl+Shift+Tab`、四方位 `tabPlacement`（含 RTL）与 `scroll`/`shrink` 溢出，稳态切页零堆分配。
 - **测试与 Gallery**：
   - `tests/ui/widgets/test_widgets_overlays.c`（`ui.widgets.overlays`）：4 组测试覆盖上述全部语义与 `TabView` 100 次 `Ctrl+Tab` 切页 **0 堆分配 / 0 realloc / 0 free**；

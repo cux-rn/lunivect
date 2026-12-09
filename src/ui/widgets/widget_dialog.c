@@ -80,7 +80,7 @@ static LnvNode lnv_wdlg_find_first_focusable_desc_(const LnvUi *ui, LnvNode cur)
         LnvValue v;
         if (cn == NULL) break;
         if (cn->layout_cache.visibility == 0u && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u &&
-            (cn->layout_cache.flags & LNV_UI_HOT_FLAG_ENABLED) != 0u && (cn->states & LNV_STATE_DISABLED) == 0u) {
+            lnv_wdlg_bool_prop_(ui, cn, LNV_PROP_ENABLED, true) && (cn->states & LNV_STATE_DISABLED) == 0u) {
             pf = lnv_uireg_prop_by_id_(ui, LNV_PROP_FOCUSABLE);
             if (pf != NULL) {
                 (void)lnv_uiprop_eval_(ui, cn, pf, &v);
@@ -334,6 +334,17 @@ static bool lnv_wdlg_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         return false;
     }
 
+    if (event->type == LNV_UI_EVENT_KEY_DOWN && event->input != NULL && n != NULL) {
+        if (event->input->u.key.key == LNV_KEY_ESCAPE && !lnv_wdlg_bool_prop_(ui, n, LNV_PROP_MODAL, true) &&
+            lnv_wdlg_bool_prop_(ui, n, LNV_PROP_DISMISSIBLE, true) && lnv_uipop_is_open_(ui, self->node)) {
+            st->has_pending_result = true;
+            st->pending_result = LNV_DIALOG_RESULT_CANCEL;
+            lnv_uipop_close_with_reason_(ui, self->node, LNV_POPUP_CLOSE_ESCAPE);
+            return true;
+        }
+        return false;
+    }
+
     return false;
 }
 
@@ -390,8 +401,9 @@ LnvResult lnv_dialog_open(LnvUi *ui, LnvNode dialog, LnvNode anchor)
     pd.anchor = anchor;
     pd.placement = LNV_POPUP_CENTER;
     pd.offset = lnv_vec2(0.0f, 0.0f);
-    pd.flags = (is_modal ? (LNV_POPUP_MODAL | LNV_POPUP_SCRIM) : 0u) |
-               (is_dismissible ? LNV_POPUP_LIGHT_DISMISS : 0u);
+    /* RFC-0014 §6.3: LIGHT_DISMISS only applies to modal dialogs; non-modal dialogs keep main-window
+     * clicks alive and close on Escape only while focus is inside the dialog (handled in lnv_wdlg_on_event_). */
+    pd.flags = is_modal ? (LNV_POPUP_MODAL | LNV_POPUP_SCRIM | (is_dismissible ? LNV_POPUP_LIGHT_DISMISS : 0u)) : 0u;
 
     st = (LnvUiDialogState_ *)dn->widget_state;
     if (st != NULL) {

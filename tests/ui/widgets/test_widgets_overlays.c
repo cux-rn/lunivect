@@ -534,6 +534,42 @@ static void test_dialog_modal_dismissible_close_nested_and_inheritance(void)
     LNV_CHECK_EQ_INT(log.last_result, LNV_DIALOG_RESULT_ACCEPT);
     LNV_CHECK(lnv_node_eq(lnv_ui_focused(ui), bg_btn));
 
+    /* Non-modal dismissible dialog (PR #110 review):
+     * 1) clicking lower bg_btn works normally;
+     * 2) clicking lower bg_btn does NOT dismiss the non-modal dialog (and Esc while focus is outside does not close);
+     * 3) Esc while focus is inside the non-modal dialog closes it with CANCEL + LNV_POPUP_CLOSE_ESCAPE. */
+    LNV_CHECK_OK(lnv_node_set_bool(ui, dlg2, LNV_PROP_MODAL, false));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, dlg2, LNV_PROP_DISMISSIBLE, true));
+    LNV_CHECK_OK(lnv_dialog_open(ui, dlg2, anchor_box));
+    wo_step(ui, 800.0f, 600.0f, t_ns);
+    t_ns += 16000000LL;
+    LNV_CHECK(lnv_dialog_is_open(ui, dlg2));
+    LNV_CHECK(lnv_node_eq(lnv_ui_focused(ui), ok2));
+
+    /* Click lower bg_btn -> click fires (bg_clicks == 1), focus moves to bg_btn, dlg2 stays open! */
+    wo_click(ui, br.x + 10.0f, br.y + 10.0f, 800.0f, 600.0f, &t_ns);
+    LNV_CHECK_EQ_U64(log.bg_clicks, 1u);
+    LNV_CHECK(lnv_dialog_is_open(ui, dlg2));
+    LNV_CHECK(lnv_node_eq(lnv_ui_focused(ui), bg_btn));
+
+    /* Escape while focus is on bg_btn (outside non-modal dlg2) does NOT close dlg2. */
+    ev = wo_key_ev(LNV_KEY_ESCAPE, 0u, t_ns);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, 800.0f, 600.0f, t_ns);
+    t_ns += 16000000LL;
+    LNV_CHECK(lnv_dialog_is_open(ui, dlg2));
+
+    /* Move focus back inside dlg2 (ok2) and press Escape -> closes dlg2 with CANCEL + ESCAPE! */
+    LNV_CHECK_OK(lnv_node_focus(ui, ok2, LNV_FOCUS_PROGRAM));
+    ev = wo_key_ev(LNV_KEY_ESCAPE, 0u, t_ns);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, 800.0f, 600.0f, t_ns);
+    t_ns += 16000000LL;
+    LNV_CHECK(!lnv_dialog_is_open(ui, dlg2));
+    LNV_CHECK_EQ_U64(log.close_count, 4u);
+    LNV_CHECK_EQ_INT(log.last_result, LNV_DIALOG_RESULT_CANCEL);
+    LNV_CHECK_EQ_U64(log.last_reason, LNV_POPUP_CLOSE_ESCAPE);
+
     lnv_node_destroy(ui, dlg2);
     lnv_node_destroy(ui, dlg1);
     lnv_ui_destroy(ui);
