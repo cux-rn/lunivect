@@ -39,6 +39,11 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"Window", LNV_WIDGET_WINDOW},
     {"ListView", LNV_WIDGET_LIST_VIEW},
     {"SplitView", LNV_WIDGET_SPLIT_VIEW},
+    {"Dialog", LNV_WIDGET_DIALOG},
+    {"Menu", LNV_WIDGET_MENU},
+    {"MenuItem", LNV_WIDGET_MENU_ITEM},
+    {"MenuSeparator", LNV_WIDGET_MENU_SEPARATOR},
+    {"TabView", LNV_WIDGET_TAB_VIEW},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -141,6 +146,20 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"selectionMode", LNV_PROP_SELECTION_MODE},
     {"splitterHitThickness", LNV_PROP_SPLITTER_HIT_THICKNESS},
     {"splitterThickness", LNV_PROP_SPLITTER_THICKNESS},
+    {"TabView.closable", LNV_PROP_TAB_VIEW_CLOSABLE},
+    {"TabView.disabled", LNV_PROP_TAB_VIEW_DISABLED},
+    {"TabView.iconName", LNV_PROP_TAB_VIEW_ICON_NAME},
+    {"TabView.title", LNV_PROP_TAB_VIEW_TITLE},
+    {"checkable", LNV_PROP_CHECKABLE},
+    {"dismissible", LNV_PROP_DISMISSIBLE},
+    {"modal", LNV_PROP_MODAL},
+    {"selectedIndex", LNV_PROP_SELECTED_INDEX},
+    {"shortcutText", LNV_PROP_SHORTCUT_TEXT},
+    {"showCloseButton", LNV_PROP_SHOW_CLOSE_BUTTON},
+    {"submenu", LNV_PROP_SUBMENU},
+    {"tabBarAlignment", LNV_PROP_TAB_BAR_ALIGNMENT},
+    {"tabOverflow", LNV_PROP_TAB_OVERFLOW},
+    {"tabPlacement", LNV_PROP_TAB_PLACEMENT},
 };
 
 typedef struct LnvUiCoreEventSeed_ {
@@ -180,6 +199,9 @@ static const LnvUiCoreEventSeed_ lnv_uireg_core_events_[] = {
     {"onItemActivate", LNV_UI_EVENT_ITEM_ACTIVATE, LNV_ROUTING_BUBBLE},
     {"onResize", LNV_UI_EVENT_RESIZE, LNV_ROUTING_BUBBLE},
     {"onSelectionChange", LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE},
+    {"onClose", LNV_UI_EVENT_CLOSE, LNV_ROUTING_DIRECT},
+    {"onTabChange", LNV_UI_EVENT_TAB_CHANGE, LNV_ROUTING_BUBBLE},
+    {"onTabCloseRequested", LNV_UI_EVENT_TAB_CLOSE_REQUESTED, LNV_ROUTING_BUBBLE},
 };
 
 static uint32_t lnv_uireg_lookup_map_(const LnvUiBuiltinIdMap_ *map, size_t count, const char *name)

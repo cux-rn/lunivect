@@ -1344,6 +1344,50 @@ static void test_list_view_move_immediate_semantics_and_var_anchor(void)
         LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, NULL));
     }
 
+    /* F. PR #107 follow-up 1: MOVE when the current scroll anchor row itself is inside [from, from+cnt)
+     * must pick the first visible non-moved row as anchor instead of chasing the moved row to the end. */
+    {
+        WxListModel mm;
+        LnvListViewDelegate fdel = lnv_list_view_delegate_default();
+        LnvValue sv_before, sv_after;
+        memset(&mm, 0, sizeof(mm));
+        mm.base.vtbl = &g_wx_lm_vtbl_with_lookup;
+        mm.count = 100u;
+        fdel.create_item = wx_del_notext_create;
+        fdel.bind_item = wx_del_notext_bind;
+        fdel.user = &ds;
+        LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_ITEM_EXTENT, 30.0f));
+        LNV_CHECK_OK(lnv_list_view_set_delegate(ui, lv, &fdel));
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, &mm.base));
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+
+        /* Scroll to row 20 (offset 600 dp; rows 20..29 visible; row 20 is the top visible anchor). */
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, lv, 20u, LNV_LIST_SCROLL_START, false));
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+        LNV_CHECK_OK(lnv_node_get(ui, lv, LNV_PROP_SCROLL_OFFSET, &sv_before));
+        LNV_CHECK_NEAR(sv_before.u.vec2.y, 600.0f, 1.0f);
+
+        /* Move [20, 22) (including the anchor row 20!) to the end (to_index = 98).
+         * Row 22 (first visible non-moved row) shifts from index 22 (660 dp) to index 20 (600 dp),
+         * so viewport should shift by -60 dp to 540 dp (staying right where row 22 is!), NOT jump to ~2940 dp! */
+        {
+            LnvListChange ch;
+            memset(&ch, 0, sizeof(ch));
+            ch.kind = LNV_LIST_CHANGE_MOVE;
+            ch.index = 20u;
+            ch.count = 2u;
+            ch.to_index = 98u;
+            if (mm.cb != NULL) mm.cb(mm.cb_user, &ch);
+        }
+        wx_step(ui, 400.0f, 300.0f, t_ns);
+        t_ns += 16000000LL;
+        LNV_CHECK_OK(lnv_node_get(ui, lv, LNV_PROP_SCROLL_OFFSET, &sv_after));
+        LNV_CHECK_NEAR(sv_after.u.vec2.y, 540.0f, 1.5f);
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, NULL));
+    }
+
     LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, NULL));
     lnv_ui_destroy(ui);
     lnv_context_destroy(ctx);

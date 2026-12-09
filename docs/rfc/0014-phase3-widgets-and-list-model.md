@@ -425,7 +425,7 @@ LNV_API void lnv_menu_close(LnvUi *ui, LnvNode menu);
 
 - **悬停打开/切换**：悬停到带 `submenu` 的 `MenuItem` 经 150 ms 定时器（`lnv_widget_request_timer`）打开子菜单，锚定到该 `MenuItem`（`LNV_POPUP_END`，溢出视口则自动翻至 `LNV_POPUP_START`，RTL 自动镜像）；同时只允许同一层打开一个子菜单，且检测环（若 `submenu` 已在当前打开链中，返回 `LNV_ERR_PRECONDITION`）。
 - **关闭传播**：
-  - 点击叶子 `MenuItem`（非禁用、无 `submenu`）：若 `checkable` 则切换 `checked`，派发 `onClick` 并执行 `command`（若有），随后关闭整条菜单链并恢复打开前焦点；
+  - 点击叶子 `MenuItem`（非禁用、无 `submenu`）：若 `checkable` 则切换 `checked`，派发 `onClick`、关闭整条菜单链并恢复打开前焦点，随后执行绑定的 `command`（若有，使“粘贴”等命令作用在恢复了焦点的目标控件上）；
   - `Esc` 或 `Left`（RTL 下 `Right`）：仅关闭最深一层子菜单并把焦点还给父 `MenuItem`；在根菜单按 `Esc` 或点击菜单链外区域则关闭整条链并恢复焦点。
 - **键盘导航**：`Up`/`Down` 循环跳过禁用项与 `MenuSeparator`，`Home`/`End` 跳首尾可用项，`Right`（RTL 下 `Left`）或 `Enter`/`Space` 打开子菜单或激活叶子项。
 

@@ -1,0 +1,26 @@
+{
+  "name": "TabView",
+  "since": "0.2",
+  "stability": "experimental",
+  "category": "container",
+  "summary": "Multi-page tabbed container preserving inactive page state with attached tab metadata and keyboard switching.",
+  "base": "Control",
+  "content": "multiple",
+  "focusable": true,
+  "semantics": { "role": "tab_list" },
+  "properties": [
+    { "name": "selectedIndex", "type": "Int32", "default": 0, "min": -1, "affects": ["measure", "arrange", "render", "semantics"], "bindable": true, "doc": "Active page index (-1 = none); clamped to the nearest enabled page when pages are removed." },
+    { "name": "tabPlacement", "type": "Enum", "default": "top", "values": ["top", "bottom", "start", "end"], "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Edge where the tab bar is placed (start/end mirror in RTL)." },
+    { "name": "tabBarAlignment", "type": "Enum", "default": "start", "values": ["start", "center", "end", "stretch"], "affects": ["arrange"], "bindable": true, "doc": "Alignment of tabs inside the tab bar." },
+    { "name": "tabOverflow", "type": "Enum", "default": "scroll", "values": ["scroll", "shrink"], "affects": ["measure", "arrange"], "bindable": true, "doc": "Behavior when tabs exceed the tab bar extent (scroll or shrink)." },
+    { "name": "title", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "attached": true, "bindable": true, "doc": "Attached tab label text on each page child." },
+    { "name": "iconName", "type": "String", "default": "", "affects": ["measure", "render"], "attached": true, "bindable": true, "doc": "Attached tab icon name on each page child." },
+    { "name": "closable", "type": "Bool", "default": false, "affects": ["measure", "render"], "attached": true, "bindable": true, "doc": "Attached flag showing a close button on the tab; raises onTabCloseRequested without auto-destroying the page." },
+    { "name": "disabled", "type": "Bool", "default": false, "affects": ["render", "semantics"], "attached": true, "bindable": true, "doc": "Attached flag disabling selection of the tab." }
+  ],
+  "events": [
+    { "name": "onTabChange", "args": "LnvTabChangeEventArgs", "routing": "bubble", "doc": "Raised when selectedIndex changes." },
+    { "name": "onTabCloseRequested", "args": "LnvTabCloseEventArgs", "routing": "bubble", "doc": "Raised when the user requests closing a closable tab (close button, middle-click, Delete, Ctrl+W)." }
+  ],
+  "states": ["hover", "focused", "focusVisible", "disabled"]
+}

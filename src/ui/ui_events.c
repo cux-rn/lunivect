@@ -206,7 +206,7 @@ static bool lnv_uiev_node_is_interactable_(const LnvUi *ui, const LnvUiNode_ *n)
     const LnvUiNode_ *cur = n;
     uint32_t guard = 0u;
     while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
-        if (cur->layout_cache.visibility != 0u) return false;
+        if (cur->layout_cache.visibility != 0u || (cur->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) return false;
         if ((cur->layout_cache.flags & LNV_UI_HOT_FLAG_ENABLED) == 0u || (cur->states & LNV_STATE_DISABLED) != 0u) {
             return false;
         }
@@ -256,7 +256,7 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
     const LnvUiClassEntry_ *cls;
 
     if (n == NULL || !n->layout.has_arranged) return none;
-    if (n->layout_cache.visibility != 0u) return none;
+    if (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) return none;
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_ENABLED) == 0u || (n->states & LNV_STATE_DISABLED) != 0u) return none;
 
     if (!lnv_uiev_inv_transform_pt_(ui, n, parent_pt, &local_pt)) return none;
@@ -774,8 +774,29 @@ static void lnv_uiev_collect_focusables_rec_(LnvUi *ui, LnvNode cur_h, bool incl
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur_h);
     LnvNode ch;
     if (n == NULL) return;
-    if (n->layout_cache.visibility != 0u) return;
+    if (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) return;
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_ENABLED) == 0u || (n->states & LNV_STATE_DISABLED) != 0u) return;
+
+    if (n->widget_id == LNV_WIDGET_DIALOG && !include_neg_tab) {
+        size_t before_cnt = ui->ev_focus_scratch.count;
+        ch = n->first_child;
+        while (ch.id != 0u) {
+            const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+            if (cn == NULL) break;
+            lnv_uiev_collect_focusables_rec_(ui, ch, include_neg_tab, doc_counter);
+            ch = cn->next_sibling;
+        }
+        /* RFC-0014 §6.2: Dialog is a fallback Tab stop only when it has no focusable descendants. */
+        if (ui->ev_focus_scratch.count == before_cnt && lnv_uiev_node_is_focusable_(ui, n)) {
+            LnvUiFocusCand_ c;
+            c.node = cur_h;
+            c.tab_index = 0;
+            c.doc_order = (*doc_counter)++;
+            c.wb = lnv_node_window_bounds(ui, cur_h);
+            (void)lnv_vec_push(&ui->ev_focus_scratch, &c);
+        }
+        return;
+    }
 
     if (lnv_uiev_node_is_focusable_(ui, n)) {
         const LnvUiPropEntry_ *pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TAB_INDEX);
@@ -1025,7 +1046,9 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
         ui->last_pointer_pos = pt;
         ui->has_last_pointer_pos = true;
         lnv_uiev_hide_tooltip_(ui);
-        (void)lnv_uipop_on_pointer_down_(ui, pt);
+        if (lnv_uipop_on_pointer_down_(ui, pt)) {
+            break;
+        }
         hit = lnv_ui_hit_test(ui, pt);
         lnv_uiev_update_hover_(ui, hit, ev->timestamp_ns, pt, ev);
         if (hit.id != 0u) {
@@ -1664,6 +1687,23 @@ bool lnv_uiev_is_command_disabled_(const LnvUi *ui, LnvCommand cmd)
 {
     const LnvUiCmdEntry_ *ce = lnv_uiev_get_cmd_(ui, cmd);
     return ce != NULL && !ce->enabled;
+}
+
+bool lnv_uiev_command_info_(const LnvUi *ui, LnvCommand cmd, const char **out_label, LnvShortcut *out_shortcut,
+                            bool *out_enabled)
+{
+    const LnvUiCmdEntry_ *ce = lnv_uiev_get_cmd_(ui, cmd);
+    if (ce == NULL) return false;
+    if (out_label != NULL) *out_label = ce->label;
+    if (out_shortcut != NULL) *out_shortcut = ce->shortcut;
+    if (out_enabled != NULL) *out_enabled = ce->enabled;
+    return true;
+}
+
+LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source)
+{
+    (void)source;
+    return lnv_ui_command_execute(ui, cmd);
 }
 
 /* ==== Public Event, Hit-Test, Capture, Focus, Command & Widget Helper APIs =================== */

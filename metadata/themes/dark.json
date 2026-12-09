@@ -26,6 +26,10 @@
     { "name": "color.splitter.hover", "type": "Color", "value": "#60A5FAFF" },
     { "name": "color.list.selected", "type": "Color", "value": "#1E3A5FFF" },
     { "name": "color.list.hover", "type": "Color", "value": "#262E3BFF" },
+    { "name": "color.surface.menu", "type": "Color", "value": "#202630FF" },
+    { "name": "color.surface.dialog", "type": "Color", "value": "#1E242EFF" },
+    { "name": "color.tab.active", "type": "Color", "value": "#1B2028FF" },
+    { "name": "color.tab.inactive", "type": "Color", "value": "#14181FFF" },
     { "name": "font.size", "type": "Float", "value": 14.0 },
     { "name": "radius.sm", "type": "CornerRadii", "value": 4 },
     { "name": "radius.md", "type": "CornerRadii", "value": 6 },
@@ -266,6 +270,74 @@
       "widget": "SplitView",
       "setters": [
         { "property": "clip", "value": true }
+      ]
+    },
+    {
+      "widget": "Menu",
+      "setters": [
+        { "property": "background", "token": "color.surface.menu" },
+        { "property": "borderBrush", "token": "color.border" },
+        { "property": "borderThickness", "token": "border.thin" },
+        { "property": "cornerRadius", "token": "radius.md" },
+        { "property": "padding", "value": [4, 4, 4, 4] },
+        { "property": "focusScope", "value": true }
+      ]
+    },
+    {
+      "widget": "MenuItem",
+      "setters": [
+        { "property": "minHeight", "token": "control.height" },
+        { "property": "padding", "value": [8, 4, 8, 4] },
+        { "property": "cornerRadius", "token": "radius.sm" },
+        { "property": "foreground", "token": "color.text" }
+      ]
+    },
+    {
+      "widget": "MenuItem",
+      "states": ["hover"],
+      "setters": [
+        { "property": "background", "token": "color.list.hover" }
+      ]
+    },
+    {
+      "widget": "MenuItem",
+      "states": ["selected"],
+      "setters": [
+        { "property": "background", "token": "color.list.selected" }
+      ]
+    },
+    {
+      "widget": "MenuItem",
+      "states": ["disabled"],
+      "setters": [
+        { "property": "foreground", "token": "color.textDisabled" }
+      ]
+    },
+    {
+      "widget": "MenuSeparator",
+      "setters": [
+        { "property": "height", "value": "9dp" },
+        { "property": "margin", "value": [4, 0, 4, 0] }
+      ]
+    },
+    {
+      "widget": "Dialog",
+      "setters": [
+        { "property": "background", "token": "color.surface.dialog" },
+        { "property": "borderBrush", "token": "color.borderStrong" },
+        { "property": "borderThickness", "token": "border.thin" },
+        { "property": "cornerRadius", "token": "radius.md" },
+        { "property": "padding", "value": [16, 12, 16, 16] },
+        { "property": "focusScope", "value": true }
+      ]
+    },
+    {
+      "widget": "TabView",
+      "setters": [
+        { "property": "background", "token": "color.surface" },
+        { "property": "borderBrush", "token": "color.border" },
+        { "property": "borderThickness", "token": "border.thin" },
+        { "property": "cornerRadius", "token": "radius.sm" }
       ]
     }
   ]

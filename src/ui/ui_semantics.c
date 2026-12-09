@@ -73,7 +73,7 @@ LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
     explicit_name = lnv_uisem_str_prop_(ui, n, LNV_PROP_ACCESSIBLE_NAME);
     if (explicit_name != NULL) {
         out->name = explicit_name;
-    } else if (out->role == LNV_ROLE_WINDOW) {
+    } else if (out->role == LNV_ROLE_WINDOW || out->role == LNV_ROLE_DIALOG) {
         out->name = lnv_uisem_str_prop_(ui, n, LNV_PROP_TITLE);
     } else if (out->role != LNV_ROLE_TEXT_FIELD) {
         out->name = lnv_uisem_str_prop_(ui, n, LNV_PROP_TEXT);
@@ -99,16 +99,20 @@ LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
     if ((n->states & LNV_STATE_SELECTED) != 0u) out->states |= LNV_SEM_STATE_SELECTED;
     if ((n->states & LNV_STATE_FOCUSED) != 0u) out->states |= LNV_SEM_STATE_FOCUSED;
     if (lnv_uisem_bool_prop_(ui, n, LNV_PROP_FOCUSABLE, false)) out->states |= LNV_SEM_STATE_FOCUSABLE;
-    if (n->layout_cache.visibility != 0u) out->states |= LNV_SEM_STATE_HIDDEN;
+    if (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
+        out->states |= LNV_SEM_STATE_HIDDEN;
+    }
     if (lnv_uisem_bool_prop_(ui, n, LNV_PROP_READ_ONLY, false)) out->states |= LNV_SEM_STATE_READ_ONLY;
 
     /* Default action derivation by role & focusability. */
     if (out->role == LNV_ROLE_BUTTON || out->role == LNV_ROLE_CHECKBOX || out->role == LNV_ROLE_RADIO ||
-        out->role == LNV_ROLE_SWITCH || out->role == LNV_ROLE_LINK) {
+        out->role == LNV_ROLE_SWITCH || out->role == LNV_ROLE_LINK || out->role == LNV_ROLE_MENU_ITEM) {
         out->actions |= LNV_SEM_ACTION_CLICK;
     } else if (out->role == LNV_ROLE_SLIDER) {
         out->actions |= LNV_SEM_ACTION_SET_VALUE | LNV_SEM_ACTION_INCREMENT | LNV_SEM_ACTION_DECREMENT;
     } else if (out->role == LNV_ROLE_TEXT_FIELD) {
+        out->actions |= LNV_SEM_ACTION_SET_VALUE;
+    } else if (out->role == LNV_ROLE_TAB_LIST && n->child_count > 0u) {
         out->actions |= LNV_SEM_ACTION_SET_VALUE;
     }
     if ((out->states & LNV_SEM_STATE_FOCUSABLE) != 0u) out->actions |= LNV_SEM_ACTION_FOCUS;
@@ -142,7 +146,7 @@ static void lnv_uisem_collect_children_rec_(const LnvUi *ui, const LnvUiNode_ *p
     while (ch.id != 0u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
         if (cn == NULL) break;
-        if (cn->layout_cache.visibility == 0u) {
+        if (cn->layout_cache.visibility == 0u && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
             if (lnv_uisem_is_transparent_(ui, ch)) {
                 lnv_uisem_collect_children_rec_(ui, cn, out, max, total);
             } else {
@@ -170,7 +174,10 @@ uint32_t lnv_ui_semantic_children(const LnvUi *ui, LnvNode node, LnvNode *out, u
         for (i = 0u; i < ui->popups.count; ++i) {
             LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
             const LnvUiNode_ *pn = lnv_ui_get_node_(ui, ph);
-            if (pn == NULL || pn->layout_cache.visibility != 0u) continue;
+            if (pn == NULL || pn->layout_cache.visibility != 0u ||
+                (pn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
+                continue;
+            }
             if (lnv_uisem_is_transparent_(ui, ph)) {
                 lnv_uisem_collect_children_rec_(ui, pn, out, max, &total);
             } else {
@@ -227,6 +234,9 @@ LnvResult lnv_ui_semantic_action(LnvUi *ui, LnvNode node, uint32_t action, const
         LnvValueChangedEventArgs va;
         if (arg == NULL) {
             return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_semantic_action(SET_VALUE): arg is NULL");
+        }
+        if (sem.role == LNV_ROLE_TAB_LIST) {
+            return lnv_w_tab_view_set_semantic_value_(ui, node, arg);
         }
         pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_VALUE);
         if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) {

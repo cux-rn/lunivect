@@ -19,11 +19,16 @@
     "SplitView.maxSize",
     "SplitView.minSize",
     "SplitView.size",
+    "TabView.closable",
+    "TabView.disabled",
+    "TabView.iconName",
+    "TabView.title",
     "accessibleDescription",
     "accessibleName",
     "background",
     "borderBrush",
     "borderThickness",
+    "checkable",
     "checked",
     "clip",
     "columnGap",
@@ -33,6 +38,7 @@
     "crossAlign",
     "cursor",
     "direction",
+    "dismissible",
     "enabled",
     "estimatedItemExtent",
     "fit",
@@ -67,6 +73,7 @@
     "minHeight",
     "minWidth",
     "mirror",
+    "modal",
     "opacity",
     "orientation",
     "overscan",
@@ -81,12 +88,19 @@
     "scrollX",
     "scrollY",
     "selectable",
+    "selectedIndex",
     "selectionMode",
+    "shortcutText",
+    "showCloseButton",
     "source",
     "splitterHitThickness",
     "splitterThickness",
     "step",
+    "submenu",
+    "tabBarAlignment",
     "tabIndex",
+    "tabOverflow",
+    "tabPlacement",
     "text",
     "textAlign",
     "textOverflow",
@@ -310,6 +324,63 @@
         "arrange"
       ]
     },
+    "TabView.closable": {
+      "id": 100,
+      "owner": "TabView",
+      "type": "Bool",
+      "default": false,
+      "attached": true,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render"
+      ]
+    },
+    "TabView.disabled": {
+      "id": 101,
+      "owner": "TabView",
+      "type": "Bool",
+      "default": false,
+      "attached": true,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ]
+    },
+    "TabView.iconName": {
+      "id": 102,
+      "owner": "TabView",
+      "type": "String",
+      "default": "",
+      "attached": true,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render"
+      ]
+    },
+    "TabView.title": {
+      "id": 103,
+      "owner": "TabView",
+      "type": "String",
+      "default": "",
+      "attached": true,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render",
+        "semantics"
+      ]
+    },
     "accessibleDescription": {
       "id": 10,
       "owner": "Node",
@@ -374,6 +445,21 @@
       "affects": [
         "measure",
         "render"
+      ]
+    },
+    "checkable": {
+      "id": 104,
+      "owner": "MenuItem",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render",
+        "semantics"
       ]
     },
     "checked": {
@@ -526,6 +612,17 @@
         "ltr",
         "rtl"
       ]
+    },
+    "dismissible": {
+      "id": 105,
+      "owner": "Dialog",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": false,
+      "animatable": false,
+      "affects": []
     },
     "enabled": {
       "id": 24,
@@ -1029,6 +1126,19 @@
         "render"
       ]
     },
+    "modal": {
+      "id": 106,
+      "owner": "Dialog",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": false,
+      "animatable": false,
+      "affects": [
+        "semantics"
+      ]
+    },
     "opacity": {
       "id": 55,
       "owner": "Node",
@@ -1251,6 +1361,23 @@
         "semantics"
       ]
     },
+    "selectedIndex": {
+      "id": 107,
+      "owner": "TabView",
+      "type": "Int32",
+      "default": 0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render",
+        "semantics"
+      ],
+      "min": -1
+    },
     "selectionMode": {
       "id": 97,
       "owner": "ListView",
@@ -1267,6 +1394,35 @@
         "none",
         "single",
         "multiple"
+      ]
+    },
+    "shortcutText": {
+      "id": 108,
+      "owner": "MenuItem",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render"
+      ]
+    },
+    "showCloseButton": {
+      "id": 109,
+      "owner": "Dialog",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
       ]
     },
     "source": {
@@ -1327,6 +1483,40 @@
       ],
       "min": 0.0
     },
+    "submenu": {
+      "id": 110,
+      "owner": "MenuItem",
+      "type": "NodeRef",
+      "default": null,
+      "attached": false,
+      "inherits": false,
+      "bindable": false,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render",
+        "semantics"
+      ]
+    },
+    "tabBarAlignment": {
+      "id": 111,
+      "owner": "TabView",
+      "type": "Enum",
+      "default": "start",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "arrange"
+      ],
+      "values": [
+        "start",
+        "center",
+        "end",
+        "stretch"
+      ]
+    },
     "tabIndex": {
       "id": 69,
       "owner": "Node",
@@ -1338,6 +1528,45 @@
       "animatable": false,
       "affects": [
         "semantics"
+      ]
+    },
+    "tabOverflow": {
+      "id": 112,
+      "owner": "TabView",
+      "type": "Enum",
+      "default": "scroll",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange"
+      ],
+      "values": [
+        "scroll",
+        "shrink"
+      ]
+    },
+    "tabPlacement": {
+      "id": 113,
+      "owner": "TabView",
+      "type": "Enum",
+      "default": "top",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ],
+      "values": [
+        "top",
+        "bottom",
+        "start",
+        "end"
       ]
     },
     "text": {
@@ -1427,7 +1656,7 @@
     },
     "title": {
       "id": 75,
-      "owner": "Window",
+      "owner": "Dialog",
       "type": "String",
       "default": "",
       "attached": false,
@@ -1435,6 +1664,8 @@
       "bindable": true,
       "animatable": false,
       "affects": [
+        "measure",
+        "render",
         "semantics"
       ]
     },

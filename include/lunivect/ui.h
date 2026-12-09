@@ -1768,6 +1768,91 @@ LNV_API uint32_t lnv_list_view_selected_indices(const LnvUi *ui, LnvNode list_vi
  */
 LNV_API uint32_t lnv_list_view_focused_index(const LnvUi *ui, LnvNode list_view);
 
+/* ==== Phase 3 Extended Widgets: Menu, Dialog, TabView (RFC-0014 §5-§7) ======================= */
+
+/**
+ * Open a detached `Menu` node anchored to `anchor` using the UI overlay layer (LNV_POPUP_LIGHT_DISMISS).
+ * Saves the current focus node and restores it when the menu chain closes (RFC-0014 §5.3).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not Menu or already attached), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_PRECONDITION (already open), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @ownership `menu` remains owned by `ui` and is detached (not destroyed) on close.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_menu_open(LnvUi *ui, LnvNode menu, LnvNode anchor,
+                                LnvPopupPlacement placement, LnvVec2 offset);
+
+/**
+ * Open a detached `Menu` node as a context menu at `viewport_point` (DIP), inheriting theme/font/RTL
+ * from `anchor` (or root when `anchor` is `{0}`) (RFC-0014 §5.3).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @ownership `menu` remains owned by `ui` and is detached (not destroyed) on close.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_menu_open_context(LnvUi *ui, LnvNode menu, LnvNode anchor, LnvVec2 viewport_point);
+
+/**
+ * Close an open `Menu` and any open descendant submenus. No-op if not currently open (RFC-0014 §5.3).
+ * @return None.
+ * @ownership Detaches open menu nodes; does not destroy them.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_menu_close(LnvUi *ui, LnvNode menu);
+
+#define LNV_DIALOG_RESULT_NONE   0
+#define LNV_DIALOG_RESULT_ACCEPT 1
+#define LNV_DIALOG_RESULT_CANCEL 2
+
+typedef struct LnvDialogCloseEventArgs {
+    int32_t result;             /* LNV_DIALOG_RESULT_* or application-defined int32 */
+    LnvPopupCloseReason reason; /* PROGRAM / OUTSIDE / ESCAPE */
+} LnvDialogCloseEventArgs;
+
+/**
+ * Open a detached `Dialog` node centered in the viewport via the UI overlay layer (RFC-0014 §6.2).
+ * Inherits theme/font/RTL from `anchor` (or root when `anchor` is `{0}`). Moves focus into the
+ * dialog (first focusable descendant, or the dialog itself) and saves previous focus for restoration.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not Dialog or attached), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_PRECONDITION (already open), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @ownership `dialog` remains owned by `ui` and is detached (not destroyed) on close.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_dialog_open(LnvUi *ui, LnvNode dialog, LnvNode anchor);
+
+/**
+ * Programmatically close an open `Dialog` with `result`, emitting `onClose` (reason = PROGRAM)
+ * and restoring focus to the node focused before `lnv_dialog_open` (if still valid and visible).
+ * No-op if `dialog` is not open (RFC-0014 §6.2).
+ * @return None.
+ * @ownership Detaches `dialog`; does not destroy it.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_dialog_close(LnvUi *ui, LnvNode dialog, int32_t result);
+
+/**
+ * Return whether `dialog` is currently open in the overlay layer (RFC-0014 §6.2).
+ * @return true if open, false otherwise.
+ * @ownership Pure query.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API bool lnv_dialog_is_open(const LnvUi *ui, LnvNode dialog);
+
+typedef struct LnvTabChangeEventArgs {
+    int32_t old_index;
+    int32_t new_index;
+} LnvTabChangeEventArgs;
+
+typedef struct LnvTabCloseEventArgs {
+    int32_t index;
+    LnvNode page;
+} LnvTabCloseEventArgs;
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_UI_H */

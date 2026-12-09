@@ -47,23 +47,30 @@ typedef struct GalGoldenCase {
     LnvDensity density;
     float scale;
     bool focus_input;
+    uint32_t open_overlay; /* 0=none, 1=open Menu, 2=open modal Dialog */
 } GalGoldenCase;
 
 static const GalGoldenCase g_gal_golden_cases[] = {
-    {"gallery_overview_100", LNV_GAL_PAGE_OVERVIEW, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false},
-    {"gallery_buttons_100", LNV_GAL_PAGE_BUTTONS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false},
-    {"gallery_selection_100", LNV_GAL_PAGE_SELECTION, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false},
-    {"gallery_range_100", LNV_GAL_PAGE_RANGE, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false},
-    {"gallery_input_100", LNV_GAL_PAGE_INPUT, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, true},
-    {"gallery_media_100", LNV_GAL_PAGE_MEDIA, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false},
-    {"gallery_text_100", LNV_GAL_PAGE_TEXT, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false},
-    {"gallery_dpi_theme_100", LNV_GAL_PAGE_DPI_THEME, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false},
-    {"gallery_dpi_theme_150", LNV_GAL_PAGE_DPI_THEME, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.5f, false},
-    {"gallery_buttons_dark_100", LNV_GAL_PAGE_BUTTONS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false},
+    {"gallery_overview_100", LNV_GAL_PAGE_OVERVIEW, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
+    {"gallery_buttons_100", LNV_GAL_PAGE_BUTTONS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
+    {"gallery_selection_100", LNV_GAL_PAGE_SELECTION, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
+    {"gallery_range_100", LNV_GAL_PAGE_RANGE, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
+    {"gallery_input_100", LNV_GAL_PAGE_INPUT, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, true, 0u},
+    {"gallery_media_100", LNV_GAL_PAGE_MEDIA, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
+    {"gallery_text_100", LNV_GAL_PAGE_TEXT, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
+    {"gallery_dpi_theme_100", LNV_GAL_PAGE_DPI_THEME, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
+    {"gallery_dpi_theme_150", LNV_GAL_PAGE_DPI_THEME, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.5f, false, 0u},
+    {"gallery_buttons_dark_100", LNV_GAL_PAGE_BUTTONS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false, 0u},
     {"gallery_selection_hc_100", LNV_GAL_PAGE_SELECTION, LNV_BUILTIN_THEME_HIGH_CONTRAST, LNV_DENSITY_COMFORTABLE,
-     1.0f, false},
-    {"gallery_extended_100", LNV_GAL_PAGE_EXTENDED, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false},
-    {"gallery_extended_dark_100", LNV_GAL_PAGE_EXTENDED, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false},
+     1.0f, false, 0u},
+    {"gallery_extended_100", LNV_GAL_PAGE_EXTENDED, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
+    {"gallery_extended_dark_100", LNV_GAL_PAGE_EXTENDED, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false, 0u},
+    {"gallery_overlays_tabs_100", LNV_GAL_PAGE_OVERLAYS_TABS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false,
+     0u},
+    {"gallery_overlays_menu_100", LNV_GAL_PAGE_OVERLAYS_TABS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false,
+     1u},
+    {"gallery_overlays_dialog_dark_100", LNV_GAL_PAGE_OVERLAYS_TABS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f,
+     false, 2u},
 };
 
 static void gal_run_golden_suite(LnvGpuBackend backend)
@@ -167,6 +174,20 @@ static void gal_run_golden_suite(LnvGpuBackend backend)
         t_ms += 16;
         LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
         LNV_CHECK_OK(lnv_ui_update(ui));
+
+        if (gc->open_overlay == 1u && gal.ov_menu.id != 0u && gal.ov_menu_btn.id != 0u) {
+            LNV_CHECK_OK(lnv_menu_open(ui, gal.ov_menu, gal.ov_menu_btn, LNV_POPUP_BELOW, lnv_vec2(0.0f, 4.0f)));
+            fi.time_ns = t_ms * LNV_NS_PER_MS;
+            t_ms += 16;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+        } else if (gc->open_overlay == 2u && gal.ov_dialog.id != 0u && gal.ov_dialog_btn.id != 0u) {
+            LNV_CHECK_OK(lnv_dialog_open(ui, gal.ov_dialog, gal.ov_dialog_btn));
+            fi.time_ns = t_ms * LNV_NS_PER_MS;
+            t_ms += 16;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+        }
 
         if (gc->focus_input && gal.input_primary_tf.id != 0u) {
             LnvEvent ev;
