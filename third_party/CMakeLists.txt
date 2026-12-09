@@ -216,7 +216,7 @@ if(LNV_ENABLE_AUDIO)
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/miniaudio>)
 
     # SpeexDSP 1.2.1 resampler (ADR-0016): exact 7-file subset compiled inside one internal
-    # src/audio/ TU with EXPORT static and os_support.h OVERRIDE_SPEEX_* hooks (no OUTSIDE_SPEEX).
+    # src/audio/ TU with hidden-visibility prefixed symbols and os_support.h OVERRIDE_SPEEX_* hooks.
     # Generate portable speexdsp_types.h via <stdint.h> so upstream files stay unmodified.
     set(_lnv_spx_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/speexdsp-gen")
     file(MAKE_DIRECTORY "${_lnv_spx_gen_dir}/speex")

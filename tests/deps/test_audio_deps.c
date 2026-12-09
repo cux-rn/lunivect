@@ -117,7 +117,36 @@ static void spx_free_hook_(void *ptr)
 #define speex_warning_int(str, val) ((void)(str), (void)(val))
 
 #define FLOATING_POINT
-#define EXPORT static
+/* Prefix SpeexDSP symbols and mark definitions hidden so upstream speex_resampler.h
+   (which declares non-static prototypes) matches resample.c under GCC/Clang/MSVC without
+   defining OUTSIDE_SPEEX (which would bypass OVERRIDE_SPEEX_* allocator hooks). */
+#define speex_resampler_init lnv_spx_depstest_init
+#define speex_resampler_init_frac lnv_spx_depstest_init_frac
+#define speex_resampler_destroy lnv_spx_depstest_destroy
+#define speex_resampler_process_float lnv_spx_depstest_process_float
+#define speex_resampler_process_int lnv_spx_depstest_process_int
+#define speex_resampler_process_interleaved_float lnv_spx_depstest_process_interleaved_float
+#define speex_resampler_process_interleaved_int lnv_spx_depstest_process_interleaved_int
+#define speex_resampler_set_rate lnv_spx_depstest_set_rate
+#define speex_resampler_get_rate lnv_spx_depstest_get_rate
+#define speex_resampler_set_rate_frac lnv_spx_depstest_set_rate_frac
+#define speex_resampler_get_ratio lnv_spx_depstest_get_ratio
+#define speex_resampler_set_quality lnv_spx_depstest_set_quality
+#define speex_resampler_get_quality lnv_spx_depstest_get_quality
+#define speex_resampler_set_input_stride lnv_spx_depstest_set_input_stride
+#define speex_resampler_get_input_stride lnv_spx_depstest_get_input_stride
+#define speex_resampler_set_output_stride lnv_spx_depstest_set_output_stride
+#define speex_resampler_get_output_stride lnv_spx_depstest_get_output_stride
+#define speex_resampler_get_input_latency lnv_spx_depstest_get_input_latency
+#define speex_resampler_get_output_latency lnv_spx_depstest_get_output_latency
+#define speex_resampler_skip_zeros lnv_spx_depstest_skip_zeros
+#define speex_resampler_reset_mem lnv_spx_depstest_reset_mem
+#define speex_resampler_strerror lnv_spx_depstest_strerror
+#if defined(__GNUC__) || defined(__clang__)
+#  define EXPORT __attribute__((visibility("hidden")))
+#else
+#  define EXPORT
+#endif
 #if defined(__clang__)
 #  pragma clang diagnostic push
 #  pragma clang diagnostic ignored "-Weverything"
