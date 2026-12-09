@@ -4,9 +4,9 @@
 
 ---
 
-## 2026-12-09 · Neon · T2-UI-02 PR 3/3：`TextField`、`Image`、`Canvas`、`LNV_WIDGETS_BASIC`、PR #93 公共接口与含文字 Golden（分支 `neon/T2-UI-02-p3-textfield-image-canvas`，基于并指向 `neon/T2-UI-02-p2-controls-tooltip`）
+## 2026-12-09 · Neon · T2-UI-02 PR 3/3（PR #94）：`TextField`、`Image`、`Canvas`、`LNV_WIDGETS_BASIC`、PR #93 公共接口与含文字 Golden（分支 `neon/T2-UI-02-p3-textfield-image-canvas`，指向 `main`）
 
-状态：`in progress`（按 PR #93 修订的 RFC-0007 与 RFC-0011 完成 `T2-UI-02` 全部 14 个基础控件收口，先完成 PR #91 与 PR #92 全部审查必改项并推送，再从 PR #92 分支开出 PR 3/3 实现 `lnv_render2d_image_size`、`lnv_node_invalidate_render`、`lnv_ui_canvas_set_draw`、`Image`、`Canvas`、`TextField`、`LNV_WIDGETS_BASIC` 与跨平台含文字 Golden `ui_widgets_p3_text_100`；目标分支设为 `neon/T2-UI-02-p2-controls-tooltip`。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`golden.d3d11`、`golden.vulkan`（lavapipe）、`shared.golden.{d3d11,vulkan}`、`app.args`、`conformance.app`、`ui.*`（含 `ui.widgets.{basic,controls,media}`）、`config.embed_ui`、`example.{hello_ui,embed_ui}` 与 `lnv_all_cpp_unity`；`api_reference.py`、`metagen.py`、`check_repo.py` 全过；Linux / macOS / Android 与 `shared.exports` 待本 PR CI 验证）。
+状态：`in progress`（PR #91、#92 已合并入 `main`，PR #94 已修复审查必改项：TextField 插入与 IME 预编辑经 `lnv_utf8_decode`/`lnv_utf8_encode` 清理非法 UTF-8（替换为 U+FFFD、剔除 NUL/CR/LF、按码点边界截断）、`lnv_node_set_string_n` 失败时原子回滚不写撤销/不动光标/不发 `CHANGE`、新增 `textfield_invalid_utf8_and_rollback`（含分配失败注入回滚测试）及 libFuzzer 目标 `fuzz_text_field` + 种子语料并接入 CI 60 s 冒烟；在 `TASKS.md` 中将 `T2-UI-02` 标为 `done`。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release`（含动态库 `lunivect.dll`）零警告通过 `cpp.headers`、`golden.d3d11`、`golden.vulkan`（lavapipe）、`shared.golden.{d3d11,vulkan}`、`app.args`、`conformance.app`、`ui.*`（含 `ui.widgets.{basic,controls,media}`）、`fuzz.text_field.replay`、`config.embed_ui`、`example.{hello_ui,embed_ui}` 与 `lnv_all_cpp_unity`；`check_repo.py` 全过；Linux / macOS / Android 与 60 s `fuzz_text_field` 待 CI 验证）。
 
 ### 做了什么
 - **PR #91 审查必改项（已推送至 `neon/T2-UI-02-p1-find-cmd-widgets` 并合入 PR #92）**：

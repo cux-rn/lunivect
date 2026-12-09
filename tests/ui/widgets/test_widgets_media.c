@@ -16,12 +16,18 @@ typedef struct WmAllocStats {
     uint64_t allocs;
     uint64_t reallocs;
     uint64_t frees;
+    bool fail_armed;
+    uint64_t fail_countdown;
 } WmAllocStats;
 
 static void *wm_alloc(void *user, size_t size, size_t align)
 {
     WmAllocStats *s = (WmAllocStats *)user;
     (void)align;
+    if (s->fail_armed) {
+        if (s->fail_countdown == 0u) return NULL;
+        s->fail_countdown--;
+    }
     s->allocs++;
     return malloc(size > 0u ? size : 1u);
 }
@@ -31,6 +37,10 @@ static void *wm_realloc(void *user, void *ptr, size_t old_size, size_t new_size,
     WmAllocStats *s = (WmAllocStats *)user;
     (void)old_size;
     (void)align;
+    if (s->fail_armed) {
+        if (s->fail_countdown == 0u) return NULL;
+        s->fail_countdown--;
+    }
     s->reallocs++;
     return realloc(ptr, new_size > 0u ? new_size : 1u);
 }
@@ -162,25 +172,32 @@ static void test_builtin_groups_and_canvas_api(void)
 
 typedef struct WmMockHost {
     char clipboard[256];
+    size_t clipboard_len;
     bool ime_enabled;
     uint32_t ime_calls;
     LnvRect last_caret;
 } WmMockHost;
 
+static void wm_host_set_clip_raw(WmMockHost *h, const void *bytes, size_t n)
+{
+    if (n >= sizeof(h->clipboard)) n = sizeof(h->clipboard) - 1u;
+    if (n > 0u) memcpy(h->clipboard, bytes, n);
+    h->clipboard[n] = '\0';
+    h->clipboard_len = n;
+}
+
 static LnvResult wm_host_set_clip(void *user, const char *utf8)
 {
     WmMockHost *h = (WmMockHost *)user;
     size_t n = utf8 != NULL ? strlen(utf8) : 0u;
-    if (n >= sizeof(h->clipboard)) n = sizeof(h->clipboard) - 1u;
-    if (n > 0u) memcpy(h->clipboard, utf8, n);
-    h->clipboard[n] = '\0';
+    wm_host_set_clip_raw(h, utf8 != NULL ? utf8 : "", n);
     return LNV_OK;
 }
 
 static LnvResult wm_host_get_clip(void *user, LnvStrBuf *out)
 {
     WmMockHost *h = (WmMockHost *)user;
-    return lnv_strbuf_append(out, lnv_str_from_cstr(h->clipboard));
+    return lnv_strbuf_append(out, lnv_str_make(h->clipboard, h->clipboard_len));
 }
 
 static LnvResult wm_host_set_ime(void *user, bool enabled, LnvRect caret)
@@ -447,9 +464,181 @@ static void test_textfield_edit_grapheme_ime_clipboard_undo_and_zero_alloc(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_textfield_invalid_utf8_and_rollback(void)
+{
+    WmAllocStats stats;
+    LnvAllocator alloc;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    WmMockHost host_data;
+    LnvUiHostServices host;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUi *ui = NULL;
+    LnvNode root, tf;
+    WmTfSpy spy;
+    int64_t t_ms = 16;
+
+    memset(&stats, 0, sizeof(stats));
+    memset(&host_data, 0, sizeof(host_data));
+    memset(&host, 0, sizeof(host));
+    memset(&spy, 0, sizeof(spy));
+    alloc.alloc = wm_alloc;
+    alloc.realloc = wm_realloc;
+    alloc.free = wm_free;
+    alloc.user = &stats;
+    cd.allocator = &alloc;
+
+    host.size = (uint32_t)sizeof(host);
+    host.user = &host_data;
+    host.set_clipboard_text = wm_host_set_clip;
+    host.get_clipboard_text = wm_host_get_clip;
+    host.set_text_input = wm_host_set_ime;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    ud.host = &host;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_on(ui, tf, LNV_UI_EVENT_CHANGE, 0u, wm_tf_on_change, &spy, NULL));
+    LNV_CHECK_OK(lnv_node_append(ui, root, tf));
+    wm_step(ui, 300.0f, 100.0f, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+
+    LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_TAB));
+    wm_step(ui, 300.0f, 100.0f, t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+
+    /* Initial text "orig" at end. */
+    wm_push_text(ui, "orig", t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "orig") == 0);
+
+    /*
+     * Paste untrusted bytes containing:
+     * - lone continuation bytes (0x80, 0xBF)
+     * - truncated 4-byte UTF-8 sequence (0xF0 0x9F 0x98)
+     * - overlong 2-byte and 3-byte encodings (0xC0 0xAF, 0xE0 0x80 0xAF)
+     * - embedded NUL (0x00) + valid suffix "Z"
+     */
+    {
+        static const uint8_t bad_bytes[] = {
+            0x80u, 0xBFu, 0xF0u, 0x9Fu, 0x98u, 0xC0u, 0xAFu, 0xE0u, 0x80u, 0xAFu, 0x00u, (uint8_t)'Z',
+        };
+        const char *after;
+        size_t after_len;
+        wm_host_set_clip_raw(&host_data, bad_bytes, sizeof(bad_bytes));
+        wm_push_key(ui, (LnvKey)'v', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+        t_ms += 16;
+
+        after = wm_node_str(ui, tf, LNV_PROP_TEXT);
+        after_len = strlen(after);
+        LNV_CHECK(lnv_utf8_validate(after, after_len, NULL));
+        LNV_CHECK(after_len > 4u && memcmp(after, "orig", 4u) == 0);
+        LNV_CHECK(after[after_len - 1u] == 'Z');
+        LNV_CHECK(strstr(after, "\xEF\xBF\xBD") != NULL);
+
+        /* Typing at current caret appends cleanly (proves caret is in-bounds & on UTF-8 boundary). */
+        wm_push_text(ui, "!", t_ms * LNV_NS_PER_MS);
+        t_ms += 16;
+        after = wm_node_str(ui, tf, LNV_PROP_TEXT);
+        after_len = strlen(after);
+        LNV_CHECK(lnv_utf8_validate(after, after_len, NULL));
+        LNV_CHECK(after_len >= 2u && after[after_len - 2u] == 'Z' && after[after_len - 1u] == '!');
+
+        /* Undo removes "!", second Undo restores exact original "orig"! */
+        wm_push_key(ui, (LnvKey)'z', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+        t_ms += 16;
+        wm_push_key(ui, (LnvKey)'z', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+        t_ms += 16;
+        LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "orig") == 0);
+    }
+
+    /* maxLength truncation must happen strictly on code point boundaries (never mid-UTF-8). */
+    LNV_CHECK_OK(lnv_node_set_int(ui, tf, LNV_PROP_MAX_LENGTH, 6));
+    {
+        /* "orig" (4 CPs) + paste "😀🎉🌍" (3 four-byte CPs) -> keeps "orig😀🎉" (6 CPs). */
+        const char *emojis = "\xF0\x9F\x98\x80\xF0\x9F\x8E\x89\xF0\x9F\x8C\x8D";
+        const char *res;
+        wm_host_set_clip_raw(&host_data, emojis, strlen(emojis));
+        wm_push_key(ui, (LnvKey)'v', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+        t_ms += 16;
+        res = wm_node_str(ui, tf, LNV_PROP_TEXT);
+        LNV_CHECK(lnv_utf8_validate(res, strlen(res), NULL));
+        LNV_CHECK(strcmp(res, "orig\xF0\x9F\x98\x80\xF0\x9F\x8E\x89") == 0);
+        wm_push_key(ui, (LnvKey)'z', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+        t_ms += 16;
+        LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "orig") == 0);
+    }
+    LNV_CHECK_OK(lnv_node_set_int(ui, tf, LNV_PROP_MAX_LENGTH, 0));
+
+    /*
+     * Allocation / lnv_node_set_string failure rollback:
+     * Establish history "" -> "orig" -> "origA", then arm OOM at each step k = 0..8 during a
+     * paste. Every failed attempt must keep text == "origA", emit no CHANGE, keep caret at end
+     * of "origA", and push no empty undo slot (single Ctrl+Z still returns to "orig").
+     */
+    wm_push_text(ui, "A", t_ms * LNV_NS_PER_MS);
+    t_ms += 16;
+    LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "origA") == 0);
+    {
+        uint64_t k;
+        uint32_t saw_rollback = 0u;
+        for (k = 0u; k < 8u; ++k) {
+            uint32_t changes_before = spy.changes;
+            LnvEvent ev;
+            wm_host_set_clip_raw(&host_data, "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ", 48u);
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_KEY_DOWN;
+            ev.timestamp_ns = t_ms * LNV_NS_PER_MS;
+            ev.u.key.key = (LnvKey)'v';
+            ev.u.key.mods = LNV_MOD_PRIMARY;
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+
+            stats.fail_countdown = k;
+            stats.fail_armed = true;
+            {
+                LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+                fi.width = 300.0f;
+                fi.height = 100.0f;
+                fi.content_scale = 1.0f;
+                fi.time_ns = (t_ms + 1) * LNV_NS_PER_MS;
+                (void)lnv_ui_begin_frame(ui, &fi);
+                (void)lnv_ui_update(ui);
+            }
+            stats.fail_armed = false;
+            t_ms += 16;
+
+            if (strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "origA") == 0) {
+                saw_rollback++;
+                LNV_CHECK_EQ_U64(spy.changes, changes_before);
+                /* Verify caret is still at end and undo stack has no empty entry. */
+                wm_push_key(ui, (LnvKey)'z', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+                t_ms += 16;
+                LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "orig") == 0);
+                wm_push_key(ui, (LnvKey)'y', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+                t_ms += 16;
+                LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "origA") == 0);
+            } else {
+                /* Once k is past all allocations in replace_range_, undo back to "origA". */
+                wm_push_key(ui, (LnvKey)'z', LNV_MOD_PRIMARY, t_ms * LNV_NS_PER_MS);
+                t_ms += 16;
+                LNV_CHECK(strcmp(wm_node_str(ui, tf, LNV_PROP_TEXT), "origA") == 0);
+            }
+        }
+        LNV_CHECK(saw_rollback >= 3u);
+    }
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_widgets_media) = {
     {"ui.widgets.media.builtin_groups_and_canvas_api", test_builtin_groups_and_canvas_api},
     {"ui.widgets.media.textfield_edit_grapheme_ime_clipboard_undo_and_zero_alloc",
      test_textfield_edit_grapheme_ime_clipboard_undo_and_zero_alloc},
+    {"ui.widgets.media.textfield_invalid_utf8_and_rollback", test_textfield_invalid_utf8_and_rollback},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_media);
