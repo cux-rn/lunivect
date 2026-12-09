@@ -238,6 +238,11 @@ static LnvResult lnv_offline_output_open_(LnvAudioOutput *output, const char *de
     return LNV_OK;
 }
 
+static void lnv_offline_output_stop_(LnvAudioOutput *output)
+{
+    (void)output;
+}
+
 static void lnv_offline_output_close_(LnvAudioOutput *output)
 {
     if (output->backend_output != NULL) {
@@ -273,6 +278,7 @@ static const LnvAudioBackendVtbl_ g_lnv_audio_offline_vtbl_ = {
     lnv_offline_list_devices_,
     lnv_offline_probe_format_,
     lnv_offline_output_open_,
+    lnv_offline_output_stop_,
     lnv_offline_output_close_,
     lnv_offline_output_reopen_,
     lnv_offline_set_hw_volume_,

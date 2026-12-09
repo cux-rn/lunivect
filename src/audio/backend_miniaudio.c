@@ -357,7 +357,12 @@ static LnvResult lnv_ma_engine_init_(LnvAudioEngine *engine)
     cfg.allocationCallbacks = me->alloc_cb;
     cfg.threadPriority = ma_thread_priority_realtime;
 
-    mr = ma_context_init(NULL, 0u, &cfg, &me->ctx);
+    if (engine->force_null_backend) {
+        ma_backend backends[1] = { ma_backend_null };
+        mr = ma_context_init(backends, 1u, &cfg, &me->ctx);
+    } else {
+        mr = ma_context_init(NULL, 0u, &cfg, &me->ctx);
+    }
     if (mr != MA_SUCCESS) {
         lnv_free(engine->alloc, me, sizeof(LnvMaEngine_), LNV_ALIGNOF(LnvMaEngine_));
         return lnv_ma_result_to_lnv_(mr);
@@ -629,6 +634,13 @@ static LnvResult lnv_ma_output_open_(LnvAudioOutput *output, const char *device_
     return LNV_OK;
 }
 
+static void lnv_ma_output_stop_(LnvAudioOutput *output)
+{
+    LnvMaOutput_ *mo = (LnvMaOutput_ *)output->backend_output;
+    if (mo == NULL || !mo->device_inited) return;
+    (void)ma_device_stop(&mo->device);
+}
+
 static void lnv_ma_output_close_(LnvAudioOutput *output)
 {
     LnvMaOutput_ *mo = (LnvMaOutput_ *)output->backend_output;
@@ -704,6 +716,7 @@ static const LnvAudioBackendVtbl_ g_lnv_audio_miniaudio_vtbl_ = {
     lnv_ma_list_devices_,
     lnv_ma_probe_format_,
     lnv_ma_output_open_,
+    lnv_ma_output_stop_,
     lnv_ma_output_close_,
     lnv_ma_output_reopen_,
     lnv_ma_set_hw_volume_,

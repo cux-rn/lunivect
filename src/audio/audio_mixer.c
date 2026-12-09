@@ -196,23 +196,27 @@ static void lnv_rt_feed_tap_(LnvAudioTapRt_ *tap, const float *interleaved_f32, 
             lnv_atomic_store_u64(&tap->ring_write_pos, wp + (uint64_t)to_copy, LNV_ORDER_RELEASE);
         }
         if (to_copy < frames) {
-            tap->dropped_frames += (uint64_t)(frames - to_copy);
+            uint64_t cur_drop = lnv_atomic_load_u64(&tap->dropped_frames, LNV_ORDER_RELAXED);
+            lnv_atomic_store_u64(&tap->dropped_frames, cur_drop + (uint64_t)(frames - to_copy), LNV_ORDER_RELAXED);
         }
     }
 
-    /* Publish linear peak & RMS under seqlock. */
+    /* Publish linear peak & RMS under single-writer seqlock (ARM64 release fence + relaxed atomics). */
     seq = lnv_atomic_load_u64(&tap->meter_seq, LNV_ORDER_RELAXED);
-    lnv_atomic_store_u64(&tap->meter_seq, seq + 1u, LNV_ORDER_RELEASE);
+    lnv_atomic_store_u64(&tap->meter_seq, seq + 1u, LNV_ORDER_RELAXED);
+    lnv_atomic_thread_fence(LNV_ORDER_RELEASE);
     for (c = 0u; c < ch; c++) {
         float rms = (float)sqrt(sum_sq[c] / (double)frames);
         float s = tap->smoothing;
         if (s > 0.0f && s < 1.0f) {
-            tap->peak_lin[c] = tap->peak_lin[c] * s + peak[c] * (1.0f - s);
-            tap->rms_lin[c] = tap->rms_lin[c] * s + rms * (1.0f - s);
+            tap->rt_peak_lin[c] = tap->rt_peak_lin[c] * s + peak[c] * (1.0f - s);
+            tap->rt_rms_lin[c] = tap->rt_rms_lin[c] * s + rms * (1.0f - s);
         } else {
-            tap->peak_lin[c] = peak[c];
-            tap->rms_lin[c] = rms;
+            tap->rt_peak_lin[c] = peak[c];
+            tap->rt_rms_lin[c] = rms;
         }
+        lnv_atomic_store_u32(&tap->peak_lin_bits[c], lnv_audio_f32_to_u32_(tap->rt_peak_lin[c]), LNV_ORDER_RELAXED);
+        lnv_atomic_store_u32(&tap->rms_lin_bits[c], lnv_audio_f32_to_u32_(tap->rt_rms_lin[c]), LNV_ORDER_RELAXED);
     }
     lnv_atomic_store_u64(&tap->meter_seq, seq + 2u, LNV_ORDER_RELEASE);
 }
@@ -399,20 +403,22 @@ static void lnv_rt_publish_stream_clock_(LnvAudioStreamRt_ *s,
     LnvAudioClockEntry_ *e = &s->hist[hseq & (uint64_t)LNV_AUDIO_CLOCK_HIST_MASK];
     uint64_t sseq;
 
-    e->device_frame_start = device_frame_start;
-    e->source_content_ns = start_content_ns;
-    e->playback_rate = effective_rate;
-    e->generation = gen;
+    lnv_atomic_store_u64(&e->device_frame_start, device_frame_start, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u64(&e->source_content_ns, (uint64_t)start_content_ns, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u32(&e->playback_rate_bits, lnv_audio_f32_to_u32_(effective_rate), LNV_ORDER_RELAXED);
+    lnv_atomic_store_u32(&e->generation, gen, LNV_ORDER_RELAXED);
     lnv_atomic_store_u64(&s->hist_write_seq, hseq + 1u, LNV_ORDER_RELEASE);
 
+    /* Single-writer (RT ONLY!) seqlock with release fence + relaxed atomic payload fields. */
     sseq = lnv_atomic_load_u64(&s->snap_seq, LNV_ORDER_RELAXED);
-    lnv_atomic_store_u64(&s->snap_seq, sseq + 1u, LNV_ORDER_RELEASE);
-    s->snap_state = s->rt_state;
-    s->snap_frames_played = s->rt_frames_played;
-    s->snap_content_ns = (int64_t)s->rt_content_ns_exact;
-    s->snap_underrun_count = s->rt_underrun_count;
-    s->snap_generation = gen;
-    s->snap_playback_rate = effective_rate;
+    lnv_atomic_store_u64(&s->snap_seq, sseq + 1u, LNV_ORDER_RELAXED);
+    lnv_atomic_thread_fence(LNV_ORDER_RELEASE);
+    lnv_atomic_store_u32(&s->snap_state, (uint32_t)s->rt_state, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u64(&s->snap_frames_played, s->rt_frames_played, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u64(&s->snap_content_ns, (uint64_t)(int64_t)s->rt_content_ns_exact, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u64(&s->snap_underrun_count, s->rt_underrun_count, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u32(&s->snap_generation, gen, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u32(&s->snap_playback_rate_bits, lnv_audio_f32_to_u32_(effective_rate), LNV_ORDER_RELAXED);
     lnv_atomic_store_u64(&s->snap_seq, sseq + 2u, LNV_ORDER_RELEASE);
 }
 
@@ -567,7 +573,10 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
         }
 
         src_ch = s->source_spec.channels;
-        bus_buf = output->bus_scratch[s->bus_index];
+        {
+            uint32_t sb = lnv_atomic_load_u32(&s->bus_index, LNV_ORDER_RELAXED);
+            bus_buf = (sb < LNV_AUDIO_MAX_BUSES) ? output->bus_scratch[sb] : NULL;
+        }
 
         if (s->resampler == NULL) {
             produced = lnv_rt_pull_stream_f32_(s, src_f32, chunk_frames, &reached_eos);
@@ -757,11 +766,14 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
         }
 
         /* Sum into parent bus if not master. */
-        if (b->parent_index != UINT32_MAX && b->parent_index < LNV_AUDIO_MAX_BUSES) {
-            float *pbuf = output->bus_scratch[b->parent_index];
-            if (pbuf != NULL) {
-                for (f = 0u; f < dev_samples; f++) {
-                    pbuf[f] += buf[f];
+        {
+            uint32_t pidx = lnv_atomic_load_u32(&b->parent_index, LNV_ORDER_RELAXED);
+            if (pidx != UINT32_MAX && pidx < LNV_AUDIO_MAX_BUSES) {
+                float *pbuf = output->bus_scratch[pidx];
+                if (pbuf != NULL) {
+                    for (f = 0u; f < dev_samples; f++) {
+                        pbuf[f] += buf[f];
+                    }
                 }
             }
         }
@@ -827,13 +839,14 @@ void lnv_audio_rt_render_(LnvAudioOutput *output,
         offset += chunk;
     }
 
-    /* Publish output clock snapshot (seqlock) for owner's LnvClockMap. */
+    /* Publish output clock snapshot under single-writer seqlock (release fence + relaxed atomics). */
     cseq = lnv_atomic_load_u64(&output->clock_snap_seq, LNV_ORDER_RELAXED);
-    lnv_atomic_store_u64(&output->clock_snap_seq, cseq + 1u, LNV_ORDER_RELEASE);
-    output->clock_snap_host_ns = callback_host_ns;
-    output->clock_snap_device_frames = output->rt_total_device_frames;
-    output->clock_snap_device_latency_ns = device_latency_ns;
-    output->clock_snap_dsp_latency_ns = snap->dsp_latency_ns;
+    lnv_atomic_store_u64(&output->clock_snap_seq, cseq + 1u, LNV_ORDER_RELAXED);
+    lnv_atomic_thread_fence(LNV_ORDER_RELEASE);
+    lnv_atomic_store_u64(&output->clock_snap_host_ns, (uint64_t)callback_host_ns, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u64(&output->clock_snap_device_frames, output->rt_total_device_frames, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u64(&output->clock_snap_device_latency_ns, (uint64_t)device_latency_ns, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u64(&output->clock_snap_dsp_latency_ns, (uint64_t)snap->dsp_latency_ns, LNV_ORDER_RELAXED);
     lnv_atomic_store_u64(&output->clock_snap_seq, cseq + 2u, LNV_ORDER_RELEASE);
 
     /* Publish completed epoch so owner can safely reclaim retired snapshots/streams/buses/taps. */

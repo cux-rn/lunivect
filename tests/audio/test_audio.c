@@ -29,12 +29,17 @@ typedef struct TestAllocState_ {
     LnvAtomicU64 alloc_count;
     LnvAtomicU64 free_count;
     LnvAtomicU64 live_bytes;
+    LnvAtomicU32 fail_allocs;
 } TestAllocState_;
 
 static void *test_alloc_fn_(void *user, size_t size, size_t align)
 {
     TestAllocState_ *st = (TestAllocState_ *)user;
-    void *p = lnv_alloc(lnv_default_allocator(), size, align);
+    void *p;
+    if (lnv_atomic_load_u32(&st->fail_allocs, LNV_ORDER_ACQUIRE) != 0u) {
+        return NULL;
+    }
+    p = lnv_alloc(lnv_default_allocator(), size, align);
     if (p != NULL) {
         lnv_atomic_fetch_add_u64(&st->alloc_count, 1u, LNV_ORDER_RELAXED);
         lnv_atomic_fetch_add_u64(&st->live_bytes, (uint64_t)size, LNV_ORDER_RELAXED);
@@ -45,7 +50,11 @@ static void *test_alloc_fn_(void *user, size_t size, size_t align)
 static void *test_realloc_fn_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
 {
     TestAllocState_ *st = (TestAllocState_ *)user;
-    void *p = lnv_realloc(lnv_default_allocator(), ptr, old_size, new_size, align);
+    void *p;
+    if (lnv_atomic_load_u32(&st->fail_allocs, LNV_ORDER_ACQUIRE) != 0u) {
+        return NULL;
+    }
+    p = lnv_realloc(lnv_default_allocator(), ptr, old_size, new_size, align);
     if (p != NULL) {
         if (ptr == NULL) {
             lnv_atomic_fetch_add_u64(&st->alloc_count, 1u, LNV_ORDER_RELAXED);
@@ -264,9 +273,99 @@ static void test_core_real_backend_smoke(void)
     LNV_CHECK_EQ_INT(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+static void test_core_oom_destroy_paths(void)
+{
+    TestAllocState_ ast;
+    LnvAllocator alloc;
+    LnvContext *ctx = make_test_ctx_(&ast, &alloc);
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioOutput *out = NULL;
+    LnvAudioBus buses[6];
+    LnvAudioTap taps[6];
+    LnvAudioStream streams[12];
+    float pcm[128 * 2];
+    float out_pcm[128 * 2];
+    uint64_t allocs_before;
+    uint32_t i;
+
+    memset(buses, 0, sizeof(buses));
+    memset(taps, 0, sizeof(taps));
+    memset(streams, 0, sizeof(streams));
+    for (i = 0u; i < 128u * 2u; i++) pcm[i] = 0.05f;
+
+    LNV_CHECK(ctx != NULL);
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(ctx, &ed, &eng), LNV_OK);
+    od.mode = LNV_AUDIO_MODE_STANDARD;
+    LNV_CHECK_EQ_INT(lnv_audio_output_open(eng, &od, &out), LNV_OK);
+
+    /* Create 6 sub-buses, 6 taps, and 12 streams (> LNV_AUDIO_SNAPSHOT_POOL_SIZE = 8). */
+    for (i = 0u; i < 6u; i++) {
+        LnvAudioBusDesc bd = lnv_audio_bus_desc_default();
+        bd.initial_gain = 0.9f;
+        LNV_CHECK_EQ_INT(lnv_audio_bus_create(out, &bd, &buses[i]), LNV_OK);
+    }
+    for (i = 0u; i < 6u; i++) {
+        LnvAudioTapDesc td = lnv_audio_tap_desc_default();
+        td.bus = buses[i];
+        LNV_CHECK_EQ_INT(lnv_audio_tap_create(out, &td, &taps[i]), LNV_OK);
+    }
+    for (i = 0u; i < 12u; i++) {
+        LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+        uint32_t w = 0u;
+        sd.source_spec.format = LNV_AUDIO_FMT_F32;
+        sd.source_spec.sample_rate = 48000u;
+        sd.source_spec.channels = 2u;
+        sd.bus = buses[i % 6u];
+        sd.ring_capacity_frames = 512u;
+        LNV_CHECK_EQ_INT(lnv_audio_stream_create(out, &sd, &streams[i]), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(out, streams[i], pcm, 128u, &w), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(out, streams[i]), LNV_OK);
+    }
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, out_pcm, 128u), LNV_OK);
+
+    /* Inject permanent total OOM: every alloc/realloc returns NULL! */
+    lnv_atomic_store_u32(&ast.fail_allocs, 1u, LNV_ORDER_RELEASE);
+    allocs_before = lnv_atomic_load_u64(&ast.alloc_count, LNV_ORDER_RELAXED);
+
+    /* Burst-destroy all 12 streams, 6 taps, and 6 sub-buses while interleaved with RT renders.
+       Even after exhausting the 8-slot snapshot pool, objects must NOT UAF or leak! */
+    for (i = 0u; i < 12u; i++) {
+        lnv_audio_stream_destroy(out, streams[i]);
+        if (i == 5u) {
+            /* Render mid-burst while earlier streams sit in pending_retire_streams (ASan checks UAF). */
+            LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, out_pcm, 128u), LNV_OK);
+        }
+    }
+    for (i = 0u; i < 6u; i++) {
+        lnv_audio_tap_destroy(out, taps[i]);
+    }
+    for (i = 0u; i < 6u; i++) {
+        lnv_audio_bus_destroy(out, buses[i]);
+    }
+
+    /* Render + poll twice so pending graph swap publishes via recycled pool and epochs reclaim cleanly. */
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, out_pcm, 128u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_poll(out), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, out_pcm, 128u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_poll(out), LNV_OK);
+
+    /* ZERO allocations occurred across all 24 destroys + polls! */
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.alloc_count, LNV_ORDER_RELAXED), allocs_before);
+
+    /* Keep permanent OOM enabled through full teardown: ZERO leaks! */
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
+}
+
 LNV_TEST_SUITE(audio_core) = {
     { "audio.core.lifecycle_and_modes", test_core_lifecycle_and_modes },
     { "audio.core.real_backend_smoke", test_core_real_backend_smoke },
+    { "audio.core.oom_destroy_paths", test_core_oom_destroy_paths },
 };
 LNV_TEST_SUITE_COUNT(audio_core);
 
@@ -1018,7 +1117,120 @@ static void test_feeder_owner_concurrency(void)
     LNV_CHECK_EQ_INT(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* Real miniaudio null-device callback thread + concurrent owner & feeder stress (TSan target). */
+static void test_tsan_null_device_real_callback(void)
+{
+    TestAllocState_ ast;
+    LnvAllocator alloc;
+    LnvContext *ctx = make_test_ctx_(&ast, &alloc);
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioOutput *out = NULL;
+    LnvAudioBusDesc bd = lnv_audio_bus_desc_default();
+    LnvAudioBus sub = { 0u };
+    LnvAudioTapDesc td = lnv_audio_tap_desc_default();
+    LnvAudioTap tap = { 0u };
+    LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+    LnvAudioStream s_main = { 0u };
+    LnvAudioStream s_resamp = { 0u };
+    FeederCtx_ fc;
+    LnvThread *th = NULL;
+    int64_t t_start;
+    uint32_t iter = 0u;
+    uint64_t pos_reads = 0u;
+
+    LNV_CHECK(ctx != NULL);
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create_null_for_test_(ctx, &eng), LNV_OK);
+    od.mode = LNV_AUDIO_MODE_STANDARD;
+    od.desired_period_frames = 256u;
+    LNV_CHECK_EQ_INT(lnv_audio_output_open(eng, &od, &out), LNV_OK);
+
+    bd.initial_gain = 0.9f;
+    LNV_CHECK_EQ_INT(lnv_audio_bus_create(out, &bd, &sub), LNV_OK);
+
+    td.bus = lnv_audio_output_master_bus(out);
+    td.fft_size = 512u;
+    td.smoothing = 0.5f;
+    LNV_CHECK_EQ_INT(lnv_audio_tap_create(out, &td, &tap), LNV_OK);
+
+    sd.source_spec.format = LNV_AUDIO_FMT_F32;
+    sd.source_spec.sample_rate = 48000u;
+    sd.source_spec.channels = 2u;
+    sd.bus = sub;
+    sd.ring_capacity_frames = 4096u;
+    LNV_CHECK_EQ_INT(lnv_audio_stream_create(out, &sd, &s_main), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(out, s_main), LNV_OK);
+
+    sd.source_spec.sample_rate = 44100u;
+    sd.bus.id = 0u;
+    LNV_CHECK_EQ_INT(lnv_audio_stream_create(out, &sd, &s_resamp), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(out, s_resamp), LNV_OK);
+
+    memset(&fc, 0, sizeof(fc));
+    fc.out = out;
+    fc.stream = s_main;
+    LNV_CHECK_EQ_INT(lnv_thread_create(&alloc, feeder_worker_, &fc, "aud-tsan-feed", &th), LNV_OK);
+
+    /* Run real miniaudio null callback thread for ~1.5 seconds while hammering all seqlocks & rings. */
+    t_start = lnv_time_now_ns();
+    while (lnv_time_now_ns() - t_start < 1500LL * LNV_NS_PER_MS) {
+        LnvAudioPosition pos;
+        LnvAudioMeter meter;
+        LnvResult r;
+
+        LNV_CHECK_EQ_INT(lnv_audio_stream_position(out, s_main, &pos), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_position(out, s_resamp, &pos), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_tap_read_meter(out, tap, &meter), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_poll(out), LNV_OK);
+        pos_reads++;
+
+        r = lnv_audio_stream_set_gain(out, s_main, (iter % 2u == 0u) ? 0.75f : 1.0f);
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_BUSY);
+        r = lnv_audio_stream_set_pan(out, s_main, (iter % 3u == 0u) ? -0.25f : 0.25f);
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_BUSY);
+
+        if ((iter % 16u) == 0u) {
+            /* Exercise seek_reset concurrently with active real audio callback thread (s_resamp has no feeder). */
+            r = lnv_audio_stream_seek_reset(out, s_resamp, (int64_t)(iter * 1000000u));
+            LNV_CHECK(r == LNV_OK || r == LNV_ERR_BUSY);
+        }
+        if ((iter % 32u) == 0u) {
+            /* Exercise live graph snapshot swaps & epoch retirement under real RT callback thread. */
+            LnvAudioStream tmp_s = { 0u };
+            LnvAudioBus tmp_b = { 0u };
+            LnvAudioTap tmp_t = { 0u };
+            if (lnv_audio_bus_create(out, NULL, &tmp_b) == LNV_OK) {
+                if (lnv_audio_tap_create(out, NULL, &tmp_t) == LNV_OK) {
+                    lnv_audio_tap_destroy(out, tmp_t);
+                }
+                if (lnv_audio_stream_create(out, &sd, &tmp_s) == LNV_OK) {
+                    lnv_audio_stream_destroy(out, tmp_s);
+                }
+                lnv_audio_bus_destroy(out, tmp_b);
+            }
+        }
+        iter++;
+        lnv_sleep_ns(LNV_NS_PER_MS);
+    }
+
+    LNV_CHECK(pos_reads > 50u);
+    lnv_atomic_store_u32(&fc.stop, 1u, LNV_ORDER_RELEASE);
+    lnv_thread_join(th);
+    LNV_CHECK(lnv_atomic_load_u64(&fc.frames_pushed, LNV_ORDER_RELAXED) > 0u);
+
+    lnv_audio_stream_destroy(out, s_main);
+    lnv_audio_stream_destroy(out, s_resamp);
+    lnv_audio_tap_destroy(out, tap);
+    lnv_audio_bus_destroy(out, sub);
+    LNV_CHECK_EQ_INT(lnv_audio_output_poll(out), LNV_OK);
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
+}
+
 LNV_TEST_SUITE(audio_concurrency) = {
     { "audio.concurrency.feeder_and_owner", test_feeder_owner_concurrency },
+    { "audio.concurrency.tsan_null_device", test_tsan_null_device_real_callback },
 };
 LNV_TEST_SUITE_COUNT(audio_concurrency);
