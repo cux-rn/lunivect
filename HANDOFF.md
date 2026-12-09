@@ -4,6 +4,22 @@
 
 ---
 
+## 2026-12-09 · Neon · KI-043 剪耳空间索引优化：64×64 位掩码仅凹点 2D 网格（分支 `neon/KI-043-sawtooth-earclip`，指向 `main`）
+
+状态：`in progress`（针对 PR #99 审查注记的 `sawtooth_65535_tess_ms` 244 ms 瓶颈，将 `src/render2d/path.c` 的 Morton z-order 线性扫描替换为 64×64 位掩码仅凹点 2D 空间网格，并在 `tests/render2d/test_render2d.c` 新增 65,535 点水平锯齿波形测试。本机验证：Windows 全部 4 个预设 `win-msvc-release`、`win-clang-debug`、`win-msvc-debug`、`win-msvc-asan` 零警告通过 `golden.{common,d3d11,vulkan}`、`render2d.{d3d11,vulkan}`、`bench.render2d` 与 `check_repo.py`；Linux / macOS / Android 待 CI 验证）。
+
+### 做了什么
+- `src/render2d/path.c`：
+  - 将 `r2d_earclip_ring` 的大环（`count > 64`）索引改为 64×64 仅凹点（reflex-only）2D 网格（独立归一化 X/Y 轴、512 字节 `uint64_t row_mask[64]` 驻留 L1 缓存、32 KiB 桶头数组从帧 `LnvArena` 分配保持稳态零堆分配、纯标准 C17 De Bruijn `r2d_ctz64` 无编译器扩展）；
+  - 当剩余凹点数 `reflex_count == 0`（凸多边形或剥完外齿后的内圈）时 `r2d_is_ear_grid` O(1) 返回；裁剪顶点及 Pass 1/Pass 2 退化清理后 O(1) 更新相邻顶点凹/凸状态（含自交多边形保守回插）；
+- `tests/render2d/test_render2d.c`：`render2d.<backend>.path_followups` 补充 65,535 点水平锯齿波形（顶边 y=24/68 交替、底边 y=104）填充像素验收；
+- `KNOWN_ISSUES.md`：更新 `KI-043` 记录与 Release 实测对比（`sawtooth_65535` 244.240 ms → **35.080 ms**，7.0× 加速；`sawtooth_4096` 1.520 ms → **0.710 ms**；`convex_4096` 0.751 ms → **0.553 ms**；`convex_65535` **19.709 ms**）。
+
+### 顺带核实（供 Claude 知悉）
+- 复核 `KNOWN_ISSUES.md` 时确认：`KI-040`（PR #51/#52）、`KI-041`（PR #57）、`KI-044`/`KI-045`/`KI-046`（PR #63）均已在前期 PR 中实现并带回归测试标为“已解决”。
+
+---
+
 ## 2026-12-09 · Neon · T2-AI-01（PR #96 审查修改）：`SKILL.md`、`llms.txt`、`llms-full.txt` v0 与 CI 示例编译检验（分支 `neon/T2-AI-01-skill-llms`，基于并指向 `neon/T2-UI-01-attached-props`）
 
 状态：`in progress`（已按 PR #96 审查意见修改并合入 PR #98：在 `tools/metagen/skill_rules.md` 全部 C17 示例中引入 `TRY` / `TRY_RET` 错误检查宏，失败时打印 `lnv_context_last_error` 并统一跳往清理路径，消除对可失败调用的无理由 `(void)` 忽略；移除第 1 节旧的“先挂再设附加属性”限制并将 Pattern B 改为“创建 → 设附加属性 → 挂树”；为 `llms-full.txt` 顶部增加按模块分节的目录。本机验证：Windows 全部 4 个预设 `win-clang-debug`、`win-msvc-debug`、`win-msvc-asan`、`win-msvc-release` 零警告通过 `doc.skill.examples`、`test_metagen.py` 与 `check_repo.py`；Linux / macOS / Android 待 CI 验证）。
