@@ -89,6 +89,7 @@ jobs:
         run: |
           $extra = @()
           if ($env:LNV_CLANG_CL) { $extra = @("-DCMAKE_C_COMPILER=$env:LNV_CLANG_CL", "-DCMAKE_CXX_COMPILER=$env:LNV_CLANG_CL") }
+          if ('${{ matrix.preset }}' -eq 'win-msvc-release') { $extra += @("-DCMAKE_SHARED_LINKER_FLAGS=/MAP:lunivect.map") }
           cmake --preset ${{ matrix.preset }} -DLNV_WARNINGS_AS_ERRORS=ON @extra
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build
@@ -175,6 +176,18 @@ jobs:
           Expand-Archive "$env:RUNNER_TEMP\resvg.zip" -DestinationPath "$env:RUNNER_TEMP\resvg" -Force
           python tools/brand/export.py --resvg "$env:RUNNER_TEMP\resvg\resvg.exe" --out icons --check tools/brand/icons.sha256
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify Media zero-link (ADR-0015 §4, MEDIA=OFF + ON counter-proof)
+        if: matrix.preset == 'win-msvc-release'
+        shell: pwsh
+        run: |
+          python tools/checks/check_media_zero_link.py --expect-present --map build/win-msvc-release/lunivect.map --binary build/win-msvc-release/lunivect.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake -S . -B build/win-media-off -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_MEDIA=OFF -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DCMAKE_SHARED_LINKER_FLAGS="/MAP:lunivect.map"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/win-media-off --target lunivect
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/checks/check_media_zero_link.py --map build/win-media-off/lunivect.map --binary build/win-media-off/lunivect.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload the icons
         if: ${{ !cancelled() && matrix.preset == 'win-msvc-release' }}
         uses: actions/upload-artifact@v7
@@ -209,7 +222,12 @@ jobs:
       - name: Relax ASLR entropy for TSan/ASan on recent kernels
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }} -DLNV_WARNINGS_AS_ERRORS=ON
+        run: |
+          EXTRA=""
+          if [ "${{ matrix.preset }}" = "linux-gcc-release" ]; then
+            EXTRA="-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-Map=lunivect.map"
+          fi
+          cmake --preset ${{ matrix.preset }} -DLNV_WARNINGS_AS_ERRORS=ON $EXTRA
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
       - name: Test
@@ -264,6 +282,16 @@ jobs:
           weston --backend=headless --socket="$WAYLAND_DISPLAY" --idle-time=0 > "$RUNNER_TEMP/weston.log" 2>&1 &
           for i in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break; sleep 0.2; done
           ctest --preset ${{ matrix.preset }} --output-on-failure -L conformance || { cat "$RUNNER_TEMP/weston.log"; exit 1; }
+      - name: Verify Media zero-link (ADR-0015 §4) & MEDIA=ON+AUDIO=OFF standalone (RFC-0013 §4)
+        if: matrix.preset == 'linux-gcc-release'
+        run: |
+          python3 tools/checks/check_media_zero_link.py --expect-present --map build/linux-gcc-release/lunivect.map --binary build/linux-gcc-release/liblunivect.so
+          cmake -S . -B build/linux-media-off -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_MEDIA=OFF -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Map=lunivect.map"
+          cmake --build build/linux-media-off --target lunivect
+          python3 tools/checks/check_media_zero_link.py --map build/linux-media-off/lunivect.map --binary build/linux-media-off/liblunivect.so
+          cmake -S . -B build/linux-media-no-audio -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_ENABLE_MEDIA=ON -DLNV_ENABLE_AUDIO=OFF -DLNV_ENABLE_GPU=OFF -DLNV_ENABLE_PLATFORM=OFF -DLNV_ENABLE_IMAGE=OFF -DLNV_ENABLE_TEXT=OFF -DLNV_ENABLE_ANIMATION=OFF -DLNV_ENABLE_RENDER2D=OFF -DLNV_ENABLE_UI=OFF -DLNV_ENABLE_APP=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DLNV_BUILD_BENCHMARKS=OFF
+          cmake --build build/linux-media-no-audio --target lnv_media_tests
+          ctest --test-dir build/linux-media-no-audio -R '^media\.' --output-on-failure
       - name: Upload Golden images on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -313,6 +341,11 @@ jobs:
           MTL_DEBUG_LAYER: "1"
           LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
         run: ctest --preset macos-clang-debug --output-on-failure -L conformance
+      - name: Verify Media zero-link on macOS (ADR-0015 §4)
+        run: |
+          cmake -S . -B build/macos-media-off -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_MEDIA=OFF -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-map,lunivect.map"
+          cmake --build build/macos-media-off --target lunivect
+          python3 tools/checks/check_media_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
       - name: Upload Golden images on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -360,7 +393,7 @@ jobs:
       - run: cmake --build --preset linux-clang-fuzz
       - name: Run fuzzers
         run: |
-          for t in utf8 path image_png image_jpeg r2d_path font text_layout text_field layout_syntax layout_bind layout_binary; do
+          for t in utf8 path image_png image_jpeg r2d_path font text_layout text_field layout_syntax layout_bind layout_binary media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4; do
             mkdir -p "work-$t"
             cp tests/fuzz/corpus/$t/* "work-$t/"
             ./build/linux-clang-fuzz/tests/lnv_fuzz_$t -max_total_time=60 -timeout=5 -rss_limit_mb=2048 "work-$t"

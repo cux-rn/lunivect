@@ -294,26 +294,20 @@ if(LNV_ENABLE_MEDIA)
     endif()
 
     if(LNV_MEDIA_CODEC_OPUS)
-        # libopus 1.6.1 (ADR-0014, ADR-0015): core floating-point C sources with OPUS_EXPORT empty
-        # (hidden visibility, zero opus_* exports in liblunivect) and ENABLE_HARDENING enabled.
+        # libopus 1.6.1 (ADR-0014, ADR-0015, PR #113 follow-up #1): DECODER-ONLY sources in lnv_opus
+        # so production binaries never compile/link Opus encoder code (opus_encode*, silk_Encode*, etc.).
+        # Encoder sources are split into test-only target lnv_opus_test_enc when LNV_BUILD_TESTS is ON.
         add_library(lnv_opus STATIC
             opus/src/opus.c
             opus/src/opus_decoder.c
-            opus/src/opus_encoder.c
             opus/src/extensions.c
             opus/src/opus_multistream.c
-            opus/src/opus_multistream_encoder.c
             opus/src/opus_multistream_decoder.c
             opus/src/repacketizer.c
-            opus/src/opus_projection_encoder.c
             opus/src/opus_projection_decoder.c
             opus/src/mapping_matrix.c
-            opus/src/analysis.c
-            opus/src/mlp.c
-            opus/src/mlp_data.c
             opus/celt/bands.c
             opus/celt/celt.c
-            opus/celt/celt_encoder.c
             opus/celt/celt_decoder.c
             opus/celt/cwrs.c
             opus/celt/entcode.c
@@ -339,15 +333,10 @@ if(LNV_ENABLE_MEDIA)
             opus/silk/decode_pulses.c
             opus/silk/decoder_set_fs.c
             opus/silk/dec_API.c
-            opus/silk/enc_API.c
-            opus/silk/encode_indices.c
-            opus/silk/encode_pulses.c
             opus/silk/gain_quant.c
             opus/silk/interpolate.c
             opus/silk/LP_variable_cutoff.c
             opus/silk/NLSF_decode.c
-            opus/silk/NSQ.c
-            opus/silk/NSQ_del_dec.c
             opus/silk/PLC.c
             opus/silk/shell_coder.c
             opus/silk/tables_gain.c
@@ -357,24 +346,9 @@ if(LNV_ENABLE_MEDIA)
             opus/silk/tables_other.c
             opus/silk/tables_pitch_lag.c
             opus/silk/tables_pulses_per_block.c
-            opus/silk/VAD.c
-            opus/silk/control_audio_bandwidth.c
-            opus/silk/quant_LTP_gains.c
-            opus/silk/VQ_WMat_EC.c
-            opus/silk/HP_variable_cutoff.c
-            opus/silk/NLSF_encode.c
-            opus/silk/NLSF_VQ.c
             opus/silk/NLSF_unpack.c
-            opus/silk/NLSF_del_dec_quant.c
-            opus/silk/process_NLSFs.c
-            opus/silk/stereo_LR_to_MS.c
             opus/silk/stereo_MS_to_LR.c
-            opus/silk/check_control_input.c
-            opus/silk/control_SNR.c
-            opus/silk/init_encoder.c
-            opus/silk/control_codec.c
             opus/silk/A2NLSF.c
-            opus/silk/ana_filt_bank_1.c
             opus/silk/biquad_alt.c
             opus/silk/bwexpander_32.c
             opus/silk/bwexpander.c
@@ -388,7 +362,6 @@ if(LNV_ENABLE_MEDIA)
             opus/silk/table_LSF_cos.c
             opus/silk/NLSF2A.c
             opus/silk/NLSF_stabilize.c
-            opus/silk/NLSF_VQ_weights_laroia.c
             opus/silk/pitch_est_tables.c
             opus/silk/resampler.c
             opus/silk/resampler_down2_3.c
@@ -402,38 +375,7 @@ if(LNV_ENABLE_MEDIA)
             opus/silk/sort.c
             opus/silk/sum_sqr_shift.c
             opus/silk/stereo_decode_pred.c
-            opus/silk/stereo_encode_pred.c
-            opus/silk/stereo_find_predictor.c
-            opus/silk/stereo_quant_pred.c
-            opus/silk/LPC_fit.c
-            opus/silk/float/apply_sine_window_FLP.c
-            opus/silk/float/corrMatrix_FLP.c
-            opus/silk/float/encode_frame_FLP.c
-            opus/silk/float/find_LPC_FLP.c
-            opus/silk/float/find_LTP_FLP.c
-            opus/silk/float/find_pitch_lags_FLP.c
-            opus/silk/float/find_pred_coefs_FLP.c
-            opus/silk/float/LPC_analysis_filter_FLP.c
-            opus/silk/float/LTP_analysis_filter_FLP.c
-            opus/silk/float/LTP_scale_ctrl_FLP.c
-            opus/silk/float/noise_shape_analysis_FLP.c
-            opus/silk/float/process_gains_FLP.c
-            opus/silk/float/regularize_correlations_FLP.c
-            opus/silk/float/residual_energy_FLP.c
-            opus/silk/float/warped_autocorrelation_FLP.c
-            opus/silk/float/wrappers_FLP.c
-            opus/silk/float/autocorrelation_FLP.c
-            opus/silk/float/burg_modified_FLP.c
-            opus/silk/float/bwexpander_FLP.c
-            opus/silk/float/energy_FLP.c
-            opus/silk/float/inner_product_FLP.c
-            opus/silk/float/k2a_FLP.c
-            opus/silk/float/LPC_inv_pred_gain_FLP.c
-            opus/silk/float/pitch_analysis_core_FLP.c
-            opus/silk/float/scale_copy_vector_FLP.c
-            opus/silk/float/scale_vector_FLP.c
-            opus/silk/float/schur_FLP.c
-            opus/silk/float/sort_FLP.c)
+            opus/silk/LPC_fit.c)
         target_include_directories(lnv_opus SYSTEM
             PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/opus/include>
             PRIVATE
@@ -456,6 +398,90 @@ if(LNV_ENABLE_MEDIA)
             target_link_libraries(lnv_opus PRIVATE m)
         endif()
         lnv_apply_third_party_defaults(lnv_opus)
+
+        if(LNV_BUILD_TESTS)
+            # Test-only Opus encoder sources for synthesizing Ogg Opus test streams in deps.media / media.*.
+            add_library(lnv_opus_test_enc STATIC
+                opus/src/opus_encoder.c
+                opus/src/opus_multistream_encoder.c
+                opus/src/opus_projection_encoder.c
+                opus/src/analysis.c
+                opus/src/mlp.c
+                opus/src/mlp_data.c
+                opus/celt/celt_encoder.c
+                opus/silk/enc_API.c
+                opus/silk/encode_indices.c
+                opus/silk/encode_pulses.c
+                opus/silk/NSQ.c
+                opus/silk/NSQ_del_dec.c
+                opus/silk/VAD.c
+                opus/silk/control_audio_bandwidth.c
+                opus/silk/quant_LTP_gains.c
+                opus/silk/VQ_WMat_EC.c
+                opus/silk/HP_variable_cutoff.c
+                opus/silk/NLSF_encode.c
+                opus/silk/NLSF_VQ.c
+                opus/silk/NLSF_del_dec_quant.c
+                opus/silk/process_NLSFs.c
+                opus/silk/stereo_LR_to_MS.c
+                opus/silk/check_control_input.c
+                opus/silk/control_SNR.c
+                opus/silk/init_encoder.c
+                opus/silk/control_codec.c
+                opus/silk/ana_filt_bank_1.c
+                opus/silk/NLSF_VQ_weights_laroia.c
+                opus/silk/stereo_encode_pred.c
+                opus/silk/stereo_find_predictor.c
+                opus/silk/stereo_quant_pred.c
+                opus/silk/float/apply_sine_window_FLP.c
+                opus/silk/float/corrMatrix_FLP.c
+                opus/silk/float/encode_frame_FLP.c
+                opus/silk/float/find_LPC_FLP.c
+                opus/silk/float/find_LTP_FLP.c
+                opus/silk/float/find_pitch_lags_FLP.c
+                opus/silk/float/find_pred_coefs_FLP.c
+                opus/silk/float/LPC_analysis_filter_FLP.c
+                opus/silk/float/LTP_analysis_filter_FLP.c
+                opus/silk/float/LTP_scale_ctrl_FLP.c
+                opus/silk/float/noise_shape_analysis_FLP.c
+                opus/silk/float/process_gains_FLP.c
+                opus/silk/float/regularize_correlations_FLP.c
+                opus/silk/float/residual_energy_FLP.c
+                opus/silk/float/warped_autocorrelation_FLP.c
+                opus/silk/float/wrappers_FLP.c
+                opus/silk/float/autocorrelation_FLP.c
+                opus/silk/float/burg_modified_FLP.c
+                opus/silk/float/bwexpander_FLP.c
+                opus/silk/float/energy_FLP.c
+                opus/silk/float/inner_product_FLP.c
+                opus/silk/float/k2a_FLP.c
+                opus/silk/float/LPC_inv_pred_gain_FLP.c
+                opus/silk/float/pitch_analysis_core_FLP.c
+                opus/silk/float/scale_copy_vector_FLP.c
+                opus/silk/float/scale_vector_FLP.c
+                opus/silk/float/schur_FLP.c
+                opus/silk/float/sort_FLP.c)
+            target_include_directories(lnv_opus_test_enc SYSTEM
+                PRIVATE
+                    ${CMAKE_CURRENT_SOURCE_DIR}/opus/celt
+                    ${CMAKE_CURRENT_SOURCE_DIR}/opus/silk
+                    ${CMAKE_CURRENT_SOURCE_DIR}/opus/silk/float
+                    ${CMAKE_CURRENT_SOURCE_DIR}/opus/src)
+            target_compile_definitions(lnv_opus_test_enc
+                PRIVATE
+                    OPUS_BUILD
+                    USE_ALLOCA
+                    ENABLE_HARDENING
+                    DISABLE_DEBUG_FLOAT
+                    HAVE_LRINTF
+                    HAVE_LRINT
+                    "PACKAGE_VERSION=\"1.6.1\"")
+            if(NOT WIN32)
+                target_compile_definitions(lnv_opus_test_enc PRIVATE HAVE_ALLOCA_H)
+            endif()
+            target_link_libraries(lnv_opus_test_enc PUBLIC lnv_opus)
+            lnv_apply_third_party_defaults(lnv_opus_test_enc)
+        endif()
     endif()
 
     if(LNV_MEDIA_CODEC_VORBIS)

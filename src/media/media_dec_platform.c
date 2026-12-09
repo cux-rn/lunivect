@@ -1,0 +1,1018 @@
+/*
+ * Lunivect Media - Layer 3 platform native audio decoders (Win MF, macOS AudioToolbox, Android NDK).
+ * SPDX-License-Identifier: MIT
+ *
+ *   - Windows: runtime LoadLibraryW delay-loaded Media Foundation (IMFSourceReader + custom IMFByteStream),
+ *              per-entry CoInitializeEx(MTA)/CoUninitialize (RFC-0013 §3.5, STA RPC_E_CHANGED_MODE tolerant),
+ *              per-object paired MFStartup/MFShutdown (PR #109 #2, zero global state);
+ *   - macOS:   AudioToolbox (AudioFileOpenWithCallbacks + ExtAudioFileWrapAudioFileID, ADR-0015);
+ *   - Android: NDK AMediaExtractor + AMediaCodec (API 28+ AMediaDataSource via dlsym, API 26-27 fd-only);
+ *   - Linux:   explicitly reports unsupported (ADR-0015 §1).
+ */
+#include "media_internal.h"
+
+#if defined(LNV_MEDIA_HAS_PLATFORM) && defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef COBJMACROS
+#    define COBJMACROS
+#  endif
+#  include <windows.h>
+#  include <objbase.h>
+#  if defined(__clang__)
+#    pragma clang diagnostic push
+#    pragma clang diagnostic ignored "-Weverything"
+#  elif defined(_MSC_VER)
+#    pragma warning(push, 0)
+#  endif
+#  include <mfapi.h>
+#  include <mfidl.h>
+#  include <mfreadwrite.h>
+#  include <mferror.h>
+#  if defined(__clang__)
+#    pragma clang diagnostic pop
+#  elif defined(_MSC_VER)
+#    pragma warning(pop)
+#  endif
+
+/* Local GUID constants (avoids static linkage to mfuuid.lib / mfplat.lib). */
+static const GUID K_LNV_MF_MT_MAJOR_TYPE       = { 0x48eba18e, 0xf8c9, 0x4687, { 0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f } };
+static const GUID K_LNV_MF_MT_SUBTYPE          = { 0xf7e34c9a, 0x42e8, 0x4714, { 0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5 } };
+static const GUID K_LNV_MF_MT_AUDIO_BITS       = { 0xf2deb57f, 0x40fa, 0x4764, { 0xaa, 0x33, 0xed, 0x4f, 0x2d, 0x1f, 0xf6, 0x69 } };
+static const GUID K_LNV_MF_MEDIATYPE_AUDIO     = { 0x73647561, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+static const GUID K_LNV_MFAUDIO_PCM            = { 0x00000001, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+static const GUID K_LNV_MFAUDIO_FLOAT          = { 0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+static const GUID K_LNV_MFAUDIO_AAC            = { 0x00001610, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+static const GUID K_LNV_MFAUDIO_ALAC           = { 0x00006c61, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+static const GUID K_LNV_MFT_CAT_AUDIO_DECODER  = { 0x9ea73fb4, 0xef7a, 0x4559, { 0x8d, 0x5d, 0x71, 0x9d, 0x8f, 0x04, 0x26, 0xc7 } };
+static const GUID K_LNV_IID_IUNKNOWN           = { 0x00000000, 0x0000, 0x0000, { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+static const GUID K_LNV_IID_IMFBYTESTREAM      = { 0xad4c1b00, 0x4bf7, 0x422f, { 0x91, 0x75, 0x75, 0x66, 0x93, 0xd9, 0x13, 0x0d } };
+static const GUID K_LNV_IID_IMFATTRIBUTES      = { 0x2cd2d921, 0xc447, 0x44a7, { 0xa1, 0x3c, 0x4a, 0xda, 0xbf, 0xc2, 0x47, 0xe3 } };
+static const GUID K_LNV_MF_BYTESTREAM_CTYPE    = { 0xfc358289, 0x3cb6, 0x460c, { 0xa4, 0x24, 0xb6, 0x68, 0x12, 0x60, 0x37, 0x5a } };
+
+typedef HRESULT (WINAPI *PFN_MFStartup_)(ULONG, DWORD);
+typedef HRESULT (WINAPI *PFN_MFShutdown_)(void);
+typedef HRESULT (WINAPI *PFN_MFCreateMediaType_)(IMFMediaType **);
+typedef HRESULT (WINAPI *PFN_MFCreateAsyncResult_)(IUnknown *, IMFAsyncCallback *, IUnknown *, IMFAsyncResult **);
+typedef HRESULT (WINAPI *PFN_MFTEnumEx_)(GUID, UINT32, const MFT_REGISTER_TYPE_INFO *,
+                                         const MFT_REGISTER_TYPE_INFO *, IMFActivate ***, UINT32 *);
+typedef HRESULT (WINAPI *PFN_MFCreateSourceReaderFromByteStream_)(IMFByteStream *, IMFAttributes *, IMFSourceReader **);
+
+typedef struct WinComScope_ {
+    bool need_uninit;
+} WinComScope_;
+
+/* RFC-0013 §3.5: enter COM MTA on every MF entry point; accept STA (RPC_E_CHANGED_MODE)
+ * without pairing CoUninitialize so decoders remain safe across arbitrary threads. */
+static bool win_com_enter_(WinComScope_ *s)
+{
+    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (hr == S_OK || hr == S_FALSE) {
+        s->need_uninit = true;
+        return true;
+    }
+    if (hr == RPC_E_CHANGED_MODE) {
+        s->need_uninit = false;
+        return true;
+    }
+    s->need_uninit = false;
+    return false;
+}
+
+static void win_com_leave_(WinComScope_ *s)
+{
+    if (s->need_uninit) {
+        CoUninitialize();
+        s->need_uninit = false;
+    }
+}
+
+typedef struct WinMfRuntime_ {
+    HMODULE                                h_mfplat;
+    HMODULE                                h_mfreadwrite;
+    PFN_MFStartup_                         p_MFStartup;
+    PFN_MFShutdown_                        p_MFShutdown;
+    PFN_MFCreateMediaType_                 p_MFCreateMediaType;
+    PFN_MFCreateAsyncResult_               p_MFCreateAsyncResult;
+    PFN_MFTEnumEx_                         p_MFTEnumEx;
+    PFN_MFCreateSourceReaderFromByteStream_ p_MFCreateSourceReaderFromByteStream;
+    bool                                   mf_started;
+} WinMfRuntime_;
+
+static bool win_mf_open_(WinMfRuntime_ *rt)
+{
+    HRESULT hr;
+    memset(rt, 0, sizeof(*rt));
+
+    rt->h_mfplat = LoadLibraryW(L"mfplat.dll");
+    rt->h_mfreadwrite = LoadLibraryW(L"mfreadwrite.dll");
+    if (rt->h_mfplat == NULL || rt->h_mfreadwrite == NULL) {
+        goto fail;
+    }
+    rt->p_MFStartup = (PFN_MFStartup_)(void *)GetProcAddress(rt->h_mfplat, "MFStartup");
+    rt->p_MFShutdown = (PFN_MFShutdown_)(void *)GetProcAddress(rt->h_mfplat, "MFShutdown");
+    rt->p_MFCreateMediaType = (PFN_MFCreateMediaType_)(void *)GetProcAddress(rt->h_mfplat, "MFCreateMediaType");
+    rt->p_MFCreateAsyncResult = (PFN_MFCreateAsyncResult_)(void *)GetProcAddress(rt->h_mfplat, "MFCreateAsyncResult");
+    rt->p_MFTEnumEx = (PFN_MFTEnumEx_)(void *)GetProcAddress(rt->h_mfplat, "MFTEnumEx");
+    rt->p_MFCreateSourceReaderFromByteStream =
+        (PFN_MFCreateSourceReaderFromByteStream_)(void *)GetProcAddress(rt->h_mfreadwrite, "MFCreateSourceReaderFromByteStream");
+    if (rt->p_MFStartup == NULL || rt->p_MFShutdown == NULL || rt->p_MFCreateMediaType == NULL
+        || rt->p_MFCreateAsyncResult == NULL || rt->p_MFCreateSourceReaderFromByteStream == NULL) {
+        goto fail;
+    }
+
+    /* PR #109 non-blocking #2: per-object paired MFStartup/MFShutdown (OS refcounts internally, zero global state). */
+    hr = rt->p_MFStartup(MF_VERSION, MFSTARTUP_LITE);
+    if (FAILED(hr)) goto fail;
+    rt->mf_started = true;
+    return true;
+
+fail:
+    if (rt->h_mfreadwrite != NULL) FreeLibrary(rt->h_mfreadwrite);
+    if (rt->h_mfplat != NULL) FreeLibrary(rt->h_mfplat);
+    memset(rt, 0, sizeof(*rt));
+    return false;
+}
+
+static void win_mf_close_(WinMfRuntime_ *rt)
+{
+    if (rt->mf_started && rt->p_MFShutdown != NULL) {
+        rt->p_MFShutdown();
+    }
+    if (rt->h_mfreadwrite != NULL) FreeLibrary(rt->h_mfreadwrite);
+    if (rt->h_mfplat != NULL) FreeLibrary(rt->h_mfplat);
+    memset(rt, 0, sizeof(*rt));
+}
+
+static bool win_mf_has_decoder_(WinMfRuntime_ *rt, const GUID *subtype)
+{
+    MFT_REGISTER_TYPE_INFO in_type;
+    IMFActivate **acts = NULL;
+    UINT32 count = 0u;
+    HRESULT hr;
+    UINT32 i;
+    if (rt->p_MFTEnumEx == NULL) return false;
+    in_type.guidMajorType = K_LNV_MF_MEDIATYPE_AUDIO;
+    in_type.guidSubtype   = *subtype;
+    hr = rt->p_MFTEnumEx(K_LNV_MFT_CAT_AUDIO_DECODER,
+                         MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+                         &in_type, NULL, &acts, &count);
+    if (FAILED(hr)) return false;
+    for (i = 0u; i < count; i++) {
+        if (acts[i] != NULL) IMFActivate_Release(acts[i]);
+    }
+    if (acts != NULL) CoTaskMemFree(acts);
+    return count > 0u;
+}
+
+/* Minimal COM IMFByteStream + IMFAttributes wrapper around LnvMediaReader_ (zero global state). */
+typedef struct LnvMfByteStream_ {
+    IMFByteStreamVtbl *lpVtbl;
+    IMFAttributesVtbl *attrVtbl; /* secondary interface for content-type hint */
+    LONG               refcount;
+    const LnvAllocator *alloc;
+    LnvMediaReader_    *reader;
+    WinMfRuntime_      *rt;
+    const wchar_t      *mime_w;
+    CRITICAL_SECTION    cs;
+    QWORD               pos;
+} LnvMfByteStream_;
+
+static HRESULT STDMETHODCALLTYPE mfbs_qi_(IMFByteStream *This, REFIID riid, void **ppv)
+{
+    LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
+    if (ppv == NULL) return E_POINTER;
+    if (IsEqualGUID(riid, &K_LNV_IID_IUNKNOWN) || IsEqualGUID(riid, &K_LNV_IID_IMFBYTESTREAM)) {
+        *ppv = This;
+        InterlockedIncrement(&s->refcount);
+        return S_OK;
+    }
+    if (IsEqualGUID(riid, &K_LNV_IID_IMFATTRIBUTES)) {
+        *ppv = &s->attrVtbl;
+        InterlockedIncrement(&s->refcount);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE mfbs_addref_(IMFByteStream *This)
+{
+    LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
+    return (ULONG)InterlockedIncrement(&s->refcount);
+}
+
+static ULONG STDMETHODCALLTYPE mfbs_release_(IMFByteStream *This)
+{
+    LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
+    ULONG rc = (ULONG)InterlockedDecrement(&s->refcount);
+    if (rc == 0u) {
+        const LnvAllocator *al = s->alloc;
+        DeleteCriticalSection(&s->cs);
+        lnv_free(al, s, sizeof(*s), LNV_ALIGNOF(LnvMfByteStream_));
+    }
+    return rc;
+}
+
+static HRESULT STDMETHODCALLTYPE mfbs_get_caps_(IMFByteStream *This, DWORD *pdwCaps)
+{
+    LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
+    if (pdwCaps == NULL) return E_POINTER;
+    *pdwCaps = MFBYTESTREAM_IS_READABLE | (s->reader->is_seekable ? MFBYTESTREAM_IS_SEEKABLE : 0u);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE mfbs_get_len_(IMFByteStream *This, QWORD *pqwLen)
+{
+    LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
+    int64_t sz;
+    if (pqwLen == NULL) return E_POINTER;
+    sz = lnv_mr_size_(s->reader);
+    if (sz < 0) return E_FAIL;
+    *pqwLen = (QWORD)sz;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE mfbs_set_len_(IMFByteStream *This, QWORD qwLen)
+{
+    (void)This; (void)qwLen;
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE mfbs_get_pos_(IMFByteStream *This, QWORD *pqwPos)
+{
+    LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
+    if (pqwPos == NULL) return E_POINTER;
+    EnterCriticalSection(&s->cs);
+    *pqwPos = s->pos;
+    LeaveCriticalSection(&s->cs);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE mfbs_set_pos_(IMFByteStream *This, QWORD qwPos)
+{
+    LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
+    int64_t r;
+    EnterCriticalSection(&s->cs);
+    r = lnv_mr_seek_(s->reader, (int64_t)qwPos, LNV_MEDIA_SEEK_SET);
+    if (r >= 0) s->pos = (QWORD)r;
+    LeaveCriticalSection(&s->cs);
+    return r >= 0 ? S_OK : E_FAIL;
+}
+
+static HRESULT STDMETHODCALLTYPE mfbs_is_eos_(IMFByteStream *This, BOOL *pfEnd)
+{
+    LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
+    int64_t sz = lnv_mr_size_(s->reader);
+    if (pfEnd == NULL) return E_POINTER;
+    EnterCriticalSection(&s->cs);
+    *pfEnd = (sz >= 0 && (int64_t)s->pos >= sz) ? TRUE : FALSE;
+    LeaveCriticalSection(&s->cs);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE mfbs_read_(IMFByteStream *This, BYTE *pb, ULONG cb, ULONG *pcbRead)
+{
+    LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
+    int64_t got;
+    if (pcbRead == NULL) return E_POINTER;
+    EnterCriticalSection(&s->cs);
+    got = lnv_mr_read_(s->reader, pb, (size_t)cb);
+    if (got >= 0) {
+        s->pos += (QWORD)got;
+        *pcbRead = (ULONG)got;
+    } else {
+        *pcbRead = 0u;
+    }
+    LeaveCriticalSection(&s->cs);
+    return got >= 0 ? S_OK : E_FAIL;
+}
+
+typedef struct MfReadState_ {
+    IUnknownVtbl *lpVtbl;
+    LONG          refcount;
+    ULONG         bytes_read;
+    const LnvAllocator *alloc;
+} MfReadState_;
+
+static HRESULT STDMETHODCALLTYPE mfrs_qi_(IUnknown *This, REFIID riid, void **ppv)
+{
+    if (ppv == NULL) return E_POINTER;
+    if (IsEqualGUID(riid, &K_LNV_IID_IUNKNOWN)) {
+        *ppv = This;
+        InterlockedIncrement(&((MfReadState_ *)This)->refcount);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE mfrs_addref_(IUnknown *This) { return (ULONG)InterlockedIncrement(&((MfReadState_ *)This)->refcount); }
+static ULONG STDMETHODCALLTYPE mfrs_release_(IUnknown *This)
+{
+    MfReadState_ *rs = (MfReadState_ *)This;
+    ULONG rc = (ULONG)InterlockedDecrement(&rs->refcount);
+    if (rc == 0u) lnv_free(rs->alloc, rs, sizeof(*rs), LNV_ALIGNOF(MfReadState_));
+    return rc;
+}
+static IUnknownVtbl g_mfrs_vtbl_ = { mfrs_qi_, mfrs_addref_, mfrs_release_ };
+
+static HRESULT STDMETHODCALLTYPE mfbs_begin_read_(IMFByteStream *This, BYTE *pb, ULONG cb,
+                                                  IMFAsyncCallback *pCb, IUnknown *pUnkState)
+{
+    LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
+    ULONG got = 0u;
+    HRESULT hr = mfbs_read_(This, pb, cb, &got);
+    MfReadState_ *st;
+    IMFAsyncResult *ar = NULL;
+    if (FAILED(hr)) return hr;
+    st = (MfReadState_ *)lnv_alloc(s->alloc, sizeof(*st), LNV_ALIGNOF(MfReadState_));
+    if (st == NULL) return E_OUTOFMEMORY;
+    st->lpVtbl = &g_mfrs_vtbl_;
+    st->refcount = 1;
+    st->bytes_read = got;
+    st->alloc = s->alloc;
+    hr = s->rt->p_MFCreateAsyncResult((IUnknown *)st, pCb, pUnkState, &ar);
+    mfrs_release_((IUnknown *)st);
+    if (FAILED(hr)) return hr;
+    IMFAsyncResult_SetStatus(ar, S_OK);
+    if (pCb != NULL) IMFAsyncCallback_Invoke(pCb, ar);
+    IMFAsyncResult_Release(ar);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE mfbs_end_read_(IMFByteStream *This, IMFAsyncResult *pRes, ULONG *pcbRead)
+{
+    IUnknown *obj = NULL;
+    HRESULT hr;
+    (void)This;
+    if (pRes == NULL || pcbRead == NULL) return E_POINTER;
+    *pcbRead = 0u;
+    hr = IMFAsyncResult_GetObject(pRes, &obj);
+    if (SUCCEEDED(hr) && obj != NULL) {
+        *pcbRead = ((MfReadState_ *)obj)->bytes_read;
+        IUnknown_Release(obj);
+    }
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE mfbs_write_(IMFByteStream *This, const BYTE *pb, ULONG cb, ULONG *pcbW)
+{ (void)This; (void)pb; (void)cb; (void)pcbW; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE mfbs_begin_write_(IMFByteStream *This, const BYTE *pb, ULONG cb, IMFAsyncCallback *cbk, IUnknown *st)
+{ (void)This; (void)pb; (void)cb; (void)cbk; (void)st; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE mfbs_end_write_(IMFByteStream *This, IMFAsyncResult *r, ULONG *pcbW)
+{ (void)This; (void)r; (void)pcbW; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE mfbs_seek_(IMFByteStream *This, MFBYTESTREAM_SEEK_ORIGIN orig,
+                                            LONGLONG off, DWORD flags, QWORD *pqwCur)
+{
+    LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
+    LnvMediaSeekOrigin o = (orig == msoCurrent) ? LNV_MEDIA_SEEK_CUR : LNV_MEDIA_SEEK_SET;
+    int64_t r;
+    (void)flags;
+    EnterCriticalSection(&s->cs);
+    r = lnv_mr_seek_(s->reader, (int64_t)off, o);
+    if (r >= 0) {
+        s->pos = (QWORD)r;
+        if (pqwCur != NULL) *pqwCur = s->pos;
+    }
+    LeaveCriticalSection(&s->cs);
+    return r >= 0 ? S_OK : E_FAIL;
+}
+static HRESULT STDMETHODCALLTYPE mfbs_flush_(IMFByteStream *This) { (void)This; return S_OK; }
+static HRESULT STDMETHODCALLTYPE mfbs_close_(IMFByteStream *This) { (void)This; return S_OK; }
+
+static IMFByteStreamVtbl g_mfbs_vtbl_ = {
+    mfbs_qi_, mfbs_addref_, mfbs_release_,
+    mfbs_get_caps_, mfbs_get_len_, mfbs_set_len_, mfbs_get_pos_, mfbs_set_pos_, mfbs_is_eos_,
+    mfbs_read_, mfbs_begin_read_, mfbs_end_read_,
+    mfbs_write_, mfbs_begin_write_, mfbs_end_write_,
+    mfbs_seek_, mfbs_flush_, mfbs_close_
+};
+
+/* Minimal IMFAttributes shim returning MF_BYTESTREAM_CONTENT_TYPE ("audio/mp4" or "audio/aac"). */
+static LnvMfByteStream_ *mfa_parent_(IMFAttributes *This)
+{
+    return (LnvMfByteStream_ *)((uint8_t *)This - offsetof(LnvMfByteStream_, attrVtbl));
+}
+static HRESULT STDMETHODCALLTYPE mfa_qi_(IMFAttributes *T, REFIID r, void **p) { return mfbs_qi_((IMFByteStream *)mfa_parent_(T), r, p); }
+static ULONG STDMETHODCALLTYPE mfa_ar_(IMFAttributes *T) { return mfbs_addref_((IMFByteStream *)mfa_parent_(T)); }
+static ULONG STDMETHODCALLTYPE mfa_rl_(IMFAttributes *T) { return mfbs_release_((IMFByteStream *)mfa_parent_(T)); }
+static HRESULT STDMETHODCALLTYPE mfa_get_str_len_(IMFAttributes *T, REFGUID k, UINT32 *len)
+{
+    LnvMfByteStream_ *s = mfa_parent_(T);
+    if (IsEqualGUID(k, &K_LNV_MF_BYTESTREAM_CTYPE) && s->mime_w != NULL) {
+        *len = (UINT32)wcslen(s->mime_w);
+        return S_OK;
+    }
+    return MF_E_ATTRIBUTENOTFOUND;
+}
+static HRESULT STDMETHODCALLTYPE mfa_get_str_(IMFAttributes *T, REFGUID k, LPWSTR buf, UINT32 cap, UINT32 *len)
+{
+    LnvMfByteStream_ *s = mfa_parent_(T);
+    if (IsEqualGUID(k, &K_LNV_MF_BYTESTREAM_CTYPE) && s->mime_w != NULL) {
+        UINT32 n = (UINT32)wcslen(s->mime_w);
+        if (cap <= n) return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+        memcpy(buf, s->mime_w, ((size_t)n + 1u) * sizeof(wchar_t));
+        if (len != NULL) *len = n;
+        return S_OK;
+    }
+    return MF_E_ATTRIBUTENOTFOUND;
+}
+static HRESULT STDMETHODCALLTYPE mfa_notfound_1_(IMFAttributes *T, REFGUID k, PROPVARIANT *v) { (void)T; (void)k; (void)v; return MF_E_ATTRIBUTENOTFOUND; }
+static HRESULT STDMETHODCALLTYPE mfa_notfound_2_(IMFAttributes *T, REFGUID k, MF_ATTRIBUTE_TYPE *t) { (void)T; (void)k; (void)t; return MF_E_ATTRIBUTENOTFOUND; }
+static HRESULT STDMETHODCALLTYPE mfa_notfound_3_(IMFAttributes *T, REFGUID k, REFPROPVARIANT v, BOOL *b) { (void)T; (void)k; (void)v; (void)b; return MF_E_ATTRIBUTENOTFOUND; }
+static HRESULT STDMETHODCALLTYPE mfa_notfound_4_(IMFAttributes *T, IMFAttributes *o, MF_ATTRIBUTES_MATCH_TYPE m, BOOL *b) { (void)T; (void)o; (void)m; (void)b; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE mfa_notfound_u32_(IMFAttributes *T, REFGUID k, UINT32 *v) { (void)T; (void)k; (void)v; return MF_E_ATTRIBUTENOTFOUND; }
+static HRESULT STDMETHODCALLTYPE mfa_notfound_u64_(IMFAttributes *T, REFGUID k, UINT64 *v) { (void)T; (void)k; (void)v; return MF_E_ATTRIBUTENOTFOUND; }
+static HRESULT STDMETHODCALLTYPE mfa_notfound_dbl_(IMFAttributes *T, REFGUID k, double *v) { (void)T; (void)k; (void)v; return MF_E_ATTRIBUTENOTFOUND; }
+static HRESULT STDMETHODCALLTYPE mfa_notfound_guid_(IMFAttributes *T, REFGUID k, GUID *v) { (void)T; (void)k; (void)v; return MF_E_ATTRIBUTENOTFOUND; }
+static HRESULT STDMETHODCALLTYPE mfa_notfound_astr_(IMFAttributes *T, REFGUID k, LPWSTR *v, UINT32 *l) { (void)T; (void)k; (void)v; (void)l; return MF_E_ATTRIBUTENOTFOUND; }
+static HRESULT STDMETHODCALLTYPE mfa_notfound_blob_(IMFAttributes *T, REFGUID k, UINT8 *b, UINT32 s, UINT32 *o) { (void)T; (void)k; (void)b; (void)s; (void)o; return MF_E_ATTRIBUTENOTFOUND; }
+static HRESULT STDMETHODCALLTYPE mfa_notfound_ablob_(IMFAttributes *T, REFGUID k, UINT8 **b, UINT32 *s) { (void)T; (void)k; (void)b; (void)s; return MF_E_ATTRIBUTENOTFOUND; }
+static HRESULT STDMETHODCALLTYPE mfa_notfound_unk_(IMFAttributes *T, REFGUID k, REFIID r, LPVOID *p) { (void)T; (void)k; (void)r; (void)p; return MF_E_ATTRIBUTENOTFOUND; }
+static HRESULT STDMETHODCALLTYPE mfa_ro_1_(IMFAttributes *T, REFGUID k, REFPROPVARIANT v) { (void)T; (void)k; (void)v; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE mfa_ro_del_(IMFAttributes *T, REFGUID k) { (void)T; (void)k; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE mfa_ro_clr_(IMFAttributes *T) { (void)T; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE mfa_ro_u32_(IMFAttributes *T, REFGUID k, UINT32 v) { (void)T; (void)k; (void)v; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE mfa_ro_u64_(IMFAttributes *T, REFGUID k, UINT64 v) { (void)T; (void)k; (void)v; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE mfa_ro_dbl_(IMFAttributes *T, REFGUID k, double v) { (void)T; (void)k; (void)v; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE mfa_ro_guid_(IMFAttributes *T, REFGUID k, REFGUID v) { (void)T; (void)k; (void)v; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE mfa_ro_str_(IMFAttributes *T, REFGUID k, LPCWSTR v) { (void)T; (void)k; (void)v; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE mfa_ro_blob_(IMFAttributes *T, REFGUID k, const UINT8 *b, UINT32 s) { (void)T; (void)k; (void)b; (void)s; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE mfa_ro_unk_(IMFAttributes *T, REFGUID k, IUnknown *u) { (void)T; (void)k; (void)u; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE mfa_lock_(IMFAttributes *T) { (void)T; return S_OK; }
+static HRESULT STDMETHODCALLTYPE mfa_cnt_(IMFAttributes *T, UINT32 *c) { (void)T; *c = 1u; return S_OK; }
+static HRESULT STDMETHODCALLTYPE mfa_idx_(IMFAttributes *T, UINT32 i, GUID *g, PROPVARIANT *v) { (void)T; (void)i; (void)g; (void)v; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE mfa_copy_(IMFAttributes *T, IMFAttributes *d) { (void)T; (void)d; return E_NOTIMPL; }
+
+static IMFAttributesVtbl g_mfa_vtbl_ = {
+    mfa_qi_, mfa_ar_, mfa_rl_,
+    mfa_notfound_1_, mfa_notfound_2_, mfa_notfound_3_, mfa_notfound_4_,
+    mfa_notfound_u32_, mfa_notfound_u64_, mfa_notfound_dbl_, mfa_notfound_guid_,
+    mfa_get_str_len_, mfa_get_str_, mfa_notfound_astr_,
+    mfa_notfound_u32_, mfa_notfound_blob_, mfa_notfound_ablob_, mfa_notfound_unk_,
+    mfa_ro_1_, mfa_ro_del_, mfa_ro_clr_, mfa_ro_u32_, mfa_ro_u64_, mfa_ro_dbl_,
+    mfa_ro_guid_, mfa_ro_str_, mfa_ro_blob_, mfa_ro_unk_,
+    mfa_lock_, mfa_lock_, mfa_cnt_, mfa_idx_, mfa_copy_
+};
+
+typedef struct WinMfDecImpl_ {
+    WinMfRuntime_     rt;
+    IMFSourceReader  *reader;
+    LnvMfByteStream_ *bs;
+    uint32_t          bytes_per_frame;
+    uint64_t          skip_delay_rem;
+    uint64_t          max_output_frames; /* 0 = unlimited */
+    uint64_t          emitted_frames;
+    bool              eof;
+    uint8_t          *buf;
+    size_t            buf_cap;
+    size_t            buf_head;
+    size_t            buf_len;
+} WinMfDecImpl_;
+
+static LnvResult win_mf_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
+                                     uint32_t max_frames, uint32_t *out_read)
+{
+    WinMfDecImpl_ *imp = (WinMfDecImpl_ *)dec->impl;
+    uint32_t bpf = imp->bytes_per_frame;
+    uint32_t written = 0u;
+    uint8_t *dst = (uint8_t *)out_pcm;
+    WinComScope_ com;
+    LnvResult res = LNV_OK;
+
+    *out_read = 0u;
+    if (!win_com_enter_(&com)) {
+        return LNV_ERR_IO;
+    }
+    while (written < max_frames) {
+        if (imp->max_output_frames > 0u && imp->emitted_frames >= imp->max_output_frames) {
+            imp->eof = true;
+            break;
+        }
+        if (imp->buf_len >= (size_t)bpf) {
+            uint32_t avail_frames = (uint32_t)(imp->buf_len / (size_t)bpf);
+            if (imp->skip_delay_rem > 0u) {
+                uint32_t drop = (uint32_t)(imp->skip_delay_rem < avail_frames ? imp->skip_delay_rem : avail_frames);
+                imp->buf_head += (size_t)drop * (size_t)bpf;
+                imp->buf_len  -= (size_t)drop * (size_t)bpf;
+                imp->skip_delay_rem -= drop;
+                continue;
+            }
+            {
+                uint32_t take = max_frames - written;
+                if (take > avail_frames) take = avail_frames;
+                if (imp->max_output_frames > 0u) {
+                    uint64_t rem_allowed = imp->max_output_frames - imp->emitted_frames;
+                    if ((uint64_t)take > rem_allowed) take = (uint32_t)rem_allowed;
+                }
+                memcpy(dst + (size_t)written * (size_t)bpf, imp->buf + imp->buf_head, (size_t)take * (size_t)bpf);
+                imp->buf_head += (size_t)take * (size_t)bpf;
+                imp->buf_len  -= (size_t)take * (size_t)bpf;
+                written += take;
+                imp->emitted_frames += take;
+            }
+            continue;
+        }
+        if (imp->eof) break;
+
+        {
+            DWORD sidx = 0, flags = 0;
+            LONGLONG ts = 0;
+            IMFSample *sample = NULL;
+            IMFMediaBuffer *mbuf = NULL;
+            HRESULT hr = IMFSourceReader_ReadSample(imp->reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM,
+                                                    0, &sidx, &flags, &ts, &sample);
+            if (FAILED(hr)) {
+                res = LNV_ERR_IO;
+                goto done;
+            }
+            if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0u || sample == NULL) {
+                if (sample != NULL) IMFSample_Release(sample);
+                imp->eof = true;
+                break;
+            }
+            hr = IMFSample_ConvertToContiguousBuffer(sample, &mbuf);
+            if (SUCCEEDED(hr) && mbuf != NULL) {
+                BYTE *raw = NULL;
+                DWORD cur_len = 0u;
+                if (SUCCEEDED(IMFMediaBuffer_Lock(mbuf, &raw, NULL, &cur_len)) && cur_len > 0u) {
+                    if (imp->buf_len == 0u) imp->buf_head = 0u;
+                    else if (imp->buf_head > 0u) {
+                        memmove(imp->buf, imp->buf + imp->buf_head, imp->buf_len);
+                        imp->buf_head = 0u;
+                    }
+                    if (imp->buf_len + (size_t)cur_len > imp->buf_cap) {
+                        size_t ncap = imp->buf_cap == 0u ? 16384u : imp->buf_cap * 2u;
+                        uint8_t *nb;
+                        while (ncap < imp->buf_len + (size_t)cur_len) ncap *= 2u;
+                        nb = (uint8_t *)lnv_realloc(dec->alloc, imp->buf, imp->buf_cap, ncap, 16u);
+                        if (nb == NULL) {
+                            IMFMediaBuffer_Unlock(mbuf);
+                            IMFMediaBuffer_Release(mbuf);
+                            IMFSample_Release(sample);
+                            res = LNV_ERR_OUT_OF_MEMORY;
+                            goto done;
+                        }
+                        imp->buf = nb;
+                        imp->buf_cap = ncap;
+                    }
+                    memcpy(imp->buf + imp->buf_len, raw, (size_t)cur_len);
+                    imp->buf_len += (size_t)cur_len;
+                    IMFMediaBuffer_Unlock(mbuf);
+                }
+                IMFMediaBuffer_Release(mbuf);
+            }
+            IMFSample_Release(sample);
+        }
+    }
+
+    *out_read = written;
+done:
+    win_com_leave_(&com);
+    return res;
+}
+
+static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
+                              LnvMediaSeekMode mode, uint64_t *out_actual)
+{
+    WinMfDecImpl_ *imp = (WinMfDecImpl_ *)dec->impl;
+    PROPVARIANT var;
+    uint64_t sr = dec->output_spec.sample_rate;
+    uint64_t raw_target = target_frame + (dec->source->mp4_info.has_gapless ? dec->source->mp4_info.encoder_delay : 0u);
+    LONGLONG hns = (LONGLONG)((raw_target * 10000000ULL) / (sr > 0u ? sr : 48000u));
+    WinComScope_ com;
+    HRESULT hr;
+    (void)mode;
+
+    if (!win_com_enter_(&com)) {
+        return LNV_ERR_IO;
+    }
+    PropVariantInit(&var);
+    var.vt = VT_I8;
+    var.hVal.QuadPart = hns;
+    hr = IMFSourceReader_SetCurrentPosition(imp->reader, &GUID_NULL, &var);
+    PropVariantClear(&var);
+    win_com_leave_(&com);
+    if (FAILED(hr)) return LNV_ERR_IO;
+
+    imp->buf_head = 0u;
+    imp->buf_len = 0u;
+    imp->skip_delay_rem = 0u;
+    imp->emitted_frames = target_frame;
+    imp->eof = false;
+    if (out_actual != NULL) *out_actual = target_frame;
+    return LNV_OK;
+}
+
+static void win_mf_destroy_(LnvMediaAudioDecoder *dec)
+{
+    WinMfDecImpl_ *imp = (WinMfDecImpl_ *)dec->impl;
+    WinComScope_ com;
+    if (imp == NULL) return;
+    (void)win_com_enter_(&com);
+    if (imp->reader != NULL) IMFSourceReader_Release(imp->reader);
+    if (imp->bs != NULL) IMFByteStream_Release((IMFByteStream *)imp->bs);
+    if (imp->buf != NULL) lnv_free(dec->alloc, imp->buf, imp->buf_cap, 16u);
+    win_mf_close_(&imp->rt);
+    win_com_leave_(&com);
+    lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(WinMfDecImpl_));
+    dec->impl = NULL;
+}
+
+static const LnvMediaAudioDecoderVtbl_ g_win_mf_vtbl_ = {
+    win_mf_read_frames_,
+    win_mf_seek_,
+    win_mf_destroy_
+};
+
+#endif /* LNV_MEDIA_HAS_PLATFORM && _WIN32 */
+
+#if defined(LNV_MEDIA_HAS_PLATFORM) && defined(__APPLE__)
+#  include <AudioToolbox/AudioToolbox.h>
+
+typedef struct MacAtDecImpl_ {
+    AudioFileID    af;
+    ExtAudioFileRef ext;
+    uint32_t       bytes_per_frame;
+    uint64_t       skip_delay_rem;
+    uint64_t       max_output_frames;
+    uint64_t       emitted_frames;
+} MacAtDecImpl_;
+
+static OSStatus mac_af_read_(void *inClientData, SInt64 inPosition, UInt32 requestCount,
+                             void *buffer, UInt32 *actualCount)
+{
+    LnvMediaReader_ *r = (LnvMediaReader_ *)inClientData;
+    int64_t got;
+    if (lnv_mr_seek_(r, (int64_t)inPosition, LNV_MEDIA_SEEK_SET) < 0) return kAudioFilePositionError;
+    got = lnv_mr_read_(r, buffer, (size_t)requestCount);
+    if (got < 0) return kAudioFileUnspecifiedError;
+    *actualCount = (UInt32)got;
+    return noErr;
+}
+
+static SInt64 mac_af_size_(void *inClientData)
+{
+    LnvMediaReader_ *r = (LnvMediaReader_ *)inClientData;
+    int64_t sz = lnv_mr_size_(r);
+    return sz >= 0 ? (SInt64)sz : 0;
+}
+
+static LnvResult mac_at_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
+                                     uint32_t max_frames, uint32_t *out_read)
+{
+    MacAtDecImpl_ *imp = (MacAtDecImpl_ *)dec->impl;
+    uint32_t want = max_frames;
+    AudioBufferList abl;
+    UInt32 num_frames;
+    OSStatus st;
+
+    *out_read = 0u;
+    if (imp->max_output_frames > 0u) {
+        if (imp->emitted_frames >= imp->max_output_frames) return LNV_OK;
+        if ((uint64_t)want > imp->max_output_frames - imp->emitted_frames) {
+            want = (uint32_t)(imp->max_output_frames - imp->emitted_frames);
+        }
+    }
+    abl.mNumberBuffers = 1u;
+    abl.mBuffers[0].mNumberChannels = dec->output_spec.channels;
+    abl.mBuffers[0].mDataByteSize = want * imp->bytes_per_frame;
+    abl.mBuffers[0].mData = out_pcm;
+    num_frames = want;
+    st = ExtAudioFileRead(imp->ext, &num_frames, &abl);
+    if (st != noErr) return LNV_ERR_IO;
+    imp->emitted_frames += num_frames;
+    *out_read = (uint32_t)num_frames;
+    return LNV_OK;
+}
+
+static LnvResult mac_at_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
+                              LnvMediaSeekMode mode, uint64_t *out_actual)
+{
+    MacAtDecImpl_ *imp = (MacAtDecImpl_ *)dec->impl;
+    OSStatus st;
+    (void)mode;
+    st = ExtAudioFileSeek(imp->ext, (SInt64)target_frame);
+    if (st != noErr) return LNV_ERR_IO;
+    imp->emitted_frames = target_frame;
+    if (out_actual != NULL) *out_actual = target_frame;
+    return LNV_OK;
+}
+
+static void mac_at_destroy_(LnvMediaAudioDecoder *dec)
+{
+    MacAtDecImpl_ *imp = (MacAtDecImpl_ *)dec->impl;
+    if (imp == NULL) return;
+    if (imp->ext != NULL) ExtAudioFileDispose(imp->ext);
+    if (imp->af != NULL) AudioFileClose(imp->af);
+    lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(MacAtDecImpl_));
+    dec->impl = NULL;
+}
+
+static const LnvMediaAudioDecoderVtbl_ g_mac_at_vtbl_ = {
+    mac_at_read_frames_,
+    mac_at_seek_,
+    mac_at_destroy_
+};
+
+static bool mac_has_decoder_(UInt32 fmt_id)
+{
+    UInt32 prop_sz = 0u;
+    OSStatus st = AudioFormatGetPropertyInfo(kAudioFormatProperty_Decoders, sizeof(fmt_id), &fmt_id, &prop_sz);
+    return (st == noErr && prop_sz > 0u);
+}
+#endif /* LNV_MEDIA_HAS_PLATFORM && __APPLE__ */
+
+#if defined(LNV_MEDIA_HAS_PLATFORM) && defined(__ANDROID__)
+#  include <android/api-level.h>
+#  include <media/NdkMediaCodec.h>
+#  include <media/NdkMediaExtractor.h>
+#  include <media/NdkMediaFormat.h>
+#endif
+
+/* ==== Public Layer 3 Runtime Probing & Creation ============================================== */
+
+void lnv_media_platform_probe_caps_(LnvContext *ctx, LnvMediaCodecCaps *out_aac, LnvMediaCodecCaps *out_alac)
+{
+    (void)ctx;
+    out_aac->codec = LNV_MEDIA_CODEC_AAC;
+    out_alac->codec = LNV_MEDIA_CODEC_ALAC;
+
+#if !defined(LNV_MEDIA_HAS_PLATFORM)
+    out_aac->layer = LNV_MEDIA_LAYER_NONE;
+    out_aac->supported = false;
+    snprintf(out_aac->detail, sizeof(out_aac->detail), "%s", "disabled (LNV_MEDIA_PLATFORM=OFF)");
+    out_alac->layer = LNV_MEDIA_LAYER_NONE;
+    out_alac->supported = false;
+    snprintf(out_alac->detail, sizeof(out_alac->detail), "%s", "disabled (LNV_MEDIA_PLATFORM=OFF)");
+#elif defined(_WIN32)
+    {
+        WinComScope_ com;
+        WinMfRuntime_ rt;
+        if (!win_com_enter_(&com) || !win_mf_open_(&rt)) {
+            win_com_leave_(&com);
+            out_aac->layer = LNV_MEDIA_LAYER_PLATFORM;
+            out_aac->supported = false;
+            snprintf(out_aac->detail, sizeof(out_aac->detail), "%s", "mf:unavailable (no mfplat.dll)");
+            out_alac->layer = LNV_MEDIA_LAYER_PLATFORM;
+            out_alac->supported = false;
+            snprintf(out_alac->detail, sizeof(out_alac->detail), "%s", "mf:unavailable (no mfplat.dll)");
+            return;
+        }
+        out_aac->layer = LNV_MEDIA_LAYER_PLATFORM;
+        out_aac->supported = win_mf_has_decoder_(&rt, &K_LNV_MFAUDIO_AAC);
+        out_aac->supports_integer_passthrough = false;
+        out_aac->supports_custom_reader = out_aac->supported;
+        out_aac->supports_fd_reader = out_aac->supported;
+        snprintf(out_aac->detail, sizeof(out_aac->detail), "%s",
+                 out_aac->supported ? "win-mf (delay-loaded IMFSourceReader)" : "win-mf:aac-mft-missing");
+
+        out_alac->layer = LNV_MEDIA_LAYER_PLATFORM;
+        out_alac->supported = win_mf_has_decoder_(&rt, &K_LNV_MFAUDIO_ALAC);
+        out_alac->supports_integer_passthrough = out_alac->supported;
+        out_alac->supports_custom_reader = out_alac->supported;
+        out_alac->supports_fd_reader = out_alac->supported;
+        snprintf(out_alac->detail, sizeof(out_alac->detail), "%s",
+                 out_alac->supported ? "win-mf (delay-loaded ALAC)" : "win-mf:alac-mft-missing");
+        win_mf_close_(&rt);
+        win_com_leave_(&com);
+    }
+#elif defined(__APPLE__)
+    out_aac->layer = LNV_MEDIA_LAYER_PLATFORM;
+    out_aac->supported = mac_has_decoder_(kAudioFormatMPEG4AAC);
+    out_aac->supports_integer_passthrough = false;
+    out_aac->supports_custom_reader = out_aac->supported;
+    out_aac->supports_fd_reader = out_aac->supported;
+    snprintf(out_aac->detail, sizeof(out_aac->detail), "%s",
+             out_aac->supported ? "macos-audiotoolbox (ExtAudioFile)" : "macos-audiotoolbox:unavailable");
+
+    out_alac->layer = LNV_MEDIA_LAYER_PLATFORM;
+    out_alac->supported = mac_has_decoder_(kAudioFormatAppleLossless);
+    out_alac->supports_integer_passthrough = out_alac->supported;
+    out_alac->supports_custom_reader = out_alac->supported;
+    out_alac->supports_fd_reader = out_alac->supported;
+    snprintf(out_alac->detail, sizeof(out_alac->detail), "%s",
+             out_alac->supported ? "macos-audiotoolbox (ALAC integer)" : "macos-audiotoolbox:unavailable");
+#elif defined(__ANDROID__)
+    {
+        int api = android_get_device_api_level();
+        AMediaCodec *aac_test = AMediaCodec_createDecoderByType("audio/mp4a-latm");
+        bool has_aac = (aac_test != NULL);
+        if (aac_test != NULL) AMediaCodec_delete(aac_test);
+
+        out_aac->layer = LNV_MEDIA_LAYER_PLATFORM;
+        out_aac->supported = has_aac;
+        out_aac->supports_integer_passthrough = false;
+        out_aac->supports_custom_reader = has_aac && (api >= 28);
+        out_aac->supports_fd_reader = has_aac;
+        snprintf(out_aac->detail, sizeof(out_aac->detail),
+                 api >= 28 ? "android-api%d-custom" : "android-api%d-fd-only", api);
+
+        out_alac->layer = LNV_MEDIA_LAYER_PLATFORM;
+        out_alac->supported = false;
+        out_alac->supports_integer_passthrough = false;
+        out_alac->supports_custom_reader = false;
+        out_alac->supports_fd_reader = false;
+        snprintf(out_alac->detail, sizeof(out_alac->detail), "android-api%d:alac-unavailable", api);
+    }
+#else
+    /* Linux desktop without Layer 4 FFmpeg (ADR-0015 §1). */
+    out_aac->layer = LNV_MEDIA_LAYER_NONE;
+    out_aac->supported = false;
+    snprintf(out_aac->detail, sizeof(out_aac->detail), "%s", "linux:no-platform-decoder");
+    out_alac->layer = LNV_MEDIA_LAYER_NONE;
+    out_alac->supported = false;
+    snprintf(out_alac->detail, sizeof(out_alac->detail), "%s", "linux:no-platform-decoder");
+#endif
+}
+
+LnvResult lnv_media_platform_probe_(LnvMediaSource *src)
+{
+    LnvMediaCodecCaps aac_caps, alac_caps;
+    LnvMediaCodec codec = src->is_adts_aac ? LNV_MEDIA_CODEC_AAC : src->mp4_info.audio_codec;
+    bool supported;
+
+    memset(&aac_caps, 0, sizeof(aac_caps));
+    memset(&alac_caps, 0, sizeof(alac_caps));
+    lnv_media_platform_probe_caps_(src->ctx, &aac_caps, &alac_caps);
+    supported = (codec == LNV_MEDIA_CODEC_ALAC) ? alac_caps.supported : aac_caps.supported;
+
+    if (!supported) {
+        (void)lnv_context_fail(src->ctx, LNV_ERR_UNSUPPORTED,
+                              "media: platform decoder unavailable for %s (%s)",
+                              codec == LNV_MEDIA_CODEC_ALAC ? "ALAC" : "AAC",
+                              codec == LNV_MEDIA_CODEC_ALAC ? alac_caps.detail : aac_caps.detail);
+        return LNV_ERR_UNSUPPORTED;
+    }
+
+    memset(&src->track, 0, sizeof(src->track));
+    src->track.track_index = 0u;
+    src->track.kind = LNV_MEDIA_TRACK_AUDIO;
+    src->track.codec = codec;
+    src->track.backend_layer = LNV_MEDIA_LAYER_PLATFORM;
+    src->track.is_seekable = src->reader.is_seekable;
+    if (src->mp4_info.valid) {
+        src->track.native_spec.sample_rate = src->mp4_info.sample_rate;
+        src->track.native_spec.channels = src->mp4_info.channels;
+        if (codec == LNV_MEDIA_CODEC_ALAC) {
+            src->track.native_spec.format = src->mp4_info.bits_per_sample <= 16u ? LNV_AUDIO_FMT_S16 : LNV_AUDIO_FMT_S32;
+            src->track.native_spec.valid_bits = src->mp4_info.bits_per_sample;
+            src->track.is_bitperfect_capable = alac_caps.supports_integer_passthrough;
+        } else {
+            src->track.native_spec.format = LNV_AUDIO_FMT_F32;
+            src->track.native_spec.valid_bits = 32u;
+            src->track.is_bitperfect_capable = false;
+        }
+        if (src->mp4_info.has_gapless && src->mp4_info.original_samples > 0u) {
+            src->track.total_frames = src->mp4_info.original_samples;
+        } else if (src->mp4_info.timescale > 0u && src->mp4_info.duration_ticks > 0u) {
+            src->track.total_frames = (src->mp4_info.duration_ticks * (uint64_t)src->mp4_info.sample_rate)
+                                    / (uint64_t)src->mp4_info.timescale;
+        }
+        src->track.duration_ns = lnv_media_frames_to_ns_(src->track.total_frames, src->track.native_spec.sample_rate);
+        snprintf(src->track.container_name, sizeof(src->track.container_name), "%s", "mp4");
+    } else {
+        /* ADTS AAC defaults before full frame parse. */
+        src->track.native_spec.format = LNV_AUDIO_FMT_F32;
+        src->track.native_spec.sample_rate = 44100u;
+        src->track.native_spec.channels = 2u;
+        src->track.native_spec.valid_bits = 32u;
+        snprintf(src->track.container_name, sizeof(src->track.container_name), "%s", "adts");
+    }
+    src->track_count = 1u;
+    return LNV_OK;
+}
+
+LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
+{
+#if defined(LNV_MEDIA_HAS_PLATFORM) && defined(_WIN32)
+    WinComScope_ com;
+    WinMfDecImpl_ *imp = NULL;
+    IMFMediaType *req_mt = NULL;
+    HRESULT hr;
+    LnvResult res = LNV_OK;
+
+    if (!win_com_enter_(&com)) {
+        return LNV_ERR_UNSUPPORTED;
+    }
+    imp = (WinMfDecImpl_ *)lnv_alloc(dec->alloc, sizeof(*imp), LNV_ALIGNOF(WinMfDecImpl_));
+    if (imp == NULL) {
+        res = LNV_ERR_OUT_OF_MEMORY;
+        goto win_fail;
+    }
+    memset(imp, 0, sizeof(*imp));
+    if (!win_mf_open_(&imp->rt)) {
+        res = LNV_ERR_UNSUPPORTED;
+        goto win_fail;
+    }
+
+    (void)lnv_mr_seek_(&dec->source->reader, 0, LNV_MEDIA_SEEK_SET);
+    imp->bs = (LnvMfByteStream_ *)lnv_alloc(dec->alloc, sizeof(*imp->bs), LNV_ALIGNOF(LnvMfByteStream_));
+    if (imp->bs == NULL) {
+        res = LNV_ERR_OUT_OF_MEMORY;
+        goto win_fail;
+    }
+    memset(imp->bs, 0, sizeof(*imp->bs));
+    imp->bs->lpVtbl = &g_mfbs_vtbl_;
+    imp->bs->attrVtbl = &g_mfa_vtbl_;
+    imp->bs->refcount = 1;
+    imp->bs->alloc = dec->alloc;
+    imp->bs->reader = &dec->source->reader;
+    imp->bs->rt = &imp->rt;
+    imp->bs->mime_w = dec->source->is_adts_aac ? L"audio/aac" : L"audio/mp4";
+    InitializeCriticalSection(&imp->bs->cs);
+
+    hr = imp->rt.p_MFCreateSourceReaderFromByteStream((IMFByteStream *)imp->bs, NULL, &imp->reader);
+    if (FAILED(hr)) {
+        res = LNV_ERR_INVALID_DATA;
+        goto win_fail;
+    }
+
+    hr = imp->rt.p_MFCreateMediaType(&req_mt);
+    if (SUCCEEDED(hr)) {
+        bool is_f32 = (dec->output_spec.format == LNV_AUDIO_FMT_F32);
+        UINT32 bits = lnv_media_bits_per_sample_(dec->output_spec.format);
+        IMFMediaType_SetGUID(req_mt, &K_LNV_MF_MT_MAJOR_TYPE, &K_LNV_MF_MEDIATYPE_AUDIO);
+        IMFMediaType_SetGUID(req_mt, &K_LNV_MF_MT_SUBTYPE, is_f32 ? &K_LNV_MFAUDIO_FLOAT : &K_LNV_MFAUDIO_PCM);
+        IMFMediaType_SetUINT32(req_mt, &K_LNV_MF_MT_AUDIO_BITS, bits);
+        hr = IMFSourceReader_SetCurrentMediaType(imp->reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, NULL, req_mt);
+        IMFMediaType_Release(req_mt);
+    }
+    if (FAILED(hr)) {
+        res = LNV_ERR_UNSUPPORTED;
+        goto win_fail;
+    }
+
+    imp->bytes_per_frame = lnv_media_bytes_per_sample_(dec->output_spec.format) * dec->output_spec.channels;
+    if (dec->source->mp4_info.has_gapless) {
+        imp->skip_delay_rem = dec->source->mp4_info.encoder_delay;
+        imp->max_output_frames = dec->source->mp4_info.original_samples;
+    }
+    dec->vtbl = &g_win_mf_vtbl_;
+    dec->impl = imp;
+    win_com_leave_(&com);
+    return LNV_OK;
+
+win_fail:
+    if (imp != NULL) {
+        if (imp->reader != NULL) IMFSourceReader_Release(imp->reader);
+        if (imp->bs != NULL) IMFByteStream_Release((IMFByteStream *)imp->bs);
+        win_mf_close_(&imp->rt);
+        lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(WinMfDecImpl_));
+    }
+    win_com_leave_(&com);
+    return res;
+
+#elif defined(LNV_MEDIA_HAS_PLATFORM) && defined(__APPLE__)
+    MacAtDecImpl_ *imp = (MacAtDecImpl_ *)lnv_alloc(dec->alloc, sizeof(*imp), LNV_ALIGNOF(MacAtDecImpl_));
+    AudioStreamBasicDescription asbd;
+    OSStatus st;
+    if (imp == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(imp, 0, sizeof(*imp));
+
+    /* ADR-0015 §1: AudioFileOpenWithCallbacks -> ExtAudioFileWrapAudioFileID. */
+    st = AudioFileOpenWithCallbacks(&dec->source->reader, mac_af_read_, NULL, mac_af_size_, NULL,
+                                    dec->source->is_adts_aac ? kAudioFileAAC_ADTSType : kAudioFileM4AType,
+                                    &imp->af);
+    if (st != noErr) {
+        lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(MacAtDecImpl_));
+        return LNV_ERR_INVALID_DATA;
+    }
+    st = ExtAudioFileWrapAudioFileID(imp->af, false, &imp->ext);
+    if (st != noErr) {
+        AudioFileClose(imp->af);
+        lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(MacAtDecImpl_));
+        return LNV_ERR_INVALID_DATA;
+    }
+    memset(&asbd, 0, sizeof(asbd));
+    asbd.mSampleRate = (Float64)dec->output_spec.sample_rate;
+    asbd.mFormatID = kAudioFormatLinearPCM;
+    asbd.mChannelsPerFrame = dec->output_spec.channels;
+    asbd.mBitsPerChannel = lnv_media_bits_per_sample_(dec->output_spec.format);
+    asbd.mBytesPerFrame = lnv_media_bytes_per_sample_(dec->output_spec.format) * dec->output_spec.channels;
+    asbd.mFramesPerPacket = 1u;
+    asbd.mBytesPerPacket = asbd.mBytesPerFrame;
+    asbd.mFormatFlags = (dec->output_spec.format == LNV_AUDIO_FMT_F32)
+        ? (kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked)
+        : (kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked);
+    st = ExtAudioFileSetProperty(imp->ext, kExtAudioFileProperty_ClientDataFormat, sizeof(asbd), &asbd);
+    if (st != noErr) {
+        ExtAudioFileDispose(imp->ext);
+        AudioFileClose(imp->af);
+        lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(MacAtDecImpl_));
+        return LNV_ERR_UNSUPPORTED;
+    }
+    imp->bytes_per_frame = asbd.mBytesPerFrame;
+    if (dec->source->mp4_info.has_gapless) {
+        imp->max_output_frames = dec->source->mp4_info.original_samples;
+    }
+    dec->vtbl = &g_mac_at_vtbl_;
+    dec->impl = imp;
+    return LNV_OK;
+
+#else
+    (void)dec;
+    return LNV_ERR_UNSUPPORTED;
+#endif
+}

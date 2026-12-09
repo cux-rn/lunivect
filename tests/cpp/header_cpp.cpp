@@ -65,6 +65,12 @@ int main()
         lnv_audio_engine_destroy(aeng);
     }
 #endif
+#if defined(LNV_HAS_MEDIA)
+    {
+        uint32_t cap_cnt = 0;
+        ok = ok && lnv_media_audio_caps(ctx, nullptr, 0, &cap_cnt) == LNV_OK && cap_cnt >= 5u;
+    }
+#endif
 #if defined(LNV_HAS_UI)
     {
         LnvUi *ui = nullptr;
