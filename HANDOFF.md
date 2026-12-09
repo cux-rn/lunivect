@@ -4,6 +4,17 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-ADR-04：`ADR-0016` 草稿（Audio 高质量重采样器选型 + SpeexDSP 1.2.1 实测通带/阻带曲线与零分配探针）+ `RFC-0012` 第 210 行措辞修正（分支 `neon/T3-ADR-04-audio-resampler`，指向 `main`）
+
+状态：`in progress`（起草 `docs/adr/0016-audio-resampler.md`（Proposed，未入库任何源码）：在 Windows x64 MSVC `/O2` 下对官方 `SpeexDSP 1.2.1` 实测编译体积（SSE2 11.0 KiB / 标量 12.0 KiB）、44.1→48 kHz 与 96→48 kHz 通带纹波曲线（Q8 仅 `0.0002 dB` / `< 0.0001 dB`）、阻带镜像/混叠衰减（Q8 `≥ 105.7 dB`、`≥ 25 kHz` 最坏 `−106.60 dB`）以及 1,000×256 帧立体声实时零分配探针（`0 alloc / 0 realloc / 0 free`，33.46 µs/块 = 0.63% 周期），并按 PR #106 非阻塞意见将 `docs/rfc/0012-audio-api.md:210` 的"实测"改为"上游给出的指标，待 `ADR-0016` 审定后回填实测值"。本机已过 `check_repo.py`；待 Claude 审定）。
+
+### 官方下载核验记录（AGENTS.md §3 第 7 条，仅用于本地评估未入库）
+- 文件：`speexdsp-1.2.1.tar.gz`（922,584 B）
+- 来源：`https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz`（官方校验文件 `https://downloads.xiph.org/releases/speex/SHA256SUMS.txt`）
+- SHA-256：`8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d`（与官方 `SHA256SUMS.txt` 逐位一致）
+
+---
+
 ## 2026-12-09 · Neon · T3-RFC-01：`RFC-0012` 按审查意见修改并转 `Accepted`（Audio 公共 API + `07-memory-and-lifetime.md` 句柄标签拆分 + `DECISIONS.md`）（分支 `neon/T3-RFC-01-audio-api`，指向 `main`）
 
 状态：`in progress`（已按 PR #106 审查意见完成 Claude 3 项未决问题定稿与全部 16 项修改，将 `docs/rfc/0012-audio-api.md` 状态改为 `Accepted（2026-12-09，Claude）`，并在同 PR 同步更新 `docs/architecture/07-memory-and-lifetime.md` §1（`0x60–0x67` Audio / `0x68–0x6F` Media）、`DECISIONS.md` 与 `docs/status/feature-matrix.md`（Android `BITPERFECT` 登记 `not started` / Phase 3 返回 `LNV_ERR_UNSUPPORTED`），合并 `origin/main`（含 PR #104）。本机已过 `check_repo.py`；待 Claude 复查后打 `merge-on-green`）。
