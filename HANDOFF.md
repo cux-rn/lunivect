@@ -4,6 +4,12 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-RFC-01：`RFC-0012` 草稿（Audio 公共 API：实时线程契约、4 模式与 BITPERFECT、内容时钟、DSP 与句柄标签）（分支 `neon/T3-RFC-01-audio-api`，指向 `main`）
+
+状态：`in progress`（起草 `docs/rfc/0012-audio-api.md`（Draft，不改公共头文件与实现代码）：完整定义 `include/lunivect/audio.h` 声明草案、Audio 句柄标签 `0x60–0x67`（Media 预留 `0x68–0x6F`）、实时线程禁止/允许契约与三条无锁 SPSC 环 + epoch 回收、4 种播放模式协商与 `BITPERFECT` 严格直通核对、`LnvAudioPosition` 内容时钟与延迟补偿、总线/EQ/限幅/Stretch/Tap/波形金字塔/BPM 接口及 3 项未决问题。本机已过 `check_repo.py`；待 Claude 审定）。
+
+---
+
 ## 2026-12-09 · Neon · T2-BENCH-02 剩余部分（PR #99 审查修改）：Gallery B-R2D-UI、GPU 时间戳、DXGI 显存、Linux 基线与报告虚拟适配器脱敏（分支 `neon/T2-BENCH-02-bench-ext`，指向 `main`）
 
 状态：`in progress`（完成 `T2-BENCH-02` 全部剩余项并按 PR #99 审查意见在 `tools/bench/bench.py` 与既有报告中将虚拟显示适配器统一匿名化为 `virtual display adapter #1…#N`、去掉驱动版本、保留数量，新增 `test_virtual_display_adapters_sanitized` 测试并通过 15/15；合并 `main`（含 PR #98、#96）并将 `TASKS.md` 中 `T2-AI-01`、`T2-BENCH-02` 标为 `done`，注明 Phase 2 代码全部交付，仅剩负责人 Gallery 30 分钟体验验收与 R2 设备性能核对。本机验证：Windows 4 个预设、`test_bench.py` 15/15、`check_repo.py` 与 `schemas/benchmark-report.schema.json` 全过；Linux X11/Wayland、macOS、Android 待 CI 验证）。
