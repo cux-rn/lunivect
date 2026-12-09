@@ -6,7 +6,7 @@
 
 ## 2026-12-09 · Neon · T3-UI-03：`ListView`、`LnvListModel` 与 `SplitView` 实现及 PR #107 审查修改（分支 `neon/T3-UI-03-listview-splitview`，指向 `main`）
 
-状态：`in progress`（按已接受的 RFC-0014 完成实现并完成 PR #107 全部 16 条审查意见；已由 Claude 审查通过并打 `merge-on-green`，合并 `origin/main`（含 PR #106）解决 `HANDOFF.md` 冲突）。
+状态：`in progress`（按已接受的 RFC-0014 完成实现并完成 PR #107 全部 16 条审查意见；已由 Claude 审查通过并打 `merge-on-green`，合并 `origin/main`（含 PR #105/#106）解决 `HANDOFF.md` 冲突）。
 
 ### 做了什么
 - **PR #107 审查修改（16 条逐项落实）**：
@@ -31,6 +31,19 @@
   - `tests/ui/widgets/test_widgets_extended.c`（`ui.widgets.extended`）：覆盖注册与语义、两层稳态分配口径（Tier 1 无文字行 200 帧滚动 **0 堆分配**；Tier 2 带文字行来回滚动 10,000 行活跃字节增长 **0**）、100 万行等高与变高、`RESET`（有/无 `index_of_key`）与滚动锚定、`SplitView` 拖拽零分配/折叠/嵌套/RTL/键盘、`LNV_POPUP_SCRIM`；
   - `benchmarks/ui/bench_list_1m.c` 与 `tools/bench/bench.py`（`B-LIST-1M`，标准报告 `reports/2026-12-09-list1m-nvidia-geforce-rtx-4070-laptop-gpu-98e8e246aa1b.{json,md}`）：Windows Release 实测 100 万行等高 P50 **0.021 ms** / P99 **0.057 ms** / `steady_state_heap_allocs=0` / `live_heap=0.2168 MiB`；100 万行变高 Fenwick P50 **0.019 ms** / P99 **0.080 ms** / `steady_state_heap_allocs=0` / `live_heap=7.8403 MiB`；
   - `apps/gallery/gallery_pages.{h,c}` 与 `tests/apps/test_gallery.c`：新增第 9 页 `List & Split`（2,000 条合成曲目 `ListView` + 嵌套横/纵 `SplitView` 详情联动），新增 `gallery_extended_100` 与 `gallery_extended_dark_100`（D3D11 + Vulkan lavapipe 均已通过并目视复核，Metal CI 已过）。
+
+---
+
+## 2026-12-09 · Neon · T3-ADR-03：`ADR-0015` 按审查意见修改并转 `Accepted`（Media 音频四层边界、自研元数据解析器、输入上限与链接器 map 零链接验证）（分支 `neon/T3-ADR-03-media-audio-layers`，指向 `main`）
+
+状态：`done (CI)`（PR #105 已合并；已按 PR #105 审查意见完成全部 12 项修改，将 `docs/adr/0015-media-audio-layers-and-metadata.md` 状态改为 `Accepted（2026-12-09，Claude）`，同步登记 `DECISIONS.md` 与 `docs/status/feature-matrix.md`（Layer 4 `LNV_MEDIA_FFMPEG` 登记 `not started`））。
+
+### 做了什么
+- `docs/adr/0015-media-audio-layers-and-metadata.md`（12 条逐项落实）：
+  - **#1–#4（平台接口与 Layer 4）**：macOS 改为 `AudioFileOpenWithCallbacks` + `ExtAudioFileWrapAudioFileID`；Android 区分 API 28+（`AMediaDataSource` + `AMediaExtractor_setDataSourceCustom`）与 API 26–27（仅 fd 的 `AMediaExtractor_setDataSourceFd`，其余返回 `LNV_ERR_UNSUPPORTED`）；Layer 3 改为运行时探测（`lnv_media_audio_caps()` 报告实测结果）；Phase 3 不加空转 `LNV_MEDIA_FFMPEG` 开关并登记 `feature-matrix.md` 为 `not started`；
+  - **#5–#6（元数据规则）**：ID3v2 编码 0 与 ID3v1 除转 UTF-8 外保留原始字节与旧式 8 位编码标志（由应用按用户代码页解码，Media 不内置码表）；串接 Ogg 时长报告 `0`（未知），Opus 时长减去 `pre-skip`（具体 API 留给 `RFC-0013`）；
+  - **#7–#10（输入硬上限确定性规则）**：音频流参数按损坏（0 声道/0 采样率 → `INVALID_DATA`）、超支持（>8 声道或采样率不在 8k–384k Hz → `UNSUPPORTED`）、帧数超限/溢出（`LIMIT_EXCEEDED`）各定唯一错误码；`read_frames > 65,536` 自动短读返回最多 65,536 帧；区分保留字节（单封面 ≤ 16 MiB、封面总计 ≤ 32 MiB/8 张、文本总计 ≤ 1 MiB）与读取字节（可 seek 跳过不计入，超大 ID3v2 最高 256 MiB 按头跳过保证音频照常播放），元数据单项超限仅跳过并置 `truncated = true` 返回 `LNV_OK`；取消流式源 4 GiB 上限以保 RF64 > 4 GiB 支持（仅限内存源 ≤ 1 GiB 与解析器内部缓冲）；
+  - **#11–#12（零链接验证）**：改为三桌面平台独立 `LNV_ENABLE_MEDIA=OFF` CI 构建任务，主用链接器 map 文件（MSVC `/MAP`、GNU ld/LLD `-Wl,-Map=`、ld64 `-Wl,-map,`）验证零 `lnv_dr_libs`/`lnv_ogg`/`lnv_opus`/`lnv_vorbis`/`src/media/` 目标文件，并在 `LNV_ENABLE_MEDIA=ON` 构建用 `--expect-present` 反证，同时保留导入表/`DT_NEEDED`/`otool -L` 检查动态依赖。
 
 ---
 
@@ -63,7 +76,7 @@
 
 ## 2026-12-09 · Neon · T3-ADR-01：`ADR-0013` 写入决定转 `Accepted`（Audio 设备后端与基础解码归属 Media）+ `phase3-taskbook.md` 4 处更新（分支 `neon/T3-ADR-01-audio-backend`，基于并指向 `neon/T3-DOC-phase3-taskbook`）
 
-状态：`in progress`（已按 PR #102 审查意见将 Claude 的方案 A + 5 条强制条件写入 `docs/adr/0013-audio-backend-and-decoders.md` 并转 `Accepted（2026-12-09，Claude）`，体积拆分为 Audio 约 +156 KiB / Media 基础解码约 +196 KiB，同步登记 `DECISIONS.md` 与 `TECH_DEBT.md`（`TD-018` 原生 PipeWire），并合入已解决 `HANDOFF.md` 冲突的 PR #101 分支。本机已过 `check_repo.py`；待 Claude 核对后打 `merge-on-green`）。
+状态：`done (CI)`（PR #102 已合并；已将 Claude 的方案 A + 5 条强制条件写入 `docs/adr/0013-audio-backend-and-decoders.md` 并转 `Accepted（2026-12-09，Claude）`，体积拆分为 Audio 约 +156 KiB / Media 基础解码约 +196 KiB，同步登记 `DECISIONS.md` 与 `TECH_DEBT.md`（`TD-018` 原生 PipeWire））。
 
 ### 做了什么
 - `docs/adr/0013-audio-backend-and-decoders.md`：完整对比 6 个设备后端候选与 3 类基础解码候选，实测 `miniaudio` 仅设备层 +156.5 KiB、含 WAV/FLAC/MP3 解码 +352.0 KiB，逐项点出 `miniaudio 0.11.26` 两处源码实测缺口（回调不传硬件呈现时间戳、Core Audio 无 `kAudioDevicePropertyHogMode`，但 `ma_device` 公开底层后端句柄），推荐方案 A（`miniaudio` 低层 `ma_device` + 内置解码 + 薄平台时钟/hog 补充，零 `ma_*` 符号导出）；
@@ -73,7 +86,7 @@
 
 ## 2026-12-09 · Neon · Phase 3 准备：`docs/tasks/phase3-taskbook.md` 草稿（分支 `neon/T3-DOC-phase3-taskbook`，指向 `main`）
 
-状态：`in progress`（按 `ROADMAP.md` Phase 3 Opus 路线与 `docs/tasks/phase2-taskbook.md` 格式起草 `docs/tasks/phase3-taskbook.md` 并在 `docs/README.md` 登记索引；仅文档，不含实现代码。本机已通过 `check_repo.py`；待 Claude 审定）。
+状态：`done (CI)`（PR #101 已合并；按 `ROADMAP.md` Phase 3 Opus 路线与 `docs/tasks/phase2-taskbook.md` 格式起草 `docs/tasks/phase3-taskbook.md` 并在 `docs/README.md` 登记索引）。
 
 ### 做了什么
 - `docs/tasks/phase3-taskbook.md`：覆盖方向与取舍、通用规则（含实时音频安全与 fuzz 门禁）、执行顺序依赖图与分批计划、3 份前置依赖 ADR 草稿（`ADR-0013` Audio 输出/基础解码、`ADR-0014` 变速变调/FFT/扩展解码、`ADR-0015` Media 音频与元数据）、4 份前置 RFC 编号规划（`RFC-0012` Audio、`RFC-0013` Media 音频、`RFC-0014` Phase 3 控件、`RFC-0015` Layout v1）、全部 11 项执行任务（范围/交付/可自动化验收与人工验收项区分）、负责人事项清单及对齐 `ROADMAP.md` 的 Phase 3 DoD；
