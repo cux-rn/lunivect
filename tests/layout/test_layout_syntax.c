@@ -836,6 +836,53 @@ static void test_formatter_comments_and_idempotence(void)
     LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
 }
 
+static void test_formatter_comment_between_eq_and_value(void)
+{
+    static const char *const cases[] = {
+        /* Exact minimized trigger from PR #122 fuzz crash: line comment between '=' and nested table/intrinsic. */
+        "{ A; { B; { C; { D; { E; { F; name = -- comment\n{res{{s};};}; }; }; }; }; }; }\n",
+        /* Line comment between '=' and a value table. */
+        "{ Panel; padding = -- keep\n{ 4, 8 }; }\n",
+        /* Line comment between '=' and a node value. */
+        "{ Panel; header = -- header node\n{ Text; text = \"hi\"; }; }\n",
+        /* Long comment between '=' and value, and inside intrinsic. */
+        "{ Panel; title = --[[inline]]\"ok\"; val = bind -- c\n\"path\"; }\n",
+        /* Whitespace-sensitive table length around 60-byte threshold (tight vs padded). */
+        "{ Panel; arr = {a=\"01234567890123456789\",b=\"01234567890123456789\",c=\"1234\"}; }\n",
+        "{ Panel; arr = {                              a                              =                              1 }; }\n",
+    };
+    TestLayAlloc_ ast;
+    LnvAllocator al;
+    size_t ci;
+
+    tlay_init_alloc_(&ast, &al);
+    for (ci = 0u; ci < sizeof(cases) / sizeof(cases[0]); ci++) {
+        LnvlCst *c1 = NULL;
+        LnvlCst *c2 = NULL;
+        char *f1 = NULL;
+        char *f2 = NULL;
+        size_t l1 = 0u, l2 = 0u;
+        LnvlFormatOptions opt = lnvl_format_options_default();
+
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, cases[ci], strlen(cases[ci]), LNVL_PARSE_DEFAULT, &c1), LNV_OK);
+        LNV_CHECK(!lnvl_cst_has_errors(c1));
+        LNV_CHECK_EQ_INT(lnvl_format_cst(c1, &opt, &al, &f1, &l1), LNV_OK);
+        LNV_CHECK(strstr(f1, "=  --") == NULL);
+
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, f1, l1, LNVL_PARSE_DEFAULT, &c2), LNV_OK);
+        LNV_CHECK(!lnvl_cst_has_errors(c2));
+        LNV_CHECK_EQ_INT(lnvl_format_cst(c2, &opt, &al, &f2, &l2), LNV_OK);
+        LNV_CHECK_EQ_U64((uint64_t)l1, (uint64_t)l2);
+        LNV_CHECK(memcmp(f1, f2, l1) == 0);
+
+        lnv_free(&al, f1, l1 + 1u, 1u);
+        lnv_free(&al, f2, l2 + 1u, 1u);
+        lnvl_cst_destroy(c1);
+        lnvl_cst_destroy(c2);
+    }
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+}
+
 /* ==== Test 6: Nesting Depth Limit (256 -> LNVL2003), Fast Mode & OOM Injection =============== */
 
 static void test_limits_fast_mode_and_oom(void)
@@ -1058,6 +1105,7 @@ LNV_TEST_SUITE(layout_syntax) = {
     { "layout.syntax.incremental_equivalence", test_incremental_equivalence },
     { "layout.syntax.ast_views_and_literals", test_ast_views_and_literals },
     { "layout.syntax.formatter_comments_and_idempotence", test_formatter_comments_and_idempotence },
+    { "layout.syntax.formatter_comment_between_eq_and_value", test_formatter_comment_between_eq_and_value },
     { "layout.syntax.limits_fast_mode_and_oom", test_limits_fast_mode_and_oom },
     { "layout.syntax.incremental_diag_preservation", test_incremental_diag_preservation },
 };

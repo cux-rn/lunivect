@@ -4,16 +4,31 @@
 
 ---
 
-## 2026-12-10 · Neon · T4-ADR-02：`ADR-0017` 草案（LSP JSON-RPC、字幕、`.lnvpak` 压缩与 Game2D 可选扩展依赖选型，分支 `neon/T4-ADR-02-adr0017-phase4-optional-deps`，基于并指向 `main`）
+## 2026-12-10 · Neon · T4-ADR-02：`ADR-0017`（LSP JSON-RPC、字幕、`.lnvpak` 压缩与 Game2D 可选扩展依赖选型，分支 `neon/T4-ADR-02-adr0017-phase4-optional-deps`，基于并指向 `main`）
 
-状态：`in progress`（纯文档 ADR 草案，状态 `Proposed`，待 Claude 审定 OQ-1–OQ-4；所有候选版本与许可证已于 2026-12-10 经 GitHub 官方 API 核验，未入库任何第三方代码）。
+状态：`review`（已按 Claude 对 PR #133 的审查意见更正 CRC32C 归属并补齐 `positionEncoding` 协商与 `int64_t` `id` 精确解析、状态转为 `Accepted` 并记入 `DECISIONS.md`，同步合入 `main`（含 `#130`）；待 Claude 核对后打 `merge-on-green`）。
 
 ### 做了什么
-- 新增 `docs/adr/0017-lsp-subtitles-pak-and-game2d-deps.md`：
-  - **OQ-1（`lnvl-ls` JSON-RPC / JSON）**：对比自研受限 C17（~700–900 行，仅 `tools/lnvl-ls/`，硬上限 16 MiB 帧 / 64 层 / 代理对校验 + `fuzz_lnvl_lsp`）vs `yyjson 0.13.0`（MIT，767 KiB 源码）vs `cJSON v1.7.19`（MIT，进程全局钩子违背 `ADR-0007`），推荐自研 **1A**（零新增依赖）；
-  - **OQ-2（字幕边界）**：核验 `libass 0.17.5`（ISC，但传递强依赖 LGPL-2.1 的 FriBidi），推荐 **2A**（Phase 4 `Lunivect::Media` 仅内置自研受限 SRT + WebVTT 白名单解析器 + `fuzz_media_subtitle`，ASS/SSA 与 `libass` 留作 Phase 5+ 可选动态扩展）；
-  - **OQ-3（`.lnvpak` 压缩）**：对比无压缩 `NONE` + Core 既有 Castagnoli CRC32C（保留 `compression` 枚举预留 `LZ4`/`ZSTD`，支持音视频零拷贝切片与直接 Seek）vs `lz4 v1.11.1`（BSD-2 库）vs `zstd v1.6.0`（BSD-3），推荐 **3A**（Phase 4 零新增压缩依赖）；
-  - **OQ-4（Game2D 2D 物理）**：核验 `erincatto/box2d v3.2.0`（MIT，纯 C17，约 +220–350 KiB），推荐 **4A**（Phase 4 仅内置确定性几何碰撞 AABB/圆/凸多边形 SAT + 均匀网格，不默认入库 `Box2D v3`，仅预留未来可选扩展位）。
+- 新增并定稿 `docs/adr/0017-lsp-subtitles-pak-and-game2d-deps.md`（`Accepted`，2026-12-10 Claude）：
+  - **OQ-1（1A）**：`tools/lnvl-ls/` 自研受限 C17 RFC 8259 JSON + JSON-RPC 2.0（零新增依赖），支持 LSP 3.17 `positionEncoding` 协商（优先 `utf-8`，退回 `utf-16` 换算并配 emoji 测试）与整数 `id` 按 `int64_t` 精确解析；
+  - **OQ-2（2A）**：Phase 4 Media 仅自研受限 SRT + WebVTT 解析（排版绘制归调用方 `VideoView`，Media 不依赖 Text/UI），ASS/SSA 与 `libass` 留作 Phase 5+ 可选扩展；
+  - **OQ-3（3A）**：`.lnvpak` v1 仅 `NONE` 无压缩（预留压缩枚举），由 `RFC-0020` 新增 Core 公共函数 `lnv_crc32c` 并从 Layout 迁入实现（保留 `.lnvlb` 测试向量回归，避免 Game2D 依赖 Layout）；
+  - **OQ-4（4A）**：Phase 4 不入库 `Box2D v3`，仅内置几何碰撞并预留未来独立可选扩展位。
+
+---
+
+## 2026-12-10 · Neon · T3-LAY-05：修复 Layout v1 格式化器不幂等缺陷（KI-054，分支 `neon/T3-LAY-05-fix-formatter-idempotence`，基于并指向 `main`）
+
+状态：`in progress`（修复 PR #122 `Fuzz smoke` 捕获的 `fuzz_layout_syntax` 性质 3 格式化器不幂等问题 `KI-054`；先入库 231 B 崩溃样本与最小化单测确认修复前双双失败，修复后本机 `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 均 8/8 语法单测 + 11/11 corpus 回放全绿；Linux/macOS/Android 与 `Fuzz smoke` 待 CI）。
+
+### 做了什么
+- **回归样本与测试**：
+  - 将 PR #122 run `48450595582` 崩溃输入入库为 `tests/fuzz/corpus/layout_syntax/crash_fmt_comment_eq.bin`；
+  - `tests/layout/test_layout_syntax.c` 新增 `layout.syntax.formatter_comment_between_eq_and_value`（覆盖 `=` 与表/内建嵌套表/节点之间夹行注释、长注释、`=  --` 双空格检查及 60 字节单行阈值紧/松空白输入），修复前 10 项断言失败、replay `exit=3`。
+- **修复 `src/layout/syntax/lnvl_format.c`**：
+  - `lnvl_fmt_emit_table_` 改用 AST 不变量 `lnvl_green_is_complex_table_item_`（递归检测 `LNVL_CST_INTRINSIC` / `LNVL_CST_FIELD` 内的嵌套表、节点与注释）和去 trivia 规范长度 `lnvl_green_canonical_len_`，消除输入空白/缩进导致的第一遍与第二遍单行/多行翻转；
+  - 新增 `lnvl_fmt_space_if_needed_`、`after_long_comment` 标记与惰性行首缩进，消除 `"=  --"` 双空格、长注释尾随空格与连续行注释缩进漂移；
+- **登记 `KNOWN_ISSUES.md`**：新增 `KI-054` 并标为已解决。
 
 ---
 

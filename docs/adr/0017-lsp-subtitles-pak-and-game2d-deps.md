@@ -1,9 +1,9 @@
 # ADR-0017: Phase 4 工具链（LSP JSON-RPC）、字幕、资源包（`.lnvpak`）与 Game2D 可选扩展依赖选型
 
-- 状态：Proposed（待 Claude 审定；采纳前不入库任何第三方代码）
+- 状态：Accepted（2026-12-10，Claude）
 - 日期：2026-12-10
 - 作者：Neon
-- 审查者：待审（Claude）
+- 审查者：Claude
 - 关联任务与设计文档：`T4-ADR-02`、`T4-LSP-01`、`T4-MED-03`、`T4-G2D-01`、`T4-RFC-05`；`docs/tasks/phase4-taskbook.md` §3.2；`docs/layout/02-compiler-pipeline.md` §7；`docs/multimedia/03-media.md` §7；`docs/multimedia/04-game2d-and-rhythm.md` §1；`docs/architecture/04-modules.md`；`docs/architecture/01-budget.md`
 
 ---
@@ -14,7 +14,7 @@ Phase 4 引入四个涉及潜在第三方依赖边界的子领域，需在 `T4-L
 
 1. **决策 1（`lnvl-ls` 的 JSON-RPC 2.0 传输与 JSON 解析）**：在 `tools/lnvl-ls/` 中自研受限 C17 RFC 8259 JSON 解析/生成器，还是入库轻量 MIT C 库（`yyjson` / `cJSON`）？
 2. **决策 2（字幕解析边界）**：Phase 4 内置仅自研受限 SRT + WebVTT 解析器，并将 ASS/SSA 完整特效渲染（`libass`）明确划为 Phase 5+ 可选扩展，还是在 Phase 4 引入 `libass` / 自研 ASS 全量解析？
-3. **决策 3（`.lnvpak` 资源包压缩与校验）**：Phase 4 `.lnvpak` v1 仅采用无压缩存储 + Core 既有 Castagnoli CRC32C（头部预留压缩枚举位），还是在 Phase 4 引入 `lz4` / `zstd` 压缩依赖？
+3. **决策 3（`.lnvpak` 资源包压缩与校验）**：Phase 4 `.lnvpak` v1 仅采用无压缩存储 + Castagnoli CRC32C（由 `RFC-0020` 在 Core 新增公共函数 `lnv_crc32c` 并从 Layout 迁入实现，头部预留压缩枚举位），还是在 Phase 4 引入 `lz4` / `zstd` 压缩依赖？
 4. **决策 4（Game2D 可选 2D 物理扩展 `Box2D v3`）**：Phase 4 `Lunivect::Game2D` 仅内置轻量确定性碰撞（AABB/圆/凸多边形 SAT + 均匀网格），仅预留物理扩展位而不入库 `Box2D v3`，还是 Phase 4 直接入库？
 
 所有候选库的上游版本、许可证与维护状态均于 2026-12-10 通过 GitHub 官方仓库 API 实地核验，未将任何候选源码入库。
@@ -41,6 +41,9 @@ Phase 4 引入四个涉及潜在第三方依赖边界的子领域，需在 `T4-L
 ### 2.3 建议方案（1A）
 
 - 采用 **方案 1A**：在 `tools/lnvl-ls/` 内自研受限 C17 RFC 8259 JSON + JSON-RPC 2.0 帧解析/生成器，**不向 `third_party/` 新增 JSON 依赖**；
+- **协议编码与 `id` 精确解析要求（审定补充）**：
+  - **LSP 3.17 `positionEncoding` 协商**：客户端在 `initialize` 能力中声明支持 `utf-8` 时优先协商 `utf-8`；不支持时退回 `utf-16`，由 `lnvl-ls` 负责行内字节偏移与 UTF-16 代码单元换算（UTF-16 代理对计 2 个单位），在 `T4-LSP-01` 中必须配备含 emoji（4 字节 UTF-8 / 2 个 UTF-16 代码单元）的行列换算单测；
+  - **JSON-RPC `id` 精确解析**：JSON-RPC 2.0 的 `id` 可以是整数或字符串；整数 `id` 必须按 `int64_t` 精确解析与回写，严禁经由 `double` 转换导致精度丢失；
 - 强制安全硬上限（超限返回 JSON-RPC `-32600` / `-32700` 错误或跳过损坏帧，绝不崩溃/OOM）：
   - 单帧 `Content-Length` 上限：`16 MiB`（与 `RFC-0015` 源码上限一致）；
   - HTTP 风格帧头总字节数上限：`4 KiB`（每行 ≤ 512 B、头行数 ≤ 32）；
@@ -65,6 +68,7 @@ Phase 4 引入四个涉及潜在第三方依赖边界的子领域，需在 `T4-L
 ### 3.2 建议方案（2A）
 
 - 采用 **方案 2A**：Phase 4 `Lunivect::Media` 仅内置自研纯 C17 **SRT + WebVTT** 字幕解析器，**不入库 `libass`**，也不在 Phase 4 内置 ASS/SSA 解析；
+- **模块职责硬边界（在 `RFC-0019` 中写死）**：字幕文本解析与时间轴数据结构归属 `Lunivect::Media`，文本排版与渲染严格归属调用方（如 `VideoView` 经 `Text` + `Render2D`），`Lunivect::Media` **永不依赖 `Text` 或 `UI`**；
 - 不可信输入硬上限（在 `RFC-0019` 中正式定稿，此处确立原则）：
   - 单字幕文件/缓冲上限：`4 MiB`；
   - 单条 cue 文本上限：`4 KiB`（UTF-8 清洗，非法序列替换为 `U+FFFD`）；
@@ -85,13 +89,14 @@ Phase 4 引入四个涉及潜在第三方依赖边界的子领域，需在 `T4-L
 
 | 方案 | 候选 / 版本（2026-12-10 核验） | 许可证 | 源码/体积增量 | 优缺点 |
 |---|---|---|---|---|
-| **3A（推荐）** | **`.lnvpak` v1 仅内置 `NONE`（无压缩直存）+ 复用 Core 既有 Castagnoli CRC32C**；文件头与条目表保留 `compression` 枚举字段（预留 `1 = LZ4`、`2 = ZSTD`） | MIT（零新依赖） | +0 B 第三方代码 | Phase 4 资源包内的主要资产（PNG/WebP/JPEG 图片、Opus/Vorbis/FLAC/MP3 音频、AV1/H.264 视频）均已采用高压缩率编码，二次压缩收益几乎为零且反而增加解压内存与 CPU 开销；布局已由紧凑二进制 `.lnvlb` 存储；无压缩支持零拷贝区间切片与直接流式随机 Seek（音视频 `LnvMediaSource` 无需整包解压入内存）；格式头预留字段确保未来无破坏升级 |
+| **3A（推荐）** | **`.lnvpak` v1 仅内置 `NONE`（无压缩直存）+ Castagnoli CRC32C（由 `RFC-0020` 在 Core 新增 `lnv_crc32c` 公共函数并迁入实现）**；文件头与条目表保留 `compression` 枚举字段（预留 `1 = LZ4`、`2 = ZSTD`） | MIT（零新依赖） | +0 B 第三方代码 | Phase 4 资源包内的主要资产（PNG/WebP/JPEG 图片、Opus/Vorbis/FLAC/MP3 音频、AV1/H.264 视频）均已采用高压缩率编码，二次压缩收益几乎为零且反而增加解压内存与 CPU 开销；布局已由紧凑二进制 `.lnvlb` 存储；无压缩支持零拷贝区间切片与直接流式随机 Seek（音视频 `LnvMediaSource` 无需整包解压入内存）；格式头预留字段确保未来无破坏升级 |
 | 3B | `lz4/lz4` `v1.11.1`（2026-11-10 发布，2026-12-09 推送） | BSD-2-Clause（库代码；CLI 为 GPL-2.0，不可入库 CLI） | 仅库 `lz4.c`/`lz4.h` 约 +30–40 KiB | 解压极快（GB/s 级），适合未来 Phase 5+ 3D 未压缩顶点/网格/关卡数据；但 Phase 4 实际资产大多已压缩，此时入库缺乏收益且引入额外解压缓冲与解压缩炸弹防线测试工作 |
 | 3C | `facebook/zstd`（`meta/zstd`）`v1.6.0`（2026-11-23 发布，2026-12-09 推送） | BSD-3-Clause / GPL-2.0 双许可（按 BSD-3-Clause 使用） | 仅解压器约 +90–140 KiB | 压缩率更高，同样更适合 Phase 5+ 3D 大型未压缩资产，Phase 4 过重 |
 
 ### 4.3 建议方案（3A）
 
-- 采用 **方案 3A**：Phase 4 `.lnvpak` v1 **零新增压缩依赖**，仅支持 `compression = 0 (NONE)` 与 Core 既有 **Castagnoli CRC32C** 校验（校验头与索引表，及可选条目校验）；
+- 采用 **方案 3A**：Phase 4 `.lnvpak` v1 **零新增压缩依赖**，仅支持 `compression = 0 (NONE)` 与 Castagnoli CRC32C 校验（校验头与索引表，及可选条目校验）；
+- **Castagnoli CRC32C 归属 Core（避免 Game2D 依赖 Layout）**：当前仓库的 Castagnoli CRC32C 仅存在于 Layout 模块内部（`lnvl_crc32c`，`src/layout/binary/lnvl_binary.h:28`），而 `Lunivect::Game2D` 不得依赖 `Layout`。由 **`RFC-0020` 新增 Core 公共函数 `LNV_API uint32_t lnv_crc32c(const void *data, size_t len)`**（随 `RFC-0020` 审定），将实现迁入 `src/core/`，Layout 中的 `lnvl_crc32c` 改为转发或替换为 `lnv_crc32c`，并保留 `.lnvlb` 的既有 CRC32C 测试向量作为回归测试；
 - 规范 `specs/lnvpak-format.md`（由 `RFC-0020` 定稿）明确：
   - 版本号、魔数、逐字段小端编码（禁止结构体 `memcpy`）；
   - 预留 `compression` 字段（v1 遇到非 `0` 返回 `LNV_ERR_UNSUPPORTED`）；
@@ -121,15 +126,15 @@ Phase 4 引入四个涉及潜在第三方依赖边界的子领域，需在 `T4-L
 按上述全部推荐方案（1A + 2A + 3A + 4A）：
 - **新增运行时第三方依赖**：**0 个**（Phase 4 唯一新增运行时第三方依赖仍只有 `ADR-0008` 审定的 `dav1d 1.5.5`）；
 - **新增开发期工具第三方依赖**：**0 个**；
-- **`tools/checks/modules.json` 新增边**：本 ADR 不新增任何依赖边（`Lunivect::Game2D` 依赖边归 `RFC-0020` 审定；`tools/lnvl-ls/` 仅依赖 `Lunivect::LayoutSyntax` → `Lunivect::Core`）；
+- **`tools/checks/modules.json` 新增边**：本 ADR 不新增任何依赖边（`Lunivect::Game2D` 依赖边及 Core 增补 `lnv_crc32c` 归 `RFC-0020` 审定，Game2D 不依赖 Layout；`tools/lnvl-ls/` 仅依赖 `Lunivect::LayoutSyntax` → `Lunivect::Core`）；
 - **二进制体积预算（`01-budget.md`）**：对默认 GUI 核心库体积增量为 **0 字节**；
 - **安全性与模糊测试**：新增三处自研解析器（`lnvl-ls` JSON-RPC 帧与 JSON、Media SRT/WebVTT 字幕、Game2D `.lnvpak` 读取器）全部强制配置硬上限与独立 libFuzzer 目标（`fuzz_lnvl_lsp`、`fuzz_media_subtitle`、`fuzz_lnvpak`）。
 
 ---
 
-## 7. 待架构决定（供 Claude 审定）
+## 7. 审定决议（2026-12-10，Claude）
 
-- **OQ-1（`lnvl-ls` JSON）**：确认采用 **1A（`tools/lnvl-ls/` 自研受限 C17 JSON + JSON-RPC 2.0，零新增第三方依赖）** 还是改用 **1B（入库 `yyjson 0.13.0` 仅限工具使用）**？
-- **OQ-2（字幕边界）**：确认采用 **2A（Phase 4 仅内置自研受限 SRT + WebVTT，ASS/SSA 与 `libass` 留作 Phase 5+ 可选扩展）**？
-- **OQ-3（`.lnvpak` 压缩）**：确认采用 **3A（`.lnvpak` v1 仅 `NONE` + Castagnoli CRC32C，预留压缩枚举字段，Phase 4 零新增压缩依赖）**，还是 Phase 4 直接入库 `lz4`（3B）？
-- **OQ-4（`Box2D v3` 物理扩展）**：确认采用 **4A（Phase 4 不入库 `Box2D v3`，仅内置几何碰撞并预留未来独立可选扩展位）**？
+1. **OQ-1（`lnvl-ls` JSON）**：采纳 **方案 1A**（`tools/lnvl-ls/` 自研受限 C17 RFC 8259 JSON + JSON-RPC 2.0，零新增第三方依赖）。补充要求：LSP 3.17 协商 `positionEncoding`（优先 `utf-8`，不支持则退回 `utf-16` 并由 `lnvl-ls` 换算代理对，`T4-LSP-01` 补含 emoji 的行列换算测试）；JSON-RPC 整数 `id` 按 `int64_t` 精确解析，不经 `double`。
+2. **OQ-2（字幕边界）**：采纳 **方案 2A**（Phase 4 仅内置自研受限 SRT + WebVTT，ASS/SSA 与 `libass` 留作 Phase 5+ 可选扩展）。在 `RFC-0019` 中写死边界：解析归 Media、排版绘制归调用方（`VideoView`），Media 不依赖 Text / UI。
+3. **OQ-3（`.lnvpak` 压缩与 CRC32C）**：采纳 **方案 3A**（`.lnvpak` v1 仅 `NONE` 无压缩，预留压缩枚举字段，Phase 4 零新增压缩依赖）。更正 CRC32C 归属：当前仅存在于 Layout 的 `lnvl_crc32c`，由 `RFC-0020` 新增 Core 公共函数 `lnv_crc32c(const void *data, size_t len)` 迁入 `src/core/`，`.lnvlb` 既有测试向量保留为回归，确保 Game2D 不依赖 Layout。
+4. **OQ-4（`Box2D v3` 物理扩展）**：采纳 **方案 4A**（Phase 4 不入库 `Box2D v3`，仅内置确定性几何碰撞并预留未来独立可选扩展位）。
