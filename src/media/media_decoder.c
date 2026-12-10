@@ -111,7 +111,7 @@ LnvResult lnv_media_audio_decoder_create(LnvMediaSource *source, const LnvMediaA
         LNV_ASSERT(false); /* decoder_create on source attached to an active feeder */
         return LNV_ERR_BUSY;
     }
-    if (source->active_decoder != NULL) {
+    if (source->active_decoder != NULL || source->active_video_decoder != NULL) {
         return LNV_ERR_BUSY;
     }
     if (desc != NULL) {

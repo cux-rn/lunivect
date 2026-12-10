@@ -1555,6 +1555,9 @@ LnvResult lnv_media_mp4_probe_tracks_(LnvMediaSource *src)
     mc.info = &src->mp4_info;
     mp4_walk_boxes_(&mc, 0, fsz, 0u);
     if (!src->mp4_info.valid) {
+        if (src->video_track_count > 0u) {
+            return LNV_ERR_NOT_FOUND;
+        }
         (void)lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: MP4 contains no AAC/ALAC audio track");
         return LNV_ERR_INVALID_DATA;
     }

@@ -148,7 +148,7 @@
 | T4-A11Y-01 | Windows 无障碍桥（UI Automation Provider）与语义树完善 | T4-RFC-02 | implemented (PR 1 #150 + PR 2 #152 已合入；PR 3 Windows UIA 全控件模式/文本单位/150% DPI/客户端自动化待审；NVDA 人工听读待负责人) |
 | T4-LSP-01 | Layout v1 语言服务器 `lnvl-ls`（LSP） | T4-ADR-02 | implemented (untested on Linux/macOS; PR #139 + PR 2/2 待合并；`B-LSP-INC` ≤ 20 ms 归 `T4-BENCH-04`) |
 | T4-PLAT-04 | 独立 Raw Input / HID 精确输入时间戳后端 | T4-POC-01, T4-RFC-03 | in progress (Neon, 2026-12-10) |
-| T4-MED-02 | Windows 视频解码（MF + D3D11 零拷贝/软解回退）与 `LnvMediaPlayer` 核心 | T4-ADR-01, T4-RFC-04 | in-progress (Neon, 2026-12-10; PR 1: GPU/Render2D YUV 地基) |
+| T4-MED-02 | Windows 视频解码（MF + D3D11 零拷贝/软解回退）与 `LnvMediaPlayer` 核心 | T4-ADR-01, T4-RFC-04 | in progress (Neon, 2026-12-10; PR 1 #153 GPU/Render2D YUV + PR 2 Media 视频解码/dav1d/MF DXVA，PR 3 `LnvMediaPlayer` 待续) |
 | T4-MED-03 | 字幕解析（SRT/WebVTT）与 `VideoView` 控件 | T4-MED-02 | not started |
 | T4-MED-04 | macOS、Android 与 Linux 视频解码路径 | T4-MED-02 | not started |
 | T4-G2D-01 | Game2D 核心模块（固定步长、输入映射、Sprite、Camera2D、TileMap、粒子、碰撞、`.lnvpak`） | T4-ADR-02, T4-RFC-05, T4-RFC-03 | in progress (Neon, 2026-12-10; PR 1: Core `lnv_crc32c`) |

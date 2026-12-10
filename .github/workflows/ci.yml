@@ -403,7 +403,7 @@ jobs:
       - run: cmake --build --preset linux-clang-fuzz
       - name: Run fuzzers
         run: |
-          for t in utf8 path lnvpak image_png image_jpeg r2d_path font text_layout text_field layout_syntax layout_bind layout_binary media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4; do
+          for t in utf8 path lnvpak image_png image_jpeg r2d_path font text_layout text_field layout_syntax layout_bind layout_binary media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4 media_video_container; do
             mkdir -p "work-$t"
             cp tests/fuzz/corpus/$t/* "work-$t/"
             ./build/linux-clang-fuzz/tests/lnv_fuzz_$t -max_total_time=60 -timeout=5 -rss_limit_mb=2048 "work-$t"
