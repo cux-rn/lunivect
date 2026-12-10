@@ -9,13 +9,27 @@
 
 static LnvResult lnv_vid_check_gpu_thread_(const LnvGpuDevice *gpu)
 {
+#if defined(LNV_HAS_GPU)
     if (gpu != NULL) {
         LnvContext *gctx = lnv_gpu_device_context(gpu);
         if (gctx != NULL && lnv_context_owner_thread(gctx) != lnv_thread_current_id()) {
             return LNV_ERR_WRONG_THREAD;
         }
     }
+#else
+    if (gpu != NULL) return LNV_ERR_UNSUPPORTED;
+#endif
     return LNV_OK;
+}
+
+static bool lnv_vid_gpu_is_lost_(const LnvGpuDevice *gpu)
+{
+#if defined(LNV_HAS_GPU)
+    return gpu != NULL && lnv_gpu_device_is_lost(gpu);
+#else
+    (void)gpu;
+    return false;
+#endif
 }
 
 /* ==== Video Capability Queries (RFC-0019 §3.2) =============================================== */
@@ -283,10 +297,11 @@ LnvResult lnv_media_video_decoder_create(LnvMediaSource *source,
         d = *desc;
     }
     if (d.gpu != NULL) {
-        if (lnv_vid_check_gpu_thread_(d.gpu) != LNV_OK) {
-            return LNV_ERR_WRONG_THREAD;
+        r = lnv_vid_check_gpu_thread_(d.gpu);
+        if (r != LNV_OK) {
+            return r;
         }
-        if (lnv_gpu_device_is_lost(d.gpu)) {
+        if (lnv_vid_gpu_is_lost_(d.gpu)) {
             return LNV_ERR_DEVICE_LOST;
         }
     }
@@ -369,7 +384,7 @@ LnvResult lnv_media_video_decoder_read_frame(LnvMediaVideoDecoder *decoder,
     if (decoder == NULL || out_frame == NULL) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_vid_check_thread_(decoder);
     if (r != LNV_OK) return r;
-    if (decoder->gpu != NULL && lnv_gpu_device_is_lost(decoder->gpu)) {
+    if (lnv_vid_gpu_is_lost_(decoder->gpu)) {
         return LNV_ERR_DEVICE_LOST;
     }
     return decoder->vtbl->read_frame(decoder, out_frame);
@@ -385,7 +400,7 @@ LnvResult lnv_media_video_decoder_seek(LnvMediaVideoDecoder *decoder, int64_t ta
     }
     r = lnv_vid_check_thread_(decoder);
     if (r != LNV_OK) return r;
-    if (decoder->gpu != NULL && lnv_gpu_device_is_lost(decoder->gpu)) {
+    if (lnv_vid_gpu_is_lost_(decoder->gpu)) {
         return LNV_ERR_DEVICE_LOST;
     }
     return decoder->vtbl->seek(decoder, target_ns, mode, out_actual_ns);

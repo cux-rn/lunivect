@@ -58,12 +58,15 @@ static void fixture_path_(char *out, size_t cap, const char *name)
     snprintf(out, cap, "%s/%s", LNV_MEDIA_FIXTURES_DIR, name);
 }
 
+#if defined(LNV_HAS_GPU) && !defined(__APPLE__)
 static bool env_truthy_(const char *name)
 {
     const char *v = getenv(name);
     return v != NULL && v[0] != '\0' && strcmp(v, "0") != 0;
 }
+#endif
 
+#if defined(LNV_HAS_GPU)
 static LnvGpuDevice *create_test_gpu_(LnvContext *ctx, bool debug_layer)
 {
     LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
@@ -82,9 +85,11 @@ static LnvGpuDevice *create_test_gpu_(LnvContext *ctx, bool debug_layer)
     if (lnv_gpu_device_create(ctx, &dd, &dev) != LNV_OK) return NULL;
     return dev;
 }
+#endif
 
 /* ---- 1. Video capability probing & thread guards -------------------------------------------- */
 
+#if defined(LNV_HAS_GPU)
 typedef struct CapsThreadArg_ {
     LnvContext   *ctx;
     LnvGpuDevice *gpu;
@@ -104,6 +109,7 @@ static void caps_wrong_thread_fn_(void *user)
     a->res_single = lnv_media_video_caps(a->ctx, a->gpu, &q, &caps);
     a->res_list = lnv_media_video_caps_list(a->ctx, a->gpu, NULL, 0u, &cnt);
 }
+#endif
 
 static void test_media_video_caps(void)
 {
@@ -112,7 +118,6 @@ static void test_media_video_caps(void)
     uint32_t count = 0u;
     LnvMediaVideoCapsQuery q;
     LnvMediaVideoCaps single;
-    LnvGpuDevice *gpu = NULL;
 
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
 
@@ -139,24 +144,28 @@ static void test_media_video_caps(void)
     q.bit_depth = 12u;
     LNV_CHECK_EQ_INT(lnv_media_video_caps(ctx, NULL, &q, &single), LNV_ERR_INVALID_ARGUMENT);
 
+#if defined(LNV_HAS_GPU)
     /* With GPU: owner thread succeeds, worker thread returns LNV_ERR_WRONG_THREAD. */
-    gpu = create_test_gpu_(ctx, false);
-    if (gpu != NULL) {
-        CapsThreadArg_ arg;
-        LnvThread *th = NULL;
-        q.bit_depth = 8u;
-        LNV_CHECK_EQ_INT(lnv_media_video_caps(ctx, gpu, &q, &single), LNV_OK);
-        LNV_CHECK_EQ_INT(lnv_media_video_caps_list(ctx, gpu, caps, 5u, &count), LNV_OK);
+    {
+        LnvGpuDevice *gpu = create_test_gpu_(ctx, false);
+        if (gpu != NULL) {
+            CapsThreadArg_ arg;
+            LnvThread *th = NULL;
+            q.bit_depth = 8u;
+            LNV_CHECK_EQ_INT(lnv_media_video_caps(ctx, gpu, &q, &single), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_media_video_caps_list(ctx, gpu, caps, 5u, &count), LNV_OK);
 
-        memset(&arg, 0, sizeof(arg));
-        arg.ctx = ctx;
-        arg.gpu = gpu;
-        LNV_REQUIRE(lnv_thread_create(lnv_context_allocator(ctx), caps_wrong_thread_fn_, &arg, "vidcaps", &th) == LNV_OK);
-        lnv_thread_join(th);
-        LNV_CHECK_EQ_INT(arg.res_single, LNV_ERR_WRONG_THREAD);
-        LNV_CHECK_EQ_INT(arg.res_list, LNV_ERR_WRONG_THREAD);
-        lnv_gpu_device_destroy(gpu);
+            memset(&arg, 0, sizeof(arg));
+            arg.ctx = ctx;
+            arg.gpu = gpu;
+            LNV_REQUIRE(lnv_thread_create(lnv_context_allocator(ctx), caps_wrong_thread_fn_, &arg, "vidcaps", &th) == LNV_OK);
+            lnv_thread_join(th);
+            LNV_CHECK_EQ_INT(arg.res_single, LNV_ERR_WRONG_THREAD);
+            LNV_CHECK_EQ_INT(arg.res_list, LNV_ERR_WRONG_THREAD);
+            lnv_gpu_device_destroy(gpu);
+        }
     }
+#endif
 
     lnv_context_destroy(ctx);
 }

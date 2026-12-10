@@ -54,8 +54,6 @@ static const GUID K_MF_VIDEO_VP90          = { 0x30395056, 0x0000, 0x0010, { 0x8
 static const GUID K_MF_VIDEO_VP80          = { 0x30385056, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
 static const GUID K_MF_VIDEO_AV01          = { 0x31305641, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
 static const GUID K_MFT_CAT_VIDEO_DECODER  = { 0xd6c02d4b, 0x6833, 0x45b4, { 0x97, 0x1a, 0x05, 0xa4, 0xb0, 0x4b, 0xab, 0x91 } };
-static const GUID K_MF_SR_D3D_MANAGER      = { 0xec822da2, 0xe1e9, 0x4b29, { 0xa0, 0xd8, 0x56, 0x3c, 0x71, 0x9f, 0x52, 0x69 } };
-static const GUID K_MF_RW_ENABLE_HW        = { 0xa634a91c, 0x822b, 0x41b9, { 0xa4, 0x94, 0x4d, 0xe4, 0x64, 0x36, 0x12, 0xb0 } };
 static const GUID K_MF_BYTESTREAM_CTYPE    = { 0xfc358289, 0x3cb6, 0x460c, { 0xa4, 0x24, 0xb6, 0x68, 0x12, 0x60, 0x37, 0x5a } };
 static const GUID K_IID_IUNKNOWN_          = { 0x00000000, 0x0000, 0x0000, { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
 static const GUID K_IID_IMFBYTESTREAM_     = { 0xad4c1b00, 0x4bf7, 0x422f, { 0x91, 0x75, 0x75, 0x66, 0x93, 0xd9, 0x13, 0x0d } };
@@ -63,9 +61,13 @@ static const GUID K_IID_IMFATTRIBUTES_     = { 0x2cd2d921, 0xc447, 0x44a7, { 0xa
 static const GUID K_IID_IMFDXGIBUFFER_     = { 0xe7174cfa, 0x1c9e, 0x48b1, { 0x88, 0x66, 0x62, 0x62, 0x26, 0xbf, 0xc2, 0x58 } };
 static const GUID K_IID_IMF2DBUFFER_       = { 0x7dc9d5f9, 0x9ed9, 0x44ec, { 0x9b, 0xbf, 0x06, 0x00, 0xbb, 0x58, 0x9f, 0xbb } };
 static const GUID K_IID_ID3D11TEX2D_       = { 0x6f15aaf2, 0xd208, 0x4e89, { 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c } };
+static const GUID K_GUID_NULL_             = { 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0 } };
+
+#if defined(LNV_HAS_GPU)
+static const GUID K_MF_SR_D3D_MANAGER      = { 0xec822da2, 0xe1e9, 0x4b29, { 0xa0, 0xd8, 0x56, 0x3c, 0x71, 0x9f, 0x52, 0x69 } };
+static const GUID K_MF_RW_ENABLE_HW        = { 0xa634a91c, 0x822b, 0x41b9, { 0xa4, 0x94, 0x4d, 0xe4, 0x64, 0x36, 0x12, 0xb0 } };
 static const GUID K_IID_ID3D11VIDEODEV_    = { 0x10ec4d5b, 0x975a, 0x4689, { 0xb9, 0xe4, 0xd0, 0xaa, 0xc3, 0x0f, 0xe3, 0x33 } };
 static const GUID K_IID_ID3D10MT_          = { 0x9b7e4e00, 0x342c, 0x4106, { 0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0 } };
-static const GUID K_GUID_NULL_             = { 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0 } };
 
 /* Standard D3D11 DXVA2 decoder profiles (d3d11.h). */
 static const GUID K_D3D11_DEC_H264_VLD     = { 0x1b81be68, 0xa0c7, 0x11d3, { 0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5 } };
@@ -74,6 +76,7 @@ static const GUID K_D3D11_DEC_HEVC_MAIN10  = { 0x107af0e0, 0xef1a, 0x4d19, { 0xa
 static const GUID K_D3D11_DEC_VP9_P0       = { 0x463707f8, 0xa1d0, 0x4585, { 0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e } };
 static const GUID K_D3D11_DEC_VP9_P2       = { 0xa4c749ef, 0x6ecf, 0x48aa, { 0x84, 0x48, 0x50, 0xa7, 0xa1, 0x16, 0x5f, 0xf7 } };
 static const GUID K_D3D11_DEC_AV1_P0       = { 0xb8be4ccb, 0xcf53, 0x46ba, { 0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a } };
+#endif
 
 typedef HRESULT (WINAPI *PFN_V_MFStartup_)(ULONG, DWORD);
 typedef HRESULT (WINAPI *PFN_V_MFShutdown_)(void);
@@ -199,6 +202,7 @@ static bool win_mf_has_video_mft_(WinMfVidRt_ *rt, const GUID *subtype)
     return count > 0u;
 }
 
+#if defined(LNV_HAS_GPU)
 static bool win_d3d11_is_mt_protected_(ID3D11Device *d3d)
 {
     ID3D10Multithread *mt = NULL;
@@ -242,6 +246,7 @@ static bool win_d3d11_has_dxva_profile_(ID3D11Device *d3d, LnvMediaCodec codec, 
     ID3D11VideoDevice_Release(vdev);
     return found;
 }
+#endif /* LNV_HAS_GPU */
 
 void lnv_media_mf_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
                                     const LnvMediaVideoCapsQuery *query,
@@ -265,6 +270,7 @@ void lnv_media_mf_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
     }
     win_vcom_leave_(&com);
 
+#if defined(LNV_HAS_GPU)
     if (gpu != NULL && lnv_gpu_device_backend(gpu) == LNV_GPU_BACKEND_D3D11) {
         ID3D11Device *d3d = lnv_gpu_d3d11_device(gpu);
         LnvGpuCaps gcaps;
@@ -275,6 +281,10 @@ void lnv_media_mf_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
             has_dxva = win_d3d11_has_dxva_profile_(d3d, query->codec, bd);
         }
     }
+#else
+    (void)gpu;
+    (void)bd;
+#endif
 
     if (has_mft) {
         if (query->codec != LNV_MEDIA_CODEC_AV1 || has_dxva) {
@@ -620,6 +630,7 @@ static void win_mf_gpu_frame_release_(LnvMediaVideoFrame *frame)
 LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpuDevice *gpu,
                                          struct ID3D11Texture2D *dst_nv12)
 {
+#if defined(LNV_HAS_GPU)
     WinMfGpuSurface_ *surf;
     ID3D11DeviceContext *dctx;
     if (frame == NULL || gpu == NULL || dst_nv12 == NULL) return LNV_ERR_INVALID_ARGUMENT;
@@ -633,6 +644,10 @@ LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpu
     ID3D11DeviceContext_CopySubresourceRegion(dctx, (ID3D11Resource *)dst_nv12, 0u, 0u, 0u, 0u,
                                               (ID3D11Resource *)surf->tex, surf->subresource_index, NULL);
     return LNV_OK;
+#else
+    (void)frame; (void)gpu; (void)dst_nv12;
+    return LNV_ERR_UNSUPPORTED;
+#endif
 }
 
 /* ---- MF Video Decoder Instance -------------------------------------------------------------- */
@@ -675,6 +690,7 @@ static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec,
     hr = im->rt.p_MFCreateAttributes(&attrs, 4u);
     if (FAILED(hr)) return hr;
 
+#if defined(LNV_HAS_GPU)
     if (enable_dxva && dec->gpu != NULL && im->rt.p_MFCreateDXGIDeviceManager != NULL) {
         ID3D11Device *d3d = lnv_gpu_d3d11_device(dec->gpu);
         UINT token = 0u;
@@ -694,6 +710,9 @@ static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec,
             }
         }
     }
+#else
+    (void)enable_dxva;
+#endif
 
     hr = im->rt.p_MFCreateSourceReaderFromByteStream((IMFByteStream *)im->bs, attrs, &im->reader);
     IMFAttributes_Release(attrs);
@@ -1016,6 +1035,7 @@ LnvResult lnv_media_mf_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVi
     if (want_hw) {
         if (desc->gpu == NULL) {
             fb = LNV_MEDIA_HW_FALLBACK_NO_GPU;
+#if defined(LNV_HAS_GPU)
         } else if (lnv_gpu_device_backend(desc->gpu) != LNV_GPU_BACKEND_D3D11) {
             fb = LNV_MEDIA_HW_FALLBACK_API_MISMATCH;
         } else {
@@ -1027,6 +1047,11 @@ LnvResult lnv_media_mf_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVi
                 try_dxva = true;
             }
         }
+#else
+        } else {
+            fb = LNV_MEDIA_HW_FALLBACK_NO_GPU;
+        }
+#endif
     }
 
     if (!try_dxva && want_hw && !desc->allow_software_fallback) {
