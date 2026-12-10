@@ -1,0 +1,32 @@
+--! lnvl 1
+{ Panel;
+    id = "profileCard";
+    width = 380;
+    dataContext = "user";
+    padding = 14;
+    cornerRadius = 8;
+    background = theme "color.surface";
+
+    { Column;
+        id = "profileColumn";
+        width = "100%";
+        gap = 6;
+
+        { Text;
+            id = "userName";
+            text = bind "name";
+            fontSize = 16;
+            fontWeight = 700;
+        };
+        { Text;
+            id = "userRole";
+            text = bind "role";
+            fontSize = 12;
+        };
+        { Text;
+            id = "userPoints";
+            text = bind "fmt('{0} pts', score)";
+            fontSize = 12;
+        };
+    };
+}

@@ -1,0 +1,89 @@
+--! lnvl 1
+{ Dock;
+    id = "inspectorDock";
+    width = "100%";
+    height = "100%";
+    lastChildFill = true;
+
+    { Row;
+        id = "crumbBar";
+        ["Dock.side"] = "top";
+        height = 38;
+        padding = { 4, 12, 4, 12 };
+        gap = 8;
+        crossAlign = "center";
+
+        { Button; id = "navBackBtn"; text = "Back"; command = cmd "nav.back"; };
+        { Button; id = "navRefreshBtn"; text = "Refresh"; command = cmd "nav.refresh"; };
+        { Text;
+            id = "crumbText";
+            text = bind "nav.path";
+            fontSize = 12;
+        };
+    };
+
+    { Panel;
+        id = "propDrawer";
+        ["Dock.side"] = "right";
+        width = 260;
+        padding = 12;
+
+        { Column;
+            id = "propColumn";
+            width = "100%";
+            gap = 10;
+
+            { Text;
+                id = "propName";
+                text = bind "inspect.name";
+                fontSize = 15;
+                fontWeight = 700;
+            };
+            { Switch;
+                id = "lockSwitch";
+                text = "Lock asset";
+                checked = bind { "inspect.locked", mode = "twoway" };
+                onChange = "onToggleLock";
+            };
+        };
+    };
+
+    { Row;
+        id = "jobBar";
+        ["Dock.side"] = "bottom";
+        height = 32;
+        padding = { 4, 12, 4, 12 };
+        gap = 8;
+        crossAlign = "center";
+
+        { ProgressBar;
+            id = "jobProgress";
+            width = "fill";
+            height = 6;
+            min = 0;
+            max = 100;
+            value = bind "job.pct";
+        };
+    };
+
+    { ScrollView;
+        id = "canvasScroll";
+        ["Dock.side"] = "fill";
+        width = "100%";
+        height = "100%";
+
+        { Column;
+            id = "canvasColumn";
+            width = "100%";
+            padding = 16;
+            gap = 8;
+
+            { Text;
+                id = "canvasHeading";
+                text = "Media Inspector";
+                fontSize = 20;
+                fontWeight = 700;
+            };
+        };
+    };
+}

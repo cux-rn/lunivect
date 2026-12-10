@@ -484,6 +484,32 @@ if(TARGET Lunivect::LayoutSyntax)
             set_tests_properties(layout.cli.layoutc PROPERTIES TIMEOUT 120 LABELS "unit")
         endif()
     endif()
+    if(TARGET lnvl_ls_core AND NOT ANDROID)
+        add_executable(lnv_layout_lsp_tests
+            layout/layout_lsp_main.c
+            layout/test_layout_lsp.c
+            unit/lnv_test_runner.c)
+        target_include_directories(lnv_layout_lsp_tests PRIVATE unit)
+        target_link_libraries(lnv_layout_lsp_tests PRIVATE lnvl_ls_core)
+        if(WIN32)
+            target_compile_definitions(lnv_layout_lsp_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_libraries(lnv_layout_lsp_tests PRIVATE m)
+        endif()
+        lnv_apply_defaults(lnv_layout_lsp_tests)
+        add_test(NAME layout.lsp COMMAND lnv_layout_lsp_tests layout.lsp.)
+        set_tests_properties(layout.lsp PROPERTIES TIMEOUT 120 LABELS "unit")
+
+        if(TARGET lnvl-ls)
+            find_package(Python3 COMPONENTS Interpreter)
+            if(Python3_Interpreter_FOUND)
+                add_test(NAME layout.lsp.e2e
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/layout/test_lnvl_ls.py"
+                            "$<TARGET_FILE:lnvl-ls>")
+                set_tests_properties(layout.lsp.e2e PROPERTIES TIMEOUT 120 LABELS "unit")
+            endif()
+        endif()
+    endif()
 endif()
 # ---- Layout v1 runtime, binding VM, hot reload & dual-path Golden (T3-LAY-03, RFC-0015 §6) ----
 if(TARGET Lunivect::Layout)
@@ -775,6 +801,10 @@ if(TARGET Lunivect::LayoutSyntax)
     list(APPEND LNV_FUZZ_TARGETS layout_syntax layout_bind)  # T3-LAY-01, T3-LAY-02
     set(LNV_FUZZ_LIB_layout_syntax Lunivect::LayoutSyntax)
     set(LNV_FUZZ_LIB_layout_bind Lunivect::LayoutSyntax)
+endif()
+if(TARGET lnvl_ls_core)
+    list(APPEND LNV_FUZZ_TARGETS lnvl_lsp)                   # T4-LSP-01
+    set(LNV_FUZZ_LIB_lnvl_lsp lnvl_ls_core)
 endif()
 if(TARGET Lunivect::Layout)
     list(APPEND LNV_FUZZ_TARGETS layout_binary)              # T3-LAY-03

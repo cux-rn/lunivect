@@ -1,0 +1,82 @@
+--! lnvl 1
+{ TabView;
+    id = "diagTabs";
+    width = "100%";
+    height = "100%";
+    tabPlacement = "bottom";
+    selectedIndex = 1;
+    onTabChange = "onTabChanged";
+
+    { Column;
+        id = "overviewTab";
+        ["TabView.title"] = "Overview";
+        width = "100%";
+        padding = 16;
+        gap = 8;
+
+        { Text;
+            id = "overviewSummary";
+            text = bind "fmt('Engine {0} - {1} active streams', diag.engineVersion, diag.streamCount)";
+            fontSize = 14;
+        };
+    };
+
+    { Column;
+        id = "diagTab";
+        ["TabView.title"] = "Diagnostics";
+        width = "100%";
+        padding = 16;
+        gap = 12;
+
+        { Row;
+            id = "diagTopRow";
+            width = "100%";
+            gap = 12;
+            crossAlign = "center";
+
+            { Switch;
+                id = "traceSwitch";
+                text = "Realtime tracing";
+                checked = bind { "diag.tracing", mode = "twoway" };
+            };
+            { Text;
+                id = "latencyLabel";
+                text = bind "fmt('{0} ms', round(diag.latencyMs))";
+                fontSize = 12;
+            };
+        };
+        { ProgressBar;
+            id = "ringFillBar";
+            width = "100%";
+            height = 6;
+            min = 0;
+            max = 100;
+            value = bind "diag.ringPct";
+        };
+        { Text;
+            id = "dropsLabel";
+            text = bind "fmt('Drops: {0}', diag.drops)";
+            fontSize = 12;
+        };
+    };
+
+    { Column;
+        id = "changelogTab";
+        ["TabView.title"] = "Changelog";
+        width = "100%";
+        padding = 16;
+        gap = 6;
+
+        { Text;
+            id = "changelogHeading";
+            text = "Release Notes";
+            fontSize = 15;
+            fontWeight = 700;
+        };
+        { Text;
+            id = "changelogBody";
+            text = "Phase 3: Layout v1 compiler, virtualized ListView, BITPERFECT audio output and FFT taps.";
+            fontSize = 12;
+        };
+    };
+}

@@ -83,7 +83,7 @@
 | Layout | 词法、语法、无损 Green-Red CST、增量解析、格式化与 `specs/layout.ebnf` v1.0 Normative（`Lunivect::LayoutSyntax`，Core-only，T3-LAY-01，RFC-0015） | done（PR #116，CI；`layout.syntax` 333 正例 + 320+ 负例 + 120 步增量等价 + 格式化幂等 + 60 步 OOM 零泄漏、`fuzz_layout_syntax` 与 CI Lua 5.4/5.5.1 `load()` 校验） | 3 |
 | Layout | 语义分析、20 种类型/7 内建/绑定字节码编译器与静态验证器、`.lnvlb` v1 二进制编码/不可信解码（`specs/lnvlb-format.md`）、`layoutc` CLI 与 `schemas/layout.schema.json`（Core-only，T3-LAY-02，RFC-0015） | done（PR #118、#121，CI；全 `LNVL3xxx`–`6xxx` 正反例、14 函数绑定与跨平台 `fmt` `%.14g` 指数规整、`.lnvlb` 往返与安全拒载、`layout.cli.layoutc`、`fuzz_layout_bind`、KI-053 10k 行解析 16.87 ms ≤ 20 ms 与 `$ref` schema；v1 限制：单条模型路径最多一个动态下标） | 3 |
 | Layout | 运行时加载器（`include/lunivect/layout.h`）、差量热重载与绑定求值器（T3-LAY-03） | done（PR #119，CI；`Lunivect::Layout`、`ui.h` 路径查找/命名处理器与 `LnvStore` `[index]` 路径及 `[` 边界通知、14 函数有界 VM 稳态 0 堆分配、`Repeat`/`when`/`Component`/`Theme`、差量热重载保留 `TextField`/`ScrollView`/焦点及 OOM 多文档保活零 UAF 收敛、`.lnvl == .lnvlb` 离屏逐像素一致、1000 节点 `.lnvlb` Release 实测 1.62–1.65 ms、`examples/layout-demo/` 与 `fuzz_layout_binary`） | 3 |
-| Layout | 语言服务器 `lnvl-ls`（LSP） | not started | 4 |
+| Layout | 语言服务器 `lnvl-ls`（LSP，T4-LSP-01，ADR-0017） | implemented (untested on Linux/macOS；PR #139 + PR 2/2：`tools/lnvl-ls/` 独立零图形 stdio JSON-RPC 2.0、`utf-8`/`utf-16` 位置协商、精确 `int64` `id`、增量诊断/QuickFix/格式化/补全/悬停/跳转定义/重命名/语义高亮/颜色装饰、`layout.lsp`、`layout.lsp.e2e` 与 `fuzz_lnvl_lsp`；`B-LSP-INC` ≤ 20 ms 归 `T4-BENCH-04`) | 4 |
 | App | `lnv_app_*`/`lnv_window_*`（RFC-0003）：平台 + 一个 GPU 设备、每窗口交换链、09 §2 的单线程循环（帧外等名额 → 采样输入 → 逐窗口渲染）、`ON_DEMAND`/`CONTINUOUS` 与回调请求的动画帧、空闲时无超时睡眠、交换链跟随像素尺寸、回调中销毁窗口、关闭/退出的默认处理、任意线程 `lnv_app_quit`/`lnv_app_wake` | done（PR #16、#41，CI：`app.args`；`conformance.app` 8 项在 Windows、Linux 的 Xvfb/weston 与 macOS（Metal）上通过；本机 Windows 空闲 500 ms 只唤醒 1 次（退出）、0 帧） | 1 |
 | App | 实时调整尺寸时渲染（Windows 模态循环） | implemented（`conformance.app.live_resize` 注入事件；真实拖动人工验收，KI-026） | 1 |
 | App | 设备丢失自动恢复（RFC-0001）：`LNV_EVENT_GPU_DEVICE_LOST` → 恢复（驱动重置中每 250 ms 重试）→ `_RESTORED`；后端不能恢复时 run/poll 返回 `LNV_ERR_DEVICE_LOST` | done（PR #16、#29、#41，CI：`conformance.app.device_loss`：D3D11/WARP、Linux 上的 Vulkan/lavapipe 与 macOS 上的 Metal 都自动恢复并继续出帧） | 1 |
@@ -109,7 +109,7 @@
 | Studio | 独立项目（Layout v1 冻结后按独立计划开工） | not started | 独立 |
 | 工具 | 合并发行版生成器 `tools/amalgamate`（T1-AMAL-01）：配置档 `core`、`render2d`（Core + GPU），`lunivect.h`/`lunivect.c`/`lunivect_config.h`、每个 GPU 后端一个文件（`d3d11.c`/`vulkan.c`/`metal.m` 与 `lunivect_gpu_{d3d11,vulkan,metal}.h`）、第三方依赖与声明、可复现 | done（PR #18、#40、#42，CI：`amal.*` 在 Windows（MSVC、clang-cl）、Linux（gcc、clang、ASan/UBSan、TSan）与 macOS（clang）上通过：Core 13 组、GPU validate/frames 与 D3D11/Vulkan/Metal（含嵌入接口）渲染、可复现；C 源码 C17 与 C++17 双编译） | 1 |
 | 工具 | 合并发行版的 `ui`、`full` 配置档 | not started | 4+ |
-| 工具 | 元数据生成管线 `tools/metagen`（控件表、Schema、文档、`SKILL.md`/`llms.txt`）与 `tools/layoutc` CLI（`check`/`build`/`fmt`） | done（`metagen` PR #81/#96、`layoutc` PR #118，CI）；`lunivect` CLI 与 `lnvl-ls` LSP `not started` | 2–4 |
+| 工具 | 元数据生成管线 `tools/metagen`（控件表、Schema、文档、`SKILL.md`/`llms.txt`）、`tools/layoutc` CLI（`check`/`build`/`fmt`）与 `tools/lnvl-ls` LSP | `metagen`（PR #81/#96）、`layoutc`（PR #118）done（CI）；`lnvl-ls` `implemented (untested on Linux/macOS)`；`lunivect` CLI `not started` | 2–4 |
 | 工具 | 仓库守卫 `tools/checks/check_repo.py`：编码/行尾、越界 include、poc 隔离、公共头不含 OS 头、TODO 编号、SPDX | done (CI) | 1 |
 | 工具 | 仓库守卫：模块依赖图（`modules.json` 无环；源码/公共头/CMake 链接只用已声明依赖）、生成物一致性框架、每项检查的违规自测 | done (CI) | 1 |
 | 工具 | 仓库守卫第 9 项：`LNV_ERR_NOT_IMPLEMENTED` 登记与代码一致（`tools/checks/not_implemented.py`，未登记或过期的行都让 CI 失败） | done（PR #19，CI：Repository checks 运行第 9 项与 3 项自测） | 1 |
