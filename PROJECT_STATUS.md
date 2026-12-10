@@ -1,39 +1,43 @@
 # 项目状态
 
-> 更新：2026-12-04 · 更新者：Claude
+> 更新：2026-12-10 · 更新者：Neon（只记录 `main` 已合并事实；待合 PR 与人工验收项单独标注）
 
 | 项 | 状态 |
 |---|---|
-| 当前阶段 | **Phase 1（地基）已完成**（例外见下方"Phase 1 DoD"）。**Phase 2** 的任务书已签发：`docs/tasks/phase2-taskbook.md`，Neon（Gemini）主要开发，Claude 或 GPT/Codex 审查；技术方向由 Claude 决定（DECISIONS 2026-12-04） |
+| 当前阶段 | **Phase 1、Phase 2、Phase 3 核心开发任务均已合并至 `main` 且 CI 全绿**（最后合并：PR #120；遗留收尾 PR #121 与 `T3-AI-02` PR #122 已审查通过并打 `merge-on-green`，待 CI 自动合并）。人工/硬件验收项标记为 `blocked (待负责人验收)`。**Phase 4 任务书草稿**已起草：`docs/tasks/phase4-taskbook.md`（待 Claude 审定）。`ROADMAP.md` 中“Phase 4 后是否插入 Phase 4S（1.0 稳定化）”的 R-01 仍为**待定** |
 | 仓库 | <https://github.com/cux-rn/lunivect>，2026-12-04 起公开（负责人决定）；外部贡献者的 fork PR 运行工作流需要批准，也不自动合并 |
-| 模块 | Core、GPU（RHI 公共层 + D3D11 + Vulkan，嵌入与设备恢复）、Platform（SDL3 + host）、Image（PNG/JPEG，Wuffs）、App（主循环与帧调度）。Render2D、Text、UI、Layout、Animation、Audio、Media 等 not started（Text 用的 FreeType、HarfBuzz、SheenBidi、libunibreak 已入库，T2-DEP-01，PR #25） |
-| 工具 | shaderc（DXBC/SPIR-V/MSL）、Golden、依赖清单与校验（`tools/deps`）、合并发行版（`tools/amalgamate`）、仓库守卫（9 项检查，含 `NOT_IMPLEMENTED` 登记）、API 参考生成、图标导出（`tools/brand`）、基准框架（`tools/bench`）、Android 设备运行器、CI 全绿自动合并 |
-| 示例 | `examples/hello-quad`、`examples/embed-d3d11`、`examples/embed-vulkan` |
-| CI | Windows × 4、Linux × 4（含 X11/Wayland 一致性测试）、Android 交叉编译、fuzz 冒烟、仓库检查（含各工具自测、spirv-val、图标导出）、macOS 上编译 MSL（只在着色器变化时）；打 `merge-on-green` 标签的 PR 全绿后自动合并 |
-| 本机验证 | Windows x64 四种配置；RTX 4070 与 WARP、lavapipe；小米 14 Pro（Android，设备测试不在 CI，KI-010） |
-| PoC | 由 Phase 1 实现回答的已补记（`docs/poc/results/phase0b-answered-by-phase1.md`）；文本栈、布局、彩色 Emoji、音频、媒体与 PoC-3 剩余部分交接 |
-| 许可证 | MIT（ADR-0009）；第三方依赖见 `THIRD_PARTY_NOTICES.txt` |
-| 名称可用性 | 网络、GitHub、域名、包仓库未发现冲突；商标数据库未查成，注册商标前要正式检索（BRAND.md §9，KI-001） |
+| 已合并模块 | **Core**、**Image**（Wuffs PNG/JPEG）、**Platform**（SDL3 + Host + Windows 自定义标题栏子类）、**GPU**（RHI 公共层 + D3D11 + Vulkan + Metal，含嵌入、设备丢失恢复、2D 纹理数组、GPU 计时）、**Render2D**（图元/路径/裁剪/图层/自定义着色器/灰度与彩色字形）、**Text**（FreeType + HarfBuzz `hb-ot` + SheenBidi + libunibreak，含 COLRv1/COLRv0/CBDT/sbix 彩色字形）、**Animation**（基础：缓动/解析弹簧/OKLab/关键帧/多时钟驱动）、**UI**（核心 + Phase 2 14 个基础控件 + Phase 3 `ListView`/`SplitView`/`Menu`/`Dialog`/`TabView`）、**App**（承载 UI 与自定义标题栏）、**Audio**（miniaudio 低层 + SpeexDSP 1.2.1 + Signalsmith Stretch 1.4.0 + KISS FFT 131.2.0；4 模式/`BITPERFECT`/EQ/限幅/变速变调/频谱/波形/BPM）、**Media**（Layer 1 `dr_libs` + Layer 2 `xiph` 仅解码器 + Layer 3 平台框架 + 自研只读元数据 + `LnvMediaAudioFeeder`，关闭时零链接）、**Layout v1**（`Lunivect::LayoutSyntax` Core-only 词法/语法/语义/绑定字节码/`.lnvlb` + `layoutc` + `Lunivect::Layout` 运行时加载器与差量热重载）。Animation 时间线、Windows UIA 无障碍、`lnvl-ls` LSP、Media 视频部分、Game2D、Render3D 等 `not started` |
+| 工具 | `tools/shaderc`（DXBC/SPIR-V/MSL + Render2D 自定义着色器）、`tools/metagen`（控件表/Schema/文档/`SKILL.md`/`llms.txt`）、`tools/layoutc`（`check`/`build`/`fmt`）、Golden 框架（D3D11/Vulkan/Metal 三后端）、`tools/deps`、`tools/amalgamate`、`tools/checks/check_repo.py`（含 `NOT_IMPLEMENTED` 登记与冲突标记守卫）、`tools/docs/api_reference.py`、`tools/brand/export.py`、`tools/bench`（含 Phase 1–3 基准套件与 Linux 采集）、Android 设备运行器、CI 全绿自动合并 |
+| 应用与示例 | `apps/gallery`（Gallery v1）、`apps/player-demo`（2 万首合成曲库 + 波形/FFT + Audio/Media/Layout 验证播放器）、`examples/hello-quad`、`examples/embed-d3d11`、`examples/embed-vulkan`、`examples/hello-ui`、`examples/embed-ui`、`examples/layout-demo` |
+| CI | Windows × 4（MSVC Debug/Release/ASan、clang-cl Debug）、Linux × 4（GCC Release、Clang Debug 含 X11/Wayland 与 Lua 5.4/5.5.1 正例校验、ASan+UBSan、TSan）、macOS（`macos-clang-debug`，Metal）、Android arm64 交叉编译（NDK r30 + `shared.exports`）、libFuzzer 60 s 冒烟（含 Image/Text/UI/Render2D/Media/Layout 目标）、Repository checks；打 `merge-on-green` 标签的 PR 全绿后自动合并 |
+| 许可证 | MIT（ADR-0009）；第三方依赖清单与声明见 `third_party/MANIFEST.json` 与 `THIRD_PARTY_NOTICES.txt` |
+| 名称可用性 | 网络、GitHub、域名、包仓库未发现冲突；商标数据库未查成，注册商标前需正式检索（BRAND.md §9，KI-001） |
 
-## Phase 1 DoD（`docs/tasks/phase1-taskbook.md`）逐项
+## Phase 3 DoD（`docs/tasks/phase3-taskbook.md`）逐项
 
-| 条目 | 状态 |
-|---|---|
-| 全部任务验收通过，CI 全绿 | 是；T1-DEP-01 的文本栈依赖推迟到 Phase 2，并入 T2-DEP-01（负责人 2026-12-04 确认下载）；其余 Phase 1 任务都已合并且 CI 全绿（最后一个是 PR #21） |
-| hello-quad 在 Windows（D3D11、Vulkan）与 Linux（Vulkan）运行；embed 示例通过状态契约测试 | 是（CI；本机另在 RTX 4070 上） |
-| ASan/UBSan/TSan 零报告；fuzz 冒烟通过 | 是（CI 的 Linux sanitizer 任务与 fuzz 任务） |
-| 基准报告：R1 + 至少一台非 NVIDIA 设备 | **部分**：开发机（RTX 4070）报告在 `reports/`：体积 1.69 MB、框架内存增量 4.38 MiB 在预算内，热启动 489 ms 超出 150 ms 预算，基线本身 374 ms（KI-030）；没有非 NVIDIA 设备，PresentMon/ETW 因无管理员权限未测量（KI-029）。**例外已确认**（Claude 按负责人授权，DECISIONS 2026-12-04）；R2 设备到位后补测，热启动预算由 T2-BENCH-02 的分解数据决定 |
-| feature-matrix 与代码一致；HANDOFF 更新；KNOWN_ISSUES 如实 | 是（`NOT_IMPLEMENTED` 登记由 CI 核对） |
-| 负责人体验验收（DPI、尺寸调整、多窗口） | 并入 Phase 2 的 Gallery 体验验收（DECISIONS 2026-12-04）；`hello-quad --windows 2` 仍可随时试（KI-026） |
+| 条目 | 状态 | 说明 |
+|---|---|---|
+| Audio 核心与 DSP（`02-audio.md` §10）：实时安全零违规、100 次设备插拔、变速时钟误差 < 10 ms、离线 `BITPERFECT` | `done (CI)`（PR #114、#115） | 硬件 `BITPERFECT` 回采与变速变调盲听为 `blocked (待负责人验收)` |
+| Media 音频解码（Layer 1–3）、元数据解析、9 项 libFuzzer 60 s 冒烟与 `LNV_ENABLE_MEDIA=OFF` 零链接 | `done (CI)`（PR #117） | Windows/Linux/macOS 三桌面零链接与反证门禁已接入 CI |
+| Phase 3 五类扩展控件（`ListView`、`SplitView`、`Menu`/`ContextMenu`、`Dialog`、`TabView`）+ Gallery 页 + 三后端 Golden + 100 万行虚拟列表 | `done (CI)`（PR #107、#110） | `B-LIST-1M` 已合入基准报告（PR #120） |
+| Layout v1 文法冻结（`specs/layout.ebnf` Normative）、`layoutc`、`.lnvlb` 规范与加载器、热重载与 fuzz | `done (CI)`（PR #116、#118、#119） | KI-053（10k 行解析 ≤ 20 ms）与附加校验收尾在 PR #121（`merge-on-green` 待合并） |
+| 仓库内播放器验证应用 `apps/player-demo` 与 Phase 3 基准套件（`B-LIST-1M`/`B-LAYOUT-PARSE`/`B-AUDIO-DSP`） | `done (CI)`（PR #120） | D3D11/Vulkan/Metal 三后端 Golden 与功能/冒烟测试全绿；`player-demo` 体验验收与 Opus 独立项目迁移为 `blocked (待负责人验收)` |
+| `SKILL.md` v1 与 30 任务 AI 评测集（`T3-AI-02`） | `review`（PR #122，`merge-on-green` 待合并） | 已通过审查并打标签，CI 全绿后自动合并；外部付费多模型清单与额度待负责人决定 |
 
-## 需要负责人的事（技术决定由 Claude 作出，见 DECISIONS 2026-12-04）
-1. R2 级 Windows 设备（Intel Iris Xe 或 AMD 780M）：Phase 2 性能预算的主要考核等级（RK-04）；Mac 可选（Metal 以 CI 为准）。
-2. 确认下载 GameActivity：阻塞 T2-AND-02。
-3. 可选：基准的 PresentMon/ETW 数据，需要账户加入"Performance Log Users"组或管理员终端（KI-029）。
-4. Phase 2 末的 Gallery 体验验收。
+## 需要负责人的事（`blocked (待负责人验收)`）
 
-架构文档的非作者复核（T0-REVIEW）还没有做，可由 GPT/Codex 承担。
+1. **Phase 3 验收项**：
+   - `BITPERFECT` 硬件回采（SPDIF / USB 硬件环回校验 16/24-bit 逐样本一致）；
+   - 0.5×–2.0× 变速与 ±12 半音变调盲听评估；
+   - `apps/player-demo` 交互与播放体验验收；
+   - Opus 独立项目的仓库位置与迁移启动决定（`DECISIONS.md` R-18）。
+2. **Phase 2 遗留人工/硬件项**：
+   - Gallery 30 分钟交互体验验收（含真机中/日/韩 IME 复核，KI-025）；
+   - R2 级参考设备性能核对（Intel Iris Xe / AMD 780M，RK-04）；可选 PresentMon/ETW 测量（KI-029）。
+3. **路线图待定项**：
+   - **R-01（Phase 4 之后是否插入 Phase 4S 1.0 稳定化）**：目前仍为**待定**；
+   - 架构文档非作者复核（`T0-REVIEW`）与 AI 评测集付费多模型额度。
 
 ## 给接手者的起点
-- 先读 `HANDOFF.md` 顶部的"Phase 1 交接"一节，再读 `AGENTS.md`、`docs/tasks/phase2-taskbook.md`、`TASKS.md`。
-- 第一批（任务书 §2）：Neon 做 T2-GPU-01 与 T2-POC-T1（T2-DEP-01 由 Claude 做了，PR #25）；Claude 写 T2-RFC-01、T2-RFC-04、T2-RFC-03；GPT/Codex 可做 T2-MTL-01 或 T2-POC-3。
+- 先读 `HANDOFF.md` 顶部最新记录，再读 `AGENTS.md`、`TASKS.md` 与 `docs/tasks/phase4-taskbook.md`（待 Claude 审定）。
+- Phase 4 开工顺序（`phase4-taskbook.md` §2）：经 Claude 审定后，先执行 `PoC-8`（精确时间戳）与 `PoC-9`（MF + D3D11 NV12 零拷贝），再逐份推进 `ADR-0008`（修订）/`ADR-0017` 与 `RFC-0016`–`0020`。

@@ -4,6 +4,20 @@
 
 ---
 
+## 2026-12-10 · Neon · Phase 4 任务书草稿与 Phase 3 状态文档更新（分支 `neon/T4-PLAN-01-phase4-taskbook-and-p3-status`，基于并指向 `main`）
+
+状态：`in progress`（纯文档 PR：按 `ROADMAP.md` 与 `phase3-taskbook.md` 格式起草 `docs/tasks/phase4-taskbook.md` 草稿待 Claude 审定，并同步更新 `TASKS.md`、`PROJECT_STATUS.md`、`docs/status/feature-matrix.md` 反映截至 PR #120 已合并至 `main` 的真实状态，所有需负责人验收项标为 `blocked (待负责人验收)`；PR #121 与 #122 当前处于 `merge-on-green` 待 CI 自动合并，未提前写成已合并）。
+
+### 做了什么
+- **新增 `docs/tasks/phase4-taskbook.md`（v0.1 草稿，待 Claude 审定）**：
+  - 按 `phase3-taskbook.md` 结构覆盖 `ROADMAP.md` Phase 4 全部条目与 DoD：Animation 时间线（`T4-ANIM-02`）、Windows 无障碍 UIA（`T4-A11Y-01`）、Layout v1 LSP `lnvl-ls`（`T4-LSP-01`）、精确输入时间戳 Raw Input/HID（`T4-PLAT-04`）、背景视频与 `VideoView`（`T4-MED-02`）、Game2D（`T4-G2D-01`）、Lunivect Rhythm 原创 4K 音游（`T4-VAL-02`）、Opus 迁移收尾（`T4-VAL-03`）与 Phase 4 基准套件（`T4-BENCH-04`）；
+  - 列出前置 `PoC-8`/`PoC-9`、ADR（修订 `ADR-0008` 转 Accepted + 新增 `ADR-0017`）与 5 份 RFC（`RFC-0016`–`0020`）各自“必须决定的事”，不在任务书中预设任何公共 API；
+  - 明确将 `ROADMAP.md` 中“Phase 4 后是否插入 Phase 4S（1.0 稳定化）”的 R-01 标注为**待定**。
+- **更新 Phase 3 状态文档**：
+  - `TASKS.md`、`PROJECT_STATUS.md`、`docs/status/feature-matrix.md`：更新至 `main` 截至 PR #120 的已合并事实（`T3-LAY-02` #118、`T3-LAY-03` #119、`T3-VAL-01` #120、`T3-AUD-01/02` #114/#115、`T3-MED-01` #117、`T3-UI-03/04` #107/#110、`T3-LAY-01` #116），`BITPERFECT` 硬件回采、变速变调试听、`player-demo` 体验验收、Opus 迁移以及 Phase 2 遗留人工/硬件项均标为 `blocked (待负责人验收)`；保留 `feature-matrix.md` 末尾 `LNV_ERR_NOT_IMPLEMENTED` 登记表与代码严格一致。
+
+---
+
 ## 2026-12-09 · Neon · T3-VAL-01：`apps/player-demo` 播放器验证应用与 Phase 3 性能基准套件（`T3-BENCH-03`，分支 `neon/T3-VAL-01-player-demo-bench`，基于并指向 `neon/T3-LAY-03-layout-runtime`）
 
 状态：`in progress`（按 `docs/tasks/phase3-taskbook.md` T3-VAL-01 完成本仓库参考播放器 `apps/player-demo/`、三后端独立离屏 Golden、功能/冒烟测试与 Phase 3 基准套件 `B-LIST-1M`/`B-LAYOUT-PARSE`/`B-AUDIO-DSP` 接入 `tools/bench/bench.py` 并生成首份符合 Schema 且已匿名化的实测报告；本机 Windows `win-clang-debug`（`-Werror`）、`win-msvc-release`、`win-msvc-asan` 及 `test_bench.py` 16/16 全绿；三后端 Golden 参考图分别来自本机 D3D11 WARP、CI run `48433117171` `golden-linux-clang-debug`（lavapipe）与 CI run `48433117171` `golden-macos-clang-debug`（Metal），均已目视复核单行省略号显示正常，全矩阵待本轮推送后 CI 复核；硬件 `BITPERFECT` 回采、变速变调盲听与交互体验验收待负责人）。
