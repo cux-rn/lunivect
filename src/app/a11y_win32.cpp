@@ -1,17 +1,20 @@
 /*
- * Lunivect App - Windows UI Automation (UIA) COM Provider bridge (T4-A11Y-01 PR 1, RFC-0017 §4).
+ * Lunivect App - Windows UI Automation (UIA) COM Provider bridge (T4-A11Y-01 PR 3, RFC-0017 §2-§5).
  * SPDX-License-Identifier: MIT
  *
  * Strictly obeys RFC-0017 §4.2 invariants:
  *   1. Dynamic LoadLibraryW("UIAutomationCore.dll") + GetProcAddress (zero static uiautomationcore.lib import).
  *   2. UI thread must be COM STA; RPC_E_CHANGED_MODE disables bridge cleanly without calling CoUninitialize.
- *   3. Providers NEVER cache raw LnvUi* or LnvUiNode_*; they hold refcounted A11yBridgeCore + LnvNode handle.
+ *   3. Providers NEVER cache raw LnvUi* or LnvUiNode_*; they hold refcounted A11yBridgeCore + LnvSemanticId.
  *   4. ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading; NO SendMessageTimeoutW marshaling.
  *      Every COM method verifies GetCurrentThreadId() == core->owner_thread_id && !core->detached && core->ui != NULL,
  *      returning UIA_E_ELEMENTNOTAVAILABLE on any cross-thread direct call or after disconnect.
  *   5. Bridge converts LnvUi window DIP coordinates <-> UIA screen physical pixel coordinates via ClientToScreen + DPI.
  *   6. Teardown disconnects ONLY this window's intrusive live provider list via UiaDisconnectProvider
  *      (NEVER UiaDisconnectAllProviders).
+ *   7. Full RFC-0017 §4.3 pattern matrix (Invoke, Toggle, Value, RangeValue, Selection, SelectionItem,
+ *      Scroll, ScrollItem, ExpandCollapse, Window, Text/TextRange with Character/Word/Document units)
+ *      and incremental semantic observer events.
  */
 #if defined(_WIN32)
 
@@ -34,6 +37,7 @@
 #include <string.h>
 
 #include "a11y_win32_internal.h"
+#include "lunivect/text.h"
 
 namespace {
 
@@ -47,17 +51,22 @@ typedef HRESULT(WINAPI *FnUiaRaiseAutomationEvent)(IRawElementProviderSimple *, 
 typedef HRESULT(WINAPI *FnUiaRaiseAutomationPropertyChangedEvent)(IRawElementProviderSimple *, PROPERTYID, VARIANT,
                                                                   VARIANT);
 typedef HRESULT(WINAPI *FnUiaRaiseStructureChangedEvent)(IRawElementProviderSimple *, StructureChangeType, int *, int);
+typedef HRESULT(WINAPI *FnUiaRaiseNotificationEvent)(IRawElementProviderSimple *, NotificationKind,
+                                                     NotificationProcessing, BSTR, BSTR);
+typedef HRESULT(WINAPI *FnUiaGetReservedNotSupportedValue)(IUnknown **);
 
 struct UiaApi {
-    HMODULE                                 dll;
-    FnUiaReturnRawElementProvider           ReturnRawElementProvider;
-    FnUiaHostProviderFromHwnd               HostProviderFromHwnd;
-    FnUiaDisconnectProvider                 DisconnectProvider;
-    FnUiaClientsAreListening                ClientsAreListening;
-    FnUiaRaiseAutomationEvent               RaiseAutomationEvent;
+    HMODULE                                  dll;
+    FnUiaReturnRawElementProvider            ReturnRawElementProvider;
+    FnUiaHostProviderFromHwnd                HostProviderFromHwnd;
+    FnUiaDisconnectProvider                  DisconnectProvider;
+    FnUiaClientsAreListening                 ClientsAreListening;
+    FnUiaRaiseAutomationEvent                RaiseAutomationEvent;
     FnUiaRaiseAutomationPropertyChangedEvent RaiseAutomationPropertyChangedEvent;
-    FnUiaRaiseStructureChangedEvent         RaiseStructureChangedEvent;
-    bool                                    available;
+    FnUiaRaiseStructureChangedEvent          RaiseStructureChangedEvent;
+    FnUiaRaiseNotificationEvent              RaiseNotificationEvent;
+    FnUiaGetReservedNotSupportedValue        GetReservedNotSupportedValue;
+    bool                                     available;
 };
 
 static INIT_ONCE g_uia_once = INIT_ONCE_STATIC_INIT;
@@ -82,6 +91,10 @@ static BOOL CALLBACK uia_init_once_cb(PINIT_ONCE, PVOID, PVOID *)
         GetProcAddress(mod, "UiaRaiseAutomationPropertyChangedEvent"));
     g_uia.RaiseStructureChangedEvent =
         reinterpret_cast<FnUiaRaiseStructureChangedEvent>(GetProcAddress(mod, "UiaRaiseStructureChangedEvent"));
+    g_uia.RaiseNotificationEvent =
+        reinterpret_cast<FnUiaRaiseNotificationEvent>(GetProcAddress(mod, "UiaRaiseNotificationEvent"));
+    g_uia.GetReservedNotSupportedValue =
+        reinterpret_cast<FnUiaGetReservedNotSupportedValue>(GetProcAddress(mod, "UiaGetReservedNotSupportedValue"));
     g_uia.available = (g_uia.ReturnRawElementProvider != nullptr && g_uia.HostProviderFromHwnd != nullptr &&
                        g_uia.DisconnectProvider != nullptr);
     return TRUE;
@@ -93,18 +106,43 @@ static bool uia_ensure_loaded()
     return g_uia.available;
 }
 
-/* ---- UTF-8 -> BSTR helper ----------------------------------------------------------------------- */
+/* ---- UTF-8 -> BSTR helpers ---------------------------------------------------------------------- */
+
+static BSTR utf8_slice_to_bstr(const char *utf8, size_t byte_len)
+{
+    if (utf8 == nullptr || byte_len == 0u) {
+        return SysAllocStringLen(L"", 0u);
+    }
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, static_cast<int>(byte_len), nullptr, 0);
+    if (wlen <= 0) return SysAllocStringLen(L"", 0u);
+    BSTR b = SysAllocStringLen(nullptr, static_cast<UINT>(wlen));
+    if (b == nullptr) return nullptr;
+    (void)MultiByteToWideChar(CP_UTF8, 0, utf8, static_cast<int>(byte_len), b, wlen);
+    return b;
+}
 
 static BSTR utf8_to_bstr(const char *utf8)
 {
     if (utf8 == nullptr || utf8[0] == '\0') {
         return SysAllocStringLen(L"", 0u);
     }
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
-    if (wlen <= 0) return SysAllocStringLen(L"", 0u);
-    BSTR b = SysAllocStringLen(nullptr, static_cast<UINT>(wlen - 1));
+    return utf8_slice_to_bstr(utf8, strlen(utf8));
+}
+
+static BSTR masked_password_bstr(const char *utf8, size_t byte_len)
+{
+    if (utf8 == nullptr || byte_len == 0u) return SysAllocStringLen(L"", 0u);
+    size_t count = 0u;
+    size_t off = 0u;
+    while (off < byte_len) {
+        size_t next = lnv_text_next_grapheme(utf8, byte_len, off);
+        if (next <= off) break;
+        off = next;
+        count++;
+    }
+    BSTR b = SysAllocStringLen(nullptr, static_cast<UINT>(count));
     if (b == nullptr) return nullptr;
-    (void)MultiByteToWideChar(CP_UTF8, 0, utf8, -1, b, wlen);
+    for (size_t i = 0u; i < count; ++i) b[i] = L'*';
     return b;
 }
 
@@ -155,6 +193,7 @@ struct A11yBridgeCore {
     DWORD             owner_thread_id;
     float             scale_override;
     bool              detached;
+    bool              client_active;
     A11yNodeProvider *live_head;
     A11yNodeProvider *live_tail;
     uint32_t          live_count;
@@ -167,6 +206,18 @@ struct A11yBridgeCore {
         }
     }
 
+    bool usable_on_this_thread(LnvUi **out_ui) const
+    {
+        if (GetCurrentThreadId() != owner_thread_id) return false;
+        AcquireSRWLockShared(const_cast<SRWLOCK *>(&lock));
+        bool ok = (!detached && ui != nullptr);
+        LnvUi *u = ui;
+        ReleaseSRWLockShared(const_cast<SRWLOCK *>(&lock));
+        if (!ok) return false;
+        if (out_ui != nullptr) *out_ui = u;
+        return true;
+    }
+
     float current_scale() const
     {
         if (scale_override > 0.0f) return scale_override;
@@ -177,12 +228,673 @@ struct A11yBridgeCore {
         return 1.0f;
     }
 
+    bool should_raise_events() const
+    {
+        if (client_active) return true;
+        if (g_uia.ClientsAreListening != nullptr && g_uia.ClientsAreListening()) return true;
+        return false;
+    }
+
     void link_provider(A11yNodeProvider *p);
     void unlink_provider(A11yNodeProvider *p);
-    A11yNodeProvider *find_or_create_node(LnvNode node, bool is_root);
+    A11yNodeProvider *find_existing(LnvSemanticId id, bool is_root);
+    A11yNodeProvider *find_or_create_sem(LnvSemanticId id, bool is_root);
+    void disconnect_matching_node(LnvSemanticId id);
 };
 
-/* ---- COM UIA Provider (handles both Root FragmentRoot and child Fragment nodes) ----------------- */
+/* ---- ITextRangeProvider & ITextProvider tear-offs (RFC-0017 §4.3 OQ-3) -------------------------- */
+
+static bool read_textfield_value(LnvUi *ui, LnvSemanticId id, LnvSemanticInfo *out_info,
+                                 const char **out_text, size_t *out_len)
+{
+    *out_info = lnv_semantic_info_init();
+    if (lnv_ui_semantic_info(ui, id, out_info) != LNV_OK) return false;
+    const char *t = out_info->base.value_text != nullptr ? out_info->base.value_text : "";
+    *out_text = t;
+    *out_len = strlen(t);
+    return true;
+}
+
+static TextUnit effective_text_unit(TextUnit unit, bool is_password)
+{
+    /* Password fields must not expose word/line/paragraph boundaries derived from plaintext
+     * (which would reveal whitespace/punctuation positions and segment lengths); treat all
+     * non-Character units as Document. */
+    if (is_password && unit != TextUnit_Character) {
+        return TextUnit_Document;
+    }
+    return unit;
+}
+
+static unsigned char ascii_fold_lower(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c + ('a' - 'A')) : c;
+}
+
+static bool utf8_is_boundary(const char *s, size_t len, size_t off)
+{
+    if (off == 0u || off == len) return true;
+    return (static_cast<unsigned char>(s[off]) & 0xC0u) != 0x80u;
+}
+
+/* Case-folding for FindText currently covers ASCII letters ('A'-'Z' -> 'a'-'z');
+ * non-ASCII bytes are compared byte-for-byte in UTF-8. */
+static bool slice_equals_utf8(const char *a, const char *b, size_t n, bool ignore_case)
+{
+    if (!ignore_case) return memcmp(a, b, n) == 0;
+    for (size_t i = 0u; i < n; ++i) {
+        if (ascii_fold_lower(static_cast<unsigned char>(a[i])) !=
+            ascii_fold_lower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static HRESULT set_not_supported_variant(VARIANT *ret)
+{
+    VariantInit(ret);
+    if (g_uia.GetReservedNotSupportedValue != nullptr) {
+        IUnknown *unk = nullptr;
+        HRESULT hr = g_uia.GetReservedNotSupportedValue(&unk);
+        if (SUCCEEDED(hr) && unk != nullptr) {
+            ret->vt = VT_UNKNOWN;
+            ret->punkVal = unk;
+            return S_OK;
+        }
+        if (FAILED(hr)) return hr;
+    }
+    return E_NOTIMPL;
+}
+
+static bool is_textfield_readonly(const LnvSemanticInfo &info)
+{
+    return (info.base.states & (LNV_SEM_STATE_READ_ONLY | LNV_SEM_STATE_DISABLED)) != 0u;
+}
+
+static size_t step_unit_forward(const char *text, size_t len, size_t pos, TextUnit unit)
+{
+    if (pos >= len) return len;
+    switch (unit) {
+    case TextUnit_Character:
+        return lnv_text_next_grapheme(text, len, pos);
+    case TextUnit_Word:
+        return lnv_text_next_word(text, len, pos, nullptr);
+    case TextUnit_Format:
+    case TextUnit_Line:
+    case TextUnit_Paragraph:
+    case TextUnit_Page:
+    case TextUnit_Document:
+    default:
+        return len;
+    }
+}
+
+static size_t step_unit_backward(const char *text, size_t len, size_t pos, TextUnit unit)
+{
+    if (pos == 0u) return 0u;
+    switch (unit) {
+    case TextUnit_Character:
+        return lnv_text_prev_grapheme(text, len, pos);
+    case TextUnit_Word:
+        return lnv_text_prev_word(text, len, pos, nullptr);
+    case TextUnit_Format:
+    case TextUnit_Line:
+    case TextUnit_Paragraph:
+    case TextUnit_Page:
+    case TextUnit_Document:
+    default:
+        return 0u;
+    }
+}
+
+class A11yTextRangeProvider final : public ITextRangeProvider {
+public:
+    A11yBridgeCore *core_;
+    LnvSemanticId   id_;
+    size_t          start_;
+    size_t          end_;
+    LONG            ref_count_;
+
+    A11yTextRangeProvider(A11yBridgeCore *core, LnvSemanticId id, size_t start, size_t end)
+        : core_(core), id_(id), start_(start), end_(end < start ? start : end), ref_count_(1)
+    {
+        core_->add_ref();
+    }
+
+    ~A11yTextRangeProvider() { core_->release(); }
+
+    void clamp_to_len(size_t len)
+    {
+        if (start_ > len) start_ = len;
+        if (end_ > len) end_ = len;
+        if (end_ < start_) end_ = start_;
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override
+    {
+        if (ppv == nullptr) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITextRangeProvider)) {
+            *ppv = static_cast<ITextRangeProvider *>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&ref_count_)); }
+
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        LONG n = InterlockedDecrement(&ref_count_);
+        if (n == 0) {
+            delete this;
+            return 0u;
+        }
+        return static_cast<ULONG>(n);
+    }
+
+    HRESULT STDMETHODCALLTYPE Clone(ITextRangeProvider **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        A11yTextRangeProvider *c = new (std::nothrow) A11yTextRangeProvider(core_, id_, start_, end_);
+        if (c == nullptr) return E_OUTOFMEMORY;
+        *ret = c;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Compare(ITextRangeProvider *range, BOOL *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = FALSE;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (range == nullptr) return E_INVALIDARG;
+        A11yTextRangeProvider *other = static_cast<A11yTextRangeProvider *>(range);
+        if (other->id_.node.id != id_.node.id || other->id_.sub_id != id_.sub_id) return S_OK;
+        *ret = (other->start_ == start_ && other->end_ == end_) ? TRUE : FALSE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE CompareEndpoints(TextPatternRangeEndpoint endpoint, ITextRangeProvider *target_range,
+                                               TextPatternRangeEndpoint target_endpoint, int *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = 0;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (target_range == nullptr) return E_INVALIDARG;
+        A11yTextRangeProvider *other = static_cast<A11yTextRangeProvider *>(target_range);
+        size_t a = (endpoint == TextPatternRangeEndpoint_Start) ? start_ : end_;
+        size_t b = (target_endpoint == TextPatternRangeEndpoint_Start) ? other->start_ : other->end_;
+        *ret = (a < b) ? -1 : ((a > b) ? 1 : 0);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE ExpandToEnclosingUnit(TextUnit unit) override
+    {
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info;
+        const char *text = nullptr;
+        size_t len = 0u;
+        if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
+        clamp_to_len(len);
+
+        const TextUnit eff = effective_text_unit(unit, (info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u);
+        if (eff == TextUnit_Document || eff == TextUnit_Line || eff == TextUnit_Paragraph ||
+            eff == TextUnit_Page || eff == TextUnit_Format) {
+            start_ = 0u;
+            end_ = len;
+            return S_OK;
+        }
+        if (len == 0u) {
+            start_ = 0u;
+            end_ = 0u;
+            return S_OK;
+        }
+        size_t anchor = start_ < len ? start_ : step_unit_backward(text, len, len, eff);
+        if (eff == TextUnit_Character) {
+            /* Snap anchor to grapheme start if mid-grapheme. */
+            size_t next = lnv_text_next_grapheme(text, len, anchor);
+            size_t prev = (next > 0u) ? lnv_text_prev_grapheme(text, len, next) : 0u;
+            start_ = prev;
+            end_ = next;
+        } else if (eff == TextUnit_Word) {
+            size_t next = lnv_text_next_word(text, len, anchor, nullptr);
+            size_t prev = (next > 0u) ? lnv_text_prev_word(text, len, next, nullptr) : 0u;
+            if (prev > anchor && anchor > 0u) {
+                prev = lnv_text_prev_word(text, len, anchor, nullptr);
+                next = lnv_text_next_word(text, len, prev, nullptr);
+            }
+            start_ = prev;
+            end_ = next;
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE FindAttribute(TEXTATTRIBUTEID attr_id, VARIANT val, BOOL /*backward*/,
+                                            ITextRangeProvider **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info;
+        const char *text = nullptr;
+        size_t len = 0u;
+        if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
+        clamp_to_len(len);
+
+        if (attr_id == UIA_IsReadOnlyAttributeId) {
+            if (val.vt != VT_BOOL) return S_OK;
+            const bool want_ro = (val.boolVal != VARIANT_FALSE);
+            if (want_ro == is_textfield_readonly(info)) {
+                A11yTextRangeProvider *found = new (std::nothrow) A11yTextRangeProvider(core_, id_, start_, end_);
+                if (found == nullptr) return E_OUTOFMEMORY;
+                *ret = found;
+            }
+            return S_OK;
+        }
+        return E_NOTIMPL;
+    }
+
+    HRESULT STDMETHODCALLTYPE FindText(BSTR needle_bstr, BOOL backward, BOOL ignore_case,
+                                       ITextRangeProvider **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info;
+        const char *text = nullptr;
+        size_t len = 0u;
+        if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
+        clamp_to_len(len);
+
+        /* Never search inside password fields (must not reveal plaintext or length hints). */
+        if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u) return S_OK;
+        if (needle_bstr == nullptr) return S_OK;
+        const UINT wlen = SysStringLen(needle_bstr);
+        if (wlen == 0u) return S_OK;
+
+        const int need_bytes = WideCharToMultiByte(CP_UTF8, 0, needle_bstr, static_cast<int>(wlen), nullptr, 0,
+                                                   nullptr, nullptr);
+        if (need_bytes <= 0) return S_OK;
+        const size_t nlen = static_cast<size_t>(need_bytes);
+        const size_t hay_len = end_ - start_;
+        if (nlen > hay_len) return S_OK;
+
+        char stack_buf[256];
+        char *nbuf = (nlen <= sizeof(stack_buf)) ? stack_buf : static_cast<char *>(malloc(nlen));
+        if (nbuf == nullptr) return E_OUTOFMEMORY;
+        (void)WideCharToMultiByte(CP_UTF8, 0, needle_bstr, static_cast<int>(wlen), nbuf, need_bytes, nullptr, nullptr);
+
+        const char *hay = text + start_;
+        bool matched = false;
+        size_t match_off = 0u;
+        const size_t last_start = hay_len - nlen;
+        if (backward != FALSE) {
+            for (size_t off = last_start + 1u; off > 0u; --off) {
+                const size_t pos = off - 1u;
+                if (utf8_is_boundary(hay, hay_len, pos) && utf8_is_boundary(hay, hay_len, pos + nlen) &&
+                    slice_equals_utf8(hay + pos, nbuf, nlen, ignore_case != FALSE)) {
+                    matched = true;
+                    match_off = pos;
+                    break;
+                }
+            }
+        } else {
+            for (size_t pos = 0u; pos <= last_start; ++pos) {
+                if (utf8_is_boundary(hay, hay_len, pos) && utf8_is_boundary(hay, hay_len, pos + nlen) &&
+                    slice_equals_utf8(hay + pos, nbuf, nlen, ignore_case != FALSE)) {
+                    matched = true;
+                    match_off = pos;
+                    break;
+                }
+            }
+        }
+        if (nbuf != stack_buf) free(nbuf);
+
+        if (matched) {
+            A11yTextRangeProvider *found =
+                new (std::nothrow) A11yTextRangeProvider(core_, id_, start_ + match_off, start_ + match_off + nlen);
+            if (found == nullptr) return E_OUTOFMEMORY;
+            *ret = found;
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetAttributeValue(TEXTATTRIBUTEID attr_id, VARIANT *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        VariantInit(ret);
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info;
+        const char *text = nullptr;
+        size_t len = 0u;
+        if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
+
+        if (attr_id == UIA_IsReadOnlyAttributeId) {
+            ret->vt = VT_BOOL;
+            ret->boolVal = is_textfield_readonly(info) ? VARIANT_TRUE : VARIANT_FALSE;
+            return S_OK;
+        }
+        return set_not_supported_variant(ret);
+    }
+
+    HRESULT STDMETHODCALLTYPE GetBoundingRectangles(SAFEARRAY **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        /* Per-glyph bounding rectangles are deferred to Phase 5 (RFC-0017 §4.3). */
+        return E_NOTIMPL;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetEnclosingElement(IRawElementProviderSimple **ret) override;
+
+    HRESULT STDMETHODCALLTYPE GetText(int max_length, BSTR *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info;
+        const char *text = nullptr;
+        size_t len = 0u;
+        if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
+        clamp_to_len(len);
+        size_t slice_len = end_ - start_;
+        BSTR b = ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u)
+                     ? masked_password_bstr(text + start_, slice_len)
+                     : utf8_slice_to_bstr(text + start_, slice_len);
+        if (b == nullptr) return E_OUTOFMEMORY;
+        if (max_length >= 0 && static_cast<UINT>(max_length) < SysStringLen(b)) {
+            BSTR trunc = SysAllocStringLen(b, static_cast<UINT>(max_length));
+            SysFreeString(b);
+            if (trunc == nullptr) return E_OUTOFMEMORY;
+            b = trunc;
+        }
+        *ret = b;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Move(TextUnit unit, int count, int *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = 0;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info;
+        const char *text = nullptr;
+        size_t len = 0u;
+        if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
+        clamp_to_len(len);
+        if (count == 0) return S_OK;
+
+        const TextUnit eff = effective_text_unit(unit, (info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u);
+        bool was_degenerate = (start_ == end_);
+        int moved = 0;
+        size_t pos = start_;
+        if (count > 0) {
+            for (int i = 0; i < count; ++i) {
+                size_t next = step_unit_forward(text, len, pos, eff);
+                if (next <= pos) break;
+                pos = next;
+                moved++;
+            }
+        } else {
+            for (int i = 0; i < -count; ++i) {
+                size_t prev = step_unit_backward(text, len, pos, eff);
+                if (prev >= pos) break;
+                pos = prev;
+                moved--;
+            }
+        }
+        start_ = pos;
+        end_ = was_degenerate ? pos : step_unit_forward(text, len, pos, eff);
+        *ret = moved;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE MoveEndpointByUnit(TextPatternRangeEndpoint endpoint, TextUnit unit, int count,
+                                                 int *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = 0;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info;
+        const char *text = nullptr;
+        size_t len = 0u;
+        if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
+        clamp_to_len(len);
+        if (count == 0) return S_OK;
+
+        const TextUnit eff = effective_text_unit(unit, (info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u);
+        size_t pos = (endpoint == TextPatternRangeEndpoint_Start) ? start_ : end_;
+        int moved = 0;
+        if (count > 0) {
+            for (int i = 0; i < count; ++i) {
+                size_t next = step_unit_forward(text, len, pos, eff);
+                if (next <= pos) break;
+                pos = next;
+                moved++;
+            }
+        } else {
+            for (int i = 0; i < -count; ++i) {
+                size_t prev = step_unit_backward(text, len, pos, eff);
+                if (prev >= pos) break;
+                pos = prev;
+                moved--;
+            }
+        }
+        if (endpoint == TextPatternRangeEndpoint_Start) {
+            start_ = pos;
+            if (end_ < start_) end_ = start_;
+        } else {
+            end_ = pos;
+            if (start_ > end_) start_ = end_;
+        }
+        *ret = moved;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE MoveEndpointByRange(TextPatternRangeEndpoint endpoint, ITextRangeProvider *target_range,
+                                                  TextPatternRangeEndpoint target_endpoint) override
+    {
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (target_range == nullptr) return E_INVALIDARG;
+        A11yTextRangeProvider *other = static_cast<A11yTextRangeProvider *>(target_range);
+        size_t pos = (target_endpoint == TextPatternRangeEndpoint_Start) ? other->start_ : other->end_;
+        if (endpoint == TextPatternRangeEndpoint_Start) {
+            start_ = pos;
+            if (end_ < start_) end_ = start_;
+        } else {
+            end_ = pos;
+            if (start_ > end_) start_ = end_;
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Select() override
+    {
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, id_, &info) == LNV_OK &&
+            (info.base.actions & LNV_SEM_ACTION_FOCUS) != 0u) {
+            (void)lnv_ui_semantic_action_ex(ui, id_, LNV_SEM_ACTION_FOCUS, nullptr);
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE AddToSelection() override { return UIA_E_INVALIDOPERATION; }
+    HRESULT STDMETHODCALLTYPE RemoveFromSelection() override { return UIA_E_INVALIDOPERATION; }
+    HRESULT STDMETHODCALLTYPE ScrollIntoView(BOOL) override
+    {
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        (void)lnv_ui_semantic_action_ex(ui, id_, LNV_SEM_ACTION_SCROLL_INTO_VIEW, nullptr);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetChildren(SAFEARRAY **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = SafeArrayCreateVector(VT_UNKNOWN, 0, 0);
+        return (*ret != nullptr) ? S_OK : E_OUTOFMEMORY;
+    }
+};
+
+class A11yTextProvider final : public ITextProvider {
+public:
+    A11yBridgeCore *core_;
+    LnvSemanticId   id_;
+    LONG            ref_count_;
+
+    A11yTextProvider(A11yBridgeCore *core, LnvSemanticId id) : core_(core), id_(id), ref_count_(1)
+    {
+        core_->add_ref();
+    }
+    ~A11yTextProvider() { core_->release(); }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override
+    {
+        if (ppv == nullptr) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITextProvider)) {
+            *ppv = static_cast<ITextProvider *>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&ref_count_)); }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        LONG n = InterlockedDecrement(&ref_count_);
+        if (n == 0) {
+            delete this;
+            return 0u;
+        }
+        return static_cast<ULONG>(n);
+    }
+
+    HRESULT STDMETHODCALLTYPE GetSelection(SAFEARRAY **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info;
+        const char *text = nullptr;
+        size_t len = 0u;
+        if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
+        size_t s = info.text_sel_start <= len ? info.text_sel_start : len;
+        size_t e = info.text_sel_end <= len ? info.text_sel_end : len;
+        if (s > e) {
+            size_t tmp = s;
+            s = e;
+            e = tmp;
+        }
+        SAFEARRAY *sa = SafeArrayCreateVector(VT_UNKNOWN, 0, 1);
+        if (sa == nullptr) return E_OUTOFMEMORY;
+        A11yTextRangeProvider *rng = new (std::nothrow) A11yTextRangeProvider(core_, id_, s, e);
+        if (rng == nullptr) {
+            SafeArrayDestroy(sa);
+            return E_OUTOFMEMORY;
+        }
+        LONG idx = 0;
+        IUnknown *unk = static_cast<IUnknown *>(rng);
+        HRESULT hr = SafeArrayPutElement(sa, &idx, unk);
+        rng->Release(); /* SafeArrayPutElement AddRef'd unk */
+        if (FAILED(hr)) {
+            SafeArrayDestroy(sa);
+            return hr;
+        }
+        *ret = sa;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetVisibleRanges(SAFEARRAY **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info;
+        const char *text = nullptr;
+        size_t len = 0u;
+        if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
+        SAFEARRAY *sa = SafeArrayCreateVector(VT_UNKNOWN, 0, 1);
+        if (sa == nullptr) return E_OUTOFMEMORY;
+        A11yTextRangeProvider *rng = new (std::nothrow) A11yTextRangeProvider(core_, id_, 0u, len);
+        if (rng == nullptr) {
+            SafeArrayDestroy(sa);
+            return E_OUTOFMEMORY;
+        }
+        LONG idx = 0;
+        IUnknown *unk = static_cast<IUnknown *>(rng);
+        HRESULT hr = SafeArrayPutElement(sa, &idx, unk);
+        rng->Release();
+        if (FAILED(hr)) {
+            SafeArrayDestroy(sa);
+            return hr;
+        }
+        *ret = sa;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE RangeFromChild(IRawElementProviderSimple *, ITextRangeProvider **ret) override
+    {
+        return get_DocumentRange(ret);
+    }
+
+    HRESULT STDMETHODCALLTYPE RangeFromPoint(UiaPoint, ITextRangeProvider **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        /* Point-to-character hit-testing is deferred to Phase 5 alongside GetBoundingRectangles (RFC-0017 §4.3). */
+        return E_NOTIMPL;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_DocumentRange(ITextRangeProvider **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info;
+        const char *text = nullptr;
+        size_t len = 0u;
+        if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
+        A11yTextRangeProvider *rng = new (std::nothrow) A11yTextRangeProvider(core_, id_, 0u, len);
+        if (rng == nullptr) return E_OUTOFMEMORY;
+        *ret = rng;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_SupportedTextSelection(SupportedTextSelection *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = SupportedTextSelection_Single;
+        return S_OK;
+    }
+};
+
+/* ---- COM UIA Node Provider (Root FragmentRoot + real/virtual Fragment nodes) -------------------- */
 
 class A11yNodeProvider final : public IRawElementProviderSimple,
                                public IRawElementProviderFragment,
@@ -190,10 +902,16 @@ class A11yNodeProvider final : public IRawElementProviderSimple,
                                public IInvokeProvider,
                                public IToggleProvider,
                                public IValueProvider,
-                               public IRangeValueProvider {
+                               public IRangeValueProvider,
+                               public ISelectionProvider,
+                               public ISelectionItemProvider,
+                               public IScrollProvider,
+                               public IScrollItemProvider,
+                               public IExpandCollapseProvider,
+                               public IWindowProvider {
 public:
     A11yBridgeCore   *core_;
-    LnvNode           node_;
+    LnvSemanticId     id_;
     bool              is_root_;
     bool              disconnected_;
     bool              linked_;
@@ -201,9 +919,9 @@ public:
     A11yNodeProvider *prev_;
     A11yNodeProvider *next_;
 
-    A11yNodeProvider(A11yBridgeCore *core, LnvNode node, bool is_root)
+    A11yNodeProvider(A11yBridgeCore *core, LnvSemanticId id, bool is_root)
         : core_(core),
-          node_(node),
+          id_(id),
           is_root_(is_root),
           disconnected_(false),
           linked_(false),
@@ -224,17 +942,10 @@ public:
     bool usable_on_this_thread(LnvUi **out_ui) const
     {
         if (disconnected_ || core_ == nullptr) return false;
-        if (GetCurrentThreadId() != core_->owner_thread_id) return false;
-        AcquireSRWLockShared(&core_->lock);
-        bool ok = (!core_->detached && core_->ui != nullptr);
-        LnvUi *ui = core_->ui;
-        ReleaseSRWLockShared(&core_->lock);
-        if (!ok) return false;
-        if (out_ui != nullptr) *out_ui = ui;
-        return true;
+        return core_->usable_on_this_thread(out_ui);
     }
 
-    LnvNode effective_node(LnvUi *ui) const { return is_root_ ? lnv_ui_root(ui) : node_; }
+    LnvSemanticId effective_id(LnvUi *ui) const { return is_root_ ? lnv_ui_semantic_root(ui) : id_; }
 
     /* ---- IUnknown ----------------------------------------------------------------------------- */
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override
@@ -255,6 +966,18 @@ public:
             *ppv = static_cast<IValueProvider *>(this);
         } else if (IsEqualIID(riid, IID_IRangeValueProvider)) {
             *ppv = static_cast<IRangeValueProvider *>(this);
+        } else if (IsEqualIID(riid, IID_ISelectionProvider)) {
+            *ppv = static_cast<ISelectionProvider *>(this);
+        } else if (IsEqualIID(riid, IID_ISelectionItemProvider)) {
+            *ppv = static_cast<ISelectionItemProvider *>(this);
+        } else if (IsEqualIID(riid, IID_IScrollProvider)) {
+            *ppv = static_cast<IScrollProvider *>(this);
+        } else if (IsEqualIID(riid, IID_IScrollItemProvider)) {
+            *ppv = static_cast<IScrollItemProvider *>(this);
+        } else if (IsEqualIID(riid, IID_IExpandCollapseProvider)) {
+            *ppv = static_cast<IExpandCollapseProvider *>(this);
+        } else if (IsEqualIID(riid, IID_IWindowProvider)) {
+            *ppv = static_cast<IWindowProvider *>(this);
         } else {
             return E_NOINTERFACE;
         }
@@ -290,27 +1013,82 @@ public:
         *ret = nullptr;
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvNode target = effective_node(ui);
-        if (target.id == 0u) return S_OK;
-        LnvSemantics sem = {};
-        if (lnv_ui_semantics(ui, target, &sem) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticId target = effective_id(ui);
+        if (target.node.id == 0u) return S_OK;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, target, &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        const LnvSemanticRole role = info.base.role;
 
-        if (pid == UIA_InvokePatternId && (sem.actions & LNV_SEM_ACTION_CLICK) != 0u &&
-            sem.role != LNV_ROLE_CHECKBOX && sem.role != LNV_ROLE_SWITCH) {
-            *ret = static_cast<IInvokeProvider *>(this);
-            AddRef();
-        } else if (pid == UIA_TogglePatternId &&
-                   (sem.role == LNV_ROLE_CHECKBOX || sem.role == LNV_ROLE_SWITCH)) {
-            *ret = static_cast<IToggleProvider *>(this);
-            AddRef();
-        } else if (pid == UIA_ValuePatternId &&
-                   (sem.role == LNV_ROLE_TEXT_FIELD || sem.role == LNV_ROLE_SLIDER)) {
-            *ret = static_cast<IValueProvider *>(this);
-            AddRef();
-        } else if (pid == UIA_RangeValuePatternId &&
-                   (sem.role == LNV_ROLE_SLIDER || sem.role == LNV_ROLE_PROGRESS || sem.role == LNV_ROLE_SPLITTER)) {
-            *ret = static_cast<IRangeValueProvider *>(this);
-            AddRef();
+        switch (pid) {
+        case UIA_InvokePatternId:
+            if (role == LNV_ROLE_BUTTON || role == LNV_ROLE_LINK || role == LNV_ROLE_MENU_ITEM) {
+                *ret = static_cast<IInvokeProvider *>(this);
+                AddRef();
+            }
+            break;
+        case UIA_TogglePatternId:
+            if (role == LNV_ROLE_CHECKBOX || role == LNV_ROLE_SWITCH) {
+                *ret = static_cast<IToggleProvider *>(this);
+                AddRef();
+            }
+            break;
+        case UIA_ValuePatternId:
+            if (role == LNV_ROLE_TEXT_FIELD || role == LNV_ROLE_SLIDER) {
+                *ret = static_cast<IValueProvider *>(this);
+                AddRef();
+            }
+            break;
+        case UIA_RangeValuePatternId:
+            if (role == LNV_ROLE_SLIDER || role == LNV_ROLE_PROGRESS || role == LNV_ROLE_SPLITTER) {
+                *ret = static_cast<IRangeValueProvider *>(this);
+                AddRef();
+            }
+            break;
+        case UIA_SelectionPatternId:
+            if (role == LNV_ROLE_TAB_LIST || role == LNV_ROLE_LIST) {
+                *ret = static_cast<ISelectionProvider *>(this);
+                AddRef();
+            }
+            break;
+        case UIA_SelectionItemPatternId:
+            if (role == LNV_ROLE_TAB || role == LNV_ROLE_LIST_ITEM || role == LNV_ROLE_RADIO) {
+                *ret = static_cast<ISelectionItemProvider *>(this);
+                AddRef();
+            }
+            break;
+        case UIA_ScrollPatternId:
+            if (role == LNV_ROLE_SCROLL_VIEW || role == LNV_ROLE_LIST) {
+                *ret = static_cast<IScrollProvider *>(this);
+                AddRef();
+            }
+            break;
+        case UIA_ScrollItemPatternId:
+            if (role == LNV_ROLE_LIST_ITEM) {
+                *ret = static_cast<IScrollItemProvider *>(this);
+                AddRef();
+            }
+            break;
+        case UIA_ExpandCollapsePatternId:
+            if ((info.base.actions & (LNV_SEM_ACTION_EXPAND | LNV_SEM_ACTION_COLLAPSE)) != 0u) {
+                *ret = static_cast<IExpandCollapseProvider *>(this);
+                AddRef();
+            }
+            break;
+        case UIA_WindowPatternId:
+            if (role == LNV_ROLE_DIALOG) {
+                *ret = static_cast<IWindowProvider *>(this);
+                AddRef();
+            }
+            break;
+        case UIA_TextPatternId:
+            if (role == LNV_ROLE_TEXT_FIELD) {
+                A11yTextProvider *tp = new (std::nothrow) A11yTextProvider(core_, target);
+                if (tp == nullptr) return E_OUTOFMEMORY;
+                *ret = static_cast<ITextProvider *>(tp);
+            }
+            break;
+        default:
+            break;
         }
         return S_OK;
     }
@@ -321,18 +1099,18 @@ public:
         VariantInit(ret);
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvNode target = effective_node(ui);
-        LnvSemantics sem = {};
-        bool have_sem = (target.id != 0u && lnv_ui_semantics(ui, target, &sem) == LNV_OK);
+        LnvSemanticId target = effective_id(ui);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        bool have_sem = (target.node.id != 0u && lnv_ui_semantic_info(ui, target, &info) == LNV_OK);
         if (!have_sem && !is_root_) return UIA_E_ELEMENTNOTAVAILABLE;
 
         switch (pid) {
         case UIA_ControlTypePropertyId:
             ret->vt = VT_I4;
-            ret->lVal = is_root_ ? UIA_WindowControlTypeId : role_to_uia_control_type(sem.role);
+            ret->lVal = is_root_ ? UIA_WindowControlTypeId : role_to_uia_control_type(info.base.role);
             break;
         case UIA_NamePropertyId: {
-            const char *name = (have_sem && sem.name != nullptr) ? sem.name : "";
+            const char *name = (have_sem && info.base.name != nullptr) ? info.base.name : "";
             if (is_root_ && name[0] == '\0' && core_->hwnd != nullptr) {
                 wchar_t wbuf[256];
                 int n = GetWindowTextW(core_->hwnd, wbuf, 256);
@@ -346,31 +1124,79 @@ public:
             ret->bstrVal = utf8_to_bstr(name);
             break;
         }
+        case UIA_AutomationIdPropertyId:
+            if (have_sem && target.sub_id == 0u) {
+                const char *nid = lnv_node_name(ui, target.node);
+                if (nid != nullptr && nid[0] != '\0') {
+                    ret->vt = VT_BSTR;
+                    ret->bstrVal = utf8_to_bstr(nid);
+                }
+            }
+            break;
         case UIA_HelpTextPropertyId:
-            if (have_sem && sem.description != nullptr && sem.description[0] != '\0') {
+            if (have_sem && info.base.description != nullptr && info.base.description[0] != '\0') {
                 ret->vt = VT_BSTR;
-                ret->bstrVal = utf8_to_bstr(sem.description);
+                ret->bstrVal = utf8_to_bstr(info.base.description);
             }
             break;
         case UIA_IsEnabledPropertyId:
             ret->vt = VT_BOOL;
-            ret->boolVal = (!have_sem || (sem.states & LNV_SEM_STATE_DISABLED) == 0u) ? VARIANT_TRUE : VARIANT_FALSE;
+            ret->boolVal =
+                (!have_sem || (info.base.states & LNV_SEM_STATE_DISABLED) == 0u) ? VARIANT_TRUE : VARIANT_FALSE;
             break;
         case UIA_IsKeyboardFocusablePropertyId:
             ret->vt = VT_BOOL;
-            ret->boolVal = (have_sem && (sem.states & LNV_SEM_STATE_FOCUSABLE) != 0u) ? VARIANT_TRUE : VARIANT_FALSE;
+            ret->boolVal =
+                (have_sem && (info.base.states & LNV_SEM_STATE_FOCUSABLE) != 0u) ? VARIANT_TRUE : VARIANT_FALSE;
             break;
         case UIA_HasKeyboardFocusPropertyId:
             ret->vt = VT_BOOL;
-            ret->boolVal = (have_sem && (sem.states & LNV_SEM_STATE_FOCUSED) != 0u) ? VARIANT_TRUE : VARIANT_FALSE;
+            ret->boolVal =
+                (have_sem && (info.base.states & LNV_SEM_STATE_FOCUSED) != 0u) ? VARIANT_TRUE : VARIANT_FALSE;
             break;
         case UIA_IsOffscreenPropertyId:
             ret->vt = VT_BOOL;
-            ret->boolVal = (have_sem && (sem.states & LNV_SEM_STATE_HIDDEN) != 0u) ? VARIANT_TRUE : VARIANT_FALSE;
+            ret->boolVal = (have_sem && (info.base.states & LNV_SEM_STATE_HIDDEN) != 0u) ? VARIANT_TRUE : VARIANT_FALSE;
+            break;
+        case UIA_IsPasswordPropertyId:
+            ret->vt = VT_BOOL;
+            ret->boolVal = (have_sem && (info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u) ? VARIANT_TRUE : VARIANT_FALSE;
+            break;
+        case UIA_IsDialogPropertyId:
+            ret->vt = VT_BOOL;
+            ret->boolVal = (have_sem && info.base.role == LNV_ROLE_DIALOG) ? VARIANT_TRUE : VARIANT_FALSE;
+            break;
+        case UIA_SizeOfSetPropertyId:
+            if (have_sem && info.set_size > 0u) {
+                ret->vt = VT_I4;
+                ret->lVal = static_cast<LONG>(info.set_size);
+            }
+            break;
+        case UIA_PositionInSetPropertyId:
+            if (have_sem && info.pos_in_set > 0u) {
+                ret->vt = VT_I4;
+                ret->lVal = static_cast<LONG>(info.pos_in_set);
+            }
+            break;
+        case UIA_LiveSettingPropertyId:
+            if (have_sem) {
+                ret->vt = VT_I4;
+                if (info.live_region == LNV_LIVE_ASSERTIVE) ret->lVal = Assertive;
+                else if (info.live_region == LNV_LIVE_POLITE) ret->lVal = Polite;
+                else ret->lVal = Off;
+            }
+            break;
+        case UIA_OrientationPropertyId:
+            if (have_sem && (info.flags & (LNV_SEM_FLAG_HORIZONTAL | LNV_SEM_FLAG_VERTICAL)) != 0u) {
+                ret->vt = VT_I4;
+                ret->lVal = ((info.flags & LNV_SEM_FLAG_HORIZONTAL) != 0u) ? OrientationType_Horizontal
+                                                                           : OrientationType_Vertical;
+            }
             break;
         case UIA_IsContentElementPropertyId:
             ret->vt = VT_BOOL;
-            ret->boolVal = (is_root_ || (have_sem && sem.role != LNV_ROLE_SEPARATOR)) ? VARIANT_TRUE : VARIANT_FALSE;
+            ret->boolVal = (is_root_ || (have_sem && info.base.role != LNV_ROLE_SEPARATOR)) ? VARIANT_TRUE
+                                                                                            : VARIANT_FALSE;
             break;
         case UIA_IsControlElementPropertyId:
             ret->vt = VT_BOOL;
@@ -398,36 +1224,6 @@ public:
         return S_OK;
     }
 
-    /* ---- Semantic tree navigation helpers ----------------------------------------------------- */
-    static bool find_parent_and_index(const LnvUi *ui, LnvNode cur, LnvNode target,
-                                      LnvNode *out_parent, uint32_t *out_idx, uint32_t *out_count)
-    {
-        uint32_t n = lnv_ui_semantic_children(ui, cur, nullptr, 0u);
-        if (n == 0u) return false;
-        LnvNode stack_buf[64];
-        LnvNode *buf = stack_buf;
-        if (n > 64u) {
-            buf = static_cast<LnvNode *>(malloc(static_cast<size_t>(n) * sizeof(LnvNode)));
-            if (buf == nullptr) return false;
-        }
-        (void)lnv_ui_semantic_children(ui, cur, buf, n);
-        for (uint32_t i = 0u; i < n; ++i) {
-            if (buf[i].id == target.id) {
-                *out_parent = cur;
-                *out_idx = i;
-                *out_count = n;
-                if (buf != stack_buf) free(buf);
-                return true;
-            }
-            if (find_parent_and_index(ui, buf[i], target, out_parent, out_idx, out_count)) {
-                if (buf != stack_buf) free(buf);
-                return true;
-            }
-        }
-        if (buf != stack_buf) free(buf);
-        return false;
-    }
-
     /* ---- IRawElementProviderFragment ---------------------------------------------------------- */
     HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection dir, IRawElementProviderFragment **ret) override
     {
@@ -435,35 +1231,34 @@ public:
         *ret = nullptr;
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvNode root = lnv_ui_root(ui);
-        if (root.id == 0u) return S_OK;
-        LnvNode self_node = is_root_ ? root : node_;
+        LnvSemanticId root = lnv_ui_semantic_root(ui);
+        if (root.node.id == 0u) return S_OK;
+        LnvSemanticId self_id = is_root_ ? root : id_;
 
         if (dir == NavigateDirection_Parent) {
             if (is_root_) return S_OK;
-            LnvNode parent = {0u};
-            uint32_t idx = 0u, cnt = 0u;
-            if (!find_parent_and_index(ui, root, self_node, &parent, &idx, &cnt)) return S_OK;
-            bool p_is_root = (parent.id == root.id);
-            A11yNodeProvider *prov = core_->find_or_create_node(parent, p_is_root);
+            LnvSemanticId parent = lnv_ui_semantic_parent(ui, self_id);
+            if (parent.node.id == 0u) return S_OK;
+            bool p_is_root = (parent.node.id == root.node.id && parent.sub_id == 0u);
+            A11yNodeProvider *prov = core_->find_or_create_sem(parent, p_is_root);
             if (prov == nullptr) return E_OUTOFMEMORY;
             *ret = static_cast<IRawElementProviderFragment *>(prov);
             return S_OK;
         }
 
         if (dir == NavigateDirection_FirstChild || dir == NavigateDirection_LastChild) {
-            uint32_t n = lnv_ui_semantic_children(ui, self_node, nullptr, 0u);
+            uint32_t n = lnv_ui_semantic_children_ex(ui, self_id, nullptr, 0u);
             if (n == 0u) return S_OK;
-            LnvNode stack_buf[64];
-            LnvNode *buf = stack_buf;
+            LnvSemanticId stack_buf[64];
+            LnvSemanticId *buf = stack_buf;
             if (n > 64u) {
-                buf = static_cast<LnvNode *>(malloc(static_cast<size_t>(n) * sizeof(LnvNode)));
+                buf = static_cast<LnvSemanticId *>(malloc(static_cast<size_t>(n) * sizeof(LnvSemanticId)));
                 if (buf == nullptr) return E_OUTOFMEMORY;
             }
-            (void)lnv_ui_semantic_children(ui, self_node, buf, n);
-            LnvNode child = (dir == NavigateDirection_FirstChild) ? buf[0] : buf[n - 1u];
+            (void)lnv_ui_semantic_children_ex(ui, self_id, buf, n);
+            LnvSemanticId child = (dir == NavigateDirection_FirstChild) ? buf[0] : buf[n - 1u];
             if (buf != stack_buf) free(buf);
-            A11yNodeProvider *prov = core_->find_or_create_node(child, false);
+            A11yNodeProvider *prov = core_->find_or_create_sem(child, false);
             if (prov == nullptr) return E_OUTOFMEMORY;
             *ret = static_cast<IRawElementProviderFragment *>(prov);
             return S_OK;
@@ -471,22 +1266,32 @@ public:
 
         if (dir == NavigateDirection_NextSibling || dir == NavigateDirection_PreviousSibling) {
             if (is_root_) return S_OK;
-            LnvNode parent = {0u};
-            uint32_t idx = 0u, cnt = 0u;
-            if (!find_parent_and_index(ui, root, self_node, &parent, &idx, &cnt)) return S_OK;
-            if (dir == NavigateDirection_NextSibling && idx + 1u >= cnt) return S_OK;
-            if (dir == NavigateDirection_PreviousSibling && idx == 0u) return S_OK;
-            uint32_t want = (dir == NavigateDirection_NextSibling) ? (idx + 1u) : (idx - 1u);
-            LnvNode stack_buf[64];
-            LnvNode *buf = stack_buf;
+            LnvSemanticId parent = lnv_ui_semantic_parent(ui, self_id);
+            if (parent.node.id == 0u) return S_OK;
+            uint32_t cnt = lnv_ui_semantic_children_ex(ui, parent, nullptr, 0u);
+            if (cnt == 0u) return S_OK;
+            LnvSemanticId stack_buf[64];
+            LnvSemanticId *buf = stack_buf;
             if (cnt > 64u) {
-                buf = static_cast<LnvNode *>(malloc(static_cast<size_t>(cnt) * sizeof(LnvNode)));
+                buf = static_cast<LnvSemanticId *>(malloc(static_cast<size_t>(cnt) * sizeof(LnvSemanticId)));
                 if (buf == nullptr) return E_OUTOFMEMORY;
             }
-            (void)lnv_ui_semantic_children(ui, parent, buf, cnt);
-            LnvNode sib = buf[want];
+            (void)lnv_ui_semantic_children_ex(ui, parent, buf, cnt);
+            uint32_t idx = cnt;
+            for (uint32_t i = 0u; i < cnt; ++i) {
+                if (buf[i].node.id == self_id.node.id && buf[i].sub_id == self_id.sub_id) {
+                    idx = i;
+                    break;
+                }
+            }
+            LnvSemanticId sib = {{0u}, 0u, 0u};
+            if (idx < cnt) {
+                if (dir == NavigateDirection_NextSibling && idx + 1u < cnt) sib = buf[idx + 1u];
+                else if (dir == NavigateDirection_PreviousSibling && idx > 0u) sib = buf[idx - 1u];
+            }
             if (buf != stack_buf) free(buf);
-            A11yNodeProvider *prov = core_->find_or_create_node(sib, false);
+            if (sib.node.id == 0u) return S_OK;
+            A11yNodeProvider *prov = core_->find_or_create_sem(sib, false);
             if (prov == nullptr) return E_OUTOFMEMORY;
             *ret = static_cast<IRawElementProviderFragment *>(prov);
             return S_OK;
@@ -500,17 +1305,14 @@ public:
         *ret = nullptr;
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (is_root_) {
-            /* Root fragment delegates RuntimeId to host HWND provider per UIA spec. */
-            return S_OK;
-        }
+        if (is_root_) return S_OK;
         SAFEARRAY *sa = SafeArrayCreateVector(VT_I4, 0, 4);
         if (sa == nullptr) return E_OUTOFMEMORY;
         int rtid[4];
         rtid[0] = UiaAppendRuntimeId;
-        rtid[1] = static_cast<int>(node_.id & 0xFFFFFFFFu);
-        rtid[2] = static_cast<int>(node_.id >> 32);
-        rtid[3] = 0; /* sub_id == 0 in PR 1 */
+        rtid[1] = static_cast<int>(id_.node.id & 0xFFFFFFFFu);
+        rtid[2] = static_cast<int>(id_.node.id >> 32);
+        rtid[3] = static_cast<int>(id_.sub_id);
         for (LONG i = 0; i < 4; ++i) {
             HRESULT hr = SafeArrayPutElement(sa, &i, &rtid[i]);
             if (FAILED(hr)) {
@@ -533,9 +1335,15 @@ public:
             ClientToScreen(core_->hwnd, &origin);
         }
         float scale = core_->current_scale();
-        LnvNode target = effective_node(ui);
-        if (target.id == 0u) return S_OK;
-        LnvRect b = lnv_node_bounds(ui, target);
+        LnvSemanticId target = effective_id(ui);
+        if (target.node.id == 0u) return S_OK;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        LnvRect b = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+        if (lnv_ui_semantic_info(ui, target, &info) == LNV_OK) {
+            b = info.bounds_dip;
+        } else if (!is_root_) {
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        }
         if (is_root_ && (b.w <= 0.0f || b.h <= 0.0f) && core_->hwnd != nullptr) {
             RECT rc = {};
             if (GetClientRect(core_->hwnd, &rc)) {
@@ -566,9 +1374,12 @@ public:
     {
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvNode target = effective_node(ui);
-        if (target.id == 0u) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvResult r = lnv_ui_semantic_action(ui, target, LNV_SEM_ACTION_FOCUS, nullptr);
+        LnvSemanticId target = effective_id(ui);
+        if (target.node.id == 0u) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, target, &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        if ((info.base.actions & LNV_SEM_ACTION_FOCUS) == 0u) return S_OK;
+        LnvResult r = lnv_ui_semantic_action_ex(ui, target, LNV_SEM_ACTION_FOCUS, nullptr);
         return (r == LNV_OK) ? S_OK : UIA_E_INVALIDOPERATION;
     }
 
@@ -578,7 +1389,7 @@ public:
         *ret = nullptr;
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        A11yNodeProvider *root_prov = core_->find_or_create_node(lnv_ui_root(ui), true);
+        A11yNodeProvider *root_prov = core_->find_or_create_sem(lnv_ui_semantic_root(ui), true);
         if (root_prov == nullptr) return E_OUTOFMEMORY;
         *ret = static_cast<IRawElementProviderFragmentRoot *>(root_prov);
         return S_OK;
@@ -600,26 +1411,10 @@ public:
         if (!(scale > 0.0f)) scale = 1.0f;
         float x_dip = static_cast<float>((x - static_cast<double>(origin.x)) / static_cast<double>(scale));
         float y_dip = static_cast<float>((y - static_cast<double>(origin.y)) / static_cast<double>(scale));
-        LnvNode hit = lnv_ui_hit_test(ui, lnv_vec2(x_dip, y_dip));
-        LnvNode root = lnv_ui_root(ui);
-        if (hit.id == 0u || hit.id == root.id) {
-            A11yNodeProvider *rp = core_->find_or_create_node(root, true);
-            if (rp == nullptr) return E_OUTOFMEMORY;
-            *ret = static_cast<IRawElementProviderFragment *>(rp);
-            return S_OK;
-        }
-        /* Walk up past unnamed LNV_ROLE_GENERIC containers so hit lands on a semantic node. */
-        LnvNode cur = hit;
-        while (cur.id != 0u && cur.id != root.id) {
-            LnvSemantics sem = {};
-            if (lnv_ui_semantics(ui, cur, &sem) == LNV_OK &&
-                (sem.role != LNV_ROLE_GENERIC || (sem.name != nullptr && sem.name[0] != '\0'))) {
-                break;
-            }
-            cur = lnv_node_parent(ui, cur);
-        }
-        bool hit_root = (cur.id == 0u || cur.id == root.id);
-        A11yNodeProvider *prov = core_->find_or_create_node(hit_root ? root : cur, hit_root);
+        LnvSemanticId root = lnv_ui_semantic_root(ui);
+        LnvSemanticId hit = lnv_ui_semantic_hit_test(ui, lnv_vec2(x_dip, y_dip));
+        bool hit_root = (hit.node.id == 0u || (hit.node.id == root.node.id && hit.sub_id == 0u));
+        A11yNodeProvider *prov = core_->find_or_create_sem(hit_root ? root : hit, hit_root);
         if (prov == nullptr) return E_OUTOFMEMORY;
         *ret = static_cast<IRawElementProviderFragment *>(prov);
         return S_OK;
@@ -631,10 +1426,11 @@ public:
         *ret = nullptr;
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvNode foc = lnv_ui_focused(ui);
-        if (foc.id == 0u) return S_OK;
-        LnvNode root = lnv_ui_root(ui);
-        A11yNodeProvider *prov = core_->find_or_create_node(foc, foc.id == root.id);
+        LnvSemanticId foc = lnv_ui_semantic_focused(ui);
+        if (foc.node.id == 0u) return S_OK;
+        LnvSemanticId root = lnv_ui_semantic_root(ui);
+        bool is_r = (foc.node.id == root.node.id && foc.sub_id == 0u);
+        A11yNodeProvider *prov = core_->find_or_create_sem(foc, is_r);
         if (prov == nullptr) return E_OUTOFMEMORY;
         *ret = static_cast<IRawElementProviderFragment *>(prov);
         return S_OK;
@@ -645,9 +1441,9 @@ public:
     {
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvNode target = effective_node(ui);
-        if (target.id == 0u) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvResult r = lnv_ui_semantic_action(ui, target, LNV_SEM_ACTION_CLICK, nullptr);
+        LnvSemanticId target = effective_id(ui);
+        if (target.node.id == 0u) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvResult r = lnv_ui_semantic_action_ex(ui, target, LNV_SEM_ACTION_CLICK, nullptr);
         if (r == LNV_ERR_PRECONDITION) return UIA_E_ELEMENTNOTENABLED;
         return (r == LNV_OK) ? S_OK : UIA_E_INVALIDOPERATION;
     }
@@ -657,9 +1453,9 @@ public:
     {
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvNode target = effective_node(ui);
-        if (target.id == 0u) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvResult r = lnv_ui_semantic_action(ui, target, LNV_SEM_ACTION_CLICK, nullptr);
+        LnvSemanticId target = effective_id(ui);
+        if (target.node.id == 0u) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvResult r = lnv_ui_semantic_action_ex(ui, target, LNV_SEM_ACTION_CLICK, nullptr);
         if (r == LNV_ERR_PRECONDITION) return UIA_E_ELEMENTNOTENABLED;
         return (r == LNV_OK) ? S_OK : UIA_E_INVALIDOPERATION;
     }
@@ -670,16 +1466,14 @@ public:
         *ret = ToggleState_Off;
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvNode target = effective_node(ui);
-        LnvSemantics sem = {};
-        if (target.id == 0u || lnv_ui_semantics(ui, target, &sem) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
-        if ((sem.states & LNV_SEM_STATE_MIXED) != 0u) {
-            *ret = ToggleState_Indeterminate;
-        } else if ((sem.states & LNV_SEM_STATE_CHECKED) != 0u) {
-            *ret = ToggleState_On;
-        } else {
-            *ret = ToggleState_Off;
+        LnvSemanticId target = effective_id(ui);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (target.node.id == 0u || lnv_ui_semantic_info(ui, target, &info) != LNV_OK) {
+            return UIA_E_ELEMENTNOTAVAILABLE;
         }
+        if ((info.base.states & LNV_SEM_STATE_MIXED) != 0u) *ret = ToggleState_Indeterminate;
+        else if ((info.base.states & LNV_SEM_STATE_CHECKED) != 0u) *ret = ToggleState_On;
+        else *ret = ToggleState_Off;
         return S_OK;
     }
 
@@ -689,8 +1483,8 @@ public:
         if (val == nullptr) return E_INVALIDARG;
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvNode target = effective_node(ui);
-        if (target.id == 0u) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticId target = effective_id(ui);
+        if (target.node.id == 0u) return UIA_E_ELEMENTNOTAVAILABLE;
         int need = WideCharToMultiByte(CP_UTF8, 0, val, -1, nullptr, 0, nullptr, nullptr);
         if (need <= 0) return E_INVALIDARG;
         char *utf8 = static_cast<char *>(malloc(static_cast<size_t>(need)));
@@ -701,7 +1495,7 @@ public:
         v.type = LNV_VALUE_STRING;
         v.u.str.ptr = utf8;
         v.u.str.len = static_cast<size_t>(need - 1);
-        LnvResult r = lnv_ui_semantic_action(ui, target, LNV_SEM_ACTION_SET_VALUE, &v);
+        LnvResult r = lnv_ui_semantic_action_ex(ui, target, LNV_SEM_ACTION_SET_VALUE, &v);
         free(utf8);
         if (r == LNV_ERR_PRECONDITION) return UIA_E_ELEMENTNOTENABLED;
         return (r == LNV_OK) ? S_OK : UIA_E_INVALIDOPERATION;
@@ -713,10 +1507,17 @@ public:
         *ret = nullptr;
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvNode target = effective_node(ui);
-        LnvSemantics sem = {};
-        if (target.id == 0u || lnv_ui_semantics(ui, target, &sem) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
-        *ret = utf8_to_bstr(sem.value_text != nullptr ? sem.value_text : "");
+        LnvSemanticId target = effective_id(ui);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (target.node.id == 0u || lnv_ui_semantic_info(ui, target, &info) != LNV_OK) {
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        }
+        const char *vt = info.base.value_text != nullptr ? info.base.value_text : "";
+        if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u) {
+            *ret = masked_password_bstr(vt, strlen(vt));
+        } else {
+            *ret = utf8_to_bstr(vt);
+        }
         return (*ret != nullptr) ? S_OK : E_OUTOFMEMORY;
     }
 
@@ -726,11 +1527,13 @@ public:
         *ret = FALSE;
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvNode target = effective_node(ui);
-        LnvSemantics sem = {};
-        if (target.id == 0u || lnv_ui_semantics(ui, target, &sem) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
-        *ret = ((sem.states & (LNV_SEM_STATE_READ_ONLY | LNV_SEM_STATE_DISABLED)) != 0u ||
-                sem.role == LNV_ROLE_PROGRESS)
+        LnvSemanticId target = effective_id(ui);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (target.node.id == 0u || lnv_ui_semantic_info(ui, target, &info) != LNV_OK) {
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        }
+        *ret = ((info.base.states & (LNV_SEM_STATE_READ_ONLY | LNV_SEM_STATE_DISABLED)) != 0u ||
+                info.base.role == LNV_ROLE_PROGRESS)
                    ? TRUE
                    : FALSE;
         return S_OK;
@@ -741,13 +1544,13 @@ public:
     {
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvNode target = effective_node(ui);
-        if (target.id == 0u) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticId target = effective_id(ui);
+        if (target.node.id == 0u) return UIA_E_ELEMENTNOTAVAILABLE;
         LnvValue v;
         memset(&v, 0, sizeof(v));
         v.type = LNV_VALUE_FLOAT;
         v.u.f = static_cast<float>(val);
-        LnvResult r = lnv_ui_semantic_action(ui, target, LNV_SEM_ACTION_SET_VALUE, &v);
+        LnvResult r = lnv_ui_semantic_action_ex(ui, target, LNV_SEM_ACTION_SET_VALUE, &v);
         if (r == LNV_ERR_PRECONDITION) return UIA_E_ELEMENTNOTENABLED;
         return (r == LNV_OK) ? S_OK : UIA_E_INVALIDOPERATION;
     }
@@ -758,10 +1561,12 @@ public:
         *ret = 0.0;
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvNode target = effective_node(ui);
-        LnvSemantics sem = {};
-        if (target.id == 0u || lnv_ui_semantics(ui, target, &sem) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
-        *ret = isnan(sem.value) ? 0.0 : static_cast<double>(sem.value);
+        LnvSemanticId target = effective_id(ui);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (target.node.id == 0u || lnv_ui_semantic_info(ui, target, &info) != LNV_OK) {
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        }
+        *ret = isnan(info.base.value) ? 0.0 : static_cast<double>(info.base.value);
         return S_OK;
     }
 
@@ -771,10 +1576,12 @@ public:
         *ret = 1.0;
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvNode target = effective_node(ui);
-        LnvSemantics sem = {};
-        if (target.id == 0u || lnv_ui_semantics(ui, target, &sem) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
-        *ret = isnan(sem.max_value) ? 1.0 : static_cast<double>(sem.max_value);
+        LnvSemanticId target = effective_id(ui);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (target.node.id == 0u || lnv_ui_semantic_info(ui, target, &info) != LNV_OK) {
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        }
+        *ret = isnan(info.base.max_value) ? 1.0 : static_cast<double>(info.base.max_value);
         return S_OK;
     }
 
@@ -784,10 +1591,12 @@ public:
         *ret = 0.0;
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        LnvNode target = effective_node(ui);
-        LnvSemantics sem = {};
-        if (target.id == 0u || lnv_ui_semantics(ui, target, &sem) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
-        *ret = isnan(sem.min_value) ? 0.0 : static_cast<double>(sem.min_value);
+        LnvSemanticId target = effective_id(ui);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (target.node.id == 0u || lnv_ui_semantic_info(ui, target, &info) != LNV_OK) {
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        }
+        *ret = isnan(info.base.min_value) ? 0.0 : static_cast<double>(info.base.min_value);
         return S_OK;
     }
 
@@ -797,6 +1606,11 @@ public:
         *ret = 0.1;
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticId target = effective_id(ui);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, target, &info) == LNV_OK && !isnan(info.step) && info.step > 0.0f) {
+            *ret = static_cast<double>(info.step) * 5.0;
+        }
         return S_OK;
     }
 
@@ -806,9 +1620,378 @@ public:
         *ret = 0.05;
         LnvUi *ui = nullptr;
         if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticId target = effective_id(ui);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, target, &info) == LNV_OK && !isnan(info.step) && info.step > 0.0f) {
+            *ret = static_cast<double>(info.step);
+        }
+        return S_OK;
+    }
+
+    /* ---- ISelectionProvider ------------------------------------------------------------------- */
+    HRESULT STDMETHODCALLTYPE GetSelection(SAFEARRAY **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticId target = effective_id(ui);
+        uint32_t n = lnv_ui_semantic_children_ex(ui, target, nullptr, 0u);
+        LnvSemanticId stack_buf[64];
+        LnvSemanticId *buf = stack_buf;
+        if (n > 64u) {
+            buf = static_cast<LnvSemanticId *>(malloc(static_cast<size_t>(n) * sizeof(LnvSemanticId)));
+            if (buf == nullptr) return E_OUTOFMEMORY;
+        }
+        if (n > 0u) (void)lnv_ui_semantic_children_ex(ui, target, buf, n);
+
+        uint32_t sel_count = 0u;
+        for (uint32_t i = 0u; i < n; ++i) {
+            LnvSemanticInfo ci = lnv_semantic_info_init();
+            if (lnv_ui_semantic_info(ui, buf[i], &ci) == LNV_OK &&
+                (ci.base.states & LNV_SEM_STATE_SELECTED) != 0u) {
+                sel_count++;
+            }
+        }
+        SAFEARRAY *sa = SafeArrayCreateVector(VT_UNKNOWN, 0, sel_count);
+        if (sa == nullptr) {
+            if (buf != stack_buf) free(buf);
+            return E_OUTOFMEMORY;
+        }
+        LONG out_i = 0;
+        for (uint32_t i = 0u; i < n && static_cast<uint32_t>(out_i) < sel_count; ++i) {
+            LnvSemanticInfo ci = lnv_semantic_info_init();
+            if (lnv_ui_semantic_info(ui, buf[i], &ci) == LNV_OK &&
+                (ci.base.states & LNV_SEM_STATE_SELECTED) != 0u) {
+                A11yNodeProvider *prov = core_->find_or_create_sem(buf[i], false);
+                if (prov != nullptr) {
+                    IUnknown *unk = static_cast<IRawElementProviderSimple *>(prov);
+                    (void)SafeArrayPutElement(sa, &out_i, unk);
+                    prov->Release();
+                    out_i++;
+                }
+            }
+        }
+        if (buf != stack_buf) free(buf);
+        *ret = sa;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_CanSelectMultiple(BOOL *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = FALSE;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = ((info.flags & LNV_SEM_FLAG_MULTISELECT) != 0u) ? TRUE : FALSE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_IsSelectionRequired(BOOL *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = FALSE;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = (info.base.role == LNV_ROLE_TAB_LIST) ? TRUE : FALSE;
+        return S_OK;
+    }
+
+    /* ---- ISelectionItemProvider --------------------------------------------------------------- */
+    HRESULT STDMETHODCALLTYPE Select() override
+    {
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticId target = effective_id(ui);
+        LnvResult r = lnv_ui_semantic_action_ex(ui, target, LNV_SEM_ACTION_SELECT, nullptr);
+        if (r == LNV_ERR_PRECONDITION) return UIA_E_ELEMENTNOTENABLED;
+        return (r == LNV_OK) ? S_OK : UIA_E_INVALIDOPERATION;
+    }
+
+    HRESULT STDMETHODCALLTYPE AddToSelection() override { return Select(); }
+
+    HRESULT STDMETHODCALLTYPE RemoveFromSelection() override
+    {
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvResult r = lnv_ui_semantic_action_ex(ui, effective_id(ui), LNV_SEM_ACTION_DESELECT, nullptr);
+        if (r == LNV_ERR_PRECONDITION) return UIA_E_ELEMENTNOTENABLED;
+        return (r == LNV_OK) ? S_OK : UIA_E_INVALIDOPERATION;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_IsSelected(BOOL *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = FALSE;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = ((info.base.states & (LNV_SEM_STATE_SELECTED | LNV_SEM_STATE_CHECKED)) != 0u) ? TRUE : FALSE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_SelectionContainer(IRawElementProviderSimple **ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticId parent = lnv_ui_semantic_parent(ui, effective_id(ui));
+        if (parent.node.id == 0u) return S_OK;
+        LnvSemanticId root = lnv_ui_semantic_root(ui);
+        A11yNodeProvider *prov = core_->find_or_create_sem(parent, parent.node.id == root.node.id && parent.sub_id == 0u);
+        if (prov == nullptr) return E_OUTOFMEMORY;
+        *ret = static_cast<IRawElementProviderSimple *>(prov);
+        return S_OK;
+    }
+
+    /* ---- IScrollProvider ---------------------------------------------------------------------- */
+    static float apply_scroll_amount(float cur, ScrollAmount amt)
+    {
+        if (amt == ScrollAmount_NoAmount || cur < 0.0f) return -1.0f;
+        float delta = 0.0f;
+        if (amt == ScrollAmount_LargeDecrement) delta = -15.0f;
+        else if (amt == ScrollAmount_SmallDecrement) delta = -5.0f;
+        else if (amt == ScrollAmount_SmallIncrement) delta = 5.0f;
+        else if (amt == ScrollAmount_LargeIncrement) delta = 15.0f;
+        float next = cur + delta;
+        if (next < 0.0f) next = 0.0f;
+        if (next > 100.0f) next = 100.0f;
+        return next;
+    }
+
+    HRESULT STDMETHODCALLTYPE Scroll(ScrollAmount horiz, ScrollAmount vert) override
+    {
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticId target = effective_id(ui);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, target, &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        float hp = apply_scroll_amount(info.scroll_h_percent, horiz);
+        float vp = apply_scroll_amount(info.scroll_v_percent, vert);
+        if (hp < 0.0f && vp < 0.0f) return S_OK;
+        LnvValue arg;
+        memset(&arg, 0, sizeof(arg));
+        arg.type = LNV_VALUE_POINT;
+        arg.u.vec2 = lnv_vec2(hp, vp);
+        LnvResult r = lnv_ui_semantic_action_ex(ui, target, LNV_SEM_ACTION_SCROLL, &arg);
+        return (r == LNV_OK) ? S_OK : UIA_E_INVALIDOPERATION;
+    }
+
+    HRESULT STDMETHODCALLTYPE SetScrollPercent(double horiz, double vert) override
+    {
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticId target = effective_id(ui);
+        float hp = (horiz < 0.0) ? -1.0f : static_cast<float>(horiz > 100.0 ? 100.0 : horiz);
+        float vp = (vert < 0.0) ? -1.0f : static_cast<float>(vert > 100.0 ? 100.0 : vert);
+        LnvValue arg;
+        memset(&arg, 0, sizeof(arg));
+        arg.type = LNV_VALUE_POINT;
+        arg.u.vec2 = lnv_vec2(hp, vp);
+        LnvResult r = lnv_ui_semantic_action_ex(ui, target, LNV_SEM_ACTION_SCROLL, &arg);
+        return (r == LNV_OK) ? S_OK : UIA_E_INVALIDOPERATION;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_HorizontalScrollPercent(double *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = UIA_ScrollPatternNoScroll;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = (info.scroll_h_percent >= 0.0f) ? static_cast<double>(info.scroll_h_percent) : UIA_ScrollPatternNoScroll;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_VerticalScrollPercent(double *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = UIA_ScrollPatternNoScroll;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = (info.scroll_v_percent >= 0.0f) ? static_cast<double>(info.scroll_v_percent) : UIA_ScrollPatternNoScroll;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_HorizontalViewSize(double *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = 100.0;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = (info.scroll_h_view_percent > 0.0f) ? static_cast<double>(info.scroll_h_view_percent) : 100.0;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_VerticalViewSize(double *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = 100.0;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = (info.scroll_v_view_percent > 0.0f) ? static_cast<double>(info.scroll_v_view_percent) : 100.0;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_HorizontallyScrollable(BOOL *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = FALSE;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = (info.scroll_h_percent >= 0.0f) ? TRUE : FALSE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_VerticallyScrollable(BOOL *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = FALSE;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = (info.scroll_v_percent >= 0.0f) ? TRUE : FALSE;
+        return S_OK;
+    }
+
+    /* ---- IScrollItemProvider ------------------------------------------------------------------ */
+    HRESULT STDMETHODCALLTYPE ScrollIntoView() override
+    {
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvResult r = lnv_ui_semantic_action_ex(ui, effective_id(ui), LNV_SEM_ACTION_SCROLL_INTO_VIEW, nullptr);
+        return (r == LNV_OK) ? S_OK : UIA_E_INVALIDOPERATION;
+    }
+
+    /* ---- IExpandCollapseProvider -------------------------------------------------------------- */
+    HRESULT STDMETHODCALLTYPE Expand() override
+    {
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvResult r = lnv_ui_semantic_action_ex(ui, effective_id(ui), LNV_SEM_ACTION_EXPAND, nullptr);
+        return (r == LNV_OK) ? S_OK : UIA_E_INVALIDOPERATION;
+    }
+
+    HRESULT STDMETHODCALLTYPE Collapse() override
+    {
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvResult r = lnv_ui_semantic_action_ex(ui, effective_id(ui), LNV_SEM_ACTION_COLLAPSE, nullptr);
+        return (r == LNV_OK) ? S_OK : UIA_E_INVALIDOPERATION;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_ExpandCollapseState(ExpandCollapseState *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = ExpandCollapseState_LeafNode;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        if ((info.base.actions & (LNV_SEM_ACTION_EXPAND | LNV_SEM_ACTION_COLLAPSE)) == 0u) {
+            *ret = ExpandCollapseState_LeafNode;
+        } else {
+            *ret = ((info.base.states & LNV_SEM_STATE_EXPANDED) != 0u) ? ExpandCollapseState_Expanded
+                                                                       : ExpandCollapseState_Collapsed;
+        }
+        return S_OK;
+    }
+
+    /* ---- IWindowProvider (Dialog minimal read-only + Close) ----------------------------------- */
+    HRESULT STDMETHODCALLTYPE SetVisualState(WindowVisualState) override { return UIA_E_INVALIDOPERATION; }
+
+    HRESULT STDMETHODCALLTYPE Close() override
+    {
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticId target = effective_id(ui);
+        if (target.node.id == 0u) return UIA_E_ELEMENTNOTAVAILABLE;
+        lnv_dialog_close(ui, target.node, LNV_DIALOG_RESULT_CANCEL);
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE WaitForInputIdle(int, BOOL *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = TRUE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_CanMaximize(BOOL *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = FALSE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_CanMinimize(BOOL *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = FALSE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_IsModal(BOOL *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = FALSE;
+        LnvUi *ui = nullptr;
+        if (!usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, effective_id(ui), &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
+        *ret = ((info.flags & LNV_SEM_FLAG_IS_MODAL) != 0u) ? TRUE : FALSE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_WindowVisualState(WindowVisualState *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = WindowVisualState_Normal;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_WindowInteractionState(WindowInteractionState *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = WindowInteractionState_ReadyForUserInteraction;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_IsTopmost(BOOL *ret) override
+    {
+        if (ret == nullptr) return E_POINTER;
+        *ret = TRUE;
         return S_OK;
     }
 };
+
+HRESULT STDMETHODCALLTYPE A11yTextRangeProvider::GetEnclosingElement(IRawElementProviderSimple **ret)
+{
+    if (ret == nullptr) return E_POINTER;
+    *ret = nullptr;
+    LnvUi *ui = nullptr;
+    if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+    A11yNodeProvider *prov = core_->find_or_create_sem(id_, false);
+    if (prov == nullptr) return E_OUTOFMEMORY;
+    *ret = static_cast<IRawElementProviderSimple *>(prov);
+    return S_OK;
+}
 
 void A11yBridgeCore::link_provider(A11yNodeProvider *p)
 {
@@ -850,18 +2033,224 @@ void A11yBridgeCore::unlink_provider(A11yNodeProvider *p)
     ReleaseSRWLockExclusive(&lock);
 }
 
-A11yNodeProvider *A11yBridgeCore::find_or_create_node(LnvNode node, bool is_root)
+A11yNodeProvider *A11yBridgeCore::find_existing(LnvSemanticId id, bool is_root)
 {
     AcquireSRWLockShared(&lock);
     for (A11yNodeProvider *it = live_head; it != nullptr; it = it->next_) {
-        if (!it->disconnected_ && it->is_root_ == is_root && (is_root || it->node_.id == node.id)) {
+        if (!it->disconnected_ && it->is_root_ == is_root &&
+            (is_root || (it->id_.node.id == id.node.id && it->id_.sub_id == id.sub_id))) {
             it->AddRef();
             ReleaseSRWLockShared(&lock);
             return it;
         }
     }
     ReleaseSRWLockShared(&lock);
-    return new (std::nothrow) A11yNodeProvider(this, node, is_root);
+    return nullptr;
+}
+
+A11yNodeProvider *A11yBridgeCore::find_or_create_sem(LnvSemanticId id, bool is_root)
+{
+    A11yNodeProvider *existing = find_existing(id, is_root);
+    if (existing != nullptr) return existing;
+    return new (std::nothrow) A11yNodeProvider(this, id, is_root);
+}
+
+void A11yBridgeCore::disconnect_matching_node(LnvSemanticId id)
+{
+    /* Collect any live providers belonging to the destroyed node (and all virtual sub-providers when sub_id == 0). */
+    A11yNodeProvider *stack_list[16];
+    A11yNodeProvider **list = stack_list;
+    uint32_t count = 0u;
+    uint32_t cap = 16u;
+
+    AcquireSRWLockExclusive(&lock);
+    for (A11yNodeProvider *it = live_head; it != nullptr; it = it->next_) {
+        if (it->disconnected_ || it->is_root_) continue;
+        if (it->id_.node.id == id.node.id && (id.sub_id == 0u || it->id_.sub_id == id.sub_id)) {
+            it->disconnected_ = true;
+            it->AddRef();
+            if (count == cap) {
+                uint32_t ncap = cap * 2u;
+                A11yNodeProvider **nb = static_cast<A11yNodeProvider **>(
+                    malloc(static_cast<size_t>(ncap) * sizeof(A11yNodeProvider *)));
+                if (nb != nullptr) {
+                    memcpy(nb, list, static_cast<size_t>(count) * sizeof(A11yNodeProvider *));
+                    if (list != stack_list) free(list);
+                    list = nb;
+                    cap = ncap;
+                } else {
+                    it->Release();
+                    continue;
+                }
+            }
+            list[count++] = it;
+        }
+    }
+    ReleaseSRWLockExclusive(&lock);
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (g_uia.DisconnectProvider != nullptr) {
+            (void)g_uia.DisconnectProvider(static_cast<IRawElementProviderSimple *>(list[i]));
+        }
+        list[i]->Release();
+    }
+    if (list != stack_list) free(list);
+}
+
+/* ---- Incremental Semantic Observer -> UIA Events (RFC-0017 §3 & §4.2 #7) ------------------------ */
+
+static void a11y_semantic_observer_cb(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    A11yBridgeCore *core = static_cast<A11yBridgeCore *>(user);
+    if (core == nullptr || events == nullptr || count == 0u) return;
+    if (core->detached || GetCurrentThreadId() != core->owner_thread_id) return;
+
+    LnvSemanticId root = lnv_ui_semantic_root(ui);
+    bool raise = core->should_raise_events();
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        const LnvSemanticEvent &ev = events[i];
+        if (ev.kind == LNV_SEM_EVENT_NODE_DESTROYED) {
+            core->disconnect_matching_node(ev.id);
+            continue;
+        }
+        if (!raise) continue;
+
+        bool is_r = (ev.id.node.id == 0u || (ev.id.node.id == root.node.id && ev.id.sub_id == 0u));
+        LnvSemanticId target = is_r ? root : ev.id;
+        A11yNodeProvider *prov = core->find_or_create_sem(target, is_r);
+        if (prov == nullptr) continue;
+        IRawElementProviderSimple *simple = static_cast<IRawElementProviderSimple *>(prov);
+
+        switch (ev.kind) {
+        case LNV_SEM_EVENT_FOCUS_CHANGED:
+            if (g_uia.RaiseAutomationEvent != nullptr) {
+                (void)g_uia.RaiseAutomationEvent(simple, UIA_AutomationFocusChangedEventId);
+            }
+            break;
+        case LNV_SEM_EVENT_VALUE_CHANGED:
+            if (g_uia.RaiseAutomationPropertyChangedEvent != nullptr) {
+                LnvSemanticInfo info = lnv_semantic_info_init();
+                if (lnv_ui_semantic_info(ui, target, &info) == LNV_OK) {
+                    VARIANT v_old, v_new;
+                    VariantInit(&v_old);
+                    VariantInit(&v_new);
+                    if (info.base.role == LNV_ROLE_SLIDER || info.base.role == LNV_ROLE_PROGRESS ||
+                        info.base.role == LNV_ROLE_SPLITTER) {
+                        v_new.vt = VT_R8;
+                        v_new.dblVal = isnan(info.base.value) ? 0.0 : static_cast<double>(info.base.value);
+                        (void)g_uia.RaiseAutomationPropertyChangedEvent(simple, UIA_RangeValueValuePropertyId, v_old,
+                                                                        v_new);
+                    } else if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) == 0u) {
+                        v_new.vt = VT_BSTR;
+                        v_new.bstrVal = utf8_to_bstr(info.base.value_text != nullptr ? info.base.value_text : "");
+                        (void)g_uia.RaiseAutomationPropertyChangedEvent(simple, UIA_ValueValuePropertyId, v_old, v_new);
+                        VariantClear(&v_new);
+                    }
+                }
+            }
+            break;
+        case LNV_SEM_EVENT_STATE_CHANGED:
+            if (g_uia.RaiseAutomationPropertyChangedEvent != nullptr) {
+                uint32_t diff = ev.old_states ^ ev.new_states;
+                if ((diff & (LNV_SEM_STATE_CHECKED | LNV_SEM_STATE_MIXED)) != 0u) {
+                    VARIANT v_old, v_new;
+                    VariantInit(&v_old);
+                    VariantInit(&v_new);
+                    v_old.vt = VT_I4;
+                    v_old.lVal = (ev.old_states & LNV_SEM_STATE_MIXED)
+                                     ? ToggleState_Indeterminate
+                                     : ((ev.old_states & LNV_SEM_STATE_CHECKED) ? ToggleState_On : ToggleState_Off);
+                    v_new.vt = VT_I4;
+                    v_new.lVal = (ev.new_states & LNV_SEM_STATE_MIXED)
+                                     ? ToggleState_Indeterminate
+                                     : ((ev.new_states & LNV_SEM_STATE_CHECKED) ? ToggleState_On : ToggleState_Off);
+                    (void)g_uia.RaiseAutomationPropertyChangedEvent(simple, UIA_ToggleToggleStatePropertyId, v_old,
+                                                                    v_new);
+                }
+                if ((diff & LNV_SEM_STATE_SELECTED) != 0u) {
+                    VARIANT v_old, v_new;
+                    VariantInit(&v_old);
+                    VariantInit(&v_new);
+                    v_old.vt = VT_BOOL;
+                    v_old.boolVal = (ev.old_states & LNV_SEM_STATE_SELECTED) ? VARIANT_TRUE : VARIANT_FALSE;
+                    v_new.vt = VT_BOOL;
+                    v_new.boolVal = (ev.new_states & LNV_SEM_STATE_SELECTED) ? VARIANT_TRUE : VARIANT_FALSE;
+                    (void)g_uia.RaiseAutomationPropertyChangedEvent(simple, UIA_SelectionItemIsSelectedPropertyId,
+                                                                    v_old, v_new);
+                }
+                if ((diff & LNV_SEM_STATE_EXPANDED) != 0u) {
+                    VARIANT v_old, v_new;
+                    VariantInit(&v_old);
+                    VariantInit(&v_new);
+                    v_old.vt = VT_I4;
+                    v_old.lVal = (ev.old_states & LNV_SEM_STATE_EXPANDED) ? ExpandCollapseState_Expanded
+                                                                          : ExpandCollapseState_Collapsed;
+                    v_new.vt = VT_I4;
+                    v_new.lVal = (ev.new_states & LNV_SEM_STATE_EXPANDED) ? ExpandCollapseState_Expanded
+                                                                          : ExpandCollapseState_Collapsed;
+                    (void)g_uia.RaiseAutomationPropertyChangedEvent(
+                        simple, UIA_ExpandCollapseExpandCollapseStatePropertyId, v_old, v_new);
+                }
+                if ((diff & LNV_SEM_STATE_DISABLED) != 0u) {
+                    VARIANT v_old, v_new;
+                    VariantInit(&v_old);
+                    VariantInit(&v_new);
+                    v_old.vt = VT_BOOL;
+                    v_old.boolVal = (ev.old_states & LNV_SEM_STATE_DISABLED) ? VARIANT_FALSE : VARIANT_TRUE;
+                    v_new.vt = VT_BOOL;
+                    v_new.boolVal = (ev.new_states & LNV_SEM_STATE_DISABLED) ? VARIANT_FALSE : VARIANT_TRUE;
+                    (void)g_uia.RaiseAutomationPropertyChangedEvent(simple, UIA_IsEnabledPropertyId, v_old, v_new);
+                }
+            }
+            break;
+        case LNV_SEM_EVENT_NAME_CHANGED:
+            if (g_uia.RaiseAutomationPropertyChangedEvent != nullptr) {
+                LnvSemanticInfo info = lnv_semantic_info_init();
+                if (lnv_ui_semantic_info(ui, target, &info) == LNV_OK) {
+                    VARIANT v_old, v_new;
+                    VariantInit(&v_old);
+                    VariantInit(&v_new);
+                    v_new.vt = VT_BSTR;
+                    v_new.bstrVal = utf8_to_bstr(info.base.name != nullptr ? info.base.name : "");
+                    (void)g_uia.RaiseAutomationPropertyChangedEvent(simple, UIA_NamePropertyId, v_old, v_new);
+                    VariantClear(&v_new);
+                }
+            }
+            break;
+        case LNV_SEM_EVENT_STRUCTURE_CHANGED:
+            if (g_uia.RaiseStructureChangedEvent != nullptr) {
+                int rtid[4] = {UiaAppendRuntimeId, static_cast<int>(target.node.id & 0xFFFFFFFFu),
+                               static_cast<int>(target.node.id >> 32), static_cast<int>(target.sub_id)};
+                (void)g_uia.RaiseStructureChangedEvent(simple, StructureChangeType_ChildrenInvalidated, rtid, 4);
+            }
+            break;
+        case LNV_SEM_EVENT_TEXT_SEL_CHANGED:
+            if (g_uia.RaiseAutomationEvent != nullptr) {
+                (void)g_uia.RaiseAutomationEvent(simple, UIA_Text_TextSelectionChangedEventId);
+            }
+            break;
+        case LNV_SEM_EVENT_LIVE_REGION:
+            if (ev.announcement != nullptr && ev.announcement[0] != '\0' && g_uia.RaiseNotificationEvent != nullptr) {
+                BSTR msg = utf8_to_bstr(ev.announcement);
+                BSTR act = SysAllocString(L"LunivectLiveRegion");
+                if (msg != nullptr && act != nullptr) {
+                    NotificationProcessing proc = (ev.live_region == LNV_LIVE_ASSERTIVE)
+                                                      ? NotificationProcessing_ImportantMostRecent
+                                                      : NotificationProcessing_CurrentThenMostRecent;
+                    (void)g_uia.RaiseNotificationEvent(simple, NotificationKind_Other, proc, msg, act);
+                }
+                if (msg != nullptr) SysFreeString(msg);
+                if (act != nullptr) SysFreeString(act);
+            } else if (g_uia.RaiseAutomationEvent != nullptr) {
+                (void)g_uia.RaiseAutomationEvent(simple, UIA_LiveRegionChangedEventId);
+            }
+            break;
+        default:
+            break;
+        }
+        prov->Release();
+    }
 }
 
 } /* anonymous namespace */
@@ -869,6 +2258,7 @@ A11yNodeProvider *A11yBridgeCore::find_or_create_node(LnvNode node, bool is_root
 struct LnvA11yWin32Bridge {
     A11yBridgeCore   *core;
     A11yNodeProvider *root_provider;
+    LnvUi            *ui;
     bool              owns_com_sta;
 };
 
@@ -887,7 +2277,6 @@ LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_
     if (hr == S_OK) {
         owns_sta = true;
     } else if (hr == S_FALSE) {
-        /* Caller already initialized STA; balance our probe refcount. */
         CoUninitialize();
         owns_sta = false;
     } else if (hr == RPC_E_CHANGED_MODE) {
@@ -909,8 +2298,9 @@ LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_
     core->owner_thread_id = GetCurrentThreadId();
     core->scale_override = 0.0f;
     core->detached = false;
+    core->client_active = false;
 
-    A11yNodeProvider *root = new (std::nothrow) A11yNodeProvider(core, lnv_ui_root(ui), true);
+    A11yNodeProvider *root = new (std::nothrow) A11yNodeProvider(core, lnv_ui_semantic_root(ui), true);
     if (root == nullptr) {
         core->release();
         if (owns_sta) CoUninitialize();
@@ -927,7 +2317,12 @@ LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_
     }
     bridge->core = core;
     bridge->root_provider = root;
+    bridge->ui = ui;
     bridge->owns_com_sta = owns_sta;
+
+    /* Subscribe to incremental semantic delta events (RFC-0017 §3). */
+    (void)lnv_ui_set_semantic_observer(ui, a11y_semantic_observer_cb, core);
+
     *out_bridge = bridge;
     return LNV_OK;
 }
@@ -938,6 +2333,7 @@ intptr_t lnv_a11y_win32_handle_get_object(LnvA11yWin32Bridge *bridge, uintptr_t 
     if (static_cast<LONG>(lparam) != static_cast<LONG>(UiaRootObjectId)) return 0;
     if (GetCurrentThreadId() != bridge->core->owner_thread_id || bridge->core->detached) return 0;
     if (g_uia.ReturnRawElementProvider == nullptr) return 0;
+    bridge->core->client_active = true;
     return static_cast<intptr_t>(g_uia.ReturnRawElementProvider(
         bridge->core->hwnd, static_cast<WPARAM>(wparam), static_cast<LPARAM>(lparam),
         static_cast<IRawElementProviderSimple *>(bridge->root_provider)));
@@ -946,9 +2342,14 @@ intptr_t lnv_a11y_win32_handle_get_object(LnvA11yWin32Bridge *bridge, uintptr_t 
 void lnv_a11y_win32_destroy(LnvA11yWin32Bridge *bridge)
 {
     if (bridge == NULL) return;
+    /* RFC-0017 §4.2 #6 step 1: detach semantic observer before releasing any provider. */
+    if (bridge->ui != NULL) {
+        (void)lnv_ui_set_semantic_observer(bridge->ui, NULL, NULL);
+        bridge->ui = NULL;
+    }
+
     A11yBridgeCore *core = bridge->core;
     if (core != nullptr) {
-        /* RFC-0017 §4.2 #6: detach ui and snapshot ONLY this window's live providers. */
         AcquireSRWLockExclusive(&core->lock);
         core->ui = nullptr;
         core->detached = true;
@@ -1003,6 +2404,7 @@ HRESULT lnv_a11y_win32_get_root_provider_for_test_(LnvA11yWin32Bridge *bridge,
     if (out_root == NULL) return E_POINTER;
     *out_root = NULL;
     if (bridge == NULL || bridge->root_provider == NULL) return E_INVALIDARG;
+    bridge->core->client_active = true;
     bridge->root_provider->AddRef();
     *out_root = static_cast<IRawElementProviderFragmentRoot *>(bridge->root_provider);
     return S_OK;
