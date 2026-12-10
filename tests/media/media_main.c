@@ -6,12 +6,14 @@
 
 LNV_DECLARE_SUITE(media)
 LNV_DECLARE_SUITE(media_video)
+LNV_DECLARE_SUITE(media_player)
 
 int main(int argc, char **argv)
 {
     const LnvTestSuiteRef suites[] = {
         LNV_SUITE_REF(media),
         LNV_SUITE_REF(media_video),
+        LNV_SUITE_REF(media_player),
     };
     return lnv_test_run(suites, sizeof(suites) / sizeof(suites[0]), argc, argv);
 }
