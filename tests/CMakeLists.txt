@@ -613,7 +613,7 @@ if(TARGET Lunivect::UI)
         ui/widgets/test_widgets_overlays.c
         ui/widgets/test_video_view.c
         unit/lnv_test_runner.c)
-    target_include_directories(lnv_ui_tests PRIVATE unit)
+    target_include_directories(lnv_ui_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/ui")
     target_link_libraries(lnv_ui_tests PRIVATE Lunivect::UI)
     lnv_apply_defaults(lnv_ui_tests)
     add_test(NAME ui.core COMMAND lnv_ui_tests ui.core)

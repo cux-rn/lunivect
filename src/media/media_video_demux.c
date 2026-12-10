@@ -37,15 +37,18 @@ static int64_t lnv_muldiv_i64_(int64_t val, int64_t num, int64_t den)
 
 static LnvResult lnv_vid_validate_dims_(LnvContext *ctx, uint32_t w, uint32_t h)
 {
+    const uint64_t max_pixels = (uint64_t)LNV_MEDIA_MAX_VIDEO_WIDTH * 4320ull; /* 8K UHD (8192x4320 / 4320x8192) */
     if (w == 0u || h == 0u) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA,
                                 "media: invalid video dimensions %ux%u", (unsigned)w, (unsigned)h);
     }
-    if (w > LNV_MEDIA_MAX_VIDEO_WIDTH || h > LNV_MEDIA_MAX_VIDEO_HEIGHT) {
+    if (w > LNV_MEDIA_MAX_VIDEO_WIDTH || h > LNV_MEDIA_MAX_VIDEO_HEIGHT ||
+        (uint64_t)w * (uint64_t)h > max_pixels) {
         return lnv_context_fail(ctx, LNV_ERR_LIMIT_EXCEEDED,
-                                "media: video dimensions %ux%u exceed %ux%u limit",
+                                "media: video dimensions %ux%u exceed 8K UHD limit (%ux%u, max %llu pixels)",
                                 (unsigned)w, (unsigned)h,
-                                (unsigned)LNV_MEDIA_MAX_VIDEO_WIDTH, (unsigned)LNV_MEDIA_MAX_VIDEO_HEIGHT);
+                                (unsigned)LNV_MEDIA_MAX_VIDEO_WIDTH, (unsigned)LNV_MEDIA_MAX_VIDEO_HEIGHT,
+                                (unsigned long long)max_pixels);
     }
     return LNV_OK;
 }

@@ -762,4 +762,7 @@ void lnv_w_split_view_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canv
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index);
 LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg);
 
+/* widgets/widget_video_view.c (RFC-0019 §6.1) */
+LnvRect lnv_wvv_compute_fit_rect_(LnvRect cr, float nat_w, float nat_h, uint32_t fit);
+
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */

@@ -493,8 +493,27 @@ static void test_media_video_untrusted_limits(void)
     wr_u16le_(ivf + 12, 9000u);
     LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, ivf, sizeof(ivf), NULL, &src), LNV_ERR_LIMIT_EXCEEDED);
 
+    /* 8192x8192 exceeds 8K UHD pixel budget (8192 * 4320 = 35,389,440 px) -> rejected at demux open! */
+    wr_u16le_(ivf + 12, 8192u);
+    wr_u16le_(ivf + 14, 8192u);
+    LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, ivf, sizeof(ivf), NULL, &src), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* 8192x4320 (8K UHD landscape) and 4320x8192 (8K portrait) are within the pixel cap -> accepted at demux open. */
+    wr_u16le_(ivf + 12, 8192u);
+    wr_u16le_(ivf + 14, 4320u);
+    wr_u32le_(ivf + 32, 4u); /* 32B IVF header + 12B frame header + 4B payload = 48B */
+    LNV_CHECK_OK(lnv_media_source_open_memory(ctx, ivf, 48u, NULL, &src));
+    lnv_media_source_destroy(src);
+    src = NULL;
+    wr_u16le_(ivf + 12, 4320u);
+    wr_u16le_(ivf + 14, 8192u);
+    LNV_CHECK_OK(lnv_media_source_open_memory(ctx, ivf, 48u, NULL, &src));
+    lnv_media_source_destroy(src);
+    src = NULL;
+
     /* > 32 MiB packet -> LNV_ERR_LIMIT_EXCEEDED */
     wr_u16le_(ivf + 12, 128u);
+    wr_u16le_(ivf + 14, 64u);
     wr_u32le_(ivf + 32, 33u * 1024u * 1024u);
     LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, ivf, sizeof(ivf), NULL, &src), LNV_ERR_LIMIT_EXCEEDED);
 

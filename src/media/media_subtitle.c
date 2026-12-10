@@ -1013,7 +1013,8 @@ static LnvResult sub_parse_document_(LnvMediaSubtitleTrack *tr, const char *buf,
         }
     }
 
-    /* Sort cues by (start_ns, orig_order) and precompute prefix_max_end_ns for O(log N + K) queries. */
+    /* Sort cues by (start_ns, orig_order) and precompute prefix_max_end_ns for average-case O(log N + K) queries
+     * (worst case O(N) when an early long-lived cue spans the query timestamp). */
     if (tr->cue_count > 0u) {
         size_t pbytes;
         uint32_t i;
