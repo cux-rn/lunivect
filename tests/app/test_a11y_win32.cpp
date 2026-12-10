@@ -17,7 +17,18 @@
  *        Spawns an MTA worker running IUIAutomation::ElementFromHandle on a live LnvWindow with UI,
  *        walks the tree, checks Name / ControlType / BoundingRectangle, and calls IInvokePattern::Invoke.
  *        Prints an explicit [UIA-CI-PROBE] verdict line so Windows CI logs record whether GitHub
- *        runners permit full IUIAutomation client traversal.
+ *   4. a11y.win32.text_units_and_password:
+ *        In-process ITextProvider / ITextRangeProvider verification for Character / Word / Document
+ *        units (with UTF-8 CJK grapheme & UAX #29 word boundaries) plus IsPassword non-disclosure.
+ *   5. a11y.win32.dpi_150_virtual_and_dynamic_destroy:
+ *        150% DPI round-trip on SplitView virtual Thumb splitter plus dynamic NODE_DESTROYED
+ *        selective provider disconnect via the incremental semantic observer.
+ *   6. a11y.win32.gallery_client_automation:
+ *        Real MTA IUIAutomation client automation exercising all Gallery widgets and UIA patterns
+ *        (Dialog, Button, CheckBox, Switch, RadioButton, Slider, ProgressBar, TextField Value+Text,
+ *        Password, ScrollView, ListView 200 rows + SizeOfSet/PositionInSet, SplitView virtual Thumb,
+ *        TabView virtual TabItem + ElementFromPoint, MenuItem submenu ExpandCollapse, LiveSetting,
+ *        Image, Canvas).
  */
 #if defined(_WIN32)
 
@@ -562,8 +573,35 @@ done:
     return 0u;
 }
 
+/* Hold an outer STA across multiple live IUIAutomation client tests on the same thread:
+ * UIAutomationCore.dll caches per-thread STA marshaling state on the first
+ * UiaReturnRawElementProvider call; tearing down the thread's STA to refcount 0 and
+ * re-initializing it causes subsequent UiaReturnRawElementProvider calls to fail with
+ * E_INVALIDARG (0x80070057). Paired with atexit(OleUninitialize). */
+static bool g_uia_outer_sta_held = false;
+
+static void release_uia_outer_sta(void)
+{
+    if (g_uia_outer_sta_held) {
+        g_uia_outer_sta_held = false;
+        OleUninitialize();
+    }
+}
+
+static void ensure_uia_outer_sta(void)
+{
+    if (!g_uia_outer_sta_held) {
+        HRESULT hr = OleInitialize(nullptr);
+        if (hr == S_OK || hr == S_FALSE) {
+            g_uia_outer_sta_held = true;
+            (void)atexit(release_uia_outer_sta);
+        }
+    }
+}
+
 static void test_a11y_uia_client_probe(void)
 {
+    ensure_uia_outer_sta();
     LnvContext *ctx = nullptr;
     LnvApp *app = nullptr;
     LnvWindow *win = nullptr;
@@ -672,6 +710,972 @@ static void test_a11y_uia_client_probe(void)
     lnv_context_destroy(ctx);
 }
 
+/* ---- Helpers for Gallery widgets & IUIAutomation client automation ----------------------------- */
+
+struct DemoListModel {
+    LnvListModel base;
+    uint32_t     row_count;
+};
+
+static uint32_t demo_list_count(const LnvListModel *m)
+{
+    return reinterpret_cast<const DemoListModel *>(m)->row_count;
+}
+static LnvResult demo_list_sub(LnvListModel *, LnvListModelChangedFn, void *, uint64_t *tok)
+{
+    if (tok != nullptr) *tok = 1u;
+    return LNV_OK;
+}
+static void demo_list_unsub(LnvListModel *, uint64_t) {}
+
+static const LnvListModelVtbl g_demo_list_vtbl = {
+    static_cast<uint32_t>(sizeof(LnvListModelVtbl)),
+    demo_list_count,
+    nullptr,
+    nullptr,
+    nullptr,
+    demo_list_sub,
+    demo_list_unsub,
+};
+
+static LnvResult demo_list_create_item(LnvUi *ui, uint32_t, void *, LnvNode *out_node)
+{
+    LnvNode row = {0u};
+    LnvResult r = lnv_node_create(ui, LNV_WIDGET_TEXT, &row);
+    if (r != LNV_OK) return r;
+    (void)lnv_node_set_length(ui, row, LNV_PROP_HEIGHT, lnv_length_dp(28.0f));
+    *out_node = row;
+    return LNV_OK;
+}
+
+static void demo_list_bind_item(LnvUi *ui, LnvNode item, const LnvListModel *, uint32_t index, void *)
+{
+    char buf[48];
+    (void)snprintf(buf, sizeof(buf), "Row %u", (unsigned)(index + 1u));
+    (void)lnv_node_set_string(ui, item, LNV_PROP_TEXT, buf);
+    (void)lnv_node_set_string(ui, item, LNV_PROP_ACCESSIBLE_NAME, buf);
+}
+
+/* ---- Test 4: ITextProvider / ITextRangeProvider (Character / Word / Document + Password) ------- */
+
+static void test_a11y_text_units_and_password(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+
+    LnvNode root = lnv_ui_root(ui);
+    LnvNode tf = {0u};
+    LnvNode pw = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf));
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_ACCESSIBLE_NAME, "Bio"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "Hello \xE4\xB8\x96\xE7\x95\x8C foo"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, root, tf));
+
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &pw));
+    LNV_CHECK_OK(lnv_node_set_string(ui, pw, LNV_PROP_ACCESSIBLE_NAME, "Passcode"));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, pw, LNV_PROP_PASSWORD, true));
+    LNV_CHECK_OK(lnv_node_set_string(ui, pw, LNV_PROP_TEXT, "Secret123"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pw, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pw, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, root, pw));
+
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = 400.0f;
+    fi.height = 200.0f;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    HWND hwnd = create_test_hwnd(40, 40, 400, 200, false);
+    LNV_REQUIRE(hwnd != nullptr);
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_REQUIRE(lnv_a11y_win32_create(ui, hwnd, &bridge) == LNV_OK);
+
+    IRawElementProviderFragmentRoot *root_prov = nullptr;
+    IRawElementProviderFragment *root_frag = nullptr;
+    IRawElementProviderFragment *tf_frag = nullptr;
+    IRawElementProviderFragment *pw_frag = nullptr;
+    LNV_REQUIRE(SUCCEEDED(lnv_a11y_win32_get_root_provider_for_test_(bridge, &root_prov)));
+    LNV_REQUIRE(SUCCEEDED(root_prov->QueryInterface(IID_IRawElementProviderFragment,
+                                                    reinterpret_cast<void **>(&root_frag))));
+    LNV_REQUIRE(SUCCEEDED(root_frag->Navigate(NavigateDirection_FirstChild, &tf_frag)) && tf_frag != nullptr);
+    LNV_REQUIRE(SUCCEEDED(tf_frag->Navigate(NavigateDirection_NextSibling, &pw_frag)) && pw_frag != nullptr);
+
+    /* Normal TextField: ITextProvider + Character / Word / Document units (incl. UTF-8 CJK). */
+    IRawElementProviderSimple *tf_simple = nullptr;
+    LNV_REQUIRE(SUCCEEDED(tf_frag->QueryInterface(IID_IRawElementProviderSimple,
+                                                  reinterpret_cast<void **>(&tf_simple))));
+    IUnknown *tp_unk = nullptr;
+    LNV_REQUIRE(SUCCEEDED(tf_simple->GetPatternProvider(UIA_TextPatternId, &tp_unk)) && tp_unk != nullptr);
+    ITextProvider *tp = nullptr;
+    LNV_REQUIRE(SUCCEEDED(tp_unk->QueryInterface(IID_ITextProvider, reinterpret_cast<void **>(&tp))));
+
+    ITextRangeProvider *doc_rng = nullptr;
+    LNV_REQUIRE(SUCCEEDED(tp->get_DocumentRange(&doc_rng)) && doc_rng != nullptr);
+    BSTR full_txt = nullptr;
+    LNV_CHECK(SUCCEEDED(doc_rng->GetText(-1, &full_txt)) && full_txt != nullptr);
+    LNV_CHECK(full_txt != nullptr && wcscmp(full_txt, L"Hello \u4E16\u754C foo") == 0);
+    if (full_txt != nullptr) SysFreeString(full_txt);
+
+    /* Character unit: collapse to start, expand to first character 'H', move 6 chars -> '\u4E16' (世). */
+    ITextRangeProvider *ch_rng = nullptr;
+    LNV_REQUIRE(SUCCEEDED(doc_rng->Clone(&ch_rng)) && ch_rng != nullptr);
+    int moved = 0;
+    LNV_CHECK(SUCCEEDED(ch_rng->MoveEndpointByRange(TextPatternRangeEndpoint_End, ch_rng,
+                                                    TextPatternRangeEndpoint_Start)));
+    LNV_CHECK(SUCCEEDED(ch_rng->ExpandToEnclosingUnit(TextUnit_Character)));
+    BSTR c0 = nullptr;
+    LNV_CHECK(SUCCEEDED(ch_rng->GetText(-1, &c0)) && c0 != nullptr && wcscmp(c0, L"H") == 0);
+    if (c0 != nullptr) SysFreeString(c0);
+
+    LNV_CHECK(SUCCEEDED(ch_rng->Move(TextUnit_Character, 6, &moved)) && moved == 6);
+    BSTR c6 = nullptr;
+    LNV_CHECK(SUCCEEDED(ch_rng->GetText(-1, &c6)) && c6 != nullptr && wcscmp(c6, L"\u4E16") == 0);
+    if (c6 != nullptr) SysFreeString(c6);
+
+    /* Word unit: expand at start -> "Hello", move forward to reach "foo". */
+    ITextRangeProvider *w_rng = nullptr;
+    LNV_REQUIRE(SUCCEEDED(doc_rng->Clone(&w_rng)) && w_rng != nullptr);
+    LNV_CHECK(SUCCEEDED(w_rng->MoveEndpointByRange(TextPatternRangeEndpoint_End, w_rng,
+                                                   TextPatternRangeEndpoint_Start)));
+    LNV_CHECK(SUCCEEDED(w_rng->ExpandToEnclosingUnit(TextUnit_Word)));
+    BSTR w0 = nullptr;
+    LNV_CHECK(SUCCEEDED(w_rng->GetText(-1, &w0)) && w0 != nullptr && wcscmp(w0, L"Hello") == 0);
+    if (w0 != nullptr) SysFreeString(w0);
+
+    /* Document unit: expands single-char range back to entire document. */
+    LNV_CHECK(SUCCEEDED(ch_rng->ExpandToEnclosingUnit(TextUnit_Document)));
+    BSTR dtxt = nullptr;
+    LNV_CHECK(SUCCEEDED(ch_rng->GetText(-1, &dtxt)) && dtxt != nullptr &&
+              wcscmp(dtxt, L"Hello \u4E16\u754C foo") == 0);
+    if (dtxt != nullptr) SysFreeString(dtxt);
+
+    /* Password TextField: IsPassword == TRUE and Value/TextRange MUST mask plaintext! */
+    IRawElementProviderSimple *pw_simple = nullptr;
+    LNV_REQUIRE(SUCCEEDED(pw_frag->QueryInterface(IID_IRawElementProviderSimple,
+                                                  reinterpret_cast<void **>(&pw_simple))));
+    VARIANT v_pw;
+    VariantInit(&v_pw);
+    LNV_CHECK(SUCCEEDED(pw_simple->GetPropertyValue(UIA_IsPasswordPropertyId, &v_pw)));
+    LNV_CHECK(v_pw.vt == VT_BOOL && v_pw.boolVal == VARIANT_TRUE);
+    VariantClear(&v_pw);
+
+    IUnknown *pw_val_unk = nullptr;
+    LNV_REQUIRE(SUCCEEDED(pw_simple->GetPatternProvider(UIA_ValuePatternId, &pw_val_unk)) && pw_val_unk != nullptr);
+    IValueProvider *pw_val = nullptr;
+    LNV_REQUIRE(SUCCEEDED(pw_val_unk->QueryInterface(IID_IValueProvider, reinterpret_cast<void **>(&pw_val))));
+    BSTR masked = nullptr;
+    LNV_CHECK(SUCCEEDED(pw_val->get_Value(&masked)) && masked != nullptr && wcscmp(masked, L"") == 0 &&
+              wcsstr(masked, L"Secret") == nullptr);
+    if (masked != nullptr) SysFreeString(masked);
+    pw_val->Release();
+    pw_val_unk->Release();
+
+    IUnknown *pw_tp_unk = nullptr;
+    LNV_REQUIRE(SUCCEEDED(pw_simple->GetPatternProvider(UIA_TextPatternId, &pw_tp_unk)) && pw_tp_unk != nullptr);
+    ITextProvider *pw_tp = nullptr;
+    LNV_REQUIRE(SUCCEEDED(pw_tp_unk->QueryInterface(IID_ITextProvider, reinterpret_cast<void **>(&pw_tp))));
+    ITextRangeProvider *pw_doc = nullptr;
+    LNV_REQUIRE(SUCCEEDED(pw_tp->get_DocumentRange(&pw_doc)) && pw_doc != nullptr);
+    BSTR masked_doc = nullptr;
+    LNV_CHECK(SUCCEEDED(pw_doc->GetText(-1, &masked_doc)) && masked_doc != nullptr &&
+              wcscmp(masked_doc, L"") == 0 && wcsstr(masked_doc, L"Secret") == nullptr);
+    if (masked_doc != nullptr) SysFreeString(masked_doc);
+    pw_doc->Release();
+    pw_tp->Release();
+    pw_tp_unk->Release();
+
+    w_rng->Release();
+    ch_rng->Release();
+    doc_rng->Release();
+    tp->Release();
+    tp_unk->Release();
+    pw_simple->Release();
+    tf_simple->Release();
+    pw_frag->Release();
+    tf_frag->Release();
+    root_frag->Release();
+    root_prov->Release();
+
+    lnv_a11y_win32_destroy(bridge);
+    DestroyWindow(hwnd);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    OleUninitialize();
+}
+
+/* ---- Test 5: 150% DPI on virtual children (SplitView/TabView) + dynamic node destroy ----------- */
+
+static void test_a11y_dpi_150_virtual_and_dynamic_destroy(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_EXTENDED));
+
+    LnvNode root = lnv_ui_root(ui);
+    LnvNode col = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col));
+    LNV_CHECK_OK(lnv_node_set_length(ui, col, LNV_PROP_WIDTH, lnv_length_dp(400.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, col, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, root, col));
+
+    /* SplitView with 2 panes -> virtual Thumb splitter child (KI-050). */
+    LnvNode sv = {0u};
+    LnvNode p1 = {0u}, p2 = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_SPLIT_VIEW, &sv));
+    LNV_CHECK_OK(lnv_node_set_string(ui, sv, LNV_PROP_ACCESSIBLE_NAME, "MainSplit"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, sv, LNV_PROP_WIDTH, lnv_length_dp(400.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, sv, LNV_PROP_HEIGHT, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT, &p1));
+    LNV_CHECK_OK(lnv_node_set_string(ui, p1, LNV_PROP_TEXT, "LeftPane"));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT, &p2));
+    LNV_CHECK_OK(lnv_node_set_string(ui, p2, LNV_PROP_TEXT, "RightPane"));
+    LNV_CHECK_OK(lnv_node_append(ui, sv, p1));
+    LNV_CHECK_OK(lnv_node_append(ui, sv, p2));
+    LNV_CHECK_OK(lnv_node_append(ui, col, sv));
+
+    /* Ephemeral Button to test LNV_SEM_EVENT_NODE_DESTROYED selective provider disconnect. */
+    LnvNode ephem = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_BUTTON, &ephem));
+    LNV_CHECK_OK(lnv_node_set_string(ui, ephem, LNV_PROP_ACCESSIBLE_NAME, "TempButton"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, ephem, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, ephem, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, col, ephem));
+
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = 400.0f;
+    fi.height = 300.0f;
+    fi.content_scale = 1.5f;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    HWND hwnd = create_test_hwnd(80, 90, 600, 450, false);
+    LNV_REQUIRE(hwnd != nullptr);
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_REQUIRE(lnv_a11y_win32_create(ui, hwnd, &bridge) == LNV_OK);
+    lnv_a11y_win32_set_scale_override_for_test_(bridge, 1.5f);
+
+    IRawElementProviderFragmentRoot *root_prov = nullptr;
+    IRawElementProviderFragment *root_frag = nullptr;
+    IRawElementProviderFragment *sv_frag = nullptr;
+    IRawElementProviderFragment *ephem_frag = nullptr;
+    IRawElementProviderFragment *splitter_frag = nullptr;
+    LNV_REQUIRE(SUCCEEDED(lnv_a11y_win32_get_root_provider_for_test_(bridge, &root_prov)));
+    LNV_REQUIRE(SUCCEEDED(root_prov->QueryInterface(IID_IRawElementProviderFragment,
+                                                    reinterpret_cast<void **>(&root_frag))));
+    LNV_REQUIRE(SUCCEEDED(root_frag->Navigate(NavigateDirection_FirstChild, &sv_frag)) && sv_frag != nullptr);
+    LNV_REQUIRE(SUCCEEDED(sv_frag->Navigate(NavigateDirection_NextSibling, &ephem_frag)) && ephem_frag != nullptr);
+    /* SplitView last child is virtual Splitter (sub_id = 1). */
+    LNV_REQUIRE(SUCCEEDED(sv_frag->Navigate(NavigateDirection_LastChild, &splitter_frag)) && splitter_frag != nullptr);
+
+    /* Verify virtual Splitter 150% DPI bounding rect & ElementProviderFromPoint round-trip! */
+    UiaRect sr = {};
+    LNV_CHECK(SUCCEEDED(splitter_frag->get_BoundingRectangle(&sr)));
+    LNV_CHECK(sr.width > 0.0 && sr.height > 100.0);
+    IRawElementProviderFragment *hit = nullptr;
+    LNV_CHECK(SUCCEEDED(root_prov->ElementProviderFromPoint(sr.left + sr.width * 0.5, sr.top + sr.height * 0.5, &hit)));
+    LNV_CHECK(hit == splitter_frag);
+    if (hit != nullptr) hit->Release();
+
+    /* Destroy ephem button -> observer receives LNV_SEM_EVENT_NODE_DESTROYED -> disconnects ONLY ephem_frag! */
+    lnv_node_destroy(ui, ephem);
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    IRawElementProviderSimple *ephem_s = nullptr;
+    LNV_REQUIRE(SUCCEEDED(ephem_frag->QueryInterface(IID_IRawElementProviderSimple,
+                                                     reinterpret_cast<void **>(&ephem_s))));
+    ProviderOptions opts = ProviderOptions_ClientSideProvider;
+    LNV_CHECK(ephem_s->get_ProviderOptions(&opts) == kHrNotAvailable);
+    ephem_s->Release();
+
+    /* Sibling SplitView virtual splitter remains alive and valid! */
+    IRawElementProviderSimple *sp_s = nullptr;
+    LNV_REQUIRE(SUCCEEDED(splitter_frag->QueryInterface(IID_IRawElementProviderSimple,
+                                                        reinterpret_cast<void **>(&sp_s))));
+    LNV_CHECK(SUCCEEDED(sp_s->get_ProviderOptions(&opts)));
+    sp_s->Release();
+
+    splitter_frag->Release();
+    ephem_frag->Release();
+    sv_frag->Release();
+    root_frag->Release();
+    root_prov->Release();
+
+    lnv_a11y_win32_destroy(bridge);
+    DestroyWindow(hwnd);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    OleUninitialize();
+}
+
+/* ---- Test 6: Real IUIAutomation client automation covering ALL Gallery widgets ----------------- */
+
+struct GalleryClientArgs {
+    HWND   hwnd;
+    HANDLE done_event;
+    bool   ok_button;
+    bool   ok_checkbox;
+    bool   ok_switch;
+    bool   ok_radio;
+    bool   ok_slider;
+    bool   ok_progress;
+    bool   ok_textfield_val;
+    bool   ok_textfield_text;
+    bool   ok_password;
+    bool   ok_scrollview;
+    bool   ok_listview;
+    bool   ok_splitview;
+    bool   ok_tabview;
+    bool   ok_menuitem;
+    bool   ok_dialog;
+    bool   ok_live_text;
+    bool   ok_image_canvas;
+    bool   ok_dpi_hit;
+    char   diag[256];
+};
+
+static IUIAutomationElement *find_by_ct_and_name(IUIAutomation *uia, IUIAutomationElement *root,
+                                                 CONTROLTYPEID ct, const wchar_t *name)
+{
+    IUIAutomationCondition *c_ct = nullptr;
+    IUIAutomationCondition *c_name = nullptr;
+    IUIAutomationCondition *c_and = nullptr;
+    IUIAutomationElement *el = nullptr;
+    VARIANT v1, v2;
+    VariantInit(&v1);
+    v1.vt = VT_I4;
+    v1.lVal = ct;
+    if (FAILED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, v1, &c_ct)) || c_ct == nullptr) return nullptr;
+    VariantInit(&v2);
+    v2.vt = VT_BSTR;
+    v2.bstrVal = SysAllocString(name);
+    if (SUCCEEDED(uia->CreatePropertyCondition(UIA_NamePropertyId, v2, &c_name)) && c_name != nullptr) {
+        if (SUCCEEDED(uia->CreateAndCondition(c_ct, c_name, &c_and)) && c_and != nullptr) {
+            (void)root->FindFirst(TreeScope_Descendants, c_and, &el);
+        }
+    }
+    VariantClear(&v2);
+    if (c_and != nullptr) c_and->Release();
+    if (c_name != nullptr) c_name->Release();
+    c_ct->Release();
+    return el;
+}
+
+static DWORD WINAPI gallery_uia_client_thread(LPVOID param)
+{
+    GalleryClientArgs *a = static_cast<GalleryClientArgs *>(param);
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    bool init_ok = SUCCEEDED(hr);
+    IUIAutomation *uia = nullptr;
+    IUIAutomationElement *root = nullptr;
+
+    if (!init_ok || FAILED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation,
+                                            reinterpret_cast<void **>(&uia))) ||
+        uia == nullptr) {
+        (void)snprintf(a->diag, sizeof(a->diag), "CoCreateInstance(CUIAutomation) failed");
+        goto done;
+    }
+    if (FAILED(uia->ElementFromHandle(a->hwnd, &root)) || root == nullptr) {
+        (void)snprintf(a->diag, sizeof(a->diag), "ElementFromHandle failed");
+        goto done;
+    }
+
+    /* 1. Dialog (modal): WindowControlTypeId + IsModal == TRUE + Close() BEFORE interacting with main tree */
+    if (IUIAutomationElement *dlg = find_by_ct_and_name(uia, root, UIA_WindowControlTypeId, L"Confirm Dialog")) {
+        IUIAutomationWindowPattern *wp = nullptr;
+        if (SUCCEEDED(dlg->GetCurrentPatternAs(UIA_WindowPatternId, IID_IUIAutomationWindowPattern,
+                                               reinterpret_cast<void **>(&wp))) &&
+            wp != nullptr) {
+            BOOL is_modal = FALSE;
+            if (SUCCEEDED(wp->get_CurrentIsModal(&is_modal)) && is_modal == TRUE) {
+                if (SUCCEEDED(wp->Close())) a->ok_dialog = true;
+            }
+            wp->Release();
+        }
+        dlg->Release();
+    }
+
+    /* 2. Button: InvokePattern */
+    if (IUIAutomationElement *el = find_by_ct_and_name(uia, root, UIA_ButtonControlTypeId, L"Gallery Button")) {
+        IUIAutomationInvokePattern *inv = nullptr;
+        if (SUCCEEDED(el->GetCurrentPatternAs(UIA_InvokePatternId, IID_IUIAutomationInvokePattern,
+                                              reinterpret_cast<void **>(&inv))) &&
+            inv != nullptr) {
+            if (SUCCEEDED(inv->Invoke())) a->ok_button = true;
+            inv->Release();
+        }
+        el->Release();
+    }
+
+    /* 3. CheckBox: TogglePattern (Off -> On) */
+    if (IUIAutomationElement *el = find_by_ct_and_name(uia, root, UIA_CheckBoxControlTypeId, L"Agree Terms")) {
+        IUIAutomationTogglePattern *tog = nullptr;
+        if (SUCCEEDED(el->GetCurrentPatternAs(UIA_TogglePatternId, IID_IUIAutomationTogglePattern,
+                                              reinterpret_cast<void **>(&tog))) &&
+            tog != nullptr) {
+            ToggleState s0 = ToggleState_On, s1 = ToggleState_Off;
+            if (SUCCEEDED(tog->get_CurrentToggleState(&s0)) && s0 == ToggleState_Off && SUCCEEDED(tog->Toggle()) &&
+                SUCCEEDED(tog->get_CurrentToggleState(&s1)) && s1 == ToggleState_On) {
+                a->ok_checkbox = true;
+            }
+            tog->Release();
+        }
+        el->Release();
+    }
+
+    /* 4. Switch: TogglePattern (Off -> On) */
+    if (IUIAutomationElement *el = find_by_ct_and_name(uia, root, UIA_CheckBoxControlTypeId, L"Dark Mode")) {
+        IUIAutomationTogglePattern *tog = nullptr;
+        if (SUCCEEDED(el->GetCurrentPatternAs(UIA_TogglePatternId, IID_IUIAutomationTogglePattern,
+                                              reinterpret_cast<void **>(&tog))) &&
+            tog != nullptr) {
+            ToggleState s1 = ToggleState_Off;
+            if (SUCCEEDED(tog->Toggle()) && SUCCEEDED(tog->get_CurrentToggleState(&s1)) && s1 == ToggleState_On) {
+                a->ok_switch = true;
+            }
+            tog->Release();
+        }
+        el->Release();
+    }
+
+    /* 5. RadioButton: SelectionItemPattern */
+    if (IUIAutomationElement *el = find_by_ct_and_name(uia, root, UIA_RadioButtonControlTypeId, L"Option B")) {
+        IUIAutomationSelectionItemPattern *si = nullptr;
+        if (SUCCEEDED(el->GetCurrentPatternAs(UIA_SelectionItemPatternId, IID_IUIAutomationSelectionItemPattern,
+                                              reinterpret_cast<void **>(&si))) &&
+            si != nullptr) {
+            BOOL sel = FALSE;
+            if (SUCCEEDED(si->Select()) && SUCCEEDED(si->get_CurrentIsSelected(&sel)) && sel == TRUE) {
+                a->ok_radio = true;
+            }
+            si->Release();
+        }
+        el->Release();
+    }
+
+    /* 6. Slider: RangeValuePattern */
+    if (IUIAutomationElement *el = find_by_ct_and_name(uia, root, UIA_SliderControlTypeId, L"Volume Slider")) {
+        IUIAutomationRangeValuePattern *rv = nullptr;
+        if (SUCCEEDED(el->GetCurrentPatternAs(UIA_RangeValuePatternId, IID_IUIAutomationRangeValuePattern,
+                                              reinterpret_cast<void **>(&rv))) &&
+            rv != nullptr) {
+            double v = 0.0;
+            if (SUCCEEDED(rv->SetValue(0.75)) && SUCCEEDED(rv->get_CurrentValue(&v)) && fabs(v - 0.75) < 0.02) {
+                a->ok_slider = true;
+            }
+            rv->Release();
+        }
+        el->Release();
+    }
+
+    /* 7. ProgressBar: RangeValuePattern (IsReadOnly == TRUE) */
+    if (IUIAutomationElement *el = find_by_ct_and_name(uia, root, UIA_ProgressBarControlTypeId, L"Download Progress")) {
+        IUIAutomationRangeValuePattern *rv = nullptr;
+        if (SUCCEEDED(el->GetCurrentPatternAs(UIA_RangeValuePatternId, IID_IUIAutomationRangeValuePattern,
+                                              reinterpret_cast<void **>(&rv))) &&
+            rv != nullptr) {
+            BOOL ro = FALSE;
+            double v = 0.0;
+            if (SUCCEEDED(rv->get_CurrentIsReadOnly(&ro)) && ro == TRUE && SUCCEEDED(rv->get_CurrentValue(&v)) &&
+                fabs(v - 0.4) < 0.02) {
+                a->ok_progress = true;
+            }
+            rv->Release();
+        }
+        el->Release();
+    }
+
+    /* 8. TextField: ValuePattern + TextPattern (Document / Word / Character units) */
+    if (IUIAutomationElement *el = find_by_ct_and_name(uia, root, UIA_EditControlTypeId, L"Search Box")) {
+        IUIAutomationValuePattern *vp = nullptr;
+        if (SUCCEEDED(el->GetCurrentPatternAs(UIA_ValuePatternId, IID_IUIAutomationValuePattern,
+                                              reinterpret_cast<void **>(&vp))) &&
+            vp != nullptr) {
+            BSTR set_s = SysAllocString(L"Hello World");
+            BSTR got_s = nullptr;
+            if (SUCCEEDED(vp->SetValue(set_s)) && SUCCEEDED(vp->get_CurrentValue(&got_s)) && got_s != nullptr &&
+                wcscmp(got_s, L"Hello World") == 0) {
+                a->ok_textfield_val = true;
+            }
+            if (got_s != nullptr) SysFreeString(got_s);
+            if (set_s != nullptr) SysFreeString(set_s);
+            vp->Release();
+        }
+        IUIAutomationTextPattern *tp = nullptr;
+        if (SUCCEEDED(el->GetCurrentPatternAs(UIA_TextPatternId, IID_IUIAutomationTextPattern,
+                                              reinterpret_cast<void **>(&tp))) &&
+            tp != nullptr) {
+            IUIAutomationTextRange *dr = nullptr;
+            if (SUCCEEDED(tp->get_DocumentRange(&dr)) && dr != nullptr) {
+                BSTR txt = nullptr;
+                int moved = 0;
+                if (SUCCEEDED(dr->GetText(-1, &txt)) && txt != nullptr && wcscmp(txt, L"Hello World") == 0) {
+                    (void)dr->MoveEndpointByRange(TextPatternRangeEndpoint_End, dr, TextPatternRangeEndpoint_Start);
+                    (void)dr->ExpandToEnclosingUnit(TextUnit_Word);
+                    BSTR w0 = nullptr;
+                    if (SUCCEEDED(dr->GetText(-1, &w0)) && w0 != nullptr && wcscmp(w0, L"Hello") == 0 &&
+                        SUCCEEDED(dr->Move(TextUnit_Character, 1, &moved)) && moved == 1) {
+                        a->ok_textfield_text = true;
+                    }
+                    if (w0 != nullptr) SysFreeString(w0);
+                }
+                if (txt != nullptr) SysFreeString(txt);
+                dr->Release();
+            }
+            tp->Release();
+        }
+        el->Release();
+    }
+
+    /* 9. Password TextField: IsPassword == TRUE and masked value */
+    if (IUIAutomationElement *el = find_by_ct_and_name(uia, root, UIA_EditControlTypeId, L"Password Field")) {
+        BOOL is_pw = FALSE;
+        IUIAutomationValuePattern *vp = nullptr;
+        if (SUCCEEDED(el->get_CurrentIsPassword(&is_pw)) && is_pw == TRUE &&
+            SUCCEEDED(el->GetCurrentPatternAs(UIA_ValuePatternId, IID_IUIAutomationValuePattern,
+                                              reinterpret_cast<void **>(&vp))) &&
+            vp != nullptr) {
+            BSTR got = nullptr;
+            if (SUCCEEDED(vp->get_CurrentValue(&got)) && got != nullptr && wcscmp(got, L"") == 0 &&
+                wcsstr(got, L"pass") == nullptr) {
+                a->ok_password = true;
+            }
+            if (got != nullptr) SysFreeString(got);
+            vp->Release();
+        }
+        el->Release();
+    }
+
+    /* 10. ScrollView: ScrollPattern */
+    if (IUIAutomationElement *el = find_by_ct_and_name(uia, root, UIA_PaneControlTypeId, L"Gallery Scroll")) {
+        IUIAutomationScrollPattern *sp = nullptr;
+        if (SUCCEEDED(el->GetCurrentPatternAs(UIA_ScrollPatternId, IID_IUIAutomationScrollPattern,
+                                              reinterpret_cast<void **>(&sp))) &&
+            sp != nullptr) {
+            BOOL vscroll = FALSE;
+            double vpct = -1.0;
+            if (SUCCEEDED(sp->get_CurrentVerticallyScrollable(&vscroll)) && vscroll == TRUE &&
+                SUCCEEDED(sp->SetScrollPercent(UIA_ScrollPatternNoScroll, 50.0)) &&
+                SUCCEEDED(sp->get_CurrentVerticalScrollPercent(&vpct)) && vpct > 20.0) {
+                a->ok_scrollview = true;
+            }
+            sp->Release();
+        }
+        el->Release();
+    }
+
+    /* 11. ListView + ListItem: SizeOfSet == 200, PositionInSet == 1, SelectionItem::Select + ScrollItem */
+    if (IUIAutomationElement *el = find_by_ct_and_name(uia, root, UIA_ListItemControlTypeId, L"Row 1")) {
+        VARIANT v_sos, v_pis;
+        VariantInit(&v_sos);
+        VariantInit(&v_pis);
+        (void)el->GetCurrentPropertyValue(UIA_SizeOfSetPropertyId, &v_sos);
+        (void)el->GetCurrentPropertyValue(UIA_PositionInSetPropertyId, &v_pis);
+        IUIAutomationSelectionItemPattern *si = nullptr;
+        IUIAutomationScrollItemPattern *sci = nullptr;
+        BOOL sel = FALSE;
+        if (v_sos.vt == VT_I4 && v_sos.lVal == 200 && v_pis.vt == VT_I4 && v_pis.lVal == 1 &&
+            SUCCEEDED(el->GetCurrentPatternAs(UIA_SelectionItemPatternId, IID_IUIAutomationSelectionItemPattern,
+                                              reinterpret_cast<void **>(&si))) &&
+            si != nullptr && SUCCEEDED(si->Select()) && SUCCEEDED(si->get_CurrentIsSelected(&sel)) && sel == TRUE &&
+            SUCCEEDED(el->GetCurrentPatternAs(UIA_ScrollItemPatternId, IID_IUIAutomationScrollItemPattern,
+                                              reinterpret_cast<void **>(&sci))) &&
+            sci != nullptr && SUCCEEDED(sci->ScrollIntoView())) {
+            a->ok_listview = true;
+        }
+        if (sci != nullptr) sci->Release();
+        if (si != nullptr) si->Release();
+        VariantClear(&v_sos);
+        VariantClear(&v_pis);
+        el->Release();
+    }
+
+    /* 12. SplitView virtual Thumb splitter (KI-050): RangeValuePattern + SetValue */
+    if (IUIAutomationElement *el = find_by_ct_and_name(uia, root, UIA_ThumbControlTypeId, L"Splitter")) {
+        IUIAutomationRangeValuePattern *rv = nullptr;
+        if (SUCCEEDED(el->GetCurrentPatternAs(UIA_RangeValuePatternId, IID_IUIAutomationRangeValuePattern,
+                                              reinterpret_cast<void **>(&rv))) &&
+            rv != nullptr) {
+            double v0 = 0.0, v1 = 0.0;
+            if (SUCCEEDED(rv->get_CurrentValue(&v0)) && SUCCEEDED(rv->SetValue(180.0))) {
+                /* SplitView reports arranged pane size; wait for the UI loop to run the next layout pass. */
+                for (int attempt = 0; attempt < 50; ++attempt) {
+                    if (SUCCEEDED(rv->get_CurrentValue(&v1)) && fabs(v1 - 180.0) < 2.0) {
+                        a->ok_splitview = true;
+                        break;
+                    }
+                    Sleep(10u);
+                }
+            }
+            rv->Release();
+        }
+        el->Release();
+    }
+
+    /* 13. TabView virtual TabItem ("Tab Two"): SizeOfSet == 2, PositionInSet == 2, SelectionItem::Select */
+    if (IUIAutomationElement *el = find_by_ct_and_name(uia, root, UIA_TabItemControlTypeId, L"Tab Two")) {
+        VARIANT v_sos, v_pis;
+        VariantInit(&v_sos);
+        VariantInit(&v_pis);
+        (void)el->GetCurrentPropertyValue(UIA_SizeOfSetPropertyId, &v_sos);
+        (void)el->GetCurrentPropertyValue(UIA_PositionInSetPropertyId, &v_pis);
+        IUIAutomationSelectionItemPattern *si = nullptr;
+        BOOL sel = FALSE;
+        if (v_sos.vt == VT_I4 && v_sos.lVal == 2 && v_pis.vt == VT_I4 && v_pis.lVal == 2 &&
+            SUCCEEDED(el->GetCurrentPatternAs(UIA_SelectionItemPatternId, IID_IUIAutomationSelectionItemPattern,
+                                              reinterpret_cast<void **>(&si))) &&
+            si != nullptr && SUCCEEDED(si->Select()) && SUCCEEDED(si->get_CurrentIsSelected(&sel)) && sel == TRUE) {
+            a->ok_tabview = true;
+        }
+        if (si != nullptr) si->Release();
+        VariantClear(&v_sos);
+        VariantClear(&v_pis);
+
+        /* Also verify real IUIAutomation bounding rectangle & ElementFromPoint hit-test! */
+        RECT rc = {};
+        if (SUCCEEDED(el->get_CurrentBoundingRectangle(&rc)) && (rc.right - rc.left) > 10 && (rc.bottom - rc.top) > 10) {
+            POINT pt = {(rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2};
+            IUIAutomationElement *hit = nullptr;
+            if (SUCCEEDED(uia->ElementFromPoint(pt, &hit)) && hit != nullptr) {
+                BSTR hname = nullptr;
+                if (SUCCEEDED(hit->get_CurrentName(&hname)) && hname != nullptr && wcscmp(hname, L"Tab Two") == 0) {
+                    a->ok_dpi_hit = true;
+                }
+                if (hname != nullptr) SysFreeString(hname);
+                hit->Release();
+            }
+        }
+        el->Release();
+    }
+
+    /* 14. MenuItem with submenu: ExpandCollapsePattern */
+    if (IUIAutomationElement *el = find_by_ct_and_name(uia, root, UIA_MenuItemControlTypeId, L"Export Submenu")) {
+        IUIAutomationExpandCollapsePattern *ec = nullptr;
+        if (SUCCEEDED(el->GetCurrentPatternAs(UIA_ExpandCollapsePatternId, IID_IUIAutomationExpandCollapsePattern,
+                                              reinterpret_cast<void **>(&ec))) &&
+            ec != nullptr) {
+            ExpandCollapseState s0 = ExpandCollapseState_LeafNode;
+            if (SUCCEEDED(ec->get_CurrentExpandCollapseState(&s0)) && s0 == ExpandCollapseState_Collapsed &&
+                SUCCEEDED(ec->Expand()) && SUCCEEDED(ec->Collapse())) {
+                a->ok_menuitem = true;
+            }
+            ec->Release();
+        }
+        el->Release();
+    }
+
+    /* 15. Text with LiveSetting == Polite */
+    if (IUIAutomationElement *el = find_by_ct_and_name(uia, root, UIA_TextControlTypeId, L"Status Ready")) {
+        VARIANT v_ls;
+        VariantInit(&v_ls);
+        if (SUCCEEDED(el->GetCurrentPropertyValue(UIA_LiveSettingPropertyId, &v_ls)) && v_ls.vt == VT_I4 &&
+            v_ls.lVal == Polite) {
+            a->ok_live_text = true;
+        }
+        VariantClear(&v_ls);
+        el->Release();
+    }
+
+    /* 16. Image + Canvas -> ImageControlTypeId */
+    {
+        IUIAutomationElement *img = find_by_ct_and_name(uia, root, UIA_ImageControlTypeId, L"Hero Image");
+        IUIAutomationElement *cnv = find_by_ct_and_name(uia, root, UIA_ImageControlTypeId, L"Plot Canvas");
+        if (img != nullptr && cnv != nullptr) a->ok_image_canvas = true;
+        if (img != nullptr) img->Release();
+        if (cnv != nullptr) cnv->Release();
+    }
+
+done:
+    if (root != nullptr) root->Release();
+    if (uia != nullptr) uia->Release();
+    if (init_ok) CoUninitialize();
+    SetEvent(a->done_event);
+    return 0u;
+}
+
+static void test_a11y_gallery_client_automation(void)
+{
+    ensure_uia_outer_sta();
+    LnvContext *ctx = nullptr;
+    LnvApp *app = nullptr;
+    LnvWindow *win = nullptr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvWindowDesc wd = lnv_window_desc_default();
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    gd.backend = LNV_GPU_BACKEND_D3D11;
+    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    ad.gpu = &gd;
+    LNV_REQUIRE(lnv_app_create(ctx, &ad, &app) == LNV_OK);
+
+    wd.title = "Lunivect UIA Gallery Automation";
+    wd.width = 900;
+    wd.height = 700;
+    wd.ui = true;
+    wd.flags = LNV_PLATFORM_WINDOW_RESIZABLE;
+    LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
+    LNV_CHECK(lnv_window_a11y_active(win));
+
+    LnvUi *ui = lnv_window_ui(win);
+    LNV_REQUIRE(ui != nullptr);
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(
+        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+
+    LnvNode root = lnv_ui_root(ui);
+    LnvNode col = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col));
+    LNV_CHECK_OK(lnv_node_set_length(ui, col, LNV_PROP_WIDTH, lnv_length_dp(860.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, col, LNV_PROP_HEIGHT, lnv_length_dp(660.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, root, col));
+
+    /* Row 1: Button, CheckBox, Switch, RadioButton A/B, Slider, ProgressBar */
+    LnvNode r1 = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ROW, &r1));
+    LNV_CHECK_OK(lnv_node_set_length(ui, r1, LNV_PROP_HEIGHT, lnv_length_dp(44.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, col, r1));
+
+    ClickCounter cc = {0u};
+    LnvNode btn = {0u}, chk = {0u}, sw = {0u}, rb1 = {0u}, rb2 = {0u}, sld = {0u}, prg = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn));
+    LNV_CHECK_OK(lnv_node_set_string(ui, btn, LNV_PROP_ACCESSIBLE_NAME, "Gallery Button"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_on(ui, btn, LNV_UI_EVENT_CLICK, 0u, on_button_click, &cc, nullptr));
+    LNV_CHECK_OK(lnv_node_append(ui, r1, btn));
+
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_CHECK_BOX, &chk));
+    LNV_CHECK_OK(lnv_node_set_string(ui, chk, LNV_PROP_ACCESSIBLE_NAME, "Agree Terms"));
+    LNV_CHECK_OK(lnv_node_append(ui, r1, chk));
+
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_SWITCH, &sw));
+    LNV_CHECK_OK(lnv_node_set_string(ui, sw, LNV_PROP_ACCESSIBLE_NAME, "Dark Mode"));
+    LNV_CHECK_OK(lnv_node_append(ui, r1, sw));
+
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_RADIO_BUTTON, &rb1));
+    LNV_CHECK_OK(lnv_node_set_string(ui, rb1, LNV_PROP_GROUP_NAME, "grp"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, rb1, LNV_PROP_ACCESSIBLE_NAME, "Option A"));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, rb1, LNV_PROP_CHECKED, true));
+    LNV_CHECK_OK(lnv_node_append(ui, r1, rb1));
+
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_RADIO_BUTTON, &rb2));
+    LNV_CHECK_OK(lnv_node_set_string(ui, rb2, LNV_PROP_GROUP_NAME, "grp"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, rb2, LNV_PROP_ACCESSIBLE_NAME, "Option B"));
+    LNV_CHECK_OK(lnv_node_append(ui, r1, rb2));
+
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_SLIDER, &sld));
+    LNV_CHECK_OK(lnv_node_set_string(ui, sld, LNV_PROP_ACCESSIBLE_NAME, "Volume Slider"));
+    LNV_CHECK_OK(lnv_node_set_float(ui, sld, LNV_PROP_MIN, 0.0f));
+    LNV_CHECK_OK(lnv_node_set_float(ui, sld, LNV_PROP_MAX, 1.0f));
+    LNV_CHECK_OK(lnv_node_set_float(ui, sld, LNV_PROP_VALUE, 0.2f));
+    LNV_CHECK_OK(lnv_node_set_length(ui, sld, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, r1, sld));
+
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PROGRESS_BAR, &prg));
+    LNV_CHECK_OK(lnv_node_set_string(ui, prg, LNV_PROP_ACCESSIBLE_NAME, "Download Progress"));
+    LNV_CHECK_OK(lnv_node_set_float(ui, prg, LNV_PROP_VALUE, 0.4f));
+    LNV_CHECK_OK(lnv_node_set_length(ui, prg, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, r1, prg));
+
+    /* Row 2: TextField, Password TextField, Live Text, Image, Canvas, MenuItem w/ submenu */
+    LnvNode r2 = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ROW, &r2));
+    LNV_CHECK_OK(lnv_node_set_length(ui, r2, LNV_PROP_HEIGHT, lnv_length_dp(44.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, col, r2));
+
+    LnvNode tf = {0u}, pw = {0u}, txt = {0u}, img = {0u}, cnv = {0u}, mi = {0u}, sub_menu = {0u}, sub_mi = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf));
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_ACCESSIBLE_NAME, "Search Box"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(150.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, r2, tf));
+
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &pw));
+    LNV_CHECK_OK(lnv_node_set_string(ui, pw, LNV_PROP_ACCESSIBLE_NAME, "Password Field"));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, pw, LNV_PROP_PASSWORD, true));
+    LNV_CHECK_OK(lnv_node_set_string(ui, pw, LNV_PROP_TEXT, "pass"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pw, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, r2, pw));
+
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT, &txt));
+    LNV_CHECK_OK(lnv_node_set_string(ui, txt, LNV_PROP_TEXT, "Status Ready"));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, txt, LNV_PROP_ACCESSIBLE_LIVE_REGION, LNV_LIVE_POLITE));
+    LNV_CHECK_OK(lnv_node_append(ui, r2, txt));
+
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_IMAGE, &img));
+    LNV_CHECK_OK(lnv_node_set_string(ui, img, LNV_PROP_ACCESSIBLE_NAME, "Hero Image"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, img, LNV_PROP_WIDTH, lnv_length_dp(32.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, img, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, r2, img));
+
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_CANVAS, &cnv));
+    LNV_CHECK_OK(lnv_node_set_string(ui, cnv, LNV_PROP_ACCESSIBLE_NAME, "Plot Canvas"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, cnv, LNV_PROP_WIDTH, lnv_length_dp(32.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, cnv, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, r2, cnv));
+
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_MENU, &sub_menu));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &sub_mi));
+    LNV_CHECK_OK(lnv_node_set_string(ui, sub_mi, LNV_PROP_TEXT, "Export PNG"));
+    LNV_CHECK_OK(lnv_node_append(ui, sub_menu, sub_mi));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &mi));
+    LNV_CHECK_OK(lnv_node_set_string(ui, mi, LNV_PROP_TEXT, "Export Submenu"));
+    {
+        LnvValue mv = {};
+        mv.type = LNV_VALUE_NODE;
+        mv.u.node = sub_menu;
+        LNV_CHECK_OK(lnv_node_set(ui, mi, LNV_PROP_SUBMENU, &mv));
+    }
+    LNV_CHECK_OK(lnv_node_append(ui, r2, mi));
+
+    /* Row 3: ScrollView + ListView (200 rows) + SplitView + TabView */
+    LnvNode r3 = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ROW, &r3));
+    LNV_CHECK_OK(lnv_node_set_length(ui, r3, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, col, r3));
+
+    /* ScrollView with tall content */
+    LnvNode scv = {0u}, tall = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &scv));
+    LNV_CHECK_OK(lnv_node_set_string(ui, scv, LNV_PROP_ACCESSIBLE_NAME, "Gallery Scroll"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, scv, LNV_PROP_WIDTH, lnv_length_dp(140.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, scv, LNV_PROP_HEIGHT, lnv_length_dp(180.0f)));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT, &tall));
+    LNV_CHECK_OK(lnv_node_set_string(ui, tall, LNV_PROP_TEXT, "Tall"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tall, LNV_PROP_HEIGHT, lnv_length_dp(600.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, scv, tall));
+    LNV_CHECK_OK(lnv_node_append(ui, r3, scv));
+
+    /* ListView with 200-row model */
+    DemoListModel model = {{&g_demo_list_vtbl}, 200u};
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+    del.create_item = demo_list_create_item;
+    del.bind_item = demo_list_bind_item;
+    LnvNode lv = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &lv));
+    LNV_CHECK_OK(lnv_node_set_string(ui, lv, LNV_PROP_ACCESSIBLE_NAME, "Tracks List"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, lv, LNV_PROP_WIDTH, lnv_length_dp(160.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, lv, LNV_PROP_HEIGHT, lnv_length_dp(180.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, lv, LNV_PROP_SELECTION_MODE, 1u));
+    LNV_CHECK_OK(lnv_list_view_set_delegate(ui, lv, &del));
+    LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, &model.base));
+    LNV_CHECK_OK(lnv_node_append(ui, r3, lv));
+
+    /* SplitView (2 panes -> virtual Splitter) */
+    LnvNode spv = {0u}, sp1 = {0u}, sp2 = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_SPLIT_VIEW, &spv));
+    LNV_CHECK_OK(lnv_node_set_length(ui, spv, LNV_PROP_WIDTH, lnv_length_dp(260.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, spv, LNV_PROP_HEIGHT, lnv_length_dp(180.0f)));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT, &sp1));
+    LNV_CHECK_OK(lnv_node_set_string(ui, sp1, LNV_PROP_TEXT, "Pane 1"));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT, &sp2));
+    LNV_CHECK_OK(lnv_node_set_string(ui, sp2, LNV_PROP_TEXT, "Pane 2"));
+    LNV_CHECK_OK(lnv_node_append(ui, spv, sp1));
+    LNV_CHECK_OK(lnv_node_append(ui, spv, sp2));
+    LNV_CHECK_OK(lnv_node_append(ui, r3, spv));
+
+    /* TabView (2 tabs -> virtual TabItems) */
+    LnvNode tv = {0u}, t1 = {0u}, t2 = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TAB_VIEW, &tv));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tv, LNV_PROP_WIDTH, lnv_length_dp(240.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(180.0f)));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT, &t1));
+    LNV_CHECK_OK(lnv_node_set_string(ui, t1, LNV_PROP_TEXT, "Tab 1 Body"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, t1, LNV_PROP_TAB_VIEW_TITLE, "Tab One"));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT, &t2));
+    LNV_CHECK_OK(lnv_node_set_string(ui, t2, LNV_PROP_TEXT, "Tab 2 Body"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, t2, LNV_PROP_TAB_VIEW_TITLE, "Tab Two"));
+    LNV_CHECK_OK(lnv_node_append(ui, tv, t1));
+    LNV_CHECK_OK(lnv_node_append(ui, tv, t2));
+    LNV_CHECK_OK(lnv_node_append(ui, r3, tv));
+
+    /* Modal Dialog opened in popup layer */
+    LnvNode dlg = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_DIALOG, &dlg));
+    LNV_CHECK_OK(lnv_node_set_string(ui, dlg, LNV_PROP_TITLE, "Confirm Dialog"));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, dlg, LNV_PROP_MODAL, true));
+    LNV_CHECK_OK(lnv_node_set_length(ui, dlg, LNV_PROP_WIDTH, lnv_length_dp(240.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, dlg, LNV_PROP_HEIGHT, lnv_length_dp(140.0f)));
+    LNV_CHECK_OK(lnv_dialog_open(ui, dlg, root));
+
+    bool quit = false;
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+
+    LnvNativeSurface surf = {};
+    LNV_REQUIRE(lnv_platform_window_native_surface(lnv_window_platform(win), &surf) == LNV_OK);
+
+    GalleryClientArgs ga = {};
+    ga.hwnd = static_cast<HWND>(surf.window);
+    ga.done_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    LNV_REQUIRE(ga.done_event != nullptr);
+
+    HANDLE th = CreateThread(nullptr, 0, gallery_uia_client_thread, &ga, 0, nullptr);
+    LNV_REQUIRE(th != nullptr);
+
+    DWORD start_ms = GetTickCount();
+    while (WaitForSingleObject(ga.done_event, 10u) == WAIT_TIMEOUT) {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        (void)lnv_app_poll(app, &quit);
+        if (GetTickCount() - start_ms > 20000u) {
+            (void)snprintf(ga.diag, sizeof(ga.diag), "timed out waiting for Gallery IUIAutomation thread");
+            break;
+        }
+    }
+    WaitForSingleObject(th, 5000u);
+    CloseHandle(th);
+    CloseHandle(ga.done_event);
+
+    printf("[UIA-GALLERY] btn=%d chk=%d sw=%d radio=%d sld=%d prg=%d tf=%d txt=%d pw=%d scroll=%d list=%d split=%d tab=%d menu=%d dlg=%d live=%d img=%d hit=%d diag='%s'\n",
+           ga.ok_button ? 1 : 0, ga.ok_checkbox ? 1 : 0, ga.ok_switch ? 1 : 0, ga.ok_radio ? 1 : 0,
+           ga.ok_slider ? 1 : 0, ga.ok_progress ? 1 : 0, ga.ok_textfield_val ? 1 : 0, ga.ok_textfield_text ? 1 : 0,
+           ga.ok_password ? 1 : 0, ga.ok_scrollview ? 1 : 0, ga.ok_listview ? 1 : 0, ga.ok_splitview ? 1 : 0,
+           ga.ok_tabview ? 1 : 0, ga.ok_menuitem ? 1 : 0, ga.ok_dialog ? 1 : 0, ga.ok_live_text ? 1 : 0,
+           ga.ok_image_canvas ? 1 : 0, ga.ok_dpi_hit ? 1 : 0, ga.diag);
+    fflush(stdout);
+
+    LNV_CHECK(ga.ok_dialog);
+    LNV_CHECK(ga.ok_button);
+    LNV_CHECK_EQ_U64(cc.clicks, 1u);
+    LNV_CHECK(ga.ok_checkbox);
+    LNV_CHECK(ga.ok_switch);
+    LNV_CHECK(ga.ok_radio);
+    LNV_CHECK(ga.ok_slider);
+    LNV_CHECK(ga.ok_progress);
+    LNV_CHECK(ga.ok_textfield_val);
+    LNV_CHECK(ga.ok_textfield_text);
+    LNV_CHECK(ga.ok_password);
+    LNV_CHECK(ga.ok_scrollview);
+    LNV_CHECK(ga.ok_listview);
+    LNV_CHECK(ga.ok_splitview);
+    LNV_CHECK(ga.ok_tabview);
+    LNV_CHECK(ga.ok_menuitem);
+    LNV_CHECK(ga.ok_live_text);
+    LNV_CHECK(ga.ok_image_canvas);
+    LNV_CHECK(ga.ok_dpi_hit);
+
+    lnv_list_view_set_model(ui, lv, nullptr);
+    lnv_node_destroy(ui, sub_menu);
+    lnv_node_destroy(ui, dlg);
+    lnv_window_destroy(win);
+    lnv_app_destroy(app);
+    lnv_context_destroy(ctx);
+}
+
 } /* anonymous namespace */
 
 extern "C" {
@@ -680,6 +1684,9 @@ LNV_TEST_SUITE(a11y_win32) = {
     {"a11y.win32.inproc_provider_and_dpi", test_a11y_inproc_provider_and_dpi},
     {"a11y.win32.com_apartment_and_lifecycle", test_a11y_com_apartment_and_lifecycle},
     {"a11y.win32.uia_client_probe", test_a11y_uia_client_probe},
+    {"a11y.win32.text_units_and_password", test_a11y_text_units_and_password},
+    {"a11y.win32.dpi_150_virtual_and_dynamic_destroy", test_a11y_dpi_150_virtual_and_dynamic_destroy},
+    {"a11y.win32.gallery_client_automation", test_a11y_gallery_client_automation},
 };
 LNV_TEST_SUITE_COUNT(a11y_win32);
 
