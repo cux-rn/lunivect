@@ -366,7 +366,8 @@ endif()
 
 # ---- Animation (T2-ANIM-01, RFC-0010) -------------------------------------------------------
 if(TARGET Lunivect::Animation)
-    add_executable(lnv_anim_tests animation/anim_main.c animation/test_animation.c unit/lnv_test_runner.c)
+    add_executable(lnv_anim_tests animation/anim_main.c animation/test_animation.c animation/test_timeline.c
+                   unit/lnv_test_runner.c)
     target_include_directories(lnv_anim_tests PRIVATE unit)
     target_link_libraries(lnv_anim_tests PRIVATE Lunivect::Animation)
     if(WIN32)

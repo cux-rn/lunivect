@@ -164,6 +164,146 @@
           "name": "lnv_anim_driver_count",
           "header": "lunivect/animation.h",
           "signature": "LNV_API uint32_t lnv_anim_driver_count(const LnvAnimDriver *driver);"
+        },
+        {
+          "name": "lnv_storyboard_builder_create",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_storyboard_builder_create(LnvContext *ctx, const LnvStoryboardBuilderDesc *desc, LnvStoryboardBuilder **out_builder);"
+        },
+        {
+          "name": "lnv_storyboard_builder_destroy",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API void lnv_storyboard_builder_destroy(LnvStoryboardBuilder *builder);"
+        },
+        {
+          "name": "lnv_storyboard_builder_add_group",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_storyboard_builder_add_group(LnvStoryboardBuilder *builder, const LnvTimelineGroupDesc *desc, uint32_t *out_group_id);"
+        },
+        {
+          "name": "lnv_storyboard_builder_add_track",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_storyboard_builder_add_track(LnvStoryboardBuilder *builder, const LnvTimelineTrackDesc *desc, uint32_t *out_track_index);"
+        },
+        {
+          "name": "lnv_storyboard_builder_add_marker",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_storyboard_builder_add_marker(LnvStoryboardBuilder *builder, const LnvTimelineMarkerDesc *desc, uint32_t *out_marker_index);"
+        },
+        {
+          "name": "lnv_storyboard_builder_build",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_storyboard_builder_build(LnvStoryboardBuilder *builder, LnvStoryboard **out_storyboard);"
+        },
+        {
+          "name": "lnv_storyboard_retain",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API void lnv_storyboard_retain(LnvStoryboard *sb);"
+        },
+        {
+          "name": "lnv_storyboard_release",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API void lnv_storyboard_release(LnvStoryboard *sb);"
+        },
+        {
+          "name": "lnv_storyboard_duration_ns",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API int64_t lnv_storyboard_duration_ns(const LnvStoryboard *sb);"
+        },
+        {
+          "name": "lnv_storyboard_iteration_duration_ns",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API int64_t lnv_storyboard_iteration_duration_ns(const LnvStoryboard *sb);"
+        },
+        {
+          "name": "lnv_storyboard_group_count",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API uint32_t lnv_storyboard_group_count(const LnvStoryboard *sb);"
+        },
+        {
+          "name": "lnv_storyboard_track_count",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API uint32_t lnv_storyboard_track_count(const LnvStoryboard *sb);"
+        },
+        {
+          "name": "lnv_storyboard_marker_count",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API uint32_t lnv_storyboard_marker_count(const LnvStoryboard *sb);"
+        },
+        {
+          "name": "lnv_storyboard_marker_info",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_storyboard_marker_info(const LnvStoryboard *sb, uint32_t marker_index, LnvTimelineMarkerInfo *out_info);"
+        },
+        {
+          "name": "lnv_storyboard_sample_track",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_storyboard_sample_track(const LnvStoryboard *sb, uint32_t track_index, int64_t time_ns, LnvTimelineTrackPhase *out_phase, LnvAnimValue *out_value);"
+        },
+        {
+          "name": "lnv_timeline_create",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_timeline_create(LnvAnimDriver *driver, LnvStoryboard *sb, const LnvTimelineDesc *desc, LnvTimeline *out_tl);"
+        },
+        {
+          "name": "lnv_timeline_destroy",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API void lnv_timeline_destroy(LnvAnimDriver *driver, LnvTimeline tl);"
+        },
+        {
+          "name": "lnv_timeline_play",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_timeline_play(LnvAnimDriver *driver, LnvTimeline tl);"
+        },
+        {
+          "name": "lnv_timeline_pause",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_timeline_pause(LnvAnimDriver *driver, LnvTimeline tl);"
+        },
+        {
+          "name": "lnv_timeline_resume",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_timeline_resume(LnvAnimDriver *driver, LnvTimeline tl);"
+        },
+        {
+          "name": "lnv_timeline_cancel",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_timeline_cancel(LnvAnimDriver *driver, LnvTimeline tl);"
+        },
+        {
+          "name": "lnv_timeline_finish",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_timeline_finish(LnvAnimDriver *driver, LnvTimeline tl);"
+        },
+        {
+          "name": "lnv_timeline_seek",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_timeline_seek(LnvAnimDriver *driver, LnvTimeline tl, int64_t local_time_ns, LnvTimelineSeekMode seek_mode);"
+        },
+        {
+          "name": "lnv_timeline_set_speed",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_timeline_set_speed(LnvAnimDriver *driver, LnvTimeline tl, float speed);"
+        },
+        {
+          "name": "lnv_timeline_sync_clock",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvResult lnv_timeline_sync_clock(LnvAnimDriver *driver, LnvTimeline tl, int64_t time_ns, uint32_t generation);"
+        },
+        {
+          "name": "lnv_timeline_state",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API LnvAnimState lnv_timeline_state(const LnvAnimDriver *driver, LnvTimeline tl);"
+        },
+        {
+          "name": "lnv_timeline_time_ns",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API int64_t lnv_timeline_time_ns(const LnvAnimDriver *driver, LnvTimeline tl);"
+        },
+        {
+          "name": "lnv_anim_driver_timeline_count",
+          "header": "lunivect/animation.h",
+          "signature": "LNV_API uint32_t lnv_anim_driver_timeline_count(const LnvAnimDriver *driver);"
         }
       ],
       "types": [
@@ -249,6 +389,82 @@
         },
         {
           "name": "LnvAnimDesc",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvStoryboardBuilder",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvStoryboard",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimeline",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimelineGroupKind",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvStoryboardBuilderDesc",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimelineGroupDesc",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimelineTrackDesc",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimelineMarkerDesc",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimelineMarkerInfo",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimelineTrackPhase",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimelineTrackEvent",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimelineMarkerFlags",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimelineMarkerEvent",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimelineStateEvent",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimelineTrackFn",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimelineMarkerFn",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimelineStateFn",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimelineDesc",
+          "header": "lunivect/animation.h"
+        },
+        {
+          "name": "LnvTimelineSeekMode",
           "header": "lunivect/animation.h"
         }
       ]
