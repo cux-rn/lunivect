@@ -34,6 +34,24 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-LSP-01 PR 1/2：`lnvl-ls` 核心框架（受限 C17 JSON/JSON-RPC 2.0、`positionEncoding`、增量诊断、Quick Fix、格式化与 `fuzz_lnvl_lsp`，分支 `neon/T4-LSP-01-lsp-core`，基于并指向 `neon/T4-ADR-02-adr0017-phase4-optional-deps`）
+
+状态：`in progress`（按 `ADR-0017` §2.3 与 `docs/tasks/phase4-taskbook.md` `T4-LSP-01` 完成 PR 1/2 独立零图形语言服务器基础设施、增量诊断、Quick Fix、保注释格式化、C 单测、stdio 端到端子进程测试与 `fuzz_lnvl_lsp`；PR 2/2 将补齐 `completion`/`hover`/`definition`/`rename`/`semanticTokens`/`documentColor`。本机验证：`win-clang-debug`（`-Werror`）、`win-msvc-release`（含 10,000 行单字符增量编辑 CST 绿节点复用与 ≤ 200 ms 退化防线）、`win-msvc-asan`（`LnvTrackingAllocator` 零泄漏 + ASan 全绿）均 3/3 通过 `layout.lsp`、`layout.lsp.e2e`、`fuzz.lnvl_lsp.replay`；Linux / macOS / Android 与 60 s `fuzz_lnvl_lsp` 待 CI）。
+
+### 做了什么
+- **零图形、零运行时 JSON 污染的工具架构（`tools/lnvl-ls/`、根 `CMakeLists.txt`）**：
+  - 静态内部库 `lnvl_ls_core` 与独立可执行文件 `lnvl-ls` 仅链接 `Lunivect::LayoutSyntax`（只依赖 `Lunivect::Core`），绝不进入 `liblunivect`；Windows `main()` 切 `stdin`/`stdout` 为 `_O_BINARY` 保证 `Content-Length` 精确字节数；
+  - `lnvl_json.{h,c}`：自研受限 C17 RFC 8259 JSON DOM（`LnvArena` 分配）与序列化器；执行 `ADR-0017` §2.3 全部硬上限（16 MiB 文本、深度 ≤ 64、节点 ≤ 262,144、Arena ≤ 64 MiB）、严格 UTF-8 与 `\uXXXX` UTF-16 代理对校验（孤立高/低代理返回 `LNV_ERR_PARSE`），以及整数 `id` 按 `int64_t` 精确解析/回显（不经由 `double`）；
+  - `lnvl_lsp_pos.{h,c}`：行偏移表与 LSP 3.17 `positionEncoding`（`utf-8` / `utf-16`）双向换算（正确处理 4 字节 emoji 代理对、3 字节 CJK、CRLF 与代理对中间位置向码点起始安全对齐）；
+  - `lnvl_lsp_rpc.{h,c}`：`Content-Length` 帧层（头总长 ≤ 4 KiB、单行 ≤ 512 B、行数 ≤ 32、帧体 ≤ 16 MiB、冲突重复头拒绝），支持 `FILE*` 与内存回调双适配器；
+  - `lnvl_lsp_server.{h,c}`：完整生命周期（`initialize` 优先协商 `utf-8` 否则回退 `utf-16`、`initialized`、`shutdown`、`exit` 退出码 0/1、未初始化 `-32002`、未知方法 `-32601`）、`didOpen`/`didChange`（全量与增量，增量调用 `lnvl_parse_incremental` 复用 CST 绿节点）/`didSave`/`didClose`、`publishDiagnostics`（语法+语义+lint 统一发布）、`codeAction`（基于 `LnvlSemaDiag::has_fix` 的 `quickfix`）、`formatting`（复用 `lnvl_format_cst` 保注释格式化，语法错时不破坏原文）。
+- **测试与 Fuzz（`tests/layout/test_layout_lsp.c`、`tests/layout/test_lnvl_ls.py`、`tests/fuzz/fuzz_lnvl_lsp.c`、`tests/fuzz/corpus/lnvl_lsp/`、`tests/CMakeLists.txt`）**：
+  - `layout.lsp`（5 组 C 单测）：RFC 8259 边界与 `>2^53` 精确 `int64_t`、emoji+CJK+CRLF 双编码往返、RPC 帧上限、完整协议与 `LnvTrackingAllocator` 零泄漏、10,000 行文档单字符增量编辑（断言 `cst_reused_green_nodes > 0` 与非 sanitizer Release ≤ 200 ms）；
+  - `layout.lsp.e2e`：启动真实 `lnvl-ls` 子进程，覆盖 `utf-16` 与 `utf-8` 双会话 emoji 诊断列号对比、Quick Fix、增量修复、保注释格式化、`9007199254740993` 精确 `id`、`shutdown`/`exit` 退出码；
+  - `fuzz_lnvl_lsp` + 4 个种子语料：覆盖原始帧流畸形输入与预初始化会话增量编辑序列，每轮输入断言零泄漏。
+
+---
+
 ## 2026-12-10 · Neon · T4-RFC-05：`RFC-0020`（Game2D 核心模块公共 API、Core `lnv_crc32c` 与 `.lnvpak` 资源包规范，分支 `neon/T4-RFC-05-game2d-and-lnvpak`，叠于 `neon/T4-ADR-02-adr0017-phase4-optional-deps` #133）
 
 状态：`review`（已按 PR #137 Claude 审查意见完成全部修订：OQ-1 `Game2D → Image` 可选边补记入 `ADR-0017` §6、OQ-2 `LnvPak`/`LnvPakBuilder` 迁入 `Lunivect::Core` `core/pak.h`、OQ-3 `Game2D 0x80–0x8F` 句柄标签段登记至 `07-memory-and-lifetime.md` §1、OQ-4 保留 `LnvG2dSfxPool`、条目 CRC 改为顺序流式校验且 `seek` 后停止标 `crc_verified = false` 并明确非安全边界、补齐大小写与 `path_pool_offset` 严格相等规则；状态转 `Accepted`、`specs/lnvpak-format.md` 转 `Normative` 并记入 `DECISIONS.md`；待 Claude 核对打 `merge-on-green`）。
