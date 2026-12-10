@@ -3391,7 +3391,7 @@
         {
           "name": "lnv_media_audio_feeder_stats",
           "header": "lunivect/media.h",
-          "signature": "LNV_API LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder, LnvMediaFeederStats *out_stats);"
+          "signature": "LNV_API LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder, LnvMediaAudioFeederStats *out_stats);"
         }
       ],
       "types": [
@@ -3504,7 +3504,7 @@
           "header": "lunivect/media.h"
         },
         {
-          "name": "LnvMediaFeederStats",
+          "name": "LnvMediaAudioFeederStats",
           "header": "lunivect/media.h"
         }
       ]

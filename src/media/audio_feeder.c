@@ -576,7 +576,7 @@ LnvResult lnv_media_audio_feeder_pump(LnvMediaAudioFeeder *feeder, uint32_t max_
     return feeder_step_once_(feeder, max_frames, out_pushed, &ring_full);
 }
 
-LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder, LnvMediaFeederStats *out_stats)
+LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder, LnvMediaAudioFeederStats *out_stats)
 {
     if (feeder == NULL || out_stats == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!feeder_check_owner_(feeder)) return LNV_ERR_WRONG_THREAD;
