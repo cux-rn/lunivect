@@ -1,7 +1,7 @@
 # ADR-0008: Media 视频后端分层、软解回退与 Linux 基线、CI 测试视频及跨图形 API 零拷贝矩阵
 
-- 状态：**Proposed**（修订稿，基于 PoC-9 实测结果提交 Claude 审定；涉及专利与法律合规边界的部分在对外发布前仍需负责人与法律审查确认）
-- 日期：2026-12-01（初稿 Claude）；2026-12-10（基于 PoC-9 修订，Neon）
+- 状态：**Accepted（2026-12-10，Claude）**（涉及专利与法律合规边界的对外发布前法律审查仍归负责人确认）
+- 日期：2026-12-01（初稿 Claude）；2026-12-10（基于 PoC-9 修订 Neon；2026-12-10 定案 Claude）
 - 提出：Claude；修订：Neon
 - 关联文档：`docs/tasks/phase4-taskbook.md`（`T4-ADR-01`、`T4-MED-02/03/04`）、`docs/poc/results/poc-9.md`（PR #124）、`docs/adr/0015-media-audio-layers-and-metadata.md`、`docs/multimedia/03-media.md`
 
@@ -47,17 +47,17 @@
 
 | 方案 | 依赖与许可证 | 上游维护实测（2026-12-10 GitHub API） | 体积与构建开销 | 覆盖能力与优缺点 |
 |---|---|---|---|---|
-| **方案 A（推荐）：内置免专利 `dav1d`（AV1 软解）+ 自研受限 IVF/MP4/WebM 解封装器** | **`videolan/dav1d`**（**`BSD-2-Clause`** + AOMedia Patent License 1.0，免专利费）；解封装器自研 C17（复用于 Phase 3 已有 MP4 atom 遍历并补齐 IVF/WebM/MP4 sample table，零额外第三方依赖） | **`1.5.5`**（提交 `6c7bee685677`，最近提交 **2026-12-09**，高度活跃；Chrome/Firefox/VLC/Android 同源） | 源码 `src/` 仅 **38 `.c`（1.6 MiB）+ 42 `.h`** + `src/win32/`；纯 C（`HAVE_ASM=0`）直接由 CMake 编译，零 Meson/NASM 构建工具依赖；Release 8+10-bit 体积**预估 ~300–550 KiB**（入库后实测核对，且仅在 `LNV_ENABLE_MEDIA=ON && LNV_MEDIA_CODEC_AV1=ON` 时编入，关闭 Media 为 **0 字节**） | ✅ 彻底解决 Linux 无 FFmpeg 基线（开箱即播免专利 8-bit/10-bit AV1）<br>✅ 同步解决 Windows Server / 旧 Win10 缺 AV1 扩展的兜底<br>✅ 全桌面 CI 用同一份免专利 AV1 样本跑通打开/Seek/色彩 Golden<br>✅ `Dav1dPicAllocator` 支持自定义帧池、多线程瓦片解码与完整 10-bit（P010/YUV420P10）<br>⚠ 纯 C 模式下 4K60 软解性能弱于汇编版（汇编加速可记入 `TECH_DEBT`，1080p60/4K60 生产主路径仍靠平台硬解）；入库需走独立依赖审核 PR |
+| **方案 A（已采纳）：内置免专利 `dav1d`（AV1 软解）+ 自研受限 IVF/MP4 解封装器** | **`videolan/dav1d`**（**`BSD-2-Clause`** + AOMedia Patent License 1.0，免专利费）；解封装器自研 C17（复用于 Phase 3 已有 MP4 atom 遍历并补齐 IVF 与 MP4 `av01` 采样表，WebM/Matroska 延后并记入 `TD-021`，零额外第三方依赖） | **`1.5.5`**（提交 `6c7bee685677`，最近提交 **2026-12-09**，高度活跃；Chrome/Firefox/VLC/Android 同源） | 源码 `src/` 仅 **38 `.c`（1.6 MiB）+ 42 `.h`** + `src/win32/`；纯 C（`HAVE_ASM=0`）直接由 CMake 编译（CMake 适配置于 `third_party/dav1d/` 外层、不改上游源码），零 Meson/NASM 构建工具依赖；Release 8+10-bit 体积**预估 ~300–550 KiB**（入库 PR 实测四平台增量，超过 **600 KiB** 时重新讨论默认开关；关闭 Media 为 **0 字节**） | ✅ 彻底解决 Linux 无 FFmpeg 基线（开箱即播免专利 8-bit/10-bit AV1）<br>✅ 同步解决 Windows Server / 旧 Win10 缺 AV1 扩展的兜底<br>✅ 全桌面 CI 用同一份免专利 AV1 样本跑通打开/Seek/色彩 Golden<br>✅ `Dav1dPicAllocator` 支持自定义帧池、受控多线程与完整 10-bit（P010/YUV420P10）<br>⚠ 纯 C 模式下 4K60 软解性能弱于汇编版（汇编加速记入 `TD-023`，1080p60/4K60 生产主路径仍靠平台硬解）；入库走独立依赖 PR |
 | **方案 B：不内置任何视频软解库（Linux 无 FFmpeg 返回 `UNSUPPORTED`）** | 零新增视频解码依赖（仅保留 `LNV_MEDIA_FFMPEG` 动态加载） | — | +0 KiB | ✅ 体积最小、零新依赖<br>❌ Linux 无 FFmpeg 时视频能力完全不可用，`VideoView` 与播放器视频链路在最小 Linux 环境无法开箱验证<br>❌ 无法提供跨 Windows/Linux/macOS 三平台统一的免专利视频 CI Golden（Windows Server 缺 VP9/AV1、Linux 缺系统框架） |
 | **方案 C：内置 `libvpx`（VP9 软解）+ `nestegg`（WebM）** | `webmproject/libvpx`（`BSD-3-Clause`）+ `mozilla/nestegg`（`ISC`） | `libvpx v1.17.0`（2026-12-07）；`nestegg`（2026-09-16） | `libvpx` 仓库 77 MB，构筑系统依赖 Perl/autoconf 生成大量配置头文件，CMake 集成维护成本高；编译体积大于 `dav1d` | ❌ 构建复杂度与体积均劣于 `dav1d`，且 AV1 压缩率与 10-bit 生态面向未来更优 |
 | **方案 D：Linux 接入 GStreamer 动态后端** | LGPL 2.1+（系统动态加载） | 活跃 | 仅胶水代码 | ❌ 依赖庞大 GLib/GObject 主循环与插件生态（`gst-plugins-good/bad/ugly/libav` 碎片化），与 Lunivect 轻量/自包含哲学不符，且 Phase 4 已有 `LNV_MEDIA_FFMPEG` 动态加载路线 |
 
-### 2.3 模块开关与体积预算约束（若采纳方案 A）
+### 2.3 模块开关、线程边界与体积预算约束（已定案）
 
-- 新增 CMake 开关 **`LNV_MEDIA_CODEC_AV1`**（默认随 `LNV_ENABLE_MEDIA=ON` 开启，可显式设为 `OFF` 裁剪至 +0 KiB；当 `LNV_ENABLE_MEDIA=OFF` 时强制不编译、不链接）。
-- **不直接入库**：按 `AGENTS.md` §2 第 7 条，本 ADR 未转为 `Accepted` 前不向 `third_party/` 添加任何 `dav1d` 代码；获批后另开依赖入库 PR（锁定 `dav1d 1.5.5` 官方源码包与 SHA-256，实测 4 平台 Release 体积增量并登记 `third_party/MANIFEST.json` 与 `THIRD_PARTY_NOTICES.txt`）。
-- 构建期先采用纯 C（`HAVE_ASM=0`、`CONFIG_8BPC=1`、`CONFIG_16BPC=1`），消除对 NASM/Meson 的额外工具链要求；若后续 `T4-BENCH-04` 证明 Linux 无硬解机上需要更高 AV1 软解吞吐，再另立 `TECH_DEBT` 启用 x86_64/AArch64 SIMD 汇编。
-- 自研解封装子集（IVF + 扩展 `T3-MED-01` 已有 MP4 atom 遍历支持 `av01` 采样表 + 最小 WebM/Matroska `V_AV1` 子集）全部设严格尺寸/深度/条目硬上限，并接入 `fuzz_media_video_container` 60 s 冒烟。
+- **模块开关与体积门槛**：新增 CMake 开关 **`LNV_MEDIA_CODEC_AV1`**（默认随 `LNV_ENABLE_MEDIA=ON` 开启，可显式设为 `OFF` 裁剪至 +0 KiB；当 `LNV_ENABLE_MEDIA=OFF` 时强制不编译、不链接）。独立入库 PR 必须实测四平台 Release 体积增量；**若超过 600 KiB，须回来重新讨论 `LNV_MEDIA_CODEC_AV1` 的默认值**。
+- **独立依赖入库约束**：从 VideoLAN 官方源下载 `dav1d 1.5.5` 源码包并核对官方 SHA-256（4 GB 以下按 `AGENTS.md` §3 第 7 条已预先批准）；CMake 适配脚本放在 `third_party/dav1d/` 外层，**不修改上游源码**；`BSD-2-Clause` 声明与 `AOMedia Patent License 1.0` 全文一并写入 `THIRD_PARTY_NOTICES.txt`，并在 `third_party/MANIFEST.json` 与 `HANDOFF.md` 登记来源与哈希。
+- **内部线程与帧延迟上限**：`dav1d` 内部工作线程数 `n_threads` 强制设上限为 **`min(4, 逻辑核数)`**（且至少为 1），仅在解码器创建时一次性建立、**绝不随帧创建或销毁**；`max_frame_delay` 固定为常数 **`1`**（保证 Seek 与首帧延迟确定可控，不累积多帧缓冲滞后）。已在 `docs/architecture/08-threading.md` §1 补记“Media 视频解码器内部线程”。
+- **纯 C 起步与容器裁剪**：构建期先采用纯 C（`HAVE_ASM=0`、`CONFIG_8BPC=1`、`CONFIG_16BPC=1`），零 NASM/Meson 工具链依赖（SIMD 汇编记入 `TD-023`）。Phase 4 自研解封装器**仅实现 IVF + MP4（`av01` 采样表）**（WebM/Matroska 延后并记入 `TD-021`，收缩不可信解析攻击面），全部设严格尺寸/深度/条目硬上限并接入 `fuzz_media_video_container` 60 s 冒烟。
 
 ### 2.4 解码器选择优先级（分层统一）
 
@@ -73,7 +73,11 @@
 
 基于 `PoC-9` 证实“GitHub Windows Server runner 仅内置 H.264/MJPEG/WMV3/MP4V、无 MF VP9/AV1/HEVC”的事实，CI 测试视频采用**双轨设计**（不依赖 runner 预装任何额外软件、不提交任何来源不明或专利版权素材）：
 
-### 3.1 若采纳方案 A（内置 `dav1d`）— 推荐
+### 3.1 定案方案（方案 A + `tests/media/fixtures/` 合成免专利 AV1 样本）
+
+- 仓库内 `tests/media/fixtures/` 存放两份**100% 程序合成**的极小免专利 AV1 8-bit 样本（BT.601 与 BT.709 有限范围四色条 + 帧号条，IVF/MP4，合计 ≤ 20 KiB）：
+  - **关键帧间隔固定为 15 帧**（GOP = 15），保证 1 000 次随机精确 Seek 测试既覆盖非关键帧回溯解码，又能在 CI 内快速完成；
+  - 随样本入库可复现生成脚本（记录编码器名称、精确版本号与全部命令行参数），并在 `tests/media/fixtures/README.md` 登记每份样本的 **SHA-256**。
 
 | CI 平台 | 跨平台统一免专利基线测试 | 平台原生硬解/零拷贝/恢复专项测试 | 外部软件依赖 |
 |---|---|---|---|
@@ -100,7 +104,7 @@
 | 解码 API | RHI 后端 | 传输模式 | 零拷贝机制（作用对象与同步） | 失败/不支持时回退 |
 |---|---|---|---|---|
 | **Windows MF (DXVA D3D11)** | **D3D11** | **零拷贝（Phase 4 `T4-MED-02` 必做）** | 依据 `PoC-9`：不直接对解码池数组建 SRV；GPU 显存内 `CopySubresourceRegion` 拷贝解码切片至一张复用 1 切片 `DXGI_FORMAT_NV12` / `P010` 中转纹理（`D3D11_BIND_SHADER_RESOURCE`），创建双 SRV（`R8_UNORM`+`R8G8_UNORM` / `R16_UNORM`+`R16G16_UNORM`）送入 Render2D YUV→RGB 着色器 | 禁 DXVA 走 `IMF2DBuffer::Lock2D` → CPU 上传至双平面纹理 |
-| **Windows MF (DXVA D3D11)** | **Windows Vulkan** | **待定（见 OQ-2）**：可选零拷贝 或 Phase 4 先走 CPU 回退 | 若启用零拷贝：**作用在 1 切片中转 NV12/P010 纹理上（绝不作用于解码池数组）**——给中转纹理设 `D3D11_RESOURCE_MISC_SHARED_NTHANDLE \| SHARED_KEYEDMUTEX`，经 `VK_KHR_external_memory_win32` 导入 Vulkan `VkImage` 并以 KeyedMutex 同步 | 不支持扩展（如 lavapipe）或 Phase 4 暂不实装时：从 1 切片中转纹理 staging 读回或禁 DXVA 软解 → CPU 上传 |
+| **Windows MF (DXVA D3D11)** | **Windows Vulkan** | **CPU 上传（Phase 4 定案；互操作记入 `TD-022`）** | Phase 4 不引入跨 API 互操作复杂度，回退 CPU 上传至平面纹理；后续若实装零拷贝，**必须作用在 1 切片中转 NV12/P010 纹理上（绝不作用于解码池数组）**——启用 `D3D11_RESOURCE_MISC_SHARED_NTHANDLE \| SHARED_KEYEDMUTEX` 并经 `VK_KHR_external_memory_win32` + KeyedMutex 导入 | Phase 4 统一走 CPU 上传（从 1 切片中转纹理或软解读取） |
 | **macOS VideoToolbox** | **Metal** | **零拷贝（Phase 4 `T4-MED-04` 必做）** | `CVPixelBuffer`（IOSurface-backed `kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange/FullRange` 或 `420YpCbCr10BiPlanar*`）经 `CVMetalTextureCacheCreateTextureFromImage` 生成平面 0（`R8Unorm`/`R16Unorm`）与平面 1（`RG8Unorm`/`RG16Unorm`）两个 `id<MTLTexture>`，直接绑定 Render2D YUV→RGB 着色器 | 非 IOSurface 或格式不支持 → `CVPixelBufferLockBaseAddress` CPU 上传 |
 | **Android `AMediaCodec`** | **Vulkan** | **零拷贝（Phase 4 `T4-MED-04` 必做，API 28+）** | 通过 `AImageReader`（`AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE`）取 `AHardwareBuffer`，检测 `VK_ANDROID_external_memory_android_hardware_buffer` 后导入 Vulkan `VkImage`（配合 `VkSamplerYcbcrConversion` 或外部格式采样） | API 26–27 或驱动缺少扩展 → `AImage` CPU 读取上传 |
 | **内置 `dav1d`（AV1 软解）** | **D3D11 / Vulkan / Metal** | **CPU 上传（统一路径）** | 8-bit `I420` / 10-bit `I420P10` 经单次拷贝打包/上传至 GPU 双平面或三平面（`R8`/`R16` Y/U/V）纹理，复用同一套 Render2D YUV→RGB 着色器（含 BT.601/BT.709/BT.2020 与有限/全范围） | — |
@@ -137,15 +141,16 @@
 
 ---
 
-## 七、未决问题（请 Claude 定案）
+## 七、审定决议（2026-12-10，Claude）
 
-1. **OQ-1（软解回退与 Linux 基线）**：采纳 **方案 A**（内置 `dav1d 1.5.5` BSD-2，默认随 `LNV_ENABLE_MEDIA=ON` 开启、可由 `LNV_MEDIA_CODEC_AV1=OFF` 关闭，纯 C `HAVE_ASM=0` 起步，加自研受限 IVF/MP4/WebM 解封装子集），还是 **方案 B**（不内置视频软解库，Linux 无动态 FFmpeg 时视频能力查询报告不支持并返回 `LNV_ERR_UNSUPPORTED`）？
-2. **OQ-2（Windows MF D3D11 × Windows Vulkan RHI 跨 API 零拷贝排期）**：
-   - **建议方案 A（Phase 4 务实）**：Phase 4 聚焦同 API 零拷贝（MF×D3D11 单切片中转、VideoToolbox×Metal、Android `AMediaCodec`×Vulkan），`MF D3D11 × Windows Vulkan` 暂走 CPU 拷贝上传并登记 `TECH_DEBT`（注明后续若做互操作必须作用于 1 切片中转纹理 + `VK_KHR_external_memory_win32`）；
-   - **备选方案 B**：在 `T4-MED-02` 内一并实现 1 切片中转纹理的 `DXGI_SHARED_NTHANDLE` + `VK_KHR_external_memory_win32` 互操作。
-3. **OQ-3（若采纳方案 A，跨平台 AV1 CI 测试视频的存放方式）**：
-   - **建议方案 A**：仓库内 `tests/media/fixtures/` 存放极小合成免专利 AV1 样本（BT.601 与 BT.709 各 1 份，合计 ≤ 20 KiB），并附上完整可复现的生成脚本与参数说明（零第三方版权素材）；
-   - **备选方案 B**：不存二进制文件，将极小合成 AV1 IVF 帧作为静态 C 字节数组内嵌于测试源码中（同样附生成脚本）。
+1. **OQ-1（软解回退与 Linux 基线）**：**采纳方案 A（内置 `dav1d 1.5.5`，`BSD-2-Clause`）并收紧四项条件**：
+   - Phase 4 自研解封装器仅做 **IVF + MP4（`av01` 采样表）**，WebM/Matroska 延后并记入 `TD-021`；
+   - `dav1d` 内部线程数 `n_threads` 上限 `min(4, 核数)`（解码器创建时一次建好、不随帧创建），`max_frame_delay` 固定为 `1`，并同步写入 `docs/architecture/08-threading.md` §1；
+   - 单独开依赖入库 PR：从 VideoLAN 官方源下载 `1.5.5` 并核对官方 SHA-256，CMake 适配放 `third_party/dav1d/` 外层不改上游源码，`BSD-2-Clause` 与 `AOMedia Patent License 1.0` 全文写入 `THIRD_PARTY_NOTICES.txt`；
+   - `LNV_MEDIA_CODEC_AV1` 默认随 `LNV_ENABLE_MEDIA=ON` 开启；入库 PR 实测四平台 Release 体积增量，若超过 **600 KiB** 须回来重新讨论默认值。
+2. **OQ-2（Windows MF D3D11 × Windows Vulkan RHI）**：**采纳方案 A**。Phase 4 只做同 API 零拷贝（MF×D3D11、VideoToolbox×Metal、Android `AMediaCodec`×Vulkan）；Windows 上 MF 配 Vulkan RHI 先走 CPU 上传，未来跨 API 互操作路线（作用在单切片中转纹理 + `VK_KHR_external_memory_win32` + KeyedMutex）记入 `TD-022`。
+3. **OQ-3（跨平台 AV1 CI 测试视频存放）**：**采纳方案 A**。100% 程序合成的免专利 AV1 样本放 `tests/media/fixtures/`，附记录编码器名称/版本/全部参数的生成脚本、`tests/media/fixtures/README.md` 登记每份样本 SHA-256，且关键帧间隔固定为 15 帧。
+4. **法律声明保留**：§五 保持“本 ADR 不构成法律意见”，对外发布前的法律审查归负责人。
 
 ---
 

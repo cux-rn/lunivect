@@ -6,7 +6,7 @@
 
 ## 2026-12-10 · Neon · T4-ADR-01：`ADR-0008` 修订稿（Media 视频后端、软解回退/Linux 基线、CI 测试视频与跨图形 API 零拷贝矩阵，分支 `neon/T4-ADR-01-adr0008-media-video`，基于并指向 `neon/T4-RFC-01-animation-timeline`）
 
-状态：`in progress`（纯文档 ADR 修订稿，状态 `Proposed`，未入库任何第三方依赖代码；待 Claude 审定 OQ-1–OQ-3）。
+状态：`review`（已写入 Claude 对 PR #127 全部定案：状态转为 `Accepted`、同步记入 `DECISIONS.md`、`TECH_DEBT.md`（`TD-021`/`TD-022`/`TD-023`）与 `docs/architecture/08-threading.md` §1；未入库任何第三方代码，待 Claude 核对后随叠加链打 `merge-on-green`）。
 
 ### 做了什么
 - 基于 `PoC-9`（本机 Win11 RTX 4070 + WARP 与 GitHub Windows Server CI run `48448355719` 实测）修订 `docs/adr/0008-media-backends.md`：
