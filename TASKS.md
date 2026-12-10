@@ -138,7 +138,7 @@
 | T4-POC-01 | PoC-8：精确输入时间戳与音游时间链路（Raw Input / HID） | — | done（PR #125，CI） |
 | T4-POC-02 | PoC-9：Media Foundation + D3D11 NV12 零拷贝硬解、软解回退、设备丢失恢复与 CI runner 能力探测 | — | done（PR #124，CI） |
 | T4-ADR-01 | 修订 `ADR-0008` 转 Accepted（Media 视频后端、软解回退/Linux 基线、CI 测试视频与跨图形 API 零拷贝矩阵） | T4-POC-02 | in progress (Neon, 2026-12-10) |
-| T4-ADR-02 | `ADR-0017`（LSP JSON-RPC、字幕/资源包与 Game2D 可选扩展依赖选型） | — | not started |
+| T4-ADR-02 | `ADR-0017`（LSP JSON-RPC、字幕/资源包与 Game2D 可选扩展依赖选型） | — | in progress (Neon, 2026-12-10) |
 | T4-RFC-01 | `RFC-0016`：Animation 时间线（Storyboard）公共 API | — | done（PR #126，Accepted 2026-12-10） |
 | T4-RFC-02 | `RFC-0017`：无障碍平台桥与语义树增补 | — | in progress (Neon, 2026-12-10) |
 | T4-RFC-03 | `RFC-0018`：精确输入时间戳与 Raw Input 通道 | T4-POC-01 | not started |
