@@ -207,6 +207,25 @@ int64_t lnv_mr_seek_(LnvMediaReader_ *r, int64_t offset, LnvMediaSeekOrigin orig
             return (res < 0) ? -1 : (int64_t)res;
 #endif
         }
+        case LNV_MR_VFS: {
+            int64_t target = 0;
+            if (r->vfs == NULL || r->vfs->seek == NULL) return -1;
+            if (origin == LNV_MEDIA_SEEK_SET) target = offset;
+            else if (origin == LNV_MEDIA_SEEK_CUR) target = r->vfs_pos + offset;
+            else if (origin == LNV_MEDIA_SEEK_END) {
+                if (r->total_size < 0) return -1;
+                target = r->total_size + offset;
+            } else {
+                return -1;
+            }
+            if (target < 0) return -1;
+            if (r->vfs->seek(r->vfs->user != NULL ? r->vfs->user : (void *)r->vfs,
+                             r->vfs_file, (uint64_t)target) != LNV_OK) {
+                return -1;
+            }
+            r->vfs_pos = target;
+            return target;
+        }
         case LNV_MR_MEMORY: {
             int64_t target = 0;
             if (origin == LNV_MEDIA_SEEK_SET) target = offset;
@@ -532,11 +551,28 @@ static LnvResult lnv_media_sniff_and_probe_(LnvMediaSource *src)
         return lnv_media_xiph_probe_(src);
     }
 
-    /* 4. MP4 / M4A (`ftyp` box at offset 4) -> Layer 3 (platform AAC / ALAC) */
+    /* 3b. IVF (`DKIF`) -> Video container (AV1 / VP9 / VP8, ADR-0008 §7) */
+    if (nread >= 12 && memcmp(head, "DKIF", 4) == 0) {
+        return lnv_media_ivf_probe_(src);
+    }
+
+    /* 4. MP4 / M4A (`ftyp` box at offset 4) -> Video (AV1/H264/HEVC/VP9/VP8) + Audio (AAC/ALAC) + Subtitles */
     if (nread >= 8 && memcmp(head + 4, "ftyp", 4) == 0) {
-        LnvResult mr = lnv_media_mp4_probe_tracks_(src);
-        if (mr != LNV_OK) return mr;
-        return lnv_media_platform_probe_(src);
+        LnvResult vr = lnv_media_mp4_probe_video_and_subs_(src);
+        LnvResult ar;
+        if (vr != LNV_OK && vr != LNV_ERR_NOT_FOUND) {
+            /* Fatal container / limit error (e.g. width/height > 8192 or OOM). */
+            return vr;
+        }
+        ar = lnv_media_mp4_probe_tracks_(src);
+        if (ar == LNV_OK) {
+            ar = lnv_media_platform_probe_(src);
+        }
+        if (ar == LNV_OK || src->video_track_count > 0u) {
+            snprintf(src->container_name, sizeof(src->container_name), "%s", "mp4");
+            return LNV_OK;
+        }
+        return ar != LNV_OK ? ar : LNV_ERR_INVALID_DATA;
     }
 
     /* 5. Direct MPEG Layer III or ADTS AAC sync, or ID3v2 followed by MP3/ADTS (scan up to 64 KiB) */
@@ -586,9 +622,13 @@ static LnvResult lnv_media_source_finish_open_(LnvMediaSource *src, LnvMediaSour
 {
     LnvResult r = lnv_media_sniff_and_probe_(src);
     if (r != LNV_OK) {
+        lnv_media_video_demux_free_(src);
         lnv_mr_close_(&src->reader);
         lnv_free(src->alloc, src, sizeof(*src), LNV_ALIGNOF(LnvMediaSource));
         return r;
+    }
+    if (src->container_name[0] == '\0' && src->track_count > 0u) {
+        snprintf(src->container_name, sizeof(src->container_name), "%s", src->track.container_name);
     }
     if (src->reader.is_seekable) {
         (void)lnv_mr_seek_(&src->reader, 0, LNV_MEDIA_SEEK_SET);
@@ -692,7 +732,7 @@ LnvResult lnv_media_source_open_fs(LnvContext *ctx, LnvFileSystem *fs, const cha
         src->reader.vfs = fs;
         src->reader.vfs_file = f;
         src->reader.vfs_pos = 0;
-        src->reader.is_seekable = false;
+        src->reader.is_seekable = (fs->seek != NULL);
         if (fs->size != NULL && fs->size(fs, f, &fsize) == LNV_OK) {
             src->reader.total_size = (int64_t)fsize;
         }
@@ -786,10 +826,12 @@ void lnv_media_source_destroy(LnvMediaSource *source)
 {
     const LnvAllocator *alloc;
     if (source == NULL) return;
-    /* RFC-0013 §1.1: must destroy active decoder and detach feeder before destroying source. */
+    /* RFC-0013 §1.1 / RFC-0019 §1.2: must destroy active decoders and detach feeder before destroying source. */
     LNV_ASSERT(source->active_decoder == NULL);
+    LNV_ASSERT(source->active_video_decoder == NULL);
     LNV_ASSERT(lnv_atomic_load_u32(&source->attached_to_feeder, LNV_ORDER_ACQUIRE) == 0u);
     alloc = source->alloc;
+    lnv_media_video_demux_free_(source);
     lnv_mr_close_(&source->reader);
     lnv_free(alloc, source, sizeof(*source), LNV_ALIGNOF(LnvMediaSource));
 }
