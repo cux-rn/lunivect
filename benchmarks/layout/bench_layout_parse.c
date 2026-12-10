@@ -86,6 +86,7 @@ int main(int argc, char **argv)
     uint32_t warmup = 2u;
     const char *csv_path = NULL;
     FILE *csv = NULL;
+    bool breakdown = false;
     int i;
 
     char *big_src = NULL;
@@ -106,6 +107,7 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--rounds") == 0 && i + 1 < argc) rounds = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--warmup") == 0 && i + 1 < argc) warmup = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--csv") == 0 && i + 1 < argc) csv_path = argv[++i];
+        else if (strcmp(argv[i], "--breakdown") == 0) breakdown = true;
     }
     if (lines < 100u) lines = 100u;
     if (nodes < 10u) nodes = 10u;
@@ -163,13 +165,14 @@ int main(int argc, char **argv)
 
     /* Phase 1: 10,000-line `.lnvl` parse + semantic analysis. */
     {
-        double sum_ms = 0.0, max_ms = 0.0;
+        double sum_ms = 0.0, max_ms = 0.0, sum_parse_ms = 0.0, sum_sema_ms = 0.0;
         for (r_idx = 0u; r_idx < warmup + rounds; ++r_idx) {
             LnvlCst *cst = NULL;
             LnvlSemaDoc *sdoc = NULL;
             LnvlSemaDiagList *diags = NULL;
             int64_t t0 = lnv_time_now_ns();
             LnvResult r1 = lnvl_parse(al, big_src, big_len, LNVL_PARSE_DEFAULT, &cst);
+            int64_t tm = lnv_time_now_ns();
             LnvResult r2 = (r1 == LNV_OK) ? lnvl_sema_analyze(al, cst, NULL, &sdoc, &diags) : r1;
             int64_t t1 = lnv_time_now_ns();
             double ms = (double)(t1 - t0) / 1e6;
@@ -182,6 +185,8 @@ int main(int argc, char **argv)
             }
             if (r_idx >= warmup) {
                 sum_ms += ms;
+                sum_parse_ms += (double)(tm - t0) / 1e6;
+                sum_sema_ms += (double)(t1 - tm) / 1e6;
                 if (ms > max_ms) max_ms = ms;
                 if (csv != NULL) {
                     fprintf(csv, "parse_sema,%u,%.4f,%zu\n", (unsigned)(r_idx - warmup), ms, big_len);
@@ -190,6 +195,10 @@ int main(int argc, char **argv)
         }
         printf("B-LAYOUT-PARSE parse_sema (%u lines, %zu B): mean=%.3f ms max=%.3f ms (n=%u)\n",
                (unsigned)lines, big_len, sum_ms / (double)rounds, max_ms, (unsigned)rounds);
+        if (breakdown) {
+            printf("  breakdown: parse=%.3f ms  sema=%.3f ms\n",
+                   sum_parse_ms / (double)rounds, sum_sema_ms / (double)rounds);
+        }
     }
 
     /* Phase 2: 1,000-node `.lnvlb` load + UI instantiation. */

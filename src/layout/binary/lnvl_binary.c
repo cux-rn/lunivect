@@ -640,34 +640,68 @@ static bool valid_str_idx_(const LnvlSemaDoc *doc, uint32_t idx)
     return idx < doc->string_count;
 }
 
-static bool validate_node_dag_(const LnvlSemaDoc *doc)
+static bool validate_node_dag_(const LnvlSemaDoc *doc, const LnvAllocator *alloc, bool *out_oom)
 {
-    /* Verify every node has valid links, acyclic parent/child/sibling pointers, and depth <= 256. */
+    /* Verify every node has valid links, acyclic parent/child/sibling pointers, depth <= 256,
+     * root node parent_idx == UINT32_MAX, and sum(child_count) == node_count - root_count
+     * with every non-root node visited at most once in its parent's child chain. */
     uint32_t i;
+    uint32_t root_count = 0u;
+    uint64_t total_children = 0u;
+    uint8_t *visited_child = NULL;
+    bool ok = false;
+
+    *out_oom = false;
+    if (doc->root_node_idx != UINT32_MAX) {
+        if (doc->root_node_idx >= doc->node_count
+            || doc->nodes[doc->root_node_idx].parent_idx != UINT32_MAX) {
+            return false;
+        }
+    }
+    if (doc->node_count > 0u) {
+        visited_child = (uint8_t *)lnv_alloc(alloc, doc->node_count, 1u);
+        if (visited_child == NULL) {
+            *out_oom = true;
+            return false;
+        }
+        memset(visited_child, 0, doc->node_count);
+    }
+
     for (i = 0u; i < doc->node_count; i++) {
         const LnvlSemaNode *n = &doc->nodes[i];
         uint32_t cur = n->parent_idx;
         uint32_t depth = 0u;
+        if (n->parent_idx == UINT32_MAX) {
+            root_count++;
+        }
+        total_children += (uint64_t)n->child_count;
         while (cur != UINT32_MAX) {
-            if (cur >= doc->node_count || cur == i) return false;
+            if (cur >= doc->node_count || cur == i) goto done;
             depth++;
-            if (depth > LNVL_MAX_NESTING_DEPTH) return false;
+            if (depth > LNVL_MAX_NESTING_DEPTH) goto done;
             cur = doc->nodes[cur].parent_idx;
         }
-        /* Check child chain matches child_count and has no cycle */
+        /* Check child chain matches child_count and has no cycle or duplicate child */
         {
             uint32_t ch = n->first_child_idx;
             uint32_t seen = 0u;
             while (ch != UINT32_MAX) {
-                if (ch >= doc->node_count || seen >= n->child_count) return false;
-                if (doc->nodes[ch].parent_idx != i) return false;
+                if (ch >= doc->node_count || seen >= n->child_count) goto done;
+                if (doc->nodes[ch].parent_idx != i) goto done;
+                if (visited_child[ch] != 0u) goto done;
+                visited_child[ch] = 1u;
                 seen++;
                 ch = doc->nodes[ch].next_sibling_idx;
             }
-            if (seen != n->child_count) return false;
+            if (seen != n->child_count) goto done;
         }
     }
-    return true;
+    if (total_children != (uint64_t)(doc->node_count - root_count)) goto done;
+    ok = true;
+
+done:
+    if (visited_child != NULL) lnv_free(alloc, visited_child, doc->node_count, 1u);
+    return ok;
 }
 
 static bool validate_comp_dag_(const LnvlSemaDoc *doc, const LnvAllocator *alloc, bool *out_oom)
@@ -929,6 +963,10 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
     }
     if ((doc_kind == LNVL_DOC_STYLE_SHEET || doc_kind == LNVL_DOC_THEME) && idx_styl < 0) {
         set_err_(out_err_buf, err_cap, "lnvlb: StyleSheet/Theme doc missing required STYL section");
+        return LNV_ERR_INVALID_DATA;
+    }
+    if (((flags & LNVLB_FLAG_HAS_DEBUG) != 0u) != (idx_dbug >= 0)) {
+        set_err_(out_err_buf, err_cap, "lnvlb: HAS_DEBUG header flag disagrees with DBUG section presence");
         return LNV_ERR_INVALID_DATA;
     }
 
@@ -1450,9 +1488,16 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                 doc->nodes[doc->node_count++] = n;
             }
         }
-        if (!validate_node_dag_(doc)) {
-            set_err_(out_err_buf, err_cap, "lnvlb: NODE tree cycle, broken link, or depth > 256");
-            goto fail;
+        {
+            bool dag_oom = false;
+            if (!validate_node_dag_(doc, alloc, &dag_oom)) {
+                if (dag_oom) {
+                    res = LNV_ERR_OUT_OF_MEMORY;
+                } else {
+                    set_err_(out_err_buf, err_cap, "lnvlb: NODE tree cycle, broken link, root/child_count mismatch, or depth > 256");
+                }
+                goto fail;
+            }
         }
     }
 
