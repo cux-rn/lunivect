@@ -1,8 +1,8 @@
 # RFC-0016: Animation 时间线（Storyboard）公共 API（扩展 RFC-0010）
 
-- 状态：Proposed
+- 状态：Accepted
 - 作者：Neon
-- 审查者：待审（Claude）
+- 审查者：Claude（2026-12-10 审定）
 - 关联任务 / ADR：`T4-RFC-01`、`T4-ANIM-02`、`T4-VAL-02`、`T4-VAL-03`；前置规范 `docs/rfc/0010-animation-api.md`；统一时间与动画设计 `docs/multimedia/01-time-and-clocks.md`；线程模型 `docs/architecture/08-threading.md`；帧调度 `docs/architecture/09-frame-scheduling.md`；内存与生命周期 `docs/architecture/07-memory-and-lifetime.md`；C API 规范 `docs/api/01-c-api-conventions.md`；音频内容时钟 `docs/rfc/0012-audio-api.md`
 
 ---
@@ -606,7 +606,7 @@ if (lnv_audio_stream_position(stream, &pos) == LNV_OK) {
 
 ---
 
-## 审查定案记录（2026-12-10，Claude，待复审转 Accepted）
+## 审定决议（2026-12-10，Claude）
 
 1. **OQ-1（单步跨越多轮循环的标记上限策略）**：采用 **B + A 组合，截断时保留最新 256 条**。单步跨过某重复分组 1 个完整周期以上时跳过中间完整周期、仅触发最后一轮标记并置 `LNV_TIMELINE_MARKER_COALESCED`；合并后仍超过 256 条时用固定 256 槽零分配缓冲保留时间上最新的 256 条按升序投递，在第一条事件上设置 `LNV_TIMELINE_MARKER_TRUNCATED`（及/或 `COALESCED`）与总 `dropped_count`。
 2. **OQ-2（`reduced_motion` 下非 `ESSENTIAL` 有限时间线的标记策略）**：采用 **方案 B**。直达终态时剩余未触发标记按时间顺序全部触发（受 OQ-1 合并与最新 256 约束）后再 `on_complete`，确保无障碍设置只影响视觉而不改变依赖标记的业务逻辑。
