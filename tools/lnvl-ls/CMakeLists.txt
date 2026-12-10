@@ -7,6 +7,7 @@ add_library(lnvl_ls_core STATIC
     lnvl_json.c
     lnvl_lsp_pos.c
     lnvl_lsp_rpc.c
+    lnvl_lsp_features.c
     lnvl_lsp_server.c)
 target_include_directories(lnvl_ls_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)

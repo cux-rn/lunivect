@@ -463,11 +463,393 @@ static void test_incremental_10k_lines(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+static bool has_comp_label_(const LnvlJsonVal *arr, const char *label)
+{
+    uint32_t i;
+    if (arr == NULL || arr->kind != LNVL_JSON_ARRAY) return false;
+    for (i = 0u; i < arr->u.arr.count; i++) {
+        const char *s = NULL;
+        if (lnvl_json_get_str(lnvl_json_obj_get(arr->u.arr.items[i], "label"), &s, NULL)
+            && s != NULL && strcmp(s, label) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void test_ide_features(void)
+{
+    LnvTrackingAllocator tr;
+    const LnvAllocator *al;
+    LnvlLspServer *srv = NULL;
+    LnvStrBuf msg, out_buf;
+    LnvlRpcWriter wr;
+    LnvlJsonDoc resp;
+    LnvAllocStats st;
+
+    /* Rich document containing Library, Theme token, Component + params, widget, enum,
+     * hex colors, bind/theme/param intrinsics, uses, and id references. */
+    static const char k_doc[] =
+        "--! lnvl 1\n"
+        "-- doc comment\n"
+        "{ Library;\n"
+        "    uses = { \"shared/icons.lnvl\"; };\n"
+        "    { Theme;\n"
+        "        tokens = { [\"color.brand\"] = \"#FF8800\"; };\n"
+        "    };\n"
+        "    { Component;\n"
+        "        name = \"Badge\";\n"
+        "        params = { title = \"String\"; };\n"
+        "        { Row;\n"
+        "            id = \"badgeRoot\";\n"
+        "            background = \"#11223380\";\n"
+        "            { Text;\n"
+        "                text = param(\"title\");\n"
+        "                color = theme(\"color.brand\");\n"
+        "                textAlign = \"center\";\n"
+        "            };\n"
+        "        };\n"
+        "    };\n"
+        "    { Column;\n"
+        "        { Badge; };\n"
+        "        { Button;\n"
+        "            text = bind(\"fmt('{0}', count)\");\n"
+        "            onClick = \"onSave\";\n"
+        "            [\"Grid.row\"] = 1;\n"
+        "        };\n"
+        "    };\n"
+        "}\n";
+
+    lnv_tracking_allocator_init(&tr, NULL);
+    al = &tr.iface;
+    lnv_strbuf_init(&msg, al);
+    lnv_strbuf_init(&out_buf, al);
+    wr = lnvl_rpc_strbuf_writer(&out_buf);
+
+    LNV_REQUIRE(lnvl_lsp_server_create(al, &srv) == LNV_OK);
+    {
+        const char *init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
+                               "\"params\":{\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-8\"]}}}}";
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, init_req, strlen(init_req), &wr));
+    }
+
+    LNV_REQUIRE(lnv_strbuf_append_cstr(
+        &msg,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
+        "\"uri\":\"file:///app/main.lnvl\",\"languageId\":\"lnvl\",\"version\":1,\"text\":") == LNV_OK);
+    LNV_REQUIRE(lnvl_json_write_str(&msg, k_doc, strlen(k_doc)) == LNV_OK);
+    LNV_REQUIRE(lnv_strbuf_append_cstr(&msg, "}}}") == LNV_OK);
+    lnv_strbuf_clear(&out_buf);
+    LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
+
+    /* 1. Completion: theme("color.brand") -> built-in + local color.brand token */
+    {
+        const char *req =
+            "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/completion\",\"params\":{"
+            "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"},"
+            "\"position\":{\"line\":15,\"character\":36}}}";
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req, strlen(req), &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        LNV_CHECK(has_comp_label_(lnvl_json_obj_get(resp.root, "result"), "color.brand"));
+        lnvl_json_doc_destroy(&resp);
+    }
+
+    /* 2. Completion: param("title") -> local Component param "title" */
+    {
+        const char *req =
+            "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/completion\",\"params\":{"
+            "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"},"
+            "\"position\":{\"line\":14,\"character\":33}}}";
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req, strlen(req), &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        LNV_CHECK(has_comp_label_(lnvl_json_obj_get(resp.root, "result"), "title"));
+        lnvl_json_doc_destroy(&resp);
+    }
+
+    /* 3. Completion: bind("fmt...") -> binding function "fmt" */
+    {
+        const char *req =
+            "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/completion\",\"params\":{"
+            "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"},"
+            "\"position\":{\"line\":23,\"character\":28}}}";
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req, strlen(req), &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        LNV_CHECK(has_comp_label_(lnvl_json_obj_get(resp.root, "result"), "fmt"));
+        lnvl_json_doc_destroy(&resp);
+    }
+
+    /* 4. Completion: node type `{ Badge; }` -> includes Button and local Badge */
+    {
+        const char *req =
+            "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"textDocument/completion\",\"params\":{"
+            "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"},"
+            "\"position\":{\"line\":21,\"character\":11}}}";
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req, strlen(req), &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        LNV_CHECK(has_comp_label_(lnvl_json_obj_get(resp.root, "result"), "Badge"));
+        LNV_CHECK(has_comp_label_(lnvl_json_obj_get(resp.root, "result"), "Button"));
+        lnvl_json_doc_destroy(&resp);
+    }
+
+    /* 5. Hover: widget Button, property textAlign, event onClick, bind fn fmt */
+    {
+        const char *req_w =
+            "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"textDocument/hover\",\"params\":{"
+            "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"},\"position\":{\"line\":22,\"character\":12}}}";
+        const char *val = NULL;
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_w, strlen(req_w), &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        LNV_CHECK(lnvl_json_get_str(
+            lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "contents"), "value"),
+            &val, NULL));
+        LNV_CHECK(val != NULL && strstr(val, "widget Button") != NULL);
+        lnvl_json_doc_destroy(&resp);
+
+        /* Hover on `fmt` inside bind("fmt('{0}', count)") */
+        {
+            const char *req_fn =
+                "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"textDocument/hover\",\"params\":{"
+                "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"},\"position\":{\"line\":23,\"character\":26}}}";
+            lnv_strbuf_clear(&out_buf);
+            LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_fn, strlen(req_fn), &wr));
+            LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+            LNV_CHECK(lnvl_json_get_str(
+                lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "contents"), "value"),
+                &val, NULL));
+            LNV_CHECK(val != NULL && strstr(val, "fmt(template") != NULL);
+            lnvl_json_doc_destroy(&resp);
+        }
+    }
+
+    /* 6. Definition: `{ Badge; }` -> jumps to line 8 (`name = "Badge"`) & `uses` -> `file:///app/shared/icons.lnvl` */
+    {
+        const char *req_comp =
+            "{\"jsonrpc\":\"2.0\",\"id\":30,\"method\":\"textDocument/definition\",\"params\":{"
+            "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"},\"position\":{\"line\":21,\"character\":12}}}";
+        int64_t def_line = -1;
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_comp, strlen(req_comp), &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        LNV_CHECK(lnvl_json_get_i64(
+            lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "range"), "start")
+                ? lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "range"), "start"), "line")
+                : NULL,
+            &def_line));
+        LNV_CHECK_EQ_INT(def_line, 8);
+        lnvl_json_doc_destroy(&resp);
+
+        /* Definition on `uses = { "shared/icons.lnvl"; }` -> file:///app/shared/icons.lnvl */
+        {
+            const char *req_uses =
+                "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"textDocument/definition\",\"params\":{"
+                "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"},\"position\":{\"line\":3,\"character\":18}}}";
+            const char *turi = NULL;
+            lnv_strbuf_clear(&out_buf);
+            LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_uses, strlen(req_uses), &wr));
+            LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+            LNV_CHECK(lnvl_json_get_str(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "uri"), &turi, NULL));
+            LNV_CHECK(turi != NULL && strcmp(turi, "file:///app/shared/icons.lnvl") == 0);
+            lnvl_json_doc_destroy(&resp);
+        }
+
+        /* Definition on `theme("color.brand")` -> line 5 local Theme token */
+        {
+            const char *req_tok =
+                "{\"jsonrpc\":\"2.0\",\"id\":32,\"method\":\"textDocument/definition\",\"params\":{"
+                "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"},\"position\":{\"line\":15,\"character\":35}}}";
+            int64_t tok_line = -1;
+            lnv_strbuf_clear(&out_buf);
+            LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_tok, strlen(req_tok), &wr));
+            LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+            LNV_CHECK(lnvl_json_get_i64(
+                lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "range"), "start"), "line"),
+                &tok_line));
+            LNV_CHECK_EQ_INT(tok_line, 5);
+            lnvl_json_doc_destroy(&resp);
+        }
+    }
+
+    /* 7. prepareRename & rename on Component `Badge` -> edits BOTH definition (line 8) and ref (line 21) */
+    {
+        const char *req_prep =
+            "{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"textDocument/prepareRename\",\"params\":{"
+            "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"},\"position\":{\"line\":21,\"character\":12}}}";
+        const char *ph = NULL;
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_prep, strlen(req_prep), &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        LNV_CHECK(lnvl_json_get_str(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "placeholder"), &ph, NULL));
+        LNV_CHECK(ph != NULL && strcmp(ph, "Badge") == 0);
+        lnvl_json_doc_destroy(&resp);
+
+        {
+            const char *req_ren =
+                "{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"textDocument/rename\",\"params\":{"
+                "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"},\"position\":{\"line\":21,\"character\":12},"
+                "\"newName\":\"PillBadge\"}}";
+            const LnvlJsonVal *edits;
+            lnv_strbuf_clear(&out_buf);
+            LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_ren, strlen(req_ren), &wr));
+            LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+            edits = lnvl_json_obj_get(
+                lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "changes"),
+                "file:///app/main.lnvl");
+            LNV_REQUIRE(edits != NULL && edits->kind == LNVL_JSON_ARRAY);
+            LNV_CHECK_EQ_INT(edits->u.arr.count, 2u);
+            lnvl_json_doc_destroy(&resp);
+        }
+
+        /* Invalid newName (Lua reserved keyword `return`) -> -32602 */
+        {
+            const char *req_bad =
+                "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"textDocument/rename\",\"params\":{"
+                "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"},\"position\":{\"line\":21,\"character\":12},"
+                "\"newName\":\"return\"}}";
+            int64_t code = 0;
+            lnv_strbuf_clear(&out_buf);
+            LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_bad, strlen(req_bad), &wr));
+            LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+            LNV_CHECK(lnvl_json_get_i64(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "error"), "code"), &code));
+            LNV_CHECK_EQ_INT(code, -32602);
+            lnvl_json_doc_destroy(&resp);
+        }
+    }
+
+    /* 8. semanticTokens/full -> non-empty multiple of 5 ints */
+    {
+        const char *req_sem =
+            "{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"textDocument/semanticTokens/full\",\"params\":{"
+            "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"}}}";
+        const LnvlJsonVal *data;
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_sem, strlen(req_sem), &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        data = lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "data");
+        LNV_REQUIRE(data != NULL && data->kind == LNVL_JSON_ARRAY);
+        LNV_CHECK(data->u.arr.count >= 50u && (data->u.arr.count % 5u) == 0u);
+        lnvl_json_doc_destroy(&resp);
+    }
+
+    /* 9. documentColor & colorPresentation -> finds #FF8800 and #11223380 */
+    {
+        const char *req_col =
+            "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"textDocument/documentColor\",\"params\":{"
+            "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"}}}";
+        const LnvlJsonVal *cols;
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_col, strlen(req_col), &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        cols = lnvl_json_obj_get(resp.root, "result");
+        LNV_REQUIRE(cols != NULL && cols->kind == LNVL_JSON_ARRAY);
+        LNV_CHECK_EQ_INT(cols->u.arr.count, 2u);
+        lnvl_json_doc_destroy(&resp);
+
+        {
+            const char *req_cp =
+                "{\"jsonrpc\":\"2.0\",\"id\":61,\"method\":\"textDocument/colorPresentation\",\"params\":{"
+                "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"},"
+                "\"color\":{\"red\":1.0,\"green\":0.533333,\"blue\":0.0,\"alpha\":1.0},"
+                "\"range\":{\"start\":{\"line\":5,\"character\":38},\"end\":{\"line\":5,\"character\":45}}}}";
+            const LnvlJsonVal *pres;
+            const char *lbl = NULL;
+            lnv_strbuf_clear(&out_buf);
+            LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_cp, strlen(req_cp), &wr));
+            LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+            pres = lnvl_json_obj_get(resp.root, "result");
+            LNV_REQUIRE(pres != NULL && pres->kind == LNVL_JSON_ARRAY && pres->u.arr.count >= 1u);
+            LNV_CHECK(lnvl_json_get_str(lnvl_json_obj_get(pres->u.arr.items[0], "label"), &lbl, NULL));
+            LNV_CHECK(lbl != NULL && strcmp(lbl, "#FF8800") == 0);
+            lnvl_json_doc_destroy(&resp);
+        }
+    }
+
+    lnvl_lsp_server_destroy(srv);
+    lnv_strbuf_destroy(&out_buf);
+    lnv_strbuf_destroy(&msg);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_INT(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+static void test_server_exit_codes(void)
+{
+    LnvTrackingAllocator tr;
+    const LnvAllocator *al;
+    LnvAllocStats st;
+
+    lnv_tracking_allocator_init(&tr, NULL);
+    al = &tr.iface;
+
+    /* 1. EOF without prior shutdown -> exit code 1 */
+    {
+        const char *wire = "Content-Length: 58\r\n\r\n"
+                           "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}";
+        LnvlRpcMemIn mem = { wire, strlen(wire), 0u };
+        LnvlRpcReader rd = lnvl_rpc_mem_reader(&mem);
+        LnvStrBuf out;
+        LnvlRpcWriter wr;
+        LnvlLspServer *srv = NULL;
+        lnv_strbuf_init(&out, al);
+        wr = lnvl_rpc_strbuf_writer(&out);
+        LNV_REQUIRE(lnvl_lsp_server_create(al, &srv) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnvl_lsp_server_run(srv, &rd, &wr), 1);
+        lnvl_lsp_server_destroy(srv);
+        lnv_strbuf_destroy(&out);
+    }
+
+    /* 2. Malformed header / truncated stream -> non-zero exit code 1 */
+    {
+        const char *bad_wire = "Not-A-Header\r\n\r\n";
+        LnvlRpcMemIn mem = { bad_wire, strlen(bad_wire), 0u };
+        LnvlRpcReader rd = lnvl_rpc_mem_reader(&mem);
+        LnvStrBuf out;
+        LnvlRpcWriter wr;
+        LnvlLspServer *srv = NULL;
+        lnv_strbuf_init(&out, al);
+        wr = lnvl_rpc_strbuf_writer(&out);
+        LNV_REQUIRE(lnvl_lsp_server_create(al, &srv) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnvl_lsp_server_run(srv, &rd, &wr), 1);
+        lnvl_lsp_server_destroy(srv);
+        lnv_strbuf_destroy(&out);
+    }
+
+    /* 3. Clean shutdown followed by EOF -> exit code 0 */
+    {
+        const char *ok_wire =
+            "Content-Length: 58\r\n\r\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"
+            "Content-Length: 44\r\n\r\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}";
+        LnvlRpcMemIn mem = { ok_wire, strlen(ok_wire), 0u };
+        LnvlRpcReader rd = lnvl_rpc_mem_reader(&mem);
+        LnvStrBuf out;
+        LnvlRpcWriter wr;
+        LnvlLspServer *srv = NULL;
+        lnv_strbuf_init(&out, al);
+        wr = lnvl_rpc_strbuf_writer(&out);
+        LNV_REQUIRE(lnvl_lsp_server_create(al, &srv) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnvl_lsp_server_run(srv, &rd, &wr), 0);
+        lnvl_lsp_server_destroy(srv);
+        lnv_strbuf_destroy(&out);
+    }
+
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_INT(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.json_rfc8259",      test_json_rfc8259 },
     { "layout.lsp.position_encoding", test_position_encoding_emoji },
     { "layout.lsp.rpc_framing",       test_rpc_framing },
     { "layout.lsp.server_protocol",   test_server_protocol },
     { "layout.lsp.incremental_10k",   test_incremental_10k_lines },
+    { "layout.lsp.ide_features",      test_ide_features },
+    { "layout.lsp.exit_codes",        test_server_exit_codes },
 };
 LNV_TEST_SUITE_COUNT(layout_lsp);

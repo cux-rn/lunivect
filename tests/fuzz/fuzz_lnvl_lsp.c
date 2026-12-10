@@ -102,6 +102,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             }
 
             {
+                char req[512];
                 const char *ca =
                     "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/codeAction\","
                     "\"params\":{\"textDocument\":{\"uri\":\"file:///f.lnvl\"},"
@@ -109,8 +110,50 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 const char *fmt =
                     "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/formatting\","
                     "\"params\":{\"textDocument\":{\"uri\":\"file:///f.lnvl\"},\"options\":{\"tabSize\":4}}}";
+                const char *sem =
+                    "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/semanticTokens/full\","
+                    "\"params\":{\"textDocument\":{\"uri\":\"file:///f.lnvl\"}}}";
+                const char *col =
+                    "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/documentColor\","
+                    "\"params\":{\"textDocument\":{\"uri\":\"file:///f.lnvl\"}}}";
+                int n;
                 (void)lnvl_lsp_server_handle_message(srv, ca, strlen(ca), &sink);
                 (void)lnvl_lsp_server_handle_message(srv, fmt, strlen(fmt), &sink);
+                (void)lnvl_lsp_server_handle_message(srv, sem, strlen(sem), &sink);
+                (void)lnvl_lsp_server_handle_message(srv, col, strlen(col), &sink);
+
+                n = snprintf(req, sizeof(req),
+                             "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/completion\","
+                             "\"params\":{\"textDocument\":{\"uri\":\"file:///f.lnvl\"},"
+                             "\"position\":{\"line\":%u,\"character\":%u}}}",
+                             (unsigned)line, (unsigned)ch0);
+                if (n > 0 && (size_t)n < sizeof(req)) {
+                    (void)lnvl_lsp_server_handle_message(srv, req, (size_t)n, &sink);
+                }
+                n = snprintf(req, sizeof(req),
+                             "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/hover\","
+                             "\"params\":{\"textDocument\":{\"uri\":\"file:///f.lnvl\"},"
+                             "\"position\":{\"line\":%u,\"character\":%u}}}",
+                             (unsigned)line, (unsigned)ch0);
+                if (n > 0 && (size_t)n < sizeof(req)) {
+                    (void)lnvl_lsp_server_handle_message(srv, req, (size_t)n, &sink);
+                }
+                n = snprintf(req, sizeof(req),
+                             "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/definition\","
+                             "\"params\":{\"textDocument\":{\"uri\":\"file:///f.lnvl\"},"
+                             "\"position\":{\"line\":%u,\"character\":%u}}}",
+                             (unsigned)line, (unsigned)ch0);
+                if (n > 0 && (size_t)n < sizeof(req)) {
+                    (void)lnvl_lsp_server_handle_message(srv, req, (size_t)n, &sink);
+                }
+                n = snprintf(req, sizeof(req),
+                             "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/rename\","
+                             "\"params\":{\"textDocument\":{\"uri\":\"file:///f.lnvl\"},"
+                             "\"position\":{\"line\":%u,\"character\":%u},\"newName\":\"RenamedSym\"}}",
+                             (unsigned)line, (unsigned)ch0);
+                if (n > 0 && (size_t)n < sizeof(req)) {
+                    (void)lnvl_lsp_server_handle_message(srv, req, (size_t)n, &sink);
+                }
             }
 
             lnv_strbuf_destroy(&msg);
