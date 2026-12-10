@@ -20,6 +20,12 @@
       "outputs": ["src/render2d/shaders/generated/render2d.h"]
     },
     {
+      "name": "Render2D YUV shaders (DXBC, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "platforms": ["win32"],
+      "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/render2d_yuv.shader.json", "--out", "{out}/src/render2d/shaders/generated"],
+      "outputs": ["src/render2d/shaders/generated/render2d_yuv.h"]
+    },
+    {
       "name": "Render2D custom test shader (DXBC, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
       "platforms": ["win32"],
       "command": ["python", "tools/shaderc/shaderc.py", "tests/render2d/shaders/r2d_test_custom.shader.json", "--out", "{out}/tests/render2d/shaders/generated"],

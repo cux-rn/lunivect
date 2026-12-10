@@ -557,6 +557,7 @@ void lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *
     if (prop->id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
     lnv_ui_mark_node_dirty_(ui, n, d);
     lnv_uiprop_notify_widget_(ui, n, prop->id);
+    lnv_uisem_on_prop_changed_(ui, n, prop->id);
 }
 
 LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValueSource layer,
@@ -611,6 +612,7 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
         lnv_ui_mark_node_dirty_(ui, n, d);
     }
     if (notify_widget) lnv_uiprop_notify_widget_(ui, n, prop->id);
+    lnv_uisem_on_prop_changed_(ui, n, prop->id);
     if (!ui->in_binding_apply && layer == LNV_SOURCE_LOCAL && (n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
         lnv_uibind_on_prop_set_(ui, n->self_handle, prop->id, val);
     }
@@ -641,6 +643,7 @@ void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop
             if (prop->id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
             lnv_ui_mark_node_dirty_(ui, n, d);
             if (notify_widget) lnv_uiprop_notify_widget_(ui, n, prop->id);
+            lnv_uisem_on_prop_changed_(ui, n, prop->id);
             return;
         }
         if (mid_id < prop->id) lo = mid + 1u;

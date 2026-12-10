@@ -103,7 +103,8 @@
         "fontSize",
         "fontWeight",
         "fontStyle",
-        "lang"
+        "lang",
+        "accessibleLiveRegion"
       ],
       "events": [],
       "states": []

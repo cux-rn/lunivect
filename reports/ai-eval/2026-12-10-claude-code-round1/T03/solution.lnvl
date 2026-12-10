@@ -1,0 +1,39 @@
+--! lnvl 1
+{ Column;
+    id = "searchShell";
+    width = 640;
+    padding = { 12, 16, 12, 16 };
+    gap = 8;
+
+    { Row;
+        id = "searchRow";
+        width = "100%";
+        gap = 8;
+        crossAlign = "center";
+
+        { TextField;
+            id = "searchInput";
+            width = "fill";
+            height = 32;
+            placeholder = "Search tracks, albums, artists...";
+            text = bind { "search.query", mode = "twoway" };
+            onSubmit = "onSearch";
+        };
+        { Button;
+            id = "searchBtn";
+            text = "Search";
+            variant = "primary";
+            onClick = "onSearch";
+        };
+        { Button;
+            id = "clearBtn";
+            text = "Clear";
+            onClick = "onClear";
+        };
+    };
+    { Text;
+        id = "matchCount";
+        text = bind "fmt('{0} matches', search.count)";
+        fontSize = 12;
+    };
+}
