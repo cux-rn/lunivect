@@ -14,6 +14,7 @@ set(LNV_MEDIA_SOURCES
     media_video_dav1d.c
     media_video_mf.c
     media_video.c
+    media_subtitle.c
     media_player.c)
 if(LNV_ENABLE_AUDIO)
     # RFC-0013 §4: audio_feeder.c is compiled ONLY when LNV_ENABLE_AUDIO=ON so

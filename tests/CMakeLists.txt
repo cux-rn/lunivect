@@ -426,7 +426,7 @@ if(TARGET Lunivect::Audio)
 endif()
 # ---- Media (T3-MED-01, RFC-0013, ADR-0015) --------------------------------------------------
 if(TARGET Lunivect::Media)
-    add_executable(lnv_media_tests media/media_main.c media/test_media.c media/test_media_video.c media/test_media_player.c unit/lnv_test_runner.c)
+    add_executable(lnv_media_tests media/media_main.c media/test_media.c media/test_media_video.c media/test_media_subtitle.c media/test_media_player.c unit/lnv_test_runner.c)
     target_include_directories(lnv_media_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/media)
     target_link_libraries(lnv_media_tests PRIVATE Lunivect::Media)
     target_compile_definitions(lnv_media_tests PRIVATE LNV_MEDIA_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/media/fixtures")
@@ -859,7 +859,7 @@ if(TARGET Lunivect::Media)
     # T3-MED-01 (ADR-0015 §3, RFC-0013) + T4-MED-02 (ADR-0008, RFC-0019): audio, metadata & video container fuzzers.
     foreach(_mft media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis
                  media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4
-                 media_video_container)
+                 media_video_container media_subtitle)
         list(APPEND LNV_FUZZ_TARGETS ${_mft})
         set(LNV_FUZZ_LIB_${_mft} Lunivect::Media)
     endforeach()

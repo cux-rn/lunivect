@@ -1001,7 +1001,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `gpu` | `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h` | 82 | 72 |
 | `image` | `lunivect/image.h` | 5 | 6 |
 | `layout` | `lunivect/layout.h` | 15 | 8 |
-| `media` | `lunivect/media.h` | 60 | 54 |
+| `media` | `lunivect/media.h` | 66 | 57 |
 | `platform` | `lunivect/platform.h` | 42 | 24 |
 | `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 42 | 17 |
 | `text` | `lunivect/text.h` | 30 | 35 |
