@@ -524,6 +524,26 @@
       "events": []
     },
     {
+      "name": "VideoView",
+      "id": 32,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay.",
+      "properties": [
+        "fit",
+        "tint",
+        "sampling",
+        "showSubtitles",
+        "subtitleFontSize",
+        "subtitleColor",
+        "subtitleBackground",
+        "subtitleMarginBottom"
+      ],
+      "events": []
+    },
+    {
       "name": "Window",
       "id": 24,
       "base": "Control",

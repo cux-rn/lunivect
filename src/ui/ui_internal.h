@@ -558,6 +558,10 @@ extern const LnvWidgetClassDesc lnv_meta_widget_menu_item_;
 extern const LnvWidgetClassDesc lnv_meta_widget_menu_separator_;
 extern const LnvWidgetClassDesc lnv_meta_widget_dialog_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tab_view_;
+extern const LnvWidgetClassDesc lnv_meta_widget_video_view_;
+
+/* Cross-module internal helper from Lunivect::Render2D (same UI -> Render2D edge). */
+extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
 
 typedef struct LnvMetaBuiltinTheme_ {
     LnvBuiltinTheme id;

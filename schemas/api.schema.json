@@ -3997,7 +3997,8 @@
     },
     "media": {
       "headers": [
-        "lunivect/media.h"
+        "lunivect/media.h",
+        "lunivect/media_ui.h"
       ],
       "functions": [
         {
@@ -6141,6 +6142,16 @@
           "signature": "LNV_API bool lnv_dialog_is_open(const LnvUi *ui, LnvNode dialog);"
         },
         {
+          "name": "lnv_video_view_set_frame",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_video_view_set_frame(LnvUi *ui, LnvNode node, const LnvGpuYuvFrame *frame, uint32_t display_width, uint32_t display_height);"
+        },
+        {
+          "name": "lnv_video_view_set_subtitle",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node, const LnvVideoSubtitleCue *cues, uint32_t cue_count);"
+        },
+        {
           "name": "lnv_ui_register_widget_menu_separator",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);"
@@ -6274,6 +6285,11 @@
           "name": "lnv_ui_register_widget_tooltip",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui);"
+        },
+        {
+          "name": "lnv_ui_register_widget_video_view",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_video_view(LnvUi *ui);"
         },
         {
           "name": "lnv_ui_register_widget_window",
@@ -6588,6 +6604,14 @@
         },
         {
           "name": "LnvTabCloseEventArgs",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvVideoSubtitleSpan",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvVideoSubtitleCue",
           "header": "lunivect/ui.h"
         },
         {

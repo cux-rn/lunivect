@@ -19,6 +19,11 @@ void *lnv_r2d_alloc_zero_(const LnvAllocator *alloc, size_t size, size_t align)
     return p;
 }
 
+LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r)
+{
+    return r != NULL ? r->device : NULL;
+}
+
 LnvResult lnv_r2d_fail_(LnvRender2D *r, LnvResult err, const char *fmt, ...)
 {
     char buf[256];

@@ -6,6 +6,9 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/media.h"
+#if defined(LNV_HAS_UI)
+#  include "lunivect/media_ui.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -470,11 +473,92 @@ static void test_media_subtitle_open_fs(void)
     lnv_context_destroy(ctx);
 }
 
+#if defined(LNV_HAS_UI)
+static void test_media_subtitle_media_ui_bridge(void)
+{
+    static const char vtt[] =
+        "WEBVTT\n\n"
+        "00:00.500 --> 00:05.000 align:center\n"
+        "<b>Sync</b> <i>Bridge</i>\n";
+    LnvTrackingAllocator ta;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvMediaSubtitleTrack *tr = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaPlayerDesc pd;
+    LnvMediaPlayer *player = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, vv;
+    LnvMediaPosition pos;
+    LnvAllocStats st0, st1;
+    uint8_t wav[44 + 6 * 8000 * 2];
+    const uint32_t data_sz = 6u * 8000u * 2u;
+    const uint32_t riff_sz = 36u + data_sz;
+
+    memset(wav, 0, sizeof(wav));
+    memcpy(wav + 0, "RIFF", 4u);
+    wav[4] = (uint8_t)(riff_sz & 0xFFu); wav[5] = (uint8_t)((riff_sz >> 8) & 0xFFu);
+    wav[6] = (uint8_t)((riff_sz >> 16) & 0xFFu); wav[7] = (uint8_t)((riff_sz >> 24) & 0xFFu);
+    memcpy(wav + 8, "WAVEfmt ", 8u);
+    wav[16] = 16u; wav[20] = 1u; wav[22] = 1u;
+    wav[24] = (uint8_t)(8000u & 0xFFu); wav[25] = (uint8_t)((8000u >> 8) & 0xFFu);
+    wav[28] = (uint8_t)(16000u & 0xFFu); wav[29] = (uint8_t)((16000u >> 8) & 0xFFu);
+    wav[32] = 2u; wav[34] = 16u;
+    memcpy(wav + 36, "data", 4u);
+    wav[40] = (uint8_t)(data_sz & 0xFFu); wav[41] = (uint8_t)((data_sz >> 8) & 0xFFu);
+    wav[42] = (uint8_t)((data_sz >> 16) & 0xFFu); wav[43] = (uint8_t)((data_sz >> 24) & 0xFFu);
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&ta, lnv_default_allocator()) == LNV_OK);
+    cd.allocator = &ta.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_media_subtitle_open_memory(ctx, vtt, strlen(vtt), LNV_MEDIA_SUBTITLE_AUTO, &tr) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, wav, sizeof(wav), NULL, &src) == LNV_OK);
+
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+    LNV_CHECK_OK(lnv_media_player_set_subtitle_track(player, tr));
+    LNV_CHECK_OK(lnv_media_player_play(player));
+
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_EXTENDED) == LNV_OK);
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_VIDEO_VIEW, &vv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, vv));
+
+    LNV_CHECK_OK(lnv_media_player_position(player, &pos));
+    /* First sync at +1.0s copies active subtitle cue into VideoView. */
+    LNV_CHECK_OK(lnv_media_player_sync_video_view(player, ui, vv, pos.host_time_ns + 1000000000LL));
+
+    /* Repeated steady-state sync at +2.0s (same frame + byte-identical cue) -> 0 heap allocations. */
+    lnv_tracking_allocator_stats(&ta, &st0);
+    LNV_CHECK_OK(lnv_media_player_sync_video_view(player, ui, vv, pos.host_time_ns + 2000000000LL));
+    LNV_CHECK_OK(lnv_media_player_sync_video_view(player, ui, vv, pos.host_time_ns + 2500000000LL));
+    lnv_tracking_allocator_stats(&ta, &st1);
+    LNV_CHECK_EQ_U64(st1.total_count, st0.total_count);
+
+    lnv_ui_destroy(ui);
+    lnv_media_player_destroy(player);
+    lnv_media_source_destroy(src);
+    lnv_media_subtitle_destroy(tr);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&ta, &st1);
+    LNV_CHECK_EQ_U64(st1.live_count, 0u);
+    LNV_CHECK_EQ_U64(st1.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&ta);
+}
+#endif
+
 LNV_TEST_SUITE(media_subtitle) = {
     {"media.subtitle.srt_tags_entities_utf8", test_media_subtitle_srt_tags_entities_utf8},
     {"media.subtitle.webvtt_blocks_settings_and_colors", test_media_subtitle_webvtt_blocks_settings_and_colors},
     {"media.subtitle.limits_and_truncation", test_media_subtitle_limits_and_truncation},
     {"media.subtitle.query_zero_alloc_and_player_binding", test_media_subtitle_query_zero_alloc_and_player_binding},
     {"media.subtitle.open_fs", test_media_subtitle_open_fs},
+#if defined(LNV_HAS_UI)
+    {"media.subtitle.media_ui_bridge", test_media_subtitle_media_ui_bridge},
+#endif
 };
 LNV_TEST_SUITE_COUNT(media_subtitle);

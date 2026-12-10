@@ -84,6 +84,7 @@
     "readOnly",
     "rowGap",
     "rows",
+    "sampling",
     "scrollBarVisibility",
     "scrollOffset",
     "scrollX",
@@ -93,11 +94,16 @@
     "selectionMode",
     "shortcutText",
     "showCloseButton",
+    "showSubtitles",
     "source",
     "splitterHitThickness",
     "splitterThickness",
     "step",
     "submenu",
+    "subtitleBackground",
+    "subtitleColor",
+    "subtitleFontSize",
+    "subtitleMarginBottom",
     "tabBarAlignment",
     "tabIndex",
     "tabOverflow",
@@ -1291,6 +1297,23 @@
         "arrange"
       ]
     },
+    "sampling": {
+      "id": 115,
+      "owner": "VideoView",
+      "type": "Enum",
+      "default": "linear",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ],
+      "values": [
+        "linear",
+        "nearest"
+      ]
+    },
     "scrollBarVisibility": {
       "id": 96,
       "owner": "ListView",
@@ -1444,6 +1467,19 @@
         "render"
       ]
     },
+    "showSubtitles": {
+      "id": 116,
+      "owner": "VideoView",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ]
+    },
     "source": {
       "id": 67,
       "owner": "Image",
@@ -1516,6 +1552,62 @@
         "render",
         "semantics"
       ]
+    },
+    "subtitleBackground": {
+      "id": 119,
+      "owner": "VideoView",
+      "type": "Color",
+      "default": "#000000B3",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ]
+    },
+    "subtitleColor": {
+      "id": 118,
+      "owner": "VideoView",
+      "type": "Color",
+      "default": "#FFFFFFFF",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ]
+    },
+    "subtitleFontSize": {
+      "id": 117,
+      "owner": "VideoView",
+      "type": "Float",
+      "default": 20.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ],
+      "min": 8.0,
+      "max": 96.0
+    },
+    "subtitleMarginBottom": {
+      "id": 120,
+      "owner": "VideoView",
+      "type": "Float",
+      "default": 24.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ],
+      "min": 0.0,
+      "max": 256.0
     },
     "tabBarAlignment": {
       "id": 111,

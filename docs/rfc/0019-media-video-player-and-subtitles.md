@@ -818,7 +818,7 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 | `showSubtitles` | `Bool` | `true` | `["render"]` | 是否绘制叠加字幕 |
 | `subtitleFontSize` | `Float`（`8..96`） | `20.0` | `["render"]` | 字幕字号（DIP） |
 | `subtitleColor` | `Color` | `#FFFFFFFF` | `["render"]` | 默认字幕前景色（可被 cue 行内颜色覆盖） |
-| `subtitleBackground` | `Color` | `#B3000000` | `["render"]` | 字幕底板圆角胶囊背景色（alpha=0 时不画） |
+| `subtitleBackground` | `Color` | `#000000B3` | `["render"]` | 字幕底板圆角胶囊背景色（alpha=0 时不画） |
 | `subtitleMarginBottom` | `Float`（`0..256`） | `24.0` | `["render"]` | 默认底边距（DIP） |
 
 - 继承自 `Control` 的 `cornerRadius`、`background`、`borderBrush`、`borderThickness`、`padding`、`opacity` 自动生效：绘制视频帧与字幕前按内容区圆角自动压入 `lnv_canvas_push_clip_rounded_rect`。
