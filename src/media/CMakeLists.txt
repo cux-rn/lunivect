@@ -9,7 +9,13 @@ set(LNV_MEDIA_SOURCES
     media_decoder.c
     media_dec_drlibs.c
     media_dec_xiph.c
-    media_dec_platform.c)
+    media_dec_platform.c
+    media_video_demux.c
+    media_video_dav1d.c
+    media_video_mf.c
+    media_video.c
+    media_subtitle.c
+    media_player.c)
 if(LNV_ENABLE_AUDIO)
     # RFC-0013 §4: audio_feeder.c is compiled ONLY when LNV_ENABLE_AUDIO=ON so
     # LNV_ENABLE_MEDIA=ON + LNV_ENABLE_AUDIO=OFF links zero Lunivect::Audio symbols.
@@ -58,6 +64,9 @@ add_library(lunivect_media STATIC ${LNV_MEDIA_SOURCES})
 add_library(Lunivect::Media ALIAS lunivect_media)
 set_target_properties(lunivect_media PROPERTIES EXPORT_NAME Media OUTPUT_NAME lunivect_media)
 target_link_libraries(lunivect_media PUBLIC Lunivect::Core)
+if(TARGET Lunivect::GPU)
+    target_link_libraries(lunivect_media PUBLIC Lunivect::GPU)
+endif()
 if(LNV_ENABLE_AUDIO)
     target_link_libraries(lunivect_media PUBLIC Lunivect::Audio)
 endif()

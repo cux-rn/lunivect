@@ -11,10 +11,10 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [text](text.md) | `text.h` | 30 |
 | [animation](animation.md) | `animation.h` | 59 |
 | [audio](audio.md) | `audio.h` | 46 |
-| [media](media.md) | `media.h` | 22 |
+| [media](media.md) | `media.h`, `media_ui.h` | 66 |
 | [platform](platform.md) | `platform.h` | 42 |
 | [image](image.md) | `image.h` | 5 |
-| [ui](ui.md) | `ui.h`, `ui_widgets.h` | 162 |
+| [ui](ui.md) | `ui.h`, `ui_widgets.h` | 165 |
 | [layout](layout.md) | `layout.h` | 15 |
 | [app](app.md) | `app.h` | 28 |
 | [game2d](game2d.md) | `game2d.h` | 81 |

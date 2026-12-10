@@ -1,0 +1,447 @@
+/*
+ * Lunivect Media - Video capability probing, source track queries, video frame refcounting &
+ * LnvMediaVideoDecoder dispatcher (T4-MED-02, RFC-0019 §3.2-3.4).
+ * SPDX-License-Identifier: MIT
+ */
+#include "media_internal.h"
+#include "lunivect/core/overflow.h"
+#include "lunivect/core/thread.h"
+
+static LnvResult lnv_vid_check_gpu_thread_(const LnvGpuDevice *gpu)
+{
+#if defined(LNV_HAS_GPU)
+    if (gpu != NULL) {
+        LnvContext *gctx = lnv_gpu_device_context(gpu);
+        if (gctx != NULL && lnv_context_owner_thread(gctx) != lnv_thread_current_id()) {
+            return LNV_ERR_WRONG_THREAD;
+        }
+    }
+#else
+    if (gpu != NULL) return LNV_ERR_UNSUPPORTED;
+#endif
+    return LNV_OK;
+}
+
+static bool lnv_vid_gpu_is_lost_(const LnvGpuDevice *gpu)
+{
+#if defined(LNV_HAS_GPU)
+    return gpu != NULL && lnv_gpu_device_is_lost(gpu);
+#else
+    (void)gpu;
+    return false;
+#endif
+}
+
+/* ==== Video Capability Queries (RFC-0019 §3.2) =============================================== */
+
+static bool lnv_media_is_video_codec_(LnvMediaCodec c)
+{
+    return c == LNV_MEDIA_CODEC_AV1 || c == LNV_MEDIA_CODEC_H264 ||
+           c == LNV_MEDIA_CODEC_HEVC || c == LNV_MEDIA_CODEC_VP9 ||
+           c == LNV_MEDIA_CODEC_VP8;
+}
+
+LnvResult lnv_media_video_caps(LnvContext *ctx, const LnvGpuDevice *gpu,
+                               const LnvMediaVideoCapsQuery *query,
+                               LnvMediaVideoCaps *out_caps)
+{
+    if (ctx == NULL || query == NULL || out_caps == NULL) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (!LNV_DESC_HAS(query, LnvMediaVideoCapsQuery, bit_depth)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (!lnv_media_is_video_codec_(query->codec)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (query->bit_depth != 0u && query->bit_depth != 8u && query->bit_depth != 10u) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (lnv_vid_check_gpu_thread_(gpu) != LNV_OK) {
+        return LNV_ERR_WRONG_THREAD;
+    }
+
+    memset(out_caps, 0, sizeof(*out_caps));
+    out_caps->codec = query->codec;
+    out_caps->preferred_layer = LNV_MEDIA_LAYER_NONE;
+    snprintf(out_caps->detail, sizeof(out_caps->detail), "%s", "unavailable");
+
+    if (query->codec == LNV_MEDIA_CODEC_AV1) {
+        lnv_media_dav1d_probe_caps_(out_caps);
+    }
+    lnv_media_mf_video_probe_caps_(ctx, gpu, query, out_caps);
+
+    if (query->width > 0u && out_caps->max_width > 0u && query->width > out_caps->max_width) {
+        out_caps->hardware_supported = false;
+        out_caps->zero_copy_supported = false;
+    }
+    if (query->height > 0u && out_caps->max_height > 0u && query->height > out_caps->max_height) {
+        out_caps->hardware_supported = false;
+        out_caps->zero_copy_supported = false;
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_media_video_caps_list(LnvContext *ctx, const LnvGpuDevice *gpu,
+                                    LnvMediaVideoCaps *out_caps, uint32_t max,
+                                    uint32_t *out_count)
+{
+    static const LnvMediaCodec k_codecs[5] = {
+        LNV_MEDIA_CODEC_AV1,
+        LNV_MEDIA_CODEC_H264,
+        LNV_MEDIA_CODEC_HEVC,
+        LNV_MEDIA_CODEC_VP9,
+        LNV_MEDIA_CODEC_VP8
+    };
+    uint32_t i, copy_n;
+
+    if (ctx == NULL || out_count == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (max > 0u && out_caps == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (lnv_vid_check_gpu_thread_(gpu) != LNV_OK) {
+        return LNV_ERR_WRONG_THREAD;
+    }
+
+    *out_count = 5u;
+    if (out_caps == NULL || max == 0u) return LNV_OK;
+    copy_n = max < 5u ? max : 5u;
+    for (i = 0u; i < copy_n; ++i) {
+        LnvMediaVideoCapsQuery q;
+        LnvResult r;
+        memset(&q, 0, sizeof(q));
+        q.size = (uint32_t)sizeof(q);
+        q.codec = k_codecs[i];
+        q.width = 1920u;
+        q.height = 1080u;
+        q.bit_depth = 8u;
+        r = lnv_media_video_caps(ctx, gpu, &q, &out_caps[i]);
+        if (r != LNV_OK) return r;
+    }
+    return LNV_OK;
+}
+
+/* ==== Source Summary & Video / Subtitle Track Enumeration (RFC-0019 §3.3) ==================== */
+
+LnvResult lnv_media_source_info(const LnvMediaSource *source, LnvMediaSourceInfo *out_info)
+{
+    if (source == NULL || out_info == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (lnv_atomic_load_u32(&source->attached_to_feeder, LNV_ORDER_ACQUIRE) != 0u) {
+        return LNV_ERR_BUSY;
+    }
+    memset(out_info, 0, sizeof(*out_info));
+    out_info->audio_track_count = source->track_count;
+    out_info->video_track_count = source->video_track_count;
+    out_info->subtitle_track_count = source->subtitle_track_count;
+    out_info->is_seekable = source->reader.is_seekable;
+    out_info->tracks_truncated = source->tracks_truncated;
+    snprintf(out_info->container_name, sizeof(out_info->container_name), "%s", source->container_name);
+    return LNV_OK;
+}
+
+uint32_t lnv_media_source_video_track_count(const LnvMediaSource *source)
+{
+    if (source == NULL) return 0u;
+    return source->video_track_count;
+}
+
+LnvResult lnv_media_source_video_track_info(const LnvMediaSource *source, uint32_t track_index,
+                                            LnvMediaVideoTrackInfo *out_info)
+{
+    if (source == NULL || out_info == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (track_index >= source->video_track_count || source->video_tracks == NULL) {
+        return LNV_ERR_NOT_FOUND;
+    }
+    *out_info = source->video_tracks[track_index];
+    return LNV_OK;
+}
+
+uint32_t lnv_media_source_subtitle_track_count(const LnvMediaSource *source)
+{
+    if (source == NULL) return 0u;
+    return source->subtitle_track_count;
+}
+
+LnvResult lnv_media_source_subtitle_track_info(const LnvMediaSource *source, uint32_t track_index,
+                                               LnvMediaSubtitleTrackRef *out_info)
+{
+    if (source == NULL || out_info == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (track_index >= source->subtitle_track_count || source->subtitle_tracks == NULL) {
+        return LNV_ERR_NOT_FOUND;
+    }
+    *out_info = source->subtitle_tracks[track_index];
+    return LNV_OK;
+}
+
+/* ==== Video Frame Atomic Refcounting & CPU Storage (RFC-0019 §3.4) =========================== */
+
+LnvMediaVideoFrame *lnv_media_video_frame_alloc_cpu_(const LnvAllocator *alloc,
+                                                     const LnvMediaVideoFrameInfo *info,
+                                                     const uint32_t plane_w[3],
+                                                     const uint32_t plane_h[3],
+                                                     const uint32_t plane_bpp[3],
+                                                     uint32_t plane_count,
+                                                     uint8_t *out_ptrs[3],
+                                                     uint32_t out_pitch[3])
+{
+    LnvMediaVideoFrame *frame;
+    size_t total_bytes = 0u;
+    size_t plane_off[3] = { 0u, 0u, 0u };
+    uint32_t p;
+
+    if (alloc == NULL || info == NULL || plane_count == 0u || plane_count > 3u) return NULL;
+    for (p = 0u; p < plane_count; ++p) {
+        size_t raw_pitch = 0u;
+        size_t aligned_pitch = 0u;
+        size_t plane_bytes = 0u;
+        if (lnv_mul_overflow_size((size_t)plane_w[p], (size_t)plane_bpp[p], &raw_pitch)) return NULL;
+        if (raw_pitch > SIZE_MAX - 63u) return NULL;
+        aligned_pitch = (raw_pitch + 63u) & ~(size_t)63u;
+        if (aligned_pitch > UINT32_MAX) return NULL;
+        if (lnv_mul_overflow_size(aligned_pitch, (size_t)plane_h[p], &plane_bytes)) return NULL;
+        plane_off[p] = total_bytes;
+        if (lnv_add_overflow_size(total_bytes, plane_bytes, &total_bytes)) return NULL;
+        out_pitch[p] = (uint32_t)aligned_pitch;
+    }
+
+    frame = (LnvMediaVideoFrame *)lnv_alloc(alloc, sizeof(*frame), LNV_ALIGNOF(LnvMediaVideoFrame));
+    if (frame == NULL) return NULL;
+    memset(frame, 0, sizeof(*frame));
+    frame->cpu_storage = (uint8_t *)lnv_alloc(alloc, total_bytes > 0u ? total_bytes : 1u, 64u);
+    if (frame->cpu_storage == NULL) {
+        lnv_free(alloc, frame, sizeof(*frame), LNV_ALIGNOF(LnvMediaVideoFrame));
+        return NULL;
+    }
+
+    lnv_atomic_store_u32(&frame->refcount, 1u, LNV_ORDER_RELAXED);
+    frame->alloc = alloc;
+    frame->info = *info;
+    frame->cpu_storage_bytes = total_bytes > 0u ? total_bytes : 1u;
+    frame->cpu.plane_count = plane_count;
+    for (p = 0u; p < plane_count; ++p) {
+        uint8_t *ptr = frame->cpu_storage + plane_off[p];
+        out_ptrs[p] = ptr;
+        frame->cpu.data[p] = ptr;
+        frame->cpu.row_pitch[p] = out_pitch[p];
+        frame->cpu.width[p] = plane_w[p];
+        frame->cpu.height[p] = plane_h[p];
+    }
+    return frame;
+}
+
+void lnv_media_video_frame_retain(LnvMediaVideoFrame *frame)
+{
+    if (frame == NULL) return;
+    (void)lnv_atomic_fetch_add_u32(&frame->refcount, 1u, LNV_ORDER_RELAXED);
+}
+
+void lnv_media_video_frame_release(LnvMediaVideoFrame *frame)
+{
+    uint32_t prev;
+    const LnvAllocator *alloc;
+    if (frame == NULL) return;
+    prev = lnv_atomic_fetch_sub_u32(&frame->refcount, 1u, LNV_ORDER_ACQ_REL);
+    if (prev > 1u) return;
+
+    alloc = frame->alloc;
+    if (frame->release_fn != NULL) {
+        frame->release_fn(frame);
+    }
+    if (frame->cpu_storage != NULL) {
+        lnv_free(alloc, frame->cpu_storage, frame->cpu_storage_bytes, 64u);
+        frame->cpu_storage = NULL;
+    }
+    lnv_free(alloc, frame, sizeof(*frame), LNV_ALIGNOF(LnvMediaVideoFrame));
+}
+
+LnvResult lnv_media_video_frame_info(const LnvMediaVideoFrame *frame, LnvMediaVideoFrameInfo *out_info)
+{
+    if (frame == NULL || out_info == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    *out_info = frame->info;
+    return LNV_OK;
+}
+
+LnvResult lnv_media_video_frame_cpu_planes(const LnvMediaVideoFrame *frame, LnvMediaVideoCpuPlanes *out_planes)
+{
+    if (frame == NULL || out_planes == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (frame->info.is_gpu_backed || frame->cpu.plane_count == 0u) {
+        /* RFC-0019 §3.4: never trigger implicit GPU->CPU readback stall. */
+        return LNV_ERR_UNSUPPORTED;
+    }
+    *out_planes = frame->cpu;
+    return LNV_OK;
+}
+
+/* ==== Pull-Based Video Decoder Public API (RFC-0019 §3.4) ==================================== */
+
+static LnvResult lnv_vid_check_thread_(const LnvMediaVideoDecoder *dec)
+{
+    return lnv_vid_check_gpu_thread_(dec->gpu);
+}
+
+static LnvResult lnv_media_video_decoder_create_impl_(LnvMediaSource *source,
+                                                      const LnvMediaVideoDecoderDesc *desc,
+                                                      bool for_player,
+                                                      LnvMediaVideoDecoder **out_decoder)
+{
+    LnvMediaVideoDecoderDesc d;
+    LnvMediaVideoDecoder *dec;
+    LnvMediaVideoTrackInfo track;
+    LnvResult r;
+
+    if (out_decoder != NULL) *out_decoder = NULL;
+    if (source == NULL || out_decoder == NULL) return LNV_ERR_INVALID_ARGUMENT;
+
+    d = lnv_media_video_decoder_desc_default();
+    if (desc != NULL) {
+        if (!LNV_DESC_HAS(desc, LnvMediaVideoDecoderDesc, max_dav1d_threads)) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
+        d = *desc;
+    }
+    if (d.gpu != NULL) {
+        r = lnv_vid_check_gpu_thread_(d.gpu);
+        if (r != LNV_OK) {
+            return r;
+        }
+        if (lnv_vid_gpu_is_lost_(d.gpu)) {
+            return LNV_ERR_DEVICE_LOST;
+        }
+    }
+    if (!for_player) {
+        if (lnv_atomic_load_u32(&source->attached_to_feeder, LNV_ORDER_ACQUIRE) != 0u ||
+            lnv_atomic_load_u32(&source->attached_to_player, LNV_ORDER_ACQUIRE) != 0u ||
+            source->active_decoder != NULL || source->active_video_decoder != NULL) {
+            return LNV_ERR_BUSY;
+        }
+    } else if (source->active_video_decoder != NULL) {
+        return LNV_ERR_BUSY;
+    }
+    if (d.track_index >= source->video_track_count || source->video_tracks == NULL) {
+        return LNV_ERR_NOT_FOUND;
+    }
+    track = source->video_tracks[d.track_index];
+
+    dec = (LnvMediaVideoDecoder *)lnv_alloc(source->alloc, sizeof(*dec), LNV_ALIGNOF(LnvMediaVideoDecoder));
+    if (dec == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(dec, 0, sizeof(*dec));
+    dec->ctx = source->ctx;
+    dec->alloc = source->alloc;
+    dec->source = source;
+    dec->gpu = d.gpu;
+    dec->track_index = d.track_index;
+    dec->track = track;
+
+    if (track.codec == LNV_MEDIA_CODEC_AV1) {
+        /* AV1: built-in pure-C dav1d 1.5.5 (ADR-0008 OQ-1). */
+        if (d.prefer_hardware && !d.allow_software_fallback) {
+            /* Try platform hardware AV1 first when software fallback is forbidden. */
+            r = lnv_media_mf_video_create_(dec, &d);
+        } else {
+            r = lnv_media_dav1d_create_(dec, d.max_dav1d_threads);
+            if (r == LNV_OK && d.prefer_hardware) {
+                dec->decode_info.fallback_reason = (d.gpu == NULL)
+                    ? LNV_MEDIA_HW_FALLBACK_NO_GPU
+                    : LNV_MEDIA_HW_FALLBACK_UNSUPPORTED_CODEC;
+            }
+        }
+    } else {
+        r = lnv_media_mf_video_create_(dec, &d);
+    }
+
+    if (r != LNV_OK) {
+        lnv_free(source->alloc, dec, sizeof(*dec), LNV_ALIGNOF(LnvMediaVideoDecoder));
+        return r;
+    }
+
+    source->active_video_decoder = dec;
+    *out_decoder = dec;
+    return LNV_OK;
+}
+
+LnvResult lnv_media_video_decoder_create(LnvMediaSource *source,
+                                         const LnvMediaVideoDecoderDesc *desc,
+                                         LnvMediaVideoDecoder **out_decoder)
+{
+    return lnv_media_video_decoder_create_impl_(source, desc, false, out_decoder);
+}
+
+LnvResult lnv_media_video_decoder_create_for_player_(LnvMediaSource *source,
+                                                     const LnvMediaVideoDecoderDesc *desc,
+                                                     LnvMediaVideoDecoder **out_decoder)
+{
+    return lnv_media_video_decoder_create_impl_(source, desc, true, out_decoder);
+}
+
+void lnv_media_video_decoder_destroy(LnvMediaVideoDecoder *decoder)
+{
+    const LnvAllocator *alloc;
+    if (decoder == NULL) return;
+    if (decoder->vtbl != NULL && decoder->vtbl->destroy != NULL) {
+        decoder->vtbl->destroy(decoder);
+    }
+    if (decoder->source != NULL && decoder->source->active_video_decoder == decoder) {
+        decoder->source->active_video_decoder = NULL;
+    }
+    alloc = decoder->alloc;
+    lnv_free(alloc, decoder, sizeof(*decoder), LNV_ALIGNOF(LnvMediaVideoDecoder));
+}
+
+LnvResult lnv_media_video_decoder_info(const LnvMediaVideoDecoder *decoder,
+                                       LnvMediaVideoDecodeInfo *out_info)
+{
+    LnvResult r;
+    if (decoder == NULL || out_info == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_vid_check_thread_(decoder);
+    if (r != LNV_OK) return r;
+    *out_info = decoder->decode_info;
+    return LNV_OK;
+}
+
+LnvResult lnv_media_video_decoder_read_frame(LnvMediaVideoDecoder *decoder,
+                                             LnvMediaVideoFrame **out_frame)
+{
+    LnvResult r;
+    if (out_frame != NULL) *out_frame = NULL;
+    if (decoder == NULL || out_frame == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_vid_check_thread_(decoder);
+    if (r != LNV_OK) return r;
+    if (lnv_vid_gpu_is_lost_(decoder->gpu)) {
+        return LNV_ERR_DEVICE_LOST;
+    }
+    return decoder->vtbl->read_frame(decoder, out_frame);
+}
+
+LnvResult lnv_media_video_decoder_seek(LnvMediaVideoDecoder *decoder, int64_t target_ns,
+                                       LnvMediaSeekMode mode, int64_t *out_actual_ns)
+{
+    LnvResult r;
+    if (decoder == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (mode != LNV_MEDIA_SEEK_EXACT && mode != LNV_MEDIA_SEEK_FAST) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    r = lnv_vid_check_thread_(decoder);
+    if (r != LNV_OK) return r;
+    if (lnv_vid_gpu_is_lost_(decoder->gpu)) {
+        return LNV_ERR_DEVICE_LOST;
+    }
+    return decoder->vtbl->seek(decoder, target_ns, mode, out_actual_ns);
+}
+
+LnvResult lnv_media_video_decoder_read_frame_worker_(LnvMediaVideoDecoder *decoder,
+                                                     LnvMediaVideoFrame **out_frame)
+{
+    if (out_frame != NULL) *out_frame = NULL;
+    if (decoder == NULL || out_frame == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (lnv_vid_gpu_is_lost_(decoder->gpu)) return LNV_ERR_DEVICE_LOST;
+    return decoder->vtbl->read_frame(decoder, out_frame);
+}
+
+LnvResult lnv_media_video_decoder_seek_worker_(LnvMediaVideoDecoder *decoder, int64_t target_ns,
+                                               LnvMediaSeekMode mode, int64_t *out_actual_ns)
+{
+    if (decoder == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (mode != LNV_MEDIA_SEEK_EXACT && mode != LNV_MEDIA_SEEK_FAST) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (lnv_vid_gpu_is_lost_(decoder->gpu)) return LNV_ERR_DEVICE_LOST;
+    return decoder->vtbl->seek(decoder, target_ns, mode, out_actual_ns);
+}

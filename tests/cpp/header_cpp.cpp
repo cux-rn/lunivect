@@ -5,6 +5,9 @@
 #  include <lunivect/backend/gpu.h>
 #  include <lunivect/gpu_metal.h>
 #endif
+#if defined(LNV_HAS_MEDIA) && defined(LNV_HAS_UI)
+#  include <lunivect/media_ui.h>
+#endif
 
 #include <cstdio>
 #include <cstring>

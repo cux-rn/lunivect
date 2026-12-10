@@ -1,0 +1,993 @@
+/*
+ * Lunivect Media - Untrusted IVF & MP4 video/subtitle demuxer (T4-MED-02, ADR-0008, RFC-0019).
+ * SPDX-License-Identifier: MIT
+ *
+ * Strictly bounded against untrusted/fuzzed containers:
+ *   - Width/height 0 -> LNV_ERR_INVALID_DATA; > 8192 -> LNV_ERR_LIMIT_EXCEEDED
+ *   - Container box depth <= 16, box scan count <= 4096
+ *   - Tracks > LNV_MEDIA_MAX_TRACKS (64) -> keep first 64, set tracks_truncated = true
+ *   - Single video packet > 32 MiB -> LNV_ERR_LIMIT_EXCEEDED
+ */
+#include "media_internal.h"
+#include "lunivect/core/overflow.h"
+
+#define LNV_VID_MAX_SAMPLES 524288u
+
+/* ==== Helper utilities ======================================================================= */
+
+static int64_t lnv_add_sat_i64_(int64_t a, int64_t b)
+{
+    if (b > 0 && a > INT64_MAX - b) return INT64_MAX;
+    if (b < 0 && a < INT64_MIN - b) return INT64_MIN;
+    return a + b;
+}
+
+static int64_t lnv_muldiv_i64_(int64_t val, int64_t num, int64_t den)
+{
+    double v;
+    if (den <= 0 || val == 0 || num == 0) return 0;
+    if (val > 0 && num > 0 && (uint64_t)val <= (uint64_t)(INT64_MAX / num)) {
+        return (val * num) / den;
+    }
+    v = ((double)val * (double)num) / (double)den;
+    if (!(v < (double)INT64_MAX)) return INT64_MAX;
+    if (!(v > (double)INT64_MIN)) return INT64_MIN;
+    return (int64_t)v;
+}
+
+static LnvResult lnv_vid_validate_dims_(LnvContext *ctx, uint32_t w, uint32_t h)
+{
+    const uint64_t max_pixels = (uint64_t)LNV_MEDIA_MAX_VIDEO_WIDTH * 4320ull; /* 8K UHD (8192x4320 / 4320x8192) */
+    if (w == 0u || h == 0u) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA,
+                                "media: invalid video dimensions %ux%u", (unsigned)w, (unsigned)h);
+    }
+    if (w > LNV_MEDIA_MAX_VIDEO_WIDTH || h > LNV_MEDIA_MAX_VIDEO_HEIGHT ||
+        (uint64_t)w * (uint64_t)h > max_pixels) {
+        return lnv_context_fail(ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                "media: video dimensions %ux%u exceed 8K UHD limit (%ux%u, max %llu pixels)",
+                                (unsigned)w, (unsigned)h,
+                                (unsigned)LNV_MEDIA_MAX_VIDEO_WIDTH, (unsigned)LNV_MEDIA_MAX_VIDEO_HEIGHT,
+                                (unsigned long long)max_pixels);
+    }
+    return LNV_OK;
+}
+
+static void lnv_vid_fill_default_colorspace_(LnvYuvColorSpace *cs, uint32_t w, uint32_t h)
+{
+    if (cs->matrix == LNV_COLOR_MATRIX_UNKNOWN) {
+        cs->matrix = (w >= 1280u || h >= 720u) ? LNV_COLOR_MATRIX_BT709 : LNV_COLOR_MATRIX_BT601;
+        cs->matrix_inferred = true;
+    }
+    if (cs->range == LNV_COLOR_RANGE_UNKNOWN) {
+        cs->range = LNV_COLOR_RANGE_LIMITED;
+        cs->range_inferred = true;
+    }
+    if (cs->transfer == LNV_COLOR_TRANSFER_UNKNOWN) {
+        cs->transfer = LNV_COLOR_TRANSFER_SDR_SRGB;
+    }
+}
+
+static void lnv_vid_cicp_to_colorspace_(uint16_t transfer, uint16_t matrix, bool full_range,
+                                        LnvYuvColorSpace *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (matrix == 1u) {
+        out->matrix = LNV_COLOR_MATRIX_BT709;
+    } else if (matrix == 5u || matrix == 6u) {
+        out->matrix = LNV_COLOR_MATRIX_BT601;
+    } else if (matrix == 9u) {
+        out->matrix = LNV_COLOR_MATRIX_BT2020_NCL;
+    } else {
+        out->matrix = LNV_COLOR_MATRIX_UNKNOWN;
+    }
+
+    if (transfer == 16u) {
+        out->transfer = LNV_COLOR_TRANSFER_PQ;
+    } else if (transfer == 18u) {
+        out->transfer = LNV_COLOR_TRANSFER_HLG;
+    } else if (transfer == 1u || transfer == 6u || transfer == 13u || transfer == 14u || transfer == 15u) {
+        out->transfer = LNV_COLOR_TRANSFER_SDR_SRGB;
+    } else {
+        out->transfer = LNV_COLOR_TRANSFER_UNKNOWN;
+    }
+
+    out->range = full_range ? LNV_COLOR_RANGE_FULL : LNV_COLOR_RANGE_LIMITED;
+}
+
+static LnvMediaBackendLayer lnv_vid_resolve_layer_(LnvMediaCodec codec)
+{
+    if (codec == LNV_MEDIA_CODEC_AV1) {
+#if defined(LNV_MEDIA_HAS_AV1)
+        return LNV_MEDIA_LAYER_BUILTIN_DAV1D;
+#else
+        return LNV_MEDIA_LAYER_NONE;
+#endif
+    }
+#if defined(LNV_MEDIA_HAS_PLATFORM) && defined(_WIN32)
+    if (codec == LNV_MEDIA_CODEC_H264 || codec == LNV_MEDIA_CODEC_HEVC ||
+        codec == LNV_MEDIA_CODEC_VP9 || codec == LNV_MEDIA_CODEC_VP8) {
+        return LNV_MEDIA_LAYER_PLATFORM;
+    }
+#endif
+    return LNV_MEDIA_LAYER_NONE;
+}
+
+void lnv_media_video_demux_free_(LnvMediaSource *src)
+{
+    uint32_t i;
+    if (src == NULL) return;
+    if (src->video_tables != NULL) {
+        for (i = 0u; i < src->video_track_count; ++i) {
+            if (src->video_tables[i].samples != NULL) {
+                lnv_free(src->alloc, src->video_tables[i].samples,
+                         (size_t)src->video_tables[i].cap * sizeof(LnvMediaVideoSample_),
+                         LNV_ALIGNOF(LnvMediaVideoSample_));
+            }
+        }
+        lnv_free(src->alloc, src->video_tables,
+                 (size_t)src->video_track_count * sizeof(LnvMediaVideoSampleTable_),
+                 LNV_ALIGNOF(LnvMediaVideoSampleTable_));
+        src->video_tables = NULL;
+    }
+    if (src->video_tracks != NULL) {
+        lnv_free(src->alloc, src->video_tracks,
+                 (size_t)src->video_track_count * sizeof(LnvMediaVideoTrackInfo),
+                 LNV_ALIGNOF(LnvMediaVideoTrackInfo));
+        src->video_tracks = NULL;
+    }
+    if (src->subtitle_tracks != NULL) {
+        lnv_free(src->alloc, src->subtitle_tracks,
+                 (size_t)src->subtitle_track_count * sizeof(LnvMediaSubtitleTrackRef),
+                 LNV_ALIGNOF(LnvMediaSubtitleTrackRef));
+        src->subtitle_tracks = NULL;
+    }
+    src->video_track_count = 0u;
+    src->subtitle_track_count = 0u;
+}
+
+static bool lnv_vid_table_push_(const LnvAllocator *alloc, LnvMediaVideoSampleTable_ *tbl,
+                                const LnvMediaVideoSample_ *s)
+{
+    if (tbl->count >= LNV_VID_MAX_SAMPLES) return false;
+    if (tbl->count == tbl->cap) {
+        uint32_t nc = tbl->cap == 0u ? 64u : tbl->cap * 2u;
+        size_t ob = (size_t)tbl->cap * sizeof(LnvMediaVideoSample_);
+        size_t nb = 0u;
+        LnvMediaVideoSample_ *grown;
+        if (nc > LNV_VID_MAX_SAMPLES) nc = LNV_VID_MAX_SAMPLES;
+        if (nc <= tbl->cap || lnv_mul_overflow_size((size_t)nc, sizeof(LnvMediaVideoSample_), &nb)) {
+            return false;
+        }
+        grown = (LnvMediaVideoSample_ *)lnv_realloc(alloc, tbl->samples, ob, nb, LNV_ALIGNOF(LnvMediaVideoSample_));
+        if (grown == NULL) return false;
+        tbl->samples = grown;
+        tbl->cap = nc;
+    }
+    tbl->samples[tbl->count++] = *s;
+    return true;
+}
+
+/* ==== AV1 OBU keyframe & sequence-header quick inspector ===================================== */
+
+static bool lnv_av1_read_leb128_(const uint8_t *buf, size_t len, size_t *pos, uint64_t *out_val)
+{
+    uint64_t val = 0u;
+    uint32_t i;
+    for (i = 0u; i < 8u; ++i) {
+        uint8_t byte;
+        if (*pos >= len) return false;
+        byte = buf[(*pos)++];
+        val |= ((uint64_t)(byte & 0x7Fu)) << (i * 7u);
+        if ((byte & 0x80u) == 0u) {
+            *out_val = val;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Scan the leading bytes of an AV1 temporal unit for OBU_SEQUENCE_HEADER (1) or KEY_FRAME (frame_type == 0). */
+static bool lnv_av1_packet_is_keyframe_(const uint8_t *buf, size_t len)
+{
+    size_t pos = 0u;
+    uint32_t obus = 0u;
+    while (pos < len && obus < 16u) {
+        uint8_t hdr = buf[pos++];
+        uint8_t obu_type = (hdr >> 3) & 0x0Fu;
+        bool has_ext = ((hdr >> 2) & 1u) != 0u;
+        bool has_size = ((hdr >> 1) & 1u) != 0u;
+        uint64_t obu_sz = 0u;
+        obus++;
+        if ((hdr & 0x80u) != 0u) break; /* forbidden bit */
+        if (has_ext) {
+            if (pos >= len) break;
+            pos++;
+        }
+        if (has_size) {
+            if (!lnv_av1_read_leb128_(buf, len, &pos, &obu_sz)) break;
+        } else {
+            obu_sz = (uint64_t)(len - pos);
+        }
+        if (obu_type == 1u) {
+            /* OBU_SEQUENCE_HEADER present -> random access point / keyframe */
+            return true;
+        }
+        if ((obu_type == 3u || obu_type == 6u) && pos < len) {
+            /* OBU_FRAME_HEADER or OBU_FRAME (uncompressed header when reduced_still_picture_header == 0) */
+            uint8_t b0 = buf[pos];
+            bool show_existing = (b0 & 0x80u) != 0u;
+            uint8_t frame_type = (b0 >> 5) & 0x03u;
+            if (!show_existing && frame_type == 0u) return true;
+        }
+        if (obu_sz > (uint64_t)(len - pos)) break;
+        pos += (size_t)obu_sz;
+    }
+    return false;
+}
+
+/* ==== IVF Demuxer (DKIF) ===================================================================== */
+
+LnvResult lnv_media_ivf_probe_(LnvMediaSource *src)
+{
+    uint8_t hdr[32];
+    uint16_t version, hdr_size, width, height;
+    uint32_t rate, scale;
+    LnvMediaCodec codec = LNV_MEDIA_CODEC_UNKNOWN;
+    int64_t fsz;
+    uint64_t pos;
+    LnvMediaVideoTrackInfo *vt = NULL;
+    LnvMediaVideoSampleTable_ *tbl = NULL;
+    LnvResult r;
+
+    if (!src->reader.is_seekable) {
+        return lnv_context_fail(src->ctx, LNV_ERR_UNSUPPORTED, "media: IVF video requires a seekable source");
+    }
+    fsz = lnv_mr_size_(&src->reader);
+    if (fsz < 32) {
+        return lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: truncated IVF header");
+    }
+    if (lnv_mr_seek_(&src->reader, 0, LNV_MEDIA_SEEK_SET) < 0 || !lnv_mr_read_exact_(&src->reader, hdr, 32u)) {
+        return LNV_ERR_IO;
+    }
+    if (memcmp(hdr, "DKIF", 4) != 0) {
+        return LNV_ERR_INVALID_DATA;
+    }
+    version  = lnv_media_rd_u16le_(hdr + 4);
+    hdr_size = lnv_media_rd_u16le_(hdr + 6);
+    width    = lnv_media_rd_u16le_(hdr + 12);
+    height   = lnv_media_rd_u16le_(hdr + 14);
+    rate     = lnv_media_rd_u32le_(hdr + 16);
+    scale    = lnv_media_rd_u32le_(hdr + 20);
+
+    if (version != 0u || hdr_size < 32u || hdr_size > 4096u || (int64_t)hdr_size > fsz) {
+        return lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: invalid IVF header version/size");
+    }
+    if (memcmp(hdr + 8, "AV01", 4) == 0) codec = LNV_MEDIA_CODEC_AV1;
+    else if (memcmp(hdr + 8, "VP90", 4) == 0) codec = LNV_MEDIA_CODEC_VP9;
+    else if (memcmp(hdr + 8, "VP80", 4) == 0) codec = LNV_MEDIA_CODEC_VP8;
+    else {
+        return lnv_context_fail(src->ctx, LNV_ERR_UNSUPPORTED, "media: unsupported IVF codec fourcc");
+    }
+
+    r = lnv_vid_validate_dims_(src->ctx, width, height);
+    if (r != LNV_OK) return r;
+    if (rate == 0u || scale == 0u) {
+        return lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: invalid IVF timebase %u/%u",
+                                (unsigned)rate, (unsigned)scale);
+    }
+
+    vt = (LnvMediaVideoTrackInfo *)lnv_alloc(src->alloc, sizeof(*vt), LNV_ALIGNOF(LnvMediaVideoTrackInfo));
+    tbl = (LnvMediaVideoSampleTable_ *)lnv_alloc(src->alloc, sizeof(*tbl), LNV_ALIGNOF(LnvMediaVideoSampleTable_));
+    if (vt == NULL || tbl == NULL) {
+        if (vt != NULL) lnv_free(src->alloc, vt, sizeof(*vt), LNV_ALIGNOF(LnvMediaVideoTrackInfo));
+        if (tbl != NULL) lnv_free(src->alloc, tbl, sizeof(*tbl), LNV_ALIGNOF(LnvMediaVideoSampleTable_));
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    memset(vt, 0, sizeof(*vt));
+    memset(tbl, 0, sizeof(*tbl));
+    tbl->is_ivf = true;
+
+    src->video_tracks = vt;
+    src->video_tables = tbl;
+    src->video_track_count = 1u;
+    snprintf(src->container_name, sizeof(src->container_name), "%s", "ivf");
+
+    pos = hdr_size;
+    while (pos + 12ULL <= (uint64_t)fsz) {
+        uint8_t fhdr[12];
+        uint32_t pkt_sz;
+        uint64_t pts_ticks;
+        uint8_t probe_bytes[64];
+        size_t probe_n;
+        LnvMediaVideoSample_ smp;
+
+        if (lnv_mr_seek_(&src->reader, (int64_t)pos, LNV_MEDIA_SEEK_SET) < 0) {
+            return LNV_ERR_IO;
+        }
+        if (!lnv_mr_read_exact_(&src->reader, fhdr, 12u)) break;
+        pkt_sz = lnv_media_rd_u32le_(fhdr);
+        pts_ticks = lnv_media_rd_u64le_(fhdr + 4);
+        if (pkt_sz > LNV_MEDIA_MAX_VIDEO_PACKET_BYTES) {
+            return lnv_context_fail(src->ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                    "media: IVF frame packet %u bytes exceeds 32 MiB limit", (unsigned)pkt_sz);
+        }
+        if (pkt_sz == 0u || pos + 12ULL + (uint64_t)pkt_sz > (uint64_t)fsz) {
+            return lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: truncated or empty IVF frame packet");
+        }
+        probe_n = pkt_sz < sizeof(probe_bytes) ? (size_t)pkt_sz : sizeof(probe_bytes);
+        if (!lnv_mr_read_exact_(&src->reader, probe_bytes, probe_n)) {
+            return LNV_ERR_IO;
+        }
+
+        memset(&smp, 0, sizeof(smp));
+        smp.offset = pos + 12ULL;
+        smp.size = pkt_sz;
+        smp.pts_ns = lnv_muldiv_i64_((int64_t)(pts_ticks & 0x7FFFFFFFFFFFFFFFULL),
+                                     (int64_t)scale * 1000000000LL, (int64_t)rate);
+        smp.dts_ns = smp.pts_ns;
+        smp.duration_ns = lnv_muldiv_i64_(1, (int64_t)scale * 1000000000LL, (int64_t)rate);
+        if (codec == LNV_MEDIA_CODEC_AV1) {
+            smp.is_keyframe = (tbl->count == 0u) || lnv_av1_packet_is_keyframe_(probe_bytes, probe_n);
+        } else {
+            smp.is_keyframe = (tbl->count == 0u);
+        }
+        if (!lnv_vid_table_push_(src->alloc, tbl, &smp)) {
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
+        pos += 12ULL + (uint64_t)pkt_sz;
+    }
+
+    if (tbl->count == 0u) {
+        return lnv_context_fail(src->ctx, LNV_ERR_INVALID_DATA, "media: IVF file contains zero frames");
+    }
+
+    /* Refine per-sample durations from adjacent PTS deltas when monotonic. */
+    {
+        uint32_t i;
+        for (i = 0u; i + 1u < tbl->count; ++i) {
+            if (tbl->samples[i + 1u].pts_ns > tbl->samples[i].pts_ns && tbl->samples[i].pts_ns >= 0) {
+                tbl->samples[i].duration_ns = tbl->samples[i + 1u].pts_ns - tbl->samples[i].pts_ns;
+            }
+        }
+    }
+
+    vt->track_index = 0u;
+    vt->kind = LNV_MEDIA_TRACK_VIDEO;
+    vt->codec = codec;
+    vt->backend_layer = lnv_vid_resolve_layer_(codec);
+    vt->width = width;
+    vt->height = height;
+    vt->display_width = width;
+    vt->display_height = height;
+    vt->bit_depth = 8u;
+    vt->native_layout = LNV_YUV_LAYOUT_I420;
+    lnv_vid_fill_default_colorspace_(&vt->color_space, width, height);
+    vt->fps_num = rate;
+    vt->fps_den = scale;
+    vt->frame_count = tbl->count;
+    vt->duration_ns = lnv_add_sat_i64_(tbl->samples[tbl->count - 1u].pts_ns,
+                                       tbl->samples[tbl->count - 1u].duration_ns);
+    vt->is_seekable = true;
+    snprintf(vt->container_name, sizeof(vt->container_name), "%s", "ivf");
+    return LNV_OK;
+}
+
+/* ==== MP4 Multi-Track Video & Subtitle Demuxer =============================================== */
+
+typedef struct Mp4SttsEntry_ { uint32_t count; uint32_t delta; } Mp4SttsEntry_;
+typedef struct Mp4CttsEntry_ { uint32_t count; int32_t  offset; } Mp4CttsEntry_;
+typedef struct Mp4StscEntry_ { uint32_t first_chunk; uint32_t samples_per_chunk; } Mp4StscEntry_;
+
+typedef struct Mp4TrackBuild_ {
+    uint32_t handler_fourcc;
+    uint32_t timescale;
+    uint64_t duration_ticks;
+    char     language[16];
+
+    /* Video stsd fields */
+    LnvMediaCodec     video_codec;
+    uint32_t          width;
+    uint32_t          height;
+    uint32_t          pasp_h;
+    uint32_t          pasp_v;
+    uint32_t          bit_depth;
+    LnvYuvPixelLayout native_layout;
+    bool              has_colr;
+    LnvYuvColorSpace  color_space;
+
+    /* Subtitle stsd fields */
+    LnvMediaCodec     sub_codec;
+
+    /* Sample table boxes */
+    Mp4SttsEntry_ *stts;
+    uint32_t       stts_count;
+    Mp4CttsEntry_ *ctts;
+    uint32_t       ctts_count;
+    Mp4StscEntry_ *stsc;
+    uint32_t       stsc_count;
+    uint32_t       stsz_fixed_size;
+    uint32_t       stsz_sample_count;
+    uint32_t      *stsz_sizes;
+    uint64_t      *chunk_offsets;
+    uint32_t       chunk_count;
+    uint32_t      *stss;
+    uint32_t       stss_count;
+    bool           has_stss;
+} Mp4TrackBuild_;
+
+static void mp4_tb_free_(const LnvAllocator *alloc, Mp4TrackBuild_ *tb)
+{
+    if (tb->stts != NULL) lnv_free(alloc, tb->stts, (size_t)tb->stts_count * sizeof(Mp4SttsEntry_), LNV_ALIGNOF(Mp4SttsEntry_));
+    if (tb->ctts != NULL) lnv_free(alloc, tb->ctts, (size_t)tb->ctts_count * sizeof(Mp4CttsEntry_), LNV_ALIGNOF(Mp4CttsEntry_));
+    if (tb->stsc != NULL) lnv_free(alloc, tb->stsc, (size_t)tb->stsc_count * sizeof(Mp4StscEntry_), LNV_ALIGNOF(Mp4StscEntry_));
+    if (tb->stsz_sizes != NULL) lnv_free(alloc, tb->stsz_sizes, (size_t)tb->stsz_sample_count * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    if (tb->chunk_offsets != NULL) lnv_free(alloc, tb->chunk_offsets, (size_t)tb->chunk_count * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
+    if (tb->stss != NULL) lnv_free(alloc, tb->stss, (size_t)tb->stss_count * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    memset(tb, 0, sizeof(*tb));
+}
+
+static bool mp4_read_box_hdr_(LnvMediaReader_ *r, int64_t pos, int64_t end,
+                              uint32_t *out_type, int64_t *out_payload, int64_t *out_next)
+{
+    uint8_t h[16];
+    uint32_t sz32;
+    uint64_t sz64;
+    int64_t hlen = 8;
+    if (pos < 0 || pos + 8 > end) return false;
+    if (lnv_mr_seek_(r, pos, LNV_MEDIA_SEEK_SET) < 0) return false;
+    if (!lnv_mr_read_exact_(r, h, 8u)) return false;
+    sz32 = lnv_media_rd_u32be_(h);
+    *out_type = lnv_media_rd_u32be_(h + 4);
+    if (sz32 == 1u) {
+        if (pos + 16 > end || !lnv_mr_read_exact_(r, h + 8, 8u)) return false;
+        sz64 = lnv_media_rd_u64be_(h + 8);
+        hlen = 16;
+        if (sz64 < 16ULL || sz64 > (uint64_t)(end - pos)) return false;
+    } else if (sz32 == 0u) {
+        sz64 = (uint64_t)(end - pos);
+    } else {
+        if (sz32 < 8u || (int64_t)sz32 > end - pos) return false;
+        sz64 = sz32;
+    }
+    *out_payload = pos + hlen;
+    *out_next = pos + (int64_t)sz64;
+    return true;
+}
+
+#define MP4_FCC(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
+
+static void mp4_parse_stsd_(LnvMediaReader_ *r, int64_t start, int64_t end, Mp4TrackBuild_ *tb)
+{
+    uint8_t hdr[8];
+    uint32_t entry_count, e;
+    int64_t pos;
+    if (end - start < 8) return;
+    if (lnv_mr_seek_(r, start, LNV_MEDIA_SEEK_SET) < 0 || !lnv_mr_read_exact_(r, hdr, 8u)) return;
+    entry_count = lnv_media_rd_u32be_(hdr + 4);
+    if (entry_count > 16u) entry_count = 16u;
+    pos = start + 8;
+    for (e = 0u; e < entry_count && pos + 8 <= end; ++e) {
+        uint32_t fcc = 0u;
+        int64_t payload = 0, next = 0;
+        if (!mp4_read_box_hdr_(r, pos, end, &fcc, &payload, &next)) break;
+
+        if (tb->handler_fourcc == MP4_FCC('v','i','d','e') && tb->video_codec == LNV_MEDIA_CODEC_UNKNOWN) {
+            LnvMediaCodec vc = LNV_MEDIA_CODEC_UNKNOWN;
+            if (fcc == MP4_FCC('a','v','0','1')) vc = LNV_MEDIA_CODEC_AV1;
+            else if (fcc == MP4_FCC('a','v','c','1') || fcc == MP4_FCC('a','v','c','3')) vc = LNV_MEDIA_CODEC_H264;
+            else if (fcc == MP4_FCC('h','v','c','1') || fcc == MP4_FCC('h','e','v','1')) vc = LNV_MEDIA_CODEC_HEVC;
+            else if (fcc == MP4_FCC('v','p','0','9')) vc = LNV_MEDIA_CODEC_VP9;
+            else if (fcc == MP4_FCC('v','p','0','8')) vc = LNV_MEDIA_CODEC_VP8;
+
+            if (vc != LNV_MEDIA_CODEC_UNKNOWN && next - payload >= 78) {
+                uint8_t vse[78];
+                if (lnv_mr_seek_(r, payload, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(r, vse, 78u)) {
+                    int64_t cpos = payload + 78;
+                    uint32_t cboxes = 0u;
+                    tb->video_codec = vc;
+                    tb->width = lnv_media_rd_u16be_(vse + 24);
+                    tb->height = lnv_media_rd_u16be_(vse + 26);
+                    tb->bit_depth = 8u;
+                    tb->native_layout = (vc == LNV_MEDIA_CODEC_AV1) ? LNV_YUV_LAYOUT_I420 : LNV_YUV_LAYOUT_NV12;
+                    while (cpos + 8 <= next && cboxes < 64u) {
+                        uint32_t cfcc = 0u;
+                        int64_t cpay = 0, cnext = 0;
+                        cboxes++;
+                        if (!mp4_read_box_hdr_(r, cpos, next, &cfcc, &cpay, &cnext)) break;
+                        if (cfcc == MP4_FCC('c','o','l','r') && cnext - cpay >= 11) {
+                            uint8_t cb[11];
+                            if (lnv_mr_seek_(r, cpay, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(r, cb, 11u)) {
+                                if (memcmp(cb, "nclx", 4) == 0) {
+                                    uint16_t trc = lnv_media_rd_u16be_(cb + 6);
+                                    uint16_t mat = lnv_media_rd_u16be_(cb + 8);
+                                    bool full = (cb[10] & 0x80u) != 0u;
+                                    lnv_vid_cicp_to_colorspace_(trc, mat, full, &tb->color_space);
+                                    tb->has_colr = true;
+                                }
+                            }
+                        } else if (cfcc == MP4_FCC('p','a','s','p') && cnext - cpay >= 8) {
+                            uint8_t pb[8];
+                            if (lnv_mr_seek_(r, cpay, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(r, pb, 8u)) {
+                                tb->pasp_h = lnv_media_rd_u32be_(pb);
+                                tb->pasp_v = lnv_media_rd_u32be_(pb + 4);
+                            }
+                        } else if (cfcc == MP4_FCC('a','v','1','C') && cnext - cpay >= 4) {
+                            uint8_t ab[4];
+                            if (lnv_mr_seek_(r, cpay, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(r, ab, 4u)) {
+                                bool high_bd = (ab[2] & 0x40u) != 0u;
+                                bool sub_x = (ab[2] & 0x08u) != 0u;
+                                bool sub_y = (ab[2] & 0x04u) != 0u;
+                                tb->bit_depth = high_bd ? 10u : 8u;
+                                if (high_bd) tb->native_layout = LNV_YUV_LAYOUT_I420_10LE;
+                                else if (!sub_x && !sub_y) tb->native_layout = LNV_YUV_LAYOUT_I444;
+                                else if (sub_x && !sub_y) tb->native_layout = LNV_YUV_LAYOUT_I422;
+                                else tb->native_layout = LNV_YUV_LAYOUT_I420;
+                            }
+                        }
+                        cpos = cnext;
+                    }
+                }
+            }
+        } else if (tb->handler_fourcc == MP4_FCC('s','b','t','l') ||
+                   tb->handler_fourcc == MP4_FCC('t','e','x','t') ||
+                   tb->handler_fourcc == MP4_FCC('s','u','b','t')) {
+            if (fcc == MP4_FCC('w','v','t','t')) tb->sub_codec = LNV_MEDIA_CODEC_WEBVTT;
+            else tb->sub_codec = LNV_MEDIA_CODEC_UNKNOWN;
+        }
+        pos = next;
+    }
+}
+
+static LnvResult mp4_parse_stbl_(const LnvAllocator *alloc, LnvMediaReader_ *r, int64_t start, int64_t end,
+                                 Mp4TrackBuild_ *tb, uint32_t *box_count)
+{
+    int64_t pos = start;
+    while (pos + 8 <= end && *box_count < LNV_MEDIA_MAX_BOX_SCAN) {
+        uint32_t fcc = 0u;
+        int64_t pay = 0, next = 0;
+        (*box_count)++;
+        if (!mp4_read_box_hdr_(r, pos, end, &fcc, &pay, &next)) break;
+
+        if (fcc == MP4_FCC('s','t','s','d')) {
+            mp4_parse_stsd_(r, pay, next, tb);
+        } else if (fcc == MP4_FCC('s','t','t','s') && next - pay >= 8 && tb->stts == NULL) {
+            uint8_t h[8];
+            uint32_t n, i;
+            if (lnv_mr_seek_(r, pay, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(r, h, 8u)) {
+                n = lnv_media_rd_u32be_(h + 4);
+                if (n > 0u && n <= LNV_VID_MAX_SAMPLES && (int64_t)n * 8 <= next - (pay + 8)) {
+                    tb->stts = (Mp4SttsEntry_ *)lnv_alloc(alloc, (size_t)n * sizeof(Mp4SttsEntry_), LNV_ALIGNOF(Mp4SttsEntry_));
+                    if (tb->stts == NULL) return LNV_ERR_OUT_OF_MEMORY;
+                    tb->stts_count = n;
+                    for (i = 0u; i < n; ++i) {
+                        uint8_t e[8];
+                        if (!lnv_mr_read_exact_(r, e, 8u)) return LNV_ERR_INVALID_DATA;
+                        tb->stts[i].count = lnv_media_rd_u32be_(e);
+                        tb->stts[i].delta = lnv_media_rd_u32be_(e + 4);
+                    }
+                }
+            }
+        } else if (fcc == MP4_FCC('c','t','t','s') && next - pay >= 8 && tb->ctts == NULL) {
+            uint8_t h[8];
+            uint32_t n, i;
+            if (lnv_mr_seek_(r, pay, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(r, h, 8u)) {
+                n = lnv_media_rd_u32be_(h + 4);
+                if (n > 0u && n <= LNV_VID_MAX_SAMPLES && (int64_t)n * 8 <= next - (pay + 8)) {
+                    tb->ctts = (Mp4CttsEntry_ *)lnv_alloc(alloc, (size_t)n * sizeof(Mp4CttsEntry_), LNV_ALIGNOF(Mp4CttsEntry_));
+                    if (tb->ctts == NULL) return LNV_ERR_OUT_OF_MEMORY;
+                    tb->ctts_count = n;
+                    for (i = 0u; i < n; ++i) {
+                        uint8_t e[8];
+                        if (!lnv_mr_read_exact_(r, e, 8u)) return LNV_ERR_INVALID_DATA;
+                        tb->ctts[i].count = lnv_media_rd_u32be_(e);
+                        tb->ctts[i].offset = (int32_t)lnv_media_rd_u32be_(e + 4);
+                    }
+                }
+            }
+        } else if (fcc == MP4_FCC('s','t','s','c') && next - pay >= 8 && tb->stsc == NULL) {
+            uint8_t h[8];
+            uint32_t n, i;
+            if (lnv_mr_seek_(r, pay, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(r, h, 8u)) {
+                n = lnv_media_rd_u32be_(h + 4);
+                if (n > 0u && n <= LNV_VID_MAX_SAMPLES && (int64_t)n * 12 <= next - (pay + 8)) {
+                    tb->stsc = (Mp4StscEntry_ *)lnv_alloc(alloc, (size_t)n * sizeof(Mp4StscEntry_), LNV_ALIGNOF(Mp4StscEntry_));
+                    if (tb->stsc == NULL) return LNV_ERR_OUT_OF_MEMORY;
+                    tb->stsc_count = n;
+                    for (i = 0u; i < n; ++i) {
+                        uint8_t e[12];
+                        if (!lnv_mr_read_exact_(r, e, 12u)) return LNV_ERR_INVALID_DATA;
+                        tb->stsc[i].first_chunk = lnv_media_rd_u32be_(e);
+                        tb->stsc[i].samples_per_chunk = lnv_media_rd_u32be_(e + 4);
+                    }
+                }
+            }
+        } else if (fcc == MP4_FCC('s','t','s','z') && next - pay >= 12 && tb->stsz_sample_count == 0u) {
+            uint8_t h[12];
+            if (lnv_mr_seek_(r, pay, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(r, h, 12u)) {
+                uint32_t fixed = lnv_media_rd_u32be_(h + 4);
+                uint32_t n = lnv_media_rd_u32be_(h + 8);
+                if (n > LNV_VID_MAX_SAMPLES) return LNV_ERR_LIMIT_EXCEEDED;
+                tb->stsz_fixed_size = fixed;
+                tb->stsz_sample_count = n;
+                if (fixed == 0u && n > 0u) {
+                    if ((int64_t)n * 4 > next - (pay + 12)) return LNV_ERR_INVALID_DATA;
+                    tb->stsz_sizes = (uint32_t *)lnv_alloc(alloc, (size_t)n * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+                    if (tb->stsz_sizes == NULL) return LNV_ERR_OUT_OF_MEMORY;
+                    for (uint32_t i = 0u; i < n; ++i) {
+                        uint8_t e[4];
+                        if (!lnv_mr_read_exact_(r, e, 4u)) return LNV_ERR_INVALID_DATA;
+                        tb->stsz_sizes[i] = lnv_media_rd_u32be_(e);
+                    }
+                }
+            }
+        } else if ((fcc == MP4_FCC('s','t','c','o') || fcc == MP4_FCC('c','o','6','4')) &&
+                   next - pay >= 8 && tb->chunk_offsets == NULL) {
+            uint8_t h[8];
+            uint32_t esz = (fcc == MP4_FCC('c','o','6','4')) ? 8u : 4u;
+            if (lnv_mr_seek_(r, pay, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(r, h, 8u)) {
+                uint32_t n = lnv_media_rd_u32be_(h + 4);
+                if (n > 0u && n <= LNV_VID_MAX_SAMPLES && (int64_t)n * (int64_t)esz <= next - (pay + 8)) {
+                    tb->chunk_offsets = (uint64_t *)lnv_alloc(alloc, (size_t)n * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
+                    if (tb->chunk_offsets == NULL) return LNV_ERR_OUT_OF_MEMORY;
+                    tb->chunk_count = n;
+                    for (uint32_t i = 0u; i < n; ++i) {
+                        uint8_t e[8];
+                        if (!lnv_mr_read_exact_(r, e, esz)) return LNV_ERR_INVALID_DATA;
+                        tb->chunk_offsets[i] = (esz == 8u) ? lnv_media_rd_u64be_(e) : (uint64_t)lnv_media_rd_u32be_(e);
+                    }
+                }
+            }
+        } else if (fcc == MP4_FCC('s','t','s','s') && next - pay >= 8 && tb->stss == NULL) {
+            uint8_t h[8];
+            tb->has_stss = true;
+            if (lnv_mr_seek_(r, pay, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(r, h, 8u)) {
+                uint32_t n = lnv_media_rd_u32be_(h + 4);
+                if (n > 0u && n <= LNV_VID_MAX_SAMPLES && (int64_t)n * 4 <= next - (pay + 8)) {
+                    tb->stss = (uint32_t *)lnv_alloc(alloc, (size_t)n * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+                    if (tb->stss == NULL) return LNV_ERR_OUT_OF_MEMORY;
+                    tb->stss_count = n;
+                    for (uint32_t i = 0u; i < n; ++i) {
+                        uint8_t e[4];
+                        if (!lnv_mr_read_exact_(r, e, 4u)) return LNV_ERR_INVALID_DATA;
+                        tb->stss[i] = lnv_media_rd_u32be_(e);
+                    }
+                }
+            }
+        }
+        pos = next;
+    }
+    return LNV_OK;
+}
+
+static LnvResult mp4_build_video_samples_(LnvContext *ctx, const LnvAllocator *alloc, int64_t file_size,
+                                          const Mp4TrackBuild_ *tb, LnvMediaVideoSampleTable_ *out_tbl)
+{
+    uint32_t n = tb->stsz_sample_count;
+    uint32_t s_idx = 0u;
+    uint32_t c_idx = 0u;
+    uint32_t stsc_i = 0u;
+    uint32_t stts_i = 0u, stts_rem = 0u;
+    uint32_t ctts_i = 0u, ctts_rem = 0u;
+    uint32_t stss_i = 0u;
+    int64_t dts_ticks = 0;
+    int64_t ts = (int64_t)(tb->timescale != 0u ? tb->timescale : 1000u);
+
+    if (n == 0u || tb->chunk_count == 0u || tb->stsc_count == 0u) return LNV_ERR_INVALID_DATA;
+
+    out_tbl->samples = (LnvMediaVideoSample_ *)lnv_alloc(alloc, (size_t)n * sizeof(LnvMediaVideoSample_),
+                                                         LNV_ALIGNOF(LnvMediaVideoSample_));
+    if (out_tbl->samples == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    out_tbl->cap = n;
+    out_tbl->count = 0u;
+
+    if (tb->stts_count > 0u) stts_rem = tb->stts[0].count;
+    if (tb->ctts_count > 0u) ctts_rem = tb->ctts[0].count;
+
+    while (s_idx < n && c_idx < tb->chunk_count) {
+        uint32_t chunk_num_1 = c_idx + 1u;
+        uint32_t spc;
+        uint64_t cur_off = tb->chunk_offsets[c_idx];
+        uint32_t k;
+
+        while (stsc_i + 1u < tb->stsc_count && tb->stsc[stsc_i + 1u].first_chunk <= chunk_num_1) {
+            stsc_i++;
+        }
+        spc = tb->stsc[stsc_i].samples_per_chunk;
+        if (spc == 0u) return LNV_ERR_INVALID_DATA;
+
+        for (k = 0u; k < spc && s_idx < n; ++k, ++s_idx) {
+            uint32_t sz = (tb->stsz_fixed_size != 0u) ? tb->stsz_fixed_size : tb->stsz_sizes[s_idx];
+            uint32_t delta = 1u;
+            int32_t cto = 0;
+            bool is_kf = false;
+            LnvMediaVideoSample_ smp;
+
+            if (sz > LNV_MEDIA_MAX_VIDEO_PACKET_BYTES) {
+                return lnv_context_fail(ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                        "media: MP4 video sample %u size %u exceeds 32 MiB limit",
+                                        (unsigned)s_idx, (unsigned)sz);
+            }
+            if (cur_off > (uint64_t)file_size || (uint64_t)sz > (uint64_t)file_size - cur_off) {
+                return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA,
+                                        "media: MP4 video sample %u extends past EOF", (unsigned)s_idx);
+            }
+
+            while (stts_i < tb->stts_count && stts_rem == 0u) {
+                stts_i++;
+                if (stts_i < tb->stts_count) stts_rem = tb->stts[stts_i].count;
+            }
+            if (stts_i < tb->stts_count) {
+                delta = tb->stts[stts_i].delta;
+                stts_rem--;
+            }
+
+            while (ctts_i < tb->ctts_count && ctts_rem == 0u) {
+                ctts_i++;
+                if (ctts_i < tb->ctts_count) ctts_rem = tb->ctts[ctts_i].count;
+            }
+            if (ctts_i < tb->ctts_count) {
+                cto = tb->ctts[ctts_i].offset;
+                ctts_rem--;
+            }
+
+            if (!tb->has_stss) {
+                is_kf = true; /* ISO 14496-12: absent stss means every sample is a sync sample */
+            } else {
+                uint32_t s_num_1 = s_idx + 1u;
+                while (stss_i < tb->stss_count && tb->stss[stss_i] < s_num_1) stss_i++;
+                if (stss_i < tb->stss_count && tb->stss[stss_i] == s_num_1) {
+                    is_kf = true;
+                }
+            }
+
+            memset(&smp, 0, sizeof(smp));
+            smp.offset = cur_off;
+            smp.size = sz;
+            smp.dts_ns = lnv_muldiv_i64_(dts_ticks, 1000000000LL, ts);
+            {
+                int64_t pts_ticks = lnv_add_sat_i64_(dts_ticks, (int64_t)cto);
+                if (pts_ticks < 0) pts_ticks = 0;
+                smp.pts_ns = lnv_muldiv_i64_(pts_ticks, 1000000000LL, ts);
+            }
+            smp.duration_ns = lnv_muldiv_i64_((int64_t)delta, 1000000000LL, ts);
+            smp.is_keyframe = is_kf;
+            out_tbl->samples[out_tbl->count++] = smp;
+
+            cur_off += sz;
+            dts_ticks = lnv_add_sat_i64_(dts_ticks, (int64_t)delta);
+        }
+        c_idx++;
+    }
+    return out_tbl->count > 0u ? LNV_OK : LNV_ERR_INVALID_DATA;
+}
+
+static LnvResult mp4_parse_trak_(LnvContext *ctx, const LnvAllocator *alloc, LnvMediaReader_ *r,
+                                 int64_t start, int64_t end, Mp4TrackBuild_ *tb, uint32_t *box_count, uint32_t depth)
+{
+    int64_t pos = start;
+    if (depth >= LNV_MEDIA_MAX_CONTAINER_DEPTH) return LNV_OK;
+    while (pos + 8 <= end && *box_count < LNV_MEDIA_MAX_BOX_SCAN) {
+        uint32_t fcc = 0u;
+        int64_t pay = 0, next = 0;
+        (*box_count)++;
+        if (!mp4_read_box_hdr_(r, pos, end, &fcc, &pay, &next)) break;
+
+        if (fcc == MP4_FCC('m','d','i','a') || fcc == MP4_FCC('m','i','n','f')) {
+            LnvResult res = mp4_parse_trak_(ctx, alloc, r, pay, next, tb, box_count, depth + 1u);
+            if (res != LNV_OK) return res;
+        } else if (fcc == MP4_FCC('s','t','b','l')) {
+            LnvResult res = mp4_parse_stbl_(alloc, r, pay, next, tb, box_count);
+            if (res != LNV_OK) return res;
+        } else if (fcc == MP4_FCC('m','d','h','d') && next - pay >= 24) {
+            uint8_t b[36];
+            size_t want = (size_t)((next - pay) < 36 ? (next - pay) : 36);
+            if (lnv_mr_seek_(r, pay, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(r, b, want)) {
+                uint16_t lang = 0u;
+                if (b[0] == 1u && want >= 34u) {
+                    tb->timescale = lnv_media_rd_u32be_(b + 20);
+                    tb->duration_ticks = lnv_media_rd_u64be_(b + 24);
+                    lang = lnv_media_rd_u16be_(b + 32);
+                } else if (b[0] == 0u && want >= 22u) {
+                    tb->timescale = lnv_media_rd_u32be_(b + 12);
+                    tb->duration_ticks = lnv_media_rd_u32be_(b + 16);
+                    lang = lnv_media_rd_u16be_(b + 20);
+                }
+                if (lang != 0u) {
+                    uint8_t c0 = (uint8_t)(((lang >> 10) & 0x1Fu) + 0x60u);
+                    uint8_t c1 = (uint8_t)(((lang >> 5) & 0x1Fu) + 0x60u);
+                    uint8_t c2 = (uint8_t)((lang & 0x1Fu) + 0x60u);
+                    if (c0 >= 'a' && c0 <= 'z' && c1 >= 'a' && c1 <= 'z' && c2 >= 'a' && c2 <= 'z') {
+                        tb->language[0] = (char)c0;
+                        tb->language[1] = (char)c1;
+                        tb->language[2] = (char)c2;
+                        tb->language[3] = '\0';
+                    }
+                }
+            }
+        } else if (fcc == MP4_FCC('h','d','l','r') && next - pay >= 12) {
+            uint8_t b[12];
+            if (lnv_mr_seek_(r, pay, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(r, b, 12u)) {
+                tb->handler_fourcc = lnv_media_rd_u32be_(b + 8);
+            }
+        }
+        pos = next;
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
+{
+    int64_t fsz;
+    int64_t pos = 0;
+    uint32_t box_count = 0u;
+    uint32_t total_tracks = 0u;
+    LnvMediaVideoTrackInfo vts[LNV_MEDIA_MAX_TRACKS];
+    LnvMediaVideoSampleTable_ tbls[LNV_MEDIA_MAX_TRACKS];
+    LnvMediaSubtitleTrackRef subs[LNV_MEDIA_MAX_TRACKS];
+    uint32_t vcount = 0u, scount = 0u;
+    LnvResult res = LNV_OK;
+
+    if (!src->reader.is_seekable) return LNV_ERR_NOT_FOUND;
+    fsz = lnv_mr_size_(&src->reader);
+    if (fsz < 16) return LNV_ERR_NOT_FOUND;
+
+    memset(vts, 0, sizeof(vts));
+    memset(tbls, 0, sizeof(tbls));
+    memset(subs, 0, sizeof(subs));
+
+    while (pos + 8 <= fsz && box_count < LNV_MEDIA_MAX_BOX_SCAN) {
+        uint32_t fcc = 0u;
+        int64_t pay = 0, next = 0;
+        box_count++;
+        if (!mp4_read_box_hdr_(&src->reader, pos, fsz, &fcc, &pay, &next)) break;
+        if (fcc == MP4_FCC('m','o','o','v')) {
+            int64_t mpos = pay;
+            while (mpos + 8 <= next && box_count < LNV_MEDIA_MAX_BOX_SCAN) {
+                uint32_t mfcc = 0u;
+                int64_t mpay = 0, mnext = 0;
+                box_count++;
+                if (!mp4_read_box_hdr_(&src->reader, mpos, next, &mfcc, &mpay, &mnext)) break;
+                if (mfcc == MP4_FCC('t','r','a','k')) {
+                    if (total_tracks >= LNV_MEDIA_MAX_TRACKS) {
+                        /* RFC-0019 §3.1: record first 64 tracks, silently ignore extras, flag tracks_truncated. */
+                        src->tracks_truncated = true;
+                        mpos = mnext;
+                        continue;
+                    }
+                    total_tracks++;
+                    {
+                        Mp4TrackBuild_ tb;
+                        memset(&tb, 0, sizeof(tb));
+                        res = mp4_parse_trak_(src->ctx, src->alloc, &src->reader, mpay, mnext, &tb, &box_count, 1u);
+                        if (res == LNV_OK && tb.handler_fourcc == MP4_FCC('v','i','d','e') &&
+                            tb.video_codec != LNV_MEDIA_CODEC_UNKNOWN) {
+                            res = lnv_vid_validate_dims_(src->ctx, tb.width, tb.height);
+                            if (res == LNV_OK) {
+                                LnvMediaVideoSampleTable_ stbl;
+                                memset(&stbl, 0, sizeof(stbl));
+                                res = mp4_build_video_samples_(src->ctx, src->alloc, fsz, &tb, &stbl);
+                                if (res == LNV_OK && vcount < LNV_MEDIA_MAX_TRACKS) {
+                                    LnvMediaVideoTrackInfo *vi = &vts[vcount];
+                                    vi->track_index = vcount;
+                                    vi->kind = LNV_MEDIA_TRACK_VIDEO;
+                                    vi->codec = tb.video_codec;
+                                    vi->backend_layer = lnv_vid_resolve_layer_(tb.video_codec);
+                                    vi->width = tb.width;
+                                    vi->height = tb.height;
+                                    vi->display_width = tb.width;
+                                    vi->display_height = tb.height;
+                                    if (tb.pasp_h > 0u && tb.pasp_v > 0u && tb.pasp_h != tb.pasp_v) {
+                                        uint64_t dw = ((uint64_t)tb.width * (uint64_t)tb.pasp_h + (tb.pasp_v / 2u)) / (uint64_t)tb.pasp_v;
+                                        if (dw > 0u && dw <= LNV_MEDIA_MAX_VIDEO_WIDTH * 2u) {
+                                            vi->display_width = (uint32_t)dw;
+                                        }
+                                    }
+                                    vi->bit_depth = tb.bit_depth != 0u ? tb.bit_depth : 8u;
+                                    vi->native_layout = tb.native_layout;
+                                    if (tb.has_colr) vi->color_space = tb.color_space;
+                                    lnv_vid_fill_default_colorspace_(&vi->color_space, vi->width, vi->height);
+                                    vi->frame_count = stbl.count;
+                                    if (tb.timescale > 0u && tb.duration_ticks > 0u) {
+                                        int64_t dur_ticks = (tb.duration_ticks > (uint64_t)INT64_MAX)
+                                                                ? INT64_MAX
+                                                                : (int64_t)tb.duration_ticks;
+                                        vi->duration_ns = lnv_muldiv_i64_(dur_ticks, 1000000000LL, (int64_t)tb.timescale);
+                                    } else if (stbl.count > 0u) {
+                                        vi->duration_ns = lnv_add_sat_i64_(stbl.samples[stbl.count - 1u].pts_ns,
+                                                                           stbl.samples[stbl.count - 1u].duration_ns);
+                                    }
+                                    if (vi->duration_ns > 0 && stbl.count > 0u) {
+                                        double fps_d = ((double)stbl.count * 1e9) / (double)vi->duration_ns + 0.5;
+                                        uint32_t approx_fps = (fps_d >= (double)UINT32_MAX)
+                                                                  ? UINT32_MAX
+                                                                  : (fps_d > 0.0 ? (uint32_t)fps_d : 0u);
+                                        if (approx_fps > 0u) {
+                                            vi->fps_num = approx_fps;
+                                            vi->fps_den = 1u;
+                                        } else {
+                                            vi->fps_den = 1u;
+                                        }
+                                    } else {
+                                        vi->fps_den = 1u;
+                                    }
+                                    vi->is_seekable = true;
+                                    snprintf(vi->container_name, sizeof(vi->container_name), "%s", "mp4");
+                                    snprintf(vi->language, sizeof(vi->language), "%s", tb.language);
+                                    tbls[vcount] = stbl;
+                                    vcount++;
+                                } else if (stbl.samples != NULL) {
+                                    lnv_free(src->alloc, stbl.samples,
+                                             (size_t)stbl.cap * sizeof(LnvMediaVideoSample_),
+                                             LNV_ALIGNOF(LnvMediaVideoSample_));
+                                }
+                            }
+                        } else if (res == LNV_OK &&
+                                   (tb.handler_fourcc == MP4_FCC('s','b','t','l') ||
+                                    tb.handler_fourcc == MP4_FCC('t','e','x','t') ||
+                                    tb.handler_fourcc == MP4_FCC('s','u','b','t')) &&
+                                   scount < LNV_MEDIA_MAX_TRACKS) {
+                            LnvMediaSubtitleTrackRef *sr = &subs[scount];
+                            sr->track_index = scount;
+                            sr->kind = LNV_MEDIA_TRACK_SUBTITLE;
+                            sr->codec = tb.sub_codec;
+                            sr->is_default = (scount == 0u);
+                            snprintf(sr->language, sizeof(sr->language), "%s", tb.language);
+                            scount++;
+                        }
+                        mp4_tb_free_(src->alloc, &tb);
+                        if (res != LNV_OK) goto fail;
+                    }
+                }
+                mpos = mnext;
+            }
+            break;
+        }
+        pos = next;
+    }
+
+    if (vcount > 0u) {
+        src->video_tracks = (LnvMediaVideoTrackInfo *)lnv_alloc(src->alloc, (size_t)vcount * sizeof(LnvMediaVideoTrackInfo),
+                                                                LNV_ALIGNOF(LnvMediaVideoTrackInfo));
+        src->video_tables = (LnvMediaVideoSampleTable_ *)lnv_alloc(src->alloc, (size_t)vcount * sizeof(LnvMediaVideoSampleTable_),
+                                                                   LNV_ALIGNOF(LnvMediaVideoSampleTable_));
+        if (src->video_tracks == NULL || src->video_tables == NULL) {
+            if (src->video_tracks != NULL) {
+                lnv_free(src->alloc, src->video_tracks, (size_t)vcount * sizeof(LnvMediaVideoTrackInfo),
+                         LNV_ALIGNOF(LnvMediaVideoTrackInfo));
+                src->video_tracks = NULL;
+            }
+            if (src->video_tables != NULL) {
+                lnv_free(src->alloc, src->video_tables, (size_t)vcount * sizeof(LnvMediaVideoSampleTable_),
+                         LNV_ALIGNOF(LnvMediaVideoSampleTable_));
+                src->video_tables = NULL;
+            }
+            res = LNV_ERR_OUT_OF_MEMORY;
+            goto fail;
+        }
+        memcpy(src->video_tracks, vts, (size_t)vcount * sizeof(LnvMediaVideoTrackInfo));
+        memcpy(src->video_tables, tbls, (size_t)vcount * sizeof(LnvMediaVideoSampleTable_));
+        src->video_track_count = vcount;
+    }
+    if (scount > 0u) {
+        src->subtitle_tracks = (LnvMediaSubtitleTrackRef *)lnv_alloc(src->alloc, (size_t)scount * sizeof(LnvMediaSubtitleTrackRef),
+                                                                     LNV_ALIGNOF(LnvMediaSubtitleTrackRef));
+        if (src->subtitle_tracks == NULL) {
+            res = LNV_ERR_OUT_OF_MEMORY;
+            goto fail;
+        }
+        memcpy(src->subtitle_tracks, subs, (size_t)scount * sizeof(LnvMediaSubtitleTrackRef));
+        src->subtitle_track_count = scount;
+    }
+    return (vcount > 0u || scount > 0u) ? LNV_OK : LNV_ERR_NOT_FOUND;
+
+fail:
+    for (uint32_t i = 0u; i < vcount; ++i) {
+        if (tbls[i].samples != NULL && (src->video_tables == NULL)) {
+            lnv_free(src->alloc, tbls[i].samples, (size_t)tbls[i].cap * sizeof(LnvMediaVideoSample_),
+                     LNV_ALIGNOF(LnvMediaVideoSample_));
+        }
+    }
+    lnv_media_video_demux_free_(src);
+    return res;
+}

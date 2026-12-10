@@ -207,9 +207,69 @@ struct LnvMediaSource {
     LnvMediaMp4Info_        mp4_info;
     bool                    is_adts_aac;
 
+    /* Video & subtitle track enumeration (RFC-0019 §3.3, capped at LNV_MEDIA_MAX_TRACKS = 64). */
+    char                    container_name[16];
+    bool                    tracks_truncated;
+    uint32_t                video_track_count;
+    LnvMediaVideoTrackInfo *video_tracks;
+    uint32_t                subtitle_track_count;
+    LnvMediaSubtitleTrackRef *subtitle_tracks;
+    struct LnvMediaVideoSampleTable_ *video_tables; /* parallel array [video_track_count] */
+
     /* Exclusive attachment state. */
     LnvAtomicU32            attached_to_feeder;
+    LnvAtomicU32            attached_to_player;
     LnvMediaAudioDecoder   *active_decoder;
+    LnvMediaVideoDecoder   *active_video_decoder;
+};
+
+/* ==== Video Demux Sample Table, Frame & Decoder Internal Types (RFC-0019) ==================== */
+
+typedef struct LnvMediaVideoSample_ {
+    uint64_t offset;
+    uint32_t size;
+    int64_t  pts_ns;
+    int64_t  dts_ns;
+    int64_t  duration_ns;
+    bool     is_keyframe;
+} LnvMediaVideoSample_;
+
+typedef struct LnvMediaVideoSampleTable_ {
+    LnvMediaVideoSample_ *samples;
+    uint32_t              count;
+    uint32_t              cap;
+    bool                  is_ivf;
+} LnvMediaVideoSampleTable_;
+
+typedef void (*LnvMediaVideoFrameReleaseFn_)(LnvMediaVideoFrame *frame);
+
+struct LnvMediaVideoFrame {
+    LnvAtomicU32                 refcount;
+    const LnvAllocator          *alloc;
+    LnvMediaVideoFrameInfo       info;
+    LnvMediaVideoCpuPlanes       cpu;
+    uint8_t                     *cpu_storage;
+    size_t                       cpu_storage_bytes;
+    void                        *gpu_native;      /* e.g. WinMfGpuSurface_* for D3D11 zero-copy */
+    LnvMediaVideoFrameReleaseFn_ release_fn;      /* optional custom cleanup for gpu_native */
+};
+
+typedef struct LnvMediaVideoDecoderVtbl_ {
+    LnvResult (*read_frame)(LnvMediaVideoDecoder *dec, LnvMediaVideoFrame **out_frame);
+    LnvResult (*seek)(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvMediaSeekMode mode, int64_t *out_actual_ns);
+    void      (*destroy)(LnvMediaVideoDecoder *dec);
+} LnvMediaVideoDecoderVtbl_;
+
+struct LnvMediaVideoDecoder {
+    LnvContext                       *ctx;
+    const LnvAllocator               *alloc;
+    LnvMediaSource                   *source;
+    LnvGpuDevice                     *gpu;
+    uint32_t                          track_index;
+    LnvMediaVideoTrackInfo            track;
+    LnvMediaVideoDecodeInfo           decode_info;
+    const LnvMediaVideoDecoderVtbl_  *vtbl;
+    void                             *impl;
 };
 
 typedef struct LnvMediaAudioDecoderVtbl_ {
@@ -259,6 +319,49 @@ LnvResult lnv_media_parse_metadata_internal_(LnvMediaSource *src, const LnvMedia
 
 /* Leading ID3v2 header size inspector (returns total tag size incl. 10-byte header + optional footer, 0 if none) */
 bool lnv_media_peek_id3v2_size_(const uint8_t *hdr10, uint64_t *out_total_size, uint8_t *out_ver_major);
+
+/* Video demuxing (IVF + MP4 multi-track), frame allocation & decoder backends (T4-MED-02) */
+LnvResult lnv_media_ivf_probe_(LnvMediaSource *src);
+LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src);
+void      lnv_media_video_demux_free_(LnvMediaSource *src);
+
+LnvMediaVideoFrame *lnv_media_video_frame_alloc_cpu_(const LnvAllocator *alloc,
+                                                     const LnvMediaVideoFrameInfo *info,
+                                                     const uint32_t plane_w[3],
+                                                     const uint32_t plane_h[3],
+                                                     const uint32_t plane_bpp[3],
+                                                     uint32_t plane_count,
+                                                     uint8_t *out_ptrs[3],
+                                                     uint32_t out_pitch[3]);
+
+/* Built-in dav1d 1.5.5 AV1 decoder */
+void      lnv_media_dav1d_probe_caps_(LnvMediaVideoCaps *out_caps);
+LnvResult lnv_media_dav1d_create_(LnvMediaVideoDecoder *dec, uint32_t max_threads);
+
+/* Windows Media Foundation video decoder & runtime probe */
+void      lnv_media_mf_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
+                                         const LnvMediaVideoCapsQuery *query,
+                                         LnvMediaVideoCaps *out_caps);
+LnvResult lnv_media_mf_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVideoDecoderDesc *desc);
+
+#if defined(_WIN32) && defined(LNV_HAS_GPU)
+struct ID3D11Texture2D;
+/* Internal GPU-only CopySubresourceRegion helper for zero-copy D3D11 NV12 presentation (RFC-0019 §1.4/§2.2). */
+LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpuDevice *gpu,
+                                         struct ID3D11Texture2D *dst_nv12);
+#endif
+
+/* Internal helpers for LnvMediaPlayer (player owns exclusive source attachment & worker serialization). */
+LnvResult lnv_media_video_decoder_create_for_player_(LnvMediaSource *source,
+                                                     const LnvMediaVideoDecoderDesc *desc,
+                                                     LnvMediaVideoDecoder **out_decoder);
+LnvResult lnv_media_audio_decoder_create_for_player_(LnvMediaSource *source,
+                                                     const LnvMediaAudioDecoderDesc *desc,
+                                                     LnvMediaAudioDecoder **out_decoder);
+LnvResult lnv_media_video_decoder_read_frame_worker_(LnvMediaVideoDecoder *decoder,
+                                                     LnvMediaVideoFrame **out_frame);
+LnvResult lnv_media_video_decoder_seek_worker_(LnvMediaVideoDecoder *decoder, int64_t target_ns,
+                                               LnvMediaSeekMode mode, int64_t *out_actual_ns);
 
 LNV_EXTERN_C_END
 

@@ -1,0 +1,1281 @@
+/*
+ * Lunivect Media video decoding tests (T4-MED-02, ADR-0008, RFC-0019 §1.4 & §3):
+ * SPDX-License-Identifier: MIT
+ *
+ *   - Runtime video capability probing (with/without GPU + wrong-thread guard)
+ *   - Built-in dav1d 1.5.5 decode of synthetic AV1 IVF (8-bit BT.709 & 10-bit I420_10LE) and MP4 (BT.601)
+ *   - 1,000 random EXACT seeks (<= 1 frame PTS error) + FAST keyframe seeks
+ *   - End-to-end Render2D lnv_canvas_draw_yuv color-matrix pixel readback
+ *   - Untrusted container limits (0x0, >8192, >32 MiB packet, >64 tracks truncation)
+ *   - Windows MF + D3D11 non-MT host fallback & D3D11 Debug Layer + ASan 1,000-frame concurrent stress
+ */
+#include "lnv_test.h"
+#include "lunivect/media.h"
+#include "lunivect/gpu.h"
+#if defined(LNV_HAS_RENDER2D)
+#  include "lunivect/render2d.h"
+#endif
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(_WIN32)
+#  include "lunivect/gpu_d3d11.h"
+#  include "media_internal.h"
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef COBJMACROS
+#    define COBJMACROS
+#  endif
+#  include <windows.h>
+#  include <objbase.h>
+#  include <d3d11_1.h>
+#  if defined(__clang__)
+#    pragma clang diagnostic push
+#    pragma clang diagnostic ignored "-Weverything"
+#  elif defined(_MSC_VER)
+#    pragma warning(push, 0)
+#  endif
+#  include <mfapi.h>
+#  include <mfidl.h>
+#  include <mfreadwrite.h>
+#  if defined(__clang__)
+#    pragma clang diagnostic pop
+#  elif defined(_MSC_VER)
+#    pragma warning(pop)
+#  endif
+#endif
+
+#ifndef LNV_MEDIA_FIXTURES_DIR
+#  define LNV_MEDIA_FIXTURES_DIR "tests/media/fixtures"
+#endif
+
+static void fixture_path_(char *out, size_t cap, const char *name)
+{
+    snprintf(out, cap, "%s/%s", LNV_MEDIA_FIXTURES_DIR, name);
+}
+
+#if defined(LNV_HAS_GPU) && !defined(__APPLE__)
+static bool env_truthy_(const char *name)
+{
+    const char *v = getenv(name);
+    return v != NULL && v[0] != '\0' && strcmp(v, "0") != 0;
+}
+#endif
+
+#if defined(LNV_HAS_GPU)
+static LnvGpuDevice *create_test_gpu_(LnvContext *ctx, bool debug_layer)
+{
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *dev = NULL;
+    dd.flags = debug_layer ? LNV_GPU_DEVICE_DEBUG : 0u;
+#if defined(_WIN32)
+    dd.backend = LNV_GPU_BACKEND_D3D11;
+    if (!env_truthy_("LNV_TEST_D3D11_HARDWARE")) dd.flags |= LNV_GPU_DEVICE_SOFTWARE;
+#elif defined(__APPLE__)
+    dd.backend = LNV_GPU_BACKEND_METAL;
+#else
+    dd.backend = LNV_GPU_BACKEND_VULKAN;
+    if (!env_truthy_("LNV_TEST_VK_HARDWARE")) dd.flags |= LNV_GPU_DEVICE_SOFTWARE;
+    if (!env_truthy_("LNV_TEST_VK_VALIDATION")) dd.flags &= ~LNV_GPU_DEVICE_DEBUG;
+#endif
+    if (lnv_gpu_device_create(ctx, &dd, &dev) != LNV_OK) return NULL;
+    return dev;
+}
+#endif
+
+/* ---- 1. Video capability probing & thread guards -------------------------------------------- */
+
+#if defined(LNV_HAS_GPU)
+typedef struct CapsThreadArg_ {
+    LnvContext   *ctx;
+    LnvGpuDevice *gpu;
+    LnvResult     res_single;
+    LnvResult     res_list;
+} CapsThreadArg_;
+
+static void caps_wrong_thread_fn_(void *user)
+{
+    CapsThreadArg_ *a = (CapsThreadArg_ *)user;
+    LnvMediaVideoCapsQuery q;
+    LnvMediaVideoCaps caps;
+    uint32_t cnt = 0u;
+    memset(&q, 0, sizeof(q));
+    q.size = (uint32_t)sizeof(q);
+    q.codec = LNV_MEDIA_CODEC_AV1;
+    a->res_single = lnv_media_video_caps(a->ctx, a->gpu, &q, &caps);
+    a->res_list = lnv_media_video_caps_list(a->ctx, a->gpu, NULL, 0u, &cnt);
+}
+#endif
+
+static void test_media_video_caps(void)
+{
+    LnvContext *ctx = NULL;
+    LnvMediaVideoCaps caps[8];
+    uint32_t count = 0u;
+    LnvMediaVideoCapsQuery q;
+    LnvMediaVideoCaps single;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+
+    /* Query count & full list with gpu == NULL (any-thread safe). */
+    LNV_CHECK_EQ_INT(lnv_media_video_caps_list(ctx, NULL, NULL, 0u, &count), LNV_OK);
+    LNV_CHECK_EQ_INT(count, 5u);
+    LNV_CHECK_EQ_INT(lnv_media_video_caps_list(ctx, NULL, caps, 8u, &count), LNV_OK);
+    LNV_CHECK_EQ_INT(count, 5u);
+    LNV_CHECK_EQ_INT(caps[0].codec, LNV_MEDIA_CODEC_AV1);
+#if defined(LNV_TEST_MEDIA_DAV1D)
+    LNV_CHECK(caps[0].software_supported);
+    LNV_CHECK_EQ_INT(caps[0].preferred_layer, LNV_MEDIA_LAYER_BUILTIN_DAV1D);
+    LNV_CHECK(!caps[0].hardware_supported);
+    LNV_CHECK(!caps[0].zero_copy_supported);
+    LNV_CHECK_EQ_INT(caps[0].max_bit_depth, 10u);
+#endif
+
+    /* Invalid query arguments rejected. */
+    memset(&q, 0, sizeof(q));
+    q.size = (uint32_t)sizeof(q);
+    q.codec = LNV_MEDIA_CODEC_WAV; /* audio codec */
+    LNV_CHECK_EQ_INT(lnv_media_video_caps(ctx, NULL, &q, &single), LNV_ERR_INVALID_ARGUMENT);
+    q.codec = LNV_MEDIA_CODEC_AV1;
+    q.bit_depth = 12u;
+    LNV_CHECK_EQ_INT(lnv_media_video_caps(ctx, NULL, &q, &single), LNV_ERR_INVALID_ARGUMENT);
+
+#if defined(LNV_HAS_GPU)
+    /* With GPU: owner thread succeeds, worker thread returns LNV_ERR_WRONG_THREAD. */
+    {
+        LnvGpuDevice *gpu = create_test_gpu_(ctx, false);
+        if (gpu != NULL) {
+            CapsThreadArg_ arg;
+            LnvThread *th = NULL;
+            q.bit_depth = 8u;
+            LNV_CHECK_EQ_INT(lnv_media_video_caps(ctx, gpu, &q, &single), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_media_video_caps_list(ctx, gpu, caps, 5u, &count), LNV_OK);
+
+            memset(&arg, 0, sizeof(arg));
+            arg.ctx = ctx;
+            arg.gpu = gpu;
+            LNV_REQUIRE(lnv_thread_create(lnv_context_allocator(ctx), caps_wrong_thread_fn_, &arg, "vidcaps", &th) == LNV_OK);
+            lnv_thread_join(th);
+            LNV_CHECK_EQ_INT(arg.res_single, LNV_ERR_WRONG_THREAD);
+            LNV_CHECK_EQ_INT(arg.res_list, LNV_ERR_WRONG_THREAD);
+            lnv_gpu_device_destroy(gpu);
+        }
+    }
+#endif
+
+    lnv_context_destroy(ctx);
+}
+
+/* ---- 2. dav1d IVF (8-bit BT.709 & 10-bit I420_10LE) + MP4 (BT.601), 1000 seeks & Render2D --- */
+
+#if defined(LNV_HAS_RENDER2D)
+static void verify_frame_render2d_(LnvContext *ctx, LnvGpuDevice *gpu, LnvRender2D *r2d,
+                                   LnvGpuTexture rt, LnvGpuBuffer rb,
+                                   const LnvMediaVideoFrame *frame)
+{
+    LnvMediaVideoFrameInfo fi;
+    LnvMediaVideoCpuPlanes cp;
+    LnvGpuTexture planes[3] = { {0}, {0}, {0} };
+    LnvGpuYuvFrame yf;
+    LnvRender2DTarget tgt;
+    LnvCanvas *cv = NULL;
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    uint8_t px[128u * 64u * 4u];
+    uint32_t p;
+
+    LNV_REQUIRE(lnv_media_video_frame_info(frame, &fi) == LNV_OK);
+    LNV_REQUIRE(lnv_media_video_frame_cpu_planes(frame, &cp) == LNV_OK);
+    LNV_REQUIRE(cp.plane_count == 3u);
+
+    for (p = 0u; p < 3u; ++p) {
+        LnvGpuTextureDesc td;
+        LnvGpuTextureData init;
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.format = (fi.layout == LNV_YUV_LAYOUT_I420_10LE) ? LNV_GPU_FORMAT_R16_UNORM : LNV_GPU_FORMAT_R8_UNORM;
+        td.width = cp.width[p];
+        td.height = cp.height[p];
+        td.mip_levels = 1u;
+        td.sample_count = 1u;
+        td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+        init.data = cp.data[p];
+        init.row_pitch = cp.row_pitch[p];
+        LNV_REQUIRE(lnv_gpu_texture_create(gpu, &td, &init, &planes[p]) == LNV_OK);
+    }
+
+    memset(&yf, 0, sizeof(yf));
+    yf.size = (uint32_t)sizeof(yf);
+    yf.planes[0] = planes[0];
+    yf.planes[1] = planes[1];
+    yf.planes[2] = planes[2];
+    yf.plane_count = 3u;
+    yf.layout = fi.layout;
+    yf.color_space = fi.color_space;
+    yf.width = fi.width;
+    yf.height = fi.height;
+
+    memset(&tgt, 0, sizeof(tgt));
+    tgt.size = (uint32_t)sizeof(tgt);
+    tgt.texture = rt;
+    tgt.load = LNV_GPU_LOAD_CLEAR;
+    tgt.clear_color = lnv_color8(0, 0, 0, 255);
+    tgt.content_scale = 1.0f;
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(gpu, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_render2d_begin(r2d, &tgt, &cv) == LNV_OK);
+    lnv_canvas_draw_yuv(cv, &yf, lnv_rect(0.0f, 0.0f, 128.0f, 64.0f),
+                        lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(r2d, cv, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(gpu), LNV_OK);
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(gpu, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(gpu, &cmd) == LNV_OK);
+    memset(&reg, 0, sizeof(reg));
+    reg.width = 128u;
+    reg.height = 64u;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, 512u);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(gpu, cmd), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(gpu), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(gpu), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_buffer_read(gpu, rb, 0u, px, sizeof(px)), LNV_OK);
+
+    /* Top half 4 color bars: Red (16,16), Green (48,16), Blue (80,16), White (112,16). */
+    {
+        const uint8_t *pr = px + (16u * 128u + 16u) * 4u;
+        const uint8_t *pg = px + (16u * 128u + 48u) * 4u;
+        const uint8_t *pb = px + (16u * 128u + 80u) * 4u;
+        const uint8_t *pw = px + (16u * 128u + 112u) * 4u;
+        LNV_CHECK(pr[0] >= 240u && pr[1] <= 15u && pr[2] <= 15u);
+        LNV_CHECK(pg[0] <= 15u && pg[1] >= 240u && pg[2] <= 15u);
+        LNV_CHECK(pb[0] <= 15u && pb[1] <= 15u && pb[2] >= 240u);
+        LNV_CHECK(pw[0] >= 240u && pw[1] >= 240u && pw[2] >= 240u);
+    }
+
+    for (p = 0u; p < 3u; ++p) lnv_gpu_texture_destroy(gpu, planes[p]);
+    (void)ctx;
+}
+#endif
+
+static void test_av1_fixture_(LnvContext *ctx, const char *filename, const char *expected_container,
+                              uint32_t expected_frames, LnvYuvPixelLayout expected_layout,
+                              LnvColorMatrix expected_matrix, bool run_1000_seeks,
+                              LnvGpuDevice *gpu, void *r2d_v, LnvGpuTexture rt, LnvGpuBuffer rb)
+{
+    char path[512];
+    LnvMediaSource *src = NULL;
+    LnvMediaSourceInfo sinfo;
+    LnvMediaVideoTrackInfo vti;
+    LnvMediaVideoDecoderDesc vd;
+    LnvMediaVideoDecoder *dec = NULL;
+    LnvMediaVideoDecodeInfo di;
+    uint32_t count = 0u;
+    int64_t prev_pts = -1;
+    LnvMediaVideoFrame *first_retained = NULL;
+
+    fixture_path_(path, sizeof(path), filename);
+    LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, path, NULL, &src) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_source_info(src, &sinfo), LNV_OK);
+    LNV_CHECK_EQ_INT(sinfo.video_track_count, 1u);
+    LNV_CHECK(!sinfo.tracks_truncated);
+    LNV_CHECK(strcmp(sinfo.container_name, expected_container) == 0);
+
+    LNV_CHECK_EQ_INT(lnv_media_source_video_track_count(src), 1u);
+    LNV_CHECK_EQ_INT(lnv_media_source_video_track_info(src, 0u, &vti), LNV_OK);
+    LNV_CHECK_EQ_INT(vti.codec, LNV_MEDIA_CODEC_AV1);
+    LNV_CHECK_EQ_INT(vti.width, 128u);
+    LNV_CHECK_EQ_INT(vti.height, 64u);
+    LNV_CHECK_EQ_INT(vti.frame_count, expected_frames);
+    LNV_CHECK_EQ_INT(lnv_media_source_video_track_info(src, 1u, &vti), LNV_ERR_NOT_FOUND);
+
+    vd = lnv_media_video_decoder_desc_default();
+    vd.prefer_hardware = false;
+    LNV_REQUIRE(lnv_media_video_decoder_create(src, &vd, &dec) == LNV_OK);
+
+    /* Single attachment guard (RFC-0019 §1.2). */
+    {
+        LnvMediaVideoDecoder *dup = NULL;
+        LNV_CHECK_EQ_INT(lnv_media_video_decoder_create(src, &vd, &dup), LNV_ERR_BUSY);
+        LNV_CHECK(dup == NULL);
+    }
+
+    LNV_CHECK_EQ_INT(lnv_media_video_decoder_info(dec, &di), LNV_OK);
+    LNV_CHECK_EQ_INT(di.active_layer, LNV_MEDIA_LAYER_BUILTIN_DAV1D);
+    LNV_CHECK(!di.hardware_active);
+
+    for (;;) {
+        LnvMediaVideoFrame *f = NULL;
+        LnvMediaVideoFrameInfo fi;
+        LnvMediaVideoCpuPlanes cp;
+        LNV_REQUIRE(lnv_media_video_decoder_read_frame(dec, &f) == LNV_OK);
+        if (f == NULL) break;
+        LNV_CHECK_EQ_INT(lnv_media_video_frame_info(f, &fi), LNV_OK);
+        LNV_CHECK_EQ_INT(fi.width, 128u);
+        LNV_CHECK_EQ_INT(fi.height, 64u);
+        LNV_CHECK_EQ_INT(fi.layout, expected_layout);
+        LNV_CHECK_EQ_INT(fi.color_space.matrix, expected_matrix);
+        LNV_CHECK_EQ_INT(fi.color_space.range, LNV_COLOR_RANGE_LIMITED);
+        LNV_CHECK(!fi.is_gpu_backed);
+        LNV_CHECK(fi.pts_ns > prev_pts);
+        prev_pts = fi.pts_ns;
+
+        LNV_CHECK_EQ_INT(lnv_media_video_frame_cpu_planes(f, &cp), LNV_OK);
+        LNV_CHECK_EQ_INT(cp.plane_count, 3u);
+        LNV_CHECK_EQ_INT(cp.width[0], 128u);
+        LNV_CHECK_EQ_INT(cp.height[0], 64u);
+        LNV_CHECK_EQ_INT(cp.width[1], 64u);
+        LNV_CHECK_EQ_INT(cp.height[1], 32u);
+
+        if (count == 0u) {
+            lnv_media_video_frame_retain(f);
+            first_retained = f;
+        }
+        lnv_media_video_frame_release(f);
+        count++;
+    }
+    LNV_CHECK_EQ_INT(count, expected_frames);
+
+    if (run_1000_seeks) {
+        /* FAST keyframe seek: target 600 ms must land on frame 15 (500 ms). */
+        int64_t act = -1;
+        LnvMediaVideoFrame *kf = NULL;
+        LnvMediaVideoFrameInfo kfi;
+        LNV_CHECK_EQ_INT(lnv_media_video_decoder_seek(dec, 600000000LL, LNV_MEDIA_SEEK_FAST, &act), LNV_OK);
+        LNV_CHECK(act >= 490000000LL && act <= 510000000LL);
+        LNV_REQUIRE(lnv_media_video_decoder_read_frame(dec, &kf) == LNV_OK && kf != NULL);
+        LNV_CHECK_EQ_INT(lnv_media_video_frame_info(kf, &kfi), LNV_OK);
+        LNV_CHECK(kfi.is_keyframe);
+        lnv_media_video_frame_release(kf);
+
+        /* 1,000 deterministic pseudo-random EXACT seeks: PTS error <= 1 frame (33.34 ms @ 30 fps). */
+        {
+            uint32_t rng = 0x12345678u;
+            uint32_t s;
+            int64_t max_err = 0;
+            const int64_t one_frame_ns = 34000000LL;
+            const int64_t max_pts_ns = (int64_t)(expected_frames - 1u) * 33333333LL;
+            for (s = 0u; s < 1000u; ++s) {
+                int64_t target_ns;
+                int64_t landed_ns = -1;
+                int64_t err;
+                LnvMediaVideoFrame *sf = NULL;
+                LnvMediaVideoFrameInfo sfi;
+                rng = rng * 1664525u + 1013904223u;
+                target_ns = (int64_t)((uint64_t)(rng >> 4) % (uint64_t)(max_pts_ns + 1LL));
+                LNV_REQUIRE(lnv_media_video_decoder_seek(dec, target_ns, LNV_MEDIA_SEEK_EXACT, &landed_ns) == LNV_OK);
+                LNV_REQUIRE(lnv_media_video_decoder_read_frame(dec, &sf) == LNV_OK && sf != NULL);
+                LNV_CHECK_EQ_INT(lnv_media_video_frame_info(sf, &sfi), LNV_OK);
+                LNV_CHECK_EQ_INT(sfi.pts_ns, landed_ns);
+                err = landed_ns >= target_ns ? (landed_ns - target_ns) : (target_ns - landed_ns);
+                if (err > max_err) max_err = err;
+                lnv_media_video_frame_release(sf);
+            }
+            LNV_CHECK(max_err <= one_frame_ns);
+        }
+    }
+
+    lnv_media_video_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+
+    /* Retained frame stays valid AFTER decoder and source are destroyed! */
+    LNV_REQUIRE(first_retained != NULL);
+#if defined(LNV_HAS_RENDER2D)
+    if (gpu != NULL && r2d_v != NULL) {
+        verify_frame_render2d_(ctx, gpu, (LnvRender2D *)r2d_v, rt, rb, first_retained);
+    }
+#else
+    (void)gpu; (void)r2d_v; (void)rt; (void)rb;
+#endif
+    lnv_media_video_frame_release(first_retained);
+}
+
+static void test_media_video_dav1d_and_render(void)
+{
+#if !defined(LNV_TEST_MEDIA_DAV1D)
+    printf("  SKIP media.video.dav1d_and_render: LNV_MEDIA_CODEC_AV1=OFF\n");
+    return;
+#else
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *gpu = NULL;
+    void *r2d = NULL;
+    LnvGpuTexture rt = {0};
+    LnvGpuBuffer rb = {0};
+    LnvAllocStats st;
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+#if defined(LNV_HAS_RENDER2D)
+    gpu = create_test_gpu_(ctx, false);
+    if (gpu != NULL) {
+        LnvRender2D *r = NULL;
+        LnvGpuTextureDesc td;
+        LnvGpuBufferDesc bd;
+        if (lnv_render2d_create(gpu, NULL, &r) == LNV_OK) {
+            r2d = r;
+            memset(&td, 0, sizeof(td));
+            td.size = (uint32_t)sizeof(td);
+            td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+            td.width = 128u;
+            td.height = 64u;
+            td.mip_levels = 1u;
+            td.sample_count = 1u;
+            td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+            LNV_REQUIRE(lnv_gpu_texture_create(gpu, &td, NULL, &rt) == LNV_OK);
+            memset(&bd, 0, sizeof(bd));
+            bd.size = (uint32_t)sizeof(bd);
+            bd.byte_size = 512u * 64u;
+            bd.usage = LNV_GPU_BUFFER_COPY_DST;
+            bd.memory = LNV_GPU_MEMORY_READBACK;
+            LNV_REQUIRE(lnv_gpu_buffer_create(gpu, &bd, NULL, &rb) == LNV_OK);
+        }
+    }
+#endif
+
+    test_av1_fixture_(ctx, "av1_bt709_8bit_gop15.ivf", "ivf", 30u, LNV_YUV_LAYOUT_I420,
+                      LNV_COLOR_MATRIX_BT709, true, gpu, r2d, rt, rb);
+    test_av1_fixture_(ctx, "av1_bt601_8bit_gop15.mp4", "mp4", 30u, LNV_YUV_LAYOUT_I420,
+                      LNV_COLOR_MATRIX_BT601, true, gpu, r2d, rt, rb);
+    test_av1_fixture_(ctx, "av1_bt709_10bit_gop15.ivf", "ivf", 15u, LNV_YUV_LAYOUT_I420_10LE,
+                      LNV_COLOR_MATRIX_BT709, false, gpu, r2d, rt, rb);
+
+#if defined(LNV_HAS_RENDER2D)
+    if (gpu != NULL) {
+        (void)lnv_gpu_wait_idle(gpu);
+        if (rb.id != 0u) lnv_gpu_buffer_destroy(gpu, rb);
+        if (rt.id != 0u) lnv_gpu_texture_destroy(gpu, rt);
+        if (r2d != NULL) lnv_render2d_destroy((LnvRender2D *)r2d);
+        lnv_gpu_device_destroy(gpu);
+    }
+#endif
+    lnv_context_destroy(ctx);
+
+    lnv_tracking_allocator_stats(&tracker, &st);
+    LNV_CHECK_EQ_INT(st.live_bytes, (uint64_t)0);
+    LNV_CHECK_EQ_INT(st.live_count, (uint64_t)0);
+    lnv_tracking_allocator_destroy(&tracker);
+#endif
+}
+
+/* ---- 3. Untrusted container limits (0x0, >8192, >32 MiB packet, >64 tracks) ----------------- */
+
+static void wr_u16le_(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void wr_u32le_(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+static void wr_u32be_(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+
+static void test_media_video_untrusted_limits(void)
+{
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    uint8_t ivf[64];
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+
+    /* 0x0 dimensions -> LNV_ERR_INVALID_DATA */
+    memset(ivf, 0, sizeof(ivf));
+    memcpy(ivf, "DKIF", 4);
+    wr_u16le_(ivf + 6, 32u);
+    memcpy(ivf + 8, "AV01", 4);
+    wr_u16le_(ivf + 12, 0u);
+    wr_u16le_(ivf + 14, 64u);
+    wr_u32le_(ivf + 16, 30u);
+    wr_u32le_(ivf + 20, 1u);
+    LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, ivf, sizeof(ivf), NULL, &src), LNV_ERR_INVALID_DATA);
+
+    /* > 8192 dimensions -> LNV_ERR_LIMIT_EXCEEDED */
+    wr_u16le_(ivf + 12, 9000u);
+    LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, ivf, sizeof(ivf), NULL, &src), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* 8192x8192 exceeds 8K UHD pixel budget (8192 * 4320 = 35,389,440 px) -> rejected at demux open! */
+    wr_u16le_(ivf + 12, 8192u);
+    wr_u16le_(ivf + 14, 8192u);
+    LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, ivf, sizeof(ivf), NULL, &src), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* 8192x4320 (8K UHD landscape) and 4320x8192 (8K portrait) are within the pixel cap -> accepted at demux open. */
+    wr_u16le_(ivf + 12, 8192u);
+    wr_u16le_(ivf + 14, 4320u);
+    wr_u32le_(ivf + 32, 4u); /* 32B IVF header + 12B frame header + 4B payload = 48B */
+    LNV_CHECK_OK(lnv_media_source_open_memory(ctx, ivf, 48u, NULL, &src));
+    lnv_media_source_destroy(src);
+    src = NULL;
+    wr_u16le_(ivf + 12, 4320u);
+    wr_u16le_(ivf + 14, 8192u);
+    LNV_CHECK_OK(lnv_media_source_open_memory(ctx, ivf, 48u, NULL, &src));
+    lnv_media_source_destroy(src);
+    src = NULL;
+
+    /* > 32 MiB packet -> LNV_ERR_LIMIT_EXCEEDED */
+    wr_u16le_(ivf + 12, 128u);
+    wr_u16le_(ivf + 14, 64u);
+    wr_u32le_(ivf + 32, 33u * 1024u * 1024u);
+    LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, ivf, sizeof(ivf), NULL, &src), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* MP4 with 70 tracks (> LNV_MEDIA_MAX_TRACKS=64): keep first 64, set tracks_truncated = true (RFC-0019 §3.1). */
+    {
+        /* Load our valid AV1 MP4, find moov, and append 69 minimal subtitle trak boxes inside moov. */
+        char path[512];
+        FILE *fp;
+        uint8_t *orig = NULL;
+        long orig_len = 0;
+        fixture_path_(path, sizeof(path), "av1_bt601_8bit_gop15.mp4");
+        fp = fopen(path, "rb");
+        LNV_REQUIRE(fp != NULL);
+        fseek(fp, 0, SEEK_END);
+        orig_len = ftell(fp);
+        fseek(fp, 0, SEEK_SET);
+        orig = (uint8_t *)malloc((size_t)orig_len);
+        LNV_REQUIRE(orig != NULL && fread(orig, 1u, (size_t)orig_len, fp) == (size_t)orig_len);
+        fclose(fp);
+
+        /* Minimal valid empty trak box (8-byte header) x 69 appended to moov if moov is at end, or build synthetic MP4. */
+        {
+            /* Build a tiny valid MP4 with ftyp + moov containing 1 video trak + 69 minimal empty traks (total 70). */
+            /* Copy original MP4's ftyp + moov (shifted? Better: copy original MP4's mdat offsets intact by putting moov at end!). */
+            uint32_t moov_off = 0u, moov_sz = 0u;
+            uint32_t p = 0u;
+            while (p + 8u <= (uint32_t)orig_len) {
+                uint32_t bsz = ((uint32_t)orig[p] << 24) | ((uint32_t)orig[p + 1] << 16) |
+                               ((uint32_t)orig[p + 2] << 8) | (uint32_t)orig[p + 3];
+                if (bsz < 8u || p + bsz > (uint32_t)orig_len) break;
+                if (memcmp(orig + p + 4u, "moov", 4) == 0) {
+                    moov_off = p;
+                    moov_sz = bsz;
+                    break;
+                }
+                p += bsz;
+            }
+            LNV_REQUIRE(moov_sz > 8u);
+            /* Move moov to the end so mdat byte offsets stay unchanged! Put 'free' over old moov. */
+            {
+                const uint32_t extra_traks = 69u;
+                const uint32_t extra_bytes = extra_traks * 8u;
+                size_t total = (size_t)orig_len + (size_t)moov_sz + (size_t)extra_bytes;
+                uint8_t *buf = (uint8_t *)malloc(total);
+                uint32_t k;
+                LNV_REQUIRE(buf != NULL);
+                memcpy(buf, orig, (size_t)orig_len);
+                memcpy(buf + moov_off + 4u, "free", 4);
+                memcpy(buf + orig_len, orig + moov_off, moov_sz);
+                wr_u32be_(buf + orig_len, moov_sz + extra_bytes);
+                for (k = 0u; k < extra_traks; ++k) {
+                    uint8_t *tp = buf + orig_len + moov_sz + k * 8u;
+                    wr_u32be_(tp, 8u);
+                    memcpy(tp + 4u, "trak", 4);
+                }
+                LNV_REQUIRE(lnv_media_source_open_memory(ctx, buf, total, NULL, &src) == LNV_OK);
+                {
+                    LnvMediaSourceInfo si;
+                    LnvMediaVideoTrackInfo vti;
+                    LNV_CHECK_EQ_INT(lnv_media_source_info(src, &si), LNV_OK);
+                    LNV_CHECK(si.tracks_truncated);
+                    LNV_CHECK_EQ_INT(si.video_track_count, 1u);
+                    LNV_CHECK_EQ_INT(lnv_media_source_video_track_info(src, 64u, &vti), LNV_ERR_NOT_FOUND);
+                }
+                lnv_media_source_destroy(src);
+                free(buf);
+            }
+        }
+        free(orig);
+    }
+
+    lnv_context_destroy(ctx);
+}
+
+/* ---- 3b. MP4 sample-table mid-read failure + strict tracking allocator regression ----------- */
+
+typedef struct ShortReadFile_ {
+    const uint8_t *data;
+    size_t         size;
+    size_t         fail_at;
+    size_t         pos;
+} ShortReadFile_;
+
+typedef struct ShortReadFsCtx_ {
+    const uint8_t *data;
+    size_t         size;
+    size_t         fail_at;
+    ShortReadFile_ file;
+    bool           in_use;
+} ShortReadFsCtx_;
+
+static LnvResult srfs_open_read_(void *user, const char *path, LnvFile **out_file)
+{
+    ShortReadFsCtx_ *c = (ShortReadFsCtx_ *)user;
+    (void)path;
+    if (c->in_use) return LNV_ERR_BUSY;
+    c->in_use = true;
+    c->file.data = c->data;
+    c->file.size = c->size;
+    c->file.fail_at = c->fail_at;
+    c->file.pos = 0u;
+    *out_file = (LnvFile *)&c->file;
+    return LNV_OK;
+}
+
+static LnvResult srfs_read_(void *user, LnvFile *file, void *dst, size_t size, size_t *out_read)
+{
+    ShortReadFile_ *f = (ShortReadFile_ *)file;
+    size_t avail;
+    (void)user;
+    if (f->pos >= f->fail_at) {
+        *out_read = 0u;
+        return LNV_ERR_IO;
+    }
+    avail = f->fail_at - f->pos;
+    if (avail > size) avail = size;
+    memcpy(dst, f->data + f->pos, avail);
+    f->pos += avail;
+    *out_read = avail;
+    return LNV_OK;
+}
+
+static LnvResult srfs_size_(void *user, LnvFile *file, uint64_t *out_size)
+{
+    ShortReadFile_ *f = (ShortReadFile_ *)file;
+    (void)user;
+    *out_size = (uint64_t)f->size;
+    return LNV_OK;
+}
+
+static void srfs_close_(void *user, LnvFile *file)
+{
+    ShortReadFsCtx_ *c = (ShortReadFsCtx_ *)user;
+    (void)file;
+    c->in_use = false;
+}
+
+static LnvResult srfs_seek_(void *user, LnvFile *file, uint64_t offset)
+{
+    ShortReadFile_ *f = (ShortReadFile_ *)file;
+    (void)user;
+    if (offset > (uint64_t)f->size) return LNV_ERR_INVALID_ARGUMENT;
+    f->pos = (size_t)offset;
+    return LNV_OK;
+}
+
+/* Build a minimal MP4 with stts, ctts, stsc, stco, stss (4 entries each) and record mid-box offsets. */
+static size_t build_5table_mp4_(uint8_t *out, size_t cap, size_t mid_offsets[5])
+{
+    uint8_t *p = out;
+    uint8_t *moov, *trak, *mdia, *minf, *stbl;
+    uint8_t *b;
+    uint32_t i;
+    (void)cap;
+
+    /* ftyp (20 bytes) */
+    wr_u32be_(p, 20u); memcpy(p + 4, "ftypisom", 8); wr_u32be_(p + 12, 0u); memcpy(p + 16, "isom", 4);
+    p += 20u;
+
+    /* moov -> trak -> mdia -> (hdlr + minf -> stbl -> (stts, ctts, stsc, stco, stss)) */
+    moov = p; memcpy(p + 4, "moov", 4); p += 8u;
+    trak = p; memcpy(p + 4, "trak", 4); p += 8u;
+    mdia = p; memcpy(p + 4, "mdia", 4); p += 8u;
+
+    /* hdlr: vide (32 bytes) */
+    b = p; memset(p, 0, 32u); wr_u32be_(p, 32u); memcpy(p + 4, "hdlr", 4); memcpy(p + 16, "vide", 4); p += 32u;
+
+    minf = p; memcpy(p + 4, "minf", 4); p += 8u;
+    stbl = p; memcpy(p + 4, "stbl", 4); p += 8u;
+
+    /* 0: stts (8 + 8 + 4*8 = 48 bytes) */
+    b = p; wr_u32be_(p, 48u); memcpy(p + 4, "stts", 4); wr_u32be_(p + 8, 0u); wr_u32be_(p + 12, 4u); p += 16u;
+    for (i = 0u; i < 4u; ++i) { wr_u32be_(p, 1u); wr_u32be_(p + 4, 1000u); p += 8u; }
+    mid_offsets[0] = (size_t)(b - out) + 16u + 16u; /* after 2 of 4 entries */
+
+    /* 1: ctts (8 + 8 + 4*8 = 48 bytes) */
+    b = p; wr_u32be_(p, 48u); memcpy(p + 4, "ctts", 4); wr_u32be_(p + 8, 0u); wr_u32be_(p + 12, 4u); p += 16u;
+    for (i = 0u; i < 4u; ++i) { wr_u32be_(p, 1u); wr_u32be_(p + 4, 0u); p += 8u; }
+    mid_offsets[1] = (size_t)(b - out) + 16u + 16u;
+
+    /* 2: stsc (8 + 8 + 4*12 = 64 bytes) */
+    b = p; wr_u32be_(p, 64u); memcpy(p + 4, "stsc", 4); wr_u32be_(p + 8, 0u); wr_u32be_(p + 12, 4u); p += 16u;
+    for (i = 0u; i < 4u; ++i) { wr_u32be_(p, i + 1u); wr_u32be_(p + 4, 1u); wr_u32be_(p + 8, 1u); p += 12u; }
+    mid_offsets[2] = (size_t)(b - out) + 16u + 24u;
+
+    /* 3: stco (8 + 8 + 4*4 = 32 bytes) */
+    b = p; wr_u32be_(p, 32u); memcpy(p + 4, "stco", 4); wr_u32be_(p + 8, 0u); wr_u32be_(p + 12, 4u); p += 16u;
+    for (i = 0u; i < 4u; ++i) { wr_u32be_(p, 16u); p += 4u; }
+    mid_offsets[3] = (size_t)(b - out) + 16u + 8u;
+
+    /* 4: stss (8 + 8 + 4*4 = 32 bytes) */
+    b = p; wr_u32be_(p, 32u); memcpy(p + 4, "stss", 4); wr_u32be_(p + 8, 0u); wr_u32be_(p + 12, 4u); p += 16u;
+    for (i = 0u; i < 4u; ++i) { wr_u32be_(p, i + 1u); p += 4u; }
+    mid_offsets[4] = (size_t)(b - out) + 16u + 8u;
+
+    wr_u32be_(stbl, (uint32_t)(p - stbl));
+    wr_u32be_(minf, (uint32_t)(p - minf));
+    wr_u32be_(mdia, (uint32_t)(p - mdia));
+    wr_u32be_(trak, (uint32_t)(p - trak));
+    wr_u32be_(moov, (uint32_t)(p - moov));
+    return (size_t)(p - out);
+}
+
+static void test_media_video_mp4_short_read_alloc_size(void)
+{
+    uint8_t mp4[512];
+    size_t mid_offsets[5] = {0u, 0u, 0u, 0u, 0u};
+    size_t mp4_len = build_5table_mp4_(mp4, sizeof(mp4), mid_offsets);
+    uint32_t k;
+
+    for (k = 0u; k < 5u; ++k) {
+        LnvTrackingAllocator tracker;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        ShortReadFsCtx_ fsc;
+        LnvFileSystem fs;
+        LnvMediaSource *src = NULL;
+        LnvAllocStats st;
+
+        lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+        cd.allocator = &tracker.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+        memset(&fsc, 0, sizeof(fsc));
+        fsc.data = mp4;
+        fsc.size = mp4_len;
+        fsc.fail_at = mid_offsets[k];
+        memset(&fs, 0, sizeof(fs));
+        fs.open_read = srfs_open_read_;
+        fs.read = srfs_read_;
+        fs.size = srfs_size_;
+        fs.close = srfs_close_;
+        fs.seek = srfs_seek_;
+        fs.user = &fsc;
+
+        /* Mid-read failure inside stts/ctts/stsc/stco/stss must reject as INVALID_DATA
+         * and free every allocated table with its exact original byte size (live_bytes == 0). */
+        LNV_CHECK_EQ_INT(lnv_media_source_open_fs(ctx, &fs, "truncated.mp4", NULL, &src), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(src == NULL);
+        lnv_context_destroy(ctx);
+
+        lnv_tracking_allocator_stats(&tracker, &st);
+        LNV_CHECK_EQ_INT(st.live_bytes, (uint64_t)0);
+        LNV_CHECK_EQ_INT(st.live_count, (uint64_t)0);
+        lnv_tracking_allocator_destroy(&tracker);
+    }
+}
+
+/* ---- 4. Windows MF + D3D11 non-MT fallback & Debug-Layer + ASan 1000-frame concurrent test -- */
+
+#if defined(_WIN32) && defined(LNV_HAS_RENDER2D)
+static const GUID K_T_MF_MT_MAJOR     = { 0x48eba18e, 0xf8c9, 0x4687, { 0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f } };
+static const GUID K_T_MF_MT_SUBTYPE   = { 0xf7e34c9a, 0x42e8, 0x4714, { 0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5 } };
+static const GUID K_T_MF_MT_AVG_BR    = { 0x20332624, 0xfb0d, 0x4d9e, { 0xbd, 0x0d, 0xcb, 0xf6, 0x78, 0x6c, 0x10, 0x2e } };
+static const GUID K_T_MF_MT_INTERLACE = { 0xe2724bb8, 0xe676, 0x4806, { 0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd } };
+static const GUID K_T_MF_MT_FSIZE     = { 0x1652c33d, 0xd6b2, 0x4012, { 0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d } };
+static const GUID K_T_MF_MT_FRATE     = { 0xc459a2e8, 0x3d2c, 0x4e44, { 0xb1, 0x32, 0xfe, 0xe5, 0x15, 0x6c, 0x7b, 0xb0 } };
+static const GUID K_T_MF_MT_PAR       = { 0xc6376a1e, 0x8d0a, 0x4027, { 0xbe, 0x45, 0x6d, 0x9a, 0x0a, 0xd3, 0x9b, 0xb6 } };
+static const GUID K_T_MF_VID          = { 0x73646976, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+static const GUID K_T_MF_H264         = { 0x34363248, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+static const GUID K_T_MF_NV12         = { 0x3231564e, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+static const GUID K_T_IID_ID3D10MT    = { 0x9b7e4e00, 0x342c, 0x4106, { 0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0 } };
+
+typedef HRESULT (WINAPI *PFN_T_MFStartup_)(ULONG, DWORD);
+typedef HRESULT (WINAPI *PFN_T_MFShutdown_)(void);
+typedef HRESULT (WINAPI *PFN_T_MFCreateMediaType_)(IMFMediaType **);
+typedef HRESULT (WINAPI *PFN_T_MFCreateSample_)(IMFSample **);
+typedef HRESULT (WINAPI *PFN_T_MFCreateMemoryBuffer_)(DWORD, IMFMediaBuffer **);
+typedef HRESULT (WINAPI *PFN_T_MFCreateSinkWriterFromURL_)(LPCWSTR, IMFByteStream *, IMFAttributes *, IMFSinkWriter **);
+
+/* Synthesize a tiny runtime-only H.264 MP4 via built-in Windows IMFSinkWriter (ADR-0008 OQ-3: zero repo files). */
+static bool synth_win_h264_mp4_(const wchar_t *out_wpath)
+{
+    HMODULE h_plat = LoadLibraryW(L"mfplat.dll");
+    HMODULE h_rw = LoadLibraryW(L"mfreadwrite.dll");
+    PFN_T_MFStartup_ pStartup;
+    PFN_T_MFShutdown_ pShutdown;
+    PFN_T_MFCreateMediaType_ pCreateMT;
+    PFN_T_MFCreateSample_ pCreateSample;
+    PFN_T_MFCreateMemoryBuffer_ pCreateBuf;
+    PFN_T_MFCreateSinkWriterFromURL_ pCreateSW;
+    IMFSinkWriter *sw = NULL;
+    IMFMediaType *out_mt = NULL, *in_mt = NULL;
+    DWORD stream_idx = 0u;
+    bool ok = false;
+    HRESULT co_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+
+    if (h_plat == NULL || h_rw == NULL) goto done;
+    pStartup = (PFN_T_MFStartup_)(void *)GetProcAddress(h_plat, "MFStartup");
+    pShutdown = (PFN_T_MFShutdown_)(void *)GetProcAddress(h_plat, "MFShutdown");
+    pCreateMT = (PFN_T_MFCreateMediaType_)(void *)GetProcAddress(h_plat, "MFCreateMediaType");
+    pCreateSample = (PFN_T_MFCreateSample_)(void *)GetProcAddress(h_plat, "MFCreateSample");
+    pCreateBuf = (PFN_T_MFCreateMemoryBuffer_)(void *)GetProcAddress(h_plat, "MFCreateMemoryBuffer");
+    pCreateSW = (PFN_T_MFCreateSinkWriterFromURL_)(void *)GetProcAddress(h_rw, "MFCreateSinkWriterFromURL");
+    if (!pStartup || !pShutdown || !pCreateMT || !pCreateSample || !pCreateBuf || !pCreateSW) goto done;
+    if (FAILED(pStartup(MF_VERSION, MFSTARTUP_FULL))) goto done;
+    DeleteFileW(out_wpath);
+
+    if (SUCCEEDED(pCreateSW(out_wpath, NULL, NULL, &sw)) && sw != NULL &&
+        SUCCEEDED(pCreateMT(&out_mt)) && SUCCEEDED(pCreateMT(&in_mt))) {
+        const uint32_t W = 128u, H = 64u, FPS = 30u, NF = 30u;
+        const UINT64 fsz = ((UINT64)W << 32) | (UINT64)H;
+        const UINT64 frt = ((UINT64)FPS << 32) | 1ULL;
+        const UINT64 par = (1ULL << 32) | 1ULL;
+        const LONGLONG dur = 10000000LL / (LONGLONG)FPS;
+
+        IMFMediaType_SetGUID(out_mt, &K_T_MF_MT_MAJOR, &K_T_MF_VID);
+        IMFMediaType_SetGUID(out_mt, &K_T_MF_MT_SUBTYPE, &K_T_MF_H264);
+        IMFMediaType_SetUINT32(out_mt, &K_T_MF_MT_AVG_BR, 400000u);
+        IMFMediaType_SetUINT32(out_mt, &K_T_MF_MT_INTERLACE, 2u); /* progressive */
+        IMFMediaType_SetUINT64(out_mt, &K_T_MF_MT_FSIZE, fsz);
+        IMFMediaType_SetUINT64(out_mt, &K_T_MF_MT_FRATE, frt);
+        IMFMediaType_SetUINT64(out_mt, &K_T_MF_MT_PAR, par);
+
+        IMFMediaType_SetGUID(in_mt, &K_T_MF_MT_MAJOR, &K_T_MF_VID);
+        IMFMediaType_SetGUID(in_mt, &K_T_MF_MT_SUBTYPE, &K_T_MF_NV12);
+        IMFMediaType_SetUINT32(in_mt, &K_T_MF_MT_INTERLACE, 2u);
+        IMFMediaType_SetUINT64(in_mt, &K_T_MF_MT_FSIZE, fsz);
+        IMFMediaType_SetUINT64(in_mt, &K_T_MF_MT_FRATE, frt);
+        IMFMediaType_SetUINT64(in_mt, &K_T_MF_MT_PAR, par);
+
+        if (SUCCEEDED(IMFSinkWriter_AddStream(sw, out_mt, &stream_idx)) &&
+            SUCCEEDED(IMFSinkWriter_SetInputMediaType(sw, stream_idx, in_mt, NULL)) &&
+            SUCCEEDED(IMFSinkWriter_BeginWriting(sw))) {
+            uint32_t fi;
+            ok = true;
+            for (fi = 0u; fi < NF && ok; ++fi) {
+                IMFSample *smp = NULL;
+                IMFMediaBuffer *mb = NULL;
+                BYTE *ptr = NULL;
+                const DWORD nv12_sz = W * H + (W * H) / 2u;
+                if (FAILED(pCreateSample(&smp)) || FAILED(pCreateBuf(nv12_sz, &mb))) {
+                    ok = false;
+                } else if (SUCCEEDED(IMFMediaBuffer_Lock(mb, &ptr, NULL, NULL))) {
+                    /* Solid BT.709 gray-to-white ramp across frames */
+                    uint8_t yv = (uint8_t)(40u + (fi * 6u));
+                    memset(ptr, yv, W * H);
+                    memset(ptr + W * H, 128u, (W * H) / 2u);
+                    IMFMediaBuffer_Unlock(mb);
+                    IMFMediaBuffer_SetCurrentLength(mb, nv12_sz);
+                    IMFSample_AddBuffer(smp, mb);
+                    IMFSample_SetSampleTime(smp, (LONGLONG)fi * dur);
+                    IMFSample_SetSampleDuration(smp, dur);
+                    if (FAILED(IMFSinkWriter_WriteSample(sw, stream_idx, smp))) ok = false;
+                } else {
+                    ok = false;
+                }
+                if (mb != NULL) IMFMediaBuffer_Release(mb);
+                if (smp != NULL) IMFSample_Release(smp);
+            }
+            if (ok && FAILED(IMFSinkWriter_Finalize(sw))) ok = false;
+        }
+    }
+    if (in_mt != NULL) IMFMediaType_Release(in_mt);
+    if (out_mt != NULL) IMFMediaType_Release(out_mt);
+    if (sw != NULL) IMFSinkWriter_Release(sw);
+    pShutdown();
+done:
+    if (h_rw != NULL) FreeLibrary(h_rw);
+    if (h_plat != NULL) FreeLibrary(h_plat);
+    if (co_hr == S_OK || co_hr == S_FALSE) CoUninitialize();
+    return ok;
+}
+
+typedef struct StressWorker_ {
+    LnvMediaVideoDecoder *dec;
+    LnvMutex              mtx;
+    LnvCondVar            cv_prod;
+    LnvCondVar            cv_cons;
+    LnvMediaVideoFrame   *slot;
+    bool                  done;
+    LnvResult             err;
+    uint32_t              target_frames;
+    uint32_t              produced;
+} StressWorker_;
+
+static void stress_decode_worker_(void *user)
+{
+    StressWorker_ *w = (StressWorker_ *)user;
+    while (w->produced < w->target_frames) {
+        LnvMediaVideoFrame *f = NULL;
+        LnvResult r = lnv_media_video_decoder_read_frame(w->dec, &f);
+        if (r != LNV_OK) {
+            lnv_mutex_lock(&w->mtx);
+            w->err = r;
+            w->done = true;
+            lnv_cond_signal(&w->cv_cons);
+            lnv_mutex_unlock(&w->mtx);
+            return;
+        }
+        if (f == NULL) {
+            r = lnv_media_video_decoder_seek(w->dec, 0, LNV_MEDIA_SEEK_FAST, NULL);
+            if (r != LNV_OK) {
+                lnv_mutex_lock(&w->mtx);
+                w->err = r;
+                w->done = true;
+                lnv_cond_signal(&w->cv_cons);
+                lnv_mutex_unlock(&w->mtx);
+                return;
+            }
+            continue;
+        }
+        lnv_mutex_lock(&w->mtx);
+        while (w->slot != NULL) lnv_cond_wait(&w->cv_prod, &w->mtx);
+        w->slot = f;
+        w->produced++;
+        lnv_cond_signal(&w->cv_cons);
+        lnv_mutex_unlock(&w->mtx);
+    }
+    lnv_mutex_lock(&w->mtx);
+    w->done = true;
+    lnv_cond_signal(&w->cv_cons);
+    lnv_mutex_unlock(&w->mtx);
+}
+
+static void test_media_video_win_mf_d3d11_stress(void)
+{
+    wchar_t tmp_dir[MAX_PATH];
+    wchar_t wpath[MAX_PATH];
+    char utf8_path[MAX_PATH * 3];
+    LnvContext *ctx = NULL;
+
+    LNV_REQUIRE(GetTempPathW(MAX_PATH, tmp_dir) > 0u);
+    swprintf(wpath, MAX_PATH, L"%slnv_t4_med02_h264_%lu.mp4", tmp_dir, (unsigned long)GetCurrentProcessId());
+    if (!synth_win_h264_mp4_(wpath)) {
+        printf("  SKIP media.video.win_mf_d3d11_stress: IMFSinkWriter H.264 encoder unavailable\n");
+        return;
+    }
+    LNV_REQUIRE(WideCharToMultiByte(CP_UTF8, 0, wpath, -1, utf8_path, (int)sizeof(utf8_path), NULL, NULL) > 0);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+
+    /* A. Embedded non-MT host D3D11 device: MUST NOT enable MT and MUST report DEVICE_NOT_MULTITHREAD (RFC-0019 §1.4). */
+    {
+        ID3D11Device *hdev = NULL;
+        ID3D11DeviceContext *hctx = NULL;
+        ID3D10Multithread *hmt = NULL;
+        D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+        LnvGpuD3D11Import imp;
+        LnvGpuDevice *imp_gpu = NULL;
+        LnvMediaSource *src = NULL;
+        LnvMediaVideoDecoderDesc vd;
+        LnvMediaVideoDecoder *dec = NULL;
+        LnvMediaVideoDecodeInfo di;
+        LnvMediaVideoFrame *f = NULL;
+
+        LNV_REQUIRE(SUCCEEDED(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0u, &fl, 1u,
+                                                D3D11_SDK_VERSION, &hdev, NULL, &hctx)));
+        LNV_REQUIRE(SUCCEEDED(ID3D11Device_QueryInterface(hdev, &K_T_IID_ID3D10MT, (void **)&hmt)));
+        LNV_CHECK(ID3D10Multithread_GetMultithreadProtected(hmt) == FALSE);
+
+        memset(&imp, 0, sizeof(imp));
+        imp.size = (uint32_t)sizeof(imp);
+        imp.device = hdev;
+        imp.immediate_context = hctx;
+        LNV_REQUIRE(lnv_gpu_device_import_d3d11(ctx, &imp, NULL, &imp_gpu) == LNV_OK);
+        LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, utf8_path, NULL, &src) == LNV_OK);
+
+        vd = lnv_media_video_decoder_desc_default();
+        vd.gpu = imp_gpu;
+        vd.prefer_hardware = true;
+        vd.allow_software_fallback = true;
+        LNV_REQUIRE(lnv_media_video_decoder_create(src, &vd, &dec) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_video_decoder_info(dec, &di), LNV_OK);
+        LNV_CHECK(!di.hardware_active);
+        LNV_CHECK(!di.zero_copy_active);
+        LNV_CHECK_EQ_INT(di.fallback_reason, LNV_MEDIA_HW_FALLBACK_DEVICE_NOT_MULTITHREAD);
+        LNV_CHECK(ID3D10Multithread_GetMultithreadProtected(hmt) == FALSE);
+
+        LNV_REQUIRE(lnv_media_video_decoder_read_frame(dec, &f) == LNV_OK && f != NULL);
+        {
+            LnvMediaVideoCpuPlanes cp;
+            LNV_CHECK_EQ_INT(lnv_media_video_frame_cpu_planes(f, &cp), LNV_OK);
+            LNV_CHECK_EQ_INT(cp.plane_count, 2u);
+        }
+        lnv_media_video_frame_release(f);
+        lnv_media_video_decoder_destroy(dec);
+        lnv_media_source_destroy(src);
+        lnv_gpu_device_destroy(imp_gpu);
+        ID3D10Multithread_Release(hmt);
+        ID3D11DeviceContext_Release(hctx);
+        ID3D11Device_Release(hdev);
+    }
+
+    /* B. D3D11 Debug Layer + ASan 1,000-frame concurrent MF DXVA decode & Render2D YUV render stress (RFC-0019 §1.4). */
+    {
+        LnvGpuDevice *gpu = create_test_gpu_(ctx, true);
+        LNV_REQUIRE(gpu != NULL);
+        {
+            LnvGpuCaps gcaps;
+            LnvRender2D *r2d = NULL;
+            LnvGpuTexture rt = {0};
+            LnvGpuTextureDesc rtd;
+            LnvMediaSource *src = NULL;
+            LnvMediaVideoDecoderDesc vd;
+            LnvMediaVideoDecoder *dec = NULL;
+            LnvMediaVideoDecodeInfo di;
+            ID3D11Texture2D *transit_nv12 = NULL;
+            LnvGpuTexture ty = {0}, tuv = {0};
+            LnvGpuTexture cpu_ty = {0}, cpu_tuv = {0};
+            StressWorker_ sw;
+            LnvThread *th = NULL;
+            uint32_t rendered = 0u;
+            uint32_t gpu_frames = 0u;
+
+            lnv_gpu_device_caps(gpu, &gcaps);
+            printf("  win_mf_d3d11_stress: adapter='%s' (%s)\n",
+                   gcaps.device_name, gcaps.software ? "WARP" : "hardware");
+
+            LNV_REQUIRE(lnv_render2d_create(gpu, NULL, &r2d) == LNV_OK);
+            memset(&rtd, 0, sizeof(rtd));
+            rtd.size = (uint32_t)sizeof(rtd);
+            rtd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+            rtd.width = 128u;
+            rtd.height = 64u;
+            rtd.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+            LNV_REQUIRE(lnv_gpu_texture_create(gpu, &rtd, NULL, &rt) == LNV_OK);
+
+            /* 1-slice NV12 transit texture for GPU zero-copy presentation (ADR-0008, RFC-0019 §2.2). */
+            {
+                D3D11_TEXTURE2D_DESC nd;
+                LnvGpuD3D11TexturePlaneImport pi;
+                memset(&nd, 0, sizeof(nd));
+                nd.Width = 128u;
+                nd.Height = 64u;
+                nd.MipLevels = 1u;
+                nd.ArraySize = 1u;
+                nd.Format = DXGI_FORMAT_NV12;
+                nd.SampleDesc.Count = 1u;
+                nd.Usage = D3D11_USAGE_DEFAULT;
+                nd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                LNV_REQUIRE(SUCCEEDED(ID3D11Device_CreateTexture2D(lnv_gpu_d3d11_device(gpu), &nd, NULL, &transit_nv12)));
+                memset(&pi, 0, sizeof(pi));
+                pi.size = (uint32_t)sizeof(pi);
+                pi.texture = transit_nv12;
+                pi.plane_index = 0u;
+                pi.view_format = LNV_GPU_FORMAT_R8_UNORM;
+                LNV_REQUIRE(lnv_gpu_texture_import_d3d11_plane(gpu, &pi, &ty) == LNV_OK);
+                pi.plane_index = 1u;
+                pi.view_format = LNV_GPU_FORMAT_RG8_UNORM;
+                LNV_REQUIRE(lnv_gpu_texture_import_d3d11_plane(gpu, &pi, &tuv) == LNV_OK);
+            }
+            {
+                LnvGpuTextureDesc ptd;
+                memset(&ptd, 0, sizeof(ptd));
+                ptd.size = (uint32_t)sizeof(ptd);
+                ptd.format = LNV_GPU_FORMAT_R8_UNORM;
+                ptd.width = 128u;
+                ptd.height = 64u;
+                ptd.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+                LNV_REQUIRE(lnv_gpu_texture_create(gpu, &ptd, NULL, &cpu_ty) == LNV_OK);
+                ptd.format = LNV_GPU_FORMAT_RG8_UNORM;
+                ptd.width = 64u;
+                ptd.height = 32u;
+                LNV_REQUIRE(lnv_gpu_texture_create(gpu, &ptd, NULL, &cpu_tuv) == LNV_OK);
+            }
+
+            LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, utf8_path, NULL, &src) == LNV_OK);
+            vd = lnv_media_video_decoder_desc_default();
+            vd.gpu = gpu;
+            vd.prefer_hardware = true;
+            vd.allow_software_fallback = true;
+            LNV_REQUIRE(lnv_media_video_decoder_create(src, &vd, &dec) == LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_media_video_decoder_info(dec, &di), LNV_OK);
+            printf("  win_mf_d3d11_stress: detail='%s' hw=%d zc=%d fb=%u\n",
+                   di.detail, di.hardware_active ? 1 : 0, di.zero_copy_active ? 1 : 0, (unsigned)di.fallback_reason);
+
+            /*
+             * Simulate LnvMediaPlayer's exact threading model (RFC-0019 §1.4):
+             *   - Worker thread runs MF DXVA decoding (zero RHI calls)
+             *   - Owner thread concurrently executes CopySubresourceRegion + Render2D YUV draw
+             *     for 1,000 frames on the same ID3D11Device (protected by ID3D10Multithread).
+             * Temporarily clear dec->gpu thread check for the internal worker-thread stress only.
+             */
+            dec->gpu = NULL;
+            memset(&sw, 0, sizeof(sw));
+            sw.dec = dec;
+            sw.target_frames = 1000u;
+            LNV_REQUIRE(lnv_mutex_init(&sw.mtx) == LNV_OK);
+            LNV_REQUIRE(lnv_cond_init(&sw.cv_prod) == LNV_OK);
+            LNV_REQUIRE(lnv_cond_init(&sw.cv_cons) == LNV_OK);
+            LNV_REQUIRE(lnv_thread_create(lnv_context_allocator(ctx), stress_decode_worker_, &sw, "mfstress", &th) == LNV_OK);
+
+            for (;;) {
+                LnvMediaVideoFrame *f = NULL;
+                LnvMediaVideoFrameInfo fi;
+                LnvGpuYuvFrame yf;
+                LnvRender2DTarget tgt;
+                LnvCanvas *cv = NULL;
+
+                lnv_mutex_lock(&sw.mtx);
+                while (sw.slot == NULL && !sw.done) lnv_cond_wait(&sw.cv_cons, &sw.mtx);
+                f = sw.slot;
+                sw.slot = NULL;
+                if (f != NULL) lnv_cond_signal(&sw.cv_prod);
+                else if (sw.done) { lnv_mutex_unlock(&sw.mtx); break; }
+                lnv_mutex_unlock(&sw.mtx);
+
+                LNV_REQUIRE(lnv_media_video_frame_info(f, &fi) == LNV_OK);
+                LNV_REQUIRE(lnv_gpu_begin_frame(gpu, NULL) == LNV_OK);
+                memset(&yf, 0, sizeof(yf));
+                yf.size = (uint32_t)sizeof(yf);
+                yf.plane_count = 2u;
+                yf.layout = LNV_YUV_LAYOUT_NV12;
+                yf.color_space = fi.color_space;
+                yf.width = fi.width;
+                yf.height = fi.height;
+
+                if (fi.is_gpu_backed) {
+                    LnvMediaVideoCpuPlanes dummy_cp;
+                    /* Zero-copy GPU frame must reject implicit CPU readback (RFC-0019 §3.4). */
+                    LNV_CHECK_EQ_INT(lnv_media_video_frame_cpu_planes(f, &dummy_cp), LNV_ERR_UNSUPPORTED);
+                    LNV_CHECK_EQ_INT(lnv_media_mf_frame_copy_d3d11_(f, gpu, transit_nv12), LNV_OK);
+                    yf.planes[0] = ty;
+                    yf.planes[1] = tuv;
+                    gpu_frames++;
+                } else {
+                    LnvMediaVideoCpuPlanes cp;
+                    LnvGpuTextureRegion ry, ruv;
+                    LNV_REQUIRE(lnv_media_video_frame_cpu_planes(f, &cp) == LNV_OK);
+                    memset(&ry, 0, sizeof(ry)); ry.width = 128u; ry.height = 64u;
+                    memset(&ruv, 0, sizeof(ruv)); ruv.width = 64u; ruv.height = 32u;
+                    LNV_CHECK_EQ_INT(lnv_gpu_texture_update(gpu, cpu_ty, &ry, cp.data[0], cp.row_pitch[0]), LNV_OK);
+                    LNV_CHECK_EQ_INT(lnv_gpu_texture_update(gpu, cpu_tuv, &ruv, cp.data[1], cp.row_pitch[1]), LNV_OK);
+                    yf.planes[0] = cpu_ty;
+                    yf.planes[1] = cpu_tuv;
+                }
+
+                memset(&tgt, 0, sizeof(tgt));
+                tgt.size = (uint32_t)sizeof(tgt);
+                tgt.texture = rt;
+                tgt.load = LNV_GPU_LOAD_CLEAR;
+                tgt.clear_color = lnv_color8(0, 0, 0, 255);
+                tgt.content_scale = 1.0f;
+                LNV_REQUIRE(lnv_render2d_begin(r2d, &tgt, &cv) == LNV_OK);
+                lnv_canvas_draw_yuv(cv, &yf, lnv_rect(0.0f, 0.0f, 128.0f, 64.0f),
+                                    lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+                LNV_CHECK_EQ_INT(lnv_render2d_end(r2d, cv, NULL), LNV_OK);
+                LNV_CHECK_EQ_INT(lnv_gpu_end_frame(gpu), LNV_OK);
+
+                lnv_media_video_frame_release(f);
+                rendered++;
+            }
+
+            lnv_thread_join(th);
+            LNV_CHECK_EQ_INT(sw.err, LNV_OK);
+            LNV_CHECK_EQ_INT(rendered, 1000u);
+            printf("  win_mf_d3d11_stress: rendered=%u frames (zero_copy_gpu_frames=%u)\n",
+                   (unsigned)rendered, (unsigned)gpu_frames);
+
+            lnv_cond_destroy(&sw.cv_cons);
+            lnv_cond_destroy(&sw.cv_prod);
+            lnv_mutex_destroy(&sw.mtx);
+
+            dec->gpu = gpu;
+            lnv_media_video_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+
+            (void)lnv_gpu_wait_idle(gpu);
+            lnv_gpu_texture_destroy(gpu, cpu_ty);
+            lnv_gpu_texture_destroy(gpu, cpu_tuv);
+            lnv_gpu_texture_destroy(gpu, ty);
+            lnv_gpu_texture_destroy(gpu, tuv);
+            lnv_gpu_texture_destroy(gpu, rt);
+            lnv_render2d_destroy(r2d);
+            ID3D11Texture2D_Release(transit_nv12);
+            lnv_gpu_device_destroy(gpu);
+        }
+    }
+
+    lnv_context_destroy(ctx);
+    (void)DeleteFileW(wpath);
+}
+#endif /* _WIN32 && LNV_HAS_RENDER2D */
+
+static void test_media_video_ivf_max_pts_no_overflow(void)
+{
+    /* Regression test for UBSan signed integer overflow at media_video_demux.c:358
+     * (pts_ns == INT64_MAX + duration_ns) discovered by fuzz_media_video_container. */
+    uint8_t ivf[32 + 12 + 4];
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaVideoTrackInfo vti;
+
+    memset(ivf, 0, sizeof(ivf));
+    memcpy(ivf + 0, "DKIF", 4);
+    ivf[6] = 32u; /* header length = 32 */
+    memcpy(ivf + 8, "AV01", 4);
+    ivf[12] = 64u; /* width = 64 */
+    ivf[14] = 64u; /* height = 64 */
+    ivf[16] = 30u; /* rate = 30 */
+    ivf[20] = 1u;  /* scale = 1 */
+    ivf[24] = 1u;  /* frame count = 1 */
+    /* Frame 0: size = 4, pts = 0x7FFFFFFFFFFFFFFF (saturates pts_ns to INT64_MAX) */
+    ivf[32] = 4u;
+    ivf[36] = 0xFFu;
+    ivf[37] = 0xFFu;
+    ivf[38] = 0xFFu;
+    ivf[39] = 0xFFu;
+    ivf[40] = 0xFFu;
+    ivf[41] = 0xFFu;
+    ivf[42] = 0xFFu;
+    ivf[43] = 0x7Fu;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, ivf, sizeof(ivf), NULL, &src) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_source_video_track_count(src), 1u);
+    LNV_CHECK_EQ_INT(lnv_media_source_video_track_info(src, 0u, &vti), LNV_OK);
+    LNV_CHECK(vti.duration_ns == INT64_MAX);
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+}
+
+static void test_media_video_dav1d_frame_size_limit(void)
+{
+    /* Regression for CI Fuzz smoke OOM (oom-02cb698621e3d6351fbf9a0f18e4275210f28e6f):
+     * 192-byte IVF claiming 128x64 in container header but oversized AV1 OBU frame dimensions.
+     * dav1d frame_size_limit must reject it before allocating multi-GiB picture buffers. */
+    static const uint8_t k_oom_ivf[192] = {
+        0x44u, 0x4Bu, 0x49u, 0x46u, 0x00u, 0x00u, 0x20u, 0x00u, 0x41u, 0x56u, 0x30u, 0x31u, 0x80u, 0x00u, 0x40u, 0x00u,
+        0x1Eu, 0x00u, 0x00u, 0x00u, 0x01u, 0x00u, 0x00u, 0x00u, 0x0Fu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x68u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x12u, 0x00u, 0x0Au, 0x0Du,
+        0x00u, 0x00u, 0x00u, 0x2Fu, 0xFFu, 0x03u, 0xCDu, 0xAFu, 0x85u, 0x01u, 0x01u, 0x01u, 0x04u, 0x32u, 0x55u, 0x10u,
+        0x00u, 0x80u, 0x40u, 0x00u, 0x01u, 0x00u, 0xB4u, 0x4Cu, 0x3Au, 0x2Fu, 0xDCu, 0x1Du, 0xFAu, 0xA9u, 0xACu, 0xE6u,
+        0x87u, 0xF9u, 0x3Cu, 0x00u, 0x83u, 0xF3u, 0x46u, 0xE7u, 0xB3u, 0x1Bu, 0x79u, 0xDCu, 0x4Eu, 0x87u, 0x0Cu, 0x82u,
+        0x37u, 0xD7u, 0xF0u, 0x6Fu, 0x58u, 0x9Fu, 0xC6u, 0x69u, 0x31u, 0x32u, 0xA7u, 0x24u, 0x11u, 0xBBu, 0x67u, 0x6Fu,
+        0x17u, 0xFDu, 0x6Eu, 0x7Fu, 0x54u, 0x73u, 0x37u, 0x0Eu, 0x90u, 0x10u, 0xC8u, 0xE7u, 0xA5u, 0xECu, 0x65u, 0x12u,
+        0x01u, 0x6Eu, 0xC2u, 0x31u, 0x62u, 0x0Du, 0xB8u, 0x8Bu, 0x00u, 0x08u, 0xC9u, 0xDAu, 0xB4u, 0xABu, 0xC1u, 0xF0u,
+        0x96u, 0xACu, 0xB8u, 0xB6u, 0x20u, 0x00u, 0x00u, 0x00u, 0x01u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x32u, 0x1Cu, 0x30u, 0x03u, 0xC0u, 0x80u, 0x00u, 0x00u, 0x46u, 0x84u, 0x00u, 0x00u, 0x01u, 0x50u, 0x00u, 0x24u,
+        0x75u, 0x9Du, 0xB7u, 0xC4u, 0x6Du, 0x78u, 0x74u, 0xF1u, 0x3Eu, 0xF0u, 0x42u, 0x44u, 0x4Bu, 0x49u, 0x46u, 0x24u,
+    };
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaVideoDecoderDesc vd = lnv_media_video_decoder_desc_default();
+    LnvMediaVideoDecoder *dec = NULL;
+    LnvMediaVideoFrame *frame = NULL;
+    LnvResult r;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, k_oom_ivf, sizeof(k_oom_ivf), NULL, &src) == LNV_OK);
+    vd.prefer_hardware = false;
+    vd.max_dav1d_threads = 1u;
+    r = lnv_media_video_decoder_create(src, &vd, &dec);
+    if (r == LNV_OK && dec != NULL) {
+        r = lnv_media_video_decoder_read_frame(dec, &frame);
+        LNV_CHECK(r == LNV_ERR_LIMIT_EXCEEDED || r == LNV_ERR_INVALID_DATA);
+        LNV_CHECK(frame == NULL);
+        lnv_media_video_decoder_destroy(dec);
+    }
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+}
+
+LNV_TEST_SUITE(media_video) = {
+    {"media.video.caps", test_media_video_caps},
+    {"media.video.dav1d_and_render", test_media_video_dav1d_and_render},
+    {"media.video.untrusted_limits", test_media_video_untrusted_limits},
+    {"media.video.mp4_short_read_alloc_size", test_media_video_mp4_short_read_alloc_size},
+    {"media.video.ivf_max_pts_no_overflow", test_media_video_ivf_max_pts_no_overflow},
+    {"media.video.dav1d_frame_size_limit", test_media_video_dav1d_frame_size_limit},
+#if defined(_WIN32) && defined(LNV_HAS_RENDER2D)
+    {"media.video.win_mf_d3d11_stress", test_media_video_win_mf_d3d11_stress},
+#endif
+};
+LNV_TEST_SUITE_COUNT(media_video);

@@ -558,6 +558,10 @@ extern const LnvWidgetClassDesc lnv_meta_widget_menu_item_;
 extern const LnvWidgetClassDesc lnv_meta_widget_menu_separator_;
 extern const LnvWidgetClassDesc lnv_meta_widget_dialog_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tab_view_;
+extern const LnvWidgetClassDesc lnv_meta_widget_video_view_;
+
+/* Cross-module internal helper from Lunivect::Render2D (same UI -> Render2D edge). */
+extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
 
 typedef struct LnvMetaBuiltinTheme_ {
     LnvBuiltinTheme id;
@@ -757,5 +761,8 @@ void lnv_w_split_view_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canv
 /* widgets/widget_tab_view.c (RFC-0014 §7) */
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index);
 LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg);
+
+/* widgets/widget_video_view.c (RFC-0019 §6.1) */
+LnvRect lnv_wvv_compute_fit_rect_(LnvRect cr, float nat_w, float nat_h, uint32_t fit);
 
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */

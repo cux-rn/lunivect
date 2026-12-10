@@ -752,6 +752,31 @@ const LnvWidgetClassDesc lnv_meta_widget_tooltip_ = {
     NULL, 0u, 0u
 };
 
+static const char *const lnv_meta_video_view_fit_vals_[] = { "contain", "cover", "fill", "none", "scaleDown" };
+static const char *const lnv_meta_video_view_sampling_vals_[] = { "linear", "nearest" };
+static const LnvPropertyDesc lnv_meta_video_view_props_[] = {
+    { "fit", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_video_view_fit_vals_, 5u, -INFINITY, INFINITY },
+    { "tint", LNV_VALUE_COLOR, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_COLOR_(255u, 255u, 255u, 255u), NULL, 0u, -INFINITY, INFINITY },
+    { "sampling", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_video_view_sampling_vals_, 2u, -INFINITY, INFINITY },
+    { "showSubtitles", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+    { "subtitleFontSize", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(20.0f), NULL, 0u, 8.0f, 96.0f },
+    { "subtitleColor", LNV_VALUE_COLOR, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_COLOR_(255u, 255u, 255u, 255u), NULL, 0u, -INFINITY, INFINITY },
+    { "subtitleBackground", LNV_VALUE_COLOR, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_COLOR_(0u, 0u, 0u, 179u), NULL, 0u, -INFINITY, INFINITY },
+    { "subtitleMarginBottom", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(24.0f), NULL, 0u, 0.0f, 256.0f },
+};
+const LnvWidgetClassDesc lnv_meta_widget_video_view_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "VideoView",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_video_view_props_, 8u,
+    NULL, 0u,
+    0u,
+    LNV_ROLE_IMAGE,
+    false,
+    NULL, 0u, 0u
+};
+
 static const LnvPropertyDesc lnv_meta_window_props_[] = {
     { "title", LNV_VALUE_STRING, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
 };
@@ -804,6 +829,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_TEXT, &lnv_meta_widget_text_ },
     { LNV_WIDGET_TEXT_FIELD, &lnv_meta_widget_text_field_ },
     { LNV_WIDGET_TOOLTIP, &lnv_meta_widget_tooltip_ },
+    { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 31u;
+const uint32_t lnv_meta_builtin_widget_count_ = 32u;

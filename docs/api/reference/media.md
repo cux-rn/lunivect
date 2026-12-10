@@ -41,6 +41,30 @@ typedef struct LnvMediaAudioDecoder LnvMediaAudioDecoder;
 typedef struct LnvMediaAudioFeeder  LnvMediaAudioFeeder;
 ```
 
+#### `LnvMediaVideoDecoder`
+
+```c
+typedef struct LnvMediaVideoDecoder  LnvMediaVideoDecoder;
+```
+
+#### `LnvMediaVideoFrame`
+
+```c
+typedef struct LnvMediaVideoFrame    LnvMediaVideoFrame;
+```
+
+#### `LnvMediaSubtitleTrack`
+
+```c
+typedef struct LnvMediaSubtitleTrack LnvMediaSubtitleTrack;
+```
+
+#### `LnvMediaPlayer`
+
+```c
+typedef struct LnvMediaPlayer        LnvMediaPlayer;
+```
+
 ### Untrusted Input Hard Limits (ADR-0015 §3)
 
 ```c
@@ -64,6 +88,29 @@ typedef struct LnvMediaAudioFeeder  LnvMediaAudioFeeder;
 #define LNV_MEDIA_MAX_OGG_PACKET_BYTES    (1024u * 1024u)               /* 1 MiB Ogg packet */
 #define LNV_MEDIA_MAX_OGG_HEADER_PAGES    64u
 ```
+
+```c
+#define LNV_MEDIA_MAX_VIDEO_WIDTH             8192u /* max width; total pixels also capped at 8192 * 4320 (8K UHD) */
+#define LNV_MEDIA_MAX_VIDEO_HEIGHT            8192u /* max height; total pixels also capped at 8192 * 4320 (8K UHD) */
+#define LNV_MEDIA_MAX_TRACKS                  64u
+#define LNV_MEDIA_MAX_VIDEO_PACKET_BYTES      (32u * 1024u * 1024u)  /* 32 MiB single compressed frame */
+#define LNV_MEDIA_DEFAULT_PACKET_QUEUE_BYTES  (64u * 1024u * 1024u)  /* 64 MiB default demux buffer */
+#define LNV_MEDIA_DEFAULT_PACKET_QUEUE_NS     2000000000LL           /* 2 s default demux buffer */
+#define LNV_MEDIA_DEFAULT_VIDEO_FRAME_QUEUE   4u                     /* default decoded video ring */
+#define LNV_MEDIA_MAX_VIDEO_FRAME_QUEUE       16u
+#define LNV_MEDIA_DEFAULT_SCRUB_THROTTLE_NS   50000000LL             /* 50 ms scrub preview throttle */
+#define LNV_MEDIA_DEFAULT_MEMORY_BUDGET_BYTES (128u * 1024u * 1024u) /* 128 MiB player budget */
+#define LNV_MEDIA_MAX_SUBTITLE_FILE_BYTES     (4u * 1024u * 1024u)   /* 4 MiB subtitle file */
+#define LNV_MEDIA_MAX_SUBTITLE_CUE_BYTES      (4u * 1024u)           /* 4 KiB per cue UTF-8 */
+#define LNV_MEDIA_MAX_SUBTITLE_CUES           65536u
+#define LNV_MEDIA_MAX_SUBTITLE_SPANS_PER_CUE  64u
+#define LNV_MEDIA_MAX_SUBTITLE_TAG_DEPTH      16u
+```
+
+Video & subtitle untrusted input hard limits (RFC-0019 §3.1, 03-media.md §10).
+Both container demux open and decoders enforce a maximum single-axis dimension of 8192 and a
+maximum total pixel budget of 8192 * 4320 = 35,389,440 pixels (8K UHD landscape or portrait;
+e.g., 8192x4320 and 4320x8192 are accepted, while 8192x8192 is rejected with LNV_ERR_LIMIT_EXCEEDED).
 
 #### `LnvMediaLimits`
 
@@ -101,6 +148,23 @@ typedef uint32_t LnvMediaCodec;
 #define LNV_MEDIA_CODEC_ALAC    7u
 ```
 
+```c
+#define LNV_MEDIA_CODEC_AV1     100u
+#define LNV_MEDIA_CODEC_H264    101u
+#define LNV_MEDIA_CODEC_HEVC    102u
+#define LNV_MEDIA_CODEC_VP9     103u
+#define LNV_MEDIA_CODEC_VP8     104u
+```
+
+Video codecs (100..199; RFC-0019 §3.1)
+
+```c
+#define LNV_MEDIA_CODEC_SRT     200u
+#define LNV_MEDIA_CODEC_WEBVTT  201u
+```
+
+Subtitle codecs (200..299; RFC-0019 §3.1)
+
 #### `LnvMediaBackendLayer`
 
 ```c
@@ -111,8 +175,9 @@ typedef uint32_t LnvMediaBackendLayer;
 #define LNV_MEDIA_LAYER_NONE            0u
 #define LNV_MEDIA_LAYER_BUILTIN_DR_LIBS 1u /* Layer 1: dr_wav / dr_flac / dr_mp3 */
 #define LNV_MEDIA_LAYER_XIPH            2u /* Layer 2: libogg + libopus / libvorbis */
-#define LNV_MEDIA_LAYER_PLATFORM        3u /* Layer 3: Win MF / macOS AudioToolbox / Android MediaCodec */
-#define LNV_MEDIA_LAYER_EXTERNAL_FFMPEG 4u /* Layer 4: reserved for Phase 4-5 dynamic FFmpeg */
+#define LNV_MEDIA_LAYER_PLATFORM        3u /* Layer 3: Win MF / macOS AudioToolbox/VT / Android MediaCodec */
+#define LNV_MEDIA_LAYER_EXTERNAL_FFMPEG 4u /* Layer 4: optional dynamic LGPL FFmpeg */
+#define LNV_MEDIA_LAYER_BUILTIN_DAV1D   5u /* Layer 5: built-in pure-C dav1d 1.5.5 (AV1, ADR-0008) */
 ```
 
 #### `LnvMediaCodecCaps`
@@ -144,6 +209,69 @@ Pass `out_caps == NULL` or `max == 0` to query total entry count into `*out_coun
 @thread any-thread
 @ownership Writes up to `max` entries into caller-owned `out_caps`.
 @return LNV_OK on success; LNV_ERR_INVALID_ARGUMENT or LNV_ERR_OUT_OF_MEMORY on error.
+@stability experimental
+
+### Runtime Video Capabilities (RFC-0019 §3.2)
+
+#### `LnvMediaVideoCapsQuery`
+
+```c
+typedef struct LnvMediaVideoCapsQuery {
+    uint32_t      size;      /* = sizeof(LnvMediaVideoCapsQuery) */
+    LnvMediaCodec codec;     /* LNV_MEDIA_CODEC_AV1 / H264 / HEVC / VP9 / VP8 */
+    uint32_t      width;     /* 0 = probe codec baseline (e.g. 1920) */
+    uint32_t      height;    /* 0 = probe codec baseline (e.g. 1080) */
+    uint32_t      bit_depth; /* 0 or 8 = 8-bit; 10 = 10-bit */
+} LnvMediaVideoCapsQuery;
+```
+
+#### `LnvMediaVideoCaps`
+
+```c
+typedef struct LnvMediaVideoCaps {
+    LnvMediaCodec        codec;
+    LnvMediaBackendLayer preferred_layer;     /* NONE if unsupported */
+    bool                 hardware_supported;  /* runtime-probed with `gpu` (false if gpu == NULL) */
+    bool                 software_supported;  /* runtime-probed (platform SW, dav1d, or dynamic FFmpeg) */
+    bool                 zero_copy_supported; /* true iff ADR-0008 same-API zero-copy applies for `gpu` */
+    uint32_t             max_width;           /* 0 if unknown/unsupported */
+    uint32_t             max_height;
+    uint32_t             max_bit_depth;       /* 8 or 10 */
+    char                 detail[64];          /* e.g. "mf-d3d11-dxva", "dav1d-1.5.5-c", "unavailable" */
+} LnvMediaVideoCaps;
+```
+
+#### `lnv_media_video_caps`
+
+```c
+LNV_API LnvResult lnv_media_video_caps(LnvContext *ctx, const LnvGpuDevice *gpu,
+                                       const LnvMediaVideoCapsQuery *query,
+                                       LnvMediaVideoCaps *out_caps);
+```
+
+Runtime-probe video decode capability for a specific codec/resolution/bit-depth (RFC-0019 §3.2).
+If `gpu` is non-NULL, MUST be called on `gpu`'s owner thread and probes same-API HW + zero-copy.
+If `gpu` is NULL, may be called on any thread (`hardware_supported` and `zero_copy_supported` are false).
+
+@thread owner-thread of `gpu` if `gpu != NULL`; otherwise any-thread
+@ownership Writes into caller-owned `*out_caps`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_media_video_caps_list`
+
+```c
+LNV_API LnvResult lnv_media_video_caps_list(LnvContext *ctx, const LnvGpuDevice *gpu,
+                                            LnvMediaVideoCaps *out_caps, uint32_t max,
+                                            uint32_t *out_count);
+```
+
+Enumerate runtime-probed baseline capabilities for all known video codecs (RFC-0019 §3.2).
+Pass `out_caps == NULL` or `max == 0` to query total entry count into `*out_count`.
+
+@thread owner-thread of `gpu` if `gpu != NULL`; otherwise any-thread
+@ownership Writes up to `max` entries into caller-owned `out_caps`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
 
 ### Reader Abstraction & Media Source
@@ -329,6 +457,123 @@ Query audio track info for `track_index`.
 
 @thread any-thread (not concurrent on same instance)
 @ownership Writes track info into caller-owned `*out_info`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_NOT_FOUND.
+@stability experimental
+
+### Source Summary & Video / Subtitle Track Enumeration (RFC-0019 §3.3)
+
+#### `LnvMediaSourceInfo`
+
+```c
+typedef struct LnvMediaSourceInfo {
+    uint32_t audio_track_count;
+    uint32_t video_track_count;
+    uint32_t subtitle_track_count;
+    bool     is_seekable;
+    bool     tracks_truncated;    /* true when container declared > LNV_MEDIA_MAX_TRACKS (64) */
+    char     container_name[16];  /* e.g. "mp4", "ivf", "flac", "wav" */
+} LnvMediaSourceInfo;
+```
+
+#### `lnv_media_source_info`
+
+```c
+LNV_API LnvResult lnv_media_source_info(const LnvMediaSource *source, LnvMediaSourceInfo *out_info);
+```
+
+Query summary information for `source`, including track counts and `tracks_truncated`.
+
+@thread any-thread (not concurrent on same instance)
+@ownership Writes into caller-owned `*out_info`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_BUSY.
+@stability experimental
+
+#### `LnvMediaVideoTrackInfo`
+
+```c
+typedef struct LnvMediaVideoTrackInfo {
+    uint32_t             track_index;
+    LnvMediaTrackKind    kind;               /* LNV_MEDIA_TRACK_VIDEO */
+    LnvMediaCodec        codec;
+    LnvMediaBackendLayer backend_layer;      /* resolved decoder layer; NONE if no decoder available */
+    uint32_t             width;              /* coded visible width */
+    uint32_t             height;             /* coded visible height */
+    uint32_t             display_width;      /* SAR-adjusted display width */
+    uint32_t             display_height;     /* SAR-adjusted display height */
+    uint32_t             bit_depth;          /* 8 or 10 */
+    LnvYuvPixelLayout    native_layout;      /* expected decoded layout (may refine after first frame) */
+    LnvYuvColorSpace     color_space;
+    uint32_t             fps_num;            /* 0 if variable/unknown */
+    uint32_t             fps_den;            /* 1 if fps_num == 0 */
+    int64_t              duration_ns;        /* 0 if unknown */
+    uint64_t             frame_count;        /* 0 if unknown */
+    uint32_t             bitrate_bps;        /* 0 if unknown */
+    bool                 is_seekable;
+    char                 container_name[16]; /* e.g. "mp4", "ivf" */
+    char                 language[16];       /* BCP-47 / ISO-639 if present, else "" */
+} LnvMediaVideoTrackInfo;
+```
+
+#### `LnvMediaSubtitleTrackRef`
+
+```c
+typedef struct LnvMediaSubtitleTrackRef {
+    uint32_t          track_index;
+    LnvMediaTrackKind kind;         /* LNV_MEDIA_TRACK_SUBTITLE */
+    LnvMediaCodec     codec;        /* LNV_MEDIA_CODEC_SRT / WEBVTT / UNKNOWN */
+    bool              is_default;
+    char              language[16];
+    char              title[64];
+} LnvMediaSubtitleTrackRef;
+```
+
+#### `lnv_media_source_video_track_count`
+
+```c
+LNV_API uint32_t lnv_media_source_video_track_count(const LnvMediaSource *source);
+```
+
+Return the number of video tracks in `source` (0 if `source == NULL`).
+@thread any-thread (not concurrent on same instance)
+@ownership Read-only query.
+@return Video track count.
+@stability experimental
+
+#### `lnv_media_source_video_track_info`
+
+```c
+LNV_API LnvResult lnv_media_source_video_track_info(const LnvMediaSource *source, uint32_t track_index,
+                                                    LnvMediaVideoTrackInfo *out_info);
+```
+
+Query video track info for `track_index`.
+@thread any-thread (not concurrent on same instance)
+@ownership Writes track info into caller-owned `*out_info`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_NOT_FOUND.
+@stability experimental
+
+#### `lnv_media_source_subtitle_track_count`
+
+```c
+LNV_API uint32_t lnv_media_source_subtitle_track_count(const LnvMediaSource *source);
+```
+
+Return the number of container-embedded subtitle tracks in `source` (0 if `source == NULL`).
+@thread any-thread (not concurrent on same instance)
+@ownership Read-only query.
+@return Subtitle track count.
+@stability experimental
+
+#### `lnv_media_source_subtitle_track_info`
+
+```c
+LNV_API LnvResult lnv_media_source_subtitle_track_info(const LnvMediaSource *source, uint32_t track_index,
+                                                       LnvMediaSubtitleTrackRef *out_info);
+```
+
+Query embedded subtitle track reference for `track_index`.
+@thread any-thread (not concurrent on same instance)
+@ownership Writes track reference into caller-owned `*out_info`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_NOT_FOUND.
 @stability experimental
 
@@ -525,6 +770,7 @@ typedef uint32_t LnvMediaSeekMode;
 ```c
 #define LNV_MEDIA_SEEK_EXACT 0u /* sample-accurate seek (honors Opus pre-roll & encoder delay) */
 #define LNV_MEDIA_SEEK_FAST  1u /* nearest packet/frame boundary */
+#define LNV_MEDIA_SEEK_SCRUB 2u /* keyframe-only preview, coalesced & throttled to scrub_throttle_ns */
 ```
 
 #### `LnvMediaAudioDecoderDesc`
@@ -610,6 +856,216 @@ Writes actual landed frame index to `*out_actual_frame` if non-NULL.
 @thread any-thread (not concurrent on same instance)
 @ownership Mutates decoder stream position.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, or LNV_ERR_INVALID_DATA.
+@stability experimental
+
+### Pull-Based Video Decoder & Video Frames (RFC-0019 §3.4)
+
+#### `LnvMediaHwFallbackReason`
+
+```c
+typedef uint32_t LnvMediaHwFallbackReason;
+```
+
+```c
+#define LNV_MEDIA_HW_FALLBACK_NONE                   0u /* hardware decode active (or SW was requested) */
+#define LNV_MEDIA_HW_FALLBACK_NO_GPU                 1u /* caller passed gpu == NULL */
+#define LNV_MEDIA_HW_FALLBACK_UNSUPPORTED_CODEC      2u /* codec/profile/bit-depth/resolution unsupported in HW */
+#define LNV_MEDIA_HW_FALLBACK_API_MISMATCH           3u /* e.g. Windows MF x Vulkan RHI (ADR-0008 OQ-2, TD-022) */
+#define LNV_MEDIA_HW_FALLBACK_DRIVER_ERROR           4u /* runtime HW init/decode failed; fell back to SW */
+#define LNV_MEDIA_HW_FALLBACK_DEVICE_NOT_MULTITHREAD 5u /* embedded D3D11 host device lacks ID3D10Multithread (§1.4) */
+```
+
+#### `LnvMediaVideoDecoderDesc`
+
+```c
+typedef struct LnvMediaVideoDecoderDesc {
+    uint32_t      size;                    /* = sizeof(LnvMediaVideoDecoderDesc) */
+    uint32_t      track_index;             /* default 0 */
+    LnvGpuDevice *gpu;                     /* optional borrowed GPU device for same-API zero-copy; NULL = CPU-only */
+    bool          prefer_hardware;         /* default true */
+    bool          allow_software_fallback; /* default true; if false and HW unavailable, create returns UNSUPPORTED */
+    uint32_t      max_dav1d_threads;       /* 0 = default min(4, cpu_cores); clamped to [1, 4] (ADR-0008 §7) */
+} LnvMediaVideoDecoderDesc;
+```
+
+#### `lnv_media_video_decoder_desc_default`
+
+```c
+LNV_INLINE LnvMediaVideoDecoderDesc lnv_media_video_decoder_desc_default(void)
+;
+```
+
+#### `LnvMediaVideoDecodeInfo`
+
+```c
+typedef struct LnvMediaVideoDecodeInfo {
+    LnvMediaBackendLayer     active_layer;
+    bool                     hardware_active;
+    bool                     zero_copy_active;
+    LnvMediaHwFallbackReason fallback_reason;
+    char                     detail[64];
+} LnvMediaVideoDecodeInfo;
+```
+
+#### `LnvMediaVideoFrameInfo`
+
+```c
+typedef struct LnvMediaVideoFrameInfo {
+    int64_t           pts_ns;          /* presentation timestamp (>= 0) */
+    int64_t           duration_ns;     /* frame duration in ns (0 if unknown) */
+    uint32_t          width;           /* visible pixels */
+    uint32_t          height;
+    uint32_t          display_width;
+    uint32_t          display_height;
+    LnvYuvPixelLayout layout;
+    LnvYuvColorSpace  color_space;
+    bool              is_keyframe;
+    bool              is_gpu_backed;   /* true if frame holds native zero-copy GPU surface */
+    uint64_t          gpu_generation;  /* lnv_gpu_device_generation at decode time (0 if CPU-backed) */
+} LnvMediaVideoFrameInfo;
+```
+
+#### `LnvMediaVideoCpuPlanes`
+
+```c
+typedef struct LnvMediaVideoCpuPlanes {
+    const uint8_t *data[3];      /* read-only pointers valid while frame is retained */
+    uint32_t       row_pitch[3]; /* bytes per row */
+    uint32_t       width[3];     /* plane pixel width */
+    uint32_t       height[3];    /* plane pixel height */
+    uint32_t       plane_count;
+} LnvMediaVideoCpuPlanes;
+```
+
+#### `lnv_media_video_decoder_create`
+
+```c
+LNV_API LnvResult lnv_media_video_decoder_create(LnvMediaSource *source,
+                                                 const LnvMediaVideoDecoderDesc *desc,
+                                                 LnvMediaVideoDecoder **out_decoder);
+```
+
+Create a pull-based video decoder on `source` (RFC-0019 §3.4).
+At most one active decoder or player may attach to `source` at a time.
+
+@thread owner-thread of `desc->gpu` if non-NULL; otherwise any-thread (not concurrent on `source`)
+@ownership Caller owns `*out_decoder`; borrows `source` and optional `desc->gpu` until destroy.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_BUSY, LNV_ERR_NOT_FOUND,
+        LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA, LNV_ERR_DEVICE_LOST, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_media_video_decoder_destroy`
+
+```c
+LNV_API void lnv_media_video_decoder_destroy(LnvMediaVideoDecoder *decoder);
+```
+
+Destroy an LnvMediaVideoDecoder and detach it from its source. Accepts NULL.
+
+@thread owner-thread of `gpu` if created with `gpu != NULL`; otherwise any-thread
+@ownership Releases `decoder` (does not destroy `source` or `gpu`).
+@return void
+@stability experimental
+
+#### `lnv_media_video_decoder_info`
+
+```c
+LNV_API LnvResult lnv_media_video_decoder_info(const LnvMediaVideoDecoder *decoder,
+                                               LnvMediaVideoDecodeInfo *out_info);
+```
+
+Query active backend layer, hardware/zero-copy state, and fallback reason for `decoder`.
+
+@thread owner-thread of `gpu` if created with `gpu != NULL`; otherwise any-thread (non-concurrent)
+@ownership Writes into caller-owned `*out_info`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_media_video_decoder_read_frame`
+
+```c
+LNV_API LnvResult lnv_media_video_decoder_read_frame(LnvMediaVideoDecoder *decoder,
+                                                     LnvMediaVideoFrame **out_frame);
+```
+
+Decode the next video frame in presentation order.
+Returns LNV_OK with `*out_frame == NULL` at clean EOF.
+
+@thread owner-thread of `gpu` if created with `gpu != NULL`; otherwise any-thread (non-concurrent)
+@ownership Caller owns returned `*out_frame` (refcount = 1); release with lnv_media_video_frame_release.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_IO, LNV_ERR_INVALID_DATA,
+        LNV_ERR_DEVICE_LOST, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_media_video_decoder_seek`
+
+```c
+LNV_API LnvResult lnv_media_video_decoder_seek(LnvMediaVideoDecoder *decoder, int64_t target_ns,
+                                               LnvMediaSeekMode mode, int64_t *out_actual_ns);
+```
+
+Seek video decoder to `target_ns` (FAST = nearest keyframe; EXACT = decode & discard up to target_ns).
+Writes landed PTS to `*out_actual_ns` if non-NULL.
+
+@thread owner-thread of `gpu` if created with `gpu != NULL`; otherwise any-thread (non-concurrent)
+@ownership Mutates decoder stream position.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_IO,
+        LNV_ERR_INVALID_DATA, LNV_ERR_DEVICE_LOST, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_media_video_frame_retain`
+
+```c
+LNV_API void lnv_media_video_frame_retain(LnvMediaVideoFrame *frame);
+```
+
+Atomically increment the reference count of an immutable LnvMediaVideoFrame. Accepts NULL.
+
+@thread any-thread
+@ownership Adds one caller reference; pair with lnv_media_video_frame_release.
+@return void
+@stability experimental
+
+#### `lnv_media_video_frame_release`
+
+```c
+LNV_API void lnv_media_video_frame_release(LnvMediaVideoFrame *frame);
+```
+
+Atomically decrement the reference count of `frame` and free resources at zero. Accepts NULL.
+
+@thread any-thread
+@ownership Releases one caller reference.
+@return void
+@stability experimental
+
+#### `lnv_media_video_frame_info`
+
+```c
+LNV_API LnvResult lnv_media_video_frame_info(const LnvMediaVideoFrame *frame,
+                                             LnvMediaVideoFrameInfo *out_info);
+```
+
+Query immutable metadata for `frame`.
+
+@thread any-thread (concurrent read-safe)
+@ownership Writes into caller-owned `*out_info`.
+@return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
+@stability experimental
+
+#### `lnv_media_video_frame_cpu_planes`
+
+```c
+LNV_API LnvResult lnv_media_video_frame_cpu_planes(const LnvMediaVideoFrame *frame,
+                                                   LnvMediaVideoCpuPlanes *out_planes);
+```
+
+Map CPU planes of a CPU-backed frame. Returns LNV_ERR_UNSUPPORTED on GPU-only zero-copy frames
+(no implicit GPU->CPU readback stall).
+
+@thread any-thread (concurrent read-safe)
+@ownership Borrowed plane pointers inside `*out_planes` stay valid while `frame` is retained.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_UNSUPPORTED.
 @stability experimental
 
 ### Audio Stream Feeder Bridge (Compiled Only When LNV_HAS_AUDIO Is Defined)
@@ -753,4 +1209,680 @@ Read a non-blocking atomic statistics snapshot of `feeder`.
 @thread owner-thread
 @ownership Writes stats into caller-owned `*out_stats`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+### SRT / WebVTT Subtitle Parser & Query (RFC-0019 §4, ADR-0017 OQ-2)
+
+#### `LnvMediaSubtitleFormat`
+
+```c
+typedef uint32_t LnvMediaSubtitleFormat;
+```
+
+```c
+#define LNV_MEDIA_SUBTITLE_AUTO   0u /* sniff "WEBVTT" header vs SRT numeric cue */
+#define LNV_MEDIA_SUBTITLE_SRT    1u
+#define LNV_MEDIA_SUBTITLE_WEBVTT 2u
+```
+
+#### `LnvMediaSubtitleStyleFlags`
+
+```c
+typedef uint32_t LnvMediaSubtitleStyleFlags;
+```
+
+```c
+#define LNV_MEDIA_SUB_STYLE_BOLD      (1u << 0) /* <b> */
+#define LNV_MEDIA_SUB_STYLE_ITALIC    (1u << 1) /* <i> */
+#define LNV_MEDIA_SUB_STYLE_UNDERLINE (1u << 2) /* <u> */
+#define LNV_MEDIA_SUB_STYLE_COLOR     (1u << 3) /* <font color="#RRGGBB"> / WebVTT basic color */
+```
+
+#### `LnvMediaSubtitleAlign`
+
+```c
+typedef uint32_t LnvMediaSubtitleAlign;
+```
+
+```c
+#define LNV_MEDIA_SUB_ALIGN_CENTER 0u
+#define LNV_MEDIA_SUB_ALIGN_START  1u
+#define LNV_MEDIA_SUB_ALIGN_END    2u
+```
+
+#### `LnvMediaSubtitleTruncFlags`
+
+```c
+typedef uint32_t LnvMediaSubtitleTruncFlags;
+```
+
+```c
+#define LNV_MEDIA_SUB_TRUNC_CUE_BYTES   (1u << 0) /* cue text exceeded 4 KiB */
+#define LNV_MEDIA_SUB_TRUNC_CUE_COUNT   (1u << 1) /* total cues exceeded 65,536 */
+#define LNV_MEDIA_SUB_TRUNC_SPAN_COUNT  (1u << 2) /* style spans in one cue exceeded 64 */
+#define LNV_MEDIA_SUB_TRUNC_TAG_DEPTH   (1u << 3) /* tag nesting exceeded 16 */
+```
+
+#### `LnvMediaSubtitleSpan`
+
+```c
+typedef struct LnvMediaSubtitleSpan {
+    uint32_t                   byte_offset; /* valid UTF-8 byte offset within cue->utf8 */
+    uint32_t                   byte_len;
+    LnvMediaSubtitleStyleFlags flags;
+    LnvColor8                  color;       /* valid when LNV_MEDIA_SUB_STYLE_COLOR is set */
+} LnvMediaSubtitleSpan;
+```
+
+#### `LnvMediaSubtitleCue`
+
+```c
+typedef struct LnvMediaSubtitleCue {
+    int64_t                     start_ns;     /* inclusive [start_ns, end_ns) */
+    int64_t                     end_ns;       /* strictly > start_ns */
+    const char                 *utf8;         /* valid NUL-terminated UTF-8 (normalized \n, U+FFFD on bad bytes) */
+    uint32_t                    utf8_size;
+    const LnvMediaSubtitleSpan *spans;        /* sorted, non-overlapping flattened byte spans */
+    uint32_t                    span_count;
+    LnvMediaSubtitleAlign       align;
+    float                       line_percent; /* < 0.0f = default bottom placement; [0.0, 100.0] from WebVTT line: */
+} LnvMediaSubtitleCue;
+```
+
+#### `LnvMediaSubtitleTrackInfo`
+
+```c
+typedef struct LnvMediaSubtitleTrackInfo {
+    LnvMediaSubtitleFormat     format;
+    uint32_t                   cue_count;
+    int64_t                    duration_ns;     /* max(end_ns) across cues, or 0 */
+    bool                       truncated;
+    LnvMediaSubtitleTruncFlags truncated_flags;
+} LnvMediaSubtitleTrackInfo;
+```
+
+#### `lnv_media_subtitle_open_memory`
+
+```c
+LNV_API LnvResult lnv_media_subtitle_open_memory(LnvContext *ctx, const void *data, size_t size,
+                                                 LnvMediaSubtitleFormat format,
+                                                 LnvMediaSubtitleTrack **out_track);
+```
+
+Parse an untrusted SRT or WebVTT subtitle document from memory (RFC-0019 §4).
+Strips UTF-8 BOM, normalizes line endings to `\n`, replaces invalid UTF-8 with U+FFFD,
+decodes safe HTML entities (`&amp;`, `&lt;`, `&gt;`, `&nbsp;`), extracts allowlisted
+inline styles (`<b>`, `<i>`, `<u>`, `<font color="...">`, WebVTT basic color classes),
+and builds an immutable start-sorted query index.
+
+@thread any-thread
+@ownership Caller owns `*out_track`; destroy with lnv_media_subtitle_destroy.
+           Borrows `data` only for the duration of the call; `ctx` allocator must outlive the track.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (> 4 MiB), or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_media_subtitle_open_fs`
+
+```c
+LNV_API LnvResult lnv_media_subtitle_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *path,
+                                             LnvMediaSubtitleFormat format,
+                                             LnvMediaSubtitleTrack **out_track);
+```
+
+Read and parse an untrusted SRT or WebVTT subtitle file from `fs` (NULL = native filesystem).
+
+@thread any-thread
+@ownership Caller owns `*out_track`; destroy with lnv_media_subtitle_destroy.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_IO,
+        LNV_ERR_LIMIT_EXCEEDED (> 4 MiB), or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_media_subtitle_destroy`
+
+```c
+LNV_API void lnv_media_subtitle_destroy(LnvMediaSubtitleTrack *track);
+```
+
+Destroy an immutable subtitle track (NULL-safe).
+
+@thread any-thread (after all concurrent readers finish)
+@ownership Releases all memory owned by `track`.
+@return void.
+@stability experimental
+
+#### `lnv_media_subtitle_info`
+
+```c
+LNV_API LnvResult lnv_media_subtitle_info(const LnvMediaSubtitleTrack *track,
+                                          LnvMediaSubtitleTrackInfo *out_info);
+```
+
+Query summary metadata and truncation flags of `track`.
+
+@thread any-thread (concurrent read-safe)
+@ownership Writes value copy into `*out_info`.
+@return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
+@stability experimental
+
+#### `lnv_media_subtitle_cue_at`
+
+```c
+LNV_API LnvResult lnv_media_subtitle_cue_at(const LnvMediaSubtitleTrack *track, uint32_t index,
+                                            LnvMediaSubtitleCue *out_cue);
+```
+
+Retrieve cue at sorted `index` (`0 <= index < info.cue_count`).
+
+@thread any-thread (concurrent read-safe)
+@ownership Borrowed pointers inside `*out_cue` stay valid until lnv_media_subtitle_destroy.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_NOT_FOUND.
+@stability experimental
+
+#### `lnv_media_subtitle_query`
+
+```c
+LNV_API LnvResult lnv_media_subtitle_query(const LnvMediaSubtitleTrack *track, int64_t content_ns,
+                                           LnvMediaSubtitleCue *out_cues, uint32_t max_cues,
+                                           uint32_t *out_count);
+```
+
+Query all cues active at `content_ns` (`start_ns <= content_ns < end_ns`).
+Zero heap allocation; average-case O(log N + K) via start-sorted index + prefix max_end_ns
+(worst case O(N) when an early long-lived cue spans the queried timestamp).
+Writes up to `max_cues` into `out_cues` and total active count into `*out_count`.
+
+@thread any-thread (concurrent read-safe)
+@ownership Borrowed pointers inside `out_cues[i]` stay valid until lnv_media_subtitle_destroy.
+@return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
+@stability experimental
+
+### Synchronized Media Player Engine (RFC-0019 §5)
+
+#### `LnvMediaPlayerState`
+
+```c
+typedef uint32_t LnvMediaPlayerState;
+```
+
+```c
+#define LNV_MEDIA_PLAYER_IDLE        0u /* created, no source opened */
+#define LNV_MEDIA_PLAYER_READY       1u /* source opened, paused at initial/seeked position */
+#define LNV_MEDIA_PLAYER_PLAYING     2u
+#define LNV_MEDIA_PLAYER_PAUSED      3u
+#define LNV_MEDIA_PLAYER_BUFFERING   4u /* stalled waiting for demux/decode */
+#define LNV_MEDIA_PLAYER_ENDED       5u /* reached end of media */
+#define LNV_MEDIA_PLAYER_DEVICE_LOST 6u /* paused awaiting lnv_media_player_on_device_restored */
+#define LNV_MEDIA_PLAYER_ERROR       7u /* fatal decode/IO error; inspect poll_event */
+```
+
+#### `LnvMediaClockSource`
+
+```c
+typedef uint32_t LnvMediaClockSource;
+```
+
+```c
+#define LNV_MEDIA_CLOCK_MONOTONIC 0u /* monotonic H-clock scaled by playback_rate */
+#define LNV_MEDIA_CLOCK_AUDIO     1u /* LnvAudioStream content clock (RFC-0012 LnvAudioPosition) */
+```
+
+#### `LnvMediaPosition`
+
+```c
+typedef struct LnvMediaPosition {
+    int64_t             content_ns;       /* audible/visible media position at host_time_ns */
+    int64_t             host_time_ns;     /* lnv_time_now_ns() when evaluated */
+    int64_t             duration_ns;      /* 0 if unknown */
+    uint32_t            generation;       /* increments on every completed Seek / track switch / device restore */
+    float               playback_rate;    /* effective rate (0.0 when paused/buffering/ended/device_lost) */
+    LnvMediaClockSource clock_source;
+    int64_t             av_sync_error_ns; /* last presented video PTS - master clock */
+    LnvMediaPlayerState state;
+} LnvMediaPosition;
+```
+
+#### `lnv_media_position_at`
+
+```c
+LNV_INLINE int64_t lnv_media_position_at(const LnvMediaPosition *pos, int64_t target_h_ns)
+;
+```
+
+Extrapolate content timestamp (ns) at `target_h_ns` from a position snapshot.
+Pure calculation; safe on any thread.
+
+@thread any-thread
+@ownership Pure read of `*pos`.
+@return Clamped content timestamp in nanoseconds (>= 0).
+@stability experimental
+
+#### `LnvMediaPlayerEventType`
+
+```c
+typedef uint32_t LnvMediaPlayerEventType;
+```
+
+```c
+#define LNV_MEDIA_EVENT_NONE                 0u
+#define LNV_MEDIA_EVENT_STATE_CHANGED        1u
+#define LNV_MEDIA_EVENT_FIRST_FRAME_READY    2u
+#define LNV_MEDIA_EVENT_BUFFERING_START      3u
+#define LNV_MEDIA_EVENT_BUFFERING_END        4u
+#define LNV_MEDIA_EVENT_SEEK_COMPLETED       5u
+#define LNV_MEDIA_EVENT_ENDED                6u
+#define LNV_MEDIA_EVENT_HW_FALLBACK_TO_SW    7u  /* detail + fallback_reason */
+#define LNV_MEDIA_EVENT_KEYFRAME_FALLBACK    8u  /* rate > 2x decode lag -> keyframe-only */
+#define LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE 9u  /* rate outside [0.5, 2.0] or BITPERFECT output */
+#define LNV_MEDIA_EVENT_DEVICE_LOST_PAUSED   10u
+#define LNV_MEDIA_EVENT_DEVICE_RESTORED      11u
+#define LNV_MEDIA_EVENT_ERROR                12u
+```
+
+#### `LnvMediaPlayerEvent`
+
+```c
+typedef struct LnvMediaPlayerEvent {
+    LnvMediaPlayerEventType  type;
+    LnvMediaPlayerState      state;
+    LnvResult                error;
+    int64_t                  position_ns;
+    uint32_t                 generation;
+    LnvMediaHwFallbackReason fallback_reason;
+    bool                     active; /* e.g. KEYFRAME_FALLBACK entered vs exited */
+    char                     detail[128];
+} LnvMediaPlayerEvent;
+```
+
+#### `LnvMediaPlayerFlags`
+
+```c
+typedef uint32_t LnvMediaPlayerFlags;
+```
+
+```c
+#define LNV_MEDIA_PLAYER_MANUAL            (1u << 0) /* no background threads; caller pumps via step_manual */
+#define LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO (1u << 1) /* force software video decode */
+#define LNV_MEDIA_PLAYER_LOOP              (1u << 2) /* seamlessly loop at EOF (increments generation) */
+```
+
+#### `LnvMediaPlayerDesc`
+
+```c
+typedef struct LnvMediaPlayerDesc {
+    uint32_t            size;                    /* = sizeof(LnvMediaPlayerDesc) */
+    LnvGpuDevice       *gpu;                     /* optional borrowed GPU device (NULL = headless/CPU-only) */
+    LnvAudioOutput     *audio_output;            /* optional borrowed AudioOutput (NULL = video-only / muted) */
+    LnvMediaPlayerFlags flags;
+    uint32_t            packet_queue_max_bytes;  /* 0 = 64 MiB */
+    int64_t             packet_queue_max_ns;     /* 0 = 2 s */
+    uint32_t            video_frame_queue_count; /* 0 = 4; clamped [2, 16] */
+    int64_t             scrub_throttle_ns;       /* 0 = 50 ms */
+    uint32_t            memory_budget_bytes;     /* 0 = 128 MiB */
+} LnvMediaPlayerDesc;
+```
+
+#### `LnvMediaPresentedFrame`
+
+```c
+typedef struct LnvMediaPresentedFrame {
+    bool           has_frame;      /* false before first frame or after clear/device_lost */
+    bool           changed;        /* false when same video PTS is reused across display vblanks */
+    bool           zero_copy;      /* true when frame arrived via ADR-0008 same-API zero-copy */
+    uint64_t       frame_serial;   /* monotonically increments on each new presented frame */
+    int64_t        pts_ns;
+    int64_t        duration_ns;
+    uint32_t       generation;     /* matches LnvMediaPosition::generation */
+    uint32_t       display_width;  /* SAR-adjusted display size */
+    uint32_t       display_height;
+    LnvGpuYuvFrame yuv;            /* borrowed LnvGpuTexture handles valid until next acquire/lost/destroy */
+} LnvMediaPresentedFrame;
+```
+
+#### `lnv_media_player_create`
+
+```c
+LNV_API LnvResult lnv_media_player_create(LnvContext *ctx, const LnvMediaPlayerDesc *desc,
+                                          LnvMediaPlayer **out_player);
+```
+
+Create a synchronized A/V media player (RFC-0019 §5.2).
+
+@thread owner-thread (same owner thread as `desc->gpu` and `desc->audio_output` if non-NULL)
+@ownership Caller owns `*out_player`; borrows `ctx`, optional `gpu`, and optional `audio_output`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED,
+        LNV_ERR_DEVICE_LOST, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_media_player_destroy`
+
+```c
+LNV_API void lnv_media_player_destroy(LnvMediaPlayer *player);
+```
+
+Stop playback, join background threads, release GPU presentation textures, and destroy `player`.
+Accepts NULL. Does not destroy borrowed `source`, `gpu`, or `audio_output`.
+
+@thread owner-thread
+@ownership Releases `player` and detaches any open source.
+@return void
+@stability experimental
+
+#### `lnv_media_player_open`
+
+```c
+LNV_API LnvResult lnv_media_player_open(LnvMediaPlayer *player, LnvMediaSource *source);
+```
+
+Attach and open `source` on `player`, initializing default video/audio tracks and pre-rolling
+the first frame into `LNV_MEDIA_PLAYER_READY`. Fails with `LNV_ERR_BUSY` if `source` is already attached.
+
+@thread owner-thread
+@ownership Borrows `source` until `lnv_media_player_close` or `lnv_media_player_destroy`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_BUSY,
+        LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA, LNV_ERR_DEVICE_LOST, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_media_player_close`
+
+```c
+LNV_API void lnv_media_player_close(LnvMediaPlayer *player);
+```
+
+Close the currently attached source, stop worker threads, and return to `LNV_MEDIA_PLAYER_IDLE`.
+Accepts NULL or already-idle player.
+
+@thread owner-thread
+@ownership Detaches borrowed `source` without destroying it.
+@return void
+@stability experimental
+
+#### `lnv_media_player_select_video_track`
+
+```c
+LNV_API LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, uint32_t track_index);
+```
+
+Select the active video track index (`UINT32_MAX` disables video decoding).
+
+@thread owner-thread
+@ownership Updates player track selection and increments `generation`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION,
+        LNV_ERR_NOT_FOUND, LNV_ERR_UNSUPPORTED, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_media_player_select_audio_track`
+
+```c
+LNV_API LnvResult lnv_media_player_select_audio_track(LnvMediaPlayer *player, uint32_t track_index);
+```
+
+Select the active audio track index (`UINT32_MAX` disables audio playback).
+
+@thread owner-thread
+@ownership Updates player audio track selection and increments `generation`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION,
+        LNV_ERR_NOT_FOUND, LNV_ERR_UNSUPPORTED, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_media_player_set_subtitle_track`
+
+```c
+LNV_API LnvResult lnv_media_player_set_subtitle_track(LnvMediaPlayer *player,
+                                                      const LnvMediaSubtitleTrack *track);
+```
+
+Bind an immutable external `LnvMediaSubtitleTrack` (`NULL` clears subtitles).
+
+@thread owner-thread
+@ownership Borrows `track` until cleared or destroyed.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_media_player_play`
+
+```c
+LNV_API LnvResult lnv_media_player_play(LnvMediaPlayer *player);
+```
+
+Start or resume playback (non-blocking; zero decoder IO on owner thread).
+
+@thread owner-thread
+@ownership Mutates player transport state.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION.
+@stability experimental
+
+#### `lnv_media_player_pause`
+
+```c
+LNV_API LnvResult lnv_media_player_pause(LnvMediaPlayer *player);
+```
+
+Pause playback at the current content timestamp (non-blocking).
+
+@thread owner-thread
+@ownership Mutates player transport state.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION.
+@stability experimental
+
+#### `lnv_media_player_stop`
+
+```c
+LNV_API LnvResult lnv_media_player_stop(LnvMediaPlayer *player);
+```
+
+Stop playback and asynchronously reset position to 0 (`LNV_MEDIA_PLAYER_READY`).
+
+@thread owner-thread
+@ownership Mutates player transport state.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION.
+@stability experimental
+
+#### `lnv_media_player_seek`
+
+```c
+LNV_API LnvResult lnv_media_player_seek(LnvMediaPlayer *player, int64_t target_ns, LnvMediaSeekMode mode);
+```
+
+Post an asynchronous seek to `target_ns` (`EXACT`, `FAST`, or coalesced/throttled `SCRUB`).
+Zero decoder IO on the owner thread.
+
+@thread owner-thread
+@ownership Enqueues async seek request; increments `generation` upon completion.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION,
+        or LNV_ERR_UNSUPPORTED.
+@stability experimental
+
+#### `lnv_media_player_set_rate`
+
+```c
+LNV_API LnvResult lnv_media_player_set_rate(LnvMediaPlayer *player, float rate);
+```
+
+Set playback speed in `[0.25f, 4.0f]`. Rates outside `[0.5f, 2.0f]` (or `BITPERFECT` output)
+automatically mute audio (`LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE`) and use the monotonic clock.
+
+@thread owner-thread
+@ownership Updates playback rate and audio stretch/mute state.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_media_player_set_volume`
+
+```c
+LNV_API LnvResult lnv_media_player_set_volume(LnvMediaPlayer *player, float gain);
+```
+
+Set linear audio gain (`>= 0.0f`).
+
+@thread owner-thread
+@ownership Updates player audio gain.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_media_player_set_muted`
+
+```c
+LNV_API LnvResult lnv_media_player_set_muted(LnvMediaPlayer *player, bool muted);
+```
+
+Set user mute state on the player's audio stream.
+
+@thread owner-thread
+@ownership Updates player mute state.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_media_player_position`
+
+```c
+LNV_API LnvResult lnv_media_player_position(const LnvMediaPlayer *player, LnvMediaPosition *out_pos);
+```
+
+Snapshot the current master clock position, generation, A/V sync error, and state.
+Zero heap allocation; non-blocking.
+
+@thread owner-thread
+@ownership Writes into caller-owned `*out_pos`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_media_player_poll_event`
+
+```c
+LNV_API bool lnv_media_player_poll_event(LnvMediaPlayer *player, LnvMediaPlayerEvent *out_event);
+```
+
+Pop the oldest pending player event into `*out_event`. Returns `false` if the queue is empty.
+Zero heap allocation; non-blocking.
+
+@thread owner-thread
+@ownership Writes into caller-owned `*out_event`.
+@return `true` if an event was popped, `false` otherwise.
+@stability experimental
+
+#### `lnv_media_player_acquire_frame`
+
+```c
+LNV_API LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_present_ns,
+                                                 LnvMediaPresentedFrame *out_frame);
+```
+
+Select and prepare the video frame for display presentation time `t_present_ns`
+(H-clock ns; `0` = `lnv_time_now_ns()`). Manages the GPU presentation ring (`last_used_frame <=
+completed_frame`) strictly on the GPU owner thread. Repeated calls between frame timestamps
+return `changed = false` with zero upload/copy and zero heap allocation.
+
+@thread owner-thread
+@ownership `out_frame->yuv.planes` are borrowed until next acquire_frame, on_device_lost, close, or destroy.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION,
+        LNV_ERR_DEVICE_LOST, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_media_player_active_subtitles`
+
+```c
+LNV_API LnvResult lnv_media_player_active_subtitles(const LnvMediaPlayer *player, int64_t t_present_ns,
+                                                    LnvMediaSubtitleCue *out_cues, uint32_t max_cues,
+                                                    uint32_t *out_count);
+```
+
+Query active subtitle cues at `t_present_ns` evaluated against the master content clock.
+Zero heap allocation.
+
+@thread owner-thread
+@ownership Borrowed pointers inside `out_cues[i]` stay valid while the subtitle track is alive.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_media_player_on_device_lost`
+
+```c
+LNV_API LnvResult lnv_media_player_on_device_lost(LnvMediaPlayer *player);
+```
+
+Notify `player` of GPU device loss BEFORE calling `lnv_gpu_device_recover`.
+Synchronously pauses decoding, saves resume position, destroys all GPU textures/decoder contexts,
+and enters `LNV_MEDIA_PLAYER_DEVICE_LOST`.
+
+@thread owner-thread
+@ownership Releases all GPU-owned resources held by `player`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_media_player_on_device_restored`
+
+```c
+LNV_API LnvResult lnv_media_player_on_device_restored(LnvMediaPlayer *player);
+```
+
+Notify `player` after the GPU device has recovered. Recreates GPU-bound video decoder and
+presentation ring, performs an exact seek to the saved resume position, increments `generation`,
+and resumes playback if previously playing.
+
+@thread owner-thread
+@ownership Rebuilds GPU resources bound to the recovered `gpu`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION,
+        LNV_ERR_DEVICE_LOST, LNV_ERR_UNSUPPORTED, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_media_player_trim_memory`
+
+```c
+LNV_API LnvResult lnv_media_player_trim_memory(LnvMediaPlayer *player);
+```
+
+Release idle presentation-ring GPU slots and excess queued video frames under memory pressure.
+
+@thread owner-thread
+@ownership Frees unused buffers while preserving the currently displayed frame.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_media_player_step_manual`
+
+```c
+LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t max_video_frames,
+                                               uint32_t max_audio_frames);
+```
+
+Deterministically pump up to `max_video_frames` and `max_audio_frames` in `LNV_MEDIA_PLAYER_MANUAL`
+mode (returns `LNV_ERR_PRECONDITION` when not created with `LNV_MEDIA_PLAYER_MANUAL`).
+
+@thread owner-thread
+@ownership Advances manual decode/seek queues without spawning background threads.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION,
+        LNV_ERR_IO, LNV_ERR_INVALID_DATA, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+## `lunivect/media_ui.h`
+
+Lunivect - Optional header-only inline bridge between Lunivect::Media and Lunivect::UI VideoView
+(T4-MED-03, RFC-0019 §6.3 OQ-3).
+SPDX-License-Identifier: MIT
+
+Pure LNV_INLINE helper: adds zero library targets and zero module dependency edges in modules.json.
+Include only in translation units that link both Lunivect::Media and Lunivect::UI.
+
+```c
+#define LNV_MEDIA_UI_MAX_SUBTITLE_CUES_ 8u
+#define LNV_MEDIA_UI_MAX_SUBTITLE_SPANS_ 64u
+```
+
+#### `lnv_media_player_sync_video_view`
+
+```c
+LNV_INLINE LnvResult lnv_media_player_sync_video_view(LnvMediaPlayer *player, LnvUi *ui, LnvNode video_view,
+                                                      int64_t t_present_ns)
+;
+```
+
+Synchronize the current presented video frame and active subtitles from `player` into `video_view`
+at `t_present_ns` (RFC-0019 §6.3).
+Zero heap allocations in steady state: stack-allocates up to 8 active cues, only updates the
+VideoView frame when `presented.changed` or video became unavailable, and relies on VideoView's
+byte-identical subtitle cache short-circuit to avoid re-shaping unchanged cues.
+
+@thread ui-thread (must match both `player` and `ui` owner thread)
+@ownership Borrows `player` and `ui`; frame textures remain borrowed from `player` until next sync.
+@return LNV_OK or the first error from acquire_frame / active_subtitles / video_view_set_*.
 @stability experimental
