@@ -11,7 +11,7 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [text](text.md) | `text.h` | 30 |
 | [animation](animation.md) | `animation.h` | 59 |
 | [audio](audio.md) | `audio.h` | 46 |
-| [media](media.md) | `media.h` | 60 |
+| [media](media.md) | `media.h` | 66 |
 | [platform](platform.md) | `platform.h` | 36 |
 | [image](image.md) | `image.h` | 5 |
 | [ui](ui.md) | `ui.h`, `ui_widgets.h` | 162 |

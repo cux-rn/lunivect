@@ -896,7 +896,12 @@ LNV_API LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder
 
 #endif /* defined(LNV_HAS_AUDIO) */
 
-/* ==== Subtitle Cue Types (RFC-0019 §4; parser implemented in T4-MED-03) ====================== */
+/* ==== SRT / WebVTT Subtitle Parser & Query (RFC-0019 §4, ADR-0017 OQ-2) ====================== */
+
+typedef uint32_t LnvMediaSubtitleFormat;
+#define LNV_MEDIA_SUBTITLE_AUTO   0u /* sniff "WEBVTT" header vs SRT numeric cue */
+#define LNV_MEDIA_SUBTITLE_SRT    1u
+#define LNV_MEDIA_SUBTITLE_WEBVTT 2u
 
 typedef uint32_t LnvMediaSubtitleStyleFlags;
 #define LNV_MEDIA_SUB_STYLE_BOLD      (1u << 0) /* <b> */
@@ -909,6 +914,12 @@ typedef uint32_t LnvMediaSubtitleAlign;
 #define LNV_MEDIA_SUB_ALIGN_START  1u
 #define LNV_MEDIA_SUB_ALIGN_END    2u
 
+typedef uint32_t LnvMediaSubtitleTruncFlags;
+#define LNV_MEDIA_SUB_TRUNC_CUE_BYTES   (1u << 0) /* cue text exceeded 4 KiB */
+#define LNV_MEDIA_SUB_TRUNC_CUE_COUNT   (1u << 1) /* total cues exceeded 65,536 */
+#define LNV_MEDIA_SUB_TRUNC_SPAN_COUNT  (1u << 2) /* style spans in one cue exceeded 64 */
+#define LNV_MEDIA_SUB_TRUNC_TAG_DEPTH   (1u << 3) /* tag nesting exceeded 16 */
+
 typedef struct LnvMediaSubtitleSpan {
     uint32_t                   byte_offset; /* valid UTF-8 byte offset within cue->utf8 */
     uint32_t                   byte_len;
@@ -919,13 +930,97 @@ typedef struct LnvMediaSubtitleSpan {
 typedef struct LnvMediaSubtitleCue {
     int64_t                     start_ns;     /* inclusive [start_ns, end_ns) */
     int64_t                     end_ns;       /* strictly > start_ns */
-    const char                 *utf8;         /* valid NUL-terminated UTF-8 */
+    const char                 *utf8;         /* valid NUL-terminated UTF-8 (normalized \n, U+FFFD on bad bytes) */
     uint32_t                    utf8_size;
-    const LnvMediaSubtitleSpan *spans;        /* sorted byte spans */
+    const LnvMediaSubtitleSpan *spans;        /* sorted, non-overlapping flattened byte spans */
     uint32_t                    span_count;
     LnvMediaSubtitleAlign       align;
-    float                       line_percent; /* < 0.0f = default bottom placement; [0.0, 100.0] */
+    float                       line_percent; /* < 0.0f = default bottom placement; [0.0, 100.0] from WebVTT line: */
 } LnvMediaSubtitleCue;
+
+typedef struct LnvMediaSubtitleTrackInfo {
+    LnvMediaSubtitleFormat     format;
+    uint32_t                   cue_count;
+    int64_t                    duration_ns;     /* max(end_ns) across cues, or 0 */
+    bool                       truncated;
+    LnvMediaSubtitleTruncFlags truncated_flags;
+} LnvMediaSubtitleTrackInfo;
+
+/**
+ * Parse an untrusted SRT or WebVTT subtitle document from memory (RFC-0019 §4).
+ * Strips UTF-8 BOM, normalizes line endings to `\n`, replaces invalid UTF-8 with U+FFFD,
+ * decodes safe HTML entities (`&amp;`, `&lt;`, `&gt;`, `&nbsp;`), extracts allowlisted
+ * inline styles (`<b>`, `<i>`, `<u>`, `<font color="...">`, WebVTT basic color classes),
+ * and builds an immutable start-sorted query index.
+ *
+ * @thread any-thread
+ * @ownership Caller owns `*out_track`; destroy with lnv_media_subtitle_destroy.
+ *            Borrows `data` only for the duration of the call; `ctx` allocator must outlive the track.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (> 4 MiB), or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_media_subtitle_open_memory(LnvContext *ctx, const void *data, size_t size,
+                                                 LnvMediaSubtitleFormat format,
+                                                 LnvMediaSubtitleTrack **out_track);
+
+/**
+ * Read and parse an untrusted SRT or WebVTT subtitle file from `fs` (NULL = native filesystem).
+ *
+ * @thread any-thread
+ * @ownership Caller owns `*out_track`; destroy with lnv_media_subtitle_destroy.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_IO,
+ *         LNV_ERR_LIMIT_EXCEEDED (> 4 MiB), or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_media_subtitle_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *path,
+                                             LnvMediaSubtitleFormat format,
+                                             LnvMediaSubtitleTrack **out_track);
+
+/**
+ * Destroy an immutable subtitle track (NULL-safe).
+ *
+ * @thread any-thread (after all concurrent readers finish)
+ * @ownership Releases all memory owned by `track`.
+ * @return void.
+ * @stability experimental
+ */
+LNV_API void lnv_media_subtitle_destroy(LnvMediaSubtitleTrack *track);
+
+/**
+ * Query summary metadata and truncation flags of `track`.
+ *
+ * @thread any-thread (concurrent read-safe)
+ * @ownership Writes value copy into `*out_info`.
+ * @return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_media_subtitle_info(const LnvMediaSubtitleTrack *track,
+                                          LnvMediaSubtitleTrackInfo *out_info);
+
+/**
+ * Retrieve cue at sorted `index` (`0 <= index < info.cue_count`).
+ *
+ * @thread any-thread (concurrent read-safe)
+ * @ownership Borrowed pointers inside `*out_cue` stay valid until lnv_media_subtitle_destroy.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_NOT_FOUND.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_media_subtitle_cue_at(const LnvMediaSubtitleTrack *track, uint32_t index,
+                                            LnvMediaSubtitleCue *out_cue);
+
+/**
+ * Query all cues active at `content_ns` (`start_ns <= content_ns < end_ns`).
+ * Zero heap allocation; O(log N + K) via start-sorted index + prefix max_end_ns.
+ * Writes up to `max_cues` into `out_cues` and total active count into `*out_count`.
+ *
+ * @thread any-thread (concurrent read-safe)
+ * @ownership Borrowed pointers inside `out_cues[i]` stay valid until lnv_media_subtitle_destroy.
+ * @return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_media_subtitle_query(const LnvMediaSubtitleTrack *track, int64_t content_ns,
+                                           LnvMediaSubtitleCue *out_cues, uint32_t max_cues,
+                                           uint32_t *out_count);
 
 /* ==== Synchronized Media Player Engine (RFC-0019 §5) ========================================= */
 

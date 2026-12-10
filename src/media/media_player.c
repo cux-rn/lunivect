@@ -1560,15 +1560,24 @@ LnvResult lnv_media_player_active_subtitles(const LnvMediaPlayer *player, int64_
                                             LnvMediaSubtitleCue *out_cues, uint32_t max_cues,
                                             uint32_t *out_count)
 {
-    (void)t_present_ns;
-    (void)out_cues;
-    (void)max_cues;
+    LnvMediaPlayer *mp = (LnvMediaPlayer *)(uintptr_t)player;
+    int64_t cns = 0;
+    LnvMediaClockSource src = LNV_MEDIA_CLOCK_MONOTONIC;
+    const LnvMediaSubtitleTrack *track;
+
     if (player == NULL || out_count == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!mp_is_owner_(player)) return LNV_ERR_WRONG_THREAD;
     if (max_cues > 0u && out_cues == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    /* External subtitle parser wired in T4-MED-03; zero-allocation no-op when no track bound. */
+
     *out_count = 0u;
-    return LNV_OK;
+    track = player->subtitle_track;
+    if (track == NULL) return LNV_OK;
+
+    if (t_present_ns == 0) t_present_ns = lnv_time_now_ns();
+    lnv_mutex_lock(&mp->mtx);
+    mp_eval_clock_locked_(player, t_present_ns, &cns, &src);
+    lnv_mutex_unlock(&mp->mtx);
+    return lnv_media_subtitle_query(track, cns, out_cues, max_cues, out_count);
 }
 
 LnvResult lnv_media_player_on_device_lost(LnvMediaPlayer *player)
