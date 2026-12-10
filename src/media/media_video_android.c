@@ -127,8 +127,9 @@ void lnv_media_android_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gp
     if (mime == NULL) return;
 #if defined(LNV_HAS_GPU)
     if (gpu != NULL && lnv_gpu_device_backend(gpu) == LNV_GPU_BACKEND_VULKAN) {
-        const LnvGpuCaps *gc = lnv_gpu_device_caps(gpu);
-        if (gc != NULL && gc->external_texture_nv12 && api >= 28) {
+        LnvGpuCaps gc;
+        lnv_gpu_device_caps(gpu, &gc);
+        if (gc.external_texture_nv12 && api >= 28) {
             has_vk_ahb = true;
         }
     }
@@ -503,8 +504,9 @@ LnvResult lnv_media_android_video_create_(LnvMediaVideoDecoder *dec, const LnvMe
 
 #if defined(LNV_HAS_GPU)
     if (desc->gpu != NULL && lnv_gpu_device_backend(desc->gpu) == LNV_GPU_BACKEND_VULKAN) {
-        const LnvGpuCaps *gc = lnv_gpu_device_caps(desc->gpu);
-        if (gc != NULL && gc->external_texture_nv12) has_vk_ahb = true;
+        LnvGpuCaps gc;
+        lnv_gpu_device_caps(desc->gpu, &gc);
+        if (gc.external_texture_nv12) has_vk_ahb = true;
     }
 #endif
 

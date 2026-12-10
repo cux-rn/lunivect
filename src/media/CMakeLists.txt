@@ -53,6 +53,7 @@ function(lnv_media_setup target)
         if(APPLE)
             target_link_libraries(${target} PRIVATE
                 "-framework CoreFoundation"
+                "-framework Foundation"
                 "-framework AudioToolbox"
                 "-framework AVFoundation"
                 "-framework CoreMedia"

@@ -20,12 +20,17 @@
 #  include "lunivect/gpu_metal.h"
 #endif
 
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <sys/param.h>
 #include <unistd.h>
 
 #define LNV_APPLE_MAX_TEMP_BYTES (256ULL * 1024ULL * 1024ULL)
+
+static NSString *mac_cfstr_(CFStringRef s)
+{
+    return (NSString *)(uintptr_t)s;
+}
 
 static CMVideoCodecType mac_codec_to_cm_(LnvMediaCodec codec)
 {
@@ -367,10 +372,10 @@ static LnvResult mac_vt_start_reader_(MacVtDecImpl_ *im, int64_t start_ns)
         }
 
         settings = [NSMutableDictionary dictionary];
-        settings[(NSString *)kCVPixelBufferPixelFormatTypeKey] = @(pix_fmt);
+        settings[mac_cfstr_(kCVPixelBufferPixelFormatTypeKey)] = @(pix_fmt);
         if (im->zero_copy) {
-            settings[(NSString *)kCVPixelBufferMetalCompatibilityKey] = @YES;
-            settings[(NSString *)kCVPixelBufferIOSurfacePropertiesKey] = @{};
+            settings[mac_cfstr_(kCVPixelBufferMetalCompatibilityKey)] = @YES;
+            settings[mac_cfstr_(kCVPixelBufferIOSurfacePropertiesKey)] = @{};
         }
 
         output = [[AVAssetReaderTrackOutput alloc] initWithTrack:im->track outputSettings:settings];
@@ -641,29 +646,40 @@ static const LnvMediaVideoDecoderVtbl_ K_LNV_MAC_VT_VTBL_ = {
     mac_vt_destroy_
 };
 
+static LnvAtomicU32 g_mac_vt_temp_seq_ = {0u};
+
 static bool mac_vt_materialize_url_(LnvMediaSource *src, MacVtDecImpl_ *im, char *out_path, size_t cap)
 {
+#if defined(F_GETPATH)
     if (src->reader.kind == LNV_MR_NATIVE_FILE && src->reader.posix_fd >= 0) {
-        char fpath[MAXPATHLEN];
+        char fpath[PATH_MAX];
         if (fcntl(src->reader.posix_fd, F_GETPATH, fpath) == 0 && fpath[0] != '\0') {
             snprintf(out_path, cap, "%s", fpath);
             return true;
         }
     }
+#endif
 
     /* Non-file source (memory / VFS / custom): materialize bounded temp file for AVURLAsset. */
     {
         int64_t total = lnv_mr_size_(&src->reader);
-        int fd;
+        int fd = -1;
         uint8_t buf[16384];
         uint64_t copied = 0u;
-        @autoreleasepool {
-            NSString *dir = NSTemporaryDirectory();
-            const char *dir_utf8 = (dir != nil) ? [dir UTF8String] : "/tmp/";
-            snprintf(im->temp_path, sizeof(im->temp_path), "%slnv_vt_XXXXXX.mp4", dir_utf8);
-        }
+        uint32_t attempt;
         if (total > (int64_t)LNV_APPLE_MAX_TEMP_BYTES) return false;
-        fd = mkstemps(im->temp_path, 4);
+        for (attempt = 0u; attempt < 64u; ++attempt) {
+            uint32_t seq = lnv_atomic_fetch_add_u32(&g_mac_vt_temp_seq_, 1u, LNV_ORDER_RELAXED) + 1u;
+            @autoreleasepool {
+                NSString *dir = NSTemporaryDirectory();
+                const char *dir_utf8 = (dir != nil) ? [dir UTF8String] : "/tmp/";
+                snprintf(im->temp_path, sizeof(im->temp_path), "%slnv_vt_%d_%u.mp4",
+                         dir_utf8, (int)getpid(), (unsigned)seq);
+            }
+            fd = open(im->temp_path, O_CREAT | O_EXCL | O_WRONLY, 0600);
+            if (fd >= 0) break;
+            if (errno != EEXIST) break;
+        }
         if (fd < 0) {
             im->temp_path[0] = '\0';
             return false;

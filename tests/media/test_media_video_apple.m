@@ -29,6 +29,11 @@
 #include <string.h>
 #include <unistd.h>
 
+static NSString *apple_test_cfstr_(CFStringRef s)
+{
+    return (NSString *)(uintptr_t)s;
+}
+
 static bool apple_synth_h264_mp4_(char *out_path, size_t cap)
 {
     @autoreleasepool {
@@ -69,9 +74,9 @@ static bool apple_synth_h264_mp4_(char *out_path, size_t cap)
         input.expectsMediaDataInRealTime = NO;
 
         buf_attrs = @{
-            (NSString *)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
-            (NSString *)kCVPixelBufferWidthKey : @(128),
-            (NSString *)kCVPixelBufferHeightKey : @(64),
+            apple_test_cfstr_(kCVPixelBufferPixelFormatTypeKey) : @(kCVPixelFormatType_32BGRA),
+            apple_test_cfstr_(kCVPixelBufferWidthKey) : @(128),
+            apple_test_cfstr_(kCVPixelBufferHeightKey) : @(64),
         };
         adaptor = [[AVAssetWriterInputPixelBufferAdaptor alloc]
             initWithAssetWriterInput:input sourcePixelBufferAttributes:buf_attrs];
@@ -88,7 +93,7 @@ static bool apple_synth_h264_mp4_(char *out_path, size_t cap)
             CVPixelBufferRef pb = NULL;
             CVReturn cvr;
             while (!input.readyForMoreMediaData) {
-                usleep(1000);
+                [NSThread sleepForTimeInterval:0.001];
             }
             cvr = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, adaptor.pixelBufferPool, &pb);
             if (cvr != kCVReturnSuccess || pb == NULL) {
@@ -225,7 +230,11 @@ void lnv_test_media_video_apple_vt_(void)
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
     dd.backend = LNV_GPU_BACKEND_METAL;
     LNV_REQUIRE(lnv_gpu_device_create(ctx, &dd, &gpu) == LNV_OK);
-    LNV_CHECK(lnv_gpu_device_caps(gpu)->external_texture_nv12);
+    {
+        LnvGpuCaps gc;
+        lnv_gpu_device_caps(gpu, &gc);
+        LNV_CHECK(gc.external_texture_nv12);
+    }
 
     LNV_REQUIRE(lnv_render2d_create(gpu, NULL, &r2d) == LNV_OK);
     {
@@ -324,16 +333,21 @@ void lnv_test_media_video_apple_vt_(void)
 
         /* Also exercise LnvMediaPlayer end-to-end zero-copy presentation on Metal! */
         {
-            LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
+            LnvMediaPlayerDesc pd;
             LnvMediaPlayer *pl = NULL;
             LnvMediaPresentedFrame pf;
+            memset(&pd, 0, sizeof(pd));
+            pd.size = (uint32_t)sizeof(pd);
             pd.gpu = gpu;
-            pd.flags = LNV_MEDIA_PLAYER_NO_WORKER_THREAD;
+            pd.flags = LNV_MEDIA_PLAYER_MANUAL;
             LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &pl) == LNV_OK);
-            LNV_REQUIRE(lnv_media_player_attach_source(pl, src, 0u, UINT32_MAX) == LNV_OK);
-            LNV_REQUIRE(lnv_media_player_step_manual(pl) == LNV_OK);
-            LNV_REQUIRE(lnv_media_player_present(pl, 0, &pf) == LNV_OK);
+            LNV_REQUIRE(lnv_media_player_open(pl, src) == LNV_OK);
+            LNV_REQUIRE(lnv_media_player_step_manual(pl, 2u, 0u) == LNV_OK);
+            LNV_REQUIRE(lnv_gpu_begin_frame(gpu, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_media_player_acquire_frame(pl, 0, &pf) == LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(gpu), LNV_OK);
             LNV_CHECK(pf.has_frame);
+            LNV_CHECK(pf.zero_copy);
             LNV_CHECK_EQ_INT(pf.yuv.plane_count, 2u);
             apple_verify_yuv_bars_(gpu, r2d, rt, rb, &pf.yuv);
             lnv_media_player_destroy(pl);
