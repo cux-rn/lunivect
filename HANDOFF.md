@@ -4,6 +4,23 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-DEP-01：按已接受的 `ADR-0008` 入库 `dav1d 1.5.5` 纯 C AV1 软件解码器依赖（分支 `neon/T4-DEP-01-vendor-dav1d`，基于并指向 `neon/T4-RFC-02-a11y-uia-semantics`）
+
+状态：`in progress`（按 `ADR-0008` OQ-1 独立依赖入库 PR，未改公共 API、未编写视频解码/播放器业务代码；本机 Windows `win-msvc-release`、`win-clang-debug`（`-Werror`）、`win-msvc-asan`、`win-media-off`、`deps.py verify`、`test_deps.py` 15/15、`check_media_zero_link.py`（`MEDIA=ON` 与 `MEDIA=OFF`）、`dumpbin /EXPORTS lunivect.dll`（0 个 `dav1d` 导出符号）及 `media.decode.dav1d_smoke` 全部通过；Linux/macOS/Android 构建、符号导出及 Release 体积增量待 CI 验证）。
+
+### 做了什么
+- **上游验证与纯 C 入库（`third_party/dav1d/`、`third_party/MANIFEST.json`、`THIRD_PARTY_NOTICES.txt`）**：
+  - 上游来源：VideoLAN 官方 GitHub 镜像 `https://github.com/videolan/dav1d`（本机直连 `downloads.videolan.org` 与 `code.videolan.org` 均 TLS 握手失败），精确锁定官方附注发行标签 **`1.5.5`**（tag 对象 `0218c8dd014e7aafe0e96c62a8fcb32eb67b5ac7` → 提交 **`6c7bee685677fd997a431302be4fea8ea4017606`**），经 `python tools/deps/deps.py import dav1d` 无修改导入；
+  - 精确导入 97 个纯 C 文件（`COPYING` BSD-2-Clause、`doc/PATENTS` 完整 AOMedia Patent License 1.0、`include/dav1d/*.h`、`include/common/*.h`、`include/compat/{msvc,gcc}/stdatomic.h`、38 个顶层 `src/*.c`、42 个 `src/*.h` 及 `src/win32/thread.c`，不含任何架构汇编子目录）；`tree_sha256` = **`9536e94a7841502264cbec0951d65424d7cb195d42b5e472f855bcc1763d74c9`**；
+  - 经 `python tools/deps/deps.py notices --out THIRD_PARTY_NOTICES.txt` 自动生成完整 BSD-2-Clause 与 AOMedia Patent License 1.0 声明，`deps.py verify` 与 `test_deps.py` 15/15 全部通过；
+- **CMake 接入与零链接门禁（`CMakeLists.txt`、`third_party/CMakeLists.txt`、`src/media/CMakeLists.txt`、`tools/checks/check_media_zero_link.py`、`tests/CMakeLists.txt`、`tests/media/test_media.c`）**：
+  - 新增默认开启开关 `LNV_MEDIA_CODEC_AV1=ON`（受 `LNV_ENABLE_MEDIA` 门控）；`lnv_dav1d`（含 `lnv_dav1d_8bpc` + `lnv_dav1d_16bpc` 8/10-bit 模板对象库）以 `HAVE_ASM=0`、`CONFIG_LOG=0`、`DAV1D_API=`（隐藏全部符号）构建，生成的 `config.h` / `vcs_version.h` 位于 `${CMAKE_CURRENT_BINARY_DIR}/dav1d-gen`（`third_party/dav1d/` 零改动）；
+  - `check_media_zero_link.py` 增加 `lnv_dav1d`/`dav1d_open`（OFF 地图禁止）与 `libdav1d`（Linux `DT_NEEDED` 禁止）；`tests/media/test_media.c` 新增 `media.decode.dav1d_smoke` 验证 `dav1d_version()`（`1.5.5`）与 `n_threads=2, max_frame_delay=1` 开关生命周期；
+- **实测二进制体积增量（对照 `ADR-0008` 600 KiB 阈值）**：
+  - 本机 Windows x64 MSVC Release（`cl /O2 /MD` + `/OPT:REF /OPT:ICF` 链接真实调用 `dav1d_open`/`send_data`/`get_picture`/`flush`/`close` 的最小可执行体 vs 空基线）：基线 `9,728 B`，启用 `lnv_dav1d.lib` `601,600 B`，净增量 **591,872 B（578.0 KiB）**，其中 `.text` 405.0 KiB、`.rdata` 167.5 KiB、`.data` 文件占 0.5 KiB（BSS 146.8 KiB）、`.pdata` 13.0 KiB —— **低于 600 KiB 阈值（未触发重新讨论）**；Linux / macOS / Android Release 体积增量本机未测（`not tested`）。
+
+---
+
 ## 2026-12-10 · Neon · T4-RFC-02：`RFC-0017`（无障碍平台桥 Windows UIA 与语义树增补草案，分支 `neon/T4-RFC-02-a11y-uia-semantics`，基于并指向 `neon/T4-ADR-01-adr0008-media-video`）
 
 状态：`in progress`（纯文档 RFC 草案，状态 `Proposed`，已按 Claude 在 PR #128 的审查意见写入 OQ-1–OQ-3 定案、两项规范缺口并同步更新 `docs/tasks/phase4-taskbook.md` `T4-A11Y-01` 范围，待 Claude 复审通过后转为 `Accepted` 并记入 `DECISIONS.md`；未编写实现代码）。
