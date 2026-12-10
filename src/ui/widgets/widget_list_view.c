@@ -2008,6 +2008,190 @@ static void lnv_wlv_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     }
 }
 
+static LnvResult lnv_wlv_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    const LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    const LnvUiListViewState_ *st = (const LnvUiListViewState_ *)self->state;
+    bool horiz;
+    uint32_t sel_mode;
+    double total_ext, vp, max_scroll;
+    float pct = -1.0f, view_pct = 100.0f;
+
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    if (n == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
+
+    horiz = lnv_wlv_is_horizontal_(ui, n);
+    sel_mode = lnv_wlv_sel_mode_(ui, n);
+    io_info->flags |= horiz ? LNV_SEM_FLAG_HORIZONTAL : LNV_SEM_FLAG_VERTICAL;
+    if (sel_mode == 2u) io_info->flags |= LNV_SEM_FLAG_MULTISELECT;
+
+    total_ext = lnv_wlv_total_extent_(st, st->cached_count, lnv_wlv_item_extent_(ui, n),
+                                      lnv_wlv_est_extent_(ui, n), lnv_wlv_gap_(ui, n));
+    vp = (double)st->last_viewport_main;
+    max_scroll = total_ext - vp;
+    if (max_scroll > 0.0 && vp > 0.0) {
+        double p = (st->scroll_pos_d / max_scroll) * 100.0;
+        double vp_p = (vp / total_ext) * 100.0;
+        if (p < 0.0) p = 0.0;
+        if (p > 100.0) p = 100.0;
+        if (vp_p < 0.0) vp_p = 0.0;
+        if (vp_p > 100.0) vp_p = 100.0;
+        pct = (float)p;
+        view_pct = (float)vp_p;
+        io_info->base.actions |= LNV_SEM_ACTION_SCROLL;
+    }
+    if (horiz) {
+        io_info->scroll_h_percent = pct;
+        io_info->scroll_h_view_percent = view_pct;
+        io_info->scroll_v_percent = -1.0f;
+        io_info->scroll_v_view_percent = 100.0f;
+    } else {
+        io_info->scroll_v_percent = pct;
+        io_info->scroll_v_view_percent = view_pct;
+        io_info->scroll_h_percent = -1.0f;
+        io_info->scroll_h_view_percent = 100.0f;
+    }
+    return LNV_OK;
+}
+
+static LnvResult lnv_wlv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg)
+{
+    LnvUi *ui = self->ui;
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvUiListViewState_ *st = (LnvUiListViewState_ *)self->state;
+    bool horiz;
+    double total_ext, vp, max_scroll, req_pct, new_pos;
+    LnvValue pv;
+
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    if (action != LNV_SEM_ACTION_SCROLL) return LNV_ERR_UNSUPPORTED;
+    if (n == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
+    if (arg == NULL || arg->type != LNV_VALUE_POINT || !isfinite(arg->u.vec2.x) || !isfinite(arg->u.vec2.y)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
+                            "ListView semantic SCROLL: expected LNV_VALUE_POINT (h_pct, v_pct)");
+    }
+
+    horiz = lnv_wlv_is_horizontal_(ui, n);
+    req_pct = horiz ? (double)arg->u.vec2.x : (double)arg->u.vec2.y;
+    if (req_pct < 0.0) return LNV_OK; /* axis unchanged */
+    if (req_pct > 100.0) req_pct = 100.0;
+
+    total_ext = lnv_wlv_total_extent_(st, st->cached_count, lnv_wlv_item_extent_(ui, n),
+                                      lnv_wlv_est_extent_(ui, n), lnv_wlv_gap_(ui, n));
+    vp = (double)st->last_viewport_main;
+    max_scroll = total_ext - vp;
+    if (max_scroll < 0.0) max_scroll = 0.0;
+    new_pos = (req_pct * 0.01) * max_scroll;
+    st->scroll_pos_d = new_pos;
+
+    memset(&pv, 0, sizeof(pv));
+    pv.type = LNV_VALUE_POINT;
+    pv.u.vec2 = horiz ? lnv_vec2((float)new_pos, 0.0f) : lnv_vec2(0.0f, (float)new_pos);
+    st->syncing_scroll_prop = true;
+    (void)lnv_node_set(ui, self->node, LNV_PROP_SCROLL_OFFSET, &pv);
+    st->syncing_scroll_prop = false;
+    lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    lnv_uisem_notify_value_(ui, lnv_semantic_id_node(self->node));
+    return LNV_OK;
+}
+
+bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_node, LnvNode row_node,
+                                        LnvSemanticInfo *io_info)
+{
+    const LnvUiListViewState_ *st;
+    size_t i;
+    uint32_t sel_mode;
+    if (ui == NULL || lv_node == NULL || lv_node->widget_state == NULL || io_info == NULL) return false;
+    st = (const LnvUiListViewState_ *)lv_node->widget_state;
+    sel_mode = lnv_wlv_sel_mode_(ui, lv_node);
+
+    for (i = 0u; i < st->active.count; ++i) {
+        const LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
+        if (a->node.id == row_node.id) {
+            io_info->base.role = LNV_ROLE_LIST_ITEM;
+            io_info->set_size = st->cached_count;
+            io_info->pos_in_set = a->index + 1u;
+            if (lnv_wlv_sel_contains_(st, a->index)) {
+                io_info->base.states |= LNV_SEM_STATE_SELECTED;
+            }
+            io_info->base.actions |= LNV_SEM_ACTION_SCROLL_INTO_VIEW;
+            if (sel_mode != 0u) {
+                io_info->base.actions |= LNV_SEM_ACTION_SELECT;
+                if (sel_mode == 2u) io_info->base.actions |= LNV_SEM_ACTION_DESELECT;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+LnvResult lnv_w_list_view_row_semantic_action_(LnvUi *ui, LnvNode lv_node, LnvNode row_node, uint32_t action,
+                                               const LnvValue *arg)
+{
+    const LnvUiNode_ *ln;
+    LnvUiListViewState_ *st;
+    uint32_t row_idx = LNV_LIST_NO_INDEX;
+    uint32_t sel_mode;
+    size_t i;
+    (void)arg;
+
+    ln = lnv_ui_get_node_(ui, lv_node);
+    if (ln == NULL || ln->widget_state == NULL) return LNV_ERR_STALE_HANDLE;
+    st = (LnvUiListViewState_ *)ln->widget_state;
+
+    for (i = 0u; i < st->active.count; ++i) {
+        const LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
+        if (a->node.id == row_node.id) {
+            row_idx = a->index;
+            break;
+        }
+    }
+    if (row_idx == LNV_LIST_NO_INDEX) return LNV_ERR_NOT_FOUND;
+
+    if (action == LNV_SEM_ACTION_SCROLL_INTO_VIEW) {
+        return lnv_list_view_scroll_to_index(ui, lv_node, row_idx, LNV_LIST_SCROLL_NEAREST, false);
+    }
+
+    sel_mode = lnv_wlv_sel_mode_(ui, ln);
+    if (action == LNV_SEM_ACTION_SELECT) {
+        if (sel_mode == 0u) return LNV_ERR_PRECONDITION;
+        if (sel_mode == 1u) {
+            return lnv_list_view_set_selection(ui, lv_node, &row_idx, 1u);
+        }
+        /* Multi-select: add row_idx to current selection set. */
+        if (!lnv_wlv_sel_contains_(st, row_idx)) {
+            LnvResult r = lnv_wlv_sel_insert_range_(st, row_idx, row_idx);
+            if (r != LNV_OK) return r;
+            st->primary_index = row_idx;
+            st->primary_key = lnv_wlv_model_key_(st, row_idx);
+            st->focused_index = row_idx;
+            st->focused_key = st->primary_key;
+            lnv_wlv_sel_snapshot_keys_(st);
+            lnv_wlv_emit_selection_change_(ui, st);
+        }
+        return LNV_OK;
+    }
+    if (action == LNV_SEM_ACTION_DESELECT) {
+        if (sel_mode != 2u) return LNV_ERR_UNSUPPORTED;
+        if (lnv_wlv_sel_contains_(st, row_idx)) {
+            lnv_wlv_sel_remove_index_(st, row_idx);
+            if (st->primary_index == row_idx) {
+                st->primary_index = st->sel_ranges.count > 0u
+                                        ? LNV_VEC_AT(&st->sel_ranges, LnvUiListRange_, 0u)->start
+                                        : LNV_LIST_NO_INDEX;
+                st->primary_key = st->primary_index != LNV_LIST_NO_INDEX
+                                      ? lnv_wlv_model_key_(st, st->primary_index)
+                                      : 0u;
+            }
+            lnv_wlv_sel_snapshot_keys_(st);
+            lnv_wlv_emit_selection_change_(ui, st);
+        }
+        return LNV_OK;
+    }
+    return LNV_ERR_UNSUPPORTED;
+}
+
 static const LnvWidgetCallbacks lnv_cb_list_view_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
     lnv_wlv_init_,
@@ -2018,6 +2202,11 @@ static const LnvWidgetCallbacks lnv_cb_list_view_ = {
     lnv_wlv_event_,
     NULL,
     lnv_wlv_prop_changed_,
+    NULL,
+    NULL,
+    lnv_wlv_sem_info_,
+    lnv_wlv_sem_action_,
+    NULL,
     NULL,
 };
 

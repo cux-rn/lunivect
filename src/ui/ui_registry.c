@@ -160,6 +160,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"tabBarAlignment", LNV_PROP_TAB_BAR_ALIGNMENT},
     {"tabOverflow", LNV_PROP_TAB_OVERFLOW},
     {"tabPlacement", LNV_PROP_TAB_PLACEMENT},
+    {"accessibleLiveRegion", LNV_PROP_ACCESSIBLE_LIVE_REGION},
 };
 
 typedef struct LnvUiCoreEventSeed_ {
@@ -413,6 +414,24 @@ static void lnv_uireg_merge_callbacks_(LnvWidgetCallbacks *dst, const LnvWidgetC
         if (over->semantics != NULL) dst->semantics = over->semantics;
         if (over->property_changed != NULL) dst->property_changed = over->property_changed;
         if (over->hit_test != NULL) dst->hit_test = over->hit_test;
+        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_virtual_children) &&
+            over->semantic_virtual_children != NULL) {
+            dst->semantic_virtual_children = over->semantic_virtual_children;
+        }
+        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_info) && over->semantic_info != NULL) {
+            dst->semantic_info = over->semantic_info;
+        }
+        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_action) && over->semantic_action != NULL) {
+            dst->semantic_action = over->semantic_action;
+        }
+        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_focused_sub_id) &&
+            over->semantic_focused_sub_id != NULL) {
+            dst->semantic_focused_sub_id = over->semantic_focused_sub_id;
+        }
+        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_hit_test_sub_id) &&
+            over->semantic_hit_test_sub_id != NULL) {
+            dst->semantic_hit_test_sub_id = over->semantic_hit_test_sub_id;
+        }
     }
 }
 
@@ -490,7 +509,8 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
     if (desc->state_size > 0u && (desc->state_align == 0u || (desc->state_align & (desc->state_align - 1u)) != 0u)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_widget: state_align must be power of two");
     }
-    if (desc->callbacks != NULL && desc->callbacks->size < sizeof(LnvWidgetCallbacks)) {
+    if (desc->callbacks != NULL &&
+        desc->callbacks->size < offsetof(LnvWidgetCallbacks, semantic_virtual_children)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_widget: invalid callbacks size");
     }
     if (lnv_uireg_class_by_name_(ui, desc->name) != NULL) {

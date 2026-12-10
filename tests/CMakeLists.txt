@@ -589,6 +589,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_layout.c
         ui/test_ui_events.c
         ui/test_ui_extra.c
+        ui/test_ui_semantics_ex.c
         ui/widgets/test_widgets_basic.c
         ui/widgets/test_widgets_controls.c
         ui/widgets/test_widgets_media.c
@@ -665,6 +666,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.popup PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.semantics COMMAND lnv_ui_tests ui.semantics)
     set_tests_properties(ui.semantics PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.semantics.ex COMMAND lnv_ui_tests ui.semantics.ex)
+    set_tests_properties(ui.semantics.ex PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.draw COMMAND lnv_ui_tests ui.draw)
     set_tests_properties(ui.draw PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()

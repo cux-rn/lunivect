@@ -5547,6 +5547,51 @@
           "signature": "LNV_API LnvResult lnv_ui_semantic_action(LnvUi *ui, LnvNode node, uint32_t action, const LnvValue *arg);"
         },
         {
+          "name": "lnv_ui_semantic_root",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvSemanticId lnv_ui_semantic_root(const LnvUi *ui);"
+        },
+        {
+          "name": "lnv_ui_semantic_info",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInfo *out_info);"
+        },
+        {
+          "name": "lnv_ui_semantic_parent",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvSemanticId lnv_ui_semantic_parent(const LnvUi *ui, LnvSemanticId id);"
+        },
+        {
+          "name": "lnv_ui_semantic_children_ex",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API uint32_t lnv_ui_semantic_children_ex(const LnvUi *ui, LnvSemanticId id, LnvSemanticId *out, uint32_t max);"
+        },
+        {
+          "name": "lnv_ui_semantic_focused",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvSemanticId lnv_ui_semantic_focused(const LnvUi *ui);"
+        },
+        {
+          "name": "lnv_ui_semantic_hit_test",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip);"
+        },
+        {
+          "name": "lnv_ui_semantic_action_ex",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action, const LnvValue *arg);"
+        },
+        {
+          "name": "lnv_ui_set_semantic_observer",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_semantic_observer(LnvUi *ui, LnvSemanticObserverFn fn, void *user);"
+        },
+        {
+          "name": "lnv_ui_semantic_announce",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_semantic_announce(LnvUi *ui, LnvSemanticId source, LnvLiveRegion politeness, const char *utf8_text);"
+        },
+        {
           "name": "lnv_list_view_set_model",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *model);"
@@ -5877,6 +5922,34 @@
         },
         {
           "name": "LnvSemantics",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvSemanticId",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvLiveRegion",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvSemanticFlags",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvSemanticInfo",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvSemanticEventKind",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvSemanticEvent",
+          "header": "lunivect/ui.h"
+        },
+        {
+          "name": "LnvSemanticObserverFn",
           "header": "lunivect/ui.h"
         },
         {
