@@ -1504,7 +1504,8 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
     while (player->video_q_count > 0u) {
         LnvMediaVideoFrame *head = mp_video_q_peek_locked_(player);
         bool take = false;
-        if (!player->current_presented.has_frame || player->current_presented.generation != cur_gen) {
+        if (chosen == NULL &&
+            (!player->current_presented.has_frame || player->current_presented.generation != cur_gen)) {
             take = true;
         } else if (player->state == LNV_MEDIA_PLAYER_PLAYING && head->info.pts_ns <= target_content_ns) {
             take = true;

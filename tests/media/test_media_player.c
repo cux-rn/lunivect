@@ -683,11 +683,81 @@ static void test_media_player_threaded_playback_and_trim(void)
 #endif
 }
 
+/* ---- 6. KI-060 regression: first acquire after open/seek while PLAYING must not drain future frames -- */
+
+static void test_media_player_seek_while_playing_no_future_drain(void)
+{
+#if !defined(LNV_TEST_MEDIA_DAV1D)
+    printf("  SKIP media.player.seek_while_playing_no_future_drain: LNV_MEDIA_CODEC_AV1=OFF\n");
+    return;
+#else
+    LnvContext *ctx = NULL;
+    char path[512];
+    LnvMediaSource *src = NULL;
+    LnvMediaPlayerDesc pd;
+    LnvMediaPlayer *player = NULL;
+    LnvMediaPresentedFrame pf;
+    LnvMediaPosition pos;
+    int64_t t_eval;
+    int64_t pts0, pts1, pts2;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    mp_fixture_path_(path, sizeof(path), "av1_bt601_8bit_gop15.mp4");
+    LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, path, NULL, &src) == LNV_OK);
+
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.flags = LNV_MEDIA_PLAYER_MANUAL | LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO;
+    LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+
+    /* Case A: initial presentation while PLAYING with 4 pre-buffered frames must not drain future frames. */
+    LNV_REQUIRE(lnv_media_player_step_manual(player, 4u, 0u) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_play(player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_position(player, &pos) == LNV_OK);
+    t_eval = pos.host_time_ns - pos.content_ns;
+    if (t_eval < 1) t_eval = 1;
+    LNV_REQUIRE(lnv_media_player_acquire_frame(player, t_eval, &pf) == LNV_OK);
+    LNV_REQUIRE(pf.has_frame && pf.changed);
+    LNV_CHECK_NEAR((double)pf.pts_ns / 1e6, 0.0, 5.0);
+
+    /* Case B: seek while PLAYING + pre-buffer 3 future frames -> first acquire must return landed ~200 ms
+     * frame (not drain to 300 ms) and leave the 3 buffered future frames available for subsequent ticks. */
+    LNV_REQUIRE(lnv_media_player_seek(player, 200000000LL, LNV_MEDIA_SEEK_EXACT) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_step_manual(player, 3u, 0u) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_position(player, &pos) == LNV_OK);
+    t_eval = pos.host_time_ns + (200000000LL - pos.content_ns);
+    if (t_eval < 1) t_eval = 1;
+    LNV_REQUIRE(lnv_media_player_acquire_frame(player, t_eval, &pf) == LNV_OK);
+    LNV_REQUIRE(pf.has_frame && pf.changed);
+    pts0 = pf.pts_ns;
+    LNV_CHECK_NEAR((double)pts0 / 1e6, 200.0, 34.0);
+
+    /* Without stepping the decoder again, the buffered future frames must still be queued and advance in order. */
+    LNV_REQUIRE(lnv_media_player_acquire_frame(player, t_eval + 35000000LL, &pf) == LNV_OK);
+    LNV_REQUIRE(pf.has_frame && pf.changed);
+    pts1 = pf.pts_ns;
+    LNV_CHECK(pts1 > pts0);
+    LNV_CHECK_NEAR((double)pts1 / 1e6, 233.333, 34.0);
+
+    LNV_REQUIRE(lnv_media_player_acquire_frame(player, t_eval + 70000000LL, &pf) == LNV_OK);
+    LNV_REQUIRE(pf.has_frame && pf.changed);
+    pts2 = pf.pts_ns;
+    LNV_CHECK(pts2 > pts1);
+    LNV_CHECK_NEAR((double)pts2 / 1e6, 266.667, 34.0);
+
+    lnv_media_player_destroy(player);
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+#endif
+}
+
 LNV_TEST_SUITE(media_player) = {
     {"media.player.manual_playback_and_loop", test_media_player_manual_playback_and_loop},
     {"media.player.seek_and_scrub", test_media_player_seek_and_scrub},
     {"media.player.rates_and_av_sync", test_media_player_rates_and_av_sync},
     {"media.player.device_lost_recovery", test_media_player_device_lost_recovery},
     {"media.player.threaded_playback_and_trim", test_media_player_threaded_playback_and_trim},
+    {"media.player.seek_while_playing_no_future_drain", test_media_player_seek_while_playing_no_future_drain},
 };
 LNV_TEST_SUITE_COUNT(media_player);
