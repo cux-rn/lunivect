@@ -20,6 +20,10 @@
 #include "lnv_test.h"
 #include "lunivect/media.h"
 
+#if defined(LNV_TEST_MEDIA_DAV1D)
+#  include <dav1d/dav1d.h>
+#endif
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1650,8 +1654,32 @@ static void test_media_platform_caps(void)
     lnv_context_destroy(ctx);
 }
 
+#if defined(LNV_TEST_MEDIA_DAV1D)
+static void test_media_dav1d_smoke(void)
+{
+    Dav1dSettings settings;
+    Dav1dContext *dec = NULL;
+    const char *ver = dav1d_version();
+    LNV_CHECK(ver != NULL);
+    LNV_CHECK(strncmp(ver, "1.5.5", 5u) == 0);
+
+    /* ADR-0008 OQ-1: cap n_threads <= 4 and fix max_frame_delay = 1. */
+    dav1d_default_settings(&settings);
+    settings.n_threads = 2;
+    settings.max_frame_delay = 1;
+    LNV_CHECK_EQ_INT(dav1d_open(&dec, &settings), 0);
+    LNV_CHECK(dec != NULL);
+    dav1d_flush(dec);
+    dav1d_close(&dec);
+    LNV_CHECK(dec == NULL);
+}
+#endif
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
+#if defined(LNV_TEST_MEDIA_DAV1D)
+    { "media.decode.dav1d_smoke", test_media_dav1d_smoke },
+#endif
     { "media.metadata.all_formats_and_limits", test_media_metadata_all },
     { "media.platform.caps_and_threads", test_media_platform_caps },
 #if defined(LNV_HAS_AUDIO)
