@@ -34,9 +34,42 @@ int64_t lnv_time_now_ns(void)
     return whole * LNV_NS_PER_SEC + (rem * LNV_NS_PER_SEC) / (int64_t)freq;
 }
 
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#  define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002u
+#endif
+
+/* 0 = untested, 1 = high-resolution waitable timer available (Win10 1803+), 2 = Sleep() fallback. */
+static LnvAtomicU32 lnv_time_hires_timer_state_;
+
 void lnv_sleep_ns(int64_t ns)
 {
+    uint32_t state;
     if (ns <= 0) { Sleep(0); return; }
+    state = lnv_atomic_load_u32(&lnv_time_hires_timer_state_, LNV_ORDER_RELAXED);
+    if (state != 2u) {
+        /* Avoid timeBeginPeriod (mutates system-wide timer tick / power); use per-wait high-res timers. */
+        HANDLE timer = CreateWaitableTimerExW(
+            NULL, NULL,
+            CREATE_WAITABLE_TIMER_MANUAL_RESET | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_MODIFY_STATE | SYNCHRONIZE);
+        if (timer != NULL) {
+            LARGE_INTEGER due;
+            int64_t ticks_100ns = (ns > (INT64_MAX - 99)) ? (INT64_MAX / 100) : ((ns + 99) / 100);
+            if (ticks_100ns < 1) ticks_100ns = 1;
+            due.QuadPart = -(LONGLONG)ticks_100ns;
+            if (state == 0u) {
+                lnv_atomic_store_u32(&lnv_time_hires_timer_state_, 1u, LNV_ORDER_RELAXED);
+            }
+            if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
+                (void)WaitForSingleObject(timer, INFINITE);
+                (void)CloseHandle(timer);
+                return;
+            }
+            (void)CloseHandle(timer);
+        } else if (state == 0u && GetLastError() == ERROR_INVALID_PARAMETER) {
+            lnv_atomic_store_u32(&lnv_time_hires_timer_state_, 2u, LNV_ORDER_RELAXED);
+        }
+    }
     Sleep((DWORD)((ns + LNV_NS_PER_MS - 1) / LNV_NS_PER_MS));
 }
 

@@ -265,6 +265,29 @@ class CheckRepoTest(unittest.TestCase):
                      SPDX + '#include "lunivect/media.h"\n#include "lunivect/platform.h"\n')
         self.assertFlags("include/lunivect/media_ui.h:3: module media_ui must not use platform")
 
+    # ---- check 10: every tests/fuzz/fuzz_*.c is listed in ci.yml with a corpus -----------------
+
+    def test_fuzz_ci_completeness(self):
+        self.t.write("tests/fuzz/fuzz_alpha.c", SPDX + "int f(void) { return 0; }\n")
+        self.t.write("tests/fuzz/fuzz_beta.c", SPDX + "int g(void) { return 0; }\n")
+        self.t.write("tests/fuzz/corpus/alpha/seed.bin", "a")
+        self.t.write("tests/fuzz/corpus/beta/seed.bin", "b")
+        # Missing beta from ci.yml -> flagged
+        self.t.write(".github/workflows/ci.yml",
+                     "jobs:\n  fuzz:\n    steps:\n      - run: |\n          for t in alpha; do\n            echo $t\n          done\n")
+        self.assertFlags("tests/fuzz/fuzz_beta.c: fuzz target 'beta' is missing from .github/workflows/ci.yml fuzz list")
+        # Stale target gamma in ci.yml -> flagged
+        self.t.write(".github/workflows/ci.yml",
+                     "jobs:\n  fuzz:\n    steps:\n      - run: |\n          for t in alpha beta gamma; do\n            echo $t\n          done\n")
+        self.assertFlags(".github/workflows/ci.yml: fuzz target 'gamma' has no matching tests/fuzz/fuzz_gamma.c")
+        # Exact match with corpus -> passes
+        self.t.write(".github/workflows/ci.yml",
+                     "jobs:\n  fuzz:\n    steps:\n      - run: |\n          for t in alpha beta; do\n            echo $t\n          done\n")
+        self.assertEqual(self.t.errors(), [])
+        # Missing corpus -> flagged
+        (self.t.root / "tests/fuzz/corpus/beta/seed.bin").unlink()
+        self.assertFlags("tests/fuzz/fuzz_beta.c: missing non-empty corpus directory tests/fuzz/corpus/beta/")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

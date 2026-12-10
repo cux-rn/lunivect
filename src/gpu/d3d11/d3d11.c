@@ -13,12 +13,14 @@
  *    buffer both ways). Uniforms are bound with D3D11.1 constant-buffer offsets (256-byte units).
  *  - READBACK buffers are CPU memory; GPU copies into them go to staging resources that are
  *    mapped and copied when the buffer is read (the common layer only reads completed frames).
- *  - Frame completion: one D3D11 event query per frame.
+ *  - Frame completion: D3D11.4 ID3D11Fence + Win32 Event (SetEventOnCompletion + WaitForSingleObject),
+ *    falling back to D3D11_QUERY_EVENT + high-resolution waitable timer sleep on pre-D3D11.4 runtimes.
  *  - Vertex attributes are matched by semantic: attribute location L is HLSL semantic TEXCOORD<L>.
  *  - Bindings use LnvGpuBindingDecl::slot as the register (b#, t#, s#) of their stage.
  */
 #include "../common/gpu_internal.h"
 #include "lunivect/gpu_d3d11.h"
+#include "lunivect/core/time.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #  define WIN32_LEAN_AND_MEAN
@@ -27,7 +29,7 @@
 #  define NOMINMAX
 #endif
 #include <windows.h>
-#include <d3d11_1.h>
+#include <d3d11_4.h>
 #include <dxgi1_6.h>
 
 #include <stdio.h>
@@ -196,6 +198,9 @@ typedef struct LnvD3D11_ {
     ID3D11Device *device;
     ID3D11DeviceContext *context;
     ID3D11DeviceContext1 *context1;
+    ID3D11DeviceContext4 *context4;
+    ID3D11Fence *frame_fence;
+    HANDLE frame_fence_event;
     IDXGIFactory2 *factory;
     LnvGpuCaps caps;
     uint32_t create_flags;            /* a created device: LnvGpuDeviceDesc::flags, to create it again after loss */
@@ -210,6 +215,7 @@ typedef struct LnvD3D11_ {
     ID3D11Query *free_query[LNV_D3D_MAX_PENDING_FRAMES];
     uint32_t free_count;
     uint64_t completed;
+    uint64_t signaled_frame;
     /* GPU timing (RFC-0005) */
     LnvD3DTimingSlot_ timing[LNV_GPU_MAX_FRAMES_IN_FLIGHT];
     uint32_t timing_count;
@@ -328,6 +334,12 @@ static void lnv_d3d_release_device_(LnvD3D11_ *d)
         LNV_D3D_RELEASE(tslot->disjoint);
     }
     d->timing_count = 0;
+    LNV_D3D_RELEASE(d->frame_fence);
+    if (d->frame_fence_event != NULL) {
+        (void)CloseHandle(d->frame_fence_event);
+        d->frame_fence_event = NULL;
+    }
+    LNV_D3D_RELEASE(d->context4);
     LNV_D3D_RELEASE(d->no_depth);
     LNV_D3D_RELEASE(d->factory);
     LNV_D3D_RELEASE(d->context1);
@@ -452,7 +464,32 @@ static LnvResult lnv_d3d_finish_init_(LnvD3D11_ *d)
     ds.DepthFunc = D3D11_COMPARISON_ALWAYS;
     ds.StencilEnable = FALSE;
     hr = LNV_COM(d->device, CreateDepthStencilState, &ds, &d->no_depth);
-    return lnv_d3d_result_(d, hr, "CreateDepthStencilState");
+    if (FAILED(hr)) return lnv_d3d_result_(d, hr, "CreateDepthStencilState");
+
+    /* Prefer D3D11.4 ID3D11Fence + Win32 Event for event-driven sub-ms frame waits (KI-058).
+     * Devices without D3D11.4 cleanly stay on the D3D11_QUERY_EVENT + high-res timer fallback. */
+    {
+        ID3D11Device5 *dev5 = NULL;
+        ID3D11DeviceContext4 *ctx4 = NULL;
+        if (SUCCEEDED(LNV_COM(d->device, QueryInterface, LNV_REF(IID_ID3D11Device5), (void **)&dev5)) &&
+            SUCCEEDED(LNV_COM(d->context, QueryInterface, LNV_REF(IID_ID3D11DeviceContext4), (void **)&ctx4))) {
+            ID3D11Fence *fence = NULL;
+            HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+            if (ev != NULL &&
+                SUCCEEDED(LNV_COM(dev5, CreateFence, d->completed, D3D11_FENCE_FLAG_NONE,
+                                  LNV_REF(IID_ID3D11Fence), (void **)&fence))) {
+                d->context4 = ctx4;
+                d->frame_fence = fence;
+                d->frame_fence_event = ev;
+                ctx4 = NULL;
+                ev = NULL;
+            }
+            if (ev != NULL) (void)CloseHandle(ev);
+        }
+        LNV_D3D_RELEASE(ctx4);
+        LNV_D3D_RELEASE(dev5);
+    }
+    return LNV_OK;
 }
 
 static HRESULT lnv_d3d_create_device_(D3D_DRIVER_TYPE driver, IDXGIAdapter *adapter, UINT flags, ID3D11Device **out_dev,
@@ -1520,6 +1557,11 @@ static bool lnv_d3d_removed_(const LnvD3D11_ *d)
 
 static void lnv_d3d_poll_(LnvD3D11_ *d, UINT flags)
 {
+    if (d->frame_fence != NULL) {
+        UINT64 v = LNV_COM0(d->frame_fence, GetCompletedValue);
+        if (v != UINT64_MAX && v > d->completed) d->completed = v;
+        return;
+    }
     while (d->pending_count != 0) {
         uint32_t i = d->pending_head;
         HRESULT hr = LNV_COM(d->context, GetData, (ID3D11Asynchronous *)d->pending_query[i], NULL, 0, flags);
@@ -1536,30 +1578,41 @@ static void lnv_d3d_poll_(LnvD3D11_ *d, UINT flags)
 static LnvResult lnv_d3d_end_frame(void *self, uint64_t frame)
 {
     LnvD3D11_ *d = lnv_d3d_(self);
-    ID3D11Query *q = NULL;
-    if (d->pending_count == LNV_D3D_MAX_PENDING_FRAMES) {   /* cannot happen with <= 3 frames in flight */
-        while (d->pending_count == LNV_D3D_MAX_PENDING_FRAMES) lnv_d3d_poll_(d, 0);
+    if (d->frame_fence != NULL && d->context4 != NULL) {
+        HRESULT hr = LNV_COM(d->context4, Signal, d->frame_fence, frame);
+        if (FAILED(hr)) return lnv_d3d_result_(d, hr, "ID3D11DeviceContext4::Signal");
+        if (frame > d->signaled_frame) d->signaled_frame = frame;
+        LNV_COM0(d->context, Flush);
+        if (lnv_d3d_removed_(d)) return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D11: the device was removed");
+        return LNV_OK;
     }
-    if (d->free_count != 0) {
-        q = d->free_query[--d->free_count];
-    } else {
-        D3D11_QUERY_DESC qd;
-        HRESULT hr;
-        qd.Query = D3D11_QUERY_EVENT;
-        qd.MiscFlags = 0;
-        hr = LNV_COM(d->device, CreateQuery, &qd, &q);
-        if (FAILED(hr)) return lnv_d3d_result_(d, hr, "CreateQuery");
-    }
-    LNV_COM(d->context, End, (ID3D11Asynchronous *)q);
     {
-        uint32_t slot = (d->pending_head + d->pending_count) % LNV_D3D_MAX_PENDING_FRAMES;
-        d->pending_query[slot] = q;
-        d->pending_frame[slot] = frame;
-        d->pending_count++;
+        ID3D11Query *q = NULL;
+        if (d->pending_count == LNV_D3D_MAX_PENDING_FRAMES) {   /* cannot happen with <= 3 frames in flight */
+            while (d->pending_count == LNV_D3D_MAX_PENDING_FRAMES) lnv_d3d_poll_(d, 0);
+        }
+        if (d->free_count != 0) {
+            q = d->free_query[--d->free_count];
+        } else {
+            D3D11_QUERY_DESC qd;
+            HRESULT hr;
+            qd.Query = D3D11_QUERY_EVENT;
+            qd.MiscFlags = 0;
+            hr = LNV_COM(d->device, CreateQuery, &qd, &q);
+            if (FAILED(hr)) return lnv_d3d_result_(d, hr, "CreateQuery");
+        }
+        LNV_COM(d->context, End, (ID3D11Asynchronous *)q);
+        {
+            uint32_t slot = (d->pending_head + d->pending_count) % LNV_D3D_MAX_PENDING_FRAMES;
+            d->pending_query[slot] = q;
+            d->pending_frame[slot] = frame;
+            d->pending_count++;
+        }
+        if (frame > d->signaled_frame) d->signaled_frame = frame;
+        LNV_COM0(d->context, Flush);
+        if (lnv_d3d_removed_(d)) return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D11: the device was removed");
+        return LNV_OK;
     }
-    LNV_COM0(d->context, Flush);
-    if (lnv_d3d_removed_(d)) return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D11: the device was removed");
-    return LNV_OK;
 }
 
 static uint64_t lnv_d3d_completed_frame(void *self)
@@ -1572,15 +1625,44 @@ static uint64_t lnv_d3d_completed_frame(void *self)
 static LnvResult lnv_d3d_wait_frame(void *self, uint64_t frame)
 {
     LnvD3D11_ *d = lnv_d3d_(self);
-    uint32_t spins = 0;
-    for (;;) {
-        lnv_d3d_poll_(d, 0);
-        if (d->completed >= frame || d->pending_count == 0) return LNV_OK;
-        if ((++spins & 63u) == 0 && lnv_d3d_removed_(d)) {
-            return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D11: the device was removed while waiting");
+    if (d->frame_fence != NULL && d->frame_fence_event != NULL) {
+        uint64_t target = frame <= d->signaled_frame ? frame : d->signaled_frame;
+        for (;;) {
+            HRESULT hr;
+            DWORD wr;
+            lnv_d3d_poll_(d, 0);
+            if (d->completed >= target) return LNV_OK;
+            if (lnv_d3d_removed_(d)) {
+                return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D11: the device was removed while waiting");
+            }
+            (void)ResetEvent(d->frame_fence_event);
+            hr = LNV_COM(d->frame_fence, SetEventOnCompletion, target, d->frame_fence_event);
+            if (FAILED(hr)) {
+                return lnv_d3d_result_(d, hr, "ID3D11Fence::SetEventOnCompletion");
+            }
+            wr = WaitForSingleObject(d->frame_fence_event, 1000u);
+            if (wr == WAIT_OBJECT_0 || wr == WAIT_TIMEOUT) {
+                lnv_d3d_poll_(d, 0);
+                if (d->completed >= target) return LNV_OK;
+                if (lnv_d3d_removed_(d)) {
+                    return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D11: the device was removed while waiting");
+                }
+            } else {
+                return lnv_context_fail(d->ctx, LNV_ERR_IO, "D3D11: WaitForSingleObject on frame fence failed");
+            }
         }
-        if (spins < 64u) (void)SwitchToThread();
-        else Sleep(1);
+    }
+    {
+        uint32_t spins = 0;
+        for (;;) {
+            lnv_d3d_poll_(d, 0);
+            if (d->completed >= frame || d->pending_count == 0) return LNV_OK;
+            if ((++spins & 63u) == 0 && lnv_d3d_removed_(d)) {
+                return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D11: the device was removed while waiting");
+            }
+            if (spins < 64u) (void)SwitchToThread();
+            else lnv_sleep_ns(500000);
+        }
     }
 }
 
@@ -1962,13 +2044,21 @@ static LnvResult lnv_d3d_device_recreate(void *self, const void *import, uint64_
     LnvD3D11_ *d = lnv_d3d_(self);
     const LnvGpuD3D11Import *imp = (const LnvGpuD3D11Import *)import;
     LnvResult r;
+    uint64_t prev_completed = d->completed;
+    uint64_t prev_signaled = d->signaled_frame;
     if ((imp != NULL) != d->imported) {
         return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT, "D3D11: %s", d->imported ? "an imported device needs the host's new device"
                                                                                               : "a created device cannot adopt a host device");
     }
-    r = lnv_d3d_open_(d, d->create_flags, imp);
-    if (r != LNV_OK) return r;
+    /* Seed d->completed before lnv_d3d_open_ so CreateFence starts at `completed`. */
     d->completed = completed;
+    d->signaled_frame = completed;
+    r = lnv_d3d_open_(d, d->create_flags, imp);
+    if (r != LNV_OK) {
+        d->completed = prev_completed;
+        d->signaled_frame = prev_signaled;
+        return r;
+    }
     return LNV_OK;
 }
 
