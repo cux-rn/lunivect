@@ -23,6 +23,7 @@ add_executable(lnv_unit_tests
     unit/test_text.c
     unit/test_math_thread_time.c
     unit/test_fs_context.c
+    unit/test_pak.c
     unit/test_jobs.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
@@ -32,7 +33,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs context job logring diag)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
@@ -742,9 +743,10 @@ endif()
 
 # ---- Fuzz targets ---------------------------------------------------------------------
 # Each target links the module it exercises (LNV_FUZZ_LIB_<target>).
-set(LNV_FUZZ_TARGETS utf8 path)
+set(LNV_FUZZ_TARGETS utf8 path lnvpak)
 set(LNV_FUZZ_LIB_utf8 Lunivect::Core)
 set(LNV_FUZZ_LIB_path Lunivect::Core)
+set(LNV_FUZZ_LIB_lnvpak Lunivect::Core)
 if(TARGET Lunivect::Image)
     list(APPEND LNV_FUZZ_TARGETS image_png image_jpeg)   # T1-IMG-01
     set(LNV_FUZZ_LIB_image_png Lunivect::Image)

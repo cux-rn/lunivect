@@ -1015,6 +1015,7 @@
         "lunivect/core/memory.h",
         "lunivect/core/native.h",
         "lunivect/core/overflow.h",
+        "lunivect/core/pak.h",
         "lunivect/core/path.h",
         "lunivect/core/text.h",
         "lunivect/core/thread.h",
@@ -1767,6 +1768,76 @@
           "signature": "LNV_API const char *lnv_native_surface_kind_name(LnvNativeSurfaceKind kind);"
         },
         {
+          "name": "lnv_pak_open_fs",
+          "header": "lunivect/core/pak.h",
+          "signature": "LNV_API LnvResult lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *path, const LnvPakOpenDesc *desc, LnvPak **out_pak);"
+        },
+        {
+          "name": "lnv_pak_open_memory",
+          "header": "lunivect/core/pak.h",
+          "signature": "LNV_API LnvResult lnv_pak_open_memory(LnvContext *ctx, const void *data, size_t size, const LnvPakOpenDesc *desc, LnvPak **out_pak);"
+        },
+        {
+          "name": "lnv_pak_destroy",
+          "header": "lunivect/core/pak.h",
+          "signature": "LNV_API void lnv_pak_destroy(LnvPak *pak);"
+        },
+        {
+          "name": "lnv_pak_entry_count",
+          "header": "lunivect/core/pak.h",
+          "signature": "LNV_API uint32_t lnv_pak_entry_count(const LnvPak *pak);"
+        },
+        {
+          "name": "lnv_pak_entry_info",
+          "header": "lunivect/core/pak.h",
+          "signature": "LNV_API LnvResult lnv_pak_entry_info(const LnvPak *pak, uint32_t index, LnvPakEntryInfo *out_info);"
+        },
+        {
+          "name": "lnv_pak_find",
+          "header": "lunivect/core/pak.h",
+          "signature": "LNV_API LnvResult lnv_pak_find(const LnvPak *pak, const char *canonical_path, uint32_t *out_index);"
+        },
+        {
+          "name": "lnv_pak_read_entry",
+          "header": "lunivect/core/pak.h",
+          "signature": "LNV_API LnvResult lnv_pak_read_entry(const LnvPak *pak, uint32_t index, void *out_buf, size_t buf_size, size_t *out_bytes_read);"
+        },
+        {
+          "name": "lnv_pak_as_file_system",
+          "header": "lunivect/core/pak.h",
+          "signature": "LNV_API const LnvFileSystem *lnv_pak_as_file_system(const LnvPak *pak);"
+        },
+        {
+          "name": "lnv_pak_file_crc_verified",
+          "header": "lunivect/core/pak.h",
+          "signature": "LNV_API bool lnv_pak_file_crc_verified(const LnvFile *file);"
+        },
+        {
+          "name": "lnv_pak_builder_create",
+          "header": "lunivect/core/pak.h",
+          "signature": "LNV_API LnvResult lnv_pak_builder_create(LnvContext *ctx, LnvPakBuilder **out_builder);"
+        },
+        {
+          "name": "lnv_pak_builder_destroy",
+          "header": "lunivect/core/pak.h",
+          "signature": "LNV_API void lnv_pak_builder_destroy(LnvPakBuilder *builder);"
+        },
+        {
+          "name": "lnv_pak_builder_add_bytes",
+          "header": "lunivect/core/pak.h",
+          "signature": "LNV_API LnvResult lnv_pak_builder_add_bytes(LnvPakBuilder *builder, const char *canonical_path, uint8_t asset_kind, const void *data, size_t size);"
+        },
+        {
+          "name": "lnv_pak_builder_write_file",
+          "header": "lunivect/core/pak.h",
+          "signature": "LNV_API LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_path);"
+        },
+        {
+          "name": "lnv_pak_builder_write_memory",
+          "header": "lunivect/core/pak.h",
+          "signature": "LNV_API LnvResult lnv_pak_builder_write_memory(LnvPakBuilder *builder, const LnvAllocator *allocator, uint8_t **out_data, size_t *out_size);"
+        },
+        {
           "name": "lnv_path_validate",
           "header": "lunivect/core/path.h",
           "signature": "LNV_API LnvResult lnv_path_validate(const LnvPathData *path);"
@@ -2390,6 +2461,22 @@
         {
           "name": "LnvNativeSurface",
           "header": "lunivect/core/native.h"
+        },
+        {
+          "name": "LnvPak",
+          "header": "lunivect/core/pak.h"
+        },
+        {
+          "name": "LnvPakBuilder",
+          "header": "lunivect/core/pak.h"
+        },
+        {
+          "name": "LnvPakOpenDesc",
+          "header": "lunivect/core/pak.h"
+        },
+        {
+          "name": "LnvPakEntryInfo",
+          "header": "lunivect/core/pak.h"
         },
         {
           "name": "LnvPathVerb",
