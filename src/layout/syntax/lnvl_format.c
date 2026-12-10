@@ -146,7 +146,7 @@ static uint32_t lnvl_green_canonical_len_(const LnvlGreenNode *g)
     }
     for (i = 0u; i < g->child_count; i++) {
         uint32_t part = lnvl_green_canonical_len_(g->children[i]);
-        if (sum > 100000u - part) return 100000u;
+        if (part >= 100000u - sum) return 100000u;
         sum += part;
     }
     return sum;
@@ -462,8 +462,6 @@ LnvResult lnvl_format_cst(const LnvlCst *cst, const LnvlFormatOptions *opts,
     LnvlFmt_ F;
     const LnvlGreenNode *doc;
     uint32_t i;
-    bool had_return = false;
-    bool had_trailing_semi = false;
 
     if (out_buf != NULL) *out_buf = NULL;
     if (out_len != NULL) *out_len = 0u;
@@ -511,18 +509,16 @@ LnvResult lnvl_format_cst(const LnvlCst *cst, const LnvlFormatOptions *opts,
                     lnvl_fmt_emit_comment_(&F, c);
                     seen_line1_content = true;
                 } else if (c->token_kind == LNVL_TOK_KW_RETURN) {
-                    had_return = true;
+                    if (!F.at_line_start) lnvl_fmt_nl_(&F);
+                    lnvl_fmt_bytes_(&F, "return", 6u);
                     seen_line1_content = true;
                 } else if (c->token_kind == LNVL_TOK_SEMI) {
                     lnvl_fmt_char_(&F, ';');
-                    had_trailing_semi = false;
                     seen_line1_content = true;
                 }
             } else if (c->kind == LNVL_CST_NODE) {
-                if (had_return) {
-                    if (!F.at_line_start) lnvl_fmt_nl_(&F);
-                    lnvl_fmt_bytes_(&F, "return ", 7u);
-                    had_return = false;
+                if (!F.at_line_start) {
+                    lnvl_fmt_space_if_needed_(&F);
                 }
                 lnvl_fmt_emit_node_(&F, c);
                 seen_line1_content = true;
@@ -530,9 +526,6 @@ LnvResult lnvl_format_cst(const LnvlCst *cst, const LnvlFormatOptions *opts,
         }
     }
 
-    if (had_trailing_semi) {
-        lnvl_fmt_char_(&F, ';');
-    }
     if (!F.at_line_start) {
         lnvl_fmt_nl_(&F);
     }
