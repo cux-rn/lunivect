@@ -1,0 +1,34 @@
+osu file format v14
+
+[General]
+AudioFilename: audio.ogg
+AudioLeadIn: 500
+PreviewTime: 12000
+Mode: 3
+
+[Metadata]
+Title: Synthetic Horizon
+TitleUnicode: 合成地平线
+Artist: Lunivect Synth
+Creator: Tester
+Version: 4K Normal
+BeatmapID: 1001
+BeatmapSetID: 500
+
+[Events]
+0,0,"bg.jpg",0,0
+Video,100,"bg_video.mp4"
+2,5000,7000
+Sprite,Background,Centre,"sb/flash.png",320,240
+ F,0,0,1000,0,1
+ M,1,0,2000,100,200,320,240
+ S,2,500,1500,0.5,1.25
+ C,0,0,1000,255,128,64,128,255,255
+
+[TimingPoints]
+0,333.333333,4,1,0,100,1,0
+1000,-50,4,1,0,100,0,0
+
+[HitObjects]
+64,192,1000,1,0,0:0:0:0:
+192,192,2500,1,0,0:0:0:0:
