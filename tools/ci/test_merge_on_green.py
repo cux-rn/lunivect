@@ -115,8 +115,11 @@ class SkipReason(unittest.TestCase):
 class FakeGh:
     """Answers the API paths merge_on_green.py reads and records every call."""
 
-    def __init__(self, prs, runs, checks, fail_merge=False, stacked=(), direct=None):
+    def __init__(self, prs, runs, checks, fail_merge=False, stacked=(), direct=None,
+                 merge_error=None, comments=()):
         self.prs, self.runs, self.checks, self.fail_merge = prs, runs, checks, fail_merge
+        self.merge_error = merge_error
+        self.comments = list(comments)
         self.stacked = list(stacked)   # open pull requests whose base is the merged branch
         self.direct = direct or {}     # run id -> the run as `actions/runs/{id}` returns it
         self.calls = []
@@ -125,7 +128,9 @@ class FakeGh:
         self.calls.append(args)
         if args[0] == "api" and args[1] == "--paginate":
             path = args[2]
-            if "/pulls?" in path:
+            if "/issues/" in path and "/comments" in path:
+                items = self.comments
+            elif "/pulls?" in path:
                 items = self.stacked
             elif path.endswith(f"commits/{SHA}/pulls") or "/pulls/" in path:
                 items = self.prs
@@ -138,12 +143,15 @@ class FakeGh:
             else:
                 raise AssertionError(f"unexpected API path {path}")
             return "".join(json.dumps(i) + "\n" for i in items)
-        if args[:3] == ("pr", "merge", "7") and self.fail_merge:
-            raise RuntimeError("gh pr merge failed: merge conflict")
+        if args[:3] == ("pr", "merge", "7") and (self.fail_merge or self.merge_error):
+            raise RuntimeError(self.merge_error or "gh pr merge failed: merge conflict")
         return ""
 
     def merged(self):
         return [c for c in self.calls if c[:2] == ("pr", "merge")]
+
+    def posted_comments(self):
+        return [c for c in self.calls if c[:2] == ("pr", "comment")]
 
 
 class Main(unittest.TestCase):
@@ -255,7 +263,33 @@ class Main(unittest.TestCase):
         code, out = self.run_main(fake, "--sha", SHA)
         self.assertEqual(code, 1)
         self.assertIn("merge conflict", out)
+        self.assertEqual(fake.posted_comments(), [])
         self.assertFalse(any(c[:2] == ("workflow", "run") for c in fake.calls))
+
+    def test_workflow_permission_error_posts_comment(self):
+        err = ("gh pr merge failed: refusing to allow a GitHub App to create or update workflow "
+               ".github/workflows/ci.yml without workflows permission")
+        fake = FakeGh([pr()], GREEN_RUNS, GREEN_CHECKS, merge_error=err)
+        code, out = self.run_main(fake, "--sha", SHA)
+        self.assertEqual(code, 1)
+        self.assertIn("workflows permission", out)
+        posted = fake.posted_comments()
+        self.assertEqual(len(posted), 1)
+        body = posted[0][posted[0].index("--body") + 1]
+        self.assertIn(mog.WORKFLOW_PERM_MARKER, body)
+        self.assertIn(SHA[:12], body)
+        self.assertIn("--match-head-commit", body)
+        self.assertIn("KI-059", body)
+        self.assertFalse(any(c[:2] == ("workflow", "run") for c in fake.calls))
+
+    def test_workflow_permission_error_deduplicates_comment_for_same_sha(self):
+        err = ("gh pr merge failed: refusing to allow a GitHub App to create or update workflow "
+               ".github/workflows/ci.yml without `workflows` permission")
+        existing = [{"body": f"{mog.WORKFLOW_PERM_MARKER}\nalready noted for `{SHA[:12]}`"}]
+        fake = FakeGh([pr()], GREEN_RUNS, GREEN_CHECKS, merge_error=err, comments=existing)
+        code, _ = self.run_main(fake, "--sha", SHA)
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.posted_comments(), [])
 
 
 if __name__ == "__main__":
