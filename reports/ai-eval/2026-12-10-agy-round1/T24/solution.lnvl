@@ -1,0 +1,10 @@
+--! lnvl 1
+{ Column;
+    id = "nowPlaying";
+    width = 480;
+    padding = 14;
+    gap = 6;
+
+    { Text; id = "npTitle"; text = bind "tracks[selectedIndex].title"; fontSize = 16; fontWeight = 700; };
+    { Text; id = "npArtist"; text = bind "tracks[selectedIndex].artist"; fontSize = 13; };
+}
