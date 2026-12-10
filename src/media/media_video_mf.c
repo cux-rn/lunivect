@@ -83,6 +83,7 @@ typedef HRESULT (WINAPI *PFN_V_MFShutdown_)(void);
 typedef HRESULT (WINAPI *PFN_V_MFCreateAttributes_)(IMFAttributes **, UINT32);
 typedef HRESULT (WINAPI *PFN_V_MFCreateMediaType_)(IMFMediaType **);
 typedef HRESULT (WINAPI *PFN_V_MFCreateAsyncResult_)(IUnknown *, IMFAsyncCallback *, IUnknown *, IMFAsyncResult **);
+typedef HRESULT (WINAPI *PFN_V_MFInvokeCallback_)(IMFAsyncResult *);
 typedef HRESULT (WINAPI *PFN_V_MFCreateDXGIDeviceManager_)(UINT *, IMFDXGIDeviceManager **);
 typedef HRESULT (WINAPI *PFN_V_MFTEnumEx_)(GUID, UINT32, const MFT_REGISTER_TYPE_INFO *,
                                            const MFT_REGISTER_TYPE_INFO *, IMFActivate ***, UINT32 *);
@@ -123,6 +124,7 @@ typedef struct WinMfVidRt_ {
     PFN_V_MFCreateAttributes_                 p_MFCreateAttributes;
     PFN_V_MFCreateMediaType_                  p_MFCreateMediaType;
     PFN_V_MFCreateAsyncResult_                p_MFCreateAsyncResult;
+    PFN_V_MFInvokeCallback_                   p_MFInvokeCallback;
     PFN_V_MFCreateDXGIDeviceManager_          p_MFCreateDXGIDeviceManager;
     PFN_V_MFTEnumEx_                          p_MFTEnumEx;
     PFN_V_MFCreateSourceReaderFromByteStream_ p_MFCreateSourceReaderFromByteStream;
@@ -140,6 +142,7 @@ static bool win_mfv_open_(WinMfVidRt_ *rt)
     rt->p_MFCreateAttributes = (PFN_V_MFCreateAttributes_)(void *)GetProcAddress(rt->h_mfplat, "MFCreateAttributes");
     rt->p_MFCreateMediaType = (PFN_V_MFCreateMediaType_)(void *)GetProcAddress(rt->h_mfplat, "MFCreateMediaType");
     rt->p_MFCreateAsyncResult = (PFN_V_MFCreateAsyncResult_)(void *)GetProcAddress(rt->h_mfplat, "MFCreateAsyncResult");
+    rt->p_MFInvokeCallback = (PFN_V_MFInvokeCallback_)(void *)GetProcAddress(rt->h_mfplat, "MFInvokeCallback");
     rt->p_MFCreateDXGIDeviceManager = (PFN_V_MFCreateDXGIDeviceManager_)(void *)GetProcAddress(rt->h_mfplat, "MFCreateDXGIDeviceManager");
     rt->p_MFTEnumEx = (PFN_V_MFTEnumEx_)(void *)GetProcAddress(rt->h_mfplat, "MFTEnumEx");
     rt->p_MFCreateSourceReaderFromByteStream =
@@ -476,7 +479,11 @@ static HRESULT STDMETHODCALLTYPE mfvbs_begin_read_(IMFByteStream *This, BYTE *pb
     IUnknown_Release((IUnknown *)tok);
     if (FAILED(hr)) return hr;
     (void)IMFAsyncResult_SetStatus(ar, S_OK);
-    if (cbk != NULL) (void)IMFAsyncCallback_Invoke(cbk, ar);
+    if (s->rt->p_MFInvokeCallback != NULL) {
+        (void)s->rt->p_MFInvokeCallback(ar);
+    } else if (cbk != NULL) {
+        (void)IMFAsyncCallback_Invoke(cbk, ar);
+    }
     IMFAsyncResult_Release(ar);
     return S_OK;
 }
@@ -1031,6 +1038,12 @@ LnvResult lnv_media_mf_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVi
     bool try_dxva = false;
     LnvMediaHwFallbackReason fb = LNV_MEDIA_HW_FALLBACK_NONE;
     HRESULT hr;
+
+    if (strcmp(dec->source->container_name, "mp4") != 0) {
+        return lnv_context_fail(dec->ctx, LNV_ERR_UNSUPPORTED,
+                                "media/mf: container '%s' is not supported by Media Foundation video decoder",
+                                dec->source->container_name);
+    }
 
     if (want_hw) {
         if (desc->gpu == NULL) {

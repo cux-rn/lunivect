@@ -904,3 +904,9 @@ LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node,
 4. **OQ-4（Render2D YUV→RGB 绘制原语）**：采纳 **方案 A**。在 `render2d.h` 内置一等绘制原语 `lnv_canvas_draw_yuv`，原生支持 2 平面 `NV12`/`P010` 与 3 平面 `I420`/`I420_10LE`/`I422`/`I444`，`Render2D` 零依赖 `Media`。
 5. **Windows D3D11 多线程保护（§1.4，仅针对 D3D11）**：Lunivect 自建 D3D11 设备在 `create`/`recover` 时始终启用 `ID3D10Multithread::SetMultithreadProtected(TRUE)`（保持 `gpu.h` 后端无关，未竞争开销 ~2–4 µs/帧可忽略）；嵌入式宿主 D3D11 设备若未启用则绝不代开，自动回退 CPU 上传并上报 `LNV_MEDIA_HW_FALLBACK_DEVICE_NOT_MULTITHREAD`；`[media-worker]` 仅做解码不做 RHI 调用，`CopySubresourceRegion` 仅在 `[owner-thread]` 执行；`T4-MED-02` 增加开 D3D11 调试层 + ASan 的 1,000 帧并发渲染/解码压测。
 6. **轨道上限截断语义（§3.1、§3.3）**：容器总轨道数 > 64 时确定性仅记录前 64 条、忽略其余并在 `LnvMediaSourceInfo::tracks_truncated` 报告 `true`；越界查询/选轨返回 `LNV_ERR_NOT_FOUND`。
+
+---
+
+## 修订记录
+
+- **2026-12-10（Claude / Neon，PR #161 & `T4-MED-04`）**：明确 §3.1 视频尺寸总像素上限为 8K UHD（`8192 × 4320 = 35,389,440`，横竖屏统一由解封装器与解码器拒绝）；明确 §6.1 `VideoView.fit` 影响 `measure` 与绘制区域计算，且 `fit=none` 按 1 视频像素 = 1 DIP 显示。
