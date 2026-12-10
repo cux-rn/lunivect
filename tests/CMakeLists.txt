@@ -79,6 +79,9 @@ endif()
 if(TARGET Lunivect::Layout)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Layout)    # and layout.h
 endif()
+if(TARGET Lunivect::Game2D)
+    target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Game2D)    # and game2d.h
+endif()
 lnv_apply_defaults(lnv_header_cpp)
 add_test(NAME cpp.headers COMMAND lnv_header_cpp)
 
@@ -603,6 +606,37 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.widgets.extended PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.widgets.overlays COMMAND lnv_ui_tests ui.widgets.overlays)
     set_tests_properties(ui.widgets.overlays PROPERTIES TIMEOUT 60 LABELS "unit")
+endif()
+
+# ---- Game2D core tests (T4-G2D-01, RFC-0020) ---------------------------------------------
+if(TARGET Lunivect::Game2D)
+    add_executable(lnv_game2d_tests
+        game2d/g2d_main.c
+        game2d/test_game2d.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_game2d_tests PRIVATE unit)
+    target_link_libraries(lnv_game2d_tests PRIVATE Lunivect::Game2D)
+    if(LNV_ENABLE_IMAGE)
+        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_HAS_IMAGE=1)
+    endif()
+    if(LNV_GPU_D3D11)
+        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_TEST_G2D_D3D11=1)
+    elseif(LNV_GPU_METAL)
+        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_TEST_G2D_METAL=1)
+    elseif(LNV_GPU_VULKAN)
+        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_TEST_G2D_VULKAN=1)
+    endif()
+    if(WIN32)
+        target_compile_definitions(lnv_game2d_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(lnv_game2d_tests PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_game2d_tests)
+    add_test(NAME game2d.core COMMAND lnv_game2d_tests game2d.)
+    set_tests_properties(game2d.core PROPERTIES TIMEOUT 120 LABELS "unit")
+endif()
+
+if(TARGET Lunivect::UI)
 
     # Minimal module-combination test: Embed UI without Platform or App (04-modules §3, T2-APP-02).
     if(NOT ANDROID)
@@ -755,6 +789,9 @@ if(LNV_BUILD_SHARED AND NOT WIN32)
     endif()
     if(LNV_ENABLE_LAYOUT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/layout.h")
+    endif()
+    if(LNV_ENABLE_GAME2D)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/game2d.h")
     endif()
     list(JOIN _lnv_api_headers "|" _lnv_api_headers_arg)
     if(CMAKE_NM)
