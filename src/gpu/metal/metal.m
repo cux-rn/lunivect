@@ -484,6 +484,7 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
     c->software = false;
     c->compute = true;
     c->storage_textures = true;
+    c->external_texture_nv12 = true;   /* CVMetalTextureCacheCreateTextureFromImage -> lnv_gpu_texture_import_metal (RFC-0019 §2.3) */
     c->timestamp_queries = false;   /* KI-038: not implemented in T2-MTL-01 */
     c->max_msaa_samples = 1u;
     for (samples = 8u; samples > 1u; samples >>= 1) {

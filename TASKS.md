@@ -150,7 +150,7 @@
 | T4-PLAT-04 | 独立 Raw Input / HID 精确输入时间戳后端 | T4-POC-01, T4-RFC-03 | in progress (Neon, 2026-12-10) |
 | T4-MED-02 | Windows 视频解码（MF + D3D11 零拷贝/软解回退）与 `LnvMediaPlayer` 核心 | T4-ADR-01, T4-RFC-04 | implemented (untested on Linux/macOS/Android; PR 1 #153 已合入 + PR 2 #154 + PR 3 `LnvMediaPlayer` 待审) |
 | T4-MED-03 | 字幕解析（SRT/WebVTT）与 `VideoView` 控件 | T4-MED-02 | implemented (untested on Linux/macOS/Android; PR 1 #157 SRT/WebVTT + PR 2 `VideoView`/`media_ui.h`/Golden 待审) |
-| T4-MED-04 | macOS、Android 与 Linux 视频解码路径 | T4-MED-02 | not started |
+| T4-MED-04 | macOS、Android 与 Linux 视频解码路径 | T4-MED-02 | in progress (Neon, 2026-12-10; Android/macOS 真机硬件解码 `manual`) |
 | T4-G2D-01 | Game2D 核心模块（固定步长、输入映射、Sprite、Camera2D、TileMap、粒子、碰撞、`.lnvpak`） | T4-ADR-02, T4-RFC-05, T4-RFC-03 | in progress (Neon, 2026-12-10; PR 1: Core `lnv_crc32c`) |
 | T4-VAL-02 | Lunivect Rhythm 原创 4K 下落式音游验证应用与谱面编辑器 | T4-G2D-01, T4-ANIM-02, T4-PLAT-04 | not started |
 | T4-VAL-03 | Opus 迁移收尾（背景视频、Storyboard、osu! 只读导入与 72h 长稳） | T4-MED-02, T4-MED-03, T4-MED-04, T4-ANIM-02, T4-A11Y-01 | not started |

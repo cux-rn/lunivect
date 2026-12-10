@@ -301,6 +301,10 @@ jobs:
           cmake -S . -B build/linux-media-no-audio -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_ENABLE_MEDIA=ON -DLNV_ENABLE_AUDIO=OFF -DLNV_ENABLE_GPU=OFF -DLNV_ENABLE_PLATFORM=OFF -DLNV_ENABLE_IMAGE=OFF -DLNV_ENABLE_TEXT=OFF -DLNV_ENABLE_ANIMATION=OFF -DLNV_ENABLE_RENDER2D=OFF -DLNV_ENABLE_UI=OFF -DLNV_ENABLE_APP=OFF -DLNV_ENABLE_GAME2D=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DLNV_BUILD_BENCHMARKS=OFF
           cmake --build build/linux-media-no-audio --target lnv_media_tests
           ctest --test-dir build/linux-media-no-audio -R '^media\.' --output-on-failure
+          cmake -S . -B build/linux-media-ffmpeg -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_ENABLE_MEDIA=ON -DLNV_MEDIA_FFMPEG=ON -DLNV_ENABLE_AUDIO=OFF -DLNV_ENABLE_GPU=OFF -DLNV_ENABLE_PLATFORM=OFF -DLNV_ENABLE_IMAGE=OFF -DLNV_ENABLE_TEXT=OFF -DLNV_ENABLE_ANIMATION=OFF -DLNV_ENABLE_RENDER2D=OFF -DLNV_ENABLE_UI=OFF -DLNV_ENABLE_APP=OFF -DLNV_ENABLE_GAME2D=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DLNV_BUILD_BENCHMARKS=OFF
+          cmake --build build/linux-media-ffmpeg --target lnv_media_tests
+          ctest --test-dir build/linux-media-ffmpeg -R '^media\.video$' -V
+          python3 tools/checks/check_media_zero_link.py --binary build/linux-media-ffmpeg/tests/lnv_media_tests
       - name: Upload Golden images on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -326,7 +330,7 @@ jobs:
           clang --version
           ninja --version
       - name: Configure
-        run: cmake --preset macos-clang-debug -DLNV_WARNINGS_AS_ERRORS=ON
+        run: cmake --preset macos-clang-debug -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_BUILD_SHARED=ON -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-map,lunivect.map"
       - name: Build
         run: cmake --build --preset macos-clang-debug
       - name: Probe Metal capabilities
@@ -350,8 +354,10 @@ jobs:
           MTL_DEBUG_LAYER: "1"
           LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
         run: ctest --preset macos-clang-debug --output-on-failure -L conformance
-      - name: Verify Media & Game2D zero-link on macOS (ADR-0015 §4, RFC-0020)
+      - name: Verify Media & Game2D zero-link on macOS (ADR-0015 §4, ADR-0008 §5, RFC-0020; OFF + ON counter-proof)
         run: |
+          python3 tools/checks/check_media_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
+          python3 tools/checks/check_game2d_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
           cmake -S . -B build/macos-media-off -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-map,lunivect.map"
           cmake --build build/macos-media-off --target lunivect
           python3 tools/checks/check_media_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib

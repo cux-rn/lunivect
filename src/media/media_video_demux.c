@@ -100,14 +100,24 @@ static LnvMediaBackendLayer lnv_vid_resolve_layer_(LnvMediaCodec codec)
     if (codec == LNV_MEDIA_CODEC_AV1) {
 #if defined(LNV_MEDIA_HAS_AV1)
         return LNV_MEDIA_LAYER_BUILTIN_DAV1D;
+#elif defined(LNV_MEDIA_HAS_PLATFORM) && (defined(_WIN32) || defined(__APPLE__) || defined(__ANDROID__))
+        return LNV_MEDIA_LAYER_PLATFORM;
+#elif defined(LNV_MEDIA_HAS_FFMPEG)
+        return LNV_MEDIA_LAYER_EXTERNAL_FFMPEG;
 #else
         return LNV_MEDIA_LAYER_NONE;
 #endif
     }
-#if defined(LNV_MEDIA_HAS_PLATFORM) && defined(_WIN32)
+#if defined(LNV_MEDIA_HAS_PLATFORM) && (defined(_WIN32) || defined(__APPLE__) || defined(__ANDROID__))
     if (codec == LNV_MEDIA_CODEC_H264 || codec == LNV_MEDIA_CODEC_HEVC ||
         codec == LNV_MEDIA_CODEC_VP9 || codec == LNV_MEDIA_CODEC_VP8) {
         return LNV_MEDIA_LAYER_PLATFORM;
+    }
+#endif
+#if defined(LNV_MEDIA_HAS_FFMPEG)
+    if (codec == LNV_MEDIA_CODEC_H264 || codec == LNV_MEDIA_CODEC_HEVC ||
+        codec == LNV_MEDIA_CODEC_VP9 || codec == LNV_MEDIA_CODEC_VP8) {
+        return LNV_MEDIA_LAYER_EXTERNAL_FFMPEG;
     }
 #endif
     return LNV_MEDIA_LAYER_NONE;

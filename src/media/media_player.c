@@ -29,6 +29,8 @@
 #    define COBJMACROS
 #  endif
 #  include <d3d11_1.h>
+#elif defined(__ANDROID__) && defined(LNV_HAS_GPU)
+#  include "lunivect/gpu_vulkan.h"
 #endif
 
 #define LNV_MP_MAX_VIDEO_Q        16u
@@ -52,6 +54,8 @@ typedef struct PresSlot_ {
     uint32_t          plane_count;
 #if defined(_WIN32) && defined(LNV_HAS_GPU)
     ID3D11Texture2D  *d3d11_transit;
+#elif defined(__APPLE__) && defined(LNV_HAS_GPU)
+    void             *cv_tex[2];
 #endif
 } PresSlot_;
 
@@ -142,6 +146,9 @@ struct LnvMediaPlayer {
     LnvMediaVideoFrame   *current_frame;
     LnvMediaPresentedFrame current_presented;
     uint64_t              frame_serial;
+#if defined(__APPLE__) && defined(LNV_HAS_GPU)
+    void                 *cv_metal_cache;
+#endif
 };
 
 /* ---- Thread & Event Helpers ----------------------------------------------------------------- */
@@ -299,6 +306,13 @@ static void mp_pres_slot_release_(LnvMediaPlayer *p, PresSlot_ *slot)
         ID3D11Texture2D_Release(slot->d3d11_transit);
         slot->d3d11_transit = NULL;
     }
+#  elif defined(__APPLE__)
+    for (i = 0u; i < 2u; ++i) {
+        if (slot->cv_tex[i] != NULL) {
+            lnv_media_apple_cv_texture_release_(slot->cv_tex[i]);
+            slot->cv_tex[i] = NULL;
+        }
+    }
 #  endif
 #else
     (void)p;
@@ -322,6 +336,12 @@ static void mp_pres_ring_destroy_all_(LnvMediaPlayer *p)
         lnv_media_video_frame_release(p->current_frame);
         p->current_frame = NULL;
     }
+#if defined(__APPLE__) && defined(LNV_HAS_GPU)
+    if (p->cv_metal_cache != NULL) {
+        lnv_media_apple_metal_cache_destroy_(p->cv_metal_cache);
+        p->cv_metal_cache = NULL;
+    }
+#endif
     memset(&p->current_presented, 0, sizeof(p->current_presented));
 }
 
@@ -375,6 +395,59 @@ static LnvResult mp_pres_slot_upload_or_copy_(LnvMediaPlayer *p, PresSlot_ *slot
                 slot->plane_count = 2u;
             }
             return lnv_media_mf_frame_copy_d3d11_(frame, p->gpu, slot->d3d11_transit);
+        }
+#elif defined(__APPLE__)
+        if (lnv_gpu_device_backend(p->gpu) == LNV_GPU_BACKEND_METAL) {
+            LnvResult r;
+            if (p->cv_metal_cache == NULL) {
+                p->cv_metal_cache = lnv_media_apple_metal_cache_create_(p->gpu);
+                if (p->cv_metal_cache == NULL) return LNV_ERR_UNSUPPORTED;
+            }
+            mp_pres_slot_release_(p, slot);
+            lnv_media_apple_metal_cache_flush_(p->cv_metal_cache);
+            r = lnv_media_apple_frame_import_metal_(frame, p->gpu, p->cv_metal_cache,
+                                                    slot->planes, slot->cv_tex);
+            if (r != LNV_OK) {
+                mp_pres_slot_release_(p, slot);
+                return r;
+            }
+            slot->allocated = true;
+            slot->is_d3d11_zc = true;
+            slot->width = fi->width;
+            slot->height = fi->height;
+            slot->layout = fi->layout;
+            slot->plane_count = 2u;
+            return LNV_OK;
+        }
+#elif defined(__ANDROID__)
+        if (lnv_gpu_device_backend(p->gpu) == LNV_GPU_BACKEND_VULKAN) {
+            void *ahb = lnv_media_android_frame_ahb_(frame);
+            LnvGpuVulkanAhbPlaneImport pi;
+            LnvGpuFormat y_fmt = (fi->layout == LNV_YUV_LAYOUT_P010) ? LNV_GPU_FORMAT_R16_UNORM : LNV_GPU_FORMAT_R8_UNORM;
+            LnvGpuFormat uv_fmt = (fi->layout == LNV_YUV_LAYOUT_P010) ? LNV_GPU_FORMAT_RG16_UNORM : LNV_GPU_FORMAT_RG8_UNORM;
+            LnvResult r;
+            if (ahb == NULL) return LNV_ERR_UNSUPPORTED;
+            mp_pres_slot_release_(p, slot);
+            memset(&pi, 0, sizeof(pi));
+            pi.size = (uint32_t)sizeof(pi);
+            pi.ahardware_buffer = ahb;
+            pi.plane_index = 0u;
+            pi.view_format = y_fmt;
+            pi.debug_name = "media_ahb_y";
+            r = lnv_gpu_texture_import_vulkan_ahb_plane(p->gpu, &pi, &slot->planes[0]);
+            if (r != LNV_OK) { mp_pres_slot_release_(p, slot); return r; }
+            pi.plane_index = 1u;
+            pi.view_format = uv_fmt;
+            pi.debug_name = "media_ahb_uv";
+            r = lnv_gpu_texture_import_vulkan_ahb_plane(p->gpu, &pi, &slot->planes[1]);
+            if (r != LNV_OK) { mp_pres_slot_release_(p, slot); return r; }
+            slot->allocated = true;
+            slot->is_d3d11_zc = true;
+            slot->width = fi->width;
+            slot->height = fi->height;
+            slot->layout = fi->layout;
+            slot->plane_count = 2u;
+            return LNV_OK;
         }
 #endif
         return LNV_ERR_UNSUPPORTED;
