@@ -131,6 +131,9 @@ jobs:
           Get-ChildItem "$dir\x64" | ForEach-Object { Write-Host "lavapipe: $($_.Name) $($_.Length)" }
       - name: Test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
+      - name: Windows UIA client probe log (RFC-0017 / T4-A11Y-01)
+        if: matrix.preset == 'win-clang-debug'
+        run: ctest --preset win-clang-debug -R '^a11y\.win32$' -V
       - name: Upload Golden images on failure
         if: failure()
         uses: actions/upload-artifact@v7
