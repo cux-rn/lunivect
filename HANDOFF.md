@@ -16,6 +16,26 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-ANIM-02：Animation 时间线 / Storyboard 多轨道编排与标记事件实现（分支 `neon/T4-ANIM-02-animation-timeline`，基于并指向 `main`）
+
+状态：`implemented (untested on Linux/macOS/Android)`（按已接受的 `RFC-0016` 实现 `LnvStoryboardBuilder`、`LnvStoryboard` 与 `LnvTimeline` 全量公共 API，零新增模块依赖；本机 Windows `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 均 14/14 动画+时间线测试与 `cpp.headers`（C++17）全绿，`lunivect.dll` 导出全部 28 个新增 `LNV_API` 符号；Linux/macOS/Android、TSan 与 `shared.exports` 待 CI 验证）。
+
+### 做了什么
+- **公共头文件与生成文档（`include/lunivect/animation.h`、`schemas/api.schema.json`、`SKILL.md`、`llms-full.txt`、`docs/api/reference/`）**：
+  - 按 `RFC-0016` 纯增量声明 `LNV_HANDLE_TAG_TIMELINE = 0x72u`、硬上限宏、构建器/只读资产/`LnvTimeline` 描述结构与 28 个 `LNV_API` 函数，保持 `RFC-0010` 全部既有签名与 ABI 100% 兼容，并同步重生成 API 参考、Schema 与 AI 索引；
+- **Storyboard 构建与无状态采样（`src/animation/anim_storyboard.c`）**：
+  - `LnvStoryboardBuilder`（`[any-thread]`）强制校验深度/分组/轨道/标记/总关键帧/UTF-8 名称硬上限与非法组合（`SERIAL` 非末尾无限子节点、无限分组重复/反向、0 时长无限重复、整数时长溢出），自底向上编译扁平调度表与每分组单轮子树标记计数；
+  - `LnvStoryboard`（原子引用计数 `LnvAtomicU32`，`[any-thread]` 无锁只读）实现精确层次时间映射（`speed == 1.0f` 走精确 `int64_t` 整数路径、有限重复窗口末端 ±1 ns 钳位防回绕）、`lnv_storyboard_sample_track` 无状态采样，以及带 $O(1)$ 跨周期合并（`COALESCED` + 精确 `dropped_count`）与 256 槽最小堆最新截断（`TRUNCATED`）的确定性零分配标记收集器；
+- **`LnvTimeline` 实例、跨槽同目标仲裁与帧调度集成（`src/animation/anim_timeline.c`、`anim_driver.c`、`anim_internal.h`、`CMakeLists.txt`）**：
+  - 独立 `LnvHandleTable`（`LNV_HANDLE_TAG_TIMELINE`）+ 2 的幂池化 `TimelineStateBlock_`（单时间线自有求值缓冲，兼顾跨时间线回调重入安全与 `AUTO_DESTROY` 稳态零堆分配槽复用）；
+  - 创建期经可复用开放寻址哈希表按解析后 `(target_id, prop_id)` 预计算同目标等价类，实现无闪烁三阶段投递（阶段 1 `INACTIVE` 清理 → 阶段 2 升序更新/高下标胜出 → 阶段 3 严格有序标记与 `on_complete`），回调内 `cancel`/`finish`/`destroy`/`play`/`seek` 经 `mutation_seq` 立即中止过时回调；
+  - 完整实现 `LNV_TIMELINE_EXTERNAL_SYNC` 隔离与 `lnv_timeline_sync_clock`、`ABSOLUTE_CLOCK` `set_speed` 重锚公式、`reduced_motion`（有限时间线触发全部剩余标记后完成；无限非必要冻结于 `t=0` 且 `is_active == false`），并接入 `is_active` / `next_deadline_ns`；
+- **全量 6 组测试（`tests/animation/test_timeline.c`、`anim_main.c`、`tests/CMakeLists.txt`）**：
+  - 完整覆盖 `RFC-0016` 测试计划全部 6 组（3 层嵌套+独立参考求值器+±1 ns 末端钳位、60/144/240 Hz 跨刷新率一致、1 000 次随机 Seek + `ABSOLUTE_CLOCK` 变速重锚 + 跨槽同目标仲裁、标记排序/反向/100 周期合并/400→最新 256 截断、10 000 帧含 `AUTO_DESTROY` 复用的稳态 0 堆分配、重入/`EXTERNAL_SYNC`/`reduced_motion`/全硬上限与跨线程构建 + 4 线程并发只读 TSan 用例）；
+- **补充记录（PR #131 `dav1d 1.5.5` 来源核对）**：Claude 审查 PR #131 时在官方下载站 TLS 不可达情况下，逐文件比对了 GitHub `videolan/dav1d` 官方镜像 `1.5.5` 标签（提交 `6c7bee68…`）与 `third_party/dav1d/` 的 97 个 git blob 哈希，97/97 完全一致无修改；非 Windows 平台 Release 体积增量待 CI 产物出来后补记。
+
+---
+
 ## 2026-12-10 · Neon · T3-LAY-05：修复 Layout v1 格式化器不幂等缺陷（KI-054，分支 `neon/T3-LAY-05-fix-formatter-idempotence`，基于并指向 `main`）
 
 状态：`in progress`（修复 PR #122 `Fuzz smoke` 捕获的 `fuzz_layout_syntax` 性质 3 格式化器不幂等问题 `KI-054`；先入库 231 B 崩溃样本与最小化单测确认修复前双双失败，修复后本机 `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 均 8/8 语法单测 + 11/11 corpus 回放全绿；Linux/macOS/Android 与 `Fuzz smoke` 待 CI）。
