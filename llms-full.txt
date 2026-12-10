@@ -12,7 +12,7 @@
   - [Module animation](#module-animation) (59 functions, 40 types)
   - [Module app](#module-app) (24 functions, 9 types)
   - [Module audio](#module-audio) (46 functions, 31 types)
-  - [Module core](#module-core) (214 functions, 85 types)
+  - [Module core](#module-core) (216 functions, 85 types)
   - [Module gpu](#module-gpu) (80 functions, 64 types)
   - [Module image](#module-image) (5 functions, 6 types)
   - [Module layout](#module-layout) (15 functions, 8 types)
@@ -825,6 +825,8 @@ LNV_API LnvResult lnv_utf8_sanitize(const char *s, size_t len, LnvStrBuf *out);;
 LNV_API LnvResult lnv_utf8_to_utf16(const char *s, size_t len, uint16_t *out, size_t out_cap, size_t *out_len);;
 LNV_API LnvResult lnv_utf16_to_utf8(const uint16_t *s, size_t len, char *out, size_t out_cap, size_t *out_len);;
 LNV_API uint64_t lnv_hash_bytes(const void *data, size_t len, uint64_t seed);;
+LNV_API uint32_t lnv_crc32c_update(uint32_t crc, const void *data, size_t len);;
+LNV_API uint32_t lnv_crc32c(const void *data, size_t len);;
 LNV_API void lnv_str_intern_init(LnvStrIntern *in, const LnvAllocator *allocator, uint64_t seed);;
 LNV_API void lnv_str_intern_destroy(LnvStrIntern *in);;
 LNV_API LnvResult lnv_str_intern(LnvStrIntern *in, LnvStr s, uint32_t *out_id);;
