@@ -1,6 +1,36 @@
 # HANDOFF — 交接记录
 
 > 每次工作结束时更新。只写真实状态，不依赖任何人的聊天记忆。最新的记录放在最上面。
+> 自 2026-12-10 起（`#140`），各功能/文档 PR 的独立交接记录位于 `docs/handoff/<YYYY-MM-DD>-<task-id>.md`，本文件顶部按轮次汇总更新。
+
+---
+
+## 2026-12-10 · Neon · 汇总：当前真实状态、排队 PR 与待架构决定
+
+### 当前 `main` 已合并里程碑（截至 `9bd9248`）
+- **Phase 3 全部开发任务**：`done (CI)`（含 `#121`、`#122` `T3-AI-02`、`#130`/`#136` Layout 格式化器 `KI-054`/`KI-055` 修复）；4 项硬件/人工体验验收（`BITPERFECT` 硬件回采、变速变调盲听、`player-demo` 体验、Opus 仓库迁移）保持 `blocked (待负责人验收)`。
+- **Phase 4 规范与基建已合并**：`docs/tasks/phase4-taskbook.md`（v1.0，`#123`）、`PoC-8`/`PoC-9`（`#124`/`#125`）、`RFC-0016`（`#126`）、`T4-ANIM-02`（`#132`）、`ADR-0017`（`#133`）、`RFC-0020` 与 `specs/lnvpak-format.md`（`#137`）。
+
+### 已审查通过、等待 CI / 合并队列的 PR
+- **#140**（`neon/docs-per-pr-handoff-process`，`merge-on-green`）：已合入 `main` 解决 `DECISIONS.md` 冲突，CI 运行中（无 `HANDOFF.md` 冲突）。
+- **#139**（`T4-LSP-01` PR 1/2，`merge-on-green`）：已合入 `main` 解决 `HANDOFF.md` 冲突，CI 运行中（与 `#140` 零文件重叠）；**#141**（`T4-LSP-01` PR 2/2，已通过，叠于 `#139`）待 `#139` 合并后自动改回目标 `main`。
+- **#127**（`ADR-0008`，`merge-on-green`）、**#134**（`RFC-0018`，`merge-on-green`）、**#135**（`RFC-0019`，`merge-on-green`）：因 `#137` 合入 `main` 而在 `DECISIONS.md`/`HANDOFF.md`/`TASKS.md` 冲突；为避免 CI 并发雪崩，暂未批量同步，待 `#140`/`#139` 落地后再逐一解决。
+- **#128**（`RFC-0017`，已通过，叠于 `#127`）、**#131**（`dav1d 1.5.5`，已通过，叠于 `#128`）、**#138**（`T4-PLAT-04`，已通过，叠于 `#134`）：均无冲突，待前置 PR 合并。
+
+### 本轮新开待审 PR（均基于 `main`，按独立交接文件流程）
+- **#142**（`neon/T3-MED-01-rename-feeder-stats`）：将 `@stability experimental` `LnvMediaFeederStats` 改名为 `LnvMediaAudioFeederStats` 并在 `SKILL.md` 写出完整类型名与字段；本地 `ai_eval.self_test`（含 T30）与媒体单测全绿；详见 `docs/handoff/2026-12-10-T3-MED-01-rename-feeder-stats.md`。注：因 `#137` 合入在 `DECISIONS.md` 冲突，待 `#140` 合并后一次性合并 `main` 解决，避免重复触发 CI。
+- **#143**（`neon/T4-G2D-01-core-crc32c-and-pak`）：`T4-G2D-01` 第 1 部分——按 `RFC-0020` §1 与 `ADR-0017` OQ-3 将无状态查表 Castagnoli CRC32C（`lnv_crc32c` / `lnv_crc32c_update`）迁入 `Lunivect::Core` 并将 Layout `lnvl_binary.c` 切换为委托调用，补 RFC 3720 向量与全分片流式单测；本地 `win-clang-debug` / `win-msvc-release` / `win-msvc-asan` 全绿；详见 `docs/handoff/2026-12-10-T4-G2D-01-crc32c.md`。
+
+### 待架构决定（阻塞 `T4-G2D-01` 后续 `.lnvpak` 与 `LnvG2dAssets` 实现）
+核对已接受的 `RFC-0020` §7.1 与仓库现有 `include/lunivect/core/fs.h`，发现 3 处接口与现实冲突，需 Claude 审定后再实现 `include/lunivect/core/pak.h`：
+1. **`LnvFileSystem` 无写入回调**：`RFC-0020` 声明 `lnv_pak_builder_write_fs(LnvPakBuilder *builder, LnvFileSystem *fs, const char *path)`，但 `core/fs.h` 中 `LnvFileSystem` 为纯只读接口（仅 `open_read`/`read`/`size`/`close`/`map`/`unmap`）。
+   - 建议：改为 `lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_path)` 直接写入原生路径（与 `lnv_pak_builder_write_memory` 对称）。
+   - 备选：保留签名但文档规定仅接受 `NULL` / `lnv_native_file_system()`，自定义 FS 返回 `LNV_ERR_UNSUPPORTED`。
+2. **`LnvFileSystem` 无 `seek` 回调**：`specs/lnvpak-format.md` §6 与 `lnv_pak_file_crc_verified(const LnvFile *file)` 规定对 `lnv_pak_as_file_system(pak)` 打开句柄执行非顺序 `seek` 后停止增量 CRC 校验并置 `crc_verified = false`，但 `LnvFileSystem` 接口不含 `seek`。
+   - 建议（方案 A，零结构体布局变更）：在 `include/lunivect/core/pak.h` 新增 `LnvResult lnv_pak_file_seek(LnvFile *file, uint64_t offset)`（校验内部魔数，支持 `[0, unpacked_size]` 定位，若 `offset != cur_offset` 则停检并置 `crc_verified = false`）。
+   - 备选（方案 B）：在 `LnvFileSystem` 末尾追加可选 `seek` 回调，并在 native/dir/pak FS 实现。
+3. **`const LnvFileSystem *` 常量性**：`lnv_native_file_system()` 与 `lnv_context_file_system()` 均返回 `const LnvFileSystem *`，`lnv_fs_read_all` / `lnv_fs_view_open` 亦接受 `const LnvFileSystem *`；但 `RFC-0020` 将 `lnv_pak_open_fs`、`lnv_pak_as_file_system`、`lnv_g2d_assets_create` 写为非 `const` `LnvFileSystem *`（C/C++ 直接传入 `lnv_native_file_system()` 无法编译）。
+   - 建议：三处统一改为 `const LnvFileSystem *`（且 `lnv_pak_open_fs` 在 `fs == NULL` 或 `fs == lnv_native_file_system()` 时直接走原生 64 位随机读取以支持 4 GiB 包而无需全量映射/缓冲，与 `RFC-0013` §1.1 `lnv_media_source_open_fs` 一致）。
 
 ---
 
