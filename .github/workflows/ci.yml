@@ -283,6 +283,10 @@ jobs:
           # weston's headless backend has no seat, and Wayland ties the clipboard to a seat's data
           # device: SDL_SetClipboardText fails there (KNOWN_ISSUES KI-025). X11 covers the round trip.
           LNV_TEST_PLATFORM_NO_CLIPBOARD: '1'
+          # Headless weston has no xdg-decoration or seat, and conformance.* cycles SDL_Init/SDL_Quit
+          # multiple times in one process; libdecor-gtk triggers GDK_IS_SEAT criticals, GTK3 re-init
+          # warnings, and intermittent Wayland_ShowWindow hangs (KI-056). Native xdg_shell is still used.
+          SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR: '0'
         run: |
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" WAYLAND_DISPLAY=wayland-lnv
           mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"

@@ -2319,7 +2319,10 @@ static LnvResult lnv_vk_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNati
         }
         s->slot_ready = false;
         sem = s->acquire_sem[s->acquire_next % LNV_VK_ACQUIRE_RING];
-        vr = d->dt.vkAcquireNextImageKHR(d->device, s->swapchain, UINT64_MAX, sem, VK_NULL_HANDLE, &index);
+        /* Bounded acquire timeout (KI-056): prevents an unmapped/occluded Wayland surface without
+         * frame callbacks from deadlocking indefinitely; returns LNV_ERR_BUSY so App skips rendering. */
+        vr = d->dt.vkAcquireNextImageKHR(d->device, s->swapchain, 5000000000ull, sem, VK_NULL_HANDLE, &index);
+        if (vr == VK_TIMEOUT || vr == VK_NOT_READY) return LNV_ERR_BUSY;
         if (vr == VK_ERROR_OUT_OF_DATE_KHR) {
             s->needs_recreate = true;
             continue;
