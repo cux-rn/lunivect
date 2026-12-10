@@ -84,7 +84,15 @@ void *lnvl_green_store_alloc_(LnvlGreenStore_ *s, size_t size, size_t align)
     }
 
     need_cap = size + align;
-    if (need_cap < LNVL_ARENA_DEFAULT_CHUNK) need_cap = LNVL_ARENA_DEFAULT_CHUNK;
+    {
+        size_t target = LNVL_ARENA_DEFAULT_CHUNK;
+        if (ch != NULL) {
+            target = ch->cap * 2u;
+            if (target > 256u * 1024u) target = 256u * 1024u;
+            if (target < LNVL_ARENA_DEFAULT_CHUNK) target = LNVL_ARENA_DEFAULT_CHUNK;
+        }
+        if (need_cap < target) need_cap = target;
+    }
     if (need_cap > (size_t)UINT32_MAX) return NULL;
     {
         size_t total = sizeof(LnvlArenaChunk_) + need_cap;

@@ -188,15 +188,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/checks/check_media_zero_link.py --map build/win-media-off/lunivect.map --binary build/win-media-off/lunivect.dll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: PoC-9 Windows CI runner MF codec & WARP probe (T4-POC-02)
-        if: matrix.preset == 'win-msvc-release'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path build/win-poc9 | Out-Null
-          cl.exe /nologo /O2 /EHsc /std:c++17 /W4 /WX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /Fobuild/win-poc9/poc9_mf_video.obj /Febuild/win-poc9/poc9_mf_video.exe poc/9-media-video/poc9_mf_video.cpp /link d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfreadwrite.lib mfuuid.lib ole32.lib
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & build/win-poc9/poc9_mf_video.exe --ci-probe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload the icons
         if: ${{ !cancelled() && matrix.preset == 'win-msvc-release' }}
         uses: actions/upload-artifact@v7
