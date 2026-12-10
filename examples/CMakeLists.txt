@@ -86,3 +86,18 @@ if(TARGET Lunivect::UI)
         set_tests_properties(example.embed_ui PROPERTIES TIMEOUT 120 LABELS "unit")
     endif()
 endif()
+
+# layout-demo: Layout v1 dual-path (.lnvl + .lnvlb) loader, bindings, and hot reload (T3-LAY-03).
+if(TARGET Lunivect::Layout)
+    add_executable(layout-demo layout-demo/main.c)
+    target_link_libraries(layout-demo PRIVATE Lunivect::Layout)
+    if(NOT WIN32)
+        target_link_libraries(layout-demo PRIVATE m)
+    endif()
+    lnv_apply_defaults(layout-demo)
+    if(LNV_BUILD_TESTS AND NOT ANDROID)
+        add_test(NAME example.layout_demo
+            COMMAND layout-demo --res-dir "${CMAKE_CURRENT_SOURCE_DIR}/layout-demo")
+        set_tests_properties(example.layout_demo PROPERTIES TIMEOUT 60 LABELS "unit")
+    endif()
+endif()

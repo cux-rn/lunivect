@@ -492,6 +492,12 @@ struct LnvUi {
     /* Phase 3 extended widget trackers & monotonic scratch (RFC-0014) */
     LnvVec list_views;           /* LnvNode (live ListView instances for model-change flush) */
     LnvVec split_scratch;        /* monotonic scratch stack for SplitView layout & drag */
+
+    /* Named declarative event handler table (RFC-0015 §5.2) */
+    void *named_handlers;        /* LnvUiNamedHandler_ * open-addressing hash table */
+    uint32_t named_handler_cap;
+    uint32_t named_handler_count;
+    uint32_t named_handler_used; /* live + tombstones */
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
@@ -632,6 +638,7 @@ void lnv_uistyle_mark_subtree_dirty_(LnvUi *ui, LnvNode root);
 LnvResult lnv_uistyle_reconcile_(LnvUi *ui);
 LnvResult lnv_uistyle_reconcile_node_ext_(LnvUi *ui, LnvNode node);
 const LnvTheme *lnv_uistyle_effective_theme_ext_(const LnvUi *ui, const LnvUiNode_ *n);
+LnvTheme *lnv_ui_effective_theme_(const LnvUi *ui, LnvNode node);
 void lnv_uistyle_gc_(LnvUi *ui);
 LnvContext *lnv_theme_context_(const LnvTheme *theme);
 uint64_t lnv_theme_id_(const LnvTheme *theme);
@@ -663,6 +670,7 @@ LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source);
 LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt);
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, const void *args);
+bool lnv_ui_dispatch_named_handler_(LnvUi *ui, const char *name, LnvUiEvent *event);
 
 /* ui_binding.c */
 LnvResult lnv_uibind_init_(LnvUi *ui);

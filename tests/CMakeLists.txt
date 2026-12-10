@@ -76,6 +76,9 @@ endif()
 if(TARGET Lunivect::UI)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::UI)        # and ui.h + ui_widgets.h
 endif()
+if(TARGET Lunivect::Layout)
+    target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Layout)    # and layout.h
+endif()
 lnv_apply_defaults(lnv_header_cpp)
 add_test(NAME cpp.headers COMMAND lnv_header_cpp)
 
@@ -481,6 +484,35 @@ if(TARGET Lunivect::LayoutSyntax)
         endif()
     endif()
 endif()
+# ---- Layout v1 runtime, binding VM, hot reload & dual-path Golden (T3-LAY-03, RFC-0015 §6) ----
+if(TARGET Lunivect::Layout)
+    add_executable(lnv_layout_runtime_tests
+        layout/layout_runtime_main.c
+        layout/test_layout_runtime.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_layout_runtime_tests PRIVATE unit)
+    target_link_libraries(lnv_layout_runtime_tests PRIVATE Lunivect::Layout)
+    target_compile_definitions(lnv_layout_runtime_tests PRIVATE
+        LNV_LAYOUT_TEST_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf"
+        LNV_LAYOUT_DEMO_DIR="${CMAKE_SOURCE_DIR}/examples/layout-demo")
+    if(LNV_GPU_D3D11)
+        target_compile_definitions(lnv_layout_runtime_tests PRIVATE LNV_TEST_D3D11=1)
+    endif()
+    if(LNV_GPU_VULKAN)
+        target_compile_definitions(lnv_layout_runtime_tests PRIVATE LNV_TEST_VULKAN=1)
+    endif()
+    if(LNV_GPU_METAL)
+        target_compile_definitions(lnv_layout_runtime_tests PRIVATE LNV_TEST_METAL=1)
+    endif()
+    if(WIN32)
+        target_compile_definitions(lnv_layout_runtime_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(lnv_layout_runtime_tests PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_layout_runtime_tests)
+    add_test(NAME layout.runtime COMMAND lnv_layout_runtime_tests layout.runtime.)
+    set_tests_properties(layout.runtime PROPERTIES TIMEOUT 180 LABELS "unit")
+endif()
 # ---- App (T1-APP-01) ------------------------------------------------------------------------
 # app.args: argument checks, everywhere. conformance.app: the main loop on real windows; needs a
 # display and the SDL3 backend, so it carries the "conformance" label like conformance.platform.
@@ -694,6 +726,9 @@ if(LNV_BUILD_SHARED AND NOT WIN32)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_widgets.h")
     endif()
+    if(LNV_ENABLE_LAYOUT)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/layout.h")
+    endif()
     list(JOIN _lnv_api_headers "|" _lnv_api_headers_arg)
     if(CMAKE_NM)
         add_test(NAME shared.exports COMMAND ${CMAKE_COMMAND} "-DNM=${CMAKE_NM}" "-DLIB=$<TARGET_FILE:lunivect>"
@@ -739,6 +774,10 @@ if(TARGET Lunivect::LayoutSyntax)
     list(APPEND LNV_FUZZ_TARGETS layout_syntax layout_bind)  # T3-LAY-01, T3-LAY-02
     set(LNV_FUZZ_LIB_layout_syntax Lunivect::LayoutSyntax)
     set(LNV_FUZZ_LIB_layout_bind Lunivect::LayoutSyntax)
+endif()
+if(TARGET Lunivect::Layout)
+    list(APPEND LNV_FUZZ_TARGETS layout_binary)              # T3-LAY-03
+    set(LNV_FUZZ_LIB_layout_binary Lunivect::Layout)
 endif()
 
 # ---- Gallery v1 offscreen page Goldens & 10-window stress test (T2-GAL-01) -----------------

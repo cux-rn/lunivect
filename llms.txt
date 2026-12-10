@@ -20,6 +20,7 @@
 - [core](docs/api/reference/core.md): Public C API reference for `core`.
 - [gpu](docs/api/reference/gpu.md): Public C API reference for `gpu`.
 - [image](docs/api/reference/image.md): Public C API reference for `image`.
+- [layout](docs/api/reference/layout.md): Public C API reference for `layout`.
 - [media](docs/api/reference/media.md): Public C API reference for `media`.
 - [platform](docs/api/reference/platform.md): Public C API reference for `platform`.
 - [render2d](docs/api/reference/render2d.md): Public C API reference for `render2d`.

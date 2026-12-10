@@ -37,6 +37,15 @@ typedef struct LnvUiCmdEntry_ {
     bool enabled;
 } LnvUiCmdEntry_;
 
+typedef struct LnvUiNamedHandlerSlot_ {
+    char *name;
+    size_t len;
+    uint64_t hash;
+    LnvUiHandlerFn fn;
+    void *user;
+    uint8_t state; /* 0 = empty, 1 = live, 2 = tombstone */
+} LnvUiNamedHandlerSlot_;
+
 typedef struct LnvUiFocusCand_ {
     LnvNode node;
     int32_t tab_index;
@@ -1319,6 +1328,21 @@ void lnv_uiev_destroy_(LnvUi *ui)
         ui->ev_prop_bucket_cap = 0u;
     }
     lnv_vec_destroy(&ui->timers);
+    if (ui->named_handlers != NULL) {
+        LnvUiNamedHandlerSlot_ *tab = (LnvUiNamedHandlerSlot_ *)ui->named_handlers;
+        uint32_t hi;
+        for (hi = 0u; hi < ui->named_handler_cap; ++hi) {
+            if (tab[hi].state == 1u && tab[hi].name != NULL) {
+                lnv_uival_strfree_(ui->alloc, tab[hi].name);
+            }
+        }
+        lnv_free(ui->alloc, tab, (size_t)ui->named_handler_cap * sizeof(LnvUiNamedHandlerSlot_),
+                 LNV_ALIGNOF(LnvUiNamedHandlerSlot_));
+        ui->named_handlers = NULL;
+        ui->named_handler_cap = 0u;
+        ui->named_handler_count = 0u;
+        ui->named_handler_used = 0u;
+    }
 }
 
 void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent)
@@ -2402,4 +2426,181 @@ LnvResult lnv_ui_shortcut_text(const LnvUi *ui, LnvShortcut shortcut, char *buf,
     if (cap <= pos) return LNV_ERR_LIMIT_EXCEEDED;
     memcpy(buf, built, pos + 1u);
     return LNV_OK;
+}
+
+/* ==== Named Declarative Event Handlers (RFC-0015 §5.2) ======================================= */
+
+static uint64_t lnv_uiev_hash_handler_name_(const char *s, size_t len)
+{
+    uint64_t h = 14695981039346656037ULL;
+    size_t i;
+    for (i = 0u; i < len; ++i) {
+        h ^= (uint64_t)(unsigned char)s[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static LnvResult lnv_uiev_rehash_handlers_(LnvUi *ui, uint32_t new_cap)
+{
+    size_t bytes = 0u;
+    LnvUiNamedHandlerSlot_ *ntab;
+    LnvUiNamedHandlerSlot_ *otab = (LnvUiNamedHandlerSlot_ *)ui->named_handlers;
+    uint32_t ocap = ui->named_handler_cap;
+    uint32_t i, mask;
+    if (lnv_mul_overflow_size((size_t)new_cap, sizeof(LnvUiNamedHandlerSlot_), &bytes)) {
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    ntab = (LnvUiNamedHandlerSlot_ *)lnv_alloc(ui->alloc, bytes, LNV_ALIGNOF(LnvUiNamedHandlerSlot_));
+    if (ntab == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(ntab, 0, bytes);
+    mask = new_cap - 1u;
+    for (i = 0u; i < ocap; ++i) {
+        if (otab[i].state == 1u) {
+            uint32_t idx = (uint32_t)(otab[i].hash & mask);
+            while (ntab[idx].state == 1u) idx = (idx + 1u) & mask;
+            ntab[idx] = otab[i];
+        }
+    }
+    if (otab != NULL) {
+        lnv_free(ui->alloc, otab, (size_t)ocap * sizeof(LnvUiNamedHandlerSlot_), LNV_ALIGNOF(LnvUiNamedHandlerSlot_));
+    }
+    ui->named_handlers = ntab;
+    ui->named_handler_cap = new_cap;
+    ui->named_handler_used = ui->named_handler_count;
+    return LNV_OK;
+}
+
+LnvResult lnv_ui_register_handler(LnvUi *ui, const char *name, LnvUiHandlerFn fn, void *user)
+{
+    LnvResult r;
+    size_t len;
+    uint64_t h;
+    LnvUiNamedHandlerSlot_ *tab;
+    uint32_t mask, idx, first_tomb = UINT32_MAX;
+    char *copy;
+
+    LNV_VERIFY_ARG(ui != NULL && name != NULL && fn != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_register_handler");
+    if (r != LNV_OK) return r;
+    len = strlen(name);
+    if (len == 0u || len > 128u || !lnv_utf8_validate(name, len, NULL)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
+                            "lnv_ui_register_handler: name must be non-empty valid UTF-8 (<= 128 bytes)");
+    }
+
+    h = lnv_uiev_hash_handler_name_(name, len);
+    if (ui->named_handler_cap > 0u) {
+        tab = (LnvUiNamedHandlerSlot_ *)ui->named_handlers;
+        mask = ui->named_handler_cap - 1u;
+        idx = (uint32_t)(h & mask);
+        while (tab[idx].state != 0u) {
+            if (tab[idx].state == 1u && tab[idx].hash == h && tab[idx].len == len &&
+                memcmp(tab[idx].name, name, len) == 0) {
+                return lnv_ui_fail_(ui, LNV_ERR_ALREADY_EXISTS,
+                                    "lnv_ui_register_handler: handler '%s' is already registered", name);
+            }
+            if (tab[idx].state == 2u && first_tomb == UINT32_MAX) first_tomb = idx;
+            idx = (idx + 1u) & mask;
+        }
+    }
+
+    if (ui->named_handler_count >= LNV_UI_MAX_HANDLERS) {
+        return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED,
+                            "lnv_ui_register_handler: max named handlers (%u) exceeded", (unsigned)LNV_UI_MAX_HANDLERS);
+    }
+
+    if (ui->named_handler_cap == 0u ||
+        (ui->named_handler_used + 1u) * 10u >= ui->named_handler_cap * 7u) {
+        uint32_t new_cap = ui->named_handler_cap == 0u ? 16u : ui->named_handler_cap;
+        if ((ui->named_handler_count + 1u) * 10u >= new_cap * 6u) new_cap *= 2u;
+        r = lnv_uiev_rehash_handlers_(ui, new_cap);
+        if (r != LNV_OK) return r;
+        first_tomb = UINT32_MAX;
+    }
+
+    copy = lnv_uival_strdup_(ui->alloc, name, len);
+    if (copy == NULL) return LNV_ERR_OUT_OF_MEMORY;
+
+    tab = (LnvUiNamedHandlerSlot_ *)ui->named_handlers;
+    mask = ui->named_handler_cap - 1u;
+    if (first_tomb != UINT32_MAX) {
+        idx = first_tomb;
+    } else {
+        idx = (uint32_t)(h & mask);
+        while (tab[idx].state == 1u) idx = (idx + 1u) & mask;
+        if (tab[idx].state == 0u) ui->named_handler_used++;
+    }
+    tab[idx].name = copy;
+    tab[idx].len = len;
+    tab[idx].hash = h;
+    tab[idx].fn = fn;
+    tab[idx].user = user;
+    tab[idx].state = 1u;
+    ui->named_handler_count++;
+    return LNV_OK;
+}
+
+void lnv_ui_unregister_handler(LnvUi *ui, const char *name)
+{
+    size_t len;
+    uint64_t h;
+    LnvUiNamedHandlerSlot_ *tab;
+    uint32_t mask, idx;
+    if (ui == NULL || name == NULL || name[0] == '\0' || ui->named_handler_cap == 0u) return;
+    if (lnv_context_check_thread(ui->ctx) != LNV_OK) return;
+    len = strlen(name);
+    h = lnv_uiev_hash_handler_name_(name, len);
+    tab = (LnvUiNamedHandlerSlot_ *)ui->named_handlers;
+    mask = ui->named_handler_cap - 1u;
+    idx = (uint32_t)(h & mask);
+    while (tab[idx].state != 0u) {
+        if (tab[idx].state == 1u && tab[idx].hash == h && tab[idx].len == len &&
+            memcmp(tab[idx].name, name, len) == 0) {
+            lnv_uival_strfree_(ui->alloc, tab[idx].name);
+            tab[idx].name = NULL;
+            tab[idx].len = 0u;
+            tab[idx].fn = NULL;
+            tab[idx].user = NULL;
+            tab[idx].state = 2u;
+            if (ui->named_handler_count > 0u) ui->named_handler_count--;
+            return;
+        }
+        idx = (idx + 1u) & mask;
+    }
+}
+
+bool lnv_ui_dispatch_named_handler_(LnvUi *ui, const char *name, LnvUiEvent *event)
+{
+    size_t len;
+    uint64_t h;
+    LnvUiNamedHandlerSlot_ *tab;
+    uint32_t mask, idx;
+    LnvUiHandlerFn fn = NULL;
+    void *user = NULL;
+    if (ui == NULL || name == NULL || name[0] == '\0' || event == NULL) return false;
+    if (lnv_context_check_thread(ui->ctx) != LNV_OK) return false;
+    if (ui->named_handler_cap > 0u) {
+        len = strlen(name);
+        h = lnv_uiev_hash_handler_name_(name, len);
+        tab = (LnvUiNamedHandlerSlot_ *)ui->named_handlers;
+        mask = ui->named_handler_cap - 1u;
+        idx = (uint32_t)(h & mask);
+        while (tab[idx].state != 0u) {
+            if (tab[idx].state == 1u && tab[idx].hash == h && tab[idx].len == len &&
+                memcmp(tab[idx].name, name, len) == 0) {
+                fn = tab[idx].fn;
+                user = tab[idx].user;
+                break;
+            }
+            idx = (idx + 1u) & mask;
+        }
+    }
+    if (fn == NULL) {
+        lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_DEBUG, "ui", NULL, 0,
+                      "named handler '%s' is not registered; event skipped", name);
+        return false;
+    }
+    fn(ui, event, user);
+    return true;
 }

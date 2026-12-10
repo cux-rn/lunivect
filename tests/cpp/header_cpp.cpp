@@ -82,6 +82,18 @@ int main()
         lnv_ui_destroy(ui);
     }
 #endif
+#if defined(LNV_HAS_LAYOUT)
+    {
+        static const char k_doc[] = "--! lnvl 1\n{ Column; id = \"root\"; { Text; text = \"Hello\"; }; }\n";
+        LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+        LnvLayoutDoc *doc = nullptr;
+        LnvLayoutDiagList *diags = nullptr;
+        ok = ok && lnv_layout_load_text(ctx, k_doc, std::strlen(k_doc), &ld, &doc, &diags) == LNV_OK;
+        ok = ok && doc != nullptr && lnv_layout_doc_kind(doc) == LNV_LAYOUT_DOC_UI;
+        lnv_layout_diag_list_destroy(diags);
+        lnv_layout_doc_release(doc);
+    }
+#endif
     lnv_context_destroy(ctx);
     std::printf("%s\n", lnv_build_info());
     return ok ? 0 : 3;

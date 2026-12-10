@@ -32,7 +32,8 @@
                   "docs/api/reference/render2d.md", "docs/api/reference/text.md",
                   "docs/api/reference/audio.md", "docs/api/reference/media.md",
                   "docs/api/reference/platform.md", "docs/api/reference/image.md",
-                  "docs/api/reference/app.md", "docs/api/reference/ui.md"]
+                  "docs/api/reference/app.md", "docs/api/reference/ui.md",
+                  "docs/api/reference/layout.md"]
     },
     {
       "name": "UI metadata code, schemas, and widget docs (tools/metagen/metagen.py)",

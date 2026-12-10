@@ -20,7 +20,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 INCLUDE = ROOT / "include" / "lunivect"
 BANNER = re.compile(r"^/\*\s*=+\s*(.*?)\s*=+\s*\*/$")
-MODULE_ORDER = ["core", "gpu", "render2d", "text", "animation", "audio", "media", "platform", "image", "app"]
+MODULE_ORDER = ["core", "gpu", "render2d", "text", "animation", "audio", "media", "platform", "image", "ui", "layout", "app"]
 
 
 def module_of(rel):

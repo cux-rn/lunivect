@@ -1,0 +1,311 @@
+/*
+ * Lunivect Layout - declarative UI (.lnvl / .lnvlb) loader, bounded binding VM,
+ * and differential hot-reload runtime (T3-LAY-03, RFC-0015 §6).
+ * SPDX-License-Identifier: MIT
+ *
+ * Depends on Core and UI (04-modules); does NOT depend on Platform or App.
+ * All declarations are @stability experimental in Phase 3.
+ */
+#ifndef LUNIVECT_LAYOUT_H
+#define LUNIVECT_LAYOUT_H
+
+#include "lunivect/core.h"
+#include "lunivect/ui.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+LNV_EXTERN_C_BEGIN
+
+/* ==== Limits & Constants (RFC-0015 §6.1, 07-memory-and-lifetime.md §6) ======================= */
+
+#define LNV_LAYOUT_MAX_FILE_BYTES   (8u << 20)   /* 8 MiB */
+#define LNV_LAYOUT_MAX_DEPTH        256u
+#define LNV_LAYOUT_MAX_NODES        200000u
+#define LNV_LAYOUT_MAX_USES_DEPTH   16u
+#define LNV_LAYOUT_MAX_EXPR_BYTES   4096u
+#define LNV_LAYOUT_MAX_EXPR_AST     512u
+#define LNV_LAYOUT_MAX_VM_STEPS     10000u
+#define LNV_LAYOUT_MAX_VM_STACK     64u
+#define LNV_LAYOUT_MAX_STRING_BYTES 65536u
+#define LNV_LAYOUT_MAX_REPEAT_ITEMS 4096u
+
+/* ==== Opaque Objects & Enums (RFC-0015 §6.1) ================================================= */
+
+typedef struct LnvLayoutDoc      LnvLayoutDoc;      /* immutable; ref-counted [any-thread] */
+typedef struct LnvLayoutInstance LnvLayoutInstance; /* bound to one LnvUi [owner-thread] */
+typedef struct LnvLayoutDiagList LnvLayoutDiagList; /* owned diagnostic list [any-thread read] */
+
+typedef uint32_t LnvLayoutDocKind;
+#define LNV_LAYOUT_DOC_UI          0u
+#define LNV_LAYOUT_DOC_LIBRARY     1u
+#define LNV_LAYOUT_DOC_COMPONENT   2u
+#define LNV_LAYOUT_DOC_STYLE_SHEET 3u
+#define LNV_LAYOUT_DOC_THEME       4u
+
+typedef uint32_t LnvLayoutSeverity;
+#define LNV_LAYOUT_DIAG_ERROR   0u
+#define LNV_LAYOUT_DIAG_WARNING 1u
+#define LNV_LAYOUT_DIAG_INFO    2u
+#define LNV_LAYOUT_DIAG_HINT    3u
+
+typedef struct LnvLayoutDiag {
+    const char       *code;        /* e.g. "LNVL3002" */
+    LnvLayoutSeverity severity;
+    const char       *file;        /* source URI or "<memory>" */
+    uint32_t          byte_offset;
+    uint32_t          byte_length;
+    uint32_t          line;        /* 1-based */
+    uint32_t          column;      /* 1-based UTF-8 byte column */
+    const char       *message;
+    const char       *hint;        /* NULL if none */
+} LnvLayoutDiag;
+
+/* ==== Diagnostics (RFC-0015 §6.1) ============================================================ */
+
+/**
+ * Return the number of diagnostics stored in `list` (0 if `list` is NULL).
+ * @return Diagnostic count.
+ * @ownership Pure read-only query.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_layout_diag_count(const LnvLayoutDiagList *list);
+
+/**
+ * Copy diagnostic `index` into `*out_diag`. String pointers inside `*out_diag` are borrowed from
+ * `list` and remain valid until `lnv_layout_diag_list_destroy(list)`.
+ * @return LNV_OK, or LNV_ERR_INVALID_ARGUMENT if `list`/`out_diag` is NULL or `index` is out of range.
+ * @ownership Borrowed pointers owned by `list`.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_layout_diag_get(const LnvLayoutDiagList *list, uint32_t index,
+                                      LnvLayoutDiag *out_diag);
+
+/**
+ * Destroy a diagnostic list returned by `lnv_layout_load_*` (NULL is a no-op).
+ * @return None.
+ * @ownership Releases `list`.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API void lnv_layout_diag_list_destroy(LnvLayoutDiagList *list);
+
+/* ==== Document Loading (RFC-0015 §6.2) ======================================================= */
+
+#define LNV_LAYOUT_LOAD_FAST_NO_TRIVIA 0x1u /* text only: skip trivia retention when CST not needed */
+#define LNV_LAYOUT_LOAD_KEEP_CST       0x2u /* text only: keep lossless CST for tooling/formatting */
+
+typedef struct LnvLayoutLoadDesc {
+    uint32_t             size;
+    const char          *source_name; /* diagnostic label, e.g. "res://ui/main.lnvl"; NULL = "<memory>" */
+    const LnvFileSystem *fs;          /* load_text (uses) / load_uri only; IGNORED by load_binary */
+    uint32_t             flags;       /* LNV_LAYOUT_LOAD_* */
+} LnvLayoutLoadDesc;
+
+LNV_INLINE LnvLayoutLoadDesc lnv_layout_load_desc_default(void)
+{
+    LnvLayoutLoadDesc d;
+    d.size = (uint32_t)sizeof(LnvLayoutLoadDesc);
+    d.source_name = NULL;
+    d.fs = NULL;
+    d.flags = 0u;
+    return d;
+}
+
+/**
+ * Parse and semantically validate a `.lnvl` UTF-8 text buffer into an immutable `LnvLayoutDoc`.
+ * If `desc->fs` is non-NULL, `uses` imports are resolved synchronously on the calling thread.
+ * On syntax/semantic error, sets `*out_doc = NULL` and still populates `*out_diags` when non-NULL.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PARSE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Caller owns 1 reference to `*out_doc` (release with `lnv_layout_doc_release`) and `*out_diags`.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len,
+                                       const LnvLayoutLoadDesc *desc,
+                                       LnvLayoutDoc **out_doc,
+                                       LnvLayoutDiagList **out_diags);
+
+/**
+ * Validate and load a compiled `.lnvlb` binary buffer into an immutable `LnvLayoutDoc`.
+ * Verifies magic, format version, section bounds/overlaps, full-file CRC32C, UTF-8, and bytecode.
+ * Ignores `desc->fs` because `.lnvlb` statically links all `uses` imports at compile time.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_UNSUPPORTED,
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Caller owns 1 reference to `*out_doc` and `*out_diags`.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len,
+                                         const LnvLayoutLoadDesc *desc,
+                                         LnvLayoutDoc **out_doc,
+                                         LnvLayoutDiagList **out_diags);
+
+/**
+ * Load a layout document from a `res://` URI through `desc->fs` (must be non-NULL).
+ * Dispatches to `lnv_layout_load_binary` if the first 4 bytes are `"LNVL"`, else `lnv_layout_load_text`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PARSE, LNV_ERR_INVALID_DATA, LNV_ERR_NOT_FOUND,
+ *         LNV_ERR_ACCESS_DENIED, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Caller owns 1 reference to `*out_doc` and `*out_diags`.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri,
+                                      const LnvLayoutLoadDesc *desc,
+                                      LnvLayoutDoc **out_doc,
+                                      LnvLayoutDiagList **out_diags);
+
+/**
+ * Increment the atomic reference count of `doc` (NULL is a no-op).
+ * @return None.
+ * @ownership Caller acquires an additional reference balanced by `lnv_layout_doc_release`.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API void lnv_layout_doc_retain(LnvLayoutDoc *doc);
+
+/**
+ * Decrement the atomic reference count of `doc` and free it when the count reaches zero (NULL is a no-op).
+ * @return None.
+ * @ownership Releases one reference to `doc`.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API void lnv_layout_doc_release(LnvLayoutDoc *doc);
+
+/**
+ * Return the top-level kind (`LNV_LAYOUT_DOC_*`) of `doc` (returns `LNV_LAYOUT_DOC_UI` if NULL).
+ * @return LnvLayoutDocKind.
+ * @ownership Pure read-only query.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvLayoutDocKind lnv_layout_doc_kind(const LnvLayoutDoc *doc);
+
+/**
+ * Build an immutable `LnvTheme *` from a `LNV_LAYOUT_DOC_THEME` or `LNV_LAYOUT_DOC_STYLE_SHEET` doc.
+ * If `base_override` is non-NULL it overrides any `base = "..."` declared in the document.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Caller owns 1 reference to `*out_theme` (release with `lnv_theme_release`).
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override,
+                                              LnvTheme **out_theme);
+
+/* ==== Instantiation, Binding Evaluation & Hot Reload (RFC-0015 §6.3) ========================= */
+
+typedef struct LnvLayoutResolveHooks {
+    uint32_t size;
+    void    *user;
+    /* Optional: resolve `res://...` to a borrowed LnvRender2DImage (app owns image lifetime). */
+    LnvResult (*resolve_image)(void *user, const char *res_uri, LnvRender2DImage *out_image);
+    /* Optional: localize `key` into `out_utf8`. Returning LNV_ERR_NOT_FOUND falls back to `key`. */
+    LnvResult (*resolve_tr)(void *user, const char *key, const LnvValue *args, uint32_t arg_count,
+                            LnvStrBuf *out_utf8);
+} LnvLayoutResolveHooks;
+
+LNV_INLINE LnvLayoutResolveHooks lnv_layout_resolve_hooks_default(void)
+{
+    LnvLayoutResolveHooks h;
+    h.size = (uint32_t)sizeof(LnvLayoutResolveHooks);
+    h.user = NULL;
+    h.resolve_image = NULL;
+    h.resolve_tr = NULL;
+    return h;
+}
+
+typedef void (*LnvLayoutEvalErrorFn)(void *user, LnvNode node, LnvPropId prop,
+                                     LnvResult error, const char *message);
+
+typedef struct LnvLayoutInstantiateDesc {
+    uint32_t                     size;
+    LnvNode                      parent;        /* {0} = lnv_ui_root(ui); else existing container node */
+    LnvModel                    *model;         /* borrowed; NULL = bindings keep fallback/default */
+    const LnvLayoutResolveHooks *hooks;         /* copied struct; hooks->user borrowed */
+    LnvLayoutEvalErrorFn         on_eval_error; /* optional runtime binding error notification */
+    void                        *user;          /* borrowed for on_eval_error */
+} LnvLayoutInstantiateDesc;
+
+LNV_INLINE LnvLayoutInstantiateDesc lnv_layout_instantiate_desc_default(void)
+{
+    LnvLayoutInstantiateDesc d;
+    d.size = (uint32_t)sizeof(LnvLayoutInstantiateDesc);
+    d.parent.id = 0u;
+    d.model = NULL;
+    d.hooks = NULL;
+    d.on_eval_error = NULL;
+    d.user = NULL;
+    return d;
+}
+
+typedef struct LnvLayoutPatchStats {
+    uint32_t nodes_preserved;
+    uint32_t nodes_created;
+    uint32_t nodes_destroyed;
+    uint32_t properties_updated;
+} LnvLayoutPatchStats;
+
+/**
+ * Instantiate a `LNV_LAYOUT_DOC_UI` document into `ui` under `desc->parent` (or `lnv_ui_root(ui)`).
+ * On failure (including OOM), atomically rolls back all created nodes and model subscriptions.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_NOT_FOUND,
+ *         LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+ * @ownership Retains `doc`; borrows `ui`, `desc->model`, `hooks->user`, and `desc->user`.
+ *            Caller owns `*out_instance` and must destroy it before `lnv_ui_destroy(ui)`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc,
+                                         const LnvLayoutInstantiateDesc *desc,
+                                         LnvLayoutInstance **out_instance);
+
+/**
+ * Destroy an instantiated layout, cancelling all model/UI subscriptions and destroying its created
+ * UI subtree (NULL is a no-op). Must be called before `lnv_ui_destroy(ui)`.
+ * @return None.
+ * @ownership Releases `inst` and its retained `LnvLayoutDoc` reference(s).
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_layout_instance_destroy(LnvLayoutInstance *inst);
+
+/**
+ * Return the root `LnvNode` created for `inst` (or `{0}` if `inst` is NULL / wrong thread).
+ * @return Borrowed `LnvNode` handle.
+ * @ownership Borrowed handle owned by `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvNode lnv_layout_instance_root(const LnvLayoutInstance *inst);
+
+/**
+ * Replace the borrowed `LnvModel` on `inst` (passing NULL detaches model subscriptions so bindings
+ * keep their fallback/default values) and re-evaluate all bindings, `when`, and `Repeat` blocks.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `model` until replaced or `inst` is destroyed.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvModel *model);
+
+/**
+ * Differentially hot-reload `inst` to `new_doc`, preserving matched `LnvNode` instances (focus,
+ * scroll offset, TextField content/cursor/undo, active animations) while updating only changed
+ * properties, bindings, and subtrees (RFC-0015 §6.3).
+ * On partial failure (e.g. OOM), `inst` remains valid, consistent, convergent on retry, and retains
+ * all still-referenced `LnvLayoutDoc` instances to guarantee zero UAF if caller releases `new_doc`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+ * @ownership Retains `new_doc` and releases superseded documents upon full convergence.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *new_doc,
+                                         LnvLayoutPatchStats *out_stats);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_LAYOUT_H */

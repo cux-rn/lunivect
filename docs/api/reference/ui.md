@@ -22,6 +22,7 @@ All declarations are @stability experimental in Phase 2.
 #define LNV_UI_MAX_QUEUED_EVENTS 65536u       /* pending input events per frame */
 #define LNV_UI_MAX_POSTED_TASKS 65536u
 #define LNV_UI_MAX_BINDING_PATH 256u
+#define LNV_UI_MAX_HANDLERS 4096u             /* named declarative event handlers (RFC-0015 §5.2) */
 #define LNV_THEME_MAX_RULES 65535u
 #define LNV_THEME_MAX_TOKENS 65535u
 ```
@@ -1217,20 +1218,36 @@ LNV_API LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node);
 LNV_API LnvResult lnv_node_set_name(LnvUi *ui, LnvNode node, const char *name);
 ```
 
-Set or clear (`name == NULL`) a node's lookup name (copied, must be valid UTF-8; RFC-0011 §3).
+Set or clear (`name == NULL` or `""`) a node's lookup name (copied, valid UTF-8, must not contain '/';
+RFC-0011 §3, RFC-0015 §5.1).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Copies `name`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_name`
+
+```c
+LNV_API const char *lnv_node_name(const LnvUi *ui, LnvNode node);
+```
+
+Return the lookup name set on `node` via lnv_node_set_name (RFC-0015 §5.1).
+@return Borrowed NUL-terminated UTF-8 string valid until the next mutating call or lnv_ui_update,
+        or NULL if unnamed/invalid/wrong thread.
+@ownership Borrowed pointer owned by `ui`.
 @thread owner-thread
 @stability experimental
 
 #### `lnv_ui_find`
 
 ```c
-LNV_API LnvNode lnv_ui_find(const LnvUi *ui, LnvNode scope, const char *name);
+LNV_API LnvNode lnv_ui_find(const LnvUi *ui, LnvNode scope, const char *path);
 ```
 
-Find the first node matching `name` in document order under `scope` ({0} searches from Root; RFC-0011 §3).
-@return Matching node handle, or {0} if not found.
+Find the first node matching `path` in document order under `scope` ({0} searches from Root;
+RFC-0011 §3, RFC-0015 §5.1). Supports '/'-separated multi-segment paths (up to 64 segments;
+segment 0 searches `scope` inclusive and each subsequent segment searches strict descendants).
+@return Matching node handle, or {0} if not found or invalid path.
 @ownership Borrowed handle.
 @thread owner-thread
 @stability experimental
@@ -1854,6 +1871,38 @@ Cancel an event handler (or binding) subscription returned by `lnv_node_on` (RFC
 Guaranteed no further callbacks after return; safe to call from inside a handler; stale/null handle is a no-op.
 @return None.
 @ownership Releases the subscription owned by `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_register_handler`
+
+```c
+LNV_API LnvResult lnv_ui_register_handler(LnvUi *ui, const char *name, LnvUiHandlerFn fn, void *user);
+```
+
+Register a named UI event handler on `ui` for declarative layouts (RFC-0015 §5.2).
+Layouts referencing `onClick = "<name>"` dispatch indirectly through this table, so
+unregistering a handler immediately prevents further calls without dangling function pointers.
+@param name Non-empty valid UTF-8 identifier (<= 128 bytes, no NUL).
+@param fn   Handler callback (must be non-NULL).
+@param user Borrowed caller context passed to `fn`; must remain valid until unregistered or `ui` destroyed.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS (name already registered),
+        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@ownership Copies `name`; borrows `user`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_unregister_handler`
+
+```c
+LNV_API void lnv_ui_unregister_handler(LnvUi *ui, const char *name);
+```
+
+Unregister a named UI event handler previously added with lnv_ui_register_handler (RFC-0015 §5.2).
+No-op if `name` is not registered or `ui` is NULL. Safe to call from inside a handler callback;
+guaranteed no further callbacks to the removed handler after return.
+@return None.
+@ownership Releases the internal registration entry.
 @thread owner-thread
 @stability experimental
 

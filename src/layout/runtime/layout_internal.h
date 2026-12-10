@@ -1,0 +1,132 @@
+/*
+ * Lunivect Layout Runtime - internal shared structures and helpers (T3-LAY-03, RFC-0015 §3, §6).
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef LUNIVECT_LAYOUT_RUNTIME_INTERNAL_H
+#define LUNIVECT_LAYOUT_RUNTIME_INTERNAL_H
+
+#include "lunivect/layout.h"
+#include "../binary/lnvl_binary.h"
+#include "../sema/lnvl_sema.h"
+#include "../syntax/lnvl_syntax.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* ==== Public-Opaque Struct Definitions ======================================================= */
+
+struct LnvLayoutDiagList {
+    LnvContext         *ctx;
+    const LnvAllocator *alloc;
+    LnvlSemaDiagList   *sema;
+};
+
+struct LnvLayoutDoc {
+    LnvContext         *ctx;
+    const LnvAllocator *alloc;
+    LnvAtomicU32        refcount;
+    LnvlSemaDoc        *sema;
+    LnvlCst            *kept_cst; /* non-NULL only if LNV_LAYOUT_LOAD_KEEP_CST */
+};
+
+/* ==== Bounded Binding VM (RFC-0015 §3.2–§3.3) ================================================ */
+
+typedef uint8_t LnvLayoutBValKind_;
+#define LNV_BVAL_NULL_   0u
+#define LNV_BVAL_BOOL_   1u
+#define LNV_BVAL_INT64_  2u
+#define LNV_BVAL_DOUBLE_ 3u
+#define LNV_BVAL_STRING_ 4u
+
+typedef struct LnvLayoutBVal_ {
+    LnvLayoutBValKind_ kind;
+    union {
+        bool    b;
+        int64_t i64;
+        double  f64;
+        struct {
+            const char *ptr;    /* non-NULL when is_scratch == 0 */
+            uint32_t    off;    /* offset into vm->str_scratch when is_scratch == 1 */
+            uint32_t    len;
+            uint8_t     is_scratch;
+        } str;
+    } u;
+} LnvLayoutBVal_;
+
+typedef struct LnvLayoutVmScratch_ {
+    const LnvAllocator *alloc;
+    LnvLayoutBVal_      stack[LNV_LAYOUT_MAX_VM_STACK];
+    LnvStrBuf           str_scratch; /* reused across evaluations: 0 allocs in steady state */
+    LnvStrBuf           out_str;     /* final returned string buffer */
+    char                path_buf[LNVL_BIND_MAX_PATH_BYTES + 4u];
+    char                err_msg[192];
+} LnvLayoutVmScratch_;
+
+typedef struct LnvLayoutVmEvalEnv_ {
+    const LnvlSemaDoc *doc;
+    LnvModel          *model;
+    const char        *repeat_prefix; /* e.g. "tracks[3]" or NULL */
+    int32_t            repeat_index;  /* -1 if not in Repeat */
+    const LnvValue    *param_vals;    /* component param values (or NULL) */
+    uint32_t           param_count;
+} LnvLayoutVmEvalEnv_;
+
+LnvResult lnv_layout_vm_init_(LnvLayoutVmScratch_ *vm, const LnvAllocator *alloc);
+void lnv_layout_vm_destroy_(LnvLayoutVmScratch_ *vm);
+
+/* Evaluate compiled bytecode `bcod` into `*out_bval`.
+ * String payload in `*out_bval` (if LNV_BVAL_STRING_) is borrowed from `doc` or `vm->str_scratch`
+ * until the next call to `lnv_layout_vm_eval_`.
+ * Returns LNV_OK or error (LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW, LNV_ERR_INVALID_ARGUMENT, ...). */
+LnvResult lnv_layout_vm_eval_(LnvLayoutVmScratch_ *vm,
+                              const LnvLayoutVmEvalEnv_ *env,
+                              const LnvlSemaBcod *bcod,
+                              LnvLayoutBVal_ *out_bval);
+
+/* Coerce a VM value into a typed `LnvValue` for `target_type` (uses `prop_info` for ENUM/FLAGS).
+ * String result (if LNV_VALUE_STRING) points into `vm->out_str` (valid until next call). */
+LnvResult lnv_layout_bval_to_ui_(LnvLayoutVmScratch_ *vm,
+                                 const LnvLayoutBVal_ *bv,
+                                 LnvValueType target_type,
+                                 const LnvPropertyInfo *prop_info,
+                                 LnvValue *out_val);
+
+/* Truthiness check per RFC-0015 §3.2 (only NULL and false are falsy). */
+bool lnv_layout_bval_truthy_(const LnvLayoutBVal_ *bv);
+
+/* Resolve a static `LnvlSemaVal` into an `LnvValue` (shared by theme builder and runtime).
+ * Temporary arrays (`grad_stops`, `tracks`) are written into caller-provided scratch buffers. */
+LnvResult lnv_layout_sema_val_to_ui_(const LnvlSemaDoc *doc,
+                                     const LnvlSemaVal *sv,
+                                     LnvValueType expected_type,
+                                     const LnvPropertyInfo *prop_info,
+                                     LnvUi *ui,
+                                     LnvNode cmd_scope,
+                                     const LnvTheme *eff_theme,
+                                     const LnvLayoutResolveHooks *hooks,
+                                     const LnvValue *param_vals,
+                                     uint32_t param_count,
+                                     LnvGradientStop *stop_scratch,
+                                     uint32_t stop_cap,
+                                     LnvGridTrack *track_scratch,
+                                     uint32_t track_cap,
+                                     LnvStrBuf *str_scratch,
+                                     LnvValue *out_val);
+
+/* Build an LnvTheme* from an LnvlSemaStyleBlock (used by lnv_layout_doc_create_theme & inline style). */
+LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
+                                             const LnvAllocator *alloc,
+                                             const LnvlSemaDoc *doc,
+                                             const LnvlSemaStyleBlock *blk,
+                                             LnvTheme *base_override,
+                                             LnvTheme **out_theme);
+
+/* Convert LnvlSemaVal easing payload to LnvEasing. */
+LnvEasing lnv_layout_make_easing_(uint8_t ease_kind, uint8_t step_jump, uint32_t step_count, const float bezier[4]);
+
+/* Internal bridges into Lunivect::UI (defined in src/ui/, no LNV_API; static & unified shared link). */
+extern bool lnv_ui_dispatch_named_handler_(LnvUi *ui, const char *name, LnvUiEvent *event);
+extern LnvTheme *lnv_ui_effective_theme_(const LnvUi *ui, LnvNode node);
+
+#endif /* LUNIVECT_LAYOUT_RUNTIME_INTERNAL_H */
