@@ -126,7 +126,7 @@ Phase 4 准备（PoC + ADR + RFC，每批活跃模块 ≤ 3）：
 ### 无障碍（设计：`docs/ui/01-ui-object-model.md` §11、`RFC-0017`）
 
 #### T4-A11Y-01 Windows 无障碍桥（UI Automation Provider）与语义树完善
-- **范围**：`include/lunivect/ui.h`、`src/ui/`、`src/platform/`（Windows UIA 桥）、`src/app/`、`apps/gallery/`、`tests/ui/`、`tests/conformance/`、`docs/status/feature-matrix.md`
+- **范围**：`include/lunivect/ui.h`、`include/lunivect/platform.h`、`include/lunivect/app.h`、`src/ui/`、`src/platform/`（`WM_GETOBJECT` 挂钩）、`src/app/`（Windows UIA 桥）、`apps/gallery/`、`tests/ui/`、`tests/conformance/`、`docs/status/feature-matrix.md`
 - **交付**：
   - 按已接受的 `RFC-0017` 补齐 UI 语义树能力：支持虚拟子语义节点以解决 `KI-050`（`SplitView` 分隔条 `LNV_ROLE_SPLITTER`）与 `TabView` 逐页签语义节点、`ListView` 集合大小/索引元数据；实现语义增量事件队列（焦点、值、状态、结构变化与实时区域）；
   - 实现 Windows UI Automation（UIA）Provider 桥（`IRawElementProviderSimple`/`Fragment`/`FragmentRoot` 及常用 Control Pattern：`Invoke`/`Toggle`/`Value`/`RangeValue`/`Selection`/`SelectionItem`/`Scroll`/`ExpandCollapse`/`Text` 子集），挂载至 `App`/窗口的 `WM_GETOBJECT` 路径；

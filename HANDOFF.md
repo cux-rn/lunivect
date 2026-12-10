@@ -61,6 +61,19 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-RFC-02：`RFC-0017`（无障碍平台桥 Windows UIA 与语义树增补草案，分支 `neon/T4-RFC-02-a11y-uia-semantics`，基于并指向 `neon/T4-ADR-01-adr0008-media-video`）
+
+状态：`in progress`（纯文档 RFC 草案，状态 `Proposed`，已按 Claude 在 PR #128 的审查意见写入 OQ-1–OQ-3 定案、两项规范缺口并同步更新 `docs/tasks/phase4-taskbook.md` `T4-A11Y-01` 范围，待 Claude 复审通过后转为 `Accepted` 并记入 `DECISIONS.md`；未编写实现代码）。
+
+### 做了什么
+- 新增 `docs/rfc/0017-a11y-uia-and-semantics.md`（扩展 `RFC-0011` §11，不新增 `modules.json` 依赖边）：
+  - **虚拟子语义节点与扩展语义信息**：新增 `LnvSemanticId { LnvNode, sub_id }`（自然映射稳定 UIA RuntimeId）、`LnvSemanticInfo`（含窗口 DIP 边界框、`step`、`set_size`/`pos_in_set`、滚动百分比、`TextField` UTF-8 选区、`live_region`、`controls`、模态/密码/多选/方向标志）、新增 `SELECT`/`DESELECT`/`SCROLL` 动作与 `LnvWidgetCallbacks` 末尾 5 项向后兼容虚拟语义回调；明确解决 `KI-050`（`SplitView` 分隔条 `LNV_ROLE_SPLITTER`）、`TabView` 逐页签 `LNV_ROLE_TAB` 节点、`ListView` 集合大小/位置及 `Control.accessibleLiveRegion`；
+  - **增量语义事件 SPI**：定义 `LnvSemanticEvent`（焦点/值/状态/名称/结构/文本选区/实时区域/节点销毁）、`lnv_ui_set_semantic_observer` 与 `lnv_ui_semantic_announce`，帧末合并去重、4 096 上限折叠、未注册时零开销；
+  - **Windows UIA 桥挂载与销毁契约**：动态加载 `UIAutomationCore.dll`、惰性激活（`UiaClientsAreListening`）、共享引用计数控制块禁止持有裸 `LnvUi *`、`ProviderOptions_UseComThreading` 线程封送、窗口销毁按本窗口侵入式 Provider 链表逐一 `UiaDisconnectProvider`（禁 `UiaDisconnectAllProviders`）；完整映射全部 26 种 `LnvSemanticRole` 与 Control Pattern；
+  - **嵌入式宿主禁用/接管开关**：`LnvUi` 默认零桥接、`LNV_PLATFORM_WINDOW_NO_A11Y` 退出标志、宿主观察者接管及可选嵌入式 Win32 UIA 辅助挂载；列出 OQ-1–OQ-3 供 Claude 定案。
+
+---
+
 ## 2026-12-10 · Neon · T3-LAY-06：修复 `return` 后夹 `--!` 注释的格式化器不幂等缺陷（KI-055，分支 `neon/T3-LAY-06-fix-layout-syntax-fuzz`，基于并指向 `main`）
 
 状态：`in progress`（修复 PR #122 run `48462824503` `Fuzz smoke` 捕获的 46 B `fuzz_layout_syntax` 性质 3 崩溃 `KI-055`，并顺手修复 PR #130 非阻塞意见 `lnvl_green_canonical_len_` 封顶无符号减法顺序；本机 `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 语法单测 9/9 与 12/12 corpus 回放全绿；Linux/macOS/Android 与 `Fuzz smoke` 待 CI）。
