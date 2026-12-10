@@ -117,8 +117,9 @@ Every entry path is validated at archive open time (so lookup is guaranteed safe
   - **`lnv_pak_read_entry` (full buffer read)**: reads the complete entry into the caller's buffer and verifies `data_crc32c` immediately upon completion (unless `LNV_PAK_SKIP_ENTRY_CRC` was set), returning `LNV_ERR_INVALID_DATA` on mismatch.
   - **`lnv_pak_as_file_system` (`LnvFileSystem` handle)**:
     1. `open_read` **MUST NOT** pre-read the entire entry (avoiding multi-hundred-MB stalls for video/audio assets);
-    2. While the handle is read sequentially from byte `0` without seeking (and `LNV_PAK_SKIP_ENTRY_CRC` is not set), each `read` incrementally updates a per-handle running `lnv_crc32c_update`. When the sequential read reaches exact EOF (`offset == unpacked_size`), the handle checks the final CRC against `data_crc32c`: on mismatch, that final `read` returns `LNV_ERR_INVALID_DATA` (with `crc_verified = false`); on match, `crc_verified` becomes `true`;
-    3. Once any non-sequential `seek` occurs on the handle, incremental CRC verification stops immediately for that handle and its status honestly reports `crc_verified = false` (queriable via `lnv_pak_file_crc_verified`).
+    2. While the handle is read sequentially from byte `0` without calling `seek` (and `LNV_PAK_SKIP_ENTRY_CRC` is not set), each `read` incrementally updates a per-handle running `lnv_crc32c_update`. When the sequential read reaches exact EOF (`offset == unpacked_size`), the handle checks the final CRC against `data_crc32c`: on mismatch, that final `read` returns `LNV_ERR_INVALID_DATA` (with `crc_verified = false`); on match, `crc_verified` becomes `true`;
+    3. Once any `seek` occurs on the handle (`LnvFileSystem::seek`), incremental CRC verification stops immediately for that handle and its status honestly reports `crc_verified = false` (queriable via `lnv_pak_file_crc_verified`);
+    4. When `map` is invoked on a handle backed by an already-mapped or in-memory archive, it returns a zero-copy pointer into the entry payload and verifies the entire entry's `data_crc32c` before returning (returning `LNV_ERR_INVALID_DATA` on mismatch unless `LNV_PAK_SKIP_ENTRY_CRC` was set). When the underlying archive is not mapped/in-memory (opened for streaming `seek` + `read`), `map` returns `LNV_ERR_UNSUPPORTED`.
 
 ---
 

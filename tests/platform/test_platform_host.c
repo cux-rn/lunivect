@@ -503,6 +503,185 @@ static void test_host_open_url_and_hit_test(void)
     hfx_destroy(&f);
 }
 
+typedef struct RawWrongThreadArgs_ {
+    LnvPlatform *p;
+} RawWrongThreadArgs_;
+
+static void raw_wrong_thread_fn_(void *arg)
+{
+    RawWrongThreadArgs_ *a = (RawWrongThreadArgs_ *)arg;
+    LnvPlatformRawInputCaps caps;
+    LnvRawInputDesc desc;
+    LnvRawInputEvent ev;
+    LnvRawInputStats st;
+    uint32_t cnt = 0u;
+    memset(&caps, 0, sizeof(caps));
+    caps.size = (uint32_t)sizeof(caps);
+    memset(&desc, 0, sizeof(desc));
+    desc.size = (uint32_t)sizeof(desc);
+    desc.devices = LNV_RAW_INPUT_KEYBOARD;
+    memset(&ev, 0, sizeof(ev));
+    memset(&st, 0, sizeof(st));
+    st.size = (uint32_t)sizeof(st);
+
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_caps(a->p, &caps), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_enable(a->p, &desc), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_drain(a->p, &ev, 1u, &cnt, NULL), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_stats(a->p, &st), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_inject(a->p, &ev, 1u), LNV_ERR_WRONG_THREAD);
+}
+
+static void test_host_raw_input(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    LnvPlatformRawInputCaps caps;
+    LnvRawInputDesc desc;
+    LnvRawInputStats st;
+    LnvRawInputEvent in_ev[100];
+    LnvRawInputEvent out_ev[100];
+    uint32_t cnt = 0u;
+    uint64_t dropped = 0u;
+    uint32_t i;
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+
+    /* 1. Caps & argument validation */
+    memset(&caps, 0, sizeof(caps));
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_caps(NULL, &caps), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_caps(p, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_caps(p, &caps), LNV_ERR_INVALID_ARGUMENT); /* size == 0 */
+    caps.size = (uint32_t)sizeof(caps);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_caps(p, &caps), LNV_OK);
+    LNV_CHECK_EQ_INT(caps.supported_devices, LNV_RAW_INPUT_KEYBOARD);
+    LNV_CHECK_EQ_INT(caps.time_source, LNV_RAW_INPUT_TIME_HOST_INJECTED);
+    LNV_CHECK(caps.supports_background);
+    LNV_CHECK_EQ_INT(caps.max_capacity, LNV_RAW_INPUT_MAX_CAPACITY);
+
+    /* Precondition when disabled */
+    memset(&st, 0, sizeof(st));
+    st.size = (uint32_t)sizeof(st);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_stats(p, &st), LNV_OK);
+    LNV_CHECK(!st.active && st.time_source == LNV_RAW_INPUT_TIME_NONE && st.capacity == 0u);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_drain(p, out_ev, 4u, &cnt, &dropped), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_inject(p, in_ev, 1u), LNV_ERR_PRECONDITION);
+    lnv_platform_raw_input_disable(NULL);
+    lnv_platform_raw_input_disable(p); /* idempotent no-op */
+
+    /* Invalid enable descriptors */
+    memset(&desc, 0, sizeof(desc));
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_enable(p, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_enable(p, &desc), LNV_ERR_INVALID_ARGUMENT);
+    desc.size = (uint32_t)sizeof(desc);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_enable(p, &desc), LNV_ERR_INVALID_ARGUMENT); /* devices == 0 */
+    desc.devices = 0x2u;
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_enable(p, &desc), LNV_ERR_INVALID_ARGUMENT); /* unknown device bit */
+    desc.devices = LNV_RAW_INPUT_KEYBOARD;
+    desc.flags = 0x8u;
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_enable(p, &desc), LNV_ERR_INVALID_ARGUMENT); /* unknown flag */
+    desc.flags = 0u;
+    desc.capacity = LNV_RAW_INPUT_MAX_CAPACITY + 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_enable(p, &desc), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* 2. Overflow (drop-newest): capacity 64, inject 100 events -> first 64 preserved, 36 dropped */
+    desc.capacity = 32u; /* rounded up to MIN_CAPACITY (64) */
+    LNV_REQUIRE(lnv_platform_raw_input_enable(p, &desc) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_enable(p, &desc), LNV_ERR_ALREADY_EXISTS);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_stats(p, &st), LNV_OK);
+    LNV_CHECK(st.active && st.capacity == 64u && st.time_source == LNV_RAW_INPUT_TIME_HOST_INJECTED);
+
+    for (i = 0u; i < 100u; i++) {
+        memset(&in_ev[i], 0, sizeof(in_ev[i]));
+        /* Deliberately include a backwards timestamp at i==5 to verify monotonic clamp. */
+        in_ev[i].timestamp_ns = (i == 5u) ? 900 : (int64_t)(1000 + i * 10);
+        in_ev[i].scancode = LNV_SCANCODE_A + (i % 26u);
+        in_ev[i].device_id = 0x42u;
+        in_ev[i].device_kind = LNV_RAW_INPUT_KEYBOARD;
+        in_ev[i].flags = (i & 1u) == 0u ? LNV_RAW_INPUT_EVENT_PRESSED : 0u;
+    }
+    LNV_REQUIRE(lnv_platform_raw_input_inject(p, in_ev, 100u) == LNV_OK);
+
+    LNV_REQUIRE(lnv_platform_raw_input_drain(p, out_ev, 100u, &cnt, &dropped) == LNV_OK);
+    LNV_CHECK_EQ_INT(cnt, 64u);
+    LNV_CHECK_EQ_U64(dropped, 36u);
+    for (i = 0u; i < 64u; i++) {
+        LNV_CHECK_EQ_INT(out_ev[i].sequence, i);
+        LNV_CHECK_EQ_INT(out_ev[i].scancode, LNV_SCANCODE_A + (i % 26u));
+        if (i > 0u) LNV_CHECK(out_ev[i].timestamp_ns >= out_ev[i - 1u].timestamp_ns);
+    }
+    /* Monotonic clamp verified at i==5: clamped to i==4's timestamp (1040). */
+    LNV_CHECK_EQ_U64((uint64_t)out_ev[5].timestamp_ns, 1040u);
+
+    /* Second drain resets dropped_since_last to 0 while cumulative stats keeps 36. */
+    LNV_REQUIRE(lnv_platform_raw_input_drain(p, out_ev, 100u, &cnt, &dropped) == LNV_OK);
+    LNV_CHECK_EQ_INT(cnt, 0u);
+    LNV_CHECK_EQ_U64(dropped, 0u);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_stats(p, &st), LNV_OK);
+    LNV_CHECK_EQ_U64(st.received_count, 100u);
+    LNV_CHECK_EQ_U64(st.dropped_count, 36u);
+    LNV_CHECK_EQ_INT(st.pending, 0u);
+
+    /* 3. Auto-fill timestamp_ns == 0 and steady-state zero heap allocation over 10,000 drains */
+    {
+        LnvAllocStats s0, s1;
+        LnvRawInputEvent one;
+        lnv_tracking_allocator_stats(&tr, &s0);
+        memset(&one, 0, sizeof(one));
+        one.scancode = LNV_SCANCODE_SPACE;
+        one.flags = LNV_RAW_INPUT_EVENT_PRESSED;
+        for (i = 0u; i < 10000u; i++) {
+            LNV_REQUIRE(lnv_platform_raw_input_inject(p, &one, 1u) == LNV_OK);
+            LNV_REQUIRE(lnv_platform_raw_input_drain(p, out_ev, 4u, &cnt, &dropped) == LNV_OK);
+            LNV_CHECK_EQ_INT(cnt, 1u);
+            LNV_CHECK(out_ev[0].timestamp_ns > 0);
+        }
+        lnv_tracking_allocator_stats(&tr, &s1);
+        LNV_CHECK_EQ_U64(s1.total_count, s0.total_count);
+    }
+
+    /* 4. Wrong-thread checks */
+    {
+        RawWrongThreadArgs_ wargs;
+        LnvThread *th = NULL;
+        wargs.p = p;
+        LNV_REQUIRE(lnv_thread_create(NULL, raw_wrong_thread_fn_, &wargs, "raw_intruder", &th) == LNV_OK);
+        lnv_thread_join(th);
+    }
+
+    /* 5. 100x enable/disable cycle stress (zero leak) */
+    lnv_platform_raw_input_disable(p);
+    {
+        LnvAllocStats sb, sa;
+        lnv_tracking_allocator_stats(&tr, &sb);
+        desc.capacity = 100u; /* rounds to 128 */
+        for (i = 0u; i < 100u; i++) {
+            LNV_REQUIRE(lnv_platform_raw_input_enable(p, &desc) == LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_platform_raw_input_stats(p, &st), LNV_OK);
+            LNV_CHECK_EQ_INT(st.capacity, 128u);
+            lnv_platform_raw_input_disable(p);
+        }
+        lnv_tracking_allocator_stats(&tr, &sa);
+        LNV_CHECK_EQ_U64(sa.live_bytes, sb.live_bytes);
+    }
+
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats sf;
+        lnv_tracking_allocator_stats(&tr, &sf);
+        LNV_CHECK_EQ_U64(sf.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -510,5 +689,6 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.leak_report", test_host_leak_report},
     {"platform.host.create_args", test_platform_create_args},
     {"platform.host.open_url_and_hit_test", test_host_open_url_and_hit_test},
+    {"platform.host.raw_input", test_host_raw_input},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

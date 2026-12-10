@@ -1009,6 +1009,281 @@ static void test_custom_chrome(void)
     sfx_destroy(&f);
 }
 
+#if defined(_WIN32)
+typedef struct Win32StallInjectArgs_ {
+    HANDLE   start_ev;
+    uint32_t pairs;
+    int64_t  first_send_ns;
+    int64_t  last_send_ns;
+} Win32StallInjectArgs_;
+
+static DWORD WINAPI win32_stall_inject_thread_(LPVOID param)
+{
+    Win32StallInjectArgs_ *a = (Win32StallInjectArgs_ *)param;
+    uint32_t i;
+    WaitForSingleObject(a->start_ev, 5000u);
+    Sleep(4u); /* wait until main thread is inside its 40 ms stall */
+    for (i = 0u; i < a->pairs; i++) {
+        INPUT inp[2];
+        int64_t now = lnv_time_now_ns();
+        if (i == 0u) a->first_send_ns = now;
+        a->last_send_ns = now;
+        ZeroMemory(inp, sizeof(inp));
+        inp[0].type = INPUT_KEYBOARD;
+        inp[0].ki.wVk = VK_F20;
+        inp[0].ki.wScan = 0x6Bu;
+        inp[1].type = INPUT_KEYBOARD;
+        inp[1].ki.wVk = VK_F20;
+        inp[1].ki.wScan = 0x6Bu;
+        inp[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        (void)SendInput(2u, inp, (int)sizeof(INPUT));
+        Sleep(2u);
+    }
+    return 0;
+}
+#endif
+
+static void test_raw_input_conformance(void)
+{
+    SdlFx f;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformRawInputCaps caps;
+    LnvRawInputDesc desc;
+    LnvRawInputStats st;
+    LnvRawInputEvent evs[256];
+    uint32_t cnt = 0u;
+    uint64_t dropped = 0u;
+    uint32_t i;
+
+    SFX_INIT(&f);
+    w = mk_window(&f, 320, 240, LNV_PLATFORM_WINDOW_HIDDEN);
+    LNV_REQUIRE(w != NULL);
+
+    /* 1. Caps & host-only inject rejection */
+    memset(&caps, 0, sizeof(caps));
+    caps.size = (uint32_t)sizeof(caps);
+    LNV_CHECK_OK(lnv_platform_raw_input_caps(f.p, &caps));
+    LNV_CHECK_EQ_INT(caps.supported_devices, LNV_RAW_INPUT_KEYBOARD);
+    LNV_CHECK_EQ_INT(caps.max_capacity, LNV_RAW_INPUT_MAX_CAPACITY);
+#if defined(_WIN32)
+    LNV_CHECK_EQ_INT(caps.time_source, LNV_RAW_INPUT_TIME_DEDICATED_THREAD);
+    LNV_CHECK(caps.supports_background);
+#else
+    LNV_CHECK_EQ_INT(caps.time_source, LNV_RAW_INPUT_TIME_PLATFORM_EVENT);
+    LNV_CHECK(!caps.supports_background);
+#endif
+
+    memset(&desc, 0, sizeof(desc));
+    desc.size = (uint32_t)sizeof(desc);
+    desc.devices = LNV_RAW_INPUT_KEYBOARD;
+    desc.capacity = 256u;
+
+#if !defined(_WIN32)
+    desc.flags = LNV_RAW_INPUT_BACKGROUND;
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_enable(f.p, &desc), LNV_ERR_UNSUPPORTED);
+    desc.flags = 0u;
+#endif
+
+    /* 2. 100x enable/disable lifecycle stress (no thread/window/memory leak) */
+    for (i = 0u; i < 100u; i++) {
+        LNV_REQUIRE(lnv_platform_raw_input_enable(f.p, &desc) == LNV_OK);
+        lnv_platform_raw_input_disable(f.p);
+    }
+
+    /* 3. Coexistence with SDL3 normal keyboard, text input & IME composition */
+    LNV_REQUIRE(lnv_platform_raw_input_enable(f.p, &desc) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_inject(f.p, evs, 1u), LNV_ERR_UNSUPPORTED);
+    {
+        SDL_Event se;
+        LnvEvent got;
+        SDL_WindowID wid = only_sdl_window();
+        drain(&f);
+
+        memset(&se, 0, sizeof(se));
+        se.type = SDL_EVENT_KEY_DOWN;
+        se.key.windowID = wid;
+        se.key.scancode = SDL_SCANCODE_A;
+        se.key.key = SDLK_A;
+        se.key.down = true;
+        LNV_CHECK(SDL_PushEvent(&se));
+        se.type = SDL_EVENT_KEY_UP;
+        se.key.down = false;
+        LNV_CHECK(SDL_PushEvent(&se));
+
+        memset(&se, 0, sizeof(se));
+        se.type = SDL_EVENT_TEXT_EDITING;
+        se.edit.windowID = wid;
+        se.edit.text = "nihao";
+        se.edit.start = 0;
+        se.edit.length = 5;
+        LNV_CHECK(SDL_PushEvent(&se));
+
+        memset(&se, 0, sizeof(se));
+        se.type = SDL_EVENT_TEXT_INPUT;
+        se.text.windowID = wid;
+        se.text.text = "\xE4\xBD\xA0\xE5\xA5\xBD";
+        LNV_CHECK(SDL_PushEvent(&se));
+
+        LNV_CHECK(wait_for(&f, LNV_EVENT_KEY_DOWN, 1000, &got) && got.u.key.scancode == LNV_SCANCODE_A);
+        LNV_CHECK(wait_for(&f, LNV_EVENT_KEY_UP, 1000, &got) && got.u.key.scancode == LNV_SCANCODE_A);
+        LNV_CHECK(wait_for(&f, LNV_EVENT_TEXT_EDITING, 1000, &got) && strcmp(got.u.editing.text, "nihao") == 0);
+        LNV_CHECK(wait_for(&f, LNV_EVENT_TEXT_INPUT, 1000, &got) && strcmp(got.u.text.text, "\xE4\xBD\xA0\xE5\xA5\xBD") == 0);
+#if !defined(_WIN32)
+        /* On non-Windows PLATFORM_EVENT fallback, SDL key events mirror into the raw ring. */
+        LNV_CHECK_OK(lnv_platform_raw_input_drain(f.p, evs, 16u, &cnt, &dropped));
+        LNV_CHECK(cnt >= 2u);
+        LNV_CHECK_EQ_INT(evs[0].scancode, LNV_SCANCODE_A);
+        LNV_CHECK((evs[0].flags & LNV_RAW_INPUT_EVENT_PRESSED) != 0u);
+        LNV_CHECK_EQ_INT(evs[1].scancode, LNV_SCANCODE_A);
+        LNV_CHECK((evs[1].flags & LNV_RAW_INPUT_EVENT_PRESSED) == 0u);
+        memset(&st, 0, sizeof(st));
+        st.size = (uint32_t)sizeof(st);
+        LNV_CHECK_OK(lnv_platform_raw_input_stats(f.p, &st));
+        LNV_CHECK(st.active);
+        LNV_CHECK_EQ_INT(st.time_source, LNV_RAW_INPUT_TIME_PLATFORM_EVENT);
+        LNV_CHECK(st.received_count >= 2u);
+        LNV_CHECK_EQ_INT(st.dropped_count, 0u);
+#endif
+    }
+    lnv_platform_raw_input_disable(f.p);
+
+#if defined(_WIN32)
+    /* 4. Windows dedicated Raw Input thread under 40 ms main-thread stall + repeat/focus-loss check */
+    {
+        LnvNativeSurface surf;
+        HWND hwnd = NULL;
+        bool has_fg = false;
+        LnvRawInputDesc wdesc;
+        Win32StallInjectArgs_ args;
+        HANDLE th;
+        int64_t stall_start_ns, stall_end_ns;
+        uint32_t f20_count = 0u;
+        uint32_t during_stall_count = 0u;
+        int64_t prev_ts = 0;
+
+        memset(&surf, 0, sizeof(surf));
+        LNV_CHECK_OK(lnv_platform_window_native_surface(w, &surf));
+        hwnd = (HWND)surf.window;
+        LNV_CHECK_OK(lnv_platform_window_show(w));
+        if (hwnd != NULL) {
+            (void)SetForegroundWindow(hwnd);
+            (void)SetFocus(hwnd);
+            Sleep(30u);
+            drain(&f);
+            has_fg = (GetForegroundWindow() == hwnd);
+        }
+
+        memset(&wdesc, 0, sizeof(wdesc));
+        wdesc.size = (uint32_t)sizeof(wdesc);
+        wdesc.devices = LNV_RAW_INPUT_KEYBOARD;
+        wdesc.capacity = 256u;
+        /* Use default foreground mode (dwFlags = 0) when foreground focus succeeded; fall back to
+         * explicit BACKGROUND only if running on a locked/headless CI session without foreground focus. */
+        wdesc.flags = has_fg ? 0u : LNV_RAW_INPUT_BACKGROUND;
+        LNV_REQUIRE(lnv_platform_raw_input_enable(f.p, &wdesc) == LNV_OK);
+
+        memset(&args, 0, sizeof(args));
+        args.start_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+        args.pairs = 12u; /* 24 key edges spaced ~2 ms across the 40 ms main-thread stall */
+        LNV_REQUIRE(args.start_ev != NULL);
+        th = CreateThread(NULL, 0u, win32_stall_inject_thread_, &args, 0u, NULL);
+        LNV_REQUIRE(th != NULL);
+
+        stall_start_ns = lnv_time_now_ns();
+        SetEvent(args.start_ev);
+        Sleep(45u); /* Deliberate main-thread render stall (45 ms) */
+        stall_end_ns = lnv_time_now_ns();
+
+        WaitForSingleObject(th, 5000u);
+        CloseHandle(th);
+        CloseHandle(args.start_ev);
+        Sleep(15u);
+
+        LNV_REQUIRE(lnv_platform_raw_input_drain(f.p, evs, 256u, &cnt, &dropped) == LNV_OK);
+        LNV_CHECK_EQ_U64(dropped, 0u);
+        for (i = 0u; i < cnt; i++) {
+            if (i > 0u) LNV_CHECK(evs[i].timestamp_ns >= prev_ts);
+            prev_ts = evs[i].timestamp_ns;
+            if (evs[i].scancode == 111u) { /* USB HID F20 */
+                f20_count++;
+                if (evs[i].timestamp_ns >= stall_start_ns && evs[i].timestamp_ns <= stall_end_ns) {
+                    during_stall_count++;
+                }
+            }
+        }
+        /* All 24 injected F20 edges must arrive and majority must be stamped DURING the 45 ms stall
+         * (proving the dedicated Raw Input thread is decoupled from the blocked main thread). */
+        LNV_CHECK_EQ_INT(f20_count, 24u);
+        LNV_CHECK(during_stall_count >= 16u);
+
+        /* Verify OS repeat flag & focus-loss bitmap reset: two consecutive DOWNs -> 2nd has REPEAT;
+         * then queue FOCUS_LOST -> next DOWN must NOT have REPEAT. */
+        {
+            INPUT dn;
+            INPUT up;
+            SDL_Event fev;
+            uint32_t saw_first_down = 0u, saw_repeat = 0u, saw_post_focus_down = 0u;
+            ZeroMemory(&dn, sizeof(dn));
+            dn.type = INPUT_KEYBOARD;
+            dn.ki.wVk = VK_F20;
+            dn.ki.wScan = 0x6Bu;
+            up = dn;
+            up.ki.dwFlags = KEYEVENTF_KEYUP;
+
+            (void)SendInput(1u, &dn, (int)sizeof(INPUT));
+            Sleep(5u);
+            (void)SendInput(1u, &dn, (int)sizeof(INPUT));
+            Sleep(15u);
+            LNV_REQUIRE(lnv_platform_raw_input_drain(f.p, evs, 64u, &cnt, NULL) == LNV_OK);
+            for (i = 0u; i < cnt; i++) {
+                if (evs[i].scancode == 111u && (evs[i].flags & LNV_RAW_INPUT_EVENT_PRESSED) != 0u) {
+                    if (saw_first_down == 0u) {
+                        LNV_CHECK((evs[i].flags & LNV_RAW_INPUT_EVENT_REPEAT) == 0u);
+                        saw_first_down = 1u;
+                    } else if (saw_repeat == 0u) {
+                        LNV_CHECK((evs[i].flags & LNV_RAW_INPUT_EVENT_REPEAT) != 0u);
+                        saw_repeat = 1u;
+                    }
+                }
+            }
+            LNV_CHECK(saw_first_down == 1u && saw_repeat == 1u);
+
+            /* Inject FOCUS_LOST through SDL so platform increments focus_loss_gen, clearing held_bits. */
+            {
+                memset(&fev, 0, sizeof(fev));
+                fev.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+                fev.window.windowID = only_sdl_window();
+                LNV_CHECK(SDL_PushEvent(&fev));
+                drain(&f);
+            }
+
+            (void)SendInput(1u, &dn, (int)sizeof(INPUT));
+            Sleep(5u);
+            (void)SendInput(1u, &up, (int)sizeof(INPUT));
+            Sleep(15u);
+            LNV_REQUIRE(lnv_platform_raw_input_drain(f.p, evs, 64u, &cnt, NULL) == LNV_OK);
+            for (i = 0u; i < cnt; i++) {
+                if (evs[i].scancode == 111u && (evs[i].flags & LNV_RAW_INPUT_EVENT_PRESSED) != 0u) {
+                    LNV_CHECK((evs[i].flags & LNV_RAW_INPUT_EVENT_REPEAT) == 0u);
+                    saw_post_focus_down = 1u;
+                }
+            }
+            LNV_CHECK(saw_post_focus_down == 1u);
+        }
+
+        memset(&st, 0, sizeof(st));
+        st.size = (uint32_t)sizeof(st);
+        LNV_CHECK_OK(lnv_platform_raw_input_stats(f.p, &st));
+        LNV_CHECK(st.active && st.received_count >= 28u && st.dropped_count == 0u);
+        lnv_platform_raw_input_disable(f.p);
+        (void)lnv_platform_window_hide(w);
+    }
+#endif
+
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -1023,6 +1298,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.window_state_ops", test_window_state_ops},
     {"conformance.platform.custom_chrome", test_custom_chrome},
     {"conformance.platform.live_resize", test_live_resize},
+    {"conformance.platform.raw_input", test_raw_input_conformance},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif
