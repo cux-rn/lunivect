@@ -1,0 +1,473 @@
+/*
+ * Lunivect Layout v1 LSP core unit tests (T4-LSP-01, ADR-0017 §2.3):
+ *   - Restricted C17 RFC 8259 JSON parser (exact int64 IDs, UTF-16 surrogates, hard limits)
+ *   - LSP 3.17 positionEncoding (utf-8 vs utf-16, emoji & CJK & CRLF round-trips)
+ *   - Content-Length framing & untrusted header limit enforcement
+ *   - LnvlLspServer lifecycle, incremental didChange, Quick Fix codeAction, formatting, zero leak
+ *   - 10,000-line incremental edit CST reuse & non-sanitizer Release regression guard (<= 200 ms)
+ * SPDX-License-Identifier: MIT
+ */
+#include "lnv_test.h"
+
+#include "lnvl_json.h"
+#include "lnvl_lsp_pos.h"
+#include "lnvl_lsp_rpc.h"
+#include "lnvl_lsp_server.h"
+
+#include <limits.h>
+#include <stdio.h>
+#include <string.h>
+
+static void test_json_rfc8259(void)
+{
+    LnvTrackingAllocator tr;
+    const LnvAllocator *al;
+    LnvlJsonDoc doc;
+    LnvAllocStats st;
+
+    lnv_tracking_allocator_init(&tr, NULL);
+    al = &tr.iface;
+
+    /* 1. Exact int64_t parsing above 2^53 (must NOT lose precision via double) */
+    {
+        const char *js = "{\"id\":9007199254740993,\"neg\":-9007199254740993,"
+                         "\"max\":9223372036854775807,\"min\":-9223372036854775808,"
+                         "\"dbl\":1.5,\"emoji\":\"\\uD83D\\uDE00\",\"ok\":true,\"n\":null}";
+        int64_t v = 0;
+        const char *es = NULL;
+        uint32_t elen = 0u;
+        bool b = false;
+
+        LNV_REQUIRE(lnvl_json_parse(al, js, strlen(js), &doc) == LNV_OK);
+        LNV_CHECK(lnvl_json_get_i64(lnvl_json_obj_get(doc.root, "id"), &v));
+        LNV_CHECK(v == INT64_C(9007199254740993));
+        LNV_CHECK(lnvl_json_get_i64(lnvl_json_obj_get(doc.root, "neg"), &v));
+        LNV_CHECK(v == INT64_C(-9007199254740993));
+        LNV_CHECK(lnvl_json_get_i64(lnvl_json_obj_get(doc.root, "max"), &v));
+        LNV_CHECK(v == INT64_MAX);
+        LNV_CHECK(lnvl_json_get_i64(lnvl_json_obj_get(doc.root, "min"), &v));
+        LNV_CHECK(v == INT64_MIN);
+        LNV_CHECK(lnvl_json_obj_get(doc.root, "dbl")->kind == LNVL_JSON_DOUBLE);
+        LNV_CHECK(lnvl_json_get_bool(lnvl_json_obj_get(doc.root, "ok"), &b) && b);
+        LNV_CHECK(lnvl_json_obj_get(doc.root, "n")->kind == LNVL_JSON_NULL);
+
+        /* \uD83D\uDE00 -> UTF-8 F0 9F 98 80 (U+1F600 GRINNING FACE) */
+        LNV_CHECK(lnvl_json_get_str(lnvl_json_obj_get(doc.root, "emoji"), &es, &elen));
+        LNV_CHECK_EQ_INT(elen, 4u);
+        LNV_CHECK(elen == 4u && memcmp(es, "\xF0\x9F\x98\x80", 4u) == 0);
+        lnvl_json_doc_destroy(&doc);
+    }
+
+    /* 2. Strict rejections: unpaired surrogates, leading zero, control char, invalid UTF-8, trailing */
+    {
+        const char *bad_cases[] = {
+            "\"\\uD83D\"",            /* lone high surrogate */
+            "\"\\uDE00\"",            /* lone low surrogate */
+            "\"\\uD83D\\u0041\"",     /* high surrogate + non-low */
+            "\"\\uD83Dabc\"",         /* high surrogate + non-escape */
+            "01",                     /* leading zero */
+            "+1",                     /* leading plus */
+            "1.",                     /* trailing dot */
+            "\"a\nb\"",               /* raw control char */
+            "{} []",                  /* trailing garbage */
+            ""                        /* empty */
+        };
+        size_t i;
+        for (i = 0u; i < sizeof(bad_cases) / sizeof(bad_cases[0]); i++) {
+            LNV_CHECK(lnvl_json_parse(al, bad_cases[i], strlen(bad_cases[i]), &doc) == LNV_ERR_PARSE);
+        }
+        /* Invalid UTF-8 byte sequence */
+        {
+            const char bad_utf8[] = "\"\xFF\"";
+            LNV_CHECK(lnvl_json_parse(al, bad_utf8, 3u, &doc) == LNV_ERR_PARSE);
+        }
+    }
+
+    /* 3. Nesting depth limit (> 64 must return LNV_ERR_LIMIT_EXCEEDED) */
+    {
+        char deep[160];
+        uint32_t i;
+        for (i = 0u; i < 65u; i++) deep[i] = '[';
+        for (i = 0u; i < 65u; i++) deep[65u + i] = ']';
+        deep[130u] = '\0';
+        LNV_CHECK_EQ_INT(lnvl_json_parse(al, deep, 130u, &doc), LNV_ERR_LIMIT_EXCEEDED);
+
+        /* Depth 64 must succeed. */
+        for (i = 0u; i < 64u; i++) deep[i] = '[';
+        for (i = 0u; i < 64u; i++) deep[64u + i] = ']';
+        deep[128u] = '\0';
+        LNV_CHECK_EQ_INT(lnvl_json_parse(al, deep, 128u, &doc), LNV_OK);
+        lnvl_json_doc_destroy(&doc);
+    }
+
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_INT(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+static void test_position_encoding_emoji(void)
+{
+    LnvTrackingAllocator tr;
+    const LnvAllocator *al;
+    LnvlLineIndex idx;
+    LnvAllocStats st;
+
+    /* Line 0: "a" (1B/1u16) + "中" (3B/1u16) + "😀" (4B/2u16) + "z" (1B/1u16) + "\r\n"
+     * Byte offsets on line 0: 'a'=0, '中'=1, '😀'=4, 'z'=8, '\r'=9, '\n'=10
+     * Line 1 starts at byte 11: "ok" */
+    const char *src = "a\xE4\xB8\xAD\xF0\x9F\x98\x80z\r\nok";
+    size_t len = strlen(src);
+    LnvlLspPos p;
+
+    lnv_tracking_allocator_init(&tr, NULL);
+    al = &tr.iface;
+    lnvl_line_index_init(&idx, al);
+    LNV_REQUIRE(lnvl_line_index_build(&idx, src, len) == LNV_OK);
+    LNV_CHECK_EQ_INT(idx.count, 2u);
+
+    /* Byte 8 ('z') -> UTF-8 col 8, UTF-16 col 1 + 1 + 2 = 4 */
+    p = lnvl_line_index_offset_to_pos(&idx, src, len, LNVL_POS_UTF8, 8u);
+    LNV_CHECK_EQ_INT(p.line, 0u);
+    LNV_CHECK_EQ_INT(p.character, 8u);
+
+    p = lnvl_line_index_offset_to_pos(&idx, src, len, LNVL_POS_UTF16, 8u);
+    LNV_CHECK_EQ_INT(p.line, 0u);
+    LNV_CHECK_EQ_INT(p.character, 4u);
+
+    /* Reverse round-trips */
+    LNV_CHECK_EQ_INT(lnvl_line_index_pos_to_offset(&idx, src, len, LNVL_POS_UTF8,  (LnvlLspPos){0u, 8u}), 8u);
+    LNV_CHECK_EQ_INT(lnvl_line_index_pos_to_offset(&idx, src, len, LNVL_POS_UTF16, (LnvlLspPos){0u, 4u}), 8u);
+    LNV_CHECK_EQ_INT(lnvl_line_index_pos_to_offset(&idx, src, len, LNVL_POS_UTF16, (LnvlLspPos){0u, 2u}), 4u);
+    /* Mid-surrogate (UTF-16 col 3 inside 😀) snaps to start of 😀 (byte 4), never splits UTF-8! */
+    LNV_CHECK_EQ_INT(lnvl_line_index_pos_to_offset(&idx, src, len, LNVL_POS_UTF16, (LnvlLspPos){0u, 3u}), 4u);
+    /* Line 1 offset */
+    p = lnvl_line_index_offset_to_pos(&idx, src, len, LNVL_POS_UTF16, 12u);
+    LNV_CHECK_EQ_INT(p.line, 1u);
+    LNV_CHECK_EQ_INT(p.character, 1u);
+    LNV_CHECK_EQ_INT(lnvl_line_index_pos_to_offset(&idx, src, len, LNVL_POS_UTF16, (LnvlLspPos){1u, 1u}), 12u);
+
+    lnvl_line_index_destroy(&idx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_INT(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+static void test_rpc_framing(void)
+{
+    LnvTrackingAllocator tr;
+    const LnvAllocator *al;
+    LnvAllocStats st;
+
+    lnv_tracking_allocator_init(&tr, NULL);
+    al = &tr.iface;
+
+    /* Valid frame with extra header + case-insensitive Content-Length */
+    {
+        const char *wire = "Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n"
+                           "content-length: 11\r\n\r\n{\"a\":12345}";
+        LnvlRpcMemIn mem = { wire, strlen(wire), 0u };
+        LnvlRpcReader rd = lnvl_rpc_mem_reader(&mem);
+        char *body = NULL;
+        size_t blen = 0u;
+        LNV_CHECK_EQ_INT(lnvl_rpc_read_frame(al, &rd, &body, &blen), LNVL_RPC_READ_OK);
+        LNV_CHECK_EQ_INT(blen, 11u);
+        LNV_CHECK(body != NULL && strcmp(body, "{\"a\":12345}") == 0);
+        lnv_free(al, body, blen + 1u, 1u);
+        LNV_CHECK_EQ_INT(lnvl_rpc_read_frame(al, &rd, &body, &blen), LNVL_RPC_READ_EOF);
+    }
+
+    /* Conflicting duplicate Content-Length must fail */
+    {
+        const char *wire = "Content-Length: 2\r\nContent-Length: 3\r\n\r\n{}";
+        LnvlRpcMemIn mem = { wire, strlen(wire), 0u };
+        LnvlRpcReader rd = lnvl_rpc_mem_reader(&mem);
+        char *body = NULL;
+        size_t blen = 0u;
+        LNV_CHECK_EQ_INT(lnvl_rpc_read_frame(al, &rd, &body, &blen), LNVL_RPC_READ_BAD_HEADER);
+    }
+
+    /* Over-limit Content-Length (> 16 MiB) must fail cleanly without allocating */
+    {
+        const char *wire = "Content-Length: 99999999\r\n\r\n";
+        LnvlRpcMemIn mem = { wire, strlen(wire), 0u };
+        LnvlRpcReader rd = lnvl_rpc_mem_reader(&mem);
+        char *body = NULL;
+        size_t blen = 0u;
+        LNV_CHECK_EQ_INT(lnvl_rpc_read_frame(al, &rd, &body, &blen), LNVL_RPC_READ_LIMIT);
+    }
+
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_INT(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+static bool extract_last_frame_(const LnvAllocator *alloc, const LnvStrBuf *wire,
+                                LnvlJsonDoc *out_doc, uint32_t *out_frame_count)
+{
+    LnvlRpcMemIn mem = { lnv_strbuf_cstr(wire), wire->len, 0u };
+    LnvlRpcReader rd = lnvl_rpc_mem_reader(&mem);
+    char *last = NULL;
+    size_t last_len = 0u;
+    uint32_t count = 0u;
+    for (;;) {
+        char *body = NULL;
+        size_t blen = 0u;
+        LnvlRpcReadStatus st = lnvl_rpc_read_frame(alloc, &rd, &body, &blen);
+        if (st != LNVL_RPC_READ_OK) break;
+        if (last != NULL) lnv_free(alloc, last, last_len + 1u, 1u);
+        last = body;
+        last_len = blen;
+        count++;
+    }
+    if (out_frame_count != NULL) *out_frame_count = count;
+    if (last == NULL) return false;
+    {
+        LnvResult r = lnvl_json_parse(alloc, last, last_len, out_doc);
+        lnv_free(alloc, last, last_len + 1u, 1u);
+        return r == LNV_OK;
+    }
+}
+
+static void test_server_protocol(void)
+{
+    LnvTrackingAllocator tr;
+    const LnvAllocator *al;
+    LnvlLspServer *srv = NULL;
+    LnvStrBuf out_buf;
+    LnvlRpcWriter wr;
+    LnvlJsonDoc resp;
+    LnvAllocStats st;
+    LnvlLspServerStats sstats;
+
+    lnv_tracking_allocator_init(&tr, NULL);
+    al = &tr.iface;
+    lnv_strbuf_init(&out_buf, al);
+    wr = lnvl_rpc_strbuf_writer(&out_buf);
+
+    LNV_REQUIRE(lnvl_lsp_server_create(al, &srv) == LNV_OK);
+
+    /* 1. Request before initialize -> -32002 */
+    {
+        const char *req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"textDocument/formatting\",\"params\":{}}";
+        int64_t code = 0;
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req, strlen(req), &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        LNV_CHECK(lnvl_json_get_i64(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "error"), "code"), &code));
+        LNV_CHECK_EQ_INT(code, -32002);
+        lnvl_json_doc_destroy(&resp);
+    }
+
+    /* 2. Initialize with large int64 ID + utf-8 positionEncoding negotiation */
+    {
+        const char *req = "{\"jsonrpc\":\"2.0\",\"id\":9007199254740993,\"method\":\"initialize\","
+                          "\"params\":{\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-8\",\"utf-16\"]}}}}";
+        int64_t rid = 0;
+        const char *enc = NULL;
+        uint32_t elen = 0u;
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req, strlen(req), &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        LNV_CHECK(lnvl_json_get_i64(lnvl_json_obj_get(resp.root, "id"), &rid));
+        LNV_CHECK(rid == INT64_C(9007199254740993));
+        LNV_CHECK(lnvl_json_get_str(
+            lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "capabilities"), "positionEncoding"),
+            &enc, &elen));
+        LNV_CHECK(enc != NULL && strcmp(enc, "utf-8") == 0);
+        lnvl_json_doc_destroy(&resp);
+    }
+
+    /* 3. didOpen with typo property -> publishDiagnostics + codeAction Quick Fix */
+    {
+        const char *open_msg =
+            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
+            "\"uri\":\"file:///test.lnvl\",\"languageId\":\"lnvl\",\"version\":1,"
+            "\"text\":\"--! lnvl 1\\n{ Column; pading = 8; { Text; text = \\\"hi\\\"; }; }\"}}}";
+        const LnvlJsonVal *diags;
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, open_msg, strlen(open_msg), &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        diags = lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "params"), "diagnostics");
+        LNV_REQUIRE(diags != NULL && diags->kind == LNVL_JSON_ARRAY && diags->u.arr.count >= 1u);
+        lnvl_json_doc_destroy(&resp);
+
+        /* Request codeAction covering "pading" (line 1, chars 10..16) */
+        {
+            const char *ca_req =
+                "{\"jsonrpc\":\"2.0\",\"id\":\"ca-1\",\"method\":\"textDocument/codeAction\","
+                "\"params\":{\"textDocument\":{\"uri\":\"file:///test.lnvl\"},"
+                "\"range\":{\"start\":{\"line\":1,\"character\":10},\"end\":{\"line\":1,\"character\":16}},"
+                "\"context\":{\"diagnostics\":[]}}}";
+            const LnvlJsonVal *res;
+            const char *title = NULL;
+            lnv_strbuf_clear(&out_buf);
+            LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, ca_req, strlen(ca_req), &wr));
+            LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+            res = lnvl_json_obj_get(resp.root, "result");
+            LNV_REQUIRE(res != NULL && res->kind == LNVL_JSON_ARRAY && res->u.arr.count >= 1u);
+            LNV_CHECK(lnvl_json_get_str(lnvl_json_obj_get(res->u.arr.items[0], "title"), &title, NULL));
+            LNV_CHECK(title != NULL && strstr(title, "padding") != NULL);
+            lnvl_json_doc_destroy(&resp);
+        }
+    }
+
+    /* 4. Incremental didChange fixes "pading" -> "padding", diagnostics become empty */
+    {
+        const char *chg_msg =
+            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{"
+            "\"textDocument\":{\"uri\":\"file:///test.lnvl\",\"version\":2},"
+            "\"contentChanges\":[{\"range\":{\"start\":{\"line\":1,\"character\":12},\"end\":{\"line\":1,\"character\":12}},\"text\":\"d\"}]}}";
+        const LnvlJsonVal *diags;
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, chg_msg, strlen(chg_msg), &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        diags = lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "params"), "diagnostics");
+        LNV_REQUIRE(diags != NULL && diags->kind == LNVL_JSON_ARRAY);
+        LNV_CHECK_EQ_INT(diags->u.arr.count, 0u);
+        lnvl_json_doc_destroy(&resp);
+    }
+
+    /* 5. Formatting produces canonical multi-line TextEdit */
+    {
+        const char *fmt_req =
+            "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"textDocument/formatting\","
+            "\"params\":{\"textDocument\":{\"uri\":\"file:///test.lnvl\"},\"options\":{\"tabSize\":4}}}";
+        const LnvlJsonVal *res;
+        const char *nt = NULL;
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, fmt_req, strlen(fmt_req), &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        res = lnvl_json_obj_get(resp.root, "result");
+        LNV_REQUIRE(res != NULL && res->kind == LNVL_JSON_ARRAY && res->u.arr.count == 1u);
+        LNV_CHECK(lnvl_json_get_str(lnvl_json_obj_get(res->u.arr.items[0], "newText"), &nt, NULL));
+        LNV_CHECK(nt != NULL && strstr(nt, "padding = 8") != NULL && strchr(nt, '\n') != NULL);
+        lnvl_json_doc_destroy(&resp);
+    }
+
+    /* 6. didClose + shutdown + exit -> exit_code == 0 */
+    {
+        const char *close_msg = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"file:///test.lnvl\"}}}";
+        const char *shut_req  = "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"shutdown\"}";
+        const char *exit_msg  = "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}";
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, close_msg, strlen(close_msg), &wr));
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, shut_req, strlen(shut_req), &wr));
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, exit_msg, strlen(exit_msg), &wr));
+        lnvl_lsp_server_stats(srv, &sstats);
+        LNV_CHECK_EQ_INT(sstats.open_doc_count, 0u);
+        LNV_CHECK(sstats.shutdown_requested && sstats.exit_requested);
+        LNV_CHECK_EQ_INT(sstats.exit_code, 0);
+    }
+
+    lnvl_lsp_server_destroy(srv);
+    lnv_strbuf_destroy(&out_buf);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_INT(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+static void test_incremental_10k_lines(void)
+{
+    LnvTrackingAllocator tr;
+    const LnvAllocator *al;
+    LnvlLspServer *srv = NULL;
+    LnvStrBuf src_buf, msg_buf, out_buf;
+    LnvlRpcWriter wr;
+    LnvlLspServerStats sstats;
+    LnvAllocStats st;
+    uint32_t i;
+    int64_t t0, t1;
+
+    lnv_tracking_allocator_init(&tr, NULL);
+    al = &tr.iface;
+    lnv_strbuf_init(&src_buf, al);
+    lnv_strbuf_init(&msg_buf, al);
+    lnv_strbuf_init(&out_buf, al);
+    wr = lnvl_rpc_strbuf_writer(&out_buf);
+
+    /* Build a ~10,000-line valid .lnvl document (2,500 Text nodes x 4 lines each). */
+    LNV_REQUIRE(lnv_strbuf_append_cstr(&src_buf, "--! lnvl 1\n{ Column;\n    padding = 8;\n") == LNV_OK);
+    for (i = 0u; i < 2500u; i++) {
+        LNV_REQUIRE(lnv_strbuf_appendf(
+            &src_buf,
+            "    { Text;\n"
+            "        text = \"Row %u\";\n"
+            "        fontSize = 14;\n"
+            "    };\n",
+            (unsigned)i) == LNV_OK);
+    }
+    LNV_REQUIRE(lnv_strbuf_append_cstr(&src_buf, "}\n") == LNV_OK);
+
+    LNV_REQUIRE(lnvl_lsp_server_create(al, &srv) == LNV_OK);
+    {
+        const char *init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}";
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, init_req, strlen(init_req), &wr));
+    }
+
+    /* didOpen 10k-line document */
+    LNV_REQUIRE(lnv_strbuf_append_cstr(
+        &msg_buf,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
+        "\"uri\":\"file:///big.lnvl\",\"languageId\":\"lnvl\",\"version\":1,\"text\":") == LNV_OK);
+    LNV_REQUIRE(lnvl_json_write_str(&msg_buf, lnv_strbuf_cstr(&src_buf), src_buf.len) == LNV_OK);
+    LNV_REQUIRE(lnv_strbuf_append_cstr(&msg_buf, "}}}") == LNV_OK);
+    lnv_strbuf_clear(&out_buf);
+    LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg_buf), msg_buf.len, &wr));
+
+    /* Single-character incremental edit near line 5005 ("fontSize = 14;" -> "fontSize = 16;") */
+    {
+        const char *chg =
+            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{"
+            "\"textDocument\":{\"uri\":\"file:///big.lnvl\",\"version\":2},"
+            "\"contentChanges\":[{\"range\":{\"start\":{\"line\":5005,\"character\":20},"
+            "\"end\":{\"line\":5005,\"character\":21}},\"text\":\"6\"}]}}";
+        LnvlJsonDoc resp;
+        const LnvlJsonVal *diags;
+        lnv_strbuf_clear(&out_buf);
+        t0 = lnv_time_now_ns();
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, chg, strlen(chg), &wr));
+        t1 = lnv_time_now_ns();
+
+        lnvl_lsp_server_stats(srv, &sstats);
+        LNV_CHECK(sstats.inc_parse_count >= 1u);
+        LNV_CHECK(sstats.last_inc_stats.cst_reused_green_nodes > 0u);
+
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        diags = lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "params"), "diagnostics");
+        LNV_REQUIRE(diags != NULL && diags->kind == LNVL_JSON_ARRAY);
+        LNV_CHECK_EQ_INT(diags->u.arr.count, 0u);
+        lnvl_json_doc_destroy(&resp);
+
+#if defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#    define LNVL_LSP_UNDER_SANITIZER_ 1
+#  endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#  define LNVL_LSP_UNDER_SANITIZER_ 1
+#endif
+#if defined(NDEBUG) && !defined(LNVL_LSP_UNDER_SANITIZER_)
+        /* Loose CI regression guard only (200 ms); strict <= 20 ms target is in T4-BENCH-04. */
+        LNV_CHECK((t1 - t0) < INT64_C(200000000));
+#else
+        (void)t0;
+        (void)t1;
+#endif
+    }
+
+    lnvl_lsp_server_destroy(srv);
+    lnv_strbuf_destroy(&out_buf);
+    lnv_strbuf_destroy(&msg_buf);
+    lnv_strbuf_destroy(&src_buf);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_INT(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+LNV_TEST_SUITE(layout_lsp) = {
+    { "layout.lsp.json_rfc8259",      test_json_rfc8259 },
+    { "layout.lsp.position_encoding", test_position_encoding_emoji },
+    { "layout.lsp.rpc_framing",       test_rpc_framing },
+    { "layout.lsp.server_protocol",   test_server_protocol },
+    { "layout.lsp.incremental_10k",   test_incremental_10k_lines },
+};
+LNV_TEST_SUITE_COUNT(layout_lsp);
