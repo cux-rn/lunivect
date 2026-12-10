@@ -137,7 +137,7 @@
 |---|---|---|---|
 | T4-POC-01 | PoC-8：精确输入时间戳与音游时间链路（Raw Input / HID） | — | done（PR #125，CI） |
 | T4-POC-02 | PoC-9：Media Foundation + D3D11 NV12 零拷贝硬解、软解回退、设备丢失恢复与 CI runner 能力探测 | — | done（PR #124，CI） |
-| T4-ADR-01 | 修订 `ADR-0008` 转 Accepted（Media 视频后端、软解回退/Linux 基线、CI 测试视频与跨图形 API 零拷贝矩阵） | T4-POC-02 | in progress (Neon, 2026-12-10) |
+| T4-ADR-01 | 修订 `ADR-0008` 转 Accepted（Media 视频后端、软解回退/Linux 基线、CI 测试视频与跨图形 API 零拷贝矩阵） | T4-POC-02 | review (PR #127, Accepted 待核对打标) |
 | T4-ADR-02 | `ADR-0017`（LSP JSON-RPC、字幕/资源包与 Game2D 可选扩展依赖选型） | — | in progress (Neon, 2026-12-10) |
 | T4-RFC-01 | `RFC-0016`：Animation 时间线（Storyboard）公共 API | — | done（PR #126，Accepted 2026-12-10） |
 | T4-RFC-02 | `RFC-0017`：无障碍平台桥与语义树增补 | — | in progress (Neon, 2026-12-10) |
@@ -146,7 +146,7 @@
 | T4-RFC-05 | `RFC-0020`：Game2D 核心模块公共 API 与 `specs/lnvpak-format.md` | T4-ADR-02, T4-RFC-03 | in progress (Neon, 2026-12-10) |
 | T4-ANIM-02 | Animation 时间线（Storyboard 多轨道编排与标记事件） | T4-RFC-01 | in progress (Neon, 2026-12-10) |
 | T4-A11Y-01 | Windows 无障碍桥（UI Automation Provider）与语义树完善 | T4-RFC-02 | not started |
-| T4-LSP-01 | Layout v1 语言服务器 `lnvl-ls`（LSP） | T4-ADR-02 | not started |
+| T4-LSP-01 | Layout v1 语言服务器 `lnvl-ls`（LSP） | T4-ADR-02 | implemented (untested on Linux/macOS; PR #139 + PR 2/2 待合并；`B-LSP-INC` ≤ 20 ms 归 `T4-BENCH-04`) |
 | T4-PLAT-04 | 独立 Raw Input / HID 精确输入时间戳后端 | T4-POC-01, T4-RFC-03 | not started |
 | T4-MED-02 | Windows 视频解码（MF + D3D11 零拷贝/软解回退）与 `LnvMediaPlayer` 核心 | T4-ADR-01, T4-RFC-04 | not started |
 | T4-MED-03 | 字幕解析（SRT/WebVTT）与 `VideoView` 控件 | T4-MED-02 | not started |

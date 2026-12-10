@@ -1,6 +1,54 @@
 # HANDOFF — 交接记录
 
 > 每次工作结束时更新。只写真实状态，不依赖任何人的聊天记忆。最新的记录放在最上面。
+> 自 2026-12-10 起（`#140`），各功能/文档 PR 的独立交接记录位于 `docs/handoff/<YYYY-MM-DD>-<task-id>.md`，本文件顶部按轮次汇总更新。
+
+---
+
+## 2026-12-10 · Neon · 汇总：当前真实状态、排队 PR 与待架构决定
+
+### 当前 `main` 已合并里程碑（截至 `9bd9248`）
+- **Phase 3 全部开发任务**：`done (CI)`（含 `#121`、`#122` `T3-AI-02`、`#130`/`#136` Layout 格式化器 `KI-054`/`KI-055` 修复）；4 项硬件/人工体验验收（`BITPERFECT` 硬件回采、变速变调盲听、`player-demo` 体验、Opus 仓库迁移）保持 `blocked (待负责人验收)`。
+- **Phase 4 规范与基建已合并**：`docs/tasks/phase4-taskbook.md`（v1.0，`#123`）、`PoC-8`/`PoC-9`（`#124`/`#125`）、`RFC-0016`（`#126`）、`T4-ANIM-02`（`#132`）、`ADR-0017`（`#133`）、`RFC-0020` 与 `specs/lnvpak-format.md`（`#137`）。
+
+### 已审查通过、等待 CI / 合并队列的 PR
+- **#140**（`neon/docs-per-pr-handoff-process`，`merge-on-green`）：已合入 `main` 解决 `DECISIONS.md` 冲突，CI 运行中（无 `HANDOFF.md` 冲突）。
+- **#139**（`T4-LSP-01` PR 1/2，`merge-on-green`）：已合入 `main` 解决 `HANDOFF.md` 冲突，CI 运行中（与 `#140` 零文件重叠）；**#141**（`T4-LSP-01` PR 2/2，已通过，叠于 `#139`）待 `#139` 合并后自动改回目标 `main`。
+- **#127**（`ADR-0008`，`merge-on-green`）、**#134**（`RFC-0018`，`merge-on-green`）、**#135**（`RFC-0019`，`merge-on-green`）：因 `#137` 合入 `main` 而在 `DECISIONS.md`/`HANDOFF.md`/`TASKS.md` 冲突；为避免 CI 并发雪崩，暂未批量同步，待 `#140`/`#139` 落地后再逐一解决。
+- **#128**（`RFC-0017`，已通过，叠于 `#127`）、**#131**（`dav1d 1.5.5`，已通过，叠于 `#128`）、**#138**（`T4-PLAT-04`，已通过，叠于 `#134`）：均无冲突，待前置 PR 合并。
+
+### 本轮新开待审 PR（均基于 `main`，按独立交接文件流程）
+- **#142**（`neon/T3-MED-01-rename-feeder-stats`）：将 `@stability experimental` `LnvMediaFeederStats` 改名为 `LnvMediaAudioFeederStats` 并在 `SKILL.md` 写出完整类型名与字段；本地 `ai_eval.self_test`（含 T30）与媒体单测全绿；详见 `docs/handoff/2026-12-10-T3-MED-01-rename-feeder-stats.md`。注：因 `#137` 合入在 `DECISIONS.md` 冲突，待 `#140` 合并后一次性合并 `main` 解决，避免重复触发 CI。
+- **#143**（`neon/T4-G2D-01-core-crc32c-and-pak`）：`T4-G2D-01` 第 1 部分——按 `RFC-0020` §1 与 `ADR-0017` OQ-3 将无状态查表 Castagnoli CRC32C（`lnv_crc32c` / `lnv_crc32c_update`）迁入 `Lunivect::Core` 并将 Layout `lnvl_binary.c` 切换为委托调用，补 RFC 3720 向量与全分片流式单测；本地 `win-clang-debug` / `win-msvc-release` / `win-msvc-asan` 全绿；详见 `docs/handoff/2026-12-10-T4-G2D-01-crc32c.md`。
+
+### 待架构决定（阻塞 `T4-G2D-01` 后续 `.lnvpak` 与 `LnvG2dAssets` 实现）
+核对已接受的 `RFC-0020` §7.1 与仓库现有 `include/lunivect/core/fs.h`，发现 3 处接口与现实冲突，需 Claude 审定后再实现 `include/lunivect/core/pak.h`：
+1. **`LnvFileSystem` 无写入回调**：`RFC-0020` 声明 `lnv_pak_builder_write_fs(LnvPakBuilder *builder, LnvFileSystem *fs, const char *path)`，但 `core/fs.h` 中 `LnvFileSystem` 为纯只读接口（仅 `open_read`/`read`/`size`/`close`/`map`/`unmap`）。
+   - 建议：改为 `lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_path)` 直接写入原生路径（与 `lnv_pak_builder_write_memory` 对称）。
+   - 备选：保留签名但文档规定仅接受 `NULL` / `lnv_native_file_system()`，自定义 FS 返回 `LNV_ERR_UNSUPPORTED`。
+2. **`LnvFileSystem` 无 `seek` 回调**：`specs/lnvpak-format.md` §6 与 `lnv_pak_file_crc_verified(const LnvFile *file)` 规定对 `lnv_pak_as_file_system(pak)` 打开句柄执行非顺序 `seek` 后停止增量 CRC 校验并置 `crc_verified = false`，但 `LnvFileSystem` 接口不含 `seek`。
+   - 建议（方案 A，零结构体布局变更）：在 `include/lunivect/core/pak.h` 新增 `LnvResult lnv_pak_file_seek(LnvFile *file, uint64_t offset)`（校验内部魔数，支持 `[0, unpacked_size]` 定位，若 `offset != cur_offset` 则停检并置 `crc_verified = false`）。
+   - 备选（方案 B）：在 `LnvFileSystem` 末尾追加可选 `seek` 回调，并在 native/dir/pak FS 实现。
+3. **`const LnvFileSystem *` 常量性**：`lnv_native_file_system()` 与 `lnv_context_file_system()` 均返回 `const LnvFileSystem *`，`lnv_fs_read_all` / `lnv_fs_view_open` 亦接受 `const LnvFileSystem *`；但 `RFC-0020` 将 `lnv_pak_open_fs`、`lnv_pak_as_file_system`、`lnv_g2d_assets_create` 写为非 `const` `LnvFileSystem *`（C/C++ 直接传入 `lnv_native_file_system()` 无法编译）。
+   - 建议：三处统一改为 `const LnvFileSystem *`（且 `lnv_pak_open_fs` 在 `fs == NULL` 或 `fs == lnv_native_file_system()` 时直接走原生 64 位随机读取以支持 4 GiB 包而无需全量映射/缓冲，与 `RFC-0013` §1.1 `lnv_media_source_open_fs` 一致）。
+
+---
+
+## 2026-12-10 · Neon · T4-LSP-01 PR 1/2：`lnvl-ls` 核心框架（受限 C17 JSON/JSON-RPC 2.0、`positionEncoding`、增量诊断、Quick Fix、格式化与 `fuzz_lnvl_lsp`，分支 `neon/T4-LSP-01-lsp-core`，基于并指向 `neon/T4-ADR-02-adr0017-phase4-optional-deps`）
+
+状态：`in progress`（按 `ADR-0017` §2.3 与 `docs/tasks/phase4-taskbook.md` `T4-LSP-01` 完成 PR 1/2 独立零图形语言服务器基础设施、增量诊断、Quick Fix、保注释格式化、C 单测、stdio 端到端子进程测试与 `fuzz_lnvl_lsp`；PR 2/2 将补齐 `completion`/`hover`/`definition`/`rename`/`semanticTokens`/`documentColor`。本机验证：`win-clang-debug`（`-Werror`）、`win-msvc-release`（含 10,000 行单字符增量编辑 CST 绿节点复用与 ≤ 200 ms 退化防线）、`win-msvc-asan`（`LnvTrackingAllocator` 零泄漏 + ASan 全绿）均 3/3 通过 `layout.lsp`、`layout.lsp.e2e`、`fuzz.lnvl_lsp.replay`；Linux / macOS / Android 与 60 s `fuzz_lnvl_lsp` 待 CI）。
+
+### 做了什么
+- **零图形、零运行时 JSON 污染的工具架构（`tools/lnvl-ls/`、根 `CMakeLists.txt`）**：
+  - 静态内部库 `lnvl_ls_core` 与独立可执行文件 `lnvl-ls` 仅链接 `Lunivect::LayoutSyntax`（只依赖 `Lunivect::Core`），绝不进入 `liblunivect`；Windows `main()` 切 `stdin`/`stdout` 为 `_O_BINARY` 保证 `Content-Length` 精确字节数；
+  - `lnvl_json.{h,c}`：自研受限 C17 RFC 8259 JSON DOM（`LnvArena` 分配）与序列化器；执行 `ADR-0017` §2.3 全部硬上限（16 MiB 文本、深度 ≤ 64、节点 ≤ 262,144、Arena ≤ 64 MiB）、严格 UTF-8 与 `\uXXXX` UTF-16 代理对校验（孤立高/低代理返回 `LNV_ERR_PARSE`），以及整数 `id` 按 `int64_t` 精确解析/回显（不经由 `double`）；
+  - `lnvl_lsp_pos.{h,c}`：行偏移表与 LSP 3.17 `positionEncoding`（`utf-8` / `utf-16`）双向换算（正确处理 4 字节 emoji 代理对、3 字节 CJK、CRLF 与代理对中间位置向码点起始安全对齐）；
+  - `lnvl_lsp_rpc.{h,c}`：`Content-Length` 帧层（头总长 ≤ 4 KiB、单行 ≤ 512 B、行数 ≤ 32、帧体 ≤ 16 MiB、冲突重复头拒绝），支持 `FILE*` 与内存回调双适配器；
+  - `lnvl_lsp_server.{h,c}`：完整生命周期（`initialize` 优先协商 `utf-8` 否则回退 `utf-16`、`initialized`、`shutdown`、`exit` 退出码 0/1、未初始化 `-32002`、未知方法 `-32601`）、`didOpen`/`didChange`（全量与增量，增量调用 `lnvl_parse_incremental` 复用 CST 绿节点）/`didSave`/`didClose`、`publishDiagnostics`（语法+语义+lint 统一发布）、`codeAction`（基于 `LnvlSemaDiag::has_fix` 的 `quickfix`）、`formatting`（复用 `lnvl_format_cst` 保注释格式化，语法错时不破坏原文）。
+- **测试与 Fuzz（`tests/layout/test_layout_lsp.c`、`tests/layout/test_lnvl_ls.py`、`tests/fuzz/fuzz_lnvl_lsp.c`、`tests/fuzz/corpus/lnvl_lsp/`、`tests/CMakeLists.txt`）**：
+  - `layout.lsp`（5 组 C 单测）：RFC 8259 边界与 `>2^53` 精确 `int64_t`、emoji+CJK+CRLF 双编码往返、RPC 帧上限、完整协议与 `LnvTrackingAllocator` 零泄漏、10,000 行文档单字符增量编辑（断言 `cst_reused_green_nodes > 0` 与非 sanitizer Release ≤ 200 ms）；
+  - `layout.lsp.e2e`：启动真实 `lnvl-ls` 子进程，覆盖 `utf-16` 与 `utf-8` 双会话 emoji 诊断列号对比、Quick Fix、增量修复、保注释格式化、`9007199254740993` 精确 `id`、`shutdown`/`exit` 退出码；
+  - `fuzz_lnvl_lsp` + 4 个种子语料：覆盖原始帧流畸形输入与预初始化会话增量编辑序列，每轮输入断言零泄漏。
 
 ---
 
@@ -55,6 +103,19 @@
   - **OQ-2（2A）**：Phase 4 Media 仅自研受限 SRT + WebVTT 解析（排版绘制归调用方 `VideoView`，Media 不依赖 Text/UI），ASS/SSA 与 `libass` 留作 Phase 5+ 可选扩展；
   - **OQ-3（3A）**：`.lnvpak` v1 仅 `NONE` 无压缩（预留压缩枚举），由 `RFC-0020` 新增 Core 公共函数 `lnv_crc32c` 并从 Layout 迁入实现（保留 `.lnvlb` 测试向量回归，避免 Game2D 依赖 Layout）；
   - **OQ-4（4A）**：Phase 4 不入库 `Box2D v3`，仅内置几何碰撞并预留未来独立可选扩展位。
+
+---
+
+## 2026-12-10 · Neon · T4-ADR-01：`ADR-0008` 修订稿（Media 视频后端、软解回退/Linux 基线、CI 测试视频与跨图形 API 零拷贝矩阵，分支 `neon/T4-ADR-01-adr0008-media-video`，基于并指向 `neon/T4-RFC-01-animation-timeline`）
+
+状态：`review`（已写入 Claude 对 PR #127 全部定案：状态转为 `Accepted`、同步记入 `DECISIONS.md`、`TECH_DEBT.md`（`TD-021`/`TD-022`/`TD-023`）与 `docs/architecture/08-threading.md` §1；未入库任何第三方代码，待 Claude 核对后随叠加链打 `merge-on-green`）。
+
+### 做了什么
+- 基于 `PoC-9`（本机 Win11 RTX 4070 + WARP 与 GitHub Windows Server CI run `48448355719` 实测）修订 `docs/adr/0008-media-backends.md`：
+  - **软解回退与 Linux 基线**：评估方案 A（内置 `videolan/dav1d 1.5.5` `BSD-2-Clause` + AOMedia Patent License 1.0，38 `.c` / 42 `.h` 纯 C `HAVE_ASM=0` 起步，预估 Release +300–550 KiB、受 `LNV_MEDIA_CODEC_AV1` 开关控制，加自研受限 IVF/MP4/WebM 解封装子集）vs 方案 B（不内置软解，Linux 无 FFmpeg 返回 `UNSUPPORTED`）vs `libvpx` / GStreamer；
+  - **全平台 CI 测试视频方案**：结合 Windows Server CI 实测无 MF VP9/AV1/HEVC 的事实，明确三桌面免专利统一 AV1 样本 + Windows `IMFSinkWriter` / macOS `AVAssetWriter` 运行期现场合成 H.264 回归硬解零拷贝的双轨策略（零入库专利素材、零 runner 外部依赖）；
+  - **跨图形 API 零拷贝矩阵**：明确 MF×D3D11（GPU 显存内 `CopySubresourceRegion` 至 1 切片中转 NV12/P010 纹理 + 双 SRV）、MF×Windows Vulkan（若实装必须作用于 1 切片中转纹理而非解码池数组，详见 OQ-2）、VideoToolbox×Metal（`CVMetalTextureCache`）、Android `AMediaCodec`×Vulkan（`AHardwareBuffer`，API 28+），其余一律统一回退至 CPU 上传；
+  - 延续三桌面 `LNV_ENABLE_MEDIA=OFF` 零链接守卫与动态 LGPL FFmpeg 合规边界；列出 OQ-1–OQ-3 供 Claude 定案。
 
 ---
 

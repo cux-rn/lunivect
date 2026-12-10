@@ -80,6 +80,9 @@ endif()
 if(TARGET Lunivect::Layout)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Layout)    # and layout.h
 endif()
+if(TARGET Lunivect::Game2D)
+    target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Game2D)    # and game2d.h
+endif()
 lnv_apply_defaults(lnv_header_cpp)
 add_test(NAME cpp.headers COMMAND lnv_header_cpp)
 
@@ -485,6 +488,32 @@ if(TARGET Lunivect::LayoutSyntax)
             set_tests_properties(layout.cli.layoutc PROPERTIES TIMEOUT 120 LABELS "unit")
         endif()
     endif()
+    if(TARGET lnvl_ls_core AND NOT ANDROID)
+        add_executable(lnv_layout_lsp_tests
+            layout/layout_lsp_main.c
+            layout/test_layout_lsp.c
+            unit/lnv_test_runner.c)
+        target_include_directories(lnv_layout_lsp_tests PRIVATE unit)
+        target_link_libraries(lnv_layout_lsp_tests PRIVATE lnvl_ls_core)
+        if(WIN32)
+            target_compile_definitions(lnv_layout_lsp_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_libraries(lnv_layout_lsp_tests PRIVATE m)
+        endif()
+        lnv_apply_defaults(lnv_layout_lsp_tests)
+        add_test(NAME layout.lsp COMMAND lnv_layout_lsp_tests layout.lsp.)
+        set_tests_properties(layout.lsp PROPERTIES TIMEOUT 120 LABELS "unit")
+
+        if(TARGET lnvl-ls)
+            find_package(Python3 COMPONENTS Interpreter)
+            if(Python3_Interpreter_FOUND)
+                add_test(NAME layout.lsp.e2e
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/layout/test_lnvl_ls.py"
+                            "$<TARGET_FILE:lnvl-ls>")
+                set_tests_properties(layout.lsp.e2e PROPERTIES TIMEOUT 120 LABELS "unit")
+            endif()
+        endif()
+    endif()
 endif()
 # ---- Layout v1 runtime, binding VM, hot reload & dual-path Golden (T3-LAY-03, RFC-0015 §6) ----
 if(TARGET Lunivect::Layout)
@@ -578,6 +607,37 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.widgets.extended PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.widgets.overlays COMMAND lnv_ui_tests ui.widgets.overlays)
     set_tests_properties(ui.widgets.overlays PROPERTIES TIMEOUT 60 LABELS "unit")
+endif()
+
+# ---- Game2D core tests (T4-G2D-01, RFC-0020) ---------------------------------------------
+if(TARGET Lunivect::Game2D)
+    add_executable(lnv_game2d_tests
+        game2d/g2d_main.c
+        game2d/test_game2d.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_game2d_tests PRIVATE unit)
+    target_link_libraries(lnv_game2d_tests PRIVATE Lunivect::Game2D)
+    if(LNV_ENABLE_IMAGE)
+        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_HAS_IMAGE=1)
+    endif()
+    if(LNV_GPU_D3D11)
+        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_TEST_G2D_D3D11=1)
+    elseif(LNV_GPU_METAL)
+        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_TEST_G2D_METAL=1)
+    elseif(LNV_GPU_VULKAN)
+        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_TEST_G2D_VULKAN=1)
+    endif()
+    if(WIN32)
+        target_compile_definitions(lnv_game2d_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(lnv_game2d_tests PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_game2d_tests)
+    add_test(NAME game2d.core COMMAND lnv_game2d_tests game2d.)
+    set_tests_properties(game2d.core PROPERTIES TIMEOUT 120 LABELS "unit")
+endif()
+
+if(TARGET Lunivect::UI)
 
     # Minimal module-combination test: Embed UI without Platform or App (04-modules §3, T2-APP-02).
     if(NOT ANDROID)
@@ -731,6 +791,9 @@ if(LNV_BUILD_SHARED AND NOT WIN32)
     if(LNV_ENABLE_LAYOUT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/layout.h")
     endif()
+    if(LNV_ENABLE_GAME2D)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/game2d.h")
+    endif()
     list(JOIN _lnv_api_headers "|" _lnv_api_headers_arg)
     if(CMAKE_NM)
         add_test(NAME shared.exports COMMAND ${CMAKE_COMMAND} "-DNM=${CMAKE_NM}" "-DLIB=$<TARGET_FILE:lunivect>"
@@ -777,6 +840,10 @@ if(TARGET Lunivect::LayoutSyntax)
     list(APPEND LNV_FUZZ_TARGETS layout_syntax layout_bind)  # T3-LAY-01, T3-LAY-02
     set(LNV_FUZZ_LIB_layout_syntax Lunivect::LayoutSyntax)
     set(LNV_FUZZ_LIB_layout_bind Lunivect::LayoutSyntax)
+endif()
+if(TARGET lnvl_ls_core)
+    list(APPEND LNV_FUZZ_TARGETS lnvl_lsp)                   # T4-LSP-01
+    set(LNV_FUZZ_LIB_lnvl_lsp lnvl_ls_core)
 endif()
 if(TARGET Lunivect::Layout)
     list(APPEND LNV_FUZZ_TARGETS layout_binary)              # T3-LAY-03

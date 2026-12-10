@@ -45,5 +45,8 @@
 #if defined(LNV_HAS_MEDIA)
 #  include "lunivect/media.h"
 #endif
+#if defined(LNV_HAS_GAME2D)
+#  include "lunivect/game2d.h"
+#endif
 
 #endif /* LUNIVECT_H */
