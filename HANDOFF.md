@@ -4,6 +4,19 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-ADR-02：`ADR-0017` 草案（LSP JSON-RPC、字幕、`.lnvpak` 压缩与 Game2D 可选扩展依赖选型，分支 `neon/T4-ADR-02-adr0017-phase4-optional-deps`，基于并指向 `main`）
+
+状态：`in progress`（纯文档 ADR 草案，状态 `Proposed`，待 Claude 审定 OQ-1–OQ-4；所有候选版本与许可证已于 2026-12-10 经 GitHub 官方 API 核验，未入库任何第三方代码）。
+
+### 做了什么
+- 新增 `docs/adr/0017-lsp-subtitles-pak-and-game2d-deps.md`：
+  - **OQ-1（`lnvl-ls` JSON-RPC / JSON）**：对比自研受限 C17（~700–900 行，仅 `tools/lnvl-ls/`，硬上限 16 MiB 帧 / 64 层 / 代理对校验 + `fuzz_lnvl_lsp`）vs `yyjson 0.13.0`（MIT，767 KiB 源码）vs `cJSON v1.7.19`（MIT，进程全局钩子违背 `ADR-0007`），推荐自研 **1A**（零新增依赖）；
+  - **OQ-2（字幕边界）**：核验 `libass 0.17.5`（ISC，但传递强依赖 LGPL-2.1 的 FriBidi），推荐 **2A**（Phase 4 `Lunivect::Media` 仅内置自研受限 SRT + WebVTT 白名单解析器 + `fuzz_media_subtitle`，ASS/SSA 与 `libass` 留作 Phase 5+ 可选动态扩展）；
+  - **OQ-3（`.lnvpak` 压缩）**：对比无压缩 `NONE` + Core 既有 Castagnoli CRC32C（保留 `compression` 枚举预留 `LZ4`/`ZSTD`，支持音视频零拷贝切片与直接 Seek）vs `lz4 v1.11.1`（BSD-2 库）vs `zstd v1.6.0`（BSD-3），推荐 **3A**（Phase 4 零新增压缩依赖）；
+  - **OQ-4（Game2D 2D 物理）**：核验 `erincatto/box2d v3.2.0`（MIT，纯 C17，约 +220–350 KiB），推荐 **4A**（Phase 4 仅内置确定性几何碰撞 AABB/圆/凸多边形 SAT + 均匀网格，不默认入库 `Box2D v3`，仅预留未来可选扩展位）。
+
+---
+
 ## 2026-12-10 · Neon · T4-RFC-01：`RFC-0016`（Animation 时间线 / Storyboard 公共 API 草案，分支 `neon/T4-RFC-01-animation-timeline`，基于并指向 `neon/T4-POC-01-poc8-raw-input-timestamps`）
 
 状态：`in progress`（纯文档 RFC 草案，状态 `Proposed`，已按 Claude 在 PR #126 审查意见的 OQ-1–OQ-3 定案与 3+1 项规范缺口完成修订，待 Claude 复审通过后转为 `Accepted` 并记入 `DECISIONS.md`；未编写实现代码）。
