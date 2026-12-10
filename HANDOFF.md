@@ -5,6 +5,33 @@
 
 ---
 
+## 2026-12-10 · Neon · 汇总（第 2 轮）：当前真实状态、已定案决策（R-01 / #146）与待审/排队 PR
+
+### 当前 `main` 已合并里程碑（截至 `bda7f4e`）
+- **Phase 3 全部开发任务**：`done (CI)`（含 `#121`、`#122`/`#129` `T3-AI-02`、`#130`/`#136` Layout 格式化器 `KI-054`/`KI-055` 修复）；4 项硬件/人工体验验收（`BITPERFECT` 硬件回采、变速变调盲听、`player-demo` 体验、Opus 仓库迁移）保持 `blocked (待负责人验收)`。
+- **Phase 4 规范与基建已合并**：
+  - 任务书与路线图：`docs/tasks/phase4-taskbook.md`（v1.0，`#123`）、**R-01 定案（`#145`）**（负责人决定在 Phase 4 之后插入 Phase 4S 1.0 稳定化，Phase 4 主要开发完成后由 Neon 起草 `docs/tasks/phase4s-taskbook.md`）；
+  - PoC 与架构文档：`PoC-8`/`PoC-9`（`#124`/`#125`）、`ADR-0008`（`#127`）、`ADR-0017`（`#133`）、`RFC-0016`（`#126`）、`RFC-0017`（`#128`）、`RFC-0020` 与 `specs/lnvpak-format.md`（`#137`）、每 PR 独立交接流程（`#140`）；
+  - 已合并实现：`T4-ANIM-02` Animation 时间线（`#132`）、`T4-LSP-01` `lnvl-ls` 语言服务器（`#139` + `#141`）、`T4-G2D-01` 第 1–3 部分（Core `lnv_crc32c` `#143`、`LnvFileSystem::seek` + Core `.lnvpak` + `fuzz_lnvpak` `#147`、`Lunivect::Game2D` 核心模块 `#148`）。
+
+### 已定案架构决定（原"待架构决定"全部关闭）
+1. **R-01（Phase 4S 1.0 稳定化，PR `#145`，已合并）**：在 Phase 4 之后插入 Phase 4S（冻结 1.0 范围 API/ABI、安全审计与长时间 fuzz、macOS 升 Tier 1）；同步移除了 `PROJECT_STATUS.md` 与 `TASKS.md` 中"R-01 待定"表述。
+2. **`RFC-0020` `LnvFileSystem` 三项接口定案（PR `#146`，已通过并打 `merge-on-green`，已在 `#147`/`#148` 实现落地）**：
+   - 打包器写文件：`lnv_pak_builder_write_file(builder, native_path)` + `lnv_pak_builder_write_memory(builder, allocator, &out_data, &out_size)`，不经 `LnvFileSystem` 写入；
+   - 随机访问（方案 B）：在 `LnvFileSystem` 末尾追加可选回调 `seek(user, file, offset)`（原生/Dir/资源包三实现，资源包句柄 `seek` 后停检并置 `crc_verified = false`），资源包另实现零拷贝 `map`（非 `SKIP_ENTRY_CRC` 时整条校验，纯流式包 `map == NULL` 透明回退 `read`）；
+   - 常量性：三处统一采用 `const LnvFileSystem *`（`NULL` 表示原生文件系统）。
+
+### 本轮新开待审 PR（均基于 `main`，按独立交接文件流程）
+- **#149**（`neon/T4-G2D-01-golden-pak-ci`，`T4-G2D-01` 第 4/4 部分）：三后端离屏 Golden `g2d_scene_100`（D3D11 本地 WARP 渲染并视觉复核；Vulkan/Metal 取自 CI run `48495525735` 真实产物；顺带修复图集子矩形九宫格切片缺陷）、`LnvG2dAssets` 改走 `lnv_fs_view_open(LNV_FS_VIEW_MAP)` 并补齐 `game2d.assets_pak` 集成测试（覆盖零拷贝 `map`、纯流式 `seek`+`read` 及双路径单比特损坏 CRC 拒收）、三桌面 `LNV_ENABLE_GAME2D=OFF` 零链接与 `GAME2D=ON` 反证守卫（`check_game2d_zero_link.py`）；详见 `docs/handoff/2026-12-10-T4-G2D-01-p4.md`。
+- **#150**（`neon/T4-A11Y-01-win32-uia-probe`，`T4-A11Y-01` PR 1）：最小 Windows UIA COM Provider（动态加载 `UIAutomationCore.dll`、`UseComThreading` 严格属主线程执行、实时 DIP↔物理像素换算、侵入式本窗链表逐一 `UiaDisconnectProvider`）、`Platform` `WM_GETOBJECT` 挂钩与 `LNV_PLATFORM_WINDOW_NO_A11Y`、`App` COM STA 生命周期与 `lnv_window_a11y_active`，及 Windows CI `IUIAutomation` 客户端可行性探针（`a11y.win32` 3 组测试含 150% DPI 往返与 50 次延迟 `Release` ASan 压测）；详见 `docs/handoff/2026-12-10-T4-A11Y-01-p1.md`。
+
+### 已审查通过、等待 CI / 合并队列的 PR
+- **#131**（`T4-DEP-01` `dav1d 1.5.5`，已通过并已打 `merge-on-green`，随 `#128` 合并自动改回目标 `main`，12/12 绿、`MERGEABLE`，等待自动合并）。
+- **#135**（`RFC-0019` Media 视频，`merge-on-green`）：已合入 `origin/main`（`bda7f4e`）仅解决 `DECISIONS.md`/`HANDOFF.md`/`TASKS.md` 冲突（`5c1a046`），CI 运行中，合并后解除 `T4-MED-02` 阻塞。
+- **#134**（`RFC-0018`，`merge-on-green`，冲突待轮到队首再同步；**#138** `T4-PLAT-04` 叠于其上）、**#142**（`LnvMediaAudioFeederStats` 改名，`merge-on-green`，冲突待轮到队首）、**#146**（`RFC-0020` 修订，`merge-on-green`，冲突待轮到队首）。
+
+---
+
 ## 2026-12-10 · Neon · 汇总：当前真实状态、排队 PR 与待架构决定
 
 ### 当前 `main` 已合并里程碑（截至 `9bd9248`）
