@@ -1,8 +1,9 @@
 /*
  * Lunivect Audio DSP benchmark B-AUDIO-DSP (T3-VAL-01 / T3-BENCH-03):
- *   Measures offline real-time callback CPU share and verifies ZERO heap allocations during
+ *   Measures offline real-time callback CPU share and verifies ZERO LnvAllocator allocations during
  *   steady-state rendering of: 10-band cascaded biquad EQ + lookahead brickwall limiter +
  *   Signalsmith Stretch (1.25x tempo, +2 semitones when enabled) + 2048-pt Hann FFT spectrum tap.
+ *   Note: tracks LnvAllocator only (see audio.rt_probe for global operator new/delete coverage).
  * SPDX-License-Identifier: MIT
  */
 #include "lunivect/audio.h"
@@ -296,7 +297,7 @@ int main(int argc, char **argv)
     lnv_context_destroy(ctx);
 
     if (total_rt_allocs != 0u) {
-        fprintf(stderr, "bench-audio-dsp: FAIL: %llu heap allocations detected in RT render callback!\n",
+        fprintf(stderr, "bench-audio-dsp: FAIL: %llu LnvAllocator allocations detected in RT render callback!\n",
                 (unsigned long long)total_rt_allocs);
         return 1;
     }

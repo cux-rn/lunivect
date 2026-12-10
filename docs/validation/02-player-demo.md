@@ -27,17 +27,17 @@
 4. **Phase 3 基准套件（`T3-BENCH-03`，接入 `tools/bench/bench.py`）**：
    - `bench.list_1m`（`B-LIST-1M`）：100 万行固定/可变行高 `ListView` 滚动帧时、堆内存与稳态零分配；
    - `bench.layout_parse`（`B-LAYOUT-PARSE`）：1 万行 `.lnvl` 解析+语义分析（≤ 20 ms 目标）与 1,000 节点 `.lnvlb` 加载+实例化（≤ 5 ms 目标）；
-   - `bench.audio_dsp`（`B-AUDIO-DSP`）：离线 10 段 EQ + Signalsmith Stretch（1.25×/+2 st）+ 前视限幅器 + 2048 点 Hann FFT 回调 CPU 占比与实时回调零堆分配断言。
+   - `bench.audio_dsp`（`B-AUDIO-DSP`）：离线 10 段 EQ + Signalsmith Stretch（1.25×/+2 st）+ 前视限幅器 + 2048 点 Hann FFT 回调 CPU 占比与实时回调中 0 次 `LnvAllocator` 分配断言（全局 `operator new`/`delete` 零分配由 `audio.rt_probe` 覆盖）。
 
-### R1 开发机 Release 实测摘要（`reports/2026-12-09-phase3-nvidia-geforce-rtx-4070-laptop-gpu-3f69e22eff4c.md`）
+### R1 开发机 Release 实测摘要（`reports/2026-12-09-phase3-nvidia-geforce-rtx-4070-laptop-gpu-3f69e22eff4c.md` 与 KI-053 修复复测 `reports/2026-12-10-phase3-nvidia-geforce-rtx-4070-laptop-gpu-c21ae49595f3.md`）
 
 | 套件 | 关键指标 | 实测 P50 / 值 | P95 | 目标 / 状态 |
 |---|---|---|---|---|
 | `B-LIST-1M` (fixed) | `frame_ms` / `steady_state_heap_allocs` / `live_heap_mib` | **0.019 ms** / **0** / **0.23 MiB** | 0.024 ms | 达标（≤ 16.6 ms，零分配） |
 | `B-LIST-1M` (variable) | `frame_ms` / `steady_state_heap_allocs` / `live_heap_mib` | **0.015 ms** / **0** / **7.85 MiB** | 0.017 ms | 达标（≤ 16.6 ms，零分配） |
-| `B-LAYOUT-PARSE` | `lnvlb_instantiate_1000_nodes_ms` | **1.645 ms** | 1.953 ms | 达标（≤ 5 ms） |
-| `B-LAYOUT-PARSE` | `parse_sema_10k_lines_ms`（6,250 控件 / 1,250 唯一串） | **57.365 ms** | 66.616 ms | 未达标（> 20 ms，已登记 **KI-053**） |
-| `B-AUDIO-DSP` | `callback_cpu_pct` / `callback_block_us` / `fft_read_us` / `rt_callback_heap_allocs` | **0.427%** / **45.6 µs** / **16.7 µs** / **0** | 4.555% | 达标（实时回调零分配） |
+| `B-LAYOUT-PARSE` | `lnvlb_instantiate_1000_nodes_ms` | **1.664 ms** | 1.733 ms | 达标（≤ 5 ms） |
+| `B-LAYOUT-PARSE` | `parse_sema_10k_lines_ms`（6,250 控件 / 1,250 唯一串） | **16.873 ms**（修复前 57.365 ms） | 17.911 ms | 达标（≤ 20 ms，**KI-053 已解决**） |
+| `B-AUDIO-DSP` | `callback_cpu_pct` / `callback_block_us` / `fft_read_us` / `rt_callback_heap_allocs` | **0.341%** / **36.4 µs** / **14.2 µs** / **0** | 3.700% | 达标（实时回调中 0 次 `LnvAllocator` 分配） |
 
 ## 3. 人工 / 硬件验收清单（待负责人）
 

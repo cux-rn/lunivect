@@ -945,6 +945,149 @@ static void test_review_blocking_fixes(void)
             }
         }
     }
+
+    /* 4. Follow-up PR: LNVL4004 compile-time dynamic path total segment limit (> 16 segments). */
+    {
+        LnvlBindCompileOpts opts;
+        LnvlBindProg prog;
+        LnvlBindError err;
+        static const char k_dyn_16[] = "a.b.c.d.e.f.g.h[i].j.k.l.m.n.o.p";   /* 8 + 1 + 7 = 16 */
+        static const char k_dyn_17[] = "a.b.c.d.e.f.g.h[i].j.k.l.m.n.o.p.q"; /* 8 + 1 + 8 = 17 */
+        static const char k_dyn_dc[] = "a.b.c.d[i].j.k.l.m.n.o.p.q";         /* + dataContext 4 = 17 */
+
+        memset(&opts, 0, sizeof(opts));
+        LNV_CHECK_EQ_INT(lnvl_bind_compile(al, k_dyn_16, strlen(k_dyn_16), &opts, &prog, &err), LNV_OK);
+        lnvl_bind_prog_destroy(al, &prog);
+
+        LNV_CHECK_EQ_INT(lnvl_bind_compile(al, k_dyn_17, strlen(k_dyn_17), &opts, &prog, &err),
+                         LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(strcmp(err.code, "LNVL4004") == 0);
+
+        opts.data_context = "x.y.z.w";
+        LNV_CHECK_EQ_INT(lnvl_bind_compile(al, k_dyn_dc, strlen(k_dyn_dc), &opts, &prog, &err),
+                         LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(strcmp(err.code, "LNVL4004") == 0);
+    }
+
+    /* 5. Follow-up PR: .lnvlb structural validation (HAS_DEBUG vs DBUG, root parent_idx, sum(child_count)). */
+    {
+        static const char k_tree[] =
+            "--! lnvl 1\n"
+            "{ Column;\n"
+            "    { Text; text = \"a\"; };\n"
+            "    { Text; text = \"b\"; };\n"
+            "}\n";
+        LnvlCst *cst = NULL;
+        LnvlSemaDoc *orig = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        uint8_t *bin = NULL, *bin_strip = NULL;
+        size_t blen = 0u, blen_strip = 0u;
+        char emsg[256];
+
+        LNV_CHECK_EQ_INT(lnvl_parse(al, k_tree, strlen(k_tree), LNVL_PARSE_DEFAULT, &cst), LNV_OK);
+        LNV_CHECK_EQ_INT(lnvl_sema_analyze(al, cst, NULL, &orig, &diags), LNV_OK);
+        LNV_CHECK_EQ_INT(lnvl_binary_encode(orig, false, al, &bin, &blen), LNV_OK);
+        LNV_CHECK_EQ_INT(lnvl_binary_encode(orig, true, al, &bin_strip, &blen_strip), LNV_OK);
+        lnvl_cst_destroy(cst);
+        lnvl_sema_diag_list_destroy(diags);
+        lnvl_sema_doc_destroy(orig);
+
+        /* 5a. HAS_DEBUG cleared while DBUG section is present -> LNV_ERR_INVALID_DATA. */
+        {
+            uint8_t *mut = (uint8_t *)malloc(blen);
+            LnvlSemaDoc *bad = NULL;
+            uint32_t crc;
+            LNV_CHECK(mut != NULL);
+            memcpy(mut, bin, blen);
+            mut[8] &= 0xFEu; /* clear LNVLB_FLAG_HAS_DEBUG */
+            mut[24] = mut[25] = mut[26] = mut[27] = 0u;
+            crc = lnvl_crc32c(mut, blen);
+            mut[24] = (uint8_t)(crc & 0xFFu); mut[25] = (uint8_t)((crc >> 8) & 0xFFu);
+            mut[26] = (uint8_t)((crc >> 16) & 0xFFu); mut[27] = (uint8_t)((crc >> 24) & 0xFFu);
+            LNV_CHECK_EQ_INT(lnvl_binary_decode(mut, blen, al, &bad, emsg, sizeof(emsg)), LNV_ERR_INVALID_DATA);
+            free(mut);
+        }
+
+        /* 5b. HAS_DEBUG set while DBUG section is absent -> LNV_ERR_INVALID_DATA. */
+        {
+            uint8_t *mut = (uint8_t *)malloc(blen_strip);
+            LnvlSemaDoc *bad = NULL;
+            uint32_t crc;
+            LNV_CHECK(mut != NULL);
+            memcpy(mut, bin_strip, blen_strip);
+            mut[8] |= 1u; /* set LNVLB_FLAG_HAS_DEBUG */
+            mut[24] = mut[25] = mut[26] = mut[27] = 0u;
+            crc = lnvl_crc32c(mut, blen_strip);
+            mut[24] = (uint8_t)(crc & 0xFFu); mut[25] = (uint8_t)((crc >> 8) & 0xFFu);
+            mut[26] = (uint8_t)((crc >> 16) & 0xFFu); mut[27] = (uint8_t)((crc >> 24) & 0xFFu);
+            LNV_CHECK_EQ_INT(lnvl_binary_decode(mut, blen_strip, al, &bad, emsg, sizeof(emsg)), LNV_ERR_INVALID_DATA);
+            free(mut);
+        }
+
+        /* Locate NODE section in bin_strip to test 5c (root parent_idx) and 5d (sum(child_count)). */
+        {
+            uint16_t scnt = (uint16_t)(bin_strip[30] | ((uint16_t)bin_strip[31] << 8));
+            uint32_t node_off = 0u, si;
+            for (si = 0u; si < scnt; si++) {
+                size_t eoff = 64u + (size_t)si * 16u;
+                if (memcmp(bin_strip + eoff, "NODE", 4) == 0) {
+                    node_off = (uint32_t)bin_strip[eoff + 8u]
+                             | ((uint32_t)bin_strip[eoff + 9u] << 8)
+                             | ((uint32_t)bin_strip[eoff + 10u] << 16)
+                             | ((uint32_t)bin_strip[eoff + 11u] << 24);
+                    break;
+                }
+            }
+            LNV_CHECK(node_off > 0u);
+
+            /* 5c. Root node (node 0) parent_idx != UINT32_MAX (point to node 1, unlink node 1 from root
+             * so only root parent_idx violates the root invariant while avoiding cycle). */
+            {
+                uint8_t *mut = (uint8_t *)malloc(blen_strip);
+                LnvlSemaDoc *bad = NULL;
+                uint32_t crc;
+                /* NODE header: root_node_idx(4), node_count(4); node 0 starts at node_off + 8:
+                 * kind/flags(4), parent_idx(4) at +12, first_child_idx(4) at +16, next_sibling(4) at +20, child_count(4) at +24 */
+                LNV_CHECK(mut != NULL);
+                memcpy(mut, bin_strip, blen_strip);
+                /* Change root_node_idx from 0 to 1 (node 1 has parent_idx == 0 != UINT32_MAX!). */
+                mut[node_off + 0u] = 1u; mut[node_off + 1u] = 0u; mut[node_off + 2u] = 0u; mut[node_off + 3u] = 0u;
+                mut[24] = mut[25] = mut[26] = mut[27] = 0u;
+                crc = lnvl_crc32c(mut, blen_strip);
+                mut[24] = (uint8_t)(crc & 0xFFu); mut[25] = (uint8_t)((crc >> 8) & 0xFFu);
+                mut[26] = (uint8_t)((crc >> 16) & 0xFFu); mut[27] = (uint8_t)((crc >> 24) & 0xFFu);
+                LNV_CHECK_EQ_INT(lnvl_binary_decode(mut, blen_strip, al, &bad, emsg, sizeof(emsg)), LNV_ERR_INVALID_DATA);
+                free(mut);
+            }
+
+            /* 5d. sum(child_count) != node_count - root_count: detach node 2 from root's child chain
+             * (root child_count 2 -> 1, node 1 next_sibling -> UINT32_MAX) while node 2 keeps parent_idx == 0! */
+            {
+                uint8_t *mut = (uint8_t *)malloc(blen_strip);
+                LnvlSemaDoc *bad = NULL;
+                uint32_t crc;
+                /* Node 0 has 0 classes, 0 props, 0 events => node 0 fixed size = 64 bytes -> node 1 starts at node_off + 8 + 64 = node_off + 72.
+                 * Wait: compute node 0's exact size: 4 (flags) + 12*4 (12 u32 fields) + 3*4 (cc/pc/ec) = 64 bytes! */
+                size_t n0 = (size_t)node_off + 8u;
+                size_t n1 = n0 + 64u;
+                LNV_CHECK(mut != NULL);
+                memcpy(mut, bin_strip, blen_strip);
+                /* Set node 0 child_count = 1 (offset +16 inside node 0). */
+                mut[n0 + 16u] = 1u; mut[n0 + 17u] = 0u; mut[n0 + 18u] = 0u; mut[n0 + 19u] = 0u;
+                /* Set node 1 next_sibling_idx = UINT32_MAX (offset +12 inside node 1). */
+                mut[n1 + 12u] = 0xFFu; mut[n1 + 13u] = 0xFFu; mut[n1 + 14u] = 0xFFu; mut[n1 + 15u] = 0xFFu;
+                mut[24] = mut[25] = mut[26] = mut[27] = 0u;
+                crc = lnvl_crc32c(mut, blen_strip);
+                mut[24] = (uint8_t)(crc & 0xFFu); mut[25] = (uint8_t)((crc >> 8) & 0xFFu);
+                mut[26] = (uint8_t)((crc >> 16) & 0xFFu); mut[27] = (uint8_t)((crc >> 24) & 0xFFu);
+                LNV_CHECK_EQ_INT(lnvl_binary_decode(mut, blen_strip, al, &bad, emsg, sizeof(emsg)), LNV_ERR_INVALID_DATA);
+                free(mut);
+            }
+        }
+
+        lnv_free(al, bin, blen, 1u);
+        lnv_free(al, bin_strip, blen_strip, 1u);
+    }
 }
 
 LNV_TEST_SUITE(layout_sema) = {

@@ -1547,6 +1547,7 @@ static void test_media_platform_caps(void)
             size_t adts_sz = (size_t)nframes * sizeof(K_ADTS_AAC_FRAME);
             uint8_t *adts = (uint8_t *)malloc(adts_sz);
             int pass;
+            printf("  [media.platform] Windows MF AAC MFT available: running cross-thread STA/feeder/destroy test\n");
             LNV_CHECK(adts != NULL);
             for (i = 0u; i < nframes; i++) {
                 memcpy(adts + (size_t)i * sizeof(K_ADTS_AAC_FRAME), K_ADTS_AAC_FRAME, sizeof(K_ADTS_AAC_FRAME));
@@ -1639,6 +1640,8 @@ static void test_media_platform_caps(void)
             }
 
             free(adts);
+        } else {
+            printf("  [media.platform] Windows MF AAC MFT unavailable on this host: skipping cross-thread AAC test\n");
         }
     }
 #  endif
