@@ -1,0 +1,19 @@
+--! lnvl 1
+{ Column;
+    id = "i18nPanel";
+    width = 420;
+    padding = { 14, 18, 14, 18 };
+    gap = 8;
+
+    { Text;
+        id = "headingText";
+        text = tr("welcome.heading");
+        fontSize = 18;
+        fontWeight = 700;
+    };
+    { Text;
+        id = "countText";
+        text = tr("welcome.count", bind "stats.total");
+        fontSize = 13;
+    };
+}
