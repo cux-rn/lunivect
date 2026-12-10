@@ -217,7 +217,8 @@ int main(int argc, char **argv)
         lnv_media_source_destroy(src);
     }
 
-    /* Phase 3: Deterministic playback A/V sync error across active 30 fps playback window. */
+    /* Phase 3: Deterministic manual-clock alignment logic check (residual is near-zero by construction;
+     * real hardware A/V sync over 1h playback is validated manually). */
     {
         LnvMediaSource *src = NULL;
         LnvMediaPlayerDesc pd;
@@ -285,7 +286,7 @@ int main(int argc, char **argv)
         ff_p50 = ff_ms[rounds / 2u];
         seek_p50 = seek_ms[seeks / 2u];
         sync_p99 = (sync_n > 0u) ? sync_ms[(size_t)((double)(sync_n - 1u) * 0.99)] : 0.0;
-        printf("B-MEDIA-VIDEO: rounds=%u first_frame_p50_ms=%.3f seeks=%u seek_p50_ms=%.3f sync_p99_ms=%.3f\n",
+        printf("B-MEDIA-VIDEO: rounds=%u first_frame_p50_ms=%.3f seeks=%u seek_p50_ms=%.3f det_residual_p99_ms=%.3f\n",
                (unsigned)rounds, ff_p50, (unsigned)seeks, seek_p50, sync_p99);
     }
 

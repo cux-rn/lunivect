@@ -93,8 +93,8 @@ static int cmp_double_(const void *a, const void *b)
 int main(int argc, char **argv)
 {
     uint32_t lines = 10000u;
-    uint32_t warmup = 5u;
-    uint32_t edits = 50u;
+    uint32_t warmup = 10u;
+    uint32_t edits = 200u;
     const char *csv_path = NULL;
     FILE *csv = NULL;
     int i;

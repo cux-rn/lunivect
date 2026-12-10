@@ -472,13 +472,39 @@ class SuitesTest(unittest.TestCase):
         self.assertEqual([s["id"] for s in suites], ["B-LSP-INC", "B-G2D-RHYTHM", "B-MEDIA-VIDEO"])
         lsp_m = {m["name"]: m for m in suites[0]["metrics"]}
         self.assertAlmostEqual(lsp_m["incremental_diag_ms"]["stats"]["p50"], 3.2)
+        self.assertEqual(lsp_m["target_p95_20ms_pass"]["value"], 1)
+        self.assertIn("PASS", lsp_m["incremental_diag_ms"]["note"])
+        self.assertIn("P99=", lsp_m["incremental_diag_ms"]["note"])
         g2d_m = {m["name"]: m for m in suites[1]["metrics"]}
         self.assertEqual(g2d_m["steady_state_heap_allocs"]["value"], 0)
         self.assertGreater(g2d_m["fps_1pct_low"]["value"], 1000.0)
         self.assertIn("not_measured", g2d_m["real_240hz_display_present_ms"])
         med_m = {m["name"]: m for m in suites[2]["metrics"]}
         self.assertAlmostEqual(med_m["exact_seek_max_pts_error_ms"]["value"], 12.5)
+        self.assertIn("av_sync_deterministic_residual_ms", med_m)
+        self.assertNotIn("av_sync_error_ms", med_m)
         self.assertIn("not_measured", med_m["hw_1080p60_h264_1h_sync_p99_ms"])
+        md = bench.render_md(report)
+        self.assertIn("PASS (P95=", md)
+        self.assertIn("av_sync_deterministic_residual_ms", md)
+
+        # Verify FAIL verdict + P99 exceeded reporting when P95 > 20 ms
+        lsp_slow = self.dir / "mock_lsp_slow.py"
+        lsp_slow.write_text(
+            "import sys, pathlib\n"
+            "csv_p = pathlib.Path(sys.argv[sys.argv.index('--csv') + 1])\n"
+            "csv_p.write_text('edit,edit_ms,open_ms,reused_green_nodes,reused_tokens,diag_bytes\\n'\n"
+            "  '0,19.0,22.0,2480,19200,128\\n1,21.5,22.0,2480,19200,128\\n2,22.5,22.0,2480,19200,128\\n',\n"
+            "  encoding='utf-8')\n"
+            "print('B-LSP-INC ok')\n",
+            encoding="utf-8",
+        )
+        slow_prog = bench.Program("bench-lsp-inc", pathlib.Path(sys.executable), r"^B-LSP-INC", prefix=[str(lsp_slow)])
+        slow_suite = bench.suite_lsp_inc(slow_prog, self.dir / "raw_slow", quick=True)
+        slow_m = {m["name"]: m for m in slow_suite[0]["metrics"]}
+        self.assertEqual(slow_m["target_p95_20ms_pass"]["value"], 0)
+        self.assertIn("FAIL", slow_m["incremental_diag_ms"]["note"])
+        self.assertIn("exceeds 20.0 ms", slow_m["incremental_diag_ms"]["note"])
 
 
 if __name__ == "__main__":

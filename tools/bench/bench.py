@@ -1261,7 +1261,7 @@ def suite_audio_dsp(prog, raw_dir, quick, block_frames=512, sample_rate=48000):
 
 
 def suite_lsp_inc(prog, raw_dir, quick, lines=10000):
-    edits, warmup = (10, 2) if quick else (50, 5)
+    edits, warmup = (10, 2) if quick else (200, 10)
     out_csv = raw_dir / "bench-lsp-inc.csv"
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     args = prog.args("--lines", str(lines), "--warmup", str(warmup), "--edits", str(edits), "--csv", str(out_csv))
@@ -1277,16 +1277,34 @@ def suite_lsp_inc(prog, raw_dir, quick, lines=10000):
     open_ms = float(rows[0]["open_ms"])
     reused_green = int(rows[-1]["reused_green_nodes"])
     reused_tokens = int(rows[-1]["reused_tokens"])
+    edit_st = stats(edit_ms)
+    p95_pass = edit_st["p95"] <= 20.0
+    p99_over = edit_st["p99"] > 20.0
+    verdict = (
+        f"PASS (P95={edit_st['p95']:.3f} ms <= 20.0 ms)"
+        if p95_pass else
+        f"FAIL (P95={edit_st['p95']:.3f} ms > 20.0 ms)"
+    )
+    p99_note = (
+        f"P99={edit_st['p99']:.3f} ms exceeds 20.0 ms target"
+        if p99_over else
+        f"P99={edit_st['p99']:.3f} ms <= 20.0 ms target"
+    )
+    verdict_note = f"criterion: P95 <= 20.0 ms -> {verdict}; {p99_note}"
     return [{
         "id": "B-LSP-INC",
         "subject": {"program": "bench-lsp-inc", "path": prog.path.name,
                     "arguments": ["--lines", str(lines), "--warmup", str(warmup), "--edits", str(edits)]},
         "method": (f"lnvl-ls incremental single-character textDocument/didChange edits in a {lines}-line .lnvl document "
-                   f"(target <= 20 ms Release), measuring full parse + semantic analysis + publishDiagnostics emission; "
-                   f"{warmup} warm-up + {edits} measured edits"),
+                   f"(Release acceptance criterion: P95 <= 20.0 ms; {verdict}; {p99_note}), measuring full parse + "
+                   f"semantic analysis + publishDiagnostics emission; {warmup} warm-up + {edits} measured edits"),
         "metrics": [
-            {"name": "incremental_diag_ms", "unit": "ms", "stats": stats(edit_ms), "raw": raw_rel,
-             "source": f"bench-lsp-inc --csv: didChange -> publishDiagnostics ({lines} lines, target <= 20 ms)"},
+            {"name": "incremental_diag_ms", "unit": "ms", "stats": edit_st, "raw": raw_rel,
+             "source": f"bench-lsp-inc --csv: didChange -> publishDiagnostics ({lines} lines, P95 target <= 20.0 ms)",
+             "note": verdict_note},
+            {"name": "target_p95_20ms_pass", "unit": "bool", "value": 1 if p95_pass else 0,
+             "source": "explicit verdict: 1 = PASS (incremental_diag_ms P95 <= 20.0 ms), 0 = FAIL",
+             "note": verdict_note},
             {"name": "initial_open_diag_ms", "unit": "ms", "value": round(open_ms, 4),
              "source": f"bench-lsp-inc --csv: initial full textDocument/didOpen ({lines} lines)"},
             {"name": "last_edit_reused_green_nodes", "unit": "count", "value": reused_green,
@@ -1387,8 +1405,8 @@ def suite_media_video(prog, raw_dir, quick):
         metrics.append({"name": "exact_seek_max_pts_error_ms", "unit": "ms", "value": round(max(seek_err), 4),
                         "source": "max |landed_pts - target_pts| across EXACT seeks (target <= 33.34 ms / 1 frame)"})
     if sync_ms:
-        metrics.append({"name": "av_sync_error_ms", "unit": "ms", "stats": stats(sync_ms), "raw": raw_rel,
-                        "source": "bench-media-video --csv: |LnvMediaPosition::av_sync_error_ns| during deterministic 60 Hz present"})
+        metrics.append({"name": "av_sync_deterministic_residual_ms", "unit": "ms", "stats": stats(sync_ms), "raw": raw_rel,
+                        "source": "bench-media-video --csv: deterministic manual-clock alignment logic check (|LnvMediaPosition::av_sync_error_ns|; near-zero by construction, not real hardware A/V sync)"})
     metrics.append({"name": "hw_1080p60_h264_1h_sync_p99_ms",
                     "not_measured": "requires 1h physical hardware decode validation (manual, phase4-taskbook T4-MED-02)"})
     return [{
@@ -1397,7 +1415,7 @@ def suite_media_video(prog, raw_dir, quick):
                     "arguments": ["--rounds", str(rounds), "--seeks", str(seeks)]},
         "method": (f"Local royalty-free synthetic AV1 fixtures (av1_bt709_8bit_gop15.ivf & av1_bt601_8bit_gop15.mp4, "
                    f"built-in dav1d 1.5.5 + Render2D YUV shader): {rounds} first-frame opens, {seeks} random EXACT seeks, "
-                   f"and deterministic 60 Hz presentation A/V sync error"),
+                   f"and deterministic manual-clock alignment logic check (real 1h hardware A/V sync is manual)"),
         "metrics": metrics,
     }]
 
@@ -1434,10 +1452,12 @@ def render_md(report):
                 lines.append(f"| {m['name']} | | not measured: {m['not_measured']} | | | | | | |")
             elif "stats" in m:
                 st = m["stats"]
+                src_col = f"{m['source']} ({m['note']})" if m.get("note") else m["source"]
                 lines.append(f"| {m['name']} | {m['unit']} | {st['p50']:.3f} (95% CI {st['p50_ci95'][0]:.3f}–{st['p50_ci95'][1]:.3f}) | "
-                             f"{st['p95']:.3f} | {st['p99']:.3f} | {st['min']:.3f} | {st['max']:.3f} | {st['n']} | {m['source']} |")
+                             f"{st['p95']:.3f} | {st['p99']:.3f} | {st['min']:.3f} | {st['max']:.3f} | {st['n']} | {src_col} |")
             else:
-                lines.append(f"| {m['name']} | {m['unit']} | {m['value']} | | | | | | {m['source']} |")
+                src_col = f"{m['source']} ({m['note']})" if m.get("note") else m["source"]
+                lines.append(f"| {m['name']} | {m['unit']} | {m['value']} | | | | | | {src_col} |")
         lines.append("")
     return "\n".join(lines) + "\n"
 
