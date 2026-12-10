@@ -4,6 +4,19 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-RFC-05：`RFC-0020`（Game2D 核心模块公共 API、Core `lnv_crc32c` 与 `specs/lnvpak-format.md` 草案，分支 `neon/T4-RFC-05-game2d-and-lnvpak`，基于并指向 `main`）
+
+状态：`in progress`（纯文档 RFC 与格式规范草案，状态 `Proposed` / `Draft`，依据已审定的 `ADR-0017`（PR #133）与 `RFC-0018`（PR #134）起草，待 Claude 审定 OQ-1–OQ-4 后转 `Accepted`；未编写实现代码）。
+
+### 做了什么
+- 新增 `specs/lnvpak-format.md`（v1.0 Draft，参照 `specs/lnvlb-format.md`）：定义 64 字节文件头 + 尾置 48 字节/条目排序 TOC + UTF-8 路径池的逐字段小端布局、Castagnoli CRC32C 校验（头/TOC/条目三级）、`compression = 0`（v1 非 0 报 `LNV_ERR_UNSUPPORTED`）、防路径穿越与无重叠校验、以及 `4 GiB` 文件 / `1 GiB` 内存与单条目 / `65,536` 条目 / `512 B` 路径硬上限；
+- 新增 `docs/rfc/0020-game2d-and-lnvpak-api.md`（`T4-RFC-05`）：
+  - **Core CRC32C（`ADR-0017` OQ-3）**：在 `include/lunivect/core/text.h` 新增 `lnv_crc32c` 与流式 `lnv_crc32c_update`，将实现从 `src/layout/binary/` 迁入 `src/core/`，确保 `Game2D` 不依赖 `Layout`；
+  - **Game2D 核心 API（`include/lunivect/game2d.h`）**：固定步长循环 `LnvG2dLoop`、保留 OS 时间戳与帧内多边沿的 `LnvG2dInput`（支持 `RFC-0018` Raw Input 去重开关与 `LNV_EVENT_WINDOW_FOCUS_LOST` 合成释放防卡键）、`Camera2D` / 视差 `Scene` / Sprite / 图集 / 九宫格 / 帧动画 / TileMap / CPU 粒子（全经 `Render2D` 提交，稳态零分配）、AABB/圆/3–16 顶点凸多边形 SAT 碰撞与均匀网格宽相位、`LnvPak` 读写器与 `LnvFileSystem` 适配器、`LnvG2dAssets` 异步按场景组卸载资源管理、以及可选 `LnvG2dSfxPool`（`LNV_HAS_AUDIO`）；
+  - 提出 OQ-1（`modules.json` 为 `game2d` 增可选 `"image"` 边）、OQ-2（`LnvPak` 归属 `Game2D` vs `Core`）、OQ-3（句柄标签段 `0x80–0x8F`）、OQ-4（可选 `LnvG2dSfxPool`）供 Claude 审定。
+
+---
+
 ## 2026-12-10 · Neon · T3-LAY-05：修复 Layout v1 格式化器不幂等缺陷（KI-054，分支 `neon/T3-LAY-05-fix-formatter-idempotence`，基于并指向 `main`）
 
 状态：`in progress`（修复 PR #122 `Fuzz smoke` 捕获的 `fuzz_layout_syntax` 性质 3 格式化器不幂等问题 `KI-054`；先入库 231 B 崩溃样本与最小化单测确认修复前双双失败，修复后本机 `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 均 8/8 语法单测 + 11/11 corpus 回放全绿；Linux/macOS/Android 与 `Fuzz smoke` 待 CI）。
