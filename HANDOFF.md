@@ -6,15 +6,17 @@
 
 ## 2026-12-10 · Neon · T4-RFC-01：`RFC-0016`（Animation 时间线 / Storyboard 公共 API 草案，分支 `neon/T4-RFC-01-animation-timeline`，基于并指向 `neon/T4-POC-01-poc8-raw-input-timestamps`）
 
-状态：`in progress`（纯文档 RFC 草案，状态 `Proposed`，待 Claude 审查与定案 3 项未决问题；未编写实现代码）。
+状态：`in progress`（纯文档 RFC 草案，状态 `Proposed`，已按 Claude 在 PR #126 审查意见的 OQ-1–OQ-3 定案与 3+1 项规范缺口完成修订，待 Claude 复审通过后转为 `Accepted` 并记入 `DECISIONS.md`；未编写实现代码）。
 
 ### 做了什么
-- 新增 `docs/rfc/0016-animation-timeline-api.md`（扩展 `RFC-0010`）：
-  - 定义 `LnvStoryboardBuilder`（可变构建器，`[any-thread]` 单实例同步）→ `LnvStoryboard`（不可变原子引用计数资产，`[any-thread]` 无锁只读与无状态采样 `lnv_storyboard_sample_track`）→ `LnvTimeline`（`LnvAnimDriver` 内生成式句柄，`LNV_HANDLE_TAG_TIMELINE = 0x72u`，`[owner-thread]`）；
-  - 精确定义串行/并行嵌套分组、偏移、`min_duration_ns`、循环/反向/往返、`fill_mode`、局部速率、无限子节点约束与双阶段无闪烁轨道投递（先 `INACTIVE` 清理再 `ACTIVE`/`FILL_*` 更新，同目标确定性后写胜出）；
-  - 精确定义标记事件触发契约（首次 `[0, t0]` + 后续 `(prev, curr]`、反向轮次 $D - t_m$ 映射、跨并行分组按 `(occurrence_time_ns, marker_index)` 排序、每步 256 上限与截断标志、`Seek` 的 `SUPPRESS_MARKERS` / `FIRE_PASSED_MARKERS`、`generation` 跳变抑制历史标记、重入回调中止过时事件）；
-  - 保持 Animation 只依赖 Core、绝不自读系统时钟：复用 `LnvAnimDriver::step_clock` / `is_active` / `next_deadline_ns`，并提议 `lnv_timeline_sync_clock` 供单条 `MANUAL` 时间线独立接入 `LnvAudioPosition` / `LnvClockMap`；
-  - 明确 3 项未决问题（OQ-1 循环大跨步标记上限策略、OQ-2 `reduced_motion` 下非必要时间线标记策略、OQ-3 是否保留 `lnv_timeline_sync_clock`）供 Claude 定案。
+- 新增并修订 `docs/rfc/0016-animation-timeline-api.md`（扩展 `RFC-0010`）：
+  - 定义 `LnvStoryboardBuilder`（可变构建器，`[any-thread]` 单实例同步，跨属主线程要求线程安全 `LnvAllocator`）→ `LnvStoryboard`（不可变原子引用计数资产，`[any-thread]` 无锁只读与无状态采样 `lnv_storyboard_sample_track`）→ `LnvTimeline`（`LnvAnimDriver` 内生成式句柄，`LNV_HANDLE_TAG_TIMELINE = 0x72u`，`[owner-thread]`）；
+  - 精确定义串行/并行嵌套分组、偏移、`min_duration_ns`、循环/反向/往返、`fill_mode`、局部速率、无限子节点约束、窗口末端迭代下标钳位（含 ±1 ns 边界测试）与按解析后 `(target_id, prop_id)` 预计算的双阶段无闪烁轨道仲裁；
+  - 写入 OQ-1–OQ-3 定案与规范补齐：
+    - OQ-1：单步跨循环超 1 周期时跳过中间完整周期、仅触发最后一轮并置 `LNV_TIMELINE_MARKER_COALESCED`，经合并仍超 256 条时保留时间上**最新**的 256 条并在首条事件置 `LNV_TIMELINE_MARKER_TRUNCATED` 与总 `dropped_count`；
+    - OQ-2：`reduced_motion` 下非 `ESSENTIAL` 有限时间线直达终态前按时间序触发全部剩余标记（受 OQ-1 约束）再 `on_complete`；
+    - OQ-3：新增 `LNV_TIMELINE_EXTERNAL_SYNC` 标志显式隔离 `lnv_timeline_sync_clock`（不参与 `step_clock` / `is_active` / `next_deadline_ns`）；
+    - 补齐 `ABSOLUTE_CLOCK` 下 `lnv_timeline_set_speed` 的精确重锚公式与后续 `generation` 跳变语义。
 
 ---
 

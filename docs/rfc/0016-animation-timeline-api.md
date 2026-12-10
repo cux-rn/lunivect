@@ -66,8 +66,8 @@ LNV_INLINE bool lnv_timeline_is_valid(LnvTimeline tl) { return tl.id != 0u; }
 
 | 接口类别 | 线程规则 | 说明 |
 |---|---|---|
-| `LnvStoryboardBuilder` 创建、添加分组/轨道/标记、构建与销毁 | `[any-thread]`（单实例外部同步） | 不绑定 UI 线程，允许在后台加载线程解析/构建 Storyboard 资产（例如读取 Opus/osu! 演出脚本）再交付给属主线程 |
-| `LnvStoryboard` 引用计数与全部只读查询（`retain`/`release`/`duration_ns`/`group_count`/`track_count`/`marker_count`/`marker_info`/`sample_track`） | `[any-thread]` | 构建完成后完全不可变；原子引用计数，纯只读采样零堆分配、无锁 |
+| `LnvStoryboardBuilder` 创建、添加分组/轨道/标记、构建与销毁 | `[any-thread]`（单实例外部同步；跨属主线程使用时要求 `ctx` 分配器线程安全） | 不绑定 UI 线程，允许在后台加载线程解析/构建 Storyboard 资产再交付给属主线程。`LnvContext` 子对象计数为原子操作，默认系统分配器线程安全；若宿主向 `LnvContext` 传入自定义 `LnvAllocator`，按 `include/lunivect/core/alloc.h` 约定，跨线程使用时该分配器必须线程安全 |
+| `LnvStoryboard` 引用计数与全部只读查询（`retain`/`release`/`duration_ns`/`group_count`/`track_count`/`marker_count`/`marker_info`/`sample_track`） | `[any-thread]`（末次 `release` 若跨属主线程，同样要求 `ctx` 分配器线程安全） | 构建完成后完全不可变；原子引用计数，纯只读采样零堆分配、无锁 |
 | `LnvTimeline` 创建、销毁、控制、查询、同步与 `LnvAnimDriver` 推进 | `[owner-thread]` | 与 `LnvAnim` 一致，归属 `driver` 对应的 `ctx` 属主线程；Debug 构建违规返回 `LNV_ERR_WRONG_THREAD` |
 | `on_track_update` / `on_marker` / `on_complete` / `on_cancel` 回调 | `[owner-thread]` | 在 `step_clock` / `sync_clock` / `seek` / `cancel` / `finish` 内于属主线程同步触发。回调内**允许**创建、暂停、恢复、Seek、取消、变速或销毁自身或其他 `LnvTimeline`/`LnvAnim`；**禁止**重入 `lnv_anim_driver_step_clock`、`lnv_anim_driver_step`、`lnv_timeline_sync_clock` 或 `lnv_anim_driver_destroy`（返回 `LNV_ERR_PRECONDITION` 并在 Debug 断言） |
 | 实时音频线程 | **禁止调用本模块任何状态接口** | 音频线程仅发布位置快照（`LnvAudioPosition` / `LnvClockMap`），主线程于帧起点推算 `C(t_present)` 后喂给驱动器 |
@@ -176,7 +176,7 @@ typedef struct LnvTimelineMarkerDesc {
  * @param desc NULL = default root group (PARALLEL, repeat_count=0, NORMAL, FILL_NONE, speed=1.0).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Caller owns `*out_builder`; destroy with lnv_storyboard_builder_destroy before lnv_context_destroy.
- * @thread any-thread (single-caller per instance)
+ * @thread any-thread (single-caller per instance; requires thread-safe ctx allocator if used off owner-thread)
  */
 LNV_API LnvResult lnv_storyboard_builder_create(LnvContext *ctx,
                                                 const LnvStoryboardBuilderDesc *desc,
@@ -186,7 +186,7 @@ LNV_API LnvResult lnv_storyboard_builder_create(LnvContext *ctx,
  * Destroy a storyboard builder (accepts NULL). Does not affect any LnvStoryboard already built.
  * @return None.
  * @ownership Releases `builder`.
- * @thread any-thread (single-caller per instance)
+ * @thread any-thread (single-caller per instance; requires thread-safe ctx allocator if used off owner-thread)
  */
 LNV_API void lnv_storyboard_builder_destroy(LnvStoryboardBuilder *builder);
 
@@ -196,7 +196,7 @@ LNV_API void lnv_storyboard_builder_destroy(LnvStoryboardBuilder *builder);
  * @param out_group_id Required; receives the assigned group ID (>= 1).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (depth/group cap), or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Does not retain `desc`.
- * @thread any-thread (single-caller per instance)
+ * @thread any-thread (single-caller per instance; requires thread-safe ctx allocator if used off owner-thread)
  */
 LNV_API LnvResult lnv_storyboard_builder_add_group(LnvStoryboardBuilder *builder,
                                                    const LnvTimelineGroupDesc *desc,
@@ -208,7 +208,7 @@ LNV_API LnvResult lnv_storyboard_builder_add_group(LnvStoryboardBuilder *builder
  * @param out_track_index Optional; receives the 0-based track index in the built storyboard.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Copies `desc->keyframes`; does not retain caller pointers.
- * @thread any-thread (single-caller per instance)
+ * @thread any-thread (single-caller per instance; requires thread-safe ctx allocator if used off owner-thread)
  */
 LNV_API LnvResult lnv_storyboard_builder_add_track(LnvStoryboardBuilder *builder,
                                                    const LnvTimelineTrackDesc *desc,
@@ -219,7 +219,7 @@ LNV_API LnvResult lnv_storyboard_builder_add_track(LnvStoryboardBuilder *builder
  * @param out_marker_index Optional; receives the 0-based marker registration index.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (invalid UTF-8 or negative time), LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Copies `desc->name`; does not retain caller pointers.
- * @thread any-thread (single-caller per instance)
+ * @thread any-thread (single-caller per instance; requires thread-safe ctx allocator if used off owner-thread)
  */
 LNV_API LnvResult lnv_storyboard_builder_add_marker(LnvStoryboardBuilder *builder,
                                                     const LnvTimelineMarkerDesc *desc,
@@ -233,7 +233,7 @@ LNV_API LnvResult lnv_storyboard_builder_add_marker(LnvStoryboardBuilder *builde
  *         an infinite group, infinite repeat on 0-duration node), LNV_ERR_LIMIT_EXCEEDED (duration overflow),
  *         or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Caller owns one reference to `*out_storyboard`; release with lnv_storyboard_release before lnv_context_destroy.
- * @thread any-thread (single-caller per builder)
+ * @thread any-thread (single-caller per builder; requires thread-safe ctx allocator if used off owner-thread)
  */
 LNV_API LnvResult lnv_storyboard_builder_build(LnvStoryboardBuilder *builder,
                                                LnvStoryboard **out_storyboard);
@@ -241,7 +241,10 @@ LNV_API LnvResult lnv_storyboard_builder_build(LnvStoryboardBuilder *builder,
 /** Increment atomic reference count of `sb` (NULL is a no-op). @thread any-thread */
 LNV_API void lnv_storyboard_retain(LnvStoryboard *sb);
 
-/** Decrement atomic reference count of `sb` and free at zero (NULL is a no-op). @thread any-thread */
+/**
+ * Decrement atomic reference count of `sb` and free at zero (NULL is a no-op).
+ * @thread any-thread (requires thread-safe ctx allocator if final release occurs off owner-thread)
+ */
 LNV_API void lnv_storyboard_release(LnvStoryboard *sb);
 
 /** Total active duration of root group in ns, or LNV_TIMELINE_DURATION_INFINITE (0 if `sb == NULL`). @thread any-thread */
@@ -316,7 +319,10 @@ LNV_API LnvResult lnv_storyboard_sample_track(const LnvStoryboard *sb, uint32_t 
    - **$T$ 有限且 $\tau \ge T$（窗口后，含 $D_{\text{iter}} = 0$ 且 $\tau \ge 0$）**：若 `fill_mode` 为 `FORWARDS` 或 `BOTH`，则 `phase = FILL_FORWARDS`，取末轮终点（末轮正向取 $D_{\text{iter}}$，反向取 `0`）；否则 `phase = INACTIVE`（子树整体跳过）。
    - **$0 \le \tau < T$（有效窗口内）**：`phase = ACTIVE`；令局部累计时间 $u = \tau \cdot \text{speed}$（当 `speed == 1.0f` 时保持精确 `int64_t` 运算，避免小时级时间轴的 `double` 尾数抖动）：
      - 若 $D_{\text{iter}} = \infty$：$\text{iter} = 0,\ t_{\text{local}} = u$；
-     - 若 $D_{\text{iter}} > 0$：$\text{iter} = \lfloor u / D_{\text{iter}} \rfloor$，$\text{rem} = u - \text{iter} \cdot D_{\text{iter}} \in [0, D_{\text{iter}})$；按 `direction` 与 $\text{iter} \bmod 2$ 决定本轮正反向：正向 $t_{\text{local}} = \text{rem}$，反向 $t_{\text{local}} = D_{\text{iter}} - \text{rem}$。
+     - 若 $D_{\text{iter}} > 0$：计算 $\text{iter}_{\text{raw}} = \lfloor u / D_{\text{iter}} \rfloor$。由于 $D_{\text{parent}}$ 经过 `llround` 取整而 $u = \tau \cdot \text{speed}$ 使用浮点乘法，当 $\tau$ 紧贴窗口末端 $T$（例如 $T - 1\,\text{ns}$）时，$\text{iter}_{\text{raw}}$ 可能越界为 $\text{repeat\_count} + 1$。因此对有限 `repeat_count` 必须执行**末端钳位**：
+       - 若 $\text{iter}_{\text{raw}} > \text{repeat\_count}$：钳位 $\text{iter} = \text{repeat\_count}$、$\text{rem} = D_{\text{iter}}$；
+       - 否则：$\text{iter} = \text{iter}_{\text{raw}}$、$\text{rem} = u - \text{iter} \cdot D_{\text{iter}} \in [0, D_{\text{iter}})$；
+       - 按 `direction` 与 $\text{iter} \bmod 2$ 决定本轮正反向：正向 $t_{\text{local}} = \text{rem}$（越界钳位时取 $D_{\text{iter}}$），反向 $t_{\text{local}} = D_{\text{iter}} - \text{rem}$（越界钳位时取 $0$）。
    - 嵌套组合规则：
      - 若祖先分组处于 `INACTIVE`，其所有后代轨道均为 `INACTIVE`；
      - 若祖先分组处于 `FILL_BACKWARDS` / `FILL_FORWARDS`，则以该冻结边界时刻继续向后代求值，后代轨道对外上报的 `phase` 为 `FILL_BACKWARDS` / `FILL_FORWARDS`（除非后代自身在该边界时刻为 `INACTIVE`）。
@@ -340,7 +346,8 @@ typedef struct LnvTimelineTrackEvent {
 
 typedef uint32_t LnvTimelineMarkerFlags;
 #define LNV_TIMELINE_MARKER_REVERSE   0x1u /* Triggered during a reversed iteration of parent_group */
-#define LNV_TIMELINE_MARKER_TRUNCATED 0x2u /* Per-step marker cap reached; dropped_count > 0 */
+#define LNV_TIMELINE_MARKER_TRUNCATED 0x2u /* Per-step 256 cap exceeded; newest 256 kept, set on first event */
+#define LNV_TIMELINE_MARKER_COALESCED 0x4u /* Intermediate complete cycles of a repeating group were skipped */
 
 typedef struct LnvTimelineMarkerEvent {
     LnvTimeline timeline;
@@ -352,7 +359,7 @@ typedef struct LnvTimelineMarkerEvent {
     int64_t occurrence_time_ns;  /* root-timeline time at which this occurrence took place */
     uint32_t iteration;          /* 0-based iteration index of parent_group */
     LnvTimelineMarkerFlags flags;/* LNV_TIMELINE_MARKER_* */
-    uint32_t dropped_count;      /* non-zero only when LNV_TIMELINE_MARKER_TRUNCATED is set */
+    uint32_t dropped_count;      /* set on first delivered event when COALESCED and/or TRUNCATED occurred */
 } LnvTimelineMarkerEvent;
 
 typedef struct LnvTimelineStateEvent {
@@ -365,10 +372,13 @@ typedef void (*LnvTimelineTrackFn)(const LnvTimelineTrackEvent *ev, void *user);
 typedef void (*LnvTimelineMarkerFn)(const LnvTimelineMarkerEvent *ev, void *user);
 typedef void (*LnvTimelineStateFn)(const LnvTimelineStateEvent *ev, void *user);
 
+/* Additional LnvTimelineDesc::flags bit (non-overlapping with LNV_ANIM_* 0x1..0x10) */
+#define LNV_TIMELINE_EXTERNAL_SYNC 0x20u /* Driven exclusively by lnv_timeline_sync_clock; excluded from step_clock / is_active / next_deadline_ns */
+
 typedef struct LnvTimelineDesc {
     uint32_t size;                    /* = sizeof(LnvTimelineDesc) */
-    LnvAnimClock clock;               /* default LNV_ANIM_CLOCK_UI (0) */
-    uint32_t flags;                   /* LNV_ANIM_ESSENTIAL | AUTO_DESTROY | START_PAUSED | ABSOLUTE_CLOCK */
+    LnvAnimClock clock;               /* default LNV_ANIM_CLOCK_UI (0); ignored when LNV_TIMELINE_EXTERNAL_SYNC is set */
+    uint32_t flags;                   /* LNV_ANIM_ESSENTIAL | AUTO_DESTROY | START_PAUSED | ABSOLUTE_CLOCK | LNV_TIMELINE_EXTERNAL_SYNC */
 
     int64_t delay_ns;                 /* >= 0; instance-level initial delay before root t=0 */
     int64_t start_time_ns;            /* used only when LNV_ANIM_ABSOLUTE_CLOCK is set */
@@ -443,15 +453,30 @@ LNV_API LnvResult lnv_timeline_finish(LnvAnimDriver *driver, LnvTimeline tl);
 LNV_API LnvResult lnv_timeline_seek(LnvAnimDriver *driver, LnvTimeline tl, int64_t local_time_ns,
                                     LnvTimelineSeekMode seek_mode);
 
-/** Change instance-level playback speed (> 0, finite) without discontinuous jump. @thread owner-thread */
+/**
+ * Change instance-level playback speed (> 0, finite) without discontinuous jump in local time.
+ * - Relative timelines preserve current local elapsed time and continue advancing at `new_speed`.
+ * - LNV_ANIM_ABSOLUTE_CLOCK timelines define scaled elapsed time as
+ *     `t_elapsed = (clock_time_ns - start_time_ns) * speed` (with `t_root = t_elapsed - delay_ns`).
+ *   If at least one clock sample `t_now` has been observed, `start_time_ns` is re-anchored to
+ *     `start_time_ns' = t_now - llround(((double)(t_now - start_time_ns) * (double)old_speed) / (double)new_speed)`
+ *   so `t_elapsed` stays continuous at `t_now`; subsequent `generation` jumps evaluate against this
+ *   re-anchored `start_time_ns'` and `new_speed`. If no clock sample has been observed yet, `speed`
+ *   updates directly without altering `start_time_ns`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @thread owner-thread
+ */
 LNV_API LnvResult lnv_timeline_set_speed(LnvAnimDriver *driver, LnvTimeline tl, float speed);
 
 /**
- * Drive a single LNV_ANIM_CLOCK_MANUAL timeline directly from an external clock observation
+ * Drive a single LNV_TIMELINE_EXTERNAL_SYNC timeline directly from an external clock observation
  * `(time_ns, generation)` — e.g. `lnv_audio_position_at(&pos, t_present)` and `pos.generation` —
  * without advancing other timelines on `driver` and without Animation reading any OS/audio clock.
- * - Returns LNV_ERR_PRECONDITION if `tl` is not bound to LNV_ANIM_CLOCK_MANUAL, or if called
- *   reentrantly from inside a driver callback.
+ * - Returns LNV_ERR_PRECONDITION if `tl` was not created with LNV_TIMELINE_EXTERNAL_SYNC, or if
+ *   called reentrantly from inside a driver callback.
+ * - Timelines with LNV_TIMELINE_EXTERNAL_SYNC never participate in `lnv_anim_driver_step_clock`,
+ *   `lnv_anim_driver_is_active`, or `lnv_anim_driver_next_deadline_ns` (the external-clock caller
+ *   owns frame scheduling).
  * - Follows the exact same monotonic-within-generation and discontinuity-on-generation-change rules
  *   as `lnv_anim_driver_step_clock` (ABSOLUTE_CLOCK jumps cleanly and suppresses skipped markers).
  * @return LNV_OK, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION.
@@ -474,45 +499,47 @@ LNV_API uint32_t lnv_anim_driver_timeline_count(const LnvAnimDriver *driver);
 
 #### 6.1 双阶段轨道投递与同目标确定性仲裁
 
-单个 `step_clock` / `sync_clock` / `seek` 对每条 `LnvTimeline` 执行确定性三阶段投递：
-1. **阶段 1（轨道退出清理）**：对本步从 `ACTIVE` / `FILL_*` 转为 `INACTIVE` 的轨道，按 `track_index` 升序调用 `on_track_update`（`phase = LNV_TIMELINE_TRACK_INACTIVE`），**前提是同一 Storyboard 中没有其他轨道在本步正以 `ACTIVE` / `FILL_*` 驱动相同的 `(target_slot, prop_id)`**（避免串行衔接两段同属性轨道在切换瞬间产生闪烁或误清）；
-2. **阶段 2（轨道值更新）**：对本步处于 `ACTIVE` / `FILL_*` 且阶段或采样值相对上次投递发生变化的轨道，按 `track_index` 升序调用 `on_track_update`。多条轨道同时覆盖同一 `(target_slot, prop_id)` 时，较大的 `track_index` 后写生效（确定性后写胜出）；
+单个 `step_clock` / `sync_clock` / `seek` 对每条 `LnvTimeline` 执行确定性三阶段投递；**同目标仲裁一律以实例化后解析出的 `(target_id, prop_id)` 为键**（而非资产内的 `(target_slot, prop_id)`，因为不同 `target_slot` 可能在 `target_ids[]` 或 `default_target_id` 中映射到同一 `target_id`）：
+1. **阶段 1（轨道退出清理）**：对本步从 `ACTIVE` / `FILL_*` 转为 `INACTIVE` 的轨道，按 `track_index` 升序调用 `on_track_update`（`phase = LNV_TIMELINE_TRACK_INACTIVE`），**前提是同一 `LnvTimeline` 实例中没有其他轨道在本步正以 `ACTIVE` / `FILL_*` 驱动相同的解析后 `(target_id, prop_id)`**（避免串行衔接或跨槽映射到同一目标的轨道在切换瞬间产生闪烁或误清）；
+2. **阶段 2（轨道值更新）**：对本步处于 `ACTIVE` / `FILL_*` 且阶段或采样值相对上次投递发生变化的轨道，按 `track_index` 升序调用 `on_track_update`。多条轨道同时覆盖同一解析后 `(target_id, prop_id)` 时，较大的 `track_index` 后写生效（确定性后写胜出）；
 3. **阶段 3（标记与终态回调）**：按严格时间序投递本步跨越的标记事件 `on_marker`，随后若本步进入 `FINISHED` 则投递一次 `on_complete`（若置 `LNV_ANIM_AUTO_DESTROY`，在本步结束时延迟回收句柄并释放 `LnvStoryboard` 引用）。
 
 **重入中止规则**：在阶段 1–3 的任一回调中，若用户对该同一 `LnvTimeline` 调用了 `cancel`、`finish`、`destroy`、`play` 或 `seek`，驱动器立即中止本步剩余的排队回调（`seek` 自身已同步投递新位置结果），绝不投递过时事件。
 
-#### 6.2 标记事件精确触发契约（正常推进、循环、反向、变速、Seek 与 `generation` 跳变）
+#### 6.2 标记事件精确触发契约（正常推进、循环合并、反向、最新 256 截断、Seek 与 `generation` 跳变）
 
 1. **区间划分（不漏不重）**：
    - 首次进入有效窗口（从 `IDLE` / `DELAYED` 首次推进到根局部时刻 $t_0 \ge 0$）：触发所有发生时刻落在**闭区间** $[0, t_0]$ 内的标记（确保 `time_ns == 0` 的起始标记必定触发）；
    - 后续同 `generation` 正常推进（$t_{\text{prev}} \to t_{\text{curr}},\ t_{\text{curr}} > t_{\text{prev}}$）：触发所有发生时刻落在**半开区间** $(t_{\text{prev}}, t_{\text{curr}}]$ 内的标记；
    - $t_{\text{curr}} == t_{\text{prev}}$（如媒体暂停或时钟未前进）不重复触发任何标记。
-2. **嵌套反向/往返与循环映射**：
+2. **嵌套反向/往返、跨周期合并（`COALESCED`）与最新 256 截断（`TRUNCATED`）**：
    - 对于处在反向轮次（`REVERSE` 或 `ALTERNATE` 的反向轮）且单轮时长为 $D$ 的分组，其局部时刻 $t_m \in [0, D]$ 的标记在该轮次内的实际发生偏移为 $D - t_m$，投射到根时间轴后置 `LNV_TIMELINE_MARKER_REVERSE`；
-   - 跨多个平行子分组的所有命中标记先收集至固定栈/驱动器暂存区（容量 `LNV_TIMELINE_MAX_MARKERS_PER_STEP = 256`），按 `(occurrence_time_ns 升序, marker_index 升序)` 排序后投递；
-   - 若单步跨度极大导致命中数超过 256，保留最早的 256 条，在最后一条置 `LNV_TIMELINE_MARKER_TRUNCATED` 并把未投递条数写入 `dropped_count`（详见未决问题 OQ-1）。
+   - **周期合并（`LNV_TIMELINE_MARKER_COALESCED`）**：若单步在某个重复分组内的跨度超过 1 个完整周期（$u_{\text{end}} - u_{\text{start}} > D_{\text{iter}}$），驱动器跳过所有中间完整周期，**仅收集并触发最终落入的那一轮次内的标记**；所有被跳过轮次中未触发的标记发生次数计入本步 `dropped_count`，并在该分组发出的标记与本步首条投递标记上置 `LNV_TIMELINE_MARKER_COALESCED`；
+   - **最新 256 截断（`LNV_TIMELINE_MARKER_TRUNCATED`）**：经周期合并后，所有平行分组命中的标记汇入固定 256 槽暂存缓冲（零堆分配）。若总数仍超过 `LNV_TIMELINE_MAX_MARKERS_PER_STEP = 256`，则丢弃较旧的条目、**保留时间上最新的 256 条**（按 `(occurrence_time_ns, marker_index)` 比较），被丢弃的条数累加至 `dropped_count`；
+   - 最终将保留的标记按 `(occurrence_time_ns 升序, marker_index 升序)` 严格有序投递；若本步发生过周期合并或 256 截断，在**第一条**投递的标记事件上设置 `dropped_count`（总省略条数）以及对应的 `LNV_TIMELINE_MARKER_COALESCED` / `LNV_TIMELINE_MARKER_TRUNCATED` 标志。
 3. **Seek 与 `generation` 不连续跳变**：
    - `lnv_timeline_seek(..., LNV_TIMELINE_SEEK_SUPPRESS_MARKERS)`：立即按新位置重算全部轨道，将标记游标置为 `local_time_ns`（含），**不触发**被跳过的标记；
-   - `lnv_timeline_seek(..., LNV_TIMELINE_SEEK_FIRE_PASSED_MARKERS)`：仅在前向 Seek（`new_t > old_t`）时触发 `(old_t, new_t]` 内标记；后向 Seek（`new_t <= old_t`）永不逆向触发历史标记，仅重置游标到 `new_t`；
+   - `lnv_timeline_seek(..., LNV_TIMELINE_SEEK_FIRE_PASSED_MARKERS)`：仅在前向 Seek（`new_t > old_t`）时触发 `(old_t, new_t]` 内标记（同样受上述周期合并与最新 256 截断规则约束）；后向 Seek（`new_t <= old_t`）永不逆向触发历史标记，仅重置游标到 `new_t`；
    - `step_clock` / `sync_clock` 收到 `generation != last_generation`：
-     - 带 `LNV_ANIM_ABSOLUTE_CLOCK` 的时间线：等价于按新位置 `time_ns - start_time_ns` 执行 `SUPPRESS_MARKERS` 跳转（`< 0` 时回到 `DELAYED` 并按 `fill_mode` 处理），不误触发历史标记，恢复播放后从新游标起精确触发后续标记；
+     - 带 `LNV_ANIM_ABSOLUTE_CLOCK` 的时间线：按当前有效的 `start_time_ns`（若调用过 `lnv_timeline_set_speed` 则为重锚后的 `start_time_ns'`）与 `speed` 计算新位置 `(time_ns - start_time_ns) * speed - delay_ns`，等价执行 `SUPPRESS_MARKERS` 跳转（`< 0` 时回到 `DELAYED` 并按 `fill_mode` 处理），不误触发历史标记，恢复播放后从新游标起精确触发后续标记；
      - 相对时间线（无 `ABSOLUTE_CLOCK`）：与 `RFC-0010` 一致平滑重锚（`anchor += time_ns - last_time_ns`），不跳变、不误触发标记。
 
 #### 6.3 减少动画偏好（`reduced_motion`）与帧调度联动
 
 1. **减少动画偏好**：
    - 带 `LNV_ANIM_ESSENTIAL` 的时间线不受影响，正常推进；
-   - 不带 `LNV_ANIM_ESSENTIAL` 的**有限时长**时间线在下一步推进时等效时长为 0，直接跳转至终态投递终值并触发 `on_complete`（默认不触发中间装饰性标记，见 OQ-2）；
+   - 不带 `LNV_ANIM_ESSENTIAL` 的**有限时长**时间线在下一步推进时等效时长为 0，直接跳转至终态投递终值，**将当前游标至终态之间所有剩余未触发的标记按时间顺序全部触发（受 §6.2 周期合并与最新 256 截断规则约束）**，随后触发一次 `on_complete`（确保无障碍设置只改变视觉过渡，不破坏依赖标记的业务逻辑）；
    - 不带 `LNV_ANIM_ESSENTIAL` 的**无限时长**时间线在 `reduced_motion == true` 时冻结在初始采样点（`t = 0`），不计入 `lnv_anim_driver_is_active`。
 2. **帧调度（`09-frame-scheduling.md`）**：
-   - `lnv_anim_driver_is_active(driver, clock)` 在该时钟槽存在至少一条 `RUNNING` 的 `LnvAnim` 或 `LnvTimeline` 时返回 `true`（`DELAYED` / `PAUSED` / `FINISHED` 均不算活跃）；
-   - `lnv_anim_driver_next_deadline_ns(driver, clock)` 同时纳入 `LnvAnim` 与 `LnvTimeline` 的延迟唤醒截止时刻，确保纯延迟 Storyboard 在 `ON_DEMAND` 模式下零空转休眠。
+   - 带 `LNV_TIMELINE_EXTERNAL_SYNC` 的时间线一律不计入 `lnv_anim_driver_is_active` 与 `lnv_anim_driver_next_deadline_ns`（由驱动其外部时钟的调用方自行管理帧调度）；
+   - 其余绑定到时钟槽的 `LnvTimeline`：`lnv_anim_driver_is_active(driver, clock)` 在该时钟槽存在至少一条 `RUNNING` 的 `LnvAnim` 或非 `EXTERNAL_SYNC` 的 `LnvTimeline` 时返回 `true`（`DELAYED` / `PAUSED` / `FINISHED` 均不算活跃）；
+   - `lnv_anim_driver_next_deadline_ns(driver, clock)` 同时纳入 `LnvAnim` 与非 `EXTERNAL_SYNC` 的 `LnvTimeline` 的延迟唤醒截止时刻，确保纯延迟 Storyboard 在 `ON_DEMAND` 模式下零空转休眠。
 
 #### 6.4 稳态零堆分配契约
 
-- `lnv_timeline_create` 时一次性预分配实例槽、目标绑定数组拷贝与每轨道状态数组（`prev_phase` + `prev_value`）；
-- 驱动器内部维护可复用的暂存缓冲（步进句柄列表、延迟销毁列表、256 槽标记排序缓冲）；
-- 稳态推进（`step_clock`、`sync_clock`、`seek`、循环回绕、标记投递、状态切换与 `AUTO_DESTROY` 延迟回收）**严格 0 次堆分配**。
+- `lnv_timeline_create` 时一次性预分配实例槽、目标绑定数组拷贝、每轨道状态数组（`prev_phase` + `prev_value`）以及**按解析后 `(target_id, prop_id)` 预计算好的同目标仲裁分组表与活跃位图**；
+- 驱动器内部维护可复用的暂存缓冲（步进句柄列表、延迟销毁列表、256 槽最新标记环形/排序缓冲）；
+- 稳态推进（`step_clock`、`sync_clock`、`seek`、循环回绕与合并、标记投递、状态切换与 `AUTO_DESTROY` 延迟回收）**严格 0 次堆分配**。
 
 ---
 
@@ -525,7 +552,7 @@ if (lnv_audio_stream_position(stream, &pos) == LNV_OK) {
     if (pos.state == LNV_AUDIO_STREAM_PLAYING || pos.state == LNV_AUDIO_STREAM_DRAINING) {
         int64_t content_ns = lnv_audio_position_at(&pos, frame_t_present_ns);
         lnv_anim_driver_step_clock(driver, LNV_ANIM_CLOCK_CONTENT, content_ns, pos.generation);
-        /* Or for an independent manual-clock storyboard:
+        /* Or for an independent LNV_TIMELINE_EXTERNAL_SYNC storyboard:
          * lnv_timeline_sync_clock(driver, tl, content_ns, pos.generation); */
     }
 }
@@ -559,32 +586,29 @@ if (lnv_audio_stream_position(stream, &pos) == LNV_OK) {
 
 ## 测试计划（供 `T4-ANIM-02` 实施）
 
-1. **嵌套编排与时间数学**：3 层嵌套 `SERIAL` / `PARALLEL` 组合（含 `offset_ns`、`min_duration_ns`、`repeat_count`、`REVERSE`/`ALTERNATE`/`ALTERNATE_REVERSE`、分组局部 `speed` 0.5×/2.0×、`FILL_*`），与独立参考求值器及 `lnv_storyboard_sample_track` 比对误差 `< 1e-5`。
+1. **嵌套编排、时间数学与末端 ±1 ns 边界**：3 层嵌套 `SERIAL` / `PARALLEL` 组合（含 `offset_ns`、`min_duration_ns`、`repeat_count`、`REVERSE`/`ALTERNATE`/`ALTERNATE_REVERSE`、分组局部非整倍 `speed` 如 `0.3×`/`0.5×`/`1.7×`/`2.0×`、`FILL_*`），与独立参考求值器及 `lnv_storyboard_sample_track` 比对误差 `< 1e-5`；专门覆盖每个分组/轨道活跃窗口末端 **±1 ns**（`start - 1`、`start`、`start + 1`、`end - 1`、`end`、`end + 1`）的边界钳位测试，验证正向/反向轮次末端不越界跳回。
 2. **跨刷新率一致性**：同一 3 层 Storyboard 分别按 60 Hz、144 Hz、240 Hz 推进至同一时刻，所有轨道采样值差 `< 1e-5`，触发的标记序列完全一致（不漏不重）。
-3. **1 000 次随机 Seek 与 `generation` 跳变**：构造带 20 条轨道与 50 个嵌套标记的 `LNV_ANIM_CLOCK_CONTENT` + `ABSOLUTE_CLOCK` Storyboard，随机执行 1 000 次前/后 Seek 与 `generation+1` 跳变，验证：
+3. **1 000 次随机 Seek、`ABSOLUTE_CLOCK` 变速重锚与跨槽同目标仲裁**：构造带 20 条轨道与 50 个嵌套标记的 `LNV_ANIM_CLOCK_CONTENT` + `ABSOLUTE_CLOCK` Storyboard，随机执行 1 000 次前/后 Seek 与 `generation+1` 跳变，验证：
    - 每次跳变后所有活跃轨道值与 `lnv_storyboard_sample_track` 精确一致；
-   - 离场 `FILL_NONE` 轨道收到一次 `INACTIVE` 清理且串行同目标轨道无闪烁；
+   - 离场 `FILL_NONE` 轨道收到一次 `INACTIVE` 清理；不同 `target_slot` 经 `target_ids[]` 映射到**同一解析后 `(target_id, prop_id)`** 的串行/重叠轨道无误清、无闪烁且按 `track_index` 后写胜出；
+   - `ABSOLUTE_CLOCK` 中途调用 `lnv_timeline_set_speed` 无值跳变，且随后 `generation+1` 跳变按重锚后的 `start_time_ns'` 精确求值；
    - `SUPPRESS_MARKERS` 与 `generation` 跳变绝不误触发历史标记；恢复单调推进后后续标记精确触发。
-4. **标记顺序、反向与截断保护**：验证平行分组跨步命中按 `(occurrence_time_ns, marker_index)` 严格有序；验证反向轮次标记在 $D - t_m$ 触发并带 `LNV_TIMELINE_MARKER_REVERSE`；验证超高频循环大跨步触发 256 上限与 `LNV_TIMELINE_MARKER_TRUNCATED` + `dropped_count`。
-5. **稳态零堆分配**：预热后用 `LnvTrackingAllocator` 连续推进 **10 000 帧**（覆盖多轨道求值、循环回绕、标记投递、Seek 与 `AUTO_DESTROY` 句柄槽复用），断言推进期间 `alloc_count` 增量为 **0**，全部销毁后 `live_bytes == 0` 且 `lnv_context_live_objects == 0`。
-6. **重入、减少动画、帧调度与安全边界**：
+4. **标记顺序、反向、跨周期合并与最新 256 截断**：验证平行分组跨步命中按 `(occurrence_time_ns, marker_index)` 严格有序；验证反向轮次标记在 $D - t_m$ 触发并带 `LNV_TIMELINE_MARKER_REVERSE`；验证高频循环单步跨越 100 轮时跳过中间完整周期、仅触发最后一轮标记并置 `LNV_TIMELINE_MARKER_COALESCED` + 精确 `dropped_count`；验证单步合并后仍超 256 条时保留**最新的 256 条**按升序投递，且在**第一条**上设置 `LNV_TIMELINE_MARKER_TRUNCATED` 与 `dropped_count`。
+5. **稳态零堆分配**：预热后用 `LnvTrackingAllocator` 连续推进 **10 000 帧**（覆盖多轨道求值、跨槽同目标仲裁、循环合并、最新 256 标记截断、Seek 与 `AUTO_DESTROY` 句柄槽复用），断言推进期间 `alloc_count` 增量为 **0**，全部销毁后 `live_bytes == 0` 且 `lnv_context_live_objects == 0`。
+6. **重入、`EXTERNAL_SYNC`、减少动画、帧调度与安全边界**：
    - 回调内 `cancel`/`seek`/`destroy`/`create` 无 UAF，且中止同时间线后续过时回调；回调内重入 `step_clock`/`sync_clock` 返回 `LNV_ERR_PRECONDITION`；
-   - `reduced_motion = true` 对有限/无限/带 `ESSENTIAL` 时间线行为符合契约；
-   - `is_active` 与 `next_deadline_ns` 与 `DELAYED` / `PAUSED` / 无限非必要时间线一致；
+   - `LNV_TIMELINE_EXTERNAL_SYNC` 时间线不响应任何 `step_clock`、不计入 `is_active`/`next_deadline_ns`、仅接受 `lnv_timeline_sync_clock`；非 `EXTERNAL_SYNC` 时间线调 `sync_clock` 返回 `LNV_ERR_PRECONDITION`；
+   - `reduced_motion = true` 时非 `ESSENTIAL` 有限时间线直达终态前按时间序触发全部剩余标记（受 `COALESCED`/最新 256 规则约束）再 `on_complete`；`ESSENTIAL` 正常推进；无限非必要时间线冻结在 `t = 0` 且 `is_active == false`；
+   - `is_active` 与 `next_deadline_ns` 与 `DELAYED` / `PAUSED` / `EXTERNAL_SYNC` 行为一致；
    - 构建器硬上限（深度 > 16、分组 > 256、轨道 > 4096、标记 > 4096、名称 > 128 B、非末尾无限子节点在 `SERIAL`、无限分组重复/反向、0 时长无限重复、时长溢出）全部返回预期错误码；
    - 跨线程构建 + 属主线程播放 + 多线程并发 `retain`/`release`/`sample_track` 通过 TSan；
    - C17 / C++17 双编译（`cpp.headers`）与 `shared.exports` 通过。
 
 ---
 
-## 未决问题（请审查者定案）
+## 审查定案记录（2026-12-10，Claude，待复审转 Accepted）
 
-1. **OQ-1（单步跨越多轮循环的标记上限策略）**：当单次 `step_clock` 跨度极大、跨越同一高频循环分组的大量轮次时：
-   - **建议方案 A**：按时间顺序逐次触发，受 `LNV_TIMELINE_MAX_MARKERS_PER_STEP = 256` 硬上限保护，超出部分截断并在最后一条事件置 `LNV_TIMELINE_MARKER_TRUNCATED` + `dropped_count`（保证零堆分配与 DoS 安全）；
-   - **备选方案 B**：若单步跨度超过某重复分组的 1 个完整周期，跳过中间完整周期，只触发最终落入那一轮的标记。
-2. **OQ-2（`reduced_motion` 下非 `ESSENTIAL` 有限时间线的标记策略）**：当 `reduced_motion == true` 且非必要有限时间线一步直达终态时：
-   - **建议方案 A**：抑制中间装饰性标记，仅投递最终轨道值并触发 `on_complete`；需要必达的业务标记所在时间线由调用方显式标为 `LNV_ANIM_ESSENTIAL`；
-   - **备选方案 B**：将所有未触发标记按时间序一次性触发完毕后再 `on_complete`。
-3. **OQ-3（单时间线外部时钟接口 `lnv_timeline_sync_clock`）**：
-   - **建议方案 A**：提供 `lnv_timeline_sync_clock(driver, tl, time_ns, generation)`（仅允许对 `LNV_ANIM_CLOCK_MANUAL` 时间线调用），便于同一 `LnvAnimDriver` 上同时驱动多路独立内容时钟（如多播放器或 Studio 局部擦洗）而无需额外创建驱动器；
-   - **备选方案 B**：仅保留驱动器级 4 槽 `lnv_anim_driver_step_clock`，多内容时钟场景由调用方各自创建独立 `LnvAnimDriver`。
+1. **OQ-1（单步跨越多轮循环的标记上限策略）**：采用 **B + A 组合，截断时保留最新 256 条**。单步跨过某重复分组 1 个完整周期以上时跳过中间完整周期、仅触发最后一轮标记并置 `LNV_TIMELINE_MARKER_COALESCED`；合并后仍超过 256 条时用固定 256 槽零分配缓冲保留时间上最新的 256 条按升序投递，在第一条事件上设置 `LNV_TIMELINE_MARKER_TRUNCATED`（及/或 `COALESCED`）与总 `dropped_count`。
+2. **OQ-2（`reduced_motion` 下非 `ESSENTIAL` 有限时间线的标记策略）**：采用 **方案 B**。直达终态时剩余未触发标记按时间顺序全部触发（受 OQ-1 合并与最新 256 约束）后再 `on_complete`，确保无障碍设置只影响视觉而不改变依赖标记的业务逻辑。
+3. **OQ-3（单时间线外部时钟接口 `lnv_timeline_sync_clock`）**：采用 **方案 A + 显式标志 `LNV_TIMELINE_EXTERNAL_SYNC`**。仅带该标志的时间线接受 `sync_clock` 且不参与任何 `step_clock` / `is_active` / `next_deadline_ns`，杜绝与 `step_clock(MANUAL)` 双重推进冲突。
+4. **规范缺口补齐**：补齐窗口末端迭代下标钳位及 ±1 ns 边界测试、按解析后 `(target_id, prop_id)` 预计算同目标仲裁、`ABSOLUTE_CLOCK` 下 `lnv_timeline_set_speed` 重锚公式与后续 `generation` 跳变语义，以及 `LnvStoryboardBuilder`/`LnvStoryboard` 跨线程使用对线程安全 `LnvAllocator` 的前提声明。
