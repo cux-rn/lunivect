@@ -463,8 +463,30 @@ static void test_clock_map_reset_and_jump(void)
     LNV_CHECK_EQ_U64(m.rejected_count_, 1);
 }
 
+/* KI-058: short sleeps must not snap to the default 15.625 ms Windows timer tick. */
+static void test_short_sleep_resolution(void)
+{
+    int64_t samples[7];
+    int i, j;
+    lnv_sleep_ns(1 * LNV_NS_PER_MS); /* warm up */
+    for (i = 0; i < 7; ++i) {
+        int64_t t0 = lnv_time_now_ns();
+        lnv_sleep_ns(1 * LNV_NS_PER_MS);
+        samples[i] = lnv_time_now_ns() - t0;
+    }
+    for (i = 1; i < 7; ++i) {
+        int64_t v = samples[i];
+        for (j = i - 1; j >= 0 && samples[j] > v; --j) samples[j + 1] = samples[j];
+        samples[j + 1] = v;
+    }
+    /* Median of 1 ms sleeps: must actually sleep (>= 0.5 ms) and stay well below 15.6 ms (< 8 ms). */
+    LNV_CHECK(samples[3] >= 500000ll);
+    LNV_CHECK(samples[3] < 8 * LNV_NS_PER_MS);
+}
+
 LNV_TEST_SUITE(time) = {
     {"time.monotonic", test_monotonic},
+    {"time.short_sleep_resolution", test_short_sleep_resolution},
     {"time.clock_map_drift_and_jitter", test_clock_map_drift_and_jitter},
     {"time.clock_map_reset_and_jump", test_clock_map_reset_and_jump},
 };
