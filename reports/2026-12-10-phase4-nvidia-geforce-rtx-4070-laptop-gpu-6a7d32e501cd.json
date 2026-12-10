@@ -1,0 +1,462 @@
+{
+ "schema_version": 1,
+ "generator": {
+  "tool": "tools/bench/bench.py",
+  "arguments": [
+   "--build-dir",
+   "build/win-msvc-release",
+   "--out",
+   "reports",
+   "--suites",
+   "lspinc,g2drhythm,mediavideo"
+  ],
+  "quick": false
+ },
+ "created_utc": "2026-12-10T16:23:03Z",
+ "environment": {
+  "hardware": {
+   "cpu": {
+    "value": "Intel(R) Core(TM) i7-14650HX",
+    "source": "Win32_Processor"
+   },
+   "cpu_cores": {
+    "value": "16 cores / 24 threads",
+    "source": "Win32_Processor"
+   },
+   "memory": {
+    "value": "64 GiB, 5600 MT/s",
+    "source": "Win32_PhysicalMemory"
+   },
+   "gpus": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "virtual_display_adapters": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "storage": {
+    "value": [
+     "CT1000P3PSSD8 (SSD)",
+     "Samsung SSD 990 PRO 2TB (SSD)"
+    ],
+    "source": "MSFT_PhysicalDisk"
+   },
+   "device": {
+    "value": "THUNDEROBOT R16",
+    "source": "Win32_ComputerSystem"
+   },
+   "core_types": {
+    "not_measured": "P/E core split needs GetLogicalProcessorInformationEx (EfficiencyClass); not read yet"
+   }
+  },
+  "display": {
+   "modes": {
+    "value": [
+     "NVIDIA GeForce RTX 4070 Laptop GPU: 2560x1600 @ 165 Hz"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "scale": {
+    "value": "100%",
+    "source": "GetDpiForSystem"
+   },
+   "render_gpu_vs_output_gpu": {
+    "not_measured": "needs DXGI adapter/output enumeration inside the app; not reported yet"
+   },
+   "mux_direct_mode": {
+    "not_measured": "not exposed by a public API; enter by hand"
+   },
+   "vrr": {
+    "not_measured": "not queried yet (DXGI_FEATURE_PRESENT_ALLOW_TEARING is a capability, not the setting)"
+   },
+   "hdr": {
+    "not_measured": "not queried yet (IDXGIOutput6::GetDesc1 color space)"
+   }
+  },
+  "software": {
+   "os": {
+    "value": "Microsoft Windows 11 家庭版 中文版 10.0.26300",
+    "source": "Win32_OperatingSystem"
+   },
+   "power_plan": {
+    "value": "a9932169-f1fb-4dff-9034-fe1c4ca1886e  (高性能)",
+    "source": "powercfg /getactivescheme"
+   },
+   "on_ac_power": {
+    "value": true,
+    "source": "Win32_Battery.BatteryStatus (2 = AC)"
+   },
+   "gpu_driver": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "top_processes": {
+    "value": [
+     "System Idle Process 2245.4%",
+     "(other) 23.1%",
+     "msedgewebview2.exe 17.7%",
+     "msedgewebview2.exe 9.5%",
+     "svchost.exe 5.9%",
+     "System 5.5%",
+     "(other) 4.8%",
+     "NVDisplay.Container.exe 4.4%",
+     "dwm.exe 4.4%",
+     "(other) 2.1%",
+     "(other) 1.6%",
+     "(other) 1.1%",
+     "(other) 1.1%",
+     "(other) 1.1%",
+     "svchost.exe 1.1%",
+     "(other) 0.5%",
+     "(other) 0.5%",
+     "(other) 0.5%",
+     "SearchIndexer.exe 0.5%",
+     "(other) 0.5%"
+    ],
+    "source": "psutil, 1 s CPU sample; names of programs other than operating-system and GPU-driver processes are reported as '(other)'"
+   }
+  },
+  "build": {
+   "commit": {
+    "value": "6a7d32e501cde6d94f3742afdc1292dc5e936aad",
+    "source": "git rev-parse HEAD"
+   },
+   "compiler": {
+    "value": "MSVC 19.44.35222.0",
+    "source": "CMakeFiles/*/CMakeCCompiler.cmake"
+   },
+   "build_type": {
+    "value": "Release",
+    "source": "CMakeCache.txt"
+   },
+   "c_flags": {
+    "value": "/DWIN32 /D_WINDOWS /O2 /Ob2 /DNDEBUG",
+    "source": "CMakeCache.txt (plus lnv_apply_defaults in cmake/LunivectCompilerOptions.cmake)"
+   },
+   "modules": {
+    "value": [
+     "animation",
+     "app",
+     "audio",
+     "core",
+     "game2d",
+     "gpu",
+     "image",
+     "layout",
+     "media",
+     "platform",
+     "render2d",
+     "text",
+     "ui"
+    ],
+    "source": "CMakeCache.txt LNV_ENABLE_*"
+   },
+   "gpu_backends": {
+    "value": [
+     "d3d11",
+     "vulkan"
+    ],
+    "source": "CMakeCache.txt LNV_GPU_*"
+   },
+   "lto": {
+    "value": false,
+    "source": "CMakeCache.txt CMAKE_INTERPROCEDURAL_OPTIMIZATION"
+   }
+  },
+  "run": {
+   "backend": {
+    "value": "D3D11",
+    "source": "default offscreen backend of Phase 4 suites (B-LSP-INC is CPU-only)"
+   },
+   "rasterizer": {
+    "value": "hardware",
+    "source": "--software flag"
+   },
+   "present_mode": {
+    "not_measured": "offscreen render target / headless LSP (no swapchain)"
+   },
+   "frames_in_flight": {
+    "value": 2,
+    "source": "LnvGpuDeviceDesc default"
+   },
+   "window": {
+    "value": "offscreen 1280x720 (B-G2D-RHYTHM) / 128x64 (B-MEDIA-VIDEO) / headless (B-LSP-INC)",
+    "source": "Phase 4 suite defaults"
+   }
+  }
+ },
+ "suites": [
+  {
+   "id": "B-LSP-INC",
+   "subject": {
+    "program": "bench-lsp-inc",
+    "path": "bench-lsp-inc.exe",
+    "arguments": [
+     "--lines",
+     "10000",
+     "--warmup",
+     "5",
+     "--edits",
+     "50"
+    ]
+   },
+   "method": "lnvl-ls incremental single-character textDocument/didChange edits in a 10000-line .lnvl document (target <= 20 ms Release), measuring full parse + semantic analysis + publishDiagnostics emission; 5 warm-up + 50 measured edits",
+   "metrics": [
+    {
+     "name": "incremental_diag_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 50,
+      "min": 14.8907,
+      "p50": 15.4572,
+      "p95": 19.99693,
+      "p99": 20.532901,
+      "max": 20.8833,
+      "mean": 15.999274,
+      "stdev": 1.562968,
+      "p50_ci95": [
+       15.3426,
+       15.618429
+      ]
+     },
+     "raw": "2026-12-10-phase4-nvidia-geforce-rtx-4070-laptop-gpu-6a7d32e501cd/bench-lsp-inc.csv",
+     "source": "bench-lsp-inc --csv: didChange -> publishDiagnostics (10000 lines, target <= 20 ms)"
+    },
+    {
+     "name": "initial_open_diag_ms",
+     "unit": "ms",
+     "value": 17.2391,
+     "source": "bench-lsp-inc --csv: initial full textDocument/didOpen (10000 lines)"
+    },
+    {
+     "name": "last_edit_reused_green_nodes",
+     "unit": "count",
+     "value": 3250,
+     "source": "LnvlIncrementalStats::cst_reused_green_nodes on last incremental edit"
+    },
+    {
+     "name": "last_edit_reused_tokens",
+     "unit": "count",
+     "value": 157439,
+     "source": "LnvlIncrementalStats::lex_reused_prefix_tokens + lex_reused_suffix_tokens on last incremental edit"
+    }
+   ]
+  },
+  {
+   "id": "B-G2D-RHYTHM",
+   "subject": {
+    "program": "bench-g2d-rhythm",
+    "path": "bench-g2d-rhythm.exe",
+    "arguments": [
+     "--width",
+     "1280",
+     "--height",
+     "720",
+     "--frames",
+     "1200",
+     "--warmup",
+     "60"
+    ]
+   },
+   "method": "Simulated 240 Hz high-density 4-lane rhythm scene (64 simultaneous tap/hold notes, 4 receptors, 4 CPU particle emitters @ ~13.3 bursts/s) on offscreen 1280x720 RGBA8_UNORM target, 60 warm-up + 1200 measured frames",
+   "metrics": [
+    {
+     "name": "frame_cpu_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 1200,
+      "min": 0.0275,
+      "p50": 0.0621,
+      "p95": 12.2268,
+      "p99": 15.238158,
+      "max": 15.7557,
+      "mean": 0.866071,
+      "stdev": 3.257715,
+      "p50_ci95": [
+       0.0573,
+       0.066154
+      ]
+     },
+     "raw": "2026-12-10-phase4-nvidia-geforce-rtx-4070-laptop-gpu-6a7d32e501cd/bench-g2d-rhythm.csv",
+     "source": "bench-g2d-rhythm --csv: 240 Hz fixed-step sim + Game2D sprite/particle draw + Render2D/GPU submit"
+    },
+    {
+     "name": "fps_1pct_low",
+     "unit": "fps",
+     "value": 64.67,
+     "source": "1000 / mean(slowest 1% frame_cpu_ms) across measured offscreen frames"
+    },
+    {
+     "name": "sim_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 1200,
+      "min": 0.0002,
+      "p50": 0.0005,
+      "p95": 0.0015,
+      "p99": 0.002001,
+      "max": 0.0267,
+      "mean": 0.000625,
+      "stdev": 0.000862,
+      "p50_ci95": [
+       0.0004,
+       0.0005
+      ]
+     },
+     "raw": "2026-12-10-phase4-nvidia-geforce-rtx-4070-laptop-gpu-6a7d32e501cd/bench-g2d-rhythm.csv",
+     "source": "bench-g2d-rhythm --csv: lnv_g2d_loop_advance (240 Hz fixed step + 4 particle emitters)"
+    },
+    {
+     "name": "render_cpu_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 1200,
+      "min": 0.0272,
+      "p50": 0.0616,
+      "p95": 12.226495,
+      "p99": 15.237459,
+      "max": 15.7554,
+      "mean": 0.865446,
+      "stdev": 3.257723,
+      "p50_ci95": [
+       0.056749,
+       0.06545
+      ]
+     },
+     "raw": "2026-12-10-phase4-nvidia-geforce-rtx-4070-laptop-gpu-6a7d32e501cd/bench-g2d-rhythm.csv",
+     "source": "bench-g2d-rhythm --csv: lnv_g2d_draw_sprites + lnv_g2d_emitter_draw + lnv_render2d_end"
+    },
+    {
+     "name": "gpu_time_ms",
+     "not_measured": "RHI timestamp queries unavailable on this device/backend"
+    },
+    {
+     "name": "batches",
+     "unit": "count",
+     "value": 1,
+     "source": "max LnvRender2DStats::batches per frame"
+    },
+    {
+     "name": "instances",
+     "unit": "count",
+     "value": 116,
+     "source": "max LnvRender2DStats::instances per frame"
+    },
+    {
+     "name": "steady_state_heap_allocs",
+     "unit": "count",
+     "value": 0,
+     "source": "LnvTrackingAllocator alloc+realloc delta across all measured frames (target 0)"
+    },
+    {
+     "name": "real_240hz_display_present_ms",
+     "not_measured": "requires physical 240 Hz display + PresentMon manual validation (phase4-taskbook T4-VAL-02)"
+    }
+   ]
+  },
+  {
+   "id": "B-MEDIA-VIDEO",
+   "subject": {
+    "program": "bench-media-video",
+    "path": "bench-media-video.exe",
+    "arguments": [
+     "--rounds",
+     "20",
+     "--seeks",
+     "100"
+    ]
+   },
+   "method": "Local royalty-free synthetic AV1 fixtures (av1_bt709_8bit_gop15.ivf & av1_bt601_8bit_gop15.mp4, built-in dav1d 1.5.5 + Render2D YUV shader): 20 first-frame opens, 100 random EXACT seeks, and deterministic 60 Hz presentation A/V sync error",
+   "metrics": [
+    {
+     "name": "first_frame_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 20,
+      "min": 1.9144,
+      "p50": 14.87475,
+      "p95": 15.568245,
+      "p99": 15.684449,
+      "max": 15.7135,
+      "mean": 13.06721,
+      "stdev": 4.211032,
+      "p50_ci95": [
+       14.554244,
+       15.0834
+      ]
+     },
+     "raw": "2026-12-10-phase4-nvidia-geforce-rtx-4070-laptop-gpu-6a7d32e501cd/bench-media-video.csv",
+     "source": "bench-media-video --csv: open AV1 fixture -> LnvMediaPlayer decode+upload -> Render2D draw"
+    },
+    {
+     "name": "exact_seek_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 100,
+      "min": 0.0712,
+      "p50": 0.2018,
+      "p95": 0.420145,
+      "p99": 0.51396,
+      "max": 2.2623,
+      "mean": 0.231268,
+      "stdev": 0.226868,
+      "p50_ci95": [
+       0.1748,
+       0.2313
+      ]
+     },
+     "raw": "2026-12-10-phase4-nvidia-geforce-rtx-4070-laptop-gpu-6a7d32e501cd/bench-media-video.csv",
+     "source": "bench-media-video --csv: 100 deterministic EXACT seeks across GOP=15 AV1 MP4"
+    },
+    {
+     "name": "exact_seek_max_pts_error_ms",
+     "unit": "ms",
+     "value": 33.0249,
+     "source": "max |landed_pts - target_pts| across EXACT seeks (target <= 33.34 ms / 1 frame)"
+    },
+    {
+     "name": "av_sync_error_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 50,
+      "min": 0.0,
+      "p50": 0.000208,
+      "p95": 0.000216,
+      "p99": 0.000216,
+      "max": 0.000216,
+      "mean": 0.0002,
+      "stdev": 4.2e-05,
+      "p50_ci95": [
+       0.000206,
+       0.000211
+      ]
+     },
+     "raw": "2026-12-10-phase4-nvidia-geforce-rtx-4070-laptop-gpu-6a7d32e501cd/bench-media-video.csv",
+     "source": "bench-media-video --csv: |LnvMediaPosition::av_sync_error_ns| during deterministic 60 Hz present"
+    },
+    {
+     "name": "hw_1080p60_h264_1h_sync_p99_ms",
+     "not_measured": "requires 1h physical hardware decode validation (manual, phase4-taskbook T4-MED-02)"
+    }
+   ]
+  }
+ ]
+}
