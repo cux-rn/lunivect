@@ -7,6 +7,7 @@
 #include "lnvl_binary.h"
 #include "lnvl_bind.h"
 #include "lnvl_sema.h"
+#include "lnvl_sema_internal.h"
 #include "lnvl_syntax.h"
 
 #include <math.h>
@@ -1087,6 +1088,41 @@ static void test_review_blocking_fixes(void)
 
         lnv_free(al, bin, blen, 1u);
         lnv_free(al, bin_strip, blen_strip, 1u);
+    }
+
+    /* 6. PR #121 review blocking: embedded NUL in Component.name / widget & prop lookup must not OOB-read. */
+    {
+        const LnvlSchemaTable *sc = lnvl_builtin_schema();
+        int32_t text_widx = sema_find_widget_(sc, "Text", 4u);
+        LNV_CHECK(text_widx >= 0);
+        LNV_CHECK_EQ_INT(sema_find_widget_(sc, "Text\0", 5u), -1);
+        LNV_CHECK_EQ_INT(sema_find_prop_for_widget_(sc, text_widx, "text\0", 5u), -1);
+
+        {
+            static const char k_nul_comp[] =
+                "--! lnvl 1\n"
+                "{ Library; { Component; name = \"Text\\x00\"; { Text; }; }; }\n";
+            LnvlSemaDoc *doc = NULL;
+            LnvlSemaDiagList *diags = NULL;
+            LnvResult r = run_sema_(k_nul_comp, NULL, &doc, &diags);
+            LNV_CHECK_EQ_INT(r, LNV_ERR_PARSE);
+            LNV_CHECK(has_diag_code_(diags, "LNVL3003"));
+            LNV_CHECK(!has_diag_code_(diags, "LNVL3006"));
+            lnvl_sema_doc_destroy(doc);
+            lnvl_sema_diag_list_destroy(diags);
+        }
+        {
+            static const char k_nul_sel[] =
+                "--! lnvl 1\n"
+                "{ StyleSheet; rules = { [\"Text\\x00\"] = { width = 10; }; }; }\n";
+            LnvlSemaDoc *doc = NULL;
+            LnvlSemaDiagList *diags = NULL;
+            LnvResult r = run_sema_(k_nul_sel, NULL, &doc, &diags);
+            LNV_CHECK_EQ_INT(r, LNV_ERR_PARSE);
+            LNV_CHECK(diags != NULL && diags->count > 0u);
+            lnvl_sema_doc_destroy(doc);
+            lnvl_sema_diag_list_destroy(diags);
+        }
     }
 }
 

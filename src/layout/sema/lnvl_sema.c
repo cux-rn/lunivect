@@ -521,7 +521,7 @@ int32_t sema_find_widget_(const LnvlSchemaTable *sc, const char *name, size_t le
     if (len == 0u) return -1;
     for (i = 0u; i < sc->widget_count; i++) {
         const char *wn = sc->widgets[i].name;
-        if (wn[0] == name[0] && strncmp(wn, name, len) == 0 && wn[len] == '\0') {
+        if (wn[0] == name[0] && strlen(wn) == len && memcmp(wn, name, len) == 0) {
             return (int32_t)i;
         }
     }
@@ -538,7 +538,7 @@ int32_t sema_find_prop_for_widget_(const LnvlSchemaTable *sc, int32_t widx, cons
         for (i = 0u; i < w->own_prop_count; i++) {
             const LnvlSchemaProp *p = &sc->props[w->own_prop_start + i];
             if ((p->flags & LNVL_PROP_FLAG_ATTACHED) != 0u) continue;
-            if (p->name[0] == name[0] && strncmp(p->name, name, len) == 0 && p->name[len] == '\0') {
+            if (p->name[0] == name[0] && strlen(p->name) == len && memcmp(p->name, name, len) == 0) {
                 return (int32_t)(w->own_prop_start + i);
             }
         }
@@ -992,8 +992,20 @@ static bool sema_analyze_component_def_(SemaCtx_ *S, LnvlNodeView node)
         if (brk) continue;
         if (key.len == 4u && memcmp(key.data, "name", 4) == 0) {
             char *ns = NULL; size_t nl = 0u;
-            if (!sema_decode_str_view_(S, lnvl_field_value(fv), &ns, &nl) || nl == 0u
-                || ns[0] < 'A' || ns[0] > 'Z') {
+            bool ok_ident = false;
+            if (sema_decode_str_view_(S, lnvl_field_value(fv), &ns, &nl) && nl > 0u
+                && ns[0] >= 'A' && ns[0] <= 'Z') {
+                size_t k;
+                ok_ident = true;
+                for (k = 1u; k < nl; ++k) {
+                    unsigned char c = (unsigned char)ns[k];
+                    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
+                        ok_ident = false;
+                        break;
+                    }
+                }
+            }
+            if (!ok_ident) {
                 if (ns != NULL) lnv_free(S->alloc, ns, nl + 1u, 1u);
                 sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv),
                            "Component.name must be a PascalCase identifier string", NULL);
