@@ -883,6 +883,55 @@ static void test_formatter_comment_between_eq_and_value(void)
     LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
 }
 
+/* Regression for KI-055 (PR #122 run 48462824503 46 B fuzz crash): a `--!` comment between
+ * `return` and the root `{` must NOT be reordered before `return` (which broke line-1 pragma
+ * guarding and idempotence, and could promote `--! lnvl 1` after `return` into a version pragma). */
+static void test_formatter_comment_between_return_and_node(void)
+{
+    static const char *const cases[] = {
+        "return--!vl 1\n{ Lry; me ={urne ={ext; }; }; }\n",
+        "return--! lnvl 1\n{ Row; }\n",
+        "return--[[c]]{ Row; }\n",
+        "--[[c]]return { Row; }\n",
+        "--! lnvl 1\nreturn { Row; };\n",
+        "return { Row; }--[[c]];\n",
+        "--[[c]]{ Row; }\n",
+    };
+    TestLayAlloc_ ast;
+    LnvAllocator al;
+    size_t ci;
+
+    tlay_init_alloc_(&ast, &al);
+    for (ci = 0u; ci < sizeof(cases) / sizeof(cases[0]); ci++) {
+        LnvlCst *c1 = NULL;
+        LnvlCst *c2 = NULL;
+        char *f1 = NULL;
+        char *f2 = NULL;
+        size_t l1 = 0u, l2 = 0u;
+        LnvlFormatOptions opt = lnvl_format_options_default();
+
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, cases[ci], strlen(cases[ci]), LNVL_PARSE_DEFAULT, &c1), LNV_OK);
+        LNV_CHECK(!lnvl_cst_has_errors(c1));
+        LNV_CHECK_EQ_INT(lnvl_format_cst(c1, &opt, &al, &f1, &l1), LNV_OK);
+
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, f1, l1, LNVL_PARSE_DEFAULT, &c2), LNV_OK);
+        LNV_CHECK(!lnvl_cst_has_errors(c2));
+        /* If input had no line-1 version pragma, formatted output MUST NOT invent one. */
+        if (ci == 1u) {
+            LNV_CHECK(!lnvl_cst_has_version_pragma(c2));
+        }
+        LNV_CHECK_EQ_INT(lnvl_format_cst(c2, &opt, &al, &f2, &l2), LNV_OK);
+        LNV_CHECK_EQ_U64((uint64_t)l1, (uint64_t)l2);
+        LNV_CHECK(memcmp(f1, f2, l1) == 0);
+
+        lnv_free(&al, f1, l1 + 1u, 1u);
+        lnv_free(&al, f2, l2 + 1u, 1u);
+        lnvl_cst_destroy(c1);
+        lnvl_cst_destroy(c2);
+    }
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+}
+
 /* ==== Test 6: Nesting Depth Limit (256 -> LNVL2003), Fast Mode & OOM Injection =============== */
 
 static void test_limits_fast_mode_and_oom(void)
@@ -1106,6 +1155,7 @@ LNV_TEST_SUITE(layout_syntax) = {
     { "layout.syntax.ast_views_and_literals", test_ast_views_and_literals },
     { "layout.syntax.formatter_comments_and_idempotence", test_formatter_comments_and_idempotence },
     { "layout.syntax.formatter_comment_between_eq_and_value", test_formatter_comment_between_eq_and_value },
+    { "layout.syntax.formatter_comment_between_return_and_node", test_formatter_comment_between_return_and_node },
     { "layout.syntax.limits_fast_mode_and_oom", test_limits_fast_mode_and_oom },
     { "layout.syntax.incremental_diag_preservation", test_incremental_diag_preservation },
 };

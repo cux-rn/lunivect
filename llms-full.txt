@@ -9,7 +9,7 @@
 - [Built-in Widgets](#built-in-widgets)
 - [Built-in Themes & Tokens](#built-in-themes--tokens)
 - [Public C API Signatures](#public-c-api-signatures)
-  - [Module animation](#module-animation) (31 functions, 21 types)
+  - [Module animation](#module-animation) (59 functions, 40 types)
   - [Module app](#module-app) (24 functions, 9 types)
   - [Module audio](#module-audio) (46 functions, 31 types)
   - [Module core](#module-core) (214 functions, 85 types)
@@ -490,7 +490,7 @@ Source: `include/lunivect/core/base.h`
 
 Headers: `lunivect/animation.h`
 
-Types: `LnvAnimDriver`, `LnvAnim`, `LnvEaseKind`, `LnvStepPosition`, `LnvEasing`, `LnvSpringParams`, `LnvSpringSample`, `LnvAnimValueType`, `LnvAnimColorSpace`, `LnvTransform2D`, `LnvAnimValue`, `LnvKeyframe`, `LnvAnimTrack`, `LnvAnimClock`, `LnvAnimState`, `LnvAnimDirection`, `LnvAnimFillMode`, `LnvAnimCallbackInfo`, `LnvAnimCallbackFn`, `LnvAnimDriverDesc`, `LnvAnimDesc`
+Types: `LnvAnimDriver`, `LnvAnim`, `LnvEaseKind`, `LnvStepPosition`, `LnvEasing`, `LnvSpringParams`, `LnvSpringSample`, `LnvAnimValueType`, `LnvAnimColorSpace`, `LnvTransform2D`, `LnvAnimValue`, `LnvKeyframe`, `LnvAnimTrack`, `LnvAnimClock`, `LnvAnimState`, `LnvAnimDirection`, `LnvAnimFillMode`, `LnvAnimCallbackInfo`, `LnvAnimCallbackFn`, `LnvAnimDriverDesc`, `LnvAnimDesc`, `LnvStoryboardBuilder`, `LnvStoryboard`, `LnvTimeline`, `LnvTimelineGroupKind`, `LnvStoryboardBuilderDesc`, `LnvTimelineGroupDesc`, `LnvTimelineTrackDesc`, `LnvTimelineMarkerDesc`, `LnvTimelineMarkerInfo`, `LnvTimelineTrackPhase`, `LnvTimelineTrackEvent`, `LnvTimelineMarkerFlags`, `LnvTimelineMarkerEvent`, `LnvTimelineStateEvent`, `LnvTimelineTrackFn`, `LnvTimelineMarkerFn`, `LnvTimelineStateFn`, `LnvTimelineDesc`, `LnvTimelineSeekMode`
 
 ```c
 LNV_API LnvResult lnv_ease_validate(const LnvEasing *easing);;
@@ -524,6 +524,34 @@ LNV_API LnvResult lnv_anim_driver_step(LnvAnimDriver *driver, int64_t ui_time_ns
 LNV_API bool lnv_anim_driver_is_active(const LnvAnimDriver *driver, LnvAnimClock clock);;
 LNV_API int64_t lnv_anim_driver_next_deadline_ns(const LnvAnimDriver *driver, LnvAnimClock clock);;
 LNV_API uint32_t lnv_anim_driver_count(const LnvAnimDriver *driver);;
+LNV_API LnvResult lnv_storyboard_builder_create(LnvContext *ctx, const LnvStoryboardBuilderDesc *desc, LnvStoryboardBuilder **out_builder);;
+LNV_API void lnv_storyboard_builder_destroy(LnvStoryboardBuilder *builder);;
+LNV_API LnvResult lnv_storyboard_builder_add_group(LnvStoryboardBuilder *builder, const LnvTimelineGroupDesc *desc, uint32_t *out_group_id);;
+LNV_API LnvResult lnv_storyboard_builder_add_track(LnvStoryboardBuilder *builder, const LnvTimelineTrackDesc *desc, uint32_t *out_track_index);;
+LNV_API LnvResult lnv_storyboard_builder_add_marker(LnvStoryboardBuilder *builder, const LnvTimelineMarkerDesc *desc, uint32_t *out_marker_index);;
+LNV_API LnvResult lnv_storyboard_builder_build(LnvStoryboardBuilder *builder, LnvStoryboard **out_storyboard);;
+LNV_API void lnv_storyboard_retain(LnvStoryboard *sb);;
+LNV_API void lnv_storyboard_release(LnvStoryboard *sb);;
+LNV_API int64_t lnv_storyboard_duration_ns(const LnvStoryboard *sb);;
+LNV_API int64_t lnv_storyboard_iteration_duration_ns(const LnvStoryboard *sb);;
+LNV_API uint32_t lnv_storyboard_group_count(const LnvStoryboard *sb);;
+LNV_API uint32_t lnv_storyboard_track_count(const LnvStoryboard *sb);;
+LNV_API uint32_t lnv_storyboard_marker_count(const LnvStoryboard *sb);;
+LNV_API LnvResult lnv_storyboard_marker_info(const LnvStoryboard *sb, uint32_t marker_index, LnvTimelineMarkerInfo *out_info);;
+LNV_API LnvResult lnv_storyboard_sample_track(const LnvStoryboard *sb, uint32_t track_index, int64_t time_ns, LnvTimelineTrackPhase *out_phase, LnvAnimValue *out_value);;
+LNV_API LnvResult lnv_timeline_create(LnvAnimDriver *driver, LnvStoryboard *sb, const LnvTimelineDesc *desc, LnvTimeline *out_tl);;
+LNV_API void lnv_timeline_destroy(LnvAnimDriver *driver, LnvTimeline tl);;
+LNV_API LnvResult lnv_timeline_play(LnvAnimDriver *driver, LnvTimeline tl);;
+LNV_API LnvResult lnv_timeline_pause(LnvAnimDriver *driver, LnvTimeline tl);;
+LNV_API LnvResult lnv_timeline_resume(LnvAnimDriver *driver, LnvTimeline tl);;
+LNV_API LnvResult lnv_timeline_cancel(LnvAnimDriver *driver, LnvTimeline tl);;
+LNV_API LnvResult lnv_timeline_finish(LnvAnimDriver *driver, LnvTimeline tl);;
+LNV_API LnvResult lnv_timeline_seek(LnvAnimDriver *driver, LnvTimeline tl, int64_t local_time_ns, LnvTimelineSeekMode seek_mode);;
+LNV_API LnvResult lnv_timeline_set_speed(LnvAnimDriver *driver, LnvTimeline tl, float speed);;
+LNV_API LnvResult lnv_timeline_sync_clock(LnvAnimDriver *driver, LnvTimeline tl, int64_t time_ns, uint32_t generation);;
+LNV_API LnvAnimState lnv_timeline_state(const LnvAnimDriver *driver, LnvTimeline tl);;
+LNV_API int64_t lnv_timeline_time_ns(const LnvAnimDriver *driver, LnvTimeline tl);;
+LNV_API uint32_t lnv_anim_driver_timeline_count(const LnvAnimDriver *driver);;
 ```
 
 ### Module app
