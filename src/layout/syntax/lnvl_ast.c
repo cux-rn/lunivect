@@ -404,6 +404,33 @@ bool lnvl_node_is_null(LnvlNodeView n)
         || n.cst->red_entries[n.index].green->kind != LNVL_CST_NODE;
 }
 
+LnvlRedNode lnvl_node_as_red(LnvlNodeView n)
+{
+    LnvlRedNode empty = { NULL, NULL, 0u, UINT32_MAX, UINT32_MAX };
+    if (lnvl_node_is_null(n)) return empty;
+    return lnvl_red_at_(n.cst, n.index);
+}
+
+LnvlNodeView lnvl_red_as_node(LnvlRedNode r)
+{
+    LnvlNodeView nv = { NULL, UINT32_MAX };
+    if (!lnvl_red_is_null(r) && r.green->kind == LNVL_CST_NODE) {
+        nv.cst = r.cst;
+        nv.index = r.index;
+    }
+    return nv;
+}
+
+LnvlFieldView lnvl_red_as_field(LnvlRedNode r)
+{
+    LnvlFieldView fv = { NULL, UINT32_MAX };
+    if (!lnvl_red_is_null(r) && r.green->kind == LNVL_CST_FIELD) {
+        fv.cst = r.cst;
+        fv.index = r.index;
+    }
+    return fv;
+}
+
 LnvlRange lnvl_node_range(LnvlNodeView n)
 {
     return lnvl_node_is_null(n) ? (LnvlRange){ 0u, 0u } : lnvl_red_range(lnvl_red_at_(n.cst, n.index));

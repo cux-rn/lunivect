@@ -1562,31 +1562,49 @@ def gen_layout_schema_json(model):
     """Generate schemas/layout.schema.json (Draft 2020-12) for .lnvl v1 equivalent JSON (RFC-0015 §8)."""
     mhash = compute_layout_metadata_hash(model)
 
+    simple_val_defs = {
+        "Bool": {"anyOf": [{"type": "boolean"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "Int32": {"anyOf": [{"type": "integer", "minimum": -2147483648, "maximum": 2147483647}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "Float": {"anyOf": [{"type": "number"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "Length": {"anyOf": [{"$ref": "#/$defs/Length"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "Color": {"anyOf": [{"$ref": "#/$defs/Color"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "String": {"anyOf": [{"type": "string", "maxLength": 65536}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "Thickness": {"anyOf": [{"$ref": "#/$defs/Thickness"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "CornerRadii": {"anyOf": [{"$ref": "#/$defs/CornerRadii"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "Vec2": {"anyOf": [{"$ref": "#/$defs/Vec2"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "Transform2D": {"anyOf": [{"$ref": "#/$defs/Transform2D"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "ImageRef": {"anyOf": [{"$ref": "#/$defs/ResRef"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "Brush": {"anyOf": [{"$ref": "#/$defs/Brush"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "Duration": {"anyOf": [{"$ref": "#/$defs/Duration"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "Easing": {"anyOf": [{"$ref": "#/$defs/Easing"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "NodeRef": {"anyOf": [{"$ref": "#/$defs/AnyNode"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "CommandRef": {"anyOf": [{"$ref": "#/$defs/CmdRef"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+        "Tracks": {"anyOf": [{"$ref": "#/$defs/Tracks"}, {"$ref": "#/$defs/Intrinsic"}, {"type": "null"}]},
+    }
+
     def prop_json_schema(p):
         t = p["type"]
         intrinsic_ref = {"$ref": "#/$defs/Intrinsic"}
         nil_schema = {"type": "null"}
-        if t == "Bool":
-            base = {"type": "boolean"}
-        elif t == "Int32":
-            base = {"type": "integer", "minimum": -2147483648, "maximum": 2147483647}
-            if "min" in p:
-                base["minimum"] = p["min"]
-            if "max" in p:
-                base["maximum"] = p["max"]
-        elif t == "Float":
+        if t == "Int32":
+            if "min" not in p and "max" not in p:
+                return {"$ref": "#/$defs/Val_Int32"}
+            base = {"type": "integer", "minimum": p.get("min", -2147483648), "maximum": p.get("max", 2147483647)}
+            return {"anyOf": [base, intrinsic_ref, nil_schema]}
+        if t == "Float":
+            if "min" not in p and "max" not in p:
+                return {"$ref": "#/$defs/Val_Float"}
             base = {"type": "number"}
             if "min" in p:
                 base["minimum"] = p["min"]
             if "max" in p:
                 base["maximum"] = p["max"]
-        elif t == "Length":
-            base = {"$ref": "#/$defs/Length"}
-        elif t == "Color":
-            base = {"$ref": "#/$defs/Color"}
-        elif t == "String":
-            base = {"type": "string", "maxLength": 65536}
-        elif t == "Enum":
+            return {"anyOf": [base, intrinsic_ref, nil_schema]}
+        if t in ("Size", "Point"):
+            return {"$ref": "#/$defs/Val_Vec2"}
+        if t in simple_val_defs:
+            return {"$ref": f"#/$defs/Val_{t}"}
+        if t == "Enum":
             base = {"type": "string", "enum": p["values"]}
         elif t == "Flags":
             base = {
@@ -1595,63 +1613,34 @@ def gen_layout_schema_json(model):
                     {"type": "array", "items": {"type": "string", "enum": p["values"]}},
                 ]
             }
-        elif t == "Thickness":
-            base = {"$ref": "#/$defs/Thickness"}
-        elif t == "CornerRadii":
-            base = {"$ref": "#/$defs/CornerRadii"}
-        elif t in ("Size", "Point"):
-            base = {"$ref": "#/$defs/Vec2"}
-        elif t == "Transform2D":
-            base = {"$ref": "#/$defs/Transform2D"}
-        elif t == "ImageRef":
-            base = {"$ref": "#/$defs/ResRef"}
-        elif t == "Brush":
-            base = {"$ref": "#/$defs/Brush"}
-        elif t == "Duration":
-            base = {"$ref": "#/$defs/Duration"}
-        elif t == "Easing":
-            base = {"$ref": "#/$defs/Easing"}
-        elif t == "NodeRef":
-            base = {"$ref": "#/$defs/AnyNode"}
-        elif t == "CommandRef":
-            base = {"$ref": "#/$defs/CmdRef"}
-        elif t == "Tracks":
-            base = {"$ref": "#/$defs/Tracks"}
         else:
             base = {}
         return {"anyOf": [base, intrinsic_ref, nil_schema]}
 
-    # Collect all attached properties across all widgets
+    # Collect all attached properties once under #/$defs/AttachedProps
     attached_props = {}
     for pname, p in sorted(model["properties"].items()):
         if p.get("attached"):
             attached_props[pname] = prop_json_schema(p)
 
-    # Helper to gather inherited + own properties & events for each concrete widget
-    def all_widget_props(wname):
+    # Helper to gather ONLY own (non-inherited, non-attached) properties & events for a widget
+    def own_widget_fields(wname):
         out = {}
-        chain = []
-        cur = wname
-        while cur:
-            chain.append(cur)
-            cur = model["widgets"][cur]["_base"]
-        for cname in reversed(chain):
-            for p in model["widgets"][cname]["properties"]:
-                if not p.get("attached"):
-                    out[p["_full_name"]] = prop_json_schema(p)
+        w = model["widgets"][wname]
+        for p in w["properties"]:
+            if not p.get("attached"):
+                out[p["_full_name"]] = prop_json_schema(p)
+        for ev in w.get("events", []):
+            out[ev["name"]] = {"$ref": "#/$defs/EventHandler"}
         return out
 
-    def all_widget_events(wname):
-        out = {}
-        chain = []
-        cur = wname
+    # Identify all widgets referenced as a base class so their shared fields live once in #/$defs/Base_<Name>
+    base_widgets = set()
+    for wname in model["ordered_widgets"]:
+        cur = model["widgets"][wname]["_base"]
         while cur:
-            chain.append(cur)
+            base_widgets.add(cur)
             cur = model["widgets"][cur]["_base"]
-        for cname in reversed(chain):
-            for ev in model["widgets"][cname].get("events", []):
-                out[ev["name"]] = {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/CmdRef"}]}
-        return out
 
     defs = {
         "Intrinsic": {
@@ -1905,13 +1894,11 @@ def gen_layout_schema_json(model):
         },
     }
 
-    widget_refs = [{"$ref": "#/$defs/Repeat"}, {"$ref": "#/$defs/Slot"}]
-    for wname in model["ordered_widgets"]:
-        w = model["widgets"][wname]
-        if w.get("abstract", False) or wname == "Root":
-            continue
-        props = {
-            "$type": {"const": wname},
+    defs["EventHandler"] = {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/CmdRef"}]}
+    for vname, vschema in simple_val_defs.items():
+        defs[f"Val_{vname}"] = vschema
+    defs["CommonNodeFields"] = {
+        "properties": {
             "id": {"type": "string", "minLength": 1, "pattern": "^[^/\\s]+$"},
             "class": {"oneOf": [{"type": "string"}, {"type": "array", "maxItems": 32, "items": {"type": "string"}}]},
             "when": {"anyOf": [{"type": "boolean"}, {"$ref": "#/$defs/Intrinsic"}]},
@@ -1920,9 +1907,36 @@ def gen_layout_schema_json(model):
             "uses": {"type": "array", "items": {"type": "string", "pattern": "^res://"}},
             "model": {"type": "string", "pattern": "^res://"},
         }
-        props.update(all_widget_props(wname))
-        props.update(all_widget_events(wname))
-        props.update(attached_props)
+    }
+    defs["AttachedProps"] = {"properties": attached_props}
+    for bname in model["ordered_widgets"]:
+        if bname in base_widgets:
+            bfields = own_widget_fields(bname)
+            if bfields:
+                defs[f"Base_{bname}"] = {"properties": bfields}
+
+    widget_refs = [{"$ref": "#/$defs/Repeat"}, {"$ref": "#/$defs/Slot"}]
+    for wname in model["ordered_widgets"]:
+        w = model["widgets"][wname]
+        if w.get("abstract", False) or wname == "Root":
+            continue
+        all_of = [
+            {"$ref": "#/$defs/CommonNodeFields"},
+            {"$ref": "#/$defs/AttachedProps"},
+        ]
+        ancestors = []
+        cur = w["_base"]
+        while cur:
+            ancestors.append(cur)
+            cur = model["widgets"][cur]["_base"]
+        for anc in reversed(ancestors):
+            if f"Base_{anc}" in defs:
+                all_of.append({"$ref": f"#/$defs/Base_{anc}"})
+        props = {"$type": {"const": wname}}
+        if f"Base_{wname}" in defs:
+            all_of.append({"$ref": f"#/$defs/Base_{wname}"})
+        else:
+            props.update(own_widget_fields(wname))
         cm = w["content"]
         if cm == "none":
             props["children"] = {"type": "array", "maxItems": 0}
@@ -1933,8 +1947,9 @@ def gen_layout_schema_json(model):
         defs[f"Widget_{wname}"] = {
             "type": "object",
             "required": ["$type"],
+            "allOf": all_of,
             "properties": props,
-            "additionalProperties": False,
+            "unevaluatedProperties": False,
             "x-content-model": cm,
         }
         widget_refs.append({"$ref": f"#/$defs/Widget_{wname}"})

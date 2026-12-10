@@ -444,6 +444,28 @@ def test_real_repo_and_determinism():
             assert "json" not in txt.lower() or "metadata/" in txt.lower()
             assert "#include <json" not in txt and "cJSON" not in txt and "yyjson" not in txt
 
+        # Verify schemas/layout.schema.json uses $ref deduplication and enforces unevaluatedProperties
+        lschema = json.loads((p1 / "schemas/layout.schema.json").read_text(encoding="utf-8"))
+        defs = lschema["$defs"]
+        for key in ("CommonNodeFields", "AttachedProps", "Base_Node", "EventHandler", "Val_Length"):
+            assert key in defs, f"expected deduplicated $defs/{key} in layout.schema.json"
+        w_btn = defs["Widget_Button"]
+        assert "allOf" in w_btn and w_btn.get("unevaluatedProperties") is False
+        assert "width" not in w_btn["properties"], "inherited Node.width must be referenced via allOf, not duplicated"
+        try:
+            import jsonschema
+            v = jsonschema.Draft202012Validator(lschema)
+            v.check_schema(lschema)
+            v.validate({"$type": "Button", "text": "Play", "width": "120dp", "Grid.row": 1, "onClick": "play"})
+            bad_ok = False
+            try:
+                v.validate({"$type": "Button", "unknownBogusField": 123})
+            except jsonschema.ValidationError:
+                bad_ok = True
+            assert bad_ok, "layout.schema.json must reject unknown widget properties via unevaluatedProperties"
+        except ImportError:
+            pass
+
     print("PASS: real repo metadata (31 widgets, 3 themes) & byte-identical determinism")
 
 
