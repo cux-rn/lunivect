@@ -1190,6 +1190,17 @@ static void test_g2d_assets_pak_integration(void)
 
 /* ==== 8. Optional 2D SFX Pool (LNV_HAS_AUDIO, Offline Deterministic Verification) ======== */
 
+#if defined(LNV_HAS_AUDIO)
+static void g2d_sfx_on_audio_event_(LnvAudioOutput *output, const LnvAudioEvent *ev, void *user)
+{
+    uint64_t *underruns = (uint64_t *)user;
+    LNV_UNUSED(output);
+    if (ev != NULL && ev->kind == LNV_AUDIO_EVENT_UNDERRUN && underruns != NULL) {
+        (*underruns)++;
+    }
+}
+#endif
+
 static void test_g2d_sfx_pool(void)
 {
 #if defined(LNV_HAS_AUDIO)
@@ -1208,11 +1219,14 @@ static void test_g2d_sfx_pool(void)
     LnvAllocStats s0, s1;
     uint32_t i;
     float peak = 0.0f;
+    uint64_t underrun_events = 0u;
 
     LNV_REQUIRE(ctx != NULL);
     ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
     LNV_CHECK_OK(lnv_audio_engine_create(ctx, &ed, &eng));
     od.mode = LNV_AUDIO_MODE_STANDARD;
+    od.on_event = g2d_sfx_on_audio_event_;
+    od.user = &underrun_events;
     LNV_CHECK_OK(lnv_audio_output_open(eng, &od, &out));
     LNV_CHECK_OK(lnv_g2d_sfx_pool_create(ctx, out, 8u, &pool));
 
@@ -1243,12 +1257,26 @@ static void test_g2d_sfx_pool(void)
     lnv_tracking_allocator_stats(&tr, &s1);
     LNV_CHECK_EQ_U64(s1.total_count, s0.total_count);
 
-    /* Render offline and verify non-silent audio output */
-    LNV_CHECK_OK(lnv_audio_output_render_offline(out, mixed, 512u));
-    for (i = 0u; i < 512u * 2u; ++i) {
-        if (fabsf(mixed[i]) > peak) peak = fabsf(mixed[i]);
+    /* Render offline well past the 256-frame clip length (4 x 512 frames):
+     * one-shot voices must reach ENDED cleanly with 0 underrun events (KI-057). */
+    for (i = 0u; i < 4u; ++i) {
+        uint32_t j;
+        LNV_CHECK_OK(lnv_audio_output_render_offline(out, mixed, 512u));
+        if (i == 0u) {
+            for (j = 0u; j < 512u * 2u; ++j) {
+                if (fabsf(mixed[j]) > peak) peak = fabsf(mixed[j]);
+            }
+        }
+        (void)lnv_audio_output_poll(out);
     }
     LNV_CHECK(peak > 0.05f);
+    LNV_CHECK_EQ_U64(underrun_events, 0u);
+
+    /* Playing again after all voices reached ENDED must still work with 0 alloc & 0 underruns. */
+    LNV_CHECK_OK(lnv_g2d_sfx_play(pool, sfx_s16, 0.5f, 0.0f));
+    LNV_CHECK_OK(lnv_audio_output_render_offline(out, mixed, 512u));
+    (void)lnv_audio_output_poll(out);
+    LNV_CHECK_EQ_U64(underrun_events, 0u);
 
     lnv_g2d_sfx_destroy(pool, sfx_s16);
     lnv_g2d_sfx_destroy(pool, sfx_f32);

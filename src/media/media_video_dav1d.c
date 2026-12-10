@@ -96,7 +96,8 @@ static LnvResult lnv_dav1d_picture_to_frame_(LnvMediaVideoDecoder *dec, const Da
     LnvMediaVideoFrame *frame;
     uint32_t p, row;
 
-    if (w == 0u || h == 0u || w > LNV_MEDIA_MAX_VIDEO_WIDTH || h > LNV_MEDIA_MAX_VIDEO_HEIGHT) {
+    if (w == 0u || h == 0u || w > LNV_MEDIA_MAX_VIDEO_WIDTH || h > LNV_MEDIA_MAX_VIDEO_HEIGHT ||
+        (uint64_t)w * (uint64_t)h > (uint64_t)LNV_MEDIA_MAX_VIDEO_WIDTH * 4320ull) {
         return LNV_ERR_LIMIT_EXCEEDED;
     }
     if (pic->p.layout == DAV1D_PIXEL_LAYOUT_I420) {

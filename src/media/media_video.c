@@ -69,7 +69,14 @@ LnvResult lnv_media_video_caps(LnvContext *ctx, const LnvGpuDevice *gpu,
     if (query->codec == LNV_MEDIA_CODEC_AV1) {
         lnv_media_dav1d_probe_caps_(out_caps);
     }
+#if defined(_WIN32)
     lnv_media_mf_video_probe_caps_(ctx, gpu, query, out_caps);
+#elif defined(__APPLE__)
+    lnv_media_apple_video_probe_caps_(ctx, gpu, query, out_caps);
+#elif defined(__ANDROID__)
+    lnv_media_android_video_probe_caps_(ctx, gpu, query, out_caps);
+#endif
+    lnv_media_ffmpeg_video_probe_caps_(ctx, gpu, query, out_caps);
 
     if (query->width > 0u && out_caps->max_width > 0u && query->width > out_caps->max_width) {
         out_caps->hardware_supported = false;
@@ -331,20 +338,51 @@ static LnvResult lnv_media_video_decoder_create_impl_(LnvMediaSource *source,
     dec->track = track;
 
     if (track.codec == LNV_MEDIA_CODEC_AV1) {
-        /* AV1: built-in pure-C dav1d 1.5.5 (ADR-0008 OQ-1). */
+        /* AV1: built-in pure-C dav1d 1.5.5 (ADR-0008 OQ-1), with optional platform HW / FFmpeg fallback. */
         if (d.prefer_hardware && !d.allow_software_fallback) {
             /* Try platform hardware AV1 first when software fallback is forbidden. */
+#if defined(_WIN32)
             r = lnv_media_mf_video_create_(dec, &d);
+#elif defined(__APPLE__)
+            r = lnv_media_apple_video_create_(dec, &d);
+#elif defined(__ANDROID__)
+            r = lnv_media_android_video_create_(dec, &d);
+#else
+            r = LNV_ERR_UNSUPPORTED;
+#endif
         } else {
             r = lnv_media_dav1d_create_(dec, d.max_dav1d_threads);
             if (r == LNV_OK && d.prefer_hardware) {
                 dec->decode_info.fallback_reason = (d.gpu == NULL)
                     ? LNV_MEDIA_HW_FALLBACK_NO_GPU
                     : LNV_MEDIA_HW_FALLBACK_UNSUPPORTED_CODEC;
+            } else if (r != LNV_OK) {
+                /* dav1d disabled (LNV_MEDIA_CODEC_AV1=OFF): try platform or Layer 4 FFmpeg. */
+#if defined(_WIN32)
+                r = lnv_media_mf_video_create_(dec, &d);
+#elif defined(__APPLE__)
+                r = lnv_media_apple_video_create_(dec, &d);
+#elif defined(__ANDROID__)
+                r = lnv_media_android_video_create_(dec, &d);
+#endif
+                if (r != LNV_OK) {
+                    r = lnv_media_ffmpeg_video_create_(dec, &d);
+                }
             }
         }
     } else {
+#if defined(_WIN32)
         r = lnv_media_mf_video_create_(dec, &d);
+#elif defined(__APPLE__)
+        r = lnv_media_apple_video_create_(dec, &d);
+#elif defined(__ANDROID__)
+        r = lnv_media_android_video_create_(dec, &d);
+#else
+        r = LNV_ERR_UNSUPPORTED;
+#endif
+        if (r != LNV_OK) {
+            r = lnv_media_ffmpeg_video_create_(dec, &d);
+        }
     }
 
     if (r != LNV_OK) {

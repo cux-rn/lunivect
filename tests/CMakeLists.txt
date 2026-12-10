@@ -424,14 +424,38 @@ if(TARGET Lunivect::Audio)
     add_test(NAME audio.rt_probe COMMAND lnv_audio_rt_probe)
     set_tests_properties(audio.rt_probe PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
-# ---- Media (T3-MED-01, RFC-0013, ADR-0015) --------------------------------------------------
+# ---- Media (T3-MED-01, RFC-0013, ADR-0015; T4-MED-02/03/04, RFC-0019, ADR-0008) -------------
 if(TARGET Lunivect::Media)
-    add_executable(lnv_media_tests media/media_main.c media/test_media.c media/test_media_video.c media/test_media_subtitle.c media/test_media_player.c unit/lnv_test_runner.c)
-    target_include_directories(lnv_media_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/media)
+    set(_lnv_media_test_srcs
+        media/media_main.c
+        media/test_media.c
+        media/test_media_video.c
+        media/test_media_subtitle.c
+        media/test_media_player.c
+        unit/lnv_test_runner.c)
+    if(APPLE)
+        list(APPEND _lnv_media_test_srcs media/test_media_video_apple.m)
+    endif()
+    set(_lnv_media_has_golden OFF)
+    if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID)
+        set(_lnv_media_has_golden ON)
+        list(APPEND _lnv_media_test_srcs golden/golden.c)
+    endif()
+    add_executable(lnv_media_tests ${_lnv_media_test_srcs})
+    target_include_directories(lnv_media_tests PRIVATE unit golden ${CMAKE_SOURCE_DIR}/src/media)
     target_link_libraries(lnv_media_tests PRIVATE Lunivect::Media)
     target_compile_definitions(lnv_media_tests PRIVATE LNV_MEDIA_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/media/fixtures")
+    if(LNV_MEDIA_PLATFORM)
+        target_compile_definitions(lnv_media_tests PRIVATE LNV_TEST_MEDIA_PLATFORM=1)
+    endif()
+    if(LNV_MEDIA_FFMPEG)
+        target_compile_definitions(lnv_media_tests PRIVATE LNV_TEST_MEDIA_FFMPEG=1)
+    endif()
     if(TARGET Lunivect::Render2D)
         target_link_libraries(lnv_media_tests PRIVATE Lunivect::Render2D)
+    endif()
+    if(TARGET Lunivect::UI)
+        target_link_libraries(lnv_media_tests PRIVATE Lunivect::UI)
     endif()
     if(TARGET lnv_ogg)
         target_link_libraries(lnv_media_tests PRIVATE lnv_ogg)
@@ -445,17 +469,45 @@ if(TARGET Lunivect::Media)
         target_link_libraries(lnv_media_tests PRIVATE lnv_dav1d)
         target_compile_definitions(lnv_media_tests PRIVATE LNV_TEST_MEDIA_DAV1D=1)
     endif()
+    if(_lnv_media_has_golden)
+        target_compile_definitions(lnv_media_tests PRIVATE
+            LNV_TEST_MEDIA_GOLDEN=1
+            LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
+            LNV_GOLDEN_OUT_DIR="${CMAKE_BINARY_DIR}/golden-out")
+        foreach(_mbackend d3d11 vulkan metal)
+            string(TOUPPER ${_mbackend} _mupper)
+            if(LNV_GPU_${_mupper})
+                target_compile_definitions(lnv_media_tests PRIVATE LNV_GOLDEN_${_mupper}=1)
+            endif()
+        endforeach()
+    endif()
     if(WIN32)
         target_compile_definitions(lnv_media_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
         target_link_libraries(lnv_media_tests PRIVATE ole32)
     else()
         target_link_libraries(lnv_media_tests PRIVATE m)
     endif()
+    if(APPLE)
+        target_link_libraries(lnv_media_tests PRIVATE
+            "-framework Foundation"
+            "-framework AVFoundation"
+            "-framework CoreMedia"
+            "-framework CoreVideo")
+    endif()
     lnv_apply_defaults(lnv_media_tests)
-    foreach(suite decode metadata platform video player)
+    foreach(suite decode metadata platform video subtitle player)
         add_test(NAME media.${suite} COMMAND lnv_media_tests media.${suite}.)
         set_tests_properties(media.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
     endforeach()
+    if(_lnv_media_has_golden AND TARGET lnv_dav1d)
+        foreach(_mbackend d3d11 vulkan metal)
+            string(TOUPPER ${_mbackend} _mupper)
+            if(LNV_GPU_${_mupper})
+                add_test(NAME media.golden.${_mbackend} COMMAND lnv_media_tests media.golden.${_mbackend})
+                set_tests_properties(media.golden.${_mbackend} PROPERTIES TIMEOUT 120 LABELS "golden")
+            endif()
+        endforeach()
+    endif()
     if(LNV_ENABLE_AUDIO)
         add_test(NAME media.feeder COMMAND lnv_media_tests media.feeder.)
         set_tests_properties(media.feeder PROPERTIES TIMEOUT 180 LABELS "unit")
@@ -608,8 +660,9 @@ if(TARGET Lunivect::UI)
         ui/widgets/test_widgets_media.c
         ui/widgets/test_widgets_extended.c
         ui/widgets/test_widgets_overlays.c
+        ui/widgets/test_video_view.c
         unit/lnv_test_runner.c)
-    target_include_directories(lnv_ui_tests PRIVATE unit)
+    target_include_directories(lnv_ui_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/ui")
     target_link_libraries(lnv_ui_tests PRIVATE Lunivect::UI)
     lnv_apply_defaults(lnv_ui_tests)
     add_test(NAME ui.core COMMAND lnv_ui_tests ui.core)
@@ -632,6 +685,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.widgets.extended PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.widgets.overlays COMMAND lnv_ui_tests ui.widgets.overlays)
     set_tests_properties(ui.widgets.overlays PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.video_view COMMAND lnv_ui_tests ui.video_view)
+    set_tests_properties(ui.video_view PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
 
 # ---- Game2D core tests (T4-G2D-01, RFC-0020) ---------------------------------------------
@@ -877,6 +932,10 @@ if(TARGET Lunivect::Layout)
     list(APPEND LNV_FUZZ_TARGETS layout_binary)              # T3-LAY-03
     set(LNV_FUZZ_LIB_layout_binary Lunivect::Layout)
 endif()
+if(TARGET lunivect_rhythm_core)
+    list(APPEND LNV_FUZZ_TARGETS rhythm_chart)               # T4-VAL-02
+    set(LNV_FUZZ_LIB_rhythm_chart lunivect_rhythm_core)
+endif()
 
 # ---- Gallery v1 offscreen page Goldens & 10-window stress test (T2-GAL-01) -----------------
 if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID)
@@ -938,6 +997,39 @@ if(TARGET lunivect_player_demo_core AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_
         endif()
     endforeach()
     lnv_apply_defaults(lnv_player_demo_tests)
+endif()
+
+# ---- Lunivect Rhythm validation app tests & Goldens (T4-VAL-02) -----------------------------
+if(TARGET lunivect_rhythm_core AND TARGET Lunivect::Platform AND NOT ANDROID)
+    add_executable(lnv_rhythm_tests
+        apps/test_rhythm.c
+        golden/golden.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_rhythm_tests PRIVATE unit golden)
+    target_link_libraries(lnv_rhythm_tests PRIVATE lunivect_rhythm_core Lunivect::Platform)
+    target_compile_definitions(lnv_rhythm_tests PRIVATE
+        _CRT_SECURE_NO_WARNINGS
+        LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
+        LNV_GOLDEN_OUT_DIR="${CMAKE_BINARY_DIR}/golden-out"
+        LNV_GOLDEN_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    if(NOT WIN32)
+        target_link_libraries(lnv_rhythm_tests PRIVATE m)
+    endif()
+    add_test(NAME app.rhythm.functional COMMAND lnv_rhythm_tests
+        app.rhythm.refresh_rate_position_invariance
+        app.rhythm.offline_timestamp_judgment_p99
+        app.rhythm.autoplay_and_zero_underruns
+        app.rhythm.calibration_and_editor_roundtrip)
+    set_tests_properties(app.rhythm.functional PROPERTIES TIMEOUT 180 LABELS "unit")
+    foreach(_rbackend d3d11 vulkan metal)
+        string(TOUPPER ${_rbackend} _rupper)
+        if(LNV_GPU_${_rupper})
+            target_compile_definitions(lnv_rhythm_tests PRIVATE LNV_GOLDEN_${_rupper}=1)
+            add_test(NAME app.rhythm.golden.${_rbackend} COMMAND lnv_rhythm_tests app.rhythm.golden.${_rbackend})
+            set_tests_properties(app.rhythm.golden.${_rbackend} PROPERTIES TIMEOUT 300 LABELS "golden")
+        endif()
+    endforeach()
+    lnv_apply_defaults(lnv_rhythm_tests)
 endif()
 
 # ---- Compile & link every C example and layoutc-check every .lnvl pattern in SKILL.md (T2-AI-01, T3-AI-02) --

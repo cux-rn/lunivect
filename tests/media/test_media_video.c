@@ -15,6 +15,12 @@
 #if defined(LNV_HAS_RENDER2D)
 #  include "lunivect/render2d.h"
 #endif
+#if defined(LNV_TEST_MEDIA_GOLDEN)
+#  include "golden.h"
+#endif
+#if defined(__APPLE__)
+extern void lnv_test_media_video_apple_vt_(void);
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -493,8 +499,27 @@ static void test_media_video_untrusted_limits(void)
     wr_u16le_(ivf + 12, 9000u);
     LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, ivf, sizeof(ivf), NULL, &src), LNV_ERR_LIMIT_EXCEEDED);
 
+    /* 8192x8192 exceeds 8K UHD pixel budget (8192 * 4320 = 35,389,440 px) -> rejected at demux open! */
+    wr_u16le_(ivf + 12, 8192u);
+    wr_u16le_(ivf + 14, 8192u);
+    LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, ivf, sizeof(ivf), NULL, &src), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* 8192x4320 (8K UHD landscape) and 4320x8192 (8K portrait) are within the pixel cap -> accepted at demux open. */
+    wr_u16le_(ivf + 12, 8192u);
+    wr_u16le_(ivf + 14, 4320u);
+    wr_u32le_(ivf + 32, 4u); /* 32B IVF header + 12B frame header + 4B payload = 48B */
+    LNV_CHECK_OK(lnv_media_source_open_memory(ctx, ivf, 48u, NULL, &src));
+    lnv_media_source_destroy(src);
+    src = NULL;
+    wr_u16le_(ivf + 12, 4320u);
+    wr_u16le_(ivf + 14, 8192u);
+    LNV_CHECK_OK(lnv_media_source_open_memory(ctx, ivf, 48u, NULL, &src));
+    lnv_media_source_destroy(src);
+    src = NULL;
+
     /* > 32 MiB packet -> LNV_ERR_LIMIT_EXCEEDED */
     wr_u16le_(ivf + 12, 128u);
+    wr_u16le_(ivf + 14, 64u);
     wr_u32le_(ivf + 32, 33u * 1024u * 1024u);
     LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, ivf, sizeof(ivf), NULL, &src), LNV_ERR_LIMIT_EXCEEDED);
 
@@ -1248,6 +1273,263 @@ static void test_media_video_dav1d_frame_size_limit(void)
     lnv_context_destroy(ctx);
 }
 
+#if defined(LNV_TEST_MEDIA_GOLDEN) && defined(LNV_HAS_RENDER2D) && defined(LNV_TEST_MEDIA_DAV1D)
+static void run_media_video_color_golden_(LnvGpuBackend backend, const char *backend_name)
+{
+    LnvContext *ctx = NULL;
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *gpu = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvGpuTexture rt = {0};
+    LnvGpuBuffer rb = {0};
+    LnvMediaSource *src709 = NULL, *src601 = NULL;
+    LnvMediaVideoDecoder *dec709 = NULL, *dec601 = NULL;
+    LnvMediaVideoFrame *f709 = NULL, *f601 = NULL;
+    LnvMediaVideoFrameInfo fi709, fi601;
+    LnvMediaVideoCpuPlanes cp709, cp601;
+    LnvGpuTexture p709[3] = { {0}, {0}, {0} };
+    LnvGpuTexture p601[3] = { {0}, {0}, {0} };
+    LnvGpuYuvFrame yf709, yf601;
+    LnvRender2DTarget tgt;
+    LnvCanvas *cv = NULL;
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    uint8_t px[256u * 64u * 4u];
+    char path[512];
+    char msg[512];
+    uint32_t i;
+    LnvResult r;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    dd.backend = backend;
+#if !defined(__APPLE__)
+    if (backend == LNV_GPU_BACKEND_D3D11 && !env_truthy_("LNV_TEST_D3D11_HARDWARE")) {
+        dd.flags |= LNV_GPU_DEVICE_SOFTWARE;
+    } else if (backend == LNV_GPU_BACKEND_VULKAN) {
+        if (!env_truthy_("LNV_TEST_VK_HARDWARE")) dd.flags |= LNV_GPU_DEVICE_SOFTWARE;
+        if (env_truthy_("LNV_TEST_VK_VALIDATION")) dd.flags |= LNV_GPU_DEVICE_DEBUG;
+    }
+#endif
+    r = lnv_gpu_device_create(ctx, &dd, &gpu);
+    if (r != LNV_OK || gpu == NULL) {
+        if (backend == LNV_GPU_BACKEND_VULKAN && getenv("LNV_TEST_VK_OPTIONAL") != NULL) {
+            printf("  SKIP media.golden.%s: Vulkan loader unavailable (LNV_TEST_VK_OPTIONAL=1)\n", backend_name);
+            lnv_context_destroy(ctx);
+            return;
+        }
+        LNV_REQUIRE(r == LNV_OK && gpu != NULL);
+    }
+
+    LNV_REQUIRE(lnv_render2d_create(gpu, NULL, &r2d) == LNV_OK);
+    {
+        LnvGpuTextureDesc td;
+        LnvGpuBufferDesc bd;
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.width = 256u;
+        td.height = 64u;
+        td.mip_levels = 1u;
+        td.sample_count = 1u;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+        LNV_REQUIRE(lnv_gpu_texture_create(gpu, &td, NULL, &rt) == LNV_OK);
+
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = 256u * 4u * 64u;
+        bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_REQUIRE(lnv_gpu_buffer_create(gpu, &bd, NULL, &rb) == LNV_OK);
+    }
+
+    /* Decode first frame of BT.709 IVF and BT.601 MP4 via built-in dav1d 1.5.5. */
+    {
+        LnvMediaVideoDecoderDesc vd = lnv_media_video_decoder_desc_default();
+        vd.prefer_hardware = false;
+
+        fixture_path_(path, sizeof(path), "av1_bt709_8bit_gop15.ivf");
+        LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, path, NULL, &src709) == LNV_OK);
+        LNV_REQUIRE(lnv_media_video_decoder_create(src709, &vd, &dec709) == LNV_OK);
+        LNV_REQUIRE(lnv_media_video_decoder_read_frame(dec709, &f709) == LNV_OK && f709 != NULL);
+        LNV_REQUIRE(lnv_media_video_frame_info(f709, &fi709) == LNV_OK);
+        LNV_REQUIRE(lnv_media_video_frame_cpu_planes(f709, &cp709) == LNV_OK);
+
+        fixture_path_(path, sizeof(path), "av1_bt601_8bit_gop15.mp4");
+        LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, path, NULL, &src601) == LNV_OK);
+        LNV_REQUIRE(lnv_media_video_decoder_create(src601, &vd, &dec601) == LNV_OK);
+        LNV_REQUIRE(lnv_media_video_decoder_read_frame(dec601, &f601) == LNV_OK && f601 != NULL);
+        LNV_REQUIRE(lnv_media_video_frame_info(f601, &fi601) == LNV_OK);
+        LNV_REQUIRE(lnv_media_video_frame_cpu_planes(f601, &cp601) == LNV_OK);
+    }
+
+    for (i = 0u; i < 3u; ++i) {
+        LnvGpuTextureDesc td;
+        LnvGpuTextureData init;
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.format = LNV_GPU_FORMAT_R8_UNORM;
+        td.mip_levels = 1u;
+        td.sample_count = 1u;
+        td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+
+        td.width = cp709.width[i];
+        td.height = cp709.height[i];
+        init.data = cp709.data[i];
+        init.row_pitch = cp709.row_pitch[i];
+        LNV_REQUIRE(lnv_gpu_texture_create(gpu, &td, &init, &p709[i]) == LNV_OK);
+
+        td.width = cp601.width[i];
+        td.height = cp601.height[i];
+        init.data = cp601.data[i];
+        init.row_pitch = cp601.row_pitch[i];
+        LNV_REQUIRE(lnv_gpu_texture_create(gpu, &td, &init, &p601[i]) == LNV_OK);
+    }
+
+    memset(&yf709, 0, sizeof(yf709));
+    yf709.size = (uint32_t)sizeof(yf709);
+    yf709.planes[0] = p709[0]; yf709.planes[1] = p709[1]; yf709.planes[2] = p709[2];
+    yf709.plane_count = 3u;
+    yf709.layout = fi709.layout;
+    yf709.color_space = fi709.color_space;
+    yf709.width = fi709.width;
+    yf709.height = fi709.height;
+
+    memset(&yf601, 0, sizeof(yf601));
+    yf601.size = (uint32_t)sizeof(yf601);
+    yf601.planes[0] = p601[0]; yf601.planes[1] = p601[1]; yf601.planes[2] = p601[2];
+    yf601.plane_count = 3u;
+    yf601.layout = fi601.layout;
+    yf601.color_space = fi601.color_space;
+    yf601.width = fi601.width;
+    yf601.height = fi601.height;
+
+    memset(&tgt, 0, sizeof(tgt));
+    tgt.size = (uint32_t)sizeof(tgt);
+    tgt.texture = rt;
+    tgt.load = LNV_GPU_LOAD_CLEAR;
+    tgt.clear_color = lnv_color8(0, 0, 0, 255);
+    tgt.content_scale = 1.0f;
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(gpu, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_render2d_begin(r2d, &tgt, &cv) == LNV_OK);
+    /* Left half: BT.709 IVF; Right half: BT.601 MP4. */
+    lnv_canvas_draw_yuv(cv, &yf709, lnv_rect(0.0f, 0.0f, 128.0f, 64.0f),
+                        lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+    lnv_canvas_draw_yuv(cv, &yf601, lnv_rect(128.0f, 0.0f, 128.0f, 64.0f),
+                        lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(r2d, cv, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(gpu), LNV_OK);
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(gpu, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(gpu, &cmd) == LNV_OK);
+    memset(&reg, 0, sizeof(reg));
+    reg.width = 256u;
+    reg.height = 64u;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, 256u * 4u);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(gpu, cmd), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(gpu), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(gpu), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_buffer_read(gpu, rb, 0u, px, sizeof(px)), LNV_OK);
+
+    if (!golden_check(backend_name, "media_video_color_100", px, 256u, 64u, msg, sizeof(msg))) {
+        printf("  GOLDEN FAIL (%s): %s\n", backend_name, msg);
+        LNV_CHECK(false);
+    }
+
+    for (i = 0u; i < 3u; ++i) {
+        lnv_gpu_texture_destroy(gpu, p709[i]);
+        lnv_gpu_texture_destroy(gpu, p601[i]);
+    }
+    lnv_media_video_frame_release(f709);
+    lnv_media_video_frame_release(f601);
+    lnv_media_video_decoder_destroy(dec709);
+    lnv_media_video_decoder_destroy(dec601);
+    lnv_media_source_destroy(src709);
+    lnv_media_source_destroy(src601);
+    (void)lnv_gpu_wait_idle(gpu);
+    lnv_gpu_buffer_destroy(gpu, rb);
+    lnv_gpu_texture_destroy(gpu, rt);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(gpu);
+    lnv_context_destroy(ctx);
+}
+
+#  if defined(LNV_GOLDEN_D3D11)
+static void test_media_video_golden_d3d11(void) { run_media_video_color_golden_(LNV_GPU_BACKEND_D3D11, "d3d11"); }
+#  endif
+#  if defined(LNV_GOLDEN_VULKAN)
+static void test_media_video_golden_vulkan(void) { run_media_video_color_golden_(LNV_GPU_BACKEND_VULKAN, "vulkan"); }
+#  endif
+#  if defined(LNV_GOLDEN_METAL)
+static void test_media_video_golden_metal(void) { run_media_video_color_golden_(LNV_GPU_BACKEND_METAL, "metal"); }
+#  endif
+#endif /* LNV_TEST_MEDIA_GOLDEN && LNV_HAS_RENDER2D && LNV_TEST_MEDIA_DAV1D */
+
+static void test_media_video_ffmpeg_probe_and_fallback(void)
+{
+    LnvContext *ctx = NULL;
+    LnvMediaVideoCapsQuery q;
+    LnvMediaVideoCaps c;
+    uint8_t vp8_ivf[32 + 12 + 4];
+    LnvMediaSource *src = NULL;
+    LnvMediaVideoDecoderDesc vd = lnv_media_video_decoder_desc_default();
+    LnvMediaVideoDecoder *dec = NULL;
+    LnvResult r;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+
+    /* Query H.264 capability without GPU: verifies honest reporting across Windows/macOS/Linux
+     * with LNV_MEDIA_FFMPEG=OFF and LNV_MEDIA_FFMPEG=ON. */
+    memset(&q, 0, sizeof(q));
+    q.size = (uint32_t)sizeof(q);
+    q.codec = LNV_MEDIA_CODEC_H264;
+    q.width = 1280u;
+    q.height = 720u;
+    q.bit_depth = 8u;
+    LNV_CHECK_EQ_INT(lnv_media_video_caps(ctx, NULL, &q, &c), LNV_OK);
+    LNV_CHECK(c.detail[0] != '\0');
+    printf("  ffmpeg_probe(h264): sw=%d layer=%u detail='%s'\n",
+           c.software_supported ? 1 : 0, (unsigned)c.preferred_layer, c.detail);
+
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__)
+    /* On Linux desktop without platform video framework: */
+#  if !defined(LNV_TEST_MEDIA_FFMPEG)
+    LNV_CHECK(!c.software_supported);
+    LNV_CHECK(!c.hardware_supported);
+    LNV_CHECK_EQ_INT(c.preferred_layer, LNV_MEDIA_LAYER_NONE);
+    LNV_CHECK(strstr(c.detail, "LNV_MEDIA_FFMPEG=OFF") != NULL);
+#  else
+    /* With LNV_MEDIA_FFMPEG=ON: either dlopen succeeded (LAYER_FFMPEG) or libavcodec absent (LAYER_NONE). */
+    LNV_CHECK(c.preferred_layer == LNV_MEDIA_LAYER_EXTERNAL_FFMPEG || c.preferred_layer == LNV_MEDIA_LAYER_NONE);
+#  endif
+#endif
+
+    /* Synthetic VP8 IVF header: verifies graceful LNV_ERR_UNSUPPORTED when neither platform nor
+     * FFmpeg provides VP8 on this machine (never crashes or returns OK with a stub). */
+    memset(vp8_ivf, 0, sizeof(vp8_ivf));
+    memcpy(vp8_ivf, "DKIF", 4);
+    wr_u16le_(vp8_ivf + 6, 32u);
+    memcpy(vp8_ivf + 8, "VP80", 4);
+    wr_u16le_(vp8_ivf + 12, 64u);
+    wr_u16le_(vp8_ivf + 14, 64u);
+    wr_u32le_(vp8_ivf + 16, 30u);
+    wr_u32le_(vp8_ivf + 20, 1u);
+    wr_u32le_(vp8_ivf + 32, 4u);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, vp8_ivf, sizeof(vp8_ivf), NULL, &src) == LNV_OK);
+    q.codec = LNV_MEDIA_CODEC_VP8;
+    LNV_CHECK_EQ_INT(lnv_media_video_caps(ctx, NULL, &q, &c), LNV_OK);
+    vd.prefer_hardware = false;
+    r = lnv_media_video_decoder_create(src, &vd, &dec);
+    if (!c.software_supported) {
+        LNV_CHECK_EQ_INT(r, LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(dec == NULL);
+    } else if (r == LNV_OK && dec != NULL) {
+        lnv_media_video_decoder_destroy(dec);
+    }
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(media_video) = {
     {"media.video.caps", test_media_video_caps},
     {"media.video.dav1d_and_render", test_media_video_dav1d_and_render},
@@ -1255,8 +1537,23 @@ LNV_TEST_SUITE(media_video) = {
     {"media.video.mp4_short_read_alloc_size", test_media_video_mp4_short_read_alloc_size},
     {"media.video.ivf_max_pts_no_overflow", test_media_video_ivf_max_pts_no_overflow},
     {"media.video.dav1d_frame_size_limit", test_media_video_dav1d_frame_size_limit},
+    {"media.video.ffmpeg_probe_and_fallback", test_media_video_ffmpeg_probe_and_fallback},
 #if defined(_WIN32) && defined(LNV_HAS_RENDER2D)
     {"media.video.win_mf_d3d11_stress", test_media_video_win_mf_d3d11_stress},
+#endif
+#if defined(__APPLE__)
+    {"media.video.apple_vt_metal", lnv_test_media_video_apple_vt_},
+#endif
+#if defined(LNV_TEST_MEDIA_GOLDEN) && defined(LNV_HAS_RENDER2D) && defined(LNV_TEST_MEDIA_DAV1D)
+#  if defined(LNV_GOLDEN_D3D11)
+    {"media.golden.d3d11", test_media_video_golden_d3d11},
+#  endif
+#  if defined(LNV_GOLDEN_VULKAN)
+    {"media.golden.vulkan", test_media_video_golden_vulkan},
+#  endif
+#  if defined(LNV_GOLDEN_METAL)
+    {"media.golden.metal", test_media_video_golden_metal},
+#  endif
 #endif
 };
 LNV_TEST_SUITE_COUNT(media_video);

@@ -1,0 +1,20 @@
+{
+  "name": "VideoView",
+  "since": "0.1",
+  "stability": "experimental",
+  "category": "display",
+  "summary": "Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay.",
+  "base": "Control",
+  "content": "none",
+  "semantics": { "role": "image" },
+  "properties": [
+    { "name": "fit", "type": "Enum", "default": "contain", "values": ["contain", "cover", "fill", "none", "scaleDown"], "affects": ["measure", "render"], "bindable": true, "doc": "How the video frame is scaled inside the content bounds. Under fit=none, 1 video display pixel is drawn as 1 DIP centered in the content rect." },
+    { "name": "tint", "type": "Color", "default": "#FFFFFFFF", "affects": ["render"], "bindable": true, "animatable": true, "doc": "Multiplicative tint color for fades or background dimming." },
+    { "name": "sampling", "type": "Enum", "default": "linear", "values": ["linear", "nearest"], "affects": ["render"], "bindable": true, "doc": "Texture filtering mode for the YUV frame." },
+    { "name": "showSubtitles", "type": "Bool", "default": true, "affects": ["render"], "bindable": true, "doc": "Whether to draw active subtitle cues over the video." },
+    { "name": "subtitleFontSize", "type": "Float", "default": 20.0, "min": 8.0, "max": 96.0, "affects": ["render"], "bindable": true, "doc": "Subtitle font size in DIP." },
+    { "name": "subtitleColor", "type": "Color", "default": "#FFFFFFFF", "affects": ["render"], "bindable": true, "doc": "Default subtitle foreground color (overridable by cue inline color spans)." },
+    { "name": "subtitleBackground", "type": "Color", "default": "#000000B3", "affects": ["render"], "bindable": true, "doc": "Rounded pill background color behind subtitle cues (alpha 0 disables)." },
+    { "name": "subtitleMarginBottom", "type": "Float", "default": 24.0, "min": 0.0, "max": 256.0, "affects": ["render"], "bindable": true, "doc": "Default bottom margin in DIP for cues without an explicit line percentage." }
+  ]
+}

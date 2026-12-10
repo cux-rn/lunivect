@@ -13,9 +13,14 @@ set(LNV_MEDIA_SOURCES
     media_video_demux.c
     media_video_dav1d.c
     media_video_mf.c
+    media_video_android.c
+    media_video_ffmpeg.c
     media_video.c
     media_subtitle.c
     media_player.c)
+if(APPLE)
+    list(APPEND LNV_MEDIA_SOURCES media_video_apple.m)
+endif()
 if(LNV_ENABLE_AUDIO)
     # RFC-0013 §4: audio_feeder.c is compiled ONLY when LNV_ENABLE_AUDIO=ON so
     # LNV_ENABLE_MEDIA=ON + LNV_ENABLE_AUDIO=OFF links zero Lunivect::Audio symbols.
@@ -46,12 +51,26 @@ function(lnv_media_setup target)
     if(LNV_MEDIA_PLATFORM)
         target_compile_definitions(${target} PRIVATE LNV_MEDIA_HAS_PLATFORM=1)
         if(APPLE)
-            target_link_libraries(${target} PRIVATE "-framework CoreFoundation" "-framework AudioToolbox")
+            target_link_libraries(${target} PRIVATE
+                "-framework CoreFoundation"
+                "-framework Foundation"
+                "-framework AudioToolbox"
+                "-framework AVFoundation"
+                "-framework CoreMedia"
+                "-framework CoreVideo"
+                "-framework VideoToolbox")
         elseif(ANDROID)
-            target_link_libraries(${target} PRIVATE mediandk)
+            target_link_libraries(${target} PRIVATE mediandk android dl)
         endif()
         # Windows uses runtime LoadLibraryW delay-loading for mfplat.dll / mfreadwrite.dll (ADR-0015):
         # zero static import of Media Foundation DLLs.
+    endif()
+    if(LNV_MEDIA_FFMPEG)
+        # ADR-0008 §5: runtime dlopen/LoadLibraryW ONLY — NEVER statically link libavcodec/libavformat!
+        target_compile_definitions(${target} PRIVATE LNV_MEDIA_HAS_FFMPEG=1)
+        if(NOT WIN32 AND NOT APPLE)
+            target_link_libraries(${target} PRIVATE dl)
+        endif()
     endif()
     if(WIN32)
         target_link_libraries(${target} PRIVATE ole32)

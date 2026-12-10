@@ -21,7 +21,7 @@
   - [Module platform](#module-platform) (42 functions, 24 types)
   - [Module render2d](#module-render2d) (42 functions, 17 types)
   - [Module text](#module-text) (30 functions, 35 types)
-  - [Module ui](#module-ui) (162 functions, 78 types)
+  - [Module ui](#module-ui) (165 functions, 80 types)
 
 ## Error Codes
 
@@ -372,6 +372,19 @@ Source: `include/lunivect/core/base.h`
 - Summary: Transient non-focusable overlay label displaying explanatory text near a hovered target.
 - Own properties:
   - `text` (`LNV_PROP_TEXT`): `String` default=`""` [flags=bindable] — Tooltip text when no explicit child content is set.
+
+### VideoView (`LNV_WIDGET_VIDEO_VIEW` = 32)
+- Base: `Control` | Category: `display` | Content: `none` | Focusable: `false` | Abstract: `false`
+- Summary: Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay.
+- Own properties:
+  - `fit` (`LNV_PROP_FIT`): `Enum` default=`"contain"` [values=contain/cover/fill/none/scaleDown; flags=bindable] — How the video frame is scaled inside the content bounds. Under fit=none, 1 video display pixel is drawn as 1 DIP centered in the content rect.
+  - `tint` (`LNV_PROP_TINT`): `Color` default=`"#FFFFFFFF"` [flags=bindable,animatable] — Multiplicative tint color for fades or background dimming.
+  - `sampling` (`LNV_PROP_SAMPLING`): `Enum` default=`"linear"` [values=linear/nearest; flags=bindable] — Texture filtering mode for the YUV frame.
+  - `showSubtitles` (`LNV_PROP_SHOW_SUBTITLES`): `Bool` default=`true` [flags=bindable] — Whether to draw active subtitle cues over the video.
+  - `subtitleFontSize` (`LNV_PROP_SUBTITLE_FONT_SIZE`): `Float` default=`20.0` [min=8.0; max=96.0; flags=bindable] — Subtitle font size in DIP.
+  - `subtitleColor` (`LNV_PROP_SUBTITLE_COLOR`): `Color` default=`"#FFFFFFFF"` [flags=bindable] — Default subtitle foreground color (overridable by cue inline color spans).
+  - `subtitleBackground` (`LNV_PROP_SUBTITLE_BACKGROUND`): `Color` default=`"#000000B3"` [flags=bindable] — Rounded pill background color behind subtitle cues (alpha 0 disables).
+  - `subtitleMarginBottom` (`LNV_PROP_SUBTITLE_MARGIN_BOTTOM`): `Float` default=`24.0` [min=0.0; max=256.0; flags=bindable] — Default bottom margin in DIP for cues without an explicit line percentage.
 
 ### Window (`LNV_WIDGET_WINDOW` = 24)
 - Base: `Control` | Category: `container` | Content: `single` | Focusable: `false` | Abstract: `false`
@@ -1108,7 +1121,7 @@ LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *
 
 ### Module media
 
-Headers: `lunivect/media.h`
+Headers: `lunivect/media.h`, `lunivect/media_ui.h`
 
 Types: `LnvMediaSource`, `LnvMediaMetadata`, `LnvMediaAudioDecoder`, `LnvMediaAudioFeeder`, `LnvMediaVideoDecoder`, `LnvMediaVideoFrame`, `LnvMediaSubtitleTrack`, `LnvMediaPlayer`, `LnvMediaLimits`, `LnvMediaCodec`, `LnvMediaBackendLayer`, `LnvMediaCodecCaps`, `LnvMediaVideoCapsQuery`, `LnvMediaVideoCaps`, `LnvMediaSeekOrigin`, `LnvMediaReaderFd`, `LnvMediaReader`, `LnvMediaSourceDesc`, `LnvMediaTrackKind`, `LnvMediaAudioTrackInfo`, `LnvMediaSourceInfo`, `LnvMediaVideoTrackInfo`, `LnvMediaSubtitleTrackRef`, `LnvMediaMetaSourceFormat`, `LnvMediaMetaTruncatedFlags`, `LnvMediaTextField`, `LnvMediaTagPair`, `LnvMediaCoverType`, `LnvMediaCoverArt`, `LnvMediaReplayGain`, `LnvMediaMetadataView`, `LnvMediaMetaReadDesc`, `LnvMediaSeekMode`, `LnvMediaAudioDecoderDesc`, `LnvMediaHwFallbackReason`, `LnvMediaVideoDecoderDesc`, `LnvMediaVideoDecodeInfo`, `LnvMediaVideoFrameInfo`, `LnvMediaVideoCpuPlanes`, `LnvMediaFeederFlags`, `LnvMediaAudioFeederDesc`, `LnvMediaAudioFeederStats`, `LnvMediaSubtitleFormat`, `LnvMediaSubtitleStyleFlags`, `LnvMediaSubtitleAlign`, `LnvMediaSubtitleTruncFlags`, `LnvMediaSubtitleSpan`, `LnvMediaSubtitleCue`, `LnvMediaSubtitleTrackInfo`, `LnvMediaPlayerState`, `LnvMediaClockSource`, `LnvMediaPosition`, `LnvMediaPlayerEventType`, `LnvMediaPlayerEvent`, `LnvMediaPlayerFlags`, `LnvMediaPlayerDesc`, `LnvMediaPresentedFrame`
 
@@ -1326,7 +1339,7 @@ LNV_API size_t lnv_text_prev_word(const char *text, size_t len, size_t offset, c
 
 Headers: `lunivect/ui.h`, `lunivect/ui_widgets.h`
 
-Types: `LnvCommand`, `LnvSubscription`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvSemanticId`, `LnvLiveRegion`, `LnvSemanticFlags`, `LnvSemanticInfo`, `LnvSemanticEventKind`, `LnvSemanticEvent`, `LnvSemanticObserverFn`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvUi`
+Types: `LnvCommand`, `LnvSubscription`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvSemanticId`, `LnvLiveRegion`, `LnvSemanticFlags`, `LnvSemanticInfo`, `LnvSemanticEventKind`, `LnvSemanticEvent`, `LnvSemanticObserverFn`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvVideoSubtitleSpan`, `LnvVideoSubtitleCue`, `LnvUi`
 
 ```c
 LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);;
@@ -1463,6 +1476,8 @@ LNV_API void lnv_menu_close(LnvUi *ui, LnvNode menu);;
 LNV_API LnvResult lnv_dialog_open(LnvUi *ui, LnvNode dialog, LnvNode anchor);;
 LNV_API void lnv_dialog_close(LnvUi *ui, LnvNode dialog, int32_t result);;
 LNV_API bool lnv_dialog_is_open(const LnvUi *ui, LnvNode dialog);;
+LNV_API LnvResult lnv_video_view_set_frame(LnvUi *ui, LnvNode node, const LnvGpuYuvFrame *frame, uint32_t display_width, uint32_t display_height);;
+LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node, const LnvVideoSubtitleCue *cues, uint32_t cue_count);;
 LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_absolute(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_button(LnvUi *ui);;
@@ -1490,5 +1505,6 @@ LNV_API LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_text(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_text_field(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_video_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_window(LnvUi *ui);;
 ```

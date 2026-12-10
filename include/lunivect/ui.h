@@ -679,6 +679,12 @@ typedef struct LnvWidgetSelf {
     void *state;                      /* instance state: state_size bytes, zeroed at creation */
 } LnvWidgetSelf;
 
+/**
+ * Widget class callback table registered via LnvWidgetClassDesc::callbacks.
+ * Always initialize with C99 designated initializers (for example:
+ *   static const LnvWidgetCallbacks cb = { .size = sizeof(LnvWidgetCallbacks), .draw = my_draw };
+ * ) rather than positional lists so optional trailing callbacks stay NULL across future ABI extensions.
+ */
 typedef struct LnvWidgetCallbacks {
     uint32_t size;
     LnvResult (*init)(const LnvWidgetSelf *self);                                  /* may fail: node not created */
@@ -2106,6 +2112,64 @@ typedef struct LnvTabCloseEventArgs {
     int32_t index;
     LnvNode page;
 } LnvTabCloseEventArgs;
+
+/* ==== VideoView Widget (RFC-0019 §6.2; zero dependency on Lunivect::Media) =================== */
+
+#define LNV_VIDEO_VIEW_MAX_SUBTITLE_CUES 8u
+#define LNV_VIDEO_VIEW_MAX_SUBTITLE_CUE_BYTES 4096u
+#define LNV_VIDEO_VIEW_MAX_SUBTITLE_SPANS 64u
+
+#define LNV_VIDEO_SUB_STYLE_BOLD      (1u << 0)
+#define LNV_VIDEO_SUB_STYLE_ITALIC    (1u << 1)
+#define LNV_VIDEO_SUB_STYLE_UNDERLINE (1u << 2)
+#define LNV_VIDEO_SUB_STYLE_COLOR     (1u << 3)
+
+typedef struct LnvVideoSubtitleSpan {
+    uint32_t  byte_offset;
+    uint32_t  byte_len;
+    uint32_t  style_flags; /* LNV_VIDEO_SUB_STYLE_* */
+    LnvColor8 color;
+} LnvVideoSubtitleSpan;
+
+typedef struct LnvVideoSubtitleCue {
+    const char                 *utf8;
+    uint32_t                    utf8_size;
+    const LnvVideoSubtitleSpan *spans;
+    uint32_t                    span_count;
+    uint32_t                    align;        /* 0=center, 1=start, 2=end */
+    float                       line_percent; /* < 0 = default bottom */
+} LnvVideoSubtitleCue;
+
+/**
+ * Bind the current Render2D YUV frame to a VideoView node (zero dependency on Lunivect::Media; RFC-0019 §6.2).
+ * Pass `frame == NULL` to clear the video surface.
+ * Only invalidates render (lnv_node_invalidate_render) unless `display_width`/`display_height` changed.
+ * Safe against stale GPU handles: during draw, VideoView checks texture validity via lnv_gpu_texture_desc
+ * and draws background only if stale, never poisoning LnvCanvas sticky error state.
+ *
+ * @thread owner-thread
+ * @ownership Copies descriptor struct; borrows `frame->planes` until next set_frame or clear.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not a VideoView), LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_video_view_set_frame(LnvUi *ui, LnvNode node,
+                                           const LnvGpuYuvFrame *frame,
+                                           uint32_t display_width, uint32_t display_height);
+
+/**
+ * Update the active subtitle cues displayed over a VideoView node (copied into node cache; RFC-0019 §6.2).
+ * Pass `cue_count == 0` (or `cues == NULL`) to clear subtitles.
+ * If cues are byte-identical to the currently cached cues, returns LNV_OK with ZERO heap allocation
+ * and ZERO text re-shaping.
+ *
+ * @thread owner-thread
+ * @ownership Copies UTF-8 text and style spans into the node's subtitle layout cache.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_LIMIT_EXCEEDED (> 8 simultaneous cues or > 4 KiB per cue), or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node,
+                                              const LnvVideoSubtitleCue *cues, uint32_t cue_count);
 
 LNV_EXTERN_C_END
 

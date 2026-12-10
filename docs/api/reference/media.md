@@ -90,8 +90,8 @@ typedef struct LnvMediaPlayer        LnvMediaPlayer;
 ```
 
 ```c
-#define LNV_MEDIA_MAX_VIDEO_WIDTH             8192u
-#define LNV_MEDIA_MAX_VIDEO_HEIGHT            8192u
+#define LNV_MEDIA_MAX_VIDEO_WIDTH             8192u /* max width; total pixels also capped at 8192 * 4320 (8K UHD) */
+#define LNV_MEDIA_MAX_VIDEO_HEIGHT            8192u /* max height; total pixels also capped at 8192 * 4320 (8K UHD) */
 #define LNV_MEDIA_MAX_TRACKS                  64u
 #define LNV_MEDIA_MAX_VIDEO_PACKET_BYTES      (32u * 1024u * 1024u)  /* 32 MiB single compressed frame */
 #define LNV_MEDIA_DEFAULT_PACKET_QUEUE_BYTES  (64u * 1024u * 1024u)  /* 64 MiB default demux buffer */
@@ -107,7 +107,10 @@ typedef struct LnvMediaPlayer        LnvMediaPlayer;
 #define LNV_MEDIA_MAX_SUBTITLE_TAG_DEPTH      16u
 ```
 
-Video & subtitle untrusted input hard limits (RFC-0019 §3.1, 03-media.md §10)
+Video & subtitle untrusted input hard limits (RFC-0019 §3.1, 03-media.md §10).
+Both container demux open and decoders enforce a maximum single-axis dimension of 8192 and a
+maximum total pixel budget of 8192 * 4320 = 35,389,440 pixels (8K UHD landscape or portrait;
+e.g., 8192x4320 and 4320x8192 are accepted, while 8192x8192 is rejected with LNV_ERR_LIMIT_EXCEEDED).
 
 #### `LnvMediaLimits`
 
@@ -1384,7 +1387,8 @@ LNV_API LnvResult lnv_media_subtitle_query(const LnvMediaSubtitleTrack *track, i
 ```
 
 Query all cues active at `content_ns` (`start_ns <= content_ns < end_ns`).
-Zero heap allocation; O(log N + K) via start-sorted index + prefix max_end_ns.
+Zero heap allocation; average-case O(log N + K) via start-sorted index + prefix max_end_ns
+(worst case O(N) when an early long-lived cue spans the queried timestamp).
 Writes up to `max_cues` into `out_cues` and total active count into `*out_count`.
 
 @thread any-thread (concurrent read-safe)
@@ -1848,4 +1852,37 @@ mode (returns `LNV_ERR_PRECONDITION` when not created with `LNV_MEDIA_PLAYER_MAN
 @ownership Advances manual decode/seek queues without spawning background threads.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION,
         LNV_ERR_IO, LNV_ERR_INVALID_DATA, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+## `lunivect/media_ui.h`
+
+Lunivect - Optional header-only inline bridge between Lunivect::Media and Lunivect::UI VideoView
+(T4-MED-03, RFC-0019 §6.3 OQ-3).
+SPDX-License-Identifier: MIT
+
+Pure LNV_INLINE helper: adds zero library targets and zero module dependency edges in modules.json.
+Include only in translation units that link both Lunivect::Media and Lunivect::UI.
+
+```c
+#define LNV_MEDIA_UI_MAX_SUBTITLE_CUES_ 8u
+#define LNV_MEDIA_UI_MAX_SUBTITLE_SPANS_ 64u
+```
+
+#### `lnv_media_player_sync_video_view`
+
+```c
+LNV_INLINE LnvResult lnv_media_player_sync_video_view(LnvMediaPlayer *player, LnvUi *ui, LnvNode video_view,
+                                                      int64_t t_present_ns)
+;
+```
+
+Synchronize the current presented video frame and active subtitles from `player` into `video_view`
+at `t_present_ns` (RFC-0019 §6.3).
+Zero heap allocations in steady state: stack-allocates up to 8 active cues, only updates the
+VideoView frame when `presented.changed` or video became unavailable, and relies on VideoView's
+byte-identical subtitle cache short-circuit to avoid re-shaping unchanged cues.
+
+@thread ui-thread (must match both `player` and `ui` owner thread)
+@ownership Borrows `player` and `ui`; frame textures remain borrowed from `player` until next sync.
+@return LNV_OK or the first error from acquire_frame / active_subtitles / video_view_set_*.
 @stability experimental

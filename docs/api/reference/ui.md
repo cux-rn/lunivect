@@ -978,6 +978,11 @@ typedef struct LnvWidgetCallbacks {
 } LnvWidgetCallbacks;
 ```
 
+Widget class callback table registered via LnvWidgetClassDesc::callbacks.
+Always initialize with C99 designated initializers (for example:
+  static const LnvWidgetCallbacks cb = { .size = sizeof(LnvWidgetCallbacks), .draw = my_draw };
+) rather than positional lists so optional trailing callbacks stay NULL across future ABI extensions.
+
 #### `LnvWidgetContent`
 
 ```c
@@ -2925,6 +2930,82 @@ typedef struct LnvTabCloseEventArgs {
 } LnvTabCloseEventArgs;
 ```
 
+### VideoView Widget (RFC-0019 §6.2; zero dependency on Lunivect::Media)
+
+```c
+#define LNV_VIDEO_VIEW_MAX_SUBTITLE_CUES 8u
+#define LNV_VIDEO_VIEW_MAX_SUBTITLE_CUE_BYTES 4096u
+#define LNV_VIDEO_VIEW_MAX_SUBTITLE_SPANS 64u
+```
+
+```c
+#define LNV_VIDEO_SUB_STYLE_BOLD      (1u << 0)
+#define LNV_VIDEO_SUB_STYLE_ITALIC    (1u << 1)
+#define LNV_VIDEO_SUB_STYLE_UNDERLINE (1u << 2)
+#define LNV_VIDEO_SUB_STYLE_COLOR     (1u << 3)
+```
+
+#### `LnvVideoSubtitleSpan`
+
+```c
+typedef struct LnvVideoSubtitleSpan {
+    uint32_t  byte_offset;
+    uint32_t  byte_len;
+    uint32_t  style_flags; /* LNV_VIDEO_SUB_STYLE_* */
+    LnvColor8 color;
+} LnvVideoSubtitleSpan;
+```
+
+#### `LnvVideoSubtitleCue`
+
+```c
+typedef struct LnvVideoSubtitleCue {
+    const char                 *utf8;
+    uint32_t                    utf8_size;
+    const LnvVideoSubtitleSpan *spans;
+    uint32_t                    span_count;
+    uint32_t                    align;        /* 0=center, 1=start, 2=end */
+    float                       line_percent; /* < 0 = default bottom */
+} LnvVideoSubtitleCue;
+```
+
+#### `lnv_video_view_set_frame`
+
+```c
+LNV_API LnvResult lnv_video_view_set_frame(LnvUi *ui, LnvNode node,
+                                           const LnvGpuYuvFrame *frame,
+                                           uint32_t display_width, uint32_t display_height);
+```
+
+Bind the current Render2D YUV frame to a VideoView node (zero dependency on Lunivect::Media; RFC-0019 §6.2).
+Pass `frame == NULL` to clear the video surface.
+Only invalidates render (lnv_node_invalidate_render) unless `display_width`/`display_height` changed.
+Safe against stale GPU handles: during draw, VideoView checks texture validity via lnv_gpu_texture_desc
+and draws background only if stale, never poisoning LnvCanvas sticky error state.
+
+@thread owner-thread
+@ownership Copies descriptor struct; borrows `frame->planes` until next set_frame or clear.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not a VideoView), LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_video_view_set_subtitle`
+
+```c
+LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node,
+                                              const LnvVideoSubtitleCue *cues, uint32_t cue_count);
+```
+
+Update the active subtitle cues displayed over a VideoView node (copied into node cache; RFC-0019 §6.2).
+Pass `cue_count == 0` (or `cues == NULL`) to clear subtitles.
+If cues are byte-identical to the currently cached cues, returns LNV_OK with ZERO heap allocation
+and ZERO text re-shaping.
+
+@thread owner-thread
+@ownership Copies UTF-8 text and style spans into the node's subtitle layout cache.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD,
+        LNV_ERR_LIMIT_EXCEEDED (> 8 simultaneous cues or > 4 KiB per cue), or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
 ## `lunivect/ui_widgets.h`
 
 Lunivect UI - generated built-in widget, property, and event IDs (RFC-0011 §13.3).
@@ -2971,6 +3052,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_MENU_ITEM 29u
 #define LNV_WIDGET_MENU_SEPARATOR 30u
 #define LNV_WIDGET_TAB_VIEW 31u
+#define LNV_WIDGET_VIDEO_VIEW 32u
 ```
 
 ### Built-in property IDs
@@ -3090,6 +3172,12 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TAB_OVERFLOW 112u
 #define LNV_PROP_TAB_PLACEMENT 113u
 #define LNV_PROP_ACCESSIBLE_LIVE_REGION 114u
+#define LNV_PROP_SAMPLING 115u
+#define LNV_PROP_SHOW_SUBTITLES 116u
+#define LNV_PROP_SUBTITLE_FONT_SIZE 117u
+#define LNV_PROP_SUBTITLE_COLOR 118u
+#define LNV_PROP_SUBTITLE_BACKGROUND 119u
+#define LNV_PROP_SUBTITLE_MARGIN_BOTTOM 120u
 ```
 
 ### Built-in widget event IDs
@@ -3429,6 +3517,18 @@ LNV_API LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui);
 ```
 
 Register the built-in `Tooltip` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_ui_register_widget_video_view`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_video_view(LnvUi *ui);
+```
+
+Register the built-in `VideoView` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.

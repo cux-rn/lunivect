@@ -306,7 +306,7 @@ LNV_API void lnv_canvas_draw_yuv(LnvCanvas *canvas, const LnvGpuYuvFrame *frame,
 ```
 
 - **确定性错误码规则（与 `RFC-0013` §二一致）**：
-  - 视频宽度或高度 `== 0` → `LNV_ERR_INVALID_DATA`；`> 8192` 或像素/缓冲字节溢出 → `LNV_ERR_LIMIT_EXCEEDED`；
+  - 视频宽度或高度 `== 0` → `LNV_ERR_INVALID_DATA`；单边 `> 8192`、总像素 `> 8192 × 4320 = 35,389,440`（8K UHD 横/竖屏像素上限，解封装器打开阶段与解码器一致拒绝）或像素/缓冲字节溢出 → `LNV_ERR_LIMIT_EXCEEDED`；
   - 容器总轨道数 `> 64`（`LNV_MEDIA_MAX_TRACKS`）→ **仅记录前 64 条轨道，其余静默忽略**，并在 `LnvMediaSourceInfo::tracks_truncated` 中报告 `true`（返回 `LNV_OK`）；查询或选择超出已记录范围的轨道索引一律返回 `LNV_ERR_NOT_FOUND`；
   - 单个压缩视频包 `> 32 MiB` → `LNV_ERR_LIMIT_EXCEEDED`；
   - 字幕文件 `> 4 MiB` → `LNV_ERR_LIMIT_EXCEEDED`；单条字幕文本超 `4 KiB`、单条样式片段超 `64`、嵌套深度超 `16` 或总条数超 `65,536` 时，跳过/截断超限部分并在 `LnvMediaSubtitleTrackInfo` 中置 `truncated = true` 与位掩码，返回 `LNV_OK`。
@@ -812,13 +812,13 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 
 | 属性名 | 类型 | 默认值 | `affects` | 说明 |
 |---|---|---|---|---|
-| `fit` | `Enum`（`contain`, `cover`, `fill`, `none`, `scaleDown`） | `"contain"` | `["render"]` | 视频在控件内容区内的缩放方式（与 `Image.fit` 一致） |
+| `fit` | `Enum`（`contain`, `cover`, `fill`, `none`, `scaleDown`） | `"contain"` | `["measure", "render"]` | 视频在控件内容区内的缩放方式（与 `Image.fit` 一致；`fit=none` 时 1 个视频像素按 1 DIP 居中绘制） |
 | `tint` | `Color` | `#FFFFFFFF` | `["render"]` | 乘算色调（支持动画，用于淡入/压暗背景视频） |
 | `sampling` | `Enum`（`linear`, `nearest`） | `"linear"` | `["render"]` | 纹理过滤模式 |
 | `showSubtitles` | `Bool` | `true` | `["render"]` | 是否绘制叠加字幕 |
 | `subtitleFontSize` | `Float`（`8..96`） | `20.0` | `["render"]` | 字幕字号（DIP） |
 | `subtitleColor` | `Color` | `#FFFFFFFF` | `["render"]` | 默认字幕前景色（可被 cue 行内颜色覆盖） |
-| `subtitleBackground` | `Color` | `#B3000000` | `["render"]` | 字幕底板圆角胶囊背景色（alpha=0 时不画） |
+| `subtitleBackground` | `Color` | `#000000B3` | `["render"]` | 字幕底板圆角胶囊背景色（alpha=0 时不画） |
 | `subtitleMarginBottom` | `Float`（`0..256`） | `24.0` | `["render"]` | 默认底边距（DIP） |
 
 - 继承自 `Control` 的 `cornerRadius`、`background`、`borderBrush`、`borderThickness`、`padding`、`opacity` 自动生效：绘制视频帧与字幕前按内容区圆角自动压入 `lnv_canvas_push_clip_rounded_rect`。
@@ -904,3 +904,9 @@ LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node,
 4. **OQ-4（Render2D YUV→RGB 绘制原语）**：采纳 **方案 A**。在 `render2d.h` 内置一等绘制原语 `lnv_canvas_draw_yuv`，原生支持 2 平面 `NV12`/`P010` 与 3 平面 `I420`/`I420_10LE`/`I422`/`I444`，`Render2D` 零依赖 `Media`。
 5. **Windows D3D11 多线程保护（§1.4，仅针对 D3D11）**：Lunivect 自建 D3D11 设备在 `create`/`recover` 时始终启用 `ID3D10Multithread::SetMultithreadProtected(TRUE)`（保持 `gpu.h` 后端无关，未竞争开销 ~2–4 µs/帧可忽略）；嵌入式宿主 D3D11 设备若未启用则绝不代开，自动回退 CPU 上传并上报 `LNV_MEDIA_HW_FALLBACK_DEVICE_NOT_MULTITHREAD`；`[media-worker]` 仅做解码不做 RHI 调用，`CopySubresourceRegion` 仅在 `[owner-thread]` 执行；`T4-MED-02` 增加开 D3D11 调试层 + ASan 的 1,000 帧并发渲染/解码压测。
 6. **轨道上限截断语义（§3.1、§3.3）**：容器总轨道数 > 64 时确定性仅记录前 64 条、忽略其余并在 `LnvMediaSourceInfo::tracks_truncated` 报告 `true`；越界查询/选轨返回 `LNV_ERR_NOT_FOUND`。
+
+---
+
+## 修订记录
+
+- **2026-12-10（Claude / Neon，PR #161 & `T4-MED-04`）**：明确 §3.1 视频尺寸总像素上限为 8K UHD（`8192 × 4320 = 35,389,440`，横竖屏统一由解封装器与解码器拒绝）；明确 §6.1 `VideoView.fit` 影响 `measure` 与绘制区域计算，且 `fit=none` 按 1 视频像素 = 1 DIP 显示。

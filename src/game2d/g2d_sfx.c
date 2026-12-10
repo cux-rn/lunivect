@@ -265,6 +265,9 @@ LnvResult lnv_g2d_sfx_play(LnvG2dSfxPool *pool, LnvG2dSfx sfx, float gain, float
             r = lnv_audio_stream_write_pcm(pool->output, st, clip->pcm_f32_stereo, to_write, &written);
             if (r != LNV_OK) return r;
         }
+        /* Mark EOS so the one-shot voice transitions cleanly to ENDED instead of underrunning (KI-057). */
+        r = lnv_audio_stream_mark_eos(pool->output, st);
+        if (r != LNV_OK) return r;
         r = lnv_audio_stream_play(pool->output, st);
         if (r != LNV_OK) return r;
         pool->voices[chosen].play_seq = ++pool->next_seq;

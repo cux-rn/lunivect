@@ -247,6 +247,47 @@ class CheckRepoTest(unittest.TestCase):
         self._registry("lnv_gpu_done_now")
         self.assertFlags("lnv_gpu_done_now is registered as returning LNV_ERR_NOT_IMPLEMENTED, but no longer does")
 
+    def test_bridge_header_rules(self):
+        mods = json.loads((self.t.root / "tools/checks/modules.json").read_text())
+        mods["modules"]["media"] = {"target": "Lunivect::Media", "deps": ["gpu"]}
+        mods["modules"]["ui"] = {"target": "Lunivect::UI", "deps": ["render2d"]}
+        self.t.write("tools/checks/modules.json", json.dumps(mods))
+        self.t.write("include/lunivect/media.h", SPDX + '#include "lunivect/gpu.h"\n')
+        self.t.write("include/lunivect/ui.h", SPDX + '#include "lunivect/render2d.h"\n')
+        self.t.write("include/lunivect/media_ui.h", SPDX + '#include "lunivect/media.h"\n#include "lunivect/ui.h"\n')
+        self.assertEqual(self.t.errors(), [])
+        # Single-module source must not include the two-module bridge header.
+        self.t.write("src/media/bad.c", SPDX + '#include "lunivect/media_ui.h"\n')
+        self.assertFlags("src/media/bad.c:2: module media must not use bridge media_ui (requires ui)")
+        # Bridge header itself must not include undeclared third modules (e.g. platform).
+        (self.t.root / "src/media/bad.c").unlink()
+        self.t.write("include/lunivect/media_ui.h",
+                     SPDX + '#include "lunivect/media.h"\n#include "lunivect/platform.h"\n')
+        self.assertFlags("include/lunivect/media_ui.h:3: module media_ui must not use platform")
+
+    # ---- check 10: every tests/fuzz/fuzz_*.c is listed in ci.yml with a corpus -----------------
+
+    def test_fuzz_ci_completeness(self):
+        self.t.write("tests/fuzz/fuzz_alpha.c", SPDX + "int f(void) { return 0; }\n")
+        self.t.write("tests/fuzz/fuzz_beta.c", SPDX + "int g(void) { return 0; }\n")
+        self.t.write("tests/fuzz/corpus/alpha/seed.bin", "a")
+        self.t.write("tests/fuzz/corpus/beta/seed.bin", "b")
+        # Missing beta from ci.yml -> flagged
+        self.t.write(".github/workflows/ci.yml",
+                     "jobs:\n  fuzz:\n    steps:\n      - run: |\n          for t in alpha; do\n            echo $t\n          done\n")
+        self.assertFlags("tests/fuzz/fuzz_beta.c: fuzz target 'beta' is missing from .github/workflows/ci.yml fuzz list")
+        # Stale target gamma in ci.yml -> flagged
+        self.t.write(".github/workflows/ci.yml",
+                     "jobs:\n  fuzz:\n    steps:\n      - run: |\n          for t in alpha beta gamma; do\n            echo $t\n          done\n")
+        self.assertFlags(".github/workflows/ci.yml: fuzz target 'gamma' has no matching tests/fuzz/fuzz_gamma.c")
+        # Exact match with corpus -> passes
+        self.t.write(".github/workflows/ci.yml",
+                     "jobs:\n  fuzz:\n    steps:\n      - run: |\n          for t in alpha beta; do\n            echo $t\n          done\n")
+        self.assertEqual(self.t.errors(), [])
+        # Missing corpus -> flagged
+        (self.t.root / "tests/fuzz/corpus/beta/seed.bin").unlink()
+        self.assertFlags("tests/fuzz/fuzz_beta.c: missing non-empty corpus directory tests/fuzz/corpus/beta/")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
