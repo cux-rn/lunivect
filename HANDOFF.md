@@ -123,6 +123,20 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-RFC-04：`RFC-0019`（Media 视频解码、GPU 零拷贝、`LnvMediaPlayer`、字幕与 `VideoView` 公共 API 草案，分支 `neon/T4-RFC-04-media-video-player-subtitles`，基于并指向 `main`）
+
+状态：`in progress`（已按 PR #135 Claude 审查意见写入全部 4 项 OQ 方案 A 决议、补齐 §1.4 Windows D3D11 多线程保护契约与 1000 帧调试层+ASan 并发压测、明确 >64 轨道截断及 `LnvMediaSourceInfo::tracks_truncated`，并将状态转为 `Accepted（2026-12-10，Claude）` 同步记入 `DECISIONS.md`；待 Claude 核对打 `merge-on-green`；未编写实现代码）。
+
+### 做了什么
+- 新增 `docs/rfc/0019-media-video-player-and-subtitles.md`（扩展 `RFC-0013`，零新增 `tools/checks/modules.json` 模块依赖边）：
+  - **GPU / Render2D 最小增补**：`gpu.h` 新增 `LNV_GPU_FORMAT_R16_UNORM` / `RG16_UNORM` 及共享 POD 类型 `LnvYuvPixelLayout`/`LnvYuvColorSpace`/`LnvGpuYuvFrame`（供 `Media`/`Render2D`/`UI` 共用，不增依赖边）；按 `ADR-0008` 同 API 零拷贝矩阵在 `gpu_d3d11.h` 增补单切片 NV12/P010 平面导入 `lnv_gpu_texture_import_d3d11_plane`，在 `gpu_vulkan.h` 增补 Android `AHardwareBuffer` 平面导入 `lnv_gpu_texture_import_vulkan_ahb_plane`（Metal 复用现有 `lnv_gpu_texture_import_metal`；Windows MF × Vulkan 留 `TD-022`）；`render2d.h` 提议内置 YUV→RGB 一等原语 `lnv_canvas_draw_yuv`；
+  - **Media 视频解码与能力查询**：新增视频/字幕编解码枚举、`LNV_MEDIA_LAYER_BUILTIN_DAV1D`、不可信输入硬上限、`lnv_media_video_caps`（Windows 结合 `ID3D11VideoDevice::GetVideoDecoderProfile` + MFT 存在性，不单看 `MFT_ENUM_FLAG_HARDWARE`）、视频/字幕轨道枚举、拉取式 `LnvMediaVideoDecoder` 与原子引用计数不可变 `LnvMediaVideoFrame`（无隐式 GPU→CPU 回读）；
+  - **SRT / WebVTT 字幕解析（`ADR-0017` OQ-2）**：`LnvMediaSubtitleTrack` 仅在 `Lunivect::Media` 内负责不可信解析（4 MiB 文件 / 4 KiB 单条 / 65,536 条 / 64 样式段 / 深度 16 硬上限、白名单 `<b><i><u>` + 颜色）与 O(log N + K) 零分配时间查询，不依赖 `Text`/`UI`；
+  - **`LnvMediaPlayer`**：音画主从同步（`[0.5×, 2.0×]` 音频 `STRETCH` 主时钟、范围外或 `BITPERFECT` 自动静音切单调主时钟、`> 2×` 解码滞后自动关键帧降级）、快/精/50 ms 节流拖动预览 Seek（`generation+1`）、`frames_in_flight + 1` GPU 呈现环稳态零分配取帧、GPU 设备丢失暂停/销毁导入纹理/恢复重建协议、内存裁剪与 `LNV_MEDIA_PLAYER_MANUAL` 确定性步进；
+  - **`VideoView` 与零边桥接**：纯 `Render2D`+`Text` 驱动的 `VideoView` 控件元数据与 `lnv_video_view_set_frame` / `lnv_video_view_set_subtitle`（零 Media 依赖、失效句柄不污染 `LnvCanvas` 粘性错误、相同字幕零重排），及可选纯头文件内联助手 `include/lunivect/media_ui.h`；列出 OQ-1–OQ-4 供 Claude 审定。
+
+---
+
 ## 2026-12-10 · Neon · T4-ADR-02：`ADR-0017`（LSP JSON-RPC、字幕、`.lnvpak` 压缩与 Game2D 可选扩展依赖选型，分支 `neon/T4-ADR-02-adr0017-phase4-optional-deps`，基于并指向 `main`）
 
 状态：`review`（已按 Claude 对 PR #133 的审查意见更正 CRC32C 归属并补齐 `positionEncoding` 协商与 `int64_t` `id` 精确解析、状态转为 `Accepted` 并记入 `DECISIONS.md`，同步合入 `main`（含 `#130`）；待 Claude 核对后打 `merge-on-green`）。
