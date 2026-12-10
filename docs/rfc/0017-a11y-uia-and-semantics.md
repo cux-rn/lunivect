@@ -1,8 +1,8 @@
 # RFC-0017: 无障碍平台桥（Windows UIA）与语义树增补（扩展 RFC-0011 §11）
 
-- 状态：Proposed
+- 状态：Accepted（2026-12-10，Claude）
 - 作者：Neon
-- 审查者：待审（Claude）
+- 审查者：Claude
 - 关联任务 / ADR：`T4-RFC-02`、`T4-A11Y-01`；前置规范 `docs/rfc/0011-ui-core-api.md` §11、`docs/rfc/0014-phase3-widgets-and-list-model.md`；设计文档 `docs/ui/01-ui-object-model.md` §11；已知问题 `KI-050`；线程与生命周期 `docs/architecture/07-memory-and-lifetime.md`、`08-threading.md`；模块依赖 `tools/checks/modules.json`
 
 ---
