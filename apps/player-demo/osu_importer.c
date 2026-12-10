@@ -2,6 +2,9 @@
  * Lunivect Player Demo - Read-only osu! beatmap/storyboard/directory importer (T4-VAL-03).
  * SPDX-License-Identifier: MIT
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
 #include "osu_importer.h"
 
 #include "lunivect/core/text.h"
@@ -746,9 +749,11 @@ static void osu_scan_set_dir_(const LnvAllocator *alloc, const char *dir_path,
         do {
             const char *name = fd.cFileName;
             char child[512];
+            int n;
             if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
             if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) continue;
-            snprintf(child, sizeof(child), "%s/%s", dir_path, name);
+            n = snprintf(child, sizeof(child), "%s/%s", dir_path, name);
+            if (n < 0 || (size_t)n >= sizeof(child)) continue;
             if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
                 if (depth < 1u && *io_count < max_entries) {
                     osu_scan_set_dir_(alloc, child, out_entries, max_entries, io_count, depth + 1u);
@@ -760,14 +765,15 @@ static void osu_scan_set_dir_(const LnvAllocator *alloc, const char *dir_path,
                     LnvOsuImportedEntry *ent = &out_entries[*io_count];
                     memset(ent, 0, sizeof(*ent));
                     if (lnv_osu_parse_beatmap_mem(buf, sz, &ent->beatmap) == LNV_OK) {
-                        snprintf(ent->source_dir, sizeof(ent->source_dir), "%s", dir_path);
-                        snprintf(ent->osu_filename, sizeof(ent->osu_filename), "%s", name);
-                        (*io_count)++;
+                        if (snprintf(ent->source_dir, sizeof(ent->source_dir), "%s", dir_path) >= 0 &&
+                            snprintf(ent->osu_filename, sizeof(ent->osu_filename), "%s", name) >= 0) {
+                            (*io_count)++;
+                        }
                     }
                     lnv_free(alloc, buf, sz, 8u);
                 }
             } else if (osu_ends_with_ci_(name, ".osb") && osb_path[0] == '\0') {
-                snprintf(osb_path, sizeof(osb_path), "%s", child);
+                if (snprintf(osb_path, sizeof(osb_path), "%s", child) < 0) osb_path[0] = '\0';
             }
         } while (FindNextFileA(h, &fd));
         FindClose(h);
@@ -781,8 +787,10 @@ static void osu_scan_set_dir_(const LnvAllocator *alloc, const char *dir_path,
             const char *name = de->d_name;
             char child[512];
             struct stat st;
+            int n;
             if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
-            snprintf(child, sizeof(child), "%s/%s", dir_path, name);
+            n = snprintf(child, sizeof(child), "%s/%s", dir_path, name);
+            if (n < 0 || (size_t)n >= sizeof(child)) continue;
             if (lstat(child, &st) != 0 || S_ISLNK(st.st_mode)) continue;
             if (S_ISDIR(st.st_mode)) {
                 if (depth < 1u && *io_count < max_entries) {
@@ -796,14 +804,15 @@ static void osu_scan_set_dir_(const LnvAllocator *alloc, const char *dir_path,
                         LnvOsuImportedEntry *ent = &out_entries[*io_count];
                         memset(ent, 0, sizeof(*ent));
                         if (lnv_osu_parse_beatmap_mem(buf, sz, &ent->beatmap) == LNV_OK) {
-                            snprintf(ent->source_dir, sizeof(ent->source_dir), "%s", dir_path);
-                            snprintf(ent->osu_filename, sizeof(ent->osu_filename), "%s", name);
-                            (*io_count)++;
+                            if (snprintf(ent->source_dir, sizeof(ent->source_dir), "%s", dir_path) >= 0 &&
+                                snprintf(ent->osu_filename, sizeof(ent->osu_filename), "%s", name) >= 0) {
+                                (*io_count)++;
+                            }
                         }
                         lnv_free(alloc, buf, sz, 8u);
                     }
                 } else if (osu_ends_with_ci_(name, ".osb") && osb_path[0] == '\0') {
-                    snprintf(osb_path, sizeof(osb_path), "%s", child);
+                    if (snprintf(osb_path, sizeof(osb_path), "%s", child) < 0) osb_path[0] = '\0';
                 }
             }
         }
