@@ -609,6 +609,39 @@ static void lnv_wvv_draw_subtitles_(LnvUi *ui, const LnvUiNode_ *n, LnvUiVideoVi
     }
 }
 
+LnvRect lnv_wvv_compute_fit_rect_(LnvRect cr, float nat_w, float nat_h, uint32_t fit)
+{
+    if (nat_w <= 0.0f || nat_h <= 0.0f || cr.w <= 0.0f || cr.h <= 0.0f) {
+        return lnv_rect(cr.x, cr.y, 0.0f, 0.0f);
+    }
+    switch (fit) {
+    case LNV_VV_FIT_FILL:
+        return cr;
+    case LNV_VV_FIT_COVER: {
+        float s = fmaxf(cr.w / nat_w, cr.h / nat_h);
+        float dw = nat_w * s;
+        float dh = nat_h * s;
+        return lnv_rect(cr.x + (cr.w - dw) * 0.5f, cr.y + (cr.h - dh) * 0.5f, dw, dh);
+    }
+    case LNV_VV_FIT_NONE:
+        /* 1 video display pixel = 1 DIP, centered inside content rect. */
+        return lnv_rect(cr.x + (cr.w - nat_w) * 0.5f, cr.y + (cr.h - nat_h) * 0.5f, nat_w, nat_h);
+    case LNV_VV_FIT_SCALE_DOWN: {
+        float s = fminf(1.0f, fminf(cr.w / nat_w, cr.h / nat_h));
+        float dw = nat_w * s;
+        float dh = nat_h * s;
+        return lnv_rect(cr.x + (cr.w - dw) * 0.5f, cr.y + (cr.h - dh) * 0.5f, dw, dh);
+    }
+    case LNV_VV_FIT_CONTAIN:
+    default: {
+        float s = fminf(cr.w / nat_w, cr.h / nat_h);
+        float dw = nat_w * s;
+        float dh = nat_h * s;
+        return lnv_rect(cr.x + (cr.w - dw) * 0.5f, cr.y + (cr.h - dh) * 0.5f, dw, dh);
+    }
+    }
+}
+
 static void lnv_wvv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
 {
     LnvUiVideoViewState_ *st = (LnvUiVideoViewState_ *)self->state;
@@ -652,38 +685,7 @@ static void lnv_wvv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             float nat_h = (float)(st->display_height > 0u ? st->display_height : st->frame.height);
             uint32_t fit = lnv_wvv_fit_(self->ui, n);
             LnvCanvasSampling sampling = lnv_wvv_sampling_(self->ui, n);
-            LnvRect dst;
-
-            switch (fit) {
-            case LNV_VV_FIT_FILL:
-                dst = cr;
-                break;
-            case LNV_VV_FIT_COVER: {
-                float s = fmaxf(cr.w / nat_w, cr.h / nat_h);
-                float dw = nat_w * s;
-                float dh = nat_h * s;
-                dst = lnv_rect(cr.x + (cr.w - dw) * 0.5f, cr.y + (cr.h - dh) * 0.5f, dw, dh);
-                break;
-            }
-            case LNV_VV_FIT_NONE:
-                dst = lnv_rect(cr.x + (cr.w - nat_w) * 0.5f, cr.y + (cr.h - nat_h) * 0.5f, nat_w, nat_h);
-                break;
-            case LNV_VV_FIT_SCALE_DOWN: {
-                float s = fminf(1.0f, fminf(cr.w / nat_w, cr.h / nat_h));
-                float dw = nat_w * s;
-                float dh = nat_h * s;
-                dst = lnv_rect(cr.x + (cr.w - dw) * 0.5f, cr.y + (cr.h - dh) * 0.5f, dw, dh);
-                break;
-            }
-            case LNV_VV_FIT_CONTAIN:
-            default: {
-                float s = fminf(cr.w / nat_w, cr.h / nat_h);
-                float dw = nat_w * s;
-                float dh = nat_h * s;
-                dst = lnv_rect(cr.x + (cr.w - dw) * 0.5f, cr.y + (cr.h - dh) * 0.5f, dw, dh);
-                break;
-            }
-            }
+            LnvRect dst = lnv_wvv_compute_fit_rect_(cr, nat_w, nat_h, fit);
             lnv_canvas_draw_yuv(canvas, &st->frame, dst, tint, sampling);
         }
     }

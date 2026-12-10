@@ -6,6 +6,7 @@
  */
 #include "lnv_test.h"
 #include "test_synth_font.h"
+#include "ui_internal.h"
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
@@ -481,8 +482,43 @@ static void test_video_view_subtitles_zero_alloc_and_limits(void)
     lnv_tracking_allocator_destroy(&ta);
 }
 
+static void vv_check_rect_(LnvRect got, float x, float y, float w, float h)
+{
+    LNV_CHECK_NEAR(got.x, x, 0.01f);
+    LNV_CHECK_NEAR(got.y, y, 0.01f);
+    LNV_CHECK_NEAR(got.w, w, 0.01f);
+    LNV_CHECK_NEAR(got.h, h, 0.01f);
+}
+
+static void test_video_view_fit_rect_math(void)
+{
+    /* Content rect with non-zero origin (10, 20) and 100x100 DIP box. */
+    const LnvRect box = lnv_rect(10.0f, 20.0f, 100.0f, 100.0f);
+
+    /* 1. Landscape video (200x100, larger than 100x100 box): all 5 fit modes. */
+    vv_check_rect_(lnv_wvv_compute_fit_rect_(box, 200.0f, 100.0f, 0u),  10.0f, 45.0f, 100.0f,  50.0f); /* contain */
+    vv_check_rect_(lnv_wvv_compute_fit_rect_(box, 200.0f, 100.0f, 1u), -40.0f, 20.0f, 200.0f, 100.0f); /* cover */
+    vv_check_rect_(lnv_wvv_compute_fit_rect_(box, 200.0f, 100.0f, 2u),  10.0f, 20.0f, 100.0f, 100.0f); /* fill */
+    vv_check_rect_(lnv_wvv_compute_fit_rect_(box, 200.0f, 100.0f, 3u), -40.0f, 20.0f, 200.0f, 100.0f); /* none (1px=1DIP) */
+    vv_check_rect_(lnv_wvv_compute_fit_rect_(box, 200.0f, 100.0f, 4u),  10.0f, 45.0f, 100.0f,  50.0f); /* scaleDown (shrinks) */
+
+    /* 2. Portrait video (100x200, larger than 100x100 box): all 5 fit modes. */
+    vv_check_rect_(lnv_wvv_compute_fit_rect_(box, 100.0f, 200.0f, 0u),  35.0f,  20.0f,  50.0f, 100.0f); /* contain */
+    vv_check_rect_(lnv_wvv_compute_fit_rect_(box, 100.0f, 200.0f, 1u),  10.0f, -30.0f, 100.0f, 200.0f); /* cover */
+    vv_check_rect_(lnv_wvv_compute_fit_rect_(box, 100.0f, 200.0f, 2u),  10.0f,  20.0f, 100.0f, 100.0f); /* fill */
+    vv_check_rect_(lnv_wvv_compute_fit_rect_(box, 100.0f, 200.0f, 3u),  10.0f, -30.0f, 100.0f, 200.0f); /* none (1px=1DIP) */
+    vv_check_rect_(lnv_wvv_compute_fit_rect_(box, 100.0f, 200.0f, 4u),  35.0f,  20.0f,  50.0f, 100.0f); /* scaleDown (shrinks) */
+
+    /* 3. Small landscape (40x20) & small portrait (20x40) inside 100x100: scaleDown does NOT upscale, contain DOES. */
+    vv_check_rect_(lnv_wvv_compute_fit_rect_(box,  40.0f,  20.0f, 0u),  10.0f,  45.0f, 100.0f,  50.0f); /* contain upscales */
+    vv_check_rect_(lnv_wvv_compute_fit_rect_(box,  40.0f,  20.0f, 4u),  40.0f,  60.0f,  40.0f,  20.0f); /* scaleDown keeps 1:1 */
+    vv_check_rect_(lnv_wvv_compute_fit_rect_(box,  20.0f,  40.0f, 0u),  35.0f,  20.0f,  50.0f, 100.0f); /* contain upscales */
+    vv_check_rect_(lnv_wvv_compute_fit_rect_(box,  20.0f,  40.0f, 4u),  50.0f,  50.0f,  20.0f,  40.0f); /* scaleDown keeps 1:1 */
+}
+
 LNV_TEST_SUITE(ui_video_view) = {
     {"ui.video_view.lifecycle_and_props", test_video_view_lifecycle_and_props},
+    {"ui.video_view.fit_rect_math", test_video_view_fit_rect_math},
     {"ui.video_view.synthetic_yuv_and_stale_guard", test_video_view_synthetic_yuv_and_stale_guard},
     {"ui.video_view.subtitles_zero_alloc_and_limits", test_video_view_subtitles_zero_alloc_and_limits},
 };

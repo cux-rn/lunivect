@@ -8,7 +8,7 @@
   "content": "none",
   "semantics": { "role": "image" },
   "properties": [
-    { "name": "fit", "type": "Enum", "default": "contain", "values": ["contain", "cover", "fill", "none", "scaleDown"], "affects": ["measure", "render"], "bindable": true, "doc": "How the video frame is scaled inside the content bounds." },
+    { "name": "fit", "type": "Enum", "default": "contain", "values": ["contain", "cover", "fill", "none", "scaleDown"], "affects": ["measure", "render"], "bindable": true, "doc": "How the video frame is scaled inside the content bounds. Under fit=none, 1 video display pixel is drawn as 1 DIP centered in the content rect." },
     { "name": "tint", "type": "Color", "default": "#FFFFFFFF", "affects": ["render"], "bindable": true, "animatable": true, "doc": "Multiplicative tint color for fades or background dimming." },
     { "name": "sampling", "type": "Enum", "default": "linear", "values": ["linear", "nearest"], "affects": ["render"], "bindable": true, "doc": "Texture filtering mode for the YUV frame." },
     { "name": "showSubtitles", "type": "Bool", "default": true, "affects": ["render"], "bindable": true, "doc": "Whether to draw active subtitle cues over the video." },

@@ -679,6 +679,12 @@ typedef struct LnvWidgetSelf {
     void *state;                      /* instance state: state_size bytes, zeroed at creation */
 } LnvWidgetSelf;
 
+/**
+ * Widget class callback table registered via LnvWidgetClassDesc::callbacks.
+ * Always initialize with C99 designated initializers (for example:
+ *   static const LnvWidgetCallbacks cb = { .size = sizeof(LnvWidgetCallbacks), .draw = my_draw };
+ * ) rather than positional lists so optional trailing callbacks stay NULL across future ABI extensions.
+ */
 typedef struct LnvWidgetCallbacks {
     uint32_t size;
     LnvResult (*init)(const LnvWidgetSelf *self);                                  /* may fail: node not created */

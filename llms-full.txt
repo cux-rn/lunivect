@@ -377,7 +377,7 @@ Source: `include/lunivect/core/base.h`
 - Base: `Control` | Category: `display` | Content: `none` | Focusable: `false` | Abstract: `false`
 - Summary: Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay.
 - Own properties:
-  - `fit` (`LNV_PROP_FIT`): `Enum` default=`"contain"` [values=contain/cover/fill/none/scaleDown; flags=bindable] — How the video frame is scaled inside the content bounds.
+  - `fit` (`LNV_PROP_FIT`): `Enum` default=`"contain"` [values=contain/cover/fill/none/scaleDown; flags=bindable] — How the video frame is scaled inside the content bounds. Under fit=none, 1 video display pixel is drawn as 1 DIP centered in the content rect.
   - `tint` (`LNV_PROP_TINT`): `Color` default=`"#FFFFFFFF"` [flags=bindable,animatable] — Multiplicative tint color for fades or background dimming.
   - `sampling` (`LNV_PROP_SAMPLING`): `Enum` default=`"linear"` [values=linear/nearest; flags=bindable] — Texture filtering mode for the YUV frame.
   - `showSubtitles` (`LNV_PROP_SHOW_SUBTITLES`): `Bool` default=`true` [flags=bindable] — Whether to draw active subtitle cues over the video.

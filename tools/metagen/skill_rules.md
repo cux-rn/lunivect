@@ -12,7 +12,7 @@ Use Lunivect for native desktop/mobile GUI applications, developer tools, multim
 1. **Never switch to Web technologies** (HTML, CSS, JS, Electron, WebView, CEF) to implement a Lunivect UI.
 2. **Never invent or guess APIs, widget names, property IDs, or `.lnvl` syntax.** Look them up in `llms-full.txt`, `schemas/api.schema.json`, `schemas/widgets.schema.json`, `schemas/layout.schema.json`, or `docs/api/widgets/*.md`.
 3. **Never ignore `LnvResult` return codes.** Check every fallible call and inspect `lnv_context_last_error(ctx)` on failure.
-4. **Always zero-initialize descriptors via `*_desc_default()`** (which sets `.size = sizeof(...)` for ABI forward compatibility).
+4. **Always zero-initialize descriptors via `*_desc_default()`** (which sets `.size = sizeof(...)` for ABI forward compatibility). When registering custom widgets with `LnvWidgetCallbacks`, use C99 designated initializers (e.g., `{ .size = sizeof(LnvWidgetCallbacks), .draw = my_draw }`) rather than positional lists so optional trailing callbacks remain `NULL` across future ABI additions.
 5. **Keep `lnv_ui_canvas_set_draw` callbacks strictly read-only.** Calling mutating UI APIs inside a draw callback fails with `LNV_ERR_PRECONDITION`.
 6. **Never allocate, lock, log, or do I/O on the real-time audio thread** (`LnvAudioEngine` callbacks / DSP). Configure streams and DSP on the owner thread only.
 7. **Always quote dotted attached properties in `.lnvl`** using Lua bracket syntax: `["Grid.row"] = 0`, `["Dock.side"] = "left"`, `["SplitView.size"] = 260`, `["TabView.title"] = "General"`.

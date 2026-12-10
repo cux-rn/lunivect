@@ -90,8 +90,8 @@ typedef struct LnvMediaPlayer        LnvMediaPlayer;
 ```
 
 ```c
-#define LNV_MEDIA_MAX_VIDEO_WIDTH             8192u
-#define LNV_MEDIA_MAX_VIDEO_HEIGHT            8192u
+#define LNV_MEDIA_MAX_VIDEO_WIDTH             8192u /* max width; total pixels also capped at 8192 * 4320 (8K UHD) */
+#define LNV_MEDIA_MAX_VIDEO_HEIGHT            8192u /* max height; total pixels also capped at 8192 * 4320 (8K UHD) */
 #define LNV_MEDIA_MAX_TRACKS                  64u
 #define LNV_MEDIA_MAX_VIDEO_PACKET_BYTES      (32u * 1024u * 1024u)  /* 32 MiB single compressed frame */
 #define LNV_MEDIA_DEFAULT_PACKET_QUEUE_BYTES  (64u * 1024u * 1024u)  /* 64 MiB default demux buffer */
@@ -107,7 +107,10 @@ typedef struct LnvMediaPlayer        LnvMediaPlayer;
 #define LNV_MEDIA_MAX_SUBTITLE_TAG_DEPTH      16u
 ```
 
-Video & subtitle untrusted input hard limits (RFC-0019 §3.1, 03-media.md §10)
+Video & subtitle untrusted input hard limits (RFC-0019 §3.1, 03-media.md §10).
+Both container demux open and decoders enforce a maximum single-axis dimension of 8192 and a
+maximum total pixel budget of 8192 * 4320 = 35,389,440 pixels (8K UHD landscape or portrait;
+e.g., 8192x4320 and 4320x8192 are accepted, while 8192x8192 is rejected with LNV_ERR_LIMIT_EXCEEDED).
 
 #### `LnvMediaLimits`
 
@@ -1384,7 +1387,8 @@ LNV_API LnvResult lnv_media_subtitle_query(const LnvMediaSubtitleTrack *track, i
 ```
 
 Query all cues active at `content_ns` (`start_ns <= content_ns < end_ns`).
-Zero heap allocation; O(log N + K) via start-sorted index + prefix max_end_ns.
+Zero heap allocation; average-case O(log N + K) via start-sorted index + prefix max_end_ns
+(worst case O(N) when an early long-lived cue spans the queried timestamp).
 Writes up to `max_cues` into `out_cues` and total active count into `*out_count`.
 
 @thread any-thread (concurrent read-safe)

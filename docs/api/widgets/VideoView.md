@@ -10,7 +10,7 @@ Displays a Render2D YUV video frame with configurable fit mode, rounded-rect cli
 
 | Name | Macro | Type | Default | Flags | Description |
 |---|---|---|---|---|---|
-| `fit` | `LNV_PROP_FIT` | `Enum` | `"contain"` | bindable | How the video frame is scaled inside the content bounds. |
+| `fit` | `LNV_PROP_FIT` | `Enum` | `"contain"` | bindable | How the video frame is scaled inside the content bounds. Under fit=none, 1 video display pixel is drawn as 1 DIP centered in the content rect. |
 | `tint` | `LNV_PROP_TINT` | `Color` | `"#FFFFFFFF"` | bindable, animatable | Multiplicative tint color for fades or background dimming. |
 | `sampling` | `LNV_PROP_SAMPLING` | `Enum` | `"linear"` | bindable | Texture filtering mode for the YUV frame. |
 | `showSubtitles` | `LNV_PROP_SHOW_SUBTITLES` | `Bool` | `true` | bindable | Whether to draw active subtitle cues over the video. |

@@ -306,7 +306,7 @@ LNV_API void lnv_canvas_draw_yuv(LnvCanvas *canvas, const LnvGpuYuvFrame *frame,
 ```
 
 - **确定性错误码规则（与 `RFC-0013` §二一致）**：
-  - 视频宽度或高度 `== 0` → `LNV_ERR_INVALID_DATA`；`> 8192` 或像素/缓冲字节溢出 → `LNV_ERR_LIMIT_EXCEEDED`；
+  - 视频宽度或高度 `== 0` → `LNV_ERR_INVALID_DATA`；单边 `> 8192`、总像素 `> 8192 × 4320 = 35,389,440`（8K UHD 横/竖屏像素上限，解封装器打开阶段与解码器一致拒绝）或像素/缓冲字节溢出 → `LNV_ERR_LIMIT_EXCEEDED`；
   - 容器总轨道数 `> 64`（`LNV_MEDIA_MAX_TRACKS`）→ **仅记录前 64 条轨道，其余静默忽略**，并在 `LnvMediaSourceInfo::tracks_truncated` 中报告 `true`（返回 `LNV_OK`）；查询或选择超出已记录范围的轨道索引一律返回 `LNV_ERR_NOT_FOUND`；
   - 单个压缩视频包 `> 32 MiB` → `LNV_ERR_LIMIT_EXCEEDED`；
   - 字幕文件 `> 4 MiB` → `LNV_ERR_LIMIT_EXCEEDED`；单条字幕文本超 `4 KiB`、单条样式片段超 `64`、嵌套深度超 `16` 或总条数超 `65,536` 时，跳过/截断超限部分并在 `LnvMediaSubtitleTrackInfo` 中置 `truncated = true` 与位掩码，返回 `LNV_OK`。
@@ -812,7 +812,7 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 
 | 属性名 | 类型 | 默认值 | `affects` | 说明 |
 |---|---|---|---|---|
-| `fit` | `Enum`（`contain`, `cover`, `fill`, `none`, `scaleDown`） | `"contain"` | `["render"]` | 视频在控件内容区内的缩放方式（与 `Image.fit` 一致） |
+| `fit` | `Enum`（`contain`, `cover`, `fill`, `none`, `scaleDown`） | `"contain"` | `["measure", "render"]` | 视频在控件内容区内的缩放方式（与 `Image.fit` 一致；`fit=none` 时 1 个视频像素按 1 DIP 居中绘制） |
 | `tint` | `Color` | `#FFFFFFFF` | `["render"]` | 乘算色调（支持动画，用于淡入/压暗背景视频） |
 | `sampling` | `Enum`（`linear`, `nearest`） | `"linear"` | `["render"]` | 纹理过滤模式 |
 | `showSubtitles` | `Bool` | `true` | `["render"]` | 是否绘制叠加字幕 |
