@@ -1,8 +1,8 @@
 # RFC-0019: Media 视频解码、GPU 零拷贝、`LnvMediaPlayer`、字幕与 `VideoView` 公共 API（扩展 RFC-0013）
 
-- 状态：Proposed
+- 状态：**Accepted（2026-12-10，Claude）**
 - 作者：Neon
-- 审查者：待审（Claude）
+- 审查者：Claude
 - 关联任务 / ADR / RFC：`T4-RFC-04`、`T4-MED-02`、`T4-MED-03`、`T4-MED-04`、`T4-VAL-03`、`T4-BENCH-04`；前置规范 `docs/adr/0008-media-backends.md`（Accepted，PR #127）、`docs/adr/0017-lsp-subtitles-pak-and-game2d-deps.md`（Accepted，PR #133）、`docs/rfc/0013-media-audio-api.md`（Accepted）、`docs/rfc/0012-audio-api.md`（Accepted）、`docs/rfc/0001-gpu-rhi-api.md`、`docs/rfc/0007-render2d-api.md`、`docs/rfc/0011-ui-core-api.md`、`docs/multimedia/03-media.md`、`docs/architecture/07-memory-and-lifetime.md`、`docs/architecture/08-threading.md`
 
 ---
@@ -83,8 +83,23 @@ typedef struct LnvMediaPlayer        LnvMediaPlayer;        /* system object: A/
 | **`[any-thread]`（无状态/只读并发安全）** | `lnv_media_video_caps`、`lnv_media_video_caps_list`、`lnv_media_subtitle_open_*`、`lnv_media_subtitle_cue_*`、`lnv_media_subtitle_query`、`lnv_media_video_frame_retain`/`release`/`info`/`map_cpu` | `LnvMediaSubtitleTrack` 与 `LnvMediaVideoFrame` 不可变；`gpu` 参数非 NULL 时 `lnv_media_video_caps` 须在 GPU `[owner-thread]` 调用 |
 | **`[any-thread]`（单实例非并发）** | `lnv_media_source_video_track_*`、`lnv_media_source_subtitle_track_*`；CPU 模式（`gpu == NULL`）下的 `lnv_media_video_decoder_*` | 挂载到 `LnvMediaPlayer` 后禁止外部直接操作 `source`（Debug 断言 / Release 返回 `LNV_ERR_BUSY`） |
 | **`[owner-thread]`**（与 `gpu`、`audio_output` 同属主线程） | GPU 模式（`gpu != NULL`）的 `lnv_media_video_decoder_*`、`lnv_media_video_frame_acquire_gpu`；全部 `lnv_media_player_*` 控制与取帧函数；`lnv_gpu_texture_import_*`、`lnv_canvas_draw_yuv`、`lnv_video_view_*` | `LnvMediaPlayer` 属主线程接口**绝不做阻塞文件/解码 IO**；违规线程调用返回 `LNV_ERR_WRONG_THREAD` |
-| **`[media-worker]`**（播放器内部读/解码线程，非手动模式） | 仅内部解封装、音频/视频解码与写 `LnvAudioStream` 环 | `dav1d` 内部线程数 `<= min(4, 核数)` 且创建时一次建好；Windows MF 入口/出口按 `RFC-0013` §3.5 各自配对 `CoInitializeEx(COINIT_MULTITHREADED)` 与 `MFStartup`/`MFShutdown` |
+| **`[media-worker]`**（播放器内部读/解码线程，非手动模式） | 仅内部解封装、音频/视频解码与写 `LnvAudioStream` 环；**严禁调用任何 `LnvGpuDevice` / RHI 函数** | `dav1d` 内部线程数 `<= min(4, 核数)` 且创建时一次建好；Windows MF 入口/出口按 `RFC-0013` §3.5 各自配对 `CoInitializeEx(COINIT_MULTITHREADED)` 与 `MFStartup`/`MFShutdown`；Windows D3D11 DXVA 并发解码须满足 §1.4 的 `ID3D10Multithread` 保护契约 |
 | **`[audio-thread]`** | **严禁调用任何 `lnv_media_*` 函数；严禁向播放器发条件变量/信号量信号** | 延续 `RFC-0013` 定时等待背压机制，保障音频实时线程零锁零阻塞 |
+
+#### 1.4 Windows D3D11 多线程保护契约（仅针对 D3D11）
+
+当 `LnvMediaPlayer` 或 `LnvMediaVideoDecoder` 绑定 D3D11 `LnvGpuDevice` 并开启 `MF_SOURCE_READER_D3D_MANAGER` 硬件零拷贝时，MF 的 DXVA 解码会在 `[media-worker]` 线程上访问同一 `ID3D11Device` 及其即时上下文的视频上下文，而 UI / 渲染 `[owner-thread]` 同时使用该设备的即时上下文渲染。D3D11 即时上下文默认非线程安全，必须遵守以下四条硬性规则：
+
+1. **Lunivect 自建 D3D11 设备：始终开启多线程保护（选定方案与理由）**：
+   - D3D11 后端在 `lnv_gpu_device_create` 与 `lnv_gpu_device_recover` 创建设备后，**始终**向设备查询 `ID3D10Multithread` 并调用 `SetMultithreadProtected(TRUE)`（不向后端无关的 `LnvGpuDeviceDesc::flags` 新增 D3D11 专属位）；
+   - **理由**：① 保持 `gpu.h` 公共描述符后端无关，避免独立使用 `LnvGpuDevice`（非 `LnvApp`）的调用方或测试因遗漏选项而静默退回 CPU 上传；② 未竞争状态下 `ID3D10Multithread` 仅为单把用户态 Win32 `CRITICAL_SECTION`（约 10–20 ns/次 D3D11 API 调用），典型 Render2D 单帧 50–200 次调用总开销约 2–4 µs，相对 60–240 Hz 帧预算可忽略。
+2. **嵌入式宿主导入的 D3D11 设备：绝不代开，未开则退回 CPU 上传**：
+   - 对于经 `lnv_gpu_device_import_d3d11` / `restore_d3d11` 传入的宿主设备，Lunivect **严禁**替宿主调用 `SetMultithreadProtected(TRUE)`；
+   - Media 在初始化 D3D11 硬件零拷贝前通过 `ID3D10Multithread::GetMultithreadProtected()` 查询：若返回 `FALSE`，则自动退回 CPU 上传路径（软件/系统内存解码输出 + `lnv_gpu_texture_update`），上报新增回退原因 `LNV_MEDIA_HW_FALLBACK_DEVICE_NOT_MULTITHREAD` 并发送 `LNV_MEDIA_EVENT_HW_FALLBACK_TO_SW`。
+3. **工作线程职责隔离**：
+   - `[media-worker]` 仅执行 MF 解码，**绝不**调用任何 `LnvGpuDevice` / RHI 接口；向 1 切片可采样中转纹理执行 `CopySubresourceRegion` 仅在 `[owner-thread]` 的 `lnv_media_player_acquire_frame` 内完成。
+4. **平台适用范围**：
+   - 本节多线程保护契约**仅针对 Windows D3D11**；macOS VideoToolbox 与 Android `AMediaCodec` 均在系统自有上下文中解码，零拷贝纹理导入（`CVMetalTextureCache` / `AHardwareBuffer`）严格在 GPU `[owner-thread]` 完成，不存在共享非线程安全即时上下文的问题。
 
 ---
 
@@ -292,7 +307,7 @@ LNV_API void lnv_canvas_draw_yuv(LnvCanvas *canvas, const LnvGpuYuvFrame *frame,
 
 - **确定性错误码规则（与 `RFC-0013` §二一致）**：
   - 视频宽度或高度 `== 0` → `LNV_ERR_INVALID_DATA`；`> 8192` 或像素/缓冲字节溢出 → `LNV_ERR_LIMIT_EXCEEDED`；
-  - 容器总轨道数 `> 64` → 仅记录前 64 条（或拒绝超限容器：视频/音频流解析拒绝返回 `LNV_ERR_LIMIT_EXCEEDED`）；
+  - 容器总轨道数 `> 64`（`LNV_MEDIA_MAX_TRACKS`）→ **仅记录前 64 条轨道，其余静默忽略**，并在 `LnvMediaSourceInfo::tracks_truncated` 中报告 `true`（返回 `LNV_OK`）；查询或选择超出已记录范围的轨道索引一律返回 `LNV_ERR_NOT_FOUND`；
   - 单个压缩视频包 `> 32 MiB` → `LNV_ERR_LIMIT_EXCEEDED`；
   - 字幕文件 `> 4 MiB` → `LNV_ERR_LIMIT_EXCEEDED`；单条字幕文本超 `4 KiB`、单条样式片段超 `64`、嵌套深度超 `16` 或总条数超 `65,536` 时，跳过/截断超限部分并在 `LnvMediaSubtitleTrackInfo` 中置 `truncated = true` 与位掩码，返回 `LNV_OK`。
 
@@ -348,9 +363,28 @@ LNV_API LnvResult lnv_media_video_caps_list(LnvContext *ctx, const LnvGpuDevice 
                                             uint32_t *out_count);
 ```
 
-#### 3.3 `LnvMediaSource` 视频与字幕轨道枚举
+#### 3.3 `LnvMediaSource` 概览信息及视频/字幕轨道枚举
 
 ```c
+typedef struct LnvMediaSourceInfo {
+    uint32_t audio_track_count;
+    uint32_t video_track_count;
+    uint32_t subtitle_track_count;
+    bool     is_seekable;
+    bool     tracks_truncated;    /* true when container declared > LNV_MEDIA_MAX_TRACKS (64); extra tracks ignored */
+    char     container_name[16];  /* e.g. "mp4", "ivf", "flac", "wav" */
+} LnvMediaSourceInfo;
+
+/**
+ * Query summary information for `source`, including `tracks_truncated`.
+ *
+ * @thread any-thread (not concurrent on same instance)
+ * @ownership Writes into caller-owned `*out_info`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_BUSY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_media_source_info(const LnvMediaSource *source, LnvMediaSourceInfo *out_info);
+
 typedef struct LnvMediaVideoTrackInfo {
     uint32_t             track_index;
     LnvMediaTrackKind    kind;               /* LNV_MEDIA_TRACK_VIDEO */
@@ -394,11 +428,12 @@ LNV_API LnvResult lnv_media_source_subtitle_track_info(const LnvMediaSource *sou
 
 ```c
 typedef uint32_t LnvMediaHwFallbackReason;
-#define LNV_MEDIA_HW_FALLBACK_NONE             0u /* hardware decode active (or SW was requested) */
-#define LNV_MEDIA_HW_FALLBACK_NO_GPU           1u /* caller passed gpu == NULL */
-#define LNV_MEDIA_HW_FALLBACK_UNSUPPORTED_CODEC 2u /* codec/profile/bit-depth/resolution unsupported in HW */
-#define LNV_MEDIA_HW_FALLBACK_API_MISMATCH     3u /* e.g. Windows MF x Vulkan RHI (ADR-0008 OQ-2, TD-022) */
-#define LNV_MEDIA_HW_FALLBACK_DRIVER_ERROR     4u /* runtime HW init/decode failed; fell back to SW */
+#define LNV_MEDIA_HW_FALLBACK_NONE                  0u /* hardware decode active (or SW was requested) */
+#define LNV_MEDIA_HW_FALLBACK_NO_GPU                1u /* caller passed gpu == NULL */
+#define LNV_MEDIA_HW_FALLBACK_UNSUPPORTED_CODEC     2u /* codec/profile/bit-depth/resolution unsupported in HW */
+#define LNV_MEDIA_HW_FALLBACK_API_MISMATCH          3u /* e.g. Windows MF x Vulkan RHI (ADR-0008 OQ-2, TD-022) */
+#define LNV_MEDIA_HW_FALLBACK_DRIVER_ERROR          4u /* runtime HW init/decode failed; fell back to SW */
+#define LNV_MEDIA_HW_FALLBACK_DEVICE_NOT_MULTITHREAD 5u /* embedded D3D11 host device lacks ID3D10Multithread protection (§1.4) */
 
 typedef struct LnvMediaVideoDecoderDesc {
     uint32_t      size;                  /* = sizeof(LnvMediaVideoDecoderDesc) */
@@ -855,23 +890,17 @@ LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node,
 2. **`LNV_ENABLE_MEDIA=OFF` 零链接验证**：
    - `tools/checks/check_media_zero_link.py` 在 Windows / Linux / macOS 三个桌面 `OFF` 任务中同时断言无 `dav1d`、`mfplat`/`mfreadwrite`、`VideoToolbox`/`AVFoundation`、`libavcodec`/`libavformat` 符号，并在 `ON` 构建上运行 `--expect-present` 反证。
 3. **测试与 Fuzz 计划（对应 `T4-MED-02/03/04`）**：
-   - **T4-MED-02**：Windows MF + D3D11 零拷贝与软解回退；`dav1d 1.5.5` + IVF/MP4（`av01`）跨平台基线；`ADR-0008` 免专利合成测试视频（固定 15 帧关键帧间隔）打开→首帧、1000 次随机 `EXACT` Seek（PTS 误差 ≤ 1 帧）、BT.601 vs BT.709 有限/全范围离屏 Golden、模拟 GPU 设备丢失恢复续播、手动确定性模式音画同步与 `0.25×`–`4.0×` 速率测试、稳态播放零堆分配测试、`fuzz_media_video_container` 60 s 冒烟；
+   - **T4-MED-02**：Windows MF + D3D11 零拷贝与软解回退；**D3D11 多线程并发压测**（开启 D3D11 调试层 `LNV_GPU_DEVICE_DEBUG` + ASan，UI 线程渲染循环与 `[media-worker]` MF DXVA 解码并发跑 1,000 帧，断言调试层零跨线程错误/告警与 ASan 零错误；另测未开 `ID3D10Multithread` 的嵌入式宿主 D3D11 设备不被篡改且回退 CPU 上传并上报 `LNV_MEDIA_HW_FALLBACK_DEVICE_NOT_MULTITHREAD`）；`dav1d 1.5.5` + IVF/MP4（`av01`）跨平台基线；`ADR-0008` 免专利合成测试视频（固定 15 帧关键帧间隔）打开→首帧、1000 次随机 `EXACT` Seek（PTS 误差 ≤ 1 帧）、> 64 轨道容器 `tracks_truncated == true` 且越界选轨返回 `LNV_ERR_NOT_FOUND`、BT.601 vs BT.709 有限/全范围离屏 Golden、模拟 GPU 设备丢失恢复续播、手动确定性模式音画同步与 `0.25×`–`4.0×` 速率测试、稳态播放零堆分配测试、`fuzz_media_video_container` 60 s 冒烟；
    - **T4-MED-03**：SRT/WebVTT 解析正反单测（UTF-8 BOM/非法字节/白名单标签/未闭合标签/恶意嵌套/RTL/CJK/4 MiB 拒绝/65,536 截断）、`VideoView` 5 种 `fit` + 圆角裁剪 + 字幕渲染三后端离屏 Golden、`LNV_ENABLE_MEDIA=OFF` 下合成 YUV 帧驱动 `VideoView` 单测、`fuzz_media_subtitle` 60 s 冒烟；
    - **T4-MED-04**：macOS VideoToolbox + `CVMetalTextureCache`、Linux `dav1d`（及可选动态 FFmpeg 能力探测）、Android `AMediaCodec` + `AHardwareBuffer` 交叉编译与 `shared.exports`、三桌面零链接守卫全绿。
 
 ---
 
-## 待架构决定（供 Claude 审定）
+## 审定决议（2026-12-10，Claude）
 
-- **OQ-1（`VideoView` 控件组归属）**：
-  - **方案 A（推荐）**：归入现有 `LNV_WIDGETS_EXTENDED`（同时保留独立注册函数 `lnv_ui_register_widget_video_view`），避免为单一控件新增组掩码，且在 `LNV_ENABLE_MEDIA=OFF` 时可正常用合成帧创建与测试；
-  - **方案 B**：新增 `LNV_WIDGETS_MEDIA = 0x8u` 独立控件组掩码。
-- **OQ-2（`LnvMediaVideoFrame` 与 `LnvMediaSubtitleTrack` 对象形式）**：
-  - **方案 A（推荐）**：按 `07-memory-and-lifetime.md` §1–§2 采用不透明指针（`LnvMediaVideoFrame *` 原子引用计数 `retain/release`，类比 `LnvImage *`；`LnvMediaSubtitleTrack *` 不可变快照 `destroy`，类比 `LnvMediaMetadata *`），句柄标签段 `0x68–0x6F` 继续保留；
-  - **方案 B**：启用 `RFC-0013` 预留的生成式句柄标签 `0x69`（视频帧）与 `0x6A`（字幕轨），归属各自父对象管理。
-- **OQ-3（`LnvMediaPlayer` → `VideoView` 桥接形态）**：
-  - **方案 A（推荐）**：`ui.h` 保持零 Media 依赖（仅 `lnv_video_view_set_frame` + `lnv_video_view_set_subtitle`），另提供纯头文件 `LNV_INLINE` 助手 `include/lunivect/media_ui.h`（`lnv_media_player_sync_video_view`），零新增库目标、零新增 `modules.json` 边；
-  - **方案 B**：不提供 `media_ui.h`，由应用层直接调用 `acquire_frame` + `active_subtitles` 再分别喂给 `VideoView`。
-- **OQ-4（Render2D YUV→RGB 绘制原语）**：
-  - **方案 A（推荐）**：在 `render2d.h` 新增内置一等绘制原语 `lnv_canvas_draw_yuv`（内置 DXBC/SPIR-V/MSL 着色器，同时支持 2 平面 `NV12`/`P010` 与 3 平面 `I420`/`I420_10LE`/`I422`/`I444` 及色度边缘防渗色夹紧，`Render2D` 零依赖 `Media`）；
-  - **方案 B**：不扩展 `render2d.h`，改为在 UI 侧复用 2 纹理槽的 `lnv_canvas_draw_custom`（需要 CPU 先把 `dav1d` 3 平面 I420 交错打包为 NV12，并单独维护自定义着色器二进制）。
+1. **OQ-1（`VideoView` 控件组归属）**：采纳 **方案 A**。归入现有 `LNV_WIDGETS_EXTENDED`，同时保留单独注册函数 `lnv_ui_register_widget_video_view`，不新增组掩码。
+2. **OQ-2（`LnvMediaVideoFrame` 与 `LnvMediaSubtitleTrack` 对象形式）**：采纳 **方案 A**。视频帧用不透明指针 + 原子引用计数（`retain`/`release`），字幕轨用不可变快照 + `destroy`，句柄标签段 `0x68–0x6F` 继续保留。
+3. **OQ-3（`LnvMediaPlayer` → `VideoView` 桥接形态）**：采纳 **方案 A**。`include/lunivect/media_ui.h` 仅放纯头文件 `LNV_INLINE` 同步助手，不新增库目标、不新增 `modules.json` 模块依赖边。
+4. **OQ-4（Render2D YUV→RGB 绘制原语）**：采纳 **方案 A**。在 `render2d.h` 内置一等绘制原语 `lnv_canvas_draw_yuv`，原生支持 2 平面 `NV12`/`P010` 与 3 平面 `I420`/`I420_10LE`/`I422`/`I444`，`Render2D` 零依赖 `Media`。
+5. **Windows D3D11 多线程保护（§1.4，仅针对 D3D11）**：Lunivect 自建 D3D11 设备在 `create`/`recover` 时始终启用 `ID3D10Multithread::SetMultithreadProtected(TRUE)`（保持 `gpu.h` 后端无关，未竞争开销 ~2–4 µs/帧可忽略）；嵌入式宿主 D3D11 设备若未启用则绝不代开，自动回退 CPU 上传并上报 `LNV_MEDIA_HW_FALLBACK_DEVICE_NOT_MULTITHREAD`；`[media-worker]` 仅做解码不做 RHI 调用，`CopySubresourceRegion` 仅在 `[owner-thread]` 执行；`T4-MED-02` 增加开 D3D11 调试层 + ASan 的 1,000 帧并发渲染/解码压测。
+6. **轨道上限截断语义（§3.1、§3.3）**：容器总轨道数 > 64 时确定性仅记录前 64 条、忽略其余并在 `LnvMediaSourceInfo::tracks_truncated` 报告 `true`；越界查询/选轨返回 `LNV_ERR_NOT_FOUND`。

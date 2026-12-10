@@ -6,7 +6,7 @@
 
 ## 2026-12-10 · Neon · T4-RFC-04：`RFC-0019`（Media 视频解码、GPU 零拷贝、`LnvMediaPlayer`、字幕与 `VideoView` 公共 API 草案，分支 `neon/T4-RFC-04-media-video-player-subtitles`，基于并指向 `main`）
 
-状态：`in progress`（纯文档 RFC 草案，状态 `Proposed`，依据已审定的 `ADR-0008`（PR #127）与 `ADR-0017`（PR #133）起草，待 Claude 审定 OQ-1–OQ-4 后转 `Accepted`；未编写实现代码）。
+状态：`in progress`（已按 PR #135 Claude 审查意见写入全部 4 项 OQ 方案 A 决议、补齐 §1.4 Windows D3D11 多线程保护契约与 1000 帧调试层+ASan 并发压测、明确 >64 轨道截断及 `LnvMediaSourceInfo::tracks_truncated`，并将状态转为 `Accepted（2026-12-10，Claude）` 同步记入 `DECISIONS.md`；待 Claude 核对打 `merge-on-green`；未编写实现代码）。
 
 ### 做了什么
 - 新增 `docs/rfc/0019-media-video-player-and-subtitles.md`（扩展 `RFC-0013`，零新增 `tools/checks/modules.json` 模块依赖边）：
