@@ -4,6 +4,18 @@
 
 ---
 
+## 2026-12-10 · Neon · T3-LAY-06：修复 `return` 后夹 `--!` 注释的格式化器不幂等缺陷（KI-055，分支 `neon/T3-LAY-06-fix-layout-syntax-fuzz`，基于并指向 `main`）
+
+状态：`in progress`（修复 PR #122 run `48462824503` `Fuzz smoke` 捕获的 46 B `fuzz_layout_syntax` 性质 3 崩溃 `KI-055`，并顺手修复 PR #130 非阻塞意见 `lnvl_green_canonical_len_` 封顶无符号减法顺序；本机 `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 语法单测 9/9 与 12/12 corpus 回放全绿；Linux/macOS/Android 与 `Fuzz smoke` 待 CI）。
+
+### 做了什么
+- **根因定位**：对 46 B 样本 `return--!vl 1\n{ Lry; me ={urne ={ext; }; }; }\n` 逐项验证性质 1（原样回写通过）、性质 2（增量与完整解析一致通过）、性质 3（格式化幂等失败：第一遍 66 B `--!vl 1\nreturn ...`，第二遍 67 B `\n--!vl 1\nreturn ...`）。根因是 `lnvl_format_cst` 遇到 `LNVL_TOK_KW_RETURN` 时延后输出 `return ` 却已置 `seen_line1_content = true`，把 `return` 与根节点 `{` 之间的注释挪到第 1 行（且若为 `--! lnvl 1` 会被误提升为版本指令）；
+- **修复与测试**：
+  - `src/layout/syntax/lnvl_format.c`：遇到 `LNVL_TOK_KW_RETURN` 时原地输出 `return`，根节点按需前导空格；同步将 `lnvl_green_canonical_len_` 封顶判断改为 `if (part >= 100000u - sum) return 100000u;`；
+  - 入库 46 B 样本至 `tests/fuzz/corpus/layout_syntax/crash_fmt_return_comment.bin`；`tests/layout/test_layout_syntax.c` 新增 `layout.syntax.formatter_comment_between_return_and_node`（修复前 3 项断言失败、replay 退出码 3）；`KNOWN_ISSUES.md` 登记 `KI-055` 并标已解决。
+
+---
+
 ## 2026-12-10 · Neon · T4-RFC-03：`RFC-0018`（精确输入时间戳与独立 Raw Input 通道，扩展 `RFC-0002`，分支 `neon/T4-RFC-03-precise-input-timestamps`，基于并指向 `main`）
 
 状态：`review`（已按 Claude 对 PR #134 的审查意见写入 OQ-1–OQ-3 定案、独立线程 `RIDEV_INPUTSINK` + `GetForegroundWindow()` 前景进程过滤降级方案及失焦清零/释放动作契约，状态转为 `Accepted` 并记入 `DECISIONS.md`，同步合入 `main`（含 `#130`）；待 Claude 核对后打 `merge-on-green`）。
