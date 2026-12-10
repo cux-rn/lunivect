@@ -127,6 +127,48 @@ static float osu_clamp_f_(double v, float lo, float hi)
     return (float)v;
 }
 
+static bool osu_segment_is_safe_(const char *seg, size_t seg_len)
+{
+    size_t stem_len = 0u;
+    char lower[8];
+    size_t i;
+
+    if (seg_len == 0u) return false;
+    if ((seg_len == 1u && seg[0] == '.') ||
+        (seg_len == 2u && seg[0] == '.' && seg[1] == '.')) {
+        return false;
+    }
+    /* Windows silently strips trailing dots and spaces, aliasing filenames and device names. */
+    if (seg[seg_len - 1u] == '.' || seg[seg_len - 1u] == ' ') return false;
+
+    /* Extract stem before the first '.', then trim trailing spaces before checking Windows device names. */
+    while (stem_len < seg_len && seg[stem_len] != '.') {
+        stem_len++;
+    }
+    while (stem_len > 0u && seg[stem_len - 1u] == ' ') {
+        stem_len--;
+    }
+    if (stem_len == 3u || stem_len == 4u) {
+        for (i = 0u; i < stem_len; ++i) {
+            unsigned char c = (unsigned char)seg[i];
+            lower[i] = (char)((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c);
+        }
+        lower[stem_len] = '\0';
+        if (stem_len == 3u) {
+            if (memcmp(lower, "con", 3u) == 0 || memcmp(lower, "prn", 3u) == 0 ||
+                memcmp(lower, "aux", 3u) == 0 || memcmp(lower, "nul", 3u) == 0) {
+                return false;
+            }
+        } else {
+            if ((memcmp(lower, "com", 3u) == 0 || memcmp(lower, "lpt", 3u) == 0) &&
+                lower[3] >= '1' && lower[3] <= '9') {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool lnv_osu_sanitize_rel_path(const char *raw, char *out, size_t out_cap)
 {
     size_t len, i, out_len = 0u;
@@ -165,13 +207,7 @@ bool lnv_osu_sanitize_rel_path(const char *raw, char *out, size_t out_cap)
         norm = (ch == '\\') ? '/' : (char)ch;
         if (norm == '/') {
             size_t seg_len = out_len - seg_start;
-            if (seg_len == 0u) {
-                /* Reject empty segments ("a//b"). */
-                out[0] = '\0';
-                return false;
-            }
-            if ((seg_len == 1u && out[seg_start] == '.') ||
-                (seg_len == 2u && out[seg_start] == '.' && out[seg_start + 1u] == '.')) {
+            if (!osu_segment_is_safe_(out + seg_start, seg_len)) {
                 out[0] = '\0';
                 return false;
             }
@@ -182,14 +218,9 @@ bool lnv_osu_sanitize_rel_path(const char *raw, char *out, size_t out_cap)
         }
     }
     /* Validate final path segment. */
-    {
-        size_t seg_len = out_len - seg_start;
-        if (seg_len == 0u ||
-            (seg_len == 1u && out[seg_start] == '.') ||
-            (seg_len == 2u && out[seg_start] == '.' && out[seg_start + 1u] == '.')) {
-            out[0] = '\0';
-            return false;
-        }
+    if (!osu_segment_is_safe_(out + seg_start, out_len - seg_start)) {
+        out[0] = '\0';
+        return false;
     }
     out[out_len] = '\0';
     return true;

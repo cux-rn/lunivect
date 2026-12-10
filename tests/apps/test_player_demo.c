@@ -482,6 +482,43 @@ static void test_opus_bg_storyboard_osu(void)
     LNV_CHECK(!bm_bad->has_bg_video);
     LNV_CHECK(bm_bad->bg_video_file[0] == '\0');
 
+    /* Windows reserved device names (per-segment, case-insensitive, bare or with extensions)
+     * and segments ending with '.' or space must be rejected; safe near-lookalikes stay allowed. */
+    {
+        static const char *const k_rejected[] = {
+            "CON", "con", "Con.ogg", "NUL", "sub/nul.mp4", "AUX.wav", "prn.txt",
+            "COM1", "com9.mp3", "sub/LPT1/bg.png", "lpt9.tar.gz", "con .ogg",
+            "dir./file.png", "dir /file.png", "\"file.png.\"", "\"file.png \"",
+            "sub/aux.bg.png", "PRN\\audio.ogg"
+        };
+        static const char *const k_allowed[] = {
+            "audio.wav", "CONSOLE.ogg", "null_check.mp4", "COM0.png", "COM10.wav",
+            "LPT0.png", "LPT10.mp4", "my_con/sub.v2.png", "bg/cover.png"
+        };
+        char san[256];
+        size_t k;
+        LnvOsuBeatmap bm_dev;
+        static const char k_dev_osu[] =
+            "osu file format v14\n[General]\nAudioFilename: CON\n"
+            "[Metadata]\nTitle: Device Name Probe\n"
+            "[Events]\n0,0,\"aux.png\"\nVideo,0,\"sub/nul.mp4\"\n";
+
+        for (k = 0u; k < sizeof(k_rejected) / sizeof(k_rejected[0]); ++k) {
+            LNV_CHECK(!lnv_osu_sanitize_rel_path(k_rejected[k], san, sizeof(san)));
+            LNV_CHECK(san[0] == '\0');
+        }
+        for (k = 0u; k < sizeof(k_allowed) / sizeof(k_allowed[0]); ++k) {
+            LNV_CHECK(lnv_osu_sanitize_rel_path(k_allowed[k], san, sizeof(san)));
+            LNV_CHECK(san[0] != '\0');
+        }
+        LNV_REQUIRE(lnv_osu_parse_beatmap_mem((const uint8_t *)k_dev_osu, sizeof(k_dev_osu) - 1u, &bm_dev) == LNV_OK);
+        LNV_CHECK(bm_dev.rejected_unsafe_path);
+        LNV_CHECK(bm_dev.audio_file[0] == '\0');
+        LNV_CHECK(bm_dev.bg_image_file[0] == '\0');
+        LNV_CHECK(!bm_dev.has_bg_video);
+        LNV_CHECK(bm_dev.bg_video_file[0] == '\0');
+    }
+
     /* Clean up synthetic temp files immediately after read-only import check. */
     (void)remove(osu1_path);
     (void)remove(osb1_path);

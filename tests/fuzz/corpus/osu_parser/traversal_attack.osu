@@ -1,11 +1,15 @@
 osu file format v14
 [General]
-AudioFilename: ../../etc/passwd
+AudioFilename: CON
 [Metadata]
 Title: Bad Path Test
 [Events]
 0,0,"C:\Windows\System32\cmd.exe"
-Video,9999999999999999,"..\\..\\evil.mp4"
+Video,9999999999999999,"sub/nul.mp4"
+Video,0,"..\\..\\evil.mp4"
+Sprite,Background,Centre,"sub/COM1.png",320,240
+Sprite,Background,Centre,"LPT9.bg.png",320,240
+Sprite,Background,Centre,"dir./foo.png",320,240
 Sprite,Background,Centre,"/etc/shadow",320,240
  F,99,-500,999999999999,NaN,Inf
  S,0,100,50,-999,99999
