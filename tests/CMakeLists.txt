@@ -936,6 +936,10 @@ if(TARGET lunivect_rhythm_core)
     list(APPEND LNV_FUZZ_TARGETS rhythm_chart)               # T4-VAL-02
     set(LNV_FUZZ_LIB_rhythm_chart lunivect_rhythm_core)
 endif()
+if(TARGET lunivect_player_demo_core)
+    list(APPEND LNV_FUZZ_TARGETS osu_parser)                 # T4-VAL-03
+    set(LNV_FUZZ_LIB_osu_parser lunivect_player_demo_core)
+endif()
 
 # ---- Gallery v1 offscreen page Goldens & 10-window stress test (T2-GAL-01) -----------------
 if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID)
@@ -982,12 +986,17 @@ if(TARGET lunivect_player_demo_core AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_
         _CRT_SECURE_NO_WARNINGS
         LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
         LNV_GOLDEN_OUT_DIR="${CMAKE_BINARY_DIR}/golden-out"
-        LNV_GOLDEN_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+        LNV_GOLDEN_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf"
+        LNV_MEDIA_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/media/fixtures")
     if(NOT WIN32)
         target_link_libraries(lnv_player_demo_tests PRIVATE m)
     endif()
     add_test(NAME app.player_demo.functional COMMAND lnv_player_demo_tests app.player_demo.functional)
     set_tests_properties(app.player_demo.functional PROPERTIES TIMEOUT 180 LABELS "unit")
+    add_test(NAME app.player_demo.opus_bg_storyboard_osu COMMAND lnv_player_demo_tests app.player_demo.opus_bg_storyboard_osu)
+    set_tests_properties(app.player_demo.opus_bg_storyboard_osu PROPERTIES TIMEOUT 180 LABELS "unit")
+    add_test(NAME app.player_demo.endurance_short COMMAND lnv_player_demo_tests app.player_demo.endurance_short)
+    set_tests_properties(app.player_demo.endurance_short PROPERTIES TIMEOUT 240 LABELS "unit")
     foreach(_pbackend d3d11 vulkan metal)
         string(TOUPPER ${_pbackend} _pupper)
         if(LNV_GPU_${_pupper})
