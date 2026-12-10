@@ -150,6 +150,11 @@ if(LNV_BUILD_SHARED)
         # Static archives linked in (volk, VMA, and the C++ runtime on Android, c++_static) keep
         # their default visibility; without this the library would export all of libc++.
         target_link_options(lunivect PRIVATE "LINKER:--exclude-libs,ALL")
+    elseif(APPLE)
+        # ld64 has no --exclude-libs: static archives linked in (SDL3, FreeType, ...) would export
+        # thousands of internal symbols (KI-061). Export only the global lnv_ symbols; symbols that
+        # are hidden (non-LNV_API lnv_ functions) stay hidden.
+        target_link_options(lunivect PRIVATE "LINKER:-exported_symbol,_lnv_*")
     endif()
     lnv_core_setup(lunivect)
     if(LNV_ENABLE_GPU)
