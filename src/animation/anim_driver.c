@@ -17,25 +17,6 @@
     (LNV_ANIM_ESSENTIAL | LNV_ANIM_AUTO_DESTROY | LNV_ANIM_START_PAUSED | LNV_ANIM_SPRING |        \
      LNV_ANIM_ABSOLUTE_CLOCK)
 
-#if defined(__cplusplus)
-#  define ANIM_ALIGNOF(T) alignof(T)
-#else
-#  define ANIM_ALIGNOF(T) _Alignof(T)
-#endif
-#define ANIM_KF_BUCKETS 10u /* power-of-2 capacities: 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024 */
-
-typedef struct AnimKfBlock_ {
-    struct AnimKfBlock_ *next;
-    uint32_t bucket;
-    LnvKeyframe kfs[1]; /* flexible tail: (2u << bucket) keyframes */
-} AnimKfBlock_;
-
-typedef struct AnimClockState_ {
-    bool has_time;
-    int64_t last_time_ns;
-    uint32_t last_generation;
-} AnimClockState_;
-
 typedef struct AnimRec_ {
     uint64_t handle_id;
     LnvAnimClock clock;
@@ -84,28 +65,6 @@ typedef struct AnimRec_ {
     LnvAnimCallbackFn on_cancel;
     void *user;
 } AnimRec_;
-
-struct LnvAnimDriver {
-    LnvContext *ctx;
-    const LnvAllocator *alloc;
-    LnvHandleTable anims;
-    AnimClockState_ clocks[LNV_ANIM_CLOCK_COUNT];
-    bool reduced_motion;
-    uint32_t in_step_depth;
-
-    /* Reusable scratch buffers for zero-alloc steady-state stepping & deferred destroys. */
-    uint64_t *step_handles;
-    uint32_t step_cap;
-    uint64_t *pending_destroys;
-    uint32_t pending_count;
-    uint32_t pending_cap;
-
-    /* Reusable keyframe block free lists (by power-of-2 bucket) + all-allocated list for destroy. */
-    AnimKfBlock_ *kf_free[ANIM_KF_BUCKETS];
-    AnimKfBlock_ **kf_all;
-    uint32_t kf_all_count;
-    uint32_t kf_all_cap;
-};
 
 /* ---- Keyframe block pool (steady-state zero-alloc reuse) ------------------------------------- */
 
@@ -171,7 +130,7 @@ static void anim_kf_release(LnvAnimDriver *d, AnimKfBlock_ *blk)
 
 /* ---- Reusable handle buffers ----------------------------------------------------------------- */
 
-static bool anim_ensure_u64_buf(const LnvAllocator *alloc, uint64_t **buf, uint32_t *cap, uint32_t need)
+bool lnv_anim_ensure_u64_buf_(const LnvAllocator *alloc, uint64_t **buf, uint32_t *cap, uint32_t need)
 {
     uint32_t ncap;
     size_t obytes, nbytes = 0u;
@@ -205,7 +164,7 @@ static void anim_release_now(LnvAnimDriver *d, uint64_t hid)
     (void)lnv_handle_table_release(&d->anims, hid);
 }
 
-static bool anim_check_owner_thread(const LnvAnimDriver *driver, const char *fn)
+bool lnv_anim_check_owner_thread_(const LnvAnimDriver *driver, const char *fn)
 {
     LnvResult tr = lnv_context_check_thread(driver->ctx);
     if (tr != LNV_OK) {
@@ -240,6 +199,7 @@ static void anim_flush_pending(LnvAnimDriver *d)
         anim_release_now(d, d->pending_destroys[i]);
     }
     d->pending_count = 0u;
+    lnv_timeline_driver_flush_pending_(d);
 }
 
 /* ---- Sampling helpers ------------------------------------------------------------------------ */
@@ -478,10 +438,22 @@ LnvResult lnv_anim_driver_create(LnvContext *ctx, const LnvAnimDriverDesc *desc,
         lnv_free(alloc, d, sizeof(LnvAnimDriver), ANIM_ALIGNOF(LnvAnimDriver));
         return res;
     }
-    if (!anim_ensure_u64_buf(alloc, &d->step_handles, &d->step_cap, cfg.initial_capacity) ||
-        !anim_ensure_u64_buf(alloc, &d->pending_destroys, &d->pending_cap, cfg.initial_capacity)) {
+    res = lnv_handle_table_init(&d->timelines, alloc, sizeof(TimelineRec_), ANIM_ALIGNOF(TimelineRec_),
+                                LNV_HANDLE_TAG_TIMELINE, 0u);
+    if (res != LNV_OK) {
+        lnv_handle_table_destroy(&d->anims);
+        lnv_free(alloc, d, sizeof(LnvAnimDriver), ANIM_ALIGNOF(LnvAnimDriver));
+        return res;
+    }
+    if (!lnv_anim_ensure_u64_buf_(alloc, &d->step_handles, &d->step_cap, cfg.initial_capacity) ||
+        !lnv_anim_ensure_u64_buf_(alloc, &d->pending_destroys, &d->pending_cap, cfg.initial_capacity) ||
+        !lnv_anim_ensure_u64_buf_(alloc, &d->tl_step_handles, &d->tl_step_cap, cfg.initial_capacity) ||
+        !lnv_anim_ensure_u64_buf_(alloc, &d->tl_pending_destroys, &d->tl_pending_cap, cfg.initial_capacity)) {
         lnv_free(alloc, d->step_handles, (size_t)d->step_cap * sizeof(uint64_t), ANIM_ALIGNOF(uint64_t));
         lnv_free(alloc, d->pending_destroys, (size_t)d->pending_cap * sizeof(uint64_t), ANIM_ALIGNOF(uint64_t));
+        lnv_free(alloc, d->tl_step_handles, (size_t)d->tl_step_cap * sizeof(uint64_t), ANIM_ALIGNOF(uint64_t));
+        lnv_free(alloc, d->tl_pending_destroys, (size_t)d->tl_pending_cap * sizeof(uint64_t), ANIM_ALIGNOF(uint64_t));
+        lnv_handle_table_destroy(&d->timelines);
         lnv_handle_table_destroy(&d->anims);
         lnv_free(alloc, d, sizeof(LnvAnimDriver), ANIM_ALIGNOF(LnvAnimDriver));
         return LNV_ERR_OUT_OF_MEMORY;
@@ -503,6 +475,8 @@ void lnv_anim_driver_destroy(LnvAnimDriver *driver)
         LNV_ASSERT(driver->in_step_depth == 0u);
         return;
     }
+
+    lnv_timeline_driver_destroy_all_(driver);
 
     for (i = 0u; i < driver->kf_all_count; ++i) {
         AnimKfBlock_ *blk = driver->kf_all[i];
@@ -528,14 +502,14 @@ void lnv_anim_driver_destroy(LnvAnimDriver *driver)
 void lnv_anim_driver_set_reduced_motion(LnvAnimDriver *driver, bool reduced)
 {
     if (driver == NULL) return;
-    if (!anim_check_owner_thread(driver, "lnv_anim_driver_set_reduced_motion")) return;
+    if (!lnv_anim_check_owner_thread_(driver, "lnv_anim_driver_set_reduced_motion")) return;
     driver->reduced_motion = reduced;
 }
 
 bool lnv_anim_driver_reduced_motion(const LnvAnimDriver *driver)
 {
     if (driver == NULL) return false;
-    if (!anim_check_owner_thread(driver, "lnv_anim_driver_reduced_motion")) return false;
+    if (!lnv_anim_check_owner_thread_(driver, "lnv_anim_driver_reduced_motion")) return false;
     return driver->reduced_motion;
 }
 
@@ -663,8 +637,8 @@ LnvResult lnv_anim_create(LnvAnimDriver *driver, const LnvAnimDesc *desc, LnvAni
     {
         uint32_t need = lnv_handle_table_count(&driver->anims) + 1u;
         if (need == 0u ||
-            !anim_ensure_u64_buf(driver->alloc, &driver->step_handles, &driver->step_cap, need) ||
-            !anim_ensure_u64_buf(driver->alloc, &driver->pending_destroys, &driver->pending_cap, need)) {
+            !lnv_anim_ensure_u64_buf_(driver->alloc, &driver->step_handles, &driver->step_cap, need) ||
+            !lnv_anim_ensure_u64_buf_(driver->alloc, &driver->pending_destroys, &driver->pending_cap, need)) {
             if (kfb != NULL) anim_kf_release(driver, kfb);
             return LNV_ERR_OUT_OF_MEMORY;
         }
@@ -740,7 +714,7 @@ void lnv_anim_destroy(LnvAnimDriver *driver, LnvAnim anim)
 {
     AnimRec_ *rec;
     if (driver == NULL) return;
-    if (!anim_check_owner_thread(driver, "lnv_anim_destroy")) return;
+    if (!lnv_anim_check_owner_thread_(driver, "lnv_anim_destroy")) return;
     if (anim.id == 0u) return;
     rec = (AnimRec_ *)lnv_handle_table_get(&driver->anims, anim.id);
     if (rec == NULL) return;
@@ -950,7 +924,7 @@ LnvAnimState lnv_anim_state(const LnvAnimDriver *driver, LnvAnim anim)
 {
     const AnimRec_ *rec;
     if (driver == NULL) return LNV_ANIM_STATE_INVALID;
-    if (!anim_check_owner_thread(driver, "lnv_anim_state")) return LNV_ANIM_STATE_INVALID;
+    if (!lnv_anim_check_owner_thread_(driver, "lnv_anim_state")) return LNV_ANIM_STATE_INVALID;
     if (anim.id == 0u) return LNV_ANIM_STATE_INVALID;
     rec = (const AnimRec_ *)lnv_handle_table_get(&driver->anims, anim.id);
     if (rec == NULL || rec->destroyed) return LNV_ANIM_STATE_INVALID;
@@ -975,7 +949,7 @@ float lnv_anim_progress(const LnvAnimDriver *driver, LnvAnim anim)
 {
     const AnimRec_ *rec;
     if (driver == NULL) return 0.0f;
-    if (!anim_check_owner_thread(driver, "lnv_anim_progress")) return 0.0f;
+    if (!lnv_anim_check_owner_thread_(driver, "lnv_anim_progress")) return 0.0f;
     if (anim.id == 0u) return 0.0f;
     rec = (const AnimRec_ *)lnv_handle_table_get(&driver->anims, anim.id);
     if (rec == NULL || rec->destroyed) return 0.0f;
@@ -1069,6 +1043,7 @@ LnvResult lnv_anim_driver_step_clock(LnvAnimDriver *driver, LnvAnimClock clock, 
             }
         }
     }
+    lnv_timeline_driver_step_clock_(driver, clock, eff_time_ns, discontinuity);
     driver->in_step_depth--;
     anim_flush_pending(driver);
     return LNV_OK;
@@ -1085,7 +1060,7 @@ bool lnv_anim_driver_is_active(const LnvAnimDriver *driver, LnvAnimClock clock)
     uint64_t hid = 0u;
     void *payload = NULL;
     if (driver == NULL) return false;
-    if (!anim_check_owner_thread(driver, "lnv_anim_driver_is_active")) return false;
+    if (!lnv_anim_check_owner_thread_(driver, "lnv_anim_driver_is_active")) return false;
     if (clock >= LNV_ANIM_CLOCK_COUNT) return false;
     while (lnv_handle_table_next(&driver->anims, &cursor, &hid, &payload)) {
         const AnimRec_ *rec = (const AnimRec_ *)payload;
@@ -1093,7 +1068,7 @@ bool lnv_anim_driver_is_active(const LnvAnimDriver *driver, LnvAnimClock clock)
             return true;
         }
     }
-    return false;
+    return lnv_timeline_driver_is_active_(driver, clock);
 }
 
 int64_t lnv_anim_driver_next_deadline_ns(const LnvAnimDriver *driver, LnvAnimClock clock)
@@ -1105,7 +1080,7 @@ int64_t lnv_anim_driver_next_deadline_ns(const LnvAnimDriver *driver, LnvAnimClo
     const AnimClockState_ *cs;
 
     if (driver == NULL) return INT64_MAX;
-    if (!anim_check_owner_thread(driver, "lnv_anim_driver_next_deadline_ns")) return 0;
+    if (!lnv_anim_check_owner_thread_(driver, "lnv_anim_driver_next_deadline_ns")) return 0;
     if (clock >= LNV_ANIM_CLOCK_COUNT) return INT64_MAX;
     cs = &driver->clocks[clock];
 
@@ -1131,6 +1106,10 @@ int64_t lnv_anim_driver_next_deadline_ns(const LnvAnimDriver *driver, LnvAnimClo
             if (deadline < earliest) earliest = deadline;
         }
     }
+    {
+        int64_t tl_earliest = lnv_timeline_driver_next_deadline_ns_(driver, clock);
+        if (tl_earliest < earliest) earliest = tl_earliest;
+    }
     return earliest;
 }
 
@@ -1138,7 +1117,7 @@ uint32_t lnv_anim_driver_count(const LnvAnimDriver *driver)
 {
     uint32_t live;
     if (driver == NULL) return 0u;
-    if (!anim_check_owner_thread(driver, "lnv_anim_driver_count")) return 0u;
+    if (!lnv_anim_check_owner_thread_(driver, "lnv_anim_driver_count")) return 0u;
     live = lnv_handle_table_count(&driver->anims);
     return live >= driver->pending_count ? (live - driver->pending_count) : 0u;
 }
