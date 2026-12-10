@@ -4,6 +4,15 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-RFC-05：`RFC-0020`（Game2D 核心模块公共 API、Core `lnv_crc32c` 与 `.lnvpak` 资源包规范，分支 `neon/T4-RFC-05-game2d-and-lnvpak`，叠于 `neon/T4-ADR-02-adr0017-phase4-optional-deps` #133）
+
+状态：`review`（已按 PR #137 Claude 审查意见完成全部修订：OQ-1 `Game2D → Image` 可选边补记入 `ADR-0017` §6、OQ-2 `LnvPak`/`LnvPakBuilder` 迁入 `Lunivect::Core` `core/pak.h`、OQ-3 `Game2D 0x80–0x8F` 句柄标签段登记至 `07-memory-and-lifetime.md` §1、OQ-4 保留 `LnvG2dSfxPool`、条目 CRC 改为顺序流式校验且 `seek` 后停止标 `crc_verified = false` 并明确非安全边界、补齐大小写与 `path_pool_offset` 严格相等规则；状态转 `Accepted`、`specs/lnvpak-format.md` 转 `Normative` 并记入 `DECISIONS.md`；待 Claude 核对打 `merge-on-green`）。
+
+### 做了什么
+- 定稿 `specs/lnvpak-format.md`（v1.0 `Normative`）与 `docs/rfc/0020-game2d-and-lnvpak-api.md`（`Accepted`，2026-12-10 Claude），同步更新 `docs/adr/0017-lsp-subtitles-pak-and-game2d-deps.md` §6、`docs/architecture/07-memory-and-lifetime.md` §1 与 `DECISIONS.md`。
+
+---
+
 ## 2026-12-10 · Neon · T3-LAY-06：修复 `return` 后夹 `--!` 注释的格式化器不幂等缺陷（KI-055，分支 `neon/T3-LAY-06-fix-layout-syntax-fuzz`，基于并指向 `main`）
 
 状态：`in progress`（修复 PR #122 run `48462824503` `Fuzz smoke` 捕获的 46 B `fuzz_layout_syntax` 性质 3 崩溃 `KI-055`，并顺手修复 PR #130 非阻塞意见 `lnvl_green_canonical_len_` 封顶无符号减法顺序；本机 `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 语法单测 9/9 与 12/12 corpus 回放全绿；Linux/macOS/Android 与 `Fuzz smoke` 待 CI）。
