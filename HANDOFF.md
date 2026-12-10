@@ -106,6 +106,19 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-ADR-01：`ADR-0008` 修订稿（Media 视频后端、软解回退/Linux 基线、CI 测试视频与跨图形 API 零拷贝矩阵，分支 `neon/T4-ADR-01-adr0008-media-video`，基于并指向 `neon/T4-RFC-01-animation-timeline`）
+
+状态：`review`（已写入 Claude 对 PR #127 全部定案：状态转为 `Accepted`、同步记入 `DECISIONS.md`、`TECH_DEBT.md`（`TD-021`/`TD-022`/`TD-023`）与 `docs/architecture/08-threading.md` §1；未入库任何第三方代码，待 Claude 核对后随叠加链打 `merge-on-green`）。
+
+### 做了什么
+- 基于 `PoC-9`（本机 Win11 RTX 4070 + WARP 与 GitHub Windows Server CI run `48448355719` 实测）修订 `docs/adr/0008-media-backends.md`：
+  - **软解回退与 Linux 基线**：评估方案 A（内置 `videolan/dav1d 1.5.5` `BSD-2-Clause` + AOMedia Patent License 1.0，38 `.c` / 42 `.h` 纯 C `HAVE_ASM=0` 起步，预估 Release +300–550 KiB、受 `LNV_MEDIA_CODEC_AV1` 开关控制，加自研受限 IVF/MP4/WebM 解封装子集）vs 方案 B（不内置软解，Linux 无 FFmpeg 返回 `UNSUPPORTED`）vs `libvpx` / GStreamer；
+  - **全平台 CI 测试视频方案**：结合 Windows Server CI 实测无 MF VP9/AV1/HEVC 的事实，明确三桌面免专利统一 AV1 样本 + Windows `IMFSinkWriter` / macOS `AVAssetWriter` 运行期现场合成 H.264 回归硬解零拷贝的双轨策略（零入库专利素材、零 runner 外部依赖）；
+  - **跨图形 API 零拷贝矩阵**：明确 MF×D3D11（GPU 显存内 `CopySubresourceRegion` 至 1 切片中转 NV12/P010 纹理 + 双 SRV）、MF×Windows Vulkan（若实装必须作用于 1 切片中转纹理而非解码池数组，详见 OQ-2）、VideoToolbox×Metal（`CVMetalTextureCache`）、Android `AMediaCodec`×Vulkan（`AHardwareBuffer`，API 28+），其余一律统一回退至 CPU 上传；
+  - 延续三桌面 `LNV_ENABLE_MEDIA=OFF` 零链接守卫与动态 LGPL FFmpeg 合规边界；列出 OQ-1–OQ-3 供 Claude 定案。
+
+---
+
 ## 2026-12-10 · Neon · T3-LAY-05：修复 Layout v1 格式化器不幂等缺陷（KI-054，分支 `neon/T3-LAY-05-fix-formatter-idempotence`，基于并指向 `main`）
 
 状态：`in progress`（修复 PR #122 `Fuzz smoke` 捕获的 `fuzz_layout_syntax` 性质 3 格式化器不幂等问题 `KI-054`；先入库 231 B 崩溃样本与最小化单测确认修复前双双失败，修复后本机 `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 均 8/8 语法单测 + 11/11 corpus 回放全绿；Linux/macOS/Android 与 `Fuzz smoke` 待 CI）。
