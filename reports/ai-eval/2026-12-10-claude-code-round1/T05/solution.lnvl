@@ -1,0 +1,58 @@
+--! lnvl 1
+{ Grid;
+    id = "addressGrid";
+    width = 560;
+    padding = { 16, 20, 16, 20 };
+    columns = { "140dp", "1*" };
+    rows = { "auto", "auto", "auto" };
+    columnGap = 12;
+    rowGap = 10;
+
+    { Text;
+        id = "streetLabel";
+        ["Grid.row"] = 0;
+        ["Grid.column"] = 0;
+        text = "Street";
+    };
+    { TextField;
+        id = "streetInput";
+        ["Grid.row"] = 0;
+        ["Grid.column"] = 1;
+        width = "fill";
+        height = 32;
+        placeholder = "Street and number";
+        text = bind { "addr.street", mode = "twoway" };
+    };
+
+    { Text;
+        id = "cityLabel";
+        ["Grid.row"] = 1;
+        ["Grid.column"] = 0;
+        text = "City";
+    };
+    { TextField;
+        id = "cityInput";
+        ["Grid.row"] = 1;
+        ["Grid.column"] = 1;
+        width = "fill";
+        height = 32;
+        placeholder = "City";
+        text = bind { "addr.city", mode = "twoway" };
+    };
+
+    { Text;
+        id = "postalLabel";
+        ["Grid.row"] = 2;
+        ["Grid.column"] = 0;
+        text = "Postal";
+    };
+    { TextField;
+        id = "postalInput";
+        ["Grid.row"] = 2;
+        ["Grid.column"] = 1;
+        width = "fill";
+        height = 32;
+        placeholder = "Postal code";
+        text = bind { "addr.postal", mode = "twoway" };
+    };
+}
