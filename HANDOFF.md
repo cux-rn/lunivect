@@ -4,6 +4,24 @@
 
 ---
 
+## 2026-12-10 · Neon · T3-AI-02：`SKILL.md` v1、`llms.txt`/`llms-full.txt` 与 30 任务标准化 AI 评测集（分支 `neon/T3-AI-02-skill-v1-evals`，基于并指向 `neon/T3-VAL-01-player-demo-bench`）
+
+状态：`in progress`（按 `docs/tasks/phase3-taskbook.md` T3-AI-02 交付 `SKILL.md` v1、`llms.txt`/`llms-full.txt` 更新、CI 双校验（`doc.skill.examples` 7 份 C17 示例编译链接 + `doc.skill.lnvl` 10 份 `.lnvl` 模式 `layoutc check`）、30 任务标准化 AI 评测集 `tools/ai-eval/` 与 `ai_eval.self_test`（30/30 参考解 PASS 零告警零泄漏 + 6/6 故意负例精确拦截），并完成无额外费用的干净上下文首轮 `agy` 实测（28/30 = 93.3%，机器生成报告 `reports/2026-12-10-ai-eval-agy-round1.{json,md}`）；Windows `win-clang-debug`（`-Werror`）、`win-msvc-asan`、`win-msvc-release` 与 `test_metagen.py` 全部通过；Linux/macOS/Android 全矩阵待 CI；Claude Code 首轮与付费多模型评测 `not tested`，按 `phase3-taskbook.md` §5 待负责人决定模型与额度）。
+
+### 做了什么
+- **`SKILL.md` v1、`llms.txt` 与 `llms-full.txt`（`tools/metagen/skill_rules.md`、`metagen.py`、`extract_skill_examples.py`、`test_metagen.py`、`tests/CMakeLists.txt`）**：
+  - `SKILL.md` v1 升级至 Phase 3 覆盖范围：新增 Layout v1 `.lnvl` 语法要点（含附着属性方括号键 `["Grid.row"]`/`["Dock.side"]`/`["SplitView.size"]`/`["TabView.title"]` 与常用 Lint 规则）、**10 份可独立 `layoutc check` 的 `.lnvl` 界面模式**（表单/设置/SplitView+ListView/Dock/Modal Dialog/TabView+Grid/Menu/Library+Component+Slot+StyleSheet/Repeat+when/自定义标题栏 Window）、**7 份完整 C17 示例**（补齐 `.lnvl` 加载+热重载与离线 Audio EQ/FFT 模式，严格零 `(void)lnv_` 忽略返回值）、Audio/Media/ListView C17 速查、Phase 3 验证回路及第 8 节 Layout v1 诊断码速查表（`LNVL1xxx`–`6xxx`）；
+  - `extract_skill_examples.py` 扩展抽取 ```` ```lnvl ```` 代码块并支持 `--check-lnvl <layoutc>`；`tests/CMakeLists.txt` 接入 `doc.skill.lnvl`（10/10）与更新后的 `doc.skill.examples`（7/7）；`llms.txt`/`llms-full.txt` 补齐 `schemas/layout.schema.json`、`specs/layout.ebnf`、`specs/lnvlb-format.md`、`apps/player-demo/` 与 `examples/layout-demo/`；
+- **30 任务标准化 AI 评测集与无头校验器（`tools/ai-eval/`、`tests/CMakeLists.txt`）**：
+  - `tools/ai-eval/tasks.json`：30 项任务（`T01`–`T30`，6 类 × 5 题：表单、设置与绑定/主题/i18n/dataContext、列表与工作区壳、对话框/菜单/TabView/自定义标题栏、组件/样式表/内联样式/动态下标/热重载、Audio/BITPERFECT/10 段 EQ+Limiter+Stretch/2048 点 FFT Canvas/Media Feeder）及 6 项故意负例（`N01_syntax_error`、`N02_bad_property`、`N03_zero_size`、`N04_overflow`、`N05_missing_id`、`N06_bad_c_api`）；
+  - `tools/ai-eval/eval_harness.c`（`lnv_ai_eval_harness`）：无头实例化 `.lnvl`/`.lnvlb`、注入 `LnvStore`/命名处理器、执行 1280×720 布局、零尺寸与越界 Lint、节点/控件/文本/子串/布尔/浮点/子节点数/热重载状态保留/离线 Audio DSP & FFT 断言，以及 `lnv_context_live_objects(ctx) == 0` 零泄漏断言；
+  - `tools/ai-eval/run_eval.py`：支持 `--self-test`（接入 CTest `ai_eval.self_test`；MSVC 与 Clang/GCC 均显式开启隐式声明与指针不兼容报错，确保 `N06_bad_c_api` 在 MSVC 下也能可靠拦截）与 `--solutions` 评测模式（自动生成 `.json` + `.md` 报告，不手工汇总）；`tools/ai-eval/reference/T01..T30/`（30/30 PASS 且全部 31 份参考 `.lnvl` 零 `layoutc` 警告）与 `tools/ai-eval/negatives/N01..N06/`（6/6 精确拦截）。
+- **首轮干净上下文实测（`reports/2026-12-10-ai-eval-agy-round1.{json,md}`）**：
+  - 使用独立干净上下文子代理（仅允许读 `SKILL.md` v1、`llms.txt` 与纯题面，禁止读 `src/`/`include/`/`tests/`/`reference/`、禁止调 `layoutc` 或编译器，零额外费用）单次作答全部 30 题；
+  - 实测结果：**28/30 通过（93.3%）**，其中 30/30 `.lnvl` 首次全通（100%），2 项 `c_compile` 失败真实暴露了两处 `SKILL.md` 第 5 节文档缺口：`T13` 未写出 `LnvListViewDelegate` 回调函数完整形参签名、`T30` 未明写析构名 `lnv_media_source_destroy`（导致猜测为 `lnv_media_source_close`），可在后续 `SKILL.md` 迭代中定向补齐。
+
+---
+
 ## 2026-12-09 · Neon · T3-VAL-01：`apps/player-demo` 播放器验证应用与 Phase 3 性能基准套件（`T3-BENCH-03`，分支 `neon/T3-VAL-01-player-demo-bench`，基于并指向 `neon/T3-LAY-03-layout-runtime`）
 
 状态：`in progress`（按 `docs/tasks/phase3-taskbook.md` T3-VAL-01 完成本仓库参考播放器 `apps/player-demo/`、三后端独立离屏 Golden、功能/冒烟测试与 Phase 3 基准套件 `B-LIST-1M`/`B-LAYOUT-PARSE`/`B-AUDIO-DSP` 接入 `tools/bench/bench.py` 并生成首份符合 Schema 且已匿名化的实测报告；本机 Windows `win-clang-debug`（`-Werror`）、`win-msvc-release`、`win-msvc-asan` 及 `test_bench.py` 16/16 全绿；三后端 Golden 参考图分别来自本机 D3D11 WARP、CI run `48433117171` `golden-linux-clang-debug`（lavapipe）与 CI run `48433117171` `golden-macos-clang-debug`（Metal），均已目视复核单行省略号显示正常，全矩阵待本轮推送后 CI 复核；硬件 `BITPERFECT` 回采、变速变调盲听与交互体验验收待负责人）。

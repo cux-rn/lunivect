@@ -1,0 +1,2 @@
+--! lnvl 1
+{ Column; id = "loginForm"; widht = 360; { Text; text = "Typo"; }; }

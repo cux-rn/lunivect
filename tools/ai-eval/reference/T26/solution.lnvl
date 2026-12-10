@@ -1,0 +1,13 @@
+--! lnvl 1
+{ Row;
+    id = "transportBar";
+    width = 640;
+    height = 48;
+    padding = { 6, 12, 6, 12 };
+    gap = 10;
+    crossAlign = "center";
+
+    { Button; id = "playBtn"; variant = "primary"; text = "Play"; onClick = "onPlayPause"; };
+    { Button; id = "stopBtn"; text = "Stop"; onClick = "onStop"; };
+    { Text; id = "posText"; text = bind "player.timeText"; fontSize = 13; };
+}

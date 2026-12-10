@@ -1,0 +1,32 @@
+--! lnvl 1
+{ Library;
+    { StyleSheet;
+        rules = {
+            ["Panel.metricCard"] = {
+                padding = 12;
+                cornerRadius = 8;
+                background = theme "color.surface";
+            };
+            ["Button.pill:hover"] = {
+                opacity = 0.85;
+            };
+        };
+    };
+
+    { Component;
+        name = "MetricCard";
+        params = {
+            label = "String";
+        };
+        { Panel;
+            class = "metricCard";
+            width = "100%";
+            { Column;
+                width = "100%";
+                gap = 6;
+                { Text; id = "metricLabel"; text = param "label"; fontSize = 13; fontWeight = 600; };
+                { Slot; };
+            };
+        };
+    };
+}

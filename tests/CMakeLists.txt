@@ -842,22 +842,32 @@ if(TARGET lunivect_player_demo_core AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_
     lnv_apply_defaults(lnv_player_demo_tests)
 endif()
 
-# ---- Compile & link every C code example in SKILL.md (T2-AI-01) ----------------------------
-if(TARGET Lunivect::App AND NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/SKILL.md")
+# ---- Compile & link every C example and layoutc-check every .lnvl pattern in SKILL.md (T2-AI-01, T3-AI-02) --
+if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/SKILL.md")
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         set(_lnv_skill_dir "${CMAKE_CURRENT_BINARY_DIR}/skill_examples")
+        set(_lnv_skill_lnvl_dir "${CMAKE_CURRENT_BINARY_DIR}/skill_lnvl")
         execute_process(
             COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/metagen/extract_skill_examples.py"
-                    --skill "${PROJECT_SOURCE_DIR}/SKILL.md" --out "${_lnv_skill_dir}"
+                    --skill "${PROJECT_SOURCE_DIR}/SKILL.md" --out "${_lnv_skill_dir}" --out-lnvl "${_lnv_skill_lnvl_dir}"
             RESULT_VARIABLE _lnv_skill_rc)
         if(NOT _lnv_skill_rc EQUAL 0)
-            message(FATAL_ERROR "Failed to extract C examples from SKILL.md")
+            message(FATAL_ERROR "Failed to extract C/.lnvl examples from SKILL.md")
         endif()
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/SKILL.md")
         file(GLOB _lnv_skill_sources "${_lnv_skill_dir}/skill_ex_*.c")
         add_executable(lnv_skill_examples ${_lnv_skill_sources} "${_lnv_skill_dir}/skill_examples_main.c")
         target_link_libraries(lnv_skill_examples PRIVATE Lunivect::App)
+        if(TARGET Lunivect::Layout)
+            target_link_libraries(lnv_skill_examples PRIVATE Lunivect::Layout)
+        endif()
+        if(TARGET Lunivect::Audio)
+            target_link_libraries(lnv_skill_examples PRIVATE Lunivect::Audio)
+        endif()
+        if(TARGET Lunivect::Media)
+            target_link_libraries(lnv_skill_examples PRIVATE Lunivect::Media)
+        endif()
         if(WIN32)
             target_compile_definitions(lnv_skill_examples PRIVATE _CRT_SECURE_NO_WARNINGS)
         else()
@@ -866,6 +876,45 @@ if(TARGET Lunivect::App AND NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/SKILL.
         lnv_apply_defaults(lnv_skill_examples)
         add_test(NAME doc.skill.examples COMMAND lnv_skill_examples)
         set_tests_properties(doc.skill.examples PROPERTIES TIMEOUT 30 LABELS "unit")
+        if(TARGET layoutc)
+            add_test(NAME doc.skill.lnvl
+                COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/metagen/extract_skill_examples.py"
+                        --skill "${PROJECT_SOURCE_DIR}/SKILL.md"
+                        --out-lnvl "${_lnv_skill_lnvl_dir}"
+                        --check-lnvl "$<TARGET_FILE:layoutc>")
+            set_tests_properties(doc.skill.lnvl PROPERTIES TIMEOUT 60 LABELS "unit")
+        endif()
+    endif()
+endif()
+
+# ---- AI Evaluation Suite headless verifier & self-test (T3-AI-02) ---------------------------
+if(TARGET Lunivect::Layout AND TARGET layoutc AND NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/tools/ai-eval/eval_harness.c")
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_executable(lnv_ai_eval_harness "${PROJECT_SOURCE_DIR}/tools/ai-eval/eval_harness.c")
+        target_link_libraries(lnv_ai_eval_harness PRIVATE Lunivect::Layout)
+        if(TARGET Lunivect::Audio)
+            target_link_libraries(lnv_ai_eval_harness PRIVATE Lunivect::Audio)
+            target_compile_definitions(lnv_ai_eval_harness PRIVATE LNV_HAS_AUDIO=1)
+        endif()
+        if(TARGET Lunivect::Media)
+            target_link_libraries(lnv_ai_eval_harness PRIVATE Lunivect::Media)
+            target_compile_definitions(lnv_ai_eval_harness PRIVATE LNV_HAS_MEDIA=1)
+        endif()
+        if(WIN32)
+            target_compile_definitions(lnv_ai_eval_harness PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_libraries(lnv_ai_eval_harness PRIVATE m)
+        endif()
+        lnv_apply_defaults(lnv_ai_eval_harness)
+        add_test(NAME ai_eval.self_test
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/ai-eval/run_eval.py"
+                    --self-test
+                    --layoutc "$<TARGET_FILE:layoutc>"
+                    --harness "$<TARGET_FILE:lnv_ai_eval_harness>"
+                    --cc "${CMAKE_C_COMPILER}"
+                    --include "${PROJECT_SOURCE_DIR}/include")
+        set_tests_properties(ai_eval.self_test PROPERTIES TIMEOUT 180 LABELS "unit")
     endif()
 endif()
 foreach(t ${LNV_FUZZ_TARGETS})

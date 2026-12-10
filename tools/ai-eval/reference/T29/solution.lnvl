@@ -1,0 +1,10 @@
+--! lnvl 1
+{ Column;
+    id = "vizRoot";
+    width = 640;
+    padding = 12;
+    gap = 8;
+
+    { Text; text = "2048-Point FFT Spectrum"; fontSize = 15; fontWeight = 700; };
+    { Canvas; id = "spectrumCanvas"; width = "100%"; height = 160; };
+}

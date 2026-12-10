@@ -1,0 +1,25 @@
+--! lnvl 1
+{ Dialog;
+    id = "deleteDialog";
+    title = "Delete Track";
+    modal = true;
+    dismissible = true;
+    showCloseButton = true;
+    width = 400;
+    onClose = "onCloseDialog";
+
+    { Column;
+        width = "100%";
+        padding = 16;
+        gap = 12;
+
+        { Text; id = "confirmMsg"; text = bind "fmt('Delete {0}?', dialog.itemName)"; fontSize = 14; };
+        { Row;
+            width = "100%";
+            mainAlign = "end";
+            gap = 8;
+            { Button; id = "cancelBtn"; text = "Cancel"; onClick = "onCancel"; };
+            { Button; id = "deleteBtn"; text = "Delete"; variant = "danger"; onClick = "onConfirm"; };
+        };
+    };
+}

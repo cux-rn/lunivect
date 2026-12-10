@@ -1,0 +1,10 @@
+--! lnvl 1
+{ Column;
+    id = "loginForm";
+    width = 360;
+    { Text; text = "Collapsed"; width = 0; height = 0; };
+    { TextField; id = "emailInput"; width = "100%"; height = 36; text = bind { "form.email", mode = "twoway" }; };
+    { TextField; id = "passwordInput"; width = "100%"; height = 36; password = true; onSubmit = "onSubmitLogin"; };
+    { CheckBox; id = "rememberBox"; text = "Remember"; checked = bind { "form.remember", mode = "twoway" }; };
+    { Button; id = "submitBtn"; text = "Go"; onClick = "onSubmitLogin"; };
+}

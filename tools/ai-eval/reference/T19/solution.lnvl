@@ -1,0 +1,32 @@
+--! lnvl 1
+{ TabView;
+    id = "inspectorTabs";
+    width = "100%";
+    height = "100%";
+    tabPlacement = "top";
+    selectedIndex = 0;
+
+    { Grid;
+        id = "metricsGrid";
+        ["TabView.title"] = "Metrics";
+        width = "100%";
+        padding = 16;
+        columns = { "140dp", "1*" };
+        rows = { "auto", "auto" };
+        columnGap = 12;
+        rowGap = 10;
+
+        { Text; ["Grid.row"] = 0; ["Grid.column"] = 0; text = "CPU"; };
+        { ProgressBar; id = "cpuBar"; ["Grid.row"] = 0; ["Grid.column"] = 1; min = 0; max = 100; value = bind "perf.cpu"; };
+        { Text; ["Grid.row"] = 1; ["Grid.column"] = 0; text = "Memory"; };
+        { Text; id = "memText"; ["Grid.row"] = 1; ["Grid.column"] = 1; text = bind "bytes(perf.mem)"; };
+    };
+
+    { Column;
+        id = "aboutTab";
+        ["TabView.title"] = "About";
+        padding = 16;
+        gap = 6;
+        { Text; text = "System Inspector"; fontWeight = 700; };
+    };
+}

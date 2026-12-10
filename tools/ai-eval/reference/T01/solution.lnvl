@@ -1,0 +1,36 @@
+--! lnvl 1
+{ Column;
+    id = "loginForm";
+    width = 360;
+    padding = { 16, 20, 16, 20 };
+    gap = 10;
+
+    { Text; text = "Sign In"; fontSize = 18; fontWeight = 700; };
+    { TextField;
+        id = "emailInput";
+        width = "100%";
+        height = 36;
+        placeholder = "you@example.com";
+        text = bind { "form.email", mode = "twoway" };
+    };
+    { TextField;
+        id = "passwordInput";
+        width = "100%";
+        height = 36;
+        password = true;
+        placeholder = "Password";
+        onSubmit = "onSubmitLogin";
+    };
+    { CheckBox;
+        id = "rememberBox";
+        text = "Remember me";
+        checked = bind { "form.remember", mode = "twoway" };
+    };
+    { Button;
+        id = "submitBtn";
+        width = "100%";
+        variant = "primary";
+        text = "Sign In";
+        onClick = "onSubmitLogin";
+    };
+}

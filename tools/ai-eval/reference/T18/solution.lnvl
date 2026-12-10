@@ -1,0 +1,9 @@
+--! lnvl 1
+{ Menu;
+    id = "trackMenu";
+
+    { MenuItem; id = "playItem"; text = "Play Now"; shortcutText = "Enter"; command = cmd "track.play"; };
+    { MenuSeparator; };
+    { MenuItem; id = "favItem"; text = "Favorite"; checkable = true; checked = bind "track.fav"; onClick = "onToggleFav"; };
+    { MenuItem; id = "removeItem"; text = "Remove"; command = cmd "track.remove"; };
+}

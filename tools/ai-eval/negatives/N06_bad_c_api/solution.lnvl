@@ -1,0 +1,9 @@
+--! lnvl 1
+{ Row;
+    id = "transportBar";
+    width = 640;
+    height = 48;
+    { Button; id = "playBtn"; text = "Play"; onClick = "onPlayPause"; };
+    { Button; id = "stopBtn"; text = "Stop"; onClick = "onStop"; };
+    { Text; id = "posText"; text = bind "player.timeText"; };
+}
