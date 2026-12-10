@@ -77,6 +77,7 @@ LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const ch
         p->pool.count = q.str_offset;
         return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "platform event queue: out of memory");
     }
+    lnv_platform_raw_input_on_event_(p, &q.event);
     return LNV_OK;
 }
 
@@ -280,6 +281,7 @@ void lnv_platform_destroy(LnvPlatform *platform)
     if (lnv_platform_enter_(platform, "lnv_platform_destroy") != LNV_OK) return;
     ctx = platform->ctx;
     a = platform->allocator;
+    lnv_platform_raw_input_disable(platform);
     while (platform->windows != NULL) {
         LNV_LOG_ERRORF(ctx, "platform", "leak: window %u '%s' was not destroyed before its platform", (unsigned)platform->windows->id,
                        platform->windows->title);
