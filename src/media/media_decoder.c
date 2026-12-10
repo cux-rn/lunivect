@@ -96,8 +96,10 @@ static bool lnv_media_decoder_check_not_attached_(const LnvMediaAudioDecoder *de
     return true;
 }
 
-LnvResult lnv_media_audio_decoder_create(LnvMediaSource *source, const LnvMediaAudioDecoderDesc *desc,
-                                         LnvMediaAudioDecoder **out_decoder)
+static LnvResult lnv_media_audio_decoder_create_impl_(LnvMediaSource *source,
+                                                      const LnvMediaAudioDecoderDesc *desc,
+                                                      bool for_player,
+                                                      LnvMediaAudioDecoder **out_decoder)
 {
     uint32_t track_idx = 0u;
     LnvMediaAudioDecoder *dec;
@@ -107,11 +109,16 @@ LnvResult lnv_media_audio_decoder_create(LnvMediaSource *source, const LnvMediaA
     if (source == NULL || out_decoder == NULL) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    if (lnv_atomic_load_u32(&source->attached_to_feeder, LNV_ORDER_ACQUIRE) != 0u) {
-        LNV_ASSERT(false); /* decoder_create on source attached to an active feeder */
-        return LNV_ERR_BUSY;
-    }
-    if (source->active_decoder != NULL || source->active_video_decoder != NULL) {
+    if (!for_player) {
+        if (lnv_atomic_load_u32(&source->attached_to_feeder, LNV_ORDER_ACQUIRE) != 0u) {
+            LNV_ASSERT(false); /* decoder_create on source attached to an active feeder */
+            return LNV_ERR_BUSY;
+        }
+        if (lnv_atomic_load_u32(&source->attached_to_player, LNV_ORDER_ACQUIRE) != 0u ||
+            source->active_decoder != NULL || source->active_video_decoder != NULL) {
+            return LNV_ERR_BUSY;
+        }
+    } else if (source->active_decoder != NULL) {
         return LNV_ERR_BUSY;
     }
     if (desc != NULL) {
@@ -163,6 +170,19 @@ LnvResult lnv_media_audio_decoder_create(LnvMediaSource *source, const LnvMediaA
     source->active_decoder = dec;
     *out_decoder = dec;
     return LNV_OK;
+}
+
+LnvResult lnv_media_audio_decoder_create(LnvMediaSource *source, const LnvMediaAudioDecoderDesc *desc,
+                                         LnvMediaAudioDecoder **out_decoder)
+{
+    return lnv_media_audio_decoder_create_impl_(source, desc, false, out_decoder);
+}
+
+LnvResult lnv_media_audio_decoder_create_for_player_(LnvMediaSource *source,
+                                                     const LnvMediaAudioDecoderDesc *desc,
+                                                     LnvMediaAudioDecoder **out_decoder)
+{
+    return lnv_media_audio_decoder_create_impl_(source, desc, true, out_decoder);
 }
 
 void lnv_media_audio_decoder_destroy(LnvMediaAudioDecoder *decoder)

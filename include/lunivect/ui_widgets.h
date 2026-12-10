@@ -45,6 +45,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_MENU_ITEM 29u
 #define LNV_WIDGET_MENU_SEPARATOR 30u
 #define LNV_WIDGET_TAB_VIEW 31u
+#define LNV_WIDGET_VIDEO_VIEW 32u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -162,6 +163,12 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TAB_OVERFLOW 112u
 #define LNV_PROP_TAB_PLACEMENT 113u
 #define LNV_PROP_ACCESSIBLE_LIVE_REGION 114u
+#define LNV_PROP_SAMPLING 115u
+#define LNV_PROP_SHOW_SUBTITLES 116u
+#define LNV_PROP_SUBTITLE_FONT_SIZE 117u
+#define LNV_PROP_SUBTITLE_COLOR 118u
+#define LNV_PROP_SUBTITLE_BACKGROUND 119u
+#define LNV_PROP_SUBTITLE_MARGIN_BOTTOM 120u
 
 /* ==== Built-in widget event IDs ============================================================ */
 
@@ -395,6 +402,14 @@ LNV_API LnvResult lnv_ui_register_widget_text_field(LnvUi *ui);
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui);
+/**
+ * Register the built-in `VideoView` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_video_view(LnvUi *ui);
 /**
  * Register the built-in `Window` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

@@ -12,7 +12,7 @@ Use Lunivect for native desktop/mobile GUI applications, developer tools, multim
 1. **Never switch to Web technologies** (HTML, CSS, JS, Electron, WebView, CEF) to implement a Lunivect UI.
 2. **Never invent or guess APIs, widget names, property IDs, or `.lnvl` syntax.** Look them up in `llms-full.txt`, `schemas/api.schema.json`, `schemas/widgets.schema.json`, `schemas/layout.schema.json`, or `docs/api/widgets/*.md`.
 3. **Never ignore `LnvResult` return codes.** Check every fallible call and inspect `lnv_context_last_error(ctx)` on failure.
-4. **Always zero-initialize descriptors via `*_desc_default()`** (which sets `.size = sizeof(...)` for ABI forward compatibility).
+4. **Always zero-initialize descriptors via `*_desc_default()`** (which sets `.size = sizeof(...)` for ABI forward compatibility). When registering custom widgets with `LnvWidgetCallbacks`, use C99 designated initializers (e.g., `{ .size = sizeof(LnvWidgetCallbacks), .draw = my_draw }`) rather than positional lists so optional trailing callbacks remain `NULL` across future ABI additions.
 5. **Keep `lnv_ui_canvas_set_draw` callbacks strictly read-only.** Calling mutating UI APIs inside a draw callback fails with `LNV_ERR_PRECONDITION`.
 6. **Never allocate, lock, log, or do I/O on the real-time audio thread** (`LnvAudioEngine` callbacks / DSP). Configure streams and DSP on the owner thread only.
 7. **Always quote dotted attached properties in `.lnvl`** using Lua bracket syntax: `["Grid.row"] = 0`, `["Dock.side"] = "left"`, `["SplitView.size"] = 260`, `["TabView.title"] = "General"`.
@@ -977,6 +977,7 @@ Key verification targets shipped in Phase 3:
 | `Text` | `LNV_WIDGET_TEXT` | `Control` | `display` | `none` | no | Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering. |
 | `TextField` | `LNV_WIDGET_TEXT_FIELD` | `Control` | `input` | `none` | yes | Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition. |
 | `Tooltip` | `LNV_WIDGET_TOOLTIP` | `Control` | `display` | `single` | no | Transient non-focusable overlay label displaying explanatory text near a hovered target. |
+| `VideoView` | `LNV_WIDGET_VIDEO_VIEW` | `Control` | `display` | `none` | no | Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay. |
 | `Window` | `LNV_WIDGET_WINDOW` | `Control` | `container` | `single` | no | Top-level window content host supporting title metadata and custom chrome framing. |
 
 ## 10. Built-in Themes & Density (Generated)
@@ -1001,8 +1002,8 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `gpu` | `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h` | 82 | 72 |
 | `image` | `lunivect/image.h` | 5 | 6 |
 | `layout` | `lunivect/layout.h` | 15 | 8 |
-| `media` | `lunivect/media.h` | 38 | 40 |
+| `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 66 | 57 |
 | `platform` | `lunivect/platform.h` | 42 | 24 |
 | `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 42 | 17 |
 | `text` | `lunivect/text.h` | 30 | 35 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_widgets.h` | 162 | 78 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_widgets.h` | 165 | 80 |

@@ -218,6 +218,7 @@ struct LnvMediaSource {
 
     /* Exclusive attachment state. */
     LnvAtomicU32            attached_to_feeder;
+    LnvAtomicU32            attached_to_player;
     LnvMediaAudioDecoder   *active_decoder;
     LnvMediaVideoDecoder   *active_video_decoder;
 };
@@ -349,6 +350,18 @@ struct ID3D11Texture2D;
 LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpuDevice *gpu,
                                          struct ID3D11Texture2D *dst_nv12);
 #endif
+
+/* Internal helpers for LnvMediaPlayer (player owns exclusive source attachment & worker serialization). */
+LnvResult lnv_media_video_decoder_create_for_player_(LnvMediaSource *source,
+                                                     const LnvMediaVideoDecoderDesc *desc,
+                                                     LnvMediaVideoDecoder **out_decoder);
+LnvResult lnv_media_audio_decoder_create_for_player_(LnvMediaSource *source,
+                                                     const LnvMediaAudioDecoderDesc *desc,
+                                                     LnvMediaAudioDecoder **out_decoder);
+LnvResult lnv_media_video_decoder_read_frame_worker_(LnvMediaVideoDecoder *decoder,
+                                                     LnvMediaVideoFrame **out_frame);
+LnvResult lnv_media_video_decoder_seek_worker_(LnvMediaVideoDecoder *decoder, int64_t target_ns,
+                                               LnvMediaSeekMode mode, int64_t *out_actual_ns);
 
 LNV_EXTERN_C_END
 

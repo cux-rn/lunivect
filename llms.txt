@@ -63,6 +63,7 @@
 - [Text](docs/api/widgets/Text.md): Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering.
 - [TextField](docs/api/widgets/TextField.md): Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition.
 - [Tooltip](docs/api/widgets/Tooltip.md): Transient non-focusable overlay label displaying explanatory text near a hovered target.
+- [VideoView](docs/api/widgets/VideoView.md): Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay.
 - [Window](docs/api/widgets/Window.md): Top-level window content host supporting title metadata and custom chrome framing.
 
 ## Examples & Cross-Cutting Architecture

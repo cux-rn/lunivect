@@ -277,9 +277,10 @@ static LnvResult lnv_vid_check_thread_(const LnvMediaVideoDecoder *dec)
     return lnv_vid_check_gpu_thread_(dec->gpu);
 }
 
-LnvResult lnv_media_video_decoder_create(LnvMediaSource *source,
-                                         const LnvMediaVideoDecoderDesc *desc,
-                                         LnvMediaVideoDecoder **out_decoder)
+static LnvResult lnv_media_video_decoder_create_impl_(LnvMediaSource *source,
+                                                      const LnvMediaVideoDecoderDesc *desc,
+                                                      bool for_player,
+                                                      LnvMediaVideoDecoder **out_decoder)
 {
     LnvMediaVideoDecoderDesc d;
     LnvMediaVideoDecoder *dec;
@@ -305,8 +306,13 @@ LnvResult lnv_media_video_decoder_create(LnvMediaSource *source,
             return LNV_ERR_DEVICE_LOST;
         }
     }
-    if (lnv_atomic_load_u32(&source->attached_to_feeder, LNV_ORDER_ACQUIRE) != 0u ||
-        source->active_decoder != NULL || source->active_video_decoder != NULL) {
+    if (!for_player) {
+        if (lnv_atomic_load_u32(&source->attached_to_feeder, LNV_ORDER_ACQUIRE) != 0u ||
+            lnv_atomic_load_u32(&source->attached_to_player, LNV_ORDER_ACQUIRE) != 0u ||
+            source->active_decoder != NULL || source->active_video_decoder != NULL) {
+            return LNV_ERR_BUSY;
+        }
+    } else if (source->active_video_decoder != NULL) {
         return LNV_ERR_BUSY;
     }
     if (d.track_index >= source->video_track_count || source->video_tracks == NULL) {
@@ -349,6 +355,20 @@ LnvResult lnv_media_video_decoder_create(LnvMediaSource *source,
     source->active_video_decoder = dec;
     *out_decoder = dec;
     return LNV_OK;
+}
+
+LnvResult lnv_media_video_decoder_create(LnvMediaSource *source,
+                                         const LnvMediaVideoDecoderDesc *desc,
+                                         LnvMediaVideoDecoder **out_decoder)
+{
+    return lnv_media_video_decoder_create_impl_(source, desc, false, out_decoder);
+}
+
+LnvResult lnv_media_video_decoder_create_for_player_(LnvMediaSource *source,
+                                                     const LnvMediaVideoDecoderDesc *desc,
+                                                     LnvMediaVideoDecoder **out_decoder)
+{
+    return lnv_media_video_decoder_create_impl_(source, desc, true, out_decoder);
 }
 
 void lnv_media_video_decoder_destroy(LnvMediaVideoDecoder *decoder)
@@ -403,5 +423,25 @@ LnvResult lnv_media_video_decoder_seek(LnvMediaVideoDecoder *decoder, int64_t ta
     if (lnv_vid_gpu_is_lost_(decoder->gpu)) {
         return LNV_ERR_DEVICE_LOST;
     }
+    return decoder->vtbl->seek(decoder, target_ns, mode, out_actual_ns);
+}
+
+LnvResult lnv_media_video_decoder_read_frame_worker_(LnvMediaVideoDecoder *decoder,
+                                                     LnvMediaVideoFrame **out_frame)
+{
+    if (out_frame != NULL) *out_frame = NULL;
+    if (decoder == NULL || out_frame == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (lnv_vid_gpu_is_lost_(decoder->gpu)) return LNV_ERR_DEVICE_LOST;
+    return decoder->vtbl->read_frame(decoder, out_frame);
+}
+
+LnvResult lnv_media_video_decoder_seek_worker_(LnvMediaVideoDecoder *decoder, int64_t target_ns,
+                                               LnvMediaSeekMode mode, int64_t *out_actual_ns)
+{
+    if (decoder == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (mode != LNV_MEDIA_SEEK_EXACT && mode != LNV_MEDIA_SEEK_FAST) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (lnv_vid_gpu_is_lost_(decoder->gpu)) return LNV_ERR_DEVICE_LOST;
     return decoder->vtbl->seek(decoder, target_ns, mode, out_actual_ns);
 }

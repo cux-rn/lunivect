@@ -247,6 +247,24 @@ class CheckRepoTest(unittest.TestCase):
         self._registry("lnv_gpu_done_now")
         self.assertFlags("lnv_gpu_done_now is registered as returning LNV_ERR_NOT_IMPLEMENTED, but no longer does")
 
+    def test_bridge_header_rules(self):
+        mods = json.loads((self.t.root / "tools/checks/modules.json").read_text())
+        mods["modules"]["media"] = {"target": "Lunivect::Media", "deps": ["gpu"]}
+        mods["modules"]["ui"] = {"target": "Lunivect::UI", "deps": ["render2d"]}
+        self.t.write("tools/checks/modules.json", json.dumps(mods))
+        self.t.write("include/lunivect/media.h", SPDX + '#include "lunivect/gpu.h"\n')
+        self.t.write("include/lunivect/ui.h", SPDX + '#include "lunivect/render2d.h"\n')
+        self.t.write("include/lunivect/media_ui.h", SPDX + '#include "lunivect/media.h"\n#include "lunivect/ui.h"\n')
+        self.assertEqual(self.t.errors(), [])
+        # Single-module source must not include the two-module bridge header.
+        self.t.write("src/media/bad.c", SPDX + '#include "lunivect/media_ui.h"\n')
+        self.assertFlags("src/media/bad.c:2: module media must not use bridge media_ui (requires ui)")
+        # Bridge header itself must not include undeclared third modules (e.g. platform).
+        (self.t.root / "src/media/bad.c").unlink()
+        self.t.write("include/lunivect/media_ui.h",
+                     SPDX + '#include "lunivect/media.h"\n#include "lunivect/platform.h"\n')
+        self.assertFlags("include/lunivect/media_ui.h:3: module media_ui must not use platform")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

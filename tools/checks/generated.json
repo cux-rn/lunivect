@@ -89,6 +89,7 @@
         "docs/api/widgets/Text.md",
         "docs/api/widgets/TextField.md",
         "docs/api/widgets/Tooltip.md",
+        "docs/api/widgets/VideoView.md",
         "docs/api/widgets/Window.md"
       ]
     },
