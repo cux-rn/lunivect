@@ -1,7 +1,7 @@
 # Lunivect::Animation - easing, analytical springs, keyframes, multi-clock driver (T2-ANIM-01, RFC-0010)
 # SPDX-License-Identifier: MIT
 
-set(LNV_ANIMATION_SOURCES anim_math.c anim_driver.c)
+set(LNV_ANIMATION_SOURCES anim_math.c anim_driver.c anim_storyboard.c anim_timeline.c)
 list(TRANSFORM LNV_ANIMATION_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_ANIMATION_SOURCES ${LNV_ANIMATION_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 
