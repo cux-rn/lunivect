@@ -813,6 +813,35 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
     lnv_apply_defaults(lnv_gallery_tests)
 endif()
 
+# ---- Player Demo headless functional & offscreen Golden tests (T3-VAL-01) ------------------
+if(TARGET lunivect_player_demo_core AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID)
+    add_executable(lnv_player_demo_tests
+        apps/test_player_demo.c
+        golden/golden.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_player_demo_tests PRIVATE unit golden)
+    target_link_libraries(lnv_player_demo_tests PRIVATE lunivect_player_demo_core)
+    target_compile_definitions(lnv_player_demo_tests PRIVATE
+        _CRT_SECURE_NO_WARNINGS
+        LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
+        LNV_GOLDEN_OUT_DIR="${CMAKE_BINARY_DIR}/golden-out"
+        LNV_GOLDEN_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    if(NOT WIN32)
+        target_link_libraries(lnv_player_demo_tests PRIVATE m)
+    endif()
+    add_test(NAME app.player_demo.functional COMMAND lnv_player_demo_tests app.player_demo.functional)
+    set_tests_properties(app.player_demo.functional PROPERTIES TIMEOUT 180 LABELS "unit")
+    foreach(_pbackend d3d11 vulkan metal)
+        string(TOUPPER ${_pbackend} _pupper)
+        if(LNV_GPU_${_pupper})
+            target_compile_definitions(lnv_player_demo_tests PRIVATE LNV_GOLDEN_${_pupper}=1)
+            add_test(NAME app.player_demo.golden.${_pbackend} COMMAND lnv_player_demo_tests app.player_demo.golden.${_pbackend})
+            set_tests_properties(app.player_demo.golden.${_pbackend} PROPERTIES TIMEOUT 300 LABELS "golden")
+        endif()
+    endforeach()
+    lnv_apply_defaults(lnv_player_demo_tests)
+endif()
+
 # ---- Compile & link every C code example in SKILL.md (T2-AI-01) ----------------------------
 if(TARGET Lunivect::App AND NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/SKILL.md")
     find_package(Python3 COMPONENTS Interpreter)

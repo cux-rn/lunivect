@@ -389,6 +389,41 @@ class SuitesTest(unittest.TestCase):
         secs = bench.elf_sections(elf_path)
         self.assertEqual(secs, {".text": 4096})
 
+    def test_phase3_layout_and_audio_dsp_suites_validate_against_schema(self):
+        # Mock scripts writing valid bench-layout-parse and bench-audio-dsp CSVs.
+        lp_script = self.dir / "mock_layout_parse.py"
+        lp_script.write_text(
+            "import sys, pathlib\n"
+            "csv_p = pathlib.Path(sys.argv[sys.argv.index('--csv') + 1])\n"
+            "csv_p.write_text('phase,round,elapsed_ms,input_bytes\\n'\n"
+            "  'parse_sema,0,8.2,400000\\nparse_sema,1,8.5,400000\\nparse_sema,2,8.1,400000\\n'\n"
+            "  'lnvlb_instantiate,0,1.4,95000\\nlnvlb_instantiate,1,1.6,95000\\nlnvlb_instantiate,2,1.5,95000\\n',\n"
+            "  encoding='utf-8')\n"
+            "print('B-LAYOUT-PARSE ok')\n",
+            encoding="utf-8",
+        )
+        ad_script = self.dir / "mock_audio_dsp.py"
+        ad_script.write_text(
+            "import sys, pathlib\n"
+            "csv_p = pathlib.Path(sys.argv[sys.argv.index('--csv') + 1])\n"
+            "csv_p.write_text('block,block_us,cpu_pct,fft_us,rt_allocs\\n'\n"
+            "  '0,145.0,1.359,32.0,0\\n1,152.0,1.425,35.0,0\\n2,148.0,1.387,31.0,0\\n',\n"
+            "  encoding='utf-8')\n"
+            "print('B-AUDIO-DSP ok')\n",
+            encoding="utf-8",
+        )
+        raw_dir = self.dir / "raw"
+        lp_prog = bench.Program("bench-layout-parse", pathlib.Path(sys.executable), r"^B-LAYOUT-PARSE", prefix=[str(lp_script)])
+        ad_prog = bench.Program("bench-audio-dsp", pathlib.Path(sys.executable), r"^B-AUDIO-DSP", prefix=[str(ad_script)])
+        suites = bench.suite_layout_parse(lp_prog, raw_dir, quick=True) + bench.suite_audio_dsp(ad_prog, raw_dir, quick=True)
+        report = copy.deepcopy(minimal_report())
+        report["suites"] = suites
+        jsonschema.validate(report, SCHEMA)
+        ids = [s["id"] for s in suites]
+        self.assertEqual(ids, ["B-LAYOUT-PARSE", "B-AUDIO-DSP"])
+        ad_metrics = {m["name"]: m for m in suites[1]["metrics"]}
+        self.assertEqual(ad_metrics["rt_callback_heap_allocs"]["value"], 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

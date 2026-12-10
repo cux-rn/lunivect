@@ -1,0 +1,490 @@
+{
+ "schema_version": 1,
+ "generator": {
+  "tool": "tools/bench/bench.py",
+  "arguments": [
+   "--build-dir",
+   "build/win-msvc-release",
+   "--out",
+   "reports",
+   "--suites",
+   "list1m,layoutparse,audiodsp"
+  ],
+  "quick": false
+ },
+ "created_utc": "2026-12-09T15:08:39Z",
+ "environment": {
+  "hardware": {
+   "cpu": {
+    "value": "Intel(R) Core(TM) i7-14650HX",
+    "source": "Win32_Processor"
+   },
+   "cpu_cores": {
+    "value": "16 cores / 24 threads",
+    "source": "Win32_Processor"
+   },
+   "memory": {
+    "value": "64 GiB, 5600 MT/s",
+    "source": "Win32_PhysicalMemory"
+   },
+   "gpus": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "virtual_display_adapters": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "storage": {
+    "value": [
+     "CT1000P3PSSD8 (SSD)",
+     "Samsung SSD 990 PRO 2TB (SSD)"
+    ],
+    "source": "MSFT_PhysicalDisk"
+   },
+   "device": {
+    "value": "THUNDEROBOT R16",
+    "source": "Win32_ComputerSystem"
+   },
+   "core_types": {
+    "not_measured": "P/E core split needs GetLogicalProcessorInformationEx (EfficiencyClass); not read yet"
+   }
+  },
+  "display": {
+   "modes": {
+    "value": [
+     "NVIDIA GeForce RTX 4070 Laptop GPU: 2560x1600 @ 165 Hz"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "scale": {
+    "value": "100%",
+    "source": "GetDpiForSystem"
+   },
+   "render_gpu_vs_output_gpu": {
+    "not_measured": "needs DXGI adapter/output enumeration inside the app; not reported yet"
+   },
+   "mux_direct_mode": {
+    "not_measured": "not exposed by a public API; enter by hand"
+   },
+   "vrr": {
+    "not_measured": "not queried yet (DXGI_FEATURE_PRESENT_ALLOW_TEARING is a capability, not the setting)"
+   },
+   "hdr": {
+    "not_measured": "not queried yet (IDXGIOutput6::GetDesc1 color space)"
+   }
+  },
+  "software": {
+   "os": {
+    "value": "Microsoft Windows 11 家庭版 中文版 10.0.26300",
+    "source": "Win32_OperatingSystem"
+   },
+   "power_plan": {
+    "value": "a9932169-f1fb-4dff-9034-fe1c4ca1886e  (高性能)",
+    "source": "powercfg /getactivescheme"
+   },
+   "on_ac_power": {
+    "value": true,
+    "source": "Win32_Battery.BatteryStatus (2 = AC)"
+   },
+   "gpu_driver": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "top_processes": {
+    "value": [
+     "System Idle Process 2224.4%",
+     "msedgewebview2.exe 40.8%",
+     "System 12.6%",
+     "(other) 10.4%",
+     "msedgewebview2.exe 8.2%",
+     "(other) 7.7%",
+     "svchost.exe 7.2%",
+     "(other) 6.6%",
+     "svchost.exe 5.0%",
+     "(other) 4.9%",
+     "NVDisplay.Container.exe 4.4%",
+     "(other) 4.4%",
+     "dwm.exe 3.2%",
+     "(other) 2.2%",
+     "WmiPrvSE.exe 1.6%",
+     "(other) 1.6%",
+     "(other) 0.6%",
+     "(other) 0.5%",
+     "(other) 0.5%",
+     "(other) 0.5%"
+    ],
+    "source": "psutil, 1 s CPU sample; names of programs other than operating-system and GPU-driver processes are reported as '(other)'"
+   }
+  },
+  "build": {
+   "commit": {
+    "value": "3f69e22eff4c44fb66f65f8fcbdc8527b82c865e-modified",
+    "source": "git rev-parse HEAD"
+   },
+   "compiler": {
+    "value": "MSVC 19.44.35222.0",
+    "source": "CMakeFiles/*/CMakeCCompiler.cmake"
+   },
+   "build_type": {
+    "value": "Release",
+    "source": "CMakeCache.txt"
+   },
+   "c_flags": {
+    "value": "/DWIN32 /D_WINDOWS /O2 /Ob2 /DNDEBUG",
+    "source": "CMakeCache.txt (plus lnv_apply_defaults in cmake/LunivectCompilerOptions.cmake)"
+   },
+   "modules": {
+    "value": [
+     "animation",
+     "app",
+     "audio",
+     "core",
+     "gpu",
+     "image",
+     "layout",
+     "media",
+     "platform",
+     "render2d",
+     "text",
+     "ui"
+    ],
+    "source": "CMakeCache.txt LNV_ENABLE_*"
+   },
+   "gpu_backends": {
+    "value": [
+     "d3d11",
+     "vulkan"
+    ],
+    "source": "CMakeCache.txt LNV_GPU_*"
+   },
+   "lto": {
+    "value": false,
+    "source": "CMakeCache.txt CMAKE_INTERPROCEDURAL_OPTIMIZATION"
+   }
+  },
+  "run": {
+   "backend": {
+    "not_measured": "headless CPU Phase 3 suites (no GPU)"
+   },
+   "rasterizer": {
+    "not_measured": "CPU-only (ListView / Layout / Offline Audio DSP)"
+   },
+   "present_mode": {
+    "not_measured": "headless (no swapchain)"
+   },
+   "frames_in_flight": {
+    "not_measured": "headless (no GPU)"
+   },
+   "window": {
+    "value": "headless, 1280x720 DIP (ListView) / offline",
+    "source": "Phase 3 suite defaults"
+   }
+  }
+ },
+ "suites": [
+  {
+   "id": "B-LIST-1M",
+   "subject": {
+    "program": "bench-list-1m (fixed)",
+    "path": "bench-list-1m.exe",
+    "arguments": [
+     "--rows",
+     "1000000",
+     "--frames",
+     "200",
+     "--warmup",
+     "20",
+     "--mode",
+     "fixed"
+    ]
+   },
+   "method": "Virtualized ListView with 1000000 synthetic rows (fixed-extent 28 dp), 20 warm-up + 200 measured frames mixing inertial wheel scrolling and large scrollbar-thumb jumps across the full span (1280x720 DIP)",
+   "metrics": [
+    {
+     "name": "frame_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 200,
+      "min": 0.0003,
+      "p50": 0.0194,
+      "p95": 0.02424,
+      "p99": 0.052422,
+      "max": 0.0565,
+      "mean": 0.018716,
+      "stdev": 0.008522,
+      "p50_ci95": [
+       0.0193,
+       0.0196
+      ]
+     },
+     "raw": "2026-12-09-phase3-nvidia-geforce-rtx-4070-laptop-gpu-3f69e22eff4c/bench-list-1m.csv",
+     "source": "bench-list-1m --csv (fixed): lnv_ui_update + scroll step CPU time"
+    },
+    {
+     "name": "max_frame_ms",
+     "unit": "ms",
+     "value": 0.0565,
+     "source": "maximum frame_ms across 200 measured frames (fixed)"
+    },
+    {
+     "name": "steady_state_heap_allocs",
+     "unit": "count",
+     "value": 0,
+     "source": "LnvAllocator allocation delta across all measured frames (fixed)"
+    },
+    {
+     "name": "live_heap_mib",
+     "unit": "MiB",
+     "value": 0.2284,
+     "source": "LnvAllocator live bytes at end of measured window (fixed)"
+    },
+    {
+     "name": "live_heap_delta_bytes",
+     "unit": "bytes",
+     "value": 0,
+     "source": "LnvAllocator live bytes change across measured window (fixed)"
+    },
+    {
+     "name": "max_realized_rows",
+     "unit": "count",
+     "value": 78,
+     "source": "maximum lnv_node_child_count(ListView) during scrolling (fixed)"
+    }
+   ]
+  },
+  {
+   "id": "B-LIST-1M",
+   "subject": {
+    "program": "bench-list-1m (variable)",
+    "path": "bench-list-1m.exe",
+    "arguments": [
+     "--rows",
+     "1000000",
+     "--frames",
+     "200",
+     "--warmup",
+     "20",
+     "--mode",
+     "variable"
+    ]
+   },
+   "method": "Virtualized ListView with 1000000 synthetic rows (variable-extent Fenwick 24..64 dp), 20 warm-up + 200 measured frames mixing inertial wheel scrolling and large scrollbar-thumb jumps across the full span (1280x720 DIP)",
+   "metrics": [
+    {
+     "name": "frame_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 200,
+      "min": 0.0012,
+      "p50": 0.0149,
+      "p95": 0.0167,
+      "p99": 0.046723,
+      "max": 0.0597,
+      "mean": 0.014546,
+      "stdev": 0.007551,
+      "p50_ci95": [
+       0.0147,
+       0.015
+      ]
+     },
+     "raw": "2026-12-09-phase3-nvidia-geforce-rtx-4070-laptop-gpu-3f69e22eff4c/bench-list-1m.csv",
+     "source": "bench-list-1m --csv (variable): lnv_ui_update + scroll step CPU time"
+    },
+    {
+     "name": "max_frame_ms",
+     "unit": "ms",
+     "value": 0.0597,
+     "source": "maximum frame_ms across 200 measured frames (variable)"
+    },
+    {
+     "name": "steady_state_heap_allocs",
+     "unit": "count",
+     "value": 0,
+     "source": "LnvAllocator allocation delta across all measured frames (variable)"
+    },
+    {
+     "name": "live_heap_mib",
+     "unit": "MiB",
+     "value": 7.8519,
+     "source": "LnvAllocator live bytes at end of measured window (variable)"
+    },
+    {
+     "name": "live_heap_delta_bytes",
+     "unit": "bytes",
+     "value": 0,
+     "source": "LnvAllocator live bytes change across measured window (variable)"
+    },
+    {
+     "name": "max_realized_rows",
+     "unit": "count",
+     "value": 68,
+     "source": "maximum lnv_node_child_count(ListView) during scrolling (variable)"
+    }
+   ]
+  },
+  {
+   "id": "B-LAYOUT-PARSE",
+   "subject": {
+    "program": "bench-layout-parse",
+    "path": "bench-layout-parse.exe",
+    "arguments": [
+     "--lines",
+     "10000",
+     "--nodes",
+     "1000",
+     "--rounds",
+     "15",
+     "--warmup",
+     "3"
+    ]
+   },
+   "method": "Single-threaded Layout v1 parse+semantic analysis (10000 lines .lnvl, target <= 20 ms) and .lnvlb load+instantiation (1000 nodes, target <= 5 ms), 3 warm-up + 15 rounds",
+   "metrics": [
+    {
+     "name": "parse_sema_10k_lines_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 15,
+      "min": 54.8921,
+      "p50": 57.3652,
+      "p95": 66.61621,
+      "p99": 67.413482,
+      "max": 67.6128,
+      "mean": 59.335973,
+      "stdev": 4.18656,
+      "p50_ci95": [
+       56.6031,
+       61.6568
+      ]
+     },
+     "raw": "2026-12-09-phase3-nvidia-geforce-rtx-4070-laptop-gpu-3f69e22eff4c/bench-layout-parse.csv",
+     "source": "bench-layout-parse --csv (parse_sema, 10000 lines, 335031 B)"
+    },
+    {
+     "name": "lnvlb_instantiate_1000_nodes_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 15,
+      "min": 1.5627,
+      "p50": 1.6455,
+      "p95": 1.95333,
+      "p99": 2.033466,
+      "max": 2.0535,
+      "mean": 1.722727,
+      "stdev": 0.141756,
+      "p50_ci95": [
+       1.639,
+       1.8323
+      ]
+     },
+     "raw": "2026-12-09-phase3-nvidia-geforce-rtx-4070-laptop-gpu-3f69e22eff4c/bench-layout-parse.csv",
+     "source": "bench-layout-parse --csv (lnvlb_instantiate, 1000 nodes, 84139 B)"
+    }
+   ]
+  },
+  {
+   "id": "B-AUDIO-DSP",
+   "subject": {
+    "program": "bench-audio-dsp",
+    "path": "bench-audio-dsp.exe",
+    "arguments": [
+     "--blocks",
+     "400",
+     "--warmup",
+     "40",
+     "--block-frames",
+     "512",
+     "--rate",
+     "48000"
+    ]
+   },
+   "method": "Offline deterministic audio DSP callback (512 frames @ 48000 Hz stereo F32): 10-band cascaded biquad EQ + Signalsmith Stretch (1.25x/+2st) + lookahead limiter + 2048-pt Hann FFT tap, 40 warm-up + 400 measured blocks with counting LnvAllocator",
+   "metrics": [
+    {
+     "name": "callback_cpu_pct",
+     "unit": "%",
+     "stats": {
+      "n": 400,
+      "min": 0.3591,
+      "p50": 0.4275,
+      "p95": 4.55482,
+      "p99": 4.765797,
+      "max": 6.1238,
+      "mean": 1.787315,
+      "stdev": 1.873787,
+      "p50_ci95": [
+       0.419041,
+       0.4359
+      ]
+     },
+     "raw": "2026-12-09-phase3-nvidia-geforce-rtx-4070-laptop-gpu-3f69e22eff4c/bench-audio-dsp.csv",
+     "source": "bench-audio-dsp --csv: offline RT render wall time / audio block duration * 100"
+    },
+    {
+     "name": "callback_block_us",
+     "unit": "us",
+     "stats": {
+      "n": 400,
+      "min": 38.3,
+      "p50": 45.6,
+      "p95": 485.845,
+      "p99": 508.353,
+      "max": 653.2,
+      "mean": 190.64675,
+      "stdev": 199.870534,
+      "p50_ci95": [
+       44.69375,
+       46.5
+      ]
+     },
+     "raw": "2026-12-09-phase3-nvidia-geforce-rtx-4070-laptop-gpu-3f69e22eff4c/bench-audio-dsp.csv",
+     "source": "bench-audio-dsp --csv: lnv_audio_output_render_offline per-block CPU time"
+    },
+    {
+     "name": "fft_read_us",
+     "unit": "us",
+     "stats": {
+      "n": 400,
+      "min": 14.6,
+      "p50": 16.7,
+      "p95": 18.1,
+      "p99": 20.102,
+      "max": 23.0,
+      "mean": 16.6735,
+      "stdev": 1.005173,
+      "p50_ci95": [
+       16.5,
+       16.8
+      ]
+     },
+     "raw": "2026-12-09-phase3-nvidia-geforce-rtx-4070-laptop-gpu-3f69e22eff4c/bench-audio-dsp.csv",
+     "source": "bench-audio-dsp --csv: lnv_audio_tap_read_spectrum (2048-pt Hann + A-weighting)"
+    },
+    {
+     "name": "rt_callback_heap_allocs",
+     "unit": "count",
+     "value": 0,
+     "source": "counting LnvAllocator alloc+realloc delta during lnv_audio_output_render_offline"
+    }
+   ]
+  }
+ ]
+}

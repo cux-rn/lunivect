@@ -99,3 +99,23 @@
 | T2-POC-3 | 平台 PoC 剩余部分（输入法、标题栏、时间戳） | — | done（PR #73、#74、#75，CI；详见 `docs/poc/results/poc-3.md` 与 ADR-0004） |
 | T2-PLAT-03 | Platform 增补：打开 URL、自定义标题栏命中测试（Windows 子类，ADR-0004 决策 6）；Core 的 `LnvSystemCursor` 移动与 `LnvWindowHit` | RFC-0011 | done（PR #79、#80，CI；Windows 子类实测通过，Linux/macOS `SDL_SetWindowHitTest` 与真机 Win11 贴靠布局留真机验收） |
 | T2-AND-02 | Android 窗口 PoC（PoC-7 剩余部分） | 负责人确认下载 GameActivity（已批准，DECISIONS.md 2026-12-05） | done（Neon，2026-12-05；小米 14 Pro Android 16 / Adreno 750 实体机实测通过，见 `docs/poc/results/poc-7.md`；未在其他 Android 机型/API 26–35/模拟器测试） |
+
+## Phase 3（Opus 路线：Audio、Media 音频、扩展控件、Layout v1、验证应用与基准、AI 评测集）
+
+> 规格与执行顺序见 `docs/tasks/phase3-taskbook.md`。
+
+| ID | 任务 | 依赖 | 状态 |
+|---|---|---|---|
+| T3-ADR-01..03 / ADR-0016 | Audio/Media/DSP/重采样器选型 ADR（ADR-0013–0016） | — | done（PR #102、#104、#105、#108，Accepted） |
+| T3-RFC-01..04 | Phase 3 公共 API RFC（RFC-0012–0015） | ADR-0013–0015 | done（PR #103、#106、#109、#112，Accepted） |
+| T3-DEP-01 | Audio / Media 第三方依赖入库与许可核验 | ADR-0013–0016 | done（PR #113，CI） |
+| T3-AUD-01 | Audio 核心引擎、4 模式、`BITPERFECT` 与内容时钟 | RFC-0012, DEP-01 | done（PR #114，CI；硬件 `BITPERFECT` 回采待负责人） |
+| T3-AUD-02 | Audio DSP 节点、KISS FFT、波形金字塔与 BPM | AUD-01 | done（PR #115，CI；变速变调盲听待负责人） |
+| T3-MED-01 | Media 音频解码（Layer 1–3）、元数据解析与 Feeder | RFC-0013, AUD-01 | done（PR #117，CI） |
+| T3-UI-03 | `ListView` 虚拟化与 `SplitView`（`LNV_WIDGETS_EXTENDED`） | RFC-0014 | done（PR #107，CI） |
+| T3-UI-04 | `Menu`/`ContextMenu`、`Dialog`、`TabView` 与 Gallery 页 | UI-03 | done（PR #110，CI） |
+| T3-LAY-01 | Layout v1 词法/语法/绿红 CST/增量解析/格式化 | RFC-0015 | done（PR #116，CI） |
+| T3-LAY-02 | Layout v1 语义、绑定字节码、`.lnvlb` 与 `layoutc` | LAY-01 | review（PR #118） |
+| T3-LAY-03 | Layout v1 运行时加载器、绑定 VM 与差量热重载 | LAY-02, UI-04 | review（PR #119，审查通过待 #118 合并后自动合入） |
+| T3-VAL-01 | `apps/player-demo` 与 Phase 3 基准套件（`T3-BENCH-03`） | AUD-02, MED-01, UI-04, LAY-03 | in progress (Neon, 2026-12-09) |
+| T3-AI-02 | `SKILL.md` v1 与 30 任务 AI 评测集 | LAY-03, AUD-02 | not started |

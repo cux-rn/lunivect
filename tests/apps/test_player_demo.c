@@ -1,0 +1,385 @@
+/*
+ * Lunivect Player Demo tests (T3-VAL-01).
+ * SPDX-License-Identifier: MIT
+ *
+ *   1. `app.player_demo.functional`: headless end-to-end verification of 20,000 synthetic tracks,
+ *      virtualized ListView, instant search filter (<= 50 ms Release), real Media WAV decode ->
+ *      LnvMediaAudioFeeder -> Audio offline engine, waveform peak pyramid, 2048-pt FFT spectrum,
+ *      STANDARD (10-band EQ + Stretch) vs BITPERFECT chain transparency, and dual .lnvl/.lnvlb load.
+ *   2. `app.player_demo.golden.{d3d11,vulkan,metal}`: deterministic cross-backend offscreen Goldens
+ *      (`player_demo_standard_100` & `player_demo_bitperfect_100`) using vendored IBM Plex Sans.
+ */
+#include "player_core.h"
+#include "golden.h"
+#include "lnv_test.h"
+#include "lunivect/core.h"
+#include "lunivect/gpu.h"
+#include "lunivect/render2d.h"
+#include "lunivect/text.h"
+#include "lunivect/ui.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void step_ui_frame_(LnvUi *ui, float w, float h, int64_t t_ms)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = w;
+    fi.height = h;
+    fi.content_scale = 1.0f;
+    fi.time_ns = t_ms * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+}
+
+static void test_player_demo_functional(void)
+{
+    int pass;
+    /* Pass 0: load .lnvl text; Pass 1: load compiled .lnvlb binary. */
+    for (pass = 0; pass < 2; ++pass) {
+        LnvContext *ctx = NULL;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvUi *ui = NULL;
+        LnvPlayerOptions po;
+        LnvPlayerState st;
+        double search_ms = 0.0;
+        uint32_t realized = 0u;
+        const LnvAudioPeak *peaks = NULL;
+        uint32_t got_peaks = 0u;
+        float max_peak = 0.0f;
+        uint32_t k;
+
+        cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+
+        memset(&po, 0, sizeof(po));
+        po.use_binary = (pass == 1);
+        po.layout_path = po.use_binary ? LNV_PLAYER_DEMO_LNVLB_PATH : LNV_PLAYER_DEMO_LNVL_PATH;
+        po.offline_audio = true;
+        po.start_bitperfect = false;
+        po.track_count = LNV_PLAYER_DEFAULT_TRACK_COUNT;
+        po.theme = LNV_BUILTIN_THEME_DARK;
+
+        LNV_REQUIRE(lnv_player_init(ctx, ui, &po, &st) == LNV_OK);
+        LNV_CHECK_EQ_U64(st.track_count, 20000u);
+        LNV_CHECK_EQ_U64(st.filtered_count, 20000u);
+
+        step_ui_frame_(ui, 1120.0f, 700.0f, 16);
+
+        /* Virtualized ListView must realize only visible + overscan rows, NOT 20,000! */
+        realized = lnv_node_child_count(ui, st.n_list);
+        LNV_CHECK(realized > 5u && realized < 120u);
+        {
+            /* Verify each realized row's text cells enforce single-line ellipsis (no 2nd-line clip). */
+            LnvNode first_row = lnv_node_first_child(ui, st.n_list);
+            LnvNode t_title = lnv_node_first_child(ui, first_row);
+            LnvNode t_fmt = lnv_node_next_sibling(ui, t_title);
+            LnvValue v;
+            LNV_CHECK(!lnv_node_is_null(t_title) && !lnv_node_is_null(t_fmt));
+            LNV_CHECK_OK(lnv_node_get(ui, t_title, LNV_PROP_MAX_LINES, &v));
+            LNV_CHECK_EQ_INT(v.u.i, 1);
+            LNV_CHECK_OK(lnv_node_get(ui, t_title, LNV_PROP_TEXT_OVERFLOW, &v));
+            LNV_CHECK_EQ_U64((uint64_t)v.u.bits, (uint64_t)LNV_TEXT_OVERFLOW_ELLIPSIS);
+            LNV_CHECK_OK(lnv_node_get(ui, t_fmt, LNV_PROP_MAX_LINES, &v));
+            LNV_CHECK_EQ_INT(v.u.i, 1);
+            LNV_CHECK_OK(lnv_node_get(ui, t_fmt, LNV_PROP_TEXT_OVERFLOW, &v));
+            LNV_CHECK_EQ_U64((uint64_t)v.u.bits, (uint64_t)LNV_TEXT_OVERFLOW_ELLIPSIS);
+        }
+
+        /* Instant search over 20,000 tracks (<= 50 ms target in Release). */
+        LNV_CHECK_OK(lnv_player_set_filter(&st, "Nocturne", &search_ms));
+        LNV_CHECK(st.filtered_count > 500u && st.filtered_count < 2500u);
+        printf("  [player-demo %s] filter('Nocturne') -> %u / 20000 tracks in %.2f ms\n",
+               po.use_binary ? ".lnvlb" : ".lnvl", (unsigned)st.filtered_count, search_ms);
+#if defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#    define LNV_PD_SANITIZED_ 1
+#  endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#  define LNV_PD_SANITIZED_ 1
+#endif
+#if defined(NDEBUG) && !defined(LNV_PD_SANITIZED_)
+        LNV_CHECK(search_ms <= 50.0);
+#endif
+#undef LNV_PD_SANITIZED_
+
+        LNV_CHECK_OK(lnv_player_set_filter(&st, "96k", &search_ms));
+        LNV_CHECK(st.filtered_count > 1000u && st.filtered_count < 10000u);
+        LNV_CHECK_OK(lnv_player_set_filter(&st, "Opus", &search_ms));
+        LNV_CHECK(st.filtered_count > 1000u && st.filtered_count < 10000u);
+        LNV_CHECK_OK(lnv_player_set_filter(&st, "", &search_ms));
+        LNV_CHECK_EQ_U64(st.filtered_count, 20000u);
+
+        /* Waveform peak pyramid built via real Media decode -> LnvAudioWaveformBuilder. */
+        LNV_REQUIRE(st.waveform != NULL);
+        LNV_CHECK(lnv_audio_waveform_level_count(st.waveform) >= 1u);
+        got_peaks = lnv_audio_waveform_level_peaks(st.waveform, 0u, &peaks);
+        LNV_CHECK(got_peaks > 0u && peaks != NULL);
+        for (k = 0u; k < got_peaks && k < 64u; ++k) {
+            float a = fabsf(peaks[k].max_sample);
+            if (a > max_peak) max_peak = a;
+        }
+        LNV_CHECK(max_peak > 0.1f);
+
+        /* Enable stretch 1.25x / +2 st + EQ in STANDARD mode, pump real Media -> Audio offline render. */
+        LNV_CHECK_OK(lnv_player_set_stretch(&st, 125.0f, 2.0f));
+        LNV_CHECK_OK(lnv_player_step_offline(&st, 24u));
+        LNV_CHECK(st.pos_sec > 0.05);
+        LNV_CHECK(!st.chain_info.is_bitperfect);
+        LNV_CHECK(st.chain_info.dsp_active);
+        LNV_CHECK(st.peak_fft_db > -45.0f);
+
+        /* Seek to 50% and verify content clock moves forward. */
+        LNV_CHECK_OK(lnv_player_seek_fraction(&st, 0.5f));
+        LNV_CHECK_OK(lnv_player_step_offline(&st, 8u));
+        LNV_CHECK(st.pos_sec >= 0.90);
+
+        /* Switch to BITPERFECT mode: integer S16 passthrough, DSP bypassed, chain transparency true! */
+        LNV_CHECK_OK(lnv_player_set_bitperfect(&st, true));
+        LNV_CHECK_OK(lnv_player_step_offline(&st, 16u));
+        LNV_CHECK(st.chain_info.is_bitperfect);
+        LNV_CHECK(!st.chain_info.dsp_active);
+        LNV_CHECK(!st.chain_info.is_resampled);
+        LNV_CHECK(st.peak_fft_db > -45.0f);
+
+        /* Switch back to STANDARD and step UI cleanly. */
+        LNV_CHECK_OK(lnv_player_set_bitperfect(&st, false));
+        step_ui_frame_(ui, 1120.0f, 700.0f, 32);
+
+        lnv_player_destroy(&st);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+}
+
+/* ==== Offscreen Cross-Backend Goldens (D3D11 / Vulkan / Metal) =============================== */
+
+static uint32_t pd_device_flags_(LnvGpuBackend backend)
+{
+    uint32_t flags = (backend == LNV_GPU_BACKEND_METAL) ? 0u : LNV_GPU_DEVICE_SOFTWARE;
+    const char *v = getenv("LNV_TEST_VK_VALIDATION");
+    if (backend == LNV_GPU_BACKEND_VULKAN && v != NULL && v[0] == '1') {
+        flags |= LNV_GPU_DEVICE_DEBUG;
+    }
+    return flags;
+}
+
+static const char *pd_backend_name_(LnvGpuBackend backend)
+{
+    switch (backend) {
+    case LNV_GPU_BACKEND_D3D11:  return "d3d11";
+    case LNV_GPU_BACKEND_VULKAN: return "vulkan";
+    case LNV_GPU_BACKEND_METAL:  return "metal";
+    default:                     return "unknown";
+    }
+}
+
+static void render_and_check_golden_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvUi *ui,
+                                     LnvGpuBackend backend, const char *scene_name,
+                                     uint32_t W, uint32_t H, int64_t t_ms)
+{
+    LnvGpuTexture tex = {0u};
+    LnvGpuBuffer readback = {0u};
+    LnvGpuTextureDesc td;
+    LnvGpuBufferDesc bd;
+    LnvRender2DTarget rt;
+    LnvCanvas *canvas = NULL;
+    size_t row_bytes = (((size_t)W * 4u) + 255u) & ~(size_t)255u;
+    size_t total_bytes = row_bytes * (size_t)H;
+    unsigned char *rgba = NULL;
+    char msg[256];
+
+    step_ui_frame_(ui, (float)W, (float)H, t_ms);
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = W;
+    td.height = H;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)total_bytes;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &readback) == LNV_OK);
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = tex;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.clear_color = lnv_color8(24u, 26u, 32u, 255u);
+    rt.content_scale = 1.0f;
+    rt.time_ns = t_ms * LNV_NS_PER_MS;
+    LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+    LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+    {
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuTextureRegion reg;
+        memset(&reg, 0, sizeof(reg));
+        reg.width = W;
+        reg.height = H;
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &reg, readback, 0u, (uint32_t)row_bytes);
+        LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+    }
+    LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+    rgba = (unsigned char *)malloc((size_t)W * (size_t)H * 4u);
+    LNV_REQUIRE(rgba != NULL);
+    {
+        unsigned char *raw = (unsigned char *)malloc(total_bytes);
+        uint32_t y;
+        LNV_REQUIRE(raw != NULL);
+        LNV_REQUIRE(lnv_gpu_buffer_read(dev, readback, 0u, raw, (uint64_t)total_bytes) == LNV_OK);
+        for (y = 0u; y < H; ++y) {
+            memcpy(rgba + (size_t)y * (size_t)W * 4u, raw + (size_t)y * row_bytes, (size_t)W * 4u);
+        }
+        free(raw);
+    }
+
+    if (!golden_check(pd_backend_name_(backend), scene_name, rgba, W, H, msg, sizeof(msg))) {
+        lnv_test_fail(__FILE__, __LINE__, msg);
+    }
+    free(rgba);
+    lnv_gpu_buffer_destroy(dev, readback);
+    lnv_gpu_texture_destroy(dev, tex);
+}
+
+static void run_player_golden_suite_(LnvGpuBackend backend)
+{
+    const uint32_t W = 960u;
+    const uint32_t H = 600u;
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvTextEngine *te = NULL;
+    LnvFontCollection *fc = NULL;
+    void *plex_ttf = NULL;
+    size_t plex_sz = 0u;
+    LnvUi *ui = NULL;
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvPlayerOptions po;
+    LnvPlayerState st;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    gd.backend = backend;
+    gd.flags = pd_device_flags_(backend);
+    LNV_REQUIRE(lnv_gpu_device_create(ctx, &gd, &dev) == LNV_OK);
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+
+    {
+        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
+        long fsz = 0;
+        LNV_REQUIRE(fp != NULL);
+        LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
+        fsz = ftell(fp);
+        LNV_REQUIRE(fsz > 0 && fseek(fp, 0, SEEK_SET) == 0);
+        plex_sz = (size_t)fsz;
+        plex_ttf = malloc(plex_sz);
+        LNV_REQUIRE(plex_ttf != NULL);
+        LNV_REQUIRE(fread(plex_ttf, 1u, plex_sz, fp) == plex_sz);
+        fclose(fp);
+    }
+    {
+        LnvFontSource src;
+        LnvFontCollectionDesc fcd;
+        memset(&src, 0, sizeof(src));
+        memset(&fcd, 0, sizeof(fcd));
+        src.data = (const uint8_t *)plex_ttf;
+        src.data_size = plex_sz;
+        fcd.size = (uint32_t)sizeof(fcd);
+        fcd.sources = &src;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_REQUIRE(lnv_font_collection_create(te, &fcd, &fc) == LNV_OK);
+    }
+
+    ud.render2d = r2d;
+    ud.text = te;
+    ud.fonts = fc;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+
+    memset(&po, 0, sizeof(po));
+    po.use_binary = true;
+    po.layout_path = LNV_PLAYER_DEMO_LNVLB_PATH;
+    po.offline_audio = true;
+    po.start_bitperfect = false;
+    po.track_count = LNV_PLAYER_DEFAULT_TRACK_COUNT;
+    po.theme = LNV_BUILTIN_THEME_DARK;
+    LNV_REQUIRE(lnv_player_init(ctx, ui, &po, &st) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, lnv_ui_root(ui), LNV_PROP_FONT_FAMILY, "IBM Plex Sans"));
+
+    /* Scene 1: STANDARD + EQ + Stretch (1.25x / +2 st), 20,000 tracks, live waveform + FFT spectrum. */
+    LNV_CHECK_OK(lnv_player_set_stretch(&st, 125.0f, 2.0f));
+    LNV_CHECK_OK(lnv_player_step_offline(&st, 24u));
+    render_and_check_golden_(dev, r2d, ui, backend, "player_demo_standard_100", W, H, 32);
+
+    /* Scene 2: BITPERFECT integer passthrough + filtered search "Nocturne" (pin filter text for determinism). */
+    LNV_CHECK_OK(lnv_player_set_filter(&st, "Nocturne", NULL));
+    {
+        LnvValue fixed_lbl;
+        memset(&fixed_lbl, 0, sizeof(fixed_lbl));
+        fixed_lbl.type = LNV_VALUE_STRING;
+        fixed_lbl.u.str.ptr = "Filter: deterministic";
+        fixed_lbl.u.str.len = strlen(fixed_lbl.u.str.ptr);
+        LNV_CHECK_OK(lnv_store_set(st.store, "lib.search_ms_text", &fixed_lbl));
+    }
+    LNV_CHECK_OK(lnv_player_set_bitperfect(&st, true));
+    LNV_CHECK_OK(lnv_player_step_offline(&st, 16u));
+    render_and_check_golden_(dev, r2d, ui, backend, "player_demo_bitperfect_100", W, H, 64);
+
+    lnv_player_destroy(&st);
+    lnv_ui_destroy(ui);
+    lnv_font_collection_release(fc);
+    free(plex_ttf);
+    lnv_text_engine_destroy(te);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+#if defined(LNV_GOLDEN_D3D11)
+static void test_player_golden_d3d11(void) { run_player_golden_suite_(LNV_GPU_BACKEND_D3D11); }
+#endif
+#if defined(LNV_GOLDEN_VULKAN)
+static void test_player_golden_vulkan(void) { run_player_golden_suite_(LNV_GPU_BACKEND_VULKAN); }
+#endif
+#if defined(LNV_GOLDEN_METAL)
+static void test_player_golden_metal(void) { run_player_golden_suite_(LNV_GPU_BACKEND_METAL); }
+#endif
+
+LNV_TEST_SUITE(player_demo_all) = {
+    { "app.player_demo.functional", test_player_demo_functional },
+#if defined(LNV_GOLDEN_D3D11)
+    { "app.player_demo.golden.d3d11", test_player_golden_d3d11 },
+#endif
+#if defined(LNV_GOLDEN_VULKAN)
+    { "app.player_demo.golden.vulkan", test_player_golden_vulkan },
+#endif
+#if defined(LNV_GOLDEN_METAL)
+    { "app.player_demo.golden.metal", test_player_golden_metal },
+#endif
+};
+LNV_TEST_SUITE_COUNT(player_demo_all);
+
+int main(int argc, char **argv)
+{
+    const LnvTestSuiteRef suites[] = {
+        LNV_SUITE_REF(player_demo_all),
+    };
+    return lnv_test_run(suites, 1u, argc, argv);
+}
