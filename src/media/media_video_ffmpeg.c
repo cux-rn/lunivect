@@ -6,7 +6,8 @@
  *   - Default OFF (LNV_MEDIA_FFMPEG=OFF). NEVER statically links libavcodec/libavformat/libavutil.
  *   - NEVER bundles FFmpeg binaries or headers.
  *   - When LNV_MEDIA_FFMPEG=ON, loads matching libavcodec + libavutil major ABI pairs at runtime
- *     via dlopen / LoadLibraryW, verifies exact major versions via avcodec_version()/avutil_version(),
+ *     via dlopen / LoadLibraryExW(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32),
+ *     verifies exact major versions via avcodec_version()/avutil_version(),
  *     and returns LNV_ERR_UNSUPPORTED cleanly if absent or mismatched.
  */
 #include "media_internal.h"
@@ -23,7 +24,28 @@
 #  include <dlfcn.h>
 #endif
 
-/* Minimal ABI-frozen headers of AVPacket (libavcodec 59/60/61) and AVFrame (libavutil 57/58/59). */
+/*
+ * Minimal ABI-frozen prefix of AVPacket (libavcodec 59/60/61) and AVFrame (libavutil 57/58/59).
+ *
+ * Verified against upstream FFmpeg headers:
+ *   - FFmpeg 5.1 (libavcodec 59 / libavutil 57) — libavcodec/packet.h, libavutil/frame.h
+ *   - FFmpeg 6.1 (libavcodec 60 / libavutil 58) — verified live on CI ubuntu-24.04
+ *   - FFmpeg 7.1 (libavcodec 61 / libavutil 59) — FF_API_FRAME_KEY is (LIBAVUTIL_VERSION_MAJOR < 60),
+ *     so `int key_frame` remains present in libavutil 59 and is only removed in libavutil 60.
+ *
+ * Byte offsets on 64-bit LP64 / LLP64 (AV_NUM_DATA_POINTERS == 8, identical across avutil 57/58/59):
+ *   offset   0: uint8_t *data[8]          (64 B)
+ *   offset  64: int linesize[8]           (32 B)
+ *   offset  96: uint8_t **extended_data   ( 8 B)
+ *   offset 104: int width                 ( 4 B)
+ *   offset 108: int height                ( 4 B)
+ *   offset 112: int nb_samples            ( 4 B)
+ *   offset 116: int format                ( 4 B)
+ *   offset 120: int key_frame             ( 4 B, FF_API_FRAME_KEY: avutil < 60)
+ *   offset 124: int pict_type             ( 4 B, enum AVPictureType)
+ *   offset 128: AVRational sample_aspect_ratio ( 8 B)
+ *   offset 136: int64_t pts               ( 8 B)
+ */
 typedef struct FfAvPacket_ {
     void    *buf;
     int64_t  pts;
@@ -37,7 +59,7 @@ typedef struct FfAvRational_ {
     int den;
 } FfAvRational_;
 
-typedef struct FfAvFrame58_ {
+typedef struct FfAvFrame57_59_ {
     uint8_t      *data[8];
     int           linesize[8];
     uint8_t     **extended_data;
@@ -49,20 +71,19 @@ typedef struct FfAvFrame58_ {
     int           pict_type;
     FfAvRational_ sample_aspect_ratio;
     int64_t       pts;
-} FfAvFrame58_;
+} FfAvFrame57_59_;
 
-typedef struct FfAvFrame59_ {
-    uint8_t      *data[8];
-    int           linesize[8];
-    uint8_t     **extended_data;
-    int           width;
-    int           height;
-    int           nb_samples;
-    int           format;
-    int           pict_type;
-    FfAvRational_ sample_aspect_ratio;
-    int64_t       pts;
-} FfAvFrame59_;
+#if defined(__LP64__) || defined(_WIN64) || defined(__aarch64__) || defined(__x86_64__)
+LNV_STATIC_ASSERT(offsetof(FfAvFrame57_59_, linesize) == 64u, "AVFrame.linesize offset");
+LNV_STATIC_ASSERT(offsetof(FfAvFrame57_59_, extended_data) == 96u, "AVFrame.extended_data offset");
+LNV_STATIC_ASSERT(offsetof(FfAvFrame57_59_, width) == 104u, "AVFrame.width offset");
+LNV_STATIC_ASSERT(offsetof(FfAvFrame57_59_, height) == 108u, "AVFrame.height offset");
+LNV_STATIC_ASSERT(offsetof(FfAvFrame57_59_, format) == 116u, "AVFrame.format offset");
+LNV_STATIC_ASSERT(offsetof(FfAvFrame57_59_, key_frame) == 120u, "AVFrame.key_frame offset (avutil 57-59)");
+LNV_STATIC_ASSERT(offsetof(FfAvFrame57_59_, pict_type) == 124u, "AVFrame.pict_type offset");
+LNV_STATIC_ASSERT(offsetof(FfAvFrame57_59_, sample_aspect_ratio) == 128u, "AVFrame.sar offset");
+LNV_STATIC_ASSERT(offsetof(FfAvFrame57_59_, pts) == 136u, "AVFrame.pts offset");
+#endif
 
 typedef unsigned (*PFN_ff_ver_)(void);
 typedef const void *(*PFN_avcodec_find_decoder_by_name_)(const char *name);
@@ -137,7 +158,17 @@ typedef struct FfRuntime_ {
 static void *ff_lib_open_(const char *name)
 {
 #if defined(_WIN32)
-    return (void *)LoadLibraryA(name);
+    WCHAR wname[64];
+    size_t i = 0u;
+    if (name == NULL) return NULL;
+    while (name[i] != '\0') {
+        if (i + 1u >= sizeof(wname) / sizeof(wname[0])) return NULL;
+        wname[i] = (WCHAR)(unsigned char)name[i];
+        i++;
+    }
+    wname[i] = L'\0';
+    return (void *)LoadLibraryExW(wname, NULL,
+                                  LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
 #else
     return dlopen(name, RTLD_LAZY | RTLD_LOCAL);
 #endif
@@ -298,23 +329,13 @@ static LnvMediaVideoFrame *ff_frame_to_lnv_(LnvMediaVideoDecoder *dec, const FfV
     LnvMediaVideoFrameInfo fi;
     LnvMediaVideoFrame *f = NULL;
 
-    if (im->rt.avutil_major >= 59u) {
-        const FfAvFrame59_ *fr = (const FfAvFrame59_ *)im->frame;
-        data = fr->data;
-        linesize = fr->linesize;
-        w_i = fr->width;
-        h_i = fr->height;
-        fmt = fr->format;
-        pts_ns = fr->pts;
-    } else {
-        const FfAvFrame58_ *fr = (const FfAvFrame58_ *)im->frame;
-        data = fr->data;
-        linesize = fr->linesize;
-        w_i = fr->width;
-        h_i = fr->height;
-        fmt = fr->format;
-        pts_ns = fr->pts;
-    }
+    const FfAvFrame57_59_ *fr = (const FfAvFrame57_59_ *)im->frame;
+    data = fr->data;
+    linesize = fr->linesize;
+    w_i = fr->width;
+    h_i = fr->height;
+    fmt = fr->format;
+    pts_ns = fr->pts;
 
     if (w_i <= 0 || h_i <= 0) return NULL;
     w = (uint32_t)w_i;
