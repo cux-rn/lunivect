@@ -186,6 +186,13 @@ if(TARGET Lunivect::GPU)
                 target_link_libraries(${target} PRIVATE Lunivect::UI)
             endif()
         endif()
+        if(TARGET Lunivect::Game2D)
+            target_sources(${target} PRIVATE golden/golden_game2d.c)
+            target_compile_definitions(${target} PRIVATE LNV_GOLDEN_GAME2D=1)
+            if(NOT library STREQUAL "Lunivect::Lunivect")
+                target_link_libraries(${target} PRIVATE Lunivect::Game2D)
+            endif()
+        endif()
         target_compile_definitions(${target} PRIVATE
             _CRT_SECURE_NO_WARNINGS
             LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"

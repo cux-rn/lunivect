@@ -620,6 +620,75 @@ static bool g2d_sprite_visible_(const LnvG2dSprite *s, LnvRect vis)
     return !(max_x < vis.x || min_x > vis.x + vis.w || max_y < vis.y || min_y > vis.y + vis.h);
 }
 
+static void g2d_draw_nine_patch_subrect_(LnvCanvas *canvas, const LnvG2dSprite *s, LnvRect dst)
+{
+    float sl = s->nine_src_px.left > 0.0f ? s->nine_src_px.left : 0.0f;
+    float sr = s->nine_src_px.right > 0.0f ? s->nine_src_px.right : 0.0f;
+    float st = s->nine_src_px.top > 0.0f ? s->nine_src_px.top : 0.0f;
+    float sb = s->nine_src_px.bottom > 0.0f ? s->nine_src_px.bottom : 0.0f;
+    float dl = s->nine_dst.left > 0.0f ? s->nine_dst.left : 0.0f;
+    float dr = s->nine_dst.right > 0.0f ? s->nine_dst.right : 0.0f;
+    float dt = s->nine_dst.top > 0.0f ? s->nine_dst.top : 0.0f;
+    float db = s->nine_dst.bottom > 0.0f ? s->nine_dst.bottom : 0.0f;
+    float sx[4], sy[4], dx[4], dy[4];
+    int row, col;
+
+    if (sl + sr > s->src_px.w && sl + sr > 0.0f) {
+        float k = s->src_px.w / (sl + sr);
+        sl *= k;
+        sr *= k;
+    }
+    if (st + sb > s->src_px.h && st + sb > 0.0f) {
+        float k = s->src_px.h / (st + sb);
+        st *= k;
+        sb *= k;
+    }
+    if (dl + dr > dst.w && dl + dr > 0.0f) {
+        float k = dst.w / (dl + dr);
+        dl *= k;
+        dr *= k;
+    }
+    if (dt + db > dst.h && dt + db > 0.0f) {
+        float k = dst.h / (dt + db);
+        dt *= k;
+        db *= k;
+    }
+
+    sx[0] = s->src_px.x;
+    sx[1] = s->src_px.x + sl;
+    sx[2] = s->src_px.x + s->src_px.w - sr;
+    sx[3] = s->src_px.x + s->src_px.w;
+    sy[0] = s->src_px.y;
+    sy[1] = s->src_px.y + st;
+    sy[2] = s->src_px.y + s->src_px.h - sb;
+    sy[3] = s->src_px.y + s->src_px.h;
+
+    dx[0] = dst.x;
+    dx[1] = dst.x + dl;
+    dx[2] = dst.x + dst.w - dr;
+    dx[3] = dst.x + dst.w;
+    dy[0] = dst.y;
+    dy[1] = dst.y + dt;
+    dy[2] = dst.y + dst.h - db;
+    dy[3] = dst.y + dst.h;
+
+    for (row = 0; row < 3; ++row) {
+        float sh = sy[row + 1] - sy[row];
+        float dh = dy[row + 1] - dy[row];
+        if (sh <= 0.0f || dh <= 0.0f) continue;
+        for (col = 0; col < 3; ++col) {
+            float sw = sx[col + 1] - sx[col];
+            float dw = dx[col + 1] - dx[col];
+            if (sw <= 0.0f || dw <= 0.0f) continue;
+            {
+                LnvRect sub_src = lnv_rect(sx[col], sy[row], sw, sh);
+                LnvRect sub_dst = lnv_rect(dx[col], dy[row], dw, dh);
+                lnv_canvas_draw_image(canvas, s->image, &sub_src, sub_dst, s->tint, s->sampling);
+            }
+        }
+    }
+}
+
 LnvResult lnv_g2d_draw_sprites(LnvG2dWorld *world, LnvCanvas *canvas,
                                const LnvG2dCamera2D *cam,
                                const LnvG2dSprite *sprites, uint32_t count)
@@ -689,7 +758,11 @@ LnvResult lnv_g2d_draw_sprites(LnvG2dWorld *world, LnvCanvas *canvas,
                            s->position.y - s->pivot.y * s->size.y,
                            s->size.x, s->size.y);
             if (nine) {
-                lnv_canvas_draw_nine_patch(canvas, s->image, s->nine_src_px, dst, s->nine_dst, s->tint);
+                if (has_src) {
+                    g2d_draw_nine_patch_subrect_(canvas, s, dst);
+                } else {
+                    lnv_canvas_draw_nine_patch(canvas, s->image, s->nine_src_px, dst, s->nine_dst, s->tint);
+                }
             } else {
                 lnv_canvas_draw_image(canvas, s->image, src_ptr, dst, s->tint, s->sampling);
             }
@@ -704,7 +777,11 @@ LnvResult lnv_g2d_draw_sprites(LnvG2dWorld *world, LnvCanvas *canvas,
             lnv_canvas_push_transform(canvas, &m);
             dst = lnv_rect(-s->pivot.x * s->size.x, -s->pivot.y * s->size.y, s->size.x, s->size.y);
             if (nine) {
-                lnv_canvas_draw_nine_patch(canvas, s->image, s->nine_src_px, dst, s->nine_dst, s->tint);
+                if (has_src) {
+                    g2d_draw_nine_patch_subrect_(canvas, s, dst);
+                } else {
+                    lnv_canvas_draw_nine_patch(canvas, s->image, s->nine_src_px, dst, s->nine_dst, s->tint);
+                }
             } else {
                 lnv_canvas_draw_image(canvas, s->image, src_ptr, dst, s->tint, s->sampling);
             }
