@@ -47,27 +47,28 @@ Phase 1 任务书 §0、Phase 2 任务书 §1、Phase 3 任务书 §1 的 1–14
 
 ```
 Phase 4 准备（PoC + ADR + RFC，每批活跃模块 ≤ 3）：
-  T4-RFC-01 (RFC-0016 Animation 时间线) ─────────────────────────> T4-ANIM-02 ─────────────────────────┐
-  T4-RFC-02 (RFC-0017 无障碍 UIA 增补)  ─────────────────────────> T4-A11Y-01                          │
-  T4-ADR-02 (ADR-0017 LSP/Game2D 依赖)  ──┬──────────────────────> T4-LSP-01                           │
-                                          │                                                            │
-  T4-POC-02 (PoC-9 视频零拷贝) ──> T4-ADR-01 (ADR-0008 转 Accepted)                                    │
-                                          └──> T4-RFC-04 (RFC-0019 Media 视频) ──> T4-MED-02 ──────────┼─> T4-VAL-03 (Opus 迁移收尾)
-                                                                                                       │
-  T4-POC-01 (PoC-8 Raw Input/音游链路) ─> T4-RFC-03 (RFC-0018 精确时间戳) ─> T4-PLAT-04 ──┐            │
-  T4-ADR-02 ────────────────────────────> T4-RFC-05 (RFC-0020 Game2D API)  ─> T4-G2D-01 ──┴─> T4-VAL-02 (Lunivect Rhythm)
-                                                                                                   └─> T4-BENCH-04
+  T4-RFC-01 (RFC-0016 Animation 时间线) ─────────────────────────> T4-ANIM-02 ───────────────────────────────────┐
+  T4-RFC-02 (RFC-0017 无障碍 UIA 增补)  ─────────────────────────> T4-A11Y-01                                    │
+  T4-ADR-02 (ADR-0017 LSP/Game2D 依赖)  ──┬──────────────────────> T4-LSP-01                                     │
+                                          │                                                                      │
+  T4-POC-02 (PoC-9 视频零拷贝) ──> T4-ADR-01 (ADR-0008 转 Accepted)                                              │
+                                          └──> T4-RFC-04 (RFC-0019 Media 视频) ──> T4-MED-02 ──┬─> T4-MED-03 ────┼─> T4-VAL-03
+                                                                                               └─> T4-MED-04 ────┘   (Opus 迁移收尾)
+  T4-POC-01 (PoC-8 Raw Input/音游链路) ─> T4-RFC-03 (RFC-0018 精确时间戳) ──┬─> T4-PLAT-04 ──────────────────┐
+                                                                            └───────────┐                    │
+  T4-ADR-02 ────────────────────────────> T4-RFC-05 (RFC-0020 Game2D + .lnvpak 规范) ───┴─> T4-G2D-01 ───────┴─> T4-VAL-02 (Lunivect Rhythm)
+                                                                                                             └─> T4-BENCH-04
 ```
 
 建议批次（每批严格 ≤ 3 个活跃模块）：
 
 | 批次 | Neon（主要执行） | Claude（架构与审查） | 负责人 |
 |---|---|---|---|
-| 0（验证与规范） | `T4-POC-01`（PoC-8）与 `T4-POC-02`（PoC-9）；随后按依赖起草 `T4-ADR-01`（修订 ADR-0008）、`T4-ADR-02`（ADR-0017）及 `RFC-0016`–`0020` | 逐份审定任务书、PoC 结论、ADR 与 RFC（决定依赖与公共 API） | 确认 Opus 仓库/迁移方案、Phase 3 遗留硬件/体验验收、确认 R-01（Phase 4S）是否插入 |
-| 1 | `T4-ANIM-02`（Animation 时间线/Storyboard）；`T4-A11Y-01`（Windows UIA 无障碍桥）；`T4-LSP-01`（`lnvl-ls` LSP） | 审查 | — |
-| 2 | `T4-PLAT-04`（独立 Raw Input/HID 精确时间戳）；`T4-MED-02`（Media 背景视频、零拷贝帧、`LnvMediaPlayer`、字幕与 `VideoView`） | 审查 | Windows 讲述人 / NVDA 对 Gallery 全部控件的真实操作验收 |
-| 3 | `T4-G2D-01`（Game2D 核心模块：循环、输入映射、Sprite、Camera2D、TileMap、粒子、碰撞、`.lnvpak`） | 审查 | 1080p60/4K60 硬件视频播放观感与色彩对照 |
-| 4 | `T4-VAL-02`（Lunivect Rhythm 原创 4K 音游与谱面编辑器）；`T4-BENCH-04`（Phase 4 基准套件） | 审查 | Rhythm 240 Hz 可玩性、校准与延迟实机验收 |
+| 0（验证与规范） | `T4-POC-01`（PoC-8）与 `T4-POC-02`（PoC-9，含 Windows Server runner MF 编解码实测）；随后按依赖起草 `T4-ADR-01`（修订 ADR-0008）、`T4-ADR-02`（ADR-0017）及 `RFC-0016`–`0020`（含 `specs/lnvpak-format.md`） | 逐份审定任务书、PoC 结论、ADR 与 RFC（决定依赖与公共 API） | 确认 Opus 仓库/迁移方案、Phase 3 遗留硬件/体验验收、确认 R-01（Phase 4S）是否插入 |
+| 1 | `T4-ANIM-02`（Animation 时间线/Storyboard）；`T4-A11Y-01`（Windows UIA，PR 1 先验证 CI 客户端测试可行性）；`T4-LSP-01`（`lnvl-ls` LSP） | 审查 | — |
+| 2 | `T4-MED-02`（Windows MF + D3D11 零拷贝 + 软解回退 + `LnvMediaPlayer` + 设备丢失恢复）；`T4-PLAT-04`（独立 Raw Input/HID 精确时间戳）；`T4-G2D-01`（Game2D 核心，只依赖 `RFC-0018`/`RFC-0020`，可与 `PLAT-04` 并行） | 审查 | Windows 讲述人 / NVDA 对 Gallery 全部控件的真实操作验收 |
+| 3 | `T4-MED-03`（SRT/WebVTT 字幕 + `VideoView` 控件）；`T4-MED-04`（macOS / Android / Linux 视频路径） | 审查 | 1080p60/4K60 硬件视频播放观感与色彩对照 |
+| 4 | `T4-VAL-02`（Lunivect Rhythm 原创 4K 音游与谱面编辑器）；`T4-BENCH-04`（Phase 4 基准套件，含 LSP 20 ms 本机 Release 报告） | 审查 | Rhythm 240 Hz 可玩性、校准与延迟实机验收 |
 | 5 | `T4-VAL-03`（Opus 迁移完成：背景视频、Storyboard 联动、osu! 本机目录只读导入、72 小时长稳；或依负责人决定在外部 Opus 仓库实施） | 审查；核对 Phase 4 DoD | Opus 迁移最终验收与 72 小时长稳实机确认 |
 
 ---
@@ -79,13 +80,13 @@ Phase 4 准备（PoC + ADR + RFC，每批活跃模块 ≤ 3）：
 | ID | 编号 | 内容 | 验证目标与退出标准 | 依赖 | 尺寸 |
 |---|---|---|---|---|---|
 | T4-POC-01 | PoC-8 | 精确输入时间戳与音游时间链路（`docs/poc/01-poc-plan.md`、`ADR-0004` 决策 7） | 在 Windows 上对比独立 Raw Input / HID 线程时间戳与主线程事件时间戳（含主线程人为卡顿 30–50 ms 场景），实测输入时间戳 → 音频内容时钟映射抖动与 240 Hz 渲染帧时间稳定性，产出 `docs/poc/results/poc-8.md` | — | S |
-| T4-POC-02 | PoC-9 | Media Foundation + D3D11 NV12 零拷贝硬解（`docs/poc/01-poc-plan.md`、`03-media.md` §2/§6） | 在 Windows 上验证 MF Source Reader + `IMFDXGIDeviceManager`（D3D11）零拷贝输出 NV12 纹理 → 双 SRV（R8 + R8G8）→ YUV→RGB 着色器渲染，记录首帧时间、设备丢失恢复行为与软件回退路径，产出 `docs/poc/results/poc-9.md` | — | S |
+| T4-POC-02 | PoC-9 | Media Foundation + D3D11 NV12 零拷贝硬解（`docs/poc/01-poc-plan.md`、`03-media.md` §2/§6） | 在 Windows 本机与 GitHub Windows Server CI runner 上分别实测 MF Source Reader 可用编解码器范围及 `IMFDXGIDeviceManager`（D3D11）零拷贝输出 NV12 纹理 → 双 SRV（R8 + R8G8）→ YUV→RGB 着色器渲染，记录首帧时间、设备丢失恢复行为与软件回退路径，产出 `docs/poc/results/poc-9.md` | — | S |
 
 ### 3.2 ADR 草稿（依赖与架构决策）
 
 | ID | 编号 | 内容 | 必须决定的事 | 依赖 | 尺寸 |
 |---|---|---|---|---|---|
-| T4-ADR-01 | ADR-0008（修订转 Accepted） | Media 视频后端与可选动态 FFmpeg 边界 | 基于 `PoC-9` 实测结果定案：Windows（MF + D3D11 零拷贝）、macOS（AVFoundation + VideoToolbox + `CVMetalTextureCache`）、Android（`AMediaExtractor` + `AMediaCodec`）与 Linux（可选动态加载 LGPL FFmpeg `LNV_MEDIA_FFMPEG`）四平台边界；软解回退条件；明确不默认分发受专利限制编解码器及 `LNV_ENABLE_MEDIA=OFF` 零链接守卫 | T4-POC-02 | S |
+| T4-ADR-01 | ADR-0008（修订转 Accepted） | Media 视频后端与可选动态 FFmpeg 边界 | 基于 `PoC-9` 实测结果定案：1) **各平台软解回退与 Linux 基线**：Windows MF、macOS VideoToolbox、Android MediaCodec 均自带软解，但 Linux 仅有可选动态加载 LGPL FFmpeg（`LNV_MEDIA_FFMPEG`），必须决定是否内置一个免专利费软件解码器（例如 `dav1d`，BSD-2，AV1）及对应解封装器（WebM 或 MP4 子集），还是明确规定 Linux 无 FFmpeg 时视频不可用并在能力查询中返回 `UNSUPPORTED`；2) **CI 测试视频方案**：确定测试视频的编码与容器格式，保证所有 CI runner（Windows Server / Linux / macOS）不额外安装软件、不碰专利编解码器即可解码并通过打开→首帧、1000 次精确 Seek 与色彩矩阵 Golden（Windows Server runner 的 MF 覆盖由 `PoC-9` 实测）；3) **跨图形 API 零拷贝矩阵**：明确列出哪些“解码 API × RHI 后端”组合走零拷贝及各自互操作机制（例如 MF D3D11 × D3D11、MF D3D11 × Windows Vulkan 外部内存/共享句柄、VideoToolbox × Metal `CVMetalTextureCache`、Android `AHardwareBuffer` × Vulkan），其余组合一律回退至 CPU 拷贝上传；4) 专利边界与 `LNV_ENABLE_MEDIA=OFF` 零链接守卫 | T4-POC-02 | S |
 | T4-ADR-02 | ADR-0017 | LSP JSON-RPC 传输、字幕/资源包与 Game2D 可选扩展依赖选型 | 评估 `lnvl-ls` 的 JSON-RPC 解析（自研受限 C17 JSON 解析器 vs MIT 轻量库，确保 `tools/` 零重依赖且可 fuzz）、Game2D 可选 2D 物理扩展（`04-game2d-and-rhythm.md` §1 提及的 Box2D v3 MIT 候选——明确 Phase 4 是否仅预留扩展位而不默认入库）、以及 ASS/SSA 字幕边界（Phase 4 内置仅 SRT/WebVTT，libass 留作可选扩展） | — | S |
 
 ### 3.3 RFC 草稿（公共 API，从 0016 编号，每份一个 PR）
@@ -97,8 +98,8 @@ Phase 4 准备（PoC + ADR + RFC，每批活跃模块 ≤ 3）：
 | T4-RFC-01 | RFC-0016 | Animation 时间线（Storyboard）公共 API（扩展 `RFC-0010`） | 不可变/构建器式 Storyboard 对象与嵌套子时间线（并行/串行/偏移/循环/反向）；多轨道编排与标记事件（Marker）触发契约（含 Seek/变速跳过与 `generation` 重置语义）；与音频内容时钟（`LnvAudioPosition` / `LnvClockMap`）的外部驱动接口（保持 Animation 不直接读系统时钟的原则）；句柄标签（若需新增）与稳态零分配契约 | — | M |
 | T4-RFC-02 | RFC-0017 | 无障碍平台桥与语义树增补（扩展 `RFC-0011` §11） | 语义树对“虚拟子语义节点”的表达能力（解决 `KI-050` `SplitView` 分隔条 `LNV_ROLE_SPLITTER` 与 `TabView` 逐页签节点、`ListView` 集合大小/位置信息）；语义增量变更事件（焦点、值、状态、结构、实时区域）的订阅/推送 SPI；App/Platform 与 UIA 桥的挂载与窗口销毁生命周期契约；嵌入式宿主禁用或接管无障碍桥的开关 | — | M |
 | T4-RFC-03 | RFC-0018 | 精确输入时间戳与 Raw Input 通道（扩展 `RFC-0002`） | 按 `ADR-0004` 决策 7 与 `PoC-8` 结果定义高频/低延迟键盘（及可选手柄）输入通道的开启/关闭方式、时间戳域保证（单调时钟域对齐与回退语义）、主线程忙时事件缓冲上限与溢出策略、以及无 Raw Input 平台（Linux/macOS/Host）的降级与能力查询字段 | T4-POC-01 | S |
-| T4-RFC-04 | RFC-0019 | Media 视频解码、`LnvMediaPlayer`、字幕与 `VideoView` 公共 API（扩展 `RFC-0013`） | 视频轨道描述与能力查询（`codec`/分辨率/位深/硬解支持）；`LnvMediaVideoFrame` 与 GPU 零拷贝纹理导入（RHI 多平面或双 SRV / YCbCr 转换接口是否需要 `gpu.h` 小增补）；`LnvMediaPlayer`（音画主从同步、快速/精确/拖动预览 Seek、0.25×–4.0× 速率、轨道切换、设备丢失恢复事件）；SRT/WebVTT 字幕轨数据接口；`VideoView` 控件元数据与 `LNV_WIDGETS_MEDIA`（或扩展集）归属；句柄标签分配与关闭 Media 零链接保证 | T4-ADR-01 | L |
-| T4-RFC-05 | RFC-0020 | Game2D 核心模块公共 API | `Lunivect::Game2D` 模块边界（`modules.json` 依赖边，只依赖 Core/Image/Render2D/UI 及可选 Audio）；固定步长游戏循环与插值接口；保留 OS 时间戳的输入状态与动作映射表；Sprite/图集/帧动画与批处理提交；Scene/层视差/Camera2D（含世界↔屏幕转换与震动）；TileMap 与 CPU 粒子发射器；2D 碰撞形状（AABB/圆/凸多边形 SAT）与均匀网格查询；异步资源管理与 `.lnvpak` 格式硬上限 | T4-ADR-02, T4-RFC-03 | L |
+| T4-RFC-04 | RFC-0019 | Media 视频解码、`LnvMediaPlayer`、字幕与 `VideoView` 公共 API（扩展 `RFC-0013`） | 视频轨道描述与能力查询（`codec`/分辨率/位深/硬解支持）；`LnvMediaVideoFrame` 与 GPU 零拷贝纹理导入（**`gpu.h` / `render2d.h` 增补严格以 `ADR-0008` 定下的“解码 API × RHI 后端”零拷贝矩阵为准**）；`LnvMediaPlayer`（音画主从同步、快速/精确/拖动预览 Seek、0.25×–4.0× 速率、轨道切换、设备丢失恢复事件）；SRT/WebVTT 字幕轨数据接口；`VideoView` 控件元数据与归属集合；句柄标签分配与关闭 Media 零链接保证 | T4-ADR-01 | L |
+| T4-RFC-05 | RFC-0020 | Game2D 核心模块公共 API 与 `specs/lnvpak-format.md` | `Lunivect::Game2D` 模块边界（`modules.json` 依赖边，只依赖 Core/Image/Render2D/UI 及可选 Audio）；固定步长游戏循环与插值接口；保留 OS 时间戳的输入状态与动作映射表；Sprite/图集/帧动画与批处理提交；Scene/层视差/Camera2D（含世界↔屏幕转换与震动）；TileMap 与 CPU 粒子发射器；2D 碰撞形状（AABB/圆/凸多边形 SAT）与均匀网格查询；异步资源管理与**独立格式规范 `specs/lnvpak-format.md`**（参照 `specs/lnvlb-format.md` 定义版本号、逐字段小端布局、尺寸/条目硬上限与校验和） | T4-ADR-02, T4-RFC-03 | L |
 
 每个 ADR / RFC 转为 `Accepted` 后均在 `DECISIONS.md` 记一行。
 
@@ -130,7 +131,8 @@ Phase 4 准备（PoC + ADR + RFC，每批活跃模块 ≤ 3）：
   - 实现 Windows UI Automation（UIA）Provider 桥（`IRawElementProviderSimple`/`Fragment`/`FragmentRoot` 及常用 Control Pattern：`Invoke`/`Toggle`/`Value`/`RangeValue`/`Selection`/`SelectionItem`/`Scroll`/`ExpandCollapse`/`Text` 子集），挂载至 `App`/窗口的 `WM_GETOBJECT` 路径；
   - 补齐 `apps/gallery/` 全部已有控件的可访问名称、角色与键盘可达性。
 - **验收**：
-  - 自动化（CI）：Windows CI 上通过 UIA 客户端自动化测试（调用 `IUIAutomation` COM API 遍历离屏/隐藏窗口内的完整控件树、核对 Name/ControlType/State 并执行 Invoke/Toggle/RangeValue/Selection 模式调用）；窗口打开/关闭 100 次与动态增删节点下 COM 引用计数归零且 ASan 零泄漏/零 UAF；
+  - **PR 1 先行验证（CI 可行性分支）**：首个 PR 仅交付最小 UIA Provider 与一条在 GitHub Windows CI 上运行的 `IUIAutomation` 客户端测试；若 Windows runner 允许 UIA 客户端遍历真实窗口，后续 PR 延续客户端遍历覆盖全部控件（Name/ControlType/State 及 Invoke/Toggle/RangeValue/Selection 模式）；若 runner 桌面/会话限制导致客户端测试无法运行，则切换为**进程内直接调用 Provider COM 接口**完成自动化测试（并在 `KNOWN_ISSUES.md` 记明 runner 限制），其余真机行为由人工验收覆盖；
+  - 自动化（CI）：窗口打开/关闭 100 次与动态增删节点下 COM 引用计数归零且 ASan 零泄漏/零 UAF；
   - 人工验收（标注 `manual`）：负责人使用 Windows 讲述人（Narrator）与 NVDA 完整遍历并键盘操作 Gallery 全部控件（Phase 4 DoD）。
 - **不在范围**：macOS NSAccessibility、Linux AT-SPI、Android AccessibilityNodeInfo（留 1.x / Phase 7，需求审查 R-15）。
 - **依赖**：T4-RFC-02 · **尺寸**：L
@@ -151,7 +153,8 @@ Phase 4 准备（PoC + ADR + RFC，每批活跃模块 ≤ 3）：
     - 基于无损 CST 的文档格式化（保留注释与局部风格）、语义高亮（`semanticTokens`）与颜色装饰（`documentColor`）；
   - `fuzz_lnvl_lsp` 覆盖畸形 JSON-RPC 帧与任意编辑序列。
 - **验收**：
-  - 自动化（CI）：LSP 端到端协议测试套件（启动真实 `lnvl-ls` 子进程，通过 stdio 收发 `initialize`/`didOpen`/`didChange` 增量编辑/`completion`/`hover`/`definition`/`rename`/`formatting`/`semanticTokens`/`documentColor`/`shutdown`），覆盖所有核心能力与错误恢复；1 万行文档增量单字符编辑诊断延迟（Release）≤ 20 ms；`fuzz_lnvl_lsp` 60 s 冒烟通过且 ASan 零泄漏。
+  - 自动化（CI）：LSP 端到端协议测试套件（启动真实 `lnvl-ls` 子进程，通过 stdio 收发 `initialize`/`didOpen`/`didChange` 增量编辑/`completion`/`hover`/`definition`/`rename`/`formatting`/`semanticTokens`/`documentColor`/`shutdown`），覆盖所有核心能力与错误恢复；仅在非 sanitizer 的 Release 预设设宽松防明显退化上限（如 1 万行增量编辑 ≤ 200 ms，不作为 CI 墙钟性能卡点）；`fuzz_lnvl_lsp` 60 s 冒烟通过且 ASan 零泄漏；
+  - 性能目标：1 万行文档增量单字符编辑诊断 ≤ 20 ms 移至 `T4-BENCH-04` 本机 Release 基准报告核验。
 - **不在范围**：VS Code 扩展商店上架（仓库内仅可附最小开发期语法/客户端配置说明，上架由负责人决定）。
 - **依赖**：T4-ADR-02 · **尺寸**：L
 
@@ -173,39 +176,59 @@ Phase 4 准备（PoC + ADR + RFC，每批活跃模块 ≤ 3）：
 
 ### Media 视频部分（设计：`docs/multimedia/03-media.md`、`ADR-0008`、`RFC-0019`）
 
-#### T4-MED-02 背景视频解码、GPU 零拷贝帧、`LnvMediaPlayer`、字幕与 `VideoView`
-- **范围**：`include/lunivect/media.h`、`include/lunivect/gpu.h`（仅限 RFC-0019 批准的增补）、`include/lunivect/render2d.h`（仅限 RFC-0019 批准的增补）、`metadata/widgets/`、`src/media/`、`src/render2d/`、`src/ui/`、`tests/media/`、`tests/fuzz/`、`docs/status/feature-matrix.md`
+#### T4-MED-02 Windows 视频解码（MF + D3D11 零拷贝/软解回退）与 `LnvMediaPlayer` 核心
+- **范围**：`include/lunivect/media.h`、`include/lunivect/gpu.h`（仅限 RFC-0019 按 ADR-0008 零拷贝矩阵批准的增补）、`include/lunivect/render2d.h`（仅限 RFC-0019 批准的增补）、`src/media/`、`src/gpu/`、`src/render2d/`、`tests/media/`、`tests/fuzz/`、`docs/status/feature-matrix.md`
 - **交付**：
-  - 按 `ADR-0008`（Accepted）与 `RFC-0019` 实现视频解码后端：Windows（Media Foundation + D3D11 零拷贝 NV12/P010）、macOS（VideoToolbox + `CVMetalTextureCache`）、Android（`AMediaCodec`）及可选动态加载 LGPL FFmpeg 路径（`LNV_MEDIA_FFMPEG`），硬件失败自动回退软解并上报原因；
+  - 按 `ADR-0008`（Accepted）与 `RFC-0019` 实现 Windows 视频解码后端（Media Foundation Source Reader + D3D11 零拷贝 NV12/P010，其余 RHI 组合按 ADR-0008 矩阵走互操作或 CPU 拷贝上传，硬解失败自动回退软解并上报原因）；
   - 视频色彩管线（BT.601/BT.709/BT.2020 矩阵、有限/全范围、SDR 着色器 YUV→RGB 转换与线性化）及 GPU 设备丢失暂停/恢复重建；
-  - `LnvMediaPlayer`：读取/解码独立线程与背压队列（默认 2 s / 64 MB 压缩包上限、4 帧视频环）、以音频内容时钟为主的音画同步、快速/精确/拖动预览 Seek（`generation+1`）、0.25×–4.0× 速率控制；
-  - 内置 SRT / WebVTT 不可信字幕解析（标签白名单 `<b><i><u>` + 颜色，经 Text 模块排版叠加绘制）与 `VideoView` 控件（支持布局、裁剪、圆角，更新元数据表与文档）；
-  - 严格编译隔离校验：`LNV_ENABLE_MEDIA=OFF` 时零视频/媒体框架符号导入。
+  - `LnvMediaPlayer` 核心：读取/解码独立线程与背压队列（默认 2 s / 64 MB 压缩包上限、4 帧视频环）、以音频内容时钟为主的音画同步、快速/精确/拖动预览 Seek（`generation+1`）、0.25×–4.0× 速率控制与轨道切换；
+  - `fuzz_media_video_container` 与 Windows `LNV_ENABLE_MEDIA=OFF` 零链接守卫。
 - **验收**：
-  - 自动化（CI）：免版税测试视频（本地合成/清晰许可）验证打开→首帧时间、精确 Seek 随机 1000 次 PTS 误差 ≤ 1 帧、色彩矩阵（BT.601 vs BT.709）离屏 Golden 像素校验、模拟 GPU 设备丢失后恢复续播、SRT/WebVTT 解析与渲染、`LNV_ENABLE_MEDIA=OFF` 零链接符号检查（Windows/Linux/macOS）；`fuzz_media_video_container` 与 `fuzz_media_subtitle` 60 s 冒烟通过；
+  - 自动化（CI）：使用 `ADR-0008` 定案的免专利测试视频验证 Windows 路径打开→首帧输出、精确 Seek 随机 1000 次 PTS 误差 ≤ 1 帧、色彩矩阵（BT.601 vs BT.709）离屏 Golden 像素校验、模拟 GPU 设备丢失后恢复续播、`LNV_ENABLE_MEDIA=OFF` 零链接符号检查；`fuzz_media_video_container` 60 s 冒烟通过；
   - 人工/硬件项（标注 `manual`）：本地 1080p60 H.264 硬解 1 小时连续播放（同步误差 P99、零丢帧、首帧 ≤ 150 ms）与 4K60 HEVC 10-bit 色彩对照（硬件支持设备）。
-- **不在范围**：视频编码/导出、HDR10 交换链直通与色调映射（Phase 6+）、完整 ASS/SSA 卡拉 OK 特效（可选 libass 扩展留后）。
-- **依赖**：T4-ADR-01, T4-RFC-04, T4-ANIM-02（供播放器时间线联动） · **尺寸**：L
+- **不在范围**：视频编码/导出、HDR10 交换链直通与色调映射（Phase 6+）、Storyboard 联动（归 `T4-VAL-03`，播放器不依赖 Animation）。
+- **依赖**：T4-ADR-01, T4-RFC-04 · **尺寸**：M
+
+#### T4-MED-03 字幕解析（SRT/WebVTT）与 `VideoView` 控件
+- **范围**：`metadata/widgets/`、`include/lunivect/ui_widgets.h`、`src/media/`、`src/ui/`、`apps/gallery/`、`tests/media/`、`tests/ui/`、`tests/fuzz/`、`docs/status/feature-matrix.md`
+- **交付**：
+  - 内置 SRT / WebVTT 不可信字幕解析器（严格尺寸/条目上限、标签白名单 `<b><i><u>` + 颜色，忽略其余标签），经 `Text` 模块排版并在 `Render2D` 中按音频内容时钟叠加绘制；
+  - `VideoView` 控件（挂载 `LnvMediaPlayer` 视频帧，参与 UI 布局、裁剪、圆角与缩放模式）；更新 `metadata/widgets/`、`ids.json`（只追加）并经 `metagen.py` 重生成表/Schema/文档；
+  - `fuzz_media_subtitle` 覆盖任意畸形 SRT/WebVTT 输入。
+- **验收**：
+  - 自动化（CI）：SRT/WebVTT 解析（含 RTL/CJK/恶意未闭合标签）与内容时钟时间区间切换单测、`VideoView` 布局/圆角裁剪三后端离屏 Golden（使用合成视频帧或 ADR-0008 测试视频）、`metagen.py` 与 `check_repo.py` 全绿、`fuzz_media_subtitle` 60 s 冒烟通过。
+- **不在范围**：完整 ASS/SSA 卡拉 OK 特效（可选 libass 扩展留后）。
+- **依赖**：T4-MED-02 · **尺寸**：S
+
+#### T4-MED-04 macOS、Android 与 Linux 视频解码路径
+- **范围**：`src/media/`、`src/gpu/`、`tests/media/`、`tools/checks/check_media_zero_link.py`、`docs/status/feature-matrix.md`
+- **交付**：
+  - macOS（AVFoundation + VideoToolbox + `CVMetalTextureCache` 零拷贝及软解回退）、Android（`AMediaExtractor` + `AMediaCodec` + `AHardwareBuffer` 按 ADR-0008 矩阵导入 Vulkan 或回退）与 Linux（按 `ADR-0008` 定案路径：内置免专利软件解码器基线或可选动态加载 LGPL FFmpeg `LNV_MEDIA_FFMPEG` 及能力查询）；
+  - 三桌面（Windows/Linux/macOS）`LNV_ENABLE_MEDIA=OFF` 零链接守卫与 `MEDIA=ON` 反证检查全覆盖。
+- **验收**：
+  - 自动化（CI）：在 Linux 与 macOS CI 上按 `ADR-0008` 定案的测试视频跑通打开→首帧、精确 Seek 与色彩矩阵 Golden（若 `ADR-0008` 规定 Linux 无 FFmpeg 时返回 `UNSUPPORTED`，则断言能力查询与错误码，并在启用 FFmpeg 的测试配置上验证解码）；Android 交叉编译与 `shared.exports` 通过；三桌面 `LNV_ENABLE_MEDIA=OFF` 零链接检查全绿；
+  - 人工/硬件项（标注 `manual`）：Android 真机与 macOS 真机硬件解码验证。
+- **依赖**：T4-MED-02 · **尺寸**：M
 
 ---
 
 ### Game2D 与验证应用（设计：`docs/multimedia/04-game2d-and-rhythm.md`、`docs/validation/01-reference-apps.md` §2–§3）
 
 #### T4-G2D-01 Game2D 核心模块
-- **范围**：`include/lunivect/game2d.h`、`src/game2d/`、`tools/checks/modules.json`、`tests/game2d/`、`tests/fuzz/`、`docs/status/feature-matrix.md`
+- **范围**：`specs/lnvpak-format.md`、`include/lunivect/game2d.h`、`src/game2d/`、`tools/checks/modules.json`、`tests/game2d/`、`tests/fuzz/`、`docs/status/feature-matrix.md`
 - **交付**：
-  - 按 `RFC-0020` 实现独立可选模块 `Lunivect::Game2D`（全部渲染经 `Render2D` 提交，不建独立 GPU 管线）：
+  - 按 `RFC-0020` 与 `specs/lnvpak-format.md` 实现独立可选模块 `Lunivect::Game2D`（全部渲染经 `Render2D` 提交，不建独立 GPU 管线）：
     - 固定步长模拟循环 + 插值因子 `alpha`（接入 `CONTINUOUS` 帧调度）；
-    - 输入状态与动作映射（保留每个按下/释放边沿的 OS 原始时间戳）；
+    - 输入状态与动作映射（直接消费 `LnvEvent` / `RFC-0018` 已有的时间戳字段，Raw Input 精度提升对 Game2D 透明）；
     - Sprite / 图集 / 九宫格 / 帧动画与批处理绘制；
     - Scene、视差层与 Camera2D（位置、缩放、旋转、跟随、震动、世界↔屏幕坐标互转）；
     - TileMap（多层静态实例缓冲 + 视锥剔除）与 CPU 粒子发射器；
     - 2D 碰撞（AABB、圆、凸多边形 SAT）、均匀网格宽相位与点/射线/形状重叠查询；
-    - 异步资源加载、引用计数按场景卸载与带尺寸/条目硬上限的 `.lnvpak` 资源包加载器。
+    - 异步资源加载、引用计数按场景卸载与符合 `specs/lnvpak-format.md`（版本、尺寸/条目硬上限、校验和）的 `.lnvpak` 资源包加载器。
 - **验收**：
   - 自动化（CI）：固定步长跨刷新率（60/144/240 Hz）确定性单测、输入边沿时间戳保留测试、Camera2D 坐标往返与视锥剔除测试、SAT 碰撞（含边界切触与退化多边形）测试、Sprite/TileMap/粒子离屏多后端 Golden（D3D11/Vulkan/Metal）、稳态游戏帧零堆分配测试、`LNV_ENABLE_GAME2D=OFF` 零链接检查、`fuzz_lnvpak` 60 s 冒烟通过。
 - **不在范围**：GPU 粒子（Phase 6 评估）、内置物理引擎（Box2D v3 作为可选扩展留后）。
-- **依赖**：T4-ADR-02, T4-RFC-05, T4-PLAT-04 · **尺寸**：L
+- **依赖**：T4-ADR-02, T4-RFC-05, T4-RFC-03（不依赖 `T4-PLAT-04`，可并行开工） · **尺寸**：L
 
 #### T4-VAL-02 Lunivect Rhythm 原创 4K 下落式音游验证应用
 - **范围**：`apps/rhythm/`、`tests/apps/`、`docs/validation/`
@@ -214,29 +237,29 @@ Phase 4 准备（PoC + ADR + RFC，每批活跃模块 ≤ 3）：
   - 内置 ≥ 3 首版权清晰（程序合成或明确原创许可）可玩曲目与原创极简视觉/音效资产；
   - 最小谱面编辑器（时间轴放置/删改单键与长按音符、BPM 变化点、试听与保存）。
 - **验收**：
-  - 自动化（CI）：离线/自动演奏模式下验证 60/144/240 Hz 同一歌曲时间音符位置误差 `< 1 px`、判定时间误差 P99 `< 2 ms`、音频欠载 = 0、谱面编辑器增删改往返与三后端离屏 Golden / 冒烟通过、退出零对象泄漏；
+  - 自动化（CI）：离线/自动演奏模式下验证 60/144/240 Hz 同一歌曲时间音符位置误差 `< 1 px`、**对注入的确定性时间戳离线计算**判定时间误差 P99 `< 2 ms`（与 CI 墙钟无关）、音频欠载 = 0、谱面编辑器增删改往返与三后端离屏 Golden / 冒烟通过、退出零对象泄漏；
   - 人工/硬件项（标注 `manual`）：240 Hz 实机 5 分钟高密度谱面（P99 ≤ 4.17 ms、1% Low ≥ 228 FPS、掉帧率 < 0.1%）、连续游玩 1 小时零欠载零崩溃、真实延迟校准体验（可选光电传感器 + 麦克风外测）。
 - **依赖**：T4-G2D-01, T4-ANIM-02, T4-PLAT-04 · **尺寸**：L
 
 #### T4-VAL-03 Opus 迁移收尾（背景视频、Storyboard、osu! 只读导入与 72h 长稳）
 - **范围**：`apps/player-demo/`（仓库内验证载体）及/或外部 Opus 仓库（待负责人决定）、`tests/apps/`、`docs/validation/`
 - **交付**：
-  - 在仓库内 `apps/player-demo/` 补齐背景视频同步播放（`VideoView` + `LnvMediaPlayer`）、内容时钟驱动的 Storyboard 背景联动（`T4-ANIM-02`）、只读 osu! 曲目/元数据目录解析器（不修改原目录、不分发任何素材、带严格尺寸/路径穿越上限与 `fuzz_osu_parser`）及自动化长稳压测模式；
+  - 在仓库内 `apps/player-demo/` 补齐背景视频同步播放（`VideoView` + `LnvMediaPlayer`）、内容时钟驱动的 Storyboard 背景联动（`T4-ANIM-02`，由应用层编排，不引入 Media → Animation 依赖）、只读 osu! 曲目/元数据目录解析器（不修改原目录、不分发任何素材、带严格尺寸/路径穿越上限与 `fuzz_osu_parser`）及自动化长稳压测模式；
   - 若负责人确定 Opus 外部仓库位置与迁移方案（`DECISIONS.md` R-18），同步完成外部 Opus 迁移闭环并把迁移中暴露的框架缺口逐项回流为 Lunivect 任务。
 - **验收**：
   - 自动化（CI）：背景视频与音频内容时钟同步误差断言、Storyboard 随 Seek `generation+1` 正确复位、合成 osu! 目录只读导入与畸形输入 `fuzz_osu_parser` 60 s 冒烟通过、短时长稳压测（离线/模拟数万帧）工作集与对象计数零增长；
   - 人工/硬件项（标注 `manual`）：72 小时真实连续播放零欠载、工作集无增长（`01-reference-apps.md` §3）及负责人对 Opus 最终迁移结果的体验验收。
-- **依赖**：T4-MED-02, T4-ANIM-02, T4-A11Y-01（以及负责人对 Opus 仓库位置的决定） · **尺寸**：M
+- **依赖**：T4-MED-02, T4-MED-03, T4-MED-04, T4-ANIM-02, T4-A11Y-01（以及负责人对 Opus 仓库位置的决定） · **尺寸**：M
 
 #### T4-BENCH-04 Phase 4 性能与长稳基准套件
 - **范围**：`benchmarks/`、`tools/bench/`、`reports/`
 - **交付**：
   - 扩展 `tools/bench/bench.py` 新增 Phase 4 基准套件（符合 `schemas/benchmark-report.schema.json`，继续严格匿名化个人进程与虚拟显示适配器）：
-    - `B-LSP-INC`：1 万行 `.lnvl` 增量单字符编辑诊断延迟（目标 ≤ 20 ms）；
+    - `B-LSP-INC`：1 万行 `.lnvl` 增量单字符编辑诊断延迟（本机 Release 报告考核目标 ≤ 20 ms）；
     - `B-G2D-RHYTHM`：240 Hz 模拟高密度音游帧时间 P50/P99/1% Low 与稳态堆分配计数；
     - `B-MEDIA-VIDEO`：本地免版税测试视频首帧时间、精确 Seek 延迟与音画同步误差统计。
 - **验收**：
-  - 自动化（CI）：新增基准程序作为烟雾测试接入 CTest，`test_bench.py` 补齐 Schema 校验单测；产出本机实测报告入库 `reports/`（未覆盖硬件/平台明确标 `not tested`）。
+  - 自动化（CI）：新增基准程序作为烟雾测试接入 CTest（不设紧墙钟阈值），`test_bench.py` 补齐 Schema 校验单测；产出本机实测报告入库 `reports/`（未覆盖硬件/平台明确标 `not tested`）。
 - **依赖**：T4-LSP-01, T4-MED-02, T4-VAL-02 · **尺寸**：S
 
 ---
@@ -266,7 +289,7 @@ Phase 4 准备（PoC + ADR + RFC，每批活跃模块 ≤ 3）：
 
 - [ ] **Animation 时间线**：Storyboard 多轨道编排、嵌套子时间线、标记事件与内容时钟驱动完成，稳态零堆分配，CI 全绿；
 - [ ] **Windows 无障碍（UIA）**：Windows UIA 自动化测试在 CI 通过，且 Gallery 全部控件可被讲述人（Narrator）/ NVDA 遍历与键盘操作（人工验收）；
-- [ ] **Layout v1 LSP**：`lnvl-ls` 实现诊断、补全、悬停、跳转定义、重命名、格式化、语义高亮与颜色装饰，增量诊断 ≤ 20 ms，fuzz 60 s 通过；
+- [ ] **Layout v1 LSP**：`lnvl-ls` 实现诊断、补全、悬停、跳转定义、重命名、格式化、语义高亮与颜色装饰，本机 Release 基准（`B-LSP-INC`）增量诊断 ≤ 20 ms，fuzz 60 s 通过；
 - [ ] **背景视频（Media 视频）**：平台硬解与软解回退、GPU 零拷贝纹理与色彩矩阵、`LnvMediaPlayer` 音画同步与精确 Seek（≤ 1 帧）、SRT/WebVTT 字幕与 `VideoView` 完成，关闭 Media 零链接验证通过，fuzz 60 s 通过；
 - [ ] **Game2D 与 Lunivect Rhythm**：`docs/multimedia/04-game2d-and-rhythm.md` §5 全部验收项达标；Lunivect Rhythm 可玩（≥ 3 首版权清晰曲目 + 最小谱面编辑器 + 校准流程）并通过 CI 与实机验收；
 - [ ] **Opus 迁移完成**：`docs/validation/01-reference-apps.md` §3 全部验收项达标（含背景视频、Storyboard、osu! 只读导入、72 小时长稳）；
