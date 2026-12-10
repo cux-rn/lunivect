@@ -1,0 +1,7 @@
+{
+  "poc": "PoC-8",
+  "scenarios": [
+    {"name": "smooth_240hz", "injected": 150, "raw_received": 150, "main_received": 150, "raw_dropped": 0, "raw_monotonic": true, "raw_delta_ms": {"p50": 0.259, "p95": 0.643, "p99": 1.239, "max": 1.874, "mean": 0.312}, "main_arrival_delta_ms": {"p50": 3.003, "p95": 4.879, "p99": 5.208, "max": 6.169, "mean": 2.918}, "rhythm_judge_err_ms": {"p50": 0.276, "p95": 0.701, "p99": 1.293, "max": 1.738}, "max_note_y_err_px": 0.000000},
+    {"name": "stalled_30_50ms", "injected": 150, "raw_received": 150, "main_received": 150, "raw_dropped": 0, "raw_monotonic": true, "raw_delta_ms": {"p50": 0.198, "p95": 0.562, "p99": 1.326, "max": 1.524, "mean": 0.255}, "main_arrival_delta_ms": {"p50": 14.990, "p95": 41.467, "p99": 49.020, "max": 50.990, "mean": 17.957}, "rhythm_judge_err_ms": {"p50": 0.228, "p95": 0.513, "p99": 1.230, "max": 1.476}, "max_note_y_err_px": 0.000000}
+  ]
+}

@@ -19,6 +19,19 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-POC-01（PoC-8）：Windows 独立 Raw Input 线程精确时间戳与音游时间链路（分支 `neon/T4-POC-01-poc8-raw-input-timestamps`，基于并指向 `neon/T4-POC-02-poc9-mf-d3d11-video`）
+
+状态：`in progress`（交付 `poc/8-raw-input/` 与 `docs/poc/results/poc-8.md`，仅在 `poc/` 下不进 `src/`；本机 Windows 11 `win-msvc-release` `/W4 /WX` 与 `win-clang-debug` `-Wpedantic -Werror` 编译通过并完成 `SendInput` 注入实测；真实 1000 Hz 硬件键盘抖动与光电/麦克风测量标为 `manual` 留待负责人）。
+
+### 做了什么
+- `poc/8-raw-input/poc8_raw_input.cpp`：实现 `THREAD_PRIORITY_TIME_CRITICAL` 独立 Raw Input 线程（`HWND_MESSAGE` + `RIDEV_INPUTSINK` + `QPC` + 2048 槽无锁 SPSC 环），与主线程前景窗口 `WM_KEYDOWN` 对比 `SendInput`（`VK_F20`，每场景 150 次）注入延迟，并叠加离线音频时钟映射判定仿真与 60/144/240 Hz 音符位置一致性校验；
+- 实测结论（`poc/8-raw-input/data/local_win11.json`、`docs/poc/results/poc-8.md`）：
+  - `smooth_240hz`：Raw Input 线程 P50 **0.259 ms** / P99 **1.239 ms** vs 主线程 P50 **3.003 ms** / P99 **5.208 ms**；
+  - `stalled_30_50ms`（主线程每 3 帧卡顿 30–50 ms）：Raw Input 线程仍保持 P50 **0.198 ms** / P99 **1.326 ms**（0 丢弃、严格单调），主线程飙升至 P50 **14.990 ms** / P99 **49.020 ms** / Max **50.990 ms**；
+  - 离线音频时钟判定误差 P99 **1.23–1.29 ms**（`< 2 ms`），60/144/240 Hz 音符位置误差 `0.000000 px`。
+
+---
+
 ## 2026-12-10 · Neon · T4-POC-02（PoC-9）：Windows Media Foundation + D3D11 NV12 零拷贝硬解、软解回退与设备丢失恢复 + Phase 4 任务书生效同步（分支 `neon/T4-POC-02-poc9-mf-d3d11-video`，基于并指向 `neon/T4-PLAN-01-phase4-taskbook-and-p3-status`）
 
 状态：`in progress`（按审定通过的 `docs/tasks/phase4-taskbook.md` 启动 Phase 4 批次 0：交付 `poc/9-media-video/` 与 `docs/poc/results/poc-9.md`，同步完成 Phase 4 任务书头部改 v1.0 已审定、`TASKS.md` 同步 Phase 4 任务表、`DECISIONS.md` 记一行及 PR #121 已合并状态更新；本机 Windows 11 RTX 4070 + WARP 全部实测通过并零告警编译，GitHub Windows Server CI runner 的 MF 编解码与 WARP 探测步骤已接入 `.github/workflows/ci.yml`，待 CI 实测日志）。

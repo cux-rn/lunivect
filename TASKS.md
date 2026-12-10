@@ -135,7 +135,7 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T4-POC-01 | PoC-8：精确输入时间戳与音游时间链路（Raw Input / HID） | — | not started |
+| T4-POC-01 | PoC-8：精确输入时间戳与音游时间链路（Raw Input / HID） | — | in progress (Neon, 2026-12-10) |
 | T4-POC-02 | PoC-9：Media Foundation + D3D11 NV12 零拷贝硬解、软解回退、设备丢失恢复与 CI runner 能力探测 | — | in progress (Neon, 2026-12-10) |
 | T4-ADR-01 | 修订 `ADR-0008` 转 Accepted（Media 视频后端、软解回退/Linux 基线、CI 测试视频与跨图形 API 零拷贝矩阵） | T4-POC-02 | not started |
 | T4-ADR-02 | `ADR-0017`（LSP JSON-RPC、字幕/资源包与 Game2D 可选扩展依赖选型） | — | not started |
