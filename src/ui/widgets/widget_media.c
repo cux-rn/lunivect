@@ -174,7 +174,8 @@ static void lnv_wm_img_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRe
 
 static const LnvWidgetCallbacks lnv_cb_image_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_wm_img_measure_, NULL,
-    lnv_wm_img_draw_, NULL, NULL, NULL, NULL
+    lnv_wm_img_draw_, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL
 };
 
 /* ==== Canvas (clipped custom Render2D drawing surface, RFC-0011 §6) ========================== */
@@ -197,6 +198,7 @@ static LnvMeasureResult lnv_wm_canvas_measure_(const LnvWidgetSelf *self, LnvCon
 
 static const LnvWidgetCallbacks lnv_cb_canvas_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks), lnv_wm_canvas_init_, NULL, lnv_wm_canvas_measure_, NULL,
+    NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL
 };
 

@@ -222,6 +222,19 @@ static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bo
     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
                                        LNV_UI_DIRTY_SEMANTICS);
 
+    if (new_idx != old_idx) {
+        if (old_idx >= 0) {
+            lnv_uisem_notify_state_(ui, lnv_semantic_id_virtual(tab_h, (uint32_t)old_idx + 1u),
+                                    LNV_SEM_STATE_SELECTED, 0u);
+        }
+        if (new_idx >= 0) {
+            lnv_uisem_notify_state_(ui, lnv_semantic_id_virtual(tab_h, (uint32_t)new_idx + 1u),
+                                    0u, LNV_SEM_STATE_SELECTED);
+        }
+        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(tab_h));
+        if ((n->states & LNV_STATE_FOCUSED) != 0u) lnv_uisem_notify_focus_(ui);
+    }
+
     if (emit_event && new_idx != old_idx) {
         LnvTabChangeEventArgs args;
         args.old_index = old_idx;
@@ -890,6 +903,123 @@ static void lnv_wtab_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
     out->actions |= LNV_SEM_ACTION_SET_VALUE;
 }
 
+static uint32_t lnv_wtab_sem_virtual_children_(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    uint32_t i, wn;
+    if (n == NULL) return 0u;
+    if (out_sub_ids != NULL && max > 0u) {
+        wn = n->child_count < max ? n->child_count : max;
+        for (i = 0u; i < wn; ++i) out_sub_ids[i] = i + 1u;
+    }
+    return n->child_count;
+}
+
+static LnvResult lnv_wtab_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    const LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    const LnvUiTabViewState_ *st = (const LnvUiTabViewState_ *)self->state;
+    uint32_t idx;
+    const LnvUiNode_ *cn;
+    size_t tlen = 0u;
+    const char *title;
+    int32_t eff_sel;
+
+    if (n == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
+    if (sub_id == 0u) {
+        io_info->flags |= st->vertical_bar ? LNV_SEM_FLAG_VERTICAL : LNV_SEM_FLAG_HORIZONTAL;
+        return LNV_OK;
+    }
+
+    idx = sub_id - 1u;
+    if (idx >= n->child_count) return LNV_ERR_NOT_FOUND;
+    cn = lnv_wtab_child_at_(ui, n, idx);
+    if (cn == NULL) return LNV_ERR_NOT_FOUND;
+
+    eff_sel = lnv_wtab_effective_selected_(ui, n);
+    title = lnv_wtab_child_str_(ui, cn, LNV_PROP_TAB_VIEW_TITLE, &tlen);
+
+    io_info->base.role = LNV_ROLE_TAB;
+    io_info->base.name = (tlen > 0u) ? title : "Tab";
+    io_info->set_size = n->child_count;
+    io_info->pos_in_set = idx + 1u;
+    io_info->controls = lnv_semantic_id_node(cn->self_handle);
+    io_info->flags |= st->vertical_bar ? LNV_SEM_FLAG_VERTICAL : LNV_SEM_FLAG_HORIZONTAL;
+    io_info->base.states |= LNV_SEM_STATE_FOCUSABLE;
+    if (lnv_wtab_is_page_disabled_(ui, cn)) {
+        io_info->base.states |= LNV_SEM_STATE_DISABLED;
+    }
+    if ((int32_t)idx == eff_sel) {
+        io_info->base.states |= LNV_SEM_STATE_SELECTED;
+        if ((n->states & LNV_STATE_FOCUSED) != 0u) {
+            io_info->base.states |= LNV_SEM_STATE_FOCUSED;
+        }
+    }
+    io_info->base.actions = LNV_SEM_ACTION_SELECT | LNV_SEM_ACTION_CLICK | LNV_SEM_ACTION_FOCUS;
+    if (n->layout.has_arranged && (size_t)idx < st->slots.count) {
+        LnvRect wb = lnv_node_window_bounds(ui, self->node);
+        const LnvUiTabSlot_ *slot = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, idx);
+        io_info->bounds_dip = lnv_rect(wb.x + slot->rect.x, wb.y + slot->rect.y, slot->rect.w, slot->rect.h);
+    }
+    return LNV_OK;
+}
+
+static LnvResult lnv_wtab_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg)
+{
+    LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    uint32_t idx;
+    const LnvUiNode_ *cn;
+    (void)arg;
+
+    if (sub_id == 0u) return LNV_ERR_UNSUPPORTED;
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    idx = sub_id - 1u;
+    if (idx >= n->child_count) return LNV_ERR_NOT_FOUND;
+    cn = lnv_wtab_child_at_(ui, n, idx);
+    if (cn == NULL) return LNV_ERR_NOT_FOUND;
+    if (lnv_wtab_is_page_disabled_(ui, cn)) return LNV_ERR_PRECONDITION;
+
+    if (action == LNV_SEM_ACTION_SELECT || action == LNV_SEM_ACTION_CLICK) {
+        lnv_wtab_select_index_(ui, self->node, (int32_t)idx, true);
+        return LNV_OK;
+    }
+    if (action == LNV_SEM_ACTION_FOCUS) {
+        lnv_wtab_select_index_(ui, self->node, (int32_t)idx, true);
+        {
+            LnvResult fr = lnv_node_focus(ui, self->node, LNV_FOCUS_PROGRAM);
+            if (fr == LNV_OK) lnv_uisem_notify_focus_(ui);
+            return fr;
+        }
+    }
+    return LNV_ERR_UNSUPPORTED;
+}
+
+static uint32_t lnv_wtab_sem_focused_sub_id_(const LnvWidgetSelf *self)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    int32_t eff;
+    if (n == NULL || n->child_count == 0u) return 0u;
+    eff = lnv_wtab_effective_selected_(self->ui, n);
+    return (eff >= 0 && (uint32_t)eff < n->child_count) ? ((uint32_t)eff + 1u) : 0u;
+}
+
+static uint32_t lnv_wtab_sem_hit_test_sub_id_(const LnvWidgetSelf *self, LnvVec2 local_point)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    const LnvUiTabViewState_ *st = (const LnvUiTabViewState_ *)self->state;
+    uint32_t i, cnt;
+    if (n == NULL || st == NULL) return 0u;
+    if (!lnv_wtab_pt_in_(local_point, st->bar_rect)) return 0u;
+    cnt = n->child_count < (uint32_t)st->slots.count ? n->child_count : (uint32_t)st->slots.count;
+    for (i = 0u; i < cnt; ++i) {
+        const LnvUiTabSlot_ *slot = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, i);
+        if (lnv_wtab_pt_in_(local_point, slot->rect)) return i + 1u;
+    }
+    return 0u;
+}
+
 static const LnvWidgetCallbacks lnv_cb_tab_view_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
     lnv_wtab_init_,
@@ -901,6 +1031,11 @@ static const LnvWidgetCallbacks lnv_cb_tab_view_ = {
     lnv_wtab_semantics_,
     lnv_wtab_on_prop_changed_,
     NULL,
+    lnv_wtab_sem_virtual_children_,
+    lnv_wtab_sem_info_,
+    lnv_wtab_sem_action_,
+    lnv_wtab_sem_focused_sub_id_,
+    lnv_wtab_sem_hit_test_sub_id_,
 };
 
 LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui)

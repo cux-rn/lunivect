@@ -161,6 +161,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TAB_BAR_ALIGNMENT 111u
 #define LNV_PROP_TAB_OVERFLOW 112u
 #define LNV_PROP_TAB_PLACEMENT 113u
+#define LNV_PROP_ACCESSIBLE_LIVE_REGION 114u
 
 /* ==== Built-in widget event IDs ============================================================ */
 

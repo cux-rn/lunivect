@@ -239,10 +239,14 @@ static bool lnv_uiev_node_is_focusable_(const LnvUi *ui, const LnvUiNode_ *n)
 
 static void lnv_uiev_set_managed_state_(LnvUi *ui, LnvUiNode_ *n, LnvStates bits, bool on)
 {
-    LnvStates next = on ? (n->states | bits) : (n->states & ~bits);
-    if (next != n->states) {
+    LnvStates prev = n->states;
+    LnvStates next = on ? (prev | bits) : (prev & ~bits);
+    if (next != prev) {
         n->states = next;
         lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_SEMANTICS);
+        if (((prev ^ next) & (LNV_STATE_DISABLED | LNV_STATE_CHECKED | LNV_STATE_SELECTED | LNV_STATE_INVALID)) != 0u) {
+            lnv_uisem_notify_state_(ui, lnv_semantic_id_node(n->self_handle), prev, next);
+        }
     }
 }
 
@@ -2038,6 +2042,7 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
     }
 
     ui->focused_node = node;
+    lnv_uisem_notify_focus_(ui);
     fa.reason = reason;
 
     if (old_h.id != 0u) {
