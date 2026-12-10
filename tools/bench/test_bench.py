@@ -424,6 +424,62 @@ class SuitesTest(unittest.TestCase):
         ad_metrics = {m["name"]: m for m in suites[1]["metrics"]}
         self.assertEqual(ad_metrics["rt_callback_heap_allocs"]["value"], 0)
 
+    def test_phase4_lsp_g2d_media_suites_validate_against_schema(self):
+        lsp_script = self.dir / "mock_lsp_inc.py"
+        lsp_script.write_text(
+            "import sys, pathlib\n"
+            "csv_p = pathlib.Path(sys.argv[sys.argv.index('--csv') + 1])\n"
+            "csv_p.write_text('edit,edit_ms,open_ms,reused_green_nodes,reused_tokens,diag_bytes\\n'\n"
+            "  '0,3.2,16.5,2480,19200,128\\n1,3.5,16.5,2480,19200,128\\n2,3.1,16.5,2480,19200,128\\n',\n"
+            "  encoding='utf-8')\n"
+            "print('B-LSP-INC ok')\n",
+            encoding="utf-8",
+        )
+        g2d_script = self.dir / "mock_g2d_rhythm.py"
+        g2d_script.write_text(
+            "import sys, pathlib\n"
+            "csv_p = pathlib.Path(sys.argv[sys.argv.index('--csv') + 1])\n"
+            "csv_p.write_text('frame,sim_ms,render_cpu_ms,frame_cpu_ms,gpu_time_ms,batches,instances,alloc_delta\\n'\n"
+            "  '0,0.04,0.18,0.22,0.12,4,96,0\\n1,0.05,0.20,0.25,0.13,4,96,0\\n2,0.04,0.19,0.23,0.11,4,96,0\\n',\n"
+            "  encoding='utf-8')\n"
+            "print('B-G2D-RHYTHM ok')\n",
+            encoding="utf-8",
+        )
+        med_script = self.dir / "mock_media_video.py"
+        med_script.write_text(
+            "import sys, pathlib\n"
+            "csv_p = pathlib.Path(sys.argv[sys.argv.index('--csv') + 1])\n"
+            "csv_p.write_text('phase,sample,value_ms,extra_ms\\n'\n"
+            "  'first_frame,0,4.2,0.0\\nfirst_frame,1,4.0,0.0\\nfirst_frame,2,4.1,0.0\\n'\n"
+            "  'exact_seek,0,1.5,0.0\\nexact_seek,1,1.8,12.5\\nexact_seek,2,1.6,8.0\\n'\n"
+            "  'av_sync,0,0.2,0.0\\nav_sync,1,0.4,33.3\\nav_sync,2,0.3,66.6\\n',\n"
+            "  encoding='utf-8')\n"
+            "print('B-MEDIA-VIDEO ok')\n",
+            encoding="utf-8",
+        )
+        raw_dir = self.dir / "raw_p4"
+        lsp_prog = bench.Program("bench-lsp-inc", pathlib.Path(sys.executable), r"^B-LSP-INC", prefix=[str(lsp_script)])
+        g2d_prog = bench.Program("bench-g2d-rhythm", pathlib.Path(sys.executable), r"^B-G2D-RHYTHM", prefix=[str(g2d_script)])
+        med_prog = bench.Program("bench-media-video", pathlib.Path(sys.executable), r"^B-MEDIA-VIDEO", prefix=[str(med_script)])
+        suites = (
+            bench.suite_lsp_inc(lsp_prog, raw_dir, quick=True)
+            + bench.suite_g2d_rhythm(g2d_prog, raw_dir, quick=True)
+            + bench.suite_media_video(med_prog, raw_dir, quick=True)
+        )
+        report = copy.deepcopy(minimal_report())
+        report["suites"] = suites
+        jsonschema.validate(report, SCHEMA)
+        self.assertEqual([s["id"] for s in suites], ["B-LSP-INC", "B-G2D-RHYTHM", "B-MEDIA-VIDEO"])
+        lsp_m = {m["name"]: m for m in suites[0]["metrics"]}
+        self.assertAlmostEqual(lsp_m["incremental_diag_ms"]["stats"]["p50"], 3.2)
+        g2d_m = {m["name"]: m for m in suites[1]["metrics"]}
+        self.assertEqual(g2d_m["steady_state_heap_allocs"]["value"], 0)
+        self.assertGreater(g2d_m["fps_1pct_low"]["value"], 1000.0)
+        self.assertIn("not_measured", g2d_m["real_240hz_display_present_ms"])
+        med_m = {m["name"]: m for m in suites[2]["metrics"]}
+        self.assertAlmostEqual(med_m["exact_seek_max_pts_error_ms"]["value"], 12.5)
+        self.assertIn("not_measured", med_m["hw_1080p60_h264_1h_sync_p99_ms"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1260,6 +1260,148 @@ def suite_audio_dsp(prog, raw_dir, quick, block_frames=512, sample_rate=48000):
     }]
 
 
+def suite_lsp_inc(prog, raw_dir, quick, lines=10000):
+    edits, warmup = (10, 2) if quick else (50, 5)
+    out_csv = raw_dir / "bench-lsp-inc.csv"
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    args = prog.args("--lines", str(lines), "--warmup", str(warmup), "--edits", str(edits), "--csv", str(out_csv))
+    res = subprocess.run(args, capture_output=True, text=True, timeout=180)
+    if res.returncode != 0 or not out_csv.exists():
+        raise BenchError(f"bench-lsp-inc failed (exit {res.returncode}): {res.stdout[-300:]} {res.stderr[-300:]}")
+    with open(out_csv, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    if not rows:
+        raise BenchError("bench-lsp-inc wrote no samples")
+    raw_rel = f"{raw_dir.name}/bench-lsp-inc.csv"
+    edit_ms = [float(r["edit_ms"]) for r in rows]
+    open_ms = float(rows[0]["open_ms"])
+    reused_green = int(rows[-1]["reused_green_nodes"])
+    reused_tokens = int(rows[-1]["reused_tokens"])
+    return [{
+        "id": "B-LSP-INC",
+        "subject": {"program": "bench-lsp-inc", "path": prog.path.name,
+                    "arguments": ["--lines", str(lines), "--warmup", str(warmup), "--edits", str(edits)]},
+        "method": (f"lnvl-ls incremental single-character textDocument/didChange edits in a {lines}-line .lnvl document "
+                   f"(target <= 20 ms Release), measuring full parse + semantic analysis + publishDiagnostics emission; "
+                   f"{warmup} warm-up + {edits} measured edits"),
+        "metrics": [
+            {"name": "incremental_diag_ms", "unit": "ms", "stats": stats(edit_ms), "raw": raw_rel,
+             "source": f"bench-lsp-inc --csv: didChange -> publishDiagnostics ({lines} lines, target <= 20 ms)"},
+            {"name": "initial_open_diag_ms", "unit": "ms", "value": round(open_ms, 4),
+             "source": f"bench-lsp-inc --csv: initial full textDocument/didOpen ({lines} lines)"},
+            {"name": "last_edit_reused_green_nodes", "unit": "count", "value": reused_green,
+             "source": "LnvlIncrementalStats::cst_reused_green_nodes on last incremental edit"},
+            {"name": "last_edit_reused_tokens", "unit": "count", "value": reused_tokens,
+             "source": "LnvlIncrementalStats::lex_reused_prefix_tokens + lex_reused_suffix_tokens on last incremental edit"},
+        ],
+    }]
+
+
+def suite_g2d_rhythm(prog, raw_dir, quick, width=1280, height=720):
+    frames, warmup = (60, 10) if quick else (1200, 60)
+    out_csv = raw_dir / "bench-g2d-rhythm.csv"
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    args = prog.args("--width", str(width), "--height", str(height),
+                     "--frames", str(frames), "--warmup", str(warmup), "--csv", str(out_csv))
+    res = subprocess.run(args, capture_output=True, text=True, timeout=300)
+    if res.returncode != 0 or not out_csv.exists():
+        raise BenchError(f"bench-g2d-rhythm failed (exit {res.returncode}): {res.stdout[-300:]} {res.stderr[-300:]}")
+    with open(out_csv, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    if not rows:
+        raise BenchError("bench-g2d-rhythm wrote no samples")
+    raw_rel = f"{raw_dir.name}/bench-g2d-rhythm.csv"
+    sim_ms = [float(r["sim_ms"]) for r in rows]
+    ren_ms = [float(r["render_cpu_ms"]) for r in rows]
+    tot_ms = [float(r["frame_cpu_ms"]) for r in rows]
+    gpu_ms = [float(r["gpu_time_ms"]) for r in rows if "gpu_time_ms" in r and float(r["gpu_time_ms"]) >= 0.0]
+    batches = max(int(r["batches"]) for r in rows)
+    instances = max(int(r["instances"]) for r in rows)
+    allocs = sum(int(r["alloc_delta"]) for r in rows)
+    sorted_tot = sorted(tot_ms)
+    top1 = max(1, len(sorted_tot) // 100)
+    mean_slow1 = sum(sorted_tot[-top1:]) / top1
+    fps_1pct_low = round(1000.0 / mean_slow1, 2) if mean_slow1 > 0.0 else 0.0
+    metrics = [
+        {"name": "frame_cpu_ms", "unit": "ms", "stats": stats(tot_ms), "raw": raw_rel,
+         "source": "bench-g2d-rhythm --csv: 240 Hz fixed-step sim + Game2D sprite/particle draw + Render2D/GPU submit"},
+        {"name": "fps_1pct_low", "unit": "fps", "value": fps_1pct_low,
+         "source": "1000 / mean(slowest 1% frame_cpu_ms) across measured offscreen frames"},
+        {"name": "sim_ms", "unit": "ms", "stats": stats(sim_ms), "raw": raw_rel,
+         "source": "bench-g2d-rhythm --csv: lnv_g2d_loop_advance (240 Hz fixed step + 4 particle emitters)"},
+        {"name": "render_cpu_ms", "unit": "ms", "stats": stats(ren_ms), "raw": raw_rel,
+         "source": "bench-g2d-rhythm --csv: lnv_g2d_draw_sprites + lnv_g2d_emitter_draw + lnv_render2d_end"},
+    ]
+    if gpu_ms:
+        metrics.append({"name": "gpu_time_ms", "unit": "ms", "stats": stats(gpu_ms), "raw": raw_rel,
+                        "source": "bench-g2d-rhythm --csv: RHI timestamp queries (lnv_gpu_frame_timing)"})
+    else:
+        metrics.append({"name": "gpu_time_ms",
+                        "not_measured": "RHI timestamp queries unavailable on this device/backend"})
+    metrics += [
+        {"name": "batches", "unit": "count", "value": batches,
+         "source": "max LnvRender2DStats::batches per frame"},
+        {"name": "instances", "unit": "count", "value": instances,
+         "source": "max LnvRender2DStats::instances per frame"},
+        {"name": "steady_state_heap_allocs", "unit": "count", "value": allocs,
+         "source": "LnvTrackingAllocator alloc+realloc delta across all measured frames (target 0)"},
+        {"name": "real_240hz_display_present_ms",
+         "not_measured": "requires physical 240 Hz display + PresentMon manual validation (phase4-taskbook T4-VAL-02)"},
+    ]
+    return [{
+        "id": "B-G2D-RHYTHM",
+        "subject": {"program": "bench-g2d-rhythm", "path": prog.path.name,
+                    "arguments": ["--width", str(width), "--height", str(height),
+                                  "--frames", str(frames), "--warmup", str(warmup)]},
+        "method": (f"Simulated 240 Hz high-density 4-lane rhythm scene (64 simultaneous tap/hold notes, 4 receptors, "
+                   f"4 CPU particle emitters @ ~13.3 bursts/s) on offscreen {width}x{height} RGBA8_UNORM target, "
+                   f"{warmup} warm-up + {frames} measured frames"),
+        "metrics": metrics,
+    }]
+
+
+def suite_media_video(prog, raw_dir, quick):
+    rounds, seeks = (3, 10) if quick else (20, 100)
+    out_csv = raw_dir / "bench-media-video.csv"
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    args = prog.args("--rounds", str(rounds), "--seeks", str(seeks), "--csv", str(out_csv))
+    res = subprocess.run(args, capture_output=True, text=True, timeout=300)
+    if res.returncode != 0 or not out_csv.exists():
+        raise BenchError(f"bench-media-video failed (exit {res.returncode}): {res.stdout[-300:]} {res.stderr[-300:]}")
+    with open(out_csv, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    if not rows:
+        raise BenchError("bench-media-video wrote no samples")
+    raw_rel = f"{raw_dir.name}/bench-media-video.csv"
+    ff_ms = [float(r["value_ms"]) for r in rows if r.get("phase") == "first_frame"]
+    seek_ms = [float(r["value_ms"]) for r in rows if r.get("phase") == "exact_seek"]
+    seek_err = [float(r["extra_ms"]) for r in rows if r.get("phase") == "exact_seek"]
+    sync_ms = [float(r["value_ms"]) for r in rows if r.get("phase") == "av_sync"]
+    metrics = []
+    if ff_ms:
+        metrics.append({"name": "first_frame_ms", "unit": "ms", "stats": stats(ff_ms), "raw": raw_rel,
+                        "source": "bench-media-video --csv: open AV1 fixture -> LnvMediaPlayer decode+upload -> Render2D draw"})
+    if seek_ms:
+        metrics.append({"name": "exact_seek_ms", "unit": "ms", "stats": stats(seek_ms), "raw": raw_rel,
+                        "source": f"bench-media-video --csv: {seeks} deterministic EXACT seeks across GOP=15 AV1 MP4"})
+        metrics.append({"name": "exact_seek_max_pts_error_ms", "unit": "ms", "value": round(max(seek_err), 4),
+                        "source": "max |landed_pts - target_pts| across EXACT seeks (target <= 33.34 ms / 1 frame)"})
+    if sync_ms:
+        metrics.append({"name": "av_sync_error_ms", "unit": "ms", "stats": stats(sync_ms), "raw": raw_rel,
+                        "source": "bench-media-video --csv: |LnvMediaPosition::av_sync_error_ns| during deterministic 60 Hz present"})
+    metrics.append({"name": "hw_1080p60_h264_1h_sync_p99_ms",
+                    "not_measured": "requires 1h physical hardware decode validation (manual, phase4-taskbook T4-MED-02)"})
+    return [{
+        "id": "B-MEDIA-VIDEO",
+        "subject": {"program": "bench-media-video", "path": prog.path.name,
+                    "arguments": ["--rounds", str(rounds), "--seeks", str(seeks)]},
+        "method": (f"Local royalty-free synthetic AV1 fixtures (av1_bt709_8bit_gop15.ivf & av1_bt601_8bit_gop15.mp4, "
+                   f"built-in dav1d 1.5.5 + Render2D YUV shader): {rounds} first-frame opens, {seeks} random EXACT seeks, "
+                   f"and deterministic 60 Hz presentation A/V sync error"),
+        "metrics": metrics,
+    }]
+
+
 # ==== Report ====================================================================================
 
 def device_slug(env):
@@ -1317,7 +1459,7 @@ def main(argv=None):
     ap.add_argument("--sanitize-report", nargs="+", type=pathlib.Path,
                     help="anonymize virtual display adapters in existing report JSON file(s) and re-render .md")
     ap.add_argument("--suites", default="size,start,mem,frames",
-                    help="size,start,mem (with idle),frames,render2d,gallery,list1m,layoutparse,audiodsp")
+                    help="size,start,mem (with idle),frames,render2d,gallery,list1m,layoutparse,audiodsp,lspinc,g2drhythm,mediavideo")
     ap.add_argument("--quick", action="store_true", help="short durations (self-test only)")
     ap.add_argument("--software", action="store_true", help="WARP/lavapipe instead of the hardware GPU")
     ap.add_argument("--presentmon", type=pathlib.Path)
@@ -1328,6 +1470,9 @@ def main(argv=None):
     ap.add_argument("--bench-list-1m", type=pathlib.Path, help="override bench-list-1m path (self-test)")
     ap.add_argument("--bench-layout-parse", type=pathlib.Path, help="override bench-layout-parse path (self-test)")
     ap.add_argument("--bench-audio-dsp", type=pathlib.Path, help="override bench-audio-dsp path (self-test)")
+    ap.add_argument("--bench-lsp-inc", type=pathlib.Path, help="override bench-lsp-inc path (self-test)")
+    ap.add_argument("--bench-g2d-rhythm", type=pathlib.Path, help="override bench-g2d-rhythm path (self-test)")
+    ap.add_argument("--bench-media-video", type=pathlib.Path, help="override bench-media-video path (self-test)")
     ap.add_argument("--list1m-rows", type=int, default=1000000, help="row count for list1m suite (default 1000000)")
     ap.add_argument("--gallery-page", default="overview", help="Gallery page slug for gallery suite (default overview)")
     ap.add_argument("--gallery-width", type=int, default=1920, help="Gallery target width in px (default 1920)")
@@ -1409,6 +1554,27 @@ def main(argv=None):
             print(f"bench: {ad_path} not found (build benchmarks)", file=sys.stderr)
             return 1
         audiodsp_prog = Program("bench-audio-dsp", pathlib.Path(ad_path), r"^B-AUDIO-DSP", [])
+    lspinc_prog = None
+    if "lspinc" in chosen:
+        li_path = a.bench_lsp_inc or build / "benchmarks" / f"bench-lsp-inc{EXE}"
+        if not pathlib.Path(li_path).exists():
+            print(f"bench: {li_path} not found (build benchmarks)", file=sys.stderr)
+            return 1
+        lspinc_prog = Program("bench-lsp-inc", pathlib.Path(li_path), r"^B-LSP-INC", [])
+    g2d_prog = None
+    if "g2drhythm" in chosen:
+        g2_path = a.bench_g2d_rhythm or build / "benchmarks" / f"bench-g2d-rhythm{EXE}"
+        if not pathlib.Path(g2_path).exists():
+            print(f"bench: {g2_path} not found (build benchmarks)", file=sys.stderr)
+            return 1
+        g2d_prog = Program("bench-g2d-rhythm", pathlib.Path(g2_path), r"^B-G2D-RHYTHM", extra)
+    mvid_prog = None
+    if "mediavideo" in chosen:
+        mv_path = a.bench_media_video or build / "benchmarks" / f"bench-media-video{EXE}"
+        if not pathlib.Path(mv_path).exists():
+            print(f"bench: {mv_path} not found (build benchmarks)", file=sys.stderr)
+            return 1
+        mvid_prog = Program("bench-media-video", pathlib.Path(mv_path), r"^B-MEDIA-VIDEO", extra)
     try:
         env = environment(build, psutil, a.keep_process_names)
         if chosen == {"render2d"}:
@@ -1434,6 +1600,15 @@ def main(argv=None):
                           "frames_in_flight": nm("headless (no GPU)"),
                           "window": val("headless, 1280x720 DIP (ListView) / offline", "Phase 3 suite defaults")}
             tag = "list1m" if chosen == {"list1m"} else "phase3"
+        elif chosen <= {"lspinc", "g2drhythm", "mediavideo"}:
+            env["run"] = {"backend": val("D3D11" if os.name == "nt" else ("Metal" if sys.platform == "darwin" else "Vulkan"),
+                                         "default offscreen backend of Phase 4 suites (B-LSP-INC is CPU-only)"),
+                          "rasterizer": val("software (WARP/lavapipe)" if a.software else "hardware", "--software flag"),
+                          "present_mode": nm("offscreen render target / headless LSP (no swapchain)"),
+                          "frames_in_flight": val(2, "LnvGpuDeviceDesc default"),
+                          "window": val("offscreen 1280x720 (B-G2D-RHYTHM) / 128x64 (B-MEDIA-VIDEO) / headless (B-LSP-INC)",
+                                        "Phase 4 suite defaults")}
+            tag = "phase4"
         else:
             env["run"] = {"backend": val("D3D11" if os.name == "nt" else ("Metal" if sys.platform == "darwin" else "Vulkan"),
                                          "the platform default of hello-quad (--backend not given)"),
@@ -1470,6 +1645,12 @@ def main(argv=None):
             suites += suite_layout_parse(layout_prog, raw_dir, a.quick)
         if "audiodsp" in chosen:
             suites += suite_audio_dsp(audiodsp_prog, raw_dir, a.quick)
+        if "lspinc" in chosen:
+            suites += suite_lsp_inc(lspinc_prog, raw_dir, a.quick)
+        if "g2drhythm" in chosen:
+            suites += suite_g2d_rhythm(g2d_prog, raw_dir, a.quick)
+        if "mediavideo" in chosen:
+            suites += suite_media_video(mvid_prog, raw_dir, a.quick)
         report = {"schema_version": 1, "generator": {"tool": "tools/bench/bench.py", "arguments": list(argv or sys.argv[1:]),
                                                      "quick": a.quick},
                   "created_utc": f"{date:%Y-%m-%dT%H:%M:%SZ}", "environment": env, "suites": suites}
