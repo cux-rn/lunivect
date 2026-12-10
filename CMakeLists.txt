@@ -48,6 +48,7 @@ option(LNV_ENABLE_MEDIA "Media module (dr_libs, Ogg/Opus/Vorbis, platform audio 
 option(LNV_MEDIA_CODEC_OPUS "Enable vendored Ogg Opus decoder in Media (ADR-0014, ADR-0015)" ON)
 option(LNV_MEDIA_CODEC_VORBIS "Enable vendored Ogg Vorbis decoder in Media (ADR-0014, ADR-0015)" ON)
 option(LNV_MEDIA_PLATFORM "Enable platform native audio decoders in Media (ADR-0015)" ON)
+option(LNV_ENABLE_GAME2D "Game2D module (fixed loop, input, sprites, tilemap, particles, collision, assets; needs Render2D and Animation)" ON)
 option(LNV_BUILD_EXAMPLES "Build the examples in examples/" ${_lnv_dev})
 option(LNV_BUILD_BENCHMARKS "Build the benchmark programs in benchmarks/" ${_lnv_dev})
 if(LNV_AUDIO_STRETCH AND NOT LNV_ENABLE_AUDIO)
@@ -68,6 +69,10 @@ endif()
 if(LNV_ENABLE_APP AND NOT (LNV_ENABLE_UI AND LNV_ENABLE_PLATFORM))
     message(STATUS "Lunivect: App is off because it needs both UI and Platform")
     set(LNV_ENABLE_APP OFF)
+endif()
+if(LNV_ENABLE_GAME2D AND NOT (LNV_ENABLE_RENDER2D AND LNV_ENABLE_ANIMATION))
+    message(STATUS "Lunivect: Game2D is off because it needs Render2D and Animation")
+    set(LNV_ENABLE_GAME2D OFF)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -123,6 +128,9 @@ endif()
 if(LNV_ENABLE_APP)
     add_subdirectory(src/app)
 endif()
+if(LNV_ENABLE_GAME2D)
+    add_subdirectory(src/game2d)
+endif()
 
 # ---- One shared library with every enabled module (LNV_BUILD_SHARED) --------------------
 # Built from the same sources as the module libraries, with LNV_API exporting the public API and
@@ -131,7 +139,8 @@ if(LNV_BUILD_SHARED)
     add_library(lunivect SHARED ${LNV_CORE_SOURCES} ${LNV_GPU_SOURCES} ${LNV_RENDER2D_SOURCES}
                                 ${LNV_PLATFORM_SOURCES} ${LNV_IMAGE_SOURCES} ${LNV_APP_SOURCES}
                                 ${LNV_TEXT_SOURCES} ${LNV_ANIMATION_SOURCES} ${LNV_AUDIO_SOURCES}
-                                ${LNV_MEDIA_SOURCES} ${LNV_UI_SOURCES} ${LNV_LAYOUT_SOURCES})
+                                ${LNV_MEDIA_SOURCES} ${LNV_UI_SOURCES} ${LNV_LAYOUT_SOURCES}
+                                ${LNV_GAME2D_SOURCES})
     add_library(Lunivect::Lunivect ALIAS lunivect)
     set_target_properties(lunivect PROPERTIES EXPORT_NAME Lunivect OUTPUT_NAME lunivect)
     target_compile_definitions(lunivect PUBLIC LNV_SHARED PRIVATE LNV_BUILDING_LIBRARY)
@@ -173,6 +182,9 @@ if(LNV_BUILD_SHARED)
     endif()
     if(LNV_ENABLE_LAYOUT)
         lnv_layout_setup(lunivect)
+    endif()
+    if(LNV_ENABLE_GAME2D)
+        lnv_game2d_setup(lunivect)
     endif()
     lnv_apply_defaults(lunivect)
     install(TARGETS lunivect EXPORT LunivectTargets
