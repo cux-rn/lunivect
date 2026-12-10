@@ -1,7 +1,7 @@
 # Lunivect Player Demo - Phase 3 validation app (T3-VAL-01)
 # SPDX-License-Identifier: MIT
 
-if(TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND TARGET Lunivect::Media)
+if(TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND TARGET Lunivect::Media AND TARGET Lunivect::Animation)
     set(LNV_PLAYER_LNVL "${CMAKE_CURRENT_SOURCE_DIR}/ui/player.lnvl")
     set(LNV_PLAYER_LNVLB "${CMAKE_CURRENT_BINARY_DIR}/player.lnvlb")
 
@@ -14,9 +14,9 @@ if(TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND TARGET Lunivect::Media
         add_custom_target(lunivect_player_demo_ui_bin DEPENDS "${LNV_PLAYER_LNVLB}")
     endif()
 
-    add_library(lunivect_player_demo_core STATIC player_core.c)
+    add_library(lunivect_player_demo_core STATIC player_core.c osu_importer.c player_bg.c)
     target_include_directories(lunivect_player_demo_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_link_libraries(lunivect_player_demo_core PUBLIC Lunivect::Layout Lunivect::Audio Lunivect::Media)
+    target_link_libraries(lunivect_player_demo_core PUBLIC Lunivect::Layout Lunivect::Audio Lunivect::Media Lunivect::Animation)
     target_compile_definitions(lunivect_player_demo_core PUBLIC
         LNV_PLAYER_DEMO_LNVL_PATH="${LNV_PLAYER_LNVL}"
         LNV_PLAYER_DEMO_LNVLB_PATH="${LNV_PLAYER_LNVLB}")
