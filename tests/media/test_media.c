@@ -1570,7 +1570,7 @@ static void test_media_platform_caps(void)
                 LnvAudioOutputDesc od = lnv_audio_output_desc_default();
                 LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
                 LnvAudioSpec spec;
-                LnvMediaFeederStats fstats;
+                LnvMediaAudioFeederStats fstats;
                 float scratch[2048 * 2];
                 uint32_t spin = 0u;
                 uint64_t pushed_before_seek = 0u;
