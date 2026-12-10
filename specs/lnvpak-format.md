@@ -1,6 +1,6 @@
-# `.lnvpak` v1 Binary Asset Archive Format Specification (Draft)
+# `.lnvpak` v1 Binary Asset Archive Format Specification (Normative)
 
-> Version: v1.0 **Draft** (turns **Normative** upon `RFC-0020` Accepted) · 2026-12-10 · Reference: `RFC-0020`, `ADR-0017` §4 (OQ-3), `T4-RFC-05`, `T4-G2D-01`
+> Version: v1.0 **Normative** · 2026-12-10 · Reference: `RFC-0020` (Accepted), `ADR-0017` §4 (OQ-3), `T4-RFC-05`, `T4-G2D-01`
 > SPDX-License-Identifier: MIT
 
 All multi-byte integers are **Little-Endian**. Decoders **must** parse field-by-field with explicit bounds and overflow checks (`lnv_checked_*`) and must **never** cast or `memcpy` raw input bytes into C structs. All paths are canonical relative UTF-8 strings using `/` separators. Checksums use Castagnoli **CRC32C** (`lnv_crc32c`, polynomial `0x82F63B78`, initial `0xFFFFFFFF`, final XOR `0xFFFFFFFF`, matching `specs/lnvlb-format.md`).
@@ -56,7 +56,7 @@ Placing the TOC and Path Pool at the end of the archive enables single-pass stre
 | `16` | 8 | `u64` | `total_size` | Must equal exact archive byte length; `< 64` → `LNV_ERR_INVALID_DATA`; `> limit` → `LNV_ERR_LIMIT_EXCEEDED` |
 | `24` | 8 | `u64` | `toc_offset` | Must be 8-byte aligned (`(toc_offset & 7) == 0`), `>= 64`, `<= total_size` |
 | `32` | 8 | `u64` | `toc_size` | Overflow-safe `toc_offset + toc_size == total_size`; `toc_size > 64 MiB` → `LNV_ERR_LIMIT_EXCEEDED` |
-| `40` | 8 | `u64` | `path_pool_offset` | Must be 4-byte aligned, `== toc_offset + (u64)entry_count * 48` (exact contiguous layout, padded up to 4 bytes if needed) |
+| `40` | 8 | `u64` | `path_pool_offset` | MUST strictly equal `toc_offset + (u64)entry_count * 48` (naturally 8-byte aligned because `toc_offset` is 8-byte aligned and each TOC entry is 48 bytes; any mismatch → `LNV_ERR_INVALID_DATA`) |
 | `48` | 8 | `u64` | `path_pool_size` | Overflow-safe `path_pool_offset + path_pool_size <= toc_offset + toc_size`; `> 32 MiB` → `LNV_ERR_LIMIT_EXCEEDED` |
 | `56` | 4 | `u32` | `header_crc32c` | Castagnoli CRC32C over header bytes `[0..64)` with bytes `[56..60)` zeroed; mismatch → `LNV_ERR_INVALID_DATA` |
 | `60` | 4 | `u32` | `reserved` | Must equal `0`; non-zero → `LNV_ERR_INVALID_DATA` |
@@ -93,10 +93,12 @@ Every entry path is validated at archive open time (so lookup is guaranteed safe
    - Must NOT contain `//` (empty segment);
    - Must NOT contain `:` in the first segment (rejects Windows drive prefixes such as `C:/foo`);
    - Every `/`-delimited segment must NOT equal `.` or `..`.
-3. **Strict Sort Order & Uniqueness**:
+3. **Case Sensitivity, Strict Sort Order & Uniqueness**:
+   - Paths are **case-sensitive** and compared **bytewise as raw UTF-8 with NO Unicode normalization (no NFC/NFD folding)**.
    - Entries in the TOC table MUST be strictly ascending by `(path_hash, bytewise UTF-8 path)`:
      - For every `i > 0`: `entry[i-1].path_hash < entry[i].path_hash`, OR (`entry[i-1].path_hash == entry[i].path_hash` AND `strcmp(path[i-1], path[i]) < 0`).
    - Duplicate or unsorted entries are rejected at open with `LNV_ERR_INVALID_DATA`.
+   - **Packer case-collision guard**: `LnvPakBuilder` MUST reject adding two entries whose paths differ only in ASCII case (e.g. `UI/Icon.png` and `ui/icon.png`) with `LNV_ERR_INVALID_ARGUMENT`, preventing collisions if an archive is unpacked on case-insensitive filesystems (Windows/macOS).
    - Lookup (`lnv_pak_find`) computes `fnv1a64(canonical_path)` and binary-searches `(path_hash, path)` in O(log N) with zero heap allocation.
 4. **Payload Non-Overlap**:
    - All non-empty payloads (`stored_size > 0`) MUST reside inside `[64, toc_offset)` and MUST NOT overlap one another.
@@ -111,8 +113,12 @@ Every entry path is validated at archive open time (so lookup is guaranteed safe
   2. Read entire TOC + Path Pool (`[toc_offset, total_size)`) and verify `toc_crc32c`;
   3. Validate all `entry_count` TOC records, `path_hash` values, canonical UTF-8 paths, strict sort order, `compression == 0`, and non-overlapping payload bounds.
 - **At Entry Read**:
-  - By default (`verify_crc = true`), reading an entry computes streaming `lnv_crc32c_update` over the payload and compares against `data_crc32c`, returning `LNV_ERR_INVALID_DATA` on mismatch;
-  - Random-access reads through `LnvFileSystem` (`lnv_pak_as_file_system`) verify the full entry CRC on `open_read` (streaming in 64 KiB chunks when backed by OS file I/O) unless the archive was explicitly opened with `LNV_PAK_SKIP_ENTRY_CRC` for trusted local packs.
+  - **Threat-model boundary**: Entry CRC32C is strictly for **corruption detection**, **NOT a security boundary**. Every downstream parser (image, audio, video, `.lnvlb`, charts) MUST independently validate untrusted input and remain safe against malformed or malicious payloads regardless of CRC status. Header and TOC CRCs remain mandatory at archive open time.
+  - **`lnv_pak_read_entry` (full buffer read)**: reads the complete entry into the caller's buffer and verifies `data_crc32c` immediately upon completion (unless `LNV_PAK_SKIP_ENTRY_CRC` was set), returning `LNV_ERR_INVALID_DATA` on mismatch.
+  - **`lnv_pak_as_file_system` (`LnvFileSystem` handle)**:
+    1. `open_read` **MUST NOT** pre-read the entire entry (avoiding multi-hundred-MB stalls for video/audio assets);
+    2. While the handle is read sequentially from byte `0` without seeking (and `LNV_PAK_SKIP_ENTRY_CRC` is not set), each `read` incrementally updates a per-handle running `lnv_crc32c_update`. When the sequential read reaches exact EOF (`offset == unpacked_size`), the handle checks the final CRC against `data_crc32c`: on mismatch, that final `read` returns `LNV_ERR_INVALID_DATA` (with `crc_verified = false`); on match, `crc_verified` becomes `true`;
+    3. Once any non-sequential `seek` occurs on the handle, incremental CRC verification stops immediately for that handle and its status honestly reports `crc_verified = false` (queriable via `lnv_pak_file_crc_verified`).
 
 ---
 

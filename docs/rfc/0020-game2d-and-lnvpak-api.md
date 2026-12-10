@@ -1,8 +1,8 @@
 # RFC-0020: Game2D 核心模块公共 API、Core `lnv_crc32c` 与 `.lnvpak` 资源包规范
 
-- 状态：Proposed
+- 状态：**Accepted（2026-12-10，Claude）**
 - 作者：Neon
-- 审查者：待审（Claude）
+- 审查者：Claude
 - 关联任务 / ADR / RFC：`T4-RFC-05`、`T4-G2D-01`、`T4-VAL-02`、`T4-BENCH-04`；前置规范 `docs/adr/0017-lsp-subtitles-pak-and-game2d-deps.md`（Accepted，PR #133）、`docs/rfc/0018-precise-input-timestamps.md`（Accepted，PR #134）、`specs/lnvpak-format.md`、`docs/multimedia/04-game2d-and-rhythm.md`、`docs/multimedia/01-time-and-clocks.md`、`docs/architecture/04-modules.md`、`docs/architecture/07-memory-and-lifetime.md`、`docs/architecture/08-threading.md`
 
 ---
@@ -23,7 +23,7 @@
    - 输入边沿完整保留操作系统单调时间戳（兼容 `LnvEvent` 与 `RFC-0018` 独立 Raw Input 通道边沿），帧内多边沿不丢失；
    - 收到 `LNV_EVENT_WINDOW_FOCUS_LOST` 时自动释放全部活跃动作，防止切窗卡键。
 
-本 RFC 同步配套独立二进制格式规范 [specs/lnvpak-format.md](../../specs/lnvpak-format.md)，并定义 `include/lunivect/core/text.h` 的 CRC32C 增补与 `include/lunivect/game2d.h` 的完整公共 C17/C++17 API（全部 `@stability experimental`）。
+本 RFC 同步配套独立二进制格式规范 [specs/lnvpak-format.md](../../specs/lnvpak-format.md)（v1.0 Normative），并定义 `include/lunivect/core/text.h` 的 CRC32C 增补、`include/lunivect/core/pak.h` 的通用 `.lnvpak` 资源包接口与 `include/lunivect/game2d.h` 的完整公共 C17/C++17 API（全部 `@stability experimental`）。
 
 ---
 
@@ -32,6 +32,7 @@
 | 子系统 | 本 RFC（Phase 4） | 延后 / 非目标 |
 |---|---|---|
 | Core CRC32C（`include/lunivect/core/text.h`） | `lnv_crc32c`、`lnv_crc32c_update`（Castagnoli `0x82F63B78`，零全局可变状态） | — |
+| Core `.lnvpak` 资源包（`include/lunivect/core/pak.h`） | `LnvPak` 只读加载器 + `LnvFileSystem` 适配器（流式顺序 CRC 校验，不预读）+ `LnvPakBuilder` 写入器 | `.lnvpak` LZ4/Zstd 压缩（v2+ ADR） |
 | 固定步长循环（`LnvG2dLoop`） | 固定步长模拟 + 插值因子 `alpha` + 死亡螺旋钳位，跨 60/144/240 Hz 确定性 | — |
 | 输入状态与动作映射（`LnvG2dInput`） | 消费 `LnvEvent` 与高精度键盘边沿（零 Platform 依赖）；动作多绑定；帧内全部边沿与 OS 时间戳保留；失焦自动释放 | 手柄重映射 UI（留应用层） |
 | Sprite / 图集 / 九宫格 / 帧动画 / 批处理 | `LnvG2dSprite`、`LnvG2dAtlas`、`LnvG2dFrameAnim`、`lnv_g2d_draw_sprites`（视锥剔除 + 稳定排序，稳态零分配） | 自定义 2D 灯光（Phase 6+） |
@@ -39,7 +40,7 @@
 | TileMap（`LnvG2dTileMap`） | 多层网格（≤ 16 层、≤ 4,194,304 格）、脏重建缓存、O(1) 视锥格范围剔除 | Tiled `.tmj` 导入（工具/扩展，运行时无 JSON 解析器） |
 | CPU 粒子发射器（`LnvG2dParticleEmitter`） | 预分配定容粒子池（≤ 65,536）、种子确定性 PRNG、稳态零分配 | GPU 粒子（Phase 6 评估） |
 | 2D 碰撞与均匀网格（`LnvG2dShape` / `LnvG2dSpatialGrid`） | AABB / 圆 / 3–16 顶点凸多边形 SAT（含切触与退化保护）、点/射线/重叠查询、均匀网格宽相位 | 刚体物理求解器（`Box2D v3` 留作未来可选扩展，见 `ADR-0017` OQ-4） |
-| `.lnvpak` 与异步按场景资源管理 | `LnvPak` 只读加载器 + `LnvFileSystem` 适配器 + `LnvPakBuilder` 写入器；`LnvG2dAssets`（`LnvJobExecutor` 异步加载、引用计数、按场景组卸载、分帧 GPU 上传） | `.lnvpak` LZ4/Zstd 压缩（v2+ ADR） |
+| 异步按场景资源管理（`LnvG2dAssets`） | 基于 `LnvJobExecutor` 与 `LnvFileSystem`（含 `.lnvpak`）异步加载、引用计数、按场景组卸载、分帧 GPU 上传 | — |
 | 可选 2D 音效池（`LNV_HAS_AUDIO`） | `LnvG2dSfxPool`（基于 `LnvAudioOutput` 的复音一击音效 + 2D 声像） | — |
 
 ---
@@ -84,14 +85,15 @@ LNV_API uint32_t lnv_crc32c(const void *data, size_t len);
 
 #### 2.1 模块依赖与零链接
 
-- `Lunivect::Game2D` 强依赖 `Lunivect::Render2D`、`Lunivect::Animation`（传递依赖 `GPU`、`Core`），编译期可选依赖 `Lunivect::Audio`（`LNV_HAS_AUDIO`）与 `Lunivect::Image`（见 **OQ-1**）；
+- `Lunivect::Game2D` 强依赖 `Lunivect::Render2D`、`Lunivect::Animation`（传递依赖 `GPU`、`Core`），编译期可选依赖 `Lunivect::Audio`（`LNV_HAS_AUDIO`）与 `Lunivect::Image`（`LNV_HAS_IMAGE`，已在 `ADR-0017` §6 与 `tools/checks/modules.json` 登记）；
 - **不依赖** `Platform`、`UI`、`Layout`、`Media`、`Text`；
+- `LnvPak` 与 `LnvPakBuilder` 归属 **`Lunivect::Core`**（`include/lunivect/core/pak.h`，经 `core.h` 聚合），仅依赖 Core 自有的 `LnvFileSystem` 与 `lnv_crc32c`，纯 UI 应用（如 Opus / `player-demo`）无需链接 `Game2D` 即可挂载 `.lnvpak`；
 - HUD / 菜单由应用层同时链接 `UI` 与 `Game2D`，共享同一 `LnvRender2D` 与 `LnvCanvas`（同一渲染通道顺序绘制游戏层再绘制 HUD 层）；
-- 关闭 `LNV_ENABLE_GAME2D=OFF` 时不构建 `src/game2d/`，CI 链接检查验证零 `lnv_g2d_*` / `lnv_pak_*` 符号。
+- 关闭 `LNV_ENABLE_GAME2D=OFF` 时不构建 `src/game2d/`，CI 链接检查验证零 `lnv_g2d_*` 符号。
 
-#### 2.2 句柄标签分段（更新 `docs/architecture/07-memory-and-lifetime.md` §1，见 OQ-3）
+#### 2.2 句柄标签分段（已登记至 `docs/architecture/07-memory-and-lifetime.md` §1）
 
-为 `Game2D` 分配独占句柄标签段 **`0x80–0x8F`**：
+为 `Game2D` 分配独占句柄标签段 **`0x80–0x8F`**（`LnvPak` / `LnvPakBuilder` 位于 Core 且为不透明指针，不占用句柄标签）：
 
 ```c
 #define LNV_HANDLE_TAG_G2D_ATLAS   0x81u
@@ -510,19 +512,19 @@ LNV_API uint32_t  lnv_g2d_grid_query_ray(const LnvG2dSpatialGrid *grid, LnvVec2 
 
 ### 七、`.lnvpak` 读写器、异步按场景资源管理与可选 2D 音效池
 
-#### 7.1 `.lnvpak` 读写器（严格实现 `specs/lnvpak-format.md`，见 OQ-2）
+#### 7.1 Core `.lnvpak` 读写器（`include/lunivect/core/pak.h`，严格实现 `specs/lnvpak-format.md`）
 
 ```c
 #define LNV_PAK_SKIP_ENTRY_CRC (1u << 0) /* optional for trusted local packs; header & TOC CRC always verified */
 
 typedef struct LnvPakOpenDesc {
     uint32_t size;
-    uint32_t flags;       /* 0 = verify header + TOC + every entry CRC32C on read */
+    uint32_t flags;       /* 0 = verify header + TOC at open, streaming CRC on sequential reads */
     bool     copy_memory; /* open_memory only: true = copy bytes */
 } LnvPakOpenDesc;
 
 typedef struct LnvPakEntryInfo {
-    const char *path;          /* canonical UTF-8, valid until lnv_pak_destroy */
+    const char *path;          /* canonical UTF-8 (case-sensitive), valid until lnv_pak_destroy */
     uint32_t    path_len;
     uint64_t    unpacked_size;
     uint32_t    crc32c;
@@ -540,9 +542,16 @@ LNV_API LnvResult      lnv_pak_entry_info(const LnvPak *pak, uint32_t index, Lnv
 LNV_API LnvResult      lnv_pak_find(const LnvPak *pak, const char *canonical_path, uint32_t *out_index);
 LNV_API LnvResult      lnv_pak_read_entry(const LnvPak *pak, uint32_t index, void *out_buf, size_t buf_size,
                                           size_t *out_bytes_read);
-LNV_API LnvFileSystem *lnv_pak_as_file_system(const LnvPak *pak); /* borrowed read-only LnvFileSystem view */
+LNV_API LnvFileSystem *lnv_pak_as_file_system(const LnvPak *pak); /* borrowed read-only LnvFileSystem view; NO pre-read on open */
 
-/* Builder for tests, apps/rhythm, and asset packing tools */
+/**
+ * Query whether a file handle opened from `lnv_pak_as_file_system(pak)` has completed a full
+ * sequential CRC32C check (`true` only after reaching EOF sequentially without seeking and matching
+ * `data_crc32c`; `false` while mid-stream, after any non-sequential seek, or with SKIP_ENTRY_CRC).
+ */
+LNV_API bool           lnv_pak_file_crc_verified(const LnvFile *file);
+
+/* Builder for tests, apps/rhythm, and asset packing tools (rejects ASCII case collisions with INVALID_ARGUMENT) */
 LNV_API LnvResult lnv_pak_builder_create(LnvContext *ctx, LnvPakBuilder **out_builder);
 LNV_API void      lnv_pak_builder_destroy(LnvPakBuilder *builder);
 LNV_API LnvResult lnv_pak_builder_add_bytes(LnvPakBuilder *builder, const char *canonical_path,
@@ -550,6 +559,10 @@ LNV_API LnvResult lnv_pak_builder_add_bytes(LnvPakBuilder *builder, const char *
 LNV_API LnvResult lnv_pak_builder_write_memory(LnvPakBuilder *builder, uint8_t **out_bytes, size_t *out_size);
 LNV_API LnvResult lnv_pak_builder_write_fs(LnvPakBuilder *builder, LnvFileSystem *fs, const char *path);
 ```
+
+- **条目 CRC 校验语义（`specs/lnvpak-format.md` §6）**：
+  - `lnv_pak_as_file_system` 的 `open_read` **绝不预读整个条目**（避免百 MB 背景视频打开卡顿）；顺序读取期间逐块累加 `lnv_crc32c_update`，到达条目末尾时校验并在不匹配时于最后一次 `read` 返回 `LNV_ERR_INVALID_DATA`；一旦发生非顺序 `seek`，立即停止增量校验并使 `lnv_pak_file_crc_verified(file)` 返回 `false`；
+  - `lnv_pak_read_entry` 整块读入内存并立即校验；条目 CRC 仅用于**损坏检测**，不构成安全边界，所有下游解析器（图片/音频/视频/布局）必须独立抵御恶意输入。
 
 #### 7.2 异步按场景资源管理器（`LnvG2dAssets`）
 
@@ -612,16 +625,13 @@ LNV_API LnvResult lnv_g2d_sfx_play(LnvG2dSfxPool *pool, LnvG2dSfx sfx, float gai
 
 ---
 
-## 待架构决定（供 Claude 审定）
+## 审定决议（2026-12-10，Claude）
 
-- **OQ-1（`modules.json` 是否为 `game2d` 增加可选依赖 `"image"`）**：
-  - **方案 A（推荐）**：在 `tools/checks/modules.json` 为 `game2d` 新增 `"optional": ["audio", "image"]`（与 `text` 的 `"optional": ["image"]` 完全对称），使 `LnvG2dAssets` 在 `LNV_ENABLE_IMAGE=ON` 时可直接在工作线程从 `.lnvpak` 异步解码 PNG/JPEG 并由属主线程上传为 `LnvRender2DImage`，同时保持 `LNV_ENABLE_IMAGE=OFF` 可独立编译；
-  - **方案 B**：不修改 `modules.json`，`LnvG2dAssets` 仅支持原始字节或由调用方注册图片解码回调。
-- **OQ-2（`LnvPak` 归属模块）**：
-  - **方案 A（推荐）**：Phase 4 将 `LnvPak` 放在 `Lunivect::Game2D`（`include/lunivect/game2d.h`），保持 `Lunivect::Core` 精简零膨胀，且只有 `Game2D` 在 Phase 4 消费 `.lnvpak`；
-  - **方案 B**：将 `LnvPak` 放入 `Lunivect::Core`（`include/lunivect/core/pak.h`），使非 Game2D 的纯 UI 应用也可直接挂载 `.lnvpak`。
-- **OQ-3（句柄标签段 `0x80–0x8F` 分配）**：
-  - 确认在 `docs/architecture/07-memory-and-lifetime.md` §1 为 `Game2D` 登记独占标签段 `0x80–0x8F`（`0x81–0x87`）。
-- **OQ-4（可选 `LnvG2dSfxPool` 是否随 `T4-G2D-01` 提供）**：
-  - **方案 A（推荐）**：在 `#if defined(LNV_HAS_AUDIO)` 下提供轻量 `LnvG2dSfxPool`（对应 `04-game2d-and-rhythm.md` §1“音效池、空间化 2D 声像”及 `modules.json` 既有 `optional: ["audio"]`），供 Lunivect Rhythm 打击音效零分配复用；
-  - **方案 B**：不纳入 `game2d.h`，由应用直接管理 `LnvAudioStream` 池。
+1. **OQ-1（`Game2D → Image` 可选依赖边）**：采纳 **方案 A**。`tools/checks/modules.json` 为 `game2d` 新增可选边 `"image"`（`"optional": ["audio", "image"]`，与 `text` 的 `"optional": ["image"]` 对称），已同步补记入 `ADR-0017` §6 与 `DECISIONS.md`。
+2. **OQ-2（`LnvPak` 归属模块）**：采纳 **方案 B**。`LnvPak`（读取器 + `lnv_pak_as_file_system`）与 `LnvPakBuilder` 均放入 **`Lunivect::Core`**（`include/lunivect/core/pak.h`，由 `core.h` 聚合），使纯 UI 应用（如 Opus / `player-demo`）无需链接 `Game2D` 即可挂载 `.lnvpak`；`LnvG2dAssets` 保留在 `Game2D` 并经 `LnvFileSystem` 读取。
+3. **OQ-3（句柄标签段）**：确认 `Game2D` 独占句柄标签段 `0x80–0x8F`（`0x81–0x87`），已登记至 `docs/architecture/07-memory-and-lifetime.md` §1；`LnvPak` 为 Core 不透明指针，不占标签。
+4. **OQ-4（可选 2D 音效池）**：采纳 **方案 A**。在 `#if defined(LNV_HAS_AUDIO)` 下提供 `LnvG2dSfxPool` 供 Rhythm 等零分配复用。
+5. **`.lnvpak` 规范定稿（`specs/lnvpak-format.md` 转 `Normative`）**：
+   - `lnv_pak_as_file_system` 打开条目不预读，顺序读取边读边累加 CRC 并在 EOF 校验（不匹配则末次 `read` 返回 `LNV_ERR_INVALID_DATA`），发生非顺序 `seek` 后停止校验并标记 `crc_verified = false`（`lnv_pak_file_crc_verified`）；条目 CRC 仅用于损坏检测而非安全边界，头与 TOC CRC 打开时强制校验；
+   - 路径按原始 UTF-8 字节区分大小写、不做 Unicode 规范化，打包器对仅 ASCII 大小写不同的路径返回 `LNV_ERR_INVALID_ARGUMENT`；
+   - `path_pool_offset` 必须严格等于 `toc_offset + entry_count * 48`。
