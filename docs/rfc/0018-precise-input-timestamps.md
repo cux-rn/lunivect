@@ -1,8 +1,8 @@
 # RFC-0018: 精确输入时间戳与独立 Raw Input 通道（扩展 RFC-0002）
 
-- 状态：Proposed
+- 状态：Accepted（2026-12-10，Claude）
 - 作者：Neon
-- 审查者：待审（Claude）
+- 审查者：Claude
 - 关联任务 / ADR / PoC：`T4-RFC-03`、`T4-PLAT-04`、`T4-G2D-01`、`T4-VAL-02`；前置规范 `docs/rfc/0002-platform-api.md`、`docs/adr/0004-platform-sdl3-then-native.md`（决策 7）、`docs/poc/results/poc-8.md`、`docs/multimedia/01-time-and-clocks.md`、`docs/multimedia/04-game2d-and-rhythm.md`、`docs/architecture/08-threading.md`
 
 ---
@@ -193,13 +193,15 @@ LNV_API LnvResult lnv_platform_raw_input_inject(LnvPlatform *platform,
    - `lnv_platform_raw_input_enable` 在 `LnvPlatform` 内创建固定 2 的幂 SPSC 环（容量默认 2048、硬上限 16384），通过 `CreateThread` 启动专用线程并尝试设置 `THREAD_PRIORITY_TIME_CRITICAL`（权限受限时静默保留普通优先级并记一条 `LNV_LOG_WARN`，不失败）；
    - 该线程内部创建私有 `HWND_MESSAGE` 消息窗口，并调用 `RegisterRawInputDevices` 注册键盘设备（`usUsagePage = 0x01, usUsage = 0x06`），`hwndTarget = msg_hwnd`；
    - **线程启动同步**：`enable` 通过事件对象同步等待后台线程完成窗口创建与 `RegisterRawInputDevices` 后再返回；若注册失败则清理线程并返回 `LNV_ERR_PLATFORM`。
-2. **前景焦点规则（默认无 `RIDEV_INPUTSINK`，落实 PR #125 审查定案）**：
-   - 当 `desc->flags` **未设** `LNV_RAW_INPUT_BACKGROUND`（默认）：`dwFlags = 0`（不传 `RIDEV_INPUTSINK`），仅在本进程拥有前台窗口时接收 `WM_INPUT`，且处理函数额外核对 `GET_RAWINPUT_CODE_WPARAM(wParam) == RIM_INPUT`；本进程失焦期间不采集其他应用的击键（避免隐私与误触）；
-   - 当 `desc->flags` **显式设置** `LNV_RAW_INPUT_BACKGROUND`：`dwFlags = RIDEV_INPUTSINK`，允许后台接收，并在 `GET_RAWINPUT_CODE_WPARAM(wParam) == RIM_INPUTSINK` 时于事件上置 `LNV_RAW_INPUT_EVENT_BACKGROUND`；
-   - 注：`T4-PLAT-04` 须在 Windows 实测并验证“进程内 SDL3 前景窗口获焦 + 独立线程 `HWND_MESSAGE` 无 `RIDEV_INPUTSINK` 注册”能稳定收到 `WM_INPUT`（以及失焦时不收到）；若某些 Windows 会话策略要求前台窗口线程关联，则记录实测结果并在实现前汇报修订。
-3. **扫描码映射与 OS 连发标记**：
+2. **前景焦点规则与独立线程降级策略（落实 PR #125 与 PR #134 审查定案）**：
+   - 当 `desc->flags` **未设** `LNV_RAW_INPUT_BACKGROUND`（默认仅前台接收）：
+     1. **`T4-PLAT-04` 首步实测**：优先实测 `dwFlags = 0`（不传 `RIDEV_INPUTSINK`）时，独立线程的 `HWND_MESSAGE` 在本进程 SDL3 窗口获焦期间能否稳定收到 `WM_INPUT`（若能收到，同时核对 `GET_RAWINPUT_CODE_WPARAM(wParam) == RIM_INPUT`）；
+     2. **已定案的降级方案**：若 Windows 仅向与前台窗口同线程的注册窗口投递导致 `dwFlags = 0` 在独立线程收不到输入，默认模式改为注册 `RIDEV_INPUTSINK`，并在生产者收到每个 `WM_INPUT` 时调用 `GetForegroundWindow()` 与 `GetWindowThreadProcessId(fg, &pid)` 检查 `pid == GetCurrentProcessId()`——仅当前台窗口属于本进程时才写入 SPSC 环；否则直接丢弃，**不计入 `dropped_count` 也不计入 `received_count`**（隐私语义不变，不采集其他应用击键，代价仅为每事件一次轻量系统调用）；
+   - 当 `desc->flags` **显式设置** `LNV_RAW_INPUT_BACKGROUND`：注册 `RIDEV_INPUTSINK` 且**不做**上述前景进程过滤，在 `GET_RAWINPUT_CODE_WPARAM(wParam) == RIM_INPUTSINK`（或前台窗口不属于本进程）时于事件上置 `LNV_RAW_INPUT_EVENT_BACKGROUND`。
+3. **扫描码映射、OS 连发标记与失焦状态清理**：
    - 将 `RAWKEYBOARD` 的 `MakeCode` + `RI_KEY_E0` / `RI_KEY_E1` 映射至与 `LnvKeyEventData::scancode` 完全一致的 USB HID Usage（`LNV_SCANCODE_*`，包含左右 Shift/Ctrl/Alt/Enter/方向键/功能键）；忽略 `MakeCode == 0xFF`（Win32 合成溢出前缀）；
-   - 生产者线程维护 512 位（64 字节）栈/成员按住位图（零分配）：收到 `PRESSED` 时若对应扫描码已在位图中置位，则在该事件上置 `LNV_RAW_INPUT_EVENT_REPEAT`；收到 `UP`（`RI_KEY_BREAK`）时清除位图；通道失焦重置或 `disable` 时清零位图，防止状态卡住。
+   - 生产者线程维护 512 位（64 字节）按住位图（零分配）：收到 `PRESSED` 时若对应扫描码已在位图中置位，则在该事件上置 `LNV_RAW_INPUT_EVENT_REPEAT`；收到 `UP`（`RI_KEY_BREAK`）时清除位图；
+   - **失去焦点时的按键状态契约**：仅前台接收模式下，窗口切走期间松开的键收不到 UP 事件。因此：① 生产者在检测到失焦（平台线程收到 `LNV_EVENT_WINDOW_FOCUS_LOST` 递增原子失焦代次，或生产者前景进程检查发现非本进程）及 `disable` 时必须立即清零 512 位按住位图，防止切回后误标 `REPEAT`；② 上层消费方（特别是 `Game2D` 输入动作映射，将在 `RFC-0020` 中正式引用本条）必须在收到 `LNV_EVENT_WINDOW_FOCUS_LOST` 时将所有活跃动作置为“已释放”，防止切窗卡键。
 4. **优雅停机**：
    - `lnv_platform_raw_input_disable` 向 `msg_hwnd` 发送 `WM_QUIT`（或自定义退出消息）并 `WaitForSingleObject` 等待线程退出；后台线程在退出前调用 `RegisterRawInputDevices`（`RIDEV_REMOVE`，`hwndTarget = NULL`）并 `DestroyWindow(msg_hwnd)`，确保零窗口泄漏与零线程悬挂。
 
@@ -226,7 +228,7 @@ Windows `RegisterRawInputDevices` 在**同一进程内**对每种 `(usUsagePage,
 | 平台 / 后端 | `caps.supported_devices` | `caps.time_source` | `enable(KEYBOARD)` 行为 | 说明 |
 |---|---|---|---|---|
 | Windows (`sdl3`) | `LNV_RAW_INPUT_KEYBOARD` | `DEDICATED_THREAD` | 启动独立 Raw Input 线程（`QPC`） | 完整高精度实现；`supports_background = true` |
-| Linux / macOS / Android (`sdl3`) | `LNV_RAW_INPUT_KEYBOARD`（见 OQ-1） | `PLATFORM_EVENT` | 在 `poll_event`/`wait_event` 收到键盘事件时镜像写入同一 SPSC 环（采用 SDL3 转换到 `lnv_time_now_ns()` 的事件时间戳） | 降级路径；`supports_background = false`（传 `BACKGROUND` 返回 `LNV_ERR_UNSUPPORTED`）；未来可无缝升级为 Linux `evdev` / macOS `IOHIDManager` 独立线程而不改上层代码 |
+| Linux / macOS / Android (`sdl3`) | `LNV_RAW_INPUT_KEYBOARD` | `PLATFORM_EVENT` | 在 `poll_event`/`wait_event` 收到键盘事件时镜像写入同一 SPSC 环（采用 SDL3 转换到 `lnv_time_now_ns()` 的事件时间戳） | 降级路径；`supports_background = false`（传 `BACKGROUND` 返回 `LNV_ERR_UNSUPPORTED`）；未来可无缝升级为 Linux `evdev` / macOS `IOHIDManager` 独立线程而不改上层代码 |
 | `host` 后端 | `LNV_RAW_INPUT_KEYBOARD` | `HOST_INJECTED` | 分配 SPSC 环，接受 `lnv_platform_raw_input_inject` 写入与 `drain` 读出 | 全平台 CI 确定性测试与 Game2D/Rhythm 离线判定回归统一入口 |
 
 ---
@@ -260,10 +262,9 @@ Windows `RegisterRawInputDevices` 在**同一进程内**对每种 `(usUsagePage,
 
 ---
 
-## 待架构决定（供 Claude 审定）
+## 审定决议（2026-12-10，Claude）
 
-- **OQ-1（非 Windows 平台降级策略）**：在 Phase 4 尚未实现 Linux `evdev` / macOS `IOHIDManager` 独立线程前，Linux / macOS / Android 调用 `lnv_platform_raw_input_enable(..., LNV_RAW_INPUT_KEYBOARD)` 应采用：
-  - **方案 A（推荐）**：成功开启并进入 `LNV_RAW_INPUT_TIME_PLATFORM_EVENT` 降级模式（镜像平台按键事件写入同一 `drain` 环，通过 `caps.time_source` / `stats.time_source` 诚实告知调用方精度等级），让 Game2D / Rhythm 跨平台共用同一消费代码；
-  - **方案 B**：直接返回 `LNV_ERR_UNSUPPORTED`，由上层游戏代码自行双路径回退到 `LNV_EVENT_KEY_DOWN`/`UP`。
-- **OQ-2（`lnv_platform_raw_input_inject` 适用后端）**：确认仅在 `LNV_PLATFORM_BACKEND_HOST` 上允许（`sdl3` 返回 `LNV_ERR_UNSUPPORTED`，Windows `sdl3` 测试走真实 `SendInput`），还是也允许在 `sdl3` 上注入？推荐 **仅 `host` 后端**。
-- **OQ-3（Phase 4 设备位范围）**：Phase 4 是否仅定义 `LNV_RAW_INPUT_KEYBOARD = 0x1u`（不预加永远返回 `UNSUPPORTED` 的 `GAMEPAD` 枚举位，后续需要再增量追加）？推荐 **仅定义 `LNV_RAW_INPUT_KEYBOARD`**。
+1. **OQ-1（非 Windows 平台降级策略）**：采纳 **方案 A**。Linux / macOS / Android 开启 `LNV_RAW_INPUT_KEYBOARD` 时进入 `LNV_RAW_INPUT_TIME_PLATFORM_EVENT` 降级模式并如实上报精度等级，使上层游戏与音游代码保持单一消费路径。
+2. **OQ-2（`lnv_platform_raw_input_inject` 适用后端）**：仅允许在 `LNV_PLATFORM_BACKEND_HOST` 上调用，`sdl3` 后端返回 `LNV_ERR_UNSUPPORTED`。
+3. **OQ-3（Phase 4 设备位范围）**：Phase 4 仅定义 `LNV_RAW_INPUT_KEYBOARD = 0x1u`，不预留空转的 `GAMEPAD` 位。
+4. **独立线程前台过滤降级与失焦状态契约**：`T4-PLAT-04` 首步实测 `dwFlags = 0` 在独立线程 `HWND_MESSAGE` 上能否接收输入；若收不到则默认改为注册 `RIDEV_INPUTSINK` 并在生产者按 `GetForegroundWindow()` 所属进程过滤（非本进程直接丢弃且不计入 `dropped_count`），显式 `LNV_RAW_INPUT_BACKGROUND` 跳过过滤；失焦时生产者清零按住位图、Game2D 在收到 `LNV_EVENT_WINDOW_FOCUS_LOST` 时释放所有动作（供 `RFC-0020` 引用）。

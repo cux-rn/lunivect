@@ -4,15 +4,29 @@
 
 ---
 
-## 2026-12-10 · Neon · T4-RFC-03：`RFC-0018` 草案（精确输入时间戳与独立 Raw Input 通道，扩展 `RFC-0002`，分支 `neon/T4-RFC-03-precise-input-timestamps`，基于并指向 `main`）
+## 2026-12-10 · Neon · T4-RFC-03：`RFC-0018`（精确输入时间戳与独立 Raw Input 通道，扩展 `RFC-0002`，分支 `neon/T4-RFC-03-precise-input-timestamps`，基于并指向 `main`）
 
-状态：`in progress`（纯文档 RFC 草案，状态 `Proposed`，待 Claude 审定 OQ-1–OQ-3；未修改源码与公共头文件）。
+状态：`review`（已按 Claude 对 PR #134 的审查意见写入 OQ-1–OQ-3 定案、独立线程 `RIDEV_INPUTSINK` + `GetForegroundWindow()` 前景进程过滤降级方案及失焦清零/释放动作契约，状态转为 `Accepted` 并记入 `DECISIONS.md`，同步合入 `main`（含 `#130`）；待 Claude 核对后打 `merge-on-green`）。
 
 ### 做了什么
-- 基于已合并的 `PoC-8`（PR #125）、`ADR-0004` 决策 7 与 Claude 在 PR #125 审查留下的两项约束，新增 `docs/rfc/0018-precise-input-timestamps.md`：
-  - 纯增量扩展 `include/lunivect/platform.h`（不改既有 `LnvPlatformCaps` 与 `LnvEvent` ABI）：新增 `LnvPlatformRawInputCaps`、`LnvRawInputDesc`、`LnvRawInputEvent`、`LnvRawInputStats` 及 `lnv_platform_raw_input_{caps,enable,disable,drain,stats,inject}`；
-  - 落实 Claude 在 PR #125 的两项约束：① 强制在 `backend_sdl3.c` 关闭 `SDL_HINT_WINDOWS_RAW_KEYBOARD` 且 Phase 4 不纳原始鼠标，避免 Windows `RegisterRawInputDevices` 进程级单 HWND 顶替冲突，并要求一致性测试验证开关不影响普通键盘/文本/IME；② 默认不传 `RIDEV_INPUTSINK`（仅前景接收），后台接收需显式 `LNV_RAW_INPUT_BACKGROUND` 选项；
-  - 明确 `lnv_time_now_ns()` 单调时钟域、512 位扫描码按住位图 `REPEAT` 标记、固定 2 的幂（默认 2048、上限 16384）无锁 SPSC 环与 drop-newest 溢出统计，提出 OQ-1–OQ-3 供 Claude 审定。
+- 新增并定稿 `docs/rfc/0018-precise-input-timestamps.md`（`Accepted`，2026-12-10 Claude）：
+  - 纯增量扩展 `include/lunivect/platform.h`（不改 `LnvPlatformCaps`/`LnvEvent` ABI）：`LnvPlatformRawInputCaps`、`LnvRawInputDesc`、`LnvRawInputEvent`、`LnvRawInputStats` 及 `lnv_platform_raw_input_{caps,enable,disable,drain,stats,inject}`；
+  - 写入全部定案：OQ-1 非 Windows 降级为 `LNV_RAW_INPUT_TIME_PLATFORM_EVENT`；OQ-2 `inject` 仅限 `host` 后端；OQ-3 Phase 4 仅定义 `LNV_RAW_INPUT_KEYBOARD`；`T4-PLAT-04` 首步实测 `dwFlags = 0` 独立线程，若收不到则注册 `RIDEV_INPUTSINK` 并在生产者按 `GetForegroundWindow()` 所属进程过滤（非本进程直接丢弃且不计入 `dropped_count`）；失焦时生产者清零按住位图、Game2D 在 `FOCUS_LOST` 释放所有动作（供 `RFC-0020` 引用）。
+
+---
+
+## 2026-12-10 · Neon · T3-LAY-05：修复 Layout v1 格式化器不幂等缺陷（KI-054，分支 `neon/T3-LAY-05-fix-formatter-idempotence`，基于并指向 `main`）
+
+状态：`in progress`（修复 PR #122 `Fuzz smoke` 捕获的 `fuzz_layout_syntax` 性质 3 格式化器不幂等问题 `KI-054`；先入库 231 B 崩溃样本与最小化单测确认修复前双双失败，修复后本机 `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 均 8/8 语法单测 + 11/11 corpus 回放全绿；Linux/macOS/Android 与 `Fuzz smoke` 待 CI）。
+
+### 做了什么
+- **回归样本与测试**：
+  - 将 PR #122 run `48450595582` 崩溃输入入库为 `tests/fuzz/corpus/layout_syntax/crash_fmt_comment_eq.bin`；
+  - `tests/layout/test_layout_syntax.c` 新增 `layout.syntax.formatter_comment_between_eq_and_value`（覆盖 `=` 与表/内建嵌套表/节点之间夹行注释、长注释、`=  --` 双空格检查及 60 字节单行阈值紧/松空白输入），修复前 10 项断言失败、replay `exit=3`。
+- **修复 `src/layout/syntax/lnvl_format.c`**：
+  - `lnvl_fmt_emit_table_` 改用 AST 不变量 `lnvl_green_is_complex_table_item_`（递归检测 `LNVL_CST_INTRINSIC` / `LNVL_CST_FIELD` 内的嵌套表、节点与注释）和去 trivia 规范长度 `lnvl_green_canonical_len_`，消除输入空白/缩进导致的第一遍与第二遍单行/多行翻转；
+  - 新增 `lnvl_fmt_space_if_needed_`、`after_long_comment` 标记与惰性行首缩进，消除 `"=  --"` 双空格、长注释尾随空格与连续行注释缩进漂移；
+- **登记 `KNOWN_ISSUES.md`**：新增 `KI-054` 并标为已解决。
 
 ---
 
