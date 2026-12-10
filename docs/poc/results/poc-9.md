@@ -13,7 +13,7 @@
   - 硬件适配器：`NVIDIA GeForce RTX 4070 Laptop GPU`（D3D11 11.1）
   - 软件适配器：`Microsoft Basic Render Driver`（D3D11 WARP）
   - 构建：`win-msvc-release`（MSVC 19.44，`/W4 /WX`）
-- **GitHub Windows Server CI runner（`windows-latest`，CI run `48448355719` / job `148817834701`，`win-msvc-release`）**：已通过 `.github/workflows/ci.yml` 中 `PoC-9 Windows CI runner MF codec & WARP probe`（`poc9_mf_video.exe --ci-probe`）完成实测，详见 §2 与 §3–§4。
+- **GitHub Windows Server CI runner（`windows-latest`，CI run `48448355719` / job `148817834701`，`win-msvc-release`）**：已通过临时 CI 步骤（`poc9_mf_video.exe --ci-probe`，实测后已从 `.github/workflows/ci.yml` 移除）完成实测，详见 §2 与 §3–§4。
 
 ---
 
