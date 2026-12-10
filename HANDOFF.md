@@ -103,6 +103,17 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-RFC-03：`RFC-0018`（精确输入时间戳与独立 Raw Input 通道，扩展 `RFC-0002`，分支 `neon/T4-RFC-03-precise-input-timestamps`，基于并指向 `main`）
+
+状态：`review`（已按 Claude 对 PR #134 的审查意见写入 OQ-1–OQ-3 定案、独立线程 `RIDEV_INPUTSINK` + `GetForegroundWindow()` 前景进程过滤降级方案及失焦清零/释放动作契约，状态转为 `Accepted` 并记入 `DECISIONS.md`，同步合入 `main`（含 `#130`）；待 Claude 核对后打 `merge-on-green`）。
+
+### 做了什么
+- 新增并定稿 `docs/rfc/0018-precise-input-timestamps.md`（`Accepted`，2026-12-10 Claude）：
+  - 纯增量扩展 `include/lunivect/platform.h`（不改 `LnvPlatformCaps`/`LnvEvent` ABI）：`LnvPlatformRawInputCaps`、`LnvRawInputDesc`、`LnvRawInputEvent`、`LnvRawInputStats` 及 `lnv_platform_raw_input_{caps,enable,disable,drain,stats,inject}`；
+  - 写入全部定案：OQ-1 非 Windows 降级为 `LNV_RAW_INPUT_TIME_PLATFORM_EVENT`；OQ-2 `inject` 仅限 `host` 后端；OQ-3 Phase 4 仅定义 `LNV_RAW_INPUT_KEYBOARD`；`T4-PLAT-04` 首步实测 `dwFlags = 0` 独立线程，若收不到则注册 `RIDEV_INPUTSINK` 并在生产者按 `GetForegroundWindow()` 所属进程过滤（非本进程直接丢弃且不计入 `dropped_count`）；失焦时生产者清零按住位图、Game2D 在 `FOCUS_LOST` 释放所有动作（供 `RFC-0020` 引用）。
+
+---
+
 ## 2026-12-10 · Neon · T4-ANIM-02：Animation 时间线 / Storyboard 多轨道编排与标记事件实现（分支 `neon/T4-ANIM-02-animation-timeline`，基于并指向 `main`）
 
 状态：`implemented (untested on Linux/macOS/Android)`（按已接受的 `RFC-0016` 实现 `LnvStoryboardBuilder`、`LnvStoryboard` 与 `LnvTimeline` 全量公共 API，零新增模块依赖；本机 Windows `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 均 14/14 动画+时间线测试与 `cpp.headers`（C++17）全绿，`lunivect.dll` 导出全部 28 个新增 `LNV_API` 符号；Linux/macOS/Android、TSan 与 `shared.exports` 待 CI 验证）。

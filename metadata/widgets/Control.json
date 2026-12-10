@@ -20,6 +20,7 @@
     { "name": "fontSize", "type": "Float", "default": 14.0, "min": 1.0, "max": 512.0, "affects": ["measure", "render"], "inherits": true, "bindable": true, "animatable": true, "doc": "Inherited font size in DIP." },
     { "name": "fontWeight", "type": "Int32", "default": 400, "min": 100, "max": 900, "affects": ["measure", "render"], "inherits": true, "bindable": true, "doc": "Inherited font weight (100..900)." },
     { "name": "fontStyle", "type": "Enum", "default": "normal", "values": ["normal", "italic", "oblique"], "affects": ["measure", "render"], "inherits": true, "bindable": true, "doc": "Inherited font style." },
-    { "name": "lang", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "inherits": true, "bindable": true, "doc": "Inherited BCP-47 language tag." }
+    { "name": "lang", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "inherits": true, "bindable": true, "doc": "Inherited BCP-47 language tag." },
+    { "name": "accessibleLiveRegion", "type": "Enum", "default": "off", "values": ["off", "polite", "assertive"], "affects": ["semantics"], "bindable": true, "doc": "Accessibility live-region politeness for dynamic content updates (RFC-0017 §2.5)." }
   ]
 }

@@ -139,6 +139,7 @@ static void lnv_uitree_mark_destroying_rec_(LnvUi *ui, LnvUiNode_ *n)
         LnvNode next = {0u};
         if (cn != NULL) {
             next = cn->next_sibling;
+            lnv_uisem_notify_node_destroyed_(ui, cn, n->self_handle);
             lnv_uitree_mark_destroying_rec_(ui, cn);
         }
         child = next;
@@ -438,6 +439,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     if (r == LNV_OK) r = lnv_uiev_init_(ui);
     if (r == LNV_OK) r = lnv_uibind_init_(ui);
     if (r == LNV_OK) r = lnv_uipop_init_(ui);
+    if (r == LNV_OK) r = lnv_uisem_init_(ui);
     if (r == LNV_OK) {
         if (d.theme != NULL) {
             lnv_theme_retain(d.theme);
@@ -451,6 +453,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         r = root_cls != NULL ? lnv_uitree_create_node_(ui, root_cls, true, &ui->root) : LNV_ERR_NOT_FOUND;
     }
     if (r != LNV_OK) {
+        lnv_uisem_destroy_(ui);
         lnv_uipop_destroy_(ui);
         lnv_uibind_destroy_(ui);
         lnv_uiev_destroy_(ui);
@@ -504,6 +507,10 @@ void lnv_ui_destroy(LnvUi *ui)
     ctx = ui->ctx;
     alloc = ui->alloc;
 
+    /* Clear semantic observer first so node teardown never invokes callbacks (RFC-0017 §3.2). */
+    ui->sem_observer = NULL;
+    ui->sem_observer_user = NULL;
+
     /* Destroy animation driver first so no callbacks fire during node teardown. */
     lnv_uianim_destroy_(ui);
 
@@ -525,6 +532,7 @@ void lnv_ui_destroy(LnvUi *ui)
         lnv_uitree_reclaim_rec_(ui, n->self_handle);
     }
 
+    lnv_uisem_destroy_(ui);
     lnv_uipop_destroy_(ui);
     lnv_uibind_destroy_(ui);
     lnv_uiev_destroy_(ui);
@@ -676,6 +684,11 @@ LnvResult lnv_ui_update(LnvUi *ui)
         lnv_uistyle_gc_(ui);
     }
 
+    /* 7. Deliver batched incremental semantic change events once layout/style/focus settled (RFC-0017 §3.2). */
+    if (r == LNV_OK) {
+        lnv_uisem_flush_(ui);
+    }
+
     if (r == LNV_OK) {
         ui->tree_dirty = 0u;
     }
@@ -694,7 +707,8 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
 
     has_posted = lnv_atomic_load_u32(&ui->post_count, LNV_ORDER_ACQUIRE) != 0u;
 
-    if (ui->tree_dirty != 0u || has_posted || lnv_uibind_needs_frame_(ui) || lnv_w_list_view_needs_frame_(ui)) {
+    if (ui->tree_dirty != 0u || has_posted || lnv_uibind_needs_frame_(ui) || lnv_w_list_view_needs_frame_(ui) ||
+        lnv_uisem_needs_frame_(ui)) {
         return true;
     }
     if (lnv_uiev_needs_frame_(ui, &deadline)) return true;
@@ -818,6 +832,7 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
     }
     {
         LnvNode old_parent = n->parent;
+        lnv_uisem_notify_node_destroyed_(ui, n, old_parent);
         lnv_uitree_unlink_(ui, n);
         lnv_uiev_on_node_detach_(ui, n, old_parent);
     }
@@ -890,6 +905,7 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
         lnv_uitree_unlink_(ui, cn);
         if (old_parent.id != 0u && old_parent.id != parent.id) {
             lnv_uiev_on_node_detach_(ui, cn, old_parent);
+            lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(old_parent));
         }
     }
     cn->parent = parent;
@@ -918,6 +934,7 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
     if (cn->layout_cache.z_index != 0) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
     lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
     lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(parent));
     return LNV_OK;
 }
 
@@ -931,6 +948,7 @@ LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
         LnvNode old_parent = cn->parent;
         lnv_uitree_unlink_(ui, cn);
         lnv_uiev_on_node_detach_(ui, cn, old_parent);
+        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(old_parent));
     }
     cn->parent = parent;
     cn->prev_sibling = pn->last_child;
@@ -946,6 +964,7 @@ LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
     if (cn->layout_cache.z_index != 0) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
     cn->dirty |= (uint16_t)(LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                             LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(parent));
     return LNV_OK;
 }
 
@@ -955,6 +974,7 @@ void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child)
     LnvNode old_parent;
     if (cn == NULL || cn->parent.id == 0u) return;
     old_parent = cn->parent;
+    lnv_uisem_notify_node_destroyed_(ui, cn, old_parent);
     lnv_uitree_unlink_(ui, cn);
     lnv_uiev_on_node_detach_(ui, cn, old_parent);
 }
@@ -1030,6 +1050,9 @@ LnvResult lnv_node_detach(LnvUi *ui, LnvNode node)
     }
     {
         LnvNode old_parent = n->parent;
+        if (old_parent.id != 0u) {
+            lnv_uisem_notify_node_destroyed_(ui, n, old_parent);
+        }
         lnv_uitree_unlink_(ui, n);
         lnv_uiev_on_node_detach_(ui, n, old_parent);
     }

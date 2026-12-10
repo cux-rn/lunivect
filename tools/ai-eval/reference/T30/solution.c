@@ -12,7 +12,7 @@ LnvResult pump_memory_wav_with_meta(LnvContext *ctx, const void *wav_data, size_
     LnvMediaAudioFeederDesc fd;
     LnvMediaMetadata *meta = NULL;
     LnvMediaMetadataView view;
-    LnvMediaFeederStats stats;
+    LnvMediaAudioFeederStats stats;
     LnvAudioEngine *eng = NULL;
     LnvAudioOutput *out = NULL;
     LnvAudioStream st = {0u};

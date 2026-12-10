@@ -228,6 +228,7 @@ static void lnv_uipop_close_idx_(LnvUi *ui, size_t idx, LnvPopupCloseReason reas
 
     cn = lnv_ui_get_node_(ui, pe.content);
     if (cn != NULL) {
+        lnv_uisem_notify_node_destroyed_(ui, cn, ui->root);
         cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_POPUP_ROOT);
         lnv_uiev_on_node_detach_(ui, cn, none);
     }
@@ -363,6 +364,7 @@ LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_p
     cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_POPUP_ROOT;
     lnv_uistyle_mark_subtree_dirty_(ui, desc->content);
     lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
+    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(ui->root));
 
     /* Modal popup takes focus into its scope unless NO_FOCUS is set (RFC-0011 §10). */
     if ((desc->flags & LNV_POPUP_MODAL) != 0u && (desc->flags & LNV_POPUP_NO_FOCUS) == 0u) {
