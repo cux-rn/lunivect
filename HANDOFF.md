@@ -4,6 +4,80 @@
 
 ---
 
+## 2026-12-10 · Neon · T3-LAY-05：修复 Layout v1 格式化器不幂等缺陷（KI-054，分支 `neon/T3-LAY-05-fix-formatter-idempotence`，基于并指向 `main`）
+
+状态：`in progress`（修复 PR #122 `Fuzz smoke` 捕获的 `fuzz_layout_syntax` 性质 3 格式化器不幂等问题 `KI-054`；先入库 231 B 崩溃样本与最小化单测确认修复前双双失败，修复后本机 `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 均 8/8 语法单测 + 11/11 corpus 回放全绿；Linux/macOS/Android 与 `Fuzz smoke` 待 CI）。
+
+### 做了什么
+- **回归样本与测试**：
+  - 将 PR #122 run `48450595582` 崩溃输入入库为 `tests/fuzz/corpus/layout_syntax/crash_fmt_comment_eq.bin`；
+  - `tests/layout/test_layout_syntax.c` 新增 `layout.syntax.formatter_comment_between_eq_and_value`（覆盖 `=` 与表/内建嵌套表/节点之间夹行注释、长注释、`=  --` 双空格检查及 60 字节单行阈值紧/松空白输入），修复前 10 项断言失败、replay `exit=3`。
+- **修复 `src/layout/syntax/lnvl_format.c`**：
+  - `lnvl_fmt_emit_table_` 改用 AST 不变量 `lnvl_green_is_complex_table_item_`（递归检测 `LNVL_CST_INTRINSIC` / `LNVL_CST_FIELD` 内的嵌套表、节点与注释）和去 trivia 规范长度 `lnvl_green_canonical_len_`，消除输入空白/缩进导致的第一遍与第二遍单行/多行翻转；
+  - 新增 `lnvl_fmt_space_if_needed_`、`after_long_comment` 标记与惰性行首缩进，消除 `"=  --"` 双空格、长注释尾随空格与连续行注释缩进漂移；
+- **登记 `KNOWN_ISSUES.md`**：新增 `KI-054` 并标为已解决。
+
+---
+
+## 2026-12-10 · Neon · T4-RFC-01：`RFC-0016`（Animation 时间线 / Storyboard 公共 API 草案，分支 `neon/T4-RFC-01-animation-timeline`，基于并指向 `neon/T4-POC-01-poc8-raw-input-timestamps`）
+
+状态：`in progress`（纯文档 RFC 草案，状态 `Proposed`，已按 Claude 在 PR #126 审查意见的 OQ-1–OQ-3 定案与 3+1 项规范缺口完成修订，待 Claude 复审通过后转为 `Accepted` 并记入 `DECISIONS.md`；未编写实现代码）。
+
+### 做了什么
+- 新增并修订 `docs/rfc/0016-animation-timeline-api.md`（扩展 `RFC-0010`）：
+  - 定义 `LnvStoryboardBuilder`（可变构建器，`[any-thread]` 单实例同步，跨属主线程要求线程安全 `LnvAllocator`）→ `LnvStoryboard`（不可变原子引用计数资产，`[any-thread]` 无锁只读与无状态采样 `lnv_storyboard_sample_track`）→ `LnvTimeline`（`LnvAnimDriver` 内生成式句柄，`LNV_HANDLE_TAG_TIMELINE = 0x72u`，`[owner-thread]`）；
+  - 精确定义串行/并行嵌套分组、偏移、`min_duration_ns`、循环/反向/往返、`fill_mode`、局部速率、无限子节点约束、窗口末端迭代下标钳位（含 ±1 ns 边界测试）与按解析后 `(target_id, prop_id)` 预计算的双阶段无闪烁轨道仲裁；
+  - 写入 OQ-1–OQ-3 定案与规范补齐：
+    - OQ-1：单步跨循环超 1 周期时跳过中间完整周期、仅触发最后一轮并置 `LNV_TIMELINE_MARKER_COALESCED`，经合并仍超 256 条时保留时间上**最新**的 256 条并在首条事件置 `LNV_TIMELINE_MARKER_TRUNCATED` 与总 `dropped_count`；
+    - OQ-2：`reduced_motion` 下非 `ESSENTIAL` 有限时间线直达终态前按时间序触发全部剩余标记（受 OQ-1 约束）再 `on_complete`；
+    - OQ-3：新增 `LNV_TIMELINE_EXTERNAL_SYNC` 标志显式隔离 `lnv_timeline_sync_clock`（不参与 `step_clock` / `is_active` / `next_deadline_ns`）；
+    - 补齐 `ABSOLUTE_CLOCK` 下 `lnv_timeline_set_speed` 的精确重锚公式与后续 `generation` 跳变语义。
+
+---
+
+## 2026-12-10 · Neon · T4-POC-01（PoC-8）：Windows 独立 Raw Input 线程精确时间戳与音游时间链路（分支 `neon/T4-POC-01-poc8-raw-input-timestamps`，基于并指向 `neon/T4-POC-02-poc9-mf-d3d11-video`）
+
+状态：`in progress`（交付 `poc/8-raw-input/` 与 `docs/poc/results/poc-8.md`，仅在 `poc/` 下不进 `src/`；本机 Windows 11 `win-msvc-release` `/W4 /WX` 与 `win-clang-debug` `-Wpedantic -Werror` 编译通过并完成 `SendInput` 注入实测；真实 1000 Hz 硬件键盘抖动与光电/麦克风测量标为 `manual` 留待负责人）。
+
+### 做了什么
+- `poc/8-raw-input/poc8_raw_input.cpp`：实现 `THREAD_PRIORITY_TIME_CRITICAL` 独立 Raw Input 线程（`HWND_MESSAGE` + `RIDEV_INPUTSINK` + `QPC` + 2048 槽无锁 SPSC 环），与主线程前景窗口 `WM_KEYDOWN` 对比 `SendInput`（`VK_F20`，每场景 150 次）注入延迟，并叠加离线音频时钟映射判定仿真与 60/144/240 Hz 音符位置一致性校验；
+- 实测结论（`poc/8-raw-input/data/local_win11.json`、`docs/poc/results/poc-8.md`）：
+  - `smooth_240hz`：Raw Input 线程 P50 **0.259 ms** / P99 **1.239 ms** vs 主线程 P50 **3.003 ms** / P99 **5.208 ms**；
+  - `stalled_30_50ms`（主线程每 3 帧卡顿 30–50 ms）：Raw Input 线程仍保持 P50 **0.198 ms** / P99 **1.326 ms**（0 丢弃、严格单调），主线程飙升至 P50 **14.990 ms** / P99 **49.020 ms** / Max **50.990 ms**；
+  - 离线音频时钟判定误差 P99 **1.23–1.29 ms**（`< 2 ms`），60/144/240 Hz 音符位置误差 `0.000000 px`。
+
+---
+
+## 2026-12-10 · Neon · T4-POC-02（PoC-9）：Windows Media Foundation + D3D11 NV12 零拷贝硬解、软解回退与设备丢失恢复 + Phase 4 任务书生效同步（分支 `neon/T4-POC-02-poc9-mf-d3d11-video`，基于并指向 `neon/T4-PLAN-01-phase4-taskbook-and-p3-status`）
+
+状态：`in progress`（按审定通过的 `docs/tasks/phase4-taskbook.md` 启动 Phase 4 批次 0：交付 `poc/9-media-video/` 与 `docs/poc/results/poc-9.md`，同步完成 Phase 4 任务书头部改 v1.0 已审定、`TASKS.md` 同步 Phase 4 任务表、`DECISIONS.md` 记一行及 PR #121 已合并状态更新；本机 Windows 11 RTX 4070 + WARP 全部实测通过并零告警编译，GitHub Windows Server CI runner 的 MF 编解码与 WARP 探测步骤已接入 `.github/workflows/ci.yml`，待 CI 实测日志）。
+
+### 做了什么
+- **PoC-9（`poc/9-media-video/`、`docs/poc/results/poc-9.md`、`CMakeLists.txt`、`.github/workflows/ci.yml`）**：
+  - `poc9_mf_video.cpp`（不进入 `src/`）：① `MFTEnumEx` 枚举 H.264/HEVC/VP9/AV1/MJPEG/WMV3/MP4V 软/硬解码与编码 MFT；② 使用 MF 自带 `IMFSinkWriter` 现场合成 1280×720@60 fps 120 帧 BT.709 有限范围四色条 MP4（零外部素材）；③ D3D11 + `IMFDXGIDeviceManager` NV12 零拷贝解码 → GPU 显存内 `CopySubresourceRegion` 到 1 切片 `DXGI_FORMAT_NV12`（`D3D11_BIND_SHADER_RESOURCE`）→ R8/R8G8 双 SRV BT.709 片段着色器渲染与色差/Seek 校验；④ 禁用 DXVA 软解回退对照；⑤ D3D11On12 + `ID3D12Device5::RemoveDevice()` 真实 `DXGI_ERROR_DEVICE_REMOVED`（`0x887A0005`）检测与全链路重建续播；
+  - 本机实测（Windows 11 + RTX 4070 + WARP，`poc/9-media-video/data/local_win11.json`）：
+    - MF DXVA 解码池输出 `ArraySize=9, BindFlags=0x600`（RTX 4070）/ `ArraySize=1, BindFlags=0x400`（WARP），**均不含 `D3D11_BIND_SHADER_RESOURCE`**，证实必须 GPU 内 `CopySubresourceRegion` 至 1 切片复用 NV12 SRV 纹理；
+    - RTX 4070 `hw_d3d11_mgr` 打开→首帧 P50 **5.05 ms**（P95 6.02 ms）、单帧 P50 **0.13 ms**、色差 ≤ 2/255、20 次 Seek 最大 PTS 误差 0.01 ms；软解回退 P50 **10.27 ms** / **0.38 ms**；WARP + D3D Manager **10.32 ms** / **0.21 ms**；D3D11On12 真实设备丢失恢复耗时 **48.63 ms** 且恢复后色差校验通过；
+  - `.github/workflows/ci.yml` 在 `win-msvc-release` 增设 `PoC-9 Windows CI runner MF codec & WARP probe`（`--ci-probe`）打印 Windows Server runner 实际可用编解码器与 WARP 解码状态。
+- **Phase 4 首个 PR 同步文档**：
+  - `docs/tasks/phase4-taskbook.md` 头部改为 `v1.0 已审定（2026-12-10，Claude）`；`TASKS.md` 同步完整 Phase 4 20 项任务表并将 PR #121 标为已合并；`DECISIONS.md` 补记 Phase 4 任务书审定记录；`PROJECT_STATUS.md` 与 `docs/status/feature-matrix.md` 同步 PR #121 已合并事实（PR #122 仍标 `merge-on-green`）。
+
+---
+
+## 2026-12-10 · Neon · Phase 4 任务书草稿与 Phase 3 状态文档更新（分支 `neon/T4-PLAN-01-phase4-taskbook-and-p3-status`，基于并指向 `main`）
+
+状态：`in progress`（纯文档 PR：按 `ROADMAP.md` 与 `phase3-taskbook.md` 格式起草 `docs/tasks/phase4-taskbook.md` 草稿待 Claude 审定，并同步更新 `TASKS.md`、`PROJECT_STATUS.md`、`docs/status/feature-matrix.md` 反映截至 PR #120 已合并至 `main` 的真实状态，所有需负责人验收项标为 `blocked (待负责人验收)`；PR #121 与 #122 当前处于 `merge-on-green` 待 CI 自动合并，未提前写成已合并）。
+
+### 做了什么
+- **新增 `docs/tasks/phase4-taskbook.md`（v0.1 草稿，待 Claude 审定；已按 PR #123 全部 5 条审查意见 + `.lnvpak` 规范修订）**：
+  - 按 `phase3-taskbook.md` 结构覆盖 `ROADMAP.md` Phase 4 全部条目与 DoD：Animation 时间线（`T4-ANIM-02`）、Windows 无障碍 UIA（`T4-A11Y-01`，PR 1 先验证 Windows CI 上 `IUIAutomation` 客户端测试可行性，不通则切换进程内直接测 Provider）、Layout v1 LSP `lnvl-ls`（`T4-LSP-01`，20 ms 目标移至 `T4-BENCH-04` 本机 Release 报告、CI 仅留非 sanitizer Release 宽松防退化上限 ≤ 200 ms）、精确输入时间戳 Raw Input/HID（`T4-PLAT-04`）、Media 视频拆分为三任务（`T4-MED-02` Windows MF/D3D11 + `LnvMediaPlayer` 且去掉对 `ANIM-02` 依赖、`T4-MED-03` 字幕 + `VideoView`、`T4-MED-04` macOS/Android/Linux 路径）、Game2D（`T4-G2D-01`，仅依赖 `T4-RFC-03` 可与 `PLAT-04` 并行）、Lunivect Rhythm 原创 4K 音游（`T4-VAL-02`，CI P99 `< 2 ms` 明确为对注入时间戳离线计算）、Opus 迁移收尾（`T4-VAL-03`，承接 Storyboard 联动）与 Phase 4 基准套件（`T4-BENCH-04`）；
+  - 列出前置 `PoC-8`/`PoC-9`（含 Windows Server CI runner MF 编解码实测）、ADR（修订 `ADR-0008` 转 Accepted，补齐软解回退与 Linux 无 FFmpeg 基线 / 全 runner 免专利 CI 测试视频 / 跨图形 API 零拷贝矩阵 + 新增 `ADR-0017`）与 5 份 RFC（`RFC-0016`–`0020`，含 `RFC-0020` 产出独立格式规范 `specs/lnvpak-format.md`），不在任务书中预设任何公共 API；
+  - 明确将 `ROADMAP.md` 中“Phase 4 后是否插入 Phase 4S（1.0 稳定化）”的 R-01 标注为**待定**。
+- **更新 Phase 3 状态文档**：
+  - `TASKS.md`、`PROJECT_STATUS.md`、`docs/status/feature-matrix.md`：更新至 `main` 截至 PR #120 的已合并事实（`T3-LAY-02` #118、`T3-LAY-03` #119、`T3-VAL-01` #120、`T3-AUD-01/02` #114/#115、`T3-MED-01` #117、`T3-UI-03/04` #107/#110、`T3-LAY-01` #116），`BITPERFECT` 硬件回采、变速变调试听、`player-demo` 体验验收、Opus 迁移以及 Phase 2 遗留人工/硬件项均标为 `blocked (待负责人验收)`；保留 `feature-matrix.md` 末尾 `LNV_ERR_NOT_IMPLEMENTED` 登记表与代码严格一致。
+
+---
+
 ## 2026-12-10 · Neon · T3-AI-02：`SKILL.md` v1、`llms.txt`/`llms-full.txt` 与 30 任务标准化 AI 评测集（分支 `neon/T3-AI-02-skill-v1-evals`，基于并指向 `neon/T3-VAL-01-player-demo-bench`）
 
 状态：`in progress`（按 `docs/tasks/phase3-taskbook.md` T3-AI-02 与 PR #122 审查意见完成：`SKILL.md` v1、`llms.txt`/`llms-full.txt` 更新、CI 双校验（`doc.skill.examples` 7 份 C17 示例编译链接 + `doc.skill.lnvl` 10 份 `.lnvl` 模式 `layoutc check`）、30 任务标准化 AI 评测集 `tools/ai-eval/` 与 `ai_eval.self_test`（30/30 参考解 PASS 零告警零泄漏 + 6/6 故意负例精确拦截 + 新增单代码块覆盖率 `< 0.80` 门禁，实测最高 `0.793`）；已删除受子代理上下文污染的旧报告并改为在仓库外独立临时目录用全新独立 `agy.exe` 进程重跑首轮实测，生成解答已入库至 `reports/ai-eval/2026-12-10-agy-round1/`，在干净提交树 `d39c137` 上实测 **29/30（96.7%）**，报告见 `reports/2026-12-10-ai-eval-agy-round1.{json,md}`；Windows `win-clang-debug`（`-Werror`）、`win-msvc-asan`、`win-msvc-release` 与 `test_metagen.py` 全绿；Linux/macOS/Android 全矩阵待 CI；Claude Code 首轮由 Claude 另行安排，付费多模型评测 `not tested`）。
