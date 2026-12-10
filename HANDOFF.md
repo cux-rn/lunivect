@@ -4,6 +4,20 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-RFC-01：`RFC-0016`（Animation 时间线 / Storyboard 公共 API 草案，分支 `neon/T4-RFC-01-animation-timeline`，基于并指向 `neon/T4-POC-01-poc8-raw-input-timestamps`）
+
+状态：`in progress`（纯文档 RFC 草案，状态 `Proposed`，待 Claude 审查与定案 3 项未决问题；未编写实现代码）。
+
+### 做了什么
+- 新增 `docs/rfc/0016-animation-timeline-api.md`（扩展 `RFC-0010`）：
+  - 定义 `LnvStoryboardBuilder`（可变构建器，`[any-thread]` 单实例同步）→ `LnvStoryboard`（不可变原子引用计数资产，`[any-thread]` 无锁只读与无状态采样 `lnv_storyboard_sample_track`）→ `LnvTimeline`（`LnvAnimDriver` 内生成式句柄，`LNV_HANDLE_TAG_TIMELINE = 0x72u`，`[owner-thread]`）；
+  - 精确定义串行/并行嵌套分组、偏移、`min_duration_ns`、循环/反向/往返、`fill_mode`、局部速率、无限子节点约束与双阶段无闪烁轨道投递（先 `INACTIVE` 清理再 `ACTIVE`/`FILL_*` 更新，同目标确定性后写胜出）；
+  - 精确定义标记事件触发契约（首次 `[0, t0]` + 后续 `(prev, curr]`、反向轮次 $D - t_m$ 映射、跨并行分组按 `(occurrence_time_ns, marker_index)` 排序、每步 256 上限与截断标志、`Seek` 的 `SUPPRESS_MARKERS` / `FIRE_PASSED_MARKERS`、`generation` 跳变抑制历史标记、重入回调中止过时事件）；
+  - 保持 Animation 只依赖 Core、绝不自读系统时钟：复用 `LnvAnimDriver::step_clock` / `is_active` / `next_deadline_ns`，并提议 `lnv_timeline_sync_clock` 供单条 `MANUAL` 时间线独立接入 `LnvAudioPosition` / `LnvClockMap`；
+  - 明确 3 项未决问题（OQ-1 循环大跨步标记上限策略、OQ-2 `reduced_motion` 下非必要时间线标记策略、OQ-3 是否保留 `lnv_timeline_sync_clock`）供 Claude 定案。
+
+---
+
 ## 2026-12-10 · Neon · T4-POC-01（PoC-8）：Windows 独立 Raw Input 线程精确时间戳与音游时间链路（分支 `neon/T4-POC-01-poc8-raw-input-timestamps`，基于并指向 `neon/T4-POC-02-poc9-mf-d3d11-video`）
 
 状态：`in progress`（交付 `poc/8-raw-input/` 与 `docs/poc/results/poc-8.md`，仅在 `poc/` 下不进 `src/`；本机 Windows 11 `win-msvc-release` `/W4 /WX` 与 `win-clang-debug` `-Wpedantic -Werror` 编译通过并完成 `SendInput` 注入实测；真实 1000 Hz 硬件键盘抖动与光电/麦克风测量标为 `manual` 留待负责人）。
