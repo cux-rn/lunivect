@@ -4161,6 +4161,400 @@ static void run_color_glyphs(LnvGpuBackend backend)
 }
 #endif /* LNV_HAS_TEXT */
 
+/* ---- YUV->RGB built-in video primitive (T4-MED-02 PR 1, RFC-0019 §2.5) ----------------------- */
+
+static LnvGpuTexture r2d_make_plane_tex_(R2dFx *f, LnvGpuFormat fmt, uint32_t w, uint32_t h,
+                                         const void *data, uint32_t row_pitch)
+{
+    LnvGpuTextureDesc td;
+    LnvGpuTextureData init;
+    LnvGpuTexture tex = {0};
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = fmt;
+    td.width = w;
+    td.height = h;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+    td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    td.array_layers = 1u;
+    init.data = data;
+    init.row_pitch = row_pitch;
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_create(f->dev, &td, &init, &tex), LNV_OK);
+    return tex;
+}
+
+static void r2d_rgb_to_yuv8_limited_(float r, float g, float b, float kr, float kb,
+                                     uint8_t *oy, uint8_t *ou, uint8_t *ov)
+{
+    float kg = 1.0f - kr - kb;
+    float y = kr * r + kg * g + kb * b;
+    float cb = (b - y) / (2.0f * (1.0f - kb));
+    float cr = (r - y) / (2.0f * (1.0f - kr));
+    int yi = (int)floorf(16.0f + y * 219.0f + 0.5f);
+    int ui = (int)floorf(128.0f + cb * 224.0f + 0.5f);
+    int vi = (int)floorf(128.0f + cr * 224.0f + 0.5f);
+    if (yi < 0) yi = 0; else if (yi > 255) yi = 255;
+    if (ui < 0) ui = 0; else if (ui > 255) ui = 255;
+    if (vi < 0) vi = 0; else if (vi > 255) vi = 255;
+    *oy = (uint8_t)yi;
+    *ou = (uint8_t)ui;
+    *ov = (uint8_t)vi;
+}
+
+static void run_yuv(LnvGpuBackend backend)
+{
+    R2dFx f;
+    static unsigned char px[R2D_SZ * R2D_SZ * 4u];
+    LnvRender2DTarget tgt;
+    LnvCanvas *cv = NULL;
+    LnvGpuYuvFrame yf;
+
+    if (!r2d_fx_init_ex(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM, NULL, true)) return;
+
+    /* 1. NV12 BT.709 Limited: 4 quadrants = Red, Green, Blue, White. */
+    {
+        uint8_t y_buf[16 * 16];
+        uint8_t uv_buf[8 * 8 * 2];
+        uint8_t yr, ur, vr, yg, ug, vg, yb, ub, vb, yw, uw, vw;
+        uint32_t x, y;
+        LnvGpuTexture ty, tuv;
+
+        r2d_rgb_to_yuv8_limited_(1.0f, 0.0f, 0.0f, 0.2126f, 0.0722f, &yr, &ur, &vr);
+        r2d_rgb_to_yuv8_limited_(0.0f, 1.0f, 0.0f, 0.2126f, 0.0722f, &yg, &ug, &vg);
+        r2d_rgb_to_yuv8_limited_(0.0f, 0.0f, 1.0f, 0.2126f, 0.0722f, &yb, &ub, &vb);
+        r2d_rgb_to_yuv8_limited_(1.0f, 1.0f, 1.0f, 0.2126f, 0.0722f, &yw, &uw, &vw);
+
+        for (y = 0u; y < 16u; ++y) {
+            for (x = 0u; x < 16u; ++x) {
+                uint8_t yv = (y < 8u) ? ((x < 8u) ? yr : yg) : ((x < 8u) ? yb : yw);
+                y_buf[y * 16u + x] = yv;
+            }
+        }
+        for (y = 0u; y < 8u; ++y) {
+            for (x = 0u; x < 8u; ++x) {
+                uint8_t u = (y < 4u) ? ((x < 4u) ? ur : ug) : ((x < 4u) ? ub : uw);
+                uint8_t v = (y < 4u) ? ((x < 4u) ? vr : vg) : ((x < 4u) ? vb : vw);
+                uv_buf[(y * 8u + x) * 2u + 0u] = u;
+                uv_buf[(y * 8u + x) * 2u + 1u] = v;
+            }
+        }
+        ty = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_R8_UNORM, 16u, 16u, y_buf, 16u);
+        tuv = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_RG8_UNORM, 8u, 8u, uv_buf, 16u);
+
+        memset(&yf, 0, sizeof(yf));
+        yf.size = (uint32_t)sizeof(yf);
+        yf.planes[0] = ty;
+        yf.planes[1] = tuv;
+        yf.plane_count = 2u;
+        yf.layout = LNV_YUV_LAYOUT_NV12;
+        yf.color_space.matrix = LNV_COLOR_MATRIX_BT709;
+        yf.color_space.range = LNV_COLOR_RANGE_LIMITED;
+        yf.width = 16u;
+        yf.height = 16u;
+
+        tgt = r2d_target(&f, lnv_color8(0, 0, 0, 255), 1.0f);
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_render2d_begin(f.r2d, &tgt, &cv) == LNV_OK);
+        lnv_canvas_draw_yuv(cv, &yf, lnv_rect(0.0f, 0.0f, 64.0f, 64.0f),
+                            lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, cv, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px));
+
+        CHECK_PX_TOL(px, 16u, 16u, 255, 0, 0, 255, 3);
+        CHECK_PX_TOL(px, 48u, 16u, 0, 255, 0, 255, 3);
+        CHECK_PX_TOL(px, 16u, 48u, 0, 0, 255, 255, 3);
+        CHECK_PX_TOL(px, 48u, 48u, 255, 255, 255, 255, 2);
+
+        /* Steady-state zero allocation check: repeat identical YUV draw after warmup. */
+        {
+            LnvAllocStats st_before, st_after;
+            lnv_tracking_allocator_stats(&f.tracker, &st_before);
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_render2d_begin(f.r2d, &tgt, &cv) == LNV_OK);
+            lnv_canvas_draw_yuv(cv, &yf, lnv_rect(0.0f, 0.0f, 64.0f, 64.0f),
+                                lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, cv, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(f.dev), LNV_OK);
+            lnv_tracking_allocator_stats(&f.tracker, &st_after);
+            LNV_CHECK_EQ_INT(st_after.total_count, st_before.total_count);
+            LNV_CHECK_EQ_INT(st_after.live_bytes, st_before.live_bytes);
+        }
+
+        lnv_gpu_texture_destroy(f.dev, ty);
+        lnv_gpu_texture_destroy(f.dev, tuv);
+    }
+
+    /* 2. BT.601 vs BT.709 vs BT.2020 NCL + Limited vs Full range comparison. */
+    {
+        uint8_t y_const[4 * 4];
+        uint8_t uv_const[2 * 2 * 2];
+        uint8_t y_low[4 * 4];
+        uint8_t uv_mid[2 * 2 * 2];
+        LnvGpuTexture ty_c, tuv_c, ty_l, tuv_m;
+        int g601, g709;
+
+        memset(y_const, 150u, sizeof(y_const));
+        for (uint32_t k = 0u; k < 4u; ++k) {
+            uv_const[k * 2u + 0u] = 90u;
+            uv_const[k * 2u + 1u] = 200u;
+            uv_mid[k * 2u + 0u] = 128u;
+            uv_mid[k * 2u + 1u] = 128u;
+        }
+        memset(y_low, 16u, sizeof(y_low));
+
+        ty_c = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_R8_UNORM, 4u, 4u, y_const, 4u);
+        tuv_c = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_RG8_UNORM, 2u, 2u, uv_const, 4u);
+        ty_l = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_R8_UNORM, 4u, 4u, y_low, 4u);
+        tuv_m = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_RG8_UNORM, 2u, 2u, uv_mid, 4u);
+
+        tgt = r2d_target(&f, lnv_color8(0, 0, 0, 255), 1.0f);
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_render2d_begin(f.r2d, &tgt, &cv) == LNV_OK);
+
+        memset(&yf, 0, sizeof(yf));
+        yf.size = (uint32_t)sizeof(yf);
+        yf.planes[0] = ty_c;
+        yf.planes[1] = tuv_c;
+        yf.plane_count = 2u;
+        yf.layout = LNV_YUV_LAYOUT_NV12;
+        yf.width = 4u;
+        yf.height = 4u;
+
+        yf.color_space.matrix = LNV_COLOR_MATRIX_BT601;
+        yf.color_space.range = LNV_COLOR_RANGE_LIMITED;
+        lnv_canvas_draw_yuv(cv, &yf, lnv_rect(0.0f, 0.0f, 32.0f, 32.0f),
+                            lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+
+        yf.color_space.matrix = LNV_COLOR_MATRIX_BT709;
+        lnv_canvas_draw_yuv(cv, &yf, lnv_rect(32.0f, 0.0f, 32.0f, 32.0f),
+                            lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+
+        yf.color_space.matrix = LNV_COLOR_MATRIX_BT2020_NCL;
+        lnv_canvas_draw_yuv(cv, &yf, lnv_rect(64.0f, 0.0f, 32.0f, 32.0f),
+                            lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+
+        /* Limited black (Y=16 -> 0) vs Full dark gray (Y=16 -> ~16). */
+        yf.planes[0] = ty_l;
+        yf.planes[1] = tuv_m;
+        yf.color_space.matrix = LNV_COLOR_MATRIX_BT709;
+        yf.color_space.range = LNV_COLOR_RANGE_LIMITED;
+        lnv_canvas_draw_yuv(cv, &yf, lnv_rect(0.0f, 32.0f, 32.0f, 32.0f),
+                            lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+
+        yf.color_space.range = LNV_COLOR_RANGE_FULL;
+        lnv_canvas_draw_yuv(cv, &yf, lnv_rect(32.0f, 32.0f, 32.0f, 32.0f),
+                            lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, cv, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px));
+
+        /* Y=(150-16)/219=0.6119, Cb=(90-128)/224=-0.1696, Cr=(200-128)/224=0.3214:
+         * BT.601 G = 0.6119 - 0.3441*(-0.1696) - 0.7141*(0.3214) = 0.4407 -> ~112
+         * BT.709 G = 0.6119 - 0.1873*(-0.1696) - 0.4681*(0.3214) = 0.4932 -> ~126
+         * BT.2020 G = 0.6119 - 0.1646*(-0.1696) - 0.5714*(0.3214) = 0.4562 -> ~116 */
+        CHECK_PX_TOL(px, 16u, 16u, 255, 112, 79, 255, 3);
+        CHECK_PX_TOL(px, 48u, 16u, 255, 126, 76, 255, 3);
+        CHECK_PX_TOL(px, 80u, 16u, 255, 116, 75, 255, 3);
+        g601 = (int)px[(16u * R2D_SZ + 16u) * 4u + 1u];
+        g709 = (int)px[(16u * R2D_SZ + 48u) * 4u + 1u];
+        LNV_CHECK(g709 - g601 >= 10);
+
+        CHECK_PX_TOL(px, 16u, 48u, 0, 0, 0, 255, 1);
+        CHECK_PX_TOL(px, 48u, 48u, 16, 16, 16, 255, 1);
+
+        lnv_gpu_texture_destroy(f.dev, ty_c);
+        lnv_gpu_texture_destroy(f.dev, tuv_c);
+        lnv_gpu_texture_destroy(f.dev, ty_l);
+        lnv_gpu_texture_destroy(f.dev, tuv_m);
+    }
+
+    /* 3. 10-bit layouts (P010 top-10-bit & I420_10LE low-10-bit) + 3-plane I420/I422/I444 + RGBA8. */
+    {
+        uint16_t p010_y[4 * 4], p010_uv[2 * 2 * 2];
+        uint16_t le10_y[4 * 4], le10_u[2 * 2], le10_v[2 * 2];
+        uint8_t p8_y[4 * 4], p8_u[4 * 4], p8_v[4 * 4];
+        uint8_t rgba_px[4 * 4 * 4];
+        LnvGpuTexture tp0_y, tp0_uv, tle_y, tle_u, tle_v, t8_y, t8_u, t8_v, trgba;
+        uint32_t k;
+
+        /* P010 studio white (Y=940<<6, U=V=512<<6) must decode to exact (255,255,255). */
+        for (k = 0u; k < 16u; ++k) p010_y[k] = (uint16_t)(940u << 6);
+        for (k = 0u; k < 4u; ++k) {
+            p010_uv[k * 2u + 0u] = (uint16_t)(512u << 6);
+            p010_uv[k * 2u + 1u] = (uint16_t)(512u << 6);
+        }
+        /* I420_10LE pure blue BT.709 Limited: Y=64+0.0722*876=127, U=512+0.5*896=960, V=512-0.0722/(2*0.7874)*896=471. */
+        for (k = 0u; k < 16u; ++k) le10_y[k] = 127u;
+        for (k = 0u; k < 4u; ++k) {
+            le10_u[k] = 960u;
+            le10_v[k] = 471u;
+        }
+        /* I444 pure green BT.709 Limited. */
+        {
+            uint8_t yg, ug, vg;
+            r2d_rgb_to_yuv8_limited_(0.0f, 1.0f, 0.0f, 0.2126f, 0.0722f, &yg, &ug, &vg);
+            memset(p8_y, yg, sizeof(p8_y));
+            memset(p8_u, ug, sizeof(p8_u));
+            memset(p8_v, vg, sizeof(p8_v));
+        }
+        for (k = 0u; k < 16u; ++k) {
+            rgba_px[k * 4u + 0u] = 40u;
+            rgba_px[k * 4u + 1u] = 180u;
+            rgba_px[k * 4u + 2u] = 220u;
+            rgba_px[k * 4u + 3u] = 255u;
+        }
+
+        tp0_y = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_R16_UNORM, 4u, 4u, p010_y, 8u);
+        tp0_uv = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_RG16_UNORM, 2u, 2u, p010_uv, 8u);
+        tle_y = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_R16_UNORM, 4u, 4u, le10_y, 8u);
+        tle_u = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_R16_UNORM, 2u, 2u, le10_u, 4u);
+        tle_v = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_R16_UNORM, 2u, 2u, le10_v, 4u);
+        t8_y = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_R8_UNORM, 4u, 4u, p8_y, 4u);
+        t8_u = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_R8_UNORM, 4u, 4u, p8_u, 4u);
+        t8_v = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_R8_UNORM, 4u, 4u, p8_v, 4u);
+        trgba = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_RGBA8_UNORM, 4u, 4u, rgba_px, 16u);
+
+        tgt = r2d_target(&f, lnv_color8(0, 0, 0, 255), 1.0f);
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_render2d_begin(f.r2d, &tgt, &cv) == LNV_OK);
+
+        memset(&yf, 0, sizeof(yf));
+        yf.size = (uint32_t)sizeof(yf);
+        yf.width = 4u;
+        yf.height = 4u;
+        yf.color_space.matrix = LNV_COLOR_MATRIX_BT709;
+        yf.color_space.range = LNV_COLOR_RANGE_LIMITED;
+
+        yf.layout = LNV_YUV_LAYOUT_P010;
+        yf.plane_count = 2u;
+        yf.planes[0] = tp0_y;
+        yf.planes[1] = tp0_uv;
+        lnv_canvas_draw_yuv(cv, &yf, lnv_rect(0.0f, 0.0f, 32.0f, 32.0f),
+                            lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+
+        yf.layout = LNV_YUV_LAYOUT_I420_10LE;
+        yf.plane_count = 3u;
+        yf.planes[0] = tle_y;
+        yf.planes[1] = tle_u;
+        yf.planes[2] = tle_v;
+        lnv_canvas_draw_yuv(cv, &yf, lnv_rect(32.0f, 0.0f, 32.0f, 32.0f),
+                            lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+
+        yf.layout = LNV_YUV_LAYOUT_I444;
+        yf.plane_count = 3u;
+        yf.planes[0] = t8_y;
+        yf.planes[1] = t8_u;
+        yf.planes[2] = t8_v;
+        lnv_canvas_draw_yuv(cv, &yf, lnv_rect(64.0f, 0.0f, 32.0f, 32.0f),
+                            lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+
+        yf.layout = LNV_YUV_LAYOUT_RGBA8;
+        yf.plane_count = 1u;
+        yf.planes[0] = trgba;
+        yf.planes[1].id = 0u;
+        yf.planes[2].id = 0u;
+        lnv_canvas_draw_yuv(cv, &yf, lnv_rect(96.0f, 0.0f, 32.0f, 32.0f),
+                            lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, cv, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px));
+
+        CHECK_PX_TOL(px, 16u, 16u, 255, 255, 255, 255, 1);
+        CHECK_PX_TOL(px, 48u, 16u, 0, 0, 255, 255, 3);
+        CHECK_PX_TOL(px, 80u, 16u, 0, 255, 0, 255, 3);
+        CHECK_PX_TOL(px, 112u, 16u, 40, 180, 220, 255, 1);
+
+        lnv_gpu_texture_destroy(f.dev, tp0_y);
+        lnv_gpu_texture_destroy(f.dev, tp0_uv);
+        lnv_gpu_texture_destroy(f.dev, tle_y);
+        lnv_gpu_texture_destroy(f.dev, tle_u);
+        lnv_gpu_texture_destroy(f.dev, tle_v);
+        lnv_gpu_texture_destroy(f.dev, t8_y);
+        lnv_gpu_texture_destroy(f.dev, t8_u);
+        lnv_gpu_texture_destroy(f.dev, t8_v);
+        lnv_gpu_texture_destroy(f.dev, trgba);
+    }
+
+    /* 4. Padded-border 0.5-texel chroma/luma anti-bleed + rounded-rect SDF clip (RFC-0019 §2.5). */
+    {
+        uint8_t y_pad[32 * 32];
+        uint8_t uv_pad[16 * 16 * 2];
+        LnvGpuTexture ty, tuv;
+        uint32_t x, y;
+
+        /* Fill entire 32x32 / 16x16 backing textures with (Y=0, U=0, V=0) green/dark padding garbage. */
+        memset(y_pad, 0u, sizeof(y_pad));
+        memset(uv_pad, 0u, sizeof(uv_pad));
+        /* Visible [0..15, 0..15] is pure Limited white (Y=235, U=128, V=128). */
+        for (y = 0u; y < 16u; ++y) {
+            for (x = 0u; x < 16u; ++x) y_pad[y * 32u + x] = 235u;
+        }
+        for (y = 0u; y < 8u; ++y) {
+            for (x = 0u; x < 8u; ++x) {
+                uv_pad[(y * 16u + x) * 2u + 0u] = 128u;
+                uv_pad[(y * 16u + x) * 2u + 1u] = 128u;
+            }
+        }
+        ty = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_R8_UNORM, 32u, 32u, y_pad, 32u);
+        tuv = r2d_make_plane_tex_(&f, LNV_GPU_FORMAT_RG8_UNORM, 16u, 16u, uv_pad, 32u);
+
+        memset(&yf, 0, sizeof(yf));
+        yf.size = (uint32_t)sizeof(yf);
+        yf.planes[0] = ty;
+        yf.planes[1] = tuv;
+        yf.plane_count = 2u;
+        yf.layout = LNV_YUV_LAYOUT_NV12;
+        yf.color_space.matrix = LNV_COLOR_MATRIX_BT709;
+        yf.color_space.range = LNV_COLOR_RANGE_LIMITED;
+        yf.width = 16u;
+        yf.height = 16u;
+
+        tgt = r2d_target(&f, lnv_color8(20, 30, 40, 255), 1.0f);
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_render2d_begin(f.r2d, &tgt, &cv) == LNV_OK);
+        /* Left 64x64: unclipped linear upscale verifying zero bleed at bottom/right border. */
+        lnv_canvas_draw_yuv(cv, &yf, lnv_rect(0.0f, 0.0f, 64.0f, 64.0f),
+                            lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+        /* Right 64x64: clipped by rounded rect r=20 so corners stay clear color. */
+        lnv_canvas_push_clip_rounded_rect(cv, lnv_rect(64.0f, 0.0f, 64.0f, 64.0f), lnv_corner_radii(20.0f));
+        lnv_canvas_draw_yuv(cv, &yf, lnv_rect(64.0f, 0.0f, 64.0f, 64.0f),
+                            lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+        lnv_canvas_pop(cv);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, cv, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px));
+
+        /* Every edge of the upscaled crop must be pure white (zero green bleed from padding). */
+        CHECK_PX_TOL(px, 0u, 0u, 255, 255, 255, 255, 1);
+        CHECK_PX_TOL(px, 63u, 32u, 255, 255, 255, 255, 1);
+        CHECK_PX_TOL(px, 32u, 63u, 255, 255, 255, 255, 1);
+        CHECK_PX_TOL(px, 63u, 63u, 255, 255, 255, 255, 1);
+        /* Clipped quad: center white, rounded corner background clear color. */
+        CHECK_PX_TOL(px, 96u, 32u, 255, 255, 255, 255, 1);
+        CHECK_PX_TOL(px, 65u, 1u, 20, 30, 40, 255, 1);
+
+        /* 5. Negative validation + stale handle checks. */
+        lnv_gpu_texture_destroy(f.dev, ty);
+        lnv_gpu_texture_destroy(f.dev, tuv);
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_render2d_begin(f.r2d, &tgt, &cv) == LNV_OK);
+        lnv_canvas_draw_yuv(cv, &yf, lnv_rect(0.0f, 0.0f, 16.0f, 16.0f),
+                            lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+        LNV_CHECK_EQ_INT(lnv_canvas_error(cv), LNV_ERR_STALE_HANDLE);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, cv, NULL), LNV_ERR_STALE_HANDLE);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+    }
+
+    r2d_fx_destroy(&f);
+}
+
 /* ---- Suite registration per compiled backend ------------------------------------------------- */
 
 #if defined(LNV_HAS_TEXT)
@@ -4192,6 +4586,7 @@ static void run_color_glyphs(LnvGpuBackend backend)
     static void r2d_##name##_pool_reclaim(void) { run_layer_pool_reclaim(backend_enum); } \
     static void r2d_##name##_custom_sh(void) { run_custom_shaders(backend_enum); }    \
     static void r2d_##name##_path_followups(void) { run_path_followups(backend_enum); } \
+    static void r2d_##name##_yuv(void) { run_yuv(backend_enum); }                     \
     R2D_DEFINE_GLYPHS_FN(name, backend_enum)                                          \
     LNV_TEST_SUITE(render2d_##name) = {                                               \
         {"render2d." #name ".validate", r2d_##name##_validate},                       \
@@ -4210,6 +4605,7 @@ static void run_color_glyphs(LnvGpuBackend backend)
         {"render2d." #name ".layer_pool_reclaim", r2d_##name##_pool_reclaim},         \
         {"render2d." #name ".custom_shaders", r2d_##name##_custom_sh},                \
         {"render2d." #name ".path_followups", r2d_##name##_path_followups},           \
+        {"render2d." #name ".yuv", r2d_##name##_yuv},                                 \
         R2D_REGISTER_GLYPHS_ENTRY(name)                                               \
     };                                                                                \
     LNV_TEST_SUITE_COUNT(render2d_##name);

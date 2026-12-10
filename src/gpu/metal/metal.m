@@ -211,6 +211,8 @@ static MTLPixelFormat lnv_mtl_format_(LnvGpuFormat f)
     case LNV_GPU_FORMAT_RG32_FLOAT: return MTLPixelFormatRG32Float;
     case LNV_GPU_FORMAT_RGBA32_FLOAT: return MTLPixelFormatRGBA32Float;
     case LNV_GPU_FORMAT_R32_UINT: return MTLPixelFormatR32Uint;
+    case LNV_GPU_FORMAT_R16_UNORM: return MTLPixelFormatR16Unorm;
+    case LNV_GPU_FORMAT_RG16_UNORM: return MTLPixelFormatRG16Unorm;
     default: return MTLPixelFormatInvalid;
     }
 }

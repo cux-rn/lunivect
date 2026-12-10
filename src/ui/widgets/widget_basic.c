@@ -22,6 +22,7 @@ static void lnv_wb_panel_arrange_(const LnvWidgetSelf *self, LnvRect content_rec
 
 static const LnvWidgetCallbacks lnv_cb_panel_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_wb_panel_measure_, lnv_wb_panel_arrange_,
+    NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL
 };
 
@@ -39,6 +40,7 @@ static void lnv_wb_window_arrange_(const LnvWidgetSelf *self, LnvRect content_re
 
 static const LnvWidgetCallbacks lnv_cb_window_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_wb_window_measure_, lnv_wb_window_arrange_,
+    NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL
 };
 
@@ -128,7 +130,8 @@ static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
 
 static const LnvWidgetCallbacks lnv_cb_text_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks), NULL, lnv_wb_text_fini_, lnv_wb_text_measure_, NULL,
-    lnv_wb_text_draw_, NULL, NULL, NULL, NULL
+    lnv_wb_text_draw_, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL
 };
 
 /* ==== Icon (vector glyph tinted by inherited foreground) ===================================== */
@@ -180,7 +183,8 @@ static void lnv_wb_icon_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
 
 static const LnvWidgetCallbacks lnv_cb_icon_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_wb_icon_measure_, NULL,
-    lnv_wb_icon_draw_, NULL, NULL, NULL, NULL
+    lnv_wb_icon_draw_, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL
 };
 
 /* ==== Button (text or single child, command, variants, Space/Return activation) ============== */
@@ -351,7 +355,8 @@ static bool lnv_wb_button_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
 
 static const LnvWidgetCallbacks lnv_cb_button_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks), lnv_wb_button_init_, lnv_wb_button_fini_, lnv_wb_button_measure_,
-    lnv_wb_button_arrange_, lnv_wb_button_draw_, lnv_wb_button_event_, NULL, lnv_wb_button_prop_changed_, NULL
+    lnv_wb_button_arrange_, lnv_wb_button_draw_, lnv_wb_button_event_, NULL, lnv_wb_button_prop_changed_, NULL,
+    NULL, NULL, NULL, NULL, NULL
 };
 
 /* ==== Registration Functions (Declared in include/lunivect/ui_widgets.h) ===================== */

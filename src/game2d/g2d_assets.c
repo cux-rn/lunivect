@@ -25,8 +25,7 @@ typedef struct G2dLoadTask_ {
 
     LnvAtomicU32        done; /* 0 = running, 1 = complete (RELEASE by worker, ACQUIRE by owner) */
     LnvResult           result;
-    void               *raw_data;
-    size_t              raw_size;
+    LnvFileView         raw_view;
 #if defined(LNV_HAS_IMAGE)
     LnvImage            decoded;
 #endif
@@ -52,8 +51,7 @@ typedef struct G2dAssetRec_ {
     G2dLoadTask_    *task; /* non-NULL while LOADING */
 
     /* Ready payload (owned by asset until release/destroy) */
-    void            *raw_data;
-    size_t           raw_size;
+    LnvFileView      raw_view;
     LnvRender2DImage image;
 } G2dAssetRec_;
 
@@ -73,7 +71,7 @@ static void g2d_task_free_(G2dLoadTask_ *t)
     if (t == NULL) return;
     alloc = t->alloc;
     if (t->path != NULL) lnv_free(alloc, t->path, t->path_len + 1u, 1u);
-    if (t->raw_data != NULL) lnv_free(alloc, t->raw_data, t->raw_size + 1u, 1u);
+    lnv_fs_view_close(&t->raw_view);
 #if defined(LNV_HAS_IMAGE)
     if (t->decoded.pixels != NULL) lnv_image_free(&t->decoded);
 #endif
@@ -97,11 +95,11 @@ static void g2d_reap_retired_tasks_(LnvG2dAssets *a)
 static void g2d_asset_worker_fn_(void *user)
 {
     G2dLoadTask_ *t = (G2dLoadTask_ *)user;
-    void *data = NULL;
-    size_t size = 0u;
+    LnvFileView view;
     LnvResult r;
 
-    r = lnv_fs_read_all(t->fs, t->path, t->alloc, G2D_MAX_ASSET_FILE_BYTES, &data, &size);
+    memset(&view, 0, sizeof(view));
+    r = lnv_fs_view_open(t->fs, t->path, LNV_FS_VIEW_MAP, t->alloc, G2D_MAX_ASSET_FILE_BYTES, &view);
     if (r != LNV_OK) {
         t->result = r;
         lnv_atomic_store_u32(&t->done, 1u, LNV_ORDER_RELEASE);
@@ -109,22 +107,21 @@ static void g2d_asset_worker_fn_(void *user)
     }
 
     if (t->kind == LNV_G2D_ASSET_RAW_BYTES) {
-        t->raw_data = data;
-        t->raw_size = size;
+        t->raw_view = view;
         t->result = LNV_OK;
     } else if (t->kind == LNV_G2D_ASSET_IMAGE) {
 #if defined(LNV_HAS_IMAGE)
         LnvImageDecodeDesc dd = lnv_image_decode_desc_default();
         dd.alpha = LNV_IMAGE_ALPHA_STRAIGHT;
-        r = lnv_image_decode(t->ctx, data, size, &dd, &t->decoded);
-        lnv_free(t->alloc, data, size + 1u, 1u);
+        r = lnv_image_decode(t->ctx, view.data, view.size, &dd, &t->decoded);
+        lnv_fs_view_close(&view);
         t->result = r;
 #else
-        lnv_free(t->alloc, data, size + 1u, 1u);
+        lnv_fs_view_close(&view);
         t->result = LNV_ERR_UNSUPPORTED;
 #endif
     } else {
-        lnv_free(t->alloc, data, size + 1u, 1u);
+        lnv_fs_view_close(&view);
         t->result = LNV_ERR_INVALID_ARGUMENT;
     }
 
@@ -137,10 +134,7 @@ static void g2d_asset_destroy_rec_(LnvG2dAssets *a, G2dAssetRec_ *rec)
         lnv_free(a->alloc, rec->path, rec->path_len + 1u, 1u);
         rec->path = NULL;
     }
-    if (rec->raw_data != NULL) {
-        lnv_free(a->alloc, rec->raw_data, rec->raw_size + 1u, 1u);
-        rec->raw_data = NULL;
-    }
+    lnv_fs_view_close(&rec->raw_view);
     if (rec->image.id != 0u) {
         lnv_render2d_image_destroy(a->render2d, rec->image);
         rec->image.id = 0u;
@@ -395,10 +389,8 @@ LnvResult lnv_g2d_assets_poll(LnvG2dAssets *assets, uint32_t max_uploads, uint32
         }
 
         if (rec->kind == LNV_G2D_ASSET_RAW_BYTES) {
-            rec->raw_data = t->raw_data;
-            rec->raw_size = t->raw_size;
-            t->raw_data = NULL;
-            t->raw_size = 0u;
+            rec->raw_view = t->raw_view;
+            memset(&t->raw_view, 0, sizeof(t->raw_view));
             rec->state = LNV_G2D_ASSET_READY;
             rec->error = LNV_OK;
             rec->task = NULL;
@@ -487,7 +479,7 @@ LnvResult lnv_g2d_assets_get_bytes(const LnvG2dAssets *assets, LnvG2dAsset asset
     if (rec->kind != LNV_G2D_ASSET_RAW_BYTES || rec->state != LNV_G2D_ASSET_READY) {
         return LNV_ERR_PRECONDITION;
     }
-    *out_data = rec->raw_data;
-    *out_size = rec->raw_size;
+    *out_data = rec->raw_view.data;
+    *out_size = rec->raw_view.size;
     return LNV_OK;
 }

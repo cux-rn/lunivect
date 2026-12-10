@@ -98,7 +98,8 @@ static void box_prop_changed(const LnvWidgetSelf *self, LnvPropId prop)
 
 static LnvWidgetCallbacks g_box_cb = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
-    box_init, box_fini, NULL, NULL, NULL, NULL, NULL, box_prop_changed, NULL
+    box_init, box_fini, NULL, NULL, NULL, NULL, NULL, box_prop_changed, NULL,
+    NULL, NULL, NULL, NULL, NULL
 };
 
 static const char *const g_mode_vals[] = {"normal", "compact", "dense"};

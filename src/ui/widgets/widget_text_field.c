@@ -605,6 +605,7 @@ static bool lnv_wtf_replace_range_(const LnvWidgetSelf *self, size_t start, size
 
     st->caret = start + clean_len;
     st->anchor = st->caret;
+    lnv_uisem_notify_text_sel_(self->ui, self->node);
     st->affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
     st->caret_visible = true;
     if (record_undo) {
@@ -918,12 +919,15 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         }
         lnv_wtf_arm_blink_(self);
         lnv_wtf_update_ime_rect_(self);
+        lnv_uisem_notify_text_sel_(self->ui, self->node);
         lnv_ui_mark_node_dirty_(self->ui, n, LNV_UI_DIRTY_RENDER);
         return true;
     }
     if (ev->type == LNV_UI_EVENT_POINTER_MOVE && st->dragging) {
         if (ev->input == NULL || ev->input->u.pointer.pointer_id == st->drag_pointer_id) {
+            size_t prev_c = st->caret;
             st->caret = lnv_wtf_hit_test_byte_(self->ui, n, st, ev->position);
+            if (st->caret != prev_c) lnv_uisem_notify_text_sel_(self->ui, self->node);
             lnv_wtf_update_ime_rect_(self);
             lnv_ui_mark_node_dirty_(self->ui, n, LNV_UI_DIRTY_RENDER);
             return true;
@@ -1010,6 +1014,7 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             if (k == (LnvKey)'a' || k == (LnvKey)'A') {
                 st->anchor = 0u;
                 st->caret = tlen;
+                lnv_uisem_notify_text_sel_(self->ui, self->node);
                 lnv_ui_mark_node_dirty_(self->ui, n, LNV_UI_DIRTY_RENDER);
                 return true;
             }
@@ -1127,6 +1132,7 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             st->caret_visible = true;
             lnv_wtf_arm_blink_(self);
             lnv_wtf_update_ime_rect_(self);
+            lnv_uisem_notify_text_sel_(self->ui, self->node);
             lnv_ui_mark_node_dirty_(self->ui, n, LNV_UI_DIRTY_RENDER);
             return true;
         }
@@ -1173,9 +1179,38 @@ static void lnv_wtf_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
     }
 }
 
+static LnvResult lnv_wtf_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    const LnvUiTextFieldState_ *st = (const LnvUiTextFieldState_ *)self->state;
+    bool pwd;
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    if (n == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
+    pwd = lnv_wtf_bool_(self->ui, n, LNV_PROP_PASSWORD);
+    if (pwd) {
+        io_info->flags |= LNV_SEM_FLAG_IS_PASSWORD;
+        io_info->base.value_text = NULL;
+        io_info->text_sel_start = 0u;
+        io_info->text_sel_end = 0u;
+        io_info->has_text_selection = false;
+    } else {
+        size_t tlen = 0u;
+        size_t lo = st->caret < st->anchor ? st->caret : st->anchor;
+        size_t hi = st->caret > st->anchor ? st->caret : st->anchor;
+        (void)lnv_wtf_str_(self->ui, n, LNV_PROP_TEXT, &tlen);
+        if (lo > tlen) lo = tlen;
+        if (hi > tlen) hi = tlen;
+        io_info->text_sel_start = (uint32_t)lo;
+        io_info->text_sel_end = (uint32_t)hi;
+        io_info->has_text_selection = true;
+    }
+    return LNV_OK;
+}
+
 static const LnvWidgetCallbacks lnv_cb_text_field_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks), NULL, lnv_wtf_fini_, lnv_wtf_measure_, NULL,
-    lnv_wtf_draw_, lnv_wtf_event_, lnv_wtf_semantics_, lnv_wtf_prop_changed_, NULL
+    lnv_wtf_draw_, lnv_wtf_event_, lnv_wtf_semantics_, lnv_wtf_prop_changed_, NULL,
+    NULL, lnv_wtf_sem_info_, NULL, NULL, NULL
 };
 
 LnvResult lnv_ui_register_widget_text_field(LnvUi *ui)

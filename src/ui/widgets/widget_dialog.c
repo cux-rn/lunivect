@@ -348,6 +348,17 @@ static bool lnv_wdlg_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     return false;
 }
 
+static LnvResult lnv_wdlg_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    if (lnv_wdlg_bool_prop_(self->ui, n, LNV_PROP_MODAL, true)) {
+        io_info->flags |= LNV_SEM_FLAG_IS_MODAL;
+    }
+    return LNV_OK;
+}
+
 static const LnvWidgetCallbacks lnv_cb_dialog_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
     lnv_wdlg_init_,
@@ -356,6 +367,11 @@ static const LnvWidgetCallbacks lnv_cb_dialog_ = {
     lnv_wdlg_arrange_,
     lnv_wdlg_draw_,
     lnv_wdlg_on_event_,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    lnv_wdlg_sem_info_,
     NULL,
     NULL,
     NULL,

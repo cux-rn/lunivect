@@ -47,6 +47,7 @@ option(LNV_AUDIO_STRETCH "Enable Signalsmith Stretch time-stretch/pitch-shift in
 option(LNV_ENABLE_MEDIA "Media module (dr_libs, Ogg/Opus/Vorbis, platform audio codecs)" ON)
 option(LNV_MEDIA_CODEC_OPUS "Enable vendored Ogg Opus decoder in Media (ADR-0014, ADR-0015)" ON)
 option(LNV_MEDIA_CODEC_VORBIS "Enable vendored Ogg Vorbis decoder in Media (ADR-0014, ADR-0015)" ON)
+option(LNV_MEDIA_CODEC_AV1 "Enable vendored dav1d AV1 software video decoder in Media (ADR-0008)" ON)
 option(LNV_MEDIA_PLATFORM "Enable platform native audio decoders in Media (ADR-0015)" ON)
 option(LNV_ENABLE_GAME2D "Game2D module (fixed loop, input, sprites, tilemap, particles, collision, assets; needs Render2D and Animation)" ON)
 option(LNV_BUILD_EXAMPLES "Build the examples in examples/" ${_lnv_dev})

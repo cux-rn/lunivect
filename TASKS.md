@@ -141,14 +141,14 @@
 | T4-ADR-02 | `ADR-0017`（LSP JSON-RPC、字幕/资源包与 Game2D 可选扩展依赖选型） | — | done（PR #133，Accepted 2026-12-10） |
 | T4-RFC-01 | `RFC-0016`：Animation 时间线（Storyboard）公共 API | — | done（PR #126，Accepted 2026-12-10） |
 | T4-RFC-02 | `RFC-0017`：无障碍平台桥与语义树增补 | — | done（PR #128，Accepted 2026-12-10） |
-| T4-RFC-03 | `RFC-0018`：精确输入时间戳与 Raw Input 通道 | T4-POC-01 | review（PR #134，Accepted + `merge-on-green` 待解决冲突合并） |
-| T4-RFC-04 | `RFC-0019`：Media 视频解码、`LnvMediaPlayer`、字幕与 `VideoView` 公共 API | T4-ADR-01 | review（PR #135，Accepted + `merge-on-green` CI 运行中） |
+| T4-RFC-03 | `RFC-0018`：精确输入时间戳与 Raw Input 通道 | T4-POC-01 | done（PR #134，Accepted 2026-12-10） |
+| T4-RFC-04 | `RFC-0019`：Media 视频解码、`LnvMediaPlayer`、字幕与 `VideoView` 公共 API | T4-ADR-01 | done（PR #135，Accepted 2026-12-10） |
 | T4-RFC-05 | `RFC-0020`：Game2D 核心模块公共 API 与 `specs/lnvpak-format.md` | T4-ADR-02, T4-RFC-03 | done（PR #137，Accepted 2026-12-10；#146 `seek`/`map`/`const` 修订已通过待合并） |
 | T4-ANIM-02 | Animation 时间线（Storyboard 多轨道编排与标记事件） | T4-RFC-01 | done（PR #132，CI） |
 | T4-A11Y-01 | Windows 无障碍桥（UI Automation Provider）与语义树完善 | T4-RFC-02 | in progress（Neon, 2026-12-10；PR 1 #150 待审） |
 | T4-LSP-01 | Layout v1 语言服务器 `lnvl-ls`（LSP） | T4-ADR-02 | done（PR #139、#141，CI；`B-LSP-INC` ≤ 20 ms 归 `T4-BENCH-04`） |
-| T4-PLAT-04 | 独立 Raw Input / HID 精确输入时间戳后端 | T4-POC-01, T4-RFC-03 | review（PR #138，已通过待 `#134` 合并后打标） |
-| T4-MED-02 | Windows 视频解码（MF + D3D11 零拷贝/软解回退）与 `LnvMediaPlayer` 核心 | T4-ADR-01, T4-RFC-04 | blocked（待 #135 合并；dav1d 入库 PR #131 已打 `merge-on-green` 待自动合并） |
+| T4-PLAT-04 | 独立 Raw Input / HID 精确输入时间戳后端 | T4-POC-01, T4-RFC-03 | review（PR #138，已通过待合并） |
+| T4-MED-02 | Windows 视频解码（MF + D3D11 零拷贝/软解回退）与 `LnvMediaPlayer` 核心 | T4-ADR-01, T4-RFC-04 | in-progress (Neon, 2026-12-10; PR 1: GPU/Render2D YUV 地基) |
 | T4-MED-03 | 字幕解析（SRT/WebVTT）与 `VideoView` 控件 | T4-MED-02 | not started |
 | T4-MED-04 | macOS、Android 与 Linux 视频解码路径 | T4-MED-02 | not started |
 | T4-G2D-01 | Game2D 核心模块（固定步长、输入映射、Sprite、Camera2D、TileMap、粒子、碰撞、`.lnvpak`） | T4-ADR-02, T4-RFC-05, T4-RFC-03 | in progress（Neon, 2026-12-10；PR 1–3 #143/#147/#148 已合并，PR 4/4 #149 待审） |

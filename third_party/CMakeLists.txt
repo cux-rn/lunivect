@@ -518,4 +518,203 @@ if(LNV_ENABLE_MEDIA)
         endif()
         lnv_apply_third_party_defaults(lnv_vorbis)
     endif()
+
+    if(LNV_MEDIA_CODEC_AV1)
+        # VideoLAN dav1d 1.5.5 AV1 software decoder (ADR-0008): pure C (HAVE_ASM=0), 8+10-bit,
+        # DAV1D_API empty for hidden visibility; all generated headers live in binary dir so
+        # third_party/dav1d/ stays 100% unmodified upstream.
+        include(CheckIncludeFile)
+        include(CheckSymbolExists)
+        include(CheckCSourceCompiles)
+
+        set(_lnv_d1d_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/dav1d-gen")
+        file(MAKE_DIRECTORY "${_lnv_d1d_gen_dir}")
+
+        check_include_file("stdatomic.h" LNV_DAV1D_HAVE_STDATOMIC_H)
+        check_include_file("unistd.h" LNV_DAV1D_HAVE_UNISTD_H)
+        check_include_file("sys/types.h" LNV_DAV1D_HAVE_SYS_TYPES_H)
+        check_include_file("io.h" LNV_DAV1D_HAVE_IO_H)
+        check_include_file("pthread_np.h" LNV_DAV1D_HAVE_PTHREAD_NP_H)
+
+        set(LNV_DAV1D_HAVE_POSIX_MEMALIGN 0)
+        set(LNV_DAV1D_HAVE_MEMALIGN 0)
+        set(LNV_DAV1D_HAVE_ALIGNED_ALLOC 0)
+        set(LNV_DAV1D_HAVE_CLOCK_GETTIME 0)
+        set(LNV_DAV1D_HAVE_PTHREAD_GETAFFINITY_NP 0)
+        set(LNV_DAV1D_HAVE_PTHREAD_SETAFFINITY_NP 0)
+        set(LNV_DAV1D_HAVE_PTHREAD_SETNAME_NP 0)
+        set(LNV_DAV1D_HAVE_PTHREAD_SET_NAME_NP 0)
+        if(NOT WIN32)
+            set(CMAKE_REQUIRED_DEFINITIONS "-D_GNU_SOURCE")
+            check_symbol_exists(posix_memalign "stdlib.h" LNV_DAV1D_HAVE_POSIX_MEMALIGN)
+            check_symbol_exists(memalign "malloc.h" LNV_DAV1D_HAVE_MEMALIGN)
+            check_symbol_exists(aligned_alloc "stdlib.h" LNV_DAV1D_HAVE_ALIGNED_ALLOC)
+            check_symbol_exists(clock_gettime "time.h" LNV_DAV1D_HAVE_CLOCK_GETTIME)
+            if(NOT ANDROID)
+                set(_lnv_d1d_saved_libs ${CMAKE_REQUIRED_LIBRARIES})
+                find_package(Threads REQUIRED)
+                list(APPEND CMAKE_REQUIRED_LIBRARIES Threads::Threads)
+                check_symbol_exists(pthread_getaffinity_np "pthread.h" LNV_DAV1D_HAVE_PTHREAD_GETAFFINITY_NP)
+                check_symbol_exists(pthread_setaffinity_np "pthread.h" LNV_DAV1D_HAVE_PTHREAD_SETAFFINITY_NP)
+                check_symbol_exists(pthread_setname_np "pthread.h" LNV_DAV1D_HAVE_PTHREAD_SETNAME_NP)
+                if(LNV_DAV1D_HAVE_PTHREAD_NP_H)
+                    check_symbol_exists(pthread_set_name_np "pthread.h;pthread_np.h" LNV_DAV1D_HAVE_PTHREAD_SET_NAME_NP)
+                endif()
+                set(CMAKE_REQUIRED_LIBRARIES ${_lnv_d1d_saved_libs})
+            endif()
+            unset(CMAKE_REQUIRED_DEFINITIONS)
+        endif()
+
+        check_c_source_compiles("int main(void) { int x = _Generic(0, default: 0); return x; }"
+                                LNV_DAV1D_HAVE_C11_GENERIC)
+
+        foreach(_v IN ITEMS
+                LNV_DAV1D_HAVE_UNISTD_H LNV_DAV1D_HAVE_SYS_TYPES_H LNV_DAV1D_HAVE_IO_H
+                LNV_DAV1D_HAVE_PTHREAD_NP_H LNV_DAV1D_HAVE_POSIX_MEMALIGN LNV_DAV1D_HAVE_MEMALIGN
+                LNV_DAV1D_HAVE_ALIGNED_ALLOC LNV_DAV1D_HAVE_CLOCK_GETTIME
+                LNV_DAV1D_HAVE_PTHREAD_GETAFFINITY_NP LNV_DAV1D_HAVE_PTHREAD_SETAFFINITY_NP
+                LNV_DAV1D_HAVE_PTHREAD_SETNAME_NP LNV_DAV1D_HAVE_PTHREAD_SET_NAME_NP
+                LNV_DAV1D_HAVE_C11_GENERIC)
+            if(${_v})
+                set(${_v} 1)
+            else()
+                set(${_v} 0)
+            endif()
+        endforeach()
+
+        set(_lnv_d1d_cfg "#ifndef LNV_DAV1D_CONFIG_H\n#define LNV_DAV1D_CONFIG_H\n")
+        string(APPEND _lnv_d1d_cfg "#define CONFIG_8BPC 1\n")
+        string(APPEND _lnv_d1d_cfg "#define CONFIG_16BPC 1\n")
+        string(APPEND _lnv_d1d_cfg "#define CONFIG_LOG 0\n")
+        string(APPEND _lnv_d1d_cfg "#define CONFIG_ASM_DEBUG 0\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_ASM 0\n")
+        string(APPEND _lnv_d1d_cfg "#define TRIM_DSP_FUNCTIONS 0\n")
+        string(APPEND _lnv_d1d_cfg "#define ENDIANNESS_BIG 0\n")
+        string(APPEND _lnv_d1d_cfg "#define ARCH_AARCH64 0\n")
+        string(APPEND _lnv_d1d_cfg "#define ARCH_ARM 0\n")
+        string(APPEND _lnv_d1d_cfg "#define ARCH_X86 0\n")
+        string(APPEND _lnv_d1d_cfg "#define ARCH_X86_64 0\n")
+        string(APPEND _lnv_d1d_cfg "#define ARCH_X86_32 0\n")
+        string(APPEND _lnv_d1d_cfg "#define ARCH_PPC64LE 0\n")
+        string(APPEND _lnv_d1d_cfg "#define ARCH_RISCV 0\n")
+        string(APPEND _lnv_d1d_cfg "#define ARCH_RV32 0\n")
+        string(APPEND _lnv_d1d_cfg "#define ARCH_RV64 0\n")
+        string(APPEND _lnv_d1d_cfg "#define ARCH_LOONGARCH 0\n")
+        string(APPEND _lnv_d1d_cfg "#define ARCH_LOONGARCH32 0\n")
+        string(APPEND _lnv_d1d_cfg "#define ARCH_LOONGARCH64 0\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_DLSYM 0\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_GETAUXVAL 0\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_ELF_AUX_INFO 0\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_SIGACTION 0\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_UNISTD_H ${LNV_DAV1D_HAVE_UNISTD_H}\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_SYS_TYPES_H ${LNV_DAV1D_HAVE_SYS_TYPES_H}\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_IO_H ${LNV_DAV1D_HAVE_IO_H}\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_PTHREAD_NP_H ${LNV_DAV1D_HAVE_PTHREAD_NP_H}\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_POSIX_MEMALIGN ${LNV_DAV1D_HAVE_POSIX_MEMALIGN}\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_MEMALIGN ${LNV_DAV1D_HAVE_MEMALIGN}\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_ALIGNED_ALLOC ${LNV_DAV1D_HAVE_ALIGNED_ALLOC}\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_CLOCK_GETTIME ${LNV_DAV1D_HAVE_CLOCK_GETTIME}\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_PTHREAD_GETAFFINITY_NP ${LNV_DAV1D_HAVE_PTHREAD_GETAFFINITY_NP}\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_PTHREAD_SETAFFINITY_NP ${LNV_DAV1D_HAVE_PTHREAD_SETAFFINITY_NP}\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_PTHREAD_SETNAME_NP ${LNV_DAV1D_HAVE_PTHREAD_SETNAME_NP}\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_PTHREAD_SET_NAME_NP ${LNV_DAV1D_HAVE_PTHREAD_SET_NAME_NP}\n")
+        string(APPEND _lnv_d1d_cfg "#define HAVE_C11_GENERIC ${LNV_DAV1D_HAVE_C11_GENERIC}\n")
+        if(WIN32)
+            string(APPEND _lnv_d1d_cfg "#ifndef _WIN32_WINNT\n#define _WIN32_WINNT 0x0601\n#endif\n")
+            string(APPEND _lnv_d1d_cfg "#ifndef UNICODE\n#define UNICODE 1\n#endif\n")
+            string(APPEND _lnv_d1d_cfg "#ifndef _UNICODE\n#define _UNICODE 1\n#endif\n")
+            string(APPEND _lnv_d1d_cfg "#define _CRT_DECLARE_NONSTDC_NAMES 1\n")
+        endif()
+        string(APPEND _lnv_d1d_cfg "#endif\n")
+        file(WRITE "${_lnv_d1d_gen_dir}/config.h" "${_lnv_d1d_cfg}")
+        file(WRITE "${_lnv_d1d_gen_dir}/vcs_version.h" "#define DAV1D_VERSION \"1.5.5\"\n")
+
+        set(_lnv_d1d_inc
+            "${_lnv_d1d_gen_dir}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/dav1d"
+            "${CMAKE_CURRENT_SOURCE_DIR}/dav1d/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/dav1d/include/dav1d")
+        if(NOT LNV_DAV1D_HAVE_STDATOMIC_H)
+            if(MSVC)
+                list(APPEND _lnv_d1d_inc "${CMAKE_CURRENT_SOURCE_DIR}/dav1d/include/compat/msvc")
+            else()
+                list(APPEND _lnv_d1d_inc "${CMAKE_CURRENT_SOURCE_DIR}/dav1d/include/compat/gcc")
+            endif()
+        endif()
+
+        set(_lnv_d1d_tmpl_sources
+            dav1d/src/cdef_apply_tmpl.c
+            dav1d/src/cdef_tmpl.c
+            dav1d/src/fg_apply_tmpl.c
+            dav1d/src/filmgrain_tmpl.c
+            dav1d/src/ipred_prepare_tmpl.c
+            dav1d/src/ipred_tmpl.c
+            dav1d/src/itx_tmpl.c
+            dav1d/src/lf_apply_tmpl.c
+            dav1d/src/loopfilter_tmpl.c
+            dav1d/src/looprestoration_tmpl.c
+            dav1d/src/lr_apply_tmpl.c
+            dav1d/src/mc_tmpl.c
+            dav1d/src/recon_tmpl.c)
+
+        foreach(_bd IN ITEMS 8 16)
+            add_library(lnv_dav1d_${_bd}bpc OBJECT ${_lnv_d1d_tmpl_sources})
+            target_include_directories(lnv_dav1d_${_bd}bpc SYSTEM PRIVATE ${_lnv_d1d_inc})
+            target_compile_definitions(lnv_dav1d_${_bd}bpc PRIVATE BITDEPTH=${_bd} "DAV1D_API=")
+            if(NOT WIN32 AND NOT APPLE)
+                target_compile_definitions(lnv_dav1d_${_bd}bpc PRIVATE _GNU_SOURCE)
+            endif()
+            lnv_apply_third_party_defaults(lnv_dav1d_${_bd}bpc)
+        endforeach()
+
+        set(_lnv_d1d_core_sources
+            dav1d/src/cdf.c
+            dav1d/src/cpu.c
+            dav1d/src/ctx.c
+            dav1d/src/data.c
+            dav1d/src/decode.c
+            dav1d/src/dequant_tables.c
+            dav1d/src/getbits.c
+            dav1d/src/intra_edge.c
+            dav1d/src/itx_1d.c
+            dav1d/src/lf_mask.c
+            dav1d/src/lib.c
+            dav1d/src/log.c
+            dav1d/src/mem.c
+            dav1d/src/msac.c
+            dav1d/src/obu.c
+            dav1d/src/pal.c
+            dav1d/src/picture.c
+            dav1d/src/qm.c
+            dav1d/src/ref.c
+            dav1d/src/refmvs.c
+            dav1d/src/scan.c
+            dav1d/src/tables.c
+            dav1d/src/thread_task.c
+            dav1d/src/warpmv.c
+            dav1d/src/wedge.c)
+        if(WIN32)
+            list(APPEND _lnv_d1d_core_sources dav1d/src/win32/thread.c)
+        endif()
+
+        add_library(lnv_dav1d STATIC
+            ${_lnv_d1d_core_sources}
+            $<TARGET_OBJECTS:lnv_dav1d_8bpc>
+            $<TARGET_OBJECTS:lnv_dav1d_16bpc>)
+        target_include_directories(lnv_dav1d SYSTEM
+            PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/dav1d/include>
+            PRIVATE ${_lnv_d1d_inc})
+        target_compile_definitions(lnv_dav1d PUBLIC "DAV1D_API=")
+        if(NOT WIN32)
+            if(NOT APPLE)
+                target_compile_definitions(lnv_dav1d PRIVATE _GNU_SOURCE)
+                target_link_libraries(lnv_dav1d PRIVATE m)
+            endif()
+            if(NOT ANDROID)
+                find_package(Threads REQUIRED)
+                target_link_libraries(lnv_dav1d PRIVATE Threads::Threads)
+            endif()
+        endif()
+        lnv_apply_third_party_defaults(lnv_dav1d)
+    endif()
 endif()

@@ -183,7 +183,8 @@ int main(void)
 
     {
         static const LnvWidgetCallbacks cb = {
-            (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, spy_widget_event, NULL, NULL, NULL
+            (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, spy_widget_event, NULL, NULL, NULL,
+            NULL, NULL, NULL, NULL, NULL
         };
         LnvWidgetClassDesc wd;
         memset(&wd, 0, sizeof(wd));

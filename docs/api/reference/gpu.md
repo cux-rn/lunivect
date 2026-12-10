@@ -360,7 +360,9 @@ typedef uint32_t LnvGpuFormat;
 #define LNV_GPU_FORMAT_RG32_FLOAT 11u
 #define LNV_GPU_FORMAT_RGBA32_FLOAT 12u
 #define LNV_GPU_FORMAT_R32_UINT 13u
-#define LNV_GPU_FORMAT_COUNT 14u
+#define LNV_GPU_FORMAT_R16_UNORM 14u   /* 2 BPP, 1 channel, filterable, non-sRGB (RFC-0019) */
+#define LNV_GPU_FORMAT_RG16_UNORM 15u  /* 4 BPP, 2 channels, filterable, non-sRGB (RFC-0019) */
+#define LNV_GPU_FORMAT_COUNT 16u
 ```
 
 #### `LnvGpuFormatInfo`
@@ -875,6 +877,97 @@ bytes apart. Applied at the start of the next lnv_gpu_submit, like lnv_gpu_buffe
 ```c
 LNV_API LnvResult lnv_gpu_texture_desc(const LnvGpuDevice *device, LnvGpuTexture texture, LnvGpuTextureDesc *out_desc);
 ```
+
+### YUV video frames (RFC-0019)
+
+#### `LnvYuvPixelLayout`
+
+```c
+typedef uint32_t LnvYuvPixelLayout;
+```
+
+```c
+#define LNV_YUV_LAYOUT_NONE      0u
+#define LNV_YUV_LAYOUT_NV12      1u /* 2 planes: Y (R8_UNORM), UV interleaved (RG8_UNORM, 1/2 x 1/2) */
+#define LNV_YUV_LAYOUT_P010      2u /* 2 planes: Y (R16_UNORM, top 10 bits), UV (RG16_UNORM, top 10 bits, 1/2 x 1/2) */
+#define LNV_YUV_LAYOUT_I420      3u /* 3 planes: Y, U, V (R8_UNORM; U/V 1/2 x 1/2) */
+#define LNV_YUV_LAYOUT_I420_10LE 4u /* 3 planes: Y, U, V (R16_UNORM, low 10 bits [0..1023], e.g. dav1d 10-bit) */
+#define LNV_YUV_LAYOUT_I422      5u /* 3 planes: Y, U, V (R8_UNORM; U/V 1/2 x 1) */
+#define LNV_YUV_LAYOUT_I444      6u /* 3 planes: Y, U, V (R8_UNORM; U/V 1 x 1) */
+#define LNV_YUV_LAYOUT_RGBA8     7u /* 1 plane: RGBA8_UNORM / BGRA8_UNORM passthrough */
+```
+
+#### `LnvColorMatrix`
+
+```c
+typedef uint32_t LnvColorMatrix;
+```
+
+```c
+#define LNV_COLOR_MATRIX_UNKNOWN    0u /* inferred: >= 720p (w>=1280 || h>=720) -> BT709, else BT601 */
+#define LNV_COLOR_MATRIX_BT601      1u /* ITU-R BT.601 (SD) */
+#define LNV_COLOR_MATRIX_BT709      2u /* ITU-R BT.709 (HD) */
+#define LNV_COLOR_MATRIX_BT2020_NCL 3u /* ITU-R BT.2020 non-constant luminance */
+```
+
+#### `LnvColorRange`
+
+```c
+typedef uint32_t LnvColorRange;
+```
+
+```c
+#define LNV_COLOR_RANGE_UNKNOWN 0u /* inferred -> LIMITED */
+#define LNV_COLOR_RANGE_LIMITED 1u /* studio/video swing: Y [16..235], C [16..240] (8-bit); scaled for 10-bit */
+#define LNV_COLOR_RANGE_FULL    2u /* PC/full swing: [0..255] / [0..1023] */
+```
+
+#### `LnvColorTransfer`
+
+```c
+typedef uint32_t LnvColorTransfer;
+```
+
+```c
+#define LNV_COLOR_TRANSFER_UNKNOWN  0u /* inferred -> SDR_SRGB */
+#define LNV_COLOR_TRANSFER_SDR_SRGB 1u /* BT.709 / sRGB / BT.1886 SDR */
+#define LNV_COLOR_TRANSFER_PQ       2u /* SMPTE ST 2084 (HDR10; metadata preserved, tonemap Phase 6+) */
+#define LNV_COLOR_TRANSFER_HLG      3u /* ARIB STD-B67 (metadata preserved, Phase 6+) */
+```
+
+#### `LnvYuvColorSpace`
+
+```c
+typedef struct LnvYuvColorSpace {
+    LnvColorMatrix   matrix;
+    LnvColorRange    range;
+    LnvColorTransfer transfer;
+    bool             matrix_inferred; /* true when stream lacked VUI/colr metadata (03-media.md §6) */
+    bool             range_inferred;
+} LnvYuvColorSpace;
+```
+
+#### `LnvGpuYuvFrame`
+
+```c
+typedef struct LnvGpuYuvFrame {
+    uint32_t          size;        /* = sizeof(LnvGpuYuvFrame) */
+    LnvGpuTexture     planes[3];   /* NV12/P010: [0]=Y,[1]=UV,[2]={0}; I420*: [0]=Y,[1]=U,[2]=V; RGBA8: [0]=tex */
+    uint32_t          plane_count; /* 1 (RGBA8), 2 (NV12/P010), or 3 (I420/I420_10LE/I422/I444) */
+    LnvYuvPixelLayout layout;
+    LnvYuvColorSpace  color_space;
+    uint32_t          width;       /* visible luma width in pixels (cropping alignment padding) */
+    uint32_t          height;      /* visible luma height in pixels */
+    uint32_t          src_x;       /* source crop origin in pixels (0,0,0,0 = full [0,0,width,height]) */
+    uint32_t          src_y;
+    uint32_t          src_width;
+    uint32_t          src_height;
+} LnvGpuYuvFrame;
+```
+
+Shared POD descriptor of a multi-plane YUV (or single-plane RGBA) video frame residing in
+LnvGpuTexture handles (RFC-0019 §2.1).
+@stability experimental
 
 ### Samplers
 
@@ -1649,6 +1742,38 @@ Lunivect's views and reference, never the texture itself.
         or bind flags that do not allow `usage`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
 @thread owner thread
 
+#### `LnvGpuD3D11TexturePlaneImport`
+
+```c
+typedef struct LnvGpuD3D11TexturePlaneImport {
+    uint32_t                size;        /* = sizeof(LnvGpuD3D11TexturePlaneImport) */
+    struct ID3D11Texture2D *texture;     /* borrowed 1-slice NV12 or P010 texture with D3D11_BIND_SHADER_RESOURCE */
+    LnvGpuFormat            view_format; /* plane 0: R8_UNORM (NV12) or R16_UNORM (P010);
+                                          * plane 1: RG8_UNORM (NV12) or RG16_UNORM (P010) */
+    uint32_t                plane_index; /* 0 (luma Y) or 1 (interleaved chroma UV) */
+    const char             *debug_name;  /* optional, copied */
+} LnvGpuD3D11TexturePlaneImport;
+```
+
+#### `lnv_gpu_texture_import_d3d11_plane`
+
+```c
+LNV_API LnvResult lnv_gpu_texture_import_d3d11_plane(LnvGpuDevice *device,
+                                                     const LnvGpuD3D11TexturePlaneImport *import,
+                                                     LnvGpuTexture *out_texture);
+```
+
+Import one shader-resource plane view (Y or UV) of a single-slice D3D11 NV12 or P010 texture
+belonging to `device` as a SAMPLED LnvGpuTexture (ADR-0008, RFC-0019 §2.2).
+The source texture MUST have ArraySize == 1, SampleDesc.Count == 1, and D3D11_BIND_SHADER_RESOURCE.
+Destroy with lnv_gpu_texture_destroy BEFORE calling lnv_gpu_device_recover / restore_d3d11.
+
+@thread owner thread
+@ownership AddRefs `import->texture` until retirement after lnv_gpu_texture_destroy.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
 #### `lnv_gpu_d3d11_device`
 
 ```c
@@ -1886,6 +2011,38 @@ Destroy with lnv_gpu_texture_destroy: that releases Lunivect's views, never the 
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not a Vulkan device, or the format
         lacks the features `usage` needs), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
 @thread owner thread
+
+#### `LnvGpuVulkanAhbPlaneImport`
+
+```c
+typedef struct LnvGpuVulkanAhbPlaneImport {
+    uint32_t     size;             /* = sizeof(LnvGpuVulkanAhbPlaneImport) */
+    void        *ahardware_buffer; /* borrowed AHardwareBuffer* (Android API 28+); retained via AHardwareBuffer_acquire */
+    LnvGpuFormat view_format;      /* plane 0: R8_UNORM / R16_UNORM; plane 1: RG8_UNORM / RG16_UNORM */
+    uint32_t     plane_index;      /* 0 (Y) or 1 (UV) */
+    const char  *debug_name;       /* optional, copied */
+} LnvGpuVulkanAhbPlaneImport;
+```
+
+#### `lnv_gpu_texture_import_vulkan_ahb_plane`
+
+```c
+LNV_API LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device,
+                                                          const LnvGpuVulkanAhbPlaneImport *import,
+                                                          LnvGpuTexture *out_texture);
+```
+
+Import one planar shader-sampled view of an Android AHardwareBuffer (API 28+) into a Vulkan
+LnvGpuDevice via VK_ANDROID_external_memory_android_hardware_buffer (ADR-0008, RFC-0019 §2.4).
+Returns LNV_ERR_UNSUPPORTED on non-Android platforms, non-Vulkan devices, when the device lacks
+external AHB NV12/P010 planar support (LnvGpuCaps::external_texture_nv12 == false), or when the
+buffer uses an opaque vendor-private format (caller falls back to CPU upload).
+
+@thread owner thread
+@ownership Retains `ahardware_buffer` until GPU retirement after lnv_gpu_texture_destroy.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
+@stability experimental
 
 #### `lnv_gpu_vulkan_instance`
 

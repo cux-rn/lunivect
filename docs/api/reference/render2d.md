@@ -811,6 +811,22 @@ as encoded like the target (sRGB-encoded for UNORM targets).
 @thread owner thread
 @stability experimental
 
+#### `lnv_canvas_draw_yuv`
+
+```c
+LNV_API void lnv_canvas_draw_yuv(LnvCanvas *canvas, const LnvGpuYuvFrame *frame, LnvRect dst,
+                                 LnvColor8 tint, LnvCanvasSampling sampling);
+```
+
+Draw a YUV (or single-plane RGBA) video frame into `dst` (DIP) using Render2D's built-in
+color-conversion shader (BT.601 / BT.709 / BT.2020 NCL, limited/full range, SDR sRGB->linear
+on _SRGB / RGBA16_FLOAT targets; RFC-0019 §2.5). Respects transform, scissor, rounded-rect
+SDF clip, R8 path clip masks, layers, opacity, and blend mode automatically.
+@return void (errors recorded on canvas sticky error state).
+@ownership Borrows `frame` for the call and `frame->planes[0..plane_count-1]` for the GPU frame.
+@thread owner thread
+@stability experimental
+
 ### Statistics
 
 #### `LnvRender2DStats`

@@ -186,6 +186,13 @@ if(TARGET Lunivect::GPU)
                 target_link_libraries(${target} PRIVATE Lunivect::UI)
             endif()
         endif()
+        if(TARGET Lunivect::Game2D)
+            target_sources(${target} PRIVATE golden/golden_game2d.c)
+            target_compile_definitions(${target} PRIVATE LNV_GOLDEN_GAME2D=1)
+            if(NOT library STREQUAL "Lunivect::Lunivect")
+                target_link_libraries(${target} PRIVATE Lunivect::Game2D)
+            endif()
+        endif()
         target_compile_definitions(${target} PRIVATE
             _CRT_SECURE_NO_WARNINGS
             LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
@@ -430,6 +437,10 @@ if(TARGET Lunivect::Media)
         target_link_libraries(lnv_media_tests PRIVATE lnv_opus_test_enc)
         target_compile_definitions(lnv_media_tests PRIVATE LNV_TEST_MEDIA_OPUS=1)
     endif()
+    if(TARGET lnv_dav1d)
+        target_link_libraries(lnv_media_tests PRIVATE lnv_dav1d)
+        target_compile_definitions(lnv_media_tests PRIVATE LNV_TEST_MEDIA_DAV1D=1)
+    endif()
     if(WIN32)
         target_compile_definitions(lnv_media_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
         target_link_libraries(lnv_media_tests PRIVATE ole32)
@@ -567,6 +578,15 @@ if(TARGET Lunivect::App)
         add_test(NAME conformance.app COMMAND lnv_app_tests conformance.app.)
         set_tests_properties(conformance.app PROPERTIES TIMEOUT 300 LABELS "conformance")
     endif()
+    if(WIN32)
+        add_executable(lnv_a11y_win32_tests app/test_a11y_win32.cpp unit/lnv_test_runner.c)
+        target_include_directories(lnv_a11y_win32_tests PRIVATE unit "${PROJECT_SOURCE_DIR}/src/app")
+        target_link_libraries(lnv_a11y_win32_tests PRIVATE Lunivect::App ole32 oleaut32 user32 uuid)
+        target_compile_definitions(lnv_a11y_win32_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+        lnv_apply_defaults(lnv_a11y_win32_tests)
+        add_test(NAME a11y.win32 COMMAND lnv_a11y_win32_tests a11y.win32.)
+        set_tests_properties(a11y.win32 PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
 endif()
 
 # ---- UI core tests (T2-UI-01, RFC-0011) --------------------------------------------------
@@ -578,6 +598,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_layout.c
         ui/test_ui_events.c
         ui/test_ui_extra.c
+        ui/test_ui_semantics_ex.c
         ui/widgets/test_widgets_basic.c
         ui/widgets/test_widgets_controls.c
         ui/widgets/test_widgets_media.c
@@ -654,6 +675,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.popup PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.semantics COMMAND lnv_ui_tests ui.semantics)
     set_tests_properties(ui.semantics PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.semantics.ex COMMAND lnv_ui_tests ui.semantics.ex)
+    set_tests_properties(ui.semantics.ex PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.draw COMMAND lnv_ui_tests ui.draw)
     set_tests_properties(ui.draw PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()

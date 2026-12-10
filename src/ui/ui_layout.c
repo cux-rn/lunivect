@@ -1514,22 +1514,132 @@ static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
     lnv_widget_arrange_child(self, n->first_child, lnv_rect(r.x - off.x, r.y - off.y, cw, ch_s));
 }
 
+static LnvResult lnv_scroll_semantic_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    const LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    const LnvUiScrollViewState_ *sv = (const LnvUiScrollViewState_ *)self->state;
+    uint32_t sx, sy;
+    float cw = 0.0f, ch = 0.0f, vw = 0.0f, vh = 0.0f, max_x, max_y;
+    LnvVec2 off;
+
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+
+    sx = lnv_lay_prop_enum_(ui, n, LNV_PROP_SCROLL_X, 0u);
+    sy = lnv_lay_prop_enum_(ui, n, LNV_PROP_SCROLL_Y, 1u);
+    if (sx != 0u) io_info->flags |= LNV_SEM_FLAG_HORIZONTAL;
+    if (sy != 0u) io_info->flags |= LNV_SEM_FLAG_VERTICAL;
+
+    if (sv != NULL) {
+        cw = sv->content_size.x;
+        ch = sv->content_size.y;
+        vw = sv->viewport_size.x;
+        vh = sv->viewport_size.y;
+    }
+    max_x = fmaxf(0.0f, cw - vw);
+    max_y = fmaxf(0.0f, ch - vh);
+    off = lnv_scroll_get_offset_(ui, n);
+
+    if (sx != 0u && max_x > 0.0f) {
+        io_info->scroll_h_percent = lnv_lay_clamp_(off.x / max_x * 100.0f, 0.0f, 100.0f);
+        io_info->scroll_h_view_percent = (cw > 0.0f) ? lnv_lay_clamp_(vw / cw * 100.0f, 0.0f, 100.0f) : 100.0f;
+        io_info->base.actions |= LNV_SEM_ACTION_SCROLL;
+    } else {
+        io_info->scroll_h_percent = -1.0f;
+        io_info->scroll_h_view_percent = 100.0f;
+    }
+
+    if (sy != 0u && max_y > 0.0f) {
+        io_info->scroll_v_percent = lnv_lay_clamp_(off.y / max_y * 100.0f, 0.0f, 100.0f);
+        io_info->scroll_v_view_percent = (ch > 0.0f) ? lnv_lay_clamp_(vh / ch * 100.0f, 0.0f, 100.0f) : 100.0f;
+        io_info->base.actions |= LNV_SEM_ACTION_SCROLL;
+    } else {
+        io_info->scroll_v_percent = -1.0f;
+        io_info->scroll_v_view_percent = 100.0f;
+    }
+    return LNV_OK;
+}
+
+static LnvResult lnv_scroll_semantic_action_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action,
+                                             const LnvValue *arg)
+{
+    LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    const LnvUiScrollViewState_ *sv = (const LnvUiScrollViewState_ *)self->state;
+    uint32_t sx, sy;
+    float max_x, max_y;
+    LnvVec2 off;
+    LnvValue pv;
+    LnvResult r;
+
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    if (action != LNV_SEM_ACTION_SCROLL) return LNV_ERR_UNSUPPORTED;
+    if (n == NULL || sv == NULL) return LNV_ERR_STALE_HANDLE;
+    if (arg == NULL || arg->type != LNV_VALUE_POINT || !isfinite(arg->u.vec2.x) || !isfinite(arg->u.vec2.y)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
+                            "ScrollView semantic SCROLL: expected LNV_VALUE_POINT (h_pct, v_pct)");
+    }
+
+    sx = lnv_lay_prop_enum_(ui, n, LNV_PROP_SCROLL_X, 0u);
+    sy = lnv_lay_prop_enum_(ui, n, LNV_PROP_SCROLL_Y, 1u);
+    max_x = fmaxf(0.0f, sv->content_size.x - sv->viewport_size.x);
+    max_y = fmaxf(0.0f, sv->content_size.y - sv->viewport_size.y);
+    off = lnv_scroll_get_offset_(ui, n);
+    {
+        LnvVec2 old_off = off;
+        if (sx != 0u && max_x > 0.0f && arg->u.vec2.x >= 0.0f) {
+            off.x = lnv_lay_clamp_(arg->u.vec2.x, 0.0f, 100.0f) * 0.01f * max_x;
+        }
+        if (sy != 0u && max_y > 0.0f && arg->u.vec2.y >= 0.0f) {
+            off.y = lnv_lay_clamp_(arg->u.vec2.y, 0.0f, 100.0f) * 0.01f * max_y;
+        }
+        memset(&pv, 0, sizeof(pv));
+        pv.type = LNV_VALUE_POINT;
+        pv.u.vec2 = off;
+        r = lnv_node_set(ui, self->node, LNV_PROP_SCROLL_OFFSET, &pv);
+        if (r == LNV_OK) {
+            LnvScrollEventArgs sa;
+            sa.offset = off;
+            sa.delta = lnv_vec2(off.x - old_off.x, off.y - old_off.y);
+            (void)lnv_uiev_dispatch_ext_(ui, self->node, LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE, &sa);
+            lnv_uisem_notify_value_(ui, lnv_semantic_id_node(self->node));
+        }
+    }
+    return r;
+}
+
 /* ==== Built-in Layout Container Registration Tables ========================================== */
 
-static const LnvWidgetCallbacks lnv_cb_row_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_row_measure_, lnv_row_arrange_, NULL, NULL, NULL, NULL, NULL};
-static const LnvWidgetCallbacks lnv_cb_col_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_col_measure_, lnv_col_arrange_, NULL, NULL, NULL, NULL, NULL};
-static const LnvWidgetCallbacks lnv_cb_grid_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_grid_measure_, lnv_grid_arrange_, NULL, NULL, NULL, NULL, NULL};
-static const LnvWidgetCallbacks lnv_cb_stack_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_stack_measure_, lnv_stack_arrange_, NULL, NULL, NULL, NULL, NULL};
-static const LnvWidgetCallbacks lnv_cb_absolute_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_absolute_measure_, lnv_absolute_arrange_, NULL, NULL, NULL, NULL, NULL};
-static const LnvWidgetCallbacks lnv_cb_dock_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_dock_measure_, lnv_dock_arrange_, NULL, NULL, NULL, NULL, NULL};
-static const LnvWidgetCallbacks lnv_cb_scroll_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_scroll_measure_, lnv_scroll_arrange_, NULL, NULL, NULL, NULL, NULL};
+static const LnvWidgetCallbacks lnv_cb_row_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
+                                               NULL, NULL, lnv_row_measure_, lnv_row_arrange_,
+                                               NULL, NULL, NULL, NULL, NULL,
+                                               NULL, NULL, NULL, NULL, NULL};
+static const LnvWidgetCallbacks lnv_cb_col_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
+                                               NULL, NULL, lnv_col_measure_, lnv_col_arrange_,
+                                               NULL, NULL, NULL, NULL, NULL,
+                                               NULL, NULL, NULL, NULL, NULL};
+static const LnvWidgetCallbacks lnv_cb_grid_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
+                                                NULL, NULL, lnv_grid_measure_, lnv_grid_arrange_,
+                                                NULL, NULL, NULL, NULL, NULL,
+                                                NULL, NULL, NULL, NULL, NULL};
+static const LnvWidgetCallbacks lnv_cb_stack_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
+                                                 NULL, NULL, lnv_stack_measure_, lnv_stack_arrange_,
+                                                 NULL, NULL, NULL, NULL, NULL,
+                                                 NULL, NULL, NULL, NULL, NULL};
+static const LnvWidgetCallbacks lnv_cb_absolute_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
+                                                    NULL, NULL, lnv_absolute_measure_, lnv_absolute_arrange_,
+                                                    NULL, NULL, NULL, NULL, NULL,
+                                                    NULL, NULL, NULL, NULL, NULL};
+static const LnvWidgetCallbacks lnv_cb_dock_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
+                                                NULL, NULL, lnv_dock_measure_, lnv_dock_arrange_,
+                                                NULL, NULL, NULL, NULL, NULL,
+                                                NULL, NULL, NULL, NULL, NULL};
+static const LnvWidgetCallbacks lnv_cb_scroll_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
+                                                  NULL, NULL, lnv_scroll_measure_, lnv_scroll_arrange_,
+                                                  NULL, NULL, NULL, NULL, NULL,
+                                                  NULL, lnv_scroll_semantic_info_, lnv_scroll_semantic_action_,
+                                                  NULL, NULL};
 
 LnvResult lnv_ui_register_widget_row(LnvUi *ui)
 {

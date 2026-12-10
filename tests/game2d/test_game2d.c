@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lnv_test.h"
+#include "lunivect/core/atomic.h"
+#include "lunivect/core/pak.h"
 #include "lunivect/game2d.h"
 
 #include <math.h>
@@ -666,16 +668,17 @@ static void test_g2d_render_and_zero_alloc(void)
 
 /* ==== 6. Async Scene-Scoped Asset Loader ================================================= */
 
+/* Minimal valid 1x1 red RGBA PNG (67 bytes) */
+static const uint8_t kG2dPng1x1[] = {
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0,
+    0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82
+};
+
 static void test_g2d_assets(void)
 {
-    /* Minimal valid 1x1 red RGBA PNG (67 bytes) */
-    static const uint8_t kPng1x1[] = {
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
-        0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0,
-        0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
-        0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82
-    };
     LnvContext *gpu_ctx = NULL;
     LnvGpuDevice *dev = NULL;
     LnvRender2D *r2d = NULL;
@@ -710,7 +713,7 @@ static void test_g2d_assets(void)
     fclose(fp);
     fp = fopen("lnv_g2d_test_1x1.png", "wb");
     LNV_REQUIRE(fp != NULL);
-    (void)fwrite(kPng1x1, 1u, sizeof(kPng1x1), fp);
+    (void)fwrite(kG2dPng1x1, 1u, sizeof(kG2dPng1x1), fp);
     fclose(fp);
 
     ctx = g2d_make_ctx_(&tr);
@@ -784,7 +787,408 @@ static void test_g2d_assets(void)
     lnv_context_destroy(gpu_ctx);
 }
 
-/* ==== 7. Optional 2D SFX Pool (LNV_HAS_AUDIO, Offline Deterministic Verification) ======== */
+/* ==== 7. LnvG2dAssets + lnv_pak_as_file_system Integration (map & seek paths) =========== */
+
+typedef struct G2dPakSpy_ {
+    const LnvFileSystem *inner;
+    LnvAtomicU32         open_calls;
+    LnvAtomicU32         read_calls;
+    LnvAtomicU32         seek_calls;
+    LnvAtomicU32         map_calls;
+    LnvAtomicU32         unmap_calls;
+} G2dPakSpy_;
+
+static LnvResult g2d_spy_open_read_(void *user, const char *path, LnvFile **out_file)
+{
+    G2dPakSpy_ *s = (G2dPakSpy_ *)user;
+    lnv_atomic_fetch_add_u32(&s->open_calls, 1u, LNV_ORDER_RELAXED);
+    return s->inner->open_read(s->inner->user, path, out_file);
+}
+static void g2d_spy_close_(void *user, LnvFile *file)
+{
+    G2dPakSpy_ *s = (G2dPakSpy_ *)user;
+    s->inner->close(s->inner->user, file);
+}
+static LnvResult g2d_spy_read_(void *user, LnvFile *file, void *buf, size_t bytes, size_t *out_read)
+{
+    G2dPakSpy_ *s = (G2dPakSpy_ *)user;
+    lnv_atomic_fetch_add_u32(&s->read_calls, 1u, LNV_ORDER_RELAXED);
+    return s->inner->read(s->inner->user, file, buf, bytes, out_read);
+}
+static LnvResult g2d_spy_size_(void *user, LnvFile *file, uint64_t *out_size)
+{
+    G2dPakSpy_ *s = (G2dPakSpy_ *)user;
+    return s->inner->size(s->inner->user, file, out_size);
+}
+static LnvResult g2d_spy_map_(void *user, LnvFile *file, const void **out_data, uint64_t *out_size)
+{
+    G2dPakSpy_ *s = (G2dPakSpy_ *)user;
+    lnv_atomic_fetch_add_u32(&s->map_calls, 1u, LNV_ORDER_RELAXED);
+    return s->inner->map(s->inner->user, file, out_data, out_size);
+}
+static void g2d_spy_unmap_(void *user, const void *data, uint64_t size)
+{
+    G2dPakSpy_ *s = (G2dPakSpy_ *)user;
+    lnv_atomic_fetch_add_u32(&s->unmap_calls, 1u, LNV_ORDER_RELAXED);
+    s->inner->unmap(s->inner->user, data, size);
+}
+static LnvResult g2d_spy_seek_(void *user, LnvFile *file, uint64_t offset)
+{
+    G2dPakSpy_ *s = (G2dPakSpy_ *)user;
+    lnv_atomic_fetch_add_u32(&s->seek_calls, 1u, LNV_ORDER_RELAXED);
+    return s->inner->seek(s->inner->user, file, offset);
+}
+
+static LnvFileSystem g2d_make_spy_vfs_(G2dPakSpy_ *spy, const LnvFileSystem *inner)
+{
+    LnvFileSystem vfs;
+    memset(spy, 0, sizeof(*spy));
+    spy->inner = inner;
+    memset(&vfs, 0, sizeof(vfs));
+    vfs.user = spy;
+    vfs.open_read = g2d_spy_open_read_;
+    vfs.close = g2d_spy_close_;
+    vfs.read = g2d_spy_read_;
+    vfs.size = g2d_spy_size_;
+    vfs.map = (inner->map != NULL) ? g2d_spy_map_ : NULL;
+    vfs.unmap = (inner->unmap != NULL) ? g2d_spy_unmap_ : NULL;
+    vfs.seek = (inner->seek != NULL) ? g2d_spy_seek_ : NULL;
+    return vfs;
+}
+
+/* Streaming-only backing FS (map=NULL, seek!=NULL) to force LnvPak's seek+read streaming path. */
+typedef struct G2dStreamMemFs_ {
+    const uint8_t *data;
+    size_t         size;
+    LnvAtomicU32   seek_calls;
+    LnvAtomicU32   read_calls;
+} G2dStreamMemFs_;
+
+typedef struct G2dStreamMemFile_ {
+    uint64_t pos;
+} G2dStreamMemFile_;
+
+static LnvResult g2d_smem_open_read_(void *user, const char *path, LnvFile **out_file)
+{
+    G2dStreamMemFile_ *f;
+    (void)user;
+    if (strcmp(path, "game.lnvpak") != 0) return LNV_ERR_NOT_FOUND;
+    f = (G2dStreamMemFile_ *)calloc(1u, sizeof(*f));
+    if (f == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    *out_file = (LnvFile *)f;
+    return LNV_OK;
+}
+static void g2d_smem_close_(void *user, LnvFile *file)
+{
+    (void)user;
+    free(file);
+}
+static LnvResult g2d_smem_read_(void *user, LnvFile *file, void *buf, size_t bytes, size_t *out_read)
+{
+    G2dStreamMemFs_ *fs = (G2dStreamMemFs_ *)user;
+    G2dStreamMemFile_ *f = (G2dStreamMemFile_ *)file;
+    size_t avail, n;
+    lnv_atomic_fetch_add_u32(&fs->read_calls, 1u, LNV_ORDER_RELAXED);
+    if (f->pos >= (uint64_t)fs->size) {
+        *out_read = 0u;
+        return LNV_OK;
+    }
+    avail = fs->size - (size_t)f->pos;
+    n = bytes < avail ? bytes : avail;
+    if (n > 0u) memcpy(buf, fs->data + (size_t)f->pos, n);
+    f->pos += (uint64_t)n;
+    *out_read = n;
+    return LNV_OK;
+}
+static LnvResult g2d_smem_size_(void *user, LnvFile *file, uint64_t *out_size)
+{
+    G2dStreamMemFs_ *fs = (G2dStreamMemFs_ *)user;
+    (void)file;
+    *out_size = (uint64_t)fs->size;
+    return LNV_OK;
+}
+static LnvResult g2d_smem_seek_(void *user, LnvFile *file, uint64_t offset)
+{
+    G2dStreamMemFs_ *fs = (G2dStreamMemFs_ *)user;
+    G2dStreamMemFile_ *f = (G2dStreamMemFile_ *)file;
+    lnv_atomic_fetch_add_u32(&fs->seek_calls, 1u, LNV_ORDER_RELAXED);
+    if (offset > (uint64_t)fs->size) return LNV_ERR_INVALID_ARGUMENT;
+    f->pos = offset;
+    return LNV_OK;
+}
+
+static void g2d_poll_until_done_(LnvG2dAssets *assets, const LnvG2dAsset *list, uint32_t count)
+{
+    int spin;
+    for (spin = 0; spin < 400; ++spin) {
+        uint32_t i, done_n = 0u;
+        bool all_done = true;
+        LNV_CHECK_OK(lnv_g2d_assets_poll(assets, 0u, &done_n));
+        for (i = 0u; i < count; ++i) {
+            if (list[i].id != 0u && lnv_g2d_assets_state(assets, list[i], NULL) == LNV_G2D_ASSET_LOADING) {
+                all_done = false;
+                break;
+            }
+        }
+        if (all_done) break;
+        lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    }
+}
+
+static void test_g2d_assets_pak_integration(void)
+{
+    LnvContext *gpu_ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvPakBuilder *builder = NULL;
+    uint8_t *pak_buf = NULL;
+    size_t pak_size = 0u;
+    uint8_t level_payload[1024];
+    uint8_t large_payload[16384];
+    uint32_t i;
+    LnvResult r;
+
+    {
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+        LNV_REQUIRE(lnv_context_create(&cd, &gpu_ctx) == LNV_OK);
+        dd.backend = g2d_pick_backend_();
+        r = lnv_gpu_device_create(gpu_ctx, &dd, &dev);
+        if (r != LNV_OK) {
+            printf("  SKIP game2d.assets_pak: no headless GPU (%s)\n", lnv_result_name(r));
+            lnv_context_destroy(gpu_ctx);
+            return;
+        }
+        LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    }
+
+    for (i = 0u; i < sizeof(level_payload); ++i) level_payload[i] = (uint8_t)((i * 37u + 11u) & 0xFFu);
+    for (i = 0u; i < sizeof(large_payload); ++i) large_payload[i] = (uint8_t)((i * 73u + 5u) & 0xFFu);
+
+    ctx = g2d_make_ctx_(&tr);
+    LNV_REQUIRE(ctx != NULL);
+
+    /* Build .lnvpak in memory containing small raw, large raw, and 1x1 PNG */
+    LNV_CHECK_OK(lnv_pak_builder_create(ctx, &builder));
+    LNV_CHECK_OK(lnv_pak_builder_add_bytes(builder, "data/level.bin", LNV_PAK_ASSET_DATA,
+                                           level_payload, sizeof(level_payload)));
+    LNV_CHECK_OK(lnv_pak_builder_add_bytes(builder, "data/large.bin", LNV_PAK_ASSET_RAW,
+                                           large_payload, sizeof(large_payload)));
+    LNV_CHECK_OK(lnv_pak_builder_add_bytes(builder, "textures/hero.png", LNV_PAK_ASSET_IMAGE,
+                                           kG2dPng1x1, sizeof(kG2dPng1x1)));
+    LNV_CHECK_OK(lnv_pak_builder_write_memory(builder, lnv_context_allocator(ctx), &pak_buf, &pak_size));
+    lnv_pak_builder_destroy(builder);
+
+    /* --- Path A: Zero-copy map path (lnv_pak_open_memory -> lnv_pak_as_file_system -> LnvG2dAssets) --- */
+    {
+        LnvPak *pak = NULL;
+        const LnvFileSystem *pak_vfs = NULL;
+        G2dPakSpy_ spy;
+        LnvFileSystem spy_vfs;
+        LnvG2dAssets *assets = NULL;
+        LnvG2dAsset list[3] = {{0u}, {0u}, {0u}};
+        const void *bptr = NULL;
+        size_t bsz = 0u;
+
+        LNV_CHECK_OK(lnv_pak_open_memory(ctx, pak_buf, pak_size, NULL, &pak));
+        pak_vfs = lnv_pak_as_file_system(pak);
+        LNV_REQUIRE(pak_vfs != NULL && pak_vfs->map != NULL && pak_vfs->unmap != NULL && pak_vfs->seek != NULL);
+        spy_vfs = g2d_make_spy_vfs_(&spy, pak_vfs);
+
+        LNV_CHECK_OK(lnv_g2d_assets_create(ctx, r2d, &spy_vfs, &assets));
+        LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "data/level.bin", LNV_G2D_ASSET_RAW_BYTES, 1u, &list[0]));
+        LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "data/large.bin", LNV_G2D_ASSET_RAW_BYTES, 1u, &list[1]));
+#if defined(LNV_HAS_IMAGE)
+        LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "textures/hero.png", LNV_G2D_ASSET_IMAGE, 1u, &list[2]));
+#endif
+        g2d_poll_until_done_(assets, list, 3u);
+
+        LNV_CHECK_EQ_U64(lnv_g2d_assets_state(assets, list[0], NULL), LNV_G2D_ASSET_READY);
+        LNV_CHECK_OK(lnv_g2d_assets_get_bytes(assets, list[0], &bptr, &bsz));
+        LNV_CHECK(bsz == sizeof(level_payload) && memcmp(bptr, level_payload, sizeof(level_payload)) == 0);
+        /* Zero-copy proof: returned pointer points directly inside pak_buf! */
+        LNV_CHECK((const uint8_t *)bptr >= (const uint8_t *)pak_buf &&
+                  (const uint8_t *)bptr + bsz <= (const uint8_t *)pak_buf + pak_size);
+
+        LNV_CHECK_EQ_U64(lnv_g2d_assets_state(assets, list[1], NULL), LNV_G2D_ASSET_READY);
+        LNV_CHECK_OK(lnv_g2d_assets_get_bytes(assets, list[1], &bptr, &bsz));
+        LNV_CHECK(bsz == sizeof(large_payload) && memcmp(bptr, large_payload, sizeof(large_payload)) == 0);
+
+#if defined(LNV_HAS_IMAGE)
+        {
+            LnvRender2DImage rimg = {0u};
+            uint32_t iw = 0u, ih = 0u;
+            LNV_CHECK_EQ_U64(lnv_g2d_assets_state(assets, list[2], NULL), LNV_G2D_ASSET_READY);
+            LNV_CHECK_OK(lnv_g2d_assets_get_image(assets, list[2], &rimg));
+            LNV_CHECK_OK(lnv_render2d_image_size(r2d, rimg, &iw, &ih));
+            LNV_CHECK(iw == 1u && ih == 1u);
+        }
+#endif
+        LNV_CHECK(lnv_atomic_load_u32(&spy.map_calls, LNV_ORDER_RELAXED) >= 2u);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&spy.read_calls, LNV_ORDER_RELAXED), 0u);
+
+        lnv_g2d_assets_unload_group(assets, 1u);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&spy.unmap_calls, LNV_ORDER_RELAXED),
+                         lnv_atomic_load_u32(&spy.map_calls, LNV_ORDER_RELAXED));
+        lnv_g2d_assets_destroy(assets);
+        lnv_pak_destroy(pak);
+    }
+
+    /* --- Path B: Streaming seek+read path (backing map=NULL -> pak_vfs->map==NULL) --- */
+    {
+        G2dStreamMemFs_ smem;
+        LnvFileSystem backing_vfs;
+        LnvPak *pak = NULL;
+        const LnvFileSystem *pak_vfs = NULL;
+        G2dPakSpy_ spy;
+        LnvFileSystem spy_vfs;
+        LnvG2dAssets *assets = NULL;
+        LnvG2dAsset list[3] = {{0u}, {0u}, {0u}};
+        const void *bptr = NULL;
+        size_t bsz = 0u;
+
+        memset(&smem, 0, sizeof(smem));
+        smem.data = pak_buf;
+        smem.size = pak_size;
+        memset(&backing_vfs, 0, sizeof(backing_vfs));
+        backing_vfs.user = &smem;
+        backing_vfs.open_read = g2d_smem_open_read_;
+        backing_vfs.close = g2d_smem_close_;
+        backing_vfs.read = g2d_smem_read_;
+        backing_vfs.size = g2d_smem_size_;
+        backing_vfs.seek = g2d_smem_seek_;
+        /* backing_vfs.map/unmap intentionally NULL to force streaming seek+read */
+
+        LNV_CHECK_OK(lnv_pak_open_fs(ctx, &backing_vfs, "game.lnvpak", NULL, &pak));
+        pak_vfs = lnv_pak_as_file_system(pak);
+        LNV_REQUIRE(pak_vfs != NULL && pak_vfs->map == NULL && pak_vfs->unmap == NULL && pak_vfs->seek != NULL);
+        spy_vfs = g2d_make_spy_vfs_(&spy, pak_vfs);
+
+        /* Direct pak_vfs->seek verification on a streaming handle */
+        {
+            LnvFile *f = NULL;
+            uint8_t slice[64];
+            size_t got = 0u;
+            LNV_CHECK_OK(spy_vfs.open_read(spy_vfs.user, "data/large.bin", &f));
+            LNV_CHECK_OK(spy_vfs.seek(spy_vfs.user, f, 4096u));
+            LNV_CHECK(!lnv_pak_file_crc_verified(f));
+            LNV_CHECK_OK(spy_vfs.read(spy_vfs.user, f, slice, sizeof(slice), &got));
+            LNV_CHECK(got == sizeof(slice) && memcmp(slice, large_payload + 4096u, sizeof(slice)) == 0);
+            spy_vfs.close(spy_vfs.user, f);
+            LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&spy.seek_calls, LNV_ORDER_RELAXED), 1u);
+        }
+
+        /* Async concurrent LnvG2dAssets loads through streaming pak_vfs (triggers backing seek+read) */
+        LNV_CHECK_OK(lnv_g2d_assets_create(ctx, r2d, &spy_vfs, &assets));
+        LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "data/level.bin", LNV_G2D_ASSET_RAW_BYTES, 1u, &list[0]));
+        LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "data/large.bin", LNV_G2D_ASSET_RAW_BYTES, 1u, &list[1]));
+#if defined(LNV_HAS_IMAGE)
+        LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "textures/hero.png", LNV_G2D_ASSET_IMAGE, 1u, &list[2]));
+#endif
+        g2d_poll_until_done_(assets, list, 3u);
+
+        LNV_CHECK_EQ_U64(lnv_g2d_assets_state(assets, list[0], NULL), LNV_G2D_ASSET_READY);
+        LNV_CHECK_OK(lnv_g2d_assets_get_bytes(assets, list[0], &bptr, &bsz));
+        LNV_CHECK(bsz == sizeof(level_payload) && memcmp(bptr, level_payload, sizeof(level_payload)) == 0);
+
+        LNV_CHECK_EQ_U64(lnv_g2d_assets_state(assets, list[1], NULL), LNV_G2D_ASSET_READY);
+        LNV_CHECK_OK(lnv_g2d_assets_get_bytes(assets, list[1], &bptr, &bsz));
+        LNV_CHECK(bsz == sizeof(large_payload) && memcmp(bptr, large_payload, sizeof(large_payload)) == 0);
+
+#if defined(LNV_HAS_IMAGE)
+        {
+            LnvRender2DImage rimg = {0u};
+            uint32_t iw = 0u, ih = 0u;
+            LNV_CHECK_EQ_U64(lnv_g2d_assets_state(assets, list[2], NULL), LNV_G2D_ASSET_READY);
+            LNV_CHECK_OK(lnv_g2d_assets_get_image(assets, list[2], &rimg));
+            LNV_CHECK_OK(lnv_render2d_image_size(r2d, rimg, &iw, &ih));
+            LNV_CHECK(iw == 1u && ih == 1u);
+        }
+#endif
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&spy.map_calls, LNV_ORDER_RELAXED), 0u);
+        LNV_CHECK(lnv_atomic_load_u32(&spy.read_calls, LNV_ORDER_RELAXED) >= 2u);
+        LNV_CHECK(lnv_atomic_load_u32(&smem.seek_calls, LNV_ORDER_RELAXED) >= 2u);
+
+        lnv_g2d_assets_unload_group(assets, 1u);
+        lnv_g2d_assets_destroy(assets);
+        lnv_pak_destroy(pak);
+    }
+
+    /* --- Path C: Corrupt entry CRC rejected by LnvG2dAssets on BOTH map and seek+read paths --- */
+    {
+        uint8_t *bad_buf = (uint8_t *)malloc(pak_size);
+        LnvPak *pak = NULL;
+        size_t off, payload_off = 0u;
+        bool found_payload = false;
+        LNV_REQUIRE(bad_buf != NULL);
+        memcpy(bad_buf, pak_buf, pak_size);
+
+        for (off = 64u; off + sizeof(level_payload) <= pak_size; ++off) {
+            if (memcmp(bad_buf + off, level_payload, sizeof(level_payload)) == 0) {
+                payload_off = off;
+                found_payload = true;
+                break;
+            }
+        }
+        LNV_REQUIRE(found_payload);
+        /* Flip one bit in data/level.bin payload without altering header/TOC */
+        bad_buf[payload_off + 17u] ^= 0x01u;
+
+        /* C1: map path detects corrupt entry CRC */
+        {
+            LnvG2dAssets *assets = NULL;
+            LnvG2dAsset bad = {0u};
+            LnvResult err = LNV_OK;
+            LNV_CHECK_OK(lnv_pak_open_memory(ctx, bad_buf, pak_size, NULL, &pak));
+            LNV_CHECK_OK(lnv_g2d_assets_create(ctx, r2d, lnv_pak_as_file_system(pak), &assets));
+            LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "data/level.bin", LNV_G2D_ASSET_RAW_BYTES, 1u, &bad));
+            g2d_poll_until_done_(assets, &bad, 1u);
+            LNV_CHECK_EQ_U64(lnv_g2d_assets_state(assets, bad, &err), LNV_G2D_ASSET_FAILED);
+            LNV_CHECK_EQ_INT(err, LNV_ERR_INVALID_DATA);
+            lnv_g2d_assets_destroy(assets);
+            lnv_pak_destroy(pak);
+        }
+
+        /* C2: seek+read streaming path detects corrupt entry CRC at EOF */
+        {
+            G2dStreamMemFs_ smem;
+            LnvFileSystem backing_vfs;
+            LnvG2dAssets *assets = NULL;
+            LnvG2dAsset bad = {0u};
+            LnvResult err = LNV_OK;
+            memset(&smem, 0, sizeof(smem));
+            smem.data = bad_buf;
+            smem.size = pak_size;
+            memset(&backing_vfs, 0, sizeof(backing_vfs));
+            backing_vfs.user = &smem;
+            backing_vfs.open_read = g2d_smem_open_read_;
+            backing_vfs.close = g2d_smem_close_;
+            backing_vfs.read = g2d_smem_read_;
+            backing_vfs.size = g2d_smem_size_;
+            backing_vfs.seek = g2d_smem_seek_;
+            LNV_CHECK_OK(lnv_pak_open_fs(ctx, &backing_vfs, "game.lnvpak", NULL, &pak));
+            LNV_CHECK_OK(lnv_g2d_assets_create(ctx, r2d, lnv_pak_as_file_system(pak), &assets));
+            LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "data/level.bin", LNV_G2D_ASSET_RAW_BYTES, 1u, &bad));
+            g2d_poll_until_done_(assets, &bad, 1u);
+            LNV_CHECK_EQ_U64(lnv_g2d_assets_state(assets, bad, &err), LNV_G2D_ASSET_FAILED);
+            LNV_CHECK_EQ_INT(err, LNV_ERR_INVALID_DATA);
+            lnv_g2d_assets_destroy(assets);
+            lnv_pak_destroy(pak);
+        }
+        free(bad_buf);
+    }
+
+    lnv_free(lnv_context_allocator(ctx), pak_buf, pak_size, 1u);
+    g2d_destroy_ctx_(ctx, &tr);
+    lnv_gpu_wait_idle(dev);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    lnv_context_destroy(gpu_ctx);
+}
+
+/* ==== 8. Optional 2D SFX Pool (LNV_HAS_AUDIO, Offline Deterministic Verification) ======== */
 
 static void test_g2d_sfx_pool(void)
 {
@@ -862,6 +1266,7 @@ LNV_TEST_SUITE(game2d) = {
     {"game2d.collision_and_grid", test_g2d_collision_and_grid},
     {"game2d.render_and_zero_alloc", test_g2d_render_and_zero_alloc},
     {"game2d.assets", test_g2d_assets},
+    {"game2d.assets_pak", test_g2d_assets_pak_integration},
     {"game2d.sfx_pool", test_g2d_sfx_pool},
 };
 LNV_TEST_SUITE_COUNT(game2d);
