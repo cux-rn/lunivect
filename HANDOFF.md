@@ -24,6 +24,21 @@
 
 ---
 
+## 2026-12-10 · Neon · T3-LAY-05：修复 Layout v1 格式化器不幂等缺陷（KI-054，分支 `neon/T3-LAY-05-fix-formatter-idempotence`，基于并指向 `main`）
+
+状态：`in progress`（修复 PR #122 `Fuzz smoke` 捕获的 `fuzz_layout_syntax` 性质 3 格式化器不幂等问题 `KI-054`；先入库 231 B 崩溃样本与最小化单测确认修复前双双失败，修复后本机 `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 均 8/8 语法单测 + 11/11 corpus 回放全绿；Linux/macOS/Android 与 `Fuzz smoke` 待 CI）。
+
+### 做了什么
+- **回归样本与测试**：
+  - 将 PR #122 run `48450595582` 崩溃输入入库为 `tests/fuzz/corpus/layout_syntax/crash_fmt_comment_eq.bin`；
+  - `tests/layout/test_layout_syntax.c` 新增 `layout.syntax.formatter_comment_between_eq_and_value`（覆盖 `=` 与表/内建嵌套表/节点之间夹行注释、长注释、`=  --` 双空格检查及 60 字节单行阈值紧/松空白输入），修复前 10 项断言失败、replay `exit=3`。
+- **修复 `src/layout/syntax/lnvl_format.c`**：
+  - `lnvl_fmt_emit_table_` 改用 AST 不变量 `lnvl_green_is_complex_table_item_`（递归检测 `LNVL_CST_INTRINSIC` / `LNVL_CST_FIELD` 内的嵌套表、节点与注释）和去 trivia 规范长度 `lnvl_green_canonical_len_`，消除输入空白/缩进导致的第一遍与第二遍单行/多行翻转；
+  - 新增 `lnvl_fmt_space_if_needed_`、`after_long_comment` 标记与惰性行首缩进，消除 `"=  --"` 双空格、长注释尾随空格与连续行注释缩进漂移；
+- **登记 `KNOWN_ISSUES.md`**：新增 `KI-054` 并标为已解决。
+
+---
+
 ## 2026-12-10 · Neon · T4-RFC-01：`RFC-0016`（Animation 时间线 / Storyboard 公共 API 草案，分支 `neon/T4-RFC-01-animation-timeline`，基于并指向 `neon/T4-POC-01-poc8-raw-input-timestamps`）
 
 状态：`in progress`（纯文档 RFC 草案，状态 `Proposed`，已按 Claude 在 PR #126 审查意见的 OQ-1–OQ-3 定案与 3+1 项规范缺口完成修订，待 Claude 复审通过后转为 `Accepted` 并记入 `DECISIONS.md`；未编写实现代码）。
