@@ -30,25 +30,25 @@ FORBIDDEN_GAME2D_MAP_PATTERNS = [
     r"g2d_collision\.c",
     r"g2d_assets\.c",
     r"g2d_sfx\.c",
-    r"\blnv_g2d_world_create\b",
-    r"\blnv_g2d_draw_sprites\b",
-    r"\blnv_g2d_tilemap_draw\b",
-    r"\blnv_g2d_emitter_step\b",
-    r"\blnv_g2d_collide\b",
-    r"\blnv_g2d_assets_create\b",
+    r"\b_?lnv_g2d_world_create\b",
+    r"\b_?lnv_g2d_draw_sprites\b",
+    r"\b_?lnv_g2d_tilemap_draw\b",
+    r"\b_?lnv_g2d_emitter_step\b",
+    r"\b_?lnv_g2d_collide\b",
+    r"\b_?lnv_g2d_assets_create\b",
 ]
 
 EXPECTED_GAME2D_ON_GROUPS = {
-    "loop_input":   [r"g2d_loop_input", r"\blnv_g2d_loop_step\b", r"\blnv_g2d_input_create\b"],
-    "camera_scene": [r"g2d_camera_scene", r"\blnv_g2d_world_create\b", r"\blnv_g2d_draw_sprites\b"],
-    "tilemap_part": [r"g2d_tilemap_particles", r"\blnv_g2d_tilemap_draw\b", r"\blnv_g2d_emitter_step\b"],
-    "collision":    [r"g2d_collision", r"\blnv_g2d_collide\b", r"\blnv_g2d_grid_create\b"],
-    "assets":       [r"g2d_assets", r"\blnv_g2d_assets_create\b"],
+    "loop_input":   [r"g2d_loop_input", r"\b_?lnv_g2d_loop_step\b", r"\b_?lnv_g2d_input_create\b"],
+    "camera_scene": [r"g2d_camera_scene", r"\b_?lnv_g2d_world_create\b", r"\b_?lnv_g2d_draw_sprites\b"],
+    "tilemap_part": [r"g2d_tilemap_particles", r"\b_?lnv_g2d_tilemap_draw\b", r"\b_?lnv_g2d_emitter_step\b"],
+    "collision":    [r"g2d_collision", r"\b_?lnv_g2d_collide\b", r"\b_?lnv_g2d_grid_create\b"],
+    "assets":       [r"g2d_assets", r"\b_?lnv_g2d_assets_create\b"],
 }
 
 EXPECTED_CORE_PAK_PATTERNS = [
-    r"\blnv_pak_open_fs\b",
-    r"\blnv_crc32c\b",
+    r"\b_?lnv_pak_open_fs\b",
+    r"\b_?lnv_crc32c\b",
 ]
 
 EXPECTED_GAME2D_EXPORTS = [
