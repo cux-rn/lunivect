@@ -6,7 +6,7 @@
 
 ## 1. 开工前必读（按顺序）
 
-1. `HANDOFF.md` —— 当前真实进度、上一位开发者留下的问题
+1. `HANDOFF.md` 与 `docs/handoff/` 最新条目 —— 当前真实进度、上一位开发者留下的问题
 2. `PROJECT_STATUS.md`、`TASKS.md` —— 你要做的任务及其依赖
 3. `ARCHITECTURE.md` 与任务中列出的设计文档
 4. `docs/architecture/07-memory-and-lifetime.md`、`08-threading.md`、`docs/api/01-c-api-conventions.md` —— 横切规范
@@ -38,15 +38,15 @@
    - 审查通过后由**审查者**给 PR 打 `merge-on-green` 标签，`.github/workflows/merge-on-green.yml` 在全部检查通过后合并（DECISIONS.md 2026-12-03）。标签代表负责人同意：**作者不给自己的 PR 打标签**。例外：Claude 自己的 PR，负责人豁免了非作者审查（DECISIONS.md 2026-12-02、2026-12-03）。
    - 打标签后作者又推送了提交：工作流只核对 CI，不核对审查，所以审查者要看过新提交；来不及看就先去掉标签。
    - 仓库是公开的：来自 fork 的 PR 工作流不会自动合并（fork 的作者不需要写权限就能再推送），由审查者看过最终提交后手动合并（DECISIONS.md 2026-12-04）。
-6. 完成后：更新 `TASKS.md`（done + PR 链接）、`HANDOFF.md`、必要时更新 `KNOWN_ISSUES.md`/`TECH_DEBT.md`/`feature-matrix.md`。
+6. 完成后：更新 `TASKS.md`（状态行 / done + PR 链接）、新增独立交接文件 `docs/handoff/<YYYY-MM-DD>-<task-id>.md`（各 PR **不再修改 `HANDOFF.md`**，避免并发 PR 在 `HANDOFF.md` 顶部互相冲突；`HANDOFF.md` 顶部的"当前状态"每轮结束时由一个单独的小 PR 汇总更新，标题如 `handoff: YYYY-MM-DD 汇总`），必要时更新 `KNOWN_ISSUES.md`/`TECH_DEBT.md`/`feature-matrix.md`。
 7. 持续工作（负责人决定，DECISIONS.md 2026-12-06）：
    - 提交 PR 后不等审查，按 `TASKS.md` 的"任务队列"接着做下一项。
    - 下一项依赖还没合并的 PR 时，从那个 PR 的分支开新分支，PR 的目标分支也设成它；前一个合并后，合并脚本会把目标改回 main。
    - 等待审查的 PR 最多 3 个。到了 3 个，就先处理审查意见，或者做不依赖这些代码的文档、测试工作。
    - 审查意见只写在 PR 评论里，自己用 `gh pr view <N> --comments` 读。标着"放到下一个 PR"的项目记下来，在下一个 PR 里处理。
    - 只在这几种情况停下来问：需要的公共 API 不在已接受的 RFC 里；RFC 与现实冲突；需要下载 4 GB 以上的文件；需要负责人亲自操作（真机、输入法、体验验收）。
-   - 4 GB 以下的下载直接做，不用问（负责人决定，DECISIONS.md 2026-12-09）：只从官方源或其官方镜像下载；下载后核对官方公布的 SHA-256，核对不上就换源，不能用；在 `HANDOFF.md` 里记下文件、来源和哈希。这一条只放开"下载"本身，新增运行时依赖仍按 §2 第 7 条先写 ADR。
-   - 给负责人的汇报每个 PR 只写一句：PR 号、CI 结果、需要谁决定什么。细节写在 PR 描述和 `HANDOFF.md` 里。
+   - 4 GB 以下的下载直接做，不用问（负责人决定，DECISIONS.md 2026-12-09）：只从官方源或其官方镜像下载；下载后核对官方公布的 SHA-256，核对不上就换源，不能用；在 `docs/handoff/<YYYY-MM-DD>-<task-id>.md`（或汇总的 `HANDOFF.md`）里记下文件、来源和哈希。这一条只放开"下载"本身，新增运行时依赖仍按 §2 第 7 条先写 ADR。
+   - 给负责人的汇报每个 PR 只写一句：PR 号、CI 结果、需要谁决定什么。细节写在 PR 描述和对应的 `docs/handoff/` 交接文件里。
 
 ## 4. 代码规范（摘要；细则见 `CONTRIBUTING.md`）
 
