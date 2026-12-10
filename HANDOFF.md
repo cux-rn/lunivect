@@ -6,7 +6,7 @@
 
 ## 2026-12-10 · Neon · T4-RFC-02：`RFC-0017`（无障碍平台桥 Windows UIA 与语义树增补草案，分支 `neon/T4-RFC-02-a11y-uia-semantics`，基于并指向 `neon/T4-ADR-01-adr0008-media-video`）
 
-状态：`in progress`（纯文档 RFC 草案，状态 `Proposed`，待 Claude 审查与定案 OQ-1–OQ-3；未编写实现代码）。
+状态：`in progress`（纯文档 RFC 草案，状态 `Proposed`，已按 Claude 在 PR #128 的审查意见写入 OQ-1–OQ-3 定案、两项规范缺口并同步更新 `docs/tasks/phase4-taskbook.md` `T4-A11Y-01` 范围，待 Claude 复审通过后转为 `Accepted` 并记入 `DECISIONS.md`；未编写实现代码）。
 
 ### 做了什么
 - 新增 `docs/rfc/0017-a11y-uia-and-semantics.md`（扩展 `RFC-0011` §11，不新增 `modules.json` 依赖边）：

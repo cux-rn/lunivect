@@ -39,8 +39,8 @@
 
 严格遵循 `tools/checks/modules.json`（不新增任何边）：
 - **`Lunivect::UI`（`include/lunivect/ui.h`）**：定义并实现平台无关的语义节点标识 `LnvSemanticId`、扩展查询/动作 API、控件虚拟子节点 SPI 与增量语义事件观察者；不依赖 Platform，不包含任何 Win32 / COM 头文件。
-- **`Lunivect::Platform`（`include/lunivect/platform.h`）**：保持仅依赖 `Lunivect::Core`；在 `LnvPlatformWindow` 上提供操作系统原生的 `WM_GETOBJECT` 挂载点与窗口销毁通知（或在 `Platform` 内提供纯 Core 类型驱动的 UIA COM 桥，详见未决问题 **OQ-1**）。
-- **`Lunivect::App`（`include/lunivect/app.h`）**：同时依赖 `Platform` 与 `UI`；在 Standalone 窗口启用 UI（`LnvWindowDesc::ui == true`）且未设 `LNV_PLATFORM_WINDOW_NO_A11Y` 时，自动将 `LnvUi` 与 Windows UIA 桥挂载到窗口，并在窗口销毁前安全解绑。
+- **`Lunivect::Platform`（`include/lunivect/platform.h`）**：保持仅依赖 `Lunivect::Core`；仅在 `LnvPlatformWindow` 上新增最小 `WM_GETOBJECT` 挂钩（`lnv_platform_window_set_a11y_get_object`）与 `LNV_PLATFORM_WINDOW_NO_A11Y` 退出标志，不引入任何语义适配结构体。
+- **`Lunivect::App`（`include/lunivect/app.h`、`src/app/a11y_win32.cpp`）**：同时依赖 `Platform` 与 `UI`；承载 Windows UIA COM Provider 实现，直接读取 `LnvUi` 语义接口（零重复适配层）。Standalone 窗口启用 UI（`LnvWindowDesc::ui == true`）且未设 `LNV_PLATFORM_WINDOW_NO_A11Y` 时自动挂载；嵌入式宿主可通过 `lnv_a11y_win32_*` 复用同一实现。
 
 ---
 
@@ -230,7 +230,7 @@ uint32_t (*semantic_hit_test_sub_id)(const LnvWidgetSelf *self, LnvVec2 local_po
 | **`TabView`** | 容器保持 `LNV_ROLE_TAB_LIST`（并置 `HORIZONTAL`/`VERTICAL`）；为每个页签暴露虚拟子节点 `sub_id = 1..tab_count`，角色 `LNV_ROLE_TAB`，名称取页签标题（`TabView.title`），`bounds_dip` 为页签头矩形，`set_size = tab_count`、`pos_in_set = i + 1`，当前激活页签置 `LNV_SEM_STATE_SELECTED`，`controls` 指向对应页面节点，支持 `SELECT` / `CLICK` / `FOCUS`；活跃页面节点暴露为 `LNV_ROLE_TAB_PANEL`。子顺序：先全部 `TAB`，再当前 `TAB_PANEL` | `UIA_TabControlTypeId`（`ISelectionProvider`）+ 子 `UIA_TabItemControlTypeId`（`ISelectionItemProvider`）+ `UIA_PaneControlTypeId` |
 | **`ListView`** | 容器为 `LNV_ROLE_LIST`（多选时置 `LNV_SEM_FLAG_MULTISELECT`，填 `scroll_v_percent` / `scroll_v_view_percent` 与 `LNV_SEM_ACTION_SCROLL`）；每个已实例化可见行保持 `LNV_ROLE_LIST_ITEM`，新增填充 `set_size = model->count()`、`pos_in_set = row_index + 1`、`LNV_SEM_STATE_SELECTED`、支持 `SELECT` / `DESELECT` / `SCROLL_INTO_VIEW`（**仍只暴露已实例化行，不实例化百万虚拟行**） | `UIA_ListControlTypeId`（`ISelectionProvider` + `IScrollProvider`）+ 子 `UIA_ListItemControlTypeId`（`ISelectionItemProvider` + `SizeOfSet`/`PositionInSet`） |
 | **`ScrollView`** | 填充 `scroll_h_percent` / `scroll_v_percent` / `scroll_h_view_percent` / `scroll_v_view_percent`，支持 `LNV_SEM_ACTION_SCROLL` | `UIA_PaneControlTypeId` + `IScrollProvider` |
-| **`TextField`** | 填充 `text_sel_start` / `text_sel_end`（UTF-8 字节偏移）与 `has_text_selection`；密码模式置 `LNV_SEM_FLAG_IS_PASSWORD` | `UIA_EditControlTypeId` + `IValueProvider` + `ITextProvider`（只读全文/选区子集） |
+| **`TextField`** | 填充 `text_sel_start` / `text_sel_end`（UTF-8 字节偏移）与 `has_text_selection`；密码模式置 `LNV_SEM_FLAG_IS_PASSWORD` | `UIA_EditControlTypeId` + `IValueProvider` + `ITextProvider`（全文/选区 + `Character`/`Word`/`Document` 文本单位，复用 `Text` 字素簇与 UAX #29 词边界） |
 | **`Dialog`** | 模态打开时置 `LNV_SEM_FLAG_IS_MODAL` | `UIA_WindowControlTypeId`（`IsModal`） |
 | **`Control` 公共属性** | 元数据新增 `accessibleLiveRegion`（`Enum`: `off` / `polite` / `assertive`，默认 `off`，`affects: ["semantics"]`，随 `T4-A11Y-01` 经 `metagen.py` 重生成，只追加 `ids.json`） | `UIA_LiveSettingPropertyId` |
 
@@ -337,23 +337,45 @@ LNV_API LnvResult lnv_platform_window_set_a11y_get_object(LnvPlatformWindow *win
                                                           LnvPlatformA11yGetObjectFn fn, void *user);
 ```
 
-> 注：关于 Windows UIA COM Provider 实现代码本身放在 `src/app/` 还是 `src/platform/`（背后由纯 Core vtable 驱动），见未决问题 **OQ-1**。无论采用哪种放置方式，对外都通过嵌入式可调用的清晰边界暴露，且**不增加任何 `modules.json` 依赖边**。
+> **模块放置定案（OQ-1 方案 A）**：Windows UIA COM Provider 实现归属 **`src/app/a11y_win32.cpp`**（`App` 本身已依赖 `Platform` + `UI`，不新增 `modules.json` 依赖边、无需重复语义适配结构）；`Platform` 仅提供上述 `WM_GETOBJECT` 挂钩。另在 `include/lunivect/app.h` 新增只读状态查询：
+>
+> ```c
+> /**
+>  * Return whether the OS accessibility bridge (Windows UIA) is currently active on `window`.
+>  * Returns false on platforms without a bridge, when LNV_PLATFORM_WINDOW_NO_A11Y is set, when
+>  * UIAutomationCore.dll is unavailable, or when the UI thread was already initialized as MTA
+>  * (RPC_E_CHANGED_MODE).
+>  * @thread app thread
+>  */
+> LNV_API bool lnv_window_a11y_active(const LnvWindow *window);
+> ```
 
-#### 4.2 Windows UIA COM 线程模型、引用计数与销毁契约（强制红线）
+#### 4.2 Windows UIA COM 套间、线程模型、坐标换算与销毁契约（强制红线）
 
-1. **动态加载 `UIAutomationCore.dll`**：
-   - 运行时以 `LoadLibraryW(L"UIAutomationCore.dll")` + `GetProcAddress` 加载 `UiaReturnRawElementProvider`、`UiaHostProviderFromHwnd`、`UiaRaiseAutomationEvent`、`UiaRaiseAutomationPropertyChangedEvent`、`UiaRaiseStructureChangedEvent`、`UiaRaiseNotificationEvent`、`UiaDisconnectProvider`、`UiaClientsAreListening`。缺失时优雅降级（禁用桥、不崩溃）。
-2. **惰性激活（零无屏读开销）**：
+1. **UI 线程 COM 套间要求（STA）与 `RFC-0013` §3.5 兼容性**：
+   - `ProviderOptions_UseComThreading` 只有在 Provider 所在线程初始化为 **STA** 且运行消息循环时，UIA Core 才会把跨线程/跨进程客户端调用封送回该线程；
+   - `LnvApp` 在 UI 线程启动时（Windows 平台）调用 `OleInitialize(NULL)`（或 `CoInitializeEx(NULL, COINIT_APARTMENTTHREADED)`），成功（`S_OK` / `S_FALSE`）时于 `lnv_app_destroy` 配对调用 `OleUninitialize` / `CoUninitialize`；
+   - 若返回 `RPC_E_CHANGED_MODE`（说明宿主已将该线程初始化为 MTA）：**不强制覆盖套间、不调用 `CoUninitialize`**，Windows UIA 桥保持关闭，记录一条 `WARNING` 日志，且 `lnv_window_a11y_active(window)` 如实返回 `false`；
+   - **与 `RFC-0013` §3.5（Media MF COM 规则）的兼容性**：`RFC-0013` §3.5 规定 Media 在每个 MF 入口调用 `CoInitializeEx(NULL, COINIT_MULTITHREADED)`，遇到 `RPC_E_CHANGED_MODE` 时显式容忍且不调用 `CoUninitialize`。当 UI 线程初始化为 STA 时，UI 线程上任何 Media MF 调用自然走该容忍路径，两者完全兼容、互不冲突；
+   - **嵌入式宿主前提**：嵌入式宿主调用 `lnv_a11y_win32_create` 时，其 `HWND` 所在 UI 线程**必须已是 STA**；若探测到 `RPC_E_CHANGED_MODE`，`lnv_a11y_win32_create` 记录警告并返回 `LNV_ERR_PRECONDITION`。
+2. **动态加载 `UIAutomationCore.dll`**：
+   - 运行时以 `LoadLibraryW(L"UIAutomationCore.dll")` + `GetProcAddress` 加载 `UiaReturnRawElementProvider`、`UiaHostProviderFromHwnd`、`UiaRaiseAutomationEvent`、`UiaRaiseAutomationPropertyChangedEvent`、`UiaRaiseStructureChangedEvent`、`UiaRaiseNotificationEvent`、`UiaDisconnectProvider`、`UiaClientsAreListening`。缺失时优雅降级（桥保持关闭、`lnv_window_a11y_active` 返回 `false`、不崩溃）。
+3. **惰性激活（零无屏读开销）**：
    - 正常运行时，仅在 `UiaClientsAreListening()` 返回 `TRUE`、或窗口已收到过 `WM_GETOBJECT(UiaRootObjectId)`、或测试显式开启强制激活模式时，才创建子 Provider 与推送 UIA 事件。
-3. **禁止持有裸 `LnvUi *` 与 COM 线程安全**：
-   - 窗口无障碍桥持有共享引用计数控制块 `A11yBridgeCore`（堆分配、原子引用计数 + `SRWLOCK` 保护 `ui` 指针与存活状态）；
+4. **禁止持有裸 `LnvUi *` 与严格单线程执行（OQ-2 方案 B）**：
+   - 窗口无障碍桥持有共享引用计数控制块 `A11yBridgeCore`（堆分配、原子引用计数 + 锁保护 `ui` 指针与存活状态）；
    - 所有 UIA Provider COM 对象（根 `FragmentRoot` 与子元素 `Fragment`）**仅持有 `A11yBridgeCore` 引用和 `LnvSemanticId`**，绝不直接缓存裸 `LnvUi *` 或 `LnvUiNode_ *`；
-   - `IRawElementProviderSimple::get_ProviderOptions` 返回 `ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading`，使 UIA Core 自动将跨进程 COM 调用封送至拥有 `HWND` 的 UI STA 线程（即 `LnvUi` 属主线程）；
-   - 在每个 COM 方法入口均校验：
-     1. `core` 仍存活且 `core->ui != NULL`（否则立即返回 `UIA_E_ELEMENTNOTAVAILABLE`）；
-     2. 当前线程等于 `core->owner_thread_id`；若某进程内 MTA 测试客户端绕过代理直接从非属主线程调用，读接口返回 `UIA_E_ELEMENTNOTAVAILABLE`（或通过 `SendMessageTimeoutW` 带 200 ms 超时安全封送至 `HWND` 线程——详见 **OQ-2**），**绝不在非属主线程直接触碰 `LnvUi`**。
-4. **严格窗口销毁清理（防 UAF 与 COM 泄漏）**：
-   - 窗口销毁顺序（`lnv_window_destroy` / 嵌入式 `detach`）：
+   - `IRawElementProviderSimple::get_ProviderOptions` 返回 `ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading`，使 UIA Core 自动将经由 UIA Core 的跨进程及进程内 `IUIAutomation` 调用封送至拥有 `HWND` 的 UI STA 线程；
+   - **不在 Provider 内做 `SendMessageTimeoutW` 同步封送**（避免 UI 线程反过来等待调用方时死锁）：每个 COM 方法入口均校验 `core->ui != NULL` 且 `GetCurrentThreadId() == core->owner_thread_id`；若绕过 UIA Core 从非属主线程直接调用 Provider COM 方法，一律立即返回 **`UIA_E_ELEMENTNOTAVAILABLE`**，绝不在非属主线程触碰 `LnvUi`。
+5. **窗口 DIP ↔ 屏幕物理像素坐标换算（由桥负责）**：
+   - `LnvUi` 的 `LnvSemanticInfo::bounds_dip` 与 `lnv_ui_semantic_hit_test` 一律使用**窗口客户区 DIP 坐标**；
+   - Windows UIA 的 `IRawElementProviderFragment::get_BoundingRectangle` 与 `IRawElementProviderFragmentRoot::ElementProviderFromPoint` 一律使用**屏幕物理像素坐标**；
+   - 双向换算由 `src/app/a11y_win32.cpp` 负责：每次查询时结合 `ClientToScreen(hwnd, &origin)` 与当前窗口缩放因子 `s`（Standalone 取 `lnv_platform_window_content_scale(pw)`，Embedded 取 `GetDpiForWindow(hwnd) / 96.0f`，回退 `1.0f`）实时计算：
+     - DIP → 屏幕物理像素：`left = origin.x + bounds.x * s`、`top = origin.y + bounds.y * s`、`width = bounds.w * s`、`height = bounds.h * s`；
+     - 屏幕物理像素 → DIP：`x_dip = (px - origin.x) / s`、`y_dip = (py - origin.y) / s`；
+   - 窗口移动、跨显示器或收到 DPI 变更（`LNV_EVENT_WINDOW_SCALE_CHANGED` / `WM_DPICHANGED`）后实时生效，不缓存过期屏幕坐标。
+6. **严格窗口销毁清理（防 UAF 与 COM 泄漏）**：
+   - 窗口销毁顺序（`lnv_window_destroy` / 嵌入式 `lnv_a11y_win32_destroy`）：
      1. 清除 `lnv_ui_set_semantic_observer(ui, NULL, NULL)`；
      2. 清除 `lnv_platform_window_set_a11y_get_object(pw, NULL, NULL)`；
      3. 持锁将 `core->ui = NULL`、`core->detached = true`；
@@ -361,7 +383,7 @@ LNV_API LnvResult lnv_platform_window_set_a11y_get_object(LnvPlatformWindow *win
      5. 释放桥持有的根 Provider 引用与 `core` 引用；
      6. 之后才销毁 `LnvUi` 与 `LnvPlatformWindow`（`DestroyWindow`）。
    - 若外部屏幕阅读器在 `lnv_window_destroy` 后仍短暂持有某个 COM 接口指针，后续调用立即返回 `UIA_E_ELEMENTNOTAVAILABLE`，直到客户端 `Release()` 使 COM 引用计数归零并安全释放内存（ASan 下 0 UAF、0 泄漏）。
-5. **动态节点销毁清理**：
+7. **动态节点销毁清理**：
    - 收到 `LNV_SEM_EVENT_NODE_DESTROYED` 时，桥从哈希表摘除对应 `(node.id, sub_id)` 的缓存 Provider，标记其 `disconnected = true`，对其调用 `UiaDisconnectProvider`，释放桥侧引用。
 
 #### 4.3 Windows UIA 角色与 Control Pattern 映射表
@@ -379,7 +401,7 @@ LNV_API LnvResult lnv_platform_window_set_a11y_get_object(LnvPlatformWindow *win
 | `RADIO` | `UIA_RadioButtonControlTypeId` | `ISelectionItemProvider` |
 | `SLIDER` | `UIA_SliderControlTypeId` | `IRangeValueProvider` + `IValueProvider` |
 | `PROGRESS` | `UIA_ProgressBarControlTypeId` | `IRangeValueProvider`（`IsReadOnly = TRUE`） |
-| `TEXT_FIELD` | `UIA_EditControlTypeId` | `IValueProvider` + `ITextProvider`（只读全文与当前选区/光标子集） |
+| `TEXT_FIELD` | `UIA_EditControlTypeId` | `IValueProvider` + `ITextProvider` / `ITextRangeProvider`（全文、选区/光标及 `Character` / `Word` / `Document` 三种文本单位的 `ExpandToEnclosingUnit`/`Move`/`MoveEndpointByUnit`，复用 `Text` 字素簇与 UAX #29 词边界；`Line`/`Paragraph` 与逐字符 `GetBoundingRectangles` 留 Phase 5 并在 `feature-matrix.md` 登记） |
 | `SCROLL_VIEW` | `UIA_PaneControlTypeId` | `IScrollProvider` |
 | `LIST` | `UIA_ListControlTypeId` | `ISelectionProvider` + `IScrollProvider` |
 | `LIST_ITEM` | `UIA_ListItemControlTypeId` | `ISelectionItemProvider` + `IScrollItemProvider` |
@@ -400,12 +422,15 @@ LNV_API LnvResult lnv_platform_window_set_a11y_get_object(LnvPlatformWindow *win
 
 1. **完全禁用（默认）**：`LnvUi` 本身不自动创建任何 OS 无障碍桥；不调用 `lnv_ui_set_semantic_observer` 即零开销。Standalone 窗口亦可在 `LnvWindowDesc::flags` 传入 `LNV_PLATFORM_WINDOW_NO_A11Y` 显式关闭。
 2. **宿主接管（接入宿主自有无障碍框架）**：调用 `lnv_ui_set_semantic_observer(ui, host_cb, host_user)` 订阅增量事件，并调用 `lnv_ui_semantic_root/info/parent/children_ex/focused/hit_test/action_ex` 将语义树桥接到宿主自身系统（如 Qt/Win32/游戏引擎无障碍系统）。
-3. **嵌入式复用 Lunivect 内置 Windows UIA 桥（可选，见 OQ-1）**：若提供独立可选辅助对象 `LnvWin32UiaBridge`（创建、转发 `WM_GETOBJECT`、销毁解绑），嵌入式宿主无需重实现 UIA COM 即可把 `LnvUi` 接入自有 `HWND`：
+3. **嵌入式复用 Lunivect 内置 Windows UIA 桥（`include/lunivect/app.h`，`src/app/a11y_win32.cpp`）**：嵌入式宿主无需重实现 UIA COM 即可把 `LnvUi` 接入自有 `HWND`（**前提：宿主 `HWND` 线程必须初始化为 STA**，若为 MTA 则 `lnv_a11y_win32_create` 记警告并返回 `LNV_ERR_PRECONDITION`）：
    ```c
-   /* Optional embedded Win32 UIA helper (only compiled on Windows; no LnvApp required if placed per OQ-1) */
+   /* Optional embedded Win32 UIA helper (Windows only; provided by Lunivect::App / Lunivect::Lunivect). */
    typedef struct LnvA11yWin32Bridge LnvA11yWin32Bridge;
+   /** Attach Win32 UIA bridge to `ui` + host `hwnd`. Caller thread must be STA (`ui` owner thread). */
    LNV_API LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_bridge);
+   /** Forward WM_GETOBJECT (returns LRESULT from UiaReturnRawElementProvider, or 0 to fall through). */
    LNV_API intptr_t  lnv_a11y_win32_handle_get_object(LnvA11yWin32Bridge *bridge, uintptr_t wparam, intptr_t lparam);
+   /** Detach observer, disconnect all live providers for this window, and destroy `bridge`. Accepts NULL. */
    LNV_API void      lnv_a11y_win32_destroy(LnvA11yWin32Bridge *bridge);
    ```
 
@@ -441,27 +466,23 @@ LNV_API LnvResult lnv_platform_window_set_a11y_get_object(LnvPlatformWindow *win
    - `ListView`：验证已实例化行 `set_size`/`pos_in_set`/`SELECT`/`DESELECT` 与容器滚动百分比/`SCROLL` 动作（不实例化未见行）；
    - `TextField` 选区偏移、密码标志、`Dialog` 模态标志、`accessibleLiveRegion` 与 `lnv_ui_semantic_announce`；
    - 增量事件合并与 4 096 上限折叠（含未注册观察者零分配与稳态零分配验证）。
-2. **Windows UIA 桥 PR 1 可行性验证（对齐 `phase4-taskbook.md` §4）**：
+2. **Windows UIA 桥 PR 1 可行性验证与 150% DPI 坐标测试（对齐 `phase4-taskbook.md` §4）**：
    - PR 1 仅交付最小 UIA Provider 与一条 `IUIAutomation` 客户端测试，实测 GitHub Windows CI runner 是否允许 `IUIAutomation` 客户端遍历真实窗口；
-   - 若 CI runner 支持：后续 PR 用 `IUIAutomation` 遍历 Gallery 全部控件（Name / ControlType / BoundingRectangle / State / Invoke / Toggle / Value / RangeValue / Selection / Scroll / ExpandCollapse / Text）；
-   - 若 CI runner 受限于无交互桌面：切换为**进程内直接调用 Provider COM 接口**完成全控件自动化测试，并在 `KNOWN_ISSUES.md` 登记 runner 限制。
-3. **COM 生命周期、跨线程与 ASan 压力测试（Windows CI）**：
+   - 若 CI runner 支持：后续 PR 用 `IUIAutomation` 遍历 Gallery 全部控件（Name / ControlType / BoundingRectangle / State / Invoke / Toggle / Value / RangeValue / Selection / Scroll / ExpandCollapse / Text 含 `Character`/`Word`/`Document` 单位移动）；
+   - 若 CI runner 受限于无交互桌面：切换为**进程内直接调用 Provider COM 接口**完成全控件自动化测试，并在 `KNOWN_ISSUES.md` 登记 runner 限制；
+   - **150% 缩放坐标换算用例**：在 `scale = 1.5f` 下验证 `bounds_dip` → UIA `get_BoundingRectangle`（屏幕物理像素）→ `ElementProviderFromPoint`（屏幕物理像素回转 DIP 命中）的往返一致性，以及窗口原点移动/DPI 变更后的实时更新。
+3. **COM 套间、生命周期、跨线程与 ASan 压力测试（Windows CI）**：
    - 窗口打开/关闭 100 次 + 动态增删控件 + 模拟客户端在窗口销毁后延迟 `Release()` 并调用已断开 Provider（断言返回 `UIA_E_ELEMENTNOTAVAILABLE`、零 UAF、COM 引用计数归零、ASan 零泄漏）；
-   - MTA 工作线程并发查询 Provider（验证不触发 `LNV_ERR_WRONG_THREAD` 或数据竞争）。
+   - STA 线程验证 `lnv_window_a11y_active == true` 且同线程 Media MF 调用（`RFC-0013` §3.5）兼容不报错；另建 MTA 线程验证 `RPC_E_CHANGED_MODE` 时 UIA 桥保持关闭、`lnv_window_a11y_active == false`；
+   - 从 MTA 工作线程经 `IUIAutomation`（由 UIA Core `UseComThreading` 封送）并发查询 Provider；另验证绕过 UIA Core 从非属主线程直接调用 Provider COM 接口立即返回 `UIA_E_ELEMENTNOTAVAILABLE`（零跨线程触碰 `LnvUi`）。
 4. **人工验收（`manual`，留待负责人）**：
    - Windows 讲述人（Narrator）与 NVDA 完整遍历并键盘操作 `apps/gallery/` 全部控件（Phase 4 DoD）。
 
 ---
 
-## 未决问题（请 Claude 定案）
+## 审查修订记录（2026-12-10，按 Claude PR #128 定案修订，待复审转 Accepted）
 
-1. **OQ-1（Windows UIA COM Provider 代码归属模块与嵌入式复用）**：
-   - **建议方案 A（极简零重复）**：`Platform` 仅增加 §4.1 的 1 个 `lnv_platform_window_set_a11y_get_object` 挂钩（零语义适配层）；Windows UIA COM Provider 放在 `src/app/a11y_win32.cpp`（`App` 本身已依赖 `Platform` + `UI`，直接读取 `LnvUi` 语义接口，无重复适配结构体），并提供 §5 的 `lnv_a11y_win32_*` 给需要复用的嵌入式宿主（需链接 `Lunivect::App` 或单库 `Lunivect::Lunivect`）。
-   - **备选方案 B（严格归入 `src/platform/`）**：Windows UIA COM Provider 放在 `src/platform/a11y_win32.cpp`（与任务书范围字面一致），`platform.h` 定义一套纯 Core 类型的 `LnvPlatformA11ySource` 回调表，由 `App` 写一层薄胶水把 `LnvUi` 适配到该回调表；优点是嵌入式宿主仅链接 `Platform` + `UI`（不链接 `App`）即可复用内置 UIA 桥，缺点是需维护一份与 `LnvSemanticInfo` 对应的适配结构。
-2. **OQ-2（进程内非属主 MTA 线程直接调用 Provider COM 接口的策略）**：
-   - 正常跨进程屏幕阅读器由 `ProviderOptions_UseComThreading` 保证封送至 UI STA 线程；但若进程内 MTA 线程（如单元测试或同进程无障碍工具）绕过代理直接调用 Provider：
-   - **建议方案 A**：通过 `SendMessageTimeoutW(hwnd, WM_APP_LNV_A11Y, ..., SMTO_ABORTIFHUNG, 200, ...)` 封送至 `HWND` 所在 UI 线程执行，超时或窗口已销毁返回 `UIA_E_ELEMENTNOTAVAILABLE`（注意若 `hwnd` 无消息循环则直接返回 `UIA_E_ELEMENTNOTAVAILABLE`）；
-   - **备选方案 B**：要求所有 UIA 调用均在 UI 线程执行（跨进程由 COM 自动封送），非属主线程直接调用返回 `RPC_E_WRONG_THREAD` / `UIA_E_ELEMENTNOTAVAILABLE`。
-3. **OQ-3（`TextField` 的 `ITextProvider` 在 Phase 4 的最小范围）**：
-   - **建议方案 A**：Phase 4 实现只读全文读取、光标/选区查询（`GetSelection`、`DocumentRange::GetText`、`CompareEndpoints`）与选区变更通知，满足 Narrator/NVDA 朗读输入框内容与光标字符；复杂的逐词/逐行屏幕坐标范围（`GetBoundingRectangles` / `MoveEndpointByUnit(Line)`）留 Phase 5+ 补齐并登记 `feature-matrix.md`；
-   - **备选方案 B**：Phase 4 同步实现 `MoveEndpointByUnit(Character/Word/Line)` 与每字符 `GetBoundingRectangles`。
+1. **OQ-1（方案 A）**：Windows UIA COM Provider 归属 `src/app/a11y_win32.cpp`，`Platform` 仅增 `WM_GETOBJECT` 挂钩，嵌入式宿主经 `lnv_a11y_win32_*` 复用；同步更新 `docs/tasks/phase4-taskbook.md` `T4-A11Y-01` 范围。
+2. **OQ-2（方案 B）**：全部 Provider COM 调用必须在 UI 属主线程执行，禁用 `SendMessageTimeoutW` 封送；绕过 UIA Core 的直接跨线程调用立即返回 `UIA_E_ELEMENTNOTAVAILABLE`。
+3. **OQ-3（方案 A 扩展）**：Phase 4 `ITextProvider` / `ITextRangeProvider` 覆盖全文、选区/光标及 `TextUnit_Character` / `Word` / `Document` 三种文本单位的 `ExpandToEnclosingUnit`/`Move`/`MoveEndpointByUnit`（复用 `Text` 字素簇与 UAX #29 词边界）；`Line`/`Paragraph` 与逐字符 `GetBoundingRectangles` 留 Phase 5 并登记 `feature-matrix.md`。
+4. **规范缺口补齐**：补齐 UI 线程 STA 套间要求（`OleInitialize`、`RPC_E_CHANGED_MODE` 时关闭桥并经 `lnv_window_a11y_active` 如实上报、与 `RFC-0013` §3.5 Media MTA 容忍路径兼容说明）与桥侧窗口 DIP ↔ 屏幕物理像素坐标换算（含 150% 缩放往返测试）。
