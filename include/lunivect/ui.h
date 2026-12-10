@@ -16,6 +16,7 @@
 #include "lunivect/ui_widgets.h"
 
 #include <stddef.h>
+#include <string.h>
 
 LNV_EXTERN_C_BEGIN
 
@@ -397,6 +398,9 @@ typedef uint32_t LnvSemanticRole;
 #define LNV_SEM_ACTION_SCROLL_INTO_VIEW 0x20u
 #define LNV_SEM_ACTION_EXPAND 0x40u
 #define LNV_SEM_ACTION_COLLAPSE 0x80u
+#define LNV_SEM_ACTION_SELECT 0x100u    /* Select a ListItem / Tab / RadioButton (RFC-0017 §2.2) */
+#define LNV_SEM_ACTION_DESELECT 0x200u  /* Remove from multi-selection (RFC-0017 §2.2) */
+#define LNV_SEM_ACTION_SCROLL 0x400u    /* Scroll container; arg = Vec2(h_pct, v_pct) in [0,100] or -1 = unchanged */
 
 typedef struct LnvSemantics {
     LnvSemanticRole role;
@@ -408,6 +412,115 @@ typedef struct LnvSemantics {
     uint32_t actions;
     LnvNode labelled_by;
 } LnvSemantics;
+
+/* ==== Extended Semantics, Virtual Children & Delta Events (RFC-0017 §2-§3) =================== */
+
+/**
+ * Identifies a semantic tree node (RFC-0017 §2.1):
+ * - `sub_id == 0`: primary semantic node corresponding directly to UI node `node`.
+ * - `sub_id != 0`: widget-owned virtual child under `node` (e.g. SplitView splitter 1..N,
+ *   TabView tab header 1..N). Virtual `sub_id`s must be non-zero and stable across frames for
+ *   the same logical sub-item.
+ * Zero-initialized `{ {0}, 0, 0 }` is always invalid.
+ */
+typedef struct LnvSemanticId {
+    LnvNode node;
+    uint32_t sub_id;
+    uint32_t reserved; /* must be 0 */
+} LnvSemanticId;
+
+LNV_INLINE LnvSemanticId lnv_semantic_id_node(LnvNode node)
+{
+    LnvSemanticId id;
+    id.node = node;
+    id.sub_id = 0u;
+    id.reserved = 0u;
+    return id;
+}
+
+LNV_INLINE LnvSemanticId lnv_semantic_id_virtual(LnvNode owner, uint32_t sub_id)
+{
+    LnvSemanticId id;
+    id.node = owner;
+    id.sub_id = sub_id;
+    id.reserved = 0u;
+    return id;
+}
+
+LNV_INLINE bool lnv_semantic_id_is_valid(LnvSemanticId id) { return id.node.id != 0u; }
+
+LNV_INLINE bool lnv_semantic_id_equal(LnvSemanticId a, LnvSemanticId b)
+{
+    return a.node.id == b.node.id && a.sub_id == b.sub_id;
+}
+
+typedef uint32_t LnvLiveRegion;
+#define LNV_LIVE_OFF 0u       /* default: not a live region */
+#define LNV_LIVE_POLITE 1u    /* announce when idle (UIA LiveSetting::Polite) */
+#define LNV_LIVE_ASSERTIVE 2u /* interrupt current speech (UIA LiveSetting::Assertive) */
+
+typedef uint32_t LnvSemanticFlags;
+#define LNV_SEM_FLAG_IS_MODAL 0x01u    /* Modal dialog (UIA WindowPattern::IsModal) */
+#define LNV_SEM_FLAG_IS_PASSWORD 0x02u /* Masked password input (UIA IsPasswordPropertyId) */
+#define LNV_SEM_FLAG_MULTISELECT 0x04u /* Container allows multiple selected items */
+#define LNV_SEM_FLAG_HORIZONTAL 0x08u  /* Horizontal orientation (Slider / SplitView / ScrollView / TabList) */
+#define LNV_SEM_FLAG_VERTICAL 0x10u    /* Vertical orientation */
+
+typedef struct LnvSemanticInfo {
+    uint32_t size;               /* caller sets = sizeof(LnvSemanticInfo) before calling */
+    LnvSemantics base;           /* existing RFC-0011 fields */
+    LnvRect bounds_dip;          /* bounding rectangle in window DIP coordinates (0-sized if unarranged) */
+    float step;                  /* range increment/decrement step (NaN = none) */
+    uint32_t set_size;           /* total logical collection count (0 = not in a set) */
+    uint32_t pos_in_set;         /* 1-based logical position in set (0 = unknown) */
+    LnvLiveRegion live_region;   /* LNV_LIVE_* */
+    LnvSemanticId controls;      /* target controlled by this element ({0} = none; e.g. Tab -> TabPanel) */
+    LnvSemanticFlags flags;      /* LNV_SEM_FLAG_* */
+
+    /* Scroll state (ScrollView / ListView): -1.0f = not scrollable on that axis, else [0.0, 100.0] */
+    float scroll_h_percent;
+    float scroll_v_percent;
+    float scroll_h_view_percent; /* visible viewport size as percentage [0.0, 100.0] */
+    float scroll_v_view_percent;
+
+    /* Text selection / caret state (TextField): UTF-8 byte offsets into `base.value_text` */
+    uint32_t text_sel_start;
+    uint32_t text_sel_end;
+    bool has_text_selection;
+} LnvSemanticInfo;
+
+LNV_INLINE LnvSemanticInfo lnv_semantic_info_init(void)
+{
+    LnvSemanticInfo info;
+    memset(&info, 0, sizeof(info));
+    info.size = (uint32_t)sizeof(LnvSemanticInfo);
+    return info;
+}
+
+typedef uint32_t LnvSemanticEventKind;
+#define LNV_SEM_EVENT_FOCUS_CHANGED 1u     /* Keyboard/semantic focus moved to `id` (`{0}` = blur) */
+#define LNV_SEM_EVENT_VALUE_CHANGED 2u     /* Numeric value / value_text changed on `id` */
+#define LNV_SEM_EVENT_STATE_CHANGED 3u     /* Checked / expanded / selected / disabled / invalid / hidden changed */
+#define LNV_SEM_EVENT_NAME_CHANGED 4u      /* Accessible name or description changed */
+#define LNV_SEM_EVENT_STRUCTURE_CHANGED 5u /* Semantic children added/removed/reordered under `id` */
+#define LNV_SEM_EVENT_TEXT_SEL_CHANGED 6u  /* TextField caret or selection range changed */
+#define LNV_SEM_EVENT_LIVE_REGION 7u       /* Live region content changed or explicit announcement */
+#define LNV_SEM_EVENT_NODE_DESTROYED 8u    /* Semantic node destroyed/detached (bridge must disconnect provider) */
+
+#define LNV_UI_MAX_SEMANTIC_EVENTS 4096u
+#define LNV_UI_MAX_ANNOUNCE_BYTES 1024u
+
+typedef struct LnvSemanticEvent {
+    LnvSemanticEventKind kind;
+    LnvSemanticId id;           /* affected semantic node */
+    LnvSemanticId parent_id;    /* parent for STRUCTURE_CHANGED / NODE_DESTROYED ({0} if unknown) */
+    uint32_t old_states;        /* valid for STATE_CHANGED */
+    uint32_t new_states;        /* valid for STATE_CHANGED */
+    LnvLiveRegion live_region;  /* valid for LIVE_REGION */
+    const char *announcement;   /* valid for LIVE_REGION; borrowed for the duration of callback */
+} LnvSemanticEvent;
+
+typedef void (*LnvSemanticObserverFn)(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user);
 
 /* ==== Data Binding & Store Types (RFC-0011 §9) =============================================== */
 
@@ -577,6 +690,12 @@ typedef struct LnvWidgetCallbacks {
     void (*semantics)(const LnvWidgetSelf *self, LnvSemantics *out);
     void (*property_changed)(const LnvWidgetSelf *self, LnvPropId prop);
     bool (*hit_test)(const LnvWidgetSelf *self, LnvVec2 local_point);              /* NULL = border box */
+    /* Optional virtual-child & extended semantics callbacks (RFC-0017 §2.4; checked via LNV_DESC_HAS): */
+    uint32_t (*semantic_virtual_children)(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max);
+    LnvResult (*semantic_info)(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info);
+    LnvResult (*semantic_action)(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg);
+    uint32_t (*semantic_focused_sub_id)(const LnvWidgetSelf *self);
+    uint32_t (*semantic_hit_test_sub_id)(const LnvWidgetSelf *self, LnvVec2 local_point);
 } LnvWidgetCallbacks;
 
 typedef uint32_t LnvWidgetContent;
@@ -1630,6 +1749,101 @@ LNV_API uint32_t lnv_ui_semantic_children(const LnvUi *ui, LnvNode node, LnvNode
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_semantic_action(LnvUi *ui, LnvNode node, uint32_t action, const LnvValue *arg);
+
+/**
+ * Return the root semantic ID of `ui` (invalid `{0}` if `ui` is NULL or has no root; RFC-0017 §2.3).
+ * @return Root semantic ID, or `{ {0}, 0, 0 }` on error.
+ * @ownership Pure query.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvSemanticId lnv_ui_semantic_root(const LnvUi *ui);
+
+/**
+ * Query full semantic metadata for `id` (real node or widget-owned virtual child; RFC-0017 §2.3).
+ * Caller must set `out_info->size = sizeof(LnvSemanticInfo)` (e.g. via `lnv_semantic_info_init()`).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_NOT_FOUND (unknown virtual sub_id),
+ *         or LNV_ERR_WRONG_THREAD.
+ * @ownership Borrowed strings inside `out_info->base` remain valid until the next mutation of `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInfo *out_info);
+
+/**
+ * Return the semantic parent of `id`, skipping unnamed `LNV_ROLE_GENERIC` ancestors (RFC-0017 §2.3).
+ * For a virtual child `{owner, sub_id}`, returns `{owner, 0}` (or the nearest non-transparent ancestor).
+ * @return Parent semantic ID, or `{ {0}, 0, 0 }` for root or invalid/stale IDs.
+ * @ownership Pure query.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvSemanticId lnv_ui_semantic_parent(const LnvUi *ui, LnvSemanticId id);
+
+/**
+ * Enumerate semantic children of `id` (both real non-transparent child nodes and widget-declared
+ * virtual children in deterministic navigation order; RFC-0017 §2.3).
+ * Passing `out == NULL` or `max == 0` returns the total child count without writing.
+ * @return Total semantic child count (may exceed `max`; 0 on error or invalid ID).
+ * @ownership Writes up to `max` semantic IDs into caller-owned `out`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_ui_semantic_children_ex(const LnvUi *ui, LnvSemanticId id,
+                                             LnvSemanticId *out, uint32_t max);
+
+/**
+ * Return the currently focused semantic node (including virtual sub-focus such as a focused
+ * TabView tab header or SplitView splitter), or `{ {0}, 0, 0 }` if nothing is focused (RFC-0017 §2.3).
+ * @return Focused semantic ID, or `{ {0}, 0, 0 }`.
+ * @ownership Pure query.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvSemanticId lnv_ui_semantic_focused(const LnvUi *ui);
+
+/**
+ * Hit-test the semantic tree at window DIP coordinates `point_dip` (top-most open popup first,
+ * then root tree; resolves virtual children and walks up past unnamed GENERIC containers; RFC-0017 §2.3).
+ * @return Hit semantic ID, or `{ {0}, 0, 0 }` if outside window/root.
+ * @ownership Pure query.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip);
+
+/**
+ * Invoke a single semantic action bit (`LNV_SEM_ACTION_*`) on `id` (real node or virtual child; RFC-0017 §2.3).
+ * Disabled or hidden targets return LNV_ERR_PRECONDITION; unsupported action bits return LNV_ERR_UNSUPPORTED.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_NOT_FOUND,
+ *         LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows optional `arg` for the duration of the call.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action, const LnvValue *arg);
+
+/**
+ * Register or clear the semantic change observer for `ui` (RFC-0017 §3.2).
+ * Passing `fn == NULL` disables delta tracking (zero allocation and zero tracking overhead).
+ * Replacing an existing observer overwrites it; at most one observer is attached per `LnvUi`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `user` until cleared or `lnv_ui_destroy`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_set_semantic_observer(LnvUi *ui, LnvSemanticObserverFn fn, void *user);
+
+/**
+ * Queue a transient live-region announcement (valid UTF-8, <= LNV_UI_MAX_ANNOUNCE_BYTES; RFC-0017 §3.2).
+ * No-op if no semantic observer is registered or `politeness == LNV_LIVE_OFF`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @ownership Copies `utf8_text` into internal frame scratch buffer until delivered at end of `lnv_ui_update`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_semantic_announce(LnvUi *ui, LnvSemanticId source,
+                                           LnvLiveRegion politeness, const char *utf8_text);
 
 /* ==== Phase 3 Extended Widgets: LnvListModel, ListView & SplitView (RFC-0014) ================ */
 

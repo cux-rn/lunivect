@@ -112,6 +112,7 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     NULL,   /* window_maximize */
     NULL,   /* window_restore */
     NULL,   /* window_is_maximized */
+    NULL,   /* window_set_a11y_get_object */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

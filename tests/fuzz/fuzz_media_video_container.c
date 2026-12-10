@@ -8,12 +8,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
+static void fuzz_noop_log_(void *user, const LnvLogRecord *record)
+{
+    (void)user;
+    (void)record;
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
+    static const LnvLogSink silent_log = {fuzz_noop_log_, NULL, LNV_LOG_OFF};
     LnvContext *ctx = NULL;
     LnvContextDesc cd = lnv_context_desc_default();
     LnvMediaSource *src = NULL;
     if (size < 4u || size > 2u * 1024u * 1024u) return 0;
+    cd.log = &silent_log;
     if (lnv_context_create(&cd, &ctx) != LNV_OK) return 0;
 
     if (lnv_media_source_open_memory(ctx, data, size, NULL, &src) == LNV_OK) {

@@ -390,3 +390,69 @@ LNV_API void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode);
 ```
 
 @thread app thread
+
+#### `lnv_window_a11y_active`
+
+```c
+LNV_API bool lnv_window_a11y_active(const LnvWindow *window);
+```
+
+Return whether the OS accessibility bridge (Windows UIA) is currently active on `window` (RFC-0017 §4.1).
+Returns false on platforms without a bridge, when LNV_PLATFORM_WINDOW_NO_A11Y is set, when
+UIAutomationCore.dll is unavailable, or when the UI thread was already initialized as MTA
+(RPC_E_CHANGED_MODE).
+@return true if the OS accessibility bridge is active on `window`, false otherwise.
+@ownership Borrows `window`.
+@thread app thread
+@stability experimental
+
+### Optional embedded Win32 UIA helper (RFC-0017 §5)
+
+#### `LnvA11yWin32Bridge`
+
+```c
+typedef struct LnvA11yWin32Bridge LnvA11yWin32Bridge;
+```
+
+#### `lnv_a11y_win32_create`
+
+```c
+LNV_API LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_bridge);
+```
+
+Attach the built-in Windows UIA accessibility bridge to `ui` and host `hwnd` (RFC-0017 §5).
+Caller thread must be the `ui` owner thread and initialized as COM STA; if the thread is already
+initialized as MTA (RPC_E_CHANGED_MODE), logs a warning and returns LNV_ERR_PRECONDITION.
+On non-Windows platforms or when UIAutomationCore.dll is unavailable, returns LNV_ERR_UNSUPPORTED.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED,
+        LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@ownership Caller owns `*out_bridge`; destroy with lnv_a11y_win32_destroy before `ui` and `hwnd`.
+@thread ui owner thread (STA)
+@stability experimental
+
+#### `lnv_a11y_win32_handle_get_object`
+
+```c
+LNV_API intptr_t lnv_a11y_win32_handle_get_object(LnvA11yWin32Bridge *bridge, uintptr_t wparam, intptr_t lparam);
+```
+
+Forward a Win32 WM_GETOBJECT message to `bridge` (RFC-0017 §5).
+Returns the LRESULT from UiaReturnRawElementProvider when `(LONG)lparam == (LONG)UiaRootObjectId`,
+or 0 to fall through to DefWindowProc.
+@return Platform LRESULT (0 = fall through).
+@ownership Borrows `bridge`.
+@thread ui owner thread
+@stability experimental
+
+#### `lnv_a11y_win32_destroy`
+
+```c
+LNV_API void lnv_a11y_win32_destroy(LnvA11yWin32Bridge *bridge);
+```
+
+Detach any semantic observer, disconnect every live UIA provider belonging to this window via
+UiaDisconnectProvider (never UiaDisconnectAllProviders), and destroy `bridge`. Accepts NULL.
+@return None.
+@ownership Consumes `bridge`.
+@thread ui owner thread
+@stability experimental

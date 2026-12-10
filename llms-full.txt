@@ -10,7 +10,7 @@
 - [Built-in Themes & Tokens](#built-in-themes--tokens)
 - [Public C API Signatures](#public-c-api-signatures)
   - [Module animation](#module-animation) (59 functions, 40 types)
-  - [Module app](#module-app) (24 functions, 9 types)
+  - [Module app](#module-app) (28 functions, 10 types)
   - [Module audio](#module-audio) (46 functions, 31 types)
   - [Module core](#module-core) (230 functions, 89 types)
   - [Module game2d](#module-game2d) (81 functions, 35 types)
@@ -18,10 +18,10 @@
   - [Module image](#module-image) (5 functions, 6 types)
   - [Module layout](#module-layout) (15 functions, 8 types)
   - [Module media](#module-media) (60 functions, 54 types)
-  - [Module platform](#module-platform) (35 functions, 16 types)
+  - [Module platform](#module-platform) (36 functions, 17 types)
   - [Module render2d](#module-render2d) (42 functions, 17 types)
   - [Module text](#module-text) (30 functions, 35 types)
-  - [Module ui](#module-ui) (153 functions, 71 types)
+  - [Module ui](#module-ui) (162 functions, 78 types)
 
 ## Error Codes
 
@@ -97,6 +97,7 @@ Source: `include/lunivect/core/base.h`
   - `fontWeight` (`LNV_PROP_FONT_WEIGHT`): `Int32` default=`400` [min=100; max=900; flags=inherits,bindable] — Inherited font weight (100..900).
   - `fontStyle` (`LNV_PROP_FONT_STYLE`): `Enum` default=`"normal"` [values=normal/italic/oblique; flags=inherits,bindable] — Inherited font style.
   - `lang` (`LNV_PROP_LANG`): `String` default=`""` [flags=inherits,bindable] — Inherited BCP-47 language tag.
+  - `accessibleLiveRegion` (`LNV_PROP_ACCESSIBLE_LIVE_REGION`): `Enum` default=`"off"` [values=off/polite/assertive; flags=bindable] — Accessibility live-region politeness for dynamic content updates (RFC-0017 §2.5).
 
 ### MenuSeparator (`LNV_WIDGET_MENU_SEPARATOR` = 30)
 - Base: `Node` | Category: `display` | Content: `none` | Focusable: `false` | Abstract: `false`
@@ -559,7 +560,7 @@ LNV_API uint32_t lnv_anim_driver_timeline_count(const LnvAnimDriver *driver);;
 
 Headers: `lunivect/app.h`
 
-Types: `LnvApp`, `LnvWindow`, `LnvFrameMode`, `LnvAppFrame`, `LnvAppCallbacks`, `LnvAppDesc`, `LnvAppCounters`, `LnvFrameStats`, `LnvWindowDesc`
+Types: `LnvApp`, `LnvWindow`, `LnvFrameMode`, `LnvAppFrame`, `LnvAppCallbacks`, `LnvAppDesc`, `LnvAppCounters`, `LnvFrameStats`, `LnvWindowDesc`, `LnvA11yWin32Bridge`
 
 ```c
 LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_app);;
@@ -586,6 +587,10 @@ LNV_API LnvUi *lnv_window_ui(const LnvWindow *window);;
 LNV_API void *lnv_window_user(const LnvWindow *window);;
 LNV_API void lnv_window_request_frame(LnvWindow *window);;
 LNV_API void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode);;
+LNV_API bool lnv_window_a11y_active(const LnvWindow *window);;
+LNV_API LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_bridge);;
+LNV_API intptr_t lnv_a11y_win32_handle_get_object(LnvA11yWin32Bridge *bridge, uintptr_t wparam, intptr_t lparam);;
+LNV_API void lnv_a11y_win32_destroy(LnvA11yWin32Bridge *bridge);;
 ```
 
 ### Module audio
@@ -1105,7 +1110,7 @@ LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *
 
 Headers: `lunivect/media.h`
 
-Types: `LnvMediaSource`, `LnvMediaMetadata`, `LnvMediaAudioDecoder`, `LnvMediaAudioFeeder`, `LnvMediaVideoDecoder`, `LnvMediaVideoFrame`, `LnvMediaSubtitleTrack`, `LnvMediaPlayer`, `LnvMediaLimits`, `LnvMediaCodec`, `LnvMediaBackendLayer`, `LnvMediaCodecCaps`, `LnvMediaVideoCapsQuery`, `LnvMediaVideoCaps`, `LnvMediaSeekOrigin`, `LnvMediaReaderFd`, `LnvMediaReader`, `LnvMediaSourceDesc`, `LnvMediaTrackKind`, `LnvMediaAudioTrackInfo`, `LnvMediaSourceInfo`, `LnvMediaVideoTrackInfo`, `LnvMediaSubtitleTrackRef`, `LnvMediaMetaSourceFormat`, `LnvMediaMetaTruncatedFlags`, `LnvMediaTextField`, `LnvMediaTagPair`, `LnvMediaCoverType`, `LnvMediaCoverArt`, `LnvMediaReplayGain`, `LnvMediaMetadataView`, `LnvMediaMetaReadDesc`, `LnvMediaSeekMode`, `LnvMediaAudioDecoderDesc`, `LnvMediaHwFallbackReason`, `LnvMediaVideoDecoderDesc`, `LnvMediaVideoDecodeInfo`, `LnvMediaVideoFrameInfo`, `LnvMediaVideoCpuPlanes`, `LnvMediaFeederFlags`, `LnvMediaAudioFeederDesc`, `LnvMediaFeederStats`, `LnvMediaSubtitleStyleFlags`, `LnvMediaSubtitleAlign`, `LnvMediaSubtitleSpan`, `LnvMediaSubtitleCue`, `LnvMediaPlayerState`, `LnvMediaClockSource`, `LnvMediaPosition`, `LnvMediaPlayerEventType`, `LnvMediaPlayerEvent`, `LnvMediaPlayerFlags`, `LnvMediaPlayerDesc`, `LnvMediaPresentedFrame`
+Types: `LnvMediaSource`, `LnvMediaMetadata`, `LnvMediaAudioDecoder`, `LnvMediaAudioFeeder`, `LnvMediaVideoDecoder`, `LnvMediaVideoFrame`, `LnvMediaSubtitleTrack`, `LnvMediaPlayer`, `LnvMediaLimits`, `LnvMediaCodec`, `LnvMediaBackendLayer`, `LnvMediaCodecCaps`, `LnvMediaVideoCapsQuery`, `LnvMediaVideoCaps`, `LnvMediaSeekOrigin`, `LnvMediaReaderFd`, `LnvMediaReader`, `LnvMediaSourceDesc`, `LnvMediaTrackKind`, `LnvMediaAudioTrackInfo`, `LnvMediaSourceInfo`, `LnvMediaVideoTrackInfo`, `LnvMediaSubtitleTrackRef`, `LnvMediaMetaSourceFormat`, `LnvMediaMetaTruncatedFlags`, `LnvMediaTextField`, `LnvMediaTagPair`, `LnvMediaCoverType`, `LnvMediaCoverArt`, `LnvMediaReplayGain`, `LnvMediaMetadataView`, `LnvMediaMetaReadDesc`, `LnvMediaSeekMode`, `LnvMediaAudioDecoderDesc`, `LnvMediaHwFallbackReason`, `LnvMediaVideoDecoderDesc`, `LnvMediaVideoDecodeInfo`, `LnvMediaVideoFrameInfo`, `LnvMediaVideoCpuPlanes`, `LnvMediaFeederFlags`, `LnvMediaAudioFeederDesc`, `LnvMediaAudioFeederStats`, `LnvMediaSubtitleStyleFlags`, `LnvMediaSubtitleAlign`, `LnvMediaSubtitleSpan`, `LnvMediaSubtitleCue`, `LnvMediaPlayerState`, `LnvMediaClockSource`, `LnvMediaPosition`, `LnvMediaPlayerEventType`, `LnvMediaPlayerEvent`, `LnvMediaPlayerFlags`, `LnvMediaPlayerDesc`, `LnvMediaPresentedFrame`
 
 ```c
 LNV_API LnvResult lnv_media_audio_caps(LnvContext *ctx, LnvMediaCodecCaps *out_caps, uint32_t max, uint32_t *out_count);;
@@ -1145,7 +1150,7 @@ LNV_API LnvResult lnv_media_audio_feeder_seek(LnvMediaAudioFeeder *feeder, uint6
 LNV_API LnvResult lnv_media_audio_feeder_queue_next(LnvMediaAudioFeeder *feeder, LnvMediaAudioDecoder *next_decoder);;
 LNV_API LnvResult lnv_media_audio_feeder_take_finished(LnvMediaAudioFeeder *feeder, LnvMediaAudioDecoder **out_decoder, uint64_t *out_boundary_frame, int64_t *out_boundary_ns);;
 LNV_API LnvResult lnv_media_audio_feeder_pump(LnvMediaAudioFeeder *feeder, uint32_t max_frames, uint32_t *out_pushed);;
-LNV_API LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder, LnvMediaFeederStats *out_stats);;
+LNV_API LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder, LnvMediaAudioFeederStats *out_stats);;
 LNV_API LnvResult lnv_media_player_create(LnvContext *ctx, const LnvMediaPlayerDesc *desc, LnvMediaPlayer **out_player);;
 LNV_API void lnv_media_player_destroy(LnvMediaPlayer *player);;
 LNV_API LnvResult lnv_media_player_open(LnvMediaPlayer *player, LnvMediaSource *source);;
@@ -1174,7 +1179,7 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 
 Headers: `lunivect/platform.h`
 
-Types: `LnvPlatform`, `LnvPlatformWindow`, `LnvPlatformBackend`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvPlatformHitTestFn`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvDisplayInfo`, `LnvSystemTheme`
+Types: `LnvPlatform`, `LnvPlatformWindow`, `LnvPlatformBackend`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvDisplayInfo`, `LnvSystemTheme`
 
 ```c
 LNV_API LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform);;
@@ -1205,6 +1210,7 @@ LNV_API LnvResult lnv_platform_window_set_fullscreen(LnvPlatformWindow *window, 
 LNV_API LnvResult lnv_platform_window_set_text_input(LnvPlatformWindow *window, bool enabled, LnvRect caret);;
 LNV_API LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor);;
 LNV_API LnvResult lnv_platform_window_set_hit_test(LnvPlatformWindow *window, LnvPlatformHitTestFn fn, void *user);;
+LNV_API LnvResult lnv_platform_window_set_a11y_get_object(LnvPlatformWindow *window, LnvPlatformA11yGetObjectFn fn, void *user);;
 LNV_API LnvResult lnv_platform_clipboard_set_text(LnvPlatform *platform, const char *utf8);;
 LNV_API LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrBuf *out);;
 LNV_API LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const LnvFileDialogDesc *desc);;
@@ -1308,7 +1314,7 @@ LNV_API size_t lnv_text_prev_word(const char *text, size_t len, size_t offset, c
 
 Headers: `lunivect/ui.h`, `lunivect/ui_widgets.h`
 
-Types: `LnvCommand`, `LnvSubscription`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvUi`
+Types: `LnvCommand`, `LnvSubscription`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvSemanticId`, `LnvLiveRegion`, `LnvSemanticFlags`, `LnvSemanticInfo`, `LnvSemanticEventKind`, `LnvSemanticEvent`, `LnvSemanticObserverFn`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvUi`
 
 ```c
 LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);;
@@ -1421,6 +1427,15 @@ LNV_API void lnv_ui_close_popup(LnvUi *ui, LnvNode content);;
 LNV_API LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out);;
 LNV_API uint32_t lnv_ui_semantic_children(const LnvUi *ui, LnvNode node, LnvNode *out, uint32_t max);;
 LNV_API LnvResult lnv_ui_semantic_action(LnvUi *ui, LnvNode node, uint32_t action, const LnvValue *arg);;
+LNV_API LnvSemanticId lnv_ui_semantic_root(const LnvUi *ui);;
+LNV_API LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInfo *out_info);;
+LNV_API LnvSemanticId lnv_ui_semantic_parent(const LnvUi *ui, LnvSemanticId id);;
+LNV_API uint32_t lnv_ui_semantic_children_ex(const LnvUi *ui, LnvSemanticId id, LnvSemanticId *out, uint32_t max);;
+LNV_API LnvSemanticId lnv_ui_semantic_focused(const LnvUi *ui);;
+LNV_API LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip);;
+LNV_API LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action, const LnvValue *arg);;
+LNV_API LnvResult lnv_ui_set_semantic_observer(LnvUi *ui, LnvSemanticObserverFn fn, void *user);;
+LNV_API LnvResult lnv_ui_semantic_announce(LnvUi *ui, LnvSemanticId source, LnvLiveRegion politeness, const char *utf8_text);;
 LNV_API LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *model);;
 LNV_API LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const LnvListViewDelegate *delegate);;
 LNV_API LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, uint32_t index, LnvListScrollAlign align, bool animate);;

@@ -24,6 +24,7 @@
     "TabView.iconName",
     "TabView.title",
     "accessibleDescription",
+    "accessibleLiveRegion",
     "accessibleName",
     "background",
     "borderBrush",
@@ -392,6 +393,24 @@
       "animatable": false,
       "affects": [
         "semantics"
+      ]
+    },
+    "accessibleLiveRegion": {
+      "id": 114,
+      "owner": "Control",
+      "type": "Enum",
+      "default": "off",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "semantics"
+      ],
+      "values": [
+        "off",
+        "polite",
+        "assertive"
       ]
     },
     "accessibleName": {

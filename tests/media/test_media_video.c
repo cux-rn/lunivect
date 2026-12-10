@@ -1169,11 +1169,50 @@ static void test_media_video_win_mf_d3d11_stress(void)
 }
 #endif /* _WIN32 && LNV_HAS_RENDER2D */
 
+static void test_media_video_ivf_max_pts_no_overflow(void)
+{
+    /* Regression test for UBSan signed integer overflow at media_video_demux.c:358
+     * (pts_ns == INT64_MAX + duration_ns) discovered by fuzz_media_video_container. */
+    uint8_t ivf[32 + 12 + 4];
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaVideoTrackInfo vti;
+
+    memset(ivf, 0, sizeof(ivf));
+    memcpy(ivf + 0, "DKIF", 4);
+    ivf[6] = 32u; /* header length = 32 */
+    memcpy(ivf + 8, "AV01", 4);
+    ivf[12] = 64u; /* width = 64 */
+    ivf[14] = 64u; /* height = 64 */
+    ivf[16] = 30u; /* rate = 30 */
+    ivf[20] = 1u;  /* scale = 1 */
+    ivf[24] = 1u;  /* frame count = 1 */
+    /* Frame 0: size = 4, pts = 0x7FFFFFFFFFFFFFFF (saturates pts_ns to INT64_MAX) */
+    ivf[32] = 4u;
+    ivf[36] = 0xFFu;
+    ivf[37] = 0xFFu;
+    ivf[38] = 0xFFu;
+    ivf[39] = 0xFFu;
+    ivf[40] = 0xFFu;
+    ivf[41] = 0xFFu;
+    ivf[42] = 0xFFu;
+    ivf[43] = 0x7Fu;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, ivf, sizeof(ivf), NULL, &src) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_source_video_track_count(src), 1u);
+    LNV_CHECK_EQ_INT(lnv_media_source_video_track_info(src, 0u, &vti), LNV_OK);
+    LNV_CHECK(vti.duration_ns == INT64_MAX);
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(media_video) = {
     {"media.video.caps", test_media_video_caps},
     {"media.video.dav1d_and_render", test_media_video_dav1d_and_render},
     {"media.video.untrusted_limits", test_media_video_untrusted_limits},
     {"media.video.mp4_short_read_alloc_size", test_media_video_mp4_short_read_alloc_size},
+    {"media.video.ivf_max_pts_no_overflow", test_media_video_ivf_max_pts_no_overflow},
 #if defined(_WIN32) && defined(LNV_HAS_RENDER2D)
     {"media.video.win_mf_d3d11_stress", test_media_video_win_mf_d3d11_stress},
 #endif

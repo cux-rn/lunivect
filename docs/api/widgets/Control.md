@@ -21,3 +21,4 @@ Abstract base class for styled controls, adding box model, brush, and inherited 
 | `fontWeight` | `LNV_PROP_FONT_WEIGHT` | `Int32` | `400` | inherits, bindable | Inherited font weight (100..900). |
 | `fontStyle` | `LNV_PROP_FONT_STYLE` | `Enum` | `"normal"` | inherits, bindable | Inherited font style. |
 | `lang` | `LNV_PROP_LANG` | `String` | `""` | inherits, bindable | Inherited BCP-47 language tag. |
+| `accessibleLiveRegion` | `LNV_PROP_ACCESSIBLE_LIVE_REGION` | `Enum` | `"off"` | bindable | Accessibility live-region politeness for dynamic content updates (RFC-0017 §2.5). |

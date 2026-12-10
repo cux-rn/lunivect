@@ -141,7 +141,7 @@
 | T4-ADR-02 | `ADR-0017`（LSP JSON-RPC、字幕/资源包与 Game2D 可选扩展依赖选型） | — | in progress (Neon, 2026-12-10) |
 | T4-RFC-01 | `RFC-0016`：Animation 时间线（Storyboard）公共 API | — | done（PR #126，Accepted 2026-12-10） |
 | T4-RFC-02 | `RFC-0017`：无障碍平台桥与语义树增补 | — | in progress (Neon, 2026-12-10) |
-| T4-RFC-03 | `RFC-0018`：精确输入时间戳与 Raw Input 通道 | T4-POC-01 | not started |
+| T4-RFC-03 | `RFC-0018`：精确输入时间戳与 Raw Input 通道 | T4-POC-01 | in progress (Neon, 2026-12-10) |
 | T4-RFC-04 | `RFC-0019`：Media 视频解码、`LnvMediaPlayer`、字幕与 `VideoView` 公共 API | T4-ADR-01 | in progress (Neon, 2026-12-10) |
 | T4-RFC-05 | `RFC-0020`：Game2D 核心模块公共 API 与 `specs/lnvpak-format.md` | T4-ADR-02, T4-RFC-03 | in progress (Neon, 2026-12-10) |
 | T4-ANIM-02 | Animation 时间线（Storyboard 多轨道编排与标记事件） | T4-RFC-01 | in progress (Neon, 2026-12-10) |

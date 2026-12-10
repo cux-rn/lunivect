@@ -228,6 +228,12 @@ typedef uint32_t LnvPlatformWindowFlags;
 
 No system title bar; hit test decides caption and buttons (RFC-0011 §15.2). @stability experimental
 
+```c
+#define LNV_PLATFORM_WINDOW_NO_A11Y 0x20u
+```
+
+Disable automatic OS accessibility bridge attachment for this window (RFC-0017 §4.1). @stability experimental
+
 #### `LnvPlatformWindowDesc`
 
 ```c
@@ -433,6 +439,36 @@ Install or clear the custom title-bar hit-test callback for `window` (RFC-0011 �
 @param fn NULL clears the callback (all non-border points report LNV_WINDOW_HIT_CLIENT).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED.
 @ownership Borrows `window` and `user` until cleared or `window` is destroyed.
+@thread platform thread
+@stability experimental
+
+#### `LnvPlatformA11yGetObjectFn`
+
+```c
+typedef intptr_t (*LnvPlatformA11yGetObjectFn)(void *user, uint32_t window_id,
+                                             uintptr_t wparam, intptr_t lparam);
+```
+
+Platform-native accessibility object query callback (Windows: invoked on WM_GETOBJECT when
+`(LONG)lparam == (LONG)UiaRootObjectId`). Must run fast on the platform thread.
+Return the platform LRESULT (e.g. return value of UiaReturnRawElementProvider), or 0 to fall
+through to the default window procedure (RFC-0017 §4.1).
+@thread platform thread
+@stability experimental
+
+#### `lnv_platform_window_set_a11y_get_object`
+
+```c
+LNV_API LnvResult lnv_platform_window_set_a11y_get_object(LnvPlatformWindow *window,
+                                                          LnvPlatformA11yGetObjectFn fn, void *user);
+```
+
+Install or clear the WM_GETOBJECT accessibility provider callback on `window` (RFC-0017 §4.1).
+On Windows, installs/reuses the existing HWND subclass used for live-resize and custom chrome.
+Returns LNV_ERR_UNSUPPORTED on non-Windows or host backends.
+@param fn NULL clears the callback.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED.
+@ownership Borrows `window` and `user` until cleared or `lnv_platform_window_destroy`.
 @thread platform thread
 @stability experimental
 

@@ -15,16 +15,23 @@
 
 /* ==== Helper utilities ======================================================================= */
 
+static int64_t lnv_add_sat_i64_(int64_t a, int64_t b)
+{
+    if (b > 0 && a > INT64_MAX - b) return INT64_MAX;
+    if (b < 0 && a < INT64_MIN - b) return INT64_MIN;
+    return a + b;
+}
+
 static int64_t lnv_muldiv_i64_(int64_t val, int64_t num, int64_t den)
 {
     double v;
     if (den <= 0 || val == 0 || num == 0) return 0;
-    if (val > 0 && (uint64_t)val <= (uint64_t)(INT64_MAX / (num > 0 ? num : 1))) {
+    if (val > 0 && num > 0 && (uint64_t)val <= (uint64_t)(INT64_MAX / num)) {
         return (val * num) / den;
     }
     v = ((double)val * (double)num) / (double)den;
-    if (v >= (double)INT64_MAX) return INT64_MAX;
-    if (v <= (double)INT64_MIN) return INT64_MIN;
+    if (!(v < (double)INT64_MAX)) return INT64_MAX;
+    if (!(v > (double)INT64_MIN)) return INT64_MIN;
     return (int64_t)v;
 }
 
@@ -336,8 +343,9 @@ LnvResult lnv_media_ivf_probe_(LnvMediaSource *src)
     {
         uint32_t i;
         for (i = 0u; i + 1u < tbl->count; ++i) {
-            int64_t d = tbl->samples[i + 1u].pts_ns - tbl->samples[i].pts_ns;
-            if (d > 0) tbl->samples[i].duration_ns = d;
+            if (tbl->samples[i + 1u].pts_ns > tbl->samples[i].pts_ns && tbl->samples[i].pts_ns >= 0) {
+                tbl->samples[i].duration_ns = tbl->samples[i + 1u].pts_ns - tbl->samples[i].pts_ns;
+            }
         }
     }
 
@@ -355,7 +363,8 @@ LnvResult lnv_media_ivf_probe_(LnvMediaSource *src)
     vt->fps_num = rate;
     vt->fps_den = scale;
     vt->frame_count = tbl->count;
-    vt->duration_ns = tbl->samples[tbl->count - 1u].pts_ns + tbl->samples[tbl->count - 1u].duration_ns;
+    vt->duration_ns = lnv_add_sat_i64_(tbl->samples[tbl->count - 1u].pts_ns,
+                                       tbl->samples[tbl->count - 1u].duration_ns);
     vt->is_seekable = true;
     snprintf(vt->container_name, sizeof(vt->container_name), "%s", "ivf");
     return LNV_OK;
@@ -734,7 +743,7 @@ static LnvResult mp4_build_video_samples_(LnvContext *ctx, const LnvAllocator *a
             smp.size = sz;
             smp.dts_ns = lnv_muldiv_i64_(dts_ticks, 1000000000LL, ts);
             {
-                int64_t pts_ticks = dts_ticks + (int64_t)cto;
+                int64_t pts_ticks = lnv_add_sat_i64_(dts_ticks, (int64_t)cto);
                 if (pts_ticks < 0) pts_ticks = 0;
                 smp.pts_ns = lnv_muldiv_i64_(pts_ticks, 1000000000LL, ts);
             }
@@ -743,7 +752,7 @@ static LnvResult mp4_build_video_samples_(LnvContext *ctx, const LnvAllocator *a
             out_tbl->samples[out_tbl->count++] = smp;
 
             cur_off += sz;
-            dts_ticks += (int64_t)delta;
+            dts_ticks = lnv_add_sat_i64_(dts_ticks, (int64_t)delta);
         }
         c_idx++;
     }
@@ -877,12 +886,19 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
                                     lnv_vid_fill_default_colorspace_(&vi->color_space, vi->width, vi->height);
                                     vi->frame_count = stbl.count;
                                     if (tb.timescale > 0u && tb.duration_ticks > 0u) {
-                                        vi->duration_ns = lnv_muldiv_i64_((int64_t)tb.duration_ticks, 1000000000LL, (int64_t)tb.timescale);
+                                        int64_t dur_ticks = (tb.duration_ticks > (uint64_t)INT64_MAX)
+                                                                ? INT64_MAX
+                                                                : (int64_t)tb.duration_ticks;
+                                        vi->duration_ns = lnv_muldiv_i64_(dur_ticks, 1000000000LL, (int64_t)tb.timescale);
                                     } else if (stbl.count > 0u) {
-                                        vi->duration_ns = stbl.samples[stbl.count - 1u].pts_ns + stbl.samples[stbl.count - 1u].duration_ns;
+                                        vi->duration_ns = lnv_add_sat_i64_(stbl.samples[stbl.count - 1u].pts_ns,
+                                                                           stbl.samples[stbl.count - 1u].duration_ns);
                                     }
                                     if (vi->duration_ns > 0 && stbl.count > 0u) {
-                                        uint32_t approx_fps = (uint32_t)(((double)stbl.count * 1e9) / (double)vi->duration_ns + 0.5);
+                                        double fps_d = ((double)stbl.count * 1e9) / (double)vi->duration_ns + 0.5;
+                                        uint32_t approx_fps = (fps_d >= (double)UINT32_MAX)
+                                                                  ? UINT32_MAX
+                                                                  : (fps_d > 0.0 ? (uint32_t)fps_d : 0u);
                                         if (approx_fps > 0u) {
                                             vi->fps_num = approx_fps;
                                             vi->fps_den = 1u;
