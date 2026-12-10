@@ -52,6 +52,9 @@ TODO_OK = re.compile(r"\b(TODO|FIXME)\(T\d+-[A-Z0-9]+(-[A-Z0-9]+)*\)")
 CONFLICT_MARKER = re.compile(r"^(<{7}|\|{7}|>{7})(?: |$)")
 # Headers under include/lunivect/ that belong to no module.
 SHARED_HEADERS = {"config", "backend"}
+# Header-only inline bridges (no library target, no modules.json edge): allowed to include only
+# the listed modules (and their transitive deps), and any includer must already allow all of them.
+BRIDGE_HEADERS = {"media_ui": ("media", "ui")}
 
 
 def walk(root):
@@ -249,11 +252,20 @@ def run_checks(root):
                     errors.append(f"{rel(path)}:{lineno}: TODO/FIXME without task id, use TODO(T<phase>-<AREA>-<n>)")
 
         owner, subdir = owner_of(parts)
+        bridge_name = None
+        if len(parts) == 3 and parts[0] == "include" and parts[1] == "lunivect":
+            stem = parts[2][:-2] if parts[2].endswith(".h") else parts[2]
+            if stem in BRIDGE_HEADERS:
+                bridge_name = stem
+                owner = None
         if modules is not None and owner is not None and owner not in modules:
             if parts[0] == "include":
                 errors.append(f"{rel(path)}: public header of undeclared module {owner}")
             owner = None   # src/<dir> already reported above
-        allowed = allowed_for(modules, owner, subdir) if (modules is not None and owner) else None
+        if modules is not None and bridge_name is not None:
+            allowed = closure(modules, BRIDGE_HEADERS[bridge_name])
+        else:
+            allowed = allowed_for(modules, owner, subdir) if (modules is not None and owner) else None
 
         if name == "CMakeLists.txt" and allowed is not None:
             for lineno, line in enumerate(lines, 1):
@@ -288,13 +300,21 @@ def run_checks(root):
                 if allowed is not None:
                     inc = INCLUDE_LUNIVECT.search(line)
                     if inc:
-                        dep = header_module(inc.group(1))
+                        raw_inc = inc.group(1)
+                        if raw_inc in BRIDGE_HEADERS:
+                            missing = [m for m in BRIDGE_HEADERS[raw_inc] if m not in allowed]
+                            if missing:
+                                where = bridge_name or (f"{owner}/{subdir}" if subdir in modules[owner].get("subdirs", {}) else owner)
+                                errors.append(f"{rel(path)}:{lineno}: module {where} must not use bridge {raw_inc} "
+                                              f"(requires {', '.join(missing)})")
+                            continue
+                        dep = header_module(raw_inc)
                         if dep in SHARED_HEADERS:
                             continue
                         if dep not in modules:
                             errors.append(f"{rel(path)}:{lineno}: includes header of unknown module {dep}")
                         elif dep not in allowed:
-                            where = f"{owner}/{subdir}" if subdir in modules[owner].get("subdirs", {}) else owner
+                            where = bridge_name or (f"{owner}/{subdir}" if subdir in modules[owner].get("subdirs", {}) else owner)
                             errors.append(f"{rel(path)}:{lineno}: module {where} must not use {dep} "
                                           f"(not a declared dependency)")
 

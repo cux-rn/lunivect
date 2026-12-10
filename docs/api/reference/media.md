@@ -1849,3 +1849,36 @@ mode (returns `LNV_ERR_PRECONDITION` when not created with `LNV_MEDIA_PLAYER_MAN
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION,
         LNV_ERR_IO, LNV_ERR_INVALID_DATA, or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
+
+## `lunivect/media_ui.h`
+
+Lunivect - Optional header-only inline bridge between Lunivect::Media and Lunivect::UI VideoView
+(T4-MED-03, RFC-0019 §6.3 OQ-3).
+SPDX-License-Identifier: MIT
+
+Pure LNV_INLINE helper: adds zero library targets and zero module dependency edges in modules.json.
+Include only in translation units that link both Lunivect::Media and Lunivect::UI.
+
+```c
+#define LNV_MEDIA_UI_MAX_SUBTITLE_CUES_ 8u
+#define LNV_MEDIA_UI_MAX_SUBTITLE_SPANS_ 64u
+```
+
+#### `lnv_media_player_sync_video_view`
+
+```c
+LNV_INLINE LnvResult lnv_media_player_sync_video_view(LnvMediaPlayer *player, LnvUi *ui, LnvNode video_view,
+                                                      int64_t t_present_ns)
+;
+```
+
+Synchronize the current presented video frame and active subtitles from `player` into `video_view`
+at `t_present_ns` (RFC-0019 §6.3).
+Zero heap allocations in steady state: stack-allocates up to 8 active cues, only updates the
+VideoView frame when `presented.changed` or video became unavailable, and relies on VideoView's
+byte-identical subtitle cache short-circuit to avoid re-shaping unchanged cues.
+
+@thread ui-thread (must match both `player` and `ui` owner thread)
+@ownership Borrows `player` and `ui`; frame textures remain borrowed from `player` until next sync.
+@return LNV_OK or the first error from acquire_frame / active_subtitles / video_view_set_*.
+@stability experimental

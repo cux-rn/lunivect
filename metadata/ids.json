@@ -30,7 +30,8 @@
     "Menu": 28,
     "MenuItem": 29,
     "MenuSeparator": 30,
-    "TabView": 31
+    "TabView": 31,
+    "VideoView": 32
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -146,7 +147,13 @@
     "tabBarAlignment": 111,
     "tabOverflow": 112,
     "tabPlacement": 113,
-    "accessibleLiveRegion": 114
+    "accessibleLiveRegion": 114,
+    "sampling": 115,
+    "showSubtitles": 116,
+    "subtitleFontSize": 117,
+    "subtitleColor": 118,
+    "subtitleBackground": 119,
+    "subtitleMarginBottom": 120
   },
   "events": {
     "onChange": 256,

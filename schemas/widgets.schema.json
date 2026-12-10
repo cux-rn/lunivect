@@ -35,6 +35,7 @@
     "Text",
     "TextField",
     "Tooltip",
+    "VideoView",
     "Window"
   ],
   "x-widgets": {
@@ -663,6 +664,27 @@
       "summary": "Transient non-focusable overlay label displaying explanatory text near a hovered target.",
       "properties": [
         "text"
+      ],
+      "events": [],
+      "states": []
+    },
+    "VideoView": {
+      "id": 32,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "focusable": false,
+      "summary": "Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay.",
+      "properties": [
+        "fit",
+        "tint",
+        "sampling",
+        "showSubtitles",
+        "subtitleFontSize",
+        "subtitleColor",
+        "subtitleBackground",
+        "subtitleMarginBottom"
       ],
       "events": [],
       "states": []
