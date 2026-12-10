@@ -26,8 +26,17 @@ if(_declared_count LESS 100)
     message(FATAL_ERROR "check_exports.cmake: found only ${_declared_count} LNV_API declarations in ${HEADERS}")
 endif()
 
-# Exported: the dynamic symbol table's defined symbols.
-execute_process(COMMAND "${NM}" -D --defined-only "${LIB}" OUTPUT_VARIABLE _out ERROR_VARIABLE _err RESULT_VARIABLE _rc)
+# Exported: the dynamic symbol table's defined symbols. Mach-O (.dylib) has no ELF-style dynamic
+# symbol table (`nm -D` fails with "File format has no dynamic symbol table"); its exports are the
+# defined external symbols, and C symbols carry a leading underscore.
+if(LIB MATCHES "\\.dylib$")
+    set(_macho TRUE)
+    set(_nm_args -g --defined-only)
+else()
+    set(_macho FALSE)
+    set(_nm_args -D --defined-only)
+endif()
+execute_process(COMMAND "${NM}" ${_nm_args} "${LIB}" OUTPUT_VARIABLE _out ERROR_VARIABLE _err RESULT_VARIABLE _rc)
 if(NOT _rc EQUAL 0)
     message(FATAL_ERROR "check_exports.cmake: ${NM} failed (${_rc}): ${_err}")
 endif()
@@ -41,6 +50,9 @@ foreach(_line IN LISTS _lines)
     endif()
     string(REGEX MATCH "[^ \t]+$" _sym "${_line}")
     string(REGEX REPLACE "@.*$" "" _sym "${_sym}")   # symbol versions
+    if(_macho)
+        string(REGEX REPLACE "^_" "" _sym "${_sym}")  # Mach-O C symbol prefix
+    endif()
     if(_sym MATCHES "^lnv_")
         list(APPEND _exported "${_sym}")
     elseif(NOT _sym MATCHES "^(_init|_fini|_edata|_end|__bss_start|__bss_start__|__bss_end__|_bss_end__|__end__)$")
