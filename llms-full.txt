@@ -12,7 +12,7 @@
   - [Module animation](#module-animation) (59 functions, 40 types)
   - [Module app](#module-app) (24 functions, 9 types)
   - [Module audio](#module-audio) (46 functions, 31 types)
-  - [Module core](#module-core) (216 functions, 85 types)
+  - [Module core](#module-core) (230 functions, 89 types)
   - [Module game2d](#module-game2d) (81 functions, 35 types)
   - [Module gpu](#module-gpu) (80 functions, 64 types)
   - [Module image](#module-image) (5 functions, 6 types)
@@ -645,9 +645,9 @@ LNV_API LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved
 
 ### Module core
 
-Headers: `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/path.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`
+Headers: `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`
 
-Types: `LnvAllocator`, `LnvAllocStats`, `LnvTrackingHeader_`, `LnvTrackingAllocator`, `LnvLeakFn`, `LnvMemoryOrder`, `LnvAtomicU32`, `LnvAtomicU64`, `LnvAtomicPtr`, `LnvResult`, `LnvStr`, `LnvPanicHandler`, `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue`, `LnvContext`, `LnvContextDesc`, `LnvDiagCounter`, `LnvDiagKind`, `LnvDiagSample`, `LnvEventType`, `LnvKeyMods`, `LnvKey`, `LnvKeyEventData`, `LnvTextEventData`, `LnvTextEditingEventData`, `LnvPointerType`, `LnvPointerButton`, `LnvPointerEventData`, `LnvWindowEventData`, `LnvDropEventData`, `LnvFileDialogEventData`, `LnvUserEventData`, `LnvEvent`, `LnvSystemCursor`, `LnvWindowHit`, `LnvFile`, `LnvFileSystem`, `LnvDirFileSystem`, `LnvFileView`, `LnvJobPriority`, `LnvJobFn`, `LnvJobGroup`, `LnvJob`, `LnvJobExecutor`, `LnvJobPool`, `LnvJobPoolDesc`, `LnvJobRangeFn`, `LnvLogLevel`, `LnvLogRecord`, `LnvLogSink`, `LnvLogEvent`, `LnvLogRing`, `LnvVec2`, `LnvVec3`, `LnvVec4`, `LnvQuat`, `LnvRect`, `LnvInsets`, `LnvMat3`, `LnvMat4`, `LnvColor`, `LnvColor8`, `LnvArenaBlock_`, `LnvArena`, `LnvArenaMark`, `LnvPoolChunk_`, `LnvPool`, `LnvHandleTable`, `LnvNativeSurfaceKind`, `LnvNativeSurface`, `LnvPathVerb`, `LnvPathData`, `LnvStrBuf`, `LnvStrIntern`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvOnce`, `LnvThread`, `LnvThreadFn`, `LnvThreadPriority`, `LnvCpuInfo`, `LnvClockMap`
+Types: `LnvAllocator`, `LnvAllocStats`, `LnvTrackingHeader_`, `LnvTrackingAllocator`, `LnvLeakFn`, `LnvMemoryOrder`, `LnvAtomicU32`, `LnvAtomicU64`, `LnvAtomicPtr`, `LnvResult`, `LnvStr`, `LnvPanicHandler`, `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue`, `LnvContext`, `LnvContextDesc`, `LnvDiagCounter`, `LnvDiagKind`, `LnvDiagSample`, `LnvEventType`, `LnvKeyMods`, `LnvKey`, `LnvKeyEventData`, `LnvTextEventData`, `LnvTextEditingEventData`, `LnvPointerType`, `LnvPointerButton`, `LnvPointerEventData`, `LnvWindowEventData`, `LnvDropEventData`, `LnvFileDialogEventData`, `LnvUserEventData`, `LnvEvent`, `LnvSystemCursor`, `LnvWindowHit`, `LnvFile`, `LnvFileSystem`, `LnvDirFileSystem`, `LnvFileView`, `LnvJobPriority`, `LnvJobFn`, `LnvJobGroup`, `LnvJob`, `LnvJobExecutor`, `LnvJobPool`, `LnvJobPoolDesc`, `LnvJobRangeFn`, `LnvLogLevel`, `LnvLogRecord`, `LnvLogSink`, `LnvLogEvent`, `LnvLogRing`, `LnvVec2`, `LnvVec3`, `LnvVec4`, `LnvQuat`, `LnvRect`, `LnvInsets`, `LnvMat3`, `LnvMat4`, `LnvColor`, `LnvColor8`, `LnvArenaBlock_`, `LnvArena`, `LnvArenaMark`, `LnvPoolChunk_`, `LnvPool`, `LnvHandleTable`, `LnvNativeSurfaceKind`, `LnvNativeSurface`, `LnvPak`, `LnvPakBuilder`, `LnvPakOpenDesc`, `LnvPakEntryInfo`, `LnvPathVerb`, `LnvPathData`, `LnvStrBuf`, `LnvStrIntern`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvOnce`, `LnvThread`, `LnvThreadFn`, `LnvThreadPriority`, `LnvCpuInfo`, `LnvClockMap`
 
 ```c
 LNV_API const LnvAllocator *lnv_default_allocator(void);;
@@ -799,6 +799,20 @@ LNV_API uint32_t lnv_handle_table_count(const LnvHandleTable *table);;
 LNV_API bool lnv_handle_table_next(const LnvHandleTable *table, uint32_t *cursor, uint64_t *out_handle, void **out_payload);;
 LNV_API bool lnv_native_surface_is_valid(const LnvNativeSurface *surface);;
 LNV_API const char *lnv_native_surface_kind_name(LnvNativeSurfaceKind kind);;
+LNV_API LnvResult lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *path, const LnvPakOpenDesc *desc, LnvPak **out_pak);;
+LNV_API LnvResult lnv_pak_open_memory(LnvContext *ctx, const void *data, size_t size, const LnvPakOpenDesc *desc, LnvPak **out_pak);;
+LNV_API void lnv_pak_destroy(LnvPak *pak);;
+LNV_API uint32_t lnv_pak_entry_count(const LnvPak *pak);;
+LNV_API LnvResult lnv_pak_entry_info(const LnvPak *pak, uint32_t index, LnvPakEntryInfo *out_info);;
+LNV_API LnvResult lnv_pak_find(const LnvPak *pak, const char *canonical_path, uint32_t *out_index);;
+LNV_API LnvResult lnv_pak_read_entry(const LnvPak *pak, uint32_t index, void *out_buf, size_t buf_size, size_t *out_bytes_read);;
+LNV_API const LnvFileSystem *lnv_pak_as_file_system(const LnvPak *pak);;
+LNV_API bool lnv_pak_file_crc_verified(const LnvFile *file);;
+LNV_API LnvResult lnv_pak_builder_create(LnvContext *ctx, LnvPakBuilder **out_builder);;
+LNV_API void lnv_pak_builder_destroy(LnvPakBuilder *builder);;
+LNV_API LnvResult lnv_pak_builder_add_bytes(LnvPakBuilder *builder, const char *canonical_path, uint8_t asset_kind, const void *data, size_t size);;
+LNV_API LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_path);;
+LNV_API LnvResult lnv_pak_builder_write_memory(LnvPakBuilder *builder, const LnvAllocator *allocator, uint8_t **out_data, size_t *out_size);;
 LNV_API LnvResult lnv_path_validate(const LnvPathData *path);;
 LNV_API LnvStr lnv_str_from_cstr(const char *s);;
 LNV_API bool lnv_str_eq(LnvStr a, LnvStr b);;

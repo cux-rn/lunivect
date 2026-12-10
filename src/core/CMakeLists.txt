@@ -14,6 +14,7 @@ set(LNV_CORE_SOURCES
     job.c
     time.c
     fs.c
+    pak.c
     native.c
     event.c
     context.c)
