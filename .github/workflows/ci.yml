@@ -247,9 +247,18 @@ jobs:
           LD_PRELOAD: ${{ contains(matrix.preset, 'san') && '/usr/lib/x86_64-linux-gnu/libvulkan_lvp.so' || '' }}
         # The platform conformance tests need a display: they run in the two steps below.
         run: ctest --preset ${{ matrix.preset }} --output-on-failure -LE conformance
-      - name: Verify Layout v1 positive corpus parses in Lua 5.4 (RFC-0015 §9)
+      - name: Verify Layout v1 positive corpus parses in Lua 5.4 and Lua 5.5.1 (RFC-0015 §9, PR #116 #3)
         if: matrix.preset == 'linux-clang-debug'
-        run: python3 tools/checks/check_layout_lua.py --test-bin build/${{ matrix.preset }}/tests/lnv_layout_syntax_tests --lua lua5.4
+        env:
+          LUA55_URL: https://www.lua.org/ftp/lua-5.5.1.tar.gz
+          LUA55_SHA256: 1c4b4068d67061f2a2231ad2b5422e77acea1487ea9890f6320af614f4373dce
+        run: |
+          python3 tools/checks/check_layout_lua.py --test-bin build/${{ matrix.preset }}/tests/lnv_layout_syntax_tests --lua lua5.4
+          curl -fsSL "$LUA55_URL" -o "$RUNNER_TEMP/lua-5.5.1.tar.gz"
+          echo "$LUA55_SHA256  $RUNNER_TEMP/lua-5.5.1.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/lua-5.5.1.tar.gz" -C "$RUNNER_TEMP"
+          make -C "$RUNNER_TEMP/lua-5.5.1" linux -j"$(nproc)" MYCFLAGS="-O2"
+          python3 tools/checks/check_layout_lua.py --test-bin build/${{ matrix.preset }}/tests/lnv_layout_syntax_tests --lua "$RUNNER_TEMP/lua-5.5.1/src/lua"
       # Platform conformance (T1-PLAT-02) on X11 and on Wayland, in the plain builds (the sanitizers
       # would report the uninstrumented X11/Wayland/Mesa libraries). Their GPU part presents through
       # lavapipe on Xlib and Wayland surfaces.
@@ -384,7 +393,7 @@ jobs:
       - run: cmake --build --preset linux-clang-fuzz
       - name: Run fuzzers
         run: |
-          for t in utf8 path image_png image_jpeg r2d_path font text_layout text_field layout_syntax media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4; do
+          for t in utf8 path image_png image_jpeg r2d_path font text_layout text_field layout_syntax layout_bind media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4; do
             mkdir -p "work-$t"
             cp tests/fuzz/corpus/$t/* "work-$t/"
             ./build/linux-clang-fuzz/tests/lnv_fuzz_$t -max_total_time=60 -timeout=5 -rss_limit_mb=2048 "work-$t"

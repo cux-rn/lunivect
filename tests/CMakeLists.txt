@@ -439,14 +439,14 @@ if(TARGET Lunivect::Media)
     endif()
 endif()
 
-# ---- Layout v1 syntax layer (T3-LAY-01, RFC-0015, Core-only) ---------------------------------
-if(TARGET lunivect_layout_syntax)
+# ---- Layout v1 syntax, sema, bytecode, binary & layoutc CLI (T3-LAY-01/02, RFC-0015, Core-only) ----
+if(TARGET Lunivect::LayoutSyntax)
     add_executable(lnv_layout_syntax_tests
         layout/layout_syntax_main.c
         layout/test_layout_syntax.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_layout_syntax_tests PRIVATE unit)
-    target_link_libraries(lnv_layout_syntax_tests PRIVATE lunivect_layout_syntax)
+    target_link_libraries(lnv_layout_syntax_tests PRIVATE Lunivect::LayoutSyntax)
     if(WIN32)
         target_compile_definitions(lnv_layout_syntax_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()
@@ -455,6 +455,31 @@ if(TARGET lunivect_layout_syntax)
     lnv_apply_defaults(lnv_layout_syntax_tests)
     add_test(NAME layout.syntax COMMAND lnv_layout_syntax_tests layout.syntax.)
     set_tests_properties(layout.syntax PROPERTIES TIMEOUT 120 LABELS "unit")
+
+    add_executable(lnv_layout_sema_tests
+        layout/layout_sema_main.c
+        layout/test_layout_sema.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_layout_sema_tests PRIVATE unit)
+    target_link_libraries(lnv_layout_sema_tests PRIVATE Lunivect::LayoutSyntax)
+    if(WIN32)
+        target_compile_definitions(lnv_layout_sema_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(lnv_layout_sema_tests PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_layout_sema_tests)
+    add_test(NAME layout.sema COMMAND lnv_layout_sema_tests layout.sema.)
+    set_tests_properties(layout.sema PROPERTIES TIMEOUT 120 LABELS "unit")
+
+    if(TARGET layoutc AND NOT ANDROID)
+        find_package(Python3 COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME layout.cli.layoutc
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/layout/test_layoutc.py"
+                        "$<TARGET_FILE:layoutc>")
+            set_tests_properties(layout.cli.layoutc PROPERTIES TIMEOUT 120 LABELS "unit")
+        endif()
+    endif()
 endif()
 # ---- App (T1-APP-01) ------------------------------------------------------------------------
 # app.args: argument checks, everywhere. conformance.app: the main loop on real windows; needs a
@@ -710,9 +735,10 @@ if(TARGET Lunivect::Media)
         set(LNV_FUZZ_LIB_${_mft} Lunivect::Media)
     endforeach()
 endif()
-if(TARGET lunivect_layout_syntax)
-    list(APPEND LNV_FUZZ_TARGETS layout_syntax)          # T3-LAY-01
-    set(LNV_FUZZ_LIB_layout_syntax lunivect_layout_syntax)
+if(TARGET Lunivect::LayoutSyntax)
+    list(APPEND LNV_FUZZ_TARGETS layout_syntax layout_bind)  # T3-LAY-01, T3-LAY-02
+    set(LNV_FUZZ_LIB_layout_syntax Lunivect::LayoutSyntax)
+    set(LNV_FUZZ_LIB_layout_bind Lunivect::LayoutSyntax)
 endif()
 
 # ---- Gallery v1 offscreen page Goldens & 10-window stress test (T2-GAL-01) -----------------

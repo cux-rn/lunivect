@@ -93,6 +93,14 @@ static bool lnvl_green_has_comments_(const LnvlGreenNode *g)
     return false;
 }
 
+static bool lnvl_is_long_comment_(const char *p, uint32_t len)
+{
+    uint32_t i = 3u;
+    if (len < 6u || p[0] != '-' || p[1] != '-' || p[2] != '[') return false;
+    while (i < len && p[i] == '=') i++;
+    return i < len && p[i] == '[';
+}
+
 static void lnvl_fmt_emit_comment_(LnvlFmt_ *F, const LnvlGreenNode *tok)
 {
     if (!F->at_line_start) {
@@ -102,7 +110,7 @@ static void lnvl_fmt_emit_comment_(LnvlFmt_ *F, const LnvlGreenNode *tok)
     }
     lnvl_fmt_bytes_(F, tok->token_text, (size_t)tok->text_len);
     /* Single-line comments MUST be followed by a newline so they don't comment out the next token. */
-    if (tok->text_len < 4u || tok->token_text[2] != '[') {
+    if (!lnvl_is_long_comment_(tok->token_text, tok->text_len)) {
         lnvl_fmt_nl_(F);
     } else {
         lnvl_fmt_char_(F, ' ');
@@ -413,29 +421,43 @@ LnvResult lnvl_format_cst(const LnvlCst *cst, const LnvlFormatOptions *opts,
     }
 
     doc = cst->root;
-    for (i = 0u; i < doc->child_count && !F.oom; i++) {
-        const LnvlGreenNode *c = doc->children[i];
-        if (c->kind == LNVL_CST_TOKEN) {
-            if (c->token_kind == LNVL_TOK_BOM) {
-                lnvl_fmt_bytes_(&F, c->token_text, (size_t)c->text_len);
-                F.at_line_start = true;
-            } else if (c->token_kind == LNVL_TOK_VERSION_PRAGMA) {
-                lnvl_fmt_bytes_(&F, c->token_text, (size_t)c->text_len);
-                lnvl_fmt_nl_(&F);
-            } else if (c->token_kind == LNVL_TOK_COMMENT) {
-                lnvl_fmt_emit_comment_(&F, c);
-            } else if (c->token_kind == LNVL_TOK_KW_RETURN) {
-                had_return = true;
-            } else if (c->token_kind == LNVL_TOK_SEMI) {
-                had_trailing_semi = true;
+    {
+        bool seen_line1_content = false;
+        for (i = 0u; i < doc->child_count && !F.oom; i++) {
+            const LnvlGreenNode *c = doc->children[i];
+            if (c->kind == LNVL_CST_TOKEN) {
+                if (c->token_kind == LNVL_TOK_BOM) {
+                    lnvl_fmt_bytes_(&F, c->token_text, (size_t)c->text_len);
+                    F.at_line_start = true;
+                } else if (c->token_kind == LNVL_TOK_VERSION_PRAGMA) {
+                    lnvl_fmt_bytes_(&F, c->token_text, (size_t)c->text_len);
+                    lnvl_fmt_nl_(&F);
+                    seen_line1_content = true;
+                } else if (c->token_kind == LNVL_TOK_COMMENT) {
+                    /* Keep a normal `--!` comment off line 1 so re-parsing never mistakes it for a version pragma. */
+                    if (!seen_line1_content && c->text_len >= 3u
+                        && c->token_text[0] == '-' && c->token_text[1] == '-' && c->token_text[2] == '!') {
+                        lnvl_fmt_nl_(&F);
+                    }
+                    lnvl_fmt_emit_comment_(&F, c);
+                    seen_line1_content = true;
+                } else if (c->token_kind == LNVL_TOK_KW_RETURN) {
+                    had_return = true;
+                    seen_line1_content = true;
+                } else if (c->token_kind == LNVL_TOK_SEMI) {
+                    lnvl_fmt_char_(&F, ';');
+                    had_trailing_semi = false;
+                    seen_line1_content = true;
+                }
+            } else if (c->kind == LNVL_CST_NODE) {
+                if (had_return) {
+                    if (!F.at_line_start) lnvl_fmt_nl_(&F);
+                    lnvl_fmt_bytes_(&F, "return ", 7u);
+                    had_return = false;
+                }
+                lnvl_fmt_emit_node_(&F, c);
+                seen_line1_content = true;
             }
-        } else if (c->kind == LNVL_CST_NODE) {
-            if (had_return) {
-                if (!F.at_line_start) lnvl_fmt_nl_(&F);
-                lnvl_fmt_bytes_(&F, "return ", 7u);
-                had_return = false;
-            }
-            lnvl_fmt_emit_node_(&F, c);
         }
     }
 

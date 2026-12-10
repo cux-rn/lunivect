@@ -1,0 +1,1928 @@
+/*
+ * Lunivect Layout Sema - semantic analyzer, uses static linker, model-schema check & lint pass
+ * (T3-LAY-02, RFC-0015 §2-§4, §7).
+ * SPDX-License-Identifier: MIT
+ */
+#include "lnvl_sema_internal.h"
+
+/* ==== Diagnostics ============================================================================ */
+
+static LnvlSemaDiagList *sema_diag_list_new_(const LnvAllocator *alloc)
+{
+    LnvlSemaDiagList *l = (LnvlSemaDiagList *)lnv_alloc(alloc, sizeof(*l), LNV_ALIGNOF(LnvlSemaDiagList));
+    if (l != NULL) {
+        memset(l, 0, sizeof(*l));
+        l->alloc = alloc;
+    }
+    return l;
+}
+
+void lnvl_sema_diag_list_destroy(LnvlSemaDiagList *list)
+{
+    const LnvAllocator *al;
+    if (list == NULL) return;
+    al = list->alloc;
+    if (list->items != NULL) {
+        lnv_free(al, list->items, (size_t)list->cap * sizeof(LnvlSemaDiag), LNV_ALIGNOF(LnvlSemaDiag));
+    }
+    lnv_free(al, list, sizeof(*list), LNV_ALIGNOF(LnvlSemaDiagList));
+}
+
+static void sema_push_diag_raw_(SemaCtx_ *S, const LnvlSemaDiag *d)
+{
+    LnvlSemaDiagList *l = S->diags;
+    if (l == NULL) return;
+    if (d->severity == LNVL_SEMA_DIAG_ERROR) l->error_count++;
+    else if (d->severity == LNVL_SEMA_DIAG_WARNING) l->warning_count++;
+    if (l->count >= LNVL_MAX_DIAGNOSTICS) return;
+    if (l->count == l->cap) {
+        uint32_t nc = l->cap == 0u ? 16u : l->cap * 2u;
+        LnvlSemaDiag *nb = (LnvlSemaDiag *)lnv_realloc(
+            l->alloc, l->items, (size_t)l->cap * sizeof(LnvlSemaDiag),
+            (size_t)nc * sizeof(LnvlSemaDiag), LNV_ALIGNOF(LnvlSemaDiag));
+        if (nb == NULL) { S->oom = true; return; }
+        l->items = nb;
+        l->cap = nc;
+    }
+    l->items[l->count++] = *d;
+}
+
+void sema_diag_fix_(SemaCtx_ *S, const char *code, LnvlSemaSeverity sev, LnvlRange span,
+                    const char *msg, const char *hint, LnvlRange fix_span, const char *fix_repl)
+{
+    LnvlSemaDiag d;
+    memset(&d, 0, sizeof(d));
+    snprintf(d.code, sizeof(d.code), "%s", code != NULL ? code : "LNVL3000");
+    d.severity = sev;
+    snprintf(d.file, sizeof(d.file), "%s", S->cur_file != NULL ? S->cur_file : "<memory>");
+    d.offset = span.offset;
+    d.length = span.length;
+    if (S->cur_cst != NULL) {
+        lnvl_cst_offset_to_line_col(S->cur_cst, span.offset, &d.start_line, &d.start_col);
+        lnvl_cst_offset_to_line_col(S->cur_cst, span.offset + span.length, &d.end_line, &d.end_col);
+    } else {
+        d.start_line = d.start_col = d.end_line = d.end_col = 1u;
+    }
+    snprintf(d.message, sizeof(d.message), "%s", msg != NULL ? msg : "");
+    if (hint != NULL && hint[0] != '\0') {
+        snprintf(d.hint, sizeof(d.hint), "%s", hint);
+    }
+    if (fix_repl != NULL) {
+        d.has_fix = true;
+        d.fix_offset = fix_span.offset;
+        d.fix_length = fix_span.length;
+        snprintf(d.fix_replacement, sizeof(d.fix_replacement), "%s", fix_repl);
+    }
+    sema_push_diag_raw_(S, &d);
+}
+
+void sema_diag_(SemaCtx_ *S, const char *code, LnvlSemaSeverity sev, LnvlRange span,
+                const char *msg, const char *hint)
+{
+    sema_diag_fix_(S, code, sev, span, msg, hint, (LnvlRange){ 0u, 0u }, NULL);
+}
+
+/* ==== SemaDoc Pool Allocation & String Interning ============================================= */
+
+static uint64_t fnv1a_bytes_(const char *s, size_t len)
+{
+    uint64_t h = 0xCBF29CE484222325ULL;
+    size_t i;
+    for (i = 0u; i < len; i++) {
+        h ^= (unsigned char)s[i];
+        h *= 0x100000001B3ULL;
+    }
+    return h;
+}
+
+LnvlSemaDoc *lnvl_sema_doc_new_(const LnvAllocator *alloc)
+{
+    LnvlSemaDoc *doc = (LnvlSemaDoc *)lnv_alloc(alloc, sizeof(*doc), LNV_ALIGNOF(LnvlSemaDoc));
+    uint32_t empty_idx = 0u;
+    if (doc == NULL) return NULL;
+    memset(doc, 0, sizeof(*doc));
+    doc->alloc = alloc;
+    doc->root_node_idx = UINT32_MAX;
+    doc->has_debug = true;
+    if (!lnvl_sema_doc_intern_str_(doc, "", 0u, &empty_idx)) {
+        lnvl_sema_doc_destroy(doc);
+        return NULL;
+    }
+    return doc;
+}
+
+bool lnvl_sema_doc_intern_str_(LnvlSemaDoc *doc, const char *s, size_t len, uint32_t *out_idx)
+{
+    char *cp;
+    if (doc->string_count == doc->string_cap) {
+        uint32_t nc = doc->string_cap == 0u ? 32u : doc->string_cap * 2u;
+        size_t old_s_bytes = (size_t)doc->string_cap * sizeof(char *);
+        size_t new_s_bytes = (size_t)nc * sizeof(char *);
+        size_t old_l_bytes = (size_t)doc->string_cap * sizeof(uint32_t);
+        size_t new_l_bytes = (size_t)nc * sizeof(uint32_t);
+        char **ns = (char **)lnv_alloc(doc->alloc, new_s_bytes, LNV_ALIGNOF(char *));
+        uint32_t *nl = (uint32_t *)lnv_alloc(doc->alloc, new_l_bytes, LNV_ALIGNOF(uint32_t));
+        if (ns == NULL || nl == NULL) {
+            if (ns != NULL) lnv_free(doc->alloc, ns, new_s_bytes, LNV_ALIGNOF(char *));
+            if (nl != NULL) lnv_free(doc->alloc, nl, new_l_bytes, LNV_ALIGNOF(uint32_t));
+            return false;
+        }
+        if (doc->string_count > 0u) {
+            memcpy(ns, doc->strings, (size_t)doc->string_count * sizeof(char *));
+            memcpy(nl, doc->string_lens, (size_t)doc->string_count * sizeof(uint32_t));
+        }
+        if (doc->strings != NULL) lnv_free(doc->alloc, doc->strings, old_s_bytes, LNV_ALIGNOF(char *));
+        if (doc->string_lens != NULL) lnv_free(doc->alloc, doc->string_lens, old_l_bytes, LNV_ALIGNOF(uint32_t));
+        doc->strings = ns;
+        doc->string_lens = nl;
+        doc->string_cap = nc;
+    }
+    cp = (char *)lnv_alloc(doc->alloc, len + 1u, 1u);
+    if (cp == NULL) return false;
+    if (len > 0u) memcpy(cp, s, len);
+    cp[len] = '\0';
+    doc->strings[doc->string_count] = cp;
+    doc->string_lens[doc->string_count] = (uint32_t)len;
+    *out_idx = doc->string_count++;
+    return true;
+}
+
+static bool sema_str_hash_grow_(SemaCtx_ *S)
+{
+    uint32_t nc = S->str_hash.cap == 0u ? 128u : S->str_hash.cap * 2u;
+    uint32_t *nb = (uint32_t *)lnv_alloc(S->alloc, (size_t)nc * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    uint32_t i, mask = nc - 1u;
+    if (nb == NULL) { S->oom = true; return false; }
+    memset(nb, 0, (size_t)nc * sizeof(uint32_t));
+    for (i = 0u; i < S->doc->string_count; i++) {
+        uint64_t h = fnv1a_bytes_(S->doc->strings[i], S->doc->string_lens[i]);
+        uint32_t slot = (uint32_t)(h & mask);
+        while (nb[slot] != 0u) slot = (slot + 1u) & mask;
+        nb[slot] = i + 1u;
+    }
+    if (S->str_hash.buckets != NULL) {
+        lnv_free(S->alloc, S->str_hash.buckets, (size_t)S->str_hash.cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    }
+    S->str_hash.buckets = nb;
+    S->str_hash.cap = nc;
+    return true;
+}
+
+bool sema_intern_(SemaCtx_ *S, const char *s, size_t len, uint32_t *out_idx)
+{
+    uint64_t h;
+    uint32_t mask, slot;
+    if (len == 0u) { *out_idx = 0u; return true; }
+    if (S->str_hash.cap == 0u || (S->doc->string_count + 1u) * 2u >= S->str_hash.cap) {
+        if (!sema_str_hash_grow_(S)) return false;
+    }
+    h = fnv1a_bytes_(s, len);
+    mask = S->str_hash.cap - 1u;
+    slot = (uint32_t)(h & mask);
+    while (S->str_hash.buckets[slot] != 0u) {
+        uint32_t idx = S->str_hash.buckets[slot] - 1u;
+        if (S->doc->string_lens[idx] == len && memcmp(S->doc->strings[idx], s, len) == 0) {
+            *out_idx = idx;
+            return true;
+        }
+        slot = (slot + 1u) & mask;
+    }
+    if (!lnvl_sema_doc_intern_str_(S->doc, s, len, out_idx)) {
+        S->oom = true;
+        return false;
+    }
+    S->str_hash.buckets[slot] = *out_idx + 1u;
+    return true;
+}
+
+bool sema_intern_sym_(SemaCtx_ *S, LnvlSymKind kind, const char *name, size_t len,
+                      uint8_t vtype, bool is_attached, uint32_t *out_sym)
+{
+    uint32_t sidx = 0u, i;
+    if (!sema_intern_(S, name, len, &sidx)) return false;
+    for (i = 0u; i < S->doc->sym_count; i++) {
+        const LnvlSemaSym *sy = &S->doc->syms[i];
+        if (sy->kind == kind && sy->name_str == sidx && sy->vtype == vtype && sy->is_attached == (is_attached ? 1u : 0u)) {
+            *out_sym = i;
+            return true;
+        }
+    }
+    if (S->doc->sym_count == S->doc->sym_cap) {
+        uint32_t nc = S->doc->sym_cap == 0u ? 32u : S->doc->sym_cap * 2u;
+        LnvlSemaSym *nb = (LnvlSemaSym *)lnv_realloc(S->alloc, S->doc->syms,
+                                                     (size_t)S->doc->sym_cap * sizeof(LnvlSemaSym),
+                                                     (size_t)nc * sizeof(LnvlSemaSym), LNV_ALIGNOF(LnvlSemaSym));
+        if (nb == NULL) { S->oom = true; return false; }
+        S->doc->syms = nb;
+        S->doc->sym_cap = nc;
+    }
+    {
+        LnvlSemaSym sy;
+        sy.kind = kind;
+        sy.vtype = vtype;
+        sy.is_attached = is_attached ? 1u : 0u;
+        sy.reserved = 0u;
+        sy.name_str = sidx;
+        *out_sym = S->doc->sym_count;
+        S->doc->syms[S->doc->sym_count++] = sy;
+    }
+    return true;
+}
+
+bool sema_add_res_(SemaCtx_ *S, const char *uri, size_t len, uint32_t *out_str_idx)
+{
+    uint32_t sidx = 0u, i;
+    if (!sema_intern_(S, uri, len, &sidx)) return false;
+    *out_str_idx = sidx;
+    for (i = 0u; i < S->doc->res_count; i++) {
+        if (S->doc->res_uris[i] == sidx) return true;
+    }
+    if (S->doc->res_count == S->doc->res_cap) {
+        uint32_t nc = S->doc->res_cap == 0u ? 8u : S->doc->res_cap * 2u;
+        uint32_t *nb = (uint32_t *)lnv_realloc(S->alloc, S->doc->res_uris,
+                                               (size_t)S->doc->res_cap * sizeof(uint32_t),
+                                               (size_t)nc * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        if (nb == NULL) { S->oom = true; return false; }
+        S->doc->res_uris = nb;
+        S->doc->res_cap = nc;
+    }
+    S->doc->res_uris[S->doc->res_count++] = sidx;
+    return true;
+}
+
+bool sema_push_u32_(LnvlSemaDoc *doc, uint32_t v, uint32_t *out_pos)
+{
+    if (doc->u32_count == doc->u32_cap) {
+        uint32_t nc = doc->u32_cap == 0u ? 32u : doc->u32_cap * 2u;
+        uint32_t *nb = (uint32_t *)lnv_realloc(doc->alloc, doc->u32_pool,
+                                               (size_t)doc->u32_cap * sizeof(uint32_t),
+                                               (size_t)nc * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        if (nb == NULL) return false;
+        doc->u32_pool = nb;
+        doc->u32_cap = nc;
+    }
+    *out_pos = doc->u32_count;
+    doc->u32_pool[doc->u32_count++] = v;
+    return true;
+}
+
+bool sema_push_val_(LnvlSemaDoc *doc, const LnvlSemaVal *v, uint32_t *out_idx)
+{
+    if (doc->val_count == doc->val_cap) {
+        uint32_t nc = doc->val_cap == 0u ? 32u : doc->val_cap * 2u;
+        LnvlSemaVal *nb = (LnvlSemaVal *)lnv_realloc(doc->alloc, doc->vals,
+                                                     (size_t)doc->val_cap * sizeof(LnvlSemaVal),
+                                                     (size_t)nc * sizeof(LnvlSemaVal), LNV_ALIGNOF(LnvlSemaVal));
+        if (nb == NULL) return false;
+        doc->vals = nb;
+        doc->val_cap = nc;
+    }
+    *out_idx = doc->val_count;
+    doc->vals[doc->val_count++] = *v;
+    return true;
+}
+
+bool sema_push_grad_stop_(LnvlSemaDoc *doc, const LnvlSemaGradStop *st)
+{
+    if (doc->grad_stop_count == doc->grad_stop_cap) {
+        uint32_t nc = doc->grad_stop_cap == 0u ? 16u : doc->grad_stop_cap * 2u;
+        LnvlSemaGradStop *nb = (LnvlSemaGradStop *)lnv_realloc(
+            doc->alloc, doc->grad_stops, (size_t)doc->grad_stop_cap * sizeof(LnvlSemaGradStop),
+            (size_t)nc * sizeof(LnvlSemaGradStop), LNV_ALIGNOF(LnvlSemaGradStop));
+        if (nb == NULL) return false;
+        doc->grad_stops = nb;
+        doc->grad_stop_cap = nc;
+    }
+    doc->grad_stops[doc->grad_stop_count++] = *st;
+    return true;
+}
+
+bool sema_push_track_(LnvlSemaDoc *doc, const LnvlSemaTrack *tr)
+{
+    if (doc->track_count == doc->track_cap) {
+        uint32_t nc = doc->track_cap == 0u ? 16u : doc->track_cap * 2u;
+        LnvlSemaTrack *nb = (LnvlSemaTrack *)lnv_realloc(
+            doc->alloc, doc->tracks, (size_t)doc->track_cap * sizeof(LnvlSemaTrack),
+            (size_t)nc * sizeof(LnvlSemaTrack), LNV_ALIGNOF(LnvlSemaTrack));
+        if (nb == NULL) return false;
+        doc->tracks = nb;
+        doc->track_cap = nc;
+    }
+    doc->tracks[doc->track_count++] = *tr;
+    return true;
+}
+
+bool sema_push_tr_arg_(LnvlSemaDoc *doc, const LnvlSemaTrArg *ta)
+{
+    if (doc->tr_arg_count == doc->tr_arg_cap) {
+        uint32_t nc = doc->tr_arg_cap == 0u ? 16u : doc->tr_arg_cap * 2u;
+        LnvlSemaTrArg *nb = (LnvlSemaTrArg *)lnv_realloc(
+            doc->alloc, doc->tr_args, (size_t)doc->tr_arg_cap * sizeof(LnvlSemaTrArg),
+            (size_t)nc * sizeof(LnvlSemaTrArg), LNV_ALIGNOF(LnvlSemaTrArg));
+        if (nb == NULL) return false;
+        doc->tr_args = nb;
+        doc->tr_arg_cap = nc;
+    }
+    doc->tr_args[doc->tr_arg_count++] = *ta;
+    return true;
+}
+
+bool sema_push_bcod_(SemaCtx_ *S, const LnvlBindProg *prog, LnvlBindMode mode,
+                     bool has_fallback, uint32_t fallback_val, uint32_t *out_idx)
+{
+    LnvlSemaDoc *doc = S->doc;
+    LnvlSemaBcod b;
+    uint32_t i;
+    memset(&b, 0, sizeof(b));
+    b.mode = mode;
+    b.has_fallback = has_fallback ? 1u : 0u;
+    b.is_pure_path = prog->is_pure_path ? 1u : 0u;
+    b.flags = (uint8_t)((prog->uses_repeat_item ? 1u : 0u) | (prog->uses_repeat_index ? 2u : 0u));
+    b.max_stack = prog->max_stack;
+    b.fallback_val_idx = fallback_val;
+
+    /* Append bytecode bytes */
+    b.code_start = doc->bcod_byte_count;
+    b.code_len = prog->code_len;
+    if (doc->bcod_byte_count + prog->code_len > doc->bcod_byte_cap) {
+        uint32_t nc = doc->bcod_byte_cap == 0u ? 256u : doc->bcod_byte_cap * 2u;
+        uint8_t *nb;
+        while (nc < doc->bcod_byte_count + prog->code_len) nc *= 2u;
+        nb = (uint8_t *)lnv_realloc(doc->alloc, doc->bcod_bytes, doc->bcod_byte_cap, nc, 1u);
+        if (nb == NULL) { S->oom = true; return false; }
+        doc->bcod_bytes = nb;
+        doc->bcod_byte_cap = nc;
+    }
+    memcpy(doc->bcod_bytes + doc->bcod_byte_count, prog->code, prog->code_len);
+    doc->bcod_byte_count += prog->code_len;
+
+    /* Append i64 constants */
+    b.i64_start = doc->bcod_i64_count;
+    b.i64_count = prog->i64_count;
+    if (prog->i64_count > 0u) {
+        if (doc->bcod_i64_count + prog->i64_count > doc->bcod_i64_cap) {
+            uint32_t nc = doc->bcod_i64_cap == 0u ? 16u : doc->bcod_i64_cap * 2u;
+            int64_t *nb;
+            while (nc < doc->bcod_i64_count + prog->i64_count) nc *= 2u;
+            nb = (int64_t *)lnv_realloc(doc->alloc, doc->bcod_i64s,
+                                        (size_t)doc->bcod_i64_cap * sizeof(int64_t),
+                                        (size_t)nc * sizeof(int64_t), LNV_ALIGNOF(int64_t));
+            if (nb == NULL) { S->oom = true; return false; }
+            doc->bcod_i64s = nb;
+            doc->bcod_i64_cap = nc;
+        }
+        memcpy(doc->bcod_i64s + doc->bcod_i64_count, prog->i64_consts, (size_t)prog->i64_count * sizeof(int64_t));
+        doc->bcod_i64_count += prog->i64_count;
+    }
+
+    /* Append f64 constants */
+    b.f64_start = doc->bcod_f64_count;
+    b.f64_count = prog->f64_count;
+    if (prog->f64_count > 0u) {
+        if (doc->bcod_f64_count + prog->f64_count > doc->bcod_f64_cap) {
+            uint32_t nc = doc->bcod_f64_cap == 0u ? 16u : doc->bcod_f64_cap * 2u;
+            double *nb;
+            while (nc < doc->bcod_f64_count + prog->f64_count) nc *= 2u;
+            nb = (double *)lnv_realloc(doc->alloc, doc->bcod_f64s,
+                                       (size_t)doc->bcod_f64_cap * sizeof(double),
+                                       (size_t)nc * sizeof(double), LNV_ALIGNOF(double));
+            if (nb == NULL) { S->oom = true; return false; }
+            doc->bcod_f64s = nb;
+            doc->bcod_f64_cap = nc;
+        }
+        memcpy(doc->bcod_f64s + doc->bcod_f64_count, prog->f64_consts, (size_t)prog->f64_count * sizeof(double));
+        doc->bcod_f64_count += prog->f64_count;
+    }
+
+    /* Intern str constants into doc->strings and record in u32_pool */
+    b.str_start = doc->u32_count;
+    b.str_count = prog->str_count;
+    for (i = 0u; i < prog->str_count; i++) {
+        uint32_t sidx = 0u, dummy = 0u;
+        if (!sema_intern_(S, prog->str_consts[i], prog->str_lens[i], &sidx)) return false;
+        if (!sema_push_u32_(doc, sidx, &dummy)) { S->oom = true; return false; }
+    }
+
+    /* Intern dep paths into doc->strings and record in u32_pool */
+    b.dep_start = doc->u32_count;
+    b.dep_count = prog->dep_count;
+    for (i = 0u; i < prog->dep_count; i++) {
+        uint32_t sidx = 0u, dummy = 0u;
+        if (!sema_intern_(S, prog->dep_paths[i], strlen(prog->dep_paths[i]), &sidx)) return false;
+        if (!sema_push_u32_(doc, sidx, &dummy)) { S->oom = true; return false; }
+    }
+
+    if (doc->bcod_count == doc->bcod_cap) {
+        uint32_t nc = doc->bcod_cap == 0u ? 16u : doc->bcod_cap * 2u;
+        LnvlSemaBcod *nb = (LnvlSemaBcod *)lnv_realloc(doc->alloc, doc->bcods,
+                                                       (size_t)doc->bcod_cap * sizeof(LnvlSemaBcod),
+                                                       (size_t)nc * sizeof(LnvlSemaBcod), LNV_ALIGNOF(LnvlSemaBcod));
+        if (nb == NULL) { S->oom = true; return false; }
+        doc->bcods = nb;
+        doc->bcod_cap = nc;
+    }
+    *out_idx = doc->bcod_count;
+    doc->bcods[doc->bcod_count++] = b;
+    return true;
+}
+
+void lnvl_sema_doc_destroy(LnvlSemaDoc *doc)
+{
+    const LnvAllocator *al;
+    uint32_t i;
+    if (doc == NULL) return;
+    al = doc->alloc;
+    if (doc->strings != NULL) {
+        for (i = 0u; i < doc->string_count; i++) {
+            if (doc->strings[i] != NULL) lnv_free(al, doc->strings[i], (size_t)doc->string_lens[i] + 1u, 1u);
+        }
+        lnv_free(al, doc->strings, (size_t)doc->string_cap * sizeof(char *), LNV_ALIGNOF(char *));
+    }
+    if (doc->string_lens != NULL) lnv_free(al, doc->string_lens, (size_t)doc->string_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    if (doc->u32_pool != NULL) lnv_free(al, doc->u32_pool, (size_t)doc->u32_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    if (doc->syms != NULL) lnv_free(al, doc->syms, (size_t)doc->sym_cap * sizeof(LnvlSemaSym), LNV_ALIGNOF(LnvlSemaSym));
+    if (doc->vals != NULL) lnv_free(al, doc->vals, (size_t)doc->val_cap * sizeof(LnvlSemaVal), LNV_ALIGNOF(LnvlSemaVal));
+    if (doc->grad_stops != NULL) lnv_free(al, doc->grad_stops, (size_t)doc->grad_stop_cap * sizeof(LnvlSemaGradStop), LNV_ALIGNOF(LnvlSemaGradStop));
+    if (doc->tracks != NULL) lnv_free(al, doc->tracks, (size_t)doc->track_cap * sizeof(LnvlSemaTrack), LNV_ALIGNOF(LnvlSemaTrack));
+    if (doc->tr_args != NULL) lnv_free(al, doc->tr_args, (size_t)doc->tr_arg_cap * sizeof(LnvlSemaTrArg), LNV_ALIGNOF(LnvlSemaTrArg));
+    if (doc->bcods != NULL) lnv_free(al, doc->bcods, (size_t)doc->bcod_cap * sizeof(LnvlSemaBcod), LNV_ALIGNOF(LnvlSemaBcod));
+    if (doc->bcod_bytes != NULL) lnv_free(al, doc->bcod_bytes, doc->bcod_byte_cap, 1u);
+    if (doc->bcod_i64s != NULL) lnv_free(al, doc->bcod_i64s, (size_t)doc->bcod_i64_cap * sizeof(int64_t), LNV_ALIGNOF(int64_t));
+    if (doc->bcod_f64s != NULL) lnv_free(al, doc->bcod_f64s, (size_t)doc->bcod_f64_cap * sizeof(double), LNV_ALIGNOF(double));
+    if (doc->nodes != NULL) lnv_free(al, doc->nodes, (size_t)doc->node_cap * sizeof(LnvlSemaNode), LNV_ALIGNOF(LnvlSemaNode));
+    if (doc->prop_assigns != NULL) lnv_free(al, doc->prop_assigns, (size_t)doc->prop_assign_cap * sizeof(LnvlSemaPropAssign), LNV_ALIGNOF(LnvlSemaPropAssign));
+    if (doc->event_assigns != NULL) lnv_free(al, doc->event_assigns, (size_t)doc->event_assign_cap * sizeof(LnvlSemaEventAssign), LNV_ALIGNOF(LnvlSemaEventAssign));
+    if (doc->comps != NULL) lnv_free(al, doc->comps, (size_t)doc->comp_cap * sizeof(LnvlSemaComp), LNV_ALIGNOF(LnvlSemaComp));
+    if (doc->comp_params != NULL) lnv_free(al, doc->comp_params, (size_t)doc->comp_param_cap * sizeof(LnvlSemaCompParam), LNV_ALIGNOF(LnvlSemaCompParam));
+    if (doc->styles != NULL) lnv_free(al, doc->styles, (size_t)doc->style_cap * sizeof(LnvlSemaStyleBlock), LNV_ALIGNOF(LnvlSemaStyleBlock));
+    if (doc->theme_tokens != NULL) lnv_free(al, doc->theme_tokens, (size_t)doc->theme_token_cap * sizeof(LnvlSemaThemeToken), LNV_ALIGNOF(LnvlSemaThemeToken));
+    if (doc->style_rules != NULL) lnv_free(al, doc->style_rules, (size_t)doc->style_rule_cap * sizeof(LnvlSemaStyleRule), LNV_ALIGNOF(LnvlSemaStyleRule));
+    if (doc->style_setters != NULL) lnv_free(al, doc->style_setters, (size_t)doc->style_setter_cap * sizeof(LnvlSemaStyleSetter), LNV_ALIGNOF(LnvlSemaStyleSetter));
+    if (doc->style_transitions != NULL) lnv_free(al, doc->style_transitions, (size_t)doc->style_transition_cap * sizeof(LnvlSemaTransition), LNV_ALIGNOF(LnvlSemaTransition));
+    if (doc->res_uris != NULL) lnv_free(al, doc->res_uris, (size_t)doc->res_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    lnv_free(al, doc, sizeof(*doc), LNV_ALIGNOF(LnvlSemaDoc));
+}
+
+/* ==== Schema Lookups & Resource URI Validation =============================================== */
+
+bool lnvl_sema_validate_res_uri(const char *uri, size_t uri_len, char *out_rel_path, size_t rel_cap)
+{
+    size_t out_len = 0u;
+    if (uri == NULL || uri_len < 7u || memcmp(uri, "res://", 6) != 0) return false;
+    /* Reject explicit '..' or backslash traversal before and via lnv_res_uri_to_path. */
+    if (memchr(uri, '\\', uri_len) != NULL) return false;
+    if (lnv_res_uri_to_path(uri, uri_len, out_rel_path, rel_cap, &out_len) != LNV_OK) return false;
+    return out_len > 0u;
+}
+
+int32_t sema_find_widget_(const LnvlSchemaTable *sc, const char *name, size_t len)
+{
+    uint32_t i;
+    for (i = 0u; i < sc->widget_count; i++) {
+        if (strlen(sc->widgets[i].name) == len && memcmp(sc->widgets[i].name, name, len) == 0) {
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
+int32_t sema_find_prop_for_widget_(const LnvlSchemaTable *sc, int32_t widx, const char *name, size_t len)
+{
+    int32_t cur = widx;
+    while (cur >= 0 && (uint32_t)cur < sc->widget_count) {
+        const LnvlSchemaWidget *w = &sc->widgets[cur];
+        uint32_t i;
+        for (i = 0u; i < w->own_prop_count; i++) {
+            const LnvlSchemaProp *p = &sc->props[w->own_prop_start + i];
+            if ((p->flags & LNVL_PROP_FLAG_ATTACHED) != 0u) continue;
+            if (strlen(p->name) == len && memcmp(p->name, name, len) == 0) {
+                return (int32_t)(w->own_prop_start + i);
+            }
+        }
+        cur = w->base_idx;
+    }
+    return -1;
+}
+
+int32_t sema_find_attached_prop_(const LnvlSchemaTable *sc, const char *name, size_t len)
+{
+    uint32_t i;
+    for (i = 0u; i < sc->prop_count; i++) {
+        const LnvlSchemaProp *p = &sc->props[i];
+        if ((p->flags & LNVL_PROP_FLAG_ATTACHED) == 0u) continue;
+        if (strlen(p->name) == len && memcmp(p->name, name, len) == 0) return (int32_t)i;
+    }
+    return -1;
+}
+
+int32_t sema_find_event_for_widget_(const LnvlSchemaTable *sc, int32_t widx, const char *name, size_t len)
+{
+    int32_t cur = widx;
+    while (cur >= 0 && (uint32_t)cur < sc->widget_count) {
+        const LnvlSchemaWidget *w = &sc->widgets[cur];
+        uint32_t i;
+        for (i = 0u; i < w->own_event_count; i++) {
+            const LnvlSchemaEvent *ev = &sc->events[w->own_event_start + i];
+            if (strlen(ev->name) == len && memcmp(ev->name, name, len) == 0) {
+                return (int32_t)(w->own_event_start + i);
+            }
+        }
+        cur = w->base_idx;
+    }
+    return -1;
+}
+
+int32_t sema_find_token_(const SemaCtx_ *S, const char *name, size_t len, uint8_t *out_vtype)
+{
+    uint32_t i;
+    /* Check custom Theme tokens defined in doc / imported uses first. */
+    for (i = 0u; i < S->doc->theme_token_count; i++) {
+        const LnvlSemaThemeToken *tk = &S->doc->theme_tokens[i];
+        if (S->doc->string_lens[tk->name_str] == len
+            && memcmp(S->doc->strings[tk->name_str], name, len) == 0) {
+            if (out_vtype != NULL) *out_vtype = tk->vtype;
+            return (int32_t)i;
+        }
+    }
+    /* Built-in schema tokens */
+    for (i = 0u; i < S->schema->token_count; i++) {
+        if (strlen(S->schema->tokens[i].name) == len
+            && memcmp(S->schema->tokens[i].name, name, len) == 0) {
+            if (out_vtype != NULL) *out_vtype = S->schema->tokens[i].value_type;
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
+int32_t sema_find_comp_(const SemaCtx_ *S, const char *name, size_t len)
+{
+    uint32_t i;
+    for (i = 0u; i < S->doc->comp_count; i++) {
+        uint32_t si = S->doc->comps[i].name_str;
+        if (S->doc->string_lens[si] == len && memcmp(S->doc->strings[si], name, len) == 0) {
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
+/* ==== Model Schema Matching (LNVL4005) ======================================================= */
+
+/* Match concrete path like "tracks[3].name" against pattern "tracks[].name" or exact "tracks[3].name". */
+static bool sema_path_matches_pattern_(const char *path, const char *pat)
+{
+    const char *p = path;
+    const char *q = pat;
+    while (*p != '\0' && *q != '\0') {
+        if (*q == '[' && q[1] == ']') {
+            if (*p != '[') return false;
+            p++;
+            while (*p >= '0' && *p <= '9') p++;
+            if (*p != ']') return false;
+            p++;
+            q += 2;
+        } else {
+            if (*p != *q) return false;
+            p++; q++;
+        }
+    }
+    return *p == '\0' && *q == '\0';
+}
+
+void sema_check_model_schema_(SemaCtx_ *S, const LnvlBindProg *prog, uint8_t expected_vtype, LnvlRange span)
+{
+    uint32_t i, j;
+    if (S->opts == NULL || S->opts->model_schema == NULL || S->opts->model_schema_count == 0u) return;
+    for (i = 0u; i < prog->dep_count; i++) {
+        const char *dep = prog->dep_paths[i];
+        bool matched = false;
+        uint8_t found_vtype = LNVL_VTYPE_NONE;
+        /* Inside Repeat, `item.foo` maps conceptually to `<items_path>[].foo` */
+        if (strncmp(dep, "item.", 5) == 0 || strcmp(dep, "item") == 0) {
+            continue;
+        }
+        for (j = 0u; j < S->opts->model_schema_count; j++) {
+            if (sema_path_matches_pattern_(dep, S->opts->model_schema[j].path_pattern)) {
+                matched = true;
+                found_vtype = S->opts->model_schema[j].vtype;
+                break;
+            }
+        }
+        if (!matched) {
+            char msg[224];
+            snprintf(msg, sizeof(msg), "binding path '%s' is not declared in --model-schema", dep);
+            sema_diag_(S, "LNVL4005", LNVL_SEMA_DIAG_ERROR, span, msg, NULL);
+        } else if (prog->is_pure_path && expected_vtype != LNVL_VTYPE_NONE && found_vtype != LNVL_VTYPE_NONE
+                   && found_vtype != expected_vtype
+                   && !(found_vtype == LNVL_VTYPE_INT32 && expected_vtype == LNVL_VTYPE_FLOAT)
+                   && !(found_vtype == LNVL_VTYPE_COLOR && expected_vtype == LNVL_VTYPE_BRUSH)) {
+            char msg[224];
+            snprintf(msg, sizeof(msg), "binding path '%s' has model type %s, incompatible with property type %s",
+                     dep, lnvl_vtype_name(found_vtype), lnvl_vtype_name(expected_vtype));
+            sema_diag_(S, "LNVL4005", LNVL_SEMA_DIAG_ERROR, span, msg, NULL);
+        }
+    }
+}
+
+/* ==== Node / Component / Uses Analysis ======================================================= */
+
+static bool sema_push_node_(SemaCtx_ *S, const LnvlSemaNode *n, uint32_t *out_idx)
+{
+    LnvlSemaDoc *doc = S->doc;
+    if (doc->node_count >= LNVL_SEMA_MAX_NODES) {
+        sema_diag_(S, "LNVL2004", LNVL_SEMA_DIAG_ERROR, (LnvlRange){ n->src_off, n->src_len },
+                   "document exceeds maximum of 200,000 nodes", NULL);
+        return false;
+    }
+    if (doc->node_count == doc->node_cap) {
+        uint32_t nc = doc->node_cap == 0u ? 32u : doc->node_cap * 2u;
+        LnvlSemaNode *nb = (LnvlSemaNode *)lnv_realloc(doc->alloc, doc->nodes,
+                                                       (size_t)doc->node_cap * sizeof(LnvlSemaNode),
+                                                       (size_t)nc * sizeof(LnvlSemaNode), LNV_ALIGNOF(LnvlSemaNode));
+        if (nb == NULL) { S->oom = true; return false; }
+        doc->nodes = nb;
+        doc->node_cap = nc;
+    }
+    *out_idx = doc->node_count;
+    doc->nodes[doc->node_count++] = *n;
+    return true;
+}
+
+static bool sema_push_prop_assign_(SemaCtx_ *S, const LnvlSemaPropAssign *pa)
+{
+    LnvlSemaDoc *doc = S->doc;
+    if (doc->prop_assign_count == doc->prop_assign_cap) {
+        uint32_t nc = doc->prop_assign_cap == 0u ? 64u : doc->prop_assign_cap * 2u;
+        LnvlSemaPropAssign *nb = (LnvlSemaPropAssign *)lnv_realloc(
+            doc->alloc, doc->prop_assigns, (size_t)doc->prop_assign_cap * sizeof(LnvlSemaPropAssign),
+            (size_t)nc * sizeof(LnvlSemaPropAssign), LNV_ALIGNOF(LnvlSemaPropAssign));
+        if (nb == NULL) { S->oom = true; return false; }
+        doc->prop_assigns = nb;
+        doc->prop_assign_cap = nc;
+    }
+    doc->prop_assigns[doc->prop_assign_count++] = *pa;
+    return true;
+}
+
+static bool sema_push_event_assign_(SemaCtx_ *S, const LnvlSemaEventAssign *ea)
+{
+    LnvlSemaDoc *doc = S->doc;
+    if (doc->event_assign_count == doc->event_assign_cap) {
+        uint32_t nc = doc->event_assign_cap == 0u ? 16u : doc->event_assign_cap * 2u;
+        LnvlSemaEventAssign *nb = (LnvlSemaEventAssign *)lnv_realloc(
+            doc->alloc, doc->event_assigns, (size_t)doc->event_assign_cap * sizeof(LnvlSemaEventAssign),
+            (size_t)nc * sizeof(LnvlSemaEventAssign), LNV_ALIGNOF(LnvlSemaEventAssign));
+        if (nb == NULL) { S->oom = true; return false; }
+        doc->event_assigns = nb;
+        doc->event_assign_cap = nc;
+    }
+    doc->event_assigns[doc->event_assign_count++] = *ea;
+    return true;
+}
+
+static bool sema_check_valid_id_(const char *s, size_t len)
+{
+    size_t i;
+    if (len == 0u || len > 128u) return false;
+    for (i = 0u; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '/' || c <= 0x20u || c == 0x7Fu) return false;
+    }
+    return true;
+}
+
+static bool sema_record_scope_id_(SemaCtx_ *S, SemaScope_ *scope, uint32_t id_str, LnvlRange span)
+{
+    uint32_t mask, slot;
+    if (scope->seen_id_cap == 0u || (scope->seen_id_cnt + 1u) * 2u >= scope->seen_id_cap) {
+        uint32_t nc = scope->seen_id_cap == 0u ? 32u : scope->seen_id_cap * 2u;
+        uint32_t *nb = (uint32_t *)lnv_alloc(S->alloc, (size_t)nc * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        uint32_t i, nmask = nc - 1u;
+        if (nb == NULL) { S->oom = true; return false; }
+        memset(nb, 0, (size_t)nc * sizeof(uint32_t));
+        for (i = 0u; i < scope->seen_id_cap; i++) {
+            uint32_t v = scope->seen_ids[i];
+            if (v != 0u) {
+                uint32_t s = (v * 2654435761u) & nmask;
+                while (nb[s] != 0u) s = (s + 1u) & nmask;
+                nb[s] = v;
+            }
+        }
+        if (scope->seen_ids != NULL) {
+            lnv_free(S->alloc, scope->seen_ids, (size_t)scope->seen_id_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        }
+        scope->seen_ids = nb;
+        scope->seen_id_cap = nc;
+    }
+    mask = scope->seen_id_cap - 1u;
+    slot = (id_str * 2654435761u) & mask;
+    while (scope->seen_ids[slot] != 0u) {
+        if (scope->seen_ids[slot] == id_str) {
+            char msg[224];
+            snprintf(msg, sizeof(msg), "duplicate id '%s' in the same document/component scope",
+                     S->doc->strings[id_str]);
+            sema_diag_(S, "LNVL3006", LNVL_SEMA_DIAG_ERROR, span, msg, "each node id must be unique in scope");
+            return false;
+        }
+        slot = (slot + 1u) & mask;
+    }
+    scope->seen_ids[slot] = id_str;
+    scope->seen_id_cnt++;
+    return true;
+}
+
+static bool sema_analyze_component_def_(SemaCtx_ *S, LnvlNodeView node);
+static bool sema_load_uses_table_(SemaCtx_ *S, LnvlValueView uses_val);
+
+static bool sema_import_uses_file_(SemaCtx_ *S, const char *uri, size_t ulen, LnvlRange span)
+{
+    char rel[512];
+    uint32_t i;
+    char *src = NULL;
+    size_t slen = 0u;
+    LnvlCst *cst = NULL;
+    LnvlNodeView root;
+    LnvlStr rtype;
+    const char *prev_file;
+    const LnvlCst *prev_cst;
+
+    if (!lnvl_sema_validate_res_uri(uri, ulen, rel, sizeof(rel))) {
+        char msg[224];
+        snprintf(msg, sizeof(msg), "invalid or unsafe uses URI '%.*s'", (int)ulen, uri);
+        sema_diag_(S, "LNVL5001", LNVL_SEMA_DIAG_ERROR, span, msg, "use normalized res://path");
+        return false;
+    }
+
+    /* Cycle & depth > 16 check (LNVL5002). */
+    for (i = 0u; i < S->uses_depth; i++) {
+        if (strcmp(S->uses_stack[i], rel) == 0) {
+            char msg[224];
+            snprintf(msg, sizeof(msg), "cyclic uses import detected involving '%.128s'", rel);
+            sema_diag_(S, "LNVL5002", LNVL_SEMA_DIAG_ERROR, span, msg, NULL);
+            return false;
+        }
+    }
+    if (S->uses_depth >= LNVL_SEMA_MAX_USES_DEPTH) {
+        sema_diag_(S, "LNVL5002", LNVL_SEMA_DIAG_ERROR, span,
+                   "uses import recursion depth exceeds maximum of 16", NULL);
+        return false;
+    }
+
+    /* Record in RESR manifest. */
+    {
+        uint32_t dummy = 0u;
+        if (!sema_add_res_(S, uri, ulen, &dummy)) return false;
+    }
+
+    /* Already imported via diamond dependency? Skip cleanly. */
+    for (i = 0u; i < S->loaded_uses_cnt; i++) {
+        if (strcmp(S->loaded_uses[i], rel) == 0) return true;
+    }
+
+    if (S->opts == NULL || S->opts->res_resolver == NULL || S->opts->res_resolver->read_all == NULL) {
+        /* Without a resolver, we validate URI syntax (LNVL5001) and skip external file I/O. */
+        return true;
+    }
+
+    if (S->opts->res_resolver->read_all(S->opts->res_resolver->user, rel, S->alloc, &src, &slen) != LNV_OK || src == NULL) {
+        char msg[224];
+        int pu = (ulen > 80u) ? 80 : (int)ulen;
+        snprintf(msg, sizeof(msg), "imported uses file not found: '%.*s' (%.80s)", pu, uri, rel);
+        sema_diag_(S, "LNVL5003", LNVL_SEMA_DIAG_ERROR, span, msg, NULL);
+        return false;
+    }
+    if (slen > LNVL_SEMA_MAX_FILE_BYTES) {
+        lnv_free(S->alloc, src, slen + 1u, 1u);
+        sema_diag_(S, "LNVL2004", LNVL_SEMA_DIAG_ERROR, span, "imported file exceeds 8 MiB limit", NULL);
+        return false;
+    }
+
+    if (lnvl_parse(S->alloc, src, slen, LNVL_PARSE_DEFAULT, &cst) != LNV_OK || cst == NULL) {
+        lnv_free(S->alloc, src, slen + 1u, 1u);
+        sema_diag_(S, "LNVL2001", LNVL_SEMA_DIAG_ERROR, span, "failed to parse imported uses file", NULL);
+        return false;
+    }
+    lnv_free(S->alloc, src, slen + 1u, 1u);
+
+    /* Push onto uses stack & loaded list */
+    S->uses_stack[S->uses_depth++] = rel;
+    prev_file = S->cur_file;
+    prev_cst = S->cur_cst;
+    S->cur_file = uri;
+    S->cur_cst = cst;
+
+    /* Forward any syntax errors from imported file */
+    for (i = 0u; i < lnvl_cst_diag_count(cst); i++) {
+        const LnvlDiag *d = lnvl_cst_diag(cst, i);
+        if (d->severity == LNVL_DIAG_ERROR) {
+            sema_diag_(S, d->code, LNVL_SEMA_DIAG_ERROR, (LnvlRange){ d->offset, d->length }, d->message, d->hint);
+        }
+    }
+
+    if (!lnvl_cst_has_errors(cst)) {
+        root = lnvl_cst_root_node(cst);
+        rtype = lnvl_node_type_name(root);
+        if (rtype.len == 7u && memcmp(rtype.data, "Library", 7) == 0) {
+            uint32_t fi, ci;
+            for (fi = 0u; fi < lnvl_node_field_count(root); fi++) {
+                LnvlFieldView fv = lnvl_node_field(root, fi);
+                bool brk = false;
+                LnvlStr k = lnvl_field_key(fv, &brk);
+                if (!brk && k.len == 4u && memcmp(k.data, "uses", 4) == 0) {
+                    (void)sema_load_uses_table_(S, lnvl_field_value(fv));
+                }
+            }
+            for (ci = 0u; ci < lnvl_node_child_count(root); ci++) {
+                LnvlNodeView ch = lnvl_node_child(root, ci);
+                LnvlStr ct = lnvl_node_type_name(ch);
+                uint32_t sidx = 0u;
+                if (ct.len == 9u && memcmp(ct.data, "Component", 9) == 0) {
+                    (void)sema_analyze_component_def_(S, ch);
+                } else if (ct.len == 10u && memcmp(ct.data, "StyleSheet", 10) == 0) {
+                    (void)sema_parse_style_block_(S, ch, false, NULL, &sidx);
+                } else if (ct.len == 5u && memcmp(ct.data, "Theme", 5) == 0) {
+                    (void)sema_parse_style_block_(S, ch, true, NULL, &sidx);
+                } else {
+                    sema_diag_(S, "LNVL3007", LNVL_SEMA_DIAG_ERROR, lnvl_node_range(ch),
+                               "Library may only contain Component, StyleSheet, or Theme children", NULL);
+                }
+            }
+        } else if (rtype.len == 9u && memcmp(rtype.data, "Component", 9) == 0) {
+            (void)sema_analyze_component_def_(S, root);
+        } else if (rtype.len == 10u && memcmp(rtype.data, "StyleSheet", 10) == 0) {
+            uint32_t sidx = 0u;
+            (void)sema_parse_style_block_(S, root, false, NULL, &sidx);
+        } else if (rtype.len == 5u && memcmp(rtype.data, "Theme", 5) == 0) {
+            uint32_t sidx = 0u;
+            (void)sema_parse_style_block_(S, root, true, NULL, &sidx);
+        } else {
+            sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_node_range(root),
+                       "uses target must be a Library, Component, StyleSheet, or Theme document", NULL);
+        }
+    }
+
+    S->cur_file = prev_file;
+    S->cur_cst = prev_cst;
+    S->uses_depth--;
+    lnvl_cst_destroy(cst);
+
+    /* Remember rel path as loaded */
+    if (S->loaded_uses_cnt == S->loaded_uses_cap) {
+        uint32_t nc = S->loaded_uses_cap == 0u ? 8u : S->loaded_uses_cap * 2u;
+        char **nb = (char **)lnv_realloc(S->alloc, S->loaded_uses,
+                                         (size_t)S->loaded_uses_cap * sizeof(char *),
+                                         (size_t)nc * sizeof(char *), LNV_ALIGNOF(char *));
+        if (nb != NULL) { S->loaded_uses = nb; S->loaded_uses_cap = nc; }
+    }
+    if (S->loaded_uses_cnt < S->loaded_uses_cap) {
+        size_t rl = strlen(rel);
+        char *cp = (char *)lnv_alloc(S->alloc, rl + 1u, 1u);
+        if (cp != NULL) {
+            memcpy(cp, rel, rl + 1u);
+            S->loaded_uses[S->loaded_uses_cnt++] = cp;
+        }
+    }
+    return true;
+}
+
+static bool sema_load_uses_table_(SemaCtx_ *S, LnvlValueView uses_val)
+{
+    LnvlTableView tb;
+    uint32_t cnt, i;
+    if (lnvl_value_kind(uses_val) != LNVL_VAL_TABLE) {
+        sema_diag_(S, "LNVL5001", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(uses_val),
+                   "uses expects a list of res:// URI strings", NULL);
+        return false;
+    }
+    tb = lnvl_value_as_table(uses_val);
+    cnt = lnvl_table_item_count(tb);
+    for (i = 0u; i < cnt; i++) {
+        LnvlValueView iv;
+        char *u = NULL;
+        size_t ul = 0u;
+        if (lnvl_table_item_is_field(tb, i)) {
+            sema_diag_(S, "LNVL5001", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(uses_val),
+                       "uses list expects positional res:// URI strings", NULL);
+            continue;
+        }
+        iv = lnvl_table_item_as_value(tb, i);
+        if (lnvl_value_kind(iv) == LNVL_VAL_INTRINSIC
+            && lnvl_intrinsic_kind(lnvl_value_as_intrinsic(iv)) == LNVL_INTRINSIC_RES
+            && lnvl_intrinsic_arg_count(lnvl_value_as_intrinsic(iv)) == 1u) {
+            iv = lnvl_intrinsic_arg(lnvl_value_as_intrinsic(iv), 0u);
+        }
+        if (!sema_decode_str_view_(S, iv, &u, &ul)) {
+            sema_diag_(S, "LNVL5001", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(iv),
+                       "uses item must be a res:// URI string", NULL);
+            continue;
+        }
+        (void)sema_import_uses_file_(S, u, ul, lnvl_value_range(iv));
+        lnv_free(S->alloc, u, ul + 1u, 1u);
+    }
+    return true;
+}
+
+static bool sema_analyze_component_def_(SemaCtx_ *S, LnvlNodeView node)
+{
+    uint32_t fcnt = lnvl_node_field_count(node), i;
+    uint32_t ccnt = lnvl_node_child_count(node);
+    LnvlSemaComp comp;
+    uint32_t comp_idx;
+    const char *pnames[64];
+    uint8_t ptypes[64];
+    uint32_t pcnt = 0u;
+    SemaScope_ cscope;
+
+    memset(&comp, 0, sizeof(comp));
+    comp.param_start = S->doc->comp_param_count;
+    comp.template_root_node = UINT32_MAX;
+
+    for (i = 0u; i < fcnt; i++) {
+        LnvlFieldView fv = lnvl_node_field(node, i);
+        bool brk = false;
+        LnvlStr key = lnvl_field_key(fv, &brk);
+        if (brk) continue;
+        if (key.len == 4u && memcmp(key.data, "name", 4) == 0) {
+            char *ns = NULL; size_t nl = 0u;
+            if (!sema_decode_str_view_(S, lnvl_field_value(fv), &ns, &nl) || nl == 0u
+                || ns[0] < 'A' || ns[0] > 'Z') {
+                if (ns != NULL) lnv_free(S->alloc, ns, nl + 1u, 1u);
+                sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv),
+                           "Component.name must be a PascalCase identifier string", NULL);
+            } else if (sema_find_widget_(S->schema, ns, nl) >= 0) {
+                char msg[224];
+                snprintf(msg, sizeof(msg), "Component name '%.*s' conflicts with built-in widget", (int)nl, ns);
+                sema_diag_(S, "LNVL3006", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv), msg, NULL);
+                lnv_free(S->alloc, ns, nl + 1u, 1u);
+            } else {
+                (void)sema_intern_(S, ns, nl, &comp.name_str);
+                lnv_free(S->alloc, ns, nl + 1u, 1u);
+            }
+        } else if (key.len == 6u && memcmp(key.data, "params", 6) == 0) {
+            LnvlValueView pv = lnvl_field_value(fv);
+            if (lnvl_value_kind(pv) != LNVL_VAL_TABLE) {
+                sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(pv),
+                           "Component.params expects a table { paramName = \"Type\" | { type = \"...\", default = ... } }", NULL);
+            } else {
+                LnvlTableView ptb = lnvl_value_as_table(pv);
+                uint32_t tcnt = lnvl_table_item_count(ptb), j;
+                for (j = 0u; j < tcnt && pcnt < 64u; j++) {
+                    LnvlFieldView pfv;
+                    bool pbrk = false;
+                    LnvlStr pk;
+                    LnvlValueView pval;
+                    LnvlSemaCompParam cp;
+                    memset(&cp, 0, sizeof(cp));
+                    if (!lnvl_table_item_is_field(ptb, j)) continue;
+                    pfv = lnvl_table_item_as_field(ptb, j);
+                    pk = lnvl_field_key(pfv, &pbrk);
+                    if (pbrk || pk.len == 0u) continue;
+                    if (!sema_intern_(S, pk.data, pk.len, &cp.name_str)) return false;
+                    pval = lnvl_field_value(pfv);
+                    if (lnvl_value_kind(pval) == LNVL_VAL_STRING) {
+                        char *ts = NULL; size_t tl = 0u;
+                        if (sema_decode_str_view_(S, pval, &ts, &tl)) {
+                            cp.vtype = (uint8_t)lnvl_vtype_from_name(ts, tl);
+                            lnv_free(S->alloc, ts, tl + 1u, 1u);
+                        }
+                        if (cp.vtype == LNVL_VTYPE_NONE) {
+                            sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(pval),
+                                       "unknown Component parameter type", NULL);
+                        }
+                    } else if (lnvl_value_kind(pval) == LNVL_VAL_TABLE) {
+                        LnvlTableView dtb = lnvl_value_as_table(pval);
+                        uint32_t dcnt = lnvl_table_item_count(dtb), k;
+                        LnvlValueView def_v;
+                        bool has_def = false;
+                        memset(&def_v, 0, sizeof(def_v));
+                        for (k = 0u; k < dcnt; k++) {
+                            LnvlFieldView dfv; bool dbrk = false; LnvlStr dk;
+                            if (!lnvl_table_item_is_field(dtb, k)) continue;
+                            dfv = lnvl_table_item_as_field(dtb, k);
+                            dk = lnvl_field_key(dfv, &dbrk);
+                            if (!dbrk && dk.len == 4u && memcmp(dk.data, "type", 4) == 0) {
+                                char *ts = NULL; size_t tl = 0u;
+                                if (sema_decode_str_view_(S, lnvl_field_value(dfv), &ts, &tl)) {
+                                    cp.vtype = (uint8_t)lnvl_vtype_from_name(ts, tl);
+                                    lnv_free(S->alloc, ts, tl + 1u, 1u);
+                                }
+                            } else if (!dbrk && dk.len == 7u && memcmp(dk.data, "default", 7) == 0) {
+                                def_v = lnvl_field_value(dfv);
+                                has_def = true;
+                            }
+                        }
+                        if (cp.vtype == LNVL_VTYPE_NONE) {
+                            sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(pval),
+                                       "Component param table missing valid 'type'", NULL);
+                        } else if (has_def) {
+                            bool dummy_b = false;
+                            if (sema_parse_typed_value_(S, def_v, cp.vtype, NULL, NULL, false, &dummy_b, &cp.default_val_idx)) {
+                                cp.has_default = 1u;
+                            }
+                        }
+                    } else {
+                        sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(pval),
+                                   "Component param expects type string or { type=..., default=... }", NULL);
+                    }
+                    if (S->doc->comp_param_count == S->doc->comp_param_cap) {
+                        uint32_t nc = S->doc->comp_param_cap == 0u ? 16u : S->doc->comp_param_cap * 2u;
+                        LnvlSemaCompParam *nb = (LnvlSemaCompParam *)lnv_realloc(
+                            S->alloc, S->doc->comp_params,
+                            (size_t)S->doc->comp_param_cap * sizeof(LnvlSemaCompParam),
+                            (size_t)nc * sizeof(LnvlSemaCompParam), LNV_ALIGNOF(LnvlSemaCompParam));
+                        if (nb == NULL) { S->oom = true; return false; }
+                        S->doc->comp_params = nb;
+                        S->doc->comp_param_cap = nc;
+                    }
+                    S->doc->comp_params[S->doc->comp_param_count++] = cp;
+                    pnames[pcnt] = S->doc->strings[cp.name_str];
+                    ptypes[pcnt] = cp.vtype;
+                    pcnt++;
+                }
+            }
+        } else if (key.len == 4u && memcmp(key.data, "uses", 4) == 0) {
+            (void)sema_load_uses_table_(S, lnvl_field_value(fv));
+        } else {
+            char msg[224];
+            snprintf(msg, sizeof(msg), "unknown field '%.*s' on Component", (int)key.len, key.data);
+            sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv), msg, NULL);
+        }
+    }
+    comp.param_count = pcnt;
+
+    if (comp.name_str == 0u) {
+        sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_node_range(node),
+                   "Component is missing required 'name' field", NULL);
+    }
+
+    /* Register component slot BEFORE analyzing template so self-recursion is caught as LNVL3009! */
+    if (S->doc->comp_count == S->doc->comp_cap) {
+        uint32_t nc = S->doc->comp_cap == 0u ? 8u : S->doc->comp_cap * 2u;
+        LnvlSemaComp *nb = (LnvlSemaComp *)lnv_realloc(S->alloc, S->doc->comps,
+                                                       (size_t)S->doc->comp_cap * sizeof(LnvlSemaComp),
+                                                       (size_t)nc * sizeof(LnvlSemaComp), LNV_ALIGNOF(LnvlSemaComp));
+        bool *nv;
+        if (nb == NULL) { S->oom = true; return false; }
+        S->doc->comps = nb;
+        S->doc->comp_cap = nc;
+        nv = (bool *)lnv_realloc(S->alloc, S->comp_visiting,
+                                 (size_t)S->comp_visit_cap * sizeof(bool),
+                                 (size_t)nc * sizeof(bool), LNV_ALIGNOF(bool));
+        if (nv == NULL) { S->oom = true; return false; }
+        memset(nv + S->comp_visit_cap, 0, (size_t)(nc - S->comp_visit_cap) * sizeof(bool));
+        S->comp_visiting = nv;
+        S->comp_visit_cap = nc;
+    }
+    comp_idx = S->doc->comp_count++;
+    S->doc->comps[comp_idx] = comp;
+    S->comp_visiting[comp_idx] = true;
+
+    if (ccnt != 1u) {
+        sema_diag_(S, "LNVL3007", LNVL_SEMA_DIAG_ERROR, lnvl_node_range(node),
+                   "Component must contain exactly one template child node", NULL);
+    } else {
+        memset(&cscope, 0, sizeof(cscope));
+        cscope.in_component = true;
+        cscope.param_names = pnames;
+        cscope.param_types = ptypes;
+        cscope.param_count = pcnt;
+        (void)sema_analyze_ui_node_(S, lnvl_node_child(node, 0u), UINT32_MAX, &cscope,
+                                    &S->doc->comps[comp_idx].template_root_node);
+        if (cscope.seen_ids != NULL) {
+            lnv_free(S->alloc, cscope.seen_ids, (size_t)cscope.seen_id_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        }
+    }
+
+    S->comp_visiting[comp_idx] = false;
+    return true;
+}
+
+static bool sema_check_handler_allowed_(const SemaCtx_ *S, const char *name, size_t len)
+{
+    uint32_t i;
+    if (S->opts == NULL || S->opts->handlers == NULL) return true;
+    for (i = 0u; i < S->opts->handler_count; i++) {
+        if (strlen(S->opts->handlers[i]) == len && memcmp(S->opts->handlers[i], name, len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
+                           SemaScope_ *scope, uint32_t *out_node_idx)
+{
+    LnvlStr tname = lnvl_node_type_name(node);
+    LnvlRange nrange = lnvl_node_range(node);
+    LnvlSemaNode sn;
+    uint32_t nidx = UINT32_MAX;
+    int32_t widx = -1, cidx = -1;
+    uint32_t fcnt = lnvl_node_field_count(node);
+    uint32_t ccnt = lnvl_node_child_count(node);
+    uint32_t i;
+    char *composed_dc = NULL;
+    size_t composed_dc_len = 0u;
+    const char *prev_dc = scope->data_context;
+    bool prev_in_repeat = scope->in_repeat;
+    const char *prev_rep_items = scope->repeat_items_path;
+    uint32_t tmp_classes[LNVL_SEMA_MAX_CLASSES];
+    uint32_t tmp_class_cnt = 0u;
+
+    /* Per-node temporary arrays so prop/event assigns stay contiguous even when NODE-typed props recurse! */
+    LnvlSemaPropAssign  *local_props = NULL;
+    uint32_t             local_prop_cnt = 0u;
+    LnvlSemaEventAssign *local_events = NULL;
+    uint32_t             local_event_cnt = 0u;
+
+    memset(&sn, 0, sizeof(sn));
+    sn.parent_idx = parent_idx;
+    sn.first_child_idx = UINT32_MAX;
+    sn.next_sibling_idx = UINT32_MAX;
+    sn.sym_widget = UINT32_MAX;
+    sn.repeat_items_bcod = UINT32_MAX;
+    sn.inline_style_idx = UINT32_MAX;
+    sn.src_off = nrange.offset;
+    sn.src_len = nrange.length;
+    if (S->cur_file != NULL) (void)sema_intern_(S, S->cur_file, strlen(S->cur_file), &sn.src_file_str);
+    if (S->cur_cst != NULL) lnvl_cst_offset_to_line_col(S->cur_cst, nrange.offset, &sn.src_line, &sn.src_col);
+
+    /* Determine node kind: Repeat / Slot / built-in Widget / Component ref */
+    if (tname.len == 6u && memcmp(tname.data, "Repeat", 6) == 0) {
+        sn.kind = LNVL_SNODE_REPEAT;
+    } else if (tname.len == 4u && memcmp(tname.data, "Slot", 4) == 0) {
+        sn.kind = LNVL_SNODE_SLOT;
+        if (!scope->in_component) {
+            sema_diag_(S, "LNVL3001", LNVL_SEMA_DIAG_ERROR, nrange,
+                       "Slot is only valid inside a Component template", NULL);
+        }
+    } else {
+        widx = sema_find_widget_(S->schema, tname.data, tname.len);
+        if (widx >= 0) {
+            if (S->schema->widgets[widx].is_abstract) {
+                char msg[224];
+                snprintf(msg, sizeof(msg), "abstract widget '%.*s' cannot be instantiated directly",
+                         (int)tname.len, tname.data);
+                sema_diag_(S, "LNVL3001", LNVL_SEMA_DIAG_ERROR, nrange, msg, NULL);
+            }
+            sn.kind = LNVL_SNODE_WIDGET;
+            if (!sema_intern_sym_(S, LNVL_SYM_WIDGET, tname.data, tname.len, LNVL_VTYPE_NONE, false, &sn.sym_widget)) {
+                return false;
+            }
+        } else {
+            cidx = sema_find_comp_(S, tname.data, tname.len);
+            if (cidx >= 0) {
+                if (S->comp_visiting != NULL && S->comp_visiting[cidx]) {
+                    char msg[224];
+                    snprintf(msg, sizeof(msg), "cyclic component reference to '%.*s' (RFC-0015 §2.6)",
+                             (int)tname.len, tname.data);
+                    sema_diag_(S, "LNVL3009", LNVL_SEMA_DIAG_ERROR, nrange, msg, NULL);
+                }
+                sn.kind = LNVL_SNODE_COMPONENT_REF;
+                sn.sym_widget = (uint32_t)cidx;
+            } else {
+                const char *sug = sema_suggest_widget_(S, tname.data, tname.len);
+                char msg[224], hint[160];
+                snprintf(msg, sizeof(msg), "unknown widget or component '%.*s'", (int)tname.len, tname.data);
+                if (sug != NULL) {
+                    snprintf(hint, sizeof(hint), "did you mean '%s'?", sug);
+                    sema_diag_(S, "LNVL3001", LNVL_SEMA_DIAG_ERROR, nrange, msg, hint);
+                } else {
+                    sema_diag_(S, "LNVL3001", LNVL_SEMA_DIAG_ERROR, nrange, msg, NULL);
+                }
+                sn.kind = LNVL_SNODE_WIDGET;
+                (void)sema_intern_sym_(S, LNVL_SYM_WIDGET, tname.data, tname.len, LNVL_VTYPE_NONE, false, &sn.sym_widget);
+            }
+        }
+    }
+
+    /* Pre-scan dataContext so bindings on this node & its children see it! */
+    for (i = 0u; i < fcnt; i++) {
+        LnvlFieldView fv = lnvl_node_field(node, i);
+        bool brk = false;
+        LnvlStr key = lnvl_field_key(fv, &brk);
+        if (!brk && key.len == 11u && memcmp(key.data, "dataContext", 11) == 0) {
+            char *dc = NULL;
+            size_t dcl = 0u;
+            if (!sema_decode_str_view_(S, lnvl_field_value(fv), &dc, &dcl) || !lnvl_bind_validate_path(dc, dcl)) {
+                if (dc != NULL) lnv_free(S->alloc, dc, dcl + 1u, 1u);
+                sema_diag_(S, "LNVL4001", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv),
+                           "dataContext must be a valid static model path string", NULL);
+            } else {
+                if (prev_dc != NULL && prev_dc[0] != '\0') {
+                    size_t pl = strlen(prev_dc);
+                    composed_dc_len = pl + 1u + dcl;
+                    composed_dc = (char *)lnv_alloc(S->alloc, composed_dc_len + 1u, 1u);
+                    if (composed_dc != NULL) {
+                        memcpy(composed_dc, prev_dc, pl);
+                        composed_dc[pl] = '.';
+                        memcpy(composed_dc + pl + 1u, dc, dcl);
+                        composed_dc[composed_dc_len] = '\0';
+                        scope->data_context = composed_dc;
+                        (void)sema_intern_(S, composed_dc, composed_dc_len, &sn.data_context_str);
+                    }
+                    lnv_free(S->alloc, dc, dcl + 1u, 1u);
+                } else {
+                    composed_dc = dc;
+                    composed_dc_len = dcl;
+                    scope->data_context = composed_dc;
+                    (void)sema_intern_(S, composed_dc, composed_dc_len, &sn.data_context_str);
+                }
+            }
+        }
+    }
+
+    /* Reserve preorder slot in doc->nodes NOW so children point to our exact parent_idx! */
+    if (!sema_push_node_(S, &sn, &nidx)) {
+        scope->data_context = prev_dc;
+        if (composed_dc != NULL) lnv_free(S->alloc, composed_dc, composed_dc_len + 1u, 1u);
+        return false;
+    }
+    if (out_node_idx != NULL) *out_node_idx = nidx;
+
+    if (fcnt > 0u) {
+        local_props = (LnvlSemaPropAssign *)lnv_alloc(S->alloc, (size_t)fcnt * sizeof(LnvlSemaPropAssign),
+                                                      LNV_ALIGNOF(LnvlSemaPropAssign));
+        local_events = (LnvlSemaEventAssign *)lnv_alloc(S->alloc, (size_t)fcnt * sizeof(LnvlSemaEventAssign),
+                                                        LNV_ALIGNOF(LnvlSemaEventAssign));
+        if (local_props == NULL || local_events == NULL) {
+            S->oom = true;
+            if (local_props != NULL) lnv_free(S->alloc, local_props, (size_t)fcnt * sizeof(LnvlSemaPropAssign), LNV_ALIGNOF(LnvlSemaPropAssign));
+            if (local_events != NULL) lnv_free(S->alloc, local_events, (size_t)fcnt * sizeof(LnvlSemaEventAssign), LNV_ALIGNOF(LnvlSemaEventAssign));
+            scope->data_context = prev_dc;
+            if (composed_dc != NULL) lnv_free(S->alloc, composed_dc, composed_dc_len + 1u, 1u);
+            return false;
+        }
+    }
+
+    /* Analyze fields */
+    for (i = 0u; i < fcnt; i++) {
+        LnvlFieldView fv = lnvl_node_field(node, i);
+        bool brk = false;
+        LnvlStr raw_key = lnvl_field_key(fv, &brk);
+        LnvlValueView fval = lnvl_field_value(fv);
+        LnvlRange frange = lnvl_field_range(fv);
+
+        /* Handle Repeat fields */
+        if (sn.kind == LNVL_SNODE_REPEAT) {
+            if (!brk && raw_key.len == 5u && memcmp(raw_key.data, "items", 5) == 0) {
+                bool is_b = false;
+                uint32_t bidx = 0u;
+                if (lnvl_value_kind(fval) != LNVL_VAL_INTRINSIC
+                    || lnvl_intrinsic_kind(lnvl_value_as_intrinsic(fval)) != LNVL_INTRINSIC_BIND) {
+                    sema_diag_(S, "LNVL4001", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval),
+                               "Repeat.items must be a pure static path bind \"...\"", NULL);
+                } else if (sema_parse_typed_value_(S, fval, LNVL_VTYPE_NONE, NULL, scope, true, &is_b, &bidx) && is_b) {
+                    if (!S->doc->bcods[bidx].is_pure_path) {
+                        sema_diag_(S, "LNVL4003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval),
+                                   "Repeat.items must be a pure static model path", NULL);
+                    } else {
+                        sn.repeat_items_bcod = bidx;
+                        if (S->doc->bcods[bidx].dep_count > 0u) {
+                            uint32_t ds = S->doc->u32_pool[S->doc->bcods[bidx].dep_start];
+                            scope->repeat_items_path = S->doc->strings[ds];
+                        }
+                    }
+                }
+            } else if (!brk && raw_key.len == 3u && memcmp(raw_key.data, "key", 3) == 0) {
+                char *ks = NULL; size_t kl = 0u;
+                if (!sema_decode_str_view_(S, fval, &ks, &kl) || kl == 0u) {
+                    if (ks != NULL) lnv_free(S->alloc, ks, kl + 1u, 1u);
+                    sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval), "Repeat.key expects non-empty String", NULL);
+                } else {
+                    (void)sema_intern_(S, ks, kl, &sn.repeat_key_str);
+                    lnv_free(S->alloc, ks, kl + 1u, 1u);
+                }
+            } else {
+                sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, frange, "unknown field on Repeat (expected items or key)", NULL);
+            }
+            continue;
+        }
+
+        /* Handle Slot fields */
+        if (sn.kind == LNVL_SNODE_SLOT) {
+            if (!brk && raw_key.len == 4u && memcmp(raw_key.data, "name", 4) == 0) {
+                char *ss = NULL; size_t sl = 0u;
+                if (!sema_decode_str_view_(S, fval, &ss, &sl) || sl == 0u) {
+                    if (ss != NULL) lnv_free(S->alloc, ss, sl + 1u, 1u);
+                    sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval), "Slot.name expects non-empty String", NULL);
+                } else {
+                    (void)sema_intern_(S, ss, sl, &sn.slot_name_str);
+                    lnv_free(S->alloc, ss, sl + 1u, 1u);
+                }
+            } else {
+                sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, frange, "unknown field on Slot (expected name)", NULL);
+            }
+            continue;
+        }
+
+        /* Skip root-only `uses`/`model` (already processed at document level) and `dataContext`. */
+        if (!brk && raw_key.len == 11u && memcmp(raw_key.data, "dataContext", 11) == 0) continue;
+        if (!brk && parent_idx == UINT32_MAX && ((raw_key.len == 4u && memcmp(raw_key.data, "uses", 4) == 0)
+                                                 || (raw_key.len == 5u && memcmp(raw_key.data, "model", 5) == 0))) {
+            continue;
+        }
+
+        /* Universal fields: id, class, when, style */
+        if (!brk && raw_key.len == 2u && memcmp(raw_key.data, "id", 2) == 0) {
+            char *ids = NULL; size_t idl = 0u;
+            if (!sema_decode_str_view_(S, fval, &ids, &idl) || !sema_check_valid_id_(ids, idl)) {
+                if (ids != NULL) lnv_free(S->alloc, ids, idl + 1u, 1u);
+                sema_diag_(S, "LNVL3010", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval),
+                           "id must be a non-empty string without '/' or whitespace (RFC-0015 §2.6)", NULL);
+            } else {
+                uint32_t sidx = 0u;
+                if (sema_intern_(S, ids, idl, &sidx)) {
+                    (void)sema_record_scope_id_(S, scope, sidx, lnvl_value_range(fval));
+                    sn.id_str = sidx;
+                }
+                lnv_free(S->alloc, ids, idl + 1u, 1u);
+            }
+            continue;
+        }
+        if (!brk && raw_key.len == 5u && memcmp(raw_key.data, "class", 5) == 0) {
+            if (lnvl_value_kind(fval) == LNVL_VAL_STRING) {
+                char *cs = NULL; size_t cl = 0u; uint32_t sidx = 0u;
+                if (sema_decode_str_view_(S, fval, &cs, &cl) && cl > 0u) {
+                    if (tmp_class_cnt < LNVL_SEMA_MAX_CLASSES && sema_intern_(S, cs, cl, &sidx)) {
+                        tmp_classes[tmp_class_cnt++] = sidx;
+                    }
+                    lnv_free(S->alloc, cs, cl + 1u, 1u);
+                } else {
+                    if (cs != NULL) lnv_free(S->alloc, cs, cl + 1u, 1u);
+                    sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval), "class expects non-empty String or list", NULL);
+                }
+            } else if (lnvl_value_kind(fval) == LNVL_VAL_TABLE) {
+                LnvlTableView ctb = lnvl_value_as_table(fval);
+                uint32_t kcnt = lnvl_table_item_count(ctb), j;
+                if (kcnt > LNVL_SEMA_MAX_CLASSES) {
+                    sema_diag_(S, "LNVL3004", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval),
+                               "node exceeds maximum of 32 style classes", NULL);
+                }
+                for (j = 0u; j < kcnt && tmp_class_cnt < LNVL_SEMA_MAX_CLASSES; j++) {
+                    char *cs = NULL; size_t cl = 0u; uint32_t sidx = 0u;
+                    if (!lnvl_table_item_is_field(ctb, j)
+                        && sema_decode_str_view_(S, lnvl_table_item_as_value(ctb, j), &cs, &cl) && cl > 0u) {
+                        if (sema_intern_(S, cs, cl, &sidx)) tmp_classes[tmp_class_cnt++] = sidx;
+                        lnv_free(S->alloc, cs, cl + 1u, 1u);
+                    } else {
+                        if (cs != NULL) lnv_free(S->alloc, cs, cl + 1u, 1u);
+                        sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval), "class list items must be non-empty Strings", NULL);
+                    }
+                }
+            } else {
+                sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval), "class expects String or String list", NULL);
+            }
+            continue;
+        }
+        if (!brk && raw_key.len == 4u && memcmp(raw_key.data, "when", 4) == 0) {
+            bool is_b = false;
+            uint32_t wv = 0u;
+            if (sema_parse_typed_value_(S, fval, LNVL_VTYPE_BOOL, NULL, scope, true, &is_b, &wv)) {
+                sn.has_when = 1u;
+                sn.when_is_bind = is_b ? 1u : 0u;
+                sn.when_val_or_bcod = wv;
+            }
+            continue;
+        }
+        if (!brk && raw_key.len == 5u && memcmp(raw_key.data, "style", 5) == 0) {
+            LnvlValueView sv = fval;
+            if (lnvl_value_kind(sv) == LNVL_VAL_INTRINSIC
+                && lnvl_intrinsic_kind(lnvl_value_as_intrinsic(sv)) == LNVL_INTRINSIC_STYLE
+                && lnvl_intrinsic_arg_count(lnvl_value_as_intrinsic(sv)) == 1u) {
+                sv = lnvl_intrinsic_arg(lnvl_value_as_intrinsic(sv), 0u);
+            }
+            if (lnvl_value_kind(sv) != LNVL_VAL_TABLE) {
+                sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval),
+                           "style expects style { ... }", NULL);
+            } else {
+                (void)sema_parse_inline_style_table_(S, lnvl_value_as_table(sv), widx, scope, &sn.inline_style_idx);
+            }
+            continue;
+        }
+
+        /* Component invocation parameters */
+        if (sn.kind == LNVL_SNODE_COMPONENT_REF && !brk) {
+            const LnvlSemaComp *comp = &S->doc->comps[cidx];
+            uint32_t p;
+            bool matched_param = false;
+            for (p = 0u; p < comp->param_count; p++) {
+                const LnvlSemaCompParam *cp = &S->doc->comp_params[comp->param_start + p];
+                if (S->doc->string_lens[cp->name_str] == raw_key.len
+                    && memcmp(S->doc->strings[cp->name_str], raw_key.data, raw_key.len) == 0) {
+                    bool is_b = false;
+                    uint32_t vidx = 0u, psym = 0u;
+                    if (sema_parse_typed_value_(S, fval, cp->vtype, NULL, scope, true, &is_b, &vidx)
+                        && sema_intern_sym_(S, LNVL_SYM_PROP, raw_key.data, raw_key.len, cp->vtype, false, &psym)) {
+                        local_props[local_prop_cnt].sym_prop = psym;
+                        local_props[local_prop_cnt].is_bind = is_b ? 1u : 0u;
+                        local_props[local_prop_cnt].val_or_bcod = vidx;
+                        local_props[local_prop_cnt].src_off = frange.offset;
+                        local_props[local_prop_cnt].src_len = frange.length;
+                        local_prop_cnt++;
+                    }
+                    matched_param = true;
+                    break;
+                }
+            }
+            if (matched_param) continue;
+            /* Also allow Node base properties on Component root (e.g. width/margin) */
+            widx = sema_find_widget_(S->schema, "Node", 4u);
+        }
+
+        /* Attached property `["Grid.row"] = 1` (RFC-0015 §2.1 & RFC-0011 §4.2) */
+        if (brk) {
+            char *ak = NULL;
+            size_t akl = 0u;
+            int32_t pidx;
+            if (lnvl_unescape_string(S->alloc, raw_key, &ak, &akl) != LNV_OK) continue;
+            pidx = sema_find_attached_prop_(S->schema, ak, akl);
+            if (pidx < 0) {
+                const char *sug = sema_suggest_prop_(S->schema, widx >= 0 ? widx : 0, ak, akl);
+                char msg[224], hint[160], repl[96];
+                snprintf(msg, sizeof(msg), "unknown attached property '%.*s'", (int)akl, ak);
+                if (sug != NULL) {
+                    snprintf(hint, sizeof(hint), "did you mean '[\"%s\"]'?", sug);
+                    snprintf(repl, sizeof(repl), "[\"%s\"]", sug);
+                    sema_diag_fix_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, frange, msg, hint,
+                                   (LnvlRange){ frange.offset, (uint32_t)raw_key.len + 2u }, repl);
+                } else {
+                    sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, frange, msg, NULL);
+                }
+                lnv_free(S->alloc, ak, akl + 1u, 1u);
+                continue;
+            }
+            {
+                const LnvlSchemaProp *pm = &S->schema->props[pidx];
+                bool is_b = false;
+                uint32_t vidx = 0u, psym = 0u;
+                if ((pm->flags & LNVL_PROP_FLAG_DEPRECATED) != 0u && (S->opts == NULL || !S->opts->disable_lint)) {
+                    char msg[224];
+                    snprintf(msg, sizeof(msg), "property '%s' is deprecated", pm->name);
+                    sema_diag_(S, "LNVL6006", LNVL_SEMA_DIAG_WARNING, frange, msg, NULL);
+                }
+                if (sema_parse_typed_value_(S, fval, pm->value_type, pm, scope, true, &is_b, &vidx)
+                    && sema_intern_sym_(S, LNVL_SYM_PROP, pm->name, strlen(pm->name), pm->value_type, true, &psym)) {
+                    local_props[local_prop_cnt].sym_prop = psym;
+                    local_props[local_prop_cnt].is_bind = is_b ? 1u : 0u;
+                    local_props[local_prop_cnt].val_or_bcod = vidx;
+                    local_props[local_prop_cnt].src_off = frange.offset;
+                    local_props[local_prop_cnt].src_len = frange.length;
+                    local_prop_cnt++;
+                }
+            }
+            lnv_free(S->alloc, ak, akl + 1u, 1u);
+            continue;
+        }
+
+        /* Events (`on*` prefix) */
+        if (raw_key.len >= 3u && raw_key.data[0] == 'o' && raw_key.data[1] == 'n'
+            && raw_key.data[2] >= 'A' && raw_key.data[2] <= 'Z') {
+            int32_t eidx = (widx >= 0) ? sema_find_event_for_widget_(S->schema, widx, raw_key.data, raw_key.len) : -1;
+            if (eidx < 0) {
+                char msg[224];
+                snprintf(msg, sizeof(msg), "'%.*s' has no event '%.*s'",
+                         (int)tname.len, tname.data, (int)raw_key.len, raw_key.data);
+                sema_diag_(S, "LNVL3008", LNVL_SEMA_DIAG_ERROR, frange, msg, NULL);
+                continue;
+            }
+            {
+                const LnvlSchemaEvent *em = &S->schema->events[eidx];
+                uint32_t esym = 0u, tstr = 0u;
+                uint8_t is_cmd = 0u;
+                if (lnvl_value_kind(fval) == LNVL_VAL_STRING) {
+                    char *hs = NULL; size_t hl = 0u;
+                    if (!sema_decode_str_view_(S, fval, &hs, &hl) || hl == 0u || hl > 128u) {
+                        if (hs != NULL) lnv_free(S->alloc, hs, hl + 1u, 1u);
+                        sema_diag_(S, "LNVL3008", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval),
+                                   "event handler must be a non-empty identifier string or cmd \"...\"", NULL);
+                        continue;
+                    }
+                    if (!sema_check_handler_allowed_(S, hs, hl)) {
+                        char msg[224];
+                        snprintf(msg, sizeof(msg), "event handler '%.*s' is not declared in --handlers", (int)hl, hs);
+                        sema_diag_(S, "LNVL3008", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval), msg, NULL);
+                        lnv_free(S->alloc, hs, hl + 1u, 1u);
+                        continue;
+                    }
+                    (void)sema_intern_(S, hs, hl, &tstr);
+                    lnv_free(S->alloc, hs, hl + 1u, 1u);
+                } else if (lnvl_value_kind(fval) == LNVL_VAL_INTRINSIC
+                           && lnvl_intrinsic_kind(lnvl_value_as_intrinsic(fval)) == LNVL_INTRINSIC_CMD
+                           && lnvl_intrinsic_arg_count(lnvl_value_as_intrinsic(fval)) == 1u) {
+                    char *cs = NULL; size_t cl = 0u;
+                    if (!sema_decode_str_view_(S, lnvl_intrinsic_arg(lnvl_value_as_intrinsic(fval), 0u), &cs, &cl) || cl == 0u) {
+                        if (cs != NULL) lnv_free(S->alloc, cs, cl + 1u, 1u);
+                        sema_diag_(S, "LNVL3008", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval), "cmd expects non-empty name", NULL);
+                        continue;
+                    }
+                    (void)sema_intern_(S, cs, cl, &tstr);
+                    lnv_free(S->alloc, cs, cl + 1u, 1u);
+                    is_cmd = 1u;
+                    /* LNVL6005: suggest `command = cmd "..."` on controls that declare a `command` property */
+                    if ((S->opts == NULL || !S->opts->disable_lint)
+                        && widx >= 0 && sema_find_prop_for_widget_(S->schema, widx, "command", 7u) >= 0) {
+                        sema_diag_(S, "LNVL6005", LNVL_SEMA_DIAG_HINT, frange,
+                                   "prefer setting command = cmd \"...\" directly instead of onClick = cmd \"...\"",
+                                   "command property automatically syncs disabled state and shortcut hint");
+                    }
+                } else {
+                    sema_diag_(S, "LNVL3008", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval),
+                               "event field expects handler name string or cmd \"...\"", NULL);
+                    continue;
+                }
+                if (sema_intern_sym_(S, LNVL_SYM_EVENT, em->name, strlen(em->name), LNVL_VTYPE_NONE, false, &esym)) {
+                    local_events[local_event_cnt].sym_event = esym;
+                    local_events[local_event_cnt].is_cmd = is_cmd;
+                    local_events[local_event_cnt].target_str = tstr;
+                    local_event_cnt++;
+                }
+            }
+            continue;
+        }
+
+        /* Standard own/inherited property */
+        if (widx >= 0) {
+            int32_t pidx = sema_find_prop_for_widget_(S->schema, widx, raw_key.data, raw_key.len);
+            if (pidx < 0) {
+                const char *sug = sema_suggest_prop_(S->schema, widx, raw_key.data, raw_key.len);
+                char msg[224], hint[160];
+                snprintf(msg, sizeof(msg), "'%.*s' has no property '%.*s'",
+                         (int)tname.len, tname.data, (int)raw_key.len, raw_key.data);
+                if (sug != NULL) {
+                    snprintf(hint, sizeof(hint), "did you mean '%s'?", sug);
+                    sema_diag_fix_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, frange, msg, hint,
+                                   (LnvlRange){ frange.offset, raw_key.len }, sug);
+                } else {
+                    sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, frange, msg, NULL);
+                }
+                continue;
+            }
+            {
+                const LnvlSchemaProp *pm = &S->schema->props[pidx];
+                bool is_b = false;
+                uint32_t vidx = 0u, psym = 0u;
+                if ((pm->flags & LNVL_PROP_FLAG_DEPRECATED) != 0u && (S->opts == NULL || !S->opts->disable_lint)) {
+                    char msg[224];
+                    snprintf(msg, sizeof(msg), "property '%s' is deprecated", pm->name);
+                    sema_diag_(S, "LNVL6006", LNVL_SEMA_DIAG_WARNING, frange, msg, NULL);
+                }
+                if (sema_parse_typed_value_(S, fval, pm->value_type, pm, scope, true, &is_b, &vidx)
+                    && sema_intern_sym_(S, LNVL_SYM_PROP, pm->name, strlen(pm->name), pm->value_type, false, &psym)) {
+                    local_props[local_prop_cnt].sym_prop = psym;
+                    local_props[local_prop_cnt].is_bind = is_b ? 1u : 0u;
+                    local_props[local_prop_cnt].val_or_bcod = vidx;
+                    local_props[local_prop_cnt].src_off = frange.offset;
+                    local_props[local_prop_cnt].src_len = frange.length;
+                    local_prop_cnt++;
+                }
+            }
+        }
+    }
+
+    /* Validate Repeat required `items` field */
+    if (sn.kind == LNVL_SNODE_REPEAT && sn.repeat_items_bcod == UINT32_MAX) {
+        sema_diag_(S, "LNVL4001", LNVL_SEMA_DIAG_ERROR, nrange,
+                   "Repeat is missing required 'items = bind \"...\"' field", NULL);
+    }
+
+    /* Content model check (LNVL3007) */
+    if (sn.kind == LNVL_SNODE_REPEAT) {
+        if (ccnt != 1u) {
+            sema_diag_(S, "LNVL3007", LNVL_SEMA_DIAG_ERROR, nrange,
+                       "Repeat must contain exactly one item template child node", NULL);
+        }
+        scope->in_repeat = true;
+    } else if (sn.kind == LNVL_SNODE_SLOT) {
+        if (ccnt > 0u) {
+            sema_diag_(S, "LNVL3007", LNVL_SEMA_DIAG_ERROR, nrange, "Slot cannot contain child nodes", NULL);
+        }
+    } else if (sn.kind == LNVL_SNODE_WIDGET && widx >= 0) {
+        LnvlSchemaContentModel cm = S->schema->widgets[widx].content_model;
+        if (cm == LNVL_CONTENT_NONE && ccnt > 0u) {
+            char msg[224];
+            snprintf(msg, sizeof(msg), "'%.*s' does not accept child nodes (content model: none)",
+                     (int)tname.len, tname.data);
+            sema_diag_(S, "LNVL3007", LNVL_SEMA_DIAG_ERROR, nrange, msg, NULL);
+        } else if (cm == LNVL_CONTENT_SINGLE && ccnt > 1u) {
+            char msg[224];
+            snprintf(msg, sizeof(msg), "'%.*s' accepts at most 1 child node (content model: single), got %u",
+                     (int)tname.len, tname.data, ccnt);
+            sema_diag_(S, "LNVL3007", LNVL_SEMA_DIAG_ERROR, nrange, msg, NULL);
+        }
+    }
+
+    /* Commit classes, props, events contiguously into S->doc pools */
+    if (tmp_class_cnt > 0u) {
+        sn.class_start = S->doc->u32_count;
+        sn.class_count = tmp_class_cnt;
+        for (i = 0u; i < tmp_class_cnt; i++) {
+            uint32_t dummy = 0u;
+            if (!sema_push_u32_(S->doc, tmp_classes[i], &dummy)) { S->oom = true; break; }
+        }
+    }
+    if (local_prop_cnt > 0u) {
+        sn.prop_start = S->doc->prop_assign_count;
+        sn.prop_count = local_prop_cnt;
+        for (i = 0u; i < local_prop_cnt; i++) {
+            if (!sema_push_prop_assign_(S, &local_props[i])) break;
+        }
+    }
+    if (local_event_cnt > 0u) {
+        sn.event_start = S->doc->event_assign_count;
+        sn.event_count = local_event_cnt;
+        for (i = 0u; i < local_event_cnt; i++) {
+            if (!sema_push_event_assign_(S, &local_events[i])) break;
+        }
+    }
+
+    if (local_props != NULL) lnv_free(S->alloc, local_props, (size_t)fcnt * sizeof(LnvlSemaPropAssign), LNV_ALIGNOF(LnvlSemaPropAssign));
+    if (local_events != NULL) lnv_free(S->alloc, local_events, (size_t)fcnt * sizeof(LnvlSemaEventAssign), LNV_ALIGNOF(LnvlSemaEventAssign));
+
+    /* Write back node header BEFORE recursing into children */
+    S->doc->nodes[nidx] = sn;
+
+    /* Analyze children and link sibling chain */
+    {
+        uint32_t prev_child = UINT32_MAX;
+        for (i = 0u; i < ccnt; i++) {
+            uint32_t ch_idx = UINT32_MAX;
+            if (!sema_analyze_ui_node_(S, lnvl_node_child(node, i), nidx, scope, &ch_idx)) break;
+            if (prev_child == UINT32_MAX) {
+                S->doc->nodes[nidx].first_child_idx = ch_idx;
+            } else {
+                S->doc->nodes[prev_child].next_sibling_idx = ch_idx;
+            }
+            prev_child = ch_idx;
+            S->doc->nodes[nidx].child_count++;
+        }
+    }
+
+    scope->in_repeat = prev_in_repeat;
+    scope->repeat_items_path = prev_rep_items;
+    scope->data_context = prev_dc;
+    if (composed_dc != NULL) lnv_free(S->alloc, composed_dc, composed_dc_len + 1u, 1u);
+    return !S->oom;
+}
+
+/* ==== Lint Pass (LNVL6002 / LNVL6003 / LNVL6004) ============================================= */
+
+static const LnvlSemaPropAssign *sema_node_find_prop_(const LnvlSemaDoc *doc, const LnvlSemaNode *n, const char *pname)
+{
+    uint32_t i;
+    size_t pl = strlen(pname);
+    for (i = 0u; i < n->prop_count; i++) {
+        const LnvlSemaPropAssign *pa = &doc->prop_assigns[n->prop_start + i];
+        const LnvlSemaSym *sy = &doc->syms[pa->sym_prop];
+        if (doc->string_lens[sy->name_str] == pl && memcmp(doc->strings[sy->name_str], pname, pl) == 0) {
+            return pa;
+        }
+    }
+    return NULL;
+}
+
+static bool sema_prop_is_unit_(const LnvlSemaDoc *doc, const LnvlSemaPropAssign *pa, uint8_t unit)
+{
+    if (pa == NULL || pa->is_bind != 0u) return false;
+    if (pa->val_or_bcod >= doc->val_count) return false;
+    return doc->vals[pa->val_or_bcod].kind == LNVL_VALP_LENGTH
+        && doc->vals[pa->val_or_bcod].u.length.unit == unit;
+}
+
+static void sema_run_lint_(SemaCtx_ *S)
+{
+    const LnvlSemaDoc *doc = S->doc;
+    uint32_t i;
+    if (S->opts != NULL && S->opts->disable_lint) return;
+
+    for (i = 0u; i < doc->node_count; i++) {
+        const LnvlSemaNode *n = &doc->nodes[i];
+        LnvlRange sp = { n->src_off, n->src_len };
+
+        /* LNVL6004: Repeat inside ScrollView -> suggest ListView */
+        if (n->kind == LNVL_SNODE_REPEAT) {
+            uint32_t p = n->parent_idx;
+            while (p != UINT32_MAX) {
+                const LnvlSemaNode *pn = &doc->nodes[p];
+                if (pn->kind == LNVL_SNODE_WIDGET && pn->sym_widget < doc->sym_count) {
+                    const char *wn = doc->strings[doc->syms[pn->sym_widget].name_str];
+                    if (strcmp(wn, "ScrollView") == 0) {
+                        sema_diag_(S, "LNVL6004", LNVL_SEMA_DIAG_WARNING, sp,
+                                   "Repeat inside ScrollView materializes all items at once",
+                                   "consider ListView + LnvListModel for large or scrollable lists");
+                        break;
+                    }
+                }
+                p = pn->parent_idx;
+            }
+            continue;
+        }
+
+        if (n->kind != LNVL_SNODE_WIDGET || n->sym_widget >= doc->sym_count) continue;
+        {
+            const char *wn = doc->strings[doc->syms[n->sym_widget].name_str];
+
+            /* LNVL6002: accessible name check for Image and textless Button */
+            if (strcmp(wn, "Image") == 0) {
+                if (sema_node_find_prop_(doc, n, "accessibleName") == NULL
+                    && sema_node_find_prop_(doc, n, "toolTip") == NULL) {
+                    sema_diag_(S, "LNVL6002", LNVL_SEMA_DIAG_WARNING, sp,
+                               "Image is missing an accessible name",
+                               "set accessibleName = \"...\" or toolTip = \"...\"");
+                }
+            } else if (strcmp(wn, "Button") == 0) {
+                bool has_text = (sema_node_find_prop_(doc, n, "text") != NULL
+                                 || sema_node_find_prop_(doc, n, "accessibleName") != NULL
+                                 || sema_node_find_prop_(doc, n, "toolTip") != NULL);
+                if (!has_text) {
+                    uint32_t ch = n->first_child_idx;
+                    while (ch != UINT32_MAX) {
+                        const LnvlSemaNode *cn = &doc->nodes[ch];
+                        if (cn->kind == LNVL_SNODE_WIDGET && cn->sym_widget < doc->sym_count
+                            && strcmp(doc->strings[doc->syms[cn->sym_widget].name_str], "Text") == 0) {
+                            has_text = true;
+                            break;
+                        }
+                        ch = cn->next_sibling_idx;
+                    }
+                }
+                if (!has_text) {
+                    sema_diag_(S, "LNVL6002", LNVL_SEMA_DIAG_WARNING, sp,
+                               "Button has no text or accessible label",
+                               "set text = \"...\" or accessibleName = \"...\"");
+                }
+            }
+
+            /* LNVL6003: fill child inside wrap/auto parent along the same axis */
+            if (n->parent_idx != UINT32_MAX) {
+                const LnvlSemaNode *pn = &doc->nodes[n->parent_idx];
+                if (pn->kind == LNVL_SNODE_WIDGET) {
+                    if (sema_prop_is_unit_(doc, sema_node_find_prop_(doc, n, "width"), LNVL_UNIT_FILL)
+                        && sema_prop_is_unit_(doc, sema_node_find_prop_(doc, pn, "width"), LNVL_UNIT_AUTO)) {
+                        sema_diag_(S, "LNVL6003", LNVL_SEMA_DIAG_WARNING, sp,
+                                   "child width = \"fill\" inside a parent with width = \"wrap\"/\"auto\"",
+                                   "give the parent a definite/fill width or change child width to \"wrap\"");
+                    }
+                    if (sema_prop_is_unit_(doc, sema_node_find_prop_(doc, n, "height"), LNVL_UNIT_FILL)
+                        && sema_prop_is_unit_(doc, sema_node_find_prop_(doc, pn, "height"), LNVL_UNIT_AUTO)) {
+                        sema_diag_(S, "LNVL6003", LNVL_SEMA_DIAG_WARNING, sp,
+                                   "child height = \"fill\" inside a parent with height = \"wrap\"/\"auto\"",
+                                   "give the parent a definite/fill height or change child height to \"wrap\"");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* ==== Public Semantic Analysis Entry Point =================================================== */
+
+LnvResult lnvl_sema_analyze(const LnvAllocator *alloc, const LnvlCst *cst,
+                            const LnvlSemaOptions *opts,
+                            LnvlSemaDoc **out_doc, LnvlSemaDiagList **out_diags)
+{
+    SemaCtx_ S;
+    LnvlNodeView root;
+    LnvlStr rtype;
+    uint32_t i;
+    LnvResult res = LNV_OK;
+
+    if (out_doc != NULL) *out_doc = NULL;
+    if (out_diags != NULL) *out_diags = NULL;
+    if (alloc == NULL || cst == NULL) return LNV_ERR_INVALID_ARGUMENT;
+
+    memset(&S, 0, sizeof(S));
+    S.alloc = alloc;
+    S.opts = opts;
+    S.schema = (opts != NULL && opts->schema != NULL) ? opts->schema : lnvl_builtin_schema();
+    S.cur_file = (opts != NULL && opts->source_name != NULL) ? opts->source_name : "<memory>";
+    S.cur_cst = cst;
+
+    S.diags = sema_diag_list_new_(alloc);
+    S.doc = lnvl_sema_doc_new_(alloc);
+    if (S.diags == NULL || S.doc == NULL) {
+        if (S.diags != NULL) lnvl_sema_diag_list_destroy(S.diags);
+        if (S.doc != NULL) lnvl_sema_doc_destroy(S.doc);
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    S.doc->metadata_hash = S.schema->metadata_hash;
+
+    /* Forward all CST lexer/parser diagnostics (including LNVL6001 unless --no-lint). */
+    for (i = 0u; i < lnvl_cst_diag_count(cst); i++) {
+        const LnvlDiag *d = lnvl_cst_diag(cst, i);
+        LnvlSemaSeverity sev = (d->severity == LNVL_DIAG_ERROR) ? LNVL_SEMA_DIAG_ERROR
+                             : (d->severity == LNVL_DIAG_WARNING) ? LNVL_SEMA_DIAG_WARNING
+                             : LNVL_SEMA_DIAG_INFO;
+        if (sev == LNVL_SEMA_DIAG_INFO && opts != NULL && opts->disable_lint
+            && strcmp(d->code, "LNVL6001") == 0) {
+            continue;
+        }
+        sema_diag_(&S, d->code, sev, (LnvlRange){ d->offset, d->length }, d->message, d->hint);
+    }
+
+    if (lnvl_cst_has_errors(cst)) {
+        res = LNV_ERR_PARSE;
+        goto finish;
+    }
+
+    root = lnvl_cst_root_node(cst);
+    if (lnvl_node_is_null(root)) {
+        sema_diag_(&S, "LNVL2001", LNVL_SEMA_DIAG_ERROR, (LnvlRange){ 0u, 0u }, "missing root node", NULL);
+        res = LNV_ERR_PARSE;
+        goto finish;
+    }
+    rtype = lnvl_node_type_name(root);
+
+    /* Process root `uses` first so imported Components, StyleSheets & Themes are visible! */
+    for (i = 0u; i < lnvl_node_field_count(root); i++) {
+        LnvlFieldView fv = lnvl_node_field(root, i);
+        bool brk = false;
+        LnvlStr k = lnvl_field_key(fv, &brk);
+        if (!brk && k.len == 4u && memcmp(k.data, "uses", 4) == 0) {
+            (void)sema_load_uses_table_(&S, lnvl_field_value(fv));
+        } else if (!brk && k.len == 5u && memcmp(k.data, "model", 5) == 0) {
+            char *ms = NULL; size_t ml = 0u; char rel[512];
+            if (!sema_decode_str_view_(&S, lnvl_field_value(fv), &ms, &ml)
+                || !lnvl_sema_validate_res_uri(ms, ml, rel, sizeof(rel))) {
+                if (ms != NULL) lnv_free(alloc, ms, ml + 1u, 1u);
+                sema_diag_(&S, "LNVL5001", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv),
+                           "model field expects a valid res:// URI string", NULL);
+            } else {
+                uint32_t dummy = 0u;
+                (void)sema_add_res_(&S, ms, ml, &dummy);
+                lnv_free(alloc, ms, ml + 1u, 1u);
+            }
+        }
+    }
+
+    if (rtype.len == 7u && memcmp(rtype.data, "Library", 7) == 0) {
+        S.doc->doc_kind = LNVL_DOC_LIBRARY;
+        for (i = 0u; i < lnvl_node_child_count(root); i++) {
+            LnvlNodeView ch = lnvl_node_child(root, i);
+            LnvlStr ct = lnvl_node_type_name(ch);
+            uint32_t sidx = 0u;
+            if (ct.len == 9u && memcmp(ct.data, "Component", 9) == 0) {
+                (void)sema_analyze_component_def_(&S, ch);
+            } else if (ct.len == 10u && memcmp(ct.data, "StyleSheet", 10) == 0) {
+                (void)sema_parse_style_block_(&S, ch, false, NULL, &sidx);
+            } else if (ct.len == 5u && memcmp(ct.data, "Theme", 5) == 0) {
+                (void)sema_parse_style_block_(&S, ch, true, NULL, &sidx);
+            } else {
+                sema_diag_(&S, "LNVL3007", LNVL_SEMA_DIAG_ERROR, lnvl_node_range(ch),
+                           "Library may only contain Component, StyleSheet, or Theme children", NULL);
+            }
+        }
+    } else if (rtype.len == 9u && memcmp(rtype.data, "Component", 9) == 0) {
+        S.doc->doc_kind = LNVL_DOC_COMPONENT;
+        (void)sema_analyze_component_def_(&S, root);
+        if (S.doc->comp_count > 0u) {
+            S.doc->root_node_idx = S.doc->comps[S.doc->comp_count - 1u].template_root_node;
+        }
+    } else if (rtype.len == 10u && memcmp(rtype.data, "StyleSheet", 10) == 0) {
+        uint32_t sidx = 0u;
+        S.doc->doc_kind = LNVL_DOC_STYLE_SHEET;
+        (void)sema_parse_style_block_(&S, root, false, NULL, &sidx);
+    } else if (rtype.len == 5u && memcmp(rtype.data, "Theme", 5) == 0) {
+        uint32_t sidx = 0u;
+        S.doc->doc_kind = LNVL_DOC_THEME;
+        (void)sema_parse_style_block_(&S, root, true, NULL, &sidx);
+    } else {
+        SemaScope_ root_scope;
+        S.doc->doc_kind = LNVL_DOC_UI;
+        memset(&root_scope, 0, sizeof(root_scope));
+        (void)sema_analyze_ui_node_(&S, root, UINT32_MAX, &root_scope, &S.doc->root_node_idx);
+        if (root_scope.seen_ids != NULL) {
+            lnv_free(alloc, root_scope.seen_ids, (size_t)root_scope.seen_id_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        }
+        sema_run_lint_(&S);
+    }
+
+    if (S.oom) res = LNV_ERR_OUT_OF_MEMORY;
+    else if (S.diags->error_count > 0u) res = LNV_ERR_PARSE;
+
+finish:
+    if (S.str_hash.buckets != NULL) {
+        lnv_free(alloc, S.str_hash.buckets, (size_t)S.str_hash.cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    }
+    if (S.loaded_uses != NULL) {
+        for (i = 0u; i < S.loaded_uses_cnt; i++) {
+            lnv_free(alloc, S.loaded_uses[i], strlen(S.loaded_uses[i]) + 1u, 1u);
+        }
+        lnv_free(alloc, S.loaded_uses, (size_t)S.loaded_uses_cap * sizeof(char *), LNV_ALIGNOF(char *));
+    }
+    if (S.comp_visiting != NULL) {
+        lnv_free(alloc, S.comp_visiting, (size_t)S.comp_visit_cap * sizeof(bool), LNV_ALIGNOF(bool));
+    }
+
+    if (res == LNV_OK && out_doc != NULL) {
+        *out_doc = S.doc;
+    } else {
+        lnvl_sema_doc_destroy(S.doc);
+    }
+    if (out_diags != NULL) {
+        *out_diags = S.diags;
+    } else {
+        lnvl_sema_diag_list_destroy(S.diags);
+    }
+    return res;
+}

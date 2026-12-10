@@ -4,9 +4,30 @@
 
 ---
 
+## 2026-12-09 · Neon · T3-LAY-02：Layout v1 语义分析、绑定字节码、`.lnvlb` 二进制格式、`layoutc` CLI 与 `schemas/layout.schema.json`（分支 `neon/T3-LAY-02-layout-sema-compiler`，指向 `main`）
+
+状态：`in progress`（按已接受的 `RFC-0015` 实现无图形依赖的语义分析、绑定字节码编译器与静态验证器、`.lnvlb` v1 逐字段小端编解码器、`tools/layoutc/` CLI 与 `metagen` 生成的 `layout_schema_tables.c` / `schemas/layout.schema.json`，并同步落实 PR #116 全部 3 条非阻塞意见（收紧 `fuzz_layout_syntax.c` 格式化断言与去 trivia 等价、新增 `Lunivect::LayoutSyntax` CMake 别名、在 Linux CI 补齐 **Lua 5.5.1** 正例校验）及 PR #112 `fmt` `%.14g` 跨平台 2 位指数规整。本机 Windows 四预设 + Core-only 零图形独立 Release 构建、`test_check_repo.py`、`test_metagen.py` 全部通过；1 万行 `.lnvl` 单线程 Release 解析+语义分析实测 10.56 ms（Clang 21 Release，≤ 20 ms 目标）；Linux/macOS/Android、Lua 5.5.1 与 `fuzz_layout_bind` 待 CI 验证）。
+
+### 做了什么
+- **`metagen` 生成与模块隔离（`tools/metagen/metagen.py`、`tools/checks/generated.json`、`tools/checks/modules.json`、`tools/checks/check_repo.py`、`src/layout/CMakeLists.txt`）**：
+  - 生成纯 Core 零图形元数据表 `src/layout/sema/generated/layout_schema_tables.c`（31 控件、138 属性、17 事件、33 主题令牌与 64 位 FNV-1a `metadata_hash` `0xFD5681B618103A38`）及 `schemas/layout.schema.json`（Draft 2020-12），并登记入 `generated.json`；
+  - 新增 `Lunivect::LayoutSyntax` CMake 别名（PR #116 #2），在 `modules.json` 将 `layout` 细化为 `subdirs: { syntax, sema, binary -> [core] }` 与 `extra_targets: ["Lunivect::LayoutSyntax"]`，经 Core-only 全模块关闭构建证实零图形/UI 依赖；
+- **语义分析与绑定字节码（`src/layout/sema/lnvl_schema.h`、`lnvl_bind.{h,c}`、`lnvl_sema_internal.h`、`lnvl_sema_values.c`、`lnvl_sema.c`）**：
+  - 绑定表达式子解析器、有界栈机字节码编译器与静态验证器：支持全部运算符、单/双引号 Lua 转义、14 个白名单纯函数、`if`/`and`/`or` 短路跳转、`param.<ident>`、`item`/`index` 作用域、`twoway` 纯静态路径约束（`LNVL4003`）、`RFC-0015` §2.6 路径文法与全部硬上限（4 KiB / 512 AST / 2 KiB 字节码 / 64 依赖 / 栈深 64）；实现跨平台 `lnvl_bind_format_double`（`%.14g` 3 位 CRT 指数规整为 2 位，PR #112 备忘）；
+  - 完整语义分析：5 类顶层文档、全部 20 种 `LnvValueType` 字面量与 7 个内建形式（含 `tr` 接收 `bind` 参数）、`uses` 递归静态链接与环/深度 > 16 检测（`LNVL5002`）、`Component` 循环引用检测（`LNVL3009`）、`StyleSheet`/`Theme` 选择器与过渡校验、`--handlers`/`--model-schema` 校验、编辑距离修复建议（`LNVL3001`/`3002`/`3005`）与 `LNVL6001`–`6006` Lint；
+- **`.lnvlb` v1 二进制格式与 `layoutc` CLI（`specs/lnvlb-format.md`、`src/layout/binary/lnvl_binary.{h,c}`、`tools/layoutc/layoutc_main.c`）**：
+  - 输出规范文档 `specs/lnvlb-format.md`；逐字段小端编解码（严禁结构体 `memcpy`）、全文件 Castagnoli CRC32C、`ENUM`/`FLAGS` 按值名存 `STRT` 索引、`uses` 静态自包含链接、不可信输入全量越界/重叠/UTF-8/DAG 深度/静态字节码校验；
+  - `layoutc` 支持 `check`、`build`（含 `--strip-debug`）、`fmt`（`--check`/`--write`/`--indent`）、`--version` 与 `RFC-0015` §7.3 JSON 诊断格式；
+- **PR #116 非阻塞项落实与测试/Fuzz**：
+  - PR #116 #1：修复 `lnvl_format.c` 单行 `--[` 注释与首行 `--!` 注释边界，收紧 `tests/fuzz/fuzz_layout_syntax.c` 第 3 条性质为格式化重解析有错直接 `abort()` 且去 trivia 记号流严格等价；
+  - PR #116 #3：在 `.github/workflows/ci.yml` 的 `linux-clang-debug` 增加从官方源下载并核对 SHA-256 的 **Lua 5.5.1** 构建与正例校验（来源：`https://www.lua.org/ftp/lua-5.5.1.tar.gz`，SHA-256：`1c4b4068d67061f2a2231ad2b5422e77acea1487ea9890f6320af614f4373dce`，398,643 字节，仅 CI 构建期校验、不入库、运行时零 Lua 依赖）；
+  - 新增 `tests/layout/test_layout_sema.c`（覆盖全部 `LNVL3001`–`6006` 正反例、20 类型、14 函数、`.lnvlb` 往返与损坏拒载、1 万行性能测试）、`tests/layout/test_layoutc.py`（`layout.cli.layoutc`）与 `tests/fuzz/fuzz_layout_bind.c`（接入 CTest 回放与 CI 60 s 冒烟）。
+
+---
+
 ## 2026-12-09 · Neon · T3-MED-01：Media 音频解码（Layer 1–3）、自研只读元数据解析器、`LnvMediaAudioFeeder`、9 项 Fuzz 与零链接门禁（分支 `neon/T3-MED-01-media-audio`，指向 `main`）
 
-状态：`in progress`（按已接受的 `RFC-0013`、`ADR-0015` 实现 `Lunivect::Media` 全部公共 API，落实 PR #113 非阻塞项 #1（`lnv_opus` 仅编译解码器、编码器拆至测试专用 `lnv_opus_test_enc` 且零链接校验断言无 `opus_encode*`/`silk_Encode*`）、PR #109 两项非阻塞项（`write_pcm` 前 `acquire` 检查 `seek_pending` 并补单测；Windows MF 按对象配对调用 `MFStartup`/`MFShutdown` 零全局状态），以及 PR #117 审查 2 项修改（Windows MF 改为每个入口配对 `CoInitializeEx(MTA)`/`CoUninitialize` 跨线程安全 + STA 打开→真实 feeder 线程解码与 Seek→第三线程销毁单测；清理 `media_metadata.c` 注释）。本机 Windows 四预设、`MEDIA=OFF` 零链接 + `MEDIA=ON --expect-present` 反证与 `MEDIA=ON + AUDIO=OFF` 独立构建验证通过；Linux/macOS/Android 与 9 项 libFuzzer 待 CI 验证）。
+状态：`done (CI)`（PR #117 已合并入 `main`；按已接受的 `RFC-0013`、`ADR-0015` 实现 `Lunivect::Media` 全部公共 API，落实 PR #113 非阻塞项 #1（`lnv_opus` 仅编译解码器、编码器拆至测试专用 `lnv_opus_test_enc` 且零链接校验断言无 `opus_encode*`/`silk_Encode*`）、PR #109 两项非阻塞项（`write_pcm` 前 `acquire` 检查 `seek_pending` 并补单测；Windows MF 按对象配对调用 `MFStartup`/`MFShutdown` 零全局状态），以及 PR #117 审查 2 项修改（Windows MF 改为每个入口配对 `CoInitializeEx(MTA)`/`CoUninitialize` 跨线程安全 + STA 打开→真实 feeder 线程解码与 Seek→第三线程销毁单测；清理 `media_metadata.c` 注释））。
 
 ### 做了什么
 - **公共头文件、构建隔离与生成文档（`include/lunivect/media.h`、`include/lunivect.h`、`CMakeLists.txt`、`src/media/CMakeLists.txt`、`third_party/CMakeLists.txt`）**：
