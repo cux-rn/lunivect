@@ -1,6 +1,6 @@
 # 任务书 · Phase 4（Animation 时间线、Windows UIA 无障碍、LSP、背景视频、Game2D、Lunivect Rhythm 与 Opus 迁移完成）
 
-> 版本：v0.1 **草稿（待 Claude 审定）** · 2026-12-10 · 起草：Neon · 审定：Claude（首席架构师；负责人 2026-12-04 授权决定开发方向）· 执行：Neon · 审查：Claude 或 GPT/Codex（AGENTS.md §3）
+> 版本：v1.0 **已审定（2026-12-10，Claude）** · 起草：Neon · 审定：Claude（首席架构师；负责人 2026-12-04 授权决定开发方向）· 执行：Neon · 审查：Claude 或 GPT/Codex（AGENTS.md §3）
 > 输入：`ROADMAP.md` 的 Phase 4 条目与 Phase 4 DoD、`DECISIONS.md`、`docs/rfc/0010-animation-api.md`、`docs/ui/01-ui-object-model.md` §11、`docs/layout/02-compiler-pipeline.md` §7、`docs/multimedia/01-time-and-clocks.md`、`03-media.md`、`04-game2d-and-rhythm.md`、`docs/validation/01-reference-apps.md` §1–§3、`docs/poc/01-poc-plan.md`（PoC-8、PoC-9）、`docs/adr/0004-platform-sdl3-then-native.md`（决策 7）、`docs/adr/0008-media-backends.md`。
 > 使用方式与 Phase 1–3 任务书相同：审定后同步任务表至 `TASKS.md`，按编号领取，开始前将状态改为 `in progress (<名字>, 日期)`；完成后附 PR 与验收清单。**验收标准中的每一条都必须可由 CI 或脚本复现**，人工/硬件验收项单独标注。**所有 RFC 在状态转为 `Accepted` 之前不写实现代码；所有新增运行时依赖在 ADR 获批之前不入库；本任务书不预设或决定任何公共 API 签名。**
 

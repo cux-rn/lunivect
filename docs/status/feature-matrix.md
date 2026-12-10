@@ -3,7 +3,7 @@
 > 规则：只使用 `not started` / `in progress` / `implemented (untested on X)` / `done (CI)` / `blocked (原因)` / `not planned (1.0)`。
 > 代码中返回 `LNV_ERR_NOT_IMPLEMENTED` 的函数必须在文末“未实现登记”表中有一行，`tools/checks/check_repo.py` 第 9 项核对（T1-DOC-01）。
 
-更新：2026-12-10（Phase 3 核心开发已合并至 `main`，截至 PR #120；PR #121 与 PR #122 已审查通过并打 `merge-on-green` 待合并；人工/硬件验收项标为 `blocked (待负责人验收)`）。
+更新：2026-12-10（Phase 3 核心开发与 PR #121 收尾均已合并至 `main`；PR #122 已审查通过并打 `merge-on-green` 待合并；人工/硬件验收项标为 `blocked (待负责人验收)`）。
 - **done (CI)**：在 CI 的 Windows x64（MSVC Debug/Release/ASan、clang-cl）、Linux x64（gcc Release、clang Debug 含 X11/Wayland、ASan+UBSan、TSan）、macOS（`macos-clang-debug`，Metal）与 Android arm64 交叉编译配置中通过。
 - **本机**：Windows 11 x64，MSVC 19.44 与 clang-cl 21 的四种配置。
 - **Android 真机**：小米 14 Pro（SM8650、Adreno 750、Vulkan 1.3、Android 16），NDK r30 构建，在开发机上用 `ctest --preset android-arm64-*` 运行。
@@ -81,7 +81,7 @@
 | UI | Phase 3 扩展控件：`Menu`/`ContextMenu`、`Dialog`、`TabView` 与 Gallery 页 | done（PR #110，CI；级联子菜单、模态焦点陷阱、非模态 Esc 关闭、TabView 与三后端 Golden 通过；逐页签语义节点留 Phase 4） | 3 |
 | UI | 无障碍（Windows UIA） | not started | 4 |
 | Layout | 词法、语法、无损 Green-Red CST、增量解析、格式化与 `specs/layout.ebnf` v1.0 Normative（`Lunivect::LayoutSyntax`，Core-only，T3-LAY-01，RFC-0015） | done（PR #116，CI；`layout.syntax` 333 正例 + 320+ 负例 + 120 步增量等价 + 格式化幂等 + 60 步 OOM 零泄漏、`fuzz_layout_syntax` 与 CI Lua 5.4/5.5.1 `load()` 校验） | 3 |
-| Layout | 语义分析、20 种类型/7 内建/绑定字节码编译器与静态验证器、`.lnvlb` v1 二进制编码/不可信解码（`specs/lnvlb-format.md`）、`layoutc` CLI 与 `schemas/layout.schema.json`（Core-only，T3-LAY-02，RFC-0015） | done（PR #118，CI；全 `LNVL3xxx`–`6xxx` 正反例、14 函数绑定与跨平台 `fmt` `%.14g` 指数规整、`.lnvlb` 往返与安全拒载、`layout.cli.layoutc`、`fuzz_layout_bind`；v1 限制：单条模型路径最多一个动态下标；KI-053 10k 行解析性能与附加校验收尾见 PR #121 `merge-on-green`） | 3 |
+| Layout | 语义分析、20 种类型/7 内建/绑定字节码编译器与静态验证器、`.lnvlb` v1 二进制编码/不可信解码（`specs/lnvlb-format.md`）、`layoutc` CLI 与 `schemas/layout.schema.json`（Core-only，T3-LAY-02，RFC-0015） | done（PR #118、#121，CI；全 `LNVL3xxx`–`6xxx` 正反例、14 函数绑定与跨平台 `fmt` `%.14g` 指数规整、`.lnvlb` 往返与安全拒载、`layout.cli.layoutc`、`fuzz_layout_bind`、KI-053 10k 行解析 16.87 ms ≤ 20 ms 与 `$ref` schema；v1 限制：单条模型路径最多一个动态下标） | 3 |
 | Layout | 运行时加载器（`include/lunivect/layout.h`）、差量热重载与绑定求值器（T3-LAY-03） | done（PR #119，CI；`Lunivect::Layout`、`ui.h` 路径查找/命名处理器与 `LnvStore` `[index]` 路径及 `[` 边界通知、14 函数有界 VM 稳态 0 堆分配、`Repeat`/`when`/`Component`/`Theme`、差量热重载保留 `TextField`/`ScrollView`/焦点及 OOM 多文档保活零 UAF 收敛、`.lnvl == .lnvlb` 离屏逐像素一致、1000 节点 `.lnvlb` Release 实测 1.62–1.65 ms、`examples/layout-demo/` 与 `fuzz_layout_binary`） | 3 |
 | Layout | 语言服务器 `lnvl-ls`（LSP） | not started | 4 |
 | App | `lnv_app_*`/`lnv_window_*`（RFC-0003）：平台 + 一个 GPU 设备、每窗口交换链、09 §2 的单线程循环（帧外等名额 → 采样输入 → 逐窗口渲染）、`ON_DEMAND`/`CONTINUOUS` 与回调请求的动画帧、空闲时无超时睡眠、交换链跟随像素尺寸、回调中销毁窗口、关闭/退出的默认处理、任意线程 `lnv_app_quit`/`lnv_app_wake` | done（PR #16、#41，CI：`app.args`；`conformance.app` 8 项在 Windows、Linux 的 Xvfb/weston 与 macOS（Metal）上通过；本机 Windows 空闲 500 ms 只唤醒 1 次（退出）、0 帧） | 1 |

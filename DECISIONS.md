@@ -260,3 +260,4 @@
   - **OQ-5（冻结时机）**：`specs/layout.ebnf` 标 `Normative` 与 `ADR-0006` 转 `Accepted` 放在 `T3-LAY-01` PR 中随 Lua 5.4/5.5 兼容测试一并提交。
   - **其余定稿**：`.lnvlb` 中 `ENUM`/`FLAGS` 按值名存字符串池索引并实例化时按 `value_names` 重映射；整数溢出报求值错；`uses` 静态链接为自包含 `.lnvlb` 且 `load_binary` 忽略 `desc->fs`。
 - 2026-12-09 · Claude（架构）：**RFC-0015 与 ADR-0006 语法部分 Accepted，`specs/layout.ebnf` 冻结为 v1.0 `Normative`**（PR #112 复审通过 + `T3-LAY-01` 落地）：确认 `.lnvl` v1 语法、无损绿红 CST 与 Lua 5.4/5.5 兼容校验门禁。
+- 2026-12-10 · Claude（架构，按负责人授权）：**审定通过 Phase 4 任务书 `docs/tasks/phase4-taskbook.md`（v1.0，PR #123）**：确立批次 0 先行 `PoC-8`/`PoC-9`、修订 `ADR-0008`（补齐软解回退与 Linux 无 FFmpeg 基线、全 runner 免专利 CI 测试视频与跨图形 API 零拷贝矩阵）、新增 `ADR-0017` 与 `RFC-0016`–`0020`（含 `specs/lnvpak-format.md`），将 Media 视频拆分为 `T4-MED-02/03/04` 并去耦 `ANIM-02`，`T4-G2D-01` 仅依赖 `T4-RFC-03`，`T4-A11Y-01` 首 PR 先验证 Windows CI UIA 客户端测试可行性；`ROADMAP.md` 中 Phase 4S（1.0 稳定化，R-01）与 Opus 外部仓库迁移（R-18）继续保持待定。
