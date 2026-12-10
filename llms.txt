@@ -21,6 +21,7 @@
 - [app](docs/api/reference/app.md): Public C API reference for `app`.
 - [audio](docs/api/reference/audio.md): Public C API reference for `audio`.
 - [core](docs/api/reference/core.md): Public C API reference for `core`.
+- [game2d](docs/api/reference/game2d.md): Public C API reference for `game2d`.
 - [gpu](docs/api/reference/gpu.md): Public C API reference for `gpu`.
 - [image](docs/api/reference/image.md): Public C API reference for `image`.
 - [layout](docs/api/reference/layout.md): Public C API reference for `layout`.

@@ -190,12 +190,57 @@ static void test_dir_exact_names(void)
     (void)remove(path);
 }
 
+static void test_fs_seek(void)
+{
+    char path[256];
+    const LnvFileSystem *nfs = lnv_native_file_system();
+    LnvDirFileSystem dfs;
+    LnvFile *f = NULL;
+    char buf[16];
+    size_t got = 0;
+
+    LNV_REQUIRE(write_temp_file("lnv_test_seek.bin", "0123456789ABCDEF", path, sizeof(path)) != NULL);
+    LNV_REQUIRE(nfs->seek != NULL);
+
+    /* Native file system seek */
+    LNV_CHECK_OK(nfs->open_read(nfs->user, path, &f));
+    LNV_CHECK_OK(nfs->seek(nfs->user, f, 6u));
+    LNV_CHECK_OK(nfs->read(nfs->user, f, buf, 4u, &got));
+    LNV_CHECK(got == 4u && memcmp(buf, "6789", 4u) == 0);
+    /* Seek past EOF must fail without moving current position (still at offset 10) */
+    LNV_CHECK_EQ_INT(nfs->seek(nfs->user, f, 17u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(nfs->read(nfs->user, f, buf, 2u, &got));
+    LNV_CHECK(got == 2u && memcmp(buf, "AB", 2u) == 0);
+    /* Seek to exact EOF is valid and reads 0 bytes */
+    LNV_CHECK_OK(nfs->seek(nfs->user, f, 16u));
+    LNV_CHECK_OK(nfs->read(nfs->user, f, buf, 4u, &got));
+    LNV_CHECK_EQ_U64(got, 0u);
+    /* Seek back to 0 */
+    LNV_CHECK_OK(nfs->seek(nfs->user, f, 0u));
+    LNV_CHECK_OK(nfs->read(nfs->user, f, buf, 3u, &got));
+    LNV_CHECK(got == 3u && memcmp(buf, "012", 3u) == 0);
+    nfs->close(nfs->user, f);
+
+    /* Directory-rooted file system seek */
+    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "."));
+    LNV_REQUIRE(dfs.iface.seek != NULL);
+    LNV_CHECK_OK(dfs.iface.open_read(dfs.iface.user, "lnv_test_seek.bin", &f));
+    LNV_CHECK_OK(dfs.iface.seek(dfs.iface.user, f, 10u));
+    LNV_CHECK_OK(dfs.iface.read(dfs.iface.user, f, buf, 6u, &got));
+    LNV_CHECK(got == 6u && memcmp(buf, "ABCDEF", 6u) == 0);
+    LNV_CHECK_EQ_INT(dfs.iface.seek(dfs.iface.user, f, 99u), LNV_ERR_INVALID_ARGUMENT);
+    dfs.iface.close(dfs.iface.user, f);
+
+    (void)remove(path);
+}
+
 LNV_TEST_SUITE(fs) = {
     {"fs.path_normalize", test_path_normalize},
     {"fs.read_all", test_read_all},
     {"fs.dir_file_system", test_dir_file_system},
     {"fs.file_view", test_file_view},
     {"fs.dir_exact_names", test_dir_exact_names},
+    {"fs.seek", test_fs_seek},
 };
 LNV_TEST_SUITE_COUNT(fs);
 
