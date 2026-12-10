@@ -4,7 +4,7 @@
 
 | 项 | 状态 |
 |---|---|
-| 当前阶段 | **Phase 1、Phase 2、Phase 3 核心开发任务均已合并至 `main` 且 CI 全绿**（最后合并：PR #120；遗留收尾 PR #121 与 `T3-AI-02` PR #122 已审查通过并打 `merge-on-green`，待 CI 自动合并）。人工/硬件验收项标记为 `blocked (待负责人验收)`。**Phase 4 任务书草稿**已起草：`docs/tasks/phase4-taskbook.md`（待 Claude 审定）。`ROADMAP.md` 中“Phase 4 后是否插入 Phase 4S（1.0 稳定化）”的 R-01 仍为**待定** |
+| 当前阶段 | **Phase 1、Phase 2、Phase 3 核心开发任务均已合并至 `main` 且 CI 全绿**（含 KI-053 收尾 PR #121；`T3-AI-02` PR #122 已审查通过并打 `merge-on-green`，待 CI 自动合并）。人工/硬件验收项标记为 `blocked (待负责人验收)`。**Phase 4 任务书已审定（v1.0，PR #123）**：`docs/tasks/phase4-taskbook.md`，批次 0（`PoC-8`/`PoC-9`、ADR/RFC）已启动。`ROADMAP.md` 中“Phase 4 后是否插入 Phase 4S（1.0 稳定化）”的 R-01 仍为**待定** |
 | 仓库 | <https://github.com/cux-rn/lunivect>，2026-12-04 起公开（负责人决定）；外部贡献者的 fork PR 运行工作流需要批准，也不自动合并 |
 | 已合并模块 | **Core**、**Image**（Wuffs PNG/JPEG）、**Platform**（SDL3 + Host + Windows 自定义标题栏子类）、**GPU**（RHI 公共层 + D3D11 + Vulkan + Metal，含嵌入、设备丢失恢复、2D 纹理数组、GPU 计时）、**Render2D**（图元/路径/裁剪/图层/自定义着色器/灰度与彩色字形）、**Text**（FreeType + HarfBuzz `hb-ot` + SheenBidi + libunibreak，含 COLRv1/COLRv0/CBDT/sbix 彩色字形）、**Animation**（基础：缓动/解析弹簧/OKLab/关键帧/多时钟驱动）、**UI**（核心 + Phase 2 14 个基础控件 + Phase 3 `ListView`/`SplitView`/`Menu`/`Dialog`/`TabView`）、**App**（承载 UI 与自定义标题栏）、**Audio**（miniaudio 低层 + SpeexDSP 1.2.1 + Signalsmith Stretch 1.4.0 + KISS FFT 131.2.0；4 模式/`BITPERFECT`/EQ/限幅/变速变调/频谱/波形/BPM）、**Media**（Layer 1 `dr_libs` + Layer 2 `xiph` 仅解码器 + Layer 3 平台框架 + 自研只读元数据 + `LnvMediaAudioFeeder`，关闭时零链接）、**Layout v1**（`Lunivect::LayoutSyntax` Core-only 词法/语法/语义/绑定字节码/`.lnvlb` + `layoutc` + `Lunivect::Layout` 运行时加载器与差量热重载）。Animation 时间线、Windows UIA 无障碍、`lnvl-ls` LSP、Media 视频部分、Game2D、Render3D 等 `not started` |
 | 工具 | `tools/shaderc`（DXBC/SPIR-V/MSL + Render2D 自定义着色器）、`tools/metagen`（控件表/Schema/文档/`SKILL.md`/`llms.txt`）、`tools/layoutc`（`check`/`build`/`fmt`）、Golden 框架（D3D11/Vulkan/Metal 三后端）、`tools/deps`、`tools/amalgamate`、`tools/checks/check_repo.py`（含 `NOT_IMPLEMENTED` 登记与冲突标记守卫）、`tools/docs/api_reference.py`、`tools/brand/export.py`、`tools/bench`（含 Phase 1–3 基准套件与 Linux 采集）、Android 设备运行器、CI 全绿自动合并 |
@@ -20,7 +20,7 @@
 | Audio 核心与 DSP（`02-audio.md` §10）：实时安全零违规、100 次设备插拔、变速时钟误差 < 10 ms、离线 `BITPERFECT` | `done (CI)`（PR #114、#115） | 硬件 `BITPERFECT` 回采与变速变调盲听为 `blocked (待负责人验收)` |
 | Media 音频解码（Layer 1–3）、元数据解析、9 项 libFuzzer 60 s 冒烟与 `LNV_ENABLE_MEDIA=OFF` 零链接 | `done (CI)`（PR #117） | Windows/Linux/macOS 三桌面零链接与反证门禁已接入 CI |
 | Phase 3 五类扩展控件（`ListView`、`SplitView`、`Menu`/`ContextMenu`、`Dialog`、`TabView`）+ Gallery 页 + 三后端 Golden + 100 万行虚拟列表 | `done (CI)`（PR #107、#110） | `B-LIST-1M` 已合入基准报告（PR #120） |
-| Layout v1 文法冻结（`specs/layout.ebnf` Normative）、`layoutc`、`.lnvlb` 规范与加载器、热重载与 fuzz | `done (CI)`（PR #116、#118、#119） | KI-053（10k 行解析 ≤ 20 ms）与附加校验收尾在 PR #121（`merge-on-green` 待合并） |
+| Layout v1 文法冻结（`specs/layout.ebnf` Normative）、`layoutc`、`.lnvlb` 规范与加载器、热重载与 fuzz | `done (CI)`（PR #116、#118、#119、#121） | KI-053（10k 行解析 16.87 ms ≤ 20 ms）、LNVL4004 与 `.lnvlb` 结构校验收尾已随 PR #121 合入 `main` |
 | 仓库内播放器验证应用 `apps/player-demo` 与 Phase 3 基准套件（`B-LIST-1M`/`B-LAYOUT-PARSE`/`B-AUDIO-DSP`） | `done (CI)`（PR #120） | D3D11/Vulkan/Metal 三后端 Golden 与功能/冒烟测试全绿；`player-demo` 体验验收与 Opus 独立项目迁移为 `blocked (待负责人验收)` |
 | `SKILL.md` v1 与 30 任务 AI 评测集（`T3-AI-02`） | `review`（PR #122，`merge-on-green` 待合并） | 已通过审查并打标签，CI 全绿后自动合并；外部付费多模型清单与额度待负责人决定 |
 

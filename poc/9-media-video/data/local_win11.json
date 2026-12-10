@@ -1,0 +1,20 @@
+{
+  "poc": "PoC-9",
+  "codecs": [
+    {"name": "H.264", "sw_dec": 1, "hw_dec": 0, "sw_enc": 1, "hw_enc": 1, "sw_dec_names": ["Microsoft H264 Video Decoder MFT"], "hw_dec_names": []},
+    {"name": "HEVC", "sw_dec": 1, "hw_dec": 0, "sw_enc": 1, "hw_enc": 1, "sw_dec_names": ["HEVCVideoExtension"], "hw_dec_names": []},
+    {"name": "VP9", "sw_dec": 1, "hw_dec": 0, "sw_enc": 1, "hw_enc": 0, "sw_dec_names": ["VP9VideoExtensionDecoder"], "hw_dec_names": []},
+    {"name": "AV1", "sw_dec": 1, "hw_dec": 0, "sw_enc": 0, "hw_enc": 1, "sw_dec_names": ["AV1VideoExtension"], "hw_dec_names": []},
+    {"name": "MJPEG", "sw_dec": 1, "hw_dec": 1, "sw_enc": 0, "hw_enc": 0, "sw_dec_names": ["MJPEG Decoder MFT"], "hw_dec_names": ["NVIDIA MJPEG Video Decoder MFT"]},
+    {"name": "WMV3", "sw_dec": 1, "hw_dec": 0, "sw_enc": 1, "hw_enc": 0, "sw_dec_names": ["WMVideo Decoder MFT"], "hw_dec_names": []},
+    {"name": "MP4V", "sw_dec": 1, "hw_dec": 0, "sw_enc": 0, "hw_enc": 0, "sw_dec_names": ["Mpeg4s Decoder MFT"], "hw_dec_names": []}
+  ],
+  "synth": {"ok": true, "codec": "H.264", "hr": "0x00000000", "frames": 120, "bytes": 21359, "encode_ms": 1016.009},
+  "decode_runs": [
+    {"label": "hw_d3d11_mgr", "adapter": "NVIDIA GeForce RTX 4070 Laptop GPU", "ok": true, "hr": "0x00000000", "frame_path": "gpu_copy_subresource_zero_cpu", "tex_array_size": 9, "tex_bind_flags": "0x600", "frames_decoded": 120, "color_ok": true, "max_color_err": 2, "open_first_frame_ms": {"p50": 5.048, "p95": 6.021, "max": 49.315, "n": 10}, "per_frame_ms": {"p50": 0.129, "p95": 3.182, "max": 14.221, "n": 120}, "seek_ok": true, "seek_ms": {"p50": 15.653, "p95": 31.610, "max": 32.893}, "max_seek_pts_err_ms": 0.006},
+    {"label": "hw_sw_fallback", "adapter": "NVIDIA GeForce RTX 4070 Laptop GPU", "ok": true, "hr": "0x00000000", "frame_path": "cpu_sw_upload", "tex_array_size": 0, "tex_bind_flags": "0x0", "frames_decoded": 120, "color_ok": true, "max_color_err": 2, "open_first_frame_ms": {"p50": 10.266, "p95": 11.388, "max": 13.376, "n": 10}, "per_frame_ms": {"p50": 0.380, "p95": 0.653, "max": 8.446, "n": 120}, "seek_ok": true, "seek_ms": {"p50": 20.729, "p95": 36.242, "max": 37.767}, "max_seek_pts_err_ms": 0.006},
+    {"label": "warp_d3d11_mgr", "adapter": "Microsoft Basic Render Driver", "ok": true, "hr": "0x00000000", "frame_path": "gpu_copy_subresource_zero_cpu", "tex_array_size": 1, "tex_bind_flags": "0x400", "frames_decoded": 120, "color_ok": true, "max_color_err": 2, "open_first_frame_ms": {"p50": 10.322, "p95": 11.056, "max": 11.655, "n": 10}, "per_frame_ms": {"p50": 0.211, "p95": 4.880, "max": 9.190, "n": 120}, "seek_ok": true, "seek_ms": {"p50": 22.171, "p95": 39.736, "max": 39.741}, "max_seek_pts_err_ms": 0.006},
+    {"label": "warp_sw_fallback", "adapter": "Microsoft Basic Render Driver", "ok": true, "hr": "0x00000000", "frame_path": "cpu_sw_upload", "tex_array_size": 0, "tex_bind_flags": "0x0", "frames_decoded": 120, "color_ok": true, "max_color_err": 2, "open_first_frame_ms": {"p50": 10.268, "p95": 10.609, "max": 11.454, "n": 10}, "per_frame_ms": {"p50": 1.010, "p95": 1.331, "max": 8.468, "n": 120}, "seek_ok": true, "seek_ms": {"p50": 20.794, "p95": 35.814, "max": 38.226}, "max_seek_pts_err_ms": 0.006}
+  ],
+  "device_loss_recovery": {"supported": true, "loss_detected": true, "loss_hr": "0x887A0005", "recovered": true, "post_recovery_color_ok": true, "pre_frames": 15, "post_frames": 15, "recovery_ms": 48.632}
+}
