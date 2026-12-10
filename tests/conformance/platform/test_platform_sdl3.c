@@ -1136,6 +1136,13 @@ static void test_raw_input_conformance(void)
         LNV_CHECK((evs[0].flags & LNV_RAW_INPUT_EVENT_PRESSED) != 0u);
         LNV_CHECK_EQ_INT(evs[1].scancode, LNV_SCANCODE_A);
         LNV_CHECK((evs[1].flags & LNV_RAW_INPUT_EVENT_PRESSED) == 0u);
+        memset(&st, 0, sizeof(st));
+        st.size = (uint32_t)sizeof(st);
+        LNV_CHECK_OK(lnv_platform_raw_input_stats(f.p, &st));
+        LNV_CHECK(st.active);
+        LNV_CHECK_EQ_INT(st.time_source, LNV_RAW_INPUT_TIME_PLATFORM_EVENT);
+        LNV_CHECK(st.received_count >= 2u);
+        LNV_CHECK_EQ_INT(st.dropped_count, 0u);
 #endif
     }
     lnv_platform_raw_input_disable(f.p);
