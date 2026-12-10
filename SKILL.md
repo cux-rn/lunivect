@@ -994,7 +994,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | Module | Headers | Functions | Types |
 |---|---|---|---|
 | `animation` | `lunivect/animation.h` | 59 | 40 |
-| `app` | `lunivect/app.h` | 24 | 9 |
+| `app` | `lunivect/app.h` | 28 | 10 |
 | `audio` | `lunivect/audio.h` | 46 | 31 |
 | `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h` | 230 | 89 |
 | `game2d` | `lunivect/game2d.h` | 81 | 35 |
@@ -1002,7 +1002,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `image` | `lunivect/image.h` | 5 | 6 |
 | `layout` | `lunivect/layout.h` | 15 | 8 |
 | `media` | `lunivect/media.h` | 22 | 28 |
-| `platform` | `lunivect/platform.h` | 35 | 16 |
+| `platform` | `lunivect/platform.h` | 36 | 17 |
 | `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 42 | 17 |
 | `text` | `lunivect/text.h` | 30 | 35 |
 | `ui` | `lunivect/ui.h`, `lunivect/ui_widgets.h` | 162 | 78 |

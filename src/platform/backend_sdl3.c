@@ -567,6 +567,12 @@ static LRESULT CALLBACK lnv_sdl_win32_subclass_proc_(HWND hwnd, UINT msg, WPARAM
     LnvPlatformWindow *w = (LnvPlatformWindow *)dwRefData;
     LnvSdlWindow_ *sw = (w != NULL) ? lnv_sdl_win_(w) : NULL;
     LNV_UNUSED(uIdSubclass);
+    /* RFC-0017 §4.1: Windows UIA root provider hook (UiaRootObjectId == -25). */
+    if (msg == WM_GETOBJECT && w != NULL && w->a11y_get_object_fn != NULL &&
+        (LONG)lParam == (LONG)-25) {
+        intptr_t lr = w->a11y_get_object_fn(w->a11y_get_object_user, w->id, (uintptr_t)wParam, (intptr_t)lParam);
+        if (lr != 0) return (LRESULT)lr;
+    }
     if (sw != NULL && sw->custom_chrome) {
         switch (msg) {
         case WM_NCCALCSIZE:
@@ -1143,6 +1149,34 @@ static bool lnv_sdl_window_is_maximized(const LnvPlatform *p, const LnvPlatformW
     return (SDL_GetWindowFlags(lnv_sdl_win_(w)->win) & SDL_WINDOW_MAXIMIZED) != 0u;
 }
 
+static LnvResult lnv_sdl_set_a11y_get_object(LnvPlatform *p, LnvPlatformWindow *w,
+                                             LnvPlatformA11yGetObjectFn fn, void *user)
+{
+#if defined(_WIN32)
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    if (sw == NULL || sw->hwnd == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_set_a11y_get_object: Win32 HWND unavailable");
+    }
+    if (fn != NULL && !sw->win32_subclass) {
+        if (!SetWindowSubclass(sw->hwnd, lnv_sdl_win32_subclass_proc_, 1u, (DWORD_PTR)w)) {
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_window_set_a11y_get_object: SetWindowSubclass failed");
+        }
+        sw->win32_subclass = true;
+    }
+    w->a11y_get_object_fn = fn;
+    w->a11y_get_object_user = fn != NULL ? user : NULL;
+    return LNV_OK;
+#else
+    LNV_UNUSED(w);
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_window_set_a11y_get_object: supported only on Windows");
+#endif
+}
+
 static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     "sdl3",
     lnv_sdl_destroy,
@@ -1169,6 +1203,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_window_maximize,
     lnv_sdl_window_restore,
     lnv_sdl_window_is_maximized,
+    lnv_sdl_set_a11y_get_object,
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
