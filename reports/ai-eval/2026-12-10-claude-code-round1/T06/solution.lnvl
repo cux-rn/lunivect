@@ -1,0 +1,68 @@
+--! lnvl 1
+{ ScrollView;
+    id = "settingsScroll";
+    width = "100%";
+    height = "100%";
+
+    { Column;
+        id = "settingsColumn";
+        width = "100%";
+        padding = 20;
+        gap = 14;
+
+        { Text;
+            id = "settingsHeading";
+            text = "Playback & Quality";
+            fontSize = 18;
+            fontWeight = 700;
+        };
+        { Switch;
+            id = "autoPlaySwitch";
+            text = "Auto-play next track";
+            checked = bind { "prefs.autoPlay", mode = "twoway" };
+            onChange = "onToggleAutoPlay";
+        };
+        { Row;
+            id = "volumeRow";
+            width = "100%";
+            gap = 12;
+            crossAlign = "center";
+
+            { Slider;
+                id = "volumeSlider";
+                width = "fill";
+                min = 0;
+                max = 100;
+                step = 1;
+                value = bind { "prefs.volume", mode = "twoway" };
+            };
+            { Text;
+                id = "volumeLabel";
+                width = 70;
+                text = bind "fmt('{0}%', round(prefs.volume))";
+                fontSize = 12;
+            };
+        };
+        { Column;
+            id = "qualityGroup";
+            width = "100%";
+            gap = 6;
+
+            { Text; id = "qualityLabel"; text = "Streaming quality"; fontWeight = 600; };
+            { RadioButton;
+                id = "radioStandard";
+                text = "Standard (AAC 256k)";
+                groupName = "quality";
+                checked = bind "prefs.quality == 'standard'";
+                onChange = "onQualityStandard";
+            };
+            { RadioButton;
+                id = "radioHiFi";
+                text = "Hi-Fi (FLAC lossless)";
+                groupName = "quality";
+                checked = bind "prefs.quality == 'hifi'";
+                onChange = "onQualityHiFi";
+            };
+        };
+    };
+}

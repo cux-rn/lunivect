@@ -5,7 +5,7 @@
 > - Linux/Vulkan 提前到 Phase 1，Metal 提前到 Phase 2（尽早验证可移植性）；
 > - Opus 需要的控件（虚拟化列表、菜单、对话框、TabView、SplitView）放在 Phase 3；原先为 Studio 前移的 TreeView、PropertyGrid、DockSpace、CodeEditor 随 Studio 改为独立项目，回到 Phase 5（2026-12-06）；
 > - 安全工具（fuzz、sanitizer）从 Phase 1 开始，而不是 Phase 8；
-> - **建议**在 Phase 4 之后插入"1.0 稳定化"（Phase 4S），把 Phase 8 中针对 1.0 范围模块的工作提前，Media/3D/移动端作为 1.x（⚠ 待负责人决定，R-01）。
+> - 在 Phase 4 之后插入"1.0 稳定化"（Phase 4S），把 Phase 8 中针对 1.0 范围模块的工作提前，Media/3D/移动端作为 1.x（负责人 2026-12-10 决定，R-01，见 `DECISIONS.md`）。
 
 ## 总览
 
@@ -17,7 +17,7 @@
 | Phase 2 | Render2D、Text、Animation（基础）、UI 核心与基础控件、Metal 后端、元数据管线、Gallery v1、Android 窗口 PoC | 0.2 | 见下 |
 | Phase 3 | **Opus 路线**（2026-12-06 调整）：Audio（播放、Hi-Fi 直通、变速变调）、Media 的音频部分（解码与元数据）、Opus 所需控件（虚拟化列表、菜单、对话框、TabView、SplitView）、Layout v1 冻结、`layoutc`、`.lnvlb`、热重载；Opus 开始迁移 | 0.3 | 见下 |
 | Phase 4 | Animation 时间线、Windows 无障碍（UIA）、LSP、背景视频（Media 的视频部分）、Game2D、Lunivect Rhythm；Opus 迁移完成 | 0.4 | 见下 |
-| Phase 4S（建议） | 1.0 稳定化：1.0 范围模块 API/ABI 冻结、文档、安全审计、SDK、macOS 升 Tier 1 | **1.0** | 见下 |
+| Phase 4S | 1.0 稳定化：1.0 范围模块 API/ABI 冻结、文档、安全审计、SDK、macOS 升 Tier 1 | **1.0** | 见下 |
 | Phase 5 | 专业控件、Binary Viewer | 1.1 | 见下 |
 | 独立项目 | **Lunivect Studio**（可视化设计器）：不在框架的关键路径上；框架只保证它需要的架构（元数据、Layout 格式、原生预览用的同一套渲染与布局） | — | Layout v1 冻结之后开工 |
 | Phase 6 | Render3D、Scene3D、Viewport3D、Model Viewer；D3D12 决策 | 1.2 | 见下 |

@@ -1,0 +1,22 @@
+--! lnvl 1
+{ Column;
+    id = "taskListRoot";
+    width = 480;
+    padding = 12;
+    gap = 8;
+
+    { Text; id = "taskHeader"; text = bind "fmt('Tasks ({0})', tasks.count)"; fontSize = 16; fontWeight = 700; };
+    { Text; id = "emptyText"; when = bind "tasks.count == 0"; text = "No tasks remaining."; fontSize = 13; };
+    { Repeat;
+        items = bind "tasks";
+        key = "id";
+
+        { Row;
+            width = "100%";
+            gap = 8;
+            crossAlign = "center";
+
+            { Text; text = bind "item.title"; };
+        };
+    };
+}

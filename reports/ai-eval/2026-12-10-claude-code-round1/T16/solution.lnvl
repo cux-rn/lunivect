@@ -1,0 +1,83 @@
+--! lnvl 1
+{ Dialog;
+    id = "exportDialog";
+    title = "Export Mixdown";
+    modal = true;
+    dismissible = true;
+    showCloseButton = true;
+    width = 440;
+    onClose = "onExportClosed";
+
+    { Column;
+        id = "exportBody";
+        width = "100%";
+        padding = 16;
+        gap = 14;
+
+        { Grid;
+            id = "exportGrid";
+            width = "100%";
+            columns = { "130dp", "1*" };
+            rows = { "auto", "auto", "auto" };
+            columnGap = 12;
+            rowGap = 10;
+
+            { Text;
+                id = "outputNameLabel";
+                ["Grid.row"] = 0;
+                ["Grid.column"] = 0;
+                text = "Output File";
+            };
+            { TextField;
+                id = "outputNameInput";
+                ["Grid.row"] = 0;
+                ["Grid.column"] = 1;
+                width = "fill";
+                height = 32;
+                placeholder = "mixdown.flac";
+                text = bind { "export.fileName", mode = "twoway" };
+            };
+
+            { Text;
+                id = "bitrateLabel";
+                ["Grid.row"] = 1;
+                ["Grid.column"] = 0;
+                text = bind "fmt('Bitrate ({0}k)', round(export.kbps))";
+            };
+            { Slider;
+                id = "bitrateSlider";
+                ["Grid.row"] = 1;
+                ["Grid.column"] = 1;
+                width = "fill";
+                min = 64;
+                max = 320;
+                step = 16;
+                value = bind { "export.kbps", mode = "twoway" };
+            };
+
+            { Text;
+                id = "ditherLabel";
+                ["Grid.row"] = 2;
+                ["Grid.column"] = 0;
+                text = "Dither";
+            };
+            { CheckBox;
+                id = "ditherCheck";
+                ["Grid.row"] = 2;
+                ["Grid.column"] = 1;
+                text = "Apply TPDF dither";
+                checked = bind { "export.dither", mode = "twoway" };
+            };
+        };
+
+        { Row;
+            id = "exportActions";
+            width = "100%";
+            mainAlign = "end";
+            gap = 8;
+
+            { Button; id = "cancelExportBtn"; text = "Cancel"; onClick = "onCancelExport"; };
+            { Button; id = "runExportBtn"; text = "Export"; variant = "primary"; onClick = "onRunExport"; };
+        };
+    };
+}
