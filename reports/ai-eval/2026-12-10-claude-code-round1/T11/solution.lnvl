@@ -1,0 +1,67 @@
+--! lnvl 1
+{ SplitView;
+    id = "consoleSplit";
+    width = "100%";
+    height = "100%";
+    orientation = "vertical";
+    splitterThickness = 6;
+    liveResize = true;
+
+    { Column;
+        id = "previewPane";
+        ["SplitView.size"] = "fill";
+        ["SplitView.minSize"] = 220;
+        width = "100%";
+        padding = 12;
+        gap = 10;
+
+        { Text;
+            id = "previewHeading";
+            text = bind "scene.name";
+            fontSize = 18;
+            fontWeight = 700;
+        };
+        { ProgressBar;
+            id = "renderBar";
+            width = "100%";
+            height = 6;
+            min = 0;
+            max = 100;
+            value = bind "scene.progress";
+        };
+    };
+
+    { Column;
+        id = "consolePane";
+        ["SplitView.size"] = 200;
+        ["SplitView.minSize"] = 120;
+        width = "100%";
+        padding = 10;
+        gap = 8;
+
+        { Row;
+            id = "consoleToolbar";
+            width = "100%";
+            gap = 8;
+            crossAlign = "center";
+
+            { TextField;
+                id = "logFilter";
+                width = "fill";
+                height = 28;
+                placeholder = "Filter log entries...";
+                text = bind { "console.filter", mode = "twoway" };
+            };
+            { Button;
+                id = "clearLogBtn";
+                text = "Clear";
+                onClick = "onClearLog";
+            };
+        };
+        { Text;
+            id = "logSummary";
+            text = bind "fmt('{0} entries', console.count)";
+            fontSize = 12;
+        };
+    };
+}

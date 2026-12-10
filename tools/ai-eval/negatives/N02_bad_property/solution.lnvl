@@ -1,0 +1,2 @@
+--! lnvl 1
+{ Column; id = "ticketForm"; widht = 480; { Text; text = "Typo"; }; }

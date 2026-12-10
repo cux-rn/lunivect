@@ -1,0 +1,12 @@
+--! lnvl 1
+{ Column;
+    id = "deckRoot";
+    width = 540;
+    { Row;
+        { Button; id = "prevBtn"; text = "Prev"; onClick = "onPrev"; };
+        { Button; id = "playBtn"; text = "Play"; onClick = "onPlayPause"; };
+        { Button; id = "stopBtn"; text = "Stop"; onClick = "onStop"; };
+        { Text; id = "clockLabel"; text = bind "fmt('{0} / {1}', deck.elapsed, deck.total)"; };
+    };
+    { Slider; id = "seekSlider"; width = "100%"; min = 0; max = 100; value = bind "deck.progress"; };
+}

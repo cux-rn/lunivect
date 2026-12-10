@@ -1,0 +1,11 @@
+--! lnvl 1
+{ Column;
+    id = "notesRoot";
+    width = 480;
+    padding = 12;
+    gap = 14;
+
+    { Text; id = "heading"; text = "Notes v2"; fontSize = 18; fontWeight = 700; };
+    { Text; id = "subHeading"; text = "Live Patched"; fontSize = 13; };
+    { TextField; id = "noteInput"; width = "100%"; height = 36; placeholder = "Write a note..."; };
+}
