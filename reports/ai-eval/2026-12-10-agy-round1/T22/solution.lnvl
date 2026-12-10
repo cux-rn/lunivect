@@ -1,0 +1,55 @@
+--! lnvl 1
+{ Library;
+    { StyleSheet;
+        rules = {
+            ["Panel.deviceTile"] = {
+                padding = 12;
+                cornerRadius = 8;
+                background = theme "color.surface";
+                transition = { duration = "150ms", easing = "easeOut" };
+            };
+            ["Panel.deviceTile:hover"] = {
+                opacity = 0.9;
+            };
+            ["Text.statusBadge"] = {
+                fontSize = 12;
+                fontWeight = 600;
+            };
+        };
+    };
+
+    { Component;
+        name = "StatusBadge";
+        params = {
+            badge = "String";
+        };
+        { Text; class = "statusBadge"; text = param "badge"; };
+    };
+
+    { Component;
+        name = "DeviceTile";
+        params = {
+            deviceName = "String";
+            badge = { type = "String", default = "Active" };
+        };
+        { Panel;
+            class = "deviceTile";
+            width = "100%";
+
+            { Column;
+                width = "100%";
+                gap = 8;
+
+                { Row;
+                    width = "100%";
+                    gap = 8;
+                    crossAlign = "center";
+
+                    { Text; text = param "deviceName"; fontWeight = 700; };
+                    { StatusBadge; badge = param "badge"; };
+                };
+                { Slot; };
+            };
+        };
+    };
+}

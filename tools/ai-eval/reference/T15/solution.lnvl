@@ -1,0 +1,30 @@
+--! lnvl 1
+{ SplitView;
+    id = "libSplit";
+    width = "100%";
+    height = "100%";
+    orientation = "horizontal";
+
+    { Column;
+        id = "leftPane";
+        ["SplitView.size"] = 320;
+        ["SplitView.minSize"] = 200;
+        height = "100%";
+        padding = 10;
+        gap = 8;
+
+        { TextField; id = "filterBox"; width = "100%"; height = 34; placeholder = "Filter..."; text = bind { "lib.query", mode = "twoway" }; };
+        { Text; id = "countLabel"; text = bind "fmt('{0} / {1} tracks', lib.filtered, lib.total)"; fontSize = 12; };
+        { ListView; id = "libList"; width = "100%"; height = "fill"; orientation = "vertical"; itemExtent = 32; selectionMode = "single"; };
+    };
+
+    { Column;
+        id = "rightPane";
+        ["SplitView.size"] = "fill";
+        ["SplitView.minSize"] = 300;
+        height = "100%";
+        padding = 16;
+        gap = 8;
+        { Text; id = "selTitle"; text = bind "lib.currentTitle"; fontSize = 18; fontWeight = 700; };
+    };
+}

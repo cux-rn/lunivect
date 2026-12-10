@@ -1,0 +1,41 @@
+--! lnvl 1
+{ TabView;
+    id = "diagTabs";
+    width = "100%";
+    height = "100%";
+    tabPlacement = "bottom";
+    selectedIndex = 1;
+
+    { Column;
+        id = "overviewTab";
+        ["TabView.title"] = "Overview";
+        padding = 16;
+        gap = 8;
+        { Text; text = "Audio Engine Overview"; fontWeight = 700; };
+    };
+
+    { Column;
+        id = "diagTab";
+        ["TabView.title"] = "Diagnostics";
+        width = "100%";
+        padding = 16;
+        gap = 12;
+
+        { Row;
+            width = "100%";
+            gap = 16;
+            crossAlign = "center";
+            { Switch; id = "traceSwitch"; text = "Capture ring trace"; checked = bind { "diag.tracing", mode = "twoway" }; };
+            { Text; id = "latencyLabel"; text = bind "fmt('{0} ms', round(diag.latencyMs))"; fontWeight = 600; };
+        };
+        { ProgressBar; id = "ringFillBar"; width = "100%"; min = 0; max = 100; value = bind "diag.ringPct"; };
+        { Text; id = "dropsLabel"; text = bind "fmt('Drops: {0}', diag.drops)"; fontSize = 12; };
+    };
+
+    { Column;
+        id = "changelogTab";
+        ["TabView.title"] = "Changelog";
+        padding = 16;
+        { Text; text = "Phase 3 Diagnostics"; };
+    };
+}

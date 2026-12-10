@@ -126,9 +126,11 @@ Phase 4 引入四个涉及潜在第三方依赖边界的子领域，需在 `T4-L
 按上述全部推荐方案（1A + 2A + 3A + 4A）：
 - **新增运行时第三方依赖**：**0 个**（Phase 4 唯一新增运行时第三方依赖仍只有 `ADR-0008` 审定的 `dav1d 1.5.5`）；
 - **新增开发期工具第三方依赖**：**0 个**；
-- **`tools/checks/modules.json` 新增边**：本 ADR 不新增任何依赖边（`Lunivect::Game2D` 依赖边及 Core 增补 `lnv_crc32c` 归 `RFC-0020` 审定，Game2D 不依赖 Layout；`tools/lnvl-ls/` 仅依赖 `Lunivect::LayoutSyntax` → `Lunivect::Core`）；
-- **二进制体积预算（`01-budget.md`）**：对默认 GUI 核心库体积增量为 **0 字节**；
-- **安全性与模糊测试**：新增三处自研解析器（`lnvl-ls` JSON-RPC 帧与 JSON、Media SRT/WebVTT 字幕、Game2D `.lnvpak` 读取器）全部强制配置硬上限与独立 libFuzzer 目标（`fuzz_lnvl_lsp`、`fuzz_media_subtitle`、`fuzz_lnvpak`）。
+- **`tools/checks/modules.json` 新增边（随 `RFC-0020` 审定补充，2026-12-10）**：
+  - **Game2D → Image（可选，`"optional": ["audio", "image"]`）**：与既有 `text` 模块的 `"optional": ["image"]` 完全对称。理由：`LnvG2dAssets` 需要在后台工作线程中直接从 `LnvFileSystem` / `.lnvpak` 异步解码 PNG/JPEG 纹理并在属主线程上传为 `LnvRender2DImage`；同时保持编译期可选，关闭 `LNV_ENABLE_IMAGE=OFF` 时 `Game2D` 仍可独立编译且不链接 `Lunivect::Image`；
+  - `LnvPak` 与 `LnvPakBuilder` 归入 `Lunivect::Core`（`include/lunivect/core/pak.h`，仅依赖 Core 自有的 `LnvFileSystem` 与 `lnv_crc32c`，不增加任何模块边，使纯 UI 应用也可挂载 `.lnvpak` 而无需链接 `Game2D`）；`Game2D` 不依赖 `Layout`；`tools/lnvl-ls/` 仅依赖 `Lunivect::LayoutSyntax` → `Lunivect::Core`；
+- **二进制体积预算（`01-budget.md`）**：新增第三方依赖体积为 **0 字节**（Core 新增自研 `lnv_crc32c` 与精简 `.lnvpak` 只读/打包实现，无外部依赖）；
+- **安全性与模糊测试**：新增三处自研解析器（`lnvl-ls` JSON-RPC 帧与 JSON、Media SRT/WebVTT 字幕、Core `.lnvpak` 读取器）全部强制配置硬上限与独立 libFuzzer 目标（`fuzz_lnvl_lsp`、`fuzz_media_subtitle`、`fuzz_lnvpak`）。
 
 ---
 
