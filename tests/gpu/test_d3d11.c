@@ -952,6 +952,86 @@ static void test_d3d11_yuv_plane_and_mt(void)
     }
 }
 
+/* KI-058: D3D11 frame fence wait must not stall on 15.6 ms Sleep(1) ticks and must survive recovery. */
+static void test_d3d11_frame_wait_latency(void)
+{
+    RenderFx f;
+    LnvGpuTexture rt = {0};
+    LnvGpuTextureDesc td;
+    int64_t waits[20];
+    int i, j;
+
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_D3D11));
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 1024u;
+    td.height = 1024u;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &rt) == LNV_OK);
+
+    /* Warm up 2 frames, then time 20 submit + wait_idle cycles. */
+    for (i = -2; i < 20; ++i) {
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment att;
+        LnvGpuRenderPassDesc rp;
+        int64_t t0;
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        memset(&att, 0, sizeof(att));
+        att.texture = rt;
+        att.load = LNV_GPU_LOAD_CLEAR;
+        att.store = LNV_GPU_STORE_STORE;
+        att.clear[0] = (float)(i & 15) / 15.0f;
+        att.clear[3] = 1.0f;
+        rp.color = &att;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_REQUIRE(lnv_gpu_submit(f.dev, cmd) == LNV_OK);
+        t0 = lnv_time_now_ns();
+        LNV_REQUIRE(lnv_gpu_end_frame(f.dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(f.dev) == LNV_OK);
+        if (i >= 0) {
+            waits[i] = lnv_time_now_ns() - t0;
+        }
+    }
+    for (i = 1; i < 20; ++i) {
+        int64_t v = waits[i];
+        for (j = i - 1; j >= 0 && waits[j] > v; --j) waits[j + 1] = waits[j];
+        waits[j + 1] = v;
+    }
+    /* Median wait must stay well below the 15.6 ms Windows default timer tick (< 8 ms). */
+    LNV_CHECK(waits[10] < 8 * LNV_NS_PER_MS);
+
+    /* Verify D3D11.4 fence recovers cleanly across device loss and subsequent frames complete. */
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    for (i = 0; i < 5; ++i) {
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment att;
+        LnvGpuRenderPassDesc rp;
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        memset(&att, 0, sizeof(att));
+        att.texture = rt;
+        att.load = LNV_GPU_LOAD_CLEAR;
+        att.store = LNV_GPU_STORE_STORE;
+        rp.color = &att;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_REQUIRE(lnv_gpu_submit(f.dev, cmd) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_end_frame(f.dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(f.dev) == LNV_OK);
+    }
+
+    lnv_gpu_texture_destroy(f.dev, rt);
+    render_fx_destroy(&f, __LINE__);
+}
+
 LNV_TEST_SUITE(gpu_d3d11) = {
     {"gpu.d3d11.device", test_d3d11_device},
     {"gpu.d3d11.swapchain", test_d3d11_swapchain},
@@ -960,5 +1040,6 @@ LNV_TEST_SUITE(gpu_d3d11) = {
     {"gpu.d3d11.embed_removed", test_d3d11_embed_removed},
     {"gpu.d3d11.texture_import", test_d3d11_texture_import},
     {"gpu.d3d11.yuv_plane_and_mt", test_d3d11_yuv_plane_and_mt},
+    {"gpu.d3d11.frame_wait_latency", test_d3d11_frame_wait_latency},
 };
 LNV_TEST_SUITE_COUNT(gpu_d3d11);

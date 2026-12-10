@@ -903,7 +903,9 @@ static void mp_worker_thread_fn_(void *user)
         (void)mp_worker_step_once_(p, 1u, LNV_MP_AUDIO_CHUNK_FRAMES, &did_work);
         if (!did_work) {
             lnv_mutex_lock(&p->mtx);
-            if (!p->worker_stop && !p->seek_pending) {
+            /* Re-check queue room under lock so a broadcast from acquire_frame cannot be lost. */
+            if (!p->worker_stop && !p->seek_pending &&
+                !(p->video_dec != NULL && !p->video_eof && p->video_q_count < p->video_q_cap)) {
                 (void)lnv_cond_wait_timeout(&p->cv_worker, &p->mtx, wait_ns);
             }
             lnv_mutex_unlock(&p->mtx);
