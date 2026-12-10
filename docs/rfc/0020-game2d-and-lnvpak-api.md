@@ -512,6 +512,28 @@ LNV_API uint32_t  lnv_g2d_grid_query_ray(const LnvG2dSpatialGrid *grid, LnvVec2 
 
 ### 七、`.lnvpak` 读写器、异步按场景资源管理与可选 2D 音效池
 
+#### 7.0 Core `LnvFileSystem` 追加可选 `seek` 回调（`include/lunivect/core/fs.h` 增补，1.0 前记录）
+
+为支持大文件（背景视频、4 GiB `.lnvpak` 包及包内条目）通过统一的只读文件系统接口进行随机访问，在 `include/lunivect/core/fs.h` 的 `LnvFileSystem` 结构体末尾追加一个可选回调（不支持随机定位的前向流置为 `NULL`，与 `map` / `unmap` 保持一致）：
+
+```c
+typedef struct LnvFileSystem {
+    LnvResult (*open_read)(void *user, const char *path, LnvFile **out_file);
+    LnvResult (*read)(void *user, LnvFile *file, void *dst, size_t size, size_t *out_read);
+    LnvResult (*size)(void *user, LnvFile *file, uint64_t *out_size);
+    void (*close)(void *user, LnvFile *file);
+    void *user;
+    LnvResult (*map)(void *user, LnvFile *file, const void **out_data, uint64_t *out_size);
+    void (*unmap)(void *user, const void *data, uint64_t size);
+    /* Optional, NULL when unsupported (forward-only stream). Seeks an open file handle to an
+     * absolute byte offset in [0, file_size]. Returns LNV_ERR_INVALID_ARGUMENT if offset > size. */
+    LnvResult (*seek)(void *user, LnvFile *file, uint64_t offset);
+} LnvFileSystem;
+```
+
+- **内置实现**：`lnv_native_file_system()`、`LnvDirFileSystem` 与 `lnv_pak_as_file_system(pak)` **必须**实现 `seek`（`offset == size` 合法且后续 `read` 返回 0 字节；`offset > size` 返回 `LNV_ERR_INVALID_ARGUMENT` 且不改变当前位置）；
+- **统一大包读取**：`lnv_pak_open_fs` 统一通过 `fs->seek` + `fs->read` 实现 4 GiB 资源包的 O(1) 头部/TOC 定位与按需条目读取，无需对原生文件系统做特殊分支；当外部传入无 `seek` 的自定义前向 `LnvFileSystem` 时，若支持 `map` 则走映射，否则按 `LNVPAK_MAX_MEMORY_BYTES` 上限读入内存。
+
 #### 7.1 Core `.lnvpak` 读写器（`include/lunivect/core/pak.h`，严格实现 `specs/lnvpak-format.md`）
 
 ```c
@@ -532,36 +554,43 @@ typedef struct LnvPakEntryInfo {
     uint8_t     asset_kind;
 } LnvPakEntryInfo;
 
-LNV_API LnvResult      lnv_pak_open_fs(LnvContext *ctx, LnvFileSystem *fs, const char *path,
-                                       const LnvPakOpenDesc *desc, LnvPak **out_pak);
-LNV_API LnvResult      lnv_pak_open_memory(LnvContext *ctx, const void *data, size_t size,
-                                           const LnvPakOpenDesc *desc, LnvPak **out_pak);
-LNV_API void           lnv_pak_destroy(LnvPak *pak);
-LNV_API uint32_t       lnv_pak_entry_count(const LnvPak *pak);
-LNV_API LnvResult      lnv_pak_entry_info(const LnvPak *pak, uint32_t index, LnvPakEntryInfo *out_info);
-LNV_API LnvResult      lnv_pak_find(const LnvPak *pak, const char *canonical_path, uint32_t *out_index);
-LNV_API LnvResult      lnv_pak_read_entry(const LnvPak *pak, uint32_t index, void *out_buf, size_t buf_size,
-                                          size_t *out_bytes_read);
-LNV_API LnvFileSystem *lnv_pak_as_file_system(const LnvPak *pak); /* borrowed read-only LnvFileSystem view; NO pre-read on open */
+LNV_API LnvResult            lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *path,
+                                             const LnvPakOpenDesc *desc, LnvPak **out_pak); /* fs == NULL -> native */
+LNV_API LnvResult            lnv_pak_open_memory(LnvContext *ctx, const void *data, size_t size,
+                                                 const LnvPakOpenDesc *desc, LnvPak **out_pak);
+LNV_API void                 lnv_pak_destroy(LnvPak *pak);
+LNV_API uint32_t             lnv_pak_entry_count(const LnvPak *pak);
+LNV_API LnvResult            lnv_pak_entry_info(const LnvPak *pak, uint32_t index, LnvPakEntryInfo *out_info);
+LNV_API LnvResult            lnv_pak_find(const LnvPak *pak, const char *canonical_path, uint32_t *out_index);
+LNV_API LnvResult            lnv_pak_read_entry(const LnvPak *pak, uint32_t index, void *out_buf, size_t buf_size,
+                                                size_t *out_bytes_read);
+LNV_API const LnvFileSystem *lnv_pak_as_file_system(const LnvPak *pak); /* borrowed read-only view; implements seek & map */
 
 /**
  * Query whether a file handle opened from `lnv_pak_as_file_system(pak)` has completed a full
  * sequential CRC32C check (`true` only after reaching EOF sequentially without seeking and matching
- * `data_crc32c`; `false` while mid-stream, after any non-sequential seek, or with SKIP_ENTRY_CRC).
+ * `data_crc32c`; `false` while mid-stream, after any seek, or with SKIP_ENTRY_CRC).
  */
-LNV_API bool           lnv_pak_file_crc_verified(const LnvFile *file);
+LNV_API bool                 lnv_pak_file_crc_verified(const LnvFile *file);
 
-/* Builder for tests, apps/rhythm, and asset packing tools (rejects ASCII case collisions with INVALID_ARGUMENT) */
+/* Builder for tests, apps/rhythm, and asset packing tools (rejects ASCII case collisions with INVALID_ARGUMENT).
+ * Never writes through LnvFileSystem (which is read-only). */
 LNV_API LnvResult lnv_pak_builder_create(LnvContext *ctx, LnvPakBuilder **out_builder);
 LNV_API void      lnv_pak_builder_destroy(LnvPakBuilder *builder);
 LNV_API LnvResult lnv_pak_builder_add_bytes(LnvPakBuilder *builder, const char *canonical_path,
                                             uint8_t asset_kind, const void *data, size_t size);
-LNV_API LnvResult lnv_pak_builder_write_memory(LnvPakBuilder *builder, uint8_t **out_bytes, size_t *out_size);
-LNV_API LnvResult lnv_pak_builder_write_fs(LnvPakBuilder *builder, LnvFileSystem *fs, const char *path);
+/* Writes to a native UTF-8 OS path directly (not via LnvFileSystem). */
+LNV_API LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_path);
+/* Allocates output buffer from `allocator` (NULL = lnv_default_allocator()); caller frees with
+ * lnv_free(allocator, data, size, 1u). */
+LNV_API LnvResult lnv_pak_builder_write_memory(LnvPakBuilder *builder, const LnvAllocator *allocator,
+                                               uint8_t **out_data, size_t *out_size);
 ```
 
-- **条目 CRC 校验语义（`specs/lnvpak-format.md` §6）**：
-  - `lnv_pak_as_file_system` 的 `open_read` **绝不预读整个条目**（避免百 MB 背景视频打开卡顿）；顺序读取期间逐块累加 `lnv_crc32c_update`，到达条目末尾时校验并在不匹配时于最后一次 `read` 返回 `LNV_ERR_INVALID_DATA`；一旦发生非顺序 `seek`，立即停止增量校验并使 `lnv_pak_file_crc_verified(file)` 返回 `false`；
+- **条目读取、`seek`、`map` 与 CRC 校验语义（`specs/lnvpak-format.md` §6）**：
+  - `lnv_pak_as_file_system` 的 `open_read` **绝不预读整个条目**（避免百 MB 背景视频打开卡顿）；顺序读取期间逐块累加 `lnv_crc32c_update`，到达条目末尾时校验并在不匹配时于最后一次 `read` 返回 `LNV_ERR_INVALID_DATA`；
+  - **随机访问（`seek`）**：`lnv_pak_as_file_system(pak)` 实现 `LnvFileSystem::seek`。句柄一旦调用 `seek`，立即停止增量 CRC 校验并标记 `crc_verified = false`（经 `lnv_pak_file_crc_verified` 查询）；大视频等流式消费者走 `seek` + `read`；
+  - **零拷贝映射（`map` / `unmap`）**：当底层 `LnvPak` 已内存映射（`open_fs` 且底层支持并映射）或位于内存中（`open_memory`）时，`map` 直接返回条目数据区间的只读指针（零拷贝，`unmap` 为空操作，调用方须保证映射视图在 `lnv_pak_destroy(pak)` 之前释放），并在返回前校验整个条目的 `data_crc32c`（不匹配返回 `LNV_ERR_INVALID_DATA`，除非打开时设置了 `LNV_PAK_SKIP_ENTRY_CRC`）；若底层包未映射（仅按需 `seek` + `read`），`map` 返回 `LNV_ERR_UNSUPPORTED`（`lnv_fs_view_open` 自动回退拷贝）；小资源走 `map`；
   - `lnv_pak_read_entry` 整块读入内存并立即校验；条目 CRC 仅用于**损坏检测**，不构成安全边界，所有下游解析器（图片/音频/视频/布局）必须独立抵御恶意输入。
 
 #### 7.2 异步按场景资源管理器（`LnvG2dAssets`）
@@ -576,8 +605,8 @@ typedef uint32_t LnvG2dAssetState;
 #define LNV_G2D_ASSET_READY   1u
 #define LNV_G2D_ASSET_FAILED  2u
 
-LNV_API LnvResult lnv_g2d_assets_create(LnvContext *ctx, LnvRender2D *render2d, LnvFileSystem *fs,
-                                        LnvG2dAssets **out_assets); /* fs may be lnv_pak_as_file_system(pak) */
+LNV_API LnvResult lnv_g2d_assets_create(LnvContext *ctx, LnvRender2D *render2d, const LnvFileSystem *fs,
+                                        LnvG2dAssets **out_assets); /* fs == NULL -> native; may be lnv_pak_as_file_system(pak) */
 LNV_API void      lnv_g2d_assets_destroy(LnvG2dAssets *assets);
 
 /* Async load deduplicated by path; refcount incremented and tagged with `scene_group` (0 = global) */
@@ -620,7 +649,7 @@ LNV_API LnvResult lnv_g2d_sfx_play(LnvG2dSfxPool *pool, LnvG2dSfx sfx, float gai
 2. **固定步长与输入**：60 / 144 / 240 Hz 同一总时长步进确定性一致；死亡螺旋钳位测试；`LnvG2dInput` 帧内多边沿 OS 时间戳全保留、Raw Input 去重开关、`LNV_EVENT_WINDOW_FOCUS_LOST` 合成释放防卡键；
 3. **Camera2D / 碰撞**：`world_to_screen` ↔ `screen_to_world` 旋转/缩放/震动往返误差 `< 1e-4`；AABB/圆/凸多边形 SAT（含边界切触、深度 0、凹/退化多边形拒绝）、射线检测、均匀网格与暴力比对 100% 一致；
 4. **渲染与稳态零分配**：Sprite/九宫格/TileMap/粒子三后端离屏 Golden（D3D11/Vulkan/Metal）；1,000 精灵 + TileMap + 2,000 粒子稳态帧计数分配器断言 0 堆分配；
-5. **`.lnvpak` 与异步资源**：往返打包/读取/CRC 损坏检测/路径穿越拒绝/重复键拒绝/重叠区间拒绝/非 0 压缩返回 `UNSUPPORTED`/按场景组卸载零泄漏、`fuzz_lnvpak` 60 s 冒烟；
+5. **`.lnvpak`、`LnvFileSystem::seek` 与异步资源**：原生 / `LnvDirFileSystem` / `LnvPak` 的 `seek`（含越界拒绝与 EOF 边界）；pak 句柄 `seek` 后停检并置 `crc_verified = false`；pak `map` 零拷贝指针与全条目 CRC 校验（含 `SKIP_ENTRY_CRC` 与未映射包回退 `UNSUPPORTED`）；`write_file` / `write_memory` 往返打包/读取/CRC 损坏检测/路径穿越拒绝/重复键与 ASCII 大小写冲突拒绝/重叠区间拒绝/非 0 压缩返回 `UNSUPPORTED`/按场景组卸载零泄漏、`fuzz_lnvpak` 60 s 冒烟；
 6. **零链接守卫**：`LNV_ENABLE_GAME2D=OFF` 验证零 `Game2D` 符号链接。
 
 ---
@@ -632,6 +661,10 @@ LNV_API LnvResult lnv_g2d_sfx_play(LnvG2dSfxPool *pool, LnvG2dSfx sfx, float gai
 3. **OQ-3（句柄标签段）**：确认 `Game2D` 独占句柄标签段 `0x80–0x8F`（`0x81–0x87`），已登记至 `docs/architecture/07-memory-and-lifetime.md` §1；`LnvPak` 为 Core 不透明指针，不占标签。
 4. **OQ-4（可选 2D 音效池）**：采纳 **方案 A**。在 `#if defined(LNV_HAS_AUDIO)` 下提供 `LnvG2dSfxPool` 供 Rhythm 等零分配复用。
 5. **`.lnvpak` 规范定稿（`specs/lnvpak-format.md` 转 `Normative`）**：
-   - `lnv_pak_as_file_system` 打开条目不预读，顺序读取边读边累加 CRC 并在 EOF 校验（不匹配则末次 `read` 返回 `LNV_ERR_INVALID_DATA`），发生非顺序 `seek` 后停止校验并标记 `crc_verified = false`（`lnv_pak_file_crc_verified`）；条目 CRC 仅用于损坏检测而非安全边界，头与 TOC CRC 打开时强制校验；
+   - `lnv_pak_as_file_system` 打开条目不预读，顺序读取边读边累加 CRC 并在 EOF 校验（不匹配则末次 `read` 返回 `LNV_ERR_INVALID_DATA`），发生 `seek` 后停止校验并标记 `crc_verified = false`（`lnv_pak_file_crc_verified`）；条目 CRC 仅用于损坏检测而非安全边界，头与 TOC CRC 打开时强制校验；
    - 路径按原始 UTF-8 字节区分大小写、不做 Unicode 规范化，打包器对仅 ASCII 大小写不同的路径返回 `LNV_ERR_INVALID_ARGUMENT`；
    - `path_pool_offset` 必须严格等于 `toc_offset + entry_count * 48`。
+6. **§7.0 / §7.1 修订（2026-12-10，Claude；实现前对照 `core/fs.h` 发现的三处接口冲突定案）**：
+   - **打包器写文件**：取消通过只读 `LnvFileSystem` 写入的 `write_fs`，改为 `lnv_pak_builder_write_file(builder, native_path)` 与 `lnv_pak_builder_write_memory(builder, allocator, &out_data, &out_size)`；
+   - **通用随机访问（方案 B）**：在 `include/lunivect/core/fs.h` 的 `LnvFileSystem` 末尾追加可选回调 `LnvResult (*seek)(void *user, LnvFile *file, uint64_t offset)`（不支持时为 `NULL`，1.0 前 Core 公共结构追加改动并记入 `DECISIONS.md`）；原生文件系统、`LnvDirFileSystem` 与 `lnv_pak_as_file_system(pak)` 均实现 `seek`；pak 句柄一旦 `seek` 立即停止 CRC 校验并标记 `crc_verified = false`；pak 文件系统同时实现 `map`（底层已映射或在内存时零拷贝返回条目指针并校验全条目 CRC，除非设置 `SKIP_ENTRY_CRC`；小资源走 `map`，大视频走 `seek` + `read`）；
+   - **常量性**：`lnv_pak_open_fs`、`lnv_pak_as_file_system`、`lnv_g2d_assets_create` 统一使用 `const LnvFileSystem *`（`fs == NULL` 表示原生文件系统）；4 GiB 资源包统一走 `fs->seek`，无需对原生文件系统特殊处理。

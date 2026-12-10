@@ -13,6 +13,7 @@
 #if defined(LNV_MEDIA_HAS_AV1)
 
 #include <dav1d/dav1d.h>
+#include <errno.h>
 
 static uint32_t lnv_dav1d_cpu_cores_(void)
 {
@@ -167,6 +168,10 @@ static LnvResult lnv_dav1d_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoF
             dav1d_picture_unref(&pic);
             return fr;
         }
+        if (dres == DAV1D_ERR(ERANGE)) {
+            return lnv_context_fail(dec->ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                    "media/dav1d: decoded frame exceeds pixel limit");
+        }
         if (dres != DAV1D_ERR(EAGAIN)) {
             return lnv_context_fail(dec->ctx, LNV_ERR_INVALID_DATA, "media/dav1d: dav1d_get_picture error %d", dres);
         }
@@ -204,6 +209,10 @@ static LnvResult lnv_dav1d_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoF
             } else if (dres == DAV1D_ERR(EAGAIN)) {
                 /* Output queue full: unref and pull a picture on next iteration (re-read same sample). */
                 dav1d_data_unref(&ddata);
+            } else if (dres == DAV1D_ERR(ERANGE)) {
+                dav1d_data_unref(&ddata);
+                return lnv_context_fail(dec->ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                        "media/dav1d: frame exceeds pixel limit");
             } else {
                 dav1d_data_unref(&ddata);
                 return lnv_context_fail(dec->ctx, LNV_ERR_INVALID_DATA,
@@ -333,9 +342,12 @@ LnvResult lnv_media_dav1d_create_(LnvMediaVideoDecoder *dec, uint32_t max_thread
         if (n_threads > cap_t) n_threads = cap_t;
     }
     if (n_threads < 1u) n_threads = 1u;
-    /* ADR-0008 OQ-1: bounded threads <= min(4, cores) and fixed max_frame_delay = 1. */
+    /* ADR-0008 OQ-1 + untrusted-input cap: bounded threads <= min(4, cores), fixed max_frame_delay = 1,
+     * and cap frame_size_limit at 8K UHD (8192 x 4320 = 35,389,440 px, supporting both landscape & portrait 8K)
+     * so crafted AV1 OBU headers cannot trigger multi-GiB picture buffer allocations inside dav1d. */
     s.n_threads = (int)n_threads;
     s.max_frame_delay = 1;
+    s.frame_size_limit = LNV_MEDIA_MAX_VIDEO_WIDTH * 4320u;
     s.strict_std_compliance = 0;
 
     if (dav1d_open(&im->dctx, &s) != 0 || im->dctx == NULL) {
