@@ -192,11 +192,11 @@ LNV_API LnvResult lnv_platform_raw_input_inject(LnvPlatform *platform,
 1. **线程与窗口**：
    - `lnv_platform_raw_input_enable` 在 `LnvPlatform` 内创建固定 2 的幂 SPSC 环（容量默认 2048、硬上限 16384），通过 `CreateThread` 启动专用线程并尝试设置 `THREAD_PRIORITY_TIME_CRITICAL`（权限受限时静默保留普通优先级并记一条 `LNV_LOG_WARN`，不失败）；
    - 该线程内部创建私有 `HWND_MESSAGE` 消息窗口，并调用 `RegisterRawInputDevices` 注册键盘设备（`usUsagePage = 0x01, usUsage = 0x06`），`hwndTarget = msg_hwnd`；
-   - **线程启动同步**：`enable` 通过事件对象同步等待后台线程完成窗口创建与 `RegisterRawInputDevices` 后再返回；若注册失败则清理线程并返回 `LNV_ERR_PLATFORM`。
-2. **前景焦点规则与独立线程降级策略（落实 PR #125 与 PR #134 审查定案）**：
+   - **线程启动同步**：`enable` 通过事件对象同步等待后台线程完成窗口创建与 `RegisterRawInputDevices` 后再返回；若启动超时或注册失败，主线程必须通过原子退出标记 + 原子读取窗口句柄发送停止消息并**无限期等待**后台线程退出后，方可关闭事件句柄与释放线程状态，严禁提前关闭事件或释放内存（实现返回 `LNV_ERR_IO`，因 `core/base.h` 不设独立 `LNV_ERR_PLATFORM`）。
+2. **前景焦点规则与独立线程实测结论（落实 PR #125、PR #134 与 PR #138 审查定案）**：
    - 当 `desc->flags` **未设** `LNV_RAW_INPUT_BACKGROUND`（默认仅前台接收）：
-     1. **`T4-PLAT-04` 首步实测**：优先实测 `dwFlags = 0`（不传 `RIDEV_INPUTSINK`）时，独立线程的 `HWND_MESSAGE` 在本进程 SDL3 窗口获焦期间能否稳定收到 `WM_INPUT`（若能收到，同时核对 `GET_RAWINPUT_CODE_WPARAM(wParam) == RIM_INPUT`）；
-     2. **已定案的降级方案**：若 Windows 仅向与前台窗口同线程的注册窗口投递导致 `dwFlags = 0` 在独立线程收不到输入，默认模式改为注册 `RIDEV_INPUTSINK`，并在生产者收到每个 `WM_INPUT` 时调用 `GetForegroundWindow()` 与 `GetWindowThreadProcessId(fg, &pid)` 检查 `pid == GetCurrentProcessId()`——仅当前台窗口属于本进程时才写入 SPSC 环；否则直接丢弃，**不计入 `dropped_count` 也不计入 `received_count`**（隐私语义不变，不采集其他应用击键，代价仅为每事件一次轻量系统调用）；
+     1. **已验证实现结论（`T4-PLAT-04` PR #138，Windows 11 实测）**：在独立高优先级线程的私有 `HWND_MESSAGE` 上直接以 `dwFlags = 0`（不传 `RIDEV_INPUTSINK`）注册 `(0x01, 0x06)` 键盘设备时，Windows 按**进程级**前台窗口路由原始输入——本进程窗口获焦期间收到 `20/20` 条 `WM_INPUT`（且全部 `GET_RAWINPUT_CODE_WPARAM(wParam) == RIM_INPUT`、`RIM_INPUTSINK == 0`），窗口失焦期间收到 `0/20` 条（对比显式 `RIDEV_INPUTSINK` 在失焦时收到 `20/20` `RIM_INPUTSINK`）。因此默认前台模式直接使用 `dwFlags = 0`，**无需启用下述 `RIDEV_INPUTSINK` 降级方案**；
+     2. **保留降级说明**：仅当未来某 Windows 版本破坏上述进程级前景路由时，方可切换至 `RIDEV_INPUTSINK` + 生产者 `GetForegroundWindow()` / `GetWindowThreadProcessId` 前景进程过滤（非本进程直接丢弃且不计入 `dropped_count` / `received_count`）；
    - 当 `desc->flags` **显式设置** `LNV_RAW_INPUT_BACKGROUND`：注册 `RIDEV_INPUTSINK` 且**不做**上述前景进程过滤，在 `GET_RAWINPUT_CODE_WPARAM(wParam) == RIM_INPUTSINK`（或前台窗口不属于本进程）时于事件上置 `LNV_RAW_INPUT_EVENT_BACKGROUND`。
 3. **扫描码映射、OS 连发标记与失焦状态清理**：
    - 将 `RAWKEYBOARD` 的 `MakeCode` + `RI_KEY_E0` / `RI_KEY_E1` 映射至与 `LnvKeyEventData::scancode` 完全一致的 USB HID Usage（`LNV_SCANCODE_*`，包含左右 Shift/Ctrl/Alt/Enter/方向键/功能键）；忽略 `MakeCode == 0xFF`（Win32 合成溢出前缀）；

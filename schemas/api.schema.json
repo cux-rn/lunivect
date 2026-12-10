@@ -4538,6 +4538,36 @@
           "name": "lnv_platform_open_url",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_open_url(LnvPlatform *platform, const char *url);"
+        },
+        {
+          "name": "lnv_platform_raw_input_caps",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_raw_input_caps(const LnvPlatform *platform, LnvPlatformRawInputCaps *out_caps);"
+        },
+        {
+          "name": "lnv_platform_raw_input_enable",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_raw_input_enable(LnvPlatform *platform, const LnvRawInputDesc *desc);"
+        },
+        {
+          "name": "lnv_platform_raw_input_disable",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API void lnv_platform_raw_input_disable(LnvPlatform *platform);"
+        },
+        {
+          "name": "lnv_platform_raw_input_drain",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_raw_input_drain(LnvPlatform *platform, LnvRawInputEvent *out_events, uint32_t max_events, uint32_t *out_count, uint64_t *out_dropped_since_last);"
+        },
+        {
+          "name": "lnv_platform_raw_input_stats",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_raw_input_stats(const LnvPlatform *platform, LnvRawInputStats *out_stats);"
+        },
+        {
+          "name": "lnv_platform_raw_input_inject",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_raw_input_inject(LnvPlatform *platform, const LnvRawInputEvent *events, uint32_t count);"
         }
       ],
       "types": [
@@ -4607,6 +4637,34 @@
         },
         {
           "name": "LnvSystemTheme",
+          "header": "lunivect/platform.h"
+        },
+        {
+          "name": "LnvRawInputDeviceMask",
+          "header": "lunivect/platform.h"
+        },
+        {
+          "name": "LnvRawInputFlags",
+          "header": "lunivect/platform.h"
+        },
+        {
+          "name": "LnvRawInputTimestampSource",
+          "header": "lunivect/platform.h"
+        },
+        {
+          "name": "LnvPlatformRawInputCaps",
+          "header": "lunivect/platform.h"
+        },
+        {
+          "name": "LnvRawInputDesc",
+          "header": "lunivect/platform.h"
+        },
+        {
+          "name": "LnvRawInputEvent",
+          "header": "lunivect/platform.h"
+        },
+        {
+          "name": "LnvRawInputStats",
           "header": "lunivect/platform.h"
         }
       ]

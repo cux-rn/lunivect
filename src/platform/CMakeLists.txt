@@ -3,7 +3,11 @@
 
 set(LNV_PLATFORM_SOURCES
     platform.c
+    raw_input.c
     backend_host.c)
+if(WIN32)
+    list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c)
+endif()
 # SDL3 backend wherever third_party/ builds SDL (desktop platforms, LNV_PLATFORM_SDL3).
 if(TARGET SDL3::SDL3-static)
     list(APPEND LNV_PLATFORM_SOURCES backend_sdl3.c)

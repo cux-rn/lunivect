@@ -421,9 +421,15 @@ LNV_API LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridg
 ```
 
 Attach the built-in Windows UIA accessibility bridge to `ui` and host `hwnd` (RFC-0017 §5).
-Caller thread must be the `ui` owner thread and initialized as COM STA; if the thread is already
-initialized as MTA (RPC_E_CHANGED_MODE), logs a warning and returns LNV_ERR_PRECONDITION.
-On non-Windows platforms or when UIAutomationCore.dll is unavailable, returns LNV_ERR_UNSUPPORTED.
+Caller thread must be the `ui` owner thread and compatible with COM STA:
+ - If COM is not yet initialized on the calling thread, this function initializes it as STA
+   (`COINIT_APARTMENTTHREADED`) and balances it with `CoUninitialize` in `lnv_a11y_win32_destroy`.
+ - If the thread is already initialized as STA, the existing apartment is reused without uninitializing it.
+   Hosts that create and destroy multiple bridges sequentially on the same thread after serving UIA clients
+   should keep an outer STA (`OleInitialize`) alive for the thread lifetime so UIAutomationCore does not
+   lose its per-thread marshaling state when the STA reference count reaches zero.
+ - If the thread is already initialized as MTA (`RPC_E_CHANGED_MODE`), returns `LNV_ERR_PRECONDITION`.
+On non-Windows platforms or when UIAutomationCore.dll is unavailable, returns `LNV_ERR_UNSUPPORTED`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED,
         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @ownership Caller owns `*out_bridge`; destroy with lnv_a11y_win32_destroy before `ui` and `hwnd`.
