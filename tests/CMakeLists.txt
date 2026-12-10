@@ -872,6 +872,10 @@ if(TARGET Lunivect::Layout)
     list(APPEND LNV_FUZZ_TARGETS layout_binary)              # T3-LAY-03
     set(LNV_FUZZ_LIB_layout_binary Lunivect::Layout)
 endif()
+if(TARGET lunivect_rhythm_core)
+    list(APPEND LNV_FUZZ_TARGETS rhythm_chart)               # T4-VAL-02
+    set(LNV_FUZZ_LIB_rhythm_chart lunivect_rhythm_core)
+endif()
 
 # ---- Gallery v1 offscreen page Goldens & 10-window stress test (T2-GAL-01) -----------------
 if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID)

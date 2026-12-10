@@ -456,14 +456,29 @@ static void test_calibration_and_editor_roundtrip(void)
                          ed.chart.notes[ed.chart.note_count - 1u].end_time_ns);
         free(txt);
 
-        /* Adversarial/malformed .lnvchart rejection. */
+        /* Adversarial/malformed .lnvchart rejection (incl. huge beats, duration > 1h, negative/huge seeds). */
         {
             const char bad_nul[] = "LNVCHART 1\n\0tap=0,1.0\n";
+            const char *bad_bpm = "LNVCHART 1\nbpm=0,5000\n";
+            const char *bad_tap_huge = "LNVCHART 1\ntap=0,1e300\n";
+            const char *bad_hold_huge = "LNVCHART 1\nhold=0,1.0,1e300\n";
+            const char *bad_bpm_huge = "LNVCHART 1\nbpm=1e300,120\n";
+            const char *bad_over_1h = "LNVCHART 1\nbpm=0,20\ntap=0,2000\n"; /* 2000 beats @ 20 BPM = 6000 s > 1 h */
+            const char *bad_neg_seed = "LNVCHART 1\naudio_seed=-1\n";
+            const char *bad_big_seed = "LNVCHART 1\naudio_seed=4294967296\n";
             LNV_CHECK_EQ_INT(rhythm_chart_parse("NO_HEADER\n", 10u, &reloaded), LNV_ERR_INVALID_DATA);
             LNV_CHECK_EQ_INT(rhythm_chart_parse("LNVCHART 1\ntap=9,1.0\n", 21u, &reloaded), LNV_ERR_INVALID_DATA);
-            LNV_CHECK_EQ_INT(rhythm_chart_parse("LNVCHART 1\nbpm=0,5000\n", 22u, &reloaded), LNV_ERR_INVALID_ARGUMENT);
+            LNV_CHECK_EQ_INT(rhythm_chart_parse(bad_bpm, strlen(bad_bpm), &reloaded), LNV_ERR_INVALID_DATA);
             LNV_CHECK_EQ_INT(rhythm_chart_parse("LNVCHART 1\nhold=0,4,2\n", 22u, &reloaded), LNV_ERR_INVALID_DATA);
             LNV_CHECK_EQ_INT(rhythm_chart_parse(bad_nul, sizeof(bad_nul) - 1u, &reloaded), LNV_ERR_INVALID_DATA);
+            LNV_CHECK_EQ_INT(rhythm_chart_parse(bad_tap_huge, strlen(bad_tap_huge), &reloaded), LNV_ERR_INVALID_DATA);
+            LNV_CHECK_EQ_INT(rhythm_chart_parse(bad_hold_huge, strlen(bad_hold_huge), &reloaded), LNV_ERR_INVALID_DATA);
+            LNV_CHECK_EQ_INT(rhythm_chart_parse(bad_bpm_huge, strlen(bad_bpm_huge), &reloaded), LNV_ERR_INVALID_DATA);
+            LNV_CHECK_EQ_INT(rhythm_chart_parse(bad_over_1h, strlen(bad_over_1h), &reloaded), LNV_ERR_INVALID_DATA);
+            LNV_CHECK_EQ_INT(rhythm_chart_parse(bad_neg_seed, strlen(bad_neg_seed), &reloaded), LNV_ERR_INVALID_DATA);
+            LNV_CHECK_EQ_INT(rhythm_chart_parse(bad_big_seed, strlen(bad_big_seed), &reloaded), LNV_ERR_INVALID_DATA);
+            /* Direct beat_to_ns clamps/saturates safely on huge beat without signed overflow UB. */
+            LNV_CHECK_EQ_INT(rhythm_chart_beat_to_ns(&reloaded, 1e300), RHYTHM_MAX_DURATION_NS);
         }
 
         rhythm_chart_destroy(&reloaded);

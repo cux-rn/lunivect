@@ -34,6 +34,8 @@ LNV_EXTERN_C_BEGIN
 #define RHYTHM_MAX_NOTES        16384u
 #define RHYTHM_MAX_BPM_POINTS   256u
 #define RHYTHM_MAX_CHART_BYTES  (1024u * 1024u)
+#define RHYTHM_MAX_BEAT         (999.0 * 60.0) /* <= 1 hour at max 999 BPM */
+#define RHYTHM_MAX_DURATION_NS  (3600LL * 1000000000LL) /* 1 hour hard cap */
 #define RHYTHM_CALIB_TAPS       30u
 #define RHYTHM_MAX_CALIB_ENTRIES 64u
 #define RHYTHM_MAX_CALIB_BYTES  (64u * 1024u)

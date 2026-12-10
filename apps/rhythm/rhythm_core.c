@@ -6,6 +6,7 @@
 #include "lunivect/render2d_text.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -211,10 +212,73 @@ static LnvResult chart_reserve_notes_(RhythmChart *c, uint32_t need)
     return LNV_OK;
 }
 
+static bool rhythm_parse_u32_strict_(const char *s, uint32_t *out_val)
+{
+    char *ep = NULL;
+    unsigned long long v;
+    if (s == NULL || !isdigit((unsigned char)s[0])) return false;
+    errno = 0;
+    v = strtoull(s, &ep, 10);
+    if (errno != 0 || ep == s || *ep != '\0' || v > UINT32_MAX) return false;
+    *out_val = (uint32_t)v;
+    return true;
+}
+
+static bool rhythm_parse_u64_strict_(const char *s, uint64_t max_val, uint64_t *out_val)
+{
+    char *ep = NULL;
+    unsigned long long v;
+    if (s == NULL || !isdigit((unsigned char)s[0])) return false;
+    errno = 0;
+    v = strtoull(s, &ep, 10);
+    if (errno != 0 || ep == s || *ep != '\0' || (uint64_t)v > max_val) return false;
+    *out_val = (uint64_t)v;
+    return true;
+}
+
+static bool rhythm_parse_i64_range_(const char *s, int64_t min_v, int64_t max_v, int64_t *out_val)
+{
+    char *ep = NULL;
+    long long v;
+    if (s == NULL || s[0] == '\0' || isspace((unsigned char)s[0])) return false;
+    errno = 0;
+    v = strtoll(s, &ep, 10);
+    if (errno != 0 || ep == s || *ep != '\0' || (int64_t)v < min_v || (int64_t)v > max_v) return false;
+    *out_val = (int64_t)v;
+    return true;
+}
+
+static bool rhythm_parse_f64_token_(const char *s, char **out_end, double *out_val)
+{
+    char *ep = NULL;
+    double v;
+    if (s == NULL || s[0] == '\0' || isspace((unsigned char)s[0])) return false;
+    errno = 0;
+    v = strtod(s, &ep);
+    if (errno != 0 || ep == s || !isfinite(v)) return false;
+    if (out_end != NULL) *out_end = ep;
+    *out_val = v;
+    return true;
+}
+
+static int64_t rhythm_add_sat_ns_(int64_t base_ns, double delta_s)
+{
+    double delta_ns;
+    int64_t add_ns;
+    if (!isfinite(delta_s) || delta_s <= 0.0) return base_ns;
+    /* Cap delta before llround so conversion never overflows int64_t (no UB). */
+    if (delta_s >= 7200.0) return RHYTHM_MAX_DURATION_NS + 1;
+    delta_ns = delta_s * 1e9;
+    add_ns = (int64_t)llround(delta_ns);
+    if (base_ns > RHYTHM_MAX_DURATION_NS - add_ns) return RHYTHM_MAX_DURATION_NS + 1;
+    return base_ns + add_ns;
+}
+
 static LnvResult chart_push_bpm_(RhythmChart *c, double beat, double bpm)
 {
     LnvResult r;
-    if (!isfinite(beat) || beat < 0.0 || !isfinite(bpm) || bpm < 20.0 || bpm > 999.0) {
+    if (!isfinite(beat) || beat < 0.0 || beat > RHYTHM_MAX_BEAT ||
+        !isfinite(bpm) || bpm < 20.0 || bpm > 999.0) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
     r = chart_reserve_bpm_(c, c->bpm_count + 1u);
@@ -230,7 +294,8 @@ static LnvResult chart_push_note_(RhythmChart *c, uint8_t lane, double beat, dou
 {
     LnvResult r;
     RhythmNote *n;
-    if (lane >= RHYTHM_LANES || !isfinite(beat) || beat < 0.0 || !isfinite(end_beat)) {
+    if (lane >= RHYTHM_LANES || !isfinite(beat) || beat < 0.0 || beat > RHYTHM_MAX_BEAT ||
+        !isfinite(end_beat) || end_beat < 0.0 || end_beat > RHYTHM_MAX_BEAT) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
     r = chart_reserve_notes_(c, c->note_count + 1u);
@@ -294,7 +359,9 @@ int64_t rhythm_chart_beat_to_ns(const RhythmChart *chart, double beat)
     uint32_t i;
     const RhythmBpmPoint *seg;
     double dt_s;
+    int64_t out;
     if (chart == NULL || chart->bpm_count == 0u || !isfinite(beat) || beat <= 0.0) return 0;
+    if (beat > RHYTHM_MAX_BEAT) beat = RHYTHM_MAX_BEAT;
     seg = &chart->bpm_points[0];
     for (i = 1u; i < chart->bpm_count; ++i) {
         if (chart->bpm_points[i].beat <= beat + 1e-9) {
@@ -304,7 +371,9 @@ int64_t rhythm_chart_beat_to_ns(const RhythmChart *chart, double beat)
         }
     }
     dt_s = (beat - seg->beat) * (60.0 / seg->bpm);
-    return seg->time_ns + (int64_t)llround(dt_s * 1e9);
+    out = rhythm_add_sat_ns_(seg->time_ns, dt_s);
+    if (out > RHYTHM_MAX_DURATION_NS) out = RHYTHM_MAX_DURATION_NS;
+    return out;
 }
 
 double rhythm_chart_bpm_at_ns(const RhythmChart *chart, int64_t time_ns)
@@ -347,16 +416,40 @@ LnvResult rhythm_chart_compile_times(RhythmChart *chart)
         const RhythmBpmPoint *prev = &chart->bpm_points[i - 1u];
         double db = chart->bpm_points[i].beat - prev->beat;
         double dt_s = (db > 0.0) ? (db * (60.0 / prev->bpm)) : 0.0;
-        chart->bpm_points[i].time_ns = prev->time_ns + (int64_t)llround(dt_s * 1e9);
+        int64_t t_ns = rhythm_add_sat_ns_(prev->time_ns, dt_s);
+        if (t_ns > RHYTHM_MAX_DURATION_NS) return LNV_ERR_INVALID_DATA;
+        chart->bpm_points[i].time_ns = t_ns;
     }
     if (chart->note_count > 1u) {
         qsort(chart->notes, chart->note_count, sizeof(RhythmNote), cmp_note_);
     }
     for (i = 0u; i < chart->note_count; ++i) {
         RhythmNote *n = &chart->notes[i];
-        n->time_ns = rhythm_chart_beat_to_ns(chart, n->beat);
+        const RhythmBpmPoint *seg;
+        double dt_s;
+        int64_t t_ns, end_ns;
+        uint32_t j;
+        if (!isfinite(n->beat) || n->beat < 0.0 || n->beat > RHYTHM_MAX_BEAT ||
+            !isfinite(n->end_beat) || n->end_beat < 0.0 || n->end_beat > RHYTHM_MAX_BEAT) {
+            return LNV_ERR_INVALID_DATA;
+        }
+        seg = &chart->bpm_points[0];
+        for (j = 1u; j < chart->bpm_count && chart->bpm_points[j].beat <= n->beat + 1e-9; ++j) {
+            seg = &chart->bpm_points[j];
+        }
+        dt_s = (n->beat - seg->beat) * (60.0 / seg->bpm);
+        t_ns = rhythm_add_sat_ns_(seg->time_ns, dt_s);
+        if (t_ns > RHYTHM_MAX_DURATION_NS) return LNV_ERR_INVALID_DATA;
+        n->time_ns = t_ns;
         if (n->kind == (uint8_t)RHYTHM_NOTE_HOLD && n->end_beat > n->beat + 1e-6) {
-            n->end_time_ns = rhythm_chart_beat_to_ns(chart, n->end_beat);
+            seg = &chart->bpm_points[0];
+            for (j = 1u; j < chart->bpm_count && chart->bpm_points[j].beat <= n->end_beat + 1e-9; ++j) {
+                seg = &chart->bpm_points[j];
+            }
+            dt_s = (n->end_beat - seg->beat) * (60.0 / seg->bpm);
+            end_ns = rhythm_add_sat_ns_(seg->time_ns, dt_s);
+            if (end_ns > RHYTHM_MAX_DURATION_NS) return LNV_ERR_INVALID_DATA;
+            n->end_time_ns = end_ns;
         } else {
             n->kind = (uint8_t)RHYTHM_NOTE_TAP;
             n->end_beat = n->beat;
@@ -565,40 +658,51 @@ LnvResult rhythm_chart_parse(const char *text, size_t len, RhythmChart *out_char
         } else if (strncmp(line, "difficulty=", 11u) == 0) {
             rhythm_copy_str_(c.difficulty, sizeof(c.difficulty), line + 11u);
         } else if (strncmp(line, "audio_seed=", 11u) == 0) {
-            char *ep = NULL;
-            unsigned long v = strtoul(line + 11u, &ep, 10);
-            if (ep == line + 11u || *ep != '\0') { r = LNV_ERR_INVALID_DATA; goto fail; }
-            c.audio_seed = (uint32_t)v;
+            uint32_t v = 0u;
+            if (!rhythm_parse_u32_strict_(line + 11u, &v)) { r = LNV_ERR_INVALID_DATA; goto fail; }
+            c.audio_seed = v;
         } else if (strncmp(line, "preview_ms=", 11u) == 0) {
-            char *ep = NULL;
-            long long v = strtoll(line + 11u, &ep, 10);
-            if (ep == line + 11u || *ep != '\0' || v < 0 || v > 3600000LL) { r = LNV_ERR_INVALID_DATA; goto fail; }
+            uint64_t v = 0u;
+            if (!rhythm_parse_u64_strict_(line + 11u, 3600000ULL, &v)) { r = LNV_ERR_INVALID_DATA; goto fail; }
             c.preview_ns = (int64_t)v * LNV_NS_PER_MS;
         } else if (strncmp(line, "bpm=", 4u) == 0) {
+            char *p1 = NULL, *p2 = NULL;
             double beat = 0.0, bpm = 0.0;
-            char extra = 0;
-            if (sscanf(line + 4u, "%lf,%lf%c", &beat, &bpm, &extra) != 2) {
+            if (!rhythm_parse_f64_token_(line + 4u, &p1, &beat) || p1 == NULL || *p1 != ',' ||
+                !rhythm_parse_f64_token_(p1 + 1, &p2, &bpm) || p2 == NULL || *p2 != '\0' ||
+                beat < 0.0 || beat > RHYTHM_MAX_BEAT || bpm < 20.0 || bpm > 999.0) {
                 r = LNV_ERR_INVALID_DATA;
                 goto fail;
             }
             r = chart_push_bpm_(&c, beat, bpm);
             if (r != LNV_OK) goto fail;
         } else if (strncmp(line, "tap=", 4u) == 0) {
-            unsigned lane = 0u;
+            char *comma = strchr(line + 4u, ',');
+            char *p2 = NULL;
+            uint32_t lane = 0u;
             double beat = 0.0;
-            char extra = 0;
-            if (sscanf(line + 4u, "%u,%lf%c", &lane, &beat, &extra) != 2 || lane >= RHYTHM_LANES) {
+            if (comma == NULL) { r = LNV_ERR_INVALID_DATA; goto fail; }
+            *comma = '\0';
+            if (!rhythm_parse_u32_strict_(line + 4u, &lane) || lane >= RHYTHM_LANES ||
+                !rhythm_parse_f64_token_(comma + 1, &p2, &beat) || p2 == NULL || *p2 != '\0' ||
+                beat < 0.0 || beat > RHYTHM_MAX_BEAT) {
                 r = LNV_ERR_INVALID_DATA;
                 goto fail;
             }
             r = chart_push_note_(&c, (uint8_t)lane, beat, beat);
             if (r != LNV_OK) goto fail;
         } else if (strncmp(line, "hold=", 5u) == 0) {
-            unsigned lane = 0u;
+            char *comma1 = strchr(line + 5u, ',');
+            char *p2 = NULL, *p3 = NULL;
+            uint32_t lane = 0u;
             double beat = 0.0, end_beat = 0.0;
-            char extra = 0;
-            if (sscanf(line + 5u, "%u,%lf,%lf%c", &lane, &beat, &end_beat, &extra) != 3 ||
-                lane >= RHYTHM_LANES || end_beat <= beat) {
+            if (comma1 == NULL) { r = LNV_ERR_INVALID_DATA; goto fail; }
+            *comma1 = '\0';
+            if (!rhythm_parse_u32_strict_(line + 5u, &lane) || lane >= RHYTHM_LANES ||
+                !rhythm_parse_f64_token_(comma1 + 1, &p2, &beat) || p2 == NULL || *p2 != ',' ||
+                !rhythm_parse_f64_token_(p2 + 1, &p3, &end_beat) || p3 == NULL || *p3 != '\0' ||
+                beat < 0.0 || beat > RHYTHM_MAX_BEAT ||
+                end_beat <= beat + 1e-6 || end_beat > RHYTHM_MAX_BEAT) {
                 r = LNV_ERR_INVALID_DATA;
                 goto fail;
             }
@@ -923,27 +1027,41 @@ LnvResult rhythm_calib_store_parse(const char *text, size_t len, RhythmCalibStor
             continue;
         }
         {
-            char *p1 = strchr(line, '|');
-            char *p2 = (p1 != NULL) ? strchr(p1 + 1, '|') : NULL;
-            long long ao = 0, vo = 0, io = 0;
-            unsigned as = 0u, vs = 0u;
-            char extra = 0;
+            char *fields[7];
+            uint32_t fi = 0u;
+            char *cur = line;
+            int64_t ao = 0, vo = 0, io = 0;
+            uint64_t as = 0u, vs = 0u;
+            const int64_t max_off = 10LL * 1000000000LL; /* +/- 10 s calibration range */
             RhythmCalibEntry e;
             LnvResult r;
-            if (p1 == NULL || p2 == NULL) return LNV_ERR_INVALID_DATA;
-            *p1 = '\0';
-            *p2 = '\0';
-            if (sscanf(p2 + 1, "%lld|%lld|%lld|%u|%u%c", &ao, &vo, &io, &as, &vs, &extra) != 5) {
+            fields[fi++] = cur;
+            while (fi < 7u) {
+                char *bar = strchr(cur, '|');
+                if (bar == NULL) break;
+                *bar = '\0';
+                cur = bar + 1;
+                fields[fi++] = cur;
+            }
+            if (fi != 7u || strchr(fields[6], '|') != NULL ||
+                fields[0][0] == '\0' || fields[1][0] == '\0') {
+                return LNV_ERR_INVALID_DATA;
+            }
+            if (!rhythm_parse_i64_range_(fields[2], -max_off, max_off, &ao) ||
+                !rhythm_parse_i64_range_(fields[3], -max_off, max_off, &vo) ||
+                !rhythm_parse_i64_range_(fields[4], -max_off, max_off, &io) ||
+                !rhythm_parse_u64_strict_(fields[5], 10000ULL, &as) ||
+                !rhythm_parse_u64_strict_(fields[6], 10000ULL, &vs)) {
                 return LNV_ERR_INVALID_DATA;
             }
             memset(&e, 0, sizeof(e));
-            rhythm_copy_str_(e.audio_device_id, sizeof(e.audio_device_id), line);
-            rhythm_copy_str_(e.display_id, sizeof(e.display_id), p1 + 1);
-            e.audio_offset_ns = (int64_t)ao;
-            e.visual_offset_ns = (int64_t)vo;
-            e.input_offset_ns = (int64_t)io;
-            e.audio_samples = as;
-            e.visual_samples = vs;
+            rhythm_copy_str_(e.audio_device_id, sizeof(e.audio_device_id), fields[0]);
+            rhythm_copy_str_(e.display_id, sizeof(e.display_id), fields[1]);
+            e.audio_offset_ns = ao;
+            e.visual_offset_ns = vo;
+            e.input_offset_ns = io;
+            e.audio_samples = (uint32_t)as;
+            e.visual_samples = (uint32_t)vs;
             r = rhythm_calib_store_upsert(&st, &e);
             if (r != LNV_OK) return r;
         }
@@ -2107,7 +2225,7 @@ LnvResult rhythm_session_render(const RhythmSession *s, LnvCanvas *canvas,
     }
 
     /* Header HUD */
-    snprintf(hud, sizeof(hud), "LUNIVECT RHYTHM  |  %s  (%s)  |  %s",
+    snprintf(hud, sizeof(hud), "LUNIVECT RHYTHM  |  %s  |  %s  |  %s",
              s->chart.title, s->chart.difficulty,
              (s->mode == RHYTHM_MODE_AUTOPLAY) ? "AUTOPLAY" : "4K PLAY");
     rhythm_draw_label_(canvas, te_opt, fc_opt, hud, 20.0f, 16.0f, width * 0.62f, 15.0f,
