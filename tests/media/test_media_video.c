@@ -569,6 +569,180 @@ static void test_media_video_untrusted_limits(void)
     lnv_context_destroy(ctx);
 }
 
+/* ---- 3b. MP4 sample-table mid-read failure + strict tracking allocator regression ----------- */
+
+typedef struct ShortReadFile_ {
+    const uint8_t *data;
+    size_t         size;
+    size_t         fail_at;
+    size_t         pos;
+} ShortReadFile_;
+
+typedef struct ShortReadFsCtx_ {
+    const uint8_t *data;
+    size_t         size;
+    size_t         fail_at;
+    ShortReadFile_ file;
+    bool           in_use;
+} ShortReadFsCtx_;
+
+static LnvResult srfs_open_read_(void *user, const char *path, LnvFile **out_file)
+{
+    ShortReadFsCtx_ *c = (ShortReadFsCtx_ *)user;
+    (void)path;
+    if (c->in_use) return LNV_ERR_BUSY;
+    c->in_use = true;
+    c->file.data = c->data;
+    c->file.size = c->size;
+    c->file.fail_at = c->fail_at;
+    c->file.pos = 0u;
+    *out_file = (LnvFile *)&c->file;
+    return LNV_OK;
+}
+
+static LnvResult srfs_read_(void *user, LnvFile *file, void *dst, size_t size, size_t *out_read)
+{
+    ShortReadFile_ *f = (ShortReadFile_ *)file;
+    size_t avail;
+    (void)user;
+    if (f->pos >= f->fail_at) {
+        *out_read = 0u;
+        return LNV_ERR_IO;
+    }
+    avail = f->fail_at - f->pos;
+    if (avail > size) avail = size;
+    memcpy(dst, f->data + f->pos, avail);
+    f->pos += avail;
+    *out_read = avail;
+    return LNV_OK;
+}
+
+static LnvResult srfs_size_(void *user, LnvFile *file, uint64_t *out_size)
+{
+    ShortReadFile_ *f = (ShortReadFile_ *)file;
+    (void)user;
+    *out_size = (uint64_t)f->size;
+    return LNV_OK;
+}
+
+static void srfs_close_(void *user, LnvFile *file)
+{
+    ShortReadFsCtx_ *c = (ShortReadFsCtx_ *)user;
+    (void)file;
+    c->in_use = false;
+}
+
+static LnvResult srfs_seek_(void *user, LnvFile *file, uint64_t offset)
+{
+    ShortReadFile_ *f = (ShortReadFile_ *)file;
+    (void)user;
+    if (offset > (uint64_t)f->size) return LNV_ERR_INVALID_ARGUMENT;
+    f->pos = (size_t)offset;
+    return LNV_OK;
+}
+
+/* Build a minimal MP4 with stts, ctts, stsc, stco, stss (4 entries each) and record mid-box offsets. */
+static size_t build_5table_mp4_(uint8_t *out, size_t cap, size_t mid_offsets[5])
+{
+    uint8_t *p = out;
+    uint8_t *moov, *trak, *mdia, *minf, *stbl;
+    uint8_t *b;
+    uint32_t i;
+    (void)cap;
+
+    /* ftyp (20 bytes) */
+    wr_u32be_(p, 20u); memcpy(p + 4, "ftypisom", 8); wr_u32be_(p + 12, 0u); memcpy(p + 16, "isom", 4);
+    p += 20u;
+
+    /* moov -> trak -> mdia -> (hdlr + minf -> stbl -> (stts, ctts, stsc, stco, stss)) */
+    moov = p; memcpy(p + 4, "moov", 4); p += 8u;
+    trak = p; memcpy(p + 4, "trak", 4); p += 8u;
+    mdia = p; memcpy(p + 4, "mdia", 4); p += 8u;
+
+    /* hdlr: vide (32 bytes) */
+    b = p; memset(p, 0, 32u); wr_u32be_(p, 32u); memcpy(p + 4, "hdlr", 4); memcpy(p + 16, "vide", 4); p += 32u;
+
+    minf = p; memcpy(p + 4, "minf", 4); p += 8u;
+    stbl = p; memcpy(p + 4, "stbl", 4); p += 8u;
+
+    /* 0: stts (8 + 8 + 4*8 = 48 bytes) */
+    b = p; wr_u32be_(p, 48u); memcpy(p + 4, "stts", 4); wr_u32be_(p + 8, 0u); wr_u32be_(p + 12, 4u); p += 16u;
+    for (i = 0u; i < 4u; ++i) { wr_u32be_(p, 1u); wr_u32be_(p + 4, 1000u); p += 8u; }
+    mid_offsets[0] = (size_t)(b - out) + 16u + 16u; /* after 2 of 4 entries */
+
+    /* 1: ctts (8 + 8 + 4*8 = 48 bytes) */
+    b = p; wr_u32be_(p, 48u); memcpy(p + 4, "ctts", 4); wr_u32be_(p + 8, 0u); wr_u32be_(p + 12, 4u); p += 16u;
+    for (i = 0u; i < 4u; ++i) { wr_u32be_(p, 1u); wr_u32be_(p + 4, 0u); p += 8u; }
+    mid_offsets[1] = (size_t)(b - out) + 16u + 16u;
+
+    /* 2: stsc (8 + 8 + 4*12 = 64 bytes) */
+    b = p; wr_u32be_(p, 64u); memcpy(p + 4, "stsc", 4); wr_u32be_(p + 8, 0u); wr_u32be_(p + 12, 4u); p += 16u;
+    for (i = 0u; i < 4u; ++i) { wr_u32be_(p, i + 1u); wr_u32be_(p + 4, 1u); wr_u32be_(p + 8, 1u); p += 12u; }
+    mid_offsets[2] = (size_t)(b - out) + 16u + 24u;
+
+    /* 3: stco (8 + 8 + 4*4 = 32 bytes) */
+    b = p; wr_u32be_(p, 32u); memcpy(p + 4, "stco", 4); wr_u32be_(p + 8, 0u); wr_u32be_(p + 12, 4u); p += 16u;
+    for (i = 0u; i < 4u; ++i) { wr_u32be_(p, 16u); p += 4u; }
+    mid_offsets[3] = (size_t)(b - out) + 16u + 8u;
+
+    /* 4: stss (8 + 8 + 4*4 = 32 bytes) */
+    b = p; wr_u32be_(p, 32u); memcpy(p + 4, "stss", 4); wr_u32be_(p + 8, 0u); wr_u32be_(p + 12, 4u); p += 16u;
+    for (i = 0u; i < 4u; ++i) { wr_u32be_(p, i + 1u); p += 4u; }
+    mid_offsets[4] = (size_t)(b - out) + 16u + 8u;
+
+    wr_u32be_(stbl, (uint32_t)(p - stbl));
+    wr_u32be_(minf, (uint32_t)(p - minf));
+    wr_u32be_(mdia, (uint32_t)(p - mdia));
+    wr_u32be_(trak, (uint32_t)(p - trak));
+    wr_u32be_(moov, (uint32_t)(p - moov));
+    return (size_t)(p - out);
+}
+
+static void test_media_video_mp4_short_read_alloc_size(void)
+{
+    uint8_t mp4[512];
+    size_t mid_offsets[5] = {0u, 0u, 0u, 0u, 0u};
+    size_t mp4_len = build_5table_mp4_(mp4, sizeof(mp4), mid_offsets);
+    uint32_t k;
+
+    for (k = 0u; k < 5u; ++k) {
+        LnvTrackingAllocator tracker;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        ShortReadFsCtx_ fsc;
+        LnvFileSystem fs;
+        LnvMediaSource *src = NULL;
+        LnvAllocStats st;
+
+        lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+        cd.allocator = &tracker.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+        memset(&fsc, 0, sizeof(fsc));
+        fsc.data = mp4;
+        fsc.size = mp4_len;
+        fsc.fail_at = mid_offsets[k];
+        memset(&fs, 0, sizeof(fs));
+        fs.open_read = srfs_open_read_;
+        fs.read = srfs_read_;
+        fs.size = srfs_size_;
+        fs.close = srfs_close_;
+        fs.seek = srfs_seek_;
+        fs.user = &fsc;
+
+        /* Mid-read failure inside stts/ctts/stsc/stco/stss must reject as INVALID_DATA
+         * and free every allocated table with its exact original byte size (live_bytes == 0). */
+        LNV_CHECK_EQ_INT(lnv_media_source_open_fs(ctx, &fs, "truncated.mp4", NULL, &src), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(src == NULL);
+        lnv_context_destroy(ctx);
+
+        lnv_tracking_allocator_stats(&tracker, &st);
+        LNV_CHECK_EQ_INT(st.live_bytes, (uint64_t)0);
+        LNV_CHECK_EQ_INT(st.live_count, (uint64_t)0);
+        lnv_tracking_allocator_destroy(&tracker);
+    }
+}
+
 /* ---- 4. Windows MF + D3D11 non-MT fallback & Debug-Layer + ASan 1000-frame concurrent test -- */
 
 #if defined(_WIN32) && defined(LNV_HAS_RENDER2D)
@@ -999,6 +1173,7 @@ LNV_TEST_SUITE(media_video) = {
     {"media.video.caps", test_media_video_caps},
     {"media.video.dav1d_and_render", test_media_video_dav1d_and_render},
     {"media.video.untrusted_limits", test_media_video_untrusted_limits},
+    {"media.video.mp4_short_read_alloc_size", test_media_video_mp4_short_read_alloc_size},
 #if defined(_WIN32) && defined(LNV_HAS_RENDER2D)
     {"media.video.win_mf_d3d11_stress", test_media_video_win_mf_d3d11_stress},
 #endif

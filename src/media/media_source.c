@@ -112,7 +112,7 @@ static int64_t lnv_mr_read_raw_(LnvMediaReader_ *r, void *out_buf, size_t bytes)
         }
         case LNV_MR_VFS: {
             size_t got = 0u;
-            LnvResult res = r->vfs->read(r->vfs, r->vfs_file, out_buf, bytes, &got);
+            LnvResult res = r->vfs->read(r->vfs->user, r->vfs_file, out_buf, bytes, &got);
             if (res != LNV_OK) return -1;
             r->vfs_pos += (int64_t)got;
             return (int64_t)got;
@@ -219,8 +219,7 @@ int64_t lnv_mr_seek_(LnvMediaReader_ *r, int64_t offset, LnvMediaSeekOrigin orig
                 return -1;
             }
             if (target < 0) return -1;
-            if (r->vfs->seek(r->vfs->user != NULL ? r->vfs->user : (void *)r->vfs,
-                             r->vfs_file, (uint64_t)target) != LNV_OK) {
+            if (r->vfs->seek(r->vfs->user, r->vfs_file, (uint64_t)target) != LNV_OK) {
                 return -1;
             }
             r->vfs_pos = target;
@@ -334,7 +333,7 @@ void lnv_mr_close_(LnvMediaReader_ *r)
             break;
         case LNV_MR_VFS:
             if (r->vfs != NULL && r->vfs_file != NULL) {
-                r->vfs->close(r->vfs, r->vfs_file);
+                r->vfs->close(r->vfs->user, r->vfs_file);
                 r->vfs_file = NULL;
             }
             break;
@@ -723,7 +722,7 @@ LnvResult lnv_media_source_open_fs(LnvContext *ctx, LnvFileSystem *fs, const cha
         /* Custom LnvFileSystem: forward-only stream (is_seekable == false, RFC-0013 §1.1). */
         LnvFile *f = NULL;
         uint64_t fsize = 0u;
-        LnvResult res = fs->open_read(fs, path, &f);
+        LnvResult res = fs->open_read(fs->user, path, &f);
         if (res != LNV_OK) {
             lnv_free(alloc, src, sizeof(*src), LNV_ALIGNOF(LnvMediaSource));
             return res;
@@ -733,7 +732,7 @@ LnvResult lnv_media_source_open_fs(LnvContext *ctx, LnvFileSystem *fs, const cha
         src->reader.vfs_file = f;
         src->reader.vfs_pos = 0;
         src->reader.is_seekable = (fs->seek != NULL);
-        if (fs->size != NULL && fs->size(fs, f, &fsize) == LNV_OK) {
+        if (fs->size != NULL && fs->size(fs->user, f, &fsize) == LNV_OK) {
             src->reader.total_size = (int64_t)fsize;
         }
     }

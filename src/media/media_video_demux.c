@@ -550,7 +550,7 @@ static LnvResult mp4_parse_stbl_(const LnvAllocator *alloc, LnvMediaReader_ *r, 
                     tb->stts_count = n;
                     for (i = 0u; i < n; ++i) {
                         uint8_t e[8];
-                        if (!lnv_mr_read_exact_(r, e, 8u)) { tb->stts_count = i; break; }
+                        if (!lnv_mr_read_exact_(r, e, 8u)) return LNV_ERR_INVALID_DATA;
                         tb->stts[i].count = lnv_media_rd_u32be_(e);
                         tb->stts[i].delta = lnv_media_rd_u32be_(e + 4);
                     }
@@ -567,7 +567,7 @@ static LnvResult mp4_parse_stbl_(const LnvAllocator *alloc, LnvMediaReader_ *r, 
                     tb->ctts_count = n;
                     for (i = 0u; i < n; ++i) {
                         uint8_t e[8];
-                        if (!lnv_mr_read_exact_(r, e, 8u)) { tb->ctts_count = i; break; }
+                        if (!lnv_mr_read_exact_(r, e, 8u)) return LNV_ERR_INVALID_DATA;
                         tb->ctts[i].count = lnv_media_rd_u32be_(e);
                         tb->ctts[i].offset = (int32_t)lnv_media_rd_u32be_(e + 4);
                     }
@@ -584,7 +584,7 @@ static LnvResult mp4_parse_stbl_(const LnvAllocator *alloc, LnvMediaReader_ *r, 
                     tb->stsc_count = n;
                     for (i = 0u; i < n; ++i) {
                         uint8_t e[12];
-                        if (!lnv_mr_read_exact_(r, e, 12u)) { tb->stsc_count = i; break; }
+                        if (!lnv_mr_read_exact_(r, e, 12u)) return LNV_ERR_INVALID_DATA;
                         tb->stsc[i].first_chunk = lnv_media_rd_u32be_(e);
                         tb->stsc[i].samples_per_chunk = lnv_media_rd_u32be_(e + 4);
                     }
@@ -621,7 +621,7 @@ static LnvResult mp4_parse_stbl_(const LnvAllocator *alloc, LnvMediaReader_ *r, 
                     tb->chunk_count = n;
                     for (uint32_t i = 0u; i < n; ++i) {
                         uint8_t e[8];
-                        if (!lnv_mr_read_exact_(r, e, esz)) { tb->chunk_count = i; break; }
+                        if (!lnv_mr_read_exact_(r, e, esz)) return LNV_ERR_INVALID_DATA;
                         tb->chunk_offsets[i] = (esz == 8u) ? lnv_media_rd_u64be_(e) : (uint64_t)lnv_media_rd_u32be_(e);
                     }
                 }
@@ -637,7 +637,7 @@ static LnvResult mp4_parse_stbl_(const LnvAllocator *alloc, LnvMediaReader_ *r, 
                     tb->stss_count = n;
                     for (uint32_t i = 0u; i < n; ++i) {
                         uint8_t e[4];
-                        if (!lnv_mr_read_exact_(r, e, 4u)) { tb->stss_count = i; break; }
+                        if (!lnv_mr_read_exact_(r, e, 4u)) return LNV_ERR_INVALID_DATA;
                         tb->stss[i] = lnv_media_rd_u32be_(e);
                     }
                 }
@@ -933,6 +933,16 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
         src->video_tables = (LnvMediaVideoSampleTable_ *)lnv_alloc(src->alloc, (size_t)vcount * sizeof(LnvMediaVideoSampleTable_),
                                                                    LNV_ALIGNOF(LnvMediaVideoSampleTable_));
         if (src->video_tracks == NULL || src->video_tables == NULL) {
+            if (src->video_tracks != NULL) {
+                lnv_free(src->alloc, src->video_tracks, (size_t)vcount * sizeof(LnvMediaVideoTrackInfo),
+                         LNV_ALIGNOF(LnvMediaVideoTrackInfo));
+                src->video_tracks = NULL;
+            }
+            if (src->video_tables != NULL) {
+                lnv_free(src->alloc, src->video_tables, (size_t)vcount * sizeof(LnvMediaVideoSampleTable_),
+                         LNV_ALIGNOF(LnvMediaVideoSampleTable_));
+                src->video_tables = NULL;
+            }
             res = LNV_ERR_OUT_OF_MEMORY;
             goto fail;
         }
