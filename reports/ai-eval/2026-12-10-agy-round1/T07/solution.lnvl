@@ -1,0 +1,19 @@
+--! lnvl 1
+{ Theme;
+    name = "Obsidian";
+    base = "dark";
+    tokens = {
+        ["color.accent"] = "#38bdf8";
+        ["color.surface"] = "#18181b";
+    };
+    rules = {
+        ["Button.primary"] = {
+            background = theme "color.accent";
+            cornerRadius = 6;
+        };
+        ["Button.primary:hover"] = {
+            background = theme "color.accent";
+            opacity = 0.9;
+        };
+    };
+}

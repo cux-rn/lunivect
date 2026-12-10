@@ -1,15 +1,31 @@
 --! lnvl 1
 { Column;
     id = "miniPlayer";
-    width = 640;
+    width = 680;
     padding = 16;
     gap = 10;
 
-    { Text; id = "trackTitle"; text = bind "track.title"; fontSize = 16; fontWeight = 700; };
-    { Canvas; id = "waveCanvas"; width = "100%"; height = 96; };
+    { Grid;
+        id = "metaGrid";
+        width = "100%";
+        columns = { "90dp", "1*" };
+        rows = { "auto", "auto" };
+        columnGap = 10;
+        rowGap = 4;
+
+        { Text; ["Grid.row"] = 0; ["Grid.column"] = 0; text = "Title"; fontSize = 12; };
+        { Text; id = "trackTitle"; ["Grid.row"] = 0; ["Grid.column"] = 1; text = bind "track.title"; fontSize = 15; fontWeight = 700; };
+        { Text; ["Grid.row"] = 1; ["Grid.column"] = 0; text = "Artist"; fontSize = 12; };
+        { Text; id = "trackArtist"; ["Grid.row"] = 1; ["Grid.column"] = 1; text = bind "track.artist"; fontSize = 13; };
+    };
+
+    { Canvas; id = "waveCanvas"; width = "100%"; height = 84; };
+    { Slider; id = "seekSlider"; width = "100%"; min = 0; max = 100; value = bind "track.pct"; };
+
     { Row;
         width = "100%";
         gap = 8;
         { Button; id = "playBtn"; variant = "primary"; text = "Play"; onClick = "onPlay"; };
+        { Button; id = "stopBtn"; text = "Stop"; onClick = "onStop"; };
     };
 }

@@ -1,13 +1,18 @@
 --! lnvl 1
-{ Row;
-    id = "transportBar";
-    width = 640;
-    height = 48;
-    padding = { 6, 12, 6, 12 };
+{ Column;
+    id = "deckRoot";
+    width = 540;
+    padding = 14;
     gap = 10;
-    crossAlign = "center";
 
-    { Button; id = "playBtn"; variant = "primary"; text = "Play"; onClick = "onPlayPause"; };
-    { Button; id = "stopBtn"; text = "Stop"; onClick = "onStop"; };
-    { Text; id = "posText"; text = bind "player.timeText"; fontSize = 13; };
+    { Row;
+        width = "100%";
+        gap = 8;
+        crossAlign = "center";
+        { Button; id = "prevBtn"; text = "Prev"; onClick = "onPrev"; };
+        { Button; id = "playBtn"; variant = "primary"; text = "Play"; onClick = "onPlayPause"; };
+        { Button; id = "stopBtn"; text = "Stop"; onClick = "onStop"; };
+        { Text; id = "clockLabel"; text = bind "fmt('{0} / {1}', deck.elapsed, deck.total)"; fontSize = 13; };
+    };
+    { Slider; id = "seekSlider"; width = "100%"; min = 0; max = 100; value = bind "deck.progress"; };
 }

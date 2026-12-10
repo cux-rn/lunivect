@@ -1,0 +1,36 @@
+--! lnvl 1
+{ Column;
+    id = "regForm";
+    width = 420;
+    padding = 16;
+    gap = 10;
+
+    { Text; text = "Create Account"; fontSize = 18; fontWeight = 700; };
+    { TextField;
+        id = "userInput";
+        width = "100%";
+        height = 36;
+        placeholder = "Username";
+        text = bind { "reg.username", mode = "twoway" };
+    };
+    { TextField;
+        id = "emailInput";
+        width = "100%";
+        height = 36;
+        placeholder = "you@example.com";
+        text = bind { "reg.email", mode = "twoway" };
+    };
+    { CheckBox;
+        id = "termsBox";
+        text = "I accept the terms of service";
+        checked = bind { "reg.accepted", mode = "twoway" };
+    };
+    { Button;
+        id = "registerBtn";
+        width = "100%";
+        variant = "primary";
+        text = "Register";
+        enabled = bind "reg.accepted";
+        onClick = "onRegister";
+    };
+}

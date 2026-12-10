@@ -2,29 +2,49 @@
 { Library;
     { StyleSheet;
         rules = {
-            ["Panel.metricCard"] = {
-                padding = 12;
-                cornerRadius = 8;
+            ["Panel.deviceTile"] = {
+                padding = { 10, 14, 10, 14 };
+                cornerRadius = 10;
                 background = theme "color.surface";
             };
-            ["Button.pill:hover"] = {
-                opacity = 0.85;
+            ["Panel.deviceTile:hover"] = {
+                opacity = 0.92;
+            };
+            ["Text.statusBadge"] = {
+                fontSize = 11;
+                fontWeight = 700;
+                foreground = theme "color.accent";
             };
         };
     };
 
     { Component;
-        name = "MetricCard";
+        name = "StatusBadge";
         params = {
-            label = "String";
+            badge = "String";
+        };
+        { Text; class = "statusBadge"; text = param "badge"; };
+    };
+
+    { Component;
+        name = "DeviceTile";
+        params = {
+            deviceName = "String";
+            badge = { type = "String", default = "Active" };
         };
         { Panel;
-            class = "metricCard";
+            class = "deviceTile";
             width = "100%";
             { Column;
                 width = "100%";
-                gap = 6;
-                { Text; id = "metricLabel"; text = param "label"; fontSize = 13; fontWeight = 600; };
+                gap = 8;
+                { Row;
+                    width = "100%";
+                    gap = 10;
+                    crossAlign = "center";
+                    { Text; id = "devTitle"; text = param "deviceName"; fontSize = 14; fontWeight = 600; };
+                    { StatusBadge; badge = param "badge"; };
+                };
                 { Slot; };
             };
         };

@@ -1,0 +1,71 @@
+--! lnvl 1
+{ Dock;
+    id = "inspectorDock";
+    width = "100%";
+    height = "100%";
+    lastChildFill = true;
+
+    { Row;
+        id = "crumbBar";
+        ["Dock.side"] = "top";
+        width = "100%";
+        height = 38;
+        padding = { 4, 12, 4, 12 };
+        gap = 8;
+        crossAlign = "center";
+
+        { Button; text = "Back"; command = cmd "nav.back"; };
+        { Button; text = "Refresh"; command = cmd "nav.refresh"; };
+        { Text; id = "crumbText"; text = bind "nav.path"; fontSize = 13; };
+    };
+
+    { Panel;
+        id = "propDrawer";
+        ["Dock.side"] = "right";
+        width = 260;
+        padding = 12;
+
+        { Column;
+            width = "100%";
+            gap = 10;
+
+            { Text; id = "propName"; text = bind "inspect.name"; fontSize = 15; fontWeight = 600; };
+            { Switch;
+                id = "lockSwitch";
+                text = "Lock Properties";
+                checked = bind { "inspect.locked", mode = "twoway" };
+            };
+        };
+    };
+
+    { Row;
+        id = "jobBar";
+        ["Dock.side"] = "bottom";
+        width = "100%";
+        height = 32;
+        padding = { 4, 12, 4, 12 };
+        gap = 8;
+        crossAlign = "center";
+
+        { ProgressBar;
+            id = "jobProgress";
+            width = "fill";
+            min = 0;
+            max = 100;
+            value = bind "job.pct";
+        };
+    };
+
+    { ScrollView;
+        id = "canvasScroll";
+        ["Dock.side"] = "fill";
+
+        { Column;
+            width = "100%";
+            padding = 16;
+            gap = 8;
+
+            { Text; text = "Media Canvas"; fontSize = 18; fontWeight = 700; };
+        };
+    };
+}
