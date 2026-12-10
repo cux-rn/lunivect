@@ -559,6 +559,19 @@ LnvResult lnvl_lex_range_(const LnvAllocator *alloc, const char *src, uint32_t t
     L.end_off = end_off;
     L.pos = start_off;
 
+    /* Pre-size token buffer from range length to avoid repeated reallocs on large files. */
+    if (end_off > start_off) {
+        uint32_t est = (end_off - start_off) / 6u + 32u;
+        size_t bytes = 0u;
+        if (!lnv_mul_overflow_size((size_t)est, sizeof(LnvlToken), &bytes)) {
+            LnvlToken *init_t = (LnvlToken *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(LnvlToken));
+            if (init_t != NULL) {
+                L.tokens = init_t;
+                L.tok_cap = est;
+            }
+        }
+    }
+
     /* Leading UTF-8 BOM permitted ONLY at byte offset 0 (RFC-0015 §2.1). */
     if (at_file_start && L.pos == 0u && end_off >= 3u
         && (unsigned char)src[0] == 0xEFu
@@ -898,6 +911,20 @@ LnvResult lnvl_unescape_string(const LnvAllocator *alloc, LnvlStr raw_token,
         return LNV_ERR_INVALID_ARGUMENT;
     }
 
+    /* Fast path: no escape sequences -> single exact allocation + memcpy. */
+    {
+        uint32_t body_len = raw_token.len - 2u;
+        if (body_len == 0u || memchr(raw_token.data + 1u, '\\', (size_t)body_len) == NULL) {
+            buf = (char *)lnv_alloc(alloc, (size_t)body_len + 1u, 1u);
+            if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
+            if (body_len > 0u) memcpy(buf, raw_token.data + 1u, (size_t)body_len);
+            buf[body_len] = '\0';
+            *out_utf8 = buf;
+            if (out_len != NULL) *out_len = (size_t)body_len;
+            return LNV_OK;
+        }
+    }
+
     cap = (size_t)raw_token.len + 4u;
     buf = (char *)lnv_alloc(alloc, cap, 1u);
     if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
@@ -1076,6 +1103,22 @@ bool lnvl_parse_number_f64(LnvlStr text, bool negate, double *out_val)
 
     if (text.data == NULL || text.len == 0u || out_val == NULL || text.len >= sizeof(tmp) - 2u) {
         return false;
+    }
+    /* Exact fast-path for <= 15-digit plain decimal integers (all <= 10^15 - 1 < 2^53 are exact in IEEE-754 double). */
+    if (text.len <= 15u && text.data[0] >= '0' && text.data[0] <= '9') {
+        uint64_t acc = 0u;
+        uint32_t i;
+        bool all_digits = true;
+        for (i = 0u; i < text.len; i++) {
+            unsigned char c = (unsigned char)text.data[i];
+            if (c < '0' || c > '9') { all_digits = false; break; }
+            acc = acc * 10u + (uint64_t)(c - '0');
+        }
+        if (all_digits) {
+            double dv = (double)acc;
+            *out_val = negate ? -dv : dv;
+            return true;
+        }
     }
     if (negate) {
         tmp[0] = '-';

@@ -208,10 +208,12 @@ typedef struct BCompiler_ {
     uint32_t   tok_cnt;
     uint32_t   tok_cap;
     uint32_t   pos;
+    BTok_      tok_inline[32];
 
     BAstNode_ *ast;
     uint32_t   ast_cnt;
     uint32_t   ast_cap;
+    BAstNode_  ast_inline[32];
 
     /* Output pools */
     uint8_t    code[LNVL_BIND_MAX_BYTECODE];
@@ -229,6 +231,9 @@ typedef struct BCompiler_ {
     uint32_t  *str_lens;
     uint32_t   str_cnt;
     uint32_t   str_cap;
+    uint32_t  *str_hash;     /* open-addressing hash table: 0 = empty, else str_idx + 1 */
+    uint32_t   str_hash_cap; /* power of 2 */
+    uint32_t   str_hash_inline[32];
 
     char     **deps;
     uint32_t   dep_cnt;
@@ -259,9 +264,15 @@ static bool bc_push_tok_(BCompiler_ *C, BTokKind_ kind, uint32_t off, uint32_t l
 {
     if (C->tok_cnt == C->tok_cap) {
         uint32_t nc = C->tok_cap == 0u ? 64u : C->tok_cap * 2u;
-        BTok_ *nb = (BTok_ *)lnv_realloc(C->alloc, C->toks,
-                                         (size_t)C->tok_cap * sizeof(BTok_),
-                                         (size_t)nc * sizeof(BTok_), LNV_ALIGNOF(BTok_));
+        BTok_ *nb;
+        if (C->toks == C->tok_inline) {
+            nb = (BTok_ *)lnv_alloc(C->alloc, (size_t)nc * sizeof(BTok_), LNV_ALIGNOF(BTok_));
+            if (nb != NULL && C->tok_cnt > 0u) memcpy(nb, C->tok_inline, (size_t)C->tok_cnt * sizeof(BTok_));
+        } else {
+            nb = (BTok_ *)lnv_realloc(C->alloc, C->toks,
+                                      (size_t)C->tok_cap * sizeof(BTok_),
+                                      (size_t)nc * sizeof(BTok_), LNV_ALIGNOF(BTok_));
+        }
         if (nb == NULL) {
             bc_set_err_(C, LNV_ERR_OUT_OF_MEMORY, "LNVL4004", off, len, "out of memory lexing binding", NULL);
             return false;
@@ -276,19 +287,63 @@ static bool bc_push_tok_(BCompiler_ *C, BTokKind_ kind, uint32_t off, uint32_t l
     return true;
 }
 
+static uint64_t bc_fnv1a_(const char *s, uint32_t len)
+{
+    uint64_t h = 0xCBF29CE484222325ULL;
+    uint32_t i;
+    for (i = 0u; i < len; i++) {
+        h ^= (unsigned char)s[i];
+        h *= 0x100000001B3ULL;
+    }
+    return h;
+}
+
+static bool bc_str_hash_grow_(BCompiler_ *C)
+{
+    uint32_t nc = C->str_hash_cap == 0u ? 32u : C->str_hash_cap * 2u;
+    uint32_t *nb = (uint32_t *)lnv_alloc(C->alloc, (size_t)nc * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    uint32_t i, mask = nc - 1u;
+    if (nb == NULL) {
+        bc_set_err_(C, LNV_ERR_OUT_OF_MEMORY, "LNVL4004", 0u, 0u, "out of memory", NULL);
+        return false;
+    }
+    memset(nb, 0, (size_t)nc * sizeof(uint32_t));
+    for (i = 0u; i < C->str_cnt; i++) {
+        uint64_t h = bc_fnv1a_(C->strs[i], C->str_lens[i]);
+        uint32_t slot = (uint32_t)(h & mask);
+        while (nb[slot] != 0u) slot = (slot + 1u) & mask;
+        nb[slot] = i + 1u;
+    }
+    if (C->str_hash != NULL && C->str_hash != C->str_hash_inline) {
+        lnv_free(C->alloc, C->str_hash, (size_t)C->str_hash_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    }
+    C->str_hash = nb;
+    C->str_hash_cap = nc;
+    return true;
+}
+
 static bool bc_add_str_(BCompiler_ *C, const char *s, uint32_t len, uint32_t *out_idx)
 {
-    uint32_t i;
+    uint64_t h;
+    uint32_t mask, slot;
     if (len > LNVL_BIND_MAX_STRING_BYTES) {
         bc_set_err_(C, LNV_ERR_LIMIT_EXCEEDED, "LNVL4004", 0u, 0u,
                     "binding string literal exceeds 64 KiB limit", NULL);
         return false;
     }
-    for (i = 0u; i < C->str_cnt; i++) {
-        if (C->str_lens[i] == len && (len == 0u || memcmp(C->strs[i], s, len) == 0)) {
-            *out_idx = i;
+    if (C->str_hash_cap == 0u || (C->str_cnt + 1u) * 2u >= C->str_hash_cap) {
+        if (!bc_str_hash_grow_(C)) return false;
+    }
+    h = bc_fnv1a_(s, len);
+    mask = C->str_hash_cap - 1u;
+    slot = (uint32_t)(h & mask);
+    while (C->str_hash[slot] != 0u) {
+        uint32_t idx = C->str_hash[slot] - 1u;
+        if (C->str_lens[idx] == len && (len == 0u || memcmp(C->strs[idx], s, len) == 0)) {
+            *out_idx = idx;
             return true;
         }
+        slot = (slot + 1u) & mask;
     }
     if (C->str_cnt >= 65535u) {
         bc_set_err_(C, LNV_ERR_LIMIT_EXCEEDED, "LNVL4004", 0u, 0u, "too many string constants in binding", NULL);
@@ -328,6 +383,7 @@ static bool bc_add_str_(BCompiler_ *C, const char *s, uint32_t len, uint32_t *ou
         cp[len] = '\0';
         C->strs[C->str_cnt] = cp;
         C->str_lens[C->str_cnt] = len;
+        C->str_hash[slot] = C->str_cnt + 1u;
         *out_idx = C->str_cnt++;
     }
     return true;
@@ -620,9 +676,15 @@ static uint32_t bc_new_node_(BCompiler_ *C, BAstKind_ kind, uint32_t off, uint32
     }
     if (C->ast_cnt == C->ast_cap) {
         uint32_t nc = C->ast_cap == 0u ? 32u : C->ast_cap * 2u;
-        BAstNode_ *nb = (BAstNode_ *)lnv_realloc(C->alloc, C->ast,
-                                                 (size_t)C->ast_cap * sizeof(BAstNode_),
-                                                 (size_t)nc * sizeof(BAstNode_), LNV_ALIGNOF(BAstNode_));
+        BAstNode_ *nb;
+        if (C->ast == C->ast_inline) {
+            nb = (BAstNode_ *)lnv_alloc(C->alloc, (size_t)nc * sizeof(BAstNode_), LNV_ALIGNOF(BAstNode_));
+            if (nb != NULL && C->ast_cnt > 0u) memcpy(nb, C->ast_inline, (size_t)C->ast_cnt * sizeof(BAstNode_));
+        } else {
+            nb = (BAstNode_ *)lnv_realloc(C->alloc, C->ast,
+                                          (size_t)C->ast_cap * sizeof(BAstNode_),
+                                          (size_t)nc * sizeof(BAstNode_), LNV_ALIGNOF(BAstNode_));
+        }
         if (nb == NULL) {
             bc_set_err_(C, LNV_ERR_OUT_OF_MEMORY, "LNVL4004", off, len, "out of memory", NULL);
             return UINT32_MAX;
@@ -1260,6 +1322,20 @@ static bool bc_emit_dynamic_path_(BCompiler_ *C, uint32_t node_id)
         return false;
     }
 
+    /* Count total path segments at compile time: base_segs + 1 (dynamic [idx]) + suf_cnt <= 16. */
+    {
+        uint32_t base_segs = (base_len > 0u) ? 1u : 0u;
+        size_t k;
+        for (k = 0u; k < base_len; k++) {
+            if (base_buf[k] == '.' || base_buf[k] == '[') base_segs++;
+        }
+        if (base_segs + 1u + suf_cnt > LNVL_BIND_MAX_PATH_SEGS) {
+            bc_set_err_(C, LNV_ERR_LIMIT_EXCEEDED, "LNVL4004", dyn->off, dyn->len,
+                        "binding dynamic path exceeds 16 segments", NULL);
+            return false;
+        }
+    }
+
     /* Assemble static suffix S in forward order (e.g. ".name" or ".items[0].title", or "" if none). */
     suf_buf[0] = '\0';
     for (i = suf_cnt; i > 0u; i--) {
@@ -1597,12 +1673,17 @@ LnvResult lnvl_bind_verify_bytecode(const uint8_t *code, uint32_t code_len,
 
 static void bc_free_temp_(BCompiler_ *C)
 {
-    if (C->toks != NULL) {
+    if (C->toks != NULL && C->toks != C->tok_inline) {
         lnv_free(C->alloc, C->toks, (size_t)C->tok_cap * sizeof(BTok_), LNV_ALIGNOF(BTok_));
     }
-    if (C->ast != NULL) {
+    if (C->ast != NULL && C->ast != C->ast_inline) {
         lnv_free(C->alloc, C->ast, (size_t)C->ast_cap * sizeof(BAstNode_), LNV_ALIGNOF(BAstNode_));
     }
+    if (C->str_hash != NULL && C->str_hash != C->str_hash_inline) {
+        lnv_free(C->alloc, C->str_hash, (size_t)C->str_hash_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    }
+    C->str_hash = NULL;
+    C->str_hash_cap = 0u;
 }
 
 static void bc_free_pools_(BCompiler_ *C)
@@ -1662,6 +1743,12 @@ LnvResult lnvl_bind_compile(const LnvAllocator *alloc, const char *expr, size_t 
     C.src = expr;
     C.src_len = (uint32_t)expr_len;
     C.opts = opts;
+    C.toks = C.tok_inline;
+    C.tok_cap = 32u;
+    C.ast = C.ast_inline;
+    C.ast_cap = 32u;
+    C.str_hash = C.str_hash_inline;
+    C.str_hash_cap = 32u;
 
     if (!bc_lex_(&C)) goto fail;
     root = bc_parse_expr_(&C, 0u);

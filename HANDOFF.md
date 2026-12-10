@@ -4,6 +4,19 @@
 
 ---
 
+## 2026-12-10 · Neon · Layout 编译器 / 基准 / Media 遗留项收尾（分支 `neon/T3-LAY-04-followup-ki053`，基于并指向 `neon/T3-VAL-01-player-demo-bench` #120）
+
+状态：`in progress`（完成 #117/#118/#120 审查非阻塞遗留项及 **KI-053** 修复：因 KI-053、`bench_layout_parse.c`、`bench_audio_dsp.c` 引入于 #120，本分支基于 #120 开出，待 #118/#119/#120 依次合并后自动切回 `main`。本机 Windows `win-clang-debug`（`-Werror`）、`win-msvc-asan`、`win-msvc-release` 9/9 + `test_metagen.py` + `test_bench.py` 16/16 全绿；`bench.py` 复测 `parse_sema_10k_lines_ms` P50 **16.873 ms** / P95 **17.911 ms** / max **18.083 ms**（≤ 20 ms 达标，KI-053 已标为已解决）；Linux/macOS/Android 待 CI 验证）。
+
+### 做了什么
+- **KI-053（10k 行解析+语义 ≤ 20 ms 达标）**：实查 `sema_intern_` 已有开放寻址哈希表 `S->str_hash`，真正耗时来自 `lnvl_sema.c` 对红树子节点的 O(N²) `lnvl_node_child`/`lnvl_node_field` 重复扫描、2.25 万次简单整数 `strtod`、每节点/每绑定临时堆分配及 `bc_add_str_`/`sema_intern_sym_` 线性扫描；新增零拷贝红树视图 `lnvl_node_as_red`/`lnvl_red_as_node`/`lnvl_red_as_field`，为 `bc_add_str_` 与 `sema_intern_sym_` 改用开放寻址哈希表，加无转义字符串与 ≤15 位整数精确快路径及小栈缓冲，P50 由 57.365 ms 降至 **16.873 ms**（报告：`reports/2026-12-10-phase3-nvidia-geforce-rtx-4070-laptop-gpu-c21ae49595f3.{json,md}`），`KNOWN_ISSUES.md` 标为已解决；
+- **`LNVL4004` 动态路径总段数校验**：`src/layout/sema/lnvl_bind.c` 在编译期合计 `base_segs + 1 + suf_cnt`（含 `dataContext` 前缀），超 16 段报 `LNVL4004`（`LNV_ERR_LIMIT_EXCEEDED`），补 16/17 段与 `dataContext` 拼接单测；
+- **`.lnvlb` 三项结构校验**：`src/layout/binary/lnvl_binary.c` 补齐 `HAS_DEBUG` 与 `DBUG` 段一致性、根节点 `parent_idx == UINT32_MAX`、以及 `sum(child_count) == node_count - root_count`（加 `visited_child` 防重复），补 4 条损坏变异单测；
+- **Schema `$ref` 去重**：`tools/metagen/metagen.py` 重构 `gen_layout_schema_json`，抽离 `CommonNodeFields`/`AttachedProps`/`Base_<Widget>`/`EventHandler`/`Val_<Type>` 并改用 `allOf` + `unevaluatedProperties: false`，`schemas/layout.schema.json` 从 546 KB / 26,360 行缩至 62.7 KB / 3,043 行（缩减 89%），`test_metagen.py` 补正反校验单测；
+- **`bench_audio_dsp` 措辞与 `#117` AAC MFT 日志**：`benchmarks/audio/bench_audio_dsp.c`、`tools/bench/bench.py` 与 `docs/validation/02-player-demo.md` 统一注明“实时回调中 0 次 `LnvAllocator` 分配”；`tests/media/test_media.c` 在 Windows MF AAC MFT 跨线程测试运行或跳过时各打印一行明确日志。
+
+---
+
 ## 2026-12-09 · Neon · T3-VAL-01：`apps/player-demo` 播放器验证应用与 Phase 3 性能基准套件（`T3-BENCH-03`，分支 `neon/T3-VAL-01-player-demo-bench`，基于并指向 `neon/T3-LAY-03-layout-runtime`）
 
 状态：`in progress`（按 `docs/tasks/phase3-taskbook.md` T3-VAL-01 完成本仓库参考播放器 `apps/player-demo/`、三后端独立离屏 Golden、功能/冒烟测试与 Phase 3 基准套件 `B-LIST-1M`/`B-LAYOUT-PARSE`/`B-AUDIO-DSP` 接入 `tools/bench/bench.py` 并生成首份符合 Schema 且已匿名化的实测报告；本机 Windows `win-clang-debug`（`-Werror`）、`win-msvc-release`、`win-msvc-asan` 及 `test_bench.py` 16/16 全绿；三后端 Golden 参考图分别来自本机 D3D11 WARP、CI run `48433117171` `golden-linux-clang-debug`（lavapipe）与 CI run `48433117171` `golden-macos-clang-debug`（Metal），均已目视复核单行省略号显示正常，全矩阵待本轮推送后 CI 复核；硬件 `BITPERFECT` 回采、变速变调盲听与交互体验验收待负责人）。
