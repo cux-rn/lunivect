@@ -152,6 +152,6 @@
 | T4-MED-03 | 字幕解析（SRT/WebVTT）与 `VideoView` 控件 | T4-MED-02 | not started |
 | T4-MED-04 | macOS、Android 与 Linux 视频解码路径 | T4-MED-02 | not started |
 | T4-G2D-01 | Game2D 核心模块（固定步长、输入映射、Sprite、Camera2D、TileMap、粒子、碰撞、`.lnvpak`） | T4-ADR-02, T4-RFC-05, T4-RFC-03 | in progress (Neon, 2026-12-10; PR 1: Core `lnv_crc32c`) |
-| T4-VAL-02 | Lunivect Rhythm 原创 4K 下落式音游验证应用与谱面编辑器 | T4-G2D-01, T4-ANIM-02, T4-PLAT-04 | not started |
+| T4-VAL-02 | Lunivect Rhythm 原创 4K 下落式音游验证应用与谱面编辑器 | T4-G2D-01, T4-ANIM-02, T4-PLAT-04 | implemented (CI 自动化就绪；240 Hz 实机/1h 游玩/外测校准 blocked (待负责人实机验收)) |
 | T4-VAL-03 | Opus 迁移收尾（背景视频、Storyboard、osu! 只读导入与 72h 长稳） | T4-MED-02, T4-MED-03, T4-MED-04, T4-ANIM-02, T4-A11Y-01 | not started |
 | T4-BENCH-04 | Phase 4 性能与长稳基准套件（`B-LSP-INC`/`B-G2D-RHYTHM`/`B-MEDIA-VIDEO`） | T4-LSP-01, T4-MED-02, T4-VAL-02 | not started |

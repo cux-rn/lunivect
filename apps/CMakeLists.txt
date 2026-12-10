@@ -3,3 +3,4 @@
 
 add_subdirectory(gallery)
 add_subdirectory(player-demo)
+add_subdirectory(rhythm)
