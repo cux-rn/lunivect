@@ -560,7 +560,11 @@ static void test_widgets_extended_semantics_and_live_region(void)
         ke.type = LNV_EVENT_KEY_DOWN;
         ke.timestamp_ns = t;
         ke.u.key.key = (LnvKey)'a';
+#ifdef __APPLE__
+        ke.u.key.mods = LNV_MOD_SUPER;
+#else
         ke.u.key.mods = LNV_MOD_CTRL;
+#endif
         LNV_CHECK_OK(lnv_ui_push_event(ui, &ke));
     }
     semex_step(ui, 600.0f, 400.0f, t);
