@@ -17,6 +17,38 @@
 
 ---
 
+## 2026-12-10 · Neon · T3-LAY-06：修复 `return` 后夹 `--!` 注释的格式化器不幂等缺陷（KI-055，分支 `neon/T3-LAY-06-fix-layout-syntax-fuzz`，基于并指向 `main`）
+
+状态：`in progress`（修复 PR #122 run `48462824503` `Fuzz smoke` 捕获的 46 B `fuzz_layout_syntax` 性质 3 崩溃 `KI-055`，并顺手修复 PR #130 非阻塞意见 `lnvl_green_canonical_len_` 封顶无符号减法顺序；本机 `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 语法单测 9/9 与 12/12 corpus 回放全绿；Linux/macOS/Android 与 `Fuzz smoke` 待 CI）。
+
+### 做了什么
+- **根因定位**：对 46 B 样本 `return--!vl 1\n{ Lry; me ={urne ={ext; }; }; }\n` 逐项验证性质 1（原样回写通过）、性质 2（增量与完整解析一致通过）、性质 3（格式化幂等失败：第一遍 66 B `--!vl 1\nreturn ...`，第二遍 67 B `\n--!vl 1\nreturn ...`）。根因是 `lnvl_format_cst` 遇到 `LNVL_TOK_KW_RETURN` 时延后输出 `return ` 却已置 `seen_line1_content = true`，把 `return` 与根节点 `{` 之间的注释挪到第 1 行（且若为 `--! lnvl 1` 会被误提升为版本指令）；
+- **修复与测试**：
+  - `src/layout/syntax/lnvl_format.c`：遇到 `LNVL_TOK_KW_RETURN` 时原地输出 `return`，根节点按需前导空格；同步将 `lnvl_green_canonical_len_` 封顶判断改为 `if (part >= 100000u - sum) return 100000u;`；
+  - 入库 46 B 样本至 `tests/fuzz/corpus/layout_syntax/crash_fmt_return_comment.bin`；`tests/layout/test_layout_syntax.c` 新增 `layout.syntax.formatter_comment_between_return_and_node`（修复前 3 项断言失败、replay 退出码 3）；`KNOWN_ISSUES.md` 登记 `KI-055` 并标已解决。
+
+---
+
+## 2026-12-10 · Neon · T4-ANIM-02：Animation 时间线 / Storyboard 多轨道编排与标记事件实现（分支 `neon/T4-ANIM-02-animation-timeline`，基于并指向 `main`）
+
+状态：`implemented (untested on Linux/macOS/Android)`（按已接受的 `RFC-0016` 实现 `LnvStoryboardBuilder`、`LnvStoryboard` 与 `LnvTimeline` 全量公共 API，零新增模块依赖；本机 Windows `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 均 14/14 动画+时间线测试与 `cpp.headers`（C++17）全绿，`lunivect.dll` 导出全部 28 个新增 `LNV_API` 符号；Linux/macOS/Android、TSan 与 `shared.exports` 待 CI 验证）。
+
+### 做了什么
+- **公共头文件与生成文档（`include/lunivect/animation.h`、`schemas/api.schema.json`、`SKILL.md`、`llms-full.txt`、`docs/api/reference/`）**：
+  - 按 `RFC-0016` 纯增量声明 `LNV_HANDLE_TAG_TIMELINE = 0x72u`、硬上限宏、构建器/只读资产/`LnvTimeline` 描述结构与 28 个 `LNV_API` 函数，保持 `RFC-0010` 全部既有签名与 ABI 100% 兼容，并同步重生成 API 参考、Schema 与 AI 索引；
+- **Storyboard 构建与无状态采样（`src/animation/anim_storyboard.c`）**：
+  - `LnvStoryboardBuilder`（`[any-thread]`）强制校验深度/分组/轨道/标记/总关键帧/UTF-8 名称硬上限与非法组合（`SERIAL` 非末尾无限子节点、无限分组重复/反向、0 时长无限重复、整数时长溢出），自底向上编译扁平调度表与每分组单轮子树标记计数；
+  - `LnvStoryboard`（原子引用计数 `LnvAtomicU32`，`[any-thread]` 无锁只读）实现精确层次时间映射（`speed == 1.0f` 走精确 `int64_t` 整数路径、有限重复窗口末端 ±1 ns 钳位防回绕）、`lnv_storyboard_sample_track` 无状态采样，以及带 $O(1)$ 跨周期合并（`COALESCED` + 精确 `dropped_count`）与 256 槽最小堆最新截断（`TRUNCATED`）的确定性零分配标记收集器；
+- **`LnvTimeline` 实例、跨槽同目标仲裁与帧调度集成（`src/animation/anim_timeline.c`、`anim_driver.c`、`anim_internal.h`、`CMakeLists.txt`）**：
+  - 独立 `LnvHandleTable`（`LNV_HANDLE_TAG_TIMELINE`）+ 2 的幂池化 `TimelineStateBlock_`（单时间线自有求值缓冲，兼顾跨时间线回调重入安全与 `AUTO_DESTROY` 稳态零堆分配槽复用）；
+  - 创建期经可复用开放寻址哈希表按解析后 `(target_id, prop_id)` 预计算同目标等价类，实现无闪烁三阶段投递（阶段 1 `INACTIVE` 清理 → 阶段 2 升序更新/高下标胜出 → 阶段 3 严格有序标记与 `on_complete`），回调内 `cancel`/`finish`/`destroy`/`play`/`seek` 经 `mutation_seq` 立即中止过时回调；
+  - 完整实现 `LNV_TIMELINE_EXTERNAL_SYNC` 隔离与 `lnv_timeline_sync_clock`、`ABSOLUTE_CLOCK` `set_speed` 重锚公式、`reduced_motion`（有限时间线触发全部剩余标记后完成；无限非必要冻结于 `t=0` 且 `is_active == false`），并接入 `is_active` / `next_deadline_ns`；
+- **全量 6 组测试（`tests/animation/test_timeline.c`、`anim_main.c`、`tests/CMakeLists.txt`）**：
+  - 完整覆盖 `RFC-0016` 测试计划全部 6 组（3 层嵌套+独立参考求值器+±1 ns 末端钳位、60/144/240 Hz 跨刷新率一致、1 000 次随机 Seek + `ABSOLUTE_CLOCK` 变速重锚 + 跨槽同目标仲裁、标记排序/反向/100 周期合并/400→最新 256 截断、10 000 帧含 `AUTO_DESTROY` 复用的稳态 0 堆分配、重入/`EXTERNAL_SYNC`/`reduced_motion`/全硬上限与跨线程构建 + 4 线程并发只读 TSan 用例）；
+- **补充记录（PR #131 `dav1d 1.5.5` 来源核对）**：Claude 审查 PR #131 时在官方下载站 TLS 不可达情况下，逐文件比对了 GitHub `videolan/dav1d` 官方镜像 `1.5.5` 标签（提交 `6c7bee68…`）与 `third_party/dav1d/` 的 97 个 git blob 哈希，97/97 完全一致无修改；非 Windows 平台 Release 体积增量待 CI 产物出来后补记。
+
+---
+
 ## 2026-12-10 · Neon · T4-ADR-01：`ADR-0008` 修订稿（Media 视频后端、软解回退/Linux 基线、CI 测试视频与跨图形 API 零拷贝矩阵，分支 `neon/T4-ADR-01-adr0008-media-video`，基于并指向 `neon/T4-RFC-01-animation-timeline`）
 
 状态：`review`（已写入 Claude 对 PR #127 全部定案：状态转为 `Accepted`、同步记入 `DECISIONS.md`、`TECH_DEBT.md`（`TD-021`/`TD-022`/`TD-023`）与 `docs/architecture/08-threading.md` §1；未入库任何第三方代码，待 Claude 核对后随叠加链打 `merge-on-green`）。
@@ -27,6 +59,21 @@
   - **全平台 CI 测试视频方案**：结合 Windows Server CI 实测无 MF VP9/AV1/HEVC 的事实，明确三桌面免专利统一 AV1 样本 + Windows `IMFSinkWriter` / macOS `AVAssetWriter` 运行期现场合成 H.264 回归硬解零拷贝的双轨策略（零入库专利素材、零 runner 外部依赖）；
   - **跨图形 API 零拷贝矩阵**：明确 MF×D3D11（GPU 显存内 `CopySubresourceRegion` 至 1 切片中转 NV12/P010 纹理 + 双 SRV）、MF×Windows Vulkan（若实装必须作用于 1 切片中转纹理而非解码池数组，详见 OQ-2）、VideoToolbox×Metal（`CVMetalTextureCache`）、Android `AMediaCodec`×Vulkan（`AHardwareBuffer`，API 28+），其余一律统一回退至 CPU 上传；
   - 延续三桌面 `LNV_ENABLE_MEDIA=OFF` 零链接守卫与动态 LGPL FFmpeg 合规边界；列出 OQ-1–OQ-3 供 Claude 定案。
+
+---
+
+## 2026-12-10 · Neon · T3-LAY-05：修复 Layout v1 格式化器不幂等缺陷（KI-054，分支 `neon/T3-LAY-05-fix-formatter-idempotence`，基于并指向 `main`）
+
+状态：`in progress`（修复 PR #122 `Fuzz smoke` 捕获的 `fuzz_layout_syntax` 性质 3 格式化器不幂等问题 `KI-054`；先入库 231 B 崩溃样本与最小化单测确认修复前双双失败，修复后本机 `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 均 8/8 语法单测 + 11/11 corpus 回放全绿；Linux/macOS/Android 与 `Fuzz smoke` 待 CI）。
+
+### 做了什么
+- **回归样本与测试**：
+  - 将 PR #122 run `48450595582` 崩溃输入入库为 `tests/fuzz/corpus/layout_syntax/crash_fmt_comment_eq.bin`；
+  - `tests/layout/test_layout_syntax.c` 新增 `layout.syntax.formatter_comment_between_eq_and_value`（覆盖 `=` 与表/内建嵌套表/节点之间夹行注释、长注释、`=  --` 双空格检查及 60 字节单行阈值紧/松空白输入），修复前 10 项断言失败、replay `exit=3`。
+- **修复 `src/layout/syntax/lnvl_format.c`**：
+  - `lnvl_fmt_emit_table_` 改用 AST 不变量 `lnvl_green_is_complex_table_item_`（递归检测 `LNVL_CST_INTRINSIC` / `LNVL_CST_FIELD` 内的嵌套表、节点与注释）和去 trivia 规范长度 `lnvl_green_canonical_len_`，消除输入空白/缩进导致的第一遍与第二遍单行/多行翻转；
+  - 新增 `lnvl_fmt_space_if_needed_`、`after_long_comment` 标记与惰性行首缩进，消除 `"=  --"` 双空格、长注释尾随空格与连续行注释缩进漂移；
+- **登记 `KNOWN_ISSUES.md`**：新增 `KI-054` 并标为已解决。
 
 ---
 

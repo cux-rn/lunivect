@@ -96,7 +96,7 @@
 | 示例与验证应用 | `apps/gallery`（Gallery v1） | done（PR #95、#107、#110，CI）；30 分钟交互体验验收 `blocked (待负责人验收)` | 2–3 |
 | 示例与验证应用 | `apps/player-demo`（2 万首合成曲库、波形/FFT、`BITPERFECT`/DSP/信号链、`.lnvl`/`.lnvlb` 与三后端 Golden，T3-VAL-01） | done（PR #120，CI）；体验验收与 Opus 迁移 `blocked (待负责人验收)` | 3 |
 | Animation | 缓动函数（9 预设、CSS 三次贝塞尔、4 种阶跃）、闭式解析弹簧（欠/临界/过阻尼、重设目标 C0/C1 连续）、类型化值与三色域预乘颜色插值（默认 OKLab / sRGB / 线性 sRGB）、`LnvTransform2D`、关键帧轨道、多时钟驱动器（按时钟活跃查询、`DELAYED` 截止时刻、`ABSOLUTE_CLOCK`、减少动画偏好、稳态零堆分配，T2-ANIM-01，RFC-0010） | done（PR #64、#68、#72，CI：Windows 4 配置、Linux 4 配置含 ASan/TSan、macOS、Android `shared.exports` 通过） | 2 |
-| Animation | 时间线（Storyboard 多轨道编排与标记事件） | not started | 4 |
+| Animation | 时间线（Storyboard 多轨道编排、`LnvStoryboardBuilder`/`LnvStoryboard`/`LnvTimeline`、外部时钟同步、跨槽同目标仲裁、循环合并与最新 256 标记截断，T4-ANIM-02，RFC-0016） | implemented (untested on Linux/macOS/Android; Windows MSVC Release/ASan & Clang Debug 14/14 PASS) | 4 |
 | Audio | 核心引擎、设备管理、四种播放模式、`BITPERFECT` 整数直通、内容时钟与离线测试后端（T3-AUD-01，RFC-0012、ADR-0013、ADR-0016） | done（PR #114，CI：离线后端与 `miniaudio 0.11.26`、`SpeexDSP 1.2.1` Q8 重采样、`BITPERFECT` 协商单测、S16/S24/S32 逐样本直通、变速时钟误差 < 10 ms、100 次热插拔零泄漏、`audio.rt_probe` 实时零分配）；硬件 `BITPERFECT` 回采 `blocked (待负责人验收)` | 3 |
 | Audio | DSP 节点（级联双二阶 EQ、前视砖墙限幅器、Signalsmith Stretch 独立变速变调）、KISS FFT 频谱抽头、波形峰值金字塔与自研 BPM 检测（T3-AUD-02，RFC-0012 §5.4–5.5、ADR-0014） | done（PR #115，CI：5 类双二阶 EQ、O(1) 单调队列限幅器、Signalsmith Stretch 1.4.0、KISS FFT 131.2.0、流式波形金字塔与 BPM 检测）；变速变调盲听 `blocked (待负责人验收)` | 3 |
 | Audio | Android `BITPERFECT`（API 34+ Java `AudioMixerAttributes`，仅限 USB 设备） | not started（Phase 3 Android 上 `LNV_AUDIO_MODE_BITPERFECT` 返回 `LNV_ERR_UNSUPPORTED`，因 AAudio 独占不等于 bit-perfect；RFC-0012 §3.2） | 4+ |
