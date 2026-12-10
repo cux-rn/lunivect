@@ -1,0 +1,17 @@
+--! lnvl 1
+{ Column;
+    id = "analyzerRoot";
+    width = 720;
+    padding = 14;
+    gap = 10;
+
+    { Row;
+        width = "100%";
+        gap = 14;
+        crossAlign = "center";
+        { Switch; id = "holdPeakSwitch"; text = "Peak Hold"; checked = bind { "fft.holdPeak", mode = "twoway" }; };
+        { Text; id = "peakDbLabel"; text = bind "fmt('Peak: {0} dBFS', round(fft.peakDb))"; fontWeight = 600; };
+        { Text; id = "binsLabel"; text = bind "fmt('{0} bins', fft.bins)"; fontSize = 12; };
+    };
+    { Canvas; id = "spectrumCanvas"; width = "100%"; height = 180; };
+}

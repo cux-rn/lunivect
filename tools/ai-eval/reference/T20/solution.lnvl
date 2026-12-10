@@ -1,0 +1,34 @@
+--! lnvl 1
+{ Window;
+    id = "appWindow";
+    width = "100%";
+    height = "100%";
+
+    { Column;
+        width = "100%";
+        height = "100%";
+
+        { Row;
+            id = "titleBar";
+            width = "100%";
+            height = 36;
+            padding = { 4, 10, 4, 10 };
+            gap = 6;
+            crossAlign = "center";
+            windowChrome = "caption";
+
+            { Text; id = "titleText"; text = bind "app.title"; width = "fill"; fontWeight = 600; };
+            { Button; id = "minBtn"; text = "-"; windowChrome = "minimize"; command = cmd "window.minimize"; };
+            { Button; id = "maxBtn"; text = "+"; windowChrome = "maximize"; command = cmd "window.maximize"; };
+            { Button; id = "closeBtn"; text = "X"; windowChrome = "close"; command = cmd "window.close"; };
+        };
+
+        { Panel;
+            id = "bodyPane";
+            width = "100%";
+            height = "fill";
+            padding = 16;
+            { Text; text = "Main Workspace"; };
+        };
+    };
+}

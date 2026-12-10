@@ -1,0 +1,42 @@
+--! lnvl 1
+{ Column;
+    id = "ticketForm";
+    width = 480;
+    padding = 16;
+    gap = 10;
+
+    { Text; text = "Submit Bug Report"; fontSize = 18; fontWeight = 700; };
+    { TextField;
+        id = "subjectInput";
+        width = "100%";
+        height = 36;
+        placeholder = "Brief summary of the issue";
+        text = bind { "ticket.subject", mode = "twoway" };
+    };
+    { CheckBox;
+        id = "urgentCheck";
+        text = "Mark as urgent";
+        checked = bind { "ticket.urgent", mode = "twoway" };
+    };
+    { Switch;
+        id = "attachLogsSwitch";
+        text = "Attach diagnostic logs";
+        checked = bind { "ticket.attachLogs", mode = "twoway" };
+    };
+    { Panel;
+        id = "urgentBanner";
+        when = bind "ticket.urgent";
+        width = "100%";
+        padding = 10;
+        cornerRadius = 6;
+
+        { Text; id = "urgentText"; text = "Priority SLA enabled"; fontWeight = 600; };
+    };
+    { Button;
+        id = "submitTicketBtn";
+        width = "100%";
+        variant = "primary";
+        text = "Submit Ticket";
+        onClick = "onSubmitTicket";
+    };
+}

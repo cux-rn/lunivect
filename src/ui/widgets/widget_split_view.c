@@ -649,6 +649,7 @@ static void lnv_wsv_apply_resize_(LnvUi *ui, LnvNode split_node, LnvUiSplitViewS
     args.before_size = new_before;
     args.after_size = new_after;
     (void)lnv_uiev_dispatch_ext_(ui, split_node, LNV_UI_EVENT_RESIZE, LNV_ROUTING_BUBBLE, &args);
+    lnv_uisem_notify_value_(ui, lnv_semantic_id_virtual(split_node, args.splitter_index + 1u));
 }
 
 static bool lnv_wsv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
@@ -835,12 +836,14 @@ static bool lnv_wsv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 if (!shift && (uint32_t)(cur + 1) < cnt) {
                     st->active_splitter = cur + 1;
                     lnv_node_invalidate_render(ui, self->node);
+                    lnv_uisem_notify_focus_(ui);
                     event->handled = true;
                     return true;
                 }
                 if (shift && cur > 0) {
                     st->active_splitter = cur - 1;
                     lnv_node_invalidate_render(ui, self->node);
+                    lnv_uisem_notify_focus_(ui);
                     event->handled = true;
                     return true;
                 }
@@ -1032,6 +1035,227 @@ LnvSystemCursor lnv_w_split_view_cursor_(const LnvUi *ui, const LnvUiNode_ *n)
     return LNV_CURSOR_DEFAULT;
 }
 
+static const char *lnv_wsv_splitter_name_(uint32_t idx, uint32_t total)
+{
+    static const char *const k_names[16] = {
+        "Splitter 1",  "Splitter 2",  "Splitter 3",  "Splitter 4",  "Splitter 5",  "Splitter 6",
+        "Splitter 7",  "Splitter 8",  "Splitter 9",  "Splitter 10", "Splitter 11", "Splitter 12",
+        "Splitter 13", "Splitter 14", "Splitter 15", "Splitter 16",
+    };
+    if (total <= 1u) return "Splitter";
+    return (idx < 16u) ? k_names[idx] : "Splitter";
+}
+
+static uint32_t lnv_wsv_sem_virtual_children_(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max)
+{
+    const LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvWsvSplitterGeom_ geoms[64];
+    LnvRect content;
+    uint32_t cnt, i;
+    if (n == NULL) return 0u;
+    content = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    cnt = lnv_wsv_enumerate_splitters_(ui, n, content, geoms, 64u);
+    if (out_sub_ids != NULL && max > 0u) {
+        uint32_t wn = cnt < max ? cnt : max;
+        for (i = 0u; i < wn; ++i) out_sub_ids[i] = i + 1u;
+    }
+    return cnt;
+}
+
+static LnvResult lnv_wsv_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    const LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    const LnvUiSplitViewState_ *st = (const LnvUiSplitViewState_ *)self->state;
+    bool vertical;
+    LnvWsvSplitterGeom_ geoms[64];
+    LnvRect content, wb;
+    uint32_t cnt, idx;
+    const LnvUiNode_ *bn, *an;
+    LnvUiSplitPaneCalc_ bc, ac;
+    float scale, bs, as, total, min_v, max_v;
+
+    if (n == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
+    vertical = lnv_wsv_is_vertical_(ui, n);
+    if (sub_id == 0u) {
+        io_info->flags |= vertical ? LNV_SEM_FLAG_VERTICAL : LNV_SEM_FLAG_HORIZONTAL;
+        return LNV_OK;
+    }
+
+    content = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    cnt = lnv_wsv_enumerate_splitters_(ui, n, content, geoms, 64u);
+    idx = sub_id - 1u;
+    if (idx >= cnt) return LNV_ERR_NOT_FOUND;
+
+    bn = lnv_ui_get_node_(ui, geoms[idx].before);
+    an = lnv_ui_get_node_(ui, geoms[idx].after);
+    if (bn == NULL || an == NULL) return LNV_ERR_NOT_FOUND;
+
+    scale = ui->has_frame && ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+    lnv_wsv_read_pane_props_(ui, bn, st->last_avail_main, scale, &bc);
+    lnv_wsv_read_pane_props_(ui, an, st->last_avail_main, scale, &ac);
+    bs = bc.collapsed ? 0.0f : (vertical ? bn->layout.bounds.h : bn->layout.bounds.w);
+    as = ac.collapsed ? 0.0f : (vertical ? an->layout.bounds.h : an->layout.bounds.w);
+    total = bs + as;
+
+    min_v = bc.collapsible ? 0.0f : bc.min_px;
+    if (isfinite(ac.max_px) && total - ac.max_px > min_v) min_v = total - ac.max_px;
+    max_v = isfinite(bc.max_px) ? bc.max_px : total;
+    if (!ac.collapsible && total - ac.min_px < max_v) max_v = total - ac.min_px;
+    if (max_v < min_v) max_v = min_v;
+
+    io_info->base.role = LNV_ROLE_SPLITTER;
+    io_info->base.name = lnv_wsv_splitter_name_(idx, cnt);
+    io_info->base.value = bs;
+    io_info->base.min_value = min_v;
+    io_info->base.max_value = max_v;
+    io_info->step = 10.0f;
+    io_info->flags |= vertical ? LNV_SEM_FLAG_VERTICAL : LNV_SEM_FLAG_HORIZONTAL;
+    io_info->base.states |= LNV_SEM_STATE_FOCUSABLE;
+    if ((n->states & LNV_STATE_FOCUSED) != 0u) {
+        uint32_t act = (st->active_splitter >= 0 && (uint32_t)st->active_splitter < cnt)
+                           ? (uint32_t)st->active_splitter
+                           : 0u;
+        if (act == idx) io_info->base.states |= LNV_SEM_STATE_FOCUSED;
+    }
+    io_info->base.actions = LNV_SEM_ACTION_FOCUS;
+    if (!(bc.locked && ac.locked)) {
+        io_info->base.actions |= LNV_SEM_ACTION_INCREMENT | LNV_SEM_ACTION_DECREMENT | LNV_SEM_ACTION_SET_VALUE;
+    }
+    if (n->layout.has_arranged) {
+        wb = lnv_node_window_bounds(ui, self->node);
+        io_info->bounds_dip = lnv_rect(wb.x + geoms[idx].hit_rect.x, wb.y + geoms[idx].hit_rect.y,
+                                       geoms[idx].hit_rect.w, geoms[idx].hit_rect.h);
+    }
+    return LNV_OK;
+}
+
+static LnvResult lnv_wsv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg)
+{
+    LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvUiSplitViewState_ *st = (LnvUiSplitViewState_ *)self->state;
+    LnvWsvSplitterGeom_ geoms[64];
+    LnvRect content;
+    uint32_t cnt, idx;
+    const LnvUiNode_ *bn, *an;
+    LnvUiSplitPaneCalc_ bc, ac;
+    bool vertical;
+    float scale, bs, as, total, target, nb, na;
+    bool cb = false, ca = false;
+
+    if (sub_id == 0u) return LNV_ERR_UNSUPPORTED;
+    if (n == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
+
+    content = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    cnt = lnv_wsv_enumerate_splitters_(ui, n, content, geoms, 64u);
+    idx = sub_id - 1u;
+    if (idx >= cnt) return LNV_ERR_NOT_FOUND;
+
+    if (action == LNV_SEM_ACTION_FOCUS) {
+        st->active_splitter = (int32_t)idx;
+        lnv_node_invalidate_render(ui, self->node);
+        {
+            LnvResult fr = lnv_node_focus(ui, self->node, LNV_FOCUS_PROGRAM);
+            if (fr == LNV_OK) lnv_uisem_notify_focus_(ui);
+            return fr;
+        }
+    }
+
+    if (action != LNV_SEM_ACTION_INCREMENT && action != LNV_SEM_ACTION_DECREMENT && action != LNV_SEM_ACTION_SET_VALUE) {
+        return LNV_ERR_UNSUPPORTED;
+    }
+
+    bn = lnv_ui_get_node_(ui, geoms[idx].before);
+    an = lnv_ui_get_node_(ui, geoms[idx].after);
+    if (bn == NULL || an == NULL) return LNV_ERR_NOT_FOUND;
+
+    vertical = lnv_wsv_is_vertical_(ui, n);
+    scale = ui->has_frame && ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+    lnv_wsv_read_pane_props_(ui, bn, st->last_avail_main, scale, &bc);
+    lnv_wsv_read_pane_props_(ui, an, st->last_avail_main, scale, &ac);
+    bs = bc.collapsed ? 0.0f : (vertical ? bn->layout.bounds.h : bn->layout.bounds.w);
+    as = ac.collapsed ? 0.0f : (vertical ? an->layout.bounds.h : an->layout.bounds.w);
+    total = bs + as;
+
+    if (action == LNV_SEM_ACTION_INCREMENT) {
+        target = bs + 10.0f;
+    } else if (action == LNV_SEM_ACTION_DECREMENT) {
+        target = bs - 10.0f;
+    } else {
+        if (arg == NULL) {
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "SplitView splitter SET_VALUE: arg is NULL");
+        }
+        if (arg->type == LNV_VALUE_FLOAT && isfinite(arg->u.f)) {
+            target = arg->u.f;
+        } else if (arg->type == LNV_VALUE_INT32) {
+            target = (float)arg->u.i;
+        } else {
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "SplitView splitter SET_VALUE: expected FLOAT or INT32");
+        }
+    }
+
+    if (bc.collapsible && target <= 0.0f) {
+        cb = true;
+        nb = 0.0f;
+        na = total;
+    } else if (ac.collapsible && target >= total) {
+        ca = true;
+        na = 0.0f;
+        nb = total;
+    } else {
+        nb = target;
+        if (nb < bc.min_px) nb = bc.min_px;
+        if (nb > bc.max_px) nb = bc.max_px;
+        na = total - nb;
+        if (na < ac.min_px) {
+            na = ac.min_px;
+            nb = total - na;
+        }
+        if (na > ac.max_px) {
+            na = ac.max_px;
+            nb = total - na;
+        }
+    }
+    st->active_splitter = (int32_t)idx;
+    st->drag_splitter = (int32_t)idx;
+    st->drag_before_node = geoms[idx].before;
+    st->drag_after_node = geoms[idx].after;
+    lnv_wsv_apply_resize_(ui, self->node, st, nb, na, cb, ca,
+                          st->last_px_per_fill > 0.0f ? st->last_px_per_fill : st->last_avail_main);
+    st->drag_splitter = -1;
+    return LNV_OK;
+}
+
+static uint32_t lnv_wsv_sem_focused_sub_id_(const LnvWidgetSelf *self)
+{
+    const LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    const LnvUiSplitViewState_ *st = (const LnvUiSplitViewState_ *)self->state;
+    LnvWsvSplitterGeom_ geoms[64];
+    LnvRect content;
+    uint32_t cnt;
+    if (n == NULL || st == NULL) return 0u;
+    content = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    cnt = lnv_wsv_enumerate_splitters_(ui, n, content, geoms, 64u);
+    if (cnt == 0u) return 0u;
+    if (st->active_splitter >= 0 && (uint32_t)st->active_splitter < cnt) {
+        return (uint32_t)st->active_splitter + 1u;
+    }
+    return 1u;
+}
+
+static uint32_t lnv_wsv_sem_hit_test_sub_id_(const LnvWidgetSelf *self, LnvVec2 local_point)
+{
+    const LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    int32_t hit;
+    if (n == NULL) return 0u;
+    hit = lnv_wsv_hit_splitter_(ui, n, local_point, NULL);
+    return hit >= 0 ? (uint32_t)hit + 1u : 0u;
+}
+
 static const LnvWidgetCallbacks lnv_cb_split_view_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
     lnv_wsv_init_,
@@ -1043,6 +1267,11 @@ static const LnvWidgetCallbacks lnv_cb_split_view_ = {
     NULL,
     NULL,
     NULL,
+    lnv_wsv_sem_virtual_children_,
+    lnv_wsv_sem_info_,
+    lnv_wsv_sem_action_,
+    lnv_wsv_sem_focused_sub_id_,
+    lnv_wsv_sem_hit_test_sub_id_,
 };
 
 LnvResult lnv_ui_register_widget_split_view(LnvUi *ui)

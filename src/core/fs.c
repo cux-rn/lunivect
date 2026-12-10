@@ -240,6 +240,19 @@ static void lnv_fs_native_unmap_(void *user, const void *data, uint64_t size)
     if (data != NULL) (void)UnmapViewOfFile(data);
 }
 
+static LnvResult lnv_fs_native_seek_(void *user, LnvFile *file, uint64_t offset)
+{
+    LARGE_INTEGER sz;
+    LARGE_INTEGER pos;
+    LNV_UNUSED(user);
+    if (file == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (!GetFileSizeEx((HANDLE)(void *)file, &sz)) return lnv_fs_win_error_(GetLastError());
+    if (sz.QuadPart < 0 || offset > (uint64_t)sz.QuadPart) return LNV_ERR_INVALID_ARGUMENT;
+    pos.QuadPart = (LONGLONG)offset;
+    if (!SetFilePointerEx((HANDLE)(void *)file, pos, NULL, FILE_BEGIN)) return lnv_fs_win_error_(GetLastError());
+    return LNV_OK;
+}
+
 /*
  * Resource names are case-sensitive everywhere (see LnvDirFileSystem). NTFS is not, so compare
  * the end of the file's final path, as stored on disk, with the requested relative path. Any
@@ -376,11 +389,25 @@ static void lnv_fs_native_unmap_(void *user, const void *data, uint64_t size)
     (void)munmap(p, (size_t)size);
 }
 
+static LnvResult lnv_fs_native_seek_(void *user, LnvFile *file, uint64_t offset)
+{
+    struct stat st;
+    off_t target;
+    LNV_UNUSED(user);
+    if (file == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (fstat(lnv_fs_fd_(file), &st) != 0) return lnv_fs_errno_(errno);
+    if (st.st_size < 0 || offset > (uint64_t)st.st_size) return LNV_ERR_INVALID_ARGUMENT;
+    target = (off_t)offset;
+    if (target < 0 || (uint64_t)target != offset) return LNV_ERR_LIMIT_EXCEEDED;
+    if (lseek(lnv_fs_fd_(file), target, SEEK_SET) == (off_t)-1) return lnv_fs_errno_(errno);
+    return LNV_OK;
+}
+
 #endif
 
 static const LnvFileSystem lnv_fs_native_ = {
     lnv_fs_native_open_, lnv_fs_native_read_, lnv_fs_native_size_, lnv_fs_native_close_, NULL,
-    lnv_fs_native_map_, lnv_fs_native_unmap_
+    lnv_fs_native_map_, lnv_fs_native_unmap_, lnv_fs_native_seek_
 };
 
 const LnvFileSystem *lnv_native_file_system(void)
@@ -434,6 +461,7 @@ LnvResult lnv_dir_file_system_init(LnvDirFileSystem *fs, const char *root)
     fs->iface.user = fs;
     fs->iface.map = lnv_fs_native_map_;
     fs->iface.unmap = lnv_fs_native_unmap_;
+    fs->iface.seek = lnv_fs_native_seek_;
     return LNV_OK;
 }
 

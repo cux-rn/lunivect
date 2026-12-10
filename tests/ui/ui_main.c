@@ -11,6 +11,7 @@ LNV_DECLARE_SUITE(ui_events)
 LNV_DECLARE_SUITE(ui_binding)
 LNV_DECLARE_SUITE(ui_popup)
 LNV_DECLARE_SUITE(ui_semantics)
+LNV_DECLARE_SUITE(ui_semantics_ex)
 LNV_DECLARE_SUITE(ui_draw)
 LNV_DECLARE_SUITE(ui_widgets_basic)
 LNV_DECLARE_SUITE(ui_widgets_controls)
@@ -26,6 +27,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_binding),
     LNV_SUITE_REF(ui_popup),
     LNV_SUITE_REF(ui_semantics),
+    LNV_SUITE_REF(ui_semantics_ex),
     LNV_SUITE_REF(ui_draw),
     LNV_SUITE_REF(ui_widgets_basic),
     LNV_SUITE_REF(ui_widgets_controls),

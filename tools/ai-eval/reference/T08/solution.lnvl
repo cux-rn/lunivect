@@ -1,0 +1,11 @@
+--! lnvl 1
+{ Column;
+    id = "exprPanel";
+    width = 480;
+    padding = 16;
+    gap = 10;
+
+    { Text; id = "gainText"; text = bind "fmt('{0} dB', round(clamp(dsp.gain, -12, 12)))"; fontSize = 16; };
+    { Text; id = "cacheText"; text = bind "bytes(dsp.cacheBytes)"; fontSize = 13; };
+    { Slider; id = "gainSlider"; width = "100%"; min = -12; max = 12; value = bind "clamp(dsp.gain, -12, 12)"; };
+}

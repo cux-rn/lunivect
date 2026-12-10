@@ -797,6 +797,7 @@ static void lnv_wmi_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
 {
     LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvNode sub;
     if (n == NULL) return;
     if (out->name == NULL || out->name[0] == '\0') {
         size_t llen = 0u;
@@ -809,6 +810,40 @@ static void lnv_wmi_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
     if (!lnv_wmenu_item_is_enabled_(ui, n)) {
         out->states |= LNV_SEM_STATE_DISABLED;
     }
+    sub = lnv_wmenu_submenu_prop_(ui, n);
+    if (sub.id != 0u && lnv_ui_get_node_(ui, sub) != NULL) {
+        out->actions |= LNV_SEM_ACTION_EXPAND | LNV_SEM_ACTION_COLLAPSE;
+        if (lnv_uipop_is_open_(ui, sub)) {
+            out->states |= LNV_SEM_STATE_EXPANDED;
+        }
+    }
+}
+
+static LnvResult lnv_wmi_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg)
+{
+    LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvNode sub;
+    (void)arg;
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    sub = lnv_wmenu_submenu_prop_(ui, n);
+    if (action == LNV_SEM_ACTION_EXPAND) {
+        if (sub.id == 0u || lnv_ui_get_node_(ui, sub) == NULL) return LNV_ERR_UNSUPPORTED;
+        if (lnv_uipop_is_open_(ui, sub)) return LNV_OK;
+        if (n->parent.id != 0u && lnv_wmenu_state_(ui, n->parent) != NULL) {
+            return lnv_wmenu_open_submenu_(ui, n->parent, self->node, true);
+        }
+        return lnv_menu_open(ui, sub, self->node, LNV_POPUP_END, lnv_vec2(0.0f, 0.0f));
+    }
+    if (action == LNV_SEM_ACTION_COLLAPSE) {
+        if (sub.id == 0u || lnv_ui_get_node_(ui, sub) == NULL) return LNV_ERR_UNSUPPORTED;
+        if (lnv_uipop_is_open_(ui, sub)) {
+            lnv_menu_close(ui, sub);
+        }
+        return LNV_OK;
+    }
+    return LNV_ERR_UNSUPPORTED;
 }
 
 /* ==== MenuSeparator Widget Callbacks ========================================================= */
@@ -845,6 +880,11 @@ static const LnvWidgetCallbacks lnv_cb_menu_ = {
     NULL,
     NULL,
     NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
 };
 
 static const LnvWidgetCallbacks lnv_cb_menu_item_ = {
@@ -858,6 +898,11 @@ static const LnvWidgetCallbacks lnv_cb_menu_item_ = {
     lnv_wmi_semantics_,
     lnv_wmi_on_prop_changed_,
     NULL,
+    NULL,
+    NULL,
+    lnv_wmi_sem_action_,
+    NULL,
+    NULL,
 };
 
 static const LnvWidgetCallbacks lnv_cb_menu_separator_ = {
@@ -867,6 +912,11 @@ static const LnvWidgetCallbacks lnv_cb_menu_separator_ = {
     lnv_wsep_measure_,
     NULL,
     lnv_wsep_draw_,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
     NULL,
     NULL,
     NULL,

@@ -787,6 +787,39 @@ static void test_vulkan_recover(void)
     render_fx_destroy(&f, __LINE__);   /* validation layer must stay silent across both recoveries */
 }
 
+static void test_vulkan_ahb_plane(void)
+{
+    RenderFx f;
+    LnvGpuVulkanAhbPlaneImport imp;
+    LnvGpuTexture out = {0};
+    int dummy_ahb = 0;
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
+
+    memset(&imp, 0, sizeof(imp));
+    imp.size = (uint32_t)sizeof(imp);
+    imp.ahardware_buffer = NULL;
+    imp.view_format = LNV_GPU_FORMAT_R8_UNORM;
+    imp.plane_index = 0u;
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_import_vulkan_ahb_plane(f.dev, &imp, &out), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(out.id == 0u);
+
+    imp.ahardware_buffer = &dummy_ahb;
+    imp.plane_index = 2u;
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_import_vulkan_ahb_plane(f.dev, &imp, &out), LNV_ERR_INVALID_ARGUMENT);
+
+    imp.plane_index = 0u;
+    imp.view_format = LNV_GPU_FORMAT_RG8_UNORM;
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_import_vulkan_ahb_plane(f.dev, &imp, &out), LNV_ERR_INVALID_ARGUMENT);
+
+    imp.plane_index = 0u;
+    imp.view_format = LNV_GPU_FORMAT_R8_UNORM;
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_import_vulkan_ahb_plane(f.dev, &imp, &out), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(out.id == 0u);
+
+    render_fx_destroy(&f, __LINE__);
+}
+
 LNV_TEST_SUITE(gpu_vulkan) = {
     {"gpu.vulkan.device", test_vulkan_device},
     {"gpu.vulkan.recover", test_vulkan_recover},
@@ -794,5 +827,6 @@ LNV_TEST_SUITE(gpu_vulkan) = {
     {"gpu.vulkan.swapchain", test_vulkan_swapchain},
 #endif
     {"gpu.vulkan.embed_vulkan", test_vulkan_embed},
+    {"gpu.vulkan.ahb_plane", test_vulkan_ahb_plane},
 };
 LNV_TEST_SUITE_COUNT(gpu_vulkan);

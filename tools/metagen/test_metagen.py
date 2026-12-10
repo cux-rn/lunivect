@@ -559,16 +559,21 @@ def test_ai_docs_generation():
     assert "#define TRY(" in skill, "SKILL.md examples must check LnvResult via TRY macro"
     assert "(void)lnv_" not in skill, "SKILL.md examples must not cast fallible lnv_* calls to (void)"
     blocks = extract_skill_examples.extract_c_blocks(skill)
-    assert len(blocks) >= 5, f"expected >= 5 C examples in SKILL.md, got {len(blocks)}"
+    assert len(blocks) >= 7, f"expected >= 7 C examples in SKILL.md v1, got {len(blocks)}"
+    lnvl_blocks = extract_skill_examples.extract_lnvl_blocks(skill)
+    assert len(lnvl_blocks) >= 10, f"expected >= 10 .lnvl patterns in SKILL.md v1, got {len(lnvl_blocks)}"
 
     assert "SKILL.md" in llms and "llms-full.txt" in llms, "llms.txt missing core links"
+    assert "schemas/layout.schema.json" in llms, "llms.txt missing layout.schema.json link"
     assert "docs/api/widgets/TextField.md" in llms, "llms.txt missing widget docs"
     assert "## Contents" in llms_full, "llms-full.txt missing Table of Contents"
     assert "### Module ui" in llms_full, "llms-full.txt missing per-module sectioning"
+    assert "### Module layout" in llms_full, "llms-full.txt missing layout module signatures"
+    assert "### Module audio" in llms_full, "llms-full.txt missing audio module signatures"
     assert "lnv_ui_canvas_set_draw" in llms_full, "llms-full.txt missing public C API signatures"
     assert "lnv_render2d_image_size" in llms_full, "llms-full.txt missing Render2D C API signatures"
     assert "LNV_PROP_DOCK_SIDE" in llms_full, "llms-full.txt missing widget property macros"
-    print(f"PASS: AI docs generation (SKILL.md {len(blocks)} C examples, llms.txt, llms-full.txt)")
+    print(f"PASS: AI docs generation (SKILL.md {len(blocks)} C + {len(lnvl_blocks)} .lnvl examples, llms.txt, llms-full.txt)")
 
 
 def main():

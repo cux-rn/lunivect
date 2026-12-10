@@ -23,6 +23,7 @@ add_executable(lnv_unit_tests
     unit/test_text.c
     unit/test_math_thread_time.c
     unit/test_fs_context.c
+    unit/test_pak.c
     unit/test_jobs.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
@@ -32,7 +33,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs context job logring diag)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
@@ -78,6 +79,9 @@ if(TARGET Lunivect::UI)
 endif()
 if(TARGET Lunivect::Layout)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Layout)    # and layout.h
+endif()
+if(TARGET Lunivect::Game2D)
+    target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Game2D)    # and game2d.h
 endif()
 lnv_apply_defaults(lnv_header_cpp)
 add_test(NAME cpp.headers COMMAND lnv_header_cpp)
@@ -180,6 +184,13 @@ if(TARGET Lunivect::GPU)
             target_compile_definitions(${target} PRIVATE LNV_GOLDEN_UI=1)
             if(NOT library STREQUAL "Lunivect::Lunivect")
                 target_link_libraries(${target} PRIVATE Lunivect::UI)
+            endif()
+        endif()
+        if(TARGET Lunivect::Game2D)
+            target_sources(${target} PRIVATE golden/golden_game2d.c)
+            target_compile_definitions(${target} PRIVATE LNV_GOLDEN_GAME2D=1)
+            if(NOT library STREQUAL "Lunivect::Lunivect")
+                target_link_libraries(${target} PRIVATE Lunivect::Game2D)
             endif()
         endif()
         target_compile_definitions(${target} PRIVATE
@@ -426,6 +437,10 @@ if(TARGET Lunivect::Media)
         target_link_libraries(lnv_media_tests PRIVATE lnv_opus_test_enc)
         target_compile_definitions(lnv_media_tests PRIVATE LNV_TEST_MEDIA_OPUS=1)
     endif()
+    if(TARGET lnv_dav1d)
+        target_link_libraries(lnv_media_tests PRIVATE lnv_dav1d)
+        target_compile_definitions(lnv_media_tests PRIVATE LNV_TEST_MEDIA_DAV1D=1)
+    endif()
     if(WIN32)
         target_compile_definitions(lnv_media_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
         target_link_libraries(lnv_media_tests PRIVATE ole32)
@@ -484,6 +499,32 @@ if(TARGET Lunivect::LayoutSyntax)
             set_tests_properties(layout.cli.layoutc PROPERTIES TIMEOUT 120 LABELS "unit")
         endif()
     endif()
+    if(TARGET lnvl_ls_core AND NOT ANDROID)
+        add_executable(lnv_layout_lsp_tests
+            layout/layout_lsp_main.c
+            layout/test_layout_lsp.c
+            unit/lnv_test_runner.c)
+        target_include_directories(lnv_layout_lsp_tests PRIVATE unit)
+        target_link_libraries(lnv_layout_lsp_tests PRIVATE lnvl_ls_core)
+        if(WIN32)
+            target_compile_definitions(lnv_layout_lsp_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_libraries(lnv_layout_lsp_tests PRIVATE m)
+        endif()
+        lnv_apply_defaults(lnv_layout_lsp_tests)
+        add_test(NAME layout.lsp COMMAND lnv_layout_lsp_tests layout.lsp.)
+        set_tests_properties(layout.lsp PROPERTIES TIMEOUT 120 LABELS "unit")
+
+        if(TARGET lnvl-ls)
+            find_package(Python3 COMPONENTS Interpreter)
+            if(Python3_Interpreter_FOUND)
+                add_test(NAME layout.lsp.e2e
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/layout/test_lnvl_ls.py"
+                            "$<TARGET_FILE:lnvl-ls>")
+                set_tests_properties(layout.lsp.e2e PROPERTIES TIMEOUT 120 LABELS "unit")
+            endif()
+        endif()
+    endif()
 endif()
 # ---- Layout v1 runtime, binding VM, hot reload & dual-path Golden (T3-LAY-03, RFC-0015 §6) ----
 if(TARGET Lunivect::Layout)
@@ -537,6 +578,15 @@ if(TARGET Lunivect::App)
         add_test(NAME conformance.app COMMAND lnv_app_tests conformance.app.)
         set_tests_properties(conformance.app PROPERTIES TIMEOUT 300 LABELS "conformance")
     endif()
+    if(WIN32)
+        add_executable(lnv_a11y_win32_tests app/test_a11y_win32.cpp unit/lnv_test_runner.c)
+        target_include_directories(lnv_a11y_win32_tests PRIVATE unit "${PROJECT_SOURCE_DIR}/src/app")
+        target_link_libraries(lnv_a11y_win32_tests PRIVATE Lunivect::App ole32 oleaut32 user32 uuid)
+        target_compile_definitions(lnv_a11y_win32_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+        lnv_apply_defaults(lnv_a11y_win32_tests)
+        add_test(NAME a11y.win32 COMMAND lnv_a11y_win32_tests a11y.win32.)
+        set_tests_properties(a11y.win32 PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
 endif()
 
 # ---- UI core tests (T2-UI-01, RFC-0011) --------------------------------------------------
@@ -548,6 +598,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_layout.c
         ui/test_ui_events.c
         ui/test_ui_extra.c
+        ui/test_ui_semantics_ex.c
         ui/widgets/test_widgets_basic.c
         ui/widgets/test_widgets_controls.c
         ui/widgets/test_widgets_media.c
@@ -577,6 +628,37 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.widgets.extended PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.widgets.overlays COMMAND lnv_ui_tests ui.widgets.overlays)
     set_tests_properties(ui.widgets.overlays PROPERTIES TIMEOUT 60 LABELS "unit")
+endif()
+
+# ---- Game2D core tests (T4-G2D-01, RFC-0020) ---------------------------------------------
+if(TARGET Lunivect::Game2D)
+    add_executable(lnv_game2d_tests
+        game2d/g2d_main.c
+        game2d/test_game2d.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_game2d_tests PRIVATE unit)
+    target_link_libraries(lnv_game2d_tests PRIVATE Lunivect::Game2D)
+    if(LNV_ENABLE_IMAGE)
+        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_HAS_IMAGE=1)
+    endif()
+    if(LNV_GPU_D3D11)
+        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_TEST_G2D_D3D11=1)
+    elseif(LNV_GPU_METAL)
+        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_TEST_G2D_METAL=1)
+    elseif(LNV_GPU_VULKAN)
+        target_compile_definitions(lnv_game2d_tests PRIVATE LNV_TEST_G2D_VULKAN=1)
+    endif()
+    if(WIN32)
+        target_compile_definitions(lnv_game2d_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(lnv_game2d_tests PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_game2d_tests)
+    add_test(NAME game2d.core COMMAND lnv_game2d_tests game2d.)
+    set_tests_properties(game2d.core PROPERTIES TIMEOUT 120 LABELS "unit")
+endif()
+
+if(TARGET Lunivect::UI)
 
     # Minimal module-combination test: Embed UI without Platform or App (04-modules §3, T2-APP-02).
     if(NOT ANDROID)
@@ -593,6 +675,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.popup PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.semantics COMMAND lnv_ui_tests ui.semantics)
     set_tests_properties(ui.semantics PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.semantics.ex COMMAND lnv_ui_tests ui.semantics.ex)
+    set_tests_properties(ui.semantics.ex PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.draw COMMAND lnv_ui_tests ui.draw)
     set_tests_properties(ui.draw PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
@@ -730,6 +814,9 @@ if(LNV_BUILD_SHARED AND NOT WIN32)
     if(LNV_ENABLE_LAYOUT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/layout.h")
     endif()
+    if(LNV_ENABLE_GAME2D)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/game2d.h")
+    endif()
     list(JOIN _lnv_api_headers "|" _lnv_api_headers_arg)
     if(CMAKE_NM)
         add_test(NAME shared.exports COMMAND ${CMAKE_COMMAND} "-DNM=${CMAKE_NM}" "-DLIB=$<TARGET_FILE:lunivect>"
@@ -742,9 +829,10 @@ endif()
 
 # ---- Fuzz targets ---------------------------------------------------------------------
 # Each target links the module it exercises (LNV_FUZZ_LIB_<target>).
-set(LNV_FUZZ_TARGETS utf8 path)
+set(LNV_FUZZ_TARGETS utf8 path lnvpak)
 set(LNV_FUZZ_LIB_utf8 Lunivect::Core)
 set(LNV_FUZZ_LIB_path Lunivect::Core)
+set(LNV_FUZZ_LIB_lnvpak Lunivect::Core)
 if(TARGET Lunivect::Image)
     list(APPEND LNV_FUZZ_TARGETS image_png image_jpeg)   # T1-IMG-01
     set(LNV_FUZZ_LIB_image_png Lunivect::Image)
@@ -775,6 +863,10 @@ if(TARGET Lunivect::LayoutSyntax)
     list(APPEND LNV_FUZZ_TARGETS layout_syntax layout_bind)  # T3-LAY-01, T3-LAY-02
     set(LNV_FUZZ_LIB_layout_syntax Lunivect::LayoutSyntax)
     set(LNV_FUZZ_LIB_layout_bind Lunivect::LayoutSyntax)
+endif()
+if(TARGET lnvl_ls_core)
+    list(APPEND LNV_FUZZ_TARGETS lnvl_lsp)                   # T4-LSP-01
+    set(LNV_FUZZ_LIB_lnvl_lsp lnvl_ls_core)
 endif()
 if(TARGET Lunivect::Layout)
     list(APPEND LNV_FUZZ_TARGETS layout_binary)              # T3-LAY-03
@@ -843,22 +935,32 @@ if(TARGET lunivect_player_demo_core AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_
     lnv_apply_defaults(lnv_player_demo_tests)
 endif()
 
-# ---- Compile & link every C code example in SKILL.md (T2-AI-01) ----------------------------
-if(TARGET Lunivect::App AND NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/SKILL.md")
+# ---- Compile & link every C example and layoutc-check every .lnvl pattern in SKILL.md (T2-AI-01, T3-AI-02) --
+if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/SKILL.md")
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         set(_lnv_skill_dir "${CMAKE_CURRENT_BINARY_DIR}/skill_examples")
+        set(_lnv_skill_lnvl_dir "${CMAKE_CURRENT_BINARY_DIR}/skill_lnvl")
         execute_process(
             COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/metagen/extract_skill_examples.py"
-                    --skill "${PROJECT_SOURCE_DIR}/SKILL.md" --out "${_lnv_skill_dir}"
+                    --skill "${PROJECT_SOURCE_DIR}/SKILL.md" --out "${_lnv_skill_dir}" --out-lnvl "${_lnv_skill_lnvl_dir}"
             RESULT_VARIABLE _lnv_skill_rc)
         if(NOT _lnv_skill_rc EQUAL 0)
-            message(FATAL_ERROR "Failed to extract C examples from SKILL.md")
+            message(FATAL_ERROR "Failed to extract C/.lnvl examples from SKILL.md")
         endif()
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/SKILL.md")
         file(GLOB _lnv_skill_sources "${_lnv_skill_dir}/skill_ex_*.c")
         add_executable(lnv_skill_examples ${_lnv_skill_sources} "${_lnv_skill_dir}/skill_examples_main.c")
         target_link_libraries(lnv_skill_examples PRIVATE Lunivect::App)
+        if(TARGET Lunivect::Layout)
+            target_link_libraries(lnv_skill_examples PRIVATE Lunivect::Layout)
+        endif()
+        if(TARGET Lunivect::Audio)
+            target_link_libraries(lnv_skill_examples PRIVATE Lunivect::Audio)
+        endif()
+        if(TARGET Lunivect::Media)
+            target_link_libraries(lnv_skill_examples PRIVATE Lunivect::Media)
+        endif()
         if(WIN32)
             target_compile_definitions(lnv_skill_examples PRIVATE _CRT_SECURE_NO_WARNINGS)
         else()
@@ -867,6 +969,45 @@ if(TARGET Lunivect::App AND NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/SKILL.
         lnv_apply_defaults(lnv_skill_examples)
         add_test(NAME doc.skill.examples COMMAND lnv_skill_examples)
         set_tests_properties(doc.skill.examples PROPERTIES TIMEOUT 30 LABELS "unit")
+        if(TARGET layoutc)
+            add_test(NAME doc.skill.lnvl
+                COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/metagen/extract_skill_examples.py"
+                        --skill "${PROJECT_SOURCE_DIR}/SKILL.md"
+                        --out-lnvl "${_lnv_skill_lnvl_dir}"
+                        --check-lnvl "$<TARGET_FILE:layoutc>")
+            set_tests_properties(doc.skill.lnvl PROPERTIES TIMEOUT 60 LABELS "unit")
+        endif()
+    endif()
+endif()
+
+# ---- AI Evaluation Suite headless verifier & self-test (T3-AI-02) ---------------------------
+if(TARGET Lunivect::Layout AND TARGET layoutc AND NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/tools/ai-eval/eval_harness.c")
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_executable(lnv_ai_eval_harness "${PROJECT_SOURCE_DIR}/tools/ai-eval/eval_harness.c")
+        target_link_libraries(lnv_ai_eval_harness PRIVATE Lunivect::Layout)
+        if(TARGET Lunivect::Audio)
+            target_link_libraries(lnv_ai_eval_harness PRIVATE Lunivect::Audio)
+            target_compile_definitions(lnv_ai_eval_harness PRIVATE LNV_HAS_AUDIO=1)
+        endif()
+        if(TARGET Lunivect::Media)
+            target_link_libraries(lnv_ai_eval_harness PRIVATE Lunivect::Media)
+            target_compile_definitions(lnv_ai_eval_harness PRIVATE LNV_HAS_MEDIA=1)
+        endif()
+        if(WIN32)
+            target_compile_definitions(lnv_ai_eval_harness PRIVATE _CRT_SECURE_NO_WARNINGS)
+        else()
+            target_link_libraries(lnv_ai_eval_harness PRIVATE m)
+        endif()
+        lnv_apply_defaults(lnv_ai_eval_harness)
+        add_test(NAME ai_eval.self_test
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/ai-eval/run_eval.py"
+                    --self-test
+                    --layoutc "$<TARGET_FILE:layoutc>"
+                    --harness "$<TARGET_FILE:lnv_ai_eval_harness>"
+                    --cc "${CMAKE_C_COMPILER}"
+                    --include "${PROJECT_SOURCE_DIR}/include")
+        set_tests_properties(ai_eval.self_test PROPERTIES TIMEOUT 180 LABELS "unit")
     endif()
 endif()
 foreach(t ${LNV_FUZZ_TARGETS})

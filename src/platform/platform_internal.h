@@ -44,6 +44,9 @@ typedef struct LnvPlatformBackendIface {
     LnvResult (*window_maximize)(LnvPlatform *p, LnvPlatformWindow *w);
     LnvResult (*window_restore)(LnvPlatform *p, LnvPlatformWindow *w);
     bool (*window_is_maximized)(const LnvPlatform *p, const LnvPlatformWindow *w);
+    /* Optional addition (RFC-0017 §4.1): NULL returns LNV_ERR_UNSUPPORTED. */
+    LnvResult (*window_set_a11y_get_object)(LnvPlatform *p, LnvPlatformWindow *w,
+                                            LnvPlatformA11yGetObjectFn fn, void *user);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -58,6 +61,8 @@ struct LnvPlatformWindow {
     LnvSystemCursor cursor;
     LnvPlatformHitTestFn hit_test_fn;
     void *hit_test_user;
+    LnvPlatformA11yGetObjectFn a11y_get_object_fn;
+    void *a11y_get_object_user;
     void *backend;                     /* SDL_Window* for SDL3 */
     char title[LNV_PLATFORM_TITLE_MAX];
 };

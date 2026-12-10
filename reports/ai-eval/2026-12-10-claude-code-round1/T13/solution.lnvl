@@ -1,0 +1,24 @@
+--! lnvl 1
+{ Column;
+    id = "catalogRoot";
+    width = "100%";
+    height = "100%";
+    padding = 12;
+    gap = 8;
+
+    { Text;
+        id = "catalogHeading";
+        text = "Track Catalog";
+        fontSize = 18;
+        fontWeight = 700;
+    };
+    { ListView;
+        id = "trackList";
+        width = "100%";
+        height = "fill";
+        orientation = "vertical";
+        itemExtent = 36;
+        selectionMode = "single";
+        onSelectionChange = "onTrackSelected";
+    };
+}

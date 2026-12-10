@@ -1,0 +1,17 @@
+{
+  "source": "render2d_yuv.hlsl",
+  "entries": [
+    { "stage": "vertex", "entry": "vs_yuv" },
+    { "stage": "fragment", "entry": "ps_yuv" }
+  ],
+  "bindings": {
+    "FrameParams": { "group": 0, "binding": 0 },
+    "ClipTable": { "group": 0, "binding": 1 },
+    "yuv_p0": { "group": 1, "binding": 0 },
+    "yuv_p1": { "group": 1, "binding": 1 },
+    "yuv_p2": { "group": 1, "binding": 2 },
+    "mask_tex": { "group": 1, "binding": 3 },
+    "smp_linear": { "group": 1, "binding": 4 },
+    "smp_nearest": { "group": 1, "binding": 5 }
+  }
+}

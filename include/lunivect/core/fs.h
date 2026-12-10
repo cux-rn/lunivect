@@ -43,16 +43,20 @@ typedef struct LnvFileSystem {
      * stays valid after close() until unmap(). An empty file yields *out_data == NULL. */
     LnvResult (*map)(void *user, LnvFile *file, const void **out_data, uint64_t *out_size);
     void (*unmap)(void *user, const void *data, uint64_t size);
+    /* Optional, NULL when unsupported (forward-only stream). Seeks an open file handle to an
+     * absolute byte offset in [0, file_size]. Returns LNV_ERR_INVALID_ARGUMENT if offset > size
+     * without changing the current position. */
+    LnvResult (*seek)(void *user, LnvFile *file, uint64_t offset);
 } LnvFileSystem;
 
-/** Native file system: `path` is a native UTF-8 path (absolute or relative to the CWD). Supports map. */
+/** Native file system: `path` is a native UTF-8 path (absolute or relative to the CWD). Supports map and seek. */
 LNV_API const LnvFileSystem *lnv_native_file_system(void);
 
 /**
  * File system rooted at a directory: paths are normalized relative paths inside the root.
  * Names are case-sensitive on every platform: on Windows a request whose spelling differs from
  * the name on disk (case, 8.3 short name, or a path through a link inside the root) fails with
- * LNV_ERR_NOT_FOUND, as it would on Linux and Android. Supports map.
+ * LNV_ERR_NOT_FOUND, as it would on Linux and Android. Supports map and seek.
  */
 typedef struct LnvDirFileSystem {
     LnvFileSystem iface;

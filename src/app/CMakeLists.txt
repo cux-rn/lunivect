@@ -5,12 +5,20 @@
 # app -> platform, ui -> render2d -> gpu).
 
 set(LNV_APP_SOURCES app.c)
+if(WIN32)
+    list(APPEND LNV_APP_SOURCES a11y_win32.cpp)
+else()
+    list(APPEND LNV_APP_SOURCES a11y_stub.c)
+endif()
 list(TRANSFORM LNV_APP_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_APP_SOURCES ${LNV_APP_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 
 # Settings of the App sources, for the static module library and for liblunivect.
 function(lnv_app_setup target)
     target_compile_definitions(${target} PUBLIC LNV_HAS_APP=1)
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE ole32 oleaut32 uuid)
+    endif()
 endfunction()
 
 add_library(lunivect_app STATIC ${LNV_APP_SOURCES})

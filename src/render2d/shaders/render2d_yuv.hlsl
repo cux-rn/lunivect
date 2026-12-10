@@ -1,0 +1,350 @@
+// Lunivect Render2D YUV->RGB built-in video shader (RFC-0019 §2.5).
+// SPDX-License-Identifier: MIT
+//
+// Supports 1-plane RGBA8 passthrough, 2-plane NV12 / P010, and 3-plane I420 / I420_10LE /
+// I422 / I444 with BT.601 / BT.709 / BT.2020 NCL matrices, Limited / Full ranges, independent
+// luma and chroma 0.5-texel crop clamping, analytical SDF + R8 path clips, opacity, and
+// linear target sRGB encoding. Compiled to DXBC, SPIR-V and MSL by shaderc.py.
+
+cbuffer FrameParams : register(b0)
+{
+    float4 viewport_inv;   // (2/w, -2/h, w, h) in physical pixels
+    float4 target_info;    // (content_scale, is_linear_target, ramp_height_inv, 0)
+};
+
+cbuffer ClipTable : register(b1)
+{
+    float4 clip_data[1280];
+};
+
+// Bind group 1: up to 3 planar textures + R8 clip mask + linear/nearest samplers.
+Texture2D yuv_p0 : register(t0);
+Texture2D yuv_p1 : register(t1);
+Texture2D yuv_p2 : register(t2);
+Texture2D mask_tex : register(t3);
+
+SamplerState smp_linear : register(s0);
+SamplerState smp_nearest : register(s1);
+
+struct YuvVSIn
+{
+    float4 xform_m      : TEXCOORD0; // (m00, m10, m01, m11) local DIP -> physical pixels
+    float4 xform_t_size : TEXCOORD1; // (tx, ty) phys px, (hx, hy) rect half-size in local DIP
+    float4 uv_y         : TEXCOORD2; // (u0, v0, u1, v1) visible crop in luma plane UV
+    float4 uv_y_clamp   : TEXCOORD3; // (min_u, min_v, max_u, max_v) 0.5-texel inset luma bounds
+    float4 uv_c         : TEXCOORD4; // (cu0, cv0, cu1, cv1) visible crop in chroma plane UV
+    float4 uv_c_clamp   : TEXCOORD5; // (min_cu, min_cv, max_cu, max_cv) 0.5-texel inset chroma bounds
+    float4 tint         : TEXCOORD6; // premultiplied tint * opacity
+    float4 meta         : TEXCOORD7; // (quad_pad_x, quad_pad_y, packed_cfg, clip_index)
+};
+
+struct YuvVSOut
+{
+    float4 pos          : SV_Position;
+    float2 local_pos    : TEXCOORD0;
+    float2 phys_pos     : TEXCOORD1;
+    float2 uv_y         : TEXCOORD2;
+    float2 uv_c         : TEXCOORD3;
+    nointerpolation float4 shape_scale : TEXCOORD4; // (hx, hy, abs(m00), abs(m11))
+    nointerpolation float4 uv_y_clamp  : TEXCOORD5;
+    nointerpolation float4 uv_c_clamp  : TEXCOORD6;
+    nointerpolation float4 tint        : TEXCOORD7;
+    nointerpolation float4 meta_out    : TEXCOORD8; // (packed_cfg, clip_index, 0, 0)
+};
+
+YuvVSOut vs_yuv(YuvVSIn i, uint vid : SV_VertexID)
+{
+    YuvVSOut o;
+    float cx = (vid & 1u) != 0u ? 1.0 : -1.0;
+    float cy = (vid & 2u) != 0u ? 1.0 : -1.0;
+    float2 hs = max(i.xform_t_size.zw, float2(1e-5, 1e-5));
+    float2 qhs = hs + i.meta.xy;
+    float2 local_pos = float2(cx * qhs.x, cy * qhs.y);
+    float2 phys_pos = i.xform_t_size.xy
+                    + i.xform_m.xy * local_pos.x
+                    + i.xform_m.zw * local_pos.y;
+    float2 ndc = float2(phys_pos.x * viewport_inv.x - 1.0,
+                        phys_pos.y * viewport_inv.y + 1.0);
+    float2 t_uv = (local_pos / hs) * 0.5 + 0.5;
+
+    o.pos = float4(ndc, 0.0, 1.0);
+    o.local_pos = local_pos;
+    o.phys_pos = phys_pos;
+    o.uv_y = lerp(i.uv_y.xy, i.uv_y.zw, t_uv);
+    o.uv_c = lerp(i.uv_c.xy, i.uv_c.zw, t_uv);
+    o.shape_scale = float4(i.xform_t_size.zw, abs(i.xform_m.x), abs(i.xform_m.w));
+    o.uv_y_clamp = i.uv_y_clamp;
+    o.uv_c_clamp = i.uv_c_clamp;
+    o.tint = i.tint;
+    o.meta_out = float4(i.meta.z, i.meta.w, 0.0, 0.0);
+    return o;
+}
+
+float srgb_to_linear_ch(float c)
+{
+    return (c <= 0.04045) ? (c / 12.92) : pow(max((c + 0.055) / 1.055, 0.0), 2.4);
+}
+
+float4 encode_target_color(float4 premul_srgb)
+{
+    float4 res = premul_srgb;
+    if (target_info.y > 0.5)
+    {
+        float a = premul_srgb.a;
+        if (a <= 1e-6)
+        {
+            res = float4(0.0, 0.0, 0.0, 0.0);
+        }
+        else
+        {
+            float3 srgb = saturate(premul_srgb.rgb / a);
+            float3 lin = float3(srgb_to_linear_ch(srgb.r),
+                                srgb_to_linear_ch(srgb.g),
+                                srgb_to_linear_ch(srgb.b));
+            res = float4(lin * a, a);
+        }
+    }
+    return res;
+}
+
+float local_px_width(float2 g, float2 Jx, float2 Jy)
+{
+    float dx = dot(g, Jx);
+    float dy = dot(g, Jy);
+    return max(sqrt(dx * dx + dy * dy), 1e-6);
+}
+
+float select_corner_radius(float2 p, float4 radii)
+{
+    return (p.y < 0.0) ? ((p.x < 0.0) ? radii.x : radii.y)
+                       : ((p.x < 0.0) ? radii.w : radii.z);
+}
+
+float sd_rrect_with_grad(float2 p, float2 hs, float4 radii, out float2 g)
+{
+    float r = select_corner_radius(p, radii);
+    float2 q = abs(p) - hs + float2(r, r);
+    float2 sp = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+    if (q.x > 0.0 && q.y > 0.0)
+    {
+        float len = length(q);
+        g = (len > 1e-6) ? (q / len) * sp : normalize(sp);
+        return len - r;
+    }
+    if (q.x > q.y)
+    {
+        g = float2(sp.x, 0.0);
+        return q.x - r;
+    }
+    g = float2(0.0, sp.y);
+    return q.y - r;
+}
+
+float box_aa_cov(float2 p, float2 hs, float2 scale_xy)
+{
+    float dx = (abs(p.x) - hs.x) * scale_xy.x;
+    float dy = (abs(p.y) - hs.y) * scale_xy.y;
+    return saturate(0.5 - dx) * saturate(0.5 - dy);
+}
+
+float quad_fill_cov(float2 p, float2 hs, int axis_aligned, float2 scale_xy, float2 Jx, float2 Jy)
+{
+    if (axis_aligned != 0)
+    {
+        return box_aa_cov(p, hs, scale_xy);
+    }
+    float2 g;
+    float d = sd_rrect_with_grad(p, hs, float4(0.0, 0.0, 0.0, 0.0), g);
+    float fw = local_px_width(g, Jx, Jy);
+    return saturate(0.5 - d / fw);
+}
+
+float eval_analytical_clip(float2 phys_pos, int clip_index)
+{
+    int base = clip_index * 5;
+    float4 inv_m = clip_data[base + 0];
+    float4 inv_ts = clip_data[base + 1];
+    float4 radii = clip_data[base + 2];
+    float4 meta = clip_data[base + 3];
+    float4 mrect = clip_data[base + 4];
+    int flags = (int)(meta.w + 0.5);
+    float cov = 1.0;
+
+    if ((flags & 1) != 0)
+    {
+        float2 cp = float2(inv_m.x * phys_pos.x + inv_m.z * phys_pos.y + inv_ts.x,
+                           inv_m.y * phys_pos.x + inv_m.w * phys_pos.y + inv_ts.y);
+        float2 hs = inv_ts.zw;
+        if (meta.z > 0.5)
+        {
+            cov *= box_aa_cov(cp, hs, meta.xy);
+        }
+        else
+        {
+            float2 g;
+            float d = sd_rrect_with_grad(cp, hs, radii, g);
+            float2 Jx = inv_m.xy;
+            float2 Jy = inv_m.zw;
+            float fw = local_px_width(g, Jx, Jy);
+            cov *= saturate(0.5 - d / fw);
+        }
+    }
+    if ((flags & 2) != 0)
+    {
+        float2 muv = (phys_pos - mrect.xy) * mrect.zw;
+        cov *= mask_tex.SampleLevel(smp_nearest, muv, 0.0).r;
+    }
+    return cov;
+}
+
+float4 sample_p0(float2 uv, int is_nearest)
+{
+    float4 res;
+    if (is_nearest != 0) { res = yuv_p0.SampleLevel(smp_nearest, uv, 0.0); }
+    else                 { res = yuv_p0.SampleLevel(smp_linear, uv, 0.0); }
+    return res;
+}
+
+float4 sample_p1(float2 uv, int is_nearest)
+{
+    float4 res;
+    if (is_nearest != 0) { res = yuv_p1.SampleLevel(smp_nearest, uv, 0.0); }
+    else                 { res = yuv_p1.SampleLevel(smp_linear, uv, 0.0); }
+    return res;
+}
+
+float4 sample_p2(float2 uv, int is_nearest)
+{
+    float4 res;
+    if (is_nearest != 0) { res = yuv_p2.SampleLevel(smp_nearest, uv, 0.0); }
+    else                 { res = yuv_p2.SampleLevel(smp_linear, uv, 0.0); }
+    return res;
+}
+
+float4 ps_yuv(YuvVSOut i) : SV_Target
+{
+    float2 Jx = ddx(i.local_pos);
+    float2 Jy = ddy(i.local_pos);
+
+    int cfg            = (int)(i.meta_out.x + 0.5);
+    int clip_idx       = (int)(i.meta_out.y + 0.5);
+    int layout         = cfg & 7;
+    int matrix_id      = (cfg >> 3) & 3;
+    int is_full        = (cfg >> 5) & 1;
+    int is_nearest     = (cfg >> 6) & 1;
+    int axis_aligned   = (cfg >> 7) & 1;
+    int already_linear = (cfg >> 8) & 1;
+
+    float cov = quad_fill_cov(i.local_pos, i.shape_scale.xy, axis_aligned, i.shape_scale.zw, Jx, Jy);
+    float2 uy = clamp(i.uv_y, i.uv_y_clamp.xy, i.uv_y_clamp.zw);
+    float2 uc = clamp(i.uv_c, i.uv_c_clamp.xy, i.uv_c_clamp.zw);
+
+    float4 color;
+    if (layout == 7)
+    {
+        // LNV_YUV_LAYOUT_RGBA8 passthrough
+        color = sample_p0(uy, is_nearest) * i.tint;
+    }
+    else
+    {
+        float y_raw = sample_p0(uy, is_nearest).r;
+        float u_raw;
+        float v_raw;
+        if (layout == 1 || layout == 2)
+        {
+            // 2-plane NV12 / P010 interleaved UV
+            float2 uv_s = sample_p1(uc, is_nearest).rg;
+            u_raw = uv_s.x;
+            v_raw = uv_s.y;
+        }
+        else
+        {
+            // 3-plane I420 / I420_10LE / I422 / I444
+            u_raw = sample_p1(uc, is_nearest).r;
+            v_raw = sample_p2(uc, is_nearest).r;
+        }
+
+        float Y;
+        float Cb;
+        float Cr;
+        if (layout == 2 || layout == 4)
+        {
+            // 10-bit: P010 stores 10-bit sample in top 10 bits (v10 << 6); I420_10LE stores in low 10 bits (v10).
+            float scale10 = (layout == 2) ? (65535.0 / 64.0) : 65535.0;
+            float y10 = y_raw * scale10;
+            float u10 = u_raw * scale10;
+            float v10 = v_raw * scale10;
+            if (is_full != 0)
+            {
+                Y  = y10 / 1023.0;
+                Cb = (u10 - 512.0) / 1023.0;
+                Cr = (v10 - 512.0) / 1023.0;
+            }
+            else
+            {
+                Y  = (y10 - 64.0) / 876.0;
+                Cb = (u10 - 512.0) / 896.0;
+                Cr = (v10 - 512.0) / 896.0;
+            }
+        }
+        else
+        {
+            // 8-bit: NV12 / I420 / I422 / I444
+            float y8 = y_raw * 255.0;
+            float u8 = u_raw * 255.0;
+            float v8 = v_raw * 255.0;
+            if (is_full != 0)
+            {
+                Y  = y_raw;
+                Cb = (u8 - 128.0) / 255.0;
+                Cr = (v8 - 128.0) / 255.0;
+            }
+            else
+            {
+                Y  = (y8 - 16.0) / 219.0;
+                Cb = (u8 - 128.0) / 224.0;
+                Cr = (v8 - 128.0) / 224.0;
+            }
+        }
+
+        float3 rgb;
+        if (matrix_id == 1)
+        {
+            // ITU-R BT.601 (Kr = 0.299, Kb = 0.114)
+            rgb = float3(Y + 1.402000 * Cr,
+                         Y - 0.344136286 * Cb - 0.714136286 * Cr,
+                         Y + 1.772000 * Cb);
+        }
+        else if (matrix_id == 3)
+        {
+            // ITU-R BT.2020 NCL (Kr = 0.2627, Kb = 0.0593)
+            rgb = float3(Y + 1.474600 * Cr,
+                         Y - 0.164553127 * Cb - 0.571353127 * Cr,
+                         Y + 1.881400 * Cb);
+        }
+        else
+        {
+            // ITU-R BT.709 (Kr = 0.2126, Kb = 0.0722)
+            rgb = float3(Y + 1.574800 * Cr,
+                         Y - 0.187324273 * Cb - 0.468124273 * Cr,
+                         Y + 1.855600 * Cb);
+        }
+        color = float4(saturate(rgb), 1.0) * i.tint;
+    }
+
+    if (clip_idx > 0)
+    {
+        cov *= eval_analytical_clip(i.phys_pos, clip_idx);
+    }
+
+    float4 out_premul = color * cov;
+    if (out_premul.a <= 0.0 && out_premul.r <= 0.0 && out_premul.g <= 0.0 && out_premul.b <= 0.0)
+    {
+        discard;
+    }
+    if (layout == 7 && already_linear != 0)
+    {
+        return out_premul;
+    }
+    return encode_target_color(out_premul);
+}

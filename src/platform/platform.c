@@ -423,7 +423,7 @@ LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWin
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: size %dx%d must be 1..65536 in each dimension", fn,
                                   (int)desc->width, (int)desc->height);
     }
-    if (desc->flags & ~(uint32_t)0x1Fu) {
+    if (desc->flags & ~(uint32_t)0x3Fu) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: unknown flags 0x%x", fn, (unsigned)desc->flags);
     }
     if (!(desc->host_scale >= 0.0f) || desc->host_scale > 16.0f) {
@@ -630,6 +630,14 @@ LnvResult lnv_platform_window_set_hit_test(LnvPlatformWindow *window, LnvPlatfor
                                   (unsigned)window->id);
     }
     LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_hit_test", window_set_hit_test, fn, user);
+}
+
+LnvResult lnv_platform_window_set_a11y_get_object(LnvPlatformWindow *window,
+                                                  LnvPlatformA11yGetObjectFn fn, void *user)
+{
+    LNV_VERIFY_ARG(window != NULL);
+    LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_a11y_get_object",
+                            window_set_a11y_get_object, fn, user);
 }
 
 /* ==== Clipboard, dialogs, displays, theme ======================================================= */

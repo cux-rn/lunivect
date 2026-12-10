@@ -867,7 +867,8 @@ static void test_ui_idle_deadline_and_wake(void)
 
     {
         static const LnvWidgetCallbacks tcb = {
-            (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, ui_spy_widget_event, NULL, NULL, NULL
+            (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, ui_spy_widget_event, NULL, NULL, NULL,
+            NULL, NULL, NULL, NULL, NULL
         };
         LnvWidgetClassDesc cls;
         memset(&cls, 0, sizeof(cls));
