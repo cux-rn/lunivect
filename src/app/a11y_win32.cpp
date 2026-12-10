@@ -53,6 +53,7 @@ typedef HRESULT(WINAPI *FnUiaRaiseAutomationPropertyChangedEvent)(IRawElementPro
 typedef HRESULT(WINAPI *FnUiaRaiseStructureChangedEvent)(IRawElementProviderSimple *, StructureChangeType, int *, int);
 typedef HRESULT(WINAPI *FnUiaRaiseNotificationEvent)(IRawElementProviderSimple *, NotificationKind,
                                                      NotificationProcessing, BSTR, BSTR);
+typedef HRESULT(WINAPI *FnUiaGetReservedNotSupportedValue)(IUnknown **);
 
 struct UiaApi {
     HMODULE                                  dll;
@@ -64,6 +65,7 @@ struct UiaApi {
     FnUiaRaiseAutomationPropertyChangedEvent RaiseAutomationPropertyChangedEvent;
     FnUiaRaiseStructureChangedEvent          RaiseStructureChangedEvent;
     FnUiaRaiseNotificationEvent              RaiseNotificationEvent;
+    FnUiaGetReservedNotSupportedValue        GetReservedNotSupportedValue;
     bool                                     available;
 };
 
@@ -91,6 +93,8 @@ static BOOL CALLBACK uia_init_once_cb(PINIT_ONCE, PVOID, PVOID *)
         reinterpret_cast<FnUiaRaiseStructureChangedEvent>(GetProcAddress(mod, "UiaRaiseStructureChangedEvent"));
     g_uia.RaiseNotificationEvent =
         reinterpret_cast<FnUiaRaiseNotificationEvent>(GetProcAddress(mod, "UiaRaiseNotificationEvent"));
+    g_uia.GetReservedNotSupportedValue =
+        reinterpret_cast<FnUiaGetReservedNotSupportedValue>(GetProcAddress(mod, "UiaGetReservedNotSupportedValue"));
     g_uia.available = (g_uia.ReturnRawElementProvider != nullptr && g_uia.HostProviderFromHwnd != nullptr &&
                        g_uia.DisconnectProvider != nullptr);
     return TRUE;
@@ -251,6 +255,63 @@ static bool read_textfield_value(LnvUi *ui, LnvSemanticId id, LnvSemanticInfo *o
     return true;
 }
 
+static TextUnit effective_text_unit(TextUnit unit, bool is_password)
+{
+    /* Password fields must not expose word/line/paragraph boundaries derived from plaintext
+     * (which would reveal whitespace/punctuation positions and segment lengths); treat all
+     * non-Character units as Document. */
+    if (is_password && unit != TextUnit_Character) {
+        return TextUnit_Document;
+    }
+    return unit;
+}
+
+static unsigned char ascii_fold_lower(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c + ('a' - 'A')) : c;
+}
+
+static bool utf8_is_boundary(const char *s, size_t len, size_t off)
+{
+    if (off == 0u || off == len) return true;
+    return (static_cast<unsigned char>(s[off]) & 0xC0u) != 0x80u;
+}
+
+/* Case-folding for FindText currently covers ASCII letters ('A'-'Z' -> 'a'-'z');
+ * non-ASCII bytes are compared byte-for-byte in UTF-8. */
+static bool slice_equals_utf8(const char *a, const char *b, size_t n, bool ignore_case)
+{
+    if (!ignore_case) return memcmp(a, b, n) == 0;
+    for (size_t i = 0u; i < n; ++i) {
+        if (ascii_fold_lower(static_cast<unsigned char>(a[i])) !=
+            ascii_fold_lower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static HRESULT set_not_supported_variant(VARIANT *ret)
+{
+    VariantInit(ret);
+    if (g_uia.GetReservedNotSupportedValue != nullptr) {
+        IUnknown *unk = nullptr;
+        HRESULT hr = g_uia.GetReservedNotSupportedValue(&unk);
+        if (SUCCEEDED(hr) && unk != nullptr) {
+            ret->vt = VT_UNKNOWN;
+            ret->punkVal = unk;
+            return S_OK;
+        }
+        if (FAILED(hr)) return hr;
+    }
+    return E_NOTIMPL;
+}
+
+static bool is_textfield_readonly(const LnvSemanticInfo &info)
+{
+    return (info.base.states & (LNV_SEM_STATE_READ_ONLY | LNV_SEM_STATE_DISABLED)) != 0u;
+}
+
 static size_t step_unit_forward(const char *text, size_t len, size_t pos, TextUnit unit)
 {
     if (pos >= len) return len;
@@ -384,8 +445,9 @@ public:
         if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
         clamp_to_len(len);
 
-        if (unit == TextUnit_Document || unit == TextUnit_Line || unit == TextUnit_Paragraph ||
-            unit == TextUnit_Page || unit == TextUnit_Format) {
+        const TextUnit eff = effective_text_unit(unit, (info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u);
+        if (eff == TextUnit_Document || eff == TextUnit_Line || eff == TextUnit_Paragraph ||
+            eff == TextUnit_Page || eff == TextUnit_Format) {
             start_ = 0u;
             end_ = len;
             return S_OK;
@@ -395,14 +457,14 @@ public:
             end_ = 0u;
             return S_OK;
         }
-        size_t anchor = start_ < len ? start_ : step_unit_backward(text, len, len, unit);
-        if (unit == TextUnit_Character) {
+        size_t anchor = start_ < len ? start_ : step_unit_backward(text, len, len, eff);
+        if (eff == TextUnit_Character) {
             /* Snap anchor to grapheme start if mid-grapheme. */
             size_t next = lnv_text_next_grapheme(text, len, anchor);
             size_t prev = (next > 0u) ? lnv_text_prev_grapheme(text, len, next) : 0u;
             start_ = prev;
             end_ = next;
-        } else if (unit == TextUnit_Word) {
+        } else if (eff == TextUnit_Word) {
             size_t next = lnv_text_next_word(text, len, anchor, nullptr);
             size_t prev = (next > 0u) ? lnv_text_prev_word(text, len, next, nullptr) : 0u;
             if (prev > anchor && anchor > 0u) {
@@ -415,32 +477,125 @@ public:
         return S_OK;
     }
 
-    HRESULT STDMETHODCALLTYPE FindAttribute(TEXTATTRIBUTEID, VARIANT, BOOL, ITextRangeProvider **ret) override
+    HRESULT STDMETHODCALLTYPE FindAttribute(TEXTATTRIBUTEID attr_id, VARIANT val, BOOL /*backward*/,
+                                            ITextRangeProvider **ret) override
     {
         if (ret == nullptr) return E_POINTER;
         *ret = nullptr;
-        return S_OK;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info;
+        const char *text = nullptr;
+        size_t len = 0u;
+        if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
+        clamp_to_len(len);
+
+        if (attr_id == UIA_IsReadOnlyAttributeId) {
+            if (val.vt != VT_BOOL) return S_OK;
+            const bool want_ro = (val.boolVal != VARIANT_FALSE);
+            if (want_ro == is_textfield_readonly(info)) {
+                A11yTextRangeProvider *found = new (std::nothrow) A11yTextRangeProvider(core_, id_, start_, end_);
+                if (found == nullptr) return E_OUTOFMEMORY;
+                *ret = found;
+            }
+            return S_OK;
+        }
+        return E_NOTIMPL;
     }
 
-    HRESULT STDMETHODCALLTYPE FindText(BSTR, BOOL, BOOL, ITextRangeProvider **ret) override
+    HRESULT STDMETHODCALLTYPE FindText(BSTR needle_bstr, BOOL backward, BOOL ignore_case,
+                                       ITextRangeProvider **ret) override
     {
         if (ret == nullptr) return E_POINTER;
         *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info;
+        const char *text = nullptr;
+        size_t len = 0u;
+        if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
+        clamp_to_len(len);
+
+        /* Never search inside password fields (must not reveal plaintext or length hints). */
+        if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u) return S_OK;
+        if (needle_bstr == nullptr) return S_OK;
+        const UINT wlen = SysStringLen(needle_bstr);
+        if (wlen == 0u) return S_OK;
+
+        const int need_bytes = WideCharToMultiByte(CP_UTF8, 0, needle_bstr, static_cast<int>(wlen), nullptr, 0,
+                                                   nullptr, nullptr);
+        if (need_bytes <= 0) return S_OK;
+        const size_t nlen = static_cast<size_t>(need_bytes);
+        const size_t hay_len = end_ - start_;
+        if (nlen > hay_len) return S_OK;
+
+        char stack_buf[256];
+        char *nbuf = (nlen <= sizeof(stack_buf)) ? stack_buf : static_cast<char *>(malloc(nlen));
+        if (nbuf == nullptr) return E_OUTOFMEMORY;
+        (void)WideCharToMultiByte(CP_UTF8, 0, needle_bstr, static_cast<int>(wlen), nbuf, need_bytes, nullptr, nullptr);
+
+        const char *hay = text + start_;
+        bool matched = false;
+        size_t match_off = 0u;
+        const size_t last_start = hay_len - nlen;
+        if (backward != FALSE) {
+            for (size_t off = last_start + 1u; off > 0u; --off) {
+                const size_t pos = off - 1u;
+                if (utf8_is_boundary(hay, hay_len, pos) && utf8_is_boundary(hay, hay_len, pos + nlen) &&
+                    slice_equals_utf8(hay + pos, nbuf, nlen, ignore_case != FALSE)) {
+                    matched = true;
+                    match_off = pos;
+                    break;
+                }
+            }
+        } else {
+            for (size_t pos = 0u; pos <= last_start; ++pos) {
+                if (utf8_is_boundary(hay, hay_len, pos) && utf8_is_boundary(hay, hay_len, pos + nlen) &&
+                    slice_equals_utf8(hay + pos, nbuf, nlen, ignore_case != FALSE)) {
+                    matched = true;
+                    match_off = pos;
+                    break;
+                }
+            }
+        }
+        if (nbuf != stack_buf) free(nbuf);
+
+        if (matched) {
+            A11yTextRangeProvider *found =
+                new (std::nothrow) A11yTextRangeProvider(core_, id_, start_ + match_off, start_ + match_off + nlen);
+            if (found == nullptr) return E_OUTOFMEMORY;
+            *ret = found;
+        }
         return S_OK;
     }
 
-    HRESULT STDMETHODCALLTYPE GetAttributeValue(TEXTATTRIBUTEID, VARIANT *ret) override
+    HRESULT STDMETHODCALLTYPE GetAttributeValue(TEXTATTRIBUTEID attr_id, VARIANT *ret) override
     {
         if (ret == nullptr) return E_POINTER;
         VariantInit(ret);
-        return S_OK;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        LnvSemanticInfo info;
+        const char *text = nullptr;
+        size_t len = 0u;
+        if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
+
+        if (attr_id == UIA_IsReadOnlyAttributeId) {
+            ret->vt = VT_BOOL;
+            ret->boolVal = is_textfield_readonly(info) ? VARIANT_TRUE : VARIANT_FALSE;
+            return S_OK;
+        }
+        return set_not_supported_variant(ret);
     }
 
     HRESULT STDMETHODCALLTYPE GetBoundingRectangles(SAFEARRAY **ret) override
     {
         if (ret == nullptr) return E_POINTER;
-        *ret = SafeArrayCreateVector(VT_R8, 0, 0);
-        return (*ret != nullptr) ? S_OK : E_OUTOFMEMORY;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        /* Per-glyph bounding rectangles are deferred to Phase 5 (RFC-0017 §4.3). */
+        return E_NOTIMPL;
     }
 
     HRESULT STDMETHODCALLTYPE GetEnclosingElement(IRawElementProviderSimple **ret) override;
@@ -484,26 +639,27 @@ public:
         clamp_to_len(len);
         if (count == 0) return S_OK;
 
+        const TextUnit eff = effective_text_unit(unit, (info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u);
         bool was_degenerate = (start_ == end_);
         int moved = 0;
         size_t pos = start_;
         if (count > 0) {
             for (int i = 0; i < count; ++i) {
-                size_t next = step_unit_forward(text, len, pos, unit);
+                size_t next = step_unit_forward(text, len, pos, eff);
                 if (next <= pos) break;
                 pos = next;
                 moved++;
             }
         } else {
             for (int i = 0; i < -count; ++i) {
-                size_t prev = step_unit_backward(text, len, pos, unit);
+                size_t prev = step_unit_backward(text, len, pos, eff);
                 if (prev >= pos) break;
                 pos = prev;
                 moved--;
             }
         }
         start_ = pos;
-        end_ = was_degenerate ? pos : step_unit_forward(text, len, pos, unit);
+        end_ = was_degenerate ? pos : step_unit_forward(text, len, pos, eff);
         *ret = moved;
         return S_OK;
     }
@@ -522,18 +678,19 @@ public:
         clamp_to_len(len);
         if (count == 0) return S_OK;
 
+        const TextUnit eff = effective_text_unit(unit, (info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u);
         size_t pos = (endpoint == TextPatternRangeEndpoint_Start) ? start_ : end_;
         int moved = 0;
         if (count > 0) {
             for (int i = 0; i < count; ++i) {
-                size_t next = step_unit_forward(text, len, pos, unit);
+                size_t next = step_unit_forward(text, len, pos, eff);
                 if (next <= pos) break;
                 pos = next;
                 moved++;
             }
         } else {
             for (int i = 0; i < -count; ++i) {
-                size_t prev = step_unit_backward(text, len, pos, unit);
+                size_t prev = step_unit_backward(text, len, pos, eff);
                 if (prev >= pos) break;
                 pos = prev;
                 moved--;
@@ -705,7 +862,12 @@ public:
 
     HRESULT STDMETHODCALLTYPE RangeFromPoint(UiaPoint, ITextRangeProvider **ret) override
     {
-        return get_DocumentRange(ret);
+        if (ret == nullptr) return E_POINTER;
+        *ret = nullptr;
+        LnvUi *ui = nullptr;
+        if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
+        /* Point-to-character hit-testing is deferred to Phase 5 alongside GetBoundingRectangles (RFC-0017 §4.3). */
+        return E_NOTIMPL;
     }
 
     HRESULT STDMETHODCALLTYPE get_DocumentRange(ITextRangeProvider **ret) override

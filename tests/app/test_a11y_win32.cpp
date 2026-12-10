@@ -758,6 +758,37 @@ static void demo_list_bind_item(LnvUi *ui, LnvNode item, const LnvListModel *, u
 
 /* ---- Test 4: ITextProvider / ITextRangeProvider (Character / Word / Document + Password) ------- */
 
+/* Custom password test widget that supplies a non-empty value_text with spaces/punctuation
+ * alongside LNV_SEM_FLAG_IS_PASSWORD, proving the UIA bridge itself masks plaintext, treats
+ * Word/Line/Paragraph as Document (never exposing word boundaries), and disables FindText. */
+static LnvResult masked_pwd_sem_info(const LnvWidgetSelf *, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    io_info->base.role = LNV_ROLE_TEXT_FIELD;
+    io_info->base.name = "Masked Secret";
+    io_info->base.value_text = "abc def!1";
+    io_info->flags |= LNV_SEM_FLAG_IS_PASSWORD;
+    return LNV_OK;
+}
+
+static LnvWidgetCallbacks g_masked_pwd_cb = {
+    static_cast<uint32_t>(sizeof(LnvWidgetCallbacks)),
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    masked_pwd_sem_info,
+    nullptr,
+    nullptr,
+    nullptr,
+};
+
 static void test_a11y_text_units_and_password(void)
 {
     HRESULT co_hr = OleInitialize(nullptr);
@@ -769,12 +800,23 @@ static void test_a11y_text_units_and_password(void)
     LnvUi *ui = nullptr;
     LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
 
+    LnvWidgetClassDesc pwd_desc = {};
+    pwd_desc.size = static_cast<uint32_t>(sizeof(pwd_desc));
+    pwd_desc.name = "TestMaskedPwd";
+    pwd_desc.content = LNV_CONTENT_NONE;
+    pwd_desc.semantic_role = LNV_ROLE_TEXT_FIELD;
+    pwd_desc.focusable = true;
+    pwd_desc.callbacks = &g_masked_pwd_cb;
+    LnvWidgetClassId pwd_cls = 0u;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &pwd_desc, &pwd_cls) == LNV_OK);
+
     LnvNode root = lnv_ui_root(ui);
     LnvNode tf = {0u};
     LnvNode pw = {0u};
+    LnvNode pw2 = {0u};
     LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf));
     LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_ACCESSIBLE_NAME, "Bio"));
-    LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "Hello \xE4\xB8\x96\xE7\x95\x8C foo"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "Hello \xE4\xB8\x96\xE7\x95\x8C foo hello"));
     LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
     LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
     LNV_CHECK_OK(lnv_node_append(ui, root, tf));
@@ -786,6 +828,11 @@ static void test_a11y_text_units_and_password(void)
     LNV_CHECK_OK(lnv_node_set_length(ui, pw, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
     LNV_CHECK_OK(lnv_node_set_length(ui, pw, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
     LNV_CHECK_OK(lnv_node_append(ui, root, pw));
+
+    LNV_CHECK_OK(lnv_node_create(ui, pwd_cls, &pw2));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pw2, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pw2, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, root, pw2));
 
     LnvUiFrameInfo fi = lnv_ui_frame_info_default();
     fi.width = 400.0f;
@@ -802,11 +849,13 @@ static void test_a11y_text_units_and_password(void)
     IRawElementProviderFragment *root_frag = nullptr;
     IRawElementProviderFragment *tf_frag = nullptr;
     IRawElementProviderFragment *pw_frag = nullptr;
+    IRawElementProviderFragment *pw2_frag = nullptr;
     LNV_REQUIRE(SUCCEEDED(lnv_a11y_win32_get_root_provider_for_test_(bridge, &root_prov)));
     LNV_REQUIRE(SUCCEEDED(root_prov->QueryInterface(IID_IRawElementProviderFragment,
                                                     reinterpret_cast<void **>(&root_frag))));
     LNV_REQUIRE(SUCCEEDED(root_frag->Navigate(NavigateDirection_FirstChild, &tf_frag)) && tf_frag != nullptr);
     LNV_REQUIRE(SUCCEEDED(tf_frag->Navigate(NavigateDirection_NextSibling, &pw_frag)) && pw_frag != nullptr);
+    LNV_REQUIRE(SUCCEEDED(pw_frag->Navigate(NavigateDirection_NextSibling, &pw2_frag)) && pw2_frag != nullptr);
 
     /* Normal TextField: ITextProvider + Character / Word / Document units (incl. UTF-8 CJK). */
     IRawElementProviderSimple *tf_simple = nullptr;
@@ -821,7 +870,7 @@ static void test_a11y_text_units_and_password(void)
     LNV_REQUIRE(SUCCEEDED(tp->get_DocumentRange(&doc_rng)) && doc_rng != nullptr);
     BSTR full_txt = nullptr;
     LNV_CHECK(SUCCEEDED(doc_rng->GetText(-1, &full_txt)) && full_txt != nullptr);
-    LNV_CHECK(full_txt != nullptr && wcscmp(full_txt, L"Hello \u4E16\u754C foo") == 0);
+    LNV_CHECK(full_txt != nullptr && wcscmp(full_txt, L"Hello \u4E16\u754C foo hello") == 0);
     if (full_txt != nullptr) SysFreeString(full_txt);
 
     /* Character unit: collapse to start, expand to first character 'H', move 6 chars -> '\u4E16' (世). */
@@ -840,7 +889,7 @@ static void test_a11y_text_units_and_password(void)
     LNV_CHECK(SUCCEEDED(ch_rng->GetText(-1, &c6)) && c6 != nullptr && wcscmp(c6, L"\u4E16") == 0);
     if (c6 != nullptr) SysFreeString(c6);
 
-    /* Word unit: expand at start -> "Hello", move forward to reach "foo". */
+    /* Word unit: expand at start -> "Hello". */
     ITextRangeProvider *w_rng = nullptr;
     LNV_REQUIRE(SUCCEEDED(doc_rng->Clone(&w_rng)) && w_rng != nullptr);
     LNV_CHECK(SUCCEEDED(w_rng->MoveEndpointByRange(TextPatternRangeEndpoint_End, w_rng,
@@ -854,10 +903,123 @@ static void test_a11y_text_units_and_password(void)
     LNV_CHECK(SUCCEEDED(ch_rng->ExpandToEnclosingUnit(TextUnit_Document)));
     BSTR dtxt = nullptr;
     LNV_CHECK(SUCCEEDED(ch_rng->GetText(-1, &dtxt)) && dtxt != nullptr &&
-              wcscmp(dtxt, L"Hello \u4E16\u754C foo") == 0);
+              wcscmp(dtxt, L"Hello \u4E16\u754C foo hello") == 0);
     if (dtxt != nullptr) SysFreeString(dtxt);
 
-    /* Password TextField: IsPassword == TRUE and Value/TextRange MUST mask plaintext! */
+    /* FindText: forward case-sensitive, forward ignore-case, backward ignore-case, and miss. */
+    {
+        BSTR q_lo = SysAllocString(L"hello");
+        BSTR q_up = SysAllocString(L"HELLO");
+        BSTR q_miss = SysAllocString(L"absent");
+        ITextRangeProvider *r_fwd_cs = nullptr;
+        ITextRangeProvider *r_fwd_ic = nullptr;
+        ITextRangeProvider *r_bwd_ic = nullptr;
+        ITextRangeProvider *r_miss = nullptr;
+        int cmp_val = 0;
+
+        /* Case-sensitive forward "hello" matches the trailing lowercase occurrence. */
+        LNV_CHECK(SUCCEEDED(doc_rng->FindText(q_lo, FALSE, FALSE, &r_fwd_cs)) && r_fwd_cs != nullptr);
+        if (r_fwd_cs != nullptr) {
+            BSTR m = nullptr;
+            LNV_CHECK(SUCCEEDED(r_fwd_cs->GetText(-1, &m)) && m != nullptr && wcscmp(m, L"hello") == 0);
+            if (m != nullptr) SysFreeString(m);
+            LNV_CHECK(SUCCEEDED(r_fwd_cs->CompareEndpoints(TextPatternRangeEndpoint_End, doc_rng,
+                                                           TextPatternRangeEndpoint_End, &cmp_val)) &&
+                      cmp_val == 0);
+            r_fwd_cs->Release();
+        }
+        /* Ignore-case forward "HELLO" matches the leading "Hello". */
+        LNV_CHECK(SUCCEEDED(doc_rng->FindText(q_up, FALSE, TRUE, &r_fwd_ic)) && r_fwd_ic != nullptr);
+        if (r_fwd_ic != nullptr) {
+            BSTR m = nullptr;
+            LNV_CHECK(SUCCEEDED(r_fwd_ic->GetText(-1, &m)) && m != nullptr && wcscmp(m, L"Hello") == 0);
+            if (m != nullptr) SysFreeString(m);
+            LNV_CHECK(SUCCEEDED(r_fwd_ic->CompareEndpoints(TextPatternRangeEndpoint_Start, doc_rng,
+                                                           TextPatternRangeEndpoint_Start, &cmp_val)) &&
+                      cmp_val == 0);
+            r_fwd_ic->Release();
+        }
+        /* Ignore-case backward "HELLO" matches the trailing "hello". */
+        LNV_CHECK(SUCCEEDED(doc_rng->FindText(q_up, TRUE, TRUE, &r_bwd_ic)) && r_bwd_ic != nullptr);
+        if (r_bwd_ic != nullptr) {
+            BSTR m = nullptr;
+            LNV_CHECK(SUCCEEDED(r_bwd_ic->GetText(-1, &m)) && m != nullptr && wcscmp(m, L"hello") == 0);
+            if (m != nullptr) SysFreeString(m);
+            LNV_CHECK(SUCCEEDED(r_bwd_ic->CompareEndpoints(TextPatternRangeEndpoint_End, doc_rng,
+                                                           TextPatternRangeEndpoint_End, &cmp_val)) &&
+                      cmp_val == 0);
+            r_bwd_ic->Release();
+        }
+        LNV_CHECK(SUCCEEDED(doc_rng->FindText(q_miss, FALSE, FALSE, &r_miss)) && r_miss == nullptr);
+        SysFreeString(q_lo);
+        SysFreeString(q_up);
+        SysFreeString(q_miss);
+    }
+
+    /* GetAttributeValue & FindAttribute: IsReadOnly true/false + UiaGetReservedNotSupportedValue + E_NOTIMPL. */
+    {
+        VARIANT v_ro;
+        VariantInit(&v_ro);
+        LNV_CHECK(SUCCEEDED(doc_rng->GetAttributeValue(UIA_IsReadOnlyAttributeId, &v_ro)));
+        LNV_CHECK(v_ro.vt == VT_BOOL && v_ro.boolVal == VARIANT_FALSE);
+        VariantClear(&v_ro);
+
+        VARIANT want_false, want_true;
+        VariantInit(&want_false);
+        want_false.vt = VT_BOOL;
+        want_false.boolVal = VARIANT_FALSE;
+        VariantInit(&want_true);
+        want_true.vt = VT_BOOL;
+        want_true.boolVal = VARIANT_TRUE;
+
+        ITextRangeProvider *fa_hit = nullptr;
+        ITextRangeProvider *fa_miss = nullptr;
+        LNV_CHECK(SUCCEEDED(doc_rng->FindAttribute(UIA_IsReadOnlyAttributeId, want_false, FALSE, &fa_hit)) &&
+                  fa_hit != nullptr);
+        if (fa_hit != nullptr) fa_hit->Release();
+        LNV_CHECK(SUCCEEDED(doc_rng->FindAttribute(UIA_IsReadOnlyAttributeId, want_true, FALSE, &fa_miss)) &&
+                  fa_miss == nullptr);
+
+        /* Toggle TextField to read-only and verify IsReadOnly reflects TRUE. */
+        LNV_CHECK_OK(lnv_node_set_bool(ui, tf, LNV_PROP_READ_ONLY, true));
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        VariantInit(&v_ro);
+        LNV_CHECK(SUCCEEDED(doc_rng->GetAttributeValue(UIA_IsReadOnlyAttributeId, &v_ro)));
+        LNV_CHECK(v_ro.vt == VT_BOOL && v_ro.boolVal == VARIANT_TRUE);
+        VariantClear(&v_ro);
+        LNV_CHECK(SUCCEEDED(doc_rng->FindAttribute(UIA_IsReadOnlyAttributeId, want_true, FALSE, &fa_hit)) &&
+                  fa_hit != nullptr);
+        if (fa_hit != nullptr) fa_hit->Release();
+
+        /* Unknown attribute MUST return UiaGetReservedNotSupportedValue (VT_UNKNOWN), NOT VT_EMPTY. */
+        VARIANT v_unsup;
+        VariantInit(&v_unsup);
+        LNV_CHECK(SUCCEEDED(doc_rng->GetAttributeValue(UIA_FontNameAttributeId, &v_unsup)));
+        LNV_CHECK(v_unsup.vt == VT_UNKNOWN && v_unsup.punkVal != nullptr);
+        HMODULE uia_mod = GetModuleHandleW(L"UIAutomationCore.dll");
+        typedef HRESULT(WINAPI * FnGetNS)(IUnknown **);
+        FnGetNS fn_ns = uia_mod ? reinterpret_cast<FnGetNS>(GetProcAddress(uia_mod, "UiaGetReservedNotSupportedValue"))
+                                : nullptr;
+        if (fn_ns != nullptr) {
+            IUnknown *ns_sentinel = nullptr;
+            LNV_CHECK(SUCCEEDED(fn_ns(&ns_sentinel)) && ns_sentinel != nullptr);
+            LNV_CHECK(v_unsup.punkVal == ns_sentinel);
+            if (ns_sentinel != nullptr) ns_sentinel->Release();
+        }
+        VariantClear(&v_unsup);
+
+        /* Unsupported FindAttribute / deferred GetBoundingRectangles / RangeFromPoint return E_NOTIMPL. */
+        ITextRangeProvider *fa_unsup = nullptr;
+        LNV_CHECK(doc_rng->FindAttribute(UIA_FontNameAttributeId, want_false, FALSE, &fa_unsup) == E_NOTIMPL);
+        SAFEARRAY *rects = nullptr;
+        LNV_CHECK(doc_rng->GetBoundingRectangles(&rects) == E_NOTIMPL);
+        UiaPoint pt = {10.0, 10.0};
+        ITextRangeProvider *rfp = nullptr;
+        LNV_CHECK(tp->RangeFromPoint(pt, &rfp) == E_NOTIMPL);
+    }
+
+    /* Built-in Password TextField: IsPassword == TRUE and Value/TextRange/FindText never leak plaintext. */
     IRawElementProviderSimple *pw_simple = nullptr;
     LNV_REQUIRE(SUCCEEDED(pw_frag->QueryInterface(IID_IRawElementProviderSimple,
                                                   reinterpret_cast<void **>(&pw_simple))));
@@ -888,9 +1050,80 @@ static void test_a11y_text_units_and_password(void)
     LNV_CHECK(SUCCEEDED(pw_doc->GetText(-1, &masked_doc)) && masked_doc != nullptr &&
               wcscmp(masked_doc, L"") == 0 && wcsstr(masked_doc, L"Secret") == nullptr);
     if (masked_doc != nullptr) SysFreeString(masked_doc);
+    {
+        BSTR q_sec = SysAllocString(L"Secret");
+        ITextRangeProvider *pw_found = nullptr;
+        LNV_CHECK(SUCCEEDED(pw_doc->FindText(q_sec, FALSE, TRUE, &pw_found)) && pw_found == nullptr);
+        SysFreeString(q_sec);
+    }
     pw_doc->Release();
     pw_tp->Release();
     pw_tp_unk->Release();
+
+    /* Custom non-empty password widget ("abc def!1"): proves Word/Line/Paragraph map to Document,
+     * Move(Word, 1) jumps directly from start to end without exposing spaces/punctuation, and
+     * FindText returns NULL. */
+    IRawElementProviderSimple *pw2_simple = nullptr;
+    LNV_REQUIRE(SUCCEEDED(pw2_frag->QueryInterface(IID_IRawElementProviderSimple,
+                                                   reinterpret_cast<void **>(&pw2_simple))));
+    IUnknown *pw2_tp_unk = nullptr;
+    LNV_REQUIRE(SUCCEEDED(pw2_simple->GetPatternProvider(UIA_TextPatternId, &pw2_tp_unk)) && pw2_tp_unk != nullptr);
+    ITextProvider *pw2_tp = nullptr;
+    LNV_REQUIRE(SUCCEEDED(pw2_tp_unk->QueryInterface(IID_ITextProvider, reinterpret_cast<void **>(&pw2_tp))));
+    ITextRangeProvider *pw2_doc = nullptr;
+    LNV_REQUIRE(SUCCEEDED(pw2_tp->get_DocumentRange(&pw2_doc)) && pw2_doc != nullptr);
+    {
+        BSTR m_all = nullptr;
+        LNV_CHECK(SUCCEEDED(pw2_doc->GetText(-1, &m_all)) && m_all != nullptr && wcscmp(m_all, L"*********") == 0);
+        if (m_all != nullptr) SysFreeString(m_all);
+
+        /* ExpandToEnclosingUnit(Word) from start covers the entire field, NOT just "abc". */
+        ITextRangeProvider *pw2_w = nullptr;
+        LNV_REQUIRE(SUCCEEDED(pw2_doc->Clone(&pw2_w)) && pw2_w != nullptr);
+        LNV_CHECK(SUCCEEDED(pw2_w->MoveEndpointByRange(TextPatternRangeEndpoint_End, pw2_w,
+                                                       TextPatternRangeEndpoint_Start)));
+        LNV_CHECK(SUCCEEDED(pw2_w->ExpandToEnclosingUnit(TextUnit_Word)));
+        BSTR m_word = nullptr;
+        LNV_CHECK(SUCCEEDED(pw2_w->GetText(-1, &m_word)) && m_word != nullptr && wcscmp(m_word, L"*********") == 0);
+        if (m_word != nullptr) SysFreeString(m_word);
+
+        /* Collapse to start and Move(Word, 1) -> jumps straight to end in 1 step (0 further steps). */
+        LNV_CHECK(SUCCEEDED(pw2_w->MoveEndpointByRange(TextPatternRangeEndpoint_End, pw2_w,
+                                                       TextPatternRangeEndpoint_Start)));
+        int pw_moved = 0;
+        LNV_CHECK(SUCCEEDED(pw2_w->Move(TextUnit_Word, 1, &pw_moved)) && pw_moved == 1);
+        int cmp_end = -1;
+        LNV_CHECK(SUCCEEDED(pw2_w->CompareEndpoints(TextPatternRangeEndpoint_Start, pw2_doc,
+                                                    TextPatternRangeEndpoint_End, &cmp_end)) &&
+                  cmp_end == 0);
+        LNV_CHECK(SUCCEEDED(pw2_w->Move(TextUnit_Word, 1, &pw_moved)) && pw_moved == 0);
+
+        /* Character unit still moves character by character (masked '*'). */
+        ITextRangeProvider *pw2_ch = nullptr;
+        LNV_REQUIRE(SUCCEEDED(pw2_doc->Clone(&pw2_ch)) && pw2_ch != nullptr);
+        LNV_CHECK(SUCCEEDED(pw2_ch->MoveEndpointByRange(TextPatternRangeEndpoint_End, pw2_ch,
+                                                        TextPatternRangeEndpoint_Start)));
+        LNV_CHECK(SUCCEEDED(pw2_ch->ExpandToEnclosingUnit(TextUnit_Character)));
+        BSTR m_ch = nullptr;
+        LNV_CHECK(SUCCEEDED(pw2_ch->GetText(-1, &m_ch)) && m_ch != nullptr && wcscmp(m_ch, L"*") == 0);
+        if (m_ch != nullptr) SysFreeString(m_ch);
+        pw2_ch->Release();
+        pw2_w->Release();
+
+        /* FindText on password field ALWAYS returns NULL (for both plaintext and '*'). */
+        BSTR q_abc = SysAllocString(L"abc");
+        BSTR q_star = SysAllocString(L"*");
+        ITextRangeProvider *f_pw = nullptr;
+        LNV_CHECK(SUCCEEDED(pw2_doc->FindText(q_abc, FALSE, TRUE, &f_pw)) && f_pw == nullptr);
+        LNV_CHECK(SUCCEEDED(pw2_doc->FindText(q_star, FALSE, FALSE, &f_pw)) && f_pw == nullptr);
+        SysFreeString(q_abc);
+        SysFreeString(q_star);
+    }
+    pw2_doc->Release();
+    pw2_tp->Release();
+    pw2_tp_unk->Release();
+    pw2_simple->Release();
+    pw2_frag->Release();
 
     w_rng->Release();
     ch_rng->Release();
