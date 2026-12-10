@@ -3,44 +3,10 @@
  * (T4-LSP-01, ADR-0017 §2.3, docs/layout/02-compiler-pipeline.md §7).
  * SPDX-License-Identifier: MIT
  */
-#include "lnvl_lsp_server.h"
+#include "lnvl_lsp_internal.h"
 
 #include <stdio.h>
 #include <string.h>
-
-/* JSON-RPC 2.0 & LSP error codes */
-#define LNVL_RPC_ERR_PARSE           (-32700)
-#define LNVL_RPC_ERR_INVALID_REQUEST (-32600)
-#define LNVL_RPC_ERR_METHOD_NOT_FOUND (-32601)
-#define LNVL_RPC_ERR_INVALID_PARAMS  (-32602)
-#define LNVL_RPC_ERR_INTERNAL        (-32603)
-#define LNVL_RPC_ERR_SERVER_NOT_INIT (-32002)
-
-typedef struct LnvlLspDoc_ {
-    char             *uri;
-    size_t            uri_len;
-    int64_t           version;
-    char             *text;
-    size_t            text_len;
-    size_t            text_cap;
-    LnvlCst          *cst;
-    LnvlLineIndex     line_index;
-    LnvlSemaDiagList *diags;
-} LnvlLspDoc_;
-
-struct LnvlLspServer {
-    const LnvAllocator   *alloc;
-    LnvlPosEncoding       pos_encoding;
-    bool                  initialized;
-    bool                  shutdown_requested;
-    bool                  exit_requested;
-    int                   exit_code;
-    LnvlLspDoc_          *docs;
-    uint32_t              doc_count;
-    uint32_t              doc_cap;
-    uint64_t              inc_parse_count;
-    LnvlIncrementalStats  last_inc_stats;
-};
 
 /* ==== Response / Notification Serialization Helpers ========================================== */
 
@@ -60,8 +26,8 @@ static LnvResult write_id_field_(LnvStrBuf *b, const LnvlJsonVal *id)
     return lnv_strbuf_append_cstr(b, "null");
 }
 
-static LnvResult send_error_(const LnvlLspServer *srv, LnvlRpcWriter *out,
-                             const LnvlJsonVal *id, int code, const char *msg)
+LnvResult lnvl_lsp_send_error_(const LnvlLspServer *srv, LnvlRpcWriter *out,
+                               const LnvlJsonVal *id, int code, const char *msg)
 {
     LnvStrBuf b;
     LnvResult r;
@@ -77,8 +43,8 @@ static LnvResult send_error_(const LnvlLspServer *srv, LnvlRpcWriter *out,
     return r;
 }
 
-static LnvResult send_result_raw_(const LnvlLspServer *srv, LnvlRpcWriter *out,
-                                  const LnvlJsonVal *id, const char *result_json, size_t result_len)
+LnvResult lnvl_lsp_send_result_raw_(const LnvlLspServer *srv, LnvlRpcWriter *out,
+                                    const LnvlJsonVal *id, const char *result_json, size_t result_len)
 {
     LnvStrBuf b;
     LnvResult r;
@@ -94,21 +60,26 @@ static LnvResult send_result_raw_(const LnvlLspServer *srv, LnvlRpcWriter *out,
     return r;
 }
 
-static LnvResult append_pos_json_(LnvStrBuf *b, LnvlLspPos pos)
+LnvResult lnvl_lsp_append_pos_json_(LnvStrBuf *b, LnvlLspPos pos)
 {
     return lnv_strbuf_appendf(b, "{\"line\":%u,\"character\":%u}",
                               (unsigned)pos.line, (unsigned)pos.character);
 }
 
-static LnvResult append_range_json_(LnvStrBuf *b, LnvlLspPos start, LnvlLspPos end)
+LnvResult lnvl_lsp_append_range_json_(LnvStrBuf *b, LnvlLspPos start, LnvlLspPos end)
 {
     LnvResult r = lnv_strbuf_append_cstr(b, "{\"start\":");
-    if (r == LNV_OK) r = append_pos_json_(b, start);
+    if (r == LNV_OK) r = lnvl_lsp_append_pos_json_(b, start);
     if (r == LNV_OK) r = lnv_strbuf_append_cstr(b, ",\"end\":");
-    if (r == LNV_OK) r = append_pos_json_(b, end);
+    if (r == LNV_OK) r = lnvl_lsp_append_pos_json_(b, end);
     if (r == LNV_OK) r = lnv_strbuf_append_char(b, '}');
     return r;
 }
+
+#define send_error_        lnvl_lsp_send_error_
+#define send_result_raw_   lnvl_lsp_send_result_raw_
+#define append_pos_json_   lnvl_lsp_append_pos_json_
+#define append_range_json_ lnvl_lsp_append_range_json_
 
 /* ==== Document Management ==================================================================== */
 
@@ -123,7 +94,7 @@ static void doc_destroy_(const LnvAllocator *alloc, LnvlLspDoc_ *doc)
     memset(doc, 0, sizeof(*doc));
 }
 
-static LnvlLspDoc_ *find_doc_(LnvlLspServer *srv, const char *uri, size_t uri_len, uint32_t *out_idx)
+LnvlLspDoc_ *lnvl_lsp_find_doc_(LnvlLspServer *srv, const char *uri, size_t uri_len, uint32_t *out_idx)
 {
     uint32_t i;
     for (i = 0u; i < srv->doc_count; i++) {
@@ -134,6 +105,7 @@ static LnvlLspDoc_ *find_doc_(LnvlLspServer *srv, const char *uri, size_t uri_le
     }
     return NULL;
 }
+#define find_doc_ lnvl_lsp_find_doc_
 
 static LnvResult doc_set_text_(const LnvAllocator *alloc, LnvlLspDoc_ *doc, const char *text, size_t len)
 {
@@ -283,6 +255,15 @@ static LnvResult handle_initialize_(LnvlLspServer *srv, const LnvlJsonVal *id,
             "{\"capabilities\":{"
             "\"positionEncoding\":\"%s\","
             "\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":{\"includeText\":false}},"
+            "\"completionProvider\":{\"triggerCharacters\":[\"\\\"\",\".\",\"{\"]},"
+            "\"hoverProvider\":true,"
+            "\"definitionProvider\":true,"
+            "\"renameProvider\":{\"prepareProvider\":true},"
+            "\"colorProvider\":true,"
+            "\"semanticTokensProvider\":{"
+            "\"legend\":{\"tokenTypes\":[\"class\",\"property\",\"function\",\"string\",\"number\","
+            "\"keyword\",\"comment\",\"operator\",\"enumMember\"],"
+            "\"tokenModifiers\":[\"declaration\",\"readonly\"]},\"full\":true},"
             "\"documentFormattingProvider\":true,"
             "\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]}"
             "},\"serverInfo\":{\"name\":\"lnvl-ls\",\"version\":\"%s\"}}",
@@ -354,7 +335,7 @@ static LnvResult handle_did_open_(LnvlLspServer *srv, const LnvlJsonVal *params,
     return publish_diagnostics_(srv, out, doc->uri, doc->uri_len, doc, true);
 }
 
-static bool parse_lsp_pos_(const LnvlJsonVal *obj, LnvlLspPos *out_pos)
+bool lnvl_lsp_parse_pos_(const LnvlJsonVal *obj, LnvlLspPos *out_pos)
 {
     uint32_t line = 0u, ch = 0u;
     if (obj == NULL || obj->kind != LNVL_JSON_OBJECT) return false;
@@ -365,13 +346,15 @@ static bool parse_lsp_pos_(const LnvlJsonVal *obj, LnvlLspPos *out_pos)
     return true;
 }
 
-static bool parse_lsp_range_(const LnvlJsonVal *obj, LnvlLspRange *out_range)
+bool lnvl_lsp_parse_range_(const LnvlJsonVal *obj, LnvlLspRange *out_range)
 {
     if (obj == NULL || obj->kind != LNVL_JSON_OBJECT) return false;
-    if (!parse_lsp_pos_(lnvl_json_obj_get(obj, "start"), &out_range->start)) return false;
-    if (!parse_lsp_pos_(lnvl_json_obj_get(obj, "end"), &out_range->end)) return false;
+    if (!lnvl_lsp_parse_pos_(lnvl_json_obj_get(obj, "start"), &out_range->start)) return false;
+    if (!lnvl_lsp_parse_pos_(lnvl_json_obj_get(obj, "end"), &out_range->end)) return false;
     return true;
 }
+#define parse_lsp_pos_   lnvl_lsp_parse_pos_
+#define parse_lsp_range_ lnvl_lsp_parse_range_
 
 static LnvResult apply_incremental_edit_(LnvlLspServer *srv, LnvlLspDoc_ *doc,
                                          uint32_t start_off, uint32_t end_off,
@@ -784,6 +767,22 @@ LnvResult lnvl_lsp_server_handle_message(LnvlLspServer *srv, const char *json_bo
         r = handle_formatting_(srv, id_val, params_val, out);
     } else if (method_len == 23u && memcmp(method, "textDocument/codeAction", 23u) == 0) {
         r = handle_code_action_(srv, id_val, params_val, out);
+    } else if (method_len == 23u && memcmp(method, "textDocument/completion", 23u) == 0) {
+        r = lnvl_lsp_handle_completion_(srv, id_val, params_val, out);
+    } else if (method_len == 18u && memcmp(method, "textDocument/hover", 18u) == 0) {
+        r = lnvl_lsp_handle_hover_(srv, id_val, params_val, out);
+    } else if (method_len == 23u && memcmp(method, "textDocument/definition", 23u) == 0) {
+        r = lnvl_lsp_handle_definition_(srv, id_val, params_val, out);
+    } else if (method_len == 26u && memcmp(method, "textDocument/prepareRename", 26u) == 0) {
+        r = lnvl_lsp_handle_prepare_rename_(srv, id_val, params_val, out);
+    } else if (method_len == 19u && memcmp(method, "textDocument/rename", 19u) == 0) {
+        r = lnvl_lsp_handle_rename_(srv, id_val, params_val, out);
+    } else if (method_len == 32u && memcmp(method, "textDocument/semanticTokens/full", 32u) == 0) {
+        r = lnvl_lsp_handle_semantic_tokens_(srv, id_val, params_val, out);
+    } else if (method_len == 26u && memcmp(method, "textDocument/documentColor", 26u) == 0) {
+        r = lnvl_lsp_handle_document_color_(srv, id_val, params_val, out);
+    } else if (method_len == 30u && memcmp(method, "textDocument/colorPresentation", 30u) == 0) {
+        r = lnvl_lsp_handle_color_presentation_(srv, id_val, params_val, out);
     } else if (method_len >= 2u && method[0] == '$' && method[1] == '/') {
         /* Protocol extensions ($/cancelRequest, $/setTrace): ignore notifications, -32601 on requests. */
         r = has_id ? send_error_(srv, out, id_val, LNVL_RPC_ERR_METHOD_NOT_FOUND, "method not found")
@@ -799,6 +798,7 @@ LnvResult lnvl_lsp_server_handle_message(LnvlLspServer *srv, const char *json_bo
 
 int lnvl_lsp_server_run(LnvlLspServer *srv, LnvlRpcReader *in, LnvlRpcWriter *out)
 {
+    bool abnormal_exit = false;
     if (srv == NULL || in == NULL) return 1;
     while (!srv->exit_requested) {
         char *body = NULL;
@@ -808,23 +808,28 @@ int lnvl_lsp_server_run(LnvlLspServer *srv, LnvlRpcReader *in, LnvlRpcWriter *ou
             break;
         }
         if (st == LNVL_RPC_READ_TRUNCATED || st == LNVL_RPC_READ_OOM) {
+            abnormal_exit = true;
             break;
         }
         if (st == LNVL_RPC_READ_BAD_HEADER || st == LNVL_RPC_READ_LIMIT) {
             (void)send_error_(srv, out, NULL, LNVL_RPC_ERR_INVALID_REQUEST,
                               st == LNVL_RPC_READ_LIMIT ? "frame exceeds limit" : "malformed LSP header");
+            abnormal_exit = true;
             break;
         }
         {
             LnvResult r = lnvl_lsp_server_handle_message(srv, body, body_len, out);
             lnv_free(srv->alloc, body, body_len + 1u, 1u);
             if (r == LNV_ERR_IO || r == LNV_ERR_OUT_OF_MEMORY) {
+                abnormal_exit = true;
                 break;
             }
         }
     }
+    if (abnormal_exit) return 1;
     if (srv->exit_requested) return srv->exit_code;
-    return srv->shutdown_requested ? 0 : 0;
+    /* EOF without prior `exit` notification: 0 only if `shutdown` was already received, else 1 (LSP 3.17). */
+    return srv->shutdown_requested ? 0 : 1;
 }
 
 void lnvl_lsp_server_stats(const LnvlLspServer *srv, LnvlLspServerStats *out_stats)

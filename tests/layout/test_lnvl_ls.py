@@ -141,7 +141,108 @@ def run_utf16_session(exe):
         assert "-- header comment" in edits[0]["newText"], edits
         assert "    fontSize = 14;" in edits[0]["newText"], edits
 
-        # 7. Unknown method -> JSON-RPC -32601
+        # 7. IDE features end-to-end (completion, hover, definition, rename, semanticTokens, documentColor)
+        ide_doc = (
+            '--! lnvl 1\n'
+            '{ Library;\n'
+            '    { Component; name = "Tag"; { Text; text = "x"; foreground = "#3366FF"; }; };\n'
+            '    { Component; name = "Card"; { Column; { Tag; }; { Button; onClick = "go"; }; }; };\n'
+            '}\n'
+        )
+        proc.stdin.write(encode_msg({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {"uri": uri, "version": 4},
+                "contentChanges": [{"text": ide_doc}],
+            },
+        }))
+        proc.stdin.flush()
+        notif4 = read_msg(proc.stdout)
+        assert notif4["params"]["diagnostics"] == [], notif4
+
+        # 7a. completion on `{ Tag; }` -> includes Tag and Button
+        #     line 3: `    { Component; name = "Card"; { Column; { Tag; }; { Button; onClick = "go"; }; }; };`
+        #             `Tag` starts at col 44, `Button` starts at col 54
+        proc.stdin.write(encode_msg({
+            "jsonrpc": "2.0",
+            "id": 70,
+            "method": "textDocument/completion",
+            "params": {"textDocument": {"uri": uri}, "position": {"line": 3, "character": 45}},
+        }))
+        proc.stdin.flush()
+        comp_resp = read_msg(proc.stdout)
+        labels = {item["label"] for item in comp_resp["result"]}
+        assert "Tag" in labels, labels
+
+        # 7b. hover on Button
+        proc.stdin.write(encode_msg({
+            "jsonrpc": "2.0",
+            "id": 71,
+            "method": "textDocument/hover",
+            "params": {"textDocument": {"uri": uri}, "position": {"line": 3, "character": 56}},
+        }))
+        proc.stdin.flush()
+        hov_resp = read_msg(proc.stdout)
+        assert "widget Button" in hov_resp["result"]["contents"]["value"], hov_resp
+
+        # 7c. definition on `{ Tag; }` -> line 2 (`name = "Tag"`)
+        proc.stdin.write(encode_msg({
+            "jsonrpc": "2.0",
+            "id": 72,
+            "method": "textDocument/definition",
+            "params": {"textDocument": {"uri": uri}, "position": {"line": 3, "character": 45}},
+        }))
+        proc.stdin.flush()
+        def_resp = read_msg(proc.stdout)
+        assert def_resp["result"]["range"]["start"]["line"] == 2, def_resp
+
+        # 7d. rename `Tag` -> `Chip` updates both declaration and usage (2 edits)
+        proc.stdin.write(encode_msg({
+            "jsonrpc": "2.0",
+            "id": 73,
+            "method": "textDocument/rename",
+            "params": {"textDocument": {"uri": uri}, "position": {"line": 3, "character": 45}, "newName": "Chip"},
+        }))
+        proc.stdin.flush()
+        ren_resp = read_msg(proc.stdout)
+        ren_edits = ren_resp["result"]["changes"][uri]
+        assert len(ren_edits) == 2 and all(e["newText"] == "Chip" for e in ren_edits), ren_resp
+
+        # 7e. semanticTokens/full
+        proc.stdin.write(encode_msg({
+            "jsonrpc": "2.0",
+            "id": 74,
+            "method": "textDocument/semanticTokens/full",
+            "params": {"textDocument": {"uri": uri}},
+        }))
+        proc.stdin.flush()
+        sem_resp = read_msg(proc.stdout)
+        sdata = sem_resp["result"]["data"]
+        assert len(sdata) >= 25 and len(sdata) % 5 == 0, sem_resp
+
+        # 7f. documentColor + colorPresentation
+        proc.stdin.write(encode_msg({
+            "jsonrpc": "2.0",
+            "id": 75,
+            "method": "textDocument/documentColor",
+            "params": {"textDocument": {"uri": uri}},
+        }))
+        proc.stdin.flush()
+        col_resp = read_msg(proc.stdout)
+        assert len(col_resp["result"]) == 1, col_resp
+        c0 = col_resp["result"][0]
+        proc.stdin.write(encode_msg({
+            "jsonrpc": "2.0",
+            "id": 76,
+            "method": "textDocument/colorPresentation",
+            "params": {"textDocument": {"uri": uri}, "color": c0["color"], "range": c0["range"]},
+        }))
+        proc.stdin.flush()
+        cp_resp = read_msg(proc.stdout)
+        assert cp_resp["result"][0]["label"] == "#3366FF", cp_resp
+
+        # 8. Unknown method -> JSON-RPC -32601
         proc.stdin.write(encode_msg({
             "jsonrpc": "2.0",
             "id": 77,
@@ -237,7 +338,12 @@ def main():
 
     run_utf16_session(exe)
     run_utf8_session(exe)
-    print("PASS: all lnvl-ls end-to-end stdio JSON-RPC 2.0 tests (utf-16/utf-8 emoji, diagnostics, quickfix, incremental, formatting, shutdown)")
+
+    # Abnormal termination (malformed LSP header) must exit non-zero (PR #139 follow-up)
+    bad = subprocess.run([exe, "--stdio"], input=b"MalformedHeader\r\n\r\n", capture_output=True, timeout=15)
+    assert bad.returncode == 1, f"expected non-zero exit code on malformed header, got {bad.returncode}"
+
+    print("PASS: all lnvl-ls end-to-end stdio JSON-RPC 2.0 tests (utf-16/utf-8 emoji, diagnostics, quickfix, incremental, formatting, completion, hover, definition, rename, semanticTokens, documentColor, exit codes)")
     return 0
 
 
