@@ -146,6 +146,29 @@ const char *sema_suggest_enum_(const LnvlSchemaProp *p, const char *name, size_t
 
 /* ==== Primitive Literal Parsers ============================================================== */
 
+static bool sema_borrow_str_view_(SemaCtx_ *S, LnvlValueView v,
+                                  const char **out_s, size_t *out_len, char **out_owned)
+{
+    LnvlStr raw;
+    *out_s = NULL;
+    *out_len = 0u;
+    *out_owned = NULL;
+    if (lnvl_value_kind(v) != LNVL_VAL_STRING) return false;
+    raw = lnvl_value_text(v);
+    if (raw.len >= 2u && (raw.data[0] == '"' || raw.data[0] == '\'')
+        && raw.data[raw.len - 1u] == raw.data[0]) {
+        size_t blen = (size_t)(raw.len - 2u);
+        if (blen == 0u || memchr(raw.data + 1u, '\\', blen) == NULL) {
+            *out_s = raw.data + 1u;
+            *out_len = blen;
+            return true;
+        }
+    }
+    if (!sema_decode_str_view_(S, v, out_owned, out_len)) return false;
+    *out_s = *out_owned;
+    return true;
+}
+
 bool sema_decode_str_view_(SemaCtx_ *S, LnvlValueView v, char **out_s, size_t *out_len)
 {
     LnvlStr raw;
@@ -770,7 +793,8 @@ static bool sema_compile_bind_intrinsic_(SemaCtx_ *S, LnvlIntrinsicView iv, uint
 {
     uint32_t argc = lnvl_intrinsic_arg_count(iv);
     LnvlValueView a0;
-    char *expr = NULL;
+    const char *expr = NULL;
+    char *expr_owned = NULL;
     size_t expr_len = 0u;
     LnvlBindMode mode = LNVL_BIND_MODE_ONEWAY;
     bool has_fallback = false;
@@ -788,7 +812,7 @@ static bool sema_compile_bind_intrinsic_(SemaCtx_ *S, LnvlIntrinsicView iv, uint
     }
     a0 = lnvl_intrinsic_arg(iv, 0u);
     if (lnvl_value_kind(a0) == LNVL_VAL_STRING) {
-        if (!sema_decode_str_view_(S, a0, &expr, &expr_len)) {
+        if (!sema_borrow_str_view_(S, a0, &expr, &expr_len, &expr_owned)) {
             sema_diag_(S, "LNVL4001", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(a0),
                        "failed to decode binding expression string", NULL);
             return false;
@@ -800,8 +824,8 @@ static bool sema_compile_bind_intrinsic_(SemaCtx_ *S, LnvlIntrinsicView iv, uint
         for (i = 0u; i < cnt; i++) {
             if (!lnvl_table_item_is_field(tb, i)) {
                 LnvlValueView ev = lnvl_table_item_as_value(tb, i);
-                if (got_expr || !sema_decode_str_view_(S, ev, &expr, &expr_len)) {
-                    if (expr != NULL) lnv_free(S->alloc, expr, expr_len + 1u, 1u);
+                if (got_expr || !sema_borrow_str_view_(S, ev, &expr, &expr_len, &expr_owned)) {
+                    if (expr_owned != NULL) lnv_free(S->alloc, expr_owned, expr_len + 1u, 1u);
                     sema_diag_(S, "LNVL4001", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(ev),
                                "bind table expects a single positional string expression", NULL);
                     return false;
@@ -812,17 +836,18 @@ static bool sema_compile_bind_intrinsic_(SemaCtx_ *S, LnvlIntrinsicView iv, uint
                 bool brk = false;
                 LnvlStr key = lnvl_field_key(fv, &brk);
                 if (!brk && key.len == 4u && memcmp(key.data, "mode", 4) == 0) {
-                    char *ms = NULL;
+                    const char *ms = NULL;
+                    char *ms_owned = NULL;
                     size_t ml = 0u;
                     bool mok = false;
-                    if (sema_decode_str_view_(S, lnvl_field_value(fv), &ms, &ml)) {
+                    if (sema_borrow_str_view_(S, lnvl_field_value(fv), &ms, &ml, &ms_owned)) {
                         if (ml == 6u && memcmp(ms, "oneway", 6) == 0)       { mode = LNVL_BIND_MODE_ONEWAY; mok = true; }
                         else if (ml == 6u && memcmp(ms, "twoway", 6) == 0)  { mode = LNVL_BIND_MODE_TWOWAY; mok = true; }
                         else if (ml == 7u && memcmp(ms, "onetime", 7) == 0) { mode = LNVL_BIND_MODE_ONETIME; mok = true; }
-                        lnv_free(S->alloc, ms, ml + 1u, 1u);
+                        if (ms_owned != NULL) lnv_free(S->alloc, ms_owned, ml + 1u, 1u);
                     }
                     if (!mok) {
-                        if (expr != NULL) lnv_free(S->alloc, expr, expr_len + 1u, 1u);
+                        if (expr_owned != NULL) lnv_free(S->alloc, expr_owned, expr_len + 1u, 1u);
                         sema_diag_(S, "LNVL4001", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv),
                                    "invalid bind mode (expected \"oneway\", \"twoway\", or \"onetime\")", NULL);
                         return false;
@@ -831,12 +856,12 @@ static bool sema_compile_bind_intrinsic_(SemaCtx_ *S, LnvlIntrinsicView iv, uint
                     bool dummy_bind = false;
                     if (!sema_parse_typed_value_(S, lnvl_field_value(fv), expected_vtype, prop_meta,
                                                  scope, false, &dummy_bind, &fallback_val)) {
-                        if (expr != NULL) lnv_free(S->alloc, expr, expr_len + 1u, 1u);
+                        if (expr_owned != NULL) lnv_free(S->alloc, expr_owned, expr_len + 1u, 1u);
                         return false;
                     }
                     has_fallback = true;
                 } else {
-                    if (expr != NULL) lnv_free(S->alloc, expr, expr_len + 1u, 1u);
+                    if (expr_owned != NULL) lnv_free(S->alloc, expr_owned, expr_len + 1u, 1u);
                     sema_diag_(S, "LNVL4001", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv),
                                "unknown field in bind table (expected mode or fallback)", NULL);
                     return false;
@@ -866,7 +891,7 @@ static bool sema_compile_bind_intrinsic_(SemaCtx_ *S, LnvlIntrinsicView iv, uint
     }
 
     br = lnvl_bind_compile(S->alloc, expr, expr_len, &copts, &prog, &berr);
-    lnv_free(S->alloc, expr, expr_len + 1u, 1u);
+    if (expr_owned != NULL) lnv_free(S->alloc, expr_owned, expr_len + 1u, 1u);
     if (br != LNV_OK) {
         if (br == LNV_ERR_OUT_OF_MEMORY) S->oom = true;
         sema_diag_(S, berr.code[0] != '\0' ? berr.code : "LNVL4001", LNVL_SEMA_DIAG_ERROR, span,
@@ -1215,20 +1240,24 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
         return sema_push_val_(S->doc, &sv, out_idx);
 
     case LNVL_VTYPE_STRING: {
-        char *s = NULL;
+        const char *s = NULL;
+        char *s_owned = NULL;
         size_t slen = 0u;
         uint32_t sidx = 0u;
-        if (vk != LNVL_VAL_STRING || !sema_decode_str_view_(S, v, &s, &slen)) {
+        if (vk != LNVL_VAL_STRING || !sema_borrow_str_view_(S, v, &s, &slen, &s_owned)) {
             sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span, "expected String literal", NULL);
             return false;
         }
         if (slen > LNVL_BIND_MAX_STRING_BYTES) {
-            lnv_free(S->alloc, s, slen + 1u, 1u);
+            if (s_owned != NULL) lnv_free(S->alloc, s_owned, slen + 1u, 1u);
             sema_diag_(S, "LNVL3004", LNVL_SEMA_DIAG_ERROR, span, "String literal exceeds 64 KiB limit", NULL);
             return false;
         }
-        if (!sema_intern_(S, s, slen, &sidx)) { lnv_free(S->alloc, s, slen + 1u, 1u); return false; }
-        lnv_free(S->alloc, s, slen + 1u, 1u);
+        if (!sema_intern_(S, s, slen, &sidx)) {
+            if (s_owned != NULL) lnv_free(S->alloc, s_owned, slen + 1u, 1u);
+            return false;
+        }
+        if (s_owned != NULL) lnv_free(S->alloc, s_owned, slen + 1u, 1u);
         sv.kind = LNVL_VALP_STRING;
         sv.u.str_idx = sidx;
         return sema_push_val_(S->doc, &sv, out_idx);

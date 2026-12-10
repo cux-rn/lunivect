@@ -39,7 +39,9 @@ typedef struct SemaCtx_ {
     LnvlSemaDoc           *doc;
     LnvlSemaDiagList      *diags;
     SemaStrHash_           str_hash;
+    SemaStrHash_           sym_hash;
     const char            *cur_file;
+    uint32_t               cur_file_str;
     const LnvlCst         *cur_cst;
 
     /* Active `uses` stack for cycle detection (LNVL5002, depth <= 16) */
