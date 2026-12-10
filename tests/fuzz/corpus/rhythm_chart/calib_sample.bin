@@ -1,0 +1,3 @@
+LNVCALIB 1
+wasapi:usb-dac-01|disp:240hz-oled|23000000|-7000000|18000000|30|30
+coreaudio:built-in|disp:retina-120hz|12000000|-3000000|12000000|30|30

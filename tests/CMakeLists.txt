@@ -883,6 +883,10 @@ if(TARGET Lunivect::Layout)
     list(APPEND LNV_FUZZ_TARGETS layout_binary)              # T3-LAY-03
     set(LNV_FUZZ_LIB_layout_binary Lunivect::Layout)
 endif()
+if(TARGET lunivect_rhythm_core)
+    list(APPEND LNV_FUZZ_TARGETS rhythm_chart)               # T4-VAL-02
+    set(LNV_FUZZ_LIB_rhythm_chart lunivect_rhythm_core)
+endif()
 
 # ---- Gallery v1 offscreen page Goldens & 10-window stress test (T2-GAL-01) -----------------
 if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID)
@@ -944,6 +948,39 @@ if(TARGET lunivect_player_demo_core AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_
         endif()
     endforeach()
     lnv_apply_defaults(lnv_player_demo_tests)
+endif()
+
+# ---- Lunivect Rhythm validation app tests & Goldens (T4-VAL-02) -----------------------------
+if(TARGET lunivect_rhythm_core AND TARGET Lunivect::Platform AND NOT ANDROID)
+    add_executable(lnv_rhythm_tests
+        apps/test_rhythm.c
+        golden/golden.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_rhythm_tests PRIVATE unit golden)
+    target_link_libraries(lnv_rhythm_tests PRIVATE lunivect_rhythm_core Lunivect::Platform)
+    target_compile_definitions(lnv_rhythm_tests PRIVATE
+        _CRT_SECURE_NO_WARNINGS
+        LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
+        LNV_GOLDEN_OUT_DIR="${CMAKE_BINARY_DIR}/golden-out"
+        LNV_GOLDEN_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    if(NOT WIN32)
+        target_link_libraries(lnv_rhythm_tests PRIVATE m)
+    endif()
+    add_test(NAME app.rhythm.functional COMMAND lnv_rhythm_tests
+        app.rhythm.refresh_rate_position_invariance
+        app.rhythm.offline_timestamp_judgment_p99
+        app.rhythm.autoplay_and_zero_underruns
+        app.rhythm.calibration_and_editor_roundtrip)
+    set_tests_properties(app.rhythm.functional PROPERTIES TIMEOUT 180 LABELS "unit")
+    foreach(_rbackend d3d11 vulkan metal)
+        string(TOUPPER ${_rbackend} _rupper)
+        if(LNV_GPU_${_rupper})
+            target_compile_definitions(lnv_rhythm_tests PRIVATE LNV_GOLDEN_${_rupper}=1)
+            add_test(NAME app.rhythm.golden.${_rbackend} COMMAND lnv_rhythm_tests app.rhythm.golden.${_rbackend})
+            set_tests_properties(app.rhythm.golden.${_rbackend} PROPERTIES TIMEOUT 300 LABELS "golden")
+        endif()
+    endforeach()
+    lnv_apply_defaults(lnv_rhythm_tests)
 endif()
 
 # ---- Compile & link every C example and layoutc-check every .lnvl pattern in SKILL.md (T2-AI-01, T3-AI-02) --
