@@ -4,6 +4,15 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-RFC-05：`RFC-0020`（Game2D 核心模块公共 API、Core `lnv_crc32c` 与 `.lnvpak` 资源包规范，分支 `neon/T4-RFC-05-game2d-and-lnvpak`，叠于 `neon/T4-ADR-02-adr0017-phase4-optional-deps` #133）
+
+状态：`review`（已按 PR #137 Claude 审查意见完成全部修订：OQ-1 `Game2D → Image` 可选边补记入 `ADR-0017` §6、OQ-2 `LnvPak`/`LnvPakBuilder` 迁入 `Lunivect::Core` `core/pak.h`、OQ-3 `Game2D 0x80–0x8F` 句柄标签段登记至 `07-memory-and-lifetime.md` §1、OQ-4 保留 `LnvG2dSfxPool`、条目 CRC 改为顺序流式校验且 `seek` 后停止标 `crc_verified = false` 并明确非安全边界、补齐大小写与 `path_pool_offset` 严格相等规则；状态转 `Accepted`、`specs/lnvpak-format.md` 转 `Normative` 并记入 `DECISIONS.md`；待 Claude 核对打 `merge-on-green`）。
+
+### 做了什么
+- 定稿 `specs/lnvpak-format.md`（v1.0 `Normative`）与 `docs/rfc/0020-game2d-and-lnvpak-api.md`（`Accepted`，2026-12-10 Claude），同步更新 `docs/adr/0017-lsp-subtitles-pak-and-game2d-deps.md` §6、`docs/architecture/07-memory-and-lifetime.md` §1 与 `DECISIONS.md`。
+
+---
+
 ## 2026-12-10 · Neon · T3-LAY-06：修复 `return` 后夹 `--!` 注释的格式化器不幂等缺陷（KI-055，分支 `neon/T3-LAY-06-fix-layout-syntax-fuzz`，基于并指向 `main`）
 
 状态：`in progress`（修复 PR #122 run `48462824503` `Fuzz smoke` 捕获的 46 B `fuzz_layout_syntax` 性质 3 崩溃 `KI-055`，并顺手修复 PR #130 非阻塞意见 `lnvl_green_canonical_len_` 封顶无符号减法顺序；本机 `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 语法单测 9/9 与 12/12 corpus 回放全绿；Linux/macOS/Android 与 `Fuzz smoke` 待 CI）。
@@ -33,6 +42,19 @@
 - **全量 6 组测试（`tests/animation/test_timeline.c`、`anim_main.c`、`tests/CMakeLists.txt`）**：
   - 完整覆盖 `RFC-0016` 测试计划全部 6 组（3 层嵌套+独立参考求值器+±1 ns 末端钳位、60/144/240 Hz 跨刷新率一致、1 000 次随机 Seek + `ABSOLUTE_CLOCK` 变速重锚 + 跨槽同目标仲裁、标记排序/反向/100 周期合并/400→最新 256 截断、10 000 帧含 `AUTO_DESTROY` 复用的稳态 0 堆分配、重入/`EXTERNAL_SYNC`/`reduced_motion`/全硬上限与跨线程构建 + 4 线程并发只读 TSan 用例）；
 - **补充记录（PR #131 `dav1d 1.5.5` 来源核对）**：Claude 审查 PR #131 时在官方下载站 TLS 不可达情况下，逐文件比对了 GitHub `videolan/dav1d` 官方镜像 `1.5.5` 标签（提交 `6c7bee68…`）与 `third_party/dav1d/` 的 97 个 git blob 哈希，97/97 完全一致无修改；非 Windows 平台 Release 体积增量待 CI 产物出来后补记。
+
+---
+
+## 2026-12-10 · Neon · T4-ADR-02：`ADR-0017`（LSP JSON-RPC、字幕、`.lnvpak` 压缩与 Game2D 可选扩展依赖选型，分支 `neon/T4-ADR-02-adr0017-phase4-optional-deps`，基于并指向 `main`）
+
+状态：`review`（已按 Claude 对 PR #133 的审查意见更正 CRC32C 归属并补齐 `positionEncoding` 协商与 `int64_t` `id` 精确解析、状态转为 `Accepted` 并记入 `DECISIONS.md`，同步合入 `main`（含 `#130`）；待 Claude 核对后打 `merge-on-green`）。
+
+### 做了什么
+- 新增并定稿 `docs/adr/0017-lsp-subtitles-pak-and-game2d-deps.md`（`Accepted`，2026-12-10 Claude）：
+  - **OQ-1（1A）**：`tools/lnvl-ls/` 自研受限 C17 RFC 8259 JSON + JSON-RPC 2.0（零新增依赖），支持 LSP 3.17 `positionEncoding` 协商（优先 `utf-8`，退回 `utf-16` 换算并配 emoji 测试）与整数 `id` 按 `int64_t` 精确解析；
+  - **OQ-2（2A）**：Phase 4 Media 仅自研受限 SRT + WebVTT 解析（排版绘制归调用方 `VideoView`，Media 不依赖 Text/UI），ASS/SSA 与 `libass` 留作 Phase 5+ 可选扩展；
+  - **OQ-3（3A）**：`.lnvpak` v1 仅 `NONE` 无压缩（预留压缩枚举），由 `RFC-0020` 新增 Core 公共函数 `lnv_crc32c` 并从 Layout 迁入实现（保留 `.lnvlb` 测试向量回归，避免 Game2D 依赖 Layout）；
+  - **OQ-4（4A）**：Phase 4 不入库 `Box2D v3`，仅内置几何碰撞并预留未来独立可选扩展位。
 
 ---
 
@@ -107,6 +129,24 @@
   - 明确将 `ROADMAP.md` 中“Phase 4 后是否插入 Phase 4S（1.0 稳定化）”的 R-01 标注为**待定**。
 - **更新 Phase 3 状态文档**：
   - `TASKS.md`、`PROJECT_STATUS.md`、`docs/status/feature-matrix.md`：更新至 `main` 截至 PR #120 的已合并事实（`T3-LAY-02` #118、`T3-LAY-03` #119、`T3-VAL-01` #120、`T3-AUD-01/02` #114/#115、`T3-MED-01` #117、`T3-UI-03/04` #107/#110、`T3-LAY-01` #116），`BITPERFECT` 硬件回采、变速变调试听、`player-demo` 体验验收、Opus 迁移以及 Phase 2 遗留人工/硬件项均标为 `blocked (待负责人验收)`；保留 `feature-matrix.md` 末尾 `LNV_ERR_NOT_IMPLEMENTED` 登记表与代码严格一致。
+
+---
+
+## 2026-12-10 · Neon · T3-AI-02：`SKILL.md` v1、`llms.txt`/`llms-full.txt` 与 30 任务标准化 AI 评测集（分支 `neon/T3-AI-02-skill-v1-evals`，基于并指向 `neon/T3-VAL-01-player-demo-bench`）
+
+状态：`in progress`（按 `docs/tasks/phase3-taskbook.md` T3-AI-02 与 PR #122 审查意见完成：`SKILL.md` v1、`llms.txt`/`llms-full.txt` 更新、CI 双校验（`doc.skill.examples` 7 份 C17 示例编译链接 + `doc.skill.lnvl` 10 份 `.lnvl` 模式 `layoutc check`）、30 任务标准化 AI 评测集 `tools/ai-eval/` 与 `ai_eval.self_test`（30/30 参考解 PASS 零告警零泄漏 + 6/6 故意负例精确拦截 + 新增单代码块覆盖率 `< 0.80` 门禁，实测最高 `0.793`）；已删除受子代理上下文污染的旧报告并改为在仓库外独立临时目录用全新独立 `agy.exe` 进程重跑首轮实测，生成解答已入库至 `reports/ai-eval/2026-12-10-agy-round1/`，在干净提交树 `d39c137` 上实测 **29/30（96.7%）**，报告见 `reports/2026-12-10-ai-eval-agy-round1.{json,md}`；Windows `win-clang-debug`（`-Werror`）、`win-msvc-asan`、`win-msvc-release` 与 `test_metagen.py` 全绿；Linux/macOS/Android 全矩阵待 CI；Claude Code 首轮由 Claude 另行安排，付费多模型评测 `not tested`）。
+
+### 做了什么
+- **`SKILL.md` v1、`llms.txt` 与 `llms-full.txt`（`tools/metagen/skill_rules.md`、`metagen.py`、`extract_skill_examples.py`、`test_metagen.py`、`tests/CMakeLists.txt`）**：
+  - `SKILL.md` v1 升级至 Phase 3 覆盖范围：新增 Layout v1 `.lnvl` 语法要点（含附着属性方括号键 `["Grid.row"]`/`["Dock.side"]`/`["SplitView.size"]`/`["TabView.title"]` 与常用 Lint 规则）、**10 份可独立 `layoutc check` 的 `.lnvl` 界面模式**、**7 份完整 C17 示例**（补齐 `.lnvl` 加载+热重载与离线 Audio EQ/FFT 模式，严格零 `(void)lnv_` 忽略返回值）、Audio/Media/ListView C17 速查（含完整回调与析构签名）、Phase 3 验证回路及第 8 节 Layout v1 诊断码速查表（`LNVL1xxx`–`6xxx`）；
+  - `extract_skill_examples.py` 扩展抽取 ```` ```lnvl ```` 代码块并支持 `--check-lnvl <layoutc>`；`tests/CMakeLists.txt` 接入 `doc.skill.lnvl`（10/10）与 `doc.skill.examples`（7/7）；`llms.txt`/`llms-full.txt` 补齐 `schemas/layout.schema.json`、`specs/layout.ebnf`、`specs/lnvlb-format.md`、`apps/player-demo/` 与 `examples/layout-demo/`；
+- **30 任务标准化 AI 评测集、反重合/反污染门禁与无头校验器（`tools/ai-eval/`、`tests/CMakeLists.txt`）**：
+  - 按 PR #122 审查意见重写与 `SKILL.md` 重合度过高的题目（`T01`、`T11`、`T12`、`T16`–`T19`、`T22`、`T25`–`T27`、`T29`、`T30` 及配套 `N01`–`N06`），确保每题组合 ≥ 2 项规则/控件/API；
+  - `tools/ai-eval/run_eval.py`：新增 `SKILL.md` 单代码块覆盖率门禁（`--self-test` 断言全部 30 题全部交付物均 `< 0.80`，当前最高 `0.793`）、候选解与参考解规范化相似度污染检查（`>= 0.95` 标 `[SUSPECT]` 并计入摘要 `median_ref_similarity`/`max_ref_similarity`/`contamination_flagged_count`），以及失败明细相对路径清理（仅输出 `Txx/<file>:行:列`，不带本机工作区路径）；MSVC 与 Clang/GCC 均显式开启隐式声明与指针不兼容报错；
+  - `tools/ai-eval/eval_harness.c`（`lnv_ai_eval_harness`）：无头实例化 `.lnvl`/`.lnvlb`、注入 `LnvStore`/命名处理器、1280×720 布局与零尺寸/越界 Lint、节点/控件/属性/热重载/离线 Audio 断言及 `lnv_context_live_objects(ctx) == 0` 零泄漏断言；
+- **仓库外物理隔离首轮 `agy` 实测（`reports/ai-eval/2026-12-10-agy-round1/`、`reports/2026-12-10-ai-eval-agy-round1.{json,md}`）**：
+  - 在仓库外独立临时目录（`%TEMP%\lunivect-ai-eval-clean-r1`，仅放 `SKILL.md`、`llms.txt` 与纯题面 `tasks_prompts.json`）启动全新独立 `agy.exe --print` 会话（非子代理、不带 `--conversation`、禁止编译器/`layoutc` 反馈）；将全部 38 份生成解答提交入库至 `reports/ai-eval/2026-12-10-agy-round1/` 后，在干净提交树 `d39c13719a8ac380b13b2269e284fb63f51432e4` 上运行 `run_eval.py`；
+  - 实测结果：**29/30（96.7%）**（`T30/solution.c` 因 `SKILL.md` 未写出 `LnvMediaFeederStats` 结构体名而猜错为 `LnvMediaAudioFeederStats` 报 `c_compile` 失败，印证物理隔离未读取源码/参考解）；污染检查汇总 `median_ref_similarity = 0.9575`、`18` 题标 `[SUSPECT]`（因短 `.lnvl` 题面详细规定了全部 `id`/绑定/控件树导致自由度较低，而 `T01`/`T23`/`T26`/`T30` 等未规定布局参数与 C 实现均与参考解明显不同，全部候选解已入库供独立复核）。
 
 ---
 

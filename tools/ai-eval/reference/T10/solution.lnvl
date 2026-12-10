@@ -1,0 +1,16 @@
+--! lnvl 1
+{ Panel;
+    id = "profileCard";
+    width = 380;
+    padding = 16;
+    cornerRadius = 8;
+    dataContext = "user";
+
+    { Column;
+        width = "100%";
+        gap = 6;
+        { Text; id = "userName"; text = bind "name"; fontSize = 16; fontWeight = 700; };
+        { Text; id = "userRole"; text = bind "role"; fontSize = 13; };
+        { Text; id = "userPoints"; text = bind "fmt('{0} pts', score)"; fontSize = 12; };
+    };
+}

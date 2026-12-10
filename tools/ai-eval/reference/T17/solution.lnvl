@@ -1,0 +1,29 @@
+--! lnvl 1
+{ Dialog;
+    id = "infoDialog";
+    title = "Stream Telemetry";
+    modal = false;
+    dismissible = true;
+    width = 380;
+
+    { Column;
+        width = "100%";
+        padding = 14;
+        gap = 12;
+
+        { Grid;
+            id = "telemetryGrid";
+            width = "100%";
+            columns = { "110dp", "1*" };
+            rows = { "auto", "auto" };
+            columnGap = 8;
+            rowGap = 6;
+            { Text; ["Grid.row"] = 0; ["Grid.column"] = 0; text = "Codec"; fontSize = 12; };
+            { Text; id = "codecText"; ["Grid.row"] = 0; ["Grid.column"] = 1; text = bind "track.codec"; fontWeight = 600; };
+            { Text; ["Grid.row"] = 1; ["Grid.column"] = 0; text = "Sample Rate"; fontSize = 12; };
+            { Text; id = "rateText"; ["Grid.row"] = 1; ["Grid.column"] = 1; text = bind "fmt('{0} Hz', track.rate)"; };
+        };
+        { Switch; id = "pinSwitch"; text = "Keep floating window pinned"; checked = bind { "info.pinned", mode = "twoway" }; };
+        { Button; id = "closeInfoBtn"; text = "Dismiss"; onClick = "onCloseInfo"; };
+    };
+}
