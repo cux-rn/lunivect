@@ -1,6 +1,6 @@
 # 任务看板
 
-> 任务规格在 `docs/tasks/phase1-taskbook.md`（Phase 0b、1）与 `docs/tasks/phase2-taskbook.md`（Phase 2）。本文件只记录状态。状态值：`not started` / `in progress (<名字>, 日期)` / `review` / `done (PR)` / `blocked (原因)`。
+> 任务规格在 `docs/tasks/phase1-taskbook.md`（Phase 0b、1）、`docs/tasks/phase2-taskbook.md`（Phase 2）、`docs/tasks/phase3-taskbook.md`（Phase 3）与 `docs/tasks/phase4-taskbook.md`（Phase 4，v1.0 已审定）。本文件只记录状态。状态值：`not started` / `in progress (<名字>, 日期)` / `review` / `done (PR)` / `blocked (原因)`。
 
 ## Phase 0（架构，Claude）
 
@@ -93,9 +93,9 @@
 | T2-UI-01 | UI 核心 | RFC-03, META-01, R2D-01, TEXT-01, ANIM-01 | done（PR #83、#84、#85、#86、#88，CI；节点树、8 层属性与动画层、主题与样式缓存、两遍布局与 7 容器、事件/焦点/命令/手势、数据绑定/弹出层/语义树/绘制与标题栏命中测试；全部 4 个 Windows 预设 + Linux + macOS + Android + 基准通过） |
 | T2-UI-02 | Phase 2 控件 | UI-01, R2D-03 | done（PR #91、#92、#94，CI；全部 14 个 Phase 2 基础控件 `Window`/`Panel`/`Text`/`Icon`/`Button`/`CheckBox`/`RadioButton`/`Switch`/`ProgressBar`/`Slider`/`Tooltip`/`Image`/`Canvas`/`TextField`、`LNV_WIDGETS_BASIC`、PR #93 公共接口、`fuzz_text_field` 与跨后端 Golden `ui_widgets_p1_100`/`p2_100`/`p3_text_100`；真实中文/日文/韩文输入法验收留 Gallery/人工验收，KI-025） |
 | T2-APP-02 | App 接入 UI | UI-01, PLAT-03 | done（PR #89，CI；App 承载 `LnvUi`、宿主服务、三个窗口命令、自定义标题栏命中接线、`hello-ui`/`embed-ui` 与 `tests/configs/embed-ui`） |
-| T2-GAL-01 | Gallery v1 | UI-02, APP-02 | 代码 done（PR #95，CI），30 分钟交互体验验收待负责人 |
+| T2-GAL-01 | Gallery v1 | UI-02, APP-02 | 代码 done（PR #95，CI）；30 分钟交互体验验收 `blocked (待负责人验收)` |
 | T2-AI-01 | `SKILL.md` 与 `llms.txt` v0 | META-01, APP-02 | done（PR #96，CI；根目录 `SKILL.md`/`llms.txt`/`llms-full.txt` 由 `tools/metagen` 生成并经 CI `doc.skill.examples` 编译链接全部示例） |
-| T2-BENCH-02 | 基准扩展与启动时间分解（KI-030） | GPU-01, GAL-01 | 代码与 R1 实机报告 done（PR #76、#99，CI）；R2 参考设备性能核对待 R2 设备落实（RK-04） |
+| T2-BENCH-02 | 基准扩展与启动时间分解（KI-030） | GPU-01, GAL-01 | 代码与 R1 实机报告 done（PR #76、#99，CI）；R2 参考设备性能核对 `blocked (待负责人验收)`（RK-04） |
 | T2-POC-3 | 平台 PoC 剩余部分（输入法、标题栏、时间戳） | — | done（PR #73、#74、#75，CI；详见 `docs/poc/results/poc-3.md` 与 ADR-0004） |
 | T2-PLAT-03 | Platform 增补：打开 URL、自定义标题栏命中测试（Windows 子类，ADR-0004 决策 6）；Core 的 `LnvSystemCursor` 移动与 `LnvWindowHit` | RFC-0011 | done（PR #79、#80，CI；Windows 子类实测通过，Linux/macOS `SDL_SetWindowHitTest` 与真机 Win11 贴靠布局留真机验收） |
 | T2-AND-02 | Android 窗口 PoC（PoC-7 剩余部分） | 负责人确认下载 GameActivity（已批准，DECISIONS.md 2026-12-05） | done（Neon，2026-12-05；小米 14 Pro Android 16 / Adreno 750 实体机实测通过，见 `docs/poc/results/poc-7.md`；未在其他 Android 机型/API 26–35/模拟器测试） |
@@ -109,13 +109,49 @@
 | T3-ADR-01..03 / ADR-0016 | Audio/Media/DSP/重采样器选型 ADR（ADR-0013–0016） | — | done（PR #102、#104、#105、#108，Accepted） |
 | T3-RFC-01..04 | Phase 3 公共 API RFC（RFC-0012–0015） | ADR-0013–0015 | done（PR #103、#106、#109、#112，Accepted） |
 | T3-DEP-01 | Audio / Media 第三方依赖入库与许可核验 | ADR-0013–0016 | done（PR #113，CI） |
-| T3-AUD-01 | Audio 核心引擎、4 模式、`BITPERFECT` 与内容时钟 | RFC-0012, DEP-01 | done（PR #114，CI；硬件 `BITPERFECT` 回采待负责人） |
-| T3-AUD-02 | Audio DSP 节点、KISS FFT、波形金字塔与 BPM | AUD-01 | done（PR #115，CI；变速变调盲听待负责人） |
+| T3-AUD-01 | Audio 核心引擎、4 模式、`BITPERFECT` 与内容时钟 | RFC-0012, DEP-01 | done（PR #114，CI）；硬件 `BITPERFECT` 回采 `blocked (待负责人验收)` |
+| T3-AUD-02 | Audio DSP 节点、KISS FFT、波形金字塔与 BPM | AUD-01 | done（PR #115，CI）；变速变调盲听 `blocked (待负责人验收)` |
 | T3-MED-01 | Media 音频解码（Layer 1–3）、元数据解析与 Feeder | RFC-0013, AUD-01 | done（PR #117，CI） |
 | T3-UI-03 | `ListView` 虚拟化与 `SplitView`（`LNV_WIDGETS_EXTENDED`） | RFC-0014 | done（PR #107，CI） |
 | T3-UI-04 | `Menu`/`ContextMenu`、`Dialog`、`TabView` 与 Gallery 页 | UI-03 | done（PR #110，CI） |
 | T3-LAY-01 | Layout v1 词法/语法/绿红 CST/增量解析/格式化 | RFC-0015 | done（PR #116，CI） |
-| T3-LAY-02 | Layout v1 语义、绑定字节码、`.lnvlb` 与 `layoutc` | LAY-01 | review（PR #118） |
-| T3-LAY-03 | Layout v1 运行时加载器、绑定 VM 与差量热重载 | LAY-02, UI-04 | review（PR #119，审查通过待 #118 合并后自动合入） |
-| T3-VAL-01 | `apps/player-demo` 与 Phase 3 基准套件（`T3-BENCH-03`） | AUD-02, MED-01, UI-04, LAY-03 | in progress (Neon, 2026-12-09) |
-| T3-AI-02 | `SKILL.md` v1 与 30 任务 AI 评测集 | LAY-03, AUD-02 | not started |
+| T3-LAY-02 | Layout v1 语义、绑定字节码、`.lnvlb` 与 `layoutc` | LAY-01 | done（PR #118、#121，CI；KI-053 10k 行解析已降至 16.87 ms 并结项） |
+| T3-LAY-03 | Layout v1 运行时加载器、绑定 VM 与差量热重载 | LAY-02, UI-04 | done（PR #119，CI） |
+| T3-VAL-01 | `apps/player-demo` 与 Phase 3 基准套件（`T3-BENCH-03`） | AUD-02, MED-01, UI-04, LAY-03 | done（PR #120，CI）；`player-demo` 体验验收 `blocked (待负责人验收)` |
+| T3-AI-02 | `SKILL.md` v1 与 30 任务 AI 评测集 | LAY-03, AUD-02 | review（PR #122，已审查通过并打 `merge-on-green`，待 CI 自动合并） |
+
+### Phase 3 待负责人验收项
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| `BITPERFECT` 硬件回采 | `blocked (待负责人验收)` | SPDIF / USB 硬件环回 16/24-bit 逐样本校验（`02-audio.md` §10） |
+| 变速变调盲听 | `blocked (待负责人验收)` | 0.5×–2.0× 独立变速与 ±12 半音变调音质评估（`01-reference-apps.md` §3） |
+| `player-demo` 体验验收 | `blocked (待负责人验收)` | 2 万首曲库、波形/频谱、信号链展示与播放控制实机体验（`apps/player-demo/`） |
+| Opus 迁移 | `blocked (待负责人验收)` | Opus 为负责人独立项目（`DECISIONS.md` R-18），待负责人决定仓库位置与迁移方式 |
+
+## Phase 4（Animation 时间线、Windows UIA、LSP、背景视频、Game2D、Lunivect Rhythm、Opus 迁移完成）
+
+> 规格与执行顺序见 `docs/tasks/phase4-taskbook.md`（v1.0 已审定，2026-12-10；`ROADMAP.md` 中关于 Phase 4 后是否插入 Phase 4S 1.0 稳定化的 R-01 仍为待定）。
+
+| ID | 任务 | 依赖 | 状态 |
+|---|---|---|---|
+| T4-POC-01 | PoC-8：精确输入时间戳与音游时间链路（Raw Input / HID） | — | not started |
+| T4-POC-02 | PoC-9：Media Foundation + D3D11 NV12 零拷贝硬解、软解回退、设备丢失恢复与 CI runner 能力探测 | — | in progress (Neon, 2026-12-10) |
+| T4-ADR-01 | 修订 `ADR-0008` 转 Accepted（Media 视频后端、软解回退/Linux 基线、CI 测试视频与跨图形 API 零拷贝矩阵） | T4-POC-02 | not started |
+| T4-ADR-02 | `ADR-0017`（LSP JSON-RPC、字幕/资源包与 Game2D 可选扩展依赖选型） | — | not started |
+| T4-RFC-01 | `RFC-0016`：Animation 时间线（Storyboard）公共 API | — | not started |
+| T4-RFC-02 | `RFC-0017`：无障碍平台桥与语义树增补 | — | not started |
+| T4-RFC-03 | `RFC-0018`：精确输入时间戳与 Raw Input 通道 | T4-POC-01 | not started |
+| T4-RFC-04 | `RFC-0019`：Media 视频解码、`LnvMediaPlayer`、字幕与 `VideoView` 公共 API | T4-ADR-01 | not started |
+| T4-RFC-05 | `RFC-0020`：Game2D 核心模块公共 API 与 `specs/lnvpak-format.md` | T4-ADR-02, T4-RFC-03 | not started |
+| T4-ANIM-02 | Animation 时间线（Storyboard 多轨道编排与标记事件） | T4-RFC-01 | not started |
+| T4-A11Y-01 | Windows 无障碍桥（UI Automation Provider）与语义树完善 | T4-RFC-02 | not started |
+| T4-LSP-01 | Layout v1 语言服务器 `lnvl-ls`（LSP） | T4-ADR-02 | not started |
+| T4-PLAT-04 | 独立 Raw Input / HID 精确输入时间戳后端 | T4-POC-01, T4-RFC-03 | not started |
+| T4-MED-02 | Windows 视频解码（MF + D3D11 零拷贝/软解回退）与 `LnvMediaPlayer` 核心 | T4-ADR-01, T4-RFC-04 | not started |
+| T4-MED-03 | 字幕解析（SRT/WebVTT）与 `VideoView` 控件 | T4-MED-02 | not started |
+| T4-MED-04 | macOS、Android 与 Linux 视频解码路径 | T4-MED-02 | not started |
+| T4-G2D-01 | Game2D 核心模块（固定步长、输入映射、Sprite、Camera2D、TileMap、粒子、碰撞、`.lnvpak`） | T4-ADR-02, T4-RFC-05, T4-RFC-03 | not started |
+| T4-VAL-02 | Lunivect Rhythm 原创 4K 下落式音游验证应用与谱面编辑器 | T4-G2D-01, T4-ANIM-02, T4-PLAT-04 | not started |
+| T4-VAL-03 | Opus 迁移收尾（背景视频、Storyboard、osu! 只读导入与 72h 长稳） | T4-MED-02, T4-MED-03, T4-MED-04, T4-ANIM-02, T4-A11Y-01 | not started |
+| T4-BENCH-04 | Phase 4 性能与长稳基准套件（`B-LSP-INC`/`B-G2D-RHYTHM`/`B-MEDIA-VIDEO`） | T4-LSP-01, T4-MED-02, T4-VAL-02 | not started |

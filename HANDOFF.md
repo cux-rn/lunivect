@@ -19,6 +19,36 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-POC-02（PoC-9）：Windows Media Foundation + D3D11 NV12 零拷贝硬解、软解回退与设备丢失恢复 + Phase 4 任务书生效同步（分支 `neon/T4-POC-02-poc9-mf-d3d11-video`，基于并指向 `neon/T4-PLAN-01-phase4-taskbook-and-p3-status`）
+
+状态：`in progress`（按审定通过的 `docs/tasks/phase4-taskbook.md` 启动 Phase 4 批次 0：交付 `poc/9-media-video/` 与 `docs/poc/results/poc-9.md`，同步完成 Phase 4 任务书头部改 v1.0 已审定、`TASKS.md` 同步 Phase 4 任务表、`DECISIONS.md` 记一行及 PR #121 已合并状态更新；本机 Windows 11 RTX 4070 + WARP 全部实测通过并零告警编译，GitHub Windows Server CI runner 的 MF 编解码与 WARP 探测步骤已接入 `.github/workflows/ci.yml`，待 CI 实测日志）。
+
+### 做了什么
+- **PoC-9（`poc/9-media-video/`、`docs/poc/results/poc-9.md`、`CMakeLists.txt`、`.github/workflows/ci.yml`）**：
+  - `poc9_mf_video.cpp`（不进入 `src/`）：① `MFTEnumEx` 枚举 H.264/HEVC/VP9/AV1/MJPEG/WMV3/MP4V 软/硬解码与编码 MFT；② 使用 MF 自带 `IMFSinkWriter` 现场合成 1280×720@60 fps 120 帧 BT.709 有限范围四色条 MP4（零外部素材）；③ D3D11 + `IMFDXGIDeviceManager` NV12 零拷贝解码 → GPU 显存内 `CopySubresourceRegion` 到 1 切片 `DXGI_FORMAT_NV12`（`D3D11_BIND_SHADER_RESOURCE`）→ R8/R8G8 双 SRV BT.709 片段着色器渲染与色差/Seek 校验；④ 禁用 DXVA 软解回退对照；⑤ D3D11On12 + `ID3D12Device5::RemoveDevice()` 真实 `DXGI_ERROR_DEVICE_REMOVED`（`0x887A0005`）检测与全链路重建续播；
+  - 本机实测（Windows 11 + RTX 4070 + WARP，`poc/9-media-video/data/local_win11.json`）：
+    - MF DXVA 解码池输出 `ArraySize=9, BindFlags=0x600`（RTX 4070）/ `ArraySize=1, BindFlags=0x400`（WARP），**均不含 `D3D11_BIND_SHADER_RESOURCE`**，证实必须 GPU 内 `CopySubresourceRegion` 至 1 切片复用 NV12 SRV 纹理；
+    - RTX 4070 `hw_d3d11_mgr` 打开→首帧 P50 **5.05 ms**（P95 6.02 ms）、单帧 P50 **0.13 ms**、色差 ≤ 2/255、20 次 Seek 最大 PTS 误差 0.01 ms；软解回退 P50 **10.27 ms** / **0.38 ms**；WARP + D3D Manager **10.32 ms** / **0.21 ms**；D3D11On12 真实设备丢失恢复耗时 **48.63 ms** 且恢复后色差校验通过；
+  - `.github/workflows/ci.yml` 在 `win-msvc-release` 增设 `PoC-9 Windows CI runner MF codec & WARP probe`（`--ci-probe`）打印 Windows Server runner 实际可用编解码器与 WARP 解码状态。
+- **Phase 4 首个 PR 同步文档**：
+  - `docs/tasks/phase4-taskbook.md` 头部改为 `v1.0 已审定（2026-12-10，Claude）`；`TASKS.md` 同步完整 Phase 4 20 项任务表并将 PR #121 标为已合并；`DECISIONS.md` 补记 Phase 4 任务书审定记录；`PROJECT_STATUS.md` 与 `docs/status/feature-matrix.md` 同步 PR #121 已合并事实（PR #122 仍标 `merge-on-green`）。
+
+---
+
+## 2026-12-10 · Neon · Phase 4 任务书草稿与 Phase 3 状态文档更新（分支 `neon/T4-PLAN-01-phase4-taskbook-and-p3-status`，基于并指向 `main`）
+
+状态：`in progress`（纯文档 PR：按 `ROADMAP.md` 与 `phase3-taskbook.md` 格式起草 `docs/tasks/phase4-taskbook.md` 草稿待 Claude 审定，并同步更新 `TASKS.md`、`PROJECT_STATUS.md`、`docs/status/feature-matrix.md` 反映截至 PR #120 已合并至 `main` 的真实状态，所有需负责人验收项标为 `blocked (待负责人验收)`；PR #121 与 #122 当前处于 `merge-on-green` 待 CI 自动合并，未提前写成已合并）。
+
+### 做了什么
+- **新增 `docs/tasks/phase4-taskbook.md`（v0.1 草稿，待 Claude 审定；已按 PR #123 全部 5 条审查意见 + `.lnvpak` 规范修订）**：
+  - 按 `phase3-taskbook.md` 结构覆盖 `ROADMAP.md` Phase 4 全部条目与 DoD：Animation 时间线（`T4-ANIM-02`）、Windows 无障碍 UIA（`T4-A11Y-01`，PR 1 先验证 Windows CI 上 `IUIAutomation` 客户端测试可行性，不通则切换进程内直接测 Provider）、Layout v1 LSP `lnvl-ls`（`T4-LSP-01`，20 ms 目标移至 `T4-BENCH-04` 本机 Release 报告、CI 仅留非 sanitizer Release 宽松防退化上限 ≤ 200 ms）、精确输入时间戳 Raw Input/HID（`T4-PLAT-04`）、Media 视频拆分为三任务（`T4-MED-02` Windows MF/D3D11 + `LnvMediaPlayer` 且去掉对 `ANIM-02` 依赖、`T4-MED-03` 字幕 + `VideoView`、`T4-MED-04` macOS/Android/Linux 路径）、Game2D（`T4-G2D-01`，仅依赖 `T4-RFC-03` 可与 `PLAT-04` 并行）、Lunivect Rhythm 原创 4K 音游（`T4-VAL-02`，CI P99 `< 2 ms` 明确为对注入时间戳离线计算）、Opus 迁移收尾（`T4-VAL-03`，承接 Storyboard 联动）与 Phase 4 基准套件（`T4-BENCH-04`）；
+  - 列出前置 `PoC-8`/`PoC-9`（含 Windows Server CI runner MF 编解码实测）、ADR（修订 `ADR-0008` 转 Accepted，补齐软解回退与 Linux 无 FFmpeg 基线 / 全 runner 免专利 CI 测试视频 / 跨图形 API 零拷贝矩阵 + 新增 `ADR-0017`）与 5 份 RFC（`RFC-0016`–`0020`，含 `RFC-0020` 产出独立格式规范 `specs/lnvpak-format.md`），不在任务书中预设任何公共 API；
+  - 明确将 `ROADMAP.md` 中“Phase 4 后是否插入 Phase 4S（1.0 稳定化）”的 R-01 标注为**待定**。
+- **更新 Phase 3 状态文档**：
+  - `TASKS.md`、`PROJECT_STATUS.md`、`docs/status/feature-matrix.md`：更新至 `main` 截至 PR #120 的已合并事实（`T3-LAY-02` #118、`T3-LAY-03` #119、`T3-VAL-01` #120、`T3-AUD-01/02` #114/#115、`T3-MED-01` #117、`T3-UI-03/04` #107/#110、`T3-LAY-01` #116），`BITPERFECT` 硬件回采、变速变调试听、`player-demo` 体验验收、Opus 迁移以及 Phase 2 遗留人工/硬件项均标为 `blocked (待负责人验收)`；保留 `feature-matrix.md` 末尾 `LNV_ERR_NOT_IMPLEMENTED` 登记表与代码严格一致。
+
+---
+
 ## 2026-12-10 · Neon · Layout 编译器 / 基准 / Media 遗留项收尾（分支 `neon/T3-LAY-04-followup-ki053`，基于并指向 `neon/T3-VAL-01-player-demo-bench` #120）
 
 状态：`in progress`（完成 #117/#118/#120 审查非阻塞遗留项及 **KI-053** 修复：因 KI-053、`bench_layout_parse.c`、`bench_audio_dsp.c` 引入于 #120，本分支基于 #120 开出，待 #118/#119/#120 依次合并后自动切回 `main`。本机 Windows `win-clang-debug`（`-Werror`）、`win-msvc-asan`、`win-msvc-release` 9/9 + `test_metagen.py` + `test_bench.py` 16/16 全绿；`bench.py` 复测 `parse_sema_10k_lines_ms` P50 **16.873 ms** / P95 **17.911 ms** / max **18.083 ms**（≤ 20 ms 达标，KI-053 已标为已解决）；Linux/macOS/Android 待 CI 验证）。

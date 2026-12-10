@@ -3,11 +3,11 @@
 > 规则：只使用 `not started` / `in progress` / `implemented (untested on X)` / `done (CI)` / `blocked (原因)` / `not planned (1.0)`。
 > 代码中返回 `LNV_ERR_NOT_IMPLEMENTED` 的函数必须在文末“未实现登记”表中有一行，`tools/checks/check_repo.py` 第 9 项核对（T1-DOC-01）。
 
-更新：2026-12-03（App 模块与示例 T1-APP-01，分支 `claude/T1-APP-01-app`；D3D11 设备恢复与纹理导入随 PR #12、SIMD 随 PR #13 合并）。
-- **done (CI)**：在 CI 的 Windows x64（MSVC Debug/Release/ASan、clang-cl）与 Linux x64（gcc Release、clang Debug、ASan+UBSan、TSan）全部配置中通过。
+更新：2026-12-10（Phase 3 核心开发与 PR #121 收尾均已合并至 `main`；PR #122 已审查通过并打 `merge-on-green` 待合并；人工/硬件验收项标为 `blocked (待负责人验收)`）。
+- **done (CI)**：在 CI 的 Windows x64（MSVC Debug/Release/ASan、clang-cl）、Linux x64（gcc Release、clang Debug 含 X11/Wayland、ASan+UBSan、TSan）、macOS（`macos-clang-debug`，Metal）与 Android arm64 交叉编译配置中通过。
 - **本机**：Windows 11 x64，MSVC 19.44 与 clang-cl 21 的四种配置。
 - **Android 真机**：小米 14 Pro（SM8650、Adreno 750、Vulkan 1.3、Android 16），NDK r30 构建，在开发机上用 `ctest --preset android-arm64-*` 运行。
-- **ARM64、macOS 未在 CI 中运行**（KNOWN_ISSUES KI-010）。Android arm64 在 CI 中只交叉编译，设备测试不在 CI。
+- **Android 设备测试不在 CI 运行**（KNOWN_ISSUES KI-010）；macOS CI 运行于 `Apple Paravirtual device`（未在真机 Apple Silicon / Intel Mac 测试）。
 
 | 模块 | 功能 | 状态 | 计划阶段 |
 |---|---|---|---|
@@ -77,12 +77,13 @@
 | Text | 彩色字形（`LNV_GLYPH_RASTER_COLOR`、`lnv_font_face_has_color`、COLRv1 全节点/28 合成模式/3 渐变×3 延伸/Var 节点/ClipBox 与防环超限保护、> 4 MiB 临时缓冲自动释放、COLRv0、CBDT/sbix 经 HarfBuzz 子字体 + 可选 `Lunivect::Image`、UTS #51 Emoji 呈现方式与系统 Emoji 字体、字体面引擎归属校验，T2-TEXT-02 PR 1，RFC-0008 §4/§7） | done（PR #70、#71、#72，CI：Windows 4 配置含 ASan、Linux 4 配置含 ASan/TSan、macOS、Android arm64 构建、`LNV_ENABLE_IMAGE=OFF`、`LNV_BUILD_SHARED=ON`、`fuzz_font` 与 `seguiemj.ttf` 51 字形全过；Release 实测 32 px 0.148 ms/字形、128 px 1.284 ms/字形，见 `reports/2026-12-07-text-colrv1-bench.md`；未在 Android 实机上运行） | 2 |
 | Text | 竖排、断字、Ruby、SVG-in-OT | not planned (1.0) | — |
 | UI | 核心与基础控件 | done（PR #83–#94，CI：节点树、8 层属性与动画层、主题样式缓存、两遍布局、事件/焦点/命令/手势、绑定/弹出层/语义树与 14 个 Phase 2 基础控件） | 2 |
-| UI | Phase 3 扩展控件：`ListView`（`LnvListModel`）、`SplitView`（`LNV_WIDGETS_EXTENDED`、`LNV_POPUP_SCRIM`） | in progress（PR #107；`SplitView` 分隔条虚拟语义子节点 `LNV_ROLE_SPLITTER` 暂未实现，因语义树当前与 `LnvNode` 1:1 映射，见 KI-050） | 3 |
-| UI | 高级控件（`Menu`/`Dialog`/`TabView` 等） | not started | 3 |
+| UI | Phase 3 扩展控件：`ListView`（`LnvListModel`）、`SplitView`（`LNV_WIDGETS_EXTENDED`、`LNV_POPUP_SCRIM`） | done（PR #107，CI；100 万行等高/变高虚拟化与 `B-LIST-1M`、三后端 Golden 通过；`SplitView` 分隔条虚拟语义子节点 `LNV_ROLE_SPLITTER` 留 Phase 4，见 KI-050） | 3 |
+| UI | Phase 3 扩展控件：`Menu`/`ContextMenu`、`Dialog`、`TabView` 与 Gallery 页 | done（PR #110，CI；级联子菜单、模态焦点陷阱、非模态 Esc 关闭、TabView 与三后端 Golden 通过；逐页签语义节点留 Phase 4） | 3 |
 | UI | 无障碍（Windows UIA） | not started | 4 |
 | Layout | 词法、语法、无损 Green-Red CST、增量解析、格式化与 `specs/layout.ebnf` v1.0 Normative（`Lunivect::LayoutSyntax`，Core-only，T3-LAY-01，RFC-0015） | done（PR #116，CI；`layout.syntax` 333 正例 + 320+ 负例 + 120 步增量等价 + 格式化幂等 + 60 步 OOM 零泄漏、`fuzz_layout_syntax` 与 CI Lua 5.4/5.5.1 `load()` 校验） | 3 |
-| Layout | 语义分析、20 种类型/7 内建/绑定字节码编译器与静态验证器、`.lnvlb` v1 二进制编码/不可信解码（`specs/lnvlb-format.md`）、`layoutc` CLI 与 `schemas/layout.schema.json`（Core-only，T3-LAY-02，RFC-0015） | in progress（`layout.sema` 全 `LNVL3xxx`–`6xxx` 正反例、14 函数绑定与跨平台 `fmt` `%.14g` 指数规整、`.lnvlb` 往返与安全拒载、`layout.cli.layoutc`、`fuzz_layout_bind` 与 1 万行 Release 实测 ≤ 20 ms；v1 限制：绑定表达式单条模型路径最多一个动态下标，双动态下标如 `a[i].b[j]` 报 `LNVL4003`；运行时加载器与热重载留 T3-LAY-03） | 3 |
-| Layout | 运行时加载器（`include/lunivect/layout.h`）、差量热重载与绑定求值器（T3-LAY-03） | in progress（`Lunivect::Layout`、`ui.h` 路径查找/命名处理器与 `LnvStore` `[index]` 路径及 `[` 边界通知、14 函数有界 VM 稳态 0 堆分配、`Repeat`/`when`/`Component`/`Theme`、差量热重载保留 `TextField`/`ScrollView`/焦点及 OOM 多文档保活零 UAF 收敛、`.lnvl == .lnvlb` 离屏逐像素一致、1000 节点 `.lnvlb` Release 实测 1.62 ms、`examples/layout-demo/` 与 `fuzz_layout_binary`） | 3 |
+| Layout | 语义分析、20 种类型/7 内建/绑定字节码编译器与静态验证器、`.lnvlb` v1 二进制编码/不可信解码（`specs/lnvlb-format.md`）、`layoutc` CLI 与 `schemas/layout.schema.json`（Core-only，T3-LAY-02，RFC-0015） | done（PR #118、#121，CI；全 `LNVL3xxx`–`6xxx` 正反例、14 函数绑定与跨平台 `fmt` `%.14g` 指数规整、`.lnvlb` 往返与安全拒载、`layout.cli.layoutc`、`fuzz_layout_bind`、KI-053 10k 行解析 16.87 ms ≤ 20 ms 与 `$ref` schema；v1 限制：单条模型路径最多一个动态下标） | 3 |
+| Layout | 运行时加载器（`include/lunivect/layout.h`）、差量热重载与绑定求值器（T3-LAY-03） | done（PR #119，CI；`Lunivect::Layout`、`ui.h` 路径查找/命名处理器与 `LnvStore` `[index]` 路径及 `[` 边界通知、14 函数有界 VM 稳态 0 堆分配、`Repeat`/`when`/`Component`/`Theme`、差量热重载保留 `TextField`/`ScrollView`/焦点及 OOM 多文档保活零 UAF 收敛、`.lnvl == .lnvlb` 离屏逐像素一致、1000 节点 `.lnvlb` Release 实测 1.62–1.65 ms、`examples/layout-demo/` 与 `fuzz_layout_binary`） | 3 |
+| Layout | 语言服务器 `lnvl-ls`（LSP） | not started | 4 |
 | App | `lnv_app_*`/`lnv_window_*`（RFC-0003）：平台 + 一个 GPU 设备、每窗口交换链、09 §2 的单线程循环（帧外等名额 → 采样输入 → 逐窗口渲染）、`ON_DEMAND`/`CONTINUOUS` 与回调请求的动画帧、空闲时无超时睡眠、交换链跟随像素尺寸、回调中销毁窗口、关闭/退出的默认处理、任意线程 `lnv_app_quit`/`lnv_app_wake` | done（PR #16、#41，CI：`app.args`；`conformance.app` 8 项在 Windows、Linux 的 Xvfb/weston 与 macOS（Metal）上通过；本机 Windows 空闲 500 ms 只唤醒 1 次（退出）、0 帧） | 1 |
 | App | 实时调整尺寸时渲染（Windows 模态循环） | implemented（`conformance.app.live_resize` 注入事件；真实拖动人工验收，KI-026） | 1 |
 | App | 设备丢失自动恢复（RFC-0001）：`LNV_EVENT_GPU_DEVICE_LOST` → 恢复（驱动重置中每 250 ms 重试）→ `_RESTORED`；后端不能恢复时 run/poll 返回 `LNV_ERR_DEVICE_LOST` | done（PR #16、#29、#41，CI：`conformance.app.device_loss`：D3D11/WARP、Linux 上的 Vulkan/lavapipe 与 macOS 上的 Metal 都自动恢复并继续出帧） | 1 |
@@ -91,28 +92,31 @@
 | App | 帧统计中的实际呈现时间、draw call/三角形/上传字节数 | not started（需要呈现统计与计数器接入） | 2 |
 | App | 预测呈现时间的平台来源（DXGI 呈现统计、CADisplayLink、Choreographer）与滑动中位数（09 §4） | not started：Phase 1 用帧开始时刻 + 主显示器刷新周期（KI-027） | 2 |
 | App | Android（GameActivity 后端） | not started：`lnv_app_create` 在没有窗口后端的平台返回 `LNV_ERR_UNSUPPORTED` | 2 |
-| 示例 | `examples/hello-quad`（App，1–4 个窗口，连续/按需切换）、`examples/embed-d3d11`（Win32 + D3D11 宿主，核对宿主管线状态不变）、`examples/embed-vulkan`（离屏 Vulkan 宿主，录制到宿主命令缓冲，核对像素，验证层零消息）；后两者不链接 Platform/App | done（PR #16、#41，CI：`example.*` 在 Windows（WARP/lavapipe）、Linux（lavapipe；`hello_quad` 在 Xvfb 与 weston 上）与 macOS（`hello_quad` 在 Metal 上双窗口 60 帧）；本机另在 RTX 4070 上运行） | 1 |
+| 示例与验证应用 | `examples/hello-quad`、`examples/embed-d3d11`、`examples/embed-vulkan`、`examples/hello-ui`、`examples/embed-ui`、`examples/layout-demo` | done（PR #16、#41、#89、#119，CI：`example.*` 在 Windows/Linux/macOS 通过） | 1–3 |
+| 示例与验证应用 | `apps/gallery`（Gallery v1） | done（PR #95、#107、#110，CI）；30 分钟交互体验验收 `blocked (待负责人验收)` | 2–3 |
+| 示例与验证应用 | `apps/player-demo`（2 万首合成曲库、波形/FFT、`BITPERFECT`/DSP/信号链、`.lnvl`/`.lnvlb` 与三后端 Golden，T3-VAL-01） | done（PR #120，CI）；体验验收与 Opus 迁移 `blocked (待负责人验收)` | 3 |
 | Animation | 缓动函数（9 预设、CSS 三次贝塞尔、4 种阶跃）、闭式解析弹簧（欠/临界/过阻尼、重设目标 C0/C1 连续）、类型化值与三色域预乘颜色插值（默认 OKLab / sRGB / 线性 sRGB）、`LnvTransform2D`、关键帧轨道、多时钟驱动器（按时钟活跃查询、`DELAYED` 截止时刻、`ABSOLUTE_CLOCK`、减少动画偏好、稳态零堆分配，T2-ANIM-01，RFC-0010） | done（PR #64、#68、#72，CI：Windows 4 配置、Linux 4 配置含 ASan/TSan、macOS、Android `shared.exports` 通过） | 2 |
 | Animation | 时间线（Storyboard 多轨道编排与标记事件） | not started | 4 |
-| Audio | 核心引擎、设备管理、四种播放模式、`BITPERFECT` 整数直通、内容时钟与离线测试后端（T3-AUD-01，RFC-0012、ADR-0013、ADR-0016） | in progress（PR #114：离线后端与 `miniaudio 0.11.26` 后端、`SpeexDSP 1.2.1` Q8 重采样、`BITPERFECT` 协商校验单测、S16/S24/S32 逐样本直通 + 主总线只读 Tap、200 ms 延迟变速历史环时钟 < 10 ms、100 次断开/切换热插拔零泄漏、`audio.rt_probe` 1000 次回调零分配/零 new/零日志；真实硬件独占回采待负责人人工验收） | 3 |
-| Audio | DSP 节点（级联双二阶 EQ、前视砖墙限幅器、Signalsmith Stretch 独立变速变调）、KISS FFT 频谱抽头、波形峰值金字塔与自研 BPM 检测（T3-AUD-02，RFC-0012 §5.4–5.5、ADR-0014） | in progress（PR #115：级联双二阶 5 类滤波器 EQ、O(1) 单调队列前视砖墙限幅器、Signalsmith Stretch 1.4.0 0.5×–2.0× 变速与 ±12 半音变调 + 内容时钟延迟补偿、KISS FFT 131.2.0 频谱抽头（Hann/Blackman-Harris/A 计权/平滑）、流式峰值金字塔波形与自研 BPM 检测；0.5×–2.0× 与 ±12 半音盲听验收待负责人） | 3 |
+| Audio | 核心引擎、设备管理、四种播放模式、`BITPERFECT` 整数直通、内容时钟与离线测试后端（T3-AUD-01，RFC-0012、ADR-0013、ADR-0016） | done（PR #114，CI：离线后端与 `miniaudio 0.11.26`、`SpeexDSP 1.2.1` Q8 重采样、`BITPERFECT` 协商单测、S16/S24/S32 逐样本直通、变速时钟误差 < 10 ms、100 次热插拔零泄漏、`audio.rt_probe` 实时零分配）；硬件 `BITPERFECT` 回采 `blocked (待负责人验收)` | 3 |
+| Audio | DSP 节点（级联双二阶 EQ、前视砖墙限幅器、Signalsmith Stretch 独立变速变调）、KISS FFT 频谱抽头、波形峰值金字塔与自研 BPM 检测（T3-AUD-02，RFC-0012 §5.4–5.5、ADR-0014） | done（PR #115，CI：5 类双二阶 EQ、O(1) 单调队列限幅器、Signalsmith Stretch 1.4.0、KISS FFT 131.2.0、流式波形金字塔与 BPM 检测）；变速变调盲听 `blocked (待负责人验收)` | 3 |
 | Audio | Android `BITPERFECT`（API 34+ Java `AudioMixerAttributes`，仅限 USB 设备） | not started（Phase 3 Android 上 `LNV_AUDIO_MODE_BITPERFECT` 返回 `LNV_ERR_UNSUPPORTED`，因 AAudio 独占不等于 bit-perfect；RFC-0012 §3.2） | 4+ |
-| Media | 音频解码（Layer 1–3：`dr_libs`、`xiph`、平台框架）、自研只读元数据解析器与 `LnvMediaAudioFeeder` 供流桥接（T3-MED-01，RFC-0013、ADR-0015） | in progress（Layer 1 WAV/RF64/FLAC/MP3、Layer 2 Ogg Opus/Vorbis 仅解码器、`LNV_ENABLE_MEDIA=ON` + `AUDIO=OFF` 独立构建、Layer 3 Win MF 延迟加载/macOS AudioToolbox/Android 探测、自研 ID3v2/v1/FLAC/Ogg/MP4 元数据、异步零 IO Seek + 无缝 `take_finished` + 9 个 libFuzzer 与三桌面 `MEDIA=OFF` 零链接校验） | 3 |
+| Media | 音频解码（Layer 1–3：`dr_libs`、`xiph`、平台框架）、自研只读元数据解析器与 `LnvMediaAudioFeeder` 供流桥接（T3-MED-01，RFC-0013、ADR-0015） | done（PR #117，CI：Layer 1 WAV/RF64/FLAC/MP3、Layer 2 Ogg Opus/Vorbis 仅解码器、`MEDIA=ON + AUDIO=OFF` 独立构建、Layer 3 Win MF 延迟加载每入口 MTA/macOS AudioToolbox/Android 探测、自研 ID3v2/v1/FLAC/Ogg/MP4 元数据、异步零 IO Seek + 无缝 `take_finished`、9 个 libFuzzer 与三桌面 `MEDIA=OFF` 零链接门禁） | 3 |
+| Media | 视频解码、GPU 零拷贝视频帧、`LnvMediaPlayer`、字幕与 `VideoView` | not started | 4 |
 | Media | 可选动态 FFmpeg 后端（Layer 4、`LNV_MEDIA_FFMPEG`；Linux 桌面 AAC/ALAC 等扩展容器与视频，ADR-0008 / ADR-0015） | not started（Phase 3 不提供该开关；Linux 桌面 AAC/ALAC 返回 `LNV_ERR_UNSUPPORTED`） | 4–5 |
 | Game2D | 全部 | not started | 4 |
 | Render3D / Scene3D | 全部 | not started | 6 |
-| Inspect | 全部 | not started | 3 |
-| Studio | MVP | not started | 3 |
+| Inspect | 全部 | not started | 4+ |
+| Studio | 独立项目（Layout v1 冻结后按独立计划开工） | not started | 独立 |
 | 工具 | 合并发行版生成器 `tools/amalgamate`（T1-AMAL-01）：配置档 `core`、`render2d`（Core + GPU），`lunivect.h`/`lunivect.c`/`lunivect_config.h`、每个 GPU 后端一个文件（`d3d11.c`/`vulkan.c`/`metal.m` 与 `lunivect_gpu_{d3d11,vulkan,metal}.h`）、第三方依赖与声明、可复现 | done（PR #18、#40、#42，CI：`amal.*` 在 Windows（MSVC、clang-cl）、Linux（gcc、clang、ASan/UBSan、TSan）与 macOS（clang）上通过：Core 13 组、GPU validate/frames 与 D3D11/Vulkan/Metal（含嵌入接口）渲染、可复现；C 源码 C17 与 C++17 双编译） | 1 |
-| 工具 | 合并发行版的 `ui`、`full` 配置档 | not started（对应模块还没有） | 2+ |
-| 工具 | lunivect CLI、layoutc、metagen | not started | 1–3 |
+| 工具 | 合并发行版的 `ui`、`full` 配置档 | not started | 4+ |
+| 工具 | 元数据生成管线 `tools/metagen`（控件表、Schema、文档、`SKILL.md`/`llms.txt`）与 `tools/layoutc` CLI（`check`/`build`/`fmt`） | done（`metagen` PR #81/#96、`layoutc` PR #118，CI）；`lunivect` CLI 与 `lnvl-ls` LSP `not started` | 2–4 |
 | 工具 | 仓库守卫 `tools/checks/check_repo.py`：编码/行尾、越界 include、poc 隔离、公共头不含 OS 头、TODO 编号、SPDX | done (CI) | 1 |
 | 工具 | 仓库守卫：模块依赖图（`modules.json` 无环；源码/公共头/CMake 链接只用已声明依赖）、生成物一致性框架、每项检查的违规自测 | done (CI) | 1 |
 | 工具 | 仓库守卫第 9 项：`LNV_ERR_NOT_IMPLEMENTED` 登记与代码一致（`tools/checks/not_implemented.py`，未登记或过期的行都让 CI 失败） | done（PR #19，CI：Repository checks 运行第 9 项与 3 项自测） | 1 |
 | 文档 | API 参考 `docs/api/reference/`：由 `tools/docs/api_reference.py` 从公共头文件生成（函数、类型、常量与其注释），生成物入库并由仓库守卫核对 | done（PR #19，CI：仓库守卫核对生成物是最新的） | 1 |
 | 工具 | 第三方依赖 `tools/deps/deps.py`：`third_party/MANIFEST.json`、目录哈希校验（CI）、按锁定提交导入、`THIRD_PARTY_NOTICES.txt` 生成；已入库 Vulkan-Headers、volk、VMA，冒烟测试 `deps.vulkan` | done（PR #7，CI；自测 12 项）。文本栈 FreeType、HarfBuzz、SheenBidi、libunibreak 与冒烟测试 `deps.text`：done（PR #25，CI） | 1 |
-| 工具 | 基准框架 `tools/bench/bench.py`（T1-BENCH-01）：环境采集、B-SIZE/B-START/B-MEM/B-IDLE/B-FRAMES、统计与 bootstrap 置信区间、JSON（Schema 校验）/Markdown/CSV 输出；基线程序 `benchmarks/baseline-d3d11` | done（PR #21，CI 跑自测；本机报告 `reports/2026-12-03-…-154df96b17d9`，Windows + RTX 4070；未在 Linux 上跑过真实程序） | 1 |
-| 工具 | 基准：PresentMon 上屏时刻、ETW 系统唤醒与 GPU 活动、显存、GPU 时间、冷启动、按模块的体积归因、Linux 基线程序与 Linux 环境采集 | not started / 需要管理员权限（KI-029） | 1–2 |
+| 工具 | 基准框架 `tools/bench/bench.py`（T1-BENCH-01、T2-BENCH-02、T3-VAL-01）：环境采集（含 Linux 采集与虚拟显示适配器匿名化）、B-SIZE/B-START/B-MEM/B-IDLE/B-FRAMES/B-R2D-UI/B-LIST-1M/B-LAYOUT-PARSE/B-AUDIO-DSP、GPU 时间与 DXGI 显存、统计与 bootstrap 置信区间、JSON（Schema 校验）/Markdown/CSV 输出；Windows/Linux 基线程序 | done（PR #21、#76、#99、#120，CI 跑自测；R1 实机报告已入库 `reports/`）；R2 参考设备核对 `blocked (待负责人验收)`（RK-04） | 1–3 |
+| 工具 | 基准：PresentMon 上屏时刻、ETW 系统唤醒与 GPU 活动、冷启动、按模块的体积归因 | not started / 需要管理员权限（KI-029） | 1–4 |
 | 工具 | 图标导出 `tools/brand/export.py`（T1-BRAND-01，BRAND.md §6）：resvg 0.50.0 光栅化，Windows `.ico`、macOS `.iconset`、Android mipmap 与商店图、Linux hicolor、Web 图标；尺寸、文件集合与 SHA-256 校验 | done（PR #20，CI：Windows win-msvc-release 任务用同一个 Windows 版 resvg 生成 57 个文件，尺寸与 SHA-256 都与 `icons.sha256` 一致；本机 Pillow 能解出每个 ICO 条目；Linux 版 0.50.0 需要 glibc 2.43，没有在 Linux 上导出过） | 1 |
 | 工具 | 图标：macOS 分层 `.icon`、Android 自适应图层与 VectorDrawable、MSIX 资源；Linux app-id | not started（app-id 待域名核验，KI-001） | 2+ |
 | 依赖 | SDL3 3.4.22（`third_party/SDL3`，静态库，只开视频与对话框；Android/iOS 不构建），冒烟测试 `deps.sdl3`：版本、事件循环、视频驱动列表（Windows `windows`，Linux 必须同时有 `x11` 与 `wayland`） | done（PR #14，随 PR #15 合并，CI：Windows `windows`，Linux `x11` 与 `wayland`） | 1 |
