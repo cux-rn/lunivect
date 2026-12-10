@@ -10,39 +10,26 @@
 #include <stdio.h>
 #include <string.h>
 
-/* ==== Castagnoli CRC32C (poly 0x82F63B78, zero global mutable state) ========================= */
-
-static uint32_t crc32c_step_(uint32_t crc, uint8_t b)
-{
-    int i;
-    crc ^= (uint32_t)b;
-    for (i = 0; i < 8; i++) {
-        uint32_t mask = (uint32_t)(-(int32_t)(crc & 1u));
-        crc = (crc >> 1) ^ (0x82F63B78u & mask);
-    }
-    return crc;
-}
+/* ==== Castagnoli CRC32C (delegated to Core lnv_crc32c, RFC-0020 §1) ========================= */
 
 uint32_t lnvl_crc32c(const void *data, size_t len)
 {
-    const uint8_t *p = (const uint8_t *)data;
-    uint32_t crc = 0xFFFFFFFFu;
-    size_t i;
-    for (i = 0u; i < len; i++) {
-        crc = crc32c_step_(crc, p[i]);
-    }
-    return ~crc;
+    return lnv_crc32c(data, len);
 }
 
 static uint32_t crc32c_file_with_zeroed_slot_(const uint8_t *buf, size_t len)
 {
-    uint32_t crc = 0xFFFFFFFFu;
-    size_t i;
-    for (i = 0u; i < len; i++) {
-        uint8_t b = (i >= 24u && i < 28u) ? 0u : buf[i];
-        crc = crc32c_step_(crc, b);
+    static const uint8_t zeros[4] = {0u, 0u, 0u, 0u};
+    uint32_t crc;
+    if (len <= 24u) {
+        return lnv_crc32c(buf, len);
     }
-    return ~crc;
+    crc = lnv_crc32c_update(0u, buf, 24u);
+    if (len <= 28u) {
+        return lnv_crc32c_update(crc, zeros, len - 24u);
+    }
+    crc = lnv_crc32c_update(crc, zeros, 4u);
+    return lnv_crc32c_update(crc, buf + 28u, len - 28u);
 }
 
 /* ==== Byte Writer (Field-by-field LE, never memcpy'ing C structs) ============================ */

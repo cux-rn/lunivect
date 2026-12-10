@@ -1,0 +1,10 @@
+--! lnvl 1
+{ Menu;
+    id = "projectMenu";
+
+    { MenuItem; id = "saveItem"; text = "Save Project"; shortcutText = "Ctrl+S"; enabled = bind "project.dirty"; command = cmd "project.save"; };
+    { MenuItem; id = "exportItem"; text = "Export Bundle"; shortcutText = "Ctrl+Shift+E"; command = cmd "project.export"; };
+    { MenuSeparator; };
+    { MenuItem; id = "wordWrapItem"; text = "Word Wrap"; shortcutText = "Alt+Z"; checkable = true; checked = bind "editor.wordWrap"; onClick = "onToggleWrap"; };
+    { MenuItem; id = "minimapItem"; text = "Minimap"; checkable = true; checked = bind "editor.minimap"; onClick = "onToggleMinimap"; };
+}

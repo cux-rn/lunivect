@@ -89,6 +89,30 @@ LNV_INLINE uint64_t lnv_hash_u64(uint64_t x)
 /** Hash of a byte range. Use a random seed for maps keyed by untrusted input. */
 LNV_API uint64_t lnv_hash_bytes(const void *data, size_t len, uint64_t seed);
 
+/**
+ * Update a running Castagnoli CRC32C checksum (polynomial 0x82F63B78, reflected, iSCSI / RFC 3720)
+ * with `len` bytes from `data`. Pass `crc = 0u` for the first chunk; the returned value is already
+ * finalized so `lnv_crc32c_update(0u, data, len) == lnv_crc32c(data, len)` and multi-chunk streaming
+ * equals one-shot computation bit-for-bit. Returns `crc` unchanged if `data == NULL` or `len == 0`.
+ *
+ * @thread any-thread (pure, stateless)
+ * @ownership Borrows `data` for the call.
+ * @return Updated CRC32C value.
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_crc32c_update(uint32_t crc, const void *data, size_t len);
+
+/**
+ * Compute Castagnoli CRC32C over `len` bytes (`lnv_crc32c("123456789", 9) == 0xE3069283u`).
+ * Returns 0u when `data == NULL` or `len == 0`.
+ *
+ * @thread any-thread (pure, stateless)
+ * @ownership Borrows `data` for the call.
+ * @return CRC32C value.
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_crc32c(const void *data, size_t len);
+
 /* ---- String interning ------------------------------------------------------------- */
 /** Maps equal strings to the same small id (1-based; 0 = none). Not synchronized. */
 typedef struct LnvStrIntern {

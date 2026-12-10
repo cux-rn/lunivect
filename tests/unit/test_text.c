@@ -142,6 +142,52 @@ static void test_hash(void)
     LNV_CHECK(lnv_hash_bytes("12345678abc", 11, 0) == lnv_hash_bytes("12345678abc", 11, 0));
 }
 
+static void test_crc32c(void)
+{
+    uint8_t zeros[32];
+    uint8_t ones[32];
+    uint8_t asc[32];
+    uint8_t desc[32];
+    size_t i, split;
+    uint32_t c;
+
+    memset(zeros, 0x00, sizeof(zeros));
+    memset(ones, 0xFF, sizeof(ones));
+    for (i = 0; i < 32u; ++i) {
+        asc[i] = (uint8_t)i;
+        desc[i] = (uint8_t)(31u - i);
+    }
+
+    /* RFC 3720 Appendix B.4 Castagnoli CRC32C standard test vectors */
+    LNV_CHECK_EQ_U64(lnv_crc32c(NULL, 0u), 0x00000000u);
+    LNV_CHECK_EQ_U64(lnv_crc32c(NULL, 16u), 0x00000000u);
+    LNV_CHECK_EQ_U64(lnv_crc32c("", 0u), 0x00000000u);
+    LNV_CHECK_EQ_U64(lnv_crc32c("123456789", 9u), 0xE3069283u);
+    LNV_CHECK_EQ_U64(lnv_crc32c(zeros, 32u), 0x8A9136AAu);
+    LNV_CHECK_EQ_U64(lnv_crc32c(ones, 32u), 0x62A8AB43u);
+    LNV_CHECK_EQ_U64(lnv_crc32c(asc, 32u), 0x46DD794Eu);
+    LNV_CHECK_EQ_U64(lnv_crc32c(desc, 32u), 0x113FDB5Cu);
+
+    /* Multi-chunk streaming equals one-shot bit-for-bit across every split point */
+    {
+        static const char digits[] = "123456789";
+        for (split = 0u; split <= 9u; ++split) {
+            c = lnv_crc32c_update(0u, digits, split);
+            c = lnv_crc32c_update(c, NULL, 5u);
+            c = lnv_crc32c_update(c, "ignored", 0u);
+            c = lnv_crc32c_update(c, &digits[split], 9u - split);
+            LNV_CHECK_EQ_U64(c, 0xE3069283u);
+        }
+    }
+
+    /* Byte-by-byte streaming over 32-byte ascending sequence */
+    c = 0u;
+    for (i = 0u; i < 32u; ++i) {
+        c = lnv_crc32c_update(c, &asc[i], 1u);
+    }
+    LNV_CHECK_EQ_U64(c, 0x46DD794Eu);
+}
+
 static void test_intern(void)
 {
     LnvStrIntern in;
@@ -173,6 +219,7 @@ LNV_TEST_SUITE(text) = {
     {"text.utf8_sanitize_count", test_utf8_sanitize_count},
     {"text.utf16", test_utf16},
     {"text.hash", test_hash},
+    {"text.crc32c", test_crc32c},
     {"text.intern", test_intern},
 };
 LNV_TEST_SUITE_COUNT(text);
