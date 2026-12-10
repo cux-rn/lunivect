@@ -31,7 +31,8 @@ typedef struct LnvRawInputWin32_ {
     LnvPlatform *platform;
     HANDLE       thread;
     HANDLE       ready_event;
-    HWND         msg_hwnd;
+    LnvAtomicU64 msg_hwnd_bits;  /* (uint64_t)(uintptr_t)HWND, published with SEQ_CST */
+    LnvAtomicU32 stop_requested; /* 1 when owner requests exit (normal stop or startup timeout) */
     LnvResult    init_result;
     bool         priority_warned;
     wchar_t      class_name[64];
@@ -260,6 +261,7 @@ static DWORD WINAPI lnv_raw_win32_thread_(LPVOID param)
     RAWINPUTDEVICE rid;
     MSG m;
     ATOM cls_atom;
+    HWND hwnd = NULL;
 
     if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL)) {
         w32->priority_warned = true;
@@ -277,24 +279,28 @@ static DWORD WINAPI lnv_raw_win32_thread_(LPVOID param)
         return 0;
     }
 
-    w32->msg_hwnd = CreateWindowExW(0u, w32->class_name, L"", 0u, 0, 0, 0, 0,
-                                    HWND_MESSAGE, NULL, hinst, NULL);
-    if (w32->msg_hwnd == NULL) {
+    hwnd = CreateWindowExW(0u, w32->class_name, L"", 0u, 0, 0, 0, 0,
+                           HWND_MESSAGE, NULL, hinst, NULL);
+    if (hwnd == NULL) {
         UnregisterClassW(w32->class_name, hinst);
         w32->init_result = LNV_ERR_IO;
         SetEvent(w32->ready_event);
         return 0;
     }
 
-    SetWindowLongPtrW(w32->msg_hwnd, GWLP_USERDATA, (LONG_PTR)(uintptr_t)w32);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)(uintptr_t)w32);
+    /* Dekker pair with owner's store(stop_requested, SEQ_CST) + load(msg_hwnd_bits, SEQ_CST):
+     * guarantees either owner posts WM_STOP_ to hwnd or this thread observes stop_requested != 0. */
+    lnv_atomic_store_u64(&w32->msg_hwnd_bits, (uint64_t)(uintptr_t)hwnd, LNV_ORDER_SEQ_CST);
 
     rid.usUsagePage = 0x01u; /* HID_USAGE_PAGE_GENERIC */
     rid.usUsage = 0x06u;     /* HID_USAGE_GENERIC_KEYBOARD */
     rid.dwFlags = (w32->platform->raw.flags & LNV_RAW_INPUT_BACKGROUND) != 0u ? RIDEV_INPUTSINK : 0u;
-    rid.hwndTarget = w32->msg_hwnd;
+    rid.hwndTarget = hwnd;
     if (!RegisterRawInputDevices(&rid, 1u, (UINT)sizeof(rid))) {
-        DestroyWindow(w32->msg_hwnd);
-        w32->msg_hwnd = NULL;
+        lnv_atomic_store_u64(&w32->msg_hwnd_bits, 0u, LNV_ORDER_RELEASE);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        DestroyWindow(hwnd);
         UnregisterClassW(w32->class_name, hinst);
         w32->init_result = LNV_ERR_IO;
         SetEvent(w32->ready_event);
@@ -304,17 +310,19 @@ static DWORD WINAPI lnv_raw_win32_thread_(LPVOID param)
     w32->init_result = LNV_OK;
     SetEvent(w32->ready_event);
 
-    while (GetMessageW(&m, NULL, 0u, 0u) > 0) {
-        DispatchMessageW(&m);
+    if (lnv_atomic_load_u32(&w32->stop_requested, LNV_ORDER_SEQ_CST) == 0u) {
+        while (GetMessageW(&m, NULL, 0u, 0u) > 0) {
+            DispatchMessageW(&m);
+        }
     }
 
     rid.dwFlags = RIDEV_REMOVE;
     rid.hwndTarget = NULL;
     (void)RegisterRawInputDevices(&rid, 1u, (UINT)sizeof(rid));
 
-    SetWindowLongPtrW(w32->msg_hwnd, GWLP_USERDATA, 0);
-    DestroyWindow(w32->msg_hwnd);
-    w32->msg_hwnd = NULL;
+    lnv_atomic_store_u64(&w32->msg_hwnd_bits, 0u, LNV_ORDER_RELEASE);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    DestroyWindow(hwnd);
     UnregisterClassW(w32->class_name, hinst);
     return 0;
 }
@@ -372,20 +380,31 @@ LnvResult lnv_platform_raw_input_win32_start_(LnvPlatform *p)
     }
 
     wait_rc = WaitForSingleObject(w32->ready_event, 10000u);
-    CloseHandle(w32->ready_event);
-    w32->ready_event = NULL;
 
     if (wait_rc != WAIT_OBJECT_0 || w32->init_result != LNV_OK) {
-        LnvResult err = w32->init_result != LNV_OK ? w32->init_result : LNV_ERR_IO;
-        if (w32->msg_hwnd != NULL) {
-            PostMessageW(w32->msg_hwnd, LNV_RAW_WIN32_WM_STOP_, 0u, 0);
+        LnvResult err = (wait_rc == WAIT_OBJECT_0 && w32->init_result != LNV_OK)
+                      ? w32->init_result : LNV_ERR_IO;
+        HWND hwnd;
+        /* Signal stop before reading msg_hwnd_bits (SEQ_CST Dekker pair with thread) and
+         * wait INFINITE for thread exit BEFORE closing ready_event or freeing w32 (no UAF). */
+        lnv_atomic_store_u32(&w32->stop_requested, 1u, LNV_ORDER_SEQ_CST);
+        hwnd = (HWND)(uintptr_t)lnv_atomic_load_u64(&w32->msg_hwnd_bits, LNV_ORDER_SEQ_CST);
+        if (hwnd != NULL) {
+            (void)PostMessageW(hwnd, LNV_RAW_WIN32_WM_STOP_, 0u, 0);
         }
-        WaitForSingleObject(w32->thread, 5000u);
+        (void)WaitForSingleObject(w32->thread, INFINITE);
         CloseHandle(w32->thread);
+        CloseHandle(w32->ready_event);
         lnv_free(p->allocator, w32, sizeof(*w32), LNV_ALIGNOF(LnvRawInputWin32_));
         return lnv_platform_fail_(p, err,
-                                  "lnv_platform_raw_input_enable: Win32 RegisterRawInputDevices failed");
+                                  wait_rc != WAIT_OBJECT_0
+                                      ? "lnv_platform_raw_input_enable: Win32 raw input thread startup timed out"
+                                      : "lnv_platform_raw_input_enable: Win32 RegisterRawInputDevices failed");
     }
+
+    /* Thread has already signaled ready_event and will never touch it again. */
+    CloseHandle(w32->ready_event);
+    w32->ready_event = NULL;
 
     if (w32->priority_warned) {
         LNV_LOG_WARNF(p->ctx, "platform.raw_input",
@@ -399,15 +418,18 @@ LnvResult lnv_platform_raw_input_win32_start_(LnvPlatform *p)
 void lnv_platform_raw_input_win32_stop_(LnvPlatform *p)
 {
     LnvRawInputWin32_ *w32;
+    HWND hwnd;
     if (p == NULL || p->raw.win32 == NULL) return;
     w32 = (LnvRawInputWin32_ *)p->raw.win32;
     p->raw.win32 = NULL;
 
-    if (w32->msg_hwnd != NULL) {
-        PostMessageW(w32->msg_hwnd, LNV_RAW_WIN32_WM_STOP_, 0u, 0);
+    lnv_atomic_store_u32(&w32->stop_requested, 1u, LNV_ORDER_SEQ_CST);
+    hwnd = (HWND)(uintptr_t)lnv_atomic_load_u64(&w32->msg_hwnd_bits, LNV_ORDER_SEQ_CST);
+    if (hwnd != NULL) {
+        (void)PostMessageW(hwnd, LNV_RAW_WIN32_WM_STOP_, 0u, 0);
     }
     if (w32->thread != NULL) {
-        WaitForSingleObject(w32->thread, INFINITE);
+        (void)WaitForSingleObject(w32->thread, INFINITE);
         CloseHandle(w32->thread);
         w32->thread = NULL;
     }
