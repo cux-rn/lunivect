@@ -13,7 +13,7 @@
     "layout":    { "target": "Lunivect::Layout",    "extra_targets": ["Lunivect::LayoutSyntax"], "deps": ["ui"], "subdirs": { "syntax": ["core"], "sema": ["core"], "binary": ["core"] } },
     "app":       { "target": "Lunivect::App",       "deps": ["platform", "ui"], "optional": ["layout"] },
     "media":     { "target": "Lunivect::Media",     "deps": ["audio", "gpu"] },
-    "game2d":    { "target": "Lunivect::Game2D",    "deps": ["render2d", "animation"], "optional": ["audio"] },
+    "game2d":    { "target": "Lunivect::Game2D",    "deps": ["render2d", "animation"], "optional": ["audio", "image"] },
     "render3d":  { "target": "Lunivect::Render3D",  "deps": ["gpu"] },
     "scene3d":   { "target": "Lunivect::Scene3D",   "deps": ["render3d", "animation"] },
     "inspect":   { "target": "Lunivect::Inspect",   "deps": ["ui"] }

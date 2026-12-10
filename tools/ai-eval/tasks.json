@@ -1,0 +1,1001 @@
+{
+  "schema_version": 1,
+  "suite_name": "Lunivect Phase 3 AI Coding Evaluation Suite (T3-AI-02)",
+  "tasks": [
+    {
+      "id": "T01",
+      "category": "forms",
+      "difficulty": "easy",
+      "title": "Support Ticket Form with Conditional Escalation Notice",
+      "prompt": "Create `solution.lnvl` defining a support ticket Column (`id = \"ticketForm\"`, width 480) combining two-way form inputs, a Switch, and a conditional `when` notice:\n- Heading Text (`\"Submit Bug Report\"`),\n- Subject TextField (`id = \"subjectInput\"`, two-way bound to `ticket.subject`),\n- Urgent CheckBox (`id = \"urgentCheck\"`, two-way bound to `ticket.urgent`),\n- Attach-logs Switch (`id = \"attachLogsSwitch\"`, two-way bound to `ticket.attachLogs`),\n- Conditional escalation Panel (`id = \"urgentBanner\"`, `when = bind \"ticket.urgent\"`) containing Text (`id = \"urgentText\"`, `text = \"Priority SLA enabled\"`),\n- Submit Button (`id = \"submitTicketBtn\"`, `variant = \"primary\"`, `onClick = \"onSubmitTicket\"`).",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "ticket.subject=str:Crash on audio unplug",
+        "ticket.urgent=bool:true",
+        "ticket.attachLogs=bool:true"
+      ],
+      "handlers": [
+        "onSubmitTicket"
+      ],
+      "expect_ids": [
+        "ticketForm",
+        "subjectInput",
+        "urgentCheck",
+        "attachLogsSwitch",
+        "urgentBanner",
+        "urgentText",
+        "submitTicketBtn"
+      ],
+      "expect_widgets": [
+        "subjectInput=TextField",
+        "urgentCheck=CheckBox",
+        "attachLogsSwitch=Switch",
+        "submitTicketBtn=Button"
+      ],
+      "expect_texts": [
+        "subjectInput=Crash on audio unplug",
+        "urgentText=Priority SLA enabled"
+      ],
+      "expect_bools": [
+        "urgentCheck:checked=true",
+        "attachLogsSwitch:checked=true"
+      ]
+    },
+    {
+      "id": "T02",
+      "category": "forms",
+      "difficulty": "medium",
+      "title": "Registration Form with Bound Enabled State",
+      "prompt": "Create `solution.lnvl` defining a registration Column (`id = \"regForm\"`, width 420) with:\n- Username TextField (`id = \"userInput\"`, two-way bound to `reg.username`),\n- Email TextField (`id = \"emailInput\"`, two-way bound to `reg.email`),\n- Terms CheckBox (`id = \"termsBox\"`, two-way bound to `reg.accepted`),\n- Submit Button (`id = \"registerBtn\"`, `enabled = bind \"reg.accepted\"`, `onClick = \"onRegister\"`).",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "reg.username=str:neon",
+        "reg.email=str:neon@lunivect.dev",
+        "reg.accepted=bool:true"
+      ],
+      "handlers": [
+        "onRegister"
+      ],
+      "expect_ids": [
+        "regForm",
+        "userInput",
+        "emailInput",
+        "termsBox",
+        "registerBtn"
+      ],
+      "expect_widgets": [
+        "userInput=TextField",
+        "termsBox=CheckBox",
+        "registerBtn=Button"
+      ],
+      "expect_texts": [
+        "userInput=neon",
+        "emailInput=neon@lunivect.dev"
+      ],
+      "expect_bools": [
+        "termsBox:checked=true",
+        "registerBtn:enabled=true"
+      ]
+    },
+    {
+      "id": "T03",
+      "category": "forms",
+      "difficulty": "easy",
+      "title": "Search Filter Bar with Live Match Counter",
+      "prompt": "Create `solution.lnvl` defining a horizontal search bar inside a Column (`id = \"searchShell\"`, width 640):\n- A Row (`id = \"searchRow\"`) containing TextField (`id = \"searchInput\"`, two-way bound to `search.query`),\n  Button (`id = \"searchBtn\"`, `onClick = \"onSearch\"`), and Button (`id = \"clearBtn\"`, `onClick = \"onClear\"`),\n- Below the Row, a Text (`id = \"matchCount\"`) bound to `fmt('{0} matches', search.count)`.",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "search.query=str:flac",
+        "search.count=int:42"
+      ],
+      "handlers": [
+        "onSearch",
+        "onClear"
+      ],
+      "expect_ids": [
+        "searchShell",
+        "searchRow",
+        "searchInput",
+        "searchBtn",
+        "clearBtn",
+        "matchCount"
+      ],
+      "expect_widgets": [
+        "searchRow=Row",
+        "searchInput=TextField",
+        "matchCount=Text"
+      ],
+      "expect_texts": [
+        "searchInput=flac",
+        "matchCount=42 matches"
+      ]
+    },
+    {
+      "id": "T04",
+      "category": "forms",
+      "difficulty": "medium",
+      "title": "Conditional Validation Error Banner with when",
+      "prompt": "Create `solution.lnvl` defining a Column (`id = \"editorForm\"`, width 460) with:\n- A conditional error Panel (`id = \"errorPanel\"`, `when = bind \"form.hasError\"`) containing a Text (`id = \"errorText\"`, `text = bind \"form.errorMsg\"`),\n- A TextField (`id = \"nameInput\"`, two-way bound to `form.name`),\n- A Save Button (`id = \"saveBtn\"`, `onClick = \"onSave\"`).",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "form.hasError=bool:true",
+        "form.errorMsg=str:Name is required",
+        "form.name=str:Demo"
+      ],
+      "handlers": [
+        "onSave"
+      ],
+      "expect_ids": [
+        "editorForm",
+        "errorPanel",
+        "errorText",
+        "nameInput",
+        "saveBtn"
+      ],
+      "expect_widgets": [
+        "errorPanel=Panel",
+        "errorText=Text",
+        "nameInput=TextField"
+      ],
+      "expect_texts": [
+        "errorText=Name is required",
+        "nameInput=Demo"
+      ]
+    },
+    {
+      "id": "T05",
+      "category": "forms",
+      "difficulty": "medium",
+      "title": "Two-Column Grid Address Form with Attached Properties",
+      "prompt": "Create `solution.lnvl` defining a 2-column Grid (`id = \"addressGrid\"`, width 560, columns `140dp` and `1*`, 3 auto rows) using `[\"Grid.row\"]` and `[\"Grid.column\"]`:\n- Row 0: label Text `\"Street\"` and TextField `id = \"streetInput\"` bound to `addr.street`,\n- Row 1: label Text `\"City\"` and TextField `id = \"cityInput\"` bound to `addr.city`,\n- Row 2: label Text `\"Postal\"` and TextField `id = \"postalInput\"` bound to `addr.postal`.",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "addr.street=str:101 Main St",
+        "addr.city=str:Tokyo",
+        "addr.postal=str:100-0001"
+      ],
+      "expect_ids": [
+        "addressGrid",
+        "streetInput",
+        "cityInput",
+        "postalInput"
+      ],
+      "expect_widgets": [
+        "addressGrid=Grid",
+        "streetInput=TextField",
+        "cityInput=TextField",
+        "postalInput=TextField"
+      ],
+      "expect_texts": [
+        "streetInput=101 Main St",
+        "cityInput=Tokyo",
+        "postalInput=100-0001"
+      ]
+    },
+    {
+      "id": "T06",
+      "category": "settings_bindings",
+      "difficulty": "medium",
+      "title": "Settings Page with Switch, Slider & RadioButton",
+      "prompt": "Create `solution.lnvl` defining a scrollable settings page (`ScrollView` `id = \"settingsScroll\"`, 100%x100%) containing a Column with:\n- Switch `id = \"autoPlaySwitch\"` two-way bound to `prefs.autoPlay`,\n- Slider `id = \"volumeSlider\"` (`min = 0`, `max = 100`, two-way bound to `prefs.volume`),\n- Text `id = \"volumeLabel\"` bound to `fmt('{0}%', round(prefs.volume))`,\n- Two RadioButtons (`id = \"radioStandard\"`, `id = \"radioHiFi\"`, `groupName = \"quality\"`, bound to `prefs.quality == 'standard'` and `prefs.quality == 'hifi'`).",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "prefs.autoPlay=bool:true",
+        "prefs.volume=dbl:75",
+        "prefs.quality=str:hifi"
+      ],
+      "expect_ids": [
+        "settingsScroll",
+        "autoPlaySwitch",
+        "volumeSlider",
+        "volumeLabel",
+        "radioStandard",
+        "radioHiFi"
+      ],
+      "expect_widgets": [
+        "settingsScroll=ScrollView",
+        "autoPlaySwitch=Switch",
+        "volumeSlider=Slider",
+        "radioHiFi=RadioButton"
+      ],
+      "expect_texts": [
+        "volumeLabel=75%"
+      ],
+      "expect_bools": [
+        "autoPlaySwitch:checked=true",
+        "radioStandard:checked=false",
+        "radioHiFi:checked=true"
+      ],
+      "expect_floats": [
+        "volumeSlider:value=75"
+      ]
+    },
+    {
+      "id": "T07",
+      "category": "settings_bindings",
+      "difficulty": "medium",
+      "title": "Custom Dark Theme Document with Tokens and Rules",
+      "prompt": "Create `solution.lnvl` defining a standalone `{ Theme; ... }` document named `\"Obsidian\"` inheriting `base = \"dark\"`:\n- Define custom tokens including `[\"color.accent\"] = \"#38bdf8\"` and `[\"color.surface\"] = \"#18181b\"`,\n- Define style rules for `[\"Button.primary\"]` and `[\"Button.primary:hover\"]` referencing theme tokens.",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "doc_kind": "theme"
+    },
+    {
+      "id": "T08",
+      "category": "settings_bindings",
+      "difficulty": "medium",
+      "title": "Pure Binding Expressions (fmt, round, clamp, bytes)",
+      "prompt": "Create `solution.lnvl` defining a Column (`id = \"exprPanel\"`, width 480) displaying computed values:\n- Text `id = \"gainText\"` bound to `fmt('{0} dB', round(clamp(dsp.gain, -12, 12)))`,\n- Text `id = \"cacheText\"` bound to `bytes(dsp.cacheBytes)`,\n- Slider `id = \"gainSlider\"` (`min = -12`, `max = 12`, `value = bind \"clamp(dsp.gain, -12, 12)\"`).",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "dsp.gain=dbl:18.4",
+        "dsp.cacheBytes=int:2048"
+      ],
+      "expect_ids": [
+        "exprPanel",
+        "gainText",
+        "cacheText",
+        "gainSlider"
+      ],
+      "expect_texts": [
+        "gainText=12 dB",
+        "cacheText=2.0 KiB"
+      ],
+      "expect_floats": [
+        "gainSlider:value=12"
+      ]
+    },
+    {
+      "id": "T09",
+      "category": "settings_bindings",
+      "difficulty": "medium",
+      "title": "Localization Intrinsic tr() with Static & Bound Args",
+      "prompt": "Create `solution.lnvl` defining a Column (`id = \"i18nPanel\"`, width 420) using `tr(...)`:\n- Text `id = \"headingText\"` with `text = tr(\"welcome.heading\")`,\n- Text `id = \"countText\"` with `text = tr(\"welcome.count\", bind \"stats.total\")`.",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "stats.total=int:7"
+      ],
+      "expect_ids": [
+        "i18nPanel",
+        "headingText",
+        "countText"
+      ],
+      "expect_widgets": [
+        "headingText=Text",
+        "countText=Text"
+      ],
+      "expect_substrs": [
+        "headingText=welcome.heading",
+        "countText=welcome.count"
+      ]
+    },
+    {
+      "id": "T10",
+      "category": "settings_bindings",
+      "difficulty": "medium",
+      "title": "Scoped dataContext Profile Card",
+      "prompt": "Create `solution.lnvl` defining a Panel (`id = \"profileCard\"`, width 380, `dataContext = \"user\"`) containing a Column with:\n- Text `id = \"userName\"` bound to relative path `name`,\n- Text `id = \"userRole\"` bound to relative path `role`,\n- Text `id = \"userPoints\"` bound to `fmt('{0} pts', score)`.",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "user.name=str:Ada Lovelace",
+        "user.role=str:Architect",
+        "user.score=int:128"
+      ],
+      "expect_ids": [
+        "profileCard",
+        "userName",
+        "userRole",
+        "userPoints"
+      ],
+      "expect_texts": [
+        "userName=Ada Lovelace",
+        "userRole=Architect",
+        "userPoints=128 pts"
+      ]
+    },
+    {
+      "id": "T11",
+      "category": "lists_shell",
+      "difficulty": "medium",
+      "title": "Vertical SplitView Preview & Filterable Log Console",
+      "prompt": "Create `solution.lnvl` defining a **vertical** `SplitView` (`id = \"consoleSplit\"`, 100%x100%) combining attached SplitView sizing, a ProgressBar, and a console toolbar:\n- Top pane Column `id = \"previewPane\"` (`[\"SplitView.size\"] = \"fill\"`, `[\"SplitView.minSize\"] = 220`) containing Text `id = \"previewHeading\"` bound to `scene.name` and ProgressBar `id = \"renderBar\"` (`min = 0`, `max = 100`, `value = bind \"scene.progress\"`),\n- Bottom pane Column `id = \"consolePane\"` (`[\"SplitView.size\"] = 200`, `[\"SplitView.minSize\"] = 120`) containing a Row with filter TextField `id = \"logFilter\"` (two-way bound to `console.filter`) and Button `id = \"clearLogBtn\"` (`onClick = \"onClearLog\"`), plus summary Text `id = \"logSummary\"` bound to `fmt('{0} entries', console.count)`.",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "scene.name=str:Viewport A",
+        "scene.progress=dbl:80",
+        "console.filter=str:warn",
+        "console.count=int:14"
+      ],
+      "handlers": [
+        "onClearLog"
+      ],
+      "expect_ids": [
+        "consoleSplit",
+        "previewPane",
+        "previewHeading",
+        "renderBar",
+        "consolePane",
+        "logFilter",
+        "clearLogBtn",
+        "logSummary"
+      ],
+      "expect_widgets": [
+        "consoleSplit=SplitView",
+        "renderBar=ProgressBar",
+        "logFilter=TextField"
+      ],
+      "expect_texts": [
+        "previewHeading=Viewport A",
+        "logFilter=warn",
+        "logSummary=14 entries"
+      ],
+      "expect_floats": [
+        "renderBar:value=80"
+      ]
+    },
+    {
+      "id": "T12",
+      "category": "lists_shell",
+      "difficulty": "medium",
+      "title": "Media Inspector Dock Shell with Right Drawer & Job Progress",
+      "prompt": "Create `solution.lnvl` defining a `Dock` (`id = \"inspectorDock\"`, 100%x100%, `lastChildFill = true`) combining top navigation commands, a right-docked inspector drawer, a bottom job progress bar, and a scrollable center canvas:\n- Top Row `id = \"crumbBar\"` (`[\"Dock.side\"] = \"top\"`, height 38) with Buttons bound via `cmd \"nav.back\"` and `cmd \"nav.refresh\"` plus breadcrumb Text `id = \"crumbText\"` bound to `nav.path`,\n- Right Panel `id = \"propDrawer\"` (`[\"Dock.side\"] = \"right\"`, width 260) showing Text `id = \"propName\"` bound to `inspect.name` and Switch `id = \"lockSwitch\"` (two-way bound to `inspect.locked`),\n- Bottom Row `id = \"jobBar\"` (`[\"Dock.side\"] = \"bottom\"`, height 32) containing ProgressBar `id = \"jobProgress\"` (`min = 0`, `max = 100`, `value = bind \"job.pct\"`),\n- Fill ScrollView `id = \"canvasScroll\"` (`[\"Dock.side\"] = \"fill\"`) containing a Column with a heading Text.",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "nav.path=str:/library/albums",
+        "inspect.name=str:Master Bus",
+        "inspect.locked=bool:true",
+        "job.pct=dbl:45"
+      ],
+      "expect_ids": [
+        "inspectorDock",
+        "crumbBar",
+        "crumbText",
+        "propDrawer",
+        "propName",
+        "lockSwitch",
+        "jobBar",
+        "jobProgress",
+        "canvasScroll"
+      ],
+      "expect_widgets": [
+        "inspectorDock=Dock",
+        "propDrawer=Panel",
+        "jobProgress=ProgressBar",
+        "canvasScroll=ScrollView"
+      ],
+      "expect_texts": [
+        "crumbText=/library/albums",
+        "propName=Master Bus"
+      ],
+      "expect_bools": [
+        "lockSwitch:checked=true"
+      ],
+      "expect_floats": [
+        "jobProgress:value=45"
+      ]
+    },
+    {
+      "id": "T13",
+      "category": "lists_shell",
+      "difficulty": "hard",
+      "title": "Virtualized 1,000-Row ListView (.lnvl + C17 LnvListModel)",
+      "prompt": "Create both `solution.lnvl` and `solution.c`:\n1. `solution.lnvl`: Column (`id = \"catalogRoot\"`, 100%x100%) with a heading Text and a vertical `ListView` (`id = \"trackList\"`, `width = \"100%\"`, `height = \"fill\"`, `itemExtent = 36`, `selectionMode = \"single\"`, `onSelectionChange = \"onTrackSelected\"`).\n2. `solution.c`: Valid C17 helper implementing `LnvListModel` + `LnvListModelVtbl` (1,000 rows) and `LnvListViewDelegate` (`create_item` creating a single-line `Text` node, `bind_item` setting row text) and attaching both via `lnv_list_view_set_delegate` and `lnv_list_view_set_model`.",
+      "deliverables": [
+        "solution.lnvl",
+        "solution.c"
+      ],
+      "requires_c": true,
+      "handlers": [
+        "onTrackSelected"
+      ],
+      "expect_ids": [
+        "catalogRoot",
+        "trackList"
+      ],
+      "expect_widgets": [
+        "trackList=ListView"
+      ]
+    },
+    {
+      "id": "T14",
+      "category": "lists_shell",
+      "difficulty": "medium",
+      "title": "Dynamic Repeat List with key and Empty-State when",
+      "prompt": "Create `solution.lnvl` defining a Column (`id = \"taskListRoot\"`, width 480) with:\n- Header Text `id = \"taskHeader\"` bound to `fmt('Tasks ({0})', tasks.count)`,\n- Empty-state Text `id = \"emptyText\"` with `when = bind \"tasks.count == 0\"`,\n- A `Repeat` block (`items = bind \"tasks\"`, `key = \"id\"`) rendering a Row per task with a Text bound to `item.title`.",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "tasks.count=int:2",
+        "tasks[0].id=str:t1",
+        "tasks[0].title=str:Write tests",
+        "tasks[1].id=str:t2",
+        "tasks[1].title=str:Ship v1"
+      ],
+      "expect_ids": [
+        "taskListRoot",
+        "taskHeader"
+      ],
+      "expect_texts": [
+        "taskHeader=Tasks (2)"
+      ],
+      "expect_min_children": [
+        "taskListRoot=3"
+      ]
+    },
+    {
+      "id": "T15",
+      "category": "lists_shell",
+      "difficulty": "hard",
+      "title": "Filtered Master-Detail Library with Counter & ListView",
+      "prompt": "Create `solution.lnvl` defining a horizontal `SplitView` (`id = \"libSplit\"`, 100%x100%):\n- Left pane (`id = \"leftPane\"`, `[\"SplitView.size\"] = 320`): TextField `id = \"filterBox\"` (two-way bound to `lib.query`), Text `id = \"countLabel\"` bound to `fmt('{0} / {1} tracks', lib.filtered, lib.total)`, and `ListView` `id = \"libList\"` (`height = \"fill\"`, `itemExtent = 32`),\n- Right pane (`id = \"rightPane\"`, `[\"SplitView.size\"] = \"fill\"`): Text `id = \"selTitle\"` bound to `lib.currentTitle`.",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "lib.query=str:bach",
+        "lib.filtered=int:12",
+        "lib.total=int:20000",
+        "lib.currentTitle=str:Cello Suite No. 1"
+      ],
+      "expect_ids": [
+        "libSplit",
+        "leftPane",
+        "filterBox",
+        "countLabel",
+        "libList",
+        "rightPane",
+        "selTitle"
+      ],
+      "expect_widgets": [
+        "libSplit=SplitView",
+        "libList=ListView",
+        "filterBox=TextField"
+      ],
+      "expect_texts": [
+        "filterBox=bach",
+        "countLabel=12 / 20000 tracks",
+        "selTitle=Cello Suite No. 1"
+      ]
+    },
+    {
+      "id": "T16",
+      "category": "dialogs_menus_tabs",
+      "difficulty": "medium",
+      "title": "Modal Export Settings Dialog with Grid & Slider",
+      "prompt": "Create `solution.lnvl` defining a modal `Dialog` (`id = \"exportDialog\"`, `title = \"Export Mixdown\"`, `modal = true`, `dismissible = true`, `width = 440`, `onClose = \"onExportClosed\"`) combining a 2-column Grid form and action buttons:\n- Grid (`id = \"exportGrid\"`, columns `130dp` and `1*`, 3 auto rows) containing:\n  - Row 0: label `\"Output File\"` and TextField `id = \"outputNameInput\"` (two-way bound to `export.fileName`),\n  - Row 1: label bound to `fmt('Bitrate ({0}k)', round(export.kbps))` (`id = \"bitrateLabel\"`) and Slider `id = \"bitrateSlider\"` (`min = 64`, `max = 320`, two-way bound to `export.kbps`),\n  - Row 2: label `\"Dither\"` and CheckBox `id = \"ditherCheck\"` (two-way bound to `export.dither`),\n- Bottom Row with Cancel Button (`id = \"cancelExportBtn\"`, `onClick = \"onCancelExport\"`) and Primary Export Button (`id = \"runExportBtn\"`, `variant = \"primary\"`, `onClick = \"onRunExport\"`).",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "allow_popup_zero": true,
+      "model_set": [
+        "export.fileName=str:master_mix.flac",
+        "export.kbps=dbl:256",
+        "export.dither=bool:true"
+      ],
+      "handlers": [
+        "onExportClosed",
+        "onCancelExport",
+        "onRunExport"
+      ],
+      "expect_ids": [
+        "exportDialog",
+        "exportGrid",
+        "outputNameInput",
+        "bitrateLabel",
+        "bitrateSlider",
+        "ditherCheck",
+        "cancelExportBtn",
+        "runExportBtn"
+      ],
+      "expect_widgets": [
+        "exportDialog=Dialog",
+        "exportGrid=Grid",
+        "bitrateSlider=Slider",
+        "ditherCheck=CheckBox"
+      ],
+      "expect_texts": [
+        "outputNameInput=master_mix.flac",
+        "bitrateLabel=Bitrate (256k)"
+      ],
+      "expect_bools": [
+        "exportDialog:modal=true",
+        "ditherCheck:checked=true"
+      ],
+      "expect_floats": [
+        "bitrateSlider:value=256"
+      ]
+    },
+    {
+      "id": "T17",
+      "category": "dialogs_menus_tabs",
+      "difficulty": "medium",
+      "title": "Non-Modal Floating Codec & Stream Telemetry Dialog",
+      "prompt": "Create `solution.lnvl` defining a non-modal `Dialog` (`id = \"infoDialog\"`, `title = \"Stream Telemetry\"`, `modal = false`, `dismissible = true`, `width = 380`) containing:\n- A 2-column Grid (`id = \"telemetryGrid\"`, columns `110dp` and `1*`) showing codec (`id = \"codecText\"`, `text = bind \"track.codec\"`) and sample rate (`id = \"rateText\"`, `text = bind \"fmt('{0} Hz', track.rate)\"`),\n- A Switch `id = \"pinSwitch\"` (two-way bound to `info.pinned`),\n- Close Button `id = \"closeInfoBtn\"` (`onClick = \"onCloseInfo\"`).",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "allow_popup_zero": true,
+      "model_set": [
+        "track.codec=str:FLAC 24-bit",
+        "track.rate=int:96000",
+        "info.pinned=bool:true"
+      ],
+      "handlers": [
+        "onCloseInfo"
+      ],
+      "expect_ids": [
+        "infoDialog",
+        "telemetryGrid",
+        "codecText",
+        "rateText",
+        "pinSwitch",
+        "closeInfoBtn"
+      ],
+      "expect_widgets": [
+        "infoDialog=Dialog",
+        "telemetryGrid=Grid",
+        "pinSwitch=Switch",
+        "closeInfoBtn=Button"
+      ],
+      "expect_texts": [
+        "codecText=FLAC 24-bit",
+        "rateText=96000 Hz"
+      ],
+      "expect_bools": [
+        "infoDialog:modal=false",
+        "pinSwitch:checked=true"
+      ]
+    },
+    {
+      "id": "T18",
+      "category": "dialogs_menus_tabs",
+      "difficulty": "medium",
+      "title": "Editor View & File Menu with Bound Enabled & Checkable Toggles",
+      "prompt": "Create `solution.lnvl` defining a `Menu` (`id = \"projectMenu\"`) with:\n- MenuItem `id = \"saveItem\"` (`text = \"Save Project\"`, `shortcutText = \"Ctrl+S\"`, `enabled = bind \"project.dirty\"`, `command = cmd \"project.save\"`),\n- MenuItem `id = \"exportItem\"` (`text = \"Export Bundle\"`, `shortcutText = \"Ctrl+Shift+E\"`, `command = cmd \"project.export\"`),\n- MenuSeparator,\n- Checkable MenuItem `id = \"wordWrapItem\"` (`text = \"Word Wrap\"`, `shortcutText = \"Alt+Z\"`, `checkable = true`, `checked = bind \"editor.wordWrap\"`, `onClick = \"onToggleWrap\"`),\n- Checkable MenuItem `id = \"minimapItem\"` (`text = \"Minimap\"`, `checkable = true`, `checked = bind \"editor.minimap\"`, `onClick = \"onToggleMinimap\"`).",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "allow_popup_zero": true,
+      "model_set": [
+        "project.dirty=bool:true",
+        "editor.wordWrap=bool:true",
+        "editor.minimap=bool:false"
+      ],
+      "handlers": [
+        "onToggleWrap",
+        "onToggleMinimap"
+      ],
+      "expect_ids": [
+        "projectMenu",
+        "saveItem",
+        "exportItem",
+        "wordWrapItem",
+        "minimapItem"
+      ],
+      "expect_widgets": [
+        "projectMenu=Menu",
+        "saveItem=MenuItem",
+        "wordWrapItem=MenuItem",
+        "minimapItem=MenuItem"
+      ],
+      "expect_bools": [
+        "saveItem:enabled=true",
+        "wordWrapItem:checked=true",
+        "minimapItem:checked=false"
+      ]
+    },
+    {
+      "id": "T19",
+      "category": "dialogs_menus_tabs",
+      "difficulty": "medium",
+      "title": "3-Tab Bottom-Placed Diagnostics TabView with Active Tab 1",
+      "prompt": "Create `solution.lnvl` defining a 3-tab `TabView` (`id = \"diagTabs\"`, 100%x100%, `tabPlacement = \"bottom\"`, `selectedIndex = 1` so Tab 1 is initially selected):\n- Tab 0 (`[\"TabView.title\"] = \"Overview\"`): Column `id = \"overviewTab\"` with a summary Text,\n- Tab 1 (`[\"TabView.title\"] = \"Diagnostics\"`): Column `id = \"diagTab\"` containing a Row with Switch `id = \"traceSwitch\"` (two-way bound to `diag.tracing`) and Text `id = \"latencyLabel\"` bound to `fmt('{0} ms', round(diag.latencyMs))`, plus ProgressBar `id = \"ringFillBar\"` (`min = 0`, `max = 100`, `value = bind \"diag.ringPct\"`) and Text `id = \"dropsLabel\"` bound to `fmt('Drops: {0}', diag.drops)`,\n- Tab 2 (`[\"TabView.title\"] = \"Changelog\"`): Column `id = \"changelogTab\"` with release note Text.",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "diag.tracing=bool:true",
+        "diag.latencyMs=dbl:11.6",
+        "diag.ringPct=dbl:72",
+        "diag.drops=int:0"
+      ],
+      "expect_ids": [
+        "diagTabs",
+        "overviewTab",
+        "diagTab",
+        "traceSwitch",
+        "latencyLabel",
+        "ringFillBar",
+        "dropsLabel",
+        "changelogTab"
+      ],
+      "expect_widgets": [
+        "diagTabs=TabView",
+        "traceSwitch=Switch",
+        "ringFillBar=ProgressBar"
+      ],
+      "expect_bools": [
+        "traceSwitch:checked=true"
+      ],
+      "expect_floats": [
+        "ringFillBar:value=72"
+      ],
+      "expect_texts": [
+        "latencyLabel=12 ms",
+        "dropsLabel=Drops: 0"
+      ]
+    },
+    {
+      "id": "T20",
+      "category": "dialogs_menus_tabs",
+      "difficulty": "medium",
+      "title": "Custom Chrome Window with Titlebar Commands",
+      "prompt": "Create `solution.lnvl` defining a `Window` (`id = \"appWindow\"`, 100%x100%) with:\n- Titlebar Row (`id = \"titleBar\"`, `height = 36`, `windowChrome = \"caption\"`) containing title Text (`id = \"titleText\"`, bound to `app.title`),\n  minimize Button (`id = \"minBtn\"`, `windowChrome = \"minimize\"`, `command = cmd \"window.minimize\"`),\n  maximize Button (`id = \"maxBtn\"`, `windowChrome = \"maximize\"`, `command = cmd \"window.maximize\"`),\n  close Button (`id = \"closeBtn\"`, `windowChrome = \"close\"`, `command = cmd \"window.close\"`),\n- Content Panel (`id = \"bodyPane\"`, `height = \"fill\"`).",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "app.title=str:Lunivect Studio"
+      ],
+      "expect_ids": [
+        "appWindow",
+        "titleBar",
+        "titleText",
+        "minBtn",
+        "maxBtn",
+        "closeBtn",
+        "bodyPane"
+      ],
+      "expect_widgets": [
+        "appWindow=Window",
+        "titleBar=Row",
+        "closeBtn=Button"
+      ],
+      "expect_texts": [
+        "titleText=Lunivect Studio"
+      ]
+    },
+    {
+      "id": "T21",
+      "category": "components_hotreload",
+      "difficulty": "hard",
+      "title": "Reusable Component with param and Slot in a Library",
+      "prompt": "Create `solution.lnvl` defining a `{ Library; ... }` containing a `Component` named `\"InfoCard\"`:\n- Declare `params` with `title` (String, default `\"Info\"`) and `subtitle` (String),\n- Root Panel containing a Column with heading Text bound to `param \"title\"`, subtitle Text bound to `param \"subtitle\"`, and a `{ Slot; }` placeholder for caller children.",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "doc_kind": "library"
+    },
+    {
+      "id": "T22",
+      "category": "components_hotreload",
+      "difficulty": "hard",
+      "title": "2-Component Composed Library with StyleSheet Hover Transition",
+      "prompt": "Create `solution.lnvl` defining a `{ Library; ... }` combining a `StyleSheet` and two composed `Component` definitions:\n- `{ StyleSheet; rules = { ... }; }` with rules for `[\"Panel.deviceTile\"]`, `[\"Panel.deviceTile:hover\"]`, and `[\"Text.statusBadge\"]`,\n- Component `\"StatusBadge\"` (`params = { badge = \"String\" }`) rendering a `Text` with `class = \"statusBadge\"` and `text = param \"badge\"`,\n- Component `\"DeviceTile\"` (`params = { deviceName = \"String\", badge = { type = \"String\", default = \"Active\" } }`) rendering a `Panel` (`class = \"deviceTile\"`) with a header Row containing `Text` (`text = param \"deviceName\"`) and `{ StatusBadge; badge = param \"badge\"; }`, followed by `{ Slot; }`.",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "doc_kind": "library"
+    },
+    {
+      "id": "T23",
+      "category": "components_hotreload",
+      "difficulty": "medium",
+      "title": "Inline Style & Scoped Hierarchical Path Lookup",
+      "prompt": "Create `solution.lnvl` defining a nested UI with scoped IDs and inline `style { ... }`:\n- Root Column `id = \"workspace\"` (width 640),\n- Child Panel `id = \"header\"` with `style = style { background = theme \"color.surface\"; transition = { duration = \"150ms\", easing = \"easeOut\" }; }`,\n- Inside `header`, Text `id = \"title\"` bound to `doc.title` (so `lnv_ui_find` resolves `workspace/header/title`).",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "doc.title=str:Quarterly Report"
+      ],
+      "expect_ids": [
+        "workspace",
+        "workspace/header",
+        "workspace/header/title"
+      ],
+      "expect_texts": [
+        "workspace/header/title=Quarterly Report"
+      ]
+    },
+    {
+      "id": "T24",
+      "category": "components_hotreload",
+      "difficulty": "hard",
+      "title": "Dynamic Array Subscript Binding (tracks[sel].title)",
+      "prompt": "Create `solution.lnvl` defining a Column (`id = \"nowPlaying\"`, width 480) using Layout v1 dynamic subscript syntax:\n- Text `id = \"npTitle\"` bound to `tracks[selectedIndex].title`,\n- Text `id = \"npArtist\"` bound to `tracks[selectedIndex].artist`.",
+      "deliverables": [
+        "solution.lnvl"
+      ],
+      "model_set": [
+        "selectedIndex=int:1",
+        "tracks[0].title=str:Intro",
+        "tracks[0].artist=str:Artist A",
+        "tracks[1].title=str:Nocturne",
+        "tracks[1].artist=str:Chopin"
+      ],
+      "expect_ids": [
+        "nowPlaying",
+        "npTitle",
+        "npArtist"
+      ],
+      "expect_texts": [
+        "npTitle=Nocturne",
+        "npArtist=Chopin"
+      ]
+    },
+    {
+      "id": "T25",
+      "category": "components_hotreload",
+      "difficulty": "hard",
+      "title": "Hot Reload Patch Preserving TextField State (.lnvl + patch.lnvl + C17)",
+      "prompt": "Create `solution.lnvl`, `patch.lnvl`, and `solution.c`:\n1. `solution.lnvl`: Column (`id = \"notesRoot\"`, width 480, `gap = 8`) containing heading Text (`id = \"heading\"`, `text = \"Notes v1\"`) and an unbound TextField (`id = \"noteInput\"`, `width = \"100%\"`, `height = 36`).\n2. `patch.lnvl`: Updated Column (`id = \"notesRoot\"`, `gap = 14`) keeping the SAME `noteInput` id, changing `heading` to `\"Notes v2\"`, and adding a subtitle Text (`id = \"subHeading\"`, `text = \"Live Patched\"`).\n3. `solution.c`: Valid C17 helper calling `lnv_layout_load_text`, `lnv_layout_instantiate`, and `lnv_layout_apply_patch` while checking every `LnvResult`.",
+      "deliverables": [
+        "solution.lnvl",
+        "patch.lnvl",
+        "solution.c"
+      ],
+      "requires_c": true,
+      "patch_file": "patch.lnvl",
+      "mutate_text": "noteInput=Unsaved Draft",
+      "expect_ids": [
+        "notesRoot",
+        "heading",
+        "noteInput",
+        "subHeading"
+      ],
+      "expect_texts": [
+        "heading=Notes v2",
+        "subHeading=Live Patched",
+        "noteInput=Unsaved Draft"
+      ]
+    },
+    {
+      "id": "T26",
+      "category": "audio_media_canvas",
+      "difficulty": "medium",
+      "title": "Audio Deck UI + Offline Dual-Stream Mixing & Gain Control",
+      "prompt": "Create `solution.lnvl` and `solution.c`:\n1. `solution.lnvl`: Column (`id = \"deckRoot\"`, width 540) with a Row of 3 transport buttons (`id = \"prevBtn\"`, `id = \"playBtn\"`, `id = \"stopBtn\"` wired to `onPrev`/`onPlayPause`/`onStop`), a seek Slider (`id = \"seekSlider\"`, `min = 0`, `max = 100`, `value = bind \"deck.progress\"`), and clock Text (`id = \"clockLabel\"`, bound to `fmt('{0} / {1}', deck.elapsed, deck.total)`).\n2. `solution.c`: Valid C17 helper creating an offline `LnvAudioEngine` (`LNV_AUDIO_ENGINE_OFFLINE`), opening a 44.1 kHz stereo F32 `LNV_AUDIO_MODE_STANDARD` output, creating **two** `LnvAudioStream`s with different gains (`lnv_audio_stream_set_gain`), writing PCM to both, rendering offline via `lnv_audio_output_render_offline`, querying `lnv_audio_stream_position`, and cleanly destroying all handles.",
+      "deliverables": [
+        "solution.lnvl",
+        "solution.c"
+      ],
+      "requires_c": true,
+      "audio_check": "standard",
+      "model_set": [
+        "deck.progress=dbl:35",
+        "deck.elapsed=str:01:23",
+        "deck.total=str:04:05"
+      ],
+      "handlers": [
+        "onPrev",
+        "onPlayPause",
+        "onStop"
+      ],
+      "expect_ids": [
+        "deckRoot",
+        "prevBtn",
+        "playBtn",
+        "stopBtn",
+        "seekSlider",
+        "clockLabel"
+      ],
+      "expect_widgets": [
+        "seekSlider=Slider",
+        "playBtn=Button"
+      ],
+      "expect_floats": [
+        "seekSlider:value=35"
+      ],
+      "expect_texts": [
+        "clockLabel=01:23 / 04:05"
+      ]
+    },
+    {
+      "id": "T27",
+      "category": "audio_media_canvas",
+      "difficulty": "hard",
+      "title": "Hi-Fi BITPERFECT Toggle UI + C17 Passthrough & DSP-Rejection Check",
+      "prompt": "Create `solution.lnvl` and `solution.c`:\n1. `solution.lnvl`: Column (`id = \"hifiPanel\"`, width 480) with Switch `id = \"bitperfectSwitch\"` (two-way bound to `audio.bitperfect`, `onChange = \"onToggleBitperfect\"`) and signal-chain badge Text `id = \"chainBadge\"` bound to `audio.chainLabel`.\n2. `solution.c`: Valid C17 helper opening an offline `LNV_AUDIO_MODE_BITPERFECT` S16 stereo 48 kHz output + stream, writing S16 PCM frames and rendering offline, confirming `lnv_audio_output_chain_info(out, &info)` reports `info.is_bitperfect && !info.dsp_active && !info.is_resampled`, and verifying that attempting to attach an `LNV_AUDIO_DSP_EQ` fails (returns non-`LNV_OK`).",
+      "deliverables": [
+        "solution.lnvl",
+        "solution.c"
+      ],
+      "requires_c": true,
+      "audio_check": "bitperfect",
+      "model_set": [
+        "audio.bitperfect=bool:true",
+        "audio.chainLabel=str:BITPERFECT 48kHz S16"
+      ],
+      "handlers": [
+        "onToggleBitperfect"
+      ],
+      "expect_ids": [
+        "hifiPanel",
+        "bitperfectSwitch",
+        "chainBadge"
+      ],
+      "expect_bools": [
+        "bitperfectSwitch:checked=true"
+      ],
+      "expect_texts": [
+        "chainBadge=BITPERFECT 48kHz S16"
+      ]
+    },
+    {
+      "id": "T28",
+      "category": "audio_media_canvas",
+      "difficulty": "hard",
+      "title": "10-Band EQ + Limiter + Stretch DSP Panel & C17 Pipeline",
+      "prompt": "Create `solution.lnvl` and `solution.c`:\n1. `solution.lnvl`: Column (`id = \"dspPanel\"`, width 520) with Switch `id = \"bypassSwitch\"` (two-way bound to `dsp.bypass`), tempo Slider `id = \"tempoSlider\"` (`min = 0.5`, `max = 2.0`, two-way bound to `dsp.tempo`), and Text `id = \"tempoLabel\"` bound to `fmt('{0}x', dsp.tempo)`.\n2. `solution.c`: Valid C17 helper creating a 10-band `LNV_AUDIO_DSP_EQ` on a stream, an `LNV_AUDIO_DSP_LIMITER` on the master bus, and an `LNV_AUDIO_DSP_STRETCH` on the stream, checking every `LnvResult` and cleanly destroying all DSP handles.",
+      "deliverables": [
+        "solution.lnvl",
+        "solution.c"
+      ],
+      "requires_c": true,
+      "audio_check": "dsp",
+      "model_set": [
+        "dsp.bypass=bool:false",
+        "dsp.tempo=dbl:1.25"
+      ],
+      "expect_ids": [
+        "dspPanel",
+        "bypassSwitch",
+        "tempoSlider",
+        "tempoLabel"
+      ],
+      "expect_bools": [
+        "bypassSwitch:checked=false"
+      ],
+      "expect_floats": [
+        "tempoSlider:value=1.25"
+      ],
+      "expect_texts": [
+        "tempoLabel=1.25x"
+      ]
+    },
+    {
+      "id": "T29",
+      "category": "audio_media_canvas",
+      "difficulty": "hard",
+      "title": "Dual-Readout 2048-Point FFT Spectrum Analyzer (.lnvl + C17 Canvas)",
+      "prompt": "Create `solution.lnvl` and `solution.c`:\n1. `solution.lnvl`: Column (`id = \"analyzerRoot\"`, width 720) with a top Row containing Switch `id = \"holdPeakSwitch\"` (two-way bound to `fft.holdPeak`), Text `id = \"peakDbLabel\"` bound to `fmt('Peak: {0} dBFS', round(fft.peakDb))`, and Text `id = \"binsLabel\"` bound to `fmt('{0} bins', fft.bins)`, above a `Canvas` (`id = \"spectrumCanvas\"`, `width = \"100%\"`, `height = 180`).\n2. `solution.c`: Valid C17 helper creating a 2048-point `LnvAudioTap` on the master bus, reading bins via `lnv_audio_tap_read_spectrum`, and registering a read-only `LnvUiCanvasDrawFn` via `lnv_ui_canvas_set_draw` that renders bars with `lnv_canvas_fill_rect`.",
+      "deliverables": [
+        "solution.lnvl",
+        "solution.c"
+      ],
+      "requires_c": true,
+      "audio_check": "fft",
+      "model_set": [
+        "fft.holdPeak=bool:true",
+        "fft.peakDb=dbl:-6.4",
+        "fft.bins=int:1025"
+      ],
+      "expect_ids": [
+        "analyzerRoot",
+        "holdPeakSwitch",
+        "peakDbLabel",
+        "binsLabel",
+        "spectrumCanvas"
+      ],
+      "expect_widgets": [
+        "holdPeakSwitch=Switch",
+        "spectrumCanvas=Canvas"
+      ],
+      "expect_bools": [
+        "holdPeakSwitch:checked=true"
+      ],
+      "expect_texts": [
+        "peakDbLabel=Peak: -6 dBFS",
+        "binsLabel=1025 bins"
+      ]
+    },
+    {
+      "id": "T30",
+      "category": "audio_media_canvas",
+      "difficulty": "hard",
+      "title": "Metadata + Waveform Mini Media Player (Source + Metadata + Decoder + Feeder)",
+      "prompt": "Create `solution.lnvl` and `solution.c`:\n1. `solution.lnvl`: Column (`id = \"miniPlayer\"`, width 680) containing a 2-column Grid (`id = \"metaGrid\"`, columns `90dp` and `1*`) with `trackTitle` (`text = bind \"track.title\"`) and `trackArtist` (`text = bind \"track.artist\"`), a waveform `Canvas` (`id = \"waveCanvas\"`, `height = 84`), a seek Slider (`id = \"seekSlider\"`, `min = 0`, `max = 100`, `value = bind \"track.pct\"`), and a transport Row with Play (`id = \"playBtn\"`, `onClick = \"onPlay\"`) and Stop (`id = \"stopBtn\"`, `onClick = \"onStop\"`) Buttons.\n2. `solution.c`: Valid C17 helper opening an in-memory WAV via `lnv_media_source_open_memory`, reading read-only metadata (`lnv_media_source_read_metadata` + `lnv_media_metadata_view` + `lnv_media_metadata_destroy`), creating `LnvMediaAudioDecoder`, bridging into an offline `LnvAudioOutput`/`LnvAudioStream` via `LnvMediaAudioFeeder` (`LNV_MEDIA_FEEDER_MANUAL`), pumping with `lnv_media_audio_feeder_pump`, reading `lnv_media_audio_feeder_stats`, rendering offline, and destroying in reverse order.",
+      "deliverables": [
+        "solution.lnvl",
+        "solution.c"
+      ],
+      "requires_c": true,
+      "audio_check": "media_wav",
+      "model_set": [
+        "track.title=str:Test Tone 440Hz",
+        "track.artist=str:Lunivect Lab",
+        "track.pct=dbl:25"
+      ],
+      "handlers": [
+        "onPlay",
+        "onStop"
+      ],
+      "expect_ids": [
+        "miniPlayer",
+        "metaGrid",
+        "trackTitle",
+        "trackArtist",
+        "waveCanvas",
+        "seekSlider",
+        "playBtn",
+        "stopBtn"
+      ],
+      "expect_widgets": [
+        "metaGrid=Grid",
+        "waveCanvas=Canvas",
+        "seekSlider=Slider",
+        "playBtn=Button"
+      ],
+      "expect_texts": [
+        "trackTitle=Test Tone 440Hz",
+        "trackArtist=Lunivect Lab"
+      ],
+      "expect_floats": [
+        "seekSlider:value=25"
+      ]
+    }
+  ],
+  "negatives": [
+    {
+      "id": "N01_syntax_error",
+      "base_task": "T01",
+      "expected_stage": "layoutc_check",
+      "reason": "Unclosed brace syntax error must be caught by layoutc check"
+    },
+    {
+      "id": "N02_bad_property",
+      "base_task": "T01",
+      "expected_stage": "layoutc_check",
+      "reason": "Misspelled property 'widht' must be caught by layoutc schema validation"
+    },
+    {
+      "id": "N03_zero_size",
+      "base_task": "T01",
+      "expected_stage": "layout_lint_zero_size",
+      "reason": "Visible widget with 0x0 bounds must be caught by layout bounds lint"
+    },
+    {
+      "id": "N04_overflow",
+      "base_task": "T01",
+      "expected_stage": "layout_lint_overflow",
+      "reason": "Widget wider than 1280px viewport must be caught by layout overflow lint"
+    },
+    {
+      "id": "N05_missing_id",
+      "base_task": "T01",
+      "expected_stage": "state_assert",
+      "reason": "Valid .lnvl missing required node id 'submitTicketBtn' must fail state assertion"
+    },
+    {
+      "id": "N06_bad_c_api",
+      "base_task": "T26",
+      "expected_stage": "c_compile",
+      "reason": "Hallucinated C17 API function must fail C17 compile check"
+    }
+  ]
+}

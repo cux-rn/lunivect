@@ -1,0 +1,26 @@
+--! lnvl 1
+{ Column;
+    id = "hifiPanel";
+    width = 480;
+    padding = 14;
+    gap = 10;
+
+    { Text;
+        id = "hifiHeading";
+        text = "Hi-Fi Output";
+        fontSize = 16;
+        fontWeight = 700;
+    };
+    { Switch;
+        id = "bitperfectSwitch";
+        text = "Exclusive BITPERFECT output";
+        checked = bind { "audio.bitperfect", mode = "twoway" };
+        onChange = "onToggleBitperfect";
+    };
+    { Text;
+        id = "chainBadge";
+        text = bind "audio.chainLabel";
+        fontSize = 12;
+        fontWeight = 600;
+    };
+}

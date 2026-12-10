@@ -24,8 +24,9 @@ Phase 4 在 Phase 3（Audio、Media 音频、扩展控件、Layout v1）基础�
    - Phase 4 聚焦 Windows UI Automation（UIA）平台桥，覆盖 Gallery 全部已有控件（含 Phase 2 基础控件与 Phase 3 扩展控件），修复 Phase 3 遗留的语义树缺口（如 `KI-050` `SplitView` 分隔条语义节点、`TabView` 逐页签语义暴露）；macOS NSAccessibility / Linux AT-SPI 留后续阶段（需求审查 R-15）。
 5. **Opus 迁移依赖负责人决策（`DECISIONS.md` R-18）**：
    - Opus 为负责人的独立项目，其仓库位置、迁移方式与启动时机仍由负责人决定；在负责人确定外部仓库迁移方案前，框架侧的“背景视频同步 + Storyboard 联动 + osu! 只读解析边界”先在本仓库 `apps/player-demo` 与对应单元测试中闭环验证。
-6. **Phase 4S（1.0 稳定化，R-01）状态为待定**：
-   - `ROADMAP.md` 建议在 Phase 4 之后插入“Phase 4S（1.0 稳定化）”将 1.0 范围模块 API/ABI 冻结提前，该事项（R-01 排期）目前仍**待定**（尚未最终定案）。本任务书不按“Phase 4S 已确定”前提排期，也不在 Phase 4 内擅自冻结 1.0 ABI。
+6. **Phase 4S（1.0 稳定化，R-01）已决定插入**（负责人 2026-12-10 决定，见 `DECISIONS.md`）：
+   - Phase 4 完成后进入 Phase 4S，在 Phase 4S 中冻结 1.0 范围模块的 API/ABI、补齐文档与 SDK、做安全审计；1.0 在 Phase 4S 结束时发布，Phase 5 及以后顺延。
+   - Phase 4 内的接口仍保持 `@stability experimental`，不在 Phase 4 内提前冻结 ABI；哪些模块进入 1.0 稳定范围，由 Phase 4S 任务书逐项确定。
 7. **并发约束**：同一时间活跃开发的模块不超过 3 个；等待审查的 PR 最多 3 个（AGENTS.md §3 第 7 条）。
 
 ---
@@ -266,7 +267,7 @@ Phase 4 准备（PoC + ADR + RFC，每批活跃模块 ≤ 3）：
 
 ## 5. 需要负责人的事与待定事项
 
-1. **R-01（Phase 4 之后是否插入 Phase 4S 1.0 稳定化）**：**待定**。`ROADMAP.md` 顶部标注“建议在 Phase 4 之后插入 Phase 4S（1.0 稳定化）……⚠ 待负责人决定”，本任务书按待定处理，不预设 1.0 ABI 冻结排期。
+1. **R-01（Phase 4 之后是否插入 Phase 4S 1.0 稳定化）**：**已决定插入**（负责人 2026-12-10）。Phase 4S 任务书在 Phase 4 主要开发任务完成后起草，由 Claude 审定。
 2. **Opus 仓库位置与迁移方式（`DECISIONS.md` R-18）**：决定何时以及如何在外部 Opus 仓库启动迁移（当前处于 `blocked (待负责人决定)`）；在决定前，框架侧验证在 `apps/player-demo/` 中完成。
 3. **Phase 3 遗留人工/硬件验收项**：
    - `BITPERFECT` 硬件回采（SPDIF/USB 环回）；

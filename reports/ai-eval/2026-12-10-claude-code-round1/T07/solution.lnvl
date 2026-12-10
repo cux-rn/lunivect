@@ -1,0 +1,30 @@
+--! lnvl 1
+{ Theme;
+    name = "Obsidian";
+    base = "dark";
+
+    tokens = {
+        ["color.accent"] = "#38bdf8";
+        ["color.accentHover"] = "#0ea5e9";
+        ["color.surface"] = "#18181b";
+        ["color.surfaceRaised"] = "#27272a";
+        ["color.text"] = "#fafafa";
+        ["color.textMuted"] = "#a1a1aa";
+        ["radius.control"] = 6;
+        ["space.controlPadding"] = 10;
+    };
+
+    rules = {
+        ["Button.primary"] = {
+            background = theme "color.accent";
+            padding = { 6, 14, 6, 14 };
+            cornerRadius = 6;
+            fontWeight = 600;
+            opacity = 1.0;
+        };
+        ["Button.primary:hover"] = {
+            background = theme "color.accentHover";
+            opacity = 0.95;
+        };
+    };
+}

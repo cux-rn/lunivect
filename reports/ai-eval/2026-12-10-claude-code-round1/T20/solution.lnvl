@@ -1,0 +1,64 @@
+--! lnvl 1
+{ Window;
+    id = "appWindow";
+    width = "100%";
+    height = "100%";
+
+    { Column;
+        id = "windowRoot";
+        width = "100%";
+        height = "100%";
+
+        { Row;
+            id = "titleBar";
+            width = "100%";
+            height = 36;
+            padding = { 0, 8, 0, 12 };
+            gap = 4;
+            crossAlign = "center";
+            windowChrome = "caption";
+
+            { Text;
+                id = "titleText";
+                width = "fill";
+                text = bind "app.title";
+                fontSize = 13;
+                fontWeight = 600;
+            };
+            { Button;
+                id = "minBtn";
+                text = "_";
+                accessibleName = "Minimize";
+                windowChrome = "minimize";
+                command = cmd "window.minimize";
+            };
+            { Button;
+                id = "maxBtn";
+                text = "[]";
+                accessibleName = "Maximize";
+                windowChrome = "maximize";
+                command = cmd "window.maximize";
+            };
+            { Button;
+                id = "closeBtn";
+                text = "X";
+                accessibleName = "Close";
+                windowChrome = "close";
+                command = cmd "window.close";
+            };
+        };
+
+        { Panel;
+            id = "bodyPane";
+            width = "100%";
+            height = "fill";
+            padding = 16;
+
+            { Text;
+                id = "bodyText";
+                text = "Window content";
+                fontSize = 14;
+            };
+        };
+    };
+}

@@ -1,0 +1,19 @@
+--! lnvl 1
+{ Column;
+    id = "workspace";
+    width = 640;
+    padding = 16;
+    gap = 12;
+
+    { Panel;
+        id = "header";
+        width = "100%";
+        padding = 12;
+        cornerRadius = 6;
+        style = style {
+            background = theme "color.surface";
+            transition = { duration = "150ms", easing = "easeOut" };
+        };
+        { Text; id = "title"; text = bind "doc.title"; fontSize = 18; fontWeight = 700; };
+    };
+}

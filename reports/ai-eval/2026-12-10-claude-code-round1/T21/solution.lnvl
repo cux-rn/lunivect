@@ -1,0 +1,38 @@
+--! lnvl 1
+{ Library;
+
+    { Component;
+        name = "InfoCard";
+        params = {
+            title = { type = "String", default = "Info" };
+            subtitle = { type = "String", default = "" };
+        };
+
+        { Panel;
+            id = "infoCardRoot";
+            width = "100%";
+            padding = 14;
+            cornerRadius = 8;
+            background = theme "color.surface";
+
+            { Column;
+                id = "infoCardColumn";
+                width = "100%";
+                gap = 8;
+
+                { Text;
+                    id = "infoCardTitle";
+                    text = param "title";
+                    fontSize = 15;
+                    fontWeight = 700;
+                };
+                { Text;
+                    id = "infoCardSubtitle";
+                    text = param "subtitle";
+                    fontSize = 12;
+                };
+                { Slot; };
+            };
+        };
+    };
+}
