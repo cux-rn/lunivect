@@ -473,7 +473,7 @@ LnvResult rhythm_chart_serialize(const RhythmChart *chart, char **out_text, size
 {
     char *buf = NULL;
     size_t len = 0u, cap = 0u;
-    char line[384];
+    char line[512];
     uint32_t i;
     if (chart == NULL || out_text == NULL) return LNV_ERR_INVALID_ARGUMENT;
     *out_text = NULL;
@@ -1891,7 +1891,7 @@ LnvResult rhythm_session_render(const RhythmSession *s, LnvCanvas *canvas,
     LnvStroke stroke;
     float lane_w, field_w, field_x, judge_y;
     uint32_t lane, i;
-    char hud[192];
+    char hud[384];
 
     if (s == NULL || canvas == NULL || width <= 0.0f || height <= 0.0f) {
         return LNV_ERR_INVALID_ARGUMENT;
