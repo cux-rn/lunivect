@@ -198,6 +198,43 @@ def check_generated(root, errors):
                     errors.append(f"{o}: out of date, re-run generator {name}")
 
 
+FUZZ_CI_LOOP = re.compile(r"^\s*for\s+t\s+in\s+([^;]+);\s*do\s*$", re.MULTILINE)
+
+
+def check_fuzz_ci(root, errors):
+    fuzz_dir = root / "tests" / "fuzz"
+    ci_path = root / ".github" / "workflows" / "ci.yml"
+    if not fuzz_dir.is_dir() or not ci_path.is_file():
+        return
+    disk_targets = sorted(
+        p.stem[len("fuzz_"):]
+        for p in fuzz_dir.glob("fuzz_*.c")
+        if p.is_file()
+    )
+    if not disk_targets:
+        return
+    ci_text = ci_path.read_text(encoding="utf-8", errors="replace")
+    m = FUZZ_CI_LOOP.search(ci_text)
+    if not m:
+        errors.append(".github/workflows/ci.yml: missing fuzz target loop (`for t in ...; do`)")
+        return
+    ci_targets = m.group(1).split()
+    ci_set = set(ci_targets)
+    disk_set = set(disk_targets)
+    for t in disk_targets:
+        if t not in ci_set:
+            errors.append(
+                f"tests/fuzz/fuzz_{t}.c: fuzz target '{t}' is missing from .github/workflows/ci.yml fuzz list"
+            )
+        corpus_dir = fuzz_dir / "corpus" / t
+        if not corpus_dir.is_dir() or not any(p.is_file() for p in corpus_dir.iterdir()):
+            errors.append(f"tests/fuzz/fuzz_{t}.c: missing non-empty corpus directory tests/fuzz/corpus/{t}/")
+    for t in sorted(ci_set - disk_set):
+        errors.append(
+            f".github/workflows/ci.yml: fuzz target '{t}' has no matching tests/fuzz/fuzz_{t}.c"
+        )
+
+
 # ---- all checks ------------------------------------------------------------------------------
 
 def run_checks(root):
@@ -319,6 +356,7 @@ def run_checks(root):
                                           f"(not a declared dependency)")
 
     check_generated(root, errors)
+    check_fuzz_ci(root, errors)
     errors.extend(not_implemented.check(root))
     return errors
 
