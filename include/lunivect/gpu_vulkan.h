@@ -85,6 +85,31 @@ typedef struct LnvGpuVulkanImageImport {
 LNV_API LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkanImageImport *import,
                                                 LnvGpuTexture *out_texture);
 
+typedef struct LnvGpuVulkanAhbPlaneImport {
+    uint32_t     size;             /* = sizeof(LnvGpuVulkanAhbPlaneImport) */
+    void        *ahardware_buffer; /* borrowed AHardwareBuffer* (Android API 28+); retained via AHardwareBuffer_acquire */
+    LnvGpuFormat view_format;      /* plane 0: R8_UNORM / R16_UNORM; plane 1: RG8_UNORM / RG16_UNORM */
+    uint32_t     plane_index;      /* 0 (Y) or 1 (UV) */
+    const char  *debug_name;       /* optional, copied */
+} LnvGpuVulkanAhbPlaneImport;
+
+/**
+ * Import one planar shader-sampled view of an Android AHardwareBuffer (API 28+) into a Vulkan
+ * LnvGpuDevice via VK_ANDROID_external_memory_android_hardware_buffer (ADR-0008, RFC-0019 §2.4).
+ * Returns LNV_ERR_UNSUPPORTED on non-Android platforms, non-Vulkan devices, when the device lacks
+ * external AHB NV12/P010 planar support (LnvGpuCaps::external_texture_nv12 == false), or when the
+ * buffer uses an opaque vendor-private format (caller falls back to CPU upload).
+ *
+ * @thread owner thread
+ * @ownership Retains `ahardware_buffer` until GPU retirement after lnv_gpu_texture_destroy.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device,
+                                                          const LnvGpuVulkanAhbPlaneImport *import,
+                                                          LnvGpuTexture *out_texture);
+
 /* Native objects (borrowed); VK_NULL_HANDLE / UINT32_MAX if `device` is not a Vulkan device. */
 LNV_API VkInstance lnv_gpu_vulkan_instance(const LnvGpuDevice *device);
 LNV_API VkPhysicalDevice lnv_gpu_vulkan_physical_device(const LnvGpuDevice *device);

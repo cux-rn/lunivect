@@ -37,6 +37,8 @@ FORBIDDEN_MEDIA_MAP_PATTERNS = [
     r"\blnv_ogg\b",
     r"\blnv_opus\b",
     r"\blnv_vorbis\b",
+    r"\blnv_dav1d\b",
+    r"\bdav1d_open\b",
     r"\bdrwav_init\b",
     r"\bdrflac_open\b",
     r"\bdrmp3_init\b",
@@ -138,7 +140,7 @@ def check_binary_deps(binary: pathlib.Path, no_audio: bool, no_platform: bool, e
     else:
         out = subprocess.check_output(["readelf", "-d", str(binary)], text=True)
         forbidden = ("libavcodec", "libavformat", "libavutil", "libswresample",
-                     "libopus", "libvorbis", "libogg")
+                     "libopus", "libvorbis", "libogg", "libdav1d")
         for line in out.splitlines():
             if "(NEEDED)" in line:
                 for bad in forbidden:

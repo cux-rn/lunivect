@@ -281,6 +281,8 @@ static DXGI_FORMAT lnv_d3d_format_(LnvGpuFormat f)
     case LNV_GPU_FORMAT_RG32_FLOAT: return DXGI_FORMAT_R32G32_FLOAT;
     case LNV_GPU_FORMAT_RGBA32_FLOAT: return DXGI_FORMAT_R32G32B32A32_FLOAT;
     case LNV_GPU_FORMAT_R32_UINT: return DXGI_FORMAT_R32_UINT;
+    case LNV_GPU_FORMAT_R16_UNORM: return DXGI_FORMAT_R16_UNORM;
+    case LNV_GPU_FORMAT_RG16_UNORM: return DXGI_FORMAT_R16G16_UNORM;
     default: return DXGI_FORMAT_UNKNOWN;
     }
 }
@@ -373,6 +375,14 @@ static LnvResult lnv_d3d_query_adapter_(LnvD3D11_ *d)
     c->storage_textures = true;
     c->timestamp_queries = true;
     c->bc_compression = true;
+    {
+        UINT nv12_sup = 0u;
+        if (SUCCEEDED(LNV_COM(d->device, CheckFormatSupport, DXGI_FORMAT_NV12, &nv12_sup)) &&
+            (nv12_sup & D3D11_FORMAT_SUPPORT_TEXTURE2D) != 0u &&
+            (nv12_sup & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE) != 0u) {
+            c->external_texture_nv12 = true;
+        }
+    }
     c->max_msaa_samples = 1;
     for (samples = 8; samples > 1; samples >>= 1) {
         if (SUCCEEDED(LNV_COM(d->device, CheckMultisampleQualityLevels, DXGI_FORMAT_R8G8B8A8_UNORM, samples, &quality)) &&
@@ -449,9 +459,24 @@ static HRESULT lnv_d3d_create_device_(D3D_DRIVER_TYPE driver, IDXGIAdapter *adap
                                       ID3D11DeviceContext **out_ctx)
 {
     static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-    HRESULT hr = D3D11CreateDevice(adapter, driver, NULL, flags, levels, 2, D3D11_SDK_VERSION, out_dev, NULL, out_ctx);
+    UINT try_flags = (driver != D3D_DRIVER_TYPE_WARP) ? (flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT) : flags;
+    HRESULT hr = D3D11CreateDevice(adapter, driver, NULL, try_flags, levels, 2, D3D11_SDK_VERSION, out_dev, NULL, out_ctx);
+    if (FAILED(hr) && try_flags != flags) {
+        /* Some adapters or layers reject VIDEO_SUPPORT; retry without it. */
+        hr = D3D11CreateDevice(adapter, driver, NULL, flags, levels, 2, D3D11_SDK_VERSION, out_dev, NULL, out_ctx);
+    }
     if (hr == E_INVALIDARG) {   /* runtimes that do not know 11_1 */
         hr = D3D11CreateDevice(adapter, driver, NULL, flags, levels + 1, 1, D3D11_SDK_VERSION, out_dev, NULL, out_ctx);
+    }
+    if (SUCCEEDED(hr) && out_dev != NULL && *out_dev != NULL) {
+        /* RFC-0019 §1.4: Lunivect self-created D3D11 devices always enable multithread protection
+         * so Media Foundation DXVA decoding on a worker thread can safely share the device with
+         * rendering on the owner thread. Imported host devices never enter this function. */
+        ID3D10Multithread *mt = NULL;
+        if (SUCCEEDED(LNV_COM(*out_dev, QueryInterface, LNV_REF(IID_ID3D10Multithread), (void **)&mt))) {
+            (void)LNV_COM(mt, SetMultithreadProtected, TRUE);
+            LNV_D3D_RELEASE(mt);
+        }
     }
     return hr;
 }
@@ -2111,6 +2136,116 @@ LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11Te
     desc.mip_levels = td.MipLevels;
     desc.sample_count = 1;
     desc.usage = import->usage;
+    desc.debug_name = import->debug_name;
+    desc.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    desc.array_layers = 1u;
+    r = lnv_gpu_texture_adopt_(device, &desc, LNV_D3D_NATIVE(t), out_texture);
+    if (r != LNV_OK) lnv_d3d_texture_free_(d, t);
+    return r;
+}
+
+LnvResult lnv_gpu_texture_import_d3d11_plane(LnvGpuDevice *device, const LnvGpuD3D11TexturePlaneImport *import,
+                                             LnvGpuTexture *out_texture)
+{
+    static const char fn[] = "lnv_gpu_texture_import_d3d11_plane";
+    LnvD3D11_ *d;
+    LnvD3DTexture_ *t;
+    D3D11_TEXTURE2D_DESC td;
+    ID3D11Device *owner = NULL;
+    LnvGpuTextureDesc desc;
+    DXGI_FORMAT srv_fmt = DXGI_FORMAT_UNKNOWN;
+    uint32_t plane_w, plane_h;
+    HRESULT hr;
+    LnvResult r;
+    LNV_VERIFY_ARG(out_texture != NULL);
+    out_texture->id = 0;
+    LNV_VERIFY_ARG(device != NULL && import != NULL);
+    r = lnv_gpu_enter_(device, fn);
+    if (r != LNV_OK) return r;
+    d = (LnvD3D11_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_D3D11);
+    if (d == NULL) return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: not a D3D11 device", fn);
+    if (!LNV_DESC_HAS(import, LnvGpuD3D11TexturePlaneImport, debug_name) || import->texture == NULL) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: need size and texture", fn);
+    }
+    if (import->plane_index > 1u) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: plane_index must be 0 or 1", fn);
+    }
+    LNV_COM(import->texture, GetDevice, &owner);
+    if (owner != d->device) {
+        LNV_D3D_RELEASE(owner);
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: the texture belongs to another D3D11 device", fn);
+    }
+    LNV_D3D_RELEASE(owner);
+    memset(&td, 0, sizeof(td));
+    LNV_COM(import->texture, GetDesc, &td);
+    if (td.ArraySize != 1u || td.SampleDesc.Count != 1u) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                             "%s: planar import requires a single-slice, single-sample 2D texture (ArraySize=%u, Samples=%u)",
+                             fn, (unsigned)td.ArraySize, (unsigned)td.SampleDesc.Count);
+    }
+    if ((td.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0u) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                             "%s: source texture lacks D3D11_BIND_SHADER_RESOURCE (bind flags 0x%x)",
+                             fn, (unsigned)td.BindFlags);
+    }
+    if (td.Format == DXGI_FORMAT_NV12) {
+        if (import->plane_index == 0u) {
+            if (import->view_format != LNV_GPU_FORMAT_R8_UNORM) {
+                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: NV12 plane 0 requires LNV_GPU_FORMAT_R8_UNORM", fn);
+            }
+            srv_fmt = DXGI_FORMAT_R8_UNORM;
+        } else {
+            if (import->view_format != LNV_GPU_FORMAT_RG8_UNORM) {
+                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: NV12 plane 1 requires LNV_GPU_FORMAT_RG8_UNORM", fn);
+            }
+            srv_fmt = DXGI_FORMAT_R8G8_UNORM;
+        }
+    } else if (td.Format == DXGI_FORMAT_P010) {
+        if (import->plane_index == 0u) {
+            if (import->view_format != LNV_GPU_FORMAT_R16_UNORM) {
+                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: P010 plane 0 requires LNV_GPU_FORMAT_R16_UNORM", fn);
+            }
+            srv_fmt = DXGI_FORMAT_R16_UNORM;
+        } else {
+            if (import->view_format != LNV_GPU_FORMAT_RG16_UNORM) {
+                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: P010 plane 1 requires LNV_GPU_FORMAT_RG16_UNORM", fn);
+            }
+            srv_fmt = DXGI_FORMAT_R16G16_UNORM;
+        }
+    } else {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                             "%s: DXGI format %u is not NV12 or P010", fn, (unsigned)td.Format);
+    }
+    plane_w = (import->plane_index == 0u) ? td.Width : (td.Width / 2u);
+    plane_h = (import->plane_index == 0u) ? td.Height : (td.Height / 2u);
+    if (plane_w == 0u || plane_h == 0u) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: degenerate plane dimensions", fn);
+    }
+    t = (LnvD3DTexture_ *)lnv_alloc(d->allocator, sizeof(LnvD3DTexture_), LNV_ALIGNOF(LnvD3DTexture_));
+    if (t == NULL) return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+    memset(t, 0, sizeof(*t));
+    t->texture = import->texture;
+    (void)LNV_COM0(t->texture, AddRef);
+    t->format = import->view_format;
+    t->dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    t->width = plane_w;
+    t->height = plane_h;
+    t->mips = td.MipLevels != 0u ? td.MipLevels : 1u;
+    t->layers = 1u;
+    hr = lnv_d3d_texture_views_(d, t, D3D11_BIND_SHADER_RESOURCE, srv_fmt);
+    if (FAILED(hr)) {
+        lnv_d3d_texture_free_(d, t);
+        return lnv_gpu_backend_result_(device, lnv_d3d_result_(d, hr, "planar texture import SRV"), fn);
+    }
+    lnv_d3d_name_((ID3D11DeviceChild *)t->srv, import->debug_name);
+    memset(&desc, 0, sizeof(desc));
+    desc.size = (uint32_t)sizeof(desc);
+    desc.format = import->view_format;
+    desc.width = plane_w;
+    desc.height = plane_h;
+    desc.mip_levels = t->mips;
+    desc.sample_count = 1u;
+    desc.usage = LNV_GPU_TEXTURE_SAMPLED;
     desc.debug_name = import->debug_name;
     desc.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
     desc.array_layers = 1u;

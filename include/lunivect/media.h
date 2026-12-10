@@ -461,7 +461,7 @@ typedef struct LnvMediaAudioFeederDesc {
     uint32_t            decode_chunk_frames; /* 0 = default (2048; clamped <= 65536) */
 } LnvMediaAudioFeederDesc;
 
-typedef struct LnvMediaFeederStats {
+typedef struct LnvMediaAudioFeederStats {
     uint64_t  total_frames_pushed; /* cumulative frames pushed across gapless tracks */
     uint64_t  current_track_frame; /* active track decoded frame cursor */
     uint32_t  queued_next_count;   /* 0 or 1 */
@@ -469,7 +469,7 @@ typedef struct LnvMediaFeederStats {
     bool      seek_pending;        /* true while async seek is pending on feeder thread */
     bool      reached_eof;         /* true after active (and queued next) drained and mark_eos sent */
     LnvResult last_decode_error;   /* LNV_OK unless background decode/IO failed */
-} LnvMediaFeederStats;
+} LnvMediaAudioFeederStats;
 
 /**
  * Create an LnvMediaAudioFeeder bridging `decoder` into `output`/`stream`.
@@ -555,7 +555,7 @@ LNV_API LnvResult lnv_media_audio_feeder_pump(LnvMediaAudioFeeder *feeder, uint3
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
-LNV_API LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder, LnvMediaFeederStats *out_stats);
+LNV_API LnvResult lnv_media_audio_feeder_stats(const LnvMediaAudioFeeder *feeder, LnvMediaAudioFeederStats *out_stats);
 
 #endif /* defined(LNV_HAS_AUDIO) */
 

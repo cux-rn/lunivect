@@ -207,7 +207,8 @@ static void test_routing_handled_and_reentrancy(void)
     LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
 
     static const LnvWidgetCallbacks route_cb = {
-        (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, routing_widget_class_event, NULL, NULL, NULL
+        (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, routing_widget_class_event, NULL, NULL, NULL,
+        NULL, NULL, NULL, NULL, NULL
     };
     memset(&wd, 0, sizeof(wd));
     wd.size = (uint32_t)sizeof(wd);
@@ -374,7 +375,8 @@ static void test_hit_test_zindex_transform_clip_hover_cursor(void)
     LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &box_id) == LNV_OK);
 
     static const LnvWidgetCallbacks circle_cb = {
-        (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, circle_hit_test
+        (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, circle_hit_test,
+        NULL, NULL, NULL, NULL, NULL
     };
     memset(&wd, 0, sizeof(wd));
     wd.size = (uint32_t)sizeof(wd);
@@ -711,7 +713,8 @@ static void test_focus_tab_scope_arrow_ime_and_timers(void)
     LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
 
     static const LnvWidgetCallbacks focus_cb = {
-        (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, focus_widget_event, NULL, NULL, NULL
+        (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, focus_widget_event, NULL, NULL, NULL,
+        NULL, NULL, NULL, NULL, NULL
     };
     memset(&wd, 0, sizeof(wd));
     wd.size = (uint32_t)sizeof(wd);

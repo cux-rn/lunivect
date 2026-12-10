@@ -61,6 +61,23 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-DEP-01：按已接受的 `ADR-0008` 入库 `dav1d 1.5.5` 纯 C AV1 软件解码器依赖（分支 `neon/T4-DEP-01-vendor-dav1d`，基于并指向 `neon/T4-RFC-02-a11y-uia-semantics`）
+
+状态：`in progress`（按 `ADR-0008` OQ-1 独立依赖入库 PR，未改公共 API、未编写视频解码/播放器业务代码；本机 Windows `win-msvc-release`、`win-clang-debug`（`-Werror`）、`win-msvc-asan`、`win-media-off`、`deps.py verify`、`test_deps.py` 15/15、`check_media_zero_link.py`（`MEDIA=ON` 与 `MEDIA=OFF`）、`dumpbin /EXPORTS lunivect.dll`（0 个 `dav1d` 导出符号）及 `media.decode.dav1d_smoke` 全部通过；Linux/macOS/Android 构建、符号导出及 Release 体积增量待 CI 验证）。
+
+### 做了什么
+- **上游验证与纯 C 入库（`third_party/dav1d/`、`third_party/MANIFEST.json`、`THIRD_PARTY_NOTICES.txt`）**：
+  - 上游来源：VideoLAN 官方 GitHub 镜像 `https://github.com/videolan/dav1d`（本机直连 `downloads.videolan.org` 与 `code.videolan.org` 均 TLS 握手失败），精确锁定官方附注发行标签 **`1.5.5`**（tag 对象 `0218c8dd014e7aafe0e96c62a8fcb32eb67b5ac7` → 提交 **`6c7bee685677fd997a431302be4fea8ea4017606`**），经 `python tools/deps/deps.py import dav1d` 无修改导入；
+  - 精确导入 97 个纯 C 文件（`COPYING` BSD-2-Clause、`doc/PATENTS` 完整 AOMedia Patent License 1.0、`include/dav1d/*.h`、`include/common/*.h`、`include/compat/{msvc,gcc}/stdatomic.h`、38 个顶层 `src/*.c`、42 个 `src/*.h` 及 `src/win32/thread.c`，不含任何架构汇编子目录）；`tree_sha256` = **`9536e94a7841502264cbec0951d65424d7cb195d42b5e472f855bcc1763d74c9`**；
+  - 经 `python tools/deps/deps.py notices --out THIRD_PARTY_NOTICES.txt` 自动生成完整 BSD-2-Clause 与 AOMedia Patent License 1.0 声明，`deps.py verify` 与 `test_deps.py` 15/15 全部通过；
+- **CMake 接入与零链接门禁（`CMakeLists.txt`、`third_party/CMakeLists.txt`、`src/media/CMakeLists.txt`、`tools/checks/check_media_zero_link.py`、`tests/CMakeLists.txt`、`tests/media/test_media.c`）**：
+  - 新增默认开启开关 `LNV_MEDIA_CODEC_AV1=ON`（受 `LNV_ENABLE_MEDIA` 门控）；`lnv_dav1d`（含 `lnv_dav1d_8bpc` + `lnv_dav1d_16bpc` 8/10-bit 模板对象库）以 `HAVE_ASM=0`、`CONFIG_LOG=0`、`DAV1D_API=`（隐藏全部符号）构建，生成的 `config.h` / `vcs_version.h` 位于 `${CMAKE_CURRENT_BINARY_DIR}/dav1d-gen`（`third_party/dav1d/` 零改动）；
+  - `check_media_zero_link.py` 增加 `lnv_dav1d`/`dav1d_open`（OFF 地图禁止）与 `libdav1d`（Linux `DT_NEEDED` 禁止）；`tests/media/test_media.c` 新增 `media.decode.dav1d_smoke` 验证 `dav1d_version()`（`1.5.5`）与 `n_threads=2, max_frame_delay=1` 开关生命周期；
+- **实测二进制体积增量（对照 `ADR-0008` 600 KiB 阈值）**：
+  - 本机 Windows x64 MSVC Release（`cl /O2 /MD` + `/OPT:REF /OPT:ICF` 链接真实调用 `dav1d_open`/`send_data`/`get_picture`/`flush`/`close` 的最小可执行体 vs 空基线）：基线 `9,728 B`，启用 `lnv_dav1d.lib` `601,600 B`，净增量 **591,872 B（578.0 KiB）**，其中 `.text` 405.0 KiB、`.rdata` 167.5 KiB、`.data` 文件占 0.5 KiB（BSS 146.8 KiB）、`.pdata` 13.0 KiB —— **低于 600 KiB 阈值（未触发重新讨论）**；Linux / macOS / Android Release 体积增量本机未测（`not tested`）。
+
+---
+
 ## 2026-12-10 · Neon · T4-RFC-02：`RFC-0017`（无障碍平台桥 Windows UIA 与语义树增补草案，分支 `neon/T4-RFC-02-a11y-uia-semantics`，基于并指向 `neon/T4-ADR-01-adr0008-media-video`）
 
 状态：`in progress`（纯文档 RFC 草案，状态 `Proposed`，已按 Claude 在 PR #128 的审查意见写入 OQ-1–OQ-3 定案、两项规范缺口并同步更新 `docs/tasks/phase4-taskbook.md` `T4-A11Y-01` 范围，待 Claude 复审通过后转为 `Accepted` 并记入 `DECISIONS.md`；未编写实现代码）。
@@ -86,6 +103,17 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-RFC-03：`RFC-0018`（精确输入时间戳与独立 Raw Input 通道，扩展 `RFC-0002`，分支 `neon/T4-RFC-03-precise-input-timestamps`，基于并指向 `main`）
+
+状态：`review`（已按 Claude 对 PR #134 的审查意见写入 OQ-1–OQ-3 定案、独立线程 `RIDEV_INPUTSINK` + `GetForegroundWindow()` 前景进程过滤降级方案及失焦清零/释放动作契约，状态转为 `Accepted` 并记入 `DECISIONS.md`，同步合入 `main`（含 `#130`）；待 Claude 核对后打 `merge-on-green`）。
+
+### 做了什么
+- 新增并定稿 `docs/rfc/0018-precise-input-timestamps.md`（`Accepted`，2026-12-10 Claude）：
+  - 纯增量扩展 `include/lunivect/platform.h`（不改 `LnvPlatformCaps`/`LnvEvent` ABI）：`LnvPlatformRawInputCaps`、`LnvRawInputDesc`、`LnvRawInputEvent`、`LnvRawInputStats` 及 `lnv_platform_raw_input_{caps,enable,disable,drain,stats,inject}`；
+  - 写入全部定案：OQ-1 非 Windows 降级为 `LNV_RAW_INPUT_TIME_PLATFORM_EVENT`；OQ-2 `inject` 仅限 `host` 后端；OQ-3 Phase 4 仅定义 `LNV_RAW_INPUT_KEYBOARD`；`T4-PLAT-04` 首步实测 `dwFlags = 0` 独立线程，若收不到则注册 `RIDEV_INPUTSINK` 并在生产者按 `GetForegroundWindow()` 所属进程过滤（非本进程直接丢弃且不计入 `dropped_count`）；失焦时生产者清零按住位图、Game2D 在 `FOCUS_LOST` 释放所有动作（供 `RFC-0020` 引用）。
+
+---
+
 ## 2026-12-10 · Neon · T4-ANIM-02：Animation 时间线 / Storyboard 多轨道编排与标记事件实现（分支 `neon/T4-ANIM-02-animation-timeline`，基于并指向 `main`）
 
 状态：`implemented (untested on Linux/macOS/Android)`（按已接受的 `RFC-0016` 实现 `LnvStoryboardBuilder`、`LnvStoryboard` 与 `LnvTimeline` 全量公共 API，零新增模块依赖；本机 Windows `win-msvc-release`、`win-clang-debug`（`-Werror`）与 `win-msvc-asan` 均 14/14 动画+时间线测试与 `cpp.headers`（C++17）全绿，`lunivect.dll` 导出全部 28 个新增 `LNV_API` 符号；Linux/macOS/Android、TSan 与 `shared.exports` 待 CI 验证）。
@@ -103,6 +131,20 @@
 - **全量 6 组测试（`tests/animation/test_timeline.c`、`anim_main.c`、`tests/CMakeLists.txt`）**：
   - 完整覆盖 `RFC-0016` 测试计划全部 6 组（3 层嵌套+独立参考求值器+±1 ns 末端钳位、60/144/240 Hz 跨刷新率一致、1 000 次随机 Seek + `ABSOLUTE_CLOCK` 变速重锚 + 跨槽同目标仲裁、标记排序/反向/100 周期合并/400→最新 256 截断、10 000 帧含 `AUTO_DESTROY` 复用的稳态 0 堆分配、重入/`EXTERNAL_SYNC`/`reduced_motion`/全硬上限与跨线程构建 + 4 线程并发只读 TSan 用例）；
 - **补充记录（PR #131 `dav1d 1.5.5` 来源核对）**：Claude 审查 PR #131 时在官方下载站 TLS 不可达情况下，逐文件比对了 GitHub `videolan/dav1d` 官方镜像 `1.5.5` 标签（提交 `6c7bee68…`）与 `third_party/dav1d/` 的 97 个 git blob 哈希，97/97 完全一致无修改；非 Windows 平台 Release 体积增量待 CI 产物出来后补记。
+
+---
+
+## 2026-12-10 · Neon · T4-RFC-04：`RFC-0019`（Media 视频解码、GPU 零拷贝、`LnvMediaPlayer`、字幕与 `VideoView` 公共 API 草案，分支 `neon/T4-RFC-04-media-video-player-subtitles`，基于并指向 `main`）
+
+状态：`in progress`（已按 PR #135 Claude 审查意见写入全部 4 项 OQ 方案 A 决议、补齐 §1.4 Windows D3D11 多线程保护契约与 1000 帧调试层+ASan 并发压测、明确 >64 轨道截断及 `LnvMediaSourceInfo::tracks_truncated`，并将状态转为 `Accepted（2026-12-10，Claude）` 同步记入 `DECISIONS.md`；待 Claude 核对打 `merge-on-green`；未编写实现代码）。
+
+### 做了什么
+- 新增 `docs/rfc/0019-media-video-player-and-subtitles.md`（扩展 `RFC-0013`，零新增 `tools/checks/modules.json` 模块依赖边）：
+  - **GPU / Render2D 最小增补**：`gpu.h` 新增 `LNV_GPU_FORMAT_R16_UNORM` / `RG16_UNORM` 及共享 POD 类型 `LnvYuvPixelLayout`/`LnvYuvColorSpace`/`LnvGpuYuvFrame`（供 `Media`/`Render2D`/`UI` 共用，不增依赖边）；按 `ADR-0008` 同 API 零拷贝矩阵在 `gpu_d3d11.h` 增补单切片 NV12/P010 平面导入 `lnv_gpu_texture_import_d3d11_plane`，在 `gpu_vulkan.h` 增补 Android `AHardwareBuffer` 平面导入 `lnv_gpu_texture_import_vulkan_ahb_plane`（Metal 复用现有 `lnv_gpu_texture_import_metal`；Windows MF × Vulkan 留 `TD-022`）；`render2d.h` 提议内置 YUV→RGB 一等原语 `lnv_canvas_draw_yuv`；
+  - **Media 视频解码与能力查询**：新增视频/字幕编解码枚举、`LNV_MEDIA_LAYER_BUILTIN_DAV1D`、不可信输入硬上限、`lnv_media_video_caps`（Windows 结合 `ID3D11VideoDevice::GetVideoDecoderProfile` + MFT 存在性，不单看 `MFT_ENUM_FLAG_HARDWARE`）、视频/字幕轨道枚举、拉取式 `LnvMediaVideoDecoder` 与原子引用计数不可变 `LnvMediaVideoFrame`（无隐式 GPU→CPU 回读）；
+  - **SRT / WebVTT 字幕解析（`ADR-0017` OQ-2）**：`LnvMediaSubtitleTrack` 仅在 `Lunivect::Media` 内负责不可信解析（4 MiB 文件 / 4 KiB 单条 / 65,536 条 / 64 样式段 / 深度 16 硬上限、白名单 `<b><i><u>` + 颜色）与 O(log N + K) 零分配时间查询，不依赖 `Text`/`UI`；
+  - **`LnvMediaPlayer`**：音画主从同步（`[0.5×, 2.0×]` 音频 `STRETCH` 主时钟、范围外或 `BITPERFECT` 自动静音切单调主时钟、`> 2×` 解码滞后自动关键帧降级）、快/精/50 ms 节流拖动预览 Seek（`generation+1`）、`frames_in_flight + 1` GPU 呈现环稳态零分配取帧、GPU 设备丢失暂停/销毁导入纹理/恢复重建协议、内存裁剪与 `LNV_MEDIA_PLAYER_MANUAL` 确定性步进；
+  - **`VideoView` 与零边桥接**：纯 `Render2D`+`Text` 驱动的 `VideoView` 控件元数据与 `lnv_video_view_set_frame` / `lnv_video_view_set_subtitle`（零 Media 依赖、失效句柄不污染 `LnvCanvas` 粘性错误、相同字幕零重排），及可选纯头文件内联助手 `include/lunivect/media_ui.h`；列出 OQ-1–OQ-4 供 Claude 审定。
 
 ---
 

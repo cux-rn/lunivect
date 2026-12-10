@@ -1835,8 +1835,12 @@ LnvResult lnv_node_set_state(LnvUi *ui, LnvNode node, LnvStates states, bool on)
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
     next = on ? (n->states | states) : (n->states & ~states);
     if (next != n->states) {
+        LnvStates prev = n->states;
         n->states = next;
         lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_SEMANTICS);
+        if (((prev ^ next) & (LNV_STATE_CHECKED | LNV_STATE_SELECTED | LNV_STATE_INVALID)) != 0u) {
+            lnv_uisem_notify_state_(ui, lnv_semantic_id_node(node), prev, next);
+        }
     }
     return LNV_OK;
 }

@@ -365,6 +365,17 @@ typedef struct LnvUiCanvasDrawEntry_ {
     void *user;
 } LnvUiCanvasDrawEntry_;
 
+typedef struct LnvUiSemEv_ {
+    LnvSemanticEventKind kind;
+    LnvSemanticId id;
+    LnvSemanticId parent_id;
+    uint32_t old_states;
+    uint32_t new_states;
+    LnvLiveRegion live_region;
+    uint32_t str_offset; /* offset in sem_str_buf; UINT32_MAX = NULL */
+    uint32_t str_len;
+} LnvUiSemEv_;
+
 /* ==== LnvUi Object =========================================================================== */
 
 struct LnvUi {
@@ -498,6 +509,20 @@ struct LnvUi {
     uint32_t named_handler_cap;
     uint32_t named_handler_count;
     uint32_t named_handler_used; /* live + tombstones */
+
+    /* Incremental semantic change observer & zero-steady-state-alloc queue (RFC-0017 §3) */
+    LnvSemanticObserverFn sem_observer;
+    void *sem_observer_user;
+    LnvVec sem_events;           /* LnvUiSemEv_ (pending non-destroyed events, capped at 4096) */
+    LnvVec sem_destroyed;        /* LnvUiSemEv_ (NODE_DESTROYED events preserved on overflow) */
+    LnvVec sem_drain;            /* LnvSemanticEvent (reused materialized batch for callback) */
+    LnvVec sem_str_buf;          /* char (announcement strings for pending queue) */
+    LnvVec sem_str_drain;        /* char (reused announcement buffer during callback) */
+    uint32_t *sem_dedup_buckets; /* open-addressing hash index into sem_events (0 = empty, else idx + 1) */
+    uint32_t sem_dedup_cap;
+    bool sem_overflowed;         /* collapsed to root STRUCTURE_CHANGED when hitting 4096 */
+    bool sem_focus_pending;      /* explicit focus event recorded this frame */
+    LnvSemanticId sem_last_focus;/* last observed semantic focus */
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
@@ -705,6 +730,25 @@ void lnv_wm_canvas_on_node_destroy_(LnvUi *ui, LnvNode handle);
 /* widgets/widget_list_view.c (RFC-0014 §3) */
 void lnv_w_list_view_flush_models_(LnvUi *ui);
 bool lnv_w_list_view_needs_frame_(const LnvUi *ui);
+bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_node, LnvNode row_node,
+                                        LnvSemanticInfo *io_info);
+LnvResult lnv_w_list_view_row_semantic_action_(LnvUi *ui, LnvNode lv_node, LnvNode row_node, uint32_t action,
+                                               const LnvValue *arg);
+
+/* ui_semantics.c (RFC-0017 §2-§3) */
+LnvResult lnv_uisem_init_(LnvUi *ui);
+void lnv_uisem_destroy_(LnvUi *ui);
+void lnv_uisem_flush_(LnvUi *ui);
+bool lnv_uisem_needs_frame_(const LnvUi *ui);
+void lnv_uisem_notify_focus_(LnvUi *ui);
+void lnv_uisem_notify_value_(LnvUi *ui, LnvSemanticId id);
+void lnv_uisem_notify_state_(LnvUi *ui, LnvSemanticId id, uint32_t old_states, uint32_t new_states);
+void lnv_uisem_notify_name_(LnvUi *ui, LnvSemanticId id);
+void lnv_uisem_notify_structure_(LnvUi *ui, LnvSemanticId parent_id);
+void lnv_uisem_notify_text_sel_(LnvUi *ui, LnvNode node);
+void lnv_uisem_notify_live_(LnvUi *ui, LnvSemanticId id, LnvLiveRegion politeness, const char *text, size_t len);
+void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode old_parent);
+void lnv_uisem_on_prop_changed_(LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id);
 
 /* widgets/widget_split_view.c (RFC-0014 §4) */
 LnvSystemCursor lnv_w_split_view_cursor_(const LnvUi *ui, const LnvUiNode_ *n);

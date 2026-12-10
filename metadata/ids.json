@@ -145,7 +145,8 @@
     "submenu": 110,
     "tabBarAlignment": 111,
     "tabOverflow": 112,
-    "tabPlacement": 113
+    "tabPlacement": 113,
+    "accessibleLiveRegion": 114
   },
   "events": {
     "onChange": 256,

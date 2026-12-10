@@ -154,6 +154,7 @@ const LnvWidgetClassDesc lnv_meta_widget_node_ = {
 };
 
 static const char *const lnv_meta_control_font_style_vals_[] = { "normal", "italic", "oblique" };
+static const char *const lnv_meta_control_accessible_live_region_vals_[] = { "off", "polite", "assertive" };
 static const LnvPropertyDesc lnv_meta_control_props_[] = {
     { "padding", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "background", LNV_VALUE_BRUSH, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BRUSH_SOLID_(0u, 0u, 0u, 0u), NULL, 0u, -INFINITY, INFINITY },
@@ -166,13 +167,14 @@ static const LnvPropertyDesc lnv_meta_control_props_[] = {
     { "fontWeight", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_INHERITS | LNV_PROP_BINDABLE, LNV_VAL_INT32_(400), NULL, 0u, 100.0f, 900.0f },
     { "fontStyle", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_INHERITS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_control_font_style_vals_, 3u, -INFINITY, INFINITY },
     { "lang", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_INHERITS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "accessibleLiveRegion", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_control_accessible_live_region_vals_, 3u, -INFINITY, INFINITY },
 };
 const LnvWidgetClassDesc lnv_meta_widget_control_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "Control",
     "Node",
     LNV_CONTENT_NONE,
-    lnv_meta_control_props_, 11u,
+    lnv_meta_control_props_, 12u,
     NULL, 0u,
     0u,
     LNV_ROLE_GENERIC,
