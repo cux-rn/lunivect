@@ -1255,7 +1255,7 @@ def suite_audio_dsp(prog, raw_dir, quick, block_frames=512, sample_rate=48000):
             {"name": "fft_read_us", "unit": "us", "stats": stats(fft_us), "raw": raw_rel,
              "source": "bench-audio-dsp --csv: lnv_audio_tap_read_spectrum (2048-pt Hann + A-weighting)"},
             {"name": "rt_callback_heap_allocs", "unit": "count", "value": rt_allocs,
-             "source": "counting LnvAllocator alloc+realloc delta during lnv_audio_output_render_offline"},
+             "source": "counting LnvAllocator alloc+realloc delta during lnv_audio_output_render_offline (LnvAllocator only; see audio.rt_probe for global operator new/delete)"},
         ],
     }]
 

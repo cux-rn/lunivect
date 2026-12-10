@@ -254,6 +254,9 @@ typedef uint32_t LnvlValueKind;
 
 LnvlNodeView      lnvl_cst_root_node(const LnvlCst *cst);
 bool              lnvl_node_is_null(LnvlNodeView n);
+LnvlRedNode       lnvl_node_as_red(LnvlNodeView n);
+LnvlNodeView      lnvl_red_as_node(LnvlRedNode r);
+LnvlFieldView     lnvl_red_as_field(LnvlRedNode r);
 LnvlRange         lnvl_node_range(LnvlNodeView n);
 LnvlStr           lnvl_node_type_name(LnvlNodeView n);
 uint32_t          lnvl_node_field_count(LnvlNodeView n);
