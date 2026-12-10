@@ -91,10 +91,23 @@ typedef struct LnvR2dShaderRec_ {
     char debug_name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvR2dShaderRec_;
 
+/* 128-byte per-instance GPU layout for YUV video quads (8 x FLOAT4 vertex attributes; RFC-0019). */
+typedef struct LnvR2dYuvInst_ {
+    float xform_m[4];      /* (m00, m10, m01, m11) local DIP -> physical px */
+    float xform_t_size[4]; /* (tx, ty) phys px, (hx, hy) half-size in local DIP */
+    float uv_y[4];         /* (u0, v0, u1, v1) visible crop in luma plane UV */
+    float uv_y_clamp[4];   /* (min_u, min_v, max_u, max_v) 0.5-texel inset luma clamp */
+    float uv_c[4];         /* (cu0, cv0, cu1, cv1) visible crop in chroma plane UV */
+    float uv_c_clamp[4];   /* (min_cu, min_cv, max_cu, max_cv) 0.5-texel inset chroma clamp */
+    float tint[4];         /* premultiplied tint * opacity */
+    float meta[4];         /* (quad_pad_x, quad_pad_y, packed_cfg, clip_index) */
+} LnvR2dYuvInst_;
+
 /* Display list item kind. */
 #define LNV_R2D_DRAW_UBER   0u
 #define LNV_R2D_DRAW_PATH   1u
 #define LNV_R2D_DRAW_CUSTOM 2u
+#define LNV_R2D_DRAW_YUV    3u
 
 /* 80-byte clip entry matching ClipTable (5 x float4: optional SDF + optional R8 mask rect). */
 typedef struct LnvR2dClipEntry_ {
@@ -362,6 +375,8 @@ struct LnvRender2D {
     LnvGpuShader path_vs;
     LnvGpuShader path_ps;
     LnvGpuShader custom_vs;
+    LnvGpuShader yuv_vs;
+    LnvGpuShader yuv_ps;
     LnvGpuSampler smp_linear;
     LnvGpuSampler smp_nearest;
     LnvGpuTexture ramp_tex;
@@ -373,6 +388,7 @@ struct LnvRender2D {
     LnvGpuBuffer empty_custom_ubuf;
     LnvGpuPipeline pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
     LnvGpuPipeline path_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
+    LnvGpuPipeline yuv_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
 
     /* Custom fragment shader handle table (T2-R2D-02, RFC-0007 §7) */
     LnvHandleTable shaders;

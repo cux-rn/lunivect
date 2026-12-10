@@ -72,6 +72,31 @@ typedef struct LnvGpuD3D11TextureImport {
 LNV_API LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11TextureImport *import,
                                                LnvGpuTexture *out_texture);
 
+typedef struct LnvGpuD3D11TexturePlaneImport {
+    uint32_t                size;        /* = sizeof(LnvGpuD3D11TexturePlaneImport) */
+    struct ID3D11Texture2D *texture;     /* borrowed 1-slice NV12 or P010 texture with D3D11_BIND_SHADER_RESOURCE */
+    LnvGpuFormat            view_format; /* plane 0: R8_UNORM (NV12) or R16_UNORM (P010);
+                                          * plane 1: RG8_UNORM (NV12) or RG16_UNORM (P010) */
+    uint32_t                plane_index; /* 0 (luma Y) or 1 (interleaved chroma UV) */
+    const char             *debug_name;  /* optional, copied */
+} LnvGpuD3D11TexturePlaneImport;
+
+/**
+ * Import one shader-resource plane view (Y or UV) of a single-slice D3D11 NV12 or P010 texture
+ * belonging to `device` as a SAMPLED LnvGpuTexture (ADR-0008, RFC-0019 §2.2).
+ * The source texture MUST have ArraySize == 1, SampleDesc.Count == 1, and D3D11_BIND_SHADER_RESOURCE.
+ * Destroy with lnv_gpu_texture_destroy BEFORE calling lnv_gpu_device_recover / restore_d3d11.
+ *
+ * @thread owner thread
+ * @ownership AddRefs `import->texture` until retirement after lnv_gpu_texture_destroy.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_DEVICE_LOST, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_gpu_texture_import_d3d11_plane(LnvGpuDevice *device,
+                                                     const LnvGpuD3D11TexturePlaneImport *import,
+                                                     LnvGpuTexture *out_texture);
+
 /** The device's ID3D11Device (borrowed, no AddRef); NULL if `device` is not a D3D11 device. */
 LNV_API struct ID3D11Device *lnv_gpu_d3d11_device(const LnvGpuDevice *device);
 /** The immediate context Lunivect records on (borrowed); NULL if not a D3D11 device. */

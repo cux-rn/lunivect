@@ -20,6 +20,8 @@ static const LnvGpuFormatInfo lnv_gpu_formats_[LNV_GPU_FORMAT_COUNT] = {
     {"RG32_FLOAT", 8, 2, false, true, false, false},
     {"RGBA32_FLOAT", 16, 4, false, true, false, false},
     {"R32_UINT", 4, 1, false, true, false, false},
+    {"R16_UNORM", 2, 1, false, true, true, true},
+    {"RG16_UNORM", 4, 2, false, true, true, true},
 };
 
 const LnvGpuFormatInfo *lnv_gpu_format_info(LnvGpuFormat format)

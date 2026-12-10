@@ -3421,6 +3421,11 @@
           "signature": "LNV_API LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11TextureImport *import, LnvGpuTexture *out_texture);"
         },
         {
+          "name": "lnv_gpu_texture_import_d3d11_plane",
+          "header": "lunivect/gpu_d3d11.h",
+          "signature": "LNV_API LnvResult lnv_gpu_texture_import_d3d11_plane(LnvGpuDevice *device, const LnvGpuD3D11TexturePlaneImport *import, LnvGpuTexture *out_texture);"
+        },
+        {
           "name": "lnv_gpu_d3d11_device",
           "header": "lunivect/gpu_d3d11.h",
           "signature": "LNV_API struct ID3D11Device *lnv_gpu_d3d11_device(const LnvGpuDevice *device);"
@@ -3474,6 +3479,11 @@
           "name": "lnv_gpu_texture_import_vulkan",
           "header": "lunivect/gpu_vulkan.h",
           "signature": "LNV_API LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkanImageImport *import, LnvGpuTexture *out_texture);"
+        },
+        {
+          "name": "lnv_gpu_texture_import_vulkan_ahb_plane",
+          "header": "lunivect/gpu_vulkan.h",
+          "signature": "LNV_API LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device, const LnvGpuVulkanAhbPlaneImport *import, LnvGpuTexture *out_texture);"
         },
         {
           "name": "lnv_gpu_vulkan_instance",
@@ -3614,6 +3624,30 @@
           "header": "lunivect/gpu.h"
         },
         {
+          "name": "LnvYuvPixelLayout",
+          "header": "lunivect/gpu.h"
+        },
+        {
+          "name": "LnvColorMatrix",
+          "header": "lunivect/gpu.h"
+        },
+        {
+          "name": "LnvColorRange",
+          "header": "lunivect/gpu.h"
+        },
+        {
+          "name": "LnvColorTransfer",
+          "header": "lunivect/gpu.h"
+        },
+        {
+          "name": "LnvYuvColorSpace",
+          "header": "lunivect/gpu.h"
+        },
+        {
+          "name": "LnvGpuYuvFrame",
+          "header": "lunivect/gpu.h"
+        },
+        {
           "name": "LnvGpuFilter",
           "header": "lunivect/gpu.h"
         },
@@ -3738,6 +3772,10 @@
           "header": "lunivect/gpu_d3d11.h"
         },
         {
+          "name": "LnvGpuD3D11TexturePlaneImport",
+          "header": "lunivect/gpu_d3d11.h"
+        },
+        {
           "name": "LnvGpuMetalImport",
           "header": "lunivect/gpu_metal.h"
         },
@@ -3751,6 +3789,10 @@
         },
         {
           "name": "LnvGpuVulkanImageImport",
+          "header": "lunivect/gpu_vulkan.h"
+        },
+        {
+          "name": "LnvGpuVulkanAhbPlaneImport",
           "header": "lunivect/gpu_vulkan.h"
         }
       ]
@@ -4603,6 +4645,11 @@
           "name": "lnv_canvas_draw_texture",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_draw_texture(LnvCanvas *canvas, LnvGpuTexture texture, const LnvRect *src, LnvRect dst, LnvColor8 tint, LnvCanvasSampling sampling);"
+        },
+        {
+          "name": "lnv_canvas_draw_yuv",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_draw_yuv(LnvCanvas *canvas, const LnvGpuYuvFrame *frame, LnvRect dst, LnvColor8 tint, LnvCanvasSampling sampling);"
         },
         {
           "name": "lnv_render2d_stats",

@@ -703,6 +703,255 @@ static void test_d3d11_texture_import(void)
     render_fx_destroy(&f, __LINE__);
 }
 
+static void test_d3d11_yuv_plane_and_mt(void)
+{
+    RenderFx f;
+    LnvGpuCaps caps;
+    ID3D11Device *d = NULL;
+    ID3D10Multithread *mt = NULL;
+    D3D11_TEXTURE2D_DESC td;
+    ID3D11Texture2D *nv12_tex = NULL;
+    ID3D11Texture2D *nv12_arr = NULL;
+    ID3D11Texture2D *nv12_nosrv = NULL;
+    ID3D11Texture2D *rgba_tex = NULL;
+    LnvGpuD3D11TexturePlaneImport pi;
+    LnvGpuTexture ty = {0}, tuv = {0}, bad = {0};
+    LnvGpuTextureDesc qd;
+    const LnvGpuFormatInfo *fi16, *fig16;
+    UINT p010_sup = 0u;
+
+    /* 1. New 16-bit UNORM format table entries (RFC-0019 §2.1). */
+    fi16 = lnv_gpu_format_info(LNV_GPU_FORMAT_R16_UNORM);
+    fig16 = lnv_gpu_format_info(LNV_GPU_FORMAT_RG16_UNORM);
+    LNV_REQUIRE(fi16 != NULL && fig16 != NULL);
+    LNV_CHECK(fi16->bytes_per_pixel == 2u && fi16->channels == 1u && fi16->filterable && !fi16->srgb);
+    LNV_CHECK(fig16->bytes_per_pixel == 4u && fig16->channels == 2u && fig16->filterable && !fig16->srgb);
+
+    /* 2. Self-created D3D11 device enables ID3D10Multithread protection (RFC-0019 §1.4). */
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_D3D11));
+    lnv_gpu_device_caps(f.dev, &caps);
+    d = lnv_gpu_d3d11_device(f.dev);
+    LNV_REQUIRE(d != NULL);
+    LNV_REQUIRE(SUCCEEDED(ID3D11Device_QueryInterface(d, &IID_ID3D10Multithread, (void **)&mt)));
+    LNV_CHECK(ID3D10Multithread_GetMultithreadProtected(mt) == TRUE);
+    ID3D10Multithread_Release(mt);
+    mt = NULL;
+
+    /* 3. R16_UNORM and RG16_UNORM texture creation + upload + readback. */
+    {
+        uint16_t src_r16[4] = {0u, 1023u, 32768u, 65535u};
+        uint16_t src_rg16[8] = {64u << 6, 512u << 6, 940u << 6, 512u << 6, 128u << 6, 700u << 6, 1023u << 6, 100u << 6};
+        uint16_t out_r16[4] = {0};
+        uint16_t out_rg16[8] = {0};
+        LnvGpuTexture t16 = {0}, trg16 = {0};
+        LnvGpuBuffer rb = {0};
+        LnvGpuTextureDesc tdesc;
+        LnvGpuTextureData init;
+        LnvGpuBufferDesc bdesc;
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuTextureRegion reg;
+
+        memset(&tdesc, 0, sizeof(tdesc));
+        tdesc.size = (uint32_t)sizeof(tdesc);
+        tdesc.format = LNV_GPU_FORMAT_R16_UNORM;
+        tdesc.width = 4u;
+        tdesc.height = 1u;
+        tdesc.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_SRC | LNV_GPU_TEXTURE_COPY_DST;
+        tdesc.debug_name = "test.r16";
+        init.data = src_r16;
+        init.row_pitch = (uint32_t)sizeof(src_r16);
+        LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &tdesc, &init, &t16) == LNV_OK);
+
+        tdesc.format = LNV_GPU_FORMAT_RG16_UNORM;
+        tdesc.debug_name = "test.rg16";
+        init.data = src_rg16;
+        init.row_pitch = (uint32_t)sizeof(src_rg16);
+        LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &tdesc, &init, &trg16) == LNV_OK);
+
+        memset(&bdesc, 0, sizeof(bdesc));
+        bdesc.size = (uint32_t)sizeof(bdesc);
+        bdesc.byte_size = 1024u;
+        bdesc.usage = LNV_GPU_BUFFER_COPY_DST;
+        bdesc.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bdesc, NULL, &rb) == LNV_OK);
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        memset(&reg, 0, sizeof(reg));
+        reg.width = 4u;
+        reg.height = 1u;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, t16, &reg, rb, 0u, 256u);
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, trg16, &reg, rb, 512u, 256u);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb, 0u, out_r16, sizeof(out_r16)));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb, 512u, out_rg16, sizeof(out_rg16)));
+        LNV_CHECK(memcmp(out_r16, src_r16, sizeof(src_r16)) == 0);
+        LNV_CHECK(memcmp(out_rg16, src_rg16, sizeof(src_rg16)) == 0);
+
+        lnv_gpu_buffer_destroy(f.dev, rb);
+        lnv_gpu_texture_destroy(f.dev, t16);
+        lnv_gpu_texture_destroy(f.dev, trg16);
+    }
+
+    /* 4. NV12 single-slice planar SRV import + negative checks (RFC-0019 §2.2). */
+    LNV_CHECK(caps.external_texture_nv12);
+    memset(&td, 0, sizeof(td));
+    td.Width = 64u;
+    td.Height = 32u;
+    td.MipLevels = 1u;
+    td.ArraySize = 1u;
+    td.Format = DXGI_FORMAT_NV12;
+    td.SampleDesc.Count = 1u;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    LNV_REQUIRE(SUCCEEDED(ID3D11Device_CreateTexture2D(d, &td, NULL, &nv12_tex)));
+
+    td.ArraySize = 2u;
+    LNV_REQUIRE(SUCCEEDED(ID3D11Device_CreateTexture2D(d, &td, NULL, &nv12_arr)));
+
+    td.ArraySize = 1u;
+    td.BindFlags = D3D11_BIND_DECODER;
+    (void)ID3D11Device_CreateTexture2D(d, &td, NULL, &nv12_nosrv);
+    if (nv12_nosrv == NULL) {
+        td.BindFlags = 0u;
+        td.Usage = D3D11_USAGE_STAGING;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        LNV_REQUIRE(SUCCEEDED(ID3D11Device_CreateTexture2D(d, &td, NULL, &nv12_nosrv)));
+    }
+
+    memset(&td, 0, sizeof(td));
+    td.Width = 16u;
+    td.Height = 16u;
+    td.MipLevels = 1u;
+    td.ArraySize = 1u;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1u;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    LNV_REQUIRE(SUCCEEDED(ID3D11Device_CreateTexture2D(d, &td, NULL, &rgba_tex)));
+
+    memset(&pi, 0, sizeof(pi));
+    pi.size = (uint32_t)sizeof(pi);
+    pi.texture = nv12_tex;
+    pi.plane_index = 0u;
+    pi.view_format = LNV_GPU_FORMAT_R8_UNORM;
+    pi.debug_name = "test.nv12.y";
+    LNV_REQUIRE(lnv_gpu_texture_import_d3d11_plane(f.dev, &pi, &ty) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, ty, &qd));
+    LNV_CHECK(qd.width == 64u && qd.height == 32u && qd.format == LNV_GPU_FORMAT_R8_UNORM);
+
+    pi.plane_index = 1u;
+    pi.view_format = LNV_GPU_FORMAT_RG8_UNORM;
+    pi.debug_name = "test.nv12.uv";
+    LNV_REQUIRE(lnv_gpu_texture_import_d3d11_plane(f.dev, &pi, &tuv) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, tuv, &qd));
+    LNV_CHECK(qd.width == 32u && qd.height == 16u && qd.format == LNV_GPU_FORMAT_RG8_UNORM);
+
+    /* Negative plane import validation. */
+    pi.plane_index = 0u;
+    pi.view_format = LNV_GPU_FORMAT_RG8_UNORM;
+    EXPECT_RESULT(lnv_gpu_texture_import_d3d11_plane(f.dev, &pi, &bad), LNV_ERR_INVALID_ARGUMENT);
+    pi.plane_index = 1u;
+    pi.view_format = LNV_GPU_FORMAT_R8_UNORM;
+    EXPECT_RESULT(lnv_gpu_texture_import_d3d11_plane(f.dev, &pi, &bad), LNV_ERR_INVALID_ARGUMENT);
+    pi.plane_index = 2u;
+    pi.view_format = LNV_GPU_FORMAT_R8_UNORM;
+    EXPECT_RESULT(lnv_gpu_texture_import_d3d11_plane(f.dev, &pi, &bad), LNV_ERR_INVALID_ARGUMENT);
+
+    pi.texture = nv12_arr;
+    pi.plane_index = 0u;
+    pi.view_format = LNV_GPU_FORMAT_R8_UNORM;
+    EXPECT_RESULT(lnv_gpu_texture_import_d3d11_plane(f.dev, &pi, &bad), LNV_ERR_UNSUPPORTED);
+
+    pi.texture = nv12_nosrv;
+    EXPECT_RESULT(lnv_gpu_texture_import_d3d11_plane(f.dev, &pi, &bad), LNV_ERR_UNSUPPORTED);
+
+    pi.texture = rgba_tex;
+    EXPECT_RESULT(lnv_gpu_texture_import_d3d11_plane(f.dev, &pi, &bad), LNV_ERR_UNSUPPORTED);
+
+    /* Optional P010 planar import when the adapter supports DXGI_FORMAT_P010 SRV. */
+    if (SUCCEEDED(ID3D11Device_CheckFormatSupport(d, DXGI_FORMAT_P010, &p010_sup)) &&
+        (p010_sup & (D3D11_FORMAT_SUPPORT_TEXTURE2D | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE)) ==
+            (D3D11_FORMAT_SUPPORT_TEXTURE2D | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE)) {
+        ID3D11Texture2D *p010_tex = NULL;
+        LnvGpuTexture py = {0}, puv = {0};
+        memset(&td, 0, sizeof(td));
+        td.Width = 32u;
+        td.Height = 16u;
+        td.MipLevels = 1u;
+        td.ArraySize = 1u;
+        td.Format = DXGI_FORMAT_P010;
+        td.SampleDesc.Count = 1u;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (SUCCEEDED(ID3D11Device_CreateTexture2D(d, &td, NULL, &p010_tex))) {
+            pi.texture = p010_tex;
+            pi.plane_index = 0u;
+            pi.view_format = LNV_GPU_FORMAT_R16_UNORM;
+            pi.debug_name = "test.p010.y";
+            LNV_CHECK_OK(lnv_gpu_texture_import_d3d11_plane(f.dev, &pi, &py));
+            LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, py, &qd));
+            LNV_CHECK(qd.width == 32u && qd.height == 16u && qd.format == LNV_GPU_FORMAT_R16_UNORM);
+            pi.plane_index = 1u;
+            pi.view_format = LNV_GPU_FORMAT_RG16_UNORM;
+            pi.debug_name = "test.p010.uv";
+            LNV_CHECK_OK(lnv_gpu_texture_import_d3d11_plane(f.dev, &pi, &puv));
+            LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, puv, &qd));
+            LNV_CHECK(qd.width == 16u && qd.height == 8u && qd.format == LNV_GPU_FORMAT_RG16_UNORM);
+            lnv_gpu_texture_destroy(f.dev, py);
+            lnv_gpu_texture_destroy(f.dev, puv);
+            ID3D11Texture2D_Release(p010_tex);
+        }
+    }
+
+    /* Imported plane views block recovery until destroyed; recovered device stays MT-protected. */
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+    EXPECT_RESULT(lnv_gpu_device_recover(f.dev), LNV_ERR_PRECONDITION);
+    lnv_gpu_texture_destroy(f.dev, ty);
+    lnv_gpu_texture_destroy(f.dev, tuv);
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    d = lnv_gpu_d3d11_device(f.dev);
+    LNV_REQUIRE(d != NULL);
+    LNV_REQUIRE(SUCCEEDED(ID3D11Device_QueryInterface(d, &IID_ID3D10Multithread, (void **)&mt)));
+    LNV_CHECK(ID3D10Multithread_GetMultithreadProtected(mt) == TRUE);
+    ID3D10Multithread_Release(mt);
+    mt = NULL;
+
+    ID3D11Texture2D_Release(rgba_tex);
+    ID3D11Texture2D_Release(nv12_nosrv);
+    ID3D11Texture2D_Release(nv12_arr);
+    ID3D11Texture2D_Release(nv12_tex);
+    render_fx_destroy(&f, __LINE__);
+
+    /* 5. Imported host D3D11 device: Lunivect must NOT mutate SetMultithreadProtected (RFC-0019 §1.4). */
+    {
+        ID3D11Device *host_dev = NULL;
+        ID3D11DeviceContext *host_ctx = NULL;
+        D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+        LnvContext *ctx = NULL;
+        LnvGpuDevice *imp_dev = NULL;
+        LnvGpuD3D11Import imp;
+        LNV_REQUIRE(SUCCEEDED(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0u, &fl, 1u,
+                                                D3D11_SDK_VERSION, &host_dev, NULL, &host_ctx)));
+        LNV_REQUIRE(SUCCEEDED(ID3D11Device_QueryInterface(host_dev, &IID_ID3D10Multithread, (void **)&mt)));
+        LNV_CHECK(ID3D10Multithread_GetMultithreadProtected(mt) == FALSE);
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        memset(&imp, 0, sizeof(imp));
+        imp.size = (uint32_t)sizeof(imp);
+        imp.device = host_dev;
+        imp.immediate_context = host_ctx;
+        LNV_REQUIRE(lnv_gpu_device_import_d3d11(ctx, &imp, NULL, &imp_dev) == LNV_OK);
+        LNV_CHECK(ID3D10Multithread_GetMultithreadProtected(mt) == FALSE);
+        lnv_gpu_device_destroy(imp_dev);
+        lnv_context_destroy(ctx);
+        ID3D10Multithread_Release(mt);
+        ID3D11DeviceContext_Release(host_ctx);
+        ID3D11Device_Release(host_dev);
+    }
+}
+
 LNV_TEST_SUITE(gpu_d3d11) = {
     {"gpu.d3d11.device", test_d3d11_device},
     {"gpu.d3d11.swapchain", test_d3d11_swapchain},
@@ -710,5 +959,6 @@ LNV_TEST_SUITE(gpu_d3d11) = {
     {"gpu.d3d11.recover", test_d3d11_recover},
     {"gpu.d3d11.embed_removed", test_d3d11_embed_removed},
     {"gpu.d3d11.texture_import", test_d3d11_texture_import},
+    {"gpu.d3d11.yuv_plane_and_mt", test_d3d11_yuv_plane_and_mt},
 };
 LNV_TEST_SUITE_COUNT(gpu_d3d11);

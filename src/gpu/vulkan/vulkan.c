@@ -319,6 +319,8 @@ static VkFormat lnv_vk_format_(LnvGpuFormat f)
     case LNV_GPU_FORMAT_RG32_FLOAT: return VK_FORMAT_R32G32_SFLOAT;
     case LNV_GPU_FORMAT_RGBA32_FLOAT: return VK_FORMAT_R32G32B32A32_SFLOAT;
     case LNV_GPU_FORMAT_R32_UINT: return VK_FORMAT_R32_UINT;
+    case LNV_GPU_FORMAT_R16_UNORM: return VK_FORMAT_R16_UNORM;
+    case LNV_GPU_FORMAT_RG16_UNORM: return VK_FORMAT_R16G16_UNORM;
     default: return VK_FORMAT_UNDEFINED;
     }
 }
@@ -3302,6 +3304,42 @@ LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkan
     r = lnv_gpu_texture_adopt_(device, &desc, LNV_VK_NATIVE(t), out_texture);
     if (r != LNV_OK) lnv_vk_texture_free_(d, t);
     return r;
+}
+
+LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device, const LnvGpuVulkanAhbPlaneImport *import,
+                                                  LnvGpuTexture *out_texture)
+{
+    static const char fn[] = "lnv_gpu_texture_import_vulkan_ahb_plane";
+    LnvVk_ *d;
+    LnvResult r;
+    LNV_VERIFY_ARG(out_texture != NULL);
+    out_texture->id = 0;
+    LNV_VERIFY_ARG(device != NULL && import != NULL);
+    r = lnv_gpu_enter_(device, fn);
+    if (r != LNV_OK) return r;
+    d = (LnvVk_ *)lnv_gpu_backend_self_(device, LNV_GPU_BACKEND_VULKAN);
+    if (d == NULL) return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: not a Vulkan device", fn);
+    if (!LNV_DESC_HAS(import, LnvGpuVulkanAhbPlaneImport, debug_name) || import->ahardware_buffer == NULL) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: need size and ahardware_buffer", fn);
+    }
+    if (import->plane_index > 1u) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: plane_index must be 0 or 1", fn);
+    }
+    if (import->plane_index == 0u) {
+        if (import->view_format != LNV_GPU_FORMAT_R8_UNORM && import->view_format != LNV_GPU_FORMAT_R16_UNORM) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                                 "%s: plane 0 view_format must be R8_UNORM or R16_UNORM", fn);
+        }
+    } else {
+        if (import->view_format != LNV_GPU_FORMAT_RG8_UNORM && import->view_format != LNV_GPU_FORMAT_RG16_UNORM) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                                 "%s: plane 1 view_format must be RG8_UNORM or RG16_UNORM", fn);
+        }
+    }
+    /* RFC-0019 §2.4: non-Android platforms and devices without AHB planar NV12/P010 support return UNSUPPORTED. */
+    return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                         "%s: AHardwareBuffer planar import requires Android API 28+ with VK_ANDROID_external_memory_android_hardware_buffer",
+                         fn);
 }
 
 static const LnvVk_ *lnv_vk_of_(const LnvGpuDevice *device)

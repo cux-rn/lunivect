@@ -89,7 +89,9 @@ typedef uint32_t LnvGpuFormat;
 #define LNV_GPU_FORMAT_RG32_FLOAT 11u
 #define LNV_GPU_FORMAT_RGBA32_FLOAT 12u
 #define LNV_GPU_FORMAT_R32_UINT 13u
-#define LNV_GPU_FORMAT_COUNT 14u
+#define LNV_GPU_FORMAT_R16_UNORM 14u   /* 2 BPP, 1 channel, filterable, non-sRGB (RFC-0019) */
+#define LNV_GPU_FORMAT_RG16_UNORM 15u  /* 4 BPP, 2 channels, filterable, non-sRGB (RFC-0019) */
+#define LNV_GPU_FORMAT_COUNT 16u
 
 /* Format properties follow WebGPU's core feature set (R-22): 32-bit float formats are
  * renderable but neither blendable nor filterable. */
@@ -420,6 +422,62 @@ LNV_API void lnv_gpu_texture_destroy(LnvGpuDevice *device, LnvGpuTexture texture
 LNV_API LnvResult lnv_gpu_texture_update(LnvGpuDevice *device, LnvGpuTexture texture, const LnvGpuTextureRegion *region,
                                          const void *data, uint32_t row_pitch);
 LNV_API LnvResult lnv_gpu_texture_desc(const LnvGpuDevice *device, LnvGpuTexture texture, LnvGpuTextureDesc *out_desc);
+
+/* ==== YUV video frames (RFC-0019) ============================================================= */
+
+typedef uint32_t LnvYuvPixelLayout;
+#define LNV_YUV_LAYOUT_NONE      0u
+#define LNV_YUV_LAYOUT_NV12      1u /* 2 planes: Y (R8_UNORM), UV interleaved (RG8_UNORM, 1/2 x 1/2) */
+#define LNV_YUV_LAYOUT_P010      2u /* 2 planes: Y (R16_UNORM, top 10 bits), UV (RG16_UNORM, top 10 bits, 1/2 x 1/2) */
+#define LNV_YUV_LAYOUT_I420      3u /* 3 planes: Y, U, V (R8_UNORM; U/V 1/2 x 1/2) */
+#define LNV_YUV_LAYOUT_I420_10LE 4u /* 3 planes: Y, U, V (R16_UNORM, low 10 bits [0..1023], e.g. dav1d 10-bit) */
+#define LNV_YUV_LAYOUT_I422      5u /* 3 planes: Y, U, V (R8_UNORM; U/V 1/2 x 1) */
+#define LNV_YUV_LAYOUT_I444      6u /* 3 planes: Y, U, V (R8_UNORM; U/V 1 x 1) */
+#define LNV_YUV_LAYOUT_RGBA8     7u /* 1 plane: RGBA8_UNORM / BGRA8_UNORM passthrough */
+
+typedef uint32_t LnvColorMatrix;
+#define LNV_COLOR_MATRIX_UNKNOWN    0u /* inferred: >= 720p (w>=1280 || h>=720) -> BT709, else BT601 */
+#define LNV_COLOR_MATRIX_BT601      1u /* ITU-R BT.601 (SD) */
+#define LNV_COLOR_MATRIX_BT709      2u /* ITU-R BT.709 (HD) */
+#define LNV_COLOR_MATRIX_BT2020_NCL 3u /* ITU-R BT.2020 non-constant luminance */
+
+typedef uint32_t LnvColorRange;
+#define LNV_COLOR_RANGE_UNKNOWN 0u /* inferred -> LIMITED */
+#define LNV_COLOR_RANGE_LIMITED 1u /* studio/video swing: Y [16..235], C [16..240] (8-bit); scaled for 10-bit */
+#define LNV_COLOR_RANGE_FULL    2u /* PC/full swing: [0..255] / [0..1023] */
+
+typedef uint32_t LnvColorTransfer;
+#define LNV_COLOR_TRANSFER_UNKNOWN  0u /* inferred -> SDR_SRGB */
+#define LNV_COLOR_TRANSFER_SDR_SRGB 1u /* BT.709 / sRGB / BT.1886 SDR */
+#define LNV_COLOR_TRANSFER_PQ       2u /* SMPTE ST 2084 (HDR10; metadata preserved, tonemap Phase 6+) */
+#define LNV_COLOR_TRANSFER_HLG      3u /* ARIB STD-B67 (metadata preserved, Phase 6+) */
+
+typedef struct LnvYuvColorSpace {
+    LnvColorMatrix   matrix;
+    LnvColorRange    range;
+    LnvColorTransfer transfer;
+    bool             matrix_inferred; /* true when stream lacked VUI/colr metadata (03-media.md §6) */
+    bool             range_inferred;
+} LnvYuvColorSpace;
+
+/**
+ * Shared POD descriptor of a multi-plane YUV (or single-plane RGBA) video frame residing in
+ * LnvGpuTexture handles (RFC-0019 §2.1).
+ * @stability experimental
+ */
+typedef struct LnvGpuYuvFrame {
+    uint32_t          size;        /* = sizeof(LnvGpuYuvFrame) */
+    LnvGpuTexture     planes[3];   /* NV12/P010: [0]=Y,[1]=UV,[2]={0}; I420*: [0]=Y,[1]=U,[2]=V; RGBA8: [0]=tex */
+    uint32_t          plane_count; /* 1 (RGBA8), 2 (NV12/P010), or 3 (I420/I420_10LE/I422/I444) */
+    LnvYuvPixelLayout layout;
+    LnvYuvColorSpace  color_space;
+    uint32_t          width;       /* visible luma width in pixels (cropping alignment padding) */
+    uint32_t          height;      /* visible luma height in pixels */
+    uint32_t          src_x;       /* source crop origin in pixels (0,0,0,0 = full [0,0,width,height]) */
+    uint32_t          src_y;
+    uint32_t          src_width;
+    uint32_t          src_height;
+} LnvGpuYuvFrame;
 
 /* ==== Samplers ================================================================================ */
 
