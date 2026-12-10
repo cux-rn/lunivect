@@ -593,6 +593,26 @@
           "name": "lnv_window_set_frame_mode",
           "header": "lunivect/app.h",
           "signature": "LNV_API void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode);"
+        },
+        {
+          "name": "lnv_window_a11y_active",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API bool lnv_window_a11y_active(const LnvWindow *window);"
+        },
+        {
+          "name": "lnv_a11y_win32_create",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_bridge);"
+        },
+        {
+          "name": "lnv_a11y_win32_handle_get_object",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API intptr_t lnv_a11y_win32_handle_get_object(LnvA11yWin32Bridge *bridge, uintptr_t wparam, intptr_t lparam);"
+        },
+        {
+          "name": "lnv_a11y_win32_destroy",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API void lnv_a11y_win32_destroy(LnvA11yWin32Bridge *bridge);"
         }
       ],
       "types": [
@@ -630,6 +650,10 @@
         },
         {
           "name": "LnvWindowDesc",
+          "header": "lunivect/app.h"
+        },
+        {
+          "name": "LnvA11yWin32Bridge",
           "header": "lunivect/app.h"
         }
       ]
@@ -4306,6 +4330,11 @@
           "signature": "LNV_API LnvResult lnv_platform_window_set_hit_test(LnvPlatformWindow *window, LnvPlatformHitTestFn fn, void *user);"
         },
         {
+          "name": "lnv_platform_window_set_a11y_get_object",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_a11y_get_object(LnvPlatformWindow *window, LnvPlatformA11yGetObjectFn fn, void *user);"
+        },
+        {
           "name": "lnv_platform_clipboard_set_text",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_clipboard_set_text(LnvPlatform *platform, const char *utf8);"
@@ -4384,6 +4413,10 @@
         },
         {
           "name": "LnvPlatformHitTestFn",
+          "header": "lunivect/platform.h"
+        },
+        {
+          "name": "LnvPlatformA11yGetObjectFn",
           "header": "lunivect/platform.h"
         },
         {

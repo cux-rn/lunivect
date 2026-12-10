@@ -17,6 +17,10 @@
 #include <string.h>
 
 #if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <ole2.h>
 #  include <wchar.h>
 #endif
 
@@ -30,6 +34,7 @@ struct LnvWindow {
     LnvPlatformWindow *pw;
     LnvGpuSwapchain *sc;
     LnvUi *ui;                   /* NULL unless LnvWindowDesc::ui */
+    LnvA11yWin32Bridge *a11y;    /* Windows UIA bridge (RFC-0017 §4); NULL when inactive */
     LnvCommand cmd_minimize;
     LnvCommand cmd_maximize;
     LnvCommand cmd_close;
@@ -48,6 +53,7 @@ struct LnvWindow {
     bool blocked;        /* the swapchain could not present (0 x 0): wait for a window event */
     bool dead;           /* destroyed inside a callback: freed at the end of the iteration */
     bool has_hit_test;   /* installed LnvPlatformHitTestFn on pw */
+    bool has_a11y_hook;  /* installed LnvPlatformA11yGetObjectFn on pw */
 };
 
 struct LnvApp {
@@ -74,6 +80,8 @@ struct LnvApp {
     uint64_t *stats_gpu_frame;    /* GPU frame number while gpu_time_ns is pending; 0 = resolved */
     uint32_t stats_cap, stats_head, stats_count;
     bool timing_enabled;
+    bool ole_initialized;         /* Windows: paired OleUninitialize on destroy */
+    bool com_is_sta;              /* Windows: UI thread is COM STA (required for UIA, RFC-0017 §4.2) */
 };
 
 static LnvResult lnv_app_enter_(const LnvApp *app, const char *fn)
@@ -627,6 +635,15 @@ static void lnv_window_free_(LnvWindow *w)
             break;
         }
     }
+    if (w->has_a11y_hook && w->pw != NULL) {
+        (void)lnv_platform_window_set_a11y_get_object(w->pw, NULL, NULL);
+        w->has_a11y_hook = false;
+    }
+    if (w->a11y != NULL) {
+        /* RFC-0017 §4.2 #6: disconnect all UIA providers before destroying LnvUi and HWND. */
+        lnv_a11y_win32_destroy(w->a11y);
+        w->a11y = NULL;
+    }
     if (w->has_hit_test && w->pw != NULL) {
         (void)lnv_platform_window_set_hit_test(w->pw, NULL, NULL);
         w->has_hit_test = false;
@@ -833,6 +850,25 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
         return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory (%u frame statistics)", fn,
                                 (unsigned)desc->frame_stats_capacity);
     }
+#if defined(_WIN32)
+    {
+        HRESULT hr = OleInitialize(NULL);
+        if (hr == S_OK || hr == S_FALSE) {
+            app->ole_initialized = true;
+            app->com_is_sta = true;
+        } else if (hr == RPC_E_CHANGED_MODE) {
+            LNV_LOG_WARNF(ctx, "app",
+                          "UI thread COM apartment is MTA (RPC_E_CHANGED_MODE); Windows UIA bridge disabled (RFC-0017)");
+            app->ole_initialized = false;
+            app->com_is_sta = false;
+        } else {
+            LNV_LOG_WARNF(ctx, "app", "OleInitialize failed (0x%08lx); Windows UIA bridge disabled",
+                          (unsigned long)hr);
+            app->ole_initialized = false;
+            app->com_is_sta = false;
+        }
+    }
+#endif
     pd.app_name = desc->app_name;
     r = lnv_platform_create(ctx, &pd, &app->platform);
     if (r == LNV_OK) {
@@ -861,6 +897,9 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
         lnv_theme_release(app->sys_theme);
         lnv_gpu_device_destroy(app->device);
         lnv_platform_destroy(app->platform);
+#if defined(_WIN32)
+        if (app->ole_initialized) OleUninitialize();
+#endif
         lnv_free(app->allocator, app->stats_gpu_frame, (size_t)app->stats_cap * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
         lnv_free(app->allocator, app->stats, (size_t)app->stats_cap * sizeof(LnvFrameStats), LNV_ALIGNOF(LnvFrameStats));
         lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
@@ -899,6 +938,9 @@ void lnv_app_destroy(LnvApp *app)
     if (app->text_engine != NULL) lnv_text_engine_destroy(app->text_engine);
     lnv_gpu_device_destroy(app->device);
     lnv_platform_destroy(app->platform);
+#if defined(_WIN32)
+    if (app->ole_initialized) OleUninitialize();
+#endif
     lnv_free(app->allocator, app->stats_gpu_frame, (size_t)app->stats_cap * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
     lnv_free(app->allocator, app->stats, (size_t)app->stats_cap * sizeof(LnvFrameStats), LNV_ALIGNOF(LnvFrameStats));
     lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
@@ -997,6 +1039,16 @@ LnvResult lnv_app_write_frame_stats_csv(const LnvApp *app, const char *path)
 
 /* ==== Windows ===================================================================================== */
 
+#if defined(_WIN32)
+static intptr_t lnv_app_a11y_get_object_(void *user, uint32_t window_id, uintptr_t wparam, intptr_t lparam)
+{
+    LnvWindow *w = (LnvWindow *)user;
+    LNV_UNUSED(window_id);
+    if (w == NULL || w->dead || w->a11y == NULL) return 0;
+    return lnv_a11y_win32_handle_get_object(w->a11y, wparam, lparam);
+}
+#endif
+
 LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **out_window)
 {
     static const char fn[] = "lnv_window_create";
@@ -1006,6 +1058,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
     int32_t pw = 0, ph = 0;
     bool want_ui;
     LnvResult r;
+    memset(&sd, 0, sizeof(sd));
     LNV_VERIFY_ARG(out_window != NULL);
     *out_window = NULL;
     LNV_VERIFY_ARG(app != NULL && desc != NULL);
@@ -1100,8 +1153,31 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
                 r = hr;
             }
         }
+#if defined(_WIN32)
+        if (r == LNV_OK && (desc->flags & LNV_PLATFORM_WINDOW_NO_A11Y) == 0u && app->com_is_sta &&
+            sd.surface.kind == LNV_NATIVE_SURFACE_WIN32 && sd.surface.window != NULL) {
+            LnvResult ar = lnv_a11y_win32_create(w->ui, sd.surface.window, &w->a11y);
+            if (ar == LNV_OK) {
+                LnvResult hr = lnv_platform_window_set_a11y_get_object(w->pw, lnv_app_a11y_get_object_, w);
+                if (hr == LNV_OK) {
+                    w->has_a11y_hook = true;
+                } else {
+                    LNV_LOG_WARNF(app->ctx, "app",
+                                  "lnv_platform_window_set_a11y_get_object failed (%s); Windows UIA disabled",
+                                  lnv_result_name(hr));
+                    lnv_a11y_win32_destroy(w->a11y);
+                    w->a11y = NULL;
+                }
+            } else if (ar != LNV_ERR_UNSUPPORTED) {
+                LNV_LOG_WARNF(app->ctx, "app",
+                              "lnv_a11y_win32_create failed (%s); Windows UIA disabled", lnv_result_name(ar));
+            }
+        }
+#endif
     }
     if (r != LNV_OK) {
+        if (w->has_a11y_hook && w->pw != NULL) (void)lnv_platform_window_set_a11y_get_object(w->pw, NULL, NULL);
+        if (w->a11y != NULL) lnv_a11y_win32_destroy(w->a11y);
         if (w->has_hit_test && w->pw != NULL) (void)lnv_platform_window_set_hit_test(w->pw, NULL, NULL);
         if (w->ui != NULL) lnv_ui_destroy(w->ui);
         if (w->sc != NULL) lnv_gpu_swapchain_destroy(w->sc);
@@ -1168,4 +1244,9 @@ void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode)
     if (lnv_app_enter_(window->app, "lnv_window_set_frame_mode") != LNV_OK) return;
     window->mode = mode;
     window->dirty = true;
+}
+
+bool lnv_window_a11y_active(const LnvWindow *window)
+{
+    return window != NULL && !window->dead && window->a11y != NULL;
 }
