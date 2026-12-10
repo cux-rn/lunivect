@@ -344,6 +344,36 @@ void      lnv_media_mf_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gp
                                          LnvMediaVideoCaps *out_caps);
 LnvResult lnv_media_mf_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVideoDecoderDesc *desc);
 
+/* macOS AVFoundation + VideoToolbox video decoder & Metal CVMetalTextureCache zero-copy (T4-MED-04) */
+void      lnv_media_apple_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
+                                            const LnvMediaVideoCapsQuery *query,
+                                            LnvMediaVideoCaps *out_caps);
+LnvResult lnv_media_apple_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVideoDecoderDesc *desc);
+
+#if defined(__APPLE__) && defined(LNV_HAS_GPU)
+void     *lnv_media_apple_metal_cache_create_(LnvGpuDevice *gpu);
+void      lnv_media_apple_metal_cache_flush_(void *cache);
+void      lnv_media_apple_metal_cache_destroy_(void *cache);
+void      lnv_media_apple_cv_texture_release_(void *cv_tex);
+LnvResult lnv_media_apple_frame_import_metal_(const LnvMediaVideoFrame *frame, LnvGpuDevice *gpu,
+                                              void *cv_metal_cache,
+                                              LnvGpuTexture out_planes[2],
+                                              void *out_cv_textures[2]);
+#endif
+
+/* Android NDK AMediaExtractor + AMediaCodec video decoder & AHardwareBuffer zero-copy (T4-MED-04) */
+void      lnv_media_android_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
+                                              const LnvMediaVideoCapsQuery *query,
+                                              LnvMediaVideoCaps *out_caps);
+LnvResult lnv_media_android_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVideoDecoderDesc *desc);
+void     *lnv_media_android_frame_ahb_(const LnvMediaVideoFrame *frame);
+
+/* Optional runtime-dlopen LGPL FFmpeg video decoder (Layer 4, LNV_MEDIA_FFMPEG, ADR-0008) */
+void      lnv_media_ffmpeg_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
+                                             const LnvMediaVideoCapsQuery *query,
+                                             LnvMediaVideoCaps *out_caps);
+LnvResult lnv_media_ffmpeg_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVideoDecoderDesc *desc);
+
 #if defined(_WIN32) && defined(LNV_HAS_GPU)
 struct ID3D11Texture2D;
 /* Internal GPU-only CopySubresourceRegion helper for zero-copy D3D11 NV12 presentation (RFC-0019 §1.4/§2.2). */

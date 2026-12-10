@@ -33,6 +33,15 @@ FORBIDDEN_MEDIA_MAP_PATTERNS = [
     r"media_dec_drlibs\.c",
     r"media_dec_xiph\.c",
     r"media_dec_platform\.c",
+    r"media_video_demux\.c",
+    r"media_video_dav1d\.c",
+    r"media_video_mf\.c",
+    r"media_video_apple\.m",
+    r"media_video_android\.c",
+    r"media_video_ffmpeg\.c",
+    r"media_video\.c",
+    r"media_subtitle\.c",
+    r"media_player\.c",
     r"audio_feeder\.c",
     r"\blnv_ogg\b",
     r"\blnv_opus\b",
@@ -51,6 +60,7 @@ EXPECTED_MEDIA_ON_GROUPS = {
     "ogg":        [r"lnv_ogg", r"ogg_sync_init", r"framing\.c"],
     "opus":       [r"lnv_opus", r"opus_multistream_decoder_create", r"opus_decoder\.c"],
     "vorbis":     [r"lnv_vorbis", r"ov_open_callbacks", r"vorbisfile\.c"],
+    "dav1d":      [r"lnv_dav1d", r"dav1d_open", r"media_video_dav1d"],
 }
 
 FORBIDDEN_OPUS_ENC_PATTERNS = [
@@ -113,7 +123,7 @@ def parse_pe_imports(path: pathlib.Path) -> list[str]:
     return dlls
 
 
-def check_binary_deps(binary: pathlib.Path, no_audio: bool, no_platform: bool, errors: list[str]) -> None:
+def check_binary_deps(binary: pathlib.Path, no_audio: bool, no_platform: bool, expect_present: bool, errors: list[str]) -> None:
     if not binary.is_file():
         errors.append(f"binary not found: {binary}")
         return
@@ -127,16 +137,27 @@ def check_binary_deps(binary: pathlib.Path, no_audio: bool, no_platform: bool, e
                     errors.append(f"{binary.name}: forbidden static PE import '{d}'")
     elif sys.platform == "darwin":
         out = subprocess.check_output(["otool", "-L", str(binary)], text=True)
-        # Note: third_party/SDL3/CMakeLists.txt:2767 unconditionally links CoreMedia via SDL3's
-        # corevideo dependency when LNV_ENABLE_PLATFORM=ON; only require CoreMedia absent when --no-platform.
-        forbidden = ["AVFoundation", "VideoToolbox"]
-        if no_platform:
-            forbidden.append("CoreMedia")
-        if no_audio:
-            forbidden.append("AudioToolbox")
-        for bad in forbidden:
+        # FFmpeg must never be statically/directly linked on macOS even in MEDIA=ON builds.
+        always_forbidden = ["libavcodec", "libavformat", "libavutil", "libswresample"]
+        for bad in always_forbidden:
             if bad in out:
                 errors.append(f"{binary.name}: forbidden Mach-O dependency '{bad}'")
+        if expect_present:
+            # Counter-proof (MEDIA=ON on macOS): AVFoundation & VideoToolbox must be linked.
+            for req in ("AVFoundation", "VideoToolbox"):
+                if req not in out:
+                    errors.append(f"{binary.name}: --expect-present failed: expected Mach-O framework '{req}' not found")
+        else:
+            # Note: third_party/SDL3/CMakeLists.txt:2767 unconditionally links CoreMedia via SDL3's
+            # corevideo dependency when LNV_ENABLE_PLATFORM=ON; only require CoreMedia absent when --no-platform.
+            forbidden = ["AVFoundation", "VideoToolbox"]
+            if no_platform:
+                forbidden.append("CoreMedia")
+            if no_audio:
+                forbidden.append("AudioToolbox")
+            for bad in forbidden:
+                if bad in out:
+                    errors.append(f"{binary.name}: forbidden Mach-O dependency '{bad}'")
     else:
         out = subprocess.check_output(["readelf", "-d", str(binary)], text=True)
         forbidden = ("libavcodec", "libavformat", "libavutil", "libswresample",
@@ -183,7 +204,7 @@ def main(argv=None) -> int:
                         errors.append(f"{mp.name}: forbidden Media object/symbol '{m.group(0)}' found in MEDIA=OFF build")
 
     if args.binary:
-        check_binary_deps(pathlib.Path(args.binary), args.no_audio, args.no_platform, errors)
+        check_binary_deps(pathlib.Path(args.binary), args.no_audio, args.no_platform, args.expect_present, errors)
 
     if errors:
         print("check_media_zero_link FAILED:", file=sys.stderr)

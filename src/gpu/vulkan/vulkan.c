@@ -32,10 +32,19 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#elif defined(__ANDROID__)
+#  include <android/api-level.h>
+#  include <android/hardware_buffer.h>
 #endif
 
 #include "lnv_volk.h"
 #include "vk_mem_alloc.h"
+
+#if defined(__ANDROID__) && defined(VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME)
+#  define LNV_VK_HAS_ANDROID_AHB 1
+#else
+#  define LNV_VK_HAS_ANDROID_AHB 0
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -78,6 +87,7 @@ typedef uint32_t LnvVkTexKind_;
 #define LNV_VK_TEX_OWNED 0u
 #define LNV_VK_TEX_SWAPCHAIN 1u
 #define LNV_VK_TEX_IMPORTED 2u
+#define LNV_VK_TEX_AHB_IMPORTED 3u
 
 struct LnvVkSwapchain_;
 
@@ -85,6 +95,10 @@ typedef struct LnvVkTexture_ {
     LnvVkTexKind_ kind;
     VkImage image;
     VmaAllocation alloc;           /* owned images only */
+#if LNV_VK_HAS_ANDROID_AHB
+    VkDeviceMemory external_memory; /* LNV_VK_TEX_AHB_IMPORTED */
+    AHardwareBuffer *ahb;           /* retained while imported */
+#endif
     VkImageView view;              /* all mips, for sampling */
     VkImageView rt_view;           /* mip 0, for rendering */
     VkFormat vk_format;
@@ -190,6 +204,10 @@ typedef struct LnvVk_ {
     VkDebugUtilsMessengerEXT messenger;
     VmaAllocator vma;
     bool swapchain_ext, present_wait, debug_names, anisotropy, independent_blend;
+#if LNV_VK_HAS_ANDROID_AHB
+    bool ahb_ext;
+    PFN_vkGetAndroidHardwareBufferPropertiesANDROID vkGetAndroidHardwareBufferPropertiesANDROID;
+#endif
     PFN_vkCmdBeginRendering begin_rendering;
     PFN_vkCmdEndRendering end_rendering;
     VkPhysicalDeviceProperties props;
@@ -972,6 +990,13 @@ static void lnv_vk_texture_free_(LnvVk_ *d, LnvVkTexture_ *t)
     if (t->rt_view != VK_NULL_HANDLE) d->dt.vkDestroyImageView(d->device, t->rt_view, NULL);
     lnv_vk_staging_free_(d, &t->init);
     if (t->kind == LNV_VK_TEX_OWNED && t->image != VK_NULL_HANDLE) vmaDestroyImage(d->vma, t->image, t->alloc);
+#if LNV_VK_HAS_ANDROID_AHB
+    if (t->kind == LNV_VK_TEX_AHB_IMPORTED) {
+        if (t->image != VK_NULL_HANDLE) d->dt.vkDestroyImage(d->device, t->image, NULL);
+        if (t->external_memory != VK_NULL_HANDLE) d->dt.vkFreeMemory(d->device, t->external_memory, NULL);
+        if (t->ahb != NULL) AHardwareBuffer_release(t->ahb);
+    }
+#endif
     if (t->kind != LNV_VK_TEX_SWAPCHAIN) lnv_vk_free_(d, t, sizeof(LnvVkTexture_));
 }
 
@@ -2827,7 +2852,7 @@ static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
 {
     VkExtensionProperties exts[256];
     uint32_t ne = 256;
-    const char *enabled[8];
+    const char *enabled[12];
     uint32_t n_enabled = 0;
     float priority = 1.0f;
     VkDeviceQueueCreateInfo qi;
@@ -2865,6 +2890,16 @@ static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
         enabled[n_enabled++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
         enabled[n_enabled++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
     }
+#if LNV_VK_HAS_ANDROID_AHB
+    if (android_get_device_api_level() >= 28 &&
+        lnv_vk_has_ext_(exts, ne, VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME)) {
+        enabled[n_enabled++] = VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME;
+        if (lnv_vk_has_ext_(exts, ne, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME)) {
+            enabled[n_enabled++] = VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
+        }
+        d->ahb_ext = true;
+    }
+#endif
     d->anisotropy = have.features.samplerAnisotropy == VK_TRUE;
     d->independent_blend = have.features.independentBlend == VK_TRUE;
 
@@ -3023,6 +3058,14 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
         c->astc_compression = f.textureCompressionASTC_LDR == VK_TRUE;
     }
     c->present_wait = d->present_wait;
+#if LNV_VK_HAS_ANDROID_AHB
+    if (d->ahb_ext && d->it.vkGetDeviceProcAddr != NULL) {
+        d->vkGetAndroidHardwareBufferPropertiesANDROID =
+            (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)(void *)d->it.vkGetDeviceProcAddr(
+                d->device, "vkGetAndroidHardwareBufferPropertiesANDROID");
+    }
+    c->external_texture_nv12 = d->ahb_ext && (d->vkGetAndroidHardwareBufferPropertiesANDROID != NULL);
+#endif
     for (i = 0; i < mp.memoryHeapCount; ++i) {
         if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) c->dedicated_video_memory += mp.memoryHeaps[i].size;
         else c->shared_system_memory += mp.memoryHeaps[i].size;
@@ -3140,6 +3183,16 @@ LnvResult lnv_gpu_vulkan_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc
         d->anisotropy = (import->flags & LNV_GPU_VULKAN_IMPORT_SAMPLER_ANISOTROPY) != 0;
         d->independent_blend = (import->flags & LNV_GPU_VULKAN_IMPORT_INDEPENDENT_BLEND) != 0;
         d->debug_names = false;   /* the host may not have enabled VK_EXT_debug_utils */
+#if LNV_VK_HAS_ANDROID_AHB
+        for (i = 0; i < import->enabled_device_extension_count; ++i) {
+            if (import->enabled_device_extensions[i] != NULL &&
+                strcmp(import->enabled_device_extensions[i],
+                       VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME) == 0) {
+                d->ahb_ext = (android_get_device_api_level() >= 28);
+                break;
+            }
+        }
+#endif
     } else {
         LnvVkCandidate_ cand;
         if (lnv_volk_load_loader(&d->gipa) != VK_SUCCESS || d->gipa == NULL) {
@@ -3340,9 +3393,205 @@ LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device, const Ln
         }
     }
     /* RFC-0019 §2.4: non-Android platforms and devices without AHB planar NV12/P010 support return UNSUPPORTED. */
+#if LNV_VK_HAS_ANDROID_AHB
+    if (!d->ahb_ext || d->vkGetAndroidHardwareBufferPropertiesANDROID == NULL) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                             "%s: VK_ANDROID_external_memory_android_hardware_buffer is not enabled on this device",
+                             fn);
+    }
+    {
+        AHardwareBuffer *ahb = (AHardwareBuffer *)import->ahardware_buffer;
+        AHardwareBuffer_Desc ahb_desc;
+        VkAndroidHardwareBufferFormatPropertiesANDROID fmt_props;
+        VkAndroidHardwareBufferPropertiesANDROID ahb_props;
+        VkExternalMemoryImageCreateInfo ext_ci;
+        VkImageCreateInfo img_ci;
+        VkImportAndroidHardwareBufferInfoANDROID imp_info;
+        VkMemoryDedicatedAllocateInfo ded_ai;
+        VkMemoryAllocateInfo mem_ai;
+        VkImageViewCreateInfo view_ci;
+        VkPhysicalDeviceMemoryProperties mp;
+        VkImage img = VK_NULL_HANDLE;
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkResult vr;
+        uint32_t mem_type_idx = UINT32_MAX;
+        uint32_t i;
+        uint32_t plane_w, plane_h;
+        bool is_p010 = false;
+        LnvVkTexture_ *t;
+        LnvGpuTextureDesc tdesc;
+
+        AHardwareBuffer_describe(ahb, &ahb_desc);
+        if (ahb_desc.width == 0u || ahb_desc.height == 0u ||
+            ahb_desc.width > d->caps.max_texture_2d || ahb_desc.height > d->caps.max_texture_2d) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                                 "%s: AHardwareBuffer dimensions %ux%u out of range",
+                                 fn, (unsigned)ahb_desc.width, (unsigned)ahb_desc.height);
+        }
+
+        LNV_VK_ZERO(fmt_props);
+        fmt_props.sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID;
+        LNV_VK_ZERO(ahb_props);
+        ahb_props.sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID;
+        ahb_props.pNext = &fmt_props;
+        vr = d->vkGetAndroidHardwareBufferPropertiesANDROID(d->device, ahb, &ahb_props);
+        if (vr != VK_SUCCESS) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                                 "%s: vkGetAndroidHardwareBufferPropertiesANDROID failed (%d)", fn, (int)vr);
+        }
+        if (fmt_props.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM) {
+            is_p010 = false;
+            if ((import->plane_index == 0u && import->view_format != LNV_GPU_FORMAT_R8_UNORM) ||
+                (import->plane_index == 1u && import->view_format != LNV_GPU_FORMAT_RG8_UNORM)) {
+                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                                     "%s: NV12 plane %u requires 8-bit UNORM view_format",
+                                     fn, (unsigned)import->plane_index);
+            }
+        } else if (fmt_props.format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16) {
+            is_p010 = true;
+            if ((import->plane_index == 0u && import->view_format != LNV_GPU_FORMAT_R16_UNORM) ||
+                (import->plane_index == 1u && import->view_format != LNV_GPU_FORMAT_RG16_UNORM)) {
+                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                                     "%s: P010 plane %u requires 16-bit UNORM view_format",
+                                     fn, (unsigned)import->plane_index);
+            }
+        } else {
+            /* Opaque vendor-private external format -> RFC-0019 §2.4: return UNSUPPORTED for CPU fallback. */
+            (void)is_p010;
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                                 "%s: AHardwareBuffer format %d is not planar 2-plane NV12/P010",
+                                 fn, (int)fmt_props.format);
+        }
+
+        d->it.vkGetPhysicalDeviceMemoryProperties(d->phys, &mp);
+        for (i = 0u; i < mp.memoryTypeCount; ++i) {
+            if ((ahb_props.memoryTypeBits & (1u << i)) != 0u) {
+                mem_type_idx = i;
+                break;
+            }
+        }
+        if (mem_type_idx == UINT32_MAX) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: no compatible Vulkan memory type for AHB", fn);
+        }
+
+        LNV_VK_ZERO(ext_ci);
+        ext_ci.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+        ext_ci.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+
+        LNV_VK_ZERO(img_ci);
+        img_ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        img_ci.pNext = &ext_ci;
+        img_ci.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+        img_ci.imageType = VK_IMAGE_TYPE_2D;
+        img_ci.format = fmt_props.format;
+        img_ci.extent.width = ahb_desc.width;
+        img_ci.extent.height = ahb_desc.height;
+        img_ci.extent.depth = 1u;
+        img_ci.mipLevels = 1u;
+        img_ci.arrayLayers = 1u;
+        img_ci.samples = VK_SAMPLE_COUNT_1_BIT;
+        img_ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+        img_ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+        img_ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        img_ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+        vr = d->dt.vkCreateImage(d->device, &img_ci, NULL, &img);
+        if (vr != VK_SUCCESS) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: vkCreateImage for AHB failed (%d)", fn, (int)vr);
+        }
+
+        LNV_VK_ZERO(imp_info);
+        imp_info.sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID;
+        imp_info.buffer = ahb;
+
+        LNV_VK_ZERO(ded_ai);
+        ded_ai.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+        ded_ai.pNext = &imp_info;
+        ded_ai.image = img;
+
+        LNV_VK_ZERO(mem_ai);
+        mem_ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        mem_ai.pNext = &ded_ai;
+        mem_ai.allocationSize = ahb_props.allocationSize;
+        mem_ai.memoryTypeIndex = mem_type_idx;
+
+        vr = d->dt.vkAllocateMemory(d->device, &mem_ai, NULL, &mem);
+        if (vr != VK_SUCCESS) {
+            d->dt.vkDestroyImage(d->device, img, NULL);
+            return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: vkAllocateMemory for AHB failed (%d)", fn, (int)vr);
+        }
+        vr = d->dt.vkBindImageMemory(d->device, img, mem, 0);
+        if (vr != VK_SUCCESS) {
+            d->dt.vkFreeMemory(d->device, mem, NULL);
+            d->dt.vkDestroyImage(d->device, img, NULL);
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: vkBindImageMemory for AHB failed (%d)", fn, (int)vr);
+        }
+
+        LNV_VK_ZERO(view_ci);
+        view_ci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        view_ci.image = img;
+        view_ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view_ci.format = lnv_vk_format_(import->view_format);
+        view_ci.subresourceRange.aspectMask =
+            (import->plane_index == 0u) ? VK_IMAGE_ASPECT_PLANE_0_BIT : VK_IMAGE_ASPECT_PLANE_1_BIT;
+        view_ci.subresourceRange.baseMipLevel = 0u;
+        view_ci.subresourceRange.levelCount = 1u;
+        view_ci.subresourceRange.baseArrayLayer = 0u;
+        view_ci.subresourceRange.layerCount = 1u;
+
+        vr = d->dt.vkCreateImageView(d->device, &view_ci, NULL, &view);
+        if (vr != VK_SUCCESS) {
+            d->dt.vkFreeMemory(d->device, mem, NULL);
+            d->dt.vkDestroyImage(d->device, img, NULL);
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: vkCreateImageView for AHB plane failed (%d)", fn, (int)vr);
+        }
+
+        t = (LnvVkTexture_ *)lnv_vk_alloc_(d, sizeof(*t));
+        if (t == NULL) {
+            d->dt.vkDestroyImageView(d->device, view, NULL);
+            d->dt.vkFreeMemory(d->device, mem, NULL);
+            d->dt.vkDestroyImage(d->device, img, NULL);
+            return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+        }
+        memset(t, 0, sizeof(*t));
+        plane_w = (import->plane_index == 0u) ? ahb_desc.width : ((ahb_desc.width + 1u) / 2u);
+        plane_h = (import->plane_index == 0u) ? ahb_desc.height : ((ahb_desc.height + 1u) / 2u);
+        t->kind = LNV_VK_TEX_AHB_IMPORTED;
+        t->image = img;
+        t->external_memory = mem;
+        t->view = view;
+        t->vk_format = view_ci.format;
+        t->format = import->view_format;
+        t->dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        t->width = plane_w;
+        t->height = plane_h;
+        t->mips = 1u;
+        t->layers = 1u;
+        t->layout[0] = VK_IMAGE_LAYOUT_UNDEFINED;
+        AHardwareBuffer_acquire(ahb);
+        t->ahb = ahb;
+
+        memset(&tdesc, 0, sizeof(tdesc));
+        tdesc.size = (uint32_t)sizeof(tdesc);
+        tdesc.format = import->view_format;
+        tdesc.width = plane_w;
+        tdesc.height = plane_h;
+        tdesc.mip_levels = 1u;
+        tdesc.sample_count = 1u;
+        tdesc.usage = LNV_GPU_TEXTURE_SAMPLED;
+        tdesc.debug_name = import->debug_name;
+        tdesc.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        tdesc.array_layers = 1u;
+        r = lnv_gpu_texture_adopt_(device, &tdesc, LNV_VK_NATIVE(t), out_texture);
+        if (r != LNV_OK) lnv_vk_texture_free_(d, t);
+        return r;
+    }
+#else
     return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
                          "%s: AHardwareBuffer planar import requires Android API 28+ with VK_ANDROID_external_memory_android_hardware_buffer",
                          fn);
+#endif
 }
 
 static const LnvVk_ *lnv_vk_of_(const LnvGpuDevice *device)
