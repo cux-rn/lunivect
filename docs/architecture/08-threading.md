@@ -11,7 +11,7 @@
 | **音频线程** | 启用 Audio 时（由操作系统音频回调或 miniaudio 提供） | 混音、DSP、填充设备缓冲 | 堆分配、加锁等待、文件/网络 IO、日志格式化、调用 UI/GPU |
 | **工作线程池** | 宿主未提供执行器且 `jobs` 启用时 | 图片解码、字形光栅化、文件读取、媒体解封装 | 访问 UI 树、GPU 立即上下文 |
 | **媒体解码线程** | 启用 Media 时 | 解码、帧队列 | 同上 |
-| **平台辅助线程** | 平台要求时（如 Windows 原始输入线程、Android Looper） | 平台事件采集 | 访问 UI 树 |
+| **平台辅助线程** | 平台要求时（如 Windows Raw Input 独立线程 `T4-PLAT-04`/`RFC-0018`：按需开启、`THREAD_PRIORITY_TIME_CRITICAL` + 私有 `HWND_MESSAGE`、无锁 SPSC 环零分配写入；Android Looper） | 平台事件采集、高精度按键时间戳打点 | 访问 UI 树、堆分配、加锁等待、文件 IO、日志格式化 |
 
 ## 2. 为什么 Phase 1 采用单线程渲染
 

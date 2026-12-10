@@ -69,6 +69,30 @@ typedef struct LnvQueuedEvent_ {
     uint32_t str_count;                /* 1 for text/editing/drop with text, path_count for dialogs */
 } LnvQueuedEvent_;
 
+typedef struct LnvRawInputState_ {
+    /* Platform-thread owned configuration */
+    bool active;
+    LnvRawInputDeviceMask devices;
+    LnvRawInputFlags flags;
+    LnvRawInputTimestampSource time_source;
+    uint32_t capacity;
+    uint32_t mask;
+    LnvRawInputEvent *slots;
+    void *win32;                       /* LnvRawInputWin32_* when time_source == DEDICATED_THREAD */
+    /* Lock-free SPSC shared atomics */
+    LnvAtomicU32 write_idx;
+    LnvAtomicU32 read_idx;
+    LnvAtomicU64 received_count;
+    LnvAtomicU64 dropped_total;
+    LnvAtomicU64 dropped_since_last;
+    LnvAtomicU32 focus_loss_gen;       /* incremented on LNV_EVENT_WINDOW_FOCUS_LOST */
+    /* Producer-private state (touched ONLY by the single active producer thread) */
+    int64_t last_ts_ns;
+    uint32_t next_seq;
+    uint32_t seen_focus_loss_gen;
+    uint64_t held_bits[8];             /* 512-bit USB HID scancode held bitmap */
+} LnvRawInputState_;
+
 struct LnvPlatform {
     LnvContext *ctx;
     const LnvAllocator *allocator;
@@ -94,6 +118,8 @@ struct LnvPlatform {
     LnvPlatformLiveResizeFn live_fn;
     void *live_user;
     bool in_live;                      /* inside live_fn: poll/wait do not pump */
+    /* high-precision raw input channel (RFC-0018) */
+    LnvRawInputState_ raw;
 };
 
 /* ---- Common helpers for backends (platform.c) ------------------------------------------------ */
@@ -108,6 +134,17 @@ void lnv_platform_signal_wake_(LnvPlatform *p);
 /* Backends with modal loops: call the live-resize callback for window `w` (no-op without one, or
  * when already inside it). */
 void lnv_platform_live_resize_(LnvPlatform *p, LnvPlatformWindow *w);
+
+/* ---- Raw input helpers (raw_input.c / raw_input_win32.c, RFC-0018) --------------------------- */
+/* Producer-only SPSC push (drop-newest on full, monotonic timestamp clamp, zero allocation). */
+void lnv_platform_raw_input_push_(LnvRawInputState_ *raw, int64_t ts_ns, uint64_t device_id,
+                                  uint32_t scancode, LnvRawInputDeviceMask device_kind, uint32_t flags);
+/* Called from platform thread when queuing events: updates focus_loss_gen & mirrors keys on non-Win32. */
+void lnv_platform_raw_input_on_event_(LnvPlatform *p, const LnvEvent *ev);
+#if defined(_WIN32)
+LnvResult lnv_platform_raw_input_win32_start_(LnvPlatform *p);
+void lnv_platform_raw_input_win32_stop_(LnvPlatform *p);
+#endif
 
 /* ---- Backends ---------------------------------------------------------------------------------- */
 LnvResult lnv_platform_host_init_(LnvPlatform *p);

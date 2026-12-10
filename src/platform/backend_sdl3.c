@@ -1187,6 +1187,11 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
      * untested on Linux (IBus/Fcitx/XIM).
      */
     (void)SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition");
+    /*
+     * Disable SDL3's internal Windows raw keyboard registration so it never conflicts with
+     * Lunivect's dedicated raw input channel (RFC-0018 §3.3, RegisterRawInputDevices is per-process).
+     */
+    (void)SDL_SetHint(SDL_HINT_WINDOWS_RAW_KEYBOARD, "0");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         LnvResult r = lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_Init(VIDEO) (is there a display?)");
         SDL_Quit();

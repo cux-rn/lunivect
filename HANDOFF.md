@@ -4,6 +4,23 @@
 
 ---
 
+## 2026-12-10 · Neon · T4-PLAT-04：独立 Raw Input 精确输入时间戳后端实现（RFC-0018，分支 `neon/T4-PLAT-04-raw-input-timestamps`，叠于 `neon/T4-RFC-03-precise-input-timestamps` #134）
+
+状态：`implemented (untested on Linux/macOS/Android; 1000 Hz physical keyboard jitter manual)`（先完成 `dwFlags = 0` 独立线程实测，随后按已接受的 `RFC-0018` 完整实现 `lnv_platform_raw_input_{caps,enable,disable,drain,stats,inject}`、Windows `THREAD_PRIORITY_TIME_CRITICAL` + `HWND_MESSAGE` 独立采集线程、非 Windows `PLATFORM_EVENT` 镜像降级与 `host` 离线注入；本机 `win-msvc-release`、`win-clang-debug`（`-Werror`）、`win-msvc-asan` 的 `platform.host`（7/7）、`cpp.headers` 与 `conformance.platform`（14/15，含 `conformance.platform.raw_input` 通过；仅未改动的 `custom_chrome:953` 因本机隔离桌面 `exebox` 下 `GetCursorPos` 返回失败而未过，CI 默认桌面验证）；Linux/macOS/Android 与 TSan/shared.exports 待 CI 验证）。
+
+### 做了什么
+- **首步实测（`dwFlags = 0` vs `RIDEV_INPUTSINK`，Windows 11）**：
+  - 独立线程私有 `HWND_MESSAGE` 注册 `(0x01, 0x06)` 键盘设备，主线程前景窗口获焦时 `dwFlags = 0` 收到 **20/20** `WM_INPUT`（`RIM_INPUT=20, RIM_INPUTSINK=0`）；失焦时 `dwFlags = 0` 收到 **0/20**；`RIDEV_INPUTSINK` 在失焦时收到 **20/20**（`RIM_INPUTSINK=20`）。证实 Windows 按进程级前景窗口路由 `dwFlags = 0`，默认前台模式无需启用 `RIDEV_INPUTSINK`；
+- **公共 API 与实现**：
+  - `include/lunivect/platform.h`：按 `RFC-0018` 纯增量声明 6 个 `LNV_API` 函数与能力/描述/事件/统计结构（注：`LnvResult` 无 `LNV_ERR_PLATFORM`，OS 注册/建线程失败返回 `LNV_ERR_IO`）；
+  - `src/platform/raw_input.c`：无锁 SPSC 环（2 的幂 `[64, 16384]`、drop-newest 溢出统计、单调时间戳钳位、稳态零分配）、`host` 注入与非 Windows `PLATFORM_EVENT` 镜像；
+  - `src/platform/raw_input_win32.c`：独立 `THREAD_PRIORITY_TIME_CRITICAL` 线程、`HWND_MESSAGE`、IBM Set-1 PS/2 → USB HID 扫描码完整映射、`lnv_time_now_ns()` 即时打点、512 位按住位图 `REPEAT` 标记与 `focus_loss_gen` 失焦清零、优雅 `WM_APP+1` 停机与 `RIDEV_REMOVE`；
+  - `src/platform/backend_sdl3.c`：在 `SDL_Init` 前显式设置 `SDL_SetHint(SDL_HINT_WINDOWS_RAW_KEYBOARD, "0")` 防止与 SDL3 进程级注册冲突；
+  - `tests/platform/test_platform_host.c` 与 `tests/conformance/platform/test_platform_sdl3.c`：新增 `platform.host.raw_input`（能力、参数校验、容量 64 注入 100 丢弃 36、单调钳位、10 000 次 `inject`/`drain` 0 堆分配、跨线程拒调、100 次启停零泄漏）与 `conformance.platform.raw_input`（100 次启停、与 SDL3 普通键盘/文本/IME 共存、Windows 45 ms 主线程卡顿期间独立线程捕获全部 24 条 `SendInput` 边沿及连发/`FOCUS_LOST` 位图清零）；
+  - 同步更新 `docs/architecture/08-threading.md` §1 并重生成 `docs/api/reference/`、`schemas/api.schema.json`、`SKILL.md`、`llms-full.txt`。
+
+---
+
 ## 2026-12-10 · Neon · T4-RFC-03：`RFC-0018`（精确输入时间戳与独立 Raw Input 通道，扩展 `RFC-0002`，分支 `neon/T4-RFC-03-precise-input-timestamps`，基于并指向 `main`）
 
 状态：`review`（已按 Claude 对 PR #134 的审查意见写入 OQ-1–OQ-3 定案、独立线程 `RIDEV_INPUTSINK` + `GetForegroundWindow()` 前景进程过滤降级方案及失焦清零/释放动作契约，状态转为 `Accepted` 并记入 `DECISIONS.md`，同步合入 `main`（含 `#130`）；待 Claude 核对后打 `merge-on-green`）。
