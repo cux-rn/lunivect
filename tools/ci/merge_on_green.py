@@ -44,6 +44,7 @@ LABEL = "merge-on-green"
 SELF_NAME = "Merge on green"   # name of the workflow and of its job (merge-on-green.yml)
 REQUIRED_WORKFLOWS = ("CI",)
 PASSED = {"success", "neutral", "skipped"}
+WORKFLOW_PERM_MARKER = "<!-- merge-on-green:workflow-permission -->"
 
 RUN_FIELDS = "{id, workflow_id, name, path, status, conclusion}"
 TRIGGER_FIELDS = "{id, workflow_id, name, path, status, conclusion, head_sha}"
@@ -112,6 +113,39 @@ def skip_reason(pr, sha, repo):
     if pr["head"] != sha:
         return f"head moved to {pr['head'][:12]}"
     return None
+
+
+def is_workflow_permission_error(message):
+    """True when GitHub refused the merge because GITHUB_TOKEN lacks `workflows` permission (KI-059)."""
+    low = message.lower()
+    return ("create or update workflow" in low
+            or "without `workflows` permission" in low
+            or "without workflows permission" in low)
+
+
+def notify_workflow_permission_error(repo, pr, sha):
+    """Leave a visible PR comment (once per commit) explaining how to finish merging (KI-059)."""
+    number = pr["number"]
+    base = pr["base"]
+    short_sha = sha[:12]
+    try:
+        existing = api_items(f"repos/{repo}/issues/{number}/comments?per_page=100", ".[] | {body}")
+        if any(WORKFLOW_PERM_MARKER in (c.get("body") or "") and short_sha in (c.get("body") or "")
+               for c in existing):
+            return
+        body = (
+            f"{WORKFLOW_PERM_MARKER}\n"
+            f"`merge-on-green` 无法自动合并提交 `{short_sha}`：本 PR 修改了 `.github/workflows/*` "
+            f"且合并提交会生成新的工作流文件变更，GitHub Actions 工作流令牌缺少 `workflows` 权限（KI-059）。\n\n"
+            f"请任选其一处理：\n"
+            f"1. **审查者手动合并**（推荐，核对头提交未变后执行）："
+            f"`gh pr merge {number} --repo {repo} --merge --match-head-commit {sha}`\n"
+            f"2. **先同步 `{base}`**：将 `{base}` 合并进本分支使工作流文件与 `{base}` 保持最新，等待 CI 通过后再合并。"
+        )
+        gh("pr", "comment", str(number), "--repo", repo, "--body", body)
+        print(f"PR #{number}: posted workflow-permission notice comment (KI-059)")
+    except RuntimeError as ce:
+        print(f"merge_on_green: PR #{number}: failed to post workflow-permission comment: {ce}", file=sys.stderr)
 
 
 def gh(*args):
@@ -187,6 +221,8 @@ def main(argv=None):
             print(f"PR #{number}: merged")
         except RuntimeError as e:
             print(f"merge_on_green: PR #{number}: {e}", file=sys.stderr)
+            if is_workflow_permission_error(str(e)):
+                notify_workflow_permission_error(repo, pr, sha)
             return 1
         try:
             if pr["head_repo"] == repo:
