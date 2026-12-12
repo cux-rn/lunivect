@@ -1,0 +1,7 @@
+[Events]
+// Standalone storyboard overlay
+Sprite,Overlay,Centre,"sb/overlay.png",320,240
+_F,0,0,500,0.2,0.9
+_MX,1,200,800,160,480
+_MY,2,200,800,120,360
+_R,0,0,1000,0,3.14159

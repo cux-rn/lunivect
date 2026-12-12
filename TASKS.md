@@ -118,7 +118,7 @@
 | T3-LAY-02 | Layout v1 语义、绑定字节码、`.lnvlb` 与 `layoutc` | LAY-01 | done（PR #118、#121，CI；KI-053 10k 行解析已降至 16.87 ms 并结项） |
 | T3-LAY-03 | Layout v1 运行时加载器、绑定 VM 与差量热重载 | LAY-02, UI-04 | done（PR #119，CI） |
 | T3-VAL-01 | `apps/player-demo` 与 Phase 3 基准套件（`T3-BENCH-03`） | AUD-02, MED-01, UI-04, LAY-03 | done（PR #120，CI）；`player-demo` 体验验收 `blocked (待负责人验收)` |
-| T3-AI-02 | `SKILL.md` v1 与 30 任务 AI 评测集 | LAY-03, AUD-02 | review（PR #122，已审查通过并打 `merge-on-green`，待 CI 自动合并） |
+| T3-AI-02 | `SKILL.md` v1 与 30 任务 AI 评测集 | LAY-03, AUD-02 | done（PR #122、#129，CI；外部付费多模型额度待负责人决定） |
 
 ### Phase 3 待负责人验收项
 
@@ -131,27 +131,27 @@
 
 ## Phase 4（Animation 时间线、Windows UIA、LSP、背景视频、Game2D、Lunivect Rhythm、Opus 迁移完成）
 
-> 规格与执行顺序见 `docs/tasks/phase4-taskbook.md`（v1.0 已审定，2026-12-10；`ROADMAP.md` 中关于 Phase 4 后是否插入 Phase 4S 1.0 稳定化的 R-01 仍为待定）。
+> 规格与执行顺序见 `docs/tasks/phase4-taskbook.md`（v1.0 已审定，2026-12-10；**R-01 已定案（PR #145）**：Phase 4 之后插入 Phase 4S 1.0 稳定化，Phase 4 主要开发完成后起草 `docs/tasks/phase4s-taskbook.md`）。
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
 | T4-POC-01 | PoC-8：精确输入时间戳与音游时间链路（Raw Input / HID） | — | done（PR #125，CI） |
 | T4-POC-02 | PoC-9：Media Foundation + D3D11 NV12 零拷贝硬解、软解回退、设备丢失恢复与 CI runner 能力探测 | — | done（PR #124，CI） |
-| T4-ADR-01 | 修订 `ADR-0008` 转 Accepted（Media 视频后端、软解回退/Linux 基线、CI 测试视频与跨图形 API 零拷贝矩阵） | T4-POC-02 | review (PR #127, Accepted 待核对打标) |
-| T4-ADR-02 | `ADR-0017`（LSP JSON-RPC、字幕/资源包与 Game2D 可选扩展依赖选型） | — | in progress (Neon, 2026-12-10) |
+| T4-ADR-01 | 修订 `ADR-0008` 转 Accepted（Media 视频后端、软解回退/Linux 基线、CI 测试视频与跨图形 API 零拷贝矩阵） | T4-POC-02 | done（PR #127，Accepted 2026-12-10） |
+| T4-ADR-02 | `ADR-0017`（LSP JSON-RPC、字幕/资源包与 Game2D 可选扩展依赖选型） | — | done（PR #133，Accepted 2026-12-10） |
 | T4-RFC-01 | `RFC-0016`：Animation 时间线（Storyboard）公共 API | — | done（PR #126，Accepted 2026-12-10） |
-| T4-RFC-02 | `RFC-0017`：无障碍平台桥与语义树增补 | — | in progress (Neon, 2026-12-10) |
-| T4-RFC-03 | `RFC-0018`：精确输入时间戳与 Raw Input 通道 | T4-POC-01 | in progress (Neon, 2026-12-10) |
-| T4-RFC-04 | `RFC-0019`：Media 视频解码、`LnvMediaPlayer`、字幕与 `VideoView` 公共 API | T4-ADR-01 | in progress (Neon, 2026-12-10) |
-| T4-RFC-05 | `RFC-0020`：Game2D 核心模块公共 API 与 `specs/lnvpak-format.md` | T4-ADR-02, T4-RFC-03 | in progress (Neon, 2026-12-10) |
-| T4-ANIM-02 | Animation 时间线（Storyboard 多轨道编排与标记事件） | T4-RFC-01 | in progress (Neon, 2026-12-10) |
+| T4-RFC-02 | `RFC-0017`：无障碍平台桥与语义树增补 | — | done（PR #128，Accepted 2026-12-10） |
+| T4-RFC-03 | `RFC-0018`：精确输入时间戳与 Raw Input 通道 | T4-POC-01 | done（PR #134，Accepted 2026-12-10） |
+| T4-RFC-04 | `RFC-0019`：Media 视频解码、`LnvMediaPlayer`、字幕与 `VideoView` 公共 API | T4-ADR-01 | done（PR #135，Accepted 2026-12-10） |
+| T4-RFC-05 | `RFC-0020`：Game2D 核心模块公共 API 与 `specs/lnvpak-format.md` | T4-ADR-02, T4-RFC-03 | done（PR #137，Accepted 2026-12-10；#146 `seek`/`map`/`const` 修订已通过待合并） |
+| T4-ANIM-02 | Animation 时间线（Storyboard 多轨道编排与标记事件） | T4-RFC-01 | done（PR #132，CI） |
 | T4-A11Y-01 | Windows 无障碍桥（UI Automation Provider）与语义树完善 | T4-RFC-02 | implemented (PR 1 #150 + PR 2 #152 已合入；PR 3 Windows UIA 全控件模式/文本单位/150% DPI/客户端自动化待审；NVDA 人工听读待负责人) |
-| T4-LSP-01 | Layout v1 语言服务器 `lnvl-ls`（LSP） | T4-ADR-02 | implemented (untested on Linux/macOS; PR #139 + PR 2/2 待合并；`B-LSP-INC` ≤ 20 ms 归 `T4-BENCH-04`) |
-| T4-PLAT-04 | 独立 Raw Input / HID 精确输入时间戳后端 | T4-POC-01, T4-RFC-03 | in progress (Neon, 2026-12-10) |
+| T4-LSP-01 | Layout v1 语言服务器 `lnvl-ls`（LSP） | T4-ADR-02 | done（PR #139、#141，CI；`B-LSP-INC` ≤ 20 ms 归 `T4-BENCH-04`） |
+| T4-PLAT-04 | 独立 Raw Input / HID 精确输入时间戳后端 | T4-POC-01, T4-RFC-03 | review（PR #138，已通过待合并） |
 | T4-MED-02 | Windows 视频解码（MF + D3D11 零拷贝/软解回退）与 `LnvMediaPlayer` 核心 | T4-ADR-01, T4-RFC-04 | implemented (untested on Linux/macOS/Android; PR 1 #153 已合入 + PR 2 #154 + PR 3 `LnvMediaPlayer` 待审) |
 | T4-MED-03 | 字幕解析（SRT/WebVTT）与 `VideoView` 控件 | T4-MED-02 | implemented (untested on Linux/macOS/Android; PR 1 #157 SRT/WebVTT + PR 2 `VideoView`/`media_ui.h`/Golden 待审) |
 | T4-MED-04 | macOS、Android 与 Linux 视频解码路径 | T4-MED-02 | in progress (Neon, 2026-12-10; Android/macOS 真机硬件解码 `manual`) |
-| T4-G2D-01 | Game2D 核心模块（固定步长、输入映射、Sprite、Camera2D、TileMap、粒子、碰撞、`.lnvpak`） | T4-ADR-02, T4-RFC-05, T4-RFC-03 | in progress (Neon, 2026-12-10; PR 1: Core `lnv_crc32c`) |
+| T4-G2D-01 | Game2D 核心模块（固定步长、输入映射、Sprite、Camera2D、TileMap、粒子、碰撞、`.lnvpak`） | T4-ADR-02, T4-RFC-05, T4-RFC-03 | in progress（Neon, 2026-12-10；PR 1–3 #143/#147/#148 已合并，PR 4/4 #149 待审） |
 | T4-VAL-02 | Lunivect Rhythm 原创 4K 下落式音游验证应用与谱面编辑器 | T4-G2D-01, T4-ANIM-02, T4-PLAT-04 | implemented (CI 自动化就绪；240 Hz 实机/1h 游玩/外测校准 blocked (待负责人实机验收)) |
-| T4-VAL-03 | Opus 迁移收尾（背景视频、Storyboard、osu! 只读导入与 72h 长稳） | T4-MED-02, T4-MED-03, T4-MED-04, T4-ANIM-02, T4-A11Y-01 | not started |
+| T4-VAL-03 | Opus 迁移收尾（背景视频、Storyboard、osu! 只读导入与 72h 长稳） | T4-MED-02, T4-MED-03, T4-MED-04, T4-ANIM-02, T4-A11Y-01 | implemented (untested on Linux/macOS; 仓库内背景视频/Storyboard/osu! 只读导入/fuzz/10k 帧长稳就绪；72h 实机长稳与外部 Opus 仓库迁移 blocked (待负责人验收/决定)) |
 | T4-BENCH-04 | Phase 4 性能与长稳基准套件（`B-LSP-INC`/`B-G2D-RHYTHM`/`B-MEDIA-VIDEO`） | T4-LSP-01, T4-MED-02, T4-VAL-02 | implemented (untested on Linux/macOS; Release 报告待审；硬件真机/72h 长稳待负责人) |
