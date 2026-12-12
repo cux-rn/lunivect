@@ -768,6 +768,59 @@ static void test_media_video_mp4_short_read_alloc_size(void)
     }
 }
 
+/* Regression (KI-064): with a fixed sample size, stsz can declare 524,288 samples in 20 bytes. The sample
+ * table used to be preallocated from that count (tens of MiB per track, kept for the source's lifetime)
+ * even though stsc/stco map only one sample. Allocation must follow the samples the chunks can produce. */
+static void test_media_video_mp4_declared_count_not_preallocated(void)
+{
+    uint8_t mp4[512];
+    uint8_t *p = mp4;
+    uint8_t *moov, *trak, *mdia, *minf, *stbl;
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvAllocStats st;
+
+    memset(mp4, 0, sizeof(mp4));
+    wr_u32be_(p, 20u); memcpy(p + 4, "ftypisom", 8); memcpy(p + 16, "isom", 4); p += 20u;
+    moov = p; memcpy(p + 4, "moov", 4); p += 8u;
+    trak = p; memcpy(p + 4, "trak", 4); p += 8u;
+    mdia = p; memcpy(p + 4, "mdia", 4); p += 8u;
+    wr_u32be_(p, 32u); memcpy(p + 4, "hdlr", 4); memcpy(p + 16, "vide", 4); p += 32u;
+    minf = p; memcpy(p + 4, "minf", 4); p += 8u;
+    stbl = p; memcpy(p + 4, "stbl", 4); p += 8u;
+    /* stsd with one 16x16 av01 visual sample entry (8-byte header + 78-byte VisualSampleEntry) */
+    wr_u32be_(p, 16u + 86u); memcpy(p + 4, "stsd", 4); wr_u32be_(p + 12, 1u); p += 16u;
+    wr_u32be_(p, 86u); memcpy(p + 4, "av01", 4);
+    p[8 + 24] = 0u; p[8 + 25] = 16u; p[8 + 26] = 0u; p[8 + 27] = 16u;
+    p += 86u;
+    /* stsz: fixed size 1, 524,288 samples declared */
+    wr_u32be_(p, 20u); memcpy(p + 4, "stsz", 4); wr_u32be_(p + 12, 1u); wr_u32be_(p + 16, 524288u); p += 20u;
+    /* stsc: one entry, 1 sample per chunk */
+    wr_u32be_(p, 28u); memcpy(p + 4, "stsc", 4); wr_u32be_(p + 12, 1u);
+    wr_u32be_(p + 16, 1u); wr_u32be_(p + 20, 1u); wr_u32be_(p + 24, 1u); p += 28u;
+    /* stco: one chunk at offset 0 */
+    wr_u32be_(p, 20u); memcpy(p + 4, "stco", 4); wr_u32be_(p + 12, 1u); wr_u32be_(p + 16, 0u); p += 20u;
+    wr_u32be_(stbl, (uint32_t)(p - stbl));
+    wr_u32be_(minf, (uint32_t)(p - minf));
+    wr_u32be_(mdia, (uint32_t)(p - mdia));
+    wr_u32be_(trak, (uint32_t)(p - trak));
+    wr_u32be_(moov, (uint32_t)(p - moov));
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_CHECK_OK(lnv_media_source_open_memory(ctx, mp4, (size_t)(p - mp4), NULL, &src));
+    lnv_tracking_allocator_stats(&tracker, &st);
+    LNV_CHECK(st.peak_bytes < (uint64_t)(4u * 1024u * 1024u));
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tracker, &st);
+    LNV_CHECK_EQ_INT(st.live_bytes, (uint64_t)0);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
 /* ---- 4. Windows MF + D3D11 non-MT fallback & Debug-Layer + ASan 1000-frame concurrent test -- */
 
 #if defined(_WIN32) && defined(LNV_HAS_RENDER2D)
@@ -1535,6 +1588,7 @@ LNV_TEST_SUITE(media_video) = {
     {"media.video.dav1d_and_render", test_media_video_dav1d_and_render},
     {"media.video.untrusted_limits", test_media_video_untrusted_limits},
     {"media.video.mp4_short_read_alloc_size", test_media_video_mp4_short_read_alloc_size},
+    {"media.video.mp4_declared_count_not_preallocated", test_media_video_mp4_declared_count_not_preallocated},
     {"media.video.ivf_max_pts_no_overflow", test_media_video_ivf_max_pts_no_overflow},
     {"media.video.dav1d_frame_size_limit", test_media_video_dav1d_frame_size_limit},
     {"media.video.ffmpeg_probe_and_fallback", test_media_video_ffmpeg_probe_and_fallback},

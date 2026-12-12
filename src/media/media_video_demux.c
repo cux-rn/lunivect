@@ -670,6 +670,21 @@ static LnvResult mp4_parse_stbl_(const LnvAllocator *alloc, LnvMediaReader_ *r, 
     return LNV_OK;
 }
 
+/* Number of samples the chunk table can actually produce, capped at `declared`. With a fixed sample size
+ * stsz can declare up to LNV_VID_MAX_SAMPLES in 20 bytes, so the declared count alone must not size the
+ * table (KI-064). O(chunk_count + stsc_count). */
+static uint32_t mp4_mappable_samples_(const Mp4TrackBuild_ *tb, uint32_t declared)
+{
+    uint64_t total = 0u;
+    uint32_t c, si = 0u;
+    for (c = 0u; c < tb->chunk_count && total < declared; ++c) {
+        uint32_t chunk_num_1 = c + 1u;
+        while (si + 1u < tb->stsc_count && tb->stsc[si + 1u].first_chunk <= chunk_num_1) si++;
+        total += tb->stsc[si].samples_per_chunk;
+    }
+    return total < (uint64_t)declared ? (uint32_t)total : declared;
+}
+
 static LnvResult mp4_build_video_samples_(LnvContext *ctx, const LnvAllocator *alloc, int64_t file_size,
                                           const Mp4TrackBuild_ *tb, LnvMediaVideoSampleTable_ *out_tbl)
 {
@@ -684,6 +699,8 @@ static LnvResult mp4_build_video_samples_(LnvContext *ctx, const LnvAllocator *a
     int64_t ts = (int64_t)(tb->timescale != 0u ? tb->timescale : 1000u);
 
     if (n == 0u || tb->chunk_count == 0u || tb->stsc_count == 0u) return LNV_ERR_INVALID_DATA;
+    n = mp4_mappable_samples_(tb, n);
+    if (n == 0u) return LNV_ERR_INVALID_DATA;
 
     out_tbl->samples = (LnvMediaVideoSample_ *)lnv_alloc(alloc, (size_t)n * sizeof(LnvMediaVideoSample_),
                                                          LNV_ALIGNOF(LnvMediaVideoSample_));
