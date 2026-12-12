@@ -1028,7 +1028,8 @@ if(TARGET lunivect_rhythm_core AND TARGET Lunivect::Platform AND NOT ANDROID)
         app.rhythm.refresh_rate_position_invariance
         app.rhythm.offline_timestamp_judgment_p99
         app.rhythm.autoplay_and_zero_underruns
-        app.rhythm.calibration_and_editor_roundtrip)
+        app.rhythm.calibration_and_editor_roundtrip
+        app.rhythm.failed_chart_load_keeps_session_consistent)
     set_tests_properties(app.rhythm.functional PROPERTIES TIMEOUT 180 LABELS "unit")
     foreach(_rbackend d3d11 vulkan metal)
         string(TOUPPER ${_rbackend} _rupper)

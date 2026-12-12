@@ -1674,6 +1674,25 @@ LnvResult rhythm_session_restart(RhythmSession *s, int64_t start_ns)
     return LNV_OK;
 }
 
+/* Replace the session's chart with an already validated one (takes ownership of *incoming). On failure
+ * the previous chart stays in place: runtime arrays only ever grow, so they still cover it. */
+static LnvResult rhythm_session_adopt_chart_(RhythmSession *s, RhythmChart *incoming)
+{
+    RhythmChart old = s->chart;
+    LnvResult r;
+    s->chart = *incoming;
+    memset(incoming, 0, sizeof(*incoming));
+    r = rhythm_session_restart(s, 0);
+    if (r != LNV_OK) {
+        RhythmChart failed = s->chart;
+        s->chart = old;
+        rhythm_chart_destroy(&failed);
+        return r;
+    }
+    rhythm_chart_destroy(&old);
+    return LNV_OK;
+}
+
 LnvResult rhythm_session_load_track(RhythmSession *s, uint32_t track_index)
 {
     RhythmChart c;
@@ -1681,21 +1700,26 @@ LnvResult rhythm_session_load_track(RhythmSession *s, uint32_t track_index)
     if (s == NULL || track_index >= rhythm_builtin_track_count()) return LNV_ERR_INVALID_ARGUMENT;
     r = rhythm_chart_init_builtin(&c, track_index);
     if (r != LNV_OK) return r;
-    s->cfg.track_index = track_index;
-    rhythm_chart_destroy(&s->chart);
-    s->chart = c;
-    return rhythm_session_restart(s, 0);
+    r = rhythm_session_adopt_chart_(s, &c);
+    if (r == LNV_OK) s->cfg.track_index = track_index;
+    return r;
 }
 
 LnvResult rhythm_session_load_chart(RhythmSession *s, const RhythmChart *chart)
 {
+    RhythmChart tmp;
     LnvResult r;
     if (s == NULL || chart == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    r = rhythm_chart_copy(&s->chart, chart);
-    if (r != LNV_OK) return r;
-    r = rhythm_chart_compile_times(&s->chart);
-    if (r != LNV_OK) return r;
-    return rhythm_session_restart(s, 0);
+    /* Validate on a copy first: overwriting s->chart before compile_times succeeded left a chart larger
+     * than the runtime arrays when validation failed. */
+    memset(&tmp, 0, sizeof(tmp));
+    r = rhythm_chart_copy(&tmp, chart);
+    if (r == LNV_OK) r = rhythm_chart_compile_times(&tmp);
+    if (r != LNV_OK) {
+        rhythm_chart_destroy(&tmp);
+        return r;
+    }
+    return rhythm_session_adopt_chart_(s, &tmp);
 }
 
 LnvResult rhythm_session_feed_audio(RhythmSession *s)

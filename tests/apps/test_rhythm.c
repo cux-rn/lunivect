@@ -654,7 +654,51 @@ static void test_rhythm_golden_vulkan(void) { run_rhythm_golden_suite_(LNV_GPU_B
 static void test_rhythm_golden_metal(void)  { run_rhythm_golden_suite_(LNV_GPU_BACKEND_METAL); }
 #endif
 
+/* Regression: rhythm_session_load_chart used to overwrite s->chart before validating it. When validation
+ * failed, the session kept the larger new chart while its per-note runtime arrays still had the old size,
+ * so the next update read and wrote past them. A failed load must leave the previous chart in place. */
+static void test_failed_chart_load_keeps_session_consistent(void)
+{
+    LnvContext *ctx = NULL;
+    RhythmSessionConfig cfg = rhythm_session_config_default();
+    RhythmChart small, big;
+    RhythmSession s;
+    const char *small_txt = "LNVCHART 1\nbpm=0,120\ntap=0,1.0\n";
+    const char *big_txt = "LNVCHART 1\nbpm=0,120\n"
+                          "tap=0,1.0\ntap=1,2.0\ntap=2,3.0\ntap=3,4.0\ntap=0,5.0\n"
+                          "tap=1,6.0\ntap=2,7.0\ntap=3,8.0\ntap=0,9.0\ntap=1,10.0\n";
+    LnvResult r;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    memset(&small, 0, sizeof(small));
+    memset(&big, 0, sizeof(big));
+    LNV_REQUIRE(rhythm_chart_parse(small_txt, strlen(small_txt), &small) == LNV_OK);
+    LNV_REQUIRE(rhythm_chart_parse(big_txt, strlen(big_txt), &big) == LNV_OK);
+    LNV_REQUIRE(big.note_count == 10u);
+    /* Push the last note past the 1-hour cap so rhythm_chart_compile_times rejects the chart. */
+    big.notes[9].beat = 1.0e7;
+    big.notes[9].end_beat = 1.0e7;
+
+    cfg.offline_audio = true;
+    LNV_REQUIRE(rhythm_session_init(ctx, NULL, &cfg, &small, &s) == LNV_OK);
+    LNV_REQUIRE(s.chart.note_count == 1u);
+
+    r = rhythm_session_load_chart(&s, &big);
+    LNV_CHECK(r != LNV_OK);
+    LNV_CHECK_EQ_U64(s.chart.note_count, 1u);
+    LNV_CHECK(s.note_rt_cap >= s.chart.note_count);
+    /* Must not touch memory past note_rt (ASan catches it if the old bug returns). */
+    LNV_CHECK_OK(rhythm_session_update(&s, 500 * LNV_NS_PER_MS, 500 * LNV_NS_PER_MS));
+    LNV_CHECK_OK(rhythm_session_update(&s, 1500 * LNV_NS_PER_MS, 1500 * LNV_NS_PER_MS));
+
+    rhythm_session_destroy(&s);
+    rhythm_chart_destroy(&big);
+    rhythm_chart_destroy(&small);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(rhythm_all) = {
+    { "app.rhythm.failed_chart_load_keeps_session_consistent", test_failed_chart_load_keeps_session_consistent },
     { "app.rhythm.refresh_rate_position_invariance", test_refresh_rate_position_invariance },
     { "app.rhythm.offline_timestamp_judgment_p99",   test_offline_timestamp_judgment_p99 },
     { "app.rhythm.autoplay_and_zero_underruns",      test_autoplay_and_zero_underruns },

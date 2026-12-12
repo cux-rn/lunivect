@@ -602,18 +602,22 @@ static void sub_cb_handle_tag_(LnvSubCueBuilder_ *cb, const char *inner, size_t 
 static void sub_parse_cue_body_(const char *body, size_t body_len, LnvSubCueBuilder_ *cb)
 {
     size_t i = 0u;
+    /* Once a "{\" scan reaches the end of the line without a '}', no later "{\" before that point can
+     * close either; skip rescanning so many unclosed "{\" stay linear instead of O(N^2). */
+    size_t no_close_until = 0u;
     memset(cb, 0, sizeof(*cb));
 
     while (i < body_len) {
         char c = body[i];
         /* Strip SSA/ASS override tags like {\an8} or {\pos(x,y)}. */
-        if (c == '{' && i + 1u < body_len && body[i + 1u] == '\\') {
+        if (c == '{' && i + 1u < body_len && body[i + 1u] == '\\' && i >= no_close_until) {
             size_t close = i + 2u;
             while (close < body_len && body[close] != '}' && body[close] != '\n') close++;
             if (close < body_len && body[close] == '}') {
                 i = close + 1u;
                 continue;
             }
+            no_close_until = close;
         }
         /* Parse or strip angle-bracket tags <...>. */
         if (c == '<') {

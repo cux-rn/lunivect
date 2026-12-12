@@ -269,6 +269,40 @@ static void test_media_subtitle_limits_and_truncation(void)
     lnv_context_destroy(ctx);
 }
 
+/* Regression: a cue line with many "{\" and no closing '}' used to rescan to the end of the line for every
+ * "{\" (O(N^2)); 256 KiB took seconds. The scan must stay linear. */
+static void test_media_subtitle_unclosed_override_tags_linear(void)
+{
+    LnvContext *ctx = NULL;
+    LnvMediaSubtitleTrack *tr = NULL;
+    const char *head = "1\n00:00:00,000 --> 00:00:01,000\n";
+    size_t head_len = strlen(head);
+    size_t pairs = 128u * 1024u; /* 256 KiB of "{\" */
+    size_t len = head_len + pairs * 2u + 1u;
+    char *buf = (char *)malloc(len);
+    size_t i;
+    int64_t t0;
+    int64_t elapsed;
+
+    LNV_REQUIRE(buf != NULL);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    memcpy(buf, head, head_len);
+    for (i = 0u; i < pairs; ++i) {
+        buf[head_len + i * 2u] = '{';
+        buf[head_len + i * 2u + 1u] = '\\';
+    }
+    buf[len - 1u] = '\n';
+
+    t0 = lnv_time_now_ns();
+    LNV_CHECK_OK(lnv_media_subtitle_open_memory(ctx, buf, len, LNV_MEDIA_SUBTITLE_SRT, &tr));
+    elapsed = lnv_time_now_ns() - t0;
+    LNV_CHECK(elapsed < 1000 * LNV_NS_PER_MS);
+
+    lnv_media_subtitle_destroy(tr);
+    lnv_context_destroy(ctx);
+    free(buf);
+}
+
 static void test_media_subtitle_query_zero_alloc_and_player_binding(void)
 {
     /* Unsorted overlapping cues to verify start-sorting, prefix_max_end_ns pruning, [start, end) half-open
@@ -555,6 +589,7 @@ LNV_TEST_SUITE(media_subtitle) = {
     {"media.subtitle.srt_tags_entities_utf8", test_media_subtitle_srt_tags_entities_utf8},
     {"media.subtitle.webvtt_blocks_settings_and_colors", test_media_subtitle_webvtt_blocks_settings_and_colors},
     {"media.subtitle.limits_and_truncation", test_media_subtitle_limits_and_truncation},
+    {"media.subtitle.unclosed_override_tags_linear", test_media_subtitle_unclosed_override_tags_linear},
     {"media.subtitle.query_zero_alloc_and_player_binding", test_media_subtitle_query_zero_alloc_and_player_binding},
     {"media.subtitle.open_fs", test_media_subtitle_open_fs},
 #if defined(LNV_HAS_UI)
