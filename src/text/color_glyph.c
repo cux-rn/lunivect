@@ -141,14 +141,19 @@ static bool cg_affine_invert(CgAffine_ m, CgAffine_ *out)
 {
     double det = (double)m.xx * (double)m.yy - (double)m.xy * (double)m.yx;
     double inv_det;
-    if (fabs(det) < 1e-12) return false;
+    if (!isfinite(det) || fabs(det) < 1e-12) return false;
     inv_det = 1.0 / det;
+    if (!isfinite(inv_det)) return false;
     out->xx = (float)((double)m.yy * inv_det);
     out->xy = (float)(-(double)m.xy * inv_det);
     out->yx = (float)(-(double)m.yx * inv_det);
     out->yy = (float)((double)m.xx * inv_det);
     out->dx = (float)(-((double)out->xx * (double)m.dx + (double)out->xy * (double)m.dy));
     out->dy = (float)(-((double)out->yx * (double)m.dx + (double)out->yy * (double)m.dy));
+    if (!isfinite(out->xx) || !isfinite(out->xy) || !isfinite(out->yx) || !isfinite(out->yy) ||
+        !isfinite(out->dx) || !isfinite(out->dy)) {
+        return false;
+    }
     return true;
 }
 
@@ -788,6 +793,9 @@ static LnvResult cg_bbox_include_outline(CgCtx_ *ctx, uint32_t glyph_id, CgAffin
         float y = (float)ol->points[i].y;
         float tx = m.xx * x + m.xy * y + m.dx;
         float ty = m.yx * x + m.yy * y + m.dy;
+        if (!isfinite(tx) || !isfinite(ty) || fabsf(tx) > 1e8f || fabsf(ty) > 1e8f) {
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
         if (!bbox->valid) {
             bbox->valid = true;
             bbox->min_x = bbox->max_x = tx;
@@ -1775,25 +1783,39 @@ static LnvResult cg_rasterize_colrv1(LnvTextEngine *engine, FT_Face ft_face, uin
     if (FT_Get_Color_Glyph_ClipBox(ft_face, (FT_UInt)glyph, &clip)) {
         FT_Vector pts[4];
         int i;
-        float fx0 = 1e30f, fy0 = 1e30f, fx1 = -1e30f, fy1 = -1e30f;
+        double fx0 = 1e30, fy0 = 1e30, fx1 = -1e30, fy1 = -1e30;
+        double dmin_x, dmin_y, dmax_x, dmax_y;
         pts[0] = clip.bottom_left;
         pts[1] = clip.top_left;
         pts[2] = clip.top_right;
         pts[3] = clip.bottom_right;
         for (i = 0; i < 4; ++i) {
-            float x = (float)pts[i].x * (1.0f / 64.0f);
-            float y = (float)pts[i].y * (1.0f / 64.0f);
+            double x = (double)pts[i].x * (1.0 / 64.0);
+            double y = (double)pts[i].y * (1.0 / 64.0);
             if (x < fx0) fx0 = x;
             if (x > fx1) fx1 = x;
             if (y < fy0) fy0 = y;
             if (y > fy1) fy1 = y;
         }
-        min_x = (int32_t)floorf(fx0);
-        min_y = (int32_t)floorf(fy0);
-        max_x = (int32_t)ceilf(fx1);
-        max_y = (int32_t)ceilf(fy1);
+        dmin_x = floor(fx0);
+        dmin_y = floor(fy0);
+        dmax_x = ceil(fx1);
+        dmax_y = ceil(fy1);
+        if (!isfinite(dmin_x) || !isfinite(dmin_y) || !isfinite(dmax_x) || !isfinite(dmax_y) ||
+            dmin_x < (double)INT32_MIN || dmax_x > (double)INT32_MAX ||
+            dmin_y < (double)INT32_MIN || dmax_y > (double)INT32_MAX ||
+            (dmax_x - dmin_x) > (double)CG_MAX_CANVAS_DIM ||
+            (dmax_y - dmin_y) > (double)CG_MAX_CANVAS_DIM) {
+            cg_record_stats(&ctx);
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
+        min_x = (int32_t)dmin_x;
+        min_y = (int32_t)dmin_y;
+        max_x = (int32_t)dmax_x;
+        max_y = (int32_t)dmax_y;
     } else {
         CgBbox_ bb;
+        double dmin_x, dmin_y, dmax_x, dmax_y;
         memset(&bb, 0, sizeof(bb));
         res = cg_collect_bbox(&ctx, root, cg_affine_identity(), 0u, &bb);
         if (res != LNV_OK) {
@@ -1805,10 +1827,22 @@ static LnvResult cg_rasterize_colrv1(LnvTextEngine *engine, FT_Face ft_face, uin
             out_bitmap->format = LNV_GLYPH_BITMAP_RGBA8_PREMUL;
             return LNV_OK;
         }
-        min_x = (int32_t)floorf(bb.min_x);
-        min_y = (int32_t)floorf(bb.min_y);
-        max_x = (int32_t)ceilf(bb.max_x);
-        max_y = (int32_t)ceilf(bb.max_y);
+        dmin_x = floor((double)bb.min_x);
+        dmin_y = floor((double)bb.min_y);
+        dmax_x = ceil((double)bb.max_x);
+        dmax_y = ceil((double)bb.max_y);
+        if (!isfinite(dmin_x) || !isfinite(dmin_y) || !isfinite(dmax_x) || !isfinite(dmax_y) ||
+            dmin_x < (double)INT32_MIN || dmax_x > (double)INT32_MAX ||
+            dmin_y < (double)INT32_MIN || dmax_y > (double)INT32_MAX ||
+            (dmax_x - dmin_x) > (double)CG_MAX_CANVAS_DIM ||
+            (dmax_y - dmin_y) > (double)CG_MAX_CANVAS_DIM) {
+            cg_record_stats(&ctx);
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
+        min_x = (int32_t)dmin_x;
+        min_y = (int32_t)dmin_y;
+        max_x = (int32_t)dmax_x;
+        max_y = (int32_t)dmax_y;
         /* Reset visit counter & stacks for the render pass. */
         ctx.paints_visited = 0u;
         ctx.paint_depth = 0u;

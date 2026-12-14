@@ -134,9 +134,9 @@ LNV_API LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFon
 
 Create an immutable font collection. Application sources in `desc->sources` are validated
 immediately (rejecting corrupt or oversized fonts); system fonts are parsed lazily on first use.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_IO, LNV_ERR_INVALID_DATA (not a font, or a table
-        FreeType or HarfBuzz rejects), LNV_ERR_LIMIT_EXCEEDED (above LNV_TEXT_MAX_FONT_BYTES),
-        LNV_ERR_OUT_OF_MEMORY.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_IO,
+        LNV_ERR_INVALID_DATA (not a font, or a table FreeType or HarfBuzz rejects),
+        LNV_ERR_LIMIT_EXCEEDED (above LNV_TEXT_MAX_FONT_BYTES), LNV_ERR_OUT_OF_MEMORY.
 @ownership Starts with one reference; release with lnv_font_collection_release.
 @thread owner thread of the engine
 @stability stable

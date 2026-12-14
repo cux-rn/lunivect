@@ -1334,4 +1334,70 @@ static inline uint8_t *lnv_build_synth_emoji_pres_ttf(const char *family, bool m
     return ttf;
 }
 
+/*
+ * Build a minimal COLRv1 font WITHOUT a ClipBox whose GID 1 ('A') nests 4 PaintTransform
+ * nodes each scaling by (1000, 1000) -> 10^12 scaling over the base contour, overflowing
+ * int32_t / float bounds if unchecked (T5-QA-01 09-text #3).
+ */
+static inline uint8_t *lnv_build_synth_colrv1_overflow_ttf(const char *family, size_t *out_size)
+{
+    static const uint8_t pal0[1][4] = {{230u, 50u, 50u, 255u}};
+    TcfCmapPair_ pair = {(uint32_t)'A', 1u};
+    TcfBaseTables_ bt;
+    TcfBuf_ cpal = {0}, colr = {0};
+    TcfTable_ tbls[12];
+    size_t bgl_off, bgl_patch;
+    uint32_t i;
+    uint8_t *ttf;
+
+    tcf_build_base(family != NULL ? family : "OverflowV1", 2u, &pair, 1u, true, &bt);
+    tcf_build_cpal(pal0, NULL, 1u, &cpal);
+
+    /* COLR v1 header (34B), clipListOffset = 0 (no ClipBox) */
+    tcf_u16(&colr, 1u);
+    tcf_u16(&colr, 0u); tcf_u32(&colr, 0u); tcf_u32(&colr, 0u); tcf_u16(&colr, 0u);
+    tcf_u32(&colr, 0u); /* [14] baseGlyphListOffset */
+    tcf_u32(&colr, 0u); /* [18] layerListOffset */
+    tcf_u32(&colr, 0u); /* [22] clipListOffset = 0 (absent) */
+    tcf_u32(&colr, 0u); tcf_u32(&colr, 0u);
+
+    bgl_off = colr.len;
+    tcf_patch_u32(&colr, 14u, (uint32_t)bgl_off);
+    tcf_u32(&colr, 1u);
+    tcf_u16(&colr, 1u);
+    bgl_patch = colr.len;
+    tcf_u32(&colr, 0u);
+
+    tcf_patch_u32(&colr, bgl_patch, (uint32_t)(colr.len - bgl_off));
+    /* 4 nested PaintTransform (format 12, 7B + 24B Affine2x3 = 31B each) scaling by 1000x per level */
+    for (i = 0u; i < 4u; ++i) {
+        tcf_u8(&colr, 12u); tcf_u24(&colr, 31u); tcf_u24(&colr, 7u);
+        tcf_i32(&colr, tcf_fixed(1000.0)); tcf_i32(&colr, 0);
+        tcf_i32(&colr, 0); tcf_i32(&colr, tcf_fixed(1000.0));
+        tcf_i32(&colr, 0); tcf_i32(&colr, 0);
+    }
+    /* Leaf: PaintGlyph (format 10, 6B) -> PaintSolid (format 2, 5B) */
+    tcf_u8(&colr, 10u); tcf_u24(&colr, 6u); tcf_u16(&colr, 1u);
+    tcf_u8(&colr, 2u);  tcf_u16(&colr, 0u); tcf_i16(&colr, tcf_f2dot14(1.0));
+
+    memcpy(tbls[0].tag, "COLR", 4u); tbls[0].data = colr.data; tbls[0].len = colr.len;
+    memcpy(tbls[1].tag, "CPAL", 4u); tbls[1].data = cpal.data; tbls[1].len = cpal.len;
+    memcpy(tbls[2].tag, "OS/2", 4u); tbls[2].data = bt.os2.data; tbls[2].len = bt.os2.len;
+    memcpy(tbls[3].tag, "cmap", 4u); tbls[3].data = bt.cmap.data; tbls[3].len = bt.cmap.len;
+    memcpy(tbls[4].tag, "glyf", 4u); tbls[4].data = bt.glyf.data; tbls[4].len = bt.glyf.len;
+    memcpy(tbls[5].tag, "head", 4u); tbls[5].data = bt.head.data; tbls[5].len = bt.head.len;
+    memcpy(tbls[6].tag, "hhea", 4u); tbls[6].data = bt.hhea.data; tbls[6].len = bt.hhea.len;
+    memcpy(tbls[7].tag, "hmtx", 4u); tbls[7].data = bt.hmtx.data; tbls[7].len = bt.hmtx.len;
+    memcpy(tbls[8].tag, "loca", 4u); tbls[8].data = bt.loca.data; tbls[8].len = bt.loca.len;
+    memcpy(tbls[9].tag, "maxp", 4u); tbls[9].data = bt.maxp.data; tbls[9].len = bt.maxp.len;
+    memcpy(tbls[10].tag, "name", 4u); tbls[10].data = bt.name.data; tbls[10].len = bt.name.len;
+    memcpy(tbls[11].tag, "post", 4u); tbls[11].data = bt.post.data; tbls[11].len = bt.post.len;
+
+    ttf = tcf_assemble_sfnt(tbls, 12u, out_size);
+    tcf_buf_free(&colr);
+    tcf_buf_free(&cpal);
+    tcf_base_free(&bt);
+    return ttf;
+}
+
 #endif /* LNV_TEST_COLOR_FONTS_H */

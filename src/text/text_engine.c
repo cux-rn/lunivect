@@ -565,6 +565,7 @@ LnvResult lnv_text_face_create_(LnvTextEngine *engine, LnvTextBlob_ *blob, uint3
     if (face->is_variable && vars != NULL && var_count > 0u) {
         uint32_t i;
         for (i = 0u; i < var_count; ++i) {
+            if (!isfinite(vars[i].value)) continue;
             if (vars[i].tag == LNV_FONT_TAG('w', 'g', 'h', 't')) {
                 float w = vars[i].value;
                 if (w < 1.0f) w = 1.0f;
@@ -684,7 +685,8 @@ static LnvResult engine_init_fallback_cache(LnvTextEngine *e, uint32_t max_entri
     uint32_t i;
 
     if (max_entries < 16u) max_entries = 16u;
-    while (bcap < max_entries * 2u && bcap < (1u << 24)) bcap <<= 1u;
+    if (max_entries > (1u << 18)) max_entries = (1u << 18);
+    while ((uint64_t)bcap < (uint64_t)max_entries * 2ull) bcap <<= 1u;
 
     if (lnv_mul_overflow_size((size_t)max_entries, sizeof(LnvTextFallbackNode_), &nbytes) ||
         lnv_mul_overflow_size((size_t)bcap, sizeof(uint32_t), &bbytes)) {
@@ -695,6 +697,14 @@ static LnvResult engine_init_fallback_cache(LnvTextEngine *e, uint32_t max_entri
                                                                LNV_TEXT_ALIGNOF(LnvTextFallbackNode_));
     e->fb_buckets = (uint32_t *)lnv_alloc(e->alloc, bbytes, LNV_TEXT_ALIGNOF(uint32_t));
     if (e->fb_nodes == NULL || e->fb_buckets == NULL) {
+        if (e->fb_nodes != NULL) {
+            lnv_free(e->alloc, e->fb_nodes, nbytes, LNV_TEXT_ALIGNOF(LnvTextFallbackNode_));
+            e->fb_nodes = NULL;
+        }
+        if (e->fb_buckets != NULL) {
+            lnv_free(e->alloc, e->fb_buckets, bbytes, LNV_TEXT_ALIGNOF(uint32_t));
+            e->fb_buckets = NULL;
+        }
         return LNV_ERR_OUT_OF_MEMORY;
     }
     for (i = 0u; i < bcap; ++i) e->fb_buckets[i] = UINT32_MAX;
@@ -721,25 +731,35 @@ static void engine_purge_fallback_for_collection(LnvTextEngine *e, uint64_t col_
     }
     if (removed) {
         uint32_t mask = e->fb_bucket_cap - 1u;
+        uint32_t write_idx = 0u;
         for (i = 0u; i < e->fb_bucket_cap; ++i) e->fb_buckets[i] = UINT32_MAX;
         e->fb_lru_head = UINT32_MAX;
         e->fb_lru_tail = UINT32_MAX;
         for (idx = 0u; idx < e->fb_node_used; ++idx) {
-            LnvTextFallbackNode_ *n = &e->fb_nodes[idx];
-            if (!n->occupied) continue;
+            if (!e->fb_nodes[idx].occupied) continue;
+            if (write_idx != idx) e->fb_nodes[write_idx] = e->fb_nodes[idx];
             {
+                LnvTextFallbackNode_ *n = &e->fb_nodes[write_idx];
                 uint64_t h = lnv_hash_u64(n->key.collection_id ^ n->key.cluster_hash ^ n->key.query_hash ^
                                           ((uint64_t)n->key.presentation * 0x9E3779B97F4A7C15ull));
                 uint32_t s = (uint32_t)h & mask;
                 while (e->fb_buckets[s] != UINT32_MAX) s = (s + 1u) & mask;
-                e->fb_buckets[s] = idx;
+                e->fb_buckets[s] = write_idx;
+                n->prev = UINT32_MAX;
+                n->next = e->fb_lru_head;
+                if (e->fb_lru_head != UINT32_MAX) e->fb_nodes[e->fb_lru_head].prev = write_idx;
+                else e->fb_lru_tail = write_idx;
+                e->fb_lru_head = write_idx;
             }
-            n->prev = UINT32_MAX;
-            n->next = e->fb_lru_head;
-            if (e->fb_lru_head != UINT32_MAX) e->fb_nodes[e->fb_lru_head].prev = idx;
-            else e->fb_lru_tail = idx;
-            e->fb_lru_head = idx;
+            write_idx++;
         }
+        for (idx = write_idx; idx < e->fb_node_used; ++idx) {
+            e->fb_nodes[idx].occupied = false;
+            e->fb_nodes[idx].face = NULL;
+            e->fb_nodes[idx].prev = UINT32_MAX;
+            e->fb_nodes[idx].next = UINT32_MAX;
+        }
+        e->fb_node_used = write_idx;
     }
     lnv_mutex_unlock(&e->lock);
 }
@@ -1017,7 +1037,7 @@ LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFontCollect
         return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT, "lnv_font_collection_create: NULL argument");
     }
     if (lnv_thread_current_id() != engine->owner_thread) {
-        return lnv_text_fail_(engine, LNV_ERR_PRECONDITION,
+        return lnv_text_fail_(engine, LNV_ERR_WRONG_THREAD,
                               "lnv_font_collection_create: must be called on engine owner thread");
     }
     engine_drain_retired_ft(engine);

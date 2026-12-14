@@ -486,8 +486,11 @@ LnvResult lnv_text_glyph_outline(LnvTextEngine *engine, const LnvFontFace *face,
     res = rs_acquire_ft_face(engine, face, &ft_face);
     if (res != LNV_OK) return res;
 
-    /* Clamp FT 26.6 load size to 1024 to prevent fixed-point overflow at very large display sizes. */
-    load_size = size > 1024.0f ? 1024.0f : size;
+    /* Clamp FT 26.6 load size to [1, 1024] so tiny sizes stay accurately scaled (FT clamps < 1 pt to 1 pt)
+     * and very large display sizes do not overflow 26.6 fixed point. */
+    load_size = size;
+    if (load_size < 1.0f) load_size = 1.0f;
+    if (load_size > 1024.0f) load_size = 1024.0f;
     fterr = FT_Set_Char_Size(ft_face, 0, (FT_F26Dot6)lroundf(load_size * 64.0f), 72u, 72u);
     if (fterr != 0) return LNV_ERR_INVALID_DATA;
 

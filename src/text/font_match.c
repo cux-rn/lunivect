@@ -75,8 +75,11 @@ static bool next_css_family(const char **cursor, char *out, size_t cap)
 static uint32_t css_stretch_dist(float want, float have)
 {
     float d = fabsf(want - have);
-    uint32_t base = (uint32_t)(d * 10.0f + 0.5f);
+    uint32_t base;
+    if (!isfinite(d)) return 10000000u;
     if (d < 0.01f) return 0u;
+    if (d > 10000.0f) d = 10000.0f;
+    base = (uint32_t)(d * 10.0f + 0.5f);
     if (want <= 100.0f) return have < want ? base : base + 10000u;
     return have > want ? base : base + 10000u;
 }
@@ -566,7 +569,11 @@ static void fb_cache_put(LnvTextEngine *e, const LnvTextFallbackKey_ *key, LnvTe
         e->fb_nodes[idx].next = UINT32_MAX;
     } else {
         idx = e->fb_lru_tail;
-        if (idx == UINT32_MAX) idx = 0u;
+        if (idx == UINT32_MAX) {
+            idx = 0u;
+            e->fb_nodes[idx].prev = UINT32_MAX;
+            e->fb_nodes[idx].next = UINT32_MAX;
+        }
         evicted = true;
     }
 
