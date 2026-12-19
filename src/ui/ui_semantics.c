@@ -208,6 +208,11 @@ static bool lnv_uisem_is_transparent_(const LnvUi *ui, LnvNode h)
     return true;
 }
 
+static bool lnv_uisem_has_observer_(const LnvUi *ui)
+{
+    return ui != NULL && (ui->sem_observer != NULL || ui->sem_observer_v2 != NULL);
+}
+
 static LnvSemanticId lnv_uisem_nearest_nontransparent_(const LnvUi *ui, LnvNode h)
 {
     LnvSemanticId none = {{0u}, 0u, 0u};
@@ -216,7 +221,7 @@ static LnvSemanticId lnv_uisem_nearest_nontransparent_(const LnvUi *ui, LnvNode 
     while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 2u) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
         if (n == NULL) break;
-        if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
+        if ((n->flags & (LNV_UI_NODE_FLAG_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) {
             return lnv_semantic_id_node(cur);
         }
         if (!lnv_uisem_is_transparent_(ui, cur)) {
@@ -247,7 +252,8 @@ static void lnv_uisem_collect_children_rec_(const LnvUi *ui, LnvNode parent_h, L
         LnvNode next;
         if (cn == NULL) break;
         next = cn->next_sibling;
-        if (cn->layout_cache.visibility == 0u && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
+        if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u &&
+            cn->layout_cache.visibility == 0u && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
             if (lnv_uisem_is_transparent_(ui, ch)) {
                 lnv_uisem_collect_children_rec_(ui, ch, out, max, total);
             } else {
@@ -307,7 +313,8 @@ static void lnv_uisem_collect_real_ex_rec_(const LnvUi *ui, LnvNode parent_h, Ln
         LnvNode next;
         if (cn == NULL) break;
         next = cn->next_sibling;
-        if (cn->layout_cache.visibility == 0u && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
+        if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u &&
+            cn->layout_cache.visibility == 0u && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
             if (lnv_uisem_is_transparent_(ui, ch)) {
                 lnv_uisem_collect_real_ex_rec_(ui, ch, out, max, total);
             } else {
@@ -389,6 +396,25 @@ LnvSemanticId lnv_ui_semantic_root(const LnvUi *ui)
     return lnv_semantic_id_node(ui->root);
 }
 
+LnvSemanticId lnv_ui_semantic_root_for_viewport(const LnvUi *ui, LnvViewportId viewport)
+{
+    LnvSemanticId none = {{0u}, 0u, 0u};
+    LnvNode root_h;
+    if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return none;
+    root_h = lnv_ui_viewport_root_(ui, viewport);
+    if (root_h.id == 0u || lnv_ui_get_node_(ui, root_h) == NULL) return none;
+    return lnv_semantic_id_node(root_h);
+}
+
+LnvViewportId lnv_ui_semantic_viewport(const LnvUi *ui, LnvSemanticId id)
+{
+    if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK || id.reserved != 0u || id.node.id == 0u) {
+        return LNV_VIEWPORT_MAIN;
+    }
+    if (lnv_ui_get_node_(ui, id.node) == NULL) return LNV_VIEWPORT_MAIN;
+    return lnv_ui_node_viewport_(ui, id.node);
+}
+
 LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInfo *out_info)
 {
     const LnvUiNode_ *n;
@@ -396,14 +422,16 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
     const char *explicit_name = NULL;
     LnvSemanticInfo tmp;
     uint32_t saved_size;
+    size_t copy_sz;
     LnvResult r;
 
     LNV_VERIFY_ARG(ui != NULL && out_info != NULL);
     saved_size = out_info->size;
-    if (saved_size < sizeof(LnvSemanticInfo)) {
+    if (saved_size < LNV_SIZE_THROUGH(LnvSemanticInfo, col_count)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    memset(out_info, 0, sizeof(*out_info));
+    copy_sz = saved_size < sizeof(LnvSemanticInfo) ? (size_t)saved_size : sizeof(LnvSemanticInfo);
+    memset(out_info, 0, copy_sz);
     out_info->size = saved_size;
 
     r = lnv_context_check_thread(ui->ctx);
@@ -416,7 +444,7 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
 
     memset(&tmp, 0, sizeof(tmp));
-    tmp.size = (uint32_t)sizeof(LnvSemanticInfo);
+    tmp.size = (uint32_t)copy_sz;
     tmp.base.value = NAN;
     tmp.base.min_value = NAN;
     tmp.base.max_value = NAN;
@@ -425,6 +453,7 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
     tmp.scroll_v_percent = -1.0f;
     tmp.scroll_h_view_percent = 100.0f;
     tmp.scroll_v_view_percent = 100.0f;
+    tmp.viewport = lnv_ui_node_viewport_(ui, id.node);
 
     if (id.sub_id == 0u) {
         float step_v = 0.0f;
@@ -476,7 +505,9 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
             if (explicit_name != NULL) tmp.base.name = explicit_name;
             lnv_ui_flush_deferred_destroys_(ui->self_mut);
         }
-        *out_info = tmp;
+        tmp.viewport = lnv_ui_node_viewport_(ui, id.node);
+        memcpy(out_info, &tmp, copy_sz);
+        out_info->size = (uint32_t)copy_sz;
         return LNV_OK;
     }
 
@@ -510,7 +541,9 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
         }
         lnv_ui_flush_deferred_destroys_(ui->self_mut);
     }
-    *out_info = tmp;
+    tmp.viewport = lnv_ui_node_viewport_(ui, id.node);
+    memcpy(out_info, &tmp, copy_sz);
+    out_info->size = (uint32_t)copy_sz;
     return LNV_OK;
 }
 
@@ -529,7 +562,7 @@ LnvSemanticId lnv_ui_semantic_parent(const LnvUi *ui, LnvSemanticId id)
         return lnv_uisem_nearest_nontransparent_(ui, id.node);
     }
 
-    if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) return none;
+    if ((n->flags & (LNV_UI_NODE_FLAG_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) return none;
     if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
         return ui->root.id != 0u ? lnv_semantic_id_node(ui->root) : none;
     }
@@ -981,7 +1014,7 @@ static LnvResult lnv_uisem_push_live_ev_(LnvUi *ui, LnvSemanticId id, LnvLiveReg
     uint32_t existing;
     LnvUiSemEv_ ev;
     LnvResult r;
-    if (ui == NULL || ui->sem_observer == NULL || politeness == LNV_LIVE_OFF) return LNV_OK;
+    if (!lnv_uisem_has_observer_(ui) || politeness == LNV_LIVE_OFF) return LNV_OK;
 
     if (ui->sem_overflowed) {
         /* Already overflowed this frame: drop without copying text into sem_str_buf (10#13). */
@@ -1039,6 +1072,7 @@ static LnvResult lnv_uisem_push_live_ev_(LnvUi *ui, LnvSemanticId id, LnvLiveReg
 
     memset(&ev, 0, sizeof(ev));
     ev.kind = LNV_SEM_EVENT_LIVE_REGION;
+    ev.viewport = lnv_ui_node_viewport_(ui, id.node);
     ev.id = id;
     ev.live_region = politeness;
     ev.str_offset = UINT32_MAX;
@@ -1071,7 +1105,7 @@ static LnvResult lnv_uisem_push_ev_(LnvUi *ui, const LnvUiSemEv_ *ev)
 {
     uint32_t existing;
     LnvResult r;
-    if (ui == NULL || ui->sem_observer == NULL) return LNV_OK;
+    if (!lnv_uisem_has_observer_(ui)) return LNV_OK;
 
     if (ev->kind == LNV_SEM_EVENT_NODE_DESTROYED) {
         /* Always preserve NODE_DESTROYED so bridges never leak disconnected providers. */
@@ -1132,10 +1166,12 @@ static LnvResult lnv_uisem_push_ev_(LnvUi *ui, const LnvUiSemEv_ *ev)
 LnvResult lnv_uisem_init_(LnvUi *ui)
 {
     ui->sem_observer = NULL;
+    ui->sem_observer_v2 = NULL;
     ui->sem_observer_user = NULL;
     lnv_vec_init(&ui->sem_events, ui->alloc, sizeof(LnvUiSemEv_), LNV_ALIGNOF(LnvUiSemEv_));
     lnv_vec_init(&ui->sem_destroyed, ui->alloc, sizeof(LnvUiSemEv_), LNV_ALIGNOF(LnvUiSemEv_));
     lnv_vec_init(&ui->sem_drain, ui->alloc, sizeof(LnvSemanticEvent), LNV_ALIGNOF(LnvSemanticEvent));
+    lnv_vec_init(&ui->sem_drain_v2, ui->alloc, sizeof(LnvSemanticEventV2), LNV_ALIGNOF(LnvSemanticEventV2));
     lnv_vec_init(&ui->sem_str_buf, ui->alloc, 1u, 1u);
     lnv_vec_init(&ui->sem_str_drain, ui->alloc, 1u, 1u);
     ui->sem_dedup_buckets = NULL;
@@ -1149,6 +1185,7 @@ LnvResult lnv_uisem_init_(LnvUi *ui)
 void lnv_uisem_destroy_(LnvUi *ui)
 {
     ui->sem_observer = NULL;
+    ui->sem_observer_v2 = NULL;
     ui->sem_observer_user = NULL;
     if (ui->sem_dedup_buckets != NULL) {
         lnv_free(ui->alloc, ui->sem_dedup_buckets, (size_t)ui->sem_dedup_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
@@ -1157,6 +1194,7 @@ void lnv_uisem_destroy_(LnvUi *ui)
     }
     lnv_vec_destroy(&ui->sem_str_drain);
     lnv_vec_destroy(&ui->sem_str_buf);
+    lnv_vec_destroy(&ui->sem_drain_v2);
     lnv_vec_destroy(&ui->sem_drain);
     lnv_vec_destroy(&ui->sem_destroyed);
     lnv_vec_destroy(&ui->sem_events);
@@ -1164,20 +1202,21 @@ void lnv_uisem_destroy_(LnvUi *ui)
 
 bool lnv_uisem_needs_frame_(const LnvUi *ui)
 {
-    if (ui == NULL || ui->sem_observer == NULL) return false;
+    if (!lnv_uisem_has_observer_(ui)) return false;
     return ui->sem_events.count > 0u || ui->sem_destroyed.count > 0u || ui->sem_focus_pending;
 }
 
 void lnv_uisem_flush_(LnvUi *ui)
 {
     LnvSemanticObserverFn fn;
+    LnvSemanticObserverV2Fn fn_v2;
     void *user;
     LnvSemanticId cur_focus;
     bool emit_focus;
     size_t total, i;
     const char *str_base;
 
-    if (ui == NULL || ui->sem_observer == NULL) {
+    if (!lnv_uisem_has_observer_(ui)) {
         if (ui != NULL) {
             ui->sem_events.count = 0u;
             ui->sem_destroyed.count = 0u;
@@ -1206,6 +1245,81 @@ void lnv_uisem_flush_(LnvUi *ui)
         }
     }
     str_base = (const char *)ui->sem_str_drain.data;
+
+    fn = ui->sem_observer;
+    fn_v2 = ui->sem_observer_v2;
+    user = ui->sem_observer_user;
+
+    if (fn_v2 != NULL) {
+        ui->sem_drain_v2.count = 0u;
+        if (lnv_vec_reserve(&ui->sem_drain_v2, total) != LNV_OK) {
+            ui->sem_events.count = 0u;
+            ui->sem_destroyed.count = 0u;
+            ui->sem_str_buf.count = 0u;
+            ui->sem_overflowed = false;
+            ui->sem_focus_pending = false;
+            ui->tree_dirty &= ~(uint32_t)LNV_UI_DIRTY_SEMANTICS;
+            lnv_uisem_dedup_clear_(ui);
+            return;
+        }
+        for (i = 0u; i < ui->sem_destroyed.count; ++i) {
+            const LnvUiSemEv_ *src = LNV_VEC_AT(&ui->sem_destroyed, LnvUiSemEv_, i);
+            LnvSemanticEventV2 pub2;
+            memset(&pub2, 0, sizeof(pub2));
+            pub2.size = (uint32_t)sizeof(LnvSemanticEventV2);
+            pub2.viewport = src->viewport;
+            pub2.base.kind = src->kind;
+            pub2.base.id = src->id;
+            pub2.base.parent_id = src->parent_id;
+            (void)lnv_vec_push(&ui->sem_drain_v2, &pub2);
+        }
+        for (i = 0u; i < ui->sem_events.count; ++i) {
+            const LnvUiSemEv_ *src = LNV_VEC_AT(&ui->sem_events, LnvUiSemEv_, i);
+            LnvSemanticEventV2 pub2;
+            if (src->kind == LNV_SEM_EVENT_STATE_CHANGED && src->old_states == src->new_states) {
+                continue;
+            }
+            memset(&pub2, 0, sizeof(pub2));
+            pub2.size = (uint32_t)sizeof(LnvSemanticEventV2);
+            pub2.viewport = src->viewport;
+            pub2.base.kind = src->kind;
+            pub2.base.id = src->id;
+            pub2.base.parent_id = src->parent_id;
+            pub2.base.old_states = src->old_states;
+            pub2.base.new_states = src->new_states;
+            pub2.base.live_region = src->live_region;
+            if (src->str_offset != UINT32_MAX && str_base != NULL && (size_t)src->str_offset < ui->sem_str_drain.count) {
+                pub2.base.announcement = str_base + src->str_offset;
+            }
+            (void)lnv_vec_push(&ui->sem_drain_v2, &pub2);
+        }
+        if (emit_focus) {
+            LnvSemanticEventV2 pub2;
+            memset(&pub2, 0, sizeof(pub2));
+            pub2.size = (uint32_t)sizeof(LnvSemanticEventV2);
+            pub2.viewport = cur_focus.node.id != 0u ? lnv_ui_node_viewport_(ui, cur_focus.node) : ui->active_viewport;
+            pub2.base.kind = LNV_SEM_EVENT_FOCUS_CHANGED;
+            pub2.base.id = cur_focus;
+            (void)lnv_vec_push(&ui->sem_drain_v2, &pub2);
+            ui->sem_last_focus = cur_focus;
+        }
+        ui->sem_events.count = 0u;
+        ui->sem_destroyed.count = 0u;
+        ui->sem_str_buf.count = 0u;
+        ui->sem_overflowed = false;
+        ui->sem_focus_pending = false;
+        ui->tree_dirty &= ~(uint32_t)LNV_UI_DIRTY_SEMANTICS;
+        lnv_uisem_dedup_clear_(ui);
+
+        if (ui->sem_drain_v2.count > 0u) {
+            ui->callback_depth++;
+            fn_v2(ui, (const LnvSemanticEventV2 *)ui->sem_drain_v2.data, (uint32_t)ui->sem_drain_v2.count, user);
+            ui->callback_depth--;
+        }
+        ui->sem_drain_v2.count = 0u;
+        ui->sem_str_drain.count = 0u;
+        return;
+    }
 
     ui->sem_drain.count = 0u;
     if (lnv_vec_reserve(&ui->sem_drain, total) != LNV_OK) {
@@ -1269,8 +1383,6 @@ void lnv_uisem_flush_(LnvUi *ui)
     ui->tree_dirty &= ~(uint32_t)LNV_UI_DIRTY_SEMANTICS;
     lnv_uisem_dedup_clear_(ui);
 
-    fn = ui->sem_observer;
-    user = ui->sem_observer_user;
     if (fn != NULL && ui->sem_drain.count > 0u) {
         ui->callback_depth++;
         fn(ui, (const LnvSemanticEvent *)ui->sem_drain.data, (uint32_t)ui->sem_drain.count, user);
@@ -1287,6 +1399,29 @@ LnvResult lnv_ui_set_semantic_observer(LnvUi *ui, LnvSemanticObserverFn fn, void
     r = lnv_ui_enter_(ui, "lnv_ui_set_semantic_observer");
     if (r != LNV_OK) return r;
     ui->sem_observer = fn;
+    ui->sem_observer_v2 = NULL;
+    ui->sem_observer_user = fn != NULL ? user : NULL;
+    if (fn == NULL) {
+        ui->sem_events.count = 0u;
+        ui->sem_destroyed.count = 0u;
+        ui->sem_str_buf.count = 0u;
+        ui->sem_overflowed = false;
+        ui->sem_focus_pending = false;
+        lnv_uisem_dedup_clear_(ui);
+    } else {
+        ui->sem_last_focus = lnv_ui_semantic_focused(ui);
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_ui_set_semantic_observer_v2(LnvUi *ui, LnvSemanticObserverV2Fn fn, void *user)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_set_semantic_observer_v2");
+    if (r != LNV_OK) return r;
+    ui->sem_observer = NULL;
+    ui->sem_observer_v2 = fn;
     ui->sem_observer_user = fn != NULL ? user : NULL;
     if (fn == NULL) {
         ui->sem_events.count = 0u;
@@ -1340,7 +1475,7 @@ bool lnv_uisem_capture_states_(LnvUi *ui, LnvNode node, uint32_t *out_states)
 {
     LnvSemantics sem;
     LnvResult r;
-    if (ui == NULL || ui->sem_observer == NULL || node.id == 0u || out_states == NULL) return false;
+    if (!lnv_uisem_has_observer_(ui) || node.id == 0u || out_states == NULL) return false;
     /* lnv_ui_semantics invokes widget callbacks: hold callback_depth so destroys defer until callers finish. */
     ui->callback_depth++;
     r = lnv_ui_semantics(ui, node, &sem);
@@ -1354,7 +1489,7 @@ void lnv_uisem_notify_state_from_old_(LnvUi *ui, LnvNode node, bool had_old, uin
 {
     LnvSemantics sem;
     LnvResult r;
-    if (!had_old || ui == NULL || ui->sem_observer == NULL || node.id == 0u) return;
+    if (!had_old || !lnv_uisem_has_observer_(ui) || node.id == 0u) return;
     ui->callback_depth++;
     r = lnv_ui_semantics(ui, node, &sem);
     ui->callback_depth--;
@@ -1365,9 +1500,10 @@ void lnv_uisem_notify_state_from_old_(LnvUi *ui, LnvNode node, bool had_old, uin
 void lnv_uisem_notify_focus_(LnvUi *ui)
 {
     LnvUiSemEv_ ev;
-    if (ui == NULL || ui->sem_observer == NULL) return;
+    if (!lnv_uisem_has_observer_(ui)) return;
     memset(&ev, 0, sizeof(ev));
     ev.kind = LNV_SEM_EVENT_FOCUS_CHANGED;
+    ev.viewport = ui->active_viewport;
     ev.str_offset = UINT32_MAX;
     (void)lnv_uisem_push_ev_(ui, &ev);
 }
@@ -1375,9 +1511,10 @@ void lnv_uisem_notify_focus_(LnvUi *ui)
 void lnv_uisem_notify_value_(LnvUi *ui, LnvSemanticId id)
 {
     LnvUiSemEv_ ev;
-    if (ui == NULL || ui->sem_observer == NULL || id.node.id == 0u) return;
+    if (!lnv_uisem_has_observer_(ui) || id.node.id == 0u) return;
     memset(&ev, 0, sizeof(ev));
     ev.kind = LNV_SEM_EVENT_VALUE_CHANGED;
+    ev.viewport = lnv_ui_node_viewport_(ui, id.node);
     ev.id = id;
     ev.str_offset = UINT32_MAX;
     (void)lnv_uisem_push_ev_(ui, &ev);
@@ -1386,9 +1523,10 @@ void lnv_uisem_notify_value_(LnvUi *ui, LnvSemanticId id)
 void lnv_uisem_notify_state_(LnvUi *ui, LnvSemanticId id, uint32_t old_states, uint32_t new_states)
 {
     LnvUiSemEv_ ev;
-    if (ui == NULL || ui->sem_observer == NULL || id.node.id == 0u || old_states == new_states) return;
+    if (!lnv_uisem_has_observer_(ui) || id.node.id == 0u || old_states == new_states) return;
     memset(&ev, 0, sizeof(ev));
     ev.kind = LNV_SEM_EVENT_STATE_CHANGED;
+    ev.viewport = lnv_ui_node_viewport_(ui, id.node);
     ev.id = id;
     ev.old_states = old_states;
     ev.new_states = new_states;
@@ -1399,9 +1537,10 @@ void lnv_uisem_notify_state_(LnvUi *ui, LnvSemanticId id, uint32_t old_states, u
 void lnv_uisem_notify_name_(LnvUi *ui, LnvSemanticId id)
 {
     LnvUiSemEv_ ev;
-    if (ui == NULL || ui->sem_observer == NULL || id.node.id == 0u) return;
+    if (!lnv_uisem_has_observer_(ui) || id.node.id == 0u) return;
     memset(&ev, 0, sizeof(ev));
     ev.kind = LNV_SEM_EVENT_NAME_CHANGED;
+    ev.viewport = lnv_ui_node_viewport_(ui, id.node);
     ev.id = id;
     ev.str_offset = UINT32_MAX;
     (void)lnv_uisem_push_ev_(ui, &ev);
@@ -1411,11 +1550,12 @@ void lnv_uisem_notify_structure_(LnvUi *ui, LnvSemanticId parent_id)
 {
     LnvUiSemEv_ ev;
     LnvSemanticId resolved;
-    if (ui == NULL || ui->sem_observer == NULL || parent_id.node.id == 0u) return;
+    if (!lnv_uisem_has_observer_(ui) || parent_id.node.id == 0u) return;
     resolved = (parent_id.sub_id == 0u) ? lnv_uisem_nearest_nontransparent_(ui, parent_id.node) : parent_id;
     if (resolved.node.id == 0u) return;
     memset(&ev, 0, sizeof(ev));
     ev.kind = LNV_SEM_EVENT_STRUCTURE_CHANGED;
+    ev.viewport = lnv_ui_node_viewport_(ui, resolved.node);
     ev.id = resolved;
     ev.parent_id = resolved;
     ev.str_offset = UINT32_MAX;
@@ -1425,9 +1565,10 @@ void lnv_uisem_notify_structure_(LnvUi *ui, LnvSemanticId parent_id)
 void lnv_uisem_notify_text_sel_(LnvUi *ui, LnvNode node)
 {
     LnvUiSemEv_ ev;
-    if (ui == NULL || ui->sem_observer == NULL || node.id == 0u) return;
+    if (!lnv_uisem_has_observer_(ui) || node.id == 0u) return;
     memset(&ev, 0, sizeof(ev));
     ev.kind = LNV_SEM_EVENT_TEXT_SEL_CHANGED;
+    ev.viewport = lnv_ui_node_viewport_(ui, node);
     ev.id = lnv_semantic_id_node(node);
     ev.str_offset = UINT32_MAX;
     (void)lnv_uisem_push_ev_(ui, &ev);
@@ -1436,7 +1577,7 @@ void lnv_uisem_notify_text_sel_(LnvUi *ui, LnvNode node)
 void lnv_uisem_notify_live_(LnvUi *ui, LnvSemanticId id, LnvLiveRegion politeness, const char *text, size_t len)
 {
     LnvSemanticId target;
-    if (ui == NULL || ui->sem_observer == NULL || politeness == LNV_LIVE_OFF) return;
+    if (!lnv_uisem_has_observer_(ui) || politeness == LNV_LIVE_OFF) return;
     if (text != NULL && len > LNV_UI_MAX_ANNOUNCE_BYTES) len = LNV_UI_MAX_ANNOUNCE_BYTES;
     target = id.node.id != 0u ? id : lnv_semantic_id_node(ui->root);
     (void)lnv_uisem_push_live_ev_(ui, target, politeness, text, len);
@@ -1446,13 +1587,17 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
 {
     const LnvUiClassEntry_ *cls;
     LnvSemanticId sem_parent = {{0u}, 0u, 0u};
+    LnvViewportId vp;
     LnvUiSemEv_ ev;
-    if (ui == NULL || ui->sem_observer == NULL || n == NULL) return;
+    if (!lnv_uisem_has_observer_(ui) || n == NULL) return;
 
-    if (old_parent.id != 0u) {
-        sem_parent = lnv_uisem_nearest_nontransparent_(ui, old_parent);
-    } else if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u && ui->root.id != 0u) {
-        sem_parent = lnv_semantic_id_node(ui->root);
+    vp = lnv_ui_node_viewport_(ui, n->self_handle);
+    if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) {
+        if (old_parent.id != 0u) {
+            sem_parent = lnv_uisem_nearest_nontransparent_(ui, old_parent);
+        } else if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u && ui->root.id != 0u) {
+            sem_parent = lnv_semantic_id_node(ui->root);
+        }
     }
 
     /* Disconnect any widget-owned virtual children before disconnecting owner node (10#13). */
@@ -1486,6 +1631,7 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
             for (i = 0u; i < emit_n; ++i) {
                 memset(&ev, 0, sizeof(ev));
                 ev.kind = LNV_SEM_EVENT_NODE_DESTROYED;
+                ev.viewport = vp;
                 ev.id = lnv_semantic_id_virtual(n->self_handle, buf[i]);
                 ev.parent_id = lnv_semantic_id_node(n->self_handle);
                 ev.str_offset = UINT32_MAX;
@@ -1499,6 +1645,7 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
 
     memset(&ev, 0, sizeof(ev));
     ev.kind = LNV_SEM_EVENT_NODE_DESTROYED;
+    ev.viewport = vp;
     ev.id = lnv_semantic_id_node(n->self_handle);
     ev.parent_id = sem_parent;
     ev.str_offset = UINT32_MAX;
@@ -1514,7 +1661,7 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
 {
     const LnvUiNode_ *n;
     LnvSemanticId sid;
-    if (ui == NULL || ui->sem_observer == NULL || node.id == 0u) return;
+    if (!lnv_uisem_has_observer_(ui) || node.id == 0u) return;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return;
     sid = lnv_semantic_id_node(node);

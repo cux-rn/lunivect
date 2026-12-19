@@ -84,7 +84,28 @@ LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b) { return a.id == b.id; }
 #define LNV_UI_EVENT_TIMER 23u
 #define LNV_UI_EVENT_POPUP_CLOSED 24u
 
-/* ==== Host Services (RFC-0011 §12) =========================================================== */
+/* ==== Secondary Viewports & Host Services (RFC-0011 §12, RFC-0023 §2.7.1) ==================== */
+
+typedef uint64_t LnvViewportId;
+#define LNV_VIEWPORT_MAIN 0ull
+#define LNV_UI_MAX_VIEWPORTS 32u
+
+typedef struct LnvUiViewportMetrics {
+    uint32_t size;          /* = sizeof(LnvUiViewportMetrics) */
+    float width;            /* viewport width (DIP, >= 0) */
+    float height;           /* viewport height (DIP, >= 0) */
+    float content_scale;    /* pixels per DIP (> 0, independent per viewport for mixed-DPI monitors) */
+} LnvUiViewportMetrics;
+
+LNV_INLINE LnvUiViewportMetrics lnv_ui_viewport_metrics_default(void)
+{
+    LnvUiViewportMetrics m;
+    m.size = (uint32_t)sizeof(LnvUiViewportMetrics);
+    m.width = 0.0f;
+    m.height = 0.0f;
+    m.content_scale = 1.0f;
+    return m;
+}
 
 typedef struct LnvUiHostServices {
     uint32_t size;
@@ -92,9 +113,14 @@ typedef struct LnvUiHostServices {
     LnvResult (*set_clipboard_text)(void *user, const char *utf8);
     LnvResult (*get_clipboard_text)(void *user, LnvStrBuf *out);
     LnvResult (*set_cursor)(void *user, LnvSystemCursor cursor);
-    LnvResult (*set_text_input)(void *user, bool enabled, LnvRect caret);   /* viewport DIP */
+    LnvResult (*set_text_input)(void *user, bool enabled, LnvRect caret);   /* main viewport DIP */
     LnvResult (*open_url)(void *user, const char *url);
     void (*request_frame)(void *user);                                      /* [any-thread] */
+    /* Optional secondary-viewport callbacks (RFC-0023 §2.7 / §2.7.1; checked via LNV_DESC_HAS). */
+    LnvResult (*create_floating_window)(void *user, const char *title_utf8, LnvRect placement_hint_dip,
+                                        LnvViewportId viewport, uint64_t *out_host_win_id);
+    void (*destroy_floating_window)(void *user, uint64_t host_win_id);
+    LnvResult (*set_text_input_viewport)(void *user, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
 } LnvUiHostServices;
 
 /* ==== Value Types & Property Metadata (RFC-0011 §4) ========================================== */
@@ -506,6 +532,9 @@ typedef struct LnvSemanticInfo {
     uint32_t col_index;
     uint32_t row_count;
     uint32_t col_count;
+
+    /* Owning viewport ID (RFC-0023 §2.7.1; LNV_VIEWPORT_MAIN for main window). */
+    LnvViewportId viewport;
 } LnvSemanticInfo;
 
 LNV_INLINE LnvSemanticInfo lnv_semantic_info_init(void)
@@ -540,6 +569,15 @@ typedef struct LnvSemanticEvent {
 } LnvSemanticEvent;
 
 typedef void (*LnvSemanticObserverFn)(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user);
+
+typedef struct LnvSemanticEventV2 {
+    uint32_t size;             /* = sizeof(LnvSemanticEventV2) */
+    LnvViewportId viewport;    /* owning viewport ID (including pre-destroy viewport for NODE_DESTROYED) */
+    LnvSemanticEvent base;     /* existing RFC-0017 event payload */
+} LnvSemanticEventV2;
+
+typedef void (*LnvSemanticObserverV2Fn)(LnvUi *ui, const LnvSemanticEventV2 *events,
+                                        uint32_t count, void *user);
 
 /* ==== Data Binding & Store Types (RFC-0011 §9) =============================================== */
 
@@ -1675,6 +1713,91 @@ LNV_API LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas);
  * @stability stable
  */
 LNV_API LnvWindowHit lnv_ui_window_hit_test(const LnvUi *ui, LnvVec2 point);
+
+/* ==== Multi-Viewport Operations (RFC-0023 §2.7.1) ============================================ */
+
+/**
+ * Update logical dimensions and DPI scale for `viewport` before lnv_ui_update (RFC-0023 §2.7.1).
+ * Each viewport maintains independent width, height, and content_scale for mixed-DPI monitors.
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `metrics`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport,
+                                              const LnvUiViewportMetrics *metrics);
+
+/**
+ * Queue an input event targeted at `viewport` (pointer coordinates in viewport-local DIP;
+ * `viewport == LNV_VIEWPORT_MAIN` is equivalent to lnv_ui_push_event; RFC-0023 §2.7.1).
+ * @thread owner-thread
+ * @ownership Copies `event` and referenced strings into `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_push_event_viewport(LnvUi *ui, LnvViewportId viewport,
+                                             const LnvEvent *event);
+
+/**
+ * Record the subtree of `viewport` onto `canvas` in viewport-local DIP coordinates
+ * (`viewport == LNV_VIEWPORT_MAIN` is equivalent to lnv_ui_draw; RFC-0023 §2.7.1).
+ * @thread owner-thread
+ * @ownership Borrows `ui` and `canvas`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas);
+
+/**
+ * Switch the active OS-focused viewport, transferring global keyboard focus per RFC-0023 §2.7.1.
+ * Dispatches LNV_UI_EVENT_FOCUS_LOST on the previous focused node if it belongs to another viewport,
+ * then restores the target viewport's cached focus (or its first focusable node).
+ * @thread owner-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
+ *         or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_set_active_viewport(LnvUi *ui, LnvViewportId viewport);
+
+/**
+ * Query the currently active viewport ID (returns LNV_VIEWPORT_MAIN on NULL or wrong thread).
+ * @thread owner-thread
+ * @ownership Read-only query.
+ * @return Active LnvViewportId.
+ * @stability experimental
+ */
+LNV_API LnvViewportId lnv_ui_active_viewport(const LnvUi *ui);
+
+/**
+ * Query the semantic tree root ID for `viewport` (returns `{0}` for unknown viewport or wrong thread).
+ * @thread owner-thread
+ * @ownership Read-only query.
+ * @return Semantic root id for `viewport`, or `{0}`.
+ * @stability experimental
+ */
+LNV_API LnvSemanticId lnv_ui_semantic_root_for_viewport(const LnvUi *ui, LnvViewportId viewport);
+
+/**
+ * Query the owning viewport ID of semantic node `id` (returns LNV_VIEWPORT_MAIN if unknown).
+ * @thread owner-thread
+ * @ownership Read-only query.
+ * @return Owning LnvViewportId.
+ * @stability experimental
+ */
+LNV_API LnvViewportId lnv_ui_semantic_viewport(const LnvUi *ui, LnvSemanticId id);
+
+/**
+ * Register or clear (`fn == NULL`) a viewport-aware semantic observer (RFC-0023 §2.7.1).
+ * Replaces any previously registered observer (v1 or v2).
+ * @thread owner-thread
+ * @ownership Borrows `user` until replaced or `ui` is destroyed.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_set_semantic_observer_v2(LnvUi *ui, LnvSemanticObserverV2Fn fn, void *user);
 
 /* ==== Data Binding & Standard Observable Store (RFC-0011 §9) ================================= */
 

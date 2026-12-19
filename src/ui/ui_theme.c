@@ -1767,6 +1767,20 @@ LnvResult lnv_uistyle_reconcile_(LnvUi *ui)
             r = lnv_uistyle_reconcile_rec_(ui, ph, ip_h, ip_theme, ip_disabled, false);
         }
     }
+    /* Reconcile detached secondary viewport roots (attached ones are already visited from ui->root). */
+    for (i = 0u; r == LNV_OK && i < LNV_UI_MAX_VIEWPORTS; ++i) {
+        if (!ui->viewports[i].active) continue;
+        {
+            LnvNode vr = ui->viewports[i].root;
+            const LnvUiNode_ *vn = lnv_ui_get_node_(ui, vr);
+            if (vn != NULL && vn->parent.id == 0u) {
+                const LnvUiNode_ *rn = lnv_ui_get_node_(ui, ui->root);
+                const LnvTheme *rt = lnv_uistyle_effective_theme_(ui, rn);
+                bool rd = (rn != NULL && (rn->states & LNV_STATE_DISABLED) != 0u);
+                r = lnv_uistyle_reconcile_rec_(ui, vr, ui->root, rt, rd, false);
+            }
+        }
+    }
     return r;
 }
 

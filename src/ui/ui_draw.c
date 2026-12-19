@@ -62,6 +62,7 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
     const LnvUiClassEntry_ *cls;
 
     if (n == NULL || !n->layout.has_arranged) return;
+    if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u && n->self_handle.id != ui->draw_active_root.id) return;
     if (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) return;
 
     has_override = (n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE || n->own_prop_count > 0u || n->style_set != NULL);
@@ -247,33 +248,61 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
     }
 }
 
-LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas)
+LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas)
 {
     const LnvUiNode_ *root;
+    LnvNode root_h;
+    float vp_w = 0.0f, vp_h = 0.0f, vp_scale = 1.0f;
+    LnvUiViewport_ *slot = NULL;
     size_t i;
     LnvResult r;
 
     LNV_VERIFY_ARG(ui != NULL && canvas != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_draw");
+    r = lnv_ui_enter_(ui, "lnv_ui_draw_viewport");
     if (r != LNV_OK) return r;
     if (ui->render2d == NULL) {
-        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_draw: UI was created headless (render2d == NULL)");
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_draw_viewport: UI was created headless (render2d == NULL)");
     }
     if (ui->in_draw || ui->in_layout_depth > 0u) {
-        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_draw: called re-entrantly or during layout");
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_draw_viewport: called re-entrantly or during layout");
+    }
+
+    if (viewport == LNV_VIEWPORT_MAIN) {
+        root_h = ui->root;
+        if (ui->has_frame) {
+            vp_w = ui->frame.width;
+            vp_h = ui->frame.height;
+            vp_scale = ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+        }
+    } else {
+        slot = lnv_ui_viewport_find_(ui, viewport);
+        if (slot == NULL) {
+            return LNV_ERR_NOT_FOUND;
+        }
+        root_h = slot->root;
+        vp_w = slot->metrics.width;
+        vp_h = slot->metrics.height;
+        vp_scale = slot->metrics.content_scale > 0.0f ? slot->metrics.content_scale : 1.0f;
     }
 
     ui->in_draw = true;
-    root = lnv_ui_get_node_(ui, ui->root);
+    ui->draw_active_viewport = viewport;
+    ui->draw_active_root = root_h;
+    ui->draw_active_scale = vp_scale;
+
+    root = lnv_ui_get_node_(ui, root_h);
     if (root != NULL) {
         lnv_uidraw_node_rec_(ui, canvas, root);
     }
-    /* Draw overlay popups on top of the root tree in open order (RFC-0011 §10, RFC-0014 LNV_POPUP_SCRIM). */
+    /* Draw overlay popups belonging to this viewport in open order (RFC-0011 §10, RFC-0023 §2.7.1). */
     for (i = 0u; i < ui->popups.count; ++i) {
         const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
         const LnvUiNode_ *pn = lnv_ui_get_node_(ui, pe->content);
+        LnvViewportId pop_vp;
         if (pn == NULL) continue;
-        if ((pe->flags & LNV_POPUP_SCRIM) != 0u && ui->has_frame && ui->frame.width > 0.0f && ui->frame.height > 0.0f) {
+        pop_vp = pe->anchor.id != 0u ? lnv_ui_node_viewport_(ui, pe->anchor) : LNV_VIEWPORT_MAIN;
+        if (pop_vp != viewport) continue;
+        if ((pe->flags & LNV_POPUP_SCRIM) != 0u && vp_w > 0.0f && vp_h > 0.0f) {
             const LnvTheme *th = lnv_uistyle_effective_theme_ext_(ui, pn);
             LnvColor8 scrim = lnv_color8(0u, 0u, 0u, 89u);
             LnvValue tv;
@@ -283,13 +312,25 @@ LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas)
             }
             if (scrim.a > 0u) {
                 sp = lnv_paint_solid(scrim);
-                lnv_canvas_fill_rect(canvas, lnv_rect(0.0f, 0.0f, ui->frame.width, ui->frame.height), &sp);
+                lnv_canvas_fill_rect(canvas, lnv_rect(0.0f, 0.0f, vp_w, vp_h), &sp);
             }
         }
         lnv_uidraw_node_rec_(ui, canvas, pn);
     }
+
     ui->in_draw = false;
+    ui->draw_active_viewport = LNV_VIEWPORT_MAIN;
+    ui->draw_active_root.id = 0u;
+    ui->draw_active_scale = (ui->has_frame && ui->frame.content_scale > 0.0f) ? ui->frame.content_scale : 1.0f;
+    if (slot != NULL) {
+        slot->dirty &= ~(uint32_t)LNV_UI_DIRTY_RENDER;
+    }
     return lnv_canvas_error(canvas);
+}
+
+LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas)
+{
+    return lnv_ui_draw_viewport(ui, LNV_VIEWPORT_MAIN, canvas);
 }
 
 /* ==== Custom Window Chrome Hit-Testing (RFC-0011 §15.2) ====================================== */

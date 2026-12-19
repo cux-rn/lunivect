@@ -119,11 +119,13 @@ static LnvRect lnv_uilay_compute_window_bounds_(const LnvUi *ui, const LnvUiNode
     LnvRect wb = n->layout.bounds;
     LnvNode p = n->parent;
     uint32_t guard = 0u;
+    if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) return wb;
     while (p.id != 0u && guard++ <= LNV_UI_MAX_DEPTH) {
         const LnvUiNode_ *pn = lnv_ui_get_node_(ui, p);
         if (pn == NULL) break;
         wb.x += pn->layout.bounds.x;
         wb.y += pn->layout.bounds.y;
+        if ((pn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) break;
         p = pn->parent;
     }
     return wb;
@@ -225,7 +227,8 @@ static void lnv_uilay_default_arrange_(LnvUi *ui, LnvUiNode_ *n, LnvRect content
 static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvConstraints outer_c)
 {
     LnvMeasureResult zero_res;
-    float scale = ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+    float scale = ui->layout_active_scale > 0.0f ? ui->layout_active_scale
+                  : (ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f);
     float font_size = n->inherit_cache.font_size;
     LnvThickness m = n->layout_cache.margin;
     float mx = m.left + m.right;
@@ -241,6 +244,11 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
 
     zero_res.size = lnv_vec2(0.0f, 0.0f);
     zero_res.baseline = NAN;
+
+    /* Secondary viewport roots are excluded from parent/main viewport layout (RFC-0023 §2.7.1). */
+    if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u && n->self_handle.id != ui->layout_active_root.id) {
+        return zero_res;
+    }
 
     /* Collapsed nodes take zero space and skip subtree measure (RFC-0011 §5.1). */
     if (n->layout_cache.visibility == 2u) {
@@ -338,7 +346,8 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
 
 static void lnv_uilay_arrange_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin)
 {
-    float scale = ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+    float scale = ui->layout_active_scale > 0.0f ? ui->layout_active_scale
+                  : (ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f);
     float font_size = n->inherit_cache.font_size;
     LnvThickness m = n->layout_cache.margin;
     float avail_x, avail_y, avail_w, avail_h;
@@ -352,6 +361,11 @@ static void lnv_uilay_arrange_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect,
     const LnvUiClassEntry_ *cls;
     uint8_t ha = n->layout_cache.h_align;
     uint8_t va = n->layout_cache.v_align;
+
+    /* Secondary viewport roots are excluded from parent/main viewport arrange (RFC-0023 §2.7.1). */
+    if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u && n->self_handle.id != ui->layout_active_root.id) {
+        return;
+    }
 
     if (n->layout_cache.visibility == 2u) {
         n->layout.bounds = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
@@ -972,7 +986,8 @@ static void lnv_lay_grid_solve_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvCon
                                 LnvRect content_rect, LnvMeasureResult *out_res)
 {
     LnvUi *ui = self->ui;
-    float scale = ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+    float scale = ui->layout_active_scale > 0.0f ? ui->layout_active_scale
+                  : (ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f);
     float font_size = n->inherit_cache.font_size;
     const LnvUiPropEntry_ *p_cols = lnv_uireg_prop_by_id_(ui, LNV_PROP_COLUMNS);
     const LnvUiPropEntry_ *p_rows = lnv_uireg_prop_by_id_(ui, LNV_PROP_ROWS);
@@ -1257,7 +1272,8 @@ static LnvMeasureResult lnv_absolute_measure_(const LnvWidgetSelf *self, LnvCons
     LnvUi *ui = self->ui;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
     LnvMeasureResult out = {lnv_vec2(0.0f, 0.0f), NAN};
-    float scale = ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+    float scale = ui->layout_active_scale > 0.0f ? ui->layout_active_scale
+                  : (ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f);
     LnvNode ch;
     LnvConstraints cc = {0.0f, c.max_width, 0.0f, c.max_height};
     if (n == NULL) return out;
@@ -1285,7 +1301,8 @@ static void lnv_absolute_arrange_(const LnvWidgetSelf *self, LnvRect r)
 {
     LnvUi *ui = self->ui;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
-    float scale = ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+    float scale = ui->layout_active_scale > 0.0f ? ui->layout_active_scale
+                  : (ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f);
     LnvNode ch;
     if (n == NULL) return;
     ch = n->first_child;
@@ -1817,18 +1834,8 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
     LnvUiNode_ *root = lnv_ui_get_node_(ui, ui->root);
     LnvConstraints vp;
     size_t i;
+    uint32_t vi;
     if (root == NULL) return LNV_OK;
-
-    vp.min_width = ui->frame.width;
-    vp.max_width = ui->frame.width;
-    vp.min_height = ui->frame.height;
-    vp.max_height = ui->frame.height;
-
-    if (ui->layout_last_scale != ui->frame.content_scale) {
-        lnv_uilay_invalidate_all_measure_(ui, ui->root);
-        ui->layout_last_scale = ui->frame.content_scale;
-        if (ui->layout_shared_groups.count > 0u) ui->layout_shared_dirty = true;
-    }
 
     /* Reset monotonic scratch stacks without freeing capacity; only re-measure shared_group Grids
        when a shared-group Grid was dirtied (PR #85 review #7). */
@@ -1836,36 +1843,99 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
     ui->layout_flex_scratch.count = 0u;
     ui->layout_grid_tracks.count = 0u;
     ui->layout_grid_cells.count = 0u;
-    if (ui->layout_shared_dirty && ui->layout_shared_groups.count > 0u) {
-        lnv_uilay_invalidate_shared_grids_(ui, ui->root);
-        for (i = 0u; i < ui->layout_shared_groups.count; ++i) {
-            LnvUiSharedTrackGroup_ *g = LNV_VEC_AT(&ui->layout_shared_groups, LnvUiSharedTrackGroup_, i);
-            g->max_size = 0.0f;
-            g->seen_count = 0u;
-        }
-    }
-    ui->layout_shared_dirty = false;
-    ui->layout_shared_grew = false;
 
     ui->in_layout_depth++;
-    (void)lnv_uilay_measure_node_(ui, root, vp);
-    /* If any Grid widened a shared_group used by an earlier Grid, converge in one second pass. */
-    if (ui->layout_error == LNV_OK && ui->layout_shared_grew && ui->layout_shared_groups.count > 0u) {
-        ui->layout_shared_grew = false;
-        for (i = 0u; i < ui->layout_shared_groups.count; ++i) {
-            LnvUiSharedTrackGroup_ *g = LNV_VEC_AT(&ui->layout_shared_groups, LnvUiSharedTrackGroup_, i);
-            g->seen_count = 0u;
+
+    if (ui->has_frame) {
+        ui->layout_active_viewport = LNV_VIEWPORT_MAIN;
+        ui->layout_active_root = ui->root;
+        ui->layout_active_scale = ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+
+        vp.min_width = ui->frame.width;
+        vp.max_width = ui->frame.width;
+        vp.min_height = ui->frame.height;
+        vp.max_height = ui->frame.height;
+
+        if (ui->layout_last_scale != ui->frame.content_scale) {
+            lnv_uilay_invalidate_all_measure_(ui, ui->root);
+            ui->layout_last_scale = ui->frame.content_scale;
+            if (ui->layout_shared_groups.count > 0u) ui->layout_shared_dirty = true;
         }
-        lnv_uilay_invalidate_shared_grids_(ui, ui->root);
+
+        if (ui->layout_shared_dirty && ui->layout_shared_groups.count > 0u) {
+            lnv_uilay_invalidate_shared_grids_(ui, ui->root);
+            for (i = 0u; i < ui->layout_shared_groups.count; ++i) {
+                LnvUiSharedTrackGroup_ *g = LNV_VEC_AT(&ui->layout_shared_groups, LnvUiSharedTrackGroup_, i);
+                g->max_size = 0.0f;
+                g->seen_count = 0u;
+            }
+        }
+        ui->layout_shared_dirty = false;
+        ui->layout_shared_grew = false;
+
         (void)lnv_uilay_measure_node_(ui, root, vp);
+        /* If any Grid widened a shared_group used by an earlier Grid, converge in one second pass. */
+        if (ui->layout_error == LNV_OK && ui->layout_shared_grew && ui->layout_shared_groups.count > 0u) {
+            ui->layout_shared_grew = false;
+            for (i = 0u; i < ui->layout_shared_groups.count; ++i) {
+                LnvUiSharedTrackGroup_ *g = LNV_VEC_AT(&ui->layout_shared_groups, LnvUiSharedTrackGroup_, i);
+                g->seen_count = 0u;
+            }
+            lnv_uilay_invalidate_shared_grids_(ui, ui->root);
+            (void)lnv_uilay_measure_node_(ui, root, vp);
+        }
+        if (ui->layout_error == LNV_OK) {
+            lnv_uilay_arrange_node_(ui, root, lnv_rect(0.0f, 0.0f, ui->frame.width, ui->frame.height),
+                                    lnv_vec2(0.0f, 0.0f));
+        }
+        if (ui->layout_error == LNV_OK && ui->popups.count > 0u) {
+            lnv_uipop_layout_all_(ui);
+        }
     }
-    if (ui->layout_error == LNV_OK) {
-        lnv_uilay_arrange_node_(ui, root, lnv_rect(0.0f, 0.0f, ui->frame.width, ui->frame.height),
-                                lnv_vec2(0.0f, 0.0f));
+
+    /* Measure & arrange each active secondary viewport against its own independent metrics & DPI scale
+       (RFC-0023 §2.7.1). */
+    for (vi = 0u; ui->layout_error == LNV_OK && vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
+        LnvUiViewport_ *slot = &ui->viewports[vi];
+        LnvUiNode_ *vroot;
+        LnvConstraints vvp;
+        if (!slot->active) continue;
+        vroot = lnv_ui_get_node_(ui, slot->root);
+        if (vroot == NULL) continue;
+
+        if (slot->last_layout_scale != slot->metrics.content_scale) {
+            lnv_uilay_invalidate_all_measure_(ui, slot->root);
+            slot->last_layout_scale = slot->metrics.content_scale;
+            slot->dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
+        }
+        if ((slot->dirty & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE)) == 0u &&
+            (vroot->dirty & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE)) == 0u &&
+            vroot->layout.has_arranged) {
+            continue;
+        }
+
+        ui->layout_active_viewport = slot->id;
+        ui->layout_active_root = slot->root;
+        ui->layout_active_scale = slot->metrics.content_scale > 0.0f ? slot->metrics.content_scale : 1.0f;
+
+        vvp.min_width = slot->metrics.width;
+        vvp.max_width = slot->metrics.width;
+        vvp.min_height = slot->metrics.height;
+        vvp.max_height = slot->metrics.height;
+
+        (void)lnv_uilay_measure_node_(ui, vroot, vvp);
+        if (ui->layout_error == LNV_OK) {
+            lnv_uilay_arrange_node_(ui, vroot, lnv_rect(0.0f, 0.0f, slot->metrics.width, slot->metrics.height),
+                                    lnv_vec2(0.0f, 0.0f));
+        }
+        if (ui->layout_error == LNV_OK) {
+            slot->dirty &= ~(uint32_t)(LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE);
+        }
     }
-    if (ui->layout_error == LNV_OK && ui->popups.count > 0u) {
-        lnv_uipop_layout_all_(ui);
-    }
+
+    ui->layout_active_viewport = LNV_VIEWPORT_MAIN;
+    ui->layout_active_root.id = 0u;
+    ui->layout_active_scale = (ui->has_frame && ui->frame.content_scale > 0.0f) ? ui->frame.content_scale : 1.0f;
     ui->in_layout_depth--;
     ui->layout_flex_scratch.count = 0u;
     ui->layout_grid_tracks.count = 0u;
@@ -1879,11 +1949,18 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
 void lnv_uilay_invalidate_all_measure_ext_(LnvUi *ui)
 {
     size_t i;
+    uint32_t vi;
     if (ui == NULL) return;
     if (ui->root.id != 0u) lnv_uilay_invalidate_all_measure_(ui, ui->root);
     for (i = 0u; i < ui->popups.count; ++i) {
         LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
         if (ph.id != 0u) lnv_uilay_invalidate_all_measure_(ui, ph);
+    }
+    for (vi = 0u; vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
+        if (ui->viewports[vi].active && ui->viewports[vi].root.id != 0u) {
+            lnv_uilay_invalidate_all_measure_(ui, ui->viewports[vi].root);
+            ui->viewports[vi].dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
+        }
     }
 }
 

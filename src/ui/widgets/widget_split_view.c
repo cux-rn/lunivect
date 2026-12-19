@@ -302,7 +302,7 @@ static LnvMeasureResult lnv_wsv_measure_(const LnvWidgetSelf *self, LnvConstrain
 
     vertical = lnv_wsv_is_vertical_(ui, n);
     thick = lnv_wsv_splitter_thickness_(ui, n);
-    scale = ui->has_frame && ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+    scale = lnv_ui_effective_content_scale_(ui, self->node);
 
     ch = n->first_child;
     while (ch.id != 0u) {
@@ -422,7 +422,7 @@ static void lnv_wsv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     vertical = lnv_wsv_is_vertical_(ui, n);
     mirror = lnv_wsv_is_mirrored_(n, vertical);
     thick = lnv_wsv_splitter_thickness_(ui, n);
-    scale = ui->has_frame && ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+    scale = lnv_ui_effective_content_scale_(ui, self->node);
 
     ch = n->first_child;
     while (ch.id != 0u) {
@@ -607,7 +607,7 @@ static void lnv_wsv_write_pane_size_(LnvUi *ui, LnvNode pane, float new_px, floa
     const LnvUiPropEntry_ *ps = lnv_uireg_prop_by_id_(ui, LNV_PROP_SPLIT_VIEW_SIZE);
     LnvLength cur = lnv_length_fill(1.0f);
     LnvLength next;
-    float scale = ui->has_frame && ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+    float scale = lnv_ui_effective_content_scale_(ui, pane);
     if (cn == NULL) return;
     if (ps != NULL) {
         LnvValue v;
@@ -659,7 +659,7 @@ static bool lnv_wsv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     LnvUiSplitViewState_ *st = (LnvUiSplitViewState_ *)self->state;
     float scale;
     if (n == NULL) return false;
-    scale = ui->has_frame && ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+    scale = lnv_ui_effective_content_scale_(ui, self->node);
 
     if (event->type == LNV_UI_EVENT_POINTER_MOVE) {
         if (st->drag_splitter >= 0 && event->input != NULL && event->input->u.pointer.pointer_id == st->drag_pointer_id) {
@@ -1092,7 +1092,7 @@ static LnvResult lnv_wsv_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     an = lnv_ui_get_node_(ui, geoms[idx].after);
     if (bn == NULL || an == NULL) return LNV_ERR_NOT_FOUND;
 
-    scale = ui->has_frame && ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+    scale = lnv_ui_effective_content_scale_(ui, self->node);
     lnv_wsv_read_pane_props_(ui, bn, st->last_avail_main, scale, &bc);
     lnv_wsv_read_pane_props_(ui, an, st->last_avail_main, scale, &ac);
     bs = bc.collapsed ? 0.0f : (vertical ? bn->layout.bounds.h : bn->layout.bounds.w);
@@ -1172,7 +1172,7 @@ static LnvResult lnv_wsv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     if (bn == NULL || an == NULL) return LNV_ERR_NOT_FOUND;
 
     vertical = lnv_wsv_is_vertical_(ui, n);
-    scale = ui->has_frame && ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+    scale = lnv_ui_effective_content_scale_(ui, self->node);
     lnv_wsv_read_pane_props_(ui, bn, st->last_avail_main, scale, &bc);
     lnv_wsv_read_pane_props_(ui, an, st->last_avail_main, scale, &ac);
     bs = bc.collapsed ? 0.0f : (vertical ? bn->layout.bounds.h : bn->layout.bounds.w);

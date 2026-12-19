@@ -253,7 +253,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **DoD**：多面板拆分/合组/浮动/序列化往返全部通过；布局反序列化器配有硬上限与 `fuzz_dock_layout` 目标并通过 CI 冒烟。
 - **测试要求**：单元 + 指针拖拽状态机测试 + 序列化往返与畸形输入测试 + `fuzz_dock_layout`（纳入 `ci.yml`）+ 三后端 Golden。
 - **需负责人亲自做的部分**：跨显示器拖拽浮动窗口真机交互体验（并入 `TR-VAL-01`）。
-- **尺寸**：L · **状态**：`not started`
+- **尺寸**：L · **状态**：`in progress (Neon, 2026-12-19；Step 1 PR #307、Step 2 PR #309 已合入；Step 3 Part 1 单 LnvUi 多视口基础 PR 进行中)`
 
 #### T5-UI-08 默认主题与专业控件视觉升级
 - **范围**：`metadata/themes/`、`src/ui/generated/builtin_themes.c`、`src/ui/widgets/`、`tests/golden/`、`tests/ui/`、`apps/gallery/`、`docs/known-issues/KI-400.md`

@@ -13969,6 +13969,54 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_ui_set_viewport_metrics",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport, const LnvUiViewportMetrics *metrics);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_push_event_viewport",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_push_event_viewport(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_draw_viewport",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_set_active_viewport",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_active_viewport(LnvUi *ui, LnvViewportId viewport);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_active_viewport",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvViewportId lnv_ui_active_viewport(const LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_semantic_root_for_viewport",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvSemanticId lnv_ui_semantic_root_for_viewport(const LnvUi *ui, LnvViewportId viewport);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_semantic_viewport",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvViewportId lnv_ui_semantic_viewport(const LnvUi *ui, LnvSemanticId id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_set_semantic_observer_v2",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_semantic_observer_v2(LnvUi *ui, LnvSemanticObserverV2Fn fn, void *user);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_store_create",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_store_create(LnvContext *ctx, const LnvStoreDesc *desc, LnvStore **out_store);",
@@ -14820,6 +14868,16 @@
           "stability": "stable"
         },
         {
+          "name": "LnvViewportId",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvUiViewportMetrics",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
+        },
+        {
           "name": "LnvUiHostServices",
           "header": "lunivect/ui.h",
           "stability": "stable"
@@ -14986,6 +15044,16 @@
         },
         {
           "name": "LnvSemanticObserverFn",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvSemanticEventV2",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvSemanticObserverV2Fn",
           "header": "lunivect/ui.h",
           "stability": "stable"
         },
@@ -15568,6 +15636,18 @@
           "name": "LNV_UI_EVENT_POPUP_CLOSED",
           "header": "lunivect/ui.h",
           "value": "24u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_VIEWPORT_MAIN",
+          "header": "lunivect/ui.h",
+          "value": "0ull",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_MAX_VIEWPORTS",
+          "header": "lunivect/ui.h",
+          "value": "32u",
           "stability": "stable"
         },
         {

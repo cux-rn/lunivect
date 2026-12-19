@@ -244,6 +244,8 @@ if(TARGET Lunivect::GPU)
             target_compile_definitions(${target} PRIVATE LNV_GOLDEN_UI=1)
             if(NOT library STREQUAL "Lunivect::Lunivect")
                 target_link_libraries(${target} PRIVATE Lunivect::UI)
+                target_include_directories(${target} PRIVATE "${CMAKE_SOURCE_DIR}/src/ui")
+                target_compile_definitions(${target} PRIVATE LNV_GOLDEN_HAS_UI_INTERNAL=1)
             endif()
         endif()
         if(TARGET Lunivect::Game2D)
@@ -851,6 +853,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_events.c
         ui/test_ui_extra.c
         ui/test_ui_semantics_ex.c
+        ui/test_ui_viewports.c
         ui/widgets/test_widgets_basic.c
         ui/widgets/test_widgets_controls.c
         ui/widgets/test_widgets_media.c
@@ -886,6 +889,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.video_view PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.pro COMMAND lnv_ui_tests ui.pro.)
     set_tests_properties(ui.pro PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.viewports COMMAND lnv_ui_tests ui.viewports.)
+    set_tests_properties(ui.viewports PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
 
 # ---- Game2D core tests (T4-G2D-01, RFC-0020) ---------------------------------------------

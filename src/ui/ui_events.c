@@ -184,6 +184,7 @@ static LnvVec2 lnv_uiev_vp_to_local_(const LnvUi *ui, const LnvUiNode_ *node, Ln
     LnvVec2 pt = vp_pt;
     while (cur != NULL && len < LNV_UI_MAX_DEPTH + 2u) {
         chain[len++] = cur;
+        if ((cur->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) break;
         cur = cur->parent.id != 0u ? lnv_ui_get_node_(ui, cur->parent) : NULL;
     }
     while (len > 0u) {
@@ -203,7 +204,8 @@ static bool lnv_uiev_node_attached_to_root_(const LnvUi *ui, const LnvUiNode_ *n
     const LnvUiNode_ *cur = n;
     uint32_t guard = 0u;
     while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
-        if (cur->self_handle.id == ui->root.id || (cur->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) return true;
+        if (cur->self_handle.id == ui->root.id ||
+            (cur->flags & (LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) return true;
         if (cur->parent.id == 0u) return false;
         cur = lnv_ui_get_node_(ui, cur->parent);
     }
@@ -219,7 +221,8 @@ static bool lnv_uiev_node_is_interactable_(const LnvUi *ui, const LnvUiNode_ *n)
         if ((cur->layout_cache.flags & LNV_UI_HOT_FLAG_ENABLED) == 0u || (cur->states & LNV_STATE_DISABLED) != 0u) {
             return false;
         }
-        if (cur->self_handle.id == ui->root.id || (cur->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) return true;
+        if (cur->self_handle.id == ui->root.id ||
+            (cur->flags & (LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) return true;
         if (cur->parent.id == 0u) return false;
         cur = lnv_ui_get_node_(ui, cur->parent);
     }
@@ -304,8 +307,10 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
                 const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
                 LnvNode hit;
                 if (cn == NULL) break;
-                hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt);
-                if (hit.id != 0u) return hit;
+                if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) {
+                    hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt);
+                    if (hit.id != 0u) return hit;
+                }
                 ch = cn->prev_sibling;
             }
         } else {
@@ -336,7 +341,9 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
                 for (i = 0u; i < cnt; ++i) {
                     LnvNode c_h = LNV_VEC_AT(zvec, LnvUiZChild_, mark + i)->node;
                     const LnvUiNode_ *cn = lnv_ui_get_node_(ui, c_h);
-                    LnvNode hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt);
+                    LnvNode hit;
+                    if (cn == NULL || (cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) continue;
+                    hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt);
                     if (hit.id != 0u) {
                         zvec->count = mark;
                         return hit;
@@ -792,9 +799,11 @@ static LnvNode lnv_uiev_find_focus_scope_(const LnvUi *ui, LnvNode start)
         if (modal.id != 0u && cur_h.id == modal.id) return modal;
         (void)lnv_uiprop_eval_(ui, cn, ps, &v);
         if (v.type == LNV_VALUE_BOOL && v.u.b) return cur_h;
+        if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) return cur_h;
         cur_h = cn->parent;
     }
-    return modal.id != 0u ? modal : ui->root;
+    if (modal.id != 0u) return modal;
+    return lnv_ui_viewport_root_(ui, ui->active_viewport);
 }
 
 static void lnv_uiev_collect_focusables_rec_(LnvUi *ui, LnvNode cur_h, bool include_neg_tab, uint32_t *doc_counter)
@@ -811,7 +820,9 @@ static void lnv_uiev_collect_focusables_rec_(LnvUi *ui, LnvNode cur_h, bool incl
         while (ch.id != 0u) {
             const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
             if (cn == NULL) break;
-            lnv_uiev_collect_focusables_rec_(ui, ch, include_neg_tab, doc_counter);
+            if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) {
+                lnv_uiev_collect_focusables_rec_(ui, ch, include_neg_tab, doc_counter);
+            }
             ch = cn->next_sibling;
         }
         /* RFC-0014 §6.2: Dialog is a fallback Tab stop only when it has no focusable descendants. */
@@ -848,7 +859,9 @@ static void lnv_uiev_collect_focusables_rec_(LnvUi *ui, LnvNode cur_h, bool incl
     while (ch.id != 0u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
         if (cn == NULL) break;
-        lnv_uiev_collect_focusables_rec_(ui, ch, include_neg_tab, doc_counter);
+        if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) {
+            lnv_uiev_collect_focusables_rec_(ui, ch, include_neg_tab, doc_counter);
+        }
         ch = cn->next_sibling;
     }
 }
@@ -862,6 +875,32 @@ static bool lnv_uiev_focus_cand_less_(const LnvUiFocusCand_ *a, const LnvUiFocus
     return a->doc_order < b->doc_order;
 }
 
+LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId viewport)
+{
+    LnvNode none = {0u};
+    LnvNode root_h;
+    uint32_t doc_counter = 0u;
+    size_t i, j, cnt;
+    if (ui == NULL) return none;
+    root_h = lnv_ui_viewport_root_(ui, viewport);
+    if (root_h.id == 0u) return none;
+    ui->ev_focus_scratch.count = 0u;
+    lnv_uiev_collect_focusables_rec_(ui, root_h, false, &doc_counter);
+    cnt = ui->ev_focus_scratch.count;
+    if (cnt == 0u) return none;
+    for (i = 1u; i < cnt; ++i) {
+        LnvUiFocusCand_ key = *LNV_VEC_AT(&ui->ev_focus_scratch, LnvUiFocusCand_, i);
+        j = i;
+        while (j > 0u && lnv_uiev_focus_cand_less_(&key, LNV_VEC_AT(&ui->ev_focus_scratch, LnvUiFocusCand_, j - 1u))) {
+            *LNV_VEC_AT(&ui->ev_focus_scratch, LnvUiFocusCand_, j) =
+                *LNV_VEC_AT(&ui->ev_focus_scratch, LnvUiFocusCand_, j - 1u);
+            j--;
+        }
+        *LNV_VEC_AT(&ui->ev_focus_scratch, LnvUiFocusCand_, j) = key;
+    }
+    return LNV_VEC_AT(&ui->ev_focus_scratch, LnvUiFocusCand_, 0u)->node;
+}
+
 static void lnv_uiev_fallback_focus_at_(LnvUi *ui, LnvNode start_anc)
 {
     LnvNode anc_h = start_anc;
@@ -873,6 +912,7 @@ static void lnv_uiev_fallback_focus_at_(LnvUi *ui, LnvNode start_anc)
             (void)lnv_node_focus(ui, anc_h, LNV_FOCUS_PROGRAM);
             return;
         }
+        if ((an->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) break;
         anc_h = an->parent;
     }
     (void)lnv_node_focus(ui, lnv_uiev_null_node_(), LNV_FOCUS_PROGRAM);
@@ -904,7 +944,7 @@ static bool lnv_uiev_try_execute_shortcut_(LnvUi *ui, LnvKey key, LnvKeyMods mod
     LnvKeyMods norm_mods = lnv_uiev_normalize_mods_(mods);
     LnvNode scope_chain[LNV_UI_MAX_DEPTH + 3u];
     uint32_t slen = 0u, s;
-    LnvNode cur_h = ui->focused_node.id != 0u ? ui->focused_node : ui->root;
+    LnvNode cur_h = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
 
     if (key == LNV_KEY_UNKNOWN) return false;
     while (cur_h.id != 0u && slen < LNV_UI_MAX_DEPTH + 2u) {
@@ -987,9 +1027,15 @@ static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, float wheel_x
 
 /* ==== Process Single Queued Platform Event =================================================== */
 
-static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
+static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev)
 {
+    if (viewport != LNV_VIEWPORT_MAIN && !lnv_ui_viewport_exists_(ui, viewport)) {
+        return;
+    }
     switch (ev->type) {
+    case LNV_EVENT_WINDOW_FOCUS_GAINED:
+        (void)lnv_ui_set_active_viewport(ui, viewport);
+        break;
     case LNV_EVENT_WINDOW_FOCUS_LOST: {
         uint32_t i;
         for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
@@ -1058,7 +1104,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
                 }
             }
         } else {
-            target = lnv_ui_hit_test(ui, pt);
+            target = lnv_uiev_hit_test_viewport_(ui, viewport, pt);
             lnv_uiev_update_hover_(ui, target, ev->timestamp_ns, pt, ev);
         }
         if (target.id != 0u) {
@@ -1074,14 +1120,14 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
         ui->last_pointer_pos = pt;
         ui->has_last_pointer_pos = true;
         lnv_uiev_hide_tooltip_(ui);
-        if (lnv_uipop_on_pointer_down_(ui, pt)) {
+        if (viewport == LNV_VIEWPORT_MAIN && lnv_uipop_on_pointer_down_(ui, pt)) {
             break;
         }
-        hit = lnv_ui_hit_test(ui, pt);
+        hit = lnv_uiev_hit_test_viewport_(ui, viewport, pt);
         lnv_uiev_update_hover_(ui, hit, ev->timestamp_ns, pt, ev);
         if (hit.id != 0u) {
             LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, ev->u.pointer.pointer_id, true);
-            /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3). */
+            /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3, RFC-0023 §2.7.1). */
             {
                 LnvNode fh = hit;
                 uint32_t guard = 0u;
@@ -1094,10 +1140,14 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
                         focused_any = true;
                         break;
                     }
+                    if ((fn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) break;
                     fh = fn->parent;
                 }
-                if (!focused_any && ui->focused_node.id != 0u) {
-                    (void)lnv_node_focus(ui, lnv_uiev_null_node_(), LNV_FOCUS_POINTER);
+                if (!focused_any) {
+                    ui->active_viewport = viewport;
+                    if (ui->focused_node.id != 0u) {
+                        (void)lnv_node_focus(ui, lnv_uiev_null_node_(), LNV_FOCUS_POINTER);
+                    }
                 }
             }
             if (tr != NULL) {
@@ -1138,7 +1188,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
     case LNV_EVENT_POINTER_UP: {
         LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
         LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, ev->u.pointer.pointer_id, false);
-        LnvNode target = (tr != NULL && tr->capture_node.id != 0u) ? tr->capture_node : lnv_ui_hit_test(ui, pt);
+        LnvNode target =
+            (tr != NULL && tr->capture_node.id != 0u) ? tr->capture_node : lnv_uiev_hit_test_viewport_(ui, viewport, pt);
         bool was_pressed = tr != NULL && tr->pressed;
         bool was_drag = tr != NULL && tr->dragging;
         bool was_long = tr != NULL && tr->long_pressed;
@@ -1172,7 +1223,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
                 (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_DRAG_END, LNV_ROUTING_BUBBLE,
                                                   ev->timestamp_ns, true, pt, ev, &da);
             } else if (was_pressed && !was_long) {
-                LnvNode up_hit = lnv_ui_hit_test(ui, pt);
+                LnvNode up_hit = lnv_uiev_hit_test_viewport_(ui, viewport, pt);
                 if (up_hit.id != 0u && lnv_uiev_is_ancestor_(ui, target, up_hit)) {
                     (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_CLICK, LNV_ROUTING_BUBBLE,
                                                       ev->timestamp_ns, true, pt, ev, &ca);
@@ -1183,7 +1234,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
                 }
             }
         }
-        lnv_uiev_update_hover_(ui, lnv_ui_hit_test(ui, pt), ev->timestamp_ns, pt, ev);
+        lnv_uiev_update_hover_(ui, lnv_uiev_hit_test_viewport_(ui, viewport, pt), ev->timestamp_ns, pt, ev);
         break;
     }
 
@@ -1215,7 +1266,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
 
     case LNV_EVENT_POINTER_WHEEL: {
         LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
-        LnvNode hit = lnv_ui_hit_test(ui, pt);
+        LnvNode hit = lnv_uiev_hit_test_viewport_(ui, viewport, pt);
         if (hit.id != 0u) {
             bool handled = lnv_uiev_dispatch_internal_(ui, hit, LNV_UI_EVENT_POINTER_WHEEL, LNV_ROUTING_TUNNEL_BUBBLE,
                                                        ev->timestamp_ns, true, pt, ev, NULL);
@@ -1228,7 +1279,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
     }
 
     case LNV_EVENT_KEY_DOWN: {
-        LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : ui->root;
+        LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
         bool handled;
         lnv_uiev_hide_tooltip_(ui);
         if (ev->u.key.key == LNV_KEY_ESCAPE && lnv_uipop_on_escape_(ui)) {
@@ -1249,21 +1300,21 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
     }
 
     case LNV_EVENT_KEY_UP: {
-        LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : ui->root;
+        LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
         (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_KEY_UP, LNV_ROUTING_TUNNEL_BUBBLE, ev->timestamp_ns,
                                           false, lnv_vec2(0.0f, 0.0f), ev, NULL);
         break;
     }
 
     case LNV_EVENT_TEXT_INPUT: {
-        LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : ui->root;
+        LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
         (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_TEXT_INPUT, LNV_ROUTING_TUNNEL_BUBBLE,
                                           ev->timestamp_ns, false, lnv_vec2(0.0f, 0.0f), ev, NULL);
         break;
     }
 
     case LNV_EVENT_TEXT_EDITING: {
-        LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : ui->root;
+        LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
         (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_TEXT_EDITING, LNV_ROUTING_TUNNEL_BUBBLE,
                                           ev->timestamp_ns, false, lnv_vec2(0.0f, 0.0f), ev, NULL);
         break;
@@ -1569,7 +1620,7 @@ void lnv_uiev_process_queue_(LnvUi *ui)
                 else if (qe.ev.type == LNV_EVENT_TEXT_EDITING) qe.ev.u.editing.text = s;
                 else if (qe.ev.type == LNV_EVENT_DROP_FILE || qe.ev.type == LNV_EVENT_DROP_TEXT) qe.ev.u.drop.text = s;
             }
-            lnv_uiev_handle_platform_event_(ui, &qe.ev);
+            lnv_uiev_handle_platform_event_(ui, qe.viewport, &qe.ev);
         }
         ui->ev_drain.count = 0u;
         ui->ev_str_drain.count = 0u;
@@ -1579,7 +1630,7 @@ void lnv_uiev_process_queue_(LnvUi *ui)
     if (ui->ev_critical.count > 0u) {
         for (i = 0u; i < ui->ev_critical.count; ++i) {
             LnvUiQueuedEvent_ qe = *LNV_VEC_AT(&ui->ev_critical, LnvUiQueuedEvent_, i);
-            lnv_uiev_handle_platform_event_(ui, &qe.ev);
+            lnv_uiev_handle_platform_event_(ui, qe.viewport, &qe.ev);
         }
         ui->ev_critical.count = 0u;
     }
@@ -1754,18 +1805,22 @@ LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source)
 
 /* ==== Public Event, Hit-Test, Capture, Focus, Command & Widget Helper APIs =================== */
 
-LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event)
+LnvResult lnv_ui_push_event_viewport(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event)
 {
     LnvUiQueuedEvent_ qe;
     const char *src_str = NULL;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && event != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_push_event");
+    r = lnv_ui_enter_(ui, "lnv_ui_push_event_viewport");
     if (r != LNV_OK) return r;
+    if (!lnv_ui_viewport_exists_(ui, viewport)) {
+        return LNV_ERR_NOT_FOUND;
+    }
 
     memset(&qe, 0, sizeof(qe));
     qe.ev = *event;
     qe.ev.window_id = 0u; /* ignored per RFC-0011 §2 */
+    qe.viewport = viewport;
 
     if (ui->ev_queue.count >= LNV_UI_MAX_QUEUED_EVENTS) {
         /* Retain POINTER_UP and POINTER_CANCEL even when queue is full, up to LNV_UI_MAX_CRITICAL_EVENTS (RFC-0011 §14). */
@@ -1814,6 +1869,11 @@ LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event)
     }
 
     return lnv_vec_push(&ui->ev_queue, &qe);
+}
+
+LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event)
+{
+    return lnv_ui_push_event_viewport(ui, LNV_VIEWPORT_MAIN, event);
 }
 
 LnvResult lnv_node_on(LnvUi *ui, LnvNode node, LnvUiEventType type, uint32_t flags, LnvUiHandlerFn fn, void *user,
@@ -1948,21 +2008,28 @@ bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint
                                        lnv_vec2(0.0f, 0.0f), NULL, args);
 }
 
-LnvNode lnv_ui_hit_test(const LnvUi *ui, LnvVec2 point)
+LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 point)
 {
     LnvNode none = {0u};
+    LnvNode root_h;
     const LnvUiNode_ *root;
     bool blocked_below = false;
     if (ui == NULL || !isfinite(point.x) || !isfinite(point.y)) return none;
     if (lnv_context_check_thread(ui->ctx) != LNV_OK) return none;
-    if (ui->popups.count > 0u) {
+    if (viewport == LNV_VIEWPORT_MAIN && ui->popups.count > 0u) {
         LnvNode phit = lnv_uipop_hit_test_(ui, point, &blocked_below);
         if (phit.id != 0u) return phit;
         if (blocked_below) return none;
     }
-    root = lnv_ui_get_node_(ui, ui->root);
+    root_h = lnv_ui_viewport_root_(ui, viewport);
+    root = lnv_ui_get_node_(ui, root_h);
     if (root == NULL || !root->layout.has_arranged) return none;
     return lnv_uiev_hit_test_rec_(ui, root, point);
+}
+
+LnvNode lnv_ui_hit_test(const LnvUi *ui, LnvVec2 point)
+{
+    return lnv_uiev_hit_test_viewport_(ui, LNV_VIEWPORT_MAIN, point);
 }
 
 LnvResult lnv_node_capture_pointer(LnvUi *ui, LnvNode node, uint64_t pointer_id)
@@ -2001,15 +2068,16 @@ void lnv_ui_release_pointer(LnvUi *ui, uint64_t pointer_id)
 void lnv_widget_set_text_input(const LnvWidgetSelf *self, bool enabled, LnvRect caret)
 {
     LnvRect vp_caret = caret;
+    LnvViewportId vp;
     if (self == NULL || self->ui == NULL) return;
     if (lnv_context_check_thread(self->ui->ctx) != LNV_OK) return;
-    if (!self->ui->has_host || self->ui->host.set_text_input == NULL) return;
+    vp = lnv_ui_node_viewport_(self->ui, self->node);
     if (enabled) {
         LnvRect wb = lnv_node_window_bounds(self->ui, self->node);
         vp_caret.x += wb.x;
         vp_caret.y += wb.y;
     }
-    (void)self->ui->host.set_text_input(self->ui->host.user, enabled, vp_caret);
+    lnv_ui_viewport_set_ime_state_(self->ui, vp, enabled, vp_caret);
 }
 
 void lnv_widget_request_timer(const LnvWidgetSelf *self, int64_t time_ns)
@@ -2060,31 +2128,55 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
         if (new_n != NULL) {
             bool vis = (reason == LNV_FOCUS_TAB || reason == LNV_FOCUS_ARROW);
             lnv_uiev_set_managed_state_(ui, new_n, LNV_STATE_FOCUS_VISIBLE, vis);
+            lnv_ui_viewport_record_focus_(ui, node);
         }
         return LNV_OK;
     }
 
-    ui->focused_node = node;
-    lnv_uisem_notify_focus_(ui);
-    fa.reason = reason;
+    {
+        LnvViewportId old_vp = old_h.id != 0u ? lnv_ui_node_viewport_(ui, old_h) : ui->active_viewport;
+        LnvViewportId new_vp = node.id != 0u ? lnv_ui_node_viewport_(ui, node) : ui->active_viewport;
+        bool old_ime = (old_vp == LNV_VIEWPORT_MAIN)
+                           ? ui->main_ime_active
+                           : (lnv_ui_viewport_find_const_(ui, old_vp) != NULL &&
+                              lnv_ui_viewport_find_const_(ui, old_vp)->ime_active);
 
-    if (old_h.id != 0u) {
-        LnvUiNode_ *on = lnv_ui_get_node_(ui, old_h);
-        if (on != NULL) {
-            lnv_uiev_set_managed_state_(ui, on, LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE, false);
-            (void)lnv_uiev_dispatch_internal_(ui, old_h, LNV_UI_EVENT_FOCUS_LOST, LNV_ROUTING_DIRECT, 0, false,
-                                              lnv_vec2(0.0f, 0.0f), NULL, &fa);
+        ui->focused_node = node;
+        if (node.id != 0u) {
+            lnv_ui_viewport_record_focus_(ui, node);
         }
-    }
-    if (node.id != 0u) {
-        LnvUiNode_ *nn = lnv_ui_get_node_(ui, node);
-        if (nn != NULL && ui->focused_node.id == node.id) {
-            LnvStates bits = LNV_STATE_FOCUSED;
-            if (reason == LNV_FOCUS_TAB || reason == LNV_FOCUS_ARROW) bits |= LNV_STATE_FOCUS_VISIBLE;
-            lnv_uiev_set_managed_state_(ui, nn, LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE, false);
-            lnv_uiev_set_managed_state_(ui, nn, bits, true);
-            (void)lnv_uiev_dispatch_internal_(ui, node, LNV_UI_EVENT_FOCUS_GAINED, LNV_ROUTING_DIRECT, 0, false,
-                                              lnv_vec2(0.0f, 0.0f), NULL, &fa);
+        lnv_uisem_notify_focus_(ui);
+        fa.reason = reason;
+
+        if (old_h.id != 0u) {
+            LnvUiNode_ *on = lnv_ui_get_node_(ui, old_h);
+            if (on != NULL) {
+                lnv_uiev_set_managed_state_(ui, on, LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE, false);
+                (void)lnv_uiev_dispatch_internal_(ui, old_h, LNV_UI_EVENT_FOCUS_LOST, LNV_ROUTING_DIRECT, 0, false,
+                                                  lnv_vec2(0.0f, 0.0f), NULL, &fa);
+            }
+            /* If focus left an editable control or moved across viewports and IME was still active on old_vp,
+               ensure IME is turned off cleanly (RFC-0023 §2.7.1 #5). */
+            if (old_ime && (node.id == 0u || new_vp != old_vp)) {
+                bool still_ime = (old_vp == LNV_VIEWPORT_MAIN)
+                                     ? ui->main_ime_active
+                                     : (lnv_ui_viewport_find_const_(ui, old_vp) != NULL &&
+                                        lnv_ui_viewport_find_const_(ui, old_vp)->ime_active);
+                if (still_ime) {
+                    lnv_ui_viewport_set_ime_state_(ui, old_vp, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+                }
+            }
+        }
+        if (node.id != 0u) {
+            LnvUiNode_ *nn = lnv_ui_get_node_(ui, node);
+            if (nn != NULL && ui->focused_node.id == node.id) {
+                LnvStates bits = LNV_STATE_FOCUSED;
+                if (reason == LNV_FOCUS_TAB || reason == LNV_FOCUS_ARROW) bits |= LNV_STATE_FOCUS_VISIBLE;
+                lnv_uiev_set_managed_state_(ui, nn, LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE, false);
+                lnv_uiev_set_managed_state_(ui, nn, bits, true);
+                (void)lnv_uiev_dispatch_internal_(ui, node, LNV_UI_EVENT_FOCUS_GAINED, LNV_ROUTING_DIRECT, 0, false,
+                                                  lnv_vec2(0.0f, 0.0f), NULL, &fa);
+            }
         }
     }
     return LNV_OK;
@@ -2106,7 +2198,8 @@ bool lnv_ui_move_focus(LnvUi *ui, LnvFocusMove move)
     if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return false;
     if (ui->in_layout_depth > 0u) return false;
 
-    scope_h = lnv_uiev_find_focus_scope_(ui, ui->focused_node.id != 0u ? ui->focused_node : ui->root);
+    scope_h = lnv_uiev_find_focus_scope_(
+        ui, ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport));
     ui->ev_focus_scratch.count = 0u;
     lnv_uiev_collect_focusables_rec_(ui, scope_h, move >= LNV_FOCUS_LEFT, &doc_counter);
     cnt = ui->ev_focus_scratch.count;

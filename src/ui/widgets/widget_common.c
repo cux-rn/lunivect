@@ -365,8 +365,9 @@ void lnv_w_text_cache_draw_(const LnvUi *ui, LnvCanvas *canvas, const LnvUiTextC
 
     dec_count = lnv_text_layout_decoration_count(tc->layout);
     if (dec_count > 0u) {
-        float scale = (ui != NULL && ui->frame.content_scale > 1e-6f) ? ui->frame.content_scale : 1.0f;
-        float min_h = 1.0f / scale;
+        LnvNode no_node = {0u};
+        float scale = (ui != NULL) ? lnv_ui_effective_content_scale_(ui, no_node) : 1.0f;
+        float min_h = 1.0f / (scale > 1e-6f ? scale : 1.0f);
         LnvPaint paint = lnv_paint_solid(color);
         for (i = 0u; i < dec_count; ++i) {
             LnvTextDecorationRect dec;
