@@ -280,6 +280,12 @@ if(TARGET Lunivect::GPU)
                 target_link_libraries(${target} PRIVATE Lunivect::Scene3D)
             endif()
         endif()
+        if(TARGET Lunivect::Ext::ModelImport AND LNV_ENABLE_IMAGE)
+            target_compile_definitions(${target} PRIVATE LNV_GOLDEN_MODEL_IMPORT=1)
+            if(NOT library STREQUAL "Lunivect::Lunivect")
+                target_link_libraries(${target} PRIVATE Lunivect::Ext::ModelImport)
+            endif()
+        endif()
         if(ANDROID)
             target_compile_definitions(${target} PRIVATE
                 _CRT_SECURE_NO_WARNINGS
