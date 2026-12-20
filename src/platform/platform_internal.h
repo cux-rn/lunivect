@@ -78,6 +78,8 @@ typedef struct LnvPlatformBackendIface {
     LnvResult (*native_display)(const LnvPlatform *p, LnvNativeSurface *out_surface);
     /* Optional addition (RFC-0026 §6.1): preferred BCP-47 locale list (NUL-separated, <= 64 tags / 4 KiB). */
     LnvResult (*preferred_locales)(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count);
+    /* Optional addition (RFC-0026 §6.1): system accessibility & appearance preferences snapshot. */
+    LnvResult (*system_prefs)(LnvPlatform *p, LnvSystemPrefs *out_prefs);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -272,6 +274,35 @@ LnvResult lnv_locale_from_bcp47_csv_(const char *csv, LnvStrBuf *out_nul_separat
 #if defined(__ANDROID__)
 /* Queries LocaleList.getDefault().toLanguageTags() (API 24+), falling back to Locale.getDefault().toLanguageTag(). */
 LnvResult lnv_locale_android_jni_(void *jni_env, LnvStrBuf *out_nul_separated, uint32_t *out_count);
+#endif
+
+/* Internal system preferences helpers (src/platform/system_prefs*.c/.m; RFC-0026 §6.1). */
+void lnv_system_prefs_color_from_abgr_(uint32_t abgr, LnvColor8 *out_color);
+void lnv_system_prefs_color_from_argb_(uint32_t argb, LnvColor8 *out_color);
+bool lnv_system_prefs_color_from_srgb_f64_(double r, double g, double b, LnvColor8 *out_color);
+bool lnv_system_prefs_equal_(const LnvSystemPrefs *a, const LnvSystemPrefs *b);
+void lnv_system_prefs_emit_if_changed_(LnvPlatform *p, LnvSystemPrefs *last_prefs,
+                                       bool *has_last, const LnvSystemPrefs *cur);
+#if defined(_WIN32)
+void *lnv_win32_system_prefs_init_(LnvPlatform *p, bool headless);
+void lnv_win32_system_prefs_destroy_(LnvPlatform *p, void *state);
+bool lnv_win32_system_prefs_take_dirty_(void *state);
+LnvResult lnv_win32_system_prefs_query_(LnvSystemPrefs *out);
+#endif
+#if defined(__APPLE__)
+void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type);
+void lnv_cocoa_system_prefs_destroy_(LnvPlatform *p, void *state);
+bool lnv_cocoa_system_prefs_take_dirty_(void *state);
+LnvResult lnv_cocoa_system_prefs_query_(LnvSystemPrefs *out);
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+void *lnv_linux_system_prefs_init_(LnvPlatform *p);
+void lnv_linux_system_prefs_destroy_(LnvPlatform *p, void *state);
+bool lnv_linux_system_prefs_take_dirty_(void *state);
+LnvResult lnv_linux_system_prefs_query_(void *state, LnvSystemPrefs *out);
+#endif
+#if defined(__ANDROID__)
+LnvResult lnv_system_prefs_android_jni_(void *jni_env, void *context, LnvSystemPrefs *out_prefs);
 #endif
 
 /* ---- Backends ---------------------------------------------------------------------------------- */

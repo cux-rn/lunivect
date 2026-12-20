@@ -23,6 +23,7 @@ static void lnv_host_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
 {
     /* Host backend owns native windows externally: OS window position/icon/topmost/modal are false. */
     out->clipboard_mime = p->host.set_clipboard_data != NULL && p->host.get_clipboard_data != NULL;
+    out->system_prefs = p->host.get_system_prefs != NULL;
     out->system_locale = p->host.get_preferred_locales != NULL;
 }
 
@@ -392,6 +393,19 @@ static LnvResult lnv_host_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_s
     return r;
 }
 
+static LnvResult lnv_host_system_prefs(LnvPlatform *p, LnvSystemPrefs *out_prefs)
+{
+    LnvResult r;
+    if (p->host.get_system_prefs == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_system_prefs: the host provides no get_system_prefs");
+    }
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.get_system_prefs(p->host.user, out_prefs);
+    lnv_platform_host_cb_leave_(p);
+    return r;
+}
+
 static const LnvPlatformBackendIface lnv_host_iface_ = {
     "host",
     lnv_host_destroy,
@@ -442,6 +456,7 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     NULL,   /* window_get_borders_dip */
     NULL,   /* native_display */
     lnv_host_preferred_locales,
+    lnv_host_system_prefs,
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

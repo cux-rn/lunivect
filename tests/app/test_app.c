@@ -3222,6 +3222,256 @@ static void test_follow_system_rtl_and_locale_changed(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+static LnvSystemPrefs g_app_mock_prefs_;
+static LnvResult g_app_mock_prefs_rc_ = LNV_OK;
+
+static LnvResult app_mock_system_prefs_(LnvPlatform *p, LnvSystemPrefs *out_prefs)
+{
+    LNV_UNUSED(p);
+    if (g_app_mock_prefs_rc_ != LNV_OK) return g_app_mock_prefs_rc_;
+    *out_prefs = g_app_mock_prefs_;
+    return LNV_OK;
+}
+
+extern LnvTheme *lnv_ui_effective_theme_(const LnvUi *ui, LnvNode node);
+
+static LnvColor8 app_theme_color_(const LnvTheme *th, const char *name)
+{
+    LnvValue v;
+    if (th != NULL && lnv_theme_token(th, name, &v) == LNV_OK && v.type == LNV_VALUE_COLOR) {
+        return v.u.color;
+    }
+    return lnv_color8(0u, 0u, 0u, 0u);
+}
+
+static bool app_color_eq_(LnvColor8 a, LnvColor8 b)
+{
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+static void test_system_prefs_auto_follow_and_opt_out(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc ad;
+    LnvWindowDesc wd;
+    AppFx f;
+    LnvWindow *win = NULL;
+    LnvPlatform *plat = NULL;
+    LnvPlatformBackendIface mock_be;
+    const LnvPlatformBackendIface *orig_be = NULL;
+    LnvUi *ui = NULL;
+    LnvTheme *hc_ref = NULL;
+    LnvTheme *dark_ref = NULL;
+    LnvTheme *light_ref = NULL;
+    LnvTheme *custom_theme = NULL;
+    LnvThemeToken custom_tok;
+    LnvThemeDesc td;
+    LnvColor8 custom_bg = lnv_color8(12u, 34u, 56u, 255u);
+    LnvColor8 sys_accent = lnv_color8(233u, 55u, 99u, 255u);
+    LnvColor8 explicit_accent = lnv_color8(44u, 188u, 77u, 255u);
+    LnvEvent ev;
+    bool quit = false;
+    LnvAllocStats st;
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_SYSTEM_PREFS_CHANGED;
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+
+    /* 1. Default prefs_flags == 0: high contrast & reduced motion ON; accent OFF. */
+    memset(&f, 0, sizeof(f));
+    LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_HIGH_CONTRAST, NULL, &hc_ref) == LNV_OK);
+    LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_DARK, NULL, &dark_ref) == LNV_OK);
+    LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &light_ref) == LNV_OK);
+
+    ad = lnv_app_desc_default();
+    ad.app_name = "app.system_prefs.default";
+    if (lnv_app_create(f.ctx, &ad, &f.app) != LNV_OK) {
+        if (env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+            printf("  SKIP: %s\n", lnv_context_last_error(f.ctx));
+            lnv_theme_release(hc_ref);
+            lnv_theme_release(dark_ref);
+            lnv_theme_release(light_ref);
+            lnv_context_destroy(f.ctx);
+            lnv_tracking_allocator_destroy(&tr);
+            return;
+        }
+        LNV_REQUIRE(false);
+    }
+    plat = lnv_app_platform(f.app);
+    orig_be = plat->be;
+    mock_be = *orig_be;
+    mock_be.system_prefs = app_mock_system_prefs_;
+    plat->be = &mock_be;
+
+    g_app_mock_prefs_rc_ = LNV_OK;
+    g_app_mock_prefs_ = lnv_system_prefs_default();
+    g_app_mock_prefs_.theme = LNV_THEME_LIGHT;
+    g_app_mock_prefs_.known_mask = LNV_SYS_PREF_HIGH_CONTRAST_KNOWN |
+                                   LNV_SYS_PREF_REDUCED_MOTION_KNOWN |
+                                   LNV_SYS_PREF_ACCENT_COLOR_KNOWN;
+    g_app_mock_prefs_.high_contrast = true;
+    g_app_mock_prefs_.reduced_motion = true;
+    g_app_mock_prefs_.accent_color = sys_accent;
+
+    wd = lnv_window_desc_default();
+    wd.title = "SysPrefs Default";
+    wd.width = 240;
+    wd.height = 180;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &win) == LNV_OK);
+    ui = lnv_window_ui(win);
+    LNV_CHECK(app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "window.background"),
+                            app_theme_color_(hc_ref, "window.background")));
+    LNV_CHECK(lnv_anim_driver_reduced_motion(lnv_ui_anim_driver(ui)));
+    LNV_CHECK(!app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "color.accent"),
+                             sys_accent));
+
+    /* Dynamic change: turn off high contrast & reduced motion, switch to Dark. */
+    g_app_mock_prefs_.high_contrast = false;
+    g_app_mock_prefs_.reduced_motion = false;
+    g_app_mock_prefs_.theme = LNV_THEME_DARK;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK(app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "window.background"),
+                            app_theme_color_(dark_ref, "window.background")));
+    LNV_CHECK(!lnv_anim_driver_reduced_motion(lnv_ui_anim_driver(ui)));
+
+    plat->be = orig_be;
+    lnv_window_destroy(win);
+    lnv_app_destroy(f.app);
+    lnv_theme_release(hc_ref);
+    lnv_theme_release(dark_ref);
+    lnv_theme_release(light_ref);
+    lnv_context_destroy(f.ctx);
+
+    /* 2. Opt-out high contrast & reduced motion + opt-in system accent (when theme_options.accent.a == 0). */
+    memset(&f, 0, sizeof(f));
+    LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &light_ref) == LNV_OK);
+    ad = lnv_app_desc_default();
+    ad.app_name = "app.system_prefs.flags";
+    ad.prefs_flags = LNV_APP_PREFS_NO_AUTO_HIGH_CONTRAST |
+                     LNV_APP_PREFS_NO_AUTO_REDUCED_MOTION |
+                     LNV_APP_PREFS_FOLLOW_SYSTEM_ACCENT;
+    LNV_REQUIRE(lnv_app_create(f.ctx, &ad, &f.app) == LNV_OK);
+    plat = lnv_app_platform(f.app);
+    orig_be = plat->be;
+    mock_be = *orig_be;
+    mock_be.system_prefs = app_mock_system_prefs_;
+    plat->be = &mock_be;
+    g_app_mock_prefs_.theme = LNV_THEME_LIGHT;
+    g_app_mock_prefs_.high_contrast = true;
+    g_app_mock_prefs_.reduced_motion = true;
+    g_app_mock_prefs_.accent_color = sys_accent;
+
+    wd = lnv_window_desc_default();
+    wd.title = "SysPrefs Flags";
+    wd.width = 240;
+    wd.height = 180;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &win) == LNV_OK);
+    ui = lnv_window_ui(win);
+    LNV_CHECK(app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "window.background"),
+                            app_theme_color_(light_ref, "window.background")));
+    LNV_CHECK(!lnv_anim_driver_reduced_motion(lnv_ui_anim_driver(ui)));
+    LNV_CHECK(app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "color.accent"),
+                            sys_accent));
+
+    plat->be = orig_be;
+    lnv_window_destroy(win);
+    lnv_app_destroy(f.app);
+    lnv_theme_release(light_ref);
+    lnv_context_destroy(f.ctx);
+
+    /* 3. Explicit theme_options.accent wins over FOLLOW_SYSTEM_ACCENT. */
+    memset(&f, 0, sizeof(f));
+    LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
+    ad = lnv_app_desc_default();
+    ad.app_name = "app.system_prefs.explicit_accent";
+    ad.prefs_flags = LNV_APP_PREFS_FOLLOW_SYSTEM_ACCENT | LNV_APP_PREFS_NO_AUTO_HIGH_CONTRAST;
+    ad.theme_options.accent = explicit_accent;
+    LNV_REQUIRE(lnv_app_create(f.ctx, &ad, &f.app) == LNV_OK);
+    plat = lnv_app_platform(f.app);
+    orig_be = plat->be;
+    mock_be = *orig_be;
+    mock_be.system_prefs = app_mock_system_prefs_;
+    plat->be = &mock_be;
+    g_app_mock_prefs_.theme = LNV_THEME_LIGHT;
+    g_app_mock_prefs_.accent_color = sys_accent;
+
+    wd = lnv_window_desc_default();
+    wd.title = "SysPrefs Explicit Accent";
+    wd.width = 240;
+    wd.height = 180;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &win) == LNV_OK);
+    ui = lnv_window_ui(win);
+    LNV_CHECK(app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "color.accent"),
+                            explicit_accent));
+
+    plat->be = orig_be;
+    lnv_window_destroy(win);
+    lnv_app_destroy(f.app);
+    lnv_context_destroy(f.ctx);
+
+    /* 4. Explicit user_theme stays untouched on high contrast, while reduced_motion still follows. */
+    memset(&f, 0, sizeof(f));
+    LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
+    memset(&custom_tok, 0, sizeof(custom_tok));
+    custom_tok.name = "window.background";
+    custom_tok.value.type = LNV_VALUE_COLOR;
+    custom_tok.value.u.color = custom_bg;
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.tokens = &custom_tok;
+    td.token_count = 1u;
+    LNV_REQUIRE(lnv_theme_create(f.ctx, &td, &custom_theme) == LNV_OK);
+
+    ad = lnv_app_desc_default();
+    ad.app_name = "app.system_prefs.user_theme";
+    ad.theme = custom_theme;
+    LNV_REQUIRE(lnv_app_create(f.ctx, &ad, &f.app) == LNV_OK);
+    plat = lnv_app_platform(f.app);
+    orig_be = plat->be;
+    mock_be = *orig_be;
+    mock_be.system_prefs = app_mock_system_prefs_;
+    plat->be = &mock_be;
+    g_app_mock_prefs_.high_contrast = true;
+    g_app_mock_prefs_.reduced_motion = true;
+
+    wd = lnv_window_desc_default();
+    wd.title = "SysPrefs User Theme";
+    wd.width = 240;
+    wd.height = 180;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &win) == LNV_OK);
+    ui = lnv_window_ui(win);
+    LNV_CHECK(app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "window.background"),
+                            custom_bg));
+    LNV_CHECK(lnv_anim_driver_reduced_motion(lnv_ui_anim_driver(ui)));
+
+    g_app_mock_prefs_.reduced_motion = false;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK(app_color_eq_(app_theme_color_(lnv_ui_effective_theme_(ui, lnv_ui_root(ui)), "window.background"),
+                            custom_bg));
+    LNV_CHECK(!lnv_anim_driver_reduced_motion(lnv_ui_anim_driver(ui)));
+
+    plat->be = orig_be;
+    lnv_window_destroy(win);
+    lnv_app_destroy(f.app);
+    lnv_theme_release(custom_theme);
+    lnv_context_destroy(f.ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.args.floating_placement_mixed_dpi_and_clamp", test_floating_placement_mixed_dpi_and_clamp},
@@ -3254,5 +3504,7 @@ LNV_TEST_SUITE(app) = {
      test_native_text_input_stale_between_enqueue_and_update},
     {"conformance.app.follow_system_rtl_and_locale_changed",
      test_follow_system_rtl_and_locale_changed},
+    {"conformance.app.system_prefs_auto_follow_and_opt_out",
+     test_system_prefs_auto_follow_and_opt_out},
 };
 LNV_TEST_SUITE_COUNT(app);

@@ -108,8 +108,6 @@ typedef uint32_t LnvSystemPrefsFlags;
 ```
 
 System accessibility & appearance preferences snapshot (RFC-0026 §6.1).
-Used by `LnvPlatformHostServices::get_system_prefs` (the `lnv_platform_system_prefs` query
-API is added in the subsequent system-prefs slice).
 @stability experimental
 
 ```c
@@ -163,8 +161,7 @@ typedef struct LnvPlatformHostServices {
     bool (*has_clipboard_format)(void *user, const char *mime_type);
     LnvResult (*list_clipboard_formats)(void *user, LnvStrBuf *out_nul_separated, uint32_t *out_count);
     LnvResult (*clear_clipboard)(void *user);
-    /* Optional system preferences & locale hooks (RFC-0026 §3.3 / §6.1; default NULL).
-     * `get_system_prefs` preserves exact RFC-0026 struct layout; queried by the system-prefs slice. */
+    /* Optional system preferences & locale hooks (RFC-0026 §3.3 / §6.1; default NULL). */
     LnvResult (*get_system_prefs)(void *user, LnvSystemPrefs *out_prefs);
     LnvResult (*get_preferred_locales)(void *user, LnvStrBuf *out_nul_separated, uint32_t *out_count);
 } LnvPlatformHostServices;
@@ -1178,6 +1175,20 @@ Query extended display geometry and mixed-DPI scaling metadata (RFC-0026 §2.2).
 ```c
 LNV_API LnvSystemTheme lnv_platform_system_theme(LnvPlatform *platform);
 ```
+
+#### `lnv_platform_system_prefs`
+
+```c
+LNV_API LnvResult lnv_platform_system_prefs(LnvPlatform *platform, LnvSystemPrefs *out_prefs);
+```
+
+Query system accessibility & appearance preferences snapshot (RFC-0026 §6.1).
+@thread platform-thread
+@ownership Borrows `platform`; writes `*out_prefs` within `out_prefs->size`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or size < sizeof(uint32_t)),
+        LNV_ERR_PRECONDITION (re-entrant call from host callback),
+        LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED. On error `*out_prefs` is untouched.
+@stability experimental
 
 #### `lnv_platform_preferred_locales`
 

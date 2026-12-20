@@ -1271,6 +1271,24 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_APP_PREFS_NO_AUTO_HIGH_CONTRAST",
+          "header": "lunivect/app.h",
+          "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_PREFS_NO_AUTO_REDUCED_MOTION",
+          "header": "lunivect/app.h",
+          "value": "0x2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_PREFS_FOLLOW_SYSTEM_ACCENT",
+          "header": "lunivect/app.h",
+          "value": "0x4u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_APP_PREFS_FOLLOW_SYSTEM_RTL",
           "header": "lunivect/app.h",
           "value": "0x8u",
@@ -4131,6 +4149,12 @@
           "name": "LNV_EVENT_THEME_CHANGED",
           "header": "lunivect/core/event.h",
           "value": "0x102u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_SYSTEM_PREFS_CHANGED",
+          "header": "lunivect/core/event.h",
+          "value": "0x103u",
           "stability": "stable"
         },
         {
@@ -10893,6 +10917,12 @@
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvSystemTheme lnv_platform_system_theme(LnvPlatform *platform);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_platform_system_prefs",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_system_prefs(LnvPlatform *platform, LnvSystemPrefs *out_prefs);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_platform_preferred_locales",

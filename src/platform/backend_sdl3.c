@@ -69,6 +69,9 @@ typedef struct LnvSdl_ {
     SDL_Cursor *cursors[LNV_CURSOR_COUNT];
     float pen_pressure;
     uint32_t detach_fail_mask_for_test;
+    void *sys_prefs_state;
+    LnvSystemPrefs last_sys_prefs;
+    bool has_last_sys_prefs;
 #if !defined(_WIN32) && !defined(__APPLE__)
     LnvSdlClipSnapshot_ *active_clip_snap;
 #endif
@@ -400,6 +403,18 @@ static void lnv_sdl_pointer_(LnvPlatform *p, LnvPlatformWindow *w, LnvEventType 
 }
 
 /* Translate one SDL event into zero or more queued events. */
+static bool lnv_sdl_is_headless_(void);
+static LnvSystemTheme lnv_sdl_system_theme(LnvPlatform *p);
+static LnvResult lnv_sdl_system_prefs(LnvPlatform *p, LnvSystemPrefs *out_prefs);
+
+static void lnv_sdl_check_system_prefs_changed_(LnvPlatform *p)
+{
+    LnvSdl_ *s = lnv_sdl_(p);
+    LnvSystemPrefs cur;
+    (void)lnv_sdl_system_prefs(p, &cur);
+    lnv_system_prefs_emit_if_changed_(p, &s->last_sys_prefs, &s->has_last_sys_prefs, &cur);
+}
+
 static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
 {
     LnvSdl_ *s = lnv_sdl_(p);
@@ -636,6 +651,9 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
     }
     if (w != NULL) ev.window_id = w->id;
     (void)lnv_platform_queue_event_(p, &ev, str != NULL ? &str : NULL, str != NULL ? 1u : 0u);
+    if (ev.type == LNV_EVENT_THEME_CHANGED) {
+        lnv_sdl_check_system_prefs_changed_(p);
+    }
 }
 
 /*
@@ -674,8 +692,16 @@ static void lnv_sdl_destroy(LnvPlatform *p)
     int i;
     SDL_RemoveEventWatch(lnv_sdl_watch_, p);
 #if defined(_WIN32)
+    lnv_win32_system_prefs_destroy_(p, s->sys_prefs_state);
+    s->sys_prefs_state = NULL;
     /* Destroy only our private HWND_MESSAGE clipboard owner; NEVER clear the OS clipboard (KI-404). */
     lnv_win32_clipboard_destroy_(p);
+#elif defined(__APPLE__)
+    lnv_cocoa_system_prefs_destroy_(p, s->sys_prefs_state);
+    s->sys_prefs_state = NULL;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    lnv_linux_system_prefs_destroy_(p, s->sys_prefs_state);
+    s->sys_prefs_state = NULL;
 #endif
     while (SDL_PollEvent(&e)) {   /* free pending dialog results */
         if (e.type == s->dialog_type) lnv_sdl_dialog_result_(p, &e);
@@ -729,6 +755,20 @@ static void lnv_sdl_pump(LnvPlatform *p, int64_t timeout_ns)
         if (SDL_WaitEventTimeout(&e, ms)) lnv_sdl_translate_(p, &e);
     }
     while (SDL_PollEvent(&e)) lnv_sdl_translate_(p, &e);
+    {
+        LnvSdl_ *s = lnv_sdl_(p);
+        bool dirty = false;
+#if defined(_WIN32)
+        dirty = lnv_win32_system_prefs_take_dirty_(s->sys_prefs_state);
+#elif defined(__APPLE__)
+        dirty = lnv_cocoa_system_prefs_take_dirty_(s->sys_prefs_state);
+#elif defined(__linux__) && !defined(__ANDROID__)
+        dirty = lnv_linux_system_prefs_take_dirty_(s->sys_prefs_state);
+#endif
+        if (dirty) {
+            lnv_sdl_check_system_prefs_changed_(p);
+        }
+    }
 }
 
 static void lnv_sdl_wake(LnvPlatform *p)
@@ -1980,6 +2020,7 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     out->window_always_on_top = !is_wayland && !is_headless;
     out->window_parent_modal = !is_headless;
     out->clipboard_mime = true;
+    out->system_prefs = true;
     out->system_locale = true;
 }
 
@@ -2410,6 +2451,24 @@ static LnvResult lnv_sdl_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_se
     }
 }
 
+static LnvResult lnv_sdl_system_prefs(LnvPlatform *p, LnvSystemPrefs *out_prefs)
+{
+    LnvSdl_ *s = lnv_sdl_(p);
+    LNV_UNUSED(s);
+    *out_prefs = lnv_system_prefs_default();
+    out_prefs->theme = lnv_sdl_system_theme(p);
+    if (lnv_sdl_is_headless_()) return LNV_OK;
+#if defined(_WIN32)
+    return lnv_win32_system_prefs_query_(out_prefs);
+#elif defined(__APPLE__)
+    return lnv_cocoa_system_prefs_query_(out_prefs);
+#elif defined(__linux__) && !defined(__ANDROID__)
+    return lnv_linux_system_prefs_query_(s->sys_prefs_state, out_prefs);
+#else
+    return LNV_OK;
+#endif
+}
+
 static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     "sdl3",
     lnv_sdl_destroy,
@@ -2460,6 +2519,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_window_get_borders_dip,
     lnv_sdl_native_display,
     lnv_sdl_preferred_locales,
+    lnv_sdl_system_prefs,
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
@@ -2509,6 +2569,17 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
         lnv_sdl_destroy(p);
         return r;
     }
+    if (!lnv_sdl_is_headless_()) {
+#if defined(_WIN32)
+        s->sys_prefs_state = lnv_win32_system_prefs_init_(p, false);
+#elif defined(__APPLE__)
+        s->sys_prefs_state = lnv_cocoa_system_prefs_init_(p, first);
+#elif defined(__linux__) && !defined(__ANDROID__)
+        s->sys_prefs_state = lnv_linux_system_prefs_init_(p);
+#endif
+    }
+    (void)lnv_sdl_system_prefs(p, &s->last_sys_prefs);
+    s->has_last_sys_prefs = true;
     return LNV_OK;
 }
 
