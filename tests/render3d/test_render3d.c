@@ -2337,6 +2337,88 @@ static void test_r3d_batch3_fixes(void)
     r3d_fx_destroy_(&f);
 }
 
+static void test_r3d_pr330_shadow_only_budget_and_no_light(void)
+{
+    LnvGpuBackend backends[4];
+    uint32_t nb = r3d_list_backends_(backends);
+    LnvGpuBackend primary = nb > 0u ? backends[0] : LNV_GPU_BACKEND_AUTO;
+    R3dFx_ f;
+    LnvR3dDesc rd = lnv_r3d_desc_init();
+    LnvR3dMesh cube = {0};
+    LnvR3dMaterial mat_opaque = {0}, mat_blend = {0};
+    LnvR3dMaterialDesc md;
+    LnvGpuTexture rt = {0};
+    LnvR3dCamera cam = r3d_front_camera_(4.0f);
+    LnvR3dTarget target = lnv_r3d_target_init();
+    LnvR3dLight sun = lnv_r3d_light_init();
+    LnvR3dFrame *frame = NULL;
+    LnvR3dStats stats = lnv_r3d_stats_init();
+    LnvMat4 vis_m = lnv_mat4_identity();
+    uint32_t i;
+    uint8_t px[64u * 64u * 4u];
+
+    rd.max_draw_items = 8u;
+    LNV_REQUIRE(r3d_fx_init_(&f, primary, &rd));
+    cube = r3d_make_cube_mesh_(f.r3d);
+    rt = r3d_make_rt_(f.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
+
+    md = lnv_r3d_material_desc_init();
+    md.kind = LNV_R3D_MATERIAL_UNLIT;
+    md.base_color_factor.r = 0.2f; md.base_color_factor.g = 0.9f; md.base_color_factor.b = 0.3f;
+    md.cast_shadows = true;
+    LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat_opaque) == LNV_OK);
+    md.alpha_mode = LNV_R3D_ALPHA_BLEND;
+    md.base_color_factor.a = 0.5f;
+    LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat_blend) == LNV_OK);
+
+    target.color_texture = rt;
+    target.clear_color.r = 0.0f; target.clear_color.g = 0.0f; target.clear_color.b = 0.0f; target.clear_color.a = 1.0f;
+    target.post.tone_map = LNV_R3D_TONEMAP_NONE;
+
+    /* 1. max_draw_items = 8: 1 visible + 20 off-frustum casters + 4 off-frustum blended must succeed. */
+    sun.kind = LNV_R3D_LIGHT_DIRECTIONAL;
+    sun.direction = lnv_vec3(0.0f, -1.0f, 0.0f);
+    sun.intensity = 2.0f;
+    sun.cast_shadows = true;
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+    lnv_r3d_frame_add_light(frame, &sun);
+    lnv_r3d_frame_draw_mesh(frame, cube, 0u, mat_opaque, &vis_m);
+    for (i = 0u; i < 4u; ++i) {
+        LnvMat4 off = lnv_mat4_translate(lnv_vec3(80.0f + (float)i * 4.0f, 0.0f, 20.0f));
+        lnv_r3d_frame_draw_mesh(frame, cube, 0u, mat_blend, &off);
+    }
+    for (i = 0u; i < 20u; ++i) {
+        LnvMat4 off = lnv_mat4_translate(lnv_vec3(40.0f + (float)i * 4.0f, 0.0f, 20.0f));
+        lnv_r3d_frame_draw_mesh(frame, cube, 0u, mat_opaque, &off);
+    }
+    LNV_CHECK_OK(lnv_r3d_frame_error(frame));
+    LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+    LNV_CHECK_OK(lnv_r3d_stats(f.r3d, &stats));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
+    LNV_CHECK(px[(32u * 64u + 32u) * 4u + 1u] > 180u);
+
+    /* 2. Frame with NO shadow-casting light: off-frustum casters must produce zero draws. */
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+    lnv_r3d_frame_draw_mesh(frame, cube, 0u, mat_opaque, &vis_m);
+    for (i = 0u; i < 10u; ++i) {
+        LnvMat4 off = lnv_mat4_translate(lnv_vec3(40.0f + (float)i * 4.0f, 0.0f, 20.0f));
+        lnv_r3d_frame_draw_mesh(frame, cube, 0u, mat_opaque, &off);
+    }
+    LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+    LNV_CHECK_OK(lnv_r3d_stats(f.r3d, &stats));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_EQ_U64(stats.draw_calls, 1u);
+
+    lnv_r3d_material_destroy(f.r3d, mat_blend);
+    lnv_r3d_material_destroy(f.r3d, mat_opaque);
+    lnv_r3d_mesh_destroy(f.r3d, cube);
+    lnv_gpu_texture_destroy(f.dev, rt);
+    r3d_fx_destroy_(&f);
+}
+
 LNV_TEST_SUITE(render3d) = {
     {"render3d.math_and_camera", test_r3d_math_and_camera},
     {"render3d.caps_and_contracts", test_r3d_caps_and_contracts},
@@ -2355,5 +2437,6 @@ LNV_TEST_SUITE(render3d) = {
     {"render3d.particles_gpu_and_cpu", test_r3d_particles_gpu_and_cpu},
     {"render3d.custom_shaders", test_r3d_custom_shaders},
     {"render3d.batch3_fixes", test_r3d_batch3_fixes},
+    {"render3d.pr330_shadow_only_budget_and_no_light", test_r3d_pr330_shadow_only_budget_and_no_light},
 };
 LNV_TEST_SUITE_COUNT(render3d);

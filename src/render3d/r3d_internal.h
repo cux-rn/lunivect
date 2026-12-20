@@ -392,6 +392,9 @@ struct LnvR3dFrame {
     LnvVec skin_joints;    /* float (12 floats per joint: 3x4 affine rows) */
     LnvVec particle_draws; /* LnvR3dPartDrawItem_ */
     uint32_t culled_count;
+    uint32_t camera_item_count;
+    uint32_t shadow_only_item_count;
+    bool shadow_only_limit_logged;
 };
 
 struct LnvRender3D {

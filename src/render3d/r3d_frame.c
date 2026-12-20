@@ -149,6 +149,9 @@ LnvResult lnv_r3d_begin(LnvRender3D *r3d, const LnvR3dTarget *target, const LnvR
 
     f->light_count = 0u;
     f->culled_count = 0u;
+    f->camera_item_count = 0u;
+    f->shadow_only_item_count = 0u;
+    f->shadow_only_limit_logged = false;
     lnv_vec_clear(&f->items);
     lnv_vec_clear(&f->instances);
     lnv_vec_clear(&f->inst_meta);
@@ -246,10 +249,6 @@ void lnv_r3d_frame_draw_mesh_instanced(LnvR3dFrame *frame, LnvR3dMesh mesh, uint
         r3d_frame_fail_(frame, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_frame_draw_mesh_instanced: instances is NULL");
         return;
     }
-    if (frame->items.count >= r3d->max_draw_items) {
-        r3d_frame_fail_(frame, LNV_ERR_LIMIT_EXCEEDED, "lnv_r3d_frame_draw: exceeded max_draw_items");
-        return;
-    }
 
     m = (const LnvR3dMesh_ *)lnv_handle_table_get(&r3d->meshes, mesh.id);
     if (m == NULL) {
@@ -291,8 +290,12 @@ void lnv_r3d_frame_draw_mesh_instanced(LnvR3dFrame *frame, LnvR3dMesh mesh, uint
             in_cam = lnv_r3d_frustum_intersects_bounds_(&frame->frustum, wb);
             if (!in_cam) {
                 frame->culled_count++;
-                /* Retain off-frustum shadow casters so Pass 0 (CSM) can cull them against light frustums (31#2). */
-                if (!mt->cast_shadows) continue;
+                /* Retain off-frustum opaque/mask shadow casters only when shadows are active;
+                 * blended materials do not cast shadows (31#2). */
+                if (!mt->cast_shadows || mt->alpha_mode == LNV_R3D_ALPHA_BLEND ||
+                    r3d->shadow_depth_format == LNV_GPU_FORMAT_UNDEFINED) {
+                    continue;
+                }
             }
 
             memcpy(gpu_inst.world_col, instances[i].world.m, sizeof(gpu_inst.world_col));
@@ -330,6 +333,27 @@ void lnv_r3d_frame_draw_mesh_instanced(LnvR3dFrame *frame, LnvR3dMesh mesh, uint
 
         if (vis_count == 0u) return;
 
+        if (cam_count > 0u) {
+            if (frame->camera_item_count >= r3d->max_draw_items) {
+                frame->instances.count = inst_start;
+                frame->inst_meta.count = inst_start;
+                r3d_frame_fail_(frame, LNV_ERR_LIMIT_EXCEEDED, "lnv_r3d_frame_draw: exceeded max_draw_items");
+                return;
+            }
+        } else {
+            if (frame->shadow_only_item_count >= r3d->max_draw_items) {
+                frame->instances.count = inst_start;
+                frame->inst_meta.count = inst_start;
+                if (!frame->shadow_only_limit_logged) {
+                    frame->shadow_only_limit_logged = true;
+                    lnv_log_write(lnv_log_default_sink(), LNV_LOG_WARN, "render3d", __FILE__, __LINE__,
+                                  "lnv_r3d_frame_draw: off-frustum shadow-only item limit (%u) reached; dropping extras",
+                                  r3d->max_draw_items);
+                }
+                return;
+            }
+        }
+
         {
             LnvR3dDrawItem_ item;
             item.mesh_id = mesh.id;
@@ -342,9 +366,13 @@ void lnv_r3d_frame_draw_mesh_instanced(LnvR3dFrame *frame, LnvR3dMesh mesh, uint
             item.is_blend = (mt->alpha_mode == LNV_R3D_ALPHA_BLEND) ? 1u : 0u;
             item.in_camera_any = (cam_count > 0u) ? 1u : 0u;
             if (lnv_vec_push(&frame->items, &item) != LNV_OK) {
+                frame->instances.count = inst_start;
+                frame->inst_meta.count = inst_start;
                 r3d_frame_fail_(frame, LNV_ERR_OUT_OF_MEMORY, "lnv_r3d_frame_draw: out of memory");
                 return;
             }
+            if (cam_count > 0u) frame->camera_item_count++;
+            else frame->shadow_only_item_count++;
         }
     }
 }
@@ -409,7 +437,7 @@ void lnv_r3d_frame_draw_mesh_skinned(LnvR3dFrame *frame, LnvR3dMesh mesh, uint32
                         "lnv_r3d_frame_draw_mesh_skinned: morph_weights is NULL with morph_count > 0");
         return;
     }
-    if (frame->items.count >= (size_t)r3d->max_draw_items) {
+    if (frame->camera_item_count >= (size_t)r3d->max_draw_items) {
         r3d_frame_fail_(frame, LNV_ERR_LIMIT_EXCEEDED,
                         "lnv_r3d_frame_draw_mesh_skinned: draw item limit exceeded");
         return;
@@ -515,6 +543,7 @@ void lnv_r3d_frame_draw_mesh_skinned(LnvR3dFrame *frame, LnvR3dMesh mesh, uint32
         r3d_frame_fail_(frame, LNV_ERR_OUT_OF_MEMORY, "lnv_r3d_frame_draw_mesh_skinned: out of memory");
         return;
     }
+    frame->camera_item_count++;
 }
 
 void lnv_r3d_frame_draw_particles(LnvR3dFrame *frame, LnvR3dParticleSystem particles, const LnvMat4 *world_matrix)

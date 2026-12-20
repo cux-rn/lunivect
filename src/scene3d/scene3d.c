@@ -201,6 +201,12 @@ void lnv_s3d_mark_dirty_subtree_(LnvScene3D *scene, LnvS3dNode_ *root)
             sp < (uint32_t)(sizeof(stack) / sizeof(stack[0]))) {
             stack[sp++] = n->next_sibling_id;
         }
+        scene->dirty_visits_for_test++;
+        if (cur_id != root->self_id && n->world_dirty) {
+            /* A dirty non-root node already has dirty descendants; skip its subtree (O(N) amortized). */
+            cur_id = 0u;
+            continue;
+        }
         if (!n->world_dirty) {
             /* Set world_dirty only if enqueuing succeeds so OOM never strands a node permanently (31#13). */
             if (lnv_vec_push(&scene->dirty_nodes, &cur_id) == LNV_OK) {
@@ -548,8 +554,16 @@ LnvResult lnv_s3d_node_create(LnvScene3D *scene, LnvS3dNode parent_or_zero, cons
     if (parent != NULL) {
         s3d_link_to_parent_(scene, n, parent);
         if (parent->world_dirty) {
+            if (lnv_vec_push(&scene->dirty_nodes, &id) != LNV_OK) {
+                s3d_unlink_from_parent_(scene, n);
+                if (n->name != NULL) {
+                    lnv_free(scene->allocator, n->name, n->name_bytes, 1u);
+                    n->name = NULL;
+                }
+                (void)lnv_handle_table_release(&scene->nodes, id);
+                return lnv_context_fail(scene->ctx, LNV_ERR_OUT_OF_MEMORY, "lnv_s3d_node_create: out of memory");
+            }
             n->world_dirty = true;
-            (void)lnv_vec_push(&scene->dirty_nodes, &id);
             scene->any_dirty = true;
         } else {
             n->world_matrix = parent->world_matrix;
@@ -1335,6 +1349,16 @@ LnvResult lnv_s3d_asset_create_(
 
     out_asset->id = id;
     return LNV_OK;
+}
+
+void lnv_s3d_reset_dirty_visits_for_test_(LnvScene3D *scene)
+{
+    if (scene != NULL) scene->dirty_visits_for_test = 0u;
+}
+
+uint64_t lnv_s3d_dirty_visits_for_test_(const LnvScene3D *scene)
+{
+    return scene != NULL ? scene->dirty_visits_for_test : 0u;
 }
 
 #ifdef __cplusplus

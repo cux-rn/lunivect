@@ -39,12 +39,16 @@ typedef struct S3dCountAlloc_ {
     uint64_t alloc_count;
     uint64_t free_count;
     uint64_t live_bytes;
+    int64_t fail_after;
 } S3dCountAlloc_;
 
 static void *s3d_ca_alloc_(void *user, size_t size, size_t align)
 {
     S3dCountAlloc_ *c = (S3dCountAlloc_ *)user;
-    void *p = lnv_alloc(c->inner, size, align);
+    void *p;
+    if (c->fail_after == 0) return NULL;
+    if (c->fail_after > 0) --c->fail_after;
+    p = lnv_alloc(c->inner, size, align);
     if (p != NULL) {
         c->alloc_count++;
         c->live_bytes += (uint64_t)size;
@@ -55,7 +59,10 @@ static void *s3d_ca_alloc_(void *user, size_t size, size_t align)
 static void *s3d_ca_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
 {
     S3dCountAlloc_ *c = (S3dCountAlloc_ *)user;
-    void *p = lnv_realloc(c->inner, ptr, old_size, new_size, align);
+    void *p;
+    if (c->fail_after == 0) return NULL;
+    if (c->fail_after > 0) --c->fail_after;
+    p = lnv_realloc(c->inner, ptr, old_size, new_size, align);
     if (p != NULL) {
         c->alloc_count++;
         c->live_bytes = c->live_bytes - (uint64_t)old_size + (uint64_t)new_size;
@@ -75,6 +82,7 @@ static void s3d_ca_free_(void *user, void *ptr, size_t size, size_t align)
 static void s3d_ca_init_(S3dCountAlloc_ *c)
 {
     memset(c, 0, sizeof(*c));
+    c->fail_after = -1;
     c->inner = lnv_default_allocator();
     c->iface.size = (uint32_t)sizeof(LnvAllocator);
     c->iface.alloc = s3d_ca_alloc_;
@@ -783,11 +791,91 @@ static void test_s3d_batch3_node_cap_fanout_and_anim_fixes(void)
     s3d_fx_destroy_(&f);
 }
 
+extern void lnv_s3d_reset_dirty_visits_for_test_(LnvScene3D *scene);
+extern uint64_t lnv_s3d_dirty_visits_for_test_(const LnvScene3D *scene);
+
+static void test_s3d_pr330_dirty_skip_and_create_oom(void)
+{
+    LnvGpuBackend backends[4];
+    uint32_t nb = s3d_list_backends_(backends);
+    S3dFx_ f;
+    LnvS3dNode chain[100];
+    uint32_t i;
+    uint64_t visits_r2l, visits_l2r;
+    LnvS3dTransform tr = lnv_s3d_transform_init();
+
+    LNV_REQUIRE(nb > 0u && s3d_fx_init_(&f, backends[0]));
+    memset(chain, 0, sizeof(chain));
+    for (i = 0u; i < 100u; ++i) {
+        LNV_REQUIRE(lnv_s3d_node_create(f.scene, i == 0u ? (LnvS3dNode){0u} : chain[i - 1u], "c", &chain[i]) == LNV_OK);
+    }
+    LNV_CHECK_OK(lnv_s3d_update(f.scene, 0.0));
+
+    /* Root -> leaf: marking every node on a 100-node chain must stay O(N), not O(N^2). */
+    lnv_s3d_reset_dirty_visits_for_test_(f.scene);
+    for (i = 0u; i < 100u; ++i) {
+        tr.translation.x = (float)i * 0.1f;
+        LNV_CHECK_OK(lnv_s3d_node_set_trs(f.scene, chain[i], &tr));
+    }
+    visits_r2l = lnv_s3d_dirty_visits_for_test_(f.scene);
+    LNV_CHECK(visits_r2l > 0u && visits_r2l <= 300u);
+
+    LNV_CHECK_OK(lnv_s3d_update(f.scene, 0.0));
+
+    /* Leaf -> root: still O(N). */
+    lnv_s3d_reset_dirty_visits_for_test_(f.scene);
+    for (i = 100u; i > 0u; --i) {
+        tr.translation.y = (float)i * 0.1f;
+        LNV_CHECK_OK(lnv_s3d_node_set_trs(f.scene, chain[i - 1u], &tr));
+    }
+    visits_l2r = lnv_s3d_dirty_visits_for_test_(f.scene);
+    LNV_CHECK(visits_l2r > 0u && visits_l2r <= 300u);
+
+    /* OOM on dirty_nodes push during node_create under a dirty parent must roll back cleanly. */
+    {
+        LnvS3dNode parent = {0u}, child = {0u}, probe = {0u};
+        bool saw_oom = false;
+        int step;
+        LNV_REQUIRE(lnv_s3d_node_create(f.scene, (LnvS3dNode){0u}, "p", &parent) == LNV_OK);
+        LNV_CHECK_OK(lnv_s3d_update(f.scene, 0.0));
+        tr.translation.z = 1.0f;
+        LNV_CHECK_OK(lnv_s3d_node_set_trs(f.scene, parent, &tr));
+        /* Fill dirty_nodes until next push needs realloc by creating a small burst under clean state first,
+         * or sweep fail_after on node_create with name NULL. */
+        for (step = 0; step < 3; ++step) {
+            LnvResult r;
+            f.alloc.fail_after = (int64_t)step;
+            child.id = 0u;
+            r = lnv_s3d_node_create(f.scene, parent, "oom_child", &child);
+            f.alloc.fail_after = -1;
+            if (r == LNV_ERR_OUT_OF_MEMORY) {
+                saw_oom = true;
+                LNV_CHECK(child.id == 0u);
+            } else {
+                LNV_CHECK_OK(r);
+                lnv_s3d_node_destroy(f.scene, child);
+            }
+        }
+        LNV_CHECK(saw_oom);
+        LNV_CHECK_OK(lnv_s3d_node_create(f.scene, parent, "ok", &probe));
+        LNV_CHECK_OK(lnv_s3d_update(f.scene, 0.0));
+        {
+            LnvMat4 wm = lnv_mat4_identity();
+            LNV_CHECK_OK(lnv_s3d_node_get_world_matrix(f.scene, probe, &wm));
+            LNV_CHECK(fabsf(wm.m[14] - 1.0f) < 1e-4f);
+        }
+        lnv_s3d_node_destroy(f.scene, parent);
+    }
+
+    s3d_fx_destroy_(&f);
+}
+
 LNV_TEST_SUITE(scene3d) = {
     {"scene3d.hierarchy_and_transforms", test_s3d_hierarchy_and_transforms},
     {"scene3d.animation_clips_and_blending", test_s3d_animation_clips_and_blending},
     {"scene3d.skinning_render_and_zero_alloc", test_s3d_skinning_render_and_zero_alloc},
     {"scene3d.submit_visibility_morph_clock", test_s3d_submit_visibility_morph_clock},
     {"scene3d.batch3_node_cap_fanout_and_anim_fixes", test_s3d_batch3_node_cap_fanout_and_anim_fixes},
+    {"scene3d.pr330_dirty_skip_and_create_oom", test_s3d_pr330_dirty_skip_and_create_oom},
 };
 LNV_TEST_SUITE_COUNT(scene3d);
