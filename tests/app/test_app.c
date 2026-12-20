@@ -13,6 +13,7 @@
 #include "lunivect/app.h"
 #include "lunivect/ui_pro.h"
 #include "app_internal.h"
+#include "../platform/platform_internal.h"
 
 #if defined(LNV_TEST_APP_SDL3)
 #  include <SDL3/SDL.h>
@@ -2923,6 +2924,168 @@ static void test_floating_placement_oversized_clamp(void)
     LNV_CHECK_EQ_INT(pl.desktop_y, 104);  /* 2160 - 2048 - 8 */
 }
 
+/* 39#25: failed lnv_platform_window_hide / show in LnvApp must not mutate visible / hidden_with_owner / dirty. */
+typedef struct AppShowFailState_ {
+    const LnvPlatformBackendIface *orig_be;
+    LnvPlatformWindow *fail_hide_pw;
+    LnvPlatformWindow *fail_show_pw;
+} AppShowFailState_;
+
+static AppShowFailState_ *g_app_show_fail_ = NULL;
+
+static LnvResult app_mock_window_show_(LnvPlatform *p, LnvPlatformWindow *w, bool show)
+{
+    AppShowFailState_ *st = g_app_show_fail_;
+    if (st != NULL) {
+        if (!show && w == st->fail_hide_pw) {
+            return lnv_platform_fail_(p, LNV_ERR_IO, "injected window_hide failure");
+        }
+        if (show && w == st->fail_show_pw) {
+            return lnv_platform_fail_(p, LNV_ERR_IO, "injected window_show failure");
+        }
+    }
+    return st->orig_be->window_show(p, w, show);
+}
+
+static void test_dock_space_floating_hide_show_failure(void)
+{
+    LnvTrackingAllocator tr;
+    AppFx f;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *wa = NULL, *wb = NULL;
+    LnvPlatform *plat = NULL;
+    LnvPlatformWindow *pw_a = NULL, *pw_fl = NULL;
+    LnvPlatformBackendIface mock_be;
+    AppShowFailState_ st;
+    LnvUi *uia = NULL;
+    LnvNode dock = {0u}, p1 = {0u}, p2 = {0u};
+    LnvDockPanelDesc pd;
+    uint32_t id_a = 0u, id_b = 0u, id_fl = 0u;
+    uint32_t fa_before, ffl_before, fb_before;
+    uint32_t fa_after, ffl_after;
+    bool quit = false;
+    LnvEvent ev;
+
+    if (!fx_init_tracked_(&f, &tr, "conformance.app.floating_hide_show_failure_state")) return;
+
+    wd.title = "Lunivect Owner Fail";
+    wd.width = 400;
+    wd.height = 280;
+    wd.frame_mode = LNV_FRAME_CONTINUOUS;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &wa) == LNV_OK && wa != NULL);
+    id_a = lnv_window_id(wa);
+    uia = lnv_window_ui(wa);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+        uia, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+
+    wd.title = "Lunivect Sibling Fail";
+    wd.width = 320;
+    wd.height = 240;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &wb) == LNV_OK && wb != NULL);
+    id_b = lnv_window_id(wb);
+
+    LNV_REQUIRE(lnv_node_create(uia, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(uia, lnv_ui_root(uia), dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(uia, LNV_WIDGET_PANEL, &p1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(uia, LNV_WIDGET_PANEL, &p2) == LNV_OK);
+    pd = lnv_dock_panel_desc_default();
+    pd.panel_id = "editor"; pd.content = p1;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(uia, dock, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    pd = lnv_dock_panel_desc_default();
+    pd.panel_id = "inspector"; pd.content = p2;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(uia, dock, &pd, "editor", LNV_DOCK_DROP_RIGHT, 0.4f));
+    LNV_CHECK_OK(lnv_dock_space_float_panel(uia, dock, "inspector", lnv_rect(60.0f, 60.0f, 260.0f, 180.0f)));
+    poll_n(&f, 3);
+    id_fl = find_floating_window_id_from_stats_(f.app, id_a, id_b);
+    LNV_REQUIRE(id_fl != 0u);
+
+    plat = lnv_app_platform(f.app);
+    pw_a = lnv_window_platform(wa);
+    pw_fl = lnv_platform_window_from_id(plat, id_fl);
+    LNV_REQUIRE(pw_a != NULL && pw_fl != NULL);
+
+    memset(&st, 0, sizeof(st));
+    st.orig_be = plat->be;
+    mock_be = *st.orig_be;
+    mock_be.window_show = app_mock_window_show_;
+    plat->be = &mock_be;
+    g_app_show_fail_ = &st;
+
+    /* 1. Close request on A when hide(A) fails: A and its floating window stay visible and render. */
+    wd_step_("close request hide failure keeps A visible");
+    st.fail_hide_pw = pw_a;
+    fa_before = count_stats_for_window_(f.app, id_a);
+    ffl_before = count_stats_for_window_(f.app, id_fl);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_WINDOW_CLOSE_REQUESTED;
+    ev.window_id = id_a;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK(!quit);
+    poll_n(&f, 3);
+    LNV_CHECK(count_stats_for_window_(f.app, id_a) > fa_before);
+    LNV_CHECK(count_stats_for_window_(f.app, id_fl) > ffl_before);
+
+    /* 2. Close request on A succeeds hiding A, fails hiding floating aux: A stops, aux keeps rendering. */
+    wd_step_("hide_owner_floating failure keeps aux visible");
+    st.fail_hide_pw = pw_fl;
+    fa_before = count_stats_for_window_(f.app, id_a);
+    ffl_before = count_stats_for_window_(f.app, id_fl);
+    fb_before = count_stats_for_window_(f.app, id_b);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_WINDOW_CLOSE_REQUESTED;
+    ev.window_id = id_a;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK(!quit);
+    poll_n(&f, 3);
+    LNV_CHECK_EQ_U64(count_stats_for_window_(f.app, id_a), fa_before);
+    LNV_CHECK(count_stats_for_window_(f.app, id_fl) > ffl_before);
+    LNV_CHECK(count_stats_for_window_(f.app, id_b) > fb_before);
+
+    /* 3. Hide both cleanly, then show(A) while show(aux) fails: A resumes, aux stays hidden and retryable. */
+    wd_step_("restore_owner_floating failure keeps aux hidden until retry");
+    st.fail_hide_pw = NULL;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_WINDOW_HIDDEN;
+    ev.window_id = id_a;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    ffl_before = count_stats_for_window_(f.app, id_fl);
+    poll_n(&f, 2);
+    LNV_CHECK_EQ_U64(count_stats_for_window_(f.app, id_fl), ffl_before);
+
+    st.fail_show_pw = pw_fl;
+    fa_before = count_stats_for_window_(f.app, id_a);
+    LNV_CHECK_OK(lnv_platform_window_show(pw_a));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_WINDOW_SHOWN;
+    ev.window_id = id_a;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 3);
+    fa_after = count_stats_for_window_(f.app, id_a);
+    ffl_after = count_stats_for_window_(f.app, id_fl);
+    LNV_CHECK(fa_after > fa_before);
+    LNV_CHECK_EQ_U64(ffl_after, ffl_before);
+
+    /* Retry with show(aux) succeeding: aux must still have hidden_with_owner == true and resume now. */
+    st.fail_show_pw = NULL;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_WINDOW_SHOWN;
+    ev.window_id = id_a;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 3);
+    LNV_CHECK(count_stats_for_window_(f.app, id_fl) > ffl_after);
+
+    plat->be = st.orig_be;
+    g_app_show_fail_ = NULL;
+    lnv_window_destroy(wa);
+    lnv_window_destroy(wb);
+    wd_step_("fx_destroy_tracked");
+    fx_destroy_tracked_(&f, &tr);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.args.floating_placement_mixed_dpi_and_clamp", test_floating_placement_mixed_dpi_and_clamp},
@@ -2947,6 +3110,7 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.dock_space_floating_window_lifecycle", test_dock_space_floating_window_lifecycle},
     {"conformance.app.dock_space_floating_direct_ui_callback_destroy_owner", test_dock_space_floating_direct_ui_callback_destroy_owner},
     {"conformance.app.dock_space_floating_owner_close_hide_restore", test_dock_space_floating_owner_close_hide_restore},
+    {"conformance.app.floating_hide_show_failure_state", test_dock_space_floating_hide_show_failure},
     {"conformance.app.dock_space_direct_ui_cb_reentrancy_and_run_exit", test_dock_space_direct_ui_cb_reentrancy_and_run_exit},
     {"conformance.app.dock_space_floating_load_layout_and_position", test_dock_space_floating_load_layout_and_position},
     {"conformance.app.cross_window_ime_focus_recovery", test_cross_window_ime_focus_recovery},

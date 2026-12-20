@@ -3228,9 +3228,12 @@ static void test_rfc0022_part3_validation(void)
     sd.flags = LNV_GPU_SHADER_FLAG_STORAGE_TEXTURES_WRITE_ONLY;
     LNV_CHECK_OK(lnv_gpu_shader_create(dev, &sd, &cs));
 
-    /* Compute shader with STORAGE_TEXTURE_ARRAY */
+    /* Compute shader with STORAGE_TEXTURE_ARRAY (KI-247: also rejected without WRITE_ONLY flag) */
     cs_b[2].kind = LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY;
     sd.binding_count = 3u;
+    sd.flags = 0u;
+    LNV_CHECK_EQ_INT(lnv_gpu_shader_create(dev, &sd, &cs_arr), LNV_ERR_UNSUPPORTED);
+    sd.flags = LNV_GPU_SHADER_FLAG_STORAGE_TEXTURES_WRITE_ONLY;
     LNV_CHECK_OK(lnv_gpu_shader_create(dev, &sd, &cs_arr));
 
     /* UAV binding in VS or FS is rejected */

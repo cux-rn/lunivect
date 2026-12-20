@@ -366,10 +366,14 @@ static LnvResult mi_parse_obj_bytes_(MiObjParsed_ *p, const uint8_t *data, size_
                 void *mdata = NULL;
                 size_t msz = 0u;
                 LnvResult mr = lnv_mi_read_sandbox_file_(ext_fs, norm, opts->max_file_bytes, alloc, &mdata, &msz);
-                if (mr == LNV_OK && mdata != NULL) {
-                    mr = mi_parse_mtl_bytes_(p, (const uint8_t *)mdata, msz);
-                    lnv_free(alloc, mdata, msz, 16u);
-                    if (mr != LNV_OK) return mr;
+                if (mr == LNV_OK) {
+                    if (mdata != NULL) {
+                        mr = mi_parse_mtl_bytes_(p, (const uint8_t *)mdata, msz);
+                        lnv_free(alloc, mdata, msz, 16u);
+                        if (mr != LNV_OK) return mr;
+                    }
+                } else if (mr != LNV_ERR_NOT_FOUND) {
+                    return mr;
                 }
             }
         } else if (kwlen == 6u && memcmp(t, "usemtl", 6) == 0) {

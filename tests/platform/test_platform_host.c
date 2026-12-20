@@ -3663,6 +3663,37 @@ static void test_host_batch3_prD_fixes(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* 39#24: lnv_platform_window_set_title must only commit window->title after backend returns LNV_OK. */
+static LnvResult fail_set_title_io_(LnvPlatform *p, LnvPlatformWindow *w, const char *title)
+{
+    LNV_UNUSED(w);
+    LNV_UNUSED(title);
+    return lnv_platform_fail_(p, LNV_ERR_IO, "injected set_title failure");
+}
+
+static void test_host_set_title_failure_keeps_cached(void)
+{
+    HostFx f;
+    LnvPlatformWindow *w;
+    LnvPlatformBackendIface mock_be;
+    const LnvPlatformBackendIface *orig_be;
+    LNV_REQUIRE(hfx_init(&f, true));
+    w = host_window(&f, 10, 10, 1.0f);
+    LNV_REQUIRE(w != NULL);
+    orig_be = f.p->be;
+    mock_be = *orig_be;
+    mock_be.window_set_title = fail_set_title_io_;
+    f.p->be = &mock_be;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_title(w, "failed-title"), LNV_ERR_IO);
+    mock_be.window_set_title = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_title(w, "unsupported-title"), LNV_ERR_UNSUPPORTED);
+    f.p->be = orig_be;
+    f.log.all[0] = '\0';
+    lnv_platform_destroy(f.p);   /* leak report prints the cached window title */
+    LNV_CHECK(strstr(f.log.all, "leak: window 1 'host window'") != NULL);
+    lnv_context_destroy(f.ctx);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -3671,6 +3702,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.wait_huge_timeout", test_host_wait_huge_timeout},
     {"platform.host.scale_nonfinite", test_host_scale_nonfinite},
     {"platform.host.set_title_wrong_thread", test_host_set_title_wrong_thread},
+    {"platform.host.set_title_failure_keeps_cached", test_host_set_title_failure_keeps_cached},
     {"platform.host.create_args", test_platform_create_args},
     {"platform.host.open_url_and_hit_test", test_host_open_url_and_hit_test},
     {"platform.host.raw_input", test_host_raw_input},
