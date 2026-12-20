@@ -6794,26 +6794,33 @@ static void test_pro_text_area_e2e_keyboard(void)
         LNV_CHECK(strcmp(buf, "!") == 0);
     }
 
-    /* Word navigation + word delete. */
-    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "one two three", 13u));
-    LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){0u, 0u}));
-    ta_push_key_(f.ui, LNV_KEY_RIGHT, LNV_MOD_PRIMARY, ++ts);
-    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
-    LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
-    LNV_CHECK(rng.start_byte == 3u && rng.end_byte == 3u);
-    ta_push_key_(f.ui, LNV_KEY_DELETE, LNV_MOD_PRIMARY, ++ts);
-    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
-    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
-    LNV_CHECK(strcmp(buf, "onetwo three") == 0);
-    ta_push_key_(f.ui, LNV_KEY_DELETE, LNV_MOD_PRIMARY, ++ts);
-    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
-    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
-    LNV_CHECK(strcmp(buf, "one three") == 0);
-    LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){9u, 9u}));
-    ta_push_key_(f.ui, LNV_KEY_BACKSPACE, LNV_MOD_PRIMARY, ++ts);
-    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
-    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
-    LNV_CHECK(strcmp(buf, "one ") == 0);
+    /* Word navigation + word delete (Option on macOS, Ctrl/Primary elsewhere). */
+    {
+#if defined(__APPLE__)
+        const LnvKeyMods word_mod = LNV_MOD_ALT;
+#else
+        const LnvKeyMods word_mod = LNV_MOD_PRIMARY;
+#endif
+        LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "one two three", 13u));
+        LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){0u, 0u}));
+        ta_push_key_(f.ui, LNV_KEY_RIGHT, word_mod, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
+        LNV_CHECK(rng.start_byte == 3u && rng.end_byte == 3u);
+        ta_push_key_(f.ui, LNV_KEY_DELETE, word_mod, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+        LNV_CHECK(strcmp(buf, "onetwo three") == 0);
+        ta_push_key_(f.ui, LNV_KEY_DELETE, word_mod, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+        LNV_CHECK(strcmp(buf, "one three") == 0);
+        LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){9u, 9u}));
+        ta_push_key_(f.ui, LNV_KEY_BACKSPACE, word_mod, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+        LNV_CHECK(strcmp(buf, "one ") == 0);
+    }
 
     /* Ctrl/Cmd + A / C / X / V / Z / Y / Shift+Z. */
     LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "hello world", 11u));
@@ -8168,6 +8175,48 @@ static void test_pro_pr335_followups(void)
     }
     ta_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_LEFT, tb.x + tb.w + 20.0f, tb.y + tb.h * 0.5f, 1u, 0.0f, ++ts);
     ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+
+    /* 6. Regression (fuzz_text_field crash): shrinking text while drag_unit=WORD/LINE must not
+     * leave stale drag_base_hi > len that causes heap-buffer-overflow on POINTER_MOVE + Ctrl+C. */
+    {
+        LnvNode ta2 = {0u};
+        LnvSemanticInfo si = lnv_semantic_info_init();
+        LnvRect ab;
+        memset(&clip, 0, sizeof(clip));
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "alpha beta gamma delta epsilon"));
+        ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+        tb = lnv_ui_get_node_(f.ui, tf)->layout.bounds;
+        ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, tb.x + 10.0f, tb.y + tb.h * 0.5f, 3u, 0.0f, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "hi"));
+        ta_push_ptr_(f.ui, LNV_EVENT_POINTER_MOVE, LNV_BUTTON_LEFT, tb.x + 12.0f, tb.y + tb.h * 0.5f, 0u, 0.0f, ++ts);
+        ta_push_key_(f.ui, (LnvKey)'c', LNV_MOD_PRIMARY, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(tf), &si));
+        LNV_CHECK(si.text_sel_start <= 2u && si.text_sel_end <= 2u);
+        LNV_CHECK(strlen(clip.text) <= 2u);
+
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta2) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, ta2, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, ta2, LNV_PROP_HEIGHT, lnv_length_dp(80.0f)));
+        LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta2, "one two three four five\nsecond line", 35u));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, ta2));
+        LNV_CHECK_OK(lnv_node_focus(f.ui, ta2, LNV_FOCUS_PROGRAM));
+        ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+        ab = lnv_ui_get_node_(f.ui, ta2)->layout.bounds;
+        memset(&clip, 0, sizeof(clip));
+        ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, ab.x + 10.0f, ab.y + 10.0f, 3u, 0.0f, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+        LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta2, "ok", 2u));
+        ta_push_ptr_(f.ui, LNV_EVENT_POINTER_MOVE, LNV_BUTTON_LEFT, ab.x + 12.0f, ab.y + 10.0f, 0u, 0.0f, ++ts);
+        ta_push_key_(f.ui, (LnvKey)'c', LNV_MOD_PRIMARY, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+        si = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(ta2), &si));
+        LNV_CHECK(si.text_sel_start <= 2u && si.text_sel_end <= 2u);
+        LNV_CHECK(strlen(clip.text) <= 2u);
+        LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta2));
+    }
 
     pro_fx_destroy_(&f);
     LNV_CHECK(f.stats.live_allocs == 0);
