@@ -14,7 +14,7 @@ cbuffer FrameParams : register(b0)
 
 cbuffer ClipTable : register(b1)
 {
-    float4 clip_data[1280];
+    float4 clip_data[1020];
 };
 
 // Bind group 1: up to 3 planar textures + R8 clip mask + linear/nearest samplers.

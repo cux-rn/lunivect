@@ -591,6 +591,30 @@ const char *lnv_gpu_android_vk_blacklist_reason_(uint32_t vendor_id, const char 
     return NULL;
 }
 
+uint32_t lnv_gpu_desktop_auto_candidates_(bool is_windows, bool is_linux, bool is_apple,
+                                          uint32_t avail_mask, LnvGpuBackend out[4])
+{
+    uint32_t n = 0u;
+    if (is_windows) {
+        static const LnvGpuBackend k_win[] = {
+            LNV_GPU_BACKEND_D3D11,
+            LNV_GPU_BACKEND_D3D12,
+            LNV_GPU_BACKEND_VULKAN,
+            LNV_GPU_BACKEND_GLES3,
+        };
+        size_t i;
+        for (i = 0u; i < sizeof(k_win) / sizeof(k_win[0]); ++i) {
+            if ((avail_mask & (1u << (uint32_t)k_win[i])) != 0u) out[n++] = k_win[i];
+        }
+    } else if (is_apple) {
+        if ((avail_mask & (1u << (uint32_t)LNV_GPU_BACKEND_METAL)) != 0u) out[n++] = LNV_GPU_BACKEND_METAL;
+    } else if (is_linux) {
+        if ((avail_mask & (1u << (uint32_t)LNV_GPU_BACKEND_VULKAN)) != 0u) out[n++] = LNV_GPU_BACKEND_VULKAN;
+        if ((avail_mask & (1u << (uint32_t)LNV_GPU_BACKEND_GLES3)) != 0u) out[n++] = LNV_GPU_BACKEND_GLES3;
+    }
+    return n;
+}
+
 LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device)
 {
     LnvGpuDeviceDesc d;
@@ -605,18 +629,12 @@ LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, L
     if (r != LNV_OK) return r;
     switch (d.backend) {
     case LNV_GPU_BACKEND_AUTO:
-        /* D3D11 first on Windows (RHI §2 / ADR-0019 §2.2); D3D12 if D3D11 is off; Metal on Apple;
-         * Android: Vulkan (API >= 29 + conservative blacklist) -> GLES3 (ADR-0020 §3); Vulkan elsewhere. */
-#if defined(LNV_GPU_HAS_D3D11)
-        d.backend = LNV_GPU_BACKEND_D3D11;
-        return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
-#elif defined(LNV_GPU_HAS_D3D12)
-        d.backend = LNV_GPU_BACKEND_D3D12;
-        return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
-#elif defined(LNV_GPU_HAS_METAL)
-        d.backend = LNV_GPU_BACKEND_METAL;
-        return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
-#elif defined(LNV_PLATFORM_ANDROID) && defined(LNV_GPU_HAS_VULKAN) && defined(LNV_GPU_HAS_GLES3)
+        /* ADR-0020 §3.1:
+         *   Windows: D3D11 -> D3D12 -> Vulkan -> GL 3.3 Core (if compiled in)
+         *   Linux:   Vulkan -> GL 3.3 Core / GLES 3.0 (if compiled in)
+         *   Apple:   Metal
+         *   Android: Vulkan (API >= 29 + conservative blacklist) -> GLES3 */
+#if defined(LNV_PLATFORM_ANDROID) && defined(LNV_GPU_HAS_VULKAN) && defined(LNV_GPU_HAS_GLES3)
         {
             const char *reason = NULL;
             if (lnv_gpu_android_auto_should_try_vulkan_(android_get_device_api_level(), &reason)) {
@@ -641,16 +659,76 @@ LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, L
             d.backend = LNV_GPU_BACKEND_GLES3;
             return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
         }
-#elif defined(LNV_GPU_HAS_VULKAN)
+#elif defined(LNV_PLATFORM_ANDROID)
+#  if defined(LNV_GPU_HAS_VULKAN)
         d.backend = LNV_GPU_BACKEND_VULKAN;
         return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
-#elif defined(LNV_GPU_HAS_GLES3)
+#  elif defined(LNV_GPU_HAS_GLES3)
         d.backend = LNV_GPU_BACKEND_GLES3;
         return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
-#else
+#  else
         return lnv_context_fail(ctx, LNV_ERR_NOT_IMPLEMENTED,
-                                "lnv_gpu_device_create: no GPU backend is compiled into this build "
-                                "(D3D11: Windows, Vulkan: Windows, Linux, Android; Metal: macOS)");
+                                "lnv_gpu_device_create: no GPU backend is compiled into this Android build");
+#  endif
+#else
+        {
+            uint32_t avail_mask = 0u;
+            LnvGpuBackend cands[4];
+            uint32_t count, i;
+            bool is_win = false, is_linux = false, is_apple = false;
+#  if defined(LNV_PLATFORM_WINDOWS)
+            is_win = true;
+#  elif defined(LNV_PLATFORM_LINUX)
+            is_linux = true;
+#  elif defined(LNV_PLATFORM_APPLE)
+            is_apple = true;
+#  endif
+#  if defined(LNV_GPU_HAS_D3D11)
+            avail_mask |= (1u << (uint32_t)LNV_GPU_BACKEND_D3D11);
+#  endif
+#  if defined(LNV_GPU_HAS_D3D12)
+            avail_mask |= (1u << (uint32_t)LNV_GPU_BACKEND_D3D12);
+#  endif
+#  if defined(LNV_GPU_HAS_METAL)
+            avail_mask |= (1u << (uint32_t)LNV_GPU_BACKEND_METAL);
+#  endif
+#  if defined(LNV_GPU_HAS_VULKAN)
+            avail_mask |= (1u << (uint32_t)LNV_GPU_BACKEND_VULKAN);
+#  endif
+#  if defined(LNV_GPU_HAS_GLES3)
+            avail_mask |= (1u << (uint32_t)LNV_GPU_BACKEND_GLES3);
+#  endif
+            count = lnv_gpu_desktop_auto_candidates_(is_win, is_linux, is_apple, avail_mask, cands);
+            if (count == 0u) {
+                return lnv_context_fail(ctx, LNV_ERR_NOT_IMPLEMENTED,
+                                        "lnv_gpu_device_create: no GPU backend is compiled into this build "
+                                        "(D3D11/D3D12: Windows, Vulkan: Windows, Linux, Android; GLES3: Windows, Linux, Android; Metal: macOS)");
+            }
+            for (i = 0u; i < count; ++i) {
+                d.backend = cands[i];
+                lnv_context_clear_error(ctx);
+                r = lnv_gpu_device_create_builtin_(ctx, &d, out_device);
+                if (r == LNV_OK) {
+                    if (i > 0u) lnv_context_clear_error(ctx);
+                    return LNV_OK;
+                }
+                if (i + 1u < count) {
+                    const char *detail = lnv_context_last_error(ctx);
+                    char copy[256];
+                    size_t n = strlen(detail);
+                    if (n > sizeof(copy) - 1u) n = sizeof(copy) - 1u;
+                    memcpy(copy, detail, n);
+                    copy[n] = '\0';
+                    LNV_LOG_WARNF(ctx, "gpu",
+                                  "AUTO: %s unavailable (%s: %s); falling back to %s",
+                                  lnv_gpu_backend_name(cands[i]), lnv_result_name(r), copy,
+                                  lnv_gpu_backend_name(cands[i + 1u]));
+                } else {
+                    return r;
+                }
+            }
+            return LNV_ERR_NOT_IMPLEMENTED;
+        }
 #endif
     case LNV_GPU_BACKEND_D3D11:
     case LNV_GPU_BACKEND_VULKAN:

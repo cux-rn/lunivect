@@ -23,6 +23,7 @@ static void lnv_host_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
 {
     /* Host backend owns native windows externally: OS window position/icon/topmost/modal are false. */
     out->clipboard_mime = p->host.set_clipboard_data != NULL && p->host.get_clipboard_data != NULL;
+    out->system_locale = p->host.get_preferred_locales != NULL;
 }
 
 static void lnv_host_pump(LnvPlatform *p, int64_t timeout_ns)
@@ -378,6 +379,19 @@ static LnvResult lnv_host_clipboard_clear(LnvPlatform *p)
     return r;
 }
 
+static LnvResult lnv_host_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count)
+{
+    LnvResult r;
+    if (p->host.get_preferred_locales == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_preferred_locales: the host provides no get_preferred_locales");
+    }
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.get_preferred_locales(p->host.user, out_nul_separated, out_count);
+    lnv_platform_host_cb_leave_(p);
+    return r;
+}
+
 static const LnvPlatformBackendIface lnv_host_iface_ = {
     "host",
     lnv_host_destroy,
@@ -427,6 +441,7 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     lnv_host_clipboard_clear,
     NULL,   /* window_get_borders_dip */
     NULL,   /* native_display */
+    lnv_host_preferred_locales,
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

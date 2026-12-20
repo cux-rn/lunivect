@@ -285,6 +285,8 @@ jobs:
           # The validation layer (incl. synchronization validation) in the plain builds; under the
           # sanitizers it would only add uninstrumented code.
           LNV_TEST_VK_VALIDATION: ${{ contains(matrix.preset, 'san') && '0' || '1' }}
+          # Linux CI provides Mesa llvmpipe, so GLES3 golden scenes must run rather than skip.
+          LNV_TEST_GLES3_REQUIRED: '1'
           # The loader unloads lavapipe at vkDestroyInstance. LeakSanitizer then reports Mesa's own
           # allocations with "<unknown module>" frames that no suppression can match, and
           # ThreadSanitizer aborts when a library its called_from_lib suppression matched is
@@ -503,7 +505,7 @@ jobs:
           SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
           i=0
-          for t in utf8 path lnvpak image_png image_jpeg clipboard_bmp r2d_path font text_layout text_field text_area dock_layout layout_syntax layout_bind layout_sema_inc layout_binary lnvl_lsp media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4 media_video_container media_subtitle rhythm_chart osu_parser gltf obj; do
+          for t in utf8 path lnvpak image_png image_jpeg clipboard_bmp locale_tag r2d_path font text_layout text_field text_area dock_layout layout_syntax layout_bind layout_sema_inc layout_binary lnvl_lsp media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4 media_video_container media_subtitle rhythm_chart osu_parser gltf obj; do
             i=$((i + 1))
             [ $(( (i - 1) % SHARD_TOTAL )) -eq "$SHARD_INDEX" ] || continue
             echo "::group::fuzz $t (shard $((SHARD_INDEX + 1))/$SHARD_TOTAL)"

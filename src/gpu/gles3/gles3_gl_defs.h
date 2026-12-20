@@ -552,6 +552,8 @@ void lnv_gles3_force_no_base_vertex_for_test_(LnvGpuDevice *dev, bool disable);
 void lnv_gles3_cache_stats_reset_for_test_(LnvGpuDevice *dev);
 void lnv_gles3_cache_stats_get_for_test_(const LnvGpuDevice *dev, LnvGles3CacheStats_ *out);
 void lnv_gles3_invalidate_cache_for_test_(LnvGpuDevice *dev);
+void lnv_gles3_set_embedded_for_test_(LnvGpuDevice *dev, bool embedded);
+void lnv_gles3_set_cache_enabled_for_test_(LnvGpuDevice *dev, bool enabled);
 void lnv_gles3_set_invalidate_fb_hook_for_test_(LnvGpuDevice *dev, LnvGles3InvalidateFbHook_ fn, void *user);
 void lnv_gles3_capture_next_present_for_test_(LnvGpuDevice *dev, unsigned char *dst_top_down, uint32_t w, uint32_t h);
 bool lnv_gles3_has_window_surface_for_test_(const LnvGpuDevice *dev);

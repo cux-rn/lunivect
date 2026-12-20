@@ -3086,6 +3086,142 @@ static void test_dock_space_floating_hide_show_failure(void)
     fx_destroy_tracked_(&f, &tr);
 }
 
+/* Lock RFC-0026 §6.1 numerical equality between Platform locale directions and Text directions. */
+#if defined(__cplusplus)
+static_assert(LNV_LOCALE_DIRECTION_AUTO == LNV_TEXT_DIRECTION_AUTO, "locale/text AUTO mismatch");
+static_assert(LNV_LOCALE_DIRECTION_LTR == LNV_TEXT_DIRECTION_LTR, "locale/text LTR mismatch");
+static_assert(LNV_LOCALE_DIRECTION_RTL == LNV_TEXT_DIRECTION_RTL, "locale/text RTL mismatch");
+#else
+_Static_assert(LNV_LOCALE_DIRECTION_AUTO == LNV_TEXT_DIRECTION_AUTO, "locale/text AUTO mismatch");
+_Static_assert(LNV_LOCALE_DIRECTION_LTR == LNV_TEXT_DIRECTION_LTR, "locale/text LTR mismatch");
+_Static_assert(LNV_LOCALE_DIRECTION_RTL == LNV_TEXT_DIRECTION_RTL, "locale/text RTL mismatch");
+#endif
+
+static const char *g_app_mock_locale_ = NULL;
+
+static LnvResult app_mock_preferred_locales_(LnvPlatform *p, LnvStrBuf *out, uint32_t *out_count)
+{
+    LNV_UNUSED(p);
+    if (g_app_mock_locale_ == NULL) return LNV_ERR_UNSUPPORTED;
+    {
+        size_t n = strlen(g_app_mock_locale_) + 1u;
+        if (lnv_strbuf_append(out, lnv_str_make(g_app_mock_locale_, n)) != LNV_OK) {
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        if (out_count != NULL) *out_count = 1u;
+        return LNV_OK;
+    }
+}
+
+static void test_follow_system_rtl_and_locale_changed(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvWindowDesc wd = lnv_window_desc_default();
+    AppFx f;
+    LnvWindow *win = NULL;
+    LnvPlatform *plat = NULL;
+    LnvPlatformBackendIface mock_be;
+    const LnvPlatformBackendIface *orig_be = NULL;
+    LnvUi *ui = NULL;
+    LnvValue v;
+    LnvEvent ev;
+    bool quit = false;
+
+    /* 1. Default prefs_flags == 0: opt-in RTL mirroring stays off even on RTL locale. */
+    memset(&f, 0, sizeof(f));
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
+    ad.app_name = "app.follow_system_rtl";
+    if (lnv_app_create(f.ctx, &ad, &f.app) != LNV_OK) {
+        if (env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+            printf("  SKIP: %s\n", lnv_context_last_error(f.ctx));
+            lnv_context_destroy(f.ctx);
+            lnv_tracking_allocator_destroy(&tr);
+            return;
+        }
+        LNV_REQUIRE(false);
+    }
+    plat = lnv_app_platform(f.app);
+    orig_be = plat->be;
+    mock_be = *orig_be;
+    mock_be.preferred_locales = app_mock_preferred_locales_;
+    plat->be = &mock_be;
+    g_app_mock_locale_ = "ar-EG";
+
+    wd.title = "RTL Default Off";
+    wd.width = 240;
+    wd.height = 180;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &win) == LNV_OK);
+    ui = lnv_window_ui(win);
+    LNV_CHECK_OK(lnv_node_get(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, 0u);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_LOCALE_CHANGED;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_OK(lnv_node_get(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, 0u);
+    plat->be = orig_be;
+    lnv_window_destroy(win);
+    lnv_app_destroy(f.app);
+    lnv_context_destroy(f.ctx);
+
+    /* 2. With LNV_APP_PREFS_FOLLOW_SYSTEM_RTL: window creation and LOCALE_CHANGED mirror root. */
+    memset(&f, 0, sizeof(f));
+    LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
+    ad = lnv_app_desc_default();
+    ad.app_name = "app.follow_system_rtl_on";
+    ad.prefs_flags = LNV_APP_PREFS_FOLLOW_SYSTEM_RTL;
+    LNV_REQUIRE(lnv_app_create(f.ctx, &ad, &f.app) == LNV_OK);
+    plat = lnv_app_platform(f.app);
+    orig_be = plat->be;
+    mock_be = *orig_be;
+    mock_be.preferred_locales = app_mock_preferred_locales_;
+    plat->be = &mock_be;
+    g_app_mock_locale_ = "ar-EG";
+
+    wd = lnv_window_desc_default();
+    wd.title = "RTL Follow On";
+    wd.width = 240;
+    wd.height = 180;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &win) == LNV_OK);
+    ui = lnv_window_ui(win);
+    LNV_CHECK_OK(lnv_node_get(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, LNV_LOCALE_DIRECTION_RTL);
+
+    g_app_mock_locale_ = "ar-Latn";
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_LOCALE_CHANGED;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_OK(lnv_node_get(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, LNV_LOCALE_DIRECTION_LTR);
+
+    g_app_mock_locale_ = "he-IL";
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK_OK(lnv_node_get(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, LNV_LOCALE_DIRECTION_RTL);
+
+    plat->be = orig_be;
+    g_app_mock_locale_ = NULL;
+    lnv_window_destroy(win);
+    lnv_app_destroy(f.app);
+    lnv_context_destroy(f.ctx);
+    {
+        LnvAllocStats st;
+        lnv_tracking_allocator_stats(&tr, &st);
+        LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.args.floating_placement_mixed_dpi_and_clamp", test_floating_placement_mixed_dpi_and_clamp},
@@ -3116,5 +3252,7 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.cross_window_ime_focus_recovery", test_cross_window_ime_focus_recovery},
     {"conformance.app.native_text_input_stale_between_enqueue_and_update",
      test_native_text_input_stale_between_enqueue_and_update},
+    {"conformance.app.follow_system_rtl_and_locale_changed",
+     test_follow_system_rtl_and_locale_changed},
 };
 LNV_TEST_SUITE_COUNT(app);

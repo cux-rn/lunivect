@@ -12,6 +12,7 @@ const char *lnv_event_type_name(LnvEventType type)
     case LNV_EVENT_QUIT_REQUESTED: return "QUIT_REQUESTED";
     case LNV_EVENT_TERMINATING: return "TERMINATING";
     case LNV_EVENT_THEME_CHANGED: return "THEME_CHANGED";
+    case LNV_EVENT_LOCALE_CHANGED: return "LOCALE_CHANGED";
     case LNV_EVENT_WINDOW_SHOWN: return "WINDOW_SHOWN";
     case LNV_EVENT_WINDOW_HIDDEN: return "WINDOW_HIDDEN";
     case LNV_EVENT_WINDOW_EXPOSED: return "WINDOW_EXPOSED";

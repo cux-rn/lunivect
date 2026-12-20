@@ -864,7 +864,7 @@ LNV_API LnvLocaleTextDirection lnv_locale_text_direction(const char *bcp47);
 **BCP-47 脚本子标签优先判定规则（RFC 5646 / UTS #35）**：
 1. 按 `-` 或 `_` 拆分子标签（忽略大小写，遇单字母扩展子标签如 `-u-` / `-x-` 停止）；
 2. **若存在 4 字母 ISO 15924 脚本子标签（如 `ar-Latn`、`ku-Arab`、`pa-Arab`、`pa-Guru`、`ug-Latn`、`sd-Deva`），脚本子标签严格优先于语言默认方向**：
-   - 已知 RTL 脚本集合（`Arab`、`Hebr`、`Syrc`、`Thaa`、`Nkoo`、`Adlm`、`Mand`、`Samr`、`Mend`、`Rohg`、`Yezi`、`Chrs`、`Sogd`、`Elym`、`Hatr`、`Armi`、`Phnx`、`Lydi`、`Avst`、`Khar`、`Orkh`、`Hung`）→ 返回 `LNV_LOCALE_DIRECTION_RTL (2u)`；
+   - 已知 RTL 脚本集合（37 个：Unicode 16.0 中字母双向类别为 `R` 或 `AL` 的全部文字，外加 `Aran`；原 22 个 `Arab`、`Hebr`、`Syrc`、`Thaa`、`Nkoo`、`Adlm`、`Mand`、`Samr`、`Mend`、`Rohg`、`Yezi`、`Chrs`、`Sogd`、`Elym`、`Hatr`、`Armi`、`Phnx`、`Lydi`、`Avst`、`Khar`、`Orkh`、`Hung`，2026-12-21 增补 15 个 `Aran`、`Cprt`、`Gara`、`Mani`、`Merc`、`Mero`、`Narb`、`Nbat`、`Ougr`、`Palm`、`Phli`、`Phlp`、`Prti`、`Sarb`、`Sogo`）→ 返回 `LNV_LOCALE_DIRECTION_RTL (2u)`；
    - 其余合法 4 字母脚本（如 `Latn`、`Cyrl`、`Deva`、`Guru`、`Hans`、`Hant`）→ 返回 `LNV_LOCALE_DIRECTION_LTR (1u)`（例如 `ar-Latn`、`fa-Latn`、`ug-Latn` 必返 LTR！）；
 3. **仅当未显式给出 4 字母脚本子标签时，按主语言子标签默认方向判定**：
    - `ar`、`he`、`iw`、`fa`、`ur`、`ps`、`sd`、`ug`、`yi`、`ji`、`dv`、`ckb`、`syr`、`nqo`、`arc`、`ks` → 返回 `LNV_LOCALE_DIRECTION_RTL (2u)`；

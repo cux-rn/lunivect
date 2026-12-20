@@ -18,7 +18,7 @@ static const int KIND_BOX_SHADOW = 4;
 static const int KIND_IMAGE_RGBA = 5;
 static const int KIND_IMAGE_A8   = 6;
 
-// Bind group 0: per-pass frame uniforms and analytical SDF clip table (up to 255 clips per chunk).
+// Bind group 0: per-pass frame uniforms and analytical SDF clip table (up to 203 clips per chunk).
 cbuffer FrameParams : register(b0)
 {
     float4 viewport_inv;   // (2/w, -2/h, w, h) in physical pixels
@@ -27,13 +27,13 @@ cbuffer FrameParams : register(b0)
 
 cbuffer ClipTable : register(b1)
 {
-    // 256 entries * 5 float4s = 20 KiB (index 0 unused; valid clip_index in 1..255).
+    // 204 entries * 5 float4s = 16,320 B (index 0 unused; valid clip_index in 1..203; <= 16 KiB GLES 3.0 min, RFC-0022).
     // [base+0]: inv_xform (m00, m10, m01, m11) mapping phys px -> clip local space
     // [base+1]: (inv_tx, inv_ty, hx, hy)
     // [base+2]: radii (tl, tr, br, bl)
     // [base+3]: (aa_px_x, aa_px_y, axis_aligned_sharp, clip_flags: bit0=SDF, bit1=R8 mask)
     // [base+4]: mask_rect (origin_x, origin_y, inv_tex_w, inv_tex_h) in current pass phys px
-    float4 clip_data[1280];
+    float4 clip_data[1020];
 };
 
 // Bind group 1: gradient ramp, 4 atlas texture arrays (2 A8 + 2 RGBA8), 1 extra texture, 1 R8 clip mask, 2 samplers.
@@ -257,7 +257,7 @@ float rrect_shadow_blur(float2 p, float2 hs, float4 radii, float sigma)
     return saturate(sum);
 }
 
-// Analytical 1-level SDF clip and/or R8 clip mask evaluation (clip_index in 1..255).
+// Analytical 1-level SDF clip and/or R8 clip mask evaluation (clip_index in 1..203).
 float eval_analytical_clip(float2 phys_pos, int clip_index)
 {
     int base = clip_index * 5;

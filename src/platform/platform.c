@@ -618,6 +618,12 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
         if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, clear_clipboard)) {
             p->host.clear_clipboard = d.host->clear_clipboard;
         }
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, get_system_prefs)) {
+            p->host.get_system_prefs = d.host->get_system_prefs;
+        }
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, get_preferred_locales)) {
+            p->host.get_preferred_locales = d.host->get_preferred_locales;
+        }
         p->has_host = true;
     }
     lnv_vec_init(&p->queue, a, sizeof(LnvQueuedEvent_), LNV_ALIGNOF(LnvQueuedEvent_));
@@ -2182,4 +2188,103 @@ LnvResult lnv_platform_open_url(LnvPlatform *platform, const char *url)
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn, platform->be->name);
     }
     return platform->be->open_url(platform, url);
+}
+
+/* ==== Preferred Locales & Default Text Direction (RFC-0026 §6.1) ============================== */
+
+static void lnv_platform_strbuf_rollback_(LnvStrBuf *sb, size_t orig_len)
+{
+    if (sb == NULL) return;
+    sb->len = orig_len;
+    if (sb->data != NULL && orig_len < sb->capacity) sb->data[orig_len] = '\0';
+}
+
+LnvResult lnv_platform_preferred_locales(LnvPlatform *platform,
+                                         LnvStrBuf *out_nul_separated,
+                                         uint32_t *out_count)
+{
+    static const char fn[] = "lnv_platform_preferred_locales";
+    size_t orig_len;
+    size_t appended;
+    uint32_t count = 0u;
+    LnvResult r;
+    if (out_count != NULL) *out_count = 0u;
+    LNV_VERIFY_ARG(platform != NULL && out_nul_separated != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (platform->host_cb_depth > 0u) {
+        return lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
+                                  "%s: called re-entrantly from host callback", fn);
+    }
+    if (platform->be->preferred_locales == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
+                                  "%s: not supported by the %s backend", fn, platform->be->name);
+    }
+    orig_len = out_nul_separated->len;
+    r = platform->be->preferred_locales(platform, out_nul_separated, &count);
+    if (r != LNV_OK) {
+        lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+        return r;
+    }
+    if (out_nul_separated->len < orig_len) {
+        lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+        return lnv_platform_fail_(platform, LNV_ERR_IO, "%s: backend shrank output buffer", fn);
+    }
+    appended = out_nul_separated->len - orig_len;
+    if (appended > (size_t)LNV_LOCALE_MAX_BYTES) {
+        lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+        return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
+                                  "%s: locale list (%zu bytes) exceeds %u byte limit", fn, appended,
+                                  (unsigned)LNV_LOCALE_MAX_BYTES);
+    }
+    if (appended > 0u) {
+        const char *base = out_nul_separated->data + orig_len;
+        size_t pos = 0u;
+        uint32_t actual = 0u;
+        if (base[appended - 1u] != '\0') {
+            lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+            return lnv_platform_fail_(platform, LNV_ERR_INVALID_DATA,
+                                      "%s: locale list is not NUL-terminated", fn);
+        }
+        while (pos < appended) {
+            size_t tag_start = pos;
+            while (pos < appended && base[pos] != '\0') pos++;
+            if (pos == tag_start || (pos - tag_start) >= (size_t)LNV_LOCALE_TAG_MAX_LEN) {
+                lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+                return lnv_platform_fail_(platform, LNV_ERR_INVALID_DATA,
+                                          "%s: locale list contains empty or oversized tag", fn);
+            }
+            actual++;
+            if (actual > LNV_LOCALE_MAX_TAGS) {
+                lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+                return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
+                                          "%s: locale list exceeds %u tag limit", fn,
+                                          (unsigned)LNV_LOCALE_MAX_TAGS);
+            }
+            pos++;
+        }
+        count = actual;
+    } else {
+        count = 0u;
+    }
+    if (out_count != NULL) *out_count = count;
+    return LNV_OK;
+}
+
+LnvLocaleTextDirection lnv_platform_default_text_direction(LnvPlatform *platform)
+{
+    LnvStrBuf sb;
+    uint32_t count = 0u;
+    LnvLocaleTextDirection dir = LNV_LOCALE_DIRECTION_LTR;
+    if (platform == NULL) return LNV_LOCALE_DIRECTION_LTR;
+    if (lnv_platform_enter_(platform, "lnv_platform_default_text_direction") != LNV_OK) {
+        return LNV_LOCALE_DIRECTION_LTR;
+    }
+    lnv_strbuf_init(&sb, platform->allocator);
+    if (lnv_platform_preferred_locales(platform, &sb, &count) == LNV_OK &&
+        count > 0u && sb.len > 0u && sb.data != NULL) {
+        dir = lnv_locale_text_direction(sb.data);
+    }
+    lnv_strbuf_destroy(&sb);
+    return dir;
 }

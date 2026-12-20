@@ -51,6 +51,57 @@ typedef uint32_t LnvPlatformBackend;
 
 /* LnvSystemCursor and LnvWindowHit are defined in lunivect/core/event.h (included via core.h). */
 
+typedef uint32_t LnvSystemTheme;
+#define LNV_THEME_UNKNOWN 0u
+#define LNV_THEME_LIGHT 1u
+#define LNV_THEME_DARK 2u
+
+/**
+ * Preferred locale list limits and text direction constants (RFC-0026 §6.1).
+ * Direction values match `text.h` LNV_TEXT_DIRECTION_AUTO (0) / LTR (1) / RTL (2).
+ * @stability experimental
+ */
+#define LNV_LOCALE_MAX_TAGS    64u
+#define LNV_LOCALE_MAX_BYTES   4096u
+#define LNV_LOCALE_TAG_MAX_LEN 256u
+
+typedef uint32_t LnvLocaleTextDirection;
+#define LNV_LOCALE_DIRECTION_AUTO 0u
+#define LNV_LOCALE_DIRECTION_LTR  1u
+#define LNV_LOCALE_DIRECTION_RTL  2u
+
+/**
+ * System accessibility & appearance preferences snapshot (RFC-0026 §6.1).
+ * Used by `LnvPlatformHostServices::get_system_prefs` (the `lnv_platform_system_prefs` query
+ * API is added in the subsequent system-prefs slice).
+ * @stability experimental
+ */
+typedef uint32_t LnvSystemPrefsFlags;
+#define LNV_SYS_PREF_HIGH_CONTRAST_KNOWN  0x1u
+#define LNV_SYS_PREF_REDUCED_MOTION_KNOWN 0x2u
+#define LNV_SYS_PREF_ACCENT_COLOR_KNOWN   0x4u
+
+typedef struct LnvSystemPrefs {
+    uint32_t size;                    /* = sizeof(LnvSystemPrefs) */
+    LnvSystemTheme theme;             /* default LNV_THEME_UNKNOWN */
+    LnvSystemPrefsFlags known_mask;   /* default 0; bits indicate reliable OS queries */
+    bool high_contrast;               /* default false */
+    bool reduced_motion;              /* default false */
+    LnvColor8 accent_color;           /* default {0,0,0,0}; sRGB straight-alpha (a=255) when KNOWN */
+} LnvSystemPrefs;
+
+LNV_INLINE LnvSystemPrefs lnv_system_prefs_default(void)
+{
+    LnvSystemPrefs s;
+    s.size = (uint32_t)sizeof(LnvSystemPrefs);
+    s.theme = LNV_THEME_UNKNOWN;
+    s.known_mask = 0u;
+    s.high_contrast = false;
+    s.reduced_motion = false;
+    s.accent_color = lnv_color8(0u, 0u, 0u, 0u);
+    return s;
+}
+
 /* Embedded mode: what the host does for Lunivect (host backend). Set `size = sizeof(LnvPlatformHostServices)`
  * (or use lnv_platform_host_services_init()). Each callback is optional; a missing one makes the
  * matching function return LNV_ERR_UNSUPPORTED. Called on the platform's thread. */
@@ -76,6 +127,10 @@ typedef struct LnvPlatformHostServices {
     bool (*has_clipboard_format)(void *user, const char *mime_type);
     LnvResult (*list_clipboard_formats)(void *user, LnvStrBuf *out_nul_separated, uint32_t *out_count);
     LnvResult (*clear_clipboard)(void *user);
+    /* Optional system preferences & locale hooks (RFC-0026 §3.3 / §6.1; default NULL).
+     * `get_system_prefs` preserves exact RFC-0026 struct layout; queried by the system-prefs slice. */
+    LnvResult (*get_system_prefs)(void *user, LnvSystemPrefs *out_prefs);
+    LnvResult (*get_preferred_locales)(void *user, LnvStrBuf *out_nul_separated, uint32_t *out_count);
 } LnvPlatformHostServices;
 
 /** Frozen 1.0 minimum byte size of LnvPlatformHostServices (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
@@ -97,6 +152,8 @@ LNV_INLINE LnvPlatformHostServices lnv_platform_host_services_init(void)
     hs.has_clipboard_format = NULL;
     hs.list_clipboard_formats = NULL;
     hs.clear_clipboard = NULL;
+    hs.get_system_prefs = NULL;
+    hs.get_preferred_locales = NULL;
     return hs;
 }
 
@@ -808,12 +865,43 @@ LNV_INLINE LnvDisplayInfoEx lnv_display_info_ex_default(void)
 LNV_API LnvResult lnv_platform_display_info_ex(LnvPlatform *platform, uint32_t index,
                                                LnvDisplayInfoEx *out_info);
 
-typedef uint32_t LnvSystemTheme;
-#define LNV_THEME_UNKNOWN 0u
-#define LNV_THEME_LIGHT 1u
-#define LNV_THEME_DARK 2u
-
 LNV_API LnvSystemTheme lnv_platform_system_theme(LnvPlatform *platform);
+
+/**
+ * Append user-preferred normalized BCP-47 locale tags (NUL-separated, e.g. "zh-CN\0en-US\0")
+ * to `out_nul_separated` (capped at 64 tags / 4 KiB; RFC-0026 §6.1).
+ * @thread platform-thread
+ * @ownership Borrows `platform`; appends to `out_nul_separated` and writes optional `*out_count`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_IO, or LNV_ERR_UNSUPPORTED.
+ *         On error `out_nul_separated` is rolled back to its original length and `*out_count` = 0.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_preferred_locales(LnvPlatform *platform,
+                                                 LnvStrBuf *out_nul_separated,
+                                                 uint32_t *out_count);
+
+/**
+ * Derive default writing direction from the platform's primary preferred locale (RFC-0026 §6.1).
+ * @thread platform-thread
+ * @ownership Borrows `platform`.
+ * @return LNV_LOCALE_DIRECTION_RTL (2u) or LNV_LOCALE_DIRECTION_LTR (1u);
+ *         returns LNV_LOCALE_DIRECTION_LTR (1u) on NULL, wrong thread, or unsupported/unavailable locale.
+ * @stability experimental
+ */
+LNV_API LnvLocaleTextDirection lnv_platform_default_text_direction(LnvPlatform *platform);
+
+/**
+ * Pure helper: derive writing direction from a BCP-47 locale tag with script-subtag precedence
+ * (RFC-0026 §6.1, updated 2026-12-21 with all 37 Unicode 16.0 R/AL scripts + Aran).
+ * Performs zero heap allocations, never consults global locale, and stops at 256 bytes.
+ * @thread any-thread
+ * @ownership Borrows `bcp47`.
+ * @return LNV_LOCALE_DIRECTION_RTL (2u) or LNV_LOCALE_DIRECTION_LTR (1u);
+ *         returns LNV_LOCALE_DIRECTION_LTR (1u) on NULL, empty, malformed, oversized, or unknown tag.
+ * @stability experimental
+ */
+LNV_API LnvLocaleTextDirection lnv_locale_text_direction(const char *bcp47);
 
 /**
  * Open a URL (`http`, `https`, `mailto`) with the system's default handler (RFC-0011 §15.3).
