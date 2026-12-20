@@ -1,0 +1,1 @@
+{"nodes": [{}], "accessors": [{"componentType": 5126, "count": 200000000, "type": "SCALAR"}, {"componentType": 5126, "count": 200000000, "type": "VEC3"}], "animations": [{"samplers": [{"input": 0, "output": 1}], "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]}], "asset": {"version": "2.0"}}
