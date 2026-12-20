@@ -1509,7 +1509,7 @@ static void test_multiwindow_metadata_and_mixed_dpi(void)
         LNV_CHECK(cx.window_always_on_top);
         LNV_CHECK(cx.window_parent_modal);
     }
-    LNV_CHECK(cx.clipboard_mime && !cx.outgoing_dnd && !cx.tray && !cx.app_menu && !cx.system_prefs && !cx.system_locale);
+    LNV_CHECK(cx.clipboard_mime && !cx.outgoing_dnd && !cx.tray && !cx.app_menu && !cx.system_prefs && cx.system_locale);
 
     /* 2. Old-ABI LnvPlatformWindowDesc size compatibility. */
     {
