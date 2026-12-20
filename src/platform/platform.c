@@ -1020,6 +1020,29 @@ LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, Ln
     return LNV_OK;
 }
 
+LnvResult lnv_platform_native_display(const LnvPlatform *platform, LnvNativeSurface *out_surface)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL && out_surface != NULL);
+    memset(out_surface, 0, sizeof(*out_surface));
+    r = lnv_platform_enter_(platform, "lnv_platform_native_display");
+    if (r != LNV_OK) return r;
+    if (platform->be->native_display == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_native_display: not supported by the %s backend",
+                                  platform->be->name);
+    }
+    r = platform->be->native_display(platform, out_surface);
+    if (r != LNV_OK) {
+        memset(out_surface, 0, sizeof(*out_surface));
+        return r;
+    }
+    out_surface->window = NULL;
+    out_surface->window_id = 0u;
+    out_surface->layer = NULL;
+    return LNV_OK;
+}
+
 /* Shared entry for window operations: thread check, native-live check, then the backend function or UNSUPPORTED. */
 #define LNV_PLATFORM_WINDOW_OP_(window, fn_name, member, ...)                                                        \
     do {                                                                                                          \

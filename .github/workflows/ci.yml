@@ -314,6 +314,9 @@ jobs:
           SDL_VIDEO_DRIVER: x11
           LNV_TEST_VK_VALIDATION: '1'
         run: xvfb-run -a -s "-screen 0 1280x800x24" ctest --preset ${{ matrix.preset }} --output-on-failure -L conformance
+      - name: GLES3 windowed tests on X11 (Xvfb)
+        if: ${{ !contains(matrix.preset, 'san') }}
+        run: env -u WAYLAND_DISPLAY xvfb-run -a -s "-screen 0 1280x800x24" ctest --preset ${{ matrix.preset }} --output-on-failure -R '^gpu\.gles3$'
       - name: Platform conformance on Wayland (weston, headless)
         if: ${{ !contains(matrix.preset, 'san') }}
         env:
@@ -332,6 +335,7 @@ jobs:
           weston --backend=headless --socket="$WAYLAND_DISPLAY" --idle-time=0 > "$RUNNER_TEMP/weston.log" 2>&1 &
           for i in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break; sleep 0.2; done
           ctest --preset ${{ matrix.preset }} --output-on-failure -L conformance || { cat "$RUNNER_TEMP/weston.log"; exit 1; }
+          env -u DISPLAY ctest --preset ${{ matrix.preset }} --output-on-failure -R '^gpu\.gles3$' || { cat "$RUNNER_TEMP/weston.log"; exit 1; }
       - name: Verify Media, Game2D & Render3D zero-link (ADR-0015 §4, RFC-0020, RFC-0024) & MEDIA=ON+AUDIO=OFF standalone
         if: matrix.preset == 'linux-gcc-release'
         run: |

@@ -74,6 +74,8 @@ typedef struct LnvPlatformBackendIface {
     /* Internal (not public API): query native outer-frame border insets in DIP (KI-403). */
     bool (*window_get_borders_dip)(const LnvPlatform *p, const LnvPlatformWindow *w,
                                    float *out_top, float *out_left, float *out_bottom, float *out_right);
+    /* Optional addition (RFC-0027 erratum): query native display connection (kind + display only). */
+    LnvResult (*native_display)(const LnvPlatform *p, LnvNativeSurface *out_surface);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {

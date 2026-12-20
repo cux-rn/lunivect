@@ -435,6 +435,20 @@ LNV_API LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *wi
 
 For GPU swapchains (lnv_gpu_swapchain_create). @return LNV_OK, LNV_ERR_UNSUPPORTED.
 
+#### `lnv_platform_native_display`
+
+```c
+LNV_API LnvResult lnv_platform_native_display(const LnvPlatform *platform, LnvNativeSurface *out_surface);
+```
+
+Query the platform's native display connection (fills only `kind` and `display`; `window`,
+`window_id`, and `layer` are zeroed). Intended for `LnvGpuDeviceDesc::compatible_surface`
+before creating a window (e.g. EGL on Wayland).
+@thread platform thread
+@ownership Borrows `platform` and writes `*out_surface`; handles remain owned by `platform`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED.
+@stability experimental
+
 #### `lnv_platform_window_set_title`
 
 ```c
