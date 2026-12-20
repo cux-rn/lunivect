@@ -1098,13 +1098,13 @@ static void test_builtin_theme_wcag_and_hierarchy(void)
     static const LnvBuiltinTheme themes[3] = {
         LNV_BUILTIN_THEME_DARK, LNV_BUILTIN_THEME_LIGHT, LNV_BUILTIN_THEME_HIGH_CONTRAST
     };
-    static const char *const classes[2] = {"primary", "danger"};
+    static const char *const classes[3] = {"primary", "danger", "selected"};
     size_t i, c;
 
     LNV_REQUIRE(lnv_context_create(&cdesc, &ctx) == LNV_OK);
     for (i = 0u; i < 3u; ++i) {
         LnvTheme *th = NULL;
-        LnvValue bg, surf, sub, txt, muted, acc, acc_h, acc_p, acc_txt, dng, dng_h, dng_p, ring, sel;
+        LnvValue bg, surf, surf_h, sub, txt, muted, acc, acc_h, acc_p, acc_txt, dng, dng_h, dng_p, ring, sel, ring_w, mono;
         LnvUi *ui = NULL;
         LnvWidgetClassId panel_id = 0u, btn_id = 0u;
         LnvUiFrameInfo fi = lnv_ui_frame_info_default();
@@ -1112,6 +1112,7 @@ static void test_builtin_theme_wcag_and_hierarchy(void)
         LNV_REQUIRE(lnv_theme_create_builtin(ctx, themes[i], NULL, &th) == LNV_OK);
         LNV_CHECK_OK(lnv_theme_token(th, "window.background", &bg));
         LNV_CHECK_OK(lnv_theme_token(th, "color.surface", &surf));
+        LNV_CHECK_OK(lnv_theme_token(th, "color.surfaceHover", &surf_h));
         LNV_CHECK_OK(lnv_theme_token(th, "color.surfaceSubtle", &sub));
         LNV_CHECK_OK(lnv_theme_token(th, "color.text", &txt));
         LNV_CHECK_OK(lnv_theme_token(th, "color.textMuted", &muted));
@@ -1124,6 +1125,17 @@ static void test_builtin_theme_wcag_and_hierarchy(void)
         LNV_CHECK_OK(lnv_theme_token(th, "color.dangerPressed", &dng_p));
         LNV_CHECK_OK(lnv_theme_token(th, "color.focusRing", &ring));
         LNV_CHECK_OK(lnv_theme_token(th, "color.list.selected", &sel));
+        LNV_CHECK_OK(lnv_theme_token(th, "focus.ringWidth", &ring_w));
+        LNV_CHECK_OK(lnv_theme_token(th, "font.mono", &mono));
+        LNV_CHECK(ring_w.type == LNV_VALUE_FLOAT);
+        if (themes[i] == LNV_BUILTIN_THEME_HIGH_CONTRAST) {
+            /* High-contrast focus ring must remain thick and unmistakable. */
+            LNV_CHECK(ring_w.u.f >= 2.0f && ring_w.u.f <= 3.5f);
+        } else {
+            /* Dark/Light single crisp 1-2px focus ring. */
+            LNV_CHECK(ring_w.u.f >= 1.0f && ring_w.u.f <= 2.0f);
+        }
+        LNV_CHECK(mono.type == LNV_VALUE_STRING && mono.u.str.ptr != NULL && mono.u.str.len > 0u);
 
         /* WCAG AA/AAA text, accent, danger (default/hover/pressed) & focus ring contrast floors. */
         LNV_CHECK(style_contrast_ratio_(txt.u.color, bg.u.color) >= 7.0);
@@ -1152,7 +1164,7 @@ static void test_builtin_theme_wcag_and_hierarchy(void)
         fi.height = 120.0f;
         fi.content_scale = 1.0f;
         fi.time_ns = 1000000000LL;
-        for (c = 0u; c < 2u; ++c) {
+        for (c = 0u; c < 3u; ++c) {
             LnvNode btn = {0u};
             LnvValue fg_v, bg_v;
             LnvEvent ev;
@@ -1187,6 +1199,12 @@ static void test_builtin_theme_wcag_and_hierarchy(void)
             LNV_CHECK(fg_v.type == LNV_VALUE_COLOR);
             LNV_CHECK(bg_v.type == LNV_VALUE_BRUSH && bg_v.u.brush.kind == LNV_PAINT_SOLID);
             LNV_CHECK(style_contrast_ratio_(fg_v.u.color, bg_v.u.brush.color) >= 4.5);
+            if (strcmp(classes[c], "selected") == 0) {
+                /* Selected hover must remain visibly distinct from unselected hover and from default selected. */
+                LnvColor8 hc = bg_v.u.brush.color;
+                LNV_CHECK(hc.r != surf_h.u.color.r || hc.g != surf_h.u.color.g || hc.b != surf_h.u.color.b);
+                LNV_CHECK(hc.r != sel.u.color.r || hc.g != sel.u.color.g || hc.b != sel.u.color.b);
+            }
 
             /* Pressed state */
             memset(&ev, 0, sizeof(ev));

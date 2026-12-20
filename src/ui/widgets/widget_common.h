@@ -41,6 +41,7 @@ typedef struct LnvUiTextParams_ {
     uint8_t align;     /* 0=start, 1=center, 2=end, 3=justify */
     uint8_t wrap;      /* 0=none, 1=word, 2=character */
     uint8_t overflow;  /* 0=clip, 1=ellipsis */
+    const char *font_family_override; /* optional fallback family (e.g. "monospace") when node has no explicit fontFamily */
 } LnvUiTextParams_;
 
 /* Effective theme token queries (with safe fallback when token is absent). */
@@ -48,6 +49,7 @@ const LnvTheme *lnv_w_node_theme_(const LnvUi *ui, const LnvUiNode_ *n);
 LnvColor8 lnv_w_theme_color_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, LnvColor8 fallback);
 LnvCornerRadii lnv_w_theme_radii_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, float fallback);
 float lnv_w_theme_float_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, float fallback);
+const char *lnv_w_theme_string_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, const char *fallback);
 
 /* Common node geometry & property queries. */
 LnvRect lnv_w_content_rect_(const LnvUiNode_ *n, LnvRect bounds);
@@ -57,9 +59,13 @@ LnvColor8 lnv_w_color_darken_(LnvColor8 c, float factor);
 LnvColor8 lnv_w_color_with_alpha_(LnvColor8 c, float alpha_scale);
 LnvColor8 lnv_w_effective_fg_(const LnvUi *ui, const LnvUiNode_ *n);
 
-/* Focus ring (drawn on LNV_STATE_FOCUS_VISIBLE). */
+/* Focus ring (drawn on LNV_STATE_FOCUS_VISIBLE; crisp 1.5px single ring, 2.5px in High Contrast). */
 void lnv_w_draw_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds,
                             LnvCornerRadii radii);
+
+/* Row-level single focus ring (inside row rect; avoids circling entire data containers). */
+void lnv_w_draw_row_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect row_rect,
+                                LnvCornerRadii radii);
 
 /* Single-child container measure & arrange helpers (Panel, Window, Button, Tooltip). */
 LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConstraints constraints);

@@ -24,13 +24,17 @@
     { "name": "color.scrim", "type": "Color", "value": "#00000099" },
     { "name": "color.splitter", "type": "Color", "value": "#2C3442FF" },
     { "name": "color.splitter.hover", "type": "Color", "value": "#60A5FAFF" },
-    { "name": "color.list.selected", "type": "Color", "value": "#1E3A63FF" },
+    { "name": "color.list.selected", "type": "Color", "value": "#1E3250FF" },
+    { "name": "color.list.selectedHover", "type": "Color", "value": "#274066FF" },
+    { "name": "color.list.selectedPressed", "type": "Color", "value": "#172740FF" },
     { "name": "color.list.hover", "type": "Color", "value": "#242C3BFF" },
     { "name": "color.surface.menu", "type": "Color", "value": "#1E2430FF" },
     { "name": "color.surface.dialog", "type": "Color", "value": "#1C222CFF" },
     { "name": "color.tab.active", "type": "Color", "value": "#181C24FF" },
     { "name": "color.tab.inactive", "type": "Color", "value": "#13171DFF" },
     { "name": "font.size", "type": "Float", "value": 14.0 },
+    { "name": "font.mono", "type": "String", "value": "monospace" },
+    { "name": "focus.ringWidth", "type": "Float", "value": 1.5 },
     { "name": "radius.sm", "type": "CornerRadii", "value": 5 },
     { "name": "radius.md", "type": "CornerRadii", "value": 8 },
     { "name": "border.thin", "type": "Thickness", "value": 1 },
@@ -184,6 +188,42 @@
         { "property": "borderBrush", "value": "#00000000" },
         { "property": "foreground", "token": "color.textMuted" },
         { "property": "opacity", "value": 0.6 }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "selected",
+      "setters": [
+        { "property": "background", "token": "color.list.selected" },
+        { "property": "borderBrush", "token": "color.borderStrong" },
+        { "property": "foreground", "token": "color.text" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "selected",
+      "states": ["hover"],
+      "setters": [
+        { "property": "background", "token": "color.list.selectedHover", "transition": "100ms", "easing": "standard" },
+        { "property": "borderBrush", "token": "color.borderStrong" },
+        { "property": "foreground", "token": "color.text" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "selected",
+      "states": ["pressed"],
+      "setters": [
+        { "property": "background", "token": "color.list.selectedPressed", "transition": "60ms", "easing": "standard" },
+        { "property": "borderBrush", "token": "color.borderStrong" },
+        { "property": "foreground", "token": "color.text" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "nav",
+      "setters": [
+        { "property": "borderBrush", "value": "#00000000" }
       ]
     },
     {

@@ -406,7 +406,7 @@ static void test_gallery_system_fonts_smoke(void)
     const uint32_t H = 420u;
     const size_t row_bytes = ((size_t)W * 4u + 255u) & ~(size_t)255u;
     const size_t total_bytes = row_bytes * (size_t)H;
-    static const LnvGalleryPageId k_pages[2] = {LNV_GAL_PAGE_OVERVIEW, LNV_GAL_PAGE_TEXT};
+    static const LnvGalleryPageId k_pages[3] = {LNV_GAL_PAGE_OVERVIEW, LNV_GAL_PAGE_TEXT, LNV_GAL_PAGE_PRO_WIDGETS};
     LnvContext *ctx = NULL;
     LnvGpuDevice *dev = NULL;
     LnvRender2D *r2d = NULL;
@@ -446,7 +446,51 @@ static void test_gallery_system_fonts_smoke(void)
     go.initial_density = LNV_DENSITY_REGULAR;
     LNV_REQUIRE(lnv_gallery_init(ctx, ui, r2d, &go, &gal) == LNV_OK);
 
-    for (pi = 0u; pi < 2u; ++pi) {
+#if defined(_WIN32)
+    /* Verify that theme token "font.mono" ("monospace") actually resolves to a fixed-width system font
+       (e.g. Consolas) on Windows, distinct from the proportional UI font. */
+    {
+        LnvTextStyle st_mono;
+        LnvTextStyle st_sans;
+        LnvTextLayoutDesc ld_i, ld_w;
+        LnvTextLayout *lay_i = NULL, *lay_w = NULL;
+        LnvTextMetrics mi, mw;
+        memset(&st_mono, 0, sizeof(st_mono));
+        st_mono.font.family = "monospace";
+        st_mono.font.weight = 400u;
+        st_mono.size = 14.0f;
+        st_mono.color = lnv_color8(255u, 255u, 255u, 255u);
+        memset(&ld_i, 0, sizeof(ld_i));
+        ld_i.size = (uint32_t)sizeof(ld_i);
+        ld_i.text = "iii";
+        ld_i.text_len = 3u;
+        ld_i.styles = &st_mono;
+        ld_i.style_count = 1u;
+        ld_w = ld_i;
+        ld_w.text = "WWW";
+        LNV_REQUIRE(lnv_text_layout_create(te, &ld_i, &lay_i) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_create(te, &ld_w, &lay_w) == LNV_OK);
+        lnv_text_layout_metrics(lay_i, &mi);
+        lnv_text_layout_metrics(lay_w, &mw);
+        LNV_CHECK(mi.width > 5.0f && fabsf(mi.width - mw.width) < 0.1f);
+        lnv_text_layout_destroy(lay_i);
+        lnv_text_layout_destroy(lay_w);
+
+        st_sans = st_mono;
+        st_sans.font.family = "sans-serif";
+        ld_i.styles = &st_sans;
+        ld_w.styles = &st_sans;
+        LNV_REQUIRE(lnv_text_layout_create(te, &ld_i, &lay_i) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_create(te, &ld_w, &lay_w) == LNV_OK);
+        lnv_text_layout_metrics(lay_i, &mi);
+        lnv_text_layout_metrics(lay_w, &mw);
+        LNV_CHECK(mw.width > mi.width * 1.4f);
+        lnv_text_layout_destroy(lay_i);
+        lnv_text_layout_destroy(lay_w);
+    }
+#endif
+
+    for (pi = 0u; pi < 3u; ++pi) {
         LnvUiFrameInfo fi = lnv_ui_frame_info_default();
         LnvGpuTextureDesc td;
         LnvGpuBufferDesc bd;
@@ -458,6 +502,11 @@ static void test_gallery_system_fonts_smoke(void)
         size_t non_clear = 0u;
         uint32_t y, x;
 
+        if (k_pages[pi] == LNV_GAL_PAGE_PRO_WIDGETS) {
+            LNV_CHECK_OK(lnv_gallery_apply_theme(&gal, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT));
+        } else {
+            LNV_CHECK_OK(lnv_gallery_apply_theme(&gal, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR));
+        }
         LNV_CHECK_OK(lnv_gallery_select_page(&gal, k_pages[pi]));
         fi.width = (float)W;
         fi.height = (float)H;
@@ -466,6 +515,19 @@ static void test_gallery_system_fonts_smoke(void)
         t_ms += 16;
         LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
         LNV_CHECK_OK(lnv_ui_update(ui));
+        if (k_pages[pi] == LNV_GAL_PAGE_PRO_WIDGETS && gal.pro_pgrid.id != 0u) {
+            LnvEvent ev;
+            LNV_CHECK_OK(lnv_node_focus(ui, gal.pro_pgrid, LNV_FOCUS_TAB));
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_KEY_DOWN;
+            ev.timestamp_ns = t_ms * LNV_NS_PER_MS;
+            ev.u.key.key = LNV_KEY_DOWN;
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            fi.time_ns = t_ms * LNV_NS_PER_MS;
+            t_ms += 16;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+        }
 
         memset(&td, 0, sizeof(td));
         td.size = (uint32_t)sizeof(td);
@@ -875,6 +937,32 @@ static void test_gallery_pro_widgets_rtl_text_alignment(void)
         LNV_CHECK(right_ink > 20u && left_ink < right_ink);
     }
 
+    /* 5. TreeView RTL "src" row: LTR label text must align next to the RIGHT chevron, not the left border. */
+    {
+        LnvRect r_tree = lnv_node_window_bounds(ui, gal.pro_tree);
+        uint32_t x0 = (uint32_t)(r_tree.x + 6.0f);
+        uint32_t xm = (uint32_t)(r_tree.x + 6.0f + (r_tree.w - 28.0f) * 0.5f);
+        uint32_t x1 = (uint32_t)(r_tree.x + r_tree.w - 22.0f);
+        uint32_t y0 = (uint32_t)(r_tree.y + 4.0f);
+        uint32_t y1 = (uint32_t)(r_tree.y + 20.0f);
+        uint32_t left_ink = gal_count_nonbg_pixels_(rgba, W, H, x0, y0, xm, y1, x0, y0);
+        uint32_t right_ink = gal_count_nonbg_pixels_(rgba, W, H, xm, y0, x1, y1, x0, y0);
+        LNV_CHECK(right_ink > 15u && left_ink == 0u);
+    }
+
+    /* 6. TableView RTL "Symbol" column (right column in RTL): row 1 ("ui_draw") aligns to the RIGHT start edge. */
+    {
+        LnvRect r_tbl = lnv_node_window_bounds(ui, gal.pro_table);
+        uint32_t col_x0 = (uint32_t)(r_tbl.x + r_tbl.w - 72.0f + 6.0f);
+        uint32_t col_x1 = (uint32_t)(r_tbl.x + r_tbl.w - 6.0f);
+        uint32_t col_xm = (col_x0 + col_x1) / 2u;
+        uint32_t y0 = (uint32_t)(r_tbl.y + 26.0f + 24.0f + 4.0f);
+        uint32_t y1 = (uint32_t)(r_tbl.y + 26.0f + 24.0f + 20.0f);
+        uint32_t left_ink = gal_count_nonbg_pixels_(rgba, W, H, col_x0, y0, col_xm, y1, col_x0, y0);
+        uint32_t right_ink = gal_count_nonbg_pixels_(rgba, W, H, col_xm, y0, col_x1, y1, col_x0, y0);
+        LNV_CHECK(right_ink > 15u && right_ink > left_ink);
+    }
+
     free(rgba);
     lnv_gpu_buffer_destroy(dev, readback);
     lnv_gpu_texture_destroy(dev, tex);
@@ -1118,6 +1206,113 @@ static void test_gallery_pro_widgets_hidpi_keyboard_focus_and_interaction(void)
     lnv_context_destroy(ctx);
 }
 
+static void gal_count_primary_buttons_(LnvUi *ui, LnvNode n, uint32_t *out_count)
+{
+    LnvNode c;
+    if (n.id == 0u) return;
+    if (lnv_node_widget(ui, n) == LNV_WIDGET_BUTTON) {
+        LnvValue v;
+        memset(&v, 0, sizeof(v));
+        if (lnv_node_get(ui, n, LNV_PROP_VARIANT, &v) == LNV_OK && v.type == LNV_VALUE_ENUM && v.u.bits == 0u) {
+            (*out_count)++;
+        }
+    }
+    for (c = lnv_node_first_child(ui, n); c.id != 0u; c = lnv_node_next_sibling(ui, c)) {
+        gal_count_primary_buttons_(ui, c, out_count);
+    }
+}
+
+/* T5-UI-08 Part 5: Verify titlebar text & header button baseline alignment, left-aligned sidebar
+ * nav rows with vector icons, and single primary accent CTA (Notify) on Pro Widgets page. */
+static void test_gallery_header_nav_and_accent_polish(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *te = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvGalleryOptions gopts;
+    LnvGalleryState gal;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    static const float scales[2] = {1.0f, 1.5f};
+    size_t si, i;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ud.text = te;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+
+    memset(&gopts, 0, sizeof(gopts));
+    gopts.initial_page = LNV_GAL_PAGE_PRO_WIDGETS;
+    gopts.initial_theme = LNV_BUILTIN_THEME_DARK;
+    gopts.initial_density = LNV_DENSITY_COMPACT;
+    LNV_REQUIRE(lnv_gallery_init(ctx, ui, NULL, &gopts, &gal) == LNV_OK);
+
+    for (si = 0u; si < 2u; ++si) {
+        LnvNode bar_main, title_node, btn0;
+        LnvRect r_title, r_btn0;
+        uint32_t primary_count = 0u;
+
+        fi.width = 640.0f;
+        fi.height = 420.0f;
+        fi.content_scale = scales[si];
+        fi.time_ns = (int64_t)((si + 1u) * 16u) * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+
+        /* 1. Single primary CTA on Pro Widgets page (only Notify; active nav/theme/density use .selected). */
+        gal_count_primary_buttons_(ui, gal.window_node, &primary_count);
+        LNV_CHECK_EQ_INT((int)primary_count, 1);
+        LNV_CHECK(lnv_node_has_class(ui, gal.nav_buttons[LNV_GAL_PAGE_PRO_WIDGETS], "selected"));
+        LNV_CHECK(lnv_node_has_class(ui, gal.theme_buttons[LNV_BUILTIN_THEME_DARK], "selected"));
+        LNV_CHECK(lnv_node_has_class(ui, gal.density_buttons[LNV_DENSITY_COMPACT], "selected"));
+
+        /* 2. Header title text vertically aligned inside button height on shared baseline (not top-pinned). */
+        btn0 = gal.theme_buttons[0];
+        bar_main = lnv_node_parent(ui, btn0);
+        LNV_REQUIRE(bar_main.id != 0u);
+        title_node = lnv_node_first_child(ui, bar_main);
+        LNV_REQUIRE(title_node.id != 0u && lnv_node_widget(ui, title_node) == LNV_WIDGET_TEXT);
+        r_title = lnv_node_window_bounds(ui, title_node);
+        r_btn0 = lnv_node_window_bounds(ui, btn0);
+        /* Previously CROSS_ALIGN=1 (start) pinned title to r_btn0.y; baseline alignment centers it within btn height. */
+        LNV_CHECK(r_title.y > r_btn0.y + 1.0f);
+        LNV_CHECK(fabsf((r_title.y + r_title.h * 0.5f) - (r_btn0.y + r_btn0.h * 0.5f)) <= 2.5f);
+
+        /* 2b. Theme group and Density group have a clear visual gap (> 12 DIP) between them. */
+        {
+            LnvRect r_t2 = lnv_node_window_bounds(ui, gal.theme_buttons[2]);
+            LnvRect r_d0 = lnv_node_window_bounds(ui, gal.density_buttons[0]);
+            LNV_CHECK(r_d0.x - (r_t2.x + r_t2.w) >= 12.0f);
+        }
+
+        /* 3. Sidebar nav buttons have left-aligned [accent bar Panel, Icon, Text] children. */
+        for (i = 0u; i < (size_t)LNV_GAL_PAGE_COUNT; ++i) {
+            LnvNode nb = gal.nav_buttons[i];
+            LnvNode row = lnv_node_first_child(ui, nb);
+            LnvNode bar = row.id != 0u ? lnv_node_first_child(ui, row) : (LnvNode){0u};
+            LnvNode ico = bar.id != 0u ? lnv_node_next_sibling(ui, bar) : (LnvNode){0u};
+            LnvNode lbl = ico.id != 0u ? lnv_node_next_sibling(ui, ico) : (LnvNode){0u};
+            LnvRect r_nb = lnv_node_window_bounds(ui, nb);
+            LnvRect r_ico = lnv_node_window_bounds(ui, ico);
+            LnvRect r_lbl = lnv_node_window_bounds(ui, lbl);
+            LNV_REQUIRE(row.id != 0u && bar.id != 0u && ico.id != 0u && lbl.id != 0u);
+            LNV_CHECK_EQ_INT((int)lnv_node_widget(ui, bar), (int)LNV_WIDGET_PANEL);
+            LNV_CHECK_EQ_INT((int)lnv_node_widget(ui, ico), (int)LNV_WIDGET_ICON);
+            LNV_CHECK_EQ_INT((int)lnv_node_widget(ui, lbl), (int)LNV_WIDGET_TEXT);
+            LNV_CHECK(lnv_node_has_class(ui, nb, "nav"));
+            /* Leading icon sits near left edge (within 22 DIP padding+bar), label immediately to its right. */
+            LNV_CHECK(r_ico.x >= r_nb.x && (r_ico.x - r_nb.x) <= 22.0f);
+            LNV_CHECK(r_lbl.x >= r_ico.x + r_ico.w + 4.0f);
+        }
+    }
+
+    lnv_gallery_fini(&gal);
+    lnv_ui_destroy(ui);
+    lnv_text_engine_destroy(te);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 #if defined(LNV_GOLDEN_D3D11)
 static void test_gallery_golden_d3d11(void) { gal_run_golden_suite(LNV_GPU_BACKEND_D3D11); }
 #endif
@@ -1142,6 +1337,7 @@ LNV_TEST_SUITE(gallery_all) = {
     {"app.gallery.pro_widgets_sort_and_property_edit", test_gallery_pro_widgets_sort_and_property_edit},
     {"app.gallery.pro_widgets_hidpi_keyboard_focus_and_interaction",
      test_gallery_pro_widgets_hidpi_keyboard_focus_and_interaction},
+    {"app.gallery.header_nav_and_accent_polish", test_gallery_header_nav_and_accent_polish},
 #if defined(LNV_GOLDEN_D3D11) || defined(LNV_GOLDEN_VULKAN) || defined(LNV_GOLDEN_METAL)
     {"app.gallery.pro_widgets_rtl_text_alignment", test_gallery_pro_widgets_rtl_text_alignment},
 #endif
