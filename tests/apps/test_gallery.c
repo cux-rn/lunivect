@@ -20,12 +20,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const char *gal_t_font_path_(void)
-{
-    const char *env = getenv("LNV_GOLDEN_FONT_PATH");
-    return (env != NULL && env[0] != '\0') ? env : LNV_GOLDEN_FONT_PATH;
-}
-
 static uint32_t gal_t_device_flags(LnvGpuBackend backend)
 {
     const char *hw = getenv("LNV_GOLDEN_HARDWARE");
@@ -139,7 +133,7 @@ static void gal_run_golden_suite(LnvGpuBackend backend)
 
     /* Load vendored OFL-1.1 IBM Plex Sans Regular + deterministic multi-script synth fallback. */
     {
-        FILE *fp = fopen(gal_t_font_path_(), "rb");
+        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
         long fsz = 0;
         LNV_REQUIRE(fp != NULL);
         LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
@@ -745,7 +739,7 @@ static void test_gallery_pro_widgets_rtl_text_alignment(void)
     LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
 
     {
-        FILE *fp = fopen(gal_t_font_path_(), "rb");
+        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
         long fsz = 0;
         LnvFontSource src;
         LnvFontCollectionDesc fcd;

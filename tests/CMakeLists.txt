@@ -1,16 +1,18 @@
 # Lunivect tests
 # SPDX-License-Identifier: MIT
 
-# ---- Android: run the tests on an attached device (T1-AND-01) ---------------------------------
-# CTest starts every test executable through tools/android/adb_run.py, which pushes it to the
-# device over adb and runs it there (set before any target: targets copy the setting on creation).
-if(ANDROID AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
-    find_package(Python3 COMPONENTS Interpreter)
-    if(Python3_Interpreter_FOUND)
-        set(CMAKE_CROSSCOMPILING_EMULATOR "${Python3_EXECUTABLE};${PROJECT_SOURCE_DIR}/tools/android/adb_run.py")
-    else()
-        message(WARNING "Python 3 not found: CTest cannot run the Android tests on a device (tools/android/adb_run.py).")
-    endif()
+# ---- Android: fixed on-device asset paths (T1-AND-01 / T7-ANDROID-01) -------------------------
+# Android test binaries hardcode fixed read-only device paths at CMake configure time rather than
+# reading file paths from environment variables. tools/android/adb_run.py pushes host assets to
+# these exact paths (checked by tools/android/test_adb_run.py) and isolates each run's cwd under
+# /data/local/tmp/lunivect/runs/<run_id>/ so relative ./golden-out never collides across processes.
+if(ANDROID)
+    set(LNV_ANDROID_GOLDEN_REF_DIR "/data/local/tmp/lunivect/assets/golden_ref")
+    set(LNV_ANDROID_GOLDEN_OUT_DIR "./golden-out")
+    set(LNV_ANDROID_GOLDEN_FONT_PATH "/data/local/tmp/lunivect/assets/fonts/IBMPlexSans-Regular.ttf")
+    set(LNV_ANDROID_MEDIA_FIXTURES_DIR "/data/local/tmp/lunivect/assets/media_fixtures")
+    set(LNV_ANDROID_LAYOUT_DEMO_DIR "/data/local/tmp/lunivect/assets/layout_demo")
+    set(LNV_ANDROID_LAYOUT_TEST_FONT_PATH "/data/local/tmp/lunivect/assets/fonts/IBMPlexSans-Regular.ttf")
 endif()
 
 # ---- Unit tests (C17) --------------------------------------------------------------
@@ -269,11 +271,19 @@ if(TARGET Lunivect::GPU)
                 target_link_libraries(${target} PRIVATE Lunivect::Scene3D)
             endif()
         endif()
-        target_compile_definitions(${target} PRIVATE
-            _CRT_SECURE_NO_WARNINGS
-            LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
-            LNV_GOLDEN_OUT_DIR="${out_dir}"
-            LNV_GOLDEN_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+        if(ANDROID)
+            target_compile_definitions(${target} PRIVATE
+                _CRT_SECURE_NO_WARNINGS
+                LNV_GOLDEN_REF_DIR="${LNV_ANDROID_GOLDEN_REF_DIR}"
+                LNV_GOLDEN_OUT_DIR="${LNV_ANDROID_GOLDEN_OUT_DIR}"
+                LNV_GOLDEN_FONT_PATH="${LNV_ANDROID_GOLDEN_FONT_PATH}")
+        else()
+            target_compile_definitions(${target} PRIVATE
+                _CRT_SECURE_NO_WARNINGS
+                LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
+                LNV_GOLDEN_OUT_DIR="${out_dir}"
+                LNV_GOLDEN_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+        endif()
         if(NOT WIN32)
             target_link_libraries(${target} PRIVATE m)
         endif()
@@ -534,7 +544,11 @@ if(TARGET Lunivect::Media)
     add_executable(lnv_media_tests ${_lnv_media_test_srcs})
     target_include_directories(lnv_media_tests PRIVATE unit golden ${CMAKE_SOURCE_DIR}/src/media)
     target_link_libraries(lnv_media_tests PRIVATE Lunivect::Media)
-    target_compile_definitions(lnv_media_tests PRIVATE LNV_MEDIA_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/media/fixtures")
+    if(ANDROID)
+        target_compile_definitions(lnv_media_tests PRIVATE LNV_MEDIA_FIXTURES_DIR="${LNV_ANDROID_MEDIA_FIXTURES_DIR}")
+    else()
+        target_compile_definitions(lnv_media_tests PRIVATE LNV_MEDIA_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/media/fixtures")
+    endif()
     if(LNV_MEDIA_PLATFORM)
         target_compile_definitions(lnv_media_tests PRIVATE LNV_TEST_MEDIA_PLATFORM=1)
     endif()
@@ -599,12 +613,6 @@ if(TARGET Lunivect::Media)
             if(LNV_GPU_${_mupper})
                 add_test(NAME media.golden.${_mbackend} COMMAND lnv_media_tests media.golden.${_mbackend})
                 set_tests_properties(media.golden.${_mbackend} PROPERTIES TIMEOUT 120 LABELS "golden")
-                if(ANDROID)
-                    set_property(TEST media.golden.${_mbackend} APPEND PROPERTY ENVIRONMENT
-                        "LNV_MEDIA_FIXTURES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/media/fixtures"
-                        "LNV_GOLDEN_REF_DIR=${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
-                        "LNV_GOLDEN_OUT_DIR=${CMAKE_BINARY_DIR}/golden-out")
-                endif()
             endif()
         endforeach()
     endif()
@@ -805,9 +813,15 @@ if(TARGET Lunivect::Layout)
         unit/lnv_test_runner.c)
     target_include_directories(lnv_layout_runtime_tests PRIVATE unit)
     target_link_libraries(lnv_layout_runtime_tests PRIVATE Lunivect::Layout)
-    target_compile_definitions(lnv_layout_runtime_tests PRIVATE
-        LNV_LAYOUT_TEST_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf"
-        LNV_LAYOUT_DEMO_DIR="${CMAKE_SOURCE_DIR}/examples/layout-demo")
+    if(ANDROID)
+        target_compile_definitions(lnv_layout_runtime_tests PRIVATE
+            LNV_LAYOUT_TEST_FONT_PATH="${LNV_ANDROID_LAYOUT_TEST_FONT_PATH}"
+            LNV_LAYOUT_DEMO_DIR="${LNV_ANDROID_LAYOUT_DEMO_DIR}")
+    else()
+        target_compile_definitions(lnv_layout_runtime_tests PRIVATE
+            LNV_LAYOUT_TEST_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf"
+            LNV_LAYOUT_DEMO_DIR="${CMAKE_SOURCE_DIR}/examples/layout-demo")
+    endif()
     if(LNV_GPU_D3D11)
         target_compile_definitions(lnv_layout_runtime_tests PRIVATE LNV_TEST_D3D11=1)
     endif()
@@ -1323,12 +1337,6 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
             target_compile_definitions(lnv_gallery_tests PRIVATE LNV_GOLDEN_${_gupper}=1)
             add_test(NAME app.gallery.golden.${_gbackend} COMMAND lnv_gallery_tests app.gallery.golden.${_gbackend})
             set_tests_properties(app.gallery.golden.${_gbackend} PROPERTIES TIMEOUT 300 LABELS "golden")
-            if(ANDROID)
-                set_property(TEST app.gallery.golden.${_gbackend} APPEND PROPERTY ENVIRONMENT
-                    "LNV_GOLDEN_REF_DIR=${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
-                    "LNV_GOLDEN_OUT_DIR=${CMAKE_BINARY_DIR}/golden-out"
-                    "LNV_GOLDEN_FONT_PATH=${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
-            endif()
         endif()
     endforeach()
     add_test(NAME app.gallery.system_fonts_smoke COMMAND lnv_gallery_tests app.gallery.system_fonts_smoke)

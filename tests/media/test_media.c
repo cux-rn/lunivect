@@ -1884,12 +1884,6 @@ static void test_media_qa_unseekable_prefix_free_size(void)
 #  define LNV_MEDIA_FIXTURES_DIR "tests/media/fixtures"
 #endif
 
-static const char *tmed_fixtures_dir_(void)
-{
-    const char *env = getenv("LNV_MEDIA_FIXTURES_DIR");
-    return (env != NULL && env[0] != '\0') ? env : LNV_MEDIA_FIXTURES_DIR;
-}
-
 /* [12#1] Chained Ogg Vorbis whose second logical stream has fewer channels (2 -> 1): the decoder's
    output layout is fixed by the first stream, so it must stop with INVALID_DATA at the new stream
    instead of reading channel pointers the new stream does not have (heap out-of-bounds read). */
@@ -1906,7 +1900,7 @@ static void test_media_qa_chained_vorbis_channel_change(void)
     uint64_t total = 0u;
     uint32_t i;
 
-    snprintf(path, sizeof(path), "%s/%s", tmed_fixtures_dir_(), "ogg_vorbis_chained_2ch_then_1ch.ogg");
+    snprintf(path, sizeof(path), "%s/%s", LNV_MEDIA_FIXTURES_DIR, "ogg_vorbis_chained_2ch_then_1ch.ogg");
     r = lnv_media_source_open_fs(ctx, NULL, path, NULL, &src);
     if (r == LNV_ERR_UNSUPPORTED) { /* LNV_MEDIA_CODEC_VORBIS=OFF */
         lnv_context_destroy(ctx);

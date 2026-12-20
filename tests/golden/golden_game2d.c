@@ -191,7 +191,7 @@ static void g2d_g_run_scene(LnvGpuBackend backend)
         tmd.height = 10u;
         tmd.layer_count = 2u;
         /* Exact 2x integer scale of 16x16 nearest-neighbor tiles (samples land at n +- 0.25 texels,
-           avoiding Vulkan subTexelPrecisionBits rounding ambiguity at fractional 3:2 boundaries; KI-185). */
+           avoiding Vulkan subTexelPrecisionBits rounding ambiguity at fractional 3:2 boundaries; KI-186). */
         tmd.tile_width = 32.0f;
         tmd.tile_height = 32.0f;
         tmd.origin = lnv_vec2(-160.0f, -100.0f);

@@ -37,8 +37,7 @@
 
 static void mp_fixture_path_(char *out, size_t cap, const char *name)
 {
-    const char *dir = getenv("LNV_MEDIA_FIXTURES_DIR");
-    snprintf(out, cap, "%s/%s", (dir != NULL && dir[0] != '\0') ? dir : LNV_MEDIA_FIXTURES_DIR, name);
+    snprintf(out, cap, "%s/%s", LNV_MEDIA_FIXTURES_DIR, name);
 }
 
 #if defined(LNV_HAS_GPU) && !defined(__APPLE__)

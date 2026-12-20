@@ -174,8 +174,13 @@ if(TARGET lunivect_gallery_ui AND TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 O
     add_executable(bench-gallery-ui ui/bench_gallery_ui.c)
     target_include_directories(bench-gallery-ui PRIVATE ${PROJECT_SOURCE_DIR}/tests/unit "${CMAKE_CURRENT_SOURCE_DIR}/common")
     target_link_libraries(bench-gallery-ui PRIVATE lunivect_gallery_ui Lunivect::UI Lunivect::Render2D Lunivect::Text)
-    target_compile_definitions(bench-gallery-ui PRIVATE
-        LNV_BENCH_FONT_PATH="${PROJECT_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    if(ANDROID)
+        set(LNV_ANDROID_BENCH_FONT_PATH "/data/local/tmp/lunivect/assets/fonts/IBMPlexSans-Regular.ttf")
+        target_compile_definitions(bench-gallery-ui PRIVATE LNV_BENCH_FONT_PATH="${LNV_ANDROID_BENCH_FONT_PATH}")
+    else()
+        target_compile_definitions(bench-gallery-ui PRIVATE
+            LNV_BENCH_FONT_PATH="${PROJECT_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    endif()
     if(WIN32)
         target_compile_definitions(bench-gallery-ui PRIVATE _CRT_SECURE_NO_WARNINGS)
     elseif(NOT APPLE)

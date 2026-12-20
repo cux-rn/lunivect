@@ -32,12 +32,6 @@ static bool ui_g_env_on(const char *name)
     return v != NULL && v[0] != '\0' && strcmp(v, "0") != 0;
 }
 
-static const char *ui_g_font_path_(void)
-{
-    const char *env = getenv("LNV_GOLDEN_FONT_PATH");
-    return (env != NULL && env[0] != '\0') ? env : LNV_GOLDEN_FONT_PATH;
-}
-
 static uint32_t ui_g_device_flags(LnvGpuBackend backend)
 {
     uint32_t flags = LNV_GPU_DEVICE_DEBUG;
@@ -872,7 +866,7 @@ static void ui_g_run_real_font_scene(LnvGpuBackend backend)
 
     /* Load vendored OFL-1.1 IBM Plex Sans Regular for real-typeface human visual inspection. */
     {
-        FILE *fp = fopen(ui_g_font_path_(), "rb");
+        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
         long fsz = 0;
         LNV_REQUIRE(fp != NULL);
         LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
@@ -1166,7 +1160,7 @@ static void ui_g_run_video_view_scene(LnvGpuBackend backend)
     LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
 
     {
-        FILE *fp = fopen(ui_g_font_path_(), "rb");
+        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
         long fsz = 0;
         LNV_REQUIRE(fp != NULL);
         LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
@@ -1470,7 +1464,7 @@ static void ui_g_run_rich_text_scene(LnvGpuBackend backend)
     LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
 
     {
-        FILE *fp = fopen(ui_g_font_path_(), "rb");
+        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
         long fsz = 0;
         LNV_REQUIRE(fp != NULL);
         LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
@@ -1714,7 +1708,7 @@ static void ui_g_run_pro_widgets_scene(LnvGpuBackend backend)
     LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
 
     {
-        FILE *fp = fopen(ui_g_font_path_(), "rb");
+        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
         long fsz = 0;
         LNV_REQUIRE(fp != NULL);
         LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
@@ -2003,7 +1997,7 @@ static void ui_g_run_t5_06_scene(LnvGpuBackend backend)
     LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
 
     {
-        FILE *fp = fopen(ui_g_font_path_(), "rb");
+        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
         long fsz = 0;
         LNV_REQUIRE(fp != NULL);
         LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
@@ -2381,7 +2375,7 @@ static void ui_g_run_t5_08_icons_regression(LnvGpuBackend backend)
     LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
 
     {
-        FILE *fp = fopen(ui_g_font_path_(), "rb");
+        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
         long fsz = 0;
         LNV_REQUIRE(fp != NULL);
         LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
@@ -2662,7 +2656,7 @@ static void ui_g_run_dock_space_scene(LnvGpuBackend backend)
     LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
     LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
     {
-        FILE *fp = fopen(ui_g_font_path_(), "rb");
+        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
         long fsz = 0;
         LNV_REQUIRE(fp != NULL);
         LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
@@ -2871,7 +2865,7 @@ static void ui_g_run_multi_viewport_scene(LnvGpuBackend backend)
     LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
     LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
     {
-        FILE *fp = fopen(ui_g_font_path_(), "rb");
+        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
         long fsz = 0;
         LNV_REQUIRE(fp != NULL);
         LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
