@@ -20,6 +20,15 @@ LnvResult lnv_s3d_check_thread_(const LnvScene3D *scene)
     return lnv_context_check_thread(scene->ctx);
 }
 
+static bool lnv_s3d_mat4_is_finite_(const LnvMat4 *m)
+{
+    uint32_t i;
+    for (i = 0u; i < 16u; ++i) {
+        if (!isfinite(m->m[i])) return false;
+    }
+    return true;
+}
+
 bool lnv_s3d_vec3_is_finite_(LnvVec3 v)
 {
     return isfinite(v.x) && isfinite(v.y) && isfinite(v.z);
@@ -170,29 +179,35 @@ static void s3d_asset_free_payload_(LnvScene3D *scene, LnvS3dAsset_ *as)
 
 void lnv_s3d_mark_dirty_subtree_(LnvScene3D *scene, LnvS3dNode_ *root)
 {
+    /* Sibling-list DFS: stack depth is strictly O(hierarchy height), independent of fanout (31#1). */
     uint64_t stack[LNV_S3D_MAX_HIERARCHY_DEPTH + 2u];
     uint32_t sp = 0u;
+    uint64_t cur_id;
     if (root == NULL) return;
-    stack[sp++] = root->self_id;
     scene->any_dirty = true;
-    while (sp > 0u) {
-        uint64_t id = stack[--sp];
-        LnvS3dNode_ *n = (LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, id);
-        uint64_t ch;
-        if (n == NULL) continue;
+    cur_id = root->self_id;
+    while (cur_id != 0u || sp > 0u) {
+        LnvS3dNode_ *n;
+        if (cur_id == 0u) {
+            cur_id = stack[--sp];
+            continue;
+        }
+        n = (LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, cur_id);
+        if (n == NULL) {
+            cur_id = 0u;
+            continue;
+        }
+        if (cur_id != root->self_id && n->next_sibling_id != 0u &&
+            sp < (uint32_t)(sizeof(stack) / sizeof(stack[0]))) {
+            stack[sp++] = n->next_sibling_id;
+        }
         if (!n->world_dirty) {
-            n->world_dirty = true;
-            (void)lnv_vec_push(&scene->dirty_nodes, &id);
-        }
-        ch = n->first_child_id;
-        while (ch != 0u) {
-            LnvS3dNode_ *c = (LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, ch);
-            if (c == NULL) break;
-            if (!c->world_dirty && sp < (uint32_t)(sizeof(stack) / sizeof(stack[0]))) {
-                stack[sp++] = ch;
+            /* Set world_dirty only if enqueuing succeeds so OOM never strands a node permanently (31#13). */
+            if (lnv_vec_push(&scene->dirty_nodes, &cur_id) == LNV_OK) {
+                n->world_dirty = true;
             }
-            ch = c->next_sibling_id;
         }
+        cur_id = n->first_child_id;
     }
 }
 
@@ -276,30 +291,38 @@ static void s3d_link_to_parent_(LnvScene3D *scene, LnvS3dNode_ *n, LnvS3dNode_ *
 
 static uint32_t s3d_subtree_max_rel_depth_(LnvScene3D *scene, const LnvS3dNode_ *root)
 {
+    /* Sibling-list DFS: stack depth is strictly O(hierarchy height), independent of fanout (31#1). */
     uint32_t max_rel = 0u;
     uint64_t stack_id[LNV_S3D_MAX_HIERARCHY_DEPTH + 2u];
     uint32_t stack_d[LNV_S3D_MAX_HIERARCHY_DEPTH + 2u];
     uint32_t sp = 0u;
-    stack_id[sp] = root->self_id;
-    stack_d[sp] = 0u;
-    sp++;
-    while (sp > 0u) {
-        uint64_t id = stack_id[--sp];
-        uint32_t rd = stack_d[sp];
-        const LnvS3dNode_ *n = (const LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, id);
-        uint64_t ch;
-        if (n == NULL) continue;
+    uint64_t cur_id = root->self_id;
+    uint32_t rd = 0u;
+    while (cur_id != 0u || sp > 0u) {
+        const LnvS3dNode_ *n;
+        if (cur_id == 0u) {
+            --sp;
+            cur_id = stack_id[sp];
+            rd = stack_d[sp];
+            continue;
+        }
+        n = (const LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, cur_id);
+        if (n == NULL) {
+            cur_id = 0u;
+            continue;
+        }
         if (rd > max_rel) max_rel = rd;
-        ch = n->first_child_id;
-        while (ch != 0u) {
-            const LnvS3dNode_ *c = (const LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, ch);
-            if (c == NULL) break;
-            if (sp < (uint32_t)(sizeof(stack_id) / sizeof(stack_id[0]))) {
-                stack_id[sp] = ch;
-                stack_d[sp] = rd + 1u;
-                sp++;
-            }
-            ch = c->next_sibling_id;
+        if (cur_id != root->self_id && n->next_sibling_id != 0u &&
+            sp < (uint32_t)(sizeof(stack_id) / sizeof(stack_id[0]))) {
+            stack_id[sp] = n->next_sibling_id;
+            stack_d[sp] = rd;
+            sp++;
+        }
+        if (n->first_child_id != 0u) {
+            cur_id = n->first_child_id;
+            rd++;
+        } else {
+            cur_id = 0u;
         }
     }
     return max_rel;
@@ -307,29 +330,37 @@ static uint32_t s3d_subtree_max_rel_depth_(LnvScene3D *scene, const LnvS3dNode_ 
 
 static void s3d_update_subtree_depths_(LnvScene3D *scene, LnvS3dNode_ *root, uint32_t new_depth)
 {
+    /* Sibling-list DFS: stack depth is strictly O(hierarchy height), independent of fanout (31#1). */
     uint64_t stack_id[LNV_S3D_MAX_HIERARCHY_DEPTH + 2u];
     uint32_t stack_d[LNV_S3D_MAX_HIERARCHY_DEPTH + 2u];
     uint32_t sp = 0u;
-    stack_id[sp] = root->self_id;
-    stack_d[sp] = new_depth;
-    sp++;
-    while (sp > 0u) {
-        uint64_t id = stack_id[--sp];
-        uint32_t d = stack_d[sp];
-        LnvS3dNode_ *n = (LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, id);
-        uint64_t ch;
-        if (n == NULL) continue;
+    uint64_t cur_id = root->self_id;
+    uint32_t d = new_depth;
+    while (cur_id != 0u || sp > 0u) {
+        LnvS3dNode_ *n;
+        if (cur_id == 0u) {
+            --sp;
+            cur_id = stack_id[sp];
+            d = stack_d[sp];
+            continue;
+        }
+        n = (LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, cur_id);
+        if (n == NULL) {
+            cur_id = 0u;
+            continue;
+        }
         n->depth = d;
-        ch = n->first_child_id;
-        while (ch != 0u) {
-            const LnvS3dNode_ *c = (const LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, ch);
-            if (c == NULL) break;
-            if (sp < (uint32_t)(sizeof(stack_id) / sizeof(stack_id[0]))) {
-                stack_id[sp] = ch;
-                stack_d[sp] = d + 1u;
-                sp++;
-            }
-            ch = c->next_sibling_id;
+        if (cur_id != root->self_id && n->next_sibling_id != 0u &&
+            sp < (uint32_t)(sizeof(stack_id) / sizeof(stack_id[0]))) {
+            stack_id[sp] = n->next_sibling_id;
+            stack_d[sp] = d;
+            sp++;
+        }
+        if (n->first_child_id != 0u) {
+            cur_id = n->first_child_id;
+            d++;
+        } else {
+            cur_id = 0u;
         }
     }
 }
@@ -385,8 +416,9 @@ LnvResult lnv_s3d_create(LnvRender3D *r3d, const LnvS3dDesc *desc, LnvScene3D **
 
     lnv_context_object_created(ctx);
 
+    /* Pass scene->max_nodes as handle table max_slots (init_cap is only initial vec reserve). */
     r = lnv_handle_table_init(&scene->nodes, a, sizeof(LnvS3dNode_), LNV_ALIGNOF(LnvS3dNode_),
-                              LNV_HANDLE_TAG_S3D_NODE, init_cap);
+                              LNV_HANDLE_TAG_S3D_NODE, scene->max_nodes);
     if (r != LNV_OK) goto fail;
     r = lnv_handle_table_init(&scene->skins, a, sizeof(LnvS3dSkin_), LNV_ALIGNOF(LnvS3dSkin_),
                               LNV_HANDLE_TAG_S3D_SKIN, 0u);
@@ -530,9 +562,11 @@ LnvResult lnv_s3d_node_create(LnvScene3D *scene, LnvS3dNode parent_or_zero, cons
 
 void lnv_s3d_node_destroy(LnvScene3D *scene, LnvS3dNode node)
 {
+    /* Zero-allocation sibling-list DFS: stack depth is O(hierarchy height), immune to OOM (31#1, 39#9). */
     LnvS3dNode_ *root;
-    LnvVec stack;
-    LnvResult r;
+    uint64_t stack[LNV_S3D_MAX_HIERARCHY_DEPTH + 2u];
+    uint32_t sp = 0u;
+    uint64_t cur_id;
     if (scene == NULL || node.id == 0u) return;
     if (lnv_s3d_check_thread_(scene) != LNV_OK) return;
     root = (LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, node.id);
@@ -540,31 +574,28 @@ void lnv_s3d_node_destroy(LnvScene3D *scene, LnvS3dNode node)
 
     s3d_unlink_from_parent_(scene, root);
 
-    lnv_vec_init(&stack, scene->allocator, sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
-    r = lnv_vec_push(&stack, &node.id);
-    if (r == LNV_OK) {
-        while (stack.count > 0u) {
-            uint64_t cur_id = *LNV_VEC_AT(&stack, uint64_t, stack.count - 1u);
-            LnvS3dNode_ *cur;
-            uint64_t ch;
-            stack.count--;
-            cur = (LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, cur_id);
-            if (cur == NULL) continue;
-            ch = cur->first_child_id;
-            while (ch != 0u) {
-                LnvS3dNode_ *c = (LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, ch);
-                uint64_t nxt = c != NULL ? c->next_sibling_id : 0u;
-                (void)lnv_vec_push(&stack, &ch);
-                ch = nxt;
-            }
-            s3d_node_free_payload_(scene, cur);
-            (void)lnv_handle_table_release(&scene->nodes, cur_id);
+    cur_id = node.id;
+    while (cur_id != 0u || sp > 0u) {
+        LnvS3dNode_ *cur;
+        uint64_t next_sib, first_ch;
+        if (cur_id == 0u) {
+            cur_id = stack[--sp];
+            continue;
         }
-    } else {
-        s3d_node_free_payload_(scene, root);
-        (void)lnv_handle_table_release(&scene->nodes, node.id);
+        cur = (LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, cur_id);
+        if (cur == NULL) {
+            cur_id = 0u;
+            continue;
+        }
+        next_sib = (cur_id != node.id) ? cur->next_sibling_id : 0u;
+        first_ch = cur->first_child_id;
+        if (next_sib != 0u && sp < (uint32_t)(sizeof(stack) / sizeof(stack[0]))) {
+            stack[sp++] = next_sib;
+        }
+        s3d_node_free_payload_(scene, cur);
+        (void)lnv_handle_table_release(&scene->nodes, cur_id);
+        cur_id = first_ch;
     }
-    lnv_vec_destroy(&stack);
 }
 
 LnvResult lnv_s3d_node_set_parent(LnvScene3D *scene, LnvS3dNode node, LnvS3dNode new_parent_or_zero)
@@ -877,6 +908,14 @@ LnvResult lnv_s3d_skin_create(LnvScene3D *scene, const LnvS3dSkinDesc *desc, Lnv
     }
     if (desc->skeleton_root.id != 0u && lnv_handle_table_get(&scene->nodes, desc->skeleton_root.id) == NULL) {
         return lnv_context_fail(scene->ctx, LNV_ERR_STALE_HANDLE, "lnv_s3d_skin_create: stale skeleton_root");
+    }
+    if (desc->inverse_bind_matrices != NULL) {
+        for (i = 0u; i < desc->joint_count; ++i) {
+            if (!lnv_s3d_mat4_is_finite_(&desc->inverse_bind_matrices[i])) {
+                return lnv_context_fail(scene->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                        "lnv_s3d_skin_create: inverse_bind_matrices[%u] contains non-finite value", i);
+            }
+        }
     }
 
     r = lnv_handle_table_create(&scene->skins, &handle, &payload);

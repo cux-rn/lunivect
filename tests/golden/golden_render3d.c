@@ -1001,6 +1001,66 @@ static void r3d_g_scene_adv_bloom_fxaa_particles(LnvGpuBackend backend)
     r3d_g_check_and_end_ctx(&g, backend, "r3d_adv_bloom_fxaa_particles");
 }
 
+/* ---- Scene 9: Off-frustum caster behind the camera casts CSM shadow onto visible floor (31#2) -- */
+static void r3d_g_scene_shadow_offfrustum(LnvGpuBackend backend)
+{
+    R3dGoldenCtx_ g;
+    LnvR3dMesh cube;
+    LnvR3dMaterial mat_floor = {0}, mat_caster = {0};
+    LnvR3dMaterialDesc md;
+    LnvR3dTarget target = lnv_r3d_target_init();
+    LnvR3dCamera cam = lnv_r3d_camera_init();
+    LnvR3dLight sun = lnv_r3d_light_init();
+    LnvR3dFrame *frame = NULL;
+    LnvMat4 m_floor, m_caster;
+
+    r3d_g_begin_ctx(&g, backend, 512u);
+    cube = r3d_g_make_cube(g.r3d);
+
+    md = lnv_r3d_material_desc_init();
+    md.kind = LNV_R3D_MATERIAL_PBR;
+    md.base_color_factor = r3d_g_color(0.84f, 0.82f, 0.78f, 1.0f);
+    md.metallic_factor = 0.0f;
+    md.roughness_factor = 0.85f;
+    md.cast_shadows = false;
+    LNV_REQUIRE(lnv_r3d_material_create(g.r3d, &md, &mat_floor) == LNV_OK);
+
+    md.base_color_factor = r3d_g_color(0.35f, 0.45f, 0.65f, 1.0f);
+    md.cast_shadows = true;
+    LNV_REQUIRE(lnv_r3d_material_create(g.r3d, &md, &mat_caster) == LNV_OK);
+
+    cam.view = lnv_r3d_mat4_look_at(lnv_vec3(0.0f, 2.0f, 1.0f), lnv_vec3(0.0f, 0.0f, -2.5f),
+                                    lnv_vec3(0.0f, 1.0f, 0.0f));
+    sun.kind = LNV_R3D_LIGHT_DIRECTIONAL;
+    sun.direction = lnv_vec3_normalize(lnv_vec3(0.15f, -0.38f, -0.91f));
+    sun.color = lnv_vec3(1.0f, 0.97f, 0.92f);
+    sun.intensity = 3.0f;
+    sun.cast_shadows = true;
+
+    target.color_texture = g.rt;
+    target.clear_color = r3d_g_color(0.10f, 0.14f, 0.22f, 1.0f);
+    target.post.tone_map = LNV_R3D_TONEMAP_ACES;
+    target.shadows.cascade_count = 3u;
+    target.shadows.max_distance = 30.0f;
+
+    m_floor = r3d_g_trs(lnv_vec3(0.0f, -0.1f, -3.0f), 0.0f, 0.0f, lnv_vec3(12.0f, 0.2f, 12.0f));
+    /* Caster positioned strictly behind camera (z=+3.0) so it is camera-culled yet casts into view. */
+    m_caster = r3d_g_trs(lnv_vec3(-0.3f, 1.6f, 3.0f), 0.3f, 0.0f, lnv_vec3(1.8f, 2.6f, 1.2f));
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(g.dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_r3d_begin(g.r3d, &target, &cam, &frame) == LNV_OK);
+    lnv_r3d_frame_add_light(frame, &sun);
+    lnv_r3d_frame_draw_mesh(frame, cube, 0u, mat_floor, &m_floor);
+    lnv_r3d_frame_draw_mesh(frame, cube, 0u, mat_caster, &m_caster);
+    LNV_REQUIRE(lnv_r3d_end(g.r3d, frame, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_end_frame(g.dev) == LNV_OK);
+
+    lnv_r3d_material_destroy(g.r3d, mat_caster);
+    lnv_r3d_material_destroy(g.r3d, mat_floor);
+    lnv_r3d_mesh_destroy(g.r3d, cube);
+    r3d_g_check_and_end_ctx(&g, backend, "r3d_shadow_offfrustum");
+}
+
 #define R3D_G_DEFINE_BACKEND_SUITE(tag, enum_val)                                                        \
     static void test_golden_r3d_unlit_depth_##tag(void)              { r3d_g_scene_unlit_depth(enum_val); }              \
     static void test_golden_r3d_pbr_matrix_##tag(void)               { r3d_g_scene_pbr_matrix(enum_val); }               \
@@ -1010,6 +1070,7 @@ static void r3d_g_scene_adv_bloom_fxaa_particles(LnvGpuBackend backend)
     static void test_golden_r3d_msaa_skybox_##tag(void)              { r3d_g_scene_msaa_skybox(enum_val); }              \
     static void test_golden_r3d_adv_skin_morph_custom_##tag(void)    { r3d_g_scene_adv_skin_morph_custom(enum_val); }    \
     static void test_golden_r3d_adv_bloom_fxaa_particles_##tag(void) { r3d_g_scene_adv_bloom_fxaa_particles(enum_val); } \
+    static void test_golden_r3d_shadow_offfrustum_##tag(void)        { r3d_g_scene_shadow_offfrustum(enum_val); }        \
     LNV_TEST_SUITE(golden_render3d_##tag) = {                                                                            \
         {"golden." #tag ".r3d_unlit_depth",              test_golden_r3d_unlit_depth_##tag},                             \
         {"golden." #tag ".r3d_pbr_matrix",               test_golden_r3d_pbr_matrix_##tag},                              \
@@ -1019,6 +1080,7 @@ static void r3d_g_scene_adv_bloom_fxaa_particles(LnvGpuBackend backend)
         {"golden." #tag ".r3d_msaa_skybox",              test_golden_r3d_msaa_skybox_##tag},                             \
         {"golden." #tag ".r3d_adv_skin_morph_custom",    test_golden_r3d_adv_skin_morph_custom_##tag},                   \
         {"golden." #tag ".r3d_adv_bloom_fxaa_particles", test_golden_r3d_adv_bloom_fxaa_particles_##tag},                \
+        {"golden." #tag ".r3d_shadow_offfrustum",        test_golden_r3d_shadow_offfrustum_##tag},                       \
     };                                                                                                                   \
     LNV_TEST_SUITE_COUNT(golden_render3d_##tag)
 

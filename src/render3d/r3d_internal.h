@@ -343,16 +343,23 @@ typedef struct LnvR3dSkinDraw_ {
     uint32_t morph_count;
 } LnvR3dSkinDraw_;
 
+/* Per-instance CPU metadata parallel to frame->instances (not uploaded to GPU). */
+typedef struct LnvR3dInstMeta_ {
+    LnvR3dBounds world_bounds;
+    uint8_t in_camera;
+} LnvR3dInstMeta_;
+
 /* Recorded draw item inside LnvR3dFrame (steady-state reusable array). */
 typedef struct LnvR3dDrawItem_ {
     uint64_t mesh_id;
     uint64_t mat_id;
     uint32_t submesh_index;
-    uint32_t inst_offset; /* index into frame->instances */
+    uint32_t inst_offset; /* index into frame->instances / frame->inst_meta */
     uint32_t inst_count;
     int32_t skin_index;   /* -1 = static/instanced, >= 0 = index into frame->skin_draws */
     float view_depth;     /* camera-space distance along -Z for front-to-back / back-to-front sorting */
     uint8_t is_blend;
+    uint8_t in_camera_any;
 } LnvR3dDrawItem_;
 
 struct LnvR3dFrame {
@@ -379,6 +386,7 @@ struct LnvR3dFrame {
     uint32_t light_count;
     LnvVec items;       /* LnvR3dDrawItem_ */
     LnvVec instances;   /* LnvR3dInstanceGpu_ */
+    LnvVec inst_meta;   /* LnvR3dInstMeta_ (parallel to instances) */
     LnvVec order;       /* uint32_t indices into items */
     LnvVec skin_draws;     /* LnvR3dSkinDraw_ */
     LnvVec skin_joints;    /* float (12 floats per joint: 3x4 affine rows) */

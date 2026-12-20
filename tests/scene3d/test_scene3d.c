@@ -631,10 +631,163 @@ static void test_s3d_submit_visibility_morph_clock(void)
     s3d_fx_destroy_(&f);
 }
 
+static void test_s3d_batch3_node_cap_fanout_and_anim_fixes(void)
+{
+    LnvGpuBackend backends[4];
+    uint32_t nb = s3d_list_backends_(backends);
+    LnvGpuBackend primary = nb > 0u ? backends[0] : LNV_GPU_BACKEND_AUTO;
+    S3dFx_ f;
+    LnvS3dNode root = {0}, sub = {0}, reparent_dst = {0};
+    LnvS3dNode children[300];
+    LnvS3dNode extra[700];
+    LnvS3dTransform trs = lnv_s3d_transform_init();
+    LnvMat4 wm;
+    uint32_t i;
+
+    LNV_REQUIRE(s3d_fx_init_(&f, primary));
+
+    /* §0: Default scene must allow > 256 nodes (create 1000+ nodes). */
+    LNV_REQUIRE(lnv_s3d_node_create(f.scene, (LnvS3dNode){0}, "root", &root) == LNV_OK);
+    for (i = 0u; i < 300u; ++i) {
+        LNV_REQUIRE(lnv_s3d_node_create(f.scene, root, "c", &children[i]) == LNV_OK);
+    }
+    for (i = 0u; i < 700u; ++i) {
+        LNV_REQUIRE(lnv_s3d_node_create(f.scene, (LnvS3dNode){0}, "e", &extra[i]) == LNV_OK);
+    }
+
+    /* 31#1: Moving parent with 300 children must mark & update ALL 300 descendants (head-inserted C0 is at tail). */
+    trs.translation = lnv_vec3(10.0f, 2.0f, -3.0f);
+    LNV_CHECK_OK(lnv_s3d_node_set_trs(f.scene, root, &trs));
+    for (i = 0u; i < 300u; ++i) {
+        LNV_CHECK_OK(lnv_s3d_node_get_world_matrix(f.scene, children[i], &wm));
+        LNV_CHECK(fabsf(wm.m[12] - 10.0f) < 1e-4f);
+        LNV_CHECK(fabsf(wm.m[13] - 2.0f) < 1e-4f);
+        LNV_CHECK(fabsf(wm.m[14] + 3.0f) < 1e-4f);
+    }
+
+    /* 31#1: Reparenting a 300-child subtree must update depths and world matrices for all 300 children. */
+    LNV_REQUIRE(lnv_s3d_node_create(f.scene, (LnvS3dNode){0}, "dst", &reparent_dst) == LNV_OK);
+    trs.translation = lnv_vec3(5.0f, 0.0f, 0.0f);
+    LNV_CHECK_OK(lnv_s3d_node_set_trs(f.scene, reparent_dst, &trs));
+    LNV_CHECK_OK(lnv_s3d_node_set_parent(f.scene, root, reparent_dst));
+    for (i = 0u; i < 300u; ++i) {
+        LNV_CHECK_OK(lnv_s3d_node_get_world_matrix(f.scene, children[i], &wm));
+        LNV_CHECK(fabsf(wm.m[12] - 15.0f) < 1e-4f);
+    }
+
+    /* 31#1 / 39#9: Destroy 300-child subtree without heap stack allocation. */
+    LNV_REQUIRE(lnv_s3d_node_create(f.scene, root, "sub", &sub) == LNV_OK);
+    lnv_s3d_node_destroy(f.scene, root);
+    LNV_CHECK(lnv_s3d_node_get_world_matrix(f.scene, children[0], &wm) == LNV_ERR_STALE_HANDLE);
+    LNV_CHECK(lnv_s3d_node_get_world_matrix(f.scene, children[299], &wm) == LNV_ERR_STALE_HANDLE);
+    lnv_s3d_node_destroy(f.scene, reparent_dst);
+    for (i = 0u; i < 700u; ++i) lnv_s3d_node_destroy(f.scene, extra[i]);
+
+    /* §0: initial_nodes > max_nodes must clamp cleanly and enforce max_nodes. */
+    {
+        LnvS3dDesc sd = lnv_s3d_desc_init();
+        LnvScene3D *small_s = NULL;
+        LnvS3dNode n0 = {0}, n1 = {0}, n2 = {0};
+        sd.max_nodes = 2u;
+        sd.initial_nodes = 16u;
+        LNV_REQUIRE(lnv_s3d_create(f.r3d, &sd, &small_s) == LNV_OK);
+        LNV_CHECK_OK(lnv_s3d_node_create(small_s, (LnvS3dNode){0}, "a", &n0));
+        LNV_CHECK_OK(lnv_s3d_node_create(small_s, (LnvS3dNode){0}, "b", &n1));
+        LNV_CHECK(lnv_s3d_node_create(small_s, (LnvS3dNode){0}, "c", &n2) == LNV_ERR_LIMIT_EXCEEDED);
+        lnv_s3d_destroy(small_s);
+    }
+
+    /* 31#9: reject non-finite skin inverseBindMatrices and clip keyframe values. */
+    {
+        LnvS3dNode jn = {0};
+        LnvMat4 bad_ibm = lnv_mat4_identity();
+        LnvS3dSkinDesc skd = lnv_s3d_skin_desc_init();
+        LnvS3dSkin sk = {0};
+        float times[2] = {0.0f, 1.0f};
+        float bad_vals[6] = {0.0f, NAN, 0.0f, 10.0f, 0.0f, 0.0f};
+        float ok_vals[6] = {0.0f, 0.0f, 0.0f, 10.0f, 0.0f, 0.0f};
+        LnvS3dAnimChannelDesc ch;
+        LnvS3dClipDesc cd = lnv_s3d_clip_desc_init();
+        LnvS3dClip clip = {0};
+        LnvS3dClipPlayDesc pd;
+        LnvS3dTransform got = lnv_s3d_transform_init();
+
+        LNV_REQUIRE(lnv_s3d_node_create(f.scene, (LnvS3dNode){0}, "anim", &jn) == LNV_OK);
+        bad_ibm.m[12] = NAN;
+        skd.joints = &jn;
+        skd.inverse_bind_matrices = &bad_ibm;
+        skd.joint_count = 1u;
+        LNV_CHECK(lnv_s3d_skin_create(f.scene, &skd, &sk) == LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(sk.id == 0u);
+
+        memset(&ch, 0, sizeof(ch));
+        ch.target_node = jn;
+        ch.path = LNV_S3D_ANIM_TRANSLATION;
+        ch.interpolation = LNV_S3D_INTERP_LINEAR;
+        ch.times_sec = times;
+        ch.values = bad_vals;
+        ch.keyframe_count = 2u;
+        cd.channels = &ch;
+        cd.channel_count = 1u;
+        LNV_CHECK(lnv_s3d_clip_create(f.scene, &cd, &clip) == LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(clip.id == 0u);
+
+        /* 31#8: ALTERNATE non-loop holds final frame (10.0), not 0.0. */
+        ch.values = ok_vals;
+        LNV_REQUIRE(lnv_s3d_clip_create(f.scene, &cd, &clip) == LNV_OK);
+        pd = lnv_s3d_clip_play_desc_init();
+        pd.direction = LNV_ANIM_DIR_ALTERNATE;
+        pd.fill_mode = LNV_ANIM_FILL_BOTH;
+        pd.loop = false;
+        LNV_CHECK_OK(lnv_s3d_clip_play(f.scene, clip, &pd));
+        LNV_CHECK_OK(lnv_s3d_update(f.scene, 0.99));
+        LNV_CHECK_OK(lnv_s3d_update(f.scene, 0.05));
+        LNV_CHECK_OK(lnv_s3d_node_get_trs(f.scene, jn, &got));
+        LNV_CHECK(fabsf(got.translation.x - 10.0f) < 1e-3f);
+
+        /* 31#8: negative speed non-loop plays from duration (10.0) down to 0.0 and stops with FILL_NONE. */
+        pd = lnv_s3d_clip_play_desc_init();
+        pd.speed = -1.0f;
+        pd.fill_mode = LNV_ANIM_FILL_NONE;
+        pd.loop = false;
+        LNV_CHECK_OK(lnv_s3d_clip_play(f.scene, clip, &pd));
+        LNV_CHECK_OK(lnv_s3d_update(f.scene, 0.25));
+        LNV_CHECK_OK(lnv_s3d_node_get_trs(f.scene, jn, &got));
+        LNV_CHECK(fabsf(got.translation.x - 7.5f) < 1e-2f);
+        LNV_CHECK_OK(lnv_s3d_update(f.scene, 1.0));
+        LNV_CHECK_OK(lnv_s3d_node_get_trs(f.scene, jn, &got));
+        /* Stopped without applying t=0 overwrite after completion; further update does not change it. */
+        {
+            float after_stop_x = got.translation.x;
+            LNV_CHECK_OK(lnv_s3d_update(f.scene, 0.5));
+            LNV_CHECK_OK(lnv_s3d_node_get_trs(f.scene, jn, &got));
+            LNV_CHECK(fabsf(got.translation.x - after_stop_x) < 1e-5f);
+        }
+
+        /* 31#12: backward clock timestamp must not roll last_clock_ns backward. */
+        pd = lnv_s3d_clip_play_desc_init();
+        pd.clock = LNV_ANIM_CLOCK_SIMULATION;
+        pd.loop = false;
+        pd.fill_mode = LNV_ANIM_FILL_BOTH;
+        LNV_CHECK_OK(lnv_s3d_clip_play(f.scene, clip, &pd));
+        LNV_CHECK_OK(lnv_s3d_update_clock(f.scene, LNV_ANIM_CLOCK_SIMULATION, 10000000000LL));
+        LNV_CHECK_OK(lnv_s3d_update_clock(f.scene, LNV_ANIM_CLOCK_SIMULATION,  5000000000LL));
+        LNV_CHECK_OK(lnv_s3d_update_clock(f.scene, LNV_ANIM_CLOCK_SIMULATION, 10100000000LL));
+        LNV_CHECK_OK(lnv_s3d_node_get_trs(f.scene, jn, &got));
+        LNV_CHECK(fabsf(got.translation.x - 1.0f) < 0.1f);
+
+        lnv_s3d_clip_destroy(f.scene, clip);
+        lnv_s3d_node_destroy(f.scene, jn);
+    }
+
+    s3d_fx_destroy_(&f);
+}
+
 LNV_TEST_SUITE(scene3d) = {
     {"scene3d.hierarchy_and_transforms", test_s3d_hierarchy_and_transforms},
     {"scene3d.animation_clips_and_blending", test_s3d_animation_clips_and_blending},
     {"scene3d.skinning_render_and_zero_alloc", test_s3d_skinning_render_and_zero_alloc},
     {"scene3d.submit_visibility_morph_clock", test_s3d_submit_visibility_morph_clock},
+    {"scene3d.batch3_node_cap_fanout_and_anim_fixes", test_s3d_batch3_node_cap_fanout_and_anim_fixes},
 };
 LNV_TEST_SUITE_COUNT(scene3d);

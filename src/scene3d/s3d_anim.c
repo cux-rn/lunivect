@@ -157,15 +157,18 @@ static void s3d_sample_channel_(const LnvS3dAnimChannel_ *ch, double time_sec, f
     }
 }
 
-static void s3d_accumulate_node_channel_(LnvScene3D *scene, LnvS3dNode_ *n, const LnvS3dAnimChannel_ *ch,
-                                         double time_sec, float blend_w)
+static LnvResult s3d_accumulate_node_channel_(LnvScene3D *scene, LnvS3dNode_ *n, const LnvS3dAnimChannel_ *ch,
+                                              double time_sec, float blend_w)
 {
     float vals[LNV_R3D_MAX_MORPH_TARGETS];
     uint32_t k;
-    if (blend_w <= 0.0f) return;
+    if (blend_w <= 0.0f) return LNV_OK;
 
     if (n->anim_tw == 0.0f && n->anim_rw == 0.0f && n->anim_sw == 0.0f && n->anim_ww == 0.0f) {
-        (void)lnv_vec_push(&scene->anim_touched_nodes, &n->self_id);
+        /* Fail before touching weights so OOM never leaves a node stranded out of anim_touched_nodes (31#13). */
+        if (lnv_vec_push(&scene->anim_touched_nodes, &n->self_id) != LNV_OK) {
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
     }
 
     s3d_sample_channel_(ch, time_sec, vals);
@@ -201,6 +204,7 @@ static void s3d_accumulate_node_channel_(LnvScene3D *scene, LnvS3dNode_ *n, cons
         }
         n->anim_ww += blend_w;
     }
+    return LNV_OK;
 }
 
 static void s3d_commit_touched_nodes_(LnvScene3D *scene)
@@ -267,21 +271,51 @@ static void s3d_commit_touched_nodes_(LnvScene3D *scene)
 static double s3d_eval_clip_time_(const LnvS3dClip_ *c, bool *out_active)
 {
     double dur = c->duration_sec;
-    double t = c->elapsed_sec;
+    double raw = c->elapsed_sec;
+    double t;
+    bool odd_iter = false;
     *out_active = true;
     if (dur <= 0.0) return 0.0;
+
     if (c->loop) {
-        t = fmod(t, dur);
+        double iter = floor(raw / dur);
+        double parity = fmod(iter, 2.0);
+        if (parity < 0.0) parity += 2.0;
+        odd_iter = (parity >= 0.5);
+        t = fmod(raw, dur);
         if (t < 0.0) t += dur;
-    } else if (t >= dur) {
-        if (c->fill_mode == LNV_ANIM_FILL_NONE) *out_active = false;
-        t = dur;
+    } else if (c->speed < 0.0f) {
+        /* Negative speed starts at `dur` and counts down toward 0 (31#8). */
+        if (raw <= 0.0) {
+            if (c->fill_mode == LNV_ANIM_FILL_NONE || c->fill_mode == LNV_ANIM_FILL_BACKWARDS) {
+                *out_active = false;
+            }
+            t = 0.0;
+        } else if (raw >= dur) {
+            t = dur;
+        } else {
+            t = raw;
+        }
+    } else {
+        if (raw >= dur) {
+            if (c->fill_mode == LNV_ANIM_FILL_NONE || c->fill_mode == LNV_ANIM_FILL_BACKWARDS) {
+                *out_active = false;
+            }
+            t = dur;
+        } else if (raw <= 0.0) {
+            t = 0.0;
+        } else {
+            t = raw;
+        }
     }
+
     if (c->direction == LNV_ANIM_DIR_REVERSE) {
         t = dur - t;
     } else if (c->direction == LNV_ANIM_DIR_ALTERNATE) {
-        double cycle = floor(c->elapsed_sec / dur);
-        if (((long long)cycle & 1LL) != 0LL) t = dur - t;
+        /* Non-looping single pass holds its final frame instead of flipping back to 0 (31#8). */
+        if (c->loop && odd_iter) t = dur - t;
+    } else if (c->direction == LNV_ANIM_DIR_ALTERNATE_REVERSE) {
+        if (!c->loop || !odd_iter) t = dur - t;
     }
     return t;
 }
@@ -337,6 +371,21 @@ LnvResult lnv_s3d_clip_create(LnvScene3D *scene, const LnvS3dClipDesc *desc, Lnv
             }
             if ((double)ch->times_sec[j] > max_t) max_t = (double)ch->times_sec[j];
         }
+        {
+            size_t stride = (size_t)comp * (ch->interpolation == LNV_S3D_INTERP_CUBICSPLINE ? 3u : 1u);
+            size_t vcount = 0u, vbytes = 0u, vk;
+            if (lnv_mul_overflow_size((size_t)ch->keyframe_count, stride, &vcount) ||
+                lnv_mul_overflow_size(vcount, sizeof(float), &vbytes)) {
+                return lnv_context_fail(scene->ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                        "lnv_s3d_clip_create: channel %u values size overflow", i);
+            }
+            for (vk = 0u; vk < vcount; ++vk) {
+                if (!isfinite(ch->values[vk])) {
+                    return lnv_context_fail(scene->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                            "lnv_s3d_clip_create: channel %u values contain non-finite float", i);
+                }
+            }
+        }
     }
 
     r = lnv_handle_table_create(&scene->clips, &handle, &payload);
@@ -382,9 +431,12 @@ LnvResult lnv_s3d_clip_create(LnvScene3D *scene, const LnvS3dClipDesc *desc, Lnv
             LnvS3dAnimChannel_ *dst = &c->channels[i];
             uint32_t comp = s3d_path_components_(src->path, src->morph_count);
             size_t stride = (size_t)comp * (src->interpolation == LNV_S3D_INTERP_CUBICSPLINE ? 3u : 1u);
-            size_t tbytes = (size_t)src->keyframe_count * sizeof(float);
+            size_t tbytes = 0u;
+            size_t vcount = 0u;
             size_t vbytes = 0u;
-            if (lnv_mul_overflow_size((size_t)src->keyframe_count * stride, sizeof(float), &vbytes)) {
+            if (lnv_mul_overflow_size((size_t)src->keyframe_count, sizeof(float), &tbytes) ||
+                lnv_mul_overflow_size((size_t)src->keyframe_count, stride, &vcount) ||
+                lnv_mul_overflow_size(vcount, sizeof(float), &vbytes)) {
                 lnv_s3d_clip_free_payload_(scene, c);
                 (void)lnv_handle_table_release(&scene->clips, handle);
                 return lnv_context_fail(scene->ctx, LNV_ERR_LIMIT_EXCEEDED, "lnv_s3d_clip_create: overflow");
@@ -461,7 +513,7 @@ LnvResult lnv_s3d_clip_play(LnvScene3D *scene, LnvS3dClip clip, const LnvS3dClip
     c->speed = (d.speed != 0.0f && isfinite(d.speed)) ? d.speed : 1.0f;
     c->weight = (d.weight > 0.0f && isfinite(d.weight)) ? (d.weight > 1.0f ? 1.0f : d.weight) : 1.0f;
     c->loop = d.loop;
-    c->elapsed_sec = 0.0;
+    c->elapsed_sec = (!c->loop && c->speed < 0.0f) ? c->duration_sec : 0.0;
     c->has_clock_base = false;
     return LNV_OK;
 }
@@ -499,7 +551,11 @@ LnvResult lnv_s3d_clip_sample(LnvScene3D *scene, LnvS3dClip clip, double time_se
         const LnvS3dAnimChannel_ *ch = &c->channels[i];
         LnvS3dNode_ *n = (LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, ch->target_node.id);
         if (n != NULL) {
-            s3d_accumulate_node_channel_(scene, n, ch, time_sec, blend_weight);
+            r = s3d_accumulate_node_channel_(scene, n, ch, time_sec, blend_weight);
+            if (r != LNV_OK) {
+                s3d_commit_touched_nodes_(scene);
+                return r;
+            }
         }
     }
     s3d_commit_touched_nodes_(scene);
@@ -525,9 +581,10 @@ LnvResult lnv_s3d_apply_playing_clips_(LnvScene3D *scene, double dt_sec, bool us
             if (!c->has_clock_base) {
                 c->last_clock_ns = time_ns;
                 c->has_clock_base = true;
-            } else {
-                double d = (double)(time_ns - c->last_clock_ns) * 1e-9;
-                if (d < 0.0) d = 0.0;
+            } else if (time_ns > c->last_clock_ns) {
+                /* Unsigned difference prevents int64 overflow; ignore backward timestamps without resetting base (31#12). */
+                uint64_t diff_ns = (uint64_t)time_ns - (uint64_t)c->last_clock_ns;
+                double d = (double)diff_ns * 1e-9;
                 c->elapsed_sec += d * (double)c->speed;
                 c->last_clock_ns = time_ns;
             }
@@ -545,7 +602,11 @@ LnvResult lnv_s3d_apply_playing_clips_(LnvScene3D *scene, double dt_sec, bool us
             const LnvS3dAnimChannel_ *ch = &c->channels[i];
             LnvS3dNode_ *n = (LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, ch->target_node.id);
             if (n != NULL) {
-                s3d_accumulate_node_channel_(scene, n, ch, eval_t, c->weight);
+                LnvResult ar = s3d_accumulate_node_channel_(scene, n, ch, eval_t, c->weight);
+                if (ar != LNV_OK) {
+                    s3d_commit_touched_nodes_(scene);
+                    return ar;
+                }
             }
         }
     }
