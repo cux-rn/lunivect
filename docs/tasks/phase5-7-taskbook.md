@@ -504,10 +504,10 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
   - 实现 iOS `UIKit` Platform 后端（`UIView` + `CAMetalLayer`、触控/手势、`UITextInput` IME 与**软键盘高度/输入类型提示**、**屏幕方向控制与触觉反馈**、安全区 insets、`UIApplication` 前后台与内存告警生命周期、覆盖层弹出窗）；
   - 适配 Metal 后端 iOS 差异（`MTLStorageModeShared`/Private 内存模型、无独立显存、帧率/ProMotion 适配）、复用 `Core Text` + `CFStringTokenizer`、`AVAudioSession` + Core Audio 与 `AVFoundation`/`VideoToolbox` 零拷贝；
   - 交付 **`PrivacyInfo.xcprivacy`**（按 Apple App Store 隐私清单规范逐项核对 Lunivect 与内置依赖调用的 Required Reason API：文件时间戳、系统启动时间、磁盘空间等并随 XCFramework 一起打包，`17-gaps.md` #27），并交付 **iOS `XCFramework` + SwiftPM `Package.swift`**（`17-gaps.md` #18）；
-  - 在 macOS CI 上新增 iOS arm64 交叉编译（静态库 + XCFramework + `PrivacyInfo.xcprivacy` 校验 + `Package.swift` 清单校验）与 iOS Simulator 冒烟测试。
-- **DoD**：macOS CI 上 iOS arm64 交叉编译、XCFramework + `PrivacyInfo.xcprivacy` + `Package.swift` 校验与 Simulator 核心/文本/布局冒烟通过，`shared.exports` 无系统符号泄露；文档诚实标注 `implemented (untested on iOS hardware)` 直至真机验证完成。
-- **测试要求**：macOS CI（iOS arm64 编译 + XCFramework/PrivacyInfo/SPM 校验 + iOS Simulator 单元测试）；真机验证 Metal 渲染、IME、安全区、旋转、前后台与音视频。
-- **需负责人亲自做的部分**：可选——若负责人具备 iOS 真机与 Apple Developer 账号则纳入 `TR-VAL-01` 实测；若无真机则 iOS 按 Tier 2 发布，以 CI Simulator 为准，并在 Release Notes 写明“未在 iOS 真机测试”（见 §5.3 B）。
+  - 在 macOS CI 上新增 iOS arm64 交叉编译（静态库 + XCFramework + `PrivacyInfo.xcprivacy` 校验 + `Package.swift` 清单校验）、iOS Simulator 冒烟测试，以及**可安装的演示程序与真机测试程序（测试结果写入文件供导出，不依赖 Xcode 调试）**。
+- **DoD**：macOS CI 上 iOS arm64 交叉编译、XCFramework + `PrivacyInfo.xcprivacy` + `Package.swift` 校验、可安装演示/测试包产物与 Simulator 核心/文本/布局冒烟通过，`shared.exports` 无系统符号泄露；文档诚实标注 `implemented (untested on iOS hardware)` 直至真机验证完成（完成真机验证后移除该标注）。
+- **测试要求**：macOS CI（iOS arm64 编译 + XCFramework/PrivacyInfo/SPM 校验 + 可安装演示与结果导出测试包 + iOS Simulator 单元测试）；真机验证 Metal 渲染、IME、安全区、旋转、前后台与音视频。
+- **需负责人亲自做的部分**：负责人已确认具备 **iPhone 15 Pro Max** 和 **iPad Pro 2024** 可用于真机测试，**但没有 Mac**；因此 macOS CI 须产出可安装的演示程序和真机测试程序，测试结果写进文件供导出，不依赖 Xcode 调试。真机验证完成后，iOS 不再标注 `untested on iOS hardware`。
 - **尺寸**：L · **状态**：`not started`
 
 #### T7-A11Y-01 非 Windows 平台无障碍桥接（macOS `NSAccessibility`、iOS `VoiceOver`、Android `TalkBack`，`17-gaps.md` #11）
