@@ -584,18 +584,34 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     r = lnv_uival_validate_(prop, val);
     if (r != LNV_OK) return r;
 
-    /* Fast-path equality check BEFORE deep copy (avoids temporary stop/track allocs on equal writes). */
+    /* Fast-path equality check BEFORE deep copy (avoids temporary stop/track allocs on equal writes).
+     * TextArea skips this check whenever the document changed after the last property write (RFC-0023 §11). */
     slot = lnv_uiprop_find_own_(n, prop_id);
     existed = (slot != NULL);
-    if (existed && slot->source == (uint8_t)layer) {
-        LnvValue cur_pub;
-        lnv_uival_materialize_(ui, &slot->value, &cur_pub);
-        if (lnv_uival_pub_equals_(&cur_pub, val)) return LNV_OK;
+    {
+        bool skip_eq = (n->widget_id == LNV_WIDGET_TEXT_AREA && prop_id == LNV_PROP_TEXT &&
+                        ui->text_area_prop_text_stale != NULL &&
+                        ui->text_area_prop_text_stale(ui, n));
+        if (!skip_eq && existed && slot->source == (uint8_t)layer) {
+            LnvValue cur_pub;
+            lnv_uival_materialize_(ui, &slot->value, &cur_pub);
+            if (lnv_uival_pub_equals_(&cur_pub, val)) return LNV_OK;
+        }
     }
 
     if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
         LnvValue old_eff;
-        (void)lnv_uiprop_eval_(ui, n, prop, &old_eff);
+        if (n->widget_id == LNV_WIDGET_TEXT_AREA && prop_id == LNV_PROP_TEXT) {
+            /* Use the stored property slot (not the live gap-buffer snapshot) as old_value so
+             * TextArea write-back records the actual previous LNV_PROP_TEXT value (RFC-0023 §11). */
+            if (existed) {
+                lnv_uival_materialize_(ui, &slot->value, &old_eff);
+            } else {
+                lnv_uival_materialize_(ui, &prop->default_val, &old_eff);
+            }
+        } else {
+            (void)lnv_uiprop_eval_(ui, n, prop, &old_eff);
+        }
         lnv_uiev_record_prop_change_(ui, node_h, prop_id, &old_eff);
     }
     if (lnv_uisem_is_state_prop_(prop_id)) {
