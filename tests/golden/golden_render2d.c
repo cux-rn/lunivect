@@ -61,6 +61,8 @@ static uint32_t r2d_g_device_flags(LnvGpuBackend backend)
         if (!r2d_g_env_on("LNV_TEST_VK_VALIDATION")) flags &= ~LNV_GPU_DEVICE_DEBUG;
     } else if (backend == LNV_GPU_BACKEND_METAL) {
         /* Metal has no software device (RFC-0006). */
+    } else if (backend == LNV_GPU_BACKEND_GLES3) {
+        if (!r2d_g_env_on("LNV_GOLDEN_HARDWARE")) flags |= LNV_GPU_DEVICE_SOFTWARE;
     }
     return flags;
 }
@@ -72,6 +74,7 @@ static const char *r2d_g_backend_name(LnvGpuBackend backend)
     case LNV_GPU_BACKEND_D3D12:  return "d3d12";
     case LNV_GPU_BACKEND_VULKAN: return "vulkan";
     case LNV_GPU_BACKEND_METAL:  return "metal";
+    case LNV_GPU_BACKEND_GLES3:  return "gles3";
     default:                     return "unknown";
     }
 }
@@ -1553,4 +1556,7 @@ DEFINE_R2D_GOLDEN_SUITE(vulkan, LNV_GPU_BACKEND_VULKAN)
 #endif
 #if defined(LNV_GOLDEN_METAL)
 DEFINE_R2D_GOLDEN_SUITE(metal, LNV_GPU_BACKEND_METAL)
+#endif
+#if defined(LNV_GOLDEN_GLES3)
+DEFINE_R2D_GOLDEN_SUITE(gles3, LNV_GPU_BACKEND_GLES3)
 #endif

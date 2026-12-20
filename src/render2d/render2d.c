@@ -688,7 +688,7 @@ LnvResult lnv_r2d_push_clip_(LnvRender2D *r, const LnvR2dClipEntry_ *clip, uint3
     id = r->clip_count++;
     r->clips[id] = *clip;
     *out_chunk = id / LNV_R2D_CLIPS_PER_CHUNK;
-    *out_index = (id % LNV_R2D_CLIPS_PER_CHUNK) + 1u; /* 1..255 */
+    *out_index = (id % LNV_R2D_CLIPS_PER_CHUNK) + 1u; /* 1..191 */
     return LNV_OK;
 }
 

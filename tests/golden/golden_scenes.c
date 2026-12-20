@@ -620,3 +620,11 @@ GOLDEN_SCENES(METAL_WRAP)
 LNV_TEST_SUITE(golden_metal) = {GOLDEN_SCENES(METAL_ENTRY)};
 LNV_TEST_SUITE_COUNT(golden_metal);
 #endif
+
+#if defined(LNV_GOLDEN_GLES3)
+#  define GLES3_WRAP(name) static void gles3_##name(void) { t_##name(LNV_GPU_BACKEND_GLES3); }
+GOLDEN_SCENES(GLES3_WRAP)
+#  define GLES3_ENTRY(name) {"golden.gles3." #name, gles3_##name},
+LNV_TEST_SUITE(golden_gles3) = {GOLDEN_SCENES(GLES3_ENTRY)};
+LNV_TEST_SUITE_COUNT(golden_gles3);
+#endif
