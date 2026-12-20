@@ -783,7 +783,9 @@ void lnv_gpu_shader_code_release_(LnvGpuDevice *dev, LnvGpuShaderCode_ *code)
 
 static const char *lnv_gpu_shader_format_name_(LnvGpuShaderFormat f)
 {
-    static const char *const names[LNV_GPU_SHADER_FORMAT_COUNT_] = {"none", "DXBC", "SPIR-V", "MSL", "DXIL", "metallib"};
+    static const char *const names[LNV_GPU_SHADER_FORMAT_COUNT_] = {
+        "none", "DXBC", "SPIR-V", "MSL", "DXIL", "metallib", "GLSL ES 300", "GLSL 330",
+    };
     return f < LNV_GPU_SHADER_FORMAT_COUNT_ ? names[f] : "unknown";
 }
 
@@ -830,6 +832,8 @@ static bool lnv_gpu_shader_magic_ok_(LnvGpuShaderFormat format, const unsigned c
     case LNV_GPU_SHADER_DXIL: return size >= 32u && memcmp(code, "DXBC", 4) == 0;
     case LNV_GPU_SHADER_METALLIB: return size >= 16u && memcmp(code, "MTLB", 4) == 0;
     case LNV_GPU_SHADER_MSL: return true;
+    case LNV_GPU_SHADER_GLSL_ES3:
+    case LNV_GPU_SHADER_GLSL_330: return size >= 12u && memcmp(code, "#version ", 9) == 0;
     default: return false;
     }
 }

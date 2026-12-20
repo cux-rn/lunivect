@@ -202,7 +202,45 @@ typedef struct LnvGLsync_ *LnvGLsync;
 #define LNV_GL_DEPTH               0x1801u
 #define LNV_GL_STENCIL             0x1802u
 
-/* Raster / blend / depth / stencil */
+/* Raster / blend / depth / stencil / topology */
+#define LNV_GL_POINTS          0x0000u
+#define LNV_GL_LINES           0x0001u
+#define LNV_GL_LINE_STRIP      0x0003u
+#define LNV_GL_TRIANGLES       0x0004u
+#define LNV_GL_TRIANGLE_STRIP  0x0005u
+
+#define LNV_GL_ZERO                     0x0000u
+#define LNV_GL_ONE                      0x0001u
+#define LNV_GL_SRC_COLOR                0x0300u
+#define LNV_GL_ONE_MINUS_SRC_COLOR      0x0301u
+#define LNV_GL_SRC_ALPHA                0x0302u
+#define LNV_GL_ONE_MINUS_SRC_ALPHA      0x0303u
+#define LNV_GL_DST_ALPHA                0x0304u
+#define LNV_GL_ONE_MINUS_DST_ALPHA      0x0305u
+#define LNV_GL_DST_COLOR                0x0306u
+#define LNV_GL_ONE_MINUS_DST_COLOR      0x0307u
+
+#define LNV_GL_FUNC_ADD                 0x8006u
+#define LNV_GL_MIN                      0x8007u
+#define LNV_GL_MAX                      0x8008u
+#define LNV_GL_FUNC_SUBTRACT            0x800Au
+#define LNV_GL_FUNC_REVERSE_SUBTRACT    0x800Bu
+
+#define LNV_GL_FRONT            0x0404u
+#define LNV_GL_BACK             0x0405u
+#define LNV_GL_FRONT_AND_BACK   0x0408u
+#define LNV_GL_CW               0x0900u
+#define LNV_GL_CCW              0x0901u
+
+#define LNV_GL_KEEP             0x1E00u
+#define LNV_GL_REPLACE          0x1E01u
+#define LNV_GL_INCR             0x1E02u
+#define LNV_GL_DECR             0x1E03u
+#define LNV_GL_INVERT           0x150Au
+#define LNV_GL_INCR_WRAP        0x8507u
+#define LNV_GL_DECR_WRAP        0x8508u
+
+#define LNV_GL_POLYGON_OFFSET_FILL 0x8037u
 #define LNV_GL_SCISSOR_TEST        0x0C11u
 #define LNV_GL_BLEND               0x0BE2u
 #define LNV_GL_CULL_FACE           0x0B44u
@@ -255,6 +293,9 @@ typedef struct LnvGlProcs_ {
     void (LNV_GL_APIENTRY *Flush)(void);
     void (LNV_GL_APIENTRY *Finish)(void);
     void (LNV_GL_APIENTRY *Viewport)(LnvGLint x, LnvGLint y, LnvGLsizei width, LnvGLsizei height);
+    void (LNV_GL_APIENTRY *DepthRangef)(LnvGLfloat n, LnvGLfloat f);
+    void (LNV_GL_APIENTRY *DepthRange)(double n, double f);
+    void (LNV_GL_APIENTRY *PolygonOffset)(LnvGLfloat factor, LnvGLfloat units);
     void (LNV_GL_APIENTRY *Scissor)(LnvGLint x, LnvGLint y, LnvGLsizei width, LnvGLsizei height);
     void (LNV_GL_APIENTRY *ColorMask)(LnvGLboolean r, LnvGLboolean g, LnvGLboolean b, LnvGLboolean a);
     void (LNV_GL_APIENTRY *DepthMask)(LnvGLboolean flag);
@@ -433,6 +474,7 @@ typedef struct LnvGlProbe_ {
     bool has_anisotropy;
     bool has_cube_array;
     bool has_bgra8;
+    bool has_bgra8_storage;
     bool has_norm16;
     bool has_color_buffer_float;
     bool has_color_buffer_half_float;
@@ -450,6 +492,13 @@ struct LnvGlPlatformCtx_ {
     void *get_proc_user;
     void (*destroy)(LnvGlPlatformCtx_ *self);
     bool (*make_current)(LnvGlPlatformCtx_ *self);
+    /* Optional swapchain surface hooks (Part 2 / 3b). */
+    LnvResult (*swapchain_create)(LnvGlPlatformCtx_ *self, LnvContext *ctx, const LnvNativeSurface *surface,
+                                  uint32_t width, uint32_t height, void **out_sc);
+    void (*swapchain_destroy)(LnvGlPlatformCtx_ *self, void *sc);
+    LnvResult (*swapchain_resize)(LnvGlPlatformCtx_ *self, void *sc, uint32_t width, uint32_t height);
+    bool (*swapchain_make_current)(LnvGlPlatformCtx_ *self, void *sc);
+    LnvResult (*swapchain_present)(LnvGlPlatformCtx_ *self, LnvContext *ctx, void *sc);
 };
 
 LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, void *user,

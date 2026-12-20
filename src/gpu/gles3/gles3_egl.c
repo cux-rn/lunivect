@@ -35,6 +35,7 @@ typedef unsigned int LnvEGLenum;
 #define LNV_EGL_ALPHA_SIZE            0x3021
 #define LNV_EGL_SURFACE_TYPE          0x3033
 #define LNV_EGL_PBUFFER_BIT           0x0001
+#define LNV_EGL_WINDOW_BIT            0x0004
 #define LNV_EGL_RENDERABLE_TYPE       0x3040
 #define LNV_EGL_OPENGL_ES2_BIT        0x0004
 #define LNV_EGL_OPENGL_ES3_BIT        0x0040
@@ -56,7 +57,14 @@ typedef LnvEGLBoolean (*PfnEglBindAPI)(LnvEGLenum api);
 typedef LnvEGLBoolean (*PfnEglChooseConfig)(LnvEGLDisplay dpy, const LnvEGLint *attrib_list, LnvEGLConfig *configs,
                                             LnvEGLint config_size, LnvEGLint *num_config);
 typedef LnvEGLSurface (*PfnEglCreatePbufferSurface)(LnvEGLDisplay dpy, LnvEGLConfig config, const LnvEGLint *attrib_list);
+typedef LnvEGLSurface (*PfnEglCreateWindowSurface)(LnvEGLDisplay dpy, LnvEGLConfig config, uintptr_t win,
+                                                   const LnvEGLint *attrib_list);
 typedef LnvEGLBoolean (*PfnEglDestroySurface)(LnvEGLDisplay dpy, LnvEGLSurface surface);
+typedef LnvEGLBoolean (*PfnEglSwapBuffers)(LnvEGLDisplay dpy, LnvEGLSurface surface);
+typedef LnvEGLBoolean (*PfnEglSwapInterval)(LnvEGLDisplay dpy, LnvEGLint interval);
+typedef void *(*PfnWlEglWindowCreate)(void *surface, int width, int height);
+typedef void (*PfnWlEglWindowDestroy)(void *egl_window);
+typedef void (*PfnWlEglWindowResize)(void *egl_window, int width, int height, int dx, int dy);
 typedef LnvEGLContext (*PfnEglCreateContext)(LnvEGLDisplay dpy, LnvEGLConfig config, LnvEGLContext share_context,
                                              const LnvEGLint *attrib_list);
 typedef LnvEGLBoolean (*PfnEglDestroyContext)(LnvEGLDisplay dpy, LnvEGLContext ctx);
@@ -70,16 +78,140 @@ typedef struct LnvGlEglCtx_ {
     const LnvAllocator *alloc;
     void *lib_egl;
     void *lib_gles;
+    void *lib_wl_egl;
     LnvEGLDisplay dpy;
+    LnvEGLConfig cfg;
     LnvEGLSurface surf;
     LnvEGLContext egl_ctx;
     PfnEglTerminate eglTerminate;
+    PfnEglCreateWindowSurface eglCreateWindowSurface;
     PfnEglDestroySurface eglDestroySurface;
     PfnEglDestroyContext eglDestroyContext;
     PfnEglMakeCurrent eglMakeCurrent;
+    PfnEglSwapBuffers eglSwapBuffers;
+    PfnEglSwapInterval eglSwapInterval;
     PfnEglGetProcAddress eglGetProcAddress;
     PfnEglReleaseThread eglReleaseThread;
+    PfnWlEglWindowCreate wl_egl_window_create;
+    PfnWlEglWindowDestroy wl_egl_window_destroy;
+    PfnWlEglWindowResize wl_egl_window_resize;
 } LnvGlEglCtx_;
+
+typedef struct LnvGlEglSc_ {
+    LnvEGLSurface surf;
+    void *wl_win;
+    uint32_t width;
+    uint32_t height;
+} LnvGlEglSc_;
+
+static LnvResult gles3_egl_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, const LnvNativeSurface *surface,
+                                      uint32_t width, uint32_t height, void **out_sc)
+{
+    LnvGlEglCtx_ *c = (LnvGlEglCtx_ *)base;
+    LnvGlEglSc_ *sc;
+    uintptr_t native_win = 0u;
+    void *wl_win = NULL;
+    LnvEGLSurface egl_surf;
+
+    *out_sc = NULL;
+    if (c->eglCreateWindowSurface == NULL || c->eglSwapBuffers == NULL || c->cfg == NULL) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "GLES3 EGL: window surfaces unavailable");
+    }
+    if (surface->kind == LNV_NATIVE_SURFACE_ANDROID) {
+        if (surface->window == NULL) return LNV_ERR_INVALID_ARGUMENT;
+        native_win = (uintptr_t)surface->window;
+    } else if (surface->kind == LNV_NATIVE_SURFACE_XLIB || surface->kind == LNV_NATIVE_SURFACE_XCB) {
+        if (surface->window_id == 0u) return LNV_ERR_INVALID_ARGUMENT;
+        native_win = (uintptr_t)surface->window_id;
+    } else if (surface->kind == LNV_NATIVE_SURFACE_WAYLAND) {
+        if (surface->window == NULL) return LNV_ERR_INVALID_ARGUMENT;
+        if (c->lib_wl_egl == NULL) {
+            c->lib_wl_egl = dlopen("libwayland-egl.so.1", RTLD_NOW | RTLD_LOCAL);
+            if (c->lib_wl_egl != NULL) {
+                void *s;
+                s = dlsym(c->lib_wl_egl, "wl_egl_window_create"); memcpy(&c->wl_egl_window_create, &s, sizeof(s));
+                s = dlsym(c->lib_wl_egl, "wl_egl_window_destroy"); memcpy(&c->wl_egl_window_destroy, &s, sizeof(s));
+                s = dlsym(c->lib_wl_egl, "wl_egl_window_resize"); memcpy(&c->wl_egl_window_resize, &s, sizeof(s));
+            }
+        }
+        if (c->wl_egl_window_create == NULL || c->wl_egl_window_destroy == NULL) {
+            return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "GLES3 EGL: libwayland-egl.so.1 unavailable");
+        }
+        wl_win = c->wl_egl_window_create(surface->window, (int)width, (int)height);
+        if (wl_win == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        native_win = (uintptr_t)wl_win;
+    } else {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "GLES3 EGL: unsupported surface kind %u",
+                                (unsigned)surface->kind);
+    }
+
+    egl_surf = c->eglCreateWindowSurface(c->dpy, c->cfg, native_win, NULL);
+    if (egl_surf == LNV_EGL_NO_SURFACE) {
+        if (wl_win != NULL) c->wl_egl_window_destroy(wl_win);
+        return lnv_context_fail(ctx, LNV_ERR_IO, "GLES3 EGL: eglCreateWindowSurface failed");
+    }
+    sc = (LnvGlEglSc_ *)lnv_alloc(c->alloc, sizeof(*sc), LNV_ALIGNOF(LnvGlEglSc_));
+    if (sc == NULL) {
+        c->eglDestroySurface(c->dpy, egl_surf);
+        if (wl_win != NULL) c->wl_egl_window_destroy(wl_win);
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    sc->surf = egl_surf;
+    sc->wl_win = wl_win;
+    sc->width = width;
+    sc->height = height;
+    *out_sc = sc;
+    return LNV_OK;
+}
+
+static void gles3_egl_sc_destroy_(LnvGlPlatformCtx_ *base, void *sc_ptr)
+{
+    LnvGlEglCtx_ *c = (LnvGlEglCtx_ *)base;
+    LnvGlEglSc_ *sc = (LnvGlEglSc_ *)sc_ptr;
+    if (sc == NULL) return;
+    if (c->eglMakeCurrent != NULL && c->dpy != LNV_EGL_NO_DISPLAY && c->egl_ctx != LNV_EGL_NO_CONTEXT) {
+        c->eglMakeCurrent(c->dpy, c->surf, c->surf, c->egl_ctx);
+    }
+    if (sc->surf != LNV_EGL_NO_SURFACE && c->eglDestroySurface != NULL) {
+        c->eglDestroySurface(c->dpy, sc->surf);
+    }
+    if (sc->wl_win != NULL && c->wl_egl_window_destroy != NULL) {
+        c->wl_egl_window_destroy(sc->wl_win);
+    }
+    lnv_free(c->alloc, sc, sizeof(*sc), LNV_ALIGNOF(LnvGlEglSc_));
+}
+
+static LnvResult gles3_egl_sc_resize_(LnvGlPlatformCtx_ *base, void *sc_ptr, uint32_t width, uint32_t height)
+{
+    LnvGlEglCtx_ *c = (LnvGlEglCtx_ *)base;
+    LnvGlEglSc_ *sc = (LnvGlEglSc_ *)sc_ptr;
+    if (sc == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    sc->width = width;
+    sc->height = height;
+    if (sc->wl_win != NULL && c->wl_egl_window_resize != NULL && width > 0u && height > 0u) {
+        c->wl_egl_window_resize(sc->wl_win, (int)width, (int)height, 0, 0);
+    }
+    return LNV_OK;
+}
+
+static bool gles3_egl_sc_make_current_(LnvGlPlatformCtx_ *base, void *sc_ptr)
+{
+    LnvGlEglCtx_ *c = (LnvGlEglCtx_ *)base;
+    LnvGlEglSc_ *sc = (LnvGlEglSc_ *)sc_ptr;
+    if (c == NULL || sc == NULL || c->eglMakeCurrent == NULL) return false;
+    return c->eglMakeCurrent(c->dpy, sc->surf, sc->surf, c->egl_ctx) == LNV_EGL_TRUE;
+}
+
+static LnvResult gles3_egl_sc_present_(LnvGlPlatformCtx_ *base, LnvContext *ctx, void *sc_ptr)
+{
+    LnvGlEglCtx_ *c = (LnvGlEglCtx_ *)base;
+    LnvGlEglSc_ *sc = (LnvGlEglSc_ *)sc_ptr;
+    if (c == NULL || sc == NULL || c->eglSwapBuffers == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (c->eglSwapBuffers(c->dpy, sc->surf) != LNV_EGL_TRUE) {
+        return lnv_context_fail(ctx, LNV_ERR_DEVICE_LOST, "GLES3 EGL: eglSwapBuffers failed");
+    }
+    return LNV_OK;
+}
 
 static void *gles3_egl_dlsym_(void *lib, const char *name)
 {
@@ -122,6 +254,7 @@ static void gles3_egl_destroy_(LnvGlPlatformCtx_ *base)
         if (c->eglTerminate != NULL) c->eglTerminate(c->dpy);
     }
     if (c->eglReleaseThread != NULL) c->eglReleaseThread();
+    if (c->lib_wl_egl != NULL) dlclose(c->lib_wl_egl);
     if (c->lib_gles != NULL) dlclose(c->lib_gles);
     if (c->lib_egl != NULL) dlclose(c->lib_egl);
     lnv_free(alloc, c, sizeof(*c), LNV_ALIGNOF(LnvGlEglCtx_));
@@ -175,6 +308,11 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
     c->base.get_proc_user = c;
     c->base.destroy = gles3_egl_destroy_;
     c->base.make_current = gles3_egl_make_current_;
+    c->base.swapchain_create = gles3_egl_sc_create_;
+    c->base.swapchain_destroy = gles3_egl_sc_destroy_;
+    c->base.swapchain_resize = gles3_egl_sc_resize_;
+    c->base.swapchain_make_current = gles3_egl_sc_make_current_;
+    c->base.swapchain_present = gles3_egl_sc_present_;
 
 #if defined(LNV_PLATFORM_ANDROID)
     c->lib_egl = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL);
@@ -209,10 +347,13 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
         s = gles3_egl_dlsym_(c->lib_egl, "eglBindAPI"); memcpy(&p_bind_api, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglChooseConfig"); memcpy(&p_choose_cfg, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglCreatePbufferSurface"); memcpy(&p_create_pb, &s, sizeof(s));
+        s = gles3_egl_dlsym_(c->lib_egl, "eglCreateWindowSurface"); memcpy(&c->eglCreateWindowSurface, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglDestroySurface"); memcpy(&c->eglDestroySurface, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglCreateContext"); memcpy(&p_create_ctx, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglDestroyContext"); memcpy(&c->eglDestroyContext, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglMakeCurrent"); memcpy(&c->eglMakeCurrent, &s, sizeof(s));
+        s = gles3_egl_dlsym_(c->lib_egl, "eglSwapBuffers"); memcpy(&c->eglSwapBuffers, &s, sizeof(s));
+        s = gles3_egl_dlsym_(c->lib_egl, "eglSwapInterval"); memcpy(&c->eglSwapInterval, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglGetProcAddress"); memcpy(&c->eglGetProcAddress, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglGetError"); memcpy(&p_get_err, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglReleaseThread"); memcpy(&c->eglReleaseThread, &s, sizeof(s));
@@ -270,8 +411,14 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
     if (p_query_str != NULL) dpy_exts = p_query_str(c->dpy, LNV_EGL_EXTENSIONS);
     surfaceless = gles3_egl_has_ext_(dpy_exts, "EGL_KHR_surfaceless_context");
 
-    /* Choose an ES3-capable config (fall back to ES2 bit for EGL 1.4 drivers that still create ES 3.0 contexts). */
+    /* Choose an ES3-capable config (prefer WINDOW|PBUFFER so swapchains share the same config). */
     {
+        static const LnvEGLint k_es3_win_pb[] = {
+            LNV_EGL_SURFACE_TYPE, LNV_EGL_PBUFFER_BIT | LNV_EGL_WINDOW_BIT,
+            LNV_EGL_RENDERABLE_TYPE, LNV_EGL_OPENGL_ES3_BIT,
+            LNV_EGL_RED_SIZE, 8, LNV_EGL_GREEN_SIZE, 8, LNV_EGL_BLUE_SIZE, 8, LNV_EGL_ALPHA_SIZE, 8,
+            LNV_EGL_NONE
+        };
         static const LnvEGLint k_es3_pb[] = {
             LNV_EGL_SURFACE_TYPE, LNV_EGL_PBUFFER_BIT,
             LNV_EGL_RENDERABLE_TYPE, LNV_EGL_OPENGL_ES3_BIT,
@@ -289,7 +436,11 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
             LNV_EGL_RED_SIZE, 8, LNV_EGL_GREEN_SIZE, 8, LNV_EGL_BLUE_SIZE, 8, LNV_EGL_ALPHA_SIZE, 8,
             LNV_EGL_NONE
         };
-        if (!p_choose_cfg(c->dpy, k_es3_pb, &cfg, 1, &num_cfg) || num_cfg < 1) {
+        if (!p_choose_cfg(c->dpy, k_es3_win_pb, &cfg, 1, &num_cfg) || num_cfg < 1) {
+            num_cfg = 0;
+            (void)p_choose_cfg(c->dpy, k_es3_pb, &cfg, 1, &num_cfg);
+        }
+        if (num_cfg < 1) {
             num_cfg = 0;
             if (surfaceless) (void)p_choose_cfg(c->dpy, k_es3_any, &cfg, 1, &num_cfg);
         }
@@ -300,6 +451,7 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
             gles3_egl_destroy_(&c->base);
             return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "GLES3 EGL: no suitable ES3 EGLConfig found");
         }
+        c->cfg = cfg;
     }
 
     if (!surfaceless) {

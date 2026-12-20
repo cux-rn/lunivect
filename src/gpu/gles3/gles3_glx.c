@@ -43,6 +43,7 @@ typedef LnvGLXContext (*PfnGlxCreateContextAttribsARB)(LnvXDisplay dpy, LnvGLXFB
                                                        LnvGLXContext share, int direct, const int *attrib_list);
 typedef void (*PfnGlxDestroyContext)(LnvXDisplay dpy, LnvGLXContext ctx);
 typedef int (*PfnGlxMakeContextCurrent)(LnvXDisplay dpy, LnvXID draw, LnvXID read, LnvGLXContext ctx);
+typedef void (*PfnGlxSwapBuffers)(LnvXDisplay dpy, LnvXID drawable);
 typedef void *(*PfnGlxGetProcAddress)(const unsigned char *procName);
 
 typedef struct LnvGlGlxCtx_ {
@@ -57,8 +58,73 @@ typedef struct LnvGlGlxCtx_ {
     PfnGlxDestroyPbuffer glXDestroyPbuffer;
     PfnGlxDestroyContext glXDestroyContext;
     PfnGlxMakeContextCurrent glXMakeContextCurrent;
+    PfnGlxSwapBuffers glXSwapBuffers;
     PfnGlxGetProcAddress glXGetProcAddress;
 } LnvGlGlxCtx_;
+
+typedef struct LnvGlGlxSc_ {
+    LnvXID xwin;
+    uint32_t width;
+    uint32_t height;
+} LnvGlGlxSc_;
+
+static LnvResult gles3_glx_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, const LnvNativeSurface *surface,
+                                      uint32_t width, uint32_t height, void **out_sc)
+{
+    LnvGlGlxCtx_ *c = (LnvGlGlxCtx_ *)base;
+    LnvGlGlxSc_ *sc;
+    *out_sc = NULL;
+    if (surface == NULL || surface->kind != LNV_NATIVE_SURFACE_XLIB || surface->window_id == 0u ||
+        c->glXSwapBuffers == NULL) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "GLES3 GLX swapchain requires XLIB Window surface");
+    }
+    sc = (LnvGlGlxSc_ *)lnv_alloc(c->alloc, sizeof(*sc), LNV_ALIGNOF(LnvGlGlxSc_));
+    if (sc == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    sc->xwin = (LnvXID)surface->window_id;
+    sc->width = width;
+    sc->height = height;
+    *out_sc = sc;
+    return LNV_OK;
+}
+
+static void gles3_glx_sc_destroy_(LnvGlPlatformCtx_ *base, void *sc_ptr)
+{
+    LnvGlGlxCtx_ *c = (LnvGlGlxCtx_ *)base;
+    LnvGlGlxSc_ *sc = (LnvGlGlxSc_ *)sc_ptr;
+    if (sc == NULL) return;
+    if (c->dpy != NULL && c->glXMakeContextCurrent != NULL) {
+        c->glXMakeContextCurrent(c->dpy, c->pbuf, c->pbuf, c->glx_ctx);
+    }
+    lnv_free(c->alloc, sc, sizeof(*sc), LNV_ALIGNOF(LnvGlGlxSc_));
+}
+
+static LnvResult gles3_glx_sc_resize_(LnvGlPlatformCtx_ *base, void *sc_ptr, uint32_t width, uint32_t height)
+{
+    LnvGlGlxSc_ *sc = (LnvGlGlxSc_ *)sc_ptr;
+    (void)base;
+    if (sc == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    sc->width = width;
+    sc->height = height;
+    return LNV_OK;
+}
+
+static bool gles3_glx_sc_make_current_(LnvGlPlatformCtx_ *base, void *sc_ptr)
+{
+    LnvGlGlxCtx_ *c = (LnvGlGlxCtx_ *)base;
+    LnvGlGlxSc_ *sc = (LnvGlGlxSc_ *)sc_ptr;
+    if (c == NULL || sc == NULL || c->glXMakeContextCurrent == NULL) return false;
+    return c->glXMakeContextCurrent(c->dpy, sc->xwin, sc->xwin, c->glx_ctx) != 0;
+}
+
+static LnvResult gles3_glx_sc_present_(LnvGlPlatformCtx_ *base, LnvContext *ctx, void *sc_ptr)
+{
+    LnvGlGlxCtx_ *c = (LnvGlGlxCtx_ *)base;
+    LnvGlGlxSc_ *sc = (LnvGlGlxSc_ *)sc_ptr;
+    (void)ctx;
+    if (c == NULL || sc == NULL || c->glXSwapBuffers == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    c->glXSwapBuffers(c->dpy, sc->xwin);
+    return LNV_OK;
+}
 
 static void *gles3_glx_get_proc_(const char *name, void *user)
 {
@@ -117,6 +183,11 @@ LnvResult lnv_gles3_ctx_create_glx_(LnvContext *ctx, uint32_t device_flags, LnvG
     c->base.get_proc_user = c;
     c->base.destroy = gles3_glx_destroy_;
     c->base.make_current = gles3_glx_make_current_;
+    c->base.swapchain_create = gles3_glx_sc_create_;
+    c->base.swapchain_destroy = gles3_glx_sc_destroy_;
+    c->base.swapchain_resize = gles3_glx_sc_resize_;
+    c->base.swapchain_make_current = gles3_glx_sc_make_current_;
+    c->base.swapchain_present = gles3_glx_sc_present_;
 
     {
         int dl_flags = RTLD_NOW | RTLD_LOCAL
@@ -143,6 +214,7 @@ LnvResult lnv_gles3_ctx_create_glx_(LnvContext *ctx, uint32_t device_flags, LnvG
         s = dlsym(c->lib_gl, "glXDestroyPbuffer"); memcpy(&c->glXDestroyPbuffer, &s, sizeof(s));
         s = dlsym(c->lib_gl, "glXDestroyContext"); memcpy(&c->glXDestroyContext, &s, sizeof(s));
         s = dlsym(c->lib_gl, "glXMakeContextCurrent"); memcpy(&c->glXMakeContextCurrent, &s, sizeof(s));
+        s = dlsym(c->lib_gl, "glXSwapBuffers"); memcpy(&c->glXSwapBuffers, &s, sizeof(s));
         s = dlsym(c->lib_gl, "glXGetProcAddressARB");
         if (s == NULL) s = dlsym(c->lib_gl, "glXGetProcAddress");
         memcpy(&c->glXGetProcAddress, &s, sizeof(s));

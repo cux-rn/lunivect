@@ -64,6 +64,101 @@ static bool gles3_wgl_make_current_(LnvGlPlatformCtx_ *base)
     return c->wglMakeCurrent(c->hdc, c->hglrc) != FALSE;
 }
 
+typedef struct LnvGlWglSc_ {
+    HWND hwnd;
+    HDC hdc;
+    uint32_t width;
+    uint32_t height;
+} LnvGlWglSc_;
+
+static LnvResult gles3_wgl_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, const LnvNativeSurface *surface,
+                                      uint32_t width, uint32_t height, void **out_sc)
+{
+    LnvGlWglCtx_ *c = (LnvGlWglCtx_ *)base;
+    LnvGlWglSc_ *sc;
+    HWND hwnd;
+    HDC hdc;
+    *out_sc = NULL;
+    if (surface == NULL || surface->kind != LNV_NATIVE_SURFACE_WIN32 || surface->window == NULL) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "GLES3 WGL swapchain requires WIN32 HWND surface");
+    }
+    hwnd = (HWND)surface->window;
+    hdc = GetDC(hwnd);
+    if (hdc == NULL) {
+        return lnv_context_fail(ctx, LNV_ERR_IO, "GLES3 WGL swapchain: GetDC failed");
+    }
+    if (GetPixelFormat(hdc) == 0) {
+        PIXELFORMATDESCRIPTOR pfd;
+        int pf;
+        memset(&pfd, 0, sizeof(pfd));
+        pfd.nSize = (WORD)sizeof(pfd);
+        pfd.nVersion = 1;
+        pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+        pfd.iPixelType = PFD_TYPE_RGBA;
+        pfd.cColorBits = 32;
+        pfd.cDepthBits = 24;
+        pfd.cStencilBits = 8;
+        pfd.iLayerType = PFD_MAIN_PLANE;
+        pf = ChoosePixelFormat(hdc, &pfd);
+        if (pf == 0 || !SetPixelFormat(hdc, pf, &pfd)) {
+            ReleaseDC(hwnd, hdc);
+            return lnv_context_fail(ctx, LNV_ERR_IO, "GLES3 WGL swapchain: SetPixelFormat failed");
+        }
+    }
+    sc = (LnvGlWglSc_ *)lnv_alloc(c->alloc, sizeof(*sc), LNV_ALIGNOF(LnvGlWglSc_));
+    if (sc == NULL) {
+        ReleaseDC(hwnd, hdc);
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    sc->hwnd = hwnd;
+    sc->hdc = hdc;
+    sc->width = width;
+    sc->height = height;
+    *out_sc = sc;
+    return LNV_OK;
+}
+
+static void gles3_wgl_sc_destroy_(LnvGlPlatformCtx_ *base, void *sc_ptr)
+{
+    LnvGlWglCtx_ *c = (LnvGlWglCtx_ *)base;
+    LnvGlWglSc_ *sc = (LnvGlWglSc_ *)sc_ptr;
+    if (sc == NULL) return;
+    if (c->wglMakeCurrent != NULL && c->hdc != NULL && c->hglrc != NULL) {
+        c->wglMakeCurrent(c->hdc, c->hglrc);
+    }
+    if (sc->hdc != NULL && sc->hwnd != NULL) ReleaseDC(sc->hwnd, sc->hdc);
+    lnv_free(c->alloc, sc, sizeof(*sc), LNV_ALIGNOF(LnvGlWglSc_));
+}
+
+static LnvResult gles3_wgl_sc_resize_(LnvGlPlatformCtx_ *base, void *sc_ptr, uint32_t width, uint32_t height)
+{
+    LnvGlWglSc_ *sc = (LnvGlWglSc_ *)sc_ptr;
+    (void)base;
+    if (sc == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    sc->width = width;
+    sc->height = height;
+    return LNV_OK;
+}
+
+static bool gles3_wgl_sc_make_current_(LnvGlPlatformCtx_ *base, void *sc_ptr)
+{
+    LnvGlWglCtx_ *c = (LnvGlWglCtx_ *)base;
+    LnvGlWglSc_ *sc = (LnvGlWglSc_ *)sc_ptr;
+    if (c == NULL || sc == NULL || c->wglMakeCurrent == NULL) return false;
+    return c->wglMakeCurrent(sc->hdc, c->hglrc) != FALSE;
+}
+
+static LnvResult gles3_wgl_sc_present_(LnvGlPlatformCtx_ *base, LnvContext *ctx, void *sc_ptr)
+{
+    LnvGlWglSc_ *sc = (LnvGlWglSc_ *)sc_ptr;
+    (void)base;
+    if (sc == NULL || sc->hdc == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (!SwapBuffers(sc->hdc)) {
+        return lnv_context_fail(ctx, LNV_ERR_IO, "GLES3 WGL: SwapBuffers failed");
+    }
+    return LNV_OK;
+}
+
 static void gles3_wgl_destroy_(LnvGlPlatformCtx_ *base)
 {
     LnvGlWglCtx_ *c = (LnvGlWglCtx_ *)base;
@@ -99,6 +194,11 @@ LnvResult lnv_gles3_ctx_create_wgl_(LnvContext *ctx, uint32_t device_flags, LnvG
     c->base.get_proc_user = c;
     c->base.destroy = gles3_wgl_destroy_;
     c->base.make_current = gles3_wgl_make_current_;
+    c->base.swapchain_create = gles3_wgl_sc_create_;
+    c->base.swapchain_destroy = gles3_wgl_sc_destroy_;
+    c->base.swapchain_resize = gles3_wgl_sc_resize_;
+    c->base.swapchain_make_current = gles3_wgl_sc_make_current_;
+    c->base.swapchain_present = gles3_wgl_sc_present_;
 
     c->dll = LoadLibraryExW(L"opengl32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (c->dll == NULL) {

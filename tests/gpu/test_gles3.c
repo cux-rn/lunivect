@@ -6,6 +6,7 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
+#include "shaders/generated/basic.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -627,11 +628,213 @@ static void test_gles3_array_cube_copy_and_sampler(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_gles3_first_instance_base_vertex_and_recovery(void)
+{
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvGpuCaps caps;
+    LnvGpuShaderDesc sd;
+    LnvGpuShader vs = {0}, fs = {0};
+    LnvGpuPipelineDesc pd;
+    LnvGpuColorTarget ct;
+    LnvGpuPipeline pipe = {0};
+    LnvGpuTextureDesc td;
+    LnvGpuTexture arr = {0}, rt = {0};
+    LnvGpuSamplerDesc smpd;
+    LnvGpuSampler smp = {0};
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer vb = {0}, ib = {0}, inst_b = {0}, rb = {0};
+    typedef struct G3Vtx_ { float x, y, u, v; } G3Vtx_;
+    typedef struct G3Inst_ { float ox, oy, sx, sy, layer; } G3Inst_;
+    /* First 4 vertices are dummy offscreen, next 4 vertices (base_vertex = 4) form a full-quad. */
+    static const G3Vtx_ k_verts[8] = {
+        {-2.0f, -2.0f, 0, 0}, {-2.0f, -2.0f, 0, 0}, {-2.0f, -2.0f, 0, 0}, {-2.0f, -2.0f, 0, 0},
+        {-1.0f,  1.0f, 0, 0}, { 1.0f,  1.0f, 1, 0}, { 1.0f, -1.0f, 1, 1}, {-1.0f, -1.0f, 0, 1},
+    };
+    static const uint16_t k_idx[6] = {0, 1, 2, 0, 2, 3};
+    static const G3Inst_ k_inst[3] = {
+        {-0.5f,  0.0f, 0.5f, 1.0f, 0.0f}, /* instance 0: red */
+        {-0.5f,  0.0f, 0.5f, 1.0f, 1.0f}, /* instance 1 (first_instance=1): green on left half */
+        { 0.5f,  0.0f, 0.5f, 1.0f, 2.0f}, /* instance 2 (first_instance=2): blue on right half */
+    };
+    static const unsigned char k_l0[4] = {255, 0, 0, 255};
+    static const unsigned char k_l1[4] = {0, 255, 0, 255};
+    static const unsigned char k_l2[4] = {0, 0, 255, 255};
+    LnvGpuTextureData init[3];
+    static const LnvGpuVertexBufferLayout k_vbl[2] = {
+        {sizeof(G3Vtx_), LNV_GPU_STEP_VERTEX},
+        {sizeof(G3Inst_), LNV_GPU_STEP_INSTANCE},
+    };
+    static const LnvGpuVertexAttribute k_va[4] = {
+        {0u, LNV_GPU_VERTEX_FLOAT2, 0u, 0u},
+        {1u, LNV_GPU_VERTEX_FLOAT2, 8u, 0u},
+        {2u, LNV_GPU_VERTEX_FLOAT4, 0u, 1u},
+        {3u, LNV_GPU_VERTEX_FLOAT, 16u, 1u},
+    };
+    int round;
+
+    if (!gles3_open_device_(&ctx, &dev)) return;
+    caps = lnv_gpu_caps_init();
+    LNV_REQUIRE(lnv_gpu_device_caps(dev, &caps) == LNV_OK);
+
+    LNV_REQUIRE(lnv_shader_basic_vs_array(caps.shader_format, &sd));
+    LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &vs) == LNV_OK);
+    LNV_REQUIRE(lnv_shader_basic_ps_tex_array(caps.shader_format, &sd));
+    LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &fs) == LNV_OK);
+
+    memset(&ct, 0, sizeof(ct));
+    ct.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.vertex_shader = vs;
+    pd.fragment_shader = fs;
+    pd.vertex_buffers = k_vbl;
+    pd.vertex_buffer_count = 2u;
+    pd.attributes = k_va;
+    pd.attribute_count = 4u;
+    pd.color_targets = &ct;
+    pd.color_target_count = 1u;
+    LNV_REQUIRE(lnv_gpu_pipeline_create(dev, &pd, &pipe) == LNV_OK);
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 1u;
+    td.height = 1u;
+    td.array_layers = 3u;
+    td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+    memset(init, 0, sizeof(init));
+    init[0].data = k_l0; init[0].row_pitch = 4u;
+    init[1].data = k_l1; init[1].row_pitch = 4u;
+    init[2].data = k_l2; init[2].row_pitch = 4u;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, init, &arr) == LNV_OK);
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 16u;
+    td.height = 16u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &rt) == LNV_OK);
+
+    memset(&smpd, 0, sizeof(smpd));
+    smpd.size = (uint32_t)sizeof(smpd);
+    LNV_REQUIRE(lnv_gpu_sampler_create(dev, &smpd, &smp) == LNV_OK);
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = sizeof(k_verts);
+    bd.usage = LNV_GPU_BUFFER_VERTEX | LNV_GPU_BUFFER_COPY_DST;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, k_verts, &vb) == LNV_OK);
+    bd.byte_size = sizeof(k_idx);
+    bd.usage = LNV_GPU_BUFFER_INDEX | LNV_GPU_BUFFER_COPY_DST;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, k_idx, &ib) == LNV_OK);
+    bd.byte_size = sizeof(k_inst);
+    bd.usage = LNV_GPU_BUFFER_VERTEX | LNV_GPU_BUFFER_COPY_DST;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, k_inst, &inst_b) == LNV_OK);
+    bd.byte_size = 256u * 16u;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+
+    /* Round 0: direct draw_indexed with base_vertex=4 & first_instance=1/2.
+     * Round 1: repeat after simulated device loss + recover (re-uploading data per RFC-0001). */
+    for (round = 0; round < 2; ++round) {
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment ca;
+        LnvGpuRenderPassDesc rp;
+        LnvGpuBindGroupEntry bge[2];
+        LnvGpuBindGroupDesc bgd;
+        LnvGpuTextureRegion reg;
+        unsigned char px[256u * 16u];
+
+        if (round == 1) {
+            LNV_REQUIRE(lnv_gpu_device_simulate_loss(dev) == LNV_OK);
+            LNV_REQUIRE(lnv_gpu_device_recover(dev) == LNV_OK);
+            LNV_CHECK_EQ_U64(lnv_gpu_device_generation(dev), 1u);
+        }
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        if (round == 1) {
+            uint32_t ly;
+            LNV_REQUIRE(lnv_gpu_buffer_update(dev, vb, 0u, k_verts, sizeof(k_verts)) == LNV_OK);
+            LNV_REQUIRE(lnv_gpu_buffer_update(dev, ib, 0u, k_idx, sizeof(k_idx)) == LNV_OK);
+            LNV_REQUIRE(lnv_gpu_buffer_update(dev, inst_b, 0u, k_inst, sizeof(k_inst)) == LNV_OK);
+            for (ly = 0u; ly < 3u; ++ly) {
+                memset(&reg, 0, sizeof(reg));
+                reg.layer = ly;
+                reg.width = 1u;
+                reg.height = 1u;
+                LNV_REQUIRE(lnv_gpu_texture_update(dev, arr, &reg, init[ly].data, 4u) == LNV_OK);
+            }
+        }
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+        memset(&ca, 0, sizeof(ca));
+        ca.texture = rt;
+        ca.load = LNV_GPU_LOAD_CLEAR;
+        ca.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
+        rp.color = &ca;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_set_pipeline(cmd, pipe);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb, 0u);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 1u, inst_b, 0u);
+        lnv_gpu_cmd_set_index_buffer(cmd, ib, 0u, LNV_GPU_INDEX_U16);
+        memset(bge, 0, sizeof(bge));
+        bge[0].binding = 1u;
+        bge[0].sampler = smp;
+        bge[1].binding = 2u;
+        bge[1].texture = arr;
+        bgd.entries = bge;
+        bgd.entry_count = 2u;
+        lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
+        /* Draw instance 1 (green, left) and instance 2 (blue, right) using base_vertex = 4. */
+        lnv_gpu_cmd_draw_indexed(cmd, 6u, 1u, 0u, 4, 1u);
+        lnv_gpu_cmd_draw_indexed(cmd, 6u, 1u, 0u, 4, 2u);
+        lnv_gpu_cmd_end_render_pass(cmd);
+
+        memset(&reg, 0, sizeof(reg));
+        reg.width = 16u;
+        reg.height = 16u;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, 256u);
+        LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+        LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb, 0u, px, sizeof(px)) == LNV_OK);
+        /* Left half (x=4, y=8): green from instance 1 */
+        LNV_CHECK_EQ_INT((int)px[8u * 256u + 4u * 4u + 0u], 0);
+        LNV_CHECK_EQ_INT((int)px[8u * 256u + 4u * 4u + 1u], 255);
+        LNV_CHECK_EQ_INT((int)px[8u * 256u + 4u * 4u + 2u], 0);
+        /* Right half (x=12, y=8): blue from instance 2 */
+        LNV_CHECK_EQ_INT((int)px[8u * 256u + 12u * 4u + 0u], 0);
+        LNV_CHECK_EQ_INT((int)px[8u * 256u + 12u * 4u + 1u], 0);
+        LNV_CHECK_EQ_INT((int)px[8u * 256u + 12u * 4u + 2u], 255);
+    }
+
+    lnv_gpu_buffer_destroy(dev, rb);
+    lnv_gpu_buffer_destroy(dev, inst_b);
+    lnv_gpu_buffer_destroy(dev, ib);
+    lnv_gpu_buffer_destroy(dev, vb);
+    lnv_gpu_sampler_destroy(dev, smp);
+    lnv_gpu_texture_destroy(dev, rt);
+    lnv_gpu_texture_destroy(dev, arr);
+    lnv_gpu_pipeline_destroy(dev, pipe);
+    lnv_gpu_shader_destroy(dev, fs);
+    lnv_gpu_shader_destroy(dev, vs);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(gpu_gles3) = {
     {"gpu.gles3.loader_version_and_limit_rejection", test_gles3_loader_rejection},
     {"gpu.gles3.device_and_caps", test_gles3_device_and_caps},
     {"gpu.gles3.buffer_upload_copy_readback", test_gles3_buffer_upload_copy_readback},
     {"gpu.gles3.texture_clear_upload_readback", test_gles3_texture_clear_upload_readback},
     {"gpu.gles3.array_cube_copy_and_sampler", test_gles3_array_cube_copy_and_sampler},
+    {"gpu.gles3.first_instance_base_vertex_and_recovery", test_gles3_first_instance_base_vertex_and_recovery},
 };
 LNV_TEST_SUITE_COUNT(gpu_gles3);

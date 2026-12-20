@@ -162,6 +162,13 @@ LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, v
     LNV_GL_LOAD_REQ(Flush, "glFlush");
     LNV_GL_LOAD_REQ(Finish, "glFinish");
     LNV_GL_LOAD_REQ(Viewport, "glViewport");
+    LNV_GL_LOAD_OPT(DepthRangef, "glDepthRangef");
+    LNV_GL_LOAD_OPT(DepthRange, "glDepthRange");
+    if (gl->DepthRangef == NULL && gl->DepthRange == NULL) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                "GLES3/GL33 loader: missing both glDepthRangef and glDepthRange");
+    }
+    LNV_GL_LOAD_REQ(PolygonOffset, "glPolygonOffset");
     LNV_GL_LOAD_REQ(Scissor, "glScissor");
     LNV_GL_LOAD_REQ(ColorMask, "glColorMask");
     LNV_GL_LOAD_REQ(DepthMask, "glDepthMask");
@@ -376,6 +383,9 @@ LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, v
         pr->has_cube_array = (pr->major > 3 || (pr->major == 3 && pr->minor >= 2)) ||
                              gles3_has_ext_(gl, num_exts, "GL_EXT_texture_cube_map_array");
         pr->has_bgra8 = gles3_has_ext_(gl, num_exts, "GL_EXT_texture_format_BGRA8888");
+        pr->has_bgra8_storage = pr->has_bgra8 &&
+                                (gles3_has_ext_(gl, num_exts, "GL_EXT_texture_storage") ||
+                                 gles3_has_ext_(gl, num_exts, "GL_APPLE_texture_format_BGRA8888"));
         pr->has_norm16 = gles3_has_ext_(gl, num_exts, "GL_EXT_texture_norm16");
         pr->has_color_buffer_float = (pr->major > 3 || (pr->major == 3 && pr->minor >= 2)) ||
                                      gles3_has_ext_(gl, num_exts, "GL_EXT_color_buffer_float");
@@ -404,6 +414,7 @@ LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, v
         }
         pr->has_cube_array = (pr->major >= 4) || gles3_has_ext_(gl, num_exts, "GL_ARB_texture_cube_map_array");
         pr->has_bgra8 = true;
+        pr->has_bgra8_storage = true;
         pr->has_norm16 = true;
         pr->has_color_buffer_float = true;
         pr->has_color_buffer_half_float = true;
