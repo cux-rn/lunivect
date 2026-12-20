@@ -922,6 +922,7 @@ static const LnvPropertyDesc lnv_meta_toast_props_[] = {
 static const LnvEventDesc lnv_meta_toast_events_[] = {
     { "onClick", LNV_ROUTING_BUBBLE },
     { "onClose", LNV_ROUTING_DIRECT },
+    { "onToastAction", LNV_ROUTING_BUBBLE },
 };
 const LnvWidgetClassDesc lnv_meta_widget_toast_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
@@ -929,7 +930,7 @@ const LnvWidgetClassDesc lnv_meta_widget_toast_ = {
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_toast_props_, 5u,
-    lnv_meta_toast_events_, 2u,
+    lnv_meta_toast_events_, 3u,
     LNV_STATE_HOVER | LNV_STATE_DISABLED,
     LNV_ROLE_TOAST,
     false,

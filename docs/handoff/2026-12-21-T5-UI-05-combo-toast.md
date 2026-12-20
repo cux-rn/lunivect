@@ -1,0 +1,68 @@
+# 2026-12-21 · `T5-UI-05` PR 2：`ComboBox` 与 `Toast` 补完交接
+
+- 分支：`neon/T5-UI-05-combo-toast`（基于 `#335` 分支 `b5ab1b260`）
+- 关联规范：`RFC-0023` §2.2、§2.3、§11（Revision 5，`2026-12-21` Claude 定案）
+- 关联已知问题：`KI-281`（更新为 `in progress`，`ComboBox`/`Toast` 已完成，仅余 `RichText` 无链接复制待 PR 3）、新增 `KI-284`（`TreeView.json` 与 `ListView.json` 共享属性 `itemExtent` 的 `min` 不一致导致注册顺序依赖）
+- 真实状态：`in progress`（本地 Windows `win-msvc-debug` / `win-clang-debug`、D3D11/D3D12 Golden、WSL `linux-gcc-release`、WSL `linux-clang-asan` 169/169 与 Vulkan Golden 已验证；Metal 参考图待本 PR 的 macOS CI 产物补齐；未在真实 Android/iOS/macOS 硬件测试）
+
+## 1. 变更摘要
+
+### 1.1 `include/lunivect/ui_pro.h`、`metadata/`、`src/ui/ui_registry.c`
+- 按 `RFC-0023` §11（`@stability experimental`）新增：
+  - `LNV_UI_EVENT_TOAST_ACTION = 270u`（通过 `metadata/ids.json` + `metadata/widgets/Toast.json` + `tools/metagen/metagen.py` 生成到 `ui_widgets.h`、`widget_tables.c`、`layout_schema_tables.c` 等生成物，并在 `ui_registry.c` 注册 `onToastAction`）；
+  - `LnvToastEventArgs { uint32_t size; uint32_t reason; uint64_t toast_id; }`（`onClose` 携带关闭原因 `0` 超时 / `1` 用户关闭 / `2` 点了操作按钮 / `3` API 关闭 / `4` 挤出；`onToastAction` 的 `reason` 为 `0`）。
+- 已重新运行 `python tools/metagen/metagen.py --out .` 与 `python tools/docs/api_reference.py --out docs/api/reference`。
+
+### 1.2 `src/ui/widgets/widget_combo_box.c`
+- 将原先空白的 `Panel` 弹出层替换为 `Panel` → 虚拟化 `ListView`（`itemExtent = 32dp`、`selectionMode = single`、无边框圆角行面板）与空态 `Text`（使用内置文案 `lnv_ui_get_builtin_str_(ui, LNV_UI_STR_COMBO_EMPTY)`）。
+- 内置 `LnvWcbFilterModel_` 适配器：无筛选时走 O(1) 恒等映射（零分配，支持万级/百万级 `LnvListModel`）；启用 `editable`/`filterable` 且有筛选词时按 ASCII 不区分大小写前缀过滤（模型扫描上限 262,144、结果上限 65,536）。
+- 行委托创建 `Panel` + `Text`，点击行提交映射后的源索引、关闭弹窗并归还焦点到 `ComboBox`；悬停/键盘高亮联动行样式，打开时仅在当前高亮行超出首屏才滚动；`Esc` 恢复打开前选中的索引。
+- 键盘：`Backspace` 通过共用 `lnv_te_prev_grapheme_crlf_` 删除筛选文本最后一个字形簇；`editable`/`filterable` 打开态下 `Space` 不误关闭弹出层；无选中且无筛选时按 `Down` 从 `0` 开始（兼容既有契约测试）。
+- 语义：展开态通过 `semantic_virtual_children`、`semantic_info`（`LNV_ROLE_LIST_ITEM`）、`semantic_focused_sub_id`（活动子项焦点）与 `semantic_action`（`CLICK`/`SELECT`）暴露下拉列表；`model` 模式下同步缓存 `value_text`。
+- 防御与注册顺序：`maxDropdownHeight` 过滤非有限数值与 `<= 0`；`lnv_ui_register_widget_combo_box` 在 `ListView` 未注册时按需先注册 `ListView`，避免 `LNV_WIDGETS_PRO` 先于 `EXTENDED` 注册时触发 `KI-284`（`TreeView.json` `itemExtent.min = 8.0` vs `ListView.json` `0.0`）。
+
+### 1.3 `src/ui/widgets/widget_toast.c`
+- 创建真实内部 `Button` 子节点（`action_btn` 仅在 `action_label` 非空时创建，`close_btn` 在 `dismissible` 为真时创建并挂 `Icon("close")` 与 `LNV_UI_STR_TOAST_DISMISS` 无障碍名称），通过 `lnv_uitree_attach_internal_` 挂载；实现 `lnv_wto_arrange_` 并于 `lnv_wto_measure_` 中调用 `lnv_widget_measure_child` 驱动 `Button` 完成文本排版（避免仅调 `arrange` 导致 `label_cache` 为空）。
+- 按堆分配 `LnvWtoBtnCtx_` 持有 `{ ui, host, toast_id, is_action }`，点击回调先快照上下文再派发 `LNV_UI_EVENT_TOAST_ACTION`，随后按句柄重查宿主并按 `toast_id` 查找再以 `reason = 2` 移除。
+- 宿主保持 `focusable: false`（`push` 不抢焦点）；`Tab` 可到达内部按钮，焦点在按钮内时按 `Esc` 以 `reason = 1` 关闭该条（含 `duration_ms = 0` 的常驻提示）。
+- 卡片本体点击关闭限定 `event->target.id == self->node.id`，避免冒泡阶段误吞操作按钮点击。
+- 完整渲染 `title_utf8`（600 字重）+ `message_utf8` + 操作按钮 + 关闭按钮（无标题且无操作按钮的单行 Toast 垂直居中关闭按钮；无内部按钮时才退回绘制静态关闭图标）；完整实现 `placement`（`topRight`/`topCenter`/`bottomRight`/`bottomCenter`）与 RTL 镜像。
+- `lnv_toast_host_push` 校验 `severity <= LNV_TOAST_ERROR` 与 `live_region` 合法枚举值；`CLOSE` 事件全部附带 `LnvToastEventArgs`（`0` 超时、`1` 用户关闭、`2` 点击操作按钮、`3` API 调用、`4` 挤出）。
+
+### 1.4 测试与 Golden
+- `tests/ui/widgets/test_widgets_pro.c`：新增 `ui.pro.combo_box_e2e_keyboard`、`ui.pro.combo_box_e2e_mouse`、`ui.pro.toast_e2e_keyboard`、`ui.pro.toast_e2e_mouse`（覆盖展开/滚动/点选/失焦收起/筛选与 `Backspace`/空态文案覆写/活动子项无障碍/10,000 行模型/重入销毁、`Tab`/`Esc` 关闭常驻 Toast、全部 5 种 `CLOSE` reason、`TOAST_ACTION` 顺序与销毁重入、`placement` 与 RTL 镜像、`severity`/`live_region` 校验）。
+- `tests/golden/golden_ui.c`：新增 `ui_combo_toast_{light,dark,rtl}_100`（展开的 `ComboBox` 下拉 + 带标题/消息/操作按钮/关闭按钮的 `Toast` 栈，Light/Dark/RTL 三模式），并同步更新因 `ComboBox` 文字垂直居中及 `Toast` 真实绘制标题/关闭按钮而变化的 `ui_widgets_pro_100` 与 `gallery_pro_{light,dark,rtl}_{100,125,200}`、`gallery_pro_dark_150`（16 张非 Pro Gallery 参考图保持 0 像素差异）。
+
+## 2. 验证结果（真实输出）
+
+- `win-msvc-debug`（`LNV_WARNINGS_AS_ERRORS=ON`）：`lnv_ui_tests` 168/168 通过；`golden.d3d11/d3d12.{ui_widgets_pro_100,ui_combo_toast_*}` 8/8 通过（0 差异）；`app.gallery.golden.d3d11` 26/26 通过（0 差异）。
+- `win-clang-debug`（`LNV_WARNINGS_AS_ERRORS=ON`）：`lnv_all_cpp_unity` 编译干净、`lnv_ui_tests` 168/168 通过（零警告）。
+- WSL `linux-gcc-release`（`LNV_WARNINGS_AS_ERRORS=ON`）：首轮 168/171 通过（唯一 3 项为预期待更新的 `golden.vulkan` / `shared.golden.vulkan` / `app.gallery.golden.vulkan` 的 `gallery_pro_*`）；更新 `ui_widgets_pro_100`、`ui_combo_toast_*` 与 10 张 `gallery_pro_*`（并经 diff 图人工核对仅 `ComboBox` 与 `Toast` 区域变化）后，`lnv_ui_tests` 168/168、`golden.vulkan` / `shared.golden.vulkan` 目标场景、`app.gallery.golden.vulkan` 26/26 全部 0 差异通过。
+- WSL `linux-clang-asan`（ASan + LSan + UBSan + `LNV_WARNINGS_AS_ERRORS=ON`）：`ctest -LE conformance` **169/169 通过**（含 amalgamation、Vulkan Golden、Gallery Golden、基准）。
+- `python tools/checks/check_repo.py`：除本机未安装锁定 `LNV_DXC` 导致的 9 项着色器生成器提示外全部通过。
+
+## 2. `RFC-0023` §2.2 / §2.3 / §11 逐项核对
+
+| 控件 | RFC 条目 | 状态 | 说明 |
+|---|---|---|---|
+| `ComboBox` | 属性 `selectedIndex`、`placeholder`、`editable`、`filterable`、`maxDropdownHeight`、`open` | 已实现 | `maxDropdownHeight` 增加非有限值回退 `280dp` |
+| `ComboBox` | `lnv_combo_box_set_model` / `set_items` 互斥绑定与解绑 | 已实现 | 切换数据源自动重建筛选索引并刷新弹出层 |
+| `ComboBox` | `lnv_combo_box_set_open` | 已实现 | 支持程序开关及 `LNV_PROP_OPEN` 双向同步 |
+| `ComboBox` | `Popup` + 虚拟化 `ListView` 弹出列表（点选、滚动、空态） | 已实现 | 含 `LNV_UI_STR_COMBO_EMPTY` 覆写与无边框高亮行 |
+| `ComboBox` | `editable`/`filterable` 前缀筛选与 `Backspace` 退格 | 已实现 | 打开态 `Space` 录入筛选词不关闭 |
+| `ComboBox` | 关闭态 `Space`/`Enter`/`Alt+Down` 展开；展开态上下/`Home`/`End`/`PageUp`/`PageDown`、`Esc` 恢复原值 | 已实现 | 已由 `combo_box_e2e_keyboard` 与既有测试验证 |
+| `ComboBox` | UIA `ExpandCollapseState_Expanded` 与活动子项焦点 | 已实现 | `semantic_virtual_children` / `semantic_info` / `semantic_focused_sub_id` / `semantic_action` |
+| `Toast` | 属性 `severity`、`durationMs`、`dismissible`、`placement`、`maxVisible` | 已实现 | `placement` 含 RTL 镜像；`severity` / `live_region` 入口校验 |
+| `Toast` | `LnvToastDesc`（`title_utf8`、`message_utf8`、`action_label`、`duration_ms`、`dismissible`、`live_region`） | 已实现 | 粗体标题与独立操作/关闭内部 `Button` 子节点均已渲染与布局 |
+| `Toast` | `lnv_toast_host_push` / `dismiss` / `clear` | 已实现 | `clear` 按既有重入测试语义静默清空不递归派发 `CLOSE` |
+| `Toast` | 悬停暂停倒计时、离开恢复 | 已实现 | 使用 `card_rect` 与当前 `placement`/RTL 计算一致 |
+| `Toast` | 超 `maxVisible` FIFO 淘汰（优先淘汰非 error） | 已实现 | 淘汰派发 `CLOSE(reason=4)` |
+| `Toast` | `LNV_UI_EVENT_TOAST_ACTION`（270u）与 `LnvToastEventArgs`（`reason` 0..4） | 已实现 | 先派发 `TOAST_ACTION` 再以 `reason=2` 移除 |
+| `Toast` | 宿主不抢焦点、`Tab` 到达按钮、焦点在按钮内时 `Esc` 关闭常驻提示 | 已实现 | `toast_e2e_keyboard` 覆盖 |
+| `Toast` | `lnv_ui_semantic_announce` 实时播报（`AUTO`/`OFF`/`POLITE`/`ASSERTIVE`） | 已实现 | 非法 `live_region` 返回 `LNV_ERR_INVALID_ARGUMENT` |
+
+## 3. 未完成项与后续跟进
+
+- `tests/golden/ref/metal/ui_combo_toast_{light,dark,rtl}_100.png`、`tests/golden/ref/metal/ui_widgets_pro_100.png` 与 10 张 `tests/golden/ref/metal/gallery_pro_*.png` 需在本 PR 的 macOS CI 跑出 `golden-macos-clang-debug` 制品后逐张核验补入。
+- `KI-284`：`metadata/widgets/TreeView.json` 的 `itemExtent.min`（当前 `8.0`）建议与 `ListView.json`（`0.0`）统一。
+- 未在真实 Android / iOS / macOS 硬件上测试。

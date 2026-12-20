@@ -7156,6 +7156,529 @@ static void test_pro_text_area_e2e_mouse(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* ==== ComboBox & Toast E2E Tests (T5-UI-05, RFC-0023 §2.2, §2.3 & §11) ======================= */
+
+static void ct_push_key_(LnvUi *ui, LnvKey key, LnvKeyMods mods, int64_t ts)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = ts;
+    ev.u.key.key = key;
+    ev.u.key.mods = mods;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+static void ct_push_text_(LnvUi *ui, const char *txt, int64_t ts)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = ts;
+    ev.u.text.text = txt;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+static void ct_push_ptr_(LnvUi *ui, LnvEventType t, LnvPointerButton btn, float x, float y,
+                         float wy, int64_t ts)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = t;
+    ev.timestamp_ns = ts;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.button = btn;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    ev.u.pointer.wheel_y = wy;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+static LnvRect ct_abs_bounds_(const LnvUi *ui, LnvNode node)
+{
+    return lnv_node_window_bounds(ui, node);
+}
+
+typedef struct CtSeqLog_ {
+    LnvUi *ui;
+    LnvNode host;
+    uint32_t events[16];
+    uint32_t reasons[16];
+    uint64_t ids[16];
+    uint32_t count;
+    bool destroy_on_action;
+} CtSeqLog_;
+
+static void ct_on_toast_action_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    CtSeqLog_ *log = (CtSeqLog_ *)user;
+    const LnvToastEventArgs *a = (const LnvToastEventArgs *)ev->args;
+    LNV_CHECK(a != NULL && a->size >= sizeof(LnvToastEventArgs));
+    if (log->count < 16u) {
+        log->events[log->count] = LNV_UI_EVENT_TOAST_ACTION;
+        log->reasons[log->count] = a ? a->reason : 99u;
+        log->ids[log->count] = a ? a->toast_id : 0u;
+        log->count++;
+    }
+    if (log->destroy_on_action) {
+        (void)lnv_node_destroy(ui, log->host);
+    }
+}
+
+static void ct_on_toast_close_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    CtSeqLog_ *log = (CtSeqLog_ *)user;
+    const LnvToastEventArgs *a = (const LnvToastEventArgs *)ev->args;
+    LNV_UNUSED(ui);
+    LNV_CHECK(a != NULL && a->size >= sizeof(LnvToastEventArgs));
+    if (log->count < 16u) {
+        log->events[log->count] = LNV_UI_EVENT_CLOSE;
+        log->reasons[log->count] = a ? a->reason : 99u;
+        log->ids[log->count] = a ? a->toast_id : 0u;
+        log->count++;
+    }
+}
+
+typedef struct CtSelCtx_ {
+    LnvUi *ui;
+    LnvNode cb;
+    uint32_t fires;
+    bool destroy_cb;
+} CtSelCtx_;
+
+static void ct_on_sel_change_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    CtSelCtx_ *c = (CtSelCtx_ *)user;
+    LNV_UNUSED(ev);
+    c->fires++;
+    if (c->destroy_cb) {
+        (void)lnv_node_destroy(ui, c->cb);
+    }
+}
+
+static LnvResult ct_big_format_(void *user, const LnvListModel *m, uint32_t index, LnvStrBuf *out)
+{
+    char tmp[32];
+    LNV_UNUSED(user);
+    LNV_UNUSED(m);
+    (void)snprintf(tmp, sizeof(tmp), "Row %u", (unsigned)index);
+    return lnv_strbuf_append_cstr(out, tmp);
+}
+
+static void test_pro_combo_box_e2e_keyboard(void)
+{
+    ProFx_ f;
+    LnvNode cb = {0u};
+    const char *items[8] = {"Alpha", "Beta", "Gamma", "Green Tea", "Green Apple", "Delta", "Epsilon", "Zeta"};
+    LnvSemanticId sub_ids[16];
+    uint32_t sub_count = 0u;
+    LnvSemanticInfo info;
+    LnvSemanticId focused_sem;
+    LnvValue lv;
+    int64_t ts = 1000000LL;
+    CbTestModel_ big_model;
+    LnvUiStringEntry ovr[1];
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cb, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    /* Non-finite maxDropdownHeight must fall back safely. */
+    memset(&lv, 0, sizeof(lv));
+    lv.type = LNV_VALUE_LENGTH;
+    lv.u.length = lnv_length_dp((float)NAN);
+    (void)lnv_node_set(f.ui, cb, LNV_PROP_MAX_DROPDOWN_HEIGHT, &lv);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+    LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, items, 8u));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ts);
+
+    /* Keyboard focus & open via Alt+Down. */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, cb, LNV_FOCUS_TAB));
+    ct_push_key_(f.ui, LNV_KEY_DOWN, LNV_MOD_ALT, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(lnv_node_get_bool(f.ui, cb, LNV_PROP_OPEN));
+
+    /* Active-descendant & virtual children semantics exposed when open. */
+    sub_count = lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(cb), sub_ids, 16u);
+    LNV_CHECK(sub_count == 8u);
+    focused_sem = lnv_ui_semantic_focused(f.ui);
+    LNV_CHECK(focused_sem.node.id == cb.id && focused_sem.sub_id == 1u);
+
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, sub_ids[2], &info));
+    LNV_CHECK(info.base.role == LNV_ROLE_LIST_ITEM);
+    LNV_CHECK(info.base.name != NULL && strcmp(info.base.name, "Gamma") == 0);
+
+    /* Navigate Home / Down / PageDown / End / PageUp / Up / Enter. */
+    ct_push_key_(f.ui, LNV_KEY_END, 0u, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX) == 7);
+    LNV_CHECK(lnv_ui_semantic_focused(f.ui).sub_id == 8u);
+
+    ct_push_key_(f.ui, LNV_KEY_HOME, 0u, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX) == 0);
+
+    ct_push_key_(f.ui, LNV_KEY_PAGEDOWN, 0u, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX) == 5);
+
+    ct_push_key_(f.ui, LNV_KEY_PAGEUP, 0u, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX) == 0);
+
+    ct_push_key_(f.ui, LNV_KEY_DOWN, 0u, ++ts);
+    ct_push_key_(f.ui, LNV_KEY_RETURN, 0u, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(!lnv_node_get_bool(f.ui, cb, LNV_PROP_OPEN));
+    LNV_CHECK(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX) == 1);
+
+    /* Semantic select selects item and closes popup. */
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(cb), LNV_SEM_ACTION_EXPAND, NULL));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(cb, 3u), LNV_SEM_ACTION_SELECT, NULL));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(!lnv_node_get_bool(f.ui, cb, LNV_PROP_OPEN));
+    LNV_CHECK(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX) == 2);
+
+    /* Filterable mode: Space stays inside filter text, Backspace narrows/widens, empty state uses override. */
+    ovr[0].id = LNV_UI_STR_COMBO_EMPTY;
+    ovr[0].utf8 = "Nothing matched";
+    LNV_CHECK_OK(lnv_ui_set_string_overrides(f.ui, ovr, 1u));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_FILTERABLE, true));
+    LNV_CHECK_OK(lnv_combo_box_set_open(f.ui, cb, true));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    ct_push_text_(f.ui, "green ", ++ts);
+    ct_push_key_(f.ui, LNV_KEY_SPACE, 0u, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(lnv_node_get_bool(f.ui, cb, LNV_PROP_OPEN));
+    sub_count = lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(cb), sub_ids, 16u);
+    LNV_CHECK(sub_count == 2u); /* "Green Tea", "Green Apple" */
+
+    /* Down moves inside filtered list to "Green Apple" (source index 4). */
+    ct_push_key_(f.ui, LNV_KEY_DOWN, 0u, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX) == 4);
+
+    /* Filter to zero matches -> shows empty-state Text with overridden string. */
+    ct_push_text_(f.ui, "zzz", ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    sub_count = lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(cb), sub_ids, 16u);
+    LNV_CHECK(sub_count == 0u);
+    LNV_REQUIRE(f.ui->popups.count >= 1u);
+    {
+        const LnvUiPopupEntry_ *pe = (const LnvUiPopupEntry_ *)f.ui->popups.data + (f.ui->popups.count - 1u);
+        const LnvUiNode_ *pn = lnv_ui_get_node_(f.ui, pe->content);
+        const LnvUiNode_ *ch = pn ? lnv_ui_get_node_(f.ui, pn->first_child) : NULL;
+        LNV_REQUIRE(ch != NULL && ch->widget_id == LNV_WIDGET_TEXT);
+        LNV_CHECK(strcmp(lnv_node_get_string(f.ui, ch->self_handle, LNV_PROP_TEXT, NULL), "Nothing matched") == 0);
+    }
+
+    /* Backspace 3 times removes "zzz", restoring 2 "green " matches! */
+    ct_push_key_(f.ui, LNV_KEY_BACKSPACE, 0u, ++ts);
+    ct_push_key_(f.ui, LNV_KEY_BACKSPACE, 0u, ++ts);
+    ct_push_key_(f.ui, LNV_KEY_BACKSPACE, 0u, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    sub_count = lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(cb), sub_ids, 16u);
+    LNV_CHECK(sub_count == 2u);
+
+    /* 10,000-row LnvListModel uses O(1) identity adapter cleanly. */
+    LNV_CHECK_OK(lnv_combo_box_set_open(f.ui, cb, false));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_FILTERABLE, false));
+    /* Clear filter by backspacing remaining "green ". */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_FILTERABLE, true));
+    for (uint32_t k = 0u; k < 6u; ++k) ct_push_key_(f.ui, LNV_KEY_BACKSPACE, 0u, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    big_model.base.vtbl = &k_cb_model_vtbl_;
+    big_model.count = 10000u;
+    LNV_CHECK_OK(lnv_combo_box_set_model(f.ui, cb, &big_model.base, ct_big_format_, NULL));
+    LNV_CHECK_OK(lnv_combo_box_set_open(f.ui, cb, true));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    ct_push_key_(f.ui, LNV_KEY_END, 0u, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX) == 9999);
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(cb), &info));
+    LNV_CHECK(info.base.value_text != NULL && strcmp(info.base.value_text, "Row 9999") == 0);
+
+    /* Re-entrant destroy inside onSelectionChange must stay ASan-clean. */
+    {
+        CtSelCtx_ sc;
+        sc.ui = f.ui;
+        sc.cb = cb;
+        sc.fires = 0u;
+        sc.destroy_cb = true;
+        LNV_CHECK_OK(lnv_node_on(f.ui, cb, LNV_UI_EVENT_SELECTION_CHANGE, 0u, ct_on_sel_change_, &sc, NULL));
+        ct_push_key_(f.ui, LNV_KEY_HOME, 0u, ++ts);
+        pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+        LNV_CHECK(sc.fires == 1u);
+        LNV_CHECK(!lnv_node_is_valid(f.ui, cb));
+    }
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_pro_combo_box_e2e_mouse(void)
+{
+    ProFx_ f;
+    LnvNode cb = {0u};
+    const char *items[12] = {
+        "Item 0", "Item 1", "Item 2", "Item 3", "Item 4", "Item 5",
+        "Item 6", "Item 7", "Item 8", "Item 9", "Item 10", "Item 11"
+    };
+    LnvRect cbb;
+    int64_t ts = 2000000LL;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cb, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cb, LNV_PROP_MAX_DROPDOWN_HEIGHT, lnv_length_dp(138.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+    LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, items, 12u));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ts);
+    cbb = ct_abs_bounds_(f.ui, cb);
+
+    /* Click ComboBox to open dropdown popup backed by ListView. */
+    ct_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, cbb.x + 40.0f, cbb.y + 16.0f, 0.0f, ++ts);
+    ct_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_LEFT, cbb.x + 40.0f, cbb.y + 16.0f, 0.0f, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(lnv_node_get_bool(f.ui, cb, LNV_PROP_OPEN));
+    LNV_REQUIRE(f.ui->popups.count >= 1u);
+
+    {
+        const LnvUiPopupEntry_ *pe = (const LnvUiPopupEntry_ *)f.ui->popups.data + (f.ui->popups.count - 1u);
+        const LnvUiNode_ *pn = lnv_ui_get_node_(f.ui, pe->content);
+        const LnvUiNode_ *lv = pn ? lnv_ui_get_node_(f.ui, pn->first_child) : NULL;
+        LnvRect lb;
+        LNV_REQUIRE(lv != NULL && lv->widget_id == LNV_WIDGET_LIST_VIEW);
+        LNV_CHECK(lv->child_count >= 3u);
+        lb = ct_abs_bounds_(f.ui, lv->self_handle);
+
+        /* Hover and click row 2 ("Item 2", ~y = lb.y + 2 * 32 + 16). */
+        ct_push_ptr_(f.ui, LNV_EVENT_POINTER_MOVE, 0u, lb.x + 50.0f, lb.y + 80.0f, 0.0f, ++ts);
+        ct_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, lb.x + 50.0f, lb.y + 80.0f, 0.0f, ++ts);
+        ct_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_LEFT, lb.x + 50.0f, lb.y + 80.0f, 0.0f, ++ts);
+        pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+        LNV_CHECK(!lnv_node_get_bool(f.ui, cb, LNV_PROP_OPEN));
+        LNV_CHECK(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX) == 2);
+        LNV_CHECK(lnv_ui_focused(f.ui).id == cb.id);
+    }
+
+    /* Reopen and wheel-scroll inside ListView dropdown, then click outside to light-dismiss. */
+    ct_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, cbb.x + 40.0f, cbb.y + 16.0f, 0.0f, ++ts);
+    ct_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_LEFT, cbb.x + 40.0f, cbb.y + 16.0f, 0.0f, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(lnv_node_get_bool(f.ui, cb, LNV_PROP_OPEN));
+    {
+        const LnvUiPopupEntry_ *pe = (const LnvUiPopupEntry_ *)f.ui->popups.data + (f.ui->popups.count - 1u);
+        const LnvUiNode_ *pn = lnv_ui_get_node_(f.ui, pe->content);
+        const LnvUiNode_ *lv = pn ? lnv_ui_get_node_(f.ui, pn->first_child) : NULL;
+        LnvRect lb;
+        LNV_REQUIRE(lv != NULL);
+        lb = ct_abs_bounds_(f.ui, lv->self_handle);
+        ct_push_ptr_(f.ui, LNV_EVENT_POINTER_WHEEL, 0u, lb.x + 50.0f, lb.y + 40.0f, -4.0f, ++ts);
+        pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+        LNV_CHECK(lnv_node_get_bool(f.ui, cb, LNV_PROP_OPEN));
+        /* Click outside popup -> light-dismiss closes without changing selection. */
+        ct_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, 550.0f, 350.0f, 0.0f, ++ts);
+        ct_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_LEFT, 550.0f, 350.0f, 0.0f, ++ts);
+        pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+        LNV_CHECK(!lnv_node_get_bool(f.ui, cb, LNV_PROP_OPEN));
+        LNV_CHECK(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX) == 2);
+    }
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_pro_toast_e2e_keyboard(void)
+{
+    ProFx_ f;
+    LnvNode col = {0u}, tf = {0u}, toast = {0u};
+    CtSeqLog_ log;
+    LnvToastDesc d;
+    uint64_t id1 = 0u, id2 = 0u, id3 = 0u, id4 = 0u, id5 = 0u;
+    int64_t ts = 3000000LL;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, col));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, col, tf));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TOAST, &toast) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, toast, LNV_PROP_MAX_VISIBLE, 2));
+    LNV_CHECK_OK(lnv_node_append(f.ui, col, toast));
+
+    memset(&log, 0, sizeof(log));
+    log.ui = f.ui;
+    log.host = toast;
+    LNV_CHECK_OK(lnv_node_on(f.ui, toast, LNV_UI_EVENT_TOAST_ACTION, 0u, ct_on_toast_action_, &log, NULL));
+    LNV_CHECK_OK(lnv_node_on(f.ui, toast, LNV_UI_EVENT_CLOSE, 0u, ct_on_toast_close_, &log, NULL));
+
+    /* Invalid severity and live_region must fail cleanly. */
+    d = lnv_toast_desc_default();
+    d.message_utf8 = "bad";
+    d.severity = 99u;
+    LNV_CHECK(lnv_toast_host_push(f.ui, toast, &d, NULL) == LNV_ERR_INVALID_ARGUMENT);
+    d = lnv_toast_desc_default();
+    d.message_utf8 = "bad";
+    d.live_region = 42u;
+    LNV_CHECK(lnv_toast_host_push(f.ui, toast, &d, NULL) == LNV_ERR_INVALID_ARGUMENT);
+
+    /* Focus TextField and confirm pushing persistent Toast never steals focus. */
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ts);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_TAB));
+    d = lnv_toast_desc_default();
+    d.title_utf8 = "Saved";
+    d.message_utf8 = "Document saved.";
+    d.action_label = "Undo";
+    d.duration_ms = 0u;
+    d.dismissible = true;
+    LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &id1));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(lnv_ui_focused(f.ui).id == tf.id);
+
+    /* Tab moves focus into internal action Button; Esc dismisses persistent toast with reason=1. */
+    ct_push_key_(f.ui, LNV_KEY_TAB, 0u, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(lnv_ui_focused(f.ui).id != tf.id && lnv_ui_focused(f.ui).id != toast.id);
+    ct_push_key_(f.ui, LNV_KEY_ESCAPE, 0u, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(log.count == 1u && log.events[0] == LNV_UI_EVENT_CLOSE &&
+              log.reasons[0] == 1u && log.ids[0] == id1);
+
+    /* Push another persistent toast, Tab into action Button, Enter fires TOAST_ACTION then CLOSE(reason=2). */
+    log.count = 0u;
+    LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &id2));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_TAB));
+    ct_push_key_(f.ui, LNV_KEY_TAB, 0u, ++ts);
+    ct_push_key_(f.ui, LNV_KEY_RETURN, 0u, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(log.count == 2u);
+    LNV_CHECK(log.events[0] == LNV_UI_EVENT_TOAST_ACTION && log.ids[0] == id2);
+    LNV_CHECK(log.events[1] == LNV_UI_EVENT_CLOSE && log.reasons[1] == 2u && log.ids[1] == id2);
+
+    /* Verify API dismiss (reason=3) and eviction (reason=4) and timeout (reason=0). */
+    log.count = 0u;
+    d.action_label = NULL;
+    d.duration_ms = 0u;
+    LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &id3));
+    LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &id4));
+    LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &id5)); /* evicts id3 -> reason 4 */
+    LNV_CHECK_OK(lnv_toast_host_dismiss(f.ui, toast, id4));    /* API dismiss -> reason 3 */
+    LNV_CHECK(log.count == 2u);
+    LNV_CHECK(log.events[0] == LNV_UI_EVENT_CLOSE && log.reasons[0] == 4u && log.ids[0] == id3);
+    LNV_CHECK(log.events[1] == LNV_UI_EVENT_CLOSE && log.reasons[1] == 3u && log.ids[1] == id4);
+    LNV_CHECK_OK(lnv_toast_host_dismiss(f.ui, toast, id5));
+
+    /* Timeout -> reason 0. */
+    log.count = 0u;
+    d.duration_ms = 1u;
+    LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &id1));
+    lnv_sleep_ns(20LL * LNV_NS_PER_MS);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, lnv_time_now_ns() + 500000000LL);
+    LNV_CHECK(log.count == 1u && log.events[0] == LNV_UI_EVENT_CLOSE &&
+              log.reasons[0] == 0u && log.ids[0] == id1);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_pro_toast_e2e_mouse(void)
+{
+    ProFx_ f;
+    LnvNode toast = {0u};
+    CtSeqLog_ log;
+    LnvToastDesc d;
+    uint64_t id1 = 0u;
+    LnvRect close_r_tr, close_r_bc, close_r_rtl, act_r;
+    int64_t ts = 4000000LL;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TOAST, &toast) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, toast, LNV_PROP_WIDTH, lnv_length_dp(600.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, toast, LNV_PROP_HEIGHT, lnv_length_dp(400.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, toast));
+
+    memset(&log, 0, sizeof(log));
+    log.ui = f.ui;
+    log.host = toast;
+    LNV_CHECK_OK(lnv_node_on(f.ui, toast, LNV_UI_EVENT_TOAST_ACTION, 0u, ct_on_toast_action_, &log, NULL));
+    LNV_CHECK_OK(lnv_node_on(f.ui, toast, LNV_UI_EVENT_CLOSE, 0u, ct_on_toast_close_, &log, NULL));
+
+    d = lnv_toast_desc_default();
+    d.title_utf8 = "Update";
+    d.message_utf8 = "Version ready.";
+    d.action_label = "Restart";
+    d.duration_ms = 0u;
+    d.dismissible = true;
+    LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &id1));
+
+    /* Placement moves internal buttons across topRight / bottomCenter / RTL topLeft. */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_PLACEMENT, 0u)); /* topRight */
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    {
+        const LnvUiNode_ *tn = lnv_ui_get_node_(f.ui, toast);
+        const LnvUiNode_ *b0 = tn ? lnv_ui_get_node_(f.ui, tn->first_child) : NULL; /* action_btn */
+        const LnvUiNode_ *b1 = b0 ? lnv_ui_get_node_(f.ui, b0->next_sibling) : NULL; /* close_btn */
+        LNV_REQUIRE(b0 != NULL && b1 != NULL);
+        act_r = ct_abs_bounds_(f.ui, b0->self_handle);
+        close_r_tr = ct_abs_bounds_(f.ui, b1->self_handle);
+    }
+
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_PLACEMENT, 3u)); /* bottomCenter */
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    {
+        const LnvUiNode_ *tn = lnv_ui_get_node_(f.ui, toast);
+        const LnvUiNode_ *b0 = tn ? lnv_ui_get_node_(f.ui, tn->first_child) : NULL;
+        const LnvUiNode_ *b1 = b0 ? lnv_ui_get_node_(f.ui, b0->next_sibling) : NULL;
+        LNV_REQUIRE(b0 != NULL && b1 != NULL);
+        close_r_bc = ct_abs_bounds_(f.ui, b1->self_handle);
+        LNV_CHECK(close_r_bc.y > close_r_tr.y + 100.0f);
+        LNV_CHECK(close_r_bc.x < close_r_tr.x - 50.0f);
+    }
+
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_PLACEMENT, 0u));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_DIRECTION, 2u)); /* RTL mirrors to topLeft */
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    {
+        const LnvUiNode_ *tn = lnv_ui_get_node_(f.ui, toast);
+        const LnvUiNode_ *b0 = tn ? lnv_ui_get_node_(f.ui, tn->first_child) : NULL;
+        const LnvUiNode_ *b1 = b0 ? lnv_ui_get_node_(f.ui, b0->next_sibling) : NULL;
+        LNV_REQUIRE(b1 != NULL);
+        close_r_rtl = ct_abs_bounds_(f.ui, b1->self_handle);
+        LNV_CHECK(close_r_rtl.x < 100.0f && close_r_tr.x > 400.0f);
+    }
+
+    /* Switch back to LTR topRight and click close_btn directly -> CLOSE(reason=1). */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, toast, LNV_PROP_DIRECTION, 1u));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    ct_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT,
+                 close_r_tr.x + close_r_tr.w * 0.5f, close_r_tr.y + close_r_tr.h * 0.5f, 0.0f, ++ts);
+    ct_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_LEFT,
+                 close_r_tr.x + close_r_tr.w * 0.5f, close_r_tr.y + close_r_tr.h * 0.5f, 0.0f, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(log.count == 1u && log.events[0] == LNV_UI_EVENT_CLOSE &&
+              log.reasons[0] == 1u && log.ids[0] == id1);
+
+    /* Click action_btn directly -> TOAST_ACTION then CLOSE(reason=2), even when action destroys host. */
+    log.count = 0u;
+    log.destroy_on_action = true;
+    LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &id1));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    ct_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT,
+                 act_r.x + act_r.w * 0.5f, act_r.y + act_r.h * 0.5f, 0.0f, ++ts);
+    ct_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_LEFT,
+                 act_r.x + act_r.w * 0.5f, act_r.y + act_r.h * 0.5f, 0.0f, ++ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ++ts);
+    LNV_CHECK(log.count == 1u && log.events[0] == LNV_UI_EVENT_TOAST_ACTION && log.ids[0] == id1);
+    LNV_CHECK(!lnv_node_is_valid(f.ui, toast));
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -7201,5 +7724,9 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.prE_property_grid_reentrancy_and_no_shrink", test_pro_prE_property_grid_reentrancy_and_no_shrink},
     {"ui.pro.text_area_e2e_keyboard", test_pro_text_area_e2e_keyboard},
     {"ui.pro.text_area_e2e_mouse", test_pro_text_area_e2e_mouse},
+    {"ui.pro.combo_box_e2e_keyboard", test_pro_combo_box_e2e_keyboard},
+    {"ui.pro.combo_box_e2e_mouse", test_pro_combo_box_e2e_mouse},
+    {"ui.pro.toast_e2e_keyboard", test_pro_toast_e2e_keyboard},
+    {"ui.pro.toast_e2e_mouse", test_pro_toast_e2e_mouse},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

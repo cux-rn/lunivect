@@ -21,7 +21,8 @@ Non-intrusive timed notification host and toast stack with severity styling and 
 | Name | Macro | Routing | Description |
 |---|---|---|---|
 | `onClick` | `LNV_UI_EVENT_CLICK` | `bubble` | Raised when a toast action or dismiss control is activated. |
-| `onClose` | `LNV_UI_EVENT_CLOSE` | `direct` | Raised when a toast item is dismissed or expires. |
+| `onClose` | `LNV_UI_EVENT_CLOSE` | `direct` | Raised when a toast item is dismissed, evicted, or expires (reason: 0=timeout, 1=user, 2=action, 3=api, 4=evicted). |
+| `onToastAction` | `LNV_UI_EVENT_TOAST_ACTION` | `bubble` | Raised when a toast action button is clicked, before the toast closes with reason 2. |
 
 ## States
 

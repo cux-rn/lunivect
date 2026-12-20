@@ -869,7 +869,8 @@
       ],
       "events": [
         "onClick",
-        "onClose"
+        "onClose",
+        "onToastAction"
       ],
       "states": [
         "hover",
