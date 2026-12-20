@@ -205,7 +205,8 @@
     "onActivePanelChange": 267,
     "onLayoutChange": 268,
     "onPanelClose": 269,
-    "onToastAction": 270
+    "onToastAction": 270,
+    "onColumnStateChange": 271
   },
   "custom_states": {}
 }
