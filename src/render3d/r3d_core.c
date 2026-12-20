@@ -584,6 +584,7 @@ LnvResult lnv_r3d_create(LnvGpuDevice *device, const LnvR3dDesc *desc, LnvRender
     lnv_vec_init(&r3d->post_pipes, a, sizeof(LnvR3dPostPipeEntry_), LNV_ALIGNOF(LnvR3dPostPipeEntry_));
     lnv_vec_init(&r3d->frame.items, a, sizeof(LnvR3dDrawItem_), LNV_ALIGNOF(LnvR3dDrawItem_));
     lnv_vec_init(&r3d->frame.instances, a, sizeof(LnvR3dInstanceGpu_), LNV_ALIGNOF(LnvR3dInstanceGpu_));
+    lnv_vec_init(&r3d->frame.inst_meta, a, sizeof(LnvR3dInstMeta_), LNV_ALIGNOF(LnvR3dInstMeta_));
     lnv_vec_init(&r3d->frame.order, a, sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
     lnv_vec_init(&r3d->frame.skin_draws, a, sizeof(LnvR3dSkinDraw_), LNV_ALIGNOF(LnvR3dSkinDraw_));
     lnv_vec_init(&r3d->frame.skin_joints, a, sizeof(float), LNV_ALIGNOF(float));
@@ -607,6 +608,8 @@ LnvResult lnv_r3d_create(LnvGpuDevice *device, const LnvR3dDesc *desc, LnvRender
     r = lnv_vec_reserve(&r3d->frame.items, 256u);
     if (r != LNV_OK) goto fail;
     r = lnv_vec_reserve(&r3d->frame.instances, 256u);
+    if (r != LNV_OK) goto fail;
+    r = lnv_vec_reserve(&r3d->frame.inst_meta, 256u);
     if (r != LNV_OK) goto fail;
     r = lnv_vec_reserve(&r3d->frame.order, 256u);
     if (r != LNV_OK) goto fail;
@@ -681,6 +684,7 @@ void lnv_r3d_destroy(LnvRender3D *r3d)
     lnv_vec_destroy(&r3d->post_pipes);
     lnv_vec_destroy(&r3d->frame.items);
     lnv_vec_destroy(&r3d->frame.instances);
+    lnv_vec_destroy(&r3d->frame.inst_meta);
     lnv_vec_destroy(&r3d->frame.order);
     lnv_vec_destroy(&r3d->frame.skin_draws);
     lnv_vec_destroy(&r3d->frame.skin_joints);

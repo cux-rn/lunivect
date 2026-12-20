@@ -198,6 +198,16 @@ static void test_host_basics(void)
     LNV_CHECK_OK(lnv_platform_window_set_text_input(w, true, lnv_rect(10, 20, 2, 16)));
     LNV_CHECK(f.host.text_input && f.host.caret.x == 10.0f && f.host.caret.h == 16.0f);
 
+    {
+        LnvNativeSurface ds;
+        memset(&ds, 0xAA, sizeof(ds));
+        LNV_CHECK_EQ_INT(lnv_platform_native_display(NULL, &ds), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_native_display(f.p, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_native_display(f.p, &ds), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_INT((int)ds.kind, (int)LNV_NATIVE_SURFACE_NONE);
+        LNV_CHECK(ds.display == NULL && ds.window == NULL && ds.window_id == 0u && ds.layer == NULL);
+    }
+
     lnv_platform_window_destroy(w);
     hfx_destroy(&f);
 
@@ -3486,6 +3496,204 @@ static void test_host_clipboard_image_bmp(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+typedef struct PrDFixCtx_ {
+    LnvPlatform *p;
+    LnvPlatformWindow *win;
+    bool push_in_enable;
+    bool fail_enable;
+    bool destroy_in_cursor;
+    bool fail_cursor;
+    bool saw_deferred_native_err;
+    bool saw_deferred_max_false;
+    bool saw_deferred_top_false;
+    bool saw_deferred_disp_zero;
+    bool saw_deferred_dlg_err;
+    int ime_stops;
+    uint32_t set_data_calls;
+    const char *last_mime;
+} PrDFixCtx_;
+
+static LnvResult prd_set_text_input_(void *user, uint32_t wid, bool enabled, LnvRect caret)
+{
+    PrDFixCtx_ *c = (PrDFixCtx_ *)user;
+    LNV_UNUSED(caret);
+    if (enabled && c->fail_enable) return LNV_ERR_IO;
+    if (enabled && c->push_in_enable) {
+        LnvEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_EDITING;
+        ev.window_id = wid;
+        ev.u.text.text = "preedit";
+        (void)lnv_platform_push_event(c->p, &ev);
+    }
+    if (!enabled) c->ime_stops++;
+    return LNV_OK;
+}
+
+static LnvResult prd_set_cursor_(void *user, uint32_t wid, LnvSystemCursor cursor)
+{
+    PrDFixCtx_ *c = (PrDFixCtx_ *)user;
+    LNV_UNUSED(wid);
+    LNV_UNUSED(cursor);
+    if (c->fail_cursor) return LNV_ERR_IO;
+    if (c->destroy_in_cursor && c->win != NULL) {
+        LnvNativeSurface surf;
+        LnvFileDialogDesc fd;
+        memset(&fd, 0, sizeof(fd));
+        fd.size = sizeof(fd);
+        lnv_platform_window_destroy(c->win);
+        c->saw_deferred_native_err = (lnv_platform_window_native_surface(c->win, &surf) != LNV_OK);
+        c->saw_deferred_max_false = !lnv_platform_window_is_maximized(c->win);
+        c->saw_deferred_top_false = !lnv_platform_window_is_always_on_top(c->win);
+        c->saw_deferred_disp_zero = (lnv_platform_window_display_id(c->win) == 0u);
+        fd.parent = c->win;
+        c->saw_deferred_dlg_err = (lnv_platform_show_file_dialog(c->p, &fd) == LNV_ERR_PRECONDITION);
+        c->win = NULL;
+    }
+    return LNV_OK;
+}
+
+static LnvResult prd_set_clip_data_(void *user, const LnvClipboardItem *items, uint32_t count)
+{
+    PrDFixCtx_ *c = (PrDFixCtx_ *)user;
+    c->set_data_calls = count;
+    if (count > 0u) c->last_mime = items[0].mime_type;
+    return LNV_OK;
+}
+
+static void test_host_batch3_prD_fixes(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs = lnv_platform_host_services_init();
+    PrDFixCtx_ fx;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc wd;
+    LnvEvent got;
+
+    memset(&fx, 0, sizeof(fx));
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    hs.user = &fx;
+    hs.set_text_input = prd_set_text_input_;
+    hs.set_cursor = prd_set_cursor_;
+    hs.set_clipboard_data = prd_set_clip_data_;
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    fx.p = p;
+
+    /* 35#1: invalid host_scale rejected. */
+    wd = lnv_platform_window_desc_default();
+    wd.width = 100; wd.height = 100;
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)(uintptr_t)0x1234u;
+    wd.host_scale = INFINITY;
+    LNV_CHECK_EQ_INT(lnv_platform_window_create(p, &wd, &w), LNV_ERR_INVALID_ARGUMENT);
+    wd.host_scale = 20.0f;
+    LNV_CHECK_EQ_INT(lnv_platform_window_create(p, &wd, &w), LNV_ERR_INVALID_ARGUMENT);
+    wd.host_scale = 2.0f;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    fx.win = w;
+
+    /* 35#3: synchronous IME event pushed inside set_text_input(true) callback is kept; failure rolls back. */
+    fx.fail_enable = true;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_text_input(w, true, lnv_rect(0, 0, 10, 20)), LNV_ERR_IO);
+    LNV_CHECK(!w->text_input_active);
+    fx.fail_enable = false;
+    fx.push_in_enable = true;
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(w, true, lnv_rect(0, 0, 10, 20)));
+    fx.push_in_enable = false;
+    memset(&got, 0, sizeof(got));
+    LNV_CHECK(lnv_platform_poll_event(p, &got));
+    LNV_CHECK_EQ_INT(got.type, LNV_EVENT_TEXT_EDITING);
+
+    /* 35#9: failed set_cursor must not overwrite w->cursor. */
+    w->cursor = LNV_CURSOR_DEFAULT;
+    fx.fail_cursor = true;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_cursor(w, LNV_CURSOR_TEXT), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(w->cursor, LNV_CURSOR_DEFAULT);
+    fx.fail_cursor = false;
+
+    /* 35#6: plain-text alias merge when identical, reject when differing. */
+    {
+        LnvClipboardItem same[2];
+        LnvClipboardItem diff[2];
+        same[0].mime_type = "text/plain"; same[0].data = (const uint8_t *)"hello"; same[0].size = 5u;
+        same[1].mime_type = "text/plain;charset=utf-8"; same[1].data = (const uint8_t *)"hello"; same[1].size = 5u;
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, same, 2u));
+        LNV_CHECK_EQ_U64(fx.set_data_calls, 1u);
+        LNV_CHECK(fx.last_mime != NULL && strcmp(fx.last_mime, "text/plain;charset=utf-8") == 0);
+
+        diff[0] = same[0];
+        diff[1].mime_type = "text/plain;charset=utf-8"; diff[1].data = (const uint8_t *)"world"; diff[1].size = 5u;
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, diff, 2u), LNV_ERR_INVALID_ARGUMENT);
+        {
+            LnvClipboardItem dup3[3];
+            dup3[0] = same[0];
+            dup3[1] = same[1];
+            dup3[2] = same[0];
+            LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, dup3, 3u), LNV_ERR_INVALID_ARGUMENT);
+        }
+    }
+
+    /* 35#4: window destroy inside non-IME host callback defers IME stop and blocks 5 APIs while deferred. */
+    fx.ime_stops = 0;
+    fx.destroy_in_cursor = true;
+    LNV_CHECK_OK(lnv_platform_window_set_cursor(w, LNV_CURSOR_POINTER));
+    LNV_CHECK(fx.saw_deferred_native_err);
+    LNV_CHECK(fx.saw_deferred_max_false);
+    LNV_CHECK(fx.saw_deferred_top_false);
+    LNV_CHECK(fx.saw_deferred_disp_zero);
+    LNV_CHECK(fx.saw_deferred_dlg_err);
+    LNV_CHECK_EQ_INT(fx.ime_stops, 1);
+
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats sf;
+        lnv_tracking_allocator_stats(&tr, &sf);
+        LNV_CHECK_EQ_U64(sf.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+/* 39#24: lnv_platform_window_set_title must only commit window->title after backend returns LNV_OK. */
+static LnvResult fail_set_title_io_(LnvPlatform *p, LnvPlatformWindow *w, const char *title)
+{
+    LNV_UNUSED(w);
+    LNV_UNUSED(title);
+    return lnv_platform_fail_(p, LNV_ERR_IO, "injected set_title failure");
+}
+
+static void test_host_set_title_failure_keeps_cached(void)
+{
+    HostFx f;
+    LnvPlatformWindow *w;
+    LnvPlatformBackendIface mock_be;
+    const LnvPlatformBackendIface *orig_be;
+    LNV_REQUIRE(hfx_init(&f, true));
+    w = host_window(&f, 10, 10, 1.0f);
+    LNV_REQUIRE(w != NULL);
+    orig_be = f.p->be;
+    mock_be = *orig_be;
+    mock_be.window_set_title = fail_set_title_io_;
+    f.p->be = &mock_be;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_title(w, "failed-title"), LNV_ERR_IO);
+    mock_be.window_set_title = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_title(w, "unsupported-title"), LNV_ERR_UNSUPPORTED);
+    f.p->be = orig_be;
+    f.log.all[0] = '\0';
+    lnv_platform_destroy(f.p);   /* leak report prints the cached window title */
+    LNV_CHECK(strstr(f.log.all, "leak: window 1 'host window'") != NULL);
+    lnv_context_destroy(f.ctx);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -3494,6 +3702,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.wait_huge_timeout", test_host_wait_huge_timeout},
     {"platform.host.scale_nonfinite", test_host_scale_nonfinite},
     {"platform.host.set_title_wrong_thread", test_host_set_title_wrong_thread},
+    {"platform.host.set_title_failure_keeps_cached", test_host_set_title_failure_keeps_cached},
     {"platform.host.create_args", test_platform_create_args},
     {"platform.host.open_url_and_hit_test", test_host_open_url_and_hit_test},
     {"platform.host.raw_input", test_host_raw_input},
@@ -3507,5 +3716,6 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.clipboard_mime_syntax_limits_and_lifecycle", test_host_clipboard_mime_syntax_limits_and_lifecycle},
     {"platform.host.clipboard_text_validation_and_reentrancy", test_host_clipboard_text_validation_and_reentrancy},
     {"platform.host.clipboard_image_bmp", test_host_clipboard_image_bmp},
+    {"platform.host.batch3_prD_fixes", test_host_batch3_prD_fixes},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

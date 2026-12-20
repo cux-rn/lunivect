@@ -1440,7 +1440,7 @@ LNV_API LnvResult lnv_node_detach(LnvUi *ui, LnvNode node);
 ```
 
 Detach `node` from its parent while keeping it and its properties alive (RFC-0011 §3).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (root), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (root), LNV_ERR_PRECONDITION (root of an active secondary viewport), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
 @ownership `ui` retains ownership of `node`.
 @thread owner-thread
 @stability stable

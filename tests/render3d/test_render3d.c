@@ -1296,7 +1296,8 @@ static void test_r3d_csm_shadows_and_pcf(void)
             LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
 
             LNV_CHECK_OK(lnv_r3d_stats(f.r3d, &stats));
-            LNV_CHECK_EQ_U64(stats.shadow_draw_calls, 3u);
+            /* Cascade 0 ends near view_depth=2.57 and legitimately culls the caster at z=0 (31#2). */
+            LNV_CHECK_EQ_U64(stats.shadow_draw_calls, 2u);
 
             r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
             /* Ground (-1.2, 0, 0) projects to ~(18, 32) directly under caster -> in shadow;
@@ -2065,6 +2066,359 @@ static void test_r3d_custom_shaders(void)
     LNV_CHECK(ran > 0u);
 }
 
+/* ==== 17. Batch 3 PR F regressions (31#2, #4, #6, #7, #10, #11, #14) ========================= */
+static LnvR3dMesh r3d_make_cube_mesh_(LnvRender3D *r3d)
+{
+    static const LnvVec3 k_pos[24] = {
+        {-0.5f,-0.5f, 0.5f}, { 0.5f,-0.5f, 0.5f}, { 0.5f, 0.5f, 0.5f}, {-0.5f, 0.5f, 0.5f},
+        { 0.5f,-0.5f,-0.5f}, {-0.5f,-0.5f,-0.5f}, {-0.5f, 0.5f,-0.5f}, { 0.5f, 0.5f,-0.5f},
+        { 0.5f,-0.5f, 0.5f}, { 0.5f,-0.5f,-0.5f}, { 0.5f, 0.5f,-0.5f}, { 0.5f, 0.5f, 0.5f},
+        {-0.5f,-0.5f,-0.5f}, {-0.5f,-0.5f, 0.5f}, {-0.5f, 0.5f, 0.5f}, {-0.5f, 0.5f,-0.5f},
+        {-0.5f, 0.5f, 0.5f}, { 0.5f, 0.5f, 0.5f}, { 0.5f, 0.5f,-0.5f}, {-0.5f, 0.5f,-0.5f},
+        {-0.5f,-0.5f,-0.5f}, { 0.5f,-0.5f,-0.5f}, { 0.5f,-0.5f, 0.5f}, {-0.5f,-0.5f, 0.5f},
+    };
+    static const LnvVec3 k_norm[24] = {
+        { 0, 0, 1}, { 0, 0, 1}, { 0, 0, 1}, { 0, 0, 1},
+        { 0, 0,-1}, { 0, 0,-1}, { 0, 0,-1}, { 0, 0,-1},
+        { 1, 0, 0}, { 1, 0, 0}, { 1, 0, 0}, { 1, 0, 0},
+        {-1, 0, 0}, {-1, 0, 0}, {-1, 0, 0}, {-1, 0, 0},
+        { 0, 1, 0}, { 0, 1, 0}, { 0, 1, 0}, { 0, 1, 0},
+        { 0,-1, 0}, { 0,-1, 0}, { 0,-1, 0}, { 0,-1, 0},
+    };
+    static const LnvVec2 k_uv[24] = {
+        {0,1},{1,1},{1,0},{0,0}, {0,1},{1,1},{1,0},{0,0}, {0,1},{1,1},{1,0},{0,0},
+        {0,1},{1,1},{1,0},{0,0}, {0,1},{1,1},{1,0},{0,0}, {0,1},{1,1},{1,0},{0,0},
+    };
+    uint16_t idx[36];
+    uint32_t fi;
+    LnvR3dMeshDesc md = lnv_r3d_mesh_desc_init();
+    LnvR3dMesh mesh = {0};
+    for (fi = 0u; fi < 6u; ++fi) {
+        uint16_t b = (uint16_t)(fi * 4u);
+        idx[fi * 6u + 0u] = (uint16_t)(b + 0u);
+        idx[fi * 6u + 1u] = (uint16_t)(b + 1u);
+        idx[fi * 6u + 2u] = (uint16_t)(b + 2u);
+        idx[fi * 6u + 3u] = (uint16_t)(b + 0u);
+        idx[fi * 6u + 4u] = (uint16_t)(b + 2u);
+        idx[fi * 6u + 5u] = (uint16_t)(b + 3u);
+    }
+    md.vertex_count = 24u;
+    md.positions = k_pos;
+    md.normals = k_norm;
+    md.uv0 = k_uv;
+    md.index_format = LNV_R3D_INDEX_UINT16;
+    md.indices = idx;
+    md.index_count = 36u;
+    if (lnv_r3d_mesh_create(r3d, &md, &mesh) != LNV_OK) return mesh;
+    return mesh;
+}
+
+static void test_r3d_batch3_fixes(void)
+{
+    LnvGpuBackend backends[4];
+    uint32_t nb = r3d_list_backends_(backends);
+    LnvGpuBackend primary = nb > 0u ? backends[0] : LNV_GPU_BACKEND_AUTO;
+    R3dFx_ f;
+    LnvR3dMesh cube = {0}, floor_m = {0};
+    LnvR3dMaterial floor_mat = {0}, caster_mat = {0}, uv_mat = {0}, norm_mat = {0};
+    LnvR3dMaterialDesc md;
+    LnvGpuTexture rt = {0}, uv_tex = {0}, norm_tex = {0};
+    LnvGpuTextureDesc td;
+    LnvGpuTextureData init;
+    LnvGpuSampler smp = {0};
+    LnvGpuSamplerDesc sd;
+    LnvR3dTarget target = lnv_r3d_target_init();
+    LnvR3dCamera cam = lnv_r3d_camera_init();
+    LnvR3dLight sun = lnv_r3d_light_init();
+    LnvR3dFrame *frame = NULL;
+    LnvR3dStats stats = lnv_r3d_stats_init();
+    uint8_t px[64u * 64u * 4u];
+
+    LNV_REQUIRE(r3d_fx_init_(&f, primary, NULL));
+
+    /* 31#10: reject non-finite submesh bounds at mesh creation. */
+    {
+        static const LnvVec3 k_pos[3] = {{0,0,0},{1,0,0},{0,1,0}};
+        LnvR3dSubmesh sub;
+        LnvR3dMeshDesc mdesc = lnv_r3d_mesh_desc_init();
+        LnvR3dMesh bad_m = {0};
+        memset(&sub, 0, sizeof(sub));
+        sub.index_count = 3u;
+        sub.topology = LNV_GPU_TOPOLOGY_TRIANGLE_LIST;
+        sub.bounds.min = lnv_vec3(NAN, 0.0f, 0.0f);
+        sub.bounds.max = lnv_vec3(1.0f, 1.0f, 1.0f);
+        mdesc.vertex_count = 3u;
+        mdesc.positions = k_pos;
+        mdesc.submeshes = &sub;
+        mdesc.submesh_count = 1u;
+        LNV_CHECK(lnv_r3d_mesh_create(f.r3d, &mdesc, &bad_m) == LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(bad_m.id == 0u);
+    }
+
+    /* 31#11 / 31#14: particle burst saturation + CPU tail batch clean draw. */
+    {
+        LnvR3dParticleDesc pd = lnv_r3d_particle_desc_init();
+        LnvR3dParticleSystem ps = {0};
+        pd.max_particles = 16u;
+        pd.lifetime_min = 2.0f;
+        pd.lifetime_max = 2.0f;
+        LNV_REQUIRE(lnv_r3d_particles_create(f.r3d, &pd, &ps) == LNV_OK);
+        LNV_CHECK_OK(lnv_r3d_particles_burst(f.r3d, ps, 10u));
+        LNV_CHECK_OK(lnv_r3d_particles_burst(f.r3d, ps, UINT32_MAX - 5u));
+        LNV_CHECK_OK(lnv_r3d_particles_step(f.r3d, ps, 0.1f));
+        lnv_r3d_particles_destroy(f.r3d, ps);
+    }
+
+    /* Create unit cube (no tangents for 31#4 check) and large floor quad at y=0. */
+    cube = r3d_make_cube_mesh_(f.r3d);
+    LNV_REQUIRE(cube.id != 0u);
+    floor_m = r3d_make_quad_mesh_(f.r3d, 10.0f, 0u);
+    rt = r3d_make_rt_(f.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
+
+    /* 31#2: off-frustum caster behind the camera must STILL cast shadow onto floor in front of camera. */
+    md = lnv_r3d_material_desc_init();
+    md.kind = LNV_R3D_MATERIAL_PBR;
+    md.base_color_factor.r = 0.85f; md.base_color_factor.g = 0.85f; md.base_color_factor.b = 0.85f;
+    md.metallic_factor = 0.0f; md.roughness_factor = 0.8f;
+    md.cast_shadows = false;
+    LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &floor_mat) == LNV_OK);
+    md.cast_shadows = true;
+    LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &caster_mat) == LNV_OK);
+
+    {
+        LnvMat4 m_floor = lnv_mat4_mul(lnv_mat4_translate(lnv_vec3(0.0f, 0.0f, -2.0f)),
+                                       lnv_mat4_from_quat(lnv_quat_from_axis_angle(lnv_vec3(1.0f, 0.0f, 0.0f), -1.5707963f)));
+        LnvMat4 m_caster = lnv_mat4_translate(lnv_vec3(0.0f, 1.5f, 3.0f)); /* behind camera at z=1 */
+        uint8_t px_noshad[64u * 64u * 4u];
+        uint32_t dark_cnt = 0u, i;
+
+        cam.view = lnv_r3d_mat4_look_at(lnv_vec3(0.0f, 2.0f, 1.0f), lnv_vec3(0.0f, 0.0f, -2.0f),
+                                        lnv_vec3(0.0f, 1.0f, 0.0f));
+        sun.kind = LNV_R3D_LIGHT_DIRECTIONAL;
+        sun.direction = lnv_vec3_normalize(lnv_vec3(0.0f, -0.35f, -0.94f));
+        sun.intensity = 3.0f;
+        sun.cast_shadows = true;
+
+        target.color_texture = rt;
+        target.post.tone_map = LNV_R3D_TONEMAP_ACES;
+        target.shadows.cascade_count = 3u;
+        target.shadows.max_distance = 30.0f;
+
+        /* Baseline without caster. */
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+        lnv_r3d_frame_add_light(frame, &sun);
+        lnv_r3d_frame_draw_mesh(frame, floor_m, 0u, floor_mat, &m_floor);
+        LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px_noshad);
+
+        /* With caster strictly behind camera (culled from main view, kept for Pass 0 CSM). */
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+        lnv_r3d_frame_add_light(frame, &sun);
+        lnv_r3d_frame_draw_mesh(frame, floor_m, 0u, floor_mat, &m_floor);
+        lnv_r3d_frame_draw_mesh(frame, cube, 0u, caster_mat, &m_caster);
+        LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK_OK(lnv_r3d_stats(f.r3d, &stats));
+        LNV_CHECK_EQ_U64(stats.culled_items, 1u);
+        r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
+        for (i = 0u; i < 64u * 64u; ++i) {
+            if ((int)px_noshad[i * 4u] - (int)px[i * 4u] > 25) dark_cnt++;
+        }
+        LNV_CHECK(dark_cnt > 20u);
+    }
+
+    /* 31#7: KHR_texture_transform rotation matches Khronos TextureTransformTest:
+     * rotation = 0.3926991 rad, uv = (0.42095, 1.01627) -> ~(0.778, 0.778) (not (0.0, 1.1)). */
+    {
+        uint8_t quad_px[16u * 16u * 4u];
+        uint32_t y, x;
+        LnvR3dCamera ocam = lnv_r3d_camera_init();
+        LnvMat4 id = lnv_mat4_identity();
+        LnvR3dMesh uvq = {0};
+        static const LnvVec3 qp[4] = {{-1,-1,0},{1,-1,0},{1,1,0},{-1,1,0}};
+        static const LnvVec2 qu[4] = {
+            {0.42095f, 1.01627f}, {0.42095f, 1.01627f}, {0.42095f, 1.01627f}, {0.42095f, 1.01627f}
+        };
+        static const uint16_t qi[6] = {0,1,2,0,2,3};
+        LnvR3dMeshDesc qd = lnv_r3d_mesh_desc_init();
+        for (y = 0u; y < 16u; ++y) {
+            for (x = 0u; x < 16u; ++x) {
+                bool hi = (x >= 10u && y >= 10u);
+                quad_px[(y * 16u + x) * 4u + 0u] = hi ? 255u : 0u;
+                quad_px[(y * 16u + x) * 4u + 1u] = hi ? 255u : 0u;
+                quad_px[(y * 16u + x) * 4u + 2u] = 0u;
+                quad_px[(y * 16u + x) * 4u + 3u] = 255u;
+            }
+        }
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td); td.width = 16u; td.height = 16u;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+        init.data = quad_px; init.row_pitch = 64u;
+        LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, &init, &uv_tex) == LNV_OK);
+        memset(&sd, 0, sizeof(sd));
+        sd.size = (uint32_t)sizeof(sd);
+        sd.min_filter = sd.mag_filter = sd.mip_filter = LNV_GPU_FILTER_NEAREST;
+        sd.address_u = sd.address_v = sd.address_w = LNV_GPU_ADDRESS_CLAMP_TO_EDGE;
+        LNV_REQUIRE(lnv_gpu_sampler_create(f.dev, &sd, &smp) == LNV_OK);
+
+        qd.vertex_count = 4u; qd.positions = qp; qd.uv0 = qu;
+        qd.index_format = LNV_R3D_INDEX_UINT16; qd.indices = qi; qd.index_count = 6u;
+        LNV_REQUIRE(lnv_r3d_mesh_create(f.r3d, &qd, &uvq) == LNV_OK);
+
+        md = lnv_r3d_material_desc_init();
+        md.kind = LNV_R3D_MATERIAL_UNLIT;
+        md.base_color_tex.texture = uv_tex;
+        md.base_color_tex.sampler = smp;
+        md.base_color_tex.transform.scale = lnv_vec2(1.0f, 1.0f);
+        md.base_color_tex.transform.rotation = 0.3926991f;
+        LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &uv_mat) == LNV_OK);
+
+        ocam.view = lnv_r3d_mat4_look_at(lnv_vec3(0,0,2), lnv_vec3(0,0,0), lnv_vec3(0,1,0));
+        target.shadows = (LnvR3dShadowConfig){0};
+        target.post.tone_map = LNV_R3D_TONEMAP_NONE;
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &ocam, &frame) == LNV_OK);
+        lnv_r3d_frame_draw_mesh(frame, uvq, 0u, uv_mat, &id);
+        LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
+        /* (0.778, 0.778) lands in texel (12, 12) which is yellow (255,255,0). */
+        LNV_CHECK(px[(32u * 64u + 32u) * 4u + 0u] > 200u && px[(32u * 64u + 32u) * 4u + 1u] > 200u);
+        lnv_r3d_mesh_destroy(f.r3d, uvq);
+    }
+
+    /* 31#4: normal-mapped cube without tangents (+X face collinear with default tangent (1,0,0)) + Bloom must not produce NaN black pixels. */
+    {
+        uint8_t flat_n[4] = {128u, 128u, 255u, 255u};
+        LnvR3dCamera ncam = lnv_r3d_camera_init();
+        LnvMat4 id = lnv_mat4_identity();
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td); td.width = 1u; td.height = 1u;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+        init.data = flat_n; init.row_pitch = 4u;
+        LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, &init, &norm_tex) == LNV_OK);
+        md = lnv_r3d_material_desc_init();
+        md.kind = LNV_R3D_MATERIAL_PBR;
+        md.base_color_factor.r = 0.8f; md.base_color_factor.g = 0.4f; md.base_color_factor.b = 0.2f;
+        md.normal_tex.texture = norm_tex;
+        md.normal_tex.sampler = smp;
+        LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &norm_mat) == LNV_OK);
+
+        ncam.view = lnv_r3d_mat4_look_at(lnv_vec3(2.5f, 0.0f, 0.0f), lnv_vec3(0.0f, 0.0f, 0.0f), lnv_vec3(0.0f, 1.0f, 0.0f));
+        sun.direction = lnv_vec3(-1.0f, 0.0f, 0.0f);
+        sun.cast_shadows = false;
+        target.post.bloom_enabled = true;
+        target.post.tone_map = LNV_R3D_TONEMAP_ACES;
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &ncam, &frame) == LNV_OK);
+        lnv_r3d_frame_add_light(frame, &sun);
+        lnv_r3d_frame_draw_mesh(frame, cube, 0u, norm_mat, &id);
+        LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
+        LNV_CHECK(px[(32u * 64u + 32u) * 4u + 0u] > 100u);
+    }
+
+    lnv_r3d_material_destroy(f.r3d, norm_mat);
+    lnv_r3d_material_destroy(f.r3d, uv_mat);
+    lnv_r3d_material_destroy(f.r3d, caster_mat);
+    lnv_r3d_material_destroy(f.r3d, floor_mat);
+    lnv_gpu_sampler_destroy(f.dev, smp);
+    lnv_gpu_texture_destroy(f.dev, norm_tex);
+    lnv_gpu_texture_destroy(f.dev, uv_tex);
+    lnv_gpu_texture_destroy(f.dev, rt);
+    lnv_r3d_mesh_destroy(f.r3d, floor_m);
+    lnv_r3d_mesh_destroy(f.r3d, cube);
+    r3d_fx_destroy_(&f);
+}
+
+static void test_r3d_pr330_shadow_only_budget_and_no_light(void)
+{
+    LnvGpuBackend backends[4];
+    uint32_t nb = r3d_list_backends_(backends);
+    LnvGpuBackend primary = nb > 0u ? backends[0] : LNV_GPU_BACKEND_AUTO;
+    R3dFx_ f;
+    LnvR3dDesc rd = lnv_r3d_desc_init();
+    LnvR3dMesh cube = {0};
+    LnvR3dMaterial mat_opaque = {0}, mat_blend = {0};
+    LnvR3dMaterialDesc md;
+    LnvGpuTexture rt = {0};
+    LnvR3dCamera cam = r3d_front_camera_(4.0f);
+    LnvR3dTarget target = lnv_r3d_target_init();
+    LnvR3dLight sun = lnv_r3d_light_init();
+    LnvR3dFrame *frame = NULL;
+    LnvR3dStats stats = lnv_r3d_stats_init();
+    LnvMat4 vis_m = lnv_mat4_identity();
+    uint32_t i;
+    uint8_t px[64u * 64u * 4u];
+
+    rd.max_draw_items = 8u;
+    LNV_REQUIRE(r3d_fx_init_(&f, primary, &rd));
+    cube = r3d_make_cube_mesh_(f.r3d);
+    rt = r3d_make_rt_(f.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
+
+    md = lnv_r3d_material_desc_init();
+    md.kind = LNV_R3D_MATERIAL_UNLIT;
+    md.base_color_factor.r = 0.2f; md.base_color_factor.g = 0.9f; md.base_color_factor.b = 0.3f;
+    md.cast_shadows = true;
+    LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat_opaque) == LNV_OK);
+    md.alpha_mode = LNV_R3D_ALPHA_BLEND;
+    md.base_color_factor.a = 0.5f;
+    LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat_blend) == LNV_OK);
+
+    target.color_texture = rt;
+    target.clear_color.r = 0.0f; target.clear_color.g = 0.0f; target.clear_color.b = 0.0f; target.clear_color.a = 1.0f;
+    target.post.tone_map = LNV_R3D_TONEMAP_NONE;
+
+    /* 1. max_draw_items = 8: 1 visible + 20 off-frustum casters + 4 off-frustum blended must succeed. */
+    sun.kind = LNV_R3D_LIGHT_DIRECTIONAL;
+    sun.direction = lnv_vec3(0.0f, -1.0f, 0.0f);
+    sun.intensity = 2.0f;
+    sun.cast_shadows = true;
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+    lnv_r3d_frame_add_light(frame, &sun);
+    lnv_r3d_frame_draw_mesh(frame, cube, 0u, mat_opaque, &vis_m);
+    for (i = 0u; i < 4u; ++i) {
+        LnvMat4 off = lnv_mat4_translate(lnv_vec3(80.0f + (float)i * 4.0f, 0.0f, 20.0f));
+        lnv_r3d_frame_draw_mesh(frame, cube, 0u, mat_blend, &off);
+    }
+    for (i = 0u; i < 20u; ++i) {
+        LnvMat4 off = lnv_mat4_translate(lnv_vec3(40.0f + (float)i * 4.0f, 0.0f, 20.0f));
+        lnv_r3d_frame_draw_mesh(frame, cube, 0u, mat_opaque, &off);
+    }
+    LNV_CHECK_OK(lnv_r3d_frame_error(frame));
+    LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+    LNV_CHECK_OK(lnv_r3d_stats(f.r3d, &stats));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
+    LNV_CHECK(px[(32u * 64u + 32u) * 4u + 1u] > 180u);
+
+    /* 2. Frame with NO shadow-casting light: off-frustum casters must produce zero draws. */
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+    lnv_r3d_frame_draw_mesh(frame, cube, 0u, mat_opaque, &vis_m);
+    for (i = 0u; i < 10u; ++i) {
+        LnvMat4 off = lnv_mat4_translate(lnv_vec3(40.0f + (float)i * 4.0f, 0.0f, 20.0f));
+        lnv_r3d_frame_draw_mesh(frame, cube, 0u, mat_opaque, &off);
+    }
+    LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+    LNV_CHECK_OK(lnv_r3d_stats(f.r3d, &stats));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_EQ_U64(stats.draw_calls, 1u);
+
+    lnv_r3d_material_destroy(f.r3d, mat_blend);
+    lnv_r3d_material_destroy(f.r3d, mat_opaque);
+    lnv_r3d_mesh_destroy(f.r3d, cube);
+    lnv_gpu_texture_destroy(f.dev, rt);
+    r3d_fx_destroy_(&f);
+}
+
 LNV_TEST_SUITE(render3d) = {
     {"render3d.math_and_camera", test_r3d_math_and_camera},
     {"render3d.caps_and_contracts", test_r3d_caps_and_contracts},
@@ -2082,5 +2436,7 @@ LNV_TEST_SUITE(render3d) = {
     {"render3d.postprocess_bloom_and_aa", test_r3d_postprocess_bloom_and_aa},
     {"render3d.particles_gpu_and_cpu", test_r3d_particles_gpu_and_cpu},
     {"render3d.custom_shaders", test_r3d_custom_shaders},
+    {"render3d.batch3_fixes", test_r3d_batch3_fixes},
+    {"render3d.pr330_shadow_only_budget_and_no_light", test_r3d_pr330_shadow_only_budget_and_no_light},
 };
 LNV_TEST_SUITE_COUNT(render3d);

@@ -61,6 +61,8 @@ LnvResult lnv_s3d_asset_create_(
 #define LNV_MI_MAX_JOINTS_          256u
 #define LNV_MI_MAX_CLIPS_           1024u
 #define LNV_MI_MAX_CHANNELS_        16384u
+#define LNV_MI_MAX_ANIM_KEYFRAMES_  2000000u
+#define LNV_MI_MAX_ANIM_FLOATS_     8000000u
 #define LNV_MI_MAX_MORPHS_          8u
 #define LNV_MI_OBJ_MAX_LINE_BYTES_  65536u
 #define LNV_MI_OBJ_MAX_FACE_VERTS_  256u
@@ -135,7 +137,13 @@ void lnv_mi_compute_flat_normals_(const LnvVec3 *pos, uint32_t vcount, const uin
 
 /* Headless CPU-only validation entry points for libFuzzer targets. */
 LnvResult lnv_mi_fuzz_validate_gltf_(const void *data, size_t byte_len);
+LnvResult lnv_mi_fuzz_validate_gltf_fs_(const void *data, size_t byte_len,
+                                        const LnvFileSystem *external_fs, const char *base_dir,
+                                        const LnvAllocator *alloc);
 LnvResult lnv_mi_fuzz_validate_obj_(const void *data, size_t byte_len);
+LnvResult lnv_mi_fuzz_validate_obj_fs_(const void *data, size_t byte_len,
+                                       const LnvFileSystem *external_fs, const char *base_dir,
+                                       const LnvAllocator *alloc);
 
 #ifdef __cplusplus
 }

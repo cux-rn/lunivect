@@ -304,9 +304,9 @@ LNV_INLINE LnvS3dClipDesc lnv_s3d_clip_desc_init(void)
 typedef struct LnvS3dClipPlayDesc {
     uint32_t         size;      /* = sizeof(LnvS3dClipPlayDesc) */
     LnvAnimClock     clock;     /* UI / CONTENT / SIMULATION / MANUAL */
-    LnvAnimDirection direction;
-    LnvAnimFillMode  fill_mode;
-    float            speed;     /* 0 -> 1.0f */
+    LnvAnimDirection direction; /* ALTERNATE holds end on non-loop; ALTERNATE_REVERSE starts reversed */
+    LnvAnimFillMode  fill_mode; /* NONE/BACKWARDS stop without holding final frame; FORWARDS/BOTH hold */
+    float            speed;     /* 0 -> 1.0f; negative plays backward from duration to 0 when !loop */
     float            weight;    /* blend weight in [0,1]; <= 0 -> 1.0f */
     bool             loop;
 } LnvS3dClipPlayDesc;

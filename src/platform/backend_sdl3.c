@@ -31,6 +31,9 @@
 #include <limits.h>
 #include <math.h>
 #include <string.h>
+#if defined(__linux__)
+#  include <dlfcn.h>
+#endif
 
 /* One SDL platform per process: SDL keeps process-wide state. */
 static LnvAtomicU32 lnv_sdl_in_use_;
@@ -68,21 +71,25 @@ typedef struct LnvSdl_ {
 } LnvSdl_;
 
 /* A dialog request; filters must stay valid until SDL calls back. Allocated with SDL_malloc. */
-typedef struct LnvSdlDialog_ {
-    uint64_t request_id;
-    Uint32 event_type;                 /* LnvSdl_::dialog_type, for the callback */
-    int filter_count;
-    SDL_DialogFileFilter *filters;     /* points into `strings` */
-    char *strings;
-} LnvSdlDialog_;
+typedef struct LnvSdlDialog_ LnvSdlDialog_;
 
 /* A dialog result posted from SDL's callback: header, then the paths (NUL-separated). */
 typedef struct LnvSdlDialogResult_ {
     LnvSdlDialog_ *request;
     int filter;
     int count;                         /* -1: the dialog failed */
+    bool embedded;                     /* true: lives in LnvSdlDialog_::fallback_result (do not SDL_free) */
     char error[200];
 } LnvSdlDialogResult_;
+
+struct LnvSdlDialog_ {
+    uint64_t request_id;
+    Uint32 event_type;                 /* LnvSdl_::dialog_type, for the callback */
+    int filter_count;
+    SDL_DialogFileFilter *filters;     /* points into `strings` */
+    char *strings;
+    LnvSdlDialogResult_ fallback_result; /* pre-reserved OOM/overflow result so apps are never stranded */
+};
 
 static LnvSdl_ *lnv_sdl_(LnvPlatform *p) { return (LnvSdl_ *)p->be_state; }
 static const LnvSdl_ *lnv_sdl_const_(const LnvPlatform *p) { return (const LnvSdl_ *)p->be_state; }
@@ -309,8 +316,9 @@ static void lnv_sdl_report_size_(LnvPlatform *p, LnvPlatformWindow *w, Uint64 sd
     if (scale != sw->last_scale) {
         ev.type = LNV_EVENT_WINDOW_SCALE_CHANGED;
         ev.u.window.scale = scale;
-        (void)lnv_platform_queue_event_(p, &ev, NULL, 0);
-        sw->last_scale = scale;
+        if (lnv_platform_queue_event_(p, &ev, NULL, 0) == LNV_OK) {
+            sw->last_scale = scale;
+        }
         if (w->text_input_active) {
             (void)lnv_sdl_update_text_input_area(p, w, w->last_caret_dip);
         }
@@ -322,11 +330,12 @@ static void lnv_sdl_report_size_(LnvPlatform *p, LnvPlatformWindow *w, Uint64 sd
         ev.u.window.pixel_width = pw;
         ev.u.window.pixel_height = ph;
         ev.u.window.scale = scale;
-        (void)lnv_platform_queue_event_(p, &ev, NULL, 0);
-        sw->last_w = dw;
-        sw->last_h = dh;
-        sw->last_pw = pw;
-        sw->last_ph = ph;
+        if (lnv_platform_queue_event_(p, &ev, NULL, 0) == LNV_OK) {
+            sw->last_w = dw;
+            sw->last_h = dh;
+            sw->last_pw = pw;
+            sw->last_ph = ph;
+        }
     }
 }
 
@@ -334,6 +343,7 @@ static void lnv_sdl_dialog_result_(LnvPlatform *p, const SDL_Event *e)
 {
     LnvSdlDialogResult_ *res = (LnvSdlDialogResult_ *)e->user.data1;
     LnvSdlDialog_ *req = res->request;
+    bool embedded = res->embedded;
     LnvEvent ev;
     const char **paths = NULL;
     int i;
@@ -343,7 +353,9 @@ static void lnv_sdl_dialog_result_(LnvPlatform *p, const SDL_Event *e)
     ev.u.dialog.request_id = req->request_id;
     ev.u.dialog.filter = res->filter;
     ev.u.dialog.result = LNV_OK;
-    if (res->count < 0) {
+    if (embedded) {
+        ev.u.dialog.result = LNV_ERR_OUT_OF_MEMORY;
+    } else if (res->count < 0) {
         ev.u.dialog.result = LNV_ERR_IO;
         LNV_LOG_WARNF(p->ctx, "platform", "file dialog %llu failed: %s", (unsigned long long)req->request_id, res->error);
     } else if (res->count > 0) {
@@ -362,7 +374,7 @@ static void lnv_sdl_dialog_result_(LnvPlatform *p, const SDL_Event *e)
     SDL_free(paths);
     SDL_free(req->strings);
     SDL_free(req);
-    SDL_free(res);
+    if (!embedded) SDL_free(res);
 }
 
 /* Fill a mouse pointer event; the caller adds the type-specific fields and queues it. (Queueing
@@ -416,8 +428,8 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
             LnvSdlWindow_ *sw = lnv_sdl_win_(w);
             float f = lnv_sdl_window_coords_per_dip_(sw);
             ev.type = LNV_EVENT_WINDOW_MOVED;
-            ev.u.window.x = (int32_t)((float)e->window.data1 / f);
-            ev.u.window.y = (int32_t)((float)e->window.data2 / f);
+            ev.u.window.x = (int32_t)lroundf((float)e->window.data1 / f);
+            ev.u.window.y = (int32_t)lroundf((float)e->window.data2 / f);
             if (w->text_input_active) {
                 (void)lnv_sdl_update_text_input_area(p, w, w->last_caret_dip);
             }
@@ -1024,9 +1036,22 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         }
     }
     sw->metal_view = SDL_Metal_CreateView(sw->win);
-    w->surface.kind = LNV_NATIVE_SURFACE_COCOA;
-    w->surface.window = sw->metal_view;
-    w->surface.layer = sw->metal_view != NULL ? SDL_Metal_GetLayer(sw->metal_view) : NULL;
+    if (sw->metal_view == NULL) {
+        LnvResult out_r = lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_Metal_CreateView");
+        lnv_sdl_window_destroy(p, w);
+        return out_r;
+    }
+    {
+        void *metal_layer = SDL_Metal_GetLayer(sw->metal_view);
+        if (metal_layer == NULL) {
+            LnvResult out_r = lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_Metal_GetLayer");
+            lnv_sdl_window_destroy(p, w);
+            return out_r;
+        }
+        w->surface.kind = LNV_NATIVE_SURFACE_COCOA;
+        w->surface.window = sw->metal_view;
+        w->surface.layer = metal_layer;
+    }
 #else
     if (f != 1.0f) (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
     if (want_custom_chrome) {
@@ -1658,19 +1683,52 @@ static LnvResult lnv_sdl_clipboard_clear(LnvPlatform *p)
 #endif /* !_WIN32 */
 
 /* Runs on whatever thread SDL chooses: pack the result and post it. */
+static void lnv_sdl_post_dialog_oom_(LnvSdlDialog_ *req, int filter)
+{
+    SDL_Event e;
+    SDL_zerop(&req->fallback_result);
+    req->fallback_result.request = req;
+    req->fallback_result.filter = filter;
+    req->fallback_result.embedded = true;
+    SDL_zero(e);
+    e.user.type = req->event_type;
+    e.user.data1 = &req->fallback_result;
+    if (!SDL_PushEvent(&e)) {
+        SDL_free(req->strings);
+        SDL_free(req);
+    }
+}
+
 static void SDLCALL lnv_sdl_dialog_callback_(void *userdata, const char *const *filelist, int filter)
 {
     LnvSdlDialog_ *req = (LnvSdlDialog_ *)userdata;
     LnvSdlDialogResult_ *res;
-    size_t total = 0;
+    size_t total = 0u;
+    size_t alloc_size = 0u;
     int i, count = 0;
     SDL_Event e;
     if (filelist != NULL) {
-        for (i = 0; filelist[i] != NULL; ++i) total += strlen(filelist[i]) + 1u;
+        for (i = 0; filelist[i] != NULL; ++i) {
+            size_t len = strlen(filelist[i]);
+            size_t entry_size = 0u;
+            if (i == INT_MAX ||
+                lnv_add_overflow_size(len, 1u, &entry_size) ||
+                lnv_add_overflow_size(total, entry_size, &total)) {
+                lnv_sdl_post_dialog_oom_(req, filter);
+                return;
+            }
+        }
         count = i;
     }
-    res = (LnvSdlDialogResult_ *)SDL_malloc(sizeof(LnvSdlDialogResult_) + total);
-    if (res == NULL) return;   /* the request leaks; nothing else can be done here */
+    if (lnv_add_overflow_size(sizeof(LnvSdlDialogResult_), total, &alloc_size)) {
+        lnv_sdl_post_dialog_oom_(req, filter);
+        return;
+    }
+    res = (LnvSdlDialogResult_ *)SDL_malloc(alloc_size);
+    if (res == NULL) {
+        lnv_sdl_post_dialog_oom_(req, filter);
+        return;
+    }
     SDL_zerop(res);
     res->request = req;
     res->filter = filter;
@@ -1806,8 +1864,6 @@ static LnvSystemTheme lnv_sdl_system_theme(LnvPlatform *p)
 static LnvResult lnv_sdl_set_hit_test(LnvPlatform *p, LnvPlatformWindow *w, LnvPlatformHitTestFn fn, void *user)
 {
     LnvSdlWindow_ *sw = lnv_sdl_win_(w);
-    w->hit_test_fn = fn;
-    w->hit_test_user = user;
 #if !defined(_WIN32)
     if ((w->flags & LNV_PLATFORM_WINDOW_CUSTOM_CHROME) != 0) {
         if (!sw->custom_chrome || !SDL_SetWindowHitTest(sw->win, lnv_sdl_hit_test_, w)) {
@@ -1820,6 +1876,8 @@ static LnvResult lnv_sdl_set_hit_test(LnvPlatform *p, LnvPlatformWindow *w, LnvP
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_hit_test: Win32 subclass unavailable");
     }
 #endif
+    w->hit_test_fn = fn;
+    w->hit_test_user = user;
     return LNV_OK;
 }
 
@@ -1995,6 +2053,38 @@ static LnvResult lnv_sdl_window_set_icon(LnvPlatform *p, LnvPlatformWindow *w,
             (void)SendMessageW(sw->hwnd, WM_SETICON, ICON_BIG, 0);
             return LNV_OK;
         }
+#elif defined(__linux__)
+        if (strcmp(SDL_GetCurrentVideoDriver(), "x11") == 0) {
+            SDL_PropertiesID props = SDL_GetWindowProperties(sw->win);
+            void *x11_dpy = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+            unsigned long x11_win = (unsigned long)SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+            if (x11_dpy != NULL && x11_win != 0ul) {
+                void *lib = dlopen("libX11.so.6", RTLD_NOLOAD | RTLD_LAZY);
+                if (lib == NULL) lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+                if (lib != NULL) {
+                    typedef unsigned long (*PfnXInternAtom_)(void *, const char *, int);
+                    typedef int (*PfnXDeleteProperty_)(void *, unsigned long, unsigned long);
+                    typedef int (*PfnXFlush_)(void *);
+                    void *s_intern = dlsym(lib, "XInternAtom");
+                    void *s_del = dlsym(lib, "XDeleteProperty");
+                    void *s_flush = dlsym(lib, "XFlush");
+                    PfnXInternAtom_ p_intern = NULL;
+                    PfnXDeleteProperty_ p_del = NULL;
+                    PfnXFlush_ p_flush = NULL;
+                    memcpy(&p_intern, &s_intern, sizeof(p_intern));
+                    memcpy(&p_del, &s_del, sizeof(p_del));
+                    memcpy(&p_flush, &s_flush, sizeof(p_flush));
+                    if (p_intern != NULL && p_del != NULL) {
+                        unsigned long atom = p_intern(x11_dpy, "_NET_WM_ICON", 1);
+                        if (atom != 0ul) (void)p_del(x11_dpy, x11_win, atom);
+                        if (p_flush != NULL) (void)p_flush(x11_dpy);
+                        dlclose(lib);
+                        return LNV_OK;
+                    }
+                    dlclose(lib);
+                }
+            }
+        }
 #endif
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_window_set_icon: restoring default icon is unsupported on this SDL3 video driver");
@@ -2165,6 +2255,26 @@ static bool lnv_sdl_window_get_borders_dip(const LnvPlatform *p, const LnvPlatfo
     return true;
 }
 
+static LnvResult lnv_sdl_native_display(const LnvPlatform *p, LnvNativeSurface *out_surface)
+{
+#if !defined(_WIN32) && !defined(__APPLE__)
+    const char *driver = SDL_GetCurrentVideoDriver();
+    if (driver != NULL && strcmp(driver, "wayland") == 0) {
+        void *wl_dpy = SDL_GetPointerProperty(SDL_GetGlobalProperties(),
+                                              SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, NULL);
+        if (wl_dpy != NULL) {
+            out_surface->kind = LNV_NATIVE_SURFACE_WAYLAND;
+            out_surface->display = wl_dpy;
+            return LNV_OK;
+        }
+    }
+#endif
+    LNV_UNUSED(out_surface);
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_native_display: SDL3 video driver '%s' does not expose a window-independent display handle",
+                              SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "");
+}
+
 static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     "sdl3",
     lnv_sdl_destroy,
@@ -2213,6 +2323,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_clipboard_list_formats,
     lnv_sdl_clipboard_clear,
     lnv_sdl_window_get_borders_dip,
+    lnv_sdl_native_display,
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

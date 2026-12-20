@@ -7,6 +7,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#if defined(LNV_PLATFORM_ANDROID)
+#  include <android/api-level.h>
+#endif
+
 /* ==== Errors and entry checks ====================================================================== */
 
 LnvResult lnv_gpu_failv_(const LnvGpuDevice *dev, LnvResult r, const char *fmt, va_list args)
@@ -448,6 +452,13 @@ static LnvResult lnv_gpu_read_device_desc_(LnvContext *ctx, const LnvGpuDeviceDe
     if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, flags)) out->flags = desc->flags;
     if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, frames_in_flight)) out->frames_in_flight = desc->frames_in_flight;
     if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, upload_ring_size)) out->upload_ring_size = desc->upload_ring_size;
+    if (LNV_DESC_HAS(desc, LnvGpuDeviceDesc, compatible_surface)) out->compatible_surface = desc->compatible_surface;
+    if (out->compatible_surface != NULL &&
+        out->compatible_surface->kind == LNV_NATIVE_SURFACE_WAYLAND &&
+        out->compatible_surface->display == NULL) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_gpu_device_create: compatible_surface with kind WAYLAND requires non-NULL display");
+    }
     if (out->flags & ~(LNV_GPU_DEVICE_DEBUG | LNV_GPU_DEVICE_PREFER_LOW_POWER | LNV_GPU_DEVICE_REQUIRE_HARDWARE |
                        LNV_GPU_DEVICE_SOFTWARE)) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_gpu_device_create: unknown flags 0x%x",
@@ -532,6 +543,54 @@ static LnvResult lnv_gpu_device_create_builtin_(LnvContext *ctx, const LnvGpuDev
     return r;
 }
 
+/* Conservative Android AUTO Vulkan driver blacklist (ADR-0020 §3.2).
+ * Only matches confirmed legacy GPUs/drivers; explicit LNV_GPU_BACKEND_VULKAN bypasses this table. */
+typedef struct LnvGpuVkBlacklistEntry_ {
+    uint32_t vendor_id;
+    const char *name_prefix;
+    uint32_t fixed_driver_version; /* driver_version < fixed_driver_version is skipped in AUTO */
+    const char *reason;
+} LnvGpuVkBlacklistEntry_;
+
+static const LnvGpuVkBlacklistEntry_ g_android_vk_blacklist_[] = {
+    {0x1010u, "PowerVR Rogue GE8", UINT32_MAX,
+     "PowerVR Rogue GE8xxx early Vulkan driver (ADR-0020 §3.2)"},
+    {0x13B5u, "Mali-T7", UINT32_MAX,
+     "ARM Mali-T7xx Midgard incomplete Vulkan driver (ADR-0020 §3.2)"},
+    {0x13B5u, "Mali-T8", UINT32_MAX,
+     "ARM Mali-T8xx Midgard incomplete Vulkan driver (ADR-0020 §3.2)"},
+    {0x5143u, "Adreno (TM) 5", UINT32_MAX,
+     "Qualcomm Adreno 5xx legacy Vulkan driver (ADR-0020 §3.2)"},
+};
+
+bool lnv_gpu_android_auto_should_try_vulkan_(int api_level, const char **out_reason)
+{
+    if (api_level < 29) {
+        if (out_reason != NULL) *out_reason = "Android API level below 29 (ADR-0020 §3.2)";
+        return false;
+    }
+    if (out_reason != NULL) *out_reason = NULL;
+    return true;
+}
+
+const char *lnv_gpu_android_vk_blacklist_reason_(uint32_t vendor_id, const char *device_name,
+                                                 uint32_t driver_version)
+{
+    size_t i;
+    const char *name = (device_name != NULL) ? device_name : "";
+    for (i = 0u; i < sizeof(g_android_vk_blacklist_) / sizeof(g_android_vk_blacklist_[0]); ++i) {
+        const LnvGpuVkBlacklistEntry_ *e = &g_android_vk_blacklist_[i];
+        size_t plen;
+        if (vendor_id != e->vendor_id) continue;
+        if (driver_version >= e->fixed_driver_version) continue;
+        plen = strlen(e->name_prefix);
+        if (plen == 0u || strncmp(name, e->name_prefix, plen) == 0) {
+            return e->reason;
+        }
+    }
+    return NULL;
+}
+
 LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device)
 {
     LnvGpuDeviceDesc d;
@@ -546,7 +605,8 @@ LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, L
     if (r != LNV_OK) return r;
     switch (d.backend) {
     case LNV_GPU_BACKEND_AUTO:
-        /* D3D11 first on Windows (RHI §2 / ADR-0019 §2.2); D3D12 if D3D11 is off; Metal on Apple; Vulkan elsewhere. */
+        /* D3D11 first on Windows (RHI §2 / ADR-0019 §2.2); D3D12 if D3D11 is off; Metal on Apple;
+         * Android: Vulkan (API >= 29 + conservative blacklist) -> GLES3 (ADR-0020 §3); Vulkan elsewhere. */
 #if defined(LNV_GPU_HAS_D3D11)
         d.backend = LNV_GPU_BACKEND_D3D11;
         return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
@@ -556,8 +616,36 @@ LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, L
 #elif defined(LNV_GPU_HAS_METAL)
         d.backend = LNV_GPU_BACKEND_METAL;
         return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
+#elif defined(LNV_PLATFORM_ANDROID) && defined(LNV_GPU_HAS_VULKAN) && defined(LNV_GPU_HAS_GLES3)
+        {
+            const char *reason = NULL;
+            if (lnv_gpu_android_auto_should_try_vulkan_(android_get_device_api_level(), &reason)) {
+                const LnvGpuBackendInterface *iface = NULL;
+                void *self = NULL;
+                d.backend = LNV_GPU_BACKEND_VULKAN;
+                r = lnv_gpu_vulkan_backend_create_ex_(ctx, &d, NULL, true, &iface, &self);
+                if (r == LNV_OK) {
+                    r = lnv_gpu_device_create_custom(ctx, &d, iface, self, out_device);
+                    if (r != LNV_OK) iface->destroy(self);
+                    else (*out_device)->origin = LNV_GPU_ORIGIN_CREATED;
+                    return r;
+                }
+                LNV_LOG_WARNF(ctx, "gpu",
+                              "Android AUTO: Vulkan unavailable (%s: %s); falling back to GLES3",
+                              lnv_result_name(r), lnv_context_last_error(ctx));
+            } else {
+                LNV_LOG_WARNF(ctx, "gpu",
+                              "Android AUTO: skipping Vulkan (%s); falling back to GLES3",
+                              reason != NULL ? reason : "API < 29");
+            }
+            d.backend = LNV_GPU_BACKEND_GLES3;
+            return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
+        }
 #elif defined(LNV_GPU_HAS_VULKAN)
         d.backend = LNV_GPU_BACKEND_VULKAN;
+        return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
+#elif defined(LNV_GPU_HAS_GLES3)
+        d.backend = LNV_GPU_BACKEND_GLES3;
         return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
 #else
         return lnv_context_fail(ctx, LNV_ERR_NOT_IMPLEMENTED,
