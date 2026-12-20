@@ -4513,6 +4513,194 @@ static void test_host_tray_validation_atomic_and_lifecycle(void)
     lnv_context_destroy(f.ctx);
 }
 
+typedef struct MockDragState_ {
+    uint32_t start_calls;
+    uint32_t cancel_calls;
+    uint64_t last_drag_id;
+    uint32_t last_window_id;
+    uint64_t canceled_drag_id;
+    char captured_text[64];
+    char captured_path[64];
+} MockDragState_;
+
+static MockDragState_ g_mock_drag_;
+
+static LnvResult mock_host_start_drag_(void *user, uint32_t window_id, const LnvDragDesc *desc, uint64_t drag_id)
+{
+    LNV_UNUSED(user);
+    g_mock_drag_.start_calls++;
+    g_mock_drag_.last_window_id = window_id;
+    g_mock_drag_.last_drag_id = drag_id;
+    if (desc->text_utf8 != NULL) {
+        size_t n = strlen(desc->text_utf8);
+        if (n >= sizeof(g_mock_drag_.captured_text)) n = sizeof(g_mock_drag_.captured_text) - 1u;
+        memcpy(g_mock_drag_.captured_text, desc->text_utf8, n);
+        g_mock_drag_.captured_text[n] = '\0';
+    }
+    if (desc->file_count > 0u && desc->file_paths_utf8[0] != NULL) {
+        size_t n = strlen(desc->file_paths_utf8[0]);
+        if (n >= sizeof(g_mock_drag_.captured_path)) n = sizeof(g_mock_drag_.captured_path) - 1u;
+        memcpy(g_mock_drag_.captured_path, desc->file_paths_utf8[0], n);
+        g_mock_drag_.captured_path[n] = '\0';
+    }
+    return LNV_OK;
+}
+
+static LnvResult mock_host_cancel_drag_(void *user, uint64_t drag_id)
+{
+    LNV_UNUSED(user);
+    g_mock_drag_.cancel_calls++;
+    g_mock_drag_.canceled_drag_id = drag_id;
+    return LNV_OK;
+}
+
+static void test_host_outgoing_dnd_validation_lifecycle_and_cancel(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindowDesc wd;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvDragDesc dd = lnv_drag_desc_default();
+    uint64_t did = 0ull, did2 = 0ull;
+    char text_buf[32];
+    char path_buf[32];
+    const char *paths[1];
+    const char *rel_paths[1] = {"relative/file.txt"};
+    const char *ctrl_paths[1] = {"/tmp/bad\nname"};
+    const uint8_t bad_utf8[2] = {0xFFu, 0xFEu};
+    const uint8_t raw_ok[3] = {1u, 0u, 2u};
+    LnvClipboardItem dup_mimes[2];
+    LnvClipboardItem bad_mimes[1];
+    LnvEvent ev;
+    LnvAllocStats ast;
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+
+    /* 1. Default host without hooks reports outgoing_dnd == false and UNSUPPORTED. */
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd = lnv_platform_window_desc_default();
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)(uintptr_t)1u;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(!cx.outgoing_dnd);
+    dd.text_utf8 = "hello";
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_U64(did, 0ull);
+    LNV_CHECK(strcmp(lnv_event_type_name(LNV_EVENT_DRAG_OUT_COMPLETE), "DRAG_OUT_COMPLETE") == 0);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+
+    /* 2. Host with start_drag / cancel_drag hooks. */
+    memset(&g_mock_drag_, 0, sizeof(g_mock_drag_));
+    hs = lnv_platform_host_services_init();
+    hs.start_drag = mock_host_start_drag_;
+    hs.cancel_drag = mock_host_cancel_drag_;
+    pd = lnv_platform_desc_default();
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    cx = lnv_platform_caps_ex_default();
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(cx.outgoing_dnd);
+
+    /* Validation checks. */
+    dd = lnv_drag_desc_default();
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_INVALID_ARGUMENT);
+    dd.text_utf8 = "ok";
+    dd.allowed_actions = 0u;
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_INVALID_ARGUMENT);
+    dd.allowed_actions = LNV_DRAG_ACTION_COPY;
+    dd.text_utf8 = NULL;
+    dd.file_paths_utf8 = rel_paths;
+    dd.file_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_INVALID_ARGUMENT);
+    dd.file_paths_utf8 = ctrl_paths;
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_INVALID_ARGUMENT);
+    dd.file_paths_utf8 = NULL;
+    dd.file_count = 0u;
+    dup_mimes[0].mime_type = "application/x-test";
+    dup_mimes[0].data = raw_ok;
+    dup_mimes[0].size = sizeof(raw_ok);
+    dup_mimes[1].mime_type = "APPLICATION/X-TEST";
+    dup_mimes[1].data = raw_ok;
+    dup_mimes[1].size = sizeof(raw_ok);
+    dd.mime_items = dup_mimes;
+    dd.mime_count = 2u;
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_INVALID_ARGUMENT);
+    bad_mimes[0].mime_type = "text/plain;charset=utf-8";
+    bad_mimes[0].data = bad_utf8;
+    bad_mimes[0].size = sizeof(bad_utf8);
+    dd.mime_items = bad_mimes;
+    dd.mime_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_U64(g_mock_drag_.start_calls, 0u);
+
+    /* Valid async drag with eager deep copy + busy check. */
+    strcpy(text_buf, "Drag Text");
+    strcpy(path_buf, "C:\\tmp\\a.txt");
+    paths[0] = path_buf;
+    dd = lnv_drag_desc_default();
+    dd.text_utf8 = text_buf;
+    dd.file_paths_utf8 = paths;
+    dd.file_count = 1u;
+    LNV_CHECK_OK(lnv_platform_start_drag(p, w, &dd, &did));
+    LNV_CHECK(did != 0ull);
+    strcpy(text_buf, "MUTATED");
+    strcpy(path_buf, "Z:\\bad");
+    LNV_CHECK(strcmp(g_mock_drag_.captured_text, "Drag Text") == 0);
+    LNV_CHECK(strcmp(g_mock_drag_.captured_path, "C:\\tmp\\a.txt") == 0);
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did2), LNV_ERR_BUSY);
+
+    /* DRAG_OUT_COMPLETE rejects non-zero window_id. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_DRAG_OUT_COMPLETE;
+    ev.window_id = lnv_platform_window_id(w);
+    ev.u.drag_out.drag_id = did;
+    LNV_CHECK_EQ_INT(lnv_platform_push_event(p, &ev), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Source window destroy requests cancel AND does NOT drop DRAG_OUT_COMPLETE (window_id == 0). */
+    lnv_platform_window_destroy(w);
+    LNV_CHECK_EQ_U64(g_mock_drag_.cancel_calls, 1u);
+    LNV_CHECK_EQ_U64(g_mock_drag_.canceled_drag_id, did);
+    ev.window_id = 0u;
+    ev.u.drag_out.action = LNV_DRAG_ACTION_COPY;
+    ev.u.drag_out.result = LNV_OK;
+    ev.u.drag_out.accepted = true;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    /* Duplicate completion for same drag_id is silently dropped. */
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_REQUIRE(lnv_platform_poll_event(p, &ev));
+    LNV_CHECK_EQ_U64(ev.type, LNV_EVENT_DRAG_OUT_COMPLETE);
+    LNV_CHECK_EQ_U64(ev.window_id, 0u);
+    LNV_CHECK_EQ_U64(ev.u.drag_out.drag_id, did);
+    LNV_CHECK(ev.u.drag_out.accepted);
+
+    /* Destroy while async drag active frees payload without emitting completion. */
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    dd = lnv_drag_desc_default();
+    dd.text_utf8 = "shutdown-drag";
+    LNV_CHECK_OK(lnv_platform_start_drag(p, w, &dd, &did2));
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &ast);
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -4540,5 +4728,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.ki297_native_bcp47_converters", test_host_ki297_native_bcp47_converters},
     {"platform.host.system_prefs_and_helpers", test_host_system_prefs_and_helpers},
     {"platform.host.tray_validation_atomic_and_lifecycle", test_host_tray_validation_atomic_and_lifecycle},
+    {"platform.host.outgoing_dnd_validation_lifecycle_and_cancel",
+     test_host_outgoing_dnd_validation_lifecycle_and_cancel},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

@@ -3613,6 +3613,16 @@
           "stability": "stable"
         },
         {
+          "name": "LnvDragAction",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDragOutEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "stable"
+        },
+        {
           "name": "LnvFileDialogEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
@@ -4349,6 +4359,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_EVENT_DRAG_OUT_COMPLETE",
+          "header": "lunivect/core/event.h",
+          "value": "0x505u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_EVENT_CLIPBOARD_CHANGED",
           "header": "lunivect/core/event.h",
           "value": "0x600u",
@@ -4748,6 +4764,30 @@
           "name": "LNV_BUTTON_X2",
           "header": "lunivect/core/event.h",
           "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_DRAG_ACTION_NONE",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_DRAG_ACTION_COPY",
+          "header": "lunivect/core/event.h",
+          "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_DRAG_ACTION_MOVE",
+          "header": "lunivect/core/event.h",
+          "value": "0x2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_DRAG_ACTION_LINK",
+          "header": "lunivect/core/event.h",
+          "value": "0x4u",
           "stability": "stable"
         },
         {
@@ -10900,6 +10940,18 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_start_drag",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *source_window, const LnvDragDesc *desc, uint64_t *out_drag_id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_cancel_drag",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_id);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_show_file_dialog",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const LnvFileDialogDesc *desc);",
@@ -11040,6 +11092,11 @@
         },
         {
           "name": "LnvPlatformWindow",
+          "header": "lunivect/platform.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvDragDesc",
           "header": "lunivect/platform.h",
           "stability": "stable"
         },
@@ -11423,6 +11480,36 @@
           "name": "LNV_PLATFORM_MAX_ICON_BYTES",
           "header": "lunivect/platform.h",
           "value": "(16u * 1024u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DRAG_MAX_FILES",
+          "header": "lunivect/platform.h",
+          "value": "4096u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DRAG_MAX_PATH_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "4096u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DRAG_MAX_MIME_ITEMS",
+          "header": "lunivect/platform.h",
+          "value": "32u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DRAG_MAX_TOTAL_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "(64u * 1024u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DRAG_MAX_PREVIEW_DIM",
+          "header": "lunivect/platform.h",
+          "value": "256u",
           "stability": "experimental"
         },
         {

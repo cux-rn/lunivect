@@ -98,6 +98,14 @@ if(TARGET Lunivect::UI)
     endif()
 endif()
 
+# drag-out-demo: manual Win32 OLE outgoing drag-and-drop demo (no automated ctest).
+if(WIN32 AND TARGET Lunivect::App AND TARGET SDL3::SDL3-static)
+    add_executable(drag-out-demo drag-out-demo/main.c)
+    target_link_libraries(drag-out-demo PRIVATE Lunivect::App)
+    target_compile_definitions(drag-out-demo PRIVATE _CRT_SECURE_NO_WARNINGS)
+    lnv_apply_defaults(drag-out-demo)
+endif()
+
 # layout-demo: Layout v1 dual-path (.lnvl + .lnvlb) loader, bindings, and hot reload (T3-LAY-03).
 if(TARGET Lunivect::Layout)
     add_executable(layout-demo layout-demo/main.c)

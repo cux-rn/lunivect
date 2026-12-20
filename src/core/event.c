@@ -44,6 +44,7 @@ const char *lnv_event_type_name(LnvEventType type)
     case LNV_EVENT_DROP_TEXT: return "DROP_TEXT";
     case LNV_EVENT_DROP_POSITION: return "DROP_POSITION";
     case LNV_EVENT_DROP_COMPLETE: return "DROP_COMPLETE";
+    case LNV_EVENT_DRAG_OUT_COMPLETE: return "DRAG_OUT_COMPLETE";
     case LNV_EVENT_CLIPBOARD_CHANGED: return "CLIPBOARD_CHANGED";
     case LNV_EVENT_DISPLAYS_CHANGED: return "DISPLAYS_CHANGED";
     case LNV_EVENT_FILE_DIALOG: return "FILE_DIALOG";

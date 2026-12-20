@@ -640,6 +640,12 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
         if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, get_preferred_locales)) {
             p->host.get_preferred_locales = d.host->get_preferred_locales;
         }
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, start_drag)) {
+            p->host.start_drag = d.host->start_drag;
+        }
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, cancel_drag)) {
+            p->host.cancel_drag = d.host->cancel_drag;
+        }
         p->has_host = true;
     }
     lnv_vec_init(&p->queue, a, sizeof(LnvQueuedEvent_), LNV_ALIGNOF(LnvQueuedEvent_));
@@ -683,6 +689,15 @@ void lnv_platform_destroy(LnvPlatform *platform)
     const LnvAllocator *a;
     if (platform == NULL) return;
     if (lnv_platform_enter_(platform, "lnv_platform_destroy") != LNV_OK) return;
+    if (platform->in_drag_modal) {
+        (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
+                                 "lnv_platform_destroy: called re-entrantly during modal drag loop");
+        if (platform->active_drag_id != 0ull && platform->be->cancel_drag != NULL) {
+            (void)platform->be->cancel_drag(platform, platform->active_drag_id);
+        }
+        LNV_ASSERT(!platform->in_drag_modal);
+        return;
+    }
     if (platform->host_cb_depth > 0u) {
         (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
                                  "lnv_platform_destroy: called re-entrantly from host callback");
@@ -691,6 +706,7 @@ void lnv_platform_destroy(LnvPlatform *platform)
     lnv_platform_reap_deferred_windows_(platform);
     ctx = platform->ctx;
     a = platform->allocator;
+    lnv_platform_drag_on_destroy_(platform);
     lnv_platform_raw_input_disable(platform);
     lnv_platform_destroy_all_trays_(platform);
     while (platform->windows != NULL) {
@@ -760,7 +776,7 @@ bool lnv_platform_poll_event(LnvPlatform *platform, LnvEvent *out)
         return false;
     }
     if (lnv_platform_pop_(platform, out)) return true;
-    if (platform->in_live) return false;   /* inside a modal loop: no nested pump */
+    if (platform->in_live || platform->in_drag_modal) return false;   /* inside a modal loop: no nested pump */
     platform->be->pump(platform, 0);
     platform->woken = false;
     return lnv_platform_pop_(platform, out);
@@ -778,7 +794,7 @@ bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent
         return false;
     }
     if (lnv_platform_pop_(platform, out)) return true;
-    if (platform->in_live) return false;   /* inside a modal loop: no nested pump, no waiting */
+    if (platform->in_live || platform->in_drag_modal) return false;   /* inside a modal loop: no nested pump, no waiting */
     deadline = timeout_ns > 0 ? lnv_platform_deadline_(lnv_time_now_ns(), timeout_ns) : 0;
     platform->woken = false;
     for (;;) {
@@ -837,6 +853,13 @@ LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event)
     if (event->type == LNV_EVENT_NONE) return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: type NONE", fn);
     if (event->type == LNV_EVENT_FILE_DIALOG) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: FILE_DIALOG events come from lnv_platform_show_file_dialog", fn);
+    }
+    if (event->type == LNV_EVENT_DRAG_OUT_COMPLETE) {
+        if (event->window_id != 0u) {
+            return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: DRAG_OUT_COMPLETE must have window_id == 0", fn);
+        }
+        if (!lnv_platform_drag_note_host_complete_(platform, event)) return LNV_OK;
     }
     if (event->window_id != 0 && lnv_platform_find_window_(platform, event->window_id) == NULL) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: no window %u", fn, (unsigned)event->window_id);
@@ -965,6 +988,7 @@ void lnv_platform_window_destroy(LnvPlatformWindow *window)
     if (lnv_platform_enter_(p, "lnv_platform_window_destroy") != LNV_OK) return;
     if (window->deferred_destroy) return;
     wid = window->id;
+    lnv_platform_drag_on_window_destroy_(p, wid);
     if (p->host_cb_depth > 0u) {
         /* Defer actual unlink/free until the active host callback unwinds (KI-182 / KI-404). */
         window->deferred_destroy = true;
