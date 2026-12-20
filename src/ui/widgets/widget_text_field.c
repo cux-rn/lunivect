@@ -862,7 +862,8 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
 
     if (ev->type == LNV_UI_EVENT_POINTER_DOWN && ev->input != NULL &&
         ev->input->u.pointer.button == LNV_BUTTON_RIGHT) {
-        LnvVec2 vp_pt = lnv_vec2(n->layout.bounds.x + ev->position.x, n->layout.bounds.y + ev->position.y);
+        LnvRect wb = lnv_node_window_bounds(self->ui, self->node);
+        LnvVec2 vp_pt = lnv_vec2(wb.x + ev->position.x, wb.y + ev->position.y);
         size_t lo, hi;
         (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
         n = lnv_ui_get_node_(self->ui, self->node);
@@ -1013,8 +1014,9 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             LnvVec2 vp_pt;
             if (cx < 0.0f) cx = 0.0f;
             if (cx > cr.w) cx = cr.w;
-            vp_pt = lnv_vec2(n->layout.bounds.x + cr.x + cx,
-                             n->layout.bounds.y + cr.y + fmaxf(cr.h, 16.0f));
+            LnvRect wb = lnv_node_window_bounds(self->ui, self->node);
+            vp_pt = lnv_vec2(wb.x + cr.x + cx,
+                             wb.y + cr.y + fmaxf(cr.h, 16.0f));
             (void)lnv_te_ctx_menu_open_(self->ui, self->node, &st->ctx_menu, vp_pt,
                                         hi > lo, !pwd, read_only, tlen > 0u, lnv_wtf_menu_action_);
             return true;

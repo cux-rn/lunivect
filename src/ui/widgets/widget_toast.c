@@ -737,9 +737,10 @@ static bool lnv_wto_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_POINTER_MOVE || event->type == LNV_UI_EVENT_POINTER_LEAVE) {
         bool leave = (event->type == LNV_UI_EVENT_POINTER_LEAVE);
+        LnvRect local_b = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
         for (i = 0u; i < st->count; ++i) {
             LnvWtoItem_ *it = &st->items[i];
-            LnvRect cr = lnv_wto_card_rect_(st, n->layout.bounds, i, placement, is_rtl);
+            LnvRect cr = lnv_wto_card_rect_(st, local_b, i, placement, is_rtl);
             bool hit = !leave && (event->position.x >= cr.x && event->position.x <= cr.x + cr.w &&
                                   event->position.y >= cr.y && event->position.y <= cr.y + cr.h);
             if (hit && !it->hovered) {
@@ -757,8 +758,9 @@ static bool lnv_wto_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->target.id == self->node.id &&
         event->input != NULL && event->input->u.pointer.button == LNV_BUTTON_LEFT) {
+        LnvRect local_b = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
         for (i = 0u; i < st->count; ++i) {
-            LnvRect cr = lnv_wto_card_rect_(st, n->layout.bounds, i, placement, is_rtl);
+            LnvRect cr = lnv_wto_card_rect_(st, local_b, i, placement, is_rtl);
             if (event->position.x >= cr.x && event->position.x <= cr.x + cr.w &&
                 event->position.y >= cr.y && event->position.y <= cr.y + cr.h) {
                 if (st->items[i].dismissible) {
@@ -887,7 +889,21 @@ LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
         live = (d.severity == LNV_TOAST_ERROR) ? LNV_LIVE_ASSERTIVE : LNV_LIVE_POLITE;
     }
     if (live != LNV_LIVE_OFF) {
-        (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(host), live, d.message_utf8);
+        if (d.title_utf8 != NULL && d.title_utf8[0] != '\0') {
+            LnvStrBuf ann;
+            lnv_strbuf_init(&ann, ui->alloc);
+            if (lnv_strbuf_append(&ann, lnv_str_from_cstr(d.title_utf8)) == LNV_OK &&
+                lnv_strbuf_append(&ann, lnv_str_from_cstr(": ")) == LNV_OK &&
+                lnv_strbuf_append(&ann, lnv_str_from_cstr(d.message_utf8)) == LNV_OK) {
+                (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(host), live,
+                                               ann.data != NULL ? ann.data : d.message_utf8);
+            } else {
+                (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(host), live, d.message_utf8);
+            }
+            lnv_strbuf_destroy(&ann);
+        } else {
+            (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(host), live, d.message_utf8);
+        }
     }
     if (lnv_wto_resolve_(ui, host, &st, NULL) == LNV_OK) {
         lnv_wto_schedule_next_(ui, host, st);

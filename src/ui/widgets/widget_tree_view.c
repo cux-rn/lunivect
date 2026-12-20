@@ -12,6 +12,8 @@
 typedef struct LnvWtvRow_ {
     uint64_t node_id;
     uint32_t depth;
+    uint32_t pos_in_set; /* 1-based index among siblings under the same parent */
+    uint32_t set_size;   /* total sibling count under the same parent */
     bool has_children;
     bool expanded;
 } LnvWtvRow_;
@@ -376,6 +378,8 @@ static LnvResult lnv_wtv_collect_subtree_(const LnvAllocator *alloc, const LnvTr
         }
         (*out_rows)[*out_count].node_id = cid;
         (*out_rows)[*out_count].depth = d;
+        (*out_rows)[*out_count].pos_in_set = fr->child_idx; /* already incremented above -> 1-based */
+        (*out_rows)[*out_count].set_size = fr->child_count;
         (*out_rows)[*out_count].has_children = has_kids;
         (*out_rows)[*out_count].expanded = is_exp;
         (*out_count)++;
@@ -1095,8 +1099,8 @@ static LnvResult lnv_wtv_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
         io_info->base.role = LNV_ROLE_TREE_ITEM;
         io_info->base.name = lnv_wtv_slot_text_(self->ui, st, rw->node_id);
         io_info->level = rw->depth + 1u;
-        io_info->set_size = st->row_count;
-        io_info->pos_in_set = idx + 1u;
+        io_info->set_size = rw->set_size;
+        io_info->pos_in_set = rw->pos_in_set;
         if (rw->expanded) io_info->base.states |= LNV_SEM_STATE_EXPANDED;
         if (is_sel) io_info->base.states |= LNV_SEM_STATE_SELECTED;
         io_info->base.actions = 0u;

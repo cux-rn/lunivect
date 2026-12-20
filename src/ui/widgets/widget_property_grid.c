@@ -11,7 +11,6 @@
 #include <string.h>
 
 #define LNV_WPG_MAX_ENTRIES 4096u
-#define LNV_WPG_MAX_STR_BYTES 256u
 #define LNV_WPG_SLIDER_READOUT_W 50.0f
 
 typedef struct LnvWpgEditorCtx_ {
@@ -79,6 +78,13 @@ typedef struct LnvUiPropertyGridState_ {
     LnvLengthUnit editor_len_unit;
     uint32_t editor_row;
     uint32_t editor_gen;
+    bool editor_has_init_val;
+    bool editor_did_write;
+    LnvValue editor_init_val;
+    LnvValue editor_last_val;
+    char *editor_init_str;
+    size_t editor_init_str_len;
+    size_t editor_init_str_cap;
     LnvWpgEditorCtx_ editor_ctx;
     LnvUiTextCache_ slider_val_tc;
 
@@ -159,12 +165,41 @@ static bool lnv_wpg_parse_hex_color_(const char *s, size_t len, LnvColor8 *out)
 static LnvResult lnv_wpg_resolve_(const LnvUi *ui, LnvNode node, LnvUiPropertyGridState_ **out_st,
                                   const LnvUiNode_ **out_n);
 
+static void lnv_wpg_free_init_str_(const LnvAllocator *alloc, LnvUiPropertyGridState_ *st)
+{
+    if (st->editor_init_str != NULL) {
+        lnv_free(alloc, st->editor_init_str, st->editor_init_str_cap, 1u);
+        st->editor_init_str = NULL;
+    }
+    st->editor_init_str_len = 0u;
+    st->editor_init_str_cap = 0u;
+}
+
+static bool lnv_wpg_values_equal_(const LnvValue *a, const LnvValue *b)
+{
+    if (a == NULL || b == NULL || a->type != b->type) return false;
+    switch (a->type) {
+    case LNV_VALUE_BOOL:   return a->u.b == b->u.b;
+    case LNV_VALUE_INT32:  return a->u.i == b->u.i;
+    case LNV_VALUE_FLOAT:  return a->u.f == b->u.f;
+    case LNV_VALUE_LENGTH: return a->u.length.unit == b->u.length.unit &&
+                                  (a->u.length.unit == LNV_UNIT_AUTO || a->u.length.value == b->u.length.value);
+    case LNV_VALUE_COLOR:  return a->u.color.r == b->u.color.r && a->u.color.g == b->u.color.g &&
+                                  a->u.color.b == b->u.color.b && a->u.color.a == b->u.color.a;
+    case LNV_VALUE_ENUM:   return a->u.bits == b->u.bits;
+    default:               return false;
+    }
+}
+
 static void lnv_wpg_close_editor_(LnvUi *ui, LnvNode pg_node, bool restore_pg_focus)
 {
     LnvUiPropertyGridState_ *st = NULL;
     if (lnv_wpg_resolve_(ui, pg_node, &st, NULL) != LNV_OK) return;
     if (!st->editor_active) return;
     st->editor_active = false;
+    st->editor_has_init_val = false;
+    st->editor_did_write = false;
+    lnv_wpg_free_init_str_(ui->alloc, st);
     st->editor_gen++;
     if (st->editor_node.id != 0u && lnv_ui_get_node_(ui, st->editor_node) != NULL) {
         (void)lnv_node_set_enum(ui, st->editor_node, LNV_PROP_VISIBILITY, 2u);
@@ -632,6 +667,52 @@ static float lnv_wpg_effective_ratio_(LnvUi *ui, const LnvUiNode_ *n, LnvUiPrope
     return r;
 }
 
+static void lnv_wpg_format_float_roundtrip_(float f, char *buf, size_t cap)
+{
+    char cand[64];
+    int sig, best_sig = 9;
+    float af;
+    if (buf == NULL || cap == 0u) return;
+    if (!isfinite(f)) {
+        (void)snprintf(buf, cap, "%s", isnan(f) ? "nan" : (f < 0.0f ? "-inf" : "inf"));
+        return;
+    }
+    if (f == 0.0f) {
+        (void)snprintf(buf, cap, "0");
+        return;
+    }
+    for (sig = 1; sig <= 9; ++sig) {
+        double parsed = 0.0;
+        size_t consumed = 0u;
+        int n = snprintf(cand, sizeof(cand), "%.*g", sig, (double)f);
+        if (n > 0 && (size_t)n < sizeof(cand) &&
+            lnv_parse_f64(cand, (size_t)n, &parsed, &consumed) == LNV_OK &&
+            consumed == (size_t)n && (float)parsed == f) {
+            best_sig = sig;
+            break;
+        }
+    }
+    af = fabsf(f);
+    if (af >= 1e-4f && af < 1e7f) {
+        int exp10 = (int)floor(log10((double)af));
+        int frac = best_sig - 1 - exp10;
+        int n;
+        if (frac < 0) frac = 0;
+        if (frac > 12) frac = 12;
+        n = snprintf(buf, cap, "%.*f", frac, (double)f);
+        if (n > 0) {
+            size_t len = ((size_t)n < cap) ? (size_t)n : (cap - 1u);
+            if (memchr(buf, '.', len) != NULL) {
+                while (len > 0u && buf[len - 1u] == '0') --len;
+                if (len > 0u && buf[len - 1u] == '.') --len;
+                buf[len] = '\0';
+            }
+        }
+    } else {
+        (void)snprintf(buf, cap, "%.*g", best_sig, (double)f);
+    }
+}
+
 static void lnv_wpg_format_value_(const LnvPropertyEntry *e, const LnvValue *v, char *buf, size_t cap)
 {
     if (buf == NULL || cap == 0u) return;
@@ -645,10 +726,24 @@ static void lnv_wpg_format_value_(const LnvPropertyEntry *e, const LnvValue *v, 
         (void)snprintf(buf, cap, "%d", (int)v->u.i);
         break;
     case LNV_VALUE_FLOAT:
-        (void)snprintf(buf, cap, "%.3g", (double)v->u.f);
+        lnv_wpg_format_float_roundtrip_(v->u.f, buf, cap);
         break;
     case LNV_VALUE_LENGTH:
-        (void)snprintf(buf, cap, "%.1f", (double)v->u.length.value);
+        if (v->u.length.unit == LNV_UNIT_AUTO) {
+            (void)snprintf(buf, cap, "auto");
+        } else {
+            char nb[64];
+            const char *unit = "dp";
+            lnv_wpg_format_float_roundtrip_(v->u.length.value, nb, sizeof(nb));
+            switch (v->u.length.unit) {
+            case LNV_UNIT_PX:      unit = " px"; break;
+            case LNV_UNIT_PERCENT: unit = "%"; break;
+            case LNV_UNIT_EM:      unit = " em"; break;
+            case LNV_UNIT_FILL:    unit = "*"; break;
+            default:               unit = " dp"; break;
+            }
+            (void)snprintf(buf, cap, "%s%s", nb, unit);
+        }
         break;
     case LNV_VALUE_COLOR:
         (void)snprintf(buf, cap, "#%02X%02X%02X%02X", v->u.color.r, v->u.color.g, v->u.color.b, v->u.color.a);
@@ -706,6 +801,7 @@ static void lnv_wpg_fini_(const LnvWidgetSelf *self)
     lnv_w_text_cache_fini_(self->ui, &st->slider_val_tc);
     lnv_w_text_cache_fini_(self->ui, &st->desc_tc);
     lnv_w_text_cache_fini_(self->ui, &st->tip_tc);
+    lnv_wpg_free_init_str_(self->ui->alloc, st);
     lnv_wpg_clear_rows_(self->ui, st);
     if (st->entries != NULL) {
         lnv_free(self->ui->alloc, st->entries, (size_t)st->entry_count * sizeof(LnvPropertyEntry),
@@ -1155,6 +1251,12 @@ uint32_t lnv_wpg_auto_measure_runs_for_test_(const LnvUi *ui, LnvNode node)
     return st->auto_measure_runs;
 }
 
+void lnv_wpg_format_value_for_test_(const LnvValue *v, char *buf, size_t cap)
+{
+    LnvPropertyEntry empty = {0};
+    lnv_wpg_format_value_(&empty, v, buf, cap);
+}
+
 static void lnv_wpg_measure_hover_tip_(LnvUi *ui, const LnvUiNode_ *n, LnvUiPropertyGridState_ *st,
                                        const char *label, float bounds_w)
 {
@@ -1280,7 +1382,9 @@ static void lnv_wpg_commit_editor_(LnvUi *ui, LnvNode pg_node, bool close_after,
     uint32_t prop_id, gen;
     LnvValue out_v;
     bool have_val = false;
-    char sbuf[LNV_WPG_MAX_STR_BYTES];
+    bool changed = false;
+    char *heap_str = NULL;
+    size_t heap_str_cap = 0u;
 
     if (lnv_wpg_resolve_(ui, pg_node, &st, NULL) != LNV_OK) return;
     if (!st->editor_active || st->editor_syncing || st->editor_node.id == 0u) return;
@@ -1331,28 +1435,60 @@ static void lnv_wpg_commit_editor_(LnvUi *ui, LnvNode pg_node, bool close_after,
     } else if (wid == LNV_WIDGET_TEXT_FIELD) {
         LnvValue tv;
         if (lnv_node_get(ui, ed, LNV_PROP_TEXT, &tv) == LNV_OK && tv.type == LNV_VALUE_STRING) {
+            const char *tptr = (tv.u.str.ptr != NULL) ? tv.u.str.ptr : "";
             size_t tlen = (tv.u.str.ptr != NULL) ? tv.u.str.len : 0u;
-            if (tlen >= sizeof(sbuf)) tlen = sizeof(sbuf) - 1u;
-            if (tlen > 0u) memcpy(sbuf, tv.u.str.ptr, tlen);
-            sbuf[tlen] = '\0';
             if (etype == LNV_VALUE_COLOR) {
                 LnvColor8 col;
-                if (lnv_wpg_parse_hex_color_(sbuf, tlen, &col)) {
+                if (lnv_wpg_parse_hex_color_(tptr, tlen, &col)) {
                     out_v.type = LNV_VALUE_COLOR;
                     out_v.u.color = col;
                     have_val = true;
                 }
             } else if (etype == LNV_VALUE_STRING) {
-                out_v.type = LNV_VALUE_STRING;
-                out_v.u.str.ptr = sbuf;
-                out_v.u.str.len = tlen;
-                have_val = true;
+                if (tlen == st->editor_init_str_len &&
+                    (tlen == 0u || memcmp(tptr, st->editor_init_str, tlen) == 0)) {
+                    have_val = false;
+                } else {
+                    if (tlen > 0u) {
+                        heap_str_cap = tlen + 1u;
+                        heap_str = (char *)lnv_alloc(ui->alloc, heap_str_cap, 1u);
+                        if (heap_str != NULL) {
+                            memcpy(heap_str, tptr, tlen);
+                            heap_str[tlen] = '\0';
+                            out_v.type = LNV_VALUE_STRING;
+                            out_v.u.str.ptr = heap_str;
+                            out_v.u.str.len = tlen;
+                            have_val = true;
+                            changed = true;
+                        }
+                    } else {
+                        out_v.type = LNV_VALUE_STRING;
+                        out_v.u.str.ptr = "";
+                        out_v.u.str.len = 0u;
+                        have_val = true;
+                        changed = true;
+                    }
+                }
             }
         }
     }
 
-    if (have_val) {
-        (void)lnv_property_grid_set_value(ui, pg_node, prop_id, &out_v);
+    if (have_val && etype != LNV_VALUE_STRING) {
+        LnvValue cmp_ref = st->editor_did_write ? st->editor_last_val : st->editor_init_val;
+        changed = !st->editor_has_init_val || !lnv_wpg_values_equal_(&out_v, &cmp_ref);
+    }
+
+    if (have_val && changed) {
+        LnvResult sr;
+        if (etype != LNV_VALUE_STRING) {
+            st->editor_did_write = true;
+            st->editor_last_val = out_v;
+        }
+        sr = lnv_property_grid_set_value(ui, pg_node, prop_id, &out_v);
+        LNV_UNUSED(sr);
+    }
+    if (heap_str != NULL) {
+        lnv_free(ui->alloc, heap_str, heap_str_cap, 1u);
     }
     if (close_after && lnv_wpg_resolve_(ui, pg_node, &st, NULL) == LNV_OK && st->editor_gen == gen) {
         lnv_wpg_close_editor_(ui, pg_node, restore_focus);
@@ -1402,7 +1538,19 @@ static void lnv_wpg_ed_key_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
     if (!st->editor_active || st->editor_syncing) return;
     k = ev->input->u.key.key;
     if (k == LNV_KEY_ESCAPE) {
-        lnv_wpg_close_editor_(ctx->ui, ctx->pg_node, true);
+        bool is_range_ed = (st->editor_widget_id == LNV_WIDGET_SLIDER || st->editor_widget_id == LNV_WIDGET_SPIN_BOX);
+        uint32_t gen = st->editor_gen;
+        uint32_t prop_id = st->editor_prop_id;
+        bool need_restore = is_range_ed && st->editor_has_init_val && st->editor_did_write &&
+                            !lnv_wpg_values_equal_(&st->editor_last_val, &st->editor_init_val);
+        LnvValue init_v = st->editor_init_val;
+        st->editor_did_write = false;
+        if (need_restore) {
+            (void)lnv_property_grid_set_value(ctx->ui, ctx->pg_node, prop_id, &init_v);
+        }
+        if (lnv_wpg_resolve_(ctx->ui, ctx->pg_node, &st, NULL) == LNV_OK && st->editor_gen == gen) {
+            lnv_wpg_close_editor_(ctx->ui, ctx->pg_node, true);
+        }
         ev->handled = true;
     } else if (k == LNV_KEY_RETURN && st->editor_widget_id != LNV_WIDGET_TEXT_FIELD) {
         lnv_wpg_commit_editor_(ctx->ui, ctx->pg_node, true, true);
@@ -1444,7 +1592,7 @@ static LnvResult lnv_wpg_ensure_editor_widget_(LnvUi *ui, LnvNode pg_node, LnvUi
     st->editor_ctx.ui = ui;
     st->editor_ctx.pg_node = pg_node;
     (void)lnv_node_on(ui, ed, LNV_UI_EVENT_FOCUS_LOST, 0u, lnv_wpg_ed_blur_cb_, &st->editor_ctx, NULL);
-    (void)lnv_node_on(ui, ed, LNV_UI_EVENT_KEY_DOWN, 0u, lnv_wpg_ed_key_cb_, &st->editor_ctx, NULL);
+    (void)lnv_node_on(ui, ed, LNV_UI_EVENT_KEY_DOWN, LNV_HANDLER_HANDLED_TOO, lnv_wpg_ed_key_cb_, &st->editor_ctx, NULL);
     if (want_id == LNV_WIDGET_TEXT_FIELD) {
         (void)lnv_node_on(ui, ed, LNV_UI_EVENT_SUBMIT, 0u, lnv_wpg_ed_submit_cb_, &st->editor_ctx, NULL);
     } else if (want_id == LNV_WIDGET_SLIDER) {
@@ -1485,9 +1633,19 @@ static void lnv_wpg_open_editor_(LnvUi *ui, LnvNode pg_node, uint32_t row_idx)
     if (r != LNV_OK || lnv_wpg_resolve_(ui, pg_node, &st, &n) != LNV_OK) return;
     if (st->reload_gen != gen_before || row_idx >= st->row_count) return;
 
+    /* Multiline strings cannot be edited safely in single-line TextField; keep row view-only. */
+    if (e_copy.type == LNV_VALUE_STRING && val.type == LNV_VALUE_STRING &&
+        val.u.str.ptr != NULL && val.u.str.len > 0u) {
+        if (memchr(val.u.str.ptr, '\n', val.u.str.len) != NULL ||
+            memchr(val.u.str.ptr, '\r', val.u.str.len) != NULL) {
+            return;
+        }
+    }
+
     if (lnv_wpg_ensure_editor_widget_(ui, pg_node, st, want_id) != LNV_OK) return;
     if (lnv_wpg_resolve_(ui, pg_node, &st, &n) != LNV_OK) return;
 
+    lnv_wpg_free_init_str_(ui->alloc, st);
     st->editor_gen++;
     st->editor_syncing = true;
     st->editor_active = true;
@@ -1495,6 +1653,10 @@ static void lnv_wpg_open_editor_(LnvUi *ui, LnvNode pg_node, uint32_t row_idx)
     st->editor_type = e_copy.type;
     st->editor_len_unit = (val.type == LNV_VALUE_LENGTH) ? val.u.length.unit : LNV_UNIT_DP;
     st->editor_row = row_idx;
+    st->editor_has_init_val = true;
+    st->editor_did_write = false;
+    st->editor_init_val = val;
+    st->editor_last_val = val;
 
     if (want_id == LNV_WIDGET_SPIN_BOX) {
         double lo = (isfinite(e_copy.min_value) && isfinite(e_copy.max_value) && e_copy.max_value > e_copy.min_value)
@@ -1518,16 +1680,65 @@ static void lnv_wpg_open_editor_(LnvUi *ui, LnvNode pg_node, uint32_t row_idx)
         (void)lnv_node_set_float(ui, st->editor_node, LNV_PROP_STEP, step);
         (void)lnv_node_set_float(ui, st->editor_node, LNV_PROP_VALUE, cur);
     } else if (want_id == LNV_WIDGET_TEXT_FIELD) {
-        char buf[LNV_WPG_MAX_STR_BYTES];
-        lnv_wpg_format_value_(&e_copy, &val, buf, sizeof(buf));
-        (void)lnv_node_set_string(ui, st->editor_node, LNV_PROP_TEXT, buf);
+        if (e_copy.type == LNV_VALUE_STRING) {
+            const char *sptr = (val.type == LNV_VALUE_STRING && val.u.str.ptr != NULL) ? val.u.str.ptr : "";
+            size_t slen = (val.type == LNV_VALUE_STRING && val.u.str.ptr != NULL) ? val.u.str.len : 0u;
+            size_t scap = slen + 1u;
+            char *scopy = (char *)lnv_alloc(ui->alloc, scap, 1u);
+            if (scopy == NULL) {
+                st->editor_syncing = false;
+                st->editor_active = false;
+                st->editor_has_init_val = false;
+                return;
+            }
+            if (slen > 0u) memcpy(scopy, sptr, slen);
+            scopy[slen] = '\0';
+            st->editor_init_str = scopy;
+            st->editor_init_str_len = slen;
+            st->editor_init_str_cap = scap;
+            (void)lnv_node_set_string(ui, st->editor_node, LNV_PROP_TEXT, scopy);
+        } else {
+            char buf[64];
+            lnv_wpg_format_value_(&e_copy, &val, buf, sizeof(buf));
+            (void)lnv_node_set_string(ui, st->editor_node, LNV_PROP_TEXT, buf);
+        }
     }
 
     (void)lnv_node_set_enum(ui, st->editor_node, LNV_PROP_VISIBILITY, 0u);
     lnv_wpg_ensure_row_visible_(ui, pg_node, st, n, row_idx);
     if (lnv_wpg_resolve_(ui, pg_node, &st, &n) == LNV_OK) {
+        uint32_t open_gen = st->editor_gen;
+        LnvNode ed_node = st->editor_node;
         st->editor_syncing = false;
-        (void)lnv_node_focus(ui, st->editor_node, LNV_FOCUS_PROGRAM);
+        (void)lnv_node_focus(ui, ed_node, LNV_FOCUS_PROGRAM);
+        if (want_id == LNV_WIDGET_TEXT_FIELD &&
+            lnv_wpg_resolve_(ui, pg_node, &st, &n) == LNV_OK && st->editor_gen == open_gen) {
+            const LnvUiNode_ *ed_n = lnv_ui_get_node_(ui, ed_node);
+            const LnvUiClassEntry_ *ed_cls = (ed_n != NULL) ? lnv_uireg_class_by_id_(ui, ed_n->widget_id) : NULL;
+            if (ed_cls != NULL && ed_cls->resolved_cb.event != NULL) {
+                LnvEvent sel_in;
+                LnvUiEvent sel_uev;
+                LnvWidgetSelf wself;
+                memset(&sel_in, 0, sizeof(sel_in));
+                sel_in.type = LNV_EVENT_KEY_DOWN;
+                sel_in.u.key.key = (LnvKey)'a';
+                sel_in.u.key.mods = LNV_MOD_PRIMARY;
+                memset(&sel_uev, 0, sizeof(sel_uev));
+                sel_uev.type = LNV_UI_EVENT_KEY_DOWN;
+                sel_uev.phase = 2u; /* LNV_PHASE_TARGET */
+                sel_uev.target = ed_node;
+                sel_uev.current = ed_node;
+                sel_uev.input = &sel_in;
+                memset(&wself, 0, sizeof(wself));
+                wself.ui = ui;
+                wself.node = ed_node;
+                wself.state = ed_n->widget_state;
+                ui->callback_depth++;
+                (void)ed_cls->resolved_cb.event(&wself, &sel_uev);
+                ui->callback_depth--;
+                lnv_ui_flush_deferred_destroys_(ui);
+            }
+        }
         lnv_ui_mark_node_dirty_handle_(ui, pg_node, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     }
 }

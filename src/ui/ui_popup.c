@@ -304,7 +304,11 @@ bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvViewportId viewport, LnvVec2 pt)
             bool was_modal = (pe->flags & LNV_POPUP_MODAL) != 0u;
             if (hit.id != 0u) break; /* click landed inside topmost popup of this viewport */
             if ((pe->flags & LNV_POPUP_LIGHT_DISMISS) != 0u) {
+                LnvNode anchor = pe->anchor;
                 lnv_uipop_close_idx_(ui, top, LNV_POPUP_CLOSE_OUTSIDE);
+                if (!was_modal && anchor.id != 0u) {
+                    ui->popup_dismiss_anchor = anchor;
+                }
                 if (was_modal) {
                     consumed = true;
                     break; /* modal scrim absorbs dismissing click so underlying controls are not triggered */

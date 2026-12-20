@@ -583,6 +583,7 @@ struct LnvUi {
 
     /* Same-surface overlay popups (RFC-0011 §10) */
     LnvVec popups;               /* LnvUiPopupEntry_ (open order, bottom -> top) */
+    LnvNode popup_dismiss_anchor;/* anchor of light-dismiss popup closed during current POINTER_DOWN */
 
     /* Built-in hover Tooltip popup state (LNV_PROP_TOOL_TIP, T2-UI-02) */
     LnvNode tooltip_node;        /* lazily created reusable LNV_WIDGET_TOOLTIP */
@@ -950,5 +951,6 @@ uint8_t lnv_wtv_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
 uint8_t lnv_wtb_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
 uint8_t lnv_wpg_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
 uint32_t lnv_wpg_auto_measure_runs_for_test_(const LnvUi *ui, LnvNode node);
+void lnv_wpg_format_value_for_test_(const LnvValue *v, char *buf, size_t cap);
 
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */
