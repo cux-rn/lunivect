@@ -53,6 +53,9 @@ const char *lnv_w_theme_string_(const LnvUi *ui, const LnvUiNode_ *n, const char
 
 /* Common node geometry & property queries. */
 LnvRect lnv_w_content_rect_(const LnvUiNode_ *n, LnvRect bounds);
+float lnv_w_snap_px_(float dip, float scale);
+LnvRect lnv_w_snap_hrule_(float x, float y, float w, float thick_dip, float scale);
+LnvRect lnv_w_snap_vrule_(float x, float y, float thick_dip, float h, float scale);
 LnvCornerRadii lnv_w_node_radii_(const LnvUi *ui, const LnvUiNode_ *n);
 bool lnv_w_has_local_or_binding_(const LnvUiNode_ *n, LnvPropId prop_id);
 LnvColor8 lnv_w_color_darken_(LnvColor8 c, float factor);

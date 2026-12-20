@@ -290,9 +290,12 @@ static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                                             fmaxf(0.0f, g.dec_rect.w - 2.0f), fmaxf(0.0f, g.dec_rect.h - 1.0f));
                 lnv_canvas_fill_rect(canvas, inc_fill, (st->hovered_part == 1u && !disabled) ? &p_shov : &p_sbg);
                 lnv_canvas_fill_rect(canvas, dec_fill, (st->hovered_part == 2u && !disabled) ? &p_shov : &p_sbg);
-                lnv_canvas_fill_rect(canvas, lnv_rect(g.sep_x, bounds.y + 1.0f, 1.0f, fmaxf(0.0f, bounds.h - 2.0f)),
+                float sb_scale = lnv_ui_effective_content_scale_(self->ui, n->self_handle);
+                lnv_canvas_fill_rect(canvas, lnv_w_snap_vrule_(g.sep_x, bounds.y + 1.0f, 1.0f,
+                                                               fmaxf(0.0f, bounds.h - 2.0f), sb_scale),
                                      &sp);
-                lnv_canvas_fill_rect(canvas, lnv_rect(g.inc_rect.x + 1.0f, g.mid_y, fmaxf(0.0f, g.btn_w - 2.0f), 1.0f),
+                lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(g.inc_rect.x + 1.0f, g.mid_y,
+                                                               fmaxf(0.0f, g.btn_w - 2.0f), 1.0f, sb_scale),
                                      &sp);
                 lnv_w_draw_icon_(
                     canvas, "chevron-up",

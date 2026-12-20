@@ -658,8 +658,11 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     if (first_row > st->row_count) first_row = st->row_count;
     if (last_row > st->row_count) last_row = st->row_count;
 
+    float scale = lnv_ui_effective_content_scale_(self->ui, n->self_handle);
+    float list_bottom = lnv_w_snap_px_(bounds.y + list_h, scale);
     lnv_canvas_push_clip_rect(canvas, lnv_rect(bounds.x + 1.0f, bounds.y + 1.0f,
-                                               fmaxf(0.0f, bounds.w - 2.0f), fmaxf(0.0f, list_h - 1.0f)));
+                                               fmaxf(0.0f, bounds.w - 2.0f),
+                                               fmaxf(0.0f, list_bottom - (bounds.y + 1.0f))));
     for (r = first_row; r < last_row; ++r) {
         LnvWpgRow_ *rw = &st->rows[r];
         float ry = bounds.y + (float)r * row_h - scroll.y;
@@ -697,7 +700,8 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             lnv_w_text_cache_draw_(self->ui, canvas, &rw->name_tc,
                                    lnv_vec2(tx, ry + fmaxf(0.0f, (row_h - rw->name_tc.measured_h) * 0.5f)),
                                    rr, true, text_c);
-            lnv_canvas_fill_rect(canvas, lnv_rect(bounds.x + 1.0f, ry + row_h - 1.0f, fmaxf(0.0f, bounds.w - 2.0f), 1.0f),
+            lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(bounds.x + 1.0f, ry + row_h - 1.0f,
+                                                           fmaxf(0.0f, bounds.w - 2.0f), 1.0f, scale),
                                  &p_border_strong);
         } else {
             const LnvPropertyEntry *e = &st->entries[rw->entry_idx];
@@ -786,9 +790,12 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                                            lnv_rect(val_x + 4.0f, ry, fmaxf(0.0f, val_w - 8.0f), row_h), true, text_c);
                 }
             }
-            lnv_canvas_fill_rect(canvas, lnv_rect(split_x, ry, (st->dragging_split || st->hovered_split) ? 2.0f : 1.0f, row_h),
+            lnv_canvas_fill_rect(canvas, lnv_w_snap_vrule_(split_x, ry,
+                                                           (st->dragging_split || st->hovered_split) ? 2.0f : 1.0f,
+                                                           row_h, scale),
                                  (st->dragging_split || st->hovered_split) ? &p_accent : &p_border);
-            lnv_canvas_fill_rect(canvas, lnv_rect(bounds.x + 1.0f, ry + row_h - 1.0f, fmaxf(0.0f, bounds.w - 2.0f), 1.0f),
+            lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(bounds.x + 1.0f, ry + row_h - 1.0f,
+                                                           fmaxf(0.0f, bounds.w - 2.0f), 1.0f, scale),
                                  &p_border);
         }
     }
@@ -796,7 +803,8 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     lnv_canvas_pop(canvas);
 
     if (desc_h > 0.0f) {
-        LnvRect dr = lnv_rect(bounds.x + 1.0f, bounds.y + list_h, fmaxf(0.0f, bounds.w - 2.0f), fmaxf(0.0f, desc_h - 1.0f));
+        LnvRect dr = lnv_rect(bounds.x + 1.0f, list_bottom, fmaxf(0.0f, bounds.w - 2.0f),
+                              fmaxf(0.0f, lnv_w_snap_px_(bounds.y + bounds.h - 1.0f, scale) - list_bottom));
         int32_t info_row = st->selected_row;
         if ((info_row < 0 || (uint32_t)info_row >= st->row_count || st->rows[info_row].is_group_header) &&
             st->hovered_row >= 0 && (uint32_t)st->hovered_row < st->row_count &&
@@ -804,7 +812,7 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             info_row = st->hovered_row;
         }
         lnv_canvas_fill_rect(canvas, dr, &p_hdr);
-        lnv_canvas_fill_rect(canvas, lnv_rect(dr.x, dr.y, dr.w, 1.0f), &p_border_strong);
+        lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(dr.x, dr.y, dr.w, 1.0f, scale), &p_border_strong);
         if (info_row >= 0 && (uint32_t)info_row < st->row_count && !st->rows[info_row].is_group_header) {
             const LnvPropertyEntry *e = &st->entries[st->rows[info_row].entry_idx];
             const char *full_name = (e->display_name_utf8 != NULL) ? e->display_name_utf8 : e->name_utf8;

@@ -652,7 +652,8 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             /* Subtle vertical indent guides for ancestor depth levels (IDE hierarchy clarity). */
             for (d = 0u; d < rw->depth && d < 16u; ++d) {
                 float gx = is_rtl ? (cr.x + cr.w - 12.0f - (float)d * indent) : (cr.x + 12.0f + (float)d * indent);
-                lnv_canvas_fill_rect(canvas, lnv_rect(gx, ry, 1.0f, item_ext), &gp);
+                lnv_canvas_fill_rect(canvas, lnv_w_snap_vrule_(gx, ry, 1.0f, item_ext,
+                                                               lnv_ui_effective_content_scale_(self->ui, n->self_handle)), &gp);
             }
 
             if (rw->has_children) {
