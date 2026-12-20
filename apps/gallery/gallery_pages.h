@@ -77,8 +77,11 @@ typedef struct LnvGalleryState {
     LnvNode content_host;
     LnvNode active_page_node;
     LnvNode nav_buttons[LNV_GAL_PAGE_COUNT];
+    LnvNode nav_bars[LNV_GAL_PAGE_COUNT];
     LnvNode theme_buttons[3];
+    LnvNode theme_bars[3];
     LnvNode density_buttons[3];
+    LnvNode density_bars[3];
 
     /* Live interactive page handles (cleared when switching page). */
     LnvNode range_slider;
@@ -115,6 +118,7 @@ typedef struct LnvGalleryState {
     LnvGalleryPageId current_page;
     LnvBuiltinTheme current_theme;
     LnvDensity current_density;
+    LnvColor8 accent_color;
 } LnvGalleryState;
 
 const char *lnv_gallery_page_slug(LnvGalleryPageId id);

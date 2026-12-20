@@ -639,14 +639,321 @@ static int run_suite_mime_(void)
     return 0;
 }
 
+static bool iso_set_raw_win32_fmt_(UINT fmt, const void *bytes, size_t sz)
+{
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, sz > 0u ? sz : 1u);
+    void *dst;
+    if (hMem == NULL) return false;
+    dst = GlobalLock(hMem);
+    if (dst == NULL) {
+        GlobalFree(hMem);
+        return false;
+    }
+    if (sz > 0u) memcpy(dst, bytes, sz);
+    else ((uint8_t *)dst)[0] = 0u;
+    GlobalUnlock(hMem);
+    if (!iso_open_clipboard_retry_()) {
+        GlobalFree(hMem);
+        return false;
+    }
+    if (!EmptyClipboard() || SetClipboardData(fmt, hMem) == NULL) {
+        CloseClipboard();
+        GlobalFree(hMem);
+        return false;
+    }
+    CloseClipboard();
+    return true;
+}
+
+static void iso_wr_u16_(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8u) & 0xFFu);
+}
+
+static void iso_wr_u32_(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8u) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16u) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24u) & 0xFFu);
+}
+
+/* ---- Suite mode: image clipboard BMP roundtrip + external CF_DIB / malformed DIB bounds ------ */
+static int run_suite_image_(void)
+{
+    static const uint8_t src_rgba[3 * 2 * 4] = {
+        /* top row */
+        255u, 10u,  20u,  255u,   30u, 255u, 40u,  128u,   50u, 60u, 255u, 0u,
+        /* bottom row */
+        11u,  22u,  33u,  44u,    55u, 66u,  77u,  88u,    99u, 110u, 121u, 255u
+    };
+    wchar_t desktop[256];
+    HWINSTA ws = NULL;
+    HDESK desk = NULL;
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvClipboardImage img;
+
+    if (!iso_enter_private_winsta_(desktop, &ws, &desk)) return 2;
+    ISO_CHECK(iso_assert_not_winsta0_());
+
+    ISO_CHECK(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
+    cd.allocator = &tr.iface;
+    ISO_CHECK(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+    pd.app_name = "Lunivect isolated image clipboard";
+    ISO_CHECK(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+
+    /* 1. set_image_rgba8 -> same-process get_image_rgba8 bit-exact roundtrip (incl. 0 & straight alpha). */
+    ISO_CHECK(lnv_platform_clipboard_set_image_rgba8(p, 3u, 2u, src_rgba) == LNV_OK);
+    ISO_CHECK(lnv_platform_clipboard_get_image_rgba8(p, &img) == LNV_OK);
+    ISO_CHECK(img.width == 3u && img.height == 2u && img.rgba8 != NULL);
+    ISO_CHECK(memcmp(img.rgba8, src_rgba, sizeof(src_rgba)) == 0);
+    lnv_platform_clipboard_free(p, img.rgba8);
+
+    /* 2. Persistence across lnv_platform_destroy on Windows (eager CF_DIBV5). */
+    lnv_platform_destroy(p);
+    p = NULL;
+    ISO_CHECK(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    ISO_CHECK(lnv_platform_clipboard_get_image_rgba8(p, &img) == LNV_OK);
+    ISO_CHECK(img.width == 3u && img.height == 2u && img.rgba8 != NULL);
+    ISO_CHECK(memcmp(img.rgba8, src_rgba, sizeof(src_rgba)) == 0);
+    lnv_platform_clipboard_free(p, img.rgba8);
+
+    /* 3. External Win32 CF_DIB (24bpp odd width 3x2, bottom-up) decodes bit-exact with A=255. */
+    {
+        uint8_t dib24[40 + 24];
+        static const uint8_t rows[24] = {
+            3u, 2u, 1u,  6u, 5u, 4u,  9u, 8u, 7u,  0xAAu, 0xBBu, 0xCCu,
+            13u, 12u, 11u,  16u, 15u, 14u,  19u, 18u, 17u,  0xDDu, 0xEEu, 0xFFu
+        };
+        static const uint8_t expect[24] = {
+            11u, 12u, 13u, 255u,  14u, 15u, 16u, 255u,  17u, 18u, 19u, 255u,
+            1u,  2u,  3u,  255u,  4u,  5u,  6u,  255u,  7u,  8u,  9u,  255u
+        };
+        memset(dib24, 0, sizeof(dib24));
+        iso_wr_u32_(dib24 + 0u, 40u);
+        iso_wr_u32_(dib24 + 4u, 3u);
+        iso_wr_u32_(dib24 + 8u, 2u);
+        iso_wr_u16_(dib24 + 12u, 1u);
+        iso_wr_u16_(dib24 + 14u, 24u);
+        iso_wr_u32_(dib24 + 16u, BI_RGB);
+        iso_wr_u32_(dib24 + 20u, 24u);
+        memcpy(dib24 + 40u, rows, 24u);
+        ISO_CHECK(iso_set_raw_win32_fmt_(CF_DIB, dib24, sizeof(dib24)));
+        ISO_CHECK(lnv_platform_clipboard_get_image_rgba8(p, &img) == LNV_OK);
+        ISO_CHECK(img.width == 3u && img.height == 2u && img.rgba8 != NULL);
+        ISO_CHECK(memcmp(img.rgba8, expect, sizeof(expect)) == 0);
+        lnv_platform_clipboard_free(p, img.rgba8);
+    }
+
+    /* 4. External Win32 CF_DIB (40B + 12B BI_BITFIELDS RGBA masks, top-down) decodes with A=255. */
+    {
+        uint8_t dib_bf[40 + 12 + 4];
+        memset(dib_bf, 0, sizeof(dib_bf));
+        iso_wr_u32_(dib_bf + 0u, 40u);
+        iso_wr_u32_(dib_bf + 4u, 1u);
+        iso_wr_u32_(dib_bf + 8u, (uint32_t)(-1));
+        iso_wr_u16_(dib_bf + 12u, 1u);
+        iso_wr_u16_(dib_bf + 14u, 32u);
+        iso_wr_u32_(dib_bf + 16u, BI_BITFIELDS);
+        iso_wr_u32_(dib_bf + 20u, 4u);
+        iso_wr_u32_(dib_bf + 40u, 0x000000FFu);
+        iso_wr_u32_(dib_bf + 44u, 0x0000FF00u);
+        iso_wr_u32_(dib_bf + 48u, 0x00FF0000u);
+        dib_bf[52] = 0x11u; dib_bf[53] = 0x22u; dib_bf[54] = 0x33u; dib_bf[55] = 0x44u;
+        ISO_CHECK(iso_set_raw_win32_fmt_(CF_DIB, dib_bf, sizeof(dib_bf)));
+        ISO_CHECK(lnv_platform_clipboard_get_image_rgba8(p, &img) == LNV_OK);
+        ISO_CHECK(img.width == 1u && img.height == 1u && img.rgba8 != NULL);
+        ISO_CHECK(img.rgba8[0] == 0x11u && img.rgba8[1] == 0x22u && img.rgba8[2] == 0x33u && img.rgba8[3] == 0xFFu);
+        lnv_platform_clipboard_free(p, img.rgba8);
+    }
+
+    /* 5. External PNG-only clipboard -> get_image_rgba8 returns LNV_ERR_UNSUPPORTED. */
+    {
+        UINT fmt_png = RegisterClipboardFormatW(L"PNG");
+        ISO_CHECK(fmt_png != 0u);
+        ISO_CHECK(iso_set_raw_win32_fmt_(fmt_png, iso_png_bytes_, sizeof(iso_png_bytes_)));
+        img.width = 7u; img.height = 7u; img.rgba8 = (uint8_t *)(uintptr_t)0x1u;
+        ISO_CHECK(lnv_platform_clipboard_get_image_rgba8(p, &img) == LNV_ERR_UNSUPPORTED);
+        ISO_CHECK(img.width == 0u && img.height == 0u && img.rgba8 == NULL);
+    }
+
+    /* 6. Malformed external CF_DIB bounds checks (deferred PR #319 fix in clipboard_win32.c):
+     *    must reject cleanly with LNV_ERR_INVALID_DATA instead of silently clamping bfOffBits. */
+    {
+        uint8_t bad[64];
+        uint8_t *raw = NULL;
+        size_t raw_sz = 0u;
+
+        /* 6a. Truncated DIB (< 40 bytes) */
+        memset(bad, 0, 20u);
+        ISO_CHECK(iso_set_raw_win32_fmt_(CF_DIB, bad, 20u));
+        ISO_CHECK(lnv_platform_clipboard_get_data(p, "image/bmp", &raw, &raw_sz) == LNV_ERR_INVALID_DATA);
+        ISO_CHECK(lnv_platform_clipboard_get_image_rgba8(p, &img) == LNV_ERR_INVALID_DATA);
+
+        /* 6b. 40B BI_BITFIELDS truncated mid-mask (44 bytes < 52 bytes) */
+        memset(bad, 0, 44u);
+        iso_wr_u32_(bad + 0u, 40u);
+        iso_wr_u32_(bad + 4u, 1u);
+        iso_wr_u32_(bad + 8u, 1u);
+        iso_wr_u16_(bad + 12u, 1u);
+        iso_wr_u16_(bad + 14u, 32u);
+        iso_wr_u32_(bad + 16u, BI_BITFIELDS);
+        ISO_CHECK(iso_set_raw_win32_fmt_(CF_DIB, bad, 44u));
+        ISO_CHECK(lnv_platform_clipboard_get_data(p, "image/bmp", &raw, &raw_sz) == LNV_ERR_INVALID_DATA);
+        ISO_CHECK(lnv_platform_clipboard_get_image_rgba8(p, &img) == LNV_ERR_INVALID_DATA);
+
+        /* 6c. 40B BI_RGB 8bpp with huge biClrUsed exceeding payload */
+        memset(bad, 0, 56u);
+        iso_wr_u32_(bad + 0u, 40u);
+        iso_wr_u32_(bad + 4u, 2u);
+        iso_wr_u32_(bad + 8u, 2u);
+        iso_wr_u16_(bad + 12u, 1u);
+        iso_wr_u16_(bad + 14u, 8u);
+        iso_wr_u32_(bad + 16u, BI_RGB);
+        iso_wr_u32_(bad + 32u, 0x00FFFFFFu);
+        ISO_CHECK(iso_set_raw_win32_fmt_(CF_DIB, bad, 56u));
+        ISO_CHECK(lnv_platform_clipboard_get_data(p, "image/bmp", &raw, &raw_sz) == LNV_ERR_INVALID_DATA);
+
+        /* 6d. 40B BI_RGB 32bpp with biClrUsed = 1000 exceeding remaining 16 bytes */
+        memset(bad, 0, 56u);
+        iso_wr_u32_(bad + 0u, 40u);
+        iso_wr_u32_(bad + 4u, 2u);
+        iso_wr_u32_(bad + 8u, 2u);
+        iso_wr_u16_(bad + 12u, 1u);
+        iso_wr_u16_(bad + 14u, 32u);
+        iso_wr_u32_(bad + 16u, BI_RGB);
+        iso_wr_u32_(bad + 32u, 1000u);
+        ISO_CHECK(iso_set_raw_win32_fmt_(CF_DIB, bad, 56u));
+        ISO_CHECK(lnv_platform_clipboard_get_data(p, "image/bmp", &raw, &raw_sz) == LNV_ERR_INVALID_DATA);
+
+        /* 6e. 40B BI_RGB with invalid biBitCount = 7 */
+        memset(bad, 0, 56u);
+        iso_wr_u32_(bad + 0u, 40u);
+        iso_wr_u32_(bad + 4u, 2u);
+        iso_wr_u32_(bad + 8u, 2u);
+        iso_wr_u16_(bad + 12u, 1u);
+        iso_wr_u16_(bad + 14u, 7u);
+        iso_wr_u32_(bad + 16u, BI_RGB);
+        ISO_CHECK(iso_set_raw_win32_fmt_(CF_DIB, bad, 56u));
+        ISO_CHECK(lnv_platform_clipboard_get_data(p, "image/bmp", &raw, &raw_sz) == LNV_ERR_INVALID_DATA);
+    }
+
+    /* 7. BMP with 16-byte gap between header and pixels (bfOffBits > compact_off) must be
+     *    compacted when writing CF_DIB and record compact exact size in sidecar (PR #328 review);
+     *    40B BITMAPINFOHEADER + BI_BITFIELDS with bfOffBits == 54 (< 66) must fail INVALID_DATA. */
+    {
+        uint8_t gap_bmp[14 + 40 + 16 + 24];
+        static const uint8_t rows[24] = {
+            3u, 2u, 1u,  6u, 5u, 4u,  9u, 8u, 7u,  0x00u, 0x00u, 0x00u,
+            13u, 12u, 11u,  16u, 15u, 14u,  19u, 18u, 17u,  0x00u, 0x00u, 0x00u
+        };
+        static const uint8_t expect[24] = {
+            11u, 12u, 13u, 255u,  14u, 15u, 16u, 255u,  17u, 18u, 19u, 255u,
+            1u,  2u,  3u,  255u,  4u,  5u,  6u,  255u,  7u,  8u,  9u,  255u
+        };
+        LnvClipboardItem it;
+        HANDLE hMem;
+        uint8_t *raw = NULL;
+        size_t raw_sz = 0u;
+
+        memset(gap_bmp, 0, sizeof(gap_bmp));
+        gap_bmp[0] = (uint8_t)'B';
+        gap_bmp[1] = (uint8_t)'M';
+        iso_wr_u32_(gap_bmp + 2u, (uint32_t)sizeof(gap_bmp));
+        iso_wr_u32_(gap_bmp + 10u, 14u + 40u + 16u); /* bfOffBits = 70 (16-byte gap after 40B header) */
+        iso_wr_u32_(gap_bmp + 14u, 40u);
+        iso_wr_u32_(gap_bmp + 18u, 3u);
+        iso_wr_u32_(gap_bmp + 22u, 2u);
+        iso_wr_u16_(gap_bmp + 26u, 1u);
+        iso_wr_u16_(gap_bmp + 28u, 24u);
+        iso_wr_u32_(gap_bmp + 30u, BI_RGB);
+        iso_wr_u32_(gap_bmp + 34u, 24u);
+        memset(gap_bmp + 54u, 0x5Au, 16u); /* 16-byte gap filler that must be stripped */
+        memcpy(gap_bmp + 70u, rows, 24u);
+
+        it.mime_type = "image/bmp";
+        it.data = gap_bmp;
+        it.size = sizeof(gap_bmp);
+        ISO_CHECK(lnv_platform_clipboard_set_data(p, &it, 1u) == LNV_OK);
+
+        /* Inspect raw CF_DIB directly via Win32: first pixel row must begin immediately at offset 40. */
+        ISO_CHECK(iso_open_clipboard_retry_());
+        hMem = GetClipboardData(CF_DIB);
+        ISO_CHECK(hMem != NULL);
+        {
+            size_t dib_mem_sz = GlobalSize(hMem);
+            const uint8_t *dib_ptr = (const uint8_t *)GlobalLock(hMem);
+            ISO_CHECK(dib_ptr != NULL && dib_mem_sz >= 40u + 24u);
+            ISO_CHECK(memcmp(dib_ptr + 40u, rows, 24u) == 0);
+            GlobalUnlock(hMem);
+        }
+        CloseClipboard();
+
+        /* Compact BMP readback via get_data (sidecar records 78B, not 94B) and get_image_rgba8. */
+        ISO_CHECK(lnv_platform_clipboard_get_data(p, "image/bmp", &raw, &raw_sz) == LNV_OK);
+        ISO_CHECK(raw != NULL && raw_sz == 14u + 40u + 24u);
+        ISO_CHECK(raw[10] == 54u && raw[11] == 0u && raw[12] == 0u && raw[13] == 0u);
+        ISO_CHECK(memcmp(raw + 54u, rows, 24u) == 0);
+        lnv_platform_clipboard_free(p, raw);
+
+        ISO_CHECK(lnv_platform_clipboard_get_image_rgba8(p, &img) == LNV_OK);
+        ISO_CHECK(img.width == 3u && img.height == 2u && img.rgba8 != NULL);
+        ISO_CHECK(memcmp(img.rgba8, expect, sizeof(expect)) == 0);
+        lnv_platform_clipboard_free(p, img.rgba8);
+
+        /* 40B BITMAPINFOHEADER + BI_BITFIELDS with bfOffBits == 54 (missing 12B mask table) -> INVALID_DATA. */
+        {
+            uint8_t bad_bf[14 + 40 + 16];
+            memset(bad_bf, 0, sizeof(bad_bf));
+            bad_bf[0] = (uint8_t)'B';
+            bad_bf[1] = (uint8_t)'M';
+            iso_wr_u32_(bad_bf + 2u, (uint32_t)sizeof(bad_bf));
+            iso_wr_u32_(bad_bf + 10u, 54u); /* < compact_off = 66 */
+            iso_wr_u32_(bad_bf + 14u, 40u);
+            iso_wr_u32_(bad_bf + 18u, 2u);
+            iso_wr_u32_(bad_bf + 22u, 2u);
+            iso_wr_u16_(bad_bf + 26u, 1u);
+            iso_wr_u16_(bad_bf + 28u, 32u);
+            iso_wr_u32_(bad_bf + 30u, BI_BITFIELDS);
+            iso_wr_u32_(bad_bf + 34u, 16u);
+            it.mime_type = "image/bmp";
+            it.data = bad_bf;
+            it.size = sizeof(bad_bf);
+            ISO_CHECK(lnv_platform_clipboard_set_data(p, &it, 1u) == LNV_ERR_INVALID_DATA);
+        }
+    }
+
+    /* 8. Empty clipboard -> LNV_ERR_NOT_FOUND */
+    ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK);
+    ISO_CHECK(lnv_platform_clipboard_get_image_rgba8(p, &img) == LNV_ERR_NOT_FOUND);
+    ISO_CHECK(img.width == 0u && img.height == 0u && img.rgba8 == NULL);
+
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats sf;
+        lnv_tracking_allocator_stats(&tr, &sf);
+        ISO_CHECK(sf.live_bytes == 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: win32_clip_iso_helper <--suite-text|--suite-mime|--recv-verify|--writer-takeover|--recv-external>\n");
+        fprintf(stderr, "usage: win32_clip_iso_helper <--suite-text|--suite-mime|--suite-image|--recv-verify|--writer-takeover|--recv-external>\n");
         return 2;
     }
     if (strcmp(argv[1], "--suite-text") == 0) return run_suite_text_();
     if (strcmp(argv[1], "--suite-mime") == 0) return run_suite_mime_();
+    if (strcmp(argv[1], "--suite-image") == 0) return run_suite_image_();
     if (strcmp(argv[1], "--recv-verify") == 0) return run_recv_verify_();
     if (strcmp(argv[1], "--writer-takeover") == 0) return run_writer_takeover_();
     if (strcmp(argv[1], "--recv-external") == 0) return run_recv_external_();

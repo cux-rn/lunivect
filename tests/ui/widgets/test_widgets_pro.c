@@ -5624,6 +5624,457 @@ static void test_pro_property_grid_hover_full_name_and_desc_hit_bounds(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+typedef struct WpgFitSource_ {
+    LnvPropertySource base;
+    const char *name;
+    const char *val_str;
+} WpgFitSource_;
+
+static uint32_t wpg_fit_count_(const LnvPropertySource *s) { (void)s; return 1u; }
+
+static LnvResult wpg_fit_desc_(const LnvPropertySource *s, uint32_t idx, LnvPropertyEntry *out)
+{
+    const WpgFitSource_ *fs = (const WpgFitSource_ *)s;
+    if (idx >= 1u || out == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    *out = lnv_property_entry_default();
+    out->id = 1u;
+    out->group_utf8 = "General";
+    out->name_utf8 = fs->name;
+    out->display_name_utf8 = fs->name;
+    out->description_utf8 = "Auto-fit & drag test property.";
+    out->type = LNV_VALUE_STRING;
+    return LNV_OK;
+}
+
+static LnvResult wpg_fit_get_(const LnvPropertySource *s, uint32_t id, LnvValue *out)
+{
+    const WpgFitSource_ *fs = (const WpgFitSource_ *)s;
+    if (id != 1u || out == NULL) return LNV_ERR_NOT_FOUND;
+    memset(out, 0, sizeof(*out));
+    out->type = LNV_VALUE_STRING;
+    out->u.str.ptr = fs->val_str;
+    out->u.str.len = strlen(fs->val_str);
+    return LNV_OK;
+}
+
+static LnvResult wpg_fit_set_(LnvPropertySource *s, uint32_t id, const LnvValue *v)
+{
+    (void)s; (void)id; (void)v;
+    return LNV_OK;
+}
+
+static const LnvPropertySourceVtbl g_wpg_fit_vtbl_ = {
+    (uint32_t)sizeof(LnvPropertySourceVtbl),
+    wpg_fit_count_,
+    wpg_fit_desc_,
+    wpg_fit_get_,
+    wpg_fit_set_,
+};
+
+static void test_pro_property_grid_auto_fit_and_user_drag(void)
+{
+    ProFx_ f;
+    LnvNode pg = {0u};
+    WpgFitSource_ short_src, long_src;
+    LnvRect wb;
+    LnvEvent ev;
+    LnvValue rv;
+    bool trunc_long = true, trunc_short = true;
+    int32_t hrow = -1;
+
+    pro_fx_init_(&f);
+    memset(&short_src, 0, sizeof(short_src));
+    short_src.base.vtbl = &g_wpg_fit_vtbl_;
+    short_src.name = "id";
+    short_src.val_str = "value";
+
+    memset(&long_src, 0, sizeof(long_src));
+    long_src.base.vtbl = &g_wpg_fit_vtbl_;
+    long_src.name = "accentColorHexValue";
+    long_src.val_str = "#2F6FEBFF";
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PROPERTY_GRID, &pg) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_WIDTH, lnv_length_dp(260.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_HEIGHT, lnv_length_dp(140.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, pg, LNV_PROP_ROW_HEIGHT, 24.0f));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), pg));
+
+    /* 1. Content-fitted initial width: long name ("accentColorHexValue") fits without truncation at 260 DIP! */
+    LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, &long_src.base));
+    rt_step_(f.ui, 16 * LNV_NS_PER_MS);
+    wb = lnv_node_window_bounds(f.ui, pg);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.x = wb.x + 24.0f;
+    ev.u.pointer.y = wb.y + 34.0f; /* row 1: property row under "General" header */
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    rt_step_(f.ui, 32 * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_wpg_hover_tip_for_test_(f.ui, pg, &hrow, &trunc_long, NULL, NULL));
+    LNV_CHECK_EQ_INT(hrow, 1);
+    LNV_CHECK(!trunc_long);
+
+    /* 1b. Resizing PropertyGrid width MUST reuse cached max_name_w/max_val_w without re-measuring text. */
+    {
+        uint32_t runs_before = lnv_wpg_auto_measure_runs_for_test_(f.ui, pg);
+        LNV_CHECK(runs_before >= 1u);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_WIDTH, lnv_length_dp(220.0f)));
+        rt_step_(f.ui, 34 * LNV_NS_PER_MS);
+        LNV_CHECK(lnv_wpg_hover_tip_for_test_(f.ui, pg, &hrow, NULL, NULL, NULL));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+        rt_step_(f.ui, 36 * LNV_NS_PER_MS);
+        LNV_CHECK(lnv_wpg_hover_tip_for_test_(f.ui, pg, &hrow, NULL, NULL, NULL));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_WIDTH, lnv_length_dp(260.0f)));
+        rt_step_(f.ui, 38 * LNV_NS_PER_MS);
+        LNV_CHECK(lnv_wpg_hover_tip_for_test_(f.ui, pg, &hrow, NULL, NULL, NULL));
+        LNV_CHECK_EQ_U64(lnv_wpg_auto_measure_runs_for_test_(f.ui, pg), runs_before);
+        wb = lnv_node_window_bounds(f.ui, pg);
+    }
+
+    /* 2. Dragging the column divider sets user ratio and preserves it across refresh & source swap! */
+    {
+        /* Find current auto split by probing a sweep of pointer moves or dragging from the computed divider.
+         * At 260 DIP, "accentColorHexValue" needs ~150 DIP (ratio ~0.58). Probe in 2 DIP steps to locate divider. */
+        float split_probe_x = -1.0f;
+        float px;
+        for (px = 78.0f; px <= 190.0f; px += 2.0f) {
+            ev.type = LNV_EVENT_POINTER_MOVE;
+            ev.u.pointer.x = wb.x + px;
+            ev.u.pointer.y = wb.y + 34.0f;
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+            rt_step_(f.ui, 40 * LNV_NS_PER_MS);
+            LNV_CHECK(lnv_wpg_hover_tip_for_test_(f.ui, pg, &hrow, NULL, NULL, NULL));
+            if (hrow == -1) {
+                /* hovered_row becomes -1 when pointer enters the divider hit zone! */
+                split_probe_x = px;
+                break;
+            }
+        }
+        LNV_REQUIRE(split_probe_x > 100.0f && split_probe_x < 190.0f);
+
+        /* Drag divider left to ~30% (x = 78 DIP) so long name truncates. */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_DOWN;
+        ev.u.pointer.pointer_id = 1u;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.x = wb.x + split_probe_x;
+        ev.u.pointer.y = wb.y + 34.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        rt_step_(f.ui, 48 * LNV_NS_PER_MS);
+
+        ev.type = LNV_EVENT_POINTER_MOVE;
+        ev.u.pointer.x = wb.x + 78.0f;
+        ev.u.pointer.y = wb.y + 34.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        rt_step_(f.ui, 56 * LNV_NS_PER_MS);
+
+        ev.type = LNV_EVENT_POINTER_UP;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.x = wb.x + 78.0f;
+        ev.u.pointer.y = wb.y + 34.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        rt_step_(f.ui, 64 * LNV_NS_PER_MS);
+
+        memset(&rv, 0, sizeof(rv));
+        LNV_CHECK_OK(lnv_node_get(f.ui, pg, LNV_PROP_NAME_COLUMN_RATIO, &rv));
+        LNV_CHECK(rv.type == LNV_VALUE_FLOAT && fabsf(rv.u.f - (78.0f / 260.0f)) < 0.02f);
+
+        /* Refresh and swap source: user-dragged ratio MUST persist (never reset back to auto-fit)! */
+        LNV_CHECK_OK(lnv_property_grid_refresh(f.ui, pg));
+        LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, &short_src.base));
+        rt_step_(f.ui, 72 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, &long_src.base));
+        rt_step_(f.ui, 80 * LNV_NS_PER_MS);
+
+        memset(&rv, 0, sizeof(rv));
+        LNV_CHECK_OK(lnv_node_get(f.ui, pg, LNV_PROP_NAME_COLUMN_RATIO, &rv));
+        LNV_CHECK(rv.type == LNV_VALUE_FLOAT && fabsf(rv.u.f - (78.0f / 260.0f)) < 0.02f);
+
+        /* Because user narrowed the column to 78 DIP, long name is now truncated. */
+        ev.type = LNV_EVENT_POINTER_MOVE;
+        ev.u.pointer.x = wb.x + 24.0f;
+        ev.u.pointer.y = wb.y + 34.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        rt_step_(f.ui, 88 * LNV_NS_PER_MS);
+        LNV_CHECK(lnv_wpg_hover_tip_for_test_(f.ui, pg, &hrow, &trunc_short, NULL, NULL));
+        LNV_CHECK_EQ_INT(hrow, 1);
+        LNV_CHECK(trunc_short);
+
+        /* 3. Programmatic lnv_node_set_float after user drag MUST take effect (layout restore / reset). */
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, pg, LNV_PROP_NAME_COLUMN_RATIO, 0.70f));
+        rt_step_(f.ui, 96 * LNV_NS_PER_MS);
+        memset(&rv, 0, sizeof(rv));
+        LNV_CHECK_OK(lnv_node_get(f.ui, pg, LNV_PROP_NAME_COLUMN_RATIO, &rv));
+        LNV_CHECK(rv.type == LNV_VALUE_FLOAT && fabsf(rv.u.f - 0.70f) < 0.005f);
+        LNV_CHECK(lnv_wpg_hover_tip_for_test_(f.ui, pg, &hrow, &trunc_short, NULL, NULL));
+        LNV_CHECK_EQ_INT(hrow, 1);
+        LNV_CHECK(!trunc_short);
+    }
+
+    LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, NULL));
+    lnv_node_destroy(f.ui, pg);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+typedef struct FocusTreeModel_ {
+    LnvTreeModel base;
+    uint32_t count;
+} FocusTreeModel_;
+
+static uint32_t ft_child_count_(const LnvTreeModel *m, uint64_t parent_id)
+{
+    const FocusTreeModel_ *fm = (const FocusTreeModel_ *)m;
+    return (parent_id == 0ull) ? fm->count : 0u;
+}
+static uint64_t ft_child_id_(const LnvTreeModel *m, uint64_t parent_id, uint32_t idx)
+{
+    (void)m;
+    return (parent_id == 0ull) ? (uint64_t)(idx + 1u) : 0ull;
+}
+static bool ft_has_children_(const LnvTreeModel *m, uint64_t id)
+{
+    (void)m;
+    return (id == 0ull);
+}
+static const LnvTreeModelVtbl g_ft_vtbl_ = {
+    (uint32_t)sizeof(LnvTreeModelVtbl), ft_child_count_, ft_child_id_, ft_has_children_, NULL, NULL, NULL
+};
+
+typedef struct FocusListModel_ {
+    LnvListModel base;
+    uint32_t count;
+    uint64_t key_offset;
+} FocusListModel_;
+
+static uint32_t fl_count_(const LnvListModel *m) { return ((const FocusListModel_ *)m)->count; }
+static uint64_t fl_key_(const LnvListModel *m, uint32_t i)
+{
+    return ((const FocusListModel_ *)m)->key_offset + (uint64_t)(i + 1u);
+}
+static const LnvListModelVtbl g_fl_vtbl_ = {
+    (uint32_t)sizeof(LnvListModelVtbl), fl_count_, fl_key_, NULL, NULL, NULL, NULL
+};
+
+typedef struct FocusPropSource_ {
+    LnvPropertySource base;
+    uint32_t count;
+} FocusPropSource_;
+
+static uint32_t fp_count_(const LnvPropertySource *s) { return ((const FocusPropSource_ *)s)->count; }
+static LnvResult fp_desc_(const LnvPropertySource *s, uint32_t idx, LnvPropertyEntry *out)
+{
+    static const char *const k_names[16] = {
+        "p00", "p01", "p02", "p03", "p04", "p05", "p06", "p07",
+        "p08", "p09", "p10", "p11", "p12", "p13", "p14", "p15",
+    };
+    const FocusPropSource_ *fs = (const FocusPropSource_ *)s;
+    if (idx >= fs->count || out == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    *out = lnv_property_entry_default();
+    out->id = idx + 1u;
+    out->group_utf8 = "General";
+    out->name_utf8 = k_names[idx & 15u];
+    out->display_name_utf8 = k_names[idx & 15u];
+    out->type = LNV_VALUE_INT32;
+    return LNV_OK;
+}
+static LnvResult fp_get_(const LnvPropertySource *s, uint32_t id, LnvValue *out)
+{
+    (void)s;
+    memset(out, 0, sizeof(*out));
+    out->type = LNV_VALUE_INT32;
+    out->u.i = (int32_t)id;
+    return LNV_OK;
+}
+static LnvResult fp_set_(LnvPropertySource *s, uint32_t id, const LnvValue *v)
+{
+    (void)s; (void)id; (void)v;
+    return LNV_OK;
+}
+static const LnvPropertySourceVtbl g_fp_vtbl_ = {
+    (uint32_t)sizeof(LnvPropertySourceVtbl), fp_count_, fp_desc_, fp_get_, fp_set_
+};
+
+static void focus_draw_frame_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvGpuTexture tex, LnvUi *ui, int64_t t_ns)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvRender2DTarget rt;
+    LnvCanvas *canvas = NULL;
+    fi.width = 320.0f;
+    fi.height = 160.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = t_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = tex;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.clear_color = lnv_color8(24u, 28u, 36u, 255u);
+    rt.content_scale = 1.0f;
+    rt.time_ns = t_ns;
+    LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+    LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+    LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+}
+
+/* PR #323 review #1: When FOCUS_VISIBLE is active on TreeView, TableView, or PropertyGrid and the
+ * focused row is scrolled out of view (or deselected in TableView), the widget MUST fall back to
+ * drawing its outer focus ring so keyboard focus never disappears. */
+static void test_pro_focus_ring_fallback_scrolled_and_deselected(void)
+{
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvTextEngine *te = NULL;
+    LnvUi *ui = NULL;
+    LnvGpuTexture tex = {0u};
+    LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+    LnvGpuTextureDesc td;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvNode tv = {0u}, tbl = {0u}, pg = {0u};
+    FocusTreeModel_ tm;
+    FocusListModel_ lm;
+    FocusPropSource_ ps;
+    LnvTableColumnDesc col = lnv_table_column_desc_default();
+    LnvValue sv;
+    LnvResult gr;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    gdd.backend = LNV_GPU_BACKEND_AUTO;
+#if !defined(__APPLE__) && !defined(__ANDROID__)
+    gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    gr = lnv_gpu_device_create(ctx, &gdd, &dev);
+    if (gr != LNV_OK) {
+        gdd.flags = 0u;
+        gr = lnv_gpu_device_create(ctx, &gdd, &dev);
+    }
+    if (gr != LNV_OK || dev == NULL) {
+        lnv_context_destroy(ctx);
+        return; /* no GPU backend available in this build */
+    }
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = 320u;
+    td.height = 160u;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+
+    ud.render2d = r2d;
+    ud.text = te;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                    ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+
+    /* 1. TreeView: selected row 1 visible -> row ring (1); scrolled off-screen -> outer ring (2). */
+    tm.base.vtbl = &g_ft_vtbl_;
+    tm.count = 16u;
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TREE_VIEW, &tv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, tv, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(ui, tv, LNV_PROP_ITEM_EXTENT, 24.0f));
+    LNV_CHECK_OK(lnv_tree_view_set_model(ui, tv, &tm.base));
+    LNV_CHECK_OK(lnv_tree_view_select_node(ui, tv, 1ull, true));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), tv));
+    LNV_CHECK_OK(lnv_node_focus(ui, tv, LNV_FOCUS_TAB));
+
+    focus_draw_frame_(dev, r2d, tex, ui, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_INT((int)lnv_wtv_last_focus_ring_mode_for_test_(ui, tv), 1);
+
+    memset(&sv, 0, sizeof(sv));
+    sv.type = LNV_VALUE_POINT;
+    sv.u.vec2 = lnv_vec2(0.0f, 200.0f);
+    LNV_CHECK_OK(lnv_node_set(ui, tv, LNV_PROP_SCROLL_OFFSET, &sv));
+    focus_draw_frame_(dev, r2d, tex, ui, 32 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_INT((int)lnv_wtv_last_focus_ring_mode_for_test_(ui, tv), 2);
+    LNV_CHECK_OK(lnv_tree_view_set_model(ui, tv, NULL));
+    lnv_node_destroy(ui, tv);
+
+    /* 2. TableView: row 0 visible -> row ring (1); scrolled off-screen -> outer ring (2);
+     *    primary_selected still valid (< row_count) but row 0 deselected (key changed / cleared) -> outer ring (2). */
+    lm.base.vtbl = &g_fl_vtbl_;
+    lm.count = 16u;
+    lm.key_offset = 0ull;
+    col.column_id = 1u;
+    col.title_utf8 = "Col";
+    col.width_dip = 100.0f;
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TABLE_VIEW, &tbl) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, tbl, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tbl, LNV_PROP_HEIGHT, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(ui, tbl, LNV_PROP_ROW_HEIGHT, 24.0f));
+    LNV_CHECK_OK(lnv_table_view_set_columns(ui, tbl, &col, 1u));
+    LNV_CHECK_OK(lnv_table_view_set_model(ui, tbl, &lm.base));
+    LNV_CHECK_OK(lnv_table_view_set_selected_row(ui, tbl, 0u, true));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), tbl));
+    LNV_CHECK_OK(lnv_node_focus(ui, tbl, LNV_FOCUS_TAB));
+
+    focus_draw_frame_(dev, r2d, tex, ui, 48 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_INT((int)lnv_wtb_last_focus_ring_mode_for_test_(ui, tbl), 1);
+
+    sv.u.vec2 = lnv_vec2(0.0f, 200.0f);
+    LNV_CHECK_OK(lnv_node_set(ui, tbl, LNV_PROP_SCROLL_OFFSET, &sv));
+    focus_draw_frame_(dev, r2d, tex, ui, 64 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_INT((int)lnv_wtb_last_focus_ring_mode_for_test_(ui, tbl), 2);
+
+    sv.u.vec2 = lnv_vec2(0.0f, 0.0f);
+    LNV_CHECK_OK(lnv_node_set(ui, tbl, LNV_PROP_SCROLL_OFFSET, &sv));
+    /* Primary selected row remains valid index 0 (< row_count), but key changed so row 0 is no longer selected! */
+    lm.key_offset = 100ull;
+    focus_draw_frame_(dev, r2d, tex, ui, 80 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_INT((int)lnv_wtb_last_focus_ring_mode_for_test_(ui, tbl), 2);
+
+    /* Explicit clear selection also draws outer focus ring. */
+    LNV_CHECK_OK(lnv_table_view_set_selected_row(ui, tbl, LNV_LIST_NO_INDEX, true));
+    focus_draw_frame_(dev, r2d, tex, ui, 88 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_INT((int)lnv_wtb_last_focus_ring_mode_for_test_(ui, tbl), 2);
+    LNV_CHECK_OK(lnv_table_view_set_model(ui, tbl, NULL));
+    lnv_node_destroy(ui, tbl);
+
+    /* 3. PropertyGrid: row 1 selected & visible -> row ring (1); scrolled off-screen -> outer ring (2). */
+    ps.base.vtbl = &g_fp_vtbl_;
+    ps.count = 16u;
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PROPERTY_GRID, &pg) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, pg, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pg, LNV_PROP_HEIGHT, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(ui, pg, LNV_PROP_ROW_HEIGHT, 24.0f));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, pg, LNV_PROP_SHOW_DESCRIPTIONS, false));
+    LNV_CHECK_OK(lnv_property_grid_set_source(ui, pg, &ps.base));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), pg));
+    LNV_CHECK_OK(lnv_node_focus(ui, pg, LNV_FOCUS_TAB));
+    /* Move selection down to row 1 via key event so selected_row is active & visible. */
+    {
+        LnvEvent ke;
+        memset(&ke, 0, sizeof(ke));
+        ke.type = LNV_EVENT_KEY_DOWN;
+        ke.u.key.key = LNV_KEY_DOWN;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ke));
+    }
+    focus_draw_frame_(dev, r2d, tex, ui, 96 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_INT((int)lnv_wpg_last_focus_ring_mode_for_test_(ui, pg), 1);
+
+    sv.u.vec2 = lnv_vec2(0.0f, 200.0f);
+    LNV_CHECK_OK(lnv_node_set(ui, pg, LNV_PROP_SCROLL_OFFSET, &sv));
+    focus_draw_frame_(dev, r2d, tex, ui, 112 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_INT((int)lnv_wpg_last_focus_ring_mode_for_test_(ui, pg), 2);
+
+    LNV_CHECK_OK(lnv_property_grid_set_source(ui, pg, NULL));
+    lnv_node_destroy(ui, pg);
+    lnv_ui_destroy(ui);
+    lnv_gpu_texture_destroy(dev, tex);
+    lnv_text_engine_destroy(te);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -5662,5 +6113,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.t5_08_part3_ellipsis_alignment_rtl_and_dark_textarea", test_pro_t5_08_part3_ellipsis_alignment_rtl_and_dark_textarea},
     {"ui.pro.table_and_tree_bind_reentrancy_and_destroy", test_pro_table_and_tree_bind_reentrancy_and_destroy},
     {"ui.pro.property_grid_hover_full_name_and_desc_hit_bounds", test_pro_property_grid_hover_full_name_and_desc_hit_bounds},
+    {"ui.pro.property_grid_auto_fit_and_user_drag", test_pro_property_grid_auto_fit_and_user_drag},
+    {"ui.pro.focus_ring_fallback_scrolled_and_deselected", test_pro_focus_ring_fallback_scrolled_and_deselected},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

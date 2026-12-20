@@ -936,8 +936,12 @@ static inline int64_t lnv_ui_deadline_add_(int64_t base, int64_t delta)
     return base + delta;
 }
 
-/* Test-only PropertyGrid hover tooltip inspection helper (KI-179). */
+/* Test-only PropertyGrid hover tooltip inspection helper (KI-179) & T5-UI-08 Part 5 focus/cache helpers. */
 bool lnv_wpg_hover_tip_for_test_(LnvUi *ui, LnvNode pg, int32_t *out_hovered_row,
                                  bool *out_name_truncated, bool *out_tip_truncated, uint32_t *out_tip_lines);
+uint8_t lnv_wtv_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
+uint8_t lnv_wtb_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
+uint8_t lnv_wpg_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
+uint32_t lnv_wpg_auto_measure_runs_for_test_(const LnvUi *ui, LnvNode node);
 
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */

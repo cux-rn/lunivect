@@ -1,32 +1,46 @@
 #!/usr/bin/env python3
-"""Run a test executable built for Android on an attached device (T1-AND-01).
+"""Run a test executable built for Android on an attached device (T1-AND-01 / T7-ANDROID-01).
 
-tests/CMakeLists.txt sets this script as CMAKE_CROSSCOMPILING_EMULATOR for Android builds, so CTest
-runs every test as:
+The root CMakeLists.txt sets this script as CMAKE_CROSSCOMPILING_EMULATOR for Android test builds,
+so CTest runs every test as:
 
     python tools/android/adb_run.py <host executable> [arguments...]
 
-The script pushes the executable to /data/local/tmp/lunivect (adb push --sync: only when it
-changed), runs it there with the caller's LNV_* environment variables, streams its output and exits
-with its exit code. Arguments that name existing host files are pushed too and replaced by their
-device paths.
+Each invocation runs inside its own isolated per-process directory on the device:
 
-Host environment read by the script (not forwarded as is):
-  ADB                  the adb executable (default: adb on PATH, then $ANDROID_HOME/platform-tools)
-  ANDROID_SERIAL       which device, when several are attached (adb itself reads it)
-  LNV_GOLDEN_REF_DIR   Golden references on the host: pushed to the device, and the device path is
-                       passed to the test instead
-  LNV_GOLDEN_OUT_DIR   where to copy the device's Golden output after the run
-  LNV_IMAGE_TEST_DATA  the Image tests' files (tests/image/data): pushed like LNV_GOLDEN_REF_DIR
-  LNV_ANDROID_LIBS     shared libraries the executable needs, separated by ';' (pushed next to it,
-                       LD_LIBRARY_PATH points there)
+    /data/local/tmp/lunivect/runs/<pid>-<rand>/
+
+which holds the pushed executable, shared libraries (LNV_ANDROID_LIBS), file/directory arguments,
+staging area, and relative ./golden-out directory, and is removed on exit. Two processes running
+concurrently on the same device never overwrite each other's binaries, arguments, or outputs.
+
+Read-only test assets (Golden references, media fixtures, layout demo, bundled font, image test
+data) are published atomically into shared read-only paths under /data/local/tmp/lunivect/assets/
+matching the compile-time paths baked into Android binaries by CMake.
+
+Host environment read by the script (NOT forwarded to the device unless noted):
+  ADB                        the adb executable (default: adb on PATH, then $ANDROID_HOME/platform-tools)
+  ANDROID_SERIAL             which device, when several are attached (adb itself reads it)
+  LNV_GOLDEN_REF_DIR         host Golden references -> pushed to assets/golden_ref (not forwarded)
+  LNV_GOLDEN_OUT_DIR         host directory to copy the run's ./golden-out into after exit (not forwarded)
+  LNV_MEDIA_FIXTURES_DIR     host Media fixtures -> pushed to assets/media_fixtures (not forwarded)
+  LNV_LAYOUT_DEMO_DIR        host Layout demo -> pushed to assets/layout_demo (not forwarded)
+  LNV_GOLDEN_FONT_PATH       host bundled font -> pushed to assets/fonts/IBMPlexSans-Regular.ttf (not forwarded)
+  LNV_LAYOUT_TEST_FONT_PATH  host bundled font -> pushed to assets/fonts/IBMPlexSans-Regular.ttf (not forwarded)
+  LNV_BENCH_FONT_PATH        host bundled font -> pushed to assets/fonts/IBMPlexSans-Regular.ttf (not forwarded)
+  LNV_IMAGE_TEST_DATA        legacy Image test data -> pushed to assets/image_data (forwarded for test_image.c)
+  LNV_ANDROID_LIBS           shared libraries the executable needs, separated by ';' (pushed into
+                             <run_dir>/lib, LD_LIBRARY_PATH points there)
 
 The device must run arm64-v8a code. `adb_run.py --info` prints the facts a test log should record:
 model, Android version, ABIs, whether it is an emulator, and the Vulkan and GLES driver properties.
 
 SPDX-License-Identifier: MIT
 """
+import hashlib
 import os
+import posixpath
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -34,10 +48,37 @@ import sys
 import tempfile
 
 DEVICE_DIR = "/data/local/tmp/lunivect"
+ASSETS_DIR = f"{DEVICE_DIR}/assets"
+ASSET_STORE_DIR = f"{ASSETS_DIR}/.store"
+RUNS_DIR = f"{DEVICE_DIR}/runs"
 EXIT_MARKER = b"__LNV_EXIT__="
-# Host directories a test reads, by environment variable -> sub-directory of DEVICE_DIR on the device.
-INPUT_DIRS = {"LNV_GOLDEN_REF_DIR": "golden", "LNV_IMAGE_TEST_DATA": "image-data"}
-TRANSLATED = set(INPUT_DIRS) | {"LNV_GOLDEN_OUT_DIR"}
+
+# Fixed read-only asset directories matching Android CMake compile definitions (never forwarded).
+FIXED_ASSET_DIRS = {
+    "LNV_GOLDEN_REF_DIR": f"{ASSETS_DIR}/golden_ref",
+    "LNV_MEDIA_FIXTURES_DIR": f"{ASSETS_DIR}/media_fixtures",
+    "LNV_LAYOUT_DEMO_DIR": f"{ASSETS_DIR}/layout_demo",
+}
+# Fixed read-only asset files matching Android CMake compile definitions (never forwarded).
+FIXED_ASSET_FILES = {
+    "LNV_GOLDEN_FONT_PATH": f"{ASSETS_DIR}/fonts/IBMPlexSans-Regular.ttf",
+    "LNV_LAYOUT_TEST_FONT_PATH": f"{ASSETS_DIR}/fonts/IBMPlexSans-Regular.ttf",
+    "LNV_BENCH_FONT_PATH": f"{ASSETS_DIR}/fonts/IBMPlexSans-Regular.ttf",
+}
+# Legacy asset directory read via getenv() by untouched tests/image/test_image.c: pushed into the
+# shared read-only assets tree and forwarded to the device executable.
+FORWARDED_ASSET_DIRS = {
+    "LNV_IMAGE_TEST_DATA": f"{ASSETS_DIR}/image_data",
+}
+# Relative writable Golden output directory compiled into Android binaries (resolved under run_dir).
+GOLDEN_OUT_REL = "./golden-out"
+
+TRANSLATED = (
+    set(FIXED_ASSET_DIRS)
+    | set(FIXED_ASSET_FILES)
+    | set(FORWARDED_ASSET_DIRS)
+    | {"LNV_GOLDEN_OUT_DIR"}
+)
 
 
 class AdbError(Exception):
@@ -117,12 +158,71 @@ def push(host_path, device_path):
     adb("push", "--sync", host_path, device_path)
 
 
-def device_command(exe_name, args, env, lib_dir):
+def make_run_id():
+    return f"{os.getpid()}-{secrets.token_hex(4)}"
+
+
+def dir_fingerprint(host_dir):
+    """Fast deterministic fingerprint of a host directory tree (relpath, size, mtime_ns)."""
+    h = hashlib.sha256()
+    root = os.path.normpath(host_dir)
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        filenames.sort()
+        rel_dir = os.path.relpath(dirpath, root).replace("\\", "/")
+        for fn in filenames:
+            full = os.path.join(dirpath, fn)
+            st = os.stat(full)
+            rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+            h.update(f"{rel}\0{st.st_size}\0{st.st_mtime_ns}\n".encode("utf-8"))
+    return h.hexdigest()[:16]
+
+
+def sync_asset_dir(host_dir, device_target, run_dir):
+    """Publish host_dir to fixed read-only device_target safely across concurrent processes."""
+    norm = os.path.normpath(host_dir)
+    asset_name = posixpath.basename(device_target)
+    digest = dir_fingerprint(norm)
+    store_rel = f".store/{asset_name}-{digest}"
+    store_entry = f"{ASSETS_DIR}/{store_rel}"
+
+    if adb("shell", f"test -d {shlex.quote(store_entry)} && echo yes", check=False).strip() != "yes":
+        stage_parent = f"{run_dir}/stage/{asset_name}"
+        adb("shell", "mkdir", "-p", stage_parent, ASSET_STORE_DIR)
+        push(norm, f"{stage_parent}/")
+        staged_src = f"{stage_parent}/{os.path.basename(norm)}"
+        # Atomic rename into the content-addressed store; harmless no-op if a peer process won the race.
+        adb("shell",
+            f"if [ ! -d {shlex.quote(store_entry)} ]; then "
+            f"mv {shlex.quote(staged_src)} {shlex.quote(store_entry)} 2>/dev/null || true; "
+            f"fi")
+
+    # Point device_target at the immutable store entry (no-op once already synced, safe under concurrency).
+    adb("shell",
+        f"if [ \"$(readlink {shlex.quote(device_target)} 2>/dev/null)\" != {shlex.quote(store_rel)} ]; then "
+        f"if [ -d {shlex.quote(device_target)} ] && [ ! -L {shlex.quote(device_target)} ]; then "
+        f"rm -rf {shlex.quote(device_target)}; "
+        f"fi; "
+        f"ln -sfn {shlex.quote(store_rel)} {shlex.quote(device_target)}; "
+        f"fi")
+
+
+def sync_asset_file(host_file, device_target, run_dir, idx):
+    """Atomically install host_file at fixed read-only device_target via per-run staging + mv -f."""
+    parent = posixpath.dirname(device_target)
+    stage_dir = f"{run_dir}/stage_files"
+    staged = f"{stage_dir}/{idx}_{posixpath.basename(device_target)}"
+    adb("shell", "mkdir", "-p", stage_dir, parent)
+    push(host_file, staged)
+    adb("shell", "mv", "-f", staged, device_target)
+
+
+def device_command(run_dir, exe_name, args, env, lib_dir):
     assignments = [f"{k}={shlex.quote(v)}" for k, v in sorted(env.items())]
     if lib_dir:
         assignments.append(f"LD_LIBRARY_PATH={shlex.quote(lib_dir)}")
     run = " ".join(assignments + ["./" + shlex.quote(exe_name)] + [shlex.quote(a) for a in args])
-    return f"cd {shlex.quote(DEVICE_DIR)} && {run}; echo {EXIT_MARKER.decode()}$?"
+    return f"cd {shlex.quote(run_dir)} && {run}; echo {EXIT_MARKER.decode()}$?"
 
 
 def relay(lines, out):
@@ -155,59 +255,91 @@ def stream(command):
 def run(exe, args):
     check_device()
     exe_name = os.path.basename(exe)
-    adb("shell", "mkdir", "-p", DEVICE_DIR)
-    push(exe, f"{DEVICE_DIR}/{exe_name}")
-    adb("shell", "chmod", "755", f"{DEVICE_DIR}/{exe_name}")
+    run_dir = f"{RUNS_DIR}/{make_run_id()}"
+    adb("shell", "mkdir", "-p", run_dir)
+    try:
+        exe_target = f"{run_dir}/{exe_name}"
+        push(exe, exe_target)
+        adb("shell", "chmod", "755", exe_target)
 
-    env = {k: v for k, v in os.environ.items()
-           if k.startswith("LNV_") and k not in TRANSLATED and not k.startswith("LNV_ANDROID_")}
+        env = {k: v for k, v in os.environ.items()
+               if k.startswith("LNV_") and k not in TRANSLATED and not k.startswith("LNV_ANDROID_")}
 
-    lib_dir = None
-    libs = [p for p in os.environ.get("LNV_ANDROID_LIBS", "").split(";") if p]
-    if libs:
-        lib_dir = f"{DEVICE_DIR}/lib"
-        adb("shell", "mkdir", "-p", lib_dir)
-        for lib in libs:
-            push(lib, f"{lib_dir}/{os.path.basename(lib)}")
+        lib_dir = None
+        libs = [p for p in os.environ.get("LNV_ANDROID_LIBS", "").split(";") if p]
+        if libs:
+            lib_dir = f"{run_dir}/lib"
+            adb("shell", "mkdir", "-p", lib_dir)
+            for lib in libs:
+                push(lib, f"{lib_dir}/{os.path.basename(lib)}")
 
-    # Arguments naming host files (e.g. the fuzz corpus of fuzz.*.replay) are pushed and replaced
-    # by their device paths.
-    device_args = []
-    args_dir_ready = False
-    for i, arg in enumerate(args):
-        if os.path.isfile(arg):
-            if not args_dir_ready:
-                adb("shell", "rm", "-rf", f"{DEVICE_DIR}/args")
-                adb("shell", "mkdir", "-p", f"{DEVICE_DIR}/args")
-                args_dir_ready = True
-            target = f"{DEVICE_DIR}/args/{i}_{os.path.basename(arg)}"
-            push(arg, target)
-            device_args.append(target)
-        else:
-            device_args.append(arg)
-    args = device_args
+        # Arguments naming host files or directories (e.g. fuzz corpus dir of fuzz.*.replay)
+        # are pushed into this invocation's isolated run_dir/args.
+        device_args = []
+        args_dir = f"{run_dir}/args"
+        args_dir_ready = False
+        for i, arg in enumerate(args):
+            if os.path.isfile(arg):
+                if not args_dir_ready:
+                    adb("shell", "mkdir", "-p", args_dir)
+                    args_dir_ready = True
+                target = f"{args_dir}/{i}_{os.path.basename(arg)}"
+                push(arg, target)
+                device_args.append(target)
+            elif os.path.isdir(arg):
+                if not args_dir_ready:
+                    adb("shell", "mkdir", "-p", args_dir)
+                    args_dir_ready = True
+                slot_dir = f"{args_dir}/{i}"
+                adb("shell", "mkdir", "-p", slot_dir)
+                push(arg, f"{slot_dir}/")
+                device_args.append(f"{slot_dir}/{os.path.basename(os.path.normpath(arg))}")
+            else:
+                device_args.append(arg)
+        args = device_args
 
-    # Input directories named by environment variables: pushed, and the variable points to the copy.
-    for var, sub in INPUT_DIRS.items():
-        host_dir = os.environ.get(var)
-        if host_dir:
-            adb("shell", "mkdir", "-p", f"{DEVICE_DIR}/{sub}")
-            push(host_dir, f"{DEVICE_DIR}/{sub}/")   # creates <sub>/<basename of host_dir>
-            env[var] = f"{DEVICE_DIR}/{sub}/{os.path.basename(os.path.normpath(host_dir))}"
-    host_out = os.environ.get("LNV_GOLDEN_OUT_DIR")
-    device_out = f"{DEVICE_DIR}/golden-out"
-    if host_out:
-        adb("shell", "rm", "-rf", device_out)
-        env["LNV_GOLDEN_OUT_DIR"] = device_out
+        # Fixed read-only asset directories (never forwarded to device; CMake bakes the exact path).
+        for var, target in FIXED_ASSET_DIRS.items():
+            host_dir = os.environ.get(var)
+            if host_dir:
+                if not os.path.isdir(host_dir):
+                    raise AdbError(f"{var} directory not found on host: {host_dir}")
+                sync_asset_dir(host_dir, target, run_dir)
 
-    code = stream(device_command(exe_name, args, env, lib_dir))
+        # Legacy asset directories still read via getenv() on device (e.g. LNV_IMAGE_TEST_DATA).
+        for var, target in FORWARDED_ASSET_DIRS.items():
+            host_dir = os.environ.get(var)
+            if host_dir:
+                if not os.path.isdir(host_dir):
+                    raise AdbError(f"{var} directory not found on host: {host_dir}")
+                sync_asset_dir(host_dir, target, run_dir)
+                env[var] = target
 
-    if host_out and adb("shell", f"test -d {shlex.quote(device_out)} && echo yes", check=False).strip() == "yes":
-        with tempfile.TemporaryDirectory() as tmp:
-            adb("pull", device_out, tmp)
-            shutil.copytree(os.path.join(tmp, "golden-out"), host_out, dirs_exist_ok=True)
-        print(f"adb_run: copied the device's Golden output to {host_out}")
-    return code
+        # Fixed read-only asset files (never forwarded to device; deduplicated per host+target pair).
+        pushed_files = set()
+        for idx, (var, target) in enumerate(FIXED_ASSET_FILES.items()):
+            host_file = os.environ.get(var)
+            if host_file:
+                if not os.path.isfile(host_file):
+                    raise AdbError(f"{var} file not found on host: {host_file}")
+                key = (os.path.abspath(host_file), target)
+                if key not in pushed_files:
+                    sync_asset_file(host_file, target, run_dir, idx)
+                    pushed_files.add(key)
+
+        host_out = os.environ.get("LNV_GOLDEN_OUT_DIR")
+        device_out = f"{run_dir}/{GOLDEN_OUT_REL.lstrip('./')}"
+
+        code = stream(device_command(run_dir, exe_name, args, env, lib_dir))
+
+        if host_out and adb("shell", f"test -d {shlex.quote(device_out)} && echo yes", check=False).strip() == "yes":
+            with tempfile.TemporaryDirectory() as tmp:
+                adb("pull", device_out, tmp)
+                shutil.copytree(os.path.join(tmp, "golden-out"), host_out, dirs_exist_ok=True)
+            print(f"adb_run: copied the device's Golden output to {host_out}")
+        return code
+    finally:
+        adb("shell", "rm", "-rf", run_dir, check=False)
 
 
 def main(argv):

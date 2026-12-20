@@ -546,10 +546,105 @@ static void test_button_variant_theme_and_text_hover_zero_alloc(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_panel_min_height_baseline_alignment(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *te = NULL;
+    LnvFontCollection *fc = NULL;
+    uint8_t *ttf = NULL;
+    size_t ttf_len = 0u;
+    LnvUi *ui = NULL;
+    LnvNode row = {0u}, panel = {0u}, panel_txt = {0u}, plain_txt = {0u}, btn = {0u}, btn_txt = {0u};
+    LnvRect b_panel_txt, b_plain_txt, b_btn_txt;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ttf = lnv_build_synth_multiscript_ttf("LnvTestSans", &ttf_len);
+    LNV_REQUIRE(ttf != NULL && ttf_len > 0u);
+    {
+        LnvFontSource src;
+        LnvFontCollectionDesc fcd;
+        memset(&src, 0, sizeof(src));
+        memset(&fcd, 0, sizeof(fcd));
+        src.data = ttf;
+        src.data_size = ttf_len;
+        fcd.size = (uint32_t)sizeof(fcd);
+        fcd.sources = &src;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_REQUIRE(lnv_font_collection_create(te, &fcd, &fc) == LNV_OK);
+    }
+    {
+        LnvUiDesc ud = lnv_ui_desc_default();
+        ud.text = te;
+        ud.fonts = fc;
+        LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    }
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget_panel(ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget_text(ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget_button(ui) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, row, LNV_PROP_CROSS_ALIGN, 4u)); /* baseline */
+    LNV_CHECK_OK(lnv_node_set_float(ui, row, LNV_PROP_GAP, 8.0f));
+
+    /* Panel lays out its child from the top (not vertically centered): minHeight must not shift its baseline. */
+    {
+        LnvValue pad0;
+        memset(&pad0, 0, sizeof(pad0));
+        pad0.type = LNV_VALUE_THICKNESS;
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &panel) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(ui, panel, LNV_PROP_MIN_HEIGHT, lnv_length_dp(60.0f)));
+        LNV_CHECK_OK(lnv_node_set(ui, panel, LNV_PROP_PADDING, &pad0));
+        LNV_CHECK_OK(lnv_node_set(ui, panel, LNV_PROP_BORDER_THICKNESS, &pad0));
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &panel_txt) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_string(ui, panel_txt, LNV_PROP_TEXT, "PanelLabel"));
+        LNV_CHECK_OK(lnv_node_set_float(ui, panel_txt, LNV_PROP_FONT_SIZE, 14.0f));
+        LNV_CHECK_OK(lnv_node_append(ui, panel, panel_txt));
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &plain_txt) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_string(ui, plain_txt, LNV_PROP_TEXT, "PlainLabel"));
+        LNV_CHECK_OK(lnv_node_set_float(ui, plain_txt, LNV_PROP_FONT_SIZE, 14.0f));
+
+        /* Button DOES vertically center its child: its baseline offset must align the centered child text with PlainLabel. */
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_MIN_HEIGHT, lnv_length_dp(60.0f)));
+        LNV_CHECK_OK(lnv_node_set(ui, btn, LNV_PROP_PADDING, &pad0));
+        LNV_CHECK_OK(lnv_node_set(ui, btn, LNV_PROP_BORDER_THICKNESS, &pad0));
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &btn_txt) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_string(ui, btn_txt, LNV_PROP_TEXT, "ButtonLabel"));
+        LNV_CHECK_OK(lnv_node_set_float(ui, btn_txt, LNV_PROP_FONT_SIZE, 14.0f));
+        LNV_CHECK_OK(lnv_node_append(ui, btn, btn_txt));
+    }
+
+    LNV_CHECK_OK(lnv_node_append(ui, row, panel));
+    LNV_CHECK_OK(lnv_node_append(ui, row, plain_txt));
+    LNV_CHECK_OK(lnv_node_append(ui, row, btn));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), row));
+
+    wb_step(ui, 400.0f, 200.0f, 16 * LNV_NS_PER_MS);
+    b_panel_txt = lnv_node_window_bounds(ui, panel_txt);
+    b_plain_txt = lnv_node_window_bounds(ui, plain_txt);
+    b_btn_txt = lnv_node_window_bounds(ui, btn_txt);
+
+    /* Identical font & size => equal visual top Y implies equal text baselines. */
+    LNV_CHECK(fabsf(b_panel_txt.y - b_plain_txt.y) < 0.5f);
+    LNV_CHECK(fabsf(b_btn_txt.y - b_plain_txt.y) < 0.5f);
+
+    lnv_ui_destroy(ui);
+    lnv_font_collection_release(fc);
+    free(ttf);
+    lnv_text_engine_destroy(te);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_widgets_basic) = {
     {"ui.widgets.basic.panel_window_icon_and_semantics", test_panel_window_icon_and_semantics},
     {"ui.widgets.basic.text_wrap_max_lines_engine_and_zero_alloc", test_text_wrap_max_lines_engine_and_zero_alloc},
     {"ui.widgets.basic.button_keyboard_pointer_command_and_variants", test_button_keyboard_pointer_command_and_variants},
     {"ui.widgets.basic.button_variant_theme_and_text_hover_zero_alloc", test_button_variant_theme_and_text_hover_zero_alloc},
+    {"ui.widgets.basic.panel_min_height_baseline_alignment", test_panel_min_height_baseline_alignment},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_basic);

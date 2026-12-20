@@ -31,6 +31,7 @@ TARGETS = [
     "lnvpak",
     "image_png",
     "image_jpeg",
+    "clipboard_bmp",
     "r2d_path",
     "font",
     "text_layout",

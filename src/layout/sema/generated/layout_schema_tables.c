@@ -446,6 +446,8 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
     { "color.focusRing", LNVL_VTYPE_COLOR },
     { "color.list.hover", LNVL_VTYPE_COLOR },
     { "color.list.selected", LNVL_VTYPE_COLOR },
+    { "color.list.selectedHover", LNVL_VTYPE_COLOR },
+    { "color.list.selectedPressed", LNVL_VTYPE_COLOR },
     { "color.scrim", LNVL_VTYPE_COLOR },
     { "color.splitter", LNVL_VTYPE_COLOR },
     { "color.splitter.hover", LNVL_VTYPE_COLOR },
@@ -462,6 +464,8 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
     { "color.textMuted", LNVL_VTYPE_COLOR },
     { "control.height", LNVL_VTYPE_LENGTH },
     { "control.padding", LNVL_VTYPE_THICKNESS },
+    { "focus.ringWidth", LNVL_VTYPE_FLOAT },
+    { "font.mono", LNVL_VTYPE_STRING },
     { "font.size", LNVL_VTYPE_FLOAT },
     { "radius.md", LNVL_VTYPE_CORNER_RADII },
     { "radius.sm", LNVL_VTYPE_CORNER_RADII },
@@ -469,7 +473,7 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
 };
 
 static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
-    0xD0B362694D16DA1AULL,
+    0x1270D38C6A88B86BULL,
     lnvl_schema_widgets_,
     41u,
     lnvl_schema_props_,
@@ -479,7 +483,7 @@ static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
     lnvl_schema_states_,
     102u,
     lnvl_schema_tokens_,
-    33u,
+    37u,
 };
 
 const LnvlSchemaTable *lnvl_builtin_schema(void)

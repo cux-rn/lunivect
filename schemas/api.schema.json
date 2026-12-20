@@ -10830,6 +10830,18 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_clipboard_set_image_rgba8",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_clipboard_set_image_rgba8(LnvPlatform *platform, uint32_t width, uint32_t height, const uint8_t *rgba8);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_clipboard_get_image_rgba8",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_clipboard_get_image_rgba8(LnvPlatform *platform, LnvClipboardImage *out_image);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_show_file_dialog",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const LnvFileDialogDesc *desc);",
@@ -10975,6 +10987,11 @@
         },
         {
           "name": "LnvPlatformIcon",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvClipboardImage",
           "header": "lunivect/platform.h",
           "stability": "experimental"
         },

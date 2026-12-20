@@ -6,7 +6,10 @@
 更新：2026-12-20（`main` 截至 `714af5282` / PR #317；Phase 1–4S、Phase 6 主体及 Phase 5 `T5-UI-05`/`06`/`08` 均已合入 `main` 且 `done (CI)`；人工/硬件验收项标为 `blocked (待负责人验收)`）。
 - **done (CI)**：在 CI 的 Windows x64（MSVC Debug/Release/ASan、clang-cl）、Linux x64（gcc Release、clang Debug 含 X11/Wayland、ASan+UBSan、TSan）、macOS（`macos-clang-debug`，Metal）与 Android arm64 交叉编译配置中通过。
 - **本机**：Windows 11 x64，MSVC 19.44 与 clang-cl 21 的四种配置。
-- **Android 真机**：小米 14 Pro（SM8650、Adreno 750、Vulkan 1.3、Android 16），NDK r30 构建，在开发机上用 `ctest --preset android-arm64-*` 运行。
+- **Android 真机**：两台实机，NDK r30（`android-arm64-release`）在开发机上通过 `tools/android/adb_run.py` 跑全量 CTest：
+  - 小米 14 Pro（SM8650、Adreno 750、Vulkan 1.3、Android 16）：全量 138/138 通过（含 46 个 Vulkan Golden、Render2D/Render3D/Scene3D/ModelImport、30 个 Fuzz 语料回放、合并发行版与 10 个基准）；
+  - 小米平板 M2105K81C（SM8250、Adreno 650、Vulkan 1.1.128 无 `VK_KHR_dynamic_rendering`、Android 13）：126/138 通过，其余 12 个 Vulkan 设备项均按预期返回 `LNV_ERR_UNSUPPORTED`（待 `T7-GPU-01` GLES 3.0 后端覆盖）。
+  - ARM Mali 与 Imagination PowerVR 真机**未测试**（`KI-021`）。
 - **Android 设备测试不在 CI 运行**（KNOWN_ISSUES KI-010）；macOS CI 运行于 `Apple Paravirtual device`（未在真机 Apple Silicon / Intel Mac 测试）。
 
 | 模块 | 功能 | 状态 | 计划阶段 |
@@ -44,6 +47,7 @@
 | Platform | 多窗口元数据与混合 DPI 坐标地基（`T5-PLAT-01` Part 1，RFC-0026 §§2.1–2.2）：`LnvPlatformCapsEx`、窗口位置/最小最大尺寸/多分辨率 RGBA32 图标/置顶/父子模态、`LnvDisplayInfoEx`、`client_to_desktop`/`desktop_to_client`（负坐标对称四舍五入）、`LnvPlatformWindowDesc`/`LnvWindowDesc` 尾扩展 | done (CI)（PR #314） | 5 |
 | Platform | 跨窗口 IME 协调与异倍 DPI 候选框（`T5-PLAT-01` Part 2，RFC-0026 §2.3）：进程内单活跃输入法窗、会话代数（`text_input_epoch`）与 `text_input_started_ns`、队列级 `ime_epoch`（边界 A）与翻译期时间戳过滤（边界 B）、快速 `A→B→A` 不误关新会话、窗口销毁清理与 `SCALE_CHANGED`/`MOVED` 候选框重算（不泵事件、不中断组合） | done (CI)（PR #316；Host 与 SDL3 后端已在 Windows/Linux/macOS CI 通过；真机中日韩真实输入法验收 `blocked (待负责人验收)`，归 `TR-VAL-01`；诚实边界按 RFC-0026 §2.3 #3.3 声明；未触碰外部 PR #312 的 Locale 方向） | 5 |
 | Platform | 通用多格式 MIME 剪贴板（`T5-PLAT-01` Part 3a，RFC-0026 §§3.1/3.3）：`LnvClipboardItem`、`lnv_platform_clipboard_{set_data,get_data,free,has_format,list_formats,clear}`、`LnvPlatformHostServices` 尾部 5 项剪贴板回调（`LNV_PLATFORM_HOST_SERVICES_SIZE_1_0` 冻结）、`LnvPlatformCapsEx::clipboard_mime`、RFC 9110 MIME 语法校验与规范化去重、64 格式 / 64 MiB / 256 列表项 / 32 KiB 列表字节硬上限、Windows / macOS 原生立即写入、Linux 经 SDL3 快照与 Host 包装分配器生命周期隔离 | done (CI)（PR #319；Windows、Linux、macOS CI 通过；图片便捷接口 `set/get_image_rgba8` 与 `fuzz_clipboard_bmp` 留 Part 3b；`text/html` 与系统 `HTML Format` 的转换见 KI-185） | 5 |
+| Platform | 图片剪贴板 BMP 编解码便捷封装与 `fuzz_clipboard_bmp`（`T5-PLAT-01` Part 3b，RFC-0026 §§3.2–3.3）：`LnvClipboardImage`、`lnv_platform_clipboard_{set,get}_image_rgba8`（独立实现于 `src/platform/clipboard_bmp.c`，零新增 `platform -> image` 依赖边）、14B 文件头 + 124B `BITMAPV5HEADER` (`BI_BITFIELDS` 32bpp BGRA 自底向上) 编码、40B/108B/124B `BI_RGB`(24/32bpp) 与 `BI_BITFIELDS`(32bpp) 自底向上/自顶向下解码（含 `INT32_MIN`、步长/偏移溢出与 Alpha 语义）、非 BMP `image/*` 降级返回 `LNV_ERR_UNSUPPORTED`、Win32 `CF_DIB`/`CF_DIBV5` 调色板与掩码边界加固及独立 `fuzz_clipboard_bmp` 目标 | implemented (untested on Linux, macOS)（Windows MSVC/Clang-CL 本地 `platform.host`、`conformance.platform.clipboard_image_sdl3` 私有窗口站隔离、`fuzz.clipboard_bmp.replay`、`lnv_all_cpp_unity`、`amal.full.smoke` 全部通过；Linux/macOS 待 CI 实测） | 5 |
 | Platform | macOS（SDL3 + Metal 视图） | done（PR #41，CI：`conformance.platform` 在 macOS `macos-26-arm64` 上通过，含 `SDL_Metal_CreateView`、Cocoa 窗口/DPI/剪贴板/事件/注入式实时调整尺寸与 Metal 交换链呈现；真机 Apple Silicon / Intel Mac 与真实拖拽缩放未测） | 2 |
 | Platform | Android（GameActivity） | not started | 2（PoC）/ 7 |
 | Platform | Win32 原生后端 | not started（视 PoC-3） | 1–3 |
@@ -132,7 +136,7 @@
 | 构建 | CMake + 预设、安装导出、C++17 双编译检查、CI 工作流 | done (CI) | 1 |
 | 构建 | 单个动态库 `Lunivect::Lunivect`（`LNV_BUILD_SHARED`：Core + GPU，只导出 `LNV_API` 函数；模块库仍是静态库） | done（PR #11，CI）：`shared.exports` 在 Linux 与 Android 构建上核对导出与 `LNV_API` 声明一一对应；`shared.golden.*` 在 Windows（D3D11/WARP、Vulkan/lavapipe）与 Linux 上通过，本机另在小米 14 Pro 上通过 | 1 |
 | 构建 | Android arm64 预设（NDK r30，API 26）与 CI 交叉编译任务；配置时检查 NDK 版本 | done (CI, NDK r30 交叉编译) | 1 |
-| 构建 | Android 设备上的测试：`ctest --preset android-arm64-*` 经 `tools/android/adb_run.py` 在连接的设备上运行全部测试，Golden 参考图推送、输出拉回 | done（PR #11；运行器自测在 CI）。设备测试本身在本机运行：小米 14 Pro 上 Release 24/24、Debug 22/22，Golden 7 个场景与 lavapipe 参考图相比 0 个超差像素，最大差 1/255。设备测试不在 CI（KI-010）；MuMu 模拟器的结果只作参考（KI-023） | 1 |
+| 构建 | Android 设备上的测试：`ctest --preset android-arm64-*` 经 `tools/android/adb_run.py` 在连接的设备上运行全部测试，支持目录参数、测试资产/字体环境变量推送与 Golden 参考图推送/输出拉回 | done（PR #11，运行器自测 `tools/android/test_adb_run.py` 在 CI）。2026-12-20 真机基线（NDK r30 `android-arm64-release`）：小米 14 Pro（Adreno 750 / Android 16 / Vulkan 1.3）全量 **138/138 通过**（含 46 个 Vulkan Golden 与 10 个基准）；小米平板 M2105K81C（Adreno 650 / Android 13 / Vulkan 1.1 无 `VK_KHR_dynamic_rendering`）**126/138 通过**（仅 12 个 Vulkan 项按预期报 `LNV_ERR_UNSUPPORTED`）；Mali / PowerVR 真机未测试。设备测试不在 CI（KI-010）；MuMu 模拟器的结果只作参考（KI-023） | 1 / 7 |
 | 绑定 | C++/Rust/Zig/Python/Lua | not started | 8 |
 
 ## 1.0 无法由 CI 覆盖的硬件与工具限制（T4S-TEST-01）

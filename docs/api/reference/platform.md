@@ -856,7 +856,8 @@ Atomically read clipboard bytes for `mime_type` into memory allocated by `platfo
 LNV_API void lnv_platform_clipboard_free(LnvPlatform *platform, void *ptr);
 ```
 
-Release a buffer returned by `lnv_platform_clipboard_get_data`. Accepts NULL (RFC-0026 §3.3).
+Release a buffer returned by `lnv_platform_clipboard_get_data` or `lnv_platform_clipboard_get_image_rgba8`.
+Accepts NULL (RFC-0026 §3.3).
 @thread platform-thread
 @ownership Consumes `ptr` (must have been allocated by `platform`).
 @stability experimental
@@ -900,6 +901,60 @@ Clear all data from the clipboard and release any owned snapshot (RFC-0026 §3.3
 @ownership Borrows `platform`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUSY, LNV_ERR_WRONG_THREAD,
         LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+@stability experimental
+
+#### `LnvClipboardImage`
+
+```c
+typedef struct LnvClipboardImage {
+    uint32_t width;             /* 1..16384 */
+    uint32_t height;            /* 1..16384; total bytes <= LNV_CLIPBOARD_MAX_BYTES */
+    uint8_t *rgba8;             /* straight-alpha RGBA8; free via lnv_platform_clipboard_free */
+} LnvClipboardImage;
+```
+
+Decoded clipboard RGBA8 image (RFC-0026 §3.3).
+@stability experimental
+
+#### `lnv_platform_clipboard_set_image_rgba8`
+
+```c
+LNV_API LnvResult lnv_platform_clipboard_set_image_rgba8(LnvPlatform *platform,
+                                                         uint32_t width, uint32_t height,
+                                                         const uint8_t *rgba8);
+```
+
+Encode straight-alpha RGBA8 pixels as BMP (`image/bmp`) and place onto the clipboard (RFC-0026 §3.2-3.3).
+Writes a 14-byte BITMAPFILEHEADER + 124-byte BITMAPV5HEADER (`BI_BITFIELDS`, 32bpp BGRA masks,
+bottom-up `biHeight > 0`, 4-byte aligned stride) and submits via `lnv_platform_clipboard_set_data`.
+@thread platform-thread
+@ownership Borrows `platform` and `rgba8`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or zero dimension),
+        LNV_ERR_LIMIT_EXCEEDED (dimension > 16384 or BMP payload > 64 MiB), LNV_ERR_OVERFLOW,
+        LNV_ERR_BUSY (OS clipboard locked), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD,
+        LNV_ERR_UNSUPPORTED, or LNV_ERR_IO (on LNV_ERR_IO after acquiring the OS clipboard,
+        the clipboard may have been cleared).
+@stability experimental
+
+#### `lnv_platform_clipboard_get_image_rgba8`
+
+```c
+LNV_API LnvResult lnv_platform_clipboard_get_image_rgba8(LnvPlatform *platform,
+                                                         LnvClipboardImage *out_image);
+```
+
+Read `image/bmp` from the clipboard and decode to straight-alpha RGBA8 (RFC-0026 §3.2-3.3).
+Supports 14-byte BITMAPFILEHEADER + BITMAPINFOHEADER(40B) / BITMAPV4HEADER(108B) / BITMAPV5HEADER(124B),
+uncompressed `BI_RGB` (24/32bpp) and `BI_BITFIELDS` (32bpp), bottom-up and top-down rows.
+When `image/bmp` is absent but another image MIME (e.g. `image/png`) is offered, returns `LNV_ERR_UNSUPPORTED`
+(otherwise `LNV_ERR_NOT_FOUND`).
+@thread platform-thread
+@ownership Borrows `platform`. On LNV_OK, caller owns `out_image->rgba8` and MUST release it via
+           `lnv_platform_clipboard_free(platform, out_image->rgba8)`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_INVALID_DATA,
+        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW, LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+        On error zeroes `*out_image` (when non-NULL).
 @stability experimental
 
 ### File dialogs

@@ -994,9 +994,9 @@ Key verification targets shipped in Phase 3:
 
 | Theme | Enum | Tokens | Rules |
 |---|---|---|---|
-| Default Dark | `LNV_BUILTIN_THEME_DARK` | 33 | 34 |
-| High Contrast | `LNV_BUILTIN_THEME_HIGH_CONTRAST` | 33 | 33 |
-| Default Light | `LNV_BUILTIN_THEME_LIGHT` | 33 | 34 |
+| Default Dark | `LNV_BUILTIN_THEME_DARK` | 37 | 38 |
+| High Contrast | `LNV_BUILTIN_THEME_HIGH_CONTRAST` | 37 | 37 |
+| Default Light | `LNV_BUILTIN_THEME_LIGHT` | 37 | 38 |
 
 ## 11. Public C API Module Index (Generated)
 
@@ -1014,7 +1014,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `image` | `lunivect/image.h` | 5 | 6 |
 | `layout` | `lunivect/layout.h` | 15 | 11 |
 | `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 66 | 57 |
-| `platform` | `lunivect/platform.h` | 62 | 28 |
+| `platform` | `lunivect/platform.h` | 64 | 29 |
 | `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 42 | 24 |
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |

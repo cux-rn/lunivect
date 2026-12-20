@@ -31,7 +31,7 @@ static void vv_step_(LnvUi *ui, float w, float h, int64_t t_ns)
 static LnvResult vv_create_gpu_device_(LnvContext *ctx, LnvGpuDevice **out_dev)
 {
     LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
     dd.flags = 0u;
 #else
     dd.flags = LNV_GPU_DEVICE_SOFTWARE;

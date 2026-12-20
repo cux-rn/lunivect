@@ -272,7 +272,15 @@ static LnvMeasureResult lnv_wb_button_measure_(const LnvWidgetSelf *self, LnvCon
     if (st == NULL || n == NULL) return m;
 
     if (n->first_child.id != 0u) {
-        return lnv_w_measure_single_child_(self, constraints);
+        LnvMeasureResult cm = lnv_widget_measure_child(self, n->first_child, constraints);
+        m.size.x = fmaxf(constraints.min_width, fminf(cm.size.x, constraints.max_width));
+        m.size.y = fmaxf(constraints.min_height, fminf(cm.size.y, constraints.max_height));
+        m.baseline = cm.baseline;
+        /* Shift baseline to match vertical centering performed in lnv_wb_button_arrange_. */
+        if (!isnan(m.baseline) && m.size.y > cm.size.y) {
+            m.baseline += (m.size.y - cm.size.y) * 0.5f;
+        }
+        return m;
     }
 
     p_text = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_TEXT);
@@ -291,6 +299,10 @@ static LnvMeasureResult lnv_wb_button_measure_(const LnvWidgetSelf *self, LnvCon
             m = lnv_w_text_cache_measure_(self->ui, n, &st->label_cache, &tp);
             m.size.x = fmaxf(constraints.min_width, fminf(m.size.x, constraints.max_width));
             m.size.y = fmaxf(constraints.min_height, fminf(m.size.y, constraints.max_height));
+            /* Shift baseline to match vertical centering performed in lnv_wb_button_draw_. */
+            if (!isnan(m.baseline) && m.size.y > st->label_cache.measured_h) {
+                m.baseline += (m.size.y - st->label_cache.measured_h) * 0.5f;
+            }
             return m;
         }
     }

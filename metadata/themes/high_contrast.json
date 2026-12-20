@@ -25,12 +25,16 @@
     { "name": "color.splitter", "type": "Color", "value": "#FFFFFFFF" },
     { "name": "color.splitter.hover", "type": "Color", "value": "#1AEBFFFF" },
     { "name": "color.list.selected", "type": "Color", "value": "#004080FF" },
+    { "name": "color.list.selectedHover", "type": "Color", "value": "#0055AAFF" },
+    { "name": "color.list.selectedPressed", "type": "Color", "value": "#003060FF" },
     { "name": "color.list.hover", "type": "Color", "value": "#1A1A1AFF" },
     { "name": "color.surface.menu", "type": "Color", "value": "#000000FF" },
     { "name": "color.surface.dialog", "type": "Color", "value": "#000000FF" },
     { "name": "color.tab.active", "type": "Color", "value": "#000000FF" },
     { "name": "color.tab.inactive", "type": "Color", "value": "#121212FF" },
     { "name": "font.size", "type": "Float", "value": 14.0 },
+    { "name": "font.mono", "type": "String", "value": "monospace" },
+    { "name": "focus.ringWidth", "type": "Float", "value": 2.5 },
     { "name": "radius.sm", "type": "CornerRadii", "value": 2 },
     { "name": "radius.md", "type": "CornerRadii", "value": 2 },
     { "name": "border.thin", "type": "Thickness", "value": 2 },
@@ -184,6 +188,42 @@
         { "property": "background", "value": "#00000000" },
         { "property": "borderBrush", "value": "#00000000" },
         { "property": "foreground", "token": "color.textDisabled" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "nav",
+      "setters": [
+        { "property": "borderBrush", "value": "#00000000" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "selected",
+      "setters": [
+        { "property": "background", "token": "color.list.selected" },
+        { "property": "borderBrush", "token": "color.accent" },
+        { "property": "foreground", "token": "color.text" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "selected",
+      "states": ["hover"],
+      "setters": [
+        { "property": "background", "token": "color.list.selectedHover" },
+        { "property": "borderBrush", "token": "color.accent" },
+        { "property": "foreground", "token": "color.text" }
+      ]
+    },
+    {
+      "widget": "Button",
+      "styleClass": "selected",
+      "states": ["pressed"],
+      "setters": [
+        { "property": "background", "token": "color.list.selectedPressed" },
+        { "property": "borderBrush", "token": "color.accent" },
+        { "property": "foreground", "token": "color.text" }
       ]
     },
     {

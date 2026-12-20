@@ -54,6 +54,7 @@ typedef struct LnvUiTreeViewState_ {
     uint64_t struct_version;
     int32_t hovered_row;
     bool tree_dirty;
+    uint8_t last_focus_ring_mode; /* 0=none, 1=row, 2=outer (for deterministic focus-ring tests) */
 } LnvUiTreeViewState_;
 
 static LnvResult lnv_wtv_resolve_(const LnvUi *ui, LnvNode node, LnvUiTreeViewState_ **out_st,
@@ -619,8 +620,11 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     {
         LnvRect cr = lnv_w_content_rect_(n, bounds);
         bool is_rtl = (n->layout_cache.direction == 2u);
+        bool focus_visible = (n->states & LNV_STATE_FOCUS_VISIBLE) != 0u;
+        bool drew_row_focus = false;
         float indent = lnv_wtv_float_prop_(self->ui, n, LNV_PROP_INDENT, 18.0f);
         LnvColor8 icon_col = lnv_w_color_with_alpha_(lnv_w_effective_fg_(self->ui, n), 0.72f);
+        (void)focus_c;
         lnv_canvas_push_clip_rect(canvas, cr);
         for (i = first_row; i < last_row; ++i) {
             const LnvWtvRow_ *rw = &st->rows[i];
@@ -636,13 +640,9 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                     float bar_x = is_rtl ? (rr.x + rr.w - 2.5f) : rr.x;
                     lnv_canvas_fill_rounded_rect(canvas, lnv_rect(bar_x, rr.y + 3.0f, 2.5f, fmaxf(0.0f, rr.h - 6.0f)),
                                                  lnv_corner_radii(1.25f), &ap);
-                    if (focused) {
-                        LnvStroke fs;
-                        LnvPaint fp = lnv_paint_solid(focus_c);
-                        memset(&fs, 0, sizeof(fs));
-                        fs.width = 1.0f;
-                        fs.align = LNV_STROKE_INSIDE;
-                        lnv_canvas_stroke_rounded_rect(canvas, rr, lnv_corner_radii(4.0f), &fs, &fp);
+                    if (focused && focus_visible) {
+                        lnv_w_draw_row_focus_ring_(self->ui, n, canvas, rr, lnv_corner_radii(4.0f));
+                        drew_row_focus = true;
                     }
                 }
             } else if ((int32_t)i == st->hovered_row) {
@@ -664,12 +664,24 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             }
         }
         lnv_canvas_pop(canvas);
+        memset(&border_s, 0, sizeof(border_s));
+        border_s.width = 1.0f;
+        border_s.align = LNV_STROKE_INSIDE;
+        lnv_canvas_stroke_rounded_rect(canvas, bounds, rad, &border_s, &border_p);
+        if (focus_visible && !drew_row_focus) {
+            lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, rad);
+            st->last_focus_ring_mode = 2u;
+        } else {
+            st->last_focus_ring_mode = drew_row_focus ? 1u : 0u;
+        }
     }
-    memset(&border_s, 0, sizeof(border_s));
-    border_s.width = 1.0f;
-    border_s.align = LNV_STROKE_INSIDE;
-    lnv_canvas_stroke_rounded_rect(canvas, bounds, rad, &border_s, &border_p);
-    lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, rad);
+}
+
+uint8_t lnv_wtv_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node)
+{
+    LnvUiTreeViewState_ *st = NULL;
+    if (lnv_wtv_resolve_(ui, node, &st, NULL) != LNV_OK || st == NULL) return 0u;
+    return st->last_focus_ring_mode;
 }
 
 static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)

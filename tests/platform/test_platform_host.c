@@ -2999,6 +2999,493 @@ static void test_host_clipboard_text_validation_and_reentrancy(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* ==== T5-PLAT-01 Part 3b: Image Clipboard BMP codec (RFC-0026 §3.2-3.3) ======================= */
+
+static void bmp_test_wr_u16_(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8u) & 0xFFu);
+}
+
+static void bmp_test_wr_u32_(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8u) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16u) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24u) & 0xFFu);
+}
+
+static uint32_t bmp_test_rd_u32_(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8u) | ((uint32_t)p[2] << 16u) | ((uint32_t)p[3] << 24u);
+}
+
+static uint16_t bmp_test_rd_u16_(const uint8_t *p)
+{
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8u));
+}
+
+static void bmp_test_set_raw_(LnvPlatform *p, const uint8_t *bytes, size_t sz)
+{
+    LnvClipboardItem it;
+    it.mime_type = "image/bmp";
+    it.data = bytes;
+    it.size = sz;
+    LNV_REQUIRE(lnv_platform_clipboard_set_data(p, &it, 1u) == LNV_OK);
+}
+
+static void bmp_test_init_hdr_(uint8_t *buf, size_t total_sz, uint32_t off_bits, uint32_t dib_sz,
+                               int32_t w, int32_t h, uint16_t bpp, uint32_t comp, uint32_t img_sz)
+{
+    memset(buf, 0, total_sz);
+    buf[0] = (uint8_t)'B';
+    buf[1] = (uint8_t)'M';
+    bmp_test_wr_u32_(buf + 2u, (uint32_t)total_sz);
+    bmp_test_wr_u32_(buf + 10u, off_bits);
+    bmp_test_wr_u32_(buf + 14u, dib_sz);
+    bmp_test_wr_u32_(buf + 18u, (uint32_t)w);
+    bmp_test_wr_u32_(buf + 22u, (uint32_t)h);
+    bmp_test_wr_u16_(buf + 26u, 1u);
+    bmp_test_wr_u16_(buf + 28u, bpp);
+    bmp_test_wr_u32_(buf + 30u, comp);
+    bmp_test_wr_u32_(buf + 34u, img_sz);
+}
+
+typedef struct ClipImgWrongThreadArgs_ {
+    LnvPlatform *p;
+    LnvResult r_set;
+    LnvResult r_get;
+    bool zeroed;
+} ClipImgWrongThreadArgs_;
+
+static void clip_img_wrong_thread_fn_(void *arg)
+{
+    ClipImgWrongThreadArgs_ *a = (ClipImgWrongThreadArgs_ *)arg;
+    static const uint8_t px[4] = {1u, 2u, 3u, 255u};
+    LnvClipboardImage img;
+    img.width = 77u;
+    img.height = 88u;
+    img.rgba8 = (uint8_t *)(uintptr_t)0x1u;
+    a->r_set = lnv_platform_clipboard_set_image_rgba8(a->p, 1u, 1u, px);
+    a->r_get = lnv_platform_clipboard_get_image_rgba8(a->p, &img);
+    a->zeroed = (img.width == 0u && img.height == 0u && img.rgba8 == NULL);
+}
+
+static void test_host_clipboard_image_bmp(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs = lnv_platform_host_services_init();
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    MimeHostMock_ mock;
+    LnvClipboardImage img;
+
+    memset(&mock, 0, sizeof(mock));
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
+    cd.allocator = &tr.iface;
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    /* 0. Unsupported host backend (no MIME clipboard hooks) returns LNV_ERR_UNSUPPORTED. */
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = NULL;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    {
+        static const uint8_t px[4] = {10u, 20u, 30u, 255u};
+        img.width = 9u;
+        img.height = 9u;
+        img.rgba8 = (uint8_t *)(uintptr_t)0x1u;
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_image_rgba8(p, 1u, 1u, px), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(img.width == 0u && img.height == 0u && img.rgba8 == NULL);
+    }
+    lnv_platform_destroy(p);
+    p = NULL;
+
+    /* Full MIME host services */
+    hs.user = &mock;
+    hs.set_clipboard_data = mime_mock_set_;
+    hs.get_clipboard_data = mime_mock_get_;
+    hs.has_clipboard_format = mime_mock_has_;
+    hs.list_clipboard_formats = mime_mock_list_;
+    hs.clear_clipboard = mime_mock_clear_;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+
+    /* 1. Encode/decode roundtrip (3x2 straight-alpha RGBA8) + verify emitted BITMAPV5HEADER bytes. */
+    {
+        static const uint8_t src_rgba[3 * 2 * 4] = {
+            /* top row (y = 0) */
+            255u, 0u,   0u,   255u,   0u, 255u, 0u,   128u,   0u,   0u,   255u, 0u,
+            /* bottom row (y = 1) */
+            17u,  34u,  51u,  68u,    85u, 102u, 119u, 136u,  153u, 170u, 187u, 255u
+        };
+        uint8_t *raw_bmp = NULL;
+        size_t raw_sz = 0u;
+
+        LNV_CHECK_OK(lnv_platform_clipboard_set_image_rgba8(p, 3u, 2u, src_rgba));
+        LNV_CHECK(lnv_platform_clipboard_has_format(p, "image/bmp"));
+
+        /* Inspect emitted BMP header fields (RFC-0026 §3.2). */
+        LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "image/bmp", &raw_bmp, &raw_sz));
+        LNV_REQUIRE(raw_bmp != NULL && raw_sz == 14u + 124u + sizeof(src_rgba));
+        LNV_CHECK(raw_bmp[0] == (uint8_t)'B' && raw_bmp[1] == (uint8_t)'M');
+        LNV_CHECK_EQ_U64(bmp_test_rd_u32_(raw_bmp + 2u), raw_sz);
+        LNV_CHECK_EQ_U64(bmp_test_rd_u32_(raw_bmp + 10u), 138u);
+        LNV_CHECK_EQ_U64(bmp_test_rd_u32_(raw_bmp + 14u), 124u);
+        LNV_CHECK_EQ_INT((int32_t)bmp_test_rd_u32_(raw_bmp + 18u), 3);
+        LNV_CHECK_EQ_INT((int32_t)bmp_test_rd_u32_(raw_bmp + 22u), 2); /* positive = bottom-up */
+        LNV_CHECK_EQ_U64(bmp_test_rd_u16_(raw_bmp + 26u), 1u);
+        LNV_CHECK_EQ_U64(bmp_test_rd_u16_(raw_bmp + 28u), 32u);
+        LNV_CHECK_EQ_U64(bmp_test_rd_u32_(raw_bmp + 30u), 3u); /* BI_BITFIELDS */
+        LNV_CHECK_EQ_U64(bmp_test_rd_u32_(raw_bmp + 54u), 0x00FF0000u);
+        LNV_CHECK_EQ_U64(bmp_test_rd_u32_(raw_bmp + 58u), 0x0000FF00u);
+        LNV_CHECK_EQ_U64(bmp_test_rd_u32_(raw_bmp + 62u), 0x000000FFu);
+        LNV_CHECK_EQ_U64(bmp_test_rd_u32_(raw_bmp + 66u), 0xFF000000u);
+        lnv_platform_clipboard_free(p, raw_bmp);
+
+        LNV_CHECK_OK(lnv_platform_clipboard_get_image_rgba8(p, &img));
+        LNV_REQUIRE(img.width == 3u && img.height == 2u && img.rgba8 != NULL);
+        LNV_CHECK(memcmp(img.rgba8, src_rgba, sizeof(src_rgba)) == 0);
+        lnv_platform_clipboard_free(p, img.rgba8);
+    }
+
+    /* 2. Fully transparent all-zero-alpha image round-trips cleanly via V5 BI_BITFIELDS (alpha mask != 0). */
+    {
+        static const uint8_t zero_a[2 * 2 * 4] = {
+            10u, 20u, 30u, 0u,  40u, 50u, 60u, 0u,
+            70u, 80u, 90u, 0u,  100u, 110u, 120u, 0u
+        };
+        LNV_CHECK_OK(lnv_platform_clipboard_set_image_rgba8(p, 2u, 2u, zero_a));
+        LNV_CHECK_OK(lnv_platform_clipboard_get_image_rgba8(p, &img));
+        LNV_REQUIRE(img.width == 2u && img.height == 2u && img.rgba8 != NULL);
+        LNV_CHECK(memcmp(img.rgba8, zero_a, sizeof(zero_a)) == 0);
+        lnv_platform_clipboard_free(p, img.rgba8);
+    }
+
+    /* 3. 24bpp BI_RGB bottom-up (odd width 3x2 -> 12-byte padded stride) & top-down (biHeight = -2). */
+    {
+        uint8_t bmp[54 + 24];
+        /* Bottom row (y=1): BGR (3,2,1), (6,5,4), (9,8,7) + 3 garbage pad bytes */
+        static const uint8_t rows[24] = {
+            3u, 2u, 1u,  6u, 5u, 4u,  9u, 8u, 7u,  0xAAu, 0xBBu, 0xCCu,
+            13u, 12u, 11u,  16u, 15u, 14u,  19u, 18u, 17u,  0xDDu, 0xEEu, 0xFFu
+        };
+        static const uint8_t expect_bu[24] = {
+            11u, 12u, 13u, 255u,  14u, 15u, 16u, 255u,  17u, 18u, 19u, 255u,
+            1u,  2u,  3u,  255u,  4u,  5u,  6u,  255u,  7u,  8u,  9u,  255u
+        };
+        static const uint8_t expect_td[24] = {
+            1u,  2u,  3u,  255u,  4u,  5u,  6u,  255u,  7u,  8u,  9u,  255u,
+            11u, 12u, 13u, 255u,  14u, 15u, 16u, 255u,  17u, 18u, 19u, 255u
+        };
+        bmp_test_init_hdr_(bmp, sizeof(bmp), 54u, 40u, 3, 2, 24u, 0u, 24u);
+        memcpy(bmp + 54u, rows, 24u);
+        bmp_test_set_raw_(p, bmp, sizeof(bmp));
+        LNV_CHECK_OK(lnv_platform_clipboard_get_image_rgba8(p, &img));
+        LNV_REQUIRE(img.width == 3u && img.height == 2u && img.rgba8 != NULL);
+        LNV_CHECK(memcmp(img.rgba8, expect_bu, sizeof(expect_bu)) == 0);
+        lnv_platform_clipboard_free(p, img.rgba8);
+
+        /* Top-down (biHeight = -2) */
+        bmp_test_init_hdr_(bmp, sizeof(bmp), 54u, 40u, 3, -2, 24u, 0u, 24u);
+        memcpy(bmp + 54u, rows, 24u);
+        bmp_test_set_raw_(p, bmp, sizeof(bmp));
+        LNV_CHECK_OK(lnv_platform_clipboard_get_image_rgba8(p, &img));
+        LNV_REQUIRE(img.width == 3u && img.height == 2u && img.rgba8 != NULL);
+        LNV_CHECK(memcmp(img.rgba8, expect_td, sizeof(expect_td)) == 0);
+        lnv_platform_clipboard_free(p, img.rgba8);
+    }
+
+    /* 4. 32bpp BI_RGB: all-zero alpha promoted to 255; mixed alpha preserved straight. */
+    {
+        uint8_t bmp[54 + 16];
+        static const uint8_t bgra_zero[16] = {
+            30u, 20u, 10u, 0u,  60u, 50u, 40u, 0u,
+            90u, 80u, 70u, 0u,  120u, 110u, 100u, 0u
+        };
+        static const uint8_t expect_promoted[16] = {
+            70u, 80u, 90u, 255u,  100u, 110u, 120u, 255u,
+            10u, 20u, 30u, 255u,  40u,  50u,  60u,  255u
+        };
+        static const uint8_t bgra_mixed[16] = {
+            30u, 20u, 10u, 0u,    60u, 50u, 40u, 128u,
+            90u, 80u, 70u, 255u,  120u, 110u, 100u, 64u
+        };
+        static const uint8_t expect_mixed[16] = {
+            70u, 80u, 90u, 255u,  100u, 110u, 120u, 64u,
+            10u, 20u, 30u, 0u,    40u,  50u,  60u,  128u
+        };
+        bmp_test_init_hdr_(bmp, sizeof(bmp), 54u, 40u, 2, 2, 32u, 0u, 16u);
+        memcpy(bmp + 54u, bgra_zero, 16u);
+        bmp_test_set_raw_(p, bmp, sizeof(bmp));
+        LNV_CHECK_OK(lnv_platform_clipboard_get_image_rgba8(p, &img));
+        LNV_REQUIRE(img.width == 2u && img.height == 2u && img.rgba8 != NULL);
+        LNV_CHECK(memcmp(img.rgba8, expect_promoted, sizeof(expect_promoted)) == 0);
+        lnv_platform_clipboard_free(p, img.rgba8);
+
+        memcpy(bmp + 54u, bgra_mixed, 16u);
+        bmp_test_set_raw_(p, bmp, sizeof(bmp));
+        LNV_CHECK_OK(lnv_platform_clipboard_get_image_rgba8(p, &img));
+        LNV_REQUIRE(img.width == 2u && img.height == 2u && img.rgba8 != NULL);
+        LNV_CHECK(memcmp(img.rgba8, expect_mixed, sizeof(expect_mixed)) == 0);
+        lnv_platform_clipboard_free(p, img.rgba8);
+    }
+
+    /* 5. 32bpp BI_BITFIELDS: 40B INFO + 12B masks (A=255), V4 10-10-10-2 top-down, V5 with alpha_mask==0. */
+    {
+        /* 5a. BITMAPINFOHEADER (40B) + 12B RGBA masks, top-down, no alpha mask -> A=255 */
+        uint8_t bmp40[14 + 40 + 12 + 4];
+        bmp_test_init_hdr_(bmp40, sizeof(bmp40), 66u, 40u, 1, -1, 32u, 3u, 4u);
+        bmp_test_wr_u32_(bmp40 + 54u, 0x000000FFu); /* R in byte 0 */
+        bmp_test_wr_u32_(bmp40 + 58u, 0x0000FF00u); /* G in byte 1 */
+        bmp_test_wr_u32_(bmp40 + 62u, 0x00FF0000u); /* B in byte 2 */
+        bmp40[66] = 11u; bmp40[67] = 22u; bmp40[68] = 33u; bmp40[69] = 44u;
+        bmp_test_set_raw_(p, bmp40, sizeof(bmp40));
+        LNV_CHECK_OK(lnv_platform_clipboard_get_image_rgba8(p, &img));
+        LNV_REQUIRE(img.width == 1u && img.height == 1u && img.rgba8 != NULL);
+        LNV_CHECK(img.rgba8[0] == 11u && img.rgba8[1] == 22u && img.rgba8[2] == 33u && img.rgba8[3] == 255u);
+        lnv_platform_clipboard_free(p, img.rgba8);
+
+        /* 5b. BITMAPV4HEADER (108B) 10-10-10-2 top-down */
+        {
+            uint8_t bmp108[14 + 108 + 4];
+            uint32_t px10 = (3u << 30u) | (1023u << 20u) | (512u << 10u) | 0u; /* A=3(255), R=255, G=128, B=0 */
+            bmp_test_init_hdr_(bmp108, sizeof(bmp108), 122u, 108u, 1, -1, 32u, 3u, 4u);
+            bmp_test_wr_u32_(bmp108 + 54u, 0x3FF00000u); /* R 10b */
+            bmp_test_wr_u32_(bmp108 + 58u, 0x000FFC00u); /* G 10b */
+            bmp_test_wr_u32_(bmp108 + 62u, 0x000003FFu); /* B 10b */
+            bmp_test_wr_u32_(bmp108 + 66u, 0xC0000000u); /* A 2b */
+            bmp_test_wr_u32_(bmp108 + 122u, px10);
+            bmp_test_set_raw_(p, bmp108, sizeof(bmp108));
+            LNV_CHECK_OK(lnv_platform_clipboard_get_image_rgba8(p, &img));
+            LNV_REQUIRE(img.width == 1u && img.height == 1u && img.rgba8 != NULL);
+            LNV_CHECK(img.rgba8[0] == 255u && img.rgba8[1] == 128u && img.rgba8[2] == 0u && img.rgba8[3] == 255u);
+            lnv_platform_clipboard_free(p, img.rgba8);
+        }
+
+        /* 5c. BITMAPV5HEADER (124B) BI_BITFIELDS with alpha_mask == 0 -> A forced to 255 */
+        {
+            uint8_t bmp124[14 + 124 + 4];
+            bmp_test_init_hdr_(bmp124, sizeof(bmp124), 138u, 124u, 1, 1, 32u, 3u, 4u);
+            bmp_test_wr_u32_(bmp124 + 54u, 0x00FF0000u);
+            bmp_test_wr_u32_(bmp124 + 58u, 0x0000FF00u);
+            bmp_test_wr_u32_(bmp124 + 62u, 0x000000FFu);
+            bmp_test_wr_u32_(bmp124 + 66u, 0u); /* alpha_mask == 0 */
+            bmp124[138] = 5u; bmp124[139] = 6u; bmp124[140] = 7u; bmp124[141] = 12u;
+            bmp_test_set_raw_(p, bmp124, sizeof(bmp124));
+            LNV_CHECK_OK(lnv_platform_clipboard_get_image_rgba8(p, &img));
+            LNV_REQUIRE(img.width == 1u && img.height == 1u && img.rgba8 != NULL);
+            LNV_CHECK(img.rgba8[0] == 7u && img.rgba8[1] == 6u && img.rgba8[2] == 5u && img.rgba8[3] == 255u);
+            lnv_platform_clipboard_free(p, img.rgba8);
+        }
+    }
+
+    /* 6. Missing format classification: empty -> NOT_FOUND, text-only -> NOT_FOUND, image/png -> UNSUPPORTED. */
+    {
+        static const uint8_t png_sig[8] = {0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au};
+        static const uint8_t txt_hi[2] = {'h', 'i'};
+        LnvClipboardItem it;
+
+        LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+        img.width = 5u; img.height = 5u; img.rgba8 = (uint8_t *)(uintptr_t)0x1u;
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_NOT_FOUND);
+        LNV_CHECK(img.width == 0u && img.height == 0u && img.rgba8 == NULL);
+
+        it.mime_type = "text/plain";
+        it.data = txt_hi;
+        it.size = sizeof(txt_hi);
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &it, 1u));
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_NOT_FOUND);
+
+        it.mime_type = "image/png";
+        it.data = png_sig;
+        it.size = sizeof(png_sig);
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &it, 1u));
+        img.width = 5u; img.height = 5u; img.rgba8 = (uint8_t *)(uintptr_t)0x1u;
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(img.width == 0u && img.height == 0u && img.rgba8 == NULL);
+
+        it.mime_type = "image/tiff";
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &it, 1u));
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_UNSUPPORTED);
+
+        /* Minimal host without list_clipboard_formats falls back to has_format probe. */
+        {
+            LnvPlatformHostServices hs_min = hs;
+            LnvPlatformDesc pd_min = pd;
+            LnvPlatform *p_min = NULL;
+            hs_min.list_clipboard_formats = NULL;
+            pd_min.host = &hs_min;
+            LNV_REQUIRE(lnv_platform_create(ctx, &pd_min, &p_min) == LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p_min, &img), LNV_ERR_UNSUPPORTED);
+            lnv_platform_destroy(p_min);
+        }
+    }
+
+    /* 7. Validation, overflow, truncation, and malformed BMP rejection (all zero out_image). */
+    {
+        static const uint8_t px[4] = {1u, 2u, 3u, 4u};
+        uint8_t bad[14 + 124 + 16];
+
+        /* set_image_rgba8 argument & limit errors */
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_image_rgba8(NULL, 1u, 1u, px), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_image_rgba8(p, 1u, 1u, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_image_rgba8(p, 0u, 1u, px), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_image_rgba8(p, 1u, 0u, px), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_image_rgba8(p, 16385u, 1u, px), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_image_rgba8(p, 1u, 16385u, px), LNV_ERR_LIMIT_EXCEEDED);
+        /* 4096 * 4096 * 4 + 138 > 64 MiB */
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_image_rgba8(p, 4096u, 4096u, px), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_image_rgba8(p, 16384u, 16384u, px), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(NULL, &img), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, NULL), LNV_ERR_INVALID_ARGUMENT);
+
+        /* Headerless raw DIB (no "BM") */
+        memset(bad, 0, 56u);
+        bmp_test_wr_u32_(bad, 40u);
+        bmp_test_wr_u32_(bad + 4u, 2u);
+        bmp_test_wr_u32_(bad + 8u, 2u);
+        bmp_test_wr_u16_(bad + 12u, 1u);
+        bmp_test_wr_u16_(bad + 14u, 32u);
+        bmp_test_set_raw_(p, bad, 56u);
+        img.width = 99u; img.height = 99u; img.rgba8 = (uint8_t *)(uintptr_t)0x1u;
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(img.width == 0u && img.height == 0u && img.rgba8 == NULL);
+
+        /* Truncated header (< 54 bytes) */
+        bmp_test_set_raw_(p, bad, 20u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_INVALID_DATA);
+
+        /* biHeight == INT32_MIN */
+        bmp_test_init_hdr_(bad, 70u, 54u, 40u, 2, INT32_MIN, 32u, 0u, 16u);
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_INVALID_DATA);
+
+        /* biWidth == 0, biWidth < 0, biHeight == 0, biPlanes != 1 */
+        bmp_test_init_hdr_(bad, 70u, 54u, 40u, 0, 2, 32u, 0u, 16u);
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_INVALID_DATA);
+
+        bmp_test_init_hdr_(bad, 70u, 54u, 40u, -2, 2, 32u, 0u, 16u);
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_INVALID_DATA);
+
+        bmp_test_init_hdr_(bad, 70u, 54u, 40u, 2, 0, 32u, 0u, 16u);
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_INVALID_DATA);
+
+        bmp_test_init_hdr_(bad, 70u, 54u, 40u, 2, 2, 32u, 0u, 16u);
+        bmp_test_wr_u16_(bad + 26u, 2u); /* planes = 2 */
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_INVALID_DATA);
+
+        /* Dimensions > 16384 */
+        bmp_test_init_hdr_(bad, 70u, 54u, 40u, 16385, 1, 32u, 0u, 16u);
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_LIMIT_EXCEEDED);
+
+        bmp_test_init_hdr_(bad, 70u, 54u, 40u, 1, -16385, 32u, 0u, 16u);
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_LIMIT_EXCEEDED);
+
+        /* Unsupported DIB header size (12), RLE8, RLE4, JPEG, PNG, 1/4/8/16bpp */
+        bmp_test_init_hdr_(bad, 70u, 54u, 12u, 2, 2, 32u, 0u, 16u);
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_UNSUPPORTED);
+
+        bmp_test_init_hdr_(bad, 70u, 54u, 40u, 2, 2, 8u, 1u /* BI_RLE8 */, 16u);
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_UNSUPPORTED);
+
+        bmp_test_init_hdr_(bad, 70u, 54u, 40u, 2, 2, 4u, 2u /* BI_RLE4 */, 16u);
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_UNSUPPORTED);
+
+        bmp_test_init_hdr_(bad, 70u, 54u, 40u, 2, 2, 24u, 4u /* BI_JPEG */, 16u);
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_UNSUPPORTED);
+
+        bmp_test_init_hdr_(bad, 70u, 54u, 40u, 2, 2, 24u, 5u /* BI_PNG */, 16u);
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_UNSUPPORTED);
+
+        bmp_test_init_hdr_(bad, 70u, 54u, 40u, 2, 2, 8u, 0u, 16u);
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_UNSUPPORTED);
+
+        bmp_test_init_hdr_(bad, 70u, 54u, 40u, 2, 2, 16u, 0u, 16u);
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_UNSUPPORTED);
+
+        /* BI_BITFIELDS invalid masks: zero RGB, overlapping RGB, overlapping alpha, non-contiguous */
+        bmp_test_init_hdr_(bad, 154u, 138u, 124u, 2, 2, 32u, 3u, 16u);
+        bmp_test_wr_u32_(bad + 54u, 0u);
+        bmp_test_wr_u32_(bad + 58u, 0x0000FF00u);
+        bmp_test_wr_u32_(bad + 62u, 0x000000FFu);
+        bmp_test_set_raw_(p, bad, 154u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_INVALID_DATA);
+
+        bmp_test_wr_u32_(bad + 54u, 0x00FF0000u);
+        bmp_test_wr_u32_(bad + 58u, 0x00FF0000u); /* overlaps R */
+        bmp_test_set_raw_(p, bad, 154u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_INVALID_DATA);
+
+        bmp_test_wr_u32_(bad + 58u, 0x0000FF00u);
+        bmp_test_wr_u32_(bad + 66u, 0x80800000u); /* overlaps R */
+        bmp_test_set_raw_(p, bad, 154u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_INVALID_DATA);
+
+        bmp_test_wr_u32_(bad + 54u, 0x0F0F0000u); /* non-contiguous */
+        bmp_test_wr_u32_(bad + 66u, 0u);
+        bmp_test_set_raw_(p, bad, 154u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_INVALID_DATA);
+
+        /* Bad bfOffBits (< header, > payload) & truncated pixel data */
+        bmp_test_init_hdr_(bad, 70u, 40u, 40u, 2, 2, 32u, 0u, 16u);
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_INVALID_DATA);
+
+        bmp_test_init_hdr_(bad, 70u, 100u, 40u, 2, 2, 32u, 0u, 16u);
+        bmp_test_set_raw_(p, bad, 70u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_INVALID_DATA);
+
+        bmp_test_init_hdr_(bad, 70u, 54u, 40u, 2, 2, 32u, 0u, 16u);
+        bmp_test_set_raw_(p, bad, 66u); /* truncated 4 bytes short */
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_INVALID_DATA);
+
+        /* 40B BI_BITFIELDS truncated mid-mask (60B < 66B) */
+        bmp_test_init_hdr_(bad, 60u, 54u, 40u, 1, 1, 32u, 3u, 4u);
+        bmp_test_set_raw_(p, bad, 60u);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_INVALID_DATA);
+    }
+
+    /* 8. Wrong-thread rejection for set/get_image_rgba8 */
+    {
+        ClipImgWrongThreadArgs_ wt;
+        LnvThread *th = NULL;
+        memset(&wt, 0, sizeof(wt));
+        wt.p = p;
+        LNV_REQUIRE(lnv_thread_create(NULL, clip_img_wrong_thread_fn_, &wt, "clip_img_wt", &th) == LNV_OK);
+        lnv_thread_join(th);
+        LNV_CHECK_EQ_INT(wt.r_set, LNV_ERR_WRONG_THREAD);
+        LNV_CHECK_EQ_INT(wt.r_get, LNV_ERR_WRONG_THREAD);
+        LNV_CHECK(wt.zeroed);
+    }
+
+    mime_mock_clear_entries_(&mock);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats sf;
+        lnv_tracking_allocator_stats(&tr, &sf);
+        LNV_CHECK_EQ_U64(sf.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -3019,5 +3506,6 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.ime_backend_failure_propagation_and_retry", test_host_ime_backend_failure_propagation_and_retry},
     {"platform.host.clipboard_mime_syntax_limits_and_lifecycle", test_host_clipboard_mime_syntax_limits_and_lifecycle},
     {"platform.host.clipboard_text_validation_and_reentrancy", test_host_clipboard_text_validation_and_reentrancy},
+    {"platform.host.clipboard_image_bmp", test_host_clipboard_image_bmp},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

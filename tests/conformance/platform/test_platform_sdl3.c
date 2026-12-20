@@ -2405,6 +2405,101 @@ cleanup:
 #endif
 }
 
+static void test_clipboard_image_sdl3(void)
+{
+#if defined(_WIN32)
+    if (env_on("LNV_TEST_PLATFORM_NO_CLIPBOARD")) {
+        printf("  SKIP: LNV_TEST_PLATFORM_NO_CLIPBOARD=1\n");
+        return;
+    }
+    run_win32_clip_iso_suite_(L"--suite-image");
+#else
+    const char *ci_env = getenv("CI");
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    LnvPlatformWindowDesc wd;
+    LnvPlatformWindow *w = NULL;
+    LnvClipboardImage img;
+    LnvResult r;
+    static const uint8_t src_rgba[3 * 2 * 4] = {
+        255u, 10u, 20u, 255u,  30u, 255u, 40u, 128u,  50u, 60u, 255u, 0u,
+        11u,  22u, 33u, 44u,   55u, 66u,  77u, 88u,   99u, 110u, 121u, 255u
+    };
+    static const uint8_t png_sig[8] = {0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au};
+
+    if (env_on("LNV_TEST_PLATFORM_NO_CLIPBOARD")) {
+        printf("  SKIP: LNV_TEST_PLATFORM_NO_CLIPBOARD=1 (no seat, so no clipboard)\n");
+        return;
+    }
+    if (ci_env == NULL || ci_env[0] == '\0') {
+        printf("  SKIP: non-Windows image clipboard test requires CI=1 to avoid modifying developer clipboard\n");
+        return;
+    }
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+    pd.app_name = "Lunivect image clipboard conformance";
+    r = lnv_platform_create(ctx, &pd, &p);
+    if (r == LNV_ERR_UNSUPPORTED && env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+        printf("  SKIP: %s\n", lnv_context_last_error(ctx));
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_destroy(&tr);
+        return;
+    }
+    LNV_REQUIRE(r == LNV_OK && p != NULL);
+
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.title = "Lunivect image clipboard";
+    wd.width = 100;
+    wd.height = 100;
+    if (lnv_platform_window_create(p, &wd, &w) != LNV_OK || w == NULL) {
+        lnv_test_fail(__FILE__, __LINE__, "lnv_platform_window_create(p, &wd, &w) == LNV_OK");
+        goto cleanup;
+    }
+    {
+        LnvEvent ev;
+        while (lnv_platform_poll_event(p, &ev)) {
+        }
+    }
+
+    LNV_CHECK_OK(lnv_platform_clipboard_set_image_rgba8(p, 3u, 2u, src_rgba));
+    memset(&img, 0, sizeof(img));
+    LNV_CHECK_OK(lnv_platform_clipboard_get_image_rgba8(p, &img));
+    LNV_CHECK(img.width == 3u && img.height == 2u && img.rgba8 != NULL &&
+              memcmp(img.rgba8, src_rgba, sizeof(src_rgba)) == 0);
+    lnv_platform_clipboard_free(p, img.rgba8);
+    img.rgba8 = NULL;
+
+    {
+        LnvClipboardItem png_only = {"image/png", png_sig, sizeof(png_sig)};
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &png_only, 1u));
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(img.width == 0u && img.height == 0u && img.rgba8 == NULL);
+    }
+
+    LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_image_rgba8(p, &img), LNV_ERR_NOT_FOUND);
+    LNV_CHECK(img.width == 0u && img.height == 0u && img.rgba8 == NULL);
+
+cleanup:
+    if (w != NULL) lnv_platform_window_destroy(w);
+    if (p != NULL) lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats sf;
+        lnv_tracking_allocator_stats(&tr, &sf);
+        LNV_CHECK_EQ_U64(sf.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+#endif
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -2416,6 +2511,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.ime_multichar_commit", test_ime_multichar_commit},
     {"conformance.platform.clipboard", test_clipboard_roundtrip},
     {"conformance.platform.clipboard_mime_sdl3", test_clipboard_mime_sdl3},
+    {"conformance.platform.clipboard_image_sdl3", test_clipboard_image_sdl3},
     {"conformance.platform.wait_and_wake", test_wait_and_wake},
     {"conformance.platform.file_dialog_args", test_file_dialog_args},
     {"conformance.platform.open_url_validation", test_open_url_validation},
