@@ -13,10 +13,13 @@ typedef struct MiObjMtl_ {
     LnvColor base_color;
     float roughness;
     float normal_scale;
+    float norm_scale;
     char map_kd[512];
     char map_bump[512];
+    char map_norm[512];
     bool has_map_kd;
     bool has_map_bump;
+    bool has_map_norm;
 } MiObjMtl_;
 
 typedef struct MiObjMtlSlot_ {
@@ -163,6 +166,22 @@ static LnvResult mi_obj_mtl_ht_insert_(MiObjParsed_ *p, uint32_t mtl_index, LnvM
     return LNV_OK;
 }
 
+static bool mi_obj_is_name_path_kw_(const uint8_t *data, size_t start, size_t end)
+{
+    size_t p = start, ke, klen;
+    while (p < end && (data[p] == ' ' || data[p] == '\t')) p++;
+    ke = p;
+    while (ke < end && data[ke] != ' ' && data[ke] != '\t') ke++;
+    klen = ke - p;
+    if (klen == 1u && (data[p] == 'o' || data[p] == 'g')) return true;
+    if (klen == 4u && (memcmp(data + p, "bump", 4) == 0 || memcmp(data + p, "norm", 4) == 0)) return true;
+    if (klen == 6u && (memcmp(data + p, "newmtl", 6) == 0 ||
+                       memcmp(data + p, "usemtl", 6) == 0 ||
+                       memcmp(data + p, "mtllib", 6) == 0)) return true;
+    if (klen >= 4u && memcmp(data + p, "map_", 4) == 0) return true;
+    return false;
+}
+
 static LnvResult mi_obj_next_logical_line_(const uint8_t *data, size_t len, size_t *io_pos, size_t *io_lines,
                                            char **io_scratch, size_t *io_scratch_cap, const LnvAllocator *alloc,
                                            LnvMiBudget_ *budget,
@@ -170,6 +189,7 @@ static LnvResult mi_obj_next_logical_line_(const uint8_t *data, size_t len, size
 {
     size_t buf_len = 0u;
     bool continued = false;
+    bool preserve_hash = false;
 
     if (*io_pos >= len) {
         *out_s = NULL;
@@ -181,9 +201,8 @@ static LnvResult mi_obj_next_logical_line_(const uint8_t *data, size_t len, size
     for (;;) {
         size_t start = *io_pos;
         size_t nl = start;
-        size_t line_end, seg_len, need_sep, need;
-        const uint8_t *hash;
-        bool has_comment, has_cont;
+        size_t line_end, p, seg_len, need_sep, need;
+        bool has_comment = false, has_cont;
 
         while (nl < len && data[nl] != '\n') nl++;
         if (nl - start > LNV_MI_OBJ_MAX_LINE_BYTES_) return LNV_ERR_LIMIT_EXCEEDED;
@@ -193,9 +212,28 @@ static LnvResult mi_obj_next_logical_line_(const uint8_t *data, size_t len, size
         line_end = nl;
         if (line_end > start && data[line_end - 1u] == '\r') line_end--;
 
-        hash = (const uint8_t *)memchr(data + start, '#', line_end - start);
-        has_comment = (hash != NULL);
-        if (has_comment) line_end = (size_t)(hash - data);
+        p = start;
+        while (p < line_end && (data[p] == ' ' || data[p] == '\t')) p++;
+        if (p < line_end && data[p] == '#') {
+            /* Leading '#' starts a full-line comment. */
+            line_end = start;
+            has_comment = true;
+        } else {
+            if (!continued) {
+                preserve_hash = mi_obj_is_name_path_kw_(data, p, line_end);
+            }
+            if (!preserve_hash) {
+                /* Outside name/path statements, only whitespace-preceded '#' starts a comment. */
+                size_t q;
+                for (q = p + 1u; q < line_end; ++q) {
+                    if (data[q] == '#' && (data[q - 1u] == ' ' || data[q - 1u] == '\t')) {
+                        line_end = q;
+                        has_comment = true;
+                        break;
+                    }
+                }
+            }
+        }
 
         /* Trailing backslash continues only when not inside a '#' comment. */
         has_cont = (!has_comment && line_end > start && data[line_end - 1u] == '\\');
@@ -348,6 +386,7 @@ static LnvResult mi_parse_mtl_bytes_(MiObjParsed_ *p, const uint8_t *data, size_
             m.base_color.r = 0.8f; m.base_color.g = 0.8f; m.base_color.b = 0.8f; m.base_color.a = 1.0f;
             m.roughness = 0.65f;
             m.normal_scale = 1.0f;
+            m.norm_scale = 1.0f;
             nlen = (size_t)(ne - ns);
             if (nlen >= sizeof(m.name)) nlen = sizeof(m.name) - 1u;
             if (nlen > 0u) memcpy(m.name, ns, nlen);
@@ -393,9 +432,13 @@ static LnvResult mi_parse_mtl_bytes_(MiObjParsed_ *p, const uint8_t *data, size_
                     m->map_kd[plen] = '\0';
                     m->has_map_kd = true;
                 }
-            } else if ((kwlen == 8u && memcmp(t, "map_Bump", 8) == 0) ||
+            } else if ((kwlen == 4u && memcmp(t, "norm", 4) == 0) ||
+                       (kwlen == 8u && memcmp(t, "map_Bump", 8) == 0) ||
                        (kwlen == 4u && memcmp(t, "bump", 4) == 0)) {
-                /* Parse optional '-bm <scale>' and take last token as texture path. */
+                /* Parse optional '-bm <scale>' and take remaining/last token as texture path.
+                 * 'norm' takes priority over 'map_Bump'/'bump' regardless of order. */
+                bool is_norm = (kwlen == 4u && memcmp(t, "norm", 4) == 0);
+                float parsed_scale = 1.0f;
                 const char *last_s = NULL, *last_e = NULL;
                 const char *cur = te;
                 while ((cur = mi_next_tok_(cur, end, &te)) != NULL) {
@@ -404,7 +447,7 @@ static LnvResult mi_parse_mtl_bytes_(MiObjParsed_ *p, const uint8_t *data, size_
                         float bm = 1.0f;
                         if (vs != NULL) {
                             if (!mi_parse_f32_tok_(vs, te, &bm)) { r = LNV_ERR_INVALID_DATA; goto out; }
-                            m->normal_scale = bm;
+                            parsed_scale = bm;
                         }
                         cur = te;
                         continue;
@@ -412,11 +455,19 @@ static LnvResult mi_parse_mtl_bytes_(MiObjParsed_ *p, const uint8_t *data, size_
                     last_s = cur; last_e = te;
                     cur = te;
                 }
-                if (last_s != NULL && (size_t)(last_e - last_s) < sizeof(m->map_bump)) {
+                if (last_s != NULL) {
                     size_t plen = (size_t)(last_e - last_s);
-                    memcpy(m->map_bump, last_s, plen);
-                    m->map_bump[plen] = '\0';
-                    m->has_map_bump = true;
+                    if (is_norm && plen < sizeof(m->map_norm)) {
+                        memcpy(m->map_norm, last_s, plen);
+                        m->map_norm[plen] = '\0';
+                        m->norm_scale = parsed_scale;
+                        m->has_map_norm = true;
+                    } else if (!is_norm && plen < sizeof(m->map_bump)) {
+                        memcpy(m->map_bump, last_s, plen);
+                        m->map_bump[plen] = '\0';
+                        m->normal_scale = parsed_scale;
+                        m->has_map_bump = true;
+                    }
                 }
             }
         }
@@ -491,7 +542,8 @@ static LnvResult mi_parse_obj_bytes_(MiObjParsed_ *p, const uint8_t *data, size_
                 goto out;
             }
             if (p->vt.count >= (size_t)opts->max_vertices) { r = LNV_ERR_LIMIT_EXCEEDED; goto out; }
-            uv = lnv_vec2(u, v);
+            /* OBJ V originates at bottom-left; flip to top-left to match uploaded image rows and glTF. */
+            uv = lnv_vec2(u, 1.0f - v);
             if (lnv_vec_push(&p->vt, &uv) != LNV_OK) { r = lnv_mi_budget_oom_err_(budget); goto out; }
         } else if (kwlen == 2u && memcmp(t, "vn", 2) == 0) {
             float nx = 0.0f, ny = 1.0f, nz = 0.0f;
@@ -731,14 +783,15 @@ LnvResult lnv_model_import_obj_memory(LnvScene3D *scene, const void *data, size_
             md.base_color_factor = om->base_color;
             md.metallic_factor = 0.0f;
             md.roughness_factor = om->roughness;
-            md.normal_scale = om->normal_scale;
+            const char *norm_path = om->has_map_norm ? om->map_norm : (om->has_map_bump ? om->map_bump : NULL);
+            md.normal_scale = om->has_map_norm ? om->norm_scale : om->normal_scale;
             if (om->has_map_kd && ropts.allow_external_files && external_fs != NULL) {
                 r = mi_obj_load_tex_(&tr, &budget, external_fs, base_dir, om->map_kd, true,
                                      &md.base_color_tex.texture);
                 if (r != LNV_OK) goto fail;
             }
-            if (om->has_map_bump && ropts.allow_external_files && external_fs != NULL) {
-                r = mi_obj_load_tex_(&tr, &budget, external_fs, base_dir, om->map_bump, false,
+            if (norm_path != NULL && ropts.allow_external_files && external_fs != NULL) {
+                r = mi_obj_load_tex_(&tr, &budget, external_fs, base_dir, norm_path, false,
                                      &md.normal_tex.texture);
                 if (r != LNV_OK) goto fail;
                 if (md.normal_tex.texture.id != 0u) mat_has_norm[i] = true;

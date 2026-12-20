@@ -60,7 +60,7 @@ typedef struct MiFx_ {
     MiCountAlloc_ alloc;
 } MiFx_;
 
-static bool mi_fx_init_(MiFx_ *f)
+static bool mi_fx_init_ex_(MiFx_ *f, uint32_t ctx_flags)
 {
     LnvContextDesc cd = lnv_context_desc_default();
     LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
@@ -76,6 +76,7 @@ static bool mi_fx_init_(MiFx_ *f)
     f->alloc.iface.free = mi_ca_free_;
     f->alloc.iface.user = &f->alloc;
     cd.allocator = &f->alloc.iface;
+    cd.flags |= ctx_flags;
     if (lnv_context_create(&cd, &f->ctx) != LNV_OK) return false;
 
     for (i = 0u; i < 4u; ++i) {
@@ -101,6 +102,11 @@ static bool mi_fx_init_(MiFx_ *f)
         return false;
     }
     return true;
+}
+
+static bool mi_fx_init_(MiFx_ *f)
+{
+    return mi_fx_init_ex_(f, 0u);
 }
 
 static void mi_fx_destroy_(MiFx_ *f)
@@ -1431,7 +1437,7 @@ static void test_mi_batch3_wrong_thread_checks(void)
     LnvThread *th = NULL;
     int i;
 
-    LNV_REQUIRE(mi_fx_init_(&f));
+    LNV_REQUIRE(mi_fx_init_ex_(&f, LNV_CONTEXT_CHECK_THREAD));
     memset(&args, 0, sizeof(args));
     args.scene = f.scene;
     args.fs = &fs;
@@ -1507,8 +1513,8 @@ static void test_mi_batch3_obj_textures_syntax_and_tangents(void)
 {
     static const char k_obj_cont[] =
         "# comment \\\n"
-        "mtllib cont.mtl # trailing comment\n"
-        "usemtl m0 # use red\n"
+        "mtllib cont.mtl\n"
+        "usemtl m0\n"
         "v 0 0 \\\n"
         "0 # origin\n"
         "v 1 0 0\n"
@@ -1519,10 +1525,10 @@ static void test_mi_batch3_obj_textures_syntax_and_tangents(void)
         "f 1/1 2/2\\\n"
         "3/3 # tri\n";
     static const char k_mtl_cont[] =
-        "newmtl m0 # mat\n"
+        "newmtl m0\n"
         "Kd 1.0 \\\n"
         "0.2 0.1 # rgb\n"
-        "map_Bump -bm 0.5 norm.png # bump\n";
+        "map_Bump -bm 0.5 norm.png\n";
     static const char k_obj_two_tex[] =
         "mtllib two.mtl\n"
         "usemtl a\n"
@@ -1663,8 +1669,9 @@ extern LnvResult lnv_mi_compute_tangents_(const LnvVec3 *pos, const LnvVec3 *nrm
 static void test_mi_batch3_tangent_math_and_dup_mtl(void)
 {
     const LnvAllocator *a = lnv_default_allocator();
+    /* V-down quad facing +Z: U increases along +X, V increases along -Y (glTF image convention). */
     const LnvVec3 pos[4] = {
-        {0.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, {1.f, 1.f, 0.f}, {0.f, 1.f, 0.f}
+        {0.f, 1.f, 0.f}, {1.f, 1.f, 0.f}, {1.f, 0.f, 0.f}, {0.f, 0.f, 0.f}
     };
     const LnvVec3 nrm[4] = {
         {0.f, 0.f, 1.f}, {0.f, 0.f, 1.f}, {0.f, 0.f, 1.f}, {0.f, 0.f, 1.f}
@@ -1672,11 +1679,11 @@ static void test_mi_batch3_tangent_math_and_dup_mtl(void)
     const LnvVec2 uv_std[4] = {{0.f, 0.f}, {1.f, 0.f}, {1.f, 1.f}, {0.f, 1.f}};
     const LnvVec2 uv_mir[4] = {{1.f, 0.f}, {0.f, 0.f}, {0.f, 1.f}, {1.f, 1.f}};
     const LnvVec2 uv_deg[4] = {{0.f, 0.f}, {0.f, 0.f}, {0.f, 0.f}, {0.f, 0.f}};
-    const uint32_t idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+    const uint32_t idx[6] = {0u, 2u, 1u, 0u, 3u, 2u};
     LnvVec4 tan[4];
     uint32_t i;
 
-    /* Standard UV: T = (+1, 0, 0), B = (0, +1, 0) => w = +1. */
+    /* Standard glTF V-down quad: N=(0,0,+1), T=(+1,0,0), dP/dV=(0,-1,0) => cross(N,T)*w = -dP/dV => w=+1. */
     LNV_CHECK_EQ_INT(lnv_mi_compute_tangents_(pos, nrm, uv_std, 4u, 0u, idx, 6u, tan, a), LNV_OK);
     for (i = 0u; i < 4u; ++i) {
         LNV_CHECK(fabsf(tan[i].x - 1.0f) < 1e-4f);
@@ -1685,7 +1692,7 @@ static void test_mi_batch3_tangent_math_and_dup_mtl(void)
         LNV_CHECK(tan[i].w == 1.0f);
     }
 
-    /* Mirrored U: T = (-1, 0, 0), B = (0, +1, 0) => w = -1. */
+    /* Mirrored U with V-down: T=(-1,0,0), dP/dV=(0,-1,0) => w=-1. */
     LNV_CHECK_EQ_INT(lnv_mi_compute_tangents_(pos, nrm, uv_mir, 4u, 0u, idx, 6u, tan, a), LNV_OK);
     for (i = 0u; i < 4u; ++i) {
         LNV_CHECK(fabsf(tan[i].x + 1.0f) < 1e-4f);
@@ -1706,7 +1713,7 @@ static void test_mi_batch3_tangent_math_and_dup_mtl(void)
 
     /* Non-zero v_base slice (multi-primitive glTF case). */
     {
-        const uint32_t idx_off[6] = {10u, 11u, 12u, 10u, 12u, 13u};
+        const uint32_t idx_off[6] = {10u, 12u, 11u, 10u, 13u, 12u};
         LNV_CHECK_EQ_INT(lnv_mi_compute_tangents_(pos, nrm, uv_std, 4u, 10u, idx_off, 6u, tan, a), LNV_OK);
         LNV_CHECK(fabsf(tan[0].x - 1.0f) < 1e-4f && tan[0].w == 1.0f);
     }
@@ -1742,6 +1749,96 @@ static void test_mi_batch3_tangent_math_and_dup_mtl(void)
     }
 }
 
+static void test_mi_batch3_obj_hash_names_and_norm_prio(void)
+{
+    /* Material #1 vs Material #2 must not collide after '#' handling; name/path lines preserve '#',
+     * while leading '#' and whitespace-preceded '#' on numeric lines act as comments. */
+    static const char k_obj_hash[] =
+        "  # leading comment\n"
+        "mtllib mat#lib.mtl\n"
+        "o Mesh#A\n"
+        "g Group#1\n"
+        "v 0 0 0 # origin\n"
+        "v 1 0 0\n"
+        "v 0 1 0\n"
+        "vt 0 0 # bottom-left\n"
+        "vt 1 0\n"
+        "vt 0 1\n"
+        "usemtl Material #1\n"
+        "f 1/1 2/2 3/3 # tri 1\n"
+        "usemtl Material #2\n"
+        "f 1/1 2/2 3/3\n";
+    static const char k_mtl_hash[] =
+        "# comment line\n"
+        "newmtl Material #1\n"
+        "Kd 1 0 0 # red\n"
+        "newmtl Material #2\n"
+        "Kd 0 1 0\n"
+        "map_Kd tex#2.png\n";
+    /* norm must win over map_Bump regardless of order (corrupt PNG on map_Bump would fail if chosen). */
+    static const char k_obj_norm1[] =
+        "mtllib n1.mtl\nusemtl M\nv 0 1 0\nv 1 1 0\nv 1 0 0\nvt 0 0\nvt 1 0\nvt 1 1\nf 1/1 2/2 3/3\n";
+    static const char k_obj_norm2[] =
+        "mtllib n2.mtl\nusemtl M\nv 0 1 0\nv 1 1 0\nv 1 0 0\nvt 0 0\nvt 1 0\nvt 1 1\nf 1/1 2/2 3/3\n";
+    static const char k_mtl_norm1[] =
+        "newmtl M\nmap_Bump -bm 2.0 bad_bump.png\nnorm -bm 0.5 good_norm#1.png\n";
+    static const char k_mtl_norm2[] =
+        "newmtl M\nnorm -bm 0.5 good_norm#1.png\nmap_Bump -bm 2.0 bad_bump.png\n";
+    static const char k_obj_tight_hash[] =
+        "v 0 0 0#notacomment\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    static const uint8_t k_bad_png[8] = {0x89u, 'P', 'N', 'G', 0x00u, 0x00u, 0x00u, 0x00u};
+    MiMemEntry_ entries[6];
+    MiMemFs_ mfs;
+    LnvFileSystem fs;
+    MiFx_ f;
+    LnvModelImportOptions opts = lnv_model_import_options_init();
+    LnvModelImportStats stats = lnv_model_import_stats_init();
+    LnvS3dAsset asset = {0};
+
+    entries[0].name = "mat#lib.mtl";     entries[0].data = k_mtl_hash;          entries[0].size = sizeof(k_mtl_hash) - 1u;
+    entries[1].name = "tex#2.png";       entries[1].data = k_mi_test_png_1x1_;  entries[1].size = sizeof(k_mi_test_png_1x1_);
+    entries[2].name = "n1.mtl";          entries[2].data = k_mtl_norm1;         entries[2].size = sizeof(k_mtl_norm1) - 1u;
+    entries[3].name = "n2.mtl";          entries[3].data = k_mtl_norm2;         entries[3].size = sizeof(k_mtl_norm2) - 1u;
+    entries[4].name = "good_norm#1.png"; entries[4].data = k_mi_test_png_1x1_;  entries[4].size = sizeof(k_mi_test_png_1x1_);
+    entries[5].name = "bad_bump.png";    entries[5].data = k_bad_png;           entries[5].size = sizeof(k_bad_png);
+    mfs.entries = entries;
+    mfs.count = 6u;
+    fs = mi_make_mem_fs_(&mfs);
+
+    LNV_REQUIRE(mi_fx_init_(&f));
+    opts.allow_external_files = true;
+    opts.decode_textures = true;
+
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj_hash, sizeof(k_obj_hash) - 1u, &fs, NULL, &opts, &asset, &stats),
+                     LNV_OK);
+    LNV_CHECK(stats.materials_created == 2u);
+    LNV_CHECK(stats.textures_created == 1u);
+    if (asset.id != 0u) { lnv_s3d_asset_destroy(f.scene, asset); asset.id = 0u; }
+
+    stats = lnv_model_import_stats_init();
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj_norm1, sizeof(k_obj_norm1) - 1u, &fs, NULL, &opts, &asset, &stats),
+                     LNV_OK);
+    LNV_CHECK(stats.textures_created == 1u);
+    if (asset.id != 0u) { lnv_s3d_asset_destroy(f.scene, asset); asset.id = 0u; }
+
+    stats = lnv_model_import_stats_init();
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj_norm2, sizeof(k_obj_norm2) - 1u, &fs, NULL, &opts, &asset, &stats),
+                     LNV_OK);
+    LNV_CHECK(stats.textures_created == 1u);
+    if (asset.id != 0u) { lnv_s3d_asset_destroy(f.scene, asset); asset.id = 0u; }
+
+    /* Without preceding whitespace on a non-name statement, '#' is not a comment. */
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj_tight_hash, sizeof(k_obj_tight_hash) - 1u, NULL, NULL, &opts, &asset, NULL),
+                     LNV_ERR_INVALID_DATA);
+    LNV_CHECK(asset.id == 0u);
+
+    mi_fx_destroy_(&f);
+}
+
 LNV_TEST_SUITE(model_import) = {
     {"ext.model_import.gltf_asset_lifecycle", test_mi_gltf_asset_lifecycle},
     {"ext.model_import.gltf_padded_data_uri_images", test_mi_gltf_padded_data_uri_images},
@@ -1760,5 +1857,6 @@ LNV_TEST_SUITE(model_import) = {
     {"ext.model_import.batch3_wrong_thread_checks", test_mi_batch3_wrong_thread_checks},
     {"ext.model_import.batch3_obj_textures_syntax_and_tangents", test_mi_batch3_obj_textures_syntax_and_tangents},
     {"ext.model_import.batch3_tangent_math_and_dup_mtl", test_mi_batch3_tangent_math_and_dup_mtl},
+    {"ext.model_import.batch3_obj_hash_names_and_norm_prio", test_mi_batch3_obj_hash_names_and_norm_prio},
 };
 LNV_TEST_SUITE_COUNT(model_import);

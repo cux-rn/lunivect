@@ -667,7 +667,8 @@ LnvResult lnv_mi_compute_tangents_(const LnvVec3 *pos, const LnvVec3 *nrm, const
         t_orth = lnv_vec3_sub(t, lnv_vec3_scale(n, ndott));
         tlen = sqrtf(lnv_vec3_dot(t_orth, t_orth));
         if (isfinite(tlen) && tlen > 1e-8f) {
-            float w = (lnv_vec3_dot(lnv_vec3_cross(n, t_orth), tan2[i]) < 0.0f) ? -1.0f : 1.0f;
+            /* glTF V axis points down, while normal-map green points up (-dP/dV); shaders use cross(N, T) * w. */
+            float w = (lnv_vec3_dot(lnv_vec3_cross(n, t_orth), tan2[i]) < 0.0f) ? 1.0f : -1.0f;
             t_orth = lnv_vec3_scale(t_orth, 1.0f / tlen);
             out_tangents[i].x = t_orth.x;
             out_tangents[i].y = t_orth.y;
