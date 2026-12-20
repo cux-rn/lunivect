@@ -1680,6 +1680,10 @@ static LnvResult lnv_wta_apply_splice_(LnvUi *ui, LnvUiTextAreaState_ *st,
 
     st->caret = next_caret;
     st->anchor = next_anchor;
+    st->drag_base_lo = next_caret;
+    st->drag_base_hi = next_caret;
+    st->dragging = false;
+    st->drag_scroll_armed = false;
     st->affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
     st->has_preferred_x = false;
     st->snapshot_dirty = true;
@@ -2084,11 +2088,17 @@ static void lnv_wta_apply_drag_hit_(const LnvWidgetSelf *self, LnvUiNode_ *n, Ln
     uint32_t prev_c = st->caret, prev_a = st->anchor;
     LnvTextAffinity hit_aff = LNV_TEXT_AFFINITY_DOWNSTREAM;
     uint32_t hit_b = lnv_wta_hit_test_local_(self->ui, n, st, cr, pt, &hit_aff);
+    uint32_t max_off = (uint32_t)(st->len <= (size_t)UINT32_MAX ? st->len : (size_t)UINT32_MAX);
+    uint32_t blo = st->drag_base_lo <= max_off ? st->drag_base_lo : max_off;
+    uint32_t bhi = st->drag_base_hi <= max_off ? st->drag_base_hi : max_off;
+    if (blo > bhi) { uint32_t sw = blo; blo = bhi; bhi = sw; }
+    st->drag_base_lo = blo;
+    st->drag_base_hi = bhi;
     if (st->drag_unit == LNV_TE_DRAG_WORD && st->len > 0u) {
         uint32_t wlo = 0u, whi = 0u;
         size_t oa = st->anchor, oc = st->caret;
         lnv_wta_word_bounds_at_(self->ui, st, hit_b, &wlo, &whi);
-        lnv_te_drag_extend_(LNV_TE_DRAG_WORD, st->drag_base_lo, st->drag_base_hi,
+        lnv_te_drag_extend_(LNV_TE_DRAG_WORD, blo, bhi,
                             wlo, whi, &oa, &oc);
         st->anchor = (uint32_t)oa;
         st->caret = (uint32_t)oc;
@@ -2098,7 +2108,7 @@ static void lnv_wta_apply_drag_hit_(const LnvWidgetSelf *self, LnvUiNode_ *n, Ln
         uint32_t llo = lnv_wta_line_start_at_(st, cli);
         uint32_t lhi = lnv_wta_line_end_incl_nl_(st, cli);
         size_t oa = st->anchor, oc = st->caret;
-        lnv_te_drag_extend_(LNV_TE_DRAG_LINE, st->drag_base_lo, st->drag_base_hi,
+        lnv_te_drag_extend_(LNV_TE_DRAG_LINE, blo, bhi,
                             llo, lhi, &oa, &oc);
         st->anchor = (uint32_t)oa;
         st->caret = (uint32_t)oc;

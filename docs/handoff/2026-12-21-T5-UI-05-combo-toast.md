@@ -2,8 +2,8 @@
 
 - 分支：`neon/T5-UI-05-combo-toast`（基于 `#335` 分支 `b5ab1b260`）
 - 关联规范：`RFC-0023` §2.2、§2.3、§11（Revision 5，`2026-12-21` Claude 定案）
-- 关联已知问题：`KI-281`（更新为 `in progress`，`ComboBox`/`Toast` 已完成，仅余 `RichText` 无链接复制待 PR 3）、新增 `KI-284`（`TreeView.json` 与 `ListView.json` 共享属性 `itemExtent` 的 `min` 不一致导致注册顺序依赖）
-- 真实状态：`in progress`（本地 Windows `win-msvc-debug` / `win-clang-debug`、D3D11/D3D12 Golden、WSL `linux-gcc-release`、WSL `linux-clang-asan` 169/169 与 Vulkan Golden 已验证；Metal 参考图待本 PR 的 macOS CI 产物补齐；未在真实 Android/iOS/macOS 硬件测试）
+- 关联已知问题：`KI-281`（更新为 `in progress`，`ComboBox`/`Toast` 已完成，仅余 `RichText` 无链接复制待 PR 3）、新增 `KI-284`（`TreeView.json` 与 `ListView.json` 共享属性 `itemExtent` 的 `min` 不一致导致注册顺序依赖）、新增 `KI-286`（`fixed`，`Fuzz smoke 2/4` 检出 `TextField` 拖拽基址过期越界读）
+- 真实状态：`in progress`（本地 Windows `win-msvc-debug` / `win-clang-debug`、D3D11/D3D12 Golden、WSL `linux-gcc-release`、WSL `linux-clang-asan` 169/169、Vulkan Golden 及 macOS CI run `50667275999` 14 张 Metal Golden 已补齐；未在真实 Android/iOS/macOS 硬件测试）
 
 ## 1. 变更摘要
 
@@ -80,4 +80,10 @@
   - `win-msvc-debug`：`19/19` 通过（18 套 `ui.*` 含 `ui.pro.pr335_followups` 与 `fuzz.text_area.replay`）、`golden.d3d11` 与 `golden.d3d12` 通过；
   - `win-clang-debug`：`18/18` UI 测试套件与 `lnv_all_cpp_unity` 零警告通过；
   - `python tools/known_issues.py check`：Passed（202 entries）；`git diff --check` 通过；
-  - WSL `linux-gcc-release` / `linux-clang-asan` 待补跑（等待并行 WSL 任务释放后执行）。
+  - WSL `linux-gcc-release` / `linux-clang-asan`：已验证 `169/169` 通过（合入 `#335` 与 5 项改进后），并已于 PR `#338` CI 通过 `linux-clang-debug` / `linux-gcc-release` / `linux-clang-asan` / `win-msvc-debug` / `Android arm64` / `Fuzz smoke 1/4`。
+
+## 5. PR `#338` CI 修复与 Metal Golden 补齐（2026-12-21）
+
+1. **补齐 14 张真实 Metal 参考图**（来自 macOS CI run `50667275999` 的 `golden-macos-clang-debug` 制品，逐张人工核对后入库）：`ui_combo_toast_{light,dark,rtl}_100.png`、`ui_widgets_pro_100.png` 及 10 张 `gallery_pro_*`（`light`/`rtl` 100/125/200，`dark` 100/125/150/200）。
+2. **修复 `ui.pro.text_area_e2e_keyboard` macOS 键位**（`tests/ui/widgets/test_widgets_pro.c`）：按词导航/删除测试在 `__APPLE__` 下使用 `LNV_MOD_ALT`（`Option`），其余平台保持 `LNV_MOD_PRIMARY`。
+3. **修复 `Fuzz smoke 2/4` 检出的 `TextField` / `TextArea` 拖拽基址过期越界读**（`KI-286`）：新增 `tests/fuzz/corpus/text_field/drag_stale_base_oob.bin` 与 `ui.pro.pr335_followups` 双控件确定性回归。
