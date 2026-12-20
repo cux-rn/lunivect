@@ -790,6 +790,10 @@ LnvResult lnv_node_get(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *
     if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_get: property %u not applicable to node", (unsigned)prop);
     }
+    if (n->widget_id == LNV_WIDGET_TEXT_AREA && prop == LNV_PROP_TEXT &&
+        ui->text_area_read_prop_text != NULL) {
+        return ui->text_area_read_prop_text(ui, n, out_value);
+    }
     (void)lnv_uiprop_eval_(ui, n, pe, out_value);
     return LNV_OK;
 }

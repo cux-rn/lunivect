@@ -1,0 +1,513 @@
+/*
+ * Lunivect UI - Shared internal text-editing helpers for TextField and TextArea.
+ * SPDX-License-Identifier: MIT
+ */
+#include "widget_text_edit_common.h"
+
+#include <string.h>
+
+/* ==== Property & Modifier Helpers ============================================================ */
+
+bool lnv_te_prop_bool_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid)
+{
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pid);
+    if (pe != NULL && lnv_uiprop_is_applicable_(ui, n, pe)) {
+        LnvValue v;
+        (void)lnv_uiprop_eval_(ui, n, pe, &v);
+        if (v.type == LNV_VALUE_BOOL) return v.u.b;
+    }
+    return false;
+}
+
+int32_t lnv_te_prop_int_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, int32_t fallback)
+{
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pid);
+    if (pe != NULL && lnv_uiprop_is_applicable_(ui, n, pe)) {
+        LnvValue v;
+        (void)lnv_uiprop_eval_(ui, n, pe, &v);
+        if (v.type == LNV_VALUE_INT32) return v.u.i;
+    }
+    return fallback;
+}
+
+float lnv_te_prop_float_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, float fallback)
+{
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pid);
+    if (pe != NULL && lnv_uiprop_is_applicable_(ui, n, pe)) {
+        LnvValue v;
+        (void)lnv_uiprop_eval_(ui, n, pe, &v);
+        if (v.type == LNV_VALUE_FLOAT) return v.u.f;
+    }
+    return fallback;
+}
+
+const char *lnv_te_prop_str_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, size_t *out_len)
+{
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pid);
+    if (out_len != NULL) *out_len = 0u;
+    if (pe != NULL && lnv_uiprop_is_applicable_(ui, n, pe)) {
+        LnvValue v;
+        (void)lnv_uiprop_eval_(ui, n, pe, &v);
+        if (v.type == LNV_VALUE_STRING && v.u.str.ptr != NULL) {
+            if (out_len != NULL) *out_len = v.u.str.len;
+            return v.u.str.ptr;
+        }
+    }
+    return "";
+}
+
+bool lnv_te_is_disabled_(const LnvUiNode_ *n)
+{
+    return n == NULL || (n->states & LNV_STATE_DISABLED) != 0u ||
+           (n->layout_cache.flags & LNV_UI_HOT_FLAG_ENABLED) == 0u;
+}
+
+bool lnv_te_reduced_motion_(const LnvUi *ui)
+{
+    return ui->anim_driver != NULL && lnv_anim_driver_reduced_motion(ui->anim_driver);
+}
+
+bool lnv_te_is_primary_mod_(LnvKeyMods mods)
+{
+#if defined(__APPLE__)
+    return (mods & (LNV_MOD_SUPER | LNV_MOD_PRIMARY)) != 0u;
+#else
+    return (mods & (LNV_MOD_CTRL | LNV_MOD_PRIMARY)) != 0u;
+#endif
+}
+
+/* ==== Buffer & UTF-8 Helpers ================================================================= */
+
+bool lnv_te_reserve_buf_(const LnvAllocator *alloc, char **buf, size_t *cap, size_t need)
+{
+    size_t ncap;
+    char *nb;
+    if (need <= *cap) return true;
+    ncap = (*cap > 0u) ? *cap : 64u;
+    while (ncap < need) {
+        if (ncap > (SIZE_MAX >> 1)) {
+            ncap = need;
+            break;
+        }
+        ncap <<= 1;
+    }
+    nb = (char *)lnv_realloc(alloc, *buf, *cap, ncap, 1u);
+    if (nb == NULL) return false;
+    *buf = nb;
+    *cap = ncap;
+    return true;
+}
+
+size_t lnv_te_clamp_utf8_boundary_(const char *s, size_t len, size_t off)
+{
+    if (off >= len) return len;
+    while (off > 0u && (((uint8_t)s[off] & 0xC0u) == 0x80u)) {
+        off--;
+    }
+    return off;
+}
+
+uint32_t lnv_te_count_cps_(const char *s, size_t len)
+{
+    size_t i;
+    uint32_t n = 0u;
+    for (i = 0u; i < len; ++i) {
+        if (((uint8_t)s[i] & 0xC0u) != 0x80u) n++;
+    }
+    return n;
+}
+
+LnvResult lnv_te_sanitize_utf8_alloc_(const LnvAllocator *alloc, const char *src, size_t src_len,
+                                      uint32_t max_cps, size_t max_bytes, bool single_line,
+                                      char **out_buf, size_t *out_len)
+{
+    size_t cap;
+    char *dst;
+    size_t off = 0u, o = 0u;
+    uint32_t cps = 0u;
+    size_t max_alloc;
+
+    if (out_buf == NULL || out_len == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    *out_buf = NULL;
+    *out_len = 0u;
+    if (max_bytes == SIZE_MAX) return LNV_ERR_LIMIT_EXCEEDED;
+    max_alloc = max_bytes + 1u;
+
+    /* Initial allocation matches input size (+1 for NUL) instead of 3x worst case (33#29). */
+    cap = (src_len < max_bytes) ? (src_len + 1u) : max_alloc;
+    if (cap == 0u) cap = 1u;
+    dst = (char *)lnv_alloc(alloc, cap, 1u);
+    if (dst == NULL) return LNV_ERR_OUT_OF_MEMORY;
+
+    while (off < src_len) {
+        uint32_t cp = lnv_utf8_decode(src, src_len, &off);
+        char enc[4];
+        size_t elen;
+        if (single_line && (cp == 0u || cp == (uint32_t)'\r' || cp == (uint32_t)'\n')) {
+            continue;
+        }
+        if (cp == 0u) continue;
+        elen = lnv_utf8_encode(cp, enc);
+        if ((max_cps > 0u && cps >= max_cps) || elen > max_bytes - o) break;
+        if (o + elen + 1u > cap) {
+            size_t new_cap = cap;
+            char *nb;
+            if (new_cap < 64u) new_cap = 64u;
+            while (new_cap < o + elen + 1u) {
+                if (new_cap > max_alloc / 2u) {
+                    new_cap = max_alloc;
+                    break;
+                }
+                new_cap *= 2u;
+            }
+            if (new_cap > max_alloc) new_cap = max_alloc;
+            nb = (char *)lnv_alloc(alloc, new_cap, 1u);
+            if (nb == NULL) {
+                lnv_free(alloc, dst, cap, 1u);
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
+            if (o > 0u) memcpy(nb, dst, o);
+            lnv_free(alloc, dst, cap, 1u);
+            dst = nb;
+            cap = new_cap;
+        }
+        memcpy(dst + o, enc, elen);
+        o += elen;
+        cps++;
+    }
+    dst[o] = '\0';
+
+    if (o + 1u != cap) {
+        char *exact = (char *)lnv_alloc(alloc, o + 1u, 1u);
+        if (exact == NULL) {
+            lnv_free(alloc, dst, cap, 1u);
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        memcpy(exact, dst, o + 1u);
+        lnv_free(alloc, dst, cap, 1u);
+        dst = exact;
+    }
+    *out_buf = dst;
+    *out_len = o;
+    return LNV_OK;
+}
+
+/* ==== Grapheme / CRLF / Word / Selection Helpers ============================================= */
+
+size_t lnv_te_prev_grapheme_crlf_(const char *s, size_t len, size_t off)
+{
+    size_t prev;
+    if (off == 0u || len == 0u) return 0u;
+    if (off > len) off = len;
+    if (off >= 2u && s[off - 1u] == '\n' && s[off - 2u] == '\r') {
+        return off - 2u;
+    }
+    prev = lnv_text_prev_grapheme(s, len, off);
+    if (prev == off - 1u && prev >= 1u && s[prev] == '\n' && s[prev - 1u] == '\r') {
+        return prev - 1u;
+    }
+    return prev;
+}
+
+size_t lnv_te_next_grapheme_crlf_(const char *s, size_t len, size_t off)
+{
+    if (off >= len) return len;
+    if (off + 1u < len && s[off] == '\r' && s[off + 1u] == '\n') {
+        return off + 2u;
+    }
+    return lnv_text_next_grapheme(s, len, off);
+}
+
+size_t lnv_te_prev_word_(const char *s, size_t len, size_t off)
+{
+    if (off == 0u || len == 0u) return 0u;
+    if (off > len) off = len;
+    return lnv_text_prev_word(s, len, off, NULL);
+}
+
+size_t lnv_te_next_word_(const char *s, size_t len, size_t off)
+{
+    if (off >= len) return len;
+    return lnv_text_next_word(s, len, off, NULL);
+}
+
+void lnv_te_selection_bounds_(size_t caret, size_t anchor, size_t *out_lo, size_t *out_hi)
+{
+    if (caret < anchor) {
+        *out_lo = caret;
+        *out_hi = anchor;
+    } else {
+        *out_lo = anchor;
+        *out_hi = caret;
+    }
+}
+
+void lnv_te_word_at_(const char *s, size_t len, size_t hit_byte, size_t *out_anchor, size_t *out_caret)
+{
+    size_t probe;
+    if (len == 0u) {
+        *out_anchor = 0u;
+        *out_caret = 0u;
+        return;
+    }
+    if (hit_byte > len) hit_byte = len;
+    probe = hit_byte < len ? lnv_te_next_grapheme_crlf_(s, len, hit_byte) : len;
+    *out_anchor = lnv_te_prev_word_(s, len, probe);
+    *out_caret = lnv_te_next_word_(s, len, *out_anchor);
+}
+
+/* ==== Clipboard & IME Preedit Helpers ======================================================== */
+
+void lnv_te_clipboard_copy_(LnvUi *ui, const char *utf8, size_t len)
+{
+    char *buf;
+    if (ui == NULL || !ui->has_host || ui->host.set_clipboard_text == NULL || len == 0u) return;
+    if (len == SIZE_MAX) return;
+    buf = (char *)lnv_alloc(ui->alloc, len + 1u, 1u);
+    if (buf == NULL) return;
+    memcpy(buf, utf8, len);
+    buf[len] = '\0';
+    (void)ui->host.set_clipboard_text(ui->host.user, buf);
+    lnv_free(ui->alloc, buf, len + 1u, 1u);
+}
+
+bool lnv_te_clipboard_paste_(LnvUi *ui, LnvStrBuf *out_sb)
+{
+    if (ui == NULL || out_sb == NULL || !ui->has_host || ui->host.get_clipboard_text == NULL) {
+        return false;
+    }
+    return ui->host.get_clipboard_text(ui->host.user, out_sb) == LNV_OK && out_sb->len > 0u;
+}
+
+void lnv_te_preedit_fini_(const LnvAllocator *alloc, LnvTePreedit_ *pre)
+{
+    if (pre->text != NULL) {
+        lnv_free(alloc, pre->text, pre->cap, 1u);
+        pre->text = NULL;
+    }
+    pre->len = 0u;
+    pre->cap = 0u;
+    pre->cursor = 0;
+    pre->sel_len = 0;
+}
+
+void lnv_te_preedit_clear_(LnvTePreedit_ *pre)
+{
+    pre->len = 0u;
+    pre->cursor = 0;
+    pre->sel_len = 0;
+}
+
+bool lnv_te_preedit_set_(const LnvAllocator *alloc, LnvTePreedit_ *pre,
+                         const char *comp, int32_t cursor, int32_t sel_len, bool single_line)
+{
+    size_t clen = comp != NULL ? strlen(comp) : 0u;
+    LnvStrBuf clean_pre;
+    size_t off = 0u;
+
+    if (clen == 0u) {
+        lnv_te_preedit_clear_(pre);
+        return true;
+    }
+    lnv_strbuf_init(&clean_pre, alloc);
+    while (off < clen) {
+        uint32_t cp = lnv_utf8_decode(comp, clen, &off);
+        char enc[4];
+        size_t elen;
+        if (cp == 0u || (single_line && (cp == (uint32_t)'\r' || cp == (uint32_t)'\n'))) continue;
+        elen = lnv_utf8_encode(cp, enc);
+        if (lnv_strbuf_append(&clean_pre, lnv_str_make(enc, elen)) != LNV_OK) {
+            lnv_strbuf_destroy(&clean_pre);
+            return false;
+        }
+    }
+    if (clean_pre.len == 0u) {
+        lnv_te_preedit_clear_(pre);
+    } else if (lnv_te_reserve_buf_(alloc, &pre->text, &pre->cap, clean_pre.len + 1u)) {
+        size_t pc, ps;
+        memcpy(pre->text, lnv_strbuf_cstr(&clean_pre), clean_pre.len + 1u);
+        pre->len = clean_pre.len;
+        pc = cursor > 0 ? (size_t)cursor : 0u;
+        pc = lnv_te_clamp_utf8_boundary_(pre->text, pre->len, pc);
+        ps = sel_len > 0 ? (size_t)sel_len : 0u;
+        if (ps > pre->len - pc) ps = pre->len - pc;
+        ps = lnv_te_clamp_utf8_boundary_(pre->text, pre->len, pc + ps) - pc;
+        pre->cursor = (int32_t)(pc <= (size_t)INT32_MAX ? pc : (size_t)INT32_MAX);
+        pre->sel_len = (int32_t)(ps <= (size_t)INT32_MAX ? ps : (size_t)INT32_MAX);
+    } else {
+        lnv_strbuf_destroy(&clean_pre);
+        return false;
+    }
+    lnv_strbuf_destroy(&clean_pre);
+    return true;
+}
+
+void lnv_te_draw_preedit_underline_(LnvCanvas *canvas, const LnvTextLayout *layout,
+                                    LnvVec2 origin, size_t pre_start, const LnvTePreedit_ *pre,
+                                    LnvColor8 color)
+{
+    LnvRect prects[4];
+    uint32_t pc, i;
+    LnvPaint up;
+    if (canvas == NULL || layout == NULL || pre == NULL || pre->len == 0u) return;
+    up = lnv_paint_solid(color);
+    pc = lnv_text_layout_selection_rects(layout, pre_start, pre_start + pre->len, prects, 4u);
+    if (pc > 4u) pc = 4u;
+    for (i = 0u; i < pc; ++i) {
+        LnvRect u = lnv_rect(origin.x + prects[i].x, origin.y + prects[i].y + prects[i].h - 1.5f,
+                             prects[i].w, 1.0f);
+        lnv_canvas_fill_rect(canvas, u, &up);
+    }
+    if (pre->sel_len > 0 && pre->cursor >= 0 &&
+        (size_t)pre->cursor <= pre->len &&
+        (size_t)pre->sel_len <= pre->len - (size_t)pre->cursor) {
+        size_t clo = pre_start + (size_t)pre->cursor;
+        size_t chi = clo + (size_t)pre->sel_len;
+        uint32_t cc = lnv_text_layout_selection_rects(layout, clo, chi, prects, 4u);
+        if (cc > 4u) cc = 4u;
+        for (i = 0u; i < cc; ++i) {
+            LnvRect u = lnv_rect(origin.x + prects[i].x, origin.y + prects[i].y + prects[i].h - 2.0f,
+                                 prects[i].w, 2.0f);
+            lnv_canvas_fill_rect(canvas, u, &up);
+        }
+    }
+}
+
+/* ==== Caret Blink Timer Helper =============================================================== */
+
+void lnv_te_arm_blink_(const LnvWidgetSelf *self, bool read_only)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    if (n == NULL) return;
+    if ((n->states & LNV_STATE_FOCUSED) != 0u && !read_only &&
+        !lnv_te_is_disabled_(n) && !lnv_te_reduced_motion_(self->ui) && self->ui->has_frame) {
+        lnv_widget_request_timer(self, lnv_ui_deadline_add_(self->ui->frame.time_ns, LNV_TE_BLINK_NS));
+    }
+}
+
+/* ==== Shared Right-Click Context Menu (Cut / Copy / Paste / Select All) ====================== */
+
+static void lnv_te_menu_item_cb_(LnvUi *ui, LnvUiEvent *event, void *user)
+{
+    LnvTeMenuItemCtx_ *ctx = (LnvTeMenuItemCtx_ *)user;
+    LnvNode owner, popup;
+    LnvTeMenuAction_ action;
+    LnvTeMenuActionFn_ fn;
+    (void)event;
+    if (ctx == NULL || ui == NULL || ctx->fn == NULL) return;
+    owner = ctx->owner;
+    popup = ctx->popup;
+    action = ctx->action;
+    fn = ctx->fn;
+    lnv_ui_close_popup(ui, popup);
+    if (lnv_ui_get_node_(ui, owner) != NULL) {
+        (void)lnv_node_focus(ui, owner, LNV_FOCUS_PROGRAM);
+        fn(ui, owner, action);
+    }
+}
+
+void lnv_te_ctx_menu_close_(LnvUi *ui, LnvTeContextMenu_ *menu)
+{
+    if (ui == NULL || menu == NULL) return;
+    if (menu->popup.id != 0u && lnv_ui_get_node_(ui, menu->popup) != NULL) {
+        lnv_ui_close_popup(ui, menu->popup);
+    }
+    menu->open = false;
+}
+
+void lnv_te_ctx_menu_fini_(LnvUi *ui, LnvTeContextMenu_ *menu)
+{
+    if (ui == NULL || menu == NULL) return;
+    if (menu->popup.id != 0u) {
+        if (lnv_ui_get_node_(ui, menu->popup) != NULL) {
+            lnv_ui_close_popup(ui, menu->popup);
+            lnv_node_destroy(ui, menu->popup);
+        }
+        menu->popup.id = 0u;
+    }
+    menu->open = false;
+}
+
+LnvResult lnv_te_ctx_menu_open_(LnvUi *ui, LnvNode owner, LnvTeContextMenu_ *menu,
+                                LnvVec2 pointer_pos, bool has_sel, bool can_copy,
+                                bool read_only, bool has_text, LnvTeMenuActionFn_ fn)
+{
+    static const LnvUiStringId k_ids[LNV_TE_MENU_ACTION_COUNT] = {
+        LNV_UI_STR_CUT, LNV_UI_STR_COPY, LNV_UI_STR_PASTE, LNV_UI_STR_SELECT_ALL
+    };
+    bool enabled[LNV_TE_MENU_ACTION_COUNT];
+    bool use_menu;
+    LnvNode root = {0u};
+    LnvNode list_host = {0u};
+    LnvPopupDesc pd;
+    LnvResult r;
+    uint32_t i;
+    bool has_clip = ui->has_host && ui->host.get_clipboard_text != NULL;
+
+    if (ui == NULL || menu == NULL || fn == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    lnv_te_ctx_menu_fini_(ui, menu);
+
+    enabled[LNV_TE_MENU_CUT] = has_sel && can_copy && !read_only;
+    enabled[LNV_TE_MENU_COPY] = has_sel && can_copy;
+    enabled[LNV_TE_MENU_PASTE] = !read_only && has_clip;
+    enabled[LNV_TE_MENU_SELECT_ALL] = has_text;
+
+    use_menu = lnv_uireg_class_by_id_(ui, LNV_WIDGET_MENU) != NULL &&
+               lnv_uireg_class_by_id_(ui, LNV_WIDGET_MENU_ITEM) != NULL;
+    if (use_menu) {
+        r = lnv_node_create(ui, LNV_WIDGET_MENU, &root);
+        if (r != LNV_OK) return r;
+        list_host = root;
+    } else {
+        if (lnv_uireg_class_by_id_(ui, LNV_WIDGET_PANEL) == NULL ||
+            lnv_uireg_class_by_id_(ui, LNV_WIDGET_COLUMN) == NULL ||
+            lnv_uireg_class_by_id_(ui, LNV_WIDGET_BUTTON) == NULL) {
+            return LNV_ERR_UNSUPPORTED;
+        }
+        r = lnv_node_create(ui, LNV_WIDGET_PANEL, &root);
+        if (r != LNV_OK) return r;
+        r = lnv_node_create(ui, LNV_WIDGET_COLUMN, &list_host);
+        if (r != LNV_OK || lnv_node_append(ui, root, list_host) != LNV_OK) {
+            lnv_node_destroy(ui, root);
+            return r != LNV_OK ? r : LNV_ERR_INVALID_ARGUMENT;
+        }
+    }
+
+    for (i = 0u; i < LNV_TE_MENU_ACTION_COUNT; ++i) {
+        LnvNode item = {0u};
+        LnvSubscription sub;
+        LnvWidgetClassId wid = use_menu ? LNV_WIDGET_MENU_ITEM : LNV_WIDGET_BUTTON;
+        r = lnv_node_create(ui, wid, &item);
+        if (r != LNV_OK) {
+            lnv_node_destroy(ui, root);
+            return r;
+        }
+        (void)lnv_node_set_string(ui, item, LNV_PROP_TEXT, lnv_ui_get_builtin_str_(ui, k_ids[i]));
+        (void)lnv_node_set_bool(ui, item, LNV_PROP_ENABLED, enabled[i]);
+        menu->item_ctx[i].ui = ui;
+        menu->item_ctx[i].owner = owner;
+        menu->item_ctx[i].popup = root;
+        menu->item_ctx[i].action = (LnvTeMenuAction_)i;
+        menu->item_ctx[i].fn = fn;
+        r = lnv_node_on(ui, item, LNV_UI_EVENT_CLICK, 0u, lnv_te_menu_item_cb_, &menu->item_ctx[i], &sub);
+        if (r != LNV_OK || lnv_node_append(ui, list_host, item) != LNV_OK) {
+            lnv_node_destroy(ui, item);
+            lnv_node_destroy(ui, root);
+            return r != LNV_OK ? r : LNV_ERR_INVALID_ARGUMENT;
+        }
+    }
+
+    pd = lnv_popup_desc_default();
+    pd.content = root;
+    pd.anchor = owner;
+    pd.placement = LNV_POPUP_POINTER;
+    pd.flags = LNV_POPUP_LIGHT_DISMISS;
+    r = lnv_uipop_open_custom_(ui, &pd, true, pointer_pos, false);
+    if (r != LNV_OK) {
+        lnv_node_destroy(ui, root);
+        return r;
+    }
+    menu->popup = root;
+    menu->open = true;
+    return LNV_OK;
+}

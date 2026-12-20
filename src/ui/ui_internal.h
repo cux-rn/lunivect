@@ -623,6 +623,10 @@ struct LnvUi {
 #define LNV_UI_BUILTIN_STR_COUNT_ 8u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
+
+    /* Optional lazy LNV_PROP_TEXT materializer registered by TextArea (RFC-0023 §2.1 / §11, 33#19).
+     * Avoids per-keystroke whole-document copies and keeps linker dead-stripping intact. */
+    LnvResult (*text_area_read_prop_text)(const LnvUi *ui, const LnvUiNode_ *n, LnvValue *out_value);
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */

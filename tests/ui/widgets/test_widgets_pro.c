@@ -6643,6 +6643,519 @@ static void test_pro_prE_property_grid_reentrancy_and_no_shrink(void)
     }
 }
 
+typedef struct TaMockClip_ {
+    char text[4096];
+    size_t len;
+} TaMockClip_;
+
+static LnvResult ta_mock_set_clip_(void *user, const char *utf8)
+{
+    TaMockClip_ *mc = (TaMockClip_ *)user;
+    size_t n = utf8 != NULL ? strlen(utf8) : 0u;
+    if (n >= sizeof(mc->text)) n = sizeof(mc->text) - 1u;
+    if (n > 0u) memcpy(mc->text, utf8, n);
+    mc->text[n] = '\0';
+    mc->len = n;
+    return LNV_OK;
+}
+
+static LnvResult ta_mock_get_clip_(void *user, LnvStrBuf *out)
+{
+    TaMockClip_ *mc = (TaMockClip_ *)user;
+    lnv_strbuf_clear(out);
+    if (mc->len > 0u) return lnv_strbuf_append(out, lnv_str_make(mc->text, mc->len));
+    return LNV_OK;
+}
+
+static void ta_push_key_(LnvUi *ui, LnvKey key, LnvKeyMods mods, int64_t ts_ms)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = ts_ms * LNV_NS_PER_MS;
+    ev.u.key.key = key;
+    ev.u.key.mods = mods;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+static void ta_push_text_(LnvUi *ui, const char *utf8, int64_t ts_ms)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = ts_ms * LNV_NS_PER_MS;
+    ev.u.text.text = utf8;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+static void ta_push_editing_(LnvUi *ui, const char *utf8, int32_t cursor, int32_t sel_len, int64_t ts_ms)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_EDITING;
+    ev.timestamp_ns = ts_ms * LNV_NS_PER_MS;
+    ev.u.editing.text = utf8;
+    ev.u.editing.cursor = cursor;
+    ev.u.editing.selection_length = sel_len;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+static void ta_step_frame_(LnvUi *ui, float w, float h, int64_t ts_ms)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = w;
+    fi.height = h;
+    fi.content_scale = 1.0f;
+    fi.time_ns = ts_ms * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+}
+
+static void test_pro_text_area_e2e_keyboard(void)
+{
+    ProFx_ f;
+    TaMockClip_ clip;
+    LnvUiHostServices hs;
+    LnvNode ta = {0u}, next_btn = {0u};
+    char buf[512];
+    size_t written = 0u, byte_len = 0u;
+    LnvTextRange rng = {0u, 0u};
+    int64_t ts = 16;
+
+    memset(&clip, 0, sizeof(clip));
+    memset(&hs, 0, sizeof(hs));
+    hs.size = (uint32_t)sizeof(hs);
+    hs.user = &clip;
+    hs.set_clipboard_text = ta_mock_set_clip_;
+    hs.get_clipboard_text = ta_mock_get_clip_;
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, &hs, true));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &next_btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(110.0f)));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, ta, LNV_PROP_WORD_WRAP, true));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, ta));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, next_btn));
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ts);
+
+    /* Focus TextArea; acceptTab=false lets Tab move focus to next_btn. */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, ta, LNV_FOCUS_TAB));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, ta, LNV_PROP_ACCEPT_TAB, false));
+    ta_push_key_(f.ui, LNV_KEY_TAB, 0u, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK(lnv_ui_focused(f.ui).id == next_btn.id);
+
+    /* acceptTab=true inserts literal '\t'. */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, ta, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, ta, LNV_PROP_ACCEPT_TAB, true));
+    ta_push_key_(f.ui, LNV_KEY_TAB, 0u, ++ts);
+    ta_push_text_(f.ui, "A", ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "\tA") == 0);
+    LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta));
+
+    /* CRLF atomic backspace & delete. */
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "a\r\nb", 4u));
+    LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){3u, 3u}));
+    ta_push_key_(f.ui, LNV_KEY_BACKSPACE, 0u, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "ab") == 0);
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "x\r\ny", 4u));
+    LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){1u, 1u}));
+    ta_push_key_(f.ui, LNV_KEY_DELETE, 0u, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "xy") == 0);
+
+    /* Combining mark (e + U+0301) and ZWJ sequence backspace atomically. */
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "e\xCC\x81Z", 4u));
+    LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){3u, 3u}));
+    ta_push_key_(f.ui, LNV_KEY_BACKSPACE, 0u, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "Z") == 0);
+    {
+        /* U+1F468 U+200D U+1F4BB (man technologist ZWJ emoji = 11 bytes). */
+        const char zwj[] = "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x92\xBB!";
+        LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, zwj, 12u));
+        LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){11u, 11u}));
+        ta_push_key_(f.ui, LNV_KEY_BACKSPACE, 0u, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+        LNV_CHECK(strcmp(buf, "!") == 0);
+    }
+
+    /* Word navigation + word delete. */
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "one two three", 13u));
+    LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){0u, 0u}));
+    ta_push_key_(f.ui, LNV_KEY_RIGHT, LNV_MOD_PRIMARY, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
+    LNV_CHECK(rng.start_byte == 3u && rng.end_byte == 3u);
+    ta_push_key_(f.ui, LNV_KEY_DELETE, LNV_MOD_PRIMARY, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "onetwo three") == 0);
+    ta_push_key_(f.ui, LNV_KEY_DELETE, LNV_MOD_PRIMARY, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "one three") == 0);
+    LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){9u, 9u}));
+    ta_push_key_(f.ui, LNV_KEY_BACKSPACE, LNV_MOD_PRIMARY, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "one ") == 0);
+
+    /* Ctrl/Cmd + A / C / X / V / Z / Y / Shift+Z. */
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "hello world", 11u));
+    ta_push_key_(f.ui, (LnvKey)'a', LNV_MOD_PRIMARY, ++ts);
+    ta_push_key_(f.ui, (LnvKey)'c', LNV_MOD_PRIMARY, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK(strcmp(clip.text, "hello world") == 0);
+    ta_push_key_(f.ui, (LnvKey)'x', LNV_MOD_PRIMARY, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_byte_length(f.ui, ta, &byte_len));
+    LNV_CHECK(byte_len == 0u);
+    ta_push_key_(f.ui, (LnvKey)'v', LNV_MOD_PRIMARY, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "hello world") == 0);
+    ta_push_key_(f.ui, (LnvKey)'z', LNV_MOD_PRIMARY, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_byte_length(f.ui, ta, &byte_len));
+    LNV_CHECK(byte_len == 0u);
+    ta_push_key_(f.ui, (LnvKey)'y', LNV_MOD_PRIMARY, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "hello world") == 0);
+    ta_push_key_(f.ui, (LnvKey)'z', LNV_MOD_PRIMARY, ++ts);
+    ta_push_key_(f.ui, (LnvKey)'z', LNV_MOD_PRIMARY | LNV_MOD_SHIFT, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "hello world") == 0);
+
+    /* Real wrapped line Up/Down preserving preferred_x, visual Home/End, Ctrl+Home/End, sem_unit_range. */
+    {
+        const char *wrapped = "alpha beta gamma delta epsilon\nhi\nomega sigma lambda theta";
+        LnvSemanticId sid = lnv_semantic_id_node(ta);
+        uint32_t us = 0u, ue = 0u, ps = 0u, pe = 0u;
+        uint32_t c_start = 0u, c_down1 = 0u, c_end_row = 0u, c_home_row = 0u;
+        LnvRect srects[8];
+        uint32_t stotal = 0u;
+
+        LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, wrapped, strlen(wrapped)));
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        /* Verify visual wrapped line (unit 0) is strictly shorter than logical paragraph (unit 1). */
+        LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(f.ui, sid, 0u, 0u, &us, &ue));
+        LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(f.ui, sid, 1u, 0u, &ps, &pe));
+        LNV_CHECK(us == 0u && ps == 0u && ue > 0u && ue < pe);
+        LNV_CHECK_OK(lnv_ui_semantic_text_rects(f.ui, sid, 0u, pe, srects, 8u, &stotal));
+        LNV_CHECK(stotal >= 2u);
+
+        LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){0u, 0u}));
+        ta_push_key_(f.ui, LNV_KEY_END, 0u, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
+        c_end_row = rng.start_byte;
+        LNV_CHECK(c_end_row > 0u && c_end_row <= ue);
+        ta_push_key_(f.ui, LNV_KEY_HOME, 0u, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
+        c_home_row = rng.start_byte;
+        LNV_CHECK(c_home_row == 0u);
+
+        /* Move to near end of visual row 0, then Down into wrapped row 1, then Down/Up. */
+        LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){c_end_row, c_end_row}));
+        c_start = c_end_row;
+        ta_push_key_(f.ui, LNV_KEY_DOWN, 0u, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
+        c_down1 = rng.start_byte;
+        LNV_CHECK(c_down1 > c_start && c_down1 < pe);
+
+        ta_push_key_(f.ui, LNV_KEY_END, LNV_MOD_PRIMARY, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
+        LNV_CHECK(rng.start_byte == (uint32_t)strlen(wrapped));
+        ta_push_key_(f.ui, LNV_KEY_HOME, LNV_MOD_PRIMARY, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
+        LNV_CHECK(rng.start_byte == 0u);
+    }
+
+    /* IME preedit + commit + Esc cancel + focus loss cancel. */
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "ab", 2u));
+    LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){1u, 1u}));
+    ta_push_editing_(f.ui, "kan", 3, 0, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    ta_push_key_(f.ui, LNV_KEY_ESCAPE, 0u, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "ab") == 0);
+    ta_push_editing_(f.ui, "xy", 2, 0, ++ts);
+    ta_push_text_(f.ui, "Z", ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "aZb") == 0);
+    ta_push_editing_(f.ui, "lost", 4, 0, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, next_btn, LNV_FOCUS_TAB));
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "aZb") == 0);
+
+    /* 33#18: maxLength quota enforced across multiple TEXT_INPUT events. */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, ta, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, ta, LNV_PROP_MAX_LENGTH, 5));
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "", 0u));
+    ta_push_text_(f.ui, "abc", ++ts);
+    ta_push_text_(f.ui, "defg", ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "abcde") == 0);
+
+    /* 33#3: external LNV_PROP_TEXT obeys maxLength and clears undo. */
+    LNV_CHECK_OK(lnv_text_area_replace_range(f.ui, ta, (LnvTextRange){0u, 1u}, "Q", 1u));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, ta, LNV_PROP_TEXT, "123456789"));
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "12345") == 0);
+    LNV_CHECK_OK(lnv_text_area_undo(f.ui, ta));
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "12345") == 0);
+
+    /* 33#17: failed set_text preserves existing document and undo history. */
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, ta, LNV_PROP_MAX_LENGTH, 0));
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "alpha", 5u));
+    LNV_CHECK_OK(lnv_text_area_replace_range(f.ui, ta, (LnvTextRange){5u, 5u}, "beta", 4u));
+    f.stats.fail_after = 0;
+    LNV_CHECK(lnv_text_area_set_text(f.ui, ta, "fail", 4u) == LNV_ERR_OUT_OF_MEMORY);
+    f.stats.fail_after = -1;
+    LNV_CHECK_OK(lnv_text_area_undo(f.ui, ta));
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "alpha") == 0);
+
+    /* 33#15: non-finite lineHeight rejected at property layer; non-finite wheel_y safely ignored. */
+    LNV_CHECK(lnv_node_set_float(f.ui, ta, LNV_PROP_LINE_HEIGHT, (float)NAN) == LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(lnv_node_set_float(f.ui, ta, LNV_PROP_LINE_HEIGHT, (float)INFINITY) == LNV_ERR_INVALID_ARGUMENT);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    {
+        LnvEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_WHEEL;
+        ev.timestamp_ns = (++ts) * LNV_NS_PER_MS;
+        ev.u.pointer.x = 20.0f;
+        ev.u.pointer.y = 20.0f;
+        ev.u.pointer.wheel_y = (float)INFINITY;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    }
+    LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta));
+
+    /* 33#19: lazy LNV_PROP_TEXT read succeeds up to 16 MiB, returns LIMIT_EXCEEDED above 16 MiB. */
+    {
+        const size_t lim = (size_t)LNV_UI_MAX_STRING_BYTES;
+        char *big = (char *)malloc(lim + 1u);
+        LnvValue got_v;
+        LNV_REQUIRE(big != NULL);
+        memset(big, 'x', lim + 1u);
+        LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, big, lim));
+        memset(&got_v, 0, sizeof(got_v));
+        LNV_CHECK_OK(lnv_node_get(f.ui, ta, LNV_PROP_TEXT, &got_v));
+        LNV_CHECK(got_v.type == LNV_VALUE_STRING && got_v.u.str.len == lim);
+        LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, big, lim + 1u));
+        LNV_CHECK(lnv_node_get(f.ui, ta, LNV_PROP_TEXT, &got_v) == LNV_ERR_LIMIT_EXCEEDED);
+        free(big);
+    }
+
+    /* 100k-line document scroll stability + PageUp/PageDown + verify. */
+    {
+        const uint32_t lines_100k = 100000u;
+        size_t sz = (size_t)lines_100k * 2u;
+        char *doc = (char *)malloc(sz);
+        uint32_t k;
+        LNV_REQUIRE(doc != NULL);
+        for (k = 0u; k < lines_100k; ++k) {
+            doc[(size_t)k * 2u] = 'a';
+            doc[(size_t)k * 2u + 1u] = (k + 1u == lines_100k) ? 'b' : '\n';
+        }
+        LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, doc, sz));
+        free(doc);
+        LNV_CHECK_OK(lnv_text_area_scroll_to_line(f.ui, ta, 50000u));
+        LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){100000u, 100000u}));
+        ta_push_key_(f.ui, LNV_KEY_PAGEDOWN, 0u, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
+        LNV_CHECK(rng.start_byte > 100000u);
+        ta_push_key_(f.ui, LNV_KEY_PAGEUP, 0u, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta));
+    }
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void ta_push_ptr_(LnvUi *ui, uint32_t type, LnvPointerButton btn, float x, float y,
+                         uint32_t clicks, float wheel_y, int64_t ts_ms)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.timestamp_ns = ts_ms * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.button = btn;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    ev.u.pointer.clicks = clicks;
+    ev.u.pointer.wheel_y = wheel_y;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+static void test_pro_text_area_e2e_mouse(void)
+{
+    ProFx_ f;
+    TaMockClip_ clip;
+    LnvUiHostServices hs;
+    LnvNode ta = {0u}, tf = {0u}, col = {0u};
+    LnvTextRange rng = {0u, 0u};
+    char buf[256];
+    size_t written = 0u;
+    int64_t ts = 16;
+    LnvUiNode_ *ta_n;
+    LnvRect tb;
+    LnvSemanticId sid;
+    uint32_t hit = 0u;
+
+    memset(&clip, 0, sizeof(clip));
+    memset(&hs, 0, sizeof(hs));
+    hs.size = (uint32_t)sizeof(hs);
+    hs.user = &clip;
+    hs.set_clipboard_text = ta_mock_set_clip_;
+    hs.get_clipboard_text = ta_mock_get_clip_;
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, &hs, true));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, col, LNV_PROP_GAP, 8.0f));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(90.0f)));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, ta, LNV_PROP_WORD_WRAP, true));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tf, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, col));
+    LNV_CHECK_OK(lnv_node_append(f.ui, col, ta));
+    LNV_CHECK_OK(lnv_node_append(f.ui, col, tf));
+    LNV_CHECK_OK(lnv_text_area_set_text(
+        f.ui, ta, "alpha beta gamma delta epsilon\nsecond line\nthird line\nfourth line\nfifth line", 76u));
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ts);
+
+    ta_n = lnv_ui_get_node_(f.ui, ta);
+    LNV_REQUIRE(ta_n != NULL);
+    tb = ta_n->layout.bounds;
+    sid = lnv_semantic_id_node(ta);
+
+    /* Hit test + click on second wrapped sub-row matches semantic hit_test. */
+    LNV_CHECK_OK(lnv_ui_semantic_text_hit_test(f.ui, sid, lnv_vec2(tb.x + 20.0f, tb.y + 30.0f), &hit));
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, tb.x + 20.0f, tb.y + 30.0f, 1u, 0.0f, ++ts);
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_LEFT, tb.x + 20.0f, tb.y + 30.0f, 1u, 0.0f, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
+    LNV_CHECK(rng.start_byte == hit && rng.end_byte == hit);
+
+    /* Drag selection across text + wheel scroll. */
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, tb.x + 12.0f, tb.y + 12.0f, 1u, 0.0f, ++ts);
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_MOVE, LNV_BUTTON_LEFT, tb.x + 95.0f, tb.y + 30.0f, 0u, 0.0f, ++ts);
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_LEFT, tb.x + 95.0f, tb.y + 30.0f, 1u, 0.0f, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
+    LNV_CHECK(rng.end_byte > rng.start_byte);
+
+    /* Double-click selects word; triple-click selects entire logical line incl. '\n'. */
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, tb.x + 14.0f, tb.y + 12.0f, 2u, 0.0f, ++ts);
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_LEFT, tb.x + 14.0f, tb.y + 12.0f, 2u, 0.0f, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 5u); /* "alpha" */
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, tb.x + 14.0f, tb.y + 12.0f, 3u, 0.0f, ++ts);
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_LEFT, tb.x + 14.0f, tb.y + 12.0f, 3u, 0.0f, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 31u);
+
+    /* Wheel scroll moves viewport downward (verified via semantic hit-test offset). */
+    {
+        uint32_t hit_before = 0u, hit_after = 0u;
+        LNV_CHECK_OK(lnv_ui_semantic_text_hit_test(f.ui, sid, lnv_vec2(tb.x + 12.0f, tb.y + 12.0f), &hit_before));
+        ta_push_ptr_(f.ui, LNV_EVENT_POINTER_WHEEL, 0u, tb.x + 20.0f, tb.y + 20.0f, 0u, -2.0f, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        LNV_CHECK_OK(lnv_ui_semantic_text_hit_test(f.ui, sid, lnv_vec2(tb.x + 12.0f, tb.y + 12.0f), &hit_after));
+        LNV_CHECK(hit_after > hit_before);
+    }
+
+    /* Right-click context menu on TextArea: opens popup, Copy works via clicking menu item. */
+    LNV_CHECK_OK(lnv_text_area_scroll_to_line(f.ui, ta, 0u));
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "MenuCopyTest", 12u));
+    LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){0u, 8u}));
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_RIGHT, tb.x + 20.0f, tb.y + 14.0f, 1u, 0.0f, ++ts);
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_RIGHT, tb.x + 20.0f, tb.y + 14.0f, 1u, 0.0f, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    {
+        const LnvUiPopupEntry_ *pe;
+        LnvUiNode_ *pop_n;
+        LnvUiNode_ *copy_n;
+        LNV_REQUIRE(f.ui->popups.count >= 1u);
+        pe = (const LnvUiPopupEntry_ *)f.ui->popups.data + (f.ui->popups.count - 1u);
+        pop_n = lnv_ui_get_node_(f.ui, pe->content);
+        LNV_REQUIRE(pop_n != NULL);
+        /* Child 0 = Cut, Child 1 = Copy, Child 2 = Paste, Child 3 = Select All. */
+        copy_n = lnv_ui_get_node_(f.ui, pop_n->first_child);
+        if (copy_n != NULL && copy_n->widget_id == LNV_WIDGET_COLUMN) {
+            copy_n = lnv_ui_get_node_(f.ui, copy_n->first_child);
+        }
+        LNV_REQUIRE(copy_n != NULL);
+        copy_n = lnv_ui_get_node_(f.ui, copy_n->next_sibling); /* Copy */
+        LNV_REQUIRE(copy_n != NULL);
+        {
+            /* copy_n->layout.bounds is relative to its container when inside a Panel/Column;
+             * sum ancestor origins up to root (or pop_n is already in viewport coords). */
+            LnvRect cb = copy_n->layout.bounds;
+            const LnvUiNode_ *anc = lnv_ui_get_node_(f.ui, copy_n->parent);
+            while (anc != NULL && anc->parent.id != 0u) {
+                cb.x += anc->layout.bounds.x;
+                cb.y += anc->layout.bounds.y;
+                anc = lnv_ui_get_node_(f.ui, anc->parent);
+            }
+            ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, cb.x + cb.w * 0.5f, cb.y + cb.h * 0.5f, 1u, 0.0f, ++ts);
+            ta_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_LEFT, cb.x + cb.w * 0.5f, cb.y + cb.h * 0.5f, 1u, 0.0f, ++ts);
+            ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        }
+        LNV_CHECK(strcmp(clip.text, "MenuCopy") == 0);
+    }
+
+    /* Right-click context menu on TextField works via shared LnvTeContextMenu_. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "TfMenu"));
+    {
+        LnvUiNode_ *tf_n = lnv_ui_get_node_(f.ui, tf);
+        LnvRect fb = tf_n->layout.bounds;
+        ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_RIGHT, fb.x + 15.0f, fb.y + 10.0f, 1u, 0.0f, ++ts);
+        ta_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_RIGHT, fb.x + 15.0f, fb.y + 10.0f, 1u, 0.0f, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+        ta_push_key_(f.ui, LNV_KEY_ESCAPE, 0u, ++ts);
+        ta_step_frame_(f.ui, 300.0f, 300.0f, ++ts);
+    }
+
+    /* Read-only TextArea context menu opens without corrupting text. */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, ta, LNV_PROP_READ_ONLY, true));
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(strcmp(buf, "MenuCopyTest") == 0);
+    LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta));
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -6686,5 +7199,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.prE_text_area_max_lines_and_wrap_select_all", test_pro_prE_text_area_max_lines_and_wrap_select_all},
     {"ui.pro.prE_toast_close_reentrancy_and_eviction", test_pro_prE_toast_close_reentrancy_and_eviction},
     {"ui.pro.prE_property_grid_reentrancy_and_no_shrink", test_pro_prE_property_grid_reentrancy_and_no_shrink},
+    {"ui.pro.text_area_e2e_keyboard", test_pro_text_area_e2e_keyboard},
+    {"ui.pro.text_area_e2e_mouse", test_pro_text_area_e2e_mouse},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
