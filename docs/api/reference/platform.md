@@ -822,6 +822,9 @@ after `lnv_platform_destroy` or process exit; on Linux (X11/Wayland) data is ser
 and post-exit persistence depends on the desktop's clipboard manager.
 Items with MIME `text/plain` (with or without `charset=utf-8`) must be valid UTF-8 with no
 embedded NUL bytes (`LNV_ERR_INVALID_DATA`); all other MIME types are treated as raw bytes.
+If both `text/plain` and `text/plain;charset=utf-8` are supplied in one call, they are treated
+as the same plain-text format: byte-identical payloads are merged into one entry, while differing
+payloads return `LNV_ERR_INVALID_ARGUMENT`.
 @thread platform-thread
 @ownership Borrows `platform` and `items`; all names and payloads are deep-copied before return.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, count == 0, invalid/duplicate MIME),
