@@ -66,3 +66,18 @@
 - `tests/golden/ref/metal/ui_combo_toast_{light,dark,rtl}_100.png`、`tests/golden/ref/metal/ui_widgets_pro_100.png` 与 10 张 `tests/golden/ref/metal/gallery_pro_*.png` 需在本 PR 的 macOS CI 跑出 `golden-macos-clang-debug` 制品后逐张核验补入。
 - `KI-284`：`metadata/widgets/TreeView.json` 的 `itemExtent.min`（当前 `8.0`）建议与 `ListView.json`（`0.0`）统一。
 - 未在真实 Android / iOS / macOS 硬件上测试。
+
+## 4. 合入 PR `#335` 审查修复及 5 项延后改进
+
+已将 `neon/T5-UI-05-textarea-shared-edit`（`83bfbd325`）合并进本分支（`dfdf8ceda`），并完成审查评论 `issuecomment-7891546989` 延后至本 PR 的 5 项改进：
+1. **macOS 键位**（`widget_text_edit_common.{h,c}`、`widget_text_field.c`、`widget_text_area.c`）：新增 `lnv_te_is_word_mod_for_` / `lnv_te_is_line_mod_for_` / `lnv_te_is_doc_mod_for_`（无全局可变状态，可在非 macOS 平台单测）；macOS 下 `Option+左右/Backspace/Delete` 按词、`Cmd+左右` 至视觉行首尾、`Cmd+上下` 至全文首尾，`Cmd+A/C/X/V/Z/Y` 保持主修饰键。
+2. **Menu 键与 `Shift+F10` 上下文菜单**（`widget_text_edit_common.{h,c}`、`widget_text_field.c`、`widget_text_area.c`）：新增内部常量 `LNV_TE_KEY_MENU`（scancode 101）与 `LNV_TE_KEY_F10`（scancode 67）及 `lnv_te_is_context_menu_key_`；支持在光标附近弹出上下文菜单（含只读 `TextArea`）。
+3. **拖拽越界连续自动滚动定时器**（`widget_text_area.c`、`widget_text_field.c`）：拖拽指针位于内容区外时以 `50 ms`（`LNV_TE_DRAG_SCROLL_NS`）定时器持续滚动并扩展选区，松开/取消/失焦停止；顺带修复 `lnv_wta_hit_test_local_` 在拖拽越过底边（`doc_y > max_walk_y`）时因回退条件缺失导致 `li` 停在 `0u` 将选区拉回第 0 行的真 bug（改为 `bool found = false;` 驱动回退）。
+4. **超长单行性能已知问题**：新增 `docs/known-issues/KI-295.md`（open），记录 64 KiB 单行约 12–19 ms/键、1 MiB 单行约 250–550 ms/键及 > 16 MiB 单行不完整显示。
+5. **`TextArea` `maxLength` 缓存码点计数**：新增 `cp_count` / `cp_count_valid`（启用 `maxLength` 时惰性初始化，随后在 `lnv_wta_apply_splice_` 中按改动区间 O(splice_len) 增量维护，并在 `lnv_text_area_verify_for_test_` 中全量复核一致性）。
+
+- 验证（合并 `#335` 与 5 项改进后）：
+  - `win-msvc-debug`：`19/19` 通过（18 套 `ui.*` 含 `ui.pro.pr335_followups` 与 `fuzz.text_area.replay`）、`golden.d3d11` 与 `golden.d3d12` 通过；
+  - `win-clang-debug`：`18/18` UI 测试套件与 `lnv_all_cpp_unity` 零警告通过；
+  - `python tools/known_issues.py check`：Passed（202 entries）；`git diff --check` 通过；
+  - WSL `linux-gcc-release` / `linux-clang-asan` 待补跑（等待并行 WSL 任务释放后执行）。

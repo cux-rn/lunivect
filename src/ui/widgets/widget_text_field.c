@@ -50,6 +50,8 @@ typedef struct LnvUiTextFieldState_ {
 
     bool dragging;
     uint64_t drag_pointer_id;
+    LnvVec2 drag_last_pt;
+    bool drag_scroll_armed;
     LnvTeDragUnit_ drag_unit;
     size_t drag_base_lo;
     size_t drag_base_hi;
@@ -771,6 +773,46 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
     if (st == NULL || n == NULL) return false;
     if (ev->type == LNV_UI_EVENT_TIMER) {
         read_only = lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY);
+        if (st->dragging && st->drag_scroll_armed && !lnv_te_is_disabled_(n)) {
+            LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+            bool out_l = st->drag_last_pt.x < cr.x;
+            bool out_r = st->drag_last_pt.x > cr.x + cr.w;
+            if (out_l || out_r) {
+                float max_sx = 0.0f;
+                size_t prev_c = st->caret, prev_a = st->anchor, hit_b, vlen;
+                txt = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &tlen);
+                pwd = lnv_te_prop_bool_(self->ui, n, LNV_PROP_PASSWORD);
+                vlen = pwd ? lnv_wtf_raw_to_masked_byte_(txt, tlen, tlen) : tlen;
+                if (vlen > 0u) {
+                    float end_x = lnv_wtf_caret_x_(self->ui, n, st, vlen);
+                    max_sx = fmaxf(0.0f, end_x - fmaxf(0.0f, cr.w - 2.0f));
+                }
+                if (out_l) st->scroll_x -= LNV_TE_DRAG_SCROLL_STEP_X;
+                else st->scroll_x += LNV_TE_DRAG_SCROLL_STEP_X;
+                if (st->scroll_x < 0.0f) st->scroll_x = 0.0f;
+                if (st->scroll_x > max_sx) st->scroll_x = max_sx;
+                hit_b = lnv_wtf_hit_test_byte_(self->ui, n, st, st->drag_last_pt);
+                if (st->drag_unit == LNV_TE_DRAG_WORD && !pwd && tlen > 0u) {
+                    size_t wlo = 0u, whi = 0u;
+                    lnv_te_word_at_(txt, tlen, hit_b, &wlo, &whi);
+                    lnv_te_drag_extend_(LNV_TE_DRAG_WORD, st->drag_base_lo, st->drag_base_hi,
+                                        wlo, whi, &st->anchor, &st->caret);
+                } else if (st->drag_unit == LNV_TE_DRAG_LINE) {
+                    lnv_te_drag_extend_(LNV_TE_DRAG_LINE, st->drag_base_lo, st->drag_base_hi,
+                                        0u, tlen, &st->anchor, &st->caret);
+                } else {
+                    st->caret = hit_b;
+                }
+                if (st->caret != prev_c || st->anchor != prev_a) lnv_uisem_notify_text_sel_(self->ui, self->node);
+                lnv_wtf_update_ime_rect_(self);
+                lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
+                if (self->ui->has_frame) {
+                    lnv_widget_request_timer(self, lnv_ui_deadline_add_(self->ui->frame.time_ns, LNV_TE_DRAG_SCROLL_NS));
+                }
+                return true;
+            }
+            st->drag_scroll_armed = false;
+        }
         if ((n->states & LNV_STATE_FOCUSED) != 0u && !read_only &&
             !lnv_te_is_disabled_(n) && !lnv_te_reduced_motion_(self->ui)) {
             st->caret_visible = !st->caret_visible;
@@ -794,6 +836,8 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
     }
     if (ev->type == LNV_UI_EVENT_FOCUS_LOST) {
         st->caret_visible = false;
+        st->dragging = false;
+        st->drag_scroll_armed = false;
         if (st->preedit.len > 0u) {
             lnv_te_preedit_clear_(&st->preedit);
             lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
@@ -833,6 +877,8 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         lnv_te_preedit_clear_(&st->preedit);
         st->dragging = true;
         st->drag_pointer_id = pid;
+        st->drag_last_pt = ev->position;
+        st->drag_scroll_armed = false;
         st->caret_visible = true;
         if (clicks >= 3u) {
             st->drag_unit = LNV_TE_DRAG_LINE;
@@ -859,8 +905,10 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
     }
     if (ev->type == LNV_UI_EVENT_POINTER_MOVE && st->dragging) {
         if (ev->input == NULL || ev->input->u.pointer.pointer_id == st->drag_pointer_id) {
+            LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
             size_t prev_c = st->caret, prev_a = st->anchor;
             size_t hit_b = lnv_wtf_hit_test_byte_(self->ui, n, st, ev->position);
+            st->drag_last_pt = ev->position;
             if (st->drag_unit == LNV_TE_DRAG_WORD && !pwd && tlen > 0u) {
                 size_t wlo = 0u, whi = 0u;
                 lnv_te_word_at_(txt, tlen, hit_b, &wlo, &whi);
@@ -875,12 +923,21 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             if (st->caret != prev_c || st->anchor != prev_a) lnv_uisem_notify_text_sel_(self->ui, self->node);
             lnv_wtf_update_ime_rect_(self);
             lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
+            if (ev->position.x < cr.x || ev->position.x > cr.x + cr.w) {
+                st->drag_scroll_armed = true;
+                if (self->ui->has_frame) {
+                    lnv_widget_request_timer(self, lnv_ui_deadline_add_(self->ui->frame.time_ns, LNV_TE_DRAG_SCROLL_NS));
+                }
+            } else {
+                st->drag_scroll_armed = false;
+            }
             return true;
         }
     }
     if ((ev->type == LNV_UI_EVENT_POINTER_UP || ev->type == LNV_UI_EVENT_POINTER_CANCEL) && st->dragging) {
         if (ev->input == NULL || ev->input->u.pointer.pointer_id == st->drag_pointer_id) {
             st->dragging = false;
+            st->drag_scroll_armed = false;
             (void)lnv_ui_release_pointer(self->ui, st->drag_pointer_id);
             return true;
         }
@@ -918,8 +975,24 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         LnvKeyMods mods = ev->input->u.key.mods;
         bool shift = (mods & LNV_MOD_SHIFT) != 0u;
         bool primary = lnv_te_is_primary_mod_(mods);
+        bool word_mod = lnv_te_is_word_mod_(mods);
+        bool line_mod = lnv_te_is_line_mod_(mods);
         size_t lo, hi;
         lnv_te_selection_bounds_(st->caret, st->anchor, &lo, &hi);
+
+        if (lnv_te_is_context_menu_key_(k, mods)) {
+            LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+            size_t vb = lnv_wtf_visual_caret_byte_(self->ui, n, st);
+            float cx = lnv_wtf_caret_x_(self->ui, n, st, vb) - st->scroll_x;
+            LnvVec2 vp_pt;
+            if (cx < 0.0f) cx = 0.0f;
+            if (cx > cr.w) cx = cr.w;
+            vp_pt = lnv_vec2(n->layout.bounds.x + cr.x + cx,
+                             n->layout.bounds.y + cr.y + fmaxf(cr.h, 16.0f));
+            (void)lnv_te_ctx_menu_open_(self->ui, self->node, &st->ctx_menu, vp_pt,
+                                        hi > lo, !pwd, read_only, tlen > 0u, lnv_wtf_menu_action_);
+            return true;
+        }
 
         if (primary) {
             if (k == (LnvKey)'a' || k == (LnvKey)'A') {
@@ -1012,11 +1085,13 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             } else if (k == LNV_KEY_END) {
                 next_c = tlen;
             } else if (k == LNV_KEY_LEFT) {
-                next_c = (primary && !pwd) ? lnv_te_prev_word_(txt, tlen, st->caret)
-                                           : lnv_te_prev_grapheme_crlf_(txt, tlen, st->caret);
+                next_c = line_mod ? 0u
+                         : (word_mod && !pwd) ? lnv_te_prev_word_(txt, tlen, st->caret)
+                                              : lnv_te_prev_grapheme_crlf_(txt, tlen, st->caret);
             } else if (k == LNV_KEY_RIGHT) {
-                next_c = (primary && !pwd) ? lnv_te_next_word_(txt, tlen, st->caret)
-                                           : lnv_te_next_grapheme_crlf_(txt, tlen, st->caret);
+                next_c = line_mod ? tlen
+                         : (word_mod && !pwd) ? lnv_te_next_word_(txt, tlen, st->caret)
+                                              : lnv_te_next_grapheme_crlf_(txt, tlen, st->caret);
             }
             st->caret = next_c;
             if (!shift) st->anchor = next_c;
@@ -1032,9 +1107,10 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             if (hi > lo) {
                 (void)lnv_wtf_replace_range_(self, lo, hi, NULL, 0u, true, LNV_TE_EDIT_OTHER);
             } else if (st->caret > 0u) {
-                size_t prev = (primary && !pwd) ? lnv_te_prev_word_(txt, tlen, st->caret)
-                                                : lnv_te_prev_grapheme_crlf_(txt, tlen, st->caret);
-                (void)lnv_wtf_replace_range_(self, prev, st->caret, NULL, 0u, true, LNV_TE_EDIT_DELETE_BACK);
+                size_t prev = (word_mod && !pwd) ? lnv_te_prev_word_(txt, tlen, st->caret)
+                                                 : lnv_te_prev_grapheme_crlf_(txt, tlen, st->caret);
+                (void)lnv_wtf_replace_range_(self, prev, st->caret, NULL, 0u, true,
+                                             word_mod ? LNV_TE_EDIT_OTHER : LNV_TE_EDIT_DELETE_BACK);
             }
             return true;
         }
@@ -1042,9 +1118,10 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             if (hi > lo) {
                 (void)lnv_wtf_replace_range_(self, lo, hi, NULL, 0u, true, LNV_TE_EDIT_OTHER);
             } else if (st->caret < tlen) {
-                size_t next = (primary && !pwd) ? lnv_te_next_word_(txt, tlen, st->caret)
-                                                : lnv_te_next_grapheme_crlf_(txt, tlen, st->caret);
-                (void)lnv_wtf_replace_range_(self, st->caret, next, NULL, 0u, true, LNV_TE_EDIT_DELETE_FWD);
+                size_t next = (word_mod && !pwd) ? lnv_te_next_word_(txt, tlen, st->caret)
+                                                 : lnv_te_next_grapheme_crlf_(txt, tlen, st->caret);
+                (void)lnv_wtf_replace_range_(self, st->caret, next, NULL, 0u, true,
+                                             word_mod ? LNV_TE_EDIT_OTHER : LNV_TE_EDIT_DELETE_FWD);
             }
             return true;
         }

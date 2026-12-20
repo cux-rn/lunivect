@@ -7,6 +7,7 @@
 #include "lunivect/ui_pro.h"
 #include "lunivect/core/job.h"
 #include "ui_internal.h"
+#include "widgets/widget_text_edit_common.h"
 
 #include <float.h>
 #include <math.h>
@@ -8018,6 +8019,155 @@ static void test_pro_pr335_review_fixes(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+static void test_pro_pr335_followups(void)
+{
+    ProFx_ f;
+    TaMockClip_ clip;
+    LnvUiHostServices hs;
+    LnvNode ta = {0u}, tf = {0u};
+    LnvTextRange rng = {0u, 0u};
+    LnvRect tb;
+    int64_t ts = 16;
+    uint32_t i;
+
+    /* 1. macOS vs non-macOS navigation modifier classification. */
+    LNV_CHECK(lnv_te_is_word_mod_for_(LNV_MOD_ALT, true));
+    LNV_CHECK(!lnv_te_is_word_mod_for_(LNV_MOD_SUPER, true));
+    LNV_CHECK(lnv_te_is_line_mod_for_(LNV_MOD_SUPER, true));
+    LNV_CHECK(lnv_te_is_doc_mod_for_(LNV_MOD_SUPER, true));
+    LNV_CHECK(!lnv_te_is_line_mod_for_(LNV_MOD_ALT, true));
+    LNV_CHECK(!lnv_te_is_doc_mod_for_(LNV_MOD_ALT, true));
+    LNV_CHECK(lnv_te_is_word_mod_for_(LNV_MOD_CTRL, false));
+    LNV_CHECK(!lnv_te_is_word_mod_for_(LNV_MOD_ALT, false));
+    LNV_CHECK(!lnv_te_is_line_mod_for_(LNV_MOD_CTRL, false));
+    LNV_CHECK(lnv_te_is_doc_mod_for_(LNV_MOD_CTRL, false));
+    LNV_CHECK(lnv_te_is_context_menu_key_(LNV_TE_KEY_MENU, 0u));
+    LNV_CHECK(lnv_te_is_context_menu_key_(LNV_TE_KEY_F10, LNV_MOD_SHIFT));
+    LNV_CHECK(!lnv_te_is_context_menu_key_(LNV_TE_KEY_F10, 0u));
+
+    memset(&clip, 0, sizeof(clip));
+    memset(&hs, 0, sizeof(hs));
+    hs.size = (uint32_t)sizeof(hs);
+    hs.user = &clip;
+    hs.set_clipboard_text = ta_mock_set_clip_;
+    hs.get_clipboard_text = ta_mock_get_clip_;
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, &hs, true));
+
+    /* 2. Menu key & Shift+F10 open context menu near caret on TextArea (incl. read-only) & TextField. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(64.0f)));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, ta, LNV_PROP_WORD_WRAP, false));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, ta));
+    LNV_CHECK_OK(lnv_text_area_set_text(
+        f.ui, ta,
+        "line00\nline01\nline02\nline03\nline04\nline05\nline06\nline07\nline08\nline09\nline10\nline11",
+        83u));
+    LNV_CHECK_OK(lnv_node_focus(f.ui, ta, LNV_FOCUS_PROGRAM));
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ts);
+
+    ta_push_key_(f.ui, LNV_TE_KEY_MENU, 0u, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+    LNV_CHECK(f.ui->popups.count >= 1u);
+    ta_push_key_(f.ui, LNV_KEY_ESCAPE, 0u, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+    LNV_CHECK(f.ui->popups.count == 0u);
+
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, ta, LNV_PROP_READ_ONLY, true));
+    ta_push_key_(f.ui, LNV_TE_KEY_F10, LNV_MOD_SHIFT, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+    LNV_CHECK(f.ui->popups.count >= 1u);
+    ta_push_key_(f.ui, LNV_KEY_ESCAPE, 0u, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+    LNV_CHECK(f.ui->popups.count == 0u);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, ta, LNV_PROP_READ_ONLY, false));
+
+    /* 3. Continuous drag-select auto-scroll timer on TextArea without further POINTER_MOVE. */
+    tb = lnv_ui_get_node_(f.ui, ta)->layout.bounds;
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, tb.x + 12.0f, tb.y + 12.0f, 1u, 0.0f, ++ts);
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_MOVE, LNV_BUTTON_LEFT, tb.x + 12.0f, tb.y + tb.h + 20.0f, 0u, 0.0f, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+    {
+        uint32_t end_before = 0u, end_after = 0u;
+        LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
+        end_before = rng.end_byte;
+        for (i = 0u; i < 10u; ++i) {
+            ts += 60;
+            ta_step_frame_(f.ui, 300.0f, 200.0f, ts);
+        }
+        LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
+        end_after = rng.end_byte;
+        LNV_CHECK(end_after > end_before);
+    }
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_LEFT, tb.x + 12.0f, tb.y + tb.h + 20.0f, 1u, 0.0f, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+
+    /* 4. Cached code-point count under maxLength with multi-byte UTF-8, splice replace, undo/redo. */
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "", 0u));
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, ta, LNV_PROP_MAX_LENGTH, 6));
+    LNV_CHECK_OK(lnv_node_focus(f.ui, ta, LNV_FOCUS_PROGRAM));
+    ta_push_text_(f.ui, "A\xE4\xB8\xAD\xF0\x9F\x98\x80" "BCDE", ++ts); /* 7 cps -> clamped to 6 */
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+    {
+        char buf[64];
+        size_t written = 0u;
+        LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+        LNV_CHECK(strcmp(buf, "A\xE4\xB8\xAD\xF0\x9F\x98\x80" "BCD") == 0);
+        LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta));
+        /* Trying to insert at end must be rejected because cached count == 6. */
+        ta_push_text_(f.ui, "X", ++ts);
+        ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+        LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+        LNV_CHECK(strcmp(buf, "A\xE4\xB8\xAD\xF0\x9F\x98\x80" "BCD") == 0);
+        /* Replace 1-byte 'A' with 3-byte CJK + ASCII ('X' fits only 1 cp). */
+        LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, (LnvTextRange){0u, 1u}));
+        ta_push_text_(f.ui, "\xE4\xB8\x80Z", ++ts);
+        ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+        LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta));
+        LNV_CHECK_OK(lnv_text_area_undo(f.ui, ta));
+        LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta));
+        LNV_CHECK_OK(lnv_text_area_redo(f.ui, ta));
+        LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta));
+    }
+
+    /* 5. TextField Shift+F10 context menu and continuous horizontal drag auto-scroll timer. */
+    lnv_node_destroy(f.ui, ta);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tf, LNV_PROP_WIDTH, lnv_length_dp(90.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tf, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tf));
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_PROGRAM));
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+
+    ta_push_key_(f.ui, LNV_TE_KEY_F10, LNV_MOD_SHIFT, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+    LNV_CHECK(f.ui->popups.count >= 1u);
+    ta_push_key_(f.ui, LNV_KEY_ESCAPE, 0u, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+    LNV_CHECK(f.ui->popups.count == 0u);
+
+    tb = lnv_ui_get_node_(f.ui, tf)->layout.bounds;
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, tb.x + 10.0f, tb.y + tb.h * 0.5f, 1u, 0.0f, ++ts);
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_MOVE, LNV_BUTTON_LEFT, tb.x + tb.w + 20.0f, tb.y + tb.h * 0.5f, 0u, 0.0f, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+    {
+        LnvSemanticInfo si0 = lnv_semantic_info_init(), si1 = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(tf), &si0));
+        for (i = 0u; i < 8u; ++i) {
+            ts += 60;
+            ta_step_frame_(f.ui, 300.0f, 200.0f, ts);
+        }
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(tf), &si1));
+        LNV_CHECK(si1.text_sel_end > si0.text_sel_end);
+    }
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_LEFT, tb.x + tb.w + 20.0f, tb.y + tb.h * 0.5f, 1u, 0.0f, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -8064,6 +8214,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_e2e_keyboard", test_pro_text_area_e2e_keyboard},
     {"ui.pro.text_area_e2e_mouse", test_pro_text_area_e2e_mouse},
     {"ui.pro.pr335_review_fixes", test_pro_pr335_review_fixes},
+    {"ui.pro.pr335_followups", test_pro_pr335_followups},
     {"ui.pro.combo_box_e2e_keyboard", test_pro_combo_box_e2e_keyboard},
     {"ui.pro.combo_box_e2e_mouse", test_pro_combo_box_e2e_mouse},
     {"ui.pro.toast_e2e_keyboard", test_pro_toast_e2e_keyboard},
