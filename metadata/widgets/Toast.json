@@ -17,7 +17,8 @@
   ],
   "events": [
     { "name": "onClick", "args": null, "routing": "bubble", "doc": "Raised when a toast action or dismiss control is activated." },
-    { "name": "onClose", "args": null, "routing": "direct", "doc": "Raised when a toast item is dismissed or expires." }
+    { "name": "onClose", "args": "LnvToastEventArgs", "routing": "direct", "doc": "Raised when a toast item is dismissed, evicted, or expires (reason: 0=timeout, 1=user, 2=action, 3=api, 4=evicted)." },
+    { "name": "onToastAction", "args": "LnvToastEventArgs", "routing": "bubble", "doc": "Raised when a toast action button is clicked, before the toast closes with reason 2." }
   ],
   "states": ["hover", "disabled"]
 }

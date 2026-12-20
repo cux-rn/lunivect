@@ -1248,6 +1248,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         LnvNode hit;
         ui->last_pointer_pos = pt;
         ui->has_last_pointer_pos = true;
+        ui->popup_dismiss_anchor.id = 0u;
         lnv_uiev_hide_tooltip_(ui);
         if (lnv_uipop_on_pointer_down_(ui, viewport, pt)) {
             break;
@@ -1322,6 +1323,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             (void)lnv_uiev_dispatch_internal_(ui, hit, LNV_UI_EVENT_POINTER_DOWN, LNV_ROUTING_TUNNEL_BUBBLE,
                                               ev->timestamp_ns, true, pt, ev, NULL);
         }
+        ui->popup_dismiss_anchor.id = 0u;
         break;
     }
 

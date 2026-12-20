@@ -583,6 +583,7 @@ struct LnvUi {
 
     /* Same-surface overlay popups (RFC-0011 §10) */
     LnvVec popups;               /* LnvUiPopupEntry_ (open order, bottom -> top) */
+    LnvNode popup_dismiss_anchor;/* anchor of light-dismiss popup closed during current POINTER_DOWN */
 
     /* Built-in hover Tooltip popup state (LNV_PROP_TOOL_TIP, T2-UI-02) */
     LnvNode tooltip_node;        /* lazily created reusable LNV_WIDGET_TOOLTIP */

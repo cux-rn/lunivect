@@ -15552,6 +15552,11 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvToastEventArgs",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvToastDesc",
           "header": "lunivect/ui_pro.h",
           "stability": "experimental"
@@ -18595,6 +18600,12 @@
           "name": "LNV_UI_EVENT_PANEL_CLOSE",
           "header": "lunivect/ui_widgets.h",
           "value": "269u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_TOAST_ACTION",
+          "header": "lunivect/ui_widgets.h",
+          "value": "270u",
           "stability": "stable"
         }
       ]

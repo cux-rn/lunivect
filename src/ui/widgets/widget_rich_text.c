@@ -309,7 +309,7 @@ static uint32_t lnv_wrt_hit_test_link_sub_(const LnvUi *ui, const LnvUiNode_ *n,
     LnvVec2 rel;
     uint32_t i;
     if (st->link_count == 0u || st->plain_len == 0u) return 0u;
-    cr = lnv_w_content_rect_(n, n->layout.bounds);
+    cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
     layout = lnv_wrt_ensure_layout_(ui, n, st, cr.w);
     if (layout == NULL) return 0u;
     rel = lnv_vec2(local_pt.x - cr.x, local_pt.y - cr.y);
@@ -334,7 +334,7 @@ static uint32_t lnv_wrt_hit_test_link_sub_(const LnvUi *ui, const LnvUiNode_ *n,
 static uint32_t lnv_wrt_pos_at_point_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRichTextState_ *st,
                                       LnvVec2 local_pt)
 {
-    LnvRect cr = lnv_w_content_rect_(n, n->layout.bounds);
+    LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
     LnvTextLayout *layout = lnv_wrt_ensure_layout_(ui, n, st, cr.w);
     LnvTextPosition pos;
     if (layout == NULL) return 0u;
@@ -720,7 +720,7 @@ static LnvResult lnv_wrt_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
     if (n == NULL || st == NULL || start_byte > end_byte || end_byte > st->plain_len) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    cr = lnv_w_content_rect_(n, n->layout.bounds);
+    cr = lnv_w_content_rect_(n, lnv_node_window_bounds(self->ui, self->node));
     if (start_byte == end_byte || cr.w <= 0.0f || cr.h <= 0.0f) {
         *out_total = 0u;
         return LNV_OK;
@@ -748,12 +748,14 @@ static LnvResult lnv_wrt_sem_hit_test_(const LnvWidgetSelf *self, uint32_t sub_i
     LnvRect cr;
     LNV_UNUSED(sub_id);
     if (n == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
-    cr = lnv_w_content_rect_(n, n->layout.bounds);
+    LnvRect wb = lnv_node_window_bounds(self->ui, self->node);
+    cr = lnv_w_content_rect_(n, wb);
     if (point_dip.x < cr.x || point_dip.x > cr.x + cr.w ||
         point_dip.y < cr.y || point_dip.y > cr.y + cr.h) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    *out_byte_offset = lnv_wrt_pos_at_point_(self->ui, n, st, point_dip);
+    *out_byte_offset = lnv_wrt_pos_at_point_(self->ui, n, st,
+                                             lnv_vec2(point_dip.x - wb.x, point_dip.y - wb.y));
     return LNV_OK;
 }
 

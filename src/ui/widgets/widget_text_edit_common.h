@@ -12,6 +12,10 @@
 
 #define LNV_TE_BLINK_NS (530LL * LNV_NS_PER_MS)
 #define LNV_TE_COALESCE_NS (1000LL * LNV_NS_PER_MS)
+#define LNV_TE_DRAG_SCROLL_NS (50LL * LNV_NS_PER_MS)
+#define LNV_TE_DRAG_SCROLL_STEP_X 24.0f
+#define LNV_TE_KEY_F10 LNV_KEY_FROM_SCANCODE(67u)
+#define LNV_TE_KEY_MENU LNV_KEY_FROM_SCANCODE(101u)
 
 typedef enum LnvTeEditKind_ {
     LNV_TE_EDIT_OTHER = 0,
@@ -67,6 +71,14 @@ const char *lnv_te_prop_str_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid
 bool lnv_te_is_disabled_(const LnvUiNode_ *n);
 bool lnv_te_reduced_motion_(const LnvUi *ui);
 bool lnv_te_is_primary_mod_(LnvKeyMods mods);
+bool lnv_te_is_mac_platform_(void);
+bool lnv_te_is_word_mod_for_(LnvKeyMods mods, bool is_mac);
+bool lnv_te_is_line_mod_for_(LnvKeyMods mods, bool is_mac);
+bool lnv_te_is_doc_mod_for_(LnvKeyMods mods, bool is_mac);
+bool lnv_te_is_word_mod_(LnvKeyMods mods);
+bool lnv_te_is_line_mod_(LnvKeyMods mods);
+bool lnv_te_is_doc_mod_(LnvKeyMods mods);
+bool lnv_te_is_context_menu_key_(LnvKey key, LnvKeyMods mods);
 
 /* ==== Buffer & UTF-8 Helpers ================================================================= */
 

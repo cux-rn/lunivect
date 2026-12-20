@@ -20,6 +20,7 @@
     "onSubmit",
     "onTabChange",
     "onTabCloseRequested",
+    "onToastAction",
     "onValueCommitted"
   ],
   "x-events": {
@@ -127,6 +128,13 @@
       "routing": "bubble",
       "args": "LnvTabCloseEventArgs",
       "doc": "Raised when the user requests closing a closable tab (close button, middle-click, Delete, Ctrl+W)."
+    },
+    "onToastAction": {
+      "id": 270,
+      "macro": "LNV_UI_EVENT_TOAST_ACTION",
+      "routing": "bubble",
+      "args": "LnvToastEventArgs",
+      "doc": "Raised when a toast action button is clicked, before the toast closes with reason 2."
     },
     "onValueCommitted": {
       "id": 258,

@@ -223,6 +223,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_UI_EVENT_ACTIVE_PANEL_CHANGE 267u
 #define LNV_UI_EVENT_LAYOUT_CHANGE 268u
 #define LNV_UI_EVENT_PANEL_CLOSE 269u
+#define LNV_UI_EVENT_TOAST_ACTION 270u
 
 /* ==== Per-widget registration (linker strips unused widgets) ================================ */
 

@@ -278,6 +278,7 @@ static const LnvlSchemaEvent lnvl_schema_events_[] = {
     { "onSubmit", 257u, 35u, 1u },
     { "onClick", 14u, 36u, 1u },
     { "onClose", 262u, 36u, 0u },
+    { "onToastAction", 270u, 36u, 1u },
     { "onSelectionChange", 261u, 38u, 1u },
     { "onItemActivate", 259u, 38u, 1u },
     { "onScroll", 20u, 38u, 1u },
@@ -425,11 +426,11 @@ static const LnvlSchemaWidget lnvl_schema_widgets_[] = {
     { "Text", 21u, 1, LNVL_CONTENT_NONE, false, false, 152u, 7u, 28u, 0u, 86u, 0u },
     { "TextArea", 33u, 1, LNVL_CONTENT_NONE, false, true, 159u, 10u, 28u, 3u, 86u, 5u },
     { "TextField", 22u, 1, LNVL_CONTENT_NONE, false, true, 169u, 5u, 31u, 2u, 91u, 5u },
-    { "Toast", 35u, 1, LNVL_CONTENT_NONE, false, false, 174u, 5u, 33u, 2u, 96u, 2u },
-    { "Tooltip", 23u, 1, LNVL_CONTENT_SINGLE, false, false, 179u, 1u, 35u, 0u, 98u, 0u },
-    { "TreeView", 39u, 1, LNVL_CONTENT_NONE, false, true, 180u, 5u, 35u, 3u, 98u, 4u },
-    { "VideoView", 32u, 1, LNVL_CONTENT_NONE, false, false, 185u, 8u, 38u, 0u, 102u, 0u },
-    { "Window", 24u, 1, LNVL_CONTENT_SINGLE, false, false, 193u, 1u, 38u, 0u, 102u, 0u },
+    { "Toast", 35u, 1, LNVL_CONTENT_NONE, false, false, 174u, 5u, 33u, 3u, 96u, 2u },
+    { "Tooltip", 23u, 1, LNVL_CONTENT_SINGLE, false, false, 179u, 1u, 36u, 0u, 98u, 0u },
+    { "TreeView", 39u, 1, LNVL_CONTENT_NONE, false, true, 180u, 5u, 36u, 3u, 98u, 4u },
+    { "VideoView", 32u, 1, LNVL_CONTENT_NONE, false, false, 185u, 8u, 39u, 0u, 102u, 0u },
+    { "Window", 24u, 1, LNVL_CONTENT_SINGLE, false, false, 193u, 1u, 39u, 0u, 102u, 0u },
 };
 
 static const LnvlSchemaToken lnvl_schema_tokens_[] = {
@@ -473,13 +474,13 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
 };
 
 static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
-    0x1270D38C6A88B86BULL,
+    0x5FA47C2AD361F94AULL,
     lnvl_schema_widgets_,
     41u,
     lnvl_schema_props_,
     194u,
     lnvl_schema_events_,
-    38u,
+    39u,
     lnvl_schema_states_,
     102u,
     lnvl_schema_tokens_,
