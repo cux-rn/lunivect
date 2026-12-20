@@ -50,6 +50,13 @@ uint32_t render_device_flags(LnvGpuBackend backend)
         /* Metal has no software device (RFC-0006); API validation is enabled via MTL_DEBUG_LAYER=1. */
         return LNV_GPU_DEVICE_DEBUG;
     }
+    if (backend == LNV_GPU_BACKEND_GLES3) {
+#if defined(__linux__) && !defined(__ANDROID__)
+        return env_is("LNV_TEST_GLES3_HARDWARE", "1") ? LNV_GPU_DEVICE_REQUIRE_HARDWARE : LNV_GPU_DEVICE_SOFTWARE;
+#else
+        return 0u;
+#endif
+    }
     return (env_is("LNV_TEST_VK_HARDWARE", "1") ? LNV_GPU_DEVICE_REQUIRE_HARDWARE : LNV_GPU_DEVICE_SOFTWARE) |
            (env_is("LNV_TEST_VK_VALIDATION", "1") ? LNV_GPU_DEVICE_DEBUG : 0u);
 }
@@ -57,6 +64,32 @@ uint32_t render_device_flags(LnvGpuBackend backend)
 bool render_skip(LnvGpuBackend backend)
 {
     static int vulkan_state = -1;   /* -1 unknown, 0 available, 1 skip */
+    static int gles3_state = -1;
+#if defined(_WIN32)
+    if (backend == LNV_GPU_BACKEND_GLES3) {
+        if (gles3_state < 0) {
+            LnvContext *ctx = NULL;
+            LnvContextDesc cd = lnv_context_desc_default();
+            LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+            LnvGpuDevice *dev = NULL;
+            gles3_state = 1;
+            if (lnv_context_create(&cd, &ctx) == LNV_OK) {
+                dd.backend = LNV_GPU_BACKEND_GLES3;
+                dd.flags = render_device_flags(LNV_GPU_BACKEND_GLES3);
+                if (lnv_gpu_device_create(ctx, &dd, &dev) == LNV_OK) {
+                    gles3_state = 0;
+                    lnv_gpu_device_destroy(dev);
+                } else {
+                    printf("  SKIP GLES3 tests (win32 lacks OpenGL 3.3 Core): %s\n", lnv_context_last_error(ctx));
+                }
+                lnv_context_destroy(ctx);
+            }
+        }
+        return gles3_state == 1;
+    }
+#else
+    (void)gles3_state;
+#endif
     if (backend != LNV_GPU_BACKEND_VULKAN || !env_is("LNV_TEST_VK_OPTIONAL", "1")) return false;
     if (vulkan_state < 0) {
         LnvContext *ctx = NULL;

@@ -294,10 +294,12 @@ static void t_frames(LnvGpuBackend backend)
     LnvGpuBufferDesc bd;
     LnvGpuBuffer rb = {0};
     uint32_t frame, bad = 0;
+    bool use_bgra;
     LNV_REQUIRE(render_fx_init(&f, backend));
+    use_bgra = (lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_BGRA8_UNORM) & LNV_GPU_FORMAT_FEATURE_RENDER_TARGET) != 0u;
     memset(&td, 0, sizeof(td));
     td.size = (uint32_t)sizeof(td);
-    td.format = LNV_GPU_FORMAT_BGRA8_UNORM;
+    td.format = use_bgra ? LNV_GPU_FORMAT_BGRA8_UNORM : LNV_GPU_FORMAT_RGBA8_UNORM;
     td.width = 16;
     td.height = 16;
     td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
@@ -332,7 +334,7 @@ static void t_frames(LnvGpuBackend backend)
             unsigned char texel[4];
             LNV_REQUIRE(lnv_gpu_wait_idle(f.dev) == LNV_OK);
             LNV_REQUIRE(lnv_gpu_buffer_read(f.dev, rb, 256u * 7u + 4u * 9u, texel, 4) == LNV_OK);
-            if (texel[2] != (unsigned char)(frame % 256u) || texel[3] != 255) bad++;   /* BGRA */
+            if (texel[use_bgra ? 2 : 0] != (unsigned char)(frame % 256u) || texel[3] != 255) bad++;
         }
     }
     LNV_CHECK_EQ_U64(bad, 0);
@@ -655,11 +657,11 @@ static void t_timing(LnvGpuBackend backend)
     LNV_REQUIRE(lnv_gpu_device_caps(f.dev, &caps) == LNV_OK);
     if (!caps.timestamp_queries) {
         const char *opt = getenv("LNV_TEST_TIMESTAMPS_OPTIONAL");
-        /* Per RFC-0005: verify LNV_ERR_UNSUPPORTED on devices without timestamp queries, then
-         * fail unless LNV_TEST_TIMESTAMPS_OPTIONAL=1 explicitly allows skipping. */
+        /* Per RFC-0005 / ADR-0020 §5: verify LNV_ERR_UNSUPPORTED on devices without timestamp queries.
+         * GLES 3.0 core has no timestamp queries by design; other backends require LNV_TEST_TIMESTAMPS_OPTIONAL=1. */
         LNV_CHECK_EQ_INT(lnv_gpu_set_timing(f.dev, true), LNV_ERR_UNSUPPORTED);
-        if (opt != NULL && strcmp(opt, "1") == 0) {
-            printf("  SKIP gpu.%s.timing (RFC-0005, LNV_TEST_TIMESTAMPS_OPTIONAL=1): timestamp_queries is false\n",
+        if (backend == LNV_GPU_BACKEND_GLES3 || (opt != NULL && strcmp(opt, "1") == 0)) {
+            printf("  SKIP gpu.%s.timing (RFC-0005): timestamp_queries is false\n",
                    lnv_gpu_backend_name(backend));
         } else {
             lnv_test_failf(__FILE__, __LINE__,
@@ -773,13 +775,20 @@ static void t_shader_format_pruning(LnvGpuBackend backend)
     else if (backend == LNV_GPU_BACKEND_D3D12) active = LNV_GPU_SHADER_DXIL;
     else if (backend == LNV_GPU_BACKEND_VULKAN) active = LNV_GPU_SHADER_SPIRV;
     else if (backend == LNV_GPU_BACKEND_METAL) active = LNV_GPU_SHADER_MSL;
+    else if (backend == LNV_GPU_BACKEND_GLES3) {
+#if defined(LNV_GPU_HAS_GLES3_ES)
+        active = LNV_GPU_SHADER_GLSL_ES3;
+#elif defined(LNV_GPU_HAS_GLES3_330)
+        active = LNV_GPU_SHADER_GLSL_330;
+#endif
+    }
     LNV_REQUIRE(active != LNV_GPU_SHADER_NONE);
 
     memset(&d, 0, sizeof(d));
     LNV_CHECK(lnv_shader_basic_vs_main(active, &d));
     LNV_CHECK(d.code != NULL && d.code_size > 0u);
 
-#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_D3D12) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL)
+#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_D3D12) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL) || defined(LNV_GPU_HAS_GLES3)
 #  if !defined(LNV_GPU_HAS_D3D11)
     LNV_CHECK(!lnv_shader_basic_vs_main(LNV_GPU_SHADER_DXBC, &d));
     LNV_CHECK(d.code == NULL && d.code_size == 0u);
@@ -794,6 +803,14 @@ static void t_shader_format_pruning(LnvGpuBackend backend)
 #  endif
 #  if !defined(LNV_GPU_HAS_METAL)
     LNV_CHECK(!lnv_shader_basic_vs_main(LNV_GPU_SHADER_MSL, &d));
+    LNV_CHECK(d.code == NULL && d.code_size == 0u);
+#  endif
+#  if !defined(LNV_GPU_HAS_GLES3_ES)
+    LNV_CHECK(!lnv_shader_basic_vs_main(LNV_GPU_SHADER_GLSL_ES3, &d));
+    LNV_CHECK(d.code == NULL && d.code_size == 0u);
+#  endif
+#  if !defined(LNV_GPU_HAS_GLES3_330)
+    LNV_CHECK(!lnv_shader_basic_vs_main(LNV_GPU_SHADER_GLSL_330, &d));
     LNV_CHECK(d.code == NULL && d.code_size == 0u);
 #  endif
 #endif
@@ -1505,6 +1522,17 @@ static void t_compute_and_indirect(LnvGpuBackend backend)
     LNV_REQUIRE(render_fx_init(&f, backend));
     caps = lnv_gpu_caps_init();
     LNV_REQUIRE(lnv_gpu_device_caps(f.dev, &caps) == LNV_OK);
+    if (backend == LNV_GPU_BACKEND_GLES3) {
+        /* ADR-0020 §5: GLES 3.0 / GL 3.3 Core honestly reports 0 for compute/storage/indirect. */
+        LNV_CHECK((caps.features & LNV_GPU_FEATURE_COMPUTE) == 0u);
+        LNV_CHECK((caps.features & LNV_GPU_FEATURE_STORAGE_BUFFERS) == 0u);
+        LNV_CHECK((caps.features & LNV_GPU_FEATURE_STORAGE_TEXTURES) == 0u);
+        LNV_CHECK((caps.features & LNV_GPU_FEATURE_INDIRECT_DRAW) == 0u);
+        LNV_CHECK((caps.features & LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS) == 0u);
+        LNV_CHECK((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_RGBA8_UNORM) & LNV_GPU_FORMAT_FEATURE_STORAGE) == 0u);
+        render_fx_destroy(&f, __LINE__);
+        return;
+    }
     LNV_CHECK((caps.features & LNV_GPU_FEATURE_COMPUTE) != 0u);
     LNV_CHECK((caps.features & LNV_GPU_FEATURE_STORAGE_BUFFERS) != 0u);
     LNV_CHECK((caps.features & LNV_GPU_FEATURE_STORAGE_TEXTURES) != 0u);
@@ -2066,6 +2094,18 @@ RENDER_TESTS(VULKAN_WRAP)
 #  define VULKAN_ENTRY(name) {"gpu.vulkan." #name, vulkan_##name},
 LNV_TEST_SUITE(gpu_render_vulkan) = {RENDER_TESTS(VULKAN_ENTRY)};
 LNV_TEST_SUITE_COUNT(gpu_render_vulkan);
+#endif
+
+#if defined(LNV_TEST_GLES3)
+#  define GLES3_WRAP(name)                                              \
+    static void gles3_##name(void)                                      \
+    {                                                                   \
+        if (!render_skip(LNV_GPU_BACKEND_GLES3)) t_##name(LNV_GPU_BACKEND_GLES3); \
+    }
+RENDER_TESTS(GLES3_WRAP)
+#  define GLES3_ENTRY(name) {"gpu.gles3." #name, gles3_##name},
+LNV_TEST_SUITE(gpu_render_gles3) = {RENDER_TESTS(GLES3_ENTRY)};
+LNV_TEST_SUITE_COUNT(gpu_render_gles3);
 #endif
 
 #if defined(LNV_TEST_METAL)

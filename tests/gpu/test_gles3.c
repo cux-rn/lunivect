@@ -6,10 +6,21 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
+#include "shaders/generated/basic.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(LNV_PLATFORM_WINDOWS)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#elif defined(LNV_PLATFORM_ANDROID) || defined(LNV_PLATFORM_LINUX)
+#  include <dlfcn.h>
+#  include <unistd.h>
+#endif
 
 /* ==== Mock GL context for deterministic loader & version/limit rejection tests ================= */
 
@@ -765,7 +776,7 @@ static void test_gles3_software_flag_and_min_readback_bounds(void)
      *    and larger sentinel-filled buffer ensuring padding/trailing bytes remain untouched 0xA5. */
     {
         const uint32_t W = 8u, H = 3u, PITCH = 256u;
-        const size_t min_sz = (size_t)PITCH * (size_t)(H - 1u) + (size_t)W; /* 520 bytes (multiple of 4, < 768) */
+        const size_t min_sz = (size_t)PITCH * (size_t)(H - 1u) + (size_t)W;
         const size_t big_sz = (size_t)PITCH * (size_t)H + 64u;
         LnvGpuTextureDesc td;
         LnvGpuBufferDesc bd;
@@ -809,7 +820,7 @@ static void test_gles3_software_flag_and_min_readback_bounds(void)
         memset(&ca, 0, sizeof(ca));
         ca.texture = tex;
         ca.load = LNV_GPU_LOAD_CLEAR;
-        ca.clear[0] = 0.5f; /* ~128 */
+        ca.clear[0] = 0.5f;
         rp = lnv_gpu_render_pass_desc_default();
         rp.color = &ca;
         rp.color_count = 1u;
@@ -886,10 +897,10 @@ static void test_gles3_software_flag_and_min_readback_bounds(void)
         memset(&ca, 0, sizeof(ca));
         ca.texture = tex;
         ca.load = LNV_GPU_LOAD_CLEAR;
-        ca.clear[0] = 1.0f;   /* 0x3C00 */
-        ca.clear[1] = 0.5f;   /* 0x3800 */
-        ca.clear[2] = 0.0f;   /* 0x0000 */
-        ca.clear[3] = 2.0f;   /* 0x4000 */
+        ca.clear[0] = 1.0f;
+        ca.clear[1] = 0.5f;
+        ca.clear[2] = 0.0f;
+        ca.clear[3] = 2.0f;
         rp = lnv_gpu_render_pass_desc_default();
         rp.color = &ca;
         rp.color_count = 1u;
@@ -913,6 +924,207 @@ static void test_gles3_software_flag_and_min_readback_bounds(void)
         lnv_gpu_texture_destroy(dev, tex);
     }
 
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_gles3_first_instance_base_vertex_and_recovery(void)
+{
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvGpuCaps caps;
+    LnvGpuShaderDesc sd;
+    LnvGpuShader vs = {0}, fs = {0};
+    LnvGpuPipelineDesc pd;
+    LnvGpuColorTarget ct;
+    LnvGpuPipeline pipe = {0};
+    LnvGpuTextureDesc td;
+    LnvGpuTexture arr = {0}, rt = {0};
+    LnvGpuSamplerDesc smpd;
+    LnvGpuSampler smp = {0};
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer vb = {0}, ib = {0}, inst_b = {0}, rb = {0};
+    typedef struct G3Vtx_ { float x, y, u, v; } G3Vtx_;
+    typedef struct G3Inst_ { float ox, oy, sx, sy, layer; } G3Inst_;
+    /* First 4 vertices are dummy offscreen, next 4 vertices (base_vertex = 4) form a full-quad. */
+    static const G3Vtx_ k_verts[8] = {
+        {-2.0f, -2.0f, 0, 0}, {-2.0f, -2.0f, 0, 0}, {-2.0f, -2.0f, 0, 0}, {-2.0f, -2.0f, 0, 0},
+        {-1.0f,  1.0f, 0, 0}, { 1.0f,  1.0f, 1, 0}, { 1.0f, -1.0f, 1, 1}, {-1.0f, -1.0f, 0, 1},
+    };
+    static const uint16_t k_idx[6] = {0, 1, 2, 0, 2, 3};
+    static const G3Inst_ k_inst[3] = {
+        {-0.5f,  0.0f, 0.5f, 1.0f, 0.0f}, /* instance 0: red */
+        {-0.5f,  0.0f, 0.5f, 1.0f, 1.0f}, /* instance 1 (first_instance=1): green on left half */
+        { 0.5f,  0.0f, 0.5f, 1.0f, 2.0f}, /* instance 2 (first_instance=2): blue on right half */
+    };
+    static const unsigned char k_l0[4] = {255, 0, 0, 255};
+    static const unsigned char k_l1[4] = {0, 255, 0, 255};
+    static const unsigned char k_l2[4] = {0, 0, 255, 255};
+    LnvGpuTextureData init[3];
+    static const LnvGpuVertexBufferLayout k_vbl[2] = {
+        {sizeof(G3Vtx_), LNV_GPU_STEP_VERTEX},
+        {sizeof(G3Inst_), LNV_GPU_STEP_INSTANCE},
+    };
+    static const LnvGpuVertexAttribute k_va[4] = {
+        {0u, LNV_GPU_VERTEX_FLOAT2, 0u, 0u},
+        {1u, LNV_GPU_VERTEX_FLOAT2, 8u, 0u},
+        {2u, LNV_GPU_VERTEX_FLOAT4, 0u, 1u},
+        {3u, LNV_GPU_VERTEX_FLOAT, 16u, 1u},
+    };
+    int round;
+
+    if (!gles3_open_device_(&ctx, &dev)) return;
+    caps = lnv_gpu_caps_init();
+    LNV_REQUIRE(lnv_gpu_device_caps(dev, &caps) == LNV_OK);
+
+    LNV_REQUIRE(lnv_shader_basic_vs_array(caps.shader_format, &sd));
+    LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &vs) == LNV_OK);
+    LNV_REQUIRE(lnv_shader_basic_ps_tex_array(caps.shader_format, &sd));
+    LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &fs) == LNV_OK);
+
+    memset(&ct, 0, sizeof(ct));
+    ct.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.vertex_shader = vs;
+    pd.fragment_shader = fs;
+    pd.vertex_buffers = k_vbl;
+    pd.vertex_buffer_count = 2u;
+    pd.attributes = k_va;
+    pd.attribute_count = 4u;
+    pd.color_targets = &ct;
+    pd.color_target_count = 1u;
+    LNV_REQUIRE(lnv_gpu_pipeline_create(dev, &pd, &pipe) == LNV_OK);
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 1u;
+    td.height = 1u;
+    td.array_layers = 3u;
+    td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+    memset(init, 0, sizeof(init));
+    init[0].data = k_l0; init[0].row_pitch = 4u;
+    init[1].data = k_l1; init[1].row_pitch = 4u;
+    init[2].data = k_l2; init[2].row_pitch = 4u;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, init, &arr) == LNV_OK);
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 16u;
+    td.height = 16u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &rt) == LNV_OK);
+
+    memset(&smpd, 0, sizeof(smpd));
+    smpd.size = (uint32_t)sizeof(smpd);
+    LNV_REQUIRE(lnv_gpu_sampler_create(dev, &smpd, &smp) == LNV_OK);
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = sizeof(k_verts);
+    bd.usage = LNV_GPU_BUFFER_VERTEX | LNV_GPU_BUFFER_COPY_DST;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, k_verts, &vb) == LNV_OK);
+    bd.byte_size = sizeof(k_idx);
+    bd.usage = LNV_GPU_BUFFER_INDEX | LNV_GPU_BUFFER_COPY_DST;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, k_idx, &ib) == LNV_OK);
+    bd.byte_size = sizeof(k_inst);
+    bd.usage = LNV_GPU_BUFFER_VERTEX | LNV_GPU_BUFFER_COPY_DST;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, k_inst, &inst_b) == LNV_OK);
+    bd.byte_size = 256u * 16u;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+
+    /* Round 0: direct draw_indexed with base_vertex=4 & first_instance=1/2.
+     * Round 1: repeat after simulated device loss + recover (re-uploading data per RFC-0001). */
+    for (round = 0; round < 2; ++round) {
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment ca;
+        LnvGpuRenderPassDesc rp;
+        LnvGpuBindGroupEntry bge[2];
+        LnvGpuBindGroupDesc bgd;
+        LnvGpuTextureRegion reg;
+        unsigned char px[256u * 16u];
+
+        if (round == 1) {
+            LNV_REQUIRE(lnv_gpu_device_simulate_loss(dev) == LNV_OK);
+            LNV_REQUIRE(lnv_gpu_device_recover(dev) == LNV_OK);
+            LNV_CHECK_EQ_U64(lnv_gpu_device_generation(dev), 1u);
+        }
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        if (round == 1) {
+            uint32_t ly;
+            LNV_REQUIRE(lnv_gpu_buffer_update(dev, vb, 0u, k_verts, sizeof(k_verts)) == LNV_OK);
+            LNV_REQUIRE(lnv_gpu_buffer_update(dev, ib, 0u, k_idx, sizeof(k_idx)) == LNV_OK);
+            LNV_REQUIRE(lnv_gpu_buffer_update(dev, inst_b, 0u, k_inst, sizeof(k_inst)) == LNV_OK);
+            for (ly = 0u; ly < 3u; ++ly) {
+                memset(&reg, 0, sizeof(reg));
+                reg.layer = ly;
+                reg.width = 1u;
+                reg.height = 1u;
+                LNV_REQUIRE(lnv_gpu_texture_update(dev, arr, &reg, init[ly].data, 4u) == LNV_OK);
+            }
+        }
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+        memset(&ca, 0, sizeof(ca));
+        ca.texture = rt;
+        ca.load = LNV_GPU_LOAD_CLEAR;
+        ca.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
+        rp.color = &ca;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_set_pipeline(cmd, pipe);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb, 0u);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 1u, inst_b, 0u);
+        lnv_gpu_cmd_set_index_buffer(cmd, ib, 0u, LNV_GPU_INDEX_U16);
+        memset(bge, 0, sizeof(bge));
+        bge[0].binding = 1u;
+        bge[0].sampler = smp;
+        bge[1].binding = 2u;
+        bge[1].texture = arr;
+        bgd.entries = bge;
+        bgd.entry_count = 2u;
+        lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
+        /* Draw instance 1 (green, left) and instance 2 (blue, right) using base_vertex = 4. */
+        lnv_gpu_cmd_draw_indexed(cmd, 6u, 1u, 0u, 4, 1u);
+        lnv_gpu_cmd_draw_indexed(cmd, 6u, 1u, 0u, 4, 2u);
+        lnv_gpu_cmd_end_render_pass(cmd);
+
+        memset(&reg, 0, sizeof(reg));
+        reg.width = 16u;
+        reg.height = 16u;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, 256u);
+        LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+        LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb, 0u, px, sizeof(px)) == LNV_OK);
+        /* Left half (x=4, y=8): green from instance 1 */
+        LNV_CHECK_EQ_INT((int)px[8u * 256u + 4u * 4u + 0u], 0);
+        LNV_CHECK_EQ_INT((int)px[8u * 256u + 4u * 4u + 1u], 255);
+        LNV_CHECK_EQ_INT((int)px[8u * 256u + 4u * 4u + 2u], 0);
+        /* Right half (x=12, y=8): blue from instance 2 */
+        LNV_CHECK_EQ_INT((int)px[8u * 256u + 12u * 4u + 0u], 0);
+        LNV_CHECK_EQ_INT((int)px[8u * 256u + 12u * 4u + 1u], 0);
+        LNV_CHECK_EQ_INT((int)px[8u * 256u + 12u * 4u + 2u], 255);
+    }
+
+    lnv_gpu_buffer_destroy(dev, rb);
+    lnv_gpu_buffer_destroy(dev, inst_b);
+    lnv_gpu_buffer_destroy(dev, ib);
+    lnv_gpu_buffer_destroy(dev, vb);
+    lnv_gpu_sampler_destroy(dev, smp);
+    lnv_gpu_texture_destroy(dev, rt);
+    lnv_gpu_texture_destroy(dev, arr);
+    lnv_gpu_pipeline_destroy(dev, pipe);
+    lnv_gpu_shader_destroy(dev, fs);
+    lnv_gpu_shader_destroy(dev, vs);
     lnv_gpu_device_destroy(dev);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
     lnv_context_destroy(ctx);
@@ -946,6 +1158,954 @@ static void test_gles3_glx_context_under_x11(void)
 }
 #endif
 
+/* ==== Real 3-platform swapchain pixel-verification tests (PR #327 review #1–#8) =============== */
+
+typedef struct G3ScVtx_ {
+    float x, y, z;
+    float r, g, b, a;
+} G3ScVtx_;
+
+static void g3sc_make_quad_(G3ScVtx_ out[6], float x0, float y0, float x1, float y1, float z,
+                            float r, float g, float b, float a)
+{
+    /* CCW in NDC: (x0,y1) top-left, (x1,y1) top-right, (x1,y0) bottom-right, (x0,y0) bottom-left */
+    G3ScVtx_ tl = {x0, y1, z, r, g, b, a};
+    G3ScVtx_ tr = {x1, y1, z, r, g, b, a};
+    G3ScVtx_ br = {x1, y0, z, r, g, b, a};
+    G3ScVtx_ bl = {x0, y0, z, r, g, b, a};
+    out[0] = tl; out[1] = bl; out[2] = br;
+    out[3] = tl; out[4] = br; out[5] = tr;
+}
+
+static bool g3sc_px_near_(const unsigned char *img, uint32_t w, uint32_t h, uint32_t x, uint32_t y,
+                          int er, int eg, int eb, int tol)
+{
+    const unsigned char *p;
+    int dr, dg, db;
+    if (img == NULL || x >= w || y >= h) return false;
+    p = img + ((size_t)y * (size_t)w + (size_t)x) * 4u;
+    dr = (int)p[0] - er; if (dr < 0) dr = -dr;
+    dg = (int)p[1] - eg; if (dg < 0) dg = -dg;
+    db = (int)p[2] - eb; if (db < 0) db = -db;
+    if (dr > tol || dg > tol || db > tol) {
+        printf("  SWAPCHAIN PIXEL MISMATCH at (%u,%u) in %ux%u: got=(%u,%u,%u,%u) expect=(%d,%d,%d) tol=%d\n",
+               x, y, w, h, p[0], p[1], p[2], p[3], er, eg, eb, tol);
+        return false;
+    }
+    return true;
+}
+
+#if defined(LNV_PLATFORM_WINDOWS)
+typedef struct G3TestWin_ {
+    HWND hwnd;
+    uint32_t w;
+    uint32_t h;
+} G3TestWin_;
+
+static bool g3tw_create_(G3TestWin_ *tw, uint32_t w, uint32_t h)
+{
+    memset(tw, 0, sizeof(*tw));
+    tw->hwnd = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, (int)w, (int)h,
+                               NULL, NULL, GetModuleHandleW(NULL), NULL);
+    if (tw->hwnd == NULL) return false;
+    tw->w = w;
+    tw->h = h;
+    return true;
+}
+
+static void g3tw_destroy_(G3TestWin_ *tw)
+{
+    if (tw->hwnd != NULL) { DestroyWindow(tw->hwnd); tw->hwnd = NULL; }
+}
+
+static bool g3tw_resize_(G3TestWin_ *tw, uint32_t w, uint32_t h)
+{
+    if (!SetWindowPos(tw->hwnd, NULL, 0, 0, (int)w, (int)h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)) return false;
+    tw->w = w;
+    tw->h = h;
+    return true;
+}
+
+static LnvNativeSurface g3tw_surface_(const G3TestWin_ *tw)
+{
+    LnvNativeSurface s;
+    memset(&s, 0, sizeof(s));
+    s.kind = LNV_NATIVE_SURFACE_WIN32;
+    s.window = tw->hwnd;
+    return s;
+}
+
+/* Read back the presented GL_FRONT buffer of the hidden Win32 HWND (converted to top-down RGBA). */
+static bool g3tw_read_presented_(const G3TestWin_ *tw, unsigned char *out_rgba)
+{
+    typedef HGLRC (WINAPI *PfnWglGetCurCtx)(void);
+    typedef HDC (WINAPI *PfnWglGetCurDC)(void);
+    typedef BOOL (WINAPI *PfnWglMakeCur)(HDC, HGLRC);
+    typedef void (WINAPI *PfnGlReadBuf)(LnvGLenum);
+    typedef void (WINAPI *PfnGlPixelStorei)(LnvGLenum, LnvGLint);
+    typedef void (WINAPI *PfnGlReadPx)(LnvGLint, LnvGLint, LnvGLsizei, LnvGLsizei, LnvGLenum, LnvGLenum, void *);
+    HMODULE gl_dll = GetModuleHandleW(L"opengl32.dll");
+    PfnWglGetCurCtx p_get_ctx = NULL;
+    PfnWglGetCurDC p_get_dc = NULL;
+    PfnWglMakeCur p_make_cur = NULL;
+    PfnGlReadBuf p_read_buf = NULL;
+    PfnGlPixelStorei p_ps = NULL;
+    PfnGlReadPx p_read_px = NULL;
+    HGLRC cur_ctx;
+    HDC prev_dc, win_dc;
+    unsigned char *raw;
+    size_t row_bytes = (size_t)tw->w * 4u;
+    uint32_t y;
+    FARPROC fp;
+
+    if (gl_dll == NULL || tw->hwnd == NULL || out_rgba == NULL) return false;
+    fp = GetProcAddress(gl_dll, "wglGetCurrentContext"); memcpy(&p_get_ctx, &fp, sizeof(fp));
+    fp = GetProcAddress(gl_dll, "wglGetCurrentDC"); memcpy(&p_get_dc, &fp, sizeof(fp));
+    fp = GetProcAddress(gl_dll, "wglMakeCurrent"); memcpy(&p_make_cur, &fp, sizeof(fp));
+    fp = GetProcAddress(gl_dll, "glReadBuffer"); memcpy(&p_read_buf, &fp, sizeof(fp));
+    fp = GetProcAddress(gl_dll, "glPixelStorei"); memcpy(&p_ps, &fp, sizeof(fp));
+    fp = GetProcAddress(gl_dll, "glReadPixels"); memcpy(&p_read_px, &fp, sizeof(fp));
+    if (!p_get_ctx || !p_get_dc || !p_make_cur || !p_read_buf || !p_ps || !p_read_px) return false;
+
+    cur_ctx = p_get_ctx();
+    prev_dc = p_get_dc();
+    if (cur_ctx == NULL) return false;
+    win_dc = GetDC(tw->hwnd);
+    if (win_dc == NULL) return false;
+    if (!p_make_cur(win_dc, cur_ctx)) { ReleaseDC(tw->hwnd, win_dc); return false; }
+
+    raw = (unsigned char *)malloc(row_bytes * (size_t)tw->h);
+    if (raw == NULL) {
+        p_make_cur(prev_dc, cur_ctx);
+        ReleaseDC(tw->hwnd, win_dc);
+        return false;
+    }
+    p_read_buf(0x0404u /* GL_FRONT */);
+    p_ps(LNV_GL_PACK_ALIGNMENT, 1);
+    p_read_px(0, 0, (LnvGLsizei)tw->w, (LnvGLsizei)tw->h, LNV_GL_RGBA, LNV_GL_UNSIGNED_BYTE, raw);
+    p_read_buf(0x0405u /* GL_BACK */);
+    p_make_cur(prev_dc, cur_ctx);
+    ReleaseDC(tw->hwnd, win_dc);
+
+    /* GL window FBO 0 has row 0 at bottom and row h-1 at top -> flip to top-down out_rgba. */
+    for (y = 0u; y < tw->h; ++y) {
+        memcpy(out_rgba + (size_t)y * row_bytes, raw + (size_t)(tw->h - 1u - y) * row_bytes, row_bytes);
+    }
+    free(raw);
+    return true;
+}
+
+#elif defined(LNV_PLATFORM_ANDROID)
+typedef void G3AImageReader_;
+typedef void G3AImage_;
+typedef int32_t (*PfnAImgReaderNew)(int32_t w, int32_t h, int32_t fmt, int32_t max_imgs, G3AImageReader_ **out);
+typedef void (*PfnAImgReaderDel)(G3AImageReader_ *r);
+typedef int32_t (*PfnAImgReaderGetWin)(G3AImageReader_ *r, void **out_win);
+typedef int32_t (*PfnAImgReaderAcq)(G3AImageReader_ *r, G3AImage_ **out_img);
+typedef void (*PfnAImgDel)(G3AImage_ *img);
+typedef int32_t (*PfnAImgGetPlaneData)(const G3AImage_ *img, int plane, uint8_t **data, int *len);
+typedef int32_t (*PfnAImgGetPlaneRowStride)(const G3AImage_ *img, int plane, int32_t *stride);
+typedef int32_t (*PfnAImgGetPlanePxStride)(const G3AImage_ *img, int plane, int32_t *stride);
+
+typedef struct G3TestWin_ {
+    void *lib_media;
+    G3AImageReader_ *reader;
+    void *anwin;
+    uint32_t w;
+    uint32_t h;
+    PfnAImgReaderDel p_del;
+    PfnAImgReaderAcq p_acq;
+    PfnAImgDel p_img_del;
+    PfnAImgGetPlaneData p_data;
+    PfnAImgGetPlaneRowStride p_rstride;
+    PfnAImgGetPlanePxStride p_pstride;
+} G3TestWin_;
+
+static bool g3tw_create_(G3TestWin_ *tw, uint32_t w, uint32_t h)
+{
+    PfnAImgReaderNew p_new = NULL;
+    PfnAImgReaderGetWin p_get_win = NULL;
+    void *s;
+    memset(tw, 0, sizeof(*tw));
+    tw->lib_media = dlopen("libmediandk.so", RTLD_NOW | RTLD_LOCAL);
+    if (tw->lib_media == NULL) return false;
+    s = dlsym(tw->lib_media, "AImageReader_new"); memcpy(&p_new, &s, sizeof(s));
+    s = dlsym(tw->lib_media, "AImageReader_delete"); memcpy(&tw->p_del, &s, sizeof(s));
+    s = dlsym(tw->lib_media, "AImageReader_getWindow"); memcpy(&p_get_win, &s, sizeof(s));
+    s = dlsym(tw->lib_media, "AImageReader_acquireLatestImage"); memcpy(&tw->p_acq, &s, sizeof(s));
+    s = dlsym(tw->lib_media, "AImage_delete"); memcpy(&tw->p_img_del, &s, sizeof(s));
+    s = dlsym(tw->lib_media, "AImage_getPlaneData"); memcpy(&tw->p_data, &s, sizeof(s));
+    s = dlsym(tw->lib_media, "AImage_getPlaneRowStride"); memcpy(&tw->p_rstride, &s, sizeof(s));
+    s = dlsym(tw->lib_media, "AImage_getPlanePixelStride"); memcpy(&tw->p_pstride, &s, sizeof(s));
+    if (!p_new || !tw->p_del || !p_get_win || !tw->p_acq || !tw->p_img_del || !tw->p_data || !tw->p_rstride || !tw->p_pstride) {
+        dlclose(tw->lib_media);
+        tw->lib_media = NULL;
+        return false;
+    }
+    /* AIMAGE_FORMAT_RGBA_8888 = 1 */
+    if (p_new((int32_t)w, (int32_t)h, 1, 4, &tw->reader) != 0 || tw->reader == NULL) {
+        dlclose(tw->lib_media);
+        tw->lib_media = NULL;
+        return false;
+    }
+    if (p_get_win(tw->reader, &tw->anwin) != 0 || tw->anwin == NULL) {
+        tw->p_del(tw->reader);
+        dlclose(tw->lib_media);
+        memset(tw, 0, sizeof(*tw));
+        return false;
+    }
+    tw->w = w;
+    tw->h = h;
+    return true;
+}
+
+static void g3tw_destroy_(G3TestWin_ *tw)
+{
+    if (tw->reader != NULL && tw->p_del != NULL) { tw->p_del(tw->reader); tw->reader = NULL; }
+    if (tw->lib_media != NULL) { dlclose(tw->lib_media); tw->lib_media = NULL; }
+    tw->anwin = NULL;
+}
+
+static LnvNativeSurface g3tw_surface_(const G3TestWin_ *tw)
+{
+    LnvNativeSurface s;
+    memset(&s, 0, sizeof(s));
+    s.kind = LNV_NATIVE_SURFACE_ANDROID;
+    s.window = tw->anwin;
+    return s;
+}
+
+static bool g3tw_read_presented_(const G3TestWin_ *tw, unsigned char *out_rgba)
+{
+    G3AImage_ *img = NULL;
+    uint8_t *data = NULL;
+    int len = 0;
+    int32_t rstride = 0, pstride = 0;
+    int tries;
+    uint32_t y, x;
+    for (tries = 0; tries < 60; ++tries) {
+        if (tw->p_acq(tw->reader, &img) == 0 && img != NULL) break;
+        usleep(5000);
+    }
+    if (img == NULL) return false;
+    if (tw->p_data(img, 0, &data, &len) != 0 || data == NULL ||
+        tw->p_rstride(img, 0, &rstride) != 0 || tw->p_pstride(img, 0, &pstride) != 0 ||
+        rstride <= 0 || pstride < 4) {
+        tw->p_img_del(img);
+        return false;
+    }
+    for (y = 0u; y < tw->h; ++y) {
+        const uint8_t *src_row = data + (size_t)y * (size_t)rstride;
+        unsigned char *dst_row = out_rgba + (size_t)y * (size_t)tw->w * 4u;
+        for (x = 0u; x < tw->w; ++x) {
+            const uint8_t *sp = src_row + (size_t)x * (size_t)pstride;
+            dst_row[x * 4u + 0u] = sp[0];
+            dst_row[x * 4u + 1u] = sp[1];
+            dst_row[x * 4u + 2u] = sp[2];
+            dst_row[x * 4u + 3u] = sp[3];
+        }
+    }
+    tw->p_img_del(img);
+    return true;
+}
+
+#elif defined(LNV_PLATFORM_LINUX)
+typedef struct G3XImageFuncs_ {
+    void *create_image;
+    int (*destroy_image)(void *);
+    unsigned long (*get_pixel)(void *, int, int);
+} G3XImageFuncs_;
+
+typedef struct G3XImage_ {
+    int width, height;
+    int xoffset;
+    int format;
+    char *data;
+    int byte_order;
+    int bitmap_unit;
+    int bitmap_bit_order;
+    int bitmap_pad;
+    int depth;
+    int bytes_per_line;
+    int bits_per_pixel;
+    unsigned long red_mask;
+    unsigned long green_mask;
+    unsigned long blue_mask;
+    void *obdata;
+    G3XImageFuncs_ f;
+} G3XImage_;
+
+typedef void *(*PfnTestXOpenDisplay)(const char *);
+typedef int (*PfnTestXCloseDisplay)(void *);
+typedef int (*PfnTestXDefaultScreen)(void *);
+typedef unsigned long (*PfnTestXRootWindow)(void *, int);
+typedef unsigned long (*PfnTestXCreateSimpleWindow)(void *, unsigned long, int, int, unsigned int, unsigned int,
+                                                    unsigned int, unsigned long, unsigned long);
+typedef int (*PfnTestXDestroyWindow)(void *, unsigned long);
+typedef int (*PfnTestXMapWindow)(void *, unsigned long);
+typedef int (*PfnTestXResizeWindow)(void *, unsigned long, unsigned int, unsigned int);
+typedef int (*PfnTestXSync)(void *, int);
+typedef G3XImage_ *(*PfnTestXGetImage)(void *, unsigned long, int, int, unsigned int, unsigned int, unsigned long, int);
+
+typedef struct G3TestWin_ {
+    void *lib_x11;
+    void *dpy;
+    unsigned long win;
+    uint32_t w;
+    uint32_t h;
+    PfnTestXCloseDisplay p_close;
+    PfnTestXDestroyWindow p_destroy;
+    PfnTestXResizeWindow p_resize;
+    PfnTestXSync p_sync;
+    PfnTestXGetImage p_get_img;
+} G3TestWin_;
+
+static unsigned char g3x_extract_chan_(unsigned long px, unsigned long mask)
+{
+    unsigned shift = 0u;
+    if (mask == 0ul) return 0u;
+    while (((mask >> shift) & 1ul) == 0ul && shift < 32u) shift++;
+    return (unsigned char)((px & mask) >> shift);
+}
+
+static bool g3tw_create_(G3TestWin_ *tw, uint32_t w, uint32_t h)
+{
+    const char *env_dpy = getenv("DISPLAY");
+    PfnTestXOpenDisplay p_open = NULL;
+    PfnTestXDefaultScreen p_scr = NULL;
+    PfnTestXRootWindow p_root = NULL;
+    PfnTestXCreateSimpleWindow p_cwin = NULL;
+    PfnTestXMapWindow p_map = NULL;
+    void *s;
+    memset(tw, 0, sizeof(*tw));
+    if (env_dpy == NULL || env_dpy[0] == '\0') return false;
+    tw->lib_x11 = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
+    if (tw->lib_x11 == NULL) return false;
+    s = dlsym(tw->lib_x11, "XOpenDisplay"); memcpy(&p_open, &s, sizeof(s));
+    s = dlsym(tw->lib_x11, "XCloseDisplay"); memcpy(&tw->p_close, &s, sizeof(s));
+    s = dlsym(tw->lib_x11, "XDefaultScreen"); memcpy(&p_scr, &s, sizeof(s));
+    s = dlsym(tw->lib_x11, "XRootWindow"); memcpy(&p_root, &s, sizeof(s));
+    s = dlsym(tw->lib_x11, "XCreateSimpleWindow"); memcpy(&p_cwin, &s, sizeof(s));
+    s = dlsym(tw->lib_x11, "XDestroyWindow"); memcpy(&tw->p_destroy, &s, sizeof(s));
+    s = dlsym(tw->lib_x11, "XMapWindow"); memcpy(&p_map, &s, sizeof(s));
+    s = dlsym(tw->lib_x11, "XResizeWindow"); memcpy(&tw->p_resize, &s, sizeof(s));
+    s = dlsym(tw->lib_x11, "XSync"); memcpy(&tw->p_sync, &s, sizeof(s));
+    s = dlsym(tw->lib_x11, "XGetImage"); memcpy(&tw->p_get_img, &s, sizeof(s));
+    if (!p_open || !tw->p_close || !p_scr || !p_root || !p_cwin || !tw->p_destroy || !p_map || !tw->p_resize ||
+        !tw->p_sync || !tw->p_get_img) {
+        dlclose(tw->lib_x11);
+        tw->lib_x11 = NULL;
+        return false;
+    }
+    tw->dpy = p_open(NULL);
+    if (tw->dpy == NULL) { dlclose(tw->lib_x11); tw->lib_x11 = NULL; return false; }
+    tw->win = p_cwin(tw->dpy, p_root(tw->dpy, p_scr(tw->dpy)), 0, 0, w, h, 0u, 0ul, 0ul);
+    if (tw->win == 0ul) { tw->p_close(tw->dpy); dlclose(tw->lib_x11); memset(tw, 0, sizeof(*tw)); return false; }
+    p_map(tw->dpy, tw->win);
+    tw->p_sync(tw->dpy, 0);
+    tw->w = w;
+    tw->h = h;
+    return true;
+}
+
+static void g3tw_destroy_(G3TestWin_ *tw)
+{
+    if (tw->dpy != NULL) {
+        if (tw->win != 0ul && tw->p_destroy != NULL) tw->p_destroy(tw->dpy, tw->win);
+        if (tw->p_sync != NULL) tw->p_sync(tw->dpy, 0);
+        if (tw->p_close != NULL) tw->p_close(tw->dpy);
+    }
+    if (tw->lib_x11 != NULL) dlclose(tw->lib_x11);
+    memset(tw, 0, sizeof(*tw));
+}
+
+static bool g3tw_resize_(G3TestWin_ *tw, uint32_t w, uint32_t h)
+{
+    if (tw->dpy == NULL || tw->win == 0ul) return false;
+    tw->p_resize(tw->dpy, tw->win, w, h);
+    tw->p_sync(tw->dpy, 0);
+    tw->w = w;
+    tw->h = h;
+    return true;
+}
+
+static LnvNativeSurface g3tw_surface_(const G3TestWin_ *tw)
+{
+    LnvNativeSurface s;
+    memset(&s, 0, sizeof(s));
+    s.kind = LNV_NATIVE_SURFACE_XLIB;
+    s.display = tw->dpy;
+    s.window_id = (uint64_t)tw->win;
+    return s;
+}
+
+static bool g3tw_read_presented_(const G3TestWin_ *tw, unsigned char *out_rgba)
+{
+    G3XImage_ *img;
+    uint32_t y, x;
+    if (tw->dpy == NULL || tw->win == 0ul) return false;
+    tw->p_sync(tw->dpy, 0);
+    img = tw->p_get_img(tw->dpy, tw->win, 0, 0, tw->w, tw->h, ~0ul, 2 /* ZPixmap */);
+    if (img == NULL) return false;
+    for (y = 0u; y < tw->h; ++y) {
+        for (x = 0u; x < tw->w; ++x) {
+            unsigned long px = img->f.get_pixel(img, (int)x, (int)y);
+            unsigned char *dp = out_rgba + ((size_t)y * (size_t)tw->w + (size_t)x) * 4u;
+            dp[0] = g3x_extract_chan_(px, img->red_mask);
+            dp[1] = g3x_extract_chan_(px, img->green_mask);
+            dp[2] = g3x_extract_chan_(px, img->blue_mask);
+            dp[3] = 255u;
+        }
+    }
+    img->f.destroy_image(img);
+    return true;
+}
+#endif
+
+#if defined(LNV_PLATFORM_WINDOWS) || defined(LNV_PLATFORM_ANDROID) || defined(LNV_PLATFORM_LINUX)
+static void test_gles3_swapchain_render_and_depth_msaa(void)
+{
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvGpuCaps caps;
+    G3TestWin_ win1, win2;
+    LnvGpuSwapchain *sc1 = NULL, *sc2 = NULL;
+    LnvGpuSwapchainDesc scd;
+    LnvGpuShader vs = {0u}, fs_col = {0u}, fs_fc = {0u};
+    LnvGpuPipeline pipe_nod = {0u}, pipe_fc = {0u}, pipe_depth = {0u}, pipe_msaa = {0u};
+    LnvGpuBuffer vb = {0u};
+    LnvGpuBufferDesc bd;
+    LnvGpuShaderDesc sd;
+    LnvGpuPipelineDesc pd;
+    LnvGpuColorTarget ct;
+    static const LnvGpuVertexBufferLayout k_vbl[1] = {{sizeof(G3ScVtx_), LNV_GPU_STEP_VERTEX}};
+    static const LnvGpuVertexAttribute k_va[2] = {
+        {0u, LNV_GPU_VERTEX_FLOAT3, 0u, 0u},
+        {1u, LNV_GPU_VERTEX_FLOAT4, 12u, 0u},
+    };
+    static const char k_vs_es[] =
+        "#version 300 es\n"
+        "uniform highp vec4 u_lnv_ndc_fix;\n"
+        "layout(location = 0) in vec3 in_pos;\n"
+        "layout(location = 1) in vec4 in_col;\n"
+        "out vec4 v_col;\n"
+        "void main() {\n"
+        "    v_col = in_col;\n"
+        "    gl_Position = vec4(in_pos, 1.0);\n"
+        "    gl_Position.y *= u_lnv_ndc_fix.x;\n"
+        "    gl_Position.z = gl_Position.z * u_lnv_ndc_fix.y + gl_Position.w * u_lnv_ndc_fix.z;\n"
+        "}\n";
+    static const char k_vs_330[] =
+        "#version 330 core\n"
+        "uniform vec4 u_lnv_ndc_fix;\n"
+        "layout(location = 0) in vec3 in_pos;\n"
+        "layout(location = 1) in vec4 in_col;\n"
+        "out vec4 v_col;\n"
+        "void main() {\n"
+        "    v_col = in_col;\n"
+        "    gl_Position = vec4(in_pos, 1.0);\n"
+        "    gl_Position.y *= u_lnv_ndc_fix.x;\n"
+        "    gl_Position.z = gl_Position.z * u_lnv_ndc_fix.y + gl_Position.w * u_lnv_ndc_fix.z;\n"
+        "}\n";
+    static const char k_fs_col_es[] =
+        "#version 300 es\n"
+        "precision highp float;\n"
+        "in vec4 v_col;\n"
+        "out vec4 out_col;\n"
+        "void main() { out_col = v_col; }\n";
+    static const char k_fs_col_330[] =
+        "#version 330 core\n"
+        "in vec4 v_col;\n"
+        "out vec4 out_col;\n"
+        "void main() { out_col = v_col; }\n";
+    /* Fragment shader verifying u_lnv_ndc_fix.w (PR #327 review #2): outputs BLUE when top-down fy in [0, 32),
+     * MAGENTA if fy < 0 (catches u_lnv_ndc_fix.w == 0 bug), ORANGE if fy >= 32 (catches Y-flip bug). */
+    static const char k_fs_fc_es[] =
+        "#version 300 es\n"
+        "precision highp float;\n"
+        "uniform highp vec4 u_lnv_ndc_fix;\n"
+        "in vec4 v_col;\n"
+        "out vec4 out_col;\n"
+        "void main() {\n"
+        "    float fy = (u_lnv_ndc_fix.x > 0.0) ? (u_lnv_ndc_fix.w - gl_FragCoord.y) : gl_FragCoord.y;\n"
+        "    if (fy < 0.0) out_col = vec4(1.0, 0.0, 1.0, 1.0);\n"
+        "    else if (fy < 32.0) out_col = vec4(0.0, 0.0, 1.0, 1.0);\n"
+        "    else out_col = vec4(1.0, 0.5, 0.0, 1.0);\n"
+        "}\n";
+    static const char k_fs_fc_330[] =
+        "#version 330 core\n"
+        "uniform vec4 u_lnv_ndc_fix;\n"
+        "in vec4 v_col;\n"
+        "out vec4 out_col;\n"
+        "void main() {\n"
+        "    float fy = (u_lnv_ndc_fix.x > 0.0) ? (u_lnv_ndc_fix.w - gl_FragCoord.y) : gl_FragCoord.y;\n"
+        "    if (fy < 0.0) out_col = vec4(1.0, 0.0, 1.0, 1.0);\n"
+        "    else if (fy < 32.0) out_col = vec4(0.0, 0.0, 1.0, 1.0);\n"
+        "    else out_col = vec4(1.0, 0.5, 0.0, 1.0);\n"
+        "}\n";
+    bool is_es;
+    unsigned char img[96u * 64u * 4u];
+    G3ScVtx_ verts[24];
+
+    if (!gles3_open_device_(&ctx, &dev)) return;
+    if (!g3tw_create_(&win1, 64u, 64u)) {
+        printf("  SKIP gpu.gles3.swapchain_render_and_depth_msaa: native test window unavailable (e.g. headless without DISPLAY)\n");
+        lnv_gpu_device_destroy(dev);
+        lnv_context_destroy(ctx);
+        return;
+    }
+
+    caps = lnv_gpu_caps_init();
+    LNV_REQUIRE(lnv_gpu_device_caps(dev, &caps) == LNV_OK);
+    is_es = (caps.shader_format == LNV_GPU_SHADER_GLSL_ES3);
+
+    /* Compile VS + color FS + gl_FragCoord.y check FS */
+    memset(&sd, 0, sizeof(sd));
+    sd.size = (uint32_t)sizeof(sd);
+    sd.stage = LNV_GPU_STAGE_VERTEX;
+    sd.format = caps.shader_format;
+    sd.code = is_es ? (const void *)k_vs_es : (const void *)k_vs_330;
+    sd.code_size = is_es ? (sizeof(k_vs_es) - 1u) : (sizeof(k_vs_330) - 1u);
+    LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &vs) == LNV_OK);
+
+    sd.stage = LNV_GPU_STAGE_FRAGMENT;
+    sd.code = is_es ? (const void *)k_fs_col_es : (const void *)k_fs_col_330;
+    sd.code_size = is_es ? (sizeof(k_fs_col_es) - 1u) : (sizeof(k_fs_col_330) - 1u);
+    LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &fs_col) == LNV_OK);
+
+    sd.code = is_es ? (const void *)k_fs_fc_es : (const void *)k_fs_fc_330;
+    sd.code_size = is_es ? (sizeof(k_fs_fc_es) - 1u) : (sizeof(k_fs_fc_330) - 1u);
+    LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &fs_fc) == LNV_OK);
+
+    memset(&ct, 0, sizeof(ct));
+    ct.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.vertex_shader = vs;
+    pd.fragment_shader = fs_col;
+    pd.vertex_buffers = k_vbl;
+    pd.vertex_buffer_count = 1u;
+    pd.attributes = k_va;
+    pd.attribute_count = 2u;
+    pd.color_targets = &ct;
+    pd.color_target_count = 1u;
+    LNV_REQUIRE(lnv_gpu_pipeline_create(dev, &pd, &pipe_nod) == LNV_OK);
+
+    pd.fragment_shader = fs_fc;
+    LNV_REQUIRE(lnv_gpu_pipeline_create(dev, &pd, &pipe_fc) == LNV_OK);
+
+    {
+        LnvGpuDepthStencilState ds;
+        memset(&ds, 0, sizeof(ds));
+        ds.format = LNV_GPU_FORMAT_D24_UNORM_S8_UINT;
+        ds.depth_test = true;
+        ds.depth_write = true;
+        ds.depth_compare = LNV_GPU_COMPARE_LESS;
+        pd.fragment_shader = fs_col;
+        pd.depth_stencil = &ds;
+        LNV_REQUIRE(lnv_gpu_pipeline_create(dev, &pd, &pipe_depth) == LNV_OK);
+    }
+
+    if (caps.max_msaa_samples >= 4u) {
+        pd.depth_stencil = NULL;
+        pd.sample_count = 4u;
+        LNV_REQUIRE(lnv_gpu_pipeline_create(dev, &pd, &pipe_msaa) == LNV_OK);
+    }
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = sizeof(verts);
+    bd.usage = LNV_GPU_BUFFER_VERTEX | LNV_GPU_BUFFER_COPY_DST;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &vb) == LNV_OK);
+
+    /* Create swapchain 1 on win1 (64x64) */
+    memset(&scd, 0, sizeof(scd));
+    scd.size = (uint32_t)sizeof(scd);
+    scd.surface = g3tw_surface_(&win1);
+    scd.width = 64u;
+    scd.height = 64u;
+    scd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    LNV_REQUIRE(lnv_gpu_swapchain_create(dev, &scd, &sc1) == LNV_OK);
+
+    /* ---- Subtest A: direct FBO 0 clear + viewport + scissor + gl_FragCoord.y (asymmetric) ---- */
+    {
+        LnvGpuTexture stex = {0u};
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment ca;
+        LnvGpuRenderPassDesc rp;
+
+        g3sc_make_quad_(&verts[0], -1.0f, -1.0f, 1.0f, 1.0f, 0.5f, 1.0f, 0.0f, 0.0f, 1.0f); /* RED */
+        g3sc_make_quad_(&verts[6], -1.0f, -1.0f, 1.0f, 1.0f, 0.5f, 0.0f, 1.0f, 0.0f, 1.0f); /* GREEN */
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_buffer_update(dev, vb, 0u, verts, sizeof(G3ScVtx_) * 12u) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_swapchain_acquire(sc1, &stex) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+
+        memset(&ca, 0, sizeof(ca));
+        ca.texture = stex;
+        ca.load = LNV_GPU_LOAD_CLEAR;
+        ca.clear[0] = 20.0f / 255.0f; ca.clear[1] = 20.0f / 255.0f; ca.clear[2] = 20.0f / 255.0f; ca.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
+        rp.color = &ca;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+
+        /* Top-left viewport (0, 0, 32, 32): RED */
+        lnv_gpu_cmd_set_viewport(cmd, 0.0f, 0.0f, 32.0f, 32.0f, 0.0f, 1.0f);
+        lnv_gpu_cmd_set_pipeline(cmd, pipe_nod);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb, 0u);
+        lnv_gpu_cmd_draw(cmd, 6u, 1u, 0u, 0u);
+
+        /* Top-right viewport (32, 0, 32, 32): gl_FragCoord.y shader -> BLUE only if fy in [0, 32) */
+        lnv_gpu_cmd_set_viewport(cmd, 32.0f, 0.0f, 32.0f, 32.0f, 0.0f, 1.0f);
+        lnv_gpu_cmd_set_pipeline(cmd, pipe_fc);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb, 0u);
+        lnv_gpu_cmd_draw(cmd, 6u, 1u, 0u, 0u);
+
+        /* Bottom-right viewport (32, 32, 32, 32) + inner scissor (38, 38, 20, 20): GREEN */
+        lnv_gpu_cmd_set_viewport(cmd, 32.0f, 32.0f, 32.0f, 32.0f, 0.0f, 1.0f);
+        lnv_gpu_cmd_set_scissor(cmd, 38u, 38u, 20u, 20u);
+        lnv_gpu_cmd_set_pipeline(cmd, pipe_nod);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb, sizeof(G3ScVtx_) * 6u);
+        lnv_gpu_cmd_draw(cmd, 6u, 1u, 0u, 0u);
+
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_swapchain_present(sc1) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+        memset(img, 0, sizeof(img));
+        LNV_REQUIRE(g3tw_read_presented_(&win1, img));
+        LNV_CHECK(g3sc_px_near_(img, 64u, 64u, 16u, 16u, 255, 0, 0, 4));     /* top-left: RED */
+        LNV_CHECK(g3sc_px_near_(img, 64u, 64u, 48u, 16u, 0, 0, 255, 4));     /* top-right: BLUE (FragCoord.y OK) */
+        LNV_CHECK(g3sc_px_near_(img, 64u, 64u, 16u, 48u, 20, 20, 20, 4));    /* bottom-left: CLEAR GRAY */
+        LNV_CHECK(g3sc_px_near_(img, 64u, 64u, 48u, 48u, 0, 255, 0, 4));     /* bottom-right inside scissor: GREEN */
+        LNV_CHECK(g3sc_px_near_(img, 64u, 64u, 34u, 34u, 20, 20, 20, 4));    /* bottom-right outside scissor: GRAY */
+    }
+
+    /* ---- Subtest B: direct FBO 0 pass -> depth-tested LOAD_LOAD pass (promotion) + MSAA resolve ---- */
+    {
+        LnvGpuTextureDesc dtd;
+        LnvGpuTexture depth_tex = {0u};
+        LnvGpuTexture stex = {0u};
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment ca;
+        LnvGpuDepthStencilAttachment da;
+        LnvGpuRenderPassDesc rp;
+
+        memset(&dtd, 0, sizeof(dtd));
+        dtd.size = (uint32_t)sizeof(dtd);
+        dtd.format = LNV_GPU_FORMAT_D24_UNORM_S8_UINT;
+        dtd.width = 64u;
+        dtd.height = 64u;
+        dtd.usage = LNV_GPU_TEXTURE_DEPTH_STENCIL;
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &dtd, NULL, &depth_tex) == LNV_OK);
+
+        /* Quad 0: top half FAR RED (z=0.8), Quad 1: top-left NEAR CYAN (z=0.2), Quad 2: top-left FARTHER MAGENTA (z=0.9) */
+        g3sc_make_quad_(&verts[0],  -1.0f, 0.0f, 1.0f, 1.0f, 0.8f, 1.0f, 0.0f, 0.0f, 1.0f);
+        g3sc_make_quad_(&verts[6],  -1.0f, 0.0f, 0.0f, 1.0f, 0.2f, 0.0f, 1.0f, 1.0f, 1.0f);
+        g3sc_make_quad_(&verts[12], -1.0f, 0.0f, 0.0f, 1.0f, 0.9f, 1.0f, 0.0f, 1.0f, 1.0f);
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_buffer_update(dev, vb, 0u, verts, sizeof(G3ScVtx_) * 18u) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_swapchain_acquire(sc1, &stex) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+
+        /* Pass 1: direct FBO 0 clear to YELLOW */
+        memset(&ca, 0, sizeof(ca));
+        ca.texture = stex;
+        ca.load = LNV_GPU_LOAD_CLEAR;
+        ca.clear[0] = 1.0f; ca.clear[1] = 1.0f; ca.clear[2] = 0.0f; ca.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
+        rp.color = &ca;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+
+        /* Pass 2: LOAD_LOAD swapchain + depth attachment (promotes FBO 0 YELLOW to backing_tex, runs real depth test) */
+        ca.load = LNV_GPU_LOAD_LOAD;
+        memset(&da, 0, sizeof(da));
+        da.texture = depth_tex;
+        da.depth_load = LNV_GPU_LOAD_CLEAR;
+        da.depth_store = LNV_GPU_STORE_DONT_CARE;
+        da.clear_depth = 1.0f;
+        rp.depth_stencil = &da;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_set_pipeline(cmd, pipe_depth);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb, 0u);
+        lnv_gpu_cmd_draw(cmd, 18u, 1u, 0u, 0u);
+        lnv_gpu_cmd_end_render_pass(cmd);
+
+        LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_swapchain_present(sc1) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+        memset(img, 0, sizeof(img));
+        LNV_REQUIRE(g3tw_read_presented_(&win1, img));
+        LNV_CHECK(g3sc_px_near_(img, 64u, 64u, 16u, 16u, 0, 255, 255, 4));   /* top-left: NEAR CYAN wins over 0.8 & 0.9 */
+        LNV_CHECK(g3sc_px_near_(img, 64u, 64u, 48u, 16u, 255, 0, 0, 4));     /* top-right: FAR RED */
+        LNV_CHECK(g3sc_px_near_(img, 64u, 64u, 32u, 48u, 255, 255, 0, 4));   /* bottom: YELLOW promoted from FBO 0! */
+
+        lnv_gpu_texture_destroy(dev, depth_tex);
+    }
+
+    /* MSAA 4x resolve directly to swapchain texture */
+    if (pipe_msaa.id != 0u) {
+        LnvGpuTextureDesc mtd;
+        LnvGpuTexture msaa_tex = {0u};
+        LnvGpuTexture stex = {0u};
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment ca;
+        LnvGpuRenderPassDesc rp;
+
+        memset(&mtd, 0, sizeof(mtd));
+        mtd.size = (uint32_t)sizeof(mtd);
+        mtd.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        mtd.width = 64u;
+        mtd.height = 64u;
+        mtd.sample_count = 4u;
+        mtd.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &mtd, NULL, &msaa_tex) == LNV_OK);
+
+        g3sc_make_quad_(&verts[0], -1.0f, 0.0f, 1.0f, 1.0f, 0.5f, 1.0f, 1.0f, 1.0f, 1.0f); /* top half WHITE */
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_buffer_update(dev, vb, 0u, verts, sizeof(G3ScVtx_) * 6u) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_swapchain_acquire(sc1, &stex) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+
+        memset(&ca, 0, sizeof(ca));
+        ca.texture = msaa_tex;
+        ca.resolve_texture = stex;
+        ca.load = LNV_GPU_LOAD_CLEAR;
+        ca.clear[0] = 128.0f / 255.0f; ca.clear[1] = 0.0f; ca.clear[2] = 200.0f / 255.0f; ca.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
+        rp.color = &ca;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_set_pipeline(cmd, pipe_msaa);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb, 0u);
+        lnv_gpu_cmd_draw(cmd, 6u, 1u, 0u, 0u);
+        lnv_gpu_cmd_end_render_pass(cmd);
+
+        LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_swapchain_present(sc1) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+        memset(img, 0, sizeof(img));
+        LNV_REQUIRE(g3tw_read_presented_(&win1, img));
+        LNV_CHECK(g3sc_px_near_(img, 64u, 64u, 32u, 16u, 255, 255, 255, 4)); /* top: WHITE */
+        LNV_CHECK(g3sc_px_near_(img, 64u, 64u, 32u, 48u, 128, 0, 200, 4));   /* bottom: PURPLE */
+        lnv_gpu_texture_destroy(dev, msaa_tex);
+    }
+
+    /* ---- Subtest C: resize, destroy + recreate, and two simultaneous windows ---- */
+    {
+        LnvGpuTexture st1 = {0u}, st2 = {0u};
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment ca;
+        LnvGpuRenderPassDesc rp;
+        uint32_t rw = 96u, rh = 48u;
+
+#if defined(LNV_PLATFORM_ANDROID)
+        /* Exercise resize call first, then recreate AImageReader with the new dimensions (AImageReader size is immutable). */
+        LNV_REQUIRE(lnv_gpu_swapchain_resize(sc1, rw, rh) == LNV_OK);
+        lnv_gpu_swapchain_destroy(sc1);
+        sc1 = NULL;
+        g3tw_destroy_(&win1);
+        LNV_REQUIRE(g3tw_create_(&win1, rw, rh));
+        scd.surface = g3tw_surface_(&win1);
+        scd.width = rw;
+        scd.height = rh;
+        LNV_REQUIRE(lnv_gpu_swapchain_create(dev, &scd, &sc1) == LNV_OK);
+#else
+        LNV_REQUIRE(g3tw_resize_(&win1, rw, rh));
+        LNV_REQUIRE(lnv_gpu_swapchain_resize(sc1, rw, rh) == LNV_OK);
+        /* Also test destroy + recreate on the same resized window. */
+        lnv_gpu_swapchain_destroy(sc1);
+        sc1 = NULL;
+        scd.surface = g3tw_surface_(&win1);
+        scd.width = rw;
+        scd.height = rh;
+        LNV_REQUIRE(lnv_gpu_swapchain_create(dev, &scd, &sc1) == LNV_OK);
+#endif
+
+        /* Create second simultaneous window (48x48) */
+        LNV_REQUIRE(g3tw_create_(&win2, 48u, 48u));
+        scd.surface = g3tw_surface_(&win2);
+        scd.width = 48u;
+        scd.height = 48u;
+        LNV_REQUIRE(lnv_gpu_swapchain_create(dev, &scd, &sc2) == LNV_OK);
+
+        /* sc1 (96x48): top CYAN, bottom ORANGE; sc2 (48x48): top GREEN, bottom BLUE */
+        g3sc_make_quad_(&verts[0], -1.0f, 0.0f, 1.0f, 1.0f, 0.5f, 0.0f, 1.0f, 1.0f, 1.0f); /* CYAN */
+        g3sc_make_quad_(&verts[6], -1.0f, 0.0f, 1.0f, 1.0f, 0.5f, 0.0f, 1.0f, 0.0f, 1.0f); /* GREEN */
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_buffer_update(dev, vb, 0u, verts, sizeof(G3ScVtx_) * 12u) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_swapchain_acquire(sc1, &st1) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_swapchain_acquire(sc2, &st2) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+
+        memset(&ca, 0, sizeof(ca));
+        ca.texture = st1;
+        ca.load = LNV_GPU_LOAD_CLEAR;
+        ca.clear[0] = 1.0f; ca.clear[1] = 0.5f; ca.clear[2] = 0.0f; ca.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
+        rp.color = &ca;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_set_pipeline(cmd, pipe_nod);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb, 0u);
+        lnv_gpu_cmd_draw(cmd, 6u, 1u, 0u, 0u);
+        lnv_gpu_cmd_end_render_pass(cmd);
+
+        ca.texture = st2;
+        ca.clear[0] = 0.0f; ca.clear[1] = 0.0f; ca.clear[2] = 1.0f; ca.clear[3] = 1.0f;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_set_pipeline(cmd, pipe_nod);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb, sizeof(G3ScVtx_) * 6u);
+        lnv_gpu_cmd_draw(cmd, 6u, 1u, 0u, 0u);
+        lnv_gpu_cmd_end_render_pass(cmd);
+
+        LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_swapchain_present(sc1) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_swapchain_present(sc2) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+        memset(img, 0, sizeof(img));
+        LNV_REQUIRE(g3tw_read_presented_(&win1, img));
+        LNV_CHECK(g3sc_px_near_(img, rw, rh, 48u, 12u, 0, 255, 255, 4));     /* sc1 top: CYAN */
+        LNV_CHECK(g3sc_px_near_(img, rw, rh, 48u, 36u, 255, 128, 0, 4));     /* sc1 bottom: ORANGE */
+
+        memset(img, 0, sizeof(img));
+        LNV_REQUIRE(g3tw_read_presented_(&win2, img));
+        LNV_CHECK(g3sc_px_near_(img, 48u, 48u, 24u, 12u, 0, 255, 0, 4));     /* sc2 top: GREEN */
+        LNV_CHECK(g3sc_px_near_(img, 48u, 48u, 24u, 36u, 0, 0, 255, 4));     /* sc2 bottom: BLUE */
+
+        lnv_gpu_swapchain_destroy(sc2);
+        g3tw_destroy_(&win2);
+    }
+
+    /* ---- Subtest D: incompatible window rejected cleanly at swapchain_create (PR #327 review #7) ---- */
+#if defined(LNV_PLATFORM_WINDOWS)
+    {
+        HWND bad_hwnd = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 16, 16,
+                                        NULL, NULL, GetModuleHandleW(NULL), NULL);
+        if (bad_hwnd != NULL) {
+            HDC bdc = GetDC(bad_hwnd);
+            if (bdc != NULL) {
+                PIXELFORMATDESCRIPTOR gpfd;
+                int gpf;
+                memset(&gpfd, 0, sizeof(gpfd));
+                gpfd.nSize = (WORD)sizeof(gpfd);
+                gpfd.nVersion = 1;
+                gpfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_GDI;
+                gpfd.iPixelType = PFD_TYPE_RGBA;
+                gpfd.cColorBits = 32;
+                gpf = ChoosePixelFormat(bdc, &gpfd);
+                if (gpf != 0) {
+                    DescribePixelFormat(bdc, gpf, (UINT)sizeof(gpfd), &gpfd);
+                    if ((gpfd.dwFlags & PFD_SUPPORT_OPENGL) == 0u && SetPixelFormat(bdc, gpf, &gpfd)) {
+                        LnvGpuSwapchain *bad_sc = NULL;
+                        LnvGpuSwapchainDesc bscd;
+                        memset(&bscd, 0, sizeof(bscd));
+                        bscd.size = (uint32_t)sizeof(bscd);
+                        bscd.surface.kind = LNV_NATIVE_SURFACE_WIN32;
+                        bscd.surface.window = bad_hwnd;
+                        bscd.width = 16u;
+                        bscd.height = 16u;
+                        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(dev, &bscd, &bad_sc), LNV_ERR_UNSUPPORTED);
+                        LNV_CHECK(bad_sc == NULL);
+                    }
+                }
+                ReleaseDC(bad_hwnd, bdc);
+            }
+            DestroyWindow(bad_hwnd);
+        }
+    }
+#elif defined(LNV_PLATFORM_LINUX)
+    {
+        LnvGpuSwapchain *bad_sc = NULL;
+        LnvGpuSwapchainDesc bscd;
+        memset(&bscd, 0, sizeof(bscd));
+        bscd.size = (uint32_t)sizeof(bscd);
+        bscd.surface.kind = LNV_NATIVE_SURFACE_XLIB;
+        bscd.surface.display = win1.dpy;
+        bscd.surface.window_id = 0x00FFFFFFu;
+        bscd.width = 16u;
+        bscd.height = 16u;
+        LNV_CHECK(lnv_gpu_swapchain_create(dev, &bscd, &bad_sc) != LNV_OK);
+        LNV_CHECK(bad_sc == NULL);
+    }
+#endif
+
+    lnv_gpu_swapchain_destroy(sc1);
+    g3tw_destroy_(&win1);
+    lnv_gpu_buffer_destroy(dev, vb);
+    if (pipe_msaa.id != 0u) lnv_gpu_pipeline_destroy(dev, pipe_msaa);
+    lnv_gpu_pipeline_destroy(dev, pipe_depth);
+    lnv_gpu_pipeline_destroy(dev, pipe_fc);
+    lnv_gpu_pipeline_destroy(dev, pipe_nod);
+    lnv_gpu_shader_destroy(dev, fs_fc);
+    lnv_gpu_shader_destroy(dev, fs_col);
+    lnv_gpu_shader_destroy(dev, vs);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+#endif
+
+#if defined(LNV_PLATFORM_LINUX)
+/* PR #327 review #7: under Wayland/Weston, mismatched wl_display must return LNV_ERR_UNSUPPORTED cleanly. */
+static void test_gles3_swapchain_wayland_mismatch(void)
+{
+    typedef void *(*PfnWlDisplayConnect)(const char *);
+    typedef void (*PfnWlDisplayDisconnect)(void *);
+    const char *wl_env = getenv("WAYLAND_DISPLAY");
+    void *lib_wl;
+    PfnWlDisplayConnect p_connect = NULL;
+    PfnWlDisplayDisconnect p_disconnect = NULL;
+    void *wl_dpy;
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuSwapchainDesc scd;
+    void *s;
+
+    if (wl_env == NULL || wl_env[0] == '\0') {
+        printf("  SKIP gpu.gles3.swapchain_wayland_mismatch: WAYLAND_DISPLAY not set (run under weston)\n");
+        return;
+    }
+    lib_wl = dlopen("libwayland-client.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (lib_wl == NULL) return;
+    s = dlsym(lib_wl, "wl_display_connect"); memcpy(&p_connect, &s, sizeof(s));
+    s = dlsym(lib_wl, "wl_display_disconnect"); memcpy(&p_disconnect, &s, sizeof(s));
+    if (!p_connect || !p_disconnect) { dlclose(lib_wl); return; }
+    wl_dpy = p_connect(NULL);
+    LNV_REQUIRE(wl_dpy != NULL);
+
+    if (gles3_open_device_(&ctx, &dev)) {
+        memset(&scd, 0, sizeof(scd));
+        scd.size = (uint32_t)sizeof(scd);
+        scd.surface.kind = LNV_NATIVE_SURFACE_WAYLAND;
+        scd.surface.display = wl_dpy;
+        scd.surface.window = (void *)(uintptr_t)0x1234u; /* non-NULL placeholder rejected before wl_egl_window_create */
+        scd.width = 64u;
+        scd.height = 64u;
+        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(dev, &scd, &sc), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(sc == NULL);
+        lnv_gpu_device_destroy(dev);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+    p_disconnect(wl_dpy);
+    dlclose(lib_wl);
+}
+#endif
+
 LNV_TEST_SUITE(gpu_gles3) = {
     {"gpu.gles3.loader_version_and_limit_rejection", test_gles3_loader_rejection},
     {"gpu.gles3.device_and_caps", test_gles3_device_and_caps},
@@ -954,8 +2114,13 @@ LNV_TEST_SUITE(gpu_gles3) = {
     {"gpu.gles3.array_cube_copy_and_sampler", test_gles3_array_cube_copy_and_sampler},
     {"gpu.gles3.multi_device_and_context_switch", test_gles3_multi_device_and_context_switch},
     {"gpu.gles3.software_flag_and_min_readback_bounds", test_gles3_software_flag_and_min_readback_bounds},
+    {"gpu.gles3.first_instance_base_vertex_and_recovery", test_gles3_first_instance_base_vertex_and_recovery},
+#if defined(LNV_PLATFORM_WINDOWS) || defined(LNV_PLATFORM_ANDROID) || defined(LNV_PLATFORM_LINUX)
+    {"gpu.gles3.swapchain_render_and_depth_msaa", test_gles3_swapchain_render_and_depth_msaa},
+#endif
 #if defined(LNV_PLATFORM_LINUX)
     {"gpu.gles3.glx_context_under_x11", test_gles3_glx_context_under_x11},
+    {"gpu.gles3.swapchain_wayland_mismatch", test_gles3_swapchain_wayland_mismatch},
 #endif
 };
 LNV_TEST_SUITE_COUNT(gpu_gles3);

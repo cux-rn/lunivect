@@ -162,6 +162,13 @@ LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, v
     LNV_GL_LOAD_REQ(Flush, "glFlush");
     LNV_GL_LOAD_REQ(Finish, "glFinish");
     LNV_GL_LOAD_REQ(Viewport, "glViewport");
+    LNV_GL_LOAD_OPT(DepthRangef, "glDepthRangef");
+    LNV_GL_LOAD_OPT(DepthRange, "glDepthRange");
+    if (gl->DepthRangef == NULL && gl->DepthRange == NULL) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                "GLES3/GL33 loader: missing both glDepthRangef and glDepthRange");
+    }
+    LNV_GL_LOAD_REQ(PolygonOffset, "glPolygonOffset");
     LNV_GL_LOAD_REQ(Scissor, "glScissor");
     LNV_GL_LOAD_REQ(ColorMask, "glColorMask");
     LNV_GL_LOAD_REQ(DepthMask, "glDepthMask");
@@ -443,6 +450,12 @@ LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, v
         }
     }
     if (!pr->has_anisotropy) pr->max_anisotropy = 1u;
+
+    /* Context robustness reset status query (ADR-0020 §2.2 / PR #327 review #6). */
+    LNV_GL_LOAD_OPT(GetGraphicsResetStatus, "glGetGraphicsResetStatus");
+    if (gl->GetGraphicsResetStatus == NULL) LNV_GL_LOAD_OPT(GetGraphicsResetStatus, "glGetGraphicsResetStatusKHR");
+    if (gl->GetGraphicsResetStatus == NULL) LNV_GL_LOAD_OPT(GetGraphicsResetStatus, "glGetGraphicsResetStatusEXT");
+    if (gl->GetGraphicsResetStatus == NULL) LNV_GL_LOAD_OPT(GetGraphicsResetStatus, "glGetGraphicsResetStatusARB");
 
     /* Clear any benign probe error. */
     {

@@ -161,8 +161,5 @@ AGENTS §2.1：未完成的功能返回 `LNV_ERR_NOT_IMPLEMENTED` 并在此登�
 |---|---|---|
 | `lnv_gpu_device_create` | `LNV_GPU_BACKEND_AUTO`，但这次构建没有编入任何 GPU 后端（例如关闭全部内置后端时的构建） | 2 |
 | `lnv_gpu_device_create_builtin_` | `lnv_gpu_device_create` 内部：请求的后端没有实现或没有编入（未编入的后端） | 2 / 6 |
-| `lnv_gpu_device_rebuild_` | `lnv_gpu_device_recover` 内部：后端未实现 `device_release`/`device_recreate`（例如自定义后端或未来尚未支持重建的新后端；D3D11、D3D12、Vulkan、Metal 独立设备与 D3D11/D3D12/Metal 嵌入设备均已实现） | 2 / 6 |
+| `lnv_gpu_device_rebuild_` | `lnv_gpu_device_recover` 内部：后端未实现 `device_release`/`device_recreate`（例如自定义后端或未来尚未支持重建的新后端；D3D11、D3D12、Vulkan、Metal、GLES3 独立设备与 D3D11/D3D12/Metal 嵌入设备均已实现） | 2 / 6 / 7 |
 | `lnv_r3d_begin` | `target->post.anti_alias == LNV_R3D_AA_SMAA`（真正的三通道 SMAA 1x + AreaTex/SearchTex 待单独任务实现） | 6+ |
-| `gles3_shader_create_` | `lnv_gpu_shader_create`（GLES3 后端）：着色器编译与反射留 `T7-GPU-01` 第 2 部分（3b） | 7 |
-| `gles3_pipeline_create_` | `lnv_gpu_pipeline_create`（GLES3 后端）：管线链接与状态表留 `T7-GPU-01` 第 2 部分（3b） | 7 |
-| `gles3_execute_` | `lnv_gpu_submit`（GLES3 后端）：管线绑定与绘制命令留 `T7-GPU-01` 第 2 部分（3b）；清屏/拷贝已实现 | 7 |
