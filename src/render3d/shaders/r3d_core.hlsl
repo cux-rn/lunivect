@@ -236,7 +236,8 @@ float r3d_morph_weight(uint t)
     return morph_w1.w;
 }
 
-void r3d_apply_skin(uint4 joints, float4 weights, inout float3 pos, inout float3 norm, inout float3 tang)
+void r3d_apply_skin(uint4 joints, float4 weights, inout float3 pos, inout float3 norm, inout float3 tang,
+                    inout float tang_w)
 {
     if (morph_info1.x <= 0.5) return;
     uint jmax = (uint)max(morph_info1.y - 1.0, 0.0);
@@ -274,6 +275,8 @@ void r3d_apply_skin(uint4 joints, float4 weights, inout float3 pos, inout float3
     float3 st = float3(dot(r0.xyz, tang), dot(r1.xyz, tang), dot(r2.xyz, tang));
     float st_len = length(st);
     tang = (st_len > 1e-8) ? (st / st_len) : tang;
+    /* Flip tangent handedness when blended skin matrix has negative determinant (31#5). */
+    tang_w *= det_sign;
 }
 
 VSOut r3d_finish_vs_out(float3 pos, float3 norm, float3 tang, float tang_w, float4 uv01, float4 color)
@@ -358,8 +361,9 @@ VSOut vs_skinned(SkinnedVSIn i)
         float tlen = length(tang);
         if (tlen > 1e-8) tang /= tlen;
     }
-    r3d_apply_skin(i.joints, i.weights, pos, norm, tang);
-    return r3d_finish_vs_out(pos, norm, tang, i.tangent.w, i.uv01, i.color);
+    float tang_w = i.tangent.w;
+    r3d_apply_skin(i.joints, i.weights, pos, norm, tang, tang_w);
+    return r3d_finish_vs_out(pos, norm, tang, tang_w, i.uv01, i.color);
 }
 
 VSOut vs_skinned_tex(SkinnedVSIn i)
@@ -397,8 +401,9 @@ VSOut vs_skinned_tex(SkinnedVSIn i)
         float tlen = length(tang);
         if (tlen > 1e-8) tang /= tlen;
     }
-    r3d_apply_skin(i.joints, i.weights, pos, norm, tang);
-    return r3d_finish_vs_out(pos, norm, tang, i.tangent.w, i.uv01, i.color);
+    float tang_w = i.tangent.w;
+    r3d_apply_skin(i.joints, i.weights, pos, norm, tang, tang_w);
+    return r3d_finish_vs_out(pos, norm, tang, tang_w, i.uv01, i.color);
 }
 
 float4 vs_shadow_skinned(ShadowSkinnedVSIn i) : SV_Position
@@ -424,7 +429,8 @@ float4 vs_shadow_skinned(ShadowSkinnedVSIn i) : SV_Position
             }
         }
     }
-    r3d_apply_skin(i.joints, i.weights, pos, dummy_n, dummy_t);
+    float dummy_tw = 1.0;
+    r3d_apply_skin(i.joints, i.weights, pos, dummy_n, dummy_t, dummy_tw);
     return r3d_finish_shadow_pos(pos);
 }
 
@@ -452,7 +458,8 @@ float4 vs_shadow_skinned_tex(ShadowSkinnedVSIn i) : SV_Position
             }
         }
     }
-    r3d_apply_skin(i.joints, i.weights, pos, dummy_n, dummy_t);
+    float dummy_tw = 1.0;
+    r3d_apply_skin(i.joints, i.weights, pos, dummy_n, dummy_t, dummy_tw);
     return r3d_finish_shadow_pos(pos);
 }
 
@@ -492,7 +499,9 @@ float3 r3d_eval_brdf(float3 N, float3 V, float3 L, float3 albedo, float metallic
     float NoL = saturate(dot(N, L));
     if (NoL <= 0.0) return float3(0.0, 0.0, 0.0);
     float NoV = max(dot(N, V), 1e-4);
-    float3 H = normalize(V + L);
+    float3 h_sum = V + L;
+    float h_len2 = dot(h_sum, h_sum);
+    float3 H = (h_len2 > 1e-10) ? (h_sum * rsqrt(h_len2)) : N;
     float NoH = saturate(dot(N, H));
     float VoH = saturate(dot(V, H));
 
@@ -502,7 +511,8 @@ float3 r3d_eval_brdf(float3 N, float3 V, float3 L, float3 albedo, float metallic
     float D = r3d_d_ggx(NoH, a);
     float Vis = r3d_v_smith_ggx(NoV, NoL, a);
 
-    float3 specular = (D * Vis) * F;
+    /* Guard degenerate V == -L so normalize(0) never injects NaN into HDR/Bloom (31#4). */
+    float3 specular = (h_len2 > 1e-10) ? ((D * Vis) * F) : float3(0.0, 0.0, 0.0);
     float3 kD = (1.0 - F) * (1.0 - metallic);
     float3 diffuse = kD * albedo * R3D_INV_PI;
     return (diffuse + specular) * NoL;
@@ -514,12 +524,13 @@ float r3d_eval_csm_shadow(float3 world_pos, float3 N)
     if (count <= 0) return 1.0;
 
     float view_depth = dot(world_pos - camera_pos_time.xyz, csm_cam_fwd.xyz);
+    /* Unused split slots are initialized to far_d, so csm_splits.w applies for any cascade count (31#6). */
+    if (view_depth > csm_splits.w) return 1.0;
     int ci = count - 1;
     if (view_depth <= csm_splits.x) ci = 0;
     else if (count > 1 && view_depth <= csm_splits.y) ci = 1;
     else if (count > 2 && view_depth <= csm_splits.z) ci = 2;
     else if (count > 3 && view_depth <= csm_splits.w) ci = 3;
-    else if (view_depth > csm_splits.w && count == 4) return 1.0;
 
     float3 biased_pos = world_pos + N * csm_params0.z;
     int base = ci * 4;
@@ -623,9 +634,17 @@ float4 ps_pbr(VSOut i, bool is_front_face : SV_IsFrontFace) : SV_Target
         float2 uv_norm = r3d_xform_uv(i.uv01, mat_uv_select0.z, 2u);
         float3 map_n = tex_normal.Sample(smp_normal, uv_norm).xyz * 2.0 - 1.0;
         map_n.xy *= mat_mr_params.z;
-        float3 T = normalize(i.world_tangent.xyz - N * dot(N, i.world_tangent.xyz));
-        float3 B = cross(N, T) * i.world_tangent.w;
-        N = normalize(T * map_n.x + B * map_n.y + N * map_n.z);
+        float3 t_orth = i.world_tangent.xyz - N * dot(N, i.world_tangent.xyz);
+        float t_len2 = dot(t_orth, t_orth);
+        /* Skip normal perturbation when tangent is collinear/degenerate to prevent NaN (31#4). */
+        if (t_len2 > 1e-10)
+        {
+            float3 T = t_orth * rsqrt(t_len2);
+            float3 B = cross(N, T) * i.world_tangent.w;
+            float3 n_pert = T * map_n.x + B * map_n.y + N * map_n.z;
+            float np_len2 = dot(n_pert, n_pert);
+            if (np_len2 > 1e-10) N = n_pert * rsqrt(np_len2);
+        }
     }
 
     float3 V = normalize(camera_pos_time.xyz - i.world_pos);

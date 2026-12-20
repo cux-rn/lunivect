@@ -632,8 +632,11 @@ LnvResult lnv_r3d_particles_burst(LnvRender3D *r3d, LnvR3dParticleSystem ps_hand
     }
     if (count == 0u) return LNV_OK;
     if (ps->use_gpu_compute) {
-        ps->pending_spawn += count;
-        if (ps->pending_spawn > ps->desc.max_particles) ps->pending_spawn = ps->desc.max_particles;
+        /* Saturating add avoids uint32 wraparound on huge burst counts (31#11). */
+        uint32_t room = (ps->desc.max_particles > ps->pending_spawn)
+                            ? (ps->desc.max_particles - ps->pending_spawn)
+                            : 0u;
+        ps->pending_spawn += (count < room) ? count : room;
     } else {
         r3d_part_spawn_cpu_(ps, count);
     }
@@ -860,6 +863,8 @@ LnvResult lnv_r3d_particles_record_draws_(LnvRender3D *r3d, LnvGpuCommandBuffer 
             LnvR3dPartBatchUbo_ batch;
             uint32_t batch_n = 0u;
             uint32_t p_idx;
+            /* Zero-initialize so tail uploads never read uninitialized stack bytes (31#14). */
+            memset(&batch, 0, sizeof(batch));
             for (p_idx = 0u; p_idx < ps->desc.max_particles; ++p_idx) {
                 const LnvR3dParticleRec_ *rec = &ps->cpu_recs[p_idx];
                 if (rec->pos_age[3] < 0.0f) continue;
@@ -885,6 +890,7 @@ LnvResult lnv_r3d_particles_record_draws_(LnvRender3D *r3d, LnvGpuCommandBuffer 
                     stats->total_instances += batch_n;
                     stats->triangles += batch_n * 2u;
                     batch_n = 0u;
+                    memset(&batch, 0, sizeof(batch));
                 }
             }
             if (batch_n > 0u) {

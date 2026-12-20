@@ -396,6 +396,11 @@ static LnvResult r3d_mesh_build_(LnvRender3D *r3d, const LnvR3dMeshDesc *desc, L
     for (s = 0u; s < sub_count; ++s) {
         uint64_t end_idx;
         uint32_t limit = (desc->index_format != LNV_R3D_INDEX_NONE) ? desc->index_count : desc->vertex_count;
+        if (!lnv_r3d_vec3_is_finite_(subs[s].bounds.min) || !lnv_r3d_vec3_is_finite_(subs[s].bounds.max)) {
+            r = lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                 "lnv_r3d_mesh: submesh %u bounds contain non-finite value", s);
+            goto fail;
+        }
         if (!r3d_topology_valid_(subs[s].topology)) {
             r = lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_mesh: invalid submesh topology %u",
                                  (unsigned)subs[s].topology);
@@ -714,10 +719,13 @@ static void r3d_fill_uv_xform_(const LnvR3dUvTransform *xf, float dst[8])
     float sy = (xf->scale.x == 0.0f && xf->scale.y == 0.0f) ? 1.0f : xf->scale.y;
     float c = cosf(xf->rotation);
     float s = sinf(xf->rotation);
-    /* KHR_texture_transform: translate(offset) * rotate(rot) * scale(scale) */
+    /* KHR_texture_transform: translate(offset) * rotate(rot) * scale(scale).
+     * Note: the extension README GLSL snippet contradicts the official Khronos TextureTransformTest
+     * model (rotation = 0.3926991 rad maps uv (0.42095, 1.01627) -> ~(0.778, 0.778)); use the
+     * test-model convention [+sin*sy, -sin*sx] for the off-diagonal terms (31#7). */
     dst[0] = c * sx;
-    dst[1] = -s * sy;
-    dst[2] = s * sx;
+    dst[1] = s * sy;
+    dst[2] = -s * sx;
     dst[3] = c * sy;
     dst[4] = xf->offset.x;
     dst[5] = xf->offset.y;
