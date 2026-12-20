@@ -9045,9 +9045,9 @@ static void test_pro_pr3_table_view_e2e_columns_and_multiselect(void)
     LNV_CHECK_EQ_U64(st_out[0].column_id, 30u);
 
     /* Restore canonical order 10, 20, 30. */
-    st_in[0].column_id = 10u; st_in[0].width_dip = 100.0f; st_in[0].hidden = false;
-    st_in[1].column_id = 20u; st_in[1].width_dip = 120.0f; st_in[1].hidden = false;
-    st_in[2].column_id = 30u; st_in[2].width_dip = 100.0f; st_in[2].hidden = false;
+    st_in[0] = lnv_table_column_state_default(); st_in[0].column_id = 10u; st_in[0].width_dip = 100.0f; st_in[0].hidden = false;
+    st_in[1] = lnv_table_column_state_default(); st_in[1].column_id = 20u; st_in[1].width_dip = 120.0f; st_in[1].hidden = false;
+    st_in[2] = lnv_table_column_state_default(); st_in[2].column_id = 30u; st_in[2].width_dip = 100.0f; st_in[2].hidden = false;
     LNV_CHECK_OK(lnv_table_view_set_column_states(f.ui, tv, st_in, 3u));
     ta_step_frame_(f.ui, 400.0f, 300.0f, ++ts);
 
