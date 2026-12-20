@@ -321,6 +321,16 @@ LNV_API void lnv_platform_window_pixel_size(const LnvPlatformWindow *window, int
 LNV_API float lnv_platform_window_content_scale(const LnvPlatformWindow *window);
 /** For GPU swapchains (lnv_gpu_swapchain_create). @return LNV_OK, LNV_ERR_UNSUPPORTED. */
 LNV_API LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, LnvNativeSurface *out_surface);
+/**
+ * Query the platform's native display connection (fills only `kind` and `display`; `window`,
+ * `window_id`, and `layer` are zeroed). Intended for `LnvGpuDeviceDesc::compatible_surface`
+ * before creating a window (e.g. EGL on Wayland).
+ * @thread platform thread
+ * @ownership Borrows `platform` and writes `*out_surface`; handles remain owned by `platform`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_native_display(const LnvPlatform *platform, LnvNativeSurface *out_surface);
 LNV_API LnvResult lnv_platform_window_set_title(LnvPlatformWindow *window, const char *title);
 /** Resize the client area (DIP); the RESIZED event follows. */
 LNV_API LnvResult lnv_platform_window_set_size(LnvPlatformWindow *window, int32_t width, int32_t height);

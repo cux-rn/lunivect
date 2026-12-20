@@ -87,6 +87,8 @@ static bool gles3_glx_has_ext_(const char *exts, const char *needle)
 }
 
 static pthread_mutex_t g_glx_xerr_mu_ = PTHREAD_MUTEX_INITIALIZER;
+static LnvAtomicPtr g_glx_xerr_dpy_;
+static LnvAtomicPtr g_glx_xerr_prev_;
 static volatile int g_glx_xerr_seen_ = 0;
 static volatile unsigned char g_glx_xerr_code_ = 0u;
 static volatile unsigned char g_glx_xerr_req_ = 0u;
@@ -106,14 +108,97 @@ static int gles3_glx_xerr_handler_(LnvXDisplay dpy, void *ev)
         unsigned char minor_code;
     } LnvXErrHdr_;
     const LnvXErrHdr_ *e = (const LnvXErrHdr_ *)ev;
-    (void)dpy;
-    g_glx_xerr_seen_ = 1;
-    if (e != NULL) {
-        g_glx_xerr_code_ = e->error_code;
-        g_glx_xerr_req_ = e->request_code;
-        g_glx_xerr_min_ = e->minor_code;
+    LnvXDisplay own_dpy = (LnvXDisplay)lnv_atomic_load_ptr(&g_glx_xerr_dpy_, LNV_ORDER_ACQUIRE);
+    LnvXDisplay err_dpy = (e != NULL && e->display != NULL) ? e->display : dpy;
+    if (own_dpy != NULL && err_dpy == own_dpy) {
+        g_glx_xerr_seen_ = 1;
+        if (e != NULL) {
+            g_glx_xerr_code_ = e->error_code;
+            g_glx_xerr_req_ = e->request_code;
+            g_glx_xerr_min_ = e->minor_code;
+        }
+        return 0;
+    }
+    {
+        void *raw_prev = lnv_atomic_load_ptr(&g_glx_xerr_prev_, LNV_ORDER_ACQUIRE);
+        if (raw_prev != NULL) {
+            PfnXErrorHandler prev = NULL;
+            memcpy(&prev, &raw_prev, sizeof(prev));
+            return prev(dpy, ev);
+        }
     }
     return 0;
+}
+
+static PfnXErrorHandler gles3_glx_xerr_begin_(PfnXSetErrorHandler set_fn, LnvXDisplay dpy)
+{
+    PfnXErrorHandler prev_handler;
+    void *raw_prev = NULL;
+    pthread_mutex_lock(&g_glx_xerr_mu_);
+    g_glx_xerr_seen_ = 0;
+    lnv_atomic_store_ptr(&g_glx_xerr_dpy_, dpy, LNV_ORDER_RELEASE);
+    prev_handler = set_fn(gles3_glx_xerr_handler_);
+    memcpy(&raw_prev, &prev_handler, sizeof(raw_prev));
+    lnv_atomic_store_ptr(&g_glx_xerr_prev_, raw_prev, LNV_ORDER_RELEASE);
+    return prev_handler;
+}
+
+static void gles3_glx_xerr_end_(PfnXSetErrorHandler set_fn, PfnXErrorHandler prev_handler)
+{
+    lnv_atomic_store_ptr(&g_glx_xerr_dpy_, NULL, LNV_ORDER_RELEASE);
+    (void)set_fn(prev_handler);
+    pthread_mutex_unlock(&g_glx_xerr_mu_);
+}
+
+static int g_glx_fwd_test_calls_ = 0;
+static LnvXDisplay g_glx_fwd_test_dpy_ = NULL;
+static int gles3_glx_fwd_test_prev_(LnvXDisplay dpy, void *ev)
+{
+    (void)ev;
+    g_glx_fwd_test_calls_++;
+    g_glx_fwd_test_dpy_ = dpy;
+    return 42;
+}
+static PfnXErrorHandler gles3_glx_fwd_test_set_(PfnXErrorHandler h)
+{
+    (void)h;
+    return gles3_glx_fwd_test_prev_;
+}
+bool lnv_gles3_glx_test_xerr_forwarding_(void)
+{
+    typedef struct LnvXErrHdr_ {
+        int type;
+        void *display;
+        unsigned long resourceid;
+        unsigned long serial;
+        unsigned char error_code;
+        unsigned char request_code;
+        unsigned char minor_code;
+    } LnvXErrHdr_;
+    int sentinel_own = 0, sentinel_other = 0;
+    LnvXErrHdr_ ev;
+    PfnXErrorHandler prev;
+    int rc_other, rc_own;
+    int seen_after_other, seen_after_own;
+
+    g_glx_fwd_test_calls_ = 0;
+    g_glx_fwd_test_dpy_ = NULL;
+    prev = gles3_glx_xerr_begin_(gles3_glx_fwd_test_set_, &sentinel_own);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.display = &sentinel_other;
+    ev.error_code = 3u;
+    rc_other = gles3_glx_xerr_handler_(&sentinel_other, &ev);
+    seen_after_other = g_glx_xerr_seen_;
+
+    ev.display = &sentinel_own;
+    ev.error_code = 9u;
+    rc_own = gles3_glx_xerr_handler_(&sentinel_own, &ev);
+    seen_after_own = g_glx_xerr_seen_;
+
+    gles3_glx_xerr_end_(gles3_glx_fwd_test_set_, prev);
+    return (rc_other == 42 && g_glx_fwd_test_calls_ == 1 && g_glx_fwd_test_dpy_ == &sentinel_other &&
+            seen_after_other == 0 && rc_own == 0 && seen_after_own == 1 && g_glx_xerr_code_ == 9u);
 }
 
 typedef struct LnvGlGlxCtx_ {
@@ -176,9 +261,7 @@ static LnvResult gles3_glx_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
     /* Create a proper GLXWindow (GLX 1.3+) so Mesa llvmpipe preserves FBO 0 contents across pbuffer
      * context switches, and test-bind under an Xlib error guard so incompatible visuals return
      * LNV_ERR_UNSUPPORTED instead of triggering Xlib's default exit handler. */
-    pthread_mutex_lock(&g_glx_xerr_mu_);
-    g_glx_xerr_seen_ = 0;
-    prev_handler = c->XSetErrorHandler(gles3_glx_xerr_handler_);
+    prev_handler = gles3_glx_xerr_begin_(c->XSetErrorHandler, c->dpy);
     /* Validate window existence before glXCreateWindow (Mesa leaks client state on BadWindow). */
     if (c->XGetGeometry != NULL) {
         LnvXID root = 0ul;
@@ -224,8 +307,7 @@ static LnvResult gles3_glx_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
         c->XSync(c->dpy, 0);
         glx_win = 0ul;
     }
-    (void)c->XSetErrorHandler(prev_handler);
-    pthread_mutex_unlock(&g_glx_xerr_mu_);
+    gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler);
 
     if (!bind_ok || xerr != 0) {
         return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
@@ -235,12 +317,10 @@ static LnvResult gles3_glx_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
     sc = (LnvGlGlxSc_ *)lnv_alloc(c->alloc, sizeof(*sc), LNV_ALIGNOF(LnvGlGlxSc_));
     if (sc == NULL) {
         if (glx_win != 0ul && c->glXDestroyWindow != NULL) {
-            pthread_mutex_lock(&g_glx_xerr_mu_);
-            prev_handler = c->XSetErrorHandler(gles3_glx_xerr_handler_);
+            prev_handler = gles3_glx_xerr_begin_(c->XSetErrorHandler, c->dpy);
             c->glXDestroyWindow(c->dpy, glx_win);
             c->XSync(c->dpy, 0);
-            (void)c->XSetErrorHandler(prev_handler);
-            pthread_mutex_unlock(&g_glx_xerr_mu_);
+            gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler);
         }
         return LNV_ERR_OUT_OF_MEMORY;
     }
@@ -263,13 +343,10 @@ static void gles3_glx_sc_destroy_(LnvGlPlatformCtx_ *base, void *sc_ptr)
         }
         if (sc->glx_win != 0ul && c->glXDestroyWindow != NULL) {
             PfnXErrorHandler prev_handler;
-            pthread_mutex_lock(&g_glx_xerr_mu_);
-            g_glx_xerr_seen_ = 0;
-            prev_handler = c->XSetErrorHandler(gles3_glx_xerr_handler_);
+            prev_handler = gles3_glx_xerr_begin_(c->XSetErrorHandler, c->dpy);
             c->glXDestroyWindow(c->dpy, sc->glx_win);
             c->XSync(c->dpy, 0);
-            (void)c->XSetErrorHandler(prev_handler);
-            pthread_mutex_unlock(&g_glx_xerr_mu_);
+            gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler);
         }
     }
     lnv_free(c->alloc, sc, sizeof(*sc), LNV_ALIGNOF(LnvGlGlxSc_));
@@ -294,9 +371,7 @@ static bool gles3_glx_sc_query_size_(LnvGlPlatformCtx_ *base, void *sc_ptr, uint
     PfnXErrorHandler prev_handler;
     if (c == NULL || sc == NULL) return false;
     draw = (sc->glx_win != 0ul) ? sc->glx_win : sc->xwin;
-    pthread_mutex_lock(&g_glx_xerr_mu_);
-    g_glx_xerr_seen_ = 0;
-    prev_handler = c->XSetErrorHandler(gles3_glx_xerr_handler_);
+    prev_handler = gles3_glx_xerr_begin_(c->XSetErrorHandler, c->dpy);
     if (c->glXQueryDrawable != NULL) {
         c->glXQueryDrawable(c->dpy, draw, LNV_GLX_WIDTH, &w);
         c->glXQueryDrawable(c->dpy, draw, LNV_GLX_HEIGHT, &h);
@@ -312,8 +387,7 @@ static bool gles3_glx_sc_query_size_(LnvGlPlatformCtx_ *base, void *sc_ptr, uint
             h = 0u;
         }
     }
-    (void)c->XSetErrorHandler(prev_handler);
-    pthread_mutex_unlock(&g_glx_xerr_mu_);
+    gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler);
     if (w > 0u && h > 0u) {
         *out_w = (uint32_t)w;
         *out_h = (uint32_t)h;
@@ -333,14 +407,11 @@ static LnvResult gles3_glx_sc_make_current_(LnvGlPlatformCtx_ *base, LnvContext 
     PfnXErrorHandler prev_handler;
     if (c == NULL || sc == NULL || c->glXMakeContextCurrent == NULL) return LNV_ERR_INVALID_ARGUMENT;
     draw = (sc->glx_win != 0ul) ? sc->glx_win : sc->xwin;
-    pthread_mutex_lock(&g_glx_xerr_mu_);
-    g_glx_xerr_seen_ = 0;
-    prev_handler = c->XSetErrorHandler(gles3_glx_xerr_handler_);
+    prev_handler = gles3_glx_xerr_begin_(c->XSetErrorHandler, c->dpy);
     ok = c->glXMakeContextCurrent(c->dpy, draw, draw, c->glx_ctx);
     c->XSync(c->dpy, 0);
     xerr = g_glx_xerr_seen_;
-    (void)c->XSetErrorHandler(prev_handler);
-    pthread_mutex_unlock(&g_glx_xerr_mu_);
+    gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler);
     if (!ok || xerr != 0) {
         return lnv_context_fail(ctx, LNV_ERR_BUSY, "GLES3 GLX: glXMakeContextCurrent(window) failed");
     }
@@ -356,14 +427,11 @@ static LnvResult gles3_glx_sc_present_(LnvGlPlatformCtx_ *base, LnvContext *ctx,
     PfnXErrorHandler prev_handler;
     if (c == NULL || sc == NULL || c->glXSwapBuffers == NULL) return LNV_ERR_INVALID_ARGUMENT;
     draw = (sc->glx_win != 0ul) ? sc->glx_win : sc->xwin;
-    pthread_mutex_lock(&g_glx_xerr_mu_);
-    g_glx_xerr_seen_ = 0;
-    prev_handler = c->XSetErrorHandler(gles3_glx_xerr_handler_);
+    prev_handler = gles3_glx_xerr_begin_(c->XSetErrorHandler, c->dpy);
     c->glXSwapBuffers(c->dpy, draw);
     c->XSync(c->dpy, 0);
     xerr = g_glx_xerr_seen_;
-    (void)c->XSetErrorHandler(prev_handler);
-    pthread_mutex_unlock(&g_glx_xerr_mu_);
+    gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler);
     if (xerr != 0) {
         return lnv_context_fail(ctx, LNV_ERR_BUSY, "GLES3 GLX: glXSwapBuffers X11 error");
     }
@@ -594,9 +662,7 @@ LnvResult lnv_gles3_ctx_create_glx_(LnvContext *ctx, uint32_t device_flags, LnvG
         };
         PfnXErrorHandler prev_handler;
         /* Guard against Xlib's default error handler calling exit() if GL 3.3 Core is unsupported. */
-        pthread_mutex_lock(&g_glx_xerr_mu_);
-        g_glx_xerr_seen_ = 0;
-        prev_handler = c->XSetErrorHandler(gles3_glx_xerr_handler_);
+        prev_handler = gles3_glx_xerr_begin_(c->XSetErrorHandler, c->dpy);
         c->pbuf = p_create_pb(c->dpy, fbc[0], k_pb);
         if (c->pbuf != 0ul) {
             if (has_rob_ext) {
@@ -620,8 +686,7 @@ LnvResult lnv_gles3_ctx_create_glx_(LnvContext *ctx, uint32_t device_flags, LnvG
             c->XSync(c->dpy, 0);
         }
         xerr = g_glx_xerr_seen_;
-        (void)c->XSetErrorHandler(prev_handler);
-        pthread_mutex_unlock(&g_glx_xerr_mu_);
+        gles3_glx_xerr_end_(c->XSetErrorHandler, prev_handler);
     }
     c->fbc = fbc[0];
     p_xfree(fbc);

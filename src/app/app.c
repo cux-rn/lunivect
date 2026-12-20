@@ -1676,7 +1676,28 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
                                  caps.backend_name);
         }
     }
-    if (r == LNV_OK) r = lnv_gpu_device_create(ctx, desc->gpu, &app->device);
+    if (r == LNV_OK) {
+        LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+        LnvNativeSurface compat_surf;
+        memset(&compat_surf, 0, sizeof(compat_surf));
+        if (desc->gpu != NULL) {
+            if (!LNV_DESC_HAS(desc->gpu, LnvGpuDeviceDesc, backend)) {
+                r = lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                     "%s: desc->gpu->size %u is too small", fn, (unsigned)desc->gpu->size);
+            } else {
+                gd.backend = desc->gpu->backend;
+                if (LNV_DESC_HAS(desc->gpu, LnvGpuDeviceDesc, flags)) gd.flags = desc->gpu->flags;
+                if (LNV_DESC_HAS(desc->gpu, LnvGpuDeviceDesc, frames_in_flight)) gd.frames_in_flight = desc->gpu->frames_in_flight;
+                if (LNV_DESC_HAS(desc->gpu, LnvGpuDeviceDesc, upload_ring_size)) gd.upload_ring_size = desc->gpu->upload_ring_size;
+                if (LNV_DESC_HAS(desc->gpu, LnvGpuDeviceDesc, compatible_surface)) gd.compatible_surface = desc->gpu->compatible_surface;
+            }
+        }
+        if (r == LNV_OK && gd.compatible_surface == NULL &&
+            lnv_platform_native_display(app->platform, &compat_surf) == LNV_OK) {
+            gd.compatible_surface = &compat_surf;
+        }
+        if (r == LNV_OK) r = lnv_gpu_device_create(ctx, &gd, &app->device);
+    }
     if (r == LNV_OK) {
         LnvGpuCaps gcaps = lnv_gpu_caps_init();
         lnv_context_log(ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "gpu_device_created");

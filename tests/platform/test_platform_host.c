@@ -198,6 +198,16 @@ static void test_host_basics(void)
     LNV_CHECK_OK(lnv_platform_window_set_text_input(w, true, lnv_rect(10, 20, 2, 16)));
     LNV_CHECK(f.host.text_input && f.host.caret.x == 10.0f && f.host.caret.h == 16.0f);
 
+    {
+        LnvNativeSurface ds;
+        memset(&ds, 0xAA, sizeof(ds));
+        LNV_CHECK_EQ_INT(lnv_platform_native_display(NULL, &ds), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_native_display(f.p, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_native_display(f.p, &ds), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_INT((int)ds.kind, (int)LNV_NATIVE_SURFACE_NONE);
+        LNV_CHECK(ds.display == NULL && ds.window == NULL && ds.window_id == 0u && ds.layer == NULL);
+    }
+
     lnv_platform_window_destroy(w);
     hfx_destroy(&f);
 

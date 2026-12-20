@@ -2165,6 +2165,26 @@ static bool lnv_sdl_window_get_borders_dip(const LnvPlatform *p, const LnvPlatfo
     return true;
 }
 
+static LnvResult lnv_sdl_native_display(const LnvPlatform *p, LnvNativeSurface *out_surface)
+{
+#if !defined(_WIN32) && !defined(__APPLE__)
+    const char *driver = SDL_GetCurrentVideoDriver();
+    if (driver != NULL && strcmp(driver, "wayland") == 0) {
+        void *wl_dpy = SDL_GetPointerProperty(SDL_GetGlobalProperties(),
+                                              SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, NULL);
+        if (wl_dpy != NULL) {
+            out_surface->kind = LNV_NATIVE_SURFACE_WAYLAND;
+            out_surface->display = wl_dpy;
+            return LNV_OK;
+        }
+    }
+#endif
+    LNV_UNUSED(out_surface);
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                              "lnv_platform_native_display: SDL3 video driver '%s' does not expose a window-independent display handle",
+                              SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "");
+}
+
 static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     "sdl3",
     lnv_sdl_destroy,
@@ -2213,6 +2233,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_clipboard_list_formats,
     lnv_sdl_clipboard_clear,
     lnv_sdl_window_get_borders_dip,
+    lnv_sdl_native_display,
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

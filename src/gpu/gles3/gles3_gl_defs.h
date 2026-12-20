@@ -522,13 +522,38 @@ LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, v
                                     LnvGlProcs_ *out_procs, LnvGlProbe_ *out_probe);
 
 #if defined(LNV_PLATFORM_ANDROID) || defined(LNV_PLATFORM_LINUX)
-LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvGlPlatformCtx_ **out_ctx);
+LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags,
+                                    const LnvNativeSurface *compat_surface, LnvGlPlatformCtx_ **out_ctx);
 #endif
 #if defined(LNV_PLATFORM_LINUX)
 LnvResult lnv_gles3_ctx_create_glx_(LnvContext *ctx, uint32_t device_flags, LnvGlPlatformCtx_ **out_ctx);
+bool lnv_gles3_glx_test_xerr_forwarding_(void);
 #endif
 #if defined(LNV_PLATFORM_WINDOWS)
 LnvResult lnv_gles3_ctx_create_wgl_(LnvContext *ctx, uint32_t device_flags, LnvGlPlatformCtx_ **out_ctx);
 #endif
+
+/* Internal test-only hooks (not LNV_API; never exported by shared library). */
+typedef struct LnvGles3CacheStats_ {
+    uint32_t prog_binds;
+    uint32_t vao_binds;
+    uint32_t buf_binds;
+    uint32_t ubo_binds;
+    uint32_t tex_binds;
+    uint32_t smp_binds;
+    uint32_t attrib_updates;
+} LnvGles3CacheStats_;
+
+typedef void (*LnvGles3InvalidateFbHook_)(LnvGLenum target, LnvGLsizei count, const LnvGLenum *attachments, void *user);
+
+void lnv_gles3_force_make_current_fail_for_test_(LnvGpuDevice *dev, bool fail);
+bool lnv_gles3_handles_zero_for_test_(const LnvGpuDevice *dev);
+void lnv_gles3_force_no_base_vertex_for_test_(LnvGpuDevice *dev, bool disable);
+void lnv_gles3_cache_stats_reset_for_test_(LnvGpuDevice *dev);
+void lnv_gles3_cache_stats_get_for_test_(const LnvGpuDevice *dev, LnvGles3CacheStats_ *out);
+void lnv_gles3_invalidate_cache_for_test_(LnvGpuDevice *dev);
+void lnv_gles3_set_invalidate_fb_hook_for_test_(LnvGpuDevice *dev, LnvGles3InvalidateFbHook_ fn, void *user);
+void lnv_gles3_capture_next_present_for_test_(LnvGpuDevice *dev, unsigned char *dst_top_down, uint32_t w, uint32_t h);
+bool lnv_gles3_has_window_surface_for_test_(const LnvGpuDevice *dev);
 
 #endif /* LUNIVECT_SRC_GPU_GLES3_GL_DEFS_H */

@@ -362,7 +362,16 @@ struct LnvGpuVulkanImport;
 /* Create the Vulkan backend state (vulkan/vulkan.c). `import` NULL = create instance and device. */
 LnvResult lnv_gpu_vulkan_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const struct LnvGpuVulkanImport *import,
                                          const LnvGpuBackendInterface **out_iface, void **out_self);
+LnvResult lnv_gpu_vulkan_backend_create_ex_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,
+                                            const struct LnvGpuVulkanImport *import,
+                                            bool apply_android_auto_blacklist,
+                                            const LnvGpuBackendInterface **out_iface, void **out_self);
 #endif
+
+/* Pure Android AUTO selection helpers (ADR-0020 §3; implemented in common/device.c, testable on all hosts). */
+bool lnv_gpu_android_auto_should_try_vulkan_(int api_level, const char **out_reason);
+const char *lnv_gpu_android_vk_blacklist_reason_(uint32_t vendor_id, const char *device_name,
+                                                 uint32_t driver_version);
 
 #if defined(LNV_GPU_HAS_METAL)
 struct LnvGpuMetalImport;

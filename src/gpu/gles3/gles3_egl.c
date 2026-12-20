@@ -61,7 +61,8 @@ typedef unsigned int LnvEGLenum;
 #define LNV_EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT 0x3138
 #define LNV_EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY     0x31BD
 #define LNV_EGL_LOSE_CONTEXT_ON_RESET                          0x31BF
-#define LNV_EGL_PLATFORM_SURFACELESS_MESA 0x31DD
+#define LNV_EGL_PLATFORM_WAYLAND_KHR                           0x31D8
+#define LNV_EGL_PLATFORM_SURFACELESS_MESA                      0x31DD
 
 typedef LnvEGLDisplay (*PfnEglGetDisplay)(void *native_display);
 typedef LnvEGLDisplay (*PfnEglGetPlatformDisplay)(LnvEGLenum platform, void *native_display, const void *attribs);
@@ -435,7 +436,8 @@ static bool gles3_egl_has_ext_(const char *exts, const char *needle)
     return false;
 }
 
-LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvGlPlatformCtx_ **out_ctx)
+LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags,
+                                    const LnvNativeSurface *compat_surface, LnvGlPlatformCtx_ **out_ctx)
 {
     const LnvAllocator *alloc = lnv_context_allocator(ctx);
     LnvGlEglCtx_ *c;
@@ -455,6 +457,8 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
     bool surfaceless = false;
     bool initialized = false;
     bool used_surfaceless_platform = false;
+    bool want_wayland = (compat_surface != NULL && compat_surface->kind == LNV_NATIVE_SURFACE_WAYLAND &&
+                         compat_surface->display != NULL);
     (void)device_flags;
 
     *out_ctx = NULL;
@@ -530,16 +534,44 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
         client_exts = p_query_str(LNV_EGL_NO_DISPLAY, LNV_EGL_EXTENSIONS);
     }
 
-    /* On headless Linux (CI without X11/Wayland), prefer surfaceless Mesa display if available and software requested,
-     * or fall back to it when EGL_DEFAULT_DISPLAY fails to initialize. */
-    if (gles3_egl_has_ext_(client_exts, "EGL_MESA_platform_surfaceless")) {
-        void *s = c->eglGetProcAddress("eglGetPlatformDisplayEXT");
-        if (s == NULL) s = gles3_egl_dlsym_(c->lib_egl, "eglGetPlatformDisplay");
-        memcpy(&p_get_plat_dpy, &s, sizeof(s));
+    /* Resolve eglGetPlatformDisplay(EXT) when EGL 1.5 or platform extensions are present. */
+    {
+        void *s = gles3_egl_dlsym_(c->lib_egl, "eglGetPlatformDisplay");
+        if (s == NULL && (gles3_egl_has_ext_(client_exts, "EGL_EXT_platform_base") ||
+                          gles3_egl_has_ext_(client_exts, "EGL_MESA_platform_surfaceless") ||
+                          gles3_egl_has_ext_(client_exts, "EGL_KHR_platform_wayland") ||
+                          gles3_egl_has_ext_(client_exts, "EGL_EXT_platform_wayland"))) {
+            s = c->eglGetProcAddress("eglGetPlatformDisplayEXT");
+        }
+        if (s != NULL) memcpy(&p_get_plat_dpy, &s, sizeof(s));
+    }
+
+    if (want_wayland) {
+        if (p_get_plat_dpy != NULL &&
+            (gles3_egl_dlsym_(c->lib_egl, "eglGetPlatformDisplay") != NULL ||
+             gles3_egl_has_ext_(client_exts, "EGL_KHR_platform_wayland") ||
+             gles3_egl_has_ext_(client_exts, "EGL_EXT_platform_wayland"))) {
+            c->dpy = p_get_plat_dpy(LNV_EGL_PLATFORM_WAYLAND_KHR, compat_surface->display, NULL);
+        }
+        if (c->dpy == LNV_EGL_NO_DISPLAY) {
+            c->dpy = p_get_dpy(compat_surface->display);
+        }
+        if (!gles3_egl_dpy_acquire_(c->dpy, p_init, &egl_maj, &egl_min)) {
+            LnvEGLint err = c->eglGetError ? c->eglGetError() : 0;
+            c->dpy = LNV_EGL_NO_DISPLAY;
+            gles3_egl_destroy_(&c->base);
+            return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
+                                    "GLES3 EGL: failed to initialize Wayland EGLDisplay (0x%x)", (unsigned)err);
+        }
+        c->dpy_acquired = true;
+        c->dpy_is_wayland = true;
+        c->wl_display = compat_surface->display;
+        initialized = true;
     }
 
 #if defined(LNV_PLATFORM_LINUX)
-    if ((device_flags & LNV_GPU_DEVICE_SOFTWARE) != 0u && p_get_plat_dpy != NULL) {
+    if (!initialized && (device_flags & LNV_GPU_DEVICE_SOFTWARE) != 0u &&
+        gles3_egl_has_ext_(client_exts, "EGL_MESA_platform_surfaceless") && p_get_plat_dpy != NULL) {
         c->dpy = p_get_plat_dpy(LNV_EGL_PLATFORM_SURFACELESS_MESA, LNV_EGL_DEFAULT_DISPLAY, NULL);
         if (gles3_egl_dpy_acquire_(c->dpy, p_init, &egl_maj, &egl_min)) {
             c->dpy_acquired = true;
@@ -559,7 +591,7 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
             c->dpy = LNV_EGL_NO_DISPLAY;
         }
     }
-    if (!initialized && p_get_plat_dpy != NULL) {
+    if (!initialized && gles3_egl_has_ext_(client_exts, "EGL_MESA_platform_surfaceless") && p_get_plat_dpy != NULL) {
         c->dpy = p_get_plat_dpy(LNV_EGL_PLATFORM_SURFACELESS_MESA, LNV_EGL_DEFAULT_DISPLAY, NULL);
         if (gles3_egl_dpy_acquire_(c->dpy, p_init, &egl_maj, &egl_min)) {
             c->dpy_acquired = true;
@@ -580,10 +612,17 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
     c->base.has_srgb_swapchain = (egl_maj > 1 || (egl_maj == 1 && egl_min >= 5)) ||
                                  gles3_egl_has_ext_(dpy_exts, "EGL_KHR_gl_colorspace");
 
-    /* Choose an ES3-capable config (prefer WINDOW|PBUFFER so swapchains share the same config). */
+    /* Choose an ES3-capable config (prefer WINDOW|PBUFFER so swapchains share the same config).
+     * Wayland EGL drivers frequently expose WINDOW_BIT without PBUFFER_BIT when surfaceless is supported. */
     {
         static const LnvEGLint k_es3_win_pb[] = {
             LNV_EGL_SURFACE_TYPE, LNV_EGL_PBUFFER_BIT | LNV_EGL_WINDOW_BIT,
+            LNV_EGL_RENDERABLE_TYPE, LNV_EGL_OPENGL_ES3_BIT,
+            LNV_EGL_RED_SIZE, 8, LNV_EGL_GREEN_SIZE, 8, LNV_EGL_BLUE_SIZE, 8, LNV_EGL_ALPHA_SIZE, 8,
+            LNV_EGL_NONE
+        };
+        static const LnvEGLint k_es3_win[] = {
+            LNV_EGL_SURFACE_TYPE, LNV_EGL_WINDOW_BIT,
             LNV_EGL_RENDERABLE_TYPE, LNV_EGL_OPENGL_ES3_BIT,
             LNV_EGL_RED_SIZE, 8, LNV_EGL_GREEN_SIZE, 8, LNV_EGL_BLUE_SIZE, 8, LNV_EGL_ALPHA_SIZE, 8,
             LNV_EGL_NONE
@@ -607,6 +646,9 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
         };
         if (p_choose_cfg(c->dpy, k_es3_win_pb, &cfg, 1, &num_cfg) && num_cfg >= 1) {
             if (!used_surfaceless_platform) c->base.has_window_surface = true;
+        } else if (want_wayland && surfaceless &&
+                   p_choose_cfg(c->dpy, k_es3_win, &cfg, 1, &num_cfg) && num_cfg >= 1) {
+            c->base.has_window_surface = true;
         } else {
             num_cfg = 0;
             (void)p_choose_cfg(c->dpy, k_es3_pb, &cfg, 1, &num_cfg);
