@@ -2662,6 +2662,80 @@ static void test_a11y_create_wrong_thread(void)
     OleUninitialize();
 }
 
+struct NotifCapture {
+    uint32_t count;
+    char last[256];
+};
+
+static void notif_capture_cb(void *user, const char *announcement)
+{
+    NotifCapture *c = static_cast<NotifCapture *>(user);
+    c->count++;
+    if (announcement != nullptr) {
+        (void)snprintf(c->last, sizeof(c->last), "%s", announcement);
+    } else {
+        c->last[0] = '\0';
+    }
+}
+
+static void test_a11y_password_live_region_suppressed(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    HWND hwnd = create_test_hwnd(20, 20, 240, 160, false);
+    LNV_REQUIRE(hwnd != nullptr);
+
+    LnvNode root = lnv_ui_root(ui);
+    LnvNode pw = {0u}, txt = {0u};
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &pw) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_bool(ui, pw, LNV_PROP_PASSWORD, true));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, pw, LNV_PROP_ACCESSIBLE_LIVE_REGION, LNV_LIVE_POLITE));
+    LNV_CHECK_OK(lnv_node_append(ui, root, pw));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &txt) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, txt, LNV_PROP_ACCESSIBLE_LIVE_REGION, LNV_LIVE_POLITE));
+    LNV_CHECK_OK(lnv_node_append(ui, root, txt));
+
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_CHECK_OK(lnv_a11y_win32_create(ui, hwnd, &bridge));
+    NotifCapture cap = {};
+    lnv_a11y_win32_set_notification_hook_for_test_(bridge, notif_capture_cb, &cap);
+
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = 240.0f;
+    fi.height = 160.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = 16000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    /* Edit password text AND directly invoke lnv_ui_semantic_announce to prove defense-in-depth in a11y_win32.cpp. */
+    LNV_CHECK_OK(lnv_node_set_string(ui, pw, LNV_PROP_TEXT, "hunter2"));
+    LNV_CHECK_OK(lnv_ui_semantic_announce(ui, lnv_semantic_id_node(pw), LNV_LIVE_POLITE, "hunter2"));
+    fi.time_ns = 32000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_EQ_U64(cap.count, 0u);
+
+    /* Sanity check: a non-password live region still announces normally. */
+    LNV_CHECK_OK(lnv_node_set_string(ui, txt, LNV_PROP_TEXT, "Ready"));
+    fi.time_ns = 48000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_EQ_U64(cap.count, 1u);
+    LNV_CHECK(strcmp(cap.last, "Ready") == 0);
+
+    lnv_a11y_win32_set_notification_hook_for_test_(bridge, nullptr, nullptr);
+    lnv_a11y_win32_destroy(bridge);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+    OleUninitialize();
+}
+
 } /* anonymous namespace */
 
 extern "C" {
@@ -2677,6 +2751,7 @@ LNV_TEST_SUITE(a11y_win32) = {
     {"a11y.win32.text_range_foreign_arguments", test_a11y_text_range_foreign_arguments},
     {"a11y.win32.text_range_extreme_counts", test_a11y_text_range_extreme_counts},
     {"a11y.win32.create_wrong_thread", test_a11y_create_wrong_thread},
+    {"a11y.win32.password_live_region_suppressed", test_a11y_password_live_region_suppressed},
 };
 LNV_TEST_SUITE_COUNT(a11y_win32);
 

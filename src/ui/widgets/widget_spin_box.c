@@ -131,7 +131,6 @@ static LnvResult lnv_wsb_resolve_(const LnvUi *ui, LnvNode node, LnvUiSpinBoxSta
 
 static void lnv_wsb_sync_props_(LnvUi *ui, LnvNode node, LnvUiSpinBoxState_ *st)
 {
-    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     st->internal_prop_write = true;
     (void)lnv_node_set_float(ui, node, LNV_PROP_MIN, (float)st->min_val);
     (void)lnv_node_set_float(ui, node, LNV_PROP_MAX, (float)st->max_val);
@@ -140,7 +139,7 @@ static void lnv_wsb_sync_props_(LnvUi *ui, LnvNode node, LnvUiSpinBoxState_ *st)
     (void)lnv_node_set_float(ui, node, LNV_PROP_VALUE, (float)st->value);
     st->internal_prop_write = false;
     lnv_wsb_format_display_(st);
-    if (n != NULL) lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
 }
 
 static void lnv_wsb_user_apply_(LnvUi *ui, LnvNode node, LnvUiSpinBoxState_ *st, double target)
@@ -151,6 +150,7 @@ static void lnv_wsb_user_apply_(LnvUi *ui, LnvNode node, LnvUiSpinBoxState_ *st,
     lnv_wsb_sync_props_(ui, node, st);
     if (changed) {
         (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+        if (lnv_ui_get_node_(ui, node) == NULL) return;
         (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
         lnv_uisem_notify_value_(ui, lnv_semantic_id_node(node));
     }
@@ -168,7 +168,7 @@ static void lnv_wsb_commit_edit_buf_(LnvUi *ui, LnvNode node, LnvUiSpinBoxState_
         lnv_wsb_user_apply_(ui, node, st, parsed);
     } else {
         lnv_wsb_format_display_(st);
-        lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)lnv_ui_get_node_(ui, node), LNV_UI_DIRTY_RENDER);
+        lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
     }
 }
 
@@ -343,7 +343,7 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (event->type == LNV_UI_EVENT_POINTER_LEAVE) {
         if (st->hovered_part != 0u) {
             st->hovered_part = 0u;
-            lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
         }
         return false;
     }
@@ -357,7 +357,7 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         }
         if (next_part != st->hovered_part) {
             st->hovered_part = next_part;
-            lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
         }
         return false;
     }
@@ -401,7 +401,7 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             memcpy(st->edit_buf + st->edit_len, ins, ins_len);
             st->edit_len += ins_len;
             st->edit_buf[st->edit_len] = '\0';
-            lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
         }
         return true;
     }
@@ -415,7 +415,7 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (k == LNV_KEY_BACKSPACE && st->editing && st->edit_len > 0u) {
             --st->edit_len;
             st->edit_buf[st->edit_len] = '\0';
-            lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
             return true;
         }
         if (k == LNV_KEY_UP) {

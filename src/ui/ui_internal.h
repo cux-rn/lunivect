@@ -699,6 +699,7 @@ uint64_t lnv_ui_encode_handle_(const LnvUi *ui, uint64_t raw_handle);
 uint64_t lnv_ui_decode_handle_(const LnvUi *ui, uint64_t pub_handle);
 LnvUiNode_ *lnv_ui_get_node_(const LnvUi *ui, LnvNode handle);
 void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits);
+void lnv_ui_mark_node_dirty_handle_(LnvUi *ui, LnvNode handle, uint32_t dirty_bits);
 void lnv_ui_flush_deferred_destroys_(LnvUi *ui);
 LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child);
 void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child);

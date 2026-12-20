@@ -106,6 +106,14 @@ void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits)
     }
 }
 
+void lnv_ui_mark_node_dirty_handle_(LnvUi *ui, LnvNode handle, uint32_t dirty_bits)
+{
+    LnvUiNode_ *n;
+    if (ui == NULL || handle.id == 0u) return;
+    n = lnv_ui_get_node_(ui, handle);
+    if (n != NULL) lnv_ui_mark_node_dirty_(ui, n, dirty_bits);
+}
+
 static void lnv_uitree_unlink_(LnvUi *ui, LnvUiNode_ *n)
 {
     LnvUiNode_ *p;
@@ -1362,8 +1370,7 @@ LnvResult lnv_node_detach(LnvUi *ui, LnvNode node)
         lnv_uiev_on_node_detach_(ui, n, old_parent);
     }
     ui->callback_depth--;
-    n = lnv_ui_get_node_(ui, node);
-    if (n != NULL) lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_STYLE);
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_STYLE);
     lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;
 }

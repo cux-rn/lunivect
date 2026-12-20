@@ -206,6 +206,8 @@ struct A11yBridgeCore {
      * before it is destroyed. Guarded by `lock`. */
     void (*release_hook_for_test)(void *user, IRawElementProviderFragment *dying);
     void             *release_hook_user_for_test;
+    void (*notification_hook_for_test)(void *user, const char *announcement);
+    void             *notification_hook_user_for_test;
 
     void add_ref() { InterlockedIncrement(&ref_count); }
     void release()
@@ -2391,7 +2393,18 @@ static void a11y_semantic_observer_cb(LnvUi *ui, const LnvSemanticEvent *events,
                 (void)g_uia.RaiseAutomationEvent(simple, UIA_Text_TextSelectionChangedEventId);
             }
             break;
-        case LNV_SEM_EVENT_LIVE_REGION:
+        case LNV_SEM_EVENT_LIVE_REGION: {
+            /* Defense-in-depth: never raise live-region announcements for password fields (36#3). */
+            LnvSemanticInfo live_info = lnv_semantic_info_init();
+            if (lnv_ui_semantic_info(ui, target, &live_info) == LNV_OK &&
+                (live_info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u) {
+                break;
+            }
+            AcquireSRWLockShared(&core->lock);
+            void (*notif_hook)(void *, const char *) = core->notification_hook_for_test;
+            void *notif_hook_user = core->notification_hook_user_for_test;
+            ReleaseSRWLockShared(&core->lock);
+            if (notif_hook != nullptr) notif_hook(notif_hook_user, ev.announcement);
             if (ev.announcement != nullptr && ev.announcement[0] != '\0' && g_uia.RaiseNotificationEvent != nullptr) {
                 BSTR msg = utf8_to_bstr(ev.announcement);
                 BSTR act = SysAllocString(L"LunivectLiveRegion");
@@ -2407,6 +2420,7 @@ static void a11y_semantic_observer_cb(LnvUi *ui, const LnvSemanticEvent *events,
                 (void)g_uia.RaiseAutomationEvent(simple, UIA_LiveRegionChangedEventId);
             }
             break;
+        }
         default:
             break;
         }
@@ -2594,6 +2608,17 @@ void lnv_a11y_win32_set_release_hook_for_test_(LnvA11yWin32Bridge *bridge,
     AcquireSRWLockExclusive(&bridge->core->lock);
     bridge->core->release_hook_for_test = fn;
     bridge->core->release_hook_user_for_test = fn != NULL ? user : NULL;
+    ReleaseSRWLockExclusive(&bridge->core->lock);
+}
+
+void lnv_a11y_win32_set_notification_hook_for_test_(LnvA11yWin32Bridge *bridge,
+                                                    void (*fn)(void *user, const char *announcement),
+                                                    void *user)
+{
+    if (bridge == NULL || bridge->core == NULL) return;
+    AcquireSRWLockExclusive(&bridge->core->lock);
+    bridge->core->notification_hook_for_test = fn;
+    bridge->core->notification_hook_user_for_test = fn != NULL ? user : NULL;
     ReleaseSRWLockExclusive(&bridge->core->lock);
 }
 

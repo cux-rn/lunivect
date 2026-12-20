@@ -801,6 +801,10 @@ LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action
         const LnvUiPropEntry_ *pe;
         LnvValue old_v, new_v;
         LnvValueChangedEventArgs va;
+        char old_str_stack[256];
+        char *old_str_heap = NULL;
+        size_t old_str_cap = 0u;
+        const LnvAllocator *alloc = ui->alloc;
         if (arg == NULL) {
             return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_semantic_action(SET_VALUE): arg is NULL");
         }
@@ -815,8 +819,33 @@ LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action
             return LNV_ERR_UNSUPPORTED;
         }
         (void)lnv_uiprop_eval_(ui, n, pe, &old_v);
+        /* Copy old string before lnv_node_set releases the interned pool entry (36#1). */
+        if (old_v.type == LNV_VALUE_STRING) {
+            if (old_v.u.str.ptr == NULL || old_v.u.str.len == 0u) {
+                old_v.u.str.ptr = "";
+                old_v.u.str.len = 0u;
+            } else if (old_v.u.str.len < sizeof(old_str_stack)) {
+                memcpy(old_str_stack, old_v.u.str.ptr, old_v.u.str.len);
+                old_str_stack[old_v.u.str.len] = '\0';
+                old_v.u.str.ptr = old_str_stack;
+            } else {
+                if (old_v.u.str.len == SIZE_MAX) {
+                    return lnv_ui_fail_(ui, LNV_ERR_OVERFLOW,
+                                        "lnv_ui_semantic_action(SET_VALUE): string length overflow");
+                }
+                old_str_cap = old_v.u.str.len + 1u;
+                old_str_heap = (char *)lnv_alloc(alloc, old_str_cap, 1u);
+                if (old_str_heap == NULL) return LNV_ERR_OUT_OF_MEMORY;
+                memcpy(old_str_heap, old_v.u.str.ptr, old_v.u.str.len);
+                old_str_heap[old_v.u.str.len] = '\0';
+                old_v.u.str.ptr = old_str_heap;
+            }
+        }
         r = lnv_node_set(ui, id.node, pe->id, arg);
-        if (r != LNV_OK) return r;
+        if (r != LNV_OK) {
+            if (old_str_heap != NULL) lnv_free(alloc, old_str_heap, old_str_cap, 1u);
+            return r;
+        }
         n = lnv_ui_get_node_(ui, id.node);
         if (n != NULL) {
             (void)lnv_uiprop_eval_(ui, n, pe, &new_v);
@@ -825,6 +854,7 @@ LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action
             va.new_value = new_v;
             (void)lnv_uiev_dispatch_ext_(ui, id.node, LNV_UI_EVENT_VALUE_CHANGED, LNV_ROUTING_BUBBLE, &va);
         }
+        if (old_str_heap != NULL) lnv_free(alloc, old_str_heap, old_str_cap, 1u);
         return LNV_OK;
     }
     if (action == LNV_SEM_ACTION_INCREMENT || action == LNV_SEM_ACTION_DECREMENT) {
@@ -1714,9 +1744,23 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
             lnv_uisem_notify_name_(ui, sid);
         }
         if (lnv_uisem_enum_prop_(ui, n, LNV_PROP_ACCESSIBLE_LIVE_REGION, &live) && live != LNV_LIVE_OFF) {
-            const char *txt = lnv_uisem_str_prop_(ui, n, LNV_PROP_TEXT);
-            if (txt != NULL) {
-                lnv_uisem_notify_live_(ui, sid, live, txt, strlen(txt));
+            /* Never announce plaintext from password fields (36#3). */
+            bool is_pwd = lnv_uisem_bool_prop_(ui, n, LNV_PROP_PASSWORD, false);
+            if (!is_pwd && cls != NULL && cls->resolved_cb.semantic_info != NULL) {
+                LnvSemanticInfo info = lnv_semantic_info_init();
+                if (lnv_ui_semantic_info(ui, sid, &info) == LNV_OK &&
+                    (info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u) {
+                    is_pwd = true;
+                }
+            }
+            if (!is_pwd) {
+                n = lnv_ui_get_node_(ui, node);
+                if (n != NULL) {
+                    const char *txt = lnv_uisem_str_prop_(ui, n, LNV_PROP_TEXT);
+                    if (txt != NULL) {
+                        lnv_uisem_notify_live_(ui, sid, live, txt, strlen(txt));
+                    }
+                }
             }
         }
         return;

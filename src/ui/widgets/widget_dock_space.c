@@ -1249,8 +1249,8 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                             act_id = st->panels[target_slot].panel_id;
                             act_len = st->panels[target_slot].panel_id_len;
                         }
-                        lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
-                                                LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+                        lnv_ui_mark_node_dirty_handle_(ui, self->node,
+                                                       LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
                         lnv_wds_emit_event_(ui, self->node, LNV_UI_EVENT_LAYOUT_CHANGE, act_id, act_len);
                     }
                     return true;
@@ -1328,8 +1328,8 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 if (fabsf(nr - sp->split_ratio) > 1e-4f) {
                     sp->split_ratio = nr;
                     st->drag_ratio_changed = true;
-                    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
-                                            LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+                    lnv_ui_mark_node_dirty_handle_(ui, self->node,
+                                                   LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
                 }
                 return true;
             }
@@ -1345,7 +1345,7 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                     st->hovered_splitter_node = new_sp;
                     st->hovered_panel_slot = new_tab;
                     st->hovered_close_slot = new_close;
-                    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+                    lnv_ui_mark_node_dirty_handle_(ui, self->node, LNV_UI_DIRTY_RENDER);
                 }
             }
             return false;
@@ -1377,7 +1377,7 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             st->hovered_panel_slot = -1;
             st->hovered_close_slot = -1;
             st->hovered_splitter_node = -1;
-            lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+            lnv_ui_mark_node_dirty_handle_(ui, self->node, LNV_UI_DIRTY_RENDER);
         }
     }
 
@@ -1633,8 +1633,8 @@ static LnvResult lnv_wds_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
                 act_id = st->panels[st->active_panel_slot].panel_id;
                 act_len = st->panels[st->active_panel_slot].panel_id_len;
             }
-            lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
-                                    LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+            lnv_ui_mark_node_dirty_handle_(ui, self->node,
+                                           LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
             lnv_wds_emit_event_(ui, self->node, LNV_UI_EVENT_LAYOUT_CHANGE, act_id, act_len);
         }
         return LNV_OK;
@@ -1824,8 +1824,8 @@ LnvResult lnv_dock_space_add_panel(LnvUi *ui, LnvNode dock, const LnvDockPanelDe
         memcpy(id_snap, desc->panel_id, id_len + 1u);
 
         need_refocus = lnv_wds_sync_visibility_(ui, st);
-        lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
-                                LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+        lnv_ui_mark_node_dirty_handle_(ui, dock,
+                                       LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                                 LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
 
@@ -1926,8 +1926,8 @@ LnvResult lnv_dock_space_remove_panel(LnvUi *ui, LnvNode dock, const char *panel
     st->state_gen++;
     expected_gen = st->state_gen;
     need_refocus = lnv_wds_sync_visibility_(ui, st);
-    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
-                            LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+    lnv_ui_mark_node_dirty_handle_(ui, dock,
+                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                             LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
 
@@ -2039,8 +2039,8 @@ static LnvResult lnv_wds_activate_panel_internal_(LnvUi *ui, LnvNode dock, const
         expected_gen = st->state_gen;
         memcpy(id_snap, st->panels[p_slot].panel_id, id_len + 1u);
         need_refocus = lnv_wds_sync_visibility_(ui, st);
-        lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
-                                LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+        lnv_ui_mark_node_dirty_handle_(ui, dock,
+                                       LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                                 LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
 
@@ -2197,8 +2197,8 @@ LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_
     expected_gen = st->state_gen;
 
     need_refocus = lnv_wds_sync_visibility_(ui, st);
-    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
-                            LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+    lnv_ui_mark_node_dirty_handle_(ui, dock,
+                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                             LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
 
@@ -2380,8 +2380,8 @@ LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_i
     expected_gen = st->state_gen;
 
     need_refocus = lnv_wds_sync_visibility_(ui, st);
-    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
-                            LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+    lnv_ui_mark_node_dirty_handle_(ui, dock,
+                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                             LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
 
@@ -3511,8 +3511,8 @@ LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, 
             lnv_json_doc_destroy(&doc);
 
             need_refocus = lnv_wds_sync_visibility_(ui, st);
-            lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
-                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+            lnv_ui_mark_node_dirty_handle_(ui, dock,
+                                           LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                                     LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
             lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
 

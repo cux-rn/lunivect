@@ -33,6 +33,8 @@ typedef struct LnvUiPropertyGridState_ {
 
     LnvWpgGroup_ *groups;
     uint32_t group_count;
+    uint32_t group_cap;
+    uint32_t reload_gen;
 
     LnvWpgRow_ *rows;
     uint32_t row_count;
@@ -253,14 +255,8 @@ static LnvResult lnv_wpg_rebuild_rows_(LnvUi *ui, LnvUiPropertyGridState_ *st, c
     return LNV_OK;
 }
 
-static LnvResult lnv_wpg_reload_source_(LnvUi *ui, LnvUiPropertyGridState_ *st, const LnvUiNode_ *n)
+static void lnv_wpg_clear_data_(LnvUi *ui, LnvUiPropertyGridState_ *st)
 {
-    uint32_t count = 0u, i;
-    LnvPropertyEntry *next_entries = NULL;
-    LnvWpgGroup_ *next_groups = NULL;
-    uint32_t next_gcount = 0u;
-    LnvResult r;
-
     lnv_wpg_clear_rows_(ui, st);
     if (st->entries != NULL) {
         lnv_free(ui->alloc, st->entries, (size_t)st->entry_count * sizeof(LnvPropertyEntry),
@@ -269,19 +265,50 @@ static LnvResult lnv_wpg_reload_source_(LnvUi *ui, LnvUiPropertyGridState_ *st, 
         st->entry_count = 0u;
     }
     if (st->groups != NULL) {
-        lnv_free(ui->alloc, st->groups, (size_t)st->group_count * sizeof(LnvWpgGroup_), LNV_ALIGNOF(LnvWpgGroup_));
+        lnv_free(ui->alloc, st->groups, (size_t)st->group_cap * sizeof(LnvWpgGroup_), LNV_ALIGNOF(LnvWpgGroup_));
         st->groups = NULL;
         st->group_count = 0u;
+        st->group_cap = 0u;
     }
+}
 
-    if (st->source == NULL || st->source->vtbl == NULL || st->source->vtbl->count == NULL ||
-        st->source->vtbl->describe == NULL) {
+static LnvResult lnv_wpg_reload_source_(LnvUi *ui, LnvNode pg_node)
+{
+    LnvUiPropertyGridState_ *st = NULL;
+    const LnvUiNode_ *n = NULL;
+    LnvPropertySource *src;
+    uint32_t gen;
+    uint32_t count = 0u, i;
+    LnvPropertyEntry *next_entries = NULL;
+    LnvWpgGroup_ *next_groups = NULL;
+    LnvWpgGroup_ *shrunk = NULL;
+    uint32_t next_gcount = 0u;
+    uint32_t next_gcap = 0u;
+    LnvResult r = lnv_wpg_resolve_(ui, pg_node, &st, &n);
+    if (r != LNV_OK) return r;
+
+    src = st->source;
+    gen = ++st->reload_gen;
+    if (src == NULL || src->vtbl == NULL || src->vtbl->count == NULL || src->vtbl->describe == NULL) {
+        lnv_wpg_clear_data_(ui, st);
+        st->cached_measure_valid = false;
         return LNV_OK;
     }
 
-    count = st->source->vtbl->count(st->source);
+    ui->callback_depth++;
+    count = src->vtbl->count(src);
+    ui->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui);
+    r = lnv_wpg_resolve_(ui, pg_node, &st, &n);
+    if (r != LNV_OK) return r;
+    if (st->reload_gen != gen || st->source != src) return LNV_OK;
+
     if (count > LNV_WPG_MAX_ENTRIES) count = LNV_WPG_MAX_ENTRIES;
-    if (count == 0u) return LNV_OK;
+    if (count == 0u) {
+        lnv_wpg_clear_data_(ui, st);
+        st->cached_measure_valid = false;
+        return LNV_OK;
+    }
 
     next_entries = (LnvPropertyEntry *)lnv_alloc(ui->alloc, (size_t)count * sizeof(LnvPropertyEntry),
                                                  LNV_ALIGNOF(LnvPropertyEntry));
@@ -301,7 +328,20 @@ static LnvResult lnv_wpg_reload_source_(LnvUi *ui, LnvUiPropertyGridState_ *st, 
         uint32_t g;
         bool exists = false;
         next_entries[i] = lnv_property_entry_default();
-        r = st->source->vtbl->describe(st->source, i, &next_entries[i]);
+        ui->callback_depth++;
+        r = src->vtbl->describe(src, i, &next_entries[i]);
+        ui->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(ui);
+        if (lnv_wpg_resolve_(ui, pg_node, &st, &n) != LNV_OK) {
+            lnv_free(ui->alloc, next_entries, (size_t)count * sizeof(LnvPropertyEntry), LNV_ALIGNOF(LnvPropertyEntry));
+            lnv_free(ui->alloc, next_groups, (size_t)count * sizeof(LnvWpgGroup_), LNV_ALIGNOF(LnvWpgGroup_));
+            return LNV_ERR_STALE_HANDLE;
+        }
+        if (st->reload_gen != gen || st->source != src) {
+            lnv_free(ui->alloc, next_entries, (size_t)count * sizeof(LnvPropertyEntry), LNV_ALIGNOF(LnvPropertyEntry));
+            lnv_free(ui->alloc, next_groups, (size_t)count * sizeof(LnvWpgGroup_), LNV_ALIGNOF(LnvWpgGroup_));
+            return LNV_OK;
+        }
         if (r != LNV_OK) {
             lnv_free(ui->alloc, next_entries, (size_t)count * sizeof(LnvPropertyEntry), LNV_ALIGNOF(LnvPropertyEntry));
             lnv_free(ui->alloc, next_groups, (size_t)count * sizeof(LnvWpgGroup_), LNV_ALIGNOF(LnvWpgGroup_));
@@ -323,12 +363,21 @@ static LnvResult lnv_wpg_reload_source_(LnvUi *ui, LnvUiPropertyGridState_ *st, 
         }
     }
 
+    shrunk = (LnvWpgGroup_ *)lnv_realloc(ui->alloc, next_groups, (size_t)count * sizeof(LnvWpgGroup_),
+                                         (size_t)next_gcount * sizeof(LnvWpgGroup_), LNV_ALIGNOF(LnvWpgGroup_));
+    if (shrunk != NULL) {
+        next_groups = shrunk;
+        next_gcap = next_gcount;
+    } else {
+        next_gcap = count;
+    }
+
+    lnv_wpg_clear_data_(ui, st);
     st->entries = next_entries;
     st->entry_count = count;
-    st->groups = (LnvWpgGroup_ *)lnv_realloc(ui->alloc, next_groups, (size_t)count * sizeof(LnvWpgGroup_),
-                                             (size_t)next_gcount * sizeof(LnvWpgGroup_), LNV_ALIGNOF(LnvWpgGroup_));
-    if (st->groups == NULL) st->groups = next_groups;
+    st->groups = next_groups;
     st->group_count = next_gcount;
+    st->group_cap = next_gcap;
     st->cached_measure_valid = false;
 
     return lnv_wpg_rebuild_rows_(ui, st, n);
@@ -504,7 +553,7 @@ static void lnv_wpg_fini_(const LnvWidgetSelf *self)
                  LNV_ALIGNOF(LnvPropertyEntry));
     }
     if (st->groups != NULL) {
-        lnv_free(self->ui->alloc, st->groups, (size_t)st->group_count * sizeof(LnvWpgGroup_), LNV_ALIGNOF(LnvWpgGroup_));
+        lnv_free(self->ui->alloc, st->groups, (size_t)st->group_cap * sizeof(LnvWpgGroup_), LNV_ALIGNOF(LnvWpgGroup_));
     }
 }
 
@@ -927,24 +976,29 @@ bool lnv_wpg_hover_tip_for_test_(LnvUi *ui, LnvNode pg, int32_t *out_hovered_row
 
 static void lnv_wpg_activate_row_(LnvUi *ui, LnvNode node, LnvUiPropertyGridState_ *st, uint32_t row_idx)
 {
-    const LnvWpgRow_ *rw = &st->rows[row_idx];
+    const LnvWpgRow_ *rw;
+    if (row_idx >= st->row_count) return;
+    rw = &st->rows[row_idx];
     if (rw->is_group_header) {
         (void)lnv_property_grid_toggle_group(ui, node, st->groups[rw->group_idx].name_ptr);
         return;
     }
     {
         const LnvPropertyEntry *e = &st->entries[rw->entry_idx];
+        uint32_t prop_id = e->id;
+        LnvValueType etype = e->type;
+        uint32_t enum_count = e->enum_count;
         LnvValue val;
         if (e->read_only || st->source == NULL || st->source->vtbl == NULL || st->source->vtbl->get_value == NULL) {
             return;
         }
-        if (st->source->vtbl->get_value(st->source, e->id, &val) != LNV_OK) return;
-        if (e->type == LNV_VALUE_BOOL && val.type == LNV_VALUE_BOOL) {
+        if (st->source->vtbl->get_value(st->source, prop_id, &val) != LNV_OK) return;
+        if (etype == LNV_VALUE_BOOL && val.type == LNV_VALUE_BOOL) {
             val.u.b = !val.u.b;
-            (void)lnv_property_grid_set_value(ui, node, e->id, &val);
-        } else if (e->type == LNV_VALUE_ENUM && val.type == LNV_VALUE_ENUM && e->enum_count > 0u) {
-            val.u.bits = (val.u.bits + 1u) % e->enum_count;
-            (void)lnv_property_grid_set_value(ui, node, e->id, &val);
+            (void)lnv_property_grid_set_value(ui, node, prop_id, &val);
+        } else if (etype == LNV_VALUE_ENUM && val.type == LNV_VALUE_ENUM && enum_count > 0u) {
+            val.u.bits = (val.u.bits + 1u) % enum_count;
+            (void)lnv_property_grid_set_value(ui, node, prop_id, &val);
         }
     }
 }
@@ -959,7 +1013,7 @@ static bool lnv_wpg_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (st->hovered_row != -1 || st->hovered_split) {
             st->hovered_row = -1;
             st->hovered_split = false;
-            lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
         }
         return false;
     }
@@ -974,10 +1028,7 @@ static bool lnv_wpg_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             if (new_r > 0.85f) new_r = 0.85f;
             if (st->drag_moved) {
                 (void)lnv_node_set_float(self->ui, self->node, LNV_PROP_NAME_COLUMN_RATIO, new_r);
-                n = lnv_ui_get_node_(self->ui, self->node);
-                if (n != NULL) {
-                    lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
-                }
+                lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
             }
             return true;
         }
@@ -992,7 +1043,7 @@ static bool lnv_wpg_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             if (on_split != st->hovered_split || next_hover != st->hovered_row) {
                 st->hovered_split = on_split;
                 st->hovered_row = next_hover;
-                lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+                lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
             }
         }
         return false;
@@ -1016,11 +1067,11 @@ static bool lnv_wpg_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (row >= 0) {
             st->selected_row = row;
             (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
-            lnv_wpg_activate_row_(self->ui, self->node, st, (uint32_t)row);
-            n = lnv_ui_get_node_(self->ui, self->node);
-            if (n != NULL) {
-                lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+            if (lnv_wpg_resolve_(self->ui, self->node, &st, &n) == LNV_OK &&
+                (uint32_t)row < st->row_count) {
+                lnv_wpg_activate_row_(self->ui, self->node, st, (uint32_t)row);
             }
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
             return true;
         }
     }
@@ -1037,11 +1088,13 @@ static bool lnv_wpg_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             if (row >= 0) {
                 st->selected_row = row;
                 (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
-                lnv_wpg_activate_row_(self->ui, self->node, st, (uint32_t)row);
+                if (lnv_wpg_resolve_(self->ui, self->node, &st, &n) == LNV_OK &&
+                    (uint32_t)row < st->row_count) {
+                    lnv_wpg_activate_row_(self->ui, self->node, st, (uint32_t)row);
+                }
             }
         }
-        n = lnv_ui_get_node_(self->ui, self->node);
-        if (n != NULL) lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+        lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
         return true;
     }
 
@@ -1050,15 +1103,15 @@ static bool lnv_wpg_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         int32_t cur = (st->selected_row >= 0) ? st->selected_row : 0;
         if (k == LNV_KEY_DOWN && cur + 1 < (int32_t)st->row_count) {
             st->selected_row = cur + 1;
-            lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
             return true;
         }
         if (k == LNV_KEY_UP && cur > 0) {
             st->selected_row = cur - 1;
-            lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
             return true;
         }
-        if (k == LNV_KEY_SPACE || k == LNV_KEY_RETURN) {
+        if ((k == LNV_KEY_SPACE || k == LNV_KEY_RETURN) && (uint32_t)cur < st->row_count) {
             lnv_wpg_activate_row_(self->ui, self->node, st, (uint32_t)cur);
             return true;
         }
@@ -1084,9 +1137,9 @@ LnvResult lnv_property_grid_set_source(LnvUi *ui, LnvNode property_grid, LnvProp
         return LNV_ERR_INVALID_ARGUMENT;
     }
     st->source = source;
-    r = lnv_wpg_reload_source_(ui, st, n);
-    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
-                            LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    r = lnv_wpg_reload_source_(ui, property_grid);
+    lnv_ui_mark_node_dirty_handle_(ui, property_grid,
+                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     return r;
 }
 
@@ -1096,9 +1149,9 @@ LnvResult lnv_property_grid_refresh(LnvUi *ui, LnvNode property_grid)
     const LnvUiNode_ *n = NULL;
     LnvResult r = lnv_wpg_resolve_(ui, property_grid, &st, &n);
     if (r != LNV_OK) return r;
-    r = lnv_wpg_reload_source_(ui, st, n);
-    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
-                            LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    r = lnv_wpg_reload_source_(ui, property_grid);
+    lnv_ui_mark_node_dirty_handle_(ui, property_grid,
+                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     return r;
 }
 
@@ -1154,8 +1207,8 @@ LnvResult lnv_property_grid_toggle_group(LnvUi *ui, LnvNode property_grid, const
     if (gidx < 0) return LNV_ERR_NOT_FOUND;
     st->groups[gidx].collapsed = !st->groups[gidx].collapsed;
     r = lnv_wpg_rebuild_rows_(ui, st, n);
-    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
-                            LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    lnv_ui_mark_node_dirty_handle_(ui, property_grid,
+                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     return r;
 }
 
@@ -1164,6 +1217,7 @@ LnvResult lnv_property_grid_set_value(LnvUi *ui, LnvNode property_grid,
 {
     LnvUiPropertyGridState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
+    LnvPropertySource *src = NULL;
     uint32_t i;
     const LnvPropertyEntry *found = NULL;
     LnvResult r;
@@ -1178,13 +1232,19 @@ LnvResult lnv_property_grid_set_value(LnvUi *ui, LnvNode property_grid,
     }
     if (found == NULL) return LNV_ERR_NOT_FOUND;
     if (found->read_only) return LNV_ERR_UNSUPPORTED;
-    if (st->source == NULL || st->source->vtbl == NULL || st->source->vtbl->set_value == NULL) {
+    src = st->source;
+    if (src == NULL || src->vtbl == NULL || src->vtbl->set_value == NULL) {
         return LNV_ERR_UNSUPPORTED;
     }
-    r = st->source->vtbl->set_value(st->source, prop_id, val);
+    ui->callback_depth++;
+    r = src->vtbl->set_value(src, prop_id, val);
+    ui->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui);
     if (r != LNV_OK) return r;
-    (void)lnv_uiev_dispatch_ext_(ui, property_grid, LNV_UI_EVENT_PROPERTY_CHANGE, LNV_ROUTING_BUBBLE, NULL);
-    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+    if (lnv_wpg_resolve_(ui, property_grid, &st, &n) == LNV_OK) {
+        (void)lnv_uiev_dispatch_ext_(ui, property_grid, LNV_UI_EVENT_PROPERTY_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+    }
+    lnv_ui_mark_node_dirty_handle_(ui, property_grid, LNV_UI_DIRTY_RENDER);
     return LNV_OK;
 }
 

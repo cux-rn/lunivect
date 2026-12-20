@@ -30,6 +30,11 @@ void lnv_a11y_win32_set_release_hook_for_test_(LnvA11yWin32Bridge *bridge,
                                                void (*fn)(void *user, IRawElementProviderFragment *dying),
                                                void *user);
 
+/* Call `fn` on the UI thread when a live-region event is about to be raised to UIA (NULL clears). */
+void lnv_a11y_win32_set_notification_hook_for_test_(LnvA11yWin32Bridge *bridge,
+                                                    void (*fn)(void *user, const char *announcement),
+                                                    void *user);
+
 LNV_EXTERN_C_END
 #endif
 

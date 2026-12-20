@@ -21,6 +21,7 @@ LNV_DECLARE_SUITE(ui_widgets_overlays)
 LNV_DECLARE_SUITE(ui_video_view)
 LNV_DECLARE_SUITE(ui_widgets_pro)
 LNV_DECLARE_SUITE(ui_viewports)
+LNV_DECLARE_SUITE(ui_reentrancy_matrix)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_core),
@@ -40,6 +41,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_video_view),
     LNV_SUITE_REF(ui_widgets_pro),
     LNV_SUITE_REF(ui_viewports),
+    LNV_SUITE_REF(ui_reentrancy_matrix),
 };
 
 int main(int argc, char **argv)

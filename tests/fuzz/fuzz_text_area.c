@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 extern LnvResult lnv_text_area_set_undo_budget_for_test_(LnvUi *ui, LnvNode node, size_t max_bytes);
 extern LnvResult lnv_text_area_verify_for_test_(const LnvUi *ui, LnvNode node);
@@ -57,6 +58,33 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     (void)lnv_node_set_int(g_fuzz_ta_ui, g_fuzz_ta_node, LNV_PROP_MAX_LENGTH, 0);
     (void)lnv_text_area_set_undo_budget_for_test_(g_fuzz_ta_ui, g_fuzz_ta_node, 0u);
     (void)lnv_text_area_set_text(g_fuzz_ta_ui, g_fuzz_ta_node, "", 0u);
+
+    /* Dedicated regression trigger for LNV_TEXT_AREA_MAX_LINES + 1 wraparound (§0). */
+    if (size >= 4u && data[0] == 'N' && data[1] == 'L' && data[2] == '0' && data[3] == '1') {
+        size_t big_len = (size_t)LNV_TEXT_AREA_MAX_LINES + 1u;
+        char *big = (char *)malloc(big_len);
+        if (big != NULL) {
+            LnvTextRange rng = {1u, 1u};
+            memset(big, '\n', big_len);
+            if (lnv_text_area_set_text(g_fuzz_ta_ui, g_fuzz_ta_node, big, big_len) != LNV_ERR_LIMIT_EXCEEDED) {
+                free(big);
+                abort();
+            }
+            if (lnv_text_area_verify_for_test_(g_fuzz_ta_ui, g_fuzz_ta_node) != LNV_OK) {
+                free(big);
+                abort();
+            }
+            (void)lnv_text_area_set_text(g_fuzz_ta_ui, g_fuzz_ta_node, "ab", 2u);
+            if (lnv_text_area_replace_range(g_fuzz_ta_ui, g_fuzz_ta_node, rng, big, big_len) !=
+                LNV_ERR_LIMIT_EXCEEDED) {
+                free(big);
+                abort();
+            }
+            free(big);
+            if (lnv_text_area_verify_for_test_(g_fuzz_ta_ui, g_fuzz_ta_node) != LNV_OK) abort();
+        }
+        return 0;
+    }
 
     while (pos < size && steps < 256u) {
         uint8_t op = data[pos++];

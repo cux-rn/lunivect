@@ -5,6 +5,7 @@
  */
 #include "lnv_test.h"
 #include "lunivect/ui.h"
+#include "ui_internal.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -1441,6 +1442,180 @@ static void test_reentry_semantic_info_and_action_destroy(void)
     lnv_tracking_allocator_destroy(&ta);
 }
 
+/* ---- PR E regression tests (36#1, 36#2 popup, 36#3) ----------------------------------------- */
+
+typedef struct PrESetValCapture_ {
+    bool fired;
+    size_t old_len;
+    char old_copy[512];
+} PrESetValCapture_;
+
+static void prE_val_changed_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    PrESetValCapture_ *c = (PrESetValCapture_ *)user;
+    const LnvValueChangedEventArgs *va = (const LnvValueChangedEventArgs *)ev->args;
+    LNV_UNUSED(ui);
+    c->fired = true;
+    if (va != NULL && va->old_value.type == LNV_VALUE_STRING && va->old_value.u.str.ptr != NULL) {
+        c->old_len = va->old_value.u.str.len;
+        if (c->old_len < sizeof(c->old_copy)) {
+            memcpy(c->old_copy, va->old_value.u.str.ptr, c->old_len);
+            c->old_copy[c->old_len] = '\0';
+        }
+    }
+}
+
+static LnvResult prE_pwd_sem_info_cb_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    LNV_UNUSED(self); LNV_UNUSED(sub_id);
+    io_info->flags |= LNV_SEM_FLAG_IS_PASSWORD;
+    return LNV_OK;
+}
+
+typedef struct PrEPopupGuard_ {
+    bool fired;
+    bool grow_nodes;
+    LnvNode target;
+} PrEPopupGuard_;
+
+static PrEPopupGuard_ g_prE_pop_guard;
+
+static uint32_t prE_pop_content_vchildren_cb_(const LnvWidgetSelf *self, uint32_t *out_ids, uint32_t max)
+{
+    if (g_prE_pop_guard.grow_nodes && !g_prE_pop_guard.fired) {
+        uint32_t i;
+        g_prE_pop_guard.fired = true;
+        for (i = 0u; i < 200u; ++i) {
+            LnvNode tmp = {0u};
+            if (lnv_node_create(self->ui, LNV_WIDGET_PANEL, &tmp) != LNV_OK) break;
+        }
+        if (g_prE_pop_guard.target.id != 0u) {
+            lnv_node_destroy(self->ui, g_prE_pop_guard.target);
+        }
+    }
+    if (out_ids != NULL && max > 0u) out_ids[0] = 1u;
+    return 1u;
+}
+
+static void test_prE_set_value_old_string_password_live_and_popup(void)
+{
+    LnvTrackingAllocator ta;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, tf, pw, custom_pw, pop_parent, pop_content;
+    LnvWidgetClassDesc pcd, pop_cd;
+    LnvWidgetClassId pwd_cid = 0u, pop_cid = 0u;
+    PrESetValCapture_ cap;
+    LnvValue nv;
+    SemEvLog log;
+    char long_old[320];
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&ta, NULL) == LNV_OK);
+    cd.allocator = &ta.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    root = lnv_ui_root(ui);
+
+    /* 36#1: SET_VALUE old_value string must stay valid (short stack path and >256 heap path). */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, tf));
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "old_secret_12345_unique"));
+    memset(&cap, 0, sizeof(cap));
+    LNV_CHECK_OK(lnv_node_on(ui, tf, LNV_UI_EVENT_VALUE_CHANGED, 0u, prE_val_changed_cb_, &cap, NULL));
+    memset(&nv, 0, sizeof(nv));
+    nv.type = LNV_VALUE_STRING;
+    nv.u.str.ptr = "new_val";
+    nv.u.str.len = 7u;
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(ui, lnv_semantic_id_node(tf), LNV_SEM_ACTION_SET_VALUE, &nv));
+    LNV_CHECK(cap.fired);
+    LNV_CHECK_EQ_U64(cap.old_len, strlen("old_secret_12345_unique"));
+    LNV_CHECK(strcmp(cap.old_copy, "old_secret_12345_unique") == 0);
+
+    memset(long_old, 'Q', sizeof(long_old) - 1u);
+    long_old[sizeof(long_old) - 1u] = '\0';
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, long_old));
+    memset(&cap, 0, sizeof(cap));
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(ui, lnv_semantic_id_node(tf), LNV_SEM_ACTION_SET_VALUE, &nv));
+    LNV_CHECK(cap.fired);
+    LNV_CHECK_EQ_U64(cap.old_len, sizeof(long_old) - 1u);
+    LNV_CHECK(strcmp(cap.old_copy, long_old) == 0);
+    lnv_node_destroy(ui, tf);
+
+    /* 36#3: Password TextField and custom LNV_SEM_FLAG_IS_PASSWORD widget must NOT emit live-region plaintext. */
+    memset(&log, 0, sizeof(log));
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(ui, semex_observer, &log));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &pw) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_bool(ui, pw, LNV_PROP_PASSWORD, true));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, pw, LNV_PROP_ACCESSIBLE_LIVE_REGION, LNV_LIVE_POLITE));
+    LNV_CHECK_OK(lnv_node_append(ui, root, pw));
+    LNV_CHECK_OK(lnv_node_set_string(ui, pw, LNV_PROP_TEXT, "hunter2_secret"));
+    semex_step(ui, 400.0f, 300.0f, 16000000LL);
+    LNV_CHECK_EQ_U64(log.live_cnt, 0u);
+    lnv_node_destroy(ui, pw);
+
+    {
+        static LnvWidgetCallbacks pwd_cb;
+        memset(&pwd_cb, 0, sizeof(pwd_cb));
+        pwd_cb.size = (uint32_t)sizeof(LnvWidgetCallbacks);
+        pwd_cb.semantic_info = prE_pwd_sem_info_cb_;
+        memset(&pcd, 0, sizeof(pcd));
+        pcd.size = (uint32_t)sizeof(pcd);
+        pcd.name = "PrECustomPwdWidget";
+        pcd.base = "TextField";
+        pcd.semantic_role = LNV_ROLE_TEXT_FIELD;
+        pcd.callbacks = &pwd_cb;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &pcd, &pwd_cid) == LNV_OK);
+    }
+    LNV_REQUIRE(lnv_node_create(ui, pwd_cid, &custom_pw) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, custom_pw, LNV_PROP_ACCESSIBLE_LIVE_REGION, LNV_LIVE_POLITE));
+    LNV_CHECK_OK(lnv_node_append(ui, root, custom_pw));
+    memset(&log, 0, sizeof(log));
+    LNV_CHECK_OK(lnv_node_set_string(ui, custom_pw, LNV_PROP_TEXT, "custom_secret"));
+    semex_step(ui, 400.0f, 300.0f, 32000000LL);
+    LNV_CHECK_EQ_U64(log.live_cnt, 0u);
+    lnv_node_destroy(ui, custom_pw);
+
+    /* 36#2 (ui_popup.c:264): hold callback_depth around lnv_uisem_notify_node_destroyed_ on popup close. */
+    {
+        static LnvWidgetCallbacks pop_cb;
+        LnvPopupDesc pd;
+        (void)pop_parent;
+        memset(&pop_cb, 0, sizeof(pop_cb));
+        pop_cb.size = (uint32_t)sizeof(LnvWidgetCallbacks);
+        pop_cb.semantic_virtual_children = prE_pop_content_vchildren_cb_;
+        memset(&pop_cd, 0, sizeof(pop_cd));
+        pop_cd.size = (uint32_t)sizeof(pop_cd);
+        pop_cd.name = "PrEPopupContentWidget";
+        pop_cd.base = "Panel";
+        pop_cd.callbacks = &pop_cb;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &pop_cd, &pop_cid) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, pop_cid, &pop_content) == LNV_OK);
+        pd = lnv_popup_desc_default();
+        pd.content = pop_content;
+        pd.anchor = root;
+        LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+        memset(&g_prE_pop_guard, 0, sizeof(g_prE_pop_guard));
+        g_prE_pop_guard.grow_nodes = true;
+        g_prE_pop_guard.target = pop_content;
+        lnv_ui_close_popup(ui, pop_content);
+        LNV_CHECK(g_prE_pop_guard.fired);
+        LNV_CHECK(!lnv_node_is_valid(ui, pop_content));
+    }
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats end_st;
+        lnv_tracking_allocator_stats(&ta, &end_st);
+        LNV_CHECK_EQ_U64(end_st.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&ta);
+}
+
 LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.split_view_virtual_splitters", test_split_view_virtual_splitters},
     {"ui.semantics.ex.tab_view_virtual_tabs", test_tab_view_virtual_tabs},
@@ -1452,5 +1627,7 @@ LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.qa_destroy_many_virtual_children", test_qa_destroy_many_virtual_children},
     {"ui.semantics.ex.qa_announce_dedup_and_overflow_bounded", test_qa_announce_dedup_and_overflow_bounded},
     {"ui.semantics.ex.reentry_semantic_info_and_action_destroy", test_reentry_semantic_info_and_action_destroy},
+    {"ui.semantics.ex.prE_set_value_old_string_password_live_and_popup",
+     test_prE_set_value_old_string_password_live_and_popup},
 };
 LNV_TEST_SUITE_COUNT(ui_semantics_ex);

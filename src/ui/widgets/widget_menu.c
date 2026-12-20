@@ -304,7 +304,7 @@ static bool lnv_wmenu_handle_click_(LnvUi *ui, LnvNode menu, LnvNode item, bool 
         if (in != NULL) {
             if (!cur_chk) in->states |= LNV_STATE_CHECKED;
             else in->states &= ~LNV_STATE_CHECKED;
-            lnv_ui_mark_node_dirty_(ui, in, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+            lnv_ui_mark_node_dirty_handle_(ui, item, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         }
     }
 
@@ -476,7 +476,7 @@ static bool lnv_wmenu_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             LnvUiNode_ *pin = lnv_ui_get_node_(ui, ms->parent_item);
             if (pin != NULL) {
                 pin->states &= ~LNV_STATE_SELECTED;
-                lnv_ui_mark_node_dirty_(ui, pin, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_RENDER);
+                lnv_ui_mark_node_dirty_handle_(ui, ms->parent_item, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_RENDER);
             }
         }
         if (ms->parent_menu.id != 0u) {

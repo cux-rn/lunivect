@@ -261,9 +261,15 @@ static void lnv_uipop_close_idx_(LnvUi *ui, size_t idx, LnvPopupCloseReason reas
     cn = lnv_ui_get_node_(ui, pe.content);
     if (cn != NULL) {
         LnvNode vp_root = lnv_ui_viewport_root_(ui, pe.viewport);
+        ui->callback_depth++;
         lnv_uisem_notify_node_destroyed_(ui, cn, vp_root.id != 0u ? vp_root : ui->root);
-        cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_POPUP_ROOT);
-        lnv_uiev_on_node_detach_(ui, cn, none);
+        ui->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(ui);
+        cn = lnv_ui_get_node_(ui, pe.content);
+        if (cn != NULL) {
+            cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_POPUP_ROOT);
+            lnv_uiev_on_node_detach_(ui, cn, none);
+        }
     }
 
     if (focus_was_inside && (pe.flags & LNV_POPUP_NO_FOCUS) == 0u && pe.prev_focus.id != 0u &&
