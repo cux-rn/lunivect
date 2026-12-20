@@ -171,30 +171,37 @@ static int32_t lnv_wtab_effective_selected_(const LnvUi *ui, const LnvUiNode_ *n
     return raw;
 }
 
-static void lnv_wtab_sync_child_visibility_(LnvUi *ui, LnvUiNode_ *n, int32_t active_idx)
+static void lnv_wtab_sync_child_visibility_(LnvUi *ui, LnvNode tab_h, int32_t active_idx)
 {
-    LnvNode ch = n->first_child;
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_h);
+    LnvNode ch;
     int32_t idx = 0;
+    if (n == NULL) return;
+    ch = n->first_child;
     while (ch.id != 0u) {
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        LnvNode next;
         if (cn == NULL) break;
+        next = cn->next_sibling;
         if (idx == active_idx) {
             if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
                 cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT);
-                lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
-                                                    LNV_UI_DIRTY_SEMANTICS);
+                lnv_ui_mark_node_dirty_handle_(ui, ch,
+                                               LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
+                                                   LNV_UI_DIRTY_SEMANTICS);
             }
         } else {
             if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
                 cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
                 if (ui->focused_node.id != 0u && lnv_uiev_is_ancestor_ext_(ui, ch, ui->focused_node)) {
-                    (void)lnv_node_focus(ui, n->self_handle, LNV_FOCUS_PROGRAM);
+                    (void)lnv_node_focus(ui, tab_h, LNV_FOCUS_PROGRAM);
                 }
-                lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+                lnv_ui_mark_node_dirty_handle_(ui, ch, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+                if (lnv_ui_get_node_(ui, tab_h) == NULL) return;
             }
         }
         idx++;
-        ch = cn->next_sibling;
+        ch = next;
     }
 }
 
@@ -222,8 +229,9 @@ static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bo
     if (st == NULL) return;
     st->suppressing_change = false;
     st->last_selected = new_idx;
-    lnv_wtab_sync_child_visibility_(ui, n, new_idx);
-    lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
+    lnv_wtab_sync_child_visibility_(ui, tab_h, new_idx);
+    lnv_ui_mark_node_dirty_handle_(ui, tab_h,
+                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
                                        LNV_UI_DIRTY_SEMANTICS);
 
     if (new_idx != old_idx) {
@@ -306,7 +314,7 @@ void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t 
     if (next_sel != cur_sel) {
         lnv_wtab_select_index_(ui, tab_node->self_handle, next_sel, true);
     } else {
-        lnv_wtab_sync_child_visibility_(ui, tab_node, next_sel);
+        lnv_wtab_sync_child_visibility_(ui, tab_node->self_handle, next_sel);
     }
 }
 
@@ -381,7 +389,7 @@ static LnvMeasureResult lnv_wtab_measure_(const LnvWidgetSelf *self, LnvConstrai
 
     active_idx = lnv_wtab_effective_selected_(ui, n);
     st->last_selected = active_idx;
-    lnv_wtab_sync_child_visibility_(ui, n, active_idx);
+    lnv_wtab_sync_child_visibility_(ui, n->self_handle, active_idx);
 
     if (lnv_wtab_ensure_slots_(ui, st, n->child_count) != LNV_OK) {
         ui->layout_error = LNV_ERR_OUT_OF_MEMORY;
@@ -870,7 +878,7 @@ static void lnv_wtab_on_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop_
         int32_t old_idx = st->last_selected;
         int32_t eff = lnv_wtab_effective_selected_(ui, n);
         st->last_selected = eff;
-        lnv_wtab_sync_child_visibility_(ui, n, eff);
+        lnv_wtab_sync_child_visibility_(ui, n->self_handle, eff);
         if (eff != old_idx) {
             LnvTabChangeEventArgs args;
             args.old_index = old_idx;

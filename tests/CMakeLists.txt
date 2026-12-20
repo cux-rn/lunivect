@@ -902,6 +902,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_extra.c
         ui/test_ui_semantics_ex.c
         ui/test_ui_viewports.c
+        ui/test_ui_reentrancy_matrix.c
         ui/widgets/test_widgets_basic.c
         ui/widgets/test_widgets_controls.c
         ui/widgets/test_widgets_media.c
@@ -939,6 +940,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.pro PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.viewports COMMAND lnv_ui_tests ui.viewports.)
     set_tests_properties(ui.viewports PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.matrix COMMAND lnv_ui_tests ui.matrix.)
+    set_tests_properties(ui.matrix PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
 
 # ---- Game2D core tests (T4-G2D-01, RFC-0020) ---------------------------------------------

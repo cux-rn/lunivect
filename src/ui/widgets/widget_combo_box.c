@@ -197,7 +197,6 @@ static LnvResult lnv_wcb_resolve_(const LnvUi *ui, LnvNode node, LnvUiComboBoxSt
 
 static void lnv_wcb_commit_selection_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st, int32_t next_idx)
 {
-    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     uint32_t total = lnv_wcb_total_count_(st);
     bool changed;
     if (next_idx < -1) next_idx = -1;
@@ -206,26 +205,28 @@ static void lnv_wcb_commit_selection_(LnvUi *ui, LnvNode node, LnvUiComboBoxStat
     st->selected_index = next_idx;
     st->internal_prop_write = true;
     (void)lnv_node_set_int(ui, node, LNV_PROP_SELECTED_INDEX, next_idx);
+    if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
     st->internal_prop_write = false;
     if (changed) {
         (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+        if (lnv_ui_get_node_(ui, node) == NULL) return;
         (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
         lnv_uisem_notify_value_(ui, lnv_semantic_id_node(node));
     }
-    if (n != NULL) lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
 }
 
 static void lnv_wcb_sync_open_prop_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st, bool open)
 {
-    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     st->is_open = open;
     st->internal_prop_write = true;
     (void)lnv_node_set_bool(ui, node, LNV_PROP_OPEN, open);
+    if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
     st->internal_prop_write = false;
     lnv_uisem_notify_state_(ui, lnv_semantic_id_node(node),
                             open ? 0u : LNV_SEM_STATE_EXPANDED,
                             open ? LNV_SEM_STATE_EXPANDED : 0u);
-    if (n != NULL) lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER);
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
 }
 
 static void lnv_wcb_on_popup_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
@@ -578,15 +579,32 @@ LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel *model,
     LnvUiComboBoxState_ *st = NULL;
     LnvResult r = lnv_wcb_resolve_(ui, node, &st, NULL);
     if (r != LNV_OK) return r;
+    ui->callback_depth++;
     lnv_wcb_clear_model_(st);
+    ui->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui);
+    r = lnv_wcb_resolve_(ui, node, &st, NULL);
+    if (r != LNV_OK) return r;
     lnv_wcb_clear_items_(ui->alloc, st);
     st->model = model;
     st->format_item = format_item;
     st->format_user = user;
     if (model != NULL && model->vtbl != NULL && model->vtbl->subscribe != NULL) {
+        uint64_t tok = 0ull;
+        LnvResult sr;
         st->model_ctx.ui = ui;
         st->model_ctx.combo_node = node;
-        (void)model->vtbl->subscribe(model, lnv_wcb_on_model_changed_, &st->model_ctx, &st->model_sub_token);
+        ui->callback_depth++;
+        sr = model->vtbl->subscribe(model, lnv_wcb_on_model_changed_, &st->model_ctx, &tok);
+        ui->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(ui);
+        if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) {
+            if (sr == LNV_OK && model->vtbl->unsubscribe != NULL && tok != 0ull) {
+                model->vtbl->unsubscribe(model, tok);
+            }
+            return LNV_ERR_STALE_HANDLE;
+        }
+        if (sr == LNV_OK) st->model_sub_token = tok;
     }
     lnv_wcb_commit_selection_(ui, node, st, -1);
     return LNV_OK;
@@ -645,7 +663,7 @@ LnvResult lnv_combo_box_set_items(LnvUi *ui, LnvNode node, const char *const *ut
     st->item_count = count;
     st->item_cap = count;
     if (st->selected_index >= (int32_t)count) lnv_wcb_commit_selection_(ui, node, st, -1);
-    else lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)lnv_ui_get_node_(ui, node), LNV_UI_DIRTY_RENDER);
+    else lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
     return LNV_OK;
 }
 

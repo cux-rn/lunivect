@@ -694,7 +694,7 @@ static bool lnv_wc_sw_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     LnvUiSwitchState_ *st = (LnvUiSwitchState_ *)self->state;
     LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     if (event->type == LNV_UI_EVENT_TIMER && st != NULL && st->animating) {
-        if (n != NULL) lnv_ui_mark_node_dirty_(self->ui, n, LNV_UI_DIRTY_RENDER);
+        lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
         if (!self->ui->has_frame || lnv_wc_reduced_motion_(self->ui) ||
             (self->ui->frame.time_ns - st->anim_start_ns) >= LNV_WC_SWITCH_ANIM_NS) {
             st->animating = false;

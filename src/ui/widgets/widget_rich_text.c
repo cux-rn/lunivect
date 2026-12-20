@@ -358,13 +358,12 @@ static void lnv_wrt_invoke_link_(LnvUi *ui, LnvNode node, LnvUiRichTextState_ *s
 static void lnv_wrt_set_selection_(LnvUi *ui, LnvNode node, LnvUiRichTextState_ *st,
                                    uint32_t anchor, uint32_t caret)
 {
-    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     if (anchor == st->sel_anchor && caret == st->sel_caret) return;
     st->sel_anchor = anchor;
     st->sel_caret = caret;
     (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, NULL);
     lnv_uisem_notify_text_sel_(ui, node);
-    if (n != NULL) lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER);
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
 }
 
 /* ==== Widget Callbacks ======================================================================= */
@@ -587,7 +586,7 @@ static bool lnv_wrt_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                     if (st->focused_link_idx > 0) {
                         --st->focused_link_idx;
                         lnv_uisem_notify_focus_(self->ui);
-                        lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+                        lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
                         return true;
                     }
                     return false;
@@ -595,7 +594,7 @@ static bool lnv_wrt_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 if (st->focused_link_idx + 1 < (int32_t)st->link_count) {
                     ++st->focused_link_idx;
                     lnv_uisem_notify_focus_(self->ui);
-                    lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+                    lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
                     return true;
                 }
                 return false;
@@ -844,7 +843,7 @@ LnvResult lnv_rich_text_set_spans(LnvUi *ui, LnvNode node, const LnvRichTextSpan
 
     if (n != NULL) {
         (void)lnv_node_set_bool(ui, node, LNV_PROP_FOCUSABLE, link_seq > 0u);
-        lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
+        lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
     }
     return LNV_OK;
 }

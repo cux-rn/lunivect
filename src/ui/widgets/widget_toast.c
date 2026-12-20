@@ -97,9 +97,29 @@ static char *lnv_wto_dup_str_(const LnvAllocator *alloc, const char *s, size_t *
     return dst;
 }
 
+static LnvResult lnv_wto_ensure_cap_(LnvUi *ui, LnvUiToastState_ *st)
+{
+    uint32_t nc;
+    size_t bytes = 0u;
+    LnvWtoItem_ *arr;
+    if (st->count < st->cap) return LNV_OK;
+    if (st->cap > UINT32_MAX / 2u) return LNV_ERR_OVERFLOW;
+    nc = st->cap > 0u ? st->cap * 2u : 8u;
+    if (lnv_mul_overflow_size((size_t)nc, sizeof(LnvWtoItem_), &bytes)) return LNV_ERR_OVERFLOW;
+    arr = (LnvWtoItem_ *)lnv_alloc(ui->alloc, bytes, LNV_ALIGNOF(LnvWtoItem_));
+    if (arr == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    if (st->items != NULL) {
+        memcpy(arr, st->items, (size_t)st->count * sizeof(LnvWtoItem_));
+        lnv_free(ui->alloc, st->items, (size_t)st->cap * sizeof(LnvWtoItem_), LNV_ALIGNOF(LnvWtoItem_));
+    }
+    st->items = arr;
+    st->cap = nc;
+    return LNV_OK;
+}
+
 static void lnv_wto_remove_at_(LnvUi *ui, LnvNode host, LnvUiToastState_ *st, uint32_t idx, bool emit_close)
 {
-    LnvUiNode_ *n = lnv_ui_get_node_(ui, host);
+    if (idx >= st->count) return;
     lnv_wto_free_item_(ui->alloc, &st->items[idx]);
     if (idx + 1u < st->count) {
         memmove(&st->items[idx], &st->items[idx + 1u], (size_t)(st->count - idx - 1u) * sizeof(LnvWtoItem_));
@@ -108,7 +128,7 @@ static void lnv_wto_remove_at_(LnvUi *ui, LnvNode host, LnvUiToastState_ *st, ui
     if (emit_close) {
         (void)lnv_uiev_dispatch_ext_(ui, host, LNV_UI_EVENT_CLOSE, LNV_ROUTING_DIRECT, NULL);
     }
-    if (n != NULL) lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
+    lnv_ui_mark_node_dirty_handle_(ui, host, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
 }
 
 static void lnv_wto_schedule_next_(LnvUi *ui, LnvNode host, LnvUiToastState_ *st)
@@ -285,13 +305,18 @@ static bool lnv_wto_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (event->type == LNV_UI_EVENT_TIMER) {
         i = st->count;
         while (i > 0u) {
-            LnvWtoItem_ *it = &st->items[--i];
+            LnvWtoItem_ *it;
+            --i;
+            if (i >= st->count) continue;
+            it = &st->items[i];
             if (it->duration_ms > 0u && !it->hovered) {
                 int64_t elapsed = now_ns - it->last_tick_ns;
                 if (elapsed > 0) it->remaining_ns -= elapsed;
                 it->last_tick_ns = now_ns;
                 if (it->remaining_ns <= 0) {
                     lnv_wto_remove_at_(self->ui, self->node, st, i, true);
+                    if (lnv_wto_resolve_(self->ui, self->node, &st, &n) != LNV_OK) return true;
+                    if (i > st->count) i = st->count;
                 }
             }
         }
@@ -327,7 +352,9 @@ static bool lnv_wto_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 event->position.y >= cr.y && event->position.y <= cr.y + cr.h) {
                 if (st->items[i].dismissible) {
                     lnv_wto_remove_at_(self->ui, self->node, st, i, true);
-                    lnv_wto_schedule_next_(self->ui, self->node, st);
+                    if (lnv_wto_resolve_(self->ui, self->node, &st, &n) == LNV_OK) {
+                        lnv_wto_schedule_next_(self->ui, self->node, st);
+                    }
                 }
                 return true;
             }
@@ -392,29 +419,41 @@ LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
         return LNV_ERR_OUT_OF_MEMORY;
     }
 
-    if (st->count >= st->cap) {
-        uint32_t nc = st->cap > 0u ? st->cap * 2u : 8u;
-        LnvWtoItem_ *arr = (LnvWtoItem_ *)lnv_alloc(ui->alloc, (size_t)nc * sizeof(LnvWtoItem_),
-                                                    LNV_ALIGNOF(LnvWtoItem_));
-        if (arr == NULL) {
-            lnv_wto_free_item_(ui->alloc, &item);
-            return LNV_ERR_OUT_OF_MEMORY;
-        }
-        if (st->items != NULL) {
-            memcpy(arr, st->items, (size_t)st->count * sizeof(LnvWtoItem_));
-            lnv_free(ui->alloc, st->items, (size_t)st->cap * sizeof(LnvWtoItem_), LNV_ALIGNOF(LnvWtoItem_));
-        }
-        st->items = arr;
-        st->cap = nc;
+    r = lnv_wto_ensure_cap_(ui, st);
+    if (r != LNV_OK) {
+        lnv_wto_free_item_(ui->alloc, &item);
+        return r;
     }
 
-    max_vis = lnv_wto_max_visible_(ui, n);
-    while ((int32_t)st->count >= max_vis && st->count > 0u) {
-        uint32_t evict = 0u, j;
-        for (j = 0u; j < st->count; ++j) {
-            if (st->items[j].severity != LNV_TOAST_ERROR) { evict = j; break; }
+    {
+        uint32_t evict_guard = 0u;
+        for (;;) {
+            max_vis = lnv_wto_max_visible_(ui, n);
+            if (!((int32_t)st->count >= max_vis && st->count > 0u)) break;
+            if (evict_guard++ >= LNV_WTO_MAX_VISIBLE_CAP + 32u) {
+                lnv_wto_free_item_(ui->alloc, &item);
+                return LNV_ERR_LIMIT_EXCEEDED;
+            }
+            {
+                uint32_t evict = 0u, j;
+                for (j = 0u; j < st->count; ++j) {
+                    if (st->items[j].severity != LNV_TOAST_ERROR) { evict = j; break; }
+                }
+                lnv_wto_remove_at_(ui, host, st, evict, true);
+            }
+            r = lnv_wto_resolve_(ui, host, &st, &n);
+            if (r != LNV_OK) {
+                lnv_wto_free_item_(ui->alloc, &item);
+                return r;
+            }
         }
-        lnv_wto_remove_at_(ui, host, st, evict, true);
+    }
+
+    /* Re-ensure capacity after eviction in case a CLOSE handler re-entered push(). */
+    r = lnv_wto_ensure_cap_(ui, st);
+    if (r != LNV_OK) {
+        lnv_wto_free_item_(ui->alloc, &item);
+        return r;
     }
 
     item.id = st->next_id++;
@@ -433,8 +472,10 @@ LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
     if (live != LNV_LIVE_OFF) {
         (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(host), live, d.message_utf8);
     }
-    lnv_wto_schedule_next_(ui, host, st);
-    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
+    if (lnv_wto_resolve_(ui, host, &st, NULL) == LNV_OK) {
+        lnv_wto_schedule_next_(ui, host, st);
+    }
+    lnv_ui_mark_node_dirty_handle_(ui, host, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
     return LNV_OK;
 }
 
@@ -447,7 +488,9 @@ LnvResult lnv_toast_host_dismiss(LnvUi *ui, LnvNode host, uint64_t toast_id)
     for (i = 0u; i < st->count; ++i) {
         if (st->items[i].id == toast_id) {
             lnv_wto_remove_at_(ui, host, st, i, true);
-            lnv_wto_schedule_next_(ui, host, st);
+            if (lnv_wto_resolve_(ui, host, &st, NULL) == LNV_OK) {
+                lnv_wto_schedule_next_(ui, host, st);
+            }
             return LNV_OK;
         }
     }
@@ -457,13 +500,12 @@ LnvResult lnv_toast_host_dismiss(LnvUi *ui, LnvNode host, uint64_t toast_id)
 LnvResult lnv_toast_host_clear(LnvUi *ui, LnvNode host)
 {
     LnvUiToastState_ *st = NULL;
-    const LnvUiNode_ *n = NULL;
     uint32_t i;
-    LnvResult r = lnv_wto_resolve_(ui, host, &st, &n);
+    LnvResult r = lnv_wto_resolve_(ui, host, &st, NULL);
     if (r != LNV_OK) return r;
     for (i = 0u; i < st->count; ++i) lnv_wto_free_item_(ui->alloc, &st->items[i]);
     st->count = 0u;
-    if (n != NULL) lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
+    lnv_ui_mark_node_dirty_handle_(ui, host, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
     return LNV_OK;
 }
 

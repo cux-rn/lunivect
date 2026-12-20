@@ -566,26 +566,29 @@ static void lnv_wta_commit_undo_(const LnvAllocator *alloc, LnvUiTextAreaState_ 
 static void lnv_wta_sync_prop_and_events_(LnvUi *ui, LnvNode node, LnvUiTextAreaState_ *st,
                                           bool text_changed, bool sel_changed)
 {
-    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     if (text_changed && st->len <= LNV_WTA_PROP_SYNC_MAX_BYTES) {
         char tmp[LNV_WTA_PROP_SYNC_MAX_BYTES + 1u];
         lnv_wta_copy_range_(st, 0u, st->len, tmp);
         tmp[st->len] = '\0';
         st->internal_text_write = true;
         (void)lnv_node_set_string(ui, node, LNV_PROP_TEXT, tmp);
-        st->internal_text_write = false;
+        {
+            LnvUiNode_ *rn = lnv_ui_get_node_(ui, node);
+            if (rn == NULL || rn->widget_state == NULL) return;
+            st = (LnvUiTextAreaState_ *)rn->widget_state;
+            st->internal_text_write = false;
+        }
     }
     if (text_changed) {
         (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
         lnv_uisem_notify_value_(ui, lnv_semantic_id_node(node));
+        if (lnv_ui_get_node_(ui, node) == NULL) return;
     }
     if (sel_changed) {
         (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, NULL);
         lnv_uisem_notify_text_sel_(ui, node);
     }
-    if (n != NULL) {
-        lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
-    }
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
 }
 
 static LnvResult lnv_wta_apply_splice_(LnvUi *ui, LnvNode node, LnvUiTextAreaState_ *st,
@@ -617,7 +620,8 @@ static LnvResult lnv_wta_apply_splice_(LnvUi *ui, LnvNode node, LnvUiTextAreaSta
     for (i = 0u; i < ins_len; ++i) {
         if (ins[i] == '\n') ++ins_lines;
     }
-    if (st->line_count - del_lines > LNV_TEXT_AREA_MAX_LINES - ins_lines) {
+    if (ins_lines > LNV_TEXT_AREA_MAX_LINES ||
+        st->line_count - del_lines > LNV_TEXT_AREA_MAX_LINES - ins_lines) {
         return LNV_ERR_LIMIT_EXCEEDED;
     }
     new_line_count = st->line_count - del_lines + ins_lines;
@@ -907,12 +911,33 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                         uint32_t os = sel_s > ls ? (sel_s - ls) : 0u;
                         uint32_t oe = sel_e < le ? (sel_e - ls) : line_len;
                         LnvRect srects[4];
+                        LnvRect *draw_rects = srects;
+                        LnvRect *heap_srects = NULL;
                         uint32_t sri, scnt = lnv_text_layout_selection_rects(row_tc.layout, os, oe, srects, 4u);
+                        uint32_t alloc_cap = 0u;
+                        if (scnt > 4u) {
+                            size_t bytes = 0u;
+                            if (!lnv_mul_overflow_size((size_t)scnt, sizeof(LnvRect), &bytes)) {
+                                heap_srects = (LnvRect *)lnv_alloc(self->ui->alloc, bytes, LNV_ALIGNOF(LnvRect));
+                            }
+                            if (heap_srects != NULL) {
+                                alloc_cap = scnt;
+                                scnt = lnv_text_layout_selection_rects(row_tc.layout, os, oe, heap_srects, alloc_cap);
+                                if (scnt > alloc_cap) scnt = alloc_cap;
+                                draw_rects = heap_srects;
+                            } else {
+                                scnt = 4u;
+                            }
+                        }
                         for (sri = 0u; sri < scnt; ++sri) {
-                            LnvRect sr = srects[sri];
+                            LnvRect sr = draw_rects[sri];
                             sr.x += cr.x - st->scroll_x;
                             sr.y += y;
                             lnv_canvas_fill_rounded_rect(canvas, sr, lnv_corner_radii(2.0f), &sel_p);
+                        }
+                        if (heap_srects != NULL) {
+                            lnv_free(self->ui->alloc, heap_srects, (size_t)alloc_cap * sizeof(LnvRect),
+                                     LNV_ALIGNOF(LnvRect));
                         }
                     }
                     lnv_w_text_cache_draw_(self->ui, canvas, &row_tc, lnv_vec2(cr.x - st->scroll_x, y), cr, false, fg);
@@ -1040,7 +1065,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (next_sy > max_sy) next_sy = max_sy;
         st->scroll_y = next_sy;
         (void)lnv_uiev_dispatch_ext_(self->ui, self->node, LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE, NULL);
-        lnv_ui_mark_node_dirty_(self->ui, n, LNV_UI_DIRTY_RENDER);
+        lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
         return true;
     }
 
@@ -1370,7 +1395,7 @@ LnvResult lnv_text_area_scroll_to_line(LnvUi *ui, LnvNode node, uint32_t line_in
     lh = lnv_wta_line_height_px_(ui, n);
     st->scroll_y = (float)line_index * lh;
     (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE, NULL);
-    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
     return LNV_OK;
 }
 
