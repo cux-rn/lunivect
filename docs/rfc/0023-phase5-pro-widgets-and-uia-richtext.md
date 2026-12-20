@@ -1184,4 +1184,4 @@ LNV_API LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node,
 补充行为契约：
 - **`Toast`**：`LNV_UI_EVENT_CLOSE` 亦携带 `LnvToastEventArgs`（`reason`：`0` 超时、`1` 用户关闭、`2` 点击操作按钮、`3` API 调用、`4` 超过 `maxVisible` 被挤出）；点击操作按钮时先派发 `LNV_UI_EVENT_TOAST_ACTION`，再以 `reason = 2` 关闭该条。操作按钮与关闭按钮为内部 `Button` 子节点，宿主本身不抢焦点，按钮可用 `Tab` 到达，焦点在其内时 `Esc` 关闭该条。
 - **`TableView`**：列头支持拖动换位与右键菜单显隐；键盘支持 `Alt+Left/Right` 移动列、`Shift+Left/Right` 调整列宽、`Space` 排序。
-- **`TextArea`**：`LNV_PROP_TEXT` 同步上限保持 §2.1 的 16 MiB，但不在每次按键时复制整文，改为读取属性时按需生成（`> 16 MiB` 仍返回 `LNV_ERR_LIMIT_EXCEEDED`）。
+- **`TextArea`**：`LNV_PROP_TEXT` 同步上限保持 §2.1 的 16 MiB，但不在每次按键时复制整文，改为读取属性时按需生成（`> 16 MiB` 仍返回 `LNV_ERR_LIMIT_EXCEEDED`）。文档在上次写属性之后修改过时，外部写入 `LNV_PROP_TEXT` 跳过相等比较总是应用；若 `LNV_PROP_TEXT` 存在 `LNV_BINDING_TWO_WAY` 绑定或节点订阅了 `LNV_UI_EVENT_PROPERTY_CHANGED`，每次编辑立即生成快照写回属性（`> 16 MiB` 不写回并每控件警告一次）。编辑通知顺序为先 `LNV_UI_EVENT_VALUE_CHANGED`（`property = LNV_PROP_TEXT`，`old_value` / `new_value` 类型为 `LNV_VALUE_NONE`，接收方通过 `lnv_node_get` 按需读取）、后 `LNV_UI_EVENT_CHANGE`。

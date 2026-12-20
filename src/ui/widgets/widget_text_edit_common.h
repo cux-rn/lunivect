@@ -11,6 +11,20 @@
 #include "widget_common.h"
 
 #define LNV_TE_BLINK_NS (530LL * LNV_NS_PER_MS)
+#define LNV_TE_COALESCE_NS (1000LL * LNV_NS_PER_MS)
+
+typedef enum LnvTeEditKind_ {
+    LNV_TE_EDIT_OTHER = 0,
+    LNV_TE_EDIT_INSERT = 1,
+    LNV_TE_EDIT_DELETE_BACK = 2,
+    LNV_TE_EDIT_DELETE_FWD = 3
+} LnvTeEditKind_;
+
+typedef enum LnvTeDragUnit_ {
+    LNV_TE_DRAG_CHAR = 0,
+    LNV_TE_DRAG_WORD = 1,
+    LNV_TE_DRAG_LINE = 2
+} LnvTeDragUnit_;
 
 typedef enum LnvTeMenuAction_ {
     LNV_TE_MENU_CUT = 0,
@@ -77,6 +91,12 @@ size_t lnv_te_prev_word_(const char *s, size_t len, size_t off);
 size_t lnv_te_next_word_(const char *s, size_t len, size_t off);
 void lnv_te_selection_bounds_(size_t caret, size_t anchor, size_t *out_lo, size_t *out_hi);
 void lnv_te_word_at_(const char *s, size_t len, size_t hit_byte, size_t *out_anchor, size_t *out_caret);
+void lnv_te_drag_extend_(LnvTeDragUnit_ unit, size_t base_lo, size_t base_hi,
+                         size_t hit_lo, size_t hit_hi, size_t *out_anchor, size_t *out_caret);
+bool lnv_te_can_coalesce_(bool undo_break, LnvTeEditKind_ prev_kind, int64_t prev_time_ns,
+                          size_t prev_pos, size_t prev_old_len, size_t prev_new_len,
+                          LnvTeEditKind_ kind, int64_t now_ns,
+                          size_t pos, size_t old_len, size_t new_len);
 
 /* ==== Clipboard & IME Preedit Helpers ======================================================== */
 

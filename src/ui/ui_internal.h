@@ -624,9 +624,10 @@ struct LnvUi {
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
-    /* Optional lazy LNV_PROP_TEXT materializer registered by TextArea (RFC-0023 §2.1 / §11, 33#19).
+    /* Optional lazy LNV_PROP_TEXT materializer & stale flag registered by TextArea (RFC-0023 §2.1 / §11, 33#19).
      * Avoids per-keystroke whole-document copies and keeps linker dead-stripping intact. */
     LnvResult (*text_area_read_prop_text)(const LnvUi *ui, const LnvUiNode_ *n, LnvValue *out_value);
+    bool (*text_area_prop_text_stale)(const LnvUi *ui, const LnvUiNode_ *n);
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
@@ -858,6 +859,7 @@ bool lnv_uibind_needs_frame_(const LnvUi *ui);
 bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
 void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *val);
+bool lnv_uibind_has_two_way_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id);
 void lnv_uibind_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 
 /* ui_popup.c */

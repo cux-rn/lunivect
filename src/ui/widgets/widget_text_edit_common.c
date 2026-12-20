@@ -256,6 +256,44 @@ void lnv_te_word_at_(const char *s, size_t len, size_t hit_byte, size_t *out_anc
     *out_caret = lnv_te_next_word_(s, len, *out_anchor);
 }
 
+void lnv_te_drag_extend_(LnvTeDragUnit_ unit, size_t base_lo, size_t base_hi,
+                         size_t hit_lo, size_t hit_hi, size_t *out_anchor, size_t *out_caret)
+{
+    if (unit == LNV_TE_DRAG_CHAR) {
+        *out_caret = hit_hi;
+        return;
+    }
+    if (hit_lo < base_lo) {
+        *out_anchor = base_hi;
+        *out_caret = hit_lo;
+    } else if (hit_hi > base_hi) {
+        *out_anchor = base_lo;
+        *out_caret = hit_hi;
+    } else {
+        *out_anchor = base_lo;
+        *out_caret = base_hi;
+    }
+}
+
+bool lnv_te_can_coalesce_(bool undo_break, LnvTeEditKind_ prev_kind, int64_t prev_time_ns,
+                          size_t prev_pos, size_t prev_old_len, size_t prev_new_len,
+                          LnvTeEditKind_ kind, int64_t now_ns,
+                          size_t pos, size_t old_len, size_t new_len)
+{
+    if (undo_break || kind == LNV_TE_EDIT_OTHER || prev_kind != kind) return false;
+    if (now_ns < prev_time_ns || (now_ns - prev_time_ns) >= LNV_TE_COALESCE_NS) return false;
+    if (kind == LNV_TE_EDIT_INSERT) {
+        return prev_old_len == 0u && old_len == 0u && pos == prev_pos + prev_new_len;
+    }
+    if (kind == LNV_TE_EDIT_DELETE_BACK) {
+        return prev_new_len == 0u && new_len == 0u && pos + old_len == prev_pos;
+    }
+    if (kind == LNV_TE_EDIT_DELETE_FWD) {
+        return prev_new_len == 0u && new_len == 0u && pos == prev_pos;
+    }
+    return false;
+}
+
 /* ==== Clipboard & IME Preedit Helpers ======================================================== */
 
 void lnv_te_clipboard_copy_(LnvUi *ui, const char *utf8, size_t len)
