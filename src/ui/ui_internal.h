@@ -738,6 +738,7 @@ bool lnv_ui_viewport_exists_(const LnvUi *ui, LnvViewportId viewport);
 float lnv_ui_effective_content_scale_(const LnvUi *ui, LnvNode node);
 void lnv_ui_viewport_set_ime_state_(LnvUi *ui, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
 void lnv_ui_viewport_record_focus_(LnvUi *ui, LnvNode focused_node);
+void lnv_uiev_resync_active_ime_rect_(LnvUi *ui);
 
 /* ui_value.c */
 LnvResult lnv_uival_pool_init_(LnvUiStrPool_ *pool, const LnvAllocator *alloc);

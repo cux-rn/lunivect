@@ -114,7 +114,7 @@
 ### 2.2 `ComboBox`（`T5-UI-05`）
 
 - **定位**：单选下拉组合框，支持只读选择与可编辑/键盘前缀筛选两种模式；弹出列表复用 `Popup` + `ListView` 虚拟化与锚点继承机制（`RFC-0011` §10）。
-- **元数据属性**：`selectedIndex`（`int32`，`-1` 表示无选中）、`placeholder`、`editable`（`bool`，默认 `false`）、`filterable`（`bool`，默认 `false`）、`maxDropdownHeight`（`length`，默认 `280 DIP`）、`open`（`bool`）。
+- **元数据属性**：`selectedIndex`（`int32`，`-1` 表示无选中）、`text`（`String`，可双向绑定，仅在 `editable` 为 `true` 时生效；`@stability experimental`）、`placeholder`、`editable`（`bool`，默认 `false`）、`filterable`（`bool`，默认 `false`）、`maxDropdownHeight`（`length`，默认 `280 DIP`）、`open`（`bool`）。
 - **数据源**：支持直接绑定 `LnvListModel`（适合成千上万选项），或便捷字符串数组辅助函数：
   ```c
   LNV_API LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel *model,
@@ -126,7 +126,7 @@
   LNV_API LnvResult lnv_combo_box_set_open(LnvUi *ui, LnvNode node, bool open);
   ```
   *(注：`set_model` 与 `set_items` 互斥覆盖，调用其一时自动解绑并清理先前数据源。)*
-- **键盘与无障碍**：关闭态 `Space`/`Enter`/`Alt+Down` 展开；展开态上下箭头/Home/End/PageUp/PageDown 导航，`Esc` 关闭并恢复原值；展开时向 `UIA` 上报 `ExpandCollapseState_Expanded` 与活动子项焦点。
+- **键盘与无障碍**：关闭态 `Space`/`Enter`/`Alt+Down` 展开；展开态上下箭头/Home/End/PageUp/PageDown 导航，`Esc` 关闭并恢复原值；展开时向 `UIA` 上报 `ExpandCollapseState_Expanded` 与活动子项焦点。只读模式下输入字符经 `KEY_DOWN` 跳到第一个前缀匹配项，不请求系统文字输入；`editable`/`filterable` 模式内部挂载 `TextField` 子节点，详见 §11。
 
 ### 2.3 `Toast`（`T5-UI-05`）
 
@@ -1185,3 +1185,9 @@ LNV_API LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node,
 - **`Toast`**：`LNV_UI_EVENT_CLOSE` 亦携带 `LnvToastEventArgs`（`reason`：`0` 超时、`1` 用户关闭、`2` 点击操作按钮、`3` API 调用、`4` 超过 `maxVisible` 被挤出）；点击操作按钮时先派发 `LNV_UI_EVENT_TOAST_ACTION`，再以 `reason = 2` 关闭该条。操作按钮与关闭按钮为内部 `Button` 子节点，宿主本身不抢焦点，按钮可用 `Tab` 到达，焦点在其内时 `Esc` 关闭该条。
 - **`TableView`**：列头支持拖动换位与右键菜单显隐；键盘支持 `Alt+Left/Right` 移动列、`Shift+Left/Right` 调整列宽、`Space` 排序。
 - **`TextArea`**：`LNV_PROP_TEXT` 同步上限保持 §2.1 的 16 MiB，但不在每次按键时复制整文，改为读取属性时按需生成（`> 16 MiB` 仍返回 `LNV_ERR_LIMIT_EXCEEDED`）。文档在上次写属性之后修改过时，外部写入 `LNV_PROP_TEXT` 跳过相等比较总是应用；若 `LNV_PROP_TEXT` 存在 `LNV_BINDING_TWO_WAY` 绑定或节点订阅了 `LNV_UI_EVENT_PROPERTY_CHANGED`，每次编辑立即生成快照写回属性（`> 16 MiB` 不写回并每控件警告一次）。编辑通知顺序为先 `LNV_UI_EVENT_VALUE_CHANGED`（`property = LNV_PROP_TEXT`，`old_value` / `new_value` 类型为 `LNV_VALUE_NONE`，接收方通过 `lnv_node_get` 按需读取）、后 `LNV_UI_EVENT_CHANGE`。
+- **`ComboBox`（2026-12-21 Claude 定案，`@stability experimental`）**：
+  - `filterable`：打字用于临时筛选下拉列表，最终结果必须是列表中的一项；提交（`Enter`/`Tab`/点击）、`Esc` 或失去焦点后清空筛选并显示选中项。
+  - `editable`：允许输入列表之外的文字；新增可双向绑定属性 `text`（`String`，仅在 `editable` 为 `true` 时生效）。选中一项时 `text` 同步为该项文字；提交的文字与某项完全相同时 `selectedIndex` 指向该项，否则为 `-1`；按 `Enter`、`Tab` 或失去焦点时提交并派发 `onChange`（`selectedIndex` 变化时同时派发 `onSelectionChange`）。`editable` 与 `filterable` 可同时开启。
+  - 两种模式均在 `ComboBox` 内部挂载一个 `TextField` 子节点，完整复用光标、选区、剪贴板、IME 与撤销栈；键盘焦点位于该子节点上（`ComboBox` 自身 `tabIndex = -1` 以保持单次 Tab 停靠，程序化聚焦 `ComboBox` 转发至子节点），下拉导航键由 `ComboBox` 通过 `LNV_HANDLER_PREVIEW`（tunnel 阶段）先行处理。之前“焦点留在 `ComboBox` 上”仅适用于只读模式。
+  - 打字时自动展开；展开期间方向键和打字仅移动高亮而不改变 `selectedIndex`（`Enter`/`Tab`/点击提交，`Esc` 放弃并恢复打开前的值与文字）；收起期间方向键直接改变选中项。
+  - 只读模式下输入字符通过 `KEY_DOWN` 跳转到第一个前缀匹配项，不请求系统文字输入。
