@@ -13,28 +13,36 @@
       "name": "win-msvc-debug",
       "displayName": "Windows MSVC Debug (run from a VS developer prompt)",
       "inherits": "base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "cl", "CMAKE_CXX_COMPILER": "cl" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "cl", "CMAKE_CXX_COMPILER": "cl",
+        "LNV_GPU_GLES3": "ON"
+      }
     },
     {
       "name": "win-msvc-release",
       "description": "Also builds lunivect.dll (LNV_BUILD_SHARED) and runs the Golden scenes against it.",
       "inherits": "base",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release", "CMAKE_C_COMPILER": "cl", "CMAKE_CXX_COMPILER": "cl", "LNV_BUILD_SHARED": "ON"
+        "CMAKE_BUILD_TYPE": "Release", "CMAKE_C_COMPILER": "cl", "CMAKE_CXX_COMPILER": "cl",
+        "LNV_BUILD_SHARED": "ON", "LNV_GPU_GLES3": "ON"
       }
     },
     {
       "name": "win-msvc-asan",
       "inherits": "base",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "cl", "CMAKE_CXX_COMPILER": "cl", "LNV_SANITIZE": "address"
+        "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "cl", "CMAKE_CXX_COMPILER": "cl",
+        "LNV_SANITIZE": "address", "LNV_GPU_GLES3": "ON"
       }
     },
     {
       "name": "win-clang-debug",
       "displayName": "Windows clang-cl Debug",
       "inherits": "base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "clang-cl", "CMAKE_CXX_COMPILER": "clang-cl" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "clang-cl", "CMAKE_CXX_COMPILER": "clang-cl",
+        "LNV_GPU_GLES3": "ON"
+      }
     },
     {
       "name": "linux-gcc-release",

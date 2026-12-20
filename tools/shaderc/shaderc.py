@@ -1087,8 +1087,12 @@ def generate_render2d_custom(spec_path, spec, source, name, out_dir, tools):
     ]
     parts += emit_entry(name, compiled)
     parts += [
-        f"/** Fill `out_frags` (up to 6 enabled formats) and `out_desc` for lnv_render2d_shader_create (uniform_size = {uniform_size}). */",
-        f"LNV_INLINE void lnv_r2d_custom_shader_{name}(LnvGpuShaderDesc out_frags[6], LnvRender2DShaderDesc *out_desc)",
+        "#ifndef LNV_SHADERC_MAX_FORMATS",
+        "#define LNV_SHADERC_MAX_FORMATS 6",
+        "#endif",
+        "",
+        f"/** Fill `out_frags` (up to LNV_SHADERC_MAX_FORMATS enabled formats) and `out_desc` for lnv_render2d_shader_create (uniform_size = {uniform_size}). */",
+        f"LNV_INLINE void lnv_r2d_custom_shader_{name}(LnvGpuShaderDesc out_frags[LNV_SHADERC_MAX_FORMATS], LnvRender2DShaderDesc *out_desc)",
         "{",
         "    uint32_t n = 0u;",
         f"    if ({base}(LNV_GPU_SHADER_DXBC, &out_frags[n])) n++;",
@@ -1171,8 +1175,12 @@ def generate_render3d_custom(spec_path, spec, source, name, out_dir, tools):
     ]
     parts += emit_entry(name, compiled)
     parts += [
-        f"/** Fill `out_frags` (up to 6 enabled formats) and `out_desc` for lnv_r3d_shader_create (uniform_size = {uniform_size}). */",
-        f"LNV_INLINE void lnv_r3d_custom_shader_{name}(LnvGpuShaderDesc out_frags[6], LnvR3dShaderDesc *out_desc)",
+        "#ifndef LNV_SHADERC_MAX_FORMATS",
+        "#define LNV_SHADERC_MAX_FORMATS 6",
+        "#endif",
+        "",
+        f"/** Fill `out_frags` (up to LNV_SHADERC_MAX_FORMATS enabled formats) and `out_desc` for lnv_r3d_shader_create (uniform_size = {uniform_size}). */",
+        f"LNV_INLINE void lnv_r3d_custom_shader_{name}(LnvGpuShaderDesc out_frags[LNV_SHADERC_MAX_FORMATS], LnvR3dShaderDesc *out_desc)",
         "{",
         "    uint32_t n = 0u;",
         f"    if ({base}(LNV_GPU_SHADER_DXBC, &out_frags[n])) n++;",

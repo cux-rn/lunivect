@@ -372,6 +372,9 @@ def collect_public_header_identifiers(root, errors=None, allow_missing=False):
         text = p.read_text(encoding="utf-8", errors="replace")
         stripped = strip_c_comments(text)
         idents.update(HEADER_API_IDENT.findall(stripped))
+    shaderc_py = root / "tools" / "shaderc" / "shaderc.py"
+    if shaderc_py.is_file():
+        idents.update(re.findall(r"#define\s+(LNV_SHADERC_[A-Z0-9_]+)\b", shaderc_py.read_text(encoding="utf-8", errors="replace")))
     return idents
 
 

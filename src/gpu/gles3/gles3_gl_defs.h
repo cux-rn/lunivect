@@ -8,6 +8,7 @@
 #define LUNIVECT_SRC_GPU_GLES3_GL_DEFS_H
 
 #include "lunivect/core.h"
+#include "lunivect/gpu.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -87,6 +88,13 @@ typedef struct LnvGLsync_ *LnvGLsync;
 #define LNV_GL_MAX_DRAW_BUFFERS                0x8824u
 #define LNV_GL_MAX_COLOR_ATTACHMENTS           0x8CDFu
 #define LNV_GL_MAX_SAMPLES                     0x8D57u
+#define LNV_GL_MAX_INTEGER_SAMPLES             0x9110u
+#define LNV_GL_SAMPLES                         0x80A9u
+#define LNV_GL_NUM_SAMPLE_COUNTS               0x9380u
+#define LNV_GL_IMPLEMENTATION_COLOR_READ_TYPE   0x8B9Au
+#define LNV_GL_IMPLEMENTATION_COLOR_READ_FORMAT 0x8B9Bu
+#define LNV_GL_LOWER_LEFT                      0x8CA1u
+#define LNV_GL_ZERO_TO_ONE                     0x935Fu
 #define LNV_GL_MAX_UNIFORM_BLOCK_SIZE          0x8A30u
 #define LNV_GL_MAX_VERTEX_UNIFORM_BLOCKS       0x8A2Bu
 #define LNV_GL_MAX_FRAGMENT_UNIFORM_BLOCKS     0x8A2Du
@@ -442,6 +450,9 @@ typedef struct LnvGlProcs_ {
     void (LNV_GL_APIENTRY *ColorMaski)(LnvGLuint buf, LnvGLboolean r, LnvGLboolean g, LnvGLboolean b, LnvGLboolean a);
     void (LNV_GL_APIENTRY *InvalidateFramebuffer)(LnvGLenum target, LnvGLsizei numAttachments,
                                                   const LnvGLenum *attachments);
+    void (LNV_GL_APIENTRY *GetInternalformativ)(LnvGLenum target, LnvGLenum internalformat, LnvGLenum pname,
+                                                LnvGLsizei bufSize, LnvGLint *params);
+    LnvGLenum (LNV_GL_APIENTRY *GetGraphicsResetStatus)(void);
 } LnvGlProcs_;
 
 typedef struct LnvGlProbe_ {
@@ -464,6 +475,7 @@ typedef struct LnvGlProbe_ {
     uint32_t max_color_attachments;
     uint32_t max_draw_buffers;
     uint32_t max_msaa_samples;
+    uint32_t max_integer_samples;
     uint32_t uniform_offset_alignment;
     uint32_t max_anisotropy;
     /* Optional feature/extension flags */
@@ -488,16 +500,21 @@ typedef void *(*LnvGlGetProcFn_)(const char *name, void *user);
 typedef struct LnvGlPlatformCtx_ LnvGlPlatformCtx_;
 struct LnvGlPlatformCtx_ {
     bool is_es;
+    bool has_robustness;
+    bool has_srgb_swapchain;
+    bool has_window_surface;
     LnvGlGetProcFn_ get_proc;
     void *get_proc_user;
     void (*destroy)(LnvGlPlatformCtx_ *self);
+    bool (*is_current)(LnvGlPlatformCtx_ *self);
     bool (*make_current)(LnvGlPlatformCtx_ *self);
     /* Optional swapchain surface hooks (Part 2 / 3b). */
     LnvResult (*swapchain_create)(LnvGlPlatformCtx_ *self, LnvContext *ctx, const LnvNativeSurface *surface,
-                                  uint32_t width, uint32_t height, void **out_sc);
+                                  uint32_t width, uint32_t height, bool srgb, void **out_sc);
     void (*swapchain_destroy)(LnvGlPlatformCtx_ *self, void *sc);
     LnvResult (*swapchain_resize)(LnvGlPlatformCtx_ *self, void *sc, uint32_t width, uint32_t height);
-    bool (*swapchain_make_current)(LnvGlPlatformCtx_ *self, void *sc);
+    bool (*swapchain_query_size)(LnvGlPlatformCtx_ *self, void *sc, uint32_t *out_w, uint32_t *out_h);
+    LnvResult (*swapchain_make_current)(LnvGlPlatformCtx_ *self, LnvContext *ctx, void *sc);
     LnvResult (*swapchain_present)(LnvGlPlatformCtx_ *self, LnvContext *ctx, void *sc);
 };
 

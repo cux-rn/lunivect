@@ -1131,8 +1131,12 @@ LNV_INLINE bool lnv_shader_custom_unlit_glow_ps_custom(LnvGpuShaderFormat format
     return false;
 }
 
-/** Fill `out_frags` (up to 6 enabled formats) and `out_desc` for lnv_r3d_shader_create (uniform_size = 32). */
-LNV_INLINE void lnv_r3d_custom_shader_custom_unlit_glow(LnvGpuShaderDesc out_frags[6], LnvR3dShaderDesc *out_desc)
+#ifndef LNV_SHADERC_MAX_FORMATS
+#define LNV_SHADERC_MAX_FORMATS 6
+#endif
+
+/** Fill `out_frags` (up to LNV_SHADERC_MAX_FORMATS enabled formats) and `out_desc` for lnv_r3d_shader_create (uniform_size = 32). */
+LNV_INLINE void lnv_r3d_custom_shader_custom_unlit_glow(LnvGpuShaderDesc out_frags[LNV_SHADERC_MAX_FORMATS], LnvR3dShaderDesc *out_desc)
 {
     uint32_t n = 0u;
     if (lnv_shader_custom_unlit_glow_ps_custom(LNV_GPU_SHADER_DXBC, &out_frags[n])) n++;

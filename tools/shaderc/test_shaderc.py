@@ -619,6 +619,8 @@ class Render3dCustomShaderTest(unittest.TestCase):
         rc = shaderc.main(["--render3d-custom", str(pbr_hlsl), "--name", "pbr_user", "--out", str(self.d / "out")])
         self.assertEqual(rc, 0)
         hdr = (self.d / "out" / "pbr_user.h").read_text(encoding="utf-8")
+        self.assertIn("#define LNV_SHADERC_MAX_FORMATS 6", hdr)
+        self.assertIn("LnvGpuShaderDesc out_frags[LNV_SHADERC_MAX_FORMATS]", hdr)
         self.assertIn("lnv_r3d_custom_shader_pbr_user", hdr)
         self.assertIn("out_desc->mode = LNV_R3D_SHADER_SURFACE_PBR;", hdr)
         self.assertIn("out_desc->uniform_size = 16u;", hdr)
