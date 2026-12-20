@@ -19,7 +19,7 @@
   - [Module image](#module-image) (5 functions, 6 types)
   - [Module layout](#module-layout) (15 functions, 11 types)
   - [Module media](#module-media) (66 functions, 57 types)
-  - [Module platform](#module-platform) (64 functions, 29 types)
+  - [Module platform](#module-platform) (65 functions, 30 types)
   - [Module render2d](#module-render2d) (42 functions, 24 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
@@ -1381,7 +1381,7 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 
 Headers: `lunivect/platform.h`
 
-Types: `LnvPlatform`, `LnvPlatformWindow`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvSystemTheme`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`
+Types: `LnvPlatform`, `LnvPlatformWindow`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvSystemTheme`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`, `LnvLocaleTextDirection`
 
 ```c
 LNV_API LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform);;
@@ -1448,6 +1448,7 @@ LNV_API void lnv_platform_raw_input_disable(LnvPlatform *platform);;
 LNV_API LnvResult lnv_platform_raw_input_drain(LnvPlatform *platform, LnvRawInputEvent *out_events, uint32_t max_events, uint32_t *out_count, uint64_t *out_dropped_since_last);;
 LNV_API LnvResult lnv_platform_raw_input_stats(const LnvPlatform *platform, LnvRawInputStats *out_stats);;
 LNV_API LnvResult lnv_platform_raw_input_inject(LnvPlatform *platform, const LnvRawInputEvent *events, uint32_t count);;
+LNV_API LnvLocaleTextDirection lnv_locale_text_direction(const char *bcp47);;
 ```
 
 ### Module render2d

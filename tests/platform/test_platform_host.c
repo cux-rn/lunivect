@@ -7,6 +7,7 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/platform.h"
+#include "lunivect/text.h"
 #include "platform_internal.h"
 
 #include <math.h>
@@ -3484,6 +3485,128 @@ static void test_host_clipboard_image_bmp(void)
         LNV_CHECK_EQ_U64(sf.live_bytes, 0u);
     }
     lnv_tracking_allocator_destroy(&tr);
+
+static void test_locale_text_direction(void)
+{
+    static const struct {
+        const char *tag;
+        LnvLocaleTextDirection expected;
+    } cases[] = {
+        {NULL, LNV_LOCALE_DIRECTION_LTR},
+        {"", LNV_LOCALE_DIRECTION_LTR},
+        {"-", LNV_LOCALE_DIRECTION_LTR},
+        {"_", LNV_LOCALE_DIRECTION_LTR},
+        {"_ar", LNV_LOCALE_DIRECTION_LTR},
+        {"ar_", LNV_LOCALE_DIRECTION_LTR},
+        {"ar--Arab", LNV_LOCALE_DIRECTION_LTR},
+        {"ar__Arab", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-Arab-", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-US-Arab", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-1996-Arab", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-u", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-x", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-u-x", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-a-b", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-a-aa-a-bb", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-1901-1901", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-@", LNV_LOCALE_DIRECTION_LTR},
+        {"ar ", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-\xC3\xA9", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-Qwer", LNV_LOCALE_DIRECTION_LTR},
+        {"Aran", LNV_LOCALE_DIRECTION_LTR},
+        {"zz", LNV_LOCALE_DIRECTION_LTR},
+        {"ku", LNV_LOCALE_DIRECTION_LTR},
+        {"en", LNV_LOCALE_DIRECTION_LTR},
+        {"zh", LNV_LOCALE_DIRECTION_LTR},
+        {"ja", LNV_LOCALE_DIRECTION_LTR},
+        {"ar", LNV_LOCALE_DIRECTION_RTL},
+        {"ar-EG", LNV_LOCALE_DIRECTION_RTL},
+        {"he-IL", LNV_LOCALE_DIRECTION_RTL},
+        {"ckb-IQ", LNV_LOCALE_DIRECTION_RTL},
+        {"AR", LNV_LOCALE_DIRECTION_RTL},
+        {"pa_Arab", LNV_LOCALE_DIRECTION_RTL},
+        {"ar-Aran", LNV_LOCALE_DIRECTION_RTL},
+        {"ur-Aran", LNV_LOCALE_DIRECTION_RTL},
+        {"ar_Latn-EG", LNV_LOCALE_DIRECTION_LTR},
+        {"AR-LATN-EG", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-Latn", LNV_LOCALE_DIRECTION_LTR},
+        {"fa-Latn", LNV_LOCALE_DIRECTION_LTR},
+        {"ug-Latn", LNV_LOCALE_DIRECTION_LTR},
+        {"sd-Deva", LNV_LOCALE_DIRECTION_LTR},
+        {"pa-Guru", LNV_LOCALE_DIRECTION_LTR},
+        {"ku-Latn", LNV_LOCALE_DIRECTION_LTR},
+        {"zh-Hans", LNV_LOCALE_DIRECTION_LTR},
+        {"zh-Hant", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-ABCD", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-a-Latn", LNV_LOCALE_DIRECTION_RTL},
+        {"ar-0-Latn", LNV_LOCALE_DIRECTION_RTL},
+        {"ar-Latn-u-nu-arab", LNV_LOCALE_DIRECTION_LTR},
+        {"en-Arab-u-latn", LNV_LOCALE_DIRECTION_RTL},
+        {"en-u-arab", LNV_LOCALE_DIRECTION_LTR},
+        {"en-x-arab", LNV_LOCALE_DIRECTION_LTR},
+        {"en-a-arab", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-u-ca-gregory-x-latn", LNV_LOCALE_DIRECTION_RTL},
+        {"en-x-u-arab", LNV_LOCALE_DIRECTION_LTR},
+        {"ar-x-u-arab", LNV_LOCALE_DIRECTION_RTL},
+        {"ar-1996", LNV_LOCALE_DIRECTION_RTL},
+        {"ar-123", LNV_LOCALE_DIRECTION_RTL}
+    };
+    static const char *const rtl_languages[] = {
+        "ar", "he", "iw", "fa", "ur", "ps", "sd", "ug",
+        "yi", "ji", "dv", "ckb", "syr", "nqo", "arc", "ks"
+    };
+    static const char *const rtl_scripts[] = {
+        "Arab", "Hebr", "Syrc", "Thaa", "Nkoo", "Adlm", "Mand", "Samr", "Mend", "Rohg", "Yezi",
+        "Chrs", "Sogd", "Elym", "Hatr", "Armi", "Phnx", "Lydi", "Avst", "Khar", "Orkh", "Hung",
+        "Aran", "Cprt", "Gara", "Mani", "Merc", "Mero", "Narb", "Nbat", "Ougr", "Palm", "Phli",
+        "Phlp", "Prti", "Sarb", "Sogo"
+    };
+    size_t i;
+
+    LNV_STATIC_ASSERT(LNV_LOCALE_DIRECTION_AUTO == LNV_TEXT_DIRECTION_AUTO,
+                      "locale AUTO direction matches Text");
+    LNV_STATIC_ASSERT(LNV_LOCALE_DIRECTION_LTR == LNV_TEXT_DIRECTION_LTR,
+                      "locale LTR direction matches Text");
+    LNV_STATIC_ASSERT(LNV_LOCALE_DIRECTION_RTL == LNV_TEXT_DIRECTION_RTL,
+                      "locale RTL direction matches Text");
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        LNV_CHECK(lnv_locale_text_direction(cases[i].tag) == cases[i].expected);
+    }
+    for (i = 0u; i < sizeof(rtl_languages) / sizeof(rtl_languages[0]); ++i) {
+        LNV_CHECK(lnv_locale_text_direction(rtl_languages[i]) == LNV_LOCALE_DIRECTION_RTL);
+    }
+    for (i = 0u; i < sizeof(rtl_scripts) / sizeof(rtl_scripts[0]); ++i) {
+        char tag[16];
+        int written = snprintf(tag, sizeof(tag), "en-%s", rtl_scripts[i]);
+        LNV_REQUIRE(written > 0 && (size_t)written < sizeof(tag));
+        LNV_CHECK(lnv_locale_text_direction(tag) == LNV_LOCALE_DIRECTION_RTL);
+    }
+
+    /* A valid 255-byte private-use tag is accepted; 256 bytes is malformed and falls back to LTR. */
+    {
+        char exact[256];
+        char overlong[257];
+        size_t offset = 5u;
+        memset(exact, 0, sizeof(exact));
+        memcpy(exact, "ar-x-", 5u);
+        for (i = 0u; i < 27u; ++i) {
+            if (i != 0u) {
+                exact[offset++] = '-';
+            }
+            memset(exact + offset, 'a', 8u);
+            offset += 8u;
+        }
+        exact[offset++] = '-';
+        memset(exact + offset, 'b', 7u);
+        offset += 7u;
+        LNV_REQUIRE(offset == 255u);
+        exact[offset] = '\0';
+        LNV_CHECK(lnv_locale_text_direction(exact) == LNV_LOCALE_DIRECTION_RTL);
+        memcpy(overlong, exact, offset + 1u);
+        overlong[offset] = 'b';
+        overlong[offset + 1u] = '\0';
+        LNV_CHECK(lnv_locale_text_direction(overlong) == LNV_LOCALE_DIRECTION_LTR);
+    }
 }
 
 LNV_TEST_SUITE(platform_host) = {
@@ -3507,5 +3630,6 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.clipboard_mime_syntax_limits_and_lifecycle", test_host_clipboard_mime_syntax_limits_and_lifecycle},
     {"platform.host.clipboard_text_validation_and_reentrancy", test_host_clipboard_text_validation_and_reentrancy},
     {"platform.host.clipboard_image_bmp", test_host_clipboard_image_bmp},
+    {"platform.host.locale_text_direction", test_locale_text_direction},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

@@ -1305,3 +1305,32 @@ If an injected event has `timestamp_ns == 0`, it is filled with `lnv_time_now_ns
 @ownership Copies `events` into the ring.
 @thread platform thread
 @stability experimental
+
+### Locale text direction helper (RFC-0026 §6.1, @stability experimental)
+
+#### `LnvLocaleTextDirection`
+
+```c
+typedef uint32_t LnvLocaleTextDirection;
+```
+
+```c
+#define LNV_LOCALE_DIRECTION_AUTO 0u
+#define LNV_LOCALE_DIRECTION_LTR  1u
+#define LNV_LOCALE_DIRECTION_RTL  2u
+```
+
+#### `lnv_locale_text_direction`
+
+```c
+LNV_API LnvLocaleTextDirection lnv_locale_text_direction(const char *bcp47);
+```
+
+Derive writing direction from a well-formed BCP-47 locale tag.
+Uses the RTL language and script sets listed in RFC-0026 §6.1; other languages/scripts are LTR.
+Accepts '-' and '_' as separators. Tags longer than 255 ASCII characters are malformed.
+@thread any-thread
+@ownership Borrows `bcp47`.
+@return RTL when a listed RTL script is present; otherwise RTL for a listed RTL language.
+        All other cases, including NULL/empty/malformed/overlong input, return LTR.
+@stability experimental

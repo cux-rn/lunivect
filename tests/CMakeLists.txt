@@ -1267,6 +1267,10 @@ set(LNV_FUZZ_TARGETS utf8 path lnvpak)
 set(LNV_FUZZ_LIB_utf8 Lunivect::Core)
 set(LNV_FUZZ_LIB_path Lunivect::Core)
 set(LNV_FUZZ_LIB_lnvpak Lunivect::Core)
+if(TARGET Lunivect::Platform)
+    list(APPEND LNV_FUZZ_TARGETS locale_tag)   # T5-PLAT-01, RFC-0026 §6.1
+    set(LNV_FUZZ_LIB_locale_tag Lunivect::Platform)
+endif()
 if(TARGET Lunivect::Image)
     list(APPEND LNV_FUZZ_TARGETS image_png image_jpeg)   # T1-IMG-01
     set(LNV_FUZZ_LIB_image_png Lunivect::Image)

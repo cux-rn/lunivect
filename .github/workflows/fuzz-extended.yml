@@ -1,5 +1,5 @@
 # Manual extended libFuzzer campaign for Release Gate G-07 (T4S-SEC-01).
-# Runs all 27 targets (or a comma-separated subset) on Linux with Clang + ASan + UBSan +
+# Runs all 32 targets (or a comma-separated subset) on Linux with Clang + ASan + UBSan +
 # SanitizerCoverage (`fuzzer-no-link,address,undefined`, `-fno-sanitize-recover=all`), adaptively
 # extending from `min_seconds` (default 3600 s) up to `max_seconds` (default 18000 s = 5 h within
 # GitHub's 6 h per-job ceiling) until coverage saturates (<= 1.0% edge gain in the final 25%),
@@ -37,7 +37,7 @@ permissions: {}
 
 jobs:
   build:
-    name: Build 27 Linux ASan+UBSan fuzzers
+    name: Build 32 Linux ASan+UBSan fuzzers
     permissions:
       contents: read
     runs-on: ubuntu-24.04

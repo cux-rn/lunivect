@@ -468,8 +468,8 @@ jobs:
       - name: liblunivect.so exports exactly the public API (runs on the build machine)
         run: ctest --preset android-arm64-release -R '^shared\.exports$'
 
-  # Every target still runs 60 s, but the 27 targets are split across parallel shards: run serially they
-  # took ~27 min and were the longest job in CI. The i-th target runs in shard (i mod job-total), so
+  # Every target still runs 60 s, but the 33 targets are split across parallel shards: run serially they
+  # took ~32 min and were the longest job in CI. The i-th target runs in shard (i mod job-total), so
   # changing the shard count only touches the matrix and the "/4" in the job name; the target list stays
   # one loop so check_repo.py can compare it with tests/fuzz/.
   fuzz:
@@ -499,7 +499,7 @@ jobs:
           SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
           i=0
-          for t in utf8 path lnvpak image_png image_jpeg clipboard_bmp r2d_path font text_layout text_field text_area dock_layout layout_syntax layout_bind layout_sema_inc layout_binary lnvl_lsp media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4 media_video_container media_subtitle rhythm_chart osu_parser gltf obj; do
+          for t in utf8 path lnvpak image_png image_jpeg clipboard_bmp r2d_path font text_layout text_field text_area dock_layout layout_syntax layout_bind layout_sema_inc layout_binary lnvl_lsp media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4 media_video_container media_subtitle rhythm_chart osu_parser gltf obj locale_tag; do
             i=$((i + 1))
             [ $(( (i - 1) % SHARD_TOTAL )) -eq "$SHARD_INDEX" ] || continue
             echo "::group::fuzz $t (shard $((SHARD_INDEX + 1))/$SHARD_TOTAL)"

@@ -4,6 +4,7 @@
 set(LNV_PLATFORM_SOURCES
     platform.c
     clipboard_bmp.c
+    locale.c
     raw_input.c
     backend_host.c)
 if(WIN32)

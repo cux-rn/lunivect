@@ -10912,6 +10912,12 @@
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_raw_input_inject(LnvPlatform *platform, const LnvRawInputEvent *events, uint32_t count);",
           "stability": "experimental"
+        },
+        {
+          "name": "lnv_locale_text_direction",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvLocaleTextDirection lnv_locale_text_direction(const char *bcp47);",
+          "stability": "experimental"
         }
       ],
       "types": [
@@ -11057,6 +11063,11 @@
         },
         {
           "name": "LnvRawInputStats",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvLocaleTextDirection",
           "header": "lunivect/platform.h",
           "stability": "experimental"
         }
@@ -11306,6 +11317,24 @@
           "name": "LNV_RAW_INPUT_EVENT_BACKGROUND",
           "header": "lunivect/platform.h",
           "value": "0x4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_LOCALE_DIRECTION_AUTO",
+          "header": "lunivect/platform.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_LOCALE_DIRECTION_LTR",
+          "header": "lunivect/platform.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_LOCALE_DIRECTION_RTL",
+          "header": "lunivect/platform.h",
+          "value": "2u",
           "stability": "experimental"
         }
       ]

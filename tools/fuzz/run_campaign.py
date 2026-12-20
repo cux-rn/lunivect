@@ -28,6 +28,7 @@ import time
 TARGETS = [
     "utf8",
     "path",
+    "locale_tag",
     "lnvpak",
     "image_png",
     "image_jpeg",

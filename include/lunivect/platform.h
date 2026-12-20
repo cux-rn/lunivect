@@ -952,6 +952,25 @@ LNV_API LnvResult lnv_platform_raw_input_inject(LnvPlatform *platform,
                                                 const LnvRawInputEvent *events,
                                                 uint32_t count);
 
+/* ==== Locale text direction helper (RFC-0026 §6.1, @stability experimental) ================== */
+
+typedef uint32_t LnvLocaleTextDirection;
+#define LNV_LOCALE_DIRECTION_AUTO 0u
+#define LNV_LOCALE_DIRECTION_LTR  1u
+#define LNV_LOCALE_DIRECTION_RTL  2u
+
+/**
+ * Derive writing direction from a well-formed BCP-47 locale tag.
+ * Uses the RTL language and script sets listed in RFC-0026 §6.1; other languages/scripts are LTR.
+ * Accepts '-' and '_' as separators. Tags longer than 255 ASCII characters are malformed.
+ * @thread any-thread
+ * @ownership Borrows `bcp47`.
+ * @return RTL when a listed RTL script is present; otherwise RTL for a listed RTL language.
+ *         All other cases, including NULL/empty/malformed/overlong input, return LTR.
+ * @stability experimental
+ */
+LNV_API LnvLocaleTextDirection lnv_locale_text_direction(const char *bcp47);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_PLATFORM_H */
