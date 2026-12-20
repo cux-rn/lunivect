@@ -1255,7 +1255,12 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         hit = lnv_uiev_hit_test_viewport_(ui, viewport, pt);
         lnv_uiev_update_hover_(ui, hit, ev->timestamp_ns, pt, ev);
         if (hit.id != 0u) {
-            LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, viewport, ev->u.pointer.pointer_id, true);
+            LnvUiPointerTrack_ *tr;
+            if (!lnv_ui_viewport_exists_(ui, viewport) ||
+                lnv_ui_get_node_(ui, hit) == NULL ||
+                lnv_ui_node_viewport_(ui, hit) != viewport) {
+                break;
+            }
             /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3, RFC-0023 §2.7.1). */
             {
                 LnvNode fh = hit;
@@ -1279,6 +1284,12 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                     }
                 }
             }
+            if (!lnv_ui_viewport_exists_(ui, viewport) ||
+                lnv_ui_get_node_(ui, hit) == NULL ||
+                lnv_ui_node_viewport_(ui, hit) != viewport) {
+                break;
+            }
+            tr = lnv_uiev_find_pointer_(ui, viewport, ev->u.pointer.pointer_id, true);
             if (tr != NULL) {
                 if (tr->pressed && tr->pressed_node.id != 0u) {
                     LnvNode prev_p = tr->pressed_node;
@@ -1316,7 +1327,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
 
     case LNV_EVENT_POINTER_UP: {
         LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
-        LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, viewport, ev->u.pointer.pointer_id, false);
+        uint64_t pointer_id = ev->u.pointer.pointer_id;
+        LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, viewport, pointer_id, false);
         LnvNode target =
             (tr != NULL && tr->capture_node.id != 0u) ? tr->capture_node : lnv_uiev_hit_test_viewport_(ui, viewport, pt);
         bool was_pressed = tr != NULL && tr->pressed;
@@ -1345,6 +1357,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_POINTER_UP, LNV_ROUTING_TUNNEL_BUBBLE,
                                               ev->timestamp_ns, true, pt, ev, NULL);
         }
+        tr = lnv_uiev_find_pointer_(ui, viewport, pointer_id, false);
         if (tr != NULL) lnv_uiev_clear_pointer_(ui, tr);
 
         if (target.id != 0u && lnv_ui_get_node_(ui, target) != NULL) {
@@ -1363,7 +1376,9 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 }
             }
         }
-        lnv_uiev_update_hover_(ui, lnv_uiev_hit_test_viewport_(ui, viewport, pt), ev->timestamp_ns, pt, ev);
+        if (lnv_ui_viewport_exists_(ui, viewport)) {
+            lnv_uiev_update_hover_(ui, lnv_uiev_hit_test_viewport_(ui, viewport, pt), ev->timestamp_ns, pt, ev);
+        }
         break;
     }
 
@@ -2437,7 +2452,7 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
             }
             /* If focus left an editable control or moved across viewports and IME was still active on old_vp,
                ensure IME is turned off cleanly (RFC-0023 §2.7.1 #5). */
-            if (old_ime && (node.id == 0u || new_vp != old_vp)) {
+            if (ui->focused_node.id == node.id && old_ime && (node.id == 0u || new_vp != old_vp)) {
                 bool still_ime = (old_vp == LNV_VIEWPORT_MAIN)
                                      ? ui->main_ime_active
                                      : (lnv_ui_viewport_find_const_(ui, old_vp) != NULL &&

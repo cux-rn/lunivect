@@ -2899,9 +2899,34 @@ static void test_floating_apply_geometry_dpi_drift_and_retry(void)
     LNV_CHECK_EQ_INT(st.get_pos_calls, 2);
 }
 
+/* PR C (34#8): max_dip clamping must run before off-screen max_x/max_y clamping. */
+static void test_floating_placement_oversized_clamp(void)
+{
+    LnvAppFloatingPlacement_ pl;
+    const LnvAppWindowBordersDip_ b_win = {30.0f, 8.0f, 8.0f, 8.0f};
+    LnvDisplayInfoEx d = mk_disp_(1u, 0, 0, 3840, 2160, 0, 0, 3840, 2160, 2.0f, 1.0f, true);
+
+    /* max_texture_2d=4096 at content_scale=2.0 -> max_dip=2048; coord_scale=1.0 -> w_desk=2048. */
+    lnv_app_resolve_floating_placement_(lnv_rect(5000.0f, 100.0f, 3000.0f, 500.0f), 1.0f, 4096u,
+                                        &b_win, &d, 1u, &pl);
+    LNV_CHECK(pl.clamped_to_display);
+    LNV_CHECK_EQ_INT(pl.width_dip, 2048);
+    LNV_CHECK_EQ_INT(pl.desktop_x, 1784); /* 3840 - 2048 - 8 */
+
+    /* Oversized beyond monitor dimensions must align to right/bottom edge, not jump to min_x/min_y. */
+    lnv_app_resolve_floating_placement_(lnv_rect(5000.0f, 5000.0f, 4500.0f, 3000.0f), 1.0f, 4096u,
+                                        &b_win, &d, 1u, &pl);
+    LNV_CHECK(pl.clamped_to_display);
+    LNV_CHECK_EQ_INT(pl.width_dip, 2048);
+    LNV_CHECK_EQ_INT(pl.height_dip, 2048);
+    LNV_CHECK_EQ_INT(pl.desktop_x, 1784); /* 3840 - 2048 - 8 */
+    LNV_CHECK_EQ_INT(pl.desktop_y, 104);  /* 2160 - 2048 - 8 */
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.args.floating_placement_mixed_dpi_and_clamp", test_floating_placement_mixed_dpi_and_clamp},
+    {"app.args.floating_placement_oversized_clamp", test_floating_placement_oversized_clamp},
     {"app.args.floating_apply_geometry_dpi_drift_and_retry", test_floating_apply_geometry_dpi_drift_and_retry},
     {"app.oom.create_theme", test_app_create_oom_theme},
     {"conformance.app.modes_requests_animation", test_modes_requests_animation},
