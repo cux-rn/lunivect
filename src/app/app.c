@@ -832,9 +832,15 @@ static void lnv_app_hide_owner_floating_(LnvApp *app, LnvWindow *owner)
         if (!aux->dead && aux->is_floating_aux && aux->owner_window == owner) {
             if (aux->visible) {
                 lnv_app_retire_swapchain_(app, aux);
-                (void)lnv_platform_window_hide(aux->pw);
-                aux->visible = false;
-                aux->hidden_with_owner = true;
+                if (lnv_platform_window_hide(aux->pw) == LNV_OK) {
+                    aux->visible = false;
+                    aux->hidden_with_owner = true;
+                } else {
+                    aux->dirty = true;
+                    LNV_LOG_WARNF(app->ctx, "app",
+                                  "window %u: failed to hide floating window %u with owner",
+                                  (unsigned)owner->id, (unsigned)aux->id);
+                }
             }
         }
     }
@@ -846,11 +852,16 @@ static void lnv_app_restore_owner_floating_(LnvApp *app, LnvWindow *owner)
     if (app == NULL || owner == NULL || owner->is_floating_aux || owner->dead) return;
     for (aux = app->windows; aux != NULL; aux = aux->next) {
         if (!aux->dead && aux->is_floating_aux && aux->owner_window == owner && aux->hidden_with_owner) {
-            (void)lnv_platform_window_show(aux->pw);
-            aux->visible = true;
-            aux->hidden_with_owner = false;
-            aux->blocked = false;
-            aux->dirty = true;
+            if (lnv_platform_window_show(aux->pw) == LNV_OK) {
+                aux->visible = true;
+                aux->hidden_with_owner = false;
+                aux->blocked = false;
+                aux->dirty = true;
+            } else {
+                LNV_LOG_WARNF(app->ctx, "app",
+                              "window %u: failed to restore floating window %u with owner",
+                              (unsigned)owner->id, (unsigned)aux->id);
+            }
         }
     }
 }
@@ -1036,9 +1047,15 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         w = lnv_app_find_(app, ev->window_id);   /* the callback may have destroyed it */
         if (w != NULL && !w->is_floating_aux) {
             lnv_app_retire_swapchain_(app, w);
-            (void)lnv_platform_window_hide(w->pw);
-            w->visible = false;
-            lnv_app_hide_owner_floating_(app, w);
+            if (lnv_platform_window_hide(w->pw) == LNV_OK) {
+                w->visible = false;
+                lnv_app_hide_owner_floating_(app, w);
+            } else {
+                w->dirty = true;
+                LNV_LOG_WARNF(app->ctx, "app",
+                              "window %u: failed to hide window on close request",
+                              (unsigned)w->id);
+            }
         }
         for (it = app->windows; it != NULL; it = it->next) {
             any = any || (!it->dead && !it->is_floating_aux && it->visible);

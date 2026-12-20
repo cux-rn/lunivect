@@ -1068,8 +1068,16 @@ LnvResult lnv_platform_window_set_title(LnvPlatformWindow *window, const char *t
     if (r != LNV_OK) return r;
     r = lnv_platform_check_window_live_(window, "lnv_platform_window_set_title");
     if (r != LNV_OK) return r;
-    lnv_platform_copy_cstr_(window->title, sizeof(window->title), title);
-    LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_title", window_set_title, title);
+    if (window->platform->be->window_set_title == NULL) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_set_title: not supported by the %s backend",
+                                  window->platform->be->name);
+    }
+    r = window->platform->be->window_set_title(window->platform, window, title);
+    if (r == LNV_OK) {
+        lnv_platform_copy_cstr_(window->title, sizeof(window->title), title);
+    }
+    return r;
 }
 
 LnvResult lnv_platform_window_set_size(LnvPlatformWindow *window, int32_t width, int32_t height)

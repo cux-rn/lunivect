@@ -906,6 +906,147 @@ static void test_mi_batch3_fs_short_read_and_shrink_oom(void)
     lnv_tracking_allocator_destroy(&nsa.inner);
 }
 
+typedef struct MiMtlErrFsState_ {
+    LnvResult open_res;
+    LnvResult read_res;
+    uint64_t reported_size;
+    const uint8_t *bytes;
+    size_t actual_size;
+} MiMtlErrFsState_;
+
+typedef struct MiMtlErrFile_ {
+    size_t cursor;
+} MiMtlErrFile_;
+
+static LnvResult mi_mef_open_(void *user, const char *path, LnvFile **out_f)
+{
+    MiMtlErrFsState_ *st = (MiMtlErrFsState_ *)user;
+    MiMtlErrFile_ *mf;
+    (void)path;
+    if (st->open_res != LNV_OK) return st->open_res;
+    mf = (MiMtlErrFile_ *)calloc(1u, sizeof(MiMtlErrFile_));
+    if (!mf) return LNV_ERR_OUT_OF_MEMORY;
+    *out_f = (LnvFile *)mf;
+    return LNV_OK;
+}
+
+static void mi_mef_close_(void *user, LnvFile *file)
+{
+    (void)user;
+    free(file);
+}
+
+static LnvResult mi_mef_size_(void *user, LnvFile *file, uint64_t *out_sz)
+{
+    MiMtlErrFsState_ *st = (MiMtlErrFsState_ *)user;
+    (void)file;
+    *out_sz = st->reported_size;
+    return LNV_OK;
+}
+
+static LnvResult mi_mef_read_(void *user, LnvFile *file, void *buf, size_t cap, size_t *out_n)
+{
+    MiMtlErrFsState_ *st = (MiMtlErrFsState_ *)user;
+    MiMtlErrFile_ *mf = (MiMtlErrFile_ *)file;
+    size_t rem, n;
+    if (st->read_res != LNV_OK) return st->read_res;
+    if (mf->cursor >= st->actual_size) {
+        *out_n = 0u;
+        return LNV_OK;
+    }
+    rem = st->actual_size - mf->cursor;
+    n = cap < rem ? cap : rem;
+    memcpy(buf, st->bytes + mf->cursor, n);
+    mf->cursor += n;
+    *out_n = n;
+    return LNV_OK;
+}
+
+/* 39#18: mtllib must continue with default material only on LNV_ERR_NOT_FOUND; all other errors propagate. */
+static void test_mi_batch3_obj_mtllib_errors(void)
+{
+    static const char k_obj[] =
+        "mtllib test.mtl\n"
+        "usemtl m0\n"
+        "v 0 0 0\n"
+        "v 1 0 0\n"
+        "v 0 1 0\n"
+        "f 1 2 3\n";
+    static const uint8_t k_empty[1] = {0};
+    MiFx_ f;
+    MiMtlErrFsState_ fst;
+    LnvFileSystem fs = lnv_file_system_init();
+    LnvModelImportOptions opts = lnv_model_import_options_init();
+    LnvS3dAsset asset = {0};
+    LnvModelImportStats stats = lnv_model_import_stats_init();
+    uint64_t base_live;
+
+    LNV_REQUIRE(mi_fx_init_(&f));
+    opts.allow_external_files = true;
+    opts.max_file_bytes = 64u;
+
+    fs.user = &fst;
+    fs.open_read = mi_mef_open_;
+    fs.close = mi_mef_close_;
+    fs.read = mi_mef_read_;
+    fs.file_size = mi_mef_size_;
+
+    /* 1. Missing mtllib (NOT_FOUND) continues and imports with default material. */
+    memset(&fst, 0, sizeof(fst));
+    fst.open_res = LNV_ERR_NOT_FOUND;
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj, sizeof(k_obj) - 1u, &fs, "models", &opts, &asset, &stats),
+                     LNV_OK);
+    LNV_CHECK(asset.id != 0u);
+    LNV_CHECK(stats.materials_created == 1u);
+    if (asset.id != 0u) lnv_s3d_asset_destroy(f.scene, asset);
+    asset.id = 0u;
+
+    /* 2. Empty 0-byte mtllib (OK with NULL/0) still parses the OBJ geometry cleanly. */
+    memset(&fst, 0, sizeof(fst));
+    fst.bytes = k_empty;
+    fst.actual_size = 0u;
+    fst.reported_size = 0u;
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj, sizeof(k_obj) - 1u, &fs, "models", &opts, &asset, &stats),
+                     LNV_OK);
+    LNV_CHECK(asset.id != 0u);
+    LNV_CHECK(stats.vertices_total == 3u && stats.triangles_total == 1u);
+    if (asset.id != 0u) lnv_s3d_asset_destroy(f.scene, asset);
+    asset.id = 0u;
+
+    /* Snapshot live bytes after steps 1-2 warmed scene/r3d handle tables; error paths 3-5 must leak 0. */
+    base_live = f.alloc.live_bytes;
+
+    /* 3. Oversized mtllib (LIMIT_EXCEEDED) must propagate instead of falling back. */
+    memset(&fst, 0, sizeof(fst));
+    fst.reported_size = opts.max_file_bytes + 1u;
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj, sizeof(k_obj) - 1u, &fs, "models", &opts, &asset, NULL),
+                     LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(asset.id == 0u);
+
+    /* 4. I/O error reading mtllib must propagate. */
+    memset(&fst, 0, sizeof(fst));
+    fst.reported_size = 16u;
+    fst.read_res = LNV_ERR_IO;
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj, sizeof(k_obj) - 1u, &fs, "models", &opts, &asset, NULL),
+                     LNV_ERR_IO);
+    LNV_CHECK(asset.id == 0u);
+
+    /* 5. OOM opening mtllib must propagate. */
+    memset(&fst, 0, sizeof(fst));
+    fst.open_res = LNV_ERR_OUT_OF_MEMORY;
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj, sizeof(k_obj) - 1u, &fs, "models", &opts, &asset, NULL),
+                     LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK(asset.id == 0u);
+
+    LNV_CHECK(f.alloc.live_bytes == base_live);
+    mi_fx_destroy_(&f);
+}
+
 LNV_TEST_SUITE(model_import) = {
     {"ext.model_import.gltf_asset_lifecycle", test_mi_gltf_asset_lifecycle},
     {"ext.model_import.gltf_padded_data_uri_images", test_mi_gltf_padded_data_uri_images},
@@ -915,5 +1056,6 @@ LNV_TEST_SUITE(model_import) = {
     {"ext.model_import.batch3_sparse_and_stride_safety", test_mi_batch3_sparse_and_stride_safety},
     {"ext.model_import.batch3_anim_limits_and_short_ibm", test_mi_batch3_anim_limits_and_short_ibm},
     {"ext.model_import.batch3_fs_short_read_and_shrink_oom", test_mi_batch3_fs_short_read_and_shrink_oom},
+    {"ext.model_import.batch3_obj_mtllib_errors", test_mi_batch3_obj_mtllib_errors},
 };
 LNV_TEST_SUITE_COUNT(model_import);

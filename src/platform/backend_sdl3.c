@@ -312,8 +312,9 @@ static void lnv_sdl_report_size_(LnvPlatform *p, LnvPlatformWindow *w, Uint64 sd
     if (scale != sw->last_scale) {
         ev.type = LNV_EVENT_WINDOW_SCALE_CHANGED;
         ev.u.window.scale = scale;
-        (void)lnv_platform_queue_event_(p, &ev, NULL, 0);
-        sw->last_scale = scale;
+        if (lnv_platform_queue_event_(p, &ev, NULL, 0) == LNV_OK) {
+            sw->last_scale = scale;
+        }
         if (w->text_input_active) {
             (void)lnv_sdl_update_text_input_area(p, w, w->last_caret_dip);
         }
@@ -325,11 +326,12 @@ static void lnv_sdl_report_size_(LnvPlatform *p, LnvPlatformWindow *w, Uint64 sd
         ev.u.window.pixel_width = pw;
         ev.u.window.pixel_height = ph;
         ev.u.window.scale = scale;
-        (void)lnv_platform_queue_event_(p, &ev, NULL, 0);
-        sw->last_w = dw;
-        sw->last_h = dh;
-        sw->last_pw = pw;
-        sw->last_ph = ph;
+        if (lnv_platform_queue_event_(p, &ev, NULL, 0) == LNV_OK) {
+            sw->last_w = dw;
+            sw->last_h = dh;
+            sw->last_pw = pw;
+            sw->last_ph = ph;
+        }
     }
 }
 
@@ -1027,9 +1029,22 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         }
     }
     sw->metal_view = SDL_Metal_CreateView(sw->win);
-    w->surface.kind = LNV_NATIVE_SURFACE_COCOA;
-    w->surface.window = sw->metal_view;
-    w->surface.layer = sw->metal_view != NULL ? SDL_Metal_GetLayer(sw->metal_view) : NULL;
+    if (sw->metal_view == NULL) {
+        LnvResult out_r = lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_Metal_CreateView");
+        lnv_sdl_window_destroy(p, w);
+        return out_r;
+    }
+    {
+        void *metal_layer = SDL_Metal_GetLayer(sw->metal_view);
+        if (metal_layer == NULL) {
+            LnvResult out_r = lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_Metal_GetLayer");
+            lnv_sdl_window_destroy(p, w);
+            return out_r;
+        }
+        w->surface.kind = LNV_NATIVE_SURFACE_COCOA;
+        w->surface.window = sw->metal_view;
+        w->surface.layer = metal_layer;
+    }
 #else
     if (f != 1.0f) (void)SDL_SetWindowSize(sw->win, (int)((float)desc->width * f + 0.5f), (int)((float)desc->height * f + 0.5f));
     if (want_custom_chrome) {
@@ -1665,15 +1680,35 @@ static void SDLCALL lnv_sdl_dialog_callback_(void *userdata, const char *const *
 {
     LnvSdlDialog_ *req = (LnvSdlDialog_ *)userdata;
     LnvSdlDialogResult_ *res;
-    size_t total = 0;
+    size_t total = 0u;
+    size_t alloc_size = 0u;
     int i, count = 0;
     SDL_Event e;
     if (filelist != NULL) {
-        for (i = 0; filelist[i] != NULL; ++i) total += strlen(filelist[i]) + 1u;
+        for (i = 0; filelist[i] != NULL; ++i) {
+            size_t len = strlen(filelist[i]);
+            size_t entry_size = 0u;
+            if (i == INT_MAX ||
+                lnv_add_overflow_size(len, 1u, &entry_size) ||
+                lnv_add_overflow_size(total, entry_size, &total)) {
+                SDL_free(req->strings);
+                SDL_free(req);
+                return;
+            }
+        }
         count = i;
     }
-    res = (LnvSdlDialogResult_ *)SDL_malloc(sizeof(LnvSdlDialogResult_) + total);
-    if (res == NULL) return;   /* the request leaks; nothing else can be done here */
+    if (lnv_add_overflow_size(sizeof(LnvSdlDialogResult_), total, &alloc_size)) {
+        SDL_free(req->strings);
+        SDL_free(req);
+        return;
+    }
+    res = (LnvSdlDialogResult_ *)SDL_malloc(alloc_size);
+    if (res == NULL) {
+        SDL_free(req->strings);
+        SDL_free(req);
+        return;
+    }
     SDL_zerop(res);
     res->request = req;
     res->filter = filter;
@@ -1809,8 +1844,6 @@ static LnvSystemTheme lnv_sdl_system_theme(LnvPlatform *p)
 static LnvResult lnv_sdl_set_hit_test(LnvPlatform *p, LnvPlatformWindow *w, LnvPlatformHitTestFn fn, void *user)
 {
     LnvSdlWindow_ *sw = lnv_sdl_win_(w);
-    w->hit_test_fn = fn;
-    w->hit_test_user = user;
 #if !defined(_WIN32)
     if ((w->flags & LNV_PLATFORM_WINDOW_CUSTOM_CHROME) != 0) {
         if (!sw->custom_chrome || !SDL_SetWindowHitTest(sw->win, lnv_sdl_hit_test_, w)) {
@@ -1823,6 +1856,8 @@ static LnvResult lnv_sdl_set_hit_test(LnvPlatform *p, LnvPlatformWindow *w, LnvP
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_hit_test: Win32 subclass unavailable");
     }
 #endif
+    w->hit_test_fn = fn;
+    w->hit_test_user = user;
     return LNV_OK;
 }
 
