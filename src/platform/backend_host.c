@@ -51,9 +51,13 @@ static LnvResult lnv_host_window_create(LnvPlatform *p, LnvPlatformWindow *w, co
                                   "lnv_platform_window_create: min/max window size constraints are unsupported on the host backend");
     }
     w->surface = desc->host_surface;
+    if (desc->host_scale != 0.0f && !lnv_platform_scale_ok_(desc->host_scale)) {
+        return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT,
+                                  "lnv_platform_window_create: invalid host_scale");
+    }
     w->scale = desc->host_scale > 0.0f ? desc->host_scale : 1.0f;
-    w->pixel_width = (int32_t)((float)w->width * w->scale + 0.5f);
-    w->pixel_height = (int32_t)((float)w->height * w->scale + 0.5f);
+    w->pixel_width = lnv_platform_scaled_px_(w->width, w->scale);
+    w->pixel_height = lnv_platform_scaled_px_(w->height, w->scale);
     return LNV_OK;
 }
 
@@ -95,14 +99,18 @@ static LnvResult lnv_host_update_text_input_area(LnvPlatform *p, LnvPlatformWind
 
 static LnvResult lnv_host_set_cursor(LnvPlatform *p, LnvPlatformWindow *w, LnvSystemCursor cursor)
 {
+    uint32_t wid = w->id;
     LnvResult r;
     if (p->host.set_cursor == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_cursor: the host provides no set_cursor");
     }
-    w->cursor = cursor;
     lnv_platform_host_cb_enter_(p);
-    r = p->host.set_cursor(p->host.user, w->id, cursor);
+    r = p->host.set_cursor(p->host.user, wid, cursor);
     lnv_platform_host_cb_leave_(p);
+    if (r == LNV_OK) {
+        LnvPlatformWindow *live = lnv_platform_window_from_id(p, wid);
+        if (live != NULL) live->cursor = cursor;
+    }
     return r;
 }
 

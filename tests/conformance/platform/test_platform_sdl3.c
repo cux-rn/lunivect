@@ -26,6 +26,8 @@
 #  endif
 #  include <windows.h>
 #  include <wchar.h>
+#elif defined(__linux__)
+#  include <dlfcn.h>
 #endif
 
 #include <math.h>
@@ -1123,8 +1125,8 @@ static void test_custom_chrome(void)
         {
             POINT cur = {0, 0};
             if (GetCursorPos(&cur)) {
-                int nx = cur.x > 600 ? cur.x - 500 : cur.x + 200;
-                int ny = cur.y > 500 ? cur.y - 400 : cur.y + 200;
+                int nx = cur.x > cw + 100 ? cur.x - (cw + 100) : cur.x + 100;
+                int ny = cur.y > ch + 100 ? cur.y - (ch + 100) : cur.y + 100;
                 (void)SetWindowPos(hwnd, NULL, nx, ny, 0, 0,
                                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
@@ -1656,6 +1658,57 @@ static void test_multiwindow_metadata_and_mixed_dpi(void)
 #if defined(_WIN32)
         if (cx.window_icon && ir == LNV_OK) {
             LNV_CHECK_OK(lnv_platform_window_set_icon(parent, NULL, 0u));
+        }
+#elif defined(__linux__)
+        if (cx.window_icon && ir == LNV_OK && strcmp(SDL_GetCurrentVideoDriver(), "x11") == 0) {
+            LnvNativeSurface ns;
+            memset(&ns, 0, sizeof(ns));
+            LNV_CHECK_OK(lnv_platform_window_native_surface(parent, &ns));
+            if (ns.kind == LNV_NATIVE_SURFACE_XLIB && ns.display != NULL && ns.window_id != 0u) {
+                void *lib = dlopen("libX11.so.6", RTLD_NOLOAD | RTLD_LAZY);
+                if (lib == NULL) lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+                LNV_REQUIRE(lib != NULL);
+                {
+                    typedef unsigned long (*PfnXInternAtom_)(void *, const char *, int);
+                    typedef int (*PfnXGetWindowProperty_)(void *, unsigned long, unsigned long, long, long, int,
+                                                          unsigned long, unsigned long *, int *, unsigned long *,
+                                                          unsigned long *, unsigned char **);
+                    typedef int (*PfnXFree_)(void *);
+                    void *s_intern = dlsym(lib, "XInternAtom");
+                    void *s_get = dlsym(lib, "XGetWindowProperty");
+                    void *s_free = dlsym(lib, "XFree");
+                    PfnXInternAtom_ p_intern = NULL;
+                    PfnXGetWindowProperty_ p_get = NULL;
+                    PfnXFree_ p_free = NULL;
+                    unsigned long atom;
+                    unsigned long actual_type = 0ul, nitems = 0ul, bytes_after = 0ul;
+                    int actual_fmt = 0;
+                    unsigned char *prop = NULL;
+                    memcpy(&p_intern, &s_intern, sizeof(p_intern));
+                    memcpy(&p_get, &s_get, sizeof(p_get));
+                    memcpy(&p_free, &s_free, sizeof(p_free));
+                    LNV_REQUIRE(p_intern != NULL && p_get != NULL && p_free != NULL);
+                    atom = p_intern(ns.display, "_NET_WM_ICON", 1);
+                    LNV_CHECK(atom != 0ul);
+                    if (atom != 0ul) {
+                        LNV_CHECK_EQ_INT(p_get(ns.display, (unsigned long)ns.window_id, atom, 0l, 1l, 0,
+                                               0ul /* AnyPropertyType */, &actual_type, &actual_fmt, &nitems,
+                                               &bytes_after, &prop), 0);
+                        LNV_CHECK(actual_type != 0ul && nitems > 0ul);
+                        if (prop != NULL) (void)p_free(prop);
+                    }
+                    LNV_CHECK_OK(lnv_platform_window_set_icon(parent, NULL, 0u));
+                    if (atom != 0ul) {
+                        actual_type = 0ul; actual_fmt = 0; nitems = 0ul; bytes_after = 0ul; prop = NULL;
+                        LNV_CHECK_EQ_INT(p_get(ns.display, (unsigned long)ns.window_id, atom, 0l, 1l, 0,
+                                               0ul /* AnyPropertyType */, &actual_type, &actual_fmt, &nitems,
+                                               &bytes_after, &prop), 0);
+                        LNV_CHECK(actual_type == 0ul && nitems == 0ul);
+                        if (prop != NULL) (void)p_free(prop);
+                    }
+                }
+                dlclose(lib);
+            }
         }
 #endif
     }
@@ -2359,6 +2412,26 @@ static void test_clipboard_mime_sdl3(void)
         LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "text/plain;charset=utf-8", &got, &got_sz));
         LNV_CHECK(got == NULL && got_sz == 0u);
         got = NULL;
+
+        /* 2c. Plain-text alias pair: byte-identical merges, differing rejects (35#6). */
+        {
+            static const uint8_t alias_a[] = "alias-match";
+            static const uint8_t alias_b[] = "alias-diff!";
+            LnvClipboardItem same[2] = {
+                {"text/plain", alias_a, sizeof(alias_a) - 1u},
+                {"text/plain;charset=utf-8", alias_a, sizeof(alias_a) - 1u}
+            };
+            LnvClipboardItem diff[2] = {
+                {"text/plain", alias_a, sizeof(alias_a) - 1u},
+                {"text/plain;charset=utf-8", alias_b, sizeof(alias_b) - 1u}
+            };
+            LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, same, 2u));
+            LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "text/plain;charset=utf-8", &got, &got_sz));
+            LNV_CHECK(got != NULL && got_sz == sizeof(alias_a) - 1u && memcmp(got, alias_a, got_sz) == 0);
+            lnv_platform_clipboard_free(p, got);
+            got = NULL;
+            LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, diff, 2u), LNV_ERR_INVALID_ARGUMENT);
+        }
     }
 
     /* 3. Leave clipboard populated across lnv_platform_destroy -> zero leaks under tracking allocator,

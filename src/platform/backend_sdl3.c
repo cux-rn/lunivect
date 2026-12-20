@@ -31,6 +31,9 @@
 #include <limits.h>
 #include <math.h>
 #include <string.h>
+#if defined(__linux__)
+#  include <dlfcn.h>
+#endif
 
 /* One SDL platform per process: SDL keeps process-wide state. */
 static LnvAtomicU32 lnv_sdl_in_use_;
@@ -416,8 +419,8 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
             LnvSdlWindow_ *sw = lnv_sdl_win_(w);
             float f = lnv_sdl_window_coords_per_dip_(sw);
             ev.type = LNV_EVENT_WINDOW_MOVED;
-            ev.u.window.x = (int32_t)((float)e->window.data1 / f);
-            ev.u.window.y = (int32_t)((float)e->window.data2 / f);
+            ev.u.window.x = (int32_t)lroundf((float)e->window.data1 / f);
+            ev.u.window.y = (int32_t)lroundf((float)e->window.data2 / f);
             if (w->text_input_active) {
                 (void)lnv_sdl_update_text_input_area(p, w, w->last_caret_dip);
             }
@@ -1994,6 +1997,38 @@ static LnvResult lnv_sdl_window_set_icon(LnvPlatform *p, LnvPlatformWindow *w,
             (void)SendMessageW(sw->hwnd, WM_SETICON, ICON_SMALL, 0);
             (void)SendMessageW(sw->hwnd, WM_SETICON, ICON_BIG, 0);
             return LNV_OK;
+        }
+#elif defined(__linux__)
+        if (strcmp(SDL_GetCurrentVideoDriver(), "x11") == 0) {
+            SDL_PropertiesID props = SDL_GetWindowProperties(sw->win);
+            void *x11_dpy = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+            unsigned long x11_win = (unsigned long)SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+            if (x11_dpy != NULL && x11_win != 0ul) {
+                void *lib = dlopen("libX11.so.6", RTLD_NOLOAD | RTLD_LAZY);
+                if (lib == NULL) lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+                if (lib != NULL) {
+                    typedef unsigned long (*PfnXInternAtom_)(void *, const char *, int);
+                    typedef int (*PfnXDeleteProperty_)(void *, unsigned long, unsigned long);
+                    typedef int (*PfnXFlush_)(void *);
+                    void *s_intern = dlsym(lib, "XInternAtom");
+                    void *s_del = dlsym(lib, "XDeleteProperty");
+                    void *s_flush = dlsym(lib, "XFlush");
+                    PfnXInternAtom_ p_intern = NULL;
+                    PfnXDeleteProperty_ p_del = NULL;
+                    PfnXFlush_ p_flush = NULL;
+                    memcpy(&p_intern, &s_intern, sizeof(p_intern));
+                    memcpy(&p_del, &s_del, sizeof(p_del));
+                    memcpy(&p_flush, &s_flush, sizeof(p_flush));
+                    if (p_intern != NULL && p_del != NULL) {
+                        unsigned long atom = p_intern(x11_dpy, "_NET_WM_ICON", 1);
+                        if (atom != 0ul) (void)p_del(x11_dpy, x11_win, atom);
+                        if (p_flush != NULL) (void)p_flush(x11_dpy);
+                        dlclose(lib);
+                        return LNV_OK;
+                    }
+                    dlclose(lib);
+                }
+            }
         }
 #endif
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,

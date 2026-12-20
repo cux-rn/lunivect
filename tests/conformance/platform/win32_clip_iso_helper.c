@@ -626,6 +626,55 @@ static int run_suite_mime_(void)
     ISO_CHECK(!lnv_platform_clipboard_has_format(p, "text/plain"));
     ISO_CHECK(!lnv_platform_clipboard_has_format(p, "application/x-external-owner"));
     ISO_CHECK(lnv_platform_clipboard_get_data(p, "application/x-external-owner", &got, &got_sz) == LNV_ERR_NOT_FOUND);
+
+    /* 6. Probing unknown MIME formats must NOT register new Win32 clipboard format atoms (35#5). */
+    {
+        char fbuf[128];
+        UINT fmt_id;
+        uint32_t before_cnt = 0u, after_cnt = 0u, k;
+        DWORD seq_probe = GetClipboardSequenceNumber();
+        for (fmt_id = 0xC000u; fmt_id <= 0xFFFFu; ++fmt_id) {
+            if (GetClipboardFormatNameA(fmt_id, fbuf, (int)sizeof(fbuf)) > 0) ++before_cnt;
+        }
+        for (k = 0u; k < 64u; ++k) {
+            char unknown_mime[96];
+            snprintf(unknown_mime, sizeof(unknown_mime), "application/x-lnv-unreg-probe-%u-%lu",
+                     (unsigned)k, (unsigned long)GetCurrentProcessId());
+            ISO_CHECK(!lnv_platform_clipboard_has_format(p, unknown_mime));
+            ISO_CHECK(lnv_platform_clipboard_get_data(p, unknown_mime, &got, &got_sz) == LNV_ERR_NOT_FOUND);
+        }
+        for (fmt_id = 0xC000u; fmt_id <= 0xFFFFu; ++fmt_id) {
+            if (GetClipboardFormatNameA(fmt_id, fbuf, (int)sizeof(fbuf)) > 0) ++after_cnt;
+        }
+        ISO_CHECK(before_cnt == after_cnt);
+        ISO_CHECK(GetClipboardSequenceNumber() == seq_probe);
+    }
+
+    /* 7. Plain-text alias pair (text/plain + text/plain;charset=utf-8): merge if identical,
+     *    reject without touching clipboard if differing (35#6). */
+    {
+        static const uint8_t ok_txt[] = "alias-match";
+        static const uint8_t other_txt[] = "alias-diff!";
+        LnvClipboardItem same[2] = {
+            {"text/plain", ok_txt, sizeof(ok_txt) - 1u},
+            {"text/plain;charset=utf-8", ok_txt, sizeof(ok_txt) - 1u}
+        };
+        LnvClipboardItem diff[2] = {
+            {"text/plain", ok_txt, sizeof(ok_txt) - 1u},
+            {"text/plain;charset=utf-8", other_txt, sizeof(other_txt) - 1u}
+        };
+        DWORD seq_before;
+        ISO_CHECK(lnv_platform_clipboard_set_data(p, same, 2u) == LNV_OK);
+        ISO_CHECK(lnv_platform_clipboard_get_data(p, "text/plain;charset=utf-8", &got, &got_sz) == LNV_OK);
+        ISO_CHECK(got != NULL && got_sz == sizeof(ok_txt) - 1u && memcmp(got, ok_txt, got_sz) == 0);
+        lnv_platform_clipboard_free(p, got);
+        got = NULL;
+
+        seq_before = GetClipboardSequenceNumber();
+        ISO_CHECK(lnv_platform_clipboard_set_data(p, diff, 2u) == LNV_ERR_INVALID_ARGUMENT);
+        ISO_CHECK(GetClipboardSequenceNumber() == seq_before);
+        ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK);
+    }
     lnv_platform_destroy(p);
     p = NULL;
 
