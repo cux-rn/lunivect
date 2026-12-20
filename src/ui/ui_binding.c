@@ -1028,6 +1028,20 @@ void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id)
     }
 }
 
+bool lnv_uibind_has_two_way_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id)
+{
+    LnvSubscription cur;
+    if (ui == NULL || n == NULL || (n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) == 0u) return false;
+    cur = n->first_bind;
+    while (cur.id != 0u) {
+        const LnvUiBindEntry_ *be = lnv_uibind_get_(ui, cur);
+        if (be == NULL) break;
+        if (be->prop_id == prop_id && be->mode == LNV_BINDING_TWO_WAY) return true;
+        cur = be->next_node_bind;
+    }
+    return false;
+}
+
 void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *val)
 {
     LnvUiNode_ *n;

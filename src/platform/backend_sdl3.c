@@ -71,21 +71,25 @@ typedef struct LnvSdl_ {
 } LnvSdl_;
 
 /* A dialog request; filters must stay valid until SDL calls back. Allocated with SDL_malloc. */
-typedef struct LnvSdlDialog_ {
-    uint64_t request_id;
-    Uint32 event_type;                 /* LnvSdl_::dialog_type, for the callback */
-    int filter_count;
-    SDL_DialogFileFilter *filters;     /* points into `strings` */
-    char *strings;
-} LnvSdlDialog_;
+typedef struct LnvSdlDialog_ LnvSdlDialog_;
 
 /* A dialog result posted from SDL's callback: header, then the paths (NUL-separated). */
 typedef struct LnvSdlDialogResult_ {
     LnvSdlDialog_ *request;
     int filter;
     int count;                         /* -1: the dialog failed */
+    bool embedded;                     /* true: lives in LnvSdlDialog_::fallback_result (do not SDL_free) */
     char error[200];
 } LnvSdlDialogResult_;
+
+struct LnvSdlDialog_ {
+    uint64_t request_id;
+    Uint32 event_type;                 /* LnvSdl_::dialog_type, for the callback */
+    int filter_count;
+    SDL_DialogFileFilter *filters;     /* points into `strings` */
+    char *strings;
+    LnvSdlDialogResult_ fallback_result; /* pre-reserved OOM/overflow result so apps are never stranded */
+};
 
 static LnvSdl_ *lnv_sdl_(LnvPlatform *p) { return (LnvSdl_ *)p->be_state; }
 static const LnvSdl_ *lnv_sdl_const_(const LnvPlatform *p) { return (const LnvSdl_ *)p->be_state; }
@@ -339,6 +343,7 @@ static void lnv_sdl_dialog_result_(LnvPlatform *p, const SDL_Event *e)
 {
     LnvSdlDialogResult_ *res = (LnvSdlDialogResult_ *)e->user.data1;
     LnvSdlDialog_ *req = res->request;
+    bool embedded = res->embedded;
     LnvEvent ev;
     const char **paths = NULL;
     int i;
@@ -348,7 +353,9 @@ static void lnv_sdl_dialog_result_(LnvPlatform *p, const SDL_Event *e)
     ev.u.dialog.request_id = req->request_id;
     ev.u.dialog.filter = res->filter;
     ev.u.dialog.result = LNV_OK;
-    if (res->count < 0) {
+    if (embedded) {
+        ev.u.dialog.result = LNV_ERR_OUT_OF_MEMORY;
+    } else if (res->count < 0) {
         ev.u.dialog.result = LNV_ERR_IO;
         LNV_LOG_WARNF(p->ctx, "platform", "file dialog %llu failed: %s", (unsigned long long)req->request_id, res->error);
     } else if (res->count > 0) {
@@ -367,7 +374,7 @@ static void lnv_sdl_dialog_result_(LnvPlatform *p, const SDL_Event *e)
     SDL_free(paths);
     SDL_free(req->strings);
     SDL_free(req);
-    SDL_free(res);
+    if (!embedded) SDL_free(res);
 }
 
 /* Fill a mouse pointer event; the caller adds the type-specific fields and queues it. (Queueing
@@ -1676,6 +1683,22 @@ static LnvResult lnv_sdl_clipboard_clear(LnvPlatform *p)
 #endif /* !_WIN32 */
 
 /* Runs on whatever thread SDL chooses: pack the result and post it. */
+static void lnv_sdl_post_dialog_oom_(LnvSdlDialog_ *req, int filter)
+{
+    SDL_Event e;
+    SDL_zerop(&req->fallback_result);
+    req->fallback_result.request = req;
+    req->fallback_result.filter = filter;
+    req->fallback_result.embedded = true;
+    SDL_zero(e);
+    e.user.type = req->event_type;
+    e.user.data1 = &req->fallback_result;
+    if (!SDL_PushEvent(&e)) {
+        SDL_free(req->strings);
+        SDL_free(req);
+    }
+}
+
 static void SDLCALL lnv_sdl_dialog_callback_(void *userdata, const char *const *filelist, int filter)
 {
     LnvSdlDialog_ *req = (LnvSdlDialog_ *)userdata;
@@ -1691,22 +1714,19 @@ static void SDLCALL lnv_sdl_dialog_callback_(void *userdata, const char *const *
             if (i == INT_MAX ||
                 lnv_add_overflow_size(len, 1u, &entry_size) ||
                 lnv_add_overflow_size(total, entry_size, &total)) {
-                SDL_free(req->strings);
-                SDL_free(req);
+                lnv_sdl_post_dialog_oom_(req, filter);
                 return;
             }
         }
         count = i;
     }
     if (lnv_add_overflow_size(sizeof(LnvSdlDialogResult_), total, &alloc_size)) {
-        SDL_free(req->strings);
-        SDL_free(req);
+        lnv_sdl_post_dialog_oom_(req, filter);
         return;
     }
     res = (LnvSdlDialogResult_ *)SDL_malloc(alloc_size);
     if (res == NULL) {
-        SDL_free(req->strings);
-        SDL_free(req);
+        lnv_sdl_post_dialog_oom_(req, filter);
         return;
     }
     SDL_zerop(res);

@@ -1,0 +1,128 @@
+/*
+ * Lunivect UI - Shared internal text-editing helpers for TextField and TextArea
+ * (UTF-8 / CRLF / grapheme / word navigation, selection, clipboard, IME preedit,
+ * caret blink, pointer drag, and Cut/Copy/Paste/Select All context menu;
+ * T5-UI-05, RFC-0023 §2.1 & §11).
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef LUNIVECT_SRC_UI_WIDGET_TEXT_EDIT_COMMON_H
+#define LUNIVECT_SRC_UI_WIDGET_TEXT_EDIT_COMMON_H
+
+#include "widget_common.h"
+
+#define LNV_TE_BLINK_NS (530LL * LNV_NS_PER_MS)
+#define LNV_TE_COALESCE_NS (1000LL * LNV_NS_PER_MS)
+
+typedef enum LnvTeEditKind_ {
+    LNV_TE_EDIT_OTHER = 0,
+    LNV_TE_EDIT_INSERT = 1,
+    LNV_TE_EDIT_DELETE_BACK = 2,
+    LNV_TE_EDIT_DELETE_FWD = 3
+} LnvTeEditKind_;
+
+typedef enum LnvTeDragUnit_ {
+    LNV_TE_DRAG_CHAR = 0,
+    LNV_TE_DRAG_WORD = 1,
+    LNV_TE_DRAG_LINE = 2
+} LnvTeDragUnit_;
+
+typedef enum LnvTeMenuAction_ {
+    LNV_TE_MENU_CUT = 0,
+    LNV_TE_MENU_COPY = 1,
+    LNV_TE_MENU_PASTE = 2,
+    LNV_TE_MENU_SELECT_ALL = 3,
+    LNV_TE_MENU_ACTION_COUNT = 4
+} LnvTeMenuAction_;
+
+typedef void (*LnvTeMenuActionFn_)(LnvUi *ui, LnvNode owner, LnvTeMenuAction_ action);
+
+typedef struct LnvTePreedit_ {
+    char *text;
+    size_t len;
+    size_t cap;
+    int32_t cursor;
+    int32_t sel_len;
+} LnvTePreedit_;
+
+typedef struct LnvTeMenuItemCtx_ {
+    LnvUi *ui;
+    LnvNode owner;
+    LnvNode popup;
+    LnvTeMenuAction_ action;
+    LnvTeMenuActionFn_ fn;
+} LnvTeMenuItemCtx_;
+
+typedef struct LnvTeContextMenu_ {
+    LnvNode popup;
+    LnvTeMenuItemCtx_ item_ctx[LNV_TE_MENU_ACTION_COUNT];
+    bool open;
+} LnvTeContextMenu_;
+
+/* ==== Property & Modifier Helpers ============================================================ */
+
+bool lnv_te_prop_bool_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid);
+int32_t lnv_te_prop_int_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, int32_t fallback);
+float lnv_te_prop_float_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, float fallback);
+const char *lnv_te_prop_str_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, size_t *out_len);
+bool lnv_te_is_disabled_(const LnvUiNode_ *n);
+bool lnv_te_reduced_motion_(const LnvUi *ui);
+bool lnv_te_is_primary_mod_(LnvKeyMods mods);
+
+/* ==== Buffer & UTF-8 Helpers ================================================================= */
+
+bool lnv_te_reserve_buf_(const LnvAllocator *alloc, char **buf, size_t *cap, size_t need);
+size_t lnv_te_clamp_utf8_boundary_(const char *s, size_t len, size_t off);
+uint32_t lnv_te_count_cps_(const char *s, size_t len);
+
+/* Sanitize arbitrary bytes to valid UTF-8 (invalid sequences -> U+FFFD), optionally stripping
+ * NUL/CR/LF (`single_line`), truncating at code-point boundaries to `max_cps` (> 0) and `max_bytes`.
+ * Allocates initially at `src_len + 1` (grows only if invalid bytes expand to U+FFFD) and writes
+ * `*out_buf` / `*out_len` strictly on final success (fixes 33#29). Returned buffer is allocated
+ * at exact size `*out_len + 1` bytes. */
+LnvResult lnv_te_sanitize_utf8_alloc_(const LnvAllocator *alloc, const char *src, size_t src_len,
+                                      uint32_t max_cps, size_t max_bytes, bool single_line,
+                                      char **out_buf, size_t *out_len);
+
+/* ==== Grapheme / CRLF / Word / Selection Helpers ============================================= */
+
+size_t lnv_te_prev_grapheme_crlf_(const char *s, size_t len, size_t off);
+size_t lnv_te_next_grapheme_crlf_(const char *s, size_t len, size_t off);
+size_t lnv_te_prev_word_(const char *s, size_t len, size_t off);
+size_t lnv_te_next_word_(const char *s, size_t len, size_t off);
+void lnv_te_selection_bounds_(size_t caret, size_t anchor, size_t *out_lo, size_t *out_hi);
+void lnv_te_word_at_(const char *s, size_t len, size_t hit_byte, size_t *out_anchor, size_t *out_caret);
+void lnv_te_drag_extend_(LnvTeDragUnit_ unit, size_t base_lo, size_t base_hi,
+                         size_t hit_lo, size_t hit_hi, size_t *out_anchor, size_t *out_caret);
+bool lnv_te_can_coalesce_(bool undo_break, LnvTeEditKind_ prev_kind, int64_t prev_time_ns,
+                          size_t prev_pos, size_t prev_old_len, size_t prev_new_len,
+                          LnvTeEditKind_ kind, int64_t now_ns,
+                          size_t pos, size_t old_len, size_t new_len);
+
+/* ==== Clipboard & IME Preedit Helpers ======================================================== */
+
+void lnv_te_clipboard_copy_(LnvUi *ui, const char *utf8, size_t len);
+bool lnv_te_clipboard_paste_(LnvUi *ui, LnvStrBuf *out_sb);
+
+void lnv_te_preedit_fini_(const LnvAllocator *alloc, LnvTePreedit_ *pre);
+void lnv_te_preedit_clear_(LnvTePreedit_ *pre);
+bool lnv_te_preedit_set_(const LnvAllocator *alloc, LnvTePreedit_ *pre,
+                         const char *comp, int32_t cursor, int32_t sel_len, bool single_line);
+
+/* Draw thin underline across [pre_start, pre_start + pre_len) and thick underline for target clause. */
+void lnv_te_draw_preedit_underline_(LnvCanvas *canvas, const LnvTextLayout *layout,
+                                    LnvVec2 origin, size_t pre_start, const LnvTePreedit_ *pre,
+                                    LnvColor8 color);
+
+/* ==== Caret Blink Timer Helper =============================================================== */
+
+void lnv_te_arm_blink_(const LnvWidgetSelf *self, bool read_only);
+
+/* ==== Shared Right-Click Context Menu (Cut / Copy / Paste / Select All) ====================== */
+
+void lnv_te_ctx_menu_fini_(LnvUi *ui, LnvTeContextMenu_ *menu);
+void lnv_te_ctx_menu_close_(LnvUi *ui, LnvTeContextMenu_ *menu);
+LnvResult lnv_te_ctx_menu_open_(LnvUi *ui, LnvNode owner, LnvTeContextMenu_ *menu,
+                                LnvVec2 pointer_pos, bool has_sel, bool can_copy,
+                                bool read_only, bool has_text, LnvTeMenuActionFn_ fn);
+
+#endif

@@ -730,7 +730,7 @@ typedef struct LnvFileDialogDesc {
 /**
  * Show a system file dialog without blocking. The result arrives as an LNV_EVENT_FILE_DIALOG
  * event with `request_id`. All strings are copied.
- * @return LNV_OK (the dialog was requested), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED.
+ * @return LNV_OK (the dialog was requested), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY.
  */
 LNV_API LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const LnvFileDialogDesc *desc);
 

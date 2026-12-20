@@ -2609,19 +2609,37 @@ static void test_report_size_oom(void)
     wd.title = "Lunivect ReportSize OOM";
     wd.width = 200;
     wd.height = 100;
-    wd.flags = LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_HIDDEN;
+    wd.flags = LNV_PLATFORM_WINDOW_RESIZABLE;
     LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
     sid = only_sdl_window();
     LNV_REQUIRE(sid != 0);
 
-    /* Resize the underlying SDL window and push a RESIZED event while the event queue has no storage yet. */
-    LNV_REQUIRE(lnv_platform_window_set_size(w, 340, 220) == LNV_OK);
+    /* Ensure the event queue starts empty and unallocated; fail allocations while resizing
+     * so lnv_platform_queue_event_ returns LNV_ERR_OUT_OF_MEMORY inside lnv_sdl_report_size_. */
     {
         SDL_Window *sw = SDL_GetWindowFromID(sid);
         float scale = 1.0f, density = 1.0f, f = 1.0f;
         int cw = 0, ch = 0;
         LNV_REQUIRE(sw != NULL);
-        (void)SDL_GetWindowSize(sw, &cw, &ch);
+        lnv_tracking_allocator_fail_after(&tr, 0);
+        LNV_REQUIRE(lnv_platform_window_set_size(w, 340, 220) == LNV_OK);
+        for (i = 0; i < 200; ++i) {
+            while (lnv_platform_poll_event(p, &e)) {
+            }
+            (void)SDL_GetWindowSize(sw, &cw, &ch);
+            if (cw != 200 || ch != 100) break;
+            lnv_sleep_ns(LNV_NS_PER_MS);
+        }
+        /* Push one explicit RESIZED event while OOM is still active, then drain. */
+        SDL_zero(s);
+        s.type = SDL_EVENT_WINDOW_RESIZED;
+        s.window.windowID = sid;
+        LNV_REQUIRE(SDL_PushEvent(&s));
+        while (lnv_platform_poll_event(p, &e)) {
+        }
+        lnv_tracking_allocator_fail_after(&tr, -1);
+
+        LNV_REQUIRE(cw != 200 || ch != 100);
         scale = SDL_GetWindowDisplayScale(sw);
         density = SDL_GetWindowPixelDensity(sw);
         if (!(scale > 0.0f)) scale = 1.0f;
@@ -2630,16 +2648,6 @@ static void test_report_size_oom(void)
         expected_w = (int32_t)((float)cw / f + 0.5f);
         expected_h = (int32_t)((float)ch / f + 0.5f);
     }
-    SDL_zero(s);
-    s.type = SDL_EVENT_WINDOW_RESIZED;
-    s.window.windowID = sid;
-    LNV_REQUIRE(SDL_PushEvent(&s));
-
-    /* Fail queue allocation so lnv_platform_queue_event_ returns LNV_ERR_OUT_OF_MEMORY inside report_size_. */
-    lnv_tracking_allocator_fail_after(&tr, 0);
-    while (lnv_platform_poll_event(p, &e)) {
-    }
-    lnv_tracking_allocator_fail_after(&tr, -1);
 
     /* With memory restored, re-reporting the same new size must still emit LNV_EVENT_WINDOW_RESIZED. */
     SDL_zero(s);
