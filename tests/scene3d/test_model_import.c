@@ -80,7 +80,7 @@ static bool mi_fx_init_(MiFx_ *f)
 
     for (i = 0u; i < 4u; ++i) {
         gd.backend = order[i];
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
         gd.flags = 0u;
 #else
         gd.flags = LNV_GPU_DEVICE_SOFTWARE;

@@ -183,7 +183,13 @@ static void test_player_demo_functional(void)
 
 static uint32_t pd_device_flags_(LnvGpuBackend backend)
 {
-    uint32_t flags = (backend == LNV_GPU_BACKEND_METAL) ? 0u : LNV_GPU_DEVICE_SOFTWARE;
+    const char *hw = getenv("LNV_GOLDEN_HARDWARE");
+    bool use_hw = (backend == LNV_GPU_BACKEND_METAL) ||
+                  (hw != NULL && hw[0] != '\0' && strcmp(hw, "0") != 0);
+#if defined(__ANDROID__)
+    use_hw = true;
+#endif
+    uint32_t flags = use_hw ? 0u : LNV_GPU_DEVICE_SOFTWARE;
     const char *v = getenv("LNV_TEST_VK_VALIDATION");
     if (backend == LNV_GPU_BACKEND_VULKAN && v != NULL && v[0] == '1') {
         flags |= LNV_GPU_DEVICE_DEBUG;

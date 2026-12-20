@@ -339,3 +339,8 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
     add_test(NAME amal.full.smoke COMMAND lnv_amal_full_smoke)
     set_tests_properties(amal.full.smoke PROPERTIES TIMEOUT 120 LABELS "unit;amalgamation")
 endif()
+
+if(ANDROID)
+    get_property(_lnv_amal_tests DIRECTORY PROPERTY TESTS)
+    set_property(TEST ${_lnv_amal_tests} APPEND PROPERTY ENVIRONMENT "LNV_TEST_VK_HARDWARE=1" "LNV_GOLDEN_HARDWARE=1")
+endif()

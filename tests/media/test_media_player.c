@@ -58,6 +58,9 @@ static LnvGpuDevice *mp_create_test_gpu_(LnvContext *ctx)
     if (!mp_env_truthy_("LNV_TEST_D3D11_HARDWARE")) dd.flags |= LNV_GPU_DEVICE_SOFTWARE;
 #elif defined(__APPLE__)
     dd.backend = LNV_GPU_BACKEND_METAL;
+#elif defined(__ANDROID__)
+    dd.backend = LNV_GPU_BACKEND_VULKAN;
+    if (!mp_env_truthy_("LNV_TEST_VK_VALIDATION")) dd.flags &= ~LNV_GPU_DEVICE_DEBUG;
 #else
     dd.backend = LNV_GPU_BACKEND_VULKAN;
     if (!mp_env_truthy_("LNV_TEST_VK_HARDWARE")) dd.flags |= LNV_GPU_DEVICE_SOFTWARE;
