@@ -1966,6 +1966,22 @@ static void test_vp_prC_pointer_down_reentrancy(void)
     lnv_context_destroy(ctx);
 }
 
+static bool prC_sticky_ime_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
+{
+    if (ev->type == LNV_UI_EVENT_FOCUS_GAINED) {
+        lnv_widget_set_text_input(self, true, lnv_rect(4.0f, 4.0f, 2.0f, 16.0f));
+        return true;
+    }
+    /* Intentionally do NOT call lnv_widget_set_text_input(false) on FOCUS_LOST. */
+    return false;
+}
+
+static const LnvWidgetCallbacks g_prC_sticky_ime_cb_ = {
+    (uint32_t)sizeof(LnvWidgetCallbacks),
+    NULL, NULL, NULL, NULL, NULL, prC_sticky_ime_event_,
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+};
+
 static void test_vp_prC_focus_lost_reentrant_ime(void)
 {
     LnvContext *ctx = NULL;
@@ -2018,6 +2034,50 @@ static void test_vp_prC_focus_lost_reentrant_ime(void)
     LNV_CHECK_EQ_U64(ui->focused_node.id, tf2.id);
     LNV_CHECK(lnv_ui_viewport_find_const_(ui, vp_a)->ime_active);
     LNV_CHECK(hs.ime_vp_last_vp == vp_a && hs.ime_vp_last_enabled);
+
+    /* Subcase B (PR #336 review #3): custom editable control in vp_a leaves IME active on
+     * FOCUS_LOST, and callback re-entrantly focuses a non-IME button in a 3rd viewport vp_b.
+     * Outer lnv_node_focus must close vp_a's stale IME because !vp_a.ime_wanted. */
+    {
+        LnvWidgetClassDesc wd;
+        LnvWidgetClassId sticky_cls = 0u;
+        LnvNode sticky = {0u}, vp_b_root = {0u}, vp_b_btn = {0u};
+        LnvViewportId vp_b = LNV_VIEWPORT_MAIN;
+        VpPrCFocusRefocus_ fr2;
+
+        memset(&wd, 0, sizeof(wd));
+        wd.size = (uint32_t)sizeof(wd);
+        wd.name = "PrCStickyIme";
+        wd.base = "Control";
+        wd.content = LNV_CONTENT_NONE;
+        wd.semantic_role = LNV_ROLE_TEXT_FIELD;
+        wd.focusable = true;
+        wd.callbacks = &g_prC_sticky_ime_cb_;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &sticky_cls) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, sticky_cls, &sticky) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(ui, sticky, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, sticky, LNV_PROP_HEIGHT, lnv_length_dp(24.0f)));
+        LNV_REQUIRE(lnv_node_append(ui, vp_a_root, sticky) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &vp_b_root) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &vp_b_btn) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, vp_b_root, vp_b_btn) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_viewport_create_(ui, vp_b_root, "vp_b", lnv_rect(220, 0, 200, 120), &m, &vp_b) == LNV_OK);
+
+        vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 32 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_focus(ui, sticky, LNV_FOCUS_PROGRAM));
+        LNV_CHECK(lnv_ui_viewport_find_const_(ui, vp_a)->ime_active);
+
+        memset(&fr2, 0, sizeof(fr2));
+        fr2.target = vp_b_btn;
+        LNV_CHECK_OK(lnv_node_on(ui, sticky, LNV_UI_EVENT_FOCUS_LOST, 0u, prC_focus_lost_refocus_cb_, &fr2, NULL));
+        LNV_CHECK_OK(lnv_node_focus(ui, main_btn, LNV_FOCUS_PROGRAM));
+
+        LNV_CHECK(fr2.fired);
+        LNV_CHECK_EQ_U64(ui->focused_node.id, vp_b_btn.id);
+        LNV_CHECK(!lnv_ui_viewport_find_const_(ui, vp_a)->ime_active);
+        LNV_CHECK(hs.ime_vp_last_vp == vp_a && !hs.ime_vp_last_enabled);
+    }
 
     lnv_ui_destroy(ui);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);

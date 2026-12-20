@@ -2450,14 +2450,21 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
                     os->ime_node.id = 0u;
                 }
             }
-            /* If focus left an editable control or moved across viewports and IME was still active on old_vp,
-               ensure IME is turned off cleanly (RFC-0023 §2.7.1 #5). */
-            if (ui->focused_node.id == node.id && old_ime && (node.id == 0u || new_vp != old_vp)) {
+            /* If focus left an editable control and no control in old_vp still wants IME
+               (e.g. FOCUS_LOST did not re-entrantly focus another IME control in old_vp),
+               ensure IME is turned off cleanly (RFC-0023 §2.7.1 #5). When focus moves within
+               the same viewport without re-entrancy, let the incoming control's FOCUS_GAINED
+               update IME seamlessly without an extra off/on toggle. */
+            if (old_ime && (ui->focused_node.id != node.id || node.id == 0u || new_vp != old_vp)) {
+                bool still_wanted = (old_vp == LNV_VIEWPORT_MAIN)
+                                        ? ui->main_ime_wanted
+                                        : (lnv_ui_viewport_find_const_(ui, old_vp) != NULL &&
+                                           lnv_ui_viewport_find_const_(ui, old_vp)->ime_wanted);
                 bool still_ime = (old_vp == LNV_VIEWPORT_MAIN)
                                      ? ui->main_ime_active
                                      : (lnv_ui_viewport_find_const_(ui, old_vp) != NULL &&
                                         lnv_ui_viewport_find_const_(ui, old_vp)->ime_active);
-                if (still_ime) {
+                if (!still_wanted && still_ime) {
                     lnv_ui_viewport_set_ime_state_(ui, old_vp, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
                 }
             }

@@ -52,3 +52,10 @@
 
 - 未修改根目录 `KNOWN_ISSUES.md` 与 `HANDOFF.md`（按 `AGENTS.md` 留待汇总 PR 更新）。
 - 未在 Linux（WSL 构建/ASan/TSan/libFuzzer 语料扩展运行）、macOS 或 Android 上测试。
+
+## PR #336 审查修改（2026-12-21）
+
+1. **KI-402（macOS 超时）**：`tests/conformance/platform/test_platform_sdl3.c` 的 `test_deep_parent_chain_detach_failure` 在 `__APPLE__` 上每条链改为 4 个窗口，其他平台保持 135 个；待 PR #336 macOS CI 跑完后补记新耗时至 `docs/known-issues/KI-402.md`。
+2. **`lnv_node_detach` 文档**：`include/lunivect/ui.h` 的 `@return` 补上 `LNV_ERR_PRECONDITION (root of an active secondary viewport)`，并重新生成 `docs/api/reference/ui.md`。
+3. **`lnv_node_focus` 重入关闭旧视口 IME**：清掉旧焦点登记后改为按旧视口 `!still_wanted && still_ime` 决定关闭，覆盖 `FOCUS_LOST` 回调将焦点移至第三视口非文本控件的情况，并新增自定义控件 `PrCStickyIme` 回归（保留 `34#4` 同视口文本框接手不误关）。
+- 本机复验：`win-msvc-debug` 18/18 `ui.*` + `conformance.platform.deep_parent_chain_detach_failure` 通过；`win-clang-debug` 18/18 `ui.*` + `lnv_all_cpp_unity` 通过（0 警告）；`known_issues.py check` 通过（225 条）。
