@@ -67,6 +67,15 @@ typedef struct LnvAppCallbacks {
     bool (*frame)(void *user, LnvApp *app, const LnvAppFrame *frame);
 } LnvAppCallbacks;
 
+/**
+ * App-level automatic system preference flags (RFC-0026 §6.2).
+ * `FOLLOW_SYSTEM_RTL` is opt-in so existing apps and Goldens never flip unexpectedly.
+ * Bits 0x1..0x4 (high contrast / reduced motion / accent color) are defined with the system-prefs slice.
+ * @stability experimental
+ */
+typedef uint32_t LnvAppPrefsFlags;
+#define LNV_APP_PREFS_FOLLOW_SYSTEM_RTL 0x8u
+
 typedef struct LnvAppDesc {
     uint32_t size;                      /* = sizeof(LnvAppDesc) */
     const char *app_name;               /* optional, copied */
@@ -75,6 +84,7 @@ typedef struct LnvAppDesc {
     uint32_t frame_stats_capacity;      /* frames kept for lnv_app_frame_stats; 0 = 10000 */
     LnvTheme *theme;                    /* retained; NULL = follow system light/dark (built-in themes) */
     LnvBuiltinThemeOptions theme_options; /* accent and density for built-in themes */
+    LnvAppPrefsFlags prefs_flags;       /* tail extension (RFC-0026 §6.2, default 0; @stability experimental) */
 } LnvAppDesc;
 
 LNV_INLINE LnvAppDesc lnv_app_desc_default(void)
@@ -89,6 +99,7 @@ LNV_INLINE LnvAppDesc lnv_app_desc_default(void)
     d.frame_stats_capacity = 0;
     d.theme = NULL;
     d.theme_options = lnv_builtin_theme_options_default();
+    d.prefs_flags = 0u;
     return d;
 }
 

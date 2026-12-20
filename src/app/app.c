@@ -90,6 +90,7 @@ struct LnvApp {
     LnvTheme *user_theme;        /* retained explicit app theme; NULL = follow system */
     LnvTheme *sys_theme;         /* built-in Light/Dark theme when user_theme == NULL */
     LnvBuiltinThemeOptions theme_options;
+    LnvAppPrefsFlags prefs_flags;
     LnvAppCallbacks cb;
     LnvWindow *windows;
     uint64_t next_host_win_id;
@@ -252,6 +253,17 @@ static LnvResult lnv_app_refresh_sys_theme_(LnvApp *app)
     lnv_theme_release(app->sys_theme);
     app->sys_theme = nt;
     return LNV_OK;
+}
+
+static void lnv_app_apply_direction_to_window_(LnvWindow *w, LnvLocaleTextDirection dir)
+{
+    LnvNode root;
+    if (w == NULL || w->dead || w->is_floating_aux || w->ui == NULL) return;
+    root = lnv_ui_root(w->ui);
+    if (!lnv_node_is_null(root)) {
+        (void)lnv_node_set_enum(w->ui, root, LNV_PROP_DIRECTION, (uint32_t)dir);
+        w->dirty = true;
+    }
 }
 
 static LnvResult lnv_app_apply_theme_to_windows_(LnvApp *app)
@@ -1015,6 +1027,13 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             (void)lnv_app_apply_theme_to_windows_(app);
         }
     }
+    if (ev->type == LNV_EVENT_LOCALE_CHANGED && (app->prefs_flags & LNV_APP_PREFS_FOLLOW_SYSTEM_RTL) != 0u) {
+        LnvLocaleTextDirection dir = lnv_platform_default_text_direction(app->platform);
+        LnvWindow *it;
+        for (it = app->windows; it != NULL; it = it->next) {
+            lnv_app_apply_direction_to_window_(it, dir);
+        }
+    }
     if (app->cb.event != NULL) {
         app->depth++;
         handled = app->cb.event(app->cb.user, app, ev);
@@ -1653,6 +1672,9 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     if (LNV_DESC_HAS(desc, LnvAppDesc, theme_options) && desc->theme_options.size >= sizeof(LnvBuiltinThemeOptions)) {
         app->theme_options = desc->theme_options;
     }
+    if (LNV_DESC_HAS(desc, LnvAppDesc, prefs_flags)) {
+        app->prefs_flags = desc->prefs_flags;
+    }
     app->stats_cap = desc->frame_stats_capacity != 0 ? desc->frame_stats_capacity : LNV_APP_STATS_DEFAULT;
     app->stats = (LnvFrameStats *)lnv_alloc_array(app->allocator, app->stats_cap, sizeof(LnvFrameStats),
                                                   LNV_ALIGNOF(LnvFrameStats));
@@ -1977,6 +1999,9 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
             ud.theme = lnv_app_active_theme_(app);
             ud.host = &host;
             r = lnv_ui_create(app->ctx, &ud, &w->ui);
+        }
+        if (r == LNV_OK && (app->prefs_flags & LNV_APP_PREFS_FOLLOW_SYSTEM_RTL) != 0u) {
+            lnv_app_apply_direction_to_window_(w, lnv_platform_default_text_direction(app->platform));
         }
         if (r == LNV_OK) {
             /* Pre-register the 3 global window commands (RFC-0011 §15.2). */

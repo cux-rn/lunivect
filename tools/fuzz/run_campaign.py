@@ -32,6 +32,7 @@ TARGETS = [
     "image_png",
     "image_jpeg",
     "clipboard_bmp",
+    "locale_tag",
     "r2d_path",
     "font",
     "text_layout",

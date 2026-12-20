@@ -10,7 +10,7 @@
 - [Built-in Themes & Tokens](#built-in-themes--tokens)
 - [Public C API Signatures](#public-c-api-signatures)
   - [Module animation](#module-animation) (59 functions, 40 types)
-  - [Module app](#module-app) (28 functions, 10 types)
+  - [Module app](#module-app) (28 functions, 11 types)
   - [Module audio](#module-audio) (46 functions, 36 types)
   - [Module core](#module-core) (233 functions, 89 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
@@ -19,7 +19,7 @@
   - [Module image](#module-image) (5 functions, 6 types)
   - [Module layout](#module-layout) (15 functions, 11 types)
   - [Module media](#module-media) (66 functions, 57 types)
-  - [Module platform](#module-platform) (65 functions, 29 types)
+  - [Module platform](#module-platform) (68 functions, 32 types)
   - [Module render2d](#module-render2d) (42 functions, 24 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
@@ -721,7 +721,7 @@ LNV_API uint32_t lnv_anim_driver_timeline_count(const LnvAnimDriver *driver);;
 
 Headers: `lunivect/app.h`
 
-Types: `LnvApp`, `LnvWindow`, `LnvFrameMode`, `LnvAppFrame`, `LnvAppCallbacks`, `LnvAppDesc`, `LnvAppCounters`, `LnvFrameStats`, `LnvWindowDesc`, `LnvA11yWin32Bridge`
+Types: `LnvApp`, `LnvWindow`, `LnvFrameMode`, `LnvAppFrame`, `LnvAppCallbacks`, `LnvAppPrefsFlags`, `LnvAppDesc`, `LnvAppCounters`, `LnvFrameStats`, `LnvWindowDesc`, `LnvA11yWin32Bridge`
 
 ```c
 LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_app);;
@@ -1383,7 +1383,7 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 
 Headers: `lunivect/platform.h`
 
-Types: `LnvPlatform`, `LnvPlatformWindow`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvSystemTheme`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`
+Types: `LnvPlatform`, `LnvPlatformWindow`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvSystemTheme`, `LnvLocaleTextDirection`, `LnvSystemPrefsFlags`, `LnvSystemPrefs`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`
 
 ```c
 LNV_API LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform);;
@@ -1444,6 +1444,9 @@ LNV_API uint32_t lnv_platform_display_count(LnvPlatform *platform);;
 LNV_API LnvResult lnv_platform_display_info(LnvPlatform *platform, uint32_t index, LnvDisplayInfo *out_info);;
 LNV_API LnvResult lnv_platform_display_info_ex(LnvPlatform *platform, uint32_t index, LnvDisplayInfoEx *out_info);;
 LNV_API LnvSystemTheme lnv_platform_system_theme(LnvPlatform *platform);;
+LNV_API LnvResult lnv_platform_preferred_locales(LnvPlatform *platform, LnvStrBuf *out_nul_separated, uint32_t *out_count);;
+LNV_API LnvLocaleTextDirection lnv_platform_default_text_direction(LnvPlatform *platform);;
+LNV_API LnvLocaleTextDirection lnv_locale_text_direction(const char *bcp47);;
 LNV_API LnvResult lnv_platform_open_url(LnvPlatform *platform, const char *url);;
 LNV_API LnvResult lnv_platform_raw_input_caps(const LnvPlatform *platform, LnvPlatformRawInputCaps *out_caps);;
 LNV_API LnvResult lnv_platform_raw_input_enable(LnvPlatform *platform, const LnvRawInputDesc *desc);;

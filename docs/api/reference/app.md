@@ -88,6 +88,21 @@ typedef struct LnvAppCallbacks {
 Both callbacks run on the app thread (the context's owner thread), only from inside lnv_app_run or
 lnv_app_poll, including the system's live-resize loop that those calls pump.
 
+#### `LnvAppPrefsFlags`
+
+```c
+typedef uint32_t LnvAppPrefsFlags;
+```
+
+App-level automatic system preference flags (RFC-0026 §6.2).
+`FOLLOW_SYSTEM_RTL` is opt-in so existing apps and Goldens never flip unexpectedly.
+Bits 0x1..0x4 (high contrast / reduced motion / accent color) are defined with the system-prefs slice.
+@stability experimental
+
+```c
+#define LNV_APP_PREFS_FOLLOW_SYSTEM_RTL 0x8u
+```
+
 #### `LnvAppDesc`
 
 ```c
@@ -99,6 +114,7 @@ typedef struct LnvAppDesc {
     uint32_t frame_stats_capacity;      /* frames kept for lnv_app_frame_stats; 0 = 10000 */
     LnvTheme *theme;                    /* retained; NULL = follow system light/dark (built-in themes) */
     LnvBuiltinThemeOptions theme_options; /* accent and density for built-in themes */
+    LnvAppPrefsFlags prefs_flags;       /* tail extension (RFC-0026 §6.2, default 0; @stability experimental) */
 } LnvAppDesc;
 ```
 

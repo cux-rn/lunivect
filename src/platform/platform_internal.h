@@ -76,6 +76,8 @@ typedef struct LnvPlatformBackendIface {
                                    float *out_top, float *out_left, float *out_bottom, float *out_right);
     /* Optional addition (RFC-0027 erratum): query native display connection (kind + display only). */
     LnvResult (*native_display)(const LnvPlatform *p, LnvNativeSurface *out_surface);
+    /* Optional addition (RFC-0026 §6.1): preferred BCP-47 locale list (NUL-separated, <= 64 tags / 4 KiB). */
+    LnvResult (*preferred_locales)(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
