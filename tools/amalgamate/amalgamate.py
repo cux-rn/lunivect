@@ -88,6 +88,13 @@ EXTRA_BACKENDS = [
         "desc": "SDL3 desktop platform backend; compile when LNV_PLATFORM_HAS_SDL3 is defined",
     },
     {
+        "module": "platform",
+        "out": "backends/lunivect_platform_clipboard_cocoa.m",
+        "source": "src/platform/clipboard_cocoa.m",
+        "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
+        "desc": "macOS native Cocoa clipboard backend (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_sdl3.c on macOS",
+    },
+    {
         "module": "text",
         "out": "backends/lunivect_text_win.cpp",
         "source": "src/text/platform_win.cpp",
@@ -158,6 +165,7 @@ def cmake_sources(module, modules):
         items.append(("src/render2d/glyph.c", None))
     elif module == "platform":
         items.append(("src/platform/raw_input_win32.c", "defined(_WIN32)"))
+        items.append(("src/platform/clipboard_win32.c", "defined(_WIN32)"))
     elif module == "text":
         items.append(("src/text/platform_macos.c", "defined(__APPLE__)"))
         items.append(("src/text/platform_linux.c", "defined(__linux__) && !defined(__ANDROID__)"))
@@ -390,7 +398,8 @@ def generate(profile, out_root, commit):
         notes += "  - Image (Wuffs): add third_party/wuffs/release/c as a SYSTEM include directory.\n"
     if "platform" in modules:
         notes += ("  - Platform (SDL3, optional): define LNV_AMAL_SDL3, build third_party/SDL3 (static), compile\n"
-                  "    backends/lunivect_platform_sdl3.c, and link SDL3 (+ comctl32, dwmapi on Windows).\n"
+                  "    backends/lunivect_platform_sdl3.c (+ backends/lunivect_platform_clipboard_cocoa.m with -fno-objc-arc\n"
+                  "    and -framework AppKit -weak_framework UniformTypeIdentifiers on macOS), and link SDL3 (+ comctl32, dwmapi on Windows).\n"
                   "    Without LNV_AMAL_SDL3, the embedded host backend still compiles and runs.\n")
     if "text" in modules:
         notes += ("  - Text (FreeType, HarfBuzz, SheenBidi, libunibreak): build the unmerged libraries in third_party/\n"

@@ -220,6 +220,7 @@
 | T5-SEC-02 | 接入 OSV-Scanner 依赖漏洞扫描、`clang-tidy`、MSVC `/analyze`、`.clang-format` 与 `CONTRIBUTING.md` DCO（`17-gaps.md` #19/#26/#27） | T5-SEC-01, T5-PLAN-02 | not started |
 | T5-RFC-01 | `RFC-0023`：Phase 5 专业控件公共 API、元数据与 UIA 富文本补齐 | T5-PLAN-01 | done (CI)（PR #221、#255，定为 Accepted；含 `T5-RFC-01b` 跨规范复核 14 项修订与 §2.7.1 多视口定案，头部状态行随 `T5-UI-05` 首个提交更新） |
 | T5-RFC-02 | `RFC-0026`：桌面平台集成补齐（多窗口元数据/MIME 剪贴板/对外拖放/托盘/系统偏好/Locale）与运行时检查器 `Lunivect::Inspect` 公共 API | T5-PLAN-02 | done (CI)（PR #308，定为 Accepted；OQ-1=B 负责人裁定，OQ-2/3/4=A GPT/Codex 审定） |
+| T5-RFC-03 | `RFC-0028`：桌面工作台基础设施（命令源扩展、图标注册、声明式菜单模型/`MenuBar`/macOS 桥接、`ToolBar`/`StatusBar`、两段连按键位与 fuzz、`CommandPalette`、`LnvUndoStack`、三层原子设置存储与 fuzz、文档标签脏/固定/MRU）+ `RFC-0026` §7 补 4 个 macOS 菜单角色 | T5-RFC-02, T5-UI-06 | done (CI)（PR #321，2026-12-20 Claude 审定为 Accepted；OQ-1/2/3/4 均定案为 A，详见 `DECISIONS.md`） |
 | T5-PLAT-01 | 桌面平台集成补齐：多窗口元数据（位置/尺寸约束/图标/置顶/父子模态）、macOS 原生全局菜单栏（`NSMenu`）、多格式 MIME 剪贴板、对外拖放、可选托盘、高对比度/强调色/减少动画跟随与系统 Locale/RTL（`17-gaps.md` #5/#6/#7/#8/#12/#14/#16） | T5-RFC-02 | in progress (Neon, 2026-12-20；Part 1 多窗口元数据与混合 DPI 地基 PR #314、Part 2 跨窗 IME 协调与异倍 DPI 候选框 PR #316 已合入；Part 3a 通用 MIME 剪贴板 PR #319 待复审；未触碰外部 PR #312 的 Locale 方向切片；剩余图片 BMP 剪贴板与 `fuzz_clipboard_bmp`、对外拖放、托盘、系统偏好与 macOS `NSMenu`) |
 | T5-DEV-01 | 运行时 UI 检查器与调试叠加层 `Lunivect::Inspect`（`LNV_ENABLE_INSPECT` 关闭零链接，`17-gaps.md` #17） | T5-RFC-02 | not started |
 | T5-ADR-01 | `ADR-0021`：Binary Viewer 反汇编库依赖选型（Capstone 等） | T5-RFC-01 | done (CI)（PR #266，Accepted；Capstone 5.0.9） |

@@ -31,6 +31,30 @@ typedef struct LnvPlatform LnvPlatform;
 typedef struct LnvPlatformWindow LnvPlatformWindow;
 ```
 
+```c
+#define LNV_CLIPBOARD_MAX_MIME_TYPES   64u
+#define LNV_CLIPBOARD_MAX_MIME_LEN     128u
+#define LNV_CLIPBOARD_MAX_BYTES        (64u * 1024u * 1024u)
+#define LNV_CLIPBOARD_MAX_LIST_FORMATS 256u
+#define LNV_CLIPBOARD_MAX_LIST_BYTES   (32u * 1024u)
+```
+
+Multi-format MIME clipboard limits and item descriptor (RFC-0026 §3.1 / §3.3).
+@stability experimental
+
+#### `LnvClipboardItem`
+
+```c
+typedef struct LnvClipboardItem {
+    const char *mime_type;      /* ASCII MIME (parameters allowed, e.g. "text/plain;charset=utf-8") */
+    const uint8_t *data;        /* payload bytes; may be NULL when size == 0 */
+    size_t size;                /* per-item and total <= LNV_CLIPBOARD_MAX_BYTES */
+} LnvClipboardItem;
+```
+
+Single MIME format entry offered to `lnv_platform_clipboard_set_data` (RFC-0026 §3.3).
+@stability experimental
+
 #### `LnvPlatformBackend`
 
 ```c
@@ -60,6 +84,14 @@ typedef struct LnvPlatformHostServices {
      * full line height, and is updated by calling this again as the caret moves during composition.
      */
     LnvResult (*set_text_input)(void *user, uint32_t window_id, bool enabled, LnvRect caret);
+    /* Optional multi-format MIME clipboard hooks (RFC-0026 §3.3; checked via LNV_DESC_HAS; default NULL). */
+    LnvResult (*set_clipboard_data)(void *user, const LnvClipboardItem *items, uint32_t count);
+    /* Host allocates `*out_data` via `allocator` (must enforce `size <= max_bytes`, else LNV_ERR_LIMIT_EXCEEDED). */
+    LnvResult (*get_clipboard_data)(void *user, const char *mime_type, const LnvAllocator *allocator,
+                                    size_t max_bytes, uint8_t **out_data, size_t *out_size);
+    bool (*has_clipboard_format)(void *user, const char *mime_type);
+    LnvResult (*list_clipboard_formats)(void *user, LnvStrBuf *out_nul_separated, uint32_t *out_count);
+    LnvResult (*clear_clipboard)(void *user);
 } LnvPlatformHostServices;
 ```
 
@@ -776,6 +808,99 @@ LNV_API LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrB
 ```
 
 Append the clipboard's text to `out` (empty clipboard: nothing appended, LNV_OK).
+
+#### `lnv_platform_clipboard_set_data`
+
+```c
+LNV_API LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform,
+                                                  const LnvClipboardItem *items, uint32_t count);
+```
+
+Offer one or more MIME formats to the system clipboard (RFC-0026 §3.3).
+On Windows and macOS all items are written eagerly into the OS clipboard so contents persist
+after `lnv_platform_destroy` or process exit; on Linux (X11/Wayland) data is served via SDL3
+and post-exit persistence depends on the desktop's clipboard manager.
+Items with MIME `text/plain` (with or without `charset=utf-8`) must be valid UTF-8 with no
+embedded NUL bytes (`LNV_ERR_INVALID_DATA`); all other MIME types are treated as raw bytes.
+@thread platform-thread
+@ownership Borrows `platform` and `items`; all names and payloads are deep-copied before return.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, count == 0, invalid/duplicate MIME),
+        LNV_ERR_INVALID_DATA (`text/plain` contains NUL or invalid UTF-8, or malformed `image/bmp`),
+        LNV_ERR_LIMIT_EXCEEDED (> 64 formats or total > 64 MiB), LNV_ERR_OVERFLOW,
+        LNV_ERR_BUSY (OS clipboard locked by another process), LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO (on LNV_ERR_IO after acquiring
+        the OS clipboard, the clipboard may have been cleared to avoid leaving partial formats).
+@stability experimental
+
+#### `lnv_platform_clipboard_get_data`
+
+```c
+LNV_API LnvResult lnv_platform_clipboard_get_data(LnvPlatform *platform, const char *mime_type,
+                                                  uint8_t **out_data, size_t *out_size);
+```
+
+Atomically read clipboard bytes for `mime_type` into memory allocated by `platform`'s allocator (RFC-0026 §3.3).
+@thread platform-thread
+@ownership Borrows `platform` and `mime_type`. On LNV_OK, caller owns `*out_data` (NULL when
+           `*out_size == 0`) and MUST release it via `lnv_platform_clipboard_free(platform, *out_data)`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (format absent),
+        LNV_ERR_INVALID_DATA (corrupt OS payload), LNV_ERR_LIMIT_EXCEEDED (payload > 64 MiB),
+        LNV_ERR_BUSY (OS clipboard locked), LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+        On error sets `*out_data = NULL` and `*out_size = 0` (when non-NULL).
+@stability experimental
+
+#### `lnv_platform_clipboard_free`
+
+```c
+LNV_API void lnv_platform_clipboard_free(LnvPlatform *platform, void *ptr);
+```
+
+Release a buffer returned by `lnv_platform_clipboard_get_data`. Accepts NULL (RFC-0026 §3.3).
+@thread platform-thread
+@ownership Consumes `ptr` (must have been allocated by `platform`).
+@stability experimental
+
+#### `lnv_platform_clipboard_has_format`
+
+```c
+LNV_API bool lnv_platform_clipboard_has_format(LnvPlatform *platform, const char *mime_type);
+```
+
+Query whether `mime_type` is currently offered on the clipboard (RFC-0026 §3.3).
+@thread platform-thread
+@ownership Borrows `platform` and `mime_type`.
+@return true if present; false if absent, NULL, invalid MIME, wrong thread, or unsupported backend.
+@stability experimental
+
+#### `lnv_platform_clipboard_list_formats`
+
+```c
+LNV_API LnvResult lnv_platform_clipboard_list_formats(LnvPlatform *platform,
+                                                      LnvStrBuf *out_nul_separated,
+                                                      uint32_t *out_count);
+```
+
+Append deduplicated MIME names (NUL-separated, capped at 256 formats / 32 KiB) to `out_nul_separated` (RFC-0026 §3.3).
+@thread platform-thread
+@ownership Borrows `platform`; appends to `out_nul_separated` and writes optional `*out_count`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+        On error `out_nul_separated` is rolled back to its original length.
+@stability experimental
+
+#### `lnv_platform_clipboard_clear`
+
+```c
+LNV_API LnvResult lnv_platform_clipboard_clear(LnvPlatform *platform);
+```
+
+Clear all data from the clipboard and release any owned snapshot (RFC-0026 §3.3).
+@thread platform-thread
+@ownership Borrows `platform`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUSY, LNV_ERR_WRONG_THREAD,
+        LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+@stability experimental
 
 ### File dialogs
 

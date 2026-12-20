@@ -1,7 +1,7 @@
 # 交接：2026-12-20 Android 真机测试基线（`T7-ANDROID-01-baseline`）
 
 - 分支：`neon/T7-ANDROID-01-device-test-baseline`
-- 范围：`tools/android/adb_run.py`、`tools/android/test_adb_run.py`、`CMakeLists.txt`、`tests/`、`benchmarks/`、`docs/known-issues/KI-021.md`、`docs/known-issues/KI-185.md`、`docs/status/feature-matrix.md`
+- 范围：`tools/android/adb_run.py`、`tools/android/test_adb_run.py`、`CMakeLists.txt`、`tests/`、`benchmarks/`、`docs/known-issues/KI-021.md`、`docs/known-issues/KI-186.md`、`docs/status/feature-matrix.md`
 - 公共 API 变更：无
 
 ## 1. 改动内容
@@ -14,7 +14,7 @@
    - 将 `CMAKE_CROSSCOMPILING_EMULATOR` 提升至根 `CMakeLists.txt`（覆盖 `tests/`、`tests/amalgamation/` 与 `benchmarks/`，消除 Android 下 `bench.*` 的 `BAD_COMMAND`）；
    - Android 构建为 `tests/`、`tests/amalgamation/`、`benchmarks/` 统一注入硬件 Vulkan 与资源/字体环境变量，桌面预设零行为变化；`bench.render2d` 与 `bench.gallery_ui` 在 Android 上不传 `--software`；
    - `tests/media/`、`tests/layout/`、`tests/golden/golden_ui.c`、`tests/render3d/`、`tests/scene3d/`、`tests/ui/widgets/test_video_view.c`、`tests/apps/` 与 `benchmarks/ui/bench_gallery_ui.c` 均支持环境变量覆写资源/字体路径，Android 上允许选用硬件 Vulkan（不强制 `LNV_GPU_DEVICE_SOFTWARE`）。
-3. **根因修复 `golden.vulkan.g2d_scene_100`（`KI-185`，未放宽阈值）**：
+3. **根因修复 `golden.vulkan.g2d_scene_100`（`KI-186`，未放宽阈值）**：
    - 原因：`tests/golden/golden_game2d.c` 原将 16×16 最近邻瓦片以 24×24（3:2）缩放，像素中心 UV 恰好落在整数纹素边界 `1, 3, 5, 7, 9, 11, 13, 15` 上；Vulkan 规范 §16.8.1 允许不同 `subTexelPrecisionBits` 实现在边界产生 ±1 纹素取整差异，导致 Adreno 750 与 lavapipe 相差 755 像素；
    - 修复：引擎不加定向偏移 hack，将测试场景瓦片改为精确 2× 整数像素画缩放（`32.0f × 32.0f`），采样点严格落在 `n ± 0.25` 纹素中心，保留原 ±2/255、0.1% 阈值；同步更新 `d3d11/`、`d3d12/`、`vulkan/` 的 `g2d_scene_100.png` 并肉眼核对；
    - **`metal/g2d_scene_100.png` 说明**：本机无 macOS，未跨后端代用，待本 PR 的 macOS CI 产出 `golden-macos-clang-debug` 制品后逐字节核对替换。

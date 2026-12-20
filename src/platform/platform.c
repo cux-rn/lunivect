@@ -174,12 +174,25 @@ static void lnv_platform_window_free_now_(LnvPlatform *p, LnvPlatformWindow *win
 
 static void lnv_platform_reap_deferred_windows_(LnvPlatform *p)
 {
-    if (p == NULL || p->ime_cb_depth > 0u) return;
+    if (p == NULL || p->host_cb_depth > 0u) return;
     for (;;) {
         LnvPlatformWindow *w = p->windows;
         while (w != NULL && !w->deferred_destroy) w = w->next;
         if (w == NULL) break;
         lnv_platform_window_free_now_(p, w);
+    }
+}
+
+void lnv_platform_host_cb_enter_(LnvPlatform *p)
+{
+    if (p != NULL) p->host_cb_depth++;
+}
+
+void lnv_platform_host_cb_leave_(LnvPlatform *p)
+{
+    if (p != NULL && p->host_cb_depth > 0u) {
+        p->host_cb_depth--;
+        if (p->host_cb_depth == 0u) lnv_platform_reap_deferred_windows_(p);
     }
 }
 
@@ -194,18 +207,18 @@ static int64_t lnv_platform_now_ns_(const LnvPlatform *p)
 static LnvResult lnv_platform_be_set_text_input_(LnvPlatform *p, LnvPlatformWindow *w, bool enabled, LnvRect caret)
 {
     LnvResult r;
-    p->ime_cb_depth++;
+    p->host_cb_depth++;
     r = p->be->window_set_text_input(p, w, enabled, caret);
-    p->ime_cb_depth--;
+    p->host_cb_depth--;
     return r;
 }
 
 static LnvResult lnv_platform_be_update_text_input_area_(LnvPlatform *p, LnvPlatformWindow *w, LnvRect caret)
 {
     LnvResult r;
-    p->ime_cb_depth++;
+    p->host_cb_depth++;
     r = p->be->window_update_text_input_area(p, w, caret);
-    p->ime_cb_depth--;
+    p->host_cb_depth--;
     return r;
 }
 
@@ -497,9 +510,6 @@ void lnv_platform_wait_wake_(LnvPlatform *p, int64_t timeout_ns)
 
 LNV_STATIC_ASSERT(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 <= sizeof(LnvPlatformHostServices),
                   "RFC-0021: frozen 1.0 baseline must never exceed current sizeof");
-/* Pre-1.0 baseline check only: remove when appending 1.1+ fields; NEVER modify LNV_PLATFORM_HOST_SERVICES_SIZE_1_0. */
-LNV_STATIC_ASSERT(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 == sizeof(LnvPlatformHostServices),
-                  "RFC-0021 1.0 baseline: remove when appending 1.1+ fields; do not modify LNV_PLATFORM_HOST_SERVICES_SIZE_1_0");
 
 LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform)
 {
@@ -564,12 +574,28 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
         if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, set_text_input)) {
             p->host.set_text_input = d.host->set_text_input;
         }
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, set_clipboard_data)) {
+            p->host.set_clipboard_data = d.host->set_clipboard_data;
+        }
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, get_clipboard_data)) {
+            p->host.get_clipboard_data = d.host->get_clipboard_data;
+        }
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, has_clipboard_format)) {
+            p->host.has_clipboard_format = d.host->has_clipboard_format;
+        }
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, list_clipboard_formats)) {
+            p->host.list_clipboard_formats = d.host->list_clipboard_formats;
+        }
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, clear_clipboard)) {
+            p->host.clear_clipboard = d.host->clear_clipboard;
+        }
         p->has_host = true;
     }
     lnv_vec_init(&p->queue, a, sizeof(LnvQueuedEvent_), LNV_ALIGNOF(LnvQueuedEvent_));
     lnv_vec_init(&p->pool, a, 1, 1);
     lnv_vec_init(&p->delivered, a, 1, 1);
     lnv_vec_init(&p->delivered_ptrs, a, sizeof(const char *), LNV_ALIGNOF(const char *));
+    lnv_vec_init(&p->clip_allocs, a, sizeof(LnvClipAllocRec_), LNV_ALIGNOF(LnvClipAllocRec_));
     r = lnv_mutex_init(&p->wake_mutex);
     if (r == LNV_OK) {
         r = lnv_cond_init(&p->wake_cond);
@@ -591,6 +617,7 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
         lnv_vec_destroy(&p->pool);
         lnv_vec_destroy(&p->delivered);
         lnv_vec_destroy(&p->delivered_ptrs);
+        lnv_vec_destroy(&p->clip_allocs);
         lnv_free(a, p, sizeof(LnvPlatform), LNV_ALIGNOF(LnvPlatform));
         return r;
     }
@@ -605,9 +632,9 @@ void lnv_platform_destroy(LnvPlatform *platform)
     const LnvAllocator *a;
     if (platform == NULL) return;
     if (lnv_platform_enter_(platform, "lnv_platform_destroy") != LNV_OK) return;
-    if (platform->ime_cb_depth > 0u) {
+    if (platform->host_cb_depth > 0u) {
         (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
-                                 "lnv_platform_destroy: called re-entrantly from host text-input callback");
+                                 "lnv_platform_destroy: called re-entrantly from host callback");
         return;
     }
     lnv_platform_reap_deferred_windows_(platform);
@@ -620,12 +647,18 @@ void lnv_platform_destroy(LnvPlatform *platform)
         lnv_platform_window_destroy(platform->windows);
     }
     platform->be->destroy(platform);
+    if (platform->clip_allocs.count > 0u) {
+        LNV_LOG_ERRORF(ctx, "platform",
+                       "leak: %zu clipboard buffer(s) were not freed via lnv_platform_clipboard_free before platform destroy",
+                       platform->clip_allocs.count);
+    }
     lnv_cond_destroy(&platform->wake_cond);
     lnv_mutex_destroy(&platform->wake_mutex);
     lnv_vec_destroy(&platform->queue);
     lnv_vec_destroy(&platform->pool);
     lnv_vec_destroy(&platform->delivered);
     lnv_vec_destroy(&platform->delivered_ptrs);
+    lnv_vec_destroy(&platform->clip_allocs);
     lnv_free(a, platform, sizeof(LnvPlatform), LNV_ALIGNOF(LnvPlatform));
     lnv_context_object_destroyed(ctx);
 }
@@ -669,9 +702,9 @@ bool lnv_platform_poll_event(LnvPlatform *platform, LnvEvent *out)
     LNV_VERIFY_ARG_RET(platform != NULL && out != NULL, false);
     memset(out, 0, sizeof(*out));
     if (lnv_platform_enter_(platform, "lnv_platform_poll_event") != LNV_OK) return false;
-    if (platform->ime_cb_depth > 0u) {
+    if (platform->host_cb_depth > 0u) {
         (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
-                                 "lnv_platform_poll_event: called re-entrantly from host text-input callback");
+                                 "lnv_platform_poll_event: called re-entrantly from host callback");
         return false;
     }
     if (lnv_platform_pop_(platform, out)) return true;
@@ -687,9 +720,9 @@ bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent
     LNV_VERIFY_ARG_RET(platform != NULL && out != NULL, false);
     memset(out, 0, sizeof(*out));
     if (lnv_platform_enter_(platform, "lnv_platform_wait_event") != LNV_OK) return false;
-    if (platform->ime_cb_depth > 0u) {
+    if (platform->host_cb_depth > 0u) {
         (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
-                                 "lnv_platform_wait_event: called re-entrantly from host text-input callback");
+                                 "lnv_platform_wait_event: called re-entrantly from host callback");
         return false;
     }
     if (lnv_platform_pop_(platform, out)) return true;
@@ -880,8 +913,8 @@ void lnv_platform_window_destroy(LnvPlatformWindow *window)
     if (lnv_platform_enter_(p, "lnv_platform_window_destroy") != LNV_OK) return;
     if (window->deferred_destroy) return;
     wid = window->id;
-    if (p->ime_cb_depth > 0u) {
-        /* Defer actual unlink/free until the active host IME callback unwinds (KI-182). */
+    if (p->host_cb_depth > 0u) {
+        /* Defer actual unlink/free until the active host callback unwinds (KI-182 / KI-404). */
         window->deferred_destroy = true;
         if (window->text_input_active) {
             window->text_input_active = false;
@@ -1061,9 +1094,9 @@ LnvResult lnv_platform_window_set_text_input(LnvPlatformWindow *window, bool ena
     p = window->platform;
     r = lnv_platform_enter_(p, fn);
     if (r != LNV_OK) return r;
-    if (p->ime_cb_depth > 0u) {
+    if (p->host_cb_depth > 0u) {
         return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
-                                  "%s: called re-entrantly from host text-input callback", fn);
+                                  "%s: called re-entrantly from host callback", fn);
     }
     r = lnv_platform_check_window_live_(window, fn);
     if (r != LNV_OK) return r;
@@ -1543,6 +1576,360 @@ LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrBuf *out)
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn, platform->be->name);
     }
     return platform->be->clipboard_get_text(platform, out);
+}
+
+static bool lnv_mime_is_tchar_(unsigned char c)
+{
+    if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;
+    switch (c) {
+    case '!': case '#': case '$': case '%': case '&': case '\'': case '*':
+    case '+': case '-': case '.': case '^': case '_': case '`': case '|': case '~':
+        return true;
+    default:
+        return false;
+    }
+}
+
+static char lnv_mime_ascii_lower_(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : (char)c;
+}
+
+bool lnv_platform_mime_canonicalize_(const char *mime, char out[LNV_CLIPBOARD_MAX_MIME_LEN + 1u], size_t *out_len)
+{
+    size_t len = 0u, i = 0u, w = 0u, start;
+    if (mime == NULL || out == NULL) return false;
+    while (len <= LNV_CLIPBOARD_MAX_MIME_LEN && mime[len] != '\0') ++len;
+    if (len == 0u || len > LNV_CLIPBOARD_MAX_MIME_LEN) return false;
+
+    /* <type> */
+    start = i;
+    while (i < len && lnv_mime_is_tchar_((unsigned char)mime[i])) {
+        out[w++] = lnv_mime_ascii_lower_((unsigned char)mime[i++]);
+    }
+    if (i == start || i >= len || mime[i] != '/') return false;
+    out[w++] = '/';
+    ++i;
+
+    /* <subtype> */
+    start = i;
+    while (i < len && lnv_mime_is_tchar_((unsigned char)mime[i])) {
+        out[w++] = lnv_mime_ascii_lower_((unsigned char)mime[i++]);
+    }
+    if (i == start) return false;
+
+    /* Zero or more ";[ ]<key>=<value>" parameters (RFC-0026 §3.1) */
+    while (i < len) {
+        if (mime[i] != ';') return false;
+        out[w++] = ';';
+        ++i;
+        if (i < len && mime[i] == ' ') ++i; /* optional single space 0x20 stripped in canonical form */
+
+        /* <key>: non-empty tchar, lowercased */
+        start = i;
+        while (i < len && lnv_mime_is_tchar_((unsigned char)mime[i])) {
+            out[w++] = lnv_mime_ascii_lower_((unsigned char)mime[i++]);
+        }
+        if (i == start || i >= len || mime[i] != '=') return false;
+        out[w++] = '=';
+        ++i;
+
+        /* <value>: non-empty visible ASCII 0x21..0x7E excluding ';', case preserved */
+        start = i;
+        while (i < len) {
+            unsigned char c = (unsigned char)mime[i];
+            if (c == ';') break;
+            if (c < 0x21u || c > 0x7Eu) return false;
+            out[w++] = (char)c;
+            ++i;
+        }
+        if (i == start) return false;
+    }
+
+    out[w] = '\0';
+    if (out_len != NULL) *out_len = w;
+    return true;
+}
+
+static bool lnv_mime_ascii_ieq_(const char *s, size_t len, const char *lower_lit)
+{
+    size_t i;
+    for (i = 0u; lower_lit[i] != '\0'; ++i) {
+        if (i >= len) return false;
+        if (lnv_mime_ascii_lower_((unsigned char)s[i]) != lower_lit[i]) return false;
+    }
+    return i == len;
+}
+
+/* True for canonical `text/plain` or `text/plain;...` without a non-UTF-8 charset parameter
+ * (RFC-0026 §3.1 / §3.3 erratum, KI-404). */
+bool lnv_platform_mime_is_plain_utf8_(const char *canon)
+{
+    const char *p;
+    bool has_charset = false;
+    bool charset_utf8 = false;
+    if (canon == NULL) return false;
+    if (strcmp(canon, "text/plain") == 0) return true;
+    if (strncmp(canon, "text/plain;", 11u) != 0) return false;
+    p = canon + 11u;
+    while (*p != '\0') {
+        const char *k_start = p;
+        const char *eq = strchr(k_start, '=');
+        const char *v_start;
+        const char *semi;
+        size_t k_len, v_len;
+        if (eq == NULL) return false;
+        k_len = (size_t)(eq - k_start);
+        v_start = eq + 1;
+        semi = strchr(v_start, ';');
+        v_len = (semi != NULL) ? (size_t)(semi - v_start) : strlen(v_start);
+        if (k_len == 7u && memcmp(k_start, "charset", 7u) == 0) {
+            has_charset = true;
+            charset_utf8 = lnv_mime_ascii_ieq_(v_start, v_len, "utf-8");
+            if (!charset_utf8) return false;
+        }
+        p = (semi != NULL) ? (semi + 1) : (v_start + v_len);
+    }
+    return !has_charset || charset_utf8;
+}
+
+void *lnv_platform_clip_alloc_(LnvPlatform *p, size_t size, size_t align)
+{
+    void *mem;
+    LnvClipAllocRec_ rec;
+    if (p == NULL || size == 0u) return NULL;
+    mem = lnv_alloc(p->allocator, size, align);
+    if (mem == NULL) return NULL;
+    rec.ptr = mem;
+    rec.size = size;
+    rec.align = align;
+    if (lnv_vec_push(&p->clip_allocs, &rec) != LNV_OK) {
+        lnv_free(p->allocator, mem, size, align);
+        return NULL;
+    }
+    return mem;
+}
+
+LnvResult lnv_platform_clip_track_(LnvPlatform *p, void *ptr, size_t size, size_t align)
+{
+    LnvClipAllocRec_ rec;
+    if (p == NULL || ptr == NULL || size == 0u) return LNV_ERR_INVALID_ARGUMENT;
+    rec.ptr = ptr;
+    rec.size = size;
+    rec.align = align;
+    return lnv_vec_push(&p->clip_allocs, &rec);
+}
+
+void lnv_platform_clip_list_init_(LnvClipListBuilder_ *b, LnvStrBuf *out)
+{
+    b->out = out;
+    b->orig_len = out->len;
+    b->appended_bytes = 0u;
+    b->count = 0u;
+}
+
+LnvResult lnv_platform_clip_list_add_(LnvClipListBuilder_ *b, const char *mime)
+{
+    char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+    size_t canon_len = 0u, need = 0u, next_bytes = 0u, pos;
+    LnvResult r;
+    if (b->count >= LNV_CLIPBOARD_MAX_LIST_FORMATS) return LNV_OK;
+    if (!lnv_platform_mime_canonicalize_(mime, canon, &canon_len)) return LNV_OK;
+    if (lnv_add_overflow_size(canon_len, 1u, &need) ||
+        lnv_add_overflow_size(b->appended_bytes, need, &next_bytes) ||
+        next_bytes > (size_t)LNV_CLIPBOARD_MAX_LIST_BYTES) {
+        return LNV_OK;
+    }
+    /* Canonical deduplication against entries already appended during this call. */
+    pos = b->orig_len;
+    while (pos < b->out->len) {
+        const char *existing = b->out->data + pos;
+        size_t avail = b->out->len - pos;
+        size_t elen = 0u;
+        while (elen < avail && existing[elen] != '\0') ++elen;
+        if (elen == canon_len && memcmp(existing, canon, canon_len) == 0) return LNV_OK;
+        pos += elen + (elen < avail ? 1u : 0u);
+    }
+    r = lnv_strbuf_append(b->out, lnv_str_make(canon, need));
+    if (r != LNV_OK) {
+        b->out->len = b->orig_len;
+        if (b->out->data != NULL) b->out->data[b->orig_len] = '\0';
+        return r;
+    }
+    b->appended_bytes = next_bytes;
+    b->count += 1u;
+    return LNV_OK;
+}
+
+LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform, const LnvClipboardItem *items, uint32_t count)
+{
+    static const char fn[] = "lnv_platform_clipboard_set_data";
+    uint32_t i, j;
+    size_t total_bytes = 0u;
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL && items != NULL && count != 0u);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (count > LNV_CLIPBOARD_MAX_MIME_TYPES) {
+        return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED, "%s: %u formats exceeds limit %u", fn,
+                                  (unsigned)count, (unsigned)LNV_CLIPBOARD_MAX_MIME_TYPES);
+    }
+    /* Pass 1: validate pointers, MIME syntax, and canonical uniqueness. */
+    for (i = 0u; i < count; ++i) {
+        char ci[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+        size_t li = 0u;
+        if (items[i].mime_type == NULL) {
+            return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: items[%u].mime_type is NULL", fn,
+                                      (unsigned)i);
+        }
+        if (items[i].size > 0u && items[i].data == NULL) {
+            return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: items[%u].data is NULL with size %zu", fn, (unsigned)i, items[i].size);
+        }
+        if (!lnv_platform_mime_canonicalize_(items[i].mime_type, ci, &li)) {
+            return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: items[%u] has invalid MIME type", fn,
+                                      (unsigned)i);
+        }
+        for (j = 0u; j < i; ++j) {
+            char cj[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+            size_t lj = 0u;
+            (void)lnv_platform_mime_canonicalize_(items[j].mime_type, cj, &lj);
+            if (li == lj && memcmp(ci, cj, li) == 0) {
+                return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                          "%s: duplicate MIME type '%s' at indices %u and %u", fn, ci, (unsigned)j,
+                                          (unsigned)i);
+            }
+        }
+    }
+    /* Pass 2: validate aggregate overflow first, then per-item and aggregate byte limits. */
+    for (i = 0u; i < count; ++i) {
+        size_t next_total = 0u;
+        if (lnv_add_overflow_size(total_bytes, items[i].size, &next_total)) {
+            return lnv_platform_fail_(platform, LNV_ERR_OVERFLOW, "%s: aggregate clipboard size overflow", fn);
+        }
+        total_bytes = next_total;
+    }
+    if (total_bytes > (size_t)LNV_CLIPBOARD_MAX_BYTES) {
+        return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
+                                  "%s: clipboard payload exceeds %u bytes", fn, (unsigned)LNV_CLIPBOARD_MAX_BYTES);
+    }
+    /* Pass 3: text/plain (with or without charset=utf-8) must be valid NUL-free UTF-8 before
+     * touching any backend (RFC-0026 §3.1 / §3.3 erratum, KI-404). Other MIME types allow raw bytes. */
+    for (i = 0u; i < count; ++i) {
+        char ci[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+        if (items[i].size == 0u) continue;
+        (void)lnv_platform_mime_canonicalize_(items[i].mime_type, ci, NULL);
+        if (lnv_platform_mime_is_plain_utf8_(ci)) {
+            if (memchr(items[i].data, '\0', items[i].size) != NULL ||
+                !lnv_utf8_validate((const char *)items[i].data, items[i].size, NULL)) {
+                return lnv_platform_fail_(platform, LNV_ERR_INVALID_DATA,
+                                          "%s: items[%u] ('%s') contains NUL or invalid UTF-8",
+                                          fn, (unsigned)i, ci);
+            }
+        }
+    }
+    if (platform->be->clipboard_set_data == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,
+                                  platform->be->name);
+    }
+    return platform->be->clipboard_set_data(platform, items, count);
+}
+
+LnvResult lnv_platform_clipboard_get_data(LnvPlatform *platform, const char *mime_type,
+                                          uint8_t **out_data, size_t *out_size)
+{
+    static const char fn[] = "lnv_platform_clipboard_get_data";
+    char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+    LnvResult r;
+    if (out_data != NULL) *out_data = NULL;
+    if (out_size != NULL) *out_size = 0u;
+    LNV_VERIFY_ARG(platform != NULL && mime_type != NULL && out_data != NULL && out_size != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (!lnv_platform_mime_canonicalize_(mime_type, canon, NULL)) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: invalid MIME type", fn);
+    }
+    if (platform->be->clipboard_get_data == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,
+                                  platform->be->name);
+    }
+    r = platform->be->clipboard_get_data(platform, mime_type, out_data, out_size);
+    if (r != LNV_OK) {
+        *out_data = NULL;
+        *out_size = 0u;
+    }
+    return r;
+}
+
+void lnv_platform_clipboard_free(LnvPlatform *platform, void *ptr)
+{
+    size_t i;
+    LnvClipAllocRec_ *recs;
+    if (platform == NULL || ptr == NULL) return;
+    if (lnv_platform_enter_(platform, "lnv_platform_clipboard_free") != LNV_OK) return;
+    recs = (LnvClipAllocRec_ *)platform->clip_allocs.data;
+    for (i = platform->clip_allocs.count; i > 0u; --i) {
+        size_t idx = i - 1u;
+        if (recs[idx].ptr == ptr) {
+            LnvClipAllocRec_ rec = recs[idx];
+            size_t last = platform->clip_allocs.count - 1u;
+            if (idx != last) recs[idx] = recs[last];
+            platform->clip_allocs.count = last;
+            lnv_free(platform->allocator, rec.ptr, rec.size, rec.align);
+            return;
+        }
+    }
+    LNV_LOG_ERRORF(platform->ctx, "platform",
+                   "lnv_platform_clipboard_free: pointer %p is not an active clipboard allocation of this platform",
+                   ptr);
+}
+
+bool lnv_platform_clipboard_has_format(LnvPlatform *platform, const char *mime_type)
+{
+    char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+    if (platform == NULL || mime_type == NULL) return false;
+    if (lnv_platform_enter_(platform, "lnv_platform_clipboard_has_format") != LNV_OK) return false;
+    if (!lnv_platform_mime_canonicalize_(mime_type, canon, NULL)) return false;
+    if (platform->be->clipboard_has_format == NULL) return false;
+    return platform->be->clipboard_has_format(platform, mime_type);
+}
+
+LnvResult lnv_platform_clipboard_list_formats(LnvPlatform *platform, LnvStrBuf *out_nul_separated, uint32_t *out_count)
+{
+    static const char fn[] = "lnv_platform_clipboard_list_formats";
+    size_t orig_len;
+    uint32_t count = 0u;
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL && out_nul_separated != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (platform->be->clipboard_list_formats == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,
+                                  platform->be->name);
+    }
+    orig_len = out_nul_separated->len;
+    r = platform->be->clipboard_list_formats(platform, out_nul_separated, &count);
+    if (r != LNV_OK) {
+        out_nul_separated->len = orig_len;
+        if (out_nul_separated->data != NULL) out_nul_separated->data[orig_len] = '\0';
+        return r;
+    }
+    if (out_count != NULL) *out_count = count;
+    return LNV_OK;
+}
+
+LnvResult lnv_platform_clipboard_clear(LnvPlatform *platform)
+{
+    static const char fn[] = "lnv_platform_clipboard_clear";
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (platform->be->clipboard_clear == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,
+                                  platform->be->name);
+    }
+    return platform->be->clipboard_clear(platform);
 }
 
 LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const LnvFileDialogDesc *desc)

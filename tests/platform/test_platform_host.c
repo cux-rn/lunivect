@@ -852,18 +852,42 @@ static void test_rfc0021_services_versioning(void)
 
     /* 3. Exact LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 heap buffer bordering ASan redzone works cleanly */
     {
-        LnvPlatformHostServices *h = (LnvPlatformHostServices *)malloc(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0);
-        LNV_REQUIRE(h != NULL);
-        *h = lnv_platform_host_services_init();
-        h->size = LNV_PLATFORM_HOST_SERVICES_SIZE_1_0;
+        LnvPlatformHostServices init = lnv_platform_host_services_init();
+        void *h_buf = malloc(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0);
+        LnvPlatformCapsEx capex = lnv_platform_caps_ex_default();
+        LnvClipboardItem item;
+        uint8_t *got = NULL;
+        size_t got_sz = 0u;
+        LnvStrBuf fmt_sb;
+        uint32_t fmt_cnt = 99u;
+        LNV_REQUIRE(h_buf != NULL);
+        init.size = LNV_PLATFORM_HOST_SERVICES_SIZE_1_0;
+        memcpy(h_buf, &init, LNV_PLATFORM_HOST_SERVICES_SIZE_1_0);
         pd = lnv_platform_desc_default();
         pd.backend = LNV_PLATFORM_BACKEND_HOST;
-        pd.host = h;
+        pd.host = (const LnvPlatformHostServices *)h_buf;
         LNV_CHECK_EQ_INT(lnv_platform_create(ctx, &pd, &p), LNV_OK);
         LNV_REQUIRE(p != NULL);
+        /* Legacy 1.0 host services must leave 1.1+ MIME clipboard hooks NULL without OOB reads. */
+        LNV_CHECK_OK(lnv_platform_caps_ex(p, &capex));
+        LNV_CHECK(!capex.clipboard_mime);
+        item.mime_type = "text/plain";
+        item.data = (const uint8_t *)"hi";
+        item.size = 2u;
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, &item, 1u), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, "text/plain", &got, &got_sz), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(got == NULL && got_sz == 0u);
+        LNV_CHECK(!lnv_platform_clipboard_has_format(p, "text/plain"));
+        lnv_strbuf_init(&fmt_sb, NULL);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_list_formats(p, &fmt_sb, &fmt_cnt), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_U64(fmt_cnt, 99u);
+        LNV_CHECK_EQ_U64(fmt_sb.len, 0u);
+        lnv_strbuf_destroy(&fmt_sb);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_clear(p), LNV_ERR_UNSUPPORTED);
+        lnv_platform_clipboard_free(p, NULL);
         lnv_platform_destroy(p);
         p = NULL;
-        free(h);
+        free(h_buf);
     }
 
     /* 4. Forward larger size & grown 1.1+ layout check */
@@ -2097,6 +2121,884 @@ static void test_host_ime_backend_failure_propagation_and_retry(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* ---- RFC-0026 §3 General MIME Clipboard (host backend, syntax, limits, lifecycle) ------------ */
+
+typedef struct MimeClipEntry_ {
+    char mime[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+    uint8_t *data;
+    size_t size;
+} MimeClipEntry_;
+
+typedef struct MimeHostMock_ {
+    MimeClipEntry_ entries[LNV_CLIPBOARD_MAX_MIME_TYPES];
+    uint32_t count;
+    uint32_t set_calls;
+    uint32_t get_calls;
+    uint32_t clear_calls;
+    LnvResult force_get_err;
+    bool leak_temp_on_get;
+    bool use_realloc_on_get;
+    int buggy_get_mode; /* 0=normal, 1=size>max, 2=zero_nonnull, 3=size>alloc, 4=foreign_ptr, 5=null_nonzero */
+    int list_mode;      /* 0=normal, 1=dups_and_invalid, 2=over_256, 3=over_32kib, 4=force_io_err */
+} MimeHostMock_;
+
+static void mime_mock_clear_entries_(MimeHostMock_ *m)
+{
+    uint32_t i;
+    for (i = 0u; i < m->count; ++i) {
+        free(m->entries[i].data);
+        m->entries[i].data = NULL;
+        m->entries[i].size = 0u;
+    }
+    m->count = 0u;
+}
+
+static LnvResult mime_mock_set_(void *user, const LnvClipboardItem *items, uint32_t count)
+{
+    MimeHostMock_ *m = (MimeHostMock_ *)user;
+    uint32_t i;
+    m->set_calls += 1u;
+    mime_mock_clear_entries_(m);
+    for (i = 0u; i < count && i < LNV_CLIPBOARD_MAX_MIME_TYPES; ++i) {
+        size_t mlen = strlen(items[i].mime_type);
+        if (mlen > LNV_CLIPBOARD_MAX_MIME_LEN) mlen = LNV_CLIPBOARD_MAX_MIME_LEN;
+        memcpy(m->entries[i].mime, items[i].mime_type, mlen);
+        m->entries[i].mime[mlen] = '\0';
+        m->entries[i].size = items[i].size;
+        if (items[i].size > 0u) {
+            m->entries[i].data = (uint8_t *)malloc(items[i].size);
+            if (m->entries[i].data == NULL) {
+                mime_mock_clear_entries_(m);
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
+            memcpy(m->entries[i].data, items[i].data, items[i].size);
+        } else {
+            m->entries[i].data = NULL;
+        }
+        m->count += 1u;
+    }
+    return LNV_OK;
+}
+
+static LnvResult mime_mock_get_(void *user, const char *mime_type, const LnvAllocator *allocator,
+                                size_t max_bytes, uint8_t **out_data, size_t *out_size)
+{
+    static uint8_t foreign_buf[8] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u};
+    MimeHostMock_ *m = (MimeHostMock_ *)user;
+    uint32_t i;
+    m->get_calls += 1u;
+    if (m->leak_temp_on_get) {
+        (void)lnv_alloc(allocator, 64u, 8u);
+    }
+    if (m->force_get_err != LNV_OK) {
+        return m->force_get_err;
+    }
+    if (m->buggy_get_mode == 1) {
+        uint8_t *b = (uint8_t *)lnv_alloc(allocator, 16u, 1u);
+        *out_data = b;
+        *out_size = max_bytes + 1u;
+        return LNV_OK;
+    }
+    if (m->buggy_get_mode == 2) {
+        uint8_t *b = (uint8_t *)lnv_alloc(allocator, 8u, 1u);
+        *out_data = b;
+        *out_size = 0u;
+        return LNV_OK;
+    }
+    if (m->buggy_get_mode == 3) {
+        uint8_t *b = (uint8_t *)lnv_alloc(allocator, 8u, 1u);
+        *out_data = b;
+        *out_size = 16u;
+        return LNV_OK;
+    }
+    if (m->buggy_get_mode == 4) {
+        *out_data = foreign_buf;
+        *out_size = sizeof(foreign_buf);
+        return LNV_OK;
+    }
+    if (m->buggy_get_mode == 5) {
+        *out_data = NULL;
+        *out_size = 4u;
+        return LNV_OK;
+    }
+    for (i = 0u; i < m->count; ++i) {
+        if (strcmp(m->entries[i].mime, mime_type) == 0) {
+            if (m->entries[i].size > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
+            if (m->entries[i].size == 0u) {
+                *out_data = NULL;
+                *out_size = 0u;
+                return LNV_OK;
+            }
+            if (m->use_realloc_on_get && m->entries[i].size >= 4u) {
+                uint8_t *b = (uint8_t *)lnv_alloc(allocator, 2u, 1u);
+                if (b == NULL) return LNV_ERR_OUT_OF_MEMORY;
+                b = (uint8_t *)lnv_realloc(allocator, b, 2u, m->entries[i].size, 1u);
+                if (b == NULL) return LNV_ERR_OUT_OF_MEMORY;
+                memcpy(b, m->entries[i].data, m->entries[i].size);
+                *out_data = b;
+                *out_size = m->entries[i].size;
+                return LNV_OK;
+            } else {
+                uint8_t *b = (uint8_t *)lnv_alloc(allocator, m->entries[i].size, 1u);
+                if (b == NULL) return LNV_ERR_OUT_OF_MEMORY;
+                memcpy(b, m->entries[i].data, m->entries[i].size);
+                *out_data = b;
+                *out_size = m->entries[i].size;
+                return LNV_OK;
+            }
+        }
+    }
+    return LNV_ERR_NOT_FOUND;
+}
+
+static bool mime_mock_has_(void *user, const char *mime_type)
+{
+    MimeHostMock_ *m = (MimeHostMock_ *)user;
+    uint32_t i;
+    for (i = 0u; i < m->count; ++i) {
+        if (strcmp(m->entries[i].mime, mime_type) == 0) return true;
+    }
+    return false;
+}
+
+static LnvResult mime_mock_list_(void *user, LnvStrBuf *out, uint32_t *out_count)
+{
+    MimeHostMock_ *m = (MimeHostMock_ *)user;
+    uint32_t i;
+    if (m->list_mode == 4) return LNV_ERR_IO;
+    if (m->list_mode == 1) {
+        static const char *const raw[] = {
+            "TEXT/PLAIN; CHARSET=utf-8",
+            "text/plain;charset=utf-8",
+            "invalid-no-slash",
+            "text/plain\r\n",
+            "application/x-lunivect-nodes",
+            "APPLICATION/X-LUNIVECT-NODES"
+        };
+        for (i = 0u; i < (uint32_t)(sizeof(raw) / sizeof(raw[0])); ++i) {
+            LnvResult r = lnv_strbuf_append(out, lnv_str_make(raw[i], strlen(raw[i]) + 1u));
+            if (r != LNV_OK) return r;
+        }
+        *out_count = (uint32_t)(sizeof(raw) / sizeof(raw[0]));
+        return LNV_OK;
+    }
+    if (m->list_mode == 2) {
+        for (i = 0u; i < 300u; ++i) {
+            char buf[48];
+            int n = snprintf(buf, sizeof(buf), "application/x-fmt-%u", (unsigned)i);
+            LnvResult r = lnv_strbuf_append(out, lnv_str_make(buf, (size_t)n + 1u));
+            if (r != LNV_OK) return r;
+        }
+        *out_count = 300u;
+        return LNV_OK;
+    }
+    if (m->list_mode == 3) {
+        /* 256 distinct 128-byte valid MIME types (256 * 129 = 33024 > 32768 = 32 KiB). */
+        for (i = 0u; i < 256u; ++i) {
+            char buf[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+            int pfx = snprintf(buf, sizeof(buf), "application/x-%03u-", (unsigned)i);
+            memset(buf + pfx, 'a', (size_t)LNV_CLIPBOARD_MAX_MIME_LEN - (size_t)pfx);
+            buf[LNV_CLIPBOARD_MAX_MIME_LEN] = '\0';
+            {
+                LnvResult r = lnv_strbuf_append(out, lnv_str_make(buf, (size_t)LNV_CLIPBOARD_MAX_MIME_LEN + 1u));
+                if (r != LNV_OK) return r;
+            }
+        }
+        *out_count = 256u;
+        return LNV_OK;
+    }
+    for (i = 0u; i < m->count; ++i) {
+        LnvResult r = lnv_strbuf_append(out, lnv_str_make(m->entries[i].mime, strlen(m->entries[i].mime) + 1u));
+        if (r != LNV_OK) return r;
+    }
+    *out_count = m->count;
+    return LNV_OK;
+}
+
+static LnvResult mime_mock_clear_(void *user)
+{
+    MimeHostMock_ *m = (MimeHostMock_ *)user;
+    m->clear_calls += 1u;
+    mime_mock_clear_entries_(m);
+    return LNV_OK;
+}
+
+typedef struct FailAllAlloc_ {
+    bool fail;
+} FailAllAlloc_;
+
+static void *fail_all_alloc_(void *u, size_t sz, size_t al)
+{
+    FailAllAlloc_ *f = (FailAllAlloc_ *)u;
+    if (f->fail) return NULL;
+    return lnv_alloc(lnv_default_allocator(), sz, al);
+}
+
+static void *fail_all_realloc_(void *u, void *p, size_t osz, size_t nsz, size_t al)
+{
+    FailAllAlloc_ *f = (FailAllAlloc_ *)u;
+    if (f->fail) return NULL;
+    return lnv_realloc(lnv_default_allocator(), p, osz, nsz, al);
+}
+
+static void fail_all_free_(void *u, void *p, size_t sz, size_t al)
+{
+    LNV_UNUSED(u);
+    lnv_free(lnv_default_allocator(), p, sz, al);
+}
+
+typedef struct ClipWrongThreadArgs_ {
+    LnvPlatform *p;
+    LnvResult r_set, r_get, r_list, r_clear;
+    bool r_has;
+} ClipWrongThreadArgs_;
+
+static void clip_wrong_thread_fn_(void *arg)
+{
+    ClipWrongThreadArgs_ *a = (ClipWrongThreadArgs_ *)arg;
+    LnvClipboardItem item;
+    uint8_t *data = (uint8_t *)(uintptr_t)0x1u;
+    size_t sz = 99u;
+    LnvStrBuf sb;
+    uint32_t cnt = 7u;
+    item.mime_type = "text/plain";
+    item.data = (const uint8_t *)"x";
+    item.size = 1u;
+    a->r_set = lnv_platform_clipboard_set_data(a->p, &item, 1u);
+    a->r_get = lnv_platform_clipboard_get_data(a->p, "text/plain", &data, &sz);
+    LNV_CHECK(data == NULL && sz == 0u);
+    a->r_has = lnv_platform_clipboard_has_format(a->p, "text/plain");
+    lnv_strbuf_init(&sb, NULL);
+    a->r_list = lnv_platform_clipboard_list_formats(a->p, &sb, &cnt);
+    LNV_CHECK_EQ_U64(cnt, 7u);
+    lnv_strbuf_destroy(&sb);
+    a->r_clear = lnv_platform_clipboard_clear(a->p);
+    lnv_platform_clipboard_free(a->p, NULL);
+}
+
+static void test_host_clipboard_mime_syntax_limits_and_lifecycle(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs = lnv_platform_host_services_init();
+    LnvPlatformCapsEx capex = lnv_platform_caps_ex_default();
+    MimeHostMock_ mock;
+    uint8_t *got = NULL;
+    size_t got_sz = 0u;
+
+    memset(&mock, 0, sizeof(mock));
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    /* Partial host (only set_clipboard_data) -> caps_ex.clipboard_mime is false. */
+    hs.user = &mock;
+    hs.set_clipboard_data = mime_mock_set_;
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &capex));
+    LNV_CHECK(!capex.clipboard_mime);
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, "text/plain", &got, &got_sz), LNV_ERR_UNSUPPORTED);
+    lnv_platform_destroy(p);
+    p = NULL;
+
+    /* Full MIME host services */
+    hs.get_clipboard_data = mime_mock_get_;
+    hs.has_clipboard_format = mime_mock_has_;
+    hs.list_clipboard_formats = mime_mock_list_;
+    hs.clear_clipboard = mime_mock_clear_;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    capex = lnv_platform_caps_ex_default();
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &capex));
+    LNV_CHECK(capex.clipboard_mime);
+
+    /* 1. Multi-format roundtrip: binary with NULs, parameterized MIME, 0-byte payload. */
+    {
+        static const uint8_t bin_payload[5] = {0x00u, 0xFFu, 0x01u, 0x00u, 0x7Fu};
+        static const char utf8_payload[] = "hello-mime";
+        LnvClipboardItem items[3];
+        items[0].mime_type = "application/x-lunivect-nodes";
+        items[0].data = bin_payload;
+        items[0].size = sizeof(bin_payload);
+        items[1].mime_type = "text/plain; charset=UTF-8";
+        items[1].data = (const uint8_t *)utf8_payload;
+        items[1].size = sizeof(utf8_payload) - 1u;
+        items[2].mime_type = "application/x-empty";
+        items[2].data = NULL;
+        items[2].size = 0u;
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, items, 3u));
+        LNV_CHECK(lnv_platform_clipboard_has_format(p, "application/x-lunivect-nodes"));
+        LNV_CHECK(lnv_platform_clipboard_has_format(p, "text/plain; charset=UTF-8"));
+        LNV_CHECK(lnv_platform_clipboard_has_format(p, "application/x-empty"));
+        LNV_CHECK(!lnv_platform_clipboard_has_format(p, "image/png"));
+
+        LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "application/x-lunivect-nodes", &got, &got_sz));
+        LNV_REQUIRE(got != NULL && got_sz == sizeof(bin_payload));
+        LNV_CHECK(memcmp(got, bin_payload, sizeof(bin_payload)) == 0);
+        lnv_platform_clipboard_free(p, got);
+        got = NULL;
+
+        /* Realloc path through host wrapper allocator */
+        mock.use_realloc_on_get = true;
+        LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "text/plain; charset=UTF-8", &got, &got_sz));
+        LNV_REQUIRE(got != NULL && got_sz == sizeof(utf8_payload) - 1u);
+        LNV_CHECK(memcmp(got, utf8_payload, got_sz) == 0);
+        lnv_platform_clipboard_free(p, got);
+        got = NULL;
+        mock.use_realloc_on_get = false;
+
+        /* 0-byte payload returns NULL + 0 */
+        got = (uint8_t *)(uintptr_t)0x1u;
+        got_sz = 123u;
+        LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "application/x-empty", &got, &got_sz));
+        LNV_CHECK(got == NULL && got_sz == 0u);
+    }
+
+    /* 2. Strict MIME syntax validation & exact 128B boundary (host must never be called on bad MIME). */
+    {
+        static const char *const bad_mimes[] = {
+            "", "text", "/plain", "text/", "a/b/c", "text/plain;",
+            "text/plain;  charset=utf-8", "text/plain ;charset=utf-8",
+            "text/plain;charset =utf-8", "text/plain;charset= utf-8",
+            "text/plain;charset=utf-8 ", "text/plain;=utf-8", "text/plain;charset=",
+            "text/plain\r\n", "text/plain\t", "text/plain;charset=\xC3\xA9"
+        };
+        char max128[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+        char over129[LNV_CLIPBOARD_MAX_MIME_LEN + 2u];
+        uint32_t calls_before = mock.set_calls;
+        size_t i;
+        for (i = 0u; i < sizeof(bad_mimes) / sizeof(bad_mimes[0]); ++i) {
+            LnvClipboardItem bad = {bad_mimes[i], NULL, 0u};
+            LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, &bad, 1u), LNV_ERR_INVALID_ARGUMENT);
+            LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, bad_mimes[i], &got, &got_sz), LNV_ERR_INVALID_ARGUMENT);
+            LNV_CHECK(!lnv_platform_clipboard_has_format(p, bad_mimes[i]));
+        }
+        memset(over129, 'a', sizeof(over129) - 1u);
+        memcpy(over129, "text/", 5u);
+        over129[LNV_CLIPBOARD_MAX_MIME_LEN + 1u] = '\0';
+        {
+            LnvClipboardItem bad = {over129, NULL, 0u};
+            LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, &bad, 1u), LNV_ERR_INVALID_ARGUMENT);
+        }
+        LNV_CHECK_EQ_U64(mock.set_calls, calls_before);
+
+        memset(max128, 'a', LNV_CLIPBOARD_MAX_MIME_LEN);
+        memcpy(max128, "text/", 5u);
+        max128[LNV_CLIPBOARD_MAX_MIME_LEN] = '\0';
+        {
+            LnvClipboardItem ok128 = {max128, NULL, 0u};
+            LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &ok128, 1u));
+        }
+    }
+
+    /* 3. Canonical duplicate rejection vs value-case preservation, limits, and overflow. */
+    {
+        uint32_t calls_before = mock.set_calls;
+        LnvClipboardItem dups[2] = {
+            {"TEXT/PLAIN; CHARSET=utf-8", NULL, 0u},
+            {"text/plain;charset=utf-8", NULL, 0u}
+        };
+        LnvClipboardItem val_case[2] = {
+            {"text/plain;charset=utf-8", NULL, 0u},
+            {"text/plain;charset=UTF-8", NULL, 0u}
+        };
+        LnvClipboardItem too_many[LNV_CLIPBOARD_MAX_MIME_TYPES + 1u];
+        uint8_t dummy = 1u;
+        LnvClipboardItem over_item = {"application/octet-stream", &dummy, (size_t)LNV_CLIPBOARD_MAX_BYTES + 1u};
+        LnvClipboardItem over_sum[2] = {
+            {"application/x-a", &dummy, (size_t)40u * 1024u * 1024u},
+            {"application/x-b", &dummy, (size_t)25u * 1024u * 1024u}
+        };
+        LnvClipboardItem overflow_sum[2] = {
+            {"application/x-a", &dummy, SIZE_MAX},
+            {"application/x-b", &dummy, 1u}
+        };
+        LnvClipboardItem null_data = {"application/x-a", NULL, 4u};
+        memset(too_many, 0, sizeof(too_many));
+
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, dups, 2u), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, NULL, 1u), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, dups, 0u), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, &null_data, 1u), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, too_many, LNV_CLIPBOARD_MAX_MIME_TYPES + 1u),
+                         LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, &over_item, 1u), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, over_sum, 2u), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, overflow_sum, 2u), LNV_ERR_OVERFLOW);
+        LNV_CHECK_EQ_U64(mock.set_calls, calls_before);
+
+        /* Different parameter value case is distinct per RFC-0026 §3.1. */
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, val_case, 2u));
+    }
+
+    /* 4. list_formats: canonical dedup, invalid skip, 256-format cap, 32 KiB cap, and OOM/error rollback. */
+    {
+        LnvStrBuf sb;
+        uint32_t cnt = 0u;
+        lnv_strbuf_init(&sb, &tr.iface);
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&sb, "KEEP:"));
+
+        mock.list_mode = 1;
+        LNV_CHECK_OK(lnv_platform_clipboard_list_formats(p, &sb, &cnt));
+        LNV_CHECK_EQ_U64(cnt, 2u);
+        LNV_CHECK(memcmp(sb.data, "KEEP:", 5u) == 0);
+        LNV_CHECK(strcmp(sb.data + 5u, "text/plain;charset=utf-8") == 0);
+        LNV_CHECK(strcmp(sb.data + 5u + strlen("text/plain;charset=utf-8") + 1u, "application/x-lunivect-nodes") == 0);
+
+        /* Error rollback preserves existing prefix */
+        {
+            size_t before_len = sb.len;
+            uint32_t keep_cnt = 77u;
+            mock.list_mode = 4;
+            LNV_CHECK_EQ_INT(lnv_platform_clipboard_list_formats(p, &sb, &keep_cnt), LNV_ERR_IO);
+            LNV_CHECK_EQ_U64(sb.len, before_len);
+            LNV_CHECK_EQ_U64(keep_cnt, 77u);
+        }
+
+        /* 256-format cap */
+        lnv_strbuf_clear(&sb);
+        mock.list_mode = 2;
+        LNV_CHECK_OK(lnv_platform_clipboard_list_formats(p, &sb, &cnt));
+        LNV_CHECK_EQ_U64(cnt, LNV_CLIPBOARD_MAX_LIST_FORMATS);
+
+        /* 32 KiB byte cap */
+        lnv_strbuf_clear(&sb);
+        mock.list_mode = 3;
+        LNV_CHECK_OK(lnv_platform_clipboard_list_formats(p, &sb, &cnt));
+        LNV_CHECK(cnt > 0u && cnt < 256u);
+        LNV_CHECK(sb.len <= (size_t)LNV_CLIPBOARD_MAX_LIST_BYTES);
+        lnv_strbuf_destroy(&sb);
+
+        /* OOM rollback on output LnvStrBuf */
+        {
+            FailAllAlloc_ fa = {false};
+            LnvAllocator falloc = lnv_allocator_init();
+            LnvStrBuf osb;
+            size_t orig;
+            falloc.alloc = fail_all_alloc_;
+            falloc.realloc = fail_all_realloc_;
+            falloc.free = fail_all_free_;
+            falloc.user = &fa;
+            lnv_strbuf_init(&osb, &falloc);
+            LNV_CHECK_OK(lnv_strbuf_append_cstr(&osb, "PRE"));
+            orig = osb.len;
+            fa.fail = true;
+            mock.list_mode = 2;
+            LNV_CHECK_EQ_INT(lnv_platform_clipboard_list_formats(p, &osb, &cnt), LNV_ERR_OUT_OF_MEMORY);
+            LNV_CHECK_EQ_U64(osb.len, orig);
+            LNV_CHECK(strcmp(lnv_strbuf_cstr(&osb), "PRE") == 0);
+            fa.fail = false;
+            lnv_strbuf_destroy(&osb);
+        }
+        mock.list_mode = 0;
+    }
+
+    /* 5. Verifiable host error propagation + buggy host leak/bounds hardening. */
+    {
+        mock.leak_temp_on_get = true;
+        mock.force_get_err = LNV_ERR_IO;
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, "text/plain", &got, &got_sz), LNV_ERR_IO);
+        LNV_CHECK(got == NULL && got_sz == 0u);
+        mock.force_get_err = LNV_ERR_LIMIT_EXCEEDED;
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, "text/plain", &got, &got_sz), LNV_ERR_LIMIT_EXCEEDED);
+        mock.force_get_err = LNV_ERR_OUT_OF_MEMORY;
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, "text/plain", &got, &got_sz), LNV_ERR_OUT_OF_MEMORY);
+        mock.force_get_err = LNV_OK;
+
+        mock.buggy_get_mode = 1; /* size > max_bytes */
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, "text/plain", &got, &got_sz), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(got == NULL && got_sz == 0u);
+
+        mock.buggy_get_mode = 2; /* 0-byte with non-NULL buffer -> normalized to NULL, 0 leaks */
+        LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "text/plain", &got, &got_sz));
+        LNV_CHECK(got == NULL && got_sz == 0u);
+
+        mock.buggy_get_mode = 3; /* size > allocated block */
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, "text/plain", &got, &got_sz), LNV_ERR_IO);
+        LNV_CHECK(got == NULL && got_sz == 0u);
+
+        mock.buggy_get_mode = 4; /* foreign pointer */
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, "text/plain", &got, &got_sz), LNV_ERR_IO);
+        LNV_CHECK(got == NULL && got_sz == 0u);
+
+        mock.buggy_get_mode = 5; /* NULL pointer with non-zero size */
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, "text/plain", &got, &got_sz), LNV_ERR_IO);
+        LNV_CHECK(got == NULL && got_sz == 0u);
+
+        mock.buggy_get_mode = 0;
+        mock.leak_temp_on_get = false;
+    }
+
+    /* 6. Clear & wrong-thread checks. */
+    LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+    LNV_CHECK(mock.clear_calls == 1u && mock.count == 0u);
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, "text/plain", &got, &got_sz), LNV_ERR_NOT_FOUND);
+    {
+        ClipWrongThreadArgs_ wt;
+        LnvThread *th = NULL;
+        memset(&wt, 0, sizeof(wt));
+        wt.p = p;
+        LNV_REQUIRE(lnv_thread_create(NULL, clip_wrong_thread_fn_, &wt, "clip_wt", &th) == LNV_OK);
+        lnv_thread_join(th);
+        LNV_CHECK_EQ_INT(wt.r_set, LNV_ERR_WRONG_THREAD);
+        LNV_CHECK_EQ_INT(wt.r_get, LNV_ERR_WRONG_THREAD);
+        LNV_CHECK(!wt.r_has);
+        LNV_CHECK_EQ_INT(wt.r_list, LNV_ERR_WRONG_THREAD);
+        LNV_CHECK_EQ_INT(wt.r_clear, LNV_ERR_WRONG_THREAD);
+    }
+
+    mime_mock_clear_entries_(&mock);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats sf;
+        lnv_tracking_allocator_stats(&tr, &sf);
+        LNV_CHECK_EQ_U64(sf.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+/* ==== KI-404: text/plain UTF-8/NUL validation & host callback re-entrancy protection ========== */
+
+typedef struct ClipReentHost_ {
+    LnvPlatform *p;
+    LnvContext *ctx;
+    int mode; /* 0 = normal, 1 = destroy platform, 2 = nested calls + destroy, 3 = alloc+destroy+fail */
+    int nested_depth;
+    bool saw_destroy_precond;
+    bool nested_ok;
+} ClipReentHost_;
+
+static bool reent_try_destroy_(ClipReentHost_ *h)
+{
+    const char *err;
+    lnv_context_clear_error(h->ctx);
+    lnv_platform_destroy(h->p);
+    err = lnv_context_last_error(h->ctx);
+    return err != NULL && strstr(err, "lnv_platform_destroy") != NULL;
+}
+
+static LnvResult reent_set_text_(void *user, const char *utf8)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    LNV_UNUSED(utf8);
+    if (h->mode == 1) h->saw_destroy_precond = reent_try_destroy_(h);
+    return LNV_OK;
+}
+
+static LnvResult reent_get_text_(void *user, LnvStrBuf *out)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    if (h->mode == 1) h->saw_destroy_precond = reent_try_destroy_(h);
+    return lnv_strbuf_append_cstr(out, "ok");
+}
+
+static LnvResult reent_set_cursor_(void *user, uint32_t win_id, LnvSystemCursor cursor)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    LNV_UNUSED(win_id);
+    LNV_UNUSED(cursor);
+    if (h->mode == 1) h->saw_destroy_precond = reent_try_destroy_(h);
+    return LNV_OK;
+}
+
+static LnvResult reent_set_data_(void *user, const LnvClipboardItem *items, uint32_t count)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    LNV_UNUSED(items);
+    LNV_UNUSED(count);
+    if (h->mode == 1) {
+        h->saw_destroy_precond = reent_try_destroy_(h);
+    } else if (h->mode == 2 && h->nested_depth == 0) {
+        h->nested_depth++;
+        {
+            bool has = lnv_platform_clipboard_has_format(h->p, "application/x-nested");
+            LnvResult cr = lnv_platform_clipboard_clear(h->p);
+            h->saw_destroy_precond = reent_try_destroy_(h);
+            h->nested_ok = (has && cr == LNV_OK);
+        }
+        h->nested_depth--;
+    }
+    return LNV_OK;
+}
+
+static LnvResult reent_get_data_(void *user, const char *mime_type, const LnvAllocator *alloc,
+                                 size_t max_bytes, uint8_t **out_data, size_t *out_size)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    uint8_t *buf;
+    LNV_UNUSED(mime_type);
+    LNV_UNUSED(max_bytes);
+    if (h->mode == 1) {
+        h->saw_destroy_precond = reent_try_destroy_(h);
+    } else if (h->mode == 2 && h->nested_depth == 0) {
+        uint8_t *inner = NULL;
+        size_t inner_sz = 0u;
+        h->nested_depth++;
+        {
+            LnvResult nr = lnv_platform_clipboard_get_data(h->p, "application/x-inner", &inner, &inner_sz);
+            h->saw_destroy_precond = reent_try_destroy_(h);
+            h->nested_ok = (nr == LNV_OK && inner != NULL && inner_sz == 3u && memcmp(inner, "abc", 3u) == 0);
+            lnv_platform_clipboard_free(h->p, inner);
+        }
+        h->nested_depth--;
+    } else if (h->mode == 3) {
+        /* Allocate multiple temp buffers via wrapped allocator, attempt destroy, then fail. */
+        void *tmp1 = lnv_alloc(alloc, 128u, 1u);
+        void *tmp2 = lnv_alloc(alloc, 256u, 8u);
+        LNV_UNUSED(tmp1);
+        LNV_UNUSED(tmp2);
+        h->saw_destroy_precond = reent_try_destroy_(h);
+        return LNV_ERR_IO;
+    }
+    buf = (uint8_t *)lnv_alloc(alloc, 3u, 1u);
+    if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memcpy(buf, "abc", 3u);
+    *out_data = buf;
+    *out_size = 3u;
+    return LNV_OK;
+}
+
+static bool reent_has_fmt_(void *user, const char *mime_type)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    LNV_UNUSED(mime_type);
+    if (h->mode == 1) h->saw_destroy_precond = reent_try_destroy_(h);
+    return true;
+}
+
+static LnvResult reent_list_fmts_(void *user, LnvStrBuf *out, uint32_t *out_count)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    if (h->mode == 1) {
+        h->saw_destroy_precond = reent_try_destroy_(h);
+    } else if (h->mode == 2 && h->nested_depth == 0) {
+        uint8_t *inner = NULL;
+        size_t inner_sz = 0u;
+        h->nested_depth++;
+        {
+            LnvResult nr = lnv_platform_clipboard_get_data(h->p, "application/x-inner", &inner, &inner_sz);
+            h->saw_destroy_precond = reent_try_destroy_(h);
+            h->nested_ok = (nr == LNV_OK && inner != NULL && inner_sz == 3u);
+            lnv_platform_clipboard_free(h->p, inner);
+        }
+        h->nested_depth--;
+    } else if (h->mode == 3) {
+        (void)lnv_strbuf_append_cstr(out, "application/x-temp");
+        h->saw_destroy_precond = reent_try_destroy_(h);
+        return LNV_ERR_IO;
+    }
+    (void)lnv_strbuf_append(out, lnv_str_make("application/x-reent\0", 20u));
+    if (out_count != NULL) *out_count = 1u;
+    return LNV_OK;
+}
+
+static LnvResult reent_clear_(void *user)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    if (h->mode == 1) h->saw_destroy_precond = reent_try_destroy_(h);
+    return LNV_OK;
+}
+
+static void test_host_clipboard_text_validation_and_reentrancy(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs = lnv_platform_host_services_init();
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc wd;
+    ClipReentHost_ rh;
+    LnvStrBuf sb;
+    uint8_t *got = NULL;
+    size_t got_sz = 0u;
+    uint32_t fcnt = 0u;
+
+    memset(&rh, 0, sizeof(rh));
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    hs.user = &rh;
+    hs.set_clipboard_text = reent_set_text_;
+    hs.get_clipboard_text = reent_get_text_;
+    hs.set_cursor = reent_set_cursor_;
+    hs.set_clipboard_data = reent_set_data_;
+    hs.get_clipboard_data = reent_get_data_;
+    hs.has_clipboard_format = reent_has_fmt_;
+    hs.list_clipboard_formats = reent_list_fmts_;
+    hs.clear_clipboard = reent_clear_;
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    rh.p = p;
+    rh.ctx = ctx;
+
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.title = "Reent";
+    wd.width = 200;
+    wd.height = 150;
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)(uintptr_t)0xC001;
+    wd.host_scale = 1.0f;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+
+    /* 1. text/plain (with or without charset=utf-8) rejects embedded NUL or invalid UTF-8
+     *    in platform.c BEFORE dispatching to any backend (RFC-0026 §3.1 / §3.3 erratum). */
+    {
+        static const uint8_t with_nul[5] = {'a', 'b', 0x00u, 'c', 'd'};
+        static const uint8_t bad_utf8[2] = {0xFFu, 0xFEu};
+        static const uint8_t overlong_utf8[2] = {0xC0u, 0xAFu};
+        static const uint8_t raw_bin[4] = {0x00u, 0xFFu, 0xFEu, 0x00u};
+        LnvClipboardItem it;
+
+        rh.mode = 1; /* if backend were called, saw_destroy_precond would flip true */
+        rh.saw_destroy_precond = false;
+
+        it.mime_type = "text/plain";
+        it.data = with_nul;
+        it.size = sizeof(with_nul);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, &it, 1u), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(!rh.saw_destroy_precond);
+
+        it.mime_type = "text/plain;charset=utf-8";
+        it.data = with_nul;
+        it.size = sizeof(with_nul);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, &it, 1u), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(!rh.saw_destroy_precond);
+
+        it.mime_type = "TEXT/PLAIN; CHARSET=UTF-8";
+        it.data = bad_utf8;
+        it.size = sizeof(bad_utf8);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, &it, 1u), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(!rh.saw_destroy_precond);
+
+        it.mime_type = "text/plain; format=flowed";
+        it.data = overlong_utf8;
+        it.size = sizeof(overlong_utf8);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, &it, 1u), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(!rh.saw_destroy_precond);
+
+        /* 0-byte text/plain is valid empty UTF-8; non-UTF-8 MIME types allow arbitrary NUL/bytes. */
+        rh.mode = 0;
+        it.mime_type = "text/plain;charset=utf-8";
+        it.data = NULL;
+        it.size = 0u;
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &it, 1u));
+
+        it.mime_type = "application/octet-stream";
+        it.data = raw_bin;
+        it.size = sizeof(raw_bin);
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &it, 1u));
+
+        it.mime_type = "text/plain;charset=iso-8859-1";
+        it.data = raw_bin;
+        it.size = sizeof(raw_bin);
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &it, 1u));
+    }
+
+    /* 2. Calling lnv_platform_destroy inside EVERY host clipboard / cursor callback is blocked
+     *    with LNV_ERR_PRECONDITION and leaves the platform intact (no UAF under ASan/LSan). */
+    lnv_strbuf_init(&sb, &tr.iface);
+    rh.mode = 1;
+
+    rh.saw_destroy_precond = false;
+    LNV_CHECK_OK(lnv_platform_clipboard_set_text(p, "hello"));
+    LNV_CHECK(rh.saw_destroy_precond);
+
+    rh.saw_destroy_precond = false;
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_platform_clipboard_get_text(p, &sb));
+    LNV_CHECK(rh.saw_destroy_precond && strcmp(lnv_strbuf_cstr(&sb), "ok") == 0);
+
+    rh.saw_destroy_precond = false;
+    LNV_CHECK_OK(lnv_platform_window_set_cursor(w, LNV_CURSOR_POINTER));
+    LNV_CHECK(rh.saw_destroy_precond);
+
+    {
+        static const uint8_t ok_txt[] = "hi";
+        LnvClipboardItem it = {"text/plain", ok_txt, 2u};
+        rh.saw_destroy_precond = false;
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &it, 1u));
+        LNV_CHECK(rh.saw_destroy_precond);
+    }
+
+    rh.saw_destroy_precond = false;
+    LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "application/x-reent", &got, &got_sz));
+    LNV_CHECK(rh.saw_destroy_precond && got != NULL && got_sz == 3u);
+    lnv_platform_clipboard_free(p, got);
+    got = NULL;
+
+    rh.saw_destroy_precond = false;
+    LNV_CHECK(lnv_platform_clipboard_has_format(p, "application/x-reent"));
+    LNV_CHECK(rh.saw_destroy_precond);
+
+    rh.saw_destroy_precond = false;
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_platform_clipboard_list_formats(p, &sb, &fcnt));
+    LNV_CHECK(rh.saw_destroy_precond && fcnt == 1u);
+
+    rh.saw_destroy_precond = false;
+    LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+    LNV_CHECK(rh.saw_destroy_precond);
+
+    /* 3. Nested clipboard calls inside callbacks + destroy attempt at depth >= 1. */
+    rh.mode = 2;
+    {
+        static const uint8_t ok_txt[] = "nest";
+        LnvClipboardItem it = {"text/plain", ok_txt, 4u};
+        rh.saw_destroy_precond = false;
+        rh.nested_ok = false;
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &it, 1u));
+        LNV_CHECK(rh.saw_destroy_precond && rh.nested_ok);
+    }
+
+    rh.saw_destroy_precond = false;
+    rh.nested_ok = false;
+    LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "application/x-outer", &got, &got_sz));
+    LNV_CHECK(rh.saw_destroy_precond && rh.nested_ok && got != NULL && got_sz == 3u);
+    lnv_platform_clipboard_free(p, got);
+    got = NULL;
+
+    rh.saw_destroy_precond = false;
+    rh.nested_ok = false;
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_platform_clipboard_list_formats(p, &sb, &fcnt));
+    LNV_CHECK(rh.saw_destroy_precond && rh.nested_ok && fcnt == 1u);
+
+    /* 4. Host callback allocates via wrapped allocator, attempts destroy, then returns error ->
+     *    all temporary buffers cleaned up with zero leaks under tracking allocator + ASan/LSan. */
+    rh.mode = 3;
+    rh.saw_destroy_precond = false;
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, "application/x-fail", &got, &got_sz), LNV_ERR_IO);
+    LNV_CHECK(rh.saw_destroy_precond && got == NULL && got_sz == 0u);
+
+    rh.saw_destroy_precond = false;
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&sb, "KEEP"));
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_list_formats(p, &sb, &fcnt), LNV_ERR_IO);
+    LNV_CHECK(rh.saw_destroy_precond && strcmp(lnv_strbuf_cstr(&sb), "KEEP") == 0);
+
+    lnv_strbuf_destroy(&sb);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats sf;
+        lnv_tracking_allocator_stats(&tr, &sf);
+        LNV_CHECK_EQ_U64(sf.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -2115,5 +3017,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.cross_window_ime_coordination", test_host_cross_window_ime_coordination},
     {"platform.host.ime_callback_reentrancy_and_destroy_safety", test_host_ime_callback_reentrancy_and_destroy_safety},
     {"platform.host.ime_backend_failure_propagation_and_retry", test_host_ime_backend_failure_propagation_and_retry},
+    {"platform.host.clipboard_mime_syntax_limits_and_lifecycle", test_host_clipboard_mime_syntax_limits_and_lifecycle},
+    {"platform.host.clipboard_text_validation_and_reentrancy", test_host_clipboard_text_validation_and_reentrancy},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

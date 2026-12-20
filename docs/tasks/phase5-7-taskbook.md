@@ -58,8 +58,9 @@
 | 6 | `T6-ADR-02` | `ADR-0022` | 3D 模型导入依赖选型（`cgltf` 与 OBJ） | 评估 `cgltf`（MIT，见 `04-modules.md` 与 `14-dependencies.md`）作为 glTF 2.0 解析器，回答 `14-dependencies.md` 全部列；明确导入器归属可选扩展 `Lunivect::Ext::GltfImport`（不强耦合进 `Render3D` 核心）；规定 OBJ 轻量解析器范围；制定节点数、顶点数、纹理尺寸、外部 URI 路径穿越拒载等安全硬上限与 `fuzz_gltf`/`fuzz_obj` 目标方案 | — | S | `not started` |
 | 7 | `T6-RFC-02` | `RFC-0024` | Render3D、Scene3D 与 Viewport3D 公共 API | 定义 `Lunivect::Render3D`（网格、材质/PBR 金属度-粗糙度、相机、光源、IBL、CSM 阴影、骨骼蒙皮/变形目标、HDR 色调映射与后处理、3D 实例化/粒子、3D 自定义着色器）、`Lunivect::Scene3D`（句柄池节点树、层次变换、Animation 驱动骨骼/属性、glTF/OBJ 实例化）、`Lunivect::Ext::Viewport3D`（离屏 HDR 合成与 `direct` 模式、轨道/第一人称/平移缩放相机控制器）的公共 API、线程/生命周期模型与错误返回 | `T6-RFC-01`、`T6-ADR-02` | M | `not started` |
 | 8 | `T7-RFC-01` | `RFC-0025` | 移动端平台层（Android / iOS）、手势与非 Windows 无障碍 API | 定义 Android（`GameActivity`、`GameTextInput` IME、多点触控与高级手势、安全区 insets、软键盘高度与输入类型提示、屏幕方向与触觉反馈、生命周期事件 `WILL_ENTER_BACKGROUND`/`SURFACE_DESTROYED`/`LOW_MEMORY`、`platform_android.h`、`AFontMatcher`/NDK ICU4C 断行、TalkBack 桥接）与 iOS（`UIKit` 宿主、`CAMetalLayer`、触控/手势、IME/软键盘、安全区、生命周期、`AVAudioSession`、`platform_ios.h`、`PrivacyInfo.xcprivacy`、VoiceOver 桥接）以及 macOS `NSAccessibility` 桥接契约、移动端弹出层覆盖模式与默认舒适密度策略 | — | M | `not started` |
-| 9 | `T5-RFC-02` | `RFC-0026` | 桌面平台集成补齐与运行时检查器公共 API（`17-gaps.md` 归口） | 定义 `T5-PLAT-01` 与 `T5-DEV-01` 所需公共 API：① 多窗口管理元数据（位置读写、最小/最大尺寸、窗口图标、置顶、父子/模态所有权）；② 多格式剪贴板（通用 MIME 字节读写与图片便捷封装）；③ 对外 OS 级拖放（文本/文件与跨原生窗口载荷）；④ 可选系统托盘（封装 SDL3 `SDL_CreateTray`）；⑤ 系统偏好自动跟随（高对比度、强调色、减少动画）与系统 Locale/默认文字方向查询；⑥ 运行时 UI 检查器 / Debug Overlay（`Lunivect::Inspect`，可编译期裁剪零链接） | `T5-PLAN-02` | S | `not started` |
-| 10 | `TR-ADR-01` | `ADR-0023` | 1.0 最终稳定范围扩展与应用打包工具定案 | ① 修订 `specs/1.0-stable-scope.md`，逐模块定案 Phase 5–7 新模块（及原 Phase 4 `experimental` 模块中拟转正项）的 1.0 `@stability` 分级；② 定案应用打包工具 `tools/pack/`（或 `lunivect pack`）五平台打包输出形态与自动合规律（`THIRD_PARTY_NOTICES.txt` + LGPL 静态链接拦截）；③ 定案 Lunivect 自身发布制品使用 GitHub Artifact Attestations | Phase 5–7 核心设计定型 | S | `not started` |
+| 9 | `T5-RFC-02` | `RFC-0026` | 桌面平台集成补齐与运行时检查器公共 API（`17-gaps.md` 归口） | 定义 `T5-PLAT-01` 与 `T5-DEV-01` 所需公共 API：① 多窗口管理元数据（位置读写、最小/最大尺寸、窗口图标、置顶、父子/模态所有权）；② 多格式剪贴板（通用 MIME 字节读写与图片便捷封装）；③ 对外 OS 级拖放（文本/文件与跨原生窗口载荷）；④ 可选系统托盘（封装 SDL3 `SDL_CreateTray`）；⑤ 系统偏好自动跟随（高对比度、强调色、减少动画）与系统 Locale/默认文字方向查询；⑥ 运行时 UI 检查器 / Debug Overlay（`Lunivect::Inspect`，可编译期裁剪零链接） | `T5-PLAN-02` | S | `done (CI)`（PR #308，Accepted；2026-12-20 §7 勘误补 4 角色） |
+| 10 | `T5-RFC-03` | `RFC-0028` | 桌面工作台基础设施公共 API（对标 IDA / Qt 6） | 定义 1.0 桌面工作台 8 项横切设施的完整 C API、所有权/线程/错误码/上限/测试计划与分 PR 实现拆分：① `LnvCommandDesc` 尾扩展（含 `shortcut_second`、图标/勾选/单选组/分类）、枚举/监听与 `lnv_ui_icon_register`；② 声明式 `LnvMenuModel`、窗口内 `MenuBar` 与 macOS `LnvApp` 自动转 `NSMenu`；③ `ToolBar`（溢出/模式）与 `StatusBar`（分区/进度/按分区播报）；④ 每命令多键位、两段连按、AltGr/IME 抑制与 `fuzz_keymap_json`；⑤ 模糊匹配 + 引用计数取消令牌 `CommandPalette`；⑥ 文档级 `LnvUndoStack` 及与输入控件自带撤销的关系；⑦ 三层版本化原子写盘设置存储 `LnvSettings`（高版本只读/坏文件保留/多开合并/符号链接保留 + `fuzz_settings_json`）；⑧ `TabView`/`DockSpace` 脏标记、固定与 MRU `Ctrl+Tab`（不含动态插件与脚本语言，留 1.1） | `T5-RFC-02`、`T5-UI-06` | M | `done (CI)`（PR #321，Accepted） |
+| 11 | `TR-ADR-01` | `ADR-0023` | 1.0 最终稳定范围扩展与应用打包工具定案 | ① 修订 `specs/1.0-stable-scope.md`，逐模块定案 Phase 5–7 新模块（及原 Phase 4 `experimental` 模块中拟转正项）的 1.0 `@stability` 分级；② 定案应用打包工具 `tools/pack/`（或 `lunivect pack`）五平台打包输出形态与自动合规律（`THIRD_PARTY_NOTICES.txt` + LGPL 静态链接拦截）；③ 定案 Lunivect 自身发布制品使用 GitHub Artifact Attestations | Phase 5–7 核心设计定型 | S | `not started` |
 
 ---
 
@@ -179,6 +180,16 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **测试要求**：`check_repo.py` 全绿。
 - **需负责人亲自做的部分**：无（OQ-1=B 负责人拍板，OQ-2/3/4=A 由 GPT/Codex 审定）。
 - **尺寸**：S · **状态**：`done (CI)`（PR #308，`RFC-0026` Accepted）
+
+#### T5-RFC-03 桌面工作台基础设施公共 API（`RFC-0028`）
+- **范围**：`docs/rfc/0028-desktop-workbench-infrastructure.md`、`docs/rfc/0026-desktop-integration-and-inspect.md`（§7 4 角色勘误）、`DECISIONS.md`、`TASKS.md`、`docs/tasks/phase5-7-taskbook.md`
+- **依赖**：`T5-RFC-02`、`T5-UI-06`
+- **动工前必须通过的 RFC/ADR**：无（本任务产出 `RFC-0028` Draft 并落地 Claude 定案的 `RFC-0026` §7 勘误）
+- **交付**：详见 §2 第 10 项与 `docs/rfc/0028-desktop-workbench-infrastructure.md`（覆盖命令源扩展、`LnvMenuModel`/`MenuBar`/macOS 自动桥接、`ToolBar`/`StatusBar`、两段连按键位与 `fuzz_keymap_json`、`CommandPalette` 模糊匹配与异步 `epoch`、`LnvUndoStack` 与输入控件撤销关系、`LnvSettings` 三层原子写盘/坏文件保留与 `fuzz_settings_json`、`TabView`/`DockSpace` 脏/固定/MRU `Ctrl+Tab`，不含动态插件与脚本语言），配套 6 块按 PR 拆分实现计划与 4 项开放问题。
+- **DoD**：`RFC-0028` 经架构审定转 `Accepted` 并记入 `DECISIONS.md`，`check_repo.py` 全绿。
+- **测试要求**：文档检查 `check_repo.py` 全绿。
+- **需负责人亲自做的部分**：无。
+- **尺寸**：M · **状态**：`done (CI)`（PR #321，2026-12-20 Claude 审定为 Accepted）
 
 #### T5-PLAT-01 桌面平台集成补齐（多窗口元数据、macOS 全局 `NSMenu`、多格式剪贴板、对外拖放、托盘、系统偏好与 Locale）
 - **范围**：`include/lunivect/platform.h`、`src/platform/`、`src/app/`、`tests/platform/`、`tests/app/`、`docs/status/feature-matrix.md`、`docs/known-issues/`

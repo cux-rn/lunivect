@@ -21,9 +21,8 @@ static void lnv_host_caps(const LnvPlatform *p, LnvPlatformCaps *out)
 
 static void lnv_host_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
 {
-    LNV_UNUSED(p);
-    LNV_UNUSED(out);
     /* Host backend owns native windows externally: OS window position/icon/topmost/modal are false. */
+    out->clipboard_mime = p->host.set_clipboard_data != NULL && p->host.get_clipboard_data != NULL;
 }
 
 static void lnv_host_pump(LnvPlatform *p, int64_t timeout_ns)
@@ -74,41 +73,301 @@ static LnvResult lnv_host_set_title(LnvPlatform *p, LnvPlatformWindow *w, const 
 
 static LnvResult lnv_host_set_text_input(LnvPlatform *p, LnvPlatformWindow *w, bool enabled, LnvRect caret)
 {
+    LnvResult r;
     if (p->host.set_text_input == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_text_input: the host provides no set_text_input");
     }
-    return p->host.set_text_input(p->host.user, w->id, enabled, caret);
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.set_text_input(p->host.user, w->id, enabled, caret);
+    lnv_platform_host_cb_leave_(p);
+    return r;
 }
 
 static LnvResult lnv_host_update_text_input_area(LnvPlatform *p, LnvPlatformWindow *w, LnvRect caret)
 {
+    LnvResult r;
     if (p->host.set_text_input == NULL) return LNV_ERR_UNSUPPORTED;
-    return p->host.set_text_input(p->host.user, w->id, true, caret);
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.set_text_input(p->host.user, w->id, true, caret);
+    lnv_platform_host_cb_leave_(p);
+    return r;
 }
 
 static LnvResult lnv_host_set_cursor(LnvPlatform *p, LnvPlatformWindow *w, LnvSystemCursor cursor)
 {
+    LnvResult r;
     if (p->host.set_cursor == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_cursor: the host provides no set_cursor");
     }
     w->cursor = cursor;
-    return p->host.set_cursor(p->host.user, w->id, cursor);
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.set_cursor(p->host.user, w->id, cursor);
+    lnv_platform_host_cb_leave_(p);
+    return r;
 }
 
 static LnvResult lnv_host_clipboard_set(LnvPlatform *p, const char *utf8)
 {
+    LnvResult r;
     if (p->host.set_clipboard_text == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_clipboard_set_text: the host provides no clipboard");
     }
-    return p->host.set_clipboard_text(p->host.user, utf8);
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.set_clipboard_text(p->host.user, utf8);
+    lnv_platform_host_cb_leave_(p);
+    return r;
 }
 
 static LnvResult lnv_host_clipboard_get(LnvPlatform *p, LnvStrBuf *out)
 {
+    LnvResult r;
     if (p->host.get_clipboard_text == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_clipboard_get_text: the host provides no clipboard");
     }
-    return p->host.get_clipboard_text(p->host.user, out);
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.get_clipboard_text(p->host.user, out);
+    lnv_platform_host_cb_leave_(p);
+    return r;
+}
+
+typedef struct LnvHostClipAllocCtx_ {
+    const LnvAllocator *inner;
+    LnvVec recs; /* LnvClipAllocRec_ */
+} LnvHostClipAllocCtx_;
+
+static void *lnv_host_clip_wrap_alloc_(void *user, size_t size, size_t align)
+{
+    LnvHostClipAllocCtx_ *c = (LnvHostClipAllocCtx_ *)user;
+    void *ptr;
+    LnvClipAllocRec_ rec;
+    if (size == 0u || size > (size_t)LNV_CLIPBOARD_MAX_BYTES) return NULL;
+    ptr = lnv_alloc(c->inner, size, align);
+    if (ptr == NULL) return NULL;
+    rec.ptr = ptr;
+    rec.size = size;
+    rec.align = align;
+    if (lnv_vec_push(&c->recs, &rec) != LNV_OK) {
+        lnv_free(c->inner, ptr, size, align);
+        return NULL;
+    }
+    return ptr;
+}
+
+static void lnv_host_clip_wrap_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    LnvHostClipAllocCtx_ *c = (LnvHostClipAllocCtx_ *)user;
+    LnvClipAllocRec_ *recs;
+    size_t i;
+    LNV_UNUSED(size);
+    LNV_UNUSED(align);
+    if (ptr == NULL) return;
+    recs = (LnvClipAllocRec_ *)c->recs.data;
+    for (i = c->recs.count; i > 0u; --i) {
+        size_t idx = i - 1u;
+        if (recs[idx].ptr == ptr) {
+            LnvClipAllocRec_ rec = recs[idx];
+            size_t last = c->recs.count - 1u;
+            if (idx != last) recs[idx] = recs[last];
+            c->recs.count = last;
+            lnv_free(c->inner, rec.ptr, rec.size, rec.align);
+            return;
+        }
+    }
+}
+
+static void *lnv_host_clip_wrap_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    LnvHostClipAllocCtx_ *c = (LnvHostClipAllocCtx_ *)user;
+    LnvClipAllocRec_ *recs;
+    size_t i;
+    if (ptr == NULL) return lnv_host_clip_wrap_alloc_(user, new_size, align);
+    if (new_size == 0u) {
+        lnv_host_clip_wrap_free_(user, ptr, old_size, align);
+        return NULL;
+    }
+    if (new_size > (size_t)LNV_CLIPBOARD_MAX_BYTES) return NULL;
+    recs = (LnvClipAllocRec_ *)c->recs.data;
+    for (i = c->recs.count; i > 0u; --i) {
+        size_t idx = i - 1u;
+        if (recs[idx].ptr == ptr) {
+            void *nptr;
+            if (align != recs[idx].align) return NULL;
+            nptr = lnv_realloc(c->inner, ptr, recs[idx].size, new_size, recs[idx].align);
+            if (nptr == NULL) return NULL;
+            recs[idx].ptr = nptr;
+            recs[idx].size = new_size;
+            return nptr;
+        }
+    }
+    return NULL;
+}
+
+static void lnv_host_clip_free_all_(LnvHostClipAllocCtx_ *c)
+{
+    LnvClipAllocRec_ *recs = (LnvClipAllocRec_ *)c->recs.data;
+    size_t i;
+    for (i = 0u; i < c->recs.count; ++i) {
+        lnv_free(c->inner, recs[i].ptr, recs[i].size, recs[i].align);
+    }
+    lnv_vec_destroy(&c->recs);
+}
+
+static LnvResult lnv_host_clipboard_set_data(LnvPlatform *p, const LnvClipboardItem *items, uint32_t count)
+{
+    LnvResult r;
+    if (p->host.set_clipboard_data == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_clipboard_set_data: the host provides no set_clipboard_data");
+    }
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.set_clipboard_data(p->host.user, items, count);
+    lnv_platform_host_cb_leave_(p);
+    return r;
+}
+
+static LnvResult lnv_host_clipboard_get_data(LnvPlatform *p, const char *mime_type, uint8_t **out_data, size_t *out_size)
+{
+    LnvHostClipAllocCtx_ ctx;
+    LnvAllocator wrap;
+    uint8_t *host_ptr = NULL;
+    size_t host_size = 0u;
+    LnvResult r;
+    if (p->host.get_clipboard_data == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_clipboard_get_data: the host provides no get_clipboard_data");
+    }
+    ctx.inner = p->allocator;
+    lnv_vec_init(&ctx.recs, p->allocator, sizeof(LnvClipAllocRec_), LNV_ALIGNOF(LnvClipAllocRec_));
+    wrap = lnv_allocator_init();
+    wrap.alloc = lnv_host_clip_wrap_alloc_;
+    wrap.realloc = lnv_host_clip_wrap_realloc_;
+    wrap.free = lnv_host_clip_wrap_free_;
+    wrap.user = &ctx;
+
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.get_clipboard_data(p->host.user, mime_type, &wrap, (size_t)LNV_CLIPBOARD_MAX_BYTES, &host_ptr, &host_size);
+    lnv_platform_host_cb_leave_(p);
+    if (r != LNV_OK) {
+        lnv_host_clip_free_all_(&ctx);
+        return r;
+    }
+    if (host_size > (size_t)LNV_CLIPBOARD_MAX_BYTES) {
+        lnv_host_clip_free_all_(&ctx);
+        return lnv_platform_fail_(p, LNV_ERR_LIMIT_EXCEEDED,
+                                  "lnv_platform_clipboard_get_data: host returned %zu bytes exceeding %u byte limit",
+                                  host_size, (unsigned)LNV_CLIPBOARD_MAX_BYTES);
+    }
+    if (host_size == 0u) {
+        /* RFC-0026 §3.3: 0-byte payload returns *out_data = NULL, *out_size = 0. */
+        lnv_host_clip_free_all_(&ctx);
+        *out_data = NULL;
+        *out_size = 0u;
+        return LNV_OK;
+    }
+    if (host_ptr == NULL) {
+        lnv_host_clip_free_all_(&ctx);
+        return lnv_platform_fail_(p, LNV_ERR_IO,
+                                  "lnv_platform_clipboard_get_data: host returned NULL data with non-zero size %zu",
+                                  host_size);
+    }
+    {
+        LnvClipAllocRec_ *recs = (LnvClipAllocRec_ *)ctx.recs.data;
+        size_t i;
+        bool found = false;
+        LnvClipAllocRec_ chosen = {NULL, 0u, 0u};
+        for (i = 0u; i < ctx.recs.count; ++i) {
+            if (recs[i].ptr == (void *)host_ptr) {
+                chosen = recs[i];
+                /* Remove chosen from ctx.recs so cleanup frees only unreturned temporaries. */
+                recs[i] = recs[ctx.recs.count - 1u];
+                ctx.recs.count -= 1u;
+                found = true;
+                break;
+            }
+        }
+        lnv_host_clip_free_all_(&ctx);
+        if (!found) {
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_clipboard_get_data: host did not allocate output via provided allocator");
+        }
+        if (chosen.size < host_size) {
+            lnv_free(p->allocator, chosen.ptr, chosen.size, chosen.align);
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_clipboard_get_data: host claimed %zu bytes > allocated %zu bytes",
+                                      host_size, chosen.size);
+        }
+        r = lnv_platform_clip_track_(p, chosen.ptr, chosen.size, chosen.align);
+        if (r != LNV_OK) {
+            lnv_free(p->allocator, chosen.ptr, chosen.size, chosen.align);
+            return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_clipboard_get_data: out of memory");
+        }
+    }
+    *out_data = host_ptr;
+    *out_size = host_size;
+    return LNV_OK;
+}
+
+static bool lnv_host_clipboard_has_format(LnvPlatform *p, const char *mime_type)
+{
+    bool ok;
+    if (p->host.has_clipboard_format == NULL) return false;
+    lnv_platform_host_cb_enter_(p);
+    ok = p->host.has_clipboard_format(p->host.user, mime_type);
+    lnv_platform_host_cb_leave_(p);
+    return ok;
+}
+
+static LnvResult lnv_host_clipboard_list_formats(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count)
+{
+    LnvStrBuf tmp;
+    uint32_t host_count = 0u;
+    LnvClipListBuilder_ b;
+    LnvResult r;
+    size_t pos = 0u;
+    if (p->host.list_clipboard_formats == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_clipboard_list_formats: the host provides no list_clipboard_formats");
+    }
+    lnv_strbuf_init(&tmp, p->allocator);
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.list_clipboard_formats(p->host.user, &tmp, &host_count);
+    lnv_platform_host_cb_leave_(p);
+    if (r != LNV_OK) {
+        lnv_strbuf_destroy(&tmp);
+        return r;
+    }
+    lnv_platform_clip_list_init_(&b, out_nul_separated);
+    while (pos < tmp.len) {
+        const char *entry = tmp.data + pos;
+        size_t avail = tmp.len - pos;
+        size_t elen = 0u;
+        while (elen < avail && entry[elen] != '\0') ++elen;
+        if (elen > 0u) {
+            /* If the entry is the trailing slice without a NUL, tmp.data[tmp.len] is guaranteed NUL by LnvStrBuf. */
+            r = lnv_platform_clip_list_add_(&b, entry);
+            if (r != LNV_OK) {
+                lnv_strbuf_destroy(&tmp);
+                return lnv_platform_fail_(p, r, "lnv_platform_clipboard_list_formats: out of memory");
+            }
+        }
+        pos += elen + (elen < avail ? 1u : 0u);
+    }
+    lnv_strbuf_destroy(&tmp);
+    *out_count = b.count;
+    return LNV_OK;
+}
+
+static LnvResult lnv_host_clipboard_clear(LnvPlatform *p)
+{
+    LnvResult r;
+    if (p->host.clear_clipboard == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_clipboard_clear: the host provides no clear_clipboard");
+    }
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.clear_clipboard(p->host.user);
+    lnv_platform_host_cb_leave_(p);
+    return r;
 }
 
 static const LnvPlatformBackendIface lnv_host_iface_ = {
@@ -153,6 +412,11 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     NULL,   /* display_info_ex */
     lnv_host_update_text_input_area,
     NULL,   /* now_ns: host uses lnv_time_now_ns() */
+    lnv_host_clipboard_set_data,
+    lnv_host_clipboard_get_data,
+    lnv_host_clipboard_has_format,
+    lnv_host_clipboard_list_formats,
+    lnv_host_clipboard_clear,
     NULL,   /* window_get_borders_dip */
 };
 

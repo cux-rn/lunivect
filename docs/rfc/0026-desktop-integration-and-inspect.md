@@ -182,7 +182,8 @@ LNV_API LnvResult lnv_platform_window_set_max_size(LnvPlatformWindow *window,
  * @thread platform-thread
  * @ownership Borrows `window` and `icons`; pixels are deep-copied before return.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
- *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO
+ *         (on LNV_ERR_IO after acquiring the OS clipboard, the clipboard may have been cleared).
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_window_set_icon(LnvPlatformWindow *window,
@@ -366,8 +367,16 @@ LNV_API LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow 
     - **写路径（`set_data`）**：在 Lunivect 分配任何快照内存或调用 SDL 之前严格校验总字节数 `<= 64 MiB`（超限直接返回 `LNV_ERR_LIMIT_EXCEEDED`）；
     - **读路径（`get_data`）**：
       - `host` 后端：将 `max_bytes = LNV_CLIPBOARD_MAX_BYTES` 显式传入宿主回调，宿主在分配前拦截超限；
-      - `sdl3` 后端：**`SDL_GetClipboardData(mime_type, &size)` 的 `size` 是输出参数**，SDL3 会先在其内部以 `SDL_malloc` 读取 OS 剪贴板数据后才返回 `size`。因此 64 MiB 上限在 **Lunivect 收到 `SDL_GetClipboardData` 返回后立即生效**：若 `sdl_size > LNV_CLIPBOARD_MAX_BYTES`，Lunivect 立即 `SDL_free(raw)` 并返回 `LNV_ERR_LIMIT_EXCEEDED`，不向 `LnvContext` 分配器拷贝、不把超大数据交给调用方或图片解码器；**不宣称该限额能阻止 SDL3 内部临时预分配**。
-- **写快照与原子读**：`set_data` 深拷贝全部载荷至平台快照供 `SDL_ClipboardDataCallback` 使用（OQ-3 原则同意方案 A）；`get_data` 单次原子读取并拷贝至 `LnvContext` 分配器，由 `lnv_platform_clipboard_free` 释放。
+      - Windows（原生 `src/platform/clipboard_win32.c`）：在锁住 `HGLOBAL` 后立即核对长度 `<= 64 MiB`，仅向 `LnvContext` 分配器拷贝精确长度；
+      - macOS / Linux（经 SDL3 读路径）：**`SDL_GetClipboardData(mime_type, &size)` 的 `size` 是输出参数**，SDL3 会先在其内部以 `SDL_malloc` 读取 OS 剪贴板数据后才返回 `size`。因此 64 MiB 上限在 **Lunivect 收到 `SDL_GetClipboardData` 返回后立即生效**：若 `sdl_size > LNV_CLIPBOARD_MAX_BYTES`，Lunivect 立即 `SDL_free(raw)` 并返回 `LNV_ERR_LIMIT_EXCEEDED`，不向 `LnvContext` 分配器拷贝、不把超大数据交给调用方或图片解码器；**不宣称该限额能阻止 SDL3 内部临时预分配**。
+- **纯文本合法性校验（2026-12-20 勘误，Claude，PR #319）**：
+  - 凡规范化 MIME 为 `text/plain` 或 `text/plain` 且无非 UTF-8 `charset` 参数（含 `text/plain;charset=utf-8` / `UTF-8`）的条目，若非空载荷含嵌入 NUL（`0x00`）或非法 UTF-8 字节序列，必须在公共层 `platform.c`、**调用任何后端之前**返回 `LNV_ERR_INVALID_DATA`，所有后端行为一致（避免误入平台文本特例或污染原生文本剪贴板）；0 字节允许；其他 MIME（含 `application/*`、`text/plain;charset=iso-8859-1` 等）按原始字节处理，允许嵌入 NUL。
+- **平台写路径与退出持久性（2026-12-20 勘误，Claude，PR #319）**：
+  - `lnv_platform_destroy` **绝不清空系统剪贴板**（仅释放进程内状态/私有消息窗口，避免销毁外部应用或其他实例的剪贴板内容）。
+  - **Windows**：由原生 `src/platform/clipboard_win32.c`（不依赖 SDL）在 `OpenClipboard` 前预分配并校验全部 `HGLOBAL`（失败原子返回、不触碰原剪贴板），经进程私有的 `HWND_MESSAGE` 窗口有限次重试 `OpenClipboard`（持续占用返回 `LNV_ERR_BUSY`）并立即写入（`text/plain*` → `CF_UNICODETEXT` 含独立 LF→CRLF、`image/bmp` 剥离 14 字节文件头 → `CF_DIB`/`CF_DIBV5`、`image/png` → 注册格式 `PNG`、其余规范化 MIME → `RegisterClipboardFormatA`；0 字节与精确长度通过私有注册格式 `Lunivect.ClipboardLengths.v1` 记录，不对 `list_formats` 暴露）。`EmptyClipboard()` 之后若中途某项 `SetClipboardData` 失败，先再调一次 `EmptyClipboard()` 再关闭剪贴板，避免残留半份格式。`lnv_platform_destroy` 及进程退出后数据仍可粘贴。`text/html` 与系统 `HTML Format` 的转换登记为 `KI-185` 放后续 PR。
+  - **macOS**：由原生 `src/platform/clipboard_cocoa.m`（`-fno-objc-arc`，弱链接 `-weak_framework UniformTypeIdentifiers`）共用同一 MIME→UTI 映射函数（`typeWithTag:tagClass:UTTagClassMIMEType conformingToType:nil`，与 SDL 的 `UTTypeCreatePreferredIdentifierForTag(..., NULL)` 一致）完成 `set_data` / `get_data` / `has_format` / `list_formats` / `clear`（纯文本读取走 `stringForType:NSPasteboardTypeString`，0 字节返回 `NULL` / `0`）；原生查不到时回退 SDL3 以保留访达文件 URL 合成 `text/uri-list` 的能力；`lnv_platform_destroy` 及进程退出后数据仍可粘贴。
+  - **Linux（X11 / Wayland）**：写路径继续走 SDL3 急切深拷贝快照；`SDL_VideoQuit` 经 `SDL_CancelClipboardData(0)` 单次释放快照且不清空系统剪贴板；平台销毁或进程退出后剪贴板内容能否保留取决于桌面剪贴板管理器（已在 `platform.h` 写明）。
+- **宿主回调重入寿命保护**：`LnvPlatformHostServices` 的全部回调执行期间均递增 `host_cb_depth`；在任意宿主回调内重入调用 `lnv_platform_destroy` 将记录 `LNV_ERR_PRECONDITION` 并直接返回，防止释放正在使用的平台与分配器。
 
 ### 3.2 图片剪贴板（BMP 文件头 vs 裸 DIB、行序/步长/Alpha 与平台降级，OQ-2 原则同意方案 A）
 
@@ -410,12 +419,22 @@ typedef struct LnvClipboardImage {
 } LnvClipboardImage;
 
 /**
- * Offer one or more MIME formats to the system clipboard (eager deep-copy snapshot).
+ * Offer one or more MIME formats to the system clipboard.
+ *
+ * Windows and macOS write eagerly to the native OS clipboard so payloads remain pasteable after
+ * `lnv_platform_destroy` and process exit; Linux (X11/Wayland) serves an eager deep-copied
+ * snapshot via SDL3, so post-exit persistence depends on the desktop clipboard manager.
+ * `lnv_platform_destroy` never clears the system clipboard.
+ * `text/plain` (with or without `charset=utf-8`) payloads MUST be valid NUL-free UTF-8
+ * (validated before dispatching to any backend); other MIME types accept arbitrary raw bytes.
  * @thread platform-thread
- * @ownership Borrows `platform` and `items`; all names and payloads are deep-copied before return.
+ * @ownership Borrows `platform` and `items`; all names and payloads are copied before return.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, count == 0, invalid/duplicate MIME),
+ *         LNV_ERR_INVALID_DATA (text/plain contains NUL or invalid UTF-8, or malformed image/bmp),
  *         LNV_ERR_LIMIT_EXCEEDED (> 64 formats or total > 64 MiB), LNV_ERR_OVERFLOW,
- *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ *         LNV_ERR_BUSY (OS clipboard locked by another application after retries),
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO
+ *         (on LNV_ERR_IO after acquiring the OS clipboard, the clipboard may have been cleared).
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform,
@@ -427,7 +446,8 @@ LNV_API LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform,
  * @ownership Borrows `platform` and `mime_type`. On LNV_OK, caller owns `*out_data` (NULL when
  *            `*out_size == 0`) and MUST release it via `lnv_platform_clipboard_free(platform, *out_data)`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (format absent),
- *         LNV_ERR_LIMIT_EXCEEDED (payload > 64 MiB), LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_INVALID_DATA (malformed native payload, e.g. invalid DIB),
+ *         LNV_ERR_LIMIT_EXCEEDED (payload > 64 MiB), LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY,
  *         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
  *         On error sets `*out_data = NULL` and `*out_size = 0` (when non-NULL).
  * @stability experimental
@@ -478,7 +498,8 @@ LNV_API LnvResult lnv_platform_clipboard_clear(LnvPlatform *platform);
  * @thread platform-thread
  * @ownership Borrows `platform` and `rgba8`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
- *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO
+ *         (on LNV_ERR_IO after acquiring the OS clipboard, the clipboard may have been cleared).
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_clipboard_set_image_rgba8(LnvPlatform *platform,
@@ -895,7 +916,9 @@ typedef uint32_t LnvAppPrefsFlags;
 3. **编辑 / 退出命令与 IME 快捷键优先级**：
    - **IME 组合输入最高优先**：当焦点窗口存在活跃 IME 组合串时，未修饰的字符/编辑键及组合控制键（`Return`/`Escape`/`Backspace`/`Space`/方向键）必须优先交由系统输入法处理，**严禁被全局菜单快捷键劫持或被去重逻辑误吞**。为此菜单快捷键强制受限：非空快捷键（`key != LNV_KEY_UNKNOWN`）**必须**包含 `LNV_MOD_SUPER`、`LNV_MOD_CTRL` 或 `LNV_MOD_ALT` 至少其一，或为功能键 `F1..F12`；否则 `set_app_menu` 返回 `LNV_ERR_INVALID_ARGUMENT`。
    - **标准编辑与关闭窗口角色（`UNDO`/`REDO`/`CUT`/`COPY`/`PASTE`/`SELECT_ALL`/`CLOSE_WINDOW`）**：触发时一律入队 `LNV_EVENT_APP_MENU_ACTIVATED`（携带 `item_id`、`role` 与触发时刻的 `target_window_id`）；在 `LnvApp` 中先交 `LnvAppCallbacks::event`，若应用未消费（返回 `false`）且 `target_window_id != 0u` **且该目标窗口仍存活并仍为当前焦点窗口**，才由 `LnvApp` 执行对应焦点控件标准编辑动作或向 `target_window_id` 发起关窗请求，确保应用自定义处理与内置默认路由**二选一、仅分派一次且绝不误投给已切换的新窗口/新文档**。
-   - **系统窗口/应用角色（`HIDE`/`HIDE_OTHERS`/`SHOW_ALL`/`MINIMIZE`/`ZOOM`）**：在 macOS 上直接绑定 AppKit 标准 selector（`hide:`/`hideOtherApplications:`/`unhideAllApplications:`/`performMiniaturize:`/`performZoom:`），由系统直接完成，不产生冗余应用事件（允许 `item_id == 0`）。
+   - **系统窗口/应用角色（`HIDE`/`HIDE_OTHERS`/`SHOW_ALL`/`MINIMIZE`/`ZOOM`/`TOGGLE_FULLSCREEN`）与系统注册子菜单角色（`SERVICES`/`WINDOW_MENU`/`HELP_MENU`，2026-12-20 勘误，PR #321）**：
+     - `HIDE`/`HIDE_OTHERS`/`SHOW_ALL`/`MINIMIZE`/`ZOOM`/`TOGGLE_FULLSCREEN` 仅用于 `LNV_APP_MENU_ITEM_ACTION`，在 macOS 上直接绑定 AppKit 标准 selector（`hide:`/`hideOtherApplications:`/`unhideAllApplications:`/`performMiniaturize:`/`performZoom:`/`toggleFullScreen:`），由系统直接完成，不产生冗余应用事件（允许 `item_id == 0`）；
+     - `SERVICES`/`WINDOW_MENU`/`HELP_MENU` **仅允许用于 `LNV_APP_MENU_ITEM_SUBMENU` 项，且全树各最多出现 1 个**（用于其他 `kind` 或重复出现均返回 `LNV_ERR_INVALID_ARGUMENT` 并保持旧菜单不变；允许 `item_id == 0` 且允许空子菜单）。在 macOS 上分别登记至 `NSApp.servicesMenu`（应用菜单中的“服务”子菜单，系统自动填充）、`NSApp.windowsMenu`（系统自动维护打开窗口列表）与 `NSApp.helpMenu`（系统自动注入菜单搜索框）；替换菜单或销毁平台时同步重置为新菜单的对应子菜单或 `nil`，不残留悬空引用。
    - **退出角色（`LNV_APP_MENU_ROLE_QUIT`，通常 `Cmd+Q`）**：
      - 未调用 `set_app_menu`（或传入 `NULL, 0` 恢复默认菜单）时，保持现有 SDL3 默认应用菜单行为：`Cmd+Q` / Quit 入队一次 `LNV_EVENT_QUIT_REQUESTED`；
      - 自定义菜单包含 `LNV_APP_MENU_ROLE_QUIT` 且 `item_id == 0` 时，同样入队一次 `LNV_EVENT_QUIT_REQUESTED`；
@@ -910,7 +933,7 @@ typedef uint32_t LnvAppPrefsFlags;
    - 硬上限：`LNV_APP_MENU_MAX_TOP_MENUS = 32u`、`LNV_APP_MENU_MAX_DEPTH = 8u`、`LNV_APP_MENU_MAX_ITEMS = 512u`、`LNV_APP_MENU_MAX_LABEL_BYTES = 256u`；
    - 全部 `label_utf8`（非分隔符须为非空合法 UTF-8 且无控制字符）与整棵描述符树在调用返回前深拷贝至 `platform->allocator` 镜像状态，调用方返回后可立即释放全部入参；
    - **唯一性校验**：
-     - 全树（含全部嵌套子菜单）中非零 `item_id` 必须**全局唯一**（重复返回 `LNV_ERR_INVALID_ARGUMENT`）；非分隔符且非系统直连角色（`HIDE`/`HIDE_OTHERS`/`SHOW_ALL`/`MINIMIZE`/`ZOOM`/`QUIT` 默认）的条目必须提供非零 `item_id`；
+     - 全树（含全部嵌套子菜单）中非零 `item_id` 必须**全局唯一**（重复返回 `LNV_ERR_INVALID_ARGUMENT`）；非分隔符且非系统直连/系统注册角色（`HIDE`/`HIDE_OTHERS`/`SHOW_ALL`/`MINIMIZE`/`ZOOM`/`TOGGLE_FULLSCREEN`/`SERVICES`/`WINDOW_MENU`/`HELP_MENU`/`QUIT` 默认）的条目必须提供非零 `item_id`；`SERVICES`/`WINDOW_MENU`/`HELP_MENU` 仅允许用于 `LNV_APP_MENU_ITEM_SUBMENU` 且全树各最多 1 个，`TOGGLE_FULLSCREEN` 仅允许用于 `LNV_APP_MENU_ITEM_ACTION`；
      - 全树中非空快捷键按规范化 `(key, mods)`（字符键统一小写）**禁止重复**（两个条目绑定同一快捷键返回 `LNV_ERR_INVALID_ARGUMENT`，防止 AppKit 歧义分派）。
 2. **原子性更新与 `host` 后端同一代数规则**：
    - `LnvPlatform` 持有唯一权威单调计数器 `app_menu_epoch`；**仅 `lnv_platform_set_app_menu` 成功时递增 `app_menu_epoch`（`+1`），`lnv_platform_app_menu_set_item_state` 任何时候都不递增 `app_menu_epoch`**。
@@ -949,9 +972,14 @@ typedef uint32_t LnvAppMenuRole;
 #define LNV_APP_MENU_ROLE_COPY         10u /* focus-scoped: bound to target_window_id at trigger time */
 #define LNV_APP_MENU_ROLE_PASTE        11u /* focus-scoped: bound to target_window_id at trigger time */
 #define LNV_APP_MENU_ROLE_SELECT_ALL   12u /* focus-scoped: bound to target_window_id at trigger time */
-#define LNV_APP_MENU_ROLE_MINIMIZE     13u /* OS handled on macOS */
-#define LNV_APP_MENU_ROLE_ZOOM         14u /* OS handled on macOS */
-#define LNV_APP_MENU_ROLE_CLOSE_WINDOW 15u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_MINIMIZE          13u /* OS handled on macOS: performMiniaturize: */
+#define LNV_APP_MENU_ROLE_ZOOM              14u /* OS handled on macOS: performZoom: */
+#define LNV_APP_MENU_ROLE_CLOSE_WINDOW      15u /* focus-scoped: bound to target_window_id at trigger time */
+/* 2026-12-20 erratum (PR #321, Claude): standard macOS system submenus & fullscreen toggle */
+#define LNV_APP_MENU_ROLE_SERVICES          16u /* SUBMENU only (<=1): NSApp.servicesMenu */
+#define LNV_APP_MENU_ROLE_WINDOW_MENU       17u /* SUBMENU only (<=1): NSApp.windowsMenu */
+#define LNV_APP_MENU_ROLE_HELP_MENU         18u /* SUBMENU only (<=1): NSApp.helpMenu */
+#define LNV_APP_MENU_ROLE_TOGGLE_FULLSCREEN 19u /* ACTION only, OS handled on macOS: toggleFullScreen: */
 
 typedef struct LnvAppMenuEventData {
     uint64_t menu_epoch;        /* 菜单项创建时绑定的代数（绝不动态读取最新 epoch） */

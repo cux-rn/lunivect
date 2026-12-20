@@ -10776,6 +10776,42 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_platform_clipboard_set_data",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform, const LnvClipboardItem *items, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_clipboard_get_data",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_clipboard_get_data(LnvPlatform *platform, const char *mime_type, uint8_t **out_data, size_t *out_size);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_clipboard_free",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API void lnv_platform_clipboard_free(LnvPlatform *platform, void *ptr);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_clipboard_has_format",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API bool lnv_platform_clipboard_has_format(LnvPlatform *platform, const char *mime_type);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_clipboard_list_formats",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_clipboard_list_formats(LnvPlatform *platform, LnvStrBuf *out_nul_separated, uint32_t *out_count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_clipboard_clear",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_clipboard_clear(LnvPlatform *platform);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_show_file_dialog",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const LnvFileDialogDesc *desc);",
@@ -10858,6 +10894,11 @@
           "name": "LnvPlatformWindow",
           "header": "lunivect/platform.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvClipboardItem",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvPlatformBackend",
@@ -10986,6 +11027,36 @@
         }
       ],
       "constants": [
+        {
+          "name": "LNV_CLIPBOARD_MAX_MIME_TYPES",
+          "header": "lunivect/platform.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_CLIPBOARD_MAX_MIME_LEN",
+          "header": "lunivect/platform.h",
+          "value": "128u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_CLIPBOARD_MAX_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "(64u * 1024u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_CLIPBOARD_MAX_LIST_FORMATS",
+          "header": "lunivect/platform.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_CLIPBOARD_MAX_LIST_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "(32u * 1024u)",
+          "stability": "experimental"
+        },
         {
           "name": "LNV_PLATFORM_BACKEND_AUTO",
           "header": "lunivect/platform.h",
