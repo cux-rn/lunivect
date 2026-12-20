@@ -519,11 +519,401 @@ static void test_mi_gltf_joints_bounds_and_percent_uri(void)
     LNV_CHECK(f.alloc.live_bytes == 0u);
 }
 
+typedef struct MiNoShrinkAlloc_ {
+    LnvAllocator iface;
+    LnvTrackingAllocator inner;
+    bool fail_shrink;
+} MiNoShrinkAlloc_;
+
+static void *mi_ns_alloc_(void *u, size_t sz, size_t align)
+{
+    MiNoShrinkAlloc_ *a = (MiNoShrinkAlloc_ *)u;
+    return a->inner.iface.alloc(a->inner.iface.user, sz, align);
+}
+
+static void *mi_ns_realloc_(void *u, void *ptr, size_t old_sz, size_t new_sz, size_t align)
+{
+    MiNoShrinkAlloc_ *a = (MiNoShrinkAlloc_ *)u;
+    if (a->fail_shrink && new_sz < old_sz) return NULL;
+    return a->inner.iface.realloc(a->inner.iface.user, ptr, old_sz, new_sz, align);
+}
+
+static void mi_ns_free_(void *u, void *ptr, size_t sz, size_t align)
+{
+    MiNoShrinkAlloc_ *a = (MiNoShrinkAlloc_ *)u;
+    a->inner.iface.free(a->inner.iface.user, ptr, sz, align);
+}
+
+typedef struct MiFakeFsState_ {
+    uint64_t reported_size;
+    const uint8_t *bytes;
+    size_t actual_size;
+    size_t cursor;
+} MiFakeFsState_;
+
+static LnvResult mi_ffs_open_(void *user, const char *path, LnvFile **out_f)
+{
+    MiFakeFsState_ *s = (MiFakeFsState_ *)user;
+    (void)path;
+    s->cursor = 0u;
+    *out_f = (LnvFile *)s;
+    return LNV_OK;
+}
+
+static void mi_ffs_close_(void *user, LnvFile *file)
+{
+    (void)user;
+    (void)file;
+}
+
+static LnvResult mi_ffs_read_(void *user, LnvFile *file, void *buf, size_t cap, size_t *out_n)
+{
+    MiFakeFsState_ *s = (MiFakeFsState_ *)file;
+    size_t rem = s->cursor < s->actual_size ? s->actual_size - s->cursor : 0u;
+    size_t n = cap < rem ? cap : rem;
+    (void)user;
+    if (n > 0u) memcpy(buf, s->bytes + s->cursor, n);
+    s->cursor += n;
+    *out_n = n;
+    return LNV_OK;
+}
+
+static LnvResult mi_ffs_size_(void *user, LnvFile *file, uint64_t *out_sz)
+{
+    MiFakeFsState_ *s = (MiFakeFsState_ *)file;
+    (void)user;
+    *out_sz = s->reported_size;
+    return LNV_OK;
+}
+
+static void test_mi_batch3_sparse_and_stride_safety(void)
+{
+    /* 32#1: sparse index OOB (1-sparse-write.gltf). */
+    static const char k_sparse_oob[] =
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"mesh\":0}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":2},\"targets\":[{\"POSITION\":2}]}]}],"
+        "\"buffers\":[{\"byteLength\":28,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAD+ghgEAAACAPwAAgD8AAABAAABAQA==\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":4},{\"buffer\":0,\"byteOffset\":4,\"byteLength\":4},"
+        "{\"buffer\":0,\"byteOffset\":8,\"byteLength\":4},{\"buffer\":0,\"byteOffset\":12,\"byteLength\":4},"
+        "{\"buffer\":0,\"byteOffset\":16,\"byteLength\":12}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\"},"
+        "{\"bufferView\":1,\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\",\"sparse\":{\"count\":1,"
+        "\"indices\":{\"bufferView\":2,\"componentType\":5125},\"values\":{\"bufferView\":3}}},"
+        "{\"bufferView\":4,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}],"
+        "\"animations\":[{\"samplers\":[{\"input\":0,\"output\":1}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"weights\"}}]}]}";
+
+    /* 32#1: sparse weight output declared as VEC4 instead of SCALAR (1b-sparse-vec4.gltf). */
+    static const char k_sparse_vec4[] =
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"mesh\":0}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":2},\"targets\":[{\"POSITION\":2}]}]}],"
+        "\"buffers\":[{\"byteLength\":52,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAD8AAAA/AAAAPwAAAD8AAAAAAACAPwAAgD8AAIA/AACAPwAAgD8AAABAAABAQA==\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":4},{\"buffer\":0,\"byteOffset\":4,\"byteLength\":16},"
+        "{\"buffer\":0,\"byteOffset\":20,\"byteLength\":4},{\"buffer\":0,\"byteOffset\":24,\"byteLength\":16},"
+        "{\"buffer\":0,\"byteOffset\":40,\"byteLength\":12}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\"},"
+        "{\"bufferView\":1,\"componentType\":5126,\"count\":1,\"type\":\"VEC4\",\"sparse\":{\"count\":1,"
+        "\"indices\":{\"bufferView\":2,\"componentType\":5125},\"values\":{\"bufferView\":3}}},"
+        "{\"bufferView\":4,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}],"
+        "\"animations\":[{\"samplers\":[{\"input\":0,\"output\":1}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"weights\"}}]}]}";
+
+    /* 32#1 control: valid sparse SCALAR weights (1c-control.gltf). */
+    static const char k_sparse_ok[] =
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"mesh\":0}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":2},\"targets\":[{\"POSITION\":2}]}]}],"
+        "\"buffers\":[{\"byteLength\":28,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAD8AAAAAAACAPwAAgD8AAABAAABAQA==\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":4},{\"buffer\":0,\"byteOffset\":4,\"byteLength\":4},"
+        "{\"buffer\":0,\"byteOffset\":8,\"byteLength\":4},{\"buffer\":0,\"byteOffset\":12,\"byteLength\":4},"
+        "{\"buffer\":0,\"byteOffset\":16,\"byteLength\":12}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\"},"
+        "{\"bufferView\":1,\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\",\"sparse\":{\"count\":1,"
+        "\"indices\":{\"bufferView\":2,\"componentType\":5125},\"values\":{\"bufferView\":3}}},"
+        "{\"bufferView\":4,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}],"
+        "\"animations\":[{\"samplers\":[{\"input\":0,\"output\":1}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"weights\"}}]}]}";
+
+    /* Valid sparse float POSITION attribute. */
+    static const char k_sparse_pos[] =
+        "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+        "\"buffers\":[{\"byteLength\":24,\"uri\":\"data:application/octet-stream;base64,AQAAAAAAgD8AAABAAABAQAAAAAAAAAAA\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":4},{\"buffer\":0,\"byteOffset\":4,\"byteLength\":12}],"
+        "\"accessors\":[{\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"sparse\":{\"count\":1,"
+        "\"indices\":{\"bufferView\":0,\"componentType\":5125},\"values\":{\"bufferView\":1}}}]}";
+
+    /* Sparse integer indices must return LNV_ERR_UNSUPPORTED (not silently read 0). */
+    static const char k_sparse_indices[] =
+        "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],"
+        "\"buffers\":[{\"byteLength\":48,\"uri\":\"data:application/octet-stream;base64,"
+        "AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAQAAAA==\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+        "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":2},{\"buffer\":0,\"byteOffset\":38,\"byteLength\":2}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+        "{\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\",\"sparse\":{\"count\":1,"
+        "\"indices\":{\"bufferView\":1,\"componentType\":5123},\"values\":{\"bufferView\":2}}}]}";
+
+    /* 32#2: byteStride multiplication wrap (2-stride-wrap.gltf). */
+    static const char k_stride_wrap[] =
+        "{\"nodes\":[{\"mesh\":0}],\"buffers\":[{\"byteLength\":12,\"uri\":\"data:application/octet-stream;base64,AACAPwAAAEAAAEBA\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":12,\"byteStride\":4611686018427387904}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":5,\"type\":\"VEC3\"}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"asset\":{\"version\":\"2.0\"}}";
+
+    /* 32#2: sparse values overrun when acc->stride > elem_sz (cgltf_accessor_unpack_floats advances by acc->stride). */
+    static const char k_sparse_stride_oob[] =
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"mesh\":0}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+        "\"buffers\":[{\"byteLength\":80,\"uri\":\"data:application/octet-stream;base64,"
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":48,\"byteStride\":24},"
+        "{\"buffer\":0,\"byteOffset\":48,\"byteLength\":8},{\"buffer\":0,\"byteOffset\":56,\"byteLength\":24}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\","
+        "\"sparse\":{\"count\":2,\"indices\":{\"bufferView\":1,\"componentType\":5125},\"values\":{\"bufferView\":2}}}]}";
+
+    MiFx_ f;
+    LnvModelImportOptions opts = lnv_model_import_options_init();
+    LnvS3dAsset asset = {0};
+    uint64_t base_live;
+
+    LNV_REQUIRE(mi_fx_init_(&f));
+    base_live = f.alloc.live_bytes;
+
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        f.scene, k_sparse_oob, sizeof(k_sparse_oob) - 1u, NULL, NULL, &opts, &asset, NULL) == LNV_ERR_INVALID_DATA);
+    LNV_CHECK(asset.id == 0u);
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        f.scene, k_sparse_vec4, sizeof(k_sparse_vec4) - 1u, NULL, NULL, &opts, &asset, NULL) == LNV_ERR_INVALID_DATA);
+    LNV_CHECK(asset.id == 0u);
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        f.scene, k_stride_wrap, sizeof(k_stride_wrap) - 1u, NULL, NULL, &opts, &asset, NULL) == LNV_ERR_INVALID_DATA);
+    LNV_CHECK(asset.id == 0u);
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        f.scene, k_sparse_stride_oob, sizeof(k_sparse_stride_oob) - 1u, NULL, NULL, &opts, &asset, NULL) == LNV_ERR_INVALID_DATA);
+    LNV_CHECK(asset.id == 0u);
+    LNV_CHECK(f.alloc.live_bytes == base_live);
+
+    /* Import valid sparse controls; r3d may lazily cache internal pipeline objects on first mesh/material. */
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        f.scene, k_sparse_ok, sizeof(k_sparse_ok) - 1u, NULL, NULL, &opts, &asset, NULL) == LNV_OK);
+    LNV_CHECK(asset.id != 0u);
+    lnv_s3d_asset_destroy(f.scene, asset);
+    asset.id = 0u;
+
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        f.scene, k_sparse_pos, sizeof(k_sparse_pos) - 1u, NULL, NULL, &opts, &asset, NULL) == LNV_OK);
+    LNV_CHECK(asset.id != 0u);
+    lnv_s3d_asset_destroy(f.scene, asset);
+    asset.id = 0u;
+    base_live = f.alloc.live_bytes;
+
+    /* Repeating the sparse import and rejecting sparse indices must leave zero net live bytes. */
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        f.scene, k_sparse_pos, sizeof(k_sparse_pos) - 1u, NULL, NULL, &opts, &asset, NULL) == LNV_OK);
+    LNV_CHECK(asset.id != 0u);
+    lnv_s3d_asset_destroy(f.scene, asset);
+    asset.id = 0u;
+
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        f.scene, k_sparse_indices, sizeof(k_sparse_indices) - 1u, NULL, NULL, &opts, &asset, NULL) == LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(asset.id == 0u);
+
+    LNV_CHECK(f.alloc.live_bytes == base_live);
+    mi_fx_destroy_(&f);
+}
+
+static void test_mi_batch3_anim_limits_and_short_ibm(void)
+{
+    /* 32#3: 200M keyframes in a 318-byte file (5-huge-alloc.gltf). */
+    static const char k_huge_alloc[] =
+        "{\"nodes\":[{}],\"accessors\":[{\"componentType\":5126,\"count\":200000000,\"type\":\"SCALAR\"},"
+        "{\"componentType\":5126,\"count\":200000000,\"type\":\"VEC3\"}],"
+        "\"animations\":[{\"samplers\":[{\"input\":0,\"output\":1}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}]}],"
+        "\"asset\":{\"version\":\"2.0\"}}";
+
+    /* 32#3 (non-repro check): short animation output rejected by cgltf_validate. */
+    static const char k_short_out[] =
+        "{\"nodes\":[{}],\"buffers\":[{\"byteLength\":20,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAgD8AAABAAABAQAAAAAA=\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":8},{\"buffer\":0,\"byteOffset\":8,\"byteLength\":12}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},"
+        "{\"bufferView\":1,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}],"
+        "\"animations\":[{\"samplers\":[{\"input\":0,\"output\":1}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}]}],"
+        "\"asset\":{\"version\":\"2.0\"}}";
+
+    /* 32#4: inverseBindMatrices with count 1 < joints_count 2 (minimal variant of 4-short-ibm.gltf). */
+    static const char k_short_ibm[] =
+        "{\"nodes\":[{}],\"buffers\":[{\"byteLength\":64,\"uri\":\"data:application/octet-stream;base64,"
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":64}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"MAT4\"}],"
+        "\"skins\":[{\"joints\":[0,0],\"inverseBindMatrices\":0}],\"asset\":{\"version\":\"2.0\"}}";
+
+    /* 32#4: inverseBindMatrices declared as VEC4 instead of MAT4. */
+    static const char k_bad_type_ibm[] =
+        "{\"nodes\":[{}],\"buffers\":[{\"byteLength\":16,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAA==\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":16}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"VEC4\"}],"
+        "\"skins\":[{\"joints\":[0],\"inverseBindMatrices\":0}],\"asset\":{\"version\":\"2.0\"}}";
+
+    /* 32#5: animation with 2 channels where 1 has 0 keyframes (channel_count=1 < channel_cap=2). */
+    static const char k_skip_chan[] =
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{}],"
+        "\"buffers\":[{\"byteLength\":16,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAgD8AAABAAABAQA==\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":4},{\"buffer\":0,\"byteOffset\":4,\"byteLength\":12}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\"},"
+        "{\"bufferView\":1,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"},"
+        "{\"componentType\":5126,\"count\":0,\"type\":\"SCALAR\"},"
+        "{\"componentType\":5126,\"count\":0,\"type\":\"VEC3\"}],"
+        "\"animations\":[{\"samplers\":[{\"input\":0,\"output\":1},{\"input\":2,\"output\":3}],"
+        "\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}},"
+        "{\"sampler\":1,\"target\":{\"node\":0,\"path\":\"scale\"}}]}]}";
+
+    MiFx_ f;
+    LnvModelImportOptions opts = lnv_model_import_options_init();
+    LnvS3dAsset asset = {0};
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvContext *tctx = NULL;
+    LnvGpuDevice *tdev = NULL;
+    LnvRender3D *tr3d = NULL;
+    LnvScene3D *tscene = NULL;
+    LnvAllocStats st;
+
+    LNV_REQUIRE(mi_fx_init_(&f));
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        f.scene, k_huge_alloc, sizeof(k_huge_alloc) - 1u, NULL, NULL, &opts, &asset, NULL) == LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(asset.id == 0u);
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        f.scene, k_short_out, sizeof(k_short_out) - 1u, NULL, NULL, &opts, &asset, NULL) == LNV_ERR_INVALID_DATA);
+    LNV_CHECK(asset.id == 0u);
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        f.scene, k_short_ibm, sizeof(k_short_ibm) - 1u, NULL, NULL, &opts, &asset, NULL) == LNV_ERR_INVALID_DATA);
+    LNV_CHECK(asset.id == 0u);
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        f.scene, k_bad_type_ibm, sizeof(k_bad_type_ibm) - 1u, NULL, NULL, &opts, &asset, NULL) == LNV_ERR_INVALID_DATA);
+    LNV_CHECK(asset.id == 0u);
+    mi_fx_destroy_(&f);
+
+    /* Run 32#5 under LnvTrackingAllocator so sized-free mismatches panic immediately. */
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &tctx) == LNV_OK);
+    {
+        LnvGpuBackend order[4] = {
+            LNV_GPU_BACKEND_D3D11, LNV_GPU_BACKEND_D3D12, LNV_GPU_BACKEND_VULKAN, LNV_GPU_BACKEND_METAL
+        };
+        uint32_t i;
+        for (i = 0u; i < 4u; ++i) {
+            gd.backend = order[i];
+#if defined(__APPLE__) || defined(__ANDROID__)
+            gd.flags = 0u;
+#else
+            gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+            if (lnv_gpu_device_create(tctx, &gd, &tdev) == LNV_OK) break;
+        }
+    }
+    LNV_REQUIRE(tdev != NULL);
+    LNV_REQUIRE(lnv_r3d_create(tdev, NULL, &tr3d) == LNV_OK);
+    LNV_REQUIRE(lnv_s3d_create(tr3d, NULL, &tscene) == LNV_OK);
+
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        tscene, k_skip_chan, sizeof(k_skip_chan) - 1u, NULL, NULL, &opts, &asset, NULL) == LNV_OK);
+    if (asset.id != 0u) lnv_s3d_asset_destroy(tscene, asset);
+
+    lnv_s3d_destroy(tscene);
+    lnv_r3d_destroy(tr3d);
+    lnv_gpu_device_destroy(tdev);
+    lnv_context_destroy(tctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK(st.live_count == 0u && st.live_bytes == 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+static void test_mi_batch3_fs_short_read_and_shrink_oom(void)
+{
+    static const uint8_t k_payload[] = "v 0 0 0\n";
+    MiNoShrinkAlloc_ nsa;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvRender3D *r3d = NULL;
+    LnvScene3D *scene = NULL;
+    MiFakeFsState_ fst;
+    LnvFileSystem fs = lnv_file_system_init();
+    LnvModelImportOptions opts = lnv_model_import_options_init();
+    LnvS3dAsset asset = {0};
+    LnvAllocStats st;
+
+    memset(&nsa, 0, sizeof(nsa));
+    LNV_REQUIRE(lnv_tracking_allocator_init(&nsa.inner, lnv_default_allocator()) == LNV_OK);
+    nsa.iface = lnv_allocator_init();
+    nsa.iface.alloc = mi_ns_alloc_;
+    nsa.iface.realloc = mi_ns_realloc_;
+    nsa.iface.free = mi_ns_free_;
+    nsa.iface.user = &nsa;
+
+    /* Disable context's own tracking wrapper (whose realloc always alloc+copies) so our custom
+     * no-shrink realloc wrapper sitting above LnvTrackingAllocator receives shrink calls directly. */
+    cd.flags &= ~LNV_CONTEXT_TRACK_ALLOCATIONS;
+    cd.allocator = &nsa.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    {
+        LnvGpuBackend order[4] = {
+            LNV_GPU_BACKEND_D3D11, LNV_GPU_BACKEND_D3D12, LNV_GPU_BACKEND_VULKAN, LNV_GPU_BACKEND_METAL
+        };
+        uint32_t i;
+        for (i = 0u; i < 4u; ++i) {
+            gd.backend = order[i];
+#if defined(__APPLE__) || defined(__ANDROID__)
+            gd.flags = 0u;
+#else
+            gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+            if (lnv_gpu_device_create(ctx, &gd, &dev) == LNV_OK) break;
+        }
+    }
+    LNV_REQUIRE(dev != NULL);
+    LNV_REQUIRE(lnv_r3d_create(dev, NULL, &r3d) == LNV_OK);
+    LNV_REQUIRE(lnv_s3d_create(r3d, NULL, &scene) == LNV_OK);
+
+    fs.user = &fst;
+    fs.open_read = mi_ffs_open_;
+    fs.close = mi_ffs_close_;
+    fs.read = mi_ffs_read_;
+    fs.file_size = mi_ffs_size_;
+
+    /* 39#3: file_size reports 100 bytes, read yields only 8 bytes before EOF. */
+    fst.reported_size = 100u;
+    fst.bytes = k_payload;
+    fst.actual_size = sizeof(k_payload) - 1u;
+    nsa.fail_shrink = false;
+    LNV_CHECK(lnv_model_import_fs(scene, &fs, "short.obj", &opts, &asset, NULL) == LNV_ERR_IO);
+    LNV_CHECK(asset.id == 0u);
+
+    /* 32#6: unknown file_size (0), read yields 8 bytes < 4096 cap, shrink realloc fails. */
+    fst.reported_size = 0u;
+    nsa.fail_shrink = true;
+    LNV_CHECK(lnv_model_import_fs(scene, &fs, "noshrink.obj", &opts, &asset, NULL) == LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK(asset.id == 0u);
+
+    lnv_s3d_destroy(scene);
+    lnv_r3d_destroy(r3d);
+    lnv_gpu_device_destroy(dev);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&nsa.inner, &st);
+    LNV_CHECK(st.live_count == 0u && st.live_bytes == 0u);
+    lnv_tracking_allocator_destroy(&nsa.inner);
+}
+
 LNV_TEST_SUITE(model_import) = {
     {"ext.model_import.gltf_asset_lifecycle", test_mi_gltf_asset_lifecycle},
     {"ext.model_import.gltf_padded_data_uri_images", test_mi_gltf_padded_data_uri_images},
     {"ext.model_import.obj_mtl_and_locale", test_mi_obj_mtl_and_locale},
     {"ext.model_import.security_and_rollback", test_mi_security_and_rollback},
     {"ext.model_import.gltf_joints_bounds_and_percent_uri", test_mi_gltf_joints_bounds_and_percent_uri},
+    {"ext.model_import.batch3_sparse_and_stride_safety", test_mi_batch3_sparse_and_stride_safety},
+    {"ext.model_import.batch3_anim_limits_and_short_ibm", test_mi_batch3_anim_limits_and_short_ibm},
+    {"ext.model_import.batch3_fs_short_read_and_shrink_oom", test_mi_batch3_fs_short_read_and_shrink_oom},
 };
 LNV_TEST_SUITE_COUNT(model_import);

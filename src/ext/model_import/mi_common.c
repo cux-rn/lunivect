@@ -325,6 +325,12 @@ LnvResult lnv_mi_read_sandbox_file_(const LnvFileSystem *fs, const char *path, u
             if (got == 0u) break;
             read_total += got;
         }
+        /* Reject short reads instead of returning read_total < cap (sized-free mismatch, 39#3). */
+        if (read_total != cap) {
+            lnv_free(alloc, buf, cap, 16u);
+            fs->close(fs->user, file);
+            return LNV_ERR_IO;
+        }
     } else {
         size_t cap = 4096u;
         buf = (uint8_t *)lnv_alloc(alloc, cap, 16u);
@@ -368,7 +374,13 @@ LnvResult lnv_mi_read_sandbox_file_(const LnvFileSystem *fs, const char *path, u
         }
         if (read_total > 0u && read_total < cap) {
             uint8_t *shrunk = (uint8_t *)lnv_realloc(alloc, buf, cap, read_total, 16u);
-            if (shrunk != NULL) buf = shrunk;
+            if (shrunk == NULL) {
+                /* Do not return a larger block under *out_size = read_total (sized-free mismatch, 32#6). */
+                lnv_free(alloc, buf, cap, 16u);
+                fs->close(fs->user, file);
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
+            buf = shrunk;
         } else if (read_total == 0u) {
             lnv_free(alloc, buf, cap, 16u);
             buf = NULL;

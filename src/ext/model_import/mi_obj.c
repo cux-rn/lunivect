@@ -571,17 +571,36 @@ LnvResult lnv_model_import_obj_fs(LnvScene3D *scene, const LnvFileSystem *fs, co
     return r;
 }
 
-LnvResult lnv_mi_fuzz_validate_obj_(const void *data, size_t byte_len)
+LnvResult lnv_mi_fuzz_validate_obj_fs_(const void *data, size_t byte_len,
+                                       const LnvFileSystem *external_fs, const char *base_dir,
+                                       const LnvAllocator *alloc)
 {
     LnvMiResolvedOpts_ ropts;
     MiObjParsed_ parsed;
-    const LnvAllocator *alloc = lnv_default_allocator();
     LnvResult r;
     if (data == NULL || byte_len == 0u) return LNV_ERR_INVALID_ARGUMENT;
+    if (alloc == NULL) alloc = lnv_default_allocator();
     lnv_mi_resolve_opts_(NULL, &ropts);
+    ropts.allow_external_files = (external_fs != NULL);
+    ropts.max_memory_budget_bytes = 16ULL * 1024ULL * 1024ULL;
+    ropts.max_vertices = 65536u;
+    ropts.max_indices = 196608u;
     if ((uint64_t)byte_len > ropts.max_file_bytes) return LNV_ERR_LIMIT_EXCEEDED;
     mi_obj_parsed_init_(&parsed, alloc);
-    r = mi_parse_obj_bytes_(&parsed, (const uint8_t *)data, byte_len, &ropts, NULL, NULL, alloc);
+    r = mi_parse_obj_bytes_(&parsed, (const uint8_t *)data, byte_len, &ropts, external_fs, base_dir, alloc);
+    if (r == LNV_OK && !parsed.has_any_vn && parsed.pos.count > 0u && parsed.idx.count > 0u) {
+        r = lnv_vec_resize(&parsed.nrm, parsed.pos.count);
+        if (r == LNV_OK) {
+            lnv_mi_compute_flat_normals_((const LnvVec3 *)parsed.pos.data, (uint32_t)parsed.pos.count,
+                                         (const uint32_t *)parsed.idx.data, (uint32_t)parsed.idx.count,
+                                         (LnvVec3 *)parsed.nrm.data);
+        }
+    }
     mi_obj_parsed_destroy_(&parsed);
     return r;
+}
+
+LnvResult lnv_mi_fuzz_validate_obj_(const void *data, size_t byte_len)
+{
+    return lnv_mi_fuzz_validate_obj_fs_(data, byte_len, NULL, NULL, lnv_default_allocator());
 }
