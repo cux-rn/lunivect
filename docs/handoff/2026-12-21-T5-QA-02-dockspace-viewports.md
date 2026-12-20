@@ -59,3 +59,7 @@
 2. **`lnv_node_detach` 文档**：`include/lunivect/ui.h` 的 `@return` 补上 `LNV_ERR_PRECONDITION (root of an active secondary viewport)`，并重新生成 `docs/api/reference/ui.md`。
 3. **`lnv_node_focus` 重入关闭旧视口 IME**：清掉旧焦点登记后改为按旧视口 `!still_wanted && still_ime` 决定关闭，覆盖 `FOCUS_LOST` 回调将焦点移至第三视口非文本控件的情况，并新增自定义控件 `PrCStickyIme` 回归（保留 `34#4` 同视口文本框接手不误关）。
 - 本机复验：`win-msvc-debug` 18/18 `ui.*` + `conformance.platform.deep_parent_chain_detach_failure` 通过；`win-clang-debug` 18/18 `ui.*` + `lnv_all_cpp_unity` 通过（0 警告）；`known_issues.py check` 通过（225 条）。
+
+## KI-286 挑入（2026-12-21）
+
+- 从 PR #338 的 `0b5b258d5` 挑入 KI-286 修复（按本分支结构适配，不含 macOS `word_mod` 测试改动）：`src/ui/widgets/widget_text_field.c`、`src/ui/widgets/widget_text_area.c`、`tests/fuzz/corpus/text_field/drag_stale_base_oob.bin`、`ui.pro.ki286_stale_drag_base_oob` 与 `docs/known-issues/KI-286.md`。
