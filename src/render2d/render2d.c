@@ -391,6 +391,25 @@ LnvResult lnv_render2d_shader_create(LnvRender2D *r, const LnvRender2DShaderDesc
                              "lnv_render2d_shader_create: no fragment shader matching device format %u",
                              (unsigned)r->caps.shader_format);
     }
+    if (match->bindings == NULL && match->binding_count > 0u) {
+        return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT,
+                             "lnv_render2d_shader_create: bindings is NULL with binding_count %u",
+                             (unsigned)match->binding_count);
+    }
+    for (i = 0u; i < match->binding_count; ++i) {
+        const LnvGpuBindingDecl *b = &match->bindings[i];
+        if (b->kind != LNV_GPU_BINDING_UNIFORM_BUFFER || b->group != 0u) continue;
+        if (b->binding == 0u && b->min_size != (uint32_t)sizeof(LnvR2dFrameParams_)) {
+            return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT,
+                                 "lnv_render2d_shader_create: FrameParams binding size %u does not match expected %u; recompile with current include/lunivect/shaders/render2d_custom.hlsli",
+                                 (unsigned)b->min_size, (unsigned)sizeof(LnvR2dFrameParams_));
+        }
+        if (b->binding == 1u && b->min_size != LNV_R2D_CLIP_BUF_BYTES) {
+            return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT,
+                                 "lnv_render2d_shader_create: ClipTable binding size %u does not match expected %u; recompile with current include/lunivect/shaders/render2d_custom.hlsli",
+                                 (unsigned)b->min_size, (unsigned)LNV_R2D_CLIP_BUF_BYTES);
+        }
+    }
 
     res = lnv_gpu_shader_create(r->device, match, &ps);
     if (res != LNV_OK) return res;
@@ -688,7 +707,7 @@ LnvResult lnv_r2d_push_clip_(LnvRender2D *r, const LnvR2dClipEntry_ *clip, uint3
     id = r->clip_count++;
     r->clips[id] = *clip;
     *out_chunk = id / LNV_R2D_CLIPS_PER_CHUNK;
-    *out_index = (id % LNV_R2D_CLIPS_PER_CHUNK) + 1u; /* 1..255 */
+    *out_index = (id % LNV_R2D_CLIPS_PER_CHUNK) + 1u; /* 1..203 */
     return LNV_OK;
 }
 

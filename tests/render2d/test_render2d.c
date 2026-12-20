@@ -2320,6 +2320,43 @@ static void run_custom_shaders(LnvGpuBackend backend)
         wrong_fmt_sd.fragment_count = 1u;
         LNV_CHECK_EQ_INT(lnv_render2d_shader_create(f.r2d, &wrong_fmt_sd, &bad_sh), LNV_ERR_UNSUPPORTED);
 
+        /* Reject stale custom shaders whose FrameParams or ClipTable binding size mismatches RFC-0022. */
+        {
+            LnvGpuCaps dcaps = lnv_gpu_caps_init();
+            LnvGpuBindingDecl bad_binds[8];
+            LnvGpuShaderDesc stale_frag;
+            LnvRender2DShaderDesc stale_sd = sd;
+            uint32_t k, match_idx = UINT32_MAX, found_idx = UINT32_MAX;
+            LNV_REQUIRE(lnv_gpu_device_caps(f.dev, &dcaps) == LNV_OK);
+            for (k = 0u; k < sd.fragment_count; ++k) {
+                if (frags[k].format == dcaps.shader_format) { match_idx = k; break; }
+            }
+            LNV_REQUIRE(match_idx != UINT32_MAX);
+            stale_frag = frags[match_idx];
+            LNV_REQUIRE(stale_frag.binding_count <= 8u);
+            for (k = 0u; k < stale_frag.binding_count; ++k) {
+                bad_binds[k] = stale_frag.bindings[k];
+                if (bad_binds[k].group == 0u && bad_binds[k].binding == 1u) found_idx = k;
+            }
+            LNV_REQUIRE(found_idx != UINT32_MAX);
+            LNV_CHECK_EQ_INT((int)bad_binds[found_idx].min_size, 16320);
+            stale_frag.bindings = bad_binds;
+            stale_sd.fragment = &stale_frag;
+            stale_sd.fragment_count = 1u;
+            bad_binds[found_idx].min_size = 15360u;
+            LNV_CHECK_EQ_INT(lnv_render2d_shader_create(f.r2d, &stale_sd, &bad_sh), LNV_ERR_INVALID_ARGUMENT);
+            bad_binds[found_idx].min_size = 20480u;
+            LNV_CHECK_EQ_INT(lnv_render2d_shader_create(f.r2d, &stale_sd, &bad_sh), LNV_ERR_INVALID_ARGUMENT);
+            bad_binds[found_idx].min_size = 16320u;
+            for (k = 0u; k < stale_frag.binding_count; ++k) {
+                if (bad_binds[k].group == 0u && bad_binds[k].binding == 0u) {
+                    bad_binds[k].min_size = 16u;
+                    LNV_CHECK_EQ_INT(lnv_render2d_shader_create(f.r2d, &stale_sd, &bad_sh), LNV_ERR_INVALID_ARGUMENT);
+                    bad_binds[k].min_size = 32u;
+                }
+            }
+        }
+
         memset(&big_sd, 0, sizeof(big_sd));
         big_sd.base = sd;
         big_sd.base.size = (uint32_t)sizeof(big_sd);
