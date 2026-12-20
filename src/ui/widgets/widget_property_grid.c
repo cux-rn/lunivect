@@ -1253,7 +1253,8 @@ uint32_t lnv_wpg_auto_measure_runs_for_test_(const LnvUi *ui, LnvNode node)
 
 void lnv_wpg_format_value_for_test_(const LnvValue *v, char *buf, size_t cap)
 {
-    LnvPropertyEntry empty = {0};
+    LnvPropertyEntry empty;
+    memset(&empty, 0, sizeof(empty));
     lnv_wpg_format_value_(&empty, v, buf, cap);
 }
 
