@@ -3376,7 +3376,6 @@ static void test_gles3_embedded_cache_invalidation_and_disable_switch(void)
     static const LnvGpuVertexAttribute k_va[1] = {{0u, LNV_GPU_VERTEX_FLOAT2, 0u, 0u}};
     LnvContext *ctx = NULL;
     LnvGpuDevice *dev = NULL;
-    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
     LnvGpuCaps caps = lnv_gpu_caps_init();
     LnvGpuShaderDesc sd;
     LnvGpuPipelineDesc pd;
@@ -3390,9 +3389,7 @@ static void test_gles3_embedded_cache_invalidation_and_disable_switch(void)
     LnvGles3CacheStats_ st;
     int pass;
 
-    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
-    dd.backend = LNV_GPU_BACKEND_GLES3;
-    LNV_REQUIRE(lnv_gpu_device_create(ctx, &dd, &dev) == LNV_OK);
+    if (!gles3_open_device_(&ctx, &dev)) return;
     LNV_REQUIRE(lnv_gpu_device_caps(dev, &caps) == LNV_OK);
 
     memset(&sd, 0, sizeof(sd));
