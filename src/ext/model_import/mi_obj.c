@@ -650,7 +650,11 @@ static LnvResult mi_obj_load_tex_(LnvMiTracker_ *tr, LnvMiBudget_ *budget,
     ext_rem = budget->ext_budget_bytes - budget->ext_read_bytes;
     max_read = ext_rem < tr->opts.max_file_bytes ? ext_rem : tr->opts.max_file_bytes;
     mr = lnv_mi_read_sandbox_file_(ext_fs, norm, max_read, &budget->iface, &ib, &isz);
-    if (mr == LNV_ERR_NOT_FOUND) return LNV_OK; /* Optional missing texture tolerance (matches mtllib / KI-285). */
+    if (mr == LNV_ERR_NOT_FOUND) {
+        LNV_LOG_WARNF(lnv_s3d_get_context_(tr->scene), "model_import",
+                      "OBJ texture '%s' not found in sandbox; continuing without texture", norm);
+        return LNV_OK; /* Optional missing texture tolerance (matches mtllib / KI-285). */
+    }
     if (mr != LNV_OK) return (mr == LNV_ERR_OUT_OF_MEMORY) ? lnv_mi_budget_oom_err_(budget) : mr;
 
     budget->ext_read_bytes += (uint64_t)isz;
