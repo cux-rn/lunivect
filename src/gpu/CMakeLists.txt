@@ -49,6 +49,10 @@ if(APPLE)
         message(FATAL_ERROR "LNV_GPU_GLES3 is not supported on Apple platforms (ADR-0020)")
     endif()
     set(LNV_GPU_GLES3 OFF CACHE BOOL "OpenGL ES 3.0 / Desktop OpenGL 3.3 backend (disabled on Apple)" FORCE)
+elseif(WIN32)
+    # Windows defaults OFF (D3D11/D3D12/Vulkan cover Windows without embedding extra GLSL text);
+    # CI and developer presets explicitly enable LNV_GPU_GLES3=ON.
+    option(LNV_GPU_GLES3 "OpenGL ES 3.0 / Desktop OpenGL 3.3 backend" OFF)
 else()
     option(LNV_GPU_GLES3 "OpenGL ES 3.0 / Desktop OpenGL 3.3 backend" ON)
 endif()

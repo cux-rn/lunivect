@@ -9,6 +9,7 @@
 #if defined(LNV_PLATFORM_ANDROID) || defined(LNV_PLATFORM_LINUX)
 
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,9 +62,61 @@ typedef LnvEGLContext (*PfnEglCreateContext)(LnvEGLDisplay dpy, LnvEGLConfig con
                                              const LnvEGLint *attrib_list);
 typedef LnvEGLBoolean (*PfnEglDestroyContext)(LnvEGLDisplay dpy, LnvEGLContext ctx);
 typedef LnvEGLBoolean (*PfnEglMakeCurrent)(LnvEGLDisplay dpy, LnvEGLSurface draw, LnvEGLSurface read, LnvEGLContext ctx);
+typedef LnvEGLContext (*PfnEglGetCurrentContext)(void);
 typedef void *(*PfnEglGetProcAddress)(const char *procname);
 typedef LnvEGLint (*PfnEglGetError)(void);
-typedef LnvEGLBoolean (*PfnEglReleaseThread)(void);
+
+typedef struct LnvEglDisplayRef_ {
+    LnvEGLDisplay dpy;
+    int refs;
+} LnvEglDisplayRef_;
+
+static pthread_mutex_t g_egl_dpy_mu_ = PTHREAD_MUTEX_INITIALIZER;
+static LnvEglDisplayRef_ g_egl_dpy_refs_[16];
+
+static bool gles3_egl_dpy_acquire_(LnvEGLDisplay dpy, PfnEglInitialize p_init)
+{
+    size_t i;
+    LnvEGLint maj = 0, min = 0;
+    if (dpy == LNV_EGL_NO_DISPLAY) return false;
+    /* Call eglInitialize outside g_egl_dpy_mu_ to avoid lock-order inversion with EGL/XCB internals;
+     * per EGL 1.4/1.5 spec, eglInitialize on an already-initialized display is idempotent. */
+    if (p_init(dpy, &maj, &min) != LNV_EGL_TRUE) return false;
+    pthread_mutex_lock(&g_egl_dpy_mu_);
+    for (i = 0u; i < sizeof(g_egl_dpy_refs_) / sizeof(g_egl_dpy_refs_[0]); ++i) {
+        if (g_egl_dpy_refs_[i].dpy == dpy) {
+            g_egl_dpy_refs_[i].refs++;
+            pthread_mutex_unlock(&g_egl_dpy_mu_);
+            return true;
+        }
+    }
+    for (i = 0u; i < sizeof(g_egl_dpy_refs_) / sizeof(g_egl_dpy_refs_[0]); ++i) {
+        if (g_egl_dpy_refs_[i].dpy == LNV_EGL_NO_DISPLAY) {
+            g_egl_dpy_refs_[i].dpy = dpy;
+            g_egl_dpy_refs_[i].refs = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_egl_dpy_mu_);
+    return true;
+}
+
+static void gles3_egl_dpy_release_(LnvEGLDisplay dpy)
+{
+    size_t i;
+    if (dpy == LNV_EGL_NO_DISPLAY) return;
+    pthread_mutex_lock(&g_egl_dpy_mu_);
+    for (i = 0u; i < sizeof(g_egl_dpy_refs_) / sizeof(g_egl_dpy_refs_[0]); ++i) {
+        if (g_egl_dpy_refs_[i].dpy == dpy) {
+            if (g_egl_dpy_refs_[i].refs > 0) g_egl_dpy_refs_[i].refs--;
+            /* Intentionally NEVER call eglTerminate even when refs hits 0: EGL_DEFAULT_DISPLAY
+             * and Mesa surfaceless displays are process-wide singletons; terminating them
+             * invalidates other LnvGpuDevice instances or host EGL users in the same process. */
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_egl_dpy_mu_);
+}
 
 typedef struct LnvGlEglCtx_ {
     LnvGlPlatformCtx_ base;
@@ -71,14 +124,14 @@ typedef struct LnvGlEglCtx_ {
     void *lib_egl;
     void *lib_gles;
     LnvEGLDisplay dpy;
+    bool dpy_acquired;
     LnvEGLSurface surf;
     LnvEGLContext egl_ctx;
-    PfnEglTerminate eglTerminate;
     PfnEglDestroySurface eglDestroySurface;
     PfnEglDestroyContext eglDestroyContext;
     PfnEglMakeCurrent eglMakeCurrent;
+    PfnEglGetCurrentContext eglGetCurrentContext;
     PfnEglGetProcAddress eglGetProcAddress;
-    PfnEglReleaseThread eglReleaseThread;
 } LnvGlEglCtx_;
 
 static void *gles3_egl_dlsym_(void *lib, const char *name)
@@ -96,6 +149,13 @@ static void *gles3_egl_get_proc_(const char *name, void *user)
     return p;
 }
 
+static bool gles3_egl_is_current_(LnvGlPlatformCtx_ *base)
+{
+    LnvGlEglCtx_ *c = (LnvGlEglCtx_ *)base;
+    if (c == NULL || c->egl_ctx == LNV_EGL_NO_CONTEXT || c->eglGetCurrentContext == NULL) return false;
+    return c->eglGetCurrentContext() == c->egl_ctx;
+}
+
 static bool gles3_egl_make_current_(LnvGlPlatformCtx_ *base)
 {
     LnvGlEglCtx_ *c = (LnvGlEglCtx_ *)base;
@@ -110,7 +170,9 @@ static void gles3_egl_destroy_(LnvGlPlatformCtx_ *base)
     if (c == NULL) return;
     alloc = c->alloc;
     if (c->dpy != LNV_EGL_NO_DISPLAY) {
-        if (c->eglMakeCurrent != NULL) {
+        /* Only unbind if this context is currently bound on this thread (never clobber another EGL user). */
+        if (c->egl_ctx != LNV_EGL_NO_CONTEXT && c->eglGetCurrentContext != NULL &&
+            c->eglGetCurrentContext() == c->egl_ctx && c->eglMakeCurrent != NULL) {
             c->eglMakeCurrent(c->dpy, LNV_EGL_NO_SURFACE, LNV_EGL_NO_SURFACE, LNV_EGL_NO_CONTEXT);
         }
         if (c->egl_ctx != LNV_EGL_NO_CONTEXT && c->eglDestroyContext != NULL) {
@@ -119,9 +181,10 @@ static void gles3_egl_destroy_(LnvGlPlatformCtx_ *base)
         if (c->surf != LNV_EGL_NO_SURFACE && c->eglDestroySurface != NULL) {
             c->eglDestroySurface(c->dpy, c->surf);
         }
-        if (c->eglTerminate != NULL) c->eglTerminate(c->dpy);
+        if (c->dpy_acquired) {
+            gles3_egl_dpy_release_(c->dpy);
+        }
     }
-    if (c->eglReleaseThread != NULL) c->eglReleaseThread();
     if (c->lib_gles != NULL) dlclose(c->lib_gles);
     if (c->lib_egl != NULL) dlclose(c->lib_egl);
     lnv_free(alloc, c, sizeof(*c), LNV_ALIGNOF(LnvGlEglCtx_));
@@ -156,7 +219,6 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
     PfnEglCreatePbufferSurface p_create_pb = NULL;
     PfnEglCreateContext p_create_ctx = NULL;
     PfnEglGetError p_get_err = NULL;
-    LnvEGLint maj = 0, min = 0;
     LnvEGLConfig cfg = NULL;
     LnvEGLint num_cfg = 0;
     const char *dpy_exts = NULL;
@@ -174,6 +236,7 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
     c->base.get_proc = gles3_egl_get_proc_;
     c->base.get_proc_user = c;
     c->base.destroy = gles3_egl_destroy_;
+    c->base.is_current = gles3_egl_is_current_;
     c->base.make_current = gles3_egl_make_current_;
 
 #if defined(LNV_PLATFORM_ANDROID)
@@ -204,7 +267,6 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
         void *s;
         s = gles3_egl_dlsym_(c->lib_egl, "eglGetDisplay"); memcpy(&p_get_dpy, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglInitialize"); memcpy(&p_init, &s, sizeof(s));
-        s = gles3_egl_dlsym_(c->lib_egl, "eglTerminate"); memcpy(&c->eglTerminate, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglQueryString"); memcpy(&p_query_str, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglBindAPI"); memcpy(&p_bind_api, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglChooseConfig"); memcpy(&p_choose_cfg, &s, sizeof(s));
@@ -213,12 +275,12 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
         s = gles3_egl_dlsym_(c->lib_egl, "eglCreateContext"); memcpy(&p_create_ctx, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglDestroyContext"); memcpy(&c->eglDestroyContext, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglMakeCurrent"); memcpy(&c->eglMakeCurrent, &s, sizeof(s));
+        s = gles3_egl_dlsym_(c->lib_egl, "eglGetCurrentContext"); memcpy(&c->eglGetCurrentContext, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglGetProcAddress"); memcpy(&c->eglGetProcAddress, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglGetError"); memcpy(&p_get_err, &s, sizeof(s));
-        s = gles3_egl_dlsym_(c->lib_egl, "eglReleaseThread"); memcpy(&c->eglReleaseThread, &s, sizeof(s));
     }
-    if (!p_get_dpy || !p_init || !c->eglTerminate || !p_choose_cfg || !p_create_ctx ||
-        !c->eglDestroyContext || !c->eglMakeCurrent || !c->eglGetProcAddress) {
+    if (!p_get_dpy || !p_init || !p_choose_cfg || !p_create_ctx || !c->eglDestroyContext ||
+        !c->eglMakeCurrent || !c->eglGetCurrentContext || !c->eglGetProcAddress) {
         gles3_egl_destroy_(&c->base);
         return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "GLES3 EGL: missing core EGL symbols");
     }
@@ -236,9 +298,10 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
     }
 
 #if defined(LNV_PLATFORM_LINUX)
-    if ((device_flags & 0x8u) != 0u && p_get_plat_dpy != NULL) { /* LNV_GPU_DEVICE_SOFTWARE */
+    if ((device_flags & LNV_GPU_DEVICE_SOFTWARE) != 0u && p_get_plat_dpy != NULL) {
         c->dpy = p_get_plat_dpy(LNV_EGL_PLATFORM_SURFACELESS_MESA, LNV_EGL_DEFAULT_DISPLAY, NULL);
-        if (c->dpy != LNV_EGL_NO_DISPLAY && p_init(c->dpy, &maj, &min) == LNV_EGL_TRUE) {
+        if (gles3_egl_dpy_acquire_(c->dpy, p_init)) {
+            c->dpy_acquired = true;
             initialized = true;
         } else {
             c->dpy = LNV_EGL_NO_DISPLAY;
@@ -247,7 +310,8 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
 #endif
     if (!initialized) {
         c->dpy = p_get_dpy(LNV_EGL_DEFAULT_DISPLAY);
-        if (c->dpy != LNV_EGL_NO_DISPLAY && p_init(c->dpy, &maj, &min) == LNV_EGL_TRUE) {
+        if (gles3_egl_dpy_acquire_(c->dpy, p_init)) {
+            c->dpy_acquired = true;
             initialized = true;
         } else {
             c->dpy = LNV_EGL_NO_DISPLAY;
@@ -255,7 +319,8 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags, LnvG
     }
     if (!initialized && p_get_plat_dpy != NULL) {
         c->dpy = p_get_plat_dpy(LNV_EGL_PLATFORM_SURFACELESS_MESA, LNV_EGL_DEFAULT_DISPLAY, NULL);
-        if (c->dpy != LNV_EGL_NO_DISPLAY && p_init(c->dpy, &maj, &min) == LNV_EGL_TRUE) {
+        if (gles3_egl_dpy_acquire_(c->dpy, p_init)) {
+            c->dpy_acquired = true;
             initialized = true;
         } else {
             c->dpy = LNV_EGL_NO_DISPLAY;

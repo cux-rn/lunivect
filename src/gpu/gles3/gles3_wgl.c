@@ -24,6 +24,7 @@
 typedef HGLRC (WINAPI *PfnWglCreateContext)(HDC);
 typedef BOOL (WINAPI *PfnWglDeleteContext)(HGLRC);
 typedef BOOL (WINAPI *PfnWglMakeCurrent)(HDC, HGLRC);
+typedef HGLRC (WINAPI *PfnWglGetCurrentContext)(void);
 typedef PROC (WINAPI *PfnWglGetProcAddress)(LPCSTR);
 typedef HGLRC (WINAPI *PfnWglCreateContextAttribsARB)(HDC, HGLRC, const int *);
 
@@ -36,6 +37,7 @@ typedef struct LnvGlWglCtx_ {
     HGLRC hglrc;
     PfnWglDeleteContext wglDeleteContext;
     PfnWglMakeCurrent wglMakeCurrent;
+    PfnWglGetCurrentContext wglGetCurrentContext;
     PfnWglGetProcAddress wglGetProcAddress;
 } LnvGlWglCtx_;
 
@@ -57,6 +59,13 @@ static void *gles3_wgl_get_proc_(const char *name, void *user)
     return p;
 }
 
+static bool gles3_wgl_is_current_(LnvGlPlatformCtx_ *base)
+{
+    LnvGlWglCtx_ *c = (LnvGlWglCtx_ *)base;
+    if (c == NULL || c->hglrc == NULL || c->wglGetCurrentContext == NULL) return false;
+    return c->wglGetCurrentContext() == c->hglrc;
+}
+
 static bool gles3_wgl_make_current_(LnvGlPlatformCtx_ *base)
 {
     LnvGlWglCtx_ *c = (LnvGlWglCtx_ *)base;
@@ -70,7 +79,11 @@ static void gles3_wgl_destroy_(LnvGlPlatformCtx_ *base)
     const LnvAllocator *alloc;
     if (c == NULL) return;
     alloc = c->alloc;
-    if (c->wglMakeCurrent != NULL) c->wglMakeCurrent(NULL, NULL);
+    /* Only unbind when our context is currently bound on this thread. */
+    if (c->hglrc != NULL && c->wglGetCurrentContext != NULL &&
+        c->wglGetCurrentContext() == c->hglrc && c->wglMakeCurrent != NULL) {
+        c->wglMakeCurrent(NULL, NULL);
+    }
     if (c->hglrc != NULL && c->wglDeleteContext != NULL) c->wglDeleteContext(c->hglrc);
     if (c->hdc != NULL && c->hwnd != NULL) ReleaseDC(c->hwnd, c->hdc);
     if (c->hwnd != NULL) DestroyWindow(c->hwnd);
@@ -98,6 +111,7 @@ LnvResult lnv_gles3_ctx_create_wgl_(LnvContext *ctx, uint32_t device_flags, LnvG
     c->base.get_proc = gles3_wgl_get_proc_;
     c->base.get_proc_user = c;
     c->base.destroy = gles3_wgl_destroy_;
+    c->base.is_current = gles3_wgl_is_current_;
     c->base.make_current = gles3_wgl_make_current_;
 
     c->dll = LoadLibraryExW(L"opengl32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -111,9 +125,10 @@ LnvResult lnv_gles3_ctx_create_wgl_(LnvContext *ctx, uint32_t device_flags, LnvG
         fp = GetProcAddress(c->dll, "wglCreateContext"); memcpy(&p_create, &fp, sizeof(fp));
         fp = GetProcAddress(c->dll, "wglDeleteContext"); memcpy(&c->wglDeleteContext, &fp, sizeof(fp));
         fp = GetProcAddress(c->dll, "wglMakeCurrent"); memcpy(&c->wglMakeCurrent, &fp, sizeof(fp));
+        fp = GetProcAddress(c->dll, "wglGetCurrentContext"); memcpy(&c->wglGetCurrentContext, &fp, sizeof(fp));
         fp = GetProcAddress(c->dll, "wglGetProcAddress"); memcpy(&c->wglGetProcAddress, &fp, sizeof(fp));
     }
-    if (!p_create || !c->wglDeleteContext || !c->wglMakeCurrent || !c->wglGetProcAddress) {
+    if (!p_create || !c->wglDeleteContext || !c->wglMakeCurrent || !c->wglGetCurrentContext || !c->wglGetProcAddress) {
         gles3_wgl_destroy_(&c->base);
         return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "GLES3 WGL: missing core WGL symbols");
     }

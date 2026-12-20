@@ -1936,7 +1936,7 @@ static void test_r3d_custom_shaders(void)
         R3dFx_ f;
         LnvGpuTexture rt, tex0;
         LnvR3dMesh quad;
-        LnvGpuShaderDesc frags[6];
+        LnvGpuShaderDesc frags[LNV_SHADERC_MAX_FORMATS];
         LnvR3dShaderDesc sd;
         LnvR3dShader sh_pbr = {0}, sh_unlit = {0}, sh_bad = {0};
         LnvR3dMaterial mat_pbr = {0}, mat_unlit = {0};

@@ -2643,8 +2643,12 @@ LNV_INLINE bool lnv_shader_r2d_test_custom_ps_custom(LnvGpuShaderFormat format, 
     return false;
 }
 
-/** Fill `out_frags` (up to 6 enabled formats) and `out_desc` for lnv_render2d_shader_create (uniform_size = 32). */
-LNV_INLINE void lnv_r2d_custom_shader_r2d_test_custom(LnvGpuShaderDesc out_frags[6], LnvRender2DShaderDesc *out_desc)
+#ifndef LNV_SHADERC_MAX_FORMATS
+#define LNV_SHADERC_MAX_FORMATS 6
+#endif
+
+/** Fill `out_frags` (up to LNV_SHADERC_MAX_FORMATS enabled formats) and `out_desc` for lnv_render2d_shader_create (uniform_size = 32). */
+LNV_INLINE void lnv_r2d_custom_shader_r2d_test_custom(LnvGpuShaderDesc out_frags[LNV_SHADERC_MAX_FORMATS], LnvRender2DShaderDesc *out_desc)
 {
     uint32_t n = 0u;
     if (lnv_shader_r2d_test_custom_ps_custom(LNV_GPU_SHADER_DXBC, &out_frags[n])) n++;

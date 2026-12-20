@@ -326,6 +326,12 @@ LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, v
     pr->max_vs_textures = v_int > 0 ? (uint32_t)v_int : 16u;
     v_int = 0; gl->GetIntegerv(LNV_GL_MAX_SAMPLES, &v_int);
     pr->max_msaa_samples = v_int >= 1 ? (uint32_t)v_int : 1u;
+    if (!pr->is_es) {
+        v_int = 0; gl->GetIntegerv(LNV_GL_MAX_INTEGER_SAMPLES, &v_int);
+        pr->max_integer_samples = (gl->GetError() == LNV_GL_NO_ERROR && v_int >= 1) ? (uint32_t)v_int : 1u;
+    } else {
+        pr->max_integer_samples = 1u;
+    }
 
     pr->software = gles3_contains_ci_(pr->renderer, "llvmpipe") ||
                    gles3_contains_ci_(pr->renderer, "softpipe") ||
@@ -376,6 +382,9 @@ LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, v
         pr->has_cube_array = (pr->major > 3 || (pr->major == 3 && pr->minor >= 2)) ||
                              gles3_has_ext_(gl, num_exts, "GL_EXT_texture_cube_map_array");
         pr->has_bgra8 = gles3_has_ext_(gl, num_exts, "GL_EXT_texture_format_BGRA8888");
+        pr->has_bgra8_storage = pr->has_bgra8 &&
+                                (gles3_has_ext_(gl, num_exts, "GL_EXT_texture_storage") ||
+                                 gles3_has_ext_(gl, num_exts, "GL_APPLE_texture_format_BGRA8888"));
         pr->has_norm16 = gles3_has_ext_(gl, num_exts, "GL_EXT_texture_norm16");
         pr->has_color_buffer_float = (pr->major > 3 || (pr->major == 3 && pr->minor >= 2)) ||
                                      gles3_has_ext_(gl, num_exts, "GL_EXT_color_buffer_float");
@@ -385,6 +394,7 @@ LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, v
         pr->has_texture_float_linear = gles3_has_ext_(gl, num_exts, "GL_OES_texture_float_linear");
         pr->has_texture_half_float_linear = true; /* ES 3.0 core mandates RGBA16F/RG16F/R16F linear filtering */
         LNV_GL_LOAD_OPT(InvalidateFramebuffer, "glInvalidateFramebuffer");
+        LNV_GL_LOAD_OPT(GetInternalformativ, "glGetInternalformativ");
     } else {
         if ((pr->major > 4 || (pr->major == 4 && pr->minor >= 5)) ||
             gles3_has_ext_(gl, num_exts, "GL_ARB_clip_control")) {
@@ -404,6 +414,7 @@ LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, v
         }
         pr->has_cube_array = (pr->major >= 4) || gles3_has_ext_(gl, num_exts, "GL_ARB_texture_cube_map_array");
         pr->has_bgra8 = true;
+        pr->has_bgra8_storage = true;
         pr->has_norm16 = true;
         pr->has_color_buffer_float = true;
         pr->has_color_buffer_half_float = true;
@@ -413,6 +424,10 @@ LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, v
         if ((pr->major > 4 || (pr->major == 4 && pr->minor >= 3)) ||
             gles3_has_ext_(gl, num_exts, "GL_ARB_invalidate_subdata")) {
             LNV_GL_LOAD_OPT(InvalidateFramebuffer, "glInvalidateFramebuffer");
+        }
+        if ((pr->major > 4 || (pr->major == 4 && pr->minor >= 2)) ||
+            gles3_has_ext_(gl, num_exts, "GL_ARB_internalformat_query")) {
+            LNV_GL_LOAD_OPT(GetInternalformativ, "glGetInternalformativ");
         }
     }
 

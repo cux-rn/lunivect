@@ -235,6 +235,7 @@ static void test_gles3_device_and_caps(void)
     LNV_CHECK((caps.features & LNV_GPU_FEATURE_STORAGE_BUFFERS) == 0u);
     LNV_CHECK((caps.features & LNV_GPU_FEATURE_STORAGE_TEXTURES) == 0u);
     LNV_CHECK((caps.features & LNV_GPU_FEATURE_INDIRECT_DRAW) == 0u);
+    LNV_CHECK((caps.features & LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY) == 0u);
     LNV_CHECK((caps.features & LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET) != 0u);
 
     /* Format features honesty. */
@@ -244,12 +245,17 @@ static void test_gles3_device_and_caps(void)
     }
     {
         LnvGpuFormatFeatures rgba8 = lnv_gpu_device_format_features(dev, LNV_GPU_FORMAT_RGBA8_UNORM);
+        LnvGpuFormatFeatures rgba16f = lnv_gpu_device_format_features(dev, LNV_GPU_FORMAT_RGBA16_FLOAT);
         LnvGpuFormatFeatures r32u = lnv_gpu_device_format_features(dev, LNV_GPU_FORMAT_R32_UINT);
         LnvGpuFormatFeatures d24s8 = lnv_gpu_device_format_features(dev, LNV_GPU_FORMAT_D24_UNORM_S8_UINT);
         LNV_CHECK((rgba8 & (LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_FILTERABLE |
                             LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_BLENDABLE)) ==
                   (LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_FILTERABLE |
                    LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_BLENDABLE));
+        /* 16F blending is supported whenever 16F render targets are supported (no GL_EXT_float_blend gate). */
+        if ((rgba16f & LNV_GPU_FORMAT_FEATURE_RENDER_TARGET) != 0u) {
+            LNV_CHECK((rgba16f & LNV_GPU_FORMAT_FEATURE_BLENDABLE) != 0u);
+        }
         LNV_CHECK((r32u & LNV_GPU_FORMAT_FEATURE_FILTERABLE) == 0u);
         LNV_CHECK((r32u & LNV_GPU_FORMAT_FEATURE_BLENDABLE) == 0u);
         LNV_CHECK((r32u & LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE) == 0u);
@@ -627,11 +633,329 @@ static void test_gles3_array_cube_copy_and_sampler(void)
     lnv_context_destroy(ctx);
 }
 
+static void gles3_clear_and_read_rgba_(LnvGpuDevice *dev, LnvGpuTexture tex, LnvGpuBuffer rb,
+                                       uint8_t r, uint8_t g, uint8_t b, uint8_t a, unsigned char out[4])
+{
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuColorAttachment ca;
+    LnvGpuRenderPassDesc rp;
+    LnvGpuTextureRegion reg;
+    unsigned char raw[256];
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    memset(&ca, 0, sizeof(ca));
+    ca.texture = tex;
+    ca.load = LNV_GPU_LOAD_CLEAR;
+    ca.clear[0] = (float)r / 255.0f;
+    ca.clear[1] = (float)g / 255.0f;
+    ca.clear[2] = (float)b / 255.0f;
+    ca.clear[3] = (float)a / 255.0f;
+    rp = lnv_gpu_render_pass_desc_default();
+    rp.color = &ca;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    memset(&reg, 0, sizeof(reg));
+    reg.width = 4u;
+    reg.height = 4u;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &reg, rb, 0u, 256u);
+    LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb, 0u, raw, 16u) == LNV_OK);
+    memcpy(out, raw, 4u);
+}
+
+/* PR #326 review #1 & #2: two coexisting devices, interleaved context switching, destroy one -> other still renders. */
+static void test_gles3_multi_device_and_context_switch(void)
+{
+    LnvContext *ctx1 = NULL, *ctx2 = NULL;
+    LnvGpuDevice *dev1 = NULL, *dev2 = NULL;
+    LnvGpuTextureDesc td;
+    LnvGpuBufferDesc bd;
+    LnvGpuTexture t1 = {0u}, t2 = {0u};
+    LnvGpuBuffer rb1 = {0u}, rb2 = {0u};
+    unsigned char px[4];
+
+    if (!gles3_open_device_(&ctx1, &dev1)) return;
+    LNV_REQUIRE(gles3_open_device_(&ctx2, &dev2));
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 4u;
+    td.height = 4u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = 256u * 4u;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+
+    LNV_REQUIRE(lnv_gpu_texture_create(dev1, &td, NULL, &t1) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev1, &bd, NULL, &rb1) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_texture_create(dev2, &td, NULL, &t2) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev2, &bd, NULL, &rb2) == LNV_OK);
+
+    /* Interleave operations across dev1 and dev2 to force real context switches between calls. */
+    gles3_clear_and_read_rgba_(dev1, t1, rb1, 10u, 20u, 30u, 255u, px);
+    LNV_CHECK_EQ_INT((int)px[0], 10);
+    LNV_CHECK_EQ_INT((int)px[1], 20);
+    LNV_CHECK_EQ_INT((int)px[2], 30);
+
+    gles3_clear_and_read_rgba_(dev2, t2, rb2, 40u, 80u, 120u, 255u, px);
+    LNV_CHECK_EQ_INT((int)px[0], 40);
+    LNV_CHECK_EQ_INT((int)px[1], 80);
+    LNV_CHECK_EQ_INT((int)px[2], 120);
+
+    gles3_clear_and_read_rgba_(dev1, t1, rb1, 90u, 100u, 110u, 255u, px);
+    LNV_CHECK_EQ_INT((int)px[0], 90);
+    LNV_CHECK_EQ_INT((int)px[1], 100);
+    LNV_CHECK_EQ_INT((int)px[2], 110);
+
+    /* Destroy dev1 while dev2 is alive: must NOT terminate shared EGLDisplay or break dev2. */
+    lnv_gpu_buffer_destroy(dev1, rb1);
+    lnv_gpu_texture_destroy(dev1, t1);
+    lnv_gpu_device_destroy(dev1);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx1), 0u);
+    lnv_context_destroy(ctx1);
+
+    /* dev2 must continue rendering and reading back cleanly after dev1's teardown. */
+    gles3_clear_and_read_rgba_(dev2, t2, rb2, 200u, 150u, 50u, 255u, px);
+    LNV_CHECK_EQ_INT((int)px[0], 200);
+    LNV_CHECK_EQ_INT((int)px[1], 150);
+    LNV_CHECK_EQ_INT((int)px[2], 50);
+    LNV_CHECK_EQ_INT((int)px[3], 255);
+
+    lnv_gpu_buffer_destroy(dev2, rb2);
+    lnv_gpu_texture_destroy(dev2, t2);
+    lnv_gpu_device_destroy(dev2);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx2), 0u);
+    lnv_context_destroy(ctx2);
+}
+
+/* PR #326 review #3 & #5: SOFTWARE flag enforcement + exact minimum readback size & sentinel preservation + 16F readback. */
+static void test_gles3_software_flag_and_min_readback_bounds(void)
+{
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvGpuCaps caps;
+
+    if (!gles3_open_device_(&ctx, &dev)) return;
+    memset(&caps, 0, sizeof(caps));
+    caps.size = (uint32_t)sizeof(caps);
+    LNV_REQUIRE(lnv_gpu_device_caps(dev, &caps) == LNV_OK);
+
+    /* 1. Verify SOFTWARE / REQUIRE_HARDWARE flags are strictly enforced against actual renderer. */
+    {
+        LnvContext *ctx_chk = NULL;
+        LnvGpuDevice *dev_chk = NULL;
+        LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx_chk) == LNV_OK);
+        dd.backend = LNV_GPU_BACKEND_GLES3;
+        dd.flags = caps.software ? LNV_GPU_DEVICE_REQUIRE_HARDWARE : LNV_GPU_DEVICE_SOFTWARE;
+        LNV_CHECK_EQ_INT(lnv_gpu_device_create(ctx_chk, &dd, &dev_chk), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(dev_chk == NULL);
+        lnv_context_destroy(ctx_chk);
+    }
+
+    /* 2. R8_UNORM (non-direct 1-channel repack on ES): exact minimum buffer pitch*(h-1) + row_bytes (no OOB),
+     *    and larger sentinel-filled buffer ensuring padding/trailing bytes remain untouched 0xA5. */
+    {
+        const uint32_t W = 8u, H = 3u, PITCH = 256u;
+        const size_t min_sz = (size_t)PITCH * (size_t)(H - 1u) + (size_t)W; /* 520 bytes (multiple of 4, < 768) */
+        const size_t big_sz = (size_t)PITCH * (size_t)H + 64u;
+        LnvGpuTextureDesc td;
+        LnvGpuBufferDesc bd;
+        LnvGpuTexture tex = {0u};
+        LnvGpuBuffer rb_min = {0u}, rb_big = {0u}, sent_src = {0u};
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment ca;
+        LnvGpuRenderPassDesc rp;
+        LnvGpuTextureRegion reg;
+        unsigned char init_sentinel[256u * 3u + 64u];
+        unsigned char out_min[256u * 2u + 8u];
+        unsigned char out_big[256u * 3u + 64u];
+        uint32_t row, col;
+
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.format = LNV_GPU_FORMAT_R8_UNORM;
+        td.width = W;
+        td.height = H;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = (uint64_t)min_sz;
+        bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb_min) == LNV_OK);
+
+        bd.byte_size = (uint64_t)big_sz;
+        LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb_big) == LNV_OK);
+
+        memset(init_sentinel, 0xA5, sizeof(init_sentinel));
+        bd.usage = LNV_GPU_BUFFER_COPY_SRC;
+        bd.memory = LNV_GPU_MEMORY_GPU;
+        LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, init_sentinel, &sent_src) == LNV_OK);
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+        lnv_gpu_cmd_copy_buffer(cmd, sent_src, 0u, rb_big, 0u, (uint64_t)big_sz);
+        memset(&ca, 0, sizeof(ca));
+        ca.texture = tex;
+        ca.load = LNV_GPU_LOAD_CLEAR;
+        ca.clear[0] = 0.5f; /* ~128 */
+        rp = lnv_gpu_render_pass_desc_default();
+        rp.color = &ca;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        memset(&reg, 0, sizeof(reg));
+        reg.width = W;
+        reg.height = H;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &reg, rb_min, 0u, PITCH);
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &reg, rb_big, 0u, PITCH);
+        LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+        memset(out_min, 0, sizeof(out_min));
+        LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb_min, 0u, out_min, (uint64_t)min_sz) == LNV_OK);
+        for (row = 0u; row < H; ++row) {
+            for (col = 0u; col < W; ++col) {
+                unsigned char v = out_min[row * PITCH + col];
+                LNV_CHECK(v >= 126u && v <= 129u);
+            }
+        }
+
+        memset(out_big, 0, sizeof(out_big));
+        LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb_big, 0u, out_big, (uint64_t)big_sz) == LNV_OK);
+        for (row = 0u; row < H; ++row) {
+            for (col = 0u; col < W; ++col) {
+                unsigned char v = out_big[row * PITCH + col];
+                LNV_CHECK(v >= 126u && v <= 129u);
+            }
+            for (col = W; col < PITCH; ++col) {
+                LNV_CHECK_EQ_INT((int)out_big[row * PITCH + col], 0xA5);
+            }
+        }
+        for (col = (uint32_t)(PITCH * H); col < (uint32_t)big_sz; ++col) {
+            LNV_CHECK_EQ_INT((int)out_big[col], 0xA5);
+        }
+
+        lnv_gpu_buffer_destroy(dev, sent_src);
+        lnv_gpu_buffer_destroy(dev, rb_big);
+        lnv_gpu_buffer_destroy(dev, rb_min);
+        lnv_gpu_texture_destroy(dev, tex);
+    }
+
+    /* 3. RGBA16_FLOAT readback (exercises ES GL_IMPLEMENTATION_COLOR_READ_TYPE / f32->f16 conversion fallback). */
+    if ((lnv_gpu_device_format_features(dev, LNV_GPU_FORMAT_RGBA16_FLOAT) & LNV_GPU_FORMAT_FEATURE_RENDER_TARGET) != 0u) {
+        LnvGpuTextureDesc td;
+        LnvGpuBufferDesc bd;
+        LnvGpuTexture tex = {0u};
+        LnvGpuBuffer rb = {0u};
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment ca;
+        LnvGpuRenderPassDesc rp;
+        LnvGpuTextureRegion reg;
+        uint16_t halfs[4];
+
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.format = LNV_GPU_FORMAT_RGBA16_FLOAT;
+        td.width = 4u;
+        td.height = 4u;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = 256u * 4u;
+        bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+        memset(&ca, 0, sizeof(ca));
+        ca.texture = tex;
+        ca.load = LNV_GPU_LOAD_CLEAR;
+        ca.clear[0] = 1.0f;   /* 0x3C00 */
+        ca.clear[1] = 0.5f;   /* 0x3800 */
+        ca.clear[2] = 0.0f;   /* 0x0000 */
+        ca.clear[3] = 2.0f;   /* 0x4000 */
+        rp = lnv_gpu_render_pass_desc_default();
+        rp.color = &ca;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        memset(&reg, 0, sizeof(reg));
+        reg.width = 4u;
+        reg.height = 4u;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &reg, rb, 0u, 256u);
+        LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+        LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb, 0u, halfs, sizeof(halfs)) == LNV_OK);
+        LNV_CHECK_EQ_INT((int)halfs[0], 0x3C00);
+        LNV_CHECK_EQ_INT((int)halfs[1], 0x3800);
+        LNV_CHECK_EQ_INT((int)halfs[2], 0x0000);
+        LNV_CHECK_EQ_INT((int)halfs[3], 0x4000);
+
+        lnv_gpu_buffer_destroy(dev, rb);
+        lnv_gpu_texture_destroy(dev, tex);
+    }
+
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+#if defined(LNV_PLATFORM_LINUX)
+/* PR #326 review #6: exercise GLX context creation and Xlib error-handler guard when DISPLAY is set (e.g. Xvfb). */
+static void test_gles3_glx_context_under_x11(void)
+{
+    const char *dpy = getenv("DISPLAY");
+    LnvContext *ctx = NULL;
+    LnvGlPlatformCtx_ *plat = NULL;
+    LnvGlProcs_ gl;
+    LnvGlProbe_ probe;
+    LnvResult r;
+
+    if (dpy == NULL || dpy[0] == '\0') {
+        printf("  SKIP gpu.gles3.glx_context_under_x11: DISPLAY not set (run under xvfb-run to cover GLX)\n");
+        return;
+    }
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    r = lnv_gles3_ctx_create_glx_(ctx, 0u, &plat);
+    LNV_REQUIRE(r == LNV_OK && plat != NULL);
+    LNV_CHECK(!plat->is_es);
+    LNV_CHECK(plat->is_current != NULL && plat->is_current(plat));
+    LNV_REQUIRE(lnv_gles3_load_and_probe_(ctx, plat->get_proc, plat->get_proc_user, &gl, &probe) == LNV_OK);
+    LNV_CHECK(!probe.is_es);
+    LNV_CHECK(probe.major > 3 || (probe.major == 3 && probe.minor >= 3));
+    plat->destroy(plat);
+    lnv_context_destroy(ctx);
+}
+#endif
+
 LNV_TEST_SUITE(gpu_gles3) = {
     {"gpu.gles3.loader_version_and_limit_rejection", test_gles3_loader_rejection},
     {"gpu.gles3.device_and_caps", test_gles3_device_and_caps},
     {"gpu.gles3.buffer_upload_copy_readback", test_gles3_buffer_upload_copy_readback},
     {"gpu.gles3.texture_clear_upload_readback", test_gles3_texture_clear_upload_readback},
     {"gpu.gles3.array_cube_copy_and_sampler", test_gles3_array_cube_copy_and_sampler},
+    {"gpu.gles3.multi_device_and_context_switch", test_gles3_multi_device_and_context_switch},
+    {"gpu.gles3.software_flag_and_min_readback_bounds", test_gles3_software_flag_and_min_readback_bounds},
+#if defined(LNV_PLATFORM_LINUX)
+    {"gpu.gles3.glx_context_under_x11", test_gles3_glx_context_under_x11},
+#endif
 };
 LNV_TEST_SUITE_COUNT(gpu_gles3);
