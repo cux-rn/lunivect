@@ -285,6 +285,8 @@ jobs:
           # The validation layer (incl. synchronization validation) in the plain builds; under the
           # sanitizers it would only add uninstrumented code.
           LNV_TEST_VK_VALIDATION: ${{ contains(matrix.preset, 'san') && '0' || '1' }}
+          # Linux CI provides Mesa llvmpipe, so GLES3 golden scenes must run rather than skip.
+          LNV_TEST_GLES3_REQUIRED: '1'
           # The loader unloads lavapipe at vkDestroyInstance. LeakSanitizer then reports Mesa's own
           # allocations with "<unknown module>" frames that no suppression can match, and
           # ThreadSanitizer aborts when a library its called_from_lib suppression matched is

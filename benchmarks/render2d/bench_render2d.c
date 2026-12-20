@@ -8,7 +8,7 @@
  * time (begin -> end), batch/instance counts, and steady-state heap allocations.
  *
  * Usage:
- *   bench-render2d [--backend d3d11|vulkan|metal] [--software]
+ *   bench-render2d [--backend d3d11|vulkan|metal|gles3] [--software]
  *                  [--frames 200] [--warmup 20] [--gradients 16] [--csv out.csv]
  */
 #include "lunivect/core.h"
@@ -76,6 +76,7 @@ static bool parse_args(int argc, char **argv, BenchOpts *o)
             if (strcmp(b, "d3d11") == 0) o->backend = LNV_GPU_BACKEND_D3D11;
             else if (strcmp(b, "vulkan") == 0) o->backend = LNV_GPU_BACKEND_VULKAN;
             else if (strcmp(b, "metal") == 0) o->backend = LNV_GPU_BACKEND_METAL;
+            else if (strcmp(b, "gles3") == 0) o->backend = LNV_GPU_BACKEND_GLES3;
             else {
                 fprintf(stderr, "bench-render2d: unknown backend '%s'\n", b);
                 return false;
