@@ -47,9 +47,11 @@ LNV_API LnvResult lnv_text_area_byte_length(const LnvUi *ui, LnvNode node, size_
 
 /**
  * Copy UTF-8 bytes starting at `byte_offset` into `out_buf` (NUL-terminated when `buf_cap > 0`).
+ * When `buf_cap == 0` (`out_buf` may be `NULL`), writes the remaining byte count to `*out_written`.
  * @thread ui-thread
  * @ownership Borrows `ui`; writes into caller-owned `out_buf` and `*out_written`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (including `byte_offset > doc_len`), LNV_ERR_STALE_HANDLE,
+ *         or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t byte_offset,
@@ -369,7 +371,8 @@ LNV_INLINE LnvTreeViewDelegate lnv_tree_view_delegate_default(void)
  * Attach or detach a hierarchical tree model (`NULL` clears).
  * @thread ui-thread
  * @ownership Borrows `ui` and `model` (`model` must outlive attachment or be cleared before destroy).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA (cycle or exceeds max depth),
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_tree_view_set_model(LnvUi *ui, LnvNode tree_view, LnvTreeModel *model);
@@ -519,11 +522,12 @@ typedef int (*LnvTableSortCmpFn)(uint32_t a_row, uint32_t b_row, void *user);
 typedef void (*LnvTableSortDoneFn)(void *user, LnvResult status, uint64_t expected_epoch);
 
 /**
- * Replace column definitions on `table_view` (validates unique `column_id` and width bounds atomically).
+ * Replace column definitions on `table_view` (validates unique `column_id` and width bounds atomically;
+ * titles longer than `LNV_TABLE_MAX_TITLE_BYTES` are truncated on code-point boundaries).
  * @thread ui-thread
  * @ownership Borrows `ui` and copies `columns[0..count-1]`; caller retains ownership.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
- *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_table_view_set_columns(LnvUi *ui, LnvNode table_view,
@@ -717,7 +721,8 @@ LNV_API LnvResult lnv_property_grid_get_visible_entry(const LnvUi *ui, LnvNode p
  * Toggle collapsed/expanded state of `group_utf8` in `property_grid`.
  * @thread ui-thread
  * @ownership Borrows `ui` and `group_utf8`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_property_grid_toggle_group(LnvUi *ui, LnvNode property_grid, const char *group_utf8);

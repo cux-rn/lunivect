@@ -1,6 +1,6 @@
 # RFC-0023：Phase 5 专业控件公共 API、元数据与 Windows UIA 富文本补齐
 
-> 状态：**Accepted（2026-12-15，Claude 审定；PR #221、#255、#289；2026-12-16 Revision 3 由 Claude 审定，PR #301；2026-12-19 Revision 4 `DockSpace` 由 GPT/Codex 审定，PR #303）** · 起草：Neon · 审查：Claude（首席架构师）、GPT/Codex（Revision 4 临时接替审查）
+> 状态：**Accepted（2026-12-15，Claude 审定；PR #221、#255、#289；2026-12-16 Revision 3 由 Claude 审定，PR #301；2026-12-19 Revision 4 `DockSpace` 由 GPT/Codex 审定，PR #303；2026-12-21 Revision 5 由 Claude 定案）** · 起草：Neon · 审查：Claude（首席架构师）、GPT/Codex（Revision 4 临时接替审查）
 > 关联任务：`T5-RFC-01`、`T5-RFC-01b`（`docs/tasks/phase5-7-taskbook.md` §2 第 4 项、§4.1）
 > 上游规范：`RFC-0011`（UI 核心与控件模型）、`RFC-0014`（Phase 3 控件与 `LnvListModel`）、`RFC-0016`（Animation 时间线）、`RFC-0017`（无障碍与语义树）、`RFC-0021`（C ABI 与结构体演进）、`docs/ui/01-ui-object-model.md`、`docs/validation/01-reference-apps.md` §4（`Binary Viewer`）、`docs/architecture/04-modules.md`
 
@@ -1133,3 +1133,55 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
 ## 10. Revision 4 修订说明（2026-12-16，`DockSpace` `T5-UI-07`）
 
 本修订（Revision 4）在 `T5-UI-07` 动工前补齐 §2.7 `DockSpace` 的全部硬上限常量（`LNV_DOCK_MAX_*`）、`DockSpace.json` 属性（`tabBarHeight`、`splitterThickness`、`allowFloating`、`allowClose`）与事件（`onLayoutChange`、`onPanelClose`、`onActivePanelChange`）、拖回/查询函数（`lnv_dock_space_dock_panel`、`lnv_dock_space_is_floating`、`lnv_dock_space_panel_count`、`lnv_dock_space_active_panel`）以及全部 `lnv_dock_space_*` 函数的 `@thread` / `@ownership` / `@return` 契约，不改变已有结构体或函数签名。
+
+---
+
+## 11. Revision 5 勘误与增量接口（2026-12-21，Claude 定案；全部 `@stability experimental`）
+
+配合重开并补完 `T5-UI-05` 与 `T5-UI-06`，新增以下 `@stability experimental` 事件、结构体与 `TableView` 列状态接口（不改变任何 `stable` 签名与布局）：
+
+```c
+#define LNV_UI_EVENT_TOAST_ACTION        270u  /* 冒泡，参数 LnvToastEventArgs */
+#define LNV_UI_EVENT_COLUMN_STATE_CHANGE 271u  /* 冒泡，用户改列宽、顺序或显隐之后 */
+
+typedef struct LnvToastEventArgs {
+    uint32_t size;
+    uint32_t reason;    /* 仅 CLOSE：0 超时 1 用户关闭 2 点了操作按钮 3 API 4 被挤出 */
+    uint64_t toast_id;
+} LnvToastEventArgs;
+
+typedef struct LnvTableColumnState {   /* 数组顺序就是显示顺序 */
+    uint32_t size;
+    uint32_t column_id;
+    float width_dip;
+    bool hidden;
+} LnvTableColumnState;
+
+/**
+ * Query TableView column display order, widths, and visibility.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes up to `max` entries to `out` and total column count to optional `*out_total`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_table_view_get_column_states(const LnvUi *ui, LnvNode node,
+                                                   LnvTableColumnState *out, uint32_t max,
+                                                   uint32_t *out_total);
+
+/**
+ * Update TableView column display order, widths, and visibility atomically.
+ * Unknown column IDs are ignored; omitted existing columns stay in their prior relative order
+ * after the listed columns. On validation or allocation failure, existing state is unchanged.
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `states`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node,
+                                                   const LnvTableColumnState *states, uint32_t count);
+```
+
+补充行为契约：
+- **`Toast`**：`LNV_UI_EVENT_CLOSE` 亦携带 `LnvToastEventArgs`（`reason`：`0` 超时、`1` 用户关闭、`2` 点击操作按钮、`3` API 调用、`4` 超过 `maxVisible` 被挤出）；点击操作按钮时先派发 `LNV_UI_EVENT_TOAST_ACTION`，再以 `reason = 2` 关闭该条。操作按钮与关闭按钮为内部 `Button` 子节点，宿主本身不抢焦点，按钮可用 `Tab` 到达，焦点在其内时 `Esc` 关闭该条。
+- **`TableView`**：列头支持拖动换位与右键菜单显隐；键盘支持 `Alt+Left/Right` 移动列、`Shift+Left/Right` 调整列宽、`Space` 排序。
+- **`TextArea`**：`LNV_PROP_TEXT` 同步上限保持 §2.1 的 16 MiB，但不在每次按键时复制整文，改为读取属性时按需生成（`> 16 MiB` 仍返回 `LNV_ERR_LIMIT_EXCEEDED`）。文档在上次写属性之后修改过时，外部写入 `LNV_PROP_TEXT` 跳过相等比较总是应用；若 `LNV_PROP_TEXT` 存在 `LNV_BINDING_TWO_WAY` 绑定或节点订阅了 `LNV_UI_EVENT_PROPERTY_CHANGED`，每次编辑立即生成快照写回属性（`> 16 MiB` 不写回并每控件警告一次）。编辑通知顺序为先 `LNV_UI_EVENT_VALUE_CHANGED`（`property = LNV_PROP_TEXT`，`old_value` / `new_value` 类型为 `LNV_VALUE_NONE`，接收方通过 `lnv_node_get` 按需读取）、后 `LNV_UI_EVENT_CHANGE`。

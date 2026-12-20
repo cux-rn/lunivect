@@ -330,6 +330,8 @@ typedef struct LnvScrollEventArgs {
 
 typedef struct LnvValueChangedEventArgs {
     LnvPropId property;
+    /* May be LNV_VALUE_NONE for large-document widgets (e.g. TextArea LNV_PROP_TEXT) to avoid
+     * copying whole documents per keystroke; read current content via lnv_node_get (RFC-0023 §11). */
     LnvValue old_value;
     LnvValue new_value;
 } LnvValueChangedEventArgs;
