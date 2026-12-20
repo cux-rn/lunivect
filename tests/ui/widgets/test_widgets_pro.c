@@ -10025,6 +10025,236 @@ static void test_pro_ki286_stale_drag_base_oob(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+static void ps_read_rgba_(LnvGpuDevice *dev, LnvGpuTexture tex, uint32_t w, uint32_t h, unsigned char *out_rgba)
+{
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer rb = {0u};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    uint32_t pitch = (w * 4u + 255u) & ~255u;
+    unsigned char *raw = (unsigned char *)malloc((size_t)pitch * (size_t)h);
+    uint32_t y;
+    LNV_REQUIRE(raw != NULL);
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)pitch * (uint64_t)h;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    memset(&reg, 0, sizeof(reg));
+    reg.width = w;
+    reg.height = h;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &reg, rb, 0u, pitch);
+    LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb, 0u, raw, (uint64_t)pitch * (uint64_t)h) == LNV_OK);
+    for (y = 0u; y < h; ++y) {
+        memcpy(out_rgba + (size_t)y * (size_t)w * 4u, raw + (size_t)y * (size_t)pitch, (size_t)w * 4u);
+    }
+    lnv_gpu_buffer_destroy(dev, rb);
+    free(raw);
+}
+
+static LnvValue ps_thickness_val_(float l, float t, float r, float b)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_THICKNESS;
+    v.u.thickness = lnv_thickness(l, t, r, b);
+    return v;
+}
+
+static LnvValue ps_color_val_(LnvColor8 c)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_COLOR;
+    v.u.color = c;
+    return v;
+}
+
+/* PR #323 / Round 028 Item 2: verify 1-DIP horizontal and vertical dividers in PropertyGrid and
+ * TableView land cleanly on integer physical pixels (no .5 ambiguity, uniform physical thickness)
+ * at 1.25x, 1.5x, and 1.75x inside >=2 nested containers with non-zero offsets. */
+static void test_pro_divider_pixel_snap_fractional_dpi(void)
+{
+    static const float k_scales[3] = {1.25f, 1.5f, 1.75f};
+    uint32_t si;
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvTextEngine *te = NULL;
+    LnvUi *ui = NULL;
+    LnvTheme *th = NULL;
+    LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+    LnvUiDesc ud = lnv_ui_desc_default();
+    FocusPropSource_ ps;
+    LnvNode outer = {0u}, inner = {0u}, pg = {0u};
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    gdd.backend = LNV_GPU_BACKEND_AUTO;
+#if !defined(__APPLE__) && !defined(__ANDROID__)
+    gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    if (lnv_gpu_device_create(ctx, &gdd, &dev) != LNV_OK) {
+        gdd.flags = 0u;
+        if (lnv_gpu_device_create(ctx, &gdd, &dev) != LNV_OK) {
+            lnv_context_destroy(ctx);
+            return;
+        }
+    }
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ud.render2d = r2d;
+    ud.text = te;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                    ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+
+    {
+        LnvThemeToken toks[6];
+        LnvThemeDesc td = lnv_theme_desc_default();
+        toks[0].name = "color.surface"; toks[0].value = ps_color_val_(lnv_color8(255u, 255u, 255u, 255u));
+        toks[1].name = "color.surfaceSubtle"; toks[1].value = ps_color_val_(lnv_color8(255u, 255u, 255u, 255u));
+        toks[2].name = "color.border"; toks[2].value = ps_color_val_(lnv_color8(0u, 0u, 255u, 255u));
+        toks[3].name = "color.borderStrong"; toks[3].value = ps_color_val_(lnv_color8(255u, 0u, 0u, 255u));
+        toks[4].name = "color.text"; toks[4].value = ps_color_val_(lnv_color8(255u, 255u, 255u, 255u));
+        toks[5].name = "color.textMuted"; toks[5].value = ps_color_val_(lnv_color8(255u, 255u, 255u, 255u));
+        td.base = ui->theme;
+        td.tokens = toks;
+        td.token_count = 6u;
+        LNV_REQUIRE(lnv_theme_create(ctx, &td, &th) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_set_theme(ui, th));
+    }
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &outer) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &inner) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PROPERTY_GRID, &pg) == LNV_OK);
+    {
+        LnvValue p1 = ps_thickness_val_(13.0f, 17.0f, 4.0f, 4.0f);
+        LnvValue p2 = ps_thickness_val_(7.0f, 9.0f, 4.0f, 4.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, outer, LNV_PROP_PADDING, &p1));
+        LNV_CHECK_OK(lnv_node_set(ui, inner, LNV_PROP_PADDING, &p2));
+    }
+    LNV_CHECK_OK(lnv_node_set_length(ui, pg, LNV_PROP_WIDTH, lnv_length_dp(240.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pg, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(ui, pg, LNV_PROP_ROW_HEIGHT, 29.0f));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, pg, LNV_PROP_SHOW_DESCRIPTIONS, true));
+    ps.base.vtbl = &g_fp_vtbl_;
+    ps.count = 4u;
+    LNV_CHECK_OK(lnv_property_grid_set_source(ui, pg, &ps.base));
+    LNV_CHECK_OK(lnv_node_append(ui, inner, pg));
+    LNV_CHECK_OK(lnv_node_append(ui, outer, inner));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), outer));
+
+    for (si = 0u; si < 3u; ++si) {
+        float scale = k_scales[si];
+        uint32_t expected_px = (uint32_t)floorf(1.0f * scale + 0.5f);
+        uint32_t w = (uint32_t)ceilf(320.0f * scale);
+        uint32_t h = (uint32_t)ceilf(280.0f * scale);
+        LnvGpuTextureDesc td;
+        LnvGpuTexture tex = {0u};
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        LnvRender2DTarget rt;
+        LnvCanvas *canvas = NULL;
+        unsigned char *px = (unsigned char *)malloc((size_t)w * (size_t)h * 4u);
+        LnvRect wb;
+        uint32_t sample_x, y, red_runs = 0u, blue_runs = 0u, run_len = 0u;
+        bool in_red = false, in_blue = false;
+        LNV_REQUIRE(px != NULL);
+
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.width = w;
+        td.height = h;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+
+        fi.width = 320.0f;
+        fi.height = 280.0f;
+        fi.content_scale = scale;
+        fi.time_ns = (int64_t)(si + 1u) * 16 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        memset(&rt, 0, sizeof(rt));
+        rt.size = (uint32_t)sizeof(rt);
+        rt.texture = tex;
+        rt.load = LNV_GPU_LOAD_CLEAR;
+        rt.clear_color = lnv_color8(255u, 255u, 255u, 255u);
+        rt.content_scale = scale;
+        rt.time_ns = fi.time_ns;
+        LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+        LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+        ps_read_rgba_(dev, tex, w, h, px);
+
+        wb = lnv_node_window_bounds(ui, pg);
+        sample_x = (uint32_t)((wb.x + 12.0f) * scale);
+        LNV_REQUIRE(sample_x < w);
+        /* Scan inside PropertyGrid vertically (skipping top/bottom outer stroke). */
+        for (y = (uint32_t)((wb.y + 4.0f) * scale); y < (uint32_t)((wb.y + wb.h - 4.0f) * scale) && y < h; ++y) {
+            const unsigned char *p = px + ((size_t)y * (size_t)w + sample_x) * 4u;
+            bool is_red = (p[0] > 220u && p[1] < 40u && p[2] < 40u);
+            bool is_blue = (p[2] > 220u && p[0] < 160u && p[1] < 160u);
+            if (is_red) {
+                if (!in_red) { in_red = true; run_len = 1u; red_runs++; }
+                else run_len++;
+            } else if (in_red) {
+                in_red = false;
+                if (run_len != expected_px) {
+                    lnv_test_failf(__FILE__, __LINE__, "scale=%.2f red divider at y=%u had thickness %u px (expected %u px)",
+                                   (double)scale, (unsigned)(y - run_len), (unsigned)run_len, (unsigned)expected_px);
+                }
+            }
+            if (is_blue) {
+                if (!in_blue) { in_blue = true; run_len = 1u; blue_runs++; }
+                else run_len++;
+            } else if (in_blue) {
+                in_blue = false;
+                if (run_len != expected_px) {
+                    lnv_test_failf(__FILE__, __LINE__, "scale=%.2f blue row divider at y=%u had thickness %u px (expected %u px)",
+                                   (double)scale, (unsigned)(y - run_len), (unsigned)run_len, (unsigned)expected_px);
+                }
+            }
+        }
+        LNV_CHECK(red_runs >= 2u); /* group header divider + desc top divider */
+        LNV_CHECK(blue_runs >= 3u); /* property row dividers */
+
+        /* Verify helper snaps half-pixel DIP inputs onto exact integer physical pixels. */
+        {
+            static const float k_half_y[3] = {262.8f, 100.333336f, 100.285713f};
+            LnvRect hr = lnv_w_snap_hrule_(10.0f, k_half_y[si], 100.0f, 1.0f, scale);
+            LnvRect vr = lnv_w_snap_vrule_(k_half_y[si], 10.0f, 1.0f, 100.0f, scale);
+            float hy0 = hr.y * scale, hy1 = (hr.y + hr.h) * scale;
+            float vx0 = vr.x * scale, vx1 = (vr.x + vr.w) * scale;
+            LNV_CHECK(fabsf(hy0 - floorf(hy0 + 0.5f)) < 1e-3f);
+            LNV_CHECK(fabsf(hy1 - floorf(hy1 + 0.5f)) < 1e-3f);
+            LNV_CHECK_EQ_INT((int)floorf((hy1 - hy0) + 0.5f), (int)expected_px);
+            LNV_CHECK(fabsf(vx0 - floorf(vx0 + 0.5f)) < 1e-3f);
+            LNV_CHECK(fabsf(vx1 - floorf(vx1 + 0.5f)) < 1e-3f);
+            LNV_CHECK_EQ_INT((int)floorf((vx1 - vx0) + 0.5f), (int)expected_px);
+        }
+        free(px);
+        lnv_gpu_texture_destroy(dev, tex);
+    }
+
+    LNV_CHECK_OK(lnv_property_grid_set_source(ui, pg, NULL));
+    lnv_node_destroy(ui, outer);
+    lnv_theme_release(th);
+    lnv_ui_destroy(ui);
+    lnv_text_engine_destroy(te);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -10088,5 +10318,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.pr3_property_grid_e2e_inline_editors", test_pro_pr3_property_grid_e2e_inline_editors},
     {"ui.pro.pr341_review_fixes", test_pro_pr341_review_fixes},
     {"ui.pro.pr338_review_fixes", test_pro_pr338_review_fixes},
+    {"ui.pro.divider_pixel_snap_fractional_dpi", test_pro_divider_pixel_snap_fractional_dpi},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

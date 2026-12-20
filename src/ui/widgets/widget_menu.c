@@ -846,8 +846,9 @@ static void lnv_wsep_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     LnvColor8 col = lnv_w_theme_color_(self->ui, n, "color.border", lnv_color8(203u, 210u, 220u, 255u));
     LnvPaint p = lnv_paint_solid(col);
+    float scale = lnv_ui_effective_content_scale_(self->ui, n->self_handle);
     float y = floorf(bounds.y + bounds.h * 0.5f);
-    lnv_canvas_fill_rect(canvas, lnv_rect(bounds.x + 4.0f, y, fmaxf(0.0f, bounds.w - 8.0f), 1.0f), &p);
+    lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(bounds.x + 4.0f, y, fmaxf(0.0f, bounds.w - 8.0f), 1.0f, scale), &p);
 }
 
 /* ==== Registration =========================================================================== */

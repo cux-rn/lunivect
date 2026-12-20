@@ -265,7 +265,8 @@ static void lnv_wdlg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
 
         {
             LnvPaint sp = lnv_paint_solid(sep);
-            lnv_canvas_fill_rect(canvas, lnv_rect(cr.x, sep_y, cr.w, 1.0f), &sp);
+            lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(cr.x, sep_y, cr.w, 1.0f,
+                                                           lnv_ui_effective_content_scale_(ui, n->self_handle)), &sp);
         }
     }
 

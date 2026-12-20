@@ -916,7 +916,9 @@ static void lnv_wtb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             } else if ((r & 1u) != 0u) {
                 lnv_canvas_fill_rect(canvas, rr, &p_stripe);
             }
-            lnv_canvas_fill_rect(canvas, lnv_rect(bounds.x + 1.0f, ry + row_h - 1.0f, fmaxf(0.0f, bounds.w - 2.0f), 1.0f),
+            lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(bounds.x + 1.0f, ry + row_h - 1.0f,
+                                                           fmaxf(0.0f, bounds.w - 2.0f), 1.0f,
+                                                           lnv_ui_effective_content_scale_(self->ui, n->self_handle)),
                                  &p_border);
         }
         lnv_canvas_pop(canvas);
@@ -988,12 +990,16 @@ static void lnv_wtb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 }
                 {
                     float sep_x = is_rtl ? cx : (cx + cw - 1.0f);
-                    lnv_canvas_fill_rect(canvas, lnv_rect(sep_x, bounds.y + 5.0f, 1.0f, fmaxf(0.0f, hdr_h - 10.0f)),
+                    lnv_canvas_fill_rect(canvas, lnv_w_snap_vrule_(sep_x, bounds.y + 5.0f, 1.0f,
+                                                                   fmaxf(0.0f, hdr_h - 10.0f),
+                                                                   lnv_ui_effective_content_scale_(self->ui, n->self_handle)),
                                          &p_border);
                 }
                 col_x = is_rtl ? (col_x - cw) : (col_x + cw);
             }
-            lnv_canvas_fill_rect(canvas, lnv_rect(bounds.x + 1.0f, bounds.y + hdr_h - 1.0f, fmaxf(0.0f, bounds.w - 2.0f), 1.0f),
+            lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(bounds.x + 1.0f, bounds.y + hdr_h - 1.0f,
+                                                           fmaxf(0.0f, bounds.w - 2.0f), 1.0f,
+                                                           lnv_ui_effective_content_scale_(self->ui, n->self_handle)),
                                  &p_border_strong);
             lnv_canvas_pop(canvas);
         }
