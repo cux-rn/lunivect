@@ -1760,6 +1760,558 @@ static void test_vp_stale_text_input_root_and_cross_viewport_drop(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== PR C (34#1, 34#4, 34#5, 34#6, 34#7) regression tests ==================================== */
+
+typedef struct VpPrCHook_ {
+    LnvUi *ui;
+    LnvViewportId destroy_vp;
+    LnvViewportId create_vp;
+    LnvNode hover_node;
+    LnvNode press_node;
+    LnvNode check_a;
+    LnvNode check_b;
+    uint64_t trigger_destroy_win_id;
+    uint32_t fired;
+    uint32_t ptr_down_hits;
+    bool check_a_teardown;
+    bool check_b_teardown;
+    LnvResult retry_res;
+    bool create_on_up;
+} VpPrCHook_;
+
+static VpPrCHook_ g_prC_hook_;
+
+static LnvResult prC_create_float_(void *user, const char *title_utf8, LnvRect hint,
+                                   LnvViewportId viewport, uint64_t *out_host_win_id)
+{
+    VpHostState_ *hs = (VpHostState_ *)user;
+    (void)title_utf8;
+    (void)hint;
+    hs->create_calls++;
+    hs->last_created_vp = viewport;
+    hs->last_created_win_id = ++hs->next_win_id;
+    *out_host_win_id = hs->last_created_win_id;
+    return LNV_OK;
+}
+
+static void prC_destroy_float_(void *user, uint64_t host_win_id)
+{
+    VpHostState_ *hs = (VpHostState_ *)user;
+    hs->destroy_calls++;
+    hs->last_destroyed_win_id = host_win_id;
+    if (g_prC_hook_.ui != NULL && g_prC_hook_.trigger_destroy_win_id != 0u &&
+        host_win_id == g_prC_hook_.trigger_destroy_win_id) {
+        LnvUi *ui = g_prC_hook_.ui;
+        g_prC_hook_.trigger_destroy_win_id = 0u;
+        g_prC_hook_.fired++;
+        if (g_prC_hook_.hover_node.id != 0u) {
+            ui->hovered_node = g_prC_hook_.hover_node;
+        }
+        if (g_prC_hook_.check_a.id != 0u) {
+            const LnvUiNode_ *na = lnv_ui_get_node_(ui, g_prC_hook_.check_a);
+            const LnvUiNode_ *nb = lnv_ui_get_node_(ui, g_prC_hook_.check_b);
+            LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+            LnvViewportId dummy = LNV_VIEWPORT_MAIN;
+            m.width = 100.0f;
+            m.height = 80.0f;
+            m.content_scale = 1.0f;
+            g_prC_hook_.check_a_teardown = (na != NULL && (na->flags & LNV_UI_NODE_FLAG_TEARDOWN) != 0u);
+            g_prC_hook_.check_b_teardown = (nb != NULL && (nb->flags & LNV_UI_NODE_FLAG_TEARDOWN) != 0u);
+            g_prC_hook_.retry_res =
+                lnv_ui_viewport_create_(ui, g_prC_hook_.check_a, "retry", lnv_rect(0, 0, 100, 80), &m, &dummy);
+        }
+    }
+}
+
+static void prC_destroy_vp_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    VpPrCHook_ *hk = (VpPrCHook_ *)user;
+    (void)ev;
+    if (hk->destroy_vp != LNV_VIEWPORT_MAIN && lnv_ui_viewport_exists_(ui, hk->destroy_vp)) {
+        LnvViewportId vp = hk->destroy_vp;
+        hk->destroy_vp = LNV_VIEWPORT_MAIN;
+        hk->fired++;
+        (void)lnv_ui_viewport_destroy_(ui, vp, true);
+    }
+    if (hk->create_on_up && hk->press_node.id != 0u) {
+        LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+        hk->create_on_up = false;
+        m.width = 120.0f;
+        m.height = 80.0f;
+        m.content_scale = 1.0f;
+        LNV_CHECK_OK(lnv_ui_viewport_create_(ui, hk->press_node, "vp_new", lnv_rect(0, 0, 120, 80), &m, &hk->create_vp));
+        LNV_CHECK_OK(lnv_node_capture_pointer(ui, hk->press_node, 7u));
+    }
+    if (hk->hover_node.id != 0u) {
+        ui->hovered_node = hk->hover_node;
+    }
+}
+
+static void prC_count_ptr_down_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    VpPrCHook_ *hk = (VpPrCHook_ *)user;
+    (void)ui;
+    (void)ev;
+    hk->ptr_down_hits++;
+}
+
+typedef struct VpPrCFocusRefocus_ {
+    LnvNode target;
+    bool fired;
+} VpPrCFocusRefocus_;
+
+static void prC_focus_lost_refocus_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    VpPrCFocusRefocus_ *fr = (VpPrCFocusRefocus_ *)user;
+    (void)ev;
+    if (!fr->fired) {
+        fr->fired = true;
+        (void)lnv_node_focus(ui, fr->target, LNV_FOCUS_PROGRAM);
+    }
+}
+
+static void test_vp_prC_pointer_down_reentrancy(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    VpHostState_ hs;
+    LnvUiHostServices host;
+    LnvNode main_btn, vp_a_root, vp_a_btn, vp_b_root, vp_b_btn;
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp_a = LNV_VIEWPORT_MAIN, vp_b = LNV_VIEWPORT_MAIN;
+    VpPrCHook_ hk_a, hk_b;
+    LnvEvent ev;
+    uint32_t i;
+
+    memset(&hs, 0, sizeof(hs));
+    host = vp_make_host_(&hs);
+    ud.host = &host;
+    m.width = 160.0f;
+    m.height = 120.0f;
+    m.content_scale = 1.0f;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &main_btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, main_btn, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, main_btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), main_btn) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &vp_a_root) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &vp_a_btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, vp_a_btn, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, vp_a_btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, vp_a_root, vp_a_btn) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_viewport_create_(ui, vp_a_root, "vp_a", lnv_rect(0, 0, 160, 120), &m, &vp_a) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &vp_b_root) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &vp_b_btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, vp_b_btn, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, vp_b_btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, vp_b_root, vp_b_btn) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_viewport_create_(ui, vp_b_root, "vp_b", lnv_rect(0, 0, 160, 120), &m, &vp_b) == LNV_OK);
+
+    memset(&hk_a, 0, sizeof(hk_a));
+    hk_a.destroy_vp = vp_a;
+    LNV_CHECK_OK(lnv_node_on(ui, main_btn, LNV_UI_EVENT_FOCUS_LOST, LNV_PHASE_BUBBLE, prC_destroy_vp_cb_, &hk_a, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, vp_a_btn, LNV_UI_EVENT_POINTER_DOWN, LNV_PHASE_BUBBLE, prC_count_ptr_down_cb_, &hk_a, NULL));
+
+    memset(&hk_b, 0, sizeof(hk_b));
+    hk_b.destroy_vp = vp_b;
+    LNV_CHECK_OK(lnv_node_on(ui, vp_b_btn, LNV_UI_EVENT_POINTER_ENTER, LNV_PHASE_BUBBLE, prC_destroy_vp_cb_, &hk_b, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, vp_b_btn, LNV_UI_EVENT_POINTER_DOWN, LNV_PHASE_BUBBLE, prC_count_ptr_down_cb_, &hk_b, NULL));
+
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(ui, main_btn, LNV_FOCUS_PROGRAM));
+
+    /* Subcase A: FOCUS_LOST destroys vp_a during POINTER_DOWN -> abort press, no stuck PRESSED. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.x = 20.0f;
+    ev.u.pointer.y = 20.0f;
+    ev.timestamp_ns = 20 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(ui, vp_a, &ev));
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 32 * LNV_NS_PER_MS);
+
+    LNV_CHECK_EQ_U64(hk_a.fired, 1u);
+    LNV_CHECK(!lnv_ui_viewport_exists_(ui, vp_a));
+    LNV_CHECK_EQ_U64(hk_a.ptr_down_hits, 0u);
+    LNV_CHECK((lnv_node_states(ui, vp_a_btn) & LNV_STATE_PRESSED) == 0u);
+    LNV_CHECK(ui->active_viewport != vp_a);
+    for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
+        LNV_CHECK(!(ui->pointers[i].active && ui->pointers[i].viewport == vp_a));
+    }
+
+    /* Subcase B: POINTER_ENTER (update_hover_) destroys vp_b during POINTER_DOWN -> abort press. */
+    ev.timestamp_ns = 40 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(ui, vp_b, &ev));
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 48 * LNV_NS_PER_MS);
+
+    LNV_CHECK_EQ_U64(hk_b.fired, 1u);
+    LNV_CHECK(!lnv_ui_viewport_exists_(ui, vp_b));
+    LNV_CHECK_EQ_U64(hk_b.ptr_down_hits, 0u);
+    LNV_CHECK((lnv_node_states(ui, vp_b_btn) & LNV_STATE_PRESSED) == 0u);
+    LNV_CHECK(ui->active_viewport != vp_b);
+    for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
+        LNV_CHECK(!(ui->pointers[i].active && ui->pointers[i].viewport == vp_b));
+    }
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static bool prC_sticky_ime_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
+{
+    if (ev->type == LNV_UI_EVENT_FOCUS_GAINED) {
+        lnv_widget_set_text_input(self, true, lnv_rect(4.0f, 4.0f, 2.0f, 16.0f));
+        return true;
+    }
+    /* Intentionally do NOT call lnv_widget_set_text_input(false) on FOCUS_LOST. */
+    return false;
+}
+
+static const LnvWidgetCallbacks g_prC_sticky_ime_cb_ = {
+    (uint32_t)sizeof(LnvWidgetCallbacks),
+    NULL, NULL, NULL, NULL, NULL, prC_sticky_ime_event_,
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+};
+
+static void test_vp_prC_focus_lost_reentrant_ime(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    VpHostState_ hs;
+    LnvUiHostServices host;
+    LnvNode main_btn, vp_a_root, tf1, tf2;
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp_a = LNV_VIEWPORT_MAIN;
+    VpPrCFocusRefocus_ fr;
+
+    memset(&hs, 0, sizeof(hs));
+    host = vp_make_host_(&hs);
+    ud.host = &host;
+    m.width = 200.0f;
+    m.height = 120.0f;
+    m.content_scale = 1.0f;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &main_btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), main_btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &vp_a_root) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf2) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf1, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf1, LNV_PROP_HEIGHT, lnv_length_dp(28.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf2, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf2, LNV_PROP_HEIGHT, lnv_length_dp(28.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, vp_a_root, tf1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, vp_a_root, tf2) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_viewport_create_(ui, vp_a_root, "vp_a", lnv_rect(0, 0, 200, 120), &m, &vp_a) == LNV_OK);
+
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(ui, tf1, LNV_FOCUS_PROGRAM));
+    LNV_CHECK(lnv_ui_viewport_find_const_(ui, vp_a)->ime_active);
+    LNV_CHECK(hs.ime_vp_last_vp == vp_a && hs.ime_vp_last_enabled);
+
+    /* FOCUS_LOST on tf1 re-entrantly focuses tf2 in the same viewport vp_a;
+     * outer cross-viewport focus move to main_btn must NOT turn off vp_a's new IME. */
+    memset(&fr, 0, sizeof(fr));
+    fr.target = tf2;
+    LNV_CHECK_OK(lnv_node_on(ui, tf1, LNV_UI_EVENT_FOCUS_LOST, LNV_PHASE_BUBBLE, prC_focus_lost_refocus_cb_, &fr, NULL));
+    LNV_CHECK_OK(lnv_node_focus(ui, main_btn, LNV_FOCUS_PROGRAM));
+
+    LNV_CHECK(fr.fired);
+    LNV_CHECK_EQ_U64(ui->focused_node.id, tf2.id);
+    LNV_CHECK(lnv_ui_viewport_find_const_(ui, vp_a)->ime_active);
+    LNV_CHECK(hs.ime_vp_last_vp == vp_a && hs.ime_vp_last_enabled);
+
+    /* Subcase B (PR #336 review #3): custom editable control in vp_a leaves IME active on
+     * FOCUS_LOST, and callback re-entrantly focuses a non-IME button in a 3rd viewport vp_b.
+     * Outer lnv_node_focus must close vp_a's stale IME because !vp_a.ime_wanted. */
+    {
+        LnvWidgetClassDesc wd;
+        LnvWidgetClassId sticky_cls = 0u;
+        LnvNode sticky = {0u}, vp_b_root = {0u}, vp_b_btn = {0u};
+        LnvViewportId vp_b = LNV_VIEWPORT_MAIN;
+        VpPrCFocusRefocus_ fr2;
+
+        memset(&wd, 0, sizeof(wd));
+        wd.size = (uint32_t)sizeof(wd);
+        wd.name = "PrCStickyIme";
+        wd.base = "Control";
+        wd.content = LNV_CONTENT_NONE;
+        wd.semantic_role = LNV_ROLE_TEXT_FIELD;
+        wd.focusable = true;
+        wd.callbacks = &g_prC_sticky_ime_cb_;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &sticky_cls) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, sticky_cls, &sticky) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(ui, sticky, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, sticky, LNV_PROP_HEIGHT, lnv_length_dp(24.0f)));
+        LNV_REQUIRE(lnv_node_append(ui, vp_a_root, sticky) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &vp_b_root) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &vp_b_btn) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, vp_b_root, vp_b_btn) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_viewport_create_(ui, vp_b_root, "vp_b", lnv_rect(220, 0, 200, 120), &m, &vp_b) == LNV_OK);
+
+        vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 32 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_focus(ui, sticky, LNV_FOCUS_PROGRAM));
+        LNV_CHECK(lnv_ui_viewport_find_const_(ui, vp_a)->ime_active);
+
+        memset(&fr2, 0, sizeof(fr2));
+        fr2.target = vp_b_btn;
+        LNV_CHECK_OK(lnv_node_on(ui, sticky, LNV_UI_EVENT_FOCUS_LOST, 0u, prC_focus_lost_refocus_cb_, &fr2, NULL));
+        LNV_CHECK_OK(lnv_node_focus(ui, main_btn, LNV_FOCUS_PROGRAM));
+
+        LNV_CHECK(fr2.fired);
+        LNV_CHECK_EQ_U64(ui->focused_node.id, vp_b_btn.id);
+        LNV_CHECK(!lnv_ui_viewport_find_const_(ui, vp_a)->ime_active);
+        LNV_CHECK(hs.ime_vp_last_vp == vp_a && !hs.ime_vp_last_enabled);
+    }
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_vp_prC_detach_finalize_ime_gen_and_hover(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    VpHostState_ hs;
+    LnvUiHostServices host;
+    LnvNode main_btn, vp_a_root, vp_b_root, vp_b_btn;
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp_a = LNV_VIEWPORT_MAIN, vp_b = LNV_VIEWPORT_MAIN;
+    LnvUiViewportDetached_ det_a, det_b;
+    uint64_t gen0;
+    LnvEvent ev;
+
+    memset(&hs, 0, sizeof(hs));
+    memset(&g_prC_hook_, 0, sizeof(g_prC_hook_));
+    host = vp_make_host_(&hs);
+    host.create_floating_window = prC_create_float_;
+    host.destroy_floating_window = prC_destroy_float_;
+    ud.host = &host;
+    m.width = 160.0f;
+    m.height = 120.0f;
+    m.content_scale = 1.0f;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &main_btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, main_btn, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, main_btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), main_btn) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &vp_a_root) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_viewport_create_(ui, vp_a_root, "vp_a", lnv_rect(0, 0, 160, 120), &m, &vp_a) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &vp_b_root) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &vp_b_btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, vp_b_btn, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, vp_b_btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, vp_b_root, vp_b_btn) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_viewport_create_(ui, vp_b_root, "vp_b", lnv_rect(0, 0, 160, 120), &m, &vp_b) == LNV_OK);
+
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 16 * LNV_NS_PER_MS);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.x = 20.0f;
+    ev.u.pointer.y = 20.0f;
+    ev.timestamp_ns = 20 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(ui, vp_b, &ev));
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 32 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(ui->hovered_node.id, vp_b_btn.id);
+
+    gen0 = ui->ime_session_gen;
+    LNV_CHECK(lnv_ui_viewport_detach_no_callbacks_(ui, vp_a, &det_a));
+    LNV_CHECK(lnv_ui_viewport_detach_no_callbacks_(ui, vp_b, &det_b));
+    LNV_CHECK_EQ_U64(ui->ime_session_gen, gen0 + 2u);
+
+    g_prC_hook_.ui = ui;
+    g_prC_hook_.trigger_destroy_win_id = det_a.host_win_id;
+    g_prC_hook_.hover_node = main_btn;
+    lnv_ui_viewport_finalize_detached_(ui, &det_a, true);
+    lnv_ui_viewport_finalize_detached_(ui, &det_b, true);
+    LNV_CHECK_EQ_U64(g_prC_hook_.fired, 1u);
+    LNV_CHECK_EQ_U64(ui->hovered_node.id, main_btn.id);
+
+    memset(&g_prC_hook_, 0, sizeof(g_prC_hook_));
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_vp_prC_pointer_up_reentrancy(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    VpHostState_ hs;
+    LnvUiHostServices host;
+    LnvNode main_btn, vp_a_root, vp_a_btn, new_btn, vp_c_root, vp_c_btn;
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp_a = LNV_VIEWPORT_MAIN, vp_c = LNV_VIEWPORT_MAIN;
+    VpPrCHook_ hk_up, hk_clk;
+    LnvEvent ev;
+
+    memset(&hs, 0, sizeof(hs));
+    host = vp_make_host_(&hs);
+    ud.host = &host;
+    m.width = 160.0f;
+    m.height = 120.0f;
+    m.content_scale = 1.0f;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &main_btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, main_btn, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, main_btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), main_btn) == LNV_OK);
+
+    /* Subcase A: POINTER_UP destroys vp_a, creates new viewport, and reuses pointer slot 0. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &vp_a_root) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &vp_a_btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, vp_a_btn, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, vp_a_btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, vp_a_root, vp_a_btn) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_viewport_create_(ui, vp_a_root, "vp_a", lnv_rect(0, 0, 160, 120), &m, &vp_a) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &new_btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, new_btn, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, new_btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+
+    memset(&hk_up, 0, sizeof(hk_up));
+    hk_up.destroy_vp = vp_a;
+    hk_up.create_on_up = true;
+    hk_up.press_node = new_btn;
+    LNV_CHECK_OK(lnv_node_on(ui, vp_a_btn, LNV_UI_EVENT_POINTER_UP, LNV_PHASE_BUBBLE, prC_destroy_vp_cb_, &hk_up, NULL));
+
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 16 * LNV_NS_PER_MS);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.u.pointer.pointer_id = 7u;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.x = 10.0f;
+    ev.u.pointer.y = 10.0f;
+    ev.timestamp_ns = 20 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(ui, vp_a, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.timestamp_ns = 24 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(ui, vp_a, &ev));
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 32 * LNV_NS_PER_MS);
+
+    LNV_CHECK_EQ_U64(hk_up.fired, 1u);
+    LNV_CHECK(!lnv_ui_viewport_exists_(ui, vp_a));
+    LNV_CHECK(lnv_ui_viewport_exists_(ui, hk_up.create_vp));
+    LNV_CHECK(ui->pointers[0].active && ui->pointers[0].viewport == hk_up.create_vp &&
+              ui->pointers[0].capture_node.id == new_btn.id);
+
+    /* Subcase B: CLICK destroys vp_c and hovers main_btn -> outer POINTER_UP must not clear hover. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &vp_c_root) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &vp_c_btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, vp_c_btn, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, vp_c_btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, vp_c_root, vp_c_btn) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_viewport_create_(ui, vp_c_root, "vp_c", lnv_rect(0, 0, 160, 120), &m, &vp_c) == LNV_OK);
+
+    memset(&hk_clk, 0, sizeof(hk_clk));
+    hk_clk.destroy_vp = vp_c;
+    hk_clk.hover_node = main_btn;
+    LNV_CHECK_OK(lnv_node_on(ui, vp_c_btn, LNV_UI_EVENT_CLICK, LNV_PHASE_BUBBLE, prC_destroy_vp_cb_, &hk_clk, NULL));
+
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 80 * LNV_NS_PER_MS);
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.u.pointer.pointer_id = 8u;
+    ev.timestamp_ns = 84 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(ui, vp_c, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.timestamp_ns = 88 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(ui, vp_c, &ev));
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 96 * LNV_NS_PER_MS);
+
+    LNV_CHECK_EQ_U64(hk_clk.fired, 1u);
+    LNV_CHECK(!lnv_ui_viewport_exists_(ui, vp_c));
+    LNV_CHECK_EQ_U64(ui->hovered_node.id, main_btn.id);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_vp_prC_node_destroy_wide_fanout_teardown(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    VpHostState_ hs;
+    LnvUiHostServices host;
+    LnvNode holder, first_child = {0u}, last_child = {0u}, leaf = {0u};
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp = LNV_VIEWPORT_MAIN;
+    uint32_t i;
+
+    memset(&hs, 0, sizeof(hs));
+    memset(&g_prC_hook_, 0, sizeof(g_prC_hook_));
+    host = vp_make_host_(&hs);
+    host.create_floating_window = prC_create_float_;
+    host.destroy_floating_window = prC_destroy_float_;
+    ud.host = &host;
+    m.width = 120.0f;
+    m.height = 80.0f;
+    m.content_scale = 1.0f;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &holder) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), holder) == LNV_OK);
+    for (i = 0u; i < 275u; ++i) {
+        LnvNode ch = {0u};
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &ch) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, holder, ch) == LNV_OK);
+        if (i == 0u) first_child = ch;
+        if (i == 274u) last_child = ch;
+    }
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &leaf) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, last_child, leaf) == LNV_OK);
+
+    LNV_REQUIRE(lnv_ui_viewport_create_(ui, first_child, "vp_first", lnv_rect(0, 0, 120, 80), &m, &vp) == LNV_OK);
+    g_prC_hook_.ui = ui;
+    g_prC_hook_.trigger_destroy_win_id = hs.last_created_win_id;
+    g_prC_hook_.check_a = last_child;
+    g_prC_hook_.check_b = leaf;
+
+    lnv_node_destroy(ui, holder);
+    LNV_CHECK_EQ_U64(g_prC_hook_.fired, 1u);
+    LNV_CHECK(g_prC_hook_.check_a_teardown);
+    LNV_CHECK(g_prC_hook_.check_b_teardown);
+    LNV_CHECK_EQ_INT(g_prC_hook_.retry_res, LNV_ERR_PRECONDITION);
+
+    memset(&g_prC_hook_, 0, sizeof(g_prC_hook_));
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_viewports) = {
     {"ui.viewports.lifecycle_cap_and_node_destroy", test_vp_lifecycle_cap_and_node_destroy},
     {"ui.viewports.mixed_dpi_layout_and_exclusion", test_vp_mixed_dpi_layout_and_exclusion},
@@ -1775,5 +2327,10 @@ LNV_TEST_SUITE(ui_viewports) = {
     {"ui.viewports.destroy_reentrant_focus_transfer_to_c", test_vp_destroy_reentrant_focus_transfer_to_c},
     {"ui.viewports.window_focus_gained_same_active_no_spurious_focus", test_vp_window_focus_gained_same_active_no_spurious_focus},
     {"ui.viewports.stale_text_input_root_and_cross_viewport_drop", test_vp_stale_text_input_root_and_cross_viewport_drop},
+    {"ui.viewports.prC_pointer_down_reentrancy", test_vp_prC_pointer_down_reentrancy},
+    {"ui.viewports.prC_focus_lost_reentrant_ime", test_vp_prC_focus_lost_reentrant_ime},
+    {"ui.viewports.prC_detach_finalize_ime_gen_and_hover", test_vp_prC_detach_finalize_ime_gen_and_hover},
+    {"ui.viewports.prC_pointer_up_reentrancy", test_vp_prC_pointer_up_reentrancy},
+    {"ui.viewports.prC_node_destroy_wide_fanout_teardown", test_vp_prC_node_destroy_wide_fanout_teardown},
 };
 LNV_TEST_SUITE_COUNT(ui_viewports);
