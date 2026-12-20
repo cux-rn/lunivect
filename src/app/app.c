@@ -570,6 +570,16 @@ void lnv_app_resolve_floating_placement_(LnvRect hint, float fallback_scale, uin
                 int64_t bb = lnv_app_round_sym_i64_(b_bottom * cs);
                 int64_t br = lnv_app_round_sym_i64_(b_right * cs);
                 int64_t min_x, max_x, min_y, max_y;
+                if (isfinite(d->content_scale) && d->content_scale > 0.0f) target_cs = d->content_scale;
+                target_coord = (float)cs;
+                max_px = 16384.0;
+                if (max_texture_2d > 0u && (double)max_texture_2d < max_px) max_px = (double)max_texture_2d;
+                max_dip = floor(max_px / ((target_cs > 1.0f) ? (double)target_cs : 1.0));
+                if (max_dip < 64.0) max_dip = 64.0;
+                if (fw > max_dip) fw = max_dip;
+                if (fh > max_dip) fh = max_dip;
+                w_desk = lnv_app_round_sym_i64_(fw * cs);
+                h_desk = lnv_app_round_sym_i64_(fh * cs);
                 if (w_desk < 1) w_desk = 1;
                 if (h_desk < 1) h_desk = 1;
                 lnv_app_display_usable_rect_(d, &ux, &uy, &uw, &uh);
@@ -583,8 +593,6 @@ void lnv_app_resolve_floating_placement_(LnvRect hint, float fallback_scale, uin
                 else if (hx > max_x) hx = max_x;
                 if (hy < min_y) hy = min_y;
                 else if (hy > max_y) hy = max_y;
-                if (isfinite(d->content_scale) && d->content_scale > 0.0f) target_cs = d->content_scale;
-                target_coord = (float)cs;
                 clamped = true;
             }
         }

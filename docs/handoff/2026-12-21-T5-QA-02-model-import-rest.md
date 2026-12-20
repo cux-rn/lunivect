@@ -53,11 +53,11 @@
 ## PR #339 审查修改与 CI 修复（2026-12-21）
 
 1. **切线手性 `w` 符号修正 (`src/ext/model_import/mi_common.c`, `include/lunivect/ext/model_import.h`, `docs/api/reference/ext_model_import.md`)**：glTF V 轴朝下而法线贴图绿色朝上（`-dP/dV`），着色器使用 `cross(N, T) * w`，已将 `w` 取反；更新 `batch3_tangent_math_and_dup_mtl` 为 V 向下四边形（`N=+Z, U=+X, V=-Y` => `w=+1`，镜像 U => `w=-1`）。
-2. **OBJ `vt` V 轴翻转与四角贴图 Golden (`src/ext/model_import/mi_obj.c`, `tests/CMakeLists.txt`, `tests/golden/golden_scene3d.c`)**：读入 `vt` 时改为 `v = 1.0f - v`；新增 `golden.<backend>.s3d_obj_textured_quad`（64×64 四象限红/绿/蓝/黄 PNG，含直接象限像素优势断言），已生成并视觉核验 `d3d11`、`d3d12` 与 `vulkan` 参考图（`metal` 待 macOS CI 真实制品补入）。
+2. **OBJ `vt` V 轴翻转与四角贴图 Golden (`src/ext/model_import/mi_obj.c`, `tests/CMakeLists.txt`, `tests/golden/golden_scene3d.c`)**：读入 `vt` 时改为 `v = 1.0f - v`；新增 `golden.<backend>.s3d_obj_textured_quad`（64×64 四象限红/绿/蓝/黄 PNG，含直接象限像素优势断言），已生成并视觉核验 `d3d11`、`d3d12`、`vulkan` 与 `metal`（取自 macOS CI run `50673479823` 的 `golden-macos-clang-debug` 制品，与 Vulkan 视觉一致）参考图。
 3. **`#` 注释规则与 `norm` 优先级 (`src/ext/model_import/mi_obj.c`, `tests/scene3d/test_model_import.c`)**：`mi_obj_next_logical_line_` 仅将行首 `#` 及非名称/路径语句中前面有空白的 `#` 视为注释，`newmtl`/`usemtl`/`mtllib`/`map_*`/`bump`/`norm`/`o`/`g` 保留内容中的 `#`（含跨行续接首行关键字保持）；MTL 新增 `norm` 关键字并优先于 `map_Bump`/`bump`（无论先后顺序）；更新 `k_obj_cont`/`k_mtl_cont` 并新增 `ext.model_import.batch3_obj_hash_names_and_norm_prio`。
 4. **Release 线程检查 CI 修复 (`tests/scene3d/test_model_import.c`)**：新增 `mi_fx_init_ex_`，在 `batch3_wrong_thread_checks` 中显式启用 `LNV_CONTEXT_CHECK_THREAD`。
 - **实测验证**：
   - `win-msvc-debug` / `win-clang-debug` / `win-msvc-release`：`ext.model_import.` 均 **18 tests, 0 failed**；`fuzz.obj.replay` replayed 4 inputs；`golden.{d3d11,d3d12}.s3d_obj_textured_quad` 0 差异通过；`lnv_all_cpp_unity` 零警告。
   - WSL `linux-gcc-release`：`ext.model_import`、`fuzz.gltf.replay`、`fuzz.obj.replay` 3/3 通过；`golden.vulkan.s3d_obj_textured_quad` 0 差异通过；`lnv_all_cpp_unity` 零警告。
   - `python tools/docs/api_reference.py --out docs/api/reference` 与 `python tools/known_issues.py check`（229 条）通过。
-  - 未在 macOS / Metal 上测试（`tests/golden/ref/metal/s3d_obj_textured_quad.png` 待 macOS CI 制品补齐）。
+  - `metal/` 参考图 `tests/golden/ref/metal/s3d_obj_textured_quad.png` 取自 macOS CI run `50673479823`（`golden-macos-clang-debug`），本机未连接 macOS / Metal 硬件复跑。

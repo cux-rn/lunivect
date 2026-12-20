@@ -254,11 +254,11 @@
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
 | T7-ADR-01 | `ADR-0020`：OpenGL ES 3.0 / 桌面 OpenGL 3.3 共用兼容后端与着色器策略 | T4S-GPU-01, T6-RFC-01 | done (CI)（PR #264，Accepted；配套 `RFC-0027` PR #304 亦已 Accepted） |
-| T7-RFC-01 | `RFC-0025`：移动端平台层（Android `GameActivity` / iOS `UIKit`）、多点触控手势与非 Windows 无障碍 API | — | in progress (Neon, 2026-12-20；Draft PR 待审定) |
+| T7-RFC-01 | `RFC-0025`：移动端平台层（Android `GameActivity` / iOS `UIKit`）、多点触控手势与非 Windows 无障碍 API | — | done (CI)（PR #324，Accepted，2026-12-20） |
 | T7-GPU-01 | OpenGL ES 3.0 / 桌面 OpenGL 3.3 共用后端实现、`gpu_gles3.h` 与 Golden | T7-ADR-01, T6-GPU-01 | in progress (Neon, 2026-12-20；Part 1 / 3a：`shaderc` GLSL ES 300/330 输出、动态加载器、EGL/GLX/WGL 上下文、设备/能力/缓冲/纹理/清屏/拷贝与双安卓真机 + Mesa llvmpipe 实测；Part 2–4 管线/绘制/Render2D/3D/嵌入接续) |
 | T7-TOUCH-01 | 多点触控高级手势（Pinch/Rotate/Swipe）与 `ScrollView`/`ListView` 触控惯性滚动（`17-gaps.md` #10） | T7-RFC-01 | not started |
 | T7-AND-01 | Android 完整平台适配（`GameActivity`、IME/软键盘/方向/触觉、字体/断行、音频/媒体、Vulkan→GLES3 回退与 **Prefab AAR**） | T7-RFC-01, T7-GPU-01 | not started |
-| T7-IOS-01 | iOS 完整平台适配（`UIKit`、Metal、IME/软键盘/方向/触觉、音频/媒体、**`PrivacyInfo.xcprivacy`** 与 **`XCFramework`/SPM** CI） | T7-RFC-01, T6-GPU-01 | not started |
+| T7-IOS-01 | iOS 完整平台适配（`UIKit`、Metal、IME/软键盘/方向/触觉、音频/媒体、**`PrivacyInfo.xcprivacy`** 与 **`XCFramework`/SPM** CI；负责人有 iPhone 15 Pro Max / iPad Pro 2024 无 Mac，CI 须产出可安装演示与结果导出测试程序） | T7-RFC-01, T6-GPU-01 | not started |
 | T7-A11Y-01 | 非 Windows 平台无障碍桥接：macOS `NSAccessibility`、iOS `VoiceOver`、Android `TalkBack`（Linux `AT-SPI2` 延后 1.1，`17-gaps.md` #11） | T7-RFC-01, T7-AND-01, T7-IOS-01 | not started |
 | T7-WIN-01 | Windows ARM64 适配、NEON 实测、CI 接入与 SDK 打包 | T6-GPU-02 | not started |
 | T7-COMPAT-01 | 低端设备兼容性探针、`tests/soak/` 长稳测试（`17-gaps.md` #25）、设备矩阵验证与匿名化报告归档 | T7-GPU-01, T7-AND-01, T7-IOS-01, T7-WIN-01, T6-VAL-01 | not started |
