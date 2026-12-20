@@ -484,8 +484,12 @@ static bool lnv_gpu_backend_available_(LnvGpuBackend b)
 #endif
 #if defined(LNV_PLATFORM_WINDOWS) || defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID) || defined(LNV_PLATFORM_APPLE)
     case LNV_GPU_BACKEND_VULKAN:
-#endif
         return true;
+#endif
+#if defined(LNV_GPU_HAS_GLES3) && !defined(LNV_PLATFORM_APPLE)
+    case LNV_GPU_BACKEND_GLES3:
+        return true;
+#endif
     default: return false;
     }
 }
@@ -512,6 +516,9 @@ static LnvResult lnv_gpu_device_create_builtin_(LnvContext *ctx, const LnvGpuDev
 #endif
 #if defined(LNV_GPU_HAS_METAL)
     if (d->backend == LNV_GPU_BACKEND_METAL) r = lnv_gpu_metal_backend_create_(ctx, d, NULL, &iface, &self);
+#endif
+#if defined(LNV_GPU_HAS_GLES3)
+    if (d->backend == LNV_GPU_BACKEND_GLES3) r = lnv_gpu_gles3_backend_create_(ctx, d, NULL, &iface, &self);
 #endif
     if (iface == NULL && r == LNV_ERR_NOT_IMPLEMENTED) {
         return lnv_context_fail(ctx, LNV_ERR_NOT_IMPLEMENTED,
@@ -561,6 +568,7 @@ LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, L
     case LNV_GPU_BACKEND_VULKAN:
     case LNV_GPU_BACKEND_METAL:
     case LNV_GPU_BACKEND_D3D12:
+    case LNV_GPU_BACKEND_GLES3:
         if (!lnv_gpu_backend_available_(d.backend)) {
             return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "lnv_gpu_device_create: %s is not available on this platform",
                                     lnv_gpu_backend_name(d.backend));

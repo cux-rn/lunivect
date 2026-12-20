@@ -767,7 +767,7 @@ static void r3d_g_scene_adv_skin_morph_custom(LnvGpuBackend backend)
     LnvR3dMesh ground, sphere, skin_bar = {0};
     LnvR3dMaterial mat_ground = {0}, mat_pbr_c = {0}, mat_unlit_c = {0};
     LnvR3dShader sh_pbr = {0}, sh_unlit = {0};
-    LnvGpuShaderDesc frags[4];
+    LnvGpuShaderDesc frags[LNV_SHADERC_MAX_FORMATS];
     LnvR3dShaderDesc sd;
     LnvGpuTexture tex0 = {0};
     LnvR3dMaterialDesc md;

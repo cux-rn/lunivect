@@ -94,3 +94,7 @@
 #if defined(LNV_UNITY_VULKAN)
 #  include "../../src/gpu/vulkan/vulkan.c"
 #endif
+#if defined(LNV_UNITY_GLES3)
+#  include "../../src/gpu/gles3/gles3_loader.c"
+#  include "../../src/gpu/gles3/gles3.c"
+#endif

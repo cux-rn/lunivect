@@ -66,6 +66,6 @@ if (lnv_text_layout_create(te, &ld, &layout) == LNV_OK) {
 关键特性：
 - `lnv_text_layout_create` 支持任意工作线程并发调用；光栅化（`lnv_text_rasterize_glyph`）与 `lnv_canvas_draw_text_layout` 在属主线程调用。
 - 超过 `96` 物理像素的大字形会自动切换矢量轮廓路径绘制，避免高 DPI 模糊；彩色 Emoji 自动路由到 `RGBA8` 图集（COLRv1 / COLRv0 / CBDT / sbix）。
-- 如需自定义片元特效，可基于 `include/lunivect/shaders/render2d_custom.hlsli` 编写 HLSL 并由 `tools/shaderc` 编译为三后端字节码头文件。
+- 如需自定义片元特效，可基于 `include/lunivect/shaders/render2d_custom.hlsli` 编写 HLSL 并由 `tools/shaderc` 编译为跨后端着色器头文件；调用生成的 `lnv_r2d_custom_shader_<name>(frags, &desc)` 时请用生成的 `LNV_SHADERC_MAX_FORMATS` 声明 `LnvGpuShaderDesc frags[LNV_SHADERC_MAX_FORMATS]`（当前为 6 种格式：DXBC/DXIL/SPIR-V/MSL/GLSL ES 300/GLSL 330，请勿写死旧长度 4）。
 
 下一步：[3. UI 控件、主题与无障碍](03-ui-and-themes.md)。

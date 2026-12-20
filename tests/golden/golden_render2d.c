@@ -829,7 +829,7 @@ static void r2d_g_run_v2_dpi(LnvGpuBackend backend, const char *scene_name, floa
     LnvGpuTexture rt = {0}, off_tex = {0};
     LnvGpuBufferDesc bd;
     LnvGpuBuffer rb = {0};
-    LnvGpuShaderDesc frags[4];
+    LnvGpuShaderDesc frags[LNV_SHADERC_MAX_FORMATS];
     LnvRender2DShaderDesc shd;
     LnvRender2DShader custom_sh = {0};
     LnvRender2DTarget t;

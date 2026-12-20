@@ -23,6 +23,9 @@ LNV_DECLARE_SUITE(gpu_render_vulkan)
 LNV_DECLARE_SUITE(gpu_metal)
 LNV_DECLARE_SUITE(gpu_render_metal)
 #endif
+#if defined(LNV_TEST_GLES3)
+LNV_DECLARE_SUITE(gpu_gles3)
+#endif
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(gpu_validate),
@@ -42,6 +45,9 @@ static const LnvTestSuiteRef g_suites[] = {
 #if defined(LNV_TEST_METAL)
     LNV_SUITE_REF(gpu_metal),
     LNV_SUITE_REF(gpu_render_metal),
+#endif
+#if defined(LNV_TEST_GLES3)
+    LNV_SUITE_REF(gpu_gles3),
 #endif
 };
 
