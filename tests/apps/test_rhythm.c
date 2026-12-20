@@ -590,7 +590,8 @@ static void run_rhythm_golden_suite_(LnvGpuBackend backend)
     LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
 
     {
-        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
+        const char *env_fp = getenv("LNV_GOLDEN_FONT_PATH");
+        FILE *fp = fopen((env_fp != NULL && env_fp[0] != '\0') ? env_fp : LNV_GOLDEN_FONT_PATH, "rb");
         long fsz = 0;
         LNV_REQUIRE(fp != NULL);
         LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);

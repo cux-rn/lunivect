@@ -181,9 +181,27 @@ static void test_player_demo_functional(void)
 
 /* ==== Offscreen Cross-Backend Goldens (D3D11 / Vulkan / Metal) =============================== */
 
+static const char *pd_font_path_(void)
+{
+    const char *env = getenv("LNV_GOLDEN_FONT_PATH");
+    return (env != NULL && env[0] != '\0') ? env : LNV_GOLDEN_FONT_PATH;
+}
+
+static const char *pd_fixtures_dir_(void)
+{
+    const char *env = getenv("LNV_MEDIA_FIXTURES_DIR");
+    return (env != NULL && env[0] != '\0') ? env : LNV_MEDIA_FIXTURES_DIR;
+}
+
 static uint32_t pd_device_flags_(LnvGpuBackend backend)
 {
-    uint32_t flags = (backend == LNV_GPU_BACKEND_METAL) ? 0u : LNV_GPU_DEVICE_SOFTWARE;
+    const char *hw = getenv("LNV_GOLDEN_HARDWARE");
+    bool use_hw = (backend == LNV_GPU_BACKEND_METAL) ||
+                  (hw != NULL && hw[0] != '\0' && strcmp(hw, "0") != 0);
+#if defined(__ANDROID__)
+    use_hw = true;
+#endif
+    uint32_t flags = use_hw ? 0u : LNV_GPU_DEVICE_SOFTWARE;
     const char *v = getenv("LNV_TEST_VK_VALIDATION");
     if (backend == LNV_GPU_BACKEND_VULKAN && v != NULL && v[0] == '1') {
         flags |= LNV_GPU_DEVICE_DEBUG;
@@ -303,7 +321,7 @@ static void run_player_golden_suite_(LnvGpuBackend backend)
     LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
 
     {
-        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
+        FILE *fp = fopen(pd_font_path_(), "rb");
         long fsz = 0;
         LNV_REQUIRE(fp != NULL);
         LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
@@ -712,7 +730,7 @@ static void test_opus_bg_storyboard_osu(void)
     LNV_REQUIRE(lnv_osu_build_storyboard(ctx, bm_valid, &sb) == LNV_OK);
     LNV_REQUIRE(lnv_player_bg_set_storyboard(&bg, sb) == LNV_OK);
 
-    snprintf(video_path, sizeof(video_path), "%s/av1_bt601_8bit_gop15.mp4", LNV_MEDIA_FIXTURES_DIR);
+    snprintf(video_path, sizeof(video_path), "%s/av1_bt601_8bit_gop15.mp4", pd_fixtures_dir_());
     LNV_REQUIRE(lnv_player_bg_open_video(&bg, video_path, bm_valid->bg_video_offset_ms) == LNV_OK);
 
     /* Step audio content clock forward across 0..500 ms (gen=1), checking Storyboard & VideoView sync. */

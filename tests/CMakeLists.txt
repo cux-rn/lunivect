@@ -295,9 +295,11 @@ if(TARGET Lunivect::GPU)
         endforeach()
         set_tests_properties(${_tests} PROPERTIES LABELS "golden")
         if(ANDROID)
-            # adb_run.py pushes the references to the device and copies its output back here.
+            # adb_run.py pushes the references and font to the device and copies output back here.
             set_property(TEST ${_tests} APPEND PROPERTY ENVIRONMENT
-                "LNV_GOLDEN_REF_DIR=${CMAKE_CURRENT_SOURCE_DIR}/golden/ref" "LNV_GOLDEN_OUT_DIR=${out_dir}")
+                "LNV_GOLDEN_REF_DIR=${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
+                "LNV_GOLDEN_OUT_DIR=${out_dir}"
+                "LNV_GOLDEN_FONT_PATH=${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
         endif()
     endfunction()
     if(LNV_GPU_D3D11 OR LNV_GPU_D3D12 OR LNV_GPU_VULKAN OR LNV_GPU_METAL)
@@ -578,6 +580,10 @@ if(TARGET Lunivect::Media)
     foreach(suite decode metadata platform video subtitle player)
         add_test(NAME media.${suite} COMMAND lnv_media_tests media.${suite}.)
         set_tests_properties(media.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
+        if(ANDROID)
+            set_property(TEST media.${suite} APPEND PROPERTY ENVIRONMENT
+                "LNV_MEDIA_FIXTURES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/media/fixtures")
+        endif()
     endforeach()
     if(_lnv_media_has_golden AND TARGET lnv_dav1d)
         foreach(_mbackend d3d11 vulkan metal)
@@ -585,6 +591,12 @@ if(TARGET Lunivect::Media)
             if(LNV_GPU_${_mupper})
                 add_test(NAME media.golden.${_mbackend} COMMAND lnv_media_tests media.golden.${_mbackend})
                 set_tests_properties(media.golden.${_mbackend} PROPERTIES TIMEOUT 120 LABELS "golden")
+                if(ANDROID)
+                    set_property(TEST media.golden.${_mbackend} APPEND PROPERTY ENVIRONMENT
+                        "LNV_MEDIA_FIXTURES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/media/fixtures"
+                        "LNV_GOLDEN_REF_DIR=${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
+                        "LNV_GOLDEN_OUT_DIR=${CMAKE_BINARY_DIR}/golden-out")
+                endif()
             endif()
         endforeach()
     endif()
@@ -805,6 +817,11 @@ if(TARGET Lunivect::Layout)
     lnv_apply_defaults(lnv_layout_runtime_tests)
     add_test(NAME layout.runtime COMMAND lnv_layout_runtime_tests layout.runtime.)
     set_tests_properties(layout.runtime PROPERTIES TIMEOUT 180 LABELS "unit")
+    if(ANDROID)
+        set_property(TEST layout.runtime APPEND PROPERTY ENVIRONMENT
+            "LNV_LAYOUT_DEMO_DIR=${CMAKE_SOURCE_DIR}/examples/layout-demo"
+            "LNV_LAYOUT_TEST_FONT_PATH=${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    endif()
 endif()
 # ---- App (T1-APP-01) ------------------------------------------------------------------------
 # app.args: argument checks, everywhere. app.oom: out-of-memory paths that stop before any window
@@ -1298,6 +1315,12 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
             target_compile_definitions(lnv_gallery_tests PRIVATE LNV_GOLDEN_${_gupper}=1)
             add_test(NAME app.gallery.golden.${_gbackend} COMMAND lnv_gallery_tests app.gallery.golden.${_gbackend})
             set_tests_properties(app.gallery.golden.${_gbackend} PROPERTIES TIMEOUT 300 LABELS "golden")
+            if(ANDROID)
+                set_property(TEST app.gallery.golden.${_gbackend} APPEND PROPERTY ENVIRONMENT
+                    "LNV_GOLDEN_REF_DIR=${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
+                    "LNV_GOLDEN_OUT_DIR=${CMAKE_BINARY_DIR}/golden-out"
+                    "LNV_GOLDEN_FONT_PATH=${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+            endif()
         endif()
     endforeach()
     add_test(NAME app.gallery.system_fonts_smoke COMMAND lnv_gallery_tests app.gallery.system_fonts_smoke)

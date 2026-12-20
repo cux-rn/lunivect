@@ -225,7 +225,11 @@ static void test_load_text_binary_uri_and_theme(void)
     lnv_free(lnv_default_allocator(), bin, bin_len, 1u);
 
     /* load_uri from examples/layout-demo. */
-    LNV_REQUIRE(lnv_dir_file_system_init(&dfs, LNV_LAYOUT_DEMO_DIR) == LNV_OK);
+    {
+        const char *demo_dir = getenv("LNV_LAYOUT_DEMO_DIR");
+        LNV_REQUIRE(lnv_dir_file_system_init(
+                        &dfs, (demo_dir != NULL && demo_dir[0] != '\0') ? demo_dir : LNV_LAYOUT_DEMO_DIR) == LNV_OK);
+    }
     {
         LnvLayoutLoadDesc uld = lnv_layout_load_desc_default();
         uld.fs = &dfs.iface;
@@ -989,8 +993,11 @@ static void test_golden_text_equals_binary(void)
     {
         LnvFontSource fsrc;
         LnvFontCollectionDesc fcd;
-        LNV_REQUIRE(lnv_fs_read_all(lnv_native_file_system(), LNV_LAYOUT_TEST_FONT_PATH,
-                                    lnv_default_allocator(), 4u << 20, &ttf_bytes, &ttf_sz) == LNV_OK);
+        const char *font_path = getenv("LNV_LAYOUT_TEST_FONT_PATH");
+        LNV_REQUIRE(lnv_fs_read_all(
+                        lnv_native_file_system(),
+                        (font_path != NULL && font_path[0] != '\0') ? font_path : LNV_LAYOUT_TEST_FONT_PATH,
+                        lnv_default_allocator(), 4u << 20, &ttf_bytes, &ttf_sz) == LNV_OK);
         memset(&fsrc, 0, sizeof(fsrc));
         memset(&fcd, 0, sizeof(fcd));
         fsrc.data = (const uint8_t *)ttf_bytes;

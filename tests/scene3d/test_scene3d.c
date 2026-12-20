@@ -103,8 +103,8 @@ static bool s3d_fx_init_(S3dFx_ *f, LnvGpuBackend backend)
     if (lnv_context_create(&cd, &f->ctx) != LNV_OK) return false;
 
     gd.backend = backend;
-#if defined(__APPLE__)
-    gd.flags = 0u; /* Metal has no software rasterizer */
+#if defined(__APPLE__) || defined(__ANDROID__)
+    gd.flags = 0u; /* Metal and Android devices have no software rasterizer */
 #else
     gd.flags = LNV_GPU_DEVICE_SOFTWARE;
 #endif

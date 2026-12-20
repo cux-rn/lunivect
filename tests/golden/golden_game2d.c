@@ -190,8 +190,10 @@ static void g2d_g_run_scene(LnvGpuBackend backend)
         tmd.width = 16u;
         tmd.height = 10u;
         tmd.layer_count = 2u;
-        tmd.tile_width = 24.0f;
-        tmd.tile_height = 24.0f;
+        /* Exact 2x integer scale of 16x16 nearest-neighbor tiles (samples land at n +- 0.25 texels,
+           avoiding Vulkan subTexelPrecisionBits rounding ambiguity at fractional 3:2 boundaries; KI-185). */
+        tmd.tile_width = 32.0f;
+        tmd.tile_height = 32.0f;
         tmd.origin = lnv_vec2(-160.0f, -100.0f);
         LNV_REQUIRE(lnv_g2d_tilemap_create(world, &tmd, &tmap) == LNV_OK);
         for (y = 0u; y < 10u; ++y) {

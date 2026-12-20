@@ -37,7 +37,8 @@
 
 static void mp_fixture_path_(char *out, size_t cap, const char *name)
 {
-    snprintf(out, cap, "%s/%s", LNV_MEDIA_FIXTURES_DIR, name);
+    const char *dir = getenv("LNV_MEDIA_FIXTURES_DIR");
+    snprintf(out, cap, "%s/%s", (dir != NULL && dir[0] != '\0') ? dir : LNV_MEDIA_FIXTURES_DIR, name);
 }
 
 #if defined(LNV_HAS_GPU) && !defined(__APPLE__)
@@ -58,6 +59,9 @@ static LnvGpuDevice *mp_create_test_gpu_(LnvContext *ctx)
     if (!mp_env_truthy_("LNV_TEST_D3D11_HARDWARE")) dd.flags |= LNV_GPU_DEVICE_SOFTWARE;
 #elif defined(__APPLE__)
     dd.backend = LNV_GPU_BACKEND_METAL;
+#elif defined(__ANDROID__)
+    dd.backend = LNV_GPU_BACKEND_VULKAN;
+    if (!mp_env_truthy_("LNV_TEST_VK_VALIDATION")) dd.flags &= ~LNV_GPU_DEVICE_DEBUG;
 #else
     dd.backend = LNV_GPU_BACKEND_VULKAN;
     if (!mp_env_truthy_("LNV_TEST_VK_HARDWARE")) dd.flags |= LNV_GPU_DEVICE_SOFTWARE;

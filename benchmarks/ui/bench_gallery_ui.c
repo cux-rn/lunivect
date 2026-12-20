@@ -182,7 +182,8 @@ static LnvFontCollection *gal_load_fonts(LnvTextEngine *te, void **out_plex_buf,
 
 #if defined(LNV_BENCH_FONT_PATH)
     {
-        FILE *fp = fopen(LNV_BENCH_FONT_PATH, "rb");
+        const char *env_fp = getenv("LNV_BENCH_FONT_PATH");
+        FILE *fp = fopen((env_fp != NULL && env_fp[0] != '\0') ? env_fp : LNV_BENCH_FONT_PATH, "rb");
         if (fp != NULL) {
             if (fseek(fp, 0, SEEK_END) == 0) {
                 long fsz = ftell(fp);

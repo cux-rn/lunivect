@@ -12,14 +12,18 @@ with its exit code. Arguments that name existing host files are pushed too and r
 device paths.
 
 Host environment read by the script (not forwarded as is):
-  ADB                  the adb executable (default: adb on PATH, then $ANDROID_HOME/platform-tools)
-  ANDROID_SERIAL       which device, when several are attached (adb itself reads it)
-  LNV_GOLDEN_REF_DIR   Golden references on the host: pushed to the device, and the device path is
-                       passed to the test instead
-  LNV_GOLDEN_OUT_DIR   where to copy the device's Golden output after the run
-  LNV_IMAGE_TEST_DATA  the Image tests' files (tests/image/data): pushed like LNV_GOLDEN_REF_DIR
-  LNV_ANDROID_LIBS     shared libraries the executable needs, separated by ';' (pushed next to it,
-                       LD_LIBRARY_PATH points there)
+  ADB                        the adb executable (default: adb on PATH, then $ANDROID_HOME/platform-tools)
+  ANDROID_SERIAL             which device, when several are attached (adb itself reads it)
+  LNV_GOLDEN_REF_DIR         Golden references on the host: pushed to the device, and the device path is
+                             passed to the test instead
+  LNV_GOLDEN_OUT_DIR         where to copy the device's Golden output after the run
+  LNV_IMAGE_TEST_DATA        the Image tests' files (tests/image/data): pushed like LNV_GOLDEN_REF_DIR
+  LNV_MEDIA_FIXTURES_DIR     the Media tests' fixtures (tests/media/fixtures): pushed like LNV_GOLDEN_REF_DIR
+  LNV_LAYOUT_DEMO_DIR        the Layout demo directory (examples/layout-demo): pushed like LNV_GOLDEN_REF_DIR
+  LNV_GOLDEN_FONT_PATH       bundled TTF font file for Golden tests: pushed to the device and rewritten
+  LNV_LAYOUT_TEST_FONT_PATH  bundled TTF font file for Layout runtime tests: pushed to the device and rewritten
+  LNV_ANDROID_LIBS           shared libraries the executable needs, separated by ';' (pushed next to it,
+                             LD_LIBRARY_PATH points there)
 
 The device must run arm64-v8a code. `adb_run.py --info` prints the facts a test log should record:
 model, Android version, ABIs, whether it is an emulator, and the Vulkan and GLES driver properties.
@@ -36,8 +40,19 @@ import tempfile
 DEVICE_DIR = "/data/local/tmp/lunivect"
 EXIT_MARKER = b"__LNV_EXIT__="
 # Host directories a test reads, by environment variable -> sub-directory of DEVICE_DIR on the device.
-INPUT_DIRS = {"LNV_GOLDEN_REF_DIR": "golden", "LNV_IMAGE_TEST_DATA": "image-data"}
-TRANSLATED = set(INPUT_DIRS) | {"LNV_GOLDEN_OUT_DIR"}
+INPUT_DIRS = {
+    "LNV_GOLDEN_REF_DIR": "golden",
+    "LNV_IMAGE_TEST_DATA": "image-data",
+    "LNV_MEDIA_FIXTURES_DIR": "media-fixtures",
+    "LNV_LAYOUT_DEMO_DIR": "layout-demo",
+}
+# Host files a test reads, by environment variable -> sub-directory of DEVICE_DIR on the device.
+INPUT_FILES = {
+    "LNV_GOLDEN_FONT_PATH": "fonts",
+    "LNV_LAYOUT_TEST_FONT_PATH": "fonts",
+    "LNV_BENCH_FONT_PATH": "fonts",
+}
+TRANSLATED = set(INPUT_DIRS) | set(INPUT_FILES) | {"LNV_GOLDEN_OUT_DIR"}
 
 
 class AdbError(Exception):
@@ -170,8 +185,8 @@ def run(exe, args):
         for lib in libs:
             push(lib, f"{lib_dir}/{os.path.basename(lib)}")
 
-    # Arguments naming host files (e.g. the fuzz corpus of fuzz.*.replay) are pushed and replaced
-    # by their device paths.
+    # Arguments naming host files or directories (e.g. the fuzz corpus dir of fuzz.*.replay)
+    # are pushed and replaced by their device paths.
     device_args = []
     args_dir_ready = False
     for i, arg in enumerate(args):
@@ -183,6 +198,15 @@ def run(exe, args):
             target = f"{DEVICE_DIR}/args/{i}_{os.path.basename(arg)}"
             push(arg, target)
             device_args.append(target)
+        elif os.path.isdir(arg):
+            if not args_dir_ready:
+                adb("shell", "rm", "-rf", f"{DEVICE_DIR}/args")
+                adb("shell", "mkdir", "-p", f"{DEVICE_DIR}/args")
+                args_dir_ready = True
+            slot_dir = f"{DEVICE_DIR}/args/{i}"
+            adb("shell", "mkdir", "-p", slot_dir)
+            push(arg, f"{slot_dir}/")
+            device_args.append(f"{slot_dir}/{os.path.basename(os.path.normpath(arg))}")
         else:
             device_args.append(arg)
     args = device_args
@@ -194,6 +218,18 @@ def run(exe, args):
             adb("shell", "mkdir", "-p", f"{DEVICE_DIR}/{sub}")
             push(host_dir, f"{DEVICE_DIR}/{sub}/")   # creates <sub>/<basename of host_dir>
             env[var] = f"{DEVICE_DIR}/{sub}/{os.path.basename(os.path.normpath(host_dir))}"
+    # Input files named by environment variables: pushed, and the variable points to the copy.
+    pushed_files = {}
+    for var, sub in INPUT_FILES.items():
+        host_file = os.environ.get(var)
+        if host_file and os.path.isfile(host_file):
+            target = f"{DEVICE_DIR}/{sub}/{os.path.basename(host_file)}"
+            key = (os.path.abspath(host_file), target)
+            if key not in pushed_files:
+                adb("shell", "mkdir", "-p", f"{DEVICE_DIR}/{sub}")
+                push(host_file, target)
+                pushed_files[key] = True
+            env[var] = target
     host_out = os.environ.get("LNV_GOLDEN_OUT_DIR")
     device_out = f"{DEVICE_DIR}/golden-out"
     if host_out:

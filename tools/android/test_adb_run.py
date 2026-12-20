@@ -109,6 +109,50 @@ class AdbRunTest(unittest.TestCase):
         (command,) = fake.commands
         self.assertIn(f"./lnv_gpu_tests --flag {D}/args/1_seed name. {D}/args/3_seed2", command)
 
+    def test_directory_arguments_are_pushed_and_replaced(self):
+        cdir = self.root / "corpus" / "utf8"
+        cdir.mkdir(parents=True)
+        (cdir / "seed1").write_bytes(b"hello")
+        fake = FakeAdb()
+        code, log = self.run_with(fake, [str(cdir)], {})
+        self.assertEqual(code, 0, log)
+        self.assertIn(("shell", "mkdir", "-p", f"{D}/args/0"), fake.calls)
+        self.assertIn((str(cdir), f"{D}/args/0/"), fake.pushes())
+        (command,) = fake.commands
+        self.assertIn(f"./lnv_gpu_tests {D}/args/0/utf8", command)
+        self.assertNotIn(str(cdir), command)
+
+    def test_fixture_dirs_and_font_files_are_translated(self):
+        fixtures = self.root / "media" / "fixtures"
+        fixtures.mkdir(parents=True)
+        demo = self.root / "layout-demo"
+        demo.mkdir(parents=True)
+        font = self.root / "IBMPlexSans-Regular.ttf"
+        font.write_bytes(b"TTF")
+        fake = FakeAdb()
+        code, log = self.run_with(
+            fake,
+            [],
+            {
+                "LNV_MEDIA_FIXTURES_DIR": str(fixtures),
+                "LNV_LAYOUT_DEMO_DIR": str(demo),
+                "LNV_GOLDEN_FONT_PATH": str(font),
+                "LNV_LAYOUT_TEST_FONT_PATH": str(font),
+            },
+        )
+        self.assertEqual(code, 0, log)
+        self.assertIn((str(fixtures), f"{D}/media-fixtures/"), fake.pushes())
+        self.assertIn((str(demo), f"{D}/layout-demo/"), fake.pushes())
+        # Same host font file pushed once even when referenced by both font env vars.
+        self.assertEqual(fake.pushes().count((str(font), f"{D}/fonts/IBMPlexSans-Regular.ttf")), 1)
+        (command,) = fake.commands
+        self.assertIn(f"LNV_MEDIA_FIXTURES_DIR={D}/media-fixtures/fixtures", command)
+        self.assertIn(f"LNV_LAYOUT_DEMO_DIR={D}/layout-demo/layout-demo", command)
+        self.assertIn(f"LNV_GOLDEN_FONT_PATH={D}/fonts/IBMPlexSans-Regular.ttf", command)
+        self.assertIn(f"LNV_LAYOUT_TEST_FONT_PATH={D}/fonts/IBMPlexSans-Regular.ttf", command)
+        self.assertNotIn(str(fixtures), command)
+        self.assertNotIn(str(font), command)
+
     def test_shared_libraries_are_pushed_and_found(self):
         lib = self.root / "liblunivect.so"
         lib.write_bytes(b"\x7fELF")

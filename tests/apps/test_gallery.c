@@ -20,9 +20,21 @@
 #include <stdlib.h>
 #include <string.h>
 
+static const char *gal_t_font_path_(void)
+{
+    const char *env = getenv("LNV_GOLDEN_FONT_PATH");
+    return (env != NULL && env[0] != '\0') ? env : LNV_GOLDEN_FONT_PATH;
+}
+
 static uint32_t gal_t_device_flags(LnvGpuBackend backend)
 {
-    uint32_t flags = (backend == LNV_GPU_BACKEND_METAL) ? 0u : LNV_GPU_DEVICE_SOFTWARE;
+    const char *hw = getenv("LNV_GOLDEN_HARDWARE");
+    bool use_hw = (backend == LNV_GPU_BACKEND_METAL) ||
+                  (hw != NULL && hw[0] != '\0' && strcmp(hw, "0") != 0);
+#if defined(__ANDROID__)
+    use_hw = true;
+#endif
+    uint32_t flags = use_hw ? 0u : LNV_GPU_DEVICE_SOFTWARE;
     const char *v = getenv("LNV_TEST_VK_VALIDATION");
     if (backend == LNV_GPU_BACKEND_VULKAN && v != NULL && v[0] == '1') {
         flags |= LNV_GPU_DEVICE_DEBUG;
@@ -127,7 +139,7 @@ static void gal_run_golden_suite(LnvGpuBackend backend)
 
     /* Load vendored OFL-1.1 IBM Plex Sans Regular + deterministic multi-script synth fallback. */
     {
-        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
+        FILE *fp = fopen(gal_t_font_path_(), "rb");
         long fsz = 0;
         LNV_REQUIRE(fp != NULL);
         LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
@@ -733,7 +745,7 @@ static void test_gallery_pro_widgets_rtl_text_alignment(void)
     LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
 
     {
-        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
+        FILE *fp = fopen(gal_t_font_path_(), "rb");
         long fsz = 0;
         LnvFontSource src;
         LnvFontCollectionDesc fcd;
