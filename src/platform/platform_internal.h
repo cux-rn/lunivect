@@ -256,6 +256,24 @@ bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
                                           float *out_bottom_dip, float *out_right_dip);
 LNV_EXTERN_C_END
 
+/* Internal locale helpers (src/platform/locale.c; not public ABI; unit-tested & fuzzed, KI-297). */
+bool lnv_locale_posix_to_bcp47_(const char *posix, char out[LNV_LOCALE_TAG_MAX_LEN], size_t *out_len);
+LnvResult lnv_locale_append_unique_bcp47_(LnvStrBuf *out_nul_separated, size_t orig_len,
+                                          size_t *io_appended, uint32_t *io_count,
+                                          const char *raw_tag, bool preserve_case);
+LnvResult lnv_locale_from_posix_env_(const char *env_language, const char *env_lc_all,
+                                     const char *env_lc_messages, const char *env_lang,
+                                     LnvStrBuf *out_nul_separated, uint32_t *out_count,
+                                     bool *out_explicit_posix_c);
+LnvResult lnv_locale_from_win32_multisz_(const uint16_t *wbuf, size_t wlen,
+                                         LnvStrBuf *out_nul_separated, uint32_t *out_count);
+LnvResult lnv_locale_from_bcp47_csv_(const char *csv, LnvStrBuf *out_nul_separated,
+                                     uint32_t *out_count, bool preserve_case);
+#if defined(__ANDROID__)
+/* Queries LocaleList.getDefault().toLanguageTags() (API 24+), falling back to Locale.getDefault().toLanguageTag(). */
+LnvResult lnv_locale_android_jni_(void *jni_env, LnvStrBuf *out_nul_separated, uint32_t *out_count);
+#endif
+
 /* ---- Backends ---------------------------------------------------------------------------------- */
 LnvResult lnv_platform_host_init_(LnvPlatform *p);
 #if defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_TEST_PLATFORM_SDL3)
