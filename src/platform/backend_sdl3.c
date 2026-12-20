@@ -33,6 +33,7 @@
 #include <string.h>
 #if defined(__APPLE__)
 #  include <CoreFoundation/CoreFoundation.h>
+#  include <TargetConditionals.h>
 #endif
 #if defined(__linux__)
 #  include <dlfcn.h>
@@ -403,6 +404,7 @@ static void lnv_sdl_pointer_(LnvPlatform *p, LnvPlatformWindow *w, LnvEventType 
 }
 
 /* Translate one SDL event into zero or more queued events. */
+static bool lnv_sdl_tray_supported_(void);
 static bool lnv_sdl_is_headless_(void);
 static LnvSystemTheme lnv_sdl_system_theme(LnvPlatform *p);
 static LnvResult lnv_sdl_system_prefs(LnvPlatform *p, LnvSystemPrefs *out_prefs);
@@ -2020,6 +2022,7 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     out->window_always_on_top = !is_wayland && !is_headless;
     out->window_parent_modal = !is_headless;
     out->clipboard_mime = true;
+    out->tray = lnv_sdl_tray_supported_();
     out->system_prefs = true;
     out->system_locale = true;
 }
@@ -2469,6 +2472,184 @@ static LnvResult lnv_sdl_system_prefs(LnvPlatform *p, LnvSystemPrefs *out_prefs)
 #endif
 }
 
+static bool lnv_sdl_tray_supported_(void)
+{
+    if (lnv_sdl_is_headless_()) return false;
+#if defined(_WIN32)
+    return true;
+#elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    return true;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    static int g_probe = -1;
+    if (g_probe < 0) {
+        void *h = dlopen("libayatana-appindicator3.so.1", RTLD_LAZY | RTLD_LOCAL);
+        if (h == NULL) h = dlopen("libappindicator3.so.1", RTLD_LAZY | RTLD_LOCAL);
+        g_probe = (h != NULL) ? 1 : 0;
+    }
+    return g_probe == 1;
+#else
+    return false;
+#endif
+}
+
+static SDL_Surface *lnv_sdl_surface_from_icon_(const LnvPlatformIcon *icon)
+{
+    SDL_Surface *surf;
+    uint32_t y;
+    size_t row_bytes;
+    if (icon == NULL || icon->rgba8 == NULL || icon->width == 0u || icon->height == 0u) return NULL;
+    surf = SDL_CreateSurface((int)icon->width, (int)icon->height, SDL_PIXELFORMAT_RGBA32);
+    if (surf == NULL) return NULL;
+    row_bytes = (size_t)icon->width * 4u;
+    for (y = 0u; y < icon->height; ++y) {
+        memcpy((uint8_t *)surf->pixels + (size_t)y * (size_t)surf->pitch,
+               icon->rgba8 + (size_t)y * row_bytes, row_bytes);
+    }
+    return surf;
+}
+
+static void SDLCALL lnv_sdl_tray_cb_(void *userdata, SDL_TrayEntry *entry)
+{
+    LnvTrayMirrorNode_ *node = (LnvTrayMirrorNode_ *)userdata;
+    LnvEvent ev;
+    bool checked = false;
+    if (node == NULL || node->platform == NULL) return;
+    if (node->kind == LNV_TRAY_ITEM_CHECKBOX && entry != NULL) {
+        checked = SDL_GetTrayEntryChecked(entry);
+        node->checked = checked;
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TRAY_ACTIVATED;
+    ev.window_id = 0u;
+    ev.timestamp_ns = lnv_time_now_ns();
+    ev.u.tray.tray_id = node->tray_id;
+    ev.u.tray.item_id = node->item_id;
+    ev.u.tray.checked = checked;
+    (void)lnv_platform_queue_event_(node->platform, &ev, NULL, 0u);
+    lnv_platform_wake(node->platform);
+}
+
+static void lnv_sdl_tray_clear_menu_(SDL_TrayMenu *menu)
+{
+    int count = 0;
+    const SDL_TrayEntry **entries;
+    if (menu == NULL) return;
+    entries = SDL_GetTrayEntries(menu, &count);
+    while (entries != NULL && count > 0) {
+        /* SDL_GetTrayEntries yields const handles even though SDL_RemoveTrayEntry mutates them. */
+        SDL_TrayEntry *ent = NULL;
+        memcpy(&ent, &entries[count - 1], sizeof(ent));
+        SDL_RemoveTrayEntry(ent);
+        entries = SDL_GetTrayEntries(menu, &count);
+    }
+}
+
+static bool lnv_sdl_tray_populate_level_(SDL_TrayMenu *menu, const LnvTrayMenuMirror_ *m,
+                                         uint32_t first_idx, uint32_t count)
+{
+    uint32_t i;
+    for (i = 0u; i < count; ++i) {
+        LnvTrayMirrorNode_ *node = &m->nodes[first_idx + i];
+        const char *label = (node->kind == LNV_TRAY_ITEM_SEPARATOR) ? NULL : (m->strings + node->label_offset);
+        SDL_TrayEntryFlags flags = SDL_TRAYENTRY_BUTTON;
+        SDL_TrayEntry *entry;
+        if (node->kind == LNV_TRAY_ITEM_CHECKBOX) flags = SDL_TRAYENTRY_CHECKBOX;
+        else if (node->kind == LNV_TRAY_ITEM_SUBMENU) flags = SDL_TRAYENTRY_SUBMENU;
+        if (node->kind != LNV_TRAY_ITEM_SEPARATOR && !node->enabled) flags |= SDL_TRAYENTRY_DISABLED;
+        if (node->kind == LNV_TRAY_ITEM_CHECKBOX && node->checked) flags |= SDL_TRAYENTRY_CHECKED;
+        entry = SDL_InsertTrayEntryAt(menu, -1, label, flags);
+        if (entry == NULL) return false;
+        if (node->kind == LNV_TRAY_ITEM_SUBMENU) {
+            SDL_TrayMenu *sub = SDL_CreateTraySubmenu(entry);
+            if (sub == NULL) return false;
+            if (node->child_count > 0u) {
+                if (!lnv_sdl_tray_populate_level_(sub, m, node->first_child, node->child_count)) return false;
+            }
+        } else if (node->kind == LNV_TRAY_ITEM_BUTTON || node->kind == LNV_TRAY_ITEM_CHECKBOX) {
+            SDL_SetTrayEntryCallback(entry, lnv_sdl_tray_cb_, node);
+        }
+    }
+    return true;
+}
+
+static LnvResult lnv_sdl_tray_create(LnvPlatform *p, LnvPlatformTray *tray,
+                                     const LnvPlatformIcon *icon, const char *tooltip)
+{
+    SDL_Surface *surf = NULL;
+    SDL_Tray *st;
+    if (lnv_sdl_is_headless_()) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_tray_create: unsupported on headless SDL3 video driver");
+    }
+    if (icon != NULL) {
+        surf = lnv_sdl_surface_from_icon_(icon);
+        if (surf == NULL) return lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_CreateSurfaceFrom");
+    }
+    st = SDL_CreateTray(surf, tooltip);
+    if (surf != NULL) SDL_DestroySurface(surf);
+    if (st == NULL) {
+        const char *err = SDL_GetError();
+        LnvResult rc = (err != NULL &&
+                        (strstr(err, "not supported") != NULL ||
+                         strstr(err, "AppIndicator") != NULL ||
+                         strstr(err, "Could not load") != NULL))
+                           ? LNV_ERR_UNSUPPORTED
+                           : LNV_ERR_IO;
+        return lnv_sdl_fail_(p, rc, "SDL_CreateTray");
+    }
+    tray->backend = st;
+    return LNV_OK;
+}
+
+static void lnv_sdl_tray_destroy(LnvPlatform *p, LnvPlatformTray *tray)
+{
+    LNV_UNUSED(p);
+    if (tray != NULL && tray->backend != NULL) {
+        SDL_DestroyTray((SDL_Tray *)tray->backend);
+        tray->backend = NULL;
+    }
+}
+
+static LnvResult lnv_sdl_tray_set_icon(LnvPlatform *p, LnvPlatformTray *tray, const LnvPlatformIcon *icon)
+{
+    SDL_Surface *surf = NULL;
+    if (icon != NULL) {
+        surf = lnv_sdl_surface_from_icon_(icon);
+        if (surf == NULL) return lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_CreateSurfaceFrom");
+    }
+    SDL_SetTrayIcon((SDL_Tray *)tray->backend, surf);
+    if (surf != NULL) SDL_DestroySurface(surf);
+    return LNV_OK;
+}
+
+static LnvResult lnv_sdl_tray_set_tooltip(LnvPlatform *p, LnvPlatformTray *tray, const char *tooltip)
+{
+    LNV_UNUSED(p);
+    SDL_SetTrayTooltip((SDL_Tray *)tray->backend, tooltip);
+    return LNV_OK;
+}
+
+static LnvResult lnv_sdl_tray_set_menu(LnvPlatform *p, LnvPlatformTray *tray,
+                                       const LnvTrayMenuMirror_ *new_menu,
+                                       const LnvTrayMenuMirror_ *old_menu)
+{
+    SDL_Tray *st = (SDL_Tray *)tray->backend;
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(st);
+    if (menu == NULL) menu = SDL_CreateTrayMenu(st);
+    if (menu == NULL) return lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_CreateTrayMenu");
+    lnv_sdl_tray_clear_menu_(menu);
+    if (new_menu != NULL && new_menu->root_count > 0u) {
+        if (!lnv_sdl_tray_populate_level_(menu, new_menu, 0u, new_menu->root_count)) {
+            lnv_sdl_tray_clear_menu_(menu);
+            if (old_menu != NULL && old_menu->root_count > 0u) {
+                (void)lnv_sdl_tray_populate_level_(menu, old_menu, 0u, old_menu->root_count);
+            }
+            return lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_InsertTrayEntryAt");
+        }
+    }
+    return LNV_OK;
+}
+
 static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     "sdl3",
     lnv_sdl_destroy,
@@ -2520,6 +2701,11 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_native_display,
     lnv_sdl_preferred_locales,
     lnv_sdl_system_prefs,
+    lnv_sdl_tray_create,
+    lnv_sdl_tray_destroy,
+    lnv_sdl_tray_set_icon,
+    lnv_sdl_tray_set_tooltip,
+    lnv_sdl_tray_set_menu,
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
@@ -2599,4 +2785,9 @@ void *lnv_sdl_window_handle_for_test_(const LnvPlatformWindow *w)
 {
     LnvSdlWindow_ *sw = (w != NULL) ? lnv_sdl_win_(w) : NULL;
     return sw != NULL ? (void *)sw->win : NULL;
+}
+
+void *lnv_sdl_tray_handle_for_test_(const LnvPlatformTray *t)
+{
+    return t != NULL ? t->backend : NULL;
 }

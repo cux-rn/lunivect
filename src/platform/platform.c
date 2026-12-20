@@ -32,6 +32,11 @@ static LnvResult lnv_platform_enter_(const LnvPlatform *p, const char *fn)
     return LNV_OK;
 }
 
+LnvResult lnv_platform_enter_pub_(const LnvPlatform *p, const char *fn)
+{
+    return lnv_platform_enter_(p, fn);
+}
+
 static LnvResult lnv_platform_check_window_live_(const LnvPlatformWindow *w, const char *fn)
 {
     if (w->deferred_destroy) {
@@ -53,6 +58,17 @@ void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id)
     for (i = p->head; i < p->queue.count; ++i) {
         LnvQueuedEvent_ *q = LNV_VEC_AT(&p->queue, LnvQueuedEvent_, i);
         if (q->event.window_id == window_id) q->event.type = LNV_EVENT_NONE;
+    }
+}
+
+void lnv_platform_drop_tray_events_(LnvPlatform *p, uint32_t tray_id)
+{
+    size_t i;
+    for (i = p->head; i < p->queue.count; ++i) {
+        LnvQueuedEvent_ *q = LNV_VEC_AT(&p->queue, LnvQueuedEvent_, i);
+        if (q->event.type == LNV_EVENT_TRAY_ACTIVATED && q->event.u.tray.tray_id == tray_id) {
+            q->event.type = LNV_EVENT_NONE;
+        }
     }
 }
 
@@ -676,6 +692,7 @@ void lnv_platform_destroy(LnvPlatform *platform)
     ctx = platform->ctx;
     a = platform->allocator;
     lnv_platform_raw_input_disable(platform);
+    lnv_platform_destroy_all_trays_(platform);
     while (platform->windows != NULL) {
         LNV_LOG_ERRORF(ctx, "platform", "leak: window %u '%s' was not destroyed before its platform", (unsigned)platform->windows->id,
                        platform->windows->title);
