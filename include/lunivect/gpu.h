@@ -690,7 +690,7 @@ typedef struct LnvGpuShaderDesc {
     const char *debug_name;
     /* RFC-0022 (read only when `size` covers them; populated by shaderc): */
     uint32_t workgroup_size[3];   /* LNV_GPU_STAGE_COMPUTE: [numthreads(x,y,z)] >= 1; non-CS: {0, 0, 0} */
-    LnvGpuShaderFlags flags;      /* LNV_GPU_SHADER_FLAG_* (STORAGE_TEXTURES_WRITE_ONLY required if binding storage textures) */
+    LnvGpuShaderFlags flags;      /* LNV_GPU_SHADER_FLAG_* (STORAGE_TEXTURES_WRITE_ONLY required in lnv_gpu_shader_create and lnv_gpu_compute_pipeline_create if binding storage textures) */
 } LnvGpuShaderDesc;
 
 LNV_API LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *desc, LnvGpuShader *out_shader);
@@ -868,7 +868,8 @@ LNV_INLINE LnvGpuComputePipelineDesc lnv_gpu_compute_pipeline_desc_default(void)
 /**
  * Create a compute pipeline (RFC-0022). The shader handle may be destroyed afterwards.
  * Requires LNV_GPU_FEATURE_COMPUTE; shaders declaring STORAGE_TEXTURE[_ARRAY] must carry
- * LNV_GPU_SHADER_FLAG_STORAGE_TEXTURES_WRITE_ONLY (otherwise LNV_ERR_UNSUPPORTED).
+ * LNV_GPU_SHADER_FLAG_STORAGE_TEXTURES_WRITE_ONLY (enforced in both lnv_gpu_shader_create and
+ * lnv_gpu_compute_pipeline_create; otherwise LNV_ERR_UNSUPPORTED).
  * @return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE,
  *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, LNV_ERR_WRONG_THREAD.
  * @ownership Caller owns the handle; destroy with lnv_gpu_compute_pipeline_destroy.

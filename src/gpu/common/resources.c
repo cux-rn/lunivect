@@ -965,6 +965,12 @@ LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *de
                                          "%s: binding (%u, %u) requires LNV_GPU_FEATURE_STORAGE_TEXTURES", fn,
                                          (unsigned)b->group, (unsigned)b->binding);
                 }
+                if (!(d.flags & LNV_GPU_SHADER_FLAG_STORAGE_TEXTURES_WRITE_ONLY)) {
+                    return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                                         "%s: binding (%u, %u) (%s) requires LNV_GPU_SHADER_FLAG_STORAGE_TEXTURES_WRITE_ONLY (RFC-0022 Rev-OQ-3)",
+                                         fn, (unsigned)b->group, (unsigned)b->binding,
+                                         lnv_gpu_binding_kind_text_(b->kind));
+                }
             }
             if (b->min_size > LNV_GPU_MAX_UNIFORM_SIZE) {
                 return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) min_size exceeds 64 KiB", fn,
