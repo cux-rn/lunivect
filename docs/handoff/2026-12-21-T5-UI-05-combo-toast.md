@@ -87,3 +87,14 @@
 1. **补齐 14 张真实 Metal 参考图**（来自 macOS CI run `50667275999` 的 `golden-macos-clang-debug` 制品，逐张人工核对后入库）：`ui_combo_toast_{light,dark,rtl}_100.png`、`ui_widgets_pro_100.png` 及 10 张 `gallery_pro_*`（`light`/`rtl` 100/125/200，`dark` 100/125/150/200）。
 2. **修复 `ui.pro.text_area_e2e_keyboard` macOS 键位**（`tests/ui/widgets/test_widgets_pro.c`）：按词导航/删除测试在 `__APPLE__` 下使用 `LNV_MOD_ALT`（`Option`），其余平台保持 `LNV_MOD_PRIMARY`。
 3. **修复 `Fuzz smoke 2/4` 检出的 `TextField` / `TextArea` 拖拽基址过期越界读**（`KI-286`）：新增 `tests/fuzz/corpus/text_field/drag_stale_base_oob.bin` 与 `ui.pro.pr335_followups` 双控件确定性回归。
+
+## 6. PR `#338` 审查修改（2026-12-21）
+
+已按 TDD 先补 `ui.pro.pr338_review_fixes`（修复前 19 项检查失败），随后完成全部 6 项修复：
+1. **嵌套窗口坐标系**：`widget_text_area.c`（右键菜单、菜单键、`sem_rects`、`sem_hit_test`）、`widget_text_field.c`（右键菜单、菜单键）与 `widget_rich_text.c`（`sem_rects`、`sem_hit_test` 用 `lnv_node_window_bounds`，控件内命中用 `(0, 0)` 本地矩形）、`widget_toast.c`（悬停暂停与点卡片关闭改用 `(0, 0)` 本地矩形）；全部测试嵌套于两层偏移容器 `(200, 120) + (90, 60) = (290, 180)`。
+2. **`ComboBox` 再点关闭（`1, 0, 1`）**：`LnvUi` 内部记录当次 `POINTER_DOWN` 中被 `LNV_POPUP_LIGHT_DISMISS` 关闭的非模态弹层锚点（`popup_dismiss_anchor`），同一按下事件不立即重开。
+3. **`ComboBox` 失焦收起**：处理 `LNV_UI_EVENT_FOCUS_LOST`，关闭下拉层不提交高亮项。
+4. **`ComboBox` 外观**：清除内部 `ListView` 的边框/内边距/背景/圆角消除“框中框”；调整弹层与行内边距（`1 + 2 + 3 = 6 DIP`）使下拉文字左右边与输入框文字（LTR/RTL）精确对齐；已更新并人工核验 6 张 D3D11/D3D12 `ui_combo_toast_{light,dark,rtl}_100` 参考图（Vulkan 与 Metal 同名 3 张待本次 CI 制品核对补齐）。
+5. **`TextArea` 合并撤销 OOM 不丢记录**：`lnv_wta_apply_splice_` 中 `lnv_wta_undo_try_coalesce_` 失败且 `lnv_wta_prepare_undo_` 失败时直接返回错误，不修改文档（已补 `fail_after` 0..7 逐点注入回归）。
+6. **`Toast` 播报包含标题**：`title_utf8` 非空时拼接 `"<title>: <message>"` 调用 `lnv_ui_semantic_announce`。
+- 验证：`win-msvc-debug` `ui.pro` 50/50 通过；`win-clang-debug` `ui.*` 18/18 及 `lnv_all_cpp_unity` 零警告通过。

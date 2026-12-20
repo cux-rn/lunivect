@@ -15,7 +15,7 @@
 #define LNV_WCB_MAX_ITEM_BYTES (1u << 20)
 #define LNV_WCB_MAX_FILTER_BYTES 1024u
 #define LNV_WCB_ROW_HEIGHT 32.0f
-#define LNV_WCB_POPUP_PAD 4.0f
+#define LNV_WCB_POPUP_PAD 2.0f
 #define LNV_WCB_POPUP_BORDER_PAD (LNV_WCB_POPUP_PAD * 2.0f + 2.0f)
 
 typedef struct LnvUiComboBoxState_ LnvUiComboBoxState_;
@@ -699,7 +699,7 @@ static LnvResult lnv_wcb_delegate_create_(LnvUi *ui, uint32_t view_type, void *u
     (void)lnv_node_set(ui, panel, LNV_PROP_BORDER_THICKNESS, &pv);
     memset(&pv, 0, sizeof(pv));
     pv.type = LNV_VALUE_THICKNESS;
-    pv.u.thickness = lnv_thickness(8.0f, 4.0f, 8.0f, 4.0f);
+    pv.u.thickness = lnv_thickness(3.0f, 4.0f, 3.0f, 4.0f);
     (void)lnv_node_set(ui, panel, LNV_PROP_PADDING, &pv);
 
     (void)lnv_node_set_bool(ui, txt, LNV_PROP_HIT_TEST_VISIBLE, false);
@@ -874,6 +874,19 @@ static LnvResult lnv_wcb_ensure_popup_(LnvUi *ui, LnvNode node, LnvUiComboBoxSta
     ev.u.bits = 1u; /* single selection */
     (void)lnv_node_set(ui, st->list_node, LNV_PROP_SELECTION_MODE, &ev);
     (void)lnv_node_set_float(ui, st->list_node, LNV_PROP_ITEM_EXTENT, LNV_WCB_ROW_HEIGHT);
+    {
+        LnvValue lv_zero_th, lv_bg;
+        memset(&lv_zero_th, 0, sizeof(lv_zero_th));
+        lv_zero_th.type = LNV_VALUE_THICKNESS;
+        lv_zero_th.u.thickness = lnv_thickness_all(0.0f);
+        (void)lnv_node_set(ui, st->list_node, LNV_PROP_BORDER_THICKNESS, &lv_zero_th);
+        (void)lnv_node_set(ui, st->list_node, LNV_PROP_PADDING, &lv_zero_th);
+        (void)lnv_node_set_float(ui, st->list_node, LNV_PROP_CORNER_RADIUS, 0.0f);
+        memset(&lv_bg, 0, sizeof(lv_bg));
+        lv_bg.type = LNV_VALUE_BRUSH;
+        lv_bg.u.brush = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 0u));
+        (void)lnv_node_set(ui, st->list_node, LNV_PROP_BACKGROUND, &lv_bg);
+    }
 
     del = lnv_list_view_delegate_default();
     del.create_item = lnv_wcb_delegate_create_;
@@ -1111,11 +1124,18 @@ static bool lnv_wcb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
     is_filter = lnv_wcb_is_filter_mode_(self->ui, n);
 
+    if (event->type == LNV_UI_EVENT_FOCUS_LOST) {
+        if (st->is_open) lnv_wcb_close_popup_internal_(self->ui, self->node, st);
+        return false;
+    }
+
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
         event->input->u.pointer.button == LNV_BUTTON_LEFT) {
+        bool dismissed_self = (self->ui->popup_dismiss_anchor.id == self->node.id);
         (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
+        if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) != LNV_OK) return true;
         if (st->is_open) lnv_wcb_close_popup_internal_(self->ui, self->node, st);
-        else (void)lnv_wcb_open_popup_internal_(self->ui, self->node, st);
+        else if (!dismissed_self) (void)lnv_wcb_open_popup_internal_(self->ui, self->node, st);
         return true;
     }
 

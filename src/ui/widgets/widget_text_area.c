@@ -1618,9 +1618,11 @@ static LnvResult lnv_wta_apply_splice_(LnvUi *ui, LnvUiTextAreaState_ *st,
             size_t entry_bytes = del_len + ins_len + 2u;
             if (entry_bytes > budget) {
                 lnv_wta_clear_undo_(ui->alloc, st);
-            } else if (lnv_wta_prepare_undo_(ui->alloc, st, start, del_len, ins, ins_len,
-                                             st->caret, st->anchor, next_caret, next_anchor,
-                                             edit_kind, now_ns, &undo_entry, &undo_arr, &undo_cap) == LNV_OK) {
+            } else {
+                LnvResult ur = lnv_wta_prepare_undo_(ui->alloc, st, start, del_len, ins, ins_len,
+                                                     st->caret, st->anchor, next_caret, next_anchor,
+                                                     edit_kind, now_ns, &undo_entry, &undo_arr, &undo_cap);
+                if (ur != LNV_OK) return ur;
                 lnv_wta_commit_undo_(ui->alloc, st, &undo_entry, undo_arr, undo_cap);
             }
         }
@@ -2193,8 +2195,9 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
         event->input->u.pointer.button == LNV_BUTTON_RIGHT) {
-        LnvVec2 vp_pt = lnv_vec2(n->layout.bounds.x + event->position.x,
-                                 n->layout.bounds.y + event->position.y);
+        LnvRect wb = lnv_node_window_bounds(self->ui, self->node);
+        LnvVec2 vp_pt = lnv_vec2(wb.x + event->position.x,
+                                 wb.y + event->position.y);
         size_t lo, hi;
         (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
         n = lnv_ui_get_node_(self->ui, self->node);
@@ -2372,7 +2375,8 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             if (cx > cr.w) cx = cr.w;
             if (cy < 0.0f) cy = 0.0f;
             if (cy > cr.h) cy = cr.h;
-            vp_pt = lnv_vec2(n->layout.bounds.x + cr.x + cx, n->layout.bounds.y + cr.y + cy);
+            LnvRect wb = lnv_node_window_bounds(self->ui, self->node);
+            vp_pt = lnv_vec2(wb.x + cr.x + cx, wb.y + cr.y + cy);
             (void)lnv_te_ctx_menu_open_(self->ui, self->node, &st->ctx_menu, vp_pt,
                                         e > s, true, ro, st->len > 0u, lnv_wta_menu_action_);
             return true;
@@ -2689,7 +2693,7 @@ static LnvResult lnv_wta_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
         !lnv_wta_is_cp_boundary_(st, end_byte)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    cr = lnv_wta_inner_rect_(n, n->layout.bounds);
+    cr = lnv_wta_inner_rect_(n, lnv_node_window_bounds(self->ui, self->node));
     if (start_byte == end_byte || cr.w <= 0.0f || cr.h <= 0.0f) {
         *out_total = 0u;
         return LNV_OK;
@@ -2763,7 +2767,7 @@ static LnvResult lnv_wta_sem_hit_test_(const LnvWidgetSelf *self, uint32_t sub_i
     LnvRect cr;
     (void)sub_id;
     if (n == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
-    cr = lnv_wta_inner_rect_(n, n->layout.bounds);
+    cr = lnv_wta_inner_rect_(n, lnv_node_window_bounds(self->ui, self->node));
     if (st->len == 0u || cr.w <= 0.0f || cr.h <= 0.0f) {
         *out_byte_offset = 0u;
         return LNV_OK;
