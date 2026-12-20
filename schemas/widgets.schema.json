@@ -764,7 +764,8 @@
         "onSelectionChange",
         "onItemActivate",
         "onScroll",
-        "onSortRequest"
+        "onSortRequest",
+        "onColumnStateChange"
       ],
       "states": [
         "hover",
