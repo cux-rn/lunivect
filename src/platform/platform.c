@@ -172,6 +172,8 @@ static void lnv_platform_window_free_now_(LnvPlatform *p, LnvPlatformWindow *win
     lnv_free(p->allocator, window, sizeof(LnvPlatformWindow), LNV_ALIGNOF(LnvPlatformWindow));
 }
 
+static LnvResult lnv_platform_be_set_text_input_(LnvPlatform *p, LnvPlatformWindow *w, bool enabled, LnvRect caret);
+
 static void lnv_platform_reap_deferred_windows_(LnvPlatform *p)
 {
     if (p == NULL || p->host_cb_depth > 0u) return;
@@ -179,6 +181,20 @@ static void lnv_platform_reap_deferred_windows_(LnvPlatform *p)
         LnvPlatformWindow *w = p->windows;
         while (w != NULL && !w->deferred_destroy) w = w->next;
         if (w == NULL) break;
+        if (w->deferred_ime_stop) {
+            w->deferred_ime_stop = false;
+            if (!w->native_lost && p->be != NULL && p->be->window_set_text_input != NULL) {
+                LnvResult r;
+                w->ime_stopping = true;
+                r = lnv_platform_be_set_text_input_(p, w, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+                w->ime_stopping = false;
+                if (r != LNV_OK) {
+                    (void)lnv_platform_fail_(p, r,
+                                             "lnv_platform_window_destroy: deferred backend IME stop failed on window %u (%s)",
+                                             (unsigned)w->id, lnv_result_name(r));
+                }
+            }
+        }
         lnv_platform_window_free_now_(p, w);
     }
 }
@@ -232,7 +248,13 @@ static LnvResult lnv_platform_close_window_ime_strict_(LnvPlatform *p, LnvPlatfo
     if (p == NULL || w == NULL) return LNV_OK;
     wid = w->id;
     if (!w->native_lost && p->be != NULL && p->be->window_set_text_input != NULL) {
+        w->ime_stopping = true;
         r = lnv_platform_be_set_text_input_(p, w, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+    }
+    {
+        LnvPlatformWindow *cur = p->windows;
+        while (cur != NULL && cur->id != wid) cur = cur->next;
+        if (cur != NULL) cur->ime_stopping = false;
     }
     w = lnv_platform_find_window_(p, wid);
     if (w == NULL) {
@@ -259,11 +281,18 @@ static void lnv_platform_close_window_ime_force_(LnvPlatform *p, LnvPlatformWind
     if (p == NULL || w == NULL) return;
     wid = w->id;
     if (!w->native_lost && p->be != NULL && p->be->window_set_text_input != NULL) {
-        LnvResult r = lnv_platform_be_set_text_input_(p, w, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+        LnvResult r;
+        w->ime_stopping = true;
+        r = lnv_platform_be_set_text_input_(p, w, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
         if (r != LNV_OK) {
             (void)lnv_platform_fail_(p, r, "%s: backend failed to stop IME on window %u (%s); forcing logical teardown",
                                      reason, (unsigned)wid, lnv_result_name(r));
         }
+    }
+    {
+        LnvPlatformWindow *cur = p->windows;
+        while (cur != NULL && cur->id != wid) cur = cur->next;
+        if (cur != NULL) cur->ime_stopping = false;
     }
     w = lnv_platform_find_window_(p, wid);
     if (w != NULL && w->text_input_active) {
@@ -369,13 +398,13 @@ static bool lnv_platform_deliver_strings_(LnvPlatform *p, const LnvQueuedEvent_ 
 
 /* Pixels per DIP that a window may take from an event. NaN, infinity or absurd values are ignored:
  * the host backend converts width * scale to int32_t, undefined when the product is out of range. */
-static bool lnv_platform_scale_ok_(float scale)
+bool lnv_platform_scale_ok_(float scale)
 {
     return scale > 0.0f && scale <= 64.0f;
 }
 
 /* Round dip * scale to pixels, saturating: a host may report any positive size. */
-static int32_t lnv_platform_scaled_px_(int32_t dip, float scale)
+int32_t lnv_platform_scaled_px_(int32_t dip, float scale)
 {
     float px = (float)dip * scale + 0.5f;
     return px < 2147483520.0f ? (int32_t)px : INT32_MAX;   /* largest float below 2^31 */
@@ -916,6 +945,10 @@ void lnv_platform_window_destroy(LnvPlatformWindow *window)
     if (p->host_cb_depth > 0u) {
         /* Defer actual unlink/free until the active host callback unwinds (KI-182 / KI-404). */
         window->deferred_destroy = true;
+        if ((window->text_input_active || p->active_text_input_window_id == wid) && !window->ime_stopping) {
+            /* Stop backend IME once callbacks unwind (35#4). */
+            window->deferred_ime_stop = true;
+        }
         if (window->text_input_active) {
             window->text_input_active = false;
             window->text_input_epoch = p->next_text_input_epoch++;
@@ -973,7 +1006,7 @@ float lnv_platform_window_content_scale(const LnvPlatformWindow *window)
 LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, LnvNativeSurface *out_surface)
 {
     LNV_VERIFY_ARG(window != NULL && out_surface != NULL);
-    if (window->native_lost) {
+    if (window->native_lost || window->deferred_destroy) {
         memset(out_surface, 0, sizeof(*out_surface));
         return lnv_platform_check_window_live_(window, "lnv_platform_window_native_surface");
     }
@@ -984,6 +1017,29 @@ LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, Ln
                                   "lnv_platform_window_native_surface: window %u has no native surface Lunivect can render to",
                                   (unsigned)window->id);
     }
+    return LNV_OK;
+}
+
+LnvResult lnv_platform_native_display(const LnvPlatform *platform, LnvNativeSurface *out_surface)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL && out_surface != NULL);
+    memset(out_surface, 0, sizeof(*out_surface));
+    r = lnv_platform_enter_(platform, "lnv_platform_native_display");
+    if (r != LNV_OK) return r;
+    if (platform->be->native_display == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_native_display: not supported by the %s backend",
+                                  platform->be->name);
+    }
+    r = platform->be->native_display(platform, out_surface);
+    if (r != LNV_OK) {
+        memset(out_surface, 0, sizeof(*out_surface));
+        return r;
+    }
+    out_surface->window = NULL;
+    out_surface->window_id = 0u;
+    out_surface->layer = NULL;
     return LNV_OK;
 }
 
@@ -1012,8 +1068,16 @@ LnvResult lnv_platform_window_set_title(LnvPlatformWindow *window, const char *t
     if (r != LNV_OK) return r;
     r = lnv_platform_check_window_live_(window, "lnv_platform_window_set_title");
     if (r != LNV_OK) return r;
-    lnv_platform_copy_cstr_(window->title, sizeof(window->title), title);
-    LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_title", window_set_title, title);
+    if (window->platform->be->window_set_title == NULL) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_set_title: not supported by the %s backend",
+                                  window->platform->be->name);
+    }
+    r = window->platform->be->window_set_title(window->platform, window, title);
+    if (r == LNV_OK) {
+        lnv_platform_copy_cstr_(window->title, sizeof(window->title), title);
+    }
+    return r;
 }
 
 LnvResult lnv_platform_window_set_size(LnvPlatformWindow *window, int32_t width, int32_t height)
@@ -1074,7 +1138,7 @@ bool lnv_platform_window_is_maximized(const LnvPlatformWindow *window)
 {
     LNV_VERIFY_ARG_RET(window != NULL, false);
     if (lnv_platform_enter_(window->platform, "lnv_platform_window_is_maximized") != LNV_OK) return false;
-    if (window->native_lost) return false;
+    if (window->native_lost || window->deferred_destroy) return false;
     if (window->platform->be->window_is_maximized == NULL) return false;
     return window->platform->be->window_is_maximized(window->platform, window);
 }
@@ -1130,26 +1194,40 @@ LnvResult lnv_platform_window_set_text_input(LnvPlatformWindow *window, bool ena
                                           fn, (unsigned)wid);
             }
         }
-        r = lnv_platform_be_set_text_input_(p, window, true, caret);
-        window = lnv_platform_find_window_(p, wid);
-        if (window == NULL) {
-            lnv_platform_reap_deferred_windows_(p);
-            if (r != LNV_OK) return r;
-            return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
-                                      "%s: window %u was destroyed during host set_text_input callback",
-                                      fn, (unsigned)wid);
+        {
+            /* Activate the session epoch BEFORE calling the backend so synchronous IME events pushed
+             * from a host set_text_input(true) callback are stamped with the new epoch instead of 0 (35#3). */
+            bool prev_active = window->text_input_active;
+            uint64_t prev_epoch = window->text_input_epoch;
+            int64_t prev_started_ns = window->text_input_started_ns;
+            LnvRect prev_caret = window->last_caret_dip;
+            uint32_t prev_active_wid = p->active_text_input_window_id;
+            window->last_caret_dip = caret;
+            if (!window->text_input_active) {
+                window->text_input_active = true;
+                window->text_input_epoch = p->next_text_input_epoch++;
+                window->text_input_started_ns = lnv_platform_now_ns_(p);
+            }
+            p->active_text_input_window_id = wid;
+            r = lnv_platform_be_set_text_input_(p, window, true, caret);
+            window = lnv_platform_find_window_(p, wid);
+            if (window == NULL) {
+                lnv_platform_reap_deferred_windows_(p);
+                if (r != LNV_OK) return r;
+                return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
+                                          "%s: window %u was destroyed during host set_text_input callback",
+                                          fn, (unsigned)wid);
+            }
+            if (r != LNV_OK) {
+                window->text_input_active = prev_active;
+                window->text_input_epoch = prev_active ? prev_epoch : p->next_text_input_epoch++;
+                window->text_input_started_ns = prev_started_ns;
+                window->last_caret_dip = prev_caret;
+                p->active_text_input_window_id = prev_active_wid;
+                lnv_platform_reap_deferred_windows_(p);
+                return r;
+            }
         }
-        if (r != LNV_OK) {
-            lnv_platform_reap_deferred_windows_(p);
-            return r;
-        }
-        window->last_caret_dip = caret;
-        if (!window->text_input_active) {
-            window->text_input_active = true;
-            window->text_input_epoch = p->next_text_input_epoch++;
-            window->text_input_started_ns = lnv_platform_now_ns_(p);
-        }
-        p->active_text_input_window_id = wid;
         lnv_platform_reap_deferred_windows_(p);
         return LNV_OK;
     }
@@ -1354,7 +1432,7 @@ bool lnv_platform_window_is_always_on_top(const LnvPlatformWindow *window)
 {
     LNV_VERIFY_ARG_RET(window != NULL, false);
     if (lnv_platform_enter_(window->platform, "lnv_platform_window_is_always_on_top") != LNV_OK) return false;
-    if (window->native_lost) return false;
+    if (window->native_lost || window->deferred_destroy) return false;
     if (window->platform->be->window_is_always_on_top == NULL) return false;
     return window->platform->be->window_is_always_on_top(window->platform, window);
 }
@@ -1441,7 +1519,7 @@ uint32_t lnv_platform_window_display_id(const LnvPlatformWindow *window)
 {
     LNV_VERIFY_ARG_RET(window != NULL, 0u);
     if (lnv_platform_enter_(window->platform, "lnv_platform_window_display_id") != LNV_OK) return 0u;
-    if (window->native_lost) return 0u;
+    if (window->native_lost || window->deferred_destroy) return 0u;
     if (window->platform->be->window_display_id == NULL) return 0u;
     return window->platform->be->window_display_id(window->platform, window);
 }
@@ -1774,65 +1852,88 @@ LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform, const LnvClipbo
         return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED, "%s: %u formats exceeds limit %u", fn,
                                   (unsigned)count, (unsigned)LNV_CLIPBOARD_MAX_MIME_TYPES);
     }
-    /* Pass 1: validate pointers, MIME syntax, and canonical uniqueness. */
-    for (i = 0u; i < count; ++i) {
-        char ci[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
-        size_t li = 0u;
-        if (items[i].mime_type == NULL) {
-            return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: items[%u].mime_type is NULL", fn,
-                                      (unsigned)i);
-        }
-        if (items[i].size > 0u && items[i].data == NULL) {
-            return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
-                                      "%s: items[%u].data is NULL with size %zu", fn, (unsigned)i, items[i].size);
-        }
-        if (!lnv_platform_mime_canonicalize_(items[i].mime_type, ci, &li)) {
-            return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: items[%u] has invalid MIME type", fn,
-                                      (unsigned)i);
-        }
-        for (j = 0u; j < i; ++j) {
-            char cj[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
-            size_t lj = 0u;
-            (void)lnv_platform_mime_canonicalize_(items[j].mime_type, cj, &lj);
-            if (li == lj && memcmp(ci, cj, li) == 0) {
-                return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
-                                          "%s: duplicate MIME type '%s' at indices %u and %u", fn, ci, (unsigned)j,
+    /* Pass 1: validate pointers, MIME syntax, and canonical uniqueness.
+     * Treat text/plain and text/plain;charset=utf-8 as one equivalence class (35#6):
+     * byte-identical payloads merge into one entry; differing payloads return INVALID_ARGUMENT. */
+    {
+        LnvClipboardItem merged[LNV_CLIPBOARD_MAX_MIME_TYPES];
+        uint32_t merged_count = 0u;
+        int32_t plain_idx = -1;
+        for (i = 0u; i < count; ++i) {
+            char ci[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+            size_t li = 0u;
+            bool is_plain;
+            if (items[i].mime_type == NULL) {
+                return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: items[%u].mime_type is NULL", fn,
                                           (unsigned)i);
             }
+            if (items[i].size > 0u && items[i].data == NULL) {
+                return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                          "%s: items[%u].data is NULL with size %zu", fn, (unsigned)i, items[i].size);
+            }
+            if (!lnv_platform_mime_canonicalize_(items[i].mime_type, ci, &li)) {
+                return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: items[%u] has invalid MIME type", fn,
+                                          (unsigned)i);
+            }
+            is_plain = lnv_platform_mime_is_plain_utf8_(ci);
+            for (j = 0u; j < i; ++j) {
+                char cj[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+                size_t lj = 0u;
+                (void)lnv_platform_mime_canonicalize_(items[j].mime_type, cj, &lj);
+                if (li == lj && memcmp(ci, cj, li) == 0) {
+                    return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                              "%s: duplicate MIME type '%s' at indices %u and %u", fn, ci, (unsigned)j,
+                                              (unsigned)i);
+                }
+            }
+            if (is_plain && plain_idx >= 0) {
+                const LnvClipboardItem *prev = &merged[plain_idx];
+                if (prev->size != items[i].size ||
+                    (items[i].size > 0u && memcmp(prev->data, items[i].data, items[i].size) != 0)) {
+                    return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                              "%s: conflicting payloads for plain-text MIME alias '%s'", fn, ci);
+                }
+                if (strcmp(ci, "text/plain;charset=utf-8") == 0) {
+                    merged[plain_idx].mime_type = items[i].mime_type;
+                }
+                continue;
+            }
+            if (is_plain) plain_idx = (int32_t)merged_count;
+            merged[merged_count++] = items[i];
         }
-    }
-    /* Pass 2: validate aggregate overflow first, then per-item and aggregate byte limits. */
-    for (i = 0u; i < count; ++i) {
-        size_t next_total = 0u;
-        if (lnv_add_overflow_size(total_bytes, items[i].size, &next_total)) {
-            return lnv_platform_fail_(platform, LNV_ERR_OVERFLOW, "%s: aggregate clipboard size overflow", fn);
+        /* Pass 2: validate aggregate overflow first, then per-item and aggregate byte limits. */
+        for (i = 0u; i < merged_count; ++i) {
+            size_t next_total = 0u;
+            if (lnv_add_overflow_size(total_bytes, merged[i].size, &next_total)) {
+                return lnv_platform_fail_(platform, LNV_ERR_OVERFLOW, "%s: aggregate clipboard size overflow", fn);
+            }
+            total_bytes = next_total;
         }
-        total_bytes = next_total;
-    }
-    if (total_bytes > (size_t)LNV_CLIPBOARD_MAX_BYTES) {
-        return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
-                                  "%s: clipboard payload exceeds %u bytes", fn, (unsigned)LNV_CLIPBOARD_MAX_BYTES);
-    }
-    /* Pass 3: text/plain (with or without charset=utf-8) must be valid NUL-free UTF-8 before
-     * touching any backend (RFC-0026 §3.1 / §3.3 erratum, KI-404). Other MIME types allow raw bytes. */
-    for (i = 0u; i < count; ++i) {
-        char ci[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
-        if (items[i].size == 0u) continue;
-        (void)lnv_platform_mime_canonicalize_(items[i].mime_type, ci, NULL);
-        if (lnv_platform_mime_is_plain_utf8_(ci)) {
-            if (memchr(items[i].data, '\0', items[i].size) != NULL ||
-                !lnv_utf8_validate((const char *)items[i].data, items[i].size, NULL)) {
-                return lnv_platform_fail_(platform, LNV_ERR_INVALID_DATA,
-                                          "%s: items[%u] ('%s') contains NUL or invalid UTF-8",
-                                          fn, (unsigned)i, ci);
+        if (total_bytes > (size_t)LNV_CLIPBOARD_MAX_BYTES) {
+            return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
+                                      "%s: clipboard payload exceeds %u bytes", fn, (unsigned)LNV_CLIPBOARD_MAX_BYTES);
+        }
+        /* Pass 3: text/plain (with or without charset=utf-8) must be valid NUL-free UTF-8 before
+         * touching any backend (RFC-0026 §3.1 / §3.3 erratum, KI-404). Other MIME types allow raw bytes. */
+        for (i = 0u; i < merged_count; ++i) {
+            char ci[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+            if (merged[i].size == 0u) continue;
+            (void)lnv_platform_mime_canonicalize_(merged[i].mime_type, ci, NULL);
+            if (lnv_platform_mime_is_plain_utf8_(ci)) {
+                if (memchr(merged[i].data, '\0', merged[i].size) != NULL ||
+                    !lnv_utf8_validate((const char *)merged[i].data, merged[i].size, NULL)) {
+                    return lnv_platform_fail_(platform, LNV_ERR_INVALID_DATA,
+                                              "%s: items[%u] ('%s') contains NUL or invalid UTF-8",
+                                              fn, (unsigned)i, ci);
+                }
             }
         }
+        if (platform->be->clipboard_set_data == NULL) {
+            return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,
+                                      platform->be->name);
+        }
+        return platform->be->clipboard_set_data(platform, merged, merged_count);
     }
-    if (platform->be->clipboard_set_data == NULL) {
-        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,
-                                  platform->be->name);
-    }
-    return platform->be->clipboard_set_data(platform, items, count);
 }
 
 LnvResult lnv_platform_clipboard_get_data(LnvPlatform *platform, const char *mime_type,
@@ -1953,6 +2054,10 @@ LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const LnvFileDial
     }
     if (desc->parent != NULL && desc->parent->platform != platform) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: the parent window belongs to another platform", fn);
+    }
+    if (desc->parent != NULL && desc->parent->deferred_destroy) {
+        return lnv_platform_fail_(platform, LNV_ERR_PRECONDITION, "%s: parent window %u is being destroyed", fn,
+                                  (unsigned)desc->parent->id);
     }
     if (desc->parent != NULL && desc->parent->native_lost) {
         return lnv_platform_fail_(platform, LNV_ERR_IO, "%s: parent window %u lost its native window", fn,

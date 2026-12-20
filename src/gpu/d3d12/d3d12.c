@@ -184,7 +184,8 @@ typedef struct LnvD12Texture_ {
     D3D12_RESOURCE_STATES import_initial;
     D3D12_RESOURCE_STATES import_final;
     bool import_touched;
-    bool needs_rt_ds_init; /* Placed RT/DS requires Clear/Copy/DiscardResource before first load */
+    uint8_t inline_needs_init;
+    uint8_t *sub_needs_init; /* per-subresource Placed RT/DS init flags (NULL when not needed) */
     bool init_pending;
     ID3D12Resource *init_res;
     LnvD12Allocation_ *init_alloc;
@@ -298,6 +299,18 @@ typedef struct LnvD12InitItem_ {
     void *object;
 } LnvD12InitItem_;
 
+typedef uint32_t LnvD12UndoKind_;
+#define LNV_D12_UNDO_BUF_STATE 0u
+#define LNV_D12_UNDO_TEX_STATE 1u
+#define LNV_D12_UNDO_TEX_INIT  2u
+
+typedef struct LnvD12UndoEntry_ {
+    LnvD12UndoKind_ kind;
+    uint32_t sub_idx;
+    void *object;
+    uint32_t old_val;
+} LnvD12UndoEntry_;
+
 typedef struct LnvD12DeferredStaging_ {
     uint64_t frame;
     ID3D12Resource *resource;
@@ -399,6 +412,7 @@ typedef struct LnvD12_ {
     uint32_t sampler_used;
     uint32_t sampler_count;
     uint32_t sampler_free_count;
+    uint32_t sampler_tombstones;
 
     /* Root signature cache (ADR-0019 §4.3) */
     LnvD12RsCacheEntry_ *rs_cache;
@@ -416,6 +430,7 @@ typedef struct LnvD12_ {
     uint32_t timing_count;
     bool timing_need_begin_ts;
     uint64_t timing_active_frame;
+    uint64_t timing_resolved_frame[LNV_GPU_MAX_FRAMES_IN_FLIGHT];
 
     /* Pending initial-data staging uploads & completed-frame retirements */
     LnvD12InitItem_ *inits;
@@ -449,6 +464,10 @@ typedef struct LnvD12_ {
     uint32_t pass_resolve_count;
     LnvD12Texture_ **touched_imports;
     size_t touched_import_count, touched_import_cap;
+    LnvD12UndoEntry_ *undo_log;
+    size_t undo_count, undo_cap;
+    bool recording_execute;
+    bool undo_timing_need_begin_ts;
 
     /* Active barrier batch during command recording */
     D3D12_RESOURCE_BARRIER barriers[LNV_D12_BARRIER_BATCH];
@@ -686,27 +705,39 @@ static void lnv_d12_desc_pool_free_(LnvD12CpuDescPool_ *p, uint32_t slot)
 
 /* ==== Internal staging & transient descriptor retirement ==================================== */
 
-static LnvResult lnv_d12_defer_staging_(LnvD12_ *d, uint64_t frame, ID3D12Resource *res, LnvD12Allocation_ *alloc)
+static LnvResult lnv_d12_reserve_staging_(LnvD12_ *d, size_t extra)
 {
-    if (res == NULL && alloc == NULL) return LNV_OK;
-    if (d->staging_count == d->staging_cap) {
-        size_t next_cap = d->staging_cap != 0u ? d->staging_cap * 2u : 16u;
+    size_t need;
+    if (extra == 0u) return LNV_OK;
+    if (lnv_add_overflow_size(d->staging_count, extra, &need)) return LNV_ERR_OUT_OF_MEMORY;
+    if (need <= d->staging_cap) return LNV_OK;
+    {
+        size_t next_cap = d->staging_cap != 0u ? d->staging_cap : 16u;
         size_t old_bytes = 0, new_bytes = 0;
         LnvD12DeferredStaging_ *ns;
-        if (next_cap < d->staging_cap ||
-            lnv_mul_overflow_size(d->staging_cap, sizeof(LnvD12DeferredStaging_), &old_bytes) ||
+        while (next_cap < need) {
+            if (next_cap > SIZE_MAX / 2u) { next_cap = need; break; }
+            next_cap *= 2u;
+        }
+        if (lnv_mul_overflow_size(d->staging_cap, sizeof(LnvD12DeferredStaging_), &old_bytes) ||
             lnv_mul_overflow_size(next_cap, sizeof(LnvD12DeferredStaging_), &new_bytes)) {
-            lnv_d12_ma_free_resource_(alloc, res);
             return LNV_ERR_OUT_OF_MEMORY;
         }
         ns = (LnvD12DeferredStaging_ *)lnv_realloc(d->allocator, d->staging, old_bytes, new_bytes,
                                                    LNV_ALIGNOF(LnvD12DeferredStaging_));
-        if (ns == NULL) {
-            lnv_d12_ma_free_resource_(alloc, res);
-            return LNV_ERR_OUT_OF_MEMORY;
-        }
+        if (ns == NULL) return LNV_ERR_OUT_OF_MEMORY;
         d->staging = ns;
         d->staging_cap = next_cap;
+    }
+    return LNV_OK;
+}
+
+static LnvResult lnv_d12_defer_staging_(LnvD12_ *d, uint64_t frame, ID3D12Resource *res, LnvD12Allocation_ *alloc)
+{
+    if (res == NULL && alloc == NULL) return LNV_OK;
+    if (lnv_d12_reserve_staging_(d, 1u) != LNV_OK) {
+        lnv_d12_ma_free_resource_(alloc, res);
+        return LNV_ERR_OUT_OF_MEMORY;
     }
     d->staging[d->staging_count].frame = frame;
     d->staging[d->staging_count].resource = res;
@@ -740,27 +771,39 @@ static LnvResult lnv_d12_defer_desc_(LnvD12_ *d, uint64_t frame, bool is_dsv, ui
     return LNV_OK;
 }
 
-static LnvResult lnv_d12_defer_heap_(LnvD12_ *d, uint64_t frame, ID3D12DescriptorHeap *heap)
+static LnvResult lnv_d12_reserve_deferred_heaps_(LnvD12_ *d, size_t extra)
 {
-    if (heap == NULL) return LNV_OK;
-    if (d->deferred_heap_count == d->deferred_heap_cap) {
-        size_t next_cap = d->deferred_heap_cap != 0u ? d->deferred_heap_cap * 2u : 8u;
+    size_t need;
+    if (extra == 0u) return LNV_OK;
+    if (lnv_add_overflow_size(d->deferred_heap_count, extra, &need)) return LNV_ERR_OUT_OF_MEMORY;
+    if (need <= d->deferred_heap_cap) return LNV_OK;
+    {
+        size_t next_cap = d->deferred_heap_cap != 0u ? d->deferred_heap_cap : 8u;
         size_t old_bytes = 0, new_bytes = 0;
         LnvD12DeferredHeap_ *nh;
-        if (next_cap < d->deferred_heap_cap ||
-            lnv_mul_overflow_size(d->deferred_heap_cap, sizeof(LnvD12DeferredHeap_), &old_bytes) ||
+        while (next_cap < need) {
+            if (next_cap > SIZE_MAX / 2u) { next_cap = need; break; }
+            next_cap *= 2u;
+        }
+        if (lnv_mul_overflow_size(d->deferred_heap_cap, sizeof(LnvD12DeferredHeap_), &old_bytes) ||
             lnv_mul_overflow_size(next_cap, sizeof(LnvD12DeferredHeap_), &new_bytes)) {
-            LNV_D12_RELEASE(heap);
             return LNV_ERR_OUT_OF_MEMORY;
         }
         nh = (LnvD12DeferredHeap_ *)lnv_realloc(d->allocator, d->deferred_heaps, old_bytes, new_bytes,
                                                 LNV_ALIGNOF(LnvD12DeferredHeap_));
-        if (nh == NULL) {
-            LNV_D12_RELEASE(heap);
-            return LNV_ERR_OUT_OF_MEMORY;
-        }
+        if (nh == NULL) return LNV_ERR_OUT_OF_MEMORY;
         d->deferred_heaps = nh;
         d->deferred_heap_cap = next_cap;
+    }
+    return LNV_OK;
+}
+
+static LnvResult lnv_d12_defer_heap_(LnvD12_ *d, uint64_t frame, ID3D12DescriptorHeap *heap)
+{
+    if (heap == NULL) return LNV_OK;
+    if (lnv_d12_reserve_deferred_heaps_(d, 1u) != LNV_OK) {
+        LNV_D12_RELEASE(heap);
+        return LNV_ERR_OUT_OF_MEMORY;
     }
     d->deferred_heaps[d->deferred_heap_count].frame = frame;
     d->deferred_heaps[d->deferred_heap_count].heap = heap;
@@ -916,6 +959,11 @@ static LnvResult lnv_d12_ring_maybe_grow_(LnvD12_ *d)
     if (FAILED(hr) || nh == NULL) return LNV_OK; /* keep current heap if growth OOMs */
     if (d->gpu_cbv_heap != NULL) {
         uint64_t retire_f = d->imported ? (d->current_frame > 0u ? d->current_frame - 1u : 0u) : d->signaled_frame;
+        /* Reserve slot BEFORE replacing the live heap so OOM never releases an in-flight heap (30#7 / 39#4). */
+        if (lnv_d12_reserve_deferred_heaps_(d, 1u) != LNV_OK) {
+            LNV_D12_RELEASE(nh);
+            return LNV_OK;
+        }
         (void)lnv_d12_defer_heap_(d, retire_f, d->gpu_cbv_heap);
     }
     d->gpu_cbv_heap = nh;
@@ -985,6 +1033,8 @@ static LnvResult lnv_d12_open_list_(LnvD12_ *d, uint64_t frame)
 
 static void lnv_d12_restore_imports_(LnvD12_ *d);
 
+static void lnv_d12_undo_rollback_(LnvD12_ *d);
+
 static LnvResult lnv_d12_submit_list_(LnvD12_ *d)
 {
     ID3D12CommandList *lists[1];
@@ -994,13 +1044,20 @@ static LnvResult lnv_d12_submit_list_(LnvD12_ *d)
         LnvD12FrameSlot_ *slot = &d->frame_slots[d->current_frame % d->frames_in_flight];
         if (slot->frame == d->current_frame) slot->ring_cursor = d->active_cbv_cursor;
     }
+    d->recording_execute = false;
     if (d->imported) {
         /* Embedded contract (ADR-0019 §6.2): never Close or ExecuteCommandLists on the host's list. */
         d->cmd_list = NULL;
+        d->undo_count = 0u;
+        if (lnv_d12_removed_(d)) return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D12: device removed on submit");
         return LNV_OK;
     }
     hr = LNV_D12_COM0(d->cmd_list, Close);
-    if (FAILED(hr)) return lnv_d12_result_(d, hr, "ID3D12GraphicsCommandList::Close");
+    if (FAILED(hr)) {
+        lnv_d12_undo_rollback_(d);
+        return lnv_d12_result_(d, hr, "ID3D12GraphicsCommandList::Close");
+    }
+    d->undo_count = 0u;
     lists[0] = (ID3D12CommandList *)d->cmd_list;
     LNV_D12_COM(d->queue, ExecuteCommandLists, 1u, lists);
     if (lnv_d12_removed_(d)) return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D12: device removed on submit");
@@ -1009,11 +1066,20 @@ static LnvResult lnv_d12_submit_list_(LnvD12_ *d)
 
 static void lnv_d12_abort_list_(LnvD12_ *d)
 {
-    lnv_d12_restore_imports_(d);
+    d->recording_execute = false;
     if (d->imported) {
+        /* Embedded mode (30#5): barriers were already recorded onto the host command list, so do NOT roll back CPU state. */
+        lnv_d12_restore_imports_(d);
         d->cmd_list = NULL;
-    } else if (d->cmd_list != NULL) {
-        (void)LNV_D12_COM0(d->cmd_list, Close);
+        d->undo_count = 0u;
+    } else {
+        size_t i;
+        if (d->cmd_list != NULL) (void)LNV_D12_COM0(d->cmd_list, Close);
+        for (i = 0u; i < d->touched_import_count; ++i) {
+            d->touched_imports[i]->import_touched = false;
+        }
+        d->touched_import_count = 0u;
+        lnv_d12_undo_rollback_(d);
     }
 }
 
@@ -1065,59 +1131,138 @@ static void lnv_d12_push_uav_barrier_(LnvD12_ *d, ID3D12Resource *res)
     b->UAV.pResource = res;
 }
 
-static void lnv_d12_touch_import_(LnvD12_ *d, LnvD12Texture_ *t)
+static LnvResult lnv_d12_undo_push_(LnvD12_ *d, LnvD12UndoKind_ kind, void *obj, uint32_t sub_idx, uint32_t old_val)
+{
+    if (d->imported || !d->recording_execute) return LNV_OK;
+    if (d->undo_count == d->undo_cap) {
+        size_t next_cap = d->undo_cap != 0u ? d->undo_cap * 2u : 64u;
+        size_t old_b = 0, new_b = 0;
+        LnvD12UndoEntry_ *nu;
+        if (next_cap < d->undo_cap ||
+            lnv_mul_overflow_size(d->undo_cap, sizeof(LnvD12UndoEntry_), &old_b) ||
+            lnv_mul_overflow_size(next_cap, sizeof(LnvD12UndoEntry_), &new_b)) {
+            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D12: undo log overflow");
+        }
+        nu = (LnvD12UndoEntry_ *)lnv_realloc(d->allocator, d->undo_log, old_b, new_b, LNV_ALIGNOF(LnvD12UndoEntry_));
+        if (nu == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D12: out of memory");
+        d->undo_log = nu;
+        d->undo_cap = next_cap;
+    }
+    d->undo_log[d->undo_count].kind = kind;
+    d->undo_log[d->undo_count].sub_idx = sub_idx;
+    d->undo_log[d->undo_count].object = obj;
+    d->undo_log[d->undo_count].old_val = old_val;
+    d->undo_count++;
+    return LNV_OK;
+}
+
+static void lnv_d12_undo_rollback_(LnvD12_ *d)
+{
+    while (d->undo_count > 0u) {
+        const LnvD12UndoEntry_ *e = &d->undo_log[--d->undo_count];
+        switch (e->kind) {
+        case LNV_D12_UNDO_BUF_STATE:
+            ((LnvD12Buffer_ *)e->object)->state = (D3D12_RESOURCE_STATES)e->old_val;
+            break;
+        case LNV_D12_UNDO_TEX_STATE: {
+            LnvD12Texture_ *t = (LnvD12Texture_ *)e->object;
+            if (e->sub_idx < t->subresource_count) t->states[e->sub_idx] = (D3D12_RESOURCE_STATES)e->old_val;
+            break;
+        }
+        case LNV_D12_UNDO_TEX_INIT: {
+            LnvD12Texture_ *t = (LnvD12Texture_ *)e->object;
+            if (t->sub_needs_init != NULL && e->sub_idx < t->subresource_count) {
+                t->sub_needs_init[e->sub_idx] = (uint8_t)e->old_val;
+            }
+            break;
+        }
+        default: break;
+        }
+    }
+    d->timing_need_begin_ts = d->undo_timing_need_begin_ts;
+}
+
+static bool lnv_d12_tex_needs_init_(const LnvD12Texture_ *t, uint32_t sidx)
+{
+    return t->sub_needs_init != NULL && sidx < t->subresource_count && t->sub_needs_init[sidx] != 0u;
+}
+
+static LnvResult lnv_d12_tex_clear_init_(LnvD12_ *d, LnvD12Texture_ *t, uint32_t sidx)
+{
+    LnvResult r;
+    if (!lnv_d12_tex_needs_init_(t, sidx)) return LNV_OK;
+    r = lnv_d12_undo_push_(d, LNV_D12_UNDO_TEX_INIT, t, sidx, 1u);
+    if (r != LNV_OK) return r;
+    t->sub_needs_init[sidx] = 0u;
+    return LNV_OK;
+}
+
+static LnvResult lnv_d12_touch_import_(LnvD12_ *d, LnvD12Texture_ *t)
 {
     uint32_t i;
-    if (!t->is_imported || t->import_touched) return;
-    for (i = 0u; i < t->subresource_count; ++i) t->states[i] = t->import_initial;
-    t->import_touched = true;
+    if (!t->is_imported || t->import_touched) return LNV_OK;
     if (d->touched_import_count == d->touched_import_cap) {
         size_t next_cap = d->touched_import_cap != 0u ? d->touched_import_cap * 2u : 16u;
         size_t old_b = 0, new_b = 0;
         LnvD12Texture_ **nt;
-        if (next_cap > d->touched_import_cap &&
-            !lnv_mul_overflow_size(d->touched_import_cap, sizeof(LnvD12Texture_ *), &old_b) &&
-            !lnv_mul_overflow_size(next_cap, sizeof(LnvD12Texture_ *), &new_b)) {
-            nt = (LnvD12Texture_ **)lnv_realloc(d->allocator, d->touched_imports, old_b, new_b,
-                                                LNV_ALIGNOF(LnvD12Texture_ *));
-            if (nt != NULL) {
-                d->touched_imports = nt;
-                d->touched_import_cap = next_cap;
-            }
+        if (next_cap < d->touched_import_cap ||
+            lnv_mul_overflow_size(d->touched_import_cap, sizeof(LnvD12Texture_ *), &old_b) ||
+            lnv_mul_overflow_size(next_cap, sizeof(LnvD12Texture_ *), &new_b)) {
+            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D12: touched import table overflow");
         }
+        nt = (LnvD12Texture_ **)lnv_realloc(d->allocator, d->touched_imports, old_b, new_b,
+                                            LNV_ALIGNOF(LnvD12Texture_ *));
+        if (nt == NULL) {
+            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D12: out of memory");
+        }
+        d->touched_imports = nt;
+        d->touched_import_cap = next_cap;
     }
-    if (d->touched_import_count < d->touched_import_cap) {
-        d->touched_imports[d->touched_import_count++] = t;
-    }
+    /* Mutate state and import_touched only after the tracking slot is guaranteed (30#8 / 39#5). */
+    for (i = 0u; i < t->subresource_count; ++i) t->states[i] = t->import_initial;
+    t->import_touched = true;
+    d->touched_imports[d->touched_import_count++] = t;
+    return LNV_OK;
 }
 
-static void lnv_d12_transition_buffer_(LnvD12_ *d, LnvD12Buffer_ *b, D3D12_RESOURCE_STATES target)
+static LnvResult lnv_d12_transition_buffer_(LnvD12_ *d, LnvD12Buffer_ *b, D3D12_RESOURCE_STATES target)
 {
+    LnvResult r;
     /* ADR-0019 §4.1 #5: UPLOAD (GENERIC_READ) and READBACK (COPY_DEST) buffers never transition. */
-    if (b->state_immutable || b->state == target) return;
+    if (b->state_immutable || b->state == target) return LNV_OK;
+    r = lnv_d12_undo_push_(d, LNV_D12_UNDO_BUF_STATE, b, 0u, (uint32_t)b->state);
+    if (r != LNV_OK) return r;
     lnv_d12_push_transition_(d, b->resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, b->state, target);
     b->state = target;
+    return LNV_OK;
 }
 
-static void lnv_d12_transition_tex_sub_(LnvD12_ *d, LnvD12Texture_ *t, uint32_t mip, uint32_t layer, uint32_t plane,
-                                        D3D12_RESOURCE_STATES target)
+static LnvResult lnv_d12_transition_tex_sub_(LnvD12_ *d, LnvD12Texture_ *t, uint32_t mip, uint32_t layer, uint32_t plane,
+                                             D3D12_RESOURCE_STATES target)
 {
     uint32_t sidx = lnv_d12_state_index_(t, mip, layer, plane);
     uint32_t d3d_sub = lnv_d12_subresource_(t, mip, layer, plane);
-    if (sidx >= t->subresource_count) return;
-    lnv_d12_touch_import_(d, t);
-    if (t->states[sidx] == target) return;
+    LnvResult r;
+    if (sidx >= t->subresource_count) return LNV_OK;
+    r = lnv_d12_touch_import_(d, t);
+    if (r != LNV_OK) return r;
+    if (t->states[sidx] == target) return LNV_OK;
+    r = lnv_d12_undo_push_(d, LNV_D12_UNDO_TEX_STATE, t, sidx, (uint32_t)t->states[sidx]);
+    if (r != LNV_OK) return r;
     lnv_d12_push_transition_(d, t->resource, d3d_sub, t->states[sidx], target);
     t->states[sidx] = target;
+    return LNV_OK;
 }
 
-static void lnv_d12_transition_tex_all_planes_(LnvD12_ *d, LnvD12Texture_ *t, uint32_t mip, uint32_t layer,
-                                               D3D12_RESOURCE_STATES target)
+static LnvResult lnv_d12_transition_tex_all_planes_(LnvD12_ *d, LnvD12Texture_ *t, uint32_t mip, uint32_t layer,
+                                                    D3D12_RESOURCE_STATES target)
 {
     uint32_t plane;
     for (plane = 0u; plane < t->plane_count; ++plane) {
-        lnv_d12_transition_tex_sub_(d, t, mip, layer, plane, target);
+        LnvResult r = lnv_d12_transition_tex_sub_(d, t, mip, layer, plane, target);
+        if (r != LNV_OK) return r;
     }
+    return LNV_OK;
 }
 
 static void lnv_d12_restore_imports_(LnvD12_ *d)
@@ -1523,14 +1668,23 @@ static LnvResult lnv_d12_buffer_read(void *self, LnvGpuNative n, uint64_t offset
     D3D12_RANGE rr, wr = {0, 0};
     void *p = NULL;
     HRESULT hr;
+    if (size > UINT64_MAX - offset || (offset + size) > (uint64_t)SIZE_MAX) {
+        return lnv_context_fail(d->ctx, LNV_ERR_LIMIT_EXCEEDED, "D3D12: readback range exceeds host address space");
+    }
+    if (lnv_d12_removed_(d)) {
+        return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D12: device removed before buffer read");
+    }
     rr.Begin = (SIZE_T)offset;
     rr.End = (SIZE_T)(offset + size);
     hr = LNV_D12_COM(b->resource, Map, 0u, &rr, &p);
     if (FAILED(hr) || p == NULL) {
         return lnv_d12_result_(d, FAILED(hr) ? hr : E_FAIL, "Map (readback buffer)");
     }
-    memcpy(dst, (const unsigned char *)p + offset, (size_t)size);
+    memcpy(dst, (const unsigned char *)p + (size_t)offset, (size_t)size);
     LNV_D12_COM(b->resource, Unmap, 0u, &wr);
+    if (lnv_d12_removed_(d)) {
+        return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D12: device removed during buffer read");
+    }
     return LNV_OK;
 }
 
@@ -1603,6 +1757,10 @@ static void lnv_d12_texture_free_(LnvD12_ *d, LnvD12Texture_ *t)
         (void)lnv_mul_overflow_size((size_t)t->subresource_count, sizeof(D3D12_RESOURCE_STATES), &bytes);
         lnv_free(d->allocator, t->states, bytes, LNV_ALIGNOF(D3D12_RESOURCE_STATES));
         t->states = NULL;
+    }
+    if (t->sub_needs_init != NULL && t->sub_needs_init != &t->inline_needs_init) {
+        lnv_free(d->allocator, t->sub_needs_init, (size_t)t->subresource_count, 1u);
+        t->sub_needs_init = NULL;
     }
     lnv_d12_ma_free_resource_(t->allocation, t->resource);
     t->allocation = NULL;
@@ -1690,9 +1848,21 @@ static LnvResult lnv_d12_texture_create(void *self, const LnvGpuTextureDesc *des
         return lnv_d12_result_(d, hr, "D3D12MA::CreateResource (texture)");
     }
 
-    /* ADR-0019 §3.1 #2: Placed RT/DS textures require Clear, Copy, or DiscardResource before first load. */
-    t->needs_rt_ds_init = lnv_d12_ma_is_placed_(t->allocation) &&
-                          ((desc->usage & (LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_DEPTH_STENCIL)) != 0u);
+    /* ADR-0019 §3.1 #2: Placed RT/DS textures require per-subresource Clear/Copy/DiscardResource before first load (30#3). */
+    if (lnv_d12_ma_is_placed_(t->allocation) &&
+        ((desc->usage & (LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_DEPTH_STENCIL)) != 0u)) {
+        if (t->subresource_count == 1u) {
+            t->inline_needs_init = 1u;
+            t->sub_needs_init = &t->inline_needs_init;
+        } else {
+            t->sub_needs_init = (uint8_t *)lnv_alloc(d->allocator, (size_t)t->subresource_count, 1u);
+            if (t->sub_needs_init == NULL) {
+                lnv_d12_texture_free_(d, t);
+                return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D12: out of memory");
+            }
+            memset(t->sub_needs_init, 1, (size_t)t->subresource_count);
+        }
+    }
 
     if ((desc->usage & LNV_GPU_TEXTURE_RENDER_TARGET) != 0u) {
         D3D12_RENDER_TARGET_VIEW_DESC rtvd;
@@ -2000,19 +2170,45 @@ static void lnv_d12_sampler_key_(const LnvGpuSamplerDesc *desc, LnvD12SamplerKey
     out->max_lod_bits = lnv_d12_f32_bits_(desc->max_lod);
 }
 
+static void lnv_d12_sampler_rehash_(LnvD12_ *d)
+{
+    uint32_t mask = LNV_D12_SAMPLER_HT_SIZE - 1u;
+    uint32_t slot;
+    memset(d->sampler_ht, 0xFF, LNV_D12_SAMPLER_HT_SIZE * sizeof(uint16_t));
+    d->sampler_tombstones = 0u;
+    for (slot = 0u; slot < d->sampler_used; ++slot) {
+        uint32_t idx, probe;
+        if (d->sampler_slots[slot].refs == 0u) continue;
+        idx = (uint32_t)(lnv_d12_fnv1a_(&d->sampler_slots[slot].key, sizeof(LnvD12SamplerKey_)) & mask);
+        for (probe = 0u; probe < LNV_D12_SAMPLER_HT_SIZE; ++probe) {
+            if (d->sampler_ht[idx] == 0xFFFFu) {
+                d->sampler_ht[idx] = (uint16_t)slot;
+                break;
+            }
+            idx = (idx + 1u) & mask;
+        }
+    }
+}
+
 static LnvResult lnv_d12_sampler_create(void *self, const LnvGpuSamplerDesc *desc, LnvGpuNative *out)
 {
     LnvD12_ *d = lnv_d12_(self);
     LnvD12SamplerKey_ key;
     uint32_t mask = LNV_D12_SAMPLER_HT_SIZE - 1u;
-    uint32_t idx, first_tomb = UINT32_MAX, slot;
+    uint32_t idx, probe, first_tomb = UINT32_MAX, slot;
     D3D12_SAMPLER_DESC sd;
     D3D12_CPU_DESCRIPTOR_HANDLE cpu_h;
     bool cmp;
 
+    /* Rehash when tombstones + live entries exceed 75% load to prevent table saturation (30#2). */
+    if (d->sampler_tombstones > 0u &&
+        (d->sampler_count + d->sampler_tombstones) >= (LNV_D12_SAMPLER_HT_SIZE * 3u) / 4u) {
+        lnv_d12_sampler_rehash_(d);
+    }
+
     lnv_d12_sampler_key_(desc, &key);
     idx = (uint32_t)(lnv_d12_fnv1a_(&key, sizeof(key)) & mask);
-    for (;;) {
+    for (probe = 0u; probe < LNV_D12_SAMPLER_HT_SIZE; ++probe) {
         uint16_t e = d->sampler_ht[idx];
         if (e == 0xFFFFu) break;
         if (e == 0xFFFEu) {
@@ -2023,6 +2219,9 @@ static LnvResult lnv_d12_sampler_create(void *self, const LnvGpuSamplerDesc *des
             return LNV_OK;
         }
         idx = (idx + 1u) & mask;
+    }
+    if (probe == LNV_D12_SAMPLER_HT_SIZE && first_tomb == UINT32_MAX) {
+        return lnv_context_fail(d->ctx, LNV_ERR_LIMIT_EXCEEDED, "D3D12: sampler hash table full");
     }
 
     if (d->sampler_count >= LNV_D12_MAX_SAMPLERS) {
@@ -2059,7 +2258,12 @@ static LnvResult lnv_d12_sampler_create(void *self, const LnvGpuSamplerDesc *des
 
     d->sampler_slots[slot].key = key;
     d->sampler_slots[slot].refs = 1u;
-    d->sampler_ht[first_tomb != UINT32_MAX ? first_tomb : idx] = (uint16_t)slot;
+    if (first_tomb != UINT32_MAX) {
+        d->sampler_ht[first_tomb] = (uint16_t)slot;
+        if (d->sampler_tombstones > 0u) d->sampler_tombstones--;
+    } else {
+        d->sampler_ht[idx] = (uint16_t)slot;
+    }
     d->sampler_count++;
     *out = (LnvGpuNative)(slot + 1u);
     return LNV_OK;
@@ -2068,7 +2272,7 @@ static LnvResult lnv_d12_sampler_create(void *self, const LnvGpuSamplerDesc *des
 static void lnv_d12_sampler_destroy(void *self, LnvGpuNative n)
 {
     LnvD12_ *d = lnv_d12_(self);
-    uint32_t slot, mask, idx;
+    uint32_t slot, mask, idx, probe;
     LnvD12SamplerKey_ key;
     if (n == 0u || d->sampler_slots == NULL) return;
     slot = (uint32_t)(n - 1u);
@@ -2078,11 +2282,12 @@ static void lnv_d12_sampler_destroy(void *self, LnvGpuNative n)
     key = d->sampler_slots[slot].key;
     mask = LNV_D12_SAMPLER_HT_SIZE - 1u;
     idx = (uint32_t)(lnv_d12_fnv1a_(&key, sizeof(key)) & mask);
-    for (;;) {
+    for (probe = 0u; probe < LNV_D12_SAMPLER_HT_SIZE; ++probe) {
         uint16_t e = d->sampler_ht[idx];
         if (e == 0xFFFFu) break;
         if (e == (uint16_t)slot) {
             d->sampler_ht[idx] = 0xFFFEu;
+            d->sampler_tombstones++;
             break;
         }
         idx = (idx + 1u) & mask;
@@ -2090,6 +2295,7 @@ static void lnv_d12_sampler_destroy(void *self, LnvGpuNative n)
     d->sampler_free[d->sampler_free_count++] = (uint16_t)slot;
     if (--d->sampler_count == 0u) {
         memset(d->sampler_ht, 0xFF, LNV_D12_SAMPLER_HT_SIZE * sizeof(uint16_t));
+        d->sampler_tombstones = 0u;
     }
 }
 
@@ -2586,7 +2792,8 @@ static void lnv_d12_set_debug_name(void *self, LnvGpuObjectType type, LnvGpuNati
     }
     case LNV_GPU_OBJECT_TEXTURE: {
         LnvD12Texture_ *t = LNV_D12_PTR(LnvD12Texture_, n);
-        lnv_d12_set_obj_name_((ID3D12Object *)t->resource, name);
+        /* Do not overwrite the host's debug name on imported resources (30#12). */
+        if (!t->is_imported) lnv_d12_set_obj_name_((ID3D12Object *)t->resource, name);
         break;
     }
     case LNV_GPU_OBJECT_PIPELINE: {
@@ -2605,20 +2812,23 @@ static void lnv_d12_set_debug_name(void *self, LnvGpuObjectType type, LnvGpuNati
 
 /* ==== Command execution ===================================================================== */
 
-static void lnv_d12_emit_inits_(LnvD12_ *d)
+static LnvResult lnv_d12_emit_inits_(LnvD12_ *d)
 {
     size_t i;
-    if (d->init_count == 0u) return;
+    LnvResult r;
+    if (d->init_count == 0u) return LNV_OK;
     for (i = 0u; i < d->init_count; ++i) {
         if (d->inits[i].is_texture) {
             LnvD12Texture_ *t = (LnvD12Texture_ *)d->inits[i].object;
             uint32_t layer;
             for (layer = 0u; layer < t->layers; ++layer) {
-                lnv_d12_transition_tex_all_planes_(d, t, 0u, layer, D3D12_RESOURCE_STATE_COPY_DEST);
+                r = lnv_d12_transition_tex_all_planes_(d, t, 0u, layer, D3D12_RESOURCE_STATE_COPY_DEST);
+                if (r != LNV_OK) return r;
             }
         } else {
             LnvD12Buffer_ *b = (LnvD12Buffer_ *)d->inits[i].object;
-            lnv_d12_transition_buffer_(d, b, D3D12_RESOURCE_STATE_COPY_DEST);
+            r = lnv_d12_transition_buffer_(d, b, D3D12_RESOURCE_STATE_COPY_DEST);
+            if (r != LNV_OK) return r;
         }
     }
     lnv_d12_flush_barriers_(d);
@@ -2642,13 +2852,15 @@ static void lnv_d12_emit_inits_(LnvD12_ *d)
                 src_loc.PlacedFootprint.Footprint.Depth = 1u;
                 src_loc.PlacedFootprint.Footprint.RowPitch = t->init_row_pitch;
                 LNV_D12_COM(d->cmd_list, CopyTextureRegion, &dst_loc, 0u, 0u, 0u, &src_loc, NULL);
+                r = lnv_d12_tex_clear_init_(d, t, lnv_d12_state_index_(t, 0u, layer, 0u));
+                if (r != LNV_OK) return r;
             }
-            t->needs_rt_ds_init = false;
         } else {
             LnvD12Buffer_ *b = (LnvD12Buffer_ *)d->inits[i].object;
             LNV_D12_COM(d->cmd_list, CopyBufferRegion, b->resource, 0u, b->init_res, 0u, b->alloc_size);
         }
     }
+    return LNV_OK;
 }
 
 static void lnv_d12_commit_inits_(LnvD12_ *d, uint64_t frame)
@@ -2681,36 +2893,63 @@ static LnvResult lnv_d12_exec_begin_pass_(LnvD12_ *d, uint64_t frame, const LnvG
     LnvResult r;
     D3D12_VIEWPORT vp;
     D3D12_RECT sc;
+    bool depth_needs_discard = false;
+    D3D12_RESOURCE_STATES depth_target_state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
     memset(rtvs, 0, sizeof(rtvs));
     memset(&dsv, 0, sizeof(dsv));
 
     for (i = 0u; i < c->u.begin_pass.count; ++i) {
         const LnvGpuPassAttachment *a = &c->u.begin_pass.attachments[i];
         LnvD12Texture_ *t = LNV_D12_PTR(LnvD12Texture_, a->texture);
-        lnv_d12_transition_tex_all_planes_(d, t, a->mip_level, a->array_layer, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        r = lnv_d12_transition_tex_all_planes_(d, t, a->mip_level, a->array_layer, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        if (r != LNV_OK) return r;
     }
     if (c->u.begin_pass.depth != NULL) {
         const LnvGpuPassDepthAttachment *da = c->u.begin_pass.depth;
         LnvD12Texture_ *dt = LNV_D12_PTR(LnvD12Texture_, da->texture);
-        D3D12_RESOURCE_STATES dst = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        uint32_t pl;
+        bool clearing_all = da->depth_load == LNV_GPU_LOAD_CLEAR &&
+                            (!lnv_gpu_format_has_stencil_(dt->format) || da->stencil_load == LNV_GPU_LOAD_CLEAR);
         if (da->depth_read_only) {
-            dst = D3D12_RESOURCE_STATE_DEPTH_READ;
+            depth_target_state = D3D12_RESOURCE_STATE_DEPTH_READ;
             if ((dt->usage & LNV_GPU_TEXTURE_SAMPLED) != 0u) {
-                dst |= D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                depth_target_state |=
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             }
         }
-        lnv_d12_transition_tex_all_planes_(d, dt, da->mip_level, da->array_layer, dst);
+        if (!clearing_all && da->depth_read_only) {
+            for (pl = 0u; pl < dt->plane_count; ++pl) {
+                if (lnv_d12_tex_needs_init_(dt, lnv_d12_state_index_(dt, da->mip_level, da->array_layer, pl))) {
+                    depth_needs_discard = true;
+                    break;
+                }
+            }
+        }
+        /* Placed DS discard requires DEPTH_WRITE; transition to DEPTH_WRITE first when read-only (30#3). */
+        r = lnv_d12_transition_tex_all_planes_(d, dt, da->mip_level, da->array_layer,
+                                               depth_needs_discard ? D3D12_RESOURCE_STATE_DEPTH_WRITE : depth_target_state);
+        if (r != LNV_OK) return r;
     }
     lnv_d12_flush_barriers_(d);
 
     for (i = 0u; i < c->u.begin_pass.count; ++i) {
         const LnvGpuPassAttachment *a = &c->u.begin_pass.attachments[i];
         LnvD12Texture_ *t = LNV_D12_PTR(LnvD12Texture_, a->texture);
-        if (t->needs_rt_ds_init) {
-            if (a->load != LNV_GPU_LOAD_CLEAR) {
-                LNV_D12_COM(d->cmd_list, DiscardResource, t->resource, NULL);
+        uint32_t pl;
+        for (pl = 0u; pl < t->plane_count; ++pl) {
+            uint32_t sidx = lnv_d12_state_index_(t, a->mip_level, a->array_layer, pl);
+            if (lnv_d12_tex_needs_init_(t, sidx)) {
+                if (a->load != LNV_GPU_LOAD_CLEAR) {
+                    D3D12_DISCARD_REGION dr;
+                    dr.NumRects = 0u;
+                    dr.pRects = NULL;
+                    dr.FirstSubresource = lnv_d12_subresource_(t, a->mip_level, a->array_layer, pl);
+                    dr.NumSubresources = 1u;
+                    LNV_D12_COM(d->cmd_list, DiscardResource, t->resource, &dr);
+                }
+                r = lnv_d12_tex_clear_init_(d, t, sidx);
+                if (r != LNV_OK) return r;
             }
-            t->needs_rt_ds_init = false;
         }
         if (a->mip_level == 0u && a->array_layer == 0u && t->rtv_slot != LNV_D12_DESC_NONE) {
             rtvs[i] = t->rtv;
@@ -2731,13 +2970,28 @@ static LnvResult lnv_d12_exec_begin_pass_(LnvD12_ *d, uint64_t frame, const LnvG
     if (c->u.begin_pass.depth != NULL) {
         const LnvGpuPassDepthAttachment *da = c->u.begin_pass.depth;
         LnvD12Texture_ *dt = LNV_D12_PTR(LnvD12Texture_, da->texture);
-        if (dt->needs_rt_ds_init) {
-            bool clearing_all = da->depth_load == LNV_GPU_LOAD_CLEAR &&
-                                (!lnv_gpu_format_has_stencil_(dt->format) || da->stencil_load == LNV_GPU_LOAD_CLEAR);
-            if (!clearing_all) {
-                LNV_D12_COM(d->cmd_list, DiscardResource, dt->resource, NULL);
+        bool clearing_all = da->depth_load == LNV_GPU_LOAD_CLEAR &&
+                            (!lnv_gpu_format_has_stencil_(dt->format) || da->stencil_load == LNV_GPU_LOAD_CLEAR);
+        uint32_t pl;
+        for (pl = 0u; pl < dt->plane_count; ++pl) {
+            uint32_t sidx = lnv_d12_state_index_(dt, da->mip_level, da->array_layer, pl);
+            if (lnv_d12_tex_needs_init_(dt, sidx)) {
+                if (!clearing_all) {
+                    D3D12_DISCARD_REGION dr;
+                    dr.NumRects = 0u;
+                    dr.pRects = NULL;
+                    dr.FirstSubresource = lnv_d12_subresource_(dt, da->mip_level, da->array_layer, pl);
+                    dr.NumSubresources = 1u;
+                    LNV_D12_COM(d->cmd_list, DiscardResource, dt->resource, &dr);
+                }
+                r = lnv_d12_tex_clear_init_(d, dt, sidx);
+                if (r != LNV_OK) return r;
             }
-            dt->needs_rt_ds_init = false;
+        }
+        if (depth_needs_discard) {
+            r = lnv_d12_transition_tex_all_planes_(d, dt, da->mip_level, da->array_layer, depth_target_state);
+            if (r != LNV_OK) return r;
+            lnv_d12_flush_barriers_(d);
         }
         if (da->mip_level == 0u && da->array_layer == 0u && !da->depth_read_only && dt->dsv_slot != LNV_D12_DESC_NONE) {
             dsv = dt->dsv;
@@ -2820,16 +3074,19 @@ static LnvResult lnv_d12_exec_begin_pass_(LnvD12_ *d, uint64_t frame, const LnvG
     return LNV_OK;
 }
 
-static void lnv_d12_exec_end_pass_(LnvD12_ *d)
+static LnvResult lnv_d12_exec_end_pass_(LnvD12_ *d)
 {
     uint32_t i;
+    LnvResult r;
     if (d->pass_resolve_count > 0u) {
         for (i = 0u; i < d->pass_resolve_count; ++i) {
             const LnvD12ResolveItem_ *ri = &d->pass_resolves[i];
-            lnv_d12_transition_tex_all_planes_(d, ri->src, ri->src_mip, ri->src_layer,
-                                               D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
-            lnv_d12_transition_tex_all_planes_(d, ri->dst, ri->dst_mip, ri->dst_layer,
-                                               D3D12_RESOURCE_STATE_RESOLVE_DEST);
+            r = lnv_d12_transition_tex_all_planes_(d, ri->src, ri->src_mip, ri->src_layer,
+                                                   D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+            if (r != LNV_OK) return r;
+            r = lnv_d12_transition_tex_all_planes_(d, ri->dst, ri->dst_mip, ri->dst_layer,
+                                                   D3D12_RESOURCE_STATE_RESOLVE_DEST);
+            if (r != LNV_OK) return r;
         }
         lnv_d12_flush_barriers_(d);
         for (i = 0u; i < d->pass_resolve_count; ++i) {
@@ -2838,12 +3095,14 @@ static void lnv_d12_exec_end_pass_(LnvD12_ *d)
             UINT src_sub = lnv_d12_subresource_(ri->src, ri->src_mip, ri->src_layer, 0u);
             LNV_D12_COM(d->cmd_list, ResolveSubresource, ri->dst->resource, dst_sub, ri->src->resource, src_sub,
                         ri->format);
-            ri->dst->needs_rt_ds_init = false;
+            r = lnv_d12_tex_clear_init_(d, ri->dst, lnv_d12_state_index_(ri->dst, ri->dst_mip, ri->dst_layer, 0u));
+            if (r != LNV_OK) return r;
         }
         d->pass_resolve_count = 0u;
     }
     d->pass_depth_tex = NULL;
     d->pass_depth_read_only = false;
+    return LNV_OK;
 }
 
 static void lnv_d12_bind_heaps_(LnvD12_ *d)
@@ -2871,6 +3130,9 @@ static LnvResult lnv_d12_ring_alloc_(LnvD12_ *d, uint64_t frame, uint32_t count,
         if (count > next_cap) {
             return lnv_context_fail(d->ctx, LNV_ERR_LIMIT_EXCEEDED, "D3D12: CBV/SRV/UAV descriptor heap exhausted");
         }
+        if (lnv_d12_reserve_deferred_heaps_(d, 1u) != LNV_OK) {
+            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D12: out of memory");
+        }
         memset(&hd, 0, sizeof(hd));
         hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         hd.NumDescriptors = next_cap;
@@ -2878,9 +3140,12 @@ static LnvResult lnv_d12_ring_alloc_(LnvD12_ *d, uint64_t frame, uint32_t count,
         hd.NodeMask = d->node_mask;
         hr = LNV_D12_COM(d->device, CreateDescriptorHeap, &hd, LNV_D12_REF(IID_ID3D12DescriptorHeap), (void **)&oh);
         if (FAILED(hr) || oh == NULL) return lnv_d12_result_(d, FAILED(hr) ? hr : E_FAIL, "CreateDescriptorHeap (overflow)");
-        if (lnv_d12_defer_heap_(d, frame, oh) != LNV_OK) {
-            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D12: out of memory");
+        /* Persist the main ring cursor before switching so a second submit in the same frame cannot overwrite in-flight descriptors (30#1). */
+        if (!d->using_overflow_heap && d->current_frame != 0u) {
+            LnvD12FrameSlot_ *s = &d->frame_slots[d->current_frame % d->frames_in_flight];
+            if (s->frame == d->current_frame) s->ring_cursor = d->active_cbv_cursor;
         }
+        (void)lnv_d12_defer_heap_(d, frame, oh);
         d->active_cbv_heap = oh;
         d->active_cbv_cpu = lnv_d12_heap_cpu_start_(oh);
         d->active_cbv_gpu = lnv_d12_heap_gpu_start_(oh);
@@ -2900,7 +3165,7 @@ static LnvResult lnv_d12_ring_alloc_(LnvD12_ *d, uint64_t frame, uint32_t count,
     return LNV_OK;
 }
 
-static void lnv_d12_transition_tex_sampled_(LnvD12_ *d, LnvD12Texture_ *t)
+static LnvResult lnv_d12_transition_tex_sampled_(LnvD12_ *d, LnvD12Texture_ *t)
 {
     D3D12_RESOURCE_STATES target =
         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -2911,15 +3176,17 @@ static void lnv_d12_transition_tex_sampled_(LnvD12_ *d, LnvD12Texture_ *t)
     for (pl = 0u; pl < t->plane_count; ++pl) {
         for (l = 0u; l < t->layers; ++l) {
             for (m = 0u; m < t->mips; ++m) {
-                lnv_d12_transition_tex_sub_(d, t, m, l, pl, target);
+                LnvResult r = lnv_d12_transition_tex_sub_(d, t, m, l, pl, target);
+                if (r != LNV_OK) return r;
             }
         }
     }
+    return LNV_OK;
 }
 
 /* Combine all read states needed for one draw before flushing barriers so a buffer bound in
  * multiple roles (e.g. VB + IB + CBV + indirect) transitions once with zero contradictory barriers. */
-static void lnv_d12_draw_barriers_(LnvD12_ *d, const LnvD12Pipeline_ *p, bool indexed, LnvD12Buffer_ *indirect_buf)
+static LnvResult lnv_d12_draw_barriers_(LnvD12_ *d, const LnvD12Pipeline_ *p, bool indexed, LnvD12Buffer_ *indirect_buf)
 {
     LnvD12Buffer_ *bufs[LNV_GPU_MAX_VERTEX_BUFFERS + 2u + LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
     D3D12_RESOURCE_STATES bstates[LNV_GPU_MAX_VERTEX_BUFFERS + 2u + LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
@@ -2990,14 +3257,17 @@ static void lnv_d12_draw_barriers_(LnvD12_ *d, const LnvD12Pipeline_ *p, bool in
                 }
             } else if (e->kind == LNV_GPU_BINDING_TEXTURE || e->kind == LNV_GPU_BINDING_TEXTURE_ARRAY ||
                        e->kind == LNV_GPU_BINDING_TEXTURE_CUBE || e->kind == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
-                lnv_d12_transition_tex_sampled_(d, LNV_D12_PTR(LnvD12Texture_, obj));
+                LnvResult r = lnv_d12_transition_tex_sampled_(d, LNV_D12_PTR(LnvD12Texture_, obj));
+                if (r != LNV_OK) return r;
             }
         }
     }
     for (k = 0u; k < bcount; ++k) {
-        lnv_d12_transition_buffer_(d, bufs[k], bstates[k]);
+        LnvResult r = lnv_d12_transition_buffer_(d, bufs[k], bstates[k]);
+        if (r != LNV_OK) return r;
     }
     lnv_d12_flush_barriers_(d);
+    return LNV_OK;
 }
 
 static LnvResult lnv_d12_prepare_draw_(LnvD12_ *d, uint64_t frame, bool indexed, LnvD12Buffer_ *indirect_buf)
@@ -3013,7 +3283,8 @@ static LnvResult lnv_d12_prepare_draw_(LnvD12_ *d, uint64_t frame, bool indexed,
         d->group_dirty = 0xFu;
     }
 
-    lnv_d12_draw_barriers_(d, p, indexed, indirect_buf);
+    r = lnv_d12_draw_barriers_(d, p, indexed, indirect_buf);
+    if (r != LNV_OK) return r;
 
     if (d->vb_dirty && p->vb_count > 0u) {
         D3D12_VERTEX_BUFFER_VIEW views[LNV_GPU_MAX_VERTEX_BUFFERS];
@@ -3021,8 +3292,9 @@ static LnvResult lnv_d12_prepare_draw_(LnvD12_ *d, uint64_t frame, bool indexed,
         for (i = 0u; i < p->vb_count; ++i) {
             LnvD12Buffer_ *b = d->vb[i];
             if (b != NULL) {
+                uint64_t rem = b->alloc_size > d->vb_offset[i] ? (b->alloc_size - d->vb_offset[i]) : 0u;
                 views[i].BufferLocation = LNV_D12_COM0(b->resource, GetGPUVirtualAddress) + d->vb_offset[i];
-                views[i].SizeInBytes = (UINT)(b->alloc_size - d->vb_offset[i]);
+                views[i].SizeInBytes = rem > UINT32_MAX ? UINT32_MAX : (UINT)rem;
                 views[i].StrideInBytes = p->strides[i];
             }
         }
@@ -3031,8 +3303,9 @@ static LnvResult lnv_d12_prepare_draw_(LnvD12_ *d, uint64_t frame, bool indexed,
     }
     if (indexed && d->ib_dirty && d->ib_buf != NULL) {
         D3D12_INDEX_BUFFER_VIEW ibv;
+        uint64_t rem = d->ib_buf->alloc_size > d->ib_offset ? (d->ib_buf->alloc_size - d->ib_offset) : 0u;
         ibv.BufferLocation = LNV_D12_COM0(d->ib_buf->resource, GetGPUVirtualAddress) + d->ib_offset;
-        ibv.SizeInBytes = (UINT)(d->ib_buf->alloc_size - d->ib_offset);
+        ibv.SizeInBytes = rem > UINT32_MAX ? UINT32_MAX : (UINT)rem;
         ibv.Format = d->ib_format == LNV_GPU_INDEX_U32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
         LNV_D12_COM(d->cmd_list, IASetIndexBuffer, &ibv);
         d->ib_dirty = false;
@@ -3124,7 +3397,7 @@ static LnvResult lnv_d12_prepare_draw_(LnvD12_ *d, uint64_t frame, bool indexed,
     return LNV_OK;
 }
 
-static void lnv_d12_compute_barriers_(LnvD12_ *d, const LnvD12ComputePipeline_ *cp, LnvD12Buffer_ *indirect_buf)
+static LnvResult lnv_d12_compute_barriers_(LnvD12_ *d, const LnvD12ComputePipeline_ *cp, LnvD12Buffer_ *indirect_buf)
 {
     LnvD12Buffer_ *read_bufs[1u + LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
     D3D12_RESOURCE_STATES read_states[1u + LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
@@ -3174,34 +3447,42 @@ static void lnv_d12_compute_barriers_(LnvD12_ *d, const LnvD12ComputePipeline_ *
                 }
             } else if (e->kind == LNV_GPU_BINDING_STORAGE_BUFFER_RW) {
                 LnvD12Buffer_ *b = LNV_D12_PTR(LnvD12Buffer_, obj);
-                lnv_d12_transition_buffer_(d, b, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                LnvResult r = lnv_d12_transition_buffer_(d, b, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                if (r != LNV_OK) return r;
                 has_uav_write = true;
             } else if (e->kind == LNV_GPU_BINDING_TEXTURE || e->kind == LNV_GPU_BINDING_TEXTURE_ARRAY ||
                        e->kind == LNV_GPU_BINDING_TEXTURE_CUBE || e->kind == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
-                lnv_d12_transition_tex_sampled_(d, LNV_D12_PTR(LnvD12Texture_, obj));
+                LnvResult r = lnv_d12_transition_tex_sampled_(d, LNV_D12_PTR(LnvD12Texture_, obj));
+                if (r != LNV_OK) return r;
             } else if (e->kind == LNV_GPU_BINDING_STORAGE_TEXTURE) {
                 LnvD12Texture_ *t = LNV_D12_PTR(LnvD12Texture_, obj);
-                lnv_d12_transition_tex_all_planes_(d, t, grp->mip_level[e->binding], grp->array_layer[e->binding],
-                                                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                t->needs_rt_ds_init = false;
+                LnvResult r = lnv_d12_transition_tex_all_planes_(d, t, grp->mip_level[e->binding], grp->array_layer[e->binding],
+                                                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                if (r != LNV_OK) return r;
+                r = lnv_d12_tex_clear_init_(d, t, lnv_d12_state_index_(t, grp->mip_level[e->binding], grp->array_layer[e->binding], 0u));
+                if (r != LNV_OK) return r;
                 has_uav_write = true;
             } else if (e->kind == LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY) {
                 LnvD12Texture_ *t = LNV_D12_PTR(LnvD12Texture_, obj);
                 uint32_t l;
                 for (l = 0u; l < t->layers; ++l) {
-                    lnv_d12_transition_tex_all_planes_(d, t, grp->mip_level[e->binding], l,
-                                                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    LnvResult r = lnv_d12_transition_tex_all_planes_(d, t, grp->mip_level[e->binding], l,
+                                                                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    if (r != LNV_OK) return r;
+                    r = lnv_d12_tex_clear_init_(d, t, lnv_d12_state_index_(t, grp->mip_level[e->binding], l, 0u));
+                    if (r != LNV_OK) return r;
                 }
-                t->needs_rt_ds_init = false;
                 has_uav_write = true;
             }
         }
     }
     for (k = 0u; k < rcount; ++k) {
-        lnv_d12_transition_buffer_(d, read_bufs[k], read_states[k]);
+        LnvResult r = lnv_d12_transition_buffer_(d, read_bufs[k], read_states[k]);
+        if (r != LNV_OK) return r;
     }
     lnv_d12_flush_barriers_(d);
     if (has_uav_write) d->uav_written_in_pass = true;
+    return LNV_OK;
 }
 
 static LnvResult lnv_d12_prepare_compute_(LnvD12_ *d, uint64_t frame, LnvD12Buffer_ *indirect_buf)
@@ -3217,7 +3498,8 @@ static LnvResult lnv_d12_prepare_compute_(LnvD12_ *d, uint64_t frame, LnvD12Buff
         d->group_dirty = 0xFu;
     }
 
-    lnv_d12_compute_barriers_(d, cp, indirect_buf);
+    r = lnv_d12_compute_barriers_(d, cp, indirect_buf);
+    if (r != LNV_OK) return r;
 
     if (d->group_dirty != 0u) {
         uint32_t total_needed = 0u;
@@ -3347,6 +3629,9 @@ static LnvResult lnv_d12_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
     d->current_frame = frame;
     r = lnv_d12_open_list_(d, frame);
     if (r != LNV_OK) return r;
+    d->undo_count = 0u;
+    d->undo_timing_need_begin_ts = d->timing_need_begin_ts;
+    d->recording_execute = true;
 
     if (d->timing_need_begin_ts && d->timing_active_frame == frame && d->timing_heap != NULL && d->timing_count >= 2u) {
         uint32_t base = (uint32_t)(frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT) * d->timing_count;
@@ -3354,7 +3639,11 @@ static LnvResult lnv_d12_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
         d->timing_need_begin_ts = false;
     }
 
-    lnv_d12_emit_inits_(d);
+    r = lnv_d12_emit_inits_(d);
+    if (r != LNV_OK) {
+        lnv_d12_abort_list_(d);
+        return r;
+    }
 
     for (i = 0u; i < count; ++i) {
         const LnvGpuCmd *c = &cmds[i];
@@ -3367,7 +3656,11 @@ static LnvResult lnv_d12_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             }
             break;
         case LNV_GPU_CMD_END_PASS:
-            lnv_d12_exec_end_pass_(d);
+            r = lnv_d12_exec_end_pass_(d);
+            if (r != LNV_OK) {
+                lnv_d12_abort_list_(d);
+                return r;
+            }
             break;
         case LNV_GPU_CMD_BEGIN_COMPUTE_PASS:
             d->compute_pipeline = NULL;
@@ -3512,20 +3805,73 @@ static LnvResult lnv_d12_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
         case LNV_GPU_CMD_COPY_BUFFER: {
             LnvD12Buffer_ *src = LNV_D12_PTR(LnvD12Buffer_, c->u.copy_buffer.src);
             LnvD12Buffer_ *dst = LNV_D12_PTR(LnvD12Buffer_, c->u.copy_buffer.dst);
-            lnv_d12_transition_buffer_(d, src, D3D12_RESOURCE_STATE_COPY_SOURCE);
-            lnv_d12_transition_buffer_(d, dst, D3D12_RESOURCE_STATE_COPY_DEST);
-            lnv_d12_flush_barriers_(d);
-            LNV_D12_COM(d->cmd_list, CopyBufferRegion, dst->resource, c->u.copy_buffer.dst_offset, src->resource,
-                        c->u.copy_buffer.src_offset, c->u.copy_buffer.size);
+            if (src == dst) {
+                /* D3D12 forbids a buffer being both COPY_SOURCE and COPY_DEST in one CopyBufferRegion;
+                 * bounce non-overlapping self-copy through a temporary default buffer (30#4). */
+                D3D12_RESOURCE_DESC trd;
+                ID3D12Resource *tmp_res = NULL;
+                LnvD12Allocation_ *tmp_alloc = NULL;
+                HRESULT hr;
+                if (lnv_d12_reserve_staging_(d, 1u) != LNV_OK) {
+                    lnv_d12_abort_list_(d);
+                    return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D12: out of memory");
+                }
+                memset(&trd, 0, sizeof(trd));
+                trd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                trd.Width = (UINT64)c->u.copy_buffer.size;
+                trd.Height = 1u;
+                trd.DepthOrArraySize = 1u;
+                trd.MipLevels = 1u;
+                trd.Format = DXGI_FORMAT_UNKNOWN;
+                trd.SampleDesc.Count = 1u;
+                trd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                hr = lnv_d12_ma_create_resource_(d->ma, D3D12_HEAP_TYPE_DEFAULT, &trd, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                 NULL, false, &tmp_alloc, &tmp_res);
+                if (FAILED(hr) || tmp_res == NULL) {
+                    lnv_d12_abort_list_(d);
+                    return lnv_d12_result_(d, FAILED(hr) ? hr : E_FAIL, "D3D12MA::CreateResource (self-copy tmp)");
+                }
+                r = lnv_d12_transition_buffer_(d, src, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                if (r != LNV_OK) {
+                    lnv_d12_ma_free_resource_(tmp_alloc, tmp_res);
+                    lnv_d12_abort_list_(d);
+                    return r;
+                }
+                lnv_d12_flush_barriers_(d);
+                LNV_D12_COM(d->cmd_list, CopyBufferRegion, tmp_res, 0u, src->resource, c->u.copy_buffer.src_offset,
+                            c->u.copy_buffer.size);
+                lnv_d12_push_transition_(d, tmp_res, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                                         D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                r = lnv_d12_transition_buffer_(d, src, D3D12_RESOURCE_STATE_COPY_DEST);
+                if (r != LNV_OK) {
+                    lnv_d12_ma_free_resource_(tmp_alloc, tmp_res);
+                    lnv_d12_abort_list_(d);
+                    return r;
+                }
+                lnv_d12_flush_barriers_(d);
+                LNV_D12_COM(d->cmd_list, CopyBufferRegion, dst->resource, c->u.copy_buffer.dst_offset, tmp_res, 0u,
+                            c->u.copy_buffer.size);
+                (void)lnv_d12_defer_staging_(d, frame, tmp_res, tmp_alloc);
+            } else {
+                r = lnv_d12_transition_buffer_(d, src, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
+                r = lnv_d12_transition_buffer_(d, dst, D3D12_RESOURCE_STATE_COPY_DEST);
+                if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
+                lnv_d12_flush_barriers_(d);
+                LNV_D12_COM(d->cmd_list, CopyBufferRegion, dst->resource, c->u.copy_buffer.dst_offset, src->resource,
+                            c->u.copy_buffer.src_offset, c->u.copy_buffer.size);
+            }
             break;
         }
         case LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE: {
             LnvD12Buffer_ *src = LNV_D12_PTR(LnvD12Buffer_, c->u.copy_texture.buffer);
             LnvD12Texture_ *dst = LNV_D12_PTR(LnvD12Texture_, c->u.copy_texture.texture);
             D3D12_TEXTURE_COPY_LOCATION dst_loc, src_loc;
-            lnv_d12_transition_buffer_(d, src, D3D12_RESOURCE_STATE_COPY_SOURCE);
-            lnv_d12_transition_tex_all_planes_(d, dst, c->u.copy_texture.region.mip,
-                                               c->u.copy_texture.region.layer, D3D12_RESOURCE_STATE_COPY_DEST);
+            r = lnv_d12_transition_buffer_(d, src, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
+            r = lnv_d12_transition_tex_all_planes_(d, dst, c->u.copy_texture.region.mip,
+                                                   c->u.copy_texture.region.layer, D3D12_RESOURCE_STATE_COPY_DEST);
+            if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
             lnv_d12_flush_barriers_(d);
             memset(&dst_loc, 0, sizeof(dst_loc));
             dst_loc.pResource = dst->resource;
@@ -3543,7 +3889,9 @@ static LnvResult lnv_d12_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             src_loc.PlacedFootprint.Footprint.RowPitch = c->u.copy_texture.row_pitch;
             LNV_D12_COM(d->cmd_list, CopyTextureRegion, &dst_loc, c->u.copy_texture.region.x,
                         c->u.copy_texture.region.y, 0u, &src_loc, NULL);
-            dst->needs_rt_ds_init = false;
+            r = lnv_d12_tex_clear_init_(
+                d, dst, lnv_d12_state_index_(dst, c->u.copy_texture.region.mip, c->u.copy_texture.region.layer, 0u));
+            if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
             break;
         }
         case LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER: {
@@ -3551,9 +3899,11 @@ static LnvResult lnv_d12_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             LnvD12Buffer_ *dst = LNV_D12_PTR(LnvD12Buffer_, c->u.copy_texture.buffer);
             D3D12_TEXTURE_COPY_LOCATION dst_loc, src_loc;
             D3D12_BOX box;
-            lnv_d12_transition_tex_all_planes_(d, src, c->u.copy_texture.region.mip,
-                                               c->u.copy_texture.region.layer, D3D12_RESOURCE_STATE_COPY_SOURCE);
-            lnv_d12_transition_buffer_(d, dst, D3D12_RESOURCE_STATE_COPY_DEST);
+            r = lnv_d12_transition_tex_all_planes_(d, src, c->u.copy_texture.region.mip,
+                                                   c->u.copy_texture.region.layer, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
+            r = lnv_d12_transition_buffer_(d, dst, D3D12_RESOURCE_STATE_COPY_DEST);
+            if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
             lnv_d12_flush_barriers_(d);
             memset(&dst_loc, 0, sizeof(dst_loc));
             dst_loc.pResource = dst->resource;
@@ -3584,10 +3934,12 @@ static LnvResult lnv_d12_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             LnvD12Texture_ *dst = LNV_D12_PTR(LnvD12Texture_, ct->dst);
             D3D12_TEXTURE_COPY_LOCATION dst_loc, src_loc;
             D3D12_BOX box;
-            lnv_d12_transition_tex_all_planes_(d, src, ct->src_region.mip, ct->src_region.layer,
-                                               D3D12_RESOURCE_STATE_COPY_SOURCE);
-            lnv_d12_transition_tex_all_planes_(d, dst, ct->dst_region.mip, ct->dst_region.layer,
-                                               D3D12_RESOURCE_STATE_COPY_DEST);
+            r = lnv_d12_transition_tex_all_planes_(d, src, ct->src_region.mip, ct->src_region.layer,
+                                                   D3D12_RESOURCE_STATE_COPY_SOURCE);
+            if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
+            r = lnv_d12_transition_tex_all_planes_(d, dst, ct->dst_region.mip, ct->dst_region.layer,
+                                                   D3D12_RESOURCE_STATE_COPY_DEST);
+            if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
             lnv_d12_flush_barriers_(d);
             memset(&dst_loc, 0, sizeof(dst_loc));
             dst_loc.pResource = dst->resource;
@@ -3604,7 +3956,8 @@ static LnvResult lnv_d12_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             box.bottom = ct->src_region.y + ct->src_region.height;
             box.back = 1u;
             LNV_D12_COM(d->cmd_list, CopyTextureRegion, &dst_loc, ct->dst_region.x, ct->dst_region.y, 0u, &src_loc, &box);
-            dst->needs_rt_ds_init = false;
+            r = lnv_d12_tex_clear_init_(d, dst, lnv_d12_state_index_(dst, ct->dst_region.mip, ct->dst_region.layer, 0u));
+            if (r != LNV_OK) { lnv_d12_abort_list_(d); return r; }
             break;
         }
         case LNV_GPU_CMD_TIMESTAMP:
@@ -3620,6 +3973,11 @@ static LnvResult lnv_d12_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
         }
     }
 
+    /* Pre-reserve staging slots before submitting so commit_inits_ never releases an in-flight buffer (30#7 / 39#4). */
+    if (d->init_count > 0u && lnv_d12_reserve_staging_(d, d->init_count) != LNV_OK) {
+        lnv_d12_abort_list_(d);
+        return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D12: out of memory");
+    }
     r = lnv_d12_submit_list_(d);
     if (r == LNV_OK) {
         lnv_d12_commit_inits_(d, frame);
@@ -3814,11 +4172,19 @@ static LnvResult lnv_d12_swapchain_resize(void *self, LnvGpuNative n, uint32_t w
     r = lnv_d12_wait_idle_(d);
     if (r != LNV_OK) return r;
     lnv_d12_swapchain_release_backs_(d, s);
+    /* Clear dimensions immediately so failed ResizeBuffers/bind_backs_ cannot hand out NULL backs (30#6 / 39#6). */
+    s->width = 0u;
+    s->height = 0u;
     hr = LNV_D12_COM(s->swapchain, ResizeBuffers, s->buffer_count, width, height, DXGI_FORMAT_UNKNOWN, s->flags);
     if (FAILED(hr)) return lnv_d12_result_(d, hr, "IDXGISwapChain3::ResizeBuffers");
     s->width = width;
     s->height = height;
-    return lnv_d12_swapchain_bind_backs_(d, s);
+    r = lnv_d12_swapchain_bind_backs_(d, s);
+    if (r != LNV_OK) {
+        s->width = 0u;
+        s->height = 0u;
+    }
+    return r;
 }
 
 static LnvResult lnv_d12_swapchain_wait(void *self, LnvGpuNative n, int64_t timeout_ns)
@@ -3849,12 +4215,15 @@ static LnvResult lnv_d12_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNat
     LnvD12_ *d = lnv_d12_(self);
     LnvD12Swapchain_ *s = LNV_D12_PTR(LnvD12Swapchain_, n);
     UINT idx;
-    LNV_UNUSED(d);
+    if (lnv_d12_removed_(d)) {
+        return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D12: device removed before swapchain acquire");
+    }
     if (s->width == 0u || s->height == 0u) return LNV_ERR_BUSY;
     if (s->waitable != NULL && !s->slot_ready) (void)WaitForSingleObjectEx(s->waitable, 1000u, TRUE);
     s->slot_ready = false;
     idx = LNV_D12_COM0(s->swapchain, GetCurrentBackBufferIndex);
     if (idx >= s->buffer_count) idx = 0u;
+    if (s->backs[idx].resource == NULL) return LNV_ERR_BUSY;
     s->current_idx = idx;
     *out_texture = LNV_D12_NATIVE(&s->backs[idx]);
     *out_w = s->width;
@@ -3897,6 +4266,7 @@ static void lnv_d12_timing_destroy(void *self)
     d->timing_count = 0u;
     d->timing_need_begin_ts = false;
     d->timing_active_frame = 0u;
+    memset(d->timing_resolved_frame, 0, sizeof(d->timing_resolved_frame));
 }
 
 static LnvResult lnv_d12_timing_create(void *self, uint32_t count)
@@ -3965,6 +4335,7 @@ static LnvResult lnv_d12_timing_end_frame(void *self, uint64_t frame)
         LNV_D12_COM(d->host_cmd_list, EndQuery, d->timing_heap, D3D12_QUERY_TYPE_TIMESTAMP, base + 1u);
         LNV_D12_COM(d->host_cmd_list, ResolveQueryData, d->timing_heap, D3D12_QUERY_TYPE_TIMESTAMP, base,
                     d->timing_count, d->timing_rb, (UINT64)base * sizeof(uint64_t));
+        d->timing_resolved_frame[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT] = frame;
         return LNV_OK;
     }
     r = lnv_d12_open_list_(d, frame);
@@ -3976,24 +4347,32 @@ static LnvResult lnv_d12_timing_end_frame(void *self, uint64_t frame)
     LNV_D12_COM(d->cmd_list, EndQuery, d->timing_heap, D3D12_QUERY_TYPE_TIMESTAMP, base + 1u);
     LNV_D12_COM(d->cmd_list, ResolveQueryData, d->timing_heap, D3D12_QUERY_TYPE_TIMESTAMP, base, d->timing_count,
                 d->timing_rb, (UINT64)base * sizeof(uint64_t));
-    return lnv_d12_submit_list_(d);
+    r = lnv_d12_submit_list_(d);
+    if (r == LNV_OK) d->timing_resolved_frame[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT] = frame;
+    return r;
 }
 
 static LnvResult lnv_d12_timing_read(void *self, uint64_t frame, uint64_t *out_ns, uint32_t count, bool *out_valid)
 {
     LnvD12_ *d = lnv_d12_(self);
-    uint32_t base, i;
+    uint32_t base, slot, i;
     D3D12_RANGE rr, wr = {0, 0};
     void *p = NULL;
     const uint64_t *raw;
     HRESULT hr;
 
     *out_valid = false;
+    if (lnv_d12_removed_(d)) {
+        return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D12: device removed before timing read");
+    }
     if (d->timing_rb == NULL || d->timestamp_freq == 0u || count == 0u || count > d->timing_count ||
         count > LNV_GPU_MAX_TIMESTAMPS) {
         return LNV_OK;
     }
-    base = (uint32_t)(frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT) * d->timing_count;
+    slot = (uint32_t)(frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT);
+    /* Guard against returning stale timestamps from an earlier cycle when ResolveQueryData was skipped (30#11). */
+    if (d->timing_resolved_frame[slot] != frame) return LNV_OK;
+    base = slot * d->timing_count;
     rr.Begin = (SIZE_T)base * sizeof(uint64_t);
     rr.End = (SIZE_T)(base + count) * sizeof(uint64_t);
     hr = LNV_D12_COM(d->timing_rb, Map, 0u, &rr, &p);
@@ -4006,6 +4385,9 @@ static LnvResult lnv_d12_timing_read(void *self, uint64_t frame, uint64_t *out_n
         out_ns[i] = sec * 1000000000ull + (uint64_t)((double)rem * 1e9 / (double)d->timestamp_freq + 0.5);
     }
     LNV_D12_COM(d->timing_rb, Unmap, 0u, &wr);
+    if (lnv_d12_removed_(d)) {
+        return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D12: device removed during timing read");
+    }
     *out_valid = true;
     return LNV_OK;
 }
@@ -4052,6 +4434,14 @@ static void lnv_d12_release_device_(LnvD12_ *d)
         d->touched_imports = NULL;
     }
     d->touched_import_count = d->touched_import_cap = 0u;
+    if (d->undo_log != NULL) {
+        size_t bytes = 0;
+        (void)lnv_mul_overflow_size(d->undo_cap, sizeof(LnvD12UndoEntry_), &bytes);
+        lnv_free(d->allocator, d->undo_log, bytes, LNV_ALIGNOF(LnvD12UndoEntry_));
+        d->undo_log = NULL;
+    }
+    d->undo_count = d->undo_cap = 0u;
+    d->recording_execute = false;
 
     LNV_D12_RELEASE(d->sig_draw);
     LNV_D12_RELEASE(d->sig_draw_indexed);
@@ -4251,26 +4641,19 @@ static LnvResult lnv_d12_open_device_(LnvD12_ *d, const LnvGpuD3D12Import *imp)
 
     if (imp != NULL) {
         D3D12_FEATURE_DATA_SHADER_MODEL sm;
-        UINT node_count;
         LUID luid;
 
-        if (imp->node_mask == 0u) {
+        if (imp->node_mask == 0u || imp->node_mask == 1u) {
             d->node_mask = 1u;
         } else {
             uint32_t m = imp->node_mask;
-            uint32_t bit = 0u;
             if ((m & (m - 1u)) != 0u) {
                 return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT,
                                         "D3D12: import node_mask 0x%x must be 0 or a single-bit mask", (unsigned)m);
             }
-            while ((m >> bit) != 1u) bit++;
-            node_count = LNV_D12_COM0(imp->device, GetNodeCount);
-            if (bit >= node_count) {
-                return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
-                                        "D3D12: import node_mask 0x%x exceeds device node count %u", (unsigned)m,
-                                        (unsigned)node_count);
-            }
-            d->node_mask = m;
+            /* 1.0 supports single-GPU node 0 only (ADR-0019 erratum, 30#13). */
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                    "D3D12: import node_mask 0x%x is unsupported in 1.0 (node 0 only)", (unsigned)m);
         }
 
         memset(&sm, 0, sizeof(sm));
@@ -4456,7 +4839,7 @@ static LnvResult lnv_d12_open_device_(LnvD12_ *d, const LnvGpuD3D12Import *imp)
         }
         memset(d->sampler_slots, 0, LNV_D12_MAX_SAMPLERS * sizeof(LnvD12SamplerSlot_));
         memset(d->sampler_ht, 0xFF, LNV_D12_SAMPLER_HT_SIZE * sizeof(uint16_t));
-        d->sampler_used = d->sampler_count = d->sampler_free_count = 0u;
+        d->sampler_used = d->sampler_count = d->sampler_free_count = d->sampler_tombstones = 0u;
     }
 
     r = lnv_d12_query_caps_(d);
@@ -4769,6 +5152,20 @@ LnvResult lnv_gpu_texture_import_d3d12(LnvGpuDevice *device, const LnvGpuD3D12Te
                              (unsigned)import->width, (unsigned)import->height, (unsigned)mips);
     }
 
+    {
+        const LnvGpuFormatInfo *fi = lnv_gpu_format_info(import->format);
+        if ((import->usage & LNV_GPU_TEXTURE_STORAGE) != 0u && fi != NULL && fi->srgb) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                                 "%s: D3D12 does not support sRGB format %u with LNV_GPU_TEXTURE_STORAGE (UAV)", fn,
+                                 (unsigned)import->format);
+        }
+    }
+    if (is_depth && (import->usage & LNV_GPU_TEXTURE_SAMPLED) != 0u &&
+        rd.Format != lnv_d12_depth_typeless_(import->format)) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                             "%s: sampled depth texture must use typeless DXGI_FORMAT %u (got %u)", fn,
+                             (unsigned)lnv_d12_depth_typeless_(import->format), (unsigned)rd.Format);
+    }
     /* ADR-0019 §6.1 Rev 2: allow *_UNORM_SRGB view on RGBA8/BGRA8_UNORM Flip Model backbuffers. */
     fmt_ok = (rd.Format == view_fmt) ||
              (is_depth && rd.Format == lnv_d12_depth_typeless_(import->format)) ||

@@ -135,6 +135,7 @@ struct LnvScene3D {
     LnvVec submit_joint_mats;                             /* LnvMat4 scratch for skinned submission */
     LnvVec anim_touched_nodes;                            /* uint64_t node handles touched by clips */
     bool any_dirty;
+    uint64_t dirty_visits_for_test;
 };
 
 /* Internal helpers shared across scene3d.c and s3d_anim.c */

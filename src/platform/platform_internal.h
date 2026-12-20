@@ -74,6 +74,8 @@ typedef struct LnvPlatformBackendIface {
     /* Internal (not public API): query native outer-frame border insets in DIP (KI-403). */
     bool (*window_get_borders_dip)(const LnvPlatform *p, const LnvPlatformWindow *w,
                                    float *out_top, float *out_left, float *out_bottom, float *out_right);
+    /* Optional addition (RFC-0027 erratum): query native display connection (kind + display only). */
+    LnvResult (*native_display)(const LnvPlatform *p, LnvNativeSurface *out_surface);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -92,6 +94,8 @@ struct LnvPlatformWindow {
     bool native_lost;                  /* parent destroy could not detach native child; handle is dead */
     bool detach_losing;                /* transient iterative mark during lnv_platform_window_destroy */
     bool deferred_destroy;             /* destroy deferred while inside host IME callback (KI-182) */
+    bool deferred_ime_stop;            /* call backend IME stop before final free on deferred destroy (35#4) */
+    bool ime_stopping;                 /* currently unwinding inside backend IME stop callback (35#4) */
     /* Cross-window IME session state (RFC-0026 §2.3) */
     bool text_input_active;
     uint64_t text_input_epoch;
@@ -217,6 +221,9 @@ void lnv_platform_wait_wake_(LnvPlatform *p, int64_t timeout_ns);
 void lnv_platform_signal_wake_(LnvPlatform *p);
 /* Backends with modal loops: call the live-resize callback for window `w` (no-op without one, or
  * when already inside it). */
+bool lnv_platform_scale_ok_(float scale);
+int32_t lnv_platform_scaled_px_(int32_t dip, float scale);
+
 void lnv_platform_live_resize_(LnvPlatform *p, LnvPlatformWindow *w);
 
 /* ---- Raw input helpers (raw_input.c / raw_input_win32.c, RFC-0018) --------------------------- */

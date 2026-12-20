@@ -192,6 +192,7 @@ typedef struct LnvVk_ {
     LnvContext *ctx;
     const LnvAllocator *allocator;
     bool imported;
+    bool apply_android_auto_blacklist;
     uint32_t fif;
     uint32_t create_flags;
     PFN_vkGetInstanceProcAddr gipa;
@@ -3784,6 +3785,17 @@ static LnvResult lnv_vk_pick_device_(LnvVk_ *d, const LnvGpuDeviceDesc *desc, Ln
         LnvVkCandidate_ c;
         bool cpu;
         const char *missing = lnv_vk_check_device_(d, phys[i], &c);
+        if (missing == NULL && d->apply_android_auto_blacklist) {
+            const char *bl = lnv_gpu_android_vk_blacklist_reason_(c.props.vendorID, c.props.deviceName,
+                                                                  c.props.driverVersion);
+            if (bl != NULL) {
+                LNV_LOG_WARNF(d->ctx, "gpu",
+                              "Android AUTO skipping Vulkan device '%s' (vendor=0x%x, driver=0x%x): %s",
+                              c.props.deviceName, (unsigned)c.props.vendorID,
+                              (unsigned)c.props.driverVersion, bl);
+                missing = bl;
+            }
+        }
         if (missing == NULL) {
             cpu = c.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
             if ((desc->flags & LNV_GPU_DEVICE_SOFTWARE) && !cpu) missing = "hardware, LNV_GPU_DEVICE_SOFTWARE asks for software";
@@ -4183,8 +4195,10 @@ static LnvResult lnv_vk_device_recreate(void *self, const void *import, uint64_t
     return LNV_OK;
 }
 
-LnvResult lnv_gpu_vulkan_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const struct LnvGpuVulkanImport *import,
-                                         const LnvGpuBackendInterface **out_iface, void **out_self)
+LnvResult lnv_gpu_vulkan_backend_create_ex_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,
+                                            const struct LnvGpuVulkanImport *import,
+                                            bool apply_android_auto_blacklist,
+                                            const LnvGpuBackendInterface **out_iface, void **out_self)
 {
     LnvVk_ *d;
     LnvResult r = LNV_OK;
@@ -4192,6 +4206,7 @@ LnvResult lnv_gpu_vulkan_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc
     *out_self = NULL;
     d = lnv_vk_new_(ctx, desc);
     if (d == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+    d->apply_android_auto_blacklist = apply_android_auto_blacklist;
     if (import != NULL) {
         uint32_t i;
         d->imported = true;
@@ -4250,6 +4265,12 @@ LnvResult lnv_gpu_vulkan_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc
     *out_iface = d->imported ? &lnv_vk_iface_imported_ : &lnv_vk_iface_;
     *out_self = d;
     return LNV_OK;
+}
+
+LnvResult lnv_gpu_vulkan_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const struct LnvGpuVulkanImport *import,
+                                         const LnvGpuBackendInterface **out_iface, void **out_self)
+{
+    return lnv_gpu_vulkan_backend_create_ex_(ctx, desc, import, false, out_iface, out_self);
 }
 
 /* ==== Public Vulkan functions =================================================================================== */

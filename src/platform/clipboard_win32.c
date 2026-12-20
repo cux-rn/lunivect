@@ -113,16 +113,21 @@ static LnvResult lnv_win32_clip_open_(LnvPlatform *p, const char *fn)
 {
     HWND hwnd = lnv_win32_clip_ensure_hwnd_(p);
     uint32_t attempt;
+    DWORD last_err = 0u;
     if (hwnd == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_IO, "%s: CreateWindowExW(HWND_MESSAGE) failed (err=%lu)",
                                   fn, (unsigned long)GetLastError());
     }
     for (attempt = 0u; attempt < LNV_WIN32_CLIP_OPEN_RETRIES_; ++attempt) {
         if (OpenClipboard(hwnd)) return LNV_OK;
-        Sleep(LNV_WIN32_CLIP_OPEN_SLEEP_MS_);
+        /* Capture last error immediately before Sleep and skip trailing sleep (35#10). */
+        last_err = GetLastError();
+        if (attempt + 1u < LNV_WIN32_CLIP_OPEN_RETRIES_) {
+            Sleep(LNV_WIN32_CLIP_OPEN_SLEEP_MS_);
+        }
     }
     return lnv_platform_fail_(p, LNV_ERR_BUSY, "%s: OpenClipboard busy after %u retries (err=%lu)",
-                              fn, (unsigned)LNV_WIN32_CLIP_OPEN_RETRIES_, (unsigned long)GetLastError());
+                              fn, (unsigned)LNV_WIN32_CLIP_OPEN_RETRIES_, (unsigned long)last_err);
 }
 
 static HGLOBAL lnv_win32_clip_alloc_bytes_(const void *src, size_t size, bool zero_placeholder)
@@ -629,17 +634,23 @@ static LnvResult lnv_win32_clip_read_text_open_(LnvPlatform *p, uint8_t **out_da
             return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_clipboard_get_data: GlobalLock(CF_UNICODETEXT) failed");
         }
         max_wchars = mem_bytes / sizeof(WCHAR);
-        while (wlen < max_wchars && wstr[wlen] != (WCHAR)0) ++wlen;
+        {
+            /* Bound scan to LNV_CLIPBOARD_MAX_BYTES + 1: each non-NUL UTF-16 unit yields >= 1 UTF-8 byte (35#2). */
+            size_t scan_limit = (size_t)LNV_CLIPBOARD_MAX_BYTES + 1u;
+            if (max_wchars < scan_limit) scan_limit = max_wchars;
+            while (wlen < scan_limit && wstr[wlen] != (WCHAR)0) ++wlen;
+        }
         if (wlen == 0u) {
             GlobalUnlock(hMem);
             *out_data = NULL;
             *out_size = 0u;
             return LNV_OK;
         }
-        if (wlen > (size_t)INT_MAX) {
+        if (wlen > (size_t)LNV_CLIPBOARD_MAX_BYTES || wlen > (size_t)INT_MAX) {
             GlobalUnlock(hMem);
             return lnv_platform_fail_(p, LNV_ERR_LIMIT_EXCEEDED,
-                                      "lnv_platform_clipboard_get_data: CF_UNICODETEXT exceeds INT_MAX");
+                                      "lnv_platform_clipboard_get_data: CF_UNICODETEXT exceeds %u byte limit",
+                                      (unsigned)LNV_CLIPBOARD_MAX_BYTES);
         }
         utf8_len = WideCharToMultiByte(CP_UTF8, 0, wstr, (int)wlen, NULL, 0, NULL, NULL);
         if (utf8_len <= 0) {
@@ -699,9 +710,19 @@ static LnvResult lnv_win32_clip_read_text_open_(LnvPlatform *p, uint8_t **out_da
             return lnv_platform_fail_(p, LNV_ERR_LIMIT_EXCEEDED, "lnv_platform_clipboard_get_data: CF_TEXT exceeds INT_MAX");
         }
         wlen = MultiByteToWideChar(CP_ACP, 0, astr, (int)alen, NULL, 0);
-        if (wlen <= 0 || lnv_mul_overflow_size((size_t)wlen, sizeof(WCHAR), &wbytes)) {
+        if (wlen <= 0) {
             GlobalUnlock(hMem);
             return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_clipboard_get_data: CP_ACP decode failed");
+        }
+        if ((size_t)wlen > (size_t)LNV_CLIPBOARD_MAX_BYTES) {
+            GlobalUnlock(hMem);
+            return lnv_platform_fail_(p, LNV_ERR_LIMIT_EXCEEDED,
+                                      "lnv_platform_clipboard_get_data: CF_TEXT exceeds %u byte limit",
+                                      (unsigned)LNV_CLIPBOARD_MAX_BYTES);
+        }
+        if (lnv_mul_overflow_size((size_t)wlen, sizeof(WCHAR), &wbytes)) {
+            GlobalUnlock(hMem);
+            return lnv_platform_fail_(p, LNV_ERR_LIMIT_EXCEEDED, "lnv_platform_clipboard_get_data: CF_TEXT size overflow");
         }
         wbuf = (WCHAR *)lnv_alloc(p->allocator, wbytes, LNV_ALIGNOF(WCHAR));
         if (wbuf == NULL) {
@@ -853,6 +874,28 @@ static LnvResult lnv_win32_clip_read_bmp_open_(LnvPlatform *p, uint8_t **out_dat
     return LNV_OK;
 }
 
+/* Enumerate currently present clipboard formats without calling RegisterClipboardFormatA,
+ * avoiding permanent exhaustion of the session-global atom table on read/query paths (35#5). */
+static UINT lnv_win32_clip_find_open_fmt_(const char *canon)
+{
+    UINT fmt = 0u;
+    uint32_t iters = 0u;
+    while (iters < LNV_WIN32_CLIP_MAX_ENUM_ && (fmt = EnumClipboardFormats(fmt)) != 0u) {
+        char name[LNV_CLIPBOARD_MAX_MIME_LEN + 2u];
+        char fcanon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+        int n;
+        iters++;
+        n = GetClipboardFormatNameA(fmt, name, (int)sizeof(name));
+        if (n > 0 && (size_t)n <= LNV_CLIPBOARD_MAX_MIME_LEN) {
+            name[n] = '\0';
+            if (lnv_platform_mime_canonicalize_(name, fcanon, NULL) && strcmp(fcanon, canon) == 0) {
+                return fmt;
+            }
+        }
+    }
+    return 0u;
+}
+
 LnvResult lnv_win32_clipboard_get_data_(LnvPlatform *p, const char *mime_type, uint8_t **out_data, size_t *out_size)
 {
     char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
@@ -877,7 +920,7 @@ LnvResult lnv_win32_clipboard_get_data_(LnvPlatform *p, const char *mime_type, u
     }
 
     {
-        UINT fmt = (strcmp(canon, "image/png") == 0) ? lnv_win32_clip_fmt_png_() : RegisterClipboardFormatA(canon);
+        UINT fmt = (strcmp(canon, "image/png") == 0) ? lnv_win32_clip_fmt_png_() : lnv_win32_clip_find_open_fmt_(canon);
         HANDLE hMem;
         size_t mem_sz, exact_sz;
         uint64_t sc_exact = 0ull;
@@ -945,7 +988,7 @@ bool lnv_win32_clipboard_has_format_(LnvPlatform *p, const char *mime_type)
 {
     char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
     UINT fmt;
-    LNV_UNUSED(p);
+    HWND hwnd;
     if (!lnv_platform_mime_canonicalize_(mime_type, canon, NULL)) return false;
     if (lnv_platform_mime_is_plain_utf8_(canon)) {
         return IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 || IsClipboardFormatAvailable(CF_TEXT) != 0;
@@ -957,8 +1000,11 @@ bool lnv_win32_clipboard_has_format_(LnvPlatform *p, const char *mime_type)
         fmt = lnv_win32_clip_fmt_png_();
         return fmt != 0u && IsClipboardFormatAvailable(fmt) != 0;
     }
-    fmt = RegisterClipboardFormatA(canon);
-    return fmt != 0u && IsClipboardFormatAvailable(fmt) != 0;
+    hwnd = lnv_win32_clip_ensure_hwnd_(p);
+    if (hwnd == NULL || !OpenClipboard(hwnd)) return false;
+    fmt = lnv_win32_clip_find_open_fmt_(canon);
+    CloseClipboard();
+    return fmt != 0u;
 }
 
 LnvResult lnv_win32_clipboard_list_formats_(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count)

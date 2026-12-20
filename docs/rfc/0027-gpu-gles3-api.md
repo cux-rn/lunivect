@@ -209,3 +209,17 @@ LNV_API LnvResult lnv_gpu_texture_import_gles3_fbo(LnvGpuDevice *device,
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_GPU_GLES3_H */
+```
+
+---
+
+## 3. 勘误与增量补充（2026-12-20，T7-GPU-01 Part 3c）
+
+为支持 Wayland 等绑定显示连接的原生窗口系统在不依赖先创建窗口的情况下完成 GLES3/EGL 设备与交换链匹配，在不破坏既有 `LnvGpuDeviceDesc` 二进制布局（`RFC-0021` `size` 门控尾部追加）的前提下，新增以下两项 `@stability experimental` 接口：
+
+1. **`LnvGpuDeviceDesc::compatible_surface`（`include/lunivect/gpu.h`，`@stability experimental`）**
+   - 尾部追加字段 `const LnvNativeSurface *compatible_surface;`，默认值 `NULL`（`lnv_gpu_device_desc_default()` 初始化为 `NULL`）；运行时通过 `LNV_DESC_HAS` 读取，保持旧尺寸 `desc->size` 完全兼容。
+   - 仅在调用 `lnv_gpu_device_create` / `lnv_gpu_device_create_custom` 期间借用指针，Lunivect 不保存传入指针本身；`window` 可为 `NULL`；`kind == LNV_NATIVE_SURFACE_WAYLAND` 时要求 `display != NULL`（否则返回 `LNV_ERR_INVALID_ARGUMENT`），并在需要创建/恢复 Wayland 交换链的设备生命周期内由调用方保持 `display` 存活。
+2. **`lnv_platform_native_display`（`include/lunivect/platform.h`，`@stability experimental`）**
+   - 签名：`LNV_API LnvResult lnv_platform_native_display(const LnvPlatform *platform, LnvNativeSurface *out_surface);`
+   - 仅填充 `out_surface->kind` 与 `out_surface->display`（其余字段清零），当前在 SDL3 Wayland 驱动下通过 `SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER` 返回 `LNV_NATIVE_SURFACE_WAYLAND` 与 `wl_display *`；`host` 后端及未暴露无窗口显示句柄的驱动返回 `LNV_ERR_UNSUPPORTED`。`LnvApp` 在未显式指定 `compatible_surface` 时自动调用该接口并传入 `lnv_gpu_device_create`。

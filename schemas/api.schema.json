@@ -10632,6 +10632,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_platform_native_display",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_native_display(const LnvPlatform *platform, LnvNativeSurface *out_surface);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_window_set_title",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_window_set_title(LnvPlatformWindow *window, const char *title);",

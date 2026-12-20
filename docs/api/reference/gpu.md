@@ -574,6 +574,13 @@ typedef struct LnvGpuDeviceDesc {
     uint32_t flags;
     uint32_t frames_in_flight;   /* 0 = 2; 1..LNV_GPU_MAX_FRAMES_IN_FLIGHT */
     uint32_t upload_ring_size;   /* bytes of upload memory per frame before it grows; 0 = 1 MiB */
+    /* Tail extension (RFC-0027 erratum, read via LNV_DESC_HAS; @stability experimental).
+     * Optional native display/surface hint so backends tied to a display server (e.g. GLES3/EGL
+     * on Wayland) create a context on the matching connection. Borrowed for the duration of the
+     * call only; `window` may be NULL (`display` is required when `kind` is WAYLAND, and the
+     * referenced display connection must stay alive for the device's lifetime if swapchains or
+     * recovery use it). */
+    const LnvNativeSurface *compatible_surface;
 } LnvGpuDeviceDesc;
 ```
 
@@ -1328,7 +1335,7 @@ typedef struct LnvGpuShaderDesc {
     const char *debug_name;
     /* RFC-0022 (read only when `size` covers them; populated by shaderc): */
     uint32_t workgroup_size[3];   /* LNV_GPU_STAGE_COMPUTE: [numthreads(x,y,z)] >= 1; non-CS: {0, 0, 0} */
-    LnvGpuShaderFlags flags;      /* LNV_GPU_SHADER_FLAG_* (STORAGE_TEXTURES_WRITE_ONLY required if binding storage textures) */
+    LnvGpuShaderFlags flags;      /* LNV_GPU_SHADER_FLAG_* (STORAGE_TEXTURES_WRITE_ONLY required in lnv_gpu_shader_create and lnv_gpu_compute_pipeline_create if binding storage textures) */
 } LnvGpuShaderDesc;
 ```
 
@@ -1618,7 +1625,8 @@ LNV_API LnvResult lnv_gpu_compute_pipeline_create(LnvGpuDevice *device,
 
 Create a compute pipeline (RFC-0022). The shader handle may be destroyed afterwards.
 Requires LNV_GPU_FEATURE_COMPUTE; shaders declaring STORAGE_TEXTURE[_ARRAY] must carry
-LNV_GPU_SHADER_FLAG_STORAGE_TEXTURES_WRITE_ONLY (otherwise LNV_ERR_UNSUPPORTED).
+LNV_GPU_SHADER_FLAG_STORAGE_TEXTURES_WRITE_ONLY (enforced in both lnv_gpu_shader_create and
+lnv_gpu_compute_pipeline_create; otherwise LNV_ERR_UNSUPPORTED).
 @return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE,
         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, LNV_ERR_WRONG_THREAD.
 @ownership Caller owns the handle; destroy with lnv_gpu_compute_pipeline_destroy.
@@ -2357,7 +2365,7 @@ and docs/adr/0019-d3d12-backend-selection-and-embedding.md §6.
 typedef struct LnvGpuD3D12Import {
     uint32_t size;                     /* = sizeof(LnvGpuD3D12Import) (frozen LNV_GPU_D3D12_IMPORT_SIZE_1_0) */
     struct ID3D12Device *device;       /* borrowed; AddRef'd while imported, Release'd on destroy/lost */
-    uint32_t node_mask;                /* 0 = default single-GPU node (1u); non-zero must be single bit < GetNodeCount() */
+    uint32_t node_mask;                /* 0 or 1u in 1.0 (single-GPU node 0 only); > 1u single-bit returns LNV_ERR_UNSUPPORTED */
     uint32_t flags;                    /* reserved, must be 0 in 1.0 */
     uint64_t timestamp_frequency;      /* optional host queue ticks/sec (0 = disable GPU timestamps; Rev-OQ-1) */
 } LnvGpuD3D12Import;
@@ -2386,7 +2394,7 @@ Validates Shader Model >= 6.0, adapter LUID resolution for D3D12MA, and node_mas
 @param desc Optional device options (frames_in_flight, upload_ring_size); backend and flags are ignored.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL arguments, invalid size, non-zero flags, or multi-bit node_mask),
         LNV_ERR_UNSUPPORTED (D3D12 backend not built, Shader Model < 6.0, adapter LUID resolution failed,
-        or out-of-range node_mask), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+        or node_mask > 1u in 1.0), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
 @ownership The host keeps owning `import->device`; Lunivect AddRefs it until lnv_gpu_device_destroy
            or lnv_gpu_device_lost. The host MUST NOT destroy the device while Lunivect holds it, and
            MUST wait for GPU work referencing Lunivect resources to finish before lnv_gpu_device_destroy.

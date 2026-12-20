@@ -988,18 +988,26 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
         {
             LnvNode stack_nodes[LNV_UI_MAX_DEPTH + 4u];
             uint32_t sp = 0u;
-            stack_nodes[sp++] = node;
-            while (sp > 0u) {
-                LnvUiNode_ *cur = lnv_ui_get_node_(ui, stack_nodes[--sp]);
-                LnvNode ch;
-                if (cur == NULL) continue;
+            LnvUiNode_ *cur = lnv_ui_get_node_(ui, node);
+            if (cur != NULL) {
                 cur->flags |= (uint16_t)LNV_UI_NODE_FLAG_TEARDOWN;
-                ch = cur->first_child;
-                while (ch.id != 0u) {
-                    LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
-                    if (cn == NULL) break;
-                    if (sp < LNV_UI_MAX_DEPTH + 4u) stack_nodes[sp++] = ch;
-                    ch = cn->next_sibling;
+                if (cur->first_child.id != 0u) {
+                    stack_nodes[sp++] = cur->first_child;
+                }
+            }
+            while (sp > 0u) {
+                cur = lnv_ui_get_node_(ui, stack_nodes[sp - 1u]);
+                if (cur == NULL) {
+                    sp--;
+                    continue;
+                }
+                cur->flags |= (uint16_t)LNV_UI_NODE_FLAG_TEARDOWN;
+                stack_nodes[sp - 1u] = cur->next_sibling;
+                if (stack_nodes[sp - 1u].id == 0u) {
+                    sp--;
+                }
+                if (cur->first_child.id != 0u && sp < LNV_UI_MAX_DEPTH + 4u) {
+                    stack_nodes[sp++] = cur->first_child;
                 }
             }
         }
@@ -1358,6 +1366,10 @@ LnvResult lnv_node_detach(LnvUi *ui, LnvNode node)
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
     if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_detach: root node cannot be detached");
+    }
+    if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
+                            "lnv_node_detach: node is the root of an active secondary viewport");
     }
     /* Callbacks run while unlinking (see lnv_node_destroy): hold callback_depth, then look `n` up again. */
     ui->callback_depth++;
@@ -2338,6 +2350,7 @@ bool lnv_ui_viewport_detach_no_callbacks_(LnvUi *ui, LnvViewportId viewport, Lnv
 
     memset(slot, 0, sizeof(*slot));
     if (ui->viewport_count > 0u) ui->viewport_count--;
+    ui->ime_session_gen++;
     if (out_detached->was_active) ui->active_viewport = LNV_VIEWPORT_MAIN;
 
     if (old_parent.id != 0u) {
@@ -2375,6 +2388,7 @@ void lnv_ui_viewport_stage_commit_(LnvUi *ui, LnvUiViewportStaged_ *staged)
     ui->viewports[slot_idx].dirty = LNV_UI_DIRTY_ALL;
     ui->viewports[slot_idx].host_win_id = staged->host_win_id;
     ui->viewports[slot_idx].has_host_win = staged->has_host_win;
+    ui->viewports[slot_idx].window_focused = true;
     ui->viewport_count++;
 
     rn->flags |= (uint16_t)LNV_UI_NODE_FLAG_VIEWPORT_ROOT;
@@ -2392,7 +2406,9 @@ void lnv_ui_viewport_stage_commit_(LnvUi *ui, LnvUiViewportStaged_ *staged)
 void lnv_ui_viewport_finalize_detached_(LnvUi *ui, const LnvUiViewportDetached_ *detached, bool notify_host)
 {
     if (ui == NULL || detached == NULL || detached->id == LNV_VIEWPORT_MAIN) return;
-    if (detached->hovered_was_in_vp) {
+    if (detached->hovered_was_in_vp && ui->hovered_node.id != 0u &&
+        (ui->hovered_node.id == detached->root.id ||
+         lnv_uitree_is_ancestor_(ui, detached->root, ui->hovered_node))) {
         lnv_uiev_clear_hover_after_viewport_detach_(ui);
     }
     lnv_uipop_close_for_viewport_(ui, detached->id);

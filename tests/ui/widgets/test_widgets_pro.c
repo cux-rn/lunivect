@@ -6649,6 +6649,105 @@ static void test_pro_prE_property_grid_reentrancy_and_no_shrink(void)
     }
 }
 
+/* PR C (34#2): restored floating window via load_layout must default to window_focused = true. */
+static void test_pro_dock_space_prC_restored_float_window_focused(void)
+{
+    ProFx_ f;
+    DockFloatHostMock_ hm;
+    LnvUiHostServices host;
+    LnvNode dock = {0u}, p1 = {0u}, p2 = {0u}, tf = {0u};
+    LnvDockPanelDesc d;
+    const char *js =
+        "{\"version\":1,\"active\":\"main\",\"root\":{\"type\":\"tabs\",\"panels\":[\"main\"],\"active\":0},"
+        "\"floating\":[{\"x\":40,\"y\":40,\"w\":320,\"h\":220,"
+        "\"root\":{\"type\":\"tabs\",\"panels\":[\"editor\"],\"active\":0}}]}";
+
+    memset(&hm, 0, sizeof(hm));
+    memset(&host, 0, sizeof(host));
+    host.size = (uint32_t)sizeof(host);
+    host.user = &hm;
+    host.create_floating_window = dfh_create_;
+    host.destroy_floating_window = dfh_destroy_;
+    host.set_text_input_viewport = dfh_ime_;
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, &host, false));
+    hm.ui = f.ui;
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, lnv_ui_root(f.ui), dock) == LNV_OK);
+    hm.dock = dock;
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, p2, tf) == LNV_OK);
+
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "main";
+    d.content = p1;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    d.panel_id = "editor";
+    d.content = p2;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "main", LNV_DOCK_DROP_CENTER, 0.5f));
+
+    LNV_CHECK_OK(lnv_dock_space_load_layout(f.ui, dock, js, strlen(js)));
+    LNV_CHECK_EQ_INT(hm.live_windows, 1);
+    hm.ime_calls = 0;
+    hm.last_ime_enabled = false;
+    hm.last_ime_vp = LNV_VIEWPORT_MAIN;
+    dfh_step_(&f, 800.0f, 600.0f, 16);
+    LNV_CHECK_OK(lnv_ui_set_active_viewport(f.ui, hm.last_vp));
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_PROGRAM));
+    LNV_CHECK(hm.ime_calls > 0 && hm.last_ime_vp == hm.last_vp && hm.last_ime_enabled);
+
+    pro_fx_destroy_(&f);
+}
+
+/* PR C (34#3): lnv_node_detach must reject VIEWPORT_ROOT nodes with LNV_ERR_PRECONDITION. */
+static void test_pro_dock_space_prC_detach_viewport_root_rejected(void)
+{
+    ProFx_ f;
+    DockFloatHostMock_ hm;
+    LnvUiHostServices host;
+    LnvNode dock = {0u}, p1 = {0u};
+    LnvDockPanelDesc d;
+    bool is_fl = false;
+    LnvEvent ev;
+
+    memset(&hm, 0, sizeof(hm));
+    memset(&host, 0, sizeof(host));
+    host.size = (uint32_t)sizeof(host);
+    host.user = &hm;
+    host.create_floating_window = dfh_create_;
+    host.destroy_floating_window = dfh_destroy_;
+    host.set_text_input_viewport = dfh_ime_;
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, &host, false));
+    hm.ui = f.ui;
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, lnv_ui_root(f.ui), dock) == LNV_OK);
+    hm.dock = dock;
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p1) == LNV_OK);
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "editor";
+    d.content = p1;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dock, "editor", lnv_rect(20.0f, 20.0f, 320.0f, 220.0f)));
+    LNV_CHECK_EQ_INT(hm.live_windows, 1);
+
+    LNV_CHECK_EQ_INT(lnv_node_detach(f.ui, p1), LNV_ERR_PRECONDITION);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_WINDOW_CLOSE_REQUESTED;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(f.ui, hm.last_vp, &ev));
+    dfh_step_(&f, 800.0f, 600.0f, 16);
+    LNV_CHECK_OK(lnv_dock_space_is_floating(f.ui, dock, "editor", &is_fl));
+    LNV_CHECK(!is_fl);
+    LNV_CHECK_EQ_INT(hm.live_windows, 0);
+
+    pro_fx_destroy_(&f);
+}
+
 typedef struct TaMockClip_ {
     char text[4096];
     size_t len;
@@ -9863,6 +9962,69 @@ static void test_pro_pr338_review_fixes(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+static void test_pro_ki286_stale_drag_base_oob(void)
+{
+    ProFx_ f;
+    TaMockClip_ clip;
+    LnvUiHostServices hs;
+    LnvNode tf = {0u}, ta2 = {0u};
+    LnvRect tb, ab;
+    LnvSemanticInfo si = lnv_semantic_info_init();
+    int64_t ts = 16;
+
+    memset(&clip, 0, sizeof(clip));
+    memset(&hs, 0, sizeof(hs));
+    hs.size = (uint32_t)sizeof(hs);
+    hs.user = &clip;
+    hs.set_clipboard_text = ta_mock_set_clip_;
+    hs.get_clipboard_text = ta_mock_get_clip_;
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, &hs, true));
+
+    /* Regression (KI-286): shrinking text while drag_unit=WORD/LINE must not leave stale
+     * drag_base_hi > len that causes heap-buffer-overflow on POINTER_MOVE + Ctrl+C. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tf, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tf, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "alpha beta gamma delta epsilon"));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tf));
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+    tb = lnv_ui_get_node_(f.ui, tf)->layout.bounds;
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, tb.x + 10.0f, tb.y + tb.h * 0.5f, 3u, 0.0f, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "hi"));
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_MOVE, LNV_BUTTON_LEFT, tb.x + 12.0f, tb.y + tb.h * 0.5f, 0u, 0.0f, ++ts);
+    ta_push_key_(f.ui, (LnvKey)'c', LNV_MOD_PRIMARY, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(tf), &si));
+    LNV_CHECK(si.text_sel_start <= 2u && si.text_sel_end <= 2u);
+    LNV_CHECK(strlen(clip.text) <= 2u);
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta2) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta2, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta2, LNV_PROP_HEIGHT, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta2, "one two three four five\nsecond line", 35u));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, ta2));
+    LNV_CHECK_OK(lnv_node_focus(f.ui, ta2, LNV_FOCUS_PROGRAM));
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+    ab = lnv_ui_get_node_(f.ui, ta2)->layout.bounds;
+    memset(&clip, 0, sizeof(clip));
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, ab.x + 10.0f, ab.y + 10.0f, 3u, 0.0f, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta2, "ok", 2u));
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_MOVE, LNV_BUTTON_LEFT, ab.x + 12.0f, ab.y + 10.0f, 0u, 0.0f, ++ts);
+    ta_push_key_(f.ui, (LnvKey)'c', LNV_MOD_PRIMARY, ++ts);
+    ta_step_frame_(f.ui, 300.0f, 200.0f, ++ts);
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(ta2), &si));
+    LNV_CHECK(si.text_sel_start <= 2u && si.text_sel_end <= 2u);
+    LNV_CHECK(strlen(clip.text) <= 2u);
+    LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta2));
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -9906,10 +10068,13 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.prE_text_area_max_lines_and_wrap_select_all", test_pro_prE_text_area_max_lines_and_wrap_select_all},
     {"ui.pro.prE_toast_close_reentrancy_and_eviction", test_pro_prE_toast_close_reentrancy_and_eviction},
     {"ui.pro.prE_property_grid_reentrancy_and_no_shrink", test_pro_prE_property_grid_reentrancy_and_no_shrink},
+    {"ui.pro.dock_space_prC_restored_float_window_focused", test_pro_dock_space_prC_restored_float_window_focused},
+    {"ui.pro.dock_space_prC_detach_viewport_root_rejected", test_pro_dock_space_prC_detach_viewport_root_rejected},
     {"ui.pro.text_area_e2e_keyboard", test_pro_text_area_e2e_keyboard},
     {"ui.pro.text_area_e2e_mouse", test_pro_text_area_e2e_mouse},
     {"ui.pro.pr335_review_fixes", test_pro_pr335_review_fixes},
     {"ui.pro.pr335_followups", test_pro_pr335_followups},
+    {"ui.pro.ki286_stale_drag_base_oob", test_pro_ki286_stale_drag_base_oob},
     {"ui.pro.combo_box_e2e_keyboard", test_pro_combo_box_e2e_keyboard},
     {"ui.pro.combo_box_e2e_mouse", test_pro_combo_box_e2e_mouse},
     {"ui.pro.toast_e2e_keyboard", test_pro_toast_e2e_keyboard},

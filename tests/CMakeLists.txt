@@ -178,7 +178,7 @@ if(TARGET Lunivect::GPU)
     if(WIN32)
         target_compile_definitions(lnv_gpu_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
-    set(_lnv_gpu_suites validate frames)
+    set(_lnv_gpu_suites validate frames common)
     if(LNV_GPU_D3D11 OR LNV_GPU_D3D12 OR LNV_GPU_VULKAN OR LNV_GPU_METAL)
         # Rendering tests shared by the backends (render_fx.h describes the environment switches).
         target_sources(lnv_gpu_tests PRIVATE gpu/render_fx.c gpu/test_render.c)
