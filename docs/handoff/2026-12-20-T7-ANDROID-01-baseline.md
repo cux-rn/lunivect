@@ -17,7 +17,7 @@
 3. **根因修复 `golden.vulkan.g2d_scene_100`（`KI-186`，未放宽阈值）**：
    - 原因：`tests/golden/golden_game2d.c` 原将 16×16 最近邻瓦片以 24×24（3:2）缩放，像素中心 UV 恰好落在整数纹素边界 `1, 3, 5, 7, 9, 11, 13, 15` 上；Vulkan 规范 §16.8.1 允许不同 `subTexelPrecisionBits` 实现在边界产生 ±1 纹素取整差异，导致 Adreno 750 与 lavapipe 相差 755 像素；
    - 修复：引擎不加定向偏移 hack，将测试场景瓦片改为精确 2× 整数像素画缩放（`32.0f × 32.0f`），采样点严格落在 `n ± 0.25` 纹素中心，保留原 ±2/255、0.1% 阈值；同步更新 `d3d11/`、`d3d12/`、`vulkan/` 的 `g2d_scene_100.png` 并肉眼核对；
-   - **`metal/g2d_scene_100.png` 说明**：本机无 macOS，未跨后端代用，待本 PR 的 macOS CI 产出 `golden-macos-clang-debug` 制品后逐字节核对替换。
+   - **`metal/g2d_scene_100.png`**：已从本 PR 的 macOS CI run `50598464989`（`macos-clang-debug`）`golden-macos-clang-debug` 制品核对替换（未跨后端代用）。
 
 ## 2. 两台 Android 真机全量实测结果（NDK r30，`android-arm64-release`）
 
