@@ -1749,6 +1749,134 @@ static void test_mi_batch3_tangent_math_and_dup_mtl(void)
     }
 }
 
+/* PR #336 Claude request: glTF 2.0 component-alignment checks for regular/sparse accessors, stride,
+ * base64 buffers, and unaligned GLB caller pointers (prevents UBSan misalignment in cgltf). */
+static void test_mi_gltf_alignment(void)
+{
+    static const char k_unaligned_acc_off[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"buffers\":[{\"uri\":\"data:application/octet-stream;base64,"
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==\",\"byteLength\":43}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":1,\"byteLength\":36}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+        "\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+    static const char k_unaligned_stride[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"buffers\":[{\"uri\":\"data:application/octet-stream;base64,"
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\",\"byteLength\":44}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":40,\"byteStride\":13}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+        "\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+    static const char k_unaligned_sparse_idx[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"buffers\":[{\"uri\":\"data:application/octet-stream;base64,"
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"byteLength\":60}],"
+        "\"bufferViews\":["
+        "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+        "{\"buffer\":0,\"byteOffset\":37,\"byteLength\":4},"
+        "{\"buffer\":0,\"byteOffset\":44,\"byteLength\":12}"
+        "],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\","
+        "\"sparse\":{\"count\":1,"
+        "\"indices\":{\"bufferView\":1,\"byteOffset\":0,\"componentType\":5123},"
+        "\"values\":{\"bufferView\":2,\"byteOffset\":0}}}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+        "\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+    static const char k_unaligned_sparse_val[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"buffers\":[{\"uri\":\"data:application/octet-stream;base64,"
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"byteLength\":60}],"
+        "\"bufferViews\":["
+        "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+        "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":4},"
+        "{\"buffer\":0,\"byteOffset\":42,\"byteLength\":12}"
+        "],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\","
+        "\"sparse\":{\"count\":1,"
+        "\"indices\":{\"bufferView\":1,\"byteOffset\":0,\"componentType\":5123},"
+        "\"values\":{\"bufferView\":2,\"byteOffset\":0}}}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+        "\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+    static const char k_valid_base64[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"buffers\":[{\"uri\":\"data:application/octet-stream;base64,"
+        "AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAA=\",\"byteLength\":44}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+        "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+        "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],"
+        "\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+    MiFx_ f;
+    LnvModelImportOptions opts = lnv_model_import_options_init();
+    LnvModelImportStats stats;
+    LnvS3dAsset asset = {0u};
+
+    LNV_REQUIRE(mi_fx_init_(&f));
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_unaligned_acc_off, sizeof(k_unaligned_acc_off) - 1u, NULL, NULL, &opts, &asset, &stats),
+                     LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_unaligned_stride, sizeof(k_unaligned_stride) - 1u, NULL, NULL, &opts, &asset, &stats),
+                     LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_unaligned_sparse_idx, sizeof(k_unaligned_sparse_idx) - 1u, NULL, NULL, &opts, &asset, &stats),
+                     LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_unaligned_sparse_val, sizeof(k_unaligned_sparse_val) - 1u, NULL, NULL, &opts, &asset, &stats),
+                     LNV_ERR_INVALID_DATA);
+    /* Valid base64 buffer must stay aligned and succeed. */
+    asset.id = 0u;
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_valid_base64, sizeof(k_valid_base64) - 1u, NULL, NULL, &opts, &asset, &stats),
+                     LNV_OK);
+    if (asset.id != 0u) lnv_s3d_asset_destroy(f.scene, asset);
+
+    /* Unaligned GLB caller pointer (buf + 1) must be copied to an aligned buffer and import cleanly. */
+    {
+        static const char k_glb_json[] =
+            "{\"asset\":{\"version\":\"2.0\"},"
+            "\"buffers\":[{\"byteLength\":44}],"
+            "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+            "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],"
+            "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+            "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],"
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],"
+            "\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+        uint32_t jlen = (uint32_t)(sizeof(k_glb_json) - 1u);
+        uint32_t jpad = (jlen + 3u) & ~3u;
+        uint32_t total = 12u + 8u + jpad + 8u + 44u;
+        uint8_t raw[600];
+        const float pos[9] = {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+        const uint16_t idx[3] = {0u, 1u, 2u};
+        uint32_t v;
+        size_t o = 1u; /* Intentionally start GLB at offset 1 (unaligned). */
+        LNV_REQUIRE(total + 1u <= sizeof(raw));
+        memset(raw, 0, sizeof(raw));
+        memcpy(raw + o, "glTF", 4u); o += 4u;
+        v = 2u; memcpy(raw + o, &v, 4u); o += 4u;
+        v = total; memcpy(raw + o, &v, 4u); o += 4u;
+        v = jpad; memcpy(raw + o, &v, 4u); o += 4u;
+        v = 0x4E4F534Au; memcpy(raw + o, &v, 4u); o += 4u;
+        memcpy(raw + o, k_glb_json, jlen);
+        if (jpad > jlen) memset(raw + o + jlen, ' ', jpad - jlen);
+        o += jpad;
+        v = 44u; memcpy(raw + o, &v, 4u); o += 4u;
+        v = 0x004E4942u; memcpy(raw + o, &v, 4u); o += 4u;
+        memcpy(raw + o, pos, sizeof(pos)); o += sizeof(pos);
+        memcpy(raw + o, idx, sizeof(idx));
+
+        asset.id = 0u;
+        LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                             f.scene, raw + 1u, total, NULL, NULL, &opts, &asset, &stats),
+                         LNV_OK);
+        if (asset.id != 0u) lnv_s3d_asset_destroy(f.scene, asset);
+    }
+    mi_fx_destroy_(&f);
+}
+
 static void test_mi_batch3_obj_hash_names_and_norm_prio(void)
 {
     /* Material #1 vs Material #2 must not collide after '#' handling; name/path lines preserve '#',
@@ -1857,6 +1985,7 @@ LNV_TEST_SUITE(model_import) = {
     {"ext.model_import.batch3_wrong_thread_checks", test_mi_batch3_wrong_thread_checks},
     {"ext.model_import.batch3_obj_textures_syntax_and_tangents", test_mi_batch3_obj_textures_syntax_and_tangents},
     {"ext.model_import.batch3_tangent_math_and_dup_mtl", test_mi_batch3_tangent_math_and_dup_mtl},
+    {"ext.model_import.gltf_alignment", test_mi_gltf_alignment},
     {"ext.model_import.batch3_obj_hash_names_and_norm_prio", test_mi_batch3_obj_hash_names_and_norm_prio},
 };
 LNV_TEST_SUITE_COUNT(model_import);
