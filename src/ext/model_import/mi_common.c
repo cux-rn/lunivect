@@ -11,6 +11,91 @@
 LnvRender3D *lnv_r3d_get_device_r3d_unused_(void);
 extern LnvGpuDevice *lnv_r3d_get_device_(const LnvRender3D *r3d);
 
+static void *mi_budget_alloc_cb_(void *user, size_t size, size_t align)
+{
+    LnvMiBudget_ *b = (LnvMiBudget_ *)user;
+    void *p;
+    if (b == NULL) return NULL;
+    if ((uint64_t)size > b->budget_bytes || b->live_bytes > b->budget_bytes - (uint64_t)size) {
+        b->exceeded = true;
+        return NULL;
+    }
+    p = lnv_alloc(b->inner, size, align);
+    if (p != NULL) b->live_bytes += (uint64_t)size;
+    return p;
+}
+
+static void mi_budget_free_cb_(void *user, void *ptr, size_t size, size_t align)
+{
+    LnvMiBudget_ *b = (LnvMiBudget_ *)user;
+    if (ptr == NULL || b == NULL) return;
+    if (b->live_bytes >= (uint64_t)size) b->live_bytes -= (uint64_t)size;
+    else b->live_bytes = 0u;
+    lnv_free(b->inner, ptr, size, align);
+}
+
+static void *mi_budget_realloc_cb_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    LnvMiBudget_ *b = (LnvMiBudget_ *)user;
+    void *p;
+    if (b == NULL) return NULL;
+    if (ptr == NULL) return mi_budget_alloc_cb_(user, new_size, align);
+    if (new_size == 0u) {
+        mi_budget_free_cb_(user, ptr, old_size, align);
+        return NULL;
+    }
+    if (new_size > old_size) {
+        size_t delta = new_size - old_size;
+        if ((uint64_t)delta > b->budget_bytes || b->live_bytes > b->budget_bytes - (uint64_t)delta) {
+            b->exceeded = true;
+            return NULL;
+        }
+        p = lnv_realloc(b->inner, ptr, old_size, new_size, align);
+        if (p != NULL) b->live_bytes += (uint64_t)delta;
+        return p;
+    }
+    p = lnv_realloc(b->inner, ptr, old_size, new_size, align);
+    if (p != NULL) {
+        size_t drop = old_size - new_size;
+        if (b->live_bytes >= (uint64_t)drop) b->live_bytes -= (uint64_t)drop;
+        else b->live_bytes = 0u;
+    }
+    return p;
+}
+
+void lnv_mi_budget_init_(LnvMiBudget_ *b, const LnvAllocator *inner,
+                         uint64_t budget_bytes, uint64_t ext_budget_bytes)
+{
+    memset(b, 0, sizeof(*b));
+    b->iface = lnv_allocator_init();
+    b->iface.alloc = mi_budget_alloc_cb_;
+    b->iface.realloc = mi_budget_realloc_cb_;
+    b->iface.free = mi_budget_free_cb_;
+    b->iface.user = b;
+    b->inner = inner != NULL ? inner : lnv_default_allocator();
+    b->budget_bytes = budget_bytes;
+    b->ext_budget_bytes = ext_budget_bytes;
+}
+
+LnvResult lnv_mi_extract_base_dir_(const char *path, char *out_buf, size_t out_cap)
+{
+    char norm_path[1024];
+    const char *slash;
+    LnvResult r;
+    if (path == NULL || out_buf == NULL || out_cap == 0u) return LNV_ERR_INVALID_ARGUMENT;
+    out_buf[0] = '\0';
+    r = lnv_mi_sanitize_rel_path_(NULL, path, norm_path, sizeof(norm_path));
+    if (r != LNV_OK) return r;
+    slash = strrchr(norm_path, '/');
+    if (slash != NULL) {
+        size_t bl = (size_t)(slash - norm_path);
+        if (bl + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
+        memcpy(out_buf, norm_path, bl);
+        out_buf[bl] = '\0';
+    }
+    return LNV_OK;
+}
+
 LnvResult lnv_mi_resolve_opts_(const LnvModelImportOptions *in_opts, LnvMiResolvedOpts_ *out_opts)
 {
     LnvModelImportOptions def = lnv_model_import_options_init();
@@ -465,18 +550,148 @@ void lnv_mi_compute_flat_normals_(const LnvVec3 *pos, uint32_t vcount, const uin
         e1 = lnv_vec3_sub(pos[i1], pos[i0]);
         e2 = lnv_vec3_sub(pos[i2], pos[i0]);
         fn = lnv_vec3_cross(e1, e2);
-        out_normals[i0] = lnv_vec3_add(out_normals[i0], fn);
-        out_normals[i1] = lnv_vec3_add(out_normals[i1], fn);
-        out_normals[i2] = lnv_vec3_add(out_normals[i2], fn);
+        if (isfinite(fn.x) && isfinite(fn.y) && isfinite(fn.z)) {
+            out_normals[i0] = lnv_vec3_add(out_normals[i0], fn);
+            out_normals[i1] = lnv_vec3_add(out_normals[i1], fn);
+            out_normals[i2] = lnv_vec3_add(out_normals[i2], fn);
+        }
     }
     for (i = 0u; i < vcount; ++i) {
         float len = sqrtf(lnv_vec3_dot(out_normals[i], out_normals[i]));
-        if (len > 1e-12f) {
+        if (isfinite(len) && len > 1e-12f) {
             out_normals[i] = lnv_vec3_scale(out_normals[i], 1.0f / len);
         } else {
             out_normals[i] = lnv_vec3(0.0f, 1.0f, 0.0f);
         }
     }
+}
+
+LnvResult lnv_mi_compute_tangents_(const LnvVec3 *pos, const LnvVec3 *nrm, const LnvVec2 *uv0,
+                                   uint32_t vcount, uint32_t v_base,
+                                   const uint32_t *idx, uint32_t icount,
+                                   LnvVec4 *out_tangents, const LnvAllocator *alloc)
+{
+    size_t vec_bytes = 0u;
+    LnvVec3 *tan1 = NULL;
+    LnvVec3 *tan2 = NULL;
+    uint32_t i;
+
+    if (pos == NULL || nrm == NULL || uv0 == NULL || out_tangents == NULL || alloc == NULL || vcount == 0u) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (lnv_mul_overflow_size((size_t)vcount, sizeof(LnvVec3), &vec_bytes)) {
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    tan1 = (LnvVec3 *)lnv_alloc(alloc, vec_bytes, LNV_ALIGNOF(LnvVec3));
+    if (tan1 == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    tan2 = (LnvVec3 *)lnv_alloc(alloc, vec_bytes, LNV_ALIGNOF(LnvVec3));
+    if (tan2 == NULL) {
+        lnv_free(alloc, tan1, vec_bytes, LNV_ALIGNOF(LnvVec3));
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    memset(tan1, 0, vec_bytes);
+    memset(tan2, 0, vec_bytes);
+
+    if (idx != NULL) {
+        for (i = 0u; i + 2u < icount; i += 3u) {
+            uint32_t r0 = idx[i + 0u], r1 = idx[i + 1u], r2 = idx[i + 2u];
+            uint32_t i0, i1, i2;
+            double e1x, e1y, e1z, e2x, e2y, e2z;
+            double du1, dv1, du2, dv2, det, inv_det;
+            float tx, ty, tz, bx, by, bz;
+            if (r0 < v_base || r1 < v_base || r2 < v_base) continue;
+            i0 = r0 - v_base; i1 = r1 - v_base; i2 = r2 - v_base;
+            if (i0 >= vcount || i1 >= vcount || i2 >= vcount) continue;
+
+            e1x = (double)pos[i1].x - (double)pos[i0].x;
+            e1y = (double)pos[i1].y - (double)pos[i0].y;
+            e1z = (double)pos[i1].z - (double)pos[i0].z;
+            e2x = (double)pos[i2].x - (double)pos[i0].x;
+            e2y = (double)pos[i2].y - (double)pos[i0].y;
+            e2z = (double)pos[i2].z - (double)pos[i0].z;
+            du1 = (double)uv0[i1].x - (double)uv0[i0].x;
+            dv1 = (double)uv0[i1].y - (double)uv0[i0].y;
+            du2 = (double)uv0[i2].x - (double)uv0[i0].x;
+            dv2 = (double)uv0[i2].y - (double)uv0[i0].y;
+
+            det = du1 * dv2 - du2 * dv1;
+            if (!isfinite(det) || fabs(det) <= 1e-20) continue;
+            inv_det = 1.0 / det;
+            tx = (float)((dv2 * e1x - dv1 * e2x) * inv_det);
+            ty = (float)((dv2 * e1y - dv1 * e2y) * inv_det);
+            tz = (float)((dv2 * e1z - dv1 * e2z) * inv_det);
+            bx = (float)((du1 * e2x - du2 * e1x) * inv_det);
+            by = (float)((du1 * e2y - du2 * e1y) * inv_det);
+            bz = (float)((du1 * e2z - du2 * e1z) * inv_det);
+            if (!isfinite(tx) || !isfinite(ty) || !isfinite(tz) ||
+                !isfinite(bx) || !isfinite(by) || !isfinite(bz)) {
+                continue;
+            }
+            {
+                LnvVec3 tv = lnv_vec3(tx, ty, tz);
+                LnvVec3 bv = lnv_vec3(bx, by, bz);
+                LnvVec3 s0 = lnv_vec3_add(tan1[i0], tv);
+                LnvVec3 s1 = lnv_vec3_add(tan1[i1], tv);
+                LnvVec3 s2 = lnv_vec3_add(tan1[i2], tv);
+                LnvVec3 b0 = lnv_vec3_add(tan2[i0], bv);
+                LnvVec3 b1 = lnv_vec3_add(tan2[i1], bv);
+                LnvVec3 b2 = lnv_vec3_add(tan2[i2], bv);
+                if (isfinite(s0.x) && isfinite(s0.y) && isfinite(s0.z) &&
+                    isfinite(s1.x) && isfinite(s1.y) && isfinite(s1.z) &&
+                    isfinite(s2.x) && isfinite(s2.y) && isfinite(s2.z) &&
+                    isfinite(b0.x) && isfinite(b0.y) && isfinite(b0.z) &&
+                    isfinite(b1.x) && isfinite(b1.y) && isfinite(b1.z) &&
+                    isfinite(b2.x) && isfinite(b2.y) && isfinite(b2.z)) {
+                    tan1[i0] = s0; tan1[i1] = s1; tan1[i2] = s2;
+                    tan2[i0] = b0; tan2[i1] = b1; tan2[i2] = b2;
+                }
+            }
+        }
+    }
+
+    for (i = 0u; i < vcount; ++i) {
+        LnvVec3 n = nrm[i];
+        float nlen = sqrtf(lnv_vec3_dot(n, n));
+        LnvVec3 t = tan1[i];
+        float ndott;
+        LnvVec3 t_orth;
+        float tlen;
+
+        if (!isfinite(nlen) || nlen <= 1e-8f) {
+            n = lnv_vec3(0.0f, 1.0f, 0.0f);
+        } else {
+            n = lnv_vec3_scale(n, 1.0f / nlen);
+        }
+
+        ndott = lnv_vec3_dot(n, t);
+        t_orth = lnv_vec3_sub(t, lnv_vec3_scale(n, ndott));
+        tlen = sqrtf(lnv_vec3_dot(t_orth, t_orth));
+        if (isfinite(tlen) && tlen > 1e-8f) {
+            float w = (lnv_vec3_dot(lnv_vec3_cross(n, t_orth), tan2[i]) < 0.0f) ? -1.0f : 1.0f;
+            t_orth = lnv_vec3_scale(t_orth, 1.0f / tlen);
+            out_tangents[i].x = t_orth.x;
+            out_tangents[i].y = t_orth.y;
+            out_tangents[i].z = t_orth.z;
+            out_tangents[i].w = w;
+        } else {
+            LnvVec3 axis = (fabsf(n.y) < 0.9f) ? lnv_vec3(0.0f, 1.0f, 0.0f) : lnv_vec3(1.0f, 0.0f, 0.0f);
+            LnvVec3 fb = lnv_vec3_cross(axis, n);
+            float flen = sqrtf(lnv_vec3_dot(fb, fb));
+            if (isfinite(flen) && flen > 1e-8f) {
+                fb = lnv_vec3_scale(fb, 1.0f / flen);
+            } else {
+                fb = lnv_vec3(1.0f, 0.0f, 0.0f);
+            }
+            out_tangents[i].x = fb.x;
+            out_tangents[i].y = fb.y;
+            out_tangents[i].z = fb.z;
+            out_tangents[i].w = 1.0f;
+        }
+    }
+
+    lnv_free(alloc, tan2, vec_bytes, LNV_ALIGNOF(LnvVec3));
+    lnv_free(alloc, tan1, vec_bytes, LNV_ALIGNOF(LnvVec3));
+    return LNV_OK;
 }
 
 LnvResult lnv_model_import_fs(LnvScene3D *scene, const LnvFileSystem *fs, const char *path,
@@ -492,26 +707,20 @@ LnvResult lnv_model_import_fs(LnvScene3D *scene, const LnvFileSystem *fs, const 
     size_t i = 0u;
     bool is_glb = false, is_json = false;
     char base_dir[1024];
-    const char *slash;
 
     if (out_asset != NULL) out_asset->id = 0u;
-    if (scene == NULL || fs == NULL || path == NULL || out_asset == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (scene == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (lnv_mi_check_thread_(scene) != LNV_OK) return LNV_ERR_WRONG_THREAD;
+    if (fs == NULL || path == NULL || out_asset == NULL) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_mi_resolve_opts_(opts, &ropts);
+    if (r != LNV_OK) return r;
+
+    r = lnv_mi_extract_base_dir_(path, base_dir, sizeof(base_dir));
     if (r != LNV_OK) return r;
 
     alloc = lnv_s3d_get_allocator_(scene);
     r = lnv_mi_read_sandbox_file_(fs, path, ropts.max_file_bytes, alloc, &data, &sz);
     if (r != LNV_OK) return r;
-
-    /* Extract parent directory within sandbox for external buffer/texture/MTL resolution. */
-    base_dir[0] = '\0';
-    slash = strrchr(path, '/');
-    if (slash == NULL) slash = strrchr(path, '\\');
-    if (slash != NULL && (size_t)(slash - path) < sizeof(base_dir)) {
-        size_t bl = (size_t)(slash - path);
-        memcpy(base_dir, path, bl);
-        base_dir[bl] = '\0';
-    }
 
     bytes = (const uint8_t *)data;
     if (sz >= 4u && bytes[0] == 0x67u && bytes[1] == 0x6Cu && bytes[2] == 0x54u && bytes[3] == 0x46u) {

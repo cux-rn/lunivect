@@ -1047,6 +1047,701 @@ static void test_mi_batch3_obj_mtllib_errors(void)
     mi_fx_destroy_(&f);
 }
 
+static const uint8_t k_mi_test_png_1x1_[70] = {
+    0x89u, 0x50u, 0x4Eu, 0x47u, 0x0Du, 0x0Au, 0x1Au, 0x0Au, 0x00u, 0x00u, 0x00u, 0x0Du,
+    0x49u, 0x48u, 0x44u, 0x52u, 0x00u, 0x00u, 0x00u, 0x01u, 0x00u, 0x00u, 0x00u, 0x01u,
+    0x08u, 0x06u, 0x00u, 0x00u, 0x00u, 0x1Fu, 0x15u, 0xC4u, 0x89u, 0x00u, 0x00u, 0x00u,
+    0x0Du, 0x49u, 0x44u, 0x41u, 0x54u, 0x78u, 0x9Cu, 0x63u, 0xF8u, 0xCFu, 0xC0u, 0xF0u,
+    0x1Fu, 0x00u, 0x05u, 0x00u, 0x01u, 0xFFu, 0x89u, 0x99u, 0x3Du, 0x1Du, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x49u, 0x45u, 0x4Eu, 0x44u, 0xAEu, 0x42u, 0x60u, 0x82u
+};
+
+/* 32#7: unified memory budget across glTF meshes/morphs/images and OBJ + vt/vn/max_materials limits. */
+static void test_mi_batch3_budget_and_limits(void)
+{
+    static const char k_morph_budget_gltf[] =
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"mesh\":0}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},"
+        "\"targets\":[{\"POSITION\":0},{\"POSITION\":0},{\"POSITION\":0},{\"POSITION\":0},"
+        "{\"POSITION\":0},{\"POSITION\":0},{\"POSITION\":0},{\"POSITION\":0}]}]}],"
+        "\"accessors\":[{\"componentType\":5126,\"count\":3000,\"type\":\"VEC3\"}]}";
+    static const char k_obj_vt_limit[] =
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+        "vt 0 0\nvt 1 0\nvt 0 1\nvt 1 1\n"
+        "f 1/1 2/2 3/3\n";
+    static const char k_obj_vn_limit[] =
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+        "vn 0 0 1\nvn 0 0 1\nvn 0 0 1\nvn 0 0 1\n"
+        "f 1//1 2//2 3//3\n";
+    static const char k_obj_mtl_limit[] =
+        "mtllib lim.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    static const char k_mtl_three[] =
+        "newmtl m0\nnewmtl m1\nnewmtl m2\n";
+    static const MiMemEntry_ k_mtl_entries[1] = {
+        {"lim.mtl", k_mtl_three, sizeof(k_mtl_three) - 1u},
+    };
+    MiMemFs_ mfs = {k_mtl_entries, 1u};
+    LnvFileSystem fs = mi_make_mem_fs_(&mfs);
+    MiFx_ f;
+    LnvModelImportOptions opts = lnv_model_import_options_init();
+    LnvS3dAsset asset = {0};
+    char *b64_gltf = NULL;
+    char *big_obj = NULL;
+    uint64_t base_live;
+
+    LNV_REQUIRE(mi_fx_init_(&f));
+    base_live = f.alloc.live_bytes;
+
+    /* glTF mesh + 8 morph targets (~420 KiB) must fail under 64 KiB budget. */
+    opts.max_memory_budget_bytes = 65536u;
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_morph_budget_gltf, sizeof(k_morph_budget_gltf) - 1u,
+                         NULL, NULL, &opts, &asset, NULL),
+                     LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(asset.id == 0u);
+
+    /* glTF base64 image must share the same budget (local mctx.live_bytes=0 bypass). */
+    {
+        static const char k_pre[] =
+            "{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"data:image/png;base64,";
+        static const char k_post[] = "\"}]}";
+        size_t b64_len = 52000u; /* ~39 KiB decoded, ~52 KiB JSON + copy > 64 KiB */
+        size_t total = (sizeof(k_pre) - 1u) + b64_len + (sizeof(k_post) - 1u);
+        b64_gltf = (char *)malloc(total + 1u);
+        LNV_REQUIRE(b64_gltf != NULL);
+        memcpy(b64_gltf, k_pre, sizeof(k_pre) - 1u);
+        memset(b64_gltf + (sizeof(k_pre) - 1u), 'A', b64_len);
+        memcpy(b64_gltf + (sizeof(k_pre) - 1u) + b64_len, k_post, sizeof(k_post));
+        LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                             f.scene, b64_gltf, total, NULL, NULL, &opts, &asset, NULL),
+                         LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(asset.id == 0u);
+        free(b64_gltf);
+    }
+
+    /* OBJ vt and vn must be constrained by opts.max_vertices. */
+    opts = lnv_model_import_options_init();
+    opts.max_vertices = 3u;
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj_vt_limit, sizeof(k_obj_vt_limit) - 1u,
+                         NULL, NULL, &opts, &asset, NULL),
+                     LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj_vn_limit, sizeof(k_obj_vn_limit) - 1u,
+                         NULL, NULL, &opts, &asset, NULL),
+                     LNV_ERR_LIMIT_EXCEEDED);
+
+    /* MTL must respect opts.max_materials (not hardcoded 4096). */
+    opts = lnv_model_import_options_init();
+    opts.allow_external_files = true;
+    opts.max_materials = 2u;
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj_mtl_limit, sizeof(k_obj_mtl_limit) - 1u,
+                         &fs, NULL, &opts, &asset, NULL),
+                     LNV_ERR_LIMIT_EXCEEDED);
+
+    /* OBJ allocations must count toward opts.max_memory_budget_bytes. */
+    {
+        const size_t n_verts = 600u;
+        const size_t cap = n_verts * 8u + 64u;
+        size_t off = 0u, i;
+        big_obj = (char *)malloc(cap);
+        LNV_REQUIRE(big_obj != NULL);
+        for (i = 0u; i < n_verts; ++i) {
+            memcpy(big_obj + off, "v 0 0 0\n", 8u);
+            off += 8u;
+        }
+        memcpy(big_obj + off, "f 1 2 3\n", 8u);
+        off += 8u;
+        opts = lnv_model_import_options_init();
+        opts.max_memory_budget_bytes = 4096u;
+        LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                             f.scene, big_obj, off, NULL, NULL, &opts, &asset, NULL),
+                         LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(asset.id == 0u);
+        free(big_obj);
+    }
+
+    LNV_CHECK(f.alloc.live_bytes == base_live);
+    mi_fx_destroy_(&f);
+}
+
+/* 32#13: normalize path before extracting base_dir so "./model.gltf" and "a/../model.obj" load externals. */
+static void test_mi_batch3_dot_relative_base_dir(void)
+{
+    static const char k_gltf[] =
+        "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+        "\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+        "\"buffers\":[{\"byteLength\":36,\"uri\":\"buf.bin\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}]}";
+    static const float k_pos[9] = {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+    static const char k_obj[] =
+        "mtllib mat.mtl\nusemtl m0\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    static const char k_mtl[] =
+        "newmtl m0\nKd 1 0 0\nnewmtl m1\nKd 0 1 0\n";
+    MiMemEntry_ entries[4];
+    MiMemFs_ mfs;
+    LnvFileSystem fs;
+    MiFx_ f;
+    LnvModelImportOptions opts = lnv_model_import_options_init();
+    LnvModelImportStats stats = lnv_model_import_stats_init();
+    LnvS3dAsset asset = {0};
+
+    entries[0].name = "model.gltf"; entries[0].data = k_gltf; entries[0].size = sizeof(k_gltf) - 1u;
+    entries[1].name = "buf.bin";    entries[1].data = k_pos;  entries[1].size = sizeof(k_pos);
+    entries[2].name = "model.obj";  entries[2].data = k_obj;  entries[2].size = sizeof(k_obj) - 1u;
+    entries[3].name = "mat.mtl";    entries[3].data = k_mtl;  entries[3].size = sizeof(k_mtl) - 1u;
+    mfs.entries = entries;
+    mfs.count = 4u;
+    fs = mi_make_mem_fs_(&mfs);
+
+    LNV_REQUIRE(mi_fx_init_(&f));
+    opts.allow_external_files = true;
+
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_fs(f.scene, &fs, "./model.gltf", &opts, &asset, NULL), LNV_OK);
+    if (asset.id != 0u) { lnv_s3d_asset_destroy(f.scene, asset); asset.id = 0u; }
+
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_fs(f.scene, &fs, "a/../model.gltf", &opts, &asset, NULL), LNV_OK);
+    if (asset.id != 0u) { lnv_s3d_asset_destroy(f.scene, asset); asset.id = 0u; }
+
+    LNV_CHECK_EQ_INT(lnv_model_import_fs(f.scene, &fs, "./model.gltf", &opts, &asset, NULL), LNV_OK);
+    if (asset.id != 0u) { lnv_s3d_asset_destroy(f.scene, asset); asset.id = 0u; }
+
+    stats = lnv_model_import_stats_init();
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_fs(f.scene, &fs, "./model.obj", &opts, &asset, &stats), LNV_OK);
+    LNV_CHECK(stats.materials_created == 2u);
+    if (asset.id != 0u) { lnv_s3d_asset_destroy(f.scene, asset); asset.id = 0u; }
+
+    stats = lnv_model_import_stats_init();
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_fs(f.scene, &fs, "a/../model.obj", &opts, &asset, &stats), LNV_OK);
+    LNV_CHECK(stats.materials_created == 2u);
+    if (asset.id != 0u) { lnv_s3d_asset_destroy(f.scene, asset); asset.id = 0u; }
+
+    mi_fx_destroy_(&f);
+}
+
+/* 32#12: double-to-float overflow (1e100) and homogeneous divide overflow must fail cleanly. */
+static void test_mi_batch3_obj_float_overflow(void)
+{
+    static const char *const k_cases[] = {
+        "v 1e100 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+        "v 1e100 0 0 1e100\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+        "v 1e38 0 0 1e-5\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 1e100 0\nf 1/1 2/1 3/1\n",
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 1e100 0\nf 1//1 2//1 3//1\n",
+    };
+    MiFx_ f;
+    LnvModelImportOptions opts = lnv_model_import_options_init();
+    LnvS3dAsset asset = {0};
+    size_t i;
+
+    LNV_REQUIRE(mi_fx_init_(&f));
+    for (i = 0u; i < sizeof(k_cases) / sizeof(k_cases[0]); ++i) {
+        LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                             f.scene, k_cases[i], strlen(k_cases[i]), NULL, NULL, &opts, &asset, NULL),
+                         LNV_ERR_INVALID_DATA);
+        LNV_CHECK(asset.id == 0u);
+    }
+    mi_fx_destroy_(&f);
+}
+
+/* 32#8: indexed usemtl lookup scales smoothly across 4096 materials and preserves first-match. */
+static void test_mi_batch3_obj_usemtl_index(void)
+{
+    const uint32_t n_mtls = 4096u;
+    const uint32_t n_uses = 20000u;
+    size_t mtl_cap = (size_t)n_mtls * 80u + 128u;
+    size_t obj_cap = (size_t)n_uses * 80u + 256u;
+    char *mtl = (char *)malloc(mtl_cap);
+    char *obj = (char *)malloc(obj_cap);
+    size_t moff = 0u, ooff = 0u;
+    uint32_t i;
+    MiMemEntry_ entries[1];
+    MiMemFs_ mfs;
+    LnvFileSystem fs;
+    MiFx_ f;
+    LnvModelImportOptions opts = lnv_model_import_options_init();
+    LnvModelImportStats stats = lnv_model_import_stats_init();
+    LnvS3dAsset asset = {0};
+    int64_t t0, t1;
+
+    LNV_REQUIRE(mtl != NULL && obj != NULL);
+    for (i = 0u; i < n_mtls; ++i) {
+        int w = snprintf(mtl + moff, mtl_cap - moff,
+                         "newmtl long_shared_material_prefix_0123456789_%04u\n", i);
+        LNV_REQUIRE(w > 0);
+        moff += (size_t)w;
+    }
+    {
+        int w = snprintf(obj + ooff, obj_cap - ooff, "mtllib many.mtl\n");
+        LNV_REQUIRE(w > 0);
+        ooff += (size_t)w;
+    }
+    for (i = 0u; i < n_uses; ++i) {
+        int w = snprintf(obj + ooff, obj_cap - ooff,
+                         "usemtl long_shared_material_prefix_0123456789_miss_%04u\n", i % 100u);
+        LNV_REQUIRE(w > 0);
+        ooff += (size_t)w;
+    }
+    {
+        int w = snprintf(obj + ooff, obj_cap - ooff,
+                         "usemtl long_shared_material_prefix_0123456789_4095\n"
+                         "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+        LNV_REQUIRE(w > 0);
+        ooff += (size_t)w;
+    }
+    entries[0].name = "many.mtl";
+    entries[0].data = mtl;
+    entries[0].size = moff;
+    mfs.entries = entries;
+    mfs.count = 1u;
+    fs = mi_make_mem_fs_(&mfs);
+
+    LNV_REQUIRE(mi_fx_init_(&f));
+    opts.allow_external_files = true;
+    t0 = lnv_time_now_ns();
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(f.scene, obj, ooff, &fs, NULL, &opts, &asset, &stats), LNV_OK);
+    t1 = lnv_time_now_ns();
+    LNV_CHECK(asset.id != 0u);
+    LNV_CHECK(stats.materials_created == n_mtls);
+    /* Linear scan over 4096 * 20000 long strings is noticeably slower; hash lookup finishes in tens of ms. */
+    LNV_CHECK((t1 - t0) < 5000000000LL);
+    if (asset.id != 0u) lnv_s3d_asset_destroy(f.scene, asset);
+    mi_fx_destroy_(&f);
+    free(obj);
+    free(mtl);
+}
+
+/* 32#14: JOINTS_0 only allows UNSIGNED_BYTE (5121) and UNSIGNED_SHORT (5123). */
+static void test_mi_batch3_gltf_joints_component_types(void)
+{
+    static const char k_u32_gltf[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"buffers\":[{\"uri\":\"j32.bin\",\"byteLength\":140}],"
+        "\"bufferViews\":["
+        "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+        "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":48},"
+        "{\"buffer\":0,\"byteOffset\":84,\"byteLength\":48},"
+        "{\"buffer\":0,\"byteOffset\":132,\"byteLength\":6}"
+        "],"
+        "\"accessors\":["
+        "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+        "{\"bufferView\":1,\"componentType\":5125,\"count\":3,\"type\":\"VEC4\"},"
+        "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},"
+        "{\"bufferView\":3,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}"
+        "],"
+        "\"skins\":[{\"joints\":[0]}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":1,\"WEIGHTS_0\":2},\"indices\":3}]}],"
+        "\"nodes\":[{\"mesh\":0,\"skin\":0}],"
+        "\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+    static const char k_u16_gltf[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"buffers\":[{\"uri\":\"j16.bin\",\"byteLength\":116}],"
+        "\"bufferViews\":["
+        "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+        "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":24},"
+        "{\"buffer\":0,\"byteOffset\":60,\"byteLength\":48},"
+        "{\"buffer\":0,\"byteOffset\":108,\"byteLength\":6}"
+        "],"
+        "\"accessors\":["
+        "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+        "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"VEC4\"},"
+        "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},"
+        "{\"bufferView\":3,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}"
+        "],"
+        "\"skins\":[{\"joints\":[0]}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":1,\"WEIGHTS_0\":2},\"indices\":3}]}],"
+        "\"nodes\":[{\"mesh\":0,\"skin\":0}],"
+        "\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+    uint8_t bin32_wrap[140], bin32_zero[140], bin16[116];
+    const float pos[9] = {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+    const float wt[12] = {1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f};
+    const uint16_t idx[3] = {0u, 1u, 2u};
+    const uint32_t j_wrap = 65536u;
+    MiMemEntry_ e_wrap[1], e_zero[1], e_u16[1];
+    MiMemFs_ mfs_wrap, mfs_zero, mfs_u16;
+    LnvFileSystem fs_wrap, fs_zero, fs_u16;
+    MiFx_ f;
+    LnvModelImportOptions opts = lnv_model_import_options_init();
+    LnvS3dAsset asset = {0};
+
+    memset(bin32_wrap, 0, sizeof(bin32_wrap));
+    memcpy(bin32_wrap, pos, sizeof(pos));
+    memcpy(bin32_wrap + 36, &j_wrap, sizeof(j_wrap));
+    memcpy(bin32_wrap + 84, wt, sizeof(wt));
+    memcpy(bin32_wrap + 132, idx, sizeof(idx));
+
+    memset(bin32_zero, 0, sizeof(bin32_zero));
+    memcpy(bin32_zero, pos, sizeof(pos));
+    memcpy(bin32_zero + 84, wt, sizeof(wt));
+    memcpy(bin32_zero + 132, idx, sizeof(idx));
+
+    memset(bin16, 0, sizeof(bin16));
+    memcpy(bin16, pos, sizeof(pos));
+    memcpy(bin16 + 60, wt, sizeof(wt));
+    memcpy(bin16 + 108, idx, sizeof(idx));
+
+    e_wrap[0].name = "j32.bin"; e_wrap[0].data = bin32_wrap; e_wrap[0].size = sizeof(bin32_wrap);
+    e_zero[0].name = "j32.bin"; e_zero[0].data = bin32_zero; e_zero[0].size = sizeof(bin32_zero);
+    e_u16[0].name  = "j16.bin"; e_u16[0].data  = bin16;      e_u16[0].size  = sizeof(bin16);
+    mfs_wrap.entries = e_wrap; mfs_wrap.count = 1u; fs_wrap = mi_make_mem_fs_(&mfs_wrap);
+    mfs_zero.entries = e_zero; mfs_zero.count = 1u; fs_zero = mi_make_mem_fs_(&mfs_zero);
+    mfs_u16.entries  = e_u16;  mfs_u16.count  = 1u; fs_u16  = mi_make_mem_fs_(&mfs_u16);
+
+    LNV_REQUIRE(mi_fx_init_(&f));
+    opts.allow_external_files = true;
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_u32_gltf, sizeof(k_u32_gltf) - 1u, &fs_wrap, NULL, &opts, &asset, NULL),
+                     LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_u32_gltf, sizeof(k_u32_gltf) - 1u, &fs_zero, NULL, &opts, &asset, NULL),
+                     LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_u16_gltf, sizeof(k_u16_gltf) - 1u, &fs_u16, NULL, &opts, &asset, NULL),
+                     LNV_OK);
+    if (asset.id != 0u) lnv_s3d_asset_destroy(f.scene, asset);
+    mi_fx_destroy_(&f);
+}
+
+typedef struct MiThreadCheckArgs_ {
+    LnvScene3D *scene;
+    const LnvFileSystem *fs;
+    LnvResult r[5];
+} MiThreadCheckArgs_;
+
+static void mi_thread_check_fn_(void *user)
+{
+    MiThreadCheckArgs_ *a = (MiThreadCheckArgs_ *)user;
+    LnvS3dAsset asset = {0};
+    a->r[0] = lnv_model_import_gltf_memory(a->scene, "{", 1u, NULL, NULL, NULL, &asset, NULL);
+    a->r[1] = lnv_model_import_gltf_fs(a->scene, a->fs, "missing.gltf", NULL, &asset, NULL);
+    a->r[2] = lnv_model_import_obj_memory(a->scene, "x", 1u, NULL, NULL, NULL, &asset, NULL);
+    a->r[3] = lnv_model_import_obj_fs(a->scene, a->fs, "missing.obj", NULL, &asset, NULL);
+    a->r[4] = lnv_model_import_fs(a->scene, a->fs, "missing.gltf", NULL, &asset, NULL);
+}
+
+/* 32#11: all five public entry points enforce owner thread check. */
+static void test_mi_batch3_wrong_thread_checks(void)
+{
+    MiMemFs_ empty_mfs = {NULL, 0u};
+    LnvFileSystem fs = mi_make_mem_fs_(&empty_mfs);
+    MiThreadCheckArgs_ args;
+    MiFx_ f;
+    LnvThread *th = NULL;
+    int i;
+
+    LNV_REQUIRE(mi_fx_init_(&f));
+    memset(&args, 0, sizeof(args));
+    args.scene = f.scene;
+    args.fs = &fs;
+    LNV_REQUIRE(lnv_thread_create(NULL, mi_thread_check_fn_, &args, "mi_wrong_thread", &th) == LNV_OK);
+    lnv_thread_join(th);
+    for (i = 0; i < 5; ++i) {
+        LNV_CHECK_EQ_INT(args.r[i], LNV_ERR_WRONG_THREAD);
+    }
+    mi_fx_destroy_(&f);
+}
+
+typedef struct MiKdErrFsState_ {
+    const char *mtl;
+    size_t mtl_len;
+    LnvResult tex_open_res;
+    LnvResult tex_read_res;
+    uint64_t tex_reported_size;
+} MiKdErrFsState_;
+
+typedef struct MiKdErrFile_ {
+    bool is_mtl;
+    size_t cursor;
+} MiKdErrFile_;
+
+static LnvResult mi_kef_open_(void *user, const char *path, LnvFile **out_f)
+{
+    MiKdErrFsState_ *st = (MiKdErrFsState_ *)user;
+    MiKdErrFile_ *mf;
+    bool is_mtl = (strcmp(path, "kd.mtl") == 0);
+    if (!is_mtl && st->tex_open_res != LNV_OK) return st->tex_open_res;
+    mf = (MiKdErrFile_ *)calloc(1u, sizeof(MiKdErrFile_));
+    if (!mf) return LNV_ERR_OUT_OF_MEMORY;
+    mf->is_mtl = is_mtl;
+    *out_f = (LnvFile *)mf;
+    return LNV_OK;
+}
+
+static void mi_kef_close_(void *user, LnvFile *file)
+{
+    (void)user;
+    free(file);
+}
+
+static LnvResult mi_kef_size_(void *user, LnvFile *file, uint64_t *out_sz)
+{
+    MiKdErrFsState_ *st = (MiKdErrFsState_ *)user;
+    MiKdErrFile_ *mf = (MiKdErrFile_ *)file;
+    *out_sz = mf->is_mtl ? (uint64_t)st->mtl_len : st->tex_reported_size;
+    return LNV_OK;
+}
+
+static LnvResult mi_kef_read_(void *user, LnvFile *file, void *buf, size_t cap, size_t *out_n)
+{
+    MiKdErrFsState_ *st = (MiKdErrFsState_ *)user;
+    MiKdErrFile_ *mf = (MiKdErrFile_ *)file;
+    size_t rem, n;
+    if (!mf->is_mtl) {
+        if (st->tex_read_res != LNV_OK) return st->tex_read_res;
+        *out_n = 0u;
+        return LNV_OK;
+    }
+    if (mf->cursor >= st->mtl_len) { *out_n = 0u; return LNV_OK; }
+    rem = st->mtl_len - mf->cursor;
+    n = cap < rem ? cap : rem;
+    memcpy(buf, st->mtl + mf->cursor, n);
+    mf->cursor += n;
+    *out_n = n;
+    return LNV_OK;
+}
+
+/* 32#15 & KI-285: texture upload/read errors, map_Bump wiring, line continuation & comments, tangents. */
+static void test_mi_batch3_obj_textures_syntax_and_tangents(void)
+{
+    static const char k_obj_cont[] =
+        "# comment \\\n"
+        "mtllib cont.mtl # trailing comment\n"
+        "usemtl m0 # use red\n"
+        "v 0 0 \\\n"
+        "0 # origin\n"
+        "v 1 0 0\n"
+        "v 0 1 0\n"
+        "vt 0 0 # uv0\n"
+        "vt 1 0\n"
+        "vt 0 1\n"
+        "f 1/1 2/2\\\n"
+        "3/3 # tri\n";
+    static const char k_mtl_cont[] =
+        "newmtl m0 # mat\n"
+        "Kd 1.0 \\\n"
+        "0.2 0.1 # rgb\n"
+        "map_Bump -bm 0.5 norm.png # bump\n";
+    static const char k_obj_two_tex[] =
+        "mtllib two.mtl\n"
+        "usemtl a\n"
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    static const char k_mtl_two_tex[] =
+        "newmtl a\nmap_Kd tex.png\nnewmtl b\nmap_Kd tex.png\n";
+    static const char k_obj_kd[] =
+        "mtllib kd.mtl\nusemtl a\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    static const char k_mtl_kd[] =
+        "newmtl a\nmap_Kd tex.png\n";
+    static const char k_mtl_bad_png[] =
+        "newmtl a\nmap_Kd bad.png\n";
+    static const char k_obj_bad_png[] =
+        "mtllib bad.mtl\nusemtl a\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    static const char k_gltf_norm_tan[] =
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"mesh\":0}],"
+        "\"images\":[{\"uri\":\"data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==\"}],"
+        "\"textures\":[{\"source\":0}],"
+        "\"materials\":[{\"normalTexture\":{\"index\":0}}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"TEXCOORD_0\":1},\"material\":0}]}],"
+        "\"accessors\":["
+        "{\"componentType\":5126,\"count\":1500,\"type\":\"VEC3\"},"
+        "{\"componentType\":5126,\"count\":1500,\"type\":\"VEC2\"}"
+        "]}";
+    static const uint8_t k_bad_png[8] = {0x89u, 'P', 'N', 'G', 0x00u, 0x00u, 0x00u, 0x00u};
+    MiMemEntry_ entries[6];
+    MiMemFs_ mfs;
+    LnvFileSystem fs;
+    MiKdErrFsState_ err_fst;
+    LnvFileSystem err_fs = lnv_file_system_init();
+    MiFx_ f;
+    LnvModelImportOptions opts = lnv_model_import_options_init();
+    LnvModelImportStats stats = lnv_model_import_stats_init();
+    LnvS3dAsset asset = {0};
+    uint64_t base_live;
+
+    entries[0].name = "cont.mtl"; entries[0].data = k_mtl_cont;      entries[0].size = sizeof(k_mtl_cont) - 1u;
+    entries[1].name = "norm.png"; entries[1].data = k_mi_test_png_1x1_; entries[1].size = sizeof(k_mi_test_png_1x1_);
+    entries[2].name = "two.mtl";  entries[2].data = k_mtl_two_tex;   entries[2].size = sizeof(k_mtl_two_tex) - 1u;
+    entries[3].name = "tex.png";  entries[3].data = k_mi_test_png_1x1_; entries[3].size = sizeof(k_mi_test_png_1x1_);
+    entries[4].name = "bad.mtl";  entries[4].data = k_mtl_bad_png;   entries[4].size = sizeof(k_mtl_bad_png) - 1u;
+    entries[5].name = "bad.png";  entries[5].data = k_bad_png;       entries[5].size = sizeof(k_bad_png);
+    mfs.entries = entries;
+    mfs.count = 6u;
+    fs = mi_make_mem_fs_(&mfs);
+
+    LNV_REQUIRE(mi_fx_init_(&f));
+    opts.allow_external_files = true;
+    opts.decode_textures = true;
+
+    /* Line continuation, EOL comments, and map_Bump texture upload. */
+    stats = lnv_model_import_stats_init();
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj_cont, sizeof(k_obj_cont) - 1u, &fs, NULL, &opts, &asset, &stats),
+                     LNV_OK);
+    LNV_CHECK(stats.vertices_total == 3u && stats.triangles_total == 1u);
+    LNV_CHECK(stats.textures_created == 1u);
+    if (asset.id != 0u) { lnv_s3d_asset_destroy(f.scene, asset); asset.id = 0u; }
+
+    /* Warm handles before leak-checked failure tests. */
+    base_live = f.alloc.live_bytes;
+
+    /* max_textures exceeded on second map_Kd must fail instead of being swallowed. */
+    opts.max_textures = 1u;
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj_two_tex, sizeof(k_obj_two_tex) - 1u, &fs, NULL, &opts, &asset, NULL),
+                     LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(asset.id == 0u);
+    opts.max_textures = 0u;
+
+    /* Corrupt PNG decode error must propagate instead of being swallowed. */
+    LNV_CHECK(lnv_model_import_obj_memory(
+                  f.scene, k_obj_bad_png, sizeof(k_obj_bad_png) - 1u, &fs, NULL, &opts, &asset, NULL) != LNV_OK);
+    LNV_CHECK(asset.id == 0u);
+
+    /* KI-285: non-NOT_FOUND map_Kd sandbox read errors must propagate; NOT_FOUND continues cleanly. */
+    err_fs.user = &err_fst;
+    err_fs.open_read = mi_kef_open_;
+    err_fs.close = mi_kef_close_;
+    err_fs.read = mi_kef_read_;
+    err_fs.file_size = mi_kef_size_;
+    opts.max_file_bytes = 64u;
+
+    memset(&err_fst, 0, sizeof(err_fst));
+    err_fst.mtl = k_mtl_kd;
+    err_fst.mtl_len = sizeof(k_mtl_kd) - 1u;
+    err_fst.tex_open_res = LNV_ERR_NOT_FOUND;
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj_kd, sizeof(k_obj_kd) - 1u, &err_fs, NULL, &opts, &asset, NULL),
+                     LNV_OK);
+    if (asset.id != 0u) { lnv_s3d_asset_destroy(f.scene, asset); asset.id = 0u; }
+
+    base_live = f.alloc.live_bytes;
+    memset(&err_fst, 0, sizeof(err_fst));
+    err_fst.mtl = k_mtl_kd;
+    err_fst.mtl_len = sizeof(k_mtl_kd) - 1u;
+    err_fst.tex_reported_size = 100u; /* > max_file_bytes specifically on map_Kd tex.png */
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj_kd, sizeof(k_obj_kd) - 1u, &err_fs, NULL, &opts, &asset, NULL),
+                     LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(asset.id == 0u);
+
+    memset(&err_fst, 0, sizeof(err_fst));
+    err_fst.mtl = k_mtl_kd;
+    err_fst.mtl_len = sizeof(k_mtl_kd) - 1u;
+    err_fst.tex_reported_size = 16u;
+    err_fst.tex_read_res = LNV_ERR_IO;
+    LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                         f.scene, k_obj_kd, sizeof(k_obj_kd) - 1u, &err_fs, NULL, &opts, &asset, NULL),
+                     LNV_ERR_IO);
+    LNV_CHECK(asset.id == 0u);
+    LNV_CHECK(f.alloc.live_bytes == base_live);
+
+    /* generate_missing_tangents=true allocates tangents (+scratch) for normal-mapped glTF missing TANGENT:
+     * with 1500 verts, base mesh arrays ~ 78 KiB; with tan (24 KiB) + tan1/tan2 scratch (36 KiB) ~ 138 KiB. */
+    opts = lnv_model_import_options_init();
+    opts.max_memory_budget_bytes = 110000u;
+    opts.generate_missing_tangents = false;
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_gltf_norm_tan, sizeof(k_gltf_norm_tan) - 1u, NULL, NULL, &opts, &asset, NULL),
+                     LNV_OK);
+    if (asset.id != 0u) { lnv_s3d_asset_destroy(f.scene, asset); asset.id = 0u; }
+    opts.generate_missing_tangents = true;
+    LNV_CHECK_EQ_INT(lnv_model_import_gltf_memory(
+                         f.scene, k_gltf_norm_tan, sizeof(k_gltf_norm_tan) - 1u, NULL, NULL, &opts, &asset, NULL),
+                     LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(asset.id == 0u);
+
+    mi_fx_destroy_(&f);
+}
+
+extern LnvResult lnv_mi_compute_tangents_(const LnvVec3 *pos, const LnvVec3 *nrm, const LnvVec2 *uv0,
+                                          uint32_t vcount, uint32_t v_base,
+                                          const uint32_t *idx, uint32_t icount,
+                                          LnvVec4 *out_tangents, const LnvAllocator *alloc);
+
+static void test_mi_batch3_tangent_math_and_dup_mtl(void)
+{
+    const LnvAllocator *a = lnv_default_allocator();
+    const LnvVec3 pos[4] = {
+        {0.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, {1.f, 1.f, 0.f}, {0.f, 1.f, 0.f}
+    };
+    const LnvVec3 nrm[4] = {
+        {0.f, 0.f, 1.f}, {0.f, 0.f, 1.f}, {0.f, 0.f, 1.f}, {0.f, 0.f, 1.f}
+    };
+    const LnvVec2 uv_std[4] = {{0.f, 0.f}, {1.f, 0.f}, {1.f, 1.f}, {0.f, 1.f}};
+    const LnvVec2 uv_mir[4] = {{1.f, 0.f}, {0.f, 0.f}, {0.f, 1.f}, {1.f, 1.f}};
+    const LnvVec2 uv_deg[4] = {{0.f, 0.f}, {0.f, 0.f}, {0.f, 0.f}, {0.f, 0.f}};
+    const uint32_t idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+    LnvVec4 tan[4];
+    uint32_t i;
+
+    /* Standard UV: T = (+1, 0, 0), B = (0, +1, 0) => w = +1. */
+    LNV_CHECK_EQ_INT(lnv_mi_compute_tangents_(pos, nrm, uv_std, 4u, 0u, idx, 6u, tan, a), LNV_OK);
+    for (i = 0u; i < 4u; ++i) {
+        LNV_CHECK(fabsf(tan[i].x - 1.0f) < 1e-4f);
+        LNV_CHECK(fabsf(tan[i].y) < 1e-4f);
+        LNV_CHECK(fabsf(tan[i].z) < 1e-4f);
+        LNV_CHECK(tan[i].w == 1.0f);
+    }
+
+    /* Mirrored U: T = (-1, 0, 0), B = (0, +1, 0) => w = -1. */
+    LNV_CHECK_EQ_INT(lnv_mi_compute_tangents_(pos, nrm, uv_mir, 4u, 0u, idx, 6u, tan, a), LNV_OK);
+    for (i = 0u; i < 4u; ++i) {
+        LNV_CHECK(fabsf(tan[i].x + 1.0f) < 1e-4f);
+        LNV_CHECK(fabsf(tan[i].y) < 1e-4f);
+        LNV_CHECK(fabsf(tan[i].z) < 1e-4f);
+        LNV_CHECK(tan[i].w == -1.0f);
+    }
+
+    /* Degenerate UV: finite unit tangent orthogonal to normal, |w| == 1. */
+    LNV_CHECK_EQ_INT(lnv_mi_compute_tangents_(pos, nrm, uv_deg, 4u, 0u, idx, 6u, tan, a), LNV_OK);
+    for (i = 0u; i < 4u; ++i) {
+        float len = sqrtf(tan[i].x * tan[i].x + tan[i].y * tan[i].y + tan[i].z * tan[i].z);
+        float ndott = tan[i].x * nrm[i].x + tan[i].y * nrm[i].y + tan[i].z * nrm[i].z;
+        LNV_CHECK(isfinite(len) && fabsf(len - 1.0f) < 1e-4f);
+        LNV_CHECK(fabsf(ndott) < 1e-4f);
+        LNV_CHECK(tan[i].w == 1.0f || tan[i].w == -1.0f);
+    }
+
+    /* Non-zero v_base slice (multi-primitive glTF case). */
+    {
+        const uint32_t idx_off[6] = {10u, 11u, 12u, 10u, 12u, 13u};
+        LNV_CHECK_EQ_INT(lnv_mi_compute_tangents_(pos, nrm, uv_std, 4u, 10u, idx_off, 6u, tan, a), LNV_OK);
+        LNV_CHECK(fabsf(tan[0].x - 1.0f) < 1e-4f && tan[0].w == 1.0f);
+    }
+
+    /* Duplicate newmtl name must preserve first-match (with tex.png on first entry, not second). */
+    {
+        static const char k_obj_dup[] =
+            "mtllib dup.mtl\nusemtl dup\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+        static const char k_mtl_dup[] =
+            "newmtl dup\nKd 1 0 0\nmap_Kd tex.png\nnewmtl dup\nKd 0 1 0\n";
+        MiMemEntry_ entries[2];
+        MiMemFs_ mfs;
+        LnvFileSystem fs;
+        MiFx_ f;
+        LnvModelImportOptions opts = lnv_model_import_options_init();
+        LnvModelImportStats stats = lnv_model_import_stats_init();
+        LnvS3dAsset asset = {0};
+
+        entries[0].name = "dup.mtl"; entries[0].data = k_mtl_dup; entries[0].size = sizeof(k_mtl_dup) - 1u;
+        entries[1].name = "tex.png"; entries[1].data = k_mi_test_png_1x1_; entries[1].size = sizeof(k_mi_test_png_1x1_);
+        mfs.entries = entries; mfs.count = 2u; fs = mi_make_mem_fs_(&mfs);
+
+        LNV_REQUIRE(mi_fx_init_(&f));
+        opts.allow_external_files = true;
+        opts.decode_textures = true;
+        LNV_CHECK_EQ_INT(lnv_model_import_obj_memory(
+                             f.scene, k_obj_dup, sizeof(k_obj_dup) - 1u, &fs, NULL, &opts, &asset, &stats),
+                         LNV_OK);
+        LNV_CHECK(stats.materials_created == 2u);
+        LNV_CHECK(stats.textures_created == 1u);
+        if (asset.id != 0u) lnv_s3d_asset_destroy(f.scene, asset);
+        mi_fx_destroy_(&f);
+    }
+}
+
 LNV_TEST_SUITE(model_import) = {
     {"ext.model_import.gltf_asset_lifecycle", test_mi_gltf_asset_lifecycle},
     {"ext.model_import.gltf_padded_data_uri_images", test_mi_gltf_padded_data_uri_images},
@@ -1057,5 +1752,13 @@ LNV_TEST_SUITE(model_import) = {
     {"ext.model_import.batch3_anim_limits_and_short_ibm", test_mi_batch3_anim_limits_and_short_ibm},
     {"ext.model_import.batch3_fs_short_read_and_shrink_oom", test_mi_batch3_fs_short_read_and_shrink_oom},
     {"ext.model_import.batch3_obj_mtllib_errors", test_mi_batch3_obj_mtllib_errors},
+    {"ext.model_import.batch3_budget_and_limits", test_mi_batch3_budget_and_limits},
+    {"ext.model_import.batch3_dot_relative_base_dir", test_mi_batch3_dot_relative_base_dir},
+    {"ext.model_import.batch3_obj_float_overflow", test_mi_batch3_obj_float_overflow},
+    {"ext.model_import.batch3_obj_usemtl_index", test_mi_batch3_obj_usemtl_index},
+    {"ext.model_import.batch3_gltf_joints_component_types", test_mi_batch3_gltf_joints_component_types},
+    {"ext.model_import.batch3_wrong_thread_checks", test_mi_batch3_wrong_thread_checks},
+    {"ext.model_import.batch3_obj_textures_syntax_and_tangents", test_mi_batch3_obj_textures_syntax_and_tangents},
+    {"ext.model_import.batch3_tangent_math_and_dup_mtl", test_mi_batch3_tangent_math_and_dup_mtl},
 };
 LNV_TEST_SUITE_COUNT(model_import);
