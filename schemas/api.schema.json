@@ -1227,6 +1227,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvAppPrefsFlags",
+          "header": "lunivect/app.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvAppDesc",
           "header": "lunivect/app.h",
           "stability": "stable"
@@ -1263,6 +1268,12 @@
           "name": "LNV_FRAME_CONTINUOUS",
           "header": "lunivect/app.h",
           "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_PREFS_FOLLOW_SYSTEM_RTL",
+          "header": "lunivect/app.h",
+          "value": "0x8u",
           "stability": "stable"
         },
         {
@@ -4120,6 +4131,12 @@
           "name": "LNV_EVENT_THEME_CHANGED",
           "header": "lunivect/core/event.h",
           "value": "0x102u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_LOCALE_CHANGED",
+          "header": "lunivect/core/event.h",
+          "value": "0x104u",
           "stability": "stable"
         },
         {
@@ -10878,6 +10895,24 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_platform_preferred_locales",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_preferred_locales(LnvPlatform *platform, LnvStrBuf *out_nul_separated, uint32_t *out_count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_default_text_direction",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvLocaleTextDirection lnv_platform_default_text_direction(LnvPlatform *platform);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_locale_text_direction",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvLocaleTextDirection lnv_locale_text_direction(const char *bcp47);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_open_url",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_open_url(LnvPlatform *platform, const char *url);",
@@ -10938,6 +10973,26 @@
         },
         {
           "name": "LnvPlatformBackend",
+          "header": "lunivect/platform.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvSystemTheme",
+          "header": "lunivect/platform.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvLocaleTextDirection",
+          "header": "lunivect/platform.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvSystemPrefsFlags",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSystemPrefs",
           "header": "lunivect/platform.h",
           "stability": "stable"
         },
@@ -11027,11 +11082,6 @@
           "stability": "experimental"
         },
         {
-          "name": "LnvSystemTheme",
-          "header": "lunivect/platform.h",
-          "stability": "stable"
-        },
-        {
           "name": "LnvRawInputDeviceMask",
           "header": "lunivect/platform.h",
           "stability": "experimental"
@@ -11114,6 +11164,78 @@
           "name": "LNV_PLATFORM_BACKEND_HOST",
           "header": "lunivect/platform.h",
           "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_THEME_UNKNOWN",
+          "header": "lunivect/platform.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_THEME_LIGHT",
+          "header": "lunivect/platform.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_THEME_DARK",
+          "header": "lunivect/platform.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_LOCALE_MAX_TAGS",
+          "header": "lunivect/platform.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_LOCALE_MAX_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "4096u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_LOCALE_TAG_MAX_LEN",
+          "header": "lunivect/platform.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_LOCALE_DIRECTION_AUTO",
+          "header": "lunivect/platform.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_LOCALE_DIRECTION_LTR",
+          "header": "lunivect/platform.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_LOCALE_DIRECTION_RTL",
+          "header": "lunivect/platform.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SYS_PREF_HIGH_CONTRAST_KNOWN",
+          "header": "lunivect/platform.h",
+          "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SYS_PREF_REDUCED_MOTION_KNOWN",
+          "header": "lunivect/platform.h",
+          "value": "0x2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SYS_PREF_ACCENT_COLOR_KNOWN",
+          "header": "lunivect/platform.h",
+          "value": "0x4u",
           "stability": "stable"
         },
         {
@@ -11220,24 +11342,6 @@
         },
         {
           "name": "LNV_FILE_DIALOG_FOLDER",
-          "header": "lunivect/platform.h",
-          "value": "2u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_THEME_UNKNOWN",
-          "header": "lunivect/platform.h",
-          "value": "0u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_THEME_LIGHT",
-          "header": "lunivect/platform.h",
-          "value": "1u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_THEME_DARK",
           "header": "lunivect/platform.h",
           "value": "2u",
           "stability": "stable"

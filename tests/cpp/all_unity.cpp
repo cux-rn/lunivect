@@ -36,6 +36,7 @@
 #  include "../../src/ext/model_import/mi_obj.c"
 #endif
 #include "../../src/platform/platform.c"
+#include "../../src/platform/locale.c"
 #include "../../src/platform/clipboard_bmp.c"
 #include "../../src/platform/backend_host.c"
 #if defined(_WIN32)

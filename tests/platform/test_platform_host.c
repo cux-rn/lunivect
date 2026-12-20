@@ -3694,6 +3694,257 @@ static void test_host_set_title_failure_keeps_cached(void)
     lnv_context_destroy(f.ctx);
 }
 
+/* ---- T5-PLAT-01 Part 4a: Locale & BCP-47 text direction (RFC-0026 §6.1) --------------------- */
+
+typedef struct MockLocaleState_ {
+    LnvPlatform *p;
+    const char *bytes;
+    size_t len;
+    uint32_t count;
+    LnvResult rc;
+    bool shrink;
+    bool reenter_destroy;
+    bool reenter_query;
+    LnvResult reenter_rc;
+} MockLocaleState_;
+
+static LnvResult mock_get_preferred_locales_(void *user, LnvStrBuf *out, uint32_t *out_count)
+{
+    MockLocaleState_ *st = (MockLocaleState_ *)user;
+    if (st->reenter_destroy && st->p != NULL) {
+        lnv_platform_destroy(st->p);
+    }
+    if (st->reenter_query && st->p != NULL) {
+        LnvStrBuf tmp;
+        uint32_t c = 0u;
+        lnv_strbuf_init(&tmp, NULL);
+        st->reenter_rc = lnv_platform_preferred_locales(st->p, &tmp, &c);
+        lnv_strbuf_destroy(&tmp);
+    }
+    if (st->shrink) {
+        out->len = 0u;
+        return LNV_OK;
+    }
+    if (st->len > 0u && st->bytes != NULL) {
+        if (lnv_strbuf_append(out, lnv_str_make(st->bytes, st->len)) != LNV_OK) {
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+    }
+    if (out_count != NULL) *out_count = st->count;
+    return st->rc;
+}
+
+static void test_host_locale_direction_and_preferred_locales(void)
+{
+    static const char *const k_rtl_scripts[37] = {
+        "Adlm", "Arab", "Aran", "Armi", "Avst", "Chrs", "Cprt", "Elym", "Gara", "Hatr",
+        "Hebr", "Hung", "Khar", "Lydi", "Mand", "Mani", "Mend", "Merc", "Mero", "Narb",
+        "Nbat", "Nkoo", "Orkh", "Ougr", "Palm", "Phli", "Phlp", "Phnx", "Prti", "Rohg",
+        "Samr", "Sarb", "Sogd", "Sogo", "Syrc", "Thaa", "Yezi",
+    };
+    static const char *const k_rtl_langs[16] = {
+        "ar", "arc", "ckb", "dv", "fa", "he", "iw", "ji",
+        "ks", "nqo", "ps", "sd", "syr", "ug", "ur", "yi",
+    };
+    size_t i;
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs = lnv_platform_host_services_init();
+    LnvPlatform *p = NULL;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    MockLocaleState_ st;
+    LnvStrBuf sb;
+    uint32_t cnt = 99u;
+    char non_nul[LNV_LOCALE_TAG_MAX_LEN];
+
+    /* 1. All 37 RTL scripts override LTR primary regardless of case or '-' / '_' separator. */
+    for (i = 0u; i < 37u; ++i) {
+        char tag[32];
+        char tag_low[32];
+        char tag_up[32];
+        size_t j;
+        snprintf(tag, sizeof(tag), "en-%s-US", k_rtl_scripts[i]);
+        for (j = 0u; tag[j] != '\0'; ++j) {
+            unsigned char c = (unsigned char)tag[j];
+            tag_low[j] = (char)((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c);
+            tag_up[j] = (char)((c >= 'a' && c <= 'z') ? (c - 'a' + 'A') : c);
+            if (tag_low[j] == '-') tag_low[j] = '_';
+        }
+        tag_low[j] = '\0';
+        tag_up[j] = '\0';
+        LNV_CHECK_EQ_U64(lnv_locale_text_direction(tag), LNV_LOCALE_DIRECTION_RTL);
+        LNV_CHECK_EQ_U64(lnv_locale_text_direction(tag_low), LNV_LOCALE_DIRECTION_RTL);
+        LNV_CHECK_EQ_U64(lnv_locale_text_direction(tag_up), LNV_LOCALE_DIRECTION_RTL);
+    }
+
+    /* 2. All 16 RTL languages default to RTL when no script subtag is given. */
+    for (i = 0u; i < 16u; ++i) {
+        char with_reg[32];
+        LNV_CHECK_EQ_U64(lnv_locale_text_direction(k_rtl_langs[i]), LNV_LOCALE_DIRECTION_RTL);
+        snprintf(with_reg, sizeof(with_reg), "%s_EG", k_rtl_langs[i]);
+        LNV_CHECK_EQ_U64(lnv_locale_text_direction(with_reg), LNV_LOCALE_DIRECTION_RTL);
+    }
+
+    /* 3. Script strict precedence, extlang, region, variant, and singleton extensions. */
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar-Latn"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar_Latn_EG"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("fa-Latn"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ug-Latn"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("sd-Deva"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("pa-Guru"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("pa-Arab"), LNV_LOCALE_DIRECTION_RTL);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("he-Cyrl"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ku"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ku-Arab"), LNV_LOCALE_DIRECTION_RTL);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar-aeb-Latn"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar-aeb-EG"), LNV_LOCALE_DIRECTION_RTL);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar-419"), LNV_LOCALE_DIRECTION_RTL);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar-1234"), LNV_LOCALE_DIRECTION_RTL);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar-EG-1234"), LNV_LOCALE_DIRECTION_RTL);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar-x-latn"), LNV_LOCALE_DIRECTION_RTL);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar-u-nu-latn"), LNV_LOCALE_DIRECTION_RTL);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("en-u-ca-hebrew"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("en-US-x-arab"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("zh-Hans-CN"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("en-US"), LNV_LOCALE_DIRECTION_LTR);
+
+    /* 4. Malformed and oversized tags return LTR without reading out of bounds. */
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction(NULL), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction(""), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("-ar"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar-"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar--Latn"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar-Latn-Cyrl"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("en-US-Arab"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar-x"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar-x-"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("12-Arab"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar-ab1"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar.UTF-8"), LNV_LOCALE_DIRECTION_LTR);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction("ar-$$$"), LNV_LOCALE_DIRECTION_LTR);
+    memset(non_nul, 'a', sizeof(non_nul));
+    non_nul[2] = '-';
+    non_nul[3] = 'A';
+    non_nul[4] = 'r';
+    non_nul[5] = 'a';
+    non_nul[6] = 'b';
+    non_nul[7] = '-';
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction(non_nul), LNV_LOCALE_DIRECTION_LTR);
+
+    /* 5. NULL and 1.0-sized host services report unsupported & LTR cleanly. */
+    LNV_CHECK_EQ_U64(lnv_platform_default_text_direction(NULL), LNV_LOCALE_DIRECTION_LTR);
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    hs.size = LNV_PLATFORM_HOST_SERVICES_SIZE_1_0;
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(!cx.system_locale);
+    lnv_strbuf_init(&sb, &tr.iface);
+    LNV_CHECK_OK(lnv_strbuf_append(&sb, lnv_str_make("seed\0", 5u)));
+    LNV_CHECK_EQ_INT(lnv_platform_preferred_locales(p, &sb, &cnt), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_U64(cnt, 0u);
+    LNV_CHECK_EQ_U64(sb.len, 5u);
+    LNV_CHECK_EQ_U64(lnv_platform_default_text_direction(p), LNV_LOCALE_DIRECTION_LTR);
+    lnv_strbuf_destroy(&sb);
+    lnv_platform_destroy(p);
+
+    /* 6. Host callback: happy path, error rollback, limit enforcement, re-entrancy guards. */
+    memset(&st, 0, sizeof(st));
+    hs = lnv_platform_host_services_init();
+    hs.user = &st;
+    hs.get_preferred_locales = mock_get_preferred_locales_;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    st.p = p;
+    cx = lnv_platform_caps_ex_default();
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(cx.system_locale);
+
+    lnv_strbuf_init(&sb, &tr.iface);
+    LNV_CHECK_OK(lnv_strbuf_append(&sb, lnv_str_make("pre\0", 4u)));
+    st.bytes = "ar-EG\0en-US\0";
+    st.len = 12u;
+    st.count = 2u;
+    st.rc = LNV_OK;
+    LNV_CHECK_OK(lnv_platform_preferred_locales(p, &sb, &cnt));
+    LNV_CHECK_EQ_U64(cnt, 2u);
+    LNV_CHECK_EQ_U64(sb.len, 16u);
+    LNV_CHECK(memcmp(sb.data, "pre\0ar-EG\0en-US\0", 16u) == 0);
+    LNV_CHECK_EQ_U64(lnv_platform_default_text_direction(p), LNV_LOCALE_DIRECTION_RTL);
+
+    /* Error rollback preserves pre-existing bytes. */
+    st.bytes = "he-IL\0";
+    st.len = 6u;
+    st.rc = LNV_ERR_IO;
+    LNV_CHECK_EQ_INT(lnv_platform_preferred_locales(p, &sb, &cnt), LNV_ERR_IO);
+    LNV_CHECK_EQ_U64(cnt, 0u);
+    LNV_CHECK_EQ_U64(sb.len, 16u);
+
+    /* Missing NUL terminator, empty tag, and > 64 tags roll back. */
+    st.rc = LNV_OK;
+    st.bytes = "en-US";
+    st.len = 5u;
+    LNV_CHECK_EQ_INT(lnv_platform_preferred_locales(p, &sb, &cnt), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_U64(sb.len, 16u);
+    st.bytes = "en\0\0";
+    st.len = 4u;
+    LNV_CHECK_EQ_INT(lnv_platform_preferred_locales(p, &sb, &cnt), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_U64(sb.len, 16u);
+    st.shrink = true;
+    LNV_CHECK_EQ_INT(lnv_platform_preferred_locales(p, &sb, &cnt), LNV_ERR_IO);
+    LNV_CHECK_EQ_U64(sb.len, 16u);
+    st.shrink = false;
+    {
+        char many[65 * 3];
+        for (i = 0u; i < 65u; ++i) {
+            many[i * 3u] = 'e';
+            many[i * 3u + 1u] = 'n';
+            many[i * 3u + 2u] = '\0';
+        }
+        st.bytes = many;
+        st.len = sizeof(many);
+        LNV_CHECK_EQ_INT(lnv_platform_preferred_locales(p, &sb, &cnt), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_U64(sb.len, 16u);
+    }
+    /* > 4096 bytes rolls back. */
+    {
+        char big[LNV_LOCALE_MAX_BYTES + 1u];
+        memset(big, 'e', sizeof(big));
+        big[LNV_LOCALE_MAX_BYTES] = '\0';
+        st.bytes = big;
+        st.len = sizeof(big);
+        LNV_CHECK_EQ_INT(lnv_platform_preferred_locales(p, &sb, &cnt), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_U64(sb.len, 16u);
+    }
+    /* Re-entrancy inside host callback is rejected safely. */
+    st.bytes = "ar-Latn\0";
+    st.len = 8u;
+    st.reenter_destroy = true;
+    st.reenter_query = true;
+    st.reenter_rc = LNV_OK;
+    LNV_CHECK_OK(lnv_platform_preferred_locales(p, &sb, &cnt));
+    LNV_CHECK_EQ_INT(st.reenter_rc, LNV_ERR_PRECONDITION);
+    st.reenter_destroy = false;
+    st.reenter_query = false;
+    LNV_CHECK_EQ_U64(lnv_platform_default_text_direction(p), LNV_LOCALE_DIRECTION_LTR);
+
+    lnv_strbuf_destroy(&sb);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats sf;
+        lnv_tracking_allocator_stats(&tr, &sf);
+        LNV_CHECK_EQ_U64(sf.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -3717,5 +3968,6 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.clipboard_text_validation_and_reentrancy", test_host_clipboard_text_validation_and_reentrancy},
     {"platform.host.clipboard_image_bmp", test_host_clipboard_image_bmp},
     {"platform.host.batch3_prD_fixes", test_host_batch3_prD_fixes},
+    {"platform.host.locale_direction_and_preferred_locales", test_host_locale_direction_and_preferred_locales},
 };
 LNV_TEST_SUITE_COUNT(platform_host);
