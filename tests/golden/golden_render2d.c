@@ -51,6 +51,20 @@ static bool r2d_g_env_on(const char *name)
     return v != NULL && v[0] != '\0' && strcmp(v, "0") != 0;
 }
 
+static bool r2d_g_optional_skip(LnvGpuBackend backend, LnvResult r, LnvContext *ctx, const char *scene_name)
+{
+    if (backend == LNV_GPU_BACKEND_VULKAN && r2d_g_env_on("LNV_TEST_VK_OPTIONAL")) {
+        printf("  SKIP golden.vulkan.%s (LNV_TEST_VK_OPTIONAL=1): %s\n", scene_name, lnv_context_last_error(ctx));
+        return true;
+    }
+    if (backend == LNV_GPU_BACKEND_GLES3 && r == LNV_ERR_UNSUPPORTED && !r2d_g_env_on("LNV_TEST_GLES3_REQUIRED")) {
+        printf("  SKIP golden.gles3.%s (GL 3.3 unavailable; set LNV_TEST_GLES3_REQUIRED=1 to fail): %s\n",
+               scene_name, lnv_context_last_error(ctx));
+        return true;
+    }
+    return false;
+}
+
 static uint32_t r2d_g_device_flags(LnvGpuBackend backend)
 {
     uint32_t flags = LNV_GPU_DEVICE_DEBUG;
@@ -393,8 +407,7 @@ static void r2d_g_run_dpi(LnvGpuBackend backend, const char *scene_name, float s
     dd.flags = r2d_g_device_flags(backend);
     r = lnv_gpu_device_create(ctx, &dd, &dev);
     if (r != LNV_OK) {
-        if (backend == LNV_GPU_BACKEND_VULKAN && r2d_g_env_on("LNV_TEST_VK_OPTIONAL")) {
-            printf("  SKIP golden.vulkan.%s (LNV_TEST_VK_OPTIONAL=1): %s\n", scene_name, lnv_context_last_error(ctx));
+        if (r2d_g_optional_skip(backend, r, ctx, scene_name)) {
             lnv_context_destroy(ctx);
             return;
         }
@@ -861,7 +874,7 @@ static void r2d_g_run_v2_dpi(LnvGpuBackend backend, const char *scene_name, floa
     dd.flags = r2d_g_device_flags(backend);
     res = lnv_gpu_device_create(ctx, &dd, &dev);
     if (res != LNV_OK) {
-        if (backend == LNV_GPU_BACKEND_VULKAN && r2d_g_env_on("LNV_TEST_VK_OPTIONAL")) {
+        if (r2d_g_optional_skip(backend, res, ctx, scene_name)) {
             lnv_context_destroy(ctx);
             return;
         }
@@ -1046,7 +1059,7 @@ static void r2d_g_run_text_dpi(LnvGpuBackend backend, const char *scene_name, fl
     dd.flags = r2d_g_device_flags(backend);
     res = lnv_gpu_device_create(ctx, &dd, &dev);
     if (res != LNV_OK) {
-        if (backend == LNV_GPU_BACKEND_VULKAN && r2d_g_env_on("LNV_TEST_VK_OPTIONAL")) {
+        if (r2d_g_optional_skip(backend, res, ctx, scene_name)) {
             lnv_context_destroy(ctx);
             return;
         }
@@ -1276,7 +1289,7 @@ static void r2d_g_run_color_text_dpi(LnvGpuBackend backend, const char *scene_na
     dd.flags = r2d_g_device_flags(backend);
     res = lnv_gpu_device_create(ctx, &dd, &dev);
     if (res != LNV_OK) {
-        if (backend == LNV_GPU_BACKEND_VULKAN && r2d_g_env_on("LNV_TEST_VK_OPTIONAL")) {
+        if (r2d_g_optional_skip(backend, res, ctx, scene_name)) {
             lnv_context_destroy(ctx);
             return;
         }

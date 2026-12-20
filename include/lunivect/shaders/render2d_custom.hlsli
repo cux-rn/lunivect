@@ -29,8 +29,8 @@ cbuffer FrameParams : register(b0)
 
 cbuffer ClipTable : register(b2)
 {
-    // 192 entries * 5 float4s = 15 KiB (index 0 unused; valid clip_index in 1..191; <= 16 KiB GLES 3.0 min).
-    float4 lnv_clip_data_[960];
+    // 204 entries * 5 float4s = 16,320 B (index 0 unused; valid clip_index in 1..203; <= 16 KiB GLES 3.0 min, RFC-0022).
+    float4 lnv_clip_data_[1020];
 };
 
 // Group 1: two user textures (t0, t1), internal R8 clip mask (t2), linear sampler (s0), nearest mask sampler (s1).

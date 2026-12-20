@@ -121,14 +121,16 @@ static void g_log_write(void *user, const LnvLogRecord *rec)
     (void)snprintf(l->last, sizeof(l->last), "%s", rec->message);
 }
 
-static bool g_init(GCtx *g, LnvGpuBackend backend)
+static bool g_init_res(GCtx *g, LnvGpuBackend backend, LnvResult *out_res)
 {
     LnvContextDesc cd = lnv_context_desc_default();
     LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
     LnvGpuSamplerDesc sd;
     LnvGpuBufferDesc bd;
+    LnvResult res;
     const char *hw = getenv("LNV_GOLDEN_HARDWARE");
     const char *validation = getenv("LNV_TEST_VK_VALIDATION");
+    if (out_res != NULL) *out_res = LNV_OK;
     memset(g, 0, sizeof(*g));
     g->sink = lnv_log_sink_init();
     g->sink.write = g_log_write;
@@ -136,7 +138,11 @@ static bool g_init(GCtx *g, LnvGpuBackend backend)
     g->sink.min_level = LNV_LOG_WARN;
     cd.log = &g->sink;
     cd.flags = LNV_CONTEXT_CHECK_THREAD;
-    if (lnv_context_create(&cd, &g->ctx) != LNV_OK) return false;
+    res = lnv_context_create(&cd, &g->ctx);
+    if (res != LNV_OK) {
+        if (out_res != NULL) *out_res = res;
+        return false;
+    }
     dd.backend = backend;
     if (backend == LNV_GPU_BACKEND_METAL) {
         /* Metal has no software device (RFC-0006); API validation is enabled via MTL_DEBUG_LAYER=1. */
@@ -146,7 +152,11 @@ static bool g_init(GCtx *g, LnvGpuBackend backend)
         if (backend == LNV_GPU_BACKEND_D3D12) dd.flags |= LNV_GPU_DEVICE_DEBUG;
         if (backend == LNV_GPU_BACKEND_VULKAN && validation != NULL && validation[0] == '1') dd.flags |= LNV_GPU_DEVICE_DEBUG;
     }
-    if (lnv_gpu_device_create(g->ctx, &dd, &g->dev) != LNV_OK) return false;
+    res = lnv_gpu_device_create(g->ctx, &dd, &g->dev);
+    if (res != LNV_OK) {
+        if (out_res != NULL) *out_res = res;
+        return false;
+    }
     g->backend = lnv_gpu_backend_name(backend);
     g->vs = g_shader(g, lnv_shader_basic_vs_main);
     g->ps_color = g_shader(g, lnv_shader_basic_ps_color);
@@ -189,6 +199,11 @@ static bool g_init(GCtx *g, LnvGpuBackend backend)
     (void)lnv_gpu_buffer_create(g->dev, &bd, NULL, &g->rb);
     return g->vs.id && g->ps_color.id && g->ps_tex.id && g->ps_tint.id && g->vs_array.id && g->ps_array.id && g->color.id &&
            g->blend.id && g->tex.id && g->tint.id && g->tex_array.id && g->nearest.id && g->linear.id && g->rt.id && g->rb.id;
+}
+
+static bool g_init(GCtx *g, LnvGpuBackend backend)
+{
+    return g_init_res(g, backend, NULL);
 }
 
 static void g_destroy(GCtx *g)
@@ -622,7 +637,30 @@ LNV_TEST_SUITE_COUNT(golden_metal);
 #endif
 
 #if defined(LNV_GOLDEN_GLES3)
-#  define GLES3_WRAP(name) static void gles3_##name(void) { t_##name(LNV_GPU_BACKEND_GLES3); }
+/* Skip when OpenGL 3.3 Core / GLES 3.0 is unavailable (e.g. headless Windows Basic Render Driver),
+ * unless LNV_TEST_GLES3_REQUIRED=1 is set (Linux Mesa CI sets it so skips become failures). */
+static bool g_gles3_skip(void)
+{
+    static int state = -1;
+    const char *req = getenv("LNV_TEST_GLES3_REQUIRED");
+    if (req != NULL && req[0] != '\0' && strcmp(req, "0") != 0) return false;
+    if (state < 0) {
+        GCtx g;
+        LnvResult res = LNV_OK;
+        state = (!g_init_res(&g, LNV_GPU_BACKEND_GLES3, &res) && res == LNV_ERR_UNSUPPORTED) ? 1 : 0;
+        if (state == 1) {
+            printf("  SKIP GLES3 Golden scenes (GL 3.3 unavailable; set LNV_TEST_GLES3_REQUIRED=1 to fail): %s\n",
+                   g.ctx != NULL ? lnv_context_last_error(g.ctx) : lnv_result_name(res));
+        }
+        g_destroy(&g);
+    }
+    return state == 1;
+}
+#  define GLES3_WRAP(name)                                                            \
+    static void gles3_##name(void)                                                    \
+    {                                                                                 \
+        if (!g_gles3_skip()) t_##name(LNV_GPU_BACKEND_GLES3);                         \
+    }
 GOLDEN_SCENES(GLES3_WRAP)
 #  define GLES3_ENTRY(name) {"golden.gles3." #name, gles3_##name},
 LNV_TEST_SUITE(golden_gles3) = {GOLDEN_SCENES(GLES3_ENTRY)};

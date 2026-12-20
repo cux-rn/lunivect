@@ -46,8 +46,8 @@
 #define LNV_R2D_TEX_RGBA_1_NEAREST 10u
 
 #define LNV_R2D_RAMP_WIDTH 256u
-#define LNV_R2D_CLIPS_PER_CHUNK 191u   /* indices 1..191 valid; 0 = no analytical/mask clip */
-#define LNV_R2D_CLIP_BUF_BYTES 15360u  /* 192 * 80 bytes (256-aligned, <= 16 KiB GLES 3.0 UBO min) */
+#define LNV_R2D_CLIPS_PER_CHUNK 203u   /* indices 1..203 valid; 0 = no analytical/mask clip (RFC-0022) */
+#define LNV_R2D_CLIP_BUF_BYTES 16320u  /* 204 * 80 bytes (16-byte aligned, <= 16 KiB GLES 3.0 UBO min) */
 #define LNV_R2D_CLIP_FLAG_SDF 1u
 #define LNV_R2D_CLIP_FLAG_MASK 2u
 #define LNV_R2D_BLEND_COUNT 4u
@@ -130,7 +130,7 @@ typedef struct LnvR2dDrawItem_ {
     LnvR2dCustomInst_ custom_inst;
     uint32_t blend;
     uint32_t scissor[4];       /* x, y, w, h in active pass physical pixels */
-    uint32_t clip_chunk;       /* which 191-entry ClipTable chunk this item references */
+    uint32_t clip_chunk;       /* which 203-entry ClipTable chunk this item references */
     uint32_t pass_idx;         /* 0 = main target; >0 = offscreen layer / clip-mask pass */
     uint64_t extra_tex_id;     /* 0 = dummy_rgba_2d; else LnvGpuTexture.id */
     uint64_t mask_tex_id;      /* 0 = dummy_r8_2d; else R8 clip-mask LnvGpuTexture.id */
@@ -342,7 +342,7 @@ struct LnvCanvas {
     uint32_t scissor[4];
     bool scissor_empty;
     uint32_t clip_chunk;
-    uint32_t clip_index;       /* 0 = none; 1..191 = active entry within clip_chunk */
+    uint32_t clip_index;       /* 0 = none; 1..203 = active entry within clip_chunk */
     bool has_analytical_clip;
     bool has_mask_clip;
     uint64_t mask_tex_id;

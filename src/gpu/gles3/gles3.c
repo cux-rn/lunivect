@@ -645,8 +645,10 @@ static void gles3_sc_bind_texture_(Gles3Device_ *d, uint32_t unit, LnvGLenum tar
     if (unit < LNV_GLES3_MAX_COMBINED_SAMPLERS) {
         Gles3TexUnitCache_ *u = &d->scache.units[unit];
         if (u->tex_valid && u->target == target && u->tex_id == id) {
-            /* Ensure GL_ACTIVE_TEXTURE walks each unit on cache hits too: works around a
-             * Windows NVIDIA GL 3.3 Core stale-unit hazard after TexSubImage2D on unit 0. */
+            /* Cache hits must still switch GL_ACTIVE_TEXTURE to `unit` so subsequent
+             * TexSubImage2D/TexSubImage3D/TexParameteri (e.g. gles3_upload_subimage_ on unit 0)
+             * operate on `unit` rather than the previously active unit. Reproduces on both
+             * desktop NVIDIA GL 3.3 Core and Android Qualcomm Adreno 650/750. */
             gles3_sc_active_texture_(d, unit);
             return;
         }
