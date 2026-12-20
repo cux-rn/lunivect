@@ -1270,11 +1270,12 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input->u.pointer.button == LNV_BUTTON_LEFT) {
             int32_t sp_idx = lnv_wds_hit_splitter_rec_(st, st->root_node, 0u, pt);
             if (sp_idx >= 0) {
-                st->dragging_splitter_node = sp_idx;
-                st->focused_splitter_node = sp_idx;
-                st->drag_ratio_changed = false;
-                (void)lnv_node_capture_pointer(ui, self->node, event->input->u.pointer.pointer_id);
-                (void)lnv_node_focus(ui, self->node, LNV_FOCUS_POINTER);
+                if (lnv_node_capture_pointer(ui, self->node, event->input->u.pointer.pointer_id) == LNV_OK) {
+                    st->dragging_splitter_node = sp_idx;
+                    st->focused_splitter_node = sp_idx;
+                    st->drag_ratio_changed = false;
+                    (void)lnv_node_focus(ui, self->node, LNV_FOCUS_POINTER);
+                }
                 return true;
             }
             {
@@ -1328,6 +1329,7 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 if (fabsf(nr - sp->split_ratio) > 1e-4f) {
                     sp->split_ratio = nr;
                     st->drag_ratio_changed = true;
+                    st->state_gen++;
                     lnv_ui_mark_node_dirty_handle_(ui, self->node,
                                                    LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
                 }
@@ -3717,4 +3719,18 @@ LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui)
 {
     return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dock_space_, &lnv_cb_dock_space_,
                                              sizeof(LnvUiDockSpaceState_), LNV_ALIGNOF(LnvUiDockSpaceState_));
+}
+
+uint64_t lnv_wds_state_gen_for_test_(const LnvUi *ui, LnvNode dock)
+{
+    LnvUiDockSpaceState_ *st = NULL;
+    if (lnv_wds_resolve_(ui, dock, &st, NULL) != LNV_OK || st == NULL) return 0u;
+    return st->state_gen;
+}
+
+int32_t lnv_wds_dragging_splitter_for_test_(const LnvUi *ui, LnvNode dock)
+{
+    LnvUiDockSpaceState_ *st = NULL;
+    if (lnv_wds_resolve_(ui, dock, &st, NULL) != LNV_OK || st == NULL) return -1;
+    return st->dragging_splitter_node;
 }

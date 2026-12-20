@@ -2736,6 +2736,428 @@ static void test_a11y_password_live_region_suppressed(void)
     OleUninitialize();
 }
 
+/* ---- PR I regression tests (36#4-#12, 36#6 2000 children) ------------------------------------- */
+
+struct FocusEvCap {
+    uint32_t count;
+    uint32_t root_count;
+    LnvSemanticId last_target;
+};
+
+static void focus_ev_cap_cb(void *user, LnvSemanticId target, bool is_root)
+{
+    FocusEvCap *c = static_cast<FocusEvCap *>(user);
+    c->count++;
+    if (is_root) c->root_count++;
+    c->last_target = target;
+}
+
+static void prI_step_frame(LnvUi *ui, float w, float h, int64_t t_ns)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = w;
+    fi.height = h;
+    fi.content_scale = 1.0f;
+    fi.time_ns = t_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+}
+
+static IRawElementProviderFragment *prI_find_child_by_name(IRawElementProviderFragment *parent, const wchar_t *want)
+{
+    IRawElementProviderFragment *cur = nullptr;
+    if (FAILED(parent->Navigate(NavigateDirection_FirstChild, &cur))) return nullptr;
+    while (cur != nullptr) {
+        IRawElementProviderSimple *s = nullptr;
+        if (SUCCEEDED(cur->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&s)))) {
+            VARIANT v;
+            VariantInit(&v);
+            if (SUCCEEDED(s->GetPropertyValue(UIA_NamePropertyId, &v)) && v.vt == VT_BSTR && v.bstrVal != nullptr &&
+                wcscmp(v.bstrVal, want) == 0) {
+                VariantClear(&v);
+                s->Release();
+                return cur;
+            }
+            VariantClear(&v);
+            s->Release();
+        }
+        IRawElementProviderFragment *sub = prI_find_child_by_name(cur, want);
+        if (sub != nullptr) {
+            cur->Release();
+            return sub;
+        }
+        IRawElementProviderFragment *nxt = nullptr;
+        HRESULT hr = cur->Navigate(NavigateDirection_NextSibling, &nxt);
+        cur->Release();
+        if (FAILED(hr)) return nullptr;
+        cur = nxt;
+    }
+    return nullptr;
+}
+
+static void test_a11y_prI_fixes(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_EXTENDED) == LNV_OK);
+    HWND hwnd = create_test_hwnd(20, 20, 400, 300, false);
+    LNV_REQUIRE(hwnd != nullptr);
+
+    LnvNode root = lnv_ui_root(ui);
+    LnvNode outer = {0u}, inner = {0u}, tf_ro = {0u}, sl_ro = {0u}, tf_mut = {0u}, sv = {0u}, dlg = {0u}, btn = {0u};
+    {
+        LnvValue pv = {};
+        pv.type = LNV_VALUE_THICKNESS;
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &outer) == LNV_OK);
+        pv.u.thickness = lnv_thickness(30.0f, 20.0f, 0.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, outer, LNV_PROP_PADDING, &pv));
+        LNV_CHECK_OK(lnv_node_set_length(ui, outer, LNV_PROP_WIDTH, lnv_length_dp(380.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, outer, LNV_PROP_HEIGHT, lnv_length_dp(260.0f)));
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &inner) == LNV_OK);
+        pv.u.thickness = lnv_thickness(40.0f, 30.0f, 0.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, inner, LNV_PROP_PADDING, &pv));
+        LNV_CHECK_OK(lnv_node_set_length(ui, inner, LNV_PROP_WIDTH, lnv_length_dp(320.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, inner, LNV_PROP_HEIGHT, lnv_length_dp(220.0f)));
+        LNV_CHECK_OK(lnv_node_append(ui, root, outer));
+        LNV_CHECK_OK(lnv_node_append(ui, outer, inner));
+    }
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf_ro) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf_ro, LNV_PROP_ACCESSIBLE_NAME, "ROField"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf_ro, LNV_PROP_TEXT, "locked"));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, tf_ro, LNV_PROP_READ_ONLY, true));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf_ro, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf_ro, LNV_PROP_HEIGHT, lnv_length_dp(28.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, inner, tf_ro));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SLIDER, &sl_ro) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, sl_ro, LNV_PROP_ACCESSIBLE_NAME, "ROSlider"));
+    LNV_CHECK_OK(lnv_node_set_float(ui, sl_ro, LNV_PROP_MIN, 0.0f));
+    LNV_CHECK_OK(lnv_node_set_float(ui, sl_ro, LNV_PROP_MAX, 10.0f));
+    LNV_CHECK_OK(lnv_node_set_float(ui, sl_ro, LNV_PROP_VALUE, 4.0f));
+    LNV_CHECK_OK(lnv_node_append(ui, inner, sl_ro));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf_mut) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf_mut, LNV_PROP_ACCESSIBLE_NAME, "MutField"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf_mut, LNV_PROP_TEXT, "abcd"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf_mut, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf_mut, LNV_PROP_HEIGHT, lnv_length_dp(28.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, inner, tf_mut));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &sv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, sv, LNV_PROP_ACCESSIBLE_NAME, "ScrollBox"));
+    LNV_CHECK_OK(lnv_node_append(ui, inner, sv));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_DIALOG, &dlg) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, dlg, LNV_PROP_ACCESSIBLE_NAME, "TestDlg"));
+    LNV_CHECK_OK(lnv_node_append(ui, inner, dlg));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, btn, LNV_PROP_ACCESSIBLE_NAME, "FocusBtn"));
+    LNV_CHECK_OK(lnv_node_append(ui, inner, btn));
+
+    prI_step_frame(ui, 400.0f, 300.0f, 16000000LL);
+
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_CHECK_OK(lnv_a11y_win32_create(ui, hwnd, &bridge));
+    FocusEvCap fcap = {};
+    lnv_a11y_win32_set_focus_event_hook_for_test_(bridge, focus_ev_cap_cb, &fcap);
+
+    IRawElementProviderFragmentRoot *root_p = nullptr;
+    LNV_REQUIRE(SUCCEEDED(lnv_a11y_win32_get_root_provider_for_test_(bridge, &root_p)));
+    IRawElementProviderFragment *root_f = nullptr;
+    LNV_REQUIRE(SUCCEEDED(root_p->QueryInterface(IID_IRawElementProviderFragment, reinterpret_cast<void **>(&root_f))));
+
+    /* 36#10: ElementProviderFromPoint rejects NaN / Inf. */
+    {
+        IRawElementProviderFragment *hit = nullptr;
+        LNV_CHECK(root_p->ElementProviderFromPoint(static_cast<double>(NAN), 10.0, &hit) == E_INVALIDARG);
+        LNV_CHECK(root_p->ElementProviderFromPoint(10.0, static_cast<double>(INFINITY), &hit) == E_INVALIDARG);
+    }
+
+    /* 36#7: Read-only IValueProvider::SetValue and IRangeValueProvider::SetValue return UIA_E_ELEMENTNOTENABLED. */
+    {
+        IRawElementProviderFragment *pf = prI_find_child_by_name(root_f, L"ROField");
+        LNV_REQUIRE(pf != nullptr);
+        IRawElementProviderSimple *ps = nullptr;
+        LNV_REQUIRE(SUCCEEDED(pf->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&ps))));
+        IValueProvider *vp = nullptr;
+        LNV_REQUIRE(SUCCEEDED(ps->GetPatternProvider(UIA_ValuePatternId, reinterpret_cast<IUnknown **>(&vp))));
+        LNV_CHECK(vp->SetValue(L"changed") == static_cast<HRESULT>(UIA_E_ELEMENTNOTENABLED));
+        LNV_CHECK(strcmp(lnv_node_get_string(ui, tf_ro, LNV_PROP_TEXT, nullptr), "locked") == 0);
+        vp->Release();
+        ps->Release();
+        pf->Release();
+
+        IRawElementProviderFragment *sf = prI_find_child_by_name(root_f, L"ROSlider");
+        LNV_REQUIRE(sf != nullptr);
+        IRawElementProviderSimple *ss = nullptr;
+        LNV_REQUIRE(SUCCEEDED(sf->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&ss))));
+        IRangeValueProvider *rvp = nullptr;
+        LNV_REQUIRE(SUCCEEDED(ss->GetPatternProvider(UIA_RangeValuePatternId, reinterpret_cast<IUnknown **>(&rvp))));
+        LNV_CHECK(rvp->SetValue(1e300) == E_INVALIDARG); /* 36#12 */
+        LNV_CHECK(rvp->SetValue(static_cast<double>(NAN)) == E_INVALIDARG); /* 36#12 */
+        rvp->Release();
+        ss->Release();
+        sf->Release();
+    }
+
+    /* 36#12: IScrollProvider::SetScrollPercent rejects NaN / Inf / <0 (!=-1) / >100. */
+    {
+        IRawElementProviderFragment *sf = prI_find_child_by_name(root_f, L"ScrollBox");
+        LNV_REQUIRE(sf != nullptr);
+        IRawElementProviderSimple *ss = nullptr;
+        LNV_REQUIRE(SUCCEEDED(sf->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&ss))));
+        IScrollProvider *scp = nullptr;
+        LNV_REQUIRE(SUCCEEDED(ss->GetPatternProvider(UIA_ScrollPatternId, reinterpret_cast<IUnknown **>(&scp))));
+        LNV_CHECK(scp->SetScrollPercent(-50.0, 0.0) == E_INVALIDARG);
+        LNV_CHECK(scp->SetScrollPercent(0.0, static_cast<double>(NAN)) == E_INVALIDARG);
+        LNV_CHECK(scp->SetScrollPercent(150.0, 0.0) == E_INVALIDARG);
+        scp->Release();
+        ss->Release();
+        sf->Release();
+    }
+
+    /* 36#8, 36#9, 36#10, 36#12, 36#5 on MutField TextProvider & TextRangeProvider. */
+    {
+        IRawElementProviderFragment *mf = prI_find_child_by_name(root_f, L"MutField");
+        LNV_REQUIRE(mf != nullptr);
+        IRawElementProviderSimple *ms = nullptr;
+        LNV_REQUIRE(SUCCEEDED(mf->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&ms))));
+        ITextProvider *tp = nullptr;
+        LNV_REQUIRE(SUCCEEDED(ms->GetPatternProvider(UIA_TextPatternId, reinterpret_cast<IUnknown **>(&tp))));
+
+        ITextRangeProvider *r_bad = nullptr;
+        LNV_CHECK(tp->RangeFromChild(nullptr, &r_bad) == E_INVALIDARG); /* 36#12 */
+        UiaPoint bad_pt = {static_cast<double>(NAN), 10.0};
+        LNV_CHECK(tp->RangeFromPoint(bad_pt, &r_bad) == E_INVALIDARG); /* 36#10 */
+
+        /* 36#8: range [1,3) on "abcd", then change text to emoji+a (5 bytes UTF-8) -> snap to valid boundary. */
+        ITextRangeProvider *rng = nullptr;
+        LNV_REQUIRE(SUCCEEDED(tp->get_DocumentRange(&rng)));
+        int moved = 0;
+        LNV_CHECK(SUCCEEDED(rng->MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, 1, &moved)));
+        LNV_CHECK(SUCCEEDED(rng->MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, -1, &moved)));
+        LNV_CHECK_OK(lnv_node_set_string(ui, tf_mut, LNV_PROP_TEXT, "\xF0\x9F\x98\x80" "a"));
+        BSTR b = nullptr;
+        LNV_CHECK(SUCCEEDED(rng->GetText(-1, &b)) && b != nullptr);
+        if (b != nullptr) {
+            for (UINT wi = 0u; wi < SysStringLen(b); ++wi) {
+                LNV_CHECK(b[wi] != 0xFFFDu);
+            }
+            SysFreeString(b);
+        }
+        LNV_CHECK(rng->GetText(-2, &b) == E_INVALIDARG); /* 36#12 */
+
+        /* 36#12: GetText(1) on emoji surrogate pair must NOT emit lone high surrogate. */
+        ITextRangeProvider *er = nullptr;
+        LNV_REQUIRE(SUCCEEDED(tp->get_DocumentRange(&er)));
+        LNV_CHECK(SUCCEEDED(er->GetText(1, &b)) && b != nullptr);
+        if (b != nullptr) {
+            LNV_CHECK_EQ_U64(SysStringLen(b), 0u);
+            SysFreeString(b);
+        }
+        er->Release();
+
+        /* 36#12: Compare / CompareEndpoints clamp past-end ranges after text shrinks. */
+        ITextRangeProvider *r1 = nullptr, *r2 = nullptr;
+        LNV_CHECK_OK(lnv_node_set_string(ui, tf_mut, LNV_PROP_TEXT, "abcdefgh"));
+        LNV_REQUIRE(SUCCEEDED(tp->get_DocumentRange(&r1)));
+        LNV_REQUIRE(SUCCEEDED(tp->get_DocumentRange(&r2)));
+        LNV_CHECK(SUCCEEDED(r1->MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, 6, &moved)));
+        LNV_CHECK(SUCCEEDED(r2->MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, 7, &moved)));
+        LNV_CHECK_OK(lnv_node_set_string(ui, tf_mut, LNV_PROP_TEXT, "a"));
+        BOOL eq = FALSE;
+        LNV_CHECK(SUCCEEDED(r1->Compare(r2, &eq)) && eq == TRUE);
+        r1->Release();
+        r2->Release();
+
+        /* 36#9: Non-degenerate [0,1) on "a" moving forward by Document/Character 1 must NOT collapse to [1,1). */
+        ITextRangeProvider *mr = nullptr;
+        LNV_REQUIRE(SUCCEEDED(tp->get_DocumentRange(&mr)));
+        moved = 99;
+        LNV_CHECK(SUCCEEDED(mr->Move(TextUnit_Document, 1, &moved)));
+        LNV_CHECK_EQ_INT(moved, 0);
+        LNV_CHECK(SUCCEEDED(mr->GetText(-1, &b)) && b != nullptr && wcscmp(b, L"a") == 0);
+        if (b != nullptr) SysFreeString(b);
+        moved = 99;
+        LNV_CHECK(SUCCEEDED(mr->Move(TextUnit_Character, 1, &moved)));
+        LNV_CHECK_EQ_INT(moved, 0);
+        LNV_CHECK(SUCCEEDED(mr->GetText(-1, &b)) && b != nullptr && wcscmp(b, L"a") == 0);
+        if (b != nullptr) SysFreeString(b);
+        mr->Release();
+
+        /* 36#5: Destroy tf_mut while holding rng -> COM methods must return UIA_E_ELEMENTNOTAVAILABLE
+         * and GetEnclosingElement must NOT resurrect a live provider. */
+        lnv_node_destroy(ui, tf_mut);
+        prI_step_frame(ui, 400.0f, 300.0f, 32000000LL);
+        uint32_t live_before = lnv_a11y_win32_live_provider_count_for_test_(bridge);
+        IRawElementProviderSimple *enc = nullptr;
+        ITextRangeProvider *cl = nullptr;
+        SAFEARRAY *ch_sa = nullptr;
+        LNV_CHECK(rng->GetEnclosingElement(&enc) == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE) && enc == nullptr);
+        LNV_CHECK_EQ_U64(lnv_a11y_win32_live_provider_count_for_test_(bridge), live_before);
+        LNV_CHECK(rng->Clone(&cl) == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
+        LNV_CHECK(rng->GetChildren(&ch_sa) == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
+        LNV_CHECK(rng->Select() == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
+        LNV_CHECK(rng->ScrollIntoView(TRUE) == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
+        SupportedTextSelection sts = SupportedTextSelection_None;
+        LNV_CHECK(tp->get_SupportedTextSelection(&sts) == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
+
+        rng->Release();
+        tp->Release();
+        ms->Release();
+        mf->Release();
+    }
+
+    /* 36#5: IWindowProvider methods on destroyed dialog return UIA_E_ELEMENTNOTAVAILABLE. */
+    {
+        IRawElementProviderFragment *df = prI_find_child_by_name(root_f, L"TestDlg");
+        LNV_REQUIRE(df != nullptr);
+        IRawElementProviderSimple *ds = nullptr;
+        LNV_REQUIRE(SUCCEEDED(df->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&ds))));
+        IWindowProvider *wp = nullptr;
+        LNV_REQUIRE(SUCCEEDED(ds->GetPatternProvider(UIA_WindowPatternId, reinterpret_cast<IUnknown **>(&wp))));
+        lnv_node_destroy(ui, dlg);
+        prI_step_frame(ui, 400.0f, 300.0f, 48000000LL);
+        BOOL bw = FALSE;
+        WindowVisualState vs = WindowVisualState_Normal;
+        WindowInteractionState is = WindowInteractionState_Running;
+        LNV_CHECK(wp->WaitForInputIdle(1, &bw) == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
+        LNV_CHECK(wp->get_CanMaximize(&bw) == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
+        LNV_CHECK(wp->get_CanMinimize(&bw) == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
+        LNV_CHECK(wp->get_IsTopmost(&bw) == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
+        LNV_CHECK(wp->get_WindowVisualState(&vs) == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
+        LNV_CHECK(wp->get_WindowInteractionState(&is) == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
+        wp->Release();
+        ds->Release();
+        df->Release();
+    }
+
+    /* 36#11: Clearing focus must NOT emit UIA focus-changed event on the root window. */
+    LNV_CHECK_OK(lnv_node_focus(ui, btn, LNV_FOCUS_PROGRAM));
+    prI_step_frame(ui, 400.0f, 300.0f, 64000000LL);
+    LNV_CHECK(fcap.count > 0u);
+    memset(&fcap, 0, sizeof(fcap));
+    LnvNode zero = {0u};
+    LNV_CHECK_OK(lnv_node_focus(ui, zero, LNV_FOCUS_PROGRAM));
+    prI_step_frame(ui, 400.0f, 300.0f, 80000000LL);
+    LNV_CHECK_EQ_U64(fcap.root_count, 0u);
+
+    root_f->Release();
+    root_p->Release();
+    lnv_a11y_win32_set_focus_event_hook_for_test_(bridge, nullptr, nullptr);
+    lnv_a11y_win32_destroy(bridge);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+    OleUninitialize();
+}
+
+static void test_a11y_prI_2000_children_traverse_and_destroy(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_EXTENDED) == LNV_OK);
+    HWND hwnd = create_test_hwnd(20, 20, 400, 300, false);
+    LNV_REQUIRE(hwnd != nullptr);
+
+    LnvNode root = lnv_ui_root(ui);
+    LnvNode outer = {0u}, inner = {0u}, list_box = {0u};
+    {
+        LnvValue pv = {};
+        pv.type = LNV_VALUE_THICKNESS;
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &outer) == LNV_OK);
+        pv.u.thickness = lnv_thickness(12.0f, 16.0f, 0.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, outer, LNV_PROP_PADDING, &pv));
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &inner) == LNV_OK);
+        pv.u.thickness = lnv_thickness(20.0f, 24.0f, 0.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, inner, LNV_PROP_PADDING, &pv));
+    }
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &list_box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, list_box, LNV_PROP_ACCESSIBLE_NAME, "Box2000"));
+    LNV_CHECK_OK(lnv_node_append(ui, root, outer));
+    LNV_CHECK_OK(lnv_node_append(ui, outer, inner));
+    LNV_CHECK_OK(lnv_node_append(ui, inner, list_box));
+
+    for (uint32_t i = 0u; i < 2000u; ++i) {
+        LnvNode item = {0u};
+        char nm[32];
+        (void)snprintf(nm, sizeof(nm), "it_%u", (unsigned)i);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &item) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_string(ui, item, LNV_PROP_ACCESSIBLE_NAME, nm));
+        LNV_CHECK_OK(lnv_node_append(ui, list_box, item));
+    }
+    prI_step_frame(ui, 400.0f, 300.0f, 16000000LL);
+
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_CHECK_OK(lnv_a11y_win32_create(ui, hwnd, &bridge));
+    IRawElementProviderFragmentRoot *root_p = nullptr;
+    LNV_REQUIRE(SUCCEEDED(lnv_a11y_win32_get_root_provider_for_test_(bridge, &root_p)));
+    IRawElementProviderFragment *root_f = nullptr;
+    LNV_REQUIRE(SUCCEEDED(root_p->QueryInterface(IID_IRawElementProviderFragment, reinterpret_cast<void **>(&root_f))));
+
+    IRawElementProviderFragment *bf = prI_find_child_by_name(root_f, L"Box2000");
+    LNV_REQUIRE(bf != nullptr);
+
+    DWORD t0 = GetTickCount();
+    uint32_t visited = 0u;
+    IRawElementProviderFragment *held[2000];
+    memset(held, 0, sizeof(held));
+    IRawElementProviderFragment *cur = nullptr;
+    LNV_CHECK(SUCCEEDED(bf->Navigate(NavigateDirection_FirstChild, &cur)));
+    while (cur != nullptr) {
+        if (visited < 2000u) held[visited] = cur;
+        visited++;
+        IRawElementProviderFragment *nxt = nullptr;
+        LNV_CHECK(SUCCEEDED(cur->Navigate(NavigateDirection_NextSibling, &nxt)));
+        if (visited > 2000u) cur->Release();
+        cur = nxt;
+    }
+    DWORD t1 = GetTickCount();
+    uint32_t live_peak = lnv_a11y_win32_live_provider_count_for_test_(bridge);
+    printf("[PRI-2000] traversed=%u in %lu ms (live_peak=%u)\n",
+           (unsigned)visited, (unsigned long)(t1 - t0), (unsigned)live_peak);
+    fflush(stdout);
+    LNV_CHECK_EQ_U64(visited, 2000u);
+    LNV_CHECK(live_peak >= 2001u);
+
+    /* Bulk-destroy container in one frame while all 2000 providers are held alive! */
+    lnv_node_destroy(ui, list_box);
+    prI_step_frame(ui, 400.0f, 300.0f, 32000000LL);
+    for (uint32_t i = 0u; i < 2000u; ++i) {
+        if (held[i] != nullptr) {
+            IRawElementProviderSimple *s = nullptr;
+            if (SUCCEEDED(held[i]->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&s)))) {
+                ProviderOptions opts = ProviderOptions_ClientSideProvider;
+                LNV_CHECK(s->get_ProviderOptions(&opts) == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
+                s->Release();
+            }
+            held[i]->Release();
+        }
+    }
+    ULONG rc_bf = bf->Release();
+    LNV_CHECK_EQ_U64(rc_bf, 0u);
+    root_f->Release();
+    root_p->Release();
+    /* Only root (plus optionally outer while UIA holds a StructureChanged ref until destroy) may remain. */
+    LNV_CHECK(lnv_a11y_win32_live_provider_count_for_test_(bridge) <= 2u);
+
+    lnv_a11y_win32_destroy(bridge);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+    OleUninitialize();
+}
+
 } /* anonymous namespace */
 
 extern "C" {
@@ -2752,6 +3174,8 @@ LNV_TEST_SUITE(a11y_win32) = {
     {"a11y.win32.text_range_extreme_counts", test_a11y_text_range_extreme_counts},
     {"a11y.win32.create_wrong_thread", test_a11y_create_wrong_thread},
     {"a11y.win32.password_live_region_suppressed", test_a11y_password_live_region_suppressed},
+    {"a11y.win32.prI_fixes", test_a11y_prI_fixes},
+    {"a11y.win32.prI_2000_children_traverse_and_destroy", test_a11y_prI_2000_children_traverse_and_destroy},
 };
 LNV_TEST_SUITE_COUNT(a11y_win32);
 
