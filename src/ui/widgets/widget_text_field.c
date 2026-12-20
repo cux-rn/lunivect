@@ -484,6 +484,9 @@ static bool lnv_wtf_replace_range_(const LnvWidgetSelf *self, size_t start, size
 
     st->caret = start + clean_len;
     st->anchor = st->caret;
+    st->drag_base_lo = st->caret;
+    st->drag_base_hi = st->caret;
+    st->dragging = false;
     lnv_uisem_notify_text_sel_(self->ui, self->node);
     st->affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
     st->caret_visible = true;
@@ -599,6 +602,9 @@ static void lnv_wtf_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         const char *txt = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &tlen);
         st->caret = lnv_te_clamp_utf8_boundary_(txt, tlen, st->caret);
         st->anchor = lnv_te_clamp_utf8_boundary_(txt, tlen, st->anchor);
+        st->drag_base_lo = lnv_te_clamp_utf8_boundary_(txt, tlen, st->drag_base_lo);
+        st->drag_base_hi = lnv_te_clamp_utf8_boundary_(txt, tlen, st->drag_base_hi);
+        st->dragging = false;
         lnv_te_preedit_clear_(&st->preedit);
         lnv_wtf_undo_clear_(self->ui->alloc, st);
     }
@@ -812,6 +818,8 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         if (n == NULL || n->widget_state == NULL) return true;
         st = (LnvUiTextFieldState_ *)n->widget_state;
         txt = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &tlen);
+        st->caret = lnv_te_clamp_utf8_boundary_(txt, tlen, st->caret);
+        st->anchor = lnv_te_clamp_utf8_boundary_(txt, tlen, st->anchor);
         lnv_te_selection_bounds_(st->caret, st->anchor, &lo, &hi);
         (void)lnv_te_ctx_menu_open_(self->ui, self->node, &st->ctx_menu, vp_pt,
                                     hi > lo, !pwd, read_only, tlen > 0u, lnv_wtf_menu_action_);
@@ -820,7 +828,7 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
 
     if (ev->type == LNV_UI_EVENT_POINTER_DOWN && ev->input != NULL &&
         ev->input->u.pointer.button == LNV_BUTTON_LEFT) {
-        size_t hit_b = lnv_wtf_hit_test_byte_(self->ui, n, st, ev->position);
+        size_t hit_b;
         uint32_t clicks = ev->input->u.pointer.clicks;
         LnvKeyMods pmods = ev->input->u.pointer.mods;
         uint64_t pid = ev->input->u.pointer.pointer_id;
@@ -829,6 +837,8 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         if (n == NULL || n->widget_state == NULL) return true;
         st = (LnvUiTextFieldState_ *)n->widget_state;
         txt = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &tlen);
+        hit_b = lnv_wtf_hit_test_byte_(self->ui, n, st, ev->position);
+        hit_b = lnv_te_clamp_utf8_boundary_(txt, tlen, hit_b);
         (void)lnv_node_capture_pointer(self->ui, self->node, pid);
         lnv_te_preedit_clear_(&st->preedit);
         st->dragging = true;
@@ -861,13 +871,18 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         if (ev->input == NULL || ev->input->u.pointer.pointer_id == st->drag_pointer_id) {
             size_t prev_c = st->caret, prev_a = st->anchor;
             size_t hit_b = lnv_wtf_hit_test_byte_(self->ui, n, st, ev->position);
+            size_t blo = lnv_te_clamp_utf8_boundary_(txt, tlen, st->drag_base_lo);
+            size_t bhi = lnv_te_clamp_utf8_boundary_(txt, tlen, st->drag_base_hi);
+            if (blo > bhi) { size_t sw = blo; blo = bhi; bhi = sw; }
+            st->drag_base_lo = blo;
+            st->drag_base_hi = bhi;
             if (st->drag_unit == LNV_TE_DRAG_WORD && !pwd && tlen > 0u) {
                 size_t wlo = 0u, whi = 0u;
                 lnv_te_word_at_(txt, tlen, hit_b, &wlo, &whi);
-                lnv_te_drag_extend_(LNV_TE_DRAG_WORD, st->drag_base_lo, st->drag_base_hi,
+                lnv_te_drag_extend_(LNV_TE_DRAG_WORD, blo, bhi,
                                     wlo, whi, &st->anchor, &st->caret);
             } else if (st->drag_unit == LNV_TE_DRAG_LINE) {
-                lnv_te_drag_extend_(LNV_TE_DRAG_LINE, st->drag_base_lo, st->drag_base_hi,
+                lnv_te_drag_extend_(LNV_TE_DRAG_LINE, blo, bhi,
                                     0u, tlen, &st->anchor, &st->caret);
             } else {
                 st->caret = hit_b;
@@ -906,6 +921,8 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         if (ilen > 0u) {
             size_t lo, hi;
             LnvTeEditKind_ kind;
+            st->caret = lnv_te_clamp_utf8_boundary_(txt, tlen, st->caret);
+            st->anchor = lnv_te_clamp_utf8_boundary_(txt, tlen, st->anchor);
             lnv_te_selection_bounds_(st->caret, st->anchor, &lo, &hi);
             kind = (lo == hi) ? LNV_TE_EDIT_INSERT : LNV_TE_EDIT_OTHER;
             (void)lnv_wtf_replace_range_(self, lo, hi, ins, ilen, true, kind);
@@ -919,6 +936,8 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         bool shift = (mods & LNV_MOD_SHIFT) != 0u;
         bool primary = lnv_te_is_primary_mod_(mods);
         size_t lo, hi;
+        st->caret = lnv_te_clamp_utf8_boundary_(txt, tlen, st->caret);
+        st->anchor = lnv_te_clamp_utf8_boundary_(txt, tlen, st->anchor);
         lnv_te_selection_bounds_(st->caret, st->anchor, &lo, &hi);
 
         if (primary) {
