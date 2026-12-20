@@ -279,8 +279,14 @@ static LnvResult mi_obj_next_logical_line_(const uint8_t *data, size_t len, size
         }
         continued = has_cont;
         if (!has_cont || *io_pos >= len) {
-            *out_s = *io_scratch;
-            *out_end = *io_scratch + buf_len;
+            static const char k_empty_[] = "";
+            if (*io_scratch == NULL) {
+                *out_s = k_empty_;
+                *out_end = k_empty_;
+            } else {
+                *out_s = *io_scratch;
+                *out_end = *io_scratch + buf_len;
+            }
             *out_eof = false;
             return LNV_OK;
         }

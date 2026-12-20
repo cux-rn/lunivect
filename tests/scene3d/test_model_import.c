@@ -1276,25 +1276,25 @@ static void test_mi_batch3_obj_usemtl_index(void)
     for (i = 0u; i < n_mtls; ++i) {
         int w = snprintf(mtl + moff, mtl_cap - moff,
                          "newmtl long_shared_material_prefix_0123456789_%04u\n", i);
-        LNV_REQUIRE(w > 0);
+        LNV_REQUIRE(w > 0 && (size_t)w < mtl_cap - moff);
         moff += (size_t)w;
     }
     {
         int w = snprintf(obj + ooff, obj_cap - ooff, "mtllib many.mtl\n");
-        LNV_REQUIRE(w > 0);
+        LNV_REQUIRE(w > 0 && (size_t)w < obj_cap - ooff);
         ooff += (size_t)w;
     }
     for (i = 0u; i < n_uses; ++i) {
         int w = snprintf(obj + ooff, obj_cap - ooff,
                          "usemtl long_shared_material_prefix_0123456789_miss_%04u\n", i % 100u);
-        LNV_REQUIRE(w > 0);
+        LNV_REQUIRE(w > 0 && (size_t)w < obj_cap - ooff);
         ooff += (size_t)w;
     }
     {
         int w = snprintf(obj + ooff, obj_cap - ooff,
                          "usemtl long_shared_material_prefix_0123456789_4095\n"
                          "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
-        LNV_REQUIRE(w > 0);
+        LNV_REQUIRE(w > 0 && (size_t)w < obj_cap - ooff);
         ooff += (size_t)w;
     }
     entries[0].name = "many.mtl";
