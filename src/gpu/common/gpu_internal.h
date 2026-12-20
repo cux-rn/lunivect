@@ -18,7 +18,7 @@
 
 /* Internal enum sentinel counts (removed from public gpu.h in RFC-0022 B-03). */
 #define LNV_GPU_FORMAT_COUNT_ 20u
-#define LNV_GPU_SHADER_FORMAT_COUNT_ 6u
+#define LNV_GPU_SHADER_FORMAT_COUNT_ 8u
 #define LNV_GPU_PRESENT_MODE_COUNT_ 3u
 #define LNV_GPU_VERTEX_FORMAT_COUNT_ 9u
 #define LNV_GPU_BLEND_FACTOR_COUNT_ 10u
@@ -369,6 +369,14 @@ struct LnvGpuMetalImport;
 /* Create the Metal backend state (metal/metal.m). `import` NULL = create a device. Reports errors on `ctx`. */
 LnvResult lnv_gpu_metal_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,
                                         const struct LnvGpuMetalImport *import,
+                                        const LnvGpuBackendInterface **out_iface, void **out_self);
+#endif
+
+#if defined(LNV_GPU_HAS_GLES3)
+struct LnvGpuGles3Import;
+/* Create the GLES 3.0 / Desktop GL 3.3 backend state (gles3/gles3.c). `import` NULL = create own context. */
+LnvResult lnv_gpu_gles3_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,
+                                        const struct LnvGpuGles3Import *import,
                                         const LnvGpuBackendInterface **out_iface, void **out_self);
 #endif
 

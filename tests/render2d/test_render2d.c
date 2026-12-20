@@ -2287,7 +2287,7 @@ typedef struct R2dCustomUbuf {
 static void run_custom_shaders(LnvGpuBackend backend)
 {
     R2dFx f;
-    LnvGpuShaderDesc frags[4];
+    LnvGpuShaderDesc frags[6];
     LnvRender2DShaderDesc sd;
     LnvRender2DShader sh = {0};
     LnvRender2DTarget t;

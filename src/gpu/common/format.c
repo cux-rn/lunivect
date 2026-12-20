@@ -58,6 +58,7 @@ const char *lnv_gpu_backend_name(LnvGpuBackend backend)
     case LNV_GPU_BACKEND_VULKAN: return "vulkan";
     case LNV_GPU_BACKEND_METAL: return "metal";
     case LNV_GPU_BACKEND_D3D12: return "d3d12";
+    case LNV_GPU_BACKEND_GLES3: return "gles3";
     case LNV_GPU_BACKEND_CUSTOM: return "custom";
     default: return "invalid";
     }

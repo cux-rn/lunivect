@@ -669,6 +669,143 @@ def compile_msl(spirv_cross, spirv, entry, stage, workdir):
     return text, names[0].decode("ascii")
 
 
+GLES3_UNSUPPORTED_BINDINGS = {
+    "LNV_GPU_BINDING_STORAGE_BUFFER_RO",
+    "LNV_GPU_BINDING_STORAGE_BUFFER_RW",
+    "LNV_GPU_BINDING_STORAGE_TEXTURE",
+    "LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY",
+    "LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY",
+}
+GLES3_TEXTURE_BINDINGS = {
+    "LNV_GPU_BINDING_TEXTURE",
+    "LNV_GPU_BINDING_TEXTURE_ARRAY",
+    "LNV_GPU_BINDING_TEXTURE_CUBE",
+}
+
+
+def _supports_gles3(stage, decls):
+    if stage not in ("vertex", "fragment"):
+        return False
+    return all(d[2] not in GLES3_UNSUPPORTED_BINDINGS for d in decls)
+
+
+def _insert_after_glsl_prologue(src, decl_line):
+    lines = src.split("\n")
+    idx = 0
+    while idx < len(lines):
+        s = lines[idx].strip()
+        if (s == "" or s.startswith("#version") or s.startswith("#extension") or s.startswith("#if")
+                or s.startswith("#define") or s.startswith("#else") or s.startswith("#endif")
+                or s.startswith("precision ")):
+            idx += 1
+        else:
+            break
+    lines.insert(idx, decl_line)
+    return "\n".join(lines)
+
+
+def _postprocess_glsl(entry, stage, decls, text, is_es):
+    """Apply ADR-0020 §4.2 deterministic resource naming and §4.3 u_lnv_ndc_fix injection."""
+    src = text.decode("utf-8").replace("\r\n", "\n")
+    if not is_es:
+        src = re.sub(r"^#version 330\b(?! core)", "#version 330 core", src, count=1)
+    stage_ch = "v" if stage == "vertex" else "f"
+
+    # 1. Rename UBO block names to lnv_<v|f>b<slot> so VS b0 and FS b0 never collide.
+    for _group, _binding, kind, _min_size, slot, rname in decls:
+        if kind != "LNV_GPU_BINDING_UNIFORM_BUFFER":
+            continue
+        esc = re.escape(rname)
+        new_block = f"lnv_{stage_ch}b{slot}"
+        pat_type = re.compile(rf"\buniform\s+type_{esc}\b")
+        pat_bare = re.compile(rf"\buniform\s+{esc}\b")
+        if pat_type.search(src):
+            src = pat_type.sub(f"uniform {new_block}", src)
+        elif pat_bare.search(src):
+            src = pat_bare.sub(f"uniform {new_block}", src)
+        else:
+            raise ShaderError(f"{entry}: GLSL output missing UBO block for '{rname}'")
+
+    # 2. Rename SPIRV_Cross_Combined<tex><smp> to lnv_s_<v|f>_t<tex_slot>_s<smp_slot>.
+    tex_decls = [(d[4], d[5]) for d in decls if d[2] in GLES3_TEXTURE_BINDINGS]
+    smp_decls = [(d[4], d[5]) for d in decls if d[2] == "LNV_GPU_BINDING_SAMPLER"]
+    combined_map = {}
+    for t_slot, t_name in tex_decls:
+        dummy_key = f"SPIRV_Cross_Combined{t_name}SPIRV_Cross_DummySampler"
+        combined_map[dummy_key] = f"lnv_s_{stage_ch}_t{t_slot}_s255"
+        for s_slot, s_name in smp_decls:
+            key = f"SPIRV_Cross_Combined{t_name}{s_name}"
+            val = f"lnv_s_{stage_ch}_t{t_slot}_s{s_slot}"
+            if key in combined_map and combined_map[key] != val:
+                raise ShaderError(f"{entry}: ambiguous combined sampler name '{key}' in GLSL")
+            combined_map[key] = val
+
+    def _repl_combined(m):
+        ident = m.group(0)
+        if ident not in combined_map:
+            raise ShaderError(f"{entry}: unmapped combined sampler '{ident}' in GLSL")
+        return combined_map[ident]
+
+    src = re.sub(r"\bSPIRV_Cross_Combined\w+\b", _repl_combined, src)
+
+    # Also catch samplerless textures (texelFetch / textureSize without dummy sampler):
+    # SPIRV-Cross emits `uniform [highp ]sampler2D[Array|Cube] <t_name>;` directly.
+    for t_slot, t_name in tex_decls:
+        esc = re.escape(t_name)
+        if re.search(rf"\buniform\s+(?:(?:lowp|mediump|highp)\s+)?[iu]?sampler\w+\s+{esc}\s*;", src):
+            src = re.sub(rf"\b{esc}\b", f"lnv_s_{stage_ch}_t{t_slot}_s255", src)
+
+    # 3. ADR-0020 §4.3: inject u_lnv_ndc_fix in VS (wrapper main handles early returns) and FS gl_FragCoord.
+    if stage == "vertex":
+        if not re.search(r"\bvoid\s+main\s*\(\s*\)", src):
+            raise ShaderError(f"{entry}: GLSL vertex shader has no void main()")
+        u_decl = "uniform highp vec4 u_lnv_ndc_fix;" if is_es else "uniform vec4 u_lnv_ndc_fix;"
+        src = _insert_after_glsl_prologue(src, u_decl)
+        src = re.sub(r"\bvoid\s+main\s*\(\s*\)", "void lnv_vs_main_()", src, count=1)
+        src = src.rstrip("\n") + (
+            "\n\nvoid main()\n"
+            "{\n"
+            "    lnv_vs_main_();\n"
+            "    gl_Position.y *= u_lnv_ndc_fix.x;\n"
+            "    gl_Position.z = gl_Position.z * u_lnv_ndc_fix.y + gl_Position.w * u_lnv_ndc_fix.z;\n"
+            "}\n"
+        )
+    elif stage == "fragment" and re.search(r"\bgl_FragCoord\b", src):
+        u_decl = "uniform highp vec4 u_lnv_ndc_fix;" if is_es else "uniform vec4 u_lnv_ndc_fix;"
+        src = _insert_after_glsl_prologue(src, u_decl)
+        src = re.sub(
+            r"\bgl_FragCoord\b",
+            "vec4(gl_FragCoord.x, (u_lnv_ndc_fix.x > 0.0) ? (u_lnv_ndc_fix.w - gl_FragCoord.y) : gl_FragCoord.y, gl_FragCoord.z, gl_FragCoord.w)",
+            src,
+        )
+
+    return src.encode("utf-8")
+
+
+def compile_glsl(spirv_cross, spirv, entry, stage, decls, io, workdir, is_es):
+    """Compile SPIR-V to GLSL ES 300 (is_es=True) or GLSL 330 core (is_es=False)."""
+    tag = "es3" if is_es else "330"
+    src = pathlib.Path(workdir) / f"{entry}.glsl.{tag}.spv"
+    out = pathlib.Path(workdir) / f"{entry}.{tag}.glsl"
+    src.write_bytes(spirv)
+    cmd = [spirv_cross, str(src), "--no-420pack-extension",
+           "--entry", entry, "--stage", SPIRV_CROSS_STAGES[stage], "--output", str(out)]
+    if is_es:
+        cmd += ["--es", "--version", "300"]
+    else:
+        cmd += ["--no-es", "--version", "330", "--no-support-nonzero-baseinstance"]
+    if stage == "vertex":
+        for _sem, loc in sorted(io["out"].items(), key=lambda x: x[1]):
+            cmd += ["--rename-interface-variable", "out", str(loc), f"lnv_v{loc}"]
+    elif stage == "fragment":
+        for _sem, loc in sorted(io["in"].items(), key=lambda x: x[1]):
+            cmd += ["--rename-interface-variable", "in", str(loc), f"lnv_v{loc}"]
+    res = _run(cmd)
+    if res.returncode != 0:
+        raise ShaderError(f"spirv-cross (GLSL {tag}) failed for {entry}:\n{(res.stdout + res.stderr).strip()}")
+    return _postprocess_glsl(entry, stage, decls, out.read_bytes(), is_es)
+
+
 # ---- reflection -> binding declarations -----------------------------------------------------------------
 
 def reflect(spec_path, spec, stage, entry, full_blob):
@@ -762,14 +899,21 @@ def compile_entry(spec_path, spec, source, stage, entry, tools, work, include_di
     spirv = compile_dxc(tools.dxc, source, entry, stage, work, include_dirs=include_dirs)
     vulkan, cross, io, workgroup_size, has_storage_tex = reflect_spirv(entry, stage, spirv, decls, cbuffers)
     msl, msl_entry = compile_msl(tools.spirv_cross, SpirvModule.pack(cross), entry, stage, work)
+    glsl_es3 = None
+    glsl_330 = None
+    if _supports_gles3(stage, decls):
+        cross_bytes = SpirvModule.pack(cross)
+        glsl_es3 = compile_glsl(tools.spirv_cross, cross_bytes, entry, stage, decls, io, work, is_es=True)
+        glsl_330 = compile_glsl(tools.spirv_cross, cross_bytes, entry, stage, decls, io, work, is_es=False)
     return {"stage": stage, "entry": entry, "decls": decls, "cbuffers": cbuffers,
-            "dxbc": stripped, "dxil": dxil, "spirv": vulkan, "msl": msl, "msl_entry": msl_entry, "io": io,
+            "dxbc": stripped, "dxil": dxil, "spirv": vulkan, "msl": msl, "msl_entry": msl_entry,
+            "glsl_es3": glsl_es3, "glsl_330": glsl_330, "io": io,
             "workgroup_size": workgroup_size, "has_storage_tex": has_storage_tex}
 
 
 SHADER_PRUNE_PROLOGUE = [
     "/* Prune unused backend shader bytecodes when built against configured GPU backends. */",
-    "#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_D3D12) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL)",
+    "#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_D3D12) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL) || defined(LNV_GPU_HAS_GLES3)",
     "#  define LNV_SHADER_PRUNE_ 1",
     "#else",
     "#  define LNV_SHADER_PRUNE_ 0",
@@ -795,6 +939,20 @@ def emit_entry(name, c):
              f"static const unsigned char {base}_msl[{len(c['msl']) + 1}] = {{ /* MSL source + NUL */",
              bytes_literal(c["msl"] + b"\0"), "};",
              "#endif"]
+    if c.get("glsl_es3") is not None:
+        parts += [
+            "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_GLES3_ES)",
+            f"static const unsigned char {base}_glsl_es3[{len(c['glsl_es3']) + 1}] = {{ /* GLSL ES 300 + NUL */",
+            bytes_literal(c["glsl_es3"] + b"\0"), "};",
+            "#endif",
+        ]
+    if c.get("glsl_330") is not None:
+        parts += [
+            "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_GLES3_330)",
+            f"static const unsigned char {base}_glsl_330[{len(c['glsl_330']) + 1}] = {{ /* GLSL 330 core + NUL */",
+            bytes_literal(c["glsl_330"] + b"\0"), "};",
+            "#endif",
+        ]
     if decls:
         parts.append(f"static const LnvGpuBindingDecl {base}_bindings[{len(decls)}] = {{")
         for group, binding, kind, min_size, slot, rname in decls:
@@ -845,6 +1003,28 @@ def emit_entry(name, c):
         *msl_entry_line,
         "        return true;",
         "#endif",
+    ]
+    if c.get("glsl_es3") is not None:
+        parts += [
+            "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_GLES3_ES)",
+            "    case LNV_GPU_SHADER_GLSL_ES3:",
+            f"        out->code = {base}_glsl_es3;",
+            f"        out->code_size = sizeof({base}_glsl_es3) - 1u;",
+            '        out->entry_point = "main";',
+            "        return true;",
+            "#endif",
+        ]
+    if c.get("glsl_330") is not None:
+        parts += [
+            "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_GLES3_330)",
+            "    case LNV_GPU_SHADER_GLSL_330:",
+            f"        out->code = {base}_glsl_330;",
+            f"        out->code_size = sizeof({base}_glsl_330) - 1u;",
+            '        out->entry_point = "main";',
+            "        return true;",
+            "#endif",
+        ]
+    parts += [
         "    default:",
         "        break;",
         "    }",
@@ -907,14 +1087,16 @@ def generate_render2d_custom(spec_path, spec, source, name, out_dir, tools):
     ]
     parts += emit_entry(name, compiled)
     parts += [
-        f"/** Fill `out_frags` (up to 4 enabled formats) and `out_desc` for lnv_render2d_shader_create (uniform_size = {uniform_size}). */",
-        f"LNV_INLINE void lnv_r2d_custom_shader_{name}(LnvGpuShaderDesc out_frags[4], LnvRender2DShaderDesc *out_desc)",
+        f"/** Fill `out_frags` (up to 6 enabled formats) and `out_desc` for lnv_render2d_shader_create (uniform_size = {uniform_size}). */",
+        f"LNV_INLINE void lnv_r2d_custom_shader_{name}(LnvGpuShaderDesc out_frags[6], LnvRender2DShaderDesc *out_desc)",
         "{",
         "    uint32_t n = 0u;",
         f"    if ({base}(LNV_GPU_SHADER_DXBC, &out_frags[n])) n++;",
         f"    if ({base}(LNV_GPU_SHADER_DXIL, &out_frags[n])) n++;",
         f"    if ({base}(LNV_GPU_SHADER_SPIRV, &out_frags[n])) n++;",
         f"    if ({base}(LNV_GPU_SHADER_MSL, &out_frags[n])) n++;",
+        f"    if ({base}(LNV_GPU_SHADER_GLSL_ES3, &out_frags[n])) n++;",
+        f"    if ({base}(LNV_GPU_SHADER_GLSL_330, &out_frags[n])) n++;",
         "    out_desc->size = (uint32_t)sizeof(LnvRender2DShaderDesc);",
         "    out_desc->fragment = out_frags;",
         "    out_desc->fragment_count = n;",
@@ -989,14 +1171,16 @@ def generate_render3d_custom(spec_path, spec, source, name, out_dir, tools):
     ]
     parts += emit_entry(name, compiled)
     parts += [
-        f"/** Fill `out_frags` (up to 4 enabled formats) and `out_desc` for lnv_r3d_shader_create (uniform_size = {uniform_size}). */",
-        f"LNV_INLINE void lnv_r3d_custom_shader_{name}(LnvGpuShaderDesc out_frags[4], LnvR3dShaderDesc *out_desc)",
+        f"/** Fill `out_frags` (up to 6 enabled formats) and `out_desc` for lnv_r3d_shader_create (uniform_size = {uniform_size}). */",
+        f"LNV_INLINE void lnv_r3d_custom_shader_{name}(LnvGpuShaderDesc out_frags[6], LnvR3dShaderDesc *out_desc)",
         "{",
         "    uint32_t n = 0u;",
         f"    if ({base}(LNV_GPU_SHADER_DXBC, &out_frags[n])) n++;",
         f"    if ({base}(LNV_GPU_SHADER_DXIL, &out_frags[n])) n++;",
         f"    if ({base}(LNV_GPU_SHADER_SPIRV, &out_frags[n])) n++;",
         f"    if ({base}(LNV_GPU_SHADER_MSL, &out_frags[n])) n++;",
+        f"    if ({base}(LNV_GPU_SHADER_GLSL_ES3, &out_frags[n])) n++;",
+        f"    if ({base}(LNV_GPU_SHADER_GLSL_330, &out_frags[n])) n++;",
         "    out_desc->size = (uint32_t)sizeof(LnvR3dShaderDesc);",
         f"    out_desc->mode = {c_mode};",
         "    out_desc->fragment = out_frags;",

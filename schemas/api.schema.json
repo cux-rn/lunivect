@@ -7503,6 +7503,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_GPU_BACKEND_GLES3",
+          "header": "lunivect/gpu.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_GPU_BACKEND_CUSTOM",
           "header": "lunivect/gpu.h",
           "value": "100u",
@@ -7716,6 +7722,18 @@
           "name": "LNV_GPU_SHADER_METALLIB",
           "header": "lunivect/gpu.h",
           "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_SHADER_GLSL_ES3",
+          "header": "lunivect/gpu.h",
+          "value": "6u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_SHADER_GLSL_330",
+          "header": "lunivect/gpu.h",
+          "value": "7u",
           "stability": "stable"
         },
         {

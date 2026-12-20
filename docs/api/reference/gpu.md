@@ -426,7 +426,8 @@ typedef uint32_t LnvGpuBackend;
 #define LNV_GPU_BACKEND_D3D11 1u
 #define LNV_GPU_BACKEND_VULKAN 2u
 #define LNV_GPU_BACKEND_METAL 3u
-#define LNV_GPU_BACKEND_D3D12 4u      /* reserved for Phase 6: LNV_ERR_NOT_IMPLEMENTED */
+#define LNV_GPU_BACKEND_D3D12 4u      /* Direct3D 12 (Windows, ADR-0019) */
+#define LNV_GPU_BACKEND_GLES3 5u      /* OpenGL ES 3.0+ / Desktop OpenGL 3.3 Core (ADR-0020) */
 #define LNV_GPU_BACKEND_CUSTOM 100u   /* supplied through lunivect/backend/gpu.h */
 ```
 
@@ -539,6 +540,8 @@ typedef uint32_t LnvGpuShaderFormat;
 #define LNV_GPU_SHADER_MSL 3u       /* Metal source */
 #define LNV_GPU_SHADER_DXIL 4u      /* D3D12 */
 #define LNV_GPU_SHADER_METALLIB 5u  /* Metal library */
+#define LNV_GPU_SHADER_GLSL_ES3 6u  /* OpenGL ES 3.0 GLSL (#version 300 es, ADR-0020) */
+#define LNV_GPU_SHADER_GLSL_330 7u  /* Desktop OpenGL 3.3 Core GLSL (#version 330 core, ADR-0020) */
 ```
 
 #### `LnvGpuPresentMode`

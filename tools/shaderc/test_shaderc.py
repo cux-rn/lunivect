@@ -655,5 +655,60 @@ class Render3dCustomShaderTest(unittest.TestCase):
         self.assertEqual(rc, 1)
 
 
+class GlslOutputTest(unittest.TestCase):
+    """ADR-0020 §4 GLSL ES 300 / GLSL 330 core post-processing and end-to-end checks."""
+
+    def test_postprocess_names_and_ndc_fix(self):
+        vs_in = (
+            b"#version 330\n\n"
+            b"layout(std140) uniform type_Params\n{\n    vec4 offset;\n} Params;\n"
+            b"layout(location = 0) in vec2 in_var_TEXCOORD0;\n"
+            b"out vec2 lnv_v0;\n\n"
+            b"void main()\n{\n    gl_Position = vec4(in_var_TEXCOORD0 + Params.offset.xy, 0.0, 1.0);\n    lnv_v0 = in_var_TEXCOORD0;\n}\n"
+        )
+        decls_vs = [(0, 0, "LNV_GPU_BINDING_UNIFORM_BUFFER", 16, 0, "Params")]
+        vs_out = shaderc._postprocess_glsl("vs_main", "vertex", decls_vs, vs_in, is_es=False).decode("utf-8")
+        self.assertTrue(vs_out.startswith("#version 330 core\n"))
+        self.assertIn("uniform lnv_vb0", vs_out)
+        self.assertIn("uniform vec4 u_lnv_ndc_fix;", vs_out)
+        self.assertIn("void lnv_vs_main_()", vs_out)
+        self.assertIn("gl_Position.y *= u_lnv_ndc_fix.x;", vs_out)
+
+        fs_in = (
+            b"#version 300 es\nprecision mediump float;\n\n"
+            b"layout(std140) uniform type_Params\n{\n    highp vec4 color;\n} Params;\n"
+            b"uniform highp sampler2D SPIRV_Cross_Combinedtexsmp;\n"
+            b"in highp vec2 lnv_v0;\n"
+            b"layout(location = 0) out highp vec4 out_var_SV_Target;\n\n"
+            b"void main()\n{\n    out_var_SV_Target = texture(SPIRV_Cross_Combinedtexsmp, lnv_v0) * Params.color;\n}\n"
+        )
+        decls_fs = [
+            (0, 0, "LNV_GPU_BINDING_UNIFORM_BUFFER", 16, 0, "Params"),
+            (1, 0, "LNV_GPU_BINDING_TEXTURE", 0, 0, "tex"),
+            (1, 1, "LNV_GPU_BINDING_SAMPLER", 0, 0, "smp"),
+        ]
+        fs_out = shaderc._postprocess_glsl("ps_tex", "fragment", decls_fs, fs_in, is_es=True).decode("utf-8")
+        self.assertIn("uniform lnv_fb0", fs_out)
+        self.assertIn("lnv_s_f_t0_s0", fs_out)
+        self.assertNotIn("SPIRV_Cross_Combined", fs_out)
+
+    def test_emit_entry_gles3_prune_guards_and_compute_skip(self):
+        c_gfx = {
+            "stage": "vertex", "entry": "vs_main", "decls": [],
+            "dxbc": b"\x01", "dxil": b"\x02", "spirv": [1], "msl": b"vertex void vs_main(){}",
+            "msl_entry": "vs_main", "glsl_es3": b"#version 300 es\n", "glsl_330": b"#version 330 core\n",
+            "workgroup_size": (0, 0, 0), "has_storage_tex": False,
+        }
+        hdr = "\n".join(shaderc.emit_entry("t", c_gfx))
+        self.assertIn("defined(LNV_GPU_HAS_GLES3_ES)", hdr)
+        self.assertIn("defined(LNV_GPU_HAS_GLES3_330)", hdr)
+        self.assertIn("LNV_GPU_SHADER_GLSL_ES3", hdr)
+        self.assertIn("LNV_GPU_SHADER_GLSL_330", hdr)
+        self.assertFalse(shaderc._supports_gles3("compute", []))
+        self.assertFalse(shaderc._supports_gles3(
+            "vertex", [(0, 0, "LNV_GPU_BINDING_STORAGE_BUFFER_RO", 0, 0, "sb")]
+        ))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
