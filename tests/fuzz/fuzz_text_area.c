@@ -148,9 +148,28 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             (void)lnv_text_area_scroll_to_line(g_fuzz_ta_ui, g_fuzz_ta_node, li);
             break;
         }
-        case 6u:
-            (void)lnv_node_set_bool(g_fuzz_ta_ui, g_fuzz_ta_node, LNV_PROP_WORD_WRAP, (op & 8u) != 0u);
+        case 6u: {
+            uint8_t sub = (op >> 3u) & 3u;
+            if (sub == 0u) {
+                (void)lnv_node_set_bool(g_fuzz_ta_ui, g_fuzz_ta_node, LNV_PROP_WORD_WRAP, (op & 32u) != 0u);
+            } else if (sub == 1u) {
+                int32_t ts = (pos < size) ? (int32_t)(data[pos++] % 20u) : 4;
+                (void)lnv_node_set_int(g_fuzz_ta_ui, g_fuzz_ta_node, LNV_PROP_TAB_SIZE, ts);
+            } else if (sub == 2u) {
+                (void)lnv_node_set_bool(g_fuzz_ta_ui, g_fuzz_ta_node, LNV_PROP_ACCEPT_TAB, (op & 32u) != 0u);
+            } else {
+                uint8_t n = pos < size ? data[pos++] : 0u;
+                size_t avail = size - pos;
+                size_t take = n < avail ? (size_t)n : avail;
+                char sbuf[256];
+                if (take > 255u) take = 255u;
+                if (take > 0u) memcpy(sbuf, data + pos, take);
+                sbuf[take] = '\0';
+                (void)lnv_node_set_string(g_fuzz_ta_ui, g_fuzz_ta_node, LNV_PROP_TEXT, sbuf);
+                pos += take;
+            }
             break;
+        }
         default: {
             if ((op & 8u) != 0u) {
                 /* Small undo budget mode: exercise over-budget undo history clear + undo/redo. */
