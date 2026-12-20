@@ -154,13 +154,13 @@ D3D12 硬件对 shader-visible 描述符堆有两项硬约束（[Microsoft Learn
 typedef struct LnvGpuD3D12Import {
     uint32_t size;                     /* = sizeof(LnvGpuD3D12Import) (frozen LNV_GPU_D3D12_IMPORT_SIZE_1_0) */
     struct ID3D12Device *device;       /* borrowed; AddRef'd while imported, Release'd on destroy/lost */
-    uint32_t node_mask;                /* 0 = default single-GPU node (1u); non-zero must be single bit < GetNodeCount() */
+    uint32_t node_mask;                /* 0 or 1u in 1.0 (node 0 only); > 1u single-bit returns LNV_ERR_UNSUPPORTED */
     uint32_t flags;                    /* reserved, must be 0 in 1.0 */
     uint64_t timestamp_frequency;      /* optional host queue ticks/sec (0 = disable GPU timestamps; see Rev-OQ-1) */
 } LnvGpuD3D12Import;
 
 /* Validates SM >= 6.0, adapter LUID resolution for D3D12MA, and node_mask (multi-bit -> INVALID_ARGUMENT,
- * out-of-range node -> UNSUPPORTED). */
+ * single-bit > 1u -> UNSUPPORTED in 1.0; erratum 2026-12-20, 30#13). */
 LNV_API LnvResult lnv_gpu_device_import_d3d12(LnvContext *ctx, const LnvGpuD3D12Import *import,
                                               const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);
 LNV_API LnvResult lnv_gpu_device_restore_d3d12(LnvGpuDevice *device, const LnvGpuD3D12Import *import);

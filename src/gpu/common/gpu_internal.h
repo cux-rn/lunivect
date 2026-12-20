@@ -221,6 +221,7 @@ struct LnvGpuSwapchain {
     uint32_t width, height;
     LnvGpuFormat format;
     bool acquired;
+    bool needs_resize;            /* true after backend swapchain_resize failure until a resize succeeds */
     uint64_t acquired_frame;
     char name[LNV_GPU_DEBUG_NAME_MAX];
 };
