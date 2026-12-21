@@ -1498,21 +1498,59 @@ LnvResult lnv_path_boolean(const LnvAllocator *alloc,
 
 static LnvResult po_add_poly_to_edges_(PoEdgeVec_ *edges, const PoD2_ *poly, uint32_t n, int src)
 {
-    uint32_t i;
-    PoI2_ first_q, prev_q, cur_q;
-    LnvResult r;
+    PoI2_ qbuf[80];
+    PoI2_ *q = qbuf;
+    size_t q_bytes = 0u;
+    uint32_t i, qn = 0u;
+    PoI128_ area2;
+    bool reverse;
+    LnvResult r = LNV_OK;
+
     if (n < 3u) return LNV_OK;
-    r = po_quantize_(poly[0].x, poly[0].y, &first_q);
-    if (r != LNV_OK) return r;
-    prev_q = first_q;
-    for (i = 1u; i < n; ++i) {
-        r = po_quantize_(poly[i].x, poly[i].y, &cur_q);
-        if (r != LNV_OK) return r;
-        r = po_add_raw_edge_(edges, prev_q, cur_q, src);
-        if (r != LNV_OK) return r;
-        prev_q = cur_q;
+    if (n > 80u) {
+        if (lnv_mul_overflow_size((size_t)n, sizeof(PoI2_), &q_bytes)) return LNV_ERR_LIMIT_EXCEEDED;
+        q = (PoI2_ *)lnv_alloc(edges->alloc, q_bytes, LNV_ALIGNOF(PoI2_));
+        if (q == NULL) return LNV_ERR_OUT_OF_MEMORY;
     }
-    return po_add_raw_edge_(edges, prev_q, first_q, src);
+
+    for (i = 0u; i < n; ++i) {
+        PoI2_ pt;
+        r = po_quantize_(poly[i].x, poly[i].y, &pt);
+        if (r != LNV_OK) goto done;
+        if (qn > 0u && po_pt_eq_(q[qn - 1u], pt)) continue;
+        q[qn++] = pt;
+    }
+    while (qn > 1u && po_pt_eq_(q[qn - 1u], q[0])) qn--;
+    if (qn < 3u) goto done;
+
+    /* Normalize every stroke/offset piece to CW positive signed area in y-down so overlapping
+     * segment quads, caps, and joins reinforce under NONZERO instead of cancelling into holes. */
+    area2 = po_i128_from_i64_(0);
+    for (i = 0u; i < qn; ++i) {
+        PoI2_ a = q[i];
+        PoI2_ b = q[(i + 1u) % qn];
+        area2 = po_i128_add_(area2, po_cross128_(a.x, a.y, b.x, b.y));
+    }
+    if (po_i128_sgn_(area2) == 0) goto done;
+    reverse = (po_i128_sgn_(area2) < 0);
+
+    if (!reverse) {
+        for (i = 0u; i < qn; ++i) {
+            r = po_add_raw_edge_(edges, q[i], q[(i + 1u) % qn], src);
+            if (r != LNV_OK) goto done;
+        }
+    } else {
+        for (i = 0u; i < qn; ++i) {
+            uint32_t i0 = (i == 0u) ? 0u : (qn - i);
+            uint32_t i1 = qn - 1u - i;
+            r = po_add_raw_edge_(edges, q[i0], q[i1], src);
+            if (r != LNV_OK) goto done;
+        }
+    }
+
+done:
+    if (q != qbuf) lnv_free(edges->alloc, q, q_bytes, LNV_ALIGNOF(PoI2_));
+    return r;
 }
 
 static uint32_t po_arc_segs_(double radius, double angle, double tol)

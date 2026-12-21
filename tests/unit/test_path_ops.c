@@ -466,6 +466,69 @@ static void test_path_ops_stroke_to_outline(void)
     sd.dash_count = LNV_PATH_OPS_MAX_DASHES + 1u;
     LNV_CHECK_EQ_INT(lnv_path_stroke_to_outline(&ca.iface, &ln, &sd, &out), LNV_ERR_INVALID_ARGUMENT);
 
+    /* Wide triangle stroke & offset and folded hook: unified CW piece winding leaves zero holes
+     * anywhere strictly inside distance < w/2 - 0.5 from centerline (PR #397 Item 1). */
+    {
+        static const LnvPathVerb tri_v[] = {
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE
+        };
+        static const LnvVec2 tri_p[] = {{0.0f, 0.0f}, {10.0f, 0.0f}, {5.0f, 8.0f}};
+        static const LnvPathVerb hook_v[] = {
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO
+        };
+        static const LnvVec2 hook_p[] = {{0.0f, 0.0f}, {60.0f, 0.0f}, {4.0f, 4.0f}, {55.0f, 10.0f}};
+        LnvPathData td = {tri_v, 4u, tri_p, 3u};
+        LnvPathData hd = {hook_v, 4u, hook_p, 4u};
+        PoSeg_ in_segs[16];
+        uint32_t in_n;
+        int ix, iy;
+
+        sd = lnv_path_stroke_desc_default();
+        sd.width = 100.0f;
+        sd.align = LNV_STROKE_CENTER;
+        sd.cap = LNV_STROKE_CAP_ROUND;
+        sd.join = LNV_STROKE_JOIN_ROUND;
+        LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &td, &sd, &out));
+        od = lnv_path_owned_data(&out);
+        ns = po_ref_flatten_segs_(&od, segs, 512u);
+        in_n = po_ref_flatten_segs_(&td, in_segs, 16u);
+        for (iy = -50; iy <= 58; iy += 4) {
+            for (ix = -50; ix <= 60; ix += 4) {
+                double d = po_ref_min_dist_(in_segs, in_n, (double)ix, (double)iy);
+                if (d < 49.5) {
+                    LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, (double)ix, (double)iy));
+                }
+            }
+        }
+
+        LNV_CHECK_OK(lnv_path_offset(&ca.iface, &td, LNV_FILL_NONZERO, 50.0f,
+                                     LNV_STROKE_JOIN_ROUND, 4.0f, 0.25f, &out));
+        od = lnv_path_owned_data(&out);
+        ns = po_ref_flatten_segs_(&od, segs, 512u);
+        for (iy = -50; iy <= 58; iy += 4) {
+            for (ix = -50; ix <= 60; ix += 4) {
+                double d = po_ref_min_dist_(in_segs, in_n, (double)ix, (double)iy);
+                if (d < 49.5 || po_ref_inside_(in_segs, in_n, LNV_FILL_NONZERO, (double)ix, (double)iy)) {
+                    LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, (double)ix, (double)iy));
+                }
+            }
+        }
+
+        sd.width = 40.0f;
+        LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &hd, &sd, &out));
+        od = lnv_path_owned_data(&out);
+        ns = po_ref_flatten_segs_(&od, segs, 512u);
+        in_n = po_ref_flatten_segs_(&hd, in_segs, 16u);
+        for (iy = -20; iy <= 30; iy += 2) {
+            for (ix = -20; ix <= 80; ix += 2) {
+                double d = po_ref_min_dist_(in_segs, in_n, (double)ix, (double)iy);
+                if (d < 19.5) {
+                    LNV_CHECK(po_ref_inside_(segs, ns, LNV_FILL_NONZERO, (double)ix, (double)iy));
+                }
+            }
+        }
+    }
+
     lnv_path_owned_free(&out);
     LNV_CHECK_EQ_U64(ca.live_bytes, 0u);
 }
