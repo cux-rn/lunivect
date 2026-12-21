@@ -907,42 +907,83 @@ static LnvResult twoway_convert_cb_(void *user, const LnvValue *in, LnvValue *ou
     return LNV_OK;
 }
 
-static LnvResult bind_slot_alloc_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *owner, LnvLayoutBindSlot_ **out_slot)
+static LnvResult bind_slot_prepare_raw_(LnvLayoutInstance *inst, LnvLayoutBindSlot_ **out_slot)
 {
     LnvLayoutBindSlot_ *s = (LnvLayoutBindSlot_ *)lnv_alloc(inst->alloc, sizeof(*s), LNV_ALIGNOF(LnvLayoutBindSlot_));
-    uint32_t sid;
     if (s == NULL) return LNV_ERR_OUT_OF_MEMORY;
     memset(s, 0, sizeof(*s));
+    s->inst = inst;
+    s->slot_id = UINT32_MAX;
+    *out_slot = s;
+    return LNV_OK;
+}
 
+static LnvResult bind_slots_ensure_cap_(LnvLayoutInstance *inst, uint32_t extra_needed)
+{
+    size_t required = 0u;
+    size_t ncap = 0u;
+    size_t alloc_bytes = 0u;
+    LnvLayoutBindSlot_ **na;
+    if (extra_needed == 0u) return LNV_OK;
+    if (lnv_add_overflow_size((size_t)inst->bind_slot_count, (size_t)extra_needed, &required)) {
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    if (required <= (size_t)inst->bind_slot_cap) return LNV_OK;
+    ncap = (inst->bind_slot_cap == 0u) ? 16u : (size_t)inst->bind_slot_cap * 2u;
+    while (ncap < required) {
+        size_t doubled = 0u;
+        if (lnv_mul_overflow_size(ncap, 2u, &doubled)) {
+            ncap = required;
+            break;
+        }
+        ncap = doubled;
+    }
+    if (ncap > (size_t)UINT32_MAX ||
+        lnv_mul_overflow_size(ncap, sizeof(*na), &alloc_bytes)) {
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    na = (LnvLayoutBindSlot_ **)lnv_alloc(inst->alloc, alloc_bytes, LNV_ALIGNOF(LnvLayoutBindSlot_ *));
+    if (na == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    if (inst->bind_slot_count > 0u) {
+        memcpy(na, inst->bind_slots, (size_t)inst->bind_slot_count * sizeof(*na));
+    }
+    if (inst->bind_slots != NULL) {
+        lnv_free(inst->alloc, inst->bind_slots, (size_t)inst->bind_slot_cap * sizeof(*na),
+                 LNV_ALIGNOF(LnvLayoutBindSlot_ *));
+    }
+    inst->bind_slots = na;
+    inst->bind_slot_cap = (uint32_t)ncap;
+    return LNV_OK;
+}
+
+static void bind_slot_assign_id_(LnvLayoutInstance *inst, LnvLayoutBindSlot_ *s)
+{
+    uint32_t sid;
     if (inst->free_slot_count > 0u) {
         sid = inst->free_slots[--inst->free_slot_count];
     } else {
-        if (inst->bind_slot_count == inst->bind_slot_cap) {
-            uint32_t ncap = (inst->bind_slot_cap == 0u) ? 16u : inst->bind_slot_cap * 2u;
-            LnvLayoutBindSlot_ **na = (LnvLayoutBindSlot_ **)lnv_alloc(
-                inst->alloc, (size_t)ncap * sizeof(*na), LNV_ALIGNOF(LnvLayoutBindSlot_ *));
-            if (na == NULL) {
-                lnv_free(inst->alloc, s, sizeof(*s), LNV_ALIGNOF(LnvLayoutBindSlot_));
-                return LNV_ERR_OUT_OF_MEMORY;
-            }
-            if (inst->bind_slot_count > 0u) {
-                memcpy(na, inst->bind_slots, (size_t)inst->bind_slot_count * sizeof(*na));
-            }
-            if (inst->bind_slots != NULL) {
-                lnv_free(inst->alloc, inst->bind_slots, (size_t)inst->bind_slot_cap * sizeof(*na),
-                         LNV_ALIGNOF(LnvLayoutBindSlot_ *));
-            }
-            inst->bind_slots = na;
-            inst->bind_slot_cap = ncap;
-        }
         sid = inst->bind_slot_count++;
     }
     inst->bind_slots[sid] = s;
-    s->inst = inst;
-    s->owner = owner;
     s->slot_id = sid;
     s->alive = true;
     snprintf(s->proxy_path, sizeof(s->proxy_path), "b_%u", (unsigned)sid);
+}
+
+static LnvResult bind_slot_alloc_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *owner, LnvLayoutBindSlot_ **out_slot)
+{
+    LnvLayoutBindSlot_ *s = NULL;
+    LnvResult r = bind_slot_prepare_raw_(inst, &s);
+    if (r != LNV_OK) return r;
+    if (inst->free_slot_count == 0u) {
+        r = bind_slots_ensure_cap_(inst, 1u);
+        if (r != LNV_OK) {
+            lnv_free(inst->alloc, s, sizeof(*s), LNV_ALIGNOF(LnvLayoutBindSlot_));
+            return r;
+        }
+    }
+    bind_slot_assign_id_(inst, s);
+    s->owner = owner;
     if (owner != NULL) {
         s->next_owner = owner->first_bind;
         owner->first_bind = s;
@@ -1169,115 +1210,81 @@ static bool tr_val_has_bind_arg_(const LnvlSemaDoc *doc, const LnvlSemaVal *sv)
     return false;
 }
 
-static LnvResult install_prop_binding_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in,
-                                       const LnvLayoutDoc *doc, LnvPropId prop_id,
-                                       const LnvPropertyInfo *pinfo, uint32_t bcod_idx,
-                                       const InstScope_ *scope)
+static void layout_emit_prop_diag_(LnvLayoutInstance *inst, LnvNode ui_node, LnvPropId pid,
+                                   LnvResult err, const char *msg)
 {
-    const LnvlSemaBcod *bc = &doc->sema->bcods[bcod_idx];
-    LnvLayoutBindSlot_ *slot = NULL;
-    LnvResult r;
-
-    if (bc->mode == LNVL_BIND_MODE_ONETIME) {
-        LnvLayoutVmEvalEnv_ env;
-        LnvLayoutBVal_ bv;
-        LnvValue val;
-        memset(&env, 0, sizeof(env));
-        env.doc = doc->sema;
-        env.model = inst->model;
-        env.repeat_prefix = scope->repeat_prefix;
-        env.repeat_index = scope->repeat_index;
-        env.param_vals = scope->param_vals;
-        env.param_count = scope->param_count;
-        r = lnv_layout_vm_eval_(&inst->vm, &env, bc, &bv);
-        if (r == LNV_OK) {
-            r = lnv_layout_bval_to_ui_(&inst->vm, &bv, pinfo->type, pinfo, &val);
-            if (r == LNV_OK) return lnv_node_set(inst->ui, in->ui_node, prop_id, &val);
-        }
-        if (r != LNV_ERR_NOT_FOUND && inst->on_eval_error != NULL) {
-            inst->on_eval_error(inst->eval_error_user, in->ui_node, prop_id, r, inst->vm.err_msg);
-        }
-        if (bc->has_fallback && bc->fallback_val_idx < doc->sema->val_count) {
-            if (lnv_layout_sema_val_to_ui_(doc->sema, &doc->sema->vals[bc->fallback_val_idx], pinfo->type, pinfo,
-                                           inst->ui, in->ui_node, lnv_ui_effective_theme_(inst->ui, in->ui_node),
-                                           &inst->hooks, scope->param_vals, scope->param_count,
-                                           inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
-                                           inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
-                                           &inst->tr_scratch, &val) == LNV_OK) {
-                return lnv_node_set(inst->ui, in->ui_node, prop_id, &val);
-            }
-        }
-        return LNV_OK;
-    }
-
-    r = bind_slot_alloc_(inst, in, &slot);
-    if (r != LNV_OK) return r;
-    slot->ui_node = in->ui_node;
-    slot->prop_id = prop_id;
-    slot->prop_info = *pinfo;
-    slot->doc = doc;
-    slot->bcod_or_val_idx = bcod_idx;
-
-    if (bc->mode == LNVL_BIND_MODE_TWOWAY) {
-        const char *raw_path;
-        slot->kind = LNV_LAYOUT_BIND_KIND_TWOWAY;
-        if (bc->dep_count == 0u) return LNV_ERR_INVALID_DATA;
-        raw_path = rt_doc_str_(doc, doc->sema->u32_pool[bc->dep_start]);
-        r = rt_resolve_dep_path_(inst->alloc, raw_path, scope->repeat_prefix, &slot->twoway_path);
-        if (r != LNV_OK) return r;
-        if (inst->model != NULL) {
-            LnvBindingDesc bd = lnv_binding_desc_default();
-            bd.model = inst->model;
-            bd.path = slot->twoway_path;
-            bd.mode = LNV_BINDING_TWO_WAY;
-            bd.convert = twoway_convert_cb_;
-            bd.user = slot;
-            r = lnv_node_bind(inst->ui, in->ui_node, prop_id, &bd, &slot->ui_bind_sub);
-            if (r != LNV_OK) return r;
-        } else if (bc->has_fallback && bc->fallback_val_idx < doc->sema->val_count) {
-            LnvValue fval;
-            if (lnv_layout_sema_val_to_ui_(doc->sema, &doc->sema->vals[bc->fallback_val_idx], pinfo->type, pinfo,
-                                           inst->ui, in->ui_node, lnv_ui_effective_theme_(inst->ui, in->ui_node),
-                                           &inst->hooks, scope->param_vals, scope->param_count,
-                                           inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
-                                           inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
-                                           &inst->tr_scratch, &fval) == LNV_OK) {
-                (void)lnv_node_set(inst->ui, in->ui_node, prop_id, &fval);
-            }
-        }
-        return LNV_OK;
-    }
-
-    /* ONE_WAY reactive expression binding via proxy_model (LNV_SOURCE_BINDING + 0 steady-state allocs). */
-    slot->kind = LNV_LAYOUT_BIND_KIND_PROP;
-    r = bind_slot_populate_deps_(inst, slot, doc, bc, scope->repeat_prefix);
-    if (r != LNV_OK) return r;
-    r = bind_slot_sub_model_(inst, slot);
-    if (r != LNV_OK) return r;
-    {
-        LnvBindingDesc bd = lnv_binding_desc_default();
-        bd.model = &inst->proxy_model;
-        bd.path = slot->proxy_path;
-        bd.mode = LNV_BINDING_ONE_WAY;
-        r = lnv_node_bind(inst->ui, in->ui_node, prop_id, &bd, &slot->ui_bind_sub);
-        return r;
+    lnv_log_write(lnv_context_log_sink(inst->ctx), LNV_LOG_WARN, "layout", NULL, 0, "%s", msg);
+    if (inst->on_eval_error != NULL) {
+        inst->on_eval_error(inst->eval_error_user, ui_node, pid, err, msg);
     }
 }
 
-static LnvResult install_tr_binding_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in,
-                                     const LnvLayoutDoc *doc, LnvPropId prop_id,
-                                     const LnvPropertyInfo *pinfo, uint32_t val_idx,
-                                     const InstScope_ *scope)
+typedef struct LnvLayoutPrepProp_ {
+    LnvPropId           prop_id;
+    LnvPropertyInfo     pinfo;
+    uint32_t            val_or_bcod;
+    bool                skip;
+    bool                is_binding;
+    bool                is_onetime;
+    bool                unchanged;
+    bool                needs_reconv;
+    bool                clear_prop;
+    LnvValue            val;
+    LnvLayoutBindSlot_ *slot;
+} LnvLayoutPrepProp_;
+
+static LnvResult apply_onetime_binding_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in,
+                                        const LnvLayoutDoc *doc, LnvPropId prop_id,
+                                        const LnvPropertyInfo *pinfo, uint32_t bcod_idx,
+                                        const InstScope_ *scope)
+{
+    const LnvlSemaBcod *bc = &doc->sema->bcods[bcod_idx];
+    LnvLayoutVmEvalEnv_ env;
+    LnvLayoutBVal_ bv;
+    LnvValue val;
+    LnvResult r;
+    memset(&env, 0, sizeof(env));
+    env.doc = doc->sema;
+    env.model = inst->model;
+    env.repeat_prefix = scope->repeat_prefix;
+    env.repeat_index = scope->repeat_index;
+    env.param_vals = scope->param_vals;
+    env.param_count = scope->param_count;
+    r = lnv_layout_vm_eval_(&inst->vm, &env, bc, &bv);
+    if (r == LNV_OK) {
+        r = lnv_layout_bval_to_ui_(&inst->vm, &bv, pinfo->type, pinfo, &val);
+        if (r == LNV_OK) return lnv_node_set(inst->ui, in->ui_node, prop_id, &val);
+    }
+    if (r != LNV_ERR_NOT_FOUND && inst->on_eval_error != NULL) {
+        inst->on_eval_error(inst->eval_error_user, in->ui_node, prop_id, r, inst->vm.err_msg);
+    }
+    if (bc->has_fallback && bc->fallback_val_idx < doc->sema->val_count) {
+        if (lnv_layout_sema_val_to_ui_(doc->sema, &doc->sema->vals[bc->fallback_val_idx], pinfo->type, pinfo,
+                                       inst->ui, in->ui_node, lnv_ui_effective_theme_(inst->ui, in->ui_node),
+                                       &inst->hooks, scope->param_vals, scope->param_count,
+                                       inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
+                                       inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
+                                       &inst->tr_scratch, &val) == LNV_OK) {
+            return lnv_node_set(inst->ui, in->ui_node, prop_id, &val);
+        }
+    }
+    return LNV_OK;
+}
+
+static LnvResult prepare_tr_slot_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc,
+                                  LnvNode ui_node, LnvPropId prop_id,
+                                  const LnvPropertyInfo *pinfo, uint32_t val_idx,
+                                  const InstScope_ *scope, LnvLayoutBindSlot_ **out_slot)
 {
     const LnvlSemaVal *sv = &doc->sema->vals[val_idx];
     LnvLayoutBindSlot_ *slot = NULL;
     uint32_t total_deps = 0u, i, j, cursor = 0u;
     LnvResult r;
 
-    r = bind_slot_alloc_(inst, in, &slot);
+    r = bind_slot_prepare_raw_(inst, &slot);
     if (r != LNV_OK) return r;
     slot->kind = LNV_LAYOUT_BIND_KIND_TR;
-    slot->ui_node = in->ui_node;
+    slot->ui_node = ui_node;
     slot->prop_id = prop_id;
     slot->prop_info = *pinfo;
     slot->doc = doc;
@@ -1301,6 +1308,7 @@ static LnvResult install_tr_binding_(LnvLayoutInstance *inst, LnvLayoutInstNode_
             }
             slot->dep_paths = NULL;
             slot->dep_tokens = NULL;
+            bind_slot_destroy_(inst, slot);
             return LNV_ERR_OUT_OF_MEMORY;
         }
         memset(slot->dep_paths, 0, (size_t)total_deps * sizeof(char *));
@@ -1313,20 +1321,58 @@ static LnvResult install_tr_binding_(LnvLayoutInstance *inst, LnvLayoutInstNode_
                 for (j = 0u; j < bc->dep_count; ++j) {
                     const char *raw = rt_doc_str_(doc, doc->sema->u32_pool[bc->dep_start + j]);
                     r = rt_resolve_dep_path_(inst->alloc, raw, scope->repeat_prefix, &slot->dep_paths[cursor++]);
-                    if (r != LNV_OK) return r;
+                    if (r != LNV_OK) {
+                        bind_slot_destroy_(inst, slot);
+                        return r;
+                    }
                 }
             }
         }
     }
-    r = bind_slot_sub_model_(inst, slot);
+    *out_slot = slot;
+    return LNV_OK;
+}
+
+static LnvResult prepare_prop_slot_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc,
+                                    LnvNode ui_node, LnvPropId prop_id,
+                                    const LnvPropertyInfo *pinfo, uint32_t bcod_idx,
+                                    const InstScope_ *scope, LnvLayoutBindSlot_ **out_slot)
+{
+    const LnvlSemaBcod *bc = &doc->sema->bcods[bcod_idx];
+    LnvLayoutBindSlot_ *slot = NULL;
+    LnvResult r;
+
+    r = bind_slot_prepare_raw_(inst, &slot);
     if (r != LNV_OK) return r;
-    {
-        LnvBindingDesc bd = lnv_binding_desc_default();
-        bd.model = &inst->proxy_model;
-        bd.path = slot->proxy_path;
-        bd.mode = LNV_BINDING_ONE_WAY;
-        return lnv_node_bind(inst->ui, in->ui_node, prop_id, &bd, &slot->ui_bind_sub);
+    slot->ui_node = ui_node;
+    slot->prop_id = prop_id;
+    slot->prop_info = *pinfo;
+    slot->doc = doc;
+    slot->bcod_or_val_idx = bcod_idx;
+
+    if (bc->mode == LNVL_BIND_MODE_TWOWAY) {
+        const char *raw_path;
+        slot->kind = LNV_LAYOUT_BIND_KIND_TWOWAY;
+        if (bc->dep_count == 0u) {
+            bind_slot_destroy_(inst, slot);
+            return LNV_ERR_INVALID_DATA;
+        }
+        raw_path = rt_doc_str_(doc, doc->sema->u32_pool[bc->dep_start]);
+        r = rt_resolve_dep_path_(inst->alloc, raw_path, scope->repeat_prefix, &slot->twoway_path);
+        if (r != LNV_OK) {
+            bind_slot_destroy_(inst, slot);
+            return r;
+        }
+    } else {
+        slot->kind = LNV_LAYOUT_BIND_KIND_PROP;
+        r = bind_slot_populate_deps_(inst, slot, doc, bc, scope->repeat_prefix);
+        if (r != LNV_OK) {
+            bind_slot_destroy_(inst, slot);
+            return r;
+        }
     }
+    *out_slot = slot;
+    return LNV_OK;
 }
 
 static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in,
@@ -1336,10 +1382,15 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
 {
     const char *new_id = NULL;
     uint32_t i, j;
-    LnvResult r;
+    LnvResult r = LNV_OK;
     LnvLayoutAppliedProp_ *new_props = NULL;
+    uint32_t kept_prop_count = 0u;
+    uint32_t needed_slots = 0u;
+    LnvLayoutPrepProp_ *prep = NULL;
     char **new_classes = NULL;
+    LnvUiEventType *new_ev_types = NULL;
     LnvLayoutEventSub_ **new_events = NULL;
+    bool committed_props = false;
 
     /* 1. Node id (name). */
     if (scope->id_override != NULL && scope->id_override[0] != '\0') {
@@ -1417,80 +1468,243 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
         in->local_theme = NULL;
     }
 
-    /* 4. Properties & bindings (validate ALL new props & events BEFORE mutating old state, 44-G). */
-    {
-        LnvPropertyInfo *new_pinfos = NULL;
-        LnvUiEventType *new_ev_types = NULL;
-        if (sn->prop_count > 0u) {
-            new_props = (LnvLayoutAppliedProp_ *)lnv_alloc(inst->alloc, (size_t)sn->prop_count * sizeof(*new_props),
-                                                           LNV_ALIGNOF(LnvLayoutAppliedProp_));
-            new_pinfos = (LnvPropertyInfo *)lnv_alloc(inst->alloc, (size_t)sn->prop_count * sizeof(*new_pinfos),
-                                                      LNV_ALIGNOF(LnvPropertyInfo));
-            if (new_props == NULL || new_pinfos == NULL) {
-                if (new_props != NULL) lnv_free(inst->alloc, new_props, (size_t)sn->prop_count * sizeof(*new_props),
-                                                LNV_ALIGNOF(LnvLayoutAppliedProp_));
-                if (new_pinfos != NULL) lnv_free(inst->alloc, new_pinfos, (size_t)sn->prop_count * sizeof(*new_pinfos),
-                                                 LNV_ALIGNOF(LnvPropertyInfo));
-                return LNV_ERR_OUT_OF_MEMORY;
-            }
-            memset(new_props, 0, (size_t)sn->prop_count * sizeof(*new_props));
-            memset(new_pinfos, 0, (size_t)sn->prop_count * sizeof(*new_pinfos));
-        }
-        if (sn->event_count > 0u) {
-            new_ev_types = (LnvUiEventType *)lnv_alloc(inst->alloc, (size_t)sn->event_count * sizeof(*new_ev_types),
-                                                       LNV_ALIGNOF(LnvUiEventType));
-            if (new_ev_types == NULL) {
-                if (new_props != NULL) lnv_free(inst->alloc, new_props, (size_t)sn->prop_count * sizeof(*new_props),
-                                                LNV_ALIGNOF(LnvLayoutAppliedProp_));
-                if (new_pinfos != NULL) lnv_free(inst->alloc, new_pinfos, (size_t)sn->prop_count * sizeof(*new_pinfos),
-                                                 LNV_ALIGNOF(LnvPropertyInfo));
-                return LNV_ERR_OUT_OF_MEMORY;
-            }
-        }
-
-        /* Resolve and validate all new prop IDs, property infos, and event types first. */
-        for (i = 0u; i < sn->prop_count; ++i) {
-            const LnvlSemaPropAssign *pa = &doc->sema->prop_assigns[sn->prop_start + i];
-            const char *pname = rt_doc_str_(doc, doc->sema->syms[pa->sym_prop].name_str);
-            LnvPropId pid = 0u;
-            r = lnv_ui_find_property(inst->ui, pname, &pid);
-            if (r == LNV_OK) r = lnv_ui_property_info(inst->ui, pid, &new_pinfos[i]);
-            if (r != LNV_OK) {
-                if (new_ev_types != NULL) lnv_free(inst->alloc, new_ev_types, (size_t)sn->event_count * sizeof(*new_ev_types),
+    /* 4. Phase 1 (Prepare): validate props (RFC-0015 §4.3 skip+diag on missing prop / type mismatch /
+     * unknown enum or flag), preallocate binding slots + deps + event subs, and reserve slot table
+     * capacity BEFORE clearing any old binding or mutating UI properties (RFC-0015 §6.3 #7, KI-1065). */
+    if (sn->prop_count > 0u) {
+        prep = (LnvLayoutPrepProp_ *)lnv_alloc(inst->alloc, (size_t)sn->prop_count * sizeof(*prep),
+                                               LNV_ALIGNOF(LnvLayoutPrepProp_));
+        if (prep == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        memset(prep, 0, (size_t)sn->prop_count * sizeof(*prep));
+    }
+    if (sn->event_count > 0u) {
+        new_ev_types = (LnvUiEventType *)lnv_alloc(inst->alloc, (size_t)sn->event_count * sizeof(*new_ev_types),
                                                    LNV_ALIGNOF(LnvUiEventType));
-                if (new_props != NULL) lnv_free(inst->alloc, new_props, (size_t)sn->prop_count * sizeof(*new_props),
-                                                LNV_ALIGNOF(LnvLayoutAppliedProp_));
-                if (new_pinfos != NULL) lnv_free(inst->alloc, new_pinfos, (size_t)sn->prop_count * sizeof(*new_pinfos),
-                                                 LNV_ALIGNOF(LnvPropertyInfo));
-                return r;
-            }
-            new_props[i].prop_id = pid;
-            new_props[i].val_doc = doc;
-            new_props[i].val_idx = pa->val_or_bcod;
-            new_props[i].is_binding = (pa->is_bind != 0u);
+        if (new_ev_types == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto prep_fail; }
+    }
+
+    for (i = 0u; i < sn->prop_count; ++i) {
+        const LnvlSemaPropAssign *pa = &doc->sema->prop_assigns[sn->prop_start + i];
+        const char *pname = rt_doc_str_(doc, doc->sema->syms[pa->sym_prop].name_str);
+        LnvPropId pid = 0u;
+        char dmsg[192];
+
+        prep[i].val_or_bcod = pa->val_or_bcod;
+        r = lnv_ui_find_property(inst->ui, pname, &pid);
+        if (r == LNV_ERR_NOT_FOUND) {
+            snprintf(dmsg, sizeof(dmsg), "unknown property '%s'; skipped (RFC-0015 §4.3)", pname);
+            layout_emit_prop_diag_(inst, in->ui_node, 0u, LNV_ERR_NOT_FOUND, dmsg);
+            prep[i].skip = true;
+            r = LNV_OK;
+            continue;
         }
+        if (r != LNV_OK) goto prep_fail;
+        r = lnv_ui_property_info(inst->ui, pid, &prep[i].pinfo);
+        if (r == LNV_ERR_NOT_FOUND) {
+            snprintf(dmsg, sizeof(dmsg), "missing property metadata for '%s'; skipped (RFC-0015 §4.3)", pname);
+            layout_emit_prop_diag_(inst, in->ui_node, pid, LNV_ERR_NOT_FOUND, dmsg);
+            prep[i].prop_id = pid;
+            prep[i].skip = true;
+            r = LNV_OK;
+            continue;
+        }
+        if (r != LNV_OK) goto prep_fail;
+        prep[i].prop_id = pid;
+
+        if (pa->is_bind) {
+            const LnvlSemaBcod *bc = &doc->sema->bcods[pa->val_or_bcod];
+            if (bc->mode == LNVL_BIND_MODE_ONETIME) {
+                prep[i].is_onetime = true;
+                prep[i].is_binding = true;
+            } else {
+                r = prepare_prop_slot_(inst, doc, in->ui_node, pid, &prep[i].pinfo,
+                                       pa->val_or_bcod, scope, &prep[i].slot);
+                if (r != LNV_OK) goto prep_fail;
+                prep[i].is_binding = true;
+                needed_slots++;
+            }
+            kept_prop_count++;
+        } else {
+            const LnvlSemaVal *sv = &doc->sema->vals[pa->val_or_bcod];
+            if (tr_val_has_bind_arg_(doc->sema, sv)) {
+                r = prepare_tr_slot_(inst, doc, in->ui_node, pid, &prep[i].pinfo,
+                                     pa->val_or_bcod, scope, &prep[i].slot);
+                if (r != LNV_OK) goto prep_fail;
+                prep[i].is_binding = true;
+                needed_slots++;
+                kept_prop_count++;
+            } else {
+                bool unchanged = false;
+                if (is_patch) {
+                    for (j = 0u; j < in->applied_prop_count; ++j) {
+                        const LnvLayoutAppliedProp_ *op = &in->applied_props[j];
+                        if (op->prop_id == pid && !op->is_binding && op->val_doc != NULL &&
+                            op->val_idx < op->val_doc->sema->val_count &&
+                            sema_val_eq_(op->val_doc->sema, &op->val_doc->sema->vals[op->val_idx],
+                                         doc->sema, sv)) {
+                            unchanged = true;
+                            break;
+                        }
+                    }
+                }
+                if (unchanged) {
+                    prep[i].unchanged = true;
+                    kept_prop_count++;
+                } else if (sv->kind == LNVL_VALP_NONE) {
+                    prep[i].clear_prop = true;
+                    kept_prop_count++;
+                } else {
+                    LnvValue val;
+                    r = lnv_layout_sema_val_to_ui_(doc->sema, sv, prep[i].pinfo.type, &prep[i].pinfo,
+                                                   inst->ui, in->ui_node,
+                                                   lnv_ui_effective_theme_(inst->ui, in->ui_node),
+                                                   &inst->hooks, scope->param_vals, scope->param_count,
+                                                   inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
+                                                   inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
+                                                   &inst->tr_scratch, &val);
+                    if (r == LNV_ERR_NOT_FOUND &&
+                        (sv->kind == LNVL_VALP_ENUM || sv->kind == LNVL_VALP_FLAGS)) {
+                        snprintf(dmsg, sizeof(dmsg),
+                                 "unknown enum/flag value for property '%s'; skipped (RFC-0015 §4.3)", pname);
+                        layout_emit_prop_diag_(inst, in->ui_node, pid, LNV_ERR_NOT_FOUND, dmsg);
+                        prep[i].skip = true;
+                        r = LNV_OK;
+                        continue;
+                    }
+                    if (r != LNV_OK) goto prep_fail;
+                    if (val.type != LNV_VALUE_NONE && val.type != prep[i].pinfo.type) {
+                        snprintf(dmsg, sizeof(dmsg),
+                                 "type mismatch for property '%s'; skipped (RFC-0015 §4.3)", pname);
+                        layout_emit_prop_diag_(inst, in->ui_node, pid, LNV_ERR_INVALID_ARGUMENT, dmsg);
+                        prep[i].skip = true;
+                        continue;
+                    }
+                    if (val.type == LNV_VALUE_NONE) {
+                        prep[i].clear_prop = true;
+                    } else if (sv->kind == LNVL_VALP_BRUSH || sv->kind == LNVL_VALP_TRACKS ||
+                               sv->kind == LNVL_VALP_TR) {
+                        prep[i].needs_reconv = true;
+                    } else {
+                        prep[i].val = val;
+                    }
+                    kept_prop_count++;
+                }
+            }
+        }
+    }
+
+    for (i = 0u; i < sn->event_count; ++i) {
+        const LnvlSemaEventAssign *ea = &doc->sema->event_assigns[sn->event_start + i];
+        const char *ev_name = rt_doc_str_(doc, doc->sema->syms[ea->sym_event].name_str);
+        r = lnv_ui_find_event(inst->ui, ev_name, &new_ev_types[i]);
+        if (r != LNV_OK) goto prep_fail;
+    }
+
+    if (needed_slots > inst->free_slot_count) {
+        r = bind_slots_ensure_cap_(inst, needed_slots - inst->free_slot_count);
+        if (r != LNV_OK) goto prep_fail;
+    }
+    if (kept_prop_count > 0u) {
+        new_props = (LnvLayoutAppliedProp_ *)lnv_alloc(inst->alloc, (size_t)kept_prop_count * sizeof(*new_props),
+                                                       LNV_ALIGNOF(LnvLayoutAppliedProp_));
+        if (new_props == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto prep_fail; }
+        memset(new_props, 0, (size_t)kept_prop_count * sizeof(*new_props));
+    }
+    if (sn->event_count > 0u) {
+        new_events = (LnvLayoutEventSub_ **)lnv_alloc(inst->alloc, (size_t)sn->event_count * sizeof(*new_events),
+                                                      LNV_ALIGNOF(LnvLayoutEventSub_ *));
+        if (new_events == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto prep_fail; }
+        memset(new_events, 0, (size_t)sn->event_count * sizeof(*new_events));
         for (i = 0u; i < sn->event_count; ++i) {
             const LnvlSemaEventAssign *ea = &doc->sema->event_assigns[sn->event_start + i];
-            const char *ev_name = rt_doc_str_(doc, doc->sema->syms[ea->sym_event].name_str);
-            r = lnv_ui_find_event(inst->ui, ev_name, &new_ev_types[i]);
-            if (r != LNV_OK) {
-                if (new_ev_types != NULL) lnv_free(inst->alloc, new_ev_types, (size_t)sn->event_count * sizeof(*new_ev_types),
-                                                   LNV_ALIGNOF(LnvUiEventType));
-                if (new_props != NULL) lnv_free(inst->alloc, new_props, (size_t)sn->prop_count * sizeof(*new_props),
-                                                LNV_ALIGNOF(LnvLayoutAppliedProp_));
-                if (new_pinfos != NULL) lnv_free(inst->alloc, new_pinfos, (size_t)sn->prop_count * sizeof(*new_pinfos),
-                                                 LNV_ALIGNOF(LnvPropertyInfo));
-                return r;
+            LnvLayoutEventSub_ *es = (LnvLayoutEventSub_ *)lnv_alloc(inst->alloc, sizeof(*es),
+                                                                     LNV_ALIGNOF(LnvLayoutEventSub_));
+            if (es == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto prep_fail; }
+            memset(es, 0, sizeof(*es));
+            es->inst = inst;
+            es->ui_node = in->ui_node;
+            es->doc = doc;
+            es->target_str = ea->target_str;
+            es->is_cmd = (ea->is_cmd != 0u);
+            new_events[i] = es;
+        }
+    }
+
+    /* Assign non-colliding slot IDs and subscribe new ONEWAY/TR slots to inst->model BEFORE
+     * clearing old bindings so model-subscribe failure keeps the old node 100% intact. */
+    for (i = 0u; i < sn->prop_count; ++i) {
+        if (prep[i].slot != NULL) {
+            bind_slot_assign_id_(inst, prep[i].slot);
+            if (prep[i].slot->kind != LNV_LAYOUT_BIND_KIND_TWOWAY) {
+                r = bind_slot_sub_model_(inst, prep[i].slot);
+                if (r != LNV_OK) goto prep_fail;
             }
         }
+    }
 
-        /* Clear old bindings only after all new props/events validated cleanly. */
+    /* Phase 2 (Commit): all layout allocations and model subscriptions succeeded.
+     * Install new UI bindings before clearing removed props or writing static props so even an
+     * internal OOM inside lnv_node_bind leaves static properties untouched. */
+    committed_props = true;
+    {
+        uint32_t np_idx = 0u;
+        inst_node_clear_bindings_(inst, in);
+        for (i = 0u; i < sn->prop_count; ++i) {
+            LnvPropId pid = prep[i].prop_id;
+            if (prep[i].skip || prep[i].slot == NULL) continue;
+            {
+                LnvLayoutBindSlot_ *slot = prep[i].slot;
+                LnvBindingDesc bd = lnv_binding_desc_default();
+                prep[i].slot = NULL;
+                slot->owner = in;
+                slot->next_owner = in->first_bind;
+                in->first_bind = slot;
+                if (slot->kind == LNV_LAYOUT_BIND_KIND_TWOWAY) {
+                    const LnvlSemaBcod *bc = &doc->sema->bcods[prep[i].val_or_bcod];
+                    if (inst->model != NULL) {
+                        bd.model = inst->model;
+                        bd.path = slot->twoway_path;
+                        bd.mode = LNV_BINDING_TWO_WAY;
+                        bd.convert = twoway_convert_cb_;
+                        bd.user = slot;
+                        r = lnv_node_bind(inst->ui, in->ui_node, pid, &bd, &slot->ui_bind_sub);
+                    } else if (bc->has_fallback && bc->fallback_val_idx < doc->sema->val_count) {
+                        LnvValue fval;
+                        if (lnv_layout_sema_val_to_ui_(doc->sema, &doc->sema->vals[bc->fallback_val_idx],
+                                                       prep[i].pinfo.type, &prep[i].pinfo,
+                                                       inst->ui, in->ui_node,
+                                                       lnv_ui_effective_theme_(inst->ui, in->ui_node),
+                                                       &inst->hooks, scope->param_vals, scope->param_count,
+                                                       inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
+                                                       inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
+                                                       &inst->tr_scratch, &fval) == LNV_OK) {
+                            (void)lnv_node_set(inst->ui, in->ui_node, pid, &fval);
+                        }
+                        r = LNV_OK;
+                    } else {
+                        r = LNV_OK;
+                    }
+                } else {
+                    bd.model = &inst->proxy_model;
+                    bd.path = slot->proxy_path;
+                    bd.mode = LNV_BINDING_ONE_WAY;
+                    r = lnv_node_bind(inst->ui, in->ui_node, pid, &bd, &slot->ui_bind_sub);
+                }
+                if (r != LNV_OK) goto commit_fail;
+                new_props[np_idx].prop_id = pid;
+                new_props[np_idx].val_doc = doc;
+                new_props[np_idx].val_idx = prep[i].val_or_bcod;
+                new_props[np_idx].is_binding = true;
+                np_idx++;
+                if (is_patch && stats != NULL) stats->properties_updated++;
+            }
+        }
         if (is_patch) {
-            inst_node_clear_bindings_(inst, in);
             for (i = 0u; i < in->applied_prop_count; ++i) {
                 bool kept = false;
+                if (in->applied_props[i].prop_id == 0u) continue;
                 for (j = 0u; j < sn->prop_count; ++j) {
-                    if (new_props[j].prop_id == in->applied_props[i].prop_id) { kept = true; break; }
+                    if (prep[j].prop_id == in->applied_props[i].prop_id) { kept = true; break; }
                 }
                 if (!kept) {
                     (void)lnv_node_clear(inst->ui, in->ui_node, in->applied_props[i].prop_id);
@@ -1498,137 +1712,133 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                 }
             }
         }
-
         for (i = 0u; i < sn->prop_count; ++i) {
-            const LnvlSemaPropAssign *pa = &doc->sema->prop_assigns[sn->prop_start + i];
-            LnvPropId pid = new_props[i].prop_id;
-            LnvPropertyInfo *pinfo = &new_pinfos[i];
-
-            if (pa->is_bind) {
-                r = install_prop_binding_(inst, in, doc, pid, pinfo, pa->val_or_bcod, scope);
-                if (r != LNV_OK) {
-                    if (new_ev_types != NULL) lnv_free(inst->alloc, new_ev_types, (size_t)sn->event_count * sizeof(*new_ev_types),
-                                                       LNV_ALIGNOF(LnvUiEventType));
-                    if (new_pinfos != NULL) lnv_free(inst->alloc, new_pinfos, (size_t)sn->prop_count * sizeof(*new_pinfos),
-                                                     LNV_ALIGNOF(LnvPropertyInfo));
-                    goto prop_fail;
-                }
-                if (is_patch && stats != NULL) stats->properties_updated++;
+            LnvPropId pid = prep[i].prop_id;
+            if (prep[i].skip || prep[i].is_binding) continue;
+            if (prep[i].unchanged) {
+                new_props[np_idx].prop_id = pid;
+                new_props[np_idx].val_doc = doc;
+                new_props[np_idx].val_idx = prep[i].val_or_bcod;
+                new_props[np_idx].is_binding = false;
+                np_idx++;
             } else {
-                const LnvlSemaVal *sv = &doc->sema->vals[pa->val_or_bcod];
-                if (tr_val_has_bind_arg_(doc->sema, sv)) {
-                    new_props[i].is_binding = true;
-                    r = install_tr_binding_(inst, in, doc, pid, pinfo, pa->val_or_bcod, scope);
-                    if (r != LNV_OK) {
-                        if (new_ev_types != NULL) lnv_free(inst->alloc, new_ev_types, (size_t)sn->event_count * sizeof(*new_ev_types),
-                                                           LNV_ALIGNOF(LnvUiEventType));
-                        if (new_pinfos != NULL) lnv_free(inst->alloc, new_pinfos, (size_t)sn->prop_count * sizeof(*new_pinfos),
-                                                         LNV_ALIGNOF(LnvPropertyInfo));
-                        goto prop_fail;
+                LnvValue val;
+                if (prep[i].clear_prop) {
+                    r = lnv_node_clear(inst->ui, in->ui_node, pid);
+                } else if (prep[i].needs_reconv) {
+                    const LnvlSemaVal *sv = &doc->sema->vals[prep[i].val_or_bcod];
+                    r = lnv_layout_sema_val_to_ui_(doc->sema, sv, prep[i].pinfo.type, &prep[i].pinfo,
+                                                   inst->ui, in->ui_node,
+                                                   lnv_ui_effective_theme_(inst->ui, in->ui_node),
+                                                   &inst->hooks, scope->param_vals, scope->param_count,
+                                                   inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
+                                                   inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
+                                                   &inst->tr_scratch, &val);
+                    if (r == LNV_OK) {
+                        if (val.type == LNV_VALUE_NONE) r = lnv_node_clear(inst->ui, in->ui_node, pid);
+                        else r = lnv_node_set(inst->ui, in->ui_node, pid, &val);
                     }
-                    if (is_patch && stats != NULL) stats->properties_updated++;
                 } else {
-                    bool unchanged = false;
-                    if (is_patch) {
-                        for (j = 0u; j < in->applied_prop_count; ++j) {
-                            const LnvLayoutAppliedProp_ *op = &in->applied_props[j];
-                            if (op->prop_id == pid && !op->is_binding && op->val_doc != NULL &&
-                                op->val_idx < op->val_doc->sema->val_count &&
-                                sema_val_eq_(op->val_doc->sema, &op->val_doc->sema->vals[op->val_idx],
-                                             doc->sema, sv)) {
-                                unchanged = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (!unchanged) {
-                        LnvValue val;
-                        if (sv->kind == LNVL_VALP_NONE) {
-                            r = lnv_node_clear(inst->ui, in->ui_node, pid);
-                        } else {
-                            r = lnv_layout_sema_val_to_ui_(doc->sema, sv, pinfo->type, pinfo,
-                                                           inst->ui, in->ui_node,
-                                                           lnv_ui_effective_theme_(inst->ui, in->ui_node),
-                                                           &inst->hooks, scope->param_vals, scope->param_count,
-                                                           inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
-                                                           inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
-                                                           &inst->tr_scratch, &val);
-                            if (r == LNV_OK) {
-                                if (val.type == LNV_VALUE_NONE) r = lnv_node_clear(inst->ui, in->ui_node, pid);
-                                else r = lnv_node_set(inst->ui, in->ui_node, pid, &val);
-                            }
-                        }
-                        if (r != LNV_OK) {
-                            if (new_ev_types != NULL) lnv_free(inst->alloc, new_ev_types, (size_t)sn->event_count * sizeof(*new_ev_types),
-                                                               LNV_ALIGNOF(LnvUiEventType));
-                            if (new_pinfos != NULL) lnv_free(inst->alloc, new_pinfos, (size_t)sn->prop_count * sizeof(*new_pinfos),
-                                                             LNV_ALIGNOF(LnvPropertyInfo));
-                            goto prop_fail;
-                        }
-                        if (is_patch && stats != NULL) stats->properties_updated++;
-                    }
+                    r = lnv_node_set(inst->ui, in->ui_node, pid, &prep[i].val);
                 }
+                if (r == LNV_ERR_INVALID_ARGUMENT) {
+                    char dmsg[192];
+                    const LnvlSemaPropAssign *pa = &doc->sema->prop_assigns[sn->prop_start + i];
+                    const char *pname = rt_doc_str_(doc, doc->sema->syms[pa->sym_prop].name_str);
+                    snprintf(dmsg, sizeof(dmsg),
+                             "property '%s' not applicable or invalid value; skipped (RFC-0015 §4.3)", pname);
+                    layout_emit_prop_diag_(inst, in->ui_node, pid, r, dmsg);
+                    new_props[np_idx].prop_id = 0u;
+                    np_idx++;
+                    r = LNV_OK;
+                    continue;
+                }
+                if (r != LNV_OK) goto commit_fail;
+                new_props[np_idx].prop_id = pid;
+                new_props[np_idx].val_doc = doc;
+                new_props[np_idx].val_idx = prep[i].val_or_bcod;
+                new_props[np_idx].is_binding = false;
+                np_idx++;
+                if (is_patch && stats != NULL) stats->properties_updated++;
             }
         }
-        if (new_pinfos != NULL) {
-            lnv_free(inst->alloc, new_pinfos, (size_t)sn->prop_count * sizeof(*new_pinfos),
-                     LNV_ALIGNOF(LnvPropertyInfo));
-        }
-
-        if (in->applied_props != NULL) {
-            lnv_free(inst->alloc, in->applied_props, (size_t)in->applied_prop_count * sizeof(LnvLayoutAppliedProp_),
-                     LNV_ALIGNOF(LnvLayoutAppliedProp_));
-        }
-        in->applied_props = new_props;
-        in->applied_prop_count = sn->prop_count;
-        new_props = NULL;
-
-        /* 5. Event subscriptions (rebuilt cleanly using pre-validated event types). */
-        inst_node_clear_events_(inst, in);
-        if (sn->event_count > 0u) {
-            new_events = (LnvLayoutEventSub_ **)lnv_alloc(inst->alloc, (size_t)sn->event_count * sizeof(*new_events),
-                                                          LNV_ALIGNOF(LnvLayoutEventSub_ *));
-            if (new_events == NULL) {
-                lnv_free(inst->alloc, new_ev_types, (size_t)sn->event_count * sizeof(*new_ev_types),
-                         LNV_ALIGNOF(LnvUiEventType));
-                return LNV_ERR_OUT_OF_MEMORY;
-            }
-            memset(new_events, 0, (size_t)sn->event_count * sizeof(*new_events));
-            in->event_subs = new_events;
-            in->event_sub_count = sn->event_count;
-            for (i = 0u; i < sn->event_count; ++i) {
-                const LnvlSemaEventAssign *ea = &doc->sema->event_assigns[sn->event_start + i];
-                LnvLayoutEventSub_ *es = (LnvLayoutEventSub_ *)lnv_alloc(inst->alloc, sizeof(*es), LNV_ALIGNOF(LnvLayoutEventSub_));
-                if (es == NULL) {
-                    lnv_free(inst->alloc, new_ev_types, (size_t)sn->event_count * sizeof(*new_ev_types),
-                             LNV_ALIGNOF(LnvUiEventType));
-                    return LNV_ERR_OUT_OF_MEMORY;
-                }
-                memset(es, 0, sizeof(*es));
-                es->inst = inst;
-                es->ui_node = in->ui_node;
-                es->doc = doc;
-                es->target_str = ea->target_str;
-                es->is_cmd = (ea->is_cmd != 0u);
-                new_events[i] = es;
-                r = lnv_node_on(inst->ui, in->ui_node, new_ev_types[i], 0u, layout_event_forwarder_, es, &es->ui_sub);
-                if (r != LNV_OK) {
-                    lnv_free(inst->alloc, new_ev_types, (size_t)sn->event_count * sizeof(*new_ev_types),
-                             LNV_ALIGNOF(LnvUiEventType));
-                    return r;
-                }
-            }
-            lnv_free(inst->alloc, new_ev_types, (size_t)sn->event_count * sizeof(*new_ev_types),
-                     LNV_ALIGNOF(LnvUiEventType));
+        for (i = 0u; i < sn->prop_count; ++i) {
+            LnvPropId pid = prep[i].prop_id;
+            if (prep[i].skip || !prep[i].is_onetime) continue;
+            r = apply_onetime_binding_(inst, in, doc, pid, &prep[i].pinfo, prep[i].val_or_bcod, scope);
+            if (r != LNV_OK) goto commit_fail;
+            new_props[np_idx].prop_id = pid;
+            new_props[np_idx].val_doc = doc;
+            new_props[np_idx].val_idx = prep[i].val_or_bcod;
+            new_props[np_idx].is_binding = true;
+            np_idx++;
+            if (is_patch && stats != NULL) stats->properties_updated++;
         }
     }
 
+    if (in->applied_props != NULL) {
+        lnv_free(inst->alloc, in->applied_props, (size_t)in->applied_prop_count * sizeof(LnvLayoutAppliedProp_),
+                 LNV_ALIGNOF(LnvLayoutAppliedProp_));
+    }
+    in->applied_props = new_props;
+    in->applied_prop_count = kept_prop_count;
+    new_props = NULL;
+
+    /* 5. Event subscriptions (rebuilt using pre-validated event types and preallocated records). */
+    inst_node_clear_events_(inst, in);
+    if (sn->event_count > 0u) {
+        in->event_subs = new_events;
+        in->event_sub_count = sn->event_count;
+        new_events = NULL;
+        for (i = 0u; i < sn->event_count; ++i) {
+            LnvLayoutEventSub_ *es = in->event_subs[i];
+            r = lnv_node_on(inst->ui, in->ui_node, new_ev_types[i], 0u, layout_event_forwarder_, es, &es->ui_sub);
+            if (r != LNV_OK) goto commit_fail;
+        }
+    }
+
+    if (new_ev_types != NULL) {
+        lnv_free(inst->alloc, new_ev_types, (size_t)sn->event_count * sizeof(*new_ev_types),
+                 LNV_ALIGNOF(LnvUiEventType));
+    }
+    if (prep != NULL) {
+        lnv_free(inst->alloc, prep, (size_t)sn->prop_count * sizeof(*prep),
+                 LNV_ALIGNOF(LnvLayoutPrepProp_));
+    }
     return LNV_OK;
 
-prop_fail:
-    if (new_props != NULL) {
-        lnv_free(inst->alloc, new_props, (size_t)sn->prop_count * sizeof(*new_props),
+commit_fail:
+    if (committed_props && in->applied_props != NULL) {
+        /* Clear stale applied_props so the next apply_patch never treats mutated props as unchanged (44-G). */
+        lnv_free(inst->alloc, in->applied_props, (size_t)in->applied_prop_count * sizeof(LnvLayoutAppliedProp_),
                  LNV_ALIGNOF(LnvLayoutAppliedProp_));
+        in->applied_props = NULL;
+        in->applied_prop_count = 0u;
+    }
+prep_fail:
+    if (prep != NULL) {
+        for (i = 0u; i < sn->prop_count; ++i) {
+            if (prep[i].slot != NULL) bind_slot_destroy_(inst, prep[i].slot);
+        }
+        lnv_free(inst->alloc, prep, (size_t)sn->prop_count * sizeof(*prep),
+                 LNV_ALIGNOF(LnvLayoutPrepProp_));
+    }
+    if (new_props != NULL) {
+        lnv_free(inst->alloc, new_props, (size_t)kept_prop_count * sizeof(*new_props),
+                 LNV_ALIGNOF(LnvLayoutAppliedProp_));
+    }
+    if (new_events != NULL) {
+        for (i = 0u; i < sn->event_count; ++i) {
+            if (new_events[i] != NULL) {
+                lnv_free(inst->alloc, new_events[i], sizeof(LnvLayoutEventSub_), LNV_ALIGNOF(LnvLayoutEventSub_));
+            }
+        }
+        lnv_free(inst->alloc, new_events, (size_t)sn->event_count * sizeof(*new_events),
+                 LNV_ALIGNOF(LnvLayoutEventSub_ *));
+    }
+    if (new_ev_types != NULL) {
+        lnv_free(inst->alloc, new_ev_types, (size_t)sn->event_count * sizeof(*new_ev_types),
+                 LNV_ALIGNOF(LnvUiEventType));
     }
     return r;
 }
