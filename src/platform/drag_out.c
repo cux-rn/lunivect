@@ -645,6 +645,14 @@ void lnv_drag_shell_unbind_(LnvDragShell_ *shell)
     lnv_mutex_unlock(&shell->mu);
 }
 
+void lnv_drag_shell_unbind_payload_only_(LnvDragShell_ *shell)
+{
+    if (shell == NULL) return;
+    lnv_mutex_lock(&shell->mu);
+    shell->payload = NULL;
+    lnv_mutex_unlock(&shell->mu);
+}
+
 void lnv_drag_shell_request_cancel_(LnvDragShell_ *shell)
 {
     if (shell == NULL) return;

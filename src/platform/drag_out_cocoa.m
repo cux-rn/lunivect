@@ -79,6 +79,7 @@ provideDataForType:(NSPasteboardType)type
 
     (void)pasteboard;
     if (_shell == NULL || item == nil || type == nil) return;
+    if (lnv_drag_shell_is_cancel_requested_(_shell)) return;
     mimeStr = [_utiToMime objectForKey:type];
     if (mimeStr == nil) return;
     mimeUtf8 = [mimeStr UTF8String];
@@ -123,11 +124,19 @@ static NSDragOperation lnv_cocoa_actions_to_ops_(LnvDragAction mask)
     NSDragOperation _allowedOps;
     LnvCocoaDragProvider_ *_provider;
     NSDraggingSession *_session;
+    NSInteger _srcWindowNumber;
+    bool _hasUpEvent;
+    NSEventType _upEventType;
+    NSUInteger _btnMask;
     bool _selfRetained;
 }
 - (instancetype)initWithShell:(LnvDragShell_ *)shell
                    allowedOps:(NSDragOperation)allowedOps
-                     provider:(LnvCocoaDragProvider_ *)provider;
+                     provider:(LnvCocoaDragProvider_ *)provider
+              srcWindowNumber:(NSInteger)srcWindowNumber
+                   hasUpEvent:(bool)hasUpEvent
+                  upEventType:(NSEventType)upEventType
+                      btnMask:(NSUInteger)btnMask;
 - (void)setActiveSession:(NSDraggingSession *)session;
 - (void)markSelfRetained;
 - (void)cancelVisualFeedback;
@@ -138,6 +147,10 @@ static NSDragOperation lnv_cocoa_actions_to_ops_(LnvDragAction mask)
 - (instancetype)initWithShell:(LnvDragShell_ *)shell
                    allowedOps:(NSDragOperation)allowedOps
                      provider:(LnvCocoaDragProvider_ *)provider
+              srcWindowNumber:(NSInteger)srcWindowNumber
+                   hasUpEvent:(bool)hasUpEvent
+                  upEventType:(NSEventType)upEventType
+                      btnMask:(NSUInteger)btnMask
 {
     self = [super init];
     if (self != nil) {
@@ -146,6 +159,10 @@ static NSDragOperation lnv_cocoa_actions_to_ops_(LnvDragAction mask)
         _allowedOps = allowedOps;
         _provider = [provider retain];
         _session = nil;
+        _srcWindowNumber = srcWindowNumber;
+        _hasUpEvent = hasUpEvent;
+        _upEventType = upEventType;
+        _btnMask = btnMask;
         _selfRetained = false;
     }
     return self;
@@ -188,6 +205,9 @@ sourceOperationMaskForDraggingContext:(NSDraggingContext)context
 {
     (void)session;
     (void)context;
+    if (_shell == NULL || lnv_drag_shell_is_cancel_requested_(_shell)) {
+        return NSDragOperationNone;
+    }
     return _allowedOps;
 }
 
@@ -195,13 +215,34 @@ sourceOperationMaskForDraggingContext:(NSDraggingContext)context
            endedAtPoint:(NSPoint)screenPoint
               operation:(NSDragOperation)operation
 {
-    LnvDragAction action = lnv_cocoa_op_to_action_(operation);
-    bool accepted = (action != LNV_DRAG_ACTION_NONE);
+    bool cancelled = (_shell != NULL && lnv_drag_shell_is_cancel_requested_(_shell));
+    LnvDragAction action = cancelled ? LNV_DRAG_ACTION_NONE : lnv_cocoa_op_to_action_(operation);
+    bool accepted = (!cancelled && action != LNV_DRAG_ACTION_NONE);
     uint32_t wake_type = 0u;
 
     (void)session;
-    (void)screenPoint;
     _session = nil;
+    /* AppKit swallows mouse-up inside the drag session; synthesize the matching release on the
+     * source window so SDL resets button state (stale release stays filtered by platform.c). */
+    if (_srcWindowNumber > 0 && _hasUpEvent && _btnMask != 0u && NSApp != nil &&
+        ([NSEvent pressedMouseButtons] & _btnMask) == 0u) {
+        NSWindow *srcWin = [NSApp windowWithWindowNumber:_srcWindowNumber];
+        if (srcWin != nil) {
+            NSPoint locInWin = [srcWin convertPointFromScreen:screenPoint];
+            NSEvent *upEv = [NSEvent mouseEventWithType:_upEventType
+                                               location:locInWin
+                                          modifierFlags:[NSEvent modifierFlags]
+                                              timestamp:[[NSProcessInfo processInfo] systemUptime]
+                                           windowNumber:_srcWindowNumber
+                                                context:nil
+                                            eventNumber:0
+                                             clickCount:1
+                                               pressure:0.0f];
+            if (upEv != nil) {
+                [srcWin postEvent:upEv atStart:NO];
+            }
+        }
+    }
     if (_shell != NULL &&
         lnv_drag_shell_set_pending_complete_(_shell, action, LNV_OK, accepted, &wake_type) &&
         wake_type != 0u) {
@@ -220,6 +261,8 @@ sourceOperationMaskForDraggingContext:(NSDraggingContext)context
 
 typedef struct LnvCocoaDragState_ {
     uint32_t wake_type;
+    id event_monitor;
+    NSMapTable *last_press_events;
     LnvDragShell_ *active_shell;
     LnvCocoaDragSource_ *active_source;
 } LnvCocoaDragState_;
@@ -238,7 +281,202 @@ static bool lnv_cocoa_is_valid_press_event_(NSEvent *ev)
            t == NSEventTypeTabletPoint;
 }
 
+static bool lnv_cocoa_is_mouse_up_event_(NSEvent *ev)
+{
+    NSEventType t;
+    if (ev == nil) return false;
+    t = [ev type];
+    return t == NSEventTypeLeftMouseUp ||
+           t == NSEventTypeRightMouseUp ||
+           t == NSEventTypeOtherMouseUp;
+}
+
+static bool lnv_cocoa_event_button_pressed_(NSEvent *ev, bool *out_has_up,
+                                            NSEventType *out_up_type,
+                                            NSUInteger *out_btn_mask)
+{
+    NSEventType t;
+    NSUInteger pressed;
+    *out_has_up = false;
+    *out_up_type = NSEventTypeLeftMouseUp;
+    *out_btn_mask = 0u;
+    if (ev == nil) return false;
+    t = [ev type];
+    pressed = [NSEvent pressedMouseButtons];
+    if (t == NSEventTypeLeftMouseDown || t == NSEventTypeLeftMouseDragged) {
+        *out_has_up = true;
+        *out_up_type = NSEventTypeLeftMouseUp;
+        *out_btn_mask = ((NSUInteger)1u) << 0u;
+        return (pressed & *out_btn_mask) != 0u;
+    }
+    if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseDragged) {
+        *out_has_up = true;
+        *out_up_type = NSEventTypeRightMouseUp;
+        *out_btn_mask = ((NSUInteger)1u) << 1u;
+        return (pressed & *out_btn_mask) != 0u;
+    }
+    if (t == NSEventTypeOtherMouseDown || t == NSEventTypeOtherMouseDragged) {
+        NSInteger bn = [ev buttonNumber];
+        if (bn >= 0 && (size_t)bn < sizeof(NSUInteger) * 8u) {
+            *out_has_up = true;
+            *out_up_type = NSEventTypeOtherMouseUp;
+            *out_btn_mask = ((NSUInteger)1u) << (NSUInteger)bn;
+            return (pressed & *out_btn_mask) != 0u;
+        }
+        return false;
+    }
+    if (t == NSEventTypeTabletPoint) {
+        return pressed != 0u;
+    }
+    return false;
+}
+
+static NSString *lnv_cocoa_build_text_snippet_(LnvDragShell_ *shell)
+{
+    char *textUtf8 = NULL;
+    size_t textLen = 0u;
+    NSString *raw;
+    NSMutableString *clean;
+    NSCharacterSet *ws;
+    NSString *trimmed;
+    NSUInteger count = 0u;
+    NSUInteger pos = 0u;
+    NSUInteger maxChars = 32u;
+
+    if (!lnv_drag_shell_copy_text_malloc_(shell, &textUtf8, &textLen) ||
+        textUtf8 == NULL || textLen == 0u) {
+        free(textUtf8);
+        return nil;
+    }
+    raw = [[NSString alloc] initWithBytes:textUtf8 length:(NSUInteger)textLen encoding:NSUTF8StringEncoding];
+    free(textUtf8);
+    if (raw == nil) return nil;
+    clean = [raw mutableCopy];
+    [raw release];
+    if (clean == nil) return nil;
+    [clean replaceOccurrencesOfString:@"\r" withString:@" " options:0 range:NSMakeRange(0u, [clean length])];
+    [clean replaceOccurrencesOfString:@"\n" withString:@" " options:0 range:NSMakeRange(0u, [clean length])];
+    [clean replaceOccurrencesOfString:@"\t" withString:@" " options:0 range:NSMakeRange(0u, [clean length])];
+    ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    trimmed = [clean stringByTrimmingCharactersInSet:ws];
+    [clean release];
+    if (trimmed == nil || [trimmed length] == 0u) return nil;
+    while (pos < [trimmed length] && count < maxChars) {
+        NSRange seq = [trimmed rangeOfComposedCharacterSequenceAtIndex:pos];
+        pos = NSMaxRange(seq);
+        count++;
+    }
+    if (pos < [trimmed length]) {
+        return [[trimmed substringToIndex:pos] stringByAppendingString:@"\xE2\x80\xA6"];
+    }
+    return trimmed;
+}
+
+static NSImage *lnv_cocoa_build_default_image_(LnvDragShell_ *shell,
+                                               NSString *firstFilePath,
+                                               CGFloat *outW, CGFloat *outH,
+                                               CGFloat *outHx, CGFloat *outHy)
+{
+    NSString *snippet;
+
+    if (firstFilePath != nil && [firstFilePath length] > 0u) {
+        NSImage *sysIcon = [[NSWorkspace sharedWorkspace] iconForFile:firstFilePath];
+        if (sysIcon != nil) {
+            NSImage *iconCopy = [sysIcon copy];
+            if (iconCopy != nil) {
+                NSSize iconSize = NSMakeSize(32.0, 32.0);
+                [iconCopy setSize:iconSize];
+                *outW = iconSize.width;
+                *outH = iconSize.height;
+                *outHx = iconSize.width * 0.5;
+                *outHy = iconSize.height * 0.5;
+                return [iconCopy autorelease];
+            }
+        }
+    }
+
+    snippet = lnv_cocoa_build_text_snippet_(shell);
+    if (snippet != nil) {
+        NSFont *font = [NSFont systemFontOfSize:13.0];
+        NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
+        NSDictionary<NSAttributedStringKey, id> *attrs;
+        NSSize textSize;
+        CGFloat padX = 10.0;
+        CGFloat padY = 5.0;
+        CGFloat imgW;
+        CGFloat imgH;
+        NSImage *pill;
+
+        [para setLineBreakMode:NSLineBreakByTruncatingTail];
+        attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                     font, NSFontAttributeName,
+                     [NSColor labelColor], NSForegroundColorAttributeName,
+                     para, NSParagraphStyleAttributeName,
+                     nil];
+        [para release];
+        textSize = [snippet sizeWithAttributes:attrs];
+        imgW = ceil(textSize.width) + padX * 2.0;
+        if (imgW < 32.0) imgW = 32.0;
+        if (imgW > 240.0) imgW = 240.0;
+        imgH = ceil(textSize.height) + padY * 2.0;
+        if (imgH < 24.0) imgH = 24.0;
+        pill = [NSImage imageWithSize:NSMakeSize(imgW, imgH)
+                              flipped:NO
+                       drawingHandler:^BOOL(NSRect dstRect) {
+                           NSRect box = NSInsetRect(dstRect, 0.5, 0.5);
+                           NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:box xRadius:6.0 yRadius:6.0];
+                           NSRect textRect = NSMakeRect(padX, padY, dstRect.size.width - padX * 2.0,
+                                                        dstRect.size.height - padY * 2.0);
+                           [[NSColor colorWithCalibratedWhite:0.97 alpha:0.90] setFill];
+                           [path fill];
+                           [[NSColor colorWithCalibratedWhite:0.45 alpha:0.55] setStroke];
+                           [path setLineWidth:1.0];
+                           [path stroke];
+                           [snippet drawInRect:textRect withAttributes:attrs];
+                           return YES;
+                       }];
+        if (pill != nil) {
+            *outW = imgW;
+            *outH = imgH;
+            *outHx = 12.0;
+            *outHy = imgH * 0.5;
+            return pill;
+        }
+    }
+
+    {
+        NSSize badgeSize = NSMakeSize(32.0, 32.0);
+        NSImage *badge = [NSImage imageWithSize:badgeSize
+                                        flipped:NO
+                                 drawingHandler:^BOOL(NSRect dstRect) {
+                                     NSRect box = NSInsetRect(dstRect, 1.5, 1.5);
+                                     NSBezierPath *path =
+                                         [NSBezierPath bezierPathWithRoundedRect:box xRadius:6.0 yRadius:6.0];
+                                     [[NSColor colorWithCalibratedWhite:0.92 alpha:0.88] setFill];
+                                     [path fill];
+                                     [[NSColor colorWithCalibratedWhite:0.35 alpha:0.70] setStroke];
+                                     [path setLineWidth:1.5];
+                                     [path stroke];
+                                     return YES;
+                                 }];
+        if (badge != nil) {
+            *outW = badgeSize.width;
+            *outH = badgeSize.height;
+            *outHx = badgeSize.width * 0.5;
+            *outHy = badgeSize.height * 0.5;
+            return badge;
+        }
+    }
+    *outW = 1.0;
+    *outH = 1.0;
+    *outHx = 0.0;
+    *outHy = 0.0;
+    return [[[NSImage alloc] initWithSize:NSMakeSize(1.0, 1.0)] autorelease];
+}
+
 static NSImage *lnv_cocoa_build_preview_image_(LnvDragShell_ *shell,
+                                               NSString *firstFilePath,
+                                               CGFloat backingScale,
                                                CGFloat *outW, CGFloat *outH,
                                                CGFloat *outHx, CGFloat *outHy,
                                                bool *outHasCustom)
@@ -252,23 +490,22 @@ static NSImage *lnv_cocoa_build_preview_image_(LnvDragShell_ *shell,
     NSImage *img;
     size_t px_count;
     size_t idx;
+    CGFloat effScale = (backingScale > 0.0) ? backingScale : 1.0;
+    CGFloat logicalW;
+    CGFloat logicalH;
+    CGFloat clampedHx;
+    CGFloat clampedHy;
 
-    *outW = 1.0;
-    *outH = 1.0;
-    *outHx = 0.0;
-    *outHy = 0.0;
     *outHasCustom = false;
-
-    if (!lnv_drag_shell_copy_preview_malloc_(shell, &pw, &ph, &hx, &hy, &rgba, &bytes)) {
-        img = [[NSImage alloc] initWithSize:NSMakeSize(1.0, 1.0)];
-        return [img autorelease];
-    }
-    if (pw == 0u || ph == 0u || rgba == NULL) {
+    if (!lnv_drag_shell_copy_preview_malloc_(shell, &pw, &ph, &hx, &hy, &rgba, &bytes) ||
+        pw == 0u || ph == 0u || rgba == NULL) {
         free(rgba);
-        img = [[NSImage alloc] initWithSize:NSMakeSize(1.0, 1.0)];
-        return [img autorelease];
+        *outHasCustom = true;
+        return lnv_cocoa_build_default_image_(shell, firstFilePath, outW, outH, outHx, outHy);
     }
 
+    logicalW = (CGFloat)pw / effScale;
+    logicalH = (CGFloat)ph / effScale;
     rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
                                                   pixelsWide:(NSInteger)pw
                                                   pixelsHigh:(NSInteger)ph
@@ -281,8 +518,8 @@ static NSImage *lnv_cocoa_build_preview_image_(LnvDragShell_ *shell,
                                                 bitsPerPixel:32];
     if (rep == nil) {
         free(rgba);
-        img = [[NSImage alloc] initWithSize:NSMakeSize(1.0, 1.0)];
-        return [img autorelease];
+        *outHasCustom = true;
+        return lnv_cocoa_build_default_image_(shell, firstFilePath, outW, outH, outHx, outHy);
     }
     dst = [rep bitmapData];
     px_count = (size_t)pw * (size_t)ph;
@@ -300,19 +537,31 @@ static NSImage *lnv_cocoa_build_preview_image_(LnvDragShell_ *shell,
         }
     }
     free(rgba);
+    [rep setSize:NSMakeSize(logicalW, logicalH)];
 
-    img = [[NSImage alloc] initWithSize:NSMakeSize((CGFloat)pw, (CGFloat)ph)];
+    img = [[NSImage alloc] initWithSize:NSMakeSize(logicalW, logicalH)];
     if (img == nil) {
         [rep release];
-        img = [[NSImage alloc] initWithSize:NSMakeSize(1.0, 1.0)];
-        return [img autorelease];
+        *outHasCustom = true;
+        return lnv_cocoa_build_default_image_(shell, firstFilePath, outW, outH, outHx, outHy);
     }
     [img addRepresentation:rep];
     [rep release];
-    *outW = (CGFloat)pw;
-    *outH = (CGFloat)ph;
-    *outHx = (CGFloat)hx;
-    *outHy = (CGFloat)hy;
+
+    /* Hotspot arrives in DIP (points); clamp to [0, max(0, logicalSize - 1)] like Win32. */
+    clampedHx = (CGFloat)hx;
+    clampedHy = (CGFloat)hy;
+    if (clampedHx < 0.0) clampedHx = 0.0;
+    if (logicalW >= 1.0 && clampedHx > logicalW - 1.0) clampedHx = logicalW - 1.0;
+    if (logicalW < 1.0) clampedHx = 0.0;
+    if (clampedHy < 0.0) clampedHy = 0.0;
+    if (logicalH >= 1.0 && clampedHy > logicalH - 1.0) clampedHy = logicalH - 1.0;
+    if (logicalH < 1.0) clampedHy = 0.0;
+
+    *outW = logicalW;
+    *outH = logicalH;
+    *outHx = clampedHx;
+    *outHy = clampedHy;
     *outHasCustom = true;
     return [img autorelease];
 }
@@ -341,6 +590,30 @@ void *lnv_cocoa_drag_init_(LnvPlatform *p, uint32_t wake_type)
     if (st == NULL) return NULL;
     memset(st, 0, sizeof(*st));
     st->wake_type = wake_type;
+    @autoreleasepool {
+        NSMapTable *pressEvents = [[NSMapTable weakToStrongObjectsMapTable] retain];
+        NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged |
+                           NSEventMaskLeftMouseUp | NSEventMaskRightMouseDown |
+                           NSEventMaskRightMouseDragged | NSEventMaskRightMouseUp |
+                           NSEventMaskOtherMouseDown | NSEventMaskOtherMouseDragged |
+                           NSEventMaskOtherMouseUp | NSEventMaskTabletPoint;
+        st->last_press_events = pressEvents;
+        if (pressEvents != nil) {
+            /* Capture only the NSMapTable (retained by the block copy), never st. */
+            st->event_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask
+                                                                      handler:^NSEvent *(NSEvent *ev) {
+                                                                          NSWindow *w = (ev != nil) ? [ev window] : nil;
+                                                                          if (w != nil) {
+                                                                              if (lnv_cocoa_is_mouse_up_event_(ev)) {
+                                                                                  [pressEvents removeObjectForKey:w];
+                                                                              } else if (lnv_cocoa_is_valid_press_event_(ev)) {
+                                                                                  [pressEvents setObject:ev forKey:w];
+                                                                              }
+                                                                          }
+                                                                          return ev;
+                                                                      }];
+        }
+    }
     return st;
 }
 
@@ -349,6 +622,15 @@ void lnv_cocoa_drag_destroy_(LnvPlatform *p, void *state)
     LnvCocoaDragState_ *st = (LnvCocoaDragState_ *)state;
     if (st == NULL) return;
     @autoreleasepool {
+        if (st->event_monitor != nil) {
+            [NSEvent removeMonitor:st->event_monitor];
+            st->event_monitor = nil;
+        }
+        if (st->last_press_events != nil) {
+            [st->last_press_events removeAllObjects];
+            [st->last_press_events release];
+            st->last_press_events = nil;
+        }
         if (st->active_source != nil) {
             [st->active_source cancelVisualFeedback];
         }
@@ -396,8 +678,13 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
     LnvResult rc = LNV_OK;
 
     if (out_is_sync != NULL) *out_is_sync = false;
-    if (st == NULL || src == NULL || payload == NULL) {
-        return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_start_drag: Cocoa drag state unavailable");
+    if (st == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_start_drag: Cocoa drag state unavailable");
+    }
+    if (src == NULL || payload == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT,
+                                  "lnv_platform_start_drag: missing source window or payload");
     }
     sdlWin = (SDL_Window *)lnv_sdl_window_handle_for_test_(src);
     if (sdlWin == NULL) {
@@ -408,7 +695,14 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
         SDL_PropertiesID props = SDL_GetWindowProperties(sdlWin);
         NSWindow *nsWin = (NSWindow *)SDL_GetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
         NSView *view = (nsWin != nil) ? [nsWin contentView] : nil;
-        NSEvent *triggerEv = (NSApp != nil) ? [NSApp currentEvent] : nil;
+        NSEvent *triggerEv = (st->last_press_events != nil && nsWin != nil)
+                                 ? [st->last_press_events objectForKey:nsWin]
+                                 : nil;
+        bool hasUpEvent = false;
+        NSEventType upEventType = NSEventTypeLeftMouseUp;
+        NSUInteger btnMask = 0u;
+        CGFloat backingScale;
+        NSString *firstFilePath = nil;
         LnvDragShell_ *shell;
         NSMutableArray<NSDraggingItem *> *dragItems;
         NSMutableArray<NSPasteboardType> *itemTypes;
@@ -430,9 +724,16 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
             return lnv_platform_fail_(p, LNV_ERR_IO,
                                       "lnv_platform_start_drag: Cocoa NSWindow or contentView unavailable");
         }
-        if (!lnv_cocoa_is_valid_press_event_(triggerEv)) {
+        if (triggerEv == nil || [triggerEv window] != nsWin ||
+            !lnv_cocoa_is_valid_press_event_(triggerEv) ||
+            !lnv_cocoa_event_button_pressed_(triggerEv, &hasUpEvent, &upEventType, &btnMask)) {
             return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
-                                      "lnv_platform_start_drag: requires an active mouse/tablet press or drag NSEvent");
+                                      "lnv_platform_start_drag: requires an active pressed mouse/tablet NSEvent on the source window");
+        }
+
+        backingScale = [nsWin backingScaleFactor];
+        if (backingScale <= 0.0) {
+            backingScale = (src->scale > 0.0f) ? (CGFloat)src->scale : 1.0;
         }
 
         shell = lnv_drag_shell_create_(drag_id, payload, st->wake_type);
@@ -454,7 +755,9 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
                 NSString *nsPath = [NSString stringWithUTF8String:fp];
                 off += flen + 1u;
                 if (nsPath != nil) {
-                    NSURL *url = [NSURL fileURLWithPath:nsPath];
+                    NSURL *url;
+                    if (firstFilePath == nil) firstFilePath = nsPath;
+                    url = [NSURL fileURLWithPath:nsPath];
                     if (url != nil) {
                         NSDraggingItem *di = [[NSDraggingItem alloc] initWithPasteboardWriter:url];
                         if (di != nil) {
@@ -515,7 +818,8 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
                                       "lnv_platform_start_drag: failed to construct Cocoa dragging items");
         }
 
-        previewImg = lnv_cocoa_build_preview_image_(shell, &imgW, &imgH, &hx, &hy, &hasCustomPreview);
+        previewImg = lnv_cocoa_build_preview_image_(shell, firstFilePath, backingScale,
+                                                    &imgW, &imgH, &hx, &hy, &hasCustomPreview);
         locInWin = [triggerEv locationInWindow];
         locInView = [view convertPoint:locInWin fromView:nil];
         if ([view isFlipped]) {
@@ -546,7 +850,11 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
         source = [[LnvCocoaDragSource_ alloc]
             initWithShell:shell
                allowedOps:lnv_cocoa_actions_to_ops_(lnv_drag_shell_allowed_actions_(shell))
-                 provider:provider];
+                 provider:provider
+          srcWindowNumber:[nsWin windowNumber]
+               hasUpEvent:hasUpEvent
+              upEventType:upEventType
+                  btnMask:btnMask];
         [provider release];
         if (source == nil) {
             lnv_drag_shell_unbind_(shell);
@@ -582,18 +890,16 @@ LnvResult lnv_cocoa_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id)
         return LNV_ERR_NOT_FOUND;
     }
     @autoreleasepool {
+        /* AppKit exposes no public NSDraggingSession -cancel selector. Mark cancel requested so
+         * sourceOperationMaskForDraggingContext returns NSDragOperationNone (preventing Finder or
+         * targets from moving/copying files), unbind payload so late data queries return empty,
+         * and keep wake_type + active_drag_id alive until endedAtPoint:operation: finishes. */
         lnv_drag_shell_request_cancel_(st->active_shell);
         if (st->active_source != nil) {
             [st->active_source cancelVisualFeedback];
         }
-        /* AppKit exposes no public NSDraggingSession -cancel selector; unbind & emit cancelled
-         * completion immediately once. Any late endedAtPoint:operation: call is ignored by
-         * lnv_drag_shell_set_pending_complete_. */
-        (void)lnv_drag_shell_set_pending_complete_(st->active_shell, LNV_DRAG_ACTION_NONE,
-                                                   LNV_OK, false, NULL);
-        lnv_cocoa_drag_clear_active_(st);
+        lnv_drag_shell_unbind_payload_only_(st->active_shell);
     }
-    lnv_platform_drag_finish_(p, drag_id, LNV_DRAG_ACTION_NONE, LNV_OK, false);
     return LNV_OK;
 }
 

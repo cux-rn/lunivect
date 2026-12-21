@@ -315,6 +315,7 @@ LnvDragShell_ *lnv_drag_shell_create_(uint64_t drag_id, LnvDragPayload_ *payload
 void lnv_drag_shell_retain_(LnvDragShell_ *shell);
 void lnv_drag_shell_release_(LnvDragShell_ *shell);
 void lnv_drag_shell_unbind_(LnvDragShell_ *shell);
+void lnv_drag_shell_unbind_payload_only_(LnvDragShell_ *shell);
 void lnv_drag_shell_request_cancel_(LnvDragShell_ *shell);
 bool lnv_drag_shell_is_cancel_requested_(LnvDragShell_ *shell);
 uint64_t lnv_drag_shell_drag_id_(const LnvDragShell_ *shell);
@@ -484,11 +485,13 @@ void lnv_x11_drag_set_no_grab_for_test_(void *state, bool no_grab);
 unsigned long lnv_x11_drag_owner_window_for_test_(void *state);
 void lnv_x11_drag_dispatch_motion_for_test_(void *state, int root_x, int root_y, unsigned long ev_time);
 void lnv_x11_drag_dispatch_release_for_test_(void *state, unsigned long ev_time);
+void lnv_x11_drag_dispatch_release_button_for_test_(void *state, unsigned int button, unsigned long ev_time);
 /* Linux Wayland wl_data_device.start_drag (src/platform/drag_out_wayland.c; runtime dlopen libwayland-client.so.0). */
 void *lnv_wayland_drag_init_(LnvPlatform *p, uint32_t wake_type);
 void lnv_wayland_drag_destroy_(LnvPlatform *p, void *state);
 void lnv_wayland_drag_pump_(LnvPlatform *p, void *state);
 bool lnv_wayland_drag_supported_(const void *state);
+bool lnv_wayland_drag_has_pending_work_(const void *state);
 LnvResult lnv_wayland_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *src, uint64_t drag_id,
                                   LnvDragPayload_ *payload, bool *out_is_sync);
 LnvResult lnv_wayland_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id);

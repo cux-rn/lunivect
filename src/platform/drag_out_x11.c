@@ -23,16 +23,24 @@
 #define LNV_X11_BUTTON_RELEASE_     5
 #define LNV_X11_MOTION_NOTIFY_      6
 #define LNV_X11_DESTROY_NOTIFY_     17
+#define LNV_X11_UNMAP_NOTIFY_       18
+#define LNV_X11_MAP_NOTIFY_         19
+#define LNV_X11_CONFIGURE_NOTIFY_   22
+#define LNV_X11_PROPERTY_NOTIFY_    28
 #define LNV_X11_SELECTION_CLEAR_    29
 #define LNV_X11_SELECTION_REQUEST_  30
 #define LNV_X11_SELECTION_NOTIFY_   31
 #define LNV_X11_CLIENT_MESSAGE_     33
+
+#define LNV_X11_PROP_DELETE_        1
 
 #define LNV_X11_NO_EVENT_MASK_      0L
 #define LNV_X11_KEY_PRESS_MASK_     1L
 #define LNV_X11_BUTTON_REL_MASK_    8L
 #define LNV_X11_PTR_MOTION_MASK_    64L
 #define LNV_X11_BTN_MOTION_MASK_    8192L
+#define LNV_X11_STRUCT_NOTIFY_MASK_ 131072L
+#define LNV_X11_PROP_CHANGE_MASK_   4194304L
 
 #define LNV_X11_GRAB_MODE_ASYNC_    1
 #define LNV_X11_GRAB_SUCCESS_       0
@@ -50,7 +58,11 @@
 #define LNV_X11_XK_ESCAPE_          65307UL
 #define LNV_X11_XDND_VERSION_       5L
 #define LNV_X11_FINISH_TIMEOUT_NS_  (2000LL * LNV_NS_PER_MS)
+#define LNV_X11_INCR_TIMEOUT_NS_    (5000LL * LNV_NS_PER_MS)
+#define LNV_X11_TREE_CACHE_TTL_NS_  (100LL * LNV_NS_PER_MS)
+#define LNV_X11_INCR_CHUNK_MAX_     (256u * 1024u)
 #define LNV_X11_MAX_HIT_DEPTH_      64
+#define LNV_X11_AWARE_CACHE_CAP_    128u
 
 typedef unsigned long LnvX11Xid_;
 typedef unsigned long LnvX11Atom_;
@@ -110,6 +122,17 @@ typedef struct LnvX11MotionEvent_ {
     char is_hint;
     int same_screen;
 } LnvX11MotionEvent_;
+
+typedef struct LnvX11PropertyEvent_ {
+    int type;
+    unsigned long serial;
+    int send_event;
+    void *display;
+    LnvX11Xid_ window;
+    LnvX11Atom_ atom;
+    unsigned long time;
+    int state;
+} LnvX11PropertyEvent_;
 
 typedef struct LnvX11SelectionClearEvent_ {
     int type;
@@ -177,6 +200,7 @@ typedef union LnvX11Event_ {
     LnvX11ButtonEvent_ xbutton;
     LnvX11MotionEvent_ xmotion;
     LnvX11DestroyWindowEvent_ xdestroywindow;
+    LnvX11PropertyEvent_ xproperty;
     LnvX11SelectionClearEvent_ xselectionclear;
     LnvX11SelectionRequestEvent_ xselectionrequest;
     LnvX11SelectionEvent_ xselection;
@@ -232,6 +256,7 @@ typedef struct LnvX11Api_ {
                                  int depth, unsigned int cls, void *visual,
                                  unsigned long valuemask, void *attrs);
     int (*destroy_window)(void *dpy, LnvX11Xid_ w);
+    int (*select_input)(void *dpy, LnvX11Xid_ w, long event_mask);
     int (*set_selection_owner)(void *dpy, LnvX11Atom_ sel, LnvX11Xid_ owner, unsigned long time);
     LnvX11Xid_ (*get_selection_owner)(void *dpy, LnvX11Atom_ sel);
     int (*change_property)(void *dpy, LnvX11Xid_ w, LnvX11Atom_ prop, LnvX11Atom_ type,
@@ -278,7 +303,28 @@ typedef struct LnvX11Atoms_ {
     LnvX11Atom_ action_move;
     LnvX11Atom_ action_link;
     LnvX11Atom_ targets;
+    LnvX11Atom_ incr;
 } LnvX11Atoms_;
+
+typedef struct LnvX11IncrTransfer_ {
+    LnvX11Xid_ requestor;
+    LnvX11Atom_ property;
+    LnvX11Atom_ target;
+    uint8_t *bytes;
+    size_t len;
+    size_t offset;
+    size_t chunk_size;
+    int64_t deadline_ns;
+    struct LnvX11IncrTransfer_ *next;
+} LnvX11IncrTransfer_;
+
+typedef struct LnvX11AwareCacheEntry_ {
+    bool valid;
+    bool aware;
+    LnvX11Xid_ win;
+    LnvX11Xid_ proxy;
+    long ver;
+} LnvX11AwareCacheEntry_;
 
 typedef struct LnvX11DragState_ {
     void *lib;
@@ -292,6 +338,7 @@ typedef struct LnvX11DragState_ {
     /* Active drag session state (platform-thread only). */
     LnvDragShell_ *active_shell;
     LnvX11Xid_ src_win;
+    unsigned int drag_button;
     LnvX11Xid_ cur_target;
     LnvX11Xid_ cur_target_proxy;
     long cur_target_ver;
@@ -309,6 +356,15 @@ typedef struct LnvX11DragState_ {
     int64_t finish_deadline_ns;
     LnvDragAction accepted_action;
     unsigned int escape_keycode;
+    /* In-flight ICCCM INCR transfers (independent malloc buffers; survive drag finish). */
+    LnvX11IncrTransfer_ *incr_list;
+    /* Per-drag XdndAware & short-TTL top-level tree cache to minimize X11 roundtrips. */
+    LnvX11AwareCacheEntry_ aware_cache[LNV_X11_AWARE_CACHE_CAP_];
+    uint32_t aware_cache_next;
+    LnvX11Xid_ root_cached;
+    LnvX11Xid_ *root_children;
+    unsigned int root_nchildren;
+    int64_t root_cache_expire_ns;
 } LnvX11DragState_;
 
 static bool lnv_x11_last_error_ = false;
@@ -339,6 +395,7 @@ static bool lnv_x11_load_api_(void *lib, LnvX11Api_ *api)
               lnv_x11_load_sym_(lib, "XRootWindow", &api->root_window) &&
               lnv_x11_load_sym_(lib, "XCreateWindow", &api->create_window) &&
               lnv_x11_load_sym_(lib, "XDestroyWindow", &api->destroy_window) &&
+              lnv_x11_load_sym_(lib, "XSelectInput", &api->select_input) &&
               lnv_x11_load_sym_(lib, "XSetSelectionOwner", &api->set_selection_owner) &&
               lnv_x11_load_sym_(lib, "XGetSelectionOwner", &api->get_selection_owner) &&
               lnv_x11_load_sym_(lib, "XChangeProperty", &api->change_property) &&
@@ -359,6 +416,51 @@ static bool lnv_x11_load_api_(void *lib, LnvX11Api_ *api)
     opt_ext = dlsym(lib, "XExtendedMaxRequestSize");
     if (opt_ext != NULL) memcpy(&api->extended_max_request_size, &opt_ext, sizeof(opt_ext));
     return ok;
+}
+
+static void lnv_x11_invalidate_tree_cache_(LnvX11DragState_ *st)
+{
+    free(st->root_children);
+    st->root_children = NULL;
+    st->root_nchildren = 0u;
+    st->root_cached = 0ul;
+    st->root_cache_expire_ns = 0;
+}
+
+static void lnv_x11_clear_caches_(LnvX11DragState_ *st)
+{
+    memset(st->aware_cache, 0, sizeof(st->aware_cache));
+    st->aware_cache_next = 0u;
+    lnv_x11_invalidate_tree_cache_(st);
+}
+
+static void lnv_x11_invalidate_aware_win_(LnvX11DragState_ *st, LnvX11Xid_ win)
+{
+    uint32_t i;
+    for (i = 0u; i < LNV_X11_AWARE_CACHE_CAP_; ++i) {
+        if (st->aware_cache[i].valid &&
+            (st->aware_cache[i].win == win || st->aware_cache[i].proxy == win)) {
+            st->aware_cache[i].valid = false;
+        }
+    }
+}
+
+static void lnv_x11_free_incr_node_(LnvX11IncrTransfer_ *tx)
+{
+    if (tx == NULL) return;
+    free(tx->bytes);
+    free(tx);
+}
+
+static void lnv_x11_free_all_incr_(LnvX11DragState_ *st)
+{
+    LnvX11IncrTransfer_ *cur = st->incr_list;
+    st->incr_list = NULL;
+    while (cur != NULL) {
+        LnvX11IncrTransfer_ *next = cur->next;
+        lnv_x11_free_incr_node_(cur);
+        cur = next;
+    }
 }
 
 static bool lnv_x11_ensure_ready_(LnvX11DragState_ *st, void *dpy)
@@ -383,12 +485,14 @@ static bool lnv_x11_ensure_ready_(LnvX11DragState_ *st, void *dpy)
         st->atoms.action_move = st->api.intern_atom(dpy, "XdndActionMove", 0);
         st->atoms.action_link = st->api.intern_atom(dpy, "XdndActionLink", 0);
         st->atoms.targets = st->api.intern_atom(dpy, "TARGETS", 0);
+        st->atoms.incr = st->api.intern_atom(dpy, "INCR", 0);
         st->escape_keycode = st->api.keysym_to_keycode(dpy, LNV_X11_XK_ESCAPE_);
         st->atoms.initialized = (st->atoms.xdnd_aware != 0ul && st->atoms.xdnd_enter != 0ul &&
                                  st->atoms.xdnd_position != 0ul && st->atoms.xdnd_status != 0ul &&
                                  st->atoms.xdnd_leave != 0ul && st->atoms.xdnd_drop != 0ul &&
                                  st->atoms.xdnd_finished != 0ul && st->atoms.xdnd_selection != 0ul &&
-                                 st->atoms.xdnd_type_list != 0ul && st->atoms.targets != 0ul);
+                                 st->atoms.xdnd_type_list != 0ul && st->atoms.targets != 0ul &&
+                                 st->atoms.incr != 0ul);
         if (!st->atoms.initialized) return false;
     }
     if (st->owner_win == 0ul) {
@@ -430,16 +534,18 @@ static LnvX11Atom_ lnv_x11_preferred_action_atom_(LnvX11DragState_ *st)
     return lnv_x11_action_to_atom_(st, lnv_drag_xdnd_choose_action_(allowed, LNV_DRAG_ACTION_COPY));
 }
 
-static void lnv_x11_send_client_msg_(LnvX11DragState_ *st, LnvX11Xid_ target, LnvX11Atom_ msg_type,
-                                     long l0, long l1, long l2, long l3, long l4)
+/* Per XDND proxy rules: xclient.window is always the original target window, while XSendEvent
+ * delivers the ClientMessage to send_dst (proxy window when XdndProxy is active). */
+static void lnv_x11_send_client_msg_(LnvX11DragState_ *st, LnvX11Xid_ send_dst, LnvX11Xid_ msg_win,
+                                     LnvX11Atom_ msg_type, long l0, long l1, long l2, long l3, long l4)
 {
     LnvX11Event_ ev;
     LnvX11ErrorHandlerFn_ prev;
-    if (st == NULL || st->dpy == NULL || target == 0ul) return;
+    if (st == NULL || st->dpy == NULL || send_dst == 0ul || msg_win == 0ul) return;
     memset(&ev, 0, sizeof(ev));
     ev.xclient.type = LNV_X11_CLIENT_MESSAGE_;
     ev.xclient.display = st->dpy;
-    ev.xclient.window = target;
+    ev.xclient.window = msg_win;
     ev.xclient.message_type = msg_type;
     ev.xclient.format = 32;
     ev.xclient.data.l[0] = l0;
@@ -449,7 +555,7 @@ static void lnv_x11_send_client_msg_(LnvX11DragState_ *st, LnvX11Xid_ target, Ln
     ev.xclient.data.l[4] = l4;
     lnv_x11_last_error_ = false;
     prev = st->api.set_error_handler(lnv_x11_trap_handler_);
-    (void)st->api.send_event(st->dpy, target, 0, LNV_X11_NO_EVENT_MASK_, &ev);
+    (void)st->api.send_event(st->dpy, send_dst, 0, LNV_X11_NO_EVENT_MASK_, &ev);
     (void)st->api.sync(st->dpy, 0);
     (void)st->api.set_error_handler(prev);
 }
@@ -464,10 +570,21 @@ static bool lnv_x11_query_xdnd_aware_(LnvX11DragState_ *st, LnvX11Xid_ win,
     LnvX11Xid_ target = win;
     LnvX11ErrorHandlerFn_ prev;
     long ver = 0;
+    uint32_t ci;
+    bool aware;
 
     *out_ver = 0;
     *out_proxy = win;
     if (win == 0ul || win == st->owner_win) return false;
+
+    for (ci = 0u; ci < LNV_X11_AWARE_CACHE_CAP_; ++ci) {
+        if (st->aware_cache[ci].valid && st->aware_cache[ci].win == win) {
+            if (!st->aware_cache[ci].aware) return false;
+            *out_ver = st->aware_cache[ci].ver;
+            *out_proxy = st->aware_cache[ci].proxy;
+            return true;
+        }
+    }
 
     lnv_x11_last_error_ = false;
     prev = st->api.set_error_handler(lnv_x11_trap_handler_);
@@ -509,13 +626,40 @@ static bool lnv_x11_query_xdnd_aware_(LnvX11DragState_ *st, LnvX11Xid_ win,
         prop != NULL && actual_fmt == 32 && nitems >= 1ul) {
         ver = *(const long *)(const void *)prop;
     }
-    if (prop != NULL) st->api.free_mem(prop);
+    if (prop != NULL) {
+        st->api.free_mem(prop);
+        prop = NULL;
+    }
+    if (ver < 3L && target != win) {
+        actual_type = 0ul;
+        actual_fmt = 0;
+        nitems = 0ul;
+        if (st->api.get_window_property(st->dpy, win, st->atoms.xdnd_aware, 0L, 1L, 0,
+                                        LNV_X11_ANY_PROP_TYPE_, &actual_type, &actual_fmt,
+                                        &nitems, &bytes_after, &prop) == 0 &&
+            prop != NULL && actual_fmt == 32 && nitems >= 1ul) {
+            ver = *(const long *)(const void *)prop;
+        }
+        if (prop != NULL) {
+            st->api.free_mem(prop);
+            prop = NULL;
+        }
+    }
 
     (void)st->api.sync(st->dpy, 0);
     (void)st->api.set_error_handler(prev);
 
-    if (lnv_x11_last_error_ || ver < 3L) return false;
-    *out_ver = (ver > LNV_X11_XDND_VERSION_) ? LNV_X11_XDND_VERSION_ : ver;
+    aware = (!lnv_x11_last_error_ && ver >= 3L);
+    ci = st->aware_cache_next % LNV_X11_AWARE_CACHE_CAP_;
+    st->aware_cache_next = (ci + 1u) % LNV_X11_AWARE_CACHE_CAP_;
+    st->aware_cache[ci].valid = true;
+    st->aware_cache[ci].aware = aware;
+    st->aware_cache[ci].win = win;
+    st->aware_cache[ci].proxy = target;
+    st->aware_cache[ci].ver = (ver > LNV_X11_XDND_VERSION_) ? LNV_X11_XDND_VERSION_ : ver;
+
+    if (!aware) return false;
+    *out_ver = st->aware_cache[ci].ver;
     *out_proxy = target;
     return true;
 }
@@ -523,19 +667,21 @@ static bool lnv_x11_query_xdnd_aware_(LnvX11DragState_ *st, LnvX11Xid_ win,
 static LnvX11Xid_ lnv_x11_find_target_at_(LnvX11DragState_ *st, int root_x, int root_y,
                                           long *out_ver, LnvX11Xid_ *out_proxy)
 {
-    LnvX11Xid_ cur;
+    LnvX11Xid_ root = st->api.root_window(st->dpy, st->api.default_screen(st->dpy));
+    LnvX11Xid_ cur = root;
     LnvX11Xid_ found = 0ul;
     long found_ver = 0;
     LnvX11Xid_ found_proxy = 0ul;
+    int64_t now = lnv_time_now_ns();
     int depth;
 
     *out_ver = 0;
     *out_proxy = 0ul;
-    cur = st->api.root_window(st->dpy, st->api.default_screen(st->dpy));
 
     for (depth = 0; depth < LNV_X11_MAX_HIT_DEPTH_ && cur != 0ul; ++depth) {
-        LnvX11Xid_ root_ret = 0ul, parent_ret = 0ul;
+        LnvX11Xid_ root_ret = root, parent_ret = 0ul;
         LnvX11Xid_ *children = NULL;
+        LnvX11Xid_ *xfree_children = NULL;
         unsigned int nchildren = 0u;
         LnvX11Xid_ hit_child = 0ul;
         LnvX11ErrorHandlerFn_ prev;
@@ -543,41 +689,79 @@ static LnvX11Xid_ lnv_x11_find_target_at_(LnvX11DragState_ *st, int root_x, int 
         long ver = 0;
         LnvX11Xid_ proxy = 0ul;
 
-        if (lnv_x11_query_xdnd_aware_(st, cur, &ver, &proxy)) {
+        if (cur != root && lnv_x11_query_xdnd_aware_(st, cur, &ver, &proxy)) {
             found = cur;
             found_ver = ver;
             found_proxy = proxy;
         }
 
-        lnv_x11_last_error_ = false;
-        prev = st->api.set_error_handler(lnv_x11_trap_handler_);
-        if (st->api.query_tree(st->dpy, cur, &root_ret, &parent_ret, &children, &nchildren) == 0) {
-            children = NULL;
-            nchildren = 0u;
-        }
-        for (i = (int)nchildren - 1; i >= 0; --i) {
-            LnvX11Xid_ ch = children[i];
-            LnvX11WindowAttributes_ attr;
-            int tx = 0, ty = 0;
-            LnvX11Xid_ dummy_child = 0ul;
-            if (ch == st->owner_win) continue;
-            memset(&attr, 0, sizeof(attr));
-            if (st->api.get_window_attributes(st->dpy, ch, &attr) == 0 ||
-                attr.map_state != LNV_X11_IS_VIEWABLE_) {
-                continue;
-            }
-            if (st->api.translate_coords(st->dpy, root_ret, ch, root_x, root_y,
-                                         &tx, &ty, &dummy_child) != 0 &&
-                tx >= 0 && ty >= 0 && tx < attr.width && ty < attr.height) {
-                hit_child = ch;
+        if (cur == root && st->root_cached == root && now < st->root_cache_expire_ns &&
+            st->root_children != NULL) {
+            children = st->root_children;
+            nchildren = st->root_nchildren;
+        } else {
+            lnv_x11_last_error_ = false;
+            prev = st->api.set_error_handler(lnv_x11_trap_handler_);
+            if (st->api.query_tree(st->dpy, cur, &root_ret, &parent_ret,
+                                   &xfree_children, &nchildren) == 0 || lnv_x11_last_error_) {
+                if (xfree_children != NULL) st->api.free_mem(xfree_children);
+                (void)st->api.sync(st->dpy, 0);
+                (void)st->api.set_error_handler(prev);
                 break;
             }
+            (void)st->api.sync(st->dpy, 0);
+            (void)st->api.set_error_handler(prev);
+            children = xfree_children;
+            if (cur == root) {
+                lnv_x11_invalidate_tree_cache_(st);
+                if (nchildren > 0u) {
+                    LnvX11Xid_ *copy = (LnvX11Xid_ *)malloc((size_t)nchildren * sizeof(LnvX11Xid_));
+                    if (copy != NULL) {
+                        memcpy(copy, xfree_children, (size_t)nchildren * sizeof(LnvX11Xid_));
+                        st->root_children = copy;
+                        st->root_nchildren = nchildren;
+                        st->root_cached = root;
+                        st->root_cache_expire_ns = now + LNV_X11_TREE_CACHE_TTL_NS_;
+                    }
+                }
+            }
         }
-        if (children != NULL) st->api.free_mem(children);
-        (void)st->api.sync(st->dpy, 0);
-        (void)st->api.set_error_handler(prev);
 
-        if (lnv_x11_last_error_ || hit_child == 0ul) break;
+        {
+            bool tree_dirty = false;
+            prev = st->api.set_error_handler(lnv_x11_trap_handler_);
+            for (i = (int)nchildren - 1; i >= 0; --i) {
+                LnvX11Xid_ ch = children[i];
+                LnvX11WindowAttributes_ attr;
+                int tx = 0, ty = 0;
+                LnvX11Xid_ dummy_child = 0ul;
+                if (ch == st->owner_win || ch == 0ul) continue;
+                /* Trap errors per child so one vanished window never aborts the entire walk. */
+                lnv_x11_last_error_ = false;
+                memset(&attr, 0, sizeof(attr));
+                if (st->api.get_window_attributes(st->dpy, ch, &attr) == 0 || lnv_x11_last_error_) {
+                    lnv_x11_invalidate_aware_win_(st, ch);
+                    if (cur == root) tree_dirty = true;
+                    continue;
+                }
+                if (attr.map_state != LNV_X11_IS_VIEWABLE_) {
+                    continue;
+                }
+                lnv_x11_last_error_ = false;
+                if (st->api.translate_coords(st->dpy, root_ret, ch, root_x, root_y,
+                                             &tx, &ty, &dummy_child) != 0 && !lnv_x11_last_error_ &&
+                    tx >= 0 && ty >= 0 && tx < attr.width && ty < attr.height) {
+                    hit_child = ch;
+                    break;
+                }
+            }
+            (void)st->api.sync(st->dpy, 0);
+            (void)st->api.set_error_handler(prev);
+            if (tree_dirty) lnv_x11_invalidate_tree_cache_(st);
+        }
+
+        if (xfree_children != NULL) st->api.free_mem(xfree_children);
+        if (hit_child == 0ul) break;
         cur = hit_child;
     }
 
@@ -603,7 +787,7 @@ static void lnv_x11_send_leave_(LnvX11DragState_ *st)
 {
     if (st->cur_target != 0ul) {
         LnvX11Xid_ dst = (st->cur_target_proxy != 0ul) ? st->cur_target_proxy : st->cur_target;
-        lnv_x11_send_client_msg_(st, dst, st->atoms.xdnd_leave,
+        lnv_x11_send_client_msg_(st, dst, st->cur_target, st->atoms.xdnd_leave,
                                  (long)st->owner_win, 0L, 0L, 0L, 0L);
         st->cur_target = 0ul;
         st->cur_target_proxy = 0ul;
@@ -624,7 +808,7 @@ static void lnv_x11_send_position_(LnvX11DragState_ *st, int root_x, int root_y,
     dst = (st->cur_target_proxy != 0ul) ? st->cur_target_proxy : st->cur_target;
     packed_xy = (long)(((unsigned long)(uint16_t)root_x << 16u) | (unsigned long)(uint16_t)root_y);
     act_atom = lnv_x11_preferred_action_atom_(st);
-    lnv_x11_send_client_msg_(st, dst, st->atoms.xdnd_position,
+    lnv_x11_send_client_msg_(st, dst, st->cur_target, st->atoms.xdnd_position,
                              (long)st->owner_win, 0L, packed_xy, (long)ev_time, (long)act_atom);
     st->waiting_status = true;
 }
@@ -642,12 +826,14 @@ static void lnv_x11_clear_active_(LnvX11DragState_ *st, bool clear_selection_own
     st->cur_target_proxy = 0ul;
     st->cur_target_ver = 0L;
     st->src_win = 0ul;
+    st->drag_button = 0u;
     st->waiting_status = false;
     st->target_accepted = false;
     st->has_pending_pos = false;
     st->waiting_finished = false;
     st->finish_deadline_ns = 0;
     st->accepted_action = LNV_DRAG_ACTION_NONE;
+    lnv_x11_clear_caches_(st);
     free(st->type_atoms);
     st->type_atoms = NULL;
     st->type_count = 0u;
@@ -660,9 +846,16 @@ static void lnv_x11_clear_active_(LnvX11DragState_ *st, bool clear_selection_own
 
 static void lnv_x11_complete_now_(LnvX11DragState_ *st, LnvDragAction action, LnvResult res, bool accepted)
 {
+    uint32_t wake_type = 0u;
     if (st->active_shell == NULL) return;
     lnv_x11_ungrab_(st);
-    (void)lnv_drag_shell_set_pending_complete_(st->active_shell, action, res, accepted, NULL);
+    if (lnv_drag_shell_set_pending_complete_(st->active_shell, action, res, accepted, &wake_type) &&
+        wake_type != 0u) {
+        SDL_Event wakeEv;
+        SDL_zero(wakeEv);
+        wakeEv.type = wake_type;
+        (void)SDL_PushEvent(&wakeEv);
+    }
 }
 
 static void lnv_x11_handle_motion_(LnvX11DragState_ *st, int root_x, int root_y, unsigned long ev_time)
@@ -683,7 +876,7 @@ static void lnv_x11_handle_motion_(LnvX11DragState_ *st, int root_x, int root_y,
             long t0 = st->type_count > 0u ? (long)st->type_atoms[0] : 0L;
             long t1 = st->type_count > 1u ? (long)st->type_atoms[1] : 0L;
             long t2 = st->type_count > 2u ? (long)st->type_atoms[2] : 0L;
-            lnv_x11_send_client_msg_(st, proxy, st->atoms.xdnd_enter,
+            lnv_x11_send_client_msg_(st, proxy, target, st->atoms.xdnd_enter,
                                      (long)st->owner_win, flags, t0, t1, t2);
         }
     }
@@ -699,13 +892,17 @@ static void lnv_x11_handle_motion_(LnvX11DragState_ *st, int root_x, int root_y,
     }
 }
 
-static void lnv_x11_handle_release_(LnvX11DragState_ *st, unsigned long ev_time)
+static void lnv_x11_handle_release_(LnvX11DragState_ *st, unsigned int button, unsigned long ev_time)
 {
     if (st->active_shell == NULL || st->waiting_finished) return;
+    /* Ignore scroll wheel releases (buttons 4..7) and unrelated mouse buttons. */
+    if (button >= 4u && button <= 7u) return;
+    if (st->drag_button != 0u && button != st->drag_button) return;
+
     lnv_x11_ungrab_(st);
-    if (st->cur_target != 0ul && st->target_accepted) {
+    if (st->cur_target != 0ul && st->target_accepted && st->accepted_action != LNV_DRAG_ACTION_NONE) {
         LnvX11Xid_ dst = (st->cur_target_proxy != 0ul) ? st->cur_target_proxy : st->cur_target;
-        lnv_x11_send_client_msg_(st, dst, st->atoms.xdnd_drop,
+        lnv_x11_send_client_msg_(st, dst, st->cur_target, st->atoms.xdnd_drop,
                                  (long)st->owner_win, 0L, (long)ev_time, 0L, 0L);
         st->waiting_finished = true;
         st->finish_deadline_ns = lnv_time_now_ns() + LNV_X11_FINISH_TIMEOUT_NS_;
@@ -725,6 +922,117 @@ static size_t lnv_x11_max_prop_bytes_(const LnvX11DragState_ *st)
     if (words <= 64) return 262144u;
     /* Reserve 64 words for X11 ChangeProperty request header. */
     return (size_t)(words - 64) * 4u;
+}
+
+static size_t lnv_x11_incr_chunk_bytes_(const LnvX11DragState_ *st)
+{
+    size_t max_bytes = lnv_x11_max_prop_bytes_(st);
+    return max_bytes < (size_t)LNV_X11_INCR_CHUNK_MAX_ ? max_bytes : (size_t)LNV_X11_INCR_CHUNK_MAX_;
+}
+
+static void lnv_x11_abort_incr_for_win_(LnvX11DragState_ *st, LnvX11Xid_ win)
+{
+    LnvX11IncrTransfer_ **pp = &st->incr_list;
+    while (*pp != NULL) {
+        if ((*pp)->requestor == win) {
+            LnvX11IncrTransfer_ *dead = *pp;
+            *pp = dead->next;
+            lnv_x11_free_incr_node_(dead);
+        } else {
+            pp = &(*pp)->next;
+        }
+    }
+}
+
+static void lnv_x11_step_incr_(LnvX11DragState_ *st, LnvX11Xid_ win, LnvX11Atom_ prop)
+{
+    LnvX11IncrTransfer_ **pp = &st->incr_list;
+    while (*pp != NULL) {
+        LnvX11IncrTransfer_ *tx = *pp;
+        if (tx->requestor == win && tx->property == prop) {
+            size_t rem = tx->len - tx->offset;
+            size_t n = rem > tx->chunk_size ? tx->chunk_size : rem;
+            static const unsigned char empty_byte[1] = {0u};
+            LnvX11ErrorHandlerFn_ prev;
+            lnv_x11_last_error_ = false;
+            prev = st->api.set_error_handler(lnv_x11_trap_handler_);
+            (void)st->api.change_property(st->dpy, tx->requestor, tx->property, tx->target, 8,
+                                          LNV_X11_PROP_MODE_REPLACE_,
+                                          (n > 0u && tx->bytes != NULL) ? (tx->bytes + tx->offset) : empty_byte,
+                                          (int)n);
+            (void)st->api.sync(st->dpy, 0);
+            (void)st->api.set_error_handler(prev);
+            if (lnv_x11_last_error_ || n == 0u) {
+                *pp = tx->next;
+                lnv_x11_free_incr_node_(tx);
+            } else {
+                tx->offset += n;
+                tx->deadline_ns = lnv_time_now_ns() + LNV_X11_INCR_TIMEOUT_NS_;
+                if (st->waiting_finished) {
+                    st->finish_deadline_ns = lnv_time_now_ns() + LNV_X11_FINISH_TIMEOUT_NS_;
+                }
+            }
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+static bool lnv_x11_start_incr_(LnvX11DragState_ *st, const LnvX11SelectionRequestEvent_ *req,
+                                LnvX11Atom_ prop, uint8_t *bytes, size_t len, size_t chunk_size)
+{
+    LnvX11WindowAttributes_ attr;
+    LnvX11ErrorHandlerFn_ prev;
+    long size_hint = (len > (size_t)0x7FFFFFFFu) ? (long)0x7FFFFFFFu : (long)len;
+    LnvX11IncrTransfer_ *tx;
+
+    tx = (LnvX11IncrTransfer_ *)calloc(1u, sizeof(LnvX11IncrTransfer_));
+    if (tx == NULL) return false;
+
+    lnv_x11_last_error_ = false;
+    prev = st->api.set_error_handler(lnv_x11_trap_handler_);
+    memset(&attr, 0, sizeof(attr));
+    if (st->api.get_window_attributes(st->dpy, req->requestor, &attr) != 0 && !lnv_x11_last_error_) {
+        long want_mask = attr.your_event_mask | LNV_X11_PROP_CHANGE_MASK_ | LNV_X11_STRUCT_NOTIFY_MASK_;
+        (void)st->api.select_input(st->dpy, req->requestor, want_mask);
+    }
+    if (!lnv_x11_last_error_) {
+        (void)st->api.change_property(st->dpy, req->requestor, prop, st->atoms.incr, 32,
+                                      LNV_X11_PROP_MODE_REPLACE_,
+                                      (const unsigned char *)&size_hint, 1);
+    }
+    (void)st->api.sync(st->dpy, 0);
+    (void)st->api.set_error_handler(prev);
+    if (lnv_x11_last_error_) {
+        free(tx);
+        return false;
+    }
+
+    /* Replace any stale INCR transfer targeting the exact same (requestor, property). */
+    {
+        LnvX11IncrTransfer_ **pp = &st->incr_list;
+        while (*pp != NULL) {
+            if ((*pp)->requestor == req->requestor && (*pp)->property == prop) {
+                LnvX11IncrTransfer_ *old = *pp;
+                *pp = old->next;
+                lnv_x11_free_incr_node_(old);
+                break;
+            }
+            pp = &(*pp)->next;
+        }
+    }
+
+    tx->requestor = req->requestor;
+    tx->property = prop;
+    tx->target = req->target;
+    tx->bytes = bytes;
+    tx->len = len;
+    tx->offset = 0u;
+    tx->chunk_size = chunk_size;
+    tx->deadline_ns = lnv_time_now_ns() + LNV_X11_INCR_TIMEOUT_NS_;
+    tx->next = st->incr_list;
+    st->incr_list = tx;
+    return true;
 }
 
 static void lnv_x11_handle_selection_request_(LnvX11DragState_ *st, const LnvX11SelectionRequestEvent_ *req)
@@ -755,13 +1063,27 @@ static void lnv_x11_handle_selection_request_(LnvX11DragState_ *st, const LnvX11
             (void)st->api.set_error_handler(prev);
             ok = !lnv_x11_last_error_;
         } else {
-            char *atom_name = st->api.get_atom_name(st->dpy, req->target);
+            char *atom_name = NULL;
+            lnv_x11_last_error_ = false;
+            prev = st->api.set_error_handler(lnv_x11_trap_handler_);
+            atom_name = st->api.get_atom_name(st->dpy, req->target);
+            (void)st->api.sync(st->dpy, 0);
+            (void)st->api.set_error_handler(prev);
+            if (lnv_x11_last_error_) {
+                if (atom_name != NULL) st->api.free_mem(atom_name);
+                atom_name = NULL;
+            }
             if (atom_name != NULL) {
                 uint8_t *bytes = NULL;
                 size_t len = 0u;
                 if (lnv_drag_shell_copy_format_malloc_(st->active_shell, atom_name, &bytes, &len)) {
-                    size_t max_bytes = lnv_x11_max_prop_bytes_(st);
-                    if (len <= max_bytes) {
+                    size_t chunk_size = lnv_x11_incr_chunk_bytes_(st);
+                    if (len > chunk_size) {
+                        if (lnv_x11_start_incr_(st, req, prop, bytes, len, chunk_size)) {
+                            bytes = NULL; /* ownership transferred to st->incr_list */
+                            ok = true;
+                        }
+                    } else {
                         static const unsigned char empty_byte[1] = {0u};
                         lnv_x11_last_error_ = false;
                         prev = st->api.set_error_handler(lnv_x11_trap_handler_);
@@ -784,17 +1106,43 @@ static void lnv_x11_handle_selection_request_(LnvX11DragState_ *st, const LnvX11
     lnv_x11_last_error_ = false;
     prev = st->api.set_error_handler(lnv_x11_trap_handler_);
     (void)st->api.send_event(st->dpy, req->requestor, 0, LNV_X11_NO_EVENT_MASK_, &reply);
-    (void)st->api.flush(st->dpy);
+    /* Must XSync (not XFlush) before restoring error handler so BadWindow is trapped safely. */
+    (void)st->api.sync(st->dpy, 0);
     (void)st->api.set_error_handler(prev);
+    if (lnv_x11_last_error_ && ok) {
+        lnv_x11_abort_incr_for_win_(st, req->requestor);
+    }
 }
 
 static bool SDLCALL lnv_x11_event_hook_(void *userdata, XEvent *xevent)
 {
     LnvX11DragState_ *st = (LnvX11DragState_ *)userdata;
     const LnvX11Event_ *ev = (const LnvX11Event_ *)(const void *)xevent;
-    if (st == NULL || ev == NULL || st->active_shell == NULL || !st->atoms.initialized) {
+    if (st == NULL || ev == NULL || !st->atoms.initialized) return true;
+
+    /* Handle INCR progress & target destruction even after active_shell finishes. */
+    if (ev->type == LNV_X11_PROPERTY_NOTIFY_) {
+        if (st->incr_list != NULL && ev->xproperty.state == LNV_X11_PROP_DELETE_) {
+            lnv_x11_step_incr_(st, ev->xproperty.window, ev->xproperty.atom);
+        }
+        if (ev->xproperty.atom == st->atoms.xdnd_aware || ev->xproperty.atom == st->atoms.xdnd_proxy) {
+            lnv_x11_invalidate_aware_win_(st, ev->xproperty.window);
+        }
         return true;
     }
+    if (ev->type == LNV_X11_DESTROY_NOTIFY_) {
+        lnv_x11_abort_incr_for_win_(st, ev->xdestroywindow.window);
+        lnv_x11_invalidate_aware_win_(st, ev->xdestroywindow.window);
+        lnv_x11_invalidate_tree_cache_(st);
+        return true;
+    }
+    if (ev->type == LNV_X11_UNMAP_NOTIFY_ || ev->type == LNV_X11_MAP_NOTIFY_ ||
+        ev->type == LNV_X11_CONFIGURE_NOTIFY_) {
+        if (st->active_shell != NULL) lnv_x11_invalidate_tree_cache_(st);
+        return true;
+    }
+
+    if (st->active_shell == NULL) return true;
 
     if (ev->type == LNV_X11_SELECTION_REQUEST_ &&
         ev->xselectionrequest.selection == st->atoms.xdnd_selection &&
@@ -816,16 +1164,15 @@ static bool SDLCALL lnv_x11_event_hook_(void *userdata, XEvent *xevent)
             if (st->cur_target != 0ul &&
                 ((LnvX11Xid_)ev->xclient.data.l[0] == st->cur_target ||
                  (LnvX11Xid_)ev->xclient.data.l[0] == st->cur_target_proxy)) {
-                st->target_accepted = (ev->xclient.data.l[1] & 1L) != 0L;
-                if (st->target_accepted) {
-                    LnvDragAction act = lnv_x11_atom_to_action_(st, (LnvX11Atom_)ev->xclient.data.l[4]);
-                    st->accepted_action = (act != LNV_DRAG_ACTION_NONE)
-                                              ? act
-                                              : lnv_drag_xdnd_choose_action_(
-                                                    lnv_drag_shell_allowed_actions_(st->active_shell),
-                                                    LNV_DRAG_ACTION_COPY);
-                } else {
+                bool raw_accepted = (ev->xclient.data.l[1] & 1L) != 0L;
+                LnvDragAction allowed = lnv_drag_shell_allowed_actions_(st->active_shell);
+                LnvDragAction act = lnv_x11_atom_to_action_(st, (LnvX11Atom_)ev->xclient.data.l[4]);
+                if (!raw_accepted || (act & allowed) == 0u) {
+                    st->target_accepted = false;
                     st->accepted_action = LNV_DRAG_ACTION_NONE;
+                } else {
+                    st->target_accepted = true;
+                    st->accepted_action = act;
                 }
                 st->waiting_status = false;
                 if (st->has_pending_pos && !st->waiting_finished) {
@@ -842,11 +1189,15 @@ static bool SDLCALL lnv_x11_event_hook_(void *userdata, XEvent *xevent)
             if (st->waiting_finished &&
                 ((LnvX11Xid_)ev->xclient.data.l[0] == st->cur_target ||
                  (LnvX11Xid_)ev->xclient.data.l[0] == st->cur_target_proxy)) {
+                LnvDragAction allowed = lnv_drag_shell_allowed_actions_(st->active_shell);
                 bool ok = (st->cur_target_ver >= 5L) ? ((ev->xclient.data.l[1] & 1L) != 0L) : true;
                 LnvDragAction final_act = lnv_x11_atom_to_action_(st, (LnvX11Atom_)ev->xclient.data.l[2]);
                 if (ok && final_act == LNV_DRAG_ACTION_NONE) final_act = st->accepted_action;
-                if (ok && final_act == LNV_DRAG_ACTION_NONE) final_act = LNV_DRAG_ACTION_COPY;
-                lnv_x11_complete_now_(st, ok ? final_act : LNV_DRAG_ACTION_NONE, LNV_OK, ok);
+                if (!ok || (final_act & allowed) == 0u) {
+                    final_act = LNV_DRAG_ACTION_NONE;
+                    ok = false;
+                }
+                lnv_x11_complete_now_(st, final_act, LNV_OK, ok);
             }
             return false;
         }
@@ -856,7 +1207,7 @@ static bool SDLCALL lnv_x11_event_hook_(void *userdata, XEvent *xevent)
         return true; /* let SDL keep cursor state consistent */
     }
     if (ev->type == LNV_X11_BUTTON_RELEASE_) {
-        lnv_x11_handle_release_(st, ev->xbutton.time);
+        lnv_x11_handle_release_(st, ev->xbutton.button, ev->xbutton.time);
         return true; /* let SDL release its pressed button tracking */
     }
     if (ev->type == LNV_X11_KEY_PRESS_ && st->escape_keycode != 0u &&
@@ -963,10 +1314,11 @@ void lnv_x11_drag_destroy_(LnvPlatform *p, void *state)
         SDL_SetX11EventHook(NULL, NULL);
         st->hook_installed = false;
     }
-    if (st->active_shell != NULL) {
+    lnv_x11_free_all_incr_(st);
+    if (st->active_shell != NULL && !st->waiting_finished) {
         lnv_x11_send_leave_(st);
     }
-    lnv_x11_clear_active_(st, true);
+    lnv_x11_clear_active_(st, !st->waiting_finished);
     if (st->dpy != NULL && st->owner_win != 0ul) {
         LnvX11ErrorHandlerFn_ prev = st->api.set_error_handler(lnv_x11_trap_handler_);
         (void)st->api.destroy_window(st->dpy, st->owner_win);
@@ -987,18 +1339,56 @@ bool lnv_x11_drag_supported_(const void *state)
 void lnv_x11_drag_pump_(LnvPlatform *p, void *state)
 {
     LnvX11DragState_ *st = (LnvX11DragState_ *)state;
+    int64_t now = lnv_time_now_ns();
     uint64_t drag_id = 0ull;
     LnvDragAction action = LNV_DRAG_ACTION_NONE;
     LnvResult res = LNV_OK;
     bool accepted = false;
-    if (st == NULL || st->active_shell == NULL) return;
-    if (st->waiting_finished && lnv_time_now_ns() >= st->finish_deadline_ns) {
-        lnv_x11_complete_now_(st, LNV_DRAG_ACTION_NONE, LNV_OK, false);
+    if (st == NULL) return;
+
+    /* Reap stalled INCR transfers so dead requestors never leak memory. */
+    {
+        LnvX11IncrTransfer_ **pp = &st->incr_list;
+        while (*pp != NULL) {
+            if (now >= (*pp)->deadline_ns) {
+                LnvX11IncrTransfer_ *dead = *pp;
+                *pp = dead->next;
+                lnv_x11_free_incr_node_(dead);
+            } else {
+                pp = &(*pp)->next;
+            }
+        }
+    }
+
+    if (st->active_shell == NULL) return;
+    if (st->waiting_finished && now >= st->finish_deadline_ns) {
+        if (st->incr_list != NULL) {
+            /* Keep waiting briefly while an active INCR transfer is still progressing. */
+            st->finish_deadline_ns = now + 500LL * LNV_NS_PER_MS;
+        } else {
+            lnv_x11_complete_now_(st, LNV_DRAG_ACTION_NONE, LNV_OK, false);
+        }
     }
     if (lnv_drag_shell_take_pending_complete_(st->active_shell, &drag_id, &action, &res, &accepted)) {
         lnv_x11_clear_active_(st, true);
         lnv_platform_drag_finish_(p, drag_id, action, res, accepted);
     }
+}
+
+static unsigned int lnv_x11_detect_drag_button_(const LnvPlatformWindow *src)
+{
+    uint32_t down = (src != NULL) ? src->pointer_buttons_down : 0u;
+    SDL_MouseButtonFlags sdl_down = SDL_GetMouseState(NULL, NULL);
+    if ((down & LNV_BUTTON_MASK(LNV_BUTTON_LEFT)) != 0u || (sdl_down & SDL_BUTTON_LMASK) != 0u) {
+        return 1u;
+    }
+    if ((down & LNV_BUTTON_MASK(LNV_BUTTON_RIGHT)) != 0u || (sdl_down & SDL_BUTTON_RMASK) != 0u) {
+        return 3u;
+    }
+    if ((down & LNV_BUTTON_MASK(LNV_BUTTON_MIDDLE)) != 0u || (sdl_down & SDL_BUTTON_MMASK) != 0u) {
+        return 2u;
+    }
+    return 1u;
 }
 
 static LnvResult lnv_x11_start_drag_impl_(LnvPlatform *p, LnvX11DragState_ *st,
@@ -1049,8 +1439,10 @@ static LnvResult lnv_x11_start_drag_impl_(LnvPlatform *p, LnvX11DragState_ *st,
         return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_start_drag: failed to acquire XdndSelection");
     }
 
+    lnv_x11_clear_caches_(st);
     st->active_shell = shell;
     st->src_win = xwin;
+    st->drag_button = lnv_x11_detect_drag_button_(src);
     st->type_atoms = type_atoms;
     st->type_count = type_count;
     st->cur_target = 0ul;
@@ -1103,6 +1495,10 @@ LnvResult lnv_x11_cancel_drag_(LnvPlatform *p, void *state, uint64_t drag_id)
         return LNV_ERR_NOT_FOUND;
     }
     lnv_drag_shell_request_cancel_(st->active_shell);
+    if (st->waiting_finished) {
+        /* Drop already sent: keep XdndSelection and payload alive until XdndFinished or timeout. */
+        return LNV_OK;
+    }
     lnv_x11_send_leave_(st);
     lnv_x11_clear_active_(st, true);
     lnv_platform_drag_finish_(p, drag_id, LNV_DRAG_ACTION_NONE, LNV_OK, false);
@@ -1115,10 +1511,10 @@ void lnv_x11_cleanup_drag_(LnvPlatform *p, void *state, uint64_t drag_id)
     LNV_UNUSED(p);
     LNV_UNUSED(drag_id);
     if (st == NULL) return;
-    if (st->active_shell != NULL) {
+    if (st->active_shell != NULL && !st->waiting_finished) {
         lnv_x11_send_leave_(st);
     }
-    lnv_x11_clear_active_(st, true);
+    lnv_x11_clear_active_(st, !st->waiting_finished);
 }
 
 void lnv_x11_drag_set_no_grab_for_test_(void *state, bool no_grab)
@@ -1142,7 +1538,13 @@ void lnv_x11_drag_dispatch_motion_for_test_(void *state, int root_x, int root_y,
 void lnv_x11_drag_dispatch_release_for_test_(void *state, unsigned long ev_time)
 {
     LnvX11DragState_ *st = (LnvX11DragState_ *)state;
-    if (st != NULL) lnv_x11_handle_release_(st, ev_time);
+    if (st != NULL) lnv_x11_handle_release_(st, st->drag_button != 0u ? st->drag_button : 1u, ev_time);
+}
+
+void lnv_x11_drag_dispatch_release_button_for_test_(void *state, unsigned int button, unsigned long ev_time)
+{
+    LnvX11DragState_ *st = (LnvX11DragState_ *)state;
+    if (st != NULL) lnv_x11_handle_release_(st, button, ev_time);
 }
 
 #endif /* __linux__ && !__ANDROID__ && LNV_PLATFORM_HAS_SDL3 */
