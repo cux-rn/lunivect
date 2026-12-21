@@ -51,6 +51,9 @@ LnvCornerRadii lnv_w_theme_radii_(const LnvUi *ui, const LnvUiNode_ *n, const ch
 float lnv_w_theme_float_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, float fallback);
 const char *lnv_w_theme_string_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, const char *fallback);
 
+/* Safely convert a floating-point count/index to uint32_t without UB on NaN, Inf, < 0, or overflow. */
+uint32_t lnv_w_clamp_u32_d_(double v, uint32_t max_val);
+
 /* Common node geometry & property queries. */
 LnvRect lnv_w_content_rect_(const LnvUiNode_ *n, LnvRect bounds);
 float lnv_w_snap_px_(float dip, float scale);

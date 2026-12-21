@@ -642,6 +642,157 @@ static void test_panel_min_height_baseline_alignment(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_headless_text_measure_extreme_width_no_ub(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, col, t_tiny, t_cap;
+    LnvValue pad0;
+    LnvRect bt, bc;
+
+    memset(&pad0, 0, sizeof(pad0));
+    pad0.type = LNV_VALUE_THICKNESS;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    root = lnv_ui_root(ui);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, col, LNV_PROP_CROSS_ALIGN, 0u)); /* start: keep explicit widths */
+    LNV_CHECK_OK(lnv_node_append(ui, root, col));
+
+    /* Case 1: tiny max_width with maxLines = 2 must clamp cleanly to 2 lines (before t_tiny consumes col height). */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &t_cap) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, t_cap, LNV_PROP_TEXT, "hello world"));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, t_cap, LNV_PROP_TEXT_WRAP, 1u));
+    LNV_CHECK_OK(lnv_node_set_int(ui, t_cap, LNV_PROP_MAX_LINES, 2));
+    LNV_CHECK_OK(lnv_node_set_length(ui, t_cap, LNV_PROP_WIDTH, lnv_length_dp(1e-40f)));
+    LNV_CHECK_OK(lnv_node_set_float(ui, t_cap, LNV_PROP_FONT_SIZE, 14.0f));
+    LNV_CHECK_OK(lnv_node_set(ui, t_cap, LNV_PROP_PADDING, &pad0));
+    LNV_CHECK_OK(lnv_node_append(ui, col, t_cap));
+
+    /* Case 2: tiny max_width makes float raw_w / norm_max_w overflow to +inf (widget_common.c:408). */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &t_tiny) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, t_tiny, LNV_PROP_TEXT, "hello world"));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, t_tiny, LNV_PROP_TEXT_WRAP, 1u));
+    LNV_CHECK_OK(lnv_node_set_length(ui, t_tiny, LNV_PROP_WIDTH, lnv_length_dp(1e-40f)));
+    LNV_CHECK_OK(lnv_node_set_float(ui, t_tiny, LNV_PROP_FONT_SIZE, 14.0f));
+    LNV_CHECK_OK(lnv_node_set(ui, t_tiny, LNV_PROP_PADDING, &pad0));
+    LNV_CHECK_OK(lnv_node_append(ui, col, t_tiny));
+
+    wb_step(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+    bt = lnv_node_window_bounds(ui, t_tiny);
+    bc = lnv_node_window_bounds(ui, t_cap);
+    LNV_CHECK(isfinite(bt.h) && bt.h > 0.0f);
+    LNV_CHECK(isfinite(bc.h) && fabsf(bc.h - 2.0f * 14.0f * 1.3f) < 0.5f);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_headless_text_field_hit_test_extreme_x_no_ub(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, tf;
+    LnvEvent ev;
+    LnvRect btf;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    root = lnv_ui_root(ui);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "abcdef"));
+    LNV_CHECK_OK(lnv_node_set_float(ui, tf, LNV_PROP_FONT_SIZE, 14.0f));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, root, tf));
+
+    wb_step(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+    btf = lnv_node_window_bounds(ui, tf);
+
+    /* Capture pointer inside TextField, then drag to +1e20f (widget_text_field.c:660). */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = 32 * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.clicks = 1u;
+    ev.u.pointer.x = btf.x + btf.w * 0.5f;
+    ev.u.pointer.y = btf.y + btf.h * 0.5f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.timestamp_ns = 34 * LNV_NS_PER_MS;
+    ev.u.pointer.x = 1e20f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.timestamp_ns = 36 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wb_step(ui, 400.0f, 300.0f, 36 * LNV_NS_PER_MS);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_headless_text_area_hit_test_extreme_x_no_ub(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, ta;
+    LnvEvent ev;
+    LnvRect bta;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+    root = lnv_ui_root(ui);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, ta, LNV_PROP_TEXT, "abcdef\nghi"));
+    LNV_CHECK_OK(lnv_node_set_float(ui, ta, LNV_PROP_FONT_SIZE, 14.0f));
+    LNV_CHECK_OK(lnv_node_set_length(ui, ta, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, root, ta));
+
+    wb_step(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+    bta = lnv_node_window_bounds(ui, ta);
+
+    /* Capture pointer inside TextArea, drag to -1e20f (widget_text_area.c:1063), then +1e20f + Down (:1302). */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = 32 * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.clicks = 1u;
+    ev.u.pointer.x = bta.x + bta.w * 0.5f;
+    ev.u.pointer.y = bta.y + 8.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.timestamp_ns = 34 * LNV_NS_PER_MS;
+    ev.u.pointer.x = -1e20f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev.timestamp_ns = 36 * LNV_NS_PER_MS;
+    ev.u.pointer.x = 1e20f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.timestamp_ns = 38 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = 40 * LNV_NS_PER_MS;
+    ev.u.key.key = LNV_KEY_DOWN;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wb_step(ui, 400.0f, 300.0f, 40 * LNV_NS_PER_MS);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 static void check_enum_prop_value_(const LnvUi *ui, LnvPropId prop, uint32_t ordinal, const char *expected_name)
 {
     LnvPropertyInfo info;
@@ -742,6 +893,9 @@ LNV_TEST_SUITE(ui_widgets_basic) = {
     {"ui.widgets.basic.button_keyboard_pointer_command_and_variants", test_button_keyboard_pointer_command_and_variants},
     {"ui.widgets.basic.button_variant_theme_and_text_hover_zero_alloc", test_button_variant_theme_and_text_hover_zero_alloc},
     {"ui.widgets.basic.panel_min_height_baseline_alignment", test_panel_min_height_baseline_alignment},
+    {"ui.widgets.basic.headless_text_measure_extreme_width_no_ub", test_headless_text_measure_extreme_width_no_ub},
+    {"ui.widgets.basic.headless_text_field_hit_test_extreme_x_no_ub", test_headless_text_field_hit_test_extreme_x_no_ub},
+    {"ui.widgets.basic.headless_text_area_hit_test_extreme_x_no_ub", test_headless_text_area_hit_test_extreme_x_no_ub},
     {"ui.widgets.basic.enum_property_ordinals_match_c_constants", test_enum_property_ordinals_match_c_constants},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_basic);

@@ -880,9 +880,11 @@ static const LnvWtaVisLine_ *lnv_wta_acquire_layout_(LnvUi *ui, const LnvUiNode_
         } else if (ui->text == NULL && wrap != 0u && norm_w > 1.0f && text_len > 0u) {
             uint32_t cps = lnv_te_count_cps_(text_ptr, text_len);
             float raw_w = (float)cps * fs * 0.55f;
-            uint32_t segs = (uint32_t)ceilf(raw_w / norm_w);
+            double q = (double)raw_w / (double)norm_w;
+            uint32_t segs = (!isfinite(q) || q <= 0.0)
+                                ? 1u
+                                : lnv_w_clamp_u32_d_(ceil(q), LNV_WTA_MAX_WRAP_SEGS);
             if (segs < 1u) segs = 1u;
-            if (segs > LNV_WTA_MAX_WRAP_SEGS) segs = LNV_WTA_MAX_WRAP_SEGS;
             actual_h = (float)segs * est_lh;
         }
 
@@ -1059,8 +1061,10 @@ static uint32_t lnv_wta_hit_test_local_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTex
         float fs = isfinite(n->inherit_cache.font_size) && n->inherit_cache.font_size > 0.0f
                        ? n->inherit_cache.font_size
                        : 14.0f;
-        float cw = fs * 0.55f;
-        uint32_t target_cp = (uint32_t)floorf(lx / cw + 0.5f);
+        double cw = (double)fs * 0.55;
+        uint32_t target_cp = (cw > 0.0 && isfinite(cw))
+                                 ? lnv_w_clamp_u32_d_(floor((double)lx / cw + 0.5), UINT32_MAX)
+                                 : 0u;
         uint32_t off = ls, seen = 0u;
         while (off < le && seen < target_cp) {
             off = (uint32_t)lnv_wta_step_grapheme_(st, off, true, false);
@@ -1299,7 +1303,10 @@ static void lnv_wta_move_vertical_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextArea
             float fs = isfinite(n->inherit_cache.font_size) && n->inherit_cache.font_size > 0.0f
                            ? n->inherit_cache.font_size
                            : 14.0f;
-            uint32_t target_cp = target_x > 0.0f ? (uint32_t)floorf(target_x / (fs * 0.55f) + 0.5f) : 0u;
+            double cw = (double)fs * 0.55;
+            uint32_t target_cp = (target_x > 0.0f && cw > 0.0 && isfinite(cw))
+                                     ? lnv_w_clamp_u32_d_(floor((double)target_x / cw + 0.5), UINT32_MAX)
+                                     : 0u;
             uint32_t off = ls, seen = 0u;
             while (off < le && seen < target_cp) {
                 off = (uint32_t)lnv_wta_step_grapheme_(st, off, true, false);
