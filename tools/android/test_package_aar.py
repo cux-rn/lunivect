@@ -89,7 +89,7 @@ class PackageAarTest(unittest.TestCase):
                 self.assertEqual(aj["abi"], "x86_64")
                 self.assertEqual(aj["api"], 26)
                 self.assertEqual(aj["ndk"], 30)
-                self.assertEqual(aj["stl"], "c++_static")
+                self.assertEqual(aj["stl"], "none")
                 self.assertFalse(aj["static"])
 
             n, errs = chk.check_path(out1, ("arm64-v8a", "x86_64"))

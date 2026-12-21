@@ -123,11 +123,13 @@ def build_aar(
 
         for abi in REQUIRED_ABIS:
             raw = so_bytes[abi]
+            # liblunivect.so exposes a pure C ABI and hides its internal libc++_static symbols,
+            # so Prefab must advertise stl="none" (Prefab rejects shared + c++_static consumers).
             abi_json = {
                 "abi": abi,
                 "api": api_level,
                 "ndk": ndk_major,
-                "stl": "c++_static",
+                "stl": "none",
                 "static": False,
             }
             zf.writestr(_zip_info(f"jni/{abi}/{so_filename}", is_exec=True), raw)
