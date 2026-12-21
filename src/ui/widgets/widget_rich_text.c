@@ -752,7 +752,16 @@ static LnvResult lnv_wrt_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     LnvRect cr;
     LnvTextLayout *layout;
     if (st == NULL || n == NULL || io_info == NULL) return LNV_ERR_STALE_HANDLE;
-    if (sub_id == 0u) return LNV_OK;
+    if (sub_id == 0u) {
+        uint32_t s0 = st->sel_anchor < st->sel_caret ? st->sel_anchor : st->sel_caret;
+        uint32_t s1 = st->sel_anchor > st->sel_caret ? st->sel_anchor : st->sel_caret;
+        if (s0 > st->plain_len) s0 = (uint32_t)st->plain_len;
+        if (s1 > st->plain_len) s1 = (uint32_t)st->plain_len;
+        io_info->text_sel_start = s0;
+        io_info->text_sel_end = s1;
+        io_info->has_text_selection = true;
+        return LNV_OK;
+    }
     sp = lnv_wrt_span_by_link_sub_(st, sub_id);
     if (sp == NULL) return LNV_ERR_NOT_FOUND;
 
