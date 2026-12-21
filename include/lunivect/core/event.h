@@ -309,7 +309,7 @@ typedef uint32_t LnvMemoryPressureLevel;
 
 typedef struct LnvLowMemoryEventData {
     LnvMemoryPressureLevel level;
-} LnvLowMemoryEventData;
+} LnvLowMemoryEventData; /* 4 B, align 4 */
 
 /** Back navigation phase for LNV_EVENT_BACK_REQUESTED (RFC-0025 §2.2). @stability experimental */
 typedef uint32_t LnvBackPhase;
@@ -330,7 +330,7 @@ typedef struct LnvBackEventData {
     float progress;  /* [0.0, 1.0] for PREDICTIVE_PROGRESS, else 0.0 */
     float touch_x;   /* DIP in window coords, or 0 if hardware key */
     float touch_y;   /* DIP in window coords, or 0 if hardware key */
-} LnvBackEventData; /* 4 B, align 4 */
+} LnvBackEventData; /* 20 B, align 4 */
 
 typedef struct LnvTrayEventData {
     uint32_t tray_id;

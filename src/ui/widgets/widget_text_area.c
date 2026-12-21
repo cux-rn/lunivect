@@ -1098,20 +1098,55 @@ static void lnv_wta_ensure_caret_visible_(LnvUi *ui, const LnvUiNode_ *n, LnvUiT
     lnv_wta_clamp_scroll_(ui, n, st);
 }
 
+static LnvRect lnv_wta_compute_caret_rect_(const LnvWidgetSelf *self, const LnvUiNode_ *n,
+                                           LnvUiTextAreaState_ *st)
+{
+    LnvRect cr = lnv_wta_inner_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    uint32_t cli = lnv_wta_line_for_offset_(st, st->caret);
+    LnvRect caret_doc;
+    (void)lnv_wta_caret_geom_in_line_(self->ui, n, st, cli, cr, &caret_doc, NULL, NULL, NULL);
+    return lnv_rect(cr.x + caret_doc.x - st->scroll_x,
+                    cr.y + (float)((double)caret_doc.y - st->scroll_y),
+                    caret_doc.w, caret_doc.h);
+}
+
+/* Caret-only update: keeps current revision and sends no mirror payload (RFC-0025 §5.2). */
+static void lnv_wta_update_ime_caret_only_(const LnvWidgetSelf *self)
+{
+    LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    LnvRect caret_local;
+    if (st == NULL || n == NULL || st->in_ime_replace) return;
+    if ((n->states & LNV_STATE_FOCUSED) == 0u || lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY)) return;
+    caret_local = lnv_wta_compute_caret_rect_(self, n, st);
+    if (self->ui->host.set_text_input_ex != NULL) {
+        LnvTextInputConfig cfg = lnv_text_input_config_default();
+        cfg.enabled = true;
+        cfg.kind = LNV_TEXT_INPUT_MULTILINE;
+        cfg.autocorrect = true;
+        cfg.caret_dip = caret_local;
+        cfg.mirror_utf8 = NULL;
+        cfg.mirror_len = 0u;
+        cfg.mirror_origin_byte = st->ime_mirror_origin;
+        cfg.selection_start = 0u;
+        cfg.selection_end = 0u;
+        cfg.composing_start = -1;
+        cfg.composing_end = -1;
+        cfg.revision = st->ime_revision;
+        lnv_widget_set_text_input_ex(self, &cfg);
+    } else {
+        lnv_widget_set_text_input(self, true, caret_local);
+    }
+}
+
 static void lnv_wta_update_ime_rect_(const LnvWidgetSelf *self)
 {
     LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    LnvRect cr, caret_doc, caret_local;
-    uint32_t cli;
+    LnvRect caret_local;
     if (st == NULL || n == NULL || st->in_ime_replace) return;
     if ((n->states & LNV_STATE_FOCUSED) == 0u || lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY)) return;
-    cr = lnv_wta_inner_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
-    cli = lnv_wta_line_for_offset_(st, st->caret);
-    (void)lnv_wta_caret_geom_in_line_(self->ui, n, st, cli, cr, &caret_doc, NULL, NULL, NULL);
-    caret_local = lnv_rect(cr.x + caret_doc.x - st->scroll_x,
-                           cr.y + (float)((double)caret_doc.y - st->scroll_y),
-                           caret_doc.w, caret_doc.h);
+    caret_local = lnv_wta_compute_caret_rect_(self, n, st);
     if (self->ui->host.set_text_input_ex != NULL) {
         char raw_buf[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
         char mirror_buf[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
@@ -3215,6 +3250,7 @@ void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
         st->caret_visible = true;
         lnv_wta_ensure_caret_visible_(ui, n, st);
         lnv_te_arm_blink_(&self, ro);
+        lnv_wta_update_ime_caret_only_(&self);
         if (changed) {
             lnv_wta_sync_events_(ui, node, true, true);
         } else {
@@ -3230,4 +3266,15 @@ void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
             lnv_wta_sync_events_(ui, node, true, true);
         }
     }
+}
+
+void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvWidgetSelf self;
+    if (n == NULL || n->widget_id != LNV_WIDGET_TEXT_AREA || n->widget_state == NULL) return;
+    self.ui = ui;
+    self.node = node;
+    self.state = n->widget_state;
+    lnv_wta_update_ime_rect_(&self);
 }

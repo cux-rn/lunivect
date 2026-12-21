@@ -199,20 +199,56 @@ static void lnv_wtf_ensure_caret_visible_(const LnvUi *ui, const LnvUiNode_ *n, 
     if (st->scroll_x < 0.0f) st->scroll_x = 0.0f;
 }
 
+static LnvRect lnv_wtf_compute_caret_rect_(const LnvWidgetSelf *self, const LnvUiNode_ *n,
+                                           LnvUiTextFieldState_ *st)
+{
+    LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    size_t vb;
+    float cx;
+    lnv_wtf_ensure_caret_visible_(self->ui, n, st);
+    vb = lnv_wtf_visual_caret_byte_(self->ui, n, st);
+    cx = lnv_wtf_caret_x_(self->ui, n, st, vb) - st->scroll_x;
+    return lnv_rect(cr.x + cx, cr.y, 1.5f, fmaxf(cr.h, 16.0f));
+}
+
+/* Caret-only update: keeps current revision and sends no mirror payload (RFC-0025 §5.2). */
+static void lnv_wtf_update_ime_caret_only_(const LnvWidgetSelf *self)
+{
+    LnvUiTextFieldState_ *st = (LnvUiTextFieldState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    LnvRect caret_r;
+    if (st == NULL || n == NULL) return;
+    if ((n->states & LNV_STATE_FOCUSED) == 0u || lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY)) return;
+    caret_r = lnv_wtf_compute_caret_rect_(self, n, st);
+    if (self->ui->host.set_text_input_ex != NULL) {
+        bool pwd = lnv_te_prop_bool_(self->ui, n, LNV_PROP_PASSWORD);
+        LnvTextInputConfig cfg = lnv_text_input_config_default();
+        cfg.enabled = true;
+        cfg.kind = pwd ? LNV_TEXT_INPUT_PASSWORD : LNV_TEXT_INPUT_DEFAULT;
+        cfg.autocorrect = !pwd;
+        cfg.caret_dip = caret_r;
+        cfg.mirror_utf8 = NULL;
+        cfg.mirror_len = 0u;
+        cfg.mirror_origin_byte = st->ime_mirror_origin;
+        cfg.selection_start = 0u;
+        cfg.selection_end = 0u;
+        cfg.composing_start = -1;
+        cfg.composing_end = -1;
+        cfg.revision = st->ime_revision;
+        lnv_widget_set_text_input_ex(self, &cfg);
+    } else {
+        lnv_widget_set_text_input(self, true, caret_r);
+    }
+}
+
 static void lnv_wtf_update_ime_rect_(const LnvWidgetSelf *self)
 {
     LnvUiTextFieldState_ *st = (LnvUiTextFieldState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    LnvRect cr, caret_r;
-    size_t vb;
-    float cx;
+    LnvRect caret_r;
     if (st == NULL || n == NULL) return;
     if ((n->states & LNV_STATE_FOCUSED) == 0u || lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY)) return;
-    cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
-    lnv_wtf_ensure_caret_visible_(self->ui, n, st);
-    vb = lnv_wtf_visual_caret_byte_(self->ui, n, st);
-    cx = lnv_wtf_caret_x_(self->ui, n, st, vb) - st->scroll_x;
-    caret_r = lnv_rect(cr.x + cx, cr.y, 1.5f, fmaxf(cr.h, 16.0f));
+    caret_r = lnv_wtf_compute_caret_rect_(self, n, st);
     if (self->ui->host.set_text_input_ex != NULL) {
         char mirror_buf[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
         size_t tlen = 0u, lo, hi;
@@ -1330,9 +1366,21 @@ void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
                                                  pwd);
         lnv_uisem_notify_text_sel_(ui, node);
         st->caret_visible = true;
+        lnv_wtf_update_ime_caret_only_(&self);
         lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
     } else {
         /* Divergence (e.g., maxLength or newline stripping): bump revision and re-sync mirror. */
         lnv_wtf_update_ime_rect_(&self);
     }
+}
+
+void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvWidgetSelf self;
+    if (n == NULL || n->widget_id != LNV_WIDGET_TEXT_FIELD || n->widget_state == NULL) return;
+    self.ui = ui;
+    self.node = node;
+    self.state = n->widget_state;
+    lnv_wtf_update_ime_rect_(&self);
 }

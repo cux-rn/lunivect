@@ -638,6 +638,7 @@ struct LnvUi {
     float ime_scroll_pad_bottom; /* temporary bottom padding added to ime_scroll_node */
     LnvTextInputConfig main_ime_cfg; /* latest extended IME config (caret_dip in local DIP) */
     bool has_main_ime_cfg;
+    bool main_ime_has_mirror;    /* true when active main session uses mirror/TEXT_REPLACE protocol */
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
@@ -901,6 +902,8 @@ void lnv_uipop_close_with_reason_(LnvUi *ui, LnvNode content, LnvPopupCloseReaso
 /* widgets/widget_text_field.c & widget_text_area.c (RFC-0025 §5.2) */
 void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
 void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev);
+void lnv_wtf_resync_ime_(LnvUi *ui, LnvNode node);
+void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node);
 
 /* widgets/widget_media.c */
 void lnv_wm_canvas_invoke_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
