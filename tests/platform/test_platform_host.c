@@ -4066,6 +4066,197 @@ static void test_host_ki297_native_bcp47_converters(void)
     lnv_strbuf_destroy(&sb);
 }
 
+typedef struct MockSysPrefsState_ {
+    LnvSystemPrefs value;
+    LnvResult ret;
+    bool try_reenter_query;
+    bool try_reenter_destroy;
+    LnvPlatform *plat;
+    LnvResult reenter_query_rc;
+    uint32_t calls;
+} MockSysPrefsState_;
+
+static LnvResult mock_host_get_system_prefs_(void *user, LnvSystemPrefs *out_prefs)
+{
+    MockSysPrefsState_ *st = (MockSysPrefsState_ *)user;
+    st->calls++;
+    if (st->try_reenter_query && st->plat != NULL) {
+        LnvSystemPrefs tmp = lnv_system_prefs_default();
+        st->reenter_query_rc = lnv_platform_system_prefs(st->plat, &tmp);
+    }
+    if (st->try_reenter_destroy && st->plat != NULL) {
+        lnv_platform_destroy(st->plat);
+    }
+    if (st->ret != LNV_OK) return st->ret;
+    *out_prefs = st->value;
+    return LNV_OK;
+}
+
+static void test_host_system_prefs_and_helpers(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs;
+    LnvPlatform *p = NULL;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvSystemPrefs a, b, got, last;
+    LnvColor8 c = {0u, 0u, 0u, 0u};
+    bool has_last = false;
+    LnvEvent ev;
+    MockSysPrefsState_ st;
+    uint8_t buf[sizeof(LnvSystemPrefs) + 8u];
+    LnvAllocStats ast;
+
+    /* 1. Pure color conversion helpers. */
+    lnv_system_prefs_color_from_abgr_(0x12345678u, &c);
+    LNV_CHECK_EQ_U64(c.r, 0x78u);
+    LNV_CHECK_EQ_U64(c.g, 0x56u);
+    LNV_CHECK_EQ_U64(c.b, 0x34u);
+    LNV_CHECK_EQ_U64(c.a, 0xFFu);
+
+    lnv_system_prefs_color_from_argb_(0x80112233u, &c);
+    LNV_CHECK_EQ_U64(c.r, 0x11u);
+    LNV_CHECK_EQ_U64(c.g, 0x22u);
+    LNV_CHECK_EQ_U64(c.b, 0x33u);
+    LNV_CHECK_EQ_U64(c.a, 0xFFu);
+
+    LNV_CHECK(lnv_system_prefs_color_from_srgb_f64_(0.0, 0.5, 1.0, &c));
+    LNV_CHECK_EQ_U64(c.r, 0u);
+    LNV_CHECK_EQ_U64(c.g, 128u);
+    LNV_CHECK_EQ_U64(c.b, 255u);
+    LNV_CHECK_EQ_U64(c.a, 255u);
+    LNV_CHECK(!lnv_system_prefs_color_from_srgb_f64_(-0.01, 0.5, 0.5, &c));
+    LNV_CHECK(!lnv_system_prefs_color_from_srgb_f64_(1.01, 0.5, 0.5, &c));
+    LNV_CHECK(!lnv_system_prefs_color_from_srgb_f64_(NAN, 0.5, 0.5, &c));
+    LNV_CHECK(!lnv_system_prefs_color_from_srgb_f64_(HUGE_VAL, 0.5, 0.5, &c));
+
+    /* 2. Equality helper ignores unknown fields. */
+    a = lnv_system_prefs_default();
+    b = lnv_system_prefs_default();
+    a.high_contrast = true;
+    b.high_contrast = false;
+    LNV_CHECK(lnv_system_prefs_equal_(&a, &b));
+    a.known_mask = LNV_SYS_PREF_HIGH_CONTRAST_KNOWN;
+    b.known_mask = LNV_SYS_PREF_HIGH_CONTRAST_KNOWN;
+    LNV_CHECK(!lnv_system_prefs_equal_(&a, &b));
+    LNV_CHECK(strcmp(lnv_event_type_name(LNV_EVENT_SYSTEM_PREFS_CHANGED), "SYSTEM_PREFS_CHANGED") == 0);
+
+    /* 3. Host backend without hook: caps_ex.system_prefs == false, untouched on UNSUPPORTED. */
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(!cx.system_prefs);
+    got = lnv_system_prefs_default();
+    got.theme = LNV_THEME_DARK;
+    got.high_contrast = true;
+    LNV_CHECK_EQ_INT(lnv_platform_system_prefs(p, &got), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_U64(got.theme, LNV_THEME_DARK);
+    LNV_CHECK(got.high_contrast);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+
+    /* 4. Host backend with hook: caps_ex, truncation, error untouched, dedup emit, re-entrancy. */
+    memset(&st, 0, sizeof(st));
+    st.value = lnv_system_prefs_default();
+    st.value.theme = LNV_THEME_DARK;
+    st.value.known_mask = LNV_SYS_PREF_HIGH_CONTRAST_KNOWN |
+                          LNV_SYS_PREF_REDUCED_MOTION_KNOWN |
+                          LNV_SYS_PREF_ACCENT_COLOR_KNOWN;
+    st.value.high_contrast = true;
+    st.value.reduced_motion = true;
+    st.value.accent_color = lnv_color8(20u, 140u, 230u, 255u);
+    st.ret = LNV_OK;
+
+    hs = lnv_platform_host_services_init();
+    hs.user = &st;
+    hs.get_system_prefs = mock_host_get_system_prefs_;
+    pd = lnv_platform_desc_default();
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    st.plat = p;
+
+    cx = lnv_platform_caps_ex_default();
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(cx.system_prefs);
+
+    /* Invalid size < sizeof(uint32_t) leaves buffer untouched. */
+    memset(buf, 0xA5, sizeof(buf));
+    {
+        uint32_t bad_sz = 2u;
+        memcpy(buf, &bad_sz, sizeof(bad_sz));
+        LNV_CHECK_EQ_INT(lnv_platform_system_prefs(p, (LnvSystemPrefs *)buf), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_U64(buf[4], 0xA5u);
+    }
+
+    /* Partial size truncation writes only requested bytes and reports written size. */
+    memset(buf, 0x5Au, sizeof(buf));
+    {
+        uint32_t small_sz = (uint32_t)sizeof(uint32_t);
+        uint32_t out_sz = 0u;
+        memcpy(buf, &small_sz, sizeof(small_sz));
+        LNV_CHECK_OK(lnv_platform_system_prefs(p, (LnvSystemPrefs *)buf));
+        memcpy(&out_sz, buf, sizeof(out_sz));
+        LNV_CHECK_EQ_U64(out_sz, (uint32_t)sizeof(uint32_t));
+        LNV_CHECK_EQ_U64(buf[4], 0x5Au);
+    }
+
+    /* Full read matches host value. */
+    got = lnv_system_prefs_default();
+    LNV_CHECK_OK(lnv_platform_system_prefs(p, &got));
+    LNV_CHECK_EQ_U64(got.size, (uint32_t)sizeof(LnvSystemPrefs));
+    LNV_CHECK_EQ_U64(got.theme, LNV_THEME_DARK);
+    LNV_CHECK_EQ_U64(got.known_mask, st.value.known_mask);
+    LNV_CHECK(got.high_contrast && got.reduced_motion);
+    LNV_CHECK_EQ_U64(got.accent_color.r, 20u);
+    LNV_CHECK_EQ_U64(got.accent_color.g, 140u);
+    LNV_CHECK_EQ_U64(got.accent_color.b, 230u);
+    LNV_CHECK_EQ_U64(got.accent_color.a, 255u);
+
+    /* Backend error leaves caller struct untouched. */
+    st.ret = LNV_ERR_IO;
+    got.theme = LNV_THEME_LIGHT;
+    LNV_CHECK_EQ_INT(lnv_platform_system_prefs(p, &got), LNV_ERR_IO);
+    LNV_CHECK_EQ_U64(got.theme, LNV_THEME_LIGHT);
+    st.ret = LNV_OK;
+
+    /* Deduped change emitter: baseline does not emit; identical does not emit; change emits once. */
+    last = lnv_system_prefs_default();
+    lnv_system_prefs_emit_if_changed_(p, &last, &has_last, &st.value);
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+    lnv_system_prefs_emit_if_changed_(p, &last, &has_last, &st.value);
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+    st.value.reduced_motion = false;
+    lnv_system_prefs_emit_if_changed_(p, &last, &has_last, &st.value);
+    LNV_REQUIRE(lnv_platform_poll_event(p, &ev));
+    LNV_CHECK_EQ_U64(ev.type, LNV_EVENT_SYSTEM_PREFS_CHANGED);
+    LNV_CHECK_EQ_U64(ev.window_id, 0u);
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+
+    /* Re-entrancy inside host callback: nested query and destroy are blocked. */
+    st.try_reenter_query = true;
+    st.try_reenter_destroy = true;
+    st.reenter_query_rc = LNV_OK;
+    got = lnv_system_prefs_default();
+    LNV_CHECK_OK(lnv_platform_system_prefs(p, &got));
+    LNV_CHECK_EQ_INT(st.reenter_query_rc, LNV_ERR_PRECONDITION);
+    st.try_reenter_query = false;
+    st.try_reenter_destroy = false;
+
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &ast);
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -4091,5 +4282,6 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.batch3_prD_fixes", test_host_batch3_prD_fixes},
     {"platform.host.locale_direction_and_preferred_locales", test_host_locale_direction_and_preferred_locales},
     {"platform.host.ki297_native_bcp47_converters", test_host_ki297_native_bcp47_converters},
+    {"platform.host.system_prefs_and_helpers", test_host_system_prefs_and_helpers},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

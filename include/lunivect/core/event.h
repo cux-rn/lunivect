@@ -24,6 +24,7 @@ typedef uint32_t LnvEventType;
 #define LNV_EVENT_QUIT_REQUESTED 0x100u      /* the user asked to quit (e.g. last window closed, Cmd+Q) */
 #define LNV_EVENT_TERMINATING 0x101u         /* the session ends; not cancellable */
 #define LNV_EVENT_THEME_CHANGED 0x102u       /* light/dark preference changed */
+#define LNV_EVENT_SYSTEM_PREFS_CHANGED 0x103u /* system appearance/accessibility prefs changed (RFC-0026 §6.1) */
 #define LNV_EVENT_LOCALE_CHANGED 0x104u      /* preferred system locales changed (RFC-0026 §6.1) */
 /* windows (window_id set; LnvWindowEventData) */
 #define LNV_EVENT_WINDOW_SHOWN 0x200u

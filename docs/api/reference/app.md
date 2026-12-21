@@ -95,12 +95,15 @@ typedef uint32_t LnvAppPrefsFlags;
 ```
 
 App-level automatic system preference flags (RFC-0026 §6.2).
-`FOLLOW_SYSTEM_RTL` is opt-in so existing apps and Goldens never flip unexpectedly.
-Bits 0x1..0x4 (high contrast / reduced motion / accent color) are defined with the system-prefs slice.
+High contrast and reduced motion default ON (opt out with NO_AUTO_*).
+Accent color and RTL mirroring are opt-in so existing apps and Goldens never change unexpectedly.
 @stability experimental
 
 ```c
-#define LNV_APP_PREFS_FOLLOW_SYSTEM_RTL 0x8u
+#define LNV_APP_PREFS_NO_AUTO_HIGH_CONTRAST  0x1u
+#define LNV_APP_PREFS_NO_AUTO_REDUCED_MOTION 0x2u
+#define LNV_APP_PREFS_FOLLOW_SYSTEM_ACCENT   0x4u
+#define LNV_APP_PREFS_FOLLOW_SYSTEM_RTL      0x8u
 ```
 
 #### `LnvAppDesc`

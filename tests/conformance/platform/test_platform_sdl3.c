@@ -1509,7 +1509,7 @@ static void test_multiwindow_metadata_and_mixed_dpi(void)
         LNV_CHECK(cx.window_always_on_top);
         LNV_CHECK(cx.window_parent_modal);
     }
-    LNV_CHECK(cx.clipboard_mime && !cx.outgoing_dnd && !cx.tray && !cx.app_menu && !cx.system_prefs && cx.system_locale);
+    LNV_CHECK(cx.clipboard_mime && !cx.outgoing_dnd && !cx.tray && !cx.app_menu && cx.system_prefs && cx.system_locale);
 
     /* 2. Old-ABI LnvPlatformWindowDesc size compatibility. */
     {
@@ -2737,6 +2737,122 @@ static void test_preferred_locales_and_event_sdl3(void)
     sfx_destroy(&f);
 }
 
+static void test_system_prefs_smoke_sdl3(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvSystemPrefs prefs = lnv_system_prefs_default();
+    uint8_t partial[sizeof(uint32_t) + 4u];
+    uint32_t out_sz = 0u;
+    LnvAllocStats st;
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+    if (lnv_platform_create(ctx, &pd, &p) != LNV_OK) {
+        if (env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+            printf("  SKIP: %s\n", lnv_context_last_error(ctx));
+            lnv_context_destroy(ctx);
+            lnv_tracking_allocator_destroy(&tr);
+            return;
+        }
+        LNV_REQUIRE(false);
+    }
+
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(cx.system_prefs);
+
+    LNV_CHECK_OK(lnv_platform_system_prefs(p, &prefs));
+    LNV_CHECK_EQ_U64(prefs.size, (uint32_t)sizeof(LnvSystemPrefs));
+    if ((prefs.known_mask & LNV_SYS_PREF_ACCENT_COLOR_KNOWN) != 0u) {
+        LNV_CHECK_EQ_U64(prefs.accent_color.a, 255u);
+    }
+#if defined(_WIN32)
+    {
+        LnvPlatformCaps caps;
+        lnv_platform_caps(p, &caps);
+        if (strcmp(caps.video_driver, "windows") == 0) {
+            LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_HIGH_CONTRAST_KNOWN) != 0u);
+            LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_REDUCED_MOTION_KNOWN) != 0u);
+            LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_ACCENT_COLOR_KNOWN) != 0u);
+        }
+    }
+#endif
+
+    memset(partial, 0xCC, sizeof(partial));
+    out_sz = (uint32_t)sizeof(uint32_t);
+    memcpy(partial, &out_sz, sizeof(out_sz));
+    LNV_CHECK_OK(lnv_platform_system_prefs(p, (LnvSystemPrefs *)partial));
+    memcpy(&out_sz, partial, sizeof(out_sz));
+    LNV_CHECK_EQ_U64(out_sz, (uint32_t)sizeof(uint32_t));
+    LNV_CHECK_EQ_U64(partial[4], 0xCCu);
+
+    lnv_platform_destroy(p);
+#if defined(_WIN32)
+    /* PR #349 review: verify class unregisters on destroy and second instance receives WM_SETTINGCHANGE. */
+    {
+        LnvPlatformDesc pd2 = lnv_platform_desc_default();
+        LnvPlatform *p2 = NULL;
+        WNDCLASSEXW wc;
+        HMODULE hmod = NULL;
+        void *s1 = NULL, *s2 = NULL;
+        HWND hw = NULL;
+        pd2.backend = LNV_PLATFORM_BACKEND_HOST;
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd2, &p2) == LNV_OK);
+        (void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                 (LPCWSTR)(uintptr_t)&lnv_win32_system_prefs_init_, &hmod);
+        s1 = lnv_win32_system_prefs_init_(p2, false);
+        LNV_REQUIRE(s1 != NULL);
+        hw = FindWindowW(L"LunivectSysPrefsListener", NULL);
+        LNV_REQUIRE(hw != NULL);
+        LNV_CHECK(!lnv_win32_system_prefs_take_dirty_(s1));
+        (void)SendMessageW(hw, WM_SETTINGCHANGE, 0, 0);
+        LNV_CHECK(lnv_win32_system_prefs_take_dirty_(s1));
+        lnv_win32_system_prefs_destroy_(p2, s1);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+
+        s2 = lnv_win32_system_prefs_init_(p2, false);
+        LNV_REQUIRE(s2 != NULL);
+        hw = FindWindowW(L"LunivectSysPrefsListener", NULL);
+        LNV_REQUIRE(hw != NULL);
+        LNV_CHECK(!lnv_win32_system_prefs_take_dirty_(s2));
+        (void)SendMessageW(hw, WM_SETTINGCHANGE, 0, 0);
+        LNV_CHECK(lnv_win32_system_prefs_take_dirty_(s2));
+        lnv_win32_system_prefs_destroy_(p2, s2);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+
+        /* Overlapping instances keep the class registered until the last one is destroyed. */
+        s1 = lnv_win32_system_prefs_init_(p2, false);
+        s2 = lnv_win32_system_prefs_init_(p2, false);
+        LNV_REQUIRE(s1 != NULL && s2 != NULL);
+        lnv_win32_system_prefs_destroy_(p2, s1);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+        lnv_win32_system_prefs_destroy_(p2, s2);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+        lnv_platform_destroy(p2);
+    }
+#endif
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -2761,6 +2877,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.deep_parent_chain_detach_failure", test_deep_parent_chain_detach_failure},
     {"conformance.platform.cross_window_ime_sdl3", test_cross_window_ime_sdl3},
     {"conformance.platform.preferred_locales_and_event", test_preferred_locales_and_event_sdl3},
+    {"conformance.platform.system_prefs_smoke", test_system_prefs_smoke_sdl3},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif

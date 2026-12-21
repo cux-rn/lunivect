@@ -233,7 +233,9 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
     if(TARGET SDL3::SDL3-static)
         list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_platform_sdl3.c")
         if(APPLE)
-            list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_platform_clipboard_cocoa.m")
+            list(APPEND _amal_full_backends
+                "${_amal_full}/backends/lunivect_platform_clipboard_cocoa.m"
+                "${_amal_full}/backends/lunivect_platform_system_prefs_cocoa.m")
         endif()
     endif()
     if(WIN32)

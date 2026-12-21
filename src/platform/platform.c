@@ -2138,6 +2138,38 @@ LnvSystemTheme lnv_platform_system_theme(LnvPlatform *platform)
     return platform->be->system_theme(platform);
 }
 
+LnvResult lnv_platform_system_prefs(LnvPlatform *platform, LnvSystemPrefs *out_prefs)
+{
+    static const char fn[] = "lnv_platform_system_prefs";
+    LnvSystemPrefs full;
+    uint32_t req_size;
+    uint32_t copy_n;
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL && out_prefs != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    req_size = out_prefs->size;
+    if (req_size < (uint32_t)sizeof(uint32_t)) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: out_prefs->size %u is too small", fn, (unsigned)req_size);
+    }
+    if (platform->host_cb_depth > 0u) {
+        return lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
+                                  "%s: called re-entrantly from host callback", fn);
+    }
+    if (platform->be->system_prefs == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
+                                  "%s: not supported by the %s backend", fn, platform->be->name);
+    }
+    full = lnv_system_prefs_default();
+    r = platform->be->system_prefs(platform, &full);
+    if (r != LNV_OK) return r;
+    copy_n = req_size < (uint32_t)sizeof(full) ? req_size : (uint32_t)sizeof(full);
+    full.size = copy_n;
+    memcpy(out_prefs, &full, copy_n);
+    return LNV_OK;
+}
+
 #define LNV_PLATFORM_URL_MAX 8192u
 
 static bool lnv_platform_ascii_prefix_eq_(const char *s, size_t len, const char *lit)

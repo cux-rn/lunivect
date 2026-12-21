@@ -4,17 +4,24 @@
 set(LNV_PLATFORM_SOURCES
     platform.c
     locale.c
+    system_prefs.c
     clipboard_bmp.c
     raw_input.c
     backend_host.c)
 if(WIN32)
     list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c clipboard_win32.c)
+elseif(ANDROID)
+    list(APPEND LNV_PLATFORM_SOURCES system_prefs_android.c)
 endif()
 # SDL3 backend wherever third_party/ builds SDL (desktop platforms, LNV_PLATFORM_SDL3).
 if(TARGET SDL3::SDL3-static)
     list(APPEND LNV_PLATFORM_SOURCES backend_sdl3.c)
-    if(APPLE)
-        list(APPEND LNV_PLATFORM_SOURCES clipboard_cocoa.m)
+    if(WIN32)
+        list(APPEND LNV_PLATFORM_SOURCES system_prefs_win32.c)
+    elseif(APPLE)
+        list(APPEND LNV_PLATFORM_SOURCES clipboard_cocoa.m system_prefs_cocoa.m)
+    elseif(UNIX AND NOT ANDROID)
+        list(APPEND LNV_PLATFORM_SOURCES system_prefs_linux.c)
     endif()
 endif()
 list(TRANSFORM LNV_PLATFORM_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")

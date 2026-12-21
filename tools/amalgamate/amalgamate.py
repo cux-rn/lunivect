@@ -95,6 +95,13 @@ EXTRA_BACKENDS = [
         "desc": "macOS native Cocoa clipboard backend (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_sdl3.c on macOS",
     },
     {
+        "module": "platform",
+        "out": "backends/lunivect_platform_system_prefs_cocoa.m",
+        "source": "src/platform/system_prefs_cocoa.m",
+        "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
+        "desc": "macOS native Cocoa system preferences backend (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_sdl3.c on macOS",
+    },
+    {
         "module": "text",
         "out": "backends/lunivect_text_win.cpp",
         "source": "src/text/platform_win.cpp",
@@ -166,6 +173,10 @@ def cmake_sources(module, modules):
     elif module == "platform":
         items.append(("src/platform/raw_input_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/clipboard_win32.c", "defined(_WIN32)"))
+        items.append(("src/platform/system_prefs_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/system_prefs_linux.c",
+                      "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/system_prefs_android.c", "defined(__ANDROID__)"))
     elif module == "text":
         items.append(("src/text/platform_macos.c", "defined(__APPLE__)"))
         items.append(("src/text/platform_linux.c", "defined(__linux__) && !defined(__ANDROID__)"))
