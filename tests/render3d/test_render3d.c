@@ -2977,7 +2977,10 @@ static void test_r3d_b4_particles_emit_inf_and_cpu_gpu_cap_parity(void)
         pd.prefer_gpu_compute = false;
         LNV_REQUIRE(lnv_r3d_particles_create(f_cpu.r3d, &pd, &ps_cpu) == LNV_OK);
         LNV_CHECK_OK(lnv_r3d_particles_step(f_cpu.r3d, ps_cpu, 1e5f));
-        LNV_CHECK_OK(lnv_r3d_particles_step(f_cpu.r3d, ps_cpu, 0.1f));
+        /* Draw once to reset the per-frame spawn cap, then advance past the 1s lifetime of batch 1.
+         * Before the fix, emit_accum became NaN (inf - inf) so batch 2 emitted zero particles. */
+        r3d_part_draw_read_(&f_cpu, rt_c, &tgt_c, &cam, ps_cpu, px_cpu);
+        LNV_CHECK_OK(lnv_r3d_particles_step(f_cpu.r3d, ps_cpu, 2.0f));
         r3d_part_draw_read_(&f_cpu, rt_c, &tgt_c, &cam, ps_cpu, px_cpu);
         for (i = 0u; i < 64u * 64u; ++i) {
             if (px_cpu[i * 4u + 0u] > 10u || px_cpu[i * 4u + 1u] > 10u || px_cpu[i * 4u + 2u] > 10u) {

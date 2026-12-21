@@ -4000,6 +4000,7 @@ static LnvResult gles3_device_recreate_(void *self, const void *import, uint64_t
         return LNV_OK;
     }
     (void)import;
+    d->is_lost = false;
     r = gles3_init_context_(d);
     if (r != LNV_OK) return r;
     d->completed_frame = completed;

@@ -4921,6 +4921,13 @@ static void test_gles3_b4_pitch_depth_srgb_pixel_store_and_lost_log(void)
             lnv_gles3_set_plat_make_current_fail_for_test_(ldev);
             LNV_CHECK_OK(lnv_gpu_device_lost(ldev));
             LNV_CHECK(cap.error_count <= 1u);
+            /* PR #375 review #1: non-embedded device must clear is_lost on recover and recreate resources. */
+            LNV_CHECK_OK(lnv_gpu_device_recover(ldev));
+            {
+                LnvGpuBuffer after_rec = {0u};
+                LNV_CHECK_OK(lnv_gpu_buffer_create(ldev, &bd, NULL, &after_rec));
+                if (after_rec.id != 0u) lnv_gpu_buffer_destroy(ldev, after_rec);
+            }
             for (i = 0u; i < 6u; ++i) lnv_gpu_buffer_destroy(ldev, bufs[i]);
             lnv_gpu_device_destroy(ldev);
         }
