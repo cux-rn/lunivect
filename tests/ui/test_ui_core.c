@@ -1900,6 +1900,156 @@ static void test_qa_out_params_zeroed_on_failure(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct WsParentState_ {
+    uint32_t magic;
+    uint32_t value;
+} WsParentState_;
+
+typedef struct WsChildState_ {
+    uint64_t different_layout;
+} WsChildState_;
+
+static LnvResult ws_parent_init_(const LnvWidgetSelf *self)
+{
+    WsParentState_ *s = (WsParentState_ *)self->state;
+    s->magic = 0x51A7E001u;
+    s->value = 42u;
+    return LNV_OK;
+}
+
+static void ws_parent_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    LNV_UNUSED(self); LNV_UNUSED(canvas); LNV_UNUSED(bounds);
+}
+
+typedef struct WsWorkerArgs_ {
+    LnvUi *ui;
+    LnvNode node;
+    LnvWidgetClassId cid;
+    LnvResult res;
+    void *ptr;
+} WsWorkerArgs_;
+
+static void ws_worker_fn_(void *arg)
+{
+    WsWorkerArgs_ *a = (WsWorkerArgs_ *)arg;
+    a->ptr = (void *)(uintptr_t)0xDEADu;
+    a->res = lnv_node_widget_state(a->ui, a->node, a->cid, &a->ptr);
+}
+
+static void test_node_widget_state(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui1 = NULL, *ui2 = NULL;
+    LnvWidgetClassDesc pdesc, cdesc, zdesc;
+    LnvWidgetClassId pid = 0u, cid = 0u, zid = 0u;
+    LnvNode pn = {0u}, cn = {0u}, zn = {0u}, fake = {0x999999u};
+    void *out = (void *)(uintptr_t)0xBEEFu;
+    WsParentState_ *ps = NULL;
+    WsWorkerArgs_ wa;
+    LnvThread *th = NULL;
+
+    static const LnvWidgetCallbacks k_p_cb = {
+        .size = sizeof(LnvWidgetCallbacks),
+        .init = ws_parent_init_,
+        .draw = ws_parent_draw_
+    };
+    static const LnvWidgetCallbacks k_c_cb = {
+        .size = sizeof(LnvWidgetCallbacks),
+        .draw = ws_parent_draw_
+    };
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui1) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui2) == LNV_OK);
+
+    memset(&pdesc, 0, sizeof(pdesc));
+    pdesc.size = (uint32_t)sizeof(pdesc);
+    pdesc.name = "WsParent";
+    pdesc.base = "Control";
+    pdesc.callbacks = &k_p_cb;
+    pdesc.state_size = sizeof(WsParentState_);
+    pdesc.state_align = LNV_ALIGNOF(WsParentState_);
+    LNV_REQUIRE(lnv_ui_register_widget(ui1, &pdesc, &pid) == LNV_OK);
+
+    memset(&cdesc, 0, sizeof(cdesc));
+    cdesc.size = (uint32_t)sizeof(cdesc);
+    cdesc.name = "WsChild";
+    cdesc.base = "WsParent";
+    cdesc.callbacks = &k_c_cb;
+    cdesc.state_size = sizeof(WsChildState_);
+    cdesc.state_align = LNV_ALIGNOF(WsChildState_);
+    LNV_REQUIRE(lnv_ui_register_widget(ui1, &cdesc, &cid) == LNV_OK);
+
+    memset(&zdesc, 0, sizeof(zdesc));
+    zdesc.size = (uint32_t)sizeof(zdesc);
+    zdesc.name = "WsZero";
+    zdesc.base = "Control";
+    zdesc.callbacks = &k_c_cb;
+    LNV_REQUIRE(lnv_ui_register_widget(ui1, &zdesc, &zid) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui1, pid, &pn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui1, cid, &cn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui1, zid, &zn) == LNV_OK);
+
+    /* Argument validation (always zeroes *out_state on failure). */
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(NULL, pn, pid, &out), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(out == NULL);
+    out = (void *)(uintptr_t)0xBEEFu;
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, pn, 0u, &out), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(out == NULL);
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, pn, pid, NULL), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Exact match succeeds and exposes initialized state. */
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, pn, pid, &out), LNV_OK);
+    LNV_REQUIRE(out != NULL);
+    ps = (WsParentState_ *)out;
+    LNV_CHECK_EQ_U64(ps->magic, 0x51A7E001u);
+    LNV_CHECK_EQ_U64(ps->value, 42u);
+    ps->value = 99u;
+    out = NULL;
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, pn, pid, &out), LNV_OK);
+    LNV_CHECK_EQ_U64(((WsParentState_ *)out)->value, 99u);
+
+    /* Subclass mismatch MUST be rejected (replaces state_size/align rather than extending). */
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, cn, pid, &out), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(out == NULL);
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, cn, cid, &out), LNV_OK);
+    LNV_CHECK(out != NULL);
+
+    /* Zero-sized state class returns LNV_OK with NULL pointer. */
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, zn, zid, &out), LNV_OK);
+    LNV_CHECK(out == NULL);
+
+    /* Stale, cross-UI, and destroyed handles return STALE_HANDLE. */
+    out = (void *)(uintptr_t)0xBEEFu;
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, fake, pid, &out), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK(out == NULL);
+    out = (void *)(uintptr_t)0xBEEFu;
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui2, pn, pid, &out), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK(out == NULL);
+
+    /* Wrong-thread call returns WRONG_THREAD and clears *out_state. */
+    memset(&wa, 0, sizeof(wa));
+    wa.ui = ui1;
+    wa.node = pn;
+    wa.cid = pid;
+    LNV_REQUIRE(lnv_thread_create(NULL, ws_worker_fn_, &wa, "ws_worker", &th) == LNV_OK);
+    lnv_thread_join(th);
+    LNV_CHECK_EQ_INT(wa.res, LNV_ERR_WRONG_THREAD);
+    LNV_CHECK(wa.ptr == NULL);
+
+    lnv_node_destroy(ui1, pn);
+    out = (void *)(uintptr_t)0xBEEFu;
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, pn, pid, &out), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK(out == NULL);
+
+    lnv_ui_destroy(ui2);
+    lnv_ui_destroy(ui1);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_core) = {
     {"ui.core.lifecycle_and_threads", test_lifecycle_and_threads},
     {"ui.core.registry_and_callbacks", test_registry_and_callbacks},
@@ -1921,5 +2071,6 @@ LNV_TEST_SUITE(ui_core) = {
     {"ui.core.reentry_deferred_destroy_oom", test_reentry_deferred_destroy_oom},
     {"ui.core.qa_widget_init_self_destroy_returns_error", test_qa_widget_init_self_destroy_returns_error},
     {"ui.core.qa_out_params_zeroed_on_failure", test_qa_out_params_zeroed_on_failure},
+    {"ui.core.node_widget_state", test_node_widget_state},
 };
 LNV_TEST_SUITE_COUNT(ui_core);

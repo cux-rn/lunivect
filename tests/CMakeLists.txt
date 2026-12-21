@@ -1249,6 +1249,9 @@ if(LNV_BUILD_SHARED)
     if(LNV_ENABLE_MODEL_IMPORT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ext/model_import.h")
     endif()
+    if(LNV_ENABLE_EXT)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ext/ext.h")
+    endif()
     list(JOIN _lnv_api_headers "|" _lnv_api_headers_arg)
     if(WIN32)
         find_program(_lnv_dumpbin NAMES dumpbin)
@@ -1600,6 +1603,16 @@ foreach(t ${LNV_FUZZ_TARGETS})
         target_link_options(lnv_fuzz_${t} PRIVATE -fsanitize=fuzzer)
     endif()
 endforeach()
+
+# ---- Extensions widget library tests (T5-EXT-01, RFC-0023 §12) -----------------------------
+if(TARGET Lunivect::Ext)
+    add_executable(lnv_ext_tests ext/test_ext.c unit/lnv_test_runner.c)
+    target_include_directories(lnv_ext_tests PRIVATE unit)
+    target_link_libraries(lnv_ext_tests PRIVATE Lunivect::Ext)
+    lnv_apply_defaults(lnv_ext_tests)
+    add_test(NAME ext.skeleton COMMAND lnv_ext_tests ext.skeleton.)
+    set_tests_properties(ext.skeleton PROPERTIES TIMEOUT 60 LABELS "unit")
+endif()
 
 # ---- Android: the device's GPU instead of a software rasterizer ----------------------------
 # Android has no software Vulkan driver (lavapipe), so the Vulkan tests and Golden scenes run on

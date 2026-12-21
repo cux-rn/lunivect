@@ -1443,6 +1443,29 @@ LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node)
     return n != NULL ? n->widget_id : 0u;
 }
 
+LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node, LnvWidgetClassId expected_class, void **out_state)
+{
+    LnvUiNode_ *n;
+    if (out_state != NULL) *out_state = NULL;
+    if (ui == NULL || expected_class == 0u || out_state == NULL) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (lnv_context_check_thread(ui->ctx) != LNV_OK) {
+        return LNV_ERR_WRONG_THREAD;
+    }
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL) {
+        return LNV_ERR_STALE_HANDLE;
+    }
+    /* Subclasses replace state_size/state_align rather than extending the parent struct;
+     * require an exact class ID match to prevent type confusion (RFC-0023 §12.1). */
+    if (n->widget_id != expected_class) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    *out_state = n->widget_state;
+    return LNV_OK;
+}
+
 LnvResult lnv_node_set_name(LnvUi *ui, LnvNode node, const char *name)
 {
     LnvUiNode_ *n;

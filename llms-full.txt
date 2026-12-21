@@ -13,6 +13,7 @@
   - [Module app](#module-app) (28 functions, 11 types)
   - [Module audio](#module-audio) (46 functions, 36 types)
   - [Module core](#module-core) (233 functions, 100 types)
+  - [Module ext_ext](#module-ext_ext) (1 functions, 0 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
   - [Module gpu](#module-gpu) (102 functions, 93 types)
@@ -24,7 +25,7 @@
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (30 functions, 35 types)
-  - [Module ui](#module-ui) (245 functions, 118 types)
+  - [Module ui](#module-ui) (246 functions, 118 types)
 
 ## Error Codes
 
@@ -1052,6 +1053,14 @@ LNV_API double lnv_clock_map_from_h(const LnvClockMap *m, int64_t h_ns);;
 LNV_API int64_t lnv_clock_map_to_h(const LnvClockMap *m, double x);;
 ```
 
+### Module ext_ext
+
+Headers: `lunivect/ext/ext.h`
+
+```c
+LNV_API LnvResult lnv_ext_register_all(LnvUi *ui);;
+```
+
 ### Module ext_model_import
 
 Headers: `lunivect/ext/model_import.h`
@@ -1678,6 +1687,7 @@ LNV_API LnvNode lnv_node_prev_sibling(const LnvUi *ui, LnvNode node);;
 LNV_API uint32_t lnv_node_child_count(const LnvUi *ui, LnvNode node);;
 LNV_API bool lnv_node_is_valid(const LnvUi *ui, LnvNode node);;
 LNV_API LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node);;
+LNV_API LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node, LnvWidgetClassId expected_class, void **out_state);;
 LNV_API LnvResult lnv_node_set_name(LnvUi *ui, LnvNode node, const char *name);;
 LNV_API const char *lnv_node_name(const LnvUi *ui, LnvNode node);;
 LNV_API LnvNode lnv_ui_find(const LnvUi *ui, LnvNode scope, const char *path);;

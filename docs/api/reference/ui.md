@@ -1509,6 +1509,28 @@ LNV_API LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node);
 
 @return Widget class ID of `node`, or 0 if invalid. @ownership Pure query. @thread owner-thread @stability stable
 
+#### `lnv_node_widget_state`
+
+```c
+LNV_API LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node,
+                                        LnvWidgetClassId expected_class, void **out_state);
+```
+
+Retrieve the widget-class-private instance state pointer for `node` (RFC-0023 §12.1 / Rev6).
+Performs an exact class match (`lnv_node_widget(ui, node) == expected_class`): subclasses in
+Lunivect replace `state_size` / `state_align` rather than extending the base class state struct,
+so subclass matching is intentionally rejected to prevent type confusion.
+On any failure, writes NULL to `*out_state` (when non-NULL).
+For classes registered with `state_size == 0`, returns LNV_OK with `*out_state = NULL`.
+The returned pointer is valid ONLY during the current synchronous call; NEVER cache it across
+callbacks or frames (the node may be destroyed or its state reallocated). Only the owning widget
+class implementation may interpret this memory.
+@thread owner-thread
+@ownership Borrows `ui`; writes a borrowed pointer into `*out_state`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (`ui == NULL`, `expected_class == 0`, `out_state == NULL`,
+        or class mismatch), LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
 #### `lnv_node_set_name`
 
 ```c
