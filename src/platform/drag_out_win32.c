@@ -29,6 +29,9 @@
 #include <limits.h>
 #include <stddef.h>
 #include <string.h>
+#if defined(__cplusplus)
+#  include <new>
+#endif
 
 /* Explicit GUID constants (avoids __uuidof / C++ extensions). */
 static const IID LNV_IID_IUnknown_ = {
@@ -46,7 +49,11 @@ static const IID LNV_IID_IDropSource_ = {
 
 static bool lnv_w32d_guid_eq_(REFIID a, const IID *b)
 {
+#if defined(__cplusplus)
+    return b != NULL && memcmp(&a, b, sizeof(IID)) == 0;
+#else
     return a != NULL && b != NULL && memcmp(a, b, sizeof(IID)) == 0;
+#endif
 }
 
 typedef enum LnvW32DragKind_ {
@@ -62,24 +69,74 @@ typedef struct LnvW32DragFmtEntry_ {
     uint32_t mime_index;
 } LnvW32DragFmtEntry_;
 
-typedef struct LnvW32DragShell_ {
+typedef struct LnvW32DragShell_ LnvW32DragShell_;
+typedef struct LnvW32EnumFmt_ LnvW32EnumFmt_;
+
+#if defined(__cplusplus)
+struct LnvW32DataObjCpp_ : public IDataObject {
+    LnvW32DragShell_ *owner;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override;
+    ULONG STDMETHODCALLTYPE AddRef(void) override;
+    ULONG STDMETHODCALLTYPE Release(void) override;
+    HRESULT STDMETHODCALLTYPE GetData(FORMATETC *fmt, STGMEDIUM *med) override;
+    HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC *fmt, STGMEDIUM *med) override;
+    HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC *fmt) override;
+    HRESULT STDMETHODCALLTYPE GetCanonicalFormatEtc(FORMATETC *in, FORMATETC *out) override;
+    HRESULT STDMETHODCALLTYPE SetData(FORMATETC *fmt, STGMEDIUM *med, BOOL fRelease) override;
+    HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD dir, IEnumFORMATETC **ppenum) override;
+    HRESULT STDMETHODCALLTYPE DAdvise(FORMATETC *f, DWORD a, IAdviseSink *s, DWORD *c) override;
+    HRESULT STDMETHODCALLTYPE DUnadvise(DWORD c) override;
+    HRESULT STDMETHODCALLTYPE EnumDAdvise(IEnumSTATDATA **pp) override;
+};
+
+struct LnvW32DropSrcCpp_ : public IDropSource {
+    LnvW32DragShell_ *owner;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override;
+    ULONG STDMETHODCALLTYPE AddRef(void) override;
+    ULONG STDMETHODCALLTYPE Release(void) override;
+    HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL fEsc, DWORD grfKeyState) override;
+    HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD dwEffect) override;
+};
+
+struct LnvW32EnumCpp_ : public IEnumFORMATETC {
+    LnvW32EnumFmt_ *owner;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override;
+    ULONG STDMETHODCALLTYPE AddRef(void) override;
+    ULONG STDMETHODCALLTYPE Release(void) override;
+    HRESULT STDMETHODCALLTYPE Next(ULONG celt, FORMATETC *rgelt, ULONG *pceltFetched) override;
+    HRESULT STDMETHODCALLTYPE Skip(ULONG celt) override;
+    HRESULT STDMETHODCALLTYPE Reset(void) override;
+    HRESULT STDMETHODCALLTYPE Clone(IEnumFORMATETC **ppenum) override;
+};
+#endif
+
+struct LnvW32DragShell_ {
+#if defined(__cplusplus)
+    LnvW32DataObjCpp_ data_obj;
+    LnvW32DropSrcCpp_ drop_src;
+#else
     IDataObject data_obj;
     IDropSource drop_src;
+#endif
     LONG ref_count;
     LONG cancel_requested;
     CRITICAL_SECTION cs;
     LnvDragPayload_ *payload;          /* NULL once unbound on platform thread */
     LnvW32DragFmtEntry_ *entries;      /* allocated on process heap; immutable after init */
     ULONG entry_count;
-} LnvW32DragShell_;
+};
 
-typedef struct LnvW32EnumFmt_ {
+struct LnvW32EnumFmt_ {
+#if defined(__cplusplus)
+    LnvW32EnumCpp_ iface;
+#else
     IEnumFORMATETC iface;
+#endif
     LONG ref_count;
     ULONG pos;
     ULONG count;
     FORMATETC *items;
-} LnvW32EnumFmt_;
+};
 
 static HGLOBAL lnv_w32d_copy_utf8_as_utf16_hglobal_(const char *utf8, size_t len)
 {
@@ -214,27 +271,15 @@ static HGLOBAL lnv_w32d_copy_bytes_hglobal_(const uint8_t *src, size_t size)
 
 /* ==== IEnumFORMATETC ========================================================================== */
 
-static HRESULT STDMETHODCALLTYPE lnv_w32_enum_qi_(IEnumFORMATETC *self, REFIID riid, void **ppv)
-{
-    if (ppv == NULL) return E_POINTER;
-    *ppv = NULL;
-    if (lnv_w32d_guid_eq_(riid, &LNV_IID_IUnknown_) || lnv_w32d_guid_eq_(riid, &LNV_IID_IEnumFORMATETC_)) {
-        *ppv = self;
-        self->lpVtbl->AddRef(self);
-        return S_OK;
-    }
-    return E_NOINTERFACE;
-}
+static HRESULT lnv_w32_enum_create_(const FORMATETC *items, ULONG count, ULONG pos, IEnumFORMATETC **out_enum);
 
-static ULONG STDMETHODCALLTYPE lnv_w32_enum_addref_(IEnumFORMATETC *self)
+static ULONG lnv_w32_enum_addref_impl_(LnvW32EnumFmt_ *e)
 {
-    LnvW32EnumFmt_ *e = (LnvW32EnumFmt_ *)self;
     return (ULONG)InterlockedIncrement(&e->ref_count);
 }
 
-static ULONG STDMETHODCALLTYPE lnv_w32_enum_release_(IEnumFORMATETC *self)
+static ULONG lnv_w32_enum_release_impl_(LnvW32EnumFmt_ *e)
 {
-    LnvW32EnumFmt_ *e = (LnvW32EnumFmt_ *)self;
     LONG r = InterlockedDecrement(&e->ref_count);
     if (r == 0) {
         if (e->items != NULL) HeapFree(GetProcessHeap(), 0, e->items);
@@ -243,10 +288,20 @@ static ULONG STDMETHODCALLTYPE lnv_w32_enum_release_(IEnumFORMATETC *self)
     return (ULONG)r;
 }
 
-static HRESULT STDMETHODCALLTYPE lnv_w32_enum_next_(IEnumFORMATETC *self, ULONG celt,
-                                                    FORMATETC *rgelt, ULONG *pceltFetched)
+static HRESULT lnv_w32_enum_qi_impl_(LnvW32EnumFmt_ *e, REFIID riid, void **ppv)
 {
-    LnvW32EnumFmt_ *e = (LnvW32EnumFmt_ *)self;
+    if (ppv == NULL) return E_POINTER;
+    *ppv = NULL;
+    if (lnv_w32d_guid_eq_(riid, &LNV_IID_IUnknown_) || lnv_w32d_guid_eq_(riid, &LNV_IID_IEnumFORMATETC_)) {
+        *ppv = &e->iface;
+        (void)lnv_w32_enum_addref_impl_(e);
+        return S_OK;
+    }
+    return E_NOINTERFACE;
+}
+
+static HRESULT lnv_w32_enum_next_impl_(LnvW32EnumFmt_ *e, ULONG celt, FORMATETC *rgelt, ULONG *pceltFetched)
+{
     ULONG fetched = 0u;
     if (rgelt == NULL || (celt > 1u && pceltFetched == NULL)) return E_INVALIDARG;
     while (fetched < celt && e->pos < e->count) {
@@ -256,9 +311,8 @@ static HRESULT STDMETHODCALLTYPE lnv_w32_enum_next_(IEnumFORMATETC *self, ULONG 
     return fetched == celt ? S_OK : S_FALSE;
 }
 
-static HRESULT STDMETHODCALLTYPE lnv_w32_enum_skip_(IEnumFORMATETC *self, ULONG celt)
+static HRESULT lnv_w32_enum_skip_impl_(LnvW32EnumFmt_ *e, ULONG celt)
 {
-    LnvW32EnumFmt_ *e = (LnvW32EnumFmt_ *)self;
     if (celt > e->count - e->pos) {
         e->pos = e->count;
         return S_FALSE;
@@ -267,21 +321,65 @@ static HRESULT STDMETHODCALLTYPE lnv_w32_enum_skip_(IEnumFORMATETC *self, ULONG 
     return S_OK;
 }
 
-static HRESULT STDMETHODCALLTYPE lnv_w32_enum_reset_(IEnumFORMATETC *self)
+static HRESULT lnv_w32_enum_reset_impl_(LnvW32EnumFmt_ *e)
 {
-    ((LnvW32EnumFmt_ *)self)->pos = 0u;
+    e->pos = 0u;
     return S_OK;
 }
 
-static HRESULT lnv_w32_enum_create_(const FORMATETC *items, ULONG count, ULONG pos, IEnumFORMATETC **out_enum);
-
-static HRESULT STDMETHODCALLTYPE lnv_w32_enum_clone_(IEnumFORMATETC *self, IEnumFORMATETC **ppenum)
+static HRESULT lnv_w32_enum_clone_impl_(LnvW32EnumFmt_ *e, IEnumFORMATETC **ppenum)
 {
-    LnvW32EnumFmt_ *e = (LnvW32EnumFmt_ *)self;
     if (ppenum == NULL) return E_POINTER;
     return lnv_w32_enum_create_(e->items, e->count, e->pos, ppenum);
 }
 
+#if defined(__cplusplus)
+HRESULT STDMETHODCALLTYPE LnvW32EnumCpp_::QueryInterface(REFIID riid, void **ppv)
+{
+    return lnv_w32_enum_qi_impl_(owner, riid, ppv);
+}
+ULONG STDMETHODCALLTYPE LnvW32EnumCpp_::AddRef(void) { return lnv_w32_enum_addref_impl_(owner); }
+ULONG STDMETHODCALLTYPE LnvW32EnumCpp_::Release(void) { return lnv_w32_enum_release_impl_(owner); }
+HRESULT STDMETHODCALLTYPE LnvW32EnumCpp_::Next(ULONG celt, FORMATETC *rgelt, ULONG *pceltFetched)
+{
+    return lnv_w32_enum_next_impl_(owner, celt, rgelt, pceltFetched);
+}
+HRESULT STDMETHODCALLTYPE LnvW32EnumCpp_::Skip(ULONG celt) { return lnv_w32_enum_skip_impl_(owner, celt); }
+HRESULT STDMETHODCALLTYPE LnvW32EnumCpp_::Reset(void) { return lnv_w32_enum_reset_impl_(owner); }
+HRESULT STDMETHODCALLTYPE LnvW32EnumCpp_::Clone(IEnumFORMATETC **ppenum)
+{
+    return lnv_w32_enum_clone_impl_(owner, ppenum);
+}
+#else
+static HRESULT STDMETHODCALLTYPE lnv_w32_enum_qi_(IEnumFORMATETC *self, REFIID riid, void **ppv)
+{
+    return lnv_w32_enum_qi_impl_((LnvW32EnumFmt_ *)self, riid, ppv);
+}
+static ULONG STDMETHODCALLTYPE lnv_w32_enum_addref_(IEnumFORMATETC *self)
+{
+    return lnv_w32_enum_addref_impl_((LnvW32EnumFmt_ *)self);
+}
+static ULONG STDMETHODCALLTYPE lnv_w32_enum_release_(IEnumFORMATETC *self)
+{
+    return lnv_w32_enum_release_impl_((LnvW32EnumFmt_ *)self);
+}
+static HRESULT STDMETHODCALLTYPE lnv_w32_enum_next_(IEnumFORMATETC *self, ULONG celt,
+                                                    FORMATETC *rgelt, ULONG *pceltFetched)
+{
+    return lnv_w32_enum_next_impl_((LnvW32EnumFmt_ *)self, celt, rgelt, pceltFetched);
+}
+static HRESULT STDMETHODCALLTYPE lnv_w32_enum_skip_(IEnumFORMATETC *self, ULONG celt)
+{
+    return lnv_w32_enum_skip_impl_((LnvW32EnumFmt_ *)self, celt);
+}
+static HRESULT STDMETHODCALLTYPE lnv_w32_enum_reset_(IEnumFORMATETC *self)
+{
+    return lnv_w32_enum_reset_impl_((LnvW32EnumFmt_ *)self);
+}
+static HRESULT STDMETHODCALLTYPE lnv_w32_enum_clone_(IEnumFORMATETC *self, IEnumFORMATETC **ppenum)
+{
+    return lnv_w32_enum_clone_impl_((LnvW32EnumFmt_ *)self, ppenum);
+}
 static IEnumFORMATETCVtbl g_lnv_w32_enum_vtbl_ = {
     lnv_w32_enum_qi_,
     lnv_w32_enum_addref_,
@@ -291,12 +389,18 @@ static IEnumFORMATETCVtbl g_lnv_w32_enum_vtbl_ = {
     lnv_w32_enum_reset_,
     lnv_w32_enum_clone_
 };
+#endif
 
 static HRESULT lnv_w32_enum_create_(const FORMATETC *items, ULONG count, ULONG pos, IEnumFORMATETC **out_enum)
 {
     LnvW32EnumFmt_ *e = (LnvW32EnumFmt_ *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(LnvW32EnumFmt_));
     if (e == NULL) return E_OUTOFMEMORY;
+#if defined(__cplusplus)
+    new (&e->iface) LnvW32EnumCpp_();
+    e->iface.owner = e;
+#else
     e->iface.lpVtbl = &g_lnv_w32_enum_vtbl_;
+#endif
     e->ref_count = 1;
     e->pos = pos;
     e->count = count;
@@ -332,6 +436,7 @@ static ULONG lnv_w32d_shell_release_(LnvW32DragShell_ *s)
 
 /* ==== IDataObject ============================================================================= */
 
+#if !defined(__cplusplus)
 static LnvW32DragShell_ *lnv_w32d_from_data_(IDataObject *self)
 {
     return (LnvW32DragShell_ *)((uint8_t *)self - offsetof(LnvW32DragShell_, data_obj));
@@ -341,10 +446,10 @@ static LnvW32DragShell_ *lnv_w32d_from_source_(IDropSource *self)
 {
     return (LnvW32DragShell_ *)((uint8_t *)self - offsetof(LnvW32DragShell_, drop_src));
 }
+#endif
 
-static HRESULT STDMETHODCALLTYPE lnv_w32d_do_qi_(IDataObject *self, REFIID riid, void **ppv)
+static HRESULT lnv_w32d_do_qi_impl_(LnvW32DragShell_ *s, REFIID riid, void **ppv)
 {
-    LnvW32DragShell_ *s = lnv_w32d_from_data_(self);
     if (ppv == NULL) return E_POINTER;
     *ppv = NULL;
     if (lnv_w32d_guid_eq_(riid, &LNV_IID_IUnknown_) || lnv_w32d_guid_eq_(riid, &LNV_IID_IDataObject_)) {
@@ -353,16 +458,6 @@ static HRESULT STDMETHODCALLTYPE lnv_w32d_do_qi_(IDataObject *self, REFIID riid,
         return S_OK;
     }
     return E_NOINTERFACE;
-}
-
-static ULONG STDMETHODCALLTYPE lnv_w32d_do_addref_(IDataObject *self)
-{
-    return lnv_w32d_shell_addref_(lnv_w32d_from_data_(self));
-}
-
-static ULONG STDMETHODCALLTYPE lnv_w32d_do_release_(IDataObject *self)
-{
-    return lnv_w32d_shell_release_(lnv_w32d_from_data_(self));
 }
 
 static int lnv_w32d_find_entry_(const LnvW32DragShell_ *s, const FORMATETC *fmt)
@@ -375,9 +470,8 @@ static int lnv_w32d_find_entry_(const LnvW32DragShell_ *s, const FORMATETC *fmt)
     return -1;
 }
 
-static HRESULT STDMETHODCALLTYPE lnv_w32d_do_getdata_(IDataObject *self, FORMATETC *fmt, STGMEDIUM *med)
+static HRESULT lnv_w32d_do_getdata_impl_(LnvW32DragShell_ *s, FORMATETC *fmt, STGMEDIUM *med)
 {
-    LnvW32DragShell_ *s = lnv_w32d_from_data_(self);
     int idx;
     HGLOBAL hg = NULL;
     if (fmt == NULL || med == NULL) return E_INVALIDARG;
@@ -429,17 +523,8 @@ static HRESULT STDMETHODCALLTYPE lnv_w32d_do_getdata_(IDataObject *self, FORMATE
     return S_OK;
 }
 
-static HRESULT STDMETHODCALLTYPE lnv_w32d_do_getdatahere_(IDataObject *self, FORMATETC *fmt, STGMEDIUM *med)
+static HRESULT lnv_w32d_do_querygetdata_impl_(LnvW32DragShell_ *s, FORMATETC *fmt)
 {
-    LNV_UNUSED(self);
-    LNV_UNUSED(fmt);
-    LNV_UNUSED(med);
-    return E_NOTIMPL;
-}
-
-static HRESULT STDMETHODCALLTYPE lnv_w32d_do_querygetdata_(IDataObject *self, FORMATETC *fmt)
-{
-    LnvW32DragShell_ *s = lnv_w32d_from_data_(self);
     bool alive;
     if (lnv_w32d_find_entry_(s, fmt) < 0) return DV_E_FORMATETC;
     EnterCriticalSection(&s->cs);
@@ -448,26 +533,8 @@ static HRESULT STDMETHODCALLTYPE lnv_w32d_do_querygetdata_(IDataObject *self, FO
     return alive ? S_OK : DV_E_FORMATETC;
 }
 
-static HRESULT STDMETHODCALLTYPE lnv_w32d_do_getcanonical_(IDataObject *self, FORMATETC *in, FORMATETC *out)
+static HRESULT lnv_w32d_do_enumfmt_impl_(LnvW32DragShell_ *s, DWORD dir, IEnumFORMATETC **ppenum)
 {
-    LNV_UNUSED(self);
-    LNV_UNUSED(in);
-    if (out != NULL) out->ptd = NULL;
-    return E_NOTIMPL;
-}
-
-static HRESULT STDMETHODCALLTYPE lnv_w32d_do_setdata_(IDataObject *self, FORMATETC *fmt, STGMEDIUM *med, BOOL fRelease)
-{
-    LNV_UNUSED(self);
-    LNV_UNUSED(fmt);
-    LNV_UNUSED(med);
-    LNV_UNUSED(fRelease);
-    return E_NOTIMPL;
-}
-
-static HRESULT STDMETHODCALLTYPE lnv_w32d_do_enumfmt_(IDataObject *self, DWORD dir, IEnumFORMATETC **ppenum)
-{
-    LnvW32DragShell_ *s = lnv_w32d_from_data_(self);
     FORMATETC *tmp = NULL;
     ULONG i;
     HRESULT hr;
@@ -484,6 +551,148 @@ static HRESULT STDMETHODCALLTYPE lnv_w32d_do_enumfmt_(IDataObject *self, DWORD d
     return hr;
 }
 
+static HRESULT lnv_w32d_ds_qi_impl_(LnvW32DragShell_ *s, REFIID riid, void **ppv)
+{
+    if (ppv == NULL) return E_POINTER;
+    *ppv = NULL;
+    if (lnv_w32d_guid_eq_(riid, &LNV_IID_IUnknown_) || lnv_w32d_guid_eq_(riid, &LNV_IID_IDropSource_)) {
+        *ppv = &s->drop_src;
+        lnv_w32d_shell_addref_(s);
+        return S_OK;
+    }
+    return E_NOINTERFACE;
+}
+
+static HRESULT lnv_w32d_ds_query_continue_impl_(LnvW32DragShell_ *s, BOOL fEsc, DWORD grfKeyState)
+{
+    if (InterlockedCompareExchange(&s->cancel_requested, 0, 0) != 0 || fEsc) {
+        return DRAGDROP_S_CANCEL;
+    }
+    if ((grfKeyState & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) == 0u) {
+        return DRAGDROP_S_DROP;
+    }
+    return S_OK;
+}
+
+#if defined(__cplusplus)
+HRESULT STDMETHODCALLTYPE LnvW32DataObjCpp_::QueryInterface(REFIID riid, void **ppv)
+{
+    return lnv_w32d_do_qi_impl_(owner, riid, ppv);
+}
+ULONG STDMETHODCALLTYPE LnvW32DataObjCpp_::AddRef(void) { return lnv_w32d_shell_addref_(owner); }
+ULONG STDMETHODCALLTYPE LnvW32DataObjCpp_::Release(void) { return lnv_w32d_shell_release_(owner); }
+HRESULT STDMETHODCALLTYPE LnvW32DataObjCpp_::GetData(FORMATETC *fmt, STGMEDIUM *med)
+{
+    return lnv_w32d_do_getdata_impl_(owner, fmt, med);
+}
+HRESULT STDMETHODCALLTYPE LnvW32DataObjCpp_::GetDataHere(FORMATETC *fmt, STGMEDIUM *med)
+{
+    LNV_UNUSED(fmt);
+    LNV_UNUSED(med);
+    return E_NOTIMPL;
+}
+HRESULT STDMETHODCALLTYPE LnvW32DataObjCpp_::QueryGetData(FORMATETC *fmt)
+{
+    return lnv_w32d_do_querygetdata_impl_(owner, fmt);
+}
+HRESULT STDMETHODCALLTYPE LnvW32DataObjCpp_::GetCanonicalFormatEtc(FORMATETC *in, FORMATETC *out)
+{
+    LNV_UNUSED(in);
+    if (out != NULL) out->ptd = NULL;
+    return E_NOTIMPL;
+}
+HRESULT STDMETHODCALLTYPE LnvW32DataObjCpp_::SetData(FORMATETC *fmt, STGMEDIUM *med, BOOL fRelease)
+{
+    LNV_UNUSED(fmt);
+    LNV_UNUSED(med);
+    LNV_UNUSED(fRelease);
+    return E_NOTIMPL;
+}
+HRESULT STDMETHODCALLTYPE LnvW32DataObjCpp_::EnumFormatEtc(DWORD dir, IEnumFORMATETC **ppenum)
+{
+    return lnv_w32d_do_enumfmt_impl_(owner, dir, ppenum);
+}
+HRESULT STDMETHODCALLTYPE LnvW32DataObjCpp_::DAdvise(FORMATETC *f, DWORD a, IAdviseSink *s, DWORD *c)
+{
+    LNV_UNUSED(f);
+    LNV_UNUSED(a);
+    LNV_UNUSED(s);
+    LNV_UNUSED(c);
+    return OLE_E_ADVISENOTSUPPORTED;
+}
+HRESULT STDMETHODCALLTYPE LnvW32DataObjCpp_::DUnadvise(DWORD c)
+{
+    LNV_UNUSED(c);
+    return OLE_E_ADVISENOTSUPPORTED;
+}
+HRESULT STDMETHODCALLTYPE LnvW32DataObjCpp_::EnumDAdvise(IEnumSTATDATA **pp)
+{
+    LNV_UNUSED(pp);
+    return OLE_E_ADVISENOTSUPPORTED;
+}
+
+HRESULT STDMETHODCALLTYPE LnvW32DropSrcCpp_::QueryInterface(REFIID riid, void **ppv)
+{
+    return lnv_w32d_ds_qi_impl_(owner, riid, ppv);
+}
+ULONG STDMETHODCALLTYPE LnvW32DropSrcCpp_::AddRef(void) { return lnv_w32d_shell_addref_(owner); }
+ULONG STDMETHODCALLTYPE LnvW32DropSrcCpp_::Release(void) { return lnv_w32d_shell_release_(owner); }
+HRESULT STDMETHODCALLTYPE LnvW32DropSrcCpp_::QueryContinueDrag(BOOL fEsc, DWORD grfKeyState)
+{
+    return lnv_w32d_ds_query_continue_impl_(owner, fEsc, grfKeyState);
+}
+HRESULT STDMETHODCALLTYPE LnvW32DropSrcCpp_::GiveFeedback(DWORD dwEffect)
+{
+    LNV_UNUSED(dwEffect);
+    return DRAGDROP_S_USEDEFAULTCURSORS;
+}
+#else
+static HRESULT STDMETHODCALLTYPE lnv_w32d_do_qi_(IDataObject *self, REFIID riid, void **ppv)
+{
+    return lnv_w32d_do_qi_impl_(lnv_w32d_from_data_(self), riid, ppv);
+}
+static ULONG STDMETHODCALLTYPE lnv_w32d_do_addref_(IDataObject *self)
+{
+    return lnv_w32d_shell_addref_(lnv_w32d_from_data_(self));
+}
+static ULONG STDMETHODCALLTYPE lnv_w32d_do_release_(IDataObject *self)
+{
+    return lnv_w32d_shell_release_(lnv_w32d_from_data_(self));
+}
+static HRESULT STDMETHODCALLTYPE lnv_w32d_do_getdata_(IDataObject *self, FORMATETC *fmt, STGMEDIUM *med)
+{
+    return lnv_w32d_do_getdata_impl_(lnv_w32d_from_data_(self), fmt, med);
+}
+static HRESULT STDMETHODCALLTYPE lnv_w32d_do_getdatahere_(IDataObject *self, FORMATETC *fmt, STGMEDIUM *med)
+{
+    LNV_UNUSED(self);
+    LNV_UNUSED(fmt);
+    LNV_UNUSED(med);
+    return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE lnv_w32d_do_querygetdata_(IDataObject *self, FORMATETC *fmt)
+{
+    return lnv_w32d_do_querygetdata_impl_(lnv_w32d_from_data_(self), fmt);
+}
+static HRESULT STDMETHODCALLTYPE lnv_w32d_do_getcanonical_(IDataObject *self, FORMATETC *in, FORMATETC *out)
+{
+    LNV_UNUSED(self);
+    LNV_UNUSED(in);
+    if (out != NULL) out->ptd = NULL;
+    return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE lnv_w32d_do_setdata_(IDataObject *self, FORMATETC *fmt, STGMEDIUM *med, BOOL fRelease)
+{
+    LNV_UNUSED(self);
+    LNV_UNUSED(fmt);
+    LNV_UNUSED(med);
+    LNV_UNUSED(fRelease);
+    return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE lnv_w32d_do_enumfmt_(IDataObject *self, DWORD dir, IEnumFORMATETC **ppenum)
+{
+    return lnv_w32d_do_enumfmt_impl_(lnv_w32d_from_data_(self), dir, ppenum);
+}
 static HRESULT STDMETHODCALLTYPE lnv_w32d_do_dadvise_(IDataObject *self, FORMATETC *f, DWORD a, IAdviseSink *s, DWORD *c)
 {
     LNV_UNUSED(self);
@@ -493,21 +702,18 @@ static HRESULT STDMETHODCALLTYPE lnv_w32d_do_dadvise_(IDataObject *self, FORMATE
     LNV_UNUSED(c);
     return OLE_E_ADVISENOTSUPPORTED;
 }
-
 static HRESULT STDMETHODCALLTYPE lnv_w32d_do_dunadvise_(IDataObject *self, DWORD c)
 {
     LNV_UNUSED(self);
     LNV_UNUSED(c);
     return OLE_E_ADVISENOTSUPPORTED;
 }
-
 static HRESULT STDMETHODCALLTYPE lnv_w32d_do_enumdadvise_(IDataObject *self, IEnumSTATDATA **pp)
 {
     LNV_UNUSED(self);
     LNV_UNUSED(pp);
     return OLE_E_ADVISENOTSUPPORTED;
 }
-
 static IDataObjectVtbl g_lnv_w32d_do_vtbl_ = {
     lnv_w32d_do_qi_,
     lnv_w32d_do_addref_,
@@ -523,50 +729,28 @@ static IDataObjectVtbl g_lnv_w32d_do_vtbl_ = {
     lnv_w32d_do_enumdadvise_
 };
 
-/* ==== IDropSource ============================================================================= */
-
 static HRESULT STDMETHODCALLTYPE lnv_w32d_ds_qi_(IDropSource *self, REFIID riid, void **ppv)
 {
-    LnvW32DragShell_ *s = lnv_w32d_from_source_(self);
-    if (ppv == NULL) return E_POINTER;
-    *ppv = NULL;
-    if (lnv_w32d_guid_eq_(riid, &LNV_IID_IUnknown_) || lnv_w32d_guid_eq_(riid, &LNV_IID_IDropSource_)) {
-        *ppv = &s->drop_src;
-        lnv_w32d_shell_addref_(s);
-        return S_OK;
-    }
-    return E_NOINTERFACE;
+    return lnv_w32d_ds_qi_impl_(lnv_w32d_from_source_(self), riid, ppv);
 }
-
 static ULONG STDMETHODCALLTYPE lnv_w32d_ds_addref_(IDropSource *self)
 {
     return lnv_w32d_shell_addref_(lnv_w32d_from_source_(self));
 }
-
 static ULONG STDMETHODCALLTYPE lnv_w32d_ds_release_(IDropSource *self)
 {
     return lnv_w32d_shell_release_(lnv_w32d_from_source_(self));
 }
-
 static HRESULT STDMETHODCALLTYPE lnv_w32d_ds_query_continue_(IDropSource *self, BOOL fEsc, DWORD grfKeyState)
 {
-    LnvW32DragShell_ *s = lnv_w32d_from_source_(self);
-    if (InterlockedCompareExchange(&s->cancel_requested, 0, 0) != 0 || fEsc) {
-        return DRAGDROP_S_CANCEL;
-    }
-    if ((grfKeyState & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) == 0u) {
-        return DRAGDROP_S_DROP;
-    }
-    return S_OK;
+    return lnv_w32d_ds_query_continue_impl_(lnv_w32d_from_source_(self), fEsc, grfKeyState);
 }
-
 static HRESULT STDMETHODCALLTYPE lnv_w32d_ds_give_feedback_(IDropSource *self, DWORD dwEffect)
 {
     LNV_UNUSED(self);
     LNV_UNUSED(dwEffect);
     return DRAGDROP_S_USEDEFAULTCURSORS;
 }
-
 static IDropSourceVtbl g_lnv_w32d_ds_vtbl_ = {
     lnv_w32d_ds_qi_,
     lnv_w32d_ds_addref_,
@@ -574,6 +758,7 @@ static IDropSourceVtbl g_lnv_w32d_ds_vtbl_ = {
     lnv_w32d_ds_query_continue_,
     lnv_w32d_ds_give_feedback_
 };
+#endif
 
 static LnvW32DragShell_ *lnv_w32d_shell_create_(LnvDragPayload_ *pl)
 {
@@ -584,8 +769,15 @@ static LnvW32DragShell_ *lnv_w32d_shell_create_(LnvDragPayload_ *pl)
 
     s = (LnvW32DragShell_ *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(LnvW32DragShell_));
     if (s == NULL) return NULL;
+#if defined(__cplusplus)
+    new (&s->data_obj) LnvW32DataObjCpp_();
+    s->data_obj.owner = s;
+    new (&s->drop_src) LnvW32DropSrcCpp_();
+    s->drop_src.owner = s;
+#else
     s->data_obj.lpVtbl = &g_lnv_w32d_do_vtbl_;
     s->drop_src.lpVtbl = &g_lnv_w32d_ds_vtbl_;
+#endif
     s->ref_count = 1;
     InitializeCriticalSection(&s->cs);
     s->payload = pl;
