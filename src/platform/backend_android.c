@@ -83,6 +83,7 @@ typedef struct LnvAndroidBridge_ {
 
     void *saved_state;
     size_t saved_state_size;
+    LnvAndroidMainFn_ main_fn;
 
     LnvPlatform *attached_platform;   /* guarded by mu */
     bool platform_attached;
@@ -553,7 +554,9 @@ static void *lnv_and_thread_main_(void *arg)
 {
     LnvAndroidBridge_ *br = (LnvAndroidBridge_ *)arg;
     t_lnv_android_activity_ = br->activity;
-    lnv_android_main(br->activity, br->saved_state, br->saved_state_size);
+    if (br->main_fn != NULL) {
+        br->main_fn(br->activity, br->saved_state, br->saved_state_size);
+    }
     t_lnv_android_activity_ = NULL;
     pthread_mutex_lock(&br->mu);
     br->platform_detached = true;
@@ -564,16 +567,18 @@ static void *lnv_and_thread_main_(void *arg)
     return NULL;
 }
 
-void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t saved_state_size)
+void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t saved_state_size,
+                                  LnvAndroidMainFn_ main_fn)
 {
     GameActivity *activity = (GameActivity *)game_activity;
     LnvAndroidBridge_ *br;
     pthread_condattr_t cattr;
-    if (activity == NULL) return;
+    if (activity == NULL || main_fn == NULL) return;
 
     br = (LnvAndroidBridge_ *)calloc(1u, sizeof(LnvAndroidBridge_));
     if (br == NULL) return;
     br->activity = activity;
+    br->main_fn = main_fn;
     br->density = lnv_and_read_density_(activity);
     pthread_mutex_init(&br->mu, NULL);
     pthread_condattr_init(&cattr);

@@ -411,8 +411,10 @@ LnvResult lnv_system_prefs_android_jni_(void *jni_env, void *context, LnvSystemP
 /* ---- Backends ---------------------------------------------------------------------------------- */
 LnvResult lnv_platform_host_init_(LnvPlatform *p);
 #if defined(LNV_PLATFORM_HAS_ANDROID)
+typedef void (*LnvAndroidMainFn_)(void *game_activity, const void *saved_state, size_t saved_state_size);
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc);
-void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t saved_state_size);
+void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t saved_state_size,
+                                  LnvAndroidMainFn_ main_fn);
 #endif
 #if defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_TEST_PLATFORM_SDL3)
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc);
