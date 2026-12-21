@@ -1913,6 +1913,232 @@ fail:
     return r;
 }
 
+/* ==== O(E log E) scanline + parent-pointer augmented treap for winding classification ========== */
+
+#define PO_TR_NONE_ UINT32_MAX
+
+typedef struct PoTrNode_ {
+    uint32_t left;
+    uint32_t right;
+    uint32_t parent;
+    uint32_t prio;
+    uint32_t edge_idx;
+    int64_t da;
+    int64_t db;
+    int64_t sum_da;
+    int64_t sum_db;
+} PoTrNode_;
+
+typedef struct PoSweepEvent_ {
+    int64_t pos;    /* exact doubled coordinate (2*y or 2*x, or midpoint a+b) */
+    uint32_t kind;  /* 0 = DEL, 1 = ADD, 2 = QUERY */
+    uint32_t edge_idx;
+} PoSweepEvent_;
+
+static int po_sweep_ev_cmp_(const void *pa, const void *pb)
+{
+    const PoSweepEvent_ *a = (const PoSweepEvent_ *)pa;
+    const PoSweepEvent_ *b = (const PoSweepEvent_ *)pb;
+    if (a->pos < b->pos) return -1;
+    if (a->pos > b->pos) return 1;
+    if (a->kind < b->kind) return -1;
+    if (a->kind > b->kind) return 1;
+    if (a->edge_idx < b->edge_idx) return -1;
+    if (a->edge_idx > b->edge_idx) return 1;
+    return 0;
+}
+
+static uint32_t po_tr_next_prio_(uint32_t *state)
+{
+    uint32_t x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    return x;
+}
+
+static void po_tr_pull_(PoTrNode_ *nodes, uint32_t idx)
+{
+    PoTrNode_ *n = &nodes[idx];
+    int64_t sda = n->da;
+    int64_t sdb = n->db;
+    if (n->left != PO_TR_NONE_) {
+        sda += nodes[n->left].sum_da;
+        sdb += nodes[n->left].sum_db;
+    }
+    if (n->right != PO_TR_NONE_) {
+        sda += nodes[n->right].sum_da;
+        sdb += nodes[n->right].sum_db;
+    }
+    n->sum_da = sda;
+    n->sum_db = sdb;
+}
+
+static void po_tr_rot_left_(PoTrNode_ *nodes, uint32_t *root, uint32_t x)
+{
+    uint32_t y = nodes[x].right;
+    uint32_t p = nodes[x].parent;
+    nodes[x].right = nodes[y].left;
+    if (nodes[y].left != PO_TR_NONE_) nodes[nodes[y].left].parent = x;
+    nodes[y].left = x;
+    nodes[x].parent = y;
+    nodes[y].parent = p;
+    if (p == PO_TR_NONE_) *root = y;
+    else if (nodes[p].left == x) nodes[p].left = y;
+    else nodes[p].right = y;
+    po_tr_pull_(nodes, x);
+    po_tr_pull_(nodes, y);
+}
+
+static void po_tr_rot_right_(PoTrNode_ *nodes, uint32_t *root, uint32_t x)
+{
+    uint32_t y = nodes[x].left;
+    uint32_t p = nodes[x].parent;
+    nodes[x].left = nodes[y].right;
+    if (nodes[y].right != PO_TR_NONE_) nodes[nodes[y].right].parent = x;
+    nodes[y].right = x;
+    nodes[x].parent = y;
+    nodes[y].parent = p;
+    if (p == PO_TR_NONE_) *root = y;
+    else if (nodes[p].left == x) nodes[p].left = y;
+    else nodes[p].right = y;
+    po_tr_pull_(nodes, x);
+    po_tr_pull_(nodes, y);
+}
+
+typedef int (*PoEdgeAtCmpFn_)(const PoEdgeVec_ *edges, uint32_t i1, uint32_t i2, int64_t pos2);
+
+static int po_cmp_nonhoriz_at_y_(const PoEdgeVec_ *edges, uint32_t i1, uint32_t i2, int64_t y2)
+{
+    const PoEdge_ *e1 = &edges->data[i1];
+    const PoEdge_ *e2 = &edges->data[i2];
+    int64_t dx1 = e1->b.x - e1->a.x, dy1 = e1->b.y - e1->a.y;
+    int64_t dx2 = e2->b.x - e2->a.x, dy2 = e2->b.y - e2->a.y;
+    PoI128_ x1_num = po_i128_add_(po_i128_mul64_(2 * e1->a.x, dy1), po_i128_mul64_(y2 - 2 * e1->a.y, dx1));
+    PoI128_ x2_num = po_i128_add_(po_i128_mul64_(2 * e2->a.x, dy2), po_i128_mul64_(y2 - 2 * e2->a.y, dx2));
+    int c = po_i128_cmp_(po_i128_mul_i64_(x1_num, dy2), po_i128_mul_i64_(x2_num, dy1));
+    if (c != 0) return c;
+    c = po_i128_cmp_(po_i128_mul64_(dx1, dy2), po_i128_mul64_(dx2, dy1));
+    if (c != 0) return c;
+    return (i1 < i2) ? -1 : ((i1 > i2) ? 1 : 0);
+}
+
+static int po_cmp_horiz_at_x_(const PoEdgeVec_ *edges, uint32_t i1, uint32_t i2, int64_t x2)
+{
+    const PoEdge_ *e1 = &edges->data[i1];
+    const PoEdge_ *e2 = &edges->data[i2];
+    int64_t lx1, ly1, rx1, ry1, lx2, ly2, rx2, ry2;
+    int64_t dx1, dy1, dx2, dy2;
+    PoI128_ y1_num, y2_num;
+    int c;
+    if (e1->a.x < e1->b.x) { lx1 = e1->a.x; ly1 = e1->a.y; rx1 = e1->b.x; ry1 = e1->b.y; }
+    else { lx1 = e1->b.x; ly1 = e1->b.y; rx1 = e1->a.x; ry1 = e1->a.y; }
+    if (e2->a.x < e2->b.x) { lx2 = e2->a.x; ly2 = e2->a.y; rx2 = e2->b.x; ry2 = e2->b.y; }
+    else { lx2 = e2->b.x; ly2 = e2->b.y; rx2 = e2->a.x; ry2 = e2->a.y; }
+    dx1 = rx1 - lx1; dy1 = ry1 - ly1;
+    dx2 = rx2 - lx2; dy2 = ry2 - ly2;
+    y1_num = po_i128_add_(po_i128_mul64_(2 * ly1, dx1), po_i128_mul64_(x2 - 2 * lx1, dy1));
+    y2_num = po_i128_add_(po_i128_mul64_(2 * ly2, dx2), po_i128_mul64_(x2 - 2 * lx2, dy2));
+    c = po_i128_cmp_(po_i128_mul_i64_(y1_num, dx2), po_i128_mul_i64_(y2_num, dx1));
+    if (c != 0) return c;
+    c = po_i128_cmp_(po_i128_mul64_(dy1, dx2), po_i128_mul64_(dy2, dx1));
+    if (c != 0) return c;
+    return (i1 < i2) ? -1 : ((i1 > i2) ? 1 : 0);
+}
+
+static void po_tr_insert_(PoTrNode_ *nodes, uint32_t *root, uint32_t idx,
+                          const PoEdgeVec_ *edges, PoEdgeAtCmpFn_ cmp_fn, int64_t pos2)
+{
+    uint32_t cur = *root;
+    uint32_t parent = PO_TR_NONE_;
+    bool go_left = false;
+    while (cur != PO_TR_NONE_) {
+        parent = cur;
+        if (cmp_fn(edges, nodes[idx].edge_idx, nodes[cur].edge_idx, pos2) < 0) {
+            go_left = true;
+            cur = nodes[cur].left;
+        } else {
+            go_left = false;
+            cur = nodes[cur].right;
+        }
+    }
+    nodes[idx].parent = parent;
+    nodes[idx].left = PO_TR_NONE_;
+    nodes[idx].right = PO_TR_NONE_;
+    nodes[idx].sum_da = nodes[idx].da;
+    nodes[idx].sum_db = nodes[idx].db;
+    if (parent == PO_TR_NONE_) {
+        *root = idx;
+        return;
+    }
+    if (go_left) nodes[parent].left = idx;
+    else nodes[parent].right = idx;
+    while (nodes[idx].parent != PO_TR_NONE_ && nodes[idx].prio < nodes[nodes[idx].parent].prio) {
+        uint32_t p = nodes[idx].parent;
+        if (nodes[p].left == idx) po_tr_rot_right_(nodes, root, p);
+        else po_tr_rot_left_(nodes, root, p);
+    }
+    for (cur = nodes[idx].parent; cur != PO_TR_NONE_; cur = nodes[cur].parent) {
+        po_tr_pull_(nodes, cur);
+    }
+}
+
+static void po_tr_erase_(PoTrNode_ *nodes, uint32_t *root, uint32_t idx)
+{
+    uint32_t p, cur;
+    while (nodes[idx].left != PO_TR_NONE_ || nodes[idx].right != PO_TR_NONE_) {
+        uint32_t l = nodes[idx].left;
+        uint32_t r = nodes[idx].right;
+        if (l == PO_TR_NONE_) {
+            po_tr_rot_left_(nodes, root, idx);
+        } else if (r == PO_TR_NONE_) {
+            po_tr_rot_right_(nodes, root, idx);
+        } else if (nodes[l].prio < nodes[r].prio) {
+            po_tr_rot_right_(nodes, root, idx);
+        } else {
+            po_tr_rot_left_(nodes, root, idx);
+        }
+    }
+    p = nodes[idx].parent;
+    if (p == PO_TR_NONE_) {
+        *root = PO_TR_NONE_;
+    } else if (nodes[p].left == idx) {
+        nodes[p].left = PO_TR_NONE_;
+    } else {
+        nodes[p].right = PO_TR_NONE_;
+    }
+    nodes[idx].parent = PO_TR_NONE_;
+    for (cur = p; cur != PO_TR_NONE_; cur = nodes[cur].parent) {
+        po_tr_pull_(nodes, cur);
+    }
+}
+
+static void po_tr_prefix_before_(const PoTrNode_ *nodes, uint32_t idx, int64_t *out_da, int64_t *out_db)
+{
+    int64_t sda = 0;
+    int64_t sdb = 0;
+    uint32_t cur = idx;
+    if (nodes[idx].left != PO_TR_NONE_) {
+        sda += nodes[nodes[idx].left].sum_da;
+        sdb += nodes[nodes[idx].left].sum_db;
+    }
+    while (nodes[cur].parent != PO_TR_NONE_) {
+        uint32_t p = nodes[cur].parent;
+        if (nodes[p].right == cur) {
+            sda += nodes[p].da;
+            sdb += nodes[p].db;
+            if (nodes[p].left != PO_TR_NONE_) {
+                sda += nodes[nodes[p].left].sum_da;
+                sdb += nodes[nodes[p].left].sum_db;
+            }
+        }
+        cur = p;
+    }
+    *out_da = sda;
+    *out_db = sdb;
+}
+
 static LnvResult po_eval_boolean_edges_(const LnvAllocator *alloc,
                                         PoEdgeVec_ *edges,
                                         LnvFillRule a_rule,
@@ -1921,7 +2147,11 @@ static LnvResult po_eval_boolean_edges_(const LnvAllocator *alloc,
                                         LnvPathOwned *out_path)
 {
     PoDirVec_ dirs = {alloc, NULL, 0u, 0u};
-    uint32_t i, j;
+    PoTrNode_ *nodes = NULL;
+    PoSweepEvent_ *evs = NULL;
+    size_t nodes_bytes = 0u, evs_bytes = 0u;
+    uint32_t ev_cap = 0u, ev_n = 0u, root = PO_TR_NONE_, rng = 0x9e3779b9u;
+    uint32_t i, horiz_count = 0u;
     LnvResult r;
 
     r = po_split_and_merge_edges_(alloc, edges);
@@ -1929,98 +2159,149 @@ static LnvResult po_eval_boolean_edges_(const LnvAllocator *alloc,
         po_out_fail_(out_path);
         return r;
     }
+    if (edges->count == 0u) {
+        r = po_chain_and_emit_(alloc, &dirs, out_path);
+        po_dvec_free_(&dirs);
+        return r;
+    }
 
+    if (edges->count > PO_MAX_WORK_EDGES_ ||
+        lnv_mul_overflow_size((size_t)edges->count, 3u, &evs_bytes) ||
+        evs_bytes > (size_t)UINT32_MAX) {
+        po_out_fail_(out_path);
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    ev_cap = (uint32_t)evs_bytes;
+    if (lnv_mul_overflow_size((size_t)edges->count, sizeof(PoTrNode_), &nodes_bytes) ||
+        lnv_mul_overflow_size((size_t)ev_cap, sizeof(PoSweepEvent_), &evs_bytes)) {
+        po_out_fail_(out_path);
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    nodes = (PoTrNode_ *)lnv_alloc(alloc, nodes_bytes, LNV_ALIGNOF(PoTrNode_));
+    evs = (PoSweepEvent_ *)lnv_alloc(alloc, evs_bytes, LNV_ALIGNOF(PoSweepEvent_));
+    if (nodes == NULL || evs == NULL) {
+        if (nodes != NULL) lnv_free(alloc, nodes, nodes_bytes, LNV_ALIGNOF(PoTrNode_));
+        if (evs != NULL) lnv_free(alloc, evs, evs_bytes, LNV_ALIGNOF(PoSweepEvent_));
+        po_out_fail_(out_path);
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+
+    /* Pass 1: sweep non-horizontal edges along y (exact doubled coords). */
     for (i = 0u; i < edges->count; ++i) {
         const PoEdge_ *e = &edges->data[i];
-        int64_t mx = e->a.x + e->b.x; /* exact doubled midpoint */
-        int64_t my = e->a.y + e->b.y;
-        bool in_side0, in_side1;
-        PoDirEdge_ de;
-
         if (e->a.y < e->b.y) {
-            /* Non-horizontal: cast horizontal ray toward -infinity at exact doubled y = my. */
-            int64_t wa_l = 0, wb_l = 0, wa_r, wb_r;
-            for (j = 0u; j < edges->count; ++j) {
-                const PoEdge_ *f = &edges->data[j];
-                if (j == i || f->a.y == f->b.y) continue;
-                if (2 * f->a.y <= my && my < 2 * f->b.y) {
-                    int64_t fx = f->b.x - f->a.x;
-                    int64_t fy = f->b.y - f->a.y;
-                    int64_t qx = mx - 2 * f->a.x;
-                    int64_t qy = my - 2 * f->a.y;
-                    if (po_i128_sgn_(po_cross128_(fx, fy, qx, qy)) < 0) {
-                        wa_l -= f->da;
-                        wb_l -= f->db;
-                    }
-                }
-            }
-            wa_r = wa_l - e->da;
-            wb_r = wb_l - e->db;
-            in_side0 = po_bool_eval_(op, po_fill_hit_(a_rule, wa_l), po_fill_hit_(b_rule, wb_l));
-            in_side1 = po_bool_eval_(op, po_fill_hit_(a_rule, wa_r), po_fill_hit_(b_rule, wb_r));
-            if (in_side0 == in_side1) continue;
-            if (in_side0 && !in_side1) {
-                /* Left side (-x) is interior: a -> b (+y) keeps interior on its right side in y-down. */
-                de.u = e->a;
-                de.v = e->b;
-            } else {
-                de.u = e->b;
-                de.v = e->a;
-            }
+            nodes[i].left = PO_TR_NONE_;
+            nodes[i].right = PO_TR_NONE_;
+            nodes[i].parent = PO_TR_NONE_;
+            nodes[i].prio = po_tr_next_prio_(&rng);
+            nodes[i].edge_idx = i;
+            nodes[i].da = (int64_t)e->da;
+            nodes[i].db = (int64_t)e->db;
+            nodes[i].sum_da = (int64_t)e->da;
+            nodes[i].sum_db = (int64_t)e->db;
+            evs[ev_n].pos = 2 * e->a.y; evs[ev_n].kind = 1u; evs[ev_n].edge_idx = i; ev_n++;
+            evs[ev_n].pos = e->a.y + e->b.y; evs[ev_n].kind = 2u; evs[ev_n].edge_idx = i; ev_n++;
+            evs[ev_n].pos = 2 * e->b.y; evs[ev_n].kind = 0u; evs[ev_n].edge_idx = i; ev_n++;
         } else {
-            /* Horizontal (a.y == b.y, a.x < b.x): cast vertical ray toward -infinity (above) at x = mx. */
-            int64_t wa_up = 0, wb_up = 0, wa_dn, wb_dn;
-            for (j = 0u; j < edges->count; ++j) {
-                const PoEdge_ *f = &edges->data[j];
-                int64_t lx, ly, rx, ry, x_lo, x_hi;
-                int64_t fda, fdb;
-                if (j == i) continue;
-                if (f->a.x == f->b.x) continue;
-                if (f->a.x < f->b.x) {
-                    lx = f->a.x; ly = f->a.y; rx = f->b.x; ry = f->b.y;
-                    fda = f->da; fdb = f->db;
-                } else {
-                    lx = f->b.x; ly = f->b.y; rx = f->a.x; ry = f->a.y;
-                    fda = -f->da; fdb = -f->db;
-                }
-                x_lo = 2 * lx;
-                x_hi = 2 * rx;
-                if (x_lo <= mx && mx < x_hi) {
-                    int64_t dx = rx - lx;
-                    int64_t dy = ry - ly;
-                    int64_t qx = mx - 2 * lx;
-                    int64_t qy = my - 2 * ly;
-                    if (po_i128_sgn_(po_cross128_(dx, dy, qx, qy)) > 0) {
-                        wa_up += fda;
-                        wb_up += fdb;
-                    }
-                }
-            }
-            wa_dn = wa_up + e->da;
-            wb_dn = wb_up + e->db;
-            in_side0 = po_bool_eval_(op, po_fill_hit_(a_rule, wa_up), po_fill_hit_(b_rule, wb_up));
-            in_side1 = po_bool_eval_(op, po_fill_hit_(a_rule, wa_dn), po_fill_hit_(b_rule, wb_dn));
-            if (in_side0 == in_side1) continue;
-            if (in_side1 && !in_side0) {
-                /* Below (+y) is interior: a -> b (+x) keeps interior on its right side in y-down. */
-                de.u = e->a;
-                de.v = e->b;
-            } else {
-                de.u = e->b;
-                de.v = e->a;
-            }
+            horiz_count++;
         }
-        de.used = false;
-        r = po_dvec_push_(&dirs, de);
-        if (r != LNV_OK) {
-            po_dvec_free_(&dirs);
-            po_out_fail_(out_path);
-            return r;
+    }
+    if (ev_n > 0u) {
+        qsort(evs, ev_n, sizeof(PoSweepEvent_), po_sweep_ev_cmp_);
+        for (i = 0u; i < ev_n; ++i) {
+            uint32_t ei = evs[i].edge_idx;
+            if (evs[i].kind == 0u) {
+                po_tr_erase_(nodes, &root, ei);
+            } else if (evs[i].kind == 1u) {
+                po_tr_insert_(nodes, &root, ei, edges, po_cmp_nonhoriz_at_y_, evs[i].pos);
+            } else {
+                const PoEdge_ *e = &edges->data[ei];
+                int64_t sda = 0, sdb = 0, wa_l, wb_l, wa_r, wb_r;
+                bool in_side0, in_side1;
+                PoDirEdge_ de;
+                po_tr_prefix_before_(nodes, ei, &sda, &sdb);
+                wa_l = -sda;
+                wb_l = -sdb;
+                wa_r = wa_l - e->da;
+                wb_r = wb_l - e->db;
+                in_side0 = po_bool_eval_(op, po_fill_hit_(a_rule, wa_l), po_fill_hit_(b_rule, wb_l));
+                in_side1 = po_bool_eval_(op, po_fill_hit_(a_rule, wa_r), po_fill_hit_(b_rule, wb_r));
+                if (in_side0 == in_side1) continue;
+                if (in_side0 && !in_side1) { de.u = e->a; de.v = e->b; }
+                else { de.u = e->b; de.v = e->a; }
+                de.used = false;
+                r = po_dvec_push_(&dirs, de);
+                if (r != LNV_OK) goto fail;
+            }
         }
     }
 
+    /* Pass 2: sweep non-vertical edges along x (only needed if horizontal edges exist). */
+    if (horiz_count > 0u) {
+        ev_n = 0u;
+        root = PO_TR_NONE_;
+        for (i = 0u; i < edges->count; ++i) {
+            const PoEdge_ *e = &edges->data[i];
+            int64_t lx, rx, fda, fdb;
+            if (e->a.x == e->b.x) continue;
+            if (e->a.x < e->b.x) {
+                lx = e->a.x; rx = e->b.x; fda = (int64_t)e->da; fdb = (int64_t)e->db;
+            } else {
+                lx = e->b.x; rx = e->a.x; fda = -(int64_t)e->da; fdb = -(int64_t)e->db;
+            }
+            nodes[i].left = PO_TR_NONE_;
+            nodes[i].right = PO_TR_NONE_;
+            nodes[i].parent = PO_TR_NONE_;
+            nodes[i].prio = po_tr_next_prio_(&rng);
+            nodes[i].edge_idx = i;
+            nodes[i].da = fda;
+            nodes[i].db = fdb;
+            nodes[i].sum_da = fda;
+            nodes[i].sum_db = fdb;
+            evs[ev_n].pos = 2 * lx; evs[ev_n].kind = 1u; evs[ev_n].edge_idx = i; ev_n++;
+            if (e->a.y == e->b.y) {
+                evs[ev_n].pos = lx + rx; evs[ev_n].kind = 2u; evs[ev_n].edge_idx = i; ev_n++;
+            }
+            evs[ev_n].pos = 2 * rx; evs[ev_n].kind = 0u; evs[ev_n].edge_idx = i; ev_n++;
+        }
+        qsort(evs, ev_n, sizeof(PoSweepEvent_), po_sweep_ev_cmp_);
+        for (i = 0u; i < ev_n; ++i) {
+            uint32_t ei = evs[i].edge_idx;
+            if (evs[i].kind == 0u) {
+                po_tr_erase_(nodes, &root, ei);
+            } else if (evs[i].kind == 1u) {
+                po_tr_insert_(nodes, &root, ei, edges, po_cmp_horiz_at_x_, evs[i].pos);
+            } else {
+                const PoEdge_ *e = &edges->data[ei];
+                int64_t wa_up = 0, wb_up = 0, wa_dn, wb_dn;
+                bool in_side0, in_side1;
+                PoDirEdge_ de;
+                po_tr_prefix_before_(nodes, ei, &wa_up, &wb_up);
+                wa_dn = wa_up + e->da;
+                wb_dn = wb_up + e->db;
+                in_side0 = po_bool_eval_(op, po_fill_hit_(a_rule, wa_up), po_fill_hit_(b_rule, wb_up));
+                in_side1 = po_bool_eval_(op, po_fill_hit_(a_rule, wa_dn), po_fill_hit_(b_rule, wb_dn));
+                if (in_side0 == in_side1) continue;
+                if (in_side1 && !in_side0) { de.u = e->a; de.v = e->b; }
+                else { de.u = e->b; de.v = e->a; }
+                de.used = false;
+                r = po_dvec_push_(&dirs, de);
+                if (r != LNV_OK) goto fail;
+            }
+        }
+    }
+
+    lnv_free(alloc, evs, evs_bytes, LNV_ALIGNOF(PoSweepEvent_));
+    lnv_free(alloc, nodes, nodes_bytes, LNV_ALIGNOF(PoTrNode_));
     r = po_chain_and_emit_(alloc, &dirs, out_path);
     po_dvec_free_(&dirs);
+    return r;
+
+fail:
+    lnv_free(alloc, evs, evs_bytes, LNV_ALIGNOF(PoSweepEvent_));
+    lnv_free(alloc, nodes, nodes_bytes, LNV_ALIGNOF(PoTrNode_));
+    po_dvec_free_(&dirs);
+    po_out_fail_(out_path);
     return r;
 }
 
