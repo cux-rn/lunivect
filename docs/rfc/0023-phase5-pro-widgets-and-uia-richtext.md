@@ -1194,29 +1194,60 @@ LNV_API LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node,
 
 ---
 
-## 12. Revision 6 修订草案（Draft，待架构审定）：`T5-EXT-01` 第一批扩展控件精确公共 API
+## 12. Revision 6 修订（待复审定为 Accepted）：`T5-EXT-01` 第一批扩展控件精确公共 API
 
-> **状态**：Draft（待架构审定；**不**在审定前编写 `T5-EXT-01` 实现代码）。本节补齐 §3.2 缺失的 C17/C++17 公共函数签名、描述符、上限、事件载荷、`metadata/ext/` 注册与模块配置，全部新增符号标注 `@stability experimental`，不修改 `specs/abi-1.0.json` 既有 `stable` 基线。
+> **状态**：待复审（2026-12-21 Claude 已审定全部开放问题与 `TimelineView` 更名；本版已按审查意见补齐 `lnv_node_widget_state` 返回签名、`CodeEditor` 存储/性能预算与 9 项 IDE 级 API；**在 Claude 复审定为 `Accepted` 前不编写 `T5-EXT-01` 实现代码**）。本节全部新增符号标注 `@stability experimental`，不修改 `specs/abi-1.0.json` 既有 `stable` 基线。
 
 ### 12.1 模块配置、构建开关与关键约束
 
 - **CMake 与依赖图**：新增 `LNV_ENABLE_EXT`（默认 `OFF`），构建可选静态库 `Lunivect::Ext`（`src/ext/` 下每个控件独立翻译单元与注册函数以供链接器裁剪）；`tools/checks/modules.json` 增补 `"ext": { "target": "Lunivect::Ext", "deps": ["ui"] }`（与 `docs/architecture/04-modules.md` §1 一致，**零新增模块依赖边**）。关闭 `LNV_ENABLE_EXT=OFF` 时零编译、零符号进入目标产物（配零链接正反证守卫）。
-- **命名冲突修正（实测发现）**：`include/lunivect/animation.h:620` 已冻结 `LnvTimeline` 与 `lnv_timeline_*` 符号。因此 §3.2 中的 `Timeline` 控件统一更名为 **`TimelineView`**（头文件 `include/lunivect/ext/timeline_view.h`，类型 `LnvTimelineView*`，函数 `lnv_timeline_view_*`），避免与 `Animation` 冲突。
-- **公共头边界**：`src/ext/` 绝不包含 `src/ui/` 内部私有头；数组元素结构体（`LnvCodeToken`、`LnvTerminalCell`、`LnvWaveformPeak`）按 `RFC-0021` §3 第 ③ 类规范不带 `uint32_t size`，其余描述符/回调表/事件参数结构体均带 `uint32_t size`。
-- **通用注册约定**：每个控件提供幂等的 `lnv_ext_register_<widget>(LnvUi *ui, LnvWidgetClassId *out_widget)`（重复注册跳过并返回已有 `LnvWidgetClassId`，`out_widget` 可为 `NULL`），另提供汇总入口 `lnv_ext_register_all(LnvUi *ui)`。事件类型命名如下，具体 ID 策略见 `Rev6-OQ-3`。
+- **命名冲突修正（已定案，Claude，2026-12-21）**：`include/lunivect/animation.h:620` 已冻结 `LnvTimeline` 与 `lnv_timeline_*` 符号。§3.2 中的 `Timeline` 控件统一更名为 **`TimelineView`**（头文件 `include/lunivect/ext/timeline_view.h`，类型 `LnvTimelineView*`，函数 `lnv_timeline_view_*`），避免与 `Animation` 冲突。
+- **公共头边界与实例状态访问（`Rev6-OQ-1` 定案）**：`src/ext/` 绝不包含 `src/ui/` 内部私有头；数组元素结构体（`LnvCodeToken`、`LnvCodeDecoration`、`LnvCodeGutterMarker`、`LnvTerminalCell`、`LnvWaveformPeak`）按 `RFC-0021` §3 第 ③ 类规范不带 `uint32_t size`，其余描述符/回调表/事件参数结构体均带 `uint32_t size`。在 `include/lunivect/ui.h` 增量新增 `@stability experimental` 实例状态访问器（见 §12.6）：
+  ```c
+  /**
+   * Retrieve the widget-class-private instance state pointer for `node` (RFC-0023 Rev6).
+   * Performs an EXACT class match (`node`'s class ID == `expected_class`): subclasses in
+   * `src/ui/ui_registry.c` replace `state_size` / `state_align` rather than extending the base
+   * class state struct, so subclass matching is intentionally rejected to prevent type confusion.
+   * On any failure, sets `*out_state = NULL` (when `out_state != NULL`).
+   * The returned pointer is valid ONLY for the duration of the current synchronous call; NEVER
+   * cache it across callbacks or frames (the node may be destroyed or its state reallocated).
+   * Only the owning widget class implementation may interpret the pointed-to memory.
+   * @thread owner-thread
+   * @ownership Borrows `ui`; writes borrowed pointer into `*out_state`.
+   * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (`ui == NULL`, `expected_class == 0`, `out_state == NULL`,
+   *         or class mismatch), LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+   * @stability experimental
+   */
+  LNV_API LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node,
+                                          LnvWidgetClassId expected_class, void **out_state);
+  ```
+- **通用注册约定与动态事件链路（`Rev6-OQ-3` 定案）**：每个控件提供幂等的 `lnv_ext_register_<widget>(LnvUi *ui, LnvWidgetClassId *out_widget)`（重复注册跳过并返回已有 `LnvWidgetClassId`，`out_widget` 可为 `NULL`），另提供汇总入口 `lnv_ext_register_all(LnvUi *ui)`。扩展事件经既有稳定接口 `lnv_ui_register_event` 动态注册（ID `>= 0x10000`），应用与测试经 `lnv_ui_find_event` 按名查找；`metadata/ext/` 仅声明事件名与路由规则。**链路核实**：`src/layout/runtime/layout_runtime.c:1312` 已直接调用 `lnv_ui_find_event(inst->ui, ev_name, &ev_type)` 解析 `.lnvl` 事件绑定，实现时必须附一条集成测试验证 `.lnvl` 按名绑定动态注册的扩展事件。
 
 ### 12.2 `CodeEditor`（`include/lunivect/ext/code_editor.h`）
 
-- **硬上限**：单文件文本 **`LNV_CODE_EDITOR_MAX_BYTES = 64u * 1024u * 1024u`**（64 MiB）、最大行数 **`LNV_CODE_EDITOR_MAX_LINES = 1000000u`**、单行最大着色 token 数 **`LNV_CODE_EDITOR_MAX_LINE_TOKENS = 4096u`**、调色板槽位 **`LNV_CODE_EDITOR_MAX_STYLES = 64u`**、折叠区间 **`LNV_CODE_EDITOR_MAX_FOLDS = 65536u`**。
-- **元数据（`metadata/ext/CodeEditor.json`）**：属性 `readOnly`（Bool，`false`）、`showLineNumbers`（Bool，`true`）、`highlightCurrentLine`（Bool，`true`）、`tabSize`（Int32，`4`，范围 `1..16`）、`fontSize`（Float，`13.0`）、`wordWrap`（Bool，`false`）；事件 `onChange`（复用 UI `LNV_UI_EVENT_CHANGE`）、`onCodeCaretChange`（`LnvCodeCaretEventArgs`）。
+- **存储引擎与架构边界（`Rev6-OQ-2` 定案）**：在 `src/ext/` 内独立实现编辑内核，不扩大 `ui_pro.h` 公共面：
+  - 文本存储采用 **piece table 或 rope** 配合**行起点索引**，`line_index <-> byte_offset` 互相换算必须为亚线性（如 O(log N)），**严禁线性扫描全文**；
+  - 保留原文件换行风格（**LF** 或 **CRLF**），通过 `get_text` / `get_range` / `get_line` 读取与保存时原样输出（不静默改写换行符）；
+  - 光标移动与前/后删字符严格按**字素簇**处理，复用 `Text` 模块公开接口 `lnv_text_next_grapheme` / `lnv_text_prev_grapheme`（`include/lunivect/text.h:590,599`）；
+  - **着色状态缓存与收敛**：每行缓存上一轮词法着色输出的 `out_state`；编辑后仅从被修改行起向后重新着色，一旦某行输出的 `out_state` 与缓存一致即刻终止（状态收敛）；滚动仅对可见行窗口 + 上下各 32 行着色；
+  - **只读模式**：`readOnly == true` 时拒绝一切修改文本的操作（`set_text`、`replace_range`、`replace_all`、`undo`、`redo`、键盘与 IME 编辑均返回 `LNV_ERR_PRECONDITION` 且不改变内容或 `version`）；语法着色器、装饰层、行号槽标记、选区与查找仍可正常使用；
+  - **1.x 延后范围**：1.0 为单选区（锚点 + 光标）与纯文本查找替换；**多光标编辑**与**正则表达式查找**留至 1.x（不为此引入正则依赖）；
+  - **输入法（IME）**：复用 `lnv_widget_set_text_input_ex` 镜像协议（`RFC-0025` §5.2，PR `#362`），以光标所在行的有界字素簇切片（上限 4 KiB）作为活跃镜像窗口，仅光标移动沿用同 `revision` 更新光标矩形不打断组合，在移动端与桌面端一致可用；
+  - **性能预算（配独立基准测试）**：在参考机上打开 **1,000,000 行（约 50 MB）**文件 **`<= 1,000 ms`** 可交互；在文件正中执行单字符插入或删除 **`<= 1 ms`**；滚动仅着色可见行 + 上下各 32 行。
+- **硬上限**：单文件文本 **`LNV_CODE_EDITOR_MAX_BYTES = 64u * 1024u * 1024u`**（64 MiB）、最大行数 **`LNV_CODE_EDITOR_MAX_LINES = 1000000u`**、单行最大着色 token 数 **`LNV_CODE_EDITOR_MAX_LINE_TOKENS = 4096u`**、调色板槽位 **`LNV_CODE_EDITOR_MAX_STYLES = 64u`**、折叠区间 **`LNV_CODE_EDITOR_MAX_FOLDS = 65536u`**、装饰层数 **`LNV_CODE_EDITOR_MAX_DECORATION_LAYERS = 16u`**、单层装饰条目数 **`LNV_CODE_EDITOR_MAX_DECORATIONS_PER_LAYER = 65536u`**、行号槽标记数 **`LNV_CODE_EDITOR_MAX_GUTTER_MARKERS = 65536u`**。
+- **元数据（`metadata/ext/CodeEditor.json`）**：属性 `readOnly`（Bool，`false`）、`showLineNumbers`（Bool，`true`）、`highlightCurrentLine`（Bool，`true`）、`tabSize`（Int32，`4`，范围 `1..16`）、`fontSize`（Float，`13.0`）、`wordWrap`（Bool，`false`）；事件 `onChange`（复用 UI `LNV_UI_EVENT_CHANGE`）、`onCodeChange`（`LnvCodeChangeEventArgs`，供 LSP 增量同步）、`onCodeCaretChange`（`LnvCodeCaretEventArgs`）、`onGutterClick`（`LnvCodeGutterClickEventArgs`）。
 - **核心类型与 API（全部 `@stability experimental`）**：
 
 ```c
-#define LNV_CODE_EDITOR_MAX_BYTES       (64u * 1024u * 1024u)
-#define LNV_CODE_EDITOR_MAX_LINES       1000000u
-#define LNV_CODE_EDITOR_MAX_LINE_TOKENS 4096u
-#define LNV_CODE_EDITOR_MAX_STYLES      64u
-#define LNV_CODE_EDITOR_MAX_FOLDS       65536u
+#define LNV_CODE_EDITOR_MAX_BYTES                 (64u * 1024u * 1024u)
+#define LNV_CODE_EDITOR_MAX_LINES                 1000000u
+#define LNV_CODE_EDITOR_MAX_LINE_TOKENS           4096u
+#define LNV_CODE_EDITOR_MAX_STYLES                64u
+#define LNV_CODE_EDITOR_MAX_FOLDS                 65536u
+#define LNV_CODE_EDITOR_MAX_DECORATION_LAYERS     16u
+#define LNV_CODE_EDITOR_MAX_DECORATIONS_PER_LAYER 65536u
+#define LNV_CODE_EDITOR_MAX_GUTTER_MARKERS        65536u
 
 typedef struct LnvCodeToken {
     uint32_t start_byte; /* line-relative UTF-8 byte offset */
@@ -1229,13 +1260,58 @@ typedef struct LnvCodeHighlighterVtbl {
     uint32_t size; /* = sizeof(LnvCodeHighlighterVtbl) */
     /**
      * Tokenize one UTF-8 line `[line_utf8, line_utf8 + len)` into `out_tokens[0..max_tokens-1]`.
-     * Called only for visible lines plus +/-32 overscan lines; must be reentrancy-safe (read-only).
+     * Called only for visible lines plus +/-32 overscan lines (and forward from edited lines
+     * until `out_state` converges with cached state); must be reentrancy-safe (read-only).
      */
     uint32_t (*tokenize_line)(void *user, uint32_t line_index, const char *line_utf8, size_t len,
                               uint64_t in_state, uint64_t *out_state,
                               LnvCodeToken *out_tokens, uint32_t max_tokens);
     void *user;
 } LnvCodeHighlighterVtbl;
+
+typedef uint32_t LnvCodeDecorationKind;
+#define LNV_CODE_DECOR_SQUIGGLE      0u
+#define LNV_CODE_DECOR_BACKGROUND    1u
+#define LNV_CODE_DECOR_STRIKETHROUGH 2u
+
+/* Array element (no `size` per RFC-0021 §3 class 3). Ranges shift automatically across edits;
+ * deleted spans clamp to empty and are dropped. */
+typedef struct LnvCodeDecoration {
+    uint64_t start_byte;
+    uint64_t len_bytes;
+    uint16_t style_id;   /* index into palette [0, LNV_CODE_EDITOR_MAX_STYLES) */
+    uint8_t  kind;       /* LnvCodeDecorationKind */
+    uint8_t  reserved;   /* 0 */
+} LnvCodeDecoration;
+
+typedef uint32_t LnvCodeGutterMarkerKind;
+#define LNV_CODE_GUTTER_BREAKPOINT   0u
+#define LNV_CODE_GUTTER_BOOKMARK     1u
+#define LNV_CODE_GUTTER_DIAG_ERROR   2u
+#define LNV_CODE_GUTTER_DIAG_WARNING 3u
+#define LNV_CODE_GUTTER_DIAG_INFO    4u
+
+/* Array element (no `size` per RFC-0021 §3 class 3). */
+typedef struct LnvCodeGutterMarker {
+    uint32_t line;       /* 0-based line index */
+    uint16_t kind;       /* LnvCodeGutterMarkerKind */
+    uint16_t style_id;   /* optional palette index */
+} LnvCodeGutterMarker;
+
+typedef uint32_t LnvCodeFindOptions;
+#define LNV_CODE_FIND_CASE_SENSITIVE 0x1u
+#define LNV_CODE_FIND_WHOLE_WORD     0x2u
+
+/* Incremental change notification for LSP sync (RFC-0023 Rev6). Full `set_text` also emits one
+ * event with `start = 0`, `old_len = previous byte length`, and `new_len = new byte length`.
+ * `version` starts at 0 and increments by 1 on every committed text mutation. */
+typedef struct LnvCodeChangeEventArgs {
+    uint32_t size;
+    uint64_t start;
+    uint64_t old_len;
+    uint64_t new_len;
+    uint64_t version;
+} LnvCodeChangeEventArgs;
 
 typedef struct LnvCodeCaretEventArgs {
     uint32_t size;
@@ -1244,18 +1320,61 @@ typedef struct LnvCodeCaretEventArgs {
     uint64_t offset_byte;
 } LnvCodeCaretEventArgs;
 
+typedef struct LnvCodeGutterClickEventArgs {
+    uint32_t size;
+    uint32_t line;
+    uint32_t button;     /* LnvMouseButton / LNV_BUTTON_* */
+} LnvCodeGutterClickEventArgs;
+
 /* @thread ui-thread @ownership borrows ui @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD */
 LNV_API LnvResult lnv_ext_register_code_editor(LnvUi *ui, LnvWidgetClassId *out_widget);
 
-/* Replace full UTF-8 text atomically (rejects invalid UTF-8 with LNV_ERR_INVALID_DATA).
+/* Replace full UTF-8 text atomically (rejects invalid UTF-8 with LNV_ERR_INVALID_DATA; preserves
+ * LF/CRLF verbatim; emits onCodeChange with start=0, old_len=prev_len; rejected with
+ * LNV_ERR_PRECONDITION when readOnly).
  * @thread ui-thread @ownership borrows ui and text_utf8 (copied internally)
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD */
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD */
 LNV_API LnvResult lnv_code_editor_set_text(LnvUi *ui, LnvNode node, const char *text_utf8, size_t len);
 
-/* Read full UTF-8 text (NUL-terminated when cap > 0). On small cap writes required bytes (excl. NUL) to *out_len and returns LNV_ERR_LIMIT_EXCEEDED.
+/* Read full UTF-8 text (NUL-terminated when cap > 0). On small cap writes required bytes (excl. NUL)
+ * to *out_len and returns LNV_ERR_LIMIT_EXCEEDED.
  * @thread ui-thread @ownership borrows ui; writes out_buf / *out_len
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD */
 LNV_API LnvResult lnv_code_editor_get_text(const LnvUi *ui, LnvNode node, char *out_buf, size_t cap, size_t *out_len);
+
+/* Replace byte range [start_byte, end_byte) atomically without copying the whole document.
+ * Shifts selection, folds, and decorations; pushes one undo command; increments version and emits
+ * onCodeChange. Rejects invalid UTF-8, out-of-range/mid-codepoint offsets, or readOnly mode.
+ * @thread ui-thread @ownership borrows ui and text_utf8 (copied into piece table/rope)
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_code_editor_replace_range(LnvUi *ui, LnvNode node,
+                                                uint64_t start_byte, uint64_t end_byte,
+                                                const char *text_utf8, size_t len);
+
+/* Read byte range [start_byte, end_byte) or single line (including original LF/CRLF ending).
+ * On small cap writes required bytes (excl. NUL) into *out_len and returns LNV_ERR_LIMIT_EXCEEDED.
+ * @thread ui-thread @ownership borrows ui; writes out_buf / *out_len
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_code_editor_get_range(const LnvUi *ui, LnvNode node,
+                                            uint64_t start_byte, uint64_t end_byte,
+                                            char *out_buf, size_t cap, size_t *out_len);
+LNV_API LnvResult lnv_code_editor_get_line(const LnvUi *ui, LnvNode node, uint32_t line_index,
+                                           char *out_buf, size_t cap, size_t *out_len);
+LNV_API LnvResult lnv_code_editor_byte_length(const LnvUi *ui, LnvNode node, uint64_t *out_bytes);
+LNV_API LnvResult lnv_code_editor_line_count(const LnvUi *ui, LnvNode node, uint32_t *out_lines);
+LNV_API LnvResult lnv_code_editor_version(const LnvUi *ui, LnvNode node, uint64_t *out_version);
+
+/* Single selection (anchor + caret; multi-cursor deferred to 1.x). Offsets snap to grapheme
+ * cluster boundaries via Text public APIs.
+ * @thread ui-thread @ownership borrows ui
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_code_editor_set_selection(LnvUi *ui, LnvNode node,
+                                                uint64_t anchor_byte, uint64_t caret_byte);
+LNV_API LnvResult lnv_code_editor_get_selection(const LnvUi *ui, LnvNode node,
+                                                uint64_t *out_anchor_byte, uint64_t *out_caret_byte);
 
 /* Install/clear (vtbl == NULL) incremental line highlighter; invalidates cached line states.
  * @thread ui-thread @ownership borrows ui and vtbl (must remain valid until replaced/cleared/destroyed)
@@ -1267,19 +1386,61 @@ LNV_API LnvResult lnv_code_editor_set_highlighter(LnvUi *ui, LnvNode node, const
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD */
 LNV_API LnvResult lnv_code_editor_set_palette(LnvUi *ui, LnvNode node, const LnvColor8 *colors, uint32_t count);
 
+/* Decoration layers (layer_id < LNV_CODE_EDITOR_MAX_DECORATION_LAYERS). Ranges auto-shift on edit.
+ * @thread ui-thread @ownership borrows ui and items (copied internally)
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_code_editor_set_decorations(LnvUi *ui, LnvNode node, uint32_t layer_id,
+                                                  const LnvCodeDecoration *items, uint32_t count);
+LNV_API LnvResult lnv_code_editor_clear_decorations(LnvUi *ui, LnvNode node, uint32_t layer_id);
+
+/* Gutter markers (breakpoints, bookmarks, diagnostic icons). Clicking gutter emits onGutterClick.
+ * @thread ui-thread @ownership borrows ui and items (copied internally)
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_code_editor_set_gutter_markers(LnvUi *ui, LnvNode node,
+                                                     const LnvCodeGutterMarker *items, uint32_t count);
+
 /* Define/toggle/clear foldable line ranges [start_line, end_line] (0-based inclusive, start_line < end_line).
  * @thread ui-thread @ownership borrows ui
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD */
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_NOT_FOUND,
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD */
 LNV_API LnvResult lnv_code_editor_set_fold(LnvUi *ui, LnvNode node, uint32_t start_line, uint32_t end_line, bool collapsed);
 LNV_API LnvResult lnv_code_editor_clear_folds(LnvUi *ui, LnvNode node);
 
-/* Move caret/scroll viewport (0-based line, UTF-8 byte column clamped to codepoint boundary).
+/* Plain-text Find & Replace (regex deferred to 1.x; zero new dependencies).
+ * `replace_all` commits all matches as ONE single undoable edit (emitting one onCodeChange).
+ * @thread ui-thread @ownership borrows ui and strings; writes output match offsets/count
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_PRECONDITION (readOnly on replace_all), LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_code_editor_find_next(const LnvUi *ui, LnvNode node,
+                                            const char *needle_utf8, size_t needle_len,
+                                            uint64_t from_byte, LnvCodeFindOptions options, bool wrap,
+                                            uint64_t *out_start_byte, uint64_t *out_end_byte, bool *out_found);
+LNV_API LnvResult lnv_code_editor_replace_all(LnvUi *ui, LnvNode node,
+                                              const char *needle_utf8, size_t needle_len,
+                                              const char *replacement_utf8, size_t replacement_len,
+                                              LnvCodeFindOptions options, uint32_t *out_replaced);
+
+/* Undo / Redo (RFC-0028 §6 LnvUndoStack). Each CodeEditor owns an internal LnvUndoStack by default;
+ * calling `set_undo_stack` borrows a host-provided stack (passing NULL restores the internal stack).
+ * While focused, Ctrl/Cmd+Z, Ctrl/Cmd+Y, Ctrl/Cmd+Shift+Z, and UNDO/REDO commands are always
+ * consumed by the editor even when the stack is empty (never leaking to a parent document stack).
+ * @thread ui-thread @ownership borrows ui and optional host stack (must outlive attachment)
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (readOnly on undo/redo),
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_code_editor_set_undo_stack(LnvUi *ui, LnvNode node, LnvUndoStack *stack);
+LNV_API LnvResult lnv_code_editor_undo(LnvUi *ui, LnvNode node, bool *out_applied);
+LNV_API LnvResult lnv_code_editor_redo(LnvUi *ui, LnvNode node, bool *out_applied);
+
+/* Move caret/scroll viewport (0-based line, UTF-8 byte column snapped to grapheme cluster boundary).
  * @thread ui-thread @ownership borrows ui
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD */
 LNV_API LnvResult lnv_code_editor_set_caret(LnvUi *ui, LnvNode node, uint32_t line, uint32_t column_byte);
 LNV_API LnvResult lnv_code_editor_scroll_to_line(LnvUi *ui, LnvNode node, uint32_t line);
-LNV_API LnvResult lnv_code_editor_line_count(const LnvUi *ui, LnvNode node, uint32_t *out_lines);
 ```
+
+- **Fuzz 目标 `fuzz_code_editor`（必须接入 CI）**：驱动随机操作序列（`set_text`、`replace_range`、`set_selection`、`set_decorations`、`set_gutter_markers`、`set_fold`、`find_next`、`replace_all`、`undo`、`redo`、随机 LF/CRLF/多字节 UTF-8），每一步之后校验：（1）piece table / rope 字节内容与朴素参考数组逐字节一致；（2）行起点索引与全文重扫逐项一致；（3）全部装饰区间满足 `start_byte + len_bytes <= byte_length`；（4）`version` 仅在真实提交修改时严格递增。
 
 ### 12.3 `TerminalView`（`include/lunivect/ext/terminal_view.h`）
 
@@ -1471,14 +1632,9 @@ LNV_API LnvResult lnv_spectrum_view_set_freq_scale(LnvUi *ui, LnvNode node, LnvS
 LNV_API LnvResult lnv_spectrum_view_reset_peaks(LnvUi *ui, LnvNode node);
 ```
 
-### 12.6 开放问题（`Rev6-OQ-1` 至 `Rev6-OQ-3`，待架构审定）
+### 12.6 开放问题定案记录（Claude，2026-12-21）
 
-- **`Rev6-OQ-1`（外部控件实例状态访问，阻塞 `T5-EXT-01` 编码）**：当前 `include/lunivect/ui.h` 仅在 `LnvWidgetCallbacks` 内向控件暴露 `self->state`，没有公开接口让 `Lunivect::Ext`（如 `lnv_terminal_view_feed(ui, node, ...)`）从 `(ui, node)` 取回控件实例状态。
-  - **方案 A（推荐）**：在 `include/lunivect/ui.h` 增量新增 `@stability experimental` 函数 `LNV_API void *lnv_node_widget_state(LnvUi *ui, LnvNode node, LnvWidgetClassId expected_class);`（校验 owner 线程、句柄存活及 `node` 属于 `expected_class` 或其子类，否则返回 `NULL`），同时惠及所有 `Ext` 与第三方自定义控件，无全局可变状态。
-  - **方案 B**：不改 `ui.h`，在 `src/ext/` 内维护互斥锁保护的全局哈希表 `(ui, node.id) -> state *`（引入全局可变状态，违背 `04-modules.md` §6）。
-- **`Rev6-OQ-2`（`CodeEditor` 行存储核与私有头隔离）**：§3.2 曾写“复用 `TextArea` 行存储与编辑内核”，但 §3 同时禁止 `src/ext/` 包含 `src/ui/` 私有头。
-  - **方案 A（推荐）**：`CodeEditor` 在 `src/ext/` 内实现独立轻量行数组/间隙编辑核（复用 `Core` UTF-8 工具与 `LnvUndoStack`），严守模块边界，不扩大 `ui_pro.h` 公共面。
-  - **方案 B**：在 `include/lunivect/ui_pro.h` 额外公开 `TextArea` 底层编辑核缓冲 API 供 `Ext` 复用。
-- **`Rev6-OQ-3`（扩展控件事件 ID 分配）**：
-  - **方案 A（推荐）**：扩展控件使用既有稳定接口 `lnv_ui_register_event` 动态注册（ID `>= 0x10000`），应用与测试经 `lnv_ui_find_event(ui, "<name>", &id)` 查询，`metadata/ext/` 仅声明名称与路由，零改动 `ui.h` / `metadata/ids.json`。
-  - **方案 B**：在 `metadata/ids.json` 与公共头静态预留 `272u+` 给扩展控件（紧耦合 `UI` 核心 ID 表）。
+- **`Timeline` 更名为 `TimelineView`（已定案）**：避免与 `include/lunivect/animation.h:620` 既有的 `LnvTimeline` / `lnv_timeline_*` 冲突，统一使用 `include/lunivect/ext/timeline_view.h`、`LnvTimelineView*`、`lnv_timeline_view_*`。
+- **`Rev6-OQ-1`（已定案：方案 A + `LnvResult` 输出参数签名）**：在 `include/lunivect/ui.h` 增量新增 `@stability experimental` 函数 `LNV_API LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node, LnvWidgetClassId expected_class, void **out_state);`；因 `src/ui/ui_registry.c:704-705` 子类会替换而非扩展父类 `state_size` / `state_align`，仅做**精确类 ID 匹配**，失败时 `*out_state` 置 `NULL` 并返回对应错误码；指针仅在本次同步调用期间有效，禁止缓存。
+- **`Rev6-OQ-2`（已定案：方案 A + piece table/rope + 性能预算）**：`src/ext/` 内独立实现 `CodeEditor` 编辑核（piece table 或 rope + 亚线性行起点索引、保留 LF/CRLF、`Text` 公开字素簇接口、状态收敛着色缓存、100 万行打开 `<= 1 s` 与中间单字增删 `<= 1 ms` 性能预算、复用 `lnv_widget_set_text_input_ex` 镜像协议、`fuzz_code_editor`），不扩大 `ui_pro.h` 公共面。
+- **`Rev6-OQ-3`（已定案：方案 A 动态事件注册）**：使用既有稳定接口 `lnv_ui_register_event`（ID `>= 0x10000`）动态注册并按 `lnv_ui_find_event` 查找；`metadata/ext/` 仅声明事件名与路由规则；`src/layout/runtime/layout_runtime.c:1312` 已通过 `lnv_ui_find_event` 绑定事件，实现 PR 须补 `.lnvl` 按名绑定集成测试。
