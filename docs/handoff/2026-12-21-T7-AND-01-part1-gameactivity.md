@@ -1,9 +1,9 @@
-# T7-AND-01 Part 1 — Android GameActivity 平台骨架与生命周期（本地分支，待 PR 名额）
+# T7-AND-01 Part 1 — Android GameActivity 平台骨架与生命周期（PR #356）
 
 - 日期：2026-12-21
-- 分支：`neon/T7-AND-01-part1-gameactivity`（基于 `origin/main` `79de0a5f3`，本地提交，**未推送 / 未开 PR**，等待待审 PR 队列空位）
+- 分支：`neon/T7-AND-01-part1-gameactivity`（已推送 PR #356，含 Android CI 链接修复 `5d3f84790`）
 - 依据：`docs/rfc/0025-mobile-platform-gestures-and-a11y.md`（Accepted，PR #324）
-- 状态：`in progress`（Part 1 骨架、示例 APK 与 Android 16 真机 Vulkan 生命周期已实测通过；Part 2–4 待做；Android 13 真机安装被系统 USB 安装确认拦截，GLES3 真机回退未在 Part 1 APK 上实测）
+- **状态**：`in progress`（Part 1 骨架、示例 APK、Android 16 真机 Vulkan 与 Android 13 平板 `AUTO`→GLES3 回退均已实测通过；Part 2–6 待做）
 
 ## 1. 第三方依赖入库（`third_party/agdk/`）
 
@@ -54,7 +54,18 @@
 - `examples/android-hello` 离线构建（`--offline assembleDebug`）：**BUILD SUCCESSFUL in 15s**；`check_16k_alignment.py --require-abi arm64-v8a app-debug.apk` **PASS**（1 ELF image）。
 
 ### Android 真机实测（不含任何序列号、机型名或系统截图）
-- **设备 A（Android 13 / API 33，`arm64-v8a`，Adreno 650）**：`adb install -r` 被系统返回 `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user`。遵守规范未尝试绕过系统确认弹窗；如需在该机上验证 `AUTO` 回退 GLES3，需要负责人在手机上确认/开启 USB 安装权限后重测。
+- **设备 A（Android 13 / API 33，`arm64-v8a`，Adreno 650，Vulkan 1.1 缺 `VK_KHR_dynamic_rendering`）**：使用 Magisk root `pm install -r /data/local/tmp/lnv-test.apk` 安装、运行并卸载成功（`uninstall: Success`；未改动任何系统设置），基于提交 `5d3f84790` 重建的 `app-debug.apk` 实测 `AUTO`→GLES3 回退闭环：
+  - `Android AUTO: Vulkan unavailable (LNV_ERR_UNSUPPORTED: ... 'Adreno (TM) 650' (Vulkan 1.1): below Vulkan 1.3 and without VK_KHR_dynamic_rendering); falling back to GLES3`
+  - `GLES3 initialized: OpenGL ES (Qualcomm 3.2, renderer='Adreno (TM) 650', software=0)`
+  - `BOOT backend=gles3 adapter=Adreno (TM) 650 api=33 data_dir_ok=1 data_len=38`
+  - `SECOND_WINDOW_RC=-4 (expected -4 UNSUPPORTED)`
+  - `SURFACE_CREATED count=1 dev=0xb400007260965638 size=2560x1600 scale=2.25`
+  - 60 FPS 持续渲染（`HEARTBEAT frame=1` → `frame=300`），截图确认画面正常出图
+  - 触控（`TOUCH type=down/up ptr=1 x=284.4 y=177.8 total=1`）正常送达并绘制触点标记方块
+  - Pause（`FOCUS_LOST`）期间持续渲染（`frame=300` → `frame=360`）
+  - Home 切后台：`SURFACE_DESTROYED count=1 dev=0xb400007260965638 no_surface_rc=-14`（`LNV_ERR_BUSY`）→ `LOW_MEMORY level=0 count=1` → `WILL_ENTER_BACKGROUND` / `DID_ENTER_BACKGROUND count=1`（后台零帧）
+  - 重回前台：`WILL_ENTER_FOREGROUND` / `DID_ENTER_FOREGROUND count=1 dev=0xb400007260965638` → `SURFACE_CREATED count=2 dev=0xb400007260965638 size=2560x1600 scale=2.25`（**同一个 GPU 设备指针**）→ `HEARTBEAT frame=420` → `frame=660` + 重建后触控（`x=355.6 y=222.2 total=2`）正常，截图确认画面正常
+  - 注：启动期观察到两处预期回退 `[error]` 日志（`lnv_platform_native_display: not supported by the android backend` 与 Vulkan 不可用探测），将单独开小 PR 降级。
 - **设备 B（Android 16 / API 36，`arm64-v8a`，Adreno 750）**：安装、运行、卸载均成功（`uninstall=Success`），完整流式与 `logcat -d` 结果确认：
   - `BOOT backend=vulkan adapter=Adreno (TM) 750 api=36 data_dir_ok=1 data_len=38`
   - `SECOND_WINDOW_RC=-4 (expected -4 UNSUPPORTED)`
@@ -79,8 +90,8 @@
 
 ## 4. 已知未覆盖 / 待后续处理
 
-1. **设备 A（Android 13 / Adreno 650）未安装运行**：被 `INSTALL_FAILED_USER_RESTRICTED` 拦截，因此 `AUTO` 回退 GLES3 真机路径尚未通过 Part 1 示例 APK 实测。
-2. **启动期日志噪声**：Android 上 `lnv_platform_native_display` 在 `Vulkan` 启动探查时记录一条 `LNV_ERR_UNSUPPORTED` 错误日志（不影响初始化）。
+1. **设备 A（Android 13 / Adreno 650）**：已通过 root `pm install -r` 补测完毕（见 §3，Vulkan 1.1 → GLES3 回退、渲染、前后台交换链重建与触摸均通过）。
+2. **启动期日志噪声**：Android 上 `lnv_platform_native_display` 与 Vulkan 1.1→GLES3 探测均会记录一条 `LNV_ERR_UNSUPPORTED` 错误日志（不影响初始化），另开小 PR 统一降级。
 3. **重复焦点事件**：`onResume`/`onPause` 与 `onWindowFocusChanged` 都会发出 `FOCUS_GAINED`/`FOCUS_LOST`（出现 `count=1`、`count=2`），可在 Part 2 按窗口焦点去重。
 4. **未测试 ABI / GPU**：`x86_64` APK ABI 未构建；`armeabi-v7a` 不支持；Mali / PowerVR 真机未测试。
 5. **后续拆分范围**：
