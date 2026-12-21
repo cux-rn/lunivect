@@ -68,7 +68,21 @@ static const LnvDCompApi_ *lnv_dcomp_api_(void)
 
 bool lnv_dcomp_is_available_(void)
 {
-    return lnv_dcomp_api_() != NULL;
+    /* Query OS version via ntdll!RtlGetVersion so caps checks never load dcomp.dll (lazy load in attach). */
+    typedef LONG(WINAPI *PfnRtlGetVersion_)(OSVERSIONINFOW *info);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    FARPROC proc;
+    PfnRtlGetVersion_ rtl_get_version = NULL;
+    OSVERSIONINFOW vi;
+    if (ntdll == NULL) return false;
+    proc = GetProcAddress(ntdll, "RtlGetVersion");
+    if (proc == NULL) return false;
+    memcpy(&rtl_get_version, &proc, sizeof(proc));
+    memset(&vi, 0, sizeof(vi));
+    vi.dwOSVersionInfoSize = (DWORD)sizeof(vi);
+    if (rtl_get_version(&vi) != 0) return false;
+    /* DirectComposition ships on Windows 8 (6.2) and newer; dcomp.dll loads lazily on first attach. */
+    return vi.dwMajorVersion > 6u || (vi.dwMajorVersion == 6u && vi.dwMinorVersion >= 2u);
 }
 
 /* Explicit GUID constant avoids clang-cl __uuidof quirks on SDK interfaces. */
