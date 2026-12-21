@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 set(LNV_EXT_SOURCES
-    ext_register.c)
+    ext_register.c
+    code_editor_buf.c)
 list(TRANSFORM LNV_EXT_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_EXT_SOURCES ${LNV_EXT_SOURCES} PARENT_SCOPE) # also compiled into liblunivect
 
