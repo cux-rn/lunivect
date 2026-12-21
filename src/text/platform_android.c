@@ -345,6 +345,7 @@ static bool and_xml_decode_entity_(const char *xml, size_t xml_len, size_t *io_p
     size_t p = *io_pos;
     size_t end;
     size_t len;
+    char ent[13];
 
     if (p >= xml_len || xml[p] != '&') return false;
     p++;
@@ -352,24 +353,26 @@ static bool and_xml_decode_entity_(const char *xml, size_t xml_len, size_t *io_p
     while (end < xml_len && xml[end] != ';' && end - p < 12u) end++;
     if (end >= xml_len || xml[end] != ';') return false;
     len = end - p;
-    if (len == 0u) return false;
+    if (len == 0u || len > 12u) return false;
+    memcpy(ent, xml + p, len);
+    ent[len] = '\0';
 
-    if (len == 3u && memcmp(xml + p, "amp", 3u) == 0) {
+    if (len == 3u && memcmp(ent, "amp", 3u) == 0) {
         *out_cp = '&';
-    } else if (len == 2u && memcmp(xml + p, "lt", 2u) == 0) {
+    } else if (len == 2u && memcmp(ent, "lt", 2u) == 0) {
         *out_cp = '<';
-    } else if (len == 2u && memcmp(xml + p, "gt", 2u) == 0) {
+    } else if (len == 2u && memcmp(ent, "gt", 2u) == 0) {
         *out_cp = '>';
-    } else if (len == 4u && memcmp(xml + p, "quot", 4u) == 0) {
+    } else if (len == 4u && memcmp(ent, "quot", 4u) == 0) {
         *out_cp = '"';
-    } else if (len == 4u && memcmp(xml + p, "apos", 4u) == 0) {
+    } else if (len == 4u && memcmp(ent, "apos", 4u) == 0) {
         *out_cp = '\'';
-    } else if (xml[p] == '#') {
+    } else if (ent[0] == '#') {
         uint32_t val = 0u;
         size_t i;
-        if (len >= 3u && (xml[p + 1u] == 'x' || xml[p + 1u] == 'X')) {
+        if (len >= 3u && (ent[1] == 'x' || ent[1] == 'X')) {
             for (i = 2u; i < len; ++i) {
-                char c = xml[p + i];
+                char c = ent[i];
                 uint32_t d;
                 if (c >= '0' && c <= '9') d = (uint32_t)(c - '0');
                 else if (c >= 'a' && c <= 'f') d = 10u + (uint32_t)(c - 'a');
@@ -380,7 +383,7 @@ static bool and_xml_decode_entity_(const char *xml, size_t xml_len, size_t *io_p
             }
         } else if (len >= 2u) {
             for (i = 1u; i < len; ++i) {
-                char c = xml[p + i];
+                char c = ent[i];
                 if (c < '0' || c > '9') return false;
                 if (val > 0x10FFFFu / 10u) return false;
                 val = val * 10u + (uint32_t)(c - '0');
