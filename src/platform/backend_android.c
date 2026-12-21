@@ -353,10 +353,15 @@ typedef struct LnvAndroidState_ {
     char ime_mirror[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
     uint32_t ime_mirror_len;
     bool ime_had_composition;
+    LnvSystemPrefs last_prefs;
+    bool has_last_prefs;
+    LnvStrBuf last_locales;
+    bool has_last_locales;
 } LnvAndroidState_;
 
 static _Thread_local GameActivity *t_lnv_android_activity_ = NULL;
 static void lnv_and_push_locked_(LnvAndroidBridge_ *br, const LnvAndMsg_ *msg);
+static void lnv_and_refresh_locale_and_prefs_(LnvPlatform *p, LnvAndroidState_ *st, int64_t ts_ns);
 static pthread_mutex_t g_lnv_and_reg_mu_ = PTHREAD_MUTEX_INITIALIZER;
 static LnvAndroidBridge_ *g_lnv_and_active_bridge_ = NULL;
 static uint64_t g_lnv_and_next_bridge_id_ = 1ull;
@@ -1377,6 +1382,7 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
                 ev.type = LNV_EVENT_DID_ENTER_FOREGROUND;
                 (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
             }
+            lnv_and_refresh_locale_and_prefs_(p, st, m.ts_ns);
             lnv_and_emit_focus_(p, st, wid, m.ts_ns, true);
             break;
         case LNV_AND_MSG_PAUSE_:
@@ -1399,6 +1405,7 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
         case LNV_AND_MSG_CONFIG_: {
             bool scale_chg = (m.x > 0.0f && isfinite(m.x) && fabsf(m.x - st->scale) > 0.001f);
             bool size_chg = (m.a > 0 && m.b > 0 && (m.a != st->pixel_w || m.b != st->pixel_h));
+            lnv_and_refresh_locale_and_prefs_(p, st, m.ts_ns);
             if (scale_chg || size_chg) {
                 lnv_and_apply_window_metrics_(st, size_chg ? m.a : st->pixel_w,
                                               size_chg ? m.b : st->pixel_h,
@@ -1513,6 +1520,7 @@ static void lnv_and_destroy(LnvPlatform *p)
         pthread_cond_broadcast(&st->bridge->ack_cond);
         pthread_mutex_unlock(&st->bridge->mu);
     }
+    lnv_strbuf_destroy(&st->last_locales);
     lnv_free(p->allocator, st, sizeof(LnvAndroidState_), LNV_ALIGNOF(LnvAndroidState_));
     p->be_state = NULL;
 }
@@ -2077,10 +2085,94 @@ static uint32_t lnv_and_window_display_id(const LnvPlatform *p, const LnvPlatfor
     return 1u;
 }
 
+static LnvResult lnv_and_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count)
+{
+    LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
+    GameActivity *act;
+    bool attached = false;
+    JNIEnv *env;
+    LnvResult r;
+    if (out_count != NULL) *out_count = 0u;
+    if (st == NULL || st->bridge == NULL || st->bridge->activity == NULL) return LNV_ERR_PRECONDITION;
+    act = st->bridge->activity;
+    if (act->vm == NULL) return LNV_ERR_UNSUPPORTED;
+    env = lnv_and_jni_attach_(act->vm, &attached);
+    if (env == NULL) return LNV_ERR_IO;
+    r = lnv_locale_android_jni_(env, out_nul_separated, out_count);
+    lnv_and_jni_clear_exc_(env);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+    return r;
+}
+
+static LnvResult lnv_and_system_prefs(LnvPlatform *p, LnvSystemPrefs *out_prefs)
+{
+    LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
+    GameActivity *act;
+    bool attached = false;
+    JNIEnv *env;
+    LnvResult r;
+    if (st == NULL || st->bridge == NULL || st->bridge->activity == NULL) return LNV_ERR_PRECONDITION;
+    act = st->bridge->activity;
+    if (act->vm == NULL || act->javaGameActivity == NULL) return LNV_OK;
+    env = lnv_and_jni_attach_(act->vm, &attached);
+    if (env == NULL) return LNV_ERR_IO;
+    r = lnv_system_prefs_android_jni_(env, act->javaGameActivity, out_prefs);
+    lnv_and_jni_clear_exc_(env);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+    return r;
+}
+
 static LnvSystemTheme lnv_and_system_theme(LnvPlatform *p)
 {
-    LNV_UNUSED(p);
+    LnvSystemPrefs prefs = lnv_system_prefs_default();
+    if (lnv_and_system_prefs(p, &prefs) == LNV_OK) return prefs.theme;
     return LNV_THEME_UNKNOWN;
+}
+
+static void lnv_and_refresh_locale_and_prefs_(LnvPlatform *p, LnvAndroidState_ *st, int64_t ts_ns)
+{
+    LnvStrBuf cur_loc;
+    uint32_t loc_count = 0u;
+    LnvSystemPrefs cur_prefs;
+    if (p == NULL || st == NULL) return;
+
+    lnv_strbuf_init(&cur_loc, p->allocator);
+    if (lnv_and_preferred_locales(p, &cur_loc, &loc_count) == LNV_OK) {
+        bool loc_changed = false;
+        if (st->has_last_locales) {
+            if (cur_loc.len != st->last_locales.len ||
+                (cur_loc.len > 0u && memcmp(cur_loc.data, st->last_locales.data, cur_loc.len) != 0)) {
+                loc_changed = true;
+            }
+        }
+        lnv_strbuf_destroy(&st->last_locales);
+        st->last_locales = cur_loc;
+        memset(&cur_loc, 0, sizeof(cur_loc));
+        if (loc_changed) {
+            LnvEvent ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_LOCALE_CHANGED;
+            ev.window_id = 0u;
+            ev.timestamp_ns = ts_ns;
+            (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+        }
+        st->has_last_locales = true;
+    } else {
+        lnv_strbuf_destroy(&cur_loc);
+    }
+
+    cur_prefs = lnv_system_prefs_default();
+    if (lnv_and_system_prefs(p, &cur_prefs) == LNV_OK) {
+        if (st->has_last_prefs && cur_prefs.theme != st->last_prefs.theme) {
+            LnvEvent ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_THEME_CHANGED;
+            ev.window_id = 0u;
+            ev.timestamp_ns = ts_ns;
+            (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+        }
+        lnv_system_prefs_emit_if_changed_(p, &st->last_prefs, &st->has_last_prefs, &cur_prefs);
+    }
 }
 
 static int64_t lnv_and_now_ns(const LnvPlatform *p)
@@ -2134,8 +2226,8 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     NULL, NULL, NULL, NULL, NULL,/* MIME clipboard */
     NULL,                        /* window_get_borders_dip */
     NULL,                        /* native_display */
-    NULL,                        /* preferred_locales: Part 3 (lnv_locale_android_jni_) */
-    NULL,                        /* system_prefs: Part 3 (lnv_system_prefs_android_jni_) */
+    lnv_and_preferred_locales,   /* preferred_locales (RFC-0026 §6.1 / RFC-0025 Part 3) */
+    lnv_and_system_prefs,        /* system_prefs (RFC-0026 §6.1 / RFC-0025 Part 3) */
     NULL, NULL, NULL, NULL, NULL,/* tray */
     NULL, NULL, NULL,            /* outgoing drag-and-drop */
     lnv_and_window_get_insets,
@@ -2174,6 +2266,8 @@ LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc
 
     p->be = &k_lnv_android_be_;
     p->be_state = st;
+    lnv_strbuf_init(&st->last_locales, p->allocator);
+    lnv_and_refresh_locale_and_prefs_(p, st, lnv_time_now_ns());
     return LNV_OK;
 }
 
