@@ -2372,7 +2372,17 @@ static LnvResult lnv_sdl_window_set_click_through(LnvPlatform *p, LnvPlatformWin
         return lnv_platform_fail_(p, LNV_ERR_IO,
                                   "lnv_platform_window_set_click_through: SetWindowLongPtrW failed");
     }
-    /* Refresh frame/hit-testing without activating or resizing; never call SetLayeredWindowAttributes. */
+    if (enabled && !sw->is_transparent && !sw->orig_ex_layered && !sw->has_layered_alpha) {
+        /* A normal WS_EX_LAYERED window stays invisible until SetLayeredWindowAttributes or
+         * UpdateLayeredWindow is called. RFC-0030 forbids SLWA only on DComp TRANSPARENT windows. */
+        if (!SetLayeredWindowAttributes(sw->hwnd, 0, 255u, LWA_ALPHA)) {
+            SetLastError(0);
+            (void)SetWindowLongPtrW(sw->hwnd, GWL_EXSTYLE, ex);
+            return lnv_platform_fail_(p, LNV_ERR_IO,
+                                      "lnv_platform_window_set_click_through: SetLayeredWindowAttributes(255) failed");
+        }
+    }
+    /* Refresh frame/hit-testing without activating or resizing. */
     (void)SetWindowPos(sw->hwnd, NULL, 0, 0, 0, 0,
                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     return LNV_OK;
