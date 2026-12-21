@@ -1104,6 +1104,7 @@ static LnvResult lnv_si_posix_paths_(const char *app_id, char out_sock[128], cha
 {
     uid_t uid = geteuid();
     char dir[96];
+    /* Threat model: XDG_RUNTIME_DIR is session-scoped; validated via lnv_si_posix_is_safe_xdg_ and opened with O_DIRECTORY|O_NOFOLLOW + fstat uid check + fchmod(0700). */
     const char *xdg = getenv("XDG_RUNTIME_DIR");
     bool ok_dir = false;
     size_t sun_cap = sizeof(((struct sockaddr_un *)0)->sun_path);
@@ -1511,6 +1512,7 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
                         close(dir_fd);
                         return lnv_context_fail(ctx, LNV_ERR_IO, "%s: flock failed", fn);
                     }
+                    /* Threat model: activation tokens are intentionally forwarded to the same-UID primary over the 0700-directory, O_NOFOLLOW-guarded AF_UNIX socket (RFC-0032 §1.5). */
                     token = getenv("XDG_ACTIVATION_TOKEN");
                     if (token == NULL || token[0] == '\0') token = getenv("DESKTOP_STARTUP_ID");
                     r = lnv_si_forward_batched_(ctx, a, (uint32_t)getpid(), argc, argv, working_dir, token,
