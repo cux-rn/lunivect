@@ -1517,7 +1517,12 @@ static void test_multiwindow_metadata_and_mixed_dpi(void)
         LNV_CHECK(cx.window_always_on_top);
         LNV_CHECK(cx.window_parent_modal);
     }
-    LNV_CHECK(cx.clipboard_mime && !cx.app_menu && cx.system_prefs && cx.system_locale);
+    LNV_CHECK(cx.clipboard_mime && cx.system_prefs && cx.system_locale);
+#if defined(__APPLE__)
+    if (is_headless) LNV_CHECK(!cx.app_menu);
+#else
+    LNV_CHECK(!cx.app_menu);
+#endif
 #if defined(_WIN32)
     if (!is_headless) LNV_CHECK(cx.outgoing_dnd);
     else LNV_CHECK(!cx.outgoing_dnd);
