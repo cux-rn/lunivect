@@ -363,6 +363,37 @@ LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const ch
 {
     LnvQueuedEvent_ q;
     uint32_t i;
+    if (ev->window_id != 0u &&
+        (ev->type == LNV_EVENT_POINTER_DOWN || ev->type == LNV_EVENT_POINTER_MOVE ||
+         ev->type == LNV_EVENT_POINTER_UP || ev->type == LNV_EVENT_POINTER_CANCEL)) {
+        LnvPlatformWindow *pw = lnv_platform_find_window_(p, ev->window_id);
+        if (pw != NULL) {
+            uint32_t btn = ev->u.pointer.button;
+            uint32_t bit = (btn >= 1u && btn <= 32u) ? LNV_BUTTON_MASK(btn) : 0u;
+            if (ev->type == LNV_EVENT_POINTER_DOWN) {
+                pw->drag_suppressed_buttons &= ~bit;
+                pw->pointer_buttons_down |= bit;
+                pw->last_pointer_id = ev->u.pointer.pointer_id;
+                pw->last_pointer_type = ev->u.pointer.pointer_type;
+                pw->last_pointer_x = ev->u.pointer.x;
+                pw->last_pointer_y = ev->u.pointer.y;
+            } else if (ev->type == LNV_EVENT_POINTER_MOVE) {
+                pw->last_pointer_id = ev->u.pointer.pointer_id;
+                pw->last_pointer_type = ev->u.pointer.pointer_type;
+                pw->last_pointer_x = ev->u.pointer.x;
+                pw->last_pointer_y = ev->u.pointer.y;
+            } else if (ev->type == LNV_EVENT_POINTER_UP) {
+                pw->pointer_buttons_down &= ~bit;
+                if (bit != 0u && (pw->drag_suppressed_buttons & bit) != 0u) {
+                    /* Drop every stale release (SDL- or OS-synthesized) until the next POINTER_DOWN. */
+                    return LNV_OK;
+                }
+            } else { /* LNV_EVENT_POINTER_CANCEL */
+                if (bit != 0u) pw->pointer_buttons_down &= ~bit;
+                else pw->pointer_buttons_down = 0u;
+            }
+        }
+    }
     memset(&q, 0, sizeof(q));
     q.event = *ev;
     if (q.event.timestamp_ns == 0) q.event.timestamp_ns = lnv_platform_now_ns_(p);

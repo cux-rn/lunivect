@@ -1,11 +1,11 @@
 /*
- * Manual Windows OLE outgoing drag-and-drop demo (RFC-0026 §4).
+ * Manual outgoing OS drag-and-drop demo (RFC-0026 §4; Win32 OLE / Cocoa / X11 XDND / Wayland).
  * SPDX-License-Identifier: MIT
  *
  * Usage:
  *   drag-out-demo [path-to-file]
- * Drag inside the top half of the window to drag UTF-8 text into Notepad / browser.
- * Drag inside the bottom half to drag the given file (or this executable itself) into Explorer.
+ * Drag inside the top half of the window to drag UTF-8 text into a text editor / browser.
+ * Drag inside the bottom half to drag the given file (or this executable itself) into a file manager.
  * Completion events are printed to stdout.
  */
 #include "lunivect/app.h"
@@ -55,7 +55,7 @@ static bool on_event_(void *user, LnvApp *app, const LnvEvent *ev)
             st->armed = false;
             lnv_platform_window_size(pw, &w, &h);
             if (st->down_y < (float)h * 0.5f) {
-                dd.text_utf8 = "Hello from Lunivect OLE Drag-and-Drop!\nLine 2.";
+                dd.text_utf8 = "Hello from Lunivect Drag-and-Drop!\nLine 2.";
                 printf("Starting TEXT drag...\n");
             } else {
                 const char *files[1];

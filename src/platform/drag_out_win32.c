@@ -1228,6 +1228,7 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
     init_buttons = lnv_w32d_query_logical_buttons_();
     allowed_eff = lnv_w32d_actions_to_effects_(payload->allowed_actions);
 
+    lnv_platform_drag_emit_cancel_(p, src);
     p->in_drag_modal = true;
     p->win32_drag_shell = shell;
     hr = DoDragDrop(&shell->data_obj, &shell->drop_src, allowed_eff, &out_eff);
