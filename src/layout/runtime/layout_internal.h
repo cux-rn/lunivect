@@ -99,6 +99,25 @@ bool lnv_layout_bval_truthy_(const LnvLayoutBVal_ *bv);
 
 /* Resolve a static `LnvlSemaVal` into an `LnvValue` (shared by theme builder and runtime).
  * Temporary arrays (`grad_stops`, `tracks`) are written into caller-provided scratch buffers. */
+LnvResult lnv_layout_sema_val_to_ui_ex_(const LnvlSemaDoc *doc,
+                                        const LnvlSemaVal *sv,
+                                        LnvValueType expected_type,
+                                        const LnvPropertyInfo *prop_info,
+                                        LnvUi *ui,
+                                        LnvNode cmd_scope,
+                                        const LnvTheme *eff_theme,
+                                        const LnvLayoutResolveHooks *hooks,
+                                        const LnvValue *param_vals,
+                                        const LnvlSemaDoc *param_raw_doc,
+                                        const uint32_t *param_raw_val_idxs,
+                                        uint32_t param_count,
+                                        LnvGradientStop *stop_scratch,
+                                        uint32_t stop_cap,
+                                        LnvGridTrack *track_scratch,
+                                        uint32_t track_cap,
+                                        LnvStrBuf *str_scratch,
+                                        LnvValue *out_val);
+
 LnvResult lnv_layout_sema_val_to_ui_(const LnvlSemaDoc *doc,
                                      const LnvlSemaVal *sv,
                                      LnvValueType expected_type,

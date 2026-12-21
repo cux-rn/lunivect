@@ -446,22 +446,24 @@ static const char *doc_str_(const LnvlSemaDoc *doc, uint32_t idx, size_t *out_le
     return doc->strings[idx] != NULL ? doc->strings[idx] : "";
 }
 
-LnvResult lnv_layout_sema_val_to_ui_(const LnvlSemaDoc *doc,
-                                     const LnvlSemaVal *sv,
-                                     LnvValueType expected_type,
-                                     const LnvPropertyInfo *prop_info,
-                                     LnvUi *ui,
-                                     LnvNode cmd_scope,
-                                     const LnvTheme *eff_theme,
-                                     const LnvLayoutResolveHooks *hooks,
-                                     const LnvValue *param_vals,
-                                     uint32_t param_count,
-                                     LnvGradientStop *stop_scratch,
-                                     uint32_t stop_cap,
-                                     LnvGridTrack *track_scratch,
-                                     uint32_t track_cap,
-                                     LnvStrBuf *str_scratch,
-                                     LnvValue *out_val)
+LnvResult lnv_layout_sema_val_to_ui_ex_(const LnvlSemaDoc *doc,
+                                        const LnvlSemaVal *sv,
+                                        LnvValueType expected_type,
+                                        const LnvPropertyInfo *prop_info,
+                                        LnvUi *ui,
+                                        LnvNode cmd_scope,
+                                        const LnvTheme *eff_theme,
+                                        const LnvLayoutResolveHooks *hooks,
+                                        const LnvValue *param_vals,
+                                        const LnvlSemaDoc *param_raw_doc,
+                                        const uint32_t *param_raw_val_idxs,
+                                        uint32_t param_count,
+                                        LnvGradientStop *stop_scratch,
+                                        uint32_t stop_cap,
+                                        LnvGridTrack *track_scratch,
+                                        uint32_t track_cap,
+                                        LnvStrBuf *str_scratch,
+                                        LnvValue *out_val)
 {
     LnvValue v;
     if (doc == NULL || sv == NULL || out_val == NULL) return LNV_ERR_INVALID_ARGUMENT;
@@ -701,7 +703,17 @@ LnvResult lnv_layout_sema_val_to_ui_(const LnvlSemaDoc *doc,
     }
     case LNVL_VALP_PARAM:
         if (param_vals != NULL && sv->u.param_slot < param_count) {
-            v = param_vals[sv->u.param_slot];
+            uint32_t ps = sv->u.param_slot;
+            if (param_vals[ps].type == LNV_VALUE_NONE && param_raw_doc != NULL &&
+                param_raw_val_idxs != NULL && param_raw_val_idxs[ps] != UINT32_MAX &&
+                param_raw_val_idxs[ps] < param_raw_doc->val_count) {
+                /* Resolve deferred enum/flags component param against the TARGET property's metadata. */
+                return lnv_layout_sema_val_to_ui_ex_(param_raw_doc, &param_raw_doc->vals[param_raw_val_idxs[ps]],
+                                                     expected_type, prop_info, ui, cmd_scope, eff_theme, hooks,
+                                                     NULL, NULL, NULL, 0u, stop_scratch, stop_cap,
+                                                     track_scratch, track_cap, str_scratch, out_val);
+            }
+            v = param_vals[ps];
         } else {
             v.type = LNV_VALUE_NONE;
         }
@@ -712,6 +724,28 @@ LnvResult lnv_layout_sema_val_to_ui_(const LnvlSemaDoc *doc,
 
     *out_val = v;
     return LNV_OK;
+}
+
+LnvResult lnv_layout_sema_val_to_ui_(const LnvlSemaDoc *doc,
+                                     const LnvlSemaVal *sv,
+                                     LnvValueType expected_type,
+                                     const LnvPropertyInfo *prop_info,
+                                     LnvUi *ui,
+                                     LnvNode cmd_scope,
+                                     const LnvTheme *eff_theme,
+                                     const LnvLayoutResolveHooks *hooks,
+                                     const LnvValue *param_vals,
+                                     uint32_t param_count,
+                                     LnvGradientStop *stop_scratch,
+                                     uint32_t stop_cap,
+                                     LnvGridTrack *track_scratch,
+                                     uint32_t track_cap,
+                                     LnvStrBuf *str_scratch,
+                                     LnvValue *out_val)
+{
+    return lnv_layout_sema_val_to_ui_ex_(doc, sv, expected_type, prop_info, ui, cmd_scope, eff_theme, hooks,
+                                         param_vals, NULL, NULL, param_count, stop_scratch, stop_cap,
+                                         track_scratch, track_cap, str_scratch, out_val);
 }
 
 /* ==== Theme / StyleSheet Builder (RFC-0015 §6.2) ============================================= */
@@ -927,42 +961,51 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
         dr->widget = (sr->widget_str != 0u && sr->widget_str < doc->string_count) ? doc->strings[sr->widget_str] : NULL;
         dr->style_class = (sr->class_str != 0u && sr->class_str < doc->string_count) ? doc->strings[sr->class_str] : NULL;
         dr->states = (LnvStates)sr->state_mask;
+        uint32_t kept = 0u;
         dr->setters = (sr->setter_count > 0u) ? (setters + setter_cursor) : NULL;
-        dr->setter_count = sr->setter_count;
 
         for (j = 0u; j < sr->setter_count; ++j) {
             const LnvlSemaStyleSetter *ss = &doc->style_setters[sr->setter_start + j];
             const LnvlSemaSym *psym = &doc->syms[ss->sym_prop];
             const char *pname = doc_str_(doc, psym->name_str, NULL);
             const LnvlSemaVal *sv = &doc->vals[ss->val_idx];
-            LnvStyleSetter *ds = &setters[setter_cursor++];
+            LnvStyleSetter *ds = &setters[setter_cursor];
             uint32_t ti;
 
+            memset(ds, 0, sizeof(*ds));
             ds->property = pname;
             if (sv->kind == LNVL_VALP_THEME_TOKEN) {
                 ds->token = doc_str_(doc, sv->u.str_idx, NULL);
                 ds->value.type = LNV_VALUE_NONE;
             } else if (sv->kind == LNVL_VALP_ENUM) {
                 uint32_t eidx = 0u;
-                if (!schema_lookup_enum_for_prop_(pname, doc_str_(doc, sv->u.str_idx, NULL), &eidx)) {
-                    r = LNV_ERR_NOT_FOUND;
-                    goto cleanup;
+                const char *ename = doc_str_(doc, sv->u.str_idx, NULL);
+                if (!schema_lookup_enum_for_prop_(pname, ename, &eidx)) {
+                    lnv_log_write(lnv_context_log_sink(ctx), LNV_LOG_WARN, "layout", NULL, 0,
+                                  "unknown enum value '%s' for style property '%s'; skipped (RFC-0015 §4.3)",
+                                  ename, pname);
+                    continue;
                 }
                 ds->value.type = LNV_VALUE_ENUM;
                 ds->value.u.bits = eidx;
             } else if (sv->kind == LNVL_VALP_FLAGS) {
                 uint32_t bits = 0u;
                 uint32_t fi;
+                bool ok_flags = true;
                 if (sv->u.list.start + sv->u.list.count > doc->u32_count) { r = LNV_ERR_INVALID_DATA; goto cleanup; }
                 for (fi = 0u; fi < sv->u.list.count; ++fi) {
                     uint32_t eidx = 0u;
-                    if (!schema_lookup_enum_for_prop_(pname, doc_str_(doc, doc->u32_pool[sv->u.list.start + fi], NULL), &eidx) ||
-                        eidx >= 32u) {
-                        r = LNV_ERR_NOT_FOUND;
-                        goto cleanup;
+                    const char *fname = doc_str_(doc, doc->u32_pool[sv->u.list.start + fi], NULL);
+                    if (!schema_lookup_enum_for_prop_(pname, fname, &eidx) || eidx >= 32u) {
+                        lnv_log_write(lnv_context_log_sink(ctx), LNV_LOG_WARN, "layout", NULL, 0,
+                                      "unknown flag value '%s' for style property '%s'; skipped (RFC-0015 §4.3)",
+                                      fname, pname);
+                        ok_flags = false;
+                        break;
                     }
                     bits |= (1u << eidx);
                 }
+                if (!ok_flags) continue;
                 ds->value.type = LNV_VALUE_FLAGS;
                 ds->value.u.bits = bits;
             } else {
@@ -973,6 +1016,13 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                                                tracks_pool != NULL ? tracks_pool + track_cursor : NULL,
                                                total_tracks - track_cursor,
                                                NULL, &ds->value);
+                if (r == LNV_ERR_NOT_FOUND || r == LNV_ERR_OVERFLOW) {
+                    lnv_log_write(lnv_context_log_sink(ctx), LNV_LOG_WARN, "layout", NULL, 0,
+                                  "invalid style value for property '%s' (%d); skipped (RFC-0015 §4.3)",
+                                  pname, (int)r);
+                    r = LNV_OK;
+                    continue;
+                }
                 if (r != LNV_OK) goto cleanup;
                 if (sv->kind == LNVL_VALP_BRUSH && sv->u.brush.brush_type != 0u) stop_cursor += sv->u.brush.stop_count;
                 if (sv->kind == LNVL_VALP_TRACKS) track_cursor += sv->u.list.count;
@@ -988,7 +1038,11 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                     if (tr->sym_prop == ss->sym_prop) break;
                 }
             }
+            setter_cursor++;
+            kept++;
         }
+        dr->setter_count = kept;
+        if (kept == 0u) dr->setters = NULL;
     }
 
     td = lnv_theme_desc_default();
