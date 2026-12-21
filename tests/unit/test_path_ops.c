@@ -374,6 +374,72 @@ static void test_path_ops_boolean_oracle(void)
         }
     }
 
+    /* Dense coincident and collinear-overlapping rectangles (PR #397 item 2). */
+    {
+        uint32_t max_v = 10000u, max_p = 8000u, vi, pi, i;
+        LnvPathVerb *rv = (LnvPathVerb *)malloc((size_t)max_v * sizeof(LnvPathVerb));
+        LnvVec2 *rp = (LnvVec2 *)malloc((size_t)max_p * sizeof(LnvVec2));
+        LNV_REQUIRE(rv != NULL && rp != NULL);
+
+        /* (a) 1,000 rects with 7 x offsets forming T-junctions -> 4 points. */
+        vi = pi = 0u;
+        for (i = 0u; i < 1000u; ++i) {
+            float x0 = (float)(i % 7u) * 10.0f;
+            rv[vi++] = LNV_PATH_MOVE_TO;  rp[pi].x = x0;         rp[pi].y = 0.0f;   pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = x0 + 40.0f; rp[pi].y = 0.0f;   pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = x0 + 40.0f; rp[pi].y = 100.0f; pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = x0;         rp[pi].y = 100.0f; pi++;
+            rv[vi++] = LNV_PATH_CLOSE;
+        }
+        {
+            LnvPathData rd = {rv, vi, rp, pi};
+            LNV_CHECK_OK(lnv_path_boolean(&ca.iface, &rd, LNV_FILL_NONZERO, &empty, LNV_FILL_NONZERO,
+                                          LNV_PATH_BOOL_UNION, 0.25f, &out));
+            LNV_CHECK_EQ_U64((uint64_t)out.point_count, 4u);
+        }
+
+        /* (b) 2 disjoint rects x 1,000 copies (10,000 verbs) -> 8 points. */
+        vi = pi = 0u;
+        for (i = 0u; i < 1000u; ++i) {
+            rv[vi++] = LNV_PATH_MOVE_TO;  rp[pi].x = 0.0f;   rp[pi].y = 0.0f;  pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 50.0f;  rp[pi].y = 0.0f;  pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 50.0f;  rp[pi].y = 50.0f; pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 0.0f;   rp[pi].y = 50.0f; pi++;
+            rv[vi++] = LNV_PATH_CLOSE;
+            rv[vi++] = LNV_PATH_MOVE_TO;  rp[pi].x = 100.0f; rp[pi].y = 0.0f;  pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 150.0f; rp[pi].y = 0.0f;  pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 150.0f; rp[pi].y = 50.0f; pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 100.0f; rp[pi].y = 50.0f; pi++;
+            rv[vi++] = LNV_PATH_CLOSE;
+        }
+        {
+            LnvPathData rd = {rv, vi, rp, pi};
+            LNV_CHECK_OK(lnv_path_boolean(&ca.iface, &rd, LNV_FILL_NONZERO, &empty, LNV_FILL_NONZERO,
+                                          LNV_PATH_BOOL_UNION, 0.25f, &out));
+            LNV_CHECK_EQ_U64((uint64_t)out.point_count, 8u);
+        }
+
+        /* (c) 1,000 nested squares sharing corner (0,0) -> 4 points. */
+        vi = pi = 0u;
+        for (i = 0u; i < 1000u; ++i) {
+            float s = 10.0f + (float)i;
+            rv[vi++] = LNV_PATH_MOVE_TO;  rp[pi].x = 0.0f; rp[pi].y = 0.0f; pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = s;    rp[pi].y = 0.0f; pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = s;    rp[pi].y = s;    pi++;
+            rv[vi++] = LNV_PATH_LINE_TO;  rp[pi].x = 0.0f; rp[pi].y = s;    pi++;
+            rv[vi++] = LNV_PATH_CLOSE;
+        }
+        {
+            LnvPathData rd = {rv, vi, rp, pi};
+            LNV_CHECK_OK(lnv_path_boolean(&ca.iface, &rd, LNV_FILL_NONZERO, &empty, LNV_FILL_NONZERO,
+                                          LNV_PATH_BOOL_UNION, 0.25f, &out));
+            LNV_CHECK_EQ_U64((uint64_t)out.point_count, 4u);
+        }
+
+        free(rv);
+        free(rp);
+    }
+
     /* Coord beyond 2^20 returns LNV_ERR_LIMIT_EXCEEDED and resets out_path to empty. */
     LNV_CHECK_EQ_INT(lnv_path_boolean(&ca.iface, &doob, LNV_FILL_NONZERO, &empty, LNV_FILL_NONZERO,
                                       LNV_PATH_BOOL_UNION, 0.25f, &out),
@@ -605,23 +671,26 @@ static void test_path_ops_stroke_to_outline(void)
         }
     }
 
-    /* 5-point polyline, width 7.45, BUTT cap, BEVEL join: previously failed to converge in 3
-     * passes, silently dropped unclosed chains, and returned empty LNV_OK (PR #397 Item 2). */
+    /* 5-point polyline (exact hex floats), width 0x1.dd0134p+2, BUTT cap, BEVEL join:
+     * returns 0 verbs on 0a6d93a15 and 12 verbs with hot-pixel snap-rounding (PR #397 Item 2 / B2). */
     {
         static const LnvPathVerb p5_v[] = {
             LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO
         };
         static const LnvVec2 p5_p[] = {
-            {-23.819f, 1.681f}, {89.296f, -90.464f}, {-5.704f, -13.634f},
-            {32.819f, -30.049f}, {-96.682f, 23.561f}
+            {-0x1.54dd16p+4f, 0x1.5d3c5ap+4f},
+            {-0x1.525e38p+3f, 0x1.cecbfcp+3f},
+            {-0x1.2f2672p+3f, 0x1.2926ep+4f},
+            { 0x1.0851dcp+4f, 0x1.4768b6p+4f},
+            {-0x1.ec5f34p+1f, 0x1.02970ep+4f}
         };
         LnvPathData p5d = {p5_v, 5u, p5_p, 5u};
         sd = lnv_path_stroke_desc_default();
-        sd.width = 7.45f;
+        sd.width = 0x1.dd0134p+2f;
         sd.cap = LNV_STROKE_CAP_BUTT;
         sd.join = LNV_STROKE_JOIN_BEVEL;
         LNV_CHECK_OK(lnv_path_stroke_to_outline(&ca.iface, &p5d, &sd, &out));
-        LNV_CHECK(out.verb_count > 0u);
+        LNV_CHECK_EQ_U64((uint64_t)out.verb_count, 12u);
         od = lnv_path_owned_data(&out);
         LNV_CHECK_OK(lnv_path_validate(&od));
     }

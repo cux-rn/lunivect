@@ -1281,6 +1281,168 @@ static LnvResult po_emit_canon_subedge_(PoEdgeVec_ *dst, PoI2_ p0, PoI2_ p1, int
     return po_evec_push_(dst, sub);
 }
 
+static uint64_t po_u64_gcd_(uint64_t a, uint64_t b)
+{
+    while (b != 0u) {
+        uint64_t t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+typedef struct PoLineKey_ {
+    int64_t ux;
+    int64_t uy;
+    PoI128_ c; /* ux * a.y - uy * a.x */
+    uint32_t edge_idx;
+} PoLineKey_;
+
+typedef struct PoLineEv_ {
+    PoI2_ p;
+    int64_t da;
+    int64_t db;
+} PoLineEv_;
+
+static int po_line_key_cmp_(const void *pa, const void *pb)
+{
+    const PoLineKey_ *a = (const PoLineKey_ *)pa;
+    const PoLineKey_ *b = (const PoLineKey_ *)pb;
+    int cc;
+    if (a->ux < b->ux) return -1;
+    if (a->ux > b->ux) return 1;
+    if (a->uy < b->uy) return -1;
+    if (a->uy > b->uy) return 1;
+    cc = po_i128_cmp_(a->c, b->c);
+    if (cc != 0) return cc;
+    if (a->edge_idx < b->edge_idx) return -1;
+    if (a->edge_idx > b->edge_idx) return 1;
+    return 0;
+}
+
+static int po_line_ev_cmp_(const void *pa, const void *pb)
+{
+    return po_pt_cmp_yx_(((const PoLineEv_ *)pa)->p, ((const PoLineEv_ *)pb)->p);
+}
+
+/* Group canonical edges by exact supporting line (ux, uy, c) and sweep each group into
+ * disjoint non-overlapping segments, dropping cancelled zero-delta intervals (PR #397 item 2c). */
+static LnvResult po_merge_collinear_edges_(const LnvAllocator *alloc, PoEdgeVec_ *edges)
+{
+    PoLineKey_ *keys = NULL;
+    PoLineEv_ *evs = NULL;
+    uint32_t ev_cap = 0u;
+    size_t keys_bytes = 0u;
+    PoEdgeVec_ out = {alloc, NULL, 0u, 0u};
+    uint32_t i, g0;
+    LnvResult r = LNV_OK;
+
+    if (edges->count <= 1u) return LNV_OK;
+    if (lnv_mul_overflow_size((size_t)edges->count, sizeof(PoLineKey_), &keys_bytes)) {
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    keys = (PoLineKey_ *)lnv_alloc(alloc, keys_bytes, LNV_ALIGNOF(PoLineKey_));
+    if (keys == NULL) return LNV_ERR_OUT_OF_MEMORY;
+
+    for (i = 0u; i < edges->count; ++i) {
+        const PoEdge_ *e = &edges->data[i];
+        int64_t dx = e->b.x - e->a.x;
+        int64_t dy = e->b.y - e->a.y;
+        uint64_t adx = (dx < 0) ? (0u - (uint64_t)dx) : (uint64_t)dx;
+        uint64_t ady = (dy < 0) ? (0u - (uint64_t)dy) : (uint64_t)dy;
+        int64_t g = (int64_t)po_u64_gcd_(adx, ady);
+        int64_t ux = dx / g;
+        int64_t uy = dy / g;
+        keys[i].ux = ux;
+        keys[i].uy = uy;
+        keys[i].c = po_cross128_(ux, uy, e->a.x, e->a.y);
+        keys[i].edge_idx = i;
+    }
+    qsort(keys, edges->count, sizeof(PoLineKey_), po_line_key_cmp_);
+
+    for (g0 = 0u; g0 < edges->count; ) {
+        uint32_t g1 = g0 + 1u;
+        uint32_t m;
+        while (g1 < edges->count &&
+               keys[g1].ux == keys[g0].ux &&
+               keys[g1].uy == keys[g0].uy &&
+               po_i128_cmp_(keys[g1].c, keys[g0].c) == 0) {
+            g1++;
+        }
+        m = g1 - g0;
+        if (m == 1u) {
+            const PoEdge_ *e = &edges->data[keys[g0].edge_idx];
+            if (e->da != 0 || e->db != 0) {
+                r = po_evec_push_(&out, *e);
+                if (r != LNV_OK) goto fail;
+            }
+        } else {
+            uint32_t need = 0u, en = 0u, k;
+            int64_t cur_da = 0, cur_db = 0;
+            if (m > UINT32_MAX / 2u) { r = LNV_ERR_LIMIT_EXCEEDED; goto fail; }
+            need = m * 2u;
+            if (need > ev_cap) {
+                size_t old_b = 0u, new_b = 0u;
+                PoLineEv_ *ne;
+                if (lnv_mul_overflow_size((size_t)ev_cap, sizeof(PoLineEv_), &old_b) ||
+                    lnv_mul_overflow_size((size_t)need, sizeof(PoLineEv_), &new_b)) {
+                    r = LNV_ERR_LIMIT_EXCEEDED;
+                    goto fail;
+                }
+                ne = (PoLineEv_ *)lnv_realloc(alloc, evs, old_b, new_b, LNV_ALIGNOF(PoLineEv_));
+                if (ne == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+                evs = ne;
+                ev_cap = need;
+            }
+            for (k = g0; k < g1; ++k) {
+                const PoEdge_ *e = &edges->data[keys[k].edge_idx];
+                evs[en].p = e->a; evs[en].da = (int64_t)e->da;  evs[en].db = (int64_t)e->db;  en++;
+                evs[en].p = e->b; evs[en].da = -(int64_t)e->da; evs[en].db = -(int64_t)e->db; en++;
+            }
+            qsort(evs, en, sizeof(PoLineEv_), po_line_ev_cmp_);
+            for (k = 0u; k < en; ) {
+                PoI2_ p_cur = evs[k].p;
+                while (k < en && po_pt_eq_(evs[k].p, p_cur)) {
+                    cur_da += evs[k].da;
+                    cur_db += evs[k].db;
+                    k++;
+                }
+                if (k < en && (cur_da != 0 || cur_db != 0)) {
+                    PoEdge_ se;
+                    if (cur_da > (int64_t)INT32_MAX || cur_da < (int64_t)INT32_MIN ||
+                        cur_db > (int64_t)INT32_MAX || cur_db < (int64_t)INT32_MIN) {
+                        r = LNV_ERR_LIMIT_EXCEEDED;
+                        goto fail;
+                    }
+                    se.a = p_cur;
+                    se.b = evs[k].p;
+                    se.da = (int32_t)cur_da;
+                    se.db = (int32_t)cur_db;
+                    r = po_evec_push_(&out, se);
+                    if (r != LNV_OK) goto fail;
+                }
+            }
+        }
+        g0 = g1;
+    }
+
+    if (evs != NULL && ev_cap > 0u) {
+        lnv_free(alloc, evs, (size_t)ev_cap * sizeof(PoLineEv_), LNV_ALIGNOF(PoLineEv_));
+    }
+    lnv_free(alloc, keys, keys_bytes, LNV_ALIGNOF(PoLineKey_));
+    po_evec_free_(edges);
+    *edges = out;
+    return LNV_OK;
+
+fail:
+    if (evs != NULL && ev_cap > 0u) {
+        lnv_free(alloc, evs, (size_t)ev_cap * sizeof(PoLineEv_), LNV_ALIGNOF(PoLineEv_));
+    }
+    lnv_free(alloc, keys, keys_bytes, LNV_ALIGNOF(PoLineKey_));
+    po_evec_free_(&out);
+    return r;
+}
+
 static LnvResult po_collect_initial_hot_(const LnvAllocator *alloc, const PoEdgeVec_ *orig, PoPtVec_ *hot)
 {
     PoBvh_ bvh = {alloc, NULL, 0u, NULL, 0u, 0u};
@@ -1345,6 +1507,12 @@ static LnvResult po_collect_initial_hot_(const LnvAllocator *alloc, const PoEdge
                 }
                 if (po_i128_sgn_(t_num) >= 0 && po_i128_cmp_(t_num, den) <= 0 &&
                     po_i128_sgn_(u_num) >= 0 && po_i128_cmp_(u_num, den) <= 0) {
+                    /* Endpoint intersections are already hot pixels; skip to avoid queue blowup
+                     * on dense T-junctions and coincident vertices (PR #397 item 2a). */
+                    if (po_i128_sgn_(t_num) == 0 || po_i128_cmp_(t_num, den) == 0 ||
+                        po_i128_sgn_(u_num) == 0 || po_i128_cmp_(u_num, den) == 0) {
+                        continue;
+                    }
                     PoI2_ h;
                     int64_t ox0 = po_i64_max_(ix0, bvh.boxes[k].minx);
                     int64_t ox1 = po_i64_min_(ix1, bvh.boxes[k].maxx);
@@ -1614,6 +1782,16 @@ static LnvResult po_split_and_merge_edges_(const LnvAllocator *alloc, PoEdgeVec_
     edges->data = NULL;
     edges->count = 0u;
     edges->cap = 0u;
+    if (orig.count == 0u) {
+        po_evec_free_(&orig);
+        return LNV_OK;
+    }
+
+    /* Collapse identical duplicates and collinear overlapping segments before hot-pixel
+     * collection and routing (PR #397 item 2b/2c). */
+    po_edge_merge_and_prune_(&orig);
+    r = po_merge_collinear_edges_(alloc, &orig);
+    if (r != LNV_OK) goto fail;
     if (orig.count == 0u) {
         po_evec_free_(&orig);
         return LNV_OK;
