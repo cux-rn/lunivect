@@ -2462,6 +2462,102 @@ static void test_ki299_cycle_cap_warn(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_ki299_prop_cb_sync_guard(void)
+{
+    /* Verify PROP/TR callbacks cannot trigger synchronous UAF:
+     * 1) Attempt a single widget property with both a one-way bind to src and a two-way bind to flag.
+     * 2) Valid when(flag) { CheckBox { checked = bind "src" } } flushes cleanly via dirty_bindings and
+     *    tears down cleanly when flag becomes false (under ASan/LSan). */
+    static const char k_dual_src[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    id = \"root\";\n"
+        "    { Column;\n"
+        "        id = \"gated\";\n"
+        "        when = bind \"flag\";\n"
+        "        { CheckBox;\n"
+        "            id = \"cb\";\n"
+        "            checked = bind \"src\";\n"
+        "            checked = bind { \"flag\", mode = \"twoway\" };\n"
+        "        };\n"
+        "    };\n"
+        "}\n";
+    static const char k_valid_src[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    id = \"root\";\n"
+        "    { Column;\n"
+        "        id = \"gated\";\n"
+        "        when = bind \"flag\";\n"
+        "        { CheckBox;\n"
+        "            id = \"cb\";\n"
+        "            checked = bind \"src\";\n"
+        "        };\n"
+        "    };\n"
+        "}\n";
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvValue v;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    ki299_register_widgets_(ui);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    v = mk_bool_(true);
+    LNV_CHECK_OK(lnv_store_set(st, "flag", &v));
+    v = mk_bool_(false);
+    LNV_CHECK_OK(lnv_store_set(st, "src", &v));
+
+    /* If dual binding parses, instantiating and mutating src must remain memory-safe. */
+    doc = ki299_load_doc_(ctx, k_dual_src, NULL, "prop_cb_dual");
+    if (doc != NULL) {
+        idesc.model = lnv_store_model(st);
+        if (lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK) {
+            v = mk_bool_(true);
+            LNV_CHECK_OK(lnv_store_set(st, "src", &v));
+            step_ui_(ui, 400.0f, 300.0f, 16000000);
+            lnv_layout_instance_destroy(inst);
+            inst = NULL;
+        }
+        lnv_layout_doc_release(doc);
+        doc = NULL;
+    }
+
+    v = mk_bool_(true);
+    LNV_CHECK_OK(lnv_store_set(st, "flag", &v));
+    v = mk_bool_(false);
+    LNV_CHECK_OK(lnv_store_set(st, "src", &v));
+
+    doc = ki299_load_doc_(ctx, k_valid_src, NULL, "prop_cb_valid");
+    LNV_CHECK(doc != NULL);
+    if (doc != NULL) {
+        LnvNode cb;
+        idesc = lnv_layout_instantiate_desc_default();
+        idesc.model = lnv_store_model(st);
+        LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+        cb = lnv_ui_find(ui, (LnvNode){0}, "root/gated/cb");
+        LNV_CHECK(!lnv_node_is_null(cb));
+        v = mk_bool_(true);
+        LNV_CHECK_OK(lnv_store_set(st, "src", &v));
+        step_ui_(ui, 400.0f, 300.0f, 32000000);
+        LNV_CHECK(lnv_node_get_bool(ui, cb, LNV_PROP_CHECKED));
+        v = mk_bool_(false);
+        LNV_CHECK_OK(lnv_store_set(st, "flag", &v));
+        LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, (LnvNode){0}, "root/gated")));
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(doc);
+    }
+
+    lnv_store_destroy(st);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -2481,5 +2577,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.ki299_repeat_count_reentry", test_ki299_repeat_count_reentry },
     { "layout.runtime.ki299_nested_when_uaf_guard", test_ki299_nested_when_uaf_guard },
     { "layout.runtime.ki299_cycle_cap_warn", test_ki299_cycle_cap_warn },
+    { "layout.runtime.ki299_prop_cb_sync_guard", test_ki299_prop_cb_sync_guard },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

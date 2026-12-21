@@ -134,7 +134,7 @@ struct LnvLayoutInstance {
     LnvLayoutInstNode_   *root;
     uint32_t              live_node_count;
     uint32_t              busy_depth;       /* > 0 while inside callbacks / tree mutation; defers destroy */
-    bool                  struct_sync_active; /* > 0 during structural sync / build / patch / set_model (KI-299) */
+    bool                  struct_sync_active; /* true during structural sync / build / patch / set_model (KI-299) */
     LnvLayoutInstNode_   *sync_head;
     LnvLayoutInstNode_   *sync_tail;
     bool                  destroying;
@@ -671,10 +671,14 @@ static void dep_model_changed_cb_(void *user, const char *changed_path)
     }
     inst = slot->inst;
     if (slot->kind == LNV_LAYOUT_BIND_KIND_PROP || slot->kind == LNV_LAYOUT_BIND_KIND_TR) {
-        /* PROP/TR callbacks do not mutate structure; any model writes they trigger queue WHEN/REPEAT. */
+        bool own_sync = !inst->struct_sync_active;
+        if (slot->ui_cb == NULL) return;
+        if (own_sync) inst->struct_sync_active = true;
         inst->busy_depth++;
-        if (slot->ui_cb != NULL) {
-            slot->ui_cb(slot->ui_cb_user, slot->proxy_path);
+        slot->ui_cb(slot->ui_cb_user, slot->proxy_path);
+        if (own_sync) {
+            sync_queue_drain_(inst);
+            inst->struct_sync_active = false;
         }
         inst_leave_busy_(inst);
         return;
