@@ -290,6 +290,7 @@ typedef struct Gles3SavedGlState_ {
 
     LnvGLint pack_align, pack_row_len, pack_skip_rows, pack_skip_pixels;
     LnvGLint unpack_align, unpack_row_len, unpack_skip_rows, unpack_skip_pixels;
+    LnvGLint unpack_skip_images, unpack_image_height;
 } Gles3SavedGlState_;
 
 typedef struct Gles3Device_ {
@@ -823,6 +824,8 @@ static bool gles3_embed_enter_(Gles3Device_ *d, Gles3SavedGlState_ *s, bool is_e
     d->gl.GetIntegerv(LNV_GL_UNPACK_ROW_LENGTH, &s->unpack_row_len);
     d->gl.GetIntegerv(LNV_GL_UNPACK_SKIP_ROWS, &s->unpack_skip_rows);
     d->gl.GetIntegerv(LNV_GL_UNPACK_SKIP_PIXELS, &s->unpack_skip_pixels);
+    d->gl.GetIntegerv(LNV_GL_UNPACK_SKIP_IMAGES, &s->unpack_skip_images);
+    d->gl.GetIntegerv(LNV_GL_UNPACK_IMAGE_HEIGHT, &s->unpack_image_height);
 
     if (is_execute) {
         d->gl.GetIntegerv(LNV_GL_VIEWPORT, s->viewport);
@@ -961,6 +964,8 @@ static void gles3_embed_leave_(Gles3Device_ *d, Gles3SavedGlState_ *s, bool owns
         d->gl.PixelStorei(LNV_GL_UNPACK_ROW_LENGTH, s->unpack_row_len);
         d->gl.PixelStorei(LNV_GL_UNPACK_SKIP_ROWS, s->unpack_skip_rows);
         d->gl.PixelStorei(LNV_GL_UNPACK_SKIP_PIXELS, s->unpack_skip_pixels);
+        d->gl.PixelStorei(LNV_GL_UNPACK_SKIP_IMAGES, s->unpack_skip_images);
+        d->gl.PixelStorei(LNV_GL_UNPACK_IMAGE_HEIGHT, s->unpack_image_height);
 
         if (s->is_execute) {
             d->gl.Viewport(s->viewport[0], s->viewport[1], s->viewport[2], s->viewport[3]);
@@ -1207,6 +1212,7 @@ static LnvResult gles3_ensure_current_(Gles3Device_ *d)
     if (d->plat_ctx == NULL) return LNV_ERR_DEVICE_LOST;
     if (d->plat_ctx->is_current != NULL && d->plat_ctx->is_current(d->plat_ctx)) return LNV_OK;
     if (d->plat_ctx->make_current == NULL || !d->plat_ctx->make_current(d->plat_ctx)) {
+        d->is_lost = true;
         return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "GLES3: failed to make GL context current");
     }
     gles3_sc_invalidate_all_(d);
@@ -1593,14 +1599,37 @@ static void gles3_upload_subimage_(Gles3Device_ *d, const Gles3Texture_ *t, uint
                                    uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                                    uint32_t row_pitch, const void *pixels_or_offset)
 {
-    uint32_t row_pixels = (row_pitch != 0u && t->fmt.bpp != 0u) ? (row_pitch / t->fmt.bpp) : 0u;
+    bool unaligned_pitch = (row_pitch != 0u && t->fmt.bpp != 0u && (row_pitch % t->fmt.bpp) != 0u);
+    uint32_t row_pixels = (!unaligned_pitch && row_pitch != 0u && t->fmt.bpp != 0u)
+                              ? (row_pitch / t->fmt.bpp)
+                              : 0u;
     d->gl.PixelStorei(LNV_GL_UNPACK_ALIGNMENT, 1);
     d->gl.PixelStorei(LNV_GL_UNPACK_ROW_LENGTH, (LnvGLint)row_pixels);
     d->gl.PixelStorei(LNV_GL_UNPACK_SKIP_ROWS, 0);
     d->gl.PixelStorei(LNV_GL_UNPACK_SKIP_PIXELS, 0);
+    d->gl.PixelStorei(LNV_GL_UNPACK_SKIP_IMAGES, 0);
+    d->gl.PixelStorei(LNV_GL_UNPACK_IMAGE_HEIGHT, 0);
 
     gles3_sc_bind_texture_(d, 0u, t->target, t->id);
-    if (t->target == LNV_GL_TEXTURE_2D) {
+    if (unaligned_pitch && pixels_or_offset != NULL) {
+        /* Client initial data allows arbitrary byte row_pitch >= width * bpp (40#1). */
+        const unsigned char *base = (const unsigned char *)pixels_or_offset;
+        uint32_t row;
+        for (row = 0u; row < h; ++row) {
+            const void *row_ptr = base + (size_t)row * (size_t)row_pitch;
+            if (t->target == LNV_GL_TEXTURE_2D) {
+                d->gl.TexSubImage2D(LNV_GL_TEXTURE_2D, (LnvGLint)mip, (LnvGLint)x, (LnvGLint)(y + row),
+                                    (LnvGLsizei)w, 1, t->fmt.pixel_fmt, t->fmt.pixel_type, row_ptr);
+            } else if (t->target == LNV_GL_TEXTURE_CUBE_MAP) {
+                LnvGLenum face = LNV_GL_TEXTURE_CUBE_MAP_POSITIVE_X + (LnvGLenum)layer;
+                d->gl.TexSubImage2D(face, (LnvGLint)mip, (LnvGLint)x, (LnvGLint)(y + row),
+                                    (LnvGLsizei)w, 1, t->fmt.pixel_fmt, t->fmt.pixel_type, row_ptr);
+            } else {
+                d->gl.TexSubImage3D(t->target, (LnvGLint)mip, (LnvGLint)x, (LnvGLint)(y + row), (LnvGLint)layer,
+                                    (LnvGLsizei)w, 1, 1, t->fmt.pixel_fmt, t->fmt.pixel_type, row_ptr);
+            }
+        }
+    } else if (t->target == LNV_GL_TEXTURE_2D) {
         d->gl.TexSubImage2D(LNV_GL_TEXTURE_2D, (LnvGLint)mip, (LnvGLint)x, (LnvGLint)y,
                             (LnvGLsizei)w, (LnvGLsizei)h, t->fmt.pixel_fmt, t->fmt.pixel_type, pixels_or_offset);
     } else if (t->target == LNV_GL_TEXTURE_CUBE_MAP) {
@@ -3143,6 +3172,8 @@ static LnvResult gles3_copy_texture_to_buffer_(Gles3Device_ *d, const LnvGpuCmd 
             d->gl.BindBuffer(LNV_GL_PIXEL_PACK_BUFFER, 0u);
             d->gl.PixelStorei(LNV_GL_PACK_ALIGNMENT, 1);
             d->gl.PixelStorei(LNV_GL_PACK_ROW_LENGTH, 0);
+            d->gl.PixelStorei(LNV_GL_PACK_SKIP_ROWS, 0);
+            d->gl.PixelStorei(LNV_GL_PACK_SKIP_PIXELS, 0);
             d->gl.ReadPixels((LnvGLint)r->x, (LnvGLint)r->y, (LnvGLsizei)r->width, (LnvGLsizei)r->height,
                              read_fmt, read_type, tmp_rgba);
             d->gl.BindBuffer(LNV_GL_COPY_WRITE_BUFFER, b->id);
@@ -3215,6 +3246,10 @@ static LnvResult gles3_copy_texture_to_texture_(Gles3Device_ *d, const LnvGpuCop
         LnvGLenum c0 = LNV_GL_COLOR_ATTACHMENT0;
         d->gl.ReadBuffer(c0);
         d->gl.DrawBuffers(1, &c0);
+    } else {
+        LnvGLenum none = LNV_GL_NONE;
+        d->gl.ReadBuffer(none);
+        d->gl.DrawBuffers(1, &none);
     }
     rs = d->gl.CheckFramebufferStatus(LNV_GL_READ_FRAMEBUFFER);
     ds = d->gl.CheckFramebufferStatus(LNV_GL_DRAW_FRAMEBUFFER);
@@ -3228,6 +3263,7 @@ static LnvResult gles3_copy_texture_to_texture_(Gles3Device_ *d, const LnvGpuCop
     }
 
     gles3_sc_set_scissor_test_(d, false);
+    if (!d->probe.is_es) d->gl.Disable(LNV_GL_FRAMEBUFFER_SRGB);
     d->gl.BlitFramebuffer((LnvGLint)ct->src_region.x, (LnvGLint)ct->src_region.y,
                           (LnvGLint)(ct->src_region.x + ct->src_region.width),
                           (LnvGLint)(ct->src_region.y + ct->src_region.height),
@@ -3865,11 +3901,15 @@ static LnvResult gles3_init_context_(Gles3Device_ *d)
             if (lnv_gles3_ctx_create_glx_(d->ctx, d->create_flags, &glx_ctx) == LNV_OK &&
                 glx_ctx->has_window_surface &&
                 lnv_gles3_load_and_probe_(d->ctx, glx_ctx->get_proc, glx_ctx->get_proc_user,
-                                          &glx_gl, &glx_probe) == LNV_OK) {
+                                          &glx_gl, &glx_probe) == LNV_OK &&
+                !((d->create_flags & LNV_GPU_DEVICE_SOFTWARE) != 0u && !glx_probe.software) &&
+                !((d->create_flags & LNV_GPU_DEVICE_REQUIRE_HARDWARE) != 0u && glx_probe.software)) {
                 d->plat_ctx = glx_ctx;
             } else {
                 if (glx_ctx != NULL) glx_ctx->destroy(glx_ctx);
-                r = lnv_gles3_ctx_create_egl_(d->ctx, d->create_flags, NULL, &d->plat_ctx);
+                r = lnv_gles3_ctx_create_egl_(d->ctx, d->create_flags,
+                                              compat_surf.kind != LNV_NATIVE_SURFACE_NONE ? &compat_surf : NULL,
+                                              &d->plat_ctx);
             }
         }
     } else if (r != LNV_OK) {
@@ -3960,6 +4000,7 @@ static LnvResult gles3_device_recreate_(void *self, const void *import, uint64_t
         return LNV_OK;
     }
     (void)import;
+    d->is_lost = false;
     r = gles3_init_context_(d);
     if (r != LNV_OK) return r;
     d->completed_frame = completed;
@@ -4380,4 +4421,19 @@ bool lnv_gles3_has_window_surface_for_test_(const LnvGpuDevice *dev)
 {
     const Gles3Device_ *d = (const Gles3Device_ *)lnv_gpu_backend_self_(dev, LNV_GPU_BACKEND_GLES3);
     return (d != NULL && d->plat_ctx != NULL && d->plat_ctx->has_window_surface);
+}
+
+static bool gles3_plat_false_for_test_(LnvGlPlatformCtx_ *self)
+{
+    (void)self;
+    return false;
+}
+
+void lnv_gles3_set_plat_make_current_fail_for_test_(LnvGpuDevice *dev)
+{
+    Gles3Device_ *d = (Gles3Device_ *)lnv_gpu_backend_self_(dev, LNV_GPU_BACKEND_GLES3);
+    if (d != NULL && d->plat_ctx != NULL) {
+        d->plat_ctx->is_current = gles3_plat_false_for_test_;
+        d->plat_ctx->make_current = gles3_plat_false_for_test_;
+    }
 }

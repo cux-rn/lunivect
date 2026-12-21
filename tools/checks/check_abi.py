@@ -352,16 +352,44 @@ def check_struct_experimental_members(root, experimental_types):
                 continue
             prev_exp = False
             in_body = False
+            in_block_cmt = False
+            block_cmt_exp = False
             for raw_ln in code.splitlines():
                 if not in_body:
                     if "{" in raw_ln:
                         in_body = True
                     continue
-                if "@stability experimental" in raw_ln:
-                    prev_exp = True
-                clean = comment_re.sub("", raw_ln).strip()
-                if not clean:
-                    continue
+                if in_block_cmt:
+                    if "@stability experimental" in raw_ln:
+                        block_cmt_exp = True
+                    end_idx = raw_ln.find("*/")
+                    if end_idx >= 0:
+                        in_block_cmt = False
+                        rest = comment_re.sub("", raw_ln[end_idx + 2:]).strip()
+                        if block_cmt_exp:
+                            prev_exp = True
+                        block_cmt_exp = False
+                        if not rest:
+                            continue
+                        clean = rest
+                    else:
+                        continue
+                else:
+                    if "@stability experimental" in raw_ln:
+                        prev_exp = True
+                    stripped_no_single = comment_re.sub("", raw_ln)
+                    open_idx = stripped_no_single.find("/*")
+                    if open_idx >= 0:
+                        in_block_cmt = True
+                        block_cmt_exp = ("@stability experimental" in stripped_no_single[open_idx:])
+                        before = stripped_no_single[:open_idx].strip()
+                        if not before:
+                            continue
+                        clean = before
+                    else:
+                        clean = stripped_no_single.strip()
+                        if not clean:
+                            continue
                 m = exp_pat.search(clean)
                 if m:
                     if "@stability experimental" not in raw_ln and not prev_exp:

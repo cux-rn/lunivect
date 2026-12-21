@@ -4,6 +4,7 @@
     <application
         android:label="Lunivect Hello"
         android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.AppCompat.NoActionBar">
         <activity
             android:name=".HelloActivity"

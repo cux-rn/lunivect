@@ -184,6 +184,9 @@ typedef struct LnvUiHostServices {
                                         LnvViewportId viewport, uint64_t *out_host_win_id);
     void (*destroy_floating_window)(void *user, uint64_t host_win_id);
     LnvResult (*set_text_input_viewport)(void *user, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
+    /* Optional extended text-input callback (RFC-0025 §5.2; checked via LNV_DESC_HAS).
+     * @stability experimental */
+    LnvResult (*set_text_input_ex)(void *user, LnvViewportId viewport, const LnvTextInputConfig *cfg);
 } LnvUiHostServices;
 ```
 
@@ -943,6 +946,14 @@ typedef struct LnvModelVtbl {
     LnvResult (*subscribe)(LnvModel *model, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token);
     void (*unsubscribe)(LnvModel *model, uint64_t token);
 } LnvModelVtbl;
+```
+
+#### `LnvModel`
+
+```c
+struct LnvModel {
+    const LnvModelVtbl *vtbl;         /* embed as the first member of your model */
+};
 ```
 
 #### `LnvStoreDesc`
@@ -2360,6 +2371,19 @@ coordinates (RFC-0011 §6.2, §7.6). UI converts `caret` to viewport DIP and for
 @thread owner-thread
 @stability stable
 
+#### `lnv_widget_set_text_input_ex`
+
+```c
+LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTextInputConfig *cfg);
+```
+
+Widget-side extended text-input activation (local DIP `cfg->caret_dip`, converted to viewport DIP
+by UI and forwarded to `LnvUiHostServices::set_text_input_ex` or legacy `set_text_input`;
+RFC-0025 §5.1).
+@thread owner-thread
+@ownership Borrows `self` and `cfg` for the duration of the call.
+@stability experimental
+
 #### `lnv_widget_request_timer`
 
 ```c
@@ -3065,6 +3089,14 @@ typedef struct LnvListModelVtbl {
 } LnvListModelVtbl;
 ```
 
+#### `LnvListModel`
+
+```c
+struct LnvListModel {
+    const LnvListModelVtbl *vtbl;     /* embed as the first member of your list model */
+};
+```
+
 #### `LnvListSelectionEventArgs`
 
 ```c
@@ -3445,6 +3477,76 @@ and ZERO text re-shaping.
         LNV_ERR_LIMIT_EXCEEDED (> 8 simultaneous cues or > 4 KiB per cue), or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
 
+### Safe-Area, System-Gesture & Soft-Keyboard Insets (RFC-0025 §4.3)
+
+#### `LnvSafeAreaMode`
+
+```c
+typedef uint32_t LnvSafeAreaMode;
+```
+
+```c
+#define LNV_SAFE_AREA_AUTO   0u /* default: root background edge-to-edge, root children inset to safe area */
+#define LNV_SAFE_AREA_MANUAL 1u /* manual: root children fill viewport; app queries insets */
+```
+
+#### `LnvUiSafeInsets`
+
+```c
+typedef struct LnvUiSafeInsets {
+    uint32_t     size;        /* = sizeof(LnvUiSafeInsets) */
+    LnvThickness safe;        /* DIP >= 0 */
+    LnvThickness ime;         /* DIP >= 0 */
+    LnvThickness gesture;     /* left/right/bottom system gesture margins (top = 0), DIP >= 0 */
+    bool         ime_visible;
+    uint8_t      _pad[3];
+} LnvUiSafeInsets;
+```
+
+#### `lnv_ui_safe_insets_default`
+
+```c
+LNV_INLINE LnvUiSafeInsets lnv_ui_safe_insets_default(void)
+;
+```
+
+#### `lnv_ui_set_safe_insets`
+
+```c
+LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets);
+```
+
+Push the latest safe-area, soft-keyboard, and system-gesture insets into `ui` (DIP; RFC-0025 §4.3).
+Called by `LnvApp` on `LNV_EVENT_INSETS_CHANGED` or by embedded hosts.
+@thread owner-thread
+@ownership Borrows `ui` and `insets`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_ui_get_safe_insets`
+
+```c
+LNV_API LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_insets);
+```
+
+Query the current insets previously applied via `lnv_ui_set_safe_insets` (RFC-0025 §4.3).
+@thread owner-thread
+@ownership Borrows `ui`; writes `*out_insets` within `out_insets->size`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_ui_set_safe_area_mode`
+
+```c
+LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);
+```
+
+Select automatic (default) or manual safe-area layout mode on `ui` (RFC-0025 §4.3).
+@thread owner-thread
+@ownership Borrows `ui`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
 ## `lunivect/ui_pro.h`
 
 Lunivect UI Pro - Phase 5 built-in professional widgets (T5-UI-05..07, RFC-0023).
@@ -3501,9 +3603,11 @@ LNV_API LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t b
                                          char *out_buf, size_t buf_cap, size_t *out_written);
 ```
 
-Copy UTF-8 bytes starting at `byte_offset` into `out_buf` (NUL-terminated).
-When `out_buf == NULL` or `buf_cap < remaining + 1`, writes the remaining byte count
-(excluding NUL) to `*out_written` and returns `LNV_ERR_LIMIT_EXCEEDED`.
+Copy UTF-8 bytes starting at `byte_offset` into `out_buf` (always NUL-terminated when `buf_cap > 0`).
+Copies up to `min(remaining, buf_cap - 1)` bytes rounded down to a UTF-8 codepoint boundary, writes
+the actual copied byte count (excluding NUL) to `*out_written`, and returns `LNV_ERR_LIMIT_EXCEEDED`
+when truncated (including `buf_cap == 0`, which writes `0`). Use `lnv_text_area_byte_length()` to
+query total length and advance `byte_offset` to read large documents in chunks.
 @thread ui-thread
 @ownership Borrows `ui`; writes into caller-owned `out_buf` and `*out_written`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (including `byte_offset > doc_len`), LNV_ERR_STALE_HANDLE,
@@ -3852,8 +3956,9 @@ LNV_API LnvResult lnv_rich_text_get_plain_text(const LnvUi *ui, LnvNode node,
 ```
 
 Copy concatenated plain UTF-8 text into caller buffer (NUL-terminated when `buf_cap > 0`).
-When `out_buf` is NULL or `buf_cap < required + 1`, writes required byte count (excluding NUL)
-into `*out_len` and returns `LNV_ERR_LIMIT_EXCEEDED`.
+Copies up to `min(total, buf_cap - 1)` bytes rounded down to a UTF-8 codepoint boundary, writes
+the actual copied byte count (excluding NUL) into `*out_len`, and returns `LNV_ERR_LIMIT_EXCEEDED`
+when truncated (including `buf_cap == 0`, which writes `0`).
 @thread ui-thread
 @ownership Borrows `ui`; writes into caller-owned `out_buf` and `*out_len`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED,
@@ -3910,6 +4015,14 @@ typedef struct LnvTreeModelVtbl {
     LnvResult (*subscribe)(LnvTreeModel *model, LnvTreeModelChangedFn fn, void *user, uint64_t *out_token);
     void (*unsubscribe)(LnvTreeModel *model, uint64_t token);
 } LnvTreeModelVtbl;
+```
+
+#### `LnvTreeModel`
+
+```c
+struct LnvTreeModel {
+    const LnvTreeModelVtbl *vtbl;
+};
 ```
 
 #### `LnvTreeViewDelegate`
@@ -4378,6 +4491,14 @@ without copying them; those strings must remain valid until the next `lnv_proper
 are read synchronously during layout/draw/query and must remain valid until the next UI call or
 mutation on the owner thread.
 
+#### `LnvPropertySource`
+
+```c
+struct LnvPropertySource {
+    const LnvPropertySourceVtbl *vtbl;
+};
+```
+
 #### `lnv_property_grid_set_source`
 
 ```c
@@ -4660,8 +4781,10 @@ LNV_API LnvResult lnv_dock_space_active_panel(const LnvUi *ui, LnvNode dock,
                                               char *out_buf, size_t buf_cap, size_t *out_len);
 ```
 
-Copy the active panel's UTF-8 `panel_id` into `out_buf` (NUL-terminated). If `buf_cap` is too
-small, returns `LNV_ERR_LIMIT_EXCEEDED` and writes the required byte count (excluding NUL) to `*out_len`.
+Copy the active panel's UTF-8 `panel_id` into `out_buf` (NUL-terminated when `buf_cap > 0`).
+Copies up to `min(id_len, buf_cap - 1)` bytes rounded down to a UTF-8 codepoint boundary, writes
+the actual copied byte count (excluding NUL) to `*out_len`, and returns `LNV_ERR_LIMIT_EXCEEDED`
+when truncated (including `buf_cap == 0`, which writes `0`).
 @thread ui-thread
 @ownership Borrows `ui`; writes caller buffer `out_buf` and optional `*out_len`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED,

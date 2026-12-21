@@ -3029,102 +3029,6 @@
       "header": "lunivect/animation.h",
       "value": "3u"
     },
-    "LNV_APP_MENU_ROLE_ABOUT": {
-      "header": "lunivect/core/event.h",
-      "value": "1u"
-    },
-    "LNV_APP_MENU_ROLE_CLOSE_WINDOW": {
-      "header": "lunivect/core/event.h",
-      "value": "15u"
-    },
-    "LNV_APP_MENU_ROLE_COPY": {
-      "header": "lunivect/core/event.h",
-      "value": "10u"
-    },
-    "LNV_APP_MENU_ROLE_CUT": {
-      "header": "lunivect/core/event.h",
-      "value": "9u"
-    },
-    "LNV_APP_MENU_ROLE_HELP_MENU": {
-      "header": "lunivect/core/event.h",
-      "value": "18u"
-    },
-    "LNV_APP_MENU_ROLE_HIDE": {
-      "header": "lunivect/core/event.h",
-      "value": "3u"
-    },
-    "LNV_APP_MENU_ROLE_HIDE_OTHERS": {
-      "header": "lunivect/core/event.h",
-      "value": "4u"
-    },
-    "LNV_APP_MENU_ROLE_MINIMIZE": {
-      "header": "lunivect/core/event.h",
-      "value": "13u"
-    },
-    "LNV_APP_MENU_ROLE_NONE": {
-      "header": "lunivect/core/event.h",
-      "value": "0u"
-    },
-    "LNV_APP_MENU_ROLE_PASTE": {
-      "header": "lunivect/core/event.h",
-      "value": "11u"
-    },
-    "LNV_APP_MENU_ROLE_QUIT": {
-      "header": "lunivect/core/event.h",
-      "value": "6u"
-    },
-    "LNV_APP_MENU_ROLE_REDO": {
-      "header": "lunivect/core/event.h",
-      "value": "8u"
-    },
-    "LNV_APP_MENU_ROLE_SELECT_ALL": {
-      "header": "lunivect/core/event.h",
-      "value": "12u"
-    },
-    "LNV_APP_MENU_ROLE_SERVICES": {
-      "header": "lunivect/core/event.h",
-      "value": "16u"
-    },
-    "LNV_APP_MENU_ROLE_SETTINGS": {
-      "header": "lunivect/core/event.h",
-      "value": "2u"
-    },
-    "LNV_APP_MENU_ROLE_SHOW_ALL": {
-      "header": "lunivect/core/event.h",
-      "value": "5u"
-    },
-    "LNV_APP_MENU_ROLE_TOGGLE_FULLSCREEN": {
-      "header": "lunivect/core/event.h",
-      "value": "19u"
-    },
-    "LNV_APP_MENU_ROLE_UNDO": {
-      "header": "lunivect/core/event.h",
-      "value": "7u"
-    },
-    "LNV_APP_MENU_ROLE_WINDOW_MENU": {
-      "header": "lunivect/core/event.h",
-      "value": "17u"
-    },
-    "LNV_APP_MENU_ROLE_ZOOM": {
-      "header": "lunivect/core/event.h",
-      "value": "14u"
-    },
-    "LNV_APP_PREFS_FOLLOW_SYSTEM_ACCENT": {
-      "header": "lunivect/app.h",
-      "value": "0x4u"
-    },
-    "LNV_APP_PREFS_FOLLOW_SYSTEM_RTL": {
-      "header": "lunivect/app.h",
-      "value": "0x8u"
-    },
-    "LNV_APP_PREFS_NO_AUTO_HIGH_CONTRAST": {
-      "header": "lunivect/app.h",
-      "value": "0x1u"
-    },
-    "LNV_APP_PREFS_NO_AUTO_REDUCED_MOTION": {
-      "header": "lunivect/app.h",
-      "value": "0x2u"
-    },
     "LNV_AUDIO_DSP_EQ": {
       "header": "lunivect/audio.h",
       "value": "1u"
@@ -3509,22 +3413,6 @@
       "header": "lunivect/ui.h",
       "value": "0"
     },
-    "LNV_DRAG_ACTION_COPY": {
-      "header": "lunivect/core/event.h",
-      "value": "0x1u"
-    },
-    "LNV_DRAG_ACTION_LINK": {
-      "header": "lunivect/core/event.h",
-      "value": "0x4u"
-    },
-    "LNV_DRAG_ACTION_MOVE": {
-      "header": "lunivect/core/event.h",
-      "value": "0x2u"
-    },
-    "LNV_DRAG_ACTION_NONE": {
-      "header": "lunivect/core/event.h",
-      "value": "0u"
-    },
     "LNV_EASE_ACCELERATE": {
       "header": "lunivect/animation.h",
       "value": "8u"
@@ -3644,6 +3532,10 @@
     "LNV_EVENT_APP_MENU_ACTIVATED": {
       "header": "lunivect/core/event.h",
       "value": "0x604u"
+    },
+    "LNV_EVENT_BACK_REQUESTED": {
+      "header": "lunivect/core/event.h",
+      "value": "0x10Au"
     },
     "LNV_EVENT_CLIPBOARD_CHANGED": {
       "header": "lunivect/core/event.h",
@@ -6545,6 +6437,14 @@
       "header": "lunivect/ui.h",
       "value": "2u"
     },
+    "LNV_SAFE_AREA_AUTO": {
+      "header": "lunivect/ui.h",
+      "value": "0u"
+    },
+    "LNV_SAFE_AREA_MANUAL": {
+      "header": "lunivect/ui.h",
+      "value": "1u"
+    },
     "LNV_SCANCODE_A": {
       "header": "lunivect/core/event.h",
       "value": "4u"
@@ -6913,42 +6813,6 @@
       "header": "lunivect/render2d.h",
       "value": "2u"
     },
-    "LNV_SYS_PREF_ACCENT_COLOR_KNOWN": {
-      "header": "lunivect/platform.h",
-      "value": "0x4u"
-    },
-    "LNV_SYS_PREF_HIGH_CONTRAST_KNOWN": {
-      "header": "lunivect/platform.h",
-      "value": "0x1u"
-    },
-    "LNV_SYS_PREF_REDUCED_MOTION_KNOWN": {
-      "header": "lunivect/platform.h",
-      "value": "0x2u"
-    },
-    "LNV_TEXT_ACTION_DEFAULT": {
-      "header": "lunivect/core/event.h",
-      "value": "0u"
-    },
-    "LNV_TEXT_ACTION_DONE": {
-      "header": "lunivect/core/event.h",
-      "value": "1u"
-    },
-    "LNV_TEXT_ACTION_GO": {
-      "header": "lunivect/core/event.h",
-      "value": "5u"
-    },
-    "LNV_TEXT_ACTION_NEXT": {
-      "header": "lunivect/core/event.h",
-      "value": "2u"
-    },
-    "LNV_TEXT_ACTION_SEARCH": {
-      "header": "lunivect/core/event.h",
-      "value": "3u"
-    },
-    "LNV_TEXT_ACTION_SEND": {
-      "header": "lunivect/core/event.h",
-      "value": "4u"
-    },
     "LNV_TEXT_AFFINITY_DOWNSTREAM": {
       "header": "lunivect/text.h",
       "value": "0u"
@@ -7005,41 +6869,9 @@
       "header": "lunivect/text.h",
       "value": "0x1u"
     },
-    "LNV_TEXT_INPUT_DECIMAL": {
-      "header": "lunivect/core/event.h",
-      "value": "4u"
-    },
-    "LNV_TEXT_INPUT_DEFAULT": {
-      "header": "lunivect/core/event.h",
-      "value": "0u"
-    },
-    "LNV_TEXT_INPUT_EMAIL": {
-      "header": "lunivect/core/event.h",
-      "value": "1u"
-    },
     "LNV_TEXT_INPUT_MAX_MIRROR_BYTES": {
       "header": "lunivect/core/event.h",
       "value": "4096u"
-    },
-    "LNV_TEXT_INPUT_MULTILINE": {
-      "header": "lunivect/core/event.h",
-      "value": "7u"
-    },
-    "LNV_TEXT_INPUT_NUMBER": {
-      "header": "lunivect/core/event.h",
-      "value": "3u"
-    },
-    "LNV_TEXT_INPUT_PASSWORD": {
-      "header": "lunivect/core/event.h",
-      "value": "5u"
-    },
-    "LNV_TEXT_INPUT_SEARCH": {
-      "header": "lunivect/core/event.h",
-      "value": "6u"
-    },
-    "LNV_TEXT_INPUT_URL": {
-      "header": "lunivect/core/event.h",
-      "value": "2u"
     },
     "LNV_TEXT_LINE_BREAK_NORMAL": {
       "header": "lunivect/text.h",
@@ -7767,6 +7599,7 @@
     }
   },
   "experimental_types": [
+    "LnvAndroidAgdkOps",
     "LnvAppMenuEventData",
     "LnvAppMenuItem",
     "LnvAppMenuItemKind",
@@ -7779,6 +7612,8 @@
     "LnvAudioWaveform",
     "LnvAudioWaveformBuilder",
     "LnvAudioWaveformDesc",
+    "LnvBackEdge",
+    "LnvBackPhase",
     "LnvClipboardImage",
     "LnvClipboardItem",
     "LnvColorMatrix",

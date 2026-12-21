@@ -4070,17 +4070,105 @@ static void test_host_ki297_native_bcp47_converters(void)
     lnv_strbuf_destroy(&sb);
 }
 
+#if !defined(__ANDROID__)
+static int32_t mock_agdk_get_density_dpi_(void *act) { LNV_UNUSED(act); return 160; }
+static void mock_agdk_get_window_insets_(void *act, int32_t t, int32_t out_ltrb[4])
+{
+    LNV_UNUSED(act); LNV_UNUSED(t);
+    out_ltrb[0] = out_ltrb[1] = out_ltrb[2] = out_ltrb[3] = 0;
+}
+static bool mock_agdk_is_ime_visible_(void *act) { LNV_UNUSED(act); return false; }
+static void mock_agdk_show_soft_input_(void *act, uint32_t flags) { LNV_UNUSED(act); LNV_UNUSED(flags); }
+static void mock_agdk_hide_soft_input_(void *act, uint32_t flags) { LNV_UNUSED(act); LNV_UNUSED(flags); }
+static void mock_agdk_set_ime_info_(void *act, uint32_t t, uint32_t a, uint32_t o)
+{
+    LNV_UNUSED(act); LNV_UNUSED(t); LNV_UNUSED(a); LNV_UNUSED(o);
+}
+static void mock_agdk_set_text_state_(void *act, const char *s, int32_t n,
+                                      int32_t ss, int32_t se, int32_t cs, int32_t ce)
+{
+    LNV_UNUSED(act); LNV_UNUSED(s); LNV_UNUSED(n);
+    LNV_UNUSED(ss); LNV_UNUSED(se); LNV_UNUSED(cs); LNV_UNUSED(ce);
+}
+
+static void mock_agdk_main_(void *act, const void *ss, size_t ss_size)
+{
+    LNV_UNUSED(act); LNV_UNUSED(ss); LNV_UNUSED(ss_size);
+}
+#endif
+
 static void test_host_android_stubs_and_backend(void)
 {
 #if !defined(__ANDROID__)
     LnvContext *ctx = NULL;
     LnvPlatformDesc pd = lnv_platform_desc_default();
     LnvPlatform *p = NULL;
+    LnvAndroidAgdkOps valid_ops;
+    LnvAndroidAgdkOps bad_ops;
+    struct {
+        LnvAndroidAgdkOps ops;
+        uint32_t trailing_field;
+    } extended_ops;
     char buf[64];
     size_t len = 123u;
+    int dummy_act = 0;
+
+    memset(&valid_ops, 0, sizeof(valid_ops));
+    valid_ops.size = (uint32_t)sizeof(valid_ops);
+    valid_ops.get_density_dpi = mock_agdk_get_density_dpi_;
+    valid_ops.get_window_insets = mock_agdk_get_window_insets_;
+    valid_ops.is_soft_keyboard_visible = mock_agdk_is_ime_visible_;
+    valid_ops.show_soft_input = mock_agdk_show_soft_input_;
+    valid_ops.hide_soft_input = mock_agdk_hide_soft_input_;
+    valid_ops.set_ime_editor_info = mock_agdk_set_ime_info_;
+    valid_ops.set_text_input_state = mock_agdk_set_text_state_;
 
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
     LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity(NULL), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, NULL), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &valid_ops), LNV_ERR_UNSUPPORTED);
+
+    /* Validate ops->size floor and every required callback in both entry_start and attach_activity_ex. */
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, NULL, mock_agdk_main_),
+                     LNV_ERR_INVALID_ARGUMENT);
+    bad_ops = valid_ops;
+    bad_ops.size = (uint32_t)(sizeof(LnvAndroidAgdkOps) - 1u);
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_),
+                     LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops),
+                     LNV_ERR_INVALID_ARGUMENT);
+
+    bad_ops = valid_ops; bad_ops.get_density_dpi = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops), LNV_ERR_INVALID_ARGUMENT);
+    bad_ops = valid_ops; bad_ops.get_window_insets = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops), LNV_ERR_INVALID_ARGUMENT);
+    bad_ops = valid_ops; bad_ops.is_soft_keyboard_visible = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops), LNV_ERR_INVALID_ARGUMENT);
+    bad_ops = valid_ops; bad_ops.show_soft_input = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops), LNV_ERR_INVALID_ARGUMENT);
+    bad_ops = valid_ops; bad_ops.hide_soft_input = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops), LNV_ERR_INVALID_ARGUMENT);
+    bad_ops = valid_ops; bad_ops.set_ime_editor_info = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops), LNV_ERR_INVALID_ARGUMENT);
+    bad_ops = valid_ops; bad_ops.set_text_input_state = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &bad_ops, mock_agdk_main_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &bad_ops), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Forward-compatible larger ops->size is accepted by validation and reaches host UNSUPPORTED. */
+    extended_ops.ops = valid_ops;
+    extended_ops.trailing_field = 42u;
+    extended_ops.ops.size = (uint32_t)sizeof(extended_ops);
+    LNV_CHECK_EQ_INT(lnv_platform_android_entry_start(&dummy_act, NULL, 0u, &extended_ops.ops, mock_agdk_main_),
+                     LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_android_attach_activity_ex(&dummy_act, &extended_ops.ops),
+                     LNV_ERR_UNSUPPORTED);
+
     LNV_CHECK_EQ_INT(lnv_platform_android_app_data_dir(NULL, buf, sizeof(buf), &len), LNV_ERR_UNSUPPORTED);
     LNV_CHECK_EQ_U64(len, 0u);
     pd.backend = LNV_PLATFORM_BACKEND_ANDROID;
@@ -5387,6 +5475,153 @@ static void test_host_android_ime_codec_and_diff(void)
     LNV_CHECK_EQ_U64(rep_e, 4u);
     LNV_CHECK_EQ_U64(ins_len, 3u);
     LNV_CHECK(memcmp(ins, "\xE6\xBC\xA2", 3u) == 0);
+
+    /* API 33+ double-COMMIT guard: once OnBackInvokedCallback is registered, KEYCODE_BACK up must
+     * NOT emit a second LNV_BACK_COMMIT (while API 26-32 / failed registration still emits one). */
+    LNV_CHECK(!lnv_and_should_emit_key_back_commit_(false, false, false));
+    LNV_CHECK(!lnv_and_should_emit_key_back_commit_(false, true, false));
+    LNV_CHECK(!lnv_and_should_emit_key_back_commit_(true, false, true));
+    LNV_CHECK(lnv_and_should_emit_key_back_commit_(true, false, false));
+    LNV_CHECK(!lnv_and_should_emit_key_back_commit_(true, true, true));
+    LNV_CHECK(!lnv_and_should_emit_key_back_commit_(true, true, false));
+    {
+        uint32_t commits = 0u;
+        bool back_intercept = true;
+        bool back_cb_registered = true;
+        commits += 1u; /* simulated OnBackInvokedCallback -> nativeOnBack(PHASE_COMMIT) */
+        if (lnv_and_should_emit_key_back_commit_(back_intercept, back_cb_registered, true)) commits++;
+        if (lnv_and_should_emit_key_back_commit_(back_intercept, back_cb_registered, false)) commits++;
+        LNV_CHECK_EQ_U64(commits, 1u);
+
+        commits = 0u;
+        back_cb_registered = false; /* API 26-32 or failed registration fallback */
+        if (lnv_and_should_emit_key_back_commit_(back_intercept, back_cb_registered, true)) commits++;
+        if (lnv_and_should_emit_key_back_commit_(back_intercept, back_cb_registered, false)) commits++;
+        LNV_CHECK_EQ_U64(commits, 1u);
+    }
+
+    /* 4. Regression tests for 42#10: 4096-byte mirror must NEVER truncate and delete tail bytes. */
+    {
+        char old_4k[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
+        char new_4k_1b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 2u];
+        char new_4k_2b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 3u];
+        char new_4k_3b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 4u];
+        char decoded[LNV_AND_IME_RECV_MAX_BYTES_ + 1u];
+        char oversized[LNV_AND_IME_RECV_MAX_BYTES_ + 8u];
+        size_t dec_len = 0u;
+        uint32_t rs = 0u, re = 0u;
+        const char *ip = NULL;
+        size_t il = 0u;
+
+        /* ASCII 4096B mirror + 1B/2B/3B insertion at midpoint 2048. */
+        memset(old_4k, 'a', LNV_TEXT_INPUT_MAX_MIRROR_BYTES);
+        old_4k[LNV_TEXT_INPUT_MAX_MIRROR_BYTES] = '\0';
+
+        memcpy(new_4k_1b, old_4k, 2048u);
+        new_4k_1b[2048u] = 'X';
+        memcpy(new_4k_1b + 2049u, old_4k + 2048u, LNV_TEXT_INPUT_MAX_MIRROR_BYTES - 2048u);
+        new_4k_1b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u] = '\0';
+        LNV_CHECK(lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+                                                   new_4k_1b, LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u, false,
+                                                   decoded, sizeof(decoded), &dec_len,
+                                                   &rs, &re, &ip, &il));
+        LNV_CHECK_EQ_U64((uint64_t)dec_len, (uint64_t)(LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u));
+        LNV_CHECK_EQ_U64(rs, 2048u);
+        LNV_CHECK_EQ_U64(re, 2048u);
+        LNV_CHECK_EQ_U64((uint64_t)il, 1u);
+        LNV_CHECK(ip[0] == 'X');
+
+        memcpy(new_4k_2b, old_4k, 2048u);
+        new_4k_2b[2048u] = (char)0xC3u;
+        new_4k_2b[2049u] = (char)0xA9u;
+        memcpy(new_4k_2b + 2050u, old_4k + 2048u, LNV_TEXT_INPUT_MAX_MIRROR_BYTES - 2048u);
+        new_4k_2b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 2u] = '\0';
+        LNV_CHECK(lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+                                                   new_4k_2b, LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 2u, false,
+                                                   decoded, sizeof(decoded), &dec_len,
+                                                   &rs, &re, &ip, &il));
+        LNV_CHECK_EQ_U64((uint64_t)dec_len, (uint64_t)(LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 2u));
+        LNV_CHECK_EQ_U64(rs, 2048u);
+        LNV_CHECK_EQ_U64(re, 2048u);
+        LNV_CHECK_EQ_U64((uint64_t)il, 2u);
+        LNV_CHECK((unsigned char)ip[0] == 0xC3u && (unsigned char)ip[1] == 0xA9u);
+
+        memcpy(new_4k_3b, old_4k, 2048u);
+        new_4k_3b[2048u] = (char)0xE4u;
+        new_4k_3b[2049u] = (char)0xB8u;
+        new_4k_3b[2050u] = (char)0xADu;
+        memcpy(new_4k_3b + 2051u, old_4k + 2048u, LNV_TEXT_INPUT_MAX_MIRROR_BYTES - 2048u);
+        new_4k_3b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 3u] = '\0';
+        LNV_CHECK(lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+                                                   new_4k_3b, LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 3u, false,
+                                                   decoded, sizeof(decoded), &dec_len,
+                                                   &rs, &re, &ip, &il));
+        LNV_CHECK_EQ_U64((uint64_t)dec_len, (uint64_t)(LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 3u));
+        LNV_CHECK_EQ_U64(rs, 2048u);
+        LNV_CHECK_EQ_U64(re, 2048u);
+        LNV_CHECK_EQ_U64((uint64_t)il, 3u);
+        LNV_CHECK((unsigned char)ip[0] == 0xE4u && (unsigned char)ip[1] == 0xB8u &&
+                  (unsigned char)ip[2] == 0xADu);
+
+        /* Mirror ending with a 3-byte UTF-8 codepoint ('中') must preserve the trailing character. */
+        old_4k[4093u] = (char)0xE4u;
+        old_4k[4094u] = (char)0xB8u;
+        old_4k[4095u] = (char)0xADu;
+        memcpy(new_4k_1b, old_4k, 2048u);
+        new_4k_1b[2048u] = 'Z';
+        memcpy(new_4k_1b + 2049u, old_4k + 2048u, LNV_TEXT_INPUT_MAX_MIRROR_BYTES - 2048u);
+        LNV_CHECK(lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+                                                   new_4k_1b, LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u, false,
+                                                   decoded, sizeof(decoded), &dec_len,
+                                                   &rs, &re, &ip, &il));
+        LNV_CHECK_EQ_U64(rs, 2048u);
+        LNV_CHECK_EQ_U64(re, 2048u);
+        LNV_CHECK_EQ_U64((uint64_t)il, 1u);
+        LNV_CHECK(ip[0] == 'Z');
+        LNV_CHECK((unsigned char)decoded[4094u] == 0xE4u &&
+                  (unsigned char)decoded[4095u] == 0xB8u &&
+                  (unsigned char)decoded[4096u] == 0xADu);
+
+        /* Input exceeding receive buffer or flagged truncated by Java callback must be rejected. */
+        memset(oversized, 'b', sizeof(oversized));
+        LNV_CHECK(!lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+                                                    oversized, sizeof(oversized), false,
+                                                    decoded, sizeof(decoded), &dec_len,
+                                                    &rs, &re, &ip, &il));
+        LNV_CHECK(!lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+                                                    new_4k_1b, LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u, true,
+                                                    decoded, sizeof(decoded), &dec_len,
+                                                    &rs, &re, &ip, &il));
+    }
+
+    /* 5. Regression tests for 42#17: ime_options must include IME_ACTION_* in IME_MASK_ACTION (0xFF). */
+    {
+        uint32_t itype = 0u, act = 0u, opts = 0u;
+        lnv_and_compute_ime_editor_info_(LNV_TEXT_INPUT_SEARCH, LNV_TEXT_ACTION_DEFAULT, false,
+                                         &itype, &act, &opts);
+        LNV_CHECK_EQ_U64(act, 3u);
+        LNV_CHECK_EQ_U64(opts & 0xFFu, 3u); /* IME_ACTION_SEARCH */
+
+        lnv_and_compute_ime_editor_info_(LNV_TEXT_INPUT_DEFAULT, LNV_TEXT_ACTION_DONE, true,
+                                         &itype, &act, &opts);
+        LNV_CHECK_EQ_U64(opts & 0xFFu, 6u); /* IME_ACTION_DONE */
+
+        lnv_and_compute_ime_editor_info_(LNV_TEXT_INPUT_DEFAULT, LNV_TEXT_ACTION_NEXT, false,
+                                         &itype, &act, &opts);
+        LNV_CHECK_EQ_U64(opts & 0xFFu, 5u); /* IME_ACTION_NEXT */
+
+        lnv_and_compute_ime_editor_info_(LNV_TEXT_INPUT_DEFAULT, LNV_TEXT_ACTION_SEND, false,
+                                         &itype, &act, &opts);
+        LNV_CHECK_EQ_U64(opts & 0xFFu, 4u); /* IME_ACTION_SEND */
+
+        lnv_and_compute_ime_editor_info_(LNV_TEXT_INPUT_DEFAULT, LNV_TEXT_ACTION_GO, false,
+                                         &itype, &act, &opts);
+        LNV_CHECK_EQ_U64(opts & 0xFFu, 2u); /* IME_ACTION_GO */
+
+        lnv_and_compute_ime_editor_info_(LNV_TEXT_INPUT_MULTILINE, LNV_TEXT_ACTION_DEFAULT, true,
+                                         &itype, &act, &opts);
+        LNV_CHECK_EQ_U64(opts & 0xFFu, 0u); /* IME_ACTION_UNSPECIFIED */
+    }
 }
 
 static void test_host_mobile_insets_text_input_ex_and_orientation(void)

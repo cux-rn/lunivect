@@ -436,10 +436,15 @@ static void r3d_part_record_spawn_gpu_(LnvR3dParticleSystem_ *ps, uint32_t count
 
 static void r3d_part_spawn_cpu_(LnvR3dParticleSystem_ *ps, uint32_t count)
 {
-    uint32_t i, seed;
+    uint32_t i, seed, room;
     const LnvR3dParticleDesc *d = &ps->desc;
     if (count == 0u) return;
-    if (count > d->max_particles) count = d->max_particles;
+    room = (d->max_particles > ps->cpu_spawned_this_frame)
+               ? (d->max_particles - ps->cpu_spawned_this_frame)
+               : 0u;
+    if (count > room) count = room;
+    if (count == 0u) return;
+    ps->cpu_spawned_this_frame += count;
     /* Advance rng_state once per frame of spawns and hash per slot to match cs_particle_step exactly. */
     if (!ps->cpu_spawn_seeded) {
         ps->rng_state = r3d_hash_u32_(ps->rng_state + 1u);
@@ -618,11 +623,18 @@ LnvResult lnv_r3d_particles_step(LnvRender3D *r3d, LnvR3dParticleSystem ps_handl
     }
 
     if (ps->desc.emit_rate > 0.0f && dt_sec > 0.0f) {
-        ps->emit_accum += ps->desc.emit_rate * dt_sec;
-        if (ps->emit_accum >= 1.0f) {
-            float fl = floorf(ps->emit_accum);
-            to_spawn = (fl > (float)ps->desc.max_particles) ? ps->desc.max_particles : (uint32_t)fl;
-            ps->emit_accum -= fl;
+        double add = (double)ps->desc.emit_rate * (double)dt_sec;
+        double total = (double)ps->emit_accum + add;
+        double max_p = (double)ps->desc.max_particles;
+        if (!isfinite(total) || total >= max_p) {
+            to_spawn = ps->desc.max_particles;
+            ps->emit_accum = 0.0f;
+        } else if (total >= 1.0) {
+            double fl = floor(total);
+            to_spawn = (uint32_t)fl;
+            ps->emit_accum = (float)(total - fl);
+        } else {
+            ps->emit_accum = (float)total;
         }
     }
 
@@ -722,6 +734,7 @@ LnvResult lnv_r3d_particles_dispatch_pending_(LnvRender3D *r3d, LnvGpuCommandBuf
         if (ps == NULL) continue;
         if (!ps->use_gpu_compute) {
             ps->cpu_spawn_seeded = false;
+            ps->cpu_spawned_this_frame = 0u;
             continue;
         }
         if (ps->pending_dt <= 0.0f && ps->pending_spawn == 0u) continue;
