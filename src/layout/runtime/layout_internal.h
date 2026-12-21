@@ -127,6 +127,12 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
 /* Convert LnvlSemaVal easing payload to LnvEasing. */
 LnvEasing lnv_layout_make_easing_(uint8_t ease_kind, uint8_t step_jump, uint32_t step_count, const float bezier[4]);
 
+/* Resolve an enum/flag member name against the built-in schema for `prop_name`. */
+bool lnv_layout_schema_lookup_enum_(const char *prop_name, const char *ename, uint32_t *out_idx);
+
+/* Convert a float to int32_t without undefined behavior on NaN/Inf/out-of-range values. */
+LnvResult lnv_layout_f32_to_i32_checked_(float f, int32_t *out);
+
 /* Internal bridges into Lunivect::UI (defined in src/ui/, no LNV_API; static & unified shared link). */
 extern bool lnv_ui_dispatch_named_handler_(LnvUi *ui, const char *name, LnvUiEvent *event);
 extern LnvTheme *lnv_ui_effective_theme_(const LnvUi *ui, LnvNode node);

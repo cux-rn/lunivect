@@ -194,6 +194,10 @@ static LnvResult ui_val_to_bval_(LnvLayoutVmScratch_ *vm, const LnvValue *v, Lnv
         out->u.i64 = v->u.duration_ns;
         return LNV_OK;
     case LNV_VALUE_LENGTH:
+        if (!isfinite((double)v->u.length.value)) {
+            snprintf(vm->err_msg, sizeof(vm->err_msg), "model length value is NaN/Inf");
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
         out->kind = LNV_BVAL_DOUBLE_;
         out->u.f64 = (double)v->u.length.value;
         return LNV_OK;
@@ -211,33 +215,42 @@ static const char *resolve_runtime_path_(LnvLayoutVmScratch_ *vm, const LnvLayou
     if (env->repeat_prefix != NULL) {
         if (strcmp(raw_path, "item") == 0) {
             size_t plen = strlen(env->repeat_prefix);
-            if (plen <= LNVL_BIND_MAX_PATH_BYTES) {
-                memcpy(vm->path_buf, env->repeat_prefix, plen + 1u);
-                if (out_len != NULL) *out_len = plen;
-                return vm->path_buf;
+            if (plen > LNVL_BIND_MAX_PATH_BYTES) {
+                snprintf(vm->err_msg, sizeof(vm->err_msg), "resolved repeat item path exceeds 256 bytes");
+                return NULL;
             }
-        } else if (rlen > 5u && memcmp(raw_path, "item.", 5u) == 0) {
+            memcpy(vm->path_buf, env->repeat_prefix, plen + 1u);
+            if (out_len != NULL) *out_len = plen;
+            return vm->path_buf;
+        } else if (rlen > 5u && (memcmp(raw_path, "item.", 5u) == 0 || memcmp(raw_path, "item[", 5u) == 0)) {
             size_t plen = strlen(env->repeat_prefix);
-            size_t tail = rlen - 4u; /* includes '.' */
-            if (plen + tail <= LNVL_BIND_MAX_PATH_BYTES) {
-                memcpy(vm->path_buf, env->repeat_prefix, plen);
-                memcpy(vm->path_buf + plen, raw_path + 4u, tail + 1u);
-                if (out_len != NULL) *out_len = plen + tail;
-                return vm->path_buf;
+            size_t tail = rlen - 4u; /* includes '.' or '[' */
+            if (plen > LNVL_BIND_MAX_PATH_BYTES || tail > LNVL_BIND_MAX_PATH_BYTES - plen) {
+                snprintf(vm->err_msg, sizeof(vm->err_msg), "resolved repeat item path exceeds 256 bytes");
+                return NULL;
             }
-        } else if (rlen > 5u && memcmp(raw_path, "item[", 5u) == 0) {
-            size_t plen = strlen(env->repeat_prefix);
-            size_t tail = rlen - 4u; /* includes '[' */
-            if (plen + tail <= LNVL_BIND_MAX_PATH_BYTES) {
-                memcpy(vm->path_buf, env->repeat_prefix, plen);
-                memcpy(vm->path_buf + plen, raw_path + 4u, tail + 1u);
-                if (out_len != NULL) *out_len = plen + tail;
-                return vm->path_buf;
-            }
+            memcpy(vm->path_buf, env->repeat_prefix, plen);
+            memcpy(vm->path_buf + plen, raw_path + 4u, tail + 1u);
+            if (out_len != NULL) *out_len = plen + tail;
+            return vm->path_buf;
         }
     }
     if (out_len != NULL) *out_len = rlen;
     return raw_path;
+}
+
+static bool dyn_path_chars_valid_(const char *s, size_t len)
+{
+    size_t i;
+    if (s == NULL || len == 0u) return false;
+    for (i = 0u; i < len; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '.' ||
+                  c == '[' || c == ']' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
 }
 
 /* Format a single BVal to a stack buffer or scratch for fmt / concat (RFC-0015 §3.2). */
@@ -631,9 +644,19 @@ static LnvResult vm_call_builtin_(LnvLayoutVmScratch_ *vm, uint8_t fn_id,
                 unit++;
                 scaled = round(val * 10.0);
             }
-            tenths = (scaled >= 0.0 && scaled < 1e18) ? (unsigned long long)scaled : 0ULL;
-            sn = snprintf(buf, sizeof(buf), "%llu.%llu %s",
-                          tenths / 10ULL, tenths % 10ULL, k_units[unit]);
+            if (scaled >= 1e18) {
+                char nbuf[48];
+                size_t nlen = 0u;
+                if (!lnvl_bind_format_double(val, nbuf, sizeof(nbuf), &nlen)) {
+                    snprintf(vm->err_msg, sizeof(vm->err_msg), "bytes() cannot format value");
+                    return LNV_ERR_INVALID_ARGUMENT;
+                }
+                sn = snprintf(buf, sizeof(buf), "%.*s %s", (int)nlen, nbuf, k_units[unit]);
+            } else {
+                tenths = (scaled >= 0.0) ? (unsigned long long)scaled : 0ULL;
+                sn = snprintf(buf, sizeof(buf), "%llu.%llu %s",
+                              tenths / 10ULL, tenths % 10ULL, k_units[unit]);
+            }
         }
         if (sn < 0) return LNV_ERR_INVALID_ARGUMENT;
         return vm_push_scratch_str_(vm, buf, (size_t)sn, out);
@@ -760,6 +783,7 @@ LnvResult lnv_layout_vm_eval_(LnvLayoutVmScratch_ *vm,
             sidx = doc->u32_pool[bcod->dep_start + idx];
             raw_path = doc->strings[sidx];
             rpath = resolve_runtime_path_(vm, env, raw_path, NULL);
+            if (rpath == NULL) return LNV_ERR_LIMIT_EXCEEDED;
             if (env->model == NULL || env->model->vtbl == NULL || env->model->vtbl->get == NULL) {
                 vm->stack[sp].kind = LNV_BVAL_NULL_;
                 sp++;
@@ -859,6 +883,10 @@ LnvResult lnv_layout_vm_eval_(LnvLayoutVmScratch_ *vm,
                 snprintf(vm->err_msg, sizeof(vm->err_msg), "dynamic path exceeds 256 bytes");
                 return LNV_ERR_LIMIT_EXCEEDED;
             }
+            if (!dyn_path_chars_valid_(base_s, blen) || (suf_len > 0u && !dyn_path_chars_valid_(suf_s, suf_len))) {
+                snprintf(vm->err_msg, sizeof(vm->err_msg), "dynamic path contains invalid characters");
+                return LNV_ERR_INVALID_ARGUMENT;
+            }
             if (base_v->u.str.is_scratch) {
                 memcpy(base_tmp, base_s, blen);
                 base_tmp[blen] = '\0';
@@ -866,6 +894,7 @@ LnvResult lnv_layout_vm_eval_(LnvLayoutVmScratch_ *vm,
             } else {
                 base_s = resolve_runtime_path_(vm, env, base_s, &blen);
             }
+            if (base_s == NULL) return LNV_ERR_LIMIT_EXCEEDED;
             sn = snprintf(dyn_path, sizeof(dyn_path), "%.*s[%lld]%.*s",
                           (int)blen, base_s, (long long)idx_i, (int)suf_len, suf_s);
             if (sn < 0 || (size_t)sn > LNVL_BIND_MAX_PATH_BYTES || (size_t)sn >= sizeof(dyn_path)) {
@@ -1247,7 +1276,7 @@ LnvResult lnv_layout_bval_to_ui_(LnvLayoutVmScratch_ *vm,
         }
         break;
     case LNV_VALUE_DURATION:
-        if (bv->kind == LNV_BVAL_INT64_) {
+        if (bv->kind == LNV_BVAL_INT64_ && bv->u.i64 >= 0) {
             v.type = LNV_VALUE_DURATION;
             v.u.duration_ns = bv->u.i64;
         } else {

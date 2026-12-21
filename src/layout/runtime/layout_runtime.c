@@ -69,6 +69,8 @@ struct LnvLayoutBindSlot_ {
 typedef struct LnvLayoutParamFrame_ {
     LnvValue                    *vals;
     char                       **strs;
+    LnvGradientStop            **stops;
+    LnvGridTrack               **tracks;
     uint32_t                     count;
     struct LnvLayoutParamFrame_ *next;
 } LnvLayoutParamFrame_;
@@ -434,9 +436,30 @@ static void inst_leave_busy_(LnvLayoutInstance *inst)
     }
 }
 
-static void inst_free_param_arrays_(const LnvAllocator *alloc, LnvValue *pvals, char **pstrs, uint32_t count)
+static void inst_free_param_arrays_(const LnvAllocator *alloc, LnvValue *pvals, char **pstrs,
+                                    LnvGradientStop **pstops, LnvGridTrack **ptracks, uint32_t count)
 {
     uint32_t i;
+    if (pstops != NULL) {
+        for (i = 0u; i < count; ++i) {
+            if (pstops[i] != NULL && pvals != NULL && pvals[i].type == LNV_VALUE_BRUSH &&
+                pvals[i].u.brush.stop_count > 0u) {
+                lnv_free(alloc, pstops[i], (size_t)pvals[i].u.brush.stop_count * sizeof(LnvGradientStop),
+                         LNV_ALIGNOF(LnvGradientStop));
+            }
+        }
+        lnv_free(alloc, pstops, (size_t)count * sizeof(LnvGradientStop *), LNV_ALIGNOF(LnvGradientStop *));
+    }
+    if (ptracks != NULL) {
+        for (i = 0u; i < count; ++i) {
+            if (ptracks[i] != NULL && pvals != NULL && pvals[i].type == LNV_VALUE_TRACKS &&
+                pvals[i].u.tracks.count > 0u) {
+                lnv_free(alloc, ptracks[i], (size_t)pvals[i].u.tracks.count * sizeof(LnvGridTrack),
+                         LNV_ALIGNOF(LnvGridTrack));
+            }
+        }
+        lnv_free(alloc, ptracks, (size_t)count * sizeof(LnvGridTrack *), LNV_ALIGNOF(LnvGridTrack *));
+    }
     if (pstrs != NULL) {
         for (i = 0u; i < count; ++i) rt_strfree_(alloc, pstrs[i]);
         lnv_free(alloc, pstrs, (size_t)count * sizeof(char *), LNV_ALIGNOF(char *));
@@ -497,6 +520,7 @@ static LnvResult eval_slot_prop_or_tr_(LnvLayoutInstance *inst, LnvLayoutBindSlo
                 if (inst->destroying || inst->destroy_pending) return LNV_ERR_NOT_FOUND;
                 if (er == LNV_OK) {
                     if (bv.kind == LNV_BVAL_INT64_) {
+                        if (bv.u.i64 < INT32_MIN || bv.u.i64 > INT32_MAX) return LNV_ERR_OVERFLOW;
                         arg_vals[i].type = LNV_VALUE_INT32;
                         arg_vals[i].u.i = (int32_t)bv.u.i64;
                     } else if (bv.kind == LNV_BVAL_DOUBLE_) {
@@ -795,11 +819,21 @@ static void sync_queue_drain_(LnvLayoutInstance *inst)
         }
         if (inst->sync_head != NULL) {
             LnvLayoutInstNode_ *node = sync_queue_pop_(inst);
+            LnvResult sr = LNV_OK;
             steps++;
             if (node->kind == LNV_LAYOUT_INST_KIND_WHEN) {
-                (void)when_sync_(inst, node);
+                sr = when_sync_(inst, node);
             } else if (node->kind == LNV_LAYOUT_INST_KIND_REPEAT) {
-                (void)repeat_sync_(inst, node);
+                sr = repeat_sync_(inst, node);
+            }
+            if (sr != LNV_OK && !inst->destroying && !inst->destroy_pending) {
+                lnv_log_write(lnv_context_log_sink(inst->ctx), LNV_LOG_WARN, "layout", NULL, 0,
+                              "deferred structural sync failed (%d)", (int)sr);
+                if (inst->on_eval_error != NULL) {
+                    LnvNode en = inst_enclosing_ui_parent_(inst, node);
+                    inst->on_eval_error(inst->eval_error_user, en, 0u, sr,
+                                        inst->vm.err_msg[0] != '\0' ? inst->vm.err_msg : "structural sync failed");
+                }
             }
         } else if (inst->prop_sync_head != NULL && inst->eval_depth == 0u) {
             LnvLayoutBindSlot_ *ps = prop_sync_pop_(inst);
@@ -867,9 +901,12 @@ static LnvResult twoway_convert_cb_(void *user, const LnvValue *in, LnvValue *ou
             out->u.f = (float)in->u.i;
             return LNV_OK;
         }
-        if (slot->prop_info.type == LNV_VALUE_INT32 && in->type == LNV_VALUE_FLOAT && isfinite(in->u.f)) {
+        if (slot->prop_info.type == LNV_VALUE_INT32 && in->type == LNV_VALUE_FLOAT) {
+            int32_t iv = 0;
+            LnvResult cr = lnv_layout_f32_to_i32_checked_(in->u.f, &iv);
+            if (cr != LNV_OK) return cr;
             out->type = LNV_VALUE_INT32;
-            out->u.i = (int32_t)in->u.f;
+            out->u.i = iv;
             return LNV_OK;
         }
     }
@@ -1393,7 +1430,9 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
     }
 
     if (sn->inline_style_idx != UINT32_MAX && sn->inline_style_idx < doc->sema->style_count) {
-        LnvTheme *base_th = lnv_ui_effective_theme_(inst->ui, inst_enclosing_ui_parent_(inst, in));
+        LnvNode eff_parent = (in->parent != NULL) ? inst_enclosing_ui_parent_(inst, in)
+                                                  : lnv_node_parent(inst->ui, in->ui_node);
+        LnvTheme *base_th = lnv_ui_effective_theme_(inst->ui, eff_parent);
         r = lnv_layout_build_theme_from_block_(inst->ctx, inst->alloc, doc->sema,
                                                &doc->sema->styles[sn->inline_style_idx], base_th, &new_th);
         if (r != LNV_OK) goto prep_fail;
@@ -1953,7 +1992,7 @@ static void inst_node_destroy_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in, 
         LnvLayoutParamFrame_ *pf = in->param_frames;
         while (pf != NULL) {
             LnvLayoutParamFrame_ *next_pf = pf->next;
-            inst_free_param_arrays_(inst->alloc, pf->vals, pf->strs, pf->count);
+            inst_free_param_arrays_(inst->alloc, pf->vals, pf->strs, pf->stops, pf->tracks, pf->count);
             lnv_free(inst->alloc, pf, sizeof(*pf), LNV_ALIGNOF(LnvLayoutParamFrame_));
             pf = next_pf;
         }
@@ -1998,6 +2037,7 @@ static LnvResult when_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *wh)
         inst->eval_depth++;
         er = lnv_layout_vm_eval_(&inst->vm, &env, &wh->source_doc->sema->bcods[sn->when_val_or_bcod], &bv);
         inst->eval_depth--;
+        if (inst->destroying || inst->destroy_pending) return LNV_ERR_PRECONDITION;
         want_active = (er == LNV_OK) && lnv_layout_bval_truthy_(&bv);
     } else if (sn->when_val_or_bcod < wh->source_doc->sema->val_count) {
         const LnvlSemaVal *sv = &wh->source_doc->sema->vals[sn->when_val_or_bcod];
@@ -2064,16 +2104,28 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
         }
         memset(&cv, 0, sizeof(cv));
         if (inst->model->vtbl->get(inst->model, count_path, &cv) == LNV_OK) {
-            int32_t cval = (cv.type == LNV_VALUE_INT32) ? cv.u.i
-                         : ((cv.type == LNV_VALUE_FLOAT && isfinite(cv.u.f)) ? (int32_t)cv.u.f : 0);
-            if (cval > (int32_t)LNV_LAYOUT_MAX_REPEAT_ITEMS) {
-                lnv_log_write(lnv_context_log_sink(inst->ctx), LNV_LOG_WARN, "layout", NULL, 0,
-                              "Repeat items count %d exceeds %u; truncating (use ListView for large lists)",
-                              (int)cval, (unsigned)LNV_LAYOUT_MAX_REPEAT_ITEMS);
-                count = LNV_LAYOUT_MAX_REPEAT_ITEMS;
-            } else if (cval > 0) {
-                count = (uint32_t)cval;
+            if (inst->destroying || inst->destroy_pending) return LNV_ERR_PRECONDITION;
+            if (cv.type == LNV_VALUE_INT32) {
+                if (cv.u.i > (int32_t)LNV_LAYOUT_MAX_REPEAT_ITEMS) {
+                    lnv_log_write(lnv_context_log_sink(inst->ctx), LNV_LOG_WARN, "layout", NULL, 0,
+                                  "Repeat items count %d exceeds %u; truncating (use ListView for large lists)",
+                                  (int)cv.u.i, (unsigned)LNV_LAYOUT_MAX_REPEAT_ITEMS);
+                    count = LNV_LAYOUT_MAX_REPEAT_ITEMS;
+                } else if (cv.u.i > 0) {
+                    count = (uint32_t)cv.u.i;
+                }
+            } else if (cv.type == LNV_VALUE_FLOAT && isfinite(cv.u.f)) {
+                if (cv.u.f > (float)LNV_LAYOUT_MAX_REPEAT_ITEMS) {
+                    lnv_log_write(lnv_context_log_sink(inst->ctx), LNV_LOG_WARN, "layout", NULL, 0,
+                                  "Repeat items count %.0f exceeds %u; truncating (use ListView for large lists)",
+                                  (double)cv.u.f, (unsigned)LNV_LAYOUT_MAX_REPEAT_ITEMS);
+                    count = LNV_LAYOUT_MAX_REPEAT_ITEMS;
+                } else if (cv.u.f >= 1.0f) {
+                    count = (uint32_t)cv.u.f;
+                }
             }
+        } else if (inst->destroying || inst->destroy_pending) {
+            return LNV_ERR_PRECONDITION;
         }
     }
 
@@ -2434,10 +2486,20 @@ static LnvResult inst_build_repeat_node_(LnvLayoutInstance *inst, const LnvLayou
             LnvValue cv;
             memset(&cv, 0, sizeof(cv));
             if (inst->model->vtbl->get(inst->model, slot->dep_paths[1], &cv) == LNV_OK) {
-                int32_t cval = (cv.type == LNV_VALUE_INT32) ? cv.u.i
-                             : ((cv.type == LNV_VALUE_FLOAT && isfinite(cv.u.f)) ? (int32_t)cv.u.f : 0);
-                if (cval > (int32_t)LNV_LAYOUT_MAX_REPEAT_ITEMS) count = LNV_LAYOUT_MAX_REPEAT_ITEMS;
-                else if (cval > 0) count = (uint32_t)cval;
+                if (inst->destroying || inst->destroy_pending) {
+                    inst_node_destroy_(inst, in, false);
+                    return LNV_ERR_PRECONDITION;
+                }
+                if (cv.type == LNV_VALUE_INT32) {
+                    if (cv.u.i > (int32_t)LNV_LAYOUT_MAX_REPEAT_ITEMS) count = LNV_LAYOUT_MAX_REPEAT_ITEMS;
+                    else if (cv.u.i > 0) count = (uint32_t)cv.u.i;
+                } else if (cv.type == LNV_VALUE_FLOAT && isfinite(cv.u.f)) {
+                    if (cv.u.f > (float)LNV_LAYOUT_MAX_REPEAT_ITEMS) count = LNV_LAYOUT_MAX_REPEAT_ITEMS;
+                    else if (cv.u.f >= 1.0f) count = (uint32_t)cv.u.f;
+                }
+            } else if (inst->destroying || inst->destroy_pending) {
+                inst_node_destroy_(inst, in, false);
+                return LNV_ERR_PRECONDITION;
             }
         }
         for (i = 0u; i < count; ++i) {
@@ -2494,25 +2556,40 @@ static LnvResult inst_build_repeat_node_(LnvLayoutInstance *inst, const LnvLayou
 static LnvResult comp_eval_params_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc,
                                    const LnvlSemaNode *sn, const LnvlSemaComp *comp,
                                    LnvNode parent_ui, const InstScope_ *scope,
-                                   LnvValue **out_pvals, char ***out_pstrs)
+                                   LnvValue **out_pvals, char ***out_pstrs,
+                                   LnvGradientStop ***out_pstops, LnvGridTrack ***out_ptracks)
 {
     LnvValue *pvals = NULL;
     char **pstrs = NULL;
+    LnvGradientStop **pstops = NULL;
+    LnvGridTrack **ptracks = NULL;
     uint32_t i, j;
 
     *out_pvals = NULL;
     *out_pstrs = NULL;
+    *out_pstops = NULL;
+    *out_ptracks = NULL;
     if (comp->param_count == 0u) return LNV_OK;
 
     pvals = (LnvValue *)lnv_alloc(inst->alloc, (size_t)comp->param_count * sizeof(LnvValue), LNV_ALIGNOF(LnvValue));
     pstrs = (char **)lnv_alloc(inst->alloc, (size_t)comp->param_count * sizeof(char *), LNV_ALIGNOF(char *));
-    if (pvals == NULL || pstrs == NULL) {
+    pstops = (LnvGradientStop **)lnv_alloc(inst->alloc, (size_t)comp->param_count * sizeof(LnvGradientStop *),
+                                           LNV_ALIGNOF(LnvGradientStop *));
+    ptracks = (LnvGridTrack **)lnv_alloc(inst->alloc, (size_t)comp->param_count * sizeof(LnvGridTrack *),
+                                         LNV_ALIGNOF(LnvGridTrack *));
+    if (pvals == NULL || pstrs == NULL || pstops == NULL || ptracks == NULL) {
         if (pvals != NULL) lnv_free(inst->alloc, pvals, (size_t)comp->param_count * sizeof(LnvValue), LNV_ALIGNOF(LnvValue));
         if (pstrs != NULL) lnv_free(inst->alloc, pstrs, (size_t)comp->param_count * sizeof(char *), LNV_ALIGNOF(char *));
+        if (pstops != NULL) lnv_free(inst->alloc, pstops, (size_t)comp->param_count * sizeof(LnvGradientStop *),
+                                     LNV_ALIGNOF(LnvGradientStop *));
+        if (ptracks != NULL) lnv_free(inst->alloc, ptracks, (size_t)comp->param_count * sizeof(LnvGridTrack *),
+                                      LNV_ALIGNOF(LnvGridTrack *));
         return LNV_ERR_OUT_OF_MEMORY;
     }
     memset(pvals, 0, (size_t)comp->param_count * sizeof(LnvValue));
     memset(pstrs, 0, (size_t)comp->param_count * sizeof(char *));
+    memset(pstops, 0, (size_t)comp->param_count * sizeof(LnvGradientStop *));
+    memset(ptracks, 0, (size_t)comp->param_count * sizeof(LnvGridTrack *));
     for (i = 0u; i < comp->param_count; ++i) {
         const LnvlSemaCompParam *cp = &doc->sema->comp_params[comp->param_start + i];
         const char *pname = rt_doc_str_(doc, cp->name_str);
@@ -2529,13 +2606,36 @@ static LnvResult comp_eval_params_(LnvLayoutInstance *inst, const LnvLayoutDoc *
             chosen_val = cp->default_val_idx;
         }
         if (chosen_val != UINT32_MAX && chosen_val < doc->sema->val_count) {
-            (void)lnv_layout_sema_val_to_ui_(doc->sema, &doc->sema->vals[chosen_val], (LnvValueType)cp->vtype,
-                                             NULL, inst->ui, parent_ui,
-                                             lnv_ui_effective_theme_(inst->ui, parent_ui),
-                                             &inst->hooks, scope->param_vals, scope->param_count,
-                                             inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
-                                             inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
-                                             &inst->tr_scratch, &pvals[i]);
+            const LnvlSemaVal *sv = &doc->sema->vals[chosen_val];
+            if (sv->kind == LNVL_VALP_ENUM) {
+                uint32_t eidx = 0u;
+                if (lnv_layout_schema_lookup_enum_(pname, rt_doc_str_(doc, sv->u.str_idx), &eidx)) {
+                    pvals[i].type = LNV_VALUE_ENUM;
+                    pvals[i].u.bits = eidx;
+                }
+            } else if (sv->kind == LNVL_VALP_FLAGS && sv->u.list.start + sv->u.list.count <= doc->sema->u32_count) {
+                uint32_t bits = 0u;
+                uint32_t fi;
+                bool ok = true;
+                for (fi = 0u; fi < sv->u.list.count; ++fi) {
+                    uint32_t eidx = 0u;
+                    const char *fn = rt_doc_str_(doc, doc->sema->u32_pool[sv->u.list.start + fi]);
+                    if (!lnv_layout_schema_lookup_enum_(pname, fn, &eidx) || eidx >= 32u) { ok = false; break; }
+                    bits |= (1u << eidx);
+                }
+                if (ok) {
+                    pvals[i].type = LNV_VALUE_FLAGS;
+                    pvals[i].u.bits = bits;
+                }
+            } else {
+                (void)lnv_layout_sema_val_to_ui_(doc->sema, sv, (LnvValueType)cp->vtype,
+                                                 NULL, inst->ui, parent_ui,
+                                                 lnv_ui_effective_theme_(inst->ui, parent_ui),
+                                                 &inst->hooks, scope->param_vals, scope->param_count,
+                                                 inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
+                                                 inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
+                                                 &inst->tr_scratch, &pvals[i]);
+            }
             if (pvals[i].type == LNV_VALUE_STRING) {
                 if (pvals[i].u.str.ptr != NULL &&
                     memchr(pvals[i].u.str.ptr, '\0', pvals[i].u.str.len) != NULL) {
@@ -2547,18 +2647,41 @@ static LnvResult comp_eval_params_(LnvLayoutInstance *inst, const LnvLayoutDoc *
                 }
                 pstrs[i] = rt_strdup_(inst->alloc, pvals[i].u.str.ptr, pvals[i].u.str.len);
                 if (pstrs[i] == NULL) {
-                    uint32_t k;
-                    for (k = 0u; k < i; ++k) rt_strfree_(inst->alloc, pstrs[k]);
-                    lnv_free(inst->alloc, pstrs, (size_t)comp->param_count * sizeof(char *), LNV_ALIGNOF(char *));
-                    lnv_free(inst->alloc, pvals, (size_t)comp->param_count * sizeof(LnvValue), LNV_ALIGNOF(LnvValue));
+                    inst_free_param_arrays_(inst->alloc, pvals, pstrs, pstops, ptracks, comp->param_count);
                     return LNV_ERR_OUT_OF_MEMORY;
                 }
                 pvals[i].u.str.ptr = pstrs[i];
+            } else if (pvals[i].type == LNV_VALUE_BRUSH && pvals[i].u.brush.stop_count > 0u &&
+                       pvals[i].u.brush.stops != NULL) {
+                size_t sb = (size_t)pvals[i].u.brush.stop_count * sizeof(LnvGradientStop);
+                pstops[i] = (LnvGradientStop *)lnv_alloc(inst->alloc, sb, LNV_ALIGNOF(LnvGradientStop));
+                if (pstops[i] == NULL) {
+                    pvals[i].u.brush.stops = NULL;
+                    pvals[i].u.brush.stop_count = 0u;
+                    inst_free_param_arrays_(inst->alloc, pvals, pstrs, pstops, ptracks, comp->param_count);
+                    return LNV_ERR_OUT_OF_MEMORY;
+                }
+                memcpy(pstops[i], pvals[i].u.brush.stops, sb);
+                pvals[i].u.brush.stops = pstops[i];
+            } else if (pvals[i].type == LNV_VALUE_TRACKS && pvals[i].u.tracks.count > 0u &&
+                       pvals[i].u.tracks.items != NULL) {
+                size_t tb = (size_t)pvals[i].u.tracks.count * sizeof(LnvGridTrack);
+                ptracks[i] = (LnvGridTrack *)lnv_alloc(inst->alloc, tb, LNV_ALIGNOF(LnvGridTrack));
+                if (ptracks[i] == NULL) {
+                    pvals[i].u.tracks.items = NULL;
+                    pvals[i].u.tracks.count = 0u;
+                    inst_free_param_arrays_(inst->alloc, pvals, pstrs, pstops, ptracks, comp->param_count);
+                    return LNV_ERR_OUT_OF_MEMORY;
+                }
+                memcpy(ptracks[i], pvals[i].u.tracks.items, tb);
+                pvals[i].u.tracks.items = ptracks[i];
             }
         }
     }
     *out_pvals = pvals;
     *out_pstrs = pstrs;
+    *out_pstops = pstops;
+    *out_ptracks = ptracks;
     return LNV_OK;
 }
 
@@ -2571,6 +2694,8 @@ static LnvResult inst_build_comp_ref_node_(LnvLayoutInstance *inst, const LnvLay
     const LnvlSemaComp *comp;
     LnvValue *pvals = NULL;
     char **pstrs = NULL;
+    LnvGradientStop **pstops = NULL;
+    LnvGridTrack **ptracks = NULL;
     LnvLayoutParamFrame_ *frame = NULL;
     LnvLayoutInstNode_ *in = NULL;
     InstScope_ csc;
@@ -2579,17 +2704,19 @@ static LnvResult inst_build_comp_ref_node_(LnvLayoutInstance *inst, const LnvLay
     if (sn->sym_widget >= doc->sema->comp_count) return LNV_ERR_INVALID_DATA;
     comp = &doc->sema->comps[sn->sym_widget];
     if (comp->template_root_node >= doc->sema->node_count) return LNV_ERR_INVALID_DATA;
-    r = comp_eval_params_(inst, doc, sn, comp, parent_ui, scope, &pvals, &pstrs);
+    r = comp_eval_params_(inst, doc, sn, comp, parent_ui, scope, &pvals, &pstrs, &pstops, &ptracks);
     if (r != LNV_OK) return r;
 
-    if (pvals != NULL || pstrs != NULL) {
+    if (pvals != NULL || pstrs != NULL || pstops != NULL || ptracks != NULL) {
         frame = (LnvLayoutParamFrame_ *)lnv_alloc(inst->alloc, sizeof(*frame), LNV_ALIGNOF(LnvLayoutParamFrame_));
         if (frame == NULL) {
-            inst_free_param_arrays_(inst->alloc, pvals, pstrs, comp->param_count);
+            inst_free_param_arrays_(inst->alloc, pvals, pstrs, pstops, ptracks, comp->param_count);
             return LNV_ERR_OUT_OF_MEMORY;
         }
         frame->vals = pvals;
         frame->strs = pstrs;
+        frame->stops = pstops;
+        frame->tracks = ptracks;
         frame->count = comp->param_count;
         frame->next = NULL;
     }
@@ -2608,7 +2735,7 @@ static LnvResult inst_build_comp_ref_node_(LnvLayoutInstance *inst, const LnvLay
     r = inst_build_node_(inst, doc, comp->template_root_node, parent_ui, before_ui, &csc,
                          stable_key_override, false, &in, stats);
     if (r != LNV_OK) {
-        inst_free_param_arrays_(inst->alloc, pvals, pstrs, comp->param_count);
+        inst_free_param_arrays_(inst->alloc, pvals, pstrs, pstops, ptracks, comp->param_count);
         if (frame != NULL) lnv_free(inst->alloc, frame, sizeof(*frame), LNV_ALIGNOF(LnvLayoutParamFrame_));
         return r;
     }
@@ -2813,8 +2940,10 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
         return LNV_ERR_LIMIT_EXCEEDED;
     }
 
-    /* Can we preserve in place? Only when both are plain WIDGETs with matching class ID and no `when`! */
+    /* Can we preserve in place? Only when both are plain WIDGETs with matching class ID, no `when`,
+       and `old_in` does not own component parameter frames (44-T). */
     if (old_in != NULL && old_in->kind == LNV_LAYOUT_INST_KIND_WIDGET &&
+        old_in->param_frames == NULL &&
         new_sn->kind == LNVL_SNODE_WIDGET && !new_sn->has_when) {
         const char *new_wname = rt_doc_str_(new_doc, new_doc->sema->syms[new_sn->sym_widget].name_str);
         LnvWidgetClassId new_wcls = 0u;
@@ -2874,10 +3003,13 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
             child_scope.id_override = NULL;
             child_scope.depth = scope->depth + 1u;
             for (cidx = new_sn->first_child_idx; cidx != UINT32_MAX; cidx = new_doc->sema->nodes[cidx].next_sibling_idx) {
-                uint32_t nth = count_prior_same_kind_(new_doc->sema, new_sema_idx, cidx);
-                char *ckey = compute_child_stable_key_(inst->alloc, new_doc, cidx, nth);
+                uint32_t nth;
+                char *ckey;
                 LnvLayoutInstNode_ *match = NULL;
                 LnvLayoutInstNode_ *c;
+                if (new_doc->sema->nodes[cidx].kind == LNVL_SNODE_SLOT) continue; /* 44-T */
+                nth = count_prior_same_kind_(new_doc->sema, new_sema_idx, cidx);
+                ckey = compute_child_stable_key_(inst->alloc, new_doc, cidx, nth);
                 if (ckey == NULL) {
                     inst_restore_child_order_(inst, old_in, old_order, old_cnt, new_order, k, false);
                     if (old_order != NULL) lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order),
@@ -3173,6 +3305,7 @@ void lnv_layout_instance_destroy(LnvLayoutInstance *inst)
     const LnvAllocator *alloc;
     uint32_t i;
     if (inst == NULL) return;
+    if (lnv_context_check_thread(inst->ctx) != LNV_OK) return;
     if (inst->busy_depth > 0u) {
         inst->destroying = true;
         inst->destroy_pending = true;

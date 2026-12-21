@@ -489,8 +489,11 @@ LnvResult lnv_layout_sema_val_to_ui_(const LnvlSemaDoc *doc,
         break;
     case LNVL_VALP_FLOAT:
         if (expected_type == LNV_VALUE_INT32) {
+            int32_t iv = 0;
+            LnvResult cr = lnv_layout_f32_to_i32_checked_(sv->u.f32, &iv);
+            if (cr != LNV_OK) return cr;
             v.type = LNV_VALUE_INT32;
-            v.u.i = (int32_t)sv->u.f32;
+            v.u.i = iv;
         } else if (expected_type == LNV_VALUE_LENGTH) {
             v.type = LNV_VALUE_LENGTH;
             v.u.length = lnv_length_dp(sv->u.f32);
@@ -519,13 +522,8 @@ LnvResult lnv_layout_sema_val_to_ui_(const LnvlSemaDoc *doc,
     case LNVL_VALP_ENUM: {
         const char *ename = doc_str_(doc, sv->u.str_idx, NULL);
         uint32_t idx = 0u;
-        if (prop_info != NULL) {
-            if (!lookup_enum_name_(prop_info, ename, &idx)) return LNV_ERR_NOT_FOUND;
-        } else {
-            /* Theme/StyleSheet context without live LnvUi: resolve against built-in schema if possible. */
-            v.type = LNV_VALUE_ENUM;
-            v.u.bits = 0u;
-            break;
+        if (prop_info == NULL || !lookup_enum_name_(prop_info, ename, &idx)) {
+            return LNV_ERR_NOT_FOUND;
         }
         v.type = LNV_VALUE_ENUM;
         v.u.bits = idx;
@@ -535,13 +533,12 @@ LnvResult lnv_layout_sema_val_to_ui_(const LnvlSemaDoc *doc,
         uint32_t bits = 0u;
         uint32_t i;
         if (sv->u.list.start + sv->u.list.count > doc->u32_count) return LNV_ERR_INVALID_DATA;
+        if (prop_info == NULL && sv->u.list.count > 0u) return LNV_ERR_NOT_FOUND;
         for (i = 0u; i < sv->u.list.count; ++i) {
             const char *fname = doc_str_(doc, doc->u32_pool[sv->u.list.start + i], NULL);
             uint32_t idx = 0u;
-            if (prop_info != NULL) {
-                if (!lookup_enum_name_(prop_info, fname, &idx) || idx >= 32u) return LNV_ERR_NOT_FOUND;
-                bits |= (1u << idx);
-            }
+            if (!lookup_enum_name_(prop_info, fname, &idx) || idx >= 32u) return LNV_ERR_NOT_FOUND;
+            bits |= (1u << idx);
         }
         v.type = LNV_VALUE_FLAGS;
         v.u.bits = bits;
@@ -726,6 +723,15 @@ static LnvNode doc_null_node_(void)
     return n;
 }
 
+LnvResult lnv_layout_f32_to_i32_checked_(float f, int32_t *out)
+{
+    if (out == NULL || !isfinite(f)) return LNV_ERR_INVALID_ARGUMENT;
+    /* (float)INT32_MIN == -2147483648.0f (exact); 2^31 == 2147483648.0f (exact). */
+    if (f < -2147483648.0f || f >= 2147483648.0f) return LNV_ERR_OVERFLOW;
+    *out = (int32_t)f;
+    return LNV_OK;
+}
+
 static bool schema_lookup_enum_for_prop_(const char *prop_name, const char *ename, uint32_t *out_idx)
 {
     const LnvlSchemaTable *sch = lnvl_builtin_schema();
@@ -745,6 +751,11 @@ static bool schema_lookup_enum_for_prop_(const char *prop_name, const char *enam
         }
     }
     return false;
+}
+
+bool lnv_layout_schema_lookup_enum_(const char *prop_name, const char *ename, uint32_t *out_idx)
+{
+    return schema_lookup_enum_for_prop_(prop_name, ename, out_idx);
 }
 
 LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
@@ -872,16 +883,42 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
         const LnvlSemaThemeToken *tk = &doc->theme_tokens[blk->token_start + i];
         const LnvlSemaVal *sv = &doc->vals[tk->val_idx];
         tokens[i].name = doc_str_(doc, tk->name_str, NULL);
-        r = lnv_layout_sema_val_to_ui_(doc, sv, (LnvValueType)tk->vtype, NULL, NULL, doc_null_node_(),
-                                       eff_base, NULL, NULL, 0u,
-                                       stops_pool != NULL ? stops_pool + stop_cursor : NULL,
-                                       total_stops - stop_cursor,
-                                       tracks_pool != NULL ? tracks_pool + track_cursor : NULL,
-                                       total_tracks - track_cursor,
-                                       NULL, &tokens[i].value);
-        if (r != LNV_OK) goto cleanup;
-        if (sv->kind == LNVL_VALP_BRUSH && sv->u.brush.brush_type != 0u) stop_cursor += sv->u.brush.stop_count;
-        if (sv->kind == LNVL_VALP_TRACKS) track_cursor += sv->u.list.count;
+        if (sv->kind == LNVL_VALP_ENUM) {
+            uint32_t eidx = 0u;
+            if (!schema_lookup_enum_for_prop_(tokens[i].name, doc_str_(doc, sv->u.str_idx, NULL), &eidx)) {
+                r = LNV_ERR_NOT_FOUND;
+                goto cleanup;
+            }
+            tokens[i].value.type = LNV_VALUE_ENUM;
+            tokens[i].value.u.bits = eidx;
+        } else if (sv->kind == LNVL_VALP_FLAGS) {
+            uint32_t bits = 0u;
+            uint32_t fi;
+            if (sv->u.list.start + sv->u.list.count > doc->u32_count) { r = LNV_ERR_INVALID_DATA; goto cleanup; }
+            for (fi = 0u; fi < sv->u.list.count; ++fi) {
+                uint32_t eidx = 0u;
+                if (!schema_lookup_enum_for_prop_(tokens[i].name,
+                                                  doc_str_(doc, doc->u32_pool[sv->u.list.start + fi], NULL),
+                                                  &eidx) || eidx >= 32u) {
+                    r = LNV_ERR_NOT_FOUND;
+                    goto cleanup;
+                }
+                bits |= (1u << eidx);
+            }
+            tokens[i].value.type = LNV_VALUE_FLAGS;
+            tokens[i].value.u.bits = bits;
+        } else {
+            r = lnv_layout_sema_val_to_ui_(doc, sv, (LnvValueType)tk->vtype, NULL, NULL, doc_null_node_(),
+                                           eff_base, NULL, NULL, 0u,
+                                           stops_pool != NULL ? stops_pool + stop_cursor : NULL,
+                                           total_stops - stop_cursor,
+                                           tracks_pool != NULL ? tracks_pool + track_cursor : NULL,
+                                           total_tracks - track_cursor,
+                                           NULL, &tokens[i].value);
+            if (r != LNV_OK) goto cleanup;
+            if (sv->kind == LNVL_VALP_BRUSH && sv->u.brush.brush_type != 0u) stop_cursor += sv->u.brush.stop_count;
+            if (sv->kind == LNVL_VALP_TRACKS) track_cursor += sv->u.list.count;
+        }
     }
 
     for (i = 0u; i < blk->rule_count; ++i) {
@@ -907,18 +944,24 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                 ds->value.type = LNV_VALUE_NONE;
             } else if (sv->kind == LNVL_VALP_ENUM) {
                 uint32_t eidx = 0u;
-                (void)schema_lookup_enum_for_prop_(pname, doc_str_(doc, sv->u.str_idx, NULL), &eidx);
+                if (!schema_lookup_enum_for_prop_(pname, doc_str_(doc, sv->u.str_idx, NULL), &eidx)) {
+                    r = LNV_ERR_NOT_FOUND;
+                    goto cleanup;
+                }
                 ds->value.type = LNV_VALUE_ENUM;
                 ds->value.u.bits = eidx;
             } else if (sv->kind == LNVL_VALP_FLAGS) {
                 uint32_t bits = 0u;
                 uint32_t fi;
+                if (sv->u.list.start + sv->u.list.count > doc->u32_count) { r = LNV_ERR_INVALID_DATA; goto cleanup; }
                 for (fi = 0u; fi < sv->u.list.count; ++fi) {
                     uint32_t eidx = 0u;
-                    if (schema_lookup_enum_for_prop_(pname, doc_str_(doc, doc->u32_pool[sv->u.list.start + fi], NULL), &eidx) &&
-                        eidx < 32u) {
-                        bits |= (1u << eidx);
+                    if (!schema_lookup_enum_for_prop_(pname, doc_str_(doc, doc->u32_pool[sv->u.list.start + fi], NULL), &eidx) ||
+                        eidx >= 32u) {
+                        r = LNV_ERR_NOT_FOUND;
+                        goto cleanup;
                     }
+                    bits |= (1u << eidx);
                 }
                 ds->value.type = LNV_VALUE_FLAGS;
                 ds->value.u.bits = bits;
