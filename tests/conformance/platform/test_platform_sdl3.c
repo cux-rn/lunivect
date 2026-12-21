@@ -28,6 +28,9 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#  ifndef WM_DWMCOLORIZATIONCOLORCHANGED
+#    define WM_DWMCOLORIZATIONCOLORCHANGED 0x0320u
+#  endif
 #  include <wchar.h>
 #elif defined(__linux__)
 #  include <dlfcn.h>
@@ -2780,6 +2783,33 @@ static void test_preferred_locales_and_event_sdl3(void)
     sfx_destroy(&f);
 }
 
+#if defined(_WIN32)
+typedef struct Win32SysPrefsWakeArgs_ {
+    HWND hwnd;
+} Win32SysPrefsWakeArgs_;
+
+static void win32_sysprefs_wake_thread_(void *arg)
+{
+    Win32SysPrefsWakeArgs_ *a = (Win32SysPrefsWakeArgs_ *)arg;
+    lnv_sleep_ns(50 * LNV_NS_PER_MS);
+    /* WM_SETTINGCHANGE is sync-only for cross-thread PostMessageW/SendNotifyMessageW (err 1159);
+     * WM_DWMCOLORIZATIONCOLORCHANGED triggers the identical dirty + SDL_PushEvent wake path. */
+    (void)PostMessageW(a->hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0, 0);
+}
+
+static HWND win32_find_own_sysprefs_hwnd_(void)
+{
+    DWORD my_pid = GetCurrentProcessId();
+    HWND hw = NULL;
+    while ((hw = FindWindowExW(NULL, hw, L"LunivectSysPrefsListener", NULL)) != NULL) {
+        DWORD pid = 0u;
+        (void)GetWindowThreadProcessId(hw, &pid);
+        if (pid == my_pid) return hw;
+    }
+    return NULL;
+}
+#endif
+
 static void test_system_prefs_smoke_sdl3(void)
 {
     LnvTrackingAllocator tr;
@@ -2821,9 +2851,27 @@ static void test_system_prefs_smoke_sdl3(void)
         LnvPlatformCaps caps;
         lnv_platform_caps(p, &caps);
         if (strcmp(caps.video_driver, "windows") == 0) {
+            HWND own_hw;
             LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_HIGH_CONTRAST_KNOWN) != 0u);
             LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_REDUCED_MOTION_KNOWN) != 0u);
             LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_ACCENT_COLOR_KNOWN) != 0u);
+            /* 41#9 / KI-1045: broadcast WM_SETTINGCHANGE wakes idle wait_event promptly via wake_type. */
+            own_hw = win32_find_own_sysprefs_hwnd_();
+            LNV_REQUIRE(own_hw != NULL);
+            {
+                LnvEvent ev;
+                Win32SysPrefsWakeArgs_ wa;
+                LnvThread *wt = NULL;
+                int64_t t0, elapsed_ns;
+                while (lnv_platform_poll_event(p, &ev)) {}
+                wa.hwnd = own_hw;
+                LNV_REQUIRE(lnv_thread_create(NULL, win32_sysprefs_wake_thread_, &wa, "sp-wake", &wt) == LNV_OK);
+                t0 = lnv_time_now_ns();
+                (void)lnv_platform_wait_event(p, 1500 * LNV_NS_PER_MS, &ev);
+                elapsed_ns = lnv_time_now_ns() - t0;
+                lnv_thread_join(wt);
+                LNV_CHECK(elapsed_ns < 500 * LNV_NS_PER_MS);
+            }
         }
     }
 #endif
@@ -4412,6 +4460,143 @@ static void test_outgoing_dnd_native_contract(void)
         LNV_CHECK_EQ_U64((uint64_t)(m.wParam & (MK_LBUTTON | MK_RBUTTON)), (uint64_t)MK_RBUTTON);
         LNV_CHECK(PeekMessageW(&m, msg_hw, WM_RBUTTONUP, WM_RBUTTONUP, PM_REMOVE) == 0);
         DestroyWindow(msg_hw);
+    }
+
+    /* 2c. 41#5 / KI-1043: preview hotspot clamping in double avoids LONG overflow on extreme DIP inputs. */
+    {
+        int32_t hx = -1, hy = -1;
+        lnv_win32_drag_clamp_hotspot_for_test_(1, 2, 1.5f, 4u, 4u, &hx, &hy);
+        LNV_CHECK_EQ_INT(hx, 2);
+        LNV_CHECK_EQ_INT(hy, 3);
+        lnv_win32_drag_clamp_hotspot_for_test_(-5, INT32_MIN, 1.5f, 4u, 4u, &hx, &hy);
+        LNV_CHECK_EQ_INT(hx, 0);
+        LNV_CHECK_EQ_INT(hy, 0);
+        lnv_win32_drag_clamp_hotspot_for_test_(INT32_MAX, 99999, 2.0f, 4u, 4u, &hx, &hy);
+        LNV_CHECK_EQ_INT(hx, 3);
+        LNV_CHECK_EQ_INT(hy, 3);
+        lnv_win32_drag_clamp_hotspot_for_test_(2, 2, (float)NAN, 4u, 4u, &hx, &hy);
+        LNV_CHECK_EQ_INT(hx, 0);
+        LNV_CHECK_EQ_INT(hy, 0);
+    }
+
+    /* 2d. 41#16 / KI-1049: BITMAPV5HEADER image/bmp advertises & serves BOTH CF_DIBV5 and CF_DIB via GetData,
+     *     stripping bfOffBits gap bytes and preserving BI_BITFIELDS masks; corrupt BMP fails shell create. */
+    {
+        uint32_t comp_i;
+        for (comp_i = 0u; comp_i < 2u; ++comp_i) {
+            static const uint8_t px[16] = {
+                0x11u, 0x22u, 0x33u, 0xFFu, 0x44u, 0x55u, 0x66u, 0xFFu,
+                0x77u, 0x88u, 0x99u, 0xFFu, 0xAAu, 0xBBu, 0xCCu, 0xFFu
+            };
+            uint32_t bi_comp = (comp_i == 0u) ? 0u /* BI_RGB */ : 3u /* BI_BITFIELDS */;
+            uint32_t mask_sz = (comp_i == 0u) ? 0u : 12u;
+            uint32_t off_bits = 14u + 124u + 8u; /* 8-byte gap between V5 header and pixel array */
+            uint8_t bmp[14u + 124u + 8u + 16u];
+            LnvDragPayload_ bpl;
+            LnvDragMimeItem_ bmi;
+            void *bshell;
+            IDataObject *bdobj;
+            FORMATETC bfmt;
+            STGMEDIUM bmed;
+
+            memset(bmp, 0, sizeof(bmp));
+            bmp[0] = (uint8_t)'B';
+            bmp[1] = (uint8_t)'M';
+            {
+                uint32_t fsz = (uint32_t)sizeof(bmp);
+                uint32_t bi_sz = 124u, w = 2u, h = 2u, sz_img = 16u;
+                uint16_t planes = 1u, bpp = 32u;
+                memcpy(bmp + 2u, &fsz, 4u);
+                memcpy(bmp + 10u, &off_bits, 4u);
+                memcpy(bmp + 14u, &bi_sz, 4u);
+                memcpy(bmp + 18u, &w, 4u);
+                memcpy(bmp + 22u, &h, 4u);
+                memcpy(bmp + 26u, &planes, 2u);
+                memcpy(bmp + 28u, &bpp, 2u);
+                memcpy(bmp + 30u, &bi_comp, 4u);
+                memcpy(bmp + 34u, &sz_img, 4u);
+                if (bi_comp == 3u) {
+                    uint32_t rm = 0x00FF0000u, gm = 0x0000FF00u, bm = 0x000000FFu;
+                    memcpy(bmp + 14u + 40u, &rm, 4u);
+                    memcpy(bmp + 14u + 44u, &gm, 4u);
+                    memcpy(bmp + 14u + 48u, &bm, 4u);
+                }
+            }
+            memset(bmp + 14u + 124u, 0x5Au, 8u);
+            memcpy(bmp + off_bits, px, sizeof(px));
+
+            memset(&bpl, 0, sizeof(bpl));
+            memset(&bmi, 0, sizeof(bmi));
+            bpl.allowed_actions = LNV_DRAG_ACTION_COPY;
+            strcpy(bmi.canon_mime, "image/bmp");
+            bmi.data = bmp;
+            bmi.size = sizeof(bmp);
+            bpl.mimes = &bmi;
+            bpl.mime_count = 1u;
+
+            bshell = lnv_win32_drag_create_shell_for_test_(&bpl);
+            LNV_REQUIRE(bshell != NULL);
+            bdobj = (IDataObject *)bshell;
+
+            memset(&bfmt, 0, sizeof(bfmt));
+            bfmt.dwAspect = DVASPECT_CONTENT;
+            bfmt.lindex = -1;
+            bfmt.tymed = TYMED_HGLOBAL;
+
+            /* CF_DIBV5 */
+            bfmt.cfFormat = CF_DIBV5;
+            LNV_CHECK(IDataObject_QueryGetData(bdobj, &bfmt) == S_OK);
+            memset(&bmed, 0, sizeof(bmed));
+            LNV_CHECK(SUCCEEDED(IDataObject_GetData(bdobj, &bfmt, &bmed)));
+            {
+                const uint8_t *d = (const uint8_t *)GlobalLock(bmed.hGlobal);
+                uint32_t got_bi = 0u;
+                LNV_REQUIRE(d != NULL);
+                LNV_CHECK(GlobalSize(bmed.hGlobal) >= 124u + sizeof(px));
+                memcpy(&got_bi, d, 4u);
+                LNV_CHECK_EQ_U64(got_bi, 124u);
+                LNV_CHECK(memcmp(d + 124u, px, sizeof(px)) == 0);
+                GlobalUnlock(bmed.hGlobal);
+                ReleaseStgMedium(&bmed);
+            }
+
+            /* CF_DIB (40-byte BITMAPINFOHEADER fallback for targets that only accept CF_DIB) */
+            bfmt.cfFormat = CF_DIB;
+            LNV_CHECK(IDataObject_QueryGetData(bdobj, &bfmt) == S_OK);
+            memset(&bmed, 0, sizeof(bmed));
+            LNV_CHECK(SUCCEEDED(IDataObject_GetData(bdobj, &bfmt, &bmed)));
+            {
+                const uint8_t *d = (const uint8_t *)GlobalLock(bmed.hGlobal);
+                uint32_t got_bi = 0u;
+                LNV_REQUIRE(d != NULL);
+                LNV_CHECK(GlobalSize(bmed.hGlobal) >= 40u + mask_sz + sizeof(px));
+                memcpy(&got_bi, d, 4u);
+                LNV_CHECK_EQ_U64(got_bi, 40u);
+                if (mask_sz == 12u) {
+                    LNV_CHECK(memcmp(d + 40u, bmp + 14u + 40u, 12u) == 0);
+                }
+                LNV_CHECK(memcmp(d + 40u + mask_sz, px, sizeof(px)) == 0);
+                GlobalUnlock(bmed.hGlobal);
+                ReleaseStgMedium(&bmed);
+            }
+
+            lnv_win32_drag_unbind_shell_for_test_(bshell);
+            lnv_win32_drag_release_shell_for_test_(bshell);
+        }
+        {
+            uint8_t bad_bmp[16] = {'X', 'X', 0};
+            LnvDragPayload_ bpl;
+            LnvDragMimeItem_ bmi;
+            memset(&bpl, 0, sizeof(bpl));
+            memset(&bmi, 0, sizeof(bmi));
+            bpl.allowed_actions = LNV_DRAG_ACTION_COPY;
+            strcpy(bmi.canon_mime, "image/bmp");
+            bmi.data = bad_bmp;
+            bmi.size = sizeof(bad_bmp);
+            bpl.mimes = &bmi;
+            bpl.mime_count = 1u;
+            LNV_CHECK(lnv_win32_drag_create_shell_for_test_(&bpl) == NULL);
+        }
     }
 
     /* 3. Calling start_drag on a COM MTA thread returns LNV_ERR_PRECONDITION. */

@@ -5948,6 +5948,154 @@ static void test_host_b4_platform_fixes(void)
     }
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+typedef struct FakePortalCase_ {
+    int mode; /* 0=std reduced-motion, 1=gnome fallback reduce, 2=gnome fallback enabled, 3=hang */
+    bool emit_change_on_first;
+    bool emitted;
+} FakePortalCase_;
+
+static LnvLinuxPortalFakeKind_ fake_portal_on_read_(void *user, const char *ns, const char *key,
+                                                    uint32_t *out_u32, double out_rgb[3],
+                                                    bool *out_emit_change)
+{
+    FakePortalCase_ *fc = (FakePortalCase_ *)user;
+    LNV_UNUSED(out_rgb);
+    if (fc->emit_change_on_first && !fc->emitted) {
+        fc->emitted = true;
+        *out_emit_change = true;
+    }
+    if (fc->mode == 3) {
+        return LNV_PORTAL_FAKE_HANG_;
+    }
+    if (strcmp(ns, "org.freedesktop.appearance") == 0 && strcmp(key, "reduced-motion") == 0) {
+        if (fc->mode == 0) {
+            *out_u32 = 1u;
+            return LNV_PORTAL_FAKE_UINT32_;
+        }
+        return LNV_PORTAL_FAKE_ERROR_;
+    }
+    if (strcmp(ns, "org.gnome.desktop.interface") == 0 && strcmp(key, "enable-animations") == 0) {
+        *out_u32 = (fc->mode == 1) ? 0u : 1u;
+        return LNV_PORTAL_FAKE_BOOL_;
+    }
+    if (strcmp(ns, "org.freedesktop.appearance") == 0 && strcmp(key, "contrast") == 0) {
+        *out_u32 = 1u;
+        return LNV_PORTAL_FAKE_UINT32_;
+    }
+    return LNV_PORTAL_FAKE_ERROR_;
+}
+
+static void test_host_linux_fake_dbus_sysprefs(void)
+{
+    HostFx f;
+    LNV_REQUIRE(hfx_init(&f, false));
+
+    /* A. Standard org.freedesktop.appearance/reduced-motion = 1 wins; GNOME fallback is NOT queried;
+     *    SettingChanged signal buffered during a read is preserved for drain. */
+    {
+        FakePortalCase_ fc;
+        LnvLinuxPortalFakeState_ fs;
+        LnvSystemPrefs sp;
+        void *st;
+        memset(&fc, 0, sizeof(fc));
+        fc.mode = 0;
+        fc.emit_change_on_first = true;
+        memset(&fs, 0, sizeof(fs));
+        fs.on_read = fake_portal_on_read_;
+        fs.user = &fc;
+        st = lnv_linux_system_prefs_create_fake_for_test_(f.p, &fs, 500, false);
+        LNV_REQUIRE(st != NULL);
+        LNV_CHECK(lnv_linux_system_prefs_refresh_for_test_(st));
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&fs.read_count, LNV_ORDER_ACQUIRE), 4u);
+        sp = lnv_system_prefs_default();
+        LNV_CHECK_OK(lnv_linux_system_prefs_query_(st, &sp));
+        LNV_CHECK((sp.known_mask & LNV_SYS_PREF_REDUCED_MOTION_KNOWN) != 0u);
+        LNV_CHECK(sp.reduced_motion);
+        LNV_CHECK((sp.known_mask & LNV_SYS_PREF_HIGH_CONTRAST_KNOWN) != 0u);
+        LNV_CHECK(sp.high_contrast);
+        LNV_CHECK(lnv_linux_system_prefs_take_dirty_(st));
+        LNV_CHECK(lnv_linux_system_prefs_drain_for_test_(st));
+        lnv_linux_system_prefs_destroy_(f.p, st);
+    }
+
+    /* B. Missing standard reduced-motion falls back to org.gnome.desktop.interface/enable-animations. */
+    {
+        int m;
+        for (m = 1; m <= 2; ++m) {
+            FakePortalCase_ fc;
+            LnvLinuxPortalFakeState_ fs;
+            LnvSystemPrefs sp;
+            void *st;
+            memset(&fc, 0, sizeof(fc));
+            fc.mode = m;
+            memset(&fs, 0, sizeof(fs));
+            fs.on_read = fake_portal_on_read_;
+            fs.user = &fc;
+            st = lnv_linux_system_prefs_create_fake_for_test_(f.p, &fs, 500, false);
+            LNV_REQUIRE(st != NULL);
+            LNV_CHECK(lnv_linux_system_prefs_refresh_for_test_(st));
+            LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&fs.read_count, LNV_ORDER_ACQUIRE), 5u);
+            sp = lnv_system_prefs_default();
+            LNV_CHECK_OK(lnv_linux_system_prefs_query_(st, &sp));
+            LNV_CHECK((sp.known_mask & LNV_SYS_PREF_REDUCED_MOTION_KNOWN) != 0u);
+            LNV_CHECK(sp.reduced_motion == (m == 1));
+            lnv_linux_system_prefs_destroy_(f.p, st);
+        }
+    }
+
+    /* C. Portal hang times out on the FIRST read and aborts the round (does NOT do 4-5 serial timeouts). */
+    {
+        FakePortalCase_ fc;
+        LnvLinuxPortalFakeState_ fs;
+        void *st;
+        int64_t t0, elapsed_ns;
+        memset(&fc, 0, sizeof(fc));
+        fc.mode = 3;
+        memset(&fs, 0, sizeof(fs));
+        fs.on_read = fake_portal_on_read_;
+        fs.user = &fc;
+        st = lnv_linux_system_prefs_create_fake_for_test_(f.p, &fs, 120, false);
+        LNV_REQUIRE(st != NULL);
+        t0 = lnv_time_now_ns();
+        LNV_CHECK(!lnv_linux_system_prefs_refresh_for_test_(st));
+        elapsed_ns = lnv_time_now_ns() - t0;
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&fs.read_count, LNV_ORDER_ACQUIRE), 1u);
+        LNV_CHECK(elapsed_ns < 500000000ll);
+        lnv_linux_system_prefs_destroy_(f.p, st);
+    }
+
+    /* D. Background thread blocked in a 2 s hanging portal read wakes and joins within 500 ms on destroy. */
+    {
+        FakePortalCase_ fc;
+        LnvLinuxPortalFakeState_ fs;
+        void *st;
+        int64_t t0, destroy_ns;
+        uint32_t waited = 0u;
+        memset(&fc, 0, sizeof(fc));
+        fc.mode = 3;
+        memset(&fs, 0, sizeof(fs));
+        fs.on_read = fake_portal_on_read_;
+        fs.user = &fc;
+        st = lnv_linux_system_prefs_create_fake_for_test_(f.p, &fs, 2000, true);
+        LNV_REQUIRE(st != NULL);
+        while (lnv_atomic_load_u32(&fs.read_count, LNV_ORDER_ACQUIRE) == 0u && waited < 200u) {
+            lnv_sleep_ns(2 * LNV_NS_PER_MS);
+            waited++;
+        }
+        LNV_CHECK(lnv_atomic_load_u32(&fs.read_count, LNV_ORDER_ACQUIRE) >= 1u);
+        t0 = lnv_time_now_ns();
+        lnv_linux_system_prefs_destroy_(f.p, st);
+        destroy_ns = lnv_time_now_ns() - t0;
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&fs.read_count, LNV_ORDER_ACQUIRE), 1u);
+        LNV_CHECK(destroy_ns < 500000000ll);
+    }
+
+    lnv_platform_destroy(f.p);
+    lnv_context_destroy(f.ctx);
+}
+#endif
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -5988,5 +6136,8 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.mobile_insets_text_input_ex_and_orientation",
      test_host_mobile_insets_text_input_ex_and_orientation},
     {"platform.host.b4_platform_fixes", test_host_b4_platform_fixes},
+#if defined(__linux__) && !defined(__ANDROID__)
+    {"platform.host.linux_fake_dbus_sysprefs", test_host_linux_fake_dbus_sysprefs},
+#endif
 };
 LNV_TEST_SUITE_COUNT(platform_host);

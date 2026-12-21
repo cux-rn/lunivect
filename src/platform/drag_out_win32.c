@@ -1178,6 +1178,21 @@ static HWND lnv_w32d_src_hwnd_(const LnvPlatformWindow *src)
     return (HWND)src->surface.window;
 }
 
+static void lnv_w32d_clamp_hotspot_(int32_t hx_dip, int32_t hy_dip, float eff_scale,
+                                    uint32_t w, uint32_t h, LONG *out_x, LONG *out_y)
+{
+    double hxd = floor((double)hx_dip * (double)eff_scale + 0.5);
+    double hyd = floor((double)hy_dip * (double)eff_scale + 0.5);
+    double max_x = (double)(w > 0u ? w - 1u : 0u);
+    double max_y = (double)(h > 0u ? h - 1u : 0u);
+    if (!isfinite(hxd) || hxd < 0.0) hxd = 0.0;
+    else if (hxd > max_x) hxd = max_x;
+    if (!isfinite(hyd) || hyd < 0.0) hyd = 0.0;
+    else if (hyd > max_y) hyd = max_y;
+    *out_x = (LONG)hxd;
+    *out_y = (LONG)hyd;
+}
+
 static HRESULT lnv_w32d_attach_preview_(LnvW32DragShell_ *s, const LnvDragPayload_ *pl, float scale)
 {
     IDragSourceHelper *helper = NULL;
@@ -1232,18 +1247,7 @@ static HRESULT lnv_w32d_attach_preview_(LnvW32DragShell_ *s, const LnvDragPayloa
         }
     }
 
-    {
-        double hxd = floor((double)pl->preview_hotspot_x_dip * (double)eff_scale + 0.5);
-        double hyd = floor((double)pl->preview_hotspot_y_dip * (double)eff_scale + 0.5);
-        double max_x = (double)(w > 0u ? w - 1u : 0u);
-        double max_y = (double)(h > 0u ? h - 1u : 0u);
-        if (!isfinite(hxd) || hxd < 0.0) hxd = 0.0;
-        else if (hxd > max_x) hxd = max_x;
-        if (!isfinite(hyd) || hyd < 0.0) hyd = 0.0;
-        else if (hyd > max_y) hyd = max_y;
-        hx = (LONG)hxd;
-        hy = (LONG)hyd;
-    }
+    lnv_w32d_clamp_hotspot_(pl->preview_hotspot_x_dip, pl->preview_hotspot_y_dip, eff_scale, w, h, &hx, &hy);
 
     memset(&shdi, 0, sizeof(shdi));
     shdi.sizeDragImage.cx = (LONG)w;
@@ -1430,6 +1434,16 @@ int32_t lnv_win32_drag_attach_preview_for_test_(void *shell, const LnvDragPayloa
         LeaveCriticalSection(&s->cs);
     }
     return (int32_t)hr;
+}
+
+void lnv_win32_drag_clamp_hotspot_for_test_(int32_t hx_dip, int32_t hy_dip, float scale,
+                                            uint32_t w, uint32_t h,
+                                            int32_t *out_x, int32_t *out_y)
+{
+    LONG x = 0, y = 0;
+    lnv_w32d_clamp_hotspot_(hx_dip, hy_dip, scale, w, h, &x, &y);
+    if (out_x != NULL) *out_x = (int32_t)x;
+    if (out_y != NULL) *out_y = (int32_t)y;
 }
 
 uint32_t lnv_win32_drag_post_released_buttons_for_test_(void *hwnd, uint32_t init_mask, uint32_t now_mask)

@@ -466,6 +466,9 @@ void lnv_win32_drag_unbind_shell_for_test_(void *shell);
 void lnv_win32_drag_release_shell_for_test_(void *shell);
 int32_t lnv_win32_drag_attach_preview_for_test_(void *shell, const LnvDragPayload_ *payload,
                                                 float scale, uint32_t *out_extra_count);
+void lnv_win32_drag_clamp_hotspot_for_test_(int32_t hx_dip, int32_t hy_dip, float scale,
+                                            uint32_t w, uint32_t h,
+                                            int32_t *out_x, int32_t *out_y);
 uint32_t lnv_win32_drag_post_released_buttons_for_test_(void *hwnd, uint32_t init_mask, uint32_t now_mask);
 #endif
 
@@ -531,6 +534,25 @@ void *lnv_linux_system_prefs_init_(LnvPlatform *p, uint32_t wake_type);
 void lnv_linux_system_prefs_destroy_(LnvPlatform *p, void *state);
 bool lnv_linux_system_prefs_take_dirty_(void *state);
 LnvResult lnv_linux_system_prefs_query_(void *state, LnvSystemPrefs *out);
+/* Test-only fake portal reply specification (exercising the real non-blocking D-Bus read/abort/thread loop). */
+typedef enum LnvLinuxPortalFakeKind_ {
+    LNV_PORTAL_FAKE_HANG_ = 0,
+    LNV_PORTAL_FAKE_ERROR_ = 1,
+    LNV_PORTAL_FAKE_UINT32_ = 2,
+    LNV_PORTAL_FAKE_BOOL_ = 3,
+    LNV_PORTAL_FAKE_RGB_ = 4
+} LnvLinuxPortalFakeKind_;
+typedef struct LnvLinuxPortalFakeState_ {
+    LnvLinuxPortalFakeKind_ (*on_read)(void *user, const char *ns, const char *key,
+                                       uint32_t *out_u32, double out_rgb[3], bool *out_emit_change);
+    void *user;
+    LnvAtomicU32 read_count;
+    LnvAtomicU32 saw_setting_changed;
+} LnvLinuxPortalFakeState_;
+void *lnv_linux_system_prefs_create_fake_for_test_(LnvPlatform *p, LnvLinuxPortalFakeState_ *fake,
+                                                   int timeout_ms, bool start_thread);
+bool lnv_linux_system_prefs_refresh_for_test_(void *state);
+bool lnv_linux_system_prefs_drain_for_test_(void *state);
 #endif
 #if defined(__ANDROID__)
 LnvResult lnv_system_prefs_android_jni_(void *jni_env, void *context, LnvSystemPrefs *out_prefs);
