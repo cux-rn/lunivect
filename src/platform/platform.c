@@ -263,9 +263,15 @@ static LnvResult lnv_platform_close_window_ime_strict_(LnvPlatform *p, LnvPlatfo
     LnvResult r = LNV_OK;
     if (p == NULL || w == NULL) return LNV_OK;
     wid = w->id;
-    if (!w->native_lost && p->be != NULL && p->be->window_set_text_input != NULL) {
+    if (!w->native_lost && p->be != NULL &&
+        (p->be->window_set_text_input_ex != NULL || p->be->window_set_text_input != NULL)) {
         w->ime_stopping = true;
-        r = lnv_platform_be_set_text_input_(p, w, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+        if (p->be->window_set_text_input != NULL) {
+            r = lnv_platform_be_set_text_input_(p, w, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+        } else {
+            LnvTextInputConfig off_cfg = lnv_text_input_config_default();
+            r = p->be->window_set_text_input_ex(p, w, &off_cfg);
+        }
     }
     {
         LnvPlatformWindow *cur = p->windows;
@@ -296,10 +302,16 @@ static void lnv_platform_close_window_ime_force_(LnvPlatform *p, LnvPlatformWind
     uint32_t wid;
     if (p == NULL || w == NULL) return;
     wid = w->id;
-    if (!w->native_lost && p->be != NULL && p->be->window_set_text_input != NULL) {
+    if (!w->native_lost && p->be != NULL &&
+        (p->be->window_set_text_input_ex != NULL || p->be->window_set_text_input != NULL)) {
         LnvResult r;
         w->ime_stopping = true;
-        r = lnv_platform_be_set_text_input_(p, w, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+        if (p->be->window_set_text_input != NULL) {
+            r = lnv_platform_be_set_text_input_(p, w, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+        } else {
+            LnvTextInputConfig off_cfg = lnv_text_input_config_default();
+            r = p->be->window_set_text_input_ex(p, w, &off_cfg);
+        }
         if (r != LNV_OK) {
             (void)lnv_platform_fail_(p, r, "%s: backend failed to stop IME on window %u (%s); forcing logical teardown",
                                      reason, (unsigned)wid, lnv_result_name(r));
@@ -354,7 +366,8 @@ LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const ch
     memset(&q, 0, sizeof(q));
     q.event = *ev;
     if (q.event.timestamp_ns == 0) q.event.timestamp_ns = lnv_platform_now_ns_(p);
-    if (q.event.type == LNV_EVENT_TEXT_INPUT || q.event.type == LNV_EVENT_TEXT_EDITING) {
+    if (q.event.type == LNV_EVENT_TEXT_INPUT || q.event.type == LNV_EVENT_TEXT_EDITING ||
+        q.event.type == LNV_EVENT_TEXT_REPLACE) {
         LnvPlatformWindow *tw = q.event.window_id != 0u ? lnv_platform_find_window_(p, q.event.window_id) : NULL;
         q.has_ime_epoch = true;
         q.ime_epoch = (tw != NULL && tw->text_input_active && tw->id == p->active_text_input_window_id)
@@ -406,6 +419,7 @@ static bool lnv_platform_deliver_strings_(LnvPlatform *p, const LnvQueuedEvent_ 
         switch (ev->type) {
         case LNV_EVENT_TEXT_INPUT: ev->u.text.text = first; break;
         case LNV_EVENT_TEXT_EDITING: ev->u.editing.text = first; break;
+        case LNV_EVENT_TEXT_REPLACE: ev->u.text_replace.text = first; break;
         case LNV_EVENT_DROP_FILE:
         case LNV_EVENT_DROP_TEXT: ev->u.drop.text = first; break;
         case LNV_EVENT_FILE_DIALOG:
@@ -495,7 +509,8 @@ static bool lnv_platform_pop_(LnvPlatform *p, LnvEvent *out)
         /* Boundary A (RFC-0026 §2.3 #3-#4): verify queued IME session epoch before delivering
          * TEXT_INPUT / TEXT_EDITING. Stale events are dropped silently without stopping any fresh
          * active session (preserving fast A -> B -> A transitions). */
-        if (q->event.type == LNV_EVENT_TEXT_INPUT || q->event.type == LNV_EVENT_TEXT_EDITING) {
+        if (q->event.type == LNV_EVENT_TEXT_INPUT || q->event.type == LNV_EVENT_TEXT_EDITING ||
+            q->event.type == LNV_EVENT_TEXT_REPLACE) {
             LnvPlatformWindow *tw = q->event.window_id != 0u ? lnv_platform_find_window_(p, q->event.window_id) : NULL;
             if (tw == NULL || tw->native_lost || tw->id != p->active_text_input_window_id ||
                 !tw->text_input_active || !q->has_ime_epoch || q->ime_epoch == 0ull ||
@@ -673,6 +688,9 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
         }
         if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, cancel_drag)) {
             p->host.cancel_drag = d.host->cancel_drag;
+        }
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, set_text_input_ex)) {
+            p->host.set_text_input_ex = d.host->set_text_input_ex;
         }
         if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, set_app_menu)) {
             p->host.set_app_menu = d.host->set_app_menu;
@@ -932,6 +950,7 @@ LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event)
     switch (event->type) {
     case LNV_EVENT_TEXT_INPUT: strings[0] = event->u.text.text; count = 1; break;
     case LNV_EVENT_TEXT_EDITING: strings[0] = event->u.editing.text; count = 1; break;
+    case LNV_EVENT_TEXT_REPLACE: strings[0] = event->u.text_replace.text; count = 1; break;
     case LNV_EVENT_DROP_FILE:
     case LNV_EVENT_DROP_TEXT: strings[0] = event->u.drop.text; count = 1; break;
     default: break;
@@ -941,7 +960,8 @@ LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event)
     }
     /* Boundary B on host/injected IME events (RFC-0026 §2.3 #3, #4, #6): drop events whose
      * explicit timestamp predates the window's active text_input_started_ns without stopping it. */
-    if ((event->type == LNV_EVENT_TEXT_INPUT || event->type == LNV_EVENT_TEXT_EDITING) &&
+    if ((event->type == LNV_EVENT_TEXT_INPUT || event->type == LNV_EVENT_TEXT_EDITING ||
+         event->type == LNV_EVENT_TEXT_REPLACE) &&
         event->window_id != 0u && event->timestamp_ns != 0) {
         LnvPlatformWindow *tw = lnv_platform_find_window_(platform, event->window_id);
         if (tw != NULL && tw->text_input_active && tw->id == platform->active_text_input_window_id &&
@@ -1028,6 +1048,7 @@ LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWin
     w->always_on_top = (d.flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) != 0u;
     w->modal = (d.flags & LNV_PLATFORM_WINDOW_MODAL) != 0u;
     w->scale = 1.0f;
+    w->insets = lnv_window_insets_default();
     w->focus_edit_gen = 1ull;
     lnv_platform_copy_cstr_(w->title, sizeof(w->title), d.title);
     do {   /* ids are non-zero and unique among live/deferred windows */
@@ -1353,6 +1374,183 @@ LnvResult lnv_platform_window_set_text_input(LnvPlatformWindow *window, bool ena
     r = lnv_platform_close_window_ime_strict_(p, window);
     lnv_platform_reap_deferred_windows_(p);
     return r;
+}
+
+LnvResult lnv_platform_window_set_text_input_ex(LnvPlatformWindow *window,
+                                                const LnvTextInputConfig *cfg)
+{
+    static const char fn[] = "lnv_platform_window_set_text_input_ex";
+    LnvPlatform *p;
+    LnvTextInputConfig c;
+    LnvResult r;
+    uint32_t wid;
+    LNV_VERIFY_ARG(window != NULL && cfg != NULL);
+    p = window->platform;
+    r = lnv_platform_enter_(p, fn);
+    if (r != LNV_OK) return r;
+    if (p->host_cb_depth > 0u) {
+        return lnv_platform_fail_(p, LNV_ERR_PRECONDITION, "%s: called re-entrantly from host callback", fn);
+    }
+    r = lnv_platform_check_window_live_(window, fn);
+    if (r != LNV_OK) return r;
+    if (cfg->size < (uint32_t)sizeof(uint32_t)) {
+        return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: cfg->size %u is too small", fn,
+                                  (unsigned)cfg->size);
+    }
+    c = lnv_text_input_config_default();
+    if (LNV_DESC_HAS(cfg, LnvTextInputConfig, enabled)) c.enabled = cfg->enabled;
+    if (LNV_DESC_HAS(cfg, LnvTextInputConfig, autocorrect)) c.autocorrect = cfg->autocorrect;
+    if (LNV_DESC_HAS(cfg, LnvTextInputConfig, kind)) c.kind = cfg->kind;
+    if (LNV_DESC_HAS(cfg, LnvTextInputConfig, action)) c.action = cfg->action;
+    if (LNV_DESC_HAS(cfg, LnvTextInputConfig, caret_dip)) c.caret_dip = cfg->caret_dip;
+    if (LNV_DESC_HAS(cfg, LnvTextInputConfig, mirror_utf8)) c.mirror_utf8 = cfg->mirror_utf8;
+    if (LNV_DESC_HAS(cfg, LnvTextInputConfig, mirror_len)) c.mirror_len = cfg->mirror_len;
+    if (LNV_DESC_HAS(cfg, LnvTextInputConfig, mirror_origin_byte)) c.mirror_origin_byte = cfg->mirror_origin_byte;
+    if (LNV_DESC_HAS(cfg, LnvTextInputConfig, selection_start)) c.selection_start = cfg->selection_start;
+    if (LNV_DESC_HAS(cfg, LnvTextInputConfig, selection_end)) c.selection_end = cfg->selection_end;
+    if (LNV_DESC_HAS(cfg, LnvTextInputConfig, composing_start)) c.composing_start = cfg->composing_start;
+    if (LNV_DESC_HAS(cfg, LnvTextInputConfig, composing_end)) c.composing_end = cfg->composing_end;
+    if (LNV_DESC_HAS(cfg, LnvTextInputConfig, revision)) c.revision = cfg->revision;
+
+    if (c.kind > LNV_TEXT_INPUT_MULTILINE || c.action > LNV_TEXT_ACTION_GO) {
+        return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: invalid kind/action", fn);
+    }
+    if (c.mirror_len > LNV_TEXT_INPUT_MAX_MIRROR_BYTES) {
+        return lnv_platform_fail_(p, LNV_ERR_LIMIT_EXCEEDED, "%s: mirror_len %u exceeds max %u", fn,
+                                  (unsigned)c.mirror_len, (unsigned)LNV_TEXT_INPUT_MAX_MIRROR_BYTES);
+    }
+    if (c.mirror_len > 0u && c.mirror_utf8 == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: mirror_utf8 is NULL with non-zero mirror_len", fn);
+    }
+    if (c.selection_start > c.selection_end || c.selection_end > c.mirror_len) {
+        return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: selection offsets out of mirror bounds", fn);
+    }
+    if ((c.composing_start < 0) != (c.composing_end < 0) ||
+        (c.composing_start >= 0 && (c.composing_start > c.composing_end ||
+                                    (uint32_t)c.composing_end > c.mirror_len))) {
+        return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: composing offsets out of mirror bounds", fn);
+    }
+    if (c.enabled && (!isfinite(c.caret_dip.x) || !isfinite(c.caret_dip.y) ||
+                      !isfinite(c.caret_dip.w) || !isfinite(c.caret_dip.h) ||
+                      c.caret_dip.w < 0.0f || c.caret_dip.h < 0.0f)) {
+        return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: invalid caret_dip rect", fn);
+    }
+    if (p->be->window_set_text_input_ex == NULL && p->be->window_set_text_input == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn, p->be->name);
+    }
+    if (p->be->window_set_text_input_ex == NULL) {
+        return lnv_platform_window_set_text_input(window, c.enabled, c.caret_dip);
+    }
+    wid = window->id;
+    if (c.enabled) {
+        if (p->active_text_input_window_id != 0u && p->active_text_input_window_id != wid) {
+            LnvPlatformWindow *old_w = lnv_platform_find_window_(p, p->active_text_input_window_id);
+            if (old_w != NULL) {
+                r = lnv_platform_close_window_ime_strict_(p, old_w);
+                if (r != LNV_OK) {
+                    lnv_platform_reap_deferred_windows_(p);
+                    return r;
+                }
+            } else {
+                p->active_text_input_window_id = 0u;
+            }
+            window = lnv_platform_find_window_(p, wid);
+            if (window == NULL) {
+                lnv_platform_reap_deferred_windows_(p);
+                return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
+                                          "%s: target window %u was destroyed during previous IME teardown",
+                                          fn, (unsigned)wid);
+            }
+        }
+        {
+            bool prev_active = window->text_input_active;
+            uint64_t prev_epoch = window->text_input_epoch;
+            int64_t prev_started_ns = window->text_input_started_ns;
+            LnvRect prev_caret = window->last_caret_dip;
+            uint32_t prev_active_wid = p->active_text_input_window_id;
+            window->last_caret_dip = c.caret_dip;
+            if (!window->text_input_active) {
+                window->text_input_active = true;
+                window->text_input_epoch = p->next_text_input_epoch++;
+                window->text_input_started_ns = lnv_platform_now_ns_(p);
+            }
+            p->active_text_input_window_id = wid;
+            r = p->be->window_set_text_input_ex(p, window, &c);
+            window = lnv_platform_find_window_(p, wid);
+            if (window == NULL) {
+                lnv_platform_reap_deferred_windows_(p);
+                if (r != LNV_OK) return r;
+                return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
+                                          "%s: window %u was destroyed during set_text_input_ex callback",
+                                          fn, (unsigned)wid);
+            }
+            if (r != LNV_OK) {
+                window->text_input_active = prev_active;
+                window->text_input_epoch = prev_active ? prev_epoch : p->next_text_input_epoch++;
+                window->text_input_started_ns = prev_started_ns;
+                window->last_caret_dip = prev_caret;
+                p->active_text_input_window_id = prev_active_wid;
+                lnv_platform_reap_deferred_windows_(p);
+                return r;
+            }
+        }
+        lnv_platform_reap_deferred_windows_(p);
+        return LNV_OK;
+    }
+    r = lnv_platform_close_window_ime_strict_(p, window);
+    lnv_platform_reap_deferred_windows_(p);
+    return r;
+}
+
+LnvResult lnv_platform_window_get_insets(const LnvPlatformWindow *window, LnvWindowInsets *out_insets)
+{
+    static const char fn[] = "lnv_platform_window_get_insets";
+    LnvWindowInsets full;
+    size_t copy_n;
+    LnvResult r;
+    LNV_VERIFY_ARG(window != NULL && out_insets != NULL);
+    r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    if (out_insets->size < (uint32_t)sizeof(uint32_t)) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: out_insets->size %u is too small", fn, (unsigned)out_insets->size);
+    }
+    full = lnv_window_insets_default();
+    if (window->platform->be->window_get_insets != NULL) {
+        r = window->platform->be->window_get_insets(window->platform, window, &full);
+        if (r != LNV_OK) return r;
+    } else {
+        full = window->insets;
+    }
+    copy_n = out_insets->size < (uint32_t)sizeof(full) ? out_insets->size : sizeof(full);
+    full.size = out_insets->size;
+    memcpy(out_insets, &full, copy_n);
+    return LNV_OK;
+}
+
+LnvResult lnv_platform_window_set_preferred_orientation(LnvPlatformWindow *window,
+                                                        LnvScreenOrientation orientation)
+{
+    LNV_VERIFY_ARG(window != NULL);
+    if (orientation > LNV_ORIENTATION_SENSOR_LANDSCAPE) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "lnv_platform_window_set_preferred_orientation: unknown orientation %u",
+                                  (unsigned)orientation);
+    }
+    LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_preferred_orientation",
+                            window_set_preferred_orientation, orientation);
+}
+
+LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window, LnvHapticKind kind)
+{
+    LNV_VERIFY_ARG(window != NULL);
+    if (kind > LNV_HAPTIC_ERROR) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "lnv_platform_window_trigger_haptic: unknown haptic kind %u",
+                                  (unsigned)kind);
+    }
+    LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_trigger_haptic",
+                            window_trigger_haptic, kind);
 }
 
 LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor)

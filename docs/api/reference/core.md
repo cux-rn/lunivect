@@ -1223,6 +1223,7 @@ application
 #define LNV_EVENT_WINDOW_POINTER_LEAVE 0x20Fu
 #define LNV_EVENT_SURFACE_CREATED 0x210u       /* native render surface ready/recreated (RFC-0025 §2.2) */
 #define LNV_EVENT_SURFACE_DESTROYED 0x211u     /* native render surface detached; device kept (RFC-0025 §2.2) */
+#define LNV_EVENT_INSETS_CHANGED 0x212u        /* safe area / cutout / gesture bar / IME insets changed (RFC-0025 §2.2) */
 ```
 
 windows (window_id set; LnvWindowEventData)
@@ -1232,9 +1233,10 @@ windows (window_id set; LnvWindowEventData)
 #define LNV_EVENT_KEY_UP 0x301u
 #define LNV_EVENT_TEXT_INPUT 0x302u          /* committed text (UTF-8) */
 #define LNV_EVENT_TEXT_EDITING 0x303u        /* input-method composition in progress */
+#define LNV_EVENT_TEXT_REPLACE 0x304u        /* replace mirror range [a, b) with text/sel/comp (RFC-0025 §5.2) */
 ```
 
-keyboard and text (LnvKeyEventData, LnvTextEventData, LnvTextEditingEventData)
+keyboard and text (LnvKeyEventData, LnvTextEventData, LnvTextEditingEventData, LnvTextReplaceEventData)
 
 ```c
 #define LNV_EVENT_POINTER_DOWN 0x400u
@@ -1378,6 +1380,100 @@ typedef struct LnvTextEditingEventData {
     int32_t selection_length;     /* bytes selected after the caret; 0 = none */
 } LnvTextEditingEventData;
 ```
+
+#### `LnvTextReplaceEventData`
+
+```c
+typedef struct LnvTextReplaceEventData {
+    const char *text;             /* replacement UTF-8, NUL-terminated; valid until next poll/wait */
+    uint64_t    revision;         /* echoes LnvTextInputConfig::revision this edit is based on */
+    uint32_t    replace_start;    /* mirror UTF-8 byte start [replace_start, replace_end) */
+    uint32_t    replace_end;      /* mirror UTF-8 byte end */
+    uint32_t    selection_start;  /* new selection start in post-edit mirror (UTF-8 bytes) */
+    uint32_t    selection_end;    /* new selection end in post-edit mirror (UTF-8 bytes) */
+    int32_t     composing_start;  /* new composition start in post-edit mirror (-1 = none) */
+    int32_t     composing_end;    /* new composition end in post-edit mirror (-1 = none) */
+} LnvTextReplaceEventData; /* 40 B, align 8 */
+```
+
+Platform -> UI mirror edit payload (LNV_EVENT_TEXT_REPLACE, RFC-0025 §2.2 / §5.2).
+All offsets are UTF-8 byte offsets in the active mirror.
+@stability experimental
+
+```c
+#define LNV_TEXT_INPUT_MAX_MIRROR_BYTES 4096u
+```
+
+Soft-keyboard configuration & nearby-cursor text mirror (RFC-0025 §5.1, shared by UI & Platform).
+
+#### `LnvTextInputKind`
+
+```c
+typedef uint32_t LnvTextInputKind;
+```
+
+Soft-keyboard input kind hint (RFC-0025 §5.1). @stability experimental
+
+```c
+#define LNV_TEXT_INPUT_DEFAULT   0u
+#define LNV_TEXT_INPUT_EMAIL     1u
+#define LNV_TEXT_INPUT_URL       2u
+#define LNV_TEXT_INPUT_NUMBER    3u /* integer keypad */
+#define LNV_TEXT_INPUT_DECIMAL   4u /* signed decimal keypad (SpinBox) */
+#define LNV_TEXT_INPUT_PASSWORD  5u /* disables suggestions/autocorrect; placeholder-only mirror */
+#define LNV_TEXT_INPUT_SEARCH    6u
+#define LNV_TEXT_INPUT_MULTILINE 7u /* TextArea: enter inserts newline */
+```
+
+#### `LnvTextInputAction`
+
+```c
+typedef uint32_t LnvTextInputAction;
+```
+
+Soft-keyboard IME action button hint (RFC-0025 §5.1). @stability experimental
+
+```c
+#define LNV_TEXT_ACTION_DEFAULT 0u
+#define LNV_TEXT_ACTION_DONE    1u
+#define LNV_TEXT_ACTION_NEXT    2u
+#define LNV_TEXT_ACTION_SEARCH  3u
+#define LNV_TEXT_ACTION_SEND    4u
+#define LNV_TEXT_ACTION_GO      5u
+```
+
+#### `LnvTextInputConfig`
+
+```c
+typedef struct LnvTextInputConfig {
+    uint32_t           size;               /* = sizeof(LnvTextInputConfig) */
+    bool               enabled;
+    bool               autocorrect;
+    uint8_t            _pad[2];
+    LnvTextInputKind   kind;
+    LnvTextInputAction action;
+    LnvRect            caret_dip;          /* active caret/selection anchor in window DIP */
+    const char        *mirror_utf8;        /* NULL when disabled or empty; <= 4096 bytes */
+    uint32_t           mirror_len;         /* byte length of mirror_utf8 */
+    uint32_t           mirror_origin_byte; /* UTF-8 byte offset of mirror_utf8[0] in full doc */
+    uint32_t           selection_start;    /* UTF-8 byte offset in mirror_utf8 */
+    uint32_t           selection_end;      /* UTF-8 byte offset in mirror_utf8 (>= selection_start) */
+    int32_t            composing_start;    /* UTF-8 byte offset in mirror_utf8 (-1 = none) */
+    int32_t            composing_end;      /* UTF-8 byte offset in mirror_utf8 (-1 = none) */
+    uint64_t           revision;           /* monotonic per-session revision */
+} LnvTextInputConfig;
+```
+
+Soft-keyboard activation config & nearby-cursor UTF-8 mirror (RFC-0025 §5.1). @stability experimental
+
+#### `lnv_text_input_config_default`
+
+```c
+LNV_INLINE LnvTextInputConfig lnv_text_input_config_default(void)
+;
+```
+
+Return default-initialized LnvTextInputConfig. @stability experimental
 
 #### `LnvPointerType`
 
@@ -1573,6 +1669,7 @@ typedef struct LnvEvent {
         LnvKeyEventData key;
         LnvTextEventData text;
         LnvTextEditingEventData editing;
+        LnvTextReplaceEventData text_replace;
         LnvPointerEventData pointer;
         LnvWindowEventData window;
         LnvDropEventData drop;

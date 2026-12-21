@@ -37,10 +37,12 @@ const char *lnv_event_type_name(LnvEventType type)
     case LNV_EVENT_WINDOW_POINTER_LEAVE: return "WINDOW_POINTER_LEAVE";
     case LNV_EVENT_SURFACE_CREATED: return "SURFACE_CREATED";
     case LNV_EVENT_SURFACE_DESTROYED: return "SURFACE_DESTROYED";
+    case LNV_EVENT_INSETS_CHANGED: return "INSETS_CHANGED";
     case LNV_EVENT_KEY_DOWN: return "KEY_DOWN";
     case LNV_EVENT_KEY_UP: return "KEY_UP";
     case LNV_EVENT_TEXT_INPUT: return "TEXT_INPUT";
     case LNV_EVENT_TEXT_EDITING: return "TEXT_EDITING";
+    case LNV_EVENT_TEXT_REPLACE: return "TEXT_REPLACE";
     case LNV_EVENT_POINTER_DOWN: return "POINTER_DOWN";
     case LNV_EVENT_POINTER_UP: return "POINTER_UP";
     case LNV_EVENT_POINTER_MOVE: return "POINTER_MOVE";
