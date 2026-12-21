@@ -1,0 +1,51 @@
+# T7-AND-01 Part 4 — Android 系统字体发现与 SA 字典断行
+
+- 日期：2026-12-21
+- 分支：`neon/T7-AND-01-part4-android-fonts`（基线 `origin/main` `09a0ab8cf`）
+- 依据：`docs/rfc/0025-mobile-platform-gestures-and-a11y.md` §10.1 第 5 项（Accepted，PR #324）
+- **状态**：`implemented (untested on Android hardware)`（宿主单测、多工具链编译与 NDK r30 交叉编译已通过；Android 真机运行时验证待后续统一执行）
+
+## 1. 改动范围
+
+- `src/text/platform_android.c`（新增）：纯 C17（同时兼容 C++17，无 VLA、无编译器扩展、`dlsym` 经 `memcpy` 转换函数指针）实现：
+  1. **API 29+ 动态加载 `libandroid.so`**：经 `dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL)` 与 `dlsym` 解析 `ASystemFontIterator_*`、`AFont_*` 与 `AFontMatcher_*`（使用匹配 NDK r30 的 ABI 稳定声明，不直接链接 API 29+ 符号以兼容 `minSdk` API 26，避免 `-Wunguarded-availability`）。
+     - 按 CSS 字重（100..900）、斜体/倾斜与 BCP-47 locale（保留 `zh-Hans` / `zh-Hant` / `ja` / `ko` 区分）匹配系统字体；
+     - `lnv_text_plat_match_family_` 对通用族（`system-ui` / `sans-serif` / `serif` / `monospace`）优先走 `AFontMatcher` 并回退 `fonts.xml`，对 `emoji` 依次尝试 `fonts.xml`、`AFontMatcher`（`und-Zsye` + `COLR`/`CBDT`/`sbix` 校验）与 `ASystemFontIterator`；对非通用族名仅走 `fonts.xml`（精确名、别名链、规范化文件名 stem）与 `ASystemFontIterator`，绝不将未知族名直接交给会回退 `sans-serif` 的 `AFontMatcher_match`；
+     - `lnv_text_plat_fallback_cluster_` 校验 HarfBuzz cmap 覆盖率（避免将 `U+0378` 等未分配码点误判为 tofu 回退字体）；当 `prefer_monochrome` 为真（UTS #51 `U+FE0E`）时剥离 `U+FE0F` 并追加 `U+FE0E`，若 `AFontMatcher` 仍返回彩色字体（含 `COLR`/`CBDT`/`sbix` 表），则在 `fonts.xml` 中最多探测 16 个非彩色回退候选；
+     - 按路径哈希在 `LnvMutex` 下缓存 `LnvTextBlob_`，文件 I/O（`lnv_text_blob_from_file_`）与 HarfBuzz 覆盖/彩色表检查均在锁外执行，多线程竞态加载同路径去重并在锁外释放落败副本（遵循 KI-117 模式）。`lnv_text_plat_destroy_` 完整释放 `AFontMatcher`、`fonts.xml` 表、缓存 blob 与动态库句柄。
+  2. **API 26–28 与回退：有界 `/system/etc/fonts.xml` 解析器**：
+     - 零外部 XML 依赖，硬上限 **512 KiB**（`LNV_AND_FONTS_XML_MAX_BYTES`），通过 `lnv_fs_read_all` 有界读取；
+     - 拒绝超限文件、嵌入 NUL、`<!DOCTYPE`/`<![CDATA[`、未闭合/错配标签、超深嵌套（`> 16`）、超量族/字体/别名（`512`/`2048`/`512`）、非法 `weight`/`index`/`style`、以及任何路径穿越文件名（先完成 XML 实体解码与 `<axis/>` 子元素跳过，再拒绝 `..`、`/`、`\`、`:`、`.`、控制字符及首尾空白）；
+     - 支持 `<family name="..." lang="...">`、`<alias name="..." to="..." weight="..."/>`（限 8 跳防环）、`<font weight="..." style="..." index="..." fallbackFor="...">filename</font>` 及内嵌 `<axis .../>`；BCP-47 匹配显式阻止 `zh-Hans` / `zh-Hant` / `ja` / `ko` 交叉误配，并支持 `und-Arab` / `und-Jpan` / `und-Kore` / `und-Thai` / `und-Laoo` / `und-Khmr` / `und-Mymr` / `und-Zsye` 映射；
+     - 仅在 `cache_on_success` 命中后才写入路径缓存，避免回退探测污染缓存或常驻大量未用 TTC。
+  3. **API 31+ SA 字典断行（泰文/老挝文/高棉文/缅甸文）**：
+     - 仅在 `android_get_device_api_level() >= 31` 时尝试 `dlopen("libicu.so", RTLD_NOW | RTLD_LOCAL)` 与 `dlsym` 解析无版本 NDK 稳定 C API 符号 `ubrk_open`、`ubrk_setText`、`ubrk_next`、`ubrk_close`（已在 NDK r30 `api-31/libicu.so` 确认导出名；`UBRK_LINE = 2`、`UBRK_DONE = -1`）；
+     - 经 `lnv_and_utf32_to_utf16_map_` 将 UTF-32 码点转为 UTF-16 并记录 UTF-16 → 码点索引映射（处理代理对，拒绝溢出，将孤立代理项与 `> U+10FFFF` 替换为 `U+FFFD`），经 `lnv_and_icu_boundary_to_cp_` 忽略 `UBRK_DONE` / `0` / 越界 / 代理对中间边界；
+     - API 26–30 或加载/打开失败时返回 `false`，平滑退回既有 `libunibreak`。
+  4. 未修改任何公共头文件（`include/lunivect/*`），不新增导出符号。
+- `src/text/platform_stub.c`：守卫收紧为 `!defined(_WIN32) && !defined(__APPLE__) && !defined(__linux__) && !defined(__ANDROID__)`。
+- `src/text/CMakeLists.txt`：新增 `elseif(ANDROID)` 分支选中 `platform_android.c` 并链接 `dl`、`m`。
+- `src/text/text_internal.h`：在 `#if defined(__ANDROID__) || defined(LNV_TEXT_ANDROID_HELPERS_TEST)` 下声明宿主可测的 `fonts.xml` 解析/匹配与 UTF-32↔UTF-16 映射辅助函数。
+- `tools/amalgamate/amalgamate.py`：在 `text` 模块源文件列表纳入 `src/text/platform_android.c`（`defined(__ANDROID__)`）并更新 `platform_stub.c` 守卫与 `AMALGAMATION.txt` 说明。
+- `tests/text/test_text.c`：在非 Android 平台定义 `LNV_TEXT_ANDROID_HELPERS_TEST=1` 直接引入生产代码 `src/text/platform_android.c`，新增：
+  - `text.android_fonts_xml_and_matching`（覆盖 BOM/注释/`<axis/>`、通用族/别名/权重/斜体/stem/环路保护、`zh-Hans`/`zh-Hant`/`ja`/`ko`/`und-Arab`/`th` 区分与回退排序、`fallbackFor`、`skip_emoji`、34 条畸形/实体编码路径穿越/拆标签穿越、嵌入 NUL、超 512 KiB、超深嵌套、超量 family 与跟踪分配器零泄漏）；
+  - `text.android_utf16_sa_breaks`（覆盖 BMP/代理对/非法码点替换、容量不足拒写、`prefer_monochrome` 剥离 `U+FE0F`、空输入与 ICU 边界回映含代理对中间边界忽略）。
+
+## 2. 验证结果
+
+全部构建均启用 `-DLNV_WARNINGS_AS_ERRORS=ON`：
+
+- **Windows `win-msvc-debug`**：`lnv_text_tests`、`lnv_all_cpp_unity` 编译通过；`lnv_text_tests text.` **37/37 通过**（含 `text.android_fonts_xml_and_matching`、`text.android_utf16_sa_breaks`）。
+- **Windows `win-clang-debug`**：`lnv_text_tests`、`lnv_all_cpp_unity` 编译通过；`lnv_text_tests text.` **37/37 通过**。
+- **WSL `linux-gcc-release`**（含 `LNV_BUILD_SHARED=ON`）：全量构建通过，`ctest -LE conformance` **175/175 通过**（含 `text.core` 0.17 s、`shared.exports` 0.04 s、`amal.reproducible.*`）。
+  - 注：首轮 `linux-gcc-release` 在 `-O3 -Werror` 下检出 `test_android_utf16_sa_breaks` 中 `u16`/`map` 因 `LNV_REQUIRE` 非 noreturn 触发 `-Werror=maybe-uninitialized`，补 `memset` 清零后全量通过。
+- **WSL `linux-clang-asan`**（ASan + UBSan + LSan）：首轮全量 `ctest -LE conformance` **172/172 通过**；补 `memset` 后增量重编运行 `lnv_text_tests text.` **37/37 通过**，零 ASan/UBSan/LSan 报错。
+- **Android NDK r30 `android-arm64-release`**（API 26，`LNV_BUILD_SHARED=ON`）：`liblunivect.so` 与 `lnv_text_tests` 编译通过；`shared.exports` **1/1 通过**（0.20 s）；`check_16k_alignment.py` **PASS**（1 ELF image）。
+- **Android NDK r30 `android-arm64-debug`**（API 26）：`lunivect_text` 与 `lnv_text_tests` 编译通过。
+- **独立 C++17 严格语法检查**（`-std=c++17 -Wall -Wextra -Wpedantic -Wshadow -Werror -fsyntax-only`）：NDK r30 `aarch64-linux-android26-clang++`（exit 0）与宿主 LLVM `clang++`（`LNV_TEXT_ANDROID_HELPERS_TEST=1`，exit 0）均通过。
+- **ABI 与整合包检查**：`tools/checks/check_abi.py --check` 通过（716 baseline functions / 1017 baseline constants / 236 experimental types / 0 back-references）；`tools/amalgamate/amalgamate.py --profile full --check-reproducible` 通过（两次输出 2516 文件完全一致）。
+
+## 3. 未测试项与后续
+
+- **未在 Android 真机/模拟器上运行**：`AFontMatcher`、`ASystemFontIterator`、实际 `/system/etc/fonts.xml` 解析、API 26–28 真机回退、API 31+ `libicu.so` `ubrk_*` 泰/老/高棉/缅语断行以及 `prefer_monochrome` 实机表现均待父代理在真机上执行烟雾测试；两台常用设备外亦未在 Mali / PowerVR 等其他平台上测试。
+- `android-arm64-release` / `debug` 上 `lnv_text_tests` 仅完成交叉编译验证，未在设备上执行。
