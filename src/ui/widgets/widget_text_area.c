@@ -123,6 +123,7 @@ typedef struct LnvUiTextAreaState_ {
 
     LnvWtaVisLine_ vis_cache[LNV_WTA_VIS_CACHE_CAP];
     uint32_t vis_tick;
+    uint32_t shape_count_for_test;
     uint32_t doc_ver;
     LnvUiTextCache_ placeholder_cache;
 
@@ -136,6 +137,10 @@ typedef struct LnvUiTextAreaState_ {
     size_t cp_count;
     bool cp_count_valid;
     bool internal_text_write;
+    uint64_t ime_revision;
+    uint32_t ime_mirror_origin;
+    uint32_t ime_mirror_len;
+    bool in_ime_replace;
 } LnvUiTextAreaState_;
 
 /* ==== Gap Buffer & Line Index Helpers ======================================================== */
@@ -903,6 +908,7 @@ static const LnvWtaVisLine_ *lnv_wta_acquire_layout_(LnvUi *ui, const LnvUiNode_
         dst->pre_len = pre_len;
         dst->last_use = ++st->vis_tick;
         dst->valid = true;
+        st->shape_count_for_test++;
 
         lnv_wta_height_record_(ui->alloc, st, line_idx, est_lh, actual_h, anchor_scroll);
         if (out_height != NULL) *out_height = actual_h;
@@ -1094,21 +1100,104 @@ static void lnv_wta_ensure_caret_visible_(LnvUi *ui, const LnvUiNode_ *n, LnvUiT
     lnv_wta_clamp_scroll_(ui, n, st);
 }
 
+static LnvRect lnv_wta_compute_caret_rect_(const LnvWidgetSelf *self, const LnvUiNode_ *n,
+                                           LnvUiTextAreaState_ *st)
+{
+    LnvRect cr = lnv_wta_inner_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    uint32_t cli = lnv_wta_line_for_offset_(st, st->caret);
+    LnvRect caret_doc;
+    (void)lnv_wta_caret_geom_in_line_(self->ui, n, st, cli, cr, &caret_doc, NULL, NULL, NULL);
+    return lnv_rect(cr.x + caret_doc.x - st->scroll_x,
+                    cr.y + (float)((double)caret_doc.y - st->scroll_y),
+                    caret_doc.w, caret_doc.h);
+}
+
+/* Caret-only update: keeps current revision and sends no mirror payload (RFC-0025 §5.2). */
+static void lnv_wta_update_ime_caret_only_(const LnvWidgetSelf *self)
+{
+    LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    LnvRect caret_local;
+    if (st == NULL || n == NULL || st->in_ime_replace) return;
+    if ((n->states & LNV_STATE_FOCUSED) == 0u || lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY)) return;
+    caret_local = lnv_wta_compute_caret_rect_(self, n, st);
+    if (self->ui->host.set_text_input_ex != NULL) {
+        LnvTextInputConfig cfg = lnv_text_input_config_default();
+        cfg.enabled = true;
+        cfg.kind = LNV_TEXT_INPUT_MULTILINE;
+        cfg.autocorrect = true;
+        cfg.caret_dip = caret_local;
+        cfg.mirror_utf8 = NULL;
+        cfg.mirror_len = 0u;
+        cfg.mirror_origin_byte = st->ime_mirror_origin;
+        cfg.selection_start = 0u;
+        cfg.selection_end = 0u;
+        cfg.composing_start = -1;
+        cfg.composing_end = -1;
+        cfg.revision = st->ime_revision;
+        lnv_widget_set_text_input_ex(self, &cfg);
+    } else {
+        lnv_widget_set_text_input(self, true, caret_local);
+    }
+}
+
 static void lnv_wta_update_ime_rect_(const LnvWidgetSelf *self)
 {
     LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    LnvRect cr, caret_doc, caret_local;
-    uint32_t cli;
-    if (st == NULL || n == NULL) return;
+    LnvRect caret_local;
+    if (st == NULL || n == NULL || st->in_ime_replace) return;
     if ((n->states & LNV_STATE_FOCUSED) == 0u || lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY)) return;
-    cr = lnv_wta_inner_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
-    cli = lnv_wta_line_for_offset_(st, st->caret);
-    (void)lnv_wta_caret_geom_in_line_(self->ui, n, st, cli, cr, &caret_doc, NULL, NULL, NULL);
-    caret_local = lnv_rect(cr.x + caret_doc.x - st->scroll_x,
-                           cr.y + (float)((double)caret_doc.y - st->scroll_y),
-                           caret_doc.w, caret_doc.h);
-    lnv_widget_set_text_input(self, true, caret_local);
+    caret_local = lnv_wta_compute_caret_rect_(self, n, st);
+    if (self->ui->host.set_text_input_ex != NULL) {
+        enum { LNV_WTA_MIRROR_TARGET_BYTES_ = (LNV_TEXT_INPUT_MAX_MIRROR_BYTES * 3u) / 4u };
+        char raw_buf[LNV_WTA_MIRROR_TARGET_BYTES_ + 1u];
+        char mirror_buf[LNV_WTA_MIRROR_TARGET_BYTES_ + 1u];
+        size_t lo, hi, win_start = 0u, win_end = st->len, win_len;
+        uint32_t sub_origin = 0u, ms = 0u, me = 0u, mlen;
+        LnvTextInputConfig cfg = lnv_text_input_config_default();
+        lnv_te_selection_bounds_(st->caret, st->anchor, &lo, &hi);
+        if (st->len > LNV_WTA_MIRROR_TARGET_BYTES_) {
+            size_t half = LNV_WTA_MIRROR_TARGET_BYTES_ / 2u;
+            size_t center = lo + (hi - lo) / 2u;
+            win_start = center > half ? center - half : 0u;
+            if (win_start + LNV_WTA_MIRROR_TARGET_BYTES_ > st->len) {
+                win_start = st->len - LNV_WTA_MIRROR_TARGET_BYTES_;
+            }
+            while (win_start < st->len && (((uint8_t)lnv_wta_byte_at_(st, win_start) & 0xC0u) == 0x80u)) {
+                win_start++;
+            }
+            win_end = win_start + LNV_WTA_MIRROR_TARGET_BYTES_;
+            if (win_end > st->len) win_end = st->len;
+            while (win_end > win_start && win_end < st->len &&
+                   (((uint8_t)lnv_wta_byte_at_(st, win_end) & 0xC0u) == 0x80u)) {
+                win_end--;
+            }
+        }
+        win_len = win_end >= win_start ? (win_end - win_start) : 0u;
+        if (win_len > 0u) lnv_wta_copy_range_(st, win_start, win_len, raw_buf);
+        raw_buf[win_len] = '\0';
+        mlen = lnv_te_build_mirror_utf8_(raw_buf, win_len,
+                                         lo > win_start ? (lo < win_end ? lo - win_start : win_len) : 0u,
+                                         hi > win_start ? (hi < win_end ? hi - win_start : win_len) : 0u,
+                                         false, mirror_buf, sizeof(mirror_buf), &sub_origin, &ms, &me);
+        st->ime_revision++;
+        st->ime_mirror_origin = (uint32_t)(win_start + (size_t)sub_origin);
+        st->ime_mirror_len = mlen;
+        cfg.enabled = true;
+        cfg.kind = LNV_TEXT_INPUT_MULTILINE;
+        cfg.autocorrect = true;
+        cfg.caret_dip = caret_local;
+        cfg.mirror_utf8 = mirror_buf;
+        cfg.mirror_len = mlen;
+        cfg.mirror_origin_byte = st->ime_mirror_origin;
+        cfg.selection_start = ms;
+        cfg.selection_end = me;
+        cfg.revision = st->ime_revision;
+        lnv_widget_set_text_input_ex(self, &cfg);
+    } else {
+        lnv_widget_set_text_input(self, true, caret_local);
+    }
 }
 
 /* Visual-line Up/Down/PageUp/PageDown preserving preferred_x across shorter wrapped lines. */
@@ -2060,20 +2149,31 @@ static void lnv_wta_move_visual_line_edge_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         LnvTextMetrics tm;
         lnv_text_layout_metrics(vl->layout, &tm);
         if (tm.line_count > 1u) {
-            uint32_t rel = st->caret >= ls ? (st->caret - ls) : 0u;
-            uint32_t ri = lnv_wta_vis_row_for_pos_(vl->layout, tm.line_count, rel, st->affinity);
+            bool has_pre = false;
+            uint32_t pre_off = 0u, sel_hi = 0u, line_len = le - ls;
+            uint32_t pre_len;
+            uint32_t raw_rel = st->caret >= ls ? (st->caret - ls) : 0u;
+            uint32_t vis_rel;
+            uint32_t ri;
             LnvTextLine tl;
+            (void)lnv_wta_preedit_range_on_line_(st, ls, le, &has_pre, &pre_off, &sel_hi);
+            pre_len = has_pre ? (uint32_t)st->preedit.len : 0u;
+            vis_rel = (uint32_t)lnv_wta_raw_to_vis_line_off_(raw_rel, has_pre, pre_off, sel_hi, pre_len);
+            ri = lnv_wta_vis_row_for_pos_(vl->layout, tm.line_count, vis_rel, st->affinity);
             if (lnv_text_layout_line(vl->layout, ri, &tl)) {
                 if (!to_end) {
-                    st->caret = ls + (uint32_t)tl.start;
+                    size_t ro = lnv_wta_vis_to_raw_line_off_(tl.start, line_len, has_pre, pre_off, sel_hi, pre_len);
+                    st->caret = ls + (uint32_t)ro;
                     st->affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
                 } else if (ri + 1u == tm.line_count) {
                     st->caret = le;
                     st->affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
                 } else {
-                    st->caret = ls + (uint32_t)tl.end;
+                    size_t ro = lnv_wta_vis_to_raw_line_off_(tl.end, line_len, has_pre, pre_off, sel_hi, pre_len);
+                    st->caret = ls + (uint32_t)ro;
                     st->affinity = LNV_TEXT_AFFINITY_UPSTREAM;
                 }
+                if (st->caret > (uint32_t)st->len) st->caret = (uint32_t)st->len;
                 handled = true;
             }
         }
@@ -2188,6 +2288,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             lnv_wta_invalidate_vis_cache_(st);
             lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
         }
+        st->ime_revision++;
         lnv_widget_set_text_input(self, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
         lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
         return false;
@@ -2661,14 +2762,24 @@ static LnvResult lnv_wta_sem_unit_range_(const LnvWidgetSelf *self, uint32_t sub
             const LnvWtaVisLine_ *vl = lnv_wta_acquire_layout_(self->ui, n, st, li, cr.w, false, NULL);
             if (vl != NULL && vl->layout != NULL) {
                 LnvTextMetrics tm;
-                uint32_t ri, rel = byte_offset >= ls ? (byte_offset - ls) : 0u;
+                bool has_pre = false;
+                uint32_t pre_off = 0u, sel_hi = 0u, lb_s = 0u, lb_e = 0u, line_len, pre_len, ri;
+                uint32_t raw_rel = byte_offset >= ls ? (byte_offset - ls) : 0u;
+                uint32_t vis_rel;
+                lnv_wta_line_bounds_(st, li, &lb_s, &lb_e);
+                line_len = lb_e - lb_s;
+                (void)lnv_wta_preedit_range_on_line_(st, lb_s, lb_e, &has_pre, &pre_off, &sel_hi);
+                pre_len = has_pre ? (uint32_t)st->preedit.len : 0u;
+                vis_rel = (uint32_t)lnv_wta_raw_to_vis_line_off_(raw_rel, has_pre, pre_off, sel_hi, pre_len);
                 lnv_text_layout_metrics(vl->layout, &tm);
                 for (ri = 0u; ri < tm.line_count; ++ri) {
                     LnvTextLine tl;
                     if (lnv_text_layout_line(vl->layout, ri, &tl)) {
-                        if (rel >= tl.start && (rel < tl.end || ri + 1u == tm.line_count)) {
-                            *out_start_byte = ls + (uint32_t)tl.start;
-                            *out_end_byte = (ri + 1u == tm.line_count) ? le : (ls + (uint32_t)tl.end);
+                        if (vis_rel >= tl.start && (vis_rel < tl.end || ri + 1u == tm.line_count)) {
+                            size_t r0 = lnv_wta_vis_to_raw_line_off_(tl.start, line_len, has_pre, pre_off, sel_hi, pre_len);
+                            size_t r1 = lnv_wta_vis_to_raw_line_off_(tl.end, line_len, has_pre, pre_off, sel_hi, pre_len);
+                            *out_start_byte = ls + (uint32_t)r0;
+                            *out_end_byte = (ri + 1u == tm.line_count) ? le : (ls + (uint32_t)r1);
                             return LNV_OK;
                         }
                     }
@@ -2704,20 +2815,49 @@ static LnvResult lnv_wta_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
     est_lh = lnv_wta_line_height_px_(self->ui, n);
     l0 = lnv_wta_line_for_offset_(st, start_byte);
     l1 = lnv_wta_line_for_offset_(st, end_byte > 0u ? end_byte - 1u : 0u);
-    for (li = l0; li <= l1; ++li) {
-        float lh_actual = est_lh;
-        const LnvWtaVisLine_ *vl = lnv_wta_acquire_layout_(self->ui, n, st, li, cr.w, false, &lh_actual);
-        double top_y = (double)cr.y + (lnv_wta_line_y_(st, est_lh, li) - st->scroll_y);
-        uint32_t ls = 0u, le = 0u;
-        lnv_wta_line_bounds_(st, li, &ls, &le);
-        if (top_y + (double)lh_actual <= (double)cr.y || top_y >= (double)(cr.y + cr.h)) continue;
+    {
+        double doc_y = 0.0;
+        uint32_t vis_li = lnv_wta_line_at_y_(st, est_lh, st->scroll_y, &doc_y);
+        if (vis_li > l0) {
+            l0 = vis_li;
+        } else {
+            doc_y = lnv_wta_line_y_(st, est_lh, l0);
+        }
+        for (li = l0; li <= l1; ++li) {
+            double top_y = (double)cr.y + (doc_y - st->scroll_y);
+            float lh_est = lnv_wta_height_lookup_(st, li, est_lh);
+            double est_next_y = top_y + (double)lh_est;
+            float lh_actual = lh_est;
+            const LnvWtaVisLine_ *vl;
+            uint32_t ls = 0u, le = 0u;
+            bool has_pre = false;
+            uint32_t pre_off = 0u, sel_hi = 0u, pre_len = 0u;
+            /* Skip offscreen lines BEFORE shaping/acquiring layout (43#9). */
+            if (est_next_y <= (double)cr.y) {
+                doc_y += (double)lh_est;
+                continue;
+            }
+            if (top_y >= (double)(cr.y + cr.h)) break;
+            vl = lnv_wta_acquire_layout_(self->ui, n, st, li, cr.w, false, &lh_actual);
+            lnv_wta_line_bounds_(st, li, &ls, &le);
+            if (top_y + (double)lh_actual <= (double)cr.y || top_y >= (double)(cr.y + cr.h)) {
+                doc_y += (double)lh_actual;
+                continue;
+            }
+            doc_y += (double)lh_actual;
         if (vl != NULL && vl->layout != NULL && le > ls) {
-            size_t os = start_byte > ls ? (size_t)(start_byte - ls) : 0u;
-            size_t oe = end_byte < le ? (size_t)(end_byte - ls) : (size_t)(le - ls);
+            size_t raw_os = start_byte > ls ? (size_t)(start_byte - ls) : 0u;
+            size_t raw_oe = end_byte < le ? (size_t)(end_byte - ls) : (size_t)(le - ls);
+            size_t os, oe;
             LnvRect srects[8];
             LnvRect *rptr = srects;
             LnvRect *heap_r = NULL;
-            uint32_t alloc_cap = 0u, ri, cnt = lnv_text_layout_selection_rects(vl->layout, os, oe, srects, 8u);
+            uint32_t alloc_cap = 0u, ri, cnt;
+            (void)lnv_wta_preedit_range_on_line_(st, ls, le, &has_pre, &pre_off, &sel_hi);
+            if (has_pre) pre_len = (uint32_t)st->preedit.len;
+            os = lnv_wta_raw_to_vis_line_off_(raw_os, has_pre, pre_off, sel_hi, pre_len);
+            oe = lnv_wta_raw_to_vis_line_off_(raw_oe, has_pre, pre_off, sel_hi, pre_len);
+            cnt = lnv_text_layout_selection_rects(vl->layout, os, oe, srects, 8u);
             if (cnt > 8u) {
                 size_t bytes = 0u;
                 if (!lnv_mul_overflow_size((size_t)cnt, sizeof(LnvRect), &bytes)) {
@@ -2756,6 +2896,7 @@ static LnvResult lnv_wta_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
                 out_rects[total] = lnv_rect(cr.x, y0, cr.w, y1 - y0);
             }
             ++total;
+        }
         }
     }
     *out_total = total;
@@ -3051,11 +3192,27 @@ LnvResult lnv_text_area_verify_for_test_(const LnvUi *ui, LnvNode node)
 
 /* ==== Registration =========================================================================== */
 
+static LnvResult lnv_wta_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    const LnvUiTextAreaState_ *st = (const LnvUiTextAreaState_ *)self->state;
+    size_t lo, hi;
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    if (n == NULL || st == NULL || io_info == NULL) return LNV_ERR_STALE_HANDLE;
+    lnv_te_selection_bounds_(st->caret, st->anchor, &lo, &hi);
+    if (lo > st->len) lo = st->len;
+    if (hi > st->len) hi = st->len;
+    io_info->text_sel_start = (uint32_t)lo;
+    io_info->text_sel_end = (uint32_t)hi;
+    io_info->has_text_selection = true;
+    return LNV_OK;
+}
+
 static const LnvWidgetCallbacks lnv_cb_text_area_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
     lnv_wta_init_, lnv_wta_fini_, lnv_wta_measure_, NULL, lnv_wta_draw_,
     lnv_wta_event_, lnv_wta_semantics_, lnv_wta_prop_changed_, NULL,
-    NULL, NULL, NULL, NULL, NULL,
+    NULL, lnv_wta_sem_info_, NULL, NULL, NULL,
     lnv_wta_sem_unit_range_, lnv_wta_sem_rects_, lnv_wta_sem_hit_test_,
 };
 
@@ -3069,4 +3226,143 @@ LnvResult lnv_ui_register_widget_text_area(LnvUi *ui)
         ui->text_area_prop_text_stale = lnv_wta_prop_text_stale_;
     }
     return r;
+}
+
+uint32_t lnv_text_area_shape_count_for_test_(const LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n = NULL;
+    LnvUiTextAreaState_ *st = NULL;
+    if (lnv_wta_resolve_(ui, node, &st, &n) != LNV_OK || st == NULL) return 0u;
+    return st->shape_count_for_test;
+}
+
+void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
+{
+    const LnvTextReplaceEventData *tr;
+    LnvUiNode_ *n;
+    LnvUiTextAreaState_ *st;
+    LnvWidgetSelf self;
+    const char *ins;
+    size_t ins_len, doc_s, doc_e;
+    uint32_t rep_s, rep_e;
+    bool ro, diverged = false, changed = false;
+
+    if (ui == NULL || ev == NULL || ev->type != LNV_EVENT_TEXT_REPLACE) return;
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL || n->widget_id != LNV_WIDGET_TEXT_AREA || n->widget_state == NULL) return;
+    st = (LnvUiTextAreaState_ *)n->widget_state;
+    ro = lnv_te_prop_bool_(ui, n, LNV_PROP_READ_ONLY);
+    if (ro) return;
+    tr = &ev->u.text_replace;
+    if (tr->revision != st->ime_revision) return;
+
+    rep_s = tr->replace_start;
+    rep_e = tr->replace_end;
+    if (rep_s > rep_e) {
+        uint32_t tmp = rep_s;
+        rep_s = rep_e;
+        rep_e = tmp;
+        diverged = true;
+    }
+    if (rep_e > st->ime_mirror_len) {
+        rep_e = st->ime_mirror_len;
+        if (rep_s > rep_e) rep_s = rep_e;
+        diverged = true;
+    }
+    doc_s = (size_t)st->ime_mirror_origin + (size_t)rep_s;
+    doc_e = (size_t)st->ime_mirror_origin + (size_t)rep_e;
+    if (doc_s > st->len) { doc_s = st->len; diverged = true; }
+    if (doc_e > st->len) { doc_e = st->len; diverged = true; }
+    doc_s = lnv_wta_clamp_cp_boundary_(st, doc_s);
+    doc_e = lnv_wta_clamp_cp_boundary_(st, doc_e);
+
+    ins = tr->text != NULL ? tr->text : "";
+    ins_len = strlen(ins);
+
+    self.ui = ui;
+    self.node = node;
+    self.state = st;
+
+    if (doc_e > doc_s || ins_len > 0u) {
+        bool full = false;
+        uint32_t max_cps = lnv_wta_remaining_cps_(ui, n, st, (uint32_t)doc_s, (uint32_t)doc_e, &full);
+        char *clean = NULL;
+        size_t clean_len = 0u;
+        LnvResult sr = LNV_OK;
+        lnv_te_preedit_clear_(&st->preedit);
+        if (!full && ins_len > 0u) {
+            sr = lnv_te_sanitize_utf8_alloc_(ui->alloc, ins, ins_len, max_cps,
+                                             LNV_TEXT_AREA_MAX_BYTES, false, &clean, &clean_len);
+        } else if (full && ins_len > 0u) {
+            diverged = true;
+        }
+        if (sr == LNV_OK) {
+            if (clean_len != ins_len || (ins_len > 0u && clean != NULL && memcmp(clean, ins, ins_len) != 0)) {
+                diverged = true;
+            }
+            if (doc_e > doc_s || clean_len > 0u) {
+                uint32_t next_c = (uint32_t)(doc_s + clean_len);
+                LnvTeEditKind_ kind = (doc_s == doc_e) ? LNV_TE_EDIT_INSERT : LNV_TE_EDIT_OTHER;
+                st->in_ime_replace = true;
+                if (lnv_wta_apply_splice_(ui, st, doc_s, doc_e, clean != NULL ? clean : "", clean_len,
+                                          next_c, next_c, true, kind) == LNV_OK) {
+                    st->doc_ver++;
+                    lnv_wta_invalidate_vis_cache_(st);
+                    changed = true;
+                } else {
+                    diverged = true;
+                }
+                st->in_ime_replace = false;
+            }
+        } else {
+            diverged = true;
+        }
+        if (clean != NULL) lnv_free(ui->alloc, clean, clean_len + 1u, 1u);
+    }
+
+    if (!diverged) {
+        uint32_t next_mlen = st->ime_mirror_len - (rep_e - rep_s) + (uint32_t)ins_len;
+        size_t a_off = (size_t)st->ime_mirror_origin +
+                       (size_t)(tr->selection_start <= next_mlen ? tr->selection_start : next_mlen);
+        size_t c_off = (size_t)st->ime_mirror_origin +
+                       (size_t)(tr->selection_end <= next_mlen ? tr->selection_end : next_mlen);
+        st->ime_mirror_len = next_mlen;
+        if (a_off > st->len) a_off = st->len;
+        if (c_off > st->len) c_off = st->len;
+        st->anchor = (uint32_t)lnv_wta_clamp_cp_boundary_(st, a_off);
+        st->caret = (uint32_t)lnv_wta_clamp_cp_boundary_(st, c_off);
+        st->caret_visible = true;
+        lnv_wta_ensure_caret_visible_(ui, n, st);
+        lnv_te_arm_blink_(&self, ro);
+        if (next_mlen >= LNV_TEXT_INPUT_MAX_MIRROR_BYTES && tr->composing_start < 0) {
+            lnv_wta_update_ime_rect_(&self);
+        } else {
+            lnv_wta_update_ime_caret_only_(&self);
+        }
+        if (changed) {
+            lnv_wta_sync_events_(ui, node, true, true);
+        } else {
+            lnv_wta_sync_events_(ui, node, false, true);
+        }
+    } else {
+        st->doc_ver++;
+        lnv_wta_invalidate_vis_cache_(st);
+        lnv_wta_ensure_caret_visible_(ui, n, st);
+        lnv_te_arm_blink_(&self, ro);
+        lnv_wta_update_ime_rect_(&self);
+        if (changed) {
+            lnv_wta_sync_events_(ui, node, true, true);
+        }
+    }
+}
+
+void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvWidgetSelf self;
+    if (n == NULL || n->widget_id != LNV_WIDGET_TEXT_AREA || n->widget_state == NULL) return;
+    self.ui = ui;
+    self.node = node;
+    self.state = n->widget_state;
+    lnv_wta_update_ime_rect_(&self);
 }

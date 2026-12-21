@@ -184,6 +184,8 @@ typedef struct LnvUiHostServices {
                                         LnvViewportId viewport, uint64_t *out_host_win_id);
     void (*destroy_floating_window)(void *user, uint64_t host_win_id);
     LnvResult (*set_text_input_viewport)(void *user, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
+    /* Optional extended text-input callback (RFC-0025 §5.2; checked via LNV_DESC_HAS). */
+    LnvResult (*set_text_input_ex)(void *user, LnvViewportId viewport, const LnvTextInputConfig *cfg);
 } LnvUiHostServices;
 ```
 
@@ -2270,6 +2272,19 @@ coordinates (RFC-0011 §6.2, §7.6). UI converts `caret` to viewport DIP and for
 @thread owner-thread
 @stability stable
 
+#### `lnv_widget_set_text_input_ex`
+
+```c
+LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTextInputConfig *cfg);
+```
+
+Widget-side extended text-input activation (local DIP `cfg->caret_dip`, converted to viewport DIP
+by UI and forwarded to `LnvUiHostServices::set_text_input_ex` or legacy `set_text_input`;
+RFC-0025 §5.1).
+@thread owner-thread
+@ownership Borrows `self` and `cfg` for the duration of the call.
+@stability experimental
+
 #### `lnv_widget_request_timer`
 
 ```c
@@ -3353,6 +3368,76 @@ and ZERO text re-shaping.
 @ownership Copies UTF-8 text and style spans into the node's subtitle layout cache.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD,
         LNV_ERR_LIMIT_EXCEEDED (> 8 simultaneous cues or > 4 KiB per cue), or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+### Safe-Area, System-Gesture & Soft-Keyboard Insets (RFC-0025 §4.3)
+
+#### `LnvSafeAreaMode`
+
+```c
+typedef uint32_t LnvSafeAreaMode;
+```
+
+```c
+#define LNV_SAFE_AREA_AUTO   0u /* default: root background edge-to-edge, root children inset to safe area */
+#define LNV_SAFE_AREA_MANUAL 1u /* manual: root children fill viewport; app queries insets */
+```
+
+#### `LnvUiSafeInsets`
+
+```c
+typedef struct LnvUiSafeInsets {
+    uint32_t     size;        /* = sizeof(LnvUiSafeInsets) */
+    LnvThickness safe;        /* DIP >= 0 */
+    LnvThickness ime;         /* DIP >= 0 */
+    LnvThickness gesture;     /* left/right/bottom system gesture margins (top = 0), DIP >= 0 */
+    bool         ime_visible;
+    uint8_t      _pad[3];
+} LnvUiSafeInsets;
+```
+
+#### `lnv_ui_safe_insets_default`
+
+```c
+LNV_INLINE LnvUiSafeInsets lnv_ui_safe_insets_default(void)
+;
+```
+
+#### `lnv_ui_set_safe_insets`
+
+```c
+LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets);
+```
+
+Push the latest safe-area, soft-keyboard, and system-gesture insets into `ui` (DIP; RFC-0025 §4.3).
+Called by `LnvApp` on `LNV_EVENT_INSETS_CHANGED` or by embedded hosts.
+@thread owner-thread
+@ownership Borrows `ui` and `insets`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_ui_get_safe_insets`
+
+```c
+LNV_API LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_insets);
+```
+
+Query the current insets previously applied via `lnv_ui_set_safe_insets` (RFC-0025 §4.3).
+@thread owner-thread
+@ownership Borrows `ui`; writes `*out_insets` within `out_insets->size`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_ui_set_safe_area_mode`
+
+```c
+LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);
+```
+
+Select automatic (default) or manual safe-area layout mode on `ui` (RFC-0025 §4.3).
+@thread owner-thread
+@ownership Borrows `ui`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 ## `lunivect/ui_pro.h`

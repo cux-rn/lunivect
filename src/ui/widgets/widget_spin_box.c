@@ -150,12 +150,19 @@ static LnvResult lnv_wsb_resolve_(const LnvUi *ui, LnvNode node, LnvUiSpinBoxSta
 
 static void lnv_wsb_sync_props_(LnvUi *ui, LnvNode node, LnvUiSpinBoxState_ *st)
 {
+    double min_v = st->min_val, max_v = st->max_val, step_v = st->step, val_v = st->value;
+    int32_t dec_v = st->decimals;
     st->internal_prop_write = true;
-    (void)lnv_node_set_float(ui, node, LNV_PROP_MIN, (float)st->min_val);
-    (void)lnv_node_set_float(ui, node, LNV_PROP_MAX, (float)st->max_val);
-    (void)lnv_node_set_float(ui, node, LNV_PROP_STEP, (float)st->step);
-    (void)lnv_node_set_int(ui, node, LNV_PROP_DECIMALS, st->decimals);
-    (void)lnv_node_set_float(ui, node, LNV_PROP_VALUE, (float)st->value);
+    (void)lnv_node_set_float(ui, node, LNV_PROP_MIN, (float)min_v);
+    if (lnv_wsb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
+    (void)lnv_node_set_float(ui, node, LNV_PROP_MAX, (float)max_v);
+    if (lnv_wsb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
+    (void)lnv_node_set_float(ui, node, LNV_PROP_STEP, (float)step_v);
+    if (lnv_wsb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
+    (void)lnv_node_set_int(ui, node, LNV_PROP_DECIMALS, dec_v);
+    if (lnv_wsb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
+    (void)lnv_node_set_float(ui, node, LNV_PROP_VALUE, (float)val_v);
+    if (lnv_wsb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
     st->internal_prop_write = false;
     lnv_wsb_format_display_(st);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
@@ -494,7 +501,10 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL &&
         (n->states & LNV_STATE_FOCUSED) != 0u) {
-        double delta = (event->input->u.pointer.wheel_y >= 0.0f) ? st->step : -st->step;
+        float wy = event->input->u.pointer.wheel_y;
+        double delta;
+        if (!isfinite(wy) || wy == 0.0f) return false;
+        delta = (wy > 0.0f) ? st->step : -st->step;
         st->editing = false;
         lnv_wsb_user_apply_(self->ui, self->node, st,
                             lnv_wsb_step_target_(st->value, delta, st->min_val, st->max_val, st->decimals));
@@ -623,17 +633,32 @@ static void lnv_wsb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
 {
     LnvUiSpinBoxState_ *st = (LnvUiSpinBoxState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    const LnvUiPropEntry_ *pe;
+    LnvValue v;
     if (st == NULL || n == NULL || st->internal_prop_write) return;
-    if (prop == LNV_PROP_VALUE) {
-        const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_VALUE);
-        if (pe != NULL && lnv_uiprop_is_applicable_(self->ui, n, pe)) {
-            LnvValue v;
-            (void)lnv_uiprop_eval_(self->ui, n, pe, &v);
-            if (v.type == LNV_VALUE_FLOAT) {
-                st->value = lnv_wsb_clamp_((double)v.u.f, st->min_val, st->max_val);
-                lnv_wsb_sync_props_(self->ui, self->node, st);
-            }
-        }
+    pe = lnv_uireg_prop_by_id_(self->ui, prop);
+    if (pe == NULL || !lnv_uiprop_is_applicable_(self->ui, n, pe)) return;
+    memset(&v, 0, sizeof(v));
+    (void)lnv_uiprop_eval_(self->ui, n, pe, &v);
+    if (prop == LNV_PROP_VALUE && v.type == LNV_VALUE_FLOAT && isfinite(v.u.f)) {
+        st->value = lnv_wsb_clamp_((double)v.u.f, st->min_val, st->max_val);
+        lnv_wsb_sync_props_(self->ui, self->node, st);
+    } else if (prop == LNV_PROP_MIN && v.type == LNV_VALUE_FLOAT && isfinite(v.u.f)) {
+        st->min_val = (double)v.u.f;
+        if (st->max_val < st->min_val) st->max_val = st->min_val;
+        st->value = lnv_wsb_clamp_(st->value, st->min_val, st->max_val);
+        lnv_wsb_sync_props_(self->ui, self->node, st);
+    } else if (prop == LNV_PROP_MAX && v.type == LNV_VALUE_FLOAT && isfinite(v.u.f)) {
+        st->max_val = (double)v.u.f;
+        if (st->min_val > st->max_val) st->min_val = st->max_val;
+        st->value = lnv_wsb_clamp_(st->value, st->min_val, st->max_val);
+        lnv_wsb_sync_props_(self->ui, self->node, st);
+    } else if (prop == LNV_PROP_STEP && v.type == LNV_VALUE_FLOAT && isfinite(v.u.f) && v.u.f > 0.0f) {
+        st->step = (double)v.u.f;
+        lnv_wsb_sync_props_(self->ui, self->node, st);
+    } else if (prop == LNV_PROP_DECIMALS && v.type == LNV_VALUE_INT32 && v.u.i >= 0 && v.u.i <= 15) {
+        st->decimals = v.u.i;
+        lnv_wsb_sync_props_(self->ui, self->node, st);
     }
 }
 

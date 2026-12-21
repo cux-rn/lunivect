@@ -125,10 +125,12 @@ typedef struct LnvGLsync_ *LnvGLsync;
 #define LNV_GL_MAP_INVALIDATE_BUFFER_BIT 0x0008u
 
 /* Pixel store */
-#define LNV_GL_UNPACK_ROW_LENGTH  0x0CF2u
-#define LNV_GL_UNPACK_SKIP_ROWS   0x0CF3u
-#define LNV_GL_UNPACK_SKIP_PIXELS 0x0CF4u
-#define LNV_GL_UNPACK_ALIGNMENT   0x0CF5u
+#define LNV_GL_UNPACK_ROW_LENGTH   0x0CF2u
+#define LNV_GL_UNPACK_SKIP_ROWS    0x0CF3u
+#define LNV_GL_UNPACK_SKIP_PIXELS  0x0CF4u
+#define LNV_GL_UNPACK_ALIGNMENT    0x0CF5u
+#define LNV_GL_UNPACK_SKIP_IMAGES  0x806Du
+#define LNV_GL_UNPACK_IMAGE_HEIGHT 0x806Eu
 #define LNV_GL_PACK_ROW_LENGTH    0x0D02u
 #define LNV_GL_PACK_SKIP_ROWS     0x0D03u
 #define LNV_GL_PACK_SKIP_PIXELS   0x0D04u
@@ -607,6 +609,7 @@ typedef struct LnvGles3CacheStats_ {
 typedef void (*LnvGles3InvalidateFbHook_)(LnvGLenum target, LnvGLsizei count, const LnvGLenum *attachments, void *user);
 
 void lnv_gles3_force_make_current_fail_for_test_(LnvGpuDevice *dev, bool fail);
+void lnv_gles3_set_plat_make_current_fail_for_test_(LnvGpuDevice *dev);
 bool lnv_gles3_handles_zero_for_test_(const LnvGpuDevice *dev);
 void lnv_gles3_force_no_base_vertex_for_test_(LnvGpuDevice *dev, bool disable);
 void lnv_gles3_cache_stats_reset_for_test_(LnvGpuDevice *dev);

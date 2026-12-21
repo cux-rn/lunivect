@@ -133,8 +133,16 @@ static LnvRect lnv_uilay_compute_window_bounds_(const LnvUi *ui, const LnvUiNode
 
 static void lnv_lay_node_insets_(const LnvUi *ui, const LnvUiNode_ *n, LnvThickness *out_inset)
 {
-    LNV_UNUSED(ui);
     *out_inset = n->layout_cache.inset;
+    /* In AUTO mode, root background stays edge-to-edge while children inset inside safe area (RFC-0025 §4.3). */
+    if (ui != NULL && ui->safe_area_mode == LNV_SAFE_AREA_AUTO &&
+        ui->layout_active_viewport == LNV_VIEWPORT_MAIN &&
+        n->self_handle.id == ui->root.id) {
+        out_inset->left += ui->safe_insets.safe.left;
+        out_inset->top += ui->safe_insets.safe.top;
+        out_inset->right += ui->safe_insets.safe.right;
+        out_inset->bottom += ui->safe_insets.safe.bottom;
+    }
 }
 
 static float lnv_lay_prop_float_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, float def_val)
@@ -1520,6 +1528,9 @@ static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
         if (cn == NULL) return;
         cw = (sx != 0u) ? fmaxf(r.w, cn->layout.measured.size.x) : r.w;
         ch_s = (sy != 0u) ? fmaxf(r.h, cn->layout.measured.size.y) : r.h;
+        if (ui->ime_scroll_node.id == n->self_handle.id && ui->ime_scroll_pad_bottom > 0.0f) {
+            ch_s += ui->ime_scroll_pad_bottom;
+        }
         if (sv != NULL) sv->content_size = lnv_vec2(cw, ch_s);
     }
     max_x = fmaxf(0.0f, cw - r.w);
@@ -2128,4 +2139,124 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
         anc_h = anc->parent;
     }
     return LNV_OK;
+}
+
+void lnv_ui_apply_ime_avoidance_(LnvUi *ui)
+{
+    LnvNode old_sv = {0u};
+    float old_pad = 0.0f;
+    float old_pan = 0.0f;
+    bool active;
+    bool sv_changed = false;
+    bool pan_changed = false;
+    LnvNode target_sv = {0u};
+    float new_pad = 0.0f;
+    float new_pan = 0.0f;
+
+    if (ui == NULL || !ui->has_frame || ui->in_layout_depth > 0u || ui->in_draw) return;
+    old_sv = ui->ime_scroll_node;
+    old_pad = ui->ime_scroll_pad_bottom;
+    old_pan = ui->ime_pan_y;
+
+    active = (ui->safe_insets.ime_visible && ui->safe_insets.ime.bottom > 0.0f &&
+              ui->main_ime_wanted && ui->main_ime_node.id != 0u &&
+              lnv_ui_get_node_(ui, ui->main_ime_node) != NULL &&
+              lnv_ui_node_viewport_(ui, ui->main_ime_node) == LNV_VIEWPORT_MAIN);
+
+    if (active) {
+        LnvUiNode_ *caret_node = lnv_ui_get_node_(ui, ui->main_ime_node);
+        if (caret_node != NULL && caret_node->layout.has_arranged) {
+            LnvRect wb = lnv_uilay_compute_window_bounds_(ui, caret_node);
+            float target_top = wb.y + ui->main_ime_caret_local.y;
+            float target_bottom = target_top + ui->main_ime_caret_local.h;
+            float visible_bottom = ui->frame.height - ui->safe_insets.ime.bottom - 12.0f;
+            float visible_top = ui->safe_insets.safe.top + 8.0f;
+
+            if (target_bottom > visible_bottom) {
+                float delta = target_bottom - visible_bottom;
+                if (target_top - delta < visible_top) {
+                    delta = fmaxf(0.0f, target_top - visible_top);
+                }
+                if (delta > 0.0f) {
+                    LnvNode anc_h = caret_node->parent;
+                    uint32_t guard = 0u;
+                    while (anc_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH) {
+                        LnvUiNode_ *anc = lnv_ui_get_node_(ui, anc_h);
+                        if (anc == NULL) break;
+                        if (anc->widget_id == LNV_WIDGET_SCROLL_VIEW && anc->layout.has_arranged &&
+                            lnv_lay_prop_enum_(ui, anc, LNV_PROP_SCROLL_Y, 1u) != 0u) {
+                            const LnvUiScrollViewState_ *sv = (const LnvUiScrollViewState_ *)anc->widget_state;
+                            if (sv != NULL) {
+                                LnvVec2 cur_off = lnv_scroll_get_offset_(ui, anc);
+                                float pad = ui->safe_insets.ime.bottom;
+                                float next_y = cur_off.y + delta;
+                                float base_content_h = sv->content_size.y -
+                                                       (old_sv.id == anc_h.id ? old_pad : 0.0f);
+                                float max_y = fmaxf(0.0f, (base_content_h + pad) - sv->viewport_size.y);
+                                if (next_y > max_y) next_y = max_y;
+                                target_sv = anc_h;
+                                new_pad = pad;
+                                ui->ime_scroll_node = target_sv;
+                                ui->ime_scroll_pad_bottom = new_pad;
+                                if (fabsf(next_y - cur_off.y) > 0.01f) {
+                                    (void)lnv_scroll_view_scroll_to(ui, anc_h, lnv_vec2(cur_off.x, next_y), false);
+                                    sv_changed = true;
+                                }
+                                break;
+                            }
+                        }
+                        anc_h = anc->parent;
+                    }
+                    if (target_sv.id == 0u) {
+                        float max_pan = ui->safe_insets.ime.bottom;
+                        new_pan = -(delta < max_pan ? delta : max_pan);
+                    }
+                }
+            } else if (old_sv.id != 0u) {
+                /* Keep temporary bottom pad while keyboard stays open so scroll_y stays valid. */
+                target_sv = old_sv;
+                new_pad = ui->safe_insets.ime.bottom;
+            }
+        }
+    }
+
+    ui->ime_scroll_node = target_sv;
+    ui->ime_scroll_pad_bottom = new_pad;
+    ui->ime_pan_y = new_pan;
+
+    if (old_sv.id != target_sv.id || fabsf(old_pad - new_pad) > 0.01f) {
+        sv_changed = true;
+        if (old_sv.id != 0u) {
+            LnvUiNode_ *osv = lnv_ui_get_node_(ui, old_sv);
+            if (osv != NULL) {
+                /* Clamp scroll offset back into non-IME range when releasing temporary padding (RFC-0025 §5.4). */
+                if (old_sv.id != target_sv.id && osv->widget_id == LNV_WIDGET_SCROLL_VIEW && osv->widget_state != NULL) {
+                    const LnvUiScrollViewState_ *sv = (const LnvUiScrollViewState_ *)osv->widget_state;
+                    LnvVec2 cur_off = lnv_scroll_get_offset_(ui, osv);
+                    float base_max_y = fmaxf(0.0f, (sv->content_size.y - old_pad) - sv->viewport_size.y);
+                    if (cur_off.y > base_max_y) {
+                        (void)lnv_scroll_view_scroll_to(ui, old_sv, lnv_vec2(cur_off.x, base_max_y), false);
+                    }
+                }
+                lnv_ui_mark_node_dirty_(ui, osv, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+            }
+        }
+        if (target_sv.id != 0u) {
+            LnvUiNode_ *tsv = lnv_ui_get_node_(ui, target_sv);
+            if (tsv != NULL) {
+                lnv_ui_mark_node_dirty_(ui, tsv, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+            }
+        }
+    }
+    pan_changed = (fabsf(old_pan - new_pan) > 0.01f);
+    if (sv_changed) {
+        (void)lnv_uilay_run_(ui);
+    } else if (pan_changed && ui->popups.count > 0u) {
+        ui->in_layout_depth++;
+        lnv_uipop_layout_all_(ui);
+        ui->in_layout_depth--;
+    }
+    if (pan_changed) {
+        lnv_ui_mark_node_dirty_handle_(ui, ui->root, LNV_UI_DIRTY_RENDER);
+    }
 }

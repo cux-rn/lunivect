@@ -1469,6 +1469,18 @@ LNV_API LnvResult lnv_platform_raw_input_inject(LnvPlatform *platform,
                                                 const LnvRawInputEvent *events,
                                                 uint32_t count);
 
+/**
+ * Enable or disable intercepting system back navigation on `window` (Android, RFC-0025 §6).
+ * When `intercept == true`, the OS suppresses its default back action and delivers
+ * `LNV_EVENT_BACK_REQUESTED`. When `false`, Android 14+ performs the native
+ * predictive-back-to-home animation directly.
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (desktop / iOS), or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_set_back_intercept(LnvPlatformWindow *window, bool intercept);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_PLATFORM_H */

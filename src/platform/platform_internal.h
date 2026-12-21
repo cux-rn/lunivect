@@ -180,6 +180,8 @@ typedef struct LnvPlatformBackendIface {
     LnvResult (*window_set_preferred_orientation)(LnvPlatform *p, LnvPlatformWindow *w,
                                                   LnvScreenOrientation orientation);
     LnvResult (*window_trigger_haptic)(LnvPlatform *p, LnvPlatformWindow *w, LnvHapticKind kind);
+    /* Optional addition (RFC-0025 §6): system back / predictive-back interception (Android). */
+    LnvResult (*window_set_back_intercept)(LnvPlatform *p, LnvPlatformWindow *w, bool intercept);
     /* Optional additions (RFC-0026 §7.2): native global application menu bar. */
     LnvResult (*set_app_menu)(LnvPlatform *p, const LnvAppMenuItem *top_menus, uint32_t count,
                               const LnvAppMenuMirror_ *new_mirror, uint64_t next_epoch);
@@ -407,7 +409,12 @@ int32_t lnv_platform_scaled_px_(int32_t dip, float scale);
 void lnv_platform_live_resize_(LnvPlatform *p, LnvPlatformWindow *w);
 
 /* Pure-C Android GameTextInput codec & mirror diff helpers (backend_android.c; testable on all hosts). */
+#define LNV_AND_IME_RECV_MAX_BYTES_  (2u * LNV_TEXT_INPUT_MAX_MIRROR_BYTES)
+#define LNV_AND_IME_MAX_MUTF8_BYTES_ 16384u
+
 size_t lnv_and_mutf8_to_utf8_(const char *src, size_t src_len, char *dst, size_t dst_cap);
+bool lnv_and_mutf8_to_utf8_checked_(const char *src, size_t src_len, char *dst, size_t dst_cap,
+                                    size_t *out_len);
 size_t lnv_and_utf8_to_mutf8_(const char *src, size_t src_len, char *dst, size_t dst_cap);
 uint32_t lnv_and_utf16_to_utf8_offset_(const char *utf8, size_t utf8_len, int32_t utf16_idx);
 int32_t lnv_and_utf8_to_utf16_offset_(const char *utf8, size_t utf8_len, uint32_t utf8_off);
@@ -415,6 +422,17 @@ void lnv_and_diff_mirror_(const char *old_utf8, size_t old_len,
                           const char *new_utf8, size_t new_len,
                           uint32_t *out_replace_start, uint32_t *out_replace_end,
                           const char **out_ins_ptr, size_t *out_ins_len);
+bool lnv_and_ime_mirror_diff_checked_(const char *old_utf8, size_t old_len,
+                                      const char *new_mutf8, size_t new_mutf8_len,
+                                      bool input_truncated,
+                                      char *out_new_utf8, size_t new_utf8_cap,
+                                      size_t *out_new_len,
+                                      uint32_t *out_replace_start, uint32_t *out_replace_end,
+                                      const char **out_ins_ptr, size_t *out_ins_len);
+void lnv_and_compute_ime_editor_info_(uint32_t kind, uint32_t action, bool autocorrect,
+                                      uint32_t *out_type, uint32_t *out_action_id,
+                                      uint32_t *out_ime_options);
+bool lnv_and_should_emit_key_back_commit_(bool back_intercept, bool back_cb_registered, bool is_down);
 
 /* ---- Raw input helpers (raw_input.c / raw_input_win32.c, RFC-0018) --------------------------- */
 /* Producer-only SPSC push (drop-newest on full, monotonic timestamp clamp, zero allocation). */
@@ -458,6 +476,7 @@ bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
 void lnv_platform_window_bump_focus_edit_gen_(LnvPlatformWindow *window);
 uint64_t lnv_platform_window_focus_edit_gen_(const LnvPlatformWindow *window);
 bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t *out_gen);
+bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
 /* Internal quiet probe for LnvApp startup (not LNV_API): returns true when a window-independent
  * native display handle exists; false silently without setting last_error or logging ERROR. */
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
@@ -519,24 +538,7 @@ LnvResult lnv_system_prefs_android_jni_(void *jni_env, void *context, LnvSystemP
 LnvResult lnv_platform_host_init_(LnvPlatform *p);
 #if defined(LNV_PLATFORM_HAS_ANDROID)
 typedef void (*LnvAndroidMainFn_)(void *game_activity, const void *saved_state, size_t saved_state_size);
-/* Indirection table supplied by Lunivect::AndroidEntry so liblunivect_platform.a and
- * liblunivect.so do not pull GameActivity.cpp (and its undefined GameActivity_onCreate symbol)
- * into non-GameActivity executables (tests/CLI tools) or shared library builds. */
-typedef struct LnvAndroidAgdkOps_ {
-    int32_t (*get_density_dpi)(void *activity);
-    void (*get_window_insets)(void *activity, int32_t insets_type, int32_t out_ltrb[4]);
-    bool (*is_soft_keyboard_visible)(void *activity);
-    void (*show_soft_input)(void *activity, uint32_t flags);
-    void (*hide_soft_input)(void *activity, uint32_t flags);
-    void (*set_ime_editor_info)(void *activity, uint32_t input_type, uint32_t action_id, uint32_t ime_options);
-    void (*set_text_input_state)(void *activity, const char *mutf8, int32_t mutf8_len,
-                                 int32_t sel_start, int32_t sel_end,
-                                 int32_t comp_start, int32_t comp_end);
-} LnvAndroidAgdkOps_;
-void lnv_android_register_agdk_ops_(const LnvAndroidAgdkOps_ *ops);
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc);
-void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t saved_state_size,
-                                  LnvAndroidMainFn_ main_fn);
 #endif
 #if defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_TEST_PLATFORM_SDL3)
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc);

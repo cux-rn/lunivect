@@ -2885,6 +2885,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     NULL,   /* window_set_text_input_ex: falls back to window_set_text_input */
     NULL,   /* window_set_preferred_orientation */
     NULL,   /* window_trigger_haptic */
+    NULL,   /* window_set_back_intercept */
 #if defined(__APPLE__)
     lnv_sdl_set_app_menu,
     lnv_sdl_set_app_menu_item_state,

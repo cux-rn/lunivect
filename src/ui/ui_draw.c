@@ -292,7 +292,14 @@ LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *can
 
     root = lnv_ui_get_node_(ui, root_h);
     if (root != NULL) {
-        lnv_uidraw_node_rec_(ui, canvas, root);
+        if (viewport == LNV_VIEWPORT_MAIN && ui->ime_pan_y != 0.0f) {
+            LnvMat3 xf = lnv_mat3_translate(0.0f, ui->ime_pan_y);
+            lnv_canvas_push_transform(canvas, &xf);
+            lnv_uidraw_node_rec_(ui, canvas, root);
+            lnv_canvas_pop(canvas);
+        } else {
+            lnv_uidraw_node_rec_(ui, canvas, root);
+        }
     }
     /* Draw overlay popups belonging to this viewport in open order (RFC-0011 §10, RFC-0023 §2.7.1). */
     for (i = 0u; i < ui->popups.count; ++i) {
