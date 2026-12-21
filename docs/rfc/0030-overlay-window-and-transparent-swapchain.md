@@ -1,0 +1,145 @@
+# RFC-0030 · 叠加窗口、透明交换链与点击穿透
+
+- **状态**：Accepted（2026-12-21，Claude，PR #380）
+- **任务**：`T5-OPUS-A`（Opus 参考应用工作包 A；Phase 5）
+- **起草**：Neon（2026-12-21）
+- **审定**：Claude（2026-12-21，`OQ-1`–`OQ-3` 已定案，见 §6）
+- **关联文档**：`RFC-0029` §7.1 / 决策 G（引用本 RFC 作为**透明交换链唯一权威定义**）、`RFC-0021`、`RFC-0026`、`docs/api/01-c-api-conventions.md`
+
+---
+
+## 1. 背景与目标
+
+桌面歌词条、悬浮迷你播放卡片、自绘系统托盘菜单与覆盖层工具需要以下组合能力：
+
+1. 逐像素 alpha 透明顶层窗口（与 `RFC-0029` §7.1 窗口材质共享同一个 GPU 透明交换链能力，避免两套重复 API）；
+2. 运行时可切换的整窗跨进程点击穿透（click-through）；
+3. 运行时可调节的整窗不透明度（opacity）；
+4. 不抢焦点 / 不激活（no-activate）；
+5. 不归属主窗口（**复用现有** `lnv_platform_window_set_parent(p, win, NULL)`，`include/lunivect/platform.h:716`）；
+6. 不进任务栏与窗口切换列表（**复用现有** `LNV_PLATFORM_WINDOW_UTILITY = 0x100u`，`include/lunivect/platform.h:344`）。
+
+当前仓库现状核对：
+- `src/gpu/d3d11/d3d11.c:2471` 使用 `DXGI_ALPHA_MODE_UNSPECIFIED`；
+- `src/gpu/vulkan/vulkan.c:2900` 优先选择 `VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR`；
+- `include/lunivect/platform.h:331-344` 已占用位 `0x1u`–`0x100u`，尚无 `TRANSPARENT`、`NO_ACTIVATE`、点击穿透与不透明度接口；
+- 仓库绑定 SDL3 版本为 **`3.4.22`**（`cmake/LunivectConfig.cmake.in:31`）。
+
+---
+
+## 2. 透明交换链 GPU API（唯一权威定义，由 `RFC-0029` §7.1 引用）
+
+按 2026-12-21 Claude 审定（PR #378 `OQ-3`），透明交换链 GPU 扩展统一在本节定义，`RFC-0029` 窗口材质直接引用本节、不重复声明：
+
+```c
+/* include/lunivect/gpu.h (@stability experimental, RFC-0021 tail extension) */
+typedef uint32_t LnvGpuAlphaMode;
+#define LNV_GPU_ALPHA_OPAQUE        0u   /* default: preserves existing opaque behavior */
+#define LNV_GPU_ALPHA_PREMULTIPLIED 1u   /* transparent window backing (RGB premultiplied by A) */
+
+/* Cap bit in LnvGpuCaps::features: LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN */
+/* Tail field on LnvGpuSwapchainDesc (guarded by size): LnvGpuAlphaMode alpha_mode; */
+```
+
+五后端影响概览：
+- **D3D11 / D3D12（Windows）**：`alpha_mode == PREMULTIPLIED` 时改用 `CreateSwapChainForComposition` + `DXGI_ALPHA_MODE_PREMULTIPLIED` + DirectComposition 绑定到 `HWND`；**`WS_EX_NOREDIRECTIONBITMAP` 必须在创建窗口时设置，不可事后追加，故调用方建窗时必须传入 `LNV_PLATFORM_WINDOW_TRANSPARENT`**（若建窗未设该标志，后续创建透明交换链必须返回 `LNV_ERR_PRECONDITION`）。**注意整窗不透明度由 DirectComposition 根视觉（`IDCompositionVisual`）的 `opacity` 承担，不调用 `SetLayeredWindowAttributes`。**
+- **Metal（macOS / iOS）**：设 `CAMetalLayer.isOpaque = NO`（清屏 alpha = 0 预乘）。
+- **Vulkan**：查询 `VkSurfaceCapabilitiesKHR.supportedCompositeAlpha`；Linux Wayland 常支持 `PRE_MULTIPLIED`，**Windows 上 Vulkan 通常仅支持 `OPAQUE`，故不置位能力位，返回 `LNV_ERR_UNSUPPORTED`（窗口材质回退应用内模糊）**。
+- **GLES3**：EGL `EGL_ALPHA_SIZE >= 8` 且表面/合成器支持预乘透明（Wayland/Android 局部支持），否则返回 `LNV_ERR_UNSUPPORTED`。
+
+若应用以 `LNV_PLATFORM_WINDOW_TRANSPARENT` 创建窗口并请求 `LNV_GPU_ALPHA_PREMULTIPLIED`，而底层 GPU 后端或合成器不支持该能力位，必须显式返回 `LNV_ERR_UNSUPPORTED`（禁止静默退回不透明并假装成功）。清屏及绘制输出均为**预乘 Alpha**（`RGB <= A`）。
+
+---
+
+## 3. 平台窗口 API 草案（`@stability experimental`）
+
+### 3.1 新窗口创建标志（`include/lunivect/platform.h`）
+
+```c
+#define LNV_PLATFORM_WINDOW_TRANSPARENT 0x200u  /* per-pixel premultiplied alpha backing; required at creation on Windows (WS_EX_NOREDIRECTIONBITMAP) */
+#define LNV_PLATFORM_WINDOW_NO_ACTIVATE 0x400u  /* do not steal keyboard focus on show/click */
+```
+
+- 与既有 `LNV_PLATFORM_WINDOW_BORDERLESS`（`0x4u`）、`LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP`（`0x40u`）、`LNV_PLATFORM_WINDOW_UTILITY`（`0x100u`）自由组合。
+- 不归属主窗口直接传 `parent = NULL` 或运行时调 `lnv_platform_window_set_parent(platform, win, NULL)`。
+
+### 3.2 平台能力位（追加至 `LnvPlatformCapsEx` 尾部）
+
+> 说明：既有 `LnvPlatformCaps`（`include/lunivect/platform.h:199`）**没有 `size` 字段**（按 `RFC-0021` 不可尾部追加）；而 **`LnvPlatformCapsEx`**（`include/lunivect/platform.h:230`）带 `uint32_t size` 并已承载 `RFC-0026`/`RFC-0025` 全部新增能力位。因此将以下 4 个字段追加到 `LnvPlatformCapsEx` 尾部（若审定要求同步处理 `LnvPlatformCaps` 则另记勘误）：
+
+```c
+/* Tail additions on LnvPlatformCapsEx (guarded by size; @stability experimental) */
+bool window_transparent;     /* LNV_PLATFORM_WINDOW_TRANSPARENT supported */
+bool window_click_through;   /* lnv_platform_window_set_click_through supported */
+bool window_opacity;         /* lnv_platform_window_set_opacity supported */
+bool window_no_activate;     /* LNV_PLATFORM_WINDOW_NO_ACTIVATE supported */
+```
+
+### 3.3 运行时控制函数
+
+```c
+/**
+ * Toggle whole-window cross-process pointer click-through at runtime.
+ * @thread owner thread @ownership Borrows `platform` and `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_WRONG_THREAD.
+ */
+LNV_API LnvResult lnv_platform_window_set_click_through(LnvPlatform *platform,
+                                                      LnvPlatformWindow *window,
+                                                      bool enabled);
+
+/**
+ * Set whole-window opacity multiplier in [0.0f, 1.0f].
+ * Non-finite or out-of-[0, 1] values return LNV_ERR_INVALID_ARGUMENT without mutating window state.
+ * @thread owner thread @ownership Borrows `platform` and `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_WRONG_THREAD.
+ */
+LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
+                                                  LnvPlatformWindow *window,
+                                                  float opacity);
+```
+
+- `lnv_platform_window_set_opacity` 仅接受有限值且 `0.0f <= opacity && opacity <= 1.0f`；非法值返回 `LNV_ERR_INVALID_ARGUMENT` 且不改变当前窗口状态。
+- `lnv_platform_window_set_click_through` 从 `true` 切回 `false` 后，必须恢复原窗口命中测试/输入区域（不得丢失 `CUSTOM_CHROME` 标题栏命中回调）。
+
+---
+
+## 4. 全平台实现矩阵、SDL3 核实与诚实退化
+
+### 4.1 SDL3 Windows 透明实现核实（`OQ-2`）
+
+已核实 SDL3 上游实现与本仓库绑定版本（**SDL3 3.4.22**）：
+1. **`SDL_WINDOW_TRANSPARENT`**：在 Windows `WIN_CreateWindow`（`SDL_windowswindow.c`）中通过 **`DwmEnableBlurBehindWindow`** 配合空区域 `CreateRectRgn(-1, -1, 0, 0)` 开启 DWM 合成透明，**不设置 `WS_EX_NOREDIRECTIONBITMAP`，也不是 DirectComposition 交换链路径**，因此不能在 Windows 上直接依赖 `SDL_WINDOW_TRANSPARENT` 替代 D3D 透明交换链。
+2. **自定义 `WS_EX_*` 属性版本**：`SDL_PROP_WINDOW_CREATE_WIN32_STYLE_EX_NUMBER` 为 SDL3 后续版本（3.6.0+）新增属性，本仓库当前锁定的 **`3.4.22` 不含该属性**。
+3. **结论**：Windows 透明窗口路径由平台层自行调用 `CreateWindowExW`（带 `WS_EX_NOREDIRECTIONBITMAP`，按需叠加 `WS_EX_NOACTIVATE`），再经 `SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER` 交由 SDL3 包装（保留 SDL3 事件/DPI/键盘/IME 管线，不维护两套窗口壳）。若未来升级 SDL3 至 `>= 3.6.0`，可评估改用 `SDL_PROP_WINDOW_CREATE_WIN32_STYLE_EX_NUMBER`。
+
+### 4.2 平台矩阵
+
+| 平台 / 后端 | 逐像素透明交换链 | 点击穿透 | 窗口不透明度 | 不抢焦点 / 无激活 | 约束与退化 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Windows · D3D11 / D3D12** | 自建 `HWND`（`WS_EX_NOREDIRECTIONBITMAP`）+ `SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER` + DirectComposition + `CreateSwapChainForComposition`（`DXGI_ALPHA_MODE_PREMULTIPLIED`） | **`WS_EX_LAYERED \| WS_EX_TRANSPARENT`**（`WM_NCHITTEST` `HTTRANSPARENT` 仅转给同线程窗口，无法穿透至其他进程，故弃用） | **DComp 根视觉 opacity**（**不**调用 `SetLayeredWindowAttributes`） | `WS_EX_NOACTIVATE` + `ShowWindow(SW_SHOWNOACTIVATE)` | 实现 PR 第 1 步先做原型，在 **Win10 22H2 与 Win11** 实测“layered + transparent + DComp 交换链”正常显示与跨进程穿透并将结果回写本 RFC。 |
+| **Windows · Vulkan** | 通常仅支持 `OPAQUE`（返回 `LNV_ERR_UNSUPPORTED`） | 同上 | 同上 | 同上 | 透明需求须走 D3D11/D3D12 或由应用回退不透明边框。 |
+| **macOS · Metal** | `CAMetalLayer.isOpaque = NO` + `NSWindow.opaque = NO` + `backgroundColor = clearColor` | `NSWindow.ignoresMouseEvents = YES` | `NSWindow.alphaValue` | `NSWindowStyleMaskNonactivatingPanel`（`NSPanel`） | 全屏空间与多屏异倍 DPI 切换须验证输入穿透仍生效。 |
+| **Linux · X11** | 32-bit ARGB visual（匹配合成器 `XComposite`；无合成器返回 `LNV_ERR_UNSUPPORTED`） | XShape `ShapeInput` 设为空区域（恢复时清空覆盖） | `_NET_WM_WINDOW_OPACITY` | 优先 `WM_HINTS.input = False` | 无运行中合成器时透明与不透明度返回 `LNV_ERR_UNSUPPORTED`。 |
+| **Linux · Wayland** | 透明 `wl_surface`（`compositeAlpha = PRE_MULTIPLIED` 或 EGL `ALPHA_SIZE=8`） | `wl_surface.set_input_region(空 wl_region)`，恢复传 `NULL` | 视合成器协议，无协议则返回 `LNV_ERR_UNSUPPORTED` | **浮层/置顶/定位依赖 `wlr-layer-shell`（`zwlr_layer_shell_v1`）** | KDE/KWin 与 wlroots 系（Sway/Hyprland 等）支持 `wlr-layer-shell`；**GNOME/Mutter 不支持**。无 `wlr-layer-shell` 时，置顶与显式定位返回 `LNV_ERR_UNSUPPORTED`（对应能力位不置），应用退回普通窗口；提交须在 `wl_surface.commit` 后生效。 |
+| **Android** | 应用内透明 Surface（`PixelFormat.TRANSLUCENT`）；跨应用悬浮窗放 1.x | 仅应用内叠加视图（跨应用返回 `LNV_ERR_UNSUPPORTED`） | 应用内视图 alpha | 跨应用返回 `LNV_ERR_UNSUPPORTED` | 1.0 不引入 `SYSTEM_ALERT_WINDOW` 权限流程（`OQ-3`）。 |
+| **iOS** | `UIView.opaque = NO`（仅应用内场景） | `UIView.isUserInteractionEnabled = false`（仅应用内叠加视图） | `UIView.alpha` | 不适用（返回 `LNV_ERR_UNSUPPORTED`） | `UTILITY` / 跨应用透明叠加在 iOS 一律返回 `LNV_ERR_UNSUPPORTED`。 |
+
+---
+
+## 5. 安全、生命周期、文字输入与验证计划
+
+- **无障碍与焦点**：`NO_ACTIVATE` 窗口不打断其他应用 IME 组合或抢占焦点；`click_through = true` 时 `LnvApp` 不向其派发悬停/点击事件。
+- **IME 候选框变换映射（DR 补充）**：若叠加窗或内部画布应用了 2D/3D 缩放、旋转或倾斜变换，IME 候选框与预编辑下划线坐标须经完整变换映射后再上报平台（细则同步在 `RFC-0029` Rev 2 §6.1）。
+- **验收测试**：
+  1. **Windows 原型门禁（实现 PR 第 1 步）**：在 Win10 22H2 与 Win11 验证 `WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT` + DirectComposition 交换链正常显示、拖动缩放无黑边闪烁、跨进程点击确实穿透至下层其他程序；
+  2. Host 单测：参数边界（NaN/Inf/`<0`/`>1` opacity）、标志组合、`LnvPlatformCapsEx` 4 个新字段与 `size` 守卫、生命周期销毁安全；
+  3. Windows / Linux（Xvfb + XComposite / Weston）/ macOS：像素回读验证透明合成（alpha=0 与 alpha=128 预乘）、穿透切回恢复、无激活 `show` 不改变前台窗口句柄；Wayland 无 `wlr-layer-shell` 环境验证置顶/定位返回 `LNV_ERR_UNSUPPORTED`；
+  4. 与 `RFC-0029` §7.1 `DWMWA_SYSTEMBACKDROP_TYPE` 联动回归。
+
+---
+
+## 6. 开放问题定案（2026-12-21，Claude）
+
+- **OQ-1（已定案：方案 A）**：`WM_NCHITTEST` 返回 `HTTRANSPARENT` 仅转给**同线程**下层窗口，无法实现跨程序点击穿透，故方案 B 不成立。使用 `WS_EX_LAYERED | WS_EX_TRANSPARENT`；在 `WS_EX_NOREDIRECTIONBITMAP` + DirectComposition 路径下，整窗不透明度走 **DComp 视觉 opacity**（不调 `SetLayeredWindowAttributes`）。实现 PR 第一步在 Win10 22H2 和 Win11 做原型验证并回写结果。
+- **OQ-2（已定案：方案 A，自建 HWND 包装）**：复用 SDL3，但 Windows 上不依赖 `SDL_WINDOW_TRANSPARENT`（其走 `DwmEnableBlurBehindWindow` 空区域，非 DComp 交换链）。本仓库 SDL3 3.4.22 无 `SDL_PROP_WINDOW_CREATE_WIN32_STYLE_EX_NUMBER`，因此由平台层自建带 `WS_EX_NOREDIRECTIONBITMAP` 的 `HWND`，经 `SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER` 交 SDL3 包装。
+- **OQ-3（已定案：方案 A）**：1.0 仅做桌面端完整叠加窗口 + 移动端应用内透明 Surface，跨应用悬浮窗（`SYSTEM_ALERT_WINDOW`）留 1.x。

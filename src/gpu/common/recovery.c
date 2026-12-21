@@ -243,7 +243,7 @@ static LnvResult lnv_gpu_recreate_objects_(LnvGpuDevice *dev, const char **out_k
         if (r == LNV_OK && (sc->native == 0 || chosen == LNV_GPU_FORMAT_UNDEFINED)) r = LNV_ERR_INVALID_DATA;
         if (r == LNV_OK) {
             LnvGpuTextureRec_ *img = lnv_gpu_texture_rec_(dev, sc->image);
-            sc->format = chosen;
+            lnv_atomic_store_u32(&sc->format, (uint32_t)chosen, LNV_ORDER_RELEASE);
             sc->desc.format = chosen;
             if (img != NULL) img->desc.format = chosen;
         }

@@ -317,6 +317,7 @@ struct LnvPlatform {
     uint32_t active_drag_source_wid;
     bool active_drag_complete_emitted;
     bool active_drag_cancel_emitted;
+    uint64_t last_completed_drag_id;
     LnvDragPayload_ *active_drag_payload;
     /* global application menu bar state (RFC-0026 §7.1-7.2) */
     uint32_t focused_window_id;        /* last known focused window ID (0 = none) */
@@ -348,6 +349,8 @@ void lnv_platform_app_menu_free_(LnvPlatform *p);
 bool lnv_platform_app_menu_accept_event_(const LnvPlatform *p, const LnvEvent *ev);
 uint32_t lnv_platform_focused_window_id_(const LnvPlatform *p);
 void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl);
+LnvResult lnv_drag_bmp_inspect_(LnvPlatform *p, const uint8_t *data, size_t size, const char *fn,
+                                uint32_t *out_bi_size, size_t *out_dib_prefix, size_t *out_bf_off_bits);
 void lnv_platform_drag_emit_cancel_(LnvPlatform *p, LnvPlatformWindow *src);
 void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
                                LnvResult result, bool accepted);
@@ -463,6 +466,9 @@ void lnv_win32_drag_unbind_shell_for_test_(void *shell);
 void lnv_win32_drag_release_shell_for_test_(void *shell);
 int32_t lnv_win32_drag_attach_preview_for_test_(void *shell, const LnvDragPayload_ *payload,
                                                 float scale, uint32_t *out_extra_count);
+void lnv_win32_drag_clamp_hotspot_for_test_(int32_t hx_dip, int32_t hy_dip, float scale,
+                                            uint32_t w, uint32_t h,
+                                            int32_t *out_x, int32_t *out_y);
 uint32_t lnv_win32_drag_post_released_buttons_for_test_(void *hwnd, uint32_t init_mask, uint32_t now_mask);
 #endif
 
@@ -509,10 +515,13 @@ bool lnv_system_prefs_equal_(const LnvSystemPrefs *a, const LnvSystemPrefs *b);
 void lnv_system_prefs_emit_if_changed_(LnvPlatform *p, LnvSystemPrefs *last_prefs,
                                        bool *has_last, const LnvSystemPrefs *cur);
 #if defined(_WIN32)
-void *lnv_win32_system_prefs_init_(LnvPlatform *p, bool headless);
+void *lnv_win32_system_prefs_init_(LnvPlatform *p, bool headless, uint32_t wake_type);
 void lnv_win32_system_prefs_destroy_(LnvPlatform *p, void *state);
 bool lnv_win32_system_prefs_take_dirty_(void *state);
 LnvResult lnv_win32_system_prefs_query_(LnvSystemPrefs *out);
+LnvResult lnv_win32_clip_dib_prefix_size_(LnvPlatform *p, const uint8_t *dib, size_t dib_sz,
+                                          const char *fn, uint32_t *out_bi_size,
+                                          size_t *out_prefix_size);
 #endif
 #if defined(__APPLE__)
 void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type);
@@ -521,10 +530,29 @@ bool lnv_cocoa_system_prefs_take_dirty_(void *state);
 LnvResult lnv_cocoa_system_prefs_query_(LnvSystemPrefs *out);
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
-void *lnv_linux_system_prefs_init_(LnvPlatform *p);
+void *lnv_linux_system_prefs_init_(LnvPlatform *p, uint32_t wake_type);
 void lnv_linux_system_prefs_destroy_(LnvPlatform *p, void *state);
 bool lnv_linux_system_prefs_take_dirty_(void *state);
 LnvResult lnv_linux_system_prefs_query_(void *state, LnvSystemPrefs *out);
+/* Test-only fake portal reply specification (exercising the real non-blocking D-Bus read/abort/thread loop). */
+typedef enum LnvLinuxPortalFakeKind_ {
+    LNV_PORTAL_FAKE_HANG_ = 0,
+    LNV_PORTAL_FAKE_ERROR_ = 1,
+    LNV_PORTAL_FAKE_UINT32_ = 2,
+    LNV_PORTAL_FAKE_BOOL_ = 3,
+    LNV_PORTAL_FAKE_RGB_ = 4
+} LnvLinuxPortalFakeKind_;
+typedef struct LnvLinuxPortalFakeState_ {
+    LnvLinuxPortalFakeKind_ (*on_read)(void *user, const char *ns, const char *key,
+                                       uint32_t *out_u32, double out_rgb[3], bool *out_emit_change);
+    void *user;
+    LnvAtomicU32 read_count;
+    LnvAtomicU32 saw_setting_changed;
+} LnvLinuxPortalFakeState_;
+void *lnv_linux_system_prefs_create_fake_for_test_(LnvPlatform *p, LnvLinuxPortalFakeState_ *fake,
+                                                   int timeout_ms, bool start_thread);
+bool lnv_linux_system_prefs_refresh_for_test_(void *state);
+bool lnv_linux_system_prefs_drain_for_test_(void *state);
 #endif
 #if defined(__ANDROID__)
 LnvResult lnv_system_prefs_android_jni_(void *jni_env, void *context, LnvSystemPrefs *out_prefs);

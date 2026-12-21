@@ -192,6 +192,7 @@
 | T4S-SEC-01 | 不可信输入解析器加固（含 osu! 设备名变体与自审）与 27 目标长时间 Fuzz 门禁 | T4S-PLAT-01 | done (CI)（PR #181、#187、#191–#193、#198–#202、#223、#240；G-07 27/27 目标全饱和 PASS） |
 | T4S-LIC-01 | 许可证审计、`THIRD_PARTY_NOTICES.txt`（含 `KI-031`）与 `LICENSE`/`TRADEMARK.md` | — | done (CI)（PR #195、#199；2026-12-14 负责人完成法律终审并改版权人为 `cux-rn`，见 PR #215） |
 | T4S-PERF-01 | 1.0 性能回归门槛建立、体积分解、着色器按后端裁剪与基准复测 | — | done (CI)（PR #209、#210、#211、#213；R2 与无干扰参考机复测归 `TR-VAL-01`） |
+| T5-PERF-02 | CI 体积与性能自动报告（MSVC `/MAP` + Linux `nm --size-sort` 三配置分解、`check_regression.py` 只报告不拦截、`01-budget.md` 补静止 GPU=0% 与三配置口径） | T4S-PERF-01 | implemented (untested on CI)（本地分支 `neon/T5-PERF-02-ci-size-perf`；含 `.github/workflows/perf-size.yml`，合入须审查者手动合并） |
 | T4S-TEST-01 | 未测路径补测与 `docs/status/feature-matrix.md` 全量收敛 | T4S-MAC-02 | done (CI)（PR #207） |
 | T4S-SDK-01 | SDK 打包、静态安装修复（`KI-024`）与合并发行版 `ui`/`full` 配置档 | T4S-ADR-01, T4S-ABI-01, T4S-MAC-02 | done (CI)（PR #196、#197、#206；CI 验证打包过程可复现，编译产物可复现已在本机 Windows MSVC 验证、未在 Linux/macOS 验证） |
 | T4S-DOC-01 | 1.0 完整文档包（API 参考、教程、`SKILL.md` `#152`、迁移指南 `0.x-to-1.0.md`） | T4S-API-01 | done (CI)（PR #205） |
@@ -216,7 +217,7 @@
 | T5-PLAN-01 | 起草并审定 Phase 5–7 与 Phase R 任务书 `docs/tasks/phase5-7-taskbook.md`（含 `01-budget.md` §5 3D 预算草案） | PR #215 | done (CI)（PR #217） |
 | T5-PLAN-02 | 纳入 `17-gaps.md` 全部 27 项查漏条目并逐项归口至任务书（含 1.0 必做项与 1.x 延后理由） | T5-PLAN-01 | done (CI)（PR #225） |
 | T5-QA-01 | Gemini 按模块缺陷审查逐批核实与修复（每条确认缺陷先写失败测试再修并建 KI） | T5-PLAN-01 | done (CI)（PR #224、#227–#237、#241–#243、#247–#253、#256–#262、#271；覆盖 tools/Core/Platform/App/Game2D/Animation/UI/Text/Docs/Audio/Media/Layout/GPU 全量批次与 `KNOWN_ISSUES` 逐条化迁移 #248） |
-| T5-QA-02 | Gemini 第 3 批及后续审查结果逐批核实与修复（每条确认缺陷先写失败测试再修并建 KI；3D/GLES3 部分以 `T6-QA-01` 编号提交） | T5-QA-01 | in progress (Neon, 2026-12-20；第 3 批 PR E #329、PR F #330、PR A #331、PR G #332、PR D #333、PR C #336、PR J #337、PR B #339、PR I #354 及跟进 #340、#342、#346、#355（`KI-299`）、#360 已合入；第 4 批核实分诊完成，`44-layout` PR #373（`KI-1005`–`KI-1017`）、`43-widgets` Part 1 PR #374（`KI-1018`–`KI-1028`）待审) |
+| T5-QA-02 | Gemini 第 3 批及后续审查结果逐批核实与修复（每条确认缺陷先写失败测试再修并建 KI；3D/GLES3 部分以 `T6-QA-01` 编号提交） | T5-QA-01 | in progress (Neon, 2026-12-20；第 3 批 PR E #329、PR F #330、PR A #331、PR G #332、PR D #333、PR C #336、PR J #337、PR B #339、PR I #354 及跟进 #340、#342、#346、#355（`KI-299`）、#360 已合入；第 4 批核实分诊完成，`43-widgets` Part 1 PR #374（`KI-1018`–`KI-1028`）已合入，`44-layout` PR #373（`KI-1005`–`KI-1017`）、`41-platform` PR #381（`KI-1040`–`KI-1057`、`KI-1095`）待审) |
 | T5-SEC-01 | 早期接入 GitHub CodeQL（C/C++、Python）与 OpenSSF Scorecard 工作流并按 KI 清理告警（批次 0–1） | T5-PLAN-01 | done (CI)（PR #220；另 PR #222 发布私密安全漏洞报告渠道 `SECURITY.md`） |
 | T5-SEC-02 | 接入 OSV-Scanner 依赖漏洞扫描、`clang-tidy`、MSVC `/analyze`、`.clang-format` 与 `CONTRIBUTING.md` DCO（`17-gaps.md` #19/#26/#27） | T5-SEC-01, T5-PLAN-02 | not started |
 | T5-RFC-01 | `RFC-0023`：Phase 5 专业控件公共 API、元数据与 UIA 富文本补齐 | T5-PLAN-01 | done (CI)（PR #221、#255，定为 Accepted；含 `T5-RFC-01b` 跨规范复核 14 项修订与 §2.7.1 多视口定案，头部状态行随 `T5-UI-05` 首个提交更新；后续修订 Revision 3 #301、Revision 4 #303、Revision 5 #335 均已合入；Revision 6（§12，`T5-EXT-01` 第一批扩展控件精确 C API，`Timeline` 更名 `TimelineView`、`Rev6-OQ-1`–`3` 定案）PR #370 于 2026-12-21 Accepted） |
@@ -240,6 +241,23 @@
 | T5-EXT-02 | 逆向与图视图扩展：`HexView`（4 GB 映射）、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor` | T5-ADR-01, T5-UI-06 | not started |
 | T5-VAL-01 | `apps/binary-viewer` 验证应用与 Phase 5 基准套件 | T5-UI-07, T5-EXT-01, T5-EXT-02 | not started |
 
+### 参考应用（Opus）框架能力工作包（2026-12-21 登记；Opus 为公开独立开源项目，`DECISIONS.md` R-18）
+
+| ID | 任务 | 依赖 | 状态 |
+|---|---|---|---|
+| T5-OPUS-A | 叠加窗口：逐像素透明交换链（与 `RFC-0029` §7.1 共用 GPU API）、点击穿透、不透明度、不抢焦点（`RFC-0030` Draft） | RFC-0029, RFC-0030 | not started（待 `RFC-0030` 审定） |
+| T5-OPUS-B | 全平台系统媒体控制：Win SMTC、macOS/iOS Now Playing + 远程命令、Linux 异步 MPRIS（`dlopen` D-Bus）、Android `MediaSession` + 前台服务 + iOS 后台音频（`RFC-0031` Draft） | RFC-0031 | not started（待 `RFC-0031` 审定） |
+| T5-OPUS-C | 单实例检测、内部本地 IPC 参数转发、前台激活与入站打开文件事件（含 macOS `openFile`、文件关联启动与 Android Intent）（`RFC-0032` Draft） | RFC-0032 | not started（待 `RFC-0032` 审定） |
+| T5-OPUS-E | UI 子树离屏纹理源（像素尺寸、mipmap + 三线性采样器、live/manual 刷新、`hide_source`、借用纹理句柄；已并入 `RFC-0029` §3.7） | RFC-0029 | not started（随 `T6-FX-04` 推进） |
+| T5-OPUS-G | 列表增强：虚拟化网格视图（GridView）、弹簧平滑滚轮、精确触控板滚动标志与细滚动条样式（需先补 RFC 或并入后续修订） | T5-UI-06 | not started |
+| T5-OPUS-I | 异步图片提供器（自定义 URL scheme、线程池、按目标像素缩放、内存 LRU、占位与淡入；WebP 另需 ADR） | — | not started |
+| T5-OPUS-M | 帧率上限（每窗口 120/60/30/跟随屏幕）、呈现回调与图形管线缓存持久化（Vulkan/D3D12/GLES3/Metal） | — | not started |
+| T5-OPUS-N | 文本属性补齐（`letterSpacing`/`fontFeatures`/缩字号适配）与运行时语言切换批量重算全部 `tr()` 绑定 | T5-UI-05 | not started |
+| T5-OPUS-Q | 运行时改键 `LnvKeymap`（复用已 Accepted 的 `RFC-0028` §4，直接跟踪 `T5-WB-01`） | T5-WB-01 | not started（见 `T5-WB-01`） |
+| T5-OPUS-S | 跨平台文件系统监视（Win `ReadDirectoryChangesW` / macOS FSEvents / Linux inotify，结果回投主线程） | — | not started |
+| T5-OPUS-T | 屏保默认行为修复（`KI-1095`）与按需防休眠 / 挂起唤醒 API（`RFC-0032` §2.3） | — | in progress（默认允许屏保修复见 PR #381 `KI-1095`；防休眠 API 见 PR #380 `RFC-0032`） |
+| T5-OPUS-U | 外部音频引擎托管验证（F64→S32 `BITPERFECT` 位精确与 DoP、双输出并发运行、可配置增益斜坡） | — | not started |
+
 ## Phase 6（GPU 扩展、D3D12、Render3D、Scene3D、Viewport3D 与 Model Viewer，目标版本 `0.6`）
 
 | ID | 任务 | 依赖 | 状态 |
@@ -255,6 +273,21 @@
 | T6-R3D-02 | Render3D 进阶（6d–6f：骨骼蒙皮、变形目标、后处理、3D 粒子、自定义着色器） | T6-R3D-01 | done (CI)（Neon, 2026-12-16；PR #281、#282、#284：Phase 6d–6f 全部通过；GLES 3.0 / GL 3.3 测试随 PR #353 接入；GPU 计算粒子同帧 `burst()+step()` 语义与 CPU 路径统一 PR #358（`KI-298`）与派发边界种子复位 PR #367 已合入） |
 | T6-S3D-01 | Scene3D 与 `Lunivect::Ext::ModelImport`（`cgltf`/OBJ + `fuzz_gltf`/`fuzz_obj`） | T6-DEP-01, T6-R3D-02 | done (CI)（PR #285、#286、#287、#288；`s3d_hierarchy_blend.png` Metal 参考图已随 #288 替换为 macOS CI 真实输出；GLES 3.0 / GL 3.3 Golden 随 PR #353 接入） |
 | T6-VAL-01 | `Viewport3D`、`apps/model-viewer` 与 3D 性能基准（`B-R3D-MODEL`、`B-R3D-VOXEL`） | T6-S3D-01, T5-UI-07 | not started |
+| T6-RFC-03 | `RFC-0029`：视觉效果、材质与动效补齐（图层/背景滤镜、液态玻璃、辉光、混合模式、文字/描边/填充、2D 粒子/3D 层、窗口材质、减少透明与动效、`Lunivect::Ext::Lottie`） | T6-R3D-02, T7-GPU-01 | in progress (Neon, 2026-12-21；PR #378，范围与架构已定案待复核合并；各 `T6-FX-*` 首 PR 定稿精确 C API) |
+| T6-RFC-04 | 色彩管理 RFC（ICC、Display P3、HDR 输出、主题与画布色彩空间，目标 1.0；`RFC-0029` OQ-5 #25） | T6-RFC-03 | not started |
+| T6-RFC-05 | 渲染线程 RFC（目标 1.0；先在 Windows D3D11 与 Adreno 650 GLES3 做原型测量收益与风险，须覆盖“渲染线程动画 + 逐帧回调混用”刷新率减半场景；`RFC-0029` OQ-6 #47） | T6-RFC-03 | not started |
+| T6-FX-01 | Core 平滑圆角、Oklab/OKLCH 色彩 API 与渐变色空间（`RFC-0029` §2.1–2.2） | T6-RFC-03 | not started |
+| T6-FX-02 | Core 路径运算 `core/path_ops.h`（布尔、偏移、描边转路径、化简、弧长采样；`RFC-0029` §2.3） | T6-RFC-03 | not started |
+| T6-FX-03 | Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（`RFC-0029` §3.1–3.3） | T6-RFC-03, T6-FX-01 | not started |
+| T6-FX-04 | Render2D 辉光 Bloom、帧反馈、网格扭曲、自定义滤镜模式与内置效果/光效预设 + GLES3 接线（`RFC-0029` §3.4–3.6） | T6-FX-03, T7-GPU-01 | not started |
+| T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | not started |
+| T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | not started |
+| T6-FX-07 | Text 装饰扩展、文字效果与逐字形动画（`RFC-0029` §5.5） | T6-FX-03 | not started |
+| T6-FX-08 | 2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（`RFC-0029` §6.1–6.2） | T6-FX-03, T6-R3D-02 | not started |
+| T6-FX-09 | GPU 透明交换链、`Platform` 窗口材质与 `LnvSystemPrefs.reduced_transparency`（`RFC-0029` §7） | T6-RFC-03, T6-FX-05 | not started |
+| T6-FX-10 | UI 效果属性、Layout 语法、默认材质主题、吸顶与动效/过渡/减少动画修订（`RFC-0029` §6.3、§8） | T6-FX-02, T6-FX-05, T6-FX-06, T6-FX-09 | not started |
+| T6-FX-11 | 图片动态取色、设计令牌导入 CLI（+ `fuzz_design_tokens`）与动图增量解码（+ `fuzz_gif`/`fuzz_apng`/`fuzz_anim_webp`；`RFC-0029` §9.1–9.3） | T6-FX-01 | not started |
+| T6-FX-12 | `Lunivect::Ext::Lottie` 纯 C17 子集模块、`fuzz_lottie` 与全后端 Golden（`RFC-0029` §9.4；SVG 子集另开 RFC） | T6-FX-03, T6-FX-06 | not started |
 
 ## Phase 7（OpenGL ES 3.0 / GL 3.3 后端、手势与移动端适配、非 Windows 无障碍、Windows ARM64 与低端兼容，目标版本 `0.7`）
 

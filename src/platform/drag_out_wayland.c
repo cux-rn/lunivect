@@ -1525,11 +1525,7 @@ void *lnv_wayland_drag_init_(LnvPlatform *p, uint32_t wake_type)
     if (lnv_mutex_init(&st->self_ev_mu) == LNV_OK) {
         st->self_ev_mu_ok = true;
     }
-    if (!lnv_wl_load_api_(lib, &st->api)) {
-        if (st->self_ev_mu_ok) lnv_mutex_destroy(&st->self_ev_mu);
-        lnv_free(p->allocator, st, sizeof(LnvWlDragState_), LNV_ALIGNOF(LnvWlDragState_));
-        return NULL;
-    }
+    if (!lnv_wl_load_api_(lib, &st->api)) goto fail;
     if (st->api.display_get_fd != NULL) {
         st->dpy_fd = st->api.display_get_fd(dpy);
     }
@@ -1538,20 +1534,9 @@ void *lnv_wayland_drag_init_(LnvPlatform *p, uint32_t wake_type)
         st->wake_pipe[1] = -1;
     }
     st->queue = st->api.display_create_queue(dpy);
-    if (st->queue == NULL) {
-        if (st->wake_pipe[0] >= 0) (void)close(st->wake_pipe[0]);
-        if (st->wake_pipe[1] >= 0) (void)close(st->wake_pipe[1]);
-        lnv_free(p->allocator, st, sizeof(LnvWlDragState_), LNV_ALIGNOF(LnvWlDragState_));
-        return NULL;
-    }
+    if (st->queue == NULL) goto fail;
     st->dpy_wrapper = st->api.proxy_create_wrapper(dpy);
-    if (st->dpy_wrapper == NULL) {
-        st->api.event_queue_destroy(st->queue);
-        if (st->wake_pipe[0] >= 0) (void)close(st->wake_pipe[0]);
-        if (st->wake_pipe[1] >= 0) (void)close(st->wake_pipe[1]);
-        lnv_free(p->allocator, st, sizeof(LnvWlDragState_), LNV_ALIGNOF(LnvWlDragState_));
-        return NULL;
-    }
+    if (st->dpy_wrapper == NULL) goto fail;
     st->api.proxy_set_queue((struct wl_proxy *)st->dpy_wrapper, st->queue);
     st->registry = (struct wl_registry *)((st->api.proxy_marshal_flags != NULL)
                                               ? st->api.proxy_marshal_flags(
@@ -1562,10 +1547,7 @@ void *lnv_wayland_drag_init_(LnvPlatform *p, uint32_t wake_type)
                                                     (struct wl_proxy *)st->dpy_wrapper,
                                                     LNV_WL_DISPLAY_GET_REGISTRY_,
                                                     st->api.registry_iface, 1u, NULL));
-    if (st->registry == NULL) {
-        lnv_wayland_drag_destroy_(p, st);
-        return NULL;
-    }
+    if (st->registry == NULL) goto fail;
     (void)lnv_wl_add_listener_(&st->api, (struct wl_proxy *)st->registry, &lnv_wl_registry_listener_, st);
     (void)st->api.display_roundtrip_queue(dpy, st->queue);
     /* Do NOT create wl_data_device here: Weston routes DnD/selection exclusively to the newest
@@ -1575,6 +1557,10 @@ void *lnv_wayland_drag_init_(LnvPlatform *p, uint32_t wake_type)
         (void)st->api.display_roundtrip_queue(dpy, st->queue);
     }
     return st;
+
+fail:
+    lnv_wayland_drag_destroy_(p, st);
+    return NULL;
 }
 
 void lnv_wayland_drag_destroy_(LnvPlatform *p, void *state)
