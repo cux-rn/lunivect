@@ -255,6 +255,21 @@
 | T6-R3D-02 | Render3D 进阶（6d–6f：骨骼蒙皮、变形目标、后处理、3D 粒子、自定义着色器） | T6-R3D-01 | done (CI)（Neon, 2026-12-16；PR #281、#282、#284：Phase 6d–6f 全部通过；GLES 3.0 / GL 3.3 测试随 PR #353 接入；GPU 计算粒子同帧 `burst()+step()` 语义与 CPU 路径统一 PR #358（`KI-298`）与派发边界种子复位 PR #367 已合入） |
 | T6-S3D-01 | Scene3D 与 `Lunivect::Ext::ModelImport`（`cgltf`/OBJ + `fuzz_gltf`/`fuzz_obj`） | T6-DEP-01, T6-R3D-02 | done (CI)（PR #285、#286、#287、#288；`s3d_hierarchy_blend.png` Metal 参考图已随 #288 替换为 macOS CI 真实输出；GLES 3.0 / GL 3.3 Golden 随 PR #353 接入） |
 | T6-VAL-01 | `Viewport3D`、`apps/model-viewer` 与 3D 性能基准（`B-R3D-MODEL`、`B-R3D-VOXEL`） | T6-S3D-01, T5-UI-07 | not started |
+| T6-RFC-03 | `RFC-0029`：视觉效果、材质与动效补齐（图层/背景滤镜、液态玻璃、辉光、混合模式、文字/描边/填充、2D 粒子/3D 层、窗口材质、减少透明与动效、`Lunivect::Ext::Lottie`） | T6-R3D-02, T7-GPU-01 | in progress (Neon, 2026-12-21；PR #378，范围与架构已定案待复核合并；各 `T6-FX-*` 首 PR 定稿精确 C API) |
+| T6-RFC-04 | 色彩管理 RFC（ICC、Display P3、HDR 输出、主题与画布色彩空间，目标 1.0；`RFC-0029` OQ-5 #25） | T6-RFC-03 | not started |
+| T6-RFC-05 | 渲染线程 RFC（目标 1.0；先在 Windows D3D11 与 Adreno 650 GLES3 做原型测量收益与风险，须覆盖“渲染线程动画 + 逐帧回调混用”刷新率减半场景；`RFC-0029` OQ-6 #47） | T6-RFC-03 | not started |
+| T6-FX-01 | Core 平滑圆角、Oklab/OKLCH 色彩 API 与渐变色空间（`RFC-0029` §2.1–2.2） | T6-RFC-03 | not started |
+| T6-FX-02 | Core 路径运算 `core/path_ops.h`（布尔、偏移、描边转路径、化简、弧长采样；`RFC-0029` §2.3） | T6-RFC-03 | not started |
+| T6-FX-03 | Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（`RFC-0029` §3.1–3.3） | T6-RFC-03, T6-FX-01 | not started |
+| T6-FX-04 | Render2D 辉光 Bloom、帧反馈、网格扭曲、自定义滤镜模式与内置效果/光效预设 + GLES3 接线（`RFC-0029` §3.4–3.6） | T6-FX-03, T7-GPU-01 | not started |
+| T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | not started |
+| T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | not started |
+| T6-FX-07 | Text 装饰扩展、文字效果与逐字形动画（`RFC-0029` §5.5） | T6-FX-03 | not started |
+| T6-FX-08 | 2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（`RFC-0029` §6.1–6.2） | T6-FX-03, T6-R3D-02 | not started |
+| T6-FX-09 | GPU 透明交换链、`Platform` 窗口材质与 `LnvSystemPrefs.reduced_transparency`（`RFC-0029` §7） | T6-RFC-03, T6-FX-05 | not started |
+| T6-FX-10 | UI 效果属性、Layout 语法、默认材质主题、吸顶与动效/过渡/减少动画修订（`RFC-0029` §6.3、§8） | T6-FX-02, T6-FX-05, T6-FX-06, T6-FX-09 | not started |
+| T6-FX-11 | 图片动态取色、设计令牌导入 CLI（+ `fuzz_design_tokens`）与动图增量解码（+ `fuzz_gif`/`fuzz_apng`/`fuzz_anim_webp`；`RFC-0029` §9.1–9.3） | T6-FX-01 | not started |
+| T6-FX-12 | `Lunivect::Ext::Lottie` 纯 C17 子集模块、`fuzz_lottie` 与全后端 Golden（`RFC-0029` §9.4；SVG 子集另开 RFC） | T6-FX-03, T6-FX-06 | not started |
 
 ## Phase 7（OpenGL ES 3.0 / GL 3.3 后端、手势与移动端适配、非 Windows 无障碍、Windows ARM64 与低端兼容，目标版本 `0.7`）
 
