@@ -199,9 +199,10 @@ def cmake_sources(module, modules):
         items.append(("src/platform/system_prefs_android.c", "defined(__ANDROID__)"))
     elif module == "text":
         items.append(("src/text/platform_macos.c", "defined(__APPLE__)"))
+        items.append(("src/text/platform_android.c", "defined(__ANDROID__)"))
         items.append(("src/text/platform_linux.c", "defined(__linux__) && !defined(__ANDROID__)"))
         items.append(("src/text/platform_stub.c",
-                      "!defined(_WIN32) && !defined(__APPLE__) && !(defined(__linux__) && !defined(__ANDROID__))"))
+                      "!defined(_WIN32) && !defined(__APPLE__) && !defined(__linux__) && !defined(__ANDROID__)"))
     elif module == "app":
         items.append(("src/app/a11y_stub.c", "!defined(_WIN32)"))
 
@@ -441,6 +442,7 @@ def generate(profile, out_root, commit):
                   "    third_party/libunibreak/src.\n"
                   "    Windows: also compile backends/lunivect_text_win.cpp (C++17) and link dwrite.\n"
                   "    macOS: link -framework CoreText -framework CoreFoundation.\n"
+                  "    Android: link dl, m (AFontMatcher/ASystemFontIterator and libicu.so loaded dynamically).\n"
                   "    Linux: define LNV_TEXT_HAS_FONTCONFIG=1 and link fontconfig (if available).\n"
                   "    GCC users must compile lunivect.c with -ffp-contract=off for deterministic COLRv1 float evaluation.\n")
     if "app" in modules:

@@ -6,6 +6,9 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/text.h"
+#if !defined(__ANDROID__)
+#  define LNV_TEXT_ANDROID_HELPERS_TEST 1
+#endif
 #include "text_internal.h"
 #include "test_color_fonts.h"
 
@@ -4806,6 +4809,342 @@ static void test_plat_linux_io_outside_lock(void)
 }
 #endif
 
+#if !defined(__ANDROID__)
+#  include "platform_android.c"
+#endif
+
+static void test_android_fonts_xml_and_matching(void)
+{
+    static const char k_sample_xml[] =
+        "\xEF\xBB\xBF<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+        "<!-- Android-style fonts.xml fixture -->\n"
+        "<familyset version=\"23\">\n"
+        "  <family name=\"sans-serif\">\n"
+        "    <font weight=\"400\" style=\"normal\">Roboto-Regular.ttf\n"
+        "      <axis tag=\"wght\" stylevalue=\"400\" />\n"
+        "    </font>\n"
+        "    <font weight=\"400\" style=\"italic\">Roboto-Italic.ttf</font>\n"
+        "    <font weight=\"500\" style=\"normal\">Roboto-Medium.ttf</font>\n"
+        "    <font weight=\"700\" style=\"normal\">Roboto-Bold.ttf</font>\n"
+        "    <font weight=\"700\" style=\"italic\">Roboto-BoldItalic.ttf</font>\n"
+        "  </family>\n"
+        "  <family name=\"serif\">\n"
+        "    <font weight=\"400\" style=\"normal\">NotoSerif-Regular.ttf</font>\n"
+        "  </family>\n"
+        "  <family name=\"monospace\">\n"
+        "    <font weight=\"400\" style=\"normal\">DroidSansMono.ttf</font>\n"
+        "  </family>\n"
+        "  <alias name=\"arial\" to=\"sans-serif\" />\n"
+        "  <alias name=\"sans-serif-medium\" to=\"sans-serif\" weight=\"500\" />\n"
+        "  <alias name=\"loop-a\" to=\"loop-b\" />\n"
+        "  <alias name=\"loop-b\" to=\"loop-a\" />\n"
+        "  <family lang=\"ja\">\n"
+        "    <font weight=\"400\" style=\"normal\" index=\"0\">NotoSansCJK-Regular.ttc</font>\n"
+        "    <font weight=\"400\" style=\"normal\" index=\"0\" fallbackFor=\"serif\">NotoSerifCJK-Regular.ttc</font>\n"
+        "  </family>\n"
+        "  <family lang=\"ko\">\n"
+        "    <font weight=\"400\" style=\"normal\" index=\"1\">NotoSansCJK-Regular.ttc</font>\n"
+        "  </family>\n"
+        "  <family lang=\"zh-Hans\">\n"
+        "    <font weight=\"400\" style=\"normal\" index=\"2\">NotoSansCJK-Regular.ttc</font>\n"
+        "  </family>\n"
+        "  <family lang=\"zh-Hant,zh-Bopo\">\n"
+        "    <font weight=\"400\" style=\"normal\" index=\"3\">NotoSansCJK-Regular.ttc</font>\n"
+        "  </family>\n"
+        "  <family lang=\"und-Arab\">\n"
+        "    <font weight=\"400\" style=\"normal\">NotoNaskhArabic-Regular.ttf</font>\n"
+        "  </family>\n"
+        "  <family lang=\"th\">\n"
+        "    <font weight=\"400\" style=\"normal\">NotoSansThai-Regular.ttf</font>\n"
+        "  </family>\n"
+        "  <family lang=\"und-Zsye\">\n"
+        "    <font weight=\"400\" style=\"normal\">NotoColorEmoji.ttf</font>\n"
+        "  </family>\n"
+        "</familyset>\n";
+
+    static const char *const k_bad_xmls[] = {
+        "",
+        "not xml at all",
+        "<!DOCTYPE familyset><familyset/>",
+        "<!-- unterminated comment <familyset/>",
+        "<other/>",
+        "<familyset><family name=\"a\"><font>x.ttf</font></familyset>",
+        "<familyset><family name=\"a\"></other></family></familyset>",
+        "<familyset/>trailing",
+        "leading<familyset/>",
+        "<familyset><family name=\"a\"><font weight=\"0\">x.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font weight=\"1001\">x.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font weight=\"abc\">x.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font style=\"bouncy\">x.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font index=\"-1\">x.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font index=\"70000\">x.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font></font></family></familyset>",
+        "<familyset><family name=\"a\"><font>../evil.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font>sub/evil.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font>sub\\evil.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font>..</font></family></familyset>",
+        "<familyset><family name=\"a\"><font>.</font></family></familyset>",
+        "<familyset><family name=\"a\"><font>C:evil.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font>foo..bar.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font>&#46;&#46;&#47;evil.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font>..&#x2f;evil.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font>..&#x5c;evil.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font>.<axis/>./evil.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font>bad&#x0a;name.ttf</font></family></familyset>",
+        "<familyset><family name=\"a\"><font>&#0;bad.ttf</font></family></familyset>",
+        "<familyset><font>orphan.ttf</font></familyset>",
+        "<familyset><family name=\"a\"><family name=\"b\"/></family></familyset>",
+        "<familyset><family name=\"a\"><font>ok.ttf<axis></font></family></familyset>",
+        "<familyset><alias name=\"a\"/></familyset>",
+        "<familyset><alias name=\"a\" to=\"b\" weight=\"0\"/></familyset>",
+    };
+
+    LnvTrackingAllocator tracker;
+    LnvAllocStats st;
+    LnvAndFontsTable_ tbl;
+    char fam[64];
+    const LnvAndFontEntry_ *e;
+    const LnvAndFontEntry_ *cands[16];
+    size_t nc, i;
+    int score = 0;
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+
+    LNV_REQUIRE(lnv_and_fonts_xml_parse_(&tracker.iface, k_sample_xml, strlen(k_sample_xml), &tbl) == LNV_OK);
+    LNV_CHECK_EQ_U64(tbl.family_count, 10u);
+    LNV_CHECK_EQ_U64(tbl.alias_count, 4u);
+
+    /* Generic families, aliases, weight/style, stem matching, unknown rejection, cycle guard. */
+    e = lnv_and_fonts_table_match_family_(&tbl, "system-ui", 400u, LNV_FONT_STYLE_NORMAL, "en", fam, sizeof(fam));
+    LNV_REQUIRE(e != NULL);
+    LNV_CHECK(strcmp(e->filename, "Roboto-Regular.ttf") == 0);
+
+    e = lnv_and_fonts_table_match_family_(&tbl, "sans-serif", 700u, LNV_FONT_STYLE_NORMAL, "en", fam, sizeof(fam));
+    LNV_REQUIRE(e != NULL);
+    LNV_CHECK(strcmp(e->filename, "Roboto-Bold.ttf") == 0);
+
+    e = lnv_and_fonts_table_match_family_(&tbl, "sans-serif", 400u, LNV_FONT_STYLE_ITALIC, "en", fam, sizeof(fam));
+    LNV_REQUIRE(e != NULL);
+    LNV_CHECK(strcmp(e->filename, "Roboto-Italic.ttf") == 0);
+
+    e = lnv_and_fonts_table_match_family_(&tbl, "sans-serif", 700u, LNV_FONT_STYLE_OBLIQUE, "en", fam, sizeof(fam));
+    LNV_REQUIRE(e != NULL);
+    LNV_CHECK(strcmp(e->filename, "Roboto-BoldItalic.ttf") == 0);
+
+    e = lnv_and_fonts_table_match_family_(&tbl, "arial", 400u, LNV_FONT_STYLE_NORMAL, "en", fam, sizeof(fam));
+    LNV_REQUIRE(e != NULL);
+    LNV_CHECK(strcmp(e->filename, "Roboto-Regular.ttf") == 0);
+
+    e = lnv_and_fonts_table_match_family_(&tbl, "sans-serif-medium", 400u, LNV_FONT_STYLE_NORMAL, "en", fam, sizeof(fam));
+    LNV_REQUIRE(e != NULL);
+    LNV_CHECK(strcmp(e->filename, "Roboto-Medium.ttf") == 0);
+
+    e = lnv_and_fonts_table_match_family_(&tbl, "serif", 400u, LNV_FONT_STYLE_NORMAL, "en", fam, sizeof(fam));
+    LNV_REQUIRE(e != NULL);
+    LNV_CHECK(strcmp(e->filename, "NotoSerif-Regular.ttf") == 0);
+
+    e = lnv_and_fonts_table_match_family_(&tbl, "monospace", 400u, LNV_FONT_STYLE_NORMAL, "en", fam, sizeof(fam));
+    LNV_REQUIRE(e != NULL);
+    LNV_CHECK(strcmp(e->filename, "DroidSansMono.ttf") == 0);
+
+    e = lnv_and_fonts_table_match_family_(&tbl, "Roboto", 700u, LNV_FONT_STYLE_NORMAL, "en", fam, sizeof(fam));
+    LNV_REQUIRE(e != NULL);
+    LNV_CHECK(strcmp(e->filename, "Roboto-Bold.ttf") == 0);
+
+    e = lnv_and_fonts_table_match_family_(&tbl, "Noto Serif", 400u, LNV_FONT_STYLE_NORMAL, "en", fam, sizeof(fam));
+    LNV_REQUIRE(e != NULL);
+    LNV_CHECK(strcmp(e->filename, "NotoSerif-Regular.ttf") == 0);
+
+    e = lnv_and_fonts_table_match_family_(&tbl, "emoji", 400u, LNV_FONT_STYLE_NORMAL, "en", fam, sizeof(fam));
+    LNV_REQUIRE(e != NULL);
+    LNV_CHECK(strcmp(e->filename, "NotoColorEmoji.ttf") == 0);
+
+    LNV_CHECK(lnv_and_fonts_table_match_family_(&tbl, "NoSuchFamilyXYZ", 400u, LNV_FONT_STYLE_NORMAL, "en", fam, sizeof(fam)) == NULL);
+    LNV_CHECK(lnv_and_fonts_table_match_family_(&tbl, "loop-a", 400u, LNV_FONT_STYLE_NORMAL, "en", fam, sizeof(fam)) == NULL);
+
+    /* BCP-47 script distinction: zh-Hans vs zh-Hant vs ja vs ko. */
+    LNV_CHECK(lnv_and_fonts_lang_matches_("zh-Hans", "zh-CN", &score) && score >= 90);
+    LNV_CHECK(!lnv_and_fonts_lang_matches_("zh-Hans", "zh-Hant", &score));
+    LNV_CHECK(!lnv_and_fonts_lang_matches_("zh-Hant,zh-Bopo", "zh-Hans", &score));
+    LNV_CHECK(lnv_and_fonts_lang_matches_("zh-Hant,zh-Bopo", "zh-TW", &score) && score >= 90);
+    LNV_CHECK(lnv_and_fonts_lang_matches_("zh-Hant,zh-Bopo", "zh-HK", &score) && score >= 90);
+    LNV_CHECK(!lnv_and_fonts_lang_matches_("ja", "zh-Hans", &score));
+    LNV_CHECK(!lnv_and_fonts_lang_matches_("ko", "ja", &score));
+    LNV_CHECK(lnv_and_fonts_lang_matches_("und-Arab", "ar-SA", &score) && score >= 80);
+    LNV_CHECK(lnv_and_fonts_lang_matches_("th", "th-TH", &score) && score >= 80);
+
+    /* Fallback ordering preserves CJK script selection, fallbackFor, and skip_emoji. */
+    nc = lnv_and_fonts_table_collect_fallbacks_(&tbl, 400u, LNV_FONT_STYLE_NORMAL, "zh-Hans", "sans-serif", true, cands, 16u);
+    LNV_REQUIRE(nc >= 1u);
+    LNV_CHECK_EQ_INT(cands[0]->face_index, 2u);
+    for (i = 0u; i < nc; ++i) {
+        LNV_CHECK(strcmp(cands[i]->filename, "NotoColorEmoji.ttf") != 0);
+    }
+
+    nc = lnv_and_fonts_table_collect_fallbacks_(&tbl, 400u, LNV_FONT_STYLE_NORMAL, "zh-Hant", "sans-serif", true, cands, 16u);
+    LNV_REQUIRE(nc >= 1u);
+    LNV_CHECK_EQ_INT(cands[0]->face_index, 3u);
+
+    nc = lnv_and_fonts_table_collect_fallbacks_(&tbl, 400u, LNV_FONT_STYLE_NORMAL, "ja", "sans-serif", true, cands, 16u);
+    LNV_REQUIRE(nc >= 1u);
+    LNV_CHECK_EQ_INT(cands[0]->face_index, 0u);
+    LNV_CHECK(strcmp(cands[0]->filename, "NotoSansCJK-Regular.ttc") == 0);
+
+    nc = lnv_and_fonts_table_collect_fallbacks_(&tbl, 400u, LNV_FONT_STYLE_NORMAL, "ja", "serif", true, cands, 16u);
+    LNV_REQUIRE(nc >= 1u);
+    LNV_CHECK(strcmp(cands[0]->filename, "NotoSerifCJK-Regular.ttc") == 0);
+
+    nc = lnv_and_fonts_table_collect_fallbacks_(&tbl, 400u, LNV_FONT_STYLE_NORMAL, "ko", "sans-serif", true, cands, 16u);
+    LNV_REQUIRE(nc >= 1u);
+    LNV_CHECK_EQ_INT(cands[0]->face_index, 1u);
+
+    lnv_and_fonts_table_destroy_(&tbl);
+
+    /* Reject malformed XML and path-traversal entries. */
+    for (i = 0u; i < sizeof(k_bad_xmls) / sizeof(k_bad_xmls[0]); ++i) {
+        LNV_CHECK(lnv_and_fonts_xml_parse_(&tracker.iface, k_bad_xmls[i], strlen(k_bad_xmls[i]), &tbl) == LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_U64(tbl.family_count, 0u);
+        LNV_CHECK_EQ_U64(tbl.font_count, 0u);
+    }
+
+    /* Reject embedded NUL byte. */
+    {
+        static const char k_nul_xml[] = "<familyset>\0</familyset>";
+        LNV_CHECK(lnv_and_fonts_xml_parse_(&tracker.iface, k_nul_xml, sizeof(k_nul_xml) - 1u, &tbl) == LNV_ERR_INVALID_DATA);
+    }
+
+    /* Reject oversized XML (> 512 KiB). */
+    {
+        size_t big_sz = LNV_AND_FONTS_XML_MAX_BYTES + 1u;
+        char *big = (char *)malloc(big_sz);
+        LNV_REQUIRE(big != NULL);
+        memset(big, ' ', big_sz);
+        memcpy(big, "<familyset/>", 12u);
+        LNV_CHECK(lnv_and_fonts_xml_parse_(&tracker.iface, big, big_sz, &tbl) == LNV_ERR_INVALID_DATA);
+        free(big);
+    }
+
+    /* Reject excessive nesting depth (> LNV_AND_FONTS_MAX_DEPTH). */
+    {
+        char deep[512];
+        size_t pos = 0u;
+        uint32_t d;
+        memcpy(deep + pos, "<familyset>", 11u);
+        pos += 11u;
+        for (d = 0u; d < LNV_AND_FONTS_MAX_DEPTH + 2u; ++d) {
+            memcpy(deep + pos, "<a>", 3u);
+            pos += 3u;
+        }
+        for (d = 0u; d < LNV_AND_FONTS_MAX_DEPTH + 2u; ++d) {
+            memcpy(deep + pos, "</a>", 4u);
+            pos += 4u;
+        }
+        memcpy(deep + pos, "</familyset>", 12u);
+        pos += 12u;
+        LNV_CHECK(lnv_and_fonts_xml_parse_(&tracker.iface, deep, pos, &tbl) == LNV_ERR_INVALID_DATA);
+    }
+
+    /* Reject excessive family count (> LNV_AND_FONTS_MAX_FAMILIES). */
+    {
+        size_t cap = (size_t)(LNV_AND_FONTS_MAX_FAMILIES + 2u) * 20u + 64u;
+        char *many = (char *)malloc(cap);
+        size_t pos = 0u;
+        uint32_t k;
+        LNV_REQUIRE(many != NULL);
+        memcpy(many + pos, "<familyset>", 11u);
+        pos += 11u;
+        for (k = 0u; k <= LNV_AND_FONTS_MAX_FAMILIES; ++k) {
+            memcpy(many + pos, "<family></family>", 17u);
+            pos += 17u;
+        }
+        memcpy(many + pos, "</familyset>", 12u);
+        pos += 12u;
+        LNV_CHECK(lnv_and_fonts_xml_parse_(&tracker.iface, many, pos, &tbl) == LNV_ERR_INVALID_DATA);
+        free(many);
+    }
+
+    /* Filename safety helper direct checks. */
+    LNV_CHECK(lnv_and_fonts_is_safe_filename_("Roboto-Regular.ttf"));
+    LNV_CHECK(lnv_and_fonts_is_safe_filename_("NotoSansCJK-Regular.ttc"));
+    LNV_CHECK(!lnv_and_fonts_is_safe_filename_(""));
+    LNV_CHECK(!lnv_and_fonts_is_safe_filename_("/system/fonts/Roboto-Regular.ttf"));
+    LNV_CHECK(!lnv_and_fonts_is_safe_filename_("..\\Roboto-Regular.ttf"));
+    LNV_CHECK(!lnv_and_fonts_is_safe_filename_(" Roboto-Regular.ttf"));
+    LNV_CHECK(!lnv_and_fonts_is_safe_filename_("Roboto-Regular.ttf "));
+
+    lnv_tracking_allocator_stats(&tracker, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
+static void test_android_utf16_sa_breaks(void)
+{
+    static const uint32_t k_cps[] = {'A', 0x1F600u, 0x0E20u, 0x0E32u, 0xD800u, 0x110000u};
+    uint16_t u16[16];
+    uint32_t map[16];
+    size_t u16_len = 0u;
+    uint8_t brks[sizeof(k_cps) / sizeof(k_cps[0])];
+
+    memset(u16, 0, sizeof(u16));
+    memset(map, 0, sizeof(map));
+    LNV_REQUIRE(lnv_and_utf32_to_utf16_map_(k_cps, 6u, false, u16, 16u, map, &u16_len));
+    LNV_CHECK_EQ_U64(u16_len, 7u);
+    LNV_CHECK_EQ_INT(u16[0], 'A');
+    LNV_CHECK_EQ_INT(u16[1], 0xD83Du);
+    LNV_CHECK_EQ_INT(u16[2], 0xDE00u);
+    LNV_CHECK_EQ_INT(u16[3], 0x0E20u);
+    LNV_CHECK_EQ_INT(u16[4], 0x0E32u);
+    LNV_CHECK_EQ_INT(u16[5], 0xFFFDu);
+    LNV_CHECK_EQ_INT(u16[6], 0xFFFDu);
+    LNV_CHECK_EQ_INT(map[0], 0u);
+    LNV_CHECK_EQ_INT(map[1], 1u);
+    LNV_CHECK_EQ_INT(map[2], 1u);
+    LNV_CHECK_EQ_INT(map[3], 2u);
+    LNV_CHECK_EQ_INT(map[4], 3u);
+    LNV_CHECK_EQ_INT(map[5], 4u);
+    LNV_CHECK_EQ_INT(map[6], 5u);
+
+    /* Insufficient capacity returns false without overflowing. */
+    LNV_CHECK(!lnv_and_utf32_to_utf16_map_(k_cps, 6u, false, u16, 6u, map, &u16_len));
+
+    /* prefer_monochrome strips U+FE0F. */
+    {
+        static const uint32_t k_heart[] = {0x2764u, 0xFE0Fu};
+        LNV_REQUIRE(lnv_and_utf32_to_utf16_map_(k_heart, 2u, true, u16, 16u, map, &u16_len));
+        LNV_CHECK_EQ_U64(u16_len, 1u);
+        LNV_CHECK_EQ_INT(u16[0], 0x2764u);
+        LNV_CHECK_EQ_INT(map[0], 0u);
+    }
+
+    /* Empty input succeeds with 0 length. */
+    LNV_CHECK(lnv_and_utf32_to_utf16_map_(NULL, 0u, false, NULL, 0u, NULL, &u16_len));
+    LNV_CHECK_EQ_U64(u16_len, 0u);
+
+    /* ICU UTF-16 boundary -> codepoint mapping ignores DONE/0/OOB/mid-surrogate. */
+    LNV_REQUIRE(lnv_and_utf32_to_utf16_map_(k_cps, 6u, false, u16, 16u, map, &u16_len));
+    memset(brks, 0, sizeof(brks));
+    lnv_and_icu_boundary_to_cp_(map, u16_len, -1, 6u, brks);
+    lnv_and_icu_boundary_to_cp_(map, u16_len, 0, 6u, brks);
+    lnv_and_icu_boundary_to_cp_(map, u16_len, 2, 6u, brks); /* mid-surrogate pair: must ignore */
+    lnv_and_icu_boundary_to_cp_(map, u16_len, 8, 6u, brks); /* out of bounds: must ignore */
+    LNV_CHECK_EQ_INT(brks[0], 0u);
+    LNV_CHECK_EQ_INT(brks[1], 0u);
+    LNV_CHECK_EQ_INT(brks[2], 0u);
+    LNV_CHECK_EQ_INT(brks[3], 0u);
+    LNV_CHECK_EQ_INT(brks[4], 0u);
+    LNV_CHECK_EQ_INT(brks[5], 0u);
+
+    lnv_and_icu_boundary_to_cp_(map, u16_len, 1, 6u, brks); /* after 'A' */
+    lnv_and_icu_boundary_to_cp_(map, u16_len, 3, 6u, brks); /* after U+1F600 */
+    lnv_and_icu_boundary_to_cp_(map, u16_len, 7, 6u, brks); /* end of buffer */
+    LNV_CHECK_EQ_INT(brks[0], 1u);
+    LNV_CHECK_EQ_INT(brks[1], 1u);
+    LNV_CHECK_EQ_INT(brks[2], 0u);
+    LNV_CHECK_EQ_INT(brks[3], 0u);
+    LNV_CHECK_EQ_INT(brks[4], 0u);
+    LNV_CHECK_EQ_INT(brks[5], 1u);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -4847,5 +5186,7 @@ LNV_TEST_SUITE(text_core) = {
 #if defined(__linux__) && !defined(__ANDROID__)
     {"text.plat_linux_io_outside_lock", test_plat_linux_io_outside_lock},
 #endif
+    {"text.android_fonts_xml_and_matching", test_android_fonts_xml_and_matching},
+    {"text.android_utf16_sa_breaks", test_android_utf16_sa_breaks},
 };
 LNV_TEST_SUITE_COUNT(text_core);

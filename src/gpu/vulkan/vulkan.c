@@ -150,6 +150,9 @@ typedef struct LnvVkSwapchain_ {
     uint32_t current;              /* acquired image, UINT32_MAX if none */
     VkSemaphore current_wait;      /* acquire semaphore no submission has waited on yet */
     bool needs_recreate;
+    VkSurfaceTransformFlagBitsKHR pre_transform;
+    VkSurfaceTransformFlagBitsKHR surface_transform;
+    VkExtent2D surface_extent;
     uint64_t present_id;           /* VK_KHR_present_id: id of the last present */
     bool slot_ready;               /* swapchain_wait already waited for present_id */
 } LnvVkSwapchain_;
@@ -2775,12 +2778,96 @@ static LnvResult lnv_vk_swapchain_reset_acquire_sems_(LnvVk_ *d, LnvVkSwapchain_
     return LNV_OK;
 }
 
+static bool lnv_vk_is_rot90_or_270_(VkSurfaceTransformFlagBitsKHR t)
+{
+    return t == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ||
+           t == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR ||
+           t == VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_ROTATE_90_BIT_KHR ||
+           t == VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_ROTATE_270_BIT_KHR;
+}
+
+static uint32_t lnv_vk_clamp_u32_(uint32_t v, uint32_t lo, uint32_t hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static void lnv_vk_choose_transform_and_extent_(const VkSurfaceCapabilitiesKHR *sc,
+                                                uint32_t req_w, uint32_t req_h,
+                                                VkSurfaceTransformFlagBitsKHR *out_transform,
+                                                VkExtent2D *out_extent)
+{
+    VkSurfaceTransformFlagBitsKHR pre =
+        (sc->supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+            : sc->currentTransform;
+    VkExtent2D ext;
+    if (sc->currentExtent.width != UINT32_MAX) {
+        ext = sc->currentExtent;
+        /* When overriding a 90/270-degree surface transform with IDENTITY (KI-1001),
+         * Android reports currentExtent in rotated physical orientation; swap to match the
+         * logical window extent when allowed by min/max limits. */
+        if (pre == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR &&
+            lnv_vk_is_rot90_or_270_(sc->currentTransform) &&
+            ext.width != ext.height) {
+            uint32_t sw = ext.height, sh = ext.width;
+            bool req_matches_swapped =
+                (req_w > 0u && req_h > 0u) &&
+                ((req_w > req_h && sw > sh) || (req_h > req_w && sh > sw));
+            if (req_matches_swapped &&
+                sw >= sc->minImageExtent.width && sw <= sc->maxImageExtent.width &&
+                sh >= sc->minImageExtent.height && sh <= sc->maxImageExtent.height) {
+                ext.width = sw;
+                ext.height = sh;
+            }
+        }
+    } else {
+        ext.width = lnv_vk_clamp_u32_(req_w, sc->minImageExtent.width, sc->maxImageExtent.width);
+        ext.height = lnv_vk_clamp_u32_(req_h, sc->minImageExtent.height, sc->maxImageExtent.height);
+    }
+    *out_transform = pre;
+    *out_extent = ext;
+}
+
+void lnv_vk_choose_transform_and_extent_for_test_(const VkSurfaceCapabilitiesKHR *sc,
+                                                 uint32_t req_w, uint32_t req_h,
+                                                 VkSurfaceTransformFlagBitsKHR *out_transform,
+                                                 VkExtent2D *out_extent);
+
+void lnv_vk_choose_transform_and_extent_for_test_(const VkSurfaceCapabilitiesKHR *sc,
+                                                 uint32_t req_w, uint32_t req_h,
+                                                 VkSurfaceTransformFlagBitsKHR *out_transform,
+                                                 VkExtent2D *out_extent)
+{
+    lnv_vk_choose_transform_and_extent_(sc, req_w, req_h, out_transform, out_extent);
+}
+
+static void lnv_vk_handle_suboptimal_(LnvVk_ *d, LnvVkSwapchain_ *s)
+{
+    VkSurfaceCapabilitiesKHR sc;
+    /* Deliberate IDENTITY override on rotated Android displays yields VK_SUBOPTIMAL_KHR on
+     * every acquire/present; only recreate when the underlying transform or extent changes. */
+    if (s->pre_transform == s->surface_transform) {
+        s->needs_recreate = true;
+        return;
+    }
+    if (d->it.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(d->phys, s->surface, &sc) != VK_SUCCESS ||
+        sc.currentTransform != s->surface_transform ||
+        sc.currentExtent.width != s->surface_extent.width ||
+        sc.currentExtent.height != s->surface_extent.height) {
+        s->needs_recreate = true;
+    }
+}
+
 /* (Re)create the VkSwapchainKHR and its views for the current requested size. */
 static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
 {
     VkSurfaceCapabilitiesKHR sc;
     VkSwapchainCreateInfoKHR ci;
     VkSwapchainKHR old = s->swapchain;
+    VkSurfaceTransformFlagBitsKHR pre_transform;
+    VkExtent2D chosen_extent;
     VkImage *vk_images = NULL;
     uint32_t actual_count = 0, count = 0, i;
     VkResult vr;
@@ -2795,16 +2882,8 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
     if (sc.maxImageCount != 0 && ci.minImageCount > sc.maxImageCount) ci.minImageCount = sc.maxImageCount;
     ci.imageFormat = s->vk_format;
     ci.imageColorSpace = s->color_space;
-    if (sc.currentExtent.width != UINT32_MAX) {
-        ci.imageExtent = sc.currentExtent;
-    } else {
-        ci.imageExtent.width = s->width < sc.minImageExtent.width ? sc.minImageExtent.width
-                             : s->width > sc.maxImageExtent.width ? sc.maxImageExtent.width
-                                                                  : s->width;
-        ci.imageExtent.height = s->height < sc.minImageExtent.height ? sc.minImageExtent.height
-                              : s->height > sc.maxImageExtent.height ? sc.maxImageExtent.height
-                                                                     : s->height;
-    }
+    lnv_vk_choose_transform_and_extent_(&sc, s->width, s->height, &pre_transform, &chosen_extent);
+    ci.imageExtent = chosen_extent;
     if (ci.imageExtent.width == 0 || ci.imageExtent.height == 0) return LNV_ERR_BUSY;   /* minimized */
     if (old != VK_NULL_HANDLE) {
         vr = d->dt.vkDeviceWaitIdle(d->device);   /* the old images and semaphores may still be in use */
@@ -2817,7 +2896,7 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    ci.preTransform = sc.currentTransform;
+    ci.preTransform = pre_transform;
     ci.compositeAlpha = (sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
                       : (sc.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
                                                                                           : VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
@@ -2897,6 +2976,9 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
     lnv_vk_free_(d, vk_images, (size_t)actual_count * sizeof(VkImage));
     s->extent_w = ci.imageExtent.width;
     s->extent_h = ci.imageExtent.height;
+    s->pre_transform = ci.preTransform;
+    s->surface_transform = sc.currentTransform;
+    s->surface_extent = sc.currentExtent;
     s->needs_recreate = false;
     s->present_id = 0;
     s->slot_ready = false;
@@ -3158,7 +3240,7 @@ static LnvResult lnv_vk_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNati
             return lnv_context_fail(d->ctx, LNV_ERR_IO, "Vulkan: vkAcquireNextImageKHR returned out-of-range index %u (>= %u)",
                                     (unsigned)index, (unsigned)s->image_count);
         }
-        if (vr == VK_SUBOPTIMAL_KHR) s->needs_recreate = true;   /* still usable; rebuilt after this frame */
+        if (vr == VK_SUBOPTIMAL_KHR) lnv_vk_handle_suboptimal_(d, s);   /* still usable; skip per-frame thrash on IDENTITY override */
         s->acquire_next++;
         s->current = index;
         s->current_wait = sem;
@@ -3212,7 +3294,7 @@ static LnvResult lnv_vk_swapchain_present(void *self, LnvGpuNative n)
     s->current = UINT32_MAX;
     if (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR) {
         if (d->present_wait) s->present_id++;
-        if (vr == VK_SUBOPTIMAL_KHR) s->needs_recreate = true;
+        if (vr == VK_SUBOPTIMAL_KHR) lnv_vk_handle_suboptimal_(d, s);
         return LNV_OK;
     }
     if (vr == VK_ERROR_OUT_OF_DATE_KHR) {

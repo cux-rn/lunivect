@@ -157,6 +157,12 @@ LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, v
     /* Required core entry points shared by OpenGL ES 3.0 and Desktop OpenGL 3.3 Core. */
     LNV_GL_LOAD_REQ(GetStringi, "glGetStringi");
     LNV_GL_LOAD_REQ(GetFloatv, "glGetFloatv");
+    LNV_GL_LOAD_REQ(GetBooleanv, "glGetBooleanv");
+    LNV_GL_LOAD_REQ(GetIntegeri_v, "glGetIntegeri_v");
+    LNV_GL_LOAD_REQ(GetInteger64i_v, "glGetInteger64i_v");
+    LNV_GL_LOAD_REQ(IsEnabled, "glIsEnabled");
+    LNV_GL_LOAD_OPT(IsEnabledi, "glIsEnabledi");
+    LNV_GL_LOAD_OPT(GetBooleani_v, "glGetBooleani_v");
     LNV_GL_LOAD_REQ(Enable, "glEnable");
     LNV_GL_LOAD_REQ(Disable, "glDisable");
     LNV_GL_LOAD_REQ(Flush, "glFlush");

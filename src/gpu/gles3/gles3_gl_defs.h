@@ -286,6 +286,60 @@ typedef struct LnvGLsync_ *LnvGLsync;
 #define LNV_GL_LOWER_LEFT    0x8CA1u
 #define LNV_GL_ZERO_TO_ONE   0x935Fu
 #define LNV_GL_NEGATIVE_ONE_TO_ONE 0x935Eu
+#define LNV_GL_CLIP_ORIGIN     0x935Cu
+#define LNV_GL_CLIP_DEPTH_MODE 0x935Du
+
+/* State save/restore queries (ADR-0020 §6.2) */
+#define LNV_GL_VERTEX_ARRAY_BINDING           0x85B5u
+#define LNV_GL_CURRENT_PROGRAM                0x8B8Du
+#define LNV_GL_DRAW_FRAMEBUFFER_BINDING       0x8CA6u
+#define LNV_GL_READ_FRAMEBUFFER_BINDING       0x8CAAu
+#define LNV_GL_ARRAY_BUFFER_BINDING           0x8894u
+#define LNV_GL_ELEMENT_ARRAY_BUFFER_BINDING   0x8895u
+#define LNV_GL_PIXEL_PACK_BUFFER_BINDING      0x88EDu
+#define LNV_GL_PIXEL_UNPACK_BUFFER_BINDING    0x88EFu
+#define LNV_GL_COPY_READ_BUFFER_BINDING       0x8F36u
+#define LNV_GL_COPY_WRITE_BUFFER_BINDING      0x8F37u
+#define LNV_GL_UNIFORM_BUFFER_BINDING         0x8A28u
+#define LNV_GL_UNIFORM_BUFFER_START           0x8A29u
+#define LNV_GL_UNIFORM_BUFFER_SIZE            0x8A2Au
+#define LNV_GL_VIEWPORT                       0x0BA2u
+#define LNV_GL_DEPTH_RANGE                    0x0B70u
+#define LNV_GL_SCISSOR_BOX                    0x0C10u
+#define LNV_GL_BLEND_SRC_RGB                  0x80C9u
+#define LNV_GL_BLEND_DST_RGB                  0x80C8u
+#define LNV_GL_BLEND_SRC_ALPHA                0x80CBu
+#define LNV_GL_BLEND_DST_ALPHA                0x80CAu
+#define LNV_GL_BLEND_EQUATION_RGB             0x8009u
+#define LNV_GL_BLEND_EQUATION_ALPHA           0x883Du
+#define LNV_GL_BLEND_COLOR                    0x8005u
+#define LNV_GL_COLOR_WRITEMASK                0x0C23u
+#define LNV_GL_CULL_FACE_MODE                 0x0B45u
+#define LNV_GL_FRONT_FACE                     0x0B46u
+#define LNV_GL_DEPTH_FUNC                     0x0B74u
+#define LNV_GL_DEPTH_WRITEMASK                0x0B72u
+#define LNV_GL_POLYGON_OFFSET_FACTOR          0x8038u
+#define LNV_GL_POLYGON_OFFSET_UNITS           0x2A00u
+#define LNV_GL_STENCIL_FUNC                   0x0B92u
+#define LNV_GL_STENCIL_REF                    0x0B97u
+#define LNV_GL_STENCIL_VALUE_MASK             0x0B93u
+#define LNV_GL_STENCIL_FAIL                   0x0B94u
+#define LNV_GL_STENCIL_PASS_DEPTH_FAIL        0x0B95u
+#define LNV_GL_STENCIL_PASS_DEPTH_PASS        0x0B96u
+#define LNV_GL_STENCIL_WRITEMASK              0x0B98u
+#define LNV_GL_STENCIL_BACK_FUNC              0x8800u
+#define LNV_GL_STENCIL_BACK_REF               0x8CA3u
+#define LNV_GL_STENCIL_BACK_VALUE_MASK        0x8CA4u
+#define LNV_GL_STENCIL_BACK_FAIL              0x8801u
+#define LNV_GL_STENCIL_BACK_PASS_DEPTH_FAIL   0x8802u
+#define LNV_GL_STENCIL_BACK_PASS_DEPTH_PASS   0x8803u
+#define LNV_GL_STENCIL_BACK_WRITEMASK         0x8CA5u
+#define LNV_GL_ACTIVE_TEXTURE                 0x84E0u
+#define LNV_GL_TEXTURE_BINDING_2D             0x8069u
+#define LNV_GL_TEXTURE_BINDING_2D_ARRAY       0x8C1Du
+#define LNV_GL_TEXTURE_BINDING_CUBE_MAP       0x8514u
+#define LNV_GL_TEXTURE_BINDING_CUBE_MAP_ARRAY 0x900Au
+#define LNV_GL_SAMPLER_BINDING                0x8919u
 
 /* ==== Function pointer table ================================================================== */
 
@@ -296,6 +350,12 @@ typedef struct LnvGlProcs_ {
     const LnvGLubyte *(LNV_GL_APIENTRY *GetStringi)(LnvGLenum name, LnvGLuint index);
     void (LNV_GL_APIENTRY *GetIntegerv)(LnvGLenum pname, LnvGLint *data);
     void (LNV_GL_APIENTRY *GetFloatv)(LnvGLenum pname, LnvGLfloat *data);
+    void (LNV_GL_APIENTRY *GetBooleanv)(LnvGLenum pname, LnvGLboolean *data);
+    void (LNV_GL_APIENTRY *GetIntegeri_v)(LnvGLenum target, LnvGLuint index, LnvGLint *data);
+    void (LNV_GL_APIENTRY *GetInteger64i_v)(LnvGLenum target, LnvGLuint index, LnvGLint64 *data);
+    LnvGLboolean (LNV_GL_APIENTRY *IsEnabled)(LnvGLenum cap);
+    LnvGLboolean (LNV_GL_APIENTRY *IsEnabledi)(LnvGLenum target, LnvGLuint index);
+    void (LNV_GL_APIENTRY *GetBooleani_v)(LnvGLenum target, LnvGLuint index, LnvGLboolean *data);
     void (LNV_GL_APIENTRY *Enable)(LnvGLenum cap);
     void (LNV_GL_APIENTRY *Disable)(LnvGLenum cap);
     void (LNV_GL_APIENTRY *Flush)(void);
