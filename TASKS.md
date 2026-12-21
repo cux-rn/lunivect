@@ -216,6 +216,7 @@
 | T5-PLAN-01 | 起草并审定 Phase 5–7 与 Phase R 任务书 `docs/tasks/phase5-7-taskbook.md`（含 `01-budget.md` §5 3D 预算草案） | PR #215 | done (CI)（PR #217） |
 | T5-PLAN-02 | 纳入 `17-gaps.md` 全部 27 项查漏条目并逐项归口至任务书（含 1.0 必做项与 1.x 延后理由） | T5-PLAN-01 | done (CI)（PR #225） |
 | T5-QA-01 | Gemini 按模块缺陷审查逐批核实与修复（每条确认缺陷先写失败测试再修并建 KI） | T5-PLAN-01 | done (CI)（PR #224、#227–#237、#241–#243、#247–#253、#256–#262、#271；覆盖 tools/Core/Platform/App/Game2D/Animation/UI/Text/Docs/Audio/Media/Layout/GPU 全量批次与 `KNOWN_ISSUES` 逐条化迁移 #248） |
+| T5-QA-02 | Gemini 第 3 批及后续审查结果逐批核实与修复（每条确认缺陷先写失败测试再修并建 KI；3D/GLES3 部分以 `T6-QA-01` 编号提交） | T5-QA-01 | in progress (Neon, 2026-12-21；`43-widgets` Part 1 修复 PR #374，`KI-1018`–`KI-1028`) |
 | T5-SEC-01 | 早期接入 GitHub CodeQL（C/C++、Python）与 OpenSSF Scorecard 工作流并按 KI 清理告警（批次 0–1） | T5-PLAN-01 | done (CI)（PR #220；另 PR #222 发布私密安全漏洞报告渠道 `SECURITY.md`） |
 | T5-SEC-02 | 接入 OSV-Scanner 依赖漏洞扫描、`clang-tidy`、MSVC `/analyze`、`.clang-format` 与 `CONTRIBUTING.md` DCO（`17-gaps.md` #19/#26/#27） | T5-SEC-01, T5-PLAN-02 | not started |
 | T5-RFC-01 | `RFC-0023`：Phase 5 专业控件公共 API、元数据与 UIA 富文本补齐 | T5-PLAN-01 | done (CI)（PR #221、#255，定为 Accepted；含 `T5-RFC-01b` 跨规范复核 14 项修订与 §2.7.1 多视口定案，头部状态行随 `T5-UI-05` 首个提交更新） |

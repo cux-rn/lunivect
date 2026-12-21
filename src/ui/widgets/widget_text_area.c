@@ -123,6 +123,7 @@ typedef struct LnvUiTextAreaState_ {
 
     LnvWtaVisLine_ vis_cache[LNV_WTA_VIS_CACHE_CAP];
     uint32_t vis_tick;
+    uint32_t shape_count_for_test;
     uint32_t doc_ver;
     LnvUiTextCache_ placeholder_cache;
 
@@ -903,6 +904,7 @@ static const LnvWtaVisLine_ *lnv_wta_acquire_layout_(LnvUi *ui, const LnvUiNode_
         dst->pre_len = pre_len;
         dst->last_use = ++st->vis_tick;
         dst->valid = true;
+        st->shape_count_for_test++;
 
         lnv_wta_height_record_(ui->alloc, st, line_idx, est_lh, actual_h, anchor_scroll);
         if (out_height != NULL) *out_height = actual_h;
@@ -2725,20 +2727,36 @@ static LnvResult lnv_wta_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
     est_lh = lnv_wta_line_height_px_(self->ui, n);
     l0 = lnv_wta_line_for_offset_(st, start_byte);
     l1 = lnv_wta_line_for_offset_(st, end_byte > 0u ? end_byte - 1u : 0u);
-    for (li = l0; li <= l1; ++li) {
-        double top_y = (double)cr.y + (lnv_wta_line_y_(st, est_lh, li) - st->scroll_y);
-        double est_next_y = (double)cr.y + (lnv_wta_line_y_(st, est_lh, li + 1u) - st->scroll_y);
-        float lh_actual = est_lh;
-        const LnvWtaVisLine_ *vl;
-        uint32_t ls = 0u, le = 0u;
-        bool has_pre = false;
-        uint32_t pre_off = 0u, sel_hi = 0u, pre_len = 0u;
-        /* Skip offscreen lines BEFORE shaping/acquiring layout (43#9). */
-        if (est_next_y <= (double)cr.y) continue;
-        if (top_y >= (double)(cr.y + cr.h)) break;
-        vl = lnv_wta_acquire_layout_(self->ui, n, st, li, cr.w, false, &lh_actual);
-        lnv_wta_line_bounds_(st, li, &ls, &le);
-        if (top_y + (double)lh_actual <= (double)cr.y || top_y >= (double)(cr.y + cr.h)) continue;
+    {
+        double doc_y = 0.0;
+        uint32_t vis_li = lnv_wta_line_at_y_(st, est_lh, st->scroll_y, &doc_y);
+        if (vis_li > l0) {
+            l0 = vis_li;
+        } else {
+            doc_y = lnv_wta_line_y_(st, est_lh, l0);
+        }
+        for (li = l0; li <= l1; ++li) {
+            double top_y = (double)cr.y + (doc_y - st->scroll_y);
+            float lh_est = lnv_wta_height_lookup_(st, li, est_lh);
+            double est_next_y = top_y + (double)lh_est;
+            float lh_actual = lh_est;
+            const LnvWtaVisLine_ *vl;
+            uint32_t ls = 0u, le = 0u;
+            bool has_pre = false;
+            uint32_t pre_off = 0u, sel_hi = 0u, pre_len = 0u;
+            /* Skip offscreen lines BEFORE shaping/acquiring layout (43#9). */
+            if (est_next_y <= (double)cr.y) {
+                doc_y += (double)lh_est;
+                continue;
+            }
+            if (top_y >= (double)(cr.y + cr.h)) break;
+            vl = lnv_wta_acquire_layout_(self->ui, n, st, li, cr.w, false, &lh_actual);
+            lnv_wta_line_bounds_(st, li, &ls, &le);
+            if (top_y + (double)lh_actual <= (double)cr.y || top_y >= (double)(cr.y + cr.h)) {
+                doc_y += (double)lh_actual;
+                continue;
+            }
+            doc_y += (double)lh_actual;
         if (vl != NULL && vl->layout != NULL && le > ls) {
             size_t raw_os = start_byte > ls ? (size_t)(start_byte - ls) : 0u;
             size_t raw_oe = end_byte < le ? (size_t)(end_byte - ls) : (size_t)(le - ls);
@@ -2790,6 +2808,7 @@ static LnvResult lnv_wta_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
                 out_rects[total] = lnv_rect(cr.x, y0, cr.w, y1 - y0);
             }
             ++total;
+        }
         }
     }
     *out_total = total;
@@ -3119,4 +3138,12 @@ LnvResult lnv_ui_register_widget_text_area(LnvUi *ui)
         ui->text_area_prop_text_stale = lnv_wta_prop_text_stale_;
     }
     return r;
+}
+
+uint32_t lnv_text_area_shape_count_for_test_(const LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n = NULL;
+    LnvUiTextAreaState_ *st = NULL;
+    if (lnv_wta_resolve_(ui, node, &st, &n) != LNV_OK || st == NULL) return 0u;
+    return st->shape_count_for_test;
 }

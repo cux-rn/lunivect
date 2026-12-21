@@ -14,7 +14,7 @@
 - `43#13`（中，`KI-1025`）：`src/ui/widgets/widget_combo_box.c` — 在 `lnv_wcb_revert_escape_`、`set_items` 与 `on_model_changed` 中按当前项数钳位 `pre_open_index`/`pre_edit_index`。
 - `43#16`（低-中，`KI-1026`）：`src/ui/widgets/widget_text_field.c` — 撤销条目记录 `old_cap`/`new_cap`，通过 `lnv_wtf_replace_range_ex_` 返回实际插入字节数，修复 `maxLength` 截断后撤销/重做多删文本与分配器尺寸不匹配。
 - `43#18`（中，第一批，`KI-1027`）：`widget_text_field.c` 补齐 `unit_range`/`rects`/`hit_test` 语义回调（遵守 `LNV_PROP_PASSWORD` 遮罩）；`widget_text_area.c` 补齐 `semantic_info` 选区字段；`widget_rich_text.c` 在 `sub_id == 0` 时填充选区字段。（`TableView` 与可编辑 `ComboBox` 高亮项留待 Part 2。）
-- `43#19`（中，`KI-1028`）：`src/ui/widgets/widget_spin_box.c` — `prop_changed_` 处理 `MIN`/`MAX`/`STEP`/`DECIMALS`（按 `lnv_uiprop_eval_` 返回值区分来源）；`POINTER_WHEEL` 忽略 `!isfinite(wy) || wy == 0.0f`。
+- `43#19`（中，`KI-1028`）：`src/ui/widgets/widget_spin_box.c` — `prop_changed_` 处理 `MIN`/`MAX`/`STEP`/`DECIMALS`；`POINTER_WHEEL` 忽略 `!isfinite(wy) || wy == 0.0f`。
 
 ## 回归测试（`tests/ui/widgets/test_widgets_pro.c`）
 

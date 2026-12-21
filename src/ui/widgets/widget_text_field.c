@@ -274,6 +274,7 @@ static void lnv_wtf_undo_commit_owned_(LnvUi *ui, LnvUiTextFieldState_ *st, size
                         prev->time_ns = now_ns;
                         if (old_owned != NULL) lnv_free(ui->alloc, old_owned, old_len + 1u, 1u);
                         if (new_owned != NULL) lnv_free(ui->alloc, new_owned, new_len + 1u, 1u);
+                        st->undo_gen++;
                         return;
                     }
                 }
@@ -297,6 +298,7 @@ static void lnv_wtf_undo_commit_owned_(LnvUi *ui, LnvUiTextFieldState_ *st, size
                         prev->time_ns = now_ns;
                         if (old_owned != NULL) lnv_free(ui->alloc, old_owned, old_len + 1u, 1u);
                         if (new_owned != NULL) lnv_free(ui->alloc, new_owned, new_len + 1u, 1u);
+                        st->undo_gen++;
                         return;
                     }
                 }
@@ -316,6 +318,7 @@ static void lnv_wtf_undo_commit_owned_(LnvUi *ui, LnvUiTextFieldState_ *st, size
                         prev->time_ns = now_ns;
                         if (old_owned != NULL) lnv_free(ui->alloc, old_owned, old_len + 1u, 1u);
                         if (new_owned != NULL) lnv_free(ui->alloc, new_owned, new_len + 1u, 1u);
+                        st->undo_gen++;
                         return;
                     }
                 }
@@ -347,6 +350,7 @@ static void lnv_wtf_undo_commit_owned_(LnvUi *ui, LnvUiTextFieldState_ *st, size
     st->undo_pos++;
     st->undo_count = st->undo_pos;
     st->undo_break = false;
+    st->undo_gen++;
 }
 
 /* ==== Text Mutation ========================================================================== */
@@ -1341,11 +1345,11 @@ static LnvResult lnv_wtf_sem_hit_test_(const LnvWidgetSelf *self, uint32_t sub_i
         LnvVec2 lp = lnv_vec2(point_dip.x - (cr.x - st->scroll_x), point_dip.y - ty);
         LnvTextPosition pos;
         memset(&pos, 0, sizeof(pos));
-        if (lnv_text_layout_hit_test(st->text_cache.layout, lp, &pos)) {
+        /* Per ui.h / RFC-0023 §4.2, return the nearest grapheme/code-point boundary even outside the line box. */
+        (void)lnv_text_layout_hit_test(st->text_cache.layout, lp, &pos);
+        {
             size_t off = pos.offset <= tlen ? pos.offset : tlen;
             *out_byte_offset = (uint32_t)off;
-        } else {
-            *out_byte_offset = 0u;
         }
     }
     return LNV_OK;
