@@ -767,7 +767,12 @@ static void lnv_wtf_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         lnv_canvas_pop(canvas);
     }
 
-    lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, radii);
+    {
+        const LnvUiNode_ *pn = n->parent.id != 0u ? lnv_ui_get_node_(self->ui, n->parent) : NULL;
+        if (pn == NULL || pn->widget_id != LNV_WIDGET_COMBO_BOX) {
+            lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, radii);
+        }
+    }
 }
 
 static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)

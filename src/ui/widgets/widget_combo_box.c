@@ -1,7 +1,8 @@
 /*
  * Lunivect UI Pro - ComboBox widget (single-select dropdown, ListView + filtered LnvListModel
- * adapter, Popup overlay, editable/filterable prefix mode with Backspace, keyboard & UIA
- * active-descendant semantics; T5-UI-05, RFC-0023 §2.2 & §11).
+ * adapter, Popup overlay, internal TextField for editable/filterable modes with LNV_HANDLER_PREVIEW
+ * tunnel navigation, read-only KEY_DOWN prefix-jump, keyboard & UIA active-descendant semantics;
+ * T5-UI-05, RFC-0023 §2.2 & §11).
  * SPDX-License-Identifier: MIT
  */
 #include "widget_text_edit_common.h"
@@ -17,6 +18,8 @@
 #define LNV_WCB_ROW_HEIGHT 32.0f
 #define LNV_WCB_POPUP_PAD 2.0f
 #define LNV_WCB_POPUP_BORDER_PAD (LNV_WCB_POPUP_PAD * 2.0f + 2.0f)
+#define LNV_WCB_CHEVRON_W 20.0f
+#define LNV_WCB_RO_PREFIX_TIMEOUT_NS (800ll * LNV_NS_PER_MS)
 
 typedef struct LnvUiComboBoxState_ LnvUiComboBoxState_;
 
@@ -58,6 +61,37 @@ struct LnvUiComboBoxState_ {
     size_t filter_len;
     size_t filter_cap;
 
+    /* Internal TextField child node (editable/filterable modes only; RFC-0023 §2.2 & §11). */
+    LnvNode tf_node;
+    LnvWcbCtx_ tf_ctx;
+    bool tf_focused;
+    bool internal_tf_write;
+    bool tunnel_installed;
+    bool forced_neg_tab_index;
+    bool has_saved_tab_index;
+    int32_t saved_tab_index;
+
+    /* Edit session snapshot so focus/open/close without edits produces zero writes/events. */
+    bool user_edited_text;
+    bool user_navigated_highlight;
+    int32_t pre_edit_index;
+    char *pre_edit_text;
+    size_t pre_edit_text_len;
+    size_t pre_edit_text_cap;
+    char *pre_open_text;
+    size_t pre_open_text_len;
+    size_t pre_open_text_cap;
+
+    /* Committed editable text value (effective only when editable == true). */
+    char *editable_text;
+    size_t editable_text_len;
+    size_t editable_text_cap;
+
+    /* Read-only KEY_DOWN prefix-jump buffer (never requests system text input). */
+    char ro_prefix[64];
+    size_t ro_prefix_len;
+    int64_t ro_prefix_last_ns;
+
     /* Filtered index adapter for ListView (identity when filter_active == false). */
     bool filter_active;
     uint32_t *filtered_indices;
@@ -86,6 +120,22 @@ struct LnvUiComboBoxState_ {
     LnvUiTextCache_ text_cache;
 };
 
+/* ==== Forward Declarations =================================================================== */
+
+static LnvResult lnv_wcb_resolve_(const LnvUi *ui, LnvNode node, LnvUiComboBoxState_ **out_st,
+                                  const LnvUiNode_ **out_n);
+static void lnv_wcb_sync_popup_content_(LnvUi *ui, LnvNode combo_node, LnvUiComboBoxState_ *st);
+static void lnv_wcb_refresh_row_styles_(LnvUi *ui, LnvNode combo_node, const LnvUiComboBoxState_ *st);
+static LnvResult lnv_wcb_open_popup_internal_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st);
+static void lnv_wcb_close_popup_internal_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st);
+static void lnv_wcb_sync_tf_text_(LnvUi *ui, LnvNode combo_node, LnvUiComboBoxState_ *st, const char *txt,
+                                  size_t len);
+static void lnv_wcb_commit_editable_text_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st,
+                                          const char *txt, size_t len);
+static void lnv_wcb_commit_selection_and_text_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st,
+                                               int32_t next_idx, bool clear_filter, bool sync_tf);
+static void lnv_wcb_revert_escape_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st, bool use_pre_open);
+
 /* ==== Property & String Helpers ============================================================== */
 
 static bool lnv_wcb_bool_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid)
@@ -99,9 +149,19 @@ static bool lnv_wcb_bool_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid)
     return false;
 }
 
-static bool lnv_wcb_is_filter_mode_(const LnvUi *ui, const LnvUiNode_ *n)
+static bool lnv_wcb_is_editable_(const LnvUi *ui, const LnvUiNode_ *n)
 {
-    return lnv_wcb_bool_(ui, n, LNV_PROP_EDITABLE) || lnv_wcb_bool_(ui, n, LNV_PROP_FILTERABLE);
+    return lnv_wcb_bool_(ui, n, LNV_PROP_EDITABLE);
+}
+
+static bool lnv_wcb_is_filterable_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    return lnv_wcb_bool_(ui, n, LNV_PROP_FILTERABLE);
+}
+
+static bool lnv_wcb_is_input_mode_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    return lnv_wcb_is_editable_(ui, n) || lnv_wcb_is_filterable_(ui, n);
 }
 
 static int32_t lnv_wcb_int_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, int32_t fallback)
@@ -141,6 +201,37 @@ static const char *lnv_wcb_str_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId 
     }
     if (out_len != NULL) *out_len = 0u;
     return "";
+}
+
+static bool lnv_wcb_store_buf_(const LnvAllocator *alloc, char **buf, size_t *out_len, size_t *cap,
+                               const char *src, size_t len)
+{
+    size_t need;
+    if (len > LNV_WCB_MAX_ITEM_BYTES) return false;
+    need = len + 1u;
+    if (need > *cap) {
+        size_t ncap = (*cap > 0u) ? *cap : 64u;
+        char *nb;
+        while (ncap < need) {
+            if (ncap > SIZE_MAX / 2u) { ncap = need; break; }
+            ncap *= 2u;
+        }
+        nb = (char *)lnv_realloc(alloc, *buf, *cap, ncap, 1u);
+        if (nb == NULL) return false;
+        *buf = nb;
+        *cap = ncap;
+    }
+    if (len > 0u && src != NULL) memcpy(*buf, src, len);
+    (*buf)[len] = '\0';
+    if (out_len != NULL) *out_len = len;
+    return true;
+}
+
+static bool lnv_wcb_str_eq_(const char *a, size_t alen, const char *b, size_t blen)
+{
+    if (alen != blen) return false;
+    if (alen == 0u) return true;
+    return memcmp(a, b, alen) == 0;
 }
 
 static uint32_t lnv_wcb_total_count_(const LnvUiComboBoxState_ *st)
@@ -207,39 +298,82 @@ static const char *lnv_wcb_item_text_(const LnvUiComboBoxState_ *st, uint32_t in
     return "";
 }
 
-static void lnv_wcb_store_sem_buf_(const LnvAllocator *alloc, char **buf, size_t *cap,
-                                   const char *src, size_t len)
-{
-    size_t need = len + 1u;
-    if (need > *cap) {
-        size_t ncap = (*cap > 0u) ? *cap : 64u;
-        char *nb;
-        while (ncap < need) {
-            if (ncap > SIZE_MAX / 2u) { ncap = need; break; }
-            ncap *= 2u;
-        }
-        nb = (char *)lnv_realloc(alloc, *buf, *cap, ncap, 1u);
-        if (nb == NULL) return;
-        *buf = nb;
-        *cap = ncap;
-    }
-    if (len > 0u && src != NULL) memcpy(*buf, src, len);
-    (*buf)[len] = '\0';
-}
-
-static bool lnv_wcb_matches_filter_(const LnvUiComboBoxState_ *st, const char *txt, size_t len)
+static bool lnv_wcb_matches_prefix_ci_(const char *prefix, size_t plen, const char *txt, size_t tlen)
 {
     size_t i;
-    if (st->filter_len == 0u) return true;
-    if (len < st->filter_len) return false;
-    for (i = 0u; i < st->filter_len; ++i) {
+    if (plen == 0u) return true;
+    if (tlen < plen) return false;
+    for (i = 0u; i < plen; ++i) {
         char a = txt[i];
-        char b = st->filter_buf[i];
+        char b = prefix[i];
         if (a >= 'A' && a <= 'Z') a = (char)(a + ('a' - 'A'));
         if (b >= 'A' && b <= 'Z') b = (char)(b + ('a' - 'A'));
         if (a != b) return false;
     }
     return true;
+}
+
+static bool lnv_wcb_matches_filter_(const LnvUiComboBoxState_ *st, const char *txt, size_t len)
+{
+    return lnv_wcb_matches_prefix_ci_(st->filter_buf, st->filter_len, txt, len);
+}
+
+static int32_t lnv_wcb_find_exact_match_(const LnvUi *ui, const LnvUiComboBoxState_ *st,
+                                         const char *txt, size_t len)
+{
+    uint32_t total = lnv_wcb_total_count_(st);
+    uint32_t limit = (st->model != NULL && total > LNV_WCB_MAX_MODEL_FILTER_SCAN)
+                         ? LNV_WCB_MAX_MODEL_FILTER_SCAN : total;
+    uint32_t i;
+    LnvStrBuf sb;
+    lnv_strbuf_init(&sb, ui->alloc);
+    for (i = 0u; i < limit; ++i) {
+        size_t ilen = 0u;
+        const char *it = lnv_wcb_item_text_(st, i, &sb, &ilen);
+        if (lnv_wcb_str_eq_(it, ilen, txt, len)) {
+            lnv_strbuf_destroy(&sb);
+            return (int32_t)i;
+        }
+    }
+    lnv_strbuf_destroy(&sb);
+    return -1;
+}
+
+static int32_t lnv_wcb_find_prefix_match_(const LnvUi *ui, const LnvUiComboBoxState_ *st,
+                                          const char *prefix, size_t plen)
+{
+    uint32_t total = lnv_wcb_total_count_(st);
+    uint32_t limit = (st->model != NULL && total > LNV_WCB_MAX_MODEL_FILTER_SCAN)
+                         ? LNV_WCB_MAX_MODEL_FILTER_SCAN : total;
+    uint32_t i;
+    LnvStrBuf sb;
+    if (plen == 0u) return -1;
+    lnv_strbuf_init(&sb, ui->alloc);
+    for (i = 0u; i < limit; ++i) {
+        size_t ilen = 0u;
+        const char *it = lnv_wcb_item_text_(st, i, &sb, &ilen);
+        if (lnv_wcb_matches_prefix_ci_(prefix, plen, it, ilen)) {
+            lnv_strbuf_destroy(&sb);
+            return (int32_t)i;
+        }
+    }
+    lnv_strbuf_destroy(&sb);
+    return -1;
+}
+
+static const char *lnv_wcb_current_display_text_(const LnvUi *ui, const LnvUiNode_ *n,
+                                                 const LnvUiComboBoxState_ *st, LnvStrBuf *sb,
+                                                 size_t *out_len)
+{
+    if (lnv_wcb_is_editable_(ui, n)) {
+        if (out_len != NULL) *out_len = st->editable_text_len;
+        return st->editable_text != NULL ? st->editable_text : "";
+    }
+    if (st->selected_index >= 0 && (uint32_t)st->selected_index < lnv_wcb_total_count_(st)) {
+        return lnv_wcb_item_text_(st, (uint32_t)st->selected_index, sb, out_len);
+    }
+    if (out_len != NULL) *out_len = 0u;
+    return "";
 }
 
 static void lnv_wcb_clear_items_(const LnvAllocator *alloc, LnvUiComboBoxState_ *st)
@@ -409,6 +543,550 @@ static void lnv_wcb_rebuild_filter_(LnvUi *ui, LnvUiComboBoxState_ *st)
     lnv_wcb_notify_filter_reset_(st);
 }
 
+static void lnv_wcb_clear_filter_(LnvUi *ui, LnvUiComboBoxState_ *st)
+{
+    if (st->filter_len == 0u && !st->filter_active) return;
+    st->filter_len = 0u;
+    if (st->filter_buf != NULL) st->filter_buf[0] = '\0';
+    lnv_wcb_rebuild_filter_(ui, st);
+}
+
+static void lnv_wcb_snapshot_open_state_(LnvUi *ui, const LnvUiNode_ *n, LnvUiComboBoxState_ *st)
+{
+    LnvStrBuf sb;
+    size_t len = 0u;
+    const char *txt;
+    st->pre_open_index = st->selected_index;
+    lnv_strbuf_init(&sb, ui->alloc);
+    txt = lnv_wcb_current_display_text_(ui, n, st, &sb, &len);
+    (void)lnv_wcb_store_buf_(ui->alloc, &st->pre_open_text, &st->pre_open_text_len,
+                             &st->pre_open_text_cap, txt, len);
+    lnv_strbuf_destroy(&sb);
+}
+
+static void lnv_wcb_snapshot_edit_state_(LnvUi *ui, const LnvUiNode_ *n, LnvUiComboBoxState_ *st)
+{
+    LnvStrBuf sb;
+    size_t len = 0u;
+    const char *txt;
+    st->pre_edit_index = st->selected_index;
+    lnv_strbuf_init(&sb, ui->alloc);
+    txt = lnv_wcb_current_display_text_(ui, n, st, &sb, &len);
+    (void)lnv_wcb_store_buf_(ui->alloc, &st->pre_edit_text, &st->pre_edit_text_len,
+                             &st->pre_edit_text_cap, txt, len);
+    lnv_strbuf_destroy(&sb);
+}
+
+/* ==== Internal TextField Child Node (Editable / Filterable Modes) ============================ */
+
+static void lnv_wcb_sync_tf_text_(LnvUi *ui, LnvNode combo_node, LnvUiComboBoxState_ *st, const char *txt,
+                                  size_t len)
+{
+    char *tmp = NULL;
+    const char *val = "";
+    if (st->tf_node.id == 0u || lnv_ui_get_node_(ui, st->tf_node) == NULL) return;
+    if (len > 0u && txt != NULL) {
+        if (txt[len] == '\0') {
+            val = txt;
+        } else {
+            tmp = (char *)lnv_alloc(ui->alloc, len + 1u, 1u);
+            if (tmp == NULL) return;
+            memcpy(tmp, txt, len);
+            tmp[len] = '\0';
+            val = tmp;
+        }
+    }
+    st->internal_tf_write = true;
+    (void)lnv_node_set_string(ui, st->tf_node, LNV_PROP_TEXT, val);
+    if (tmp != NULL) lnv_free(ui->alloc, tmp, len + 1u, 1u);
+    if (lnv_wcb_resolve_(ui, combo_node, &st, NULL) == LNV_OK) {
+        st->internal_tf_write = false;
+    }
+}
+
+static void lnv_wcb_sync_tf_placeholder_(LnvUi *ui, const LnvUiNode_ *cn, LnvUiComboBoxState_ *st)
+{
+    size_t plen = 0u;
+    const char *ph;
+    if (cn == NULL || st->tf_node.id == 0u || lnv_ui_get_node_(ui, st->tf_node) == NULL) return;
+    ph = lnv_wcb_str_(ui, cn, LNV_PROP_PLACEHOLDER, &plen);
+    st->internal_tf_write = true;
+    (void)lnv_node_set_string(ui, st->tf_node, LNV_PROP_PLACEHOLDER, ph != NULL ? ph : "");
+    st->internal_tf_write = false;
+}
+
+static void lnv_wcb_sync_tf_padding_(LnvUi *ui, const LnvUiNode_ *cn, const LnvUiComboBoxState_ *st)
+{
+    LnvValue pv;
+    bool rtl;
+    if (cn == NULL || st->tf_node.id == 0u || lnv_ui_get_node_(ui, st->tf_node) == NULL) return;
+    rtl = (cn->layout_cache.direction == 2u);
+    memset(&pv, 0, sizeof(pv));
+    pv.type = LNV_VALUE_THICKNESS;
+    pv.u.thickness = rtl ? lnv_thickness(2.0f, 2.0f, 6.0f, 2.0f) : lnv_thickness(6.0f, 2.0f, 2.0f, 2.0f);
+    (void)lnv_node_set(ui, st->tf_node, LNV_PROP_PADDING, &pv);
+}
+
+static void lnv_wcb_set_tab_index_internal_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st, int32_t ti)
+{
+    st->internal_prop_write = true;
+    (void)lnv_node_set_int(ui, node, LNV_PROP_TAB_INDEX, ti);
+    if (lnv_wcb_resolve_(ui, node, &st, NULL) == LNV_OK) {
+        st->internal_prop_write = false;
+    }
+}
+
+static void lnv_wcb_commit_from_open_(LnvUi *ui, LnvNode cnode, LnvUiComboBoxState_ *st, bool close_popup)
+{
+    const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cnode);
+    bool editable, filterable;
+    if (cn == NULL || st == NULL) return;
+    editable = lnv_wcb_is_editable_(ui, cn);
+    filterable = lnv_wcb_is_filterable_(ui, cn);
+
+    if (editable) {
+        if (st->user_navigated_highlight && st->highlighted_index >= 0) {
+            int32_t pick = st->highlighted_index;
+            st->user_edited_text = false;
+            st->user_navigated_highlight = false;
+            lnv_wcb_commit_selection_and_text_(ui, cnode, st, pick, true, true);
+        } else if (st->user_edited_text && st->tf_node.id != 0u &&
+                   lnv_ui_get_node_(ui, st->tf_node) != NULL) {
+            size_t tlen = 0u;
+            const char *txt = lnv_wcb_str_(ui, lnv_ui_get_node_(ui, st->tf_node), LNV_PROP_TEXT, &tlen);
+            char *copy = NULL;
+            if (tlen > 0u) {
+                copy = (char *)lnv_alloc(ui->alloc, tlen + 1u, 1u);
+                if (copy != NULL) {
+                    memcpy(copy, txt, tlen);
+                    copy[tlen] = '\0';
+                }
+            }
+            st->user_edited_text = false;
+            st->user_navigated_highlight = false;
+            lnv_wcb_clear_filter_(ui, st);
+            lnv_wcb_commit_editable_text_(ui, cnode, st, copy != NULL ? copy : "", copy != NULL ? tlen : 0u);
+            if (copy != NULL) lnv_free(ui->alloc, copy, tlen + 1u, 1u);
+        } else {
+            st->user_edited_text = false;
+            st->user_navigated_highlight = false;
+            lnv_wcb_clear_filter_(ui, st);
+        }
+    } else if (filterable) {
+        int32_t pick = st->selected_index;
+        bool should_commit = false;
+        if ((st->user_edited_text || st->user_navigated_highlight) &&
+            st->highlighted_index >= 0 && lnv_wcb_vis_count_(st) > 0u) {
+            pick = st->highlighted_index;
+            should_commit = true;
+        }
+        st->user_edited_text = false;
+        st->user_navigated_highlight = false;
+        if (should_commit) {
+            lnv_wcb_commit_selection_and_text_(ui, cnode, st, pick, true, true);
+        } else {
+            LnvStrBuf sb;
+            size_t slen = 0u;
+            const char *stxt;
+            lnv_wcb_clear_filter_(ui, st);
+            lnv_strbuf_init(&sb, ui->alloc);
+            stxt = lnv_wcb_current_display_text_(ui, cn, st, &sb, &slen);
+            lnv_wcb_sync_tf_text_(ui, cnode, st, stxt, slen);
+            lnv_strbuf_destroy(&sb);
+        }
+    }
+
+    if (close_popup && lnv_wcb_resolve_(ui, cnode, &st, NULL) == LNV_OK && st->is_open) {
+        lnv_wcb_close_popup_internal_(ui, cnode, st);
+    }
+    if (lnv_wcb_resolve_(ui, cnode, &st, &cn) == LNV_OK) {
+        lnv_wcb_snapshot_edit_state_(ui, cn, st);
+        lnv_wcb_snapshot_open_state_(ui, cn, st);
+    }
+}
+
+static void lnv_wcb_revert_escape_(LnvUi *ui, LnvNode cnode, LnvUiComboBoxState_ *st, bool use_pre_open)
+{
+    const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cnode);
+    int32_t rev_idx = use_pre_open ? st->pre_open_index : st->pre_edit_index;
+    const char *rev_txt = use_pre_open ? st->pre_open_text : st->pre_edit_text;
+    size_t rev_len = use_pre_open ? st->pre_open_text_len : st->pre_edit_text_len;
+    bool editable;
+    if (cn == NULL || st == NULL) return;
+    editable = lnv_wcb_is_editable_(ui, cn);
+
+    st->user_edited_text = false;
+    st->user_navigated_highlight = false;
+    st->selected_index = rev_idx;
+    st->highlighted_index = rev_idx;
+    lnv_wcb_clear_filter_(ui, st);
+    if (editable) {
+        (void)lnv_wcb_store_buf_(ui->alloc, &st->editable_text, &st->editable_text_len,
+                                 &st->editable_text_cap, rev_txt != NULL ? rev_txt : "", rev_len);
+        st->internal_prop_write = true;
+        (void)lnv_node_set_string(ui, cnode, LNV_PROP_TEXT, st->editable_text != NULL ? st->editable_text : "");
+        if (lnv_wcb_resolve_(ui, cnode, &st, NULL) != LNV_OK) return;
+        st->internal_prop_write = false;
+    }
+    st->internal_prop_write = true;
+    (void)lnv_node_set_int(ui, cnode, LNV_PROP_SELECTED_INDEX, rev_idx);
+    if (lnv_wcb_resolve_(ui, cnode, &st, &cn) != LNV_OK) return;
+    st->internal_prop_write = false;
+    if (st->tf_node.id != 0u) {
+        LnvStrBuf sb;
+        size_t slen = 0u;
+        const char *stxt;
+        lnv_strbuf_init(&sb, ui->alloc);
+        stxt = lnv_wcb_current_display_text_(ui, cn, st, &sb, &slen);
+        lnv_wcb_sync_tf_text_(ui, cnode, st, stxt, slen);
+        lnv_strbuf_destroy(&sb);
+    }
+    if (lnv_wcb_resolve_(ui, cnode, &st, NULL) == LNV_OK) {
+        lnv_wcb_refresh_row_styles_(ui, cnode, st);
+    }
+    lnv_ui_mark_node_dirty_handle_(ui, cnode, LNV_UI_DIRTY_RENDER);
+}
+
+static void lnv_wcb_on_tf_focus_gained_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvWcbCtx_ *ctx = (LnvWcbCtx_ *)user;
+    LnvUiComboBoxState_ *st = NULL;
+    const LnvUiNode_ *cn = NULL;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    if (ctx == NULL || lnv_wcb_resolve_(ctx->ui, ctx->combo_node, &st, &cn) != LNV_OK) return;
+    st->tf_focused = true;
+    if (!st->user_edited_text) {
+        lnv_wcb_snapshot_edit_state_(ctx->ui, cn, st);
+        if (!st->is_open) lnv_wcb_snapshot_open_state_(ctx->ui, cn, st);
+    }
+    lnv_ui_mark_node_dirty_handle_(ctx->ui, ctx->combo_node, LNV_UI_DIRTY_RENDER);
+}
+
+static void lnv_wcb_on_tf_focus_lost_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvWcbCtx_ *ctx = (LnvWcbCtx_ *)user;
+    LnvUiComboBoxState_ *st = NULL;
+    const LnvUiNode_ *cn = NULL;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    if (ctx == NULL || lnv_wcb_resolve_(ctx->ui, ctx->combo_node, &st, &cn) != LNV_OK) return;
+    st->tf_focused = false;
+    if (st->user_edited_text || st->filter_len > 0u) {
+        lnv_wcb_commit_from_open_(ctx->ui, ctx->combo_node, st, true);
+    } else if (st->is_open) {
+        lnv_wcb_close_popup_internal_(ctx->ui, ctx->combo_node, st);
+    }
+    lnv_ui_mark_node_dirty_handle_(ctx->ui, ctx->combo_node, LNV_UI_DIRTY_RENDER);
+}
+
+static void lnv_wcb_on_tf_suppress_bubble_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(user);
+    if (ev != NULL) ev->handled = true;
+}
+
+static void lnv_wcb_on_tf_change_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvWcbCtx_ *ctx = (LnvWcbCtx_ *)user;
+    LnvUiComboBoxState_ *st = NULL;
+    const LnvUiNode_ *cn = NULL;
+    const LnvUiNode_ *tfn = NULL;
+    bool filterable;
+    size_t tlen = 0u;
+    const char *txt;
+    LNV_UNUSED(ui);
+    if (ev != NULL) ev->handled = true; /* Prevent internal TextField CHANGE from leaking as ComboBox onChange. */
+    if (ctx == NULL || lnv_wcb_resolve_(ctx->ui, ctx->combo_node, &st, &cn) != LNV_OK) return;
+    if (st->internal_tf_write) return;
+    tfn = lnv_ui_get_node_(ctx->ui, st->tf_node);
+    if (tfn == NULL) return;
+
+    filterable = lnv_wcb_is_filterable_(ctx->ui, cn);
+    txt = lnv_wcb_str_(ctx->ui, tfn, LNV_PROP_TEXT, &tlen);
+    if (!st->is_open && !st->user_edited_text) {
+        lnv_wcb_snapshot_open_state_(ctx->ui, cn, st);
+    }
+    st->user_edited_text = true;
+    st->user_navigated_highlight = false;
+
+    if (filterable) {
+        size_t flen = tlen;
+        if (flen > LNV_WCB_MAX_FILTER_BYTES) {
+            flen = LNV_WCB_MAX_FILTER_BYTES;
+            while (flen > 0u && (((uint8_t)txt[flen]) & 0xC0u) == 0x80u) --flen;
+        }
+        if (flen > 0u) {
+            (void)lnv_wcb_store_buf_(ctx->ui->alloc, &st->filter_buf, &st->filter_len,
+                                     &st->filter_cap, txt, flen);
+        } else {
+            st->filter_len = 0u;
+            if (st->filter_buf != NULL) st->filter_buf[0] = '\0';
+        }
+        lnv_wcb_rebuild_filter_(ctx->ui, st);
+        if (!st->is_open) {
+            (void)lnv_wcb_open_popup_internal_(ctx->ui, ctx->combo_node, st);
+        } else {
+            lnv_wcb_sync_popup_content_(ctx->ui, ctx->combo_node, st);
+        }
+        if (lnv_wcb_resolve_(ctx->ui, ctx->combo_node, &st, NULL) != LNV_OK) return;
+        if (lnv_wcb_vis_count_(st) > 0u) {
+            uint32_t first = lnv_wcb_map_row_(st, 0u);
+            st->highlighted_index = (first != UINT32_MAX) ? (int32_t)first : -1;
+            if (st->is_open && st->list_node.id != 0u) {
+                (void)lnv_list_view_scroll_to_index(ctx->ui, st->list_node, 0u, LNV_LIST_SCROLL_START, false);
+            }
+        } else {
+            st->highlighted_index = -1;
+        }
+        lnv_wcb_refresh_row_styles_(ctx->ui, ctx->combo_node, st);
+    } else {
+        /* editable && !filterable: auto-open on typing, highlight match without committing. */
+        int32_t match = lnv_wcb_find_exact_match_(ctx->ui, st, txt, tlen);
+        if (match < 0) match = lnv_wcb_find_prefix_match_(ctx->ui, st, txt, tlen);
+        if (!st->is_open) {
+            (void)lnv_wcb_open_popup_internal_(ctx->ui, ctx->combo_node, st);
+        }
+        if (lnv_wcb_resolve_(ctx->ui, ctx->combo_node, &st, NULL) != LNV_OK) return;
+        st->highlighted_index = match;
+        if (match >= 0 && st->is_open && st->list_node.id != 0u) {
+            uint32_t vr = lnv_wcb_vis_row_for_src_(st, (uint32_t)match);
+            if (vr != UINT32_MAX) {
+                (void)lnv_list_view_scroll_to_index(ctx->ui, st->list_node, vr, LNV_LIST_SCROLL_NEAREST, false);
+            }
+        }
+        lnv_wcb_refresh_row_styles_(ctx->ui, ctx->combo_node, st);
+    }
+}
+
+static void lnv_wcb_move_highlight_or_select_(LnvUi *ui, LnvNode cnode, LnvUiComboBoxState_ *st,
+                                              LnvKey k, bool commit_now)
+{
+    uint32_t vis_count = lnv_wcb_vis_count_(st);
+    int32_t cur_vis = -1;
+    int32_t next_vis;
+    uint32_t next_src;
+    if (vis_count == 0u) return;
+
+    if (st->is_open && st->highlighted_index >= 0) {
+        uint32_t vr = lnv_wcb_vis_row_for_src_(st, (uint32_t)st->highlighted_index);
+        if (vr != UINT32_MAX) cur_vis = (int32_t)vr;
+    } else if (st->selected_index >= 0) {
+        uint32_t vr = lnv_wcb_vis_row_for_src_(st, (uint32_t)st->selected_index);
+        if (vr != UINT32_MAX) cur_vis = (int32_t)vr;
+    }
+
+    next_vis = cur_vis;
+    if (k == LNV_KEY_DOWN) next_vis = (cur_vis + 1 < (int32_t)vis_count) ? cur_vis + 1 : (int32_t)(vis_count - 1u);
+    else if (k == LNV_KEY_UP) next_vis = (cur_vis > 0) ? cur_vis - 1 : 0;
+    else if (k == LNV_KEY_HOME) next_vis = 0;
+    else if (k == LNV_KEY_END) next_vis = (int32_t)(vis_count - 1u);
+    else if (k == LNV_KEY_PAGEDOWN) next_vis = (cur_vis + 5 < (int32_t)vis_count) ? cur_vis + 5 : (int32_t)(vis_count - 1u);
+    else if (k == LNV_KEY_PAGEUP) next_vis = (cur_vis >= 5) ? cur_vis - 5 : 0;
+    else return;
+
+    next_src = lnv_wcb_map_row_(st, (uint32_t)next_vis);
+    if (next_src == UINT32_MAX) return;
+    st->highlighted_index = (int32_t)next_src;
+    if (commit_now) {
+        st->user_edited_text = false;
+        st->user_navigated_highlight = false;
+        lnv_wcb_commit_selection_and_text_(ui, cnode, st, (int32_t)next_src, false, true);
+    } else {
+        st->user_navigated_highlight = true;
+        lnv_wcb_refresh_row_styles_(ui, cnode, st);
+    }
+    if (lnv_wcb_resolve_(ui, cnode, &st, NULL) == LNV_OK && st->is_open && st->list_node.id != 0u) {
+        (void)lnv_list_view_scroll_to_index(ui, st->list_node, (uint32_t)next_vis,
+                                            LNV_LIST_SCROLL_NEAREST, false);
+    }
+}
+
+static void lnv_wcb_on_key_preview_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvWcbCtx_ *ctx = (LnvWcbCtx_ *)user;
+    LnvUiComboBoxState_ *st = NULL;
+    const LnvUiNode_ *cn = NULL;
+    LnvKey k;
+    LnvKeyMods mods;
+    LNV_UNUSED(ui);
+    if (ctx == NULL || ev == NULL || ev->input == NULL) return;
+    if (lnv_wcb_resolve_(ctx->ui, ctx->combo_node, &st, &cn) != LNV_OK) return;
+    if ((cn->states & LNV_STATE_DISABLED) != 0u) return;
+    if (!lnv_wcb_is_input_mode_(ctx->ui, cn) || st->tf_node.id == 0u) return;
+    if (ev->target.id != st->tf_node.id) return;
+
+    k = ev->input->u.key.key;
+    mods = ev->input->u.key.mods;
+
+    if (!st->is_open && k == LNV_KEY_DOWN && (mods & LNV_MOD_ALT) != 0u) {
+        (void)lnv_wcb_open_popup_internal_(ctx->ui, ctx->combo_node, st);
+        ev->handled = true;
+        return;
+    }
+    if (k == LNV_KEY_UP || k == LNV_KEY_DOWN || k == LNV_KEY_PAGEUP || k == LNV_KEY_PAGEDOWN) {
+        if ((mods & (LNV_MOD_CTRL | LNV_MOD_ALT | LNV_MOD_SUPER)) == 0u) {
+            /* Open: move highlight only. Closed: change selection directly (RFC-0023 §11). */
+            lnv_wcb_move_highlight_or_select_(ctx->ui, ctx->combo_node, st, k, !st->is_open);
+            ev->handled = true;
+            return;
+        }
+    }
+    if (k == LNV_KEY_ESCAPE && (st->is_open || st->user_edited_text || st->filter_len > 0u)) {
+        bool use_open = st->is_open;
+        lnv_wcb_revert_escape_(ctx->ui, ctx->combo_node, st, use_open);
+        if (lnv_wcb_resolve_(ctx->ui, ctx->combo_node, &st, NULL) == LNV_OK && st->is_open) {
+            lnv_wcb_close_popup_internal_(ctx->ui, ctx->combo_node, st);
+        }
+        ev->handled = true;
+        return;
+    }
+    if (k == LNV_KEY_RETURN) {
+        if (st->is_open) {
+            lnv_wcb_commit_from_open_(ctx->ui, ctx->combo_node, st, true);
+            ev->handled = true;
+            return;
+        }
+        if (lnv_wcb_is_editable_(ctx->ui, cn) && st->user_edited_text) {
+            lnv_wcb_commit_from_open_(ctx->ui, ctx->combo_node, st, false);
+            ev->handled = true;
+            return;
+        }
+        if (lnv_wcb_is_filterable_(ctx->ui, cn) && !lnv_wcb_is_editable_(ctx->ui, cn)) {
+            (void)lnv_wcb_open_popup_internal_(ctx->ui, ctx->combo_node, st);
+            ev->handled = true;
+            return;
+        }
+    }
+    if (k == LNV_KEY_TAB && (mods & (LNV_MOD_CTRL | LNV_MOD_ALT | LNV_MOD_SUPER)) == 0u) {
+        if (st->is_open || st->user_edited_text || st->filter_len > 0u) {
+            lnv_wcb_commit_from_open_(ctx->ui, ctx->combo_node, st, true);
+            /* Leave ev->handled = false so Tab still moves focus to the next widget. */
+        }
+    }
+}
+
+static void lnv_wcb_destroy_tf_(LnvUi *ui, LnvNode combo_node, LnvUiComboBoxState_ *st)
+{
+    if (st->tf_node.id != 0u && lnv_ui_get_node_(ui, st->tf_node) != NULL) {
+        if (lnv_ui_focused(ui).id == st->tf_node.id && lnv_ui_get_node_(ui, combo_node) != NULL) {
+            (void)lnv_node_focus(ui, combo_node, LNV_FOCUS_PROGRAM);
+        }
+        if (lnv_ui_get_node_(ui, st->tf_node) != NULL) {
+            lnv_uitree_detach_internal_(ui, st->tf_node);
+            (void)lnv_node_destroy(ui, st->tf_node);
+        }
+    }
+    st->tf_node.id = 0u;
+    st->tf_focused = false;
+    st->user_edited_text = false;
+    st->user_navigated_highlight = false;
+}
+
+static LnvResult lnv_wcb_sync_mode_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st)
+{
+    const LnvUiNode_ *cn = lnv_ui_get_node_(ui, node);
+    bool input_mode;
+    if (cn == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
+    input_mode = lnv_wcb_is_input_mode_(ui, cn);
+
+    if (input_mode) {
+        if (!st->tunnel_installed) {
+            st->tf_ctx.ui = ui;
+            st->tf_ctx.combo_node = node;
+            if (lnv_node_on(ui, node, LNV_UI_EVENT_KEY_DOWN, LNV_HANDLER_PREVIEW,
+                            lnv_wcb_on_key_preview_, &st->tf_ctx, NULL) == LNV_OK) {
+                st->tunnel_installed = true;
+            }
+        }
+        if (!st->forced_neg_tab_index) {
+            st->saved_tab_index = lnv_wcb_int_(ui, cn, LNV_PROP_TAB_INDEX, 0);
+            st->has_saved_tab_index = true;
+            st->forced_neg_tab_index = true;
+            lnv_wcb_set_tab_index_internal_(ui, node, st, -1);
+            if (lnv_wcb_resolve_(ui, node, &st, &cn) != LNV_OK) return LNV_ERR_STALE_HANDLE;
+        }
+        if (st->tf_node.id == 0u) {
+            LnvValue pv, bgv;
+            LnvResult r;
+            if (lnv_uireg_class_by_id_(ui, LNV_WIDGET_TEXT_FIELD) == NULL) {
+                r = lnv_ui_register_widget_text_field(ui);
+                if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
+            }
+            r = lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &st->tf_node);
+            if (r != LNV_OK) return r;
+            memset(&bgv, 0, sizeof(bgv));
+            bgv.type = LNV_VALUE_BRUSH;
+            bgv.u.brush = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 0u));
+            (void)lnv_node_set(ui, st->tf_node, LNV_PROP_BACKGROUND, &bgv);
+            memset(&pv, 0, sizeof(pv));
+            pv.type = LNV_VALUE_THICKNESS;
+            pv.u.thickness = lnv_thickness_all(0.0f);
+            (void)lnv_node_set(ui, st->tf_node, LNV_PROP_BORDER_THICKNESS, &pv);
+            (void)lnv_node_set_float(ui, st->tf_node, LNV_PROP_CORNER_RADIUS, 0.0f);
+            lnv_wcb_sync_tf_padding_(ui, cn, st);
+            lnv_wcb_sync_tf_placeholder_(ui, cn, st);
+
+            st->tf_ctx.ui = ui;
+            st->tf_ctx.combo_node = node;
+            (void)lnv_node_on(ui, st->tf_node, LNV_UI_EVENT_FOCUS_GAINED, 0u,
+                              lnv_wcb_on_tf_focus_gained_, &st->tf_ctx, NULL);
+            (void)lnv_node_on(ui, st->tf_node, LNV_UI_EVENT_FOCUS_LOST, 0u,
+                              lnv_wcb_on_tf_focus_lost_, &st->tf_ctx, NULL);
+            (void)lnv_node_on(ui, st->tf_node, LNV_UI_EVENT_CHANGE, 0u,
+                              lnv_wcb_on_tf_change_, &st->tf_ctx, NULL);
+            (void)lnv_node_on(ui, st->tf_node, LNV_UI_EVENT_VALUE_CHANGED, 0u,
+                              lnv_wcb_on_tf_suppress_bubble_, &st->tf_ctx, NULL);
+            (void)lnv_node_on(ui, st->tf_node, LNV_UI_EVENT_SUBMIT, 0u,
+                              lnv_wcb_on_tf_suppress_bubble_, &st->tf_ctx, NULL);
+
+            r = lnv_uitree_attach_internal_(ui, node, st->tf_node);
+            if (r != LNV_OK) {
+                (void)lnv_node_destroy(ui, st->tf_node);
+                st->tf_node.id = 0u;
+                return r;
+            }
+            if (lnv_wcb_is_editable_(ui, cn) && st->editable_text_len == 0u &&
+                st->selected_index >= 0 && (uint32_t)st->selected_index < lnv_wcb_total_count_(st)) {
+                LnvStrBuf sb;
+                size_t slen = 0u;
+                const char *stxt;
+                lnv_strbuf_init(&sb, ui->alloc);
+                stxt = lnv_wcb_item_text_(st, (uint32_t)st->selected_index, &sb, &slen);
+                (void)lnv_wcb_store_buf_(ui->alloc, &st->editable_text, &st->editable_text_len,
+                                         &st->editable_text_cap, stxt, slen);
+                lnv_strbuf_destroy(&sb);
+            }
+            {
+                LnvStrBuf sb;
+                size_t slen = 0u;
+                const char *stxt;
+                lnv_strbuf_init(&sb, ui->alloc);
+                stxt = lnv_wcb_current_display_text_(ui, cn, st, &sb, &slen);
+                lnv_wcb_sync_tf_text_(ui, node, st, stxt, slen);
+                lnv_strbuf_destroy(&sb);
+            }
+            if (lnv_wcb_resolve_(ui, node, &st, NULL) == LNV_OK && lnv_ui_focused(ui).id == node.id) {
+                (void)lnv_node_focus(ui, st->tf_node, LNV_FOCUS_PROGRAM);
+            }
+            lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+        }
+    } else {
+        lnv_wcb_clear_filter_(ui, st);
+        lnv_wcb_destroy_tf_(ui, node, st);
+        if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) return LNV_ERR_STALE_HANDLE;
+        if (st->forced_neg_tab_index) {
+            int32_t restore = st->has_saved_tab_index ? st->saved_tab_index : 0;
+            st->forced_neg_tab_index = false;
+            st->has_saved_tab_index = false;
+            lnv_wcb_set_tab_index_internal_(ui, node, st, restore);
+        }
+        lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    }
+    return LNV_OK;
+}
+
 /* ==== Row Style & Popup Content Sync ========================================================= */
 
 static void lnv_wcb_apply_row_style_(LnvUi *ui, LnvNode combo_node, const LnvUiComboBoxState_ *st,
@@ -538,34 +1216,126 @@ static void lnv_wcb_sync_popup_content_(LnvUi *ui, LnvNode combo_node, LnvUiComb
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
 }
 
-/* ==== Selection & Popup Sync ================================================================= */
+/* ==== Selection, Text Commit & Popup Sync ==================================================== */
 
-static void lnv_wcb_commit_selection_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st, int32_t next_idx)
+static void lnv_wcb_commit_editable_text_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st,
+                                          const char *txt, size_t len)
 {
-    uint32_t total = lnv_wcb_total_count_(st);
-    bool changed;
-    if (next_idx < -1) next_idx = -1;
-    if (next_idx >= (int32_t)total) next_idx = (total > 0u) ? (int32_t)(total - 1u) : -1;
-    changed = (next_idx != st->selected_index);
-    st->selected_index = next_idx;
-    if (st->model != NULL && next_idx >= 0) {
-        LnvStrBuf sb;
-        size_t len = 0u;
-        const char *txt;
-        lnv_strbuf_init(&sb, ui->alloc);
-        txt = lnv_wcb_item_text_(st, (uint32_t)next_idx, &sb, &len);
-        lnv_wcb_store_sem_buf_(ui->alloc, &st->sem_value_buf, &st->sem_value_cap, txt, len);
-        lnv_strbuf_destroy(&sb);
-    } else if (next_idx < 0 && st->sem_value_buf != NULL) {
+    const LnvUiNode_ *cn = lnv_ui_get_node_(ui, node);
+    bool text_changed, sel_changed;
+    int32_t match_idx;
+    if (cn == NULL || st == NULL || !lnv_wcb_is_editable_(ui, cn)) return;
+
+    text_changed = !lnv_wcb_str_eq_(st->editable_text != NULL ? st->editable_text : "",
+                                    st->editable_text_len, txt != NULL ? txt : "", len);
+    match_idx = lnv_wcb_find_exact_match_(ui, st, txt != NULL ? txt : "", len);
+    sel_changed = (match_idx != st->selected_index);
+
+    if (!text_changed && !sel_changed) return;
+
+    if (!lnv_wcb_store_buf_(ui->alloc, &st->editable_text, &st->editable_text_len,
+                            &st->editable_text_cap, txt != NULL ? txt : "", len)) {
+        return;
+    }
+    st->selected_index = match_idx;
+    st->highlighted_index = match_idx;
+
+    if (st->model != NULL && match_idx >= 0) {
+        (void)lnv_wcb_store_buf_(ui->alloc, &st->sem_value_buf, NULL, &st->sem_value_cap,
+                                 st->editable_text, st->editable_text_len);
+    } else if (match_idx < 0 && st->sem_value_buf != NULL) {
         st->sem_value_buf[0] = '\0';
     }
+
     st->internal_prop_write = true;
-    (void)lnv_node_set_int(ui, node, LNV_PROP_SELECTED_INDEX, next_idx);
+    (void)lnv_node_set_string(ui, node, LNV_PROP_TEXT, st->editable_text != NULL ? st->editable_text : "");
+    if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
+    (void)lnv_node_set_int(ui, node, LNV_PROP_SELECTED_INDEX, match_idx);
     if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
     st->internal_prop_write = false;
-    if (changed) {
+
+    lnv_wcb_sync_tf_text_(ui, node, st, st->editable_text != NULL ? st->editable_text : "",
+                          st->editable_text_len);
+    if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
+
+    if (sel_changed) {
         (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, NULL);
         if (lnv_ui_get_node_(ui, node) == NULL) return;
+    }
+    (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+    lnv_uisem_notify_value_(ui, lnv_semantic_id_node(node));
+    if (lnv_wcb_resolve_(ui, node, &st, NULL) == LNV_OK) {
+        lnv_wcb_refresh_row_styles_(ui, node, st);
+    }
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
+}
+
+static void lnv_wcb_commit_selection_and_text_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st,
+                                               int32_t next_idx, bool clear_filter, bool sync_tf)
+{
+    const LnvUiNode_ *cn = lnv_ui_get_node_(ui, node);
+    uint32_t total = lnv_wcb_total_count_(st);
+    bool editable = (cn != NULL) && lnv_wcb_is_editable_(ui, cn);
+    bool sel_changed, text_changed = false;
+    LnvStrBuf sb;
+    size_t item_len = 0u;
+    const char *item_txt = "";
+
+    if (next_idx < -1) next_idx = -1;
+    if (next_idx >= (int32_t)total) next_idx = (total > 0u) ? (int32_t)(total - 1u) : -1;
+    sel_changed = (next_idx != st->selected_index);
+    st->selected_index = next_idx;
+    st->highlighted_index = next_idx;
+
+    lnv_strbuf_init(&sb, ui->alloc);
+    if (next_idx >= 0) {
+        item_txt = lnv_wcb_item_text_(st, (uint32_t)next_idx, &sb, &item_len);
+        if (st->model != NULL) {
+            (void)lnv_wcb_store_buf_(ui->alloc, &st->sem_value_buf, NULL, &st->sem_value_cap,
+                                     item_txt, item_len);
+        }
+    } else if (st->sem_value_buf != NULL) {
+        st->sem_value_buf[0] = '\0';
+    }
+
+    if (editable) {
+        text_changed = !lnv_wcb_str_eq_(st->editable_text != NULL ? st->editable_text : "",
+                                        st->editable_text_len, item_txt, item_len);
+        (void)lnv_wcb_store_buf_(ui->alloc, &st->editable_text, &st->editable_text_len,
+                                 &st->editable_text_cap, item_txt, item_len);
+    }
+
+    if (clear_filter) {
+        lnv_wcb_clear_filter_(ui, st);
+    }
+
+    st->internal_prop_write = true;
+    (void)lnv_node_set_int(ui, node, LNV_PROP_SELECTED_INDEX, next_idx);
+    if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) {
+        lnv_strbuf_destroy(&sb);
+        return;
+    }
+    if (editable) {
+        (void)lnv_node_set_string(ui, node, LNV_PROP_TEXT,
+                                  st->editable_text != NULL ? st->editable_text : "");
+        if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) {
+            lnv_strbuf_destroy(&sb);
+            return;
+        }
+    }
+    st->internal_prop_write = false;
+
+    if (sync_tf && st->tf_node.id != 0u) {
+        lnv_wcb_sync_tf_text_(ui, node, st, item_txt, item_len);
+    }
+    lnv_strbuf_destroy(&sb);
+
+    if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
+    if (sel_changed) {
+        (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+        if (lnv_ui_get_node_(ui, node) == NULL) return;
+    }
+    if (sel_changed || text_changed) {
         (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
         lnv_uisem_notify_value_(ui, lnv_semantic_id_node(node));
     }
@@ -602,7 +1372,7 @@ static void lnv_wcb_on_popup_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
     if (lnv_wcb_resolve_(cui, cnode, &st, NULL) == LNV_OK) {
         args = (const LnvPopupClosedEventArgs *)ev->args;
         if (args != NULL && args->reason == LNV_POPUP_CLOSE_ESCAPE) {
-            lnv_wcb_commit_selection_(cui, cnode, st, st->pre_open_index);
+            lnv_wcb_revert_escape_(cui, cnode, st, true);
             if (lnv_wcb_resolve_(cui, cnode, &st, NULL) != LNV_OK) return;
         }
         lnv_wcb_sync_open_prop_(cui, cnode, st, false);
@@ -628,6 +1398,7 @@ static void lnv_wcb_on_row_pointer_down_(LnvUi *ui, LnvUiEvent *ev, void *user)
     LnvNode cnode;
     uint32_t src_idx;
     LnvUiComboBoxState_ *st = NULL;
+    const LnvUiNode_ *cn = NULL;
     LNV_UNUSED(ui);
     if (rctx == NULL || ev == NULL || ev->input == NULL || ev->input->u.pointer.button != LNV_BUTTON_LEFT) {
         return;
@@ -638,12 +1409,16 @@ static void lnv_wcb_on_row_pointer_down_(LnvUi *ui, LnvUiEvent *ev, void *user)
     ev->handled = true;
     if (src_idx == UINT32_MAX) return;
     if (lnv_wcb_resolve_(cui, cnode, &st, NULL) != LNV_OK) return;
-    st->highlighted_index = (int32_t)src_idx;
-    lnv_wcb_commit_selection_(cui, cnode, st, (int32_t)src_idx);
-    if (lnv_wcb_resolve_(cui, cnode, &st, NULL) != LNV_OK) return;
+    st->user_edited_text = false;
+    st->user_navigated_highlight = false;
+    lnv_wcb_commit_selection_and_text_(cui, cnode, st, (int32_t)src_idx, true, true);
+    if (lnv_wcb_resolve_(cui, cnode, &st, &cn) != LNV_OK) return;
+    lnv_wcb_snapshot_edit_state_(cui, cn, st);
+    lnv_wcb_snapshot_open_state_(cui, cn, st);
     lnv_wcb_close_popup_internal_(cui, cnode, st);
-    if (lnv_ui_get_node_(cui, cnode) != NULL) {
-        (void)lnv_node_focus(cui, cnode, LNV_FOCUS_POINTER);
+    if (lnv_wcb_resolve_(cui, cnode, &st, &cn) == LNV_OK) {
+        LnvNode target = (lnv_wcb_is_input_mode_(cui, cn) && st->tf_node.id != 0u) ? st->tf_node : cnode;
+        (void)lnv_node_focus(cui, target, LNV_FOCUS_POINTER);
     }
 }
 
@@ -657,6 +1432,7 @@ static void lnv_wcb_on_row_pointer_enter_(LnvUi *ui, LnvUiEvent *ev, void *user)
     if (lnv_wcb_resolve_(rctx->ui, rctx->combo_node, &st, NULL) != LNV_OK) return;
     if (st->highlighted_index != (int32_t)rctx->src_idx) {
         st->highlighted_index = (int32_t)rctx->src_idx;
+        st->user_navigated_highlight = true;
         lnv_wcb_refresh_row_styles_(rctx->ui, rctx->combo_node, st);
     }
 }
@@ -912,17 +1688,20 @@ static LnvResult lnv_wcb_ensure_popup_(LnvUi *ui, LnvNode node, LnvUiComboBoxSta
 
 static LnvResult lnv_wcb_open_popup_internal_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st)
 {
+    const LnvUiNode_ *cn = lnv_ui_get_node_(ui, node);
     uint32_t vis_count;
     LnvPopupDesc pd;
     LnvResult r;
-    if (lnv_ui_get_node_(ui, node) == NULL) return LNV_ERR_STALE_HANDLE;
+    if (cn == NULL) return LNV_ERR_STALE_HANDLE;
     if (st->is_open) return LNV_OK;
 
     r = lnv_wcb_ensure_popup_(ui, node, st);
     if (r != LNV_OK) return r;
 
     vis_count = lnv_wcb_vis_count_(st);
-    st->pre_open_index = st->selected_index;
+    cn = lnv_ui_get_node_(ui, node);
+    if (cn != NULL) lnv_wcb_snapshot_open_state_(ui, cn, st);
+    st->user_navigated_highlight = false;
     if (st->selected_index >= 0 &&
         lnv_wcb_vis_row_for_src_(st, (uint32_t)st->selected_index) != UINT32_MAX) {
         st->highlighted_index = st->selected_index;
@@ -935,13 +1714,14 @@ static LnvResult lnv_wcb_open_popup_internal_(LnvUi *ui, LnvNode node, LnvUiComb
 
     lnv_wcb_sync_popup_content_(ui, node, st);
     if (vis_count > 0u) {
-        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, node);
-        float max_h = cn != NULL ? lnv_wcb_max_drop_h_(ui, cn) : 280.0f;
+        float max_h;
         float pop_h = (float)vis_count * LNV_WCB_ROW_HEIGHT + LNV_WCB_POPUP_BORDER_PAD;
         float inner_h;
         uint32_t vr = (st->highlighted_index >= 0)
                           ? lnv_wcb_vis_row_for_src_(st, (uint32_t)st->highlighted_index)
                           : 0u;
+        cn = lnv_ui_get_node_(ui, node);
+        max_h = cn != NULL ? lnv_wcb_max_drop_h_(ui, cn) : 280.0f;
         if (pop_h > max_h) pop_h = max_h;
         inner_h = fmaxf(LNV_WCB_ROW_HEIGHT, pop_h - LNV_WCB_POPUP_BORDER_PAD);
         if (vr != UINT32_MAX && (float)(vr + 1u) * LNV_WCB_ROW_HEIGHT > inner_h) {
@@ -977,7 +1757,9 @@ static void lnv_wcb_on_model_changed_(void *user, const LnvListChange *change)
         lnv_wcb_rebuild_filter_(ctx->ui, st);
         if (st->is_open) lnv_wcb_sync_popup_content_(ctx->ui, ctx->combo_node, st);
         if (st->selected_index >= (int32_t)total) {
-            lnv_wcb_commit_selection_(ctx->ui, ctx->combo_node, st, (total > 0u) ? (int32_t)(total - 1u) : -1);
+            lnv_wcb_commit_selection_and_text_(ctx->ui, ctx->combo_node, st,
+                                               (total > 0u) ? (int32_t)(total - 1u) : -1, false,
+                                               !st->user_edited_text);
         }
     }
 }
@@ -991,6 +1773,7 @@ static LnvResult lnv_wcb_init_(const LnvWidgetSelf *self)
     memset(st, 0, sizeof(*st));
     st->selected_index = -1;
     st->pre_open_index = -1;
+    st->pre_edit_index = -1;
     st->highlighted_index = -1;
     st->filter_model.base.vtbl = &k_wcb_filter_model_vtbl_;
     st->filter_model.owner = st;
@@ -1003,6 +1786,7 @@ static void lnv_wcb_fini_(const LnvWidgetSelf *self)
     LnvUiComboBoxState_ *st = (LnvUiComboBoxState_ *)self->state;
     if (st == NULL) return;
     lnv_wcb_destroy_popup_nodes_(self->ui, st);
+    lnv_wcb_destroy_tf_(self->ui, self->node, st);
     lnv_vec_destroy(&st->row_ctxs);
     lnv_wcb_clear_model_(st);
     lnv_wcb_clear_items_(self->ui->alloc, st);
@@ -1014,6 +1798,18 @@ static void lnv_wcb_fini_(const LnvWidgetSelf *self)
     if (st->filter_buf != NULL) {
         lnv_free(self->ui->alloc, st->filter_buf, st->filter_cap, 1u);
         st->filter_buf = NULL;
+    }
+    if (st->editable_text != NULL) {
+        lnv_free(self->ui->alloc, st->editable_text, st->editable_text_cap, 1u);
+        st->editable_text = NULL;
+    }
+    if (st->pre_edit_text != NULL) {
+        lnv_free(self->ui->alloc, st->pre_edit_text, st->pre_edit_text_cap, 1u);
+        st->pre_edit_text = NULL;
+    }
+    if (st->pre_open_text != NULL) {
+        lnv_free(self->ui->alloc, st->pre_open_text, st->pre_open_text_cap, 1u);
+        st->pre_open_text = NULL;
     }
     if (st->sem_value_buf != NULL) {
         lnv_free(self->ui->alloc, st->sem_value_buf, st->sem_value_cap, 1u);
@@ -1028,31 +1824,61 @@ static void lnv_wcb_fini_(const LnvWidgetSelf *self)
 
 static LnvMeasureResult lnv_wcb_measure_(const LnvWidgetSelf *self, LnvConstraints c)
 {
+    LnvUiComboBoxState_ *st = (LnvUiComboBoxState_ *)self->state;
     LnvMeasureResult m;
-    LNV_UNUSED(self);
     m.size.x = fmaxf(c.min_width, fminf(180.0f, c.max_width));
     m.size.y = fmaxf(c.min_height, fminf(34.0f, c.max_height));
     m.baseline = NAN;
+    if (st != NULL && st->tf_node.id != 0u && lnv_ui_get_node_(self->ui, st->tf_node) != NULL) {
+        LnvConstraints cc;
+        cc.min_width = 0.0f;
+        cc.min_height = 0.0f;
+        cc.max_width = fmaxf(0.0f, m.size.x - LNV_WCB_CHEVRON_W);
+        cc.max_height = m.size.y;
+        (void)lnv_widget_measure_child(self, st->tf_node, cc);
+    }
     return m;
+}
+
+static void lnv_wcb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
+{
+    LnvUiComboBoxState_ *st = (LnvUiComboBoxState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    bool rtl;
+    float tf_w;
+    LnvRect tr;
+    if (st == NULL || n == NULL || st->tf_node.id == 0u ||
+        lnv_ui_get_node_(self->ui, st->tf_node) == NULL) {
+        return;
+    }
+    rtl = (n->layout_cache.direction == 2u);
+    tf_w = fmaxf(0.0f, content_rect.w - LNV_WCB_CHEVRON_W);
+    tr = lnv_rect(rtl ? (content_rect.x + LNV_WCB_CHEVRON_W) : content_rect.x,
+                  content_rect.y, tf_w, content_rect.h);
+    lnv_widget_arrange_child(self, st->tf_node, tr);
 }
 
 static void lnv_wcb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
 {
     LnvUiComboBoxState_ *st = (LnvUiComboBoxState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    const LnvUiNode_ *tfn = NULL;
     LnvRect cr;
-    bool hover, pressed, focused, disabled, rtl;
+    bool hover, pressed, focused, focus_visible, disabled, rtl, input_mode;
     LnvColor8 bg, border, fg, muted;
     LnvPaint bp, fp;
     LnvStroke bs;
-    const char *disp = NULL;
-    size_t disp_len = 0u;
-    LnvStrBuf sb;
+
     if (st == NULL || n == NULL) return;
+    input_mode = lnv_wcb_is_input_mode_(self->ui, n) && st->tf_node.id != 0u;
+    if (input_mode) tfn = lnv_ui_get_node_(self->ui, st->tf_node);
 
     hover = (n->states & LNV_STATE_HOVER) != 0u;
     pressed = (n->states & LNV_STATE_PRESSED) != 0u;
-    focused = (n->states & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) != 0u;
+    focused = ((n->states & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) != 0u) ||
+              (tfn != NULL && (tfn->states & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) != 0u);
+    focus_visible = ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u) ||
+                    (tfn != NULL && (tfn->states & LNV_STATE_FOCUS_VISIBLE) != 0u);
     disabled = (n->states & LNV_STATE_DISABLED) != 0u;
     rtl = (n->layout_cache.direction == 2u);
 
@@ -1077,34 +1903,35 @@ static void lnv_wcb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     bs.align = LNV_STROKE_INSIDE;
     lnv_canvas_stroke_rounded_rect(canvas, bounds, lnv_corner_radii(4.0f), &bs, &fp);
 
-    cr = lnv_w_content_rect_(n, bounds);
-    lnv_strbuf_init(&sb, self->ui->alloc);
-    if (lnv_wcb_is_filter_mode_(self->ui, n) && st->filter_len > 0u) {
-        disp = st->filter_buf;
-        disp_len = st->filter_len;
-    } else if (st->selected_index >= 0 && (uint32_t)st->selected_index < lnv_wcb_total_count_(st)) {
-        disp = lnv_wcb_item_text_(st, (uint32_t)st->selected_index, &sb, &disp_len);
-    } else {
-        disp = lnv_wcb_str_(self->ui, n, LNV_PROP_PLACEHOLDER, &disp_len);
-        fg = muted;
+    if (!input_mode) {
+        const char *disp = NULL;
+        size_t disp_len = 0u;
+        LnvStrBuf sb;
+        cr = lnv_w_content_rect_(n, bounds);
+        lnv_strbuf_init(&sb, self->ui->alloc);
+        if (st->selected_index >= 0 && (uint32_t)st->selected_index < lnv_wcb_total_count_(st)) {
+            disp = lnv_wcb_item_text_(st, (uint32_t)st->selected_index, &sb, &disp_len);
+        } else {
+            disp = lnv_wcb_str_(self->ui, n, LNV_PROP_PLACEHOLDER, &disp_len);
+            fg = muted;
+        }
+        if (disp != NULL && disp_len > 0u && cr.w > 24.0f) {
+            LnvUiTextParams_ tp;
+            LnvRect tr = lnv_rect(rtl ? cr.x + 20.0f : cr.x + 6.0f, cr.y + 4.0f, cr.w - 26.0f, cr.h - 8.0f);
+            memset(&tp, 0, sizeof(tp));
+            tp.text = disp;
+            tp.text_len = disp_len;
+            tp.max_width = tr.w;
+            tp.max_lines = 1u;
+            tp.wrap = 0u;
+            tp.overflow = 1u;
+            (void)lnv_w_text_cache_measure_(self->ui, n, &st->text_cache, &tp);
+            lnv_w_text_cache_draw_(self->ui, canvas, &st->text_cache,
+                                   lnv_vec2(tr.x, tr.y + fmaxf(0.0f, (tr.h - st->text_cache.measured_h) * 0.5f)),
+                                   tr, true, fg);
+        }
+        lnv_strbuf_destroy(&sb);
     }
-
-    if (disp != NULL && disp_len > 0u && cr.w > 24.0f) {
-        LnvUiTextParams_ tp;
-        LnvRect tr = lnv_rect(rtl ? cr.x + 20.0f : cr.x + 6.0f, cr.y + 4.0f, cr.w - 26.0f, cr.h - 8.0f);
-        memset(&tp, 0, sizeof(tp));
-        tp.text = disp;
-        tp.text_len = disp_len;
-        tp.max_width = tr.w;
-        tp.max_lines = 1u;
-        tp.wrap = 0u;
-        tp.overflow = 1u;
-        (void)lnv_w_text_cache_measure_(self->ui, n, &st->text_cache, &tp);
-        lnv_w_text_cache_draw_(self->ui, canvas, &st->text_cache,
-                               lnv_vec2(tr.x, tr.y + fmaxf(0.0f, (tr.h - st->text_cache.measured_h) * 0.5f)),
-                               tr, true, fg);
-    }
-    lnv_strbuf_destroy(&sb);
 
     {
         float cx = rtl ? (bounds.x + 12.0f) : (bounds.x + bounds.w - 12.0f);
@@ -1112,26 +1939,53 @@ static void lnv_wcb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         lnv_w_draw_icon_(canvas, st->is_open ? "chevron-up" : "chevron-down",
                          lnv_rect(cx - 6.0f, cy - 6.0f, 12.0f, 12.0f), fg);
     }
-    lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, lnv_corner_radii(4.0f));
+    if (focus_visible && tfn != NULL && (n->states & LNV_STATE_FOCUS_VISIBLE) == 0u) {
+        lnv_w_draw_focus_ring_(self->ui, tfn, canvas, bounds, lnv_corner_radii(4.0f));
+    } else {
+        lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, lnv_corner_radii(4.0f));
+    }
 }
 
 static bool lnv_wcb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 {
     LnvUiComboBoxState_ *st = (LnvUiComboBoxState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    bool is_filter;
+    bool input_mode;
     uint32_t vis_count;
     if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
-    is_filter = lnv_wcb_is_filter_mode_(self->ui, n);
+    input_mode = lnv_wcb_is_input_mode_(self->ui, n);
+
+    if (event->type == LNV_UI_EVENT_FOCUS_GAINED) {
+        if (input_mode) {
+            if (st->tf_node.id == 0u) (void)lnv_wcb_sync_mode_(self->ui, self->node, st);
+            if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) == LNV_OK && st->tf_node.id != 0u) {
+                (void)lnv_node_focus(self->ui, st->tf_node, LNV_FOCUS_PROGRAM);
+            }
+            return true;
+        }
+        return false;
+    }
 
     if (event->type == LNV_UI_EVENT_FOCUS_LOST) {
-        if (st->is_open) lnv_wcb_close_popup_internal_(self->ui, self->node, st);
+        if (!input_mode && st->is_open) lnv_wcb_close_popup_internal_(self->ui, self->node, st);
+        st->ro_prefix_len = 0u;
         return false;
     }
 
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
         event->input->u.pointer.button == LNV_BUTTON_LEFT) {
         bool dismissed_self = (self->ui->popup_dismiss_anchor.id == self->node.id);
+        if (input_mode) {
+            if (st->tf_node.id == 0u) (void)lnv_wcb_sync_mode_(self->ui, self->node, st);
+            if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) != LNV_OK) return true;
+            if (st->tf_node.id != 0u) {
+                (void)lnv_node_focus(self->ui, st->tf_node, LNV_FOCUS_POINTER);
+                if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) != LNV_OK) return true;
+            }
+            if (st->is_open) lnv_wcb_close_popup_internal_(self->ui, self->node, st);
+            else if (!dismissed_self) (void)lnv_wcb_open_popup_internal_(self->ui, self->node, st);
+            return true;
+        }
         (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
         if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) != LNV_OK) return true;
         if (st->is_open) lnv_wcb_close_popup_internal_(self->ui, self->node, st);
@@ -1139,123 +1993,82 @@ static bool lnv_wcb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         return true;
     }
 
-    if (event->type == LNV_UI_EVENT_TEXT_INPUT && event->input != NULL && event->input->u.text.text != NULL &&
-        is_filter) {
-        const char *ins = event->input->u.text.text;
-        size_t ins_len = strlen(ins);
-        size_t room = (st->filter_len < LNV_WCB_MAX_FILTER_BYTES) ? (LNV_WCB_MAX_FILTER_BYTES - st->filter_len) : 0u;
-        if (ins_len > room) {
-            ins_len = room;
-            while (ins_len > 0u && (((uint8_t)ins[ins_len]) & 0xC0u) == 0x80u) --ins_len;
-        }
-        if (ins_len == 0u) return true;
-        if (st->filter_len + ins_len + 1u > st->filter_cap) {
-            size_t nc = st->filter_cap > 0u ? st->filter_cap * 2u : 64u;
-            char *nb;
-            while (nc < st->filter_len + ins_len + 1u) nc *= 2u;
-            nb = (char *)lnv_alloc(self->ui->alloc, nc, 1u);
-            if (nb == NULL) return true;
-            if (st->filter_len > 0u) memcpy(nb, st->filter_buf, st->filter_len);
-            if (st->filter_buf != NULL) lnv_free(self->ui->alloc, st->filter_buf, st->filter_cap, 1u);
-            st->filter_buf = nb;
-            st->filter_cap = nc;
-        }
-        memcpy(st->filter_buf + st->filter_len, ins, ins_len);
-        st->filter_len += ins_len;
-        st->filter_buf[st->filter_len] = '\0';
-        lnv_wcb_rebuild_filter_(self->ui, st);
-        if (st->is_open) lnv_wcb_sync_popup_content_(self->ui, self->node, st);
-        if (st->filtered_count > 0u) {
-            uint32_t first = st->filtered_indices[0];
-            st->highlighted_index = (int32_t)first;
-            lnv_wcb_commit_selection_(self->ui, self->node, st, (int32_t)first);
-            if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) == LNV_OK && st->is_open) {
-                (void)lnv_list_view_scroll_to_index(self->ui, st->list_node, 0u, LNV_LIST_SCROLL_NEAREST, false);
-            }
-        } else {
-            st->highlighted_index = -1;
-            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
-        }
-        return true;
-    }
-
-    if (event->type == LNV_UI_EVENT_KEY_DOWN && event->input != NULL) {
+    /* Read-only mode key handling (never requests system text input). */
+    if (!input_mode && event->type == LNV_UI_EVENT_KEY_DOWN && event->input != NULL) {
         LnvKey k = event->input->u.key.key;
         LnvKeyMods mods = event->input->u.key.mods;
 
-        if (is_filter && k == LNV_KEY_BACKSPACE && st->filter_len > 0u) {
-            st->filter_len = lnv_te_prev_grapheme_crlf_(st->filter_buf, st->filter_len, st->filter_len);
-            st->filter_buf[st->filter_len] = '\0';
-            lnv_wcb_rebuild_filter_(self->ui, st);
-            if (st->is_open) lnv_wcb_sync_popup_content_(self->ui, self->node, st);
-            vis_count = lnv_wcb_vis_count_(st);
-            if (st->filter_len > 0u && vis_count > 0u) {
-                uint32_t first = lnv_wcb_map_row_(st, 0u);
-                st->highlighted_index = (first != UINT32_MAX) ? (int32_t)first : -1;
-                if (first != UINT32_MAX) {
-                    lnv_wcb_commit_selection_(self->ui, self->node, st, (int32_t)first);
-                }
-            } else if (st->filter_len == 0u) {
-                st->highlighted_index = st->selected_index;
-                lnv_wcb_refresh_row_styles_(self->ui, self->node, st);
-            } else {
-                st->highlighted_index = -1;
-            }
-            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
-            return true;
-        }
-
-        if (!st->is_open && (k == LNV_KEY_RETURN || (k == LNV_KEY_SPACE && !is_filter) ||
+        if (!st->is_open && (k == LNV_KEY_RETURN || k == LNV_KEY_SPACE ||
                              (k == LNV_KEY_DOWN && (mods & LNV_MOD_ALT) != 0u))) {
             (void)lnv_wcb_open_popup_internal_(self->ui, self->node, st);
             return true;
         }
         if (st->is_open && k == LNV_KEY_ESCAPE) {
-            lnv_wcb_commit_selection_(self->ui, self->node, st, st->pre_open_index);
+            lnv_wcb_revert_escape_(self->ui, self->node, st, true);
             if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) == LNV_OK) {
                 lnv_wcb_close_popup_internal_(self->ui, self->node, st);
             }
             return true;
         }
-        if (st->is_open && (k == LNV_KEY_RETURN || (k == LNV_KEY_SPACE && !is_filter))) {
+        if (st->is_open && (k == LNV_KEY_RETURN || k == LNV_KEY_SPACE)) {
             if (st->highlighted_index >= 0) {
-                lnv_wcb_commit_selection_(self->ui, self->node, st, st->highlighted_index);
+                lnv_wcb_commit_selection_and_text_(self->ui, self->node, st, st->highlighted_index, false, false);
             }
             if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) == LNV_OK) {
                 lnv_wcb_close_popup_internal_(self->ui, self->node, st);
             }
             return true;
+        }
+        if (st->is_open && k == LNV_KEY_TAB && (mods & (LNV_MOD_CTRL | LNV_MOD_ALT | LNV_MOD_SUPER)) == 0u) {
+            if (st->highlighted_index >= 0) {
+                lnv_wcb_commit_selection_and_text_(self->ui, self->node, st, st->highlighted_index, false, false);
+            }
+            if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) == LNV_OK) {
+                lnv_wcb_close_popup_internal_(self->ui, self->node, st);
+            }
+            return false;
         }
 
         vis_count = lnv_wcb_vis_count_(st);
-        if (vis_count > 0u) {
-            int32_t cur_vis = -1;
-            int32_t next_vis;
-            uint32_t next_src;
-            if (st->selected_index >= 0) {
-                uint32_t vr = lnv_wcb_vis_row_for_src_(st, (uint32_t)st->selected_index);
-                if (vr != UINT32_MAX) cur_vis = (int32_t)vr;
-            } else if (st->filter_len > 0u && st->highlighted_index >= 0) {
-                uint32_t vr = lnv_wcb_vis_row_for_src_(st, (uint32_t)st->highlighted_index);
-                if (vr != UINT32_MAX) cur_vis = (int32_t)vr;
+        if (k == LNV_KEY_DOWN || k == LNV_KEY_UP || k == LNV_KEY_HOME ||
+            k == LNV_KEY_END || k == LNV_KEY_PAGEDOWN || k == LNV_KEY_PAGEUP) {
+            if (vis_count > 0u) {
+                /* Open: highlight only. Closed: direct selection change. */
+                lnv_wcb_move_highlight_or_select_(self->ui, self->node, st, k, !st->is_open);
+                return true;
             }
-            next_vis = cur_vis;
-            if (k == LNV_KEY_DOWN) next_vis = (cur_vis + 1 < (int32_t)vis_count) ? cur_vis + 1 : (int32_t)(vis_count - 1u);
-            else if (k == LNV_KEY_UP) next_vis = (cur_vis > 0) ? cur_vis - 1 : 0;
-            else if (k == LNV_KEY_HOME) next_vis = 0;
-            else if (k == LNV_KEY_END) next_vis = (int32_t)(vis_count - 1u);
-            else if (k == LNV_KEY_PAGEDOWN) next_vis = (cur_vis + 5 < (int32_t)vis_count) ? cur_vis + 5 : (int32_t)(vis_count - 1u);
-            else if (k == LNV_KEY_PAGEUP) next_vis = (cur_vis >= 5) ? cur_vis - 5 : 0;
-            else return false;
+            return false;
+        }
 
-            next_src = lnv_wcb_map_row_(st, (uint32_t)next_vis);
-            if (next_src == UINT32_MAX) return true;
-            st->highlighted_index = (int32_t)next_src;
-            lnv_wcb_commit_selection_(self->ui, self->node, st, (int32_t)next_src);
-            if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) == LNV_OK && st->is_open &&
-                st->list_node.id != 0u) {
-                (void)lnv_list_view_scroll_to_index(self->ui, st->list_node, (uint32_t)next_vis,
-                                                    LNV_LIST_SCROLL_NEAREST, false);
+        /* Read-only KEY_DOWN prefix-jump (no TEXT_INPUT / IME). */
+        if ((mods & (LNV_MOD_CTRL | LNV_MOD_ALT | LNV_MOD_SUPER)) == 0u &&
+            k >= 0x21u && k <= 0x7Eu && vis_count > 0u) {
+            int64_t now = event->timestamp_ns;
+            int32_t match;
+            if (st->ro_prefix_len == 0u || now < st->ro_prefix_last_ns ||
+                (now - st->ro_prefix_last_ns) > LNV_WCB_RO_PREFIX_TIMEOUT_NS) {
+                st->ro_prefix_len = 0u;
+            }
+            st->ro_prefix_last_ns = now;
+            if (st->ro_prefix_len + 1u < sizeof(st->ro_prefix)) {
+                st->ro_prefix[st->ro_prefix_len++] = (char)k;
+                st->ro_prefix[st->ro_prefix_len] = '\0';
+            }
+            match = lnv_wcb_find_prefix_match_(self->ui, st, st->ro_prefix, st->ro_prefix_len);
+            if (match >= 0) {
+                st->highlighted_index = match;
+                if (st->is_open) {
+                    lnv_wcb_refresh_row_styles_(self->ui, self->node, st);
+                    if (st->list_node.id != 0u) {
+                        uint32_t vr = lnv_wcb_vis_row_for_src_(st, (uint32_t)match);
+                        if (vr != UINT32_MAX) {
+                            (void)lnv_list_view_scroll_to_index(self->ui, st->list_node, vr,
+                                                                LNV_LIST_SCROLL_NEAREST, false);
+                        }
+                    }
+                } else {
+                    lnv_wcb_commit_selection_and_text_(self->ui, self->node, st, match, false, false);
+                }
             }
             return true;
         }
@@ -1266,11 +2079,14 @@ static bool lnv_wcb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 static void lnv_wcb_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
 {
     const LnvUiComboBoxState_ *st = (const LnvUiComboBoxState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     out->role = LNV_ROLE_COMBO_BOX;
     out->actions = LNV_SEM_ACTION_EXPAND | LNV_SEM_ACTION_COLLAPSE;
-    if (st != NULL) {
+    if (st != NULL && n != NULL) {
         if (st->is_open) out->states |= LNV_SEM_STATE_EXPANDED;
-        if (st->model == NULL && st->selected_index >= 0 && (uint32_t)st->selected_index < st->item_count) {
+        if (lnv_wcb_is_editable_(self->ui, n)) {
+            out->value_text = st->editable_text != NULL ? st->editable_text : "";
+        } else if (st->model == NULL && st->selected_index >= 0 && (uint32_t)st->selected_index < st->item_count) {
             out->value_text = st->items[st->selected_index];
         } else if (st->model != NULL && st->selected_index >= 0 && st->sem_value_buf != NULL) {
             out->value_text = st->sem_value_buf;
@@ -1315,7 +2131,7 @@ static LnvResult lnv_wcb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     } else {
         lnv_strbuf_init(&sb, self->ui->alloc);
         txt = lnv_wcb_item_text_(st, src, &sb, &len);
-        lnv_wcb_store_sem_buf_(self->ui->alloc, &st->sem_item_buf, &st->sem_item_cap, txt, len);
+        (void)lnv_wcb_store_buf_(self->ui->alloc, &st->sem_item_buf, NULL, &st->sem_item_cap, txt, len);
         lnv_strbuf_destroy(&sb);
         io_info->base.name = st->sem_item_buf != NULL ? st->sem_item_buf : "";
     }
@@ -1354,8 +2170,9 @@ static LnvResult lnv_wcb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
         uint32_t src = lnv_wcb_map_row_(st, sub_id - 1u);
         if (src == UINT32_MAX) return LNV_ERR_NOT_FOUND;
         if (action == LNV_SEM_ACTION_CLICK || action == LNV_SEM_ACTION_SELECT) {
-            st->highlighted_index = (int32_t)src;
-            lnv_wcb_commit_selection_(self->ui, self->node, st, (int32_t)src);
+            st->user_edited_text = false;
+            st->user_navigated_highlight = false;
+            lnv_wcb_commit_selection_and_text_(self->ui, self->node, st, (int32_t)src, true, true);
             if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) == LNV_OK) {
                 lnv_wcb_close_popup_internal_(self->ui, self->node, st);
             }
@@ -1370,14 +2187,74 @@ static void lnv_wcb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     LnvUiComboBoxState_ *st = (LnvUiComboBoxState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     if (st == NULL || n == NULL || st->internal_prop_write) return;
-    if (prop == LNV_PROP_SELECTED_INDEX) {
+    if (prop == LNV_PROP_EDITABLE || prop == LNV_PROP_FILTERABLE) {
+        (void)lnv_wcb_sync_mode_(self->ui, self->node, st);
+    } else if (prop == LNV_PROP_TAB_INDEX && st->forced_neg_tab_index) {
+        st->saved_tab_index = lnv_wcb_int_(self->ui, n, LNV_PROP_TAB_INDEX, 0);
+        st->has_saved_tab_index = true;
+        if (st->saved_tab_index != -1) {
+            lnv_wcb_set_tab_index_internal_(self->ui, self->node, st, -1);
+        }
+    } else if (prop == LNV_PROP_PLACEHOLDER) {
+        lnv_wcb_sync_tf_placeholder_(self->ui, n, st);
+    } else if (prop == LNV_PROP_DIRECTION) {
+        lnv_wcb_sync_tf_padding_(self->ui, n, st);
+    } else if (prop == LNV_PROP_TEXT) {
+        if (lnv_wcb_is_editable_(self->ui, n)) {
+            size_t tlen = 0u;
+            const char *txt = lnv_wcb_str_(self->ui, n, LNV_PROP_TEXT, &tlen);
+            int32_t match;
+            (void)lnv_wcb_store_buf_(self->ui->alloc, &st->editable_text, &st->editable_text_len,
+                                     &st->editable_text_cap, txt, tlen);
+            match = lnv_wcb_find_exact_match_(self->ui, st, txt, tlen);
+            st->selected_index = match;
+            st->highlighted_index = match;
+            st->user_edited_text = false;
+            st->internal_prop_write = true;
+            (void)lnv_node_set_int(self->ui, self->node, LNV_PROP_SELECTED_INDEX, match);
+            if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) != LNV_OK) return;
+            st->internal_prop_write = false;
+            if (st->tf_node.id != 0u) {
+                lnv_wcb_sync_tf_text_(self->ui, self->node, st,
+                                      st->editable_text != NULL ? st->editable_text : "",
+                                      st->editable_text_len);
+            }
+            if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) == LNV_OK) {
+                lnv_wcb_refresh_row_styles_(self->ui, self->node, st);
+            }
+        }
+    } else if (prop == LNV_PROP_SELECTED_INDEX) {
         int32_t idx = lnv_wcb_int_(self->ui, n, LNV_PROP_SELECTED_INDEX, -1);
         uint32_t total = lnv_wcb_total_count_(st);
+        LnvStrBuf sb;
+        size_t slen = 0u;
+        const char *stxt = "";
         if (idx < -1) idx = -1;
         if (idx >= (int32_t)total) idx = (total > 0u) ? (int32_t)(total - 1u) : -1;
         st->selected_index = idx;
         st->highlighted_index = idx;
-        lnv_wcb_refresh_row_styles_(self->ui, self->node, st);
+        st->user_edited_text = false;
+        lnv_strbuf_init(&sb, self->ui->alloc);
+        if (idx >= 0) stxt = lnv_wcb_item_text_(st, (uint32_t)idx, &sb, &slen);
+        if (lnv_wcb_is_editable_(self->ui, n)) {
+            (void)lnv_wcb_store_buf_(self->ui->alloc, &st->editable_text, &st->editable_text_len,
+                                     &st->editable_text_cap, stxt, slen);
+            st->internal_prop_write = true;
+            (void)lnv_node_set_string(self->ui, self->node, LNV_PROP_TEXT,
+                                      st->editable_text != NULL ? st->editable_text : "");
+            if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) != LNV_OK) {
+                lnv_strbuf_destroy(&sb);
+                return;
+            }
+            st->internal_prop_write = false;
+        }
+        if (st->tf_node.id != 0u) {
+            lnv_wcb_sync_tf_text_(self->ui, self->node, st, stxt, slen);
+        }
+        lnv_strbuf_destroy(&sb);
+        if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) == LNV_OK) {
+            lnv_wcb_refresh_row_styles_(self->ui, self->node, st);
+        }
     } else if (prop == LNV_PROP_OPEN) {
         bool want = lnv_wcb_bool_(self->ui, n, LNV_PROP_OPEN);
         if (want && !st->is_open) (void)lnv_wcb_open_popup_internal_(self->ui, self->node, st);
@@ -1426,7 +2303,7 @@ LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel *model,
     }
     lnv_wcb_rebuild_filter_(ui, st);
     if (st->is_open) lnv_wcb_sync_popup_content_(ui, node, st);
-    lnv_wcb_commit_selection_(ui, node, st, -1);
+    lnv_wcb_commit_selection_and_text_(ui, node, st, -1, false, !st->user_edited_text);
     return LNV_OK;
 }
 
@@ -1484,8 +2361,11 @@ LnvResult lnv_combo_box_set_items(LnvUi *ui, LnvNode node, const char *const *ut
     st->item_cap = count;
     lnv_wcb_rebuild_filter_(ui, st);
     if (st->is_open) lnv_wcb_sync_popup_content_(ui, node, st);
-    if (st->selected_index >= (int32_t)count) lnv_wcb_commit_selection_(ui, node, st, -1);
-    else lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
+    if (st->selected_index >= (int32_t)count) {
+        lnv_wcb_commit_selection_and_text_(ui, node, st, -1, false, !st->user_edited_text);
+    } else {
+        lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
+    }
     return LNV_OK;
 }
 
@@ -1503,7 +2383,7 @@ LnvResult lnv_combo_box_set_open(LnvUi *ui, LnvNode node, bool open)
 
 static const LnvWidgetCallbacks lnv_cb_combo_box_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
-    lnv_wcb_init_, lnv_wcb_fini_, lnv_wcb_measure_, NULL, lnv_wcb_draw_,
+    lnv_wcb_init_, lnv_wcb_fini_, lnv_wcb_measure_, lnv_wcb_arrange_, lnv_wcb_draw_,
     lnv_wcb_event_, lnv_wcb_semantics_, lnv_wcb_prop_changed_, NULL,
     lnv_wcb_sem_virtual_children_, lnv_wcb_sem_info_, lnv_wcb_sem_action_,
     lnv_wcb_sem_focused_sub_id_, NULL,

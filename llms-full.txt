@@ -155,6 +155,7 @@ Source: `include/lunivect/core/base.h`
 - Summary: Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list.
 - Own properties:
   - `selectedIndex` (`LNV_PROP_SELECTED_INDEX`): `Int32` default=`-1` [min=-1; flags=bindable] — Selected item index (-1 = none).
+  - `text` (`LNV_PROP_TEXT`): `String` default=`""` [flags=bindable] — Editable text value (two-way bindable; active only when editable is true).
   - `placeholder` (`LNV_PROP_PLACEHOLDER`): `String` default=`""` [flags=bindable] — Placeholder text shown when no item is selected.
   - `editable` (`LNV_PROP_EDITABLE`): `Bool` default=`false` [flags=bindable] — Allow typing directly in the combo box field.
   - `filterable` (`LNV_PROP_FILTERABLE`): `Bool` default=`false` [flags=bindable] — Filter dropdown items by typed prefix.
