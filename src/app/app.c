@@ -37,6 +37,7 @@ bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
 void lnv_platform_window_bump_focus_edit_gen_(LnvPlatformWindow *window);
 uint64_t lnv_platform_window_focus_edit_gen_(const LnvPlatformWindow *window);
 bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t *out_gen);
+bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 LNV_EXTERN_C_END
@@ -2347,7 +2348,11 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
                 host.destroy_floating_window = lnv_app_host_destroy_floating_window_;
             }
             host.set_text_input_viewport = lnv_app_host_set_text_input_viewport_;
-            host.set_text_input_ex = lnv_app_host_set_text_input_ex_;
+            /* Only expose set_text_input_ex (mirror / TEXT_REPLACE protocol, which suppresses legacy
+             * TEXT_INPUT / TEXT_EDITING) when the platform backend actually implements extended IME. */
+            if (lnv_platform_supports_text_input_ex_(app->platform)) {
+                host.set_text_input_ex = lnv_app_host_set_text_input_ex_;
+            }
             ud.render2d = app->render2d;
             ud.text = app->text_engine;
             ud.theme = lnv_app_active_theme_(app);
