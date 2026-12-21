@@ -116,7 +116,7 @@ typedef struct LnvAppDesc {
     LnvAppCallbacks callbacks;
     uint32_t frame_stats_capacity;      /* frames kept for lnv_app_frame_stats; 0 = 10000 */
     LnvTheme *theme;                    /* retained; NULL = follow system light/dark (built-in themes) */
-    LnvBuiltinThemeOptions theme_options; /* accent and density for built-in themes */
+    const LnvBuiltinThemeOptions *theme_options; /* NULL = default accent/density; copied during create */
     LnvAppPrefsFlags prefs_flags;       /* tail extension (RFC-0026 §6.2, default 0; @stability experimental) */
 } LnvAppDesc;
 ```
@@ -148,7 +148,7 @@ Create the platform (SDL3) and the GPU device.
 LNV_API void lnv_app_destroy(LnvApp *app);
 ```
 
-Destroys remaining windows (reported as leaks), the device and the platform. Accepts NULL. @thread app thread
+Destroys remaining windows (reported as leaks), the device and the platform. Accepts NULL. @thread app thread @ownership Consumes `app`. @return None.
 
 #### `lnv_app_run`
 
@@ -160,6 +160,7 @@ Run the main loop until lnv_app_quit, a QUIT_REQUESTED event, or the last visibl
 closed (default actions, see LnvAppCallbacks::event). Returns at once if there is no window.
 @return LNV_OK; LNV_ERR_DEVICE_LOST (the device was lost and this backend cannot recover);
         LNV_ERR_PRECONDITION (called from inside a callback); LNV_ERR_WRONG_THREAD.
+@ownership Borrows `app`.
 @thread app thread
 
 #### `lnv_app_poll`
@@ -171,6 +172,7 @@ LNV_API LnvResult lnv_app_poll(LnvApp *app, bool *out_quit);
 One iteration without sleeping: handle the pending events and render the windows that need a
 frame (rendering may still wait for the display, see lnv_gpu_swapchain_wait).
 @param out_quit optional: true once the app should quit.
+@ownership Borrows `app`; writes optional `*out_quit`.
 @return as lnv_app_run.
 @thread app thread
 
@@ -180,7 +182,7 @@ frame (rendering may still wait for the display, see lnv_gpu_swapchain_wait).
 LNV_API void lnv_app_quit(LnvApp *app);
 ```
 
-Make lnv_app_run return after the current iteration. @thread any-thread
+Make lnv_app_run return after the current iteration. @thread any-thread @ownership Borrows `app`. @return None.
 
 #### `lnv_app_wake`
 
@@ -188,7 +190,7 @@ Make lnv_app_run return after the current iteration. @thread any-thread
 LNV_API void lnv_app_wake(LnvApp *app);
 ```
 
-Wake a sleeping lnv_app_run (e.g. after work on another thread changed what to draw). @thread any-thread
+Wake a sleeping lnv_app_run (e.g. after work on another thread changed what to draw). @thread any-thread @ownership Borrows `app`. @return None.
 
 #### `lnv_app_context`
 
@@ -196,19 +198,23 @@ Wake a sleeping lnv_app_run (e.g. after work on another thread changed what to d
 LNV_API LnvContext *lnv_app_context(const LnvApp *app);
 ```
 
+Return the owning context of `app`. @thread app thread @ownership Borrowed from `app`. @return Non-NULL context pointer (or NULL if `app == NULL`).
+
 #### `lnv_app_platform`
 
 ```c
 LNV_API LnvPlatform *lnv_app_platform(const LnvApp *app);
 ```
 
-The platform App created: use it for clipboard, dialogs, displays, and to push LNV_EVENT_USER events.
+The platform App created: use it for clipboard, dialogs, displays, and to push LNV_EVENT_USER events. @thread app thread @ownership Borrowed from `app`. @return Platform pointer (or NULL if `app == NULL`).
 
 #### `lnv_app_device`
 
 ```c
 LNV_API LnvGpuDevice *lnv_app_device(const LnvApp *app);
 ```
+
+Return the GPU device owned by `app`. @thread app thread @ownership Borrowed from `app`. @return Device pointer (or NULL if `app == NULL`).
 
 #### `lnv_app_render2d`
 
@@ -263,6 +269,8 @@ typedef struct LnvAppCounters {
 LNV_API void lnv_app_counters(const LnvApp *app, LnvAppCounters *out_counters);
 ```
 
+Copy diagnostic loop counters into `*out_counters`. @thread app thread @ownership Borrows `app`; writes caller-owned `*out_counters`. @return None.
+
 ### Frame statistics (09 §10)
 
 ```c
@@ -298,6 +306,7 @@ LNV_API uint32_t lnv_app_frame_stats(const LnvApp *app, LnvFrameStats *out, uint
 ```
 
 Copy up to `max` of the most recent frames, oldest first.
+@ownership Borrows `app`; writes caller-owned `out`.
 @return the number copied.
 @thread app thread
 
@@ -308,6 +317,7 @@ LNV_API LnvResult lnv_app_write_frame_stats_csv(const LnvApp *app, const char *p
 ```
 
 Write every kept frame as CSV (a header line, then one line per frame, oldest first).
+@ownership Borrows `app` and `path`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_IO, LNV_ERR_OUT_OF_MEMORY.
 @thread app thread
 
@@ -349,6 +359,8 @@ LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvW
 ```
 
 Create a window with a swapchain; its first frame is requested.
+Note: `LnvApp` implements the `create_floating_window` UI host callback so `DockSpace` floating
+secondary viewports work automatically on desktop platforms.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or the
         error of the platform window or the swapchain (e.g. LNV_ERR_UNSUPPORTED for a present mode).
 @ownership Destroy with lnv_window_destroy before the app.
@@ -360,7 +372,7 @@ Create a window with a swapchain; its first frame is requested.
 LNV_API void lnv_window_destroy(LnvWindow *window);
 ```
 
-Accepts NULL. Allowed inside callbacks (the window is then destroyed at the end of the iteration). @thread app thread
+Accepts NULL. Allowed inside callbacks (the window is then destroyed at the end of the iteration). @thread app thread @ownership Consumes `window`. @return None.
 
 #### `lnv_window_id`
 
@@ -368,7 +380,7 @@ Accepts NULL. Allowed inside callbacks (the window is then destroyed at the end 
 LNV_API uint32_t lnv_window_id(const LnvWindow *window);
 ```
 
-The id in LnvEvent::window_id.
+The id in LnvEvent::window_id. @thread app thread @ownership Borrows `window`. @return Window id, or 0 if `window == NULL`.
 
 #### `lnv_window_from_id`
 
@@ -376,7 +388,7 @@ The id in LnvEvent::window_id.
 LNV_API LnvWindow *lnv_window_from_id(LnvApp *app, uint32_t id);
 ```
 
-The live window with this id, or NULL.
+The live window with this id, or NULL. @thread app thread @ownership Borrowed from `app`. @return Window pointer or NULL.
 
 #### `lnv_window_platform`
 
@@ -384,7 +396,7 @@ The live window with this id, or NULL.
 LNV_API LnvPlatformWindow *lnv_window_platform(const LnvWindow *window);
 ```
 
-The platform window, for lnv_platform_window_* (title, size, cursor, text input). Do not destroy it.
+The platform window, for lnv_platform_window_* (title, size, cursor, text input). Do not destroy it. @thread app thread @ownership Borrowed from `window`. @return Platform window pointer or NULL.
 
 #### `lnv_window_ui`
 
@@ -404,13 +416,15 @@ The LnvUi hosted by this window, or NULL unless LnvWindowDesc::ui was true.
 LNV_API void *lnv_window_user(const LnvWindow *window);
 ```
 
+Return `LnvWindowDesc::user` stored on `window`. @thread app thread @ownership Borrowed from caller. @return User pointer or NULL.
+
 #### `lnv_window_request_frame`
 
 ```c
 LNV_API void lnv_window_request_frame(LnvWindow *window);
 ```
 
-Render the window in the next iteration (and wake the loop). @thread app thread
+Render the window in the next iteration (and wake the loop). @thread app thread @ownership Borrows `window`. @return None.
 
 #### `lnv_window_set_frame_mode`
 
@@ -418,7 +432,7 @@ Render the window in the next iteration (and wake the loop). @thread app thread
 LNV_API void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode);
 ```
 
-@thread app thread
+Set window frame scheduling mode. @thread app thread @ownership Borrows `window`. @return None.
 
 #### `lnv_window_a11y_active`
 
@@ -491,3 +505,18 @@ UiaDisconnectProvider (never UiaDisconnectAllProviders), and destroy `bridge`. A
 @ownership Consumes `bridge`.
 @thread ui owner thread
 @stability stable
+
+#### `lnv_app_set_has_back_stack`
+
+```c
+LNV_API LnvResult lnv_app_set_has_back_stack(LnvApp *app, bool has_back_stack);
+```
+
+Declare whether the application currently holds an internal back-navigation stack (RFC-0025 §6).
+`LnvApp` computes platform intercept state automatically as:
+    intercept = (ui_has_open_popup_or_overlay) || (app_has_back_stack)
+and updates `lnv_platform_window_set_back_intercept` whenever either term changes.
+@thread app-thread
+@ownership Borrows `app`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+@stability experimental

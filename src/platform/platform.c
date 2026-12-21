@@ -567,6 +567,30 @@ static bool lnv_platform_pop_(LnvPlatform *p, LnvEvent *out)
             lnv_vec_clear(&p->queue);
             lnv_vec_clear(&p->pool);
             p->head = 0;
+        } else if (p->head >= 64u && p->head * 2u >= p->queue.count) {
+            /* Compact partially consumed queues so alternating push/pop never grows unbounded (41#4). */
+            size_t rem = p->queue.count - p->head;
+            size_t min_off = p->pool.count;
+            size_t idx;
+            LnvQueuedEvent_ *base = (LnvQueuedEvent_ *)p->queue.data;
+            for (idx = p->head; idx < p->queue.count; ++idx) {
+                if (base[idx].str_count > 0u && base[idx].str_offset < min_off) {
+                    min_off = base[idx].str_offset;
+                }
+            }
+            if (min_off >= p->pool.count) {
+                lnv_vec_clear(&p->pool);
+            } else if (min_off > 0u) {
+                size_t keep_bytes = p->pool.count - min_off;
+                memmove(p->pool.data, (const char *)p->pool.data + min_off, keep_bytes);
+                p->pool.count = keep_bytes;
+                for (idx = p->head; idx < p->queue.count; ++idx) {
+                    if (base[idx].str_count > 0u) base[idx].str_offset -= min_off;
+                }
+            }
+            memmove(base, base + p->head, rem * sizeof(LnvQueuedEvent_));
+            p->queue.count = rem;
+            p->head = 0u;
         }
         return true;
     }
@@ -951,6 +975,17 @@ bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t
     return true;
 }
 
+bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform)
+{
+    if (platform == NULL || platform->be == NULL || platform->be->window_set_text_input_ex == NULL) {
+        return false;
+    }
+    if (strcmp(platform->be->name, "host") == 0) {
+        return platform->host.set_text_input_ex != NULL;
+    }
+    return true;
+}
+
 LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event)
 {
     static const char fn[] = "lnv_platform_push_event";
@@ -1171,7 +1206,13 @@ float lnv_platform_window_content_scale(const LnvPlatformWindow *window)
 
 LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, LnvNativeSurface *out_surface)
 {
+    LnvResult r;
     LNV_VERIFY_ARG(window != NULL && out_surface != NULL);
+    r = lnv_platform_enter_(window->platform, "lnv_platform_window_native_surface");
+    if (r != LNV_OK) {
+        memset(out_surface, 0, sizeof(*out_surface));
+        return r;
+    }
     if (window->native_lost || window->deferred_destroy) {
         memset(out_surface, 0, sizeof(*out_surface));
         return lnv_platform_check_window_live_(window, "lnv_platform_window_native_surface");
@@ -1263,7 +1304,12 @@ LnvResult lnv_platform_window_set_title(LnvPlatformWindow *window, const char *t
 
 LnvResult lnv_platform_window_set_size(LnvPlatformWindow *window, int32_t width, int32_t height)
 {
+    LnvResult r;
     LNV_VERIFY_ARG(window != NULL);
+    r = lnv_platform_enter_(window->platform, "lnv_platform_window_set_size");
+    if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, "lnv_platform_window_set_size");
+    if (r != LNV_OK) return r;
     if (width <= 0 || height <= 0 || width > 65536 || height > 65536) {
         return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT, "lnv_platform_window_set_size: %dx%d is not 1..65536",
                                   (int)width, (int)height);
@@ -1552,6 +1598,8 @@ LnvResult lnv_platform_window_get_insets(const LnvPlatformWindow *window, LnvWin
     LNV_VERIFY_ARG(window != NULL && out_insets != NULL);
     r = lnv_platform_enter_(window->platform, fn);
     if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, fn);
+    if (r != LNV_OK) return r;
     if (out_insets->size < (uint32_t)sizeof(uint32_t)) {
         return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT,
                                   "%s: out_insets->size %u is too small", fn, (unsigned)out_insets->size);
@@ -1564,7 +1612,7 @@ LnvResult lnv_platform_window_get_insets(const LnvPlatformWindow *window, LnvWin
         full = window->insets;
     }
     copy_n = out_insets->size < (uint32_t)sizeof(full) ? out_insets->size : sizeof(full);
-    full.size = out_insets->size;
+    full.size = (uint32_t)copy_n;
     memcpy(out_insets, &full, copy_n);
     return LNV_OK;
 }
@@ -1592,6 +1640,13 @@ LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window, LnvHapti
     }
     LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_trigger_haptic",
                             window_trigger_haptic, kind);
+}
+
+LnvResult lnv_platform_window_set_back_intercept(LnvPlatformWindow *window, bool intercept)
+{
+    LNV_VERIFY_ARG(window != NULL);
+    LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_back_intercept",
+                            window_set_back_intercept, intercept);
 }
 
 LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor)
@@ -2576,19 +2631,12 @@ LnvResult lnv_platform_open_url(LnvPlatform *platform, const char *url)
 
 /* ==== Preferred Locales & Default Text Direction (RFC-0026 §6.1) ============================== */
 
-static void lnv_platform_strbuf_rollback_(LnvStrBuf *sb, size_t orig_len)
-{
-    if (sb == NULL) return;
-    sb->len = orig_len;
-    if (sb->data != NULL && orig_len < sb->capacity) sb->data[orig_len] = '\0';
-}
-
 LnvResult lnv_platform_preferred_locales(LnvPlatform *platform,
                                          LnvStrBuf *out_nul_separated,
                                          uint32_t *out_count)
 {
     static const char fn[] = "lnv_platform_preferred_locales";
-    size_t orig_len;
+    LnvStrBuf tmp;
     size_t appended;
     uint32_t count = 0u;
     LnvResult r;
@@ -2604,29 +2652,42 @@ LnvResult lnv_platform_preferred_locales(LnvPlatform *platform,
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
                                   "%s: not supported by the %s backend", fn, platform->be->name);
     }
-    orig_len = out_nul_separated->len;
-    r = platform->be->preferred_locales(platform, out_nul_separated, &count);
+    /* Pass a scratch buffer seeded with existing length so a buggy host callback cannot corrupt
+     * the caller's LnvStrBuf (41#20) while preserving shrink detection (`tmp.len < orig_len`). */
+    lnv_strbuf_init(&tmp, platform->allocator);
+    if (out_nul_separated->len > 0u) {
+        if (out_nul_separated->data == NULL ||
+            lnv_strbuf_append(&tmp, lnv_str_make(out_nul_separated->data, out_nul_separated->len)) != LNV_OK) {
+            lnv_strbuf_destroy(&tmp);
+            return lnv_platform_fail_(platform, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+        }
+    }
+    r = platform->be->preferred_locales(platform, &tmp, &count);
     if (r != LNV_OK) {
-        lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+        lnv_strbuf_destroy(&tmp);
         return r;
     }
-    if (out_nul_separated->len < orig_len) {
-        lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+    if (tmp.len > tmp.capacity || (tmp.len > 0u && tmp.data == NULL)) {
+        lnv_strbuf_destroy(&tmp);
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_DATA, "%s: backend corrupted output buffer", fn);
+    }
+    if (tmp.len < out_nul_separated->len) {
+        lnv_strbuf_destroy(&tmp);
         return lnv_platform_fail_(platform, LNV_ERR_IO, "%s: backend shrank output buffer", fn);
     }
-    appended = out_nul_separated->len - orig_len;
+    appended = tmp.len - out_nul_separated->len;
     if (appended > (size_t)LNV_LOCALE_MAX_BYTES) {
-        lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+        lnv_strbuf_destroy(&tmp);
         return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
                                   "%s: locale list (%zu bytes) exceeds %u byte limit", fn, appended,
                                   (unsigned)LNV_LOCALE_MAX_BYTES);
     }
     if (appended > 0u) {
-        const char *base = out_nul_separated->data + orig_len;
+        const char *base = tmp.data + out_nul_separated->len;
         size_t pos = 0u;
         uint32_t actual = 0u;
         if (base[appended - 1u] != '\0') {
-            lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+            lnv_strbuf_destroy(&tmp);
             return lnv_platform_fail_(platform, LNV_ERR_INVALID_DATA,
                                       "%s: locale list is not NUL-terminated", fn);
         }
@@ -2634,13 +2695,13 @@ LnvResult lnv_platform_preferred_locales(LnvPlatform *platform,
             size_t tag_start = pos;
             while (pos < appended && base[pos] != '\0') pos++;
             if (pos == tag_start || (pos - tag_start) >= (size_t)LNV_LOCALE_TAG_MAX_LEN) {
-                lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+                lnv_strbuf_destroy(&tmp);
                 return lnv_platform_fail_(platform, LNV_ERR_INVALID_DATA,
                                           "%s: locale list contains empty or oversized tag", fn);
             }
             actual++;
             if (actual > LNV_LOCALE_MAX_TAGS) {
-                lnv_platform_strbuf_rollback_(out_nul_separated, orig_len);
+                lnv_strbuf_destroy(&tmp);
                 return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
                                           "%s: locale list exceeds %u tag limit", fn,
                                           (unsigned)LNV_LOCALE_MAX_TAGS);
@@ -2648,9 +2709,14 @@ LnvResult lnv_platform_preferred_locales(LnvPlatform *platform,
             pos++;
         }
         count = actual;
+        if (lnv_strbuf_append(out_nul_separated, lnv_str_make(base, appended)) != LNV_OK) {
+            lnv_strbuf_destroy(&tmp);
+            return lnv_platform_fail_(platform, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+        }
     } else {
         count = 0u;
     }
+    lnv_strbuf_destroy(&tmp);
     if (out_count != NULL) *out_count = count;
     return LNV_OK;
 }

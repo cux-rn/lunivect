@@ -61,6 +61,20 @@ static LnvResult sb_append_n_(LnvStrBuf *b, const char *s, size_t len)
     return lnv_strbuf_append(b, lnv_str_make(s != NULL ? s : "", len));
 }
 
+#define LNV_LAYOUT_MAX_VM_SCRATCH_BYTES (1024u * 1024u)
+
+static LnvResult vm_scratch_check_add_(LnvLayoutVmScratch_ *vm, size_t add)
+{
+    if (add > LNV_LAYOUT_MAX_VM_SCRATCH_BYTES ||
+        vm->str_scratch.len > LNV_LAYOUT_MAX_VM_SCRATCH_BYTES - add) {
+        snprintf(vm->err_msg, sizeof(vm->err_msg),
+                 "binding VM string scratch exceeded %u bytes",
+                 (unsigned)LNV_LAYOUT_MAX_VM_SCRATCH_BYTES);
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    return LNV_OK;
+}
+
 static LnvResult vm_push_scratch_str_(LnvLayoutVmScratch_ *vm, const char *s, size_t len, LnvLayoutBVal_ *out)
 {
     uint32_t off;
@@ -69,6 +83,8 @@ static LnvResult vm_push_scratch_str_(LnvLayoutVmScratch_ *vm, const char *s, si
         snprintf(vm->err_msg, sizeof(vm->err_msg), "binding string exceeds 64 KiB limit");
         return LNV_ERR_LIMIT_EXCEEDED;
     }
+    r = vm_scratch_check_add_(vm, len);
+    if (r != LNV_OK) return r;
     off = (uint32_t)vm->str_scratch.len;
     r = sb_append_n_(&vm->str_scratch, s, len);
     if (r != LNV_OK) return r;
@@ -178,6 +194,10 @@ static LnvResult ui_val_to_bval_(LnvLayoutVmScratch_ *vm, const LnvValue *v, Lnv
         out->u.i64 = v->u.duration_ns;
         return LNV_OK;
     case LNV_VALUE_LENGTH:
+        if (!isfinite((double)v->u.length.value)) {
+            snprintf(vm->err_msg, sizeof(vm->err_msg), "model length value is NaN/Inf");
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
         out->kind = LNV_BVAL_DOUBLE_;
         out->u.f64 = (double)v->u.length.value;
         return LNV_OK;
@@ -195,33 +215,42 @@ static const char *resolve_runtime_path_(LnvLayoutVmScratch_ *vm, const LnvLayou
     if (env->repeat_prefix != NULL) {
         if (strcmp(raw_path, "item") == 0) {
             size_t plen = strlen(env->repeat_prefix);
-            if (plen <= LNVL_BIND_MAX_PATH_BYTES) {
-                memcpy(vm->path_buf, env->repeat_prefix, plen + 1u);
-                if (out_len != NULL) *out_len = plen;
-                return vm->path_buf;
+            if (plen > LNVL_BIND_MAX_PATH_BYTES) {
+                snprintf(vm->err_msg, sizeof(vm->err_msg), "resolved repeat item path exceeds 256 bytes");
+                return NULL;
             }
-        } else if (rlen > 5u && memcmp(raw_path, "item.", 5u) == 0) {
+            memcpy(vm->path_buf, env->repeat_prefix, plen + 1u);
+            if (out_len != NULL) *out_len = plen;
+            return vm->path_buf;
+        } else if (rlen > 5u && (memcmp(raw_path, "item.", 5u) == 0 || memcmp(raw_path, "item[", 5u) == 0)) {
             size_t plen = strlen(env->repeat_prefix);
-            size_t tail = rlen - 4u; /* includes '.' */
-            if (plen + tail <= LNVL_BIND_MAX_PATH_BYTES) {
-                memcpy(vm->path_buf, env->repeat_prefix, plen);
-                memcpy(vm->path_buf + plen, raw_path + 4u, tail + 1u);
-                if (out_len != NULL) *out_len = plen + tail;
-                return vm->path_buf;
+            size_t tail = rlen - 4u; /* includes '.' or '[' */
+            if (plen > LNVL_BIND_MAX_PATH_BYTES || tail > LNVL_BIND_MAX_PATH_BYTES - plen) {
+                snprintf(vm->err_msg, sizeof(vm->err_msg), "resolved repeat item path exceeds 256 bytes");
+                return NULL;
             }
-        } else if (rlen > 5u && memcmp(raw_path, "item[", 5u) == 0) {
-            size_t plen = strlen(env->repeat_prefix);
-            size_t tail = rlen - 4u; /* includes '[' */
-            if (plen + tail <= LNVL_BIND_MAX_PATH_BYTES) {
-                memcpy(vm->path_buf, env->repeat_prefix, plen);
-                memcpy(vm->path_buf + plen, raw_path + 4u, tail + 1u);
-                if (out_len != NULL) *out_len = plen + tail;
-                return vm->path_buf;
-            }
+            memcpy(vm->path_buf, env->repeat_prefix, plen);
+            memcpy(vm->path_buf + plen, raw_path + 4u, tail + 1u);
+            if (out_len != NULL) *out_len = plen + tail;
+            return vm->path_buf;
         }
     }
     if (out_len != NULL) *out_len = rlen;
     return raw_path;
+}
+
+static bool dyn_path_chars_valid_(const char *s, size_t len)
+{
+    size_t i;
+    if (s == NULL || len == 0u) return false;
+    for (i = 0u; i < len; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '.' ||
+                  c == '[' || c == ']' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
 }
 
 /* Format a single BVal to a stack buffer or scratch for fmt / concat (RFC-0015 §3.2). */
@@ -236,9 +265,13 @@ static LnvResult bval_append_fmt_(LnvLayoutVmScratch_ *vm, const LnvLayoutBVal_ 
         return LNV_OK;
     case LNV_BVAL_BOOL_:
         if (v->u.b) {
+            r = vm_scratch_check_add_(vm, 4u);
+            if (r != LNV_OK) return r;
             r = sb_append_n_(&vm->str_scratch, "true", 4u);
             *out_added = 4u;
         } else {
+            r = vm_scratch_check_add_(vm, 5u);
+            if (r != LNV_OK) return r;
             r = sb_append_n_(&vm->str_scratch, "false", 5u);
             *out_added = 5u;
         }
@@ -247,6 +280,8 @@ static LnvResult bval_append_fmt_(LnvLayoutVmScratch_ *vm, const LnvLayoutBVal_ 
         int sn = snprintf(tmp, sizeof(tmp), "%lld", (long long)v->u.i64);
         if (sn < 0) return LNV_ERR_INVALID_ARGUMENT;
         n = (size_t)sn;
+        r = vm_scratch_check_add_(vm, n);
+        if (r != LNV_OK) return r;
         r = sb_append_n_(&vm->str_scratch, tmp, n);
         *out_added = n;
         return r;
@@ -256,11 +291,16 @@ static LnvResult bval_append_fmt_(LnvLayoutVmScratch_ *vm, const LnvLayoutBVal_ 
             snprintf(vm->err_msg, sizeof(vm->err_msg), "cannot format non-finite double (NaN/Inf)");
             return LNV_ERR_INVALID_ARGUMENT;
         }
+        r = vm_scratch_check_add_(vm, n);
+        if (r != LNV_OK) return r;
         r = sb_append_n_(&vm->str_scratch, tmp, n);
         *out_added = n;
         return r;
     case LNV_BVAL_STRING_: {
         size_t slen = 0u;
+        (void)bval_str_ptr_(vm, v, &slen);
+        r = vm_scratch_check_add_(vm, slen);
+        if (r != LNV_OK) return r;
         if (v->u.str.is_scratch) {
             /* Reserve before reading pointer into str_scratch so realloc cannot invalidate it! */
             r = lnv_strbuf_reserve(&vm->str_scratch, vm->str_scratch.len + (size_t)v->u.str.len + 1u);
@@ -299,7 +339,10 @@ static LnvResult vm_call_builtin_(LnvLayoutVmScratch_ *vm, uint8_t fn_id,
             char c = pat[i];
             if (c == '{') {
                 if (i + 1u < plen && pat[i + 1u] == '{') {
+                    LnvResult rr;
                     if (total + 1u > LNV_LAYOUT_MAX_STRING_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
+                    rr = vm_scratch_check_add_(vm, 1u);
+                    if (rr != LNV_OK) return rr;
                     if (lnv_strbuf_append_char(&vm->str_scratch, '{') != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
                     total++;
                     i += 2u;
@@ -333,7 +376,10 @@ static LnvResult vm_call_builtin_(LnvLayoutVmScratch_ *vm, uint8_t fn_id,
                 }
             } else if (c == '}') {
                 if (i + 1u < plen && pat[i + 1u] == '}') {
+                    LnvResult rr;
                     if (total + 1u > LNV_LAYOUT_MAX_STRING_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
+                    rr = vm_scratch_check_add_(vm, 1u);
+                    if (rr != LNV_OK) return rr;
                     if (lnv_strbuf_append_char(&vm->str_scratch, '}') != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
                     total++;
                     i += 2u;
@@ -342,10 +388,13 @@ static LnvResult vm_call_builtin_(LnvLayoutVmScratch_ *vm, uint8_t fn_id,
                 snprintf(vm->err_msg, sizeof(vm->err_msg), "fmt() unmatched '}'");
                 return LNV_ERR_INVALID_ARGUMENT;
             } else {
+                LnvResult rr;
                 if (total + 1u > LNV_LAYOUT_MAX_STRING_BYTES) {
                     snprintf(vm->err_msg, sizeof(vm->err_msg), "fmt() output exceeds 64 KiB limit");
                     return LNV_ERR_LIMIT_EXCEEDED;
                 }
+                rr = vm_scratch_check_add_(vm, 1u);
+                if (rr != LNV_OK) return rr;
                 if (lnv_strbuf_append_char(&vm->str_scratch, c) != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
                 total++;
                 i++;
@@ -388,6 +437,8 @@ static LnvResult vm_call_builtin_(LnvLayoutVmScratch_ *vm, uint8_t fn_id,
         }
         (void)bval_str_ptr_(vm, &args[0], &slen);
         if (slen > LNV_LAYOUT_MAX_STRING_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
+        r = vm_scratch_check_add_(vm, slen);
+        if (r != LNV_OK) return r;
         r = lnv_strbuf_reserve(&vm->str_scratch, vm->str_scratch.len + slen + 1u);
         if (r != LNV_OK) return r;
         out_off = (uint32_t)vm->str_scratch.len;
@@ -593,9 +644,19 @@ static LnvResult vm_call_builtin_(LnvLayoutVmScratch_ *vm, uint8_t fn_id,
                 unit++;
                 scaled = round(val * 10.0);
             }
-            tenths = (scaled >= 0.0 && scaled < 1e18) ? (unsigned long long)scaled : 0ULL;
-            sn = snprintf(buf, sizeof(buf), "%llu.%llu %s",
-                          tenths / 10ULL, tenths % 10ULL, k_units[unit]);
+            if (scaled >= 1e18) {
+                char nbuf[48];
+                size_t nlen = 0u;
+                if (!lnvl_bind_format_double(val, nbuf, sizeof(nbuf), &nlen)) {
+                    snprintf(vm->err_msg, sizeof(vm->err_msg), "bytes() cannot format value");
+                    return LNV_ERR_INVALID_ARGUMENT;
+                }
+                sn = snprintf(buf, sizeof(buf), "%.*s %s", (int)nlen, nbuf, k_units[unit]);
+            } else {
+                tenths = (scaled >= 0.0) ? (unsigned long long)scaled : 0ULL;
+                sn = snprintf(buf, sizeof(buf), "%llu.%llu %s",
+                              tenths / 10ULL, tenths % 10ULL, k_units[unit]);
+            }
         }
         if (sn < 0) return LNV_ERR_INVALID_ARGUMENT;
         return vm_push_scratch_str_(vm, buf, (size_t)sn, out);
@@ -722,6 +783,7 @@ LnvResult lnv_layout_vm_eval_(LnvLayoutVmScratch_ *vm,
             sidx = doc->u32_pool[bcod->dep_start + idx];
             raw_path = doc->strings[sidx];
             rpath = resolve_runtime_path_(vm, env, raw_path, NULL);
+            if (rpath == NULL) return LNV_ERR_LIMIT_EXCEEDED;
             if (env->model == NULL || env->model->vtbl == NULL || env->model->vtbl->get == NULL) {
                 vm->stack[sp].kind = LNV_BVAL_NULL_;
                 sp++;
@@ -821,6 +883,10 @@ LnvResult lnv_layout_vm_eval_(LnvLayoutVmScratch_ *vm,
                 snprintf(vm->err_msg, sizeof(vm->err_msg), "dynamic path exceeds 256 bytes");
                 return LNV_ERR_LIMIT_EXCEEDED;
             }
+            if (!dyn_path_chars_valid_(base_s, blen) || (suf_len > 0u && !dyn_path_chars_valid_(suf_s, suf_len))) {
+                snprintf(vm->err_msg, sizeof(vm->err_msg), "dynamic path contains invalid characters");
+                return LNV_ERR_INVALID_ARGUMENT;
+            }
             if (base_v->u.str.is_scratch) {
                 memcpy(base_tmp, base_s, blen);
                 base_tmp[blen] = '\0';
@@ -828,6 +894,7 @@ LnvResult lnv_layout_vm_eval_(LnvLayoutVmScratch_ *vm,
             } else {
                 base_s = resolve_runtime_path_(vm, env, base_s, &blen);
             }
+            if (base_s == NULL) return LNV_ERR_LIMIT_EXCEEDED;
             sn = snprintf(dyn_path, sizeof(dyn_path), "%.*s[%lld]%.*s",
                           (int)blen, base_s, (long long)idx_i, (int)suf_len, suf_s);
             if (sn < 0 || (size_t)sn > LNVL_BIND_MAX_PATH_BYTES || (size_t)sn >= sizeof(dyn_path)) {
@@ -1209,7 +1276,7 @@ LnvResult lnv_layout_bval_to_ui_(LnvLayoutVmScratch_ *vm,
         }
         break;
     case LNV_VALUE_DURATION:
-        if (bv->kind == LNV_BVAL_INT64_) {
+        if (bv->kind == LNV_BVAL_INT64_ && bv->u.i64 >= 0) {
             v.type = LNV_VALUE_DURATION;
             v.u.duration_ns = bv->u.i64;
         } else {

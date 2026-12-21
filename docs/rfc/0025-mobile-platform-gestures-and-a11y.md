@@ -224,7 +224,7 @@ typedef struct LnvAudioRouteEventData {
    */
   void lnv_android_main(void *game_activity, const void *saved_state, size_t saved_state_size);
   ```
-  - **谁导出 `GameActivity_onCreate`**：默认由 `Lunivect::Platform` 内的 Android 入口胶水单元（`src/platform/backend_android_entry.c`，CMake 开关 `LNV_ANDROID_DEFAULT_ENTRY` 默认 `ON`）导出 `GameActivity_onCreate`：安装 AGDK 回调、启动 Lunivect 原生线程、自动完成线程局部 `GameActivity*` 绑定并调用用户实现的 `lnv_android_main`。需要自定义 `GameActivity_onCreate` 的嵌入式宿主可关闭 `LNV_ANDROID_DEFAULT_ENTRY=OFF`，在自有原生线程中显式调用 `lnv_platform_android_attach_activity(game_activity)`。
+  - **谁导出 `GameActivity_onCreate`**：默认由静态库 `Lunivect::AndroidEntry`（`lunivect_android_entry`，含 `src/platform/backend_android_entry.c` 与锁定版 `lnv_agdk`；CMake 开关 `LNV_ANDROID_DEFAULT_ENTRY` 默认 `ON`）导出 `GameActivity_onCreate`：安装 AGDK 回调、启动 Lunivect 原生线程、自动完成线程局部 `GameActivity*` 绑定并调用用户实现的 `lnv_android_main`。需要自定义 `GameActivity_onCreate` 的嵌入式宿主可关闭 `LNV_ANDROID_DEFAULT_ENTRY=OFF`（此时 `lunivect_android_entry` 仍会构建并提供 `lnv_android_entry_default_agdk_ops()` 与 AGDK，仅不导出 `GameActivity_onCreate`），在自有原生线程中显式调用 `lnv_platform_android_attach_activity_ex(game_activity, lnv_android_entry_default_agdk_ops())`（或传入自定义并经校验的 `LnvAndroidAgdkOps`）。旧签名 `lnv_platform_android_attach_activity(game_activity)` 等价于 `ops == NULL`：若桥接尚未通过 `lnv_platform_android_entry_start` 获得回调表，软键盘、window insets 与 IME 镜像同步均不可用，相关调用返回 `LNV_ERR_UNSUPPORTED`。
   - **同进程 Activity 重建**：当 `onDestroy` 触发时，Java 主线程投递 `LNV_EVENT_TERMINATING` 并等待旧 Lunivect 线程退出完毕；若系统在同一进程内再次创建 Activity，`GameActivity_onCreate` 启动新的 Lunivect 线程并再次调用 `lnv_android_main`。
 - **两条强制同步回调（Java 主线程必须等待 Lunivect 线程处理完毕再返回）**：
   1. **表面销毁（`onNativeWindowDestroyed`）**：`include/lunivect/gpu.h` 要求 `LnvGpuSwapchain` 存活期间底层原生表面（`ANativeWindow*`）必须持续有效。Java 主线程必须入队 `LNV_EVENT_SURFACE_DESTROYED`、唤醒 Lunivect 线程，并**阻塞等待 Lunivect 线程完成 `lnv_gpu_wait_idle` + `lnv_gpu_swapchain_destroy` 后发回完成信号，方可返回**（禁止超时跳过，避免在活交换链下销毁 `ANativeWindow` 引发驱动崩溃）。
@@ -547,6 +547,8 @@ LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTe
 2. **区间替换事件与高速连打不丢字协议（Platform → UI：`LNV_EVENT_TEXT_REPLACE`）**：
    - 当 Android `GameTextInput` / iOS `UITextInput` 执行输入、纠错、组合、删除或移动选区时，平台层**立即将该次编辑应用到平台侧自身维护的镜像副本**，并发出 `LNV_EVENT_TEXT_REPLACE`（`ev.u.text_replace`，见 §2.2），语义为：“基于版本号 `revision` 的当前镜像，将 UTF-8 字节区间 `[replace_start, replace_end)` 替换为 `text`，编辑后的新选区为 `[selection_start, selection_end)`、新组合区间为 `[composing_start, composing_end)`（`-1, -1` 表示无组合）”。在 UI 未发生分歧前，平台后续连续发出的编辑**沿用同一个 `revision`**，偏移量依次基于更新后的平台镜像递增计算，从而允许输入法以任意速度连续连打而无须逐字符往返确认。
    - **同版本原样应用不递增 `revision`**：当 `LnvUi` 收到版本号匹配的 `LNV_EVENT_TEXT_REPLACE` 并将其原样应用到控件文档与镜像后，UI **绝不递增 `revision`，也绝不回发镜像**。
+   - **同一次编辑只发一种事件**：会话由 `set_text_input_ex` 开启且携带镜像（`mirror_utf8 != NULL`）时，平台对每次编辑**仅发 `LNV_EVENT_TEXT_REPLACE`**，不得再同时发 `LNV_EVENT_TEXT_INPUT` / `LNV_EVENT_TEXT_EDITING`；会话由旧接口 `set_text_input` 开启（或未携带镜像）时，平台**仅发 `LNV_EVENT_TEXT_INPUT` / `LNV_EVENT_TEXT_EDITING`**。UI 侧叠加一层防护：镜像会话活跃期间，聚焦控件收到的 `LNV_EVENT_TEXT_INPUT` / `LNV_EVENT_TEXT_EDITING` 静默丢弃（物理按键产生的 `KEY_DOWN` 照常处理）。
+   - **仅更新光标矩形 vs 完整重同步**：布局变化、滚动、`ime_pan_y` 变化以及不分歧的 `LNV_EVENT_TEXT_REPLACE` 之后，UI 仅上报新的 `caret_dip`（沿用当前 `revision`，`mirror_utf8 = NULL`、`mirror_len = 0`），不递增 `revision`、不重发镜像；平台收到活跃会话下相同 `revision` 的 `set_text_input_ex` 时仅更新光标矩形，**不得调用 `GameTextInput_setState`**，以免打断输入法正在进行的组合。只有下列分歧情形才递增 `revision` 并重发镜像。
    - **仅在分歧时递增 `revision` 并重同步**：只有当 UI 侧状态与平台镜像发生**分歧**（例如应用代码改写文本、撤销/重做、输入被 `maxLength`/校验器过滤或截断、用户通过点击/方向键外部移动光标或选区，或满足第 1 条空闲 500 ms 无组合重滑窗条件）时，UI 才递增 `revision` 并下发最新镜像；仅此时，队列中仍携带旧 `revision` 的迟到 `LNV_EVENT_TEXT_REPLACE` 才会被丢弃。
 3. **统一 UTF-8 偏移与平台 UTF-16 换算**：
    - 公共协议中全部偏移（`selection_*`、`composing_*`、`replace_*`）**一律为 UTF-8 字节偏移**（与 `LnvTextEditingEventData` 及 `RFC-0023` 一致）；Android 与 iOS 平台后端负责与系统 UTF-16 码元偏移双向无损换算（正确处理代理对）。
@@ -968,7 +970,8 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
 1. **AGDK 源码入库**（遵循 `docs/architecture/14-dependencies.md`）：将 Google AGDK `games-activity` 与 `games-text-input`（Apache-2.0）锁定提交源码入库 `third_party/agdk/`，记录 SHA-256 至 `third_party/MANIFEST.json` 与 `THIRD_PARTY_NOTICES.txt`；以 **NDK r30 + `c++_static`** 编译，最低 **API 26**。
 2. **`include/lunivect/platform_android.h` 最小入口绑定**（不向公共 `platform.h` 泄漏 JNI 头文件）：
    - `lnv_android_main(void *game_activity, const void *saved_state, size_t saved_state_size)`（见 §3.1.1）；
-   - `lnv_platform_android_attach_activity(void *game_activity)`（嵌入式自定义 `GameActivity_onCreate` 绑定用）；
+   - `lnv_platform_android_attach_activity(void *game_activity)`（嵌入式自定义 `GameActivity_onCreate` 绑定用，等价于 `attach_activity_ex(..., NULL)`；无回调表时软键盘、insets 与 IME 镜像返回 `LNV_ERR_UNSUPPORTED`）；
+   - `lnv_platform_android_attach_activity_ex(void *game_activity, const LnvAndroidAgdkOps *ops)` 与由 `lunivect_android_entry` 静态库提供（不含 `LNV_API`、不在 `liblunivect.so` 内）的 `lnv_android_entry_default_agdk_ops(void)`（Claude 2026-12-21 确认，`@stability experimental`）；
    - `lnv_platform_android_app_data_dir(LnvPlatform *p, char *buf, size_t cap, size_t *out_len)`（返回应用私有 `internalDataPath`，用于设置/缓存，与 SAF 用户文档严格区分）。
 3. **示例与模板 `AndroidManifest.xml` 强制 `configChanges`**：
    - 示例应用与模板的 `<activity>` 必须声明：
@@ -988,7 +991,10 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
      - 同时检查 `.so`、`.aar` 与 `.apk` 中 **`arm64-v8a` 与 `x86_64` 两种 ABI** 的全部原生 `.so` 的每个 `PT_LOAD` 段满足 `p_align >= 16384` 且 `(p_align % 16384) == 0`；
      - 对 APK 内未压缩 `.so` 额外检查其在 zip 内的文件偏移满足 `offset % 16384 == 0`；
      - 接入 `.github/workflows/ci.yml` 与 `tools/release/check_release.py` 硬门禁；
-   - **Prefab AAR**：`tools/android/package_aar.py` 生成标准 Prefab v2 `.aar`（`prefab/modules/lunivect/` + `jni/arm64-v8a/liblunivect.so` + `jni/x86_64/liblunivect.so` + 头文件 + `THIRD_PARTY_NOTICES.txt`）。
+   - **Prefab AAR**：`tools/android/package_aar.py` 生成标准 Prefab v2 `.aar`（`AndroidManifest.xml` 包名 `org.lunivect.sdk`、Prefab 包名 `lunivect`，未来发布 Maven 时沿用同一套坐标；不含 `<activity>` 声明）：
+     - `classes.jar`：离线用 `javac`（字节码目标 ≤ Java 11）编译锁定版本 AGDK（`abacb923`）的 `com.google.androidgamesdk.GameActivity`、`com.google.androidgamesdk.gametextinput.*` 以及 `org.lunivect.platform.LnvBackHelper`；消费方使用本 AAR 时**不得**再依赖 `androidx.games:games-activity`。
+     - Prefab 模块一 `lunivect`：`jni/{arm64-v8a,x86_64}/liblunivect.so`（`static: false`、`stl: "none"`）+ 公开头文件。
+     - Prefab 模块二 `lunivect_android_entry`：`libs/android.{arm64-v8a,x86_64}/liblunivect_android_entry.a`（`static: true`，`stl: "c++_static"`，含 `backend_android_entry.c` 与锁定版 `lnv_agdk`），在 `LNV_ANDROID_DEFAULT_ENTRY=ON` 时导出 `GameActivity_onCreate`，在 `ON`/`OFF` 下均提供 `lnv_android_entry_default_agdk_ops()`，并经 `LnvAndroidAgdkOps` / `lnv_platform_android_entry_start` / `lnv_platform_android_attach_activity_ex`（`@stability experimental`，Claude 2026-12-21 确认）桥接 `liblunivect.so`。消费方必须使用 **`ANDROID_STL=c++_static`**，1.0 不支持 `c++_shared` 消费方。
 
 ### 10.2 iOS：UIKit / Metal / ProMotion 120 Hz / `PrivacyInfo.xcprivacy` / `XCFramework`
 

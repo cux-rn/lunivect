@@ -14,6 +14,8 @@
 #include "lunivect/core/containers.h"
 #include "lunivect/core/text.h"
 #include "lunivect/core/math.h"
+#include "lunivect/core/shape_params.h"
+#include "lunivect/core/color_ops.h"
 #include "lunivect/core/path.h"
 #include "lunivect/core/log.h"
 #include "lunivect/core/thread.h"
@@ -25,5 +27,6 @@
 #include "lunivect/core/context.h"
 #include "lunivect/core/pak.h"
 #include "lunivect/core/diag.h"
+#include "lunivect/core/undo.h"
 
 #endif /* LUNIVECT_CORE_H */

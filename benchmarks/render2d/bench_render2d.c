@@ -160,7 +160,7 @@ int main(int argc, char **argv)
     bool timing_enabled = false;
     uint32_t next_unresolved = 0u;
     LnvAllocStats alloc_before = {0}, alloc_after = {0};
-    LnvRender2DStats last_stats;
+    LnvRender2DStats last_stats = lnv_render2d_stats_init();
     FILE *csv = NULL;
     uint32_t i, f, total_frames;
     LnvResult r;
@@ -323,7 +323,7 @@ int main(int argc, char **argv)
     }
 
     total_frames = opt.warmup + opt.frames;
-    memset(&last_stats, 0, sizeof(last_stats));
+    last_stats = lnv_render2d_stats_init();
     for (f = 0u; f < total_frames; ++f) {
         LnvCanvas *c = NULL;
         LnvGpuFrameInfo ginfo;
@@ -573,7 +573,7 @@ int main(int argc, char **argv)
             for (it = 0u; it < warm + iters; ++it) {
                 LnvCanvas *c = NULL;
                 int64_t t0, t1, t2;
-                LnvRender2DStats ps;
+                LnvRender2DStats ps = lnv_render2d_stats_init();
                 r = lnv_gpu_begin_frame(dev, NULL);
                 if (r != LNV_OK) { fprintf(stderr, "bench-render2d: path begin_frame failed\n"); return 1; }
                 r = lnv_render2d_begin(r2d, &target, &c);
@@ -653,7 +653,7 @@ int main(int argc, char **argv)
             double *rec_s = (double *)malloc((size_t)iters * sizeof(double));
             double *tot_s = (double *)malloc((size_t)iters * sizeof(double));
             LnvAllocStats ab = {0}, aa = {0};
-            LnvRender2DStats last_ts;
+            LnvRender2DStats last_ts = lnv_render2d_stats_init();
             uint32_t it;
 
             memset(&st, 0, sizeof(st));
@@ -673,7 +673,7 @@ int main(int argc, char **argv)
                 free(rec_s); free(tot_s);
                 continue;
             }
-            memset(&last_ts, 0, sizeof(last_ts));
+            last_ts = lnv_render2d_stats_init();
             for (it = 0u; it < warm + iters; ++it) {
                 LnvCanvas *c = NULL;
                 int64_t t0, t1, t2;

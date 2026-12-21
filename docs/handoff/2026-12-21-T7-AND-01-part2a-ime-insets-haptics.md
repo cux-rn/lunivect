@@ -38,7 +38,8 @@
 
 ## 未验证与后续
 
-- **未在真机上测试中文拼音 / 日文假名等软键盘手动组合输入**（当前仅用 `adb shell input text` 注入 ASCII 字符与退格）。
+- **未在真机上测试行内组合（`composing_*`）**：两台测试机默认均为搜狗输入法，拼音保留在输入法自身候选栏内，不上报行内 `composing` 区间（仅宿主单元测试覆盖 `composing_*` 路径；按规范不切换系统输入法）。
+- **未在真机上测试中文拼音 / 日文假名等软键盘手动组合输入**（当前仅用 `adb shell input text` 注入 ASCII 字符与退格；Part 2b 交接补充真机点按搜狗中文输入验证）。
 - **未在 Mali / PowerVR GPU 上测试**（两台真机均为 Adreno）。
 - **未在 `x86_64` Android 模拟器上运行**（仅 `arm64-v8a` 构建与真机验证）。
 - `Part 2b`（后续提交）接通 `LnvUi` 安全区/软键盘自动避让、`LNV_EVENT_TEXT_REPLACE` 在 `TextField`/`TextArea` 的消费、`lnv_widget_set_text_input_ex`、`LNV_EVENT_BACK_REQUESTED` / `OnBackInvokedCallback` / `lnv_app_set_has_back_stack`（并将 `caps_ex.back_intercept` 设为 `true`）。

@@ -28,6 +28,9 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#  ifndef WM_DWMCOLORIZATIONCOLORCHANGED
+#    define WM_DWMCOLORIZATIONCOLORCHANGED 0x0320u
+#  endif
 #  include <wchar.h>
 #elif defined(__linux__)
 #  include <dlfcn.h>
@@ -2780,6 +2783,33 @@ static void test_preferred_locales_and_event_sdl3(void)
     sfx_destroy(&f);
 }
 
+#if defined(_WIN32)
+typedef struct Win32SysPrefsWakeArgs_ {
+    HWND hwnd;
+} Win32SysPrefsWakeArgs_;
+
+static void win32_sysprefs_wake_thread_(void *arg)
+{
+    Win32SysPrefsWakeArgs_ *a = (Win32SysPrefsWakeArgs_ *)arg;
+    lnv_sleep_ns(50 * LNV_NS_PER_MS);
+    /* WM_SETTINGCHANGE is sync-only for cross-thread PostMessageW/SendNotifyMessageW (err 1159);
+     * WM_DWMCOLORIZATIONCOLORCHANGED triggers the identical dirty + SDL_PushEvent wake path. */
+    (void)PostMessageW(a->hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, 0, 0);
+}
+
+static HWND win32_find_own_sysprefs_hwnd_(void)
+{
+    DWORD my_pid = GetCurrentProcessId();
+    HWND hw = NULL;
+    while ((hw = FindWindowExW(NULL, hw, L"LunivectSysPrefsListener", NULL)) != NULL) {
+        DWORD pid = 0u;
+        (void)GetWindowThreadProcessId(hw, &pid);
+        if (pid == my_pid) return hw;
+    }
+    return NULL;
+}
+#endif
+
 static void test_system_prefs_smoke_sdl3(void)
 {
     LnvTrackingAllocator tr;
@@ -2821,9 +2851,27 @@ static void test_system_prefs_smoke_sdl3(void)
         LnvPlatformCaps caps;
         lnv_platform_caps(p, &caps);
         if (strcmp(caps.video_driver, "windows") == 0) {
+            HWND own_hw;
             LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_HIGH_CONTRAST_KNOWN) != 0u);
             LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_REDUCED_MOTION_KNOWN) != 0u);
             LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_ACCENT_COLOR_KNOWN) != 0u);
+            /* 41#9 / KI-1045: broadcast WM_SETTINGCHANGE wakes idle wait_event promptly via wake_type. */
+            own_hw = win32_find_own_sysprefs_hwnd_();
+            LNV_REQUIRE(own_hw != NULL);
+            {
+                LnvEvent ev;
+                Win32SysPrefsWakeArgs_ wa;
+                LnvThread *wt = NULL;
+                int64_t t0, elapsed_ns;
+                while (lnv_platform_poll_event(p, &ev)) {}
+                wa.hwnd = own_hw;
+                LNV_REQUIRE(lnv_thread_create(NULL, win32_sysprefs_wake_thread_, &wa, "sp-wake", &wt) == LNV_OK);
+                t0 = lnv_time_now_ns();
+                (void)lnv_platform_wait_event(p, 1500 * LNV_NS_PER_MS, &ev);
+                elapsed_ns = lnv_time_now_ns() - t0;
+                lnv_thread_join(wt);
+                LNV_CHECK(elapsed_ns < 500 * LNV_NS_PER_MS);
+            }
         }
     }
 #endif
@@ -2851,7 +2899,7 @@ static void test_system_prefs_smoke_sdl3(void)
         (void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                      GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                  (LPCWSTR)(uintptr_t)&lnv_win32_system_prefs_init_, &hmod);
-        s1 = lnv_win32_system_prefs_init_(p2, false);
+        s1 = lnv_win32_system_prefs_init_(p2, false, 0u);
         LNV_REQUIRE(s1 != NULL);
         hw = FindWindowW(L"LunivectSysPrefsListener", NULL);
         LNV_REQUIRE(hw != NULL);
@@ -2863,7 +2911,7 @@ static void test_system_prefs_smoke_sdl3(void)
         wc.cbSize = (UINT)sizeof(wc);
         LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
 
-        s2 = lnv_win32_system_prefs_init_(p2, false);
+        s2 = lnv_win32_system_prefs_init_(p2, false, 0u);
         LNV_REQUIRE(s2 != NULL);
         hw = FindWindowW(L"LunivectSysPrefsListener", NULL);
         LNV_REQUIRE(hw != NULL);
@@ -2876,8 +2924,8 @@ static void test_system_prefs_smoke_sdl3(void)
         LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
 
         /* Overlapping instances keep the class registered until the last one is destroyed. */
-        s1 = lnv_win32_system_prefs_init_(p2, false);
-        s2 = lnv_win32_system_prefs_init_(p2, false);
+        s1 = lnv_win32_system_prefs_init_(p2, false, 0u);
+        s2 = lnv_win32_system_prefs_init_(p2, false, 0u);
         LNV_REQUIRE(s1 != NULL && s2 != NULL);
         lnv_win32_system_prefs_destroy_(p2, s1);
         memset(&wc, 0, sizeof(wc));
@@ -3808,6 +3856,10 @@ static int tst_gtk_child_main_(int rfd, int wfd)
     unsigned long (*p_xroot)(void *) = NULL;
     int (*p_xattr)(void *, unsigned long, TstGtkXWinAttr_ *) = NULL;
     int (*p_xtrans)(void *, unsigned long, unsigned long, int, int, int *, int *, unsigned long *) = NULL;
+    unsigned long (*p_xintern)(void *, const char *, int) = NULL;
+    int (*p_xgetprop)(void *, unsigned long, unsigned long, long, long, int, unsigned long,
+                      unsigned long *, int *, unsigned long *, unsigned long *, unsigned char **) = NULL;
+    int (*p_xfree)(void *) = NULL;
     void *win;
     void *gdk_win;
     void *dpy;
@@ -3818,6 +3870,8 @@ static int tst_gtk_child_main_(int rfd, int wfd)
     TstGtkInit_ init;
     TstGtkXWinAttr_ wa;
     unsigned long child_dummy = 0ul;
+    unsigned long xdnd_aware_atom = 0ul;
+    bool ready = false;
     int64_t end_ns;
 
     /* Force GTK3 onto X11 even when WAYLAND_DISPLAY is present (WSLg / XWayland). */
@@ -3847,7 +3901,10 @@ static int tst_gtk_child_main_(int rfd, int wfd)
         !tst_x11_load_(lx11, "XCloseDisplay", &p_xclose) ||
         !tst_x11_load_(lx11, "XDefaultRootWindow", &p_xroot) ||
         !tst_x11_load_(lx11, "XGetWindowAttributes", &p_xattr) ||
-        !tst_x11_load_(lx11, "XTranslateCoordinates", &p_xtrans)) {
+        !tst_x11_load_(lx11, "XTranslateCoordinates", &p_xtrans) ||
+        !tst_x11_load_(lx11, "XInternAtom", &p_xintern) ||
+        !tst_x11_load_(lx11, "XGetWindowProperty", &p_xgetprop) ||
+        !tst_x11_load_(lx11, "XFree", &p_xfree)) {
         return 77;
     }
     if (!p_gtk_init_check(NULL, NULL)) {
@@ -3867,23 +3924,42 @@ static int tst_gtk_child_main_(int rfd, int wfd)
     (void)p_sig_conn(win, "drag-data-received", tst_gtk_on_data_received_, NULL, NULL, 0);
     p_show_all(win);
 
-    end_ns = lnv_time_now_ns() + 250LL * LNV_NS_PER_MS;
-    while (lnv_time_now_ns() < end_ns) {
-        while (p_main_iter(NULL, 0)) {}
-        lnv_sleep_ns(5 * LNV_NS_PER_MS);
-    }
-
-    gdk_win = p_get_win(win);
     dpy = p_xopen(NULL);
-    if (gdk_win == NULL || dpy == NULL) return 3;
+    if (dpy == NULL) return 3;
+    xdnd_aware_atom = p_xintern(dpy, "XdndAware", 0);
     memset(&init, 0, sizeof(init));
     memset(&wa, 0, sizeof(wa));
-    init.xid = p_gdk_xid(gdk_win);
-    if (init.xid == 0ul || p_xattr(dpy, init.xid, &wa) == 0) return 4;
-    (void)p_xtrans(dpy, init.xid, p_xroot(dpy), 0, 0, &init.x, &init.y, &child_dummy);
-    init.w = wa.width;
-    init.h = wa.height;
+
+    /* Deterministic readiness handshake (KI-1002): wait until the GTK3 window is actually mapped
+     * (IsViewable) AND XdndAware is published on the X11 window before signaling the parent. */
+    end_ns = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
+    while (lnv_time_now_ns() < end_ns) {
+        while (p_main_iter(NULL, 0)) {}
+        gdk_win = p_get_win(win);
+        if (gdk_win != NULL) {
+            unsigned long xid = p_gdk_xid(gdk_win);
+            if (xid != 0ul && p_xattr(dpy, xid, &wa) != 0 &&
+                wa.map_state == 2 && wa.width > 0 && wa.height > 0 && xdnd_aware_atom != 0ul) {
+                unsigned long actual_type = 0ul, nitems = 0ul, bytes_after = 0ul;
+                int actual_fmt = 0;
+                unsigned char *prop = NULL;
+                int prc = p_xgetprop(dpy, xid, xdnd_aware_atom, 0L, 1L, 0, 0ul /* AnyPropertyType */,
+                                     &actual_type, &actual_fmt, &nitems, &bytes_after, &prop);
+                if (prop != NULL) (void)p_xfree(prop);
+                if (prc == 0 && actual_type != 0ul && nitems >= 1ul) {
+                    init.xid = xid;
+                    (void)p_xtrans(dpy, init.xid, p_xroot(dpy), 0, 0, &init.x, &init.y, &child_dummy);
+                    init.w = wa.width;
+                    init.h = wa.height;
+                    ready = true;
+                    break;
+                }
+            }
+        }
+        lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    }
     (void)p_xclose(dpy);
+    if (!ready) return 6;
     if (!tst_pipe_write_all_(wfd, &init, sizeof(init))) return 5;
 
     for (;;) {
@@ -3976,7 +4052,7 @@ static void tst_gtk_wait_drag_complete_(LnvPlatform *p, int c2p_fd, int sx, int 
     /* Real XTest button press -> establishes SDL3's XI2 implicit grab. */
     (void)api->xt_button(tdpy, 1u, 1, 0ul);
     (void)api->xflush(tdpy);
-    deadline = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
+    deadline = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
     while (!got_down && lnv_time_now_ns() < deadline) {
         while (lnv_platform_poll_event(p, &ev)) {
             if (ev.type == LNV_EVENT_POINTER_DOWN && ev.u.pointer.button == LNV_BUTTON_LEFT) {
@@ -3990,7 +4066,7 @@ static void tst_gtk_wait_drag_complete_(LnvPlatform *p, int c2p_fd, int sx, int 
     /* Move past drag threshold before calling start_drag (real grab, NO no_grab_for_test!). */
     (void)api->xt_motion(tdpy, -1, sx + 20, sy, 0ul);
     (void)api->xflush(tdpy);
-    deadline = lnv_time_now_ns() + 1000LL * LNV_NS_PER_MS;
+    deadline = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
     while (!got_move && lnv_time_now_ns() < deadline) {
         while (lnv_platform_poll_event(p, &ev)) {
             if (ev.type == LNV_EVENT_POINTER_MOVE) got_move = true;
@@ -4037,7 +4113,7 @@ static void tst_gtk_wait_drag_complete_(LnvPlatform *p, int c2p_fd, int sx, int 
     (void)api->xt_button(tdpy, 1u, 0, 0ul);
     (void)api->xflush(tdpy);
 
-    deadline = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+    deadline = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
     while (lnv_time_now_ns() < deadline) {
         while (lnv_platform_poll_event(p, &ev)) {
             if (ev.type == LNV_EVENT_DRAG_OUT_COMPLETE && ev.u.drag_out.drag_id == drag_id) {
@@ -4127,16 +4203,22 @@ static void test_linux_x11_xi2_gtk3_xtest_(SdlFx *f)
     close(c2p[1]);
 
     memset(&ginit, 0, sizeof(ginit));
-    if (!tst_pipe_read_all_(c2p[0], &ginit, sizeof(ginit))) {
-        close(p2c[1]);
-        close(c2p[0]);
-        (void)waitpid(pid, &status, 0);
-        if (WIFEXITED(status) && WEXITSTATUS(status) == 77) {
-            printf("  SKIP x11 xi2 gtk3 xtest: libgtk-3.so.0 / X11 GTK unavailable\n");
+    {
+        struct pollfd rpfd;
+        rpfd.fd = c2p[0];
+        rpfd.events = POLLIN;
+        rpfd.revents = 0;
+        if (poll(&rpfd, 1, 7000) <= 0 || !tst_pipe_read_all_(c2p[0], &ginit, sizeof(ginit))) {
+            close(p2c[1]);
+            close(c2p[0]);
+            (void)waitpid(pid, &status, 0);
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 77) {
+                printf("  SKIP x11 xi2 gtk3 xtest: libgtk-3.so.0 / X11 GTK unavailable\n");
+                return;
+            }
+            LNV_CHECK(false && "GTK3 drop-target child failed during startup");
             return;
         }
-        LNV_CHECK(false && "GTK3 drop-target child failed during startup");
-        return;
     }
 
     tdpy = api.xopen(NULL);
@@ -4155,7 +4237,7 @@ static void test_linux_x11_xi2_gtk3_xtest_(SdlFx *f)
     (void)api.xmove(tdpy, src_xid, 80, 120);
     (void)api.xflush(tdpy);
 
-    deadline = lnv_time_now_ns() + 2000LL * LNV_NS_PER_MS;
+    deadline = lnv_time_now_ns() + 5000LL * LNV_NS_PER_MS;
     memset(&wa, 0, sizeof(wa));
     while (lnv_time_now_ns() < deadline) {
         tst_gtk_pump_ms_(f->p, 20);
@@ -4380,6 +4462,143 @@ static void test_outgoing_dnd_native_contract(void)
         DestroyWindow(msg_hw);
     }
 
+    /* 2c. 41#5 / KI-1043: preview hotspot clamping in double avoids LONG overflow on extreme DIP inputs. */
+    {
+        int32_t hx = -1, hy = -1;
+        lnv_win32_drag_clamp_hotspot_for_test_(1, 2, 1.5f, 4u, 4u, &hx, &hy);
+        LNV_CHECK_EQ_INT(hx, 2);
+        LNV_CHECK_EQ_INT(hy, 3);
+        lnv_win32_drag_clamp_hotspot_for_test_(-5, INT32_MIN, 1.5f, 4u, 4u, &hx, &hy);
+        LNV_CHECK_EQ_INT(hx, 0);
+        LNV_CHECK_EQ_INT(hy, 0);
+        lnv_win32_drag_clamp_hotspot_for_test_(INT32_MAX, 99999, 2.0f, 4u, 4u, &hx, &hy);
+        LNV_CHECK_EQ_INT(hx, 3);
+        LNV_CHECK_EQ_INT(hy, 3);
+        lnv_win32_drag_clamp_hotspot_for_test_(2, 2, (float)NAN, 4u, 4u, &hx, &hy);
+        LNV_CHECK_EQ_INT(hx, 0);
+        LNV_CHECK_EQ_INT(hy, 0);
+    }
+
+    /* 2d. 41#16 / KI-1049: BITMAPV5HEADER image/bmp advertises & serves BOTH CF_DIBV5 and CF_DIB via GetData,
+     *     stripping bfOffBits gap bytes and preserving BI_BITFIELDS masks; corrupt BMP fails shell create. */
+    {
+        uint32_t comp_i;
+        for (comp_i = 0u; comp_i < 2u; ++comp_i) {
+            static const uint8_t px[16] = {
+                0x11u, 0x22u, 0x33u, 0xFFu, 0x44u, 0x55u, 0x66u, 0xFFu,
+                0x77u, 0x88u, 0x99u, 0xFFu, 0xAAu, 0xBBu, 0xCCu, 0xFFu
+            };
+            uint32_t bi_comp = (comp_i == 0u) ? 0u /* BI_RGB */ : 3u /* BI_BITFIELDS */;
+            uint32_t mask_sz = (comp_i == 0u) ? 0u : 12u;
+            uint32_t off_bits = 14u + 124u + 8u; /* 8-byte gap between V5 header and pixel array */
+            uint8_t bmp[14u + 124u + 8u + 16u];
+            LnvDragPayload_ bpl;
+            LnvDragMimeItem_ bmi;
+            void *bshell;
+            IDataObject *bdobj;
+            FORMATETC bfmt;
+            STGMEDIUM bmed;
+
+            memset(bmp, 0, sizeof(bmp));
+            bmp[0] = (uint8_t)'B';
+            bmp[1] = (uint8_t)'M';
+            {
+                uint32_t fsz = (uint32_t)sizeof(bmp);
+                uint32_t bi_sz = 124u, w = 2u, h = 2u, sz_img = 16u;
+                uint16_t planes = 1u, bpp = 32u;
+                memcpy(bmp + 2u, &fsz, 4u);
+                memcpy(bmp + 10u, &off_bits, 4u);
+                memcpy(bmp + 14u, &bi_sz, 4u);
+                memcpy(bmp + 18u, &w, 4u);
+                memcpy(bmp + 22u, &h, 4u);
+                memcpy(bmp + 26u, &planes, 2u);
+                memcpy(bmp + 28u, &bpp, 2u);
+                memcpy(bmp + 30u, &bi_comp, 4u);
+                memcpy(bmp + 34u, &sz_img, 4u);
+                if (bi_comp == 3u) {
+                    uint32_t rm = 0x00FF0000u, gm = 0x0000FF00u, bm = 0x000000FFu;
+                    memcpy(bmp + 14u + 40u, &rm, 4u);
+                    memcpy(bmp + 14u + 44u, &gm, 4u);
+                    memcpy(bmp + 14u + 48u, &bm, 4u);
+                }
+            }
+            memset(bmp + 14u + 124u, 0x5Au, 8u);
+            memcpy(bmp + off_bits, px, sizeof(px));
+
+            memset(&bpl, 0, sizeof(bpl));
+            memset(&bmi, 0, sizeof(bmi));
+            bpl.allowed_actions = LNV_DRAG_ACTION_COPY;
+            strcpy(bmi.canon_mime, "image/bmp");
+            bmi.data = bmp;
+            bmi.size = sizeof(bmp);
+            bpl.mimes = &bmi;
+            bpl.mime_count = 1u;
+
+            bshell = lnv_win32_drag_create_shell_for_test_(&bpl);
+            LNV_REQUIRE(bshell != NULL);
+            bdobj = (IDataObject *)bshell;
+
+            memset(&bfmt, 0, sizeof(bfmt));
+            bfmt.dwAspect = DVASPECT_CONTENT;
+            bfmt.lindex = -1;
+            bfmt.tymed = TYMED_HGLOBAL;
+
+            /* CF_DIBV5 */
+            bfmt.cfFormat = CF_DIBV5;
+            LNV_CHECK(IDataObject_QueryGetData(bdobj, &bfmt) == S_OK);
+            memset(&bmed, 0, sizeof(bmed));
+            LNV_CHECK(SUCCEEDED(IDataObject_GetData(bdobj, &bfmt, &bmed)));
+            {
+                const uint8_t *d = (const uint8_t *)GlobalLock(bmed.hGlobal);
+                uint32_t got_bi = 0u;
+                LNV_REQUIRE(d != NULL);
+                LNV_CHECK(GlobalSize(bmed.hGlobal) >= 124u + sizeof(px));
+                memcpy(&got_bi, d, 4u);
+                LNV_CHECK_EQ_U64(got_bi, 124u);
+                LNV_CHECK(memcmp(d + 124u, px, sizeof(px)) == 0);
+                GlobalUnlock(bmed.hGlobal);
+                ReleaseStgMedium(&bmed);
+            }
+
+            /* CF_DIB (40-byte BITMAPINFOHEADER fallback for targets that only accept CF_DIB) */
+            bfmt.cfFormat = CF_DIB;
+            LNV_CHECK(IDataObject_QueryGetData(bdobj, &bfmt) == S_OK);
+            memset(&bmed, 0, sizeof(bmed));
+            LNV_CHECK(SUCCEEDED(IDataObject_GetData(bdobj, &bfmt, &bmed)));
+            {
+                const uint8_t *d = (const uint8_t *)GlobalLock(bmed.hGlobal);
+                uint32_t got_bi = 0u;
+                LNV_REQUIRE(d != NULL);
+                LNV_CHECK(GlobalSize(bmed.hGlobal) >= 40u + mask_sz + sizeof(px));
+                memcpy(&got_bi, d, 4u);
+                LNV_CHECK_EQ_U64(got_bi, 40u);
+                if (mask_sz == 12u) {
+                    LNV_CHECK(memcmp(d + 40u, bmp + 14u + 40u, 12u) == 0);
+                }
+                LNV_CHECK(memcmp(d + 40u + mask_sz, px, sizeof(px)) == 0);
+                GlobalUnlock(bmed.hGlobal);
+                ReleaseStgMedium(&bmed);
+            }
+
+            lnv_win32_drag_unbind_shell_for_test_(bshell);
+            lnv_win32_drag_release_shell_for_test_(bshell);
+        }
+        {
+            uint8_t bad_bmp[16] = {'X', 'X', 0};
+            LnvDragPayload_ bpl;
+            LnvDragMimeItem_ bmi;
+            memset(&bpl, 0, sizeof(bpl));
+            memset(&bmi, 0, sizeof(bmi));
+            bpl.allowed_actions = LNV_DRAG_ACTION_COPY;
+            strcpy(bmi.canon_mime, "image/bmp");
+            bmi.data = bad_bmp;
+            bmi.size = sizeof(bad_bmp);
+            bpl.mimes = &bmi;
+            bpl.mime_count = 1u;
+            LNV_CHECK(lnv_win32_drag_create_shell_for_test_(&bpl) == NULL);
+        }
+    }
+
     /* 3. Calling start_drag on a COM MTA thread returns LNV_ERR_PRECONDITION. */
     LNV_REQUIRE(lnv_thread_create(NULL, dnd_mta_thread_fn_, &mta_rc, "dnd_mta", &th) == LNV_OK);
     lnv_thread_join(th);
@@ -4546,6 +4765,17 @@ static void test_app_menu_native_contract(void)
     sfx_destroy(&f);
 }
 
+/* KI-1095: desktop apps must allow the OS screensaver by default (SDL3 disables it unless opted in). */
+static void test_screensaver_allowed_by_default(void)
+{
+    SdlFx f;
+    bool skipped = false;
+    if (!sfx_init(&f, &skipped)) return;
+    LNV_CHECK(SDL_GetHintBoolean(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, false));
+    LNV_CHECK(SDL_ScreenSaverEnabled());
+    sfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -4574,6 +4804,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.tray_sdl3_lifecycle", test_tray_sdl3_lifecycle},
     {"conformance.platform.outgoing_dnd_native_contract", test_outgoing_dnd_native_contract},
     {"conformance.platform.app_menu_native_contract", test_app_menu_native_contract},
+    {"conformance.platform.screensaver_allowed_by_default", test_screensaver_allowed_by_default},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif

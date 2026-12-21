@@ -175,15 +175,11 @@ LnvResult lnv_context_check_thread(const LnvContext *ctx)
     return lnv_thread_current_id() == ctx->owner_thread ? LNV_OK : LNV_ERR_WRONG_THREAD;
 }
 
-LnvResult lnv_context_fail(const LnvContext *ctx, LnvResult result, const char *fmt, ...)
+LnvResult lnv_context_failv(const LnvContext *ctx, LnvResult result, const char *fmt, va_list args)
 {
-    va_list args;
-    int n;
-    n = -1;
+    int n = -1;
     if (fmt != NULL) {
-        va_start(args, fmt);
         n = vsnprintf(lnv_context_error_.message, sizeof(lnv_context_error_.message), fmt, args);
-        va_end(args);
     }
     if (n < 0) lnv_context_error_.message[0] = '\0';
     lnv_context_error_.ctx = ctx;
@@ -192,6 +188,16 @@ LnvResult lnv_context_fail(const LnvContext *ctx, LnvResult result, const char *
                       lnv_context_error_.message);
     }
     return result;
+}
+
+LnvResult lnv_context_fail(const LnvContext *ctx, LnvResult result, const char *fmt, ...)
+{
+    va_list args;
+    LnvResult r;
+    va_start(args, fmt);
+    r = lnv_context_failv(ctx, result, fmt, args);
+    va_end(args);
+    return r;
 }
 
 const char *lnv_context_last_error(const LnvContext *ctx)
@@ -207,12 +213,19 @@ void lnv_context_clear_error(const LnvContext *ctx)
     }
 }
 
+void lnv_context_logv(const LnvContext *ctx, LnvLogLevel level, const char *module, const char *file, int32_t line,
+                      const char *fmt, va_list args)
+{
+    if (ctx == NULL) return;
+    lnv_log_writev(ctx->log, level, module, file, line, fmt, args);
+}
+
 void lnv_context_log(const LnvContext *ctx, LnvLogLevel level, const char *module, const char *file, int32_t line,
                      const char *fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
-    lnv_log_writev(ctx->log, level, module, file, line, fmt, args);
+    lnv_context_logv(ctx, level, module, file, line, fmt, args);
     va_end(args);
 }
 

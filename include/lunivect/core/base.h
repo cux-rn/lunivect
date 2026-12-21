@@ -26,12 +26,15 @@ LNV_EXTERN_C_BEGIN
  * Runtime library version, encoded like LNV_MAKE_VERSION. Compare with LNV_VERSION to
  * detect a mismatch between headers and a dynamically linked library.
  * @thread any-thread
+ * @ownership None.
+ * @return Packed version integer.
  */
 LNV_API uint32_t lnv_version(void);
 
 /**
  * Human-readable build description: version, compiler, architecture, build type.
  * @return Static string; never NULL.
+ * @ownership Static storage duration (borrowed).
  * @thread any-thread
  */
 LNV_API const char *lnv_build_info(void);
@@ -70,9 +73,9 @@ enum {
     LNV_RESULT_LIST_END_ = 1
 };
 
-/** Symbolic name ("LNV_ERR_STALE_HANDLE"); "LNV_ERR_UNKNOWN" for unknown values. @thread any-thread */
+/** Symbolic name ("LNV_ERR_STALE_HANDLE"); "LNV_ERR_UNKNOWN" for unknown values. @thread any-thread @ownership None. @return Static NUL-terminated string. */
 LNV_API const char *lnv_result_name(LnvResult result);
-/** Short English description. @thread any-thread */
+/** Short English description. @thread any-thread @ownership None. @return Static NUL-terminated string. */
 LNV_API const char *lnv_result_description(LnvResult result);
 
 /* ---- String view -------------------------------------------------------- */
@@ -106,13 +109,15 @@ typedef void (*LnvPanicHandler)(const char *file, int line, const char *message,
  * Install a process-wide panic hook (e.g. to write a crash dump). This is the only
  * process-wide mutable setting in Core; set it once during start-up.
  * @thread any-thread
+ * @ownership Borrows `user` until replaced or cleared.
+ * @return None.
  */
 LNV_API void lnv_set_panic_handler(LnvPanicHandler handler, void *user);
 
-/** Report an unrecoverable internal error, call the panic hook, then abort(). */
+/** Report an unrecoverable internal error, call the panic hook, then abort(). @thread any-thread @ownership Borrows `file` and `message`. @return Does not return. */
 LNV_NORETURN LNV_API void lnv_panic(const char *file, int line, const char *message);
 
-/** Internal: reports a failed LNV_VERIFY_ARG and returns LNV_ERR_INVALID_ARGUMENT. */
+/** Internal: reports a failed LNV_VERIFY_ARG and returns LNV_ERR_INVALID_ARGUMENT. @thread any-thread @ownership Borrows `file` and `expression`. @return LNV_ERR_INVALID_ARGUMENT. */
 LNV_API LnvResult lnv_verify_arg_failed_(const char *file, int line, const char *expression);
 
 #if defined(LNV_DEBUG)

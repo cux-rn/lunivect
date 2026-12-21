@@ -326,6 +326,82 @@ def check_abi(baseline, current):
     return errors
 
 
+def check_struct_experimental_members(root, experimental_types):
+    """RFC-0021 §4.5 (2026-12-21 A6): stable aggregates referencing experimental types must tag each member."""
+    inc_dir = pathlib.Path(root) / "include" / "lunivect"
+    if not inc_dir.is_dir() or not experimental_types:
+        return []
+    tools_docs = pathlib.Path(__file__).resolve().parents[1] / "docs"
+    if str(tools_docs) not in sys.path:
+        sys.path.insert(0, str(tools_docs))
+    import api_reference  # noqa: E402
+
+    exp_pat = re.compile(r"\b(" + "|".join(re.escape(t) for t in sorted(set(experimental_types))) + r")\b")
+    comment_re = re.compile(r"/\*.*?\*/|//.*$")
+    errors = []
+    for p in sorted(inc_dir.rglob("*.h")):
+        rel = p.relative_to(inc_dir).as_posix()
+        for it, eff_stab in api_reference.resolve_stability(api_reference.parse(p)):
+            if it[0] != "item" or eff_stab != "stable":
+                continue
+            _, name, code, _comment = it
+            stripped_lead = code.lstrip()
+            if not stripped_lead.startswith(("typedef struct", "typedef union", "struct ", "union ")):
+                continue
+            if "{" not in code:
+                continue
+            prev_exp = False
+            in_body = False
+            in_block_cmt = False
+            block_cmt_exp = False
+            for raw_ln in code.splitlines():
+                if not in_body:
+                    if "{" in raw_ln:
+                        in_body = True
+                    continue
+                if in_block_cmt:
+                    if "@stability experimental" in raw_ln:
+                        block_cmt_exp = True
+                    end_idx = raw_ln.find("*/")
+                    if end_idx >= 0:
+                        in_block_cmt = False
+                        rest = comment_re.sub("", raw_ln[end_idx + 2:]).strip()
+                        if block_cmt_exp:
+                            prev_exp = True
+                        block_cmt_exp = False
+                        if not rest:
+                            continue
+                        clean = rest
+                    else:
+                        continue
+                else:
+                    if "@stability experimental" in raw_ln:
+                        prev_exp = True
+                    stripped_no_single = comment_re.sub("", raw_ln)
+                    open_idx = stripped_no_single.find("/*")
+                    if open_idx >= 0:
+                        in_block_cmt = True
+                        block_cmt_exp = ("@stability experimental" in stripped_no_single[open_idx:])
+                        before = stripped_no_single[:open_idx].strip()
+                        if not before:
+                            continue
+                        clean = before
+                    else:
+                        clean = stripped_no_single.strip()
+                        if not clean:
+                            continue
+                m = exp_pat.search(clean)
+                if m:
+                    if "@stability experimental" not in raw_ln and not prev_exp:
+                        errors.append(
+                            f"ABI break: stable aggregate '{name}' (lunivect/{rel}) member "
+                            f"'{clean}' references experimental type '{m.group(1)}' "
+                            f"without '@stability experimental' annotation"
+                        )
+                prev_exp = False
+    return errors
+
+
 def check_repo_abi(root, allow_missing_baseline=False):
     """Entry point called by check_repo.py. Fails closed when specs/abi-1.0.json is missing
     unless allow_missing_baseline=True (for synthetic minimal-directory unit tests)."""
@@ -344,6 +420,7 @@ def check_repo_abi(root, allow_missing_baseline=False):
                 empty_base = {"stable_functions": {}, "stable_constants": {}}
                 r4_errors, _ = check_abi_detailed(empty_base, current)
                 errors.extend(r4_errors)
+                errors.extend(check_struct_experimental_members(root, current.get("experimental_types", [])))
             except (OSError, ValueError, KeyError) as exc:
                 errors.append(f"ABI check failed to load schemas/api.schema.json: {exc}")
         return errors
@@ -356,9 +433,60 @@ def check_repo_abi(root, allow_missing_baseline=False):
     except (OSError, ValueError, KeyError) as exc:
         return [f"ABI check failed to load inputs: {exc}"]
     det_errors, warnings = check_abi_detailed(baseline, current)
+    det_errors.extend(check_struct_experimental_members(root, current.get("experimental_types", [])))
+    for k in find_experimental_only_widget_constants(root, baseline.get("stable_constants", {})):
+        det_errors.append(
+            f"ABI break: baseline stable constant '{k}' belongs exclusively to experimental widget metadata"
+        )
     for w in warnings:
         print(w, file=sys.stderr)
     return det_errors
+
+
+def find_experimental_only_widget_constants(root, const_names):
+    """Return sorted constant names belonging exclusively to experimental widgets in metadata/widgets.
+
+    Covers LNV_WIDGET_*, LNV_PROP_* (including attached properties and enum values),
+    LNV_UI_EVENT_* (stripping leading `on`), and LNV_ROLE_* (including virtual sub-item roles).
+    """
+    wdir = pathlib.Path(root) / "metadata" / "widgets"
+    if not wdir.is_dir():
+        return []
+    owners = {}
+    for p in sorted(wdir.glob("*.json")):
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        stab = d.get("stability", "stable")
+        wname = d.get("name", "")
+        if wname:
+            wmacro = "LNV_WIDGET_" + re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", wname).upper()
+            owners.setdefault(wmacro, set()).add(stab)
+        sem = d.get("semantics") or {}
+        if sem.get("role"):
+            rmacro = "LNV_ROLE_" + sem["role"].upper()
+            owners.setdefault(rmacro, set()).add(stab)
+            for suffix in ("_ITEM", "_ROW", "_CELL", "_HEADER"):
+                owners.setdefault(rmacro + suffix, set()).add(stab)
+        for prop in list(d.get("properties", [])) + list(d.get("attachedProperties", [])):
+            pname = prop.get("name", "")
+            if not pname:
+                continue
+            pmacro = "LNV_PROP_" + re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", pname).upper()
+            owners.setdefault(pmacro, set()).add(stab)
+            for v in prop.get("values", []):
+                vmacro = pmacro + "_" + re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", v).upper()
+                owners.setdefault(vmacro, set()).add(stab)
+        for ev in d.get("events", []):
+            ename = ev.get("name", "")
+            if not ename:
+                continue
+            if ename.startswith("on") and len(ename) > 2 and ename[2].isupper():
+                ename = ename[2:]
+            emacro = "LNV_UI_EVENT_" + re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", ename).upper()
+            owners.setdefault(emacro, set()).add(stab)
+    return sorted(k for k in const_names if k in owners and "stable" not in owners[k])
 
 
 def write_baseline(path, snapshot):
@@ -404,6 +532,11 @@ def main(argv=None):
         return 1
     baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
     errs, warns = check_abi_detailed(baseline, current)
+    errs.extend(check_struct_experimental_members(root, current.get("experimental_types", [])))
+    for k in find_experimental_only_widget_constants(root, baseline.get("stable_constants", {})):
+        errs.append(
+            f"ABI break: baseline stable constant '{k}' belongs exclusively to experimental widget metadata"
+        )
     for w in warns:
         print(w, file=sys.stderr)
     if errs:
@@ -413,6 +546,14 @@ def main(argv=None):
         return 1
 
     if args.update_additive:
+        base_const_names = set(baseline.get("stable_constants", {}))
+        new_const_names = [k for k in current["stable_constants"] if k not in base_const_names]
+        bad_new = find_experimental_only_widget_constants(root, new_const_names)
+        if bad_new:
+            print("ABI update-additive FAILED (experimental-only widget constants must not enter stable baseline):")
+            for k in bad_new:
+                print(f"  {k}")
+            return 1
         added_fns = len(current["stable_functions"]) - len(baseline.get("stable_functions", {}))
         added_consts = len(current["stable_constants"]) - len(baseline.get("stable_constants", {}))
         write_baseline(baseline_path, current)

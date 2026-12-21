@@ -750,7 +750,7 @@ LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValue *value
     return LNV_OK;
 }
 
-LnvResult lnv_store_get(LnvStore *store, const char *path, LnvValue *out_value)
+LnvResult lnv_store_get(const LnvStore *store, const char *path, LnvValue *out_value)
 {
     size_t plen = 0u, idx;
     LnvResult r;

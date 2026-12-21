@@ -74,6 +74,9 @@ def declaration_name(code):
         m2 = re.search(r"\}\s*([A-Za-z_]\w*)\s*;$", flat) or re.search(r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)", flat) \
             or re.search(r"\b([A-Za-z_]\w*)\s*;$", flat)
         return m2.group(1) if m2 else None
+    m_agg = re.match(r"^(?:struct|union)\s+([A-Za-z_]\w*)\s*\{", flat)
+    if m_agg:
+        return m_agg.group(1)
     if flat.startswith("#define"):
         return None
     return m.group(1) if m else None
@@ -126,7 +129,9 @@ def parse(path):
             pending = []
             i += 1
             continue
-        if s.startswith(("LNV_API", "LNV_NORETURN LNV_API", "LNV_DEPRECATED(", "typedef", "LNV_INLINE")):
+        if s.startswith(("LNV_API", "LNV_NORETURN LNV_API", "LNV_DEPRECATED(", "typedef", "LNV_INLINE")) or (
+            s.startswith(("struct ", "union ")) and "{" in s
+        ):
             code, depth = [], 0
             inline = s.startswith("LNV_INLINE")
             while i < n:
@@ -163,6 +168,7 @@ def resolve_stability(items):
     """
     file_stab = None
     section_stab = None
+    last_typedef_stab = None
     out = []
     for it in items:
         kind = it[0]
@@ -171,15 +177,28 @@ def resolve_stability(items):
             if m:
                 file_stab = m.group(1)
                 section_stab = file_stab
+            last_typedef_stab = None
             out.append((it, file_stab))
         elif kind == "section":
             m = STABILITY_RE.search(it[1])
             section_stab = m.group(1) if m else file_stab
+            last_typedef_stab = None
             out.append((it, section_stab))
         else:
-            comment = it[3]
+            _, _name, code, comment = it
             m = STABILITY_RE.search(comment)
-            eff = m.group(1) if m else section_stab
+            stripped = code.lstrip()
+            if m:
+                eff = m.group(1)
+            elif stripped.startswith("#define") and last_typedef_stab is not None:
+                # Constants immediately following a typedef inherit its @stability unless explicitly overridden.
+                eff = last_typedef_stab
+            else:
+                eff = section_stab
+            if stripped.startswith("typedef") and "{" not in code:
+                last_typedef_stab = eff
+            elif not stripped.startswith("#define"):
+                last_typedef_stab = None
             out.append((it, eff))
     return out
 

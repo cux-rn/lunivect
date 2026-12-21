@@ -5,6 +5,45 @@
 
 ---
 
+## 2026-12-21 · Claude · 汇总：桌面平台集成完成、GLES3 后端与 Android 平台层推进、Gemini 第 3 批修复合入（`#318`–`#372`）
+
+> 本汇总只记录 `main`（`cd5a187fc`，PR #372）已合并事实与当前未合入 PR 的真实状态；各 PR 细节见 `docs/handoff/2026-12-20-*.md` 与 `docs/handoff/2026-12-21-*.md`。
+
+### 当前状态（上一轮汇总截至 `#317`；此后 `#318`–`#372` 中合入 52 项 PR，含汇总 PR `#320`；`#362`、`#365`、`#366`、`#373` 未合入，`#312` 为外部 PR 未合入）
+
+- **桌面平台集成 `T5-PLAT-01`（`done (CI)`）**：
+  - 多格式 MIME 剪贴板（Part 3a `#319`）、BMP 图片剪贴板与 `fuzz_clipboard_bmp`（Part 3b `#328`）；
+  - 首选语言列表、文字方向与应用级 RTL 镜像（Part 4a `#347`，`fuzz_locale_tag`）、Windows/macOS/iOS/Linux 原生 BCP-47 查询（`#348`，`KI-297` 对 Android 仍 open）；
+  - 系统高对比度/减少动画/强调色查询与 `LnvApp` 自动跟随（Part 4b `#349`）、可选系统托盘（Part 5 `#350`）；
+  - 对外 OS 级拖放：Win32 OLE（Part 6 `#351`，审查者用真实鼠标在 Windows 上拖到资源管理器、拖回、按 Esc 实测通过）与 macOS / X11 XDND v5 / Wayland（Part 6b `#357`，含开始拖动时发 `POINTER_CANCEL`；审查者在 Xvfb + GTK3 目标上用 XTest 实测通过）、X11 DnD 测试去抖（`#371`，`KI-1002`）；
+  - macOS 原生全局应用菜单栏 `NSMenu`（Part 7 `#352`，macOS CI 通过）；
+  - 未测试：macOS 真机（跨进程拖放、托盘、`NSMenu`）、sway/mutter 上的 Wayland、带 AppIndicator / XDG Desktop Portal 的真实 Linux 桌面；`KI-185` open。
+- **GPU（`T7-GPU-01` `in progress`）**：
+  - GLES 3.0 / GL 3.3 后端：地基与 `shaderc` GLSL 输出 `#326`、着色器/管线/交换链/恢复 `#327`、Wayland `compatible_surface`/状态缓存/Android `AUTO` 回退 `#334`、Render2D GLES3 Golden 与基准及桌面 `AUTO` 回退 `#343`、Render3D/Scene3D/UI GLES3 测试与 30 张 Mesa 参考图 `#353`（`golden.gles3` 55 项在 Mesa、NVIDIA GL 3.3 与两台 Adreno 真机均通过）；
+  - `RFC-0027` 嵌入 API `include/lunivect/gpu_gles3.h`（`#369`；嵌入导入未在 Android 真机测试）；
+  - 修复 `KI-1000`（X11 + `WAYLAND_DISPLAY` 共存时 GLES3 回退建窗失败，`#364`）与 `KI-1001`（Android Vulkan 旋转表面优先 `IDENTITY` `preTransform`，`#368`，记为 `TD-027`）；
+  - Render3D GPU 计算粒子与 CPU 路径同帧语义统一（`#358`，`KI-298`）及派发边界种子复位（`#367`）；
+  - 剩余：`examples/embed-gles3`、Android `EGLImage` 外部视频纹理导入；背景模糊无公共 API/RFC，未实现；`KI-296` open。
+- **Android `T7-AND-01`（`in progress`）**：真机测试基线 `#325`；Part 1 `GameActivity` 骨架与 `examples/android-hello`（`#356`）、Part 2a IME 镜像/insets/方向/触觉（`#361`）、Part 4 系统字体发现与东南亚文字字典断行（API 31+，`#363`）已合入；Part 2b 安全区/IME 镜像同步/预测性返回（`#362`）、Part 3 首选语言/系统偏好/主题事件（`#365`）、Part 6 双 ABI Prefab v2 AAR（`#366`）为审查中的未合入 PR（`in progress`）。
+- **UI 控件**：
+  - `T5-UI-05`（`in progress`）：`TextArea` 与共用编辑核心 + `RFC-0023` Rev5（`#335`）、`ComboBox`/`Toast`（`#338`）、可输入/可筛选 `ComboBox`（`#344`）已合入；`KI-280`–`KI-282` 的状态文件尚未关闭；
+  - `T5-UI-06`（`done (CI)`）：`TreeView`/`TableView`/`PropertyGrid`/`RichText`/`SpinBox` 补完与 PR H 修复（`#341`，`KI-283` fixed）；
+  - `T5-UI-08-P5`（`done (CI)`）：默认外观再提一档（`#323`）与分隔线/边框物理像素对齐（`#345`）；
+  - `T5-UI-07`（`in progress`）：`load_layout` 浮动窗恢复与虚拟桌面坐标（`#318`，`KI-403`）；剩指针拖出成窗、跨窗停靠与拖回、次级窗口 UIA。
+- **规范与工作台**：`RFC-0028` 桌面工作台基础设施 Accepted（`#321`，含 `RFC-0026` §7 四个 macOS 菜单角色）；`RFC-0025` 移动端平台层 Accepted（`#324`）；`RFC-0023` Revision 6（`T5-EXT-01` 第一批扩展控件精确 C API，`Timeline` 更名 `TimelineView`）Accepted（`#370`）；`LnvUndoStack` 合入 Core（`#372`，`T5-WB-05` 部分，`LnvSettings` 待做）。
+- **质量修复（`T5-QA-02` / `T6-QA-02`，Gemini 第 3 批）**：UI 内存安全与密码字段隐私（PR E `#329`）、Scene3D/Render3D（PR F `#330`）、`ModelImport`（PR A `#331`、PR B `#339`、未对齐读取与 fuzz 库插桩 `#342`）、D3D12（PR G `#332`）、平台与剪贴板（PR D `#333`）、DockSpace/多视口（PR C `#336`）、`KI-247` 与错误处理（PR J `#337`）、无障碍/UIA（PR I `#354`）、Layout 运行时 `when`/`Repeat` 同步重入（`#355`，`KI-299`）、UIA 探针等待泵消息（`#346`，`KI-289` open 观察中）、启动期回退探测日志降级（`#360`）、文档跟进（`#340`）。
+- **文档与流程**：2026-12-20 汇总（`#320`）、README 同步（`#322`）、Neon 的 KI 编号区间扩展到 `1000–1999`（`#359`）。
+
+### 接下来
+1. **Gemini 第 4 批审查结果**：已完成逐条核实分诊，按模块修复；首个修复 PR `#373`（`44-layout` 13 项，`KI-1005`–`KI-1017`）待审，其余模块随后。
+2. **`T5-EXT-01`**：按 `RFC-0023` Revision 6 实现 `CodeEditor`（依赖的 `LnvUndoStack` 已合入），随后 `TerminalView`/`TimelineView`/`WaveformView`/`SpectrumView`。
+3. **`T7-AND-01` 剩余部分**：审查并合入 `#362`、`#365`、`#366`，接着做音频/媒体部分，并在两台测试机完成 `KI-297` 的 Android 验证。
+4. **`T5-SEC-02`**：OSV-Scanner、`clang-tidy`、MSVC `/analyze`、`.clang-format` 与 DCO。
+5. **文档**：关闭已由合并 PR 修复但状态文件仍为 open / in progress 的 KI（如 `KI-280`–`KI-282`），并持续同步 `feature-matrix.md` 与 `TASKS.md`。
+6. 并行项：`T5-UI-07` 剩余切片、`T5-WB-01`–`06`、`T7-GPU-01` 剩余项（`examples/embed-gles3`、Android 外部视频纹理导入）、`T5-DEV-01`。
+
+---
+
 ## 2026-12-20 · Neon · 汇总：Phase 5 规范/主题升级/DockSpace/桌面平台 14 项 PR 合入（截至 `#317`）、Claude 接回审查与 `KNOWN_ISSUES.md` 快照刷新
 
 > 独立临时审查交接归档：`docs/handoff/2026-12-20-KI-402-review-handoff.md`；本汇总只记录 `main`（`714af5282`）已合并事实与当前待审队列真实状态。

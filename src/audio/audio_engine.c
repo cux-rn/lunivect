@@ -646,11 +646,14 @@ static LnvResult lnv_audio_engine_create_internal_(LnvContext *ctx, const LnvAud
     }
     *out_engine = NULL;
     if (desc != NULL) {
-        if (desc->size < sizeof(uint32_t) || desc->size > sizeof(LnvAudioEngineDesc)) {
+        size_t copy_n;
+        if (desc->size < sizeof(uint32_t)) {
             return LNV_ERR_INVALID_ARGUMENT;
         }
         d = lnv_audio_engine_desc_default();
-        memcpy(&d, desc, desc->size);
+        copy_n = desc->size < sizeof(d) ? desc->size : sizeof(d);
+        memcpy(&d, desc, copy_n);
+        d.size = (uint32_t)sizeof(d);
     } else {
         d = lnv_audio_engine_desc_default();
     }
@@ -744,11 +747,14 @@ LnvResult lnv_audio_output_open(LnvAudioEngine *engine, const LnvAudioOutputDesc
     if (!lnv_audio_check_engine_thread_(engine)) return LNV_ERR_WRONG_THREAD;
 
     if (desc != NULL) {
-        if (desc->size < sizeof(uint32_t) || desc->size > sizeof(LnvAudioOutputDesc)) {
+        size_t copy_n;
+        if (desc->size < sizeof(uint32_t)) {
             return LNV_ERR_INVALID_ARGUMENT;
         }
         d = lnv_audio_output_desc_default();
-        memcpy(&d, desc, desc->size);
+        copy_n = desc->size < sizeof(d) ? desc->size : sizeof(d);
+        memcpy(&d, desc, copy_n);
+        d.size = (uint32_t)sizeof(d);
     } else {
         d = lnv_audio_output_desc_default();
     }
@@ -1322,11 +1328,14 @@ LnvResult lnv_audio_stream_create(LnvAudioOutput *output, const LnvAudioStreamDe
     if (!lnv_audio_check_output_thread_(output)) return LNV_ERR_WRONG_THREAD;
 
     if (desc != NULL) {
-        if (desc->size < sizeof(uint32_t) || desc->size > sizeof(LnvAudioStreamDesc)) {
+        size_t copy_n;
+        if (desc->size < sizeof(uint32_t)) {
             return LNV_ERR_INVALID_ARGUMENT;
         }
         d = lnv_audio_stream_desc_default();
-        memcpy(&d, desc, desc->size);
+        copy_n = desc->size < sizeof(d) ? desc->size : sizeof(d);
+        memcpy(&d, desc, copy_n);
+        d.size = (uint32_t)sizeof(d);
     } else {
         d = lnv_audio_stream_desc_default();
     }
@@ -1945,11 +1954,14 @@ LnvResult lnv_audio_bus_create(LnvAudioOutput *output, const LnvAudioBusDesc *de
     if (output->desc.mode == LNV_AUDIO_MODE_BITPERFECT) return LNV_ERR_PRECONDITION;
 
     if (desc != NULL) {
-        if (desc->size < sizeof(uint32_t) || desc->size > sizeof(LnvAudioBusDesc)) {
+        size_t copy_n;
+        if (desc->size < sizeof(uint32_t)) {
             return LNV_ERR_INVALID_ARGUMENT;
         }
         d = lnv_audio_bus_desc_default();
-        memcpy(&d, desc, desc->size);
+        copy_n = desc->size < sizeof(d) ? desc->size : sizeof(d);
+        memcpy(&d, desc, copy_n);
+        d.size = (uint32_t)sizeof(d);
     } else {
         d = lnv_audio_bus_desc_default();
     }
@@ -2160,11 +2172,14 @@ LnvResult lnv_audio_tap_create(LnvAudioOutput *output, const LnvAudioTapDesc *de
     if (!lnv_audio_check_output_thread_(output)) return LNV_ERR_WRONG_THREAD;
 
     if (desc != NULL) {
-        if (desc->size < sizeof(uint32_t) || desc->size > sizeof(LnvAudioTapDesc)) {
+        size_t copy_n;
+        if (desc->size < sizeof(uint32_t)) {
             return LNV_ERR_INVALID_ARGUMENT;
         }
         d = lnv_audio_tap_desc_default();
-        memcpy(&d, desc, desc->size);
+        copy_n = desc->size < sizeof(d) ? desc->size : sizeof(d);
+        memcpy(&d, desc, copy_n);
+        d.size = (uint32_t)sizeof(d);
     } else {
         d = lnv_audio_tap_desc_default();
     }
@@ -2393,11 +2408,16 @@ LnvResult lnv_audio_dsp_create(LnvAudioOutput *output, const LnvAudioDspDesc *de
     if (!lnv_audio_check_output_thread_(output)) return LNV_ERR_WRONG_THREAD;
     if (output->desc.mode == LNV_AUDIO_MODE_BITPERFECT) return LNV_ERR_PRECONDITION;
 
-    if (desc->size < sizeof(uint32_t) || desc->size > sizeof(LnvAudioDspDesc)) {
-        return LNV_ERR_INVALID_ARGUMENT;
+    {
+        size_t copy_n;
+        if (desc->size < sizeof(uint32_t)) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
+        d = lnv_audio_dsp_desc_default();
+        copy_n = desc->size < sizeof(d) ? desc->size : sizeof(d);
+        memcpy(&d, desc, copy_n);
+        d.size = (uint32_t)sizeof(d);
     }
-    d = lnv_audio_dsp_desc_default();
-    memcpy(&d, desc, desc->size);
 
     if (d.kind < LNV_AUDIO_DSP_EQ || d.kind > LNV_AUDIO_DSP_STRETCH) {
         return LNV_ERR_INVALID_ARGUMENT;

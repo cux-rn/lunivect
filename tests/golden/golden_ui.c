@@ -2215,7 +2215,7 @@ static void ui_g_run_combo_toast_scene(LnvGpuBackend backend, uint32_t mode)
     LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TOAST, &toast) == LNV_OK);
     LNV_CHECK_OK(lnv_node_set_length(ui, toast, LNV_PROP_WIDTH, lnv_length_dp((float)W)));
     LNV_CHECK_OK(lnv_node_set_length(ui, toast, LNV_PROP_HEIGHT, lnv_length_dp((float)H)));
-    LNV_CHECK_OK(lnv_node_set_enum(ui, toast, LNV_PROP_PLACEMENT, 0u)); /* topRight (mirrored in RTL) */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, toast, LNV_PROP_PLACEMENT, LNV_PROP_PLACEMENT_TOP_RIGHT)); /* topRight (mirrored in RTL) */
     {
         LnvToastDesc d1 = lnv_toast_desc_default();
         LnvToastDesc d2 = lnv_toast_desc_default();

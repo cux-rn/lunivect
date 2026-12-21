@@ -99,6 +99,25 @@ bool lnv_layout_bval_truthy_(const LnvLayoutBVal_ *bv);
 
 /* Resolve a static `LnvlSemaVal` into an `LnvValue` (shared by theme builder and runtime).
  * Temporary arrays (`grad_stops`, `tracks`) are written into caller-provided scratch buffers. */
+LnvResult lnv_layout_sema_val_to_ui_ex_(const LnvlSemaDoc *doc,
+                                        const LnvlSemaVal *sv,
+                                        LnvValueType expected_type,
+                                        const LnvPropertyInfo *prop_info,
+                                        LnvUi *ui,
+                                        LnvNode cmd_scope,
+                                        const LnvTheme *eff_theme,
+                                        const LnvLayoutResolveHooks *hooks,
+                                        const LnvValue *param_vals,
+                                        const LnvlSemaDoc *param_raw_doc,
+                                        const uint32_t *param_raw_val_idxs,
+                                        uint32_t param_count,
+                                        LnvGradientStop *stop_scratch,
+                                        uint32_t stop_cap,
+                                        LnvGridTrack *track_scratch,
+                                        uint32_t track_cap,
+                                        LnvStrBuf *str_scratch,
+                                        LnvValue *out_val);
+
 LnvResult lnv_layout_sema_val_to_ui_(const LnvlSemaDoc *doc,
                                      const LnvlSemaVal *sv,
                                      LnvValueType expected_type,
@@ -126,6 +145,12 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
 
 /* Convert LnvlSemaVal easing payload to LnvEasing. */
 LnvEasing lnv_layout_make_easing_(uint8_t ease_kind, uint8_t step_jump, uint32_t step_count, const float bezier[4]);
+
+/* Resolve an enum/flag member name against the built-in schema for `prop_name`. */
+bool lnv_layout_schema_lookup_enum_(const char *prop_name, const char *ename, uint32_t *out_idx);
+
+/* Convert a float to int32_t without undefined behavior on NaN/Inf/out-of-range values. */
+LnvResult lnv_layout_f32_to_i32_checked_(float f, int32_t *out);
 
 /* Internal bridges into Lunivect::UI (defined in src/ui/, no LNV_API; static & unified shared link). */
 extern bool lnv_ui_dispatch_named_handler_(LnvUi *ui, const char *name, LnvUiEvent *event);

@@ -61,6 +61,16 @@ typedef struct LnvG2dLoopDesc {
     uint32_t max_steps_per_frame; /* 0 = 8; clamped [1, 64] */
 } LnvG2dLoopDesc;
 
+LNV_INLINE LnvG2dLoopDesc lnv_g2d_loop_desc_default(void)
+{
+    LnvG2dLoopDesc d;
+    d.size = (uint32_t)sizeof(LnvG2dLoopDesc);
+    d.fixed_dt_ns = 0;
+    d.max_frame_dt_ns = 0;
+    d.max_steps_per_frame = 0u;
+    return d;
+}
+
 typedef struct LnvG2dLoop {
     int64_t  fixed_dt_ns;
     int64_t  max_frame_dt_ns;
@@ -570,6 +580,21 @@ typedef struct LnvG2dTileMapDesc {
     LnvVec2     origin;      /* world origin of tile (0,0) top-left */
 } LnvG2dTileMapDesc;
 
+LNV_INLINE LnvG2dTileMapDesc lnv_g2d_tile_map_desc_default(void)
+{
+    LnvG2dTileMapDesc d;
+    d.size = (uint32_t)sizeof(LnvG2dTileMapDesc);
+    d.tileset.id = 0u;
+    d.width = 0u;
+    d.height = 0u;
+    d.layer_count = 1u;
+    d.tile_width = 0.0f;
+    d.tile_height = 0.0f;
+    d.origin.x = 0.0f;
+    d.origin.y = 0.0f;
+    return d;
+}
+
 /**
  * Create a multi-layer tilemap bound to `desc->tileset`.
  *
@@ -648,6 +673,44 @@ typedef struct LnvG2dEmitterDesc {
     float            spin_min_rad, spin_max_rad;
     LnvColor8        color_start, color_end;
 } LnvG2dEmitterDesc;
+
+LNV_INLINE LnvG2dEmitterDesc lnv_g2d_emitter_desc_default(void)
+{
+    LnvG2dEmitterDesc d;
+    d.size = (uint32_t)sizeof(LnvG2dEmitterDesc);
+    d.max_particles = 0u;
+    d.seed = 0u;
+    d.image.id = 0u;
+    d.src_px.x = 0.0f;
+    d.src_px.y = 0.0f;
+    d.src_px.w = 0.0f;
+    d.src_px.h = 0.0f;
+    d.blend = 0u;
+    d.world_space = false;
+    d.rate_per_sec = 0.0f;
+    d.life_min_s = 0.0f;
+    d.life_max_s = 0.0f;
+    d.speed_min = 0.0f;
+    d.speed_max = 0.0f;
+    d.angle_rad = 0.0f;
+    d.spread_rad = 0.0f;
+    d.gravity.x = 0.0f;
+    d.gravity.y = 0.0f;
+    d.drag = 0.0f;
+    d.size_start = 0.0f;
+    d.size_end = 0.0f;
+    d.spin_min_rad = 0.0f;
+    d.spin_max_rad = 0.0f;
+    d.color_start.r = 255u;
+    d.color_start.g = 255u;
+    d.color_start.b = 255u;
+    d.color_start.a = 255u;
+    d.color_end.r = 255u;
+    d.color_end.g = 255u;
+    d.color_end.b = 255u;
+    d.color_end.a = 0u;
+    return d;
+}
 
 /**
  * Create a fixed-capacity CPU particle emitter with deterministic seeded PRNG. Every float
@@ -883,6 +946,16 @@ typedef struct LnvG2dGridDesc {
     uint32_t initial_bodies; /* 0 = 256; at most 2^24 */
     uint32_t bucket_count;   /* power of two; 0 = 1024 */
 } LnvG2dGridDesc;
+
+LNV_INLINE LnvG2dGridDesc lnv_g2d_grid_desc_default(void)
+{
+    LnvG2dGridDesc d;
+    d.size = (uint32_t)sizeof(LnvG2dGridDesc);
+    d.cell_size = 0.0f;
+    d.initial_bodies = 0u;
+    d.bucket_count = 0u;
+    return d;
+}
 
 /**
  * Create a uniform spatial hash grid for 2D broad-phase queries (steady-state zero allocation).

@@ -8,6 +8,8 @@ set(LNV_CORE_SOURCES
     containers.c
     text.c
     math.c
+    shape_params.c
+    color_ops.c
     path.c
     log.c
     thread.c
@@ -18,7 +20,8 @@ set(LNV_CORE_SOURCES
     core_json_internal.c
     native.c
     event.c
-    context.c)
+    context.c
+    undo.c)
 list(TRANSFORM LNV_CORE_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_CORE_SOURCES ${LNV_CORE_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 

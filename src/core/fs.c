@@ -654,9 +654,16 @@ const LnvFileSystem *lnv_native_file_system(void)
 
 /* ==== Directory-rooted file system ======================================================= */
 
+typedef struct LnvDirFileSystemImpl_ {
+    LnvFileSystem iface;
+    const LnvAllocator *alloc;
+    char root_[LNV_PATH_MAX_BYTES];
+    size_t root_len_;
+} LnvDirFileSystemImpl_;
+
 static LnvResult lnv_fs_dir_open_(void *user, const char *path, LnvFile **out_file)
 {
-    const LnvDirFileSystem *fs = (const LnvDirFileSystem *)user;
+    const LnvDirFileSystemImpl_ *fs = (const LnvDirFileSystemImpl_ *)user;
     char rel[LNV_PATH_MAX_BYTES + 1u];
     size_t rel_len = 0;
     LnvResult r;
@@ -684,27 +691,49 @@ static LnvResult lnv_fs_dir_open_(void *user, const char *path, LnvFile **out_fi
     return r;
 }
 
-LnvResult lnv_dir_file_system_init(LnvDirFileSystem *fs, const char *root)
+LnvResult lnv_dir_file_system_create(const LnvAllocator *allocator, const char *root,
+                                     LnvFileSystem **out_fs)
 {
+    const LnvAllocator *alloc;
+    LnvDirFileSystemImpl_ *impl;
     size_t len;
-    LNV_VERIFY_ARG(fs != NULL && root != NULL);
+    if (out_fs != NULL) *out_fs = NULL;
+    LNV_VERIFY_ARG(root != NULL && out_fs != NULL);
+    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= LNV_ALLOCATOR_SIZE_1_0
+                                         && allocator->alloc != NULL && allocator->free != NULL));
     len = strlen(root);
     while (len > 1u && (root[len - 1u] == '/' || root[len - 1u] == '\\')) --len;
-    if (len == 0 || len >= LNV_PATH_MAX_BYTES) return LNV_ERR_INVALID_ARGUMENT;
-    memset(fs, 0, sizeof(*fs));
-    memcpy(fs->root_, root, len);
-    fs->root_[len] = '\0';
-    fs->root_len_ = len;
-    fs->iface.size = (uint32_t)sizeof(LnvFileSystem);
-    fs->iface.open_read = lnv_fs_dir_open_;
-    fs->iface.read = lnv_fs_native_read_;
-    fs->iface.file_size = lnv_fs_native_size_;
-    fs->iface.close = lnv_fs_native_close_;
-    fs->iface.user = fs;
-    fs->iface.map = lnv_fs_native_map_;
-    fs->iface.unmap = lnv_fs_native_unmap_;
-    fs->iface.seek = lnv_fs_native_seek_;
+    if (len == 0u || len >= LNV_PATH_MAX_BYTES) return LNV_ERR_INVALID_ARGUMENT;
+    alloc = allocator != NULL ? allocator : lnv_default_allocator();
+    impl = (LnvDirFileSystemImpl_ *)lnv_alloc(alloc, sizeof(*impl), LNV_ALIGNOF(LnvDirFileSystemImpl_));
+    if (impl == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(impl, 0, sizeof(*impl));
+    impl->alloc = alloc;
+    memcpy(impl->root_, root, len);
+    impl->root_[len] = '\0';
+    impl->root_len_ = len;
+    impl->iface.size = (uint32_t)sizeof(LnvFileSystem);
+    impl->iface.open_read = lnv_fs_dir_open_;
+    impl->iface.read = lnv_fs_native_read_;
+    impl->iface.file_size = lnv_fs_native_size_;
+    impl->iface.close = lnv_fs_native_close_;
+    impl->iface.user = impl;
+    impl->iface.map = lnv_fs_native_map_;
+    impl->iface.unmap = lnv_fs_native_unmap_;
+    impl->iface.seek = lnv_fs_native_seek_;
+    *out_fs = &impl->iface;
     return LNV_OK;
+}
+
+void lnv_dir_file_system_destroy(LnvFileSystem *fs)
+{
+    LnvDirFileSystemImpl_ *impl;
+    if (fs == NULL) return;
+    LNV_ASSERT(fs->open_read == lnv_fs_dir_open_ && fs->user != NULL);
+    if (LNV_UNLIKELY(fs->open_read != lnv_fs_dir_open_ || fs->user == NULL)) return;
+    impl = (LnvDirFileSystemImpl_ *)fs->user;
+    LNV_ASSERT(fs == &impl->iface && impl->alloc != NULL);
+    lnv_free(impl->alloc, impl, sizeof(*impl), LNV_ALIGNOF(LnvDirFileSystemImpl_));
 }
 
 /* ==== Read whole file ====================================================================== */

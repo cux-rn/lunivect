@@ -35,8 +35,8 @@ static const char *const lnvl_enum_tab_view_tab_bar_alignment_[] = { "start", "c
 static const char *const lnvl_enum_tab_view_tab_overflow_[] = { "scroll", "shrink" };
 static const char *const lnvl_enum_table_view_selection_mode_[] = { "none", "single", "multiple" };
 static const char *const lnvl_enum_table_view_scroll_bar_visibility_[] = { "auto", "always", "never" };
-static const char *const lnvl_enum_text_text_align_[] = { "start", "center", "end", "justify" };
-static const char *const lnvl_enum_text_text_wrap_[] = { "none", "word", "character" };
+static const char *const lnvl_enum_text_text_align_[] = { "start", "end", "left", "right", "center", "justify" };
+static const char *const lnvl_enum_text_text_wrap_[] = { "word", "character", "none" };
 static const char *const lnvl_enum_text_text_overflow_[] = { "clip", "ellipsis" };
 static const char *const lnvl_enum_toast_severity_[] = { "info", "success", "warning", "error" };
 static const char *const lnvl_enum_toast_placement_[] = { "topRight", "topCenter", "bottomRight", "bottomCenter" };
@@ -200,7 +200,7 @@ static const LnvlSchemaProp lnvl_schema_props_[] = {
     { "scrollOffset", 63u, 32u, LNVL_VTYPE_POINT, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "scrollBarVisibility", 96u, 32u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_table_view_scroll_bar_visibility_, 3u },
     { "text", 70u, 33u, LNVL_VTYPE_STRING, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
-    { "textAlign", 71u, 33u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_text_text_align_, 4u },
+    { "textAlign", 71u, 33u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_text_text_align_, 6u },
     { "textWrap", 73u, 33u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_text_text_wrap_, 3u },
     { "textOverflow", 72u, 33u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_text_text_overflow_, 2u },
     { "maxLines", 49u, 33u, LNVL_VTYPE_INT32, LNVL_PROP_FLAG_BINDABLE, true, false, 0, 0.0, NULL, 0u },
@@ -476,7 +476,7 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
 };
 
 static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
-    0xD923E91091C3C6D4ULL,
+    0xDFB93094B672608FULL,
     lnvl_schema_widgets_,
     41u,
     lnvl_schema_props_,

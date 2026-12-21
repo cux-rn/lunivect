@@ -2430,25 +2430,38 @@ LnvResult lnv_dock_space_active_panel(const LnvUi *ui, LnvNode dock,
 {
     LnvUiDockSpaceState_ *st = NULL;
     const LnvDockPanel_ *p;
+    size_t copy_len;
+    bool truncated = false;
     LnvResult r;
-    r = lnv_wds_resolve_(ui, dock, &st, NULL);
-    if (r != LNV_OK || st == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
+    if (out_len != NULL) *out_len = 0u;
     if (out_buf == NULL && buf_cap > 0u) return LNV_ERR_INVALID_ARGUMENT;
     if (out_buf == NULL && out_len == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_wds_resolve_(ui, dock, &st, NULL);
+    if (r != LNV_OK || st == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
 
     if (st->active_panel_slot < 0 || (uint32_t)st->active_panel_slot >= st->panels_cap ||
         !st->panels[st->active_panel_slot].occupied) {
-        if (out_len != NULL) *out_len = 0u;
         return LNV_ERR_NOT_FOUND;
+    }
+    if (out_buf == NULL || buf_cap == 0u) {
+        return LNV_ERR_LIMIT_EXCEEDED;
     }
 
     p = &st->panels[st->active_panel_slot];
-    if (out_len != NULL) *out_len = p->panel_id_len;
-    if (buf_cap < p->panel_id_len + 1u) {
-        return LNV_ERR_LIMIT_EXCEEDED;
+    copy_len = p->panel_id_len;
+    if (copy_len > buf_cap - 1u) {
+        copy_len = buf_cap - 1u;
+        while (copy_len > 0u && (((unsigned char)p->panel_id[copy_len]) & 0xC0u) == 0x80u) {
+            copy_len--;
+        }
+        truncated = true;
     }
-    memcpy(out_buf, p->panel_id, p->panel_id_len + 1u);
-    return LNV_OK;
+    if (copy_len > 0u) {
+        memcpy(out_buf, p->panel_id, copy_len);
+    }
+    out_buf[copy_len] = '\0';
+    if (out_len != NULL) *out_len = copy_len;
+    return truncated ? LNV_ERR_LIMIT_EXCEEDED : LNV_OK;
 }
 
 /* ==== Versioned UTF-8 JSON Layout Save / Load (T5-UI-07 Step 2, RFC-0023 §2.7) =============== */

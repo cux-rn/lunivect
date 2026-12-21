@@ -1198,6 +1198,12 @@
           "header": "lunivect/app.h",
           "signature": "LNV_API void lnv_a11y_win32_destroy(LnvA11yWin32Bridge *bridge);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_app_set_has_back_stack",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_app_set_has_back_stack(LnvApp *app, bool has_back_stack);",
+          "stability": "experimental"
         }
       ],
       "types": [
@@ -1274,25 +1280,25 @@
           "name": "LNV_APP_PREFS_NO_AUTO_HIGH_CONTRAST",
           "header": "lunivect/app.h",
           "value": "0x1u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_PREFS_NO_AUTO_REDUCED_MOTION",
           "header": "lunivect/app.h",
           "value": "0x2u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_PREFS_FOLLOW_SYSTEM_ACCENT",
           "header": "lunivect/app.h",
           "value": "0x4u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_PREFS_FOLLOW_SYSTEM_RTL",
           "header": "lunivect/app.h",
           "value": "0x8u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_FRAME_STATS_LIVE_RESIZE",
@@ -2034,6 +2040,7 @@
         "lunivect/core/alloc.h",
         "lunivect/core/atomic.h",
         "lunivect/core/base.h",
+        "lunivect/core/color_ops.h",
         "lunivect/core/containers.h",
         "lunivect/core/context.h",
         "lunivect/core/diag.h",
@@ -2047,9 +2054,11 @@
         "lunivect/core/overflow.h",
         "lunivect/core/pak.h",
         "lunivect/core/path.h",
+        "lunivect/core/shape_params.h",
         "lunivect/core/text.h",
         "lunivect/core/thread.h",
-        "lunivect/core/time.h"
+        "lunivect/core/time.h",
+        "lunivect/core/undo.h"
       ],
       "functions": [
         {
@@ -2129,6 +2138,72 @@
           "header": "lunivect/core/base.h",
           "signature": "LNV_API LnvResult lnv_verify_arg_failed_(const char *file, int line, const char *expression);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_color_to_oklab",
+          "header": "lunivect/core/color_ops.h",
+          "signature": "LNV_API LnvOklab lnv_color_to_oklab(LnvColor8 c);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_linear_to_oklab",
+          "header": "lunivect/core/color_ops.h",
+          "signature": "LNV_API LnvOklab lnv_linear_to_oklab(LnvColor c);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_oklab_to_color",
+          "header": "lunivect/core/color_ops.h",
+          "signature": "LNV_API LnvColor8 lnv_oklab_to_color(LnvOklab lab);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_oklab_to_linear",
+          "header": "lunivect/core/color_ops.h",
+          "signature": "LNV_API LnvColor lnv_oklab_to_linear(LnvOklab lab);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_color_to_oklch",
+          "header": "lunivect/core/color_ops.h",
+          "signature": "LNV_API LnvOklch lnv_color_to_oklch(LnvColor8 c);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_oklch_to_color",
+          "header": "lunivect/core/color_ops.h",
+          "signature": "LNV_API LnvColor8 lnv_oklch_to_color(LnvOklch lch);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_color_mix_oklab",
+          "header": "lunivect/core/color_ops.h",
+          "signature": "LNV_API LnvColor8 lnv_color_mix_oklab(LnvColor8 a, LnvColor8 b, float t);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_color_mix_oklch",
+          "header": "lunivect/core/color_ops.h",
+          "signature": "LNV_API LnvColor8 lnv_color_mix_oklch(LnvColor8 a, LnvColor8 b, float t, bool shorter_hue);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_color_adjust_lightness",
+          "header": "lunivect/core/color_ops.h",
+          "signature": "LNV_API LnvColor8 lnv_color_adjust_lightness(LnvColor8 c, float delta_l);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_color_contrast_ratio",
+          "header": "lunivect/core/color_ops.h",
+          "signature": "LNV_API float lnv_color_contrast_ratio(LnvColor8 fg, LnvColor8 bg);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_color_hct_palette_from_seed",
+          "header": "lunivect/core/color_ops.h",
+          "signature": "LNV_API LnvResult lnv_color_hct_palette_from_seed(LnvColor8 seed, LnvTonalPalette *out_palette);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_vec_init",
@@ -2371,6 +2446,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_context_failv",
+          "header": "lunivect/core/context.h",
+          "signature": "LNV_API LnvResult lnv_context_failv(const LnvContext *ctx, LnvResult result, const char *fmt, va_list args) LNV_PRINTF_FORMAT(3, 0);",
+          "stability": "stable"
+        },
+        {
           "name": "lnv_context_fail",
           "header": "lunivect/core/context.h",
           "signature": "LNV_API LnvResult lnv_context_fail(const LnvContext *ctx, LnvResult result, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);",
@@ -2386,6 +2467,12 @@
           "name": "lnv_context_clear_error",
           "header": "lunivect/core/context.h",
           "signature": "LNV_API void lnv_context_clear_error(const LnvContext *ctx);",
+          "stability": "stable"
+        },
+        {
+          "name": "lnv_context_logv",
+          "header": "lunivect/core/context.h",
+          "signature": "LNV_API void lnv_context_logv(const LnvContext *ctx, LnvLogLevel level, const char *module, const char *file, int32_t line, const char *fmt, va_list args) LNV_PRINTF_FORMAT(6, 0);",
           "stability": "stable"
         },
         {
@@ -2473,9 +2560,15 @@
           "stability": "stable"
         },
         {
-          "name": "lnv_dir_file_system_init",
+          "name": "lnv_dir_file_system_create",
           "header": "lunivect/core/fs.h",
-          "signature": "LNV_API LnvResult lnv_dir_file_system_init(LnvDirFileSystem *fs, const char *root);",
+          "signature": "LNV_API LnvResult lnv_dir_file_system_create(const LnvAllocator *allocator, const char *root, LnvFileSystem **out_fs);",
+          "stability": "stable"
+        },
+        {
+          "name": "lnv_dir_file_system_destroy",
+          "header": "lunivect/core/fs.h",
+          "signature": "LNV_API void lnv_dir_file_system_destroy(LnvFileSystem *fs);",
           "stability": "stable"
         },
         {
@@ -3043,6 +3136,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_corner_smoothing_to_exponent",
+          "header": "lunivect/core/shape_params.h",
+          "signature": "LNV_API float lnv_corner_smoothing_to_exponent(float smoothing);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_str_from_cstr",
           "header": "lunivect/core/text.h",
           "signature": "LNV_API LnvStr lnv_str_from_cstr(const char *s);",
@@ -3449,6 +3548,84 @@
           "header": "lunivect/core/time.h",
           "signature": "LNV_API int64_t lnv_clock_map_to_h(const LnvClockMap *m, double x);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_undo_stack_create",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_create(LnvContext *ctx, const LnvUndoStackDesc *desc, LnvUndoStack **out_stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_destroy",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API void lnv_undo_stack_destroy(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_push",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_push(LnvUndoStack *stack, const LnvUndoCommandDesc *desc);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_undo",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_undo(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_redo",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_redo(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_begin_group",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_begin_group(LnvUndoStack *stack, const char *label_utf8);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_end_group",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_end_group(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_abort_group",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_abort_group(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_seal_merge",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API void lnv_undo_stack_seal_merge(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_set_clean",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_set_clean(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_clear",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_clear(LnvUndoStack *stack);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_state",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_state(const LnvUndoStack *stack, LnvUndoStateSnapshot *out_state);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_undo_stack_set_listener",
+          "header": "lunivect/core/undo.h",
+          "signature": "LNV_API LnvResult lnv_undo_stack_set_listener(LnvUndoStack *stack, LnvUndoListenerFn fn, void *user);",
+          "stability": "experimental"
         }
       ],
       "types": [
@@ -3511,6 +3688,26 @@
           "name": "LnvPanicHandler",
           "header": "lunivect/core/base.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvOklab",
+          "header": "lunivect/core/color_ops.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvOklch",
+          "header": "lunivect/core/color_ops.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGradientSpace",
+          "header": "lunivect/core/color_ops.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTonalPalette",
+          "header": "lunivect/core/color_ops.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvVec",
@@ -3640,7 +3837,7 @@
         {
           "name": "LnvDragOutEventData",
           "header": "lunivect/core/event.h",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LnvFileDialogEventData",
@@ -3658,6 +3855,21 @@
           "stability": "stable"
         },
         {
+          "name": "LnvBackPhase",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvBackEdge",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvBackEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "stable"
+        },
+        {
           "name": "LnvTrayEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
@@ -3670,7 +3882,7 @@
         {
           "name": "LnvAppMenuEventData",
           "header": "lunivect/core/event.h",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LnvUserEventData",
@@ -3699,11 +3911,6 @@
         },
         {
           "name": "LnvFileSystem",
-          "header": "lunivect/core/fs.h",
-          "stability": "stable"
-        },
-        {
-          "name": "LnvDirFileSystem",
           "header": "lunivect/core/fs.h",
           "stability": "stable"
         },
@@ -3898,6 +4105,16 @@
           "stability": "stable"
         },
         {
+          "name": "LnvCornerShapeKind",
+          "header": "lunivect/core/shape_params.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCornerShape",
+          "header": "lunivect/core/shape_params.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvStrBuf",
           "header": "lunivect/core/text.h",
           "stability": "stable"
@@ -3951,6 +4168,41 @@
           "name": "LnvClockMap",
           "header": "lunivect/core/time.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvUndoStack",
+          "header": "lunivect/core/undo.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUndoPushFlags",
+          "header": "lunivect/core/undo.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUndoCommandVtbl",
+          "header": "lunivect/core/undo.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUndoCommandDesc",
+          "header": "lunivect/core/undo.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUndoStateSnapshot",
+          "header": "lunivect/core/undo.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUndoListenerFn",
+          "header": "lunivect/core/undo.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUndoStackDesc",
+          "header": "lunivect/core/undo.h",
+          "stability": "experimental"
         }
       ],
       "constants": [
@@ -4135,6 +4387,30 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_GRADIENT_SPACE_SRGB",
+          "header": "lunivect/core/color_ops.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_GRADIENT_SPACE_LINEAR",
+          "header": "lunivect/core/color_ops.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_GRADIENT_SPACE_OKLAB",
+          "header": "lunivect/core/color_ops.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_GRADIENT_SPACE_OKLCH",
+          "header": "lunivect/core/color_ops.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_CONTEXT_TRACK_ALLOCATIONS",
           "header": "lunivect/core/context.h",
           "value": "0x1u",
@@ -4246,6 +4522,12 @@
           "name": "LNV_EVENT_LOW_MEMORY",
           "header": "lunivect/core/event.h",
           "value": "0x109u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_BACK_REQUESTED",
+          "header": "lunivect/core/event.h",
+          "value": "0x10Au",
           "stability": "stable"
         },
         {
@@ -4822,85 +5104,85 @@
           "name": "LNV_TEXT_INPUT_DEFAULT",
           "header": "lunivect/core/event.h",
           "value": "0u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_TEXT_INPUT_EMAIL",
           "header": "lunivect/core/event.h",
           "value": "1u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_TEXT_INPUT_URL",
           "header": "lunivect/core/event.h",
           "value": "2u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_TEXT_INPUT_NUMBER",
           "header": "lunivect/core/event.h",
           "value": "3u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_TEXT_INPUT_DECIMAL",
           "header": "lunivect/core/event.h",
           "value": "4u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_TEXT_INPUT_PASSWORD",
           "header": "lunivect/core/event.h",
           "value": "5u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_TEXT_INPUT_SEARCH",
           "header": "lunivect/core/event.h",
           "value": "6u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_TEXT_INPUT_MULTILINE",
           "header": "lunivect/core/event.h",
           "value": "7u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_TEXT_ACTION_DEFAULT",
           "header": "lunivect/core/event.h",
           "value": "0u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_TEXT_ACTION_DONE",
           "header": "lunivect/core/event.h",
           "value": "1u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_TEXT_ACTION_NEXT",
           "header": "lunivect/core/event.h",
           "value": "2u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_TEXT_ACTION_SEARCH",
           "header": "lunivect/core/event.h",
           "value": "3u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_TEXT_ACTION_SEND",
           "header": "lunivect/core/event.h",
           "value": "4u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_TEXT_ACTION_GO",
           "header": "lunivect/core/event.h",
           "value": "5u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_POINTER_MOUSE",
@@ -4960,25 +5242,25 @@
           "name": "LNV_DRAG_ACTION_NONE",
           "header": "lunivect/core/event.h",
           "value": "0u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_DRAG_ACTION_COPY",
           "header": "lunivect/core/event.h",
           "value": "0x1u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_DRAG_ACTION_MOVE",
           "header": "lunivect/core/event.h",
           "value": "0x2u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_DRAG_ACTION_LINK",
           "header": "lunivect/core/event.h",
           "value": "0x4u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_MEM_PRESSURE_MODERATE",
@@ -4999,124 +5281,166 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_BACK_COMMIT",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_BACK_PREDICTIVE_START",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_BACK_PREDICTIVE_PROGRESS",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_BACK_PREDICTIVE_CANCEL",
+          "header": "lunivect/core/event.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_BACK_EDGE_NONE",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_BACK_EDGE_LEFT",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_BACK_EDGE_RIGHT",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_APP_MENU_ROLE_NONE",
           "header": "lunivect/core/event.h",
           "value": "0u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_ABOUT",
           "header": "lunivect/core/event.h",
           "value": "1u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_SETTINGS",
           "header": "lunivect/core/event.h",
           "value": "2u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_HIDE",
           "header": "lunivect/core/event.h",
           "value": "3u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_HIDE_OTHERS",
           "header": "lunivect/core/event.h",
           "value": "4u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_SHOW_ALL",
           "header": "lunivect/core/event.h",
           "value": "5u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_QUIT",
           "header": "lunivect/core/event.h",
           "value": "6u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_UNDO",
           "header": "lunivect/core/event.h",
           "value": "7u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_REDO",
           "header": "lunivect/core/event.h",
           "value": "8u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_CUT",
           "header": "lunivect/core/event.h",
           "value": "9u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_COPY",
           "header": "lunivect/core/event.h",
           "value": "10u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_PASTE",
           "header": "lunivect/core/event.h",
           "value": "11u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_SELECT_ALL",
           "header": "lunivect/core/event.h",
           "value": "12u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_MINIMIZE",
           "header": "lunivect/core/event.h",
           "value": "13u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_ZOOM",
           "header": "lunivect/core/event.h",
           "value": "14u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_CLOSE_WINDOW",
           "header": "lunivect/core/event.h",
           "value": "15u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_SERVICES",
           "header": "lunivect/core/event.h",
           "value": "16u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_WINDOW_MENU",
           "header": "lunivect/core/event.h",
           "value": "17u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_HELP_MENU",
           "header": "lunivect/core/event.h",
           "value": "18u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_APP_MENU_ROLE_TOGGLE_FULLSCREEN",
           "header": "lunivect/core/event.h",
           "value": "19u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_CURSOR_DEFAULT",
@@ -5479,6 +5803,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PAK_OPEN_DESC_SIZE_1_0",
+          "header": "lunivect/core/pak.h",
+          "value": "((uint32_t)LNV_SIZE_THROUGH(LnvPakOpenDesc, copy_memory))",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PATH_MOVE_TO",
           "header": "lunivect/core/path.h",
           "value": "0u",
@@ -5507,6 +5837,42 @@
           "header": "lunivect/core/path.h",
           "value": "4u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_CORNER_SHAPE_ROUND",
+          "header": "lunivect/core/shape_params.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_CORNER_SHAPE_SQUIRCLE",
+          "header": "lunivect/core/shape_params.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_CORNER_SHAPE_SUPERELLIPSE",
+          "header": "lunivect/core/shape_params.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_CORNER_SHAPE_BEVEL",
+          "header": "lunivect/core/shape_params.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_CORNER_SHAPE_SCOOP",
+          "header": "lunivect/core/shape_params.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_CORNER_SHAPE_NOTCH",
+          "header": "lunivect/core/shape_params.h",
+          "value": "5u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_REPLACEMENT_CHAR",
@@ -5561,6 +5927,42 @@
           "header": "lunivect/core/time.h",
           "value": "256",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_UNDO_MAX_GROUP_DEPTH",
+          "header": "lunivect/core/undo.h",
+          "value": "16u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UNDO_MAX_LABEL_BYTES",
+          "header": "lunivect/core/undo.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UNDO_DEFAULT_MAX_BYTES",
+          "header": "lunivect/core/undo.h",
+          "value": "(64u * 1024u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UNDO_DEFAULT_MAX_ENTRIES",
+          "header": "lunivect/core/undo.h",
+          "value": "4096u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UNDO_PUSH_EXECUTE",
+          "header": "lunivect/core/undo.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UNDO_PUSH_ALREADY_APPLIED",
+          "header": "lunivect/core/undo.h",
+          "value": "0x1u",
+          "stability": "experimental"
         }
       ]
     },
@@ -6522,6 +6924,7 @@
         "lunivect/gpu.h",
         "lunivect/gpu_d3d11.h",
         "lunivect/gpu_d3d12.h",
+        "lunivect/gpu_gles3.h",
         "lunivect/gpu_metal.h",
         "lunivect/gpu_vulkan.h"
       ],
@@ -7055,6 +7458,30 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_gpu_device_import_gles3",
+          "header": "lunivect/gpu_gles3.h",
+          "signature": "LNV_API LnvResult lnv_gpu_device_import_gles3(LnvContext *ctx, const LnvGpuGles3Import *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_gpu_device_restore_gles3",
+          "header": "lunivect/gpu_gles3.h",
+          "signature": "LNV_API LnvResult lnv_gpu_device_restore_gles3(LnvGpuDevice *device, const LnvGpuGles3Import *import);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_gpu_texture_import_gles3",
+          "header": "lunivect/gpu_gles3.h",
+          "signature": "LNV_API LnvResult lnv_gpu_texture_import_gles3(LnvGpuDevice *device, const LnvGpuGles3TextureImport *import, LnvGpuTexture *out_texture);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_gpu_texture_import_gles3_fbo",
+          "header": "lunivect/gpu_gles3.h",
+          "signature": "LNV_API LnvResult lnv_gpu_texture_import_gles3_fbo(LnvGpuDevice *device, const LnvGpuGles3FboImport *import, LnvGpuTexture *out_texture);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_gpu_device_import_metal",
           "header": "lunivect/gpu_metal.h",
           "signature": "LNV_API LnvResult lnv_gpu_device_import_metal(LnvContext *ctx, const LnvGpuMetalImport *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
@@ -7578,6 +8005,31 @@
         {
           "name": "LnvGpuD3D12TexturePlaneImport",
           "header": "lunivect/gpu_d3d12.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGpuGles3ImportFlags",
+          "header": "lunivect/gpu_gles3.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGpuGles3GetProcAddress",
+          "header": "lunivect/gpu_gles3.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGpuGles3Import",
+          "header": "lunivect/gpu_gles3.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGpuGles3TextureImport",
+          "header": "lunivect/gpu_gles3.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGpuGles3FboImport",
+          "header": "lunivect/gpu_gles3.h",
           "stability": "experimental"
         },
         {
@@ -9064,6 +9516,12 @@
           "header": "lunivect/gpu_d3d11.h",
           "value": "0x1u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_GLES3_IMPORT_ASSUME_DIRTY",
+          "header": "lunivect/gpu_gles3.h",
+          "value": "0x1u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_GPU_VULKAN_IMPORT_DYNAMIC_RENDERING",
@@ -11470,15 +11928,33 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_window_set_back_intercept",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_back_intercept(LnvPlatformWindow *window, bool intercept);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_android_attach_activity",
           "header": "lunivect/platform_android.h",
           "signature": "LNV_API LnvResult lnv_platform_android_attach_activity(void *game_activity);",
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_android_attach_activity_ex",
+          "header": "lunivect/platform_android.h",
+          "signature": "LNV_API LnvResult lnv_platform_android_attach_activity_ex(void *game_activity, const LnvAndroidAgdkOps *ops);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_android_app_data_dir",
           "header": "lunivect/platform_android.h",
           "signature": "LNV_API LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, size_t cap, size_t *out_len);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_android_entry_start",
+          "header": "lunivect/platform_android.h",
+          "signature": "LNV_API LnvResult lnv_platform_android_entry_start(void *game_activity, const void *saved_state, size_t saved_state_size, const LnvAndroidAgdkOps *ops, void (*main_fn)(void *game_activity, const void *saved_state, size_t saved_state_size));",
           "stability": "experimental"
         }
       ],
@@ -11496,12 +11972,12 @@
         {
           "name": "LnvDragDesc",
           "header": "lunivect/platform.h",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LnvAppMenuItem",
           "header": "lunivect/platform.h",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LnvClipboardItem",
@@ -11531,7 +12007,7 @@
         {
           "name": "LnvSystemPrefs",
           "header": "lunivect/platform.h",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LnvPlatformHostServices",
@@ -11697,6 +12173,11 @@
           "name": "LnvRawInputStats",
           "header": "lunivect/platform.h",
           "stability": "experimental"
+        },
+        {
+          "name": "LnvAndroidAgdkOps",
+          "header": "lunivect/platform_android.h",
+          "stability": "experimental"
         }
       ],
       "constants": [
@@ -11812,19 +12293,19 @@
           "name": "LNV_SYS_PREF_HIGH_CONTRAST_KNOWN",
           "header": "lunivect/platform.h",
           "value": "0x1u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_SYS_PREF_REDUCED_MOTION_KNOWN",
           "header": "lunivect/platform.h",
           "value": "0x2u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_SYS_PREF_ACCENT_COLOR_KNOWN",
           "header": "lunivect/platform.h",
           "value": "0x4u",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LNV_EVENT_TIME_RECEIVED",
@@ -12802,6 +13283,12 @@
           "name": "LNV_CANVAS_SAMPLING_NEAREST",
           "header": "lunivect/render2d.h",
           "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_RENDER2D_STATS_SIZE_1_0",
+          "header": "lunivect/render2d.h",
+          "value": "((uint32_t)LNV_SIZE_THROUGH(LnvRender2DStats, glyph_paths))",
           "stability": "stable"
         }
       ]
@@ -15040,6 +15527,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_widget_set_text_input_ex",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTextInputConfig *cfg);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_widget_request_timer",
           "header": "lunivect/ui.h",
           "signature": "LNV_API void lnv_widget_request_timer(const LnvWidgetSelf *self, int64_t time_ns);",
@@ -15192,7 +15685,7 @@
         {
           "name": "lnv_store_get",
           "header": "lunivect/ui.h",
-          "signature": "LNV_API LnvResult lnv_store_get(LnvStore *store, const char *path, LnvValue *out_value);",
+          "signature": "LNV_API LnvResult lnv_store_get(const LnvStore *store, const char *path, LnvValue *out_value);",
           "stability": "stable"
         },
         {
@@ -15409,6 +15902,24 @@
           "name": "lnv_video_view_set_subtitle",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node, const LnvVideoSubtitleCue *cues, uint32_t cue_count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_set_safe_insets",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_get_safe_insets",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_insets);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_set_safe_area_mode",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);",
           "stability": "experimental"
         },
         {
@@ -16454,6 +16965,16 @@
           "name": "LnvVideoSubtitleCue",
           "header": "lunivect/ui.h",
           "stability": "experimental"
+        },
+        {
+          "name": "LnvSafeAreaMode",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvUiSafeInsets",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
         },
         {
           "name": "LnvTextRange",
@@ -18094,6 +18615,18 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_SAFE_AREA_AUTO",
+          "header": "lunivect/ui.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SAFE_AREA_MANUAL",
+          "header": "lunivect/ui.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_TEXT_AREA_MAX_BYTES",
           "header": "lunivect/ui_pro.h",
           "value": "(64u << 20)",
@@ -19423,6 +19956,390 @@
           "name": "LNV_PROP_TAB_BAR_HEIGHT",
           "header": "lunivect/ui_widgets.h",
           "value": "144u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_DOCK_SIDE_LEFT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_DOCK_SIDE_TOP",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_DOCK_SIDE_RIGHT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_DOCK_SIDE_BOTTOM",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_DOCK_SIDE_FILL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_CROSS_ALIGN_STRETCH",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_CROSS_ALIGN_START",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_CROSS_ALIGN_CENTER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_CROSS_ALIGN_END",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_CROSS_ALIGN_BASELINE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIT_CONTAIN",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIT_COVER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIT_FILL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIT_NONE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIT_SCALE_DOWN",
+          "header": "lunivect/ui_widgets.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_H_ALIGN_STRETCH",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_H_ALIGN_START",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_H_ALIGN_CENTER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_H_ALIGN_END",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MAIN_ALIGN_START",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MAIN_ALIGN_CENTER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MAIN_ALIGN_END",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MAIN_ALIGN_SPACE_BETWEEN",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MAIN_ALIGN_SPACE_AROUND",
+          "header": "lunivect/ui_widgets.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MAIN_ALIGN_SPACE_EVENLY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ORIENTATION_HORIZONTAL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ORIENTATION_VERTICAL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_PLACEMENT_TOP_RIGHT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_PLACEMENT_TOP_CENTER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_PLACEMENT_BOTTOM_RIGHT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_PLACEMENT_BOTTOM_CENTER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_BAR_VISIBILITY_ALWAYS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_BAR_VISIBILITY_NEVER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_X_NONE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_X_AUTO",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_X_ALWAYS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_Y_NONE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_Y_AUTO",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCROLL_Y_ALWAYS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SELECTION_MODE_NONE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SELECTION_MODE_SINGLE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SELECTION_MODE_MULTIPLE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_BAR_ALIGNMENT_START",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_BAR_ALIGNMENT_CENTER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_BAR_ALIGNMENT_END",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_BAR_ALIGNMENT_STRETCH",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_OVERFLOW_SCROLL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_OVERFLOW_SHRINK",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_PLACEMENT_TOP",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_PLACEMENT_BOTTOM",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_PLACEMENT_START",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_PLACEMENT_END",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_V_ALIGN_STRETCH",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_V_ALIGN_START",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_V_ALIGN_CENTER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_V_ALIGN_END",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_VARIANT_PRIMARY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_VARIANT_SECONDARY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_VARIANT_GHOST",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_VARIANT_DANGER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_VISIBILITY_VISIBLE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_VISIBILITY_HIDDEN",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_VISIBILITY_COLLAPSED",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
           "stability": "stable"
         },
         {

@@ -779,9 +779,11 @@ def load_and_validate(root, update_ids=False):
                         f"{ctx}: property '{full_name}' conflicts with {prev['_owner']}: "
                         f"type/values/attached must match across widgets"
                     )
+                prev["_owners"].append(wname)
             else:
                 prop_copy = dict(prop)
                 prop_copy["_owner"] = wname
+                prop_copy["_owners"] = [wname]
                 global_props[full_name] = prop_copy
 
         for ev in w.get("events", []):
@@ -789,9 +791,16 @@ def load_and_validate(root, update_ids=False):
             if ename in seen_events:
                 raise MetagenError(f"{wname}.json: duplicate event '{ename}'")
             seen_events.add(ename)
-            if ename in global_events and global_events[ename]["routing"] != ev["routing"]:
-                raise MetagenError(f"{wname}.{ename}: routing '{ev['routing']}' conflicts with earlier definition")
-            global_events.setdefault(ename, dict(ev))
+            if ename in global_events:
+                if global_events[ename]["routing"] != ev["routing"]:
+                    raise MetagenError(f"{wname}.{ename}: routing '{ev['routing']}' conflicts with earlier definition")
+                global_events[ename]["_args_by_widget"][wname] = ev.get("args")
+                if global_events[ename].get("args") is None and ev.get("args") is not None:
+                    global_events[ename]["args"] = ev.get("args")
+            else:
+                ev_copy = dict(ev)
+                ev_copy["_args_by_widget"] = {wname: ev.get("args")}
+                global_events[ename] = ev_copy
 
         for st in w.get("states", []):
             if st not in BUILTIN_STATE_MAP:
@@ -1064,6 +1073,39 @@ static inline LnvValue lnv_mval_tracks_(const LnvGridTrack *arr, uint32_t cnt) {
 
 # ==== Generators ================================================================================
 
+WIDGET_REG_GROUPS = {
+    "Row": "LNV_WIDGETS_LAYOUT", "Column": "LNV_WIDGETS_LAYOUT", "Grid": "LNV_WIDGETS_LAYOUT",
+    "Stack": "LNV_WIDGETS_LAYOUT", "Absolute": "LNV_WIDGETS_LAYOUT", "Dock": "LNV_WIDGETS_LAYOUT",
+    "ScrollView": "LNV_WIDGETS_LAYOUT",
+    "Panel": "LNV_WIDGETS_BASIC", "Window": "LNV_WIDGETS_BASIC", "Text": "LNV_WIDGETS_BASIC",
+    "Icon": "LNV_WIDGETS_BASIC", "Button": "LNV_WIDGETS_BASIC", "Image": "LNV_WIDGETS_BASIC",
+    "Canvas": "LNV_WIDGETS_BASIC", "CheckBox": "LNV_WIDGETS_BASIC", "RadioButton": "LNV_WIDGETS_BASIC",
+    "Switch": "LNV_WIDGETS_BASIC", "ProgressBar": "LNV_WIDGETS_BASIC", "Slider": "LNV_WIDGETS_BASIC",
+    "Tooltip": "LNV_WIDGETS_BASIC", "TextField": "LNV_WIDGETS_BASIC",
+    "ListView": "LNV_WIDGETS_EXTENDED", "SplitView": "LNV_WIDGETS_EXTENDED", "Menu": "LNV_WIDGETS_EXTENDED",
+    "MenuItem": "LNV_WIDGETS_EXTENDED", "MenuSeparator": "LNV_WIDGETS_EXTENDED", "Dialog": "LNV_WIDGETS_EXTENDED",
+    "TabView": "LNV_WIDGETS_EXTENDED", "VideoView": "LNV_WIDGETS_EXTENDED",
+    "TextArea": "LNV_WIDGETS_PRO", "ComboBox": "LNV_WIDGETS_PRO", "Toast": "LNV_WIDGETS_PRO",
+    "SpinBox": "LNV_WIDGETS_PRO", "RichText": "LNV_WIDGETS_PRO", "TreeView": "LNV_WIDGETS_PRO",
+    "TableView": "LNV_WIDGETS_PRO", "PropertyGrid": "LNV_WIDGETS_PRO", "DockSpace": "LNV_WIDGETS_PRO",
+}
+
+# Enum properties whose ordinals match an existing public C enum; reuse those constants directly
+# instead of generating duplicate LNV_PROP_<NAME>_<VALUE> macros (one concept = one constant set).
+ENUM_PROP_REUSED_C_TYPES = {
+    "accessibleLiveRegion": "LnvLiveRegion",
+    "cursor": "LnvSystemCursor",
+    "direction": "LnvTextDirection",
+    "fontStyle": "LnvFontStyle",
+    "sampling": "LnvCanvasSampling",
+    "severity": "LnvToastSeverity (ui_pro.h)",
+    "textAlign": "LnvTextAlign",
+    "textOverflow": "LnvTextOverflow",
+    "textWrap": "LnvTextWrap",
+    "windowChrome": "LnvWindowHit",
+}
+
+
 def gen_ui_widgets_h(model):
     ids = model["ids"]
     lines = [
@@ -1094,7 +1136,32 @@ def gen_ui_widgets_h(model):
         "",
     ]
     for name in sorted(ids["properties"], key=lambda k: ids["properties"][k]):
-        lines.append(f"#define LNV_PROP_{to_upper_snake(name)} {ids['properties'][name]}u")
+        p = model["properties"].get(name)
+        comment = ""
+        if p is not None:
+            owners = ", ".join(sorted(set(p.get("_owners") or [p["_owner"]])))
+            reused = ENUM_PROP_REUSED_C_TYPES.get(name)
+            if reused:
+                comment = f" /* {p['type']} · {owners}; values: {reused} */"
+            else:
+                comment = f" /* {p['type']} · {owners} */"
+        lines.append(f"#define LNV_PROP_{to_upper_snake(name)} {ids['properties'][name]}u{comment}")
+    enum_props = [
+        (name, model["properties"][name])
+        for name in sorted(model["properties"])
+        if model["properties"][name]["type"] == "Enum" and name not in ENUM_PROP_REUSED_C_TYPES
+    ]
+    if enum_props:
+        lines += [
+            "",
+            "/* ==== Built-in enum property values ======================================================== */",
+            "/* Properties backed by existing C enums (see trailing comment above) reuse those constants. */",
+            "",
+        ]
+        for name, p in enum_props:
+            stem = "LNV_PROP_" + to_upper_snake(name)
+            for idx, val in enumerate(p["values"]):
+                lines.append(f"#define {stem}_{to_upper_snake(val)} {idx}u")
     lines += [
         "",
         "/* ==== Built-in widget event IDs ============================================================ */",
@@ -2056,6 +2123,8 @@ def gen_schemas(model, root, out_root):
                 "macro": event_macro_name(ename),
                 "routing": ev["routing"],
                 "args": ev.get("args"),
+                **({"argsByWidget": dict(sorted(ev["_args_by_widget"].items()))}
+                   if ev.get("_args_by_widget") else {}),
                 "doc": ev.get("doc", ""),
             }
             for ename, ev in sorted(model["events"].items())
@@ -2157,14 +2226,15 @@ def gen_widget_docs(model):
         "",
         "Generated by `tools/metagen/metagen.py` from `metadata/widgets/*.json`; do not edit.",
         "",
-        "| Widget | ID | Base | Category | Content | Summary |",
-        "|---|---|---|---|---|---|",
+        "| Widget | ID | Base | Group | Category | Content | Summary |",
+        "|---|---|---|---|---|---|---|",
     ]
     for wname in model["ordered_widgets"]:
         w = model["widgets"][wname]
         base = f"`{w['_base']}`" if w["_base"] else "—"
+        grp = f"`{WIDGET_REG_GROUPS[wname]}`" if wname in WIDGET_REG_GROUPS else "—"
         idx.append(
-            f"| [{wname}]({wname}.md) | `{ids['widgets'][wname]}` | {base} | `{w['category']}` | "
+            f"| [{wname}]({wname}.md) | `{ids['widgets'][wname]}` | {base} | {grp} | `{w['category']}` | "
             f"`{w['content']}` | {w['summary']} |"
         )
         md = [
@@ -2173,7 +2243,7 @@ def gen_widget_docs(model):
             w["summary"],
             "",
             f"- **ID**: `LNV_WIDGET_{to_upper_snake(wname)}` (`{ids['widgets'][wname]}`)",
-            f"- **Base**: {base}",
+            f"- **Base**: {base} · **Registration group**: {grp}",
             f"- **Category**: `{w['category']}` · **Content**: `{w['content']}` · **Focusable**: `{str(bool(w.get('focusable', False))).lower()}` · **Stability**: `{w['stability']}` (since `{w['since']}`)",
         ]
         if w.get("doc"):
@@ -2198,10 +2268,11 @@ def gen_widget_docs(model):
         else:
             md.append("*(No own properties; inherits all properties from base class.)*")
         if w.get("events"):
-            md += ["", "## Events", "", "| Name | Macro | Routing | Description |", "|---|---|---|---|"]
+            md += ["", "## Events", "", "| Name | Macro | Routing | Args | Description |", "|---|---|---|---|---|"]
             for ev in w["events"]:
+                ev_args = f"`{ev['args']}`" if ev.get("args") else "—"
                 md.append(
-                    f"| `{ev['name']}` | `{event_macro_name(ev['name'])}` | `{ev['routing']}` | {ev.get('doc', '')} |"
+                    f"| `{ev['name']}` | `{event_macro_name(ev['name'])}` | `{ev['routing']}` | {ev_args} | {ev.get('doc', '')} |"
                 )
         if w.get("states"):
             md += ["", "## States", "", ", ".join(f"`{s}`" for s in w["states"])]
@@ -2276,15 +2347,16 @@ def gen_skill_md(model, api_schema, result_codes):
         "",
         "## 9. Built-in Widgets Quick Reference (Generated)",
         "",
-        "| Widget | Macro | Base | Category | Content | Focusable | Summary |",
-        "|---|---|---|---|---|---|---|",
+        "| Widget | Macro | Base | Group | Category | Content | Focusable | Summary |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for wname in model["ordered_widgets"]:
         w = model["widgets"][wname]
         base = f"`{w['_base']}`" if w["_base"] else "—"
+        grp = f"`{WIDGET_REG_GROUPS[wname]}`" if wname in WIDGET_REG_GROUPS else "—"
         foc = "yes" if w.get("focusable") else "no"
         lines.append(
-            f"| `{wname}` | `LNV_WIDGET_{to_upper_snake(wname)}` | {base} | `{w['category']}` | "
+            f"| `{wname}` | `LNV_WIDGET_{to_upper_snake(wname)}` | {base} | {grp} | `{w['category']}` | "
             f"`{w['content']}` | {foc} | {w['summary']} |"
         )
 

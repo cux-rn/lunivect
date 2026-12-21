@@ -3,7 +3,7 @@
 Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay.
 
 - **ID**: `LNV_WIDGET_VIDEO_VIEW` (`32`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_EXTENDED`
 - **Category**: `display` · **Content**: `none` · **Focusable**: `false` · **Stability**: `experimental` (since `0.1`)
 
 ## Properties

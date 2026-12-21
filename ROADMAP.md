@@ -1,6 +1,6 @@
 # Lunivect 路线图
 
-> 状态：进行中（当前 **Phase 4S 稳定化**收尾，随后进入 Phase 5–7；1.0 在 Phase 5–7 完成后的 Phase R 发布；Phase 1–4 全部开发任务已合并 `main` 且 CI 全绿，更新：2026-12-14）
+> 状态：进行中（当前 **Phase 5–7 并行推进**：Phase 6 主体 `done (CI)`、仅余 `T6-VAL-01`；Phase 5 与 Phase 7 `in progress`；Phase R 任务均 `not started`，仅发布检查脚本与 CHANGELOG 生成器等准备部分已完成（`T4S-REL-01 (prep)`，PR #214）；1.0 在 Phase 5–7 完成后的 Phase R 发布；Phase 1–4S 全部开发任务已合并 `main` 且 CI 全绿，更新：2026-12-21，截至 PR #372，逐项状态以 `TASKS.md` 为准）
 > 阶段编号沿用任务书 §31；按真实依赖做了以下调整（理由见 `docs/architecture/00-requirements-review.md`）：
 > - Linux/Vulkan 提前到 Phase 1，Metal 提前到 Phase 2（尽早验证可移植性）；
 > - Opus 需要的控件（虚拟化列表、菜单、对话框、TabView、SplitView）放在 Phase 3；原先为 Studio 前移的 TreeView、PropertyGrid、DockSpace、CodeEditor 随 Studio 改为独立项目，回到 Phase 5（2026-12-06）；
@@ -12,23 +12,23 @@
 
 | 阶段 | 内容 | 版本 | 关键退出条件 |
 |---|---|---|---|
-| **Phase 0** | 品牌、总体架构、规范、依赖评估、PoC 规划 | — | 本节 DoD |
+| Phase 0 | 品牌、总体架构、规范、依赖评估、PoC 规划 | — | 本节 DoD |
 | Phase 0b | P0 级 PoC 执行 | — | ADR-0003/0004/0005/0006 转为 Accepted 或修订 |
 | Phase 1 | Core、Image、Platform（SDL3+Host）、GPU（D3D11+Vulkan）、App 最小版、CI、基准框架、合并发行版雏形、Android 无头构建 | 0.1 | 任务书 DoD |
 | Phase 2 | Render2D、Text、Animation（基础）、UI 核心与基础控件、Metal 后端、元数据管线、Gallery v1、Android 窗口 PoC | 0.2 | 见下 |
 | Phase 3 | **Opus 路线**（2026-12-06 调整）：Audio（播放、Hi-Fi 直通、变速变调）、Media 的音频部分（解码与元数据）、Opus 所需控件（虚拟化列表、菜单、对话框、TabView、SplitView）、Layout v1 冻结、`layoutc`、`.lnvlb`、热重载；Opus 开始迁移 | 0.3 | 见下 |
 | Phase 4 | Animation 时间线、Windows 无障碍（UIA）、LSP、背景视频（Media 的视频部分）、Game2D、Lunivect Rhythm；Opus 迁移准备（**开发任务已全部完成，CI 全绿；实机验收归 `T4S-VAL-01`**） | 0.4 | 见下 |
-| **Phase 4S（当前）** | 稳定化：现有模块 API/ABI 冻结与 ABI 门禁、文档、SDK、macOS 升 Tier 1、G-07 长时 fuzz（`docs/tasks/phase4s-taskbook.md`，PR #173）。发布相关任务（`T4S-REL-01`、`T4S-SEC-02`、`T4S-BRAND-01`、`T4S-VAL-01`）移到 Phase R | — | 不单独发布 |
-| Phase 5 | 专业控件、Binary Viewer | 0.5 | 见下 |
+| Phase 4S | 稳定化：现有模块 API/ABI 冻结与 ABI 门禁、文档、SDK、macOS 升 Tier 1、G-07 长时 fuzz（`docs/tasks/phase4s-taskbook.md`，PR #173；**开发任务已全部 `done (CI)`**）。发布相关任务（`T4S-REL-01`、`T4S-SEC-02`、`T4S-BRAND-01`、`T4S-VAL-01`）移到 Phase R | — | 不单独发布 |
+| **Phase 5（当前）** | 专业控件、桌面平台集成、工作台基础设施、检查器、Binary Viewer（`T5-PLAT-01`、`T5-UI-06`/`08` 已 `done (CI)`；`T5-UI-05`/`07`、`T5-WB-05`、`T5-QA-02` `in progress`） | 0.5 | 见下 |
 | 独立项目 | **Lunivect Studio**（可视化设计器）：不在框架的关键路径上，也不在 1.0 范围；框架只保证它需要的架构（元数据、Layout 格式、原生预览用的同一套渲染与布局） | — | Layout v1 冻结之后开工 |
-| Phase 6 | GPU 扩展（深度/模板、MSAA、计算着色器、间接绘制等，以 RFC 为准）、**D3D12 后端**（2026-12-14 起确定实现）、Render3D、Scene3D、Viewport3D、Model Viewer | 0.6 | 见下 |
-| Phase 7 | 移动端完整适配（Android/iOS）、**OpenGL ES 3.0 兼容后端**（与桌面 OpenGL 3.3 共用，2026-12-14 新增）、Windows ARM64、低端设备兼容性测试 | 0.7 | 见下 |
+| **Phase 6（当前）** | GPU 扩展（深度/模板、MSAA、计算着色器、间接绘制等，以 RFC 为准）、**D3D12 后端**（2026-12-14 起确定实现）、Render3D、Scene3D、Viewport3D、Model Viewer（除 `T6-VAL-01` Viewport3D / Model Viewer / 3D 基准外均 `done (CI)`） | 0.6 | 见下 |
+| **Phase 7（当前）** | 移动端完整适配（Android/iOS）、**OpenGL ES 3.0 兼容后端**（与桌面 OpenGL 3.3 共用，2026-12-14 新增）、Windows ARM64、低端设备兼容性测试（`T7-GPU-01`、`T7-AND-01` `in progress`，其余 `not started`） | 0.7 | 见下 |
 | **Phase R** | 1.0 发布：1.0 范围（含 Phase 5–7）全部模块 API/ABI 冻结、全量长时 fuzz、第三方安全审计、许可证与商标、负责人实机验收、发布 | **1.0** | 见下 |
 | Phase 8 | 剩余模块稳定、语言绑定（C++/Rust/Zig/Python/Lua）、网页平台评估（WebGL 2 / WebGPU）、长期维护机制 | 1.0 之后 | — |
 
-Phase 5–7 的顺序：Phase 6 的 GPU 扩展与 D3D12 先开工（`T4S-GPU-01` 后端适配审查已开始）；Phase 5 的控件属于不同模块，可以并行；Phase 7 的 GLES 后端等 GPU 扩展 RFC 定案后开工。具体任务拆分见 Phase 5–7 任务书（待写）。
+Phase 5–7 的顺序：Phase 6 的 GPU 扩展与 D3D12 先开工（已完成）；Phase 5 的控件属于不同模块，可以并行；Phase 7 的 GLES 后端在 GPU 扩展 RFC 定案后开工（已开工）。具体任务拆分见 `docs/tasks/phase5-7-taskbook.md`（v0.2，PR #217/#225）与 `TASKS.md`。
 
-## Phase 0 DoD（当前阶段）
+## Phase 0 DoD
 
 - [x] 品牌规范与 13 个 SVG 资产（已在 16/24/32 px 渲染检查）
 - [x] 30 项 Phase 0 交付物文档（索引：`docs/README.md`）

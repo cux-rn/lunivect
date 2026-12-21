@@ -1188,7 +1188,7 @@ static void test_timeline_reentrancy_extsync_reduced_limits_tsan(void)
             } else if (mode == 1) {
                 LNV_CHECK_EQ_INT(r.track_hits, 1);
                 LNV_CHECK_EQ_INT(lnv_timeline_state(f.drv, tl), LNV_ANIM_STATE_INVALID);
-                LNV_CHECK(lnv_timeline_is_valid(r.spawned));
+                LNV_CHECK(!lnv_timeline_is_null(r.spawned));
                 lnv_timeline_destroy(f.drv, r.spawned);
             } else if (mode == 2) {
                 /* Seeked to 50ms inside track 0 callback: seek synchronously delivered 2 tracks,

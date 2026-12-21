@@ -98,11 +98,11 @@ LNV_INLINE LnvJobExecutor lnv_job_executor_init(void)
     return ex;
 }
 
-/** @return LNV_OK or LNV_ERR_OUT_OF_MEMORY. @thread any-thread */
+/** @thread any-thread @ownership Initializes caller-owned `group`. @return LNV_OK or LNV_ERR_OUT_OF_MEMORY. */
 LNV_API LnvResult lnv_job_group_init(LnvJobGroup *group);
-/** Precondition: no job of this group is pending (wait first). Accepts NULL. */
+/** Precondition: no job of this group is pending (wait first). Accepts NULL. @thread any-thread (exclusive) @ownership Releases resources held by `group`. @return None. */
 LNV_API void lnv_job_group_destroy(LnvJobGroup *group);
-/** True if every job submitted with this group has finished. @thread any-thread */
+/** True if every job submitted with this group has finished. @thread any-thread @ownership Borrows `group`. @return true if done, false otherwise. */
 LNV_API bool lnv_job_group_done(LnvJobGroup *group);
 
 /**
@@ -111,21 +111,24 @@ LNV_API bool lnv_job_group_done(LnvJobGroup *group);
  * Must not be called from a job of the same group on an executor without `help` and with
  * concurrency 1 (it would wait for itself). The UI thread should not block here (08-threading §1).
  * @thread any-thread
+ * @ownership Borrows `group` and `executor`.
+ * @return None.
  */
 LNV_API void lnv_job_group_wait(LnvJobGroup *group, const LnvJobExecutor *executor);
 
 /**
  * Submit `count` jobs stored contiguously at `jobs` and attach them to `group` (may be NULL).
+ * @ownership Borrows `executor`, `group`, and `jobs` (caller keeps each `LnvJob` valid until its `fn` starts).
  * @return LNV_OK; LNV_ERR_INVALID_ARGUMENT; otherwise the executor's error, in which case no job runs
  *         and the group is unchanged.
  * @thread any-thread
  */
 LNV_API LnvResult lnv_job_submit(const LnvJobExecutor *executor, LnvJobGroup *group, LnvJob *jobs, size_t count);
 
-/** For executor implementations: run `job` and signal its group. Call exactly once per job. */
+/** For executor implementations: run `job` and signal its group. Call exactly once per job. @thread any-thread @ownership Consumes `job`. @return None. */
 LNV_API void lnv_job_run(LnvJob *job);
 
-/** Executor that runs each job inside submit, in order, on the calling thread. Concurrency 1. */
+/** Executor that runs each job inside submit, in order, on the calling thread. Concurrency 1. @thread any-thread @ownership Returned pointer has static storage duration. @return Non-NULL borrowed executor pointer. */
 LNV_API const LnvJobExecutor *lnv_job_inline_executor(void);
 
 /* ---- Default executor: a fixed pool of worker threads ---------------------------------- */
@@ -153,7 +156,7 @@ LNV_INLINE LnvJobPoolDesc lnv_job_pool_desc_default(void)
 /** Upper bound on worker threads per pool. */
 #define LNV_JOB_POOL_MAX_THREADS 256u
 
-/** min(physical cores - 1, 4), at least 1 (08-threading.md §6). Uses logical cores if physical is unknown. */
+/** min(physical cores - 1, 4), at least 1 (08-threading.md §6). Uses logical cores if physical is unknown. @thread any-thread @ownership None. @return Default worker thread count (>= 1). */
 LNV_API uint32_t lnv_job_pool_default_thread_count(void);
 
 /**
@@ -169,10 +172,13 @@ LNV_API LnvResult lnv_job_pool_create(const LnvJobPoolDesc *desc, LnvJobPool **o
 /**
  * Run every job still queued (including jobs those jobs submit), then stop and join the workers.
  * Precondition: no thread outside the pool submits concurrently. Accepts NULL.
+ * @thread owner-thread (exclusive)
+ * @ownership Consumes `pool`.
+ * @return None.
  */
 LNV_API void lnv_job_pool_destroy(LnvJobPool *pool);
 
-/** The pool's executor; valid until the pool is destroyed. @thread any-thread */
+/** The pool's executor; valid until the pool is destroyed. @thread any-thread @ownership Borrowed from `pool`. @return Borrowed executor pointer. */
 LNV_API const LnvJobExecutor *lnv_job_pool_executor(LnvJobPool *pool);
 
 /* ---- Parallel loop ----------------------------------------------------------------------- */
@@ -184,6 +190,7 @@ typedef void (*LnvJobRangeFn)(void *user, size_t begin, size_t end);
  * all ranges are done. Uses at most LNV_JOB_PARALLEL_MAX_JOBS job records on the stack.
  * If the executor rejects the jobs (or the group cannot be created), the calling thread processes
  * every range itself.
+ * @ownership Borrows `executor` and `user`.
  * @return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
  * @thread any-thread (blocks)
  */

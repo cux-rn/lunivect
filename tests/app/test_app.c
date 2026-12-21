@@ -3391,10 +3391,12 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     /* 3. Explicit theme_options.accent wins over FOLLOW_SYSTEM_ACCENT. */
     memset(&f, 0, sizeof(f));
     LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
+    LnvBuiltinThemeOptions explicit_opts = lnv_builtin_theme_options_default();
     ad = lnv_app_desc_default();
     ad.app_name = "app.system_prefs.explicit_accent";
     ad.prefs_flags = LNV_APP_PREFS_FOLLOW_SYSTEM_ACCENT | LNV_APP_PREFS_NO_AUTO_HIGH_CONTRAST;
-    ad.theme_options.accent = explicit_accent;
+    explicit_opts.accent = explicit_accent;
+    ad.theme_options = &explicit_opts;
     LNV_REQUIRE(lnv_app_create(f.ctx, &ad, &f.app) == LNV_OK);
     plat = lnv_app_platform(f.app);
     orig_be = plat->be;
@@ -3467,6 +3469,172 @@ static void test_system_prefs_auto_follow_and_opt_out(void)
     lnv_app_destroy(f.app);
     lnv_theme_release(custom_theme);
     lnv_context_destroy(f.ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+/* ==== T7-AND-01 Part 2b: Back gesture ownership lock (RFC-0025 §6) =========================== */
+
+typedef struct BackTestState_ {
+    uint32_t intercept_calls;
+    bool last_intercept;
+    uint32_t minimize_calls;
+    uint32_t app_back_events;
+    uint32_t popup_closed_count;
+    bool consume_commit;
+} BackTestState_;
+
+static BackTestState_ g_back_test_;
+static const LnvPlatformBackendIface *g_back_orig_be_ = NULL;
+
+static void back_popup_closed_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    BackTestState_ *s = (BackTestState_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    s->popup_closed_count++;
+}
+
+static void back_mock_caps_ex_(const LnvPlatform *p, LnvPlatformCapsEx *out)
+{
+    if (g_back_orig_be_->caps_ex != NULL) g_back_orig_be_->caps_ex(p, out);
+    out->back_intercept = true;
+}
+
+static LnvResult back_mock_set_intercept_(LnvPlatform *p, LnvPlatformWindow *w, bool intercept)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(w);
+    g_back_test_.intercept_calls++;
+    g_back_test_.last_intercept = intercept;
+    return LNV_OK;
+}
+
+static LnvResult back_mock_minimize_(LnvPlatform *p, LnvPlatformWindow *w)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(w);
+    g_back_test_.minimize_calls++;
+    return LNV_OK;
+}
+
+static bool back_app_ev_cb_(void *user, LnvApp *app, const LnvEvent *ev)
+{
+    BackTestState_ *s = (BackTestState_ *)user;
+    LNV_UNUSED(app);
+    if (ev->type == LNV_EVENT_BACK_REQUESTED) {
+        s->app_back_events++;
+        if (ev->u.back.phase == LNV_BACK_COMMIT && s->consume_commit) return true;
+    }
+    return false;
+}
+
+static void push_back_ev_(LnvPlatform *plat, uint32_t wid, LnvBackPhase phase, float progress)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_BACK_REQUESTED;
+    ev.window_id = wid;
+    ev.u.back.phase = phase;
+    ev.u.back.edge = LNV_BACK_EDGE_LEFT;
+    ev.u.back.progress = progress;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+}
+
+static void test_mobile_back_routing_ownership_lock(void)
+{
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvContext *ctx = NULL;
+    LnvApp *app = NULL;
+    LnvPlatform *plat;
+    LnvPlatformBackendIface mock_be;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *win = NULL;
+    LnvUi *ui = NULL;
+    LnvNode pop = {0u};
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    uint32_t wid;
+    bool quit = false;
+
+    memset(&g_back_test_, 0, sizeof(g_back_test_));
+    lnv_tracking_allocator_init(&tr, NULL);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    ad.app_name = "conformance.app.mobile_back_routing_ownership_lock";
+    ad.callbacks.event = back_app_ev_cb_;
+    ad.callbacks.user = &g_back_test_;
+    if (lnv_app_create(ctx, &ad, &app) != LNV_OK) {
+        printf("  skipping mobile_back_routing_ownership_lock: %s\n", lnv_context_last_error(ctx));
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_destroy(&tr);
+        return;
+    }
+    plat = lnv_app_platform(app);
+    g_back_orig_be_ = plat->be;
+    mock_be = *g_back_orig_be_;
+    mock_be.caps_ex = back_mock_caps_ex_;
+    mock_be.window_set_back_intercept = back_mock_set_intercept_;
+    mock_be.window_minimize = back_mock_minimize_;
+    plat->be = &mock_be;
+
+    wd.width = 320;
+    wd.height = 480;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
+    wid = lnv_window_id(win);
+    ui = lnv_window_ui(win);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    LNV_CHECK_EQ_U64(g_back_test_.intercept_calls, 0u);
+
+    /* 1. App back stack enables intercept. */
+    LNV_CHECK_OK(lnv_app_set_has_back_stack(app, true));
+    LNV_CHECK(g_back_test_.last_intercept);
+    LNV_CHECK_EQ_U64(g_back_test_.intercept_calls, 1u);
+
+    /* 2. Gesture starts with open popup -> UI owns ALL phases; app sees 0 events; COMMIT closes popup. */
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &pop) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_on(ui, pop, LNV_UI_EVENT_POPUP_CLOSED, 0u, back_popup_closed_cb_, &g_back_test_, NULL));
+    pd.content = pop;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+    push_back_ev_(plat, wid, LNV_BACK_PREDICTIVE_START, 0.0f);
+    push_back_ev_(plat, wid, LNV_BACK_PREDICTIVE_PROGRESS, 0.5f);
+    push_back_ev_(plat, wid, LNV_BACK_COMMIT, 1.0f);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    LNV_CHECK_EQ_U64(g_back_test_.app_back_events, 0u);
+    LNV_CHECK_EQ_U64(g_back_test_.popup_closed_count, 1u);
+    LNV_CHECK_EQ_U64(g_back_test_.minimize_calls, 0u);
+
+    /* 3. Gesture starts with NO popup -> app receives ALL phases; consumed COMMIT does not minimize. */
+    g_back_test_.consume_commit = true;
+    push_back_ev_(plat, wid, LNV_BACK_PREDICTIVE_START, 0.0f);
+    push_back_ev_(plat, wid, LNV_BACK_PREDICTIVE_PROGRESS, 0.4f);
+    push_back_ev_(plat, wid, LNV_BACK_COMMIT, 1.0f);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    LNV_CHECK_EQ_U64(g_back_test_.app_back_events, 3u);
+    LNV_CHECK_EQ_U64(g_back_test_.minimize_calls, 0u);
+
+    /* 4. Unconsumed COMMIT invokes window_minimize (Android moveTaskToBack) without quitting. */
+    g_back_test_.consume_commit = false;
+    push_back_ev_(plat, wid, LNV_BACK_COMMIT, 0.0f);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    LNV_CHECK_EQ_U64(g_back_test_.app_back_events, 4u);
+    LNV_CHECK_EQ_U64(g_back_test_.minimize_calls, 1u);
+    LNV_CHECK(!quit);
+
+    /* Clearing back stack disables intercept. */
+    LNV_CHECK_OK(lnv_app_set_has_back_stack(app, false));
+    LNV_CHECK(!g_back_test_.last_intercept);
+
+    plat->be = g_back_orig_be_;
+    lnv_node_destroy(ui, pop);
+    lnv_window_destroy(win);
+    lnv_app_destroy(app);
+    lnv_context_destroy(ctx);
     lnv_tracking_allocator_stats(&tr, &st);
     LNV_CHECK_EQ_U64(st.live_bytes, 0u);
     lnv_tracking_allocator_destroy(&tr);
@@ -3957,8 +4125,89 @@ static void test_startup_no_error_logs(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_app_theme_options_ptr_versioning(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvAppDesc ad;
+    LnvApp *app = NULL;
+    LnvBuiltinThemeOptions bad_opts;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    /* Smaller than v1 sizeof(LnvBuiltinThemeOptions) must fail cleanly without leaking. */
+    memset(&bad_opts, 0, sizeof(bad_opts));
+    bad_opts.size = 0u;
+    ad = lnv_app_desc_default();
+    ad.theme_options = &bad_opts;
+    LNV_CHECK_EQ_INT(lnv_app_create(ctx, &ad, &app), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(app == NULL);
+
+    bad_opts.size = (uint32_t)(sizeof(LnvBuiltinThemeOptions) - 1u);
+    LNV_CHECK_EQ_INT(lnv_app_create(ctx, &ad, &app), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(app == NULL);
+
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static void test_conformance_app_theme_options_ptr_versioning(void)
+{
+    typedef struct GrownThemeOpts_ {
+        LnvBuiltinThemeOptions base;
+        uint64_t future_field;
+    } GrownThemeOpts_;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvAppDesc ad;
+    LnvApp *app = NULL;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *win = NULL;
+    LnvUi *ui = NULL;
+    LnvTheme *th = NULL;
+    LnvValue v;
+    LnvColor8 want_accent = lnv_color8(220u, 40u, 90u, 255u);
+    GrownThemeOpts_ grown;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    memset(&grown, 0, sizeof(grown));
+    grown.base = lnv_builtin_theme_options_default();
+    grown.base.size = (uint32_t)sizeof(grown);
+    grown.base.accent = want_accent;
+    grown.base.density = LNV_DENSITY_COMPACT;
+    grown.future_field = UINT64_C(0xCAFEBABE12345678);
+
+    ad = lnv_app_desc_default();
+    ad.app_name = "conformance.app.theme_options_ptr";
+    ad.theme_options = &grown.base;
+    if (lnv_app_create(ctx, &ad, &app) == LNV_OK) {
+        wd.title = "theme-opts";
+        wd.width = 160u;
+        wd.height = 120u;
+        wd.flags |= LNV_PLATFORM_WINDOW_HIDDEN;
+        wd.ui = true;
+        LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
+        ui = lnv_window_ui(win);
+        LNV_REQUIRE(ui != NULL);
+        th = lnv_ui_effective_theme_(ui, (LnvNode){0});
+        LNV_REQUIRE(th != NULL);
+        LNV_CHECK(app_color_eq_(app_theme_color_(th, "color.accent"), want_accent));
+        LNV_CHECK_OK(lnv_theme_token(th, "control.height", &v));
+        LNV_CHECK_EQ_U64(v.type, LNV_VALUE_LENGTH);
+        LNV_CHECK_NEAR(v.u.length.value, 24.0f, 1e-3f);
+        lnv_window_destroy(win);
+        lnv_app_destroy(app);
+    } else {
+        fprintf(stderr, "skip conformance.app.theme_options_ptr_versioning (no display/GPU)\n");
+    }
+
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
+    {"app.args.theme_options_ptr_versioning", test_app_theme_options_ptr_versioning},
     {"app.args.floating_placement_mixed_dpi_and_clamp", test_floating_placement_mixed_dpi_and_clamp},
     {"app.args.floating_placement_oversized_clamp", test_floating_placement_oversized_clamp},
     {"app.args.floating_apply_geometry_dpi_drift_and_retry", test_floating_apply_geometry_dpi_drift_and_retry},
@@ -3992,9 +4241,13 @@ LNV_TEST_SUITE(app) = {
      test_follow_system_rtl_and_locale_changed},
     {"conformance.app.system_prefs_auto_follow_and_opt_out",
      test_system_prefs_auto_follow_and_opt_out},
+    {"conformance.app.mobile_back_routing_ownership_lock",
+     test_mobile_back_routing_ownership_lock},
     {"conformance.app.app_menu_focus_scoped_routing",
      test_app_menu_focus_scoped_routing},
     {"conformance.app.startup_no_error_logs",
      test_startup_no_error_logs},
+    {"conformance.app.theme_options_ptr_versioning",
+     test_conformance_app_theme_options_ptr_versioning},
 };
 LNV_TEST_SUITE_COUNT(app);

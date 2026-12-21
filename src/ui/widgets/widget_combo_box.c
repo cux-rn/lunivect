@@ -712,8 +712,12 @@ static void lnv_wcb_revert_escape_(LnvUi *ui, LnvNode cnode, LnvUiComboBoxState_
     int32_t rev_idx = use_pre_open ? st->pre_open_index : st->pre_edit_index;
     const char *rev_txt = use_pre_open ? st->pre_open_text : st->pre_edit_text;
     size_t rev_len = use_pre_open ? st->pre_open_text_len : st->pre_edit_text_len;
+    uint32_t total = lnv_wcb_total_count_(st);
     bool editable;
     if (cn == NULL || st == NULL) return;
+    if (rev_idx < -1 || (rev_idx >= 0 && (uint32_t)rev_idx >= total)) {
+        rev_idx = -1;
+    }
     editable = lnv_wcb_is_editable_(ui, cn);
 
     st->user_edited_text = false;
@@ -1683,8 +1687,9 @@ static LnvResult lnv_wcb_ensure_popup_(LnvUi *ui, LnvNode node, LnvUiComboBoxSta
 
     memset(&ev, 0, sizeof(ev));
     ev.type = LNV_VALUE_ENUM;
-    ev.u.bits = 1u; /* center */
+    ev.u.bits = LNV_TEXT_ALIGN_CENTER;
     (void)lnv_node_set(ui, st->empty_node, LNV_PROP_TEXT_ALIGN, &ev);
+    ev.u.bits = LNV_PROP_V_ALIGN_START;
     (void)lnv_node_set(ui, st->empty_node, LNV_PROP_V_ALIGN, &ev);
     (void)lnv_node_set_string(ui, st->empty_node, LNV_PROP_TEXT,
                               lnv_ui_get_builtin_str_(ui, LNV_UI_STR_COMBO_EMPTY));
@@ -1761,6 +1766,8 @@ static void lnv_wcb_on_model_changed_(void *user, const LnvListChange *change)
         uint32_t total = lnv_wcb_total_count_(st);
         lnv_wcb_rebuild_filter_(ctx->ui, st);
         if (st->is_open) lnv_wcb_sync_popup_content_(ctx->ui, ctx->combo_node, st);
+        if (st->pre_open_index >= (int32_t)total) st->pre_open_index = -1;
+        if (st->pre_edit_index >= (int32_t)total) st->pre_edit_index = -1;
         if (st->selected_index >= (int32_t)total) {
             lnv_wcb_commit_selection_and_text_(ctx->ui, ctx->combo_node, st,
                                                (total > 0u) ? (int32_t)(total - 1u) : -1, false,
@@ -2376,6 +2383,8 @@ LnvResult lnv_combo_box_set_items(LnvUi *ui, LnvNode node, const char *const *ut
     st->item_cap = count;
     lnv_wcb_rebuild_filter_(ui, st);
     if (st->is_open) lnv_wcb_sync_popup_content_(ui, node, st);
+    if (st->pre_open_index >= (int32_t)count) st->pre_open_index = -1;
+    if (st->pre_edit_index >= (int32_t)count) st->pre_edit_index = -1;
     if (st->selected_index >= (int32_t)count) {
         lnv_wcb_commit_selection_and_text_(ui, node, st, -1, false, !st->user_edited_text);
     } else {

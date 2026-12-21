@@ -15,7 +15,7 @@
  *    ignored, and lnv_render2d_end returns that error without drawing.
  *  - Shapes with width <= 0 or height <= 0 draw nothing and are not errors.
  *
- * @stability stable (except lnv_canvas_draw_yuv: @stability stable)
+ * @stability stable (except lnv_canvas_draw_yuv: @stability experimental)
  */
 #ifndef LUNIVECT_RENDER2D_H
 #define LUNIVECT_RENDER2D_H
@@ -46,6 +46,18 @@ typedef struct LnvRender2DDesc {
     uint32_t flags;                /* none yet; must be 0 */
 } LnvRender2DDesc;
 
+LNV_INLINE LnvRender2DDesc lnv_render2d_desc_default(void)
+{
+    LnvRender2DDesc d;
+    d.size = (uint32_t)sizeof(LnvRender2DDesc);
+    d.atlas_page_size = 0u;
+    d.atlas_layers = 0u;
+    d.atlas_max_arrays = 0u;
+    d.gradient_cache_size = 0u;
+    d.flags = 0u;
+    return d;
+}
+
 /**
  * Create a Render2D for `device`. Creates its shaders, samplers and gradient ramp texture; atlas
  * texture arrays and target-format pipelines are created on first use.
@@ -62,6 +74,7 @@ LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDes
  * Destroy a Render2D and release its GPU and host resources. Accepts NULL.
  * Must not be called while a canvas is open (between begin and end).
  * @ownership Releases the object owned by the caller.
+ * @return None.
  * @thread owner thread of the device
  * @stability stable
  */
@@ -476,6 +489,17 @@ typedef struct LnvRender2DShaderDesc {
     const char *debug_name;                /* optional, copied */
 } LnvRender2DShaderDesc;
 
+LNV_INLINE LnvRender2DShaderDesc lnv_render2d_shader_desc_default(void)
+{
+    LnvRender2DShaderDesc d;
+    d.size = (uint32_t)sizeof(LnvRender2DShaderDesc);
+    d.fragment = NULL;
+    d.fragment_count = 0u;
+    d.uniform_size = 0u;
+    d.debug_name = NULL;
+    return d;
+}
+
 /**
  * Create a custom fragment shader compiled with tools/shaderc's Render2D custom mode
  * (include/lunivect/shaders/render2d_custom.hlsli). Picks the entry in `desc->fragment` matching
@@ -496,6 +520,7 @@ LNV_API LnvResult lnv_render2d_shader_create(LnvRender2D *render2d, const LnvRen
  * Destroy a custom fragment shader handle and release its pipelines and GPU shader.
  * Accepts null or stale handles. Must not be called while a canvas referencing it is open.
  * @ownership Releases the shader handle owned by the caller.
+ * @return None.
  * @thread owner thread
  * @stability stable
  */
@@ -535,6 +560,20 @@ typedef struct LnvRender2DImageDesc {
     const char *debug_name;          /* optional, copied */
 } LnvRender2DImageDesc;
 
+LNV_INLINE LnvRender2DImageDesc lnv_render2d_image_desc_default(void)
+{
+    LnvRender2DImageDesc d;
+    d.size = (uint32_t)sizeof(LnvRender2DImageDesc);
+    d.width = 0u;
+    d.height = 0u;
+    d.format = LNV_RENDER2D_IMAGE_RGBA8;
+    d.pixels = NULL;
+    d.row_pitch = 0u;
+    d.flags = 0u;
+    d.debug_name = NULL;
+    return d;
+}
+
 /**
  * Create an image. It goes into an atlas page when both sides are at most atlas_page_size / 2 and
  * LNV_RENDER2D_IMAGE_DEDICATED is not set; otherwise it gets its own texture. Pixels are copied and
@@ -564,6 +603,7 @@ LNV_API LnvResult lnv_render2d_image_update(LnvRender2D *render2d, LnvRender2DIm
  * Destroy `image`, immediately invalidating the handle and releasing its atlas region or texture
  * once the GPU finishes using it. Accepts null or stale handles.
  * @ownership Releases the image handle owned by the caller.
+ * @return None.
  * @thread owner thread
  * @stability stable
  */
@@ -631,7 +671,13 @@ LNV_API void lnv_canvas_draw_yuv(LnvCanvas *canvas, const LnvGpuYuvFrame *frame,
 
 /* ==== Statistics ============================================================================== */
 
+/**
+ * Statistics from the last completed lnv_render2d_end (RFC-0021 §4.2 class ② output struct).
+ * Initialize `size = sizeof(LnvRender2DStats)` (or use `lnv_render2d_stats_init()`) before calling
+ * `lnv_render2d_stats`.
+ */
 typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
+    uint32_t size;                   /* = sizeof(LnvRender2DStats) */
     uint32_t batches;
     uint32_t instances;
     uint32_t texture_binds;          /* bind group changes */
@@ -645,9 +691,35 @@ typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
     uint32_t glyph_paths;            /* glyph draws above 96 physical px, filled as paths */
 } LnvRender2DStats;
 
+/** Frozen 1.0 minimum byte size of LnvRender2DStats (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
+#define LNV_RENDER2D_STATS_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvRender2DStats, glyph_paths))
+
+/** Return a zero-initialized LnvRender2DStats with `size = sizeof(LnvRender2DStats)`. */
+LNV_INLINE LnvRender2DStats lnv_render2d_stats_init(void)
+{
+    LnvRender2DStats s;
+    s.size = (uint32_t)sizeof(LnvRender2DStats);
+    s.batches = 0u;
+    s.instances = 0u;
+    s.texture_binds = 0u;
+    s.layers = 0u;
+    s.path_triangles = 0u;
+    s.gradients = 0u;
+    s.upload_bytes = 0u;
+    s.atlas_layers_used[0] = 0u;
+    s.atlas_layers_used[1] = 0u;
+    s.glyph_cache_hits = 0u;
+    s.glyph_cache_misses = 0u;
+    s.glyph_paths = 0u;
+    return s;
+}
+
 /**
  * Copy statistics from the last completed lnv_render2d_end into `out_stats`. Zeroed if none yet.
- * @return void.
+ * Caller initializes `out_stats->size = sizeof(LnvRender2DStats)` (or `lnv_render2d_stats_init()`).
+ * Writes at most `min(out_stats->size, sizeof(LnvRender2DStats))` bytes and writes back the number
+ * of bytes populated. If `out_stats->size < sizeof(uint32_t)`, asserts in Debug and returns safely.
+ * @return None.
  * @ownership Writes to caller-provided `out_stats`.
  * @thread owner thread
  * @stability stable

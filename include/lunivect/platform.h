@@ -12,7 +12,7 @@
  * Ownership: the caller owns the platform and its windows; destroy windows before the platform,
  * the platform before its context.
  *
- * @stability stable (except High-Precision Raw Input Channel section below: @stability stable)
+ * @stability stable (except High-Precision Raw Input Channel section below: @stability experimental)
  */
 #ifndef LUNIVECT_PLATFORM_H
 #define LUNIVECT_PLATFORM_H
@@ -23,7 +23,9 @@ LNV_EXTERN_C_BEGIN
 
 typedef struct LnvPlatform LnvPlatform;
 typedef struct LnvPlatformWindow LnvPlatformWindow;
+/** @stability experimental */
 typedef struct LnvDragDesc LnvDragDesc;
+/** @stability experimental */
 typedef struct LnvAppMenuItem LnvAppMenuItem;
 
 /**
@@ -82,6 +84,10 @@ typedef uint32_t LnvSystemPrefsFlags;
 #define LNV_SYS_PREF_REDUCED_MOTION_KNOWN 0x2u
 #define LNV_SYS_PREF_ACCENT_COLOR_KNOWN   0x4u
 
+/**
+ * System accessibility & appearance preferences snapshot (RFC-0026 §6.1).
+ * @stability experimental
+ */
 typedef struct LnvSystemPrefs {
     uint32_t size;                    /* = sizeof(LnvSystemPrefs) */
     LnvSystemTheme theme;             /* default LNV_THEME_UNKNOWN */
@@ -121,7 +127,7 @@ typedef struct LnvPlatformHostServices {
      */
     LnvResult (*set_text_input)(void *user, uint32_t window_id, bool enabled, LnvRect caret);
     /* Optional multi-format MIME clipboard hooks (RFC-0026 §3.3; checked via LNV_DESC_HAS; default NULL). */
-    LnvResult (*set_clipboard_data)(void *user, const LnvClipboardItem *items, uint32_t count);
+    LnvResult (*set_clipboard_data)(void *user, const LnvClipboardItem *items, uint32_t count); /* @stability experimental */
     /* Host allocates `*out_data` via `allocator` (must enforce `size <= max_bytes`, else LNV_ERR_LIMIT_EXCEEDED). */
     LnvResult (*get_clipboard_data)(void *user, const char *mime_type, const LnvAllocator *allocator,
                                     size_t max_bytes, uint8_t **out_data, size_t *out_size);
@@ -129,18 +135,18 @@ typedef struct LnvPlatformHostServices {
     LnvResult (*list_clipboard_formats)(void *user, LnvStrBuf *out_nul_separated, uint32_t *out_count);
     LnvResult (*clear_clipboard)(void *user);
     /* Optional system preferences & locale hooks (RFC-0026 §3.3 / §6.1; default NULL). */
-    LnvResult (*get_system_prefs)(void *user, LnvSystemPrefs *out_prefs);
+    LnvResult (*get_system_prefs)(void *user, LnvSystemPrefs *out_prefs); /* @stability experimental */
     LnvResult (*get_preferred_locales)(void *user, LnvStrBuf *out_nul_separated, uint32_t *out_count);
     /* Host starts/cancels an outgoing drag with platform-assigned `drag_id`; completes by pushing
      * LNV_EVENT_DRAG_OUT_COMPLETE (window_id == 0). */
-    LnvResult (*start_drag)(void *user, uint32_t window_id, const LnvDragDesc *desc, uint64_t drag_id);
+    LnvResult (*start_drag)(void *user, uint32_t window_id, const LnvDragDesc *desc, uint64_t drag_id); /* @stability experimental */
     LnvResult (*cancel_drag)(void *user, uint64_t drag_id);
     /* Optional extended soft-keyboard text input hook (RFC-0025 §5.2; default NULL falls back to set_text_input). */
-    LnvResult (*set_text_input_ex)(void *user, uint32_t window_id, const LnvTextInputConfig *cfg);
+    LnvResult (*set_text_input_ex)(void *user, uint32_t window_id, const LnvTextInputConfig *cfg); /* @stability experimental */
     /* Optional native global app-menu hooks (RFC-0026 §3.3 / §7.2; default NULL).
      * Platform passes the authoritative candidate `menu_epoch` (= current + 1) to `set_app_menu`;
      * host binds it to created items and echoes it when pushing LNV_EVENT_APP_MENU_ACTIVATED. */
-    LnvResult (*set_app_menu)(void *user, const LnvAppMenuItem *top_menus, uint32_t count, uint64_t menu_epoch);
+    LnvResult (*set_app_menu)(void *user, const LnvAppMenuItem *top_menus, uint32_t count, uint64_t menu_epoch); /* @stability experimental */
     LnvResult (*set_app_menu_item_state)(void *user, uint32_t item_id, bool enabled, bool checked);
 } LnvPlatformHostServices;
 
@@ -219,8 +225,9 @@ typedef struct LnvPlatformCaps {
  * @thread owner thread of `ctx`; becomes the platform's thread
  */
 LNV_API LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform);
-/** Destroys remaining windows (reported as leaks). Accepts NULL. @thread platform thread */
+/** Destroys remaining windows (reported as leaks). Accepts NULL. @thread platform thread @ownership Consumes `platform`. @return None. */
 LNV_API void lnv_platform_destroy(LnvPlatform *platform);
+/** Copy platform capabilities into `*out_caps`. @thread platform thread @ownership Borrows `platform`; writes caller-owned `*out_caps`. @return None. */
 LNV_API void lnv_platform_caps(const LnvPlatform *platform, LnvPlatformCaps *out_caps);
 
 /**
@@ -287,23 +294,26 @@ LNV_API LnvResult lnv_platform_caps_ex(const LnvPlatform *platform, LnvPlatformC
 
 /**
  * Take the next event without blocking.
+ * @ownership Borrows `platform`; writes caller-owned `*out` (string pointers valid until next poll/wait).
  * @return true and fills `out`, or false when there is none. Strings in the previous event
  *         become invalid. @thread platform thread
  */
 LNV_API bool lnv_platform_poll_event(LnvPlatform *platform, LnvEvent *out);
 /**
  * Wait up to `timeout_ns` (< 0 = forever, 0 = do not wait) for an event.
+ * @ownership Borrows `platform`; writes caller-owned `*out` (string pointers valid until next poll/wait).
  * @return true with an event; false on timeout or after lnv_platform_wake.
  * @thread platform thread
  */
 LNV_API bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent *out);
-/** Make a waiting lnv_platform_wait_event return (or the next one return at once). @thread any-thread */
+/** Make a waiting lnv_platform_wait_event return (or the next one return at once). @thread any-thread @ownership Borrows `platform`. @return None. */
 LNV_API void lnv_platform_wake(LnvPlatform *platform);
 /**
  * Queue an event, delivered in order after those already queued. The host backend's input path;
  * also lets applications post LNV_EVENT_USER events. Strings are copied. A WINDOW_RESIZED or
  * WINDOW_SCALE_CHANGED event for a host window updates that window's size and scale when it is
  * delivered. A zero timestamp is replaced by the current time.
+ * @ownership Borrows `platform`; copies event strings.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (type NONE, unknown window), LNV_ERR_OUT_OF_MEMORY.
  * @thread platform thread
  */
@@ -319,10 +329,12 @@ LNV_API LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent 
  * wait. While a callback is set, the expose events of the modal loop are not queued. Backends
  * without modal loops (X11, Wayland, host) never call it.
  * @param fn NULL turns it off.
+ * @ownership Borrows `platform` and `user` until cleared or platform destroy.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
  * @thread platform thread
  */
 typedef void (*LnvPlatformLiveResizeFn)(void *user, LnvPlatform *platform, uint32_t window_id);
+/** Register or clear the live-resize redraw callback. @thread platform thread @ownership Borrows `platform` and `user` until cleared or platform destroy. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD. */
 LNV_API LnvResult lnv_platform_set_live_resize_callback(LnvPlatform *platform, LnvPlatformLiveResizeFn fn, void *user);
 
 /* ==== Windows ================================================================================= */
@@ -386,24 +398,26 @@ LNV_INLINE LnvPlatformWindowDesc lnv_platform_window_desc_default(void)
 }
 
 /**
+ * Create a platform window.
+ * @thread platform thread
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED, LNV_ERR_WRONG_THREAD.
  * @ownership Destroy with lnv_platform_window_destroy before the platform.
  */
 LNV_API LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWindowDesc *desc,
                                              LnvPlatformWindow **out_window);
-/** Accepts NULL. Events already queued for it are dropped. */
+/** Accepts NULL. Events already queued for it are dropped. @thread platform thread @ownership Consumes `window`. @return None. */
 LNV_API void lnv_platform_window_destroy(LnvPlatformWindow *window);
-/** Non-zero, unique among this platform's live windows; LnvEvent::window_id. */
+/** Non-zero, unique among this platform's live windows; LnvEvent::window_id. @thread platform thread @ownership Borrows `window`. @return Window id or 0. */
 LNV_API uint32_t lnv_platform_window_id(const LnvPlatformWindow *window);
-/** The live window with this id, or NULL. */
+/** The live window with this id, or NULL. @thread platform thread @ownership Borrowed from `platform`. @return Window pointer or NULL. */
 LNV_API LnvPlatformWindow *lnv_platform_window_from_id(LnvPlatform *platform, uint32_t id);
-/** Client-area size in DIP. */
+/** Client-area size in DIP. @thread platform thread @ownership Borrows `window`; writes optional outputs. @return None. */
 LNV_API void lnv_platform_window_size(const LnvPlatformWindow *window, int32_t *out_width, int32_t *out_height);
-/** Client-area size in pixels (what a swapchain needs). */
+/** Client-area size in pixels (what a swapchain needs). @thread platform thread @ownership Borrows `window`; writes optional outputs. @return None. */
 LNV_API void lnv_platform_window_pixel_size(const LnvPlatformWindow *window, int32_t *out_width, int32_t *out_height);
-/** Pixels per DIP (1.0 at 100 %, 1.5 at 150 %, 2.0 on Retina). */
+/** Pixels per DIP (1.0 at 100 %, 1.5 at 150 %, 2.0 on Retina). @thread platform thread @ownership Borrows `window`. @return Content scale factor. */
 LNV_API float lnv_platform_window_content_scale(const LnvPlatformWindow *window);
-/** For GPU swapchains (lnv_gpu_swapchain_create). @return LNV_OK, LNV_ERR_UNSUPPORTED. */
+/** For GPU swapchains (lnv_gpu_swapchain_create). @thread platform thread @ownership Borrows `window`; writes borrowed native handles into `*out_surface`. @return LNV_OK, LNV_ERR_UNSUPPORTED. */
 LNV_API LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, LnvNativeSurface *out_surface);
 /**
  * Query the platform's native display connection (fills only `kind` and `display`; `window`,
@@ -415,10 +429,13 @@ LNV_API LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *wi
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_native_display(const LnvPlatform *platform, LnvNativeSurface *out_surface);
+/** Set the window title (UTF-8, copied). @thread platform thread @ownership Borrows `window` and `title`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO. */
 LNV_API LnvResult lnv_platform_window_set_title(LnvPlatformWindow *window, const char *title);
-/** Resize the client area (DIP); the RESIZED event follows. */
+/** Resize the client area (DIP); the RESIZED event follows. @thread platform thread @ownership Borrows `window`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO. */
 LNV_API LnvResult lnv_platform_window_set_size(LnvPlatformWindow *window, int32_t width, int32_t height);
+/** Show the window. @thread platform thread @ownership Borrows `window`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO. */
 LNV_API LnvResult lnv_platform_window_show(LnvPlatformWindow *window);
+/** Hide the window. @thread platform thread @ownership Borrows `window`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO. */
 LNV_API LnvResult lnv_platform_window_hide(LnvPlatformWindow *window);
 /**
  * Minimize `window` (state change arrives as LNV_EVENT_WINDOW_MINIMIZED; RFC-0011 §15.2).
@@ -452,6 +469,7 @@ LNV_API LnvResult lnv_platform_window_restore(LnvPlatformWindow *window);
  * @stability stable
  */
 LNV_API bool lnv_platform_window_is_maximized(const LnvPlatformWindow *window);
+/** Toggle borderless fullscreen mode on the window's display. @thread platform thread @ownership Borrows `window`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO. */
 LNV_API LnvResult lnv_platform_window_set_fullscreen(LnvPlatformWindow *window, bool fullscreen);
 /**
  * Start or stop text input (LNV_EVENT_TEXT_INPUT / LNV_EVENT_TEXT_EDITING) and report the caret
@@ -462,6 +480,9 @@ LNV_API LnvResult lnv_platform_window_set_fullscreen(LnvPlatformWindow *window, 
  * the composition caret with its height set to the full line height so the candidate window opens
  * below the line without covering the composition text. Call again whenever the caret moves inside
  * the composition string to update the candidate window position.
+ * @thread platform thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
  */
 LNV_API LnvResult lnv_platform_window_set_text_input(LnvPlatformWindow *window, bool enabled, LnvRect caret);
 /**
@@ -569,6 +590,9 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
                                                      LnvHapticKind kind);
 /**
  * Cursor shown while the pointer is over this window.
+ * @thread platform thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED.
  * @stability stable
  */
 LNV_API LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor);
@@ -766,8 +790,9 @@ LNV_API LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow 
 
 /* ==== Clipboard =============================================================================== */
 
+/** Set the UTF-8 clipboard text. @thread platform thread @ownership Borrows `platform` and `utf8`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO. */
 LNV_API LnvResult lnv_platform_clipboard_set_text(LnvPlatform *platform, const char *utf8);
-/** Append the clipboard's text to `out` (empty clipboard: nothing appended, LNV_OK). */
+/** Append the clipboard's text to `out` (empty clipboard: nothing appended, LNV_OK). @thread platform thread @ownership Borrows `platform`; appends into caller-owned `out`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO. */
 LNV_API LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrBuf *out);
 
 /**
@@ -993,9 +1018,25 @@ typedef struct LnvFileDialogDesc {
     uint64_t request_id;              /* echoed in the LNV_EVENT_FILE_DIALOG event */
 } LnvFileDialogDesc;
 
+LNV_INLINE LnvFileDialogDesc lnv_file_dialog_desc_default(void)
+{
+    LnvFileDialogDesc d;
+    d.size = (uint32_t)sizeof(LnvFileDialogDesc);
+    d.kind = LNV_FILE_DIALOG_OPEN;
+    d.parent = NULL;
+    d.filters = NULL;
+    d.filter_count = 0u;
+    d.default_location = NULL;
+    d.allow_many = false;
+    d.request_id = 0u;
+    return d;
+}
+
 /**
  * Show a system file dialog without blocking. The result arrives as an LNV_EVENT_FILE_DIALOG
  * event with `request_id`. All strings are copied.
+ * @thread platform thread
+ * @ownership Borrows `platform` and `desc` (strings copied).
  * @return LNV_OK (the dialog was requested), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY.
  */
 LNV_API LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const LnvFileDialogDesc *desc);
@@ -1207,8 +1248,9 @@ typedef struct LnvDisplayInfo {
     float refresh_rate;               /* Hz; 0 = unknown */
 } LnvDisplayInfo;
 
+/** Return the number of connected displays. @thread platform thread @ownership Borrows `platform`. @return Display count (0 if none or unsupported). */
 LNV_API uint32_t lnv_platform_display_count(LnvPlatform *platform);
-/** @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (index out of range), LNV_ERR_UNSUPPORTED. */
+/** Query info for display `index`. @thread platform thread @ownership Borrows `platform`; writes caller-owned `*out_info`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (index out of range), LNV_ERR_UNSUPPORTED. */
 LNV_API LnvResult lnv_platform_display_info(LnvPlatform *platform, uint32_t index, LnvDisplayInfo *out_info);
 
 /**
@@ -1270,6 +1312,7 @@ LNV_INLINE LnvDisplayInfoEx lnv_display_info_ex_default(void)
 LNV_API LnvResult lnv_platform_display_info_ex(LnvPlatform *platform, uint32_t index,
                                                LnvDisplayInfoEx *out_info);
 
+/** Return the OS preferred light/dark theme hint. @thread platform thread @ownership Borrows `platform`. @return `LnvSystemTheme` value (`LNV_THEME_UNKNOWN` if unsupported). */
 LNV_API LnvSystemTheme lnv_platform_system_theme(LnvPlatform *platform);
 
 /**
@@ -1371,6 +1414,16 @@ typedef struct LnvRawInputDesc {
     uint32_t capacity;                       /* 0 -> LNV_RAW_INPUT_DEFAULT_CAPACITY (2048); rounded up to pow2 in [64, 16384] */
 } LnvRawInputDesc;
 
+LNV_INLINE LnvRawInputDesc lnv_raw_input_desc_default(void)
+{
+    LnvRawInputDesc d;
+    d.size = (uint32_t)sizeof(LnvRawInputDesc);
+    d.devices = 0u;
+    d.flags = 0u;
+    d.capacity = 0u;
+    return d;
+}
+
 typedef struct LnvRawInputEvent {
     int64_t timestamp_ns;                    /* Monotonic non-decreasing in lnv_time_now_ns() domain */
     uint64_t device_id;                      /* Opaque OS device identifier (Win32 HANDLE cast to u64; 0 if unknown) */
@@ -1468,6 +1521,18 @@ LNV_API LnvResult lnv_platform_raw_input_stats(const LnvPlatform *platform,
 LNV_API LnvResult lnv_platform_raw_input_inject(LnvPlatform *platform,
                                                 const LnvRawInputEvent *events,
                                                 uint32_t count);
+
+/**
+ * Enable or disable intercepting system back navigation on `window` (Android, RFC-0025 §6).
+ * When `intercept == true`, the OS suppresses its default back action and delivers
+ * `LNV_EVENT_BACK_REQUESTED`. When `false`, Android 14+ performs the native
+ * predictive-back-to-home animation directly.
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (desktop / iOS), or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_set_back_intercept(LnvPlatformWindow *window, bool intercept);
 
 LNV_EXTERN_C_END
 

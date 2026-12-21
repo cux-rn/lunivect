@@ -7,10 +7,9 @@
  * `liblunivect_platform.a` does not pull `GameActivity.cpp` (which requires `GameActivity_onCreate`)
  * into non-GameActivity executables.
  */
-#include "platform_internal.h"
 #include "lunivect/platform_android.h"
 
-#if defined(LNV_PLATFORM_HAS_ANDROID)
+#if defined(__ANDROID__)
 
 #include <game-activity/GameActivity.h>
 #include <string.h>
@@ -53,6 +52,7 @@ static void lnv_agdk_set_ime_editor_info_(void *activity, uint32_t input_type,
                                   (enum GameTextInputType)input_type,
                                   (enum GameTextInputActionType)action_id,
                                   (enum GameTextInputImeOptions)ime_options);
+    GameActivity_restartInput((GameActivity *)activity);
 }
 
 static void lnv_agdk_set_text_input_state_(void *activity, const char *mutf8, int32_t mutf8_len,
@@ -70,7 +70,8 @@ static void lnv_agdk_set_text_input_state_(void *activity, const char *mutf8, in
     GameActivity_setTextInputState((GameActivity *)activity, &gs);
 }
 
-static const LnvAndroidAgdkOps_ k_lnv_and_agdk_ops_ = {
+static const LnvAndroidAgdkOps k_lnv_and_agdk_ops_ = {
+    (uint32_t)sizeof(LnvAndroidAgdkOps),
     lnv_agdk_get_density_dpi_,
     lnv_agdk_get_window_insets_,
     lnv_agdk_is_soft_keyboard_visible_,
@@ -80,13 +81,20 @@ static const LnvAndroidAgdkOps_ k_lnv_and_agdk_ops_ = {
     lnv_agdk_set_text_input_state_
 };
 
+const LnvAndroidAgdkOps *lnv_android_entry_default_agdk_ops(void)
+{
+    return &k_lnv_and_agdk_ops_;
+}
+
+#if !defined(LNV_ANDROID_DEFAULT_ENTRY) || LNV_ANDROID_DEFAULT_ENTRY
 LNV_EXTERN_C_BEGIN
 __attribute__((visibility("default")))
 void GameActivity_onCreate(GameActivity *activity, void *savedState, size_t savedStateSize)
 {
-    lnv_android_register_agdk_ops_(&k_lnv_and_agdk_ops_);
-    lnv_android_entry_on_create_(activity, savedState, savedStateSize, lnv_android_main);
+    (void)lnv_platform_android_entry_start(activity, savedState, savedStateSize,
+                                           &k_lnv_and_agdk_ops_, lnv_android_main);
 }
 LNV_EXTERN_C_END
+#endif
 
-#endif /* LNV_PLATFORM_HAS_ANDROID */
+#endif /* __ANDROID__ */

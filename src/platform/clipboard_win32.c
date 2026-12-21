@@ -240,75 +240,87 @@ static LnvResult lnv_win32_clip_utf8_to_hglobal_(LnvPlatform *p, const uint8_t *
 /* Validate a DIB header and compute its compact prefix size (biSize + bitfield masks + palette).
  * Shared by both write (BMP -> CF_DIB/CF_DIBV5) and read (CF_DIB/CF_DIBV5 -> BMP) paths so
  * bfOffBits and palette/bitfield bounds stay bit-identical across both directions. */
-static LnvResult lnv_win32_clip_dib_prefix_size_(LnvPlatform *p, const uint8_t *dib, size_t dib_sz,
-                                                 const char *fn, uint32_t *out_bi_size,
-                                                 size_t *out_prefix_size)
+LnvResult lnv_win32_clip_dib_prefix_size_(LnvPlatform *p, const uint8_t *dib, size_t dib_sz,
+                                          const char *fn, uint32_t *out_bi_size,
+                                          size_t *out_prefix_size)
 {
     uint32_t bi_size, bi_comp, bi_clr_used;
     uint16_t bi_bpp;
     size_t mask_sz = 0u, pal_sz = 0u, color_table_sz = 0u, prefix_sz = 0u, rem = 0u;
 
     if (dib == NULL || dib_sz < LNV_WIN32_CLIP_DIB_MIN_HDR_SIZE_) {
-        return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: DIB payload too small", fn);
+        return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: DIB payload too small", fn)
+                         : LNV_ERR_INVALID_DATA;
     }
     bi_size = lnv_win32_clip_rd_u32_(dib);
     bi_bpp = lnv_win32_clip_rd_u16_(dib + 14u);
     bi_comp = lnv_win32_clip_rd_u32_(dib + 16u);
     bi_clr_used = lnv_win32_clip_rd_u32_(dib + 32u);
     if (bi_size < LNV_WIN32_CLIP_DIB_MIN_HDR_SIZE_ || (size_t)bi_size > dib_sz) {
-        return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: invalid DIB header size %u",
-                                  fn, (unsigned)bi_size);
+        return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: invalid DIB header size %u",
+                                              fn, (unsigned)bi_size)
+                         : LNV_ERR_INVALID_DATA;
     }
     rem = dib_sz - (size_t)bi_size;
     if (bi_comp == BI_RGB || bi_comp == BI_RLE8 || bi_comp == BI_RLE4) {
         if (bi_bpp == 1u || bi_bpp == 2u || bi_bpp == 4u || bi_bpp == 8u) {
             size_t colors = (bi_clr_used == 0u) ? ((size_t)1u << bi_bpp) : (size_t)bi_clr_used;
             if (lnv_mul_overflow_size(colors, 4u, &pal_sz)) {
-                return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: DIB palette size overflow", fn);
+                return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: DIB palette size overflow", fn)
+                                 : LNV_ERR_INVALID_DATA;
             }
         } else if (bi_bpp == 16u || bi_bpp == 24u || bi_bpp == 32u) {
             if (bi_clr_used != 0u && lnv_mul_overflow_size((size_t)bi_clr_used, 4u, &pal_sz)) {
-                return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: DIB palette size overflow", fn);
+                return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: DIB palette size overflow", fn)
+                                 : LNV_ERR_INVALID_DATA;
             }
         } else {
-            return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: invalid DIB bit count %u",
-                                      fn, (unsigned)bi_bpp);
+            return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: invalid DIB bit count %u",
+                                                  fn, (unsigned)bi_bpp)
+                             : LNV_ERR_INVALID_DATA;
         }
     } else if (bi_comp == BI_BITFIELDS) {
         /* 3 DWORD masks follow a 40-byte BITMAPINFOHEADER; V2..V5 headers (>= 52B) embed masks inside biSize. */
         if (bi_size == LNV_WIN32_CLIP_DIB_MIN_HDR_SIZE_) {
             mask_sz = 12u;
         } else if (bi_size < 52u) {
-            return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
-                                      "%s: BI_BITFIELDS DIB header size %u too small",
-                                      fn, (unsigned)bi_size);
+            return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
+                                                  "%s: BI_BITFIELDS DIB header size %u too small",
+                                                  fn, (unsigned)bi_size)
+                             : LNV_ERR_INVALID_DATA;
         }
         if (bi_clr_used != 0u && lnv_mul_overflow_size((size_t)bi_clr_used, 4u, &pal_sz)) {
-            return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: DIB palette size overflow", fn);
+            return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: DIB palette size overflow", fn)
+                             : LNV_ERR_INVALID_DATA;
         }
     } else if (bi_comp == 6u /* BI_ALPHABITFIELDS */) {
         if (bi_size == LNV_WIN32_CLIP_DIB_MIN_HDR_SIZE_) {
             mask_sz = 16u;
         } else if (bi_size < 56u) {
-            return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
-                                      "%s: BI_ALPHABITFIELDS DIB header size %u too small",
-                                      fn, (unsigned)bi_size);
+            return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
+                                                  "%s: BI_ALPHABITFIELDS DIB header size %u too small",
+                                                  fn, (unsigned)bi_size)
+                             : LNV_ERR_INVALID_DATA;
         }
         if (bi_clr_used != 0u && lnv_mul_overflow_size((size_t)bi_clr_used, 4u, &pal_sz)) {
-            return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: DIB palette size overflow", fn);
+            return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: DIB palette size overflow", fn)
+                             : LNV_ERR_INVALID_DATA;
         }
     } else if (bi_comp == BI_JPEG || bi_comp == BI_PNG) {
         if (bi_clr_used != 0u && lnv_mul_overflow_size((size_t)bi_clr_used, 4u, &pal_sz)) {
-            return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: DIB palette size overflow", fn);
+            return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: DIB palette size overflow", fn)
+                             : LNV_ERR_INVALID_DATA;
         }
     } else {
-        return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: unknown DIB compression %u",
-                                  fn, (unsigned)bi_comp);
+        return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "%s: unknown DIB compression %u",
+                                              fn, (unsigned)bi_comp)
+                         : LNV_ERR_INVALID_DATA;
     }
     if (lnv_add_overflow_size(mask_sz, pal_sz, &color_table_sz) || color_table_sz > rem ||
         lnv_add_overflow_size((size_t)bi_size, color_table_sz, &prefix_sz)) {
-        return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
-                                  "%s: DIB bitfields/palette exceeds payload bounds", fn);
+        return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
+                                              "%s: DIB bitfields/palette exceeds payload bounds", fn)
+                         : LNV_ERR_INVALID_DATA;
     }
     if (out_bi_size != NULL) *out_bi_size = bi_size;
     *out_prefix_size = prefix_sz;
@@ -888,7 +900,7 @@ static UINT lnv_win32_clip_find_open_fmt_(const char *canon)
         n = GetClipboardFormatNameA(fmt, name, (int)sizeof(name));
         if (n > 0 && (size_t)n <= LNV_CLIPBOARD_MAX_MIME_LEN) {
             name[n] = '\0';
-            if (lnv_platform_mime_canonicalize_(name, fcanon, NULL) && strcmp(fcanon, canon) == 0) {
+            if (lnv_platform_mime_canonicalize_(name, fcanon, NULL) && _stricmp(fcanon, canon) == 0) {
                 return fmt;
             }
         }

@@ -3,7 +3,7 @@
 Abstract base class of every UI node, providing layout, visibility, transform, input, and chrome properties.
 
 - **ID**: `LNV_WIDGET_NODE` (`1`)
-- **Base**: —
+- **Base**: — · **Registration group**: —
 - **Category**: `layout` · **Content**: `none` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties

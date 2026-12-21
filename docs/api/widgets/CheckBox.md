@@ -3,7 +3,7 @@
 Boolean or tri-state toggle control with an optional text label.
 
 - **ID**: `LNV_WIDGET_CHECK_BOX` (`6`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_BASIC`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
@@ -16,9 +16,9 @@ Boolean or tri-state toggle control with an optional text label.
 
 ## Events
 
-| Name | Macro | Routing | Description |
-|---|---|---|---|
-| `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | Raised when checked changes due to user interaction. |
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | — | Raised when checked changes due to user interaction. |
 
 ## States
 
