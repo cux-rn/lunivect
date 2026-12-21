@@ -172,6 +172,19 @@ static int fz_winding_(const FzSeg_ *segs, uint32_t n, double px, double py)
     return w;
 }
 
+static double fz_min_vertex_dist_(const FzSeg_ *segs, uint32_t n, double px, double py)
+{
+    double best = 1e30;
+    uint32_t i;
+    for (i = 0u; i < n; ++i) {
+        double d0 = hypot(px - segs[i].x0, py - segs[i].y0);
+        double d1 = hypot(px - segs[i].x1, py - segs[i].y1);
+        if (d0 < best) best = d0;
+        if (d1 < best) best = d1;
+    }
+    return best;
+}
+
 static bool fz_inside_(const FzSeg_ *segs, uint32_t n, LnvFillRule rule, double px, double py)
 {
     int w = fz_winding_(segs, n, px, py);
@@ -376,11 +389,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 double px = fz_rng_range_(&rng, -120.0, 120.0);
                 double py = fz_rng_range_(&rng, -120.0, 120.0);
                 double d = fz_min_dist_(sa, na, px, py);
+                double dv = fz_min_vertex_dist_(sa, na, px, py);
+                bool away_from_bevel = (off_join == LNV_STROKE_JOIN_ROUND) || (dv > ad + pad);
                 bool in_src = fz_inside_(sa, na, ar, px, py);
                 bool in_out = fz_inside_(so, no, LNV_FILL_NONZERO, px, py);
                 if (fz_min_dist_(so, no, px, py) < 1.0) continue;
                 if (off_dist > 0.0f) {
-                    if ((in_src && d > pad) || d < ad - pad) {
+                    if ((in_src && d > pad) || (away_from_bevel && d < ad - pad)) {
                         if (!in_out) abort();
                     } else if (!in_src && d > max_out + pad) {
                         if (in_out) abort();
@@ -388,7 +403,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 } else {
                     if (in_src && d > ad + pad) {
                         if (!in_out) abort();
-                    } else if ((!in_src && d > pad) || d < ad - pad) {
+                    } else if ((!in_src && d > pad) || (away_from_bevel && d < ad - pad)) {
                         if (in_out) abort();
                     }
                 }
@@ -412,9 +427,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 double px = fz_rng_range_(&rng, -120.0, 120.0);
                 double py = fz_rng_range_(&rng, -120.0, 120.0);
                 double d = fz_min_dist_(sa, na, px, py);
+                double dv = fz_min_vertex_dist_(sa, na, px, py);
+                bool away_from_bevel = (sd.join == LNV_STROKE_JOIN_ROUND) || (dv > hw + pad);
                 bool in_out = fz_inside_(so, no, LNV_FILL_NONZERO, px, py);
                 if (fz_min_dist_(so, no, px, py) < 1.0) continue;
-                if (closed_a && d < hw - pad) {
+                if (closed_a && away_from_bevel && d < hw - pad) {
                     if (!in_out) abort();
                 } else if (d > max_reach + pad) {
                     if (in_out) abort();
