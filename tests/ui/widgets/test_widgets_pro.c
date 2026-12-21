@@ -10034,6 +10034,194 @@ static void test_pro_ki286_stale_drag_base_oob(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* ---- PR I regression tests (33#23, 39#12 ComboBox, 39#21, 39#23) ----------------------------- */
+
+typedef struct PrIComboModel_ {
+    LnvListModel base;
+    uint32_t count;
+    LnvResult sub_result;
+    uint32_t sub_calls;
+    uint32_t unsub_calls;
+    uint64_t last_token;
+} PrIComboModel_;
+
+static uint32_t prI_cm_count_(const LnvListModel *m) { return ((const PrIComboModel_ *)m)->count; }
+static LnvResult prI_cm_sub_(LnvListModel *m, LnvListModelChangedFn fn, void *u, uint64_t *tok)
+{
+    PrIComboModel_ *cm = (PrIComboModel_ *)m;
+    LNV_UNUSED(fn); LNV_UNUSED(u);
+    cm->sub_calls++;
+    if (cm->sub_result != LNV_OK) return cm->sub_result;
+    cm->last_token = 42ull + cm->sub_calls;
+    if (tok != NULL) *tok = cm->last_token;
+    return LNV_OK;
+}
+static void prI_cm_unsub_(LnvListModel *m, uint64_t tok)
+{
+    PrIComboModel_ *cm = (PrIComboModel_ *)m;
+    if (tok == cm->last_token) cm->unsub_calls++;
+}
+static const LnvListModelVtbl g_prI_cm_vtbl_ = {
+    (uint32_t)sizeof(LnvListModelVtbl), prI_cm_count_, NULL, NULL, NULL, prI_cm_sub_, prI_cm_unsub_
+};
+
+static void test_pro_prI_combo_and_dockspace_fixes(void)
+{
+    ProFx_ f;
+    LnvNode outer, inner, cb, cb2, dock, pa, pb;
+    PrIComboModel_ m_old, m_fail, m_huge;
+    LnvDockPanelDesc pd;
+    LnvRect db;
+    uint64_t gen0, gen1;
+    int64_t ts = 1000000000LL;
+    uint32_t k;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+
+    /* Mandatory two nested containers with non-zero offsets. */
+    {
+        LnvValue pv;
+        memset(&pv, 0, sizeof(pv));
+        pv.type = LNV_VALUE_THICKNESS;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &outer) == LNV_OK);
+        pv.u.thickness = lnv_thickness(30.0f, 20.0f, 0.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set(f.ui, outer, LNV_PROP_PADDING, &pv));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, outer, LNV_PROP_WIDTH, lnv_length_dp(420.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, outer, LNV_PROP_HEIGHT, lnv_length_dp(320.0f)));
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_STACK, &inner) == LNV_OK);
+        pv.u.thickness = lnv_thickness(40.0f, 30.0f, 0.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set(f.ui, inner, LNV_PROP_PADDING, &pv));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, inner, LNV_PROP_WIDTH, lnv_length_dp(360.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, inner, LNV_PROP_HEIGHT, lnv_length_dp(260.0f)));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, outer));
+        LNV_CHECK_OK(lnv_node_append(f.ui, outer, inner));
+    }
+
+    /* 39#12 (ComboBox): failed subscribe of new model keeps old model subscribed and intact. */
+    memset(&m_old, 0, sizeof(m_old));
+    m_old.base.vtbl = &g_prI_cm_vtbl_;
+    m_old.count = 3u;
+    m_old.sub_result = LNV_OK;
+    memset(&m_fail, 0, sizeof(m_fail));
+    m_fail.base.vtbl = &g_prI_cm_vtbl_;
+    m_fail.count = 5u;
+    m_fail.sub_result = LNV_ERR_OUT_OF_MEMORY;
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, inner, cb));
+    LNV_CHECK_OK(lnv_combo_box_set_model(f.ui, cb, &m_old.base, NULL, NULL));
+    LNV_CHECK_EQ_U64(m_old.sub_calls, 1u);
+    LNV_CHECK_EQ_U64(m_old.unsub_calls, 0u);
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, cb, LNV_PROP_SELECTED_INDEX, 1));
+    LNV_CHECK_EQ_INT(lnv_combo_box_set_model(f.ui, cb, &m_fail.base, NULL, NULL), LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK_EQ_U64(m_fail.sub_calls, 1u);
+    LNV_CHECK_EQ_U64(m_old.unsub_calls, 0u); /* old model NOT unsubscribed! */
+    LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX), 1);
+
+    /* 33#23: Huge LnvListModel::count() >= 0x80000000u must NOT cast to negative int32_t. */
+    memset(&m_huge, 0, sizeof(m_huge));
+    m_huge.base.vtbl = &g_prI_cm_vtbl_;
+    m_huge.count = 0x80000000u;
+    m_huge.sub_result = LNV_OK;
+    LNV_CHECK_OK(lnv_combo_box_set_model(f.ui, cb, &m_huge.base, NULL, NULL));
+    LNV_CHECK_EQ_U64(m_old.unsub_calls, 1u);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, cb, LNV_FOCUS_PROGRAM));
+    ta_step_frame_(f.ui, 500.0f, 400.0f, ++ts);
+    ta_push_key_(f.ui, LNV_KEY_HOME, 0u, ++ts);
+    ta_step_frame_(f.ui, 500.0f, 400.0f, ++ts);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX), 0);
+    ta_push_key_(f.ui, LNV_KEY_DOWN, 0u, ++ts);
+    ta_step_frame_(f.ui, 500.0f, 400.0f, ++ts);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX), 1);
+    ta_push_key_(f.ui, LNV_KEY_END, 0u, ++ts);
+    ta_step_frame_(f.ui, 500.0f, 400.0f, ++ts);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX), INT32_MAX - 1);
+    ta_push_key_(f.ui, LNV_KEY_DOWN, 0u, ++ts);
+    ta_step_frame_(f.ui, 500.0f, 400.0f, ++ts);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX), INT32_MAX - 1);
+    LNV_CHECK_OK(lnv_combo_box_set_model(f.ui, cb, NULL, NULL, NULL));
+
+    /* 39#21: First open popup failing lnv_node_on(POPUP_CLOSED) must clean up popup_node and stay closed. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb2) == LNV_OK);
+    {
+        const char *const items[2] = {"One", "Two"};
+        LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb2, items, 2u));
+    }
+    LNV_CHECK_OK(lnv_node_append(f.ui, inner, cb2));
+    /* Open via semantic action while failing popup_node's listener allocation (countdown 0 or 1..4). */
+    {
+        int fail_hits = 0;
+        int try_k;
+        for (try_k = 0; try_k < 8; ++try_k) {
+            LnvNode probe = {0u};
+            const char *const items[2] = {"A", "B"};
+            LnvResult ar;
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &probe) == LNV_OK);
+            LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, probe, items, 2u));
+            LNV_CHECK_OK(lnv_node_append(f.ui, inner, probe));
+            f.stats.fail_after = try_k;
+            ar = lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(probe), LNV_SEM_ACTION_EXPAND, NULL);
+            f.stats.fail_after = -1;
+            if (ar != LNV_OK) {
+                fail_hits++;
+                /* Retry cleanly after OOM clears: must open normally AND close normally via popup_closed listener. */
+                LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(probe), LNV_SEM_ACTION_EXPAND, NULL));
+                LNV_CHECK(lnv_node_get_bool(f.ui, probe, LNV_PROP_OPEN));
+                LNV_REQUIRE(f.ui->popups.count > 0u);
+                lnv_ui_close_popup(f.ui, LNV_VEC_AT(&f.ui->popups, LnvUiPopupEntry_, f.ui->popups.count - 1u)->content);
+                LNV_CHECK(!lnv_node_get_bool(f.ui, probe, LNV_PROP_OPEN));
+            }
+            lnv_node_destroy(f.ui, probe);
+        }
+        LNV_CHECK(fail_hits > 0);
+    }
+
+    /* 39#23: DockSpace splitter drag inside 2 nested offset containers:
+     * (a) pointer capture failure (saturate LNV_UI_MAX_ACTIVE_POINTERS) must not set dragging_splitter_node;
+     * (b) valid splitter drag increments state_gen. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_HEIGHT, lnv_length_dp(180.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, inner, dock));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pa) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pb) == LNV_OK);
+    pd = lnv_dock_panel_desc_default();
+    pd.panel_id = "left";
+    pd.title_utf8 = "Left";
+    pd.content = pa;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    pd.panel_id = "right";
+    pd.title_utf8 = "Right";
+    pd.content = pb;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &pd, "left", LNV_DOCK_DROP_RIGHT, 0.5f));
+    ta_step_frame_(f.ui, 500.0f, 400.0f, ++ts);
+    db = lnv_node_window_bounds(f.ui, dock);
+    LNV_CHECK(db.x >= 69.0f && db.y >= 49.0f);
+
+    /* Fill all active pointer slots so pointer 999 fails lnv_node_capture_pointer with LIMIT_EXCEEDED. */
+    for (k = 0u; k < LNV_UI_MAX_ACTIVE_POINTERS; ++k) {
+        LNV_CHECK_OK(lnv_node_capture_pointer(f.ui, inner, 100u + k));
+    }
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, db.x + db.w * 0.5f, db.y + db.h * 0.5f, 999u, 0.0f, ++ts);
+    ta_step_frame_(f.ui, 500.0f, 400.0f, ++ts);
+    LNV_CHECK_EQ_INT(lnv_wds_dragging_splitter_for_test_(f.ui, dock), -1);
+    for (k = 0u; k < LNV_UI_MAX_ACTIVE_POINTERS; ++k) {
+        lnv_ui_release_pointer(f.ui, 100u + k);
+    }
+
+    gen0 = lnv_wds_state_gen_for_test_(f.ui, dock);
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, db.x + db.w * 0.5f, db.y + db.h * 0.5f, 7u, 0.0f, ++ts);
+    ta_step_frame_(f.ui, 500.0f, 400.0f, ++ts);
+    LNV_CHECK(lnv_wds_dragging_splitter_for_test_(f.ui, dock) >= 0);
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_MOVE, LNV_BUTTON_LEFT, db.x + db.w * 0.35f, db.y + db.h * 0.5f, 7u, 0.0f, ++ts);
+    ta_push_ptr_(f.ui, LNV_EVENT_POINTER_UP, LNV_BUTTON_LEFT, db.x + db.w * 0.35f, db.y + db.h * 0.5f, 7u, 0.0f, ++ts);
+    ta_step_frame_(f.ui, 500.0f, 400.0f, ++ts);
+    gen1 = lnv_wds_state_gen_for_test_(f.ui, dock);
+    LNV_CHECK(gen1 > gen0);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 typedef struct CbHostImeRec_ {
     uint32_t enable_count;
     LnvRect last_rect;
@@ -10560,6 +10748,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.pr335_review_fixes", test_pro_pr335_review_fixes},
     {"ui.pro.pr335_followups", test_pro_pr335_followups},
     {"ui.pro.ki286_stale_drag_base_oob", test_pro_ki286_stale_drag_base_oob},
+    {"ui.pro.prI_combo_and_dockspace_fixes", test_pro_prI_combo_and_dockspace_fixes},
     {"ui.pro.combo_box_e2e_keyboard", test_pro_combo_box_e2e_keyboard},
     {"ui.pro.combo_box_e2e_mouse", test_pro_combo_box_e2e_mouse},
     {"ui.pro.toast_e2e_keyboard", test_pro_toast_e2e_keyboard},

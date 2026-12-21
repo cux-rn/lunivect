@@ -23,6 +23,7 @@ LNV_EXTERN_C_BEGIN
 
 typedef struct LnvPlatform LnvPlatform;
 typedef struct LnvPlatformWindow LnvPlatformWindow;
+typedef struct LnvDragDesc LnvDragDesc;
 
 /**
  * Multi-format MIME clipboard limits and item descriptor (RFC-0026 §3.1 / §3.3).
@@ -73,8 +74,6 @@ typedef uint32_t LnvLocaleTextDirection;
 
 /**
  * System accessibility & appearance preferences snapshot (RFC-0026 §6.1).
- * Used by `LnvPlatformHostServices::get_system_prefs` (the `lnv_platform_system_prefs` query
- * API is added in the subsequent system-prefs slice).
  * @stability experimental
  */
 typedef uint32_t LnvSystemPrefsFlags;
@@ -128,10 +127,13 @@ typedef struct LnvPlatformHostServices {
     bool (*has_clipboard_format)(void *user, const char *mime_type);
     LnvResult (*list_clipboard_formats)(void *user, LnvStrBuf *out_nul_separated, uint32_t *out_count);
     LnvResult (*clear_clipboard)(void *user);
-    /* Optional system preferences & locale hooks (RFC-0026 §3.3 / §6.1; default NULL).
-     * `get_system_prefs` preserves exact RFC-0026 struct layout; queried by the system-prefs slice. */
+    /* Optional system preferences & locale hooks (RFC-0026 §3.3 / §6.1; default NULL). */
     LnvResult (*get_system_prefs)(void *user, LnvSystemPrefs *out_prefs);
     LnvResult (*get_preferred_locales)(void *user, LnvStrBuf *out_nul_separated, uint32_t *out_count);
+    /* Host starts/cancels an outgoing drag with platform-assigned `drag_id`; completes by pushing
+     * LNV_EVENT_DRAG_OUT_COMPLETE (window_id == 0). */
+    LnvResult (*start_drag)(void *user, uint32_t window_id, const LnvDragDesc *desc, uint64_t drag_id);
+    LnvResult (*cancel_drag)(void *user, uint64_t drag_id);
 } LnvPlatformHostServices;
 
 /** Frozen 1.0 minimum byte size of LnvPlatformHostServices (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
@@ -155,6 +157,8 @@ LNV_INLINE LnvPlatformHostServices lnv_platform_host_services_init(void)
     hs.clear_clipboard = NULL;
     hs.get_system_prefs = NULL;
     hs.get_preferred_locales = NULL;
+    hs.start_drag = NULL;
+    hs.cancel_drag = NULL;
     return hs;
 }
 
@@ -762,6 +766,82 @@ LNV_API LnvResult lnv_platform_clipboard_set_image_rgba8(LnvPlatform *platform,
 LNV_API LnvResult lnv_platform_clipboard_get_image_rgba8(LnvPlatform *platform,
                                                          LnvClipboardImage *out_image);
 
+/* ==== Outgoing OS Drag-and-Drop (RFC-0026 §4, @stability experimental) ======================== */
+
+/** @stability experimental */
+#define LNV_DRAG_MAX_FILES       4096u
+/** @stability experimental */
+#define LNV_DRAG_MAX_PATH_BYTES  4096u
+/** @stability experimental */
+#define LNV_DRAG_MAX_MIME_ITEMS  32u
+/** @stability experimental */
+#define LNV_DRAG_MAX_TOTAL_BYTES (64u * 1024u * 1024u)
+/** @stability experimental */
+#define LNV_DRAG_MAX_PREVIEW_DIM 256u
+
+/**
+ * Outgoing OS drag-and-drop descriptor (RFC-0026 §4.3).
+ * All pointers and payloads are deep-copied before `lnv_platform_start_drag` returns.
+ * @stability experimental
+ */
+struct LnvDragDesc {
+    uint32_t size;                        /* = sizeof(LnvDragDesc) */
+    LnvDragAction allowed_actions;        /* default LNV_DRAG_ACTION_COPY; non-zero mask */
+    const char *text_utf8;                /* default NULL; optional UTF-8 text */
+    const char *const *file_paths_utf8;   /* default NULL; optional absolute UTF-8 file paths */
+    uint32_t file_count;                  /* default 0; <= LNV_DRAG_MAX_FILES */
+    const LnvClipboardItem *mime_items;   /* default NULL; optional custom MIME payloads */
+    uint32_t mime_count;                  /* default 0; <= LNV_DRAG_MAX_MIME_ITEMS */
+    const LnvPlatformIcon *preview_icon;  /* default NULL; optional drag preview (<= 256x256) */
+    int32_t preview_hotspot_x_dip;        /* default 0 */
+    int32_t preview_hotspot_y_dip;        /* default 0 */
+};
+
+/**
+ * Return default-initialized LnvDragDesc (`size = sizeof(LnvDragDesc)`, `allowed_actions = COPY`).
+ * @stability experimental
+ */
+LNV_INLINE LnvDragDesc lnv_drag_desc_default(void)
+{
+    LnvDragDesc d;
+    d.size = (uint32_t)sizeof(LnvDragDesc);
+    d.allowed_actions = LNV_DRAG_ACTION_COPY;
+    d.text_utf8 = NULL;
+    d.file_paths_utf8 = NULL;
+    d.file_count = 0u;
+    d.mime_items = NULL;
+    d.mime_count = 0u;
+    d.preview_icon = NULL;
+    d.preview_hotspot_x_dip = 0;
+    d.preview_hotspot_y_dip = 0;
+    return d;
+}
+
+/**
+ * Start an external OS drag-and-drop session with eager-copied payloads (RFC-0026 §4.2-4.3).
+ * On Windows runs a synchronous OLE DoDragDrop modal loop (requires COM STA; MTA returns
+ * LNV_ERR_PRECONDITION). Completes with a platform-level LNV_EVENT_DRAG_OUT_COMPLETE (window_id == 0).
+ * @thread platform-thread
+ * @ownership Borrows `platform`, `source_window`, and `desc` (all payloads copied before return).
+ *            Writes optional non-zero `*out_drag_id` (0 on error when non-NULL).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_OVERFLOW, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED,
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *source_window,
+                                          const LnvDragDesc *desc, uint64_t *out_drag_id);
+
+/**
+ * Request best-effort cancellation of an active outgoing drag session (RFC-0026 §4.3).
+ * @thread platform-thread
+ * @ownership Borrows `platform`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or drag_id == 0), LNV_ERR_NOT_FOUND,
+ *         LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_id);
+
 /* ==== File dialogs ============================================================================ */
 
 typedef uint32_t LnvFileDialogKind;
@@ -791,6 +871,128 @@ typedef struct LnvFileDialogDesc {
  * @return LNV_OK (the dialog was requested), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY.
  */
 LNV_API LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const LnvFileDialogDesc *desc);
+
+/* ==== System Tray (RFC-0026 §5, @stability experimental) ======================================= */
+
+/** Opaque system tray icon handle. @stability experimental */
+typedef struct LnvPlatformTray LnvPlatformTray;
+
+/** System tray menu item kind. @stability experimental */
+typedef uint32_t LnvTrayItemKind;
+#define LNV_TRAY_ITEM_BUTTON    0u
+#define LNV_TRAY_ITEM_CHECKBOX  1u
+#define LNV_TRAY_ITEM_SUBMENU   2u
+#define LNV_TRAY_ITEM_SEPARATOR 3u
+
+/** @stability experimental */
+#define LNV_TRAY_MAX_DEPTH         8u
+/** @stability experimental */
+#define LNV_TRAY_MAX_ITEMS         256u
+/** @stability experimental */
+#define LNV_TRAY_MAX_LABEL_BYTES   256u
+/** @stability experimental */
+#define LNV_TRAY_MAX_TOOLTIP_BYTES 256u
+/** @stability experimental */
+#define LNV_TRAY_MAX_ICON_DIM      256u
+
+/**
+ * Single tray menu entry (array element struct without `size`; RFC-0021 §3 / RFC-0026 §5).
+ * @stability experimental
+ */
+typedef struct LnvTrayMenuItem {
+    uint32_t item_id;           /* non-zero and globally unique across the tree (ignored for SEPARATOR) */
+    LnvTrayItemKind kind;
+    const char *label_utf8;     /* NULL for SEPARATOR; valid non-empty UTF-8 <= 256 B otherwise */
+    bool enabled;
+    bool checked;               /* CHECKBOX only */
+    const struct LnvTrayMenuItem *submenu_items;
+    uint32_t submenu_count;
+} LnvTrayMenuItem;
+
+/**
+ * System tray creation descriptor (RFC-0026 §5).
+ * @stability experimental
+ */
+typedef struct LnvTrayDesc {
+    uint32_t size;              /* = sizeof(LnvTrayDesc) */
+    const LnvPlatformIcon *icon;/* default NULL; optional (1..256 RGBA8) */
+    const char *tooltip_utf8;   /* default NULL; optional UTF-8 <= 256 B */
+} LnvTrayDesc;
+
+/**
+ * Return default-initialized LnvTrayDesc (`size = sizeof(LnvTrayDesc)`, icon/tooltip NULL).
+ * @stability experimental
+ */
+LNV_INLINE LnvTrayDesc lnv_tray_desc_default(void)
+{
+    LnvTrayDesc d;
+    d.size = (uint32_t)sizeof(LnvTrayDesc);
+    d.icon = NULL;
+    d.tooltip_utf8 = NULL;
+    return d;
+}
+
+/**
+ * Create a system tray icon (wraps SDL3 SDL_CreateTray; RFC-0026 §5).
+ * @thread platform-thread
+ * @ownership Caller owns `*out_tray` (NULL on error); destroy with lnv_platform_tray_destroy before `platform`.
+ *            `desc`, `icon`, and `tooltip_utf8` are deep-copied before return.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
+ *         LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_tray_create(LnvPlatform *platform, const LnvTrayDesc *desc,
+                                           LnvPlatformTray **out_tray);
+
+/**
+ * Destroy a tray icon and drop queued LNV_EVENT_TRAY_ACTIVATED events for its tray_id. Accepts NULL.
+ * @thread platform-thread
+ * @ownership Consumes `tray`.
+ * @stability experimental
+ */
+LNV_API void lnv_platform_tray_destroy(LnvPlatformTray *tray);
+
+/**
+ * Return the non-zero unique ID of `tray` (matches LnvTrayEventData::tray_id).
+ * @thread platform-thread
+ * @ownership Borrows `tray`.
+ * @return Non-zero tray_id, or `0u` on NULL or wrong thread.
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_platform_tray_id(const LnvPlatformTray *tray);
+
+/**
+ * Update or clear (`icon == NULL`) the tray icon. Preserves previous icon on error.
+ * @thread platform-thread
+ * @ownership Borrows `tray` and `icon` (deep-copied before return).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_tray_set_icon(LnvPlatformTray *tray, const LnvPlatformIcon *icon);
+
+/**
+ * Update or clear (`tooltip_utf8 == NULL`) the tray tooltip. Preserves previous tooltip on error.
+ * @thread platform-thread
+ * @ownership Borrows `tray` and `tooltip_utf8` (deep-copied before return).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_tray_set_tooltip(LnvPlatformTray *tray, const char *tooltip_utf8);
+
+/**
+ * Atomically replace (`items != NULL`) or clear (`items == NULL && count == 0`) the tray menu.
+ * Validates entire tree (depth <= 8, items <= 256, unique item_id, valid UTF-8 <= 256B) before mutating;
+ * previous menu remains intact on any failure.
+ * @thread platform-thread
+ * @ownership Borrows `tray` and `items` (deep-copied before return).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_tray_set_menu(LnvPlatformTray *tray,
+                                             const LnvTrayMenuItem *items, uint32_t count);
 
 /* ==== Displays and theme ====================================================================== */
 
@@ -867,6 +1069,17 @@ LNV_API LnvResult lnv_platform_display_info_ex(LnvPlatform *platform, uint32_t i
                                                LnvDisplayInfoEx *out_info);
 
 LNV_API LnvSystemTheme lnv_platform_system_theme(LnvPlatform *platform);
+
+/**
+ * Query system accessibility & appearance preferences snapshot (RFC-0026 §6.1).
+ * @thread platform-thread
+ * @ownership Borrows `platform`; writes `*out_prefs` within `out_prefs->size`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or size < sizeof(uint32_t)),
+ *         LNV_ERR_PRECONDITION (re-entrant call from host callback),
+ *         LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED. On error `*out_prefs` is untouched.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_system_prefs(LnvPlatform *platform, LnvSystemPrefs *out_prefs);
 
 /**
  * Append user-preferred normalized BCP-47 locale tags (NUL-separated, e.g. "zh-CN\0en-US\0")

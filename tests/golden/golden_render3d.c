@@ -43,6 +43,8 @@ static uint32_t r3d_g_device_flags(LnvGpuBackend backend)
     } else if (backend == LNV_GPU_BACKEND_VULKAN) {
         if (!r3d_g_env_on("LNV_GOLDEN_HARDWARE")) flags |= LNV_GPU_DEVICE_SOFTWARE;
         if (!r3d_g_env_on("LNV_TEST_VK_VALIDATION")) flags &= ~LNV_GPU_DEVICE_DEBUG;
+    } else if (backend == LNV_GPU_BACKEND_GLES3) {
+        if (!r3d_g_env_on("LNV_GOLDEN_HARDWARE")) flags |= LNV_GPU_DEVICE_SOFTWARE;
     }
     return flags;
 }
@@ -54,6 +56,7 @@ static const char *r3d_g_backend_name(LnvGpuBackend backend)
     case LNV_GPU_BACKEND_D3D12:  return "d3d12";
     case LNV_GPU_BACKEND_VULKAN: return "vulkan";
     case LNV_GPU_BACKEND_METAL:  return "metal";
+    case LNV_GPU_BACKEND_GLES3:  return "gles3";
     default:                     return "unknown";
     }
 }
@@ -1095,4 +1098,54 @@ R3D_G_DEFINE_BACKEND_SUITE(vulkan, LNV_GPU_BACKEND_VULKAN);
 #endif
 #if defined(LNV_GOLDEN_METAL)
 R3D_G_DEFINE_BACKEND_SUITE(metal, LNV_GPU_BACKEND_METAL);
+#endif
+#if defined(LNV_GOLDEN_GLES3)
+static bool r3d_g_gles3_skip_(const char *scene_name)
+{
+    static int state = -1;
+    if (r3d_g_env_on("LNV_TEST_GLES3_REQUIRED")) return false;
+    if (state < 0) {
+        LnvContext *ctx = NULL;
+        LnvGpuDevice *dev = NULL;
+        LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+        LnvResult res;
+        if (lnv_context_create(NULL, &ctx) != LNV_OK) return false;
+        gd.backend = LNV_GPU_BACKEND_GLES3;
+        gd.flags = r3d_g_device_flags(LNV_GPU_BACKEND_GLES3);
+        res = lnv_gpu_device_create(ctx, &gd, &dev);
+        if (res != LNV_OK && res == LNV_ERR_UNSUPPORTED) {
+            printf("  SKIP golden.gles3.%s (GL 3.3 unavailable; set LNV_TEST_GLES3_REQUIRED=1 to fail): %s\n",
+                   scene_name, lnv_context_last_error(ctx));
+            state = 1;
+        } else {
+            state = 0;
+        }
+        if (dev != NULL) lnv_gpu_device_destroy(dev);
+        lnv_context_destroy(ctx);
+    } else if (state == 1) {
+        printf("  SKIP golden.gles3.%s (GL 3.3 unavailable)\n", scene_name);
+    }
+    return state == 1;
+}
+static void test_golden_r3d_unlit_depth_gles3(void)              { if (!r3d_g_gles3_skip_("r3d_unlit_depth")) r3d_g_scene_unlit_depth(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_r3d_pbr_matrix_gles3(void)               { if (!r3d_g_gles3_skip_("r3d_pbr_matrix")) r3d_g_scene_pbr_matrix(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_r3d_multi_light_gles3(void)              { if (!r3d_g_gles3_skip_("r3d_multi_light")) r3d_g_scene_multi_light(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_r3d_csm_shadows_gles3(void)              { if (!r3d_g_gles3_skip_("r3d_csm_shadows")) r3d_g_scene_csm_shadows(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_r3d_alpha_sort_gles3(void)               { if (!r3d_g_gles3_skip_("r3d_alpha_sort")) r3d_g_scene_alpha_sort(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_r3d_msaa_skybox_gles3(void)              { if (!r3d_g_gles3_skip_("r3d_msaa_skybox")) r3d_g_scene_msaa_skybox(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_r3d_adv_skin_morph_custom_gles3(void)    { if (!r3d_g_gles3_skip_("r3d_adv_skin_morph_custom")) r3d_g_scene_adv_skin_morph_custom(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_r3d_adv_bloom_fxaa_particles_gles3(void) { if (!r3d_g_gles3_skip_("r3d_adv_bloom_fxaa_particles")) r3d_g_scene_adv_bloom_fxaa_particles(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_r3d_shadow_offfrustum_gles3(void)        { if (!r3d_g_gles3_skip_("r3d_shadow_offfrustum")) r3d_g_scene_shadow_offfrustum(LNV_GPU_BACKEND_GLES3); }
+LNV_TEST_SUITE(golden_render3d_gles3) = {
+    {"golden.gles3.r3d_unlit_depth",              test_golden_r3d_unlit_depth_gles3},
+    {"golden.gles3.r3d_pbr_matrix",               test_golden_r3d_pbr_matrix_gles3},
+    {"golden.gles3.r3d_multi_light",              test_golden_r3d_multi_light_gles3},
+    {"golden.gles3.r3d_csm_shadows",              test_golden_r3d_csm_shadows_gles3},
+    {"golden.gles3.r3d_alpha_sort",               test_golden_r3d_alpha_sort_gles3},
+    {"golden.gles3.r3d_msaa_skybox",              test_golden_r3d_msaa_skybox_gles3},
+    {"golden.gles3.r3d_adv_skin_morph_custom",    test_golden_r3d_adv_skin_morph_custom_gles3},
+    {"golden.gles3.r3d_adv_bloom_fxaa_particles", test_golden_r3d_adv_bloom_fxaa_particles_gles3},
+    {"golden.gles3.r3d_shadow_offfrustum",        test_golden_r3d_shadow_offfrustum_gles3},
+};
+LNV_TEST_SUITE_COUNT(golden_render3d_gles3);
 #endif

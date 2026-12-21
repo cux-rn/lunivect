@@ -1,0 +1,194 @@
+/*
+ * Lunivect Platform - native macOS Cocoa system preferences query & notifications (RFC-0026 §6.1).
+ * SPDX-License-Identifier: MIT
+ *
+ * Compiled with -fno-objc-arc (manual reference counting). Queries NSWorkspace accessibility
+ * display options and NSColor.controlAccentColor (sRGB straight alpha, a=255), and listens for
+ * NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification and NSSystemColorsDidChangeNotification.
+ * Untested locally on macOS; validated via macOS CI.
+ */
+#include "platform_internal.h"
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
+#if defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+
+#import <AppKit/AppKit.h>
+#import <Foundation/Foundation.h>
+#import <SDL3/SDL.h>
+
+#include <string.h>
+
+typedef struct LnvCocoaSysPrefs_ {
+    LnvMutex mu;
+    bool alive;
+    uint32_t wake_type;
+    LnvAtomicU32 dirty;
+    id ws_observer;
+    id color_observer;
+} LnvCocoaSysPrefs_;
+
+static void lnv_cocoa_sysprefs_mark_dirty_(LnvCocoaSysPrefs_ *st)
+{
+    uint32_t wake_type = 0u;
+    if (st == NULL) return;
+    lnv_atomic_store_u32(&st->dirty, 1u, LNV_ORDER_RELEASE);
+    lnv_mutex_lock(&st->mu);
+    if (st->alive && st->wake_type != 0u) {
+        wake_type = st->wake_type;
+    }
+    lnv_mutex_unlock(&st->mu);
+    if (wake_type != 0u) {
+        SDL_Event e;
+        SDL_zero(e);
+        e.type = wake_type;
+        (void)SDL_PushEvent(&e);
+    }
+}
+
+void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type)
+{
+    LnvCocoaSysPrefs_ *st;
+    NSAutoreleasePool *pool;
+    if (p == NULL) return NULL;
+    st = (LnvCocoaSysPrefs_ *)lnv_alloc(p->allocator, sizeof(LnvCocoaSysPrefs_), LNV_ALIGNOF(LnvCocoaSysPrefs_));
+    if (st == NULL) return NULL;
+    memset(st, 0, sizeof(*st));
+    if (lnv_mutex_init(&st->mu) != LNV_OK) {
+        lnv_free(p->allocator, st, sizeof(LnvCocoaSysPrefs_), LNV_ALIGNOF(LnvCocoaSysPrefs_));
+        return NULL;
+    }
+    st->alive = true;
+    st->wake_type = wake_type;
+
+    pool = [[NSAutoreleasePool alloc] init];
+    {
+        NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+        NSNotificationCenter *ws_nc = ws != nil ? [ws notificationCenter] : nil;
+        NSNotificationCenter *def_nc = [NSNotificationCenter defaultCenter];
+        if (ws_nc != nil) {
+            id obs = [ws_nc addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+                                        object:nil
+                                         queue:nil
+                                    usingBlock:^(NSNotification *note) {
+                                        (void)note;
+                                        lnv_cocoa_sysprefs_mark_dirty_(st);
+                                    }];
+            if (obs != nil) st->ws_observer = [obs retain];
+        }
+        if (def_nc != nil) {
+            id obs = [def_nc addObserverForName:NSSystemColorsDidChangeNotification
+                                         object:nil
+                                          queue:nil
+                                     usingBlock:^(NSNotification *note) {
+                                         (void)note;
+                                         lnv_cocoa_sysprefs_mark_dirty_(st);
+                                     }];
+            if (obs != nil) st->color_observer = [obs retain];
+        }
+    }
+    [pool drain];
+    return st;
+}
+
+void lnv_cocoa_system_prefs_destroy_(LnvPlatform *p, void *state)
+{
+    LnvCocoaSysPrefs_ *st = (LnvCocoaSysPrefs_ *)state;
+    NSAutoreleasePool *pool;
+    if (st == NULL) return;
+
+    lnv_mutex_lock(&st->mu);
+    st->alive = false;
+    st->wake_type = 0u;
+    lnv_mutex_unlock(&st->mu);
+
+    pool = [[NSAutoreleasePool alloc] init];
+    if (st->ws_observer != nil) {
+        [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:st->ws_observer];
+        [st->ws_observer release];
+        st->ws_observer = nil;
+    }
+    if (st->color_observer != nil) {
+        [[NSNotificationCenter defaultCenter] removeObserver:st->color_observer];
+        [st->color_observer release];
+        st->color_observer = nil;
+    }
+    [pool drain];
+
+    lnv_mutex_destroy(&st->mu);
+    lnv_free(p->allocator, st, sizeof(LnvCocoaSysPrefs_), LNV_ALIGNOF(LnvCocoaSysPrefs_));
+}
+
+bool lnv_cocoa_system_prefs_take_dirty_(void *state)
+{
+    LnvCocoaSysPrefs_ *st = (LnvCocoaSysPrefs_ *)state;
+    if (st == NULL) return false;
+    return lnv_atomic_exchange_u32(&st->dirty, 0u, LNV_ORDER_ACQ_REL) != 0u;
+}
+
+LnvResult lnv_cocoa_system_prefs_query_(LnvSystemPrefs *out)
+{
+    NSAutoreleasePool *pool;
+    if (out == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    pool = [[NSAutoreleasePool alloc] init];
+    {
+        NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+        if (ws != nil) {
+            if ([ws respondsToSelector:@selector(accessibilityDisplayShouldIncreaseContrast)]) {
+                out->high_contrast = ws.accessibilityDisplayShouldIncreaseContrast ? true : false;
+                out->known_mask |= LNV_SYS_PREF_HIGH_CONTRAST_KNOWN;
+            }
+            if ([ws respondsToSelector:@selector(accessibilityDisplayShouldReduceMotion)]) {
+                out->reduced_motion = ws.accessibilityDisplayShouldReduceMotion ? true : false;
+                out->known_mask |= LNV_SYS_PREF_REDUCED_MOTION_KNOWN;
+            }
+        }
+        if (@available(macOS 10.14, *)) {
+            NSColor *accent = [NSColor controlAccentColor];
+            if (accent != nil) {
+                NSColor *srgb = [accent colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+                if (srgb != nil) {
+                    CGFloat r = 0.0, g = 0.0, b = 0.0, a = 1.0;
+                    [srgb getRed:&r green:&g blue:&b alpha:&a];
+                    if (lnv_system_prefs_color_from_srgb_f64_((double)r, (double)g, (double)b,
+                                                              &out->accent_color)) {
+                        out->known_mask |= LNV_SYS_PREF_ACCENT_COLOR_KNOWN;
+                    }
+                }
+            }
+        }
+    }
+    [pool drain];
+    return LNV_OK;
+}
+
+#elif defined(__APPLE__)
+
+void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(wake_type);
+    return NULL;
+}
+
+void lnv_cocoa_system_prefs_destroy_(LnvPlatform *p, void *state)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(state);
+}
+
+bool lnv_cocoa_system_prefs_take_dirty_(void *state)
+{
+    LNV_UNUSED(state);
+    return false;
+}
+
+LnvResult lnv_cocoa_system_prefs_query_(LnvSystemPrefs *out)
+{
+    LNV_UNUSED(out);
+    return LNV_OK;
+}
+
+#endif /* __APPLE__ */

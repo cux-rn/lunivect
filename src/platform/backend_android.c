@@ -1165,7 +1165,10 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     NULL, NULL, NULL, NULL, NULL,/* MIME clipboard */
     NULL,                        /* window_get_borders_dip */
     NULL,                        /* native_display */
-    NULL                         /* preferred_locales: Part 3 (lnv_locale_android_jni_) */
+    NULL,                        /* preferred_locales: Part 3 (lnv_locale_android_jni_) */
+    NULL,                        /* system_prefs: Part 3 (lnv_system_prefs_android_jni_) */
+    NULL, NULL, NULL, NULL, NULL,/* tray */
+    NULL, NULL, NULL             /* outgoing drag-and-drop */
 };
 
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

@@ -24,6 +24,7 @@ typedef uint32_t LnvEventType;
 #define LNV_EVENT_QUIT_REQUESTED 0x100u      /* the user asked to quit (e.g. last window closed, Cmd+Q) */
 #define LNV_EVENT_TERMINATING 0x101u         /* the session ends; not cancellable */
 #define LNV_EVENT_THEME_CHANGED 0x102u       /* light/dark preference changed */
+#define LNV_EVENT_SYSTEM_PREFS_CHANGED 0x103u /* system appearance/accessibility prefs changed (RFC-0026 §6.1) */
 #define LNV_EVENT_LOCALE_CHANGED 0x104u      /* preferred system locales changed (RFC-0026 §6.1) */
 #define LNV_EVENT_WILL_ENTER_BACKGROUND 0x105u /* app about to become invisible: drain GPU (RFC-0025 §2.2) */
 #define LNV_EVENT_DID_ENTER_BACKGROUND 0x106u  /* app is no longer visible (RFC-0025 §2.2) */
@@ -66,10 +67,12 @@ typedef uint32_t LnvEventType;
 #define LNV_EVENT_DROP_TEXT 0x502u           /* text: dropped text */
 #define LNV_EVENT_DROP_POSITION 0x503u       /* the drag moved over the window */
 #define LNV_EVENT_DROP_COMPLETE 0x504u
+#define LNV_EVENT_DRAG_OUT_COMPLETE 0x505u   /* outgoing drag ended; window_id is always 0 (RFC-0026 §4.3) */
 /* other */
 #define LNV_EVENT_CLIPBOARD_CHANGED 0x600u
 #define LNV_EVENT_DISPLAYS_CHANGED 0x601u    /* a display was added, removed or changed */
 #define LNV_EVENT_FILE_DIALOG 0x602u         /* LnvFileDialogEventData */
+#define LNV_EVENT_TRAY_ACTIVATED 0x603u      /* LnvTrayEventData (RFC-0026 §5) */
 #define LNV_EVENT_GPU_DEVICE_LOST 0x700u     /* posted by App (RFC-0001) */
 #define LNV_EVENT_GPU_DEVICE_RESTORED 0x701u
 /* LNV_EVENT_USER and above: application-defined (LnvUserEventData) */
@@ -192,6 +195,20 @@ typedef struct LnvDropEventData {
     float x, y;                   /* position in the window, DIP */
 } LnvDropEventData;
 
+/** Outgoing OS drag-and-drop action mask (RFC-0026 §4.3). @stability experimental */
+typedef uint32_t LnvDragAction;
+#define LNV_DRAG_ACTION_NONE 0u
+#define LNV_DRAG_ACTION_COPY 0x1u
+#define LNV_DRAG_ACTION_MOVE 0x2u
+#define LNV_DRAG_ACTION_LINK 0x4u
+
+typedef struct LnvDragOutEventData {
+    uint64_t drag_id;
+    LnvDragAction action;         /* accepted action, or LNV_DRAG_ACTION_NONE */
+    LnvResult result;             /* LNV_OK (incl. cancel) or platform error */
+    bool accepted;
+} LnvDragOutEventData;
+
 typedef struct LnvFileDialogEventData {
     uint64_t request_id;          /* the id given to lnv_platform_show_file_dialog */
     const char *const *paths;     /* chosen paths (UTF-8); NULL when cancelled */
@@ -209,6 +226,12 @@ typedef struct LnvLowMemoryEventData {
     LnvMemoryPressureLevel level;
 } LnvLowMemoryEventData; /* 4 B, align 4 */
 
+typedef struct LnvTrayEventData {
+    uint32_t tray_id;
+    uint32_t item_id;
+    bool checked;                 /* CHECKBOX state after toggle */
+} LnvTrayEventData;
+
 typedef struct LnvUserEventData {
     int32_t code;
     void *data1, *data2;
@@ -225,8 +248,10 @@ typedef struct LnvEvent {
         LnvPointerEventData pointer;
         LnvWindowEventData window;
         LnvDropEventData drop;
+        LnvDragOutEventData drag_out;
         LnvFileDialogEventData dialog;
         LnvLowMemoryEventData low_memory;
+        LnvTrayEventData tray;
         LnvUserEventData user;
     } u;
 } LnvEvent;

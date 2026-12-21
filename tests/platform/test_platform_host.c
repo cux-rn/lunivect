@@ -4087,6 +4087,649 @@ static void test_host_android_stubs_and_backend(void)
 #endif
 }
 
+typedef struct MockSysPrefsState_ {
+    LnvSystemPrefs value;
+    LnvResult ret;
+    bool try_reenter_query;
+    bool try_reenter_destroy;
+    LnvPlatform *plat;
+    LnvResult reenter_query_rc;
+    uint32_t calls;
+} MockSysPrefsState_;
+
+static LnvResult mock_host_get_system_prefs_(void *user, LnvSystemPrefs *out_prefs)
+{
+    MockSysPrefsState_ *st = (MockSysPrefsState_ *)user;
+    st->calls++;
+    if (st->try_reenter_query && st->plat != NULL) {
+        LnvSystemPrefs tmp = lnv_system_prefs_default();
+        st->reenter_query_rc = lnv_platform_system_prefs(st->plat, &tmp);
+    }
+    if (st->try_reenter_destroy && st->plat != NULL) {
+        lnv_platform_destroy(st->plat);
+    }
+    if (st->ret != LNV_OK) return st->ret;
+    *out_prefs = st->value;
+    return LNV_OK;
+}
+
+static void test_host_system_prefs_and_helpers(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs;
+    LnvPlatform *p = NULL;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvSystemPrefs a, b, got, last;
+    LnvColor8 c = {0u, 0u, 0u, 0u};
+    bool has_last = false;
+    LnvEvent ev;
+    MockSysPrefsState_ st;
+    uint8_t buf[sizeof(LnvSystemPrefs) + 8u];
+    LnvAllocStats ast;
+
+    /* 1. Pure color conversion helpers. */
+    lnv_system_prefs_color_from_abgr_(0x12345678u, &c);
+    LNV_CHECK_EQ_U64(c.r, 0x78u);
+    LNV_CHECK_EQ_U64(c.g, 0x56u);
+    LNV_CHECK_EQ_U64(c.b, 0x34u);
+    LNV_CHECK_EQ_U64(c.a, 0xFFu);
+
+    lnv_system_prefs_color_from_argb_(0x80112233u, &c);
+    LNV_CHECK_EQ_U64(c.r, 0x11u);
+    LNV_CHECK_EQ_U64(c.g, 0x22u);
+    LNV_CHECK_EQ_U64(c.b, 0x33u);
+    LNV_CHECK_EQ_U64(c.a, 0xFFu);
+
+    LNV_CHECK(lnv_system_prefs_color_from_srgb_f64_(0.0, 0.5, 1.0, &c));
+    LNV_CHECK_EQ_U64(c.r, 0u);
+    LNV_CHECK_EQ_U64(c.g, 128u);
+    LNV_CHECK_EQ_U64(c.b, 255u);
+    LNV_CHECK_EQ_U64(c.a, 255u);
+    LNV_CHECK(!lnv_system_prefs_color_from_srgb_f64_(-0.01, 0.5, 0.5, &c));
+    LNV_CHECK(!lnv_system_prefs_color_from_srgb_f64_(1.01, 0.5, 0.5, &c));
+    LNV_CHECK(!lnv_system_prefs_color_from_srgb_f64_(NAN, 0.5, 0.5, &c));
+    LNV_CHECK(!lnv_system_prefs_color_from_srgb_f64_(HUGE_VAL, 0.5, 0.5, &c));
+
+    /* 2. Equality helper ignores unknown fields. */
+    a = lnv_system_prefs_default();
+    b = lnv_system_prefs_default();
+    a.high_contrast = true;
+    b.high_contrast = false;
+    LNV_CHECK(lnv_system_prefs_equal_(&a, &b));
+    a.known_mask = LNV_SYS_PREF_HIGH_CONTRAST_KNOWN;
+    b.known_mask = LNV_SYS_PREF_HIGH_CONTRAST_KNOWN;
+    LNV_CHECK(!lnv_system_prefs_equal_(&a, &b));
+    LNV_CHECK(strcmp(lnv_event_type_name(LNV_EVENT_SYSTEM_PREFS_CHANGED), "SYSTEM_PREFS_CHANGED") == 0);
+
+    /* 3. Host backend without hook: caps_ex.system_prefs == false, untouched on UNSUPPORTED. */
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(!cx.system_prefs);
+    got = lnv_system_prefs_default();
+    got.theme = LNV_THEME_DARK;
+    got.high_contrast = true;
+    LNV_CHECK_EQ_INT(lnv_platform_system_prefs(p, &got), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_U64(got.theme, LNV_THEME_DARK);
+    LNV_CHECK(got.high_contrast);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+
+    /* 4. Host backend with hook: caps_ex, truncation, error untouched, dedup emit, re-entrancy. */
+    memset(&st, 0, sizeof(st));
+    st.value = lnv_system_prefs_default();
+    st.value.theme = LNV_THEME_DARK;
+    st.value.known_mask = LNV_SYS_PREF_HIGH_CONTRAST_KNOWN |
+                          LNV_SYS_PREF_REDUCED_MOTION_KNOWN |
+                          LNV_SYS_PREF_ACCENT_COLOR_KNOWN;
+    st.value.high_contrast = true;
+    st.value.reduced_motion = true;
+    st.value.accent_color = lnv_color8(20u, 140u, 230u, 255u);
+    st.ret = LNV_OK;
+
+    hs = lnv_platform_host_services_init();
+    hs.user = &st;
+    hs.get_system_prefs = mock_host_get_system_prefs_;
+    pd = lnv_platform_desc_default();
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    st.plat = p;
+
+    cx = lnv_platform_caps_ex_default();
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(cx.system_prefs);
+
+    /* Invalid size < sizeof(uint32_t) leaves buffer untouched. */
+    memset(buf, 0xA5, sizeof(buf));
+    {
+        uint32_t bad_sz = 2u;
+        memcpy(buf, &bad_sz, sizeof(bad_sz));
+        LNV_CHECK_EQ_INT(lnv_platform_system_prefs(p, (LnvSystemPrefs *)buf), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_U64(buf[4], 0xA5u);
+    }
+
+    /* Partial size truncation writes only requested bytes and reports written size. */
+    memset(buf, 0x5Au, sizeof(buf));
+    {
+        uint32_t small_sz = (uint32_t)sizeof(uint32_t);
+        uint32_t out_sz = 0u;
+        memcpy(buf, &small_sz, sizeof(small_sz));
+        LNV_CHECK_OK(lnv_platform_system_prefs(p, (LnvSystemPrefs *)buf));
+        memcpy(&out_sz, buf, sizeof(out_sz));
+        LNV_CHECK_EQ_U64(out_sz, (uint32_t)sizeof(uint32_t));
+        LNV_CHECK_EQ_U64(buf[4], 0x5Au);
+    }
+
+    /* Full read matches host value. */
+    got = lnv_system_prefs_default();
+    LNV_CHECK_OK(lnv_platform_system_prefs(p, &got));
+    LNV_CHECK_EQ_U64(got.size, (uint32_t)sizeof(LnvSystemPrefs));
+    LNV_CHECK_EQ_U64(got.theme, LNV_THEME_DARK);
+    LNV_CHECK_EQ_U64(got.known_mask, st.value.known_mask);
+    LNV_CHECK(got.high_contrast && got.reduced_motion);
+    LNV_CHECK_EQ_U64(got.accent_color.r, 20u);
+    LNV_CHECK_EQ_U64(got.accent_color.g, 140u);
+    LNV_CHECK_EQ_U64(got.accent_color.b, 230u);
+    LNV_CHECK_EQ_U64(got.accent_color.a, 255u);
+
+    /* Backend error leaves caller struct untouched. */
+    st.ret = LNV_ERR_IO;
+    got.theme = LNV_THEME_LIGHT;
+    LNV_CHECK_EQ_INT(lnv_platform_system_prefs(p, &got), LNV_ERR_IO);
+    LNV_CHECK_EQ_U64(got.theme, LNV_THEME_LIGHT);
+    st.ret = LNV_OK;
+
+    /* Deduped change emitter: baseline does not emit; identical does not emit; change emits once. */
+    last = lnv_system_prefs_default();
+    lnv_system_prefs_emit_if_changed_(p, &last, &has_last, &st.value);
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+    lnv_system_prefs_emit_if_changed_(p, &last, &has_last, &st.value);
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+    st.value.reduced_motion = false;
+    lnv_system_prefs_emit_if_changed_(p, &last, &has_last, &st.value);
+    LNV_REQUIRE(lnv_platform_poll_event(p, &ev));
+    LNV_CHECK_EQ_U64(ev.type, LNV_EVENT_SYSTEM_PREFS_CHANGED);
+    LNV_CHECK_EQ_U64(ev.window_id, 0u);
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+
+    /* Re-entrancy inside host callback: nested query and destroy are blocked. */
+    st.try_reenter_query = true;
+    st.try_reenter_destroy = true;
+    st.reenter_query_rc = LNV_OK;
+    got = lnv_system_prefs_default();
+    LNV_CHECK_OK(lnv_platform_system_prefs(p, &got));
+    LNV_CHECK_EQ_INT(st.reenter_query_rc, LNV_ERR_PRECONDITION);
+    st.try_reenter_query = false;
+    st.try_reenter_destroy = false;
+
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &ast);
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+typedef struct MockTrayState_ {
+    LnvResult next_rc;
+    uint32_t create_calls;
+    uint32_t destroy_calls;
+    uint32_t set_icon_calls;
+    uint32_t set_tooltip_calls;
+    uint32_t set_menu_calls;
+    uint32_t last_menu_count;
+    char last_tooltip[260];
+} MockTrayState_;
+
+static MockTrayState_ g_mock_tray_;
+
+static LnvResult mock_tray_create_(LnvPlatform *p, LnvPlatformTray *tray,
+                                   const LnvPlatformIcon *icon, const char *tooltip)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(icon);
+    g_mock_tray_.create_calls++;
+    if (g_mock_tray_.next_rc != LNV_OK) return g_mock_tray_.next_rc;
+    tray->backend = (void *)(uintptr_t)0x1234u;
+    if (tooltip != NULL) {
+        size_t n = strlen(tooltip);
+        if (n >= sizeof(g_mock_tray_.last_tooltip)) n = sizeof(g_mock_tray_.last_tooltip) - 1u;
+        memcpy(g_mock_tray_.last_tooltip, tooltip, n);
+        g_mock_tray_.last_tooltip[n] = '\0';
+    } else {
+        g_mock_tray_.last_tooltip[0] = '\0';
+    }
+    return LNV_OK;
+}
+
+static void mock_tray_destroy_(LnvPlatform *p, LnvPlatformTray *tray)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(tray);
+    g_mock_tray_.destroy_calls++;
+}
+
+static LnvResult mock_tray_set_icon_(LnvPlatform *p, LnvPlatformTray *tray, const LnvPlatformIcon *icon)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(tray);
+    LNV_UNUSED(icon);
+    g_mock_tray_.set_icon_calls++;
+    return g_mock_tray_.next_rc;
+}
+
+static LnvResult mock_tray_set_tooltip_(LnvPlatform *p, LnvPlatformTray *tray, const char *tooltip)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(tray);
+    g_mock_tray_.set_tooltip_calls++;
+    if (g_mock_tray_.next_rc != LNV_OK) return g_mock_tray_.next_rc;
+    if (tooltip != NULL) {
+        size_t n = strlen(tooltip);
+        if (n >= sizeof(g_mock_tray_.last_tooltip)) n = sizeof(g_mock_tray_.last_tooltip) - 1u;
+        memcpy(g_mock_tray_.last_tooltip, tooltip, n);
+        g_mock_tray_.last_tooltip[n] = '\0';
+    } else {
+        g_mock_tray_.last_tooltip[0] = '\0';
+    }
+    return LNV_OK;
+}
+
+static LnvResult mock_tray_set_menu_(LnvPlatform *p, LnvPlatformTray *tray,
+                                     const LnvTrayMenuMirror_ *new_menu,
+                                     const LnvTrayMenuMirror_ *old_menu)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(tray);
+    LNV_UNUSED(old_menu);
+    g_mock_tray_.set_menu_calls++;
+    if (g_mock_tray_.next_rc != LNV_OK) return g_mock_tray_.next_rc;
+    g_mock_tray_.last_menu_count = new_menu != NULL ? new_menu->node_count : 0u;
+    return LNV_OK;
+}
+
+static void test_host_tray_validation_atomic_and_lifecycle(void)
+{
+    HostFx f;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvTrayDesc td = lnv_tray_desc_default();
+    LnvPlatformTray *tray = NULL;
+    LnvPlatformTray *tray2 = NULL;
+    const LnvPlatformBackendIface *orig_be;
+    LnvPlatformBackendIface mock_be;
+    uint8_t px[4 * 2 * 2];
+    LnvPlatformIcon icon;
+    char big_tip[LNV_TRAY_MAX_TOOLTIP_BYTES + 8u];
+    LnvTrayMenuItem deep[LNV_TRAY_MAX_DEPTH + 1u];
+    LnvTrayMenuItem many[LNV_TRAY_MAX_ITEMS + 1u];
+    LnvTrayMenuItem dup_child[1];
+    LnvTrayMenuItem root[3];
+    LnvEvent ev;
+    uint32_t i, tid;
+    char tip_buf[32];
+
+    /* 1. Default host backend: caps_ex.tray == false, create returns UNSUPPORTED. */
+    LNV_REQUIRE(hfx_init(&f, true));
+    LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+    LNV_CHECK(!cx.tray);
+    LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(tray == NULL);
+    LNV_CHECK(strcmp(lnv_event_type_name(LNV_EVENT_TRAY_ACTIVATED), "TRAY_ACTIVATED") == 0);
+
+    /* 2. Install mock backend hooks to test full validation, atomicity, and lifecycle. */
+    memset(&g_mock_tray_, 0, sizeof(g_mock_tray_));
+    orig_be = f.p->be;
+    mock_be = *orig_be;
+    mock_be.tray_create = mock_tray_create_;
+    mock_be.tray_destroy = mock_tray_destroy_;
+    mock_be.tray_set_icon = mock_tray_set_icon_;
+    mock_be.tray_set_tooltip = mock_tray_set_tooltip_;
+    mock_be.tray_set_menu = mock_tray_set_menu_;
+    f.p->be = &mock_be;
+
+    /* Invalid icon & tooltip validation before backend call. */
+    memset(px, 0x7F, sizeof(px));
+    icon.width = 0u;
+    icon.height = 2u;
+    icon.rgba8 = px;
+    td.icon = &icon;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_INVALID_ARGUMENT);
+    icon.width = LNV_TRAY_MAX_ICON_DIM + 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(g_mock_tray_.create_calls, 0u);
+
+    memset(big_tip, 'x', sizeof(big_tip));
+    big_tip[sizeof(big_tip) - 1u] = '\0';
+    td.icon = NULL;
+    td.tooltip_utf8 = big_tip;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_INVALID_ARGUMENT);
+    td.tooltip_utf8 = "bad\nline";
+    LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Valid creation with deep copy of tooltip and icon. */
+    strcpy(tip_buf, "Tray Tip");
+    icon.width = 2u;
+    icon.height = 2u;
+    icon.rgba8 = px;
+    td.icon = &icon;
+    td.tooltip_utf8 = tip_buf;
+    LNV_CHECK_OK(lnv_platform_tray_create(f.p, &td, &tray));
+    LNV_REQUIRE(tray != NULL);
+    tid = lnv_platform_tray_id(tray);
+    LNV_CHECK(tid != 0u);
+    strcpy(tip_buf, "MUTATED");
+    px[0] = 0xFFu;
+    LNV_CHECK(strcmp(tray->tooltip, "Tray Tip") == 0);
+    LNV_CHECK_EQ_U64(tray->icon_rgba8[0], 0x7Fu);
+
+    /* Atomic icon & tooltip failure preserves previous mirror values. */
+    g_mock_tray_.next_rc = LNV_ERR_IO;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_tooltip(tray, "New Tip"), LNV_ERR_IO);
+    LNV_CHECK(strcmp(tray->tooltip, "Tray Tip") == 0);
+    px[0] = 0x11u;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_icon(tray, &icon), LNV_ERR_IO);
+    LNV_CHECK_EQ_U64(tray->icon_rgba8[0], 0x7Fu);
+    g_mock_tray_.next_rc = LNV_OK;
+    LNV_CHECK_OK(lnv_platform_tray_set_tooltip(tray, NULL));
+    LNV_CHECK(tray->tooltip == NULL);
+    LNV_CHECK_OK(lnv_platform_tray_set_icon(tray, NULL));
+    LNV_CHECK(tray->icon_rgba8 == NULL);
+
+    /* Menu validation: duplicate ID across submenu, separator label, non-submenu children. */
+    memset(dup_child, 0, sizeof(dup_child));
+    dup_child[0].item_id = 10u;
+    dup_child[0].kind = LNV_TRAY_ITEM_BUTTON;
+    dup_child[0].label_utf8 = "Dup";
+    dup_child[0].enabled = true;
+    memset(root, 0, sizeof(root));
+    root[0].item_id = 10u;
+    root[0].kind = LNV_TRAY_ITEM_BUTTON;
+    root[0].label_utf8 = "Open";
+    root[0].enabled = true;
+    root[1].kind = LNV_TRAY_ITEM_SEPARATOR;
+    root[2].item_id = 20u;
+    root[2].kind = LNV_TRAY_ITEM_SUBMENU;
+    root[2].label_utf8 = "More";
+    root[2].enabled = true;
+    root[2].submenu_items = dup_child;
+    root[2].submenu_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_menu(tray, root, 3u), LNV_ERR_INVALID_ARGUMENT);
+
+    dup_child[0].item_id = 30u;
+    root[1].label_utf8 = "illegal";
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_menu(tray, root, 3u), LNV_ERR_INVALID_ARGUMENT);
+    root[1].label_utf8 = NULL;
+    root[0].submenu_items = dup_child;
+    root[0].submenu_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_menu(tray, root, 3u), LNV_ERR_INVALID_ARGUMENT);
+    root[0].submenu_items = NULL;
+    root[0].submenu_count = 0u;
+
+    /* Valid nested menu commits cleanly (4 nodes total). */
+    LNV_CHECK_OK(lnv_platform_tray_set_menu(tray, root, 3u));
+    LNV_CHECK_EQ_U64(g_mock_tray_.last_menu_count, 4u);
+    LNV_REQUIRE(tray->menu != NULL);
+
+    /* Backend failure on set_menu keeps previous mirror intact. */
+    g_mock_tray_.next_rc = LNV_ERR_IO;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_menu(tray, NULL, 0u), LNV_ERR_IO);
+    LNV_REQUIRE(tray->menu != NULL);
+    LNV_CHECK_EQ_U64(tray->menu->node_count, 4u);
+    g_mock_tray_.next_rc = LNV_OK;
+
+    /* Depth limit: 8 levels allowed, 9 levels rejected. */
+    memset(deep, 0, sizeof(deep));
+    for (i = 0u; i <= LNV_TRAY_MAX_DEPTH; ++i) {
+        deep[i].item_id = 100u + i;
+        deep[i].label_utf8 = "L";
+        deep[i].enabled = true;
+        if (i + 1u < LNV_TRAY_MAX_DEPTH) {
+            deep[i].kind = LNV_TRAY_ITEM_SUBMENU;
+            deep[i].submenu_items = &deep[i + 1u];
+            deep[i].submenu_count = 1u;
+        } else {
+            deep[i].kind = LNV_TRAY_ITEM_BUTTON;
+        }
+    }
+    LNV_CHECK_OK(lnv_platform_tray_set_menu(tray, &deep[0], 1u));
+    deep[LNV_TRAY_MAX_DEPTH - 1u].kind = LNV_TRAY_ITEM_SUBMENU;
+    deep[LNV_TRAY_MAX_DEPTH - 1u].submenu_items = &deep[LNV_TRAY_MAX_DEPTH];
+    deep[LNV_TRAY_MAX_DEPTH - 1u].submenu_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_menu(tray, &deep[0], 1u), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* Item count limit: 256 allowed, 257 rejected. */
+    memset(many, 0, sizeof(many));
+    for (i = 0u; i <= LNV_TRAY_MAX_ITEMS; ++i) {
+        many[i].item_id = 1000u + i;
+        many[i].kind = LNV_TRAY_ITEM_BUTTON;
+        many[i].label_utf8 = "Item";
+        many[i].enabled = true;
+    }
+    LNV_CHECK_OK(lnv_platform_tray_set_menu(tray, many, LNV_TRAY_MAX_ITEMS));
+    LNV_CHECK_EQ_INT(lnv_platform_tray_set_menu(tray, many, LNV_TRAY_MAX_ITEMS + 1u), LNV_ERR_LIMIT_EXCEEDED);
+
+    /* Destroying tray drops queued LNV_EVENT_TRAY_ACTIVATED events for that tray_id only. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TRAY_ACTIVATED;
+    ev.u.tray.tray_id = tid;
+    ev.u.tray.item_id = 10u;
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &ev));
+    ev.u.tray.tray_id = tid + 99u;
+    ev.u.tray.item_id = 20u;
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &ev));
+    lnv_platform_tray_destroy(tray);
+    LNV_CHECK_EQ_U64(g_mock_tray_.destroy_calls, 1u);
+    LNV_REQUIRE(lnv_platform_poll_event(f.p, &ev));
+    LNV_CHECK_EQ_U64(ev.u.tray.tray_id, tid + 99u);
+    LNV_CHECK(!lnv_platform_poll_event(f.p, &ev));
+
+    /* Surviving tray is destroyed and logged as leak in lnv_platform_destroy. */
+    td = lnv_tray_desc_default();
+    LNV_CHECK_OK(lnv_platform_tray_create(f.p, &td, &tray2));
+    f.log.all[0] = '\0';
+    lnv_platform_destroy(f.p);
+    LNV_CHECK(strstr(f.log.all, "leak: tray ") != NULL);
+    LNV_CHECK_EQ_U64(g_mock_tray_.destroy_calls, 2u);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(f.ctx), 0u);
+    lnv_context_destroy(f.ctx);
+}
+
+typedef struct MockDragState_ {
+    uint32_t start_calls;
+    uint32_t cancel_calls;
+    uint64_t last_drag_id;
+    uint32_t last_window_id;
+    uint64_t canceled_drag_id;
+    char captured_text[64];
+    char captured_path[64];
+} MockDragState_;
+
+static MockDragState_ g_mock_drag_;
+
+static LnvResult mock_host_start_drag_(void *user, uint32_t window_id, const LnvDragDesc *desc, uint64_t drag_id)
+{
+    LNV_UNUSED(user);
+    g_mock_drag_.start_calls++;
+    g_mock_drag_.last_window_id = window_id;
+    g_mock_drag_.last_drag_id = drag_id;
+    if (desc->text_utf8 != NULL) {
+        size_t n = strlen(desc->text_utf8);
+        if (n >= sizeof(g_mock_drag_.captured_text)) n = sizeof(g_mock_drag_.captured_text) - 1u;
+        memcpy(g_mock_drag_.captured_text, desc->text_utf8, n);
+        g_mock_drag_.captured_text[n] = '\0';
+    }
+    if (desc->file_count > 0u && desc->file_paths_utf8[0] != NULL) {
+        size_t n = strlen(desc->file_paths_utf8[0]);
+        if (n >= sizeof(g_mock_drag_.captured_path)) n = sizeof(g_mock_drag_.captured_path) - 1u;
+        memcpy(g_mock_drag_.captured_path, desc->file_paths_utf8[0], n);
+        g_mock_drag_.captured_path[n] = '\0';
+    }
+    return LNV_OK;
+}
+
+static LnvResult mock_host_cancel_drag_(void *user, uint64_t drag_id)
+{
+    LNV_UNUSED(user);
+    g_mock_drag_.cancel_calls++;
+    g_mock_drag_.canceled_drag_id = drag_id;
+    return LNV_OK;
+}
+
+static void test_host_outgoing_dnd_validation_lifecycle_and_cancel(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindowDesc wd;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvDragDesc dd = lnv_drag_desc_default();
+    uint64_t did = 0ull, did2 = 0ull;
+    char text_buf[32];
+    char path_buf[32];
+    const char *paths[1];
+    const char *rel_paths[1] = {"relative/file.txt"};
+    const char *ctrl_paths[1] = {"/tmp/bad\nname"};
+    const uint8_t bad_utf8[2] = {0xFFu, 0xFEu};
+    const uint8_t raw_ok[3] = {1u, 0u, 2u};
+    LnvClipboardItem dup_mimes[2];
+    LnvClipboardItem bad_mimes[1];
+    LnvEvent ev;
+    LnvAllocStats ast;
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+
+    /* 1. Default host without hooks reports outgoing_dnd == false and UNSUPPORTED. */
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd = lnv_platform_window_desc_default();
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)(uintptr_t)1u;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(!cx.outgoing_dnd);
+    dd.text_utf8 = "hello";
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_U64(did, 0ull);
+    LNV_CHECK(strcmp(lnv_event_type_name(LNV_EVENT_DRAG_OUT_COMPLETE), "DRAG_OUT_COMPLETE") == 0);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+
+    /* 2. Host with start_drag / cancel_drag hooks. */
+    memset(&g_mock_drag_, 0, sizeof(g_mock_drag_));
+    hs = lnv_platform_host_services_init();
+    hs.start_drag = mock_host_start_drag_;
+    hs.cancel_drag = mock_host_cancel_drag_;
+    pd = lnv_platform_desc_default();
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    cx = lnv_platform_caps_ex_default();
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(cx.outgoing_dnd);
+
+    /* Validation checks. */
+    dd = lnv_drag_desc_default();
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_INVALID_ARGUMENT);
+    dd.text_utf8 = "ok";
+    dd.allowed_actions = 0u;
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_INVALID_ARGUMENT);
+    dd.allowed_actions = LNV_DRAG_ACTION_COPY;
+    dd.text_utf8 = NULL;
+    dd.file_paths_utf8 = rel_paths;
+    dd.file_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_INVALID_ARGUMENT);
+    dd.file_paths_utf8 = ctrl_paths;
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_INVALID_ARGUMENT);
+    dd.file_paths_utf8 = NULL;
+    dd.file_count = 0u;
+    dup_mimes[0].mime_type = "application/x-test";
+    dup_mimes[0].data = raw_ok;
+    dup_mimes[0].size = sizeof(raw_ok);
+    dup_mimes[1].mime_type = "APPLICATION/X-TEST";
+    dup_mimes[1].data = raw_ok;
+    dup_mimes[1].size = sizeof(raw_ok);
+    dd.mime_items = dup_mimes;
+    dd.mime_count = 2u;
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_INVALID_ARGUMENT);
+    bad_mimes[0].mime_type = "text/plain;charset=utf-8";
+    bad_mimes[0].data = bad_utf8;
+    bad_mimes[0].size = sizeof(bad_utf8);
+    dd.mime_items = bad_mimes;
+    dd.mime_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_U64(g_mock_drag_.start_calls, 0u);
+
+    /* Valid async drag with eager deep copy + busy check. */
+    strcpy(text_buf, "Drag Text");
+    strcpy(path_buf, "C:\\tmp\\a.txt");
+    paths[0] = path_buf;
+    dd = lnv_drag_desc_default();
+    dd.text_utf8 = text_buf;
+    dd.file_paths_utf8 = paths;
+    dd.file_count = 1u;
+    LNV_CHECK_OK(lnv_platform_start_drag(p, w, &dd, &did));
+    LNV_CHECK(did != 0ull);
+    strcpy(text_buf, "MUTATED");
+    strcpy(path_buf, "Z:\\bad");
+    LNV_CHECK(strcmp(g_mock_drag_.captured_text, "Drag Text") == 0);
+    LNV_CHECK(strcmp(g_mock_drag_.captured_path, "C:\\tmp\\a.txt") == 0);
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did2), LNV_ERR_BUSY);
+
+    /* DRAG_OUT_COMPLETE rejects non-zero window_id. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_DRAG_OUT_COMPLETE;
+    ev.window_id = lnv_platform_window_id(w);
+    ev.u.drag_out.drag_id = did;
+    LNV_CHECK_EQ_INT(lnv_platform_push_event(p, &ev), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Source window destroy requests cancel AND does NOT drop DRAG_OUT_COMPLETE (window_id == 0). */
+    lnv_platform_window_destroy(w);
+    LNV_CHECK_EQ_U64(g_mock_drag_.cancel_calls, 1u);
+    LNV_CHECK_EQ_U64(g_mock_drag_.canceled_drag_id, did);
+    ev.window_id = 0u;
+    ev.u.drag_out.action = LNV_DRAG_ACTION_COPY;
+    ev.u.drag_out.result = LNV_OK;
+    ev.u.drag_out.accepted = true;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    /* Duplicate completion for same drag_id is silently dropped. */
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_REQUIRE(lnv_platform_poll_event(p, &ev));
+    LNV_CHECK_EQ_U64(ev.type, LNV_EVENT_DRAG_OUT_COMPLETE);
+    LNV_CHECK_EQ_U64(ev.window_id, 0u);
+    LNV_CHECK_EQ_U64(ev.u.drag_out.drag_id, did);
+    LNV_CHECK(ev.u.drag_out.accepted);
+
+    /* Destroy while async drag active frees payload without emitting completion. */
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    dd = lnv_drag_desc_default();
+    dd.text_utf8 = "shutdown-drag";
+    LNV_CHECK_OK(lnv_platform_start_drag(p, w, &dd, &did2));
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &ast);
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -4113,5 +4756,9 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.locale_direction_and_preferred_locales", test_host_locale_direction_and_preferred_locales},
     {"platform.host.ki297_native_bcp47_converters", test_host_ki297_native_bcp47_converters},
     {"platform.host.android_stubs_and_backend", test_host_android_stubs_and_backend},
+    {"platform.host.system_prefs_and_helpers", test_host_system_prefs_and_helpers},
+    {"platform.host.tray_validation_atomic_and_lifecycle", test_host_tray_validation_atomic_and_lifecycle},
+    {"platform.host.outgoing_dnd_validation_lifecycle_and_cancel",
+     test_host_outgoing_dnd_validation_lifecycle_and_cancel},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

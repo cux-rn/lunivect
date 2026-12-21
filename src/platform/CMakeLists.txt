@@ -4,17 +4,26 @@
 set(LNV_PLATFORM_SOURCES
     platform.c
     locale.c
+    system_prefs.c
+    tray.c
+    drag_out.c
     clipboard_bmp.c
     raw_input.c
     backend_host.c)
 if(WIN32)
-    list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c clipboard_win32.c)
+    list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c clipboard_win32.c drag_out_win32.c)
+elseif(ANDROID)
+    list(APPEND LNV_PLATFORM_SOURCES system_prefs_android.c)
 endif()
 # SDL3 backend wherever third_party/ builds SDL (desktop platforms, LNV_PLATFORM_SDL3).
 if(TARGET SDL3::SDL3-static)
     list(APPEND LNV_PLATFORM_SOURCES backend_sdl3.c)
-    if(APPLE)
-        list(APPEND LNV_PLATFORM_SOURCES clipboard_cocoa.m)
+    if(WIN32)
+        list(APPEND LNV_PLATFORM_SOURCES system_prefs_win32.c)
+    elseif(APPLE)
+        list(APPEND LNV_PLATFORM_SOURCES clipboard_cocoa.m system_prefs_cocoa.m)
+    elseif(UNIX AND NOT ANDROID)
+        list(APPEND LNV_PLATFORM_SOURCES system_prefs_linux.c)
     endif()
 endif()
 # Android GameActivity backend (non-Android builds compile the UNSUPPORTED stub in backend_android.c).
@@ -29,6 +38,9 @@ set(LNV_PLATFORM_SOURCES ${LNV_PLATFORM_SOURCES} PARENT_SCOPE)   # also compiled
 # liblunivect embeds SDL3 statically with all SDL symbols hidden.
 function(lnv_platform_setup target sdl_link)
     target_compile_definitions(${target} PUBLIC LNV_HAS_PLATFORM=1)
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE ole32 shell32)
+    endif()
     if(TARGET SDL3::SDL3-static)
         target_compile_definitions(${target} PRIVATE LNV_PLATFORM_HAS_SDL3=1)
         target_link_libraries(${target} PRIVATE ${sdl_link})

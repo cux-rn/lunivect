@@ -10,6 +10,64 @@
 
 #define LNV_PLATFORM_TITLE_MAX 256u
 
+/* Forward-declared outgoing drag-and-drop payload (src/platform/drag_out.c; RFC-0026 §4). */
+typedef struct LnvDragMimeItem_ {
+    char canon_mime[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+    uint8_t *data;
+    size_t size;
+} LnvDragMimeItem_;
+
+typedef struct LnvDragPayload_ {
+    LnvDragAction allowed_actions;
+    char *text_utf8;
+    size_t text_bytes;                 /* allocation size incl. NUL (0 when NULL) */
+    char **file_paths;
+    size_t *file_path_bytes;           /* allocation size incl. NUL per path */
+    uint32_t file_count;
+    LnvDragMimeItem_ *mimes;
+    uint32_t mime_count;
+    uint32_t preview_w, preview_h;
+    uint8_t *preview_rgba8;
+    size_t preview_bytes;
+    int32_t preview_hotspot_x_dip;
+    int32_t preview_hotspot_y_dip;
+} LnvDragPayload_;
+
+/* Forward-declared tray mirror types (src/platform/tray.c; RFC-0026 §5). */
+typedef struct LnvTrayMirrorNode_ {
+    LnvPlatform *platform;
+    uint32_t tray_id;
+    uint32_t item_id;
+    LnvTrayItemKind kind;
+    size_t label_offset;
+    bool enabled;
+    bool checked;
+    uint32_t first_child;
+    uint32_t child_count;
+} LnvTrayMirrorNode_;
+
+typedef struct LnvTrayMenuMirror_ {
+    LnvTrayMirrorNode_ *nodes;
+    uint32_t node_count;
+    uint32_t root_count;
+    uint32_t *root_indices;
+    char *strings;
+    size_t strings_bytes;
+} LnvTrayMenuMirror_;
+
+struct LnvPlatformTray {
+    LnvPlatform *platform;
+    LnvPlatformTray *next;
+    uint32_t id;
+    uint32_t icon_w, icon_h;
+    uint8_t *icon_rgba8;
+    size_t icon_bytes;
+    char *tooltip;
+    size_t tooltip_bytes;              /* allocation size incl. NUL */
+    LnvTrayMenuMirror_ *menu;
+    void *backend;                     /* SDL_Tray* for SDL3 */
+};
+
 /*
  * Backend function table. The common layer (platform.c) validates arguments, owns the event
  * queue and the window list; backends translate. Optional members may be NULL: the public
@@ -78,6 +136,20 @@ typedef struct LnvPlatformBackendIface {
     LnvResult (*native_display)(const LnvPlatform *p, LnvNativeSurface *out_surface);
     /* Optional addition (RFC-0026 §6.1): preferred BCP-47 locale list (NUL-separated, <= 64 tags / 4 KiB). */
     LnvResult (*preferred_locales)(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count);
+    /* Optional addition (RFC-0026 §6.1): system accessibility & appearance preferences snapshot. */
+    LnvResult (*system_prefs)(LnvPlatform *p, LnvSystemPrefs *out_prefs);
+    /* Optional additions (RFC-0026 §5): system tray icon & menu. */
+    LnvResult (*tray_create)(LnvPlatform *p, LnvPlatformTray *tray, const LnvPlatformIcon *icon, const char *tooltip);
+    void (*tray_destroy)(LnvPlatform *p, LnvPlatformTray *tray);
+    LnvResult (*tray_set_icon)(LnvPlatform *p, LnvPlatformTray *tray, const LnvPlatformIcon *icon);
+    LnvResult (*tray_set_tooltip)(LnvPlatform *p, LnvPlatformTray *tray, const char *tooltip);
+    LnvResult (*tray_set_menu)(LnvPlatform *p, LnvPlatformTray *tray, const LnvTrayMenuMirror_ *new_menu,
+                               const LnvTrayMenuMirror_ *old_menu);
+    /* Optional additions (RFC-0026 §4.2-4.3): outgoing OS drag-and-drop. */
+    LnvResult (*start_drag)(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
+                            LnvDragPayload_ *payload, bool *out_is_sync);
+    LnvResult (*cancel_drag)(LnvPlatform *p, uint64_t drag_id);
+    void (*cleanup_drag)(LnvPlatform *p, uint64_t drag_id);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -169,6 +241,8 @@ struct LnvPlatform {
     bool has_host;
     LnvPlatformWindow *windows;
     uint32_t next_window_id;
+    LnvPlatformTray *trays;
+    uint32_t next_tray_id;
     /* Cross-window IME coordinator (RFC-0026 §2.3): single active window & monotonic session epoch */
     uint32_t active_text_input_window_id;
     uint64_t next_text_input_epoch;
@@ -188,6 +262,13 @@ struct LnvPlatform {
     LnvPlatformLiveResizeFn live_fn;
     void *live_user;
     bool in_live;                      /* inside live_fn: poll/wait do not pump */
+    /* outgoing OS drag-and-drop state (RFC-0026 §4.2) */
+    uint64_t next_drag_id;
+    bool in_drag_modal;                /* inside sync DoDragDrop modal loop */
+    uint64_t active_drag_id;
+    uint32_t active_drag_source_wid;
+    bool active_drag_complete_emitted;
+    LnvDragPayload_ *active_drag_payload;
     /* high-precision raw input channel (RFC-0018) */
     LnvRawInputState_ raw;
     /* tracked clipboard allocations returned by lnv_platform_clipboard_get_data (RFC-0026 §3.3) */
@@ -195,6 +276,7 @@ struct LnvPlatform {
 #if defined(_WIN32)
     void *win32_clip_hwnd;             /* lazy HWND_MESSAGE owner for native Win32 clipboard */
     uint32_t win32_clip_fail_at_for_test; /* 1-based SetClipboardData index to inject failure */
+    void *win32_drag_shell;            /* active Win32 OLE drag shell during DoDragDrop */
 #endif
 };
 
@@ -205,6 +287,15 @@ LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const ch
 bool lnv_platform_queue_empty_(const LnvPlatform *p);
 LnvPlatformWindow *lnv_platform_find_window_(const LnvPlatform *p, uint32_t id);
 void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id);
+void lnv_platform_drop_tray_events_(LnvPlatform *p, uint32_t tray_id);
+void lnv_platform_destroy_all_trays_(LnvPlatform *p);
+void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl);
+void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
+                               LnvResult result, bool accepted);
+void lnv_platform_drag_on_window_destroy_(LnvPlatform *p, uint32_t window_id);
+void lnv_platform_drag_on_destroy_(LnvPlatform *p);
+bool lnv_platform_drag_note_host_complete_(LnvPlatform *p, const LnvEvent *ev);
+LnvResult lnv_platform_enter_pub_(const LnvPlatform *p, const char *fn);
 /* Cross-window IME helpers (RFC-0026 §2.3). */
 bool lnv_platform_ime_accept_backend_event_(LnvPlatform *p, LnvPlatformWindow *w, int64_t event_ts_ns,
                                             bool *out_should_stop_stale);
@@ -247,6 +338,18 @@ LnvResult lnv_win32_clipboard_list_formats_(LnvPlatform *p, LnvStrBuf *out_nul_s
 LnvResult lnv_win32_clipboard_clear_(LnvPlatform *p);
 void lnv_win32_clipboard_destroy_(LnvPlatform *p);
 void lnv_win32_clip_set_fail_at_for_test_(LnvPlatform *p, uint32_t one_based_index);
+/* Native Win32 OLE outgoing drag-and-drop (src/platform/drag_out_win32.c; RFC-0026 §4.2). */
+LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
+                                LnvDragPayload_ *payload, bool *out_is_sync);
+LnvResult lnv_win32_cancel_drag_(LnvPlatform *p, uint64_t drag_id);
+void lnv_win32_cleanup_drag_(LnvPlatform *p, uint64_t drag_id);
+/* Internal test hooks for verifying IDataObject extraction, preview helper, button release & post-unbind safety. */
+void *lnv_win32_drag_create_shell_for_test_(LnvDragPayload_ *payload);
+void lnv_win32_drag_unbind_shell_for_test_(void *shell);
+void lnv_win32_drag_release_shell_for_test_(void *shell);
+int32_t lnv_win32_drag_attach_preview_for_test_(void *shell, const LnvDragPayload_ *payload,
+                                                float scale, uint32_t *out_extra_count);
+uint32_t lnv_win32_drag_post_released_buttons_for_test_(void *hwnd, uint32_t init_mask, uint32_t now_mask);
 #endif
 
 LNV_EXTERN_C_BEGIN
@@ -276,6 +379,35 @@ LnvResult lnv_locale_from_bcp47_csv_(const char *csv, LnvStrBuf *out_nul_separat
 LnvResult lnv_locale_android_jni_(void *jni_env, LnvStrBuf *out_nul_separated, uint32_t *out_count);
 #endif
 
+/* Internal system preferences helpers (src/platform/system_prefs*.c/.m; RFC-0026 §6.1). */
+void lnv_system_prefs_color_from_abgr_(uint32_t abgr, LnvColor8 *out_color);
+void lnv_system_prefs_color_from_argb_(uint32_t argb, LnvColor8 *out_color);
+bool lnv_system_prefs_color_from_srgb_f64_(double r, double g, double b, LnvColor8 *out_color);
+bool lnv_system_prefs_equal_(const LnvSystemPrefs *a, const LnvSystemPrefs *b);
+void lnv_system_prefs_emit_if_changed_(LnvPlatform *p, LnvSystemPrefs *last_prefs,
+                                       bool *has_last, const LnvSystemPrefs *cur);
+#if defined(_WIN32)
+void *lnv_win32_system_prefs_init_(LnvPlatform *p, bool headless);
+void lnv_win32_system_prefs_destroy_(LnvPlatform *p, void *state);
+bool lnv_win32_system_prefs_take_dirty_(void *state);
+LnvResult lnv_win32_system_prefs_query_(LnvSystemPrefs *out);
+#endif
+#if defined(__APPLE__)
+void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type);
+void lnv_cocoa_system_prefs_destroy_(LnvPlatform *p, void *state);
+bool lnv_cocoa_system_prefs_take_dirty_(void *state);
+LnvResult lnv_cocoa_system_prefs_query_(LnvSystemPrefs *out);
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+void *lnv_linux_system_prefs_init_(LnvPlatform *p);
+void lnv_linux_system_prefs_destroy_(LnvPlatform *p, void *state);
+bool lnv_linux_system_prefs_take_dirty_(void *state);
+LnvResult lnv_linux_system_prefs_query_(void *state, LnvSystemPrefs *out);
+#endif
+#if defined(__ANDROID__)
+LnvResult lnv_system_prefs_android_jni_(void *jni_env, void *context, LnvSystemPrefs *out_prefs);
+#endif
+
 /* ---- Backends ---------------------------------------------------------------------------------- */
 LnvResult lnv_platform_host_init_(LnvPlatform *p);
 #if defined(LNV_PLATFORM_HAS_ANDROID)
@@ -298,6 +430,7 @@ void lnv_sdl_set_scale_override_for_test_(LnvPlatformWindow *w, float coords_per
 /* bit 0 (1u): fail window_set_modal(false); bit 1 (2u): fail window_set_parent(NULL). */
 void lnv_sdl_set_detach_fail_for_test_(LnvPlatform *p, uint32_t mask);
 void *lnv_sdl_window_handle_for_test_(const LnvPlatformWindow *w);
+void *lnv_sdl_tray_handle_for_test_(const LnvPlatformTray *t);
 #endif
 
 #endif /* LUNIVECT_SRC_PLATFORM_INTERNAL_H */

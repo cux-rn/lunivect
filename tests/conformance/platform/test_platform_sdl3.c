@@ -40,6 +40,14 @@ typedef struct SdlFx {
     LnvPlatform *p;
 } SdlFx;
 
+#if defined(_WIN32)
+#  ifndef COBJMACROS
+#    define COBJMACROS
+#  endif
+#  include <ole2.h>
+#  include <shlobj.h>
+#endif
+
 static bool env_on(const char *name)
 {
     const char *v = getenv(name);
@@ -1509,7 +1517,19 @@ static void test_multiwindow_metadata_and_mixed_dpi(void)
         LNV_CHECK(cx.window_always_on_top);
         LNV_CHECK(cx.window_parent_modal);
     }
-    LNV_CHECK(cx.clipboard_mime && !cx.outgoing_dnd && !cx.tray && !cx.app_menu && !cx.system_prefs && cx.system_locale);
+    LNV_CHECK(cx.clipboard_mime && !cx.app_menu && cx.system_prefs && cx.system_locale);
+#if defined(_WIN32)
+    if (!is_headless) LNV_CHECK(cx.outgoing_dnd);
+    else LNV_CHECK(!cx.outgoing_dnd);
+#else
+    LNV_CHECK(!cx.outgoing_dnd);
+#endif
+#if defined(_WIN32) || defined(__APPLE__)
+    if (!is_headless) LNV_CHECK(cx.tray);
+    else LNV_CHECK(!cx.tray);
+#else
+    if (is_headless) LNV_CHECK(!cx.tray);
+#endif
 
     /* 2. Old-ABI LnvPlatformWindowDesc size compatibility. */
     {
@@ -2737,6 +2757,432 @@ static void test_preferred_locales_and_event_sdl3(void)
     sfx_destroy(&f);
 }
 
+static void test_system_prefs_smoke_sdl3(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvSystemPrefs prefs = lnv_system_prefs_default();
+    uint8_t partial[sizeof(uint32_t) + 4u];
+    uint32_t out_sz = 0u;
+    LnvAllocStats st;
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+    if (lnv_platform_create(ctx, &pd, &p) != LNV_OK) {
+        if (env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+            printf("  SKIP: %s\n", lnv_context_last_error(ctx));
+            lnv_context_destroy(ctx);
+            lnv_tracking_allocator_destroy(&tr);
+            return;
+        }
+        LNV_REQUIRE(false);
+    }
+
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    LNV_CHECK(cx.system_prefs);
+
+    LNV_CHECK_OK(lnv_platform_system_prefs(p, &prefs));
+    LNV_CHECK_EQ_U64(prefs.size, (uint32_t)sizeof(LnvSystemPrefs));
+    if ((prefs.known_mask & LNV_SYS_PREF_ACCENT_COLOR_KNOWN) != 0u) {
+        LNV_CHECK_EQ_U64(prefs.accent_color.a, 255u);
+    }
+#if defined(_WIN32)
+    {
+        LnvPlatformCaps caps;
+        lnv_platform_caps(p, &caps);
+        if (strcmp(caps.video_driver, "windows") == 0) {
+            LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_HIGH_CONTRAST_KNOWN) != 0u);
+            LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_REDUCED_MOTION_KNOWN) != 0u);
+            LNV_CHECK((prefs.known_mask & LNV_SYS_PREF_ACCENT_COLOR_KNOWN) != 0u);
+        }
+    }
+#endif
+
+    memset(partial, 0xCC, sizeof(partial));
+    out_sz = (uint32_t)sizeof(uint32_t);
+    memcpy(partial, &out_sz, sizeof(out_sz));
+    LNV_CHECK_OK(lnv_platform_system_prefs(p, (LnvSystemPrefs *)partial));
+    memcpy(&out_sz, partial, sizeof(out_sz));
+    LNV_CHECK_EQ_U64(out_sz, (uint32_t)sizeof(uint32_t));
+    LNV_CHECK_EQ_U64(partial[4], 0xCCu);
+
+    lnv_platform_destroy(p);
+#if defined(_WIN32)
+    /* PR #349 review: verify class unregisters on destroy and second instance receives WM_SETTINGCHANGE. */
+    {
+        LnvPlatformDesc pd2 = lnv_platform_desc_default();
+        LnvPlatform *p2 = NULL;
+        WNDCLASSEXW wc;
+        HMODULE hmod = NULL;
+        void *s1 = NULL, *s2 = NULL;
+        HWND hw = NULL;
+        pd2.backend = LNV_PLATFORM_BACKEND_HOST;
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd2, &p2) == LNV_OK);
+        (void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                 (LPCWSTR)(uintptr_t)&lnv_win32_system_prefs_init_, &hmod);
+        s1 = lnv_win32_system_prefs_init_(p2, false);
+        LNV_REQUIRE(s1 != NULL);
+        hw = FindWindowW(L"LunivectSysPrefsListener", NULL);
+        LNV_REQUIRE(hw != NULL);
+        LNV_CHECK(!lnv_win32_system_prefs_take_dirty_(s1));
+        (void)SendMessageW(hw, WM_SETTINGCHANGE, 0, 0);
+        LNV_CHECK(lnv_win32_system_prefs_take_dirty_(s1));
+        lnv_win32_system_prefs_destroy_(p2, s1);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+
+        s2 = lnv_win32_system_prefs_init_(p2, false);
+        LNV_REQUIRE(s2 != NULL);
+        hw = FindWindowW(L"LunivectSysPrefsListener", NULL);
+        LNV_REQUIRE(hw != NULL);
+        LNV_CHECK(!lnv_win32_system_prefs_take_dirty_(s2));
+        (void)SendMessageW(hw, WM_SETTINGCHANGE, 0, 0);
+        LNV_CHECK(lnv_win32_system_prefs_take_dirty_(s2));
+        lnv_win32_system_prefs_destroy_(p2, s2);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+
+        /* Overlapping instances keep the class registered until the last one is destroyed. */
+        s1 = lnv_win32_system_prefs_init_(p2, false);
+        s2 = lnv_win32_system_prefs_init_(p2, false);
+        LNV_REQUIRE(s1 != NULL && s2 != NULL);
+        lnv_win32_system_prefs_destroy_(p2, s1);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+        lnv_win32_system_prefs_destroy_(p2, s2);
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = (UINT)sizeof(wc);
+        LNV_CHECK(!GetClassInfoExW((HINSTANCE)hmod, L"LunivectSysPrefsListener", &wc));
+        lnv_platform_destroy(p2);
+    }
+#endif
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+static void test_tray_sdl3_lifecycle(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvTrayDesc td = lnv_tray_desc_default();
+    LnvPlatformTray *tray = NULL;
+    uint8_t px[4 * 4 * 4];
+    LnvPlatformIcon icon;
+    LnvTrayMenuItem sub[1];
+    LnvTrayMenuItem items[4];
+    SDL_Tray *sdl_tray;
+    SDL_TrayMenu *sdl_menu;
+    int entry_count = 0;
+    const SDL_TrayEntry **entries;
+    LnvEvent ev;
+    LnvAllocStats st;
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+    if (lnv_platform_create(ctx, &pd, &p) != LNV_OK) {
+        if (env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+            printf("  SKIP: %s\n", lnv_context_last_error(ctx));
+            lnv_context_destroy(ctx);
+            lnv_tracking_allocator_destroy(&tr);
+            return;
+        }
+        LNV_REQUIRE(false);
+    }
+
+    LNV_CHECK_OK(lnv_platform_caps_ex(p, &cx));
+    if (!cx.tray) {
+        LNV_CHECK_EQ_INT(lnv_platform_tray_create(p, &td, &tray), LNV_ERR_UNSUPPORTED);
+        lnv_platform_destroy(p);
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_destroy(&tr);
+        return;
+    }
+
+    memset(px, 0xCC, sizeof(px));
+    icon.width = 4u;
+    icon.height = 4u;
+    icon.rgba8 = px;
+    td.icon = &icon;
+    td.tooltip_utf8 = "Lunivect Tray Test";
+    LNV_CHECK_OK(lnv_platform_tray_create(p, &td, &tray));
+    LNV_REQUIRE(tray != NULL);
+    LNV_CHECK(lnv_platform_tray_id(tray) != 0u);
+
+    memset(sub, 0, sizeof(sub));
+    sub[0].item_id = 30u;
+    sub[0].kind = LNV_TRAY_ITEM_BUTTON;
+    sub[0].label_utf8 = "Sub Action";
+    sub[0].enabled = true;
+
+    memset(items, 0, sizeof(items));
+    items[0].item_id = 10u;
+    items[0].kind = LNV_TRAY_ITEM_BUTTON;
+    items[0].label_utf8 = "Open";
+    items[0].enabled = true;
+    items[1].item_id = 20u;
+    items[1].kind = LNV_TRAY_ITEM_CHECKBOX;
+    items[1].label_utf8 = "Auto";
+    items[1].enabled = true;
+    items[1].checked = false;
+    items[2].kind = LNV_TRAY_ITEM_SEPARATOR;
+    items[3].item_id = 40u;
+    items[3].kind = LNV_TRAY_ITEM_SUBMENU;
+    items[3].label_utf8 = "More";
+    items[3].enabled = true;
+    items[3].submenu_items = sub;
+    items[3].submenu_count = 1u;
+    LNV_CHECK_OK(lnv_platform_tray_set_menu(tray, items, 4u));
+
+    /* Verify simulated SDL3 checkbox click emits LNV_EVENT_TRAY_ACTIVATED with toggled state. */
+    sdl_tray = (SDL_Tray *)lnv_sdl_tray_handle_for_test_(tray);
+    LNV_REQUIRE(sdl_tray != NULL);
+    sdl_menu = SDL_GetTrayMenu(sdl_tray);
+    LNV_REQUIRE(sdl_menu != NULL);
+    entries = SDL_GetTrayEntries(sdl_menu, &entry_count);
+    LNV_REQUIRE(entries != NULL && entry_count == 4);
+    {
+        SDL_TrayEntry *ent = NULL;
+        memcpy(&ent, &entries[1], sizeof(ent));
+        SDL_ClickTrayEntry(ent);
+    }
+    LNV_REQUIRE(lnv_platform_poll_event(p, &ev));
+    LNV_CHECK_EQ_U64(ev.type, LNV_EVENT_TRAY_ACTIVATED);
+    LNV_CHECK_EQ_U64(ev.window_id, 0u);
+    LNV_CHECK_EQ_U64(ev.u.tray.tray_id, lnv_platform_tray_id(tray));
+    LNV_CHECK_EQ_U64(ev.u.tray.item_id, 20u);
+    LNV_CHECK(ev.u.tray.checked);
+
+    LNV_CHECK_OK(lnv_platform_tray_set_tooltip(tray, NULL));
+    LNV_CHECK_OK(lnv_platform_tray_set_icon(tray, NULL));
+    LNV_CHECK_OK(lnv_platform_tray_set_menu(tray, NULL, 0u));
+    lnv_platform_tray_destroy(tray);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+#if defined(_WIN32)
+static void dnd_mta_thread_fn_(void *user)
+{
+    LnvResult *out_rc = (LnvResult *)user;
+    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvPlatformWindow *w = NULL;
+    LnvDragDesc dd = lnv_drag_desc_default();
+    uint64_t did = 0ull;
+    if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
+        *out_rc = LNV_ERR_IO;
+        return;
+    }
+    if (lnv_context_create(&cd, &ctx) == LNV_OK) {
+        pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+        if (lnv_platform_create(ctx, &pd, &p) == LNV_OK) {
+            wd.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+            wd.width = 64;
+            wd.height = 64;
+            if (lnv_platform_window_create(p, &wd, &w) == LNV_OK) {
+                dd.text_utf8 = "mta-check";
+                *out_rc = lnv_platform_start_drag(p, w, &dd, &did);
+                lnv_platform_window_destroy(w);
+            }
+            lnv_platform_destroy(p);
+        }
+        lnv_context_destroy(ctx);
+    }
+    if (SUCCEEDED(hr)) CoUninitialize();
+}
+#endif
+
+static void test_outgoing_dnd_native_contract(void)
+{
+#if defined(_WIN32)
+    LnvDragPayload_ pl;
+    char text[] = "hi\nlnv";
+    char path1[] = "C:\\Temp\\one.txt";
+    char *paths[1];
+    uint8_t custom_bytes[4] = {0xDEu, 0x00u, 0xADu, 0xBEu};
+    uint8_t dup_plain[] = "ignored";
+    uint8_t preview_px[4u * 4u * 4u];
+    LnvDragMimeItem_ mimes[2];
+    void *shell;
+    IDataObject *dobj;
+    IEnumFORMATETC *en = NULL;
+    FORMATETC fmt, enum_fmt;
+    STGMEDIUM med;
+    UINT cf_custom, cf_dup_plain;
+    ULONG enum_count = 0u, fetched = 0u;
+    uint32_t extra_count = 0u;
+    HRESULT ihr;
+    int32_t prev_hr;
+    LnvResult mta_rc = LNV_OK;
+    LnvThread *th = NULL;
+
+    /* 1. Verify IDataObject serves CF_UNICODETEXT (LF->CRLF), CF_HDROP, and raw MIME,
+     *    and skips duplicate text/plain;charset=utf-8 when text_utf8 is already provided. */
+    memset(&pl, 0, sizeof(pl));
+    pl.allowed_actions = LNV_DRAG_ACTION_COPY;
+    pl.text_utf8 = text;
+    pl.text_bytes = sizeof(text);
+    paths[0] = path1;
+    pl.file_paths = paths;
+    pl.file_count = 1u;
+    memset(mimes, 0, sizeof(mimes));
+    strcpy(mimes[0].canon_mime, "application/x-lnv-dnd-test");
+    mimes[0].data = custom_bytes;
+    mimes[0].size = sizeof(custom_bytes);
+    strcpy(mimes[1].canon_mime, "text/plain;charset=utf-8");
+    mimes[1].data = dup_plain;
+    mimes[1].size = sizeof(dup_plain) - 1u;
+    pl.mimes = mimes;
+    pl.mime_count = 2u;
+    memset(preview_px, 0x80u, sizeof(preview_px));
+    pl.preview_w = 4u;
+    pl.preview_h = 4u;
+    pl.preview_rgba8 = preview_px;
+    pl.preview_bytes = sizeof(preview_px);
+    pl.preview_hotspot_x_dip = 1;
+    pl.preview_hotspot_y_dip = 2;
+
+    shell = lnv_win32_drag_create_shell_for_test_(&pl);
+    LNV_REQUIRE(shell != NULL);
+    dobj = (IDataObject *)shell;
+
+    cf_dup_plain = RegisterClipboardFormatA("text/plain;charset=utf-8");
+    if (cf_dup_plain != 0u) {
+        memset(&fmt, 0, sizeof(fmt));
+        fmt.cfFormat = (CLIPFORMAT)cf_dup_plain;
+        fmt.dwAspect = DVASPECT_CONTENT;
+        fmt.lindex = -1;
+        fmt.tymed = TYMED_HGLOBAL;
+        LNV_CHECK(IDataObject_QueryGetData(dobj, &fmt) == DV_E_FORMATETC);
+    }
+
+    /* 1b. Verify IDragSourceHelper::InitializeFromBitmap succeeds and stores helper formats via SetData. */
+    ihr = OleInitialize(NULL);
+    prev_hr = lnv_win32_drag_attach_preview_for_test_(shell, &pl, 1.5f, &extra_count);
+    LNV_CHECK(SUCCEEDED((HRESULT)prev_hr));
+    LNV_CHECK(extra_count > 0u);
+    if (SUCCEEDED(IDataObject_EnumFormatEtc(dobj, DATADIR_GET, &en)) && en != NULL) {
+        while (IEnumFORMATETC_Next(en, 1u, &enum_fmt, &fetched) == S_OK && fetched == 1u) {
+            enum_count++;
+        }
+        IEnumFORMATETC_Release(en);
+    }
+    LNV_CHECK_EQ_U64(enum_count, 3u + (uint64_t)extra_count);
+
+    memset(&fmt, 0, sizeof(fmt));
+    fmt.cfFormat = CF_UNICODETEXT;
+    fmt.dwAspect = DVASPECT_CONTENT;
+    fmt.lindex = -1;
+    fmt.tymed = TYMED_HGLOBAL;
+    memset(&med, 0, sizeof(med));
+    LNV_CHECK(SUCCEEDED(IDataObject_GetData(dobj, &fmt, &med)));
+    {
+        const WCHAR *ws = (const WCHAR *)GlobalLock(med.hGlobal);
+        LNV_REQUIRE(ws != NULL);
+        LNV_CHECK(wcscmp(ws, L"hi\r\nlnv") == 0);
+        GlobalUnlock(med.hGlobal);
+        ReleaseStgMedium(&med);
+    }
+
+    fmt.cfFormat = CF_HDROP;
+    memset(&med, 0, sizeof(med));
+    LNV_CHECK(SUCCEEDED(IDataObject_GetData(dobj, &fmt, &med)));
+    {
+        const DROPFILES *df = (const DROPFILES *)GlobalLock(med.hGlobal);
+        const WCHAR *fp;
+        LNV_REQUIRE(df != NULL && df->fWide);
+        fp = (const WCHAR *)((const uint8_t *)df + df->pFiles);
+        LNV_CHECK(wcscmp(fp, L"C:\\Temp\\one.txt") == 0);
+        GlobalUnlock(med.hGlobal);
+        ReleaseStgMedium(&med);
+    }
+
+    cf_custom = RegisterClipboardFormatA("application/x-lnv-dnd-test");
+    LNV_REQUIRE(cf_custom != 0u);
+    fmt.cfFormat = (CLIPFORMAT)cf_custom;
+    memset(&med, 0, sizeof(med));
+    LNV_CHECK(SUCCEEDED(IDataObject_GetData(dobj, &fmt, &med)));
+    {
+        const uint8_t *raw = (const uint8_t *)GlobalLock(med.hGlobal);
+        LNV_REQUIRE(raw != NULL);
+        LNV_CHECK(memcmp(raw, custom_bytes, sizeof(custom_bytes)) == 0);
+        GlobalUnlock(med.hGlobal);
+        ReleaseStgMedium(&med);
+    }
+
+    /* 2. After unbinding payload under lock, readers get DV_E_FORMATETC safely. */
+    lnv_win32_drag_unbind_shell_for_test_(shell);
+    fmt.cfFormat = CF_UNICODETEXT;
+    LNV_CHECK(IDataObject_QueryGetData(dobj, &fmt) == DV_E_FORMATETC);
+    memset(&med, 0, sizeof(med));
+    LNV_CHECK(IDataObject_GetData(dobj, &fmt, &med) == DV_E_FORMATETC);
+    lnv_win32_drag_release_shell_for_test_(shell);
+    if (SUCCEEDED(ihr)) OleUninitialize();
+
+    /* 2b. Post-DoDragDrop button-up synthesis posts WM_LBUTTONUP only for newly released buttons. */
+    {
+        HWND msg_hw = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 16, 16,
+                                      NULL, NULL, GetModuleHandleW(NULL), NULL);
+        MSG m;
+        uint32_t posted;
+        LNV_REQUIRE(msg_hw != NULL);
+        posted = lnv_win32_drag_post_released_buttons_for_test_(msg_hw, MK_LBUTTON | MK_RBUTTON, MK_RBUTTON);
+        LNV_CHECK_EQ_U64(posted, (uint64_t)MK_LBUTTON);
+        memset(&m, 0, sizeof(m));
+        LNV_CHECK(PeekMessageW(&m, msg_hw, WM_LBUTTONUP, WM_LBUTTONUP, PM_REMOVE) != 0);
+        LNV_CHECK_EQ_U64((uint64_t)(m.wParam & (MK_LBUTTON | MK_RBUTTON)), (uint64_t)MK_RBUTTON);
+        LNV_CHECK(PeekMessageW(&m, msg_hw, WM_RBUTTONUP, WM_RBUTTONUP, PM_REMOVE) == 0);
+        DestroyWindow(msg_hw);
+    }
+
+    /* 3. Calling start_drag on a COM MTA thread returns LNV_ERR_PRECONDITION. */
+    LNV_REQUIRE(lnv_thread_create(NULL, dnd_mta_thread_fn_, &mta_rc, "dnd_mta", &th) == LNV_OK);
+    lnv_thread_join(th);
+    LNV_CHECK_EQ_INT(mta_rc, LNV_ERR_PRECONDITION);
+#else
+    SdlFx f;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvPlatformWindow *w = NULL;
+    LnvDragDesc dd = lnv_drag_desc_default();
+    uint64_t did = 0ull;
+    SFX_INIT(&f);
+    LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+    LNV_CHECK(!cx.outgoing_dnd);
+    w = mk_window(&f, 64, 64, LNV_PLATFORM_WINDOW_HIDDEN);
+    dd.text_utf8 = "unsupported";
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(f.p, w, &dd, &did), LNV_ERR_UNSUPPORTED);
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+#endif
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -2761,6 +3207,9 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.deep_parent_chain_detach_failure", test_deep_parent_chain_detach_failure},
     {"conformance.platform.cross_window_ime_sdl3", test_cross_window_ime_sdl3},
     {"conformance.platform.preferred_locales_and_event", test_preferred_locales_and_event_sdl3},
+    {"conformance.platform.system_prefs_smoke", test_system_prefs_smoke_sdl3},
+    {"conformance.platform.tray_sdl3_lifecycle", test_tray_sdl3_lifecycle},
+    {"conformance.platform.outgoing_dnd_native_contract", test_outgoing_dnd_native_contract},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif

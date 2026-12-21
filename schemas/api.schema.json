@@ -1271,6 +1271,24 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_APP_PREFS_NO_AUTO_HIGH_CONTRAST",
+          "header": "lunivect/app.h",
+          "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_PREFS_NO_AUTO_REDUCED_MOTION",
+          "header": "lunivect/app.h",
+          "value": "0x2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_APP_PREFS_FOLLOW_SYSTEM_ACCENT",
+          "header": "lunivect/app.h",
+          "value": "0x4u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_APP_PREFS_FOLLOW_SYSTEM_RTL",
           "header": "lunivect/app.h",
           "value": "0x8u",
@@ -3595,6 +3613,16 @@
           "stability": "stable"
         },
         {
+          "name": "LnvDragAction",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDragOutEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "stable"
+        },
+        {
           "name": "LnvFileDialogEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
@@ -3606,6 +3634,11 @@
         },
         {
           "name": "LnvLowMemoryEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvTrayEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
         },
@@ -4144,6 +4177,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_EVENT_SYSTEM_PREFS_CHANGED",
+          "header": "lunivect/core/event.h",
+          "value": "0x103u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_EVENT_LOCALE_CHANGED",
           "header": "lunivect/core/event.h",
           "value": "0x104u",
@@ -4372,6 +4411,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_EVENT_DRAG_OUT_COMPLETE",
+          "header": "lunivect/core/event.h",
+          "value": "0x505u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_EVENT_CLIPBOARD_CHANGED",
           "header": "lunivect/core/event.h",
           "value": "0x600u",
@@ -4387,6 +4432,12 @@
           "name": "LNV_EVENT_FILE_DIALOG",
           "header": "lunivect/core/event.h",
           "value": "0x602u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_TRAY_ACTIVATED",
+          "header": "lunivect/core/event.h",
+          "value": "0x603u",
           "stability": "stable"
         },
         {
@@ -4765,6 +4816,30 @@
           "name": "LNV_BUTTON_X2",
           "header": "lunivect/core/event.h",
           "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_DRAG_ACTION_NONE",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_DRAG_ACTION_COPY",
+          "header": "lunivect/core/event.h",
+          "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_DRAG_ACTION_MOVE",
+          "header": "lunivect/core/event.h",
+          "value": "0x2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_DRAG_ACTION_LINK",
+          "header": "lunivect/core/event.h",
+          "value": "0x4u",
           "stability": "stable"
         },
         {
@@ -10936,10 +11011,58 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_start_drag",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *source_window, const LnvDragDesc *desc, uint64_t *out_drag_id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_cancel_drag",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_id);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_show_file_dialog",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const LnvFileDialogDesc *desc);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_platform_tray_create",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_tray_create(LnvPlatform *platform, const LnvTrayDesc *desc, LnvPlatformTray **out_tray);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_tray_destroy",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API void lnv_platform_tray_destroy(LnvPlatformTray *tray);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_tray_id",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API uint32_t lnv_platform_tray_id(const LnvPlatformTray *tray);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_tray_set_icon",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_tray_set_icon(LnvPlatformTray *tray, const LnvPlatformIcon *icon);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_tray_set_tooltip",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_tray_set_tooltip(LnvPlatformTray *tray, const char *tooltip_utf8);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_tray_set_menu",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_tray_set_menu(LnvPlatformTray *tray, const LnvTrayMenuItem *items, uint32_t count);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_platform_display_count",
@@ -10964,6 +11087,12 @@
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvSystemTheme lnv_platform_system_theme(LnvPlatform *platform);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_platform_system_prefs",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_system_prefs(LnvPlatform *platform, LnvSystemPrefs *out_prefs);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_platform_preferred_locales",
@@ -11046,6 +11175,11 @@
         },
         {
           "name": "LnvPlatformWindow",
+          "header": "lunivect/platform.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvDragDesc",
           "header": "lunivect/platform.h",
           "stability": "stable"
         },
@@ -11153,6 +11287,26 @@
           "name": "LnvFileDialogDesc",
           "header": "lunivect/platform.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvPlatformTray",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTrayItemKind",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTrayMenuItem",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTrayDesc",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvDisplayInfo",
@@ -11418,6 +11572,36 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_DRAG_MAX_FILES",
+          "header": "lunivect/platform.h",
+          "value": "4096u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DRAG_MAX_PATH_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "4096u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DRAG_MAX_MIME_ITEMS",
+          "header": "lunivect/platform.h",
+          "value": "32u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DRAG_MAX_TOTAL_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "(64u * 1024u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DRAG_MAX_PREVIEW_DIM",
+          "header": "lunivect/platform.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_FILE_DIALOG_OPEN",
           "header": "lunivect/platform.h",
           "value": "0u",
@@ -11434,6 +11618,60 @@
           "header": "lunivect/platform.h",
           "value": "2u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_TRAY_ITEM_BUTTON",
+          "header": "lunivect/platform.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TRAY_ITEM_CHECKBOX",
+          "header": "lunivect/platform.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TRAY_ITEM_SUBMENU",
+          "header": "lunivect/platform.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TRAY_ITEM_SEPARATOR",
+          "header": "lunivect/platform.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TRAY_MAX_DEPTH",
+          "header": "lunivect/platform.h",
+          "value": "8u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TRAY_MAX_ITEMS",
+          "header": "lunivect/platform.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TRAY_MAX_LABEL_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TRAY_MAX_TOOLTIP_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TRAY_MAX_ICON_DIM",
+          "header": "lunivect/platform.h",
+          "value": "256u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_RAW_INPUT_KEYBOARD",

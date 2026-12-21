@@ -725,6 +725,11 @@ LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action
     if ((info.base.states & (LNV_SEM_STATE_DISABLED | LNV_SEM_STATE_HIDDEN)) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_semantic_action_ex: target is disabled or hidden");
     }
+    if ((action == LNV_SEM_ACTION_SET_VALUE || action == LNV_SEM_ACTION_INCREMENT ||
+         action == LNV_SEM_ACTION_DECREMENT) &&
+        (info.base.states & LNV_SEM_STATE_READ_ONLY) != 0u) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_semantic_action_ex: target is read-only");
+    }
     if ((info.base.actions & action) == 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_UNSUPPORTED, "lnv_ui_semantic_action_ex: action 0x%x is not supported",
                             (unsigned)action);
@@ -1080,9 +1085,14 @@ static LnvResult lnv_uisem_push_live_ev_(LnvUi *ui, LnvSemanticId id, LnvLiveReg
                 dst->str_len = (uint32_t)len;
             } else {
                 uint32_t off = UINT32_MAX, slen = 0u;
-                if (dst->str_offset != UINT32_MAX &&
-                    (size_t)dst->str_offset + (size_t)dst->str_len + 1u == ui->sem_str_buf.count) {
-                    ui->sem_str_buf.count = dst->str_offset;
+                bool at_tail = (dst->str_offset != UINT32_MAX &&
+                                (size_t)dst->str_offset + (size_t)dst->str_len + 1u == ui->sem_str_buf.count);
+                uint32_t old_off = dst->str_offset;
+                /* Clear previous slot reference before truncating/compacting/copying so OOM never dangles (36#16). */
+                dst->str_offset = UINT32_MAX;
+                dst->str_len = 0u;
+                if (at_tail) {
+                    ui->sem_str_buf.count = old_off;
                 }
                 if (len < LNV_UI_MAX_SEM_STR_BYTES &&
                     ui->sem_str_buf.count > LNV_UI_MAX_SEM_STR_BYTES - len - 1u) {
@@ -1618,7 +1628,10 @@ void lnv_uisem_notify_live_(LnvUi *ui, LnvSemanticId id, LnvLiveRegion politenes
 {
     LnvSemanticId target;
     if (!lnv_uisem_has_observer_(ui) || politeness == LNV_LIVE_OFF) return;
-    if (text != NULL && len > LNV_UI_MAX_ANNOUNCE_BYTES) len = LNV_UI_MAX_ANNOUNCE_BYTES;
+    if (text != NULL && len > LNV_UI_MAX_ANNOUNCE_BYTES) {
+        len = LNV_UI_MAX_ANNOUNCE_BYTES;
+        while (len > 0u && (((uint8_t)text[len]) & 0xC0u) == 0x80u) --len;
+    }
     target = id.node.id != 0u ? id : lnv_semantic_id_node(ui->root);
     (void)lnv_uisem_push_live_ev_(ui, target, politeness, text, len);
 }
@@ -1738,7 +1751,7 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
         const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
         uint32_t role = cls != NULL ? cls->semantic_role : LNV_ROLE_GENERIC;
         uint32_t live = LNV_LIVE_OFF;
-        if (role == LNV_ROLE_TEXT_FIELD) {
+        if (role == LNV_ROLE_TEXT_FIELD || role == LNV_ROLE_TEXT_AREA) {
             lnv_uisem_notify_value_(ui, sid);
         } else {
             lnv_uisem_notify_name_(ui, sid);
@@ -1845,17 +1858,19 @@ LnvResult lnv_ui_semantic_text_unit_range(const LnvUi *ui, LnvSemanticId id,
     }
 
     txt = lnv_uisem_pick_text_(&info, &total_len);
+    if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u) {
+        /* Password fields must not expose UTF-8 codepoint boundaries via byte_offset probing (36#15). */
+        if (byte_offset > total_len) return LNV_ERR_INVALID_ARGUMENT;
+        *out_start_byte = 0u;
+        *out_end_byte = total_len;
+        return LNV_OK;
+    }
     if (!lnv_uisem_is_cp_boundary_(txt, total_len, byte_offset)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
     if (total_len == 0u) {
         *out_start_byte = 0u;
         *out_end_byte = 0u;
-        return LNV_OK;
-    }
-    if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u) {
-        *out_start_byte = 0u;
-        *out_end_byte = total_len;
         return LNV_OK;
     }
     {
@@ -1913,11 +1928,24 @@ LnvResult lnv_ui_semantic_text_rects(const LnvUi *ui, LnvSemanticId id,
     }
 
     txt = lnv_uisem_pick_text_(&info, &total_len);
+    if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u) {
+        /* Password fields must not expose UTF-8 codepoint boundaries or rects when hidden (36#15). */
+        if (start_byte > total_len || end_byte > total_len) return LNV_ERR_INVALID_ARGUMENT;
+        if (start_byte == end_byte || (info.base.states & LNV_SEM_STATE_HIDDEN) != 0u ||
+            info.bounds_dip.w <= 0.0f || info.bounds_dip.h <= 0.0f) {
+            *out_total = 0u;
+            return LNV_OK;
+        }
+        *out_total = 1u;
+        if (max_rects > 0u) out_rects[0] = info.bounds_dip;
+        return LNV_OK;
+    }
     if (!lnv_uisem_is_cp_boundary_(txt, total_len, start_byte) ||
         !lnv_uisem_is_cp_boundary_(txt, total_len, end_byte)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    if (start_byte == end_byte || info.bounds_dip.w <= 0.0f || info.bounds_dip.h <= 0.0f) {
+    if (start_byte == end_byte || (info.base.states & LNV_SEM_STATE_HIDDEN) != 0u ||
+        info.bounds_dip.w <= 0.0f || info.bounds_dip.h <= 0.0f) {
         *out_total = 0u;
         return LNV_OK;
     }
@@ -1948,7 +1976,8 @@ LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId id,
     r = lnv_ui_semantic_info(ui, id, &info);
     if (r != LNV_OK) return r;
 
-    if (info.bounds_dip.w <= 0.0f || info.bounds_dip.h <= 0.0f ||
+    if (!isfinite(point_dip.x) || !isfinite(point_dip.y) ||
+        info.bounds_dip.w <= 0.0f || info.bounds_dip.h <= 0.0f ||
         point_dip.x < info.bounds_dip.x || point_dip.x >= info.bounds_dip.x + info.bounds_dip.w ||
         point_dip.y < info.bounds_dip.y || point_dip.y >= info.bounds_dip.y + info.bounds_dip.h) {
         return LNV_ERR_INVALID_ARGUMENT;
