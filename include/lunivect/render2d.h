@@ -46,6 +46,18 @@ typedef struct LnvRender2DDesc {
     uint32_t flags;                /* none yet; must be 0 */
 } LnvRender2DDesc;
 
+LNV_INLINE LnvRender2DDesc lnv_render2d_desc_default(void)
+{
+    LnvRender2DDesc d;
+    d.size = (uint32_t)sizeof(LnvRender2DDesc);
+    d.atlas_page_size = 0u;
+    d.atlas_layers = 0u;
+    d.atlas_max_arrays = 0u;
+    d.gradient_cache_size = 0u;
+    d.flags = 0u;
+    return d;
+}
+
 /**
  * Create a Render2D for `device`. Creates its shaders, samplers and gradient ramp texture; atlas
  * texture arrays and target-format pipelines are created on first use.
@@ -477,6 +489,17 @@ typedef struct LnvRender2DShaderDesc {
     const char *debug_name;                /* optional, copied */
 } LnvRender2DShaderDesc;
 
+LNV_INLINE LnvRender2DShaderDesc lnv_render2d_shader_desc_default(void)
+{
+    LnvRender2DShaderDesc d;
+    d.size = (uint32_t)sizeof(LnvRender2DShaderDesc);
+    d.fragment = NULL;
+    d.fragment_count = 0u;
+    d.uniform_size = 0u;
+    d.debug_name = NULL;
+    return d;
+}
+
 /**
  * Create a custom fragment shader compiled with tools/shaderc's Render2D custom mode
  * (include/lunivect/shaders/render2d_custom.hlsli). Picks the entry in `desc->fragment` matching
@@ -536,6 +559,20 @@ typedef struct LnvRender2DImageDesc {
     uint32_t flags;                  /* LNV_RENDER2D_IMAGE_* */
     const char *debug_name;          /* optional, copied */
 } LnvRender2DImageDesc;
+
+LNV_INLINE LnvRender2DImageDesc lnv_render2d_image_desc_default(void)
+{
+    LnvRender2DImageDesc d;
+    d.size = (uint32_t)sizeof(LnvRender2DImageDesc);
+    d.width = 0u;
+    d.height = 0u;
+    d.format = LNV_RENDER2D_IMAGE_RGBA8;
+    d.pixels = NULL;
+    d.row_pitch = 0u;
+    d.flags = 0u;
+    d.debug_name = NULL;
+    return d;
+}
 
 /**
  * Create an image. It goes into an atlas page when both sides are at most atlas_page_size / 2 and

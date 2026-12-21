@@ -3,7 +3,7 @@
 Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition.
 
 - **ID**: `LNV_WIDGET_TEXT_AREA` (`33`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_PRO`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties
@@ -23,11 +23,11 @@ Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME compo
 
 ## Events
 
-| Name | Macro | Routing | Description |
-|---|---|---|---|
-| `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | Raised when committed text changes. |
-| `onSelectionChange` | `LNV_UI_EVENT_SELECTION_CHANGE` | `bubble` | Raised when caret or selection changes. |
-| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | Raised when scroll offset changes. |
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | — | Raised when committed text changes. |
+| `onSelectionChange` | `LNV_UI_EVENT_SELECTION_CHANGE` | `bubble` | — | Raised when caret or selection changes. |
+| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | — | Raised when scroll offset changes. |
 
 ## States
 

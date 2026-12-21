@@ -3,7 +3,7 @@
 Multi-page tabbed container preserving inactive page state with attached tab metadata and keyboard switching.
 
 - **ID**: `LNV_WIDGET_TAB_VIEW` (`31`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_EXTENDED`
 - **Category**: `container` · **Content**: `multiple` · **Focusable**: `true` · **Stability**: `stable` (since `0.2`)
 
 ## Properties
@@ -21,10 +21,10 @@ Multi-page tabbed container preserving inactive page state with attached tab met
 
 ## Events
 
-| Name | Macro | Routing | Description |
-|---|---|---|---|
-| `onTabChange` | `LNV_UI_EVENT_TAB_CHANGE` | `bubble` | Raised when selectedIndex changes. |
-| `onTabCloseRequested` | `LNV_UI_EVENT_TAB_CLOSE_REQUESTED` | `bubble` | Raised when the user requests closing a closable tab (close button, middle-click, Delete, Ctrl+W). |
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onTabChange` | `LNV_UI_EVENT_TAB_CHANGE` | `bubble` | `LnvTabChangeEventArgs` | Raised when selectedIndex changes. |
+| `onTabCloseRequested` | `LNV_UI_EVENT_TAB_CLOSE_REQUESTED` | `bubble` | `LnvTabCloseEventArgs` | Raised when the user requests closing a closable tab (close button, middle-click, Delete, Ctrl+W). |
 
 ## States
 

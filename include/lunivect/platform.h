@@ -1018,6 +1018,20 @@ typedef struct LnvFileDialogDesc {
     uint64_t request_id;              /* echoed in the LNV_EVENT_FILE_DIALOG event */
 } LnvFileDialogDesc;
 
+LNV_INLINE LnvFileDialogDesc lnv_file_dialog_desc_default(void)
+{
+    LnvFileDialogDesc d;
+    d.size = (uint32_t)sizeof(LnvFileDialogDesc);
+    d.kind = LNV_FILE_DIALOG_OPEN;
+    d.parent = NULL;
+    d.filters = NULL;
+    d.filter_count = 0u;
+    d.default_location = NULL;
+    d.allow_many = false;
+    d.request_id = 0u;
+    return d;
+}
+
 /**
  * Show a system file dialog without blocking. The result arrives as an LNV_EVENT_FILE_DIALOG
  * event with `request_id`. All strings are copied.
@@ -1399,6 +1413,16 @@ typedef struct LnvRawInputDesc {
     LnvRawInputFlags flags;                  /* 0 = foreground-only (default); or LNV_RAW_INPUT_BACKGROUND */
     uint32_t capacity;                       /* 0 -> LNV_RAW_INPUT_DEFAULT_CAPACITY (2048); rounded up to pow2 in [64, 16384] */
 } LnvRawInputDesc;
+
+LNV_INLINE LnvRawInputDesc lnv_raw_input_desc_default(void)
+{
+    LnvRawInputDesc d;
+    d.size = (uint32_t)sizeof(LnvRawInputDesc);
+    d.devices = 0u;
+    d.flags = 0u;
+    d.capacity = 0u;
+    return d;
+}
 
 typedef struct LnvRawInputEvent {
     int64_t timestamp_ns;                    /* Monotonic non-decreasing in lnv_time_now_ns() domain */

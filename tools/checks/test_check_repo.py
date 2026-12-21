@@ -578,6 +578,24 @@ class CheckRepoTest(unittest.TestCase):
         )
         self.assertEqual(self.t.errors(), [])
 
+    # ---- check 18: versioned Lnv*Desc structs provide *_default() / *_init() --------------------
+
+    def test_desc_defaults_rule(self):
+        self.t.write(
+            "include/lunivect/core/sample_desc.h",
+            "/* SPDX-License-Identifier: MIT\n * @stability stable\n */\n"
+            "typedef struct LnvSampleDesc { uint32_t size; uint32_t flags; } LnvSampleDesc;\n",
+        )
+        self.assertFlags("missing inline helper 'lnv_sample_desc_default(void)'")
+
+        self.t.write(
+            "include/lunivect/core/sample_desc.h",
+            "/* SPDX-License-Identifier: MIT\n * @stability stable\n */\n"
+            "typedef struct LnvSampleDesc { uint32_t size; uint32_t flags; } LnvSampleDesc;\n"
+            "LNV_INLINE LnvSampleDesc lnv_sample_desc_default(void) { LnvSampleDesc d; d.size = sizeof(d); d.flags = 0u; return d; }\n",
+        )
+        self.assertEqual(self.t.errors(), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

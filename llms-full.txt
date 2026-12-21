@@ -256,7 +256,7 @@ Source: `include/lunivect/core/base.h`
 - Own properties:
   - `text` (`LNV_PROP_TEXT`): `String` default=`""` [flags=bindable] — Display label; falls back to bound command label when empty.
   - `iconName` (`LNV_PROP_ICON_NAME`): `String` default=`""` [flags=bindable] — Optional leading icon glyph name.
-  - `command` (`LNV_PROP_COMMAND`): `CommandRef` default=`null` [flags=bindable] — Bound LnvCommand syncing enabled state, fallback label, and shortcut text.
+  - `command` (`LNV_PROP_COMMAND`): `CommandRef` default=`null` [flags=bindable] — Bound LnvCommand syncing enabled state, fallback label, and shortcut text automatically (no need to also set `shortcutText`).
   - `shortcutText` (`LNV_PROP_SHORTCUT_TEXT`): `String` default=`""` [flags=bindable] — Manual shortcut hint text displayed when no command is bound.
   - `checkable` (`LNV_PROP_CHECKABLE`): `Bool` default=`false` [flags=bindable] — When true, activating the item toggles its checked state.
   - `checked` (`LNV_PROP_CHECKED`): `Bool` default=`false` [flags=bindable] — Checked state for checkable menu items.
@@ -422,7 +422,7 @@ Source: `include/lunivect/core/base.h`
   - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Main-axis scrollbar display policy.
 - Events:
   - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when the selected row set changes.
-  - `onItemActivate` (`LNV_UI_EVENT_ITEM_ACTIVATE`, routing=`bubble`): Raised when a row is activated by double-click or Enter.
+  - `onItemActivate` (`LNV_UI_EVENT_ITEM_ACTIVATE`, routing=`bubble`): Raised when a row is activated by Enter.
   - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scrollOffset changes.
   - `onSortRequest` (`LNV_UI_EVENT_SORT_REQUEST`, routing=`bubble`): Raised when a sortable column header is clicked or sort is requested; sorting runs off the UI thread.
   - `onColumnStateChange` (`LNV_UI_EVENT_COLUMN_STATE_CHANGE`, routing=`bubble`): Raised after user changes column order, width, or visibility.
@@ -505,8 +505,8 @@ Source: `include/lunivect/core/base.h`
   - `scrollOffset` (`LNV_PROP_SCROLL_OFFSET`): `Point` default=`[0.0, 0.0]` [flags=bindable,animatable] — Current scroll offset in DIP.
   - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Main-axis scrollbar display policy.
 - Events:
-  - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when the selected tree item set changes.
-  - `onItemActivate` (`LNV_UI_EVENT_ITEM_ACTIVATE`, routing=`bubble`): Raised when a tree item is activated by double-click or Enter.
+  - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when the selected tree item set changes. `primary_index` is the flattened visible row index (`LNV_LIST_NO_INDEX` when empty or not visible).
+  - `onItemActivate` (`LNV_UI_EVENT_ITEM_ACTIVATE`, routing=`bubble`): Raised when a tree item is activated by Enter. `index` is the flattened visible row index and `key` is `node_id`.
   - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scrollOffset changes.
 - States: `hover`, `focused`, `focusVisible`, `disabled`
 

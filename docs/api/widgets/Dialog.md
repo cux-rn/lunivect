@@ -3,7 +3,7 @@
 Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap.
 
 - **ID**: `LNV_WIDGET_DIALOG` (`27`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_EXTENDED`
 - **Category**: `container` · **Content**: `single` · **Focusable**: `true` · **Stability**: `stable` (since `0.2`)
 
 ## Properties
@@ -17,9 +17,9 @@ Modal or modeless overlay dialog with themed backdrop scrim, title bar, close bu
 
 ## Events
 
-| Name | Macro | Routing | Description |
-|---|---|---|---|
-| `onClose` | `LNV_UI_EVENT_CLOSE` | `direct` | Raised when the dialog closes programmatically or via Escape/backdrop/close button. |
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onClose` | `LNV_UI_EVENT_CLOSE` | `direct` | `LnvDialogCloseEventArgs` | Raised when the dialog closes programmatically or via Escape/backdrop/close button. |
 
 ## States
 

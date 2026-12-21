@@ -229,6 +229,12 @@
 | T5-UI-07 | 工作区停靠系统：`DockSpace`（多面板、浮动窗、布局序列化与 `fuzz_dock_layout`） | T5-UI-06 | in progress (Neon, 2026-12-20；RFC-0023 Rev4 PR #303、前置 JSON PR #305、Step 1 PR #307、Step 2 布局 JSON 与 fuzz PR #309、Step 3 Part 1 单 UI 多视口 PR #311、Step 3 Part 2 原生浮窗宿主 PR #315 已合入；Step 3 Part 3 `load_layout` 浮动窗恢复 PR #318 待复审；剩余跨窗指针拖拽撕裂/拖回与次级浮动 HWND UIA) |
 | T5-UI-08 | 默认主题（Dark/Light）与专业控件高颜值视觉升级（Part 1 矢量图标与 `KI-400`；Part 2 主题层级与状态打磨；Part 3 专业控件与 Gallery 视觉升级；Part 4 多 DPI/RTL/焦点验收；纯内部不破 ABI） | T5-UI-06 | done (CI)（Neon, 2026-12-20；Part 1 PR #306、Part 2 PR #310、Part 3 PR #313、Part 4 125%/200% 多 DPI/RTL/Dark/Light Golden 与完整可见性验收 PR #317 均已合入；macOS conformance 偶发超时登记为 KI-402） |
 | T5-UI-08-P5 | `T5-UI-08` Part 5：默认外观再提一档（侧边栏左对齐矢量图标、强调色节制、1–2 px 单层行级焦点框且保留高对比度强度、`PropertyGrid` 按内容自适应列宽与拖动记忆、代码/数值等宽字体、标题栏基线对齐；纯内部不改公共 API） | T5-UI-08 | in progress (Neon, 2026-12-20) |
+| T5-WB-01 | `RFC-0028` PR 1：命令尾扩展（`shortcut_second`/勾选/单选/标签/图标、枚举与监听）、应用图标注册（`lnv_ui_icon_register`）与 `LnvKeymap`（多键位、两段连按、AltGr/IME 抑制、`fuzz_keymap_json`） | T5-RFC-03 | not started |
+| T5-WB-02 | `RFC-0028` PR 2：`LnvMenuModel`、窗口内 `MenuBar` 与 `LnvApp` macOS `NSMenu` 自动归位桥接 | T5-WB-01, T5-PLAT-01 | not started |
+| T5-WB-03 | `RFC-0028` PR 3：`ToolBar`（不夺焦/4 模式/溢出菜单）与 `StatusBar`（分区/进度/按分区 `live_region`） | T5-WB-01 | not started |
+| T5-WB-04 | `RFC-0028` PR 4：`CommandPalette`（多字段模糊匹配、引用计数异步取消令牌与 TSan 并发回归） | T5-WB-01 | not started |
+| T5-WB-05 | `RFC-0028` PR 5：`LnvUndoStack`（Core）与 `LnvSettings`（Core，三层原子写入、高版本只读、多开合并、`fuzz_settings_json`） | T5-RFC-03 | not started |
+| T5-WB-06 | `RFC-0028` PR 6：文档标签增强（`TabView` & `DockSpace` 脏圆点、固定与 `"pinned"` JSON、MRU `Ctrl+Tab`）与 Gallery 演示页 | T5-UI-07, T5-WB-02..05 | not started |
 | T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`Timeline`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | not started |
 | T5-EXT-02 | 逆向与图视图扩展：`HexView`（4 GB 映射）、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor` | T5-ADR-01, T5-UI-06 | not started |
 | T5-VAL-01 | `apps/binary-viewer` 验证应用与 Phase 5 基准套件 | T5-UI-07, T5-EXT-01, T5-EXT-02 | not started |

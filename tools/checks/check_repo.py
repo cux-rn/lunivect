@@ -35,7 +35,10 @@ Checks:
  16. CMakePresets.json linux-clang-fuzz keeps fuzzer-no-link;address;undefined in LNV_SANITIZE so
      library code retains SanitizerCoverage instrumentation during libFuzzer runs;
  17. every `@stability stable` `LNV_API` declaration in `include/lunivect/` carries `@thread`,
-     `@ownership`, and `@return` doc tags (API conventions §2.4).
+     `@ownership`, and `@return` doc tags (API conventions §2.4);
+ 18. every public `typedef struct Lnv*Desc` with a `uint32_t size;` field provides a matching
+     `lnv_*_desc_default(void)` or `lnv_*_desc_init(void)` inline helper (allowlisting non-input
+     descriptors like `LnvWidgetClassDesc`).
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -516,6 +519,41 @@ def check_stable_doc_tags(root, errors):
                 )
 
 
+_DESC_STRUCT_RE = re.compile(r"typedef\s+struct\s+(Lnv[A-Za-z0-9_]*Desc)\s*\{([^}]*)\}\s*(Lnv[A-Za-z0-9_]*Desc)\s*;", re.S)
+_DESC_DEFAULT_ALLOWLIST = {"LnvWidgetClassDesc"}
+
+
+def _camel_to_snake_desc(name):
+    s = name.replace("D3D11", "D3d11").replace("D3D12", "D3d12").replace("Render2D", "Render2d")
+    s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", s)
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s)
+    return s.lower()
+
+
+def check_desc_defaults(root, errors):
+    """Rule 18 (47-dogfood #12b): every public versioned Lnv*Desc provides *_default() or *_init()."""
+    inc_dir = root / "include" / "lunivect"
+    if not inc_dir.is_dir():
+        return
+    headers = sorted(inc_dir.rglob("*.h"))
+    all_text = "\n".join(p.read_text(encoding="utf-8") for p in headers)
+    for p in headers:
+        rel_p = p.relative_to(root).as_posix()
+        txt = strip_c_comments(p.read_text(encoding="utf-8"))
+        for m in _DESC_STRUCT_RE.finditer(txt):
+            tname = m.group(3)
+            if tname in _DESC_DEFAULT_ALLOWLIST:
+                continue
+            if not re.search(r"\buint32_t\s+size\s*;", m.group(2)):
+                continue
+            sn = _camel_to_snake_desc(tname)
+            if not re.search(rf"\b{sn}_(default|init)\s*\(", all_text):
+                errors.append(
+                    f"{rel_p}: versioned descriptor '{tname}' is missing inline helper "
+                    f"'{sn}_default(void)' (or '{sn}_init(void)')"
+                )
+
+
 # ---- all checks ------------------------------------------------------------------------------
 
 def run_checks(root, allow_missing_configs=False):
@@ -666,6 +704,7 @@ def run_checks(root, allow_missing_configs=False):
     check_fuzz_ci(root, errors, allow_missing=allow_missing_configs)
     check_fuzz_preset(root, errors, allow_missing=allow_missing_configs)
     check_stable_doc_tags(root, errors)
+    check_desc_defaults(root, errors)
     errors.extend(not_implemented.check(root))
     errors.extend(check_abi.check_repo_abi(root, allow_missing_baseline=allow_missing_configs))
     errors.extend(known_issues.check_repo_known_issues(root, allow_missing=allow_missing_configs))

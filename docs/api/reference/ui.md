@@ -333,6 +333,83 @@ LNV_INLINE LnvThickness lnv_thickness(float left, float top, float right, float 
 LNV_INLINE LnvThickness lnv_thickness_all(float v);
 ```
 
+#### `lnv_value_bool`
+
+```c
+LNV_INLINE LnvValue lnv_value_bool(bool v)
+;
+```
+
+#### `lnv_value_int`
+
+```c
+LNV_INLINE LnvValue lnv_value_int(int32_t v)
+;
+```
+
+#### `lnv_value_float`
+
+```c
+LNV_INLINE LnvValue lnv_value_float(float v)
+;
+```
+
+#### `lnv_value_length`
+
+```c
+LNV_INLINE LnvValue lnv_value_length(LnvLength v)
+;
+```
+
+#### `lnv_value_color`
+
+```c
+LNV_INLINE LnvValue lnv_value_color(LnvColor8 v)
+;
+```
+
+#### `lnv_value_string`
+
+```c
+LNV_INLINE LnvValue lnv_value_string(const char *ptr, size_t len)
+;
+```
+
+#### `lnv_value_enum`
+
+```c
+LNV_INLINE LnvValue lnv_value_enum(uint32_t v)
+;
+```
+
+#### `lnv_value_flags`
+
+```c
+LNV_INLINE LnvValue lnv_value_flags(uint32_t v)
+;
+```
+
+#### `lnv_value_thickness`
+
+```c
+LNV_INLINE LnvValue lnv_value_thickness(LnvThickness v)
+;
+```
+
+#### `lnv_value_command`
+
+```c
+LNV_INLINE LnvValue lnv_value_command(LnvCommand cmd)
+;
+```
+
+#### `lnv_value_brush`
+
+```c
+LNV_INLINE LnvValue lnv_value_brush(LnvPaint brush)
+;
+```
+
 #### `LnvPropFlags`
 
 ```c
@@ -1639,7 +1716,7 @@ Register a custom UI event type on `ui` (RFC-0011 §7.1).
 #define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView (7) */
 #define LNV_WIDGETS_BASIC 0x2u        /* Panel, Window, Text, Icon, Button, Image, Canvas, CheckBox, RadioButton, Switch, ProgressBar, Slider, ToolTip, TextField (14) */
 #define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView, Menu, MenuItem, MenuSeparator, Dialog, TabView, VideoView (8) */
-#define LNV_WIDGETS_PRO 0x8u          /* Phase 5 pro widgets (RFC-0023 §1.3) */
+#define LNV_WIDGETS_PRO 0x8u          /* TextArea, ComboBox, Toast, SpinBox, RichText, TreeView, TableView, PropertyGrid, DockSpace (9; include lunivect/ui_pro.h) */
 ```
 
 #### `lnv_ui_register_builtin_widgets`
@@ -1800,7 +1877,8 @@ LNV_API LnvResult lnv_node_set(LnvUi *ui, LnvNode node, LnvPropId prop, const Ln
 ```
 
 Set a local property value on `node` (deep-copied; validates type, min/max, enum, UTF-8, non-NaN; RFC-0011 §4.3).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+Returns `LNV_ERR_INVALID_ARGUMENT` if `prop` is not defined on `node`'s widget class (or its bases).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (including inapplicable property), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Deep-copies `value`.
 @thread owner-thread
 @stability stable
@@ -2123,6 +2201,7 @@ LNV_API LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme);
 ```
 
 Set the root theme of `ui` (RFC-0011 §8). Passing NULL resets to built-in Default Light (regular density).
+When hosted by `LnvApp`, prefer `lnv_app_set_theme()` — otherwise system theme/preference changes overwrite this.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership `ui` retains `theme` and releases any previously bound root theme.
 @thread owner-thread
@@ -3846,6 +3925,15 @@ typedef struct LnvTreeViewDelegate {
 } LnvTreeViewDelegate;
 ```
 
+Item factory and binding delegate for `TreeView` (RFC-0023 §2.4).
+
+`TreeView` draws its own expand/collapse chevron arrows and indentation per `depth`; do not add
+`[+]`/`[-]` text prefixes inside bound item labels. Row height is controlled by `LNV_PROP_ITEM_EXTENT`
+(default 28 DIP), not `LNV_PROP_ROW_HEIGHT`.
+Events: `onSelectionChange` passes `LnvListSelectionEventArgs` (`primary_index` = flattened visible
+row index or `LNV_LIST_NO_INDEX`); `onItemActivate` (Enter) passes `LnvListItemEventArgs` (`index` =
+flattened visible row index, `key` = `node_id`).
+
 #### `lnv_tree_view_delegate_default`
 
 ```c
@@ -4147,7 +4235,11 @@ LNV_API LnvResult lnv_table_view_request_sort(LnvUi *ui, LnvNode table_view,
 ```
 
 Request an asynchronous sort for `column_id` in `dir`, incrementing `sort_epoch` and raising
-`LNV_UI_EVENT_SORT_REQUEST` without blocking the UI thread.
+`LNV_UI_EVENT_SORT_REQUEST` (`LnvTableSortRequestArgs`) without blocking the UI thread.
+Async sort workflow (RFC-0023 §2.5): handle `onSortRequest`, run `lnv_table_sort_index_async()`
+off the UI thread (pass `LNV_CONTEXT_JOB_THREADS` on `LnvContextDesc` if no custom executor is
+supplied), then post back to the UI thread and call `lnv_table_view_commit_sort()` with the same
+`sort_epoch` (stale epochs are safely ignored).
 @thread ui-thread
 @ownership Borrows `ui`; writes optional `*out_sort_epoch`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
@@ -4277,6 +4369,14 @@ typedef struct LnvPropertySourceVtbl {
     LnvResult (*set_value)(LnvPropertySource *src, uint32_t prop_id, const LnvValue *val);
 } LnvPropertySourceVtbl;
 ```
+
+Property source vtable for `PropertyGrid` (RFC-0023 §2.6).
+
+String lifetime: `PropertyGrid` stores `LnvPropertyEntry` pointers returned by `describe()`
+without copying them; those strings must remain valid until the next `lnv_property_grid_refresh()`,
+`set_source(..., NULL)`, or grid destruction. Strings returned inside `LnvValue` by `get_value()`
+are read synchronously during layout/draw/query and must remain valid until the next UI call or
+mutation on the owner thread.
 
 #### `lnv_property_grid_set_source`
 
@@ -4445,7 +4545,8 @@ LNV_API LnvResult lnv_dock_space_add_panel(LnvUi *ui, LnvNode dock, const LnvDoc
 
 Add a panel to `dock` relative to `anchor_panel_id` (`NULL` targets the default center group, or
 creates the first group when empty). Rejects self-anchor by UTF-8 bytes, invalid `zone`, non-finite
-`split_ratio` (finite values clamp to [0.05, 0.95]), duplicate `panel_id`, or unknown non-NULL anchor.
+`split_ratio` (finite values clamp to [0.05, 0.95], specifying the fraction of space given to
+the newly added panel), duplicate `panel_id`, or unknown non-NULL anchor.
 @thread ui-thread
 @ownership Borrows `ui`, `desc`, and `anchor_panel_id`. Deep-copies `panel_id` and `title_utf8` and
            takes ownership of `desc->content` ONLY when returning `LNV_OK`; on failure `desc->content`
@@ -4516,6 +4617,7 @@ LNV_API LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char 
 
 Re-dock an existing docked or floating panel `panel_id` relative to `anchor_panel_id` (`NULL`
 targets the default center group, or creates the first group when the main dock tree is empty).
+`split_ratio` specifies the fraction of space given to `panel_id` (finite values clamp to [0.05, 0.95]).
 When re-docking a floating panel, destroys its secondary viewport and host floating window.
 Preserves existing layout atomically on any validation, precondition, or allocation failure.
 @thread ui-thread
@@ -4684,150 +4786,261 @@ typedef struct LnvUi LnvUi;
 ### Built-in property IDs
 
 ```c
-#define LNV_PROP_ABSOLUTE_BOTTOM 1u
-#define LNV_PROP_ABSOLUTE_LEFT 2u
-#define LNV_PROP_ABSOLUTE_RIGHT 3u
-#define LNV_PROP_ABSOLUTE_TOP 4u
-#define LNV_PROP_DOCK_SIDE 5u
-#define LNV_PROP_GRID_COLUMN 6u
-#define LNV_PROP_GRID_COLUMN_SPAN 7u
-#define LNV_PROP_GRID_ROW 8u
-#define LNV_PROP_GRID_ROW_SPAN 9u
-#define LNV_PROP_ACCESSIBLE_DESCRIPTION 10u
-#define LNV_PROP_ACCESSIBLE_NAME 11u
-#define LNV_PROP_BACKGROUND 12u
-#define LNV_PROP_BORDER_BRUSH 13u
-#define LNV_PROP_BORDER_THICKNESS 14u
-#define LNV_PROP_CHECKED 15u
-#define LNV_PROP_CLIP 16u
-#define LNV_PROP_COLUMN_GAP 17u
-#define LNV_PROP_COLUMNS 18u
-#define LNV_PROP_COMMAND 19u
-#define LNV_PROP_CORNER_RADIUS 20u
-#define LNV_PROP_CROSS_ALIGN 21u
-#define LNV_PROP_CURSOR 22u
-#define LNV_PROP_DIRECTION 23u
-#define LNV_PROP_ENABLED 24u
-#define LNV_PROP_FIT 25u
-#define LNV_PROP_FOCUS_SCOPE 26u
-#define LNV_PROP_FOCUSABLE 27u
-#define LNV_PROP_FONT_FAMILY 28u
-#define LNV_PROP_FONT_SIZE 29u
-#define LNV_PROP_FONT_STYLE 30u
-#define LNV_PROP_FONT_WEIGHT 31u
-#define LNV_PROP_FOREGROUND 32u
-#define LNV_PROP_GAP 33u
-#define LNV_PROP_GROUP_NAME 34u
-#define LNV_PROP_H_ALIGN 35u
-#define LNV_PROP_HEIGHT 36u
-#define LNV_PROP_HIT_TEST_VISIBLE 37u
-#define LNV_PROP_ICON_NAME 38u
-#define LNV_PROP_ICON_SIZE 39u
-#define LNV_PROP_INDETERMINATE 40u
-#define LNV_PROP_LANG 41u
-#define LNV_PROP_LAST_CHILD_FILL 42u
-#define LNV_PROP_LINE_HEIGHT 43u
-#define LNV_PROP_MAIN_ALIGN 44u
-#define LNV_PROP_MARGIN 45u
-#define LNV_PROP_MAX 46u
-#define LNV_PROP_MAX_HEIGHT 47u
-#define LNV_PROP_MAX_LENGTH 48u
-#define LNV_PROP_MAX_LINES 49u
-#define LNV_PROP_MAX_WIDTH 50u
-#define LNV_PROP_MIN 51u
-#define LNV_PROP_MIN_HEIGHT 52u
-#define LNV_PROP_MIN_WIDTH 53u
-#define LNV_PROP_MIRROR 54u
-#define LNV_PROP_OPACITY 55u
-#define LNV_PROP_ORIENTATION 56u
-#define LNV_PROP_PADDING 57u
-#define LNV_PROP_PASSWORD 58u
-#define LNV_PROP_PLACEHOLDER 59u
-#define LNV_PROP_READ_ONLY 60u
-#define LNV_PROP_ROW_GAP 61u
-#define LNV_PROP_ROWS 62u
-#define LNV_PROP_SCROLL_OFFSET 63u
-#define LNV_PROP_SCROLL_X 64u
-#define LNV_PROP_SCROLL_Y 65u
-#define LNV_PROP_SELECTABLE 66u
-#define LNV_PROP_SOURCE 67u
-#define LNV_PROP_STEP 68u
-#define LNV_PROP_TAB_INDEX 69u
-#define LNV_PROP_TEXT 70u
-#define LNV_PROP_TEXT_ALIGN 71u
-#define LNV_PROP_TEXT_OVERFLOW 72u
-#define LNV_PROP_TEXT_WRAP 73u
-#define LNV_PROP_TINT 74u
-#define LNV_PROP_TITLE 75u
-#define LNV_PROP_TOOL_TIP 76u
-#define LNV_PROP_TRANSFORM 77u
-#define LNV_PROP_TRANSFORM_ORIGIN 78u
-#define LNV_PROP_V_ALIGN 79u
-#define LNV_PROP_VALUE 80u
-#define LNV_PROP_VARIANT 81u
-#define LNV_PROP_VISIBILITY 82u
-#define LNV_PROP_WIDTH 83u
-#define LNV_PROP_WINDOW_CHROME 84u
-#define LNV_PROP_WRAP 85u
-#define LNV_PROP_Z_INDEX 86u
-#define LNV_PROP_SPLIT_VIEW_COLLAPSED 87u
-#define LNV_PROP_SPLIT_VIEW_COLLAPSIBLE 88u
-#define LNV_PROP_SPLIT_VIEW_MAX_SIZE 89u
-#define LNV_PROP_SPLIT_VIEW_MIN_SIZE 90u
-#define LNV_PROP_SPLIT_VIEW_SIZE 91u
-#define LNV_PROP_ESTIMATED_ITEM_EXTENT 92u
-#define LNV_PROP_ITEM_EXTENT 93u
-#define LNV_PROP_LIVE_RESIZE 94u
-#define LNV_PROP_OVERSCAN 95u
-#define LNV_PROP_SCROLL_BAR_VISIBILITY 96u
-#define LNV_PROP_SELECTION_MODE 97u
-#define LNV_PROP_SPLITTER_HIT_THICKNESS 98u
-#define LNV_PROP_SPLITTER_THICKNESS 99u
-#define LNV_PROP_TAB_VIEW_CLOSABLE 100u
-#define LNV_PROP_TAB_VIEW_DISABLED 101u
-#define LNV_PROP_TAB_VIEW_ICON_NAME 102u
-#define LNV_PROP_TAB_VIEW_TITLE 103u
-#define LNV_PROP_CHECKABLE 104u
-#define LNV_PROP_DISMISSIBLE 105u
-#define LNV_PROP_MODAL 106u
-#define LNV_PROP_SELECTED_INDEX 107u
-#define LNV_PROP_SHORTCUT_TEXT 108u
-#define LNV_PROP_SHOW_CLOSE_BUTTON 109u
-#define LNV_PROP_SUBMENU 110u
-#define LNV_PROP_TAB_BAR_ALIGNMENT 111u
-#define LNV_PROP_TAB_OVERFLOW 112u
-#define LNV_PROP_TAB_PLACEMENT 113u
-#define LNV_PROP_ACCESSIBLE_LIVE_REGION 114u
-#define LNV_PROP_SAMPLING 115u
-#define LNV_PROP_SHOW_SUBTITLES 116u
-#define LNV_PROP_SUBTITLE_FONT_SIZE 117u
-#define LNV_PROP_SUBTITLE_COLOR 118u
-#define LNV_PROP_SUBTITLE_BACKGROUND 119u
-#define LNV_PROP_SUBTITLE_MARGIN_BOTTOM 120u
-#define LNV_PROP_ACCEPT_TAB 121u
-#define LNV_PROP_MAX_VISIBLE_LINES 122u
-#define LNV_PROP_MIN_LINES 123u
-#define LNV_PROP_TAB_SIZE 124u
-#define LNV_PROP_WORD_WRAP 125u
-#define LNV_PROP_DURATION_MS 126u
-#define LNV_PROP_EDITABLE 127u
-#define LNV_PROP_FILTERABLE 128u
-#define LNV_PROP_MAX_DROPDOWN_HEIGHT 129u
-#define LNV_PROP_MAX_VISIBLE 130u
-#define LNV_PROP_OPEN 131u
-#define LNV_PROP_PLACEMENT 132u
-#define LNV_PROP_SEVERITY 133u
-#define LNV_PROP_DECIMALS 134u
-#define LNV_PROP_HEADER_HEIGHT 135u
-#define LNV_PROP_INDENT 136u
-#define LNV_PROP_ROW_HEIGHT 137u
-#define LNV_PROP_SHOW_HEADER 138u
-#define LNV_PROP_FILTER_TEXT 139u
-#define LNV_PROP_NAME_COLUMN_RATIO 140u
-#define LNV_PROP_SHOW_DESCRIPTIONS 141u
-#define LNV_PROP_ALLOW_CLOSE 142u
-#define LNV_PROP_ALLOW_FLOATING 143u
-#define LNV_PROP_TAB_BAR_HEIGHT 144u
+#define LNV_PROP_ABSOLUTE_BOTTOM 1u /* Length · Absolute */
+#define LNV_PROP_ABSOLUTE_LEFT 2u /* Length · Absolute */
+#define LNV_PROP_ABSOLUTE_RIGHT 3u /* Length · Absolute */
+#define LNV_PROP_ABSOLUTE_TOP 4u /* Length · Absolute */
+#define LNV_PROP_DOCK_SIDE 5u /* Enum · Dock */
+#define LNV_PROP_GRID_COLUMN 6u /* Int32 · Grid */
+#define LNV_PROP_GRID_COLUMN_SPAN 7u /* Int32 · Grid */
+#define LNV_PROP_GRID_ROW 8u /* Int32 · Grid */
+#define LNV_PROP_GRID_ROW_SPAN 9u /* Int32 · Grid */
+#define LNV_PROP_ACCESSIBLE_DESCRIPTION 10u /* String · Node */
+#define LNV_PROP_ACCESSIBLE_NAME 11u /* String · Node */
+#define LNV_PROP_BACKGROUND 12u /* Brush · Control */
+#define LNV_PROP_BORDER_BRUSH 13u /* Brush · Control */
+#define LNV_PROP_BORDER_THICKNESS 14u /* Thickness · Control */
+#define LNV_PROP_CHECKED 15u /* Bool · CheckBox, MenuItem, RadioButton, Switch */
+#define LNV_PROP_CLIP 16u /* Bool · Node */
+#define LNV_PROP_COLUMN_GAP 17u /* Float · Grid */
+#define LNV_PROP_COLUMNS 18u /* Tracks · Grid */
+#define LNV_PROP_COMMAND 19u /* CommandRef · Button, MenuItem */
+#define LNV_PROP_CORNER_RADIUS 20u /* CornerRadii · Control */
+#define LNV_PROP_CROSS_ALIGN 21u /* Enum · Column, Row */
+#define LNV_PROP_CURSOR 22u /* Enum · Node */
+#define LNV_PROP_DIRECTION 23u /* Enum · Node */
+#define LNV_PROP_ENABLED 24u /* Bool · Node */
+#define LNV_PROP_FIT 25u /* Enum · Image, VideoView */
+#define LNV_PROP_FOCUS_SCOPE 26u /* Bool · Node */
+#define LNV_PROP_FOCUSABLE 27u /* Bool · Node */
+#define LNV_PROP_FONT_FAMILY 28u /* String · Control */
+#define LNV_PROP_FONT_SIZE 29u /* Float · Control */
+#define LNV_PROP_FONT_STYLE 30u /* Enum · Control */
+#define LNV_PROP_FONT_WEIGHT 31u /* Int32 · Control */
+#define LNV_PROP_FOREGROUND 32u /* Color · Control */
+#define LNV_PROP_GAP 33u /* Float · Column, ListView, Row */
+#define LNV_PROP_GROUP_NAME 34u /* String · RadioButton */
+#define LNV_PROP_H_ALIGN 35u /* Enum · Node */
+#define LNV_PROP_HEIGHT 36u /* Length · Node */
+#define LNV_PROP_HIT_TEST_VISIBLE 37u /* Bool · Node */
+#define LNV_PROP_ICON_NAME 38u /* String · Icon, MenuItem */
+#define LNV_PROP_ICON_SIZE 39u /* Float · Icon */
+#define LNV_PROP_INDETERMINATE 40u /* Bool · CheckBox, ProgressBar */
+#define LNV_PROP_LANG 41u /* String · Control */
+#define LNV_PROP_LAST_CHILD_FILL 42u /* Bool · Dock */
+#define LNV_PROP_LINE_HEIGHT 43u /* Float · Text, TextArea */
+#define LNV_PROP_MAIN_ALIGN 44u /* Enum · Column, Row */
+#define LNV_PROP_MARGIN 45u /* Thickness · Node */
+#define LNV_PROP_MAX 46u /* Float · ProgressBar, Slider, SpinBox */
+#define LNV_PROP_MAX_HEIGHT 47u /* Length · Node */
+#define LNV_PROP_MAX_LENGTH 48u /* Int32 · TextArea, TextField */
+#define LNV_PROP_MAX_LINES 49u /* Int32 · Text */
+#define LNV_PROP_MAX_WIDTH 50u /* Length · Node */
+#define LNV_PROP_MIN 51u /* Float · ProgressBar, Slider, SpinBox */
+#define LNV_PROP_MIN_HEIGHT 52u /* Length · Node */
+#define LNV_PROP_MIN_WIDTH 53u /* Length · Node */
+#define LNV_PROP_MIRROR 54u /* Bool · Node */
+#define LNV_PROP_OPACITY 55u /* Float · Node */
+#define LNV_PROP_ORIENTATION 56u /* Enum · ListView, Slider, SplitView */
+#define LNV_PROP_PADDING 57u /* Thickness · Control */
+#define LNV_PROP_PASSWORD 58u /* Bool · TextField */
+#define LNV_PROP_PLACEHOLDER 59u /* String · ComboBox, TextArea, TextField */
+#define LNV_PROP_READ_ONLY 60u /* Bool · TextArea, TextField */
+#define LNV_PROP_ROW_GAP 61u /* Float · Grid */
+#define LNV_PROP_ROWS 62u /* Tracks · Grid */
+#define LNV_PROP_SCROLL_OFFSET 63u /* Point · ListView, PropertyGrid, ScrollView, TableView, TreeView */
+#define LNV_PROP_SCROLL_X 64u /* Enum · ScrollView */
+#define LNV_PROP_SCROLL_Y 65u /* Enum · ScrollView */
+#define LNV_PROP_SELECTABLE 66u /* Bool · RichText, Text */
+#define LNV_PROP_SOURCE 67u /* ImageRef · Image */
+#define LNV_PROP_STEP 68u /* Float · Slider, SpinBox */
+#define LNV_PROP_TAB_INDEX 69u /* Int32 · Node */
+#define LNV_PROP_TEXT 70u /* String · Button, CheckBox, ComboBox, MenuItem, RadioButton, Switch, Text, TextArea, TextField, Tooltip */
+#define LNV_PROP_TEXT_ALIGN 71u /* Enum · Text */
+#define LNV_PROP_TEXT_OVERFLOW 72u /* Enum · Text */
+#define LNV_PROP_TEXT_WRAP 73u /* Enum · Text */
+#define LNV_PROP_TINT 74u /* Color · Image, VideoView */
+#define LNV_PROP_TITLE 75u /* String · Dialog, Window */
+#define LNV_PROP_TOOL_TIP 76u /* String · Node */
+#define LNV_PROP_TRANSFORM 77u /* Transform2D · Node */
+#define LNV_PROP_TRANSFORM_ORIGIN 78u /* Point · Node */
+#define LNV_PROP_V_ALIGN 79u /* Enum · Node */
+#define LNV_PROP_VALUE 80u /* Float · ProgressBar, Slider, SpinBox */
+#define LNV_PROP_VARIANT 81u /* Enum · Button */
+#define LNV_PROP_VISIBILITY 82u /* Enum · Node */
+#define LNV_PROP_WIDTH 83u /* Length · Node */
+#define LNV_PROP_WINDOW_CHROME 84u /* Enum · Node */
+#define LNV_PROP_WRAP 85u /* Bool · Column, Row */
+#define LNV_PROP_Z_INDEX 86u /* Int32 · Node */
+#define LNV_PROP_SPLIT_VIEW_COLLAPSED 87u /* Bool · SplitView */
+#define LNV_PROP_SPLIT_VIEW_COLLAPSIBLE 88u /* Bool · SplitView */
+#define LNV_PROP_SPLIT_VIEW_MAX_SIZE 89u /* Length · SplitView */
+#define LNV_PROP_SPLIT_VIEW_MIN_SIZE 90u /* Length · SplitView */
+#define LNV_PROP_SPLIT_VIEW_SIZE 91u /* Length · SplitView */
+#define LNV_PROP_ESTIMATED_ITEM_EXTENT 92u /* Float · ListView */
+#define LNV_PROP_ITEM_EXTENT 93u /* Float · ListView, TreeView */
+#define LNV_PROP_LIVE_RESIZE 94u /* Bool · SplitView */
+#define LNV_PROP_OVERSCAN 95u /* Float · ListView */
+#define LNV_PROP_SCROLL_BAR_VISIBILITY 96u /* Enum · ListView, TableView, TreeView */
+#define LNV_PROP_SELECTION_MODE 97u /* Enum · ListView, TableView, TreeView */
+#define LNV_PROP_SPLITTER_HIT_THICKNESS 98u /* Float · SplitView */
+#define LNV_PROP_SPLITTER_THICKNESS 99u /* Float · DockSpace, SplitView */
+#define LNV_PROP_TAB_VIEW_CLOSABLE 100u /* Bool · TabView */
+#define LNV_PROP_TAB_VIEW_DISABLED 101u /* Bool · TabView */
+#define LNV_PROP_TAB_VIEW_ICON_NAME 102u /* String · TabView */
+#define LNV_PROP_TAB_VIEW_TITLE 103u /* String · TabView */
+#define LNV_PROP_CHECKABLE 104u /* Bool · MenuItem */
+#define LNV_PROP_DISMISSIBLE 105u /* Bool · Dialog, Toast */
+#define LNV_PROP_MODAL 106u /* Bool · Dialog */
+#define LNV_PROP_SELECTED_INDEX 107u /* Int32 · ComboBox, TabView */
+#define LNV_PROP_SHORTCUT_TEXT 108u /* String · MenuItem */
+#define LNV_PROP_SHOW_CLOSE_BUTTON 109u /* Bool · Dialog */
+#define LNV_PROP_SUBMENU 110u /* NodeRef · MenuItem */
+#define LNV_PROP_TAB_BAR_ALIGNMENT 111u /* Enum · TabView */
+#define LNV_PROP_TAB_OVERFLOW 112u /* Enum · TabView */
+#define LNV_PROP_TAB_PLACEMENT 113u /* Enum · TabView */
+#define LNV_PROP_ACCESSIBLE_LIVE_REGION 114u /* Enum · Control */
+#define LNV_PROP_SAMPLING 115u /* Enum · VideoView */
+#define LNV_PROP_SHOW_SUBTITLES 116u /* Bool · VideoView */
+#define LNV_PROP_SUBTITLE_FONT_SIZE 117u /* Float · VideoView */
+#define LNV_PROP_SUBTITLE_COLOR 118u /* Color · VideoView */
+#define LNV_PROP_SUBTITLE_BACKGROUND 119u /* Color · VideoView */
+#define LNV_PROP_SUBTITLE_MARGIN_BOTTOM 120u /* Float · VideoView */
+#define LNV_PROP_ACCEPT_TAB 121u /* Bool · TextArea */
+#define LNV_PROP_MAX_VISIBLE_LINES 122u /* Int32 · TextArea */
+#define LNV_PROP_MIN_LINES 123u /* Int32 · TextArea */
+#define LNV_PROP_TAB_SIZE 124u /* Int32 · TextArea */
+#define LNV_PROP_WORD_WRAP 125u /* Bool · TextArea */
+#define LNV_PROP_DURATION_MS 126u /* Int32 · Toast */
+#define LNV_PROP_EDITABLE 127u /* Bool · ComboBox */
+#define LNV_PROP_FILTERABLE 128u /* Bool · ComboBox */
+#define LNV_PROP_MAX_DROPDOWN_HEIGHT 129u /* Length · ComboBox */
+#define LNV_PROP_MAX_VISIBLE 130u /* Int32 · Toast */
+#define LNV_PROP_OPEN 131u /* Bool · ComboBox */
+#define LNV_PROP_PLACEMENT 132u /* Enum · Toast */
+#define LNV_PROP_SEVERITY 133u /* Enum · Toast */
+#define LNV_PROP_DECIMALS 134u /* Int32 · SpinBox */
+#define LNV_PROP_HEADER_HEIGHT 135u /* Float · TableView */
+#define LNV_PROP_INDENT 136u /* Float · TreeView */
+#define LNV_PROP_ROW_HEIGHT 137u /* Float · PropertyGrid, TableView */
+#define LNV_PROP_SHOW_HEADER 138u /* Bool · TableView */
+#define LNV_PROP_FILTER_TEXT 139u /* String · PropertyGrid */
+#define LNV_PROP_NAME_COLUMN_RATIO 140u /* Float · PropertyGrid */
+#define LNV_PROP_SHOW_DESCRIPTIONS 141u /* Bool · PropertyGrid */
+#define LNV_PROP_ALLOW_CLOSE 142u /* Bool · DockSpace */
+#define LNV_PROP_ALLOW_FLOATING 143u /* Bool · DockSpace */
+#define LNV_PROP_TAB_BAR_HEIGHT 144u /* Float · DockSpace */
+```
+
+### Built-in enum property values
+
+```c
+#define LNV_PROP_DOCK_SIDE_LEFT 0u
+#define LNV_PROP_DOCK_SIDE_TOP 1u
+#define LNV_PROP_DOCK_SIDE_RIGHT 2u
+#define LNV_PROP_DOCK_SIDE_BOTTOM 3u
+#define LNV_PROP_DOCK_SIDE_FILL 4u
+#define LNV_PROP_ACCESSIBLE_LIVE_REGION_OFF 0u
+#define LNV_PROP_ACCESSIBLE_LIVE_REGION_POLITE 1u
+#define LNV_PROP_ACCESSIBLE_LIVE_REGION_ASSERTIVE 2u
+#define LNV_PROP_CROSS_ALIGN_STRETCH 0u
+#define LNV_PROP_CROSS_ALIGN_START 1u
+#define LNV_PROP_CROSS_ALIGN_CENTER 2u
+#define LNV_PROP_CROSS_ALIGN_END 3u
+#define LNV_PROP_CROSS_ALIGN_BASELINE 4u
+#define LNV_PROP_CURSOR_DEFAULT 0u
+#define LNV_PROP_CURSOR_TEXT 1u
+#define LNV_PROP_CURSOR_WAIT 2u
+#define LNV_PROP_CURSOR_CROSSHAIR 3u
+#define LNV_PROP_CURSOR_PROGRESS 4u
+#define LNV_PROP_CURSOR_RESIZE_NWSE 5u
+#define LNV_PROP_CURSOR_RESIZE_NESW 6u
+#define LNV_PROP_CURSOR_RESIZE_EW 7u
+#define LNV_PROP_CURSOR_RESIZE_NS 8u
+#define LNV_PROP_CURSOR_MOVE 9u
+#define LNV_PROP_CURSOR_NOT_ALLOWED 10u
+#define LNV_PROP_CURSOR_POINTER 11u
+#define LNV_PROP_CURSOR_HIDDEN 12u
+#define LNV_PROP_DIRECTION_INHERIT 0u
+#define LNV_PROP_DIRECTION_LTR 1u
+#define LNV_PROP_DIRECTION_RTL 2u
+#define LNV_PROP_FIT_CONTAIN 0u
+#define LNV_PROP_FIT_COVER 1u
+#define LNV_PROP_FIT_FILL 2u
+#define LNV_PROP_FIT_NONE 3u
+#define LNV_PROP_FIT_SCALE_DOWN 4u
+#define LNV_PROP_FONT_STYLE_NORMAL 0u
+#define LNV_PROP_FONT_STYLE_ITALIC 1u
+#define LNV_PROP_FONT_STYLE_OBLIQUE 2u
+#define LNV_PROP_H_ALIGN_STRETCH 0u
+#define LNV_PROP_H_ALIGN_START 1u
+#define LNV_PROP_H_ALIGN_CENTER 2u
+#define LNV_PROP_H_ALIGN_END 3u
+#define LNV_PROP_MAIN_ALIGN_START 0u
+#define LNV_PROP_MAIN_ALIGN_CENTER 1u
+#define LNV_PROP_MAIN_ALIGN_END 2u
+#define LNV_PROP_MAIN_ALIGN_SPACE_BETWEEN 3u
+#define LNV_PROP_MAIN_ALIGN_SPACE_AROUND 4u
+#define LNV_PROP_MAIN_ALIGN_SPACE_EVENLY 5u
+#define LNV_PROP_ORIENTATION_HORIZONTAL 0u
+#define LNV_PROP_ORIENTATION_VERTICAL 1u
+#define LNV_PROP_PLACEMENT_TOP_RIGHT 0u
+#define LNV_PROP_PLACEMENT_TOP_CENTER 1u
+#define LNV_PROP_PLACEMENT_BOTTOM_RIGHT 2u
+#define LNV_PROP_PLACEMENT_BOTTOM_CENTER 3u
+#define LNV_PROP_SAMPLING_LINEAR 0u
+#define LNV_PROP_SAMPLING_NEAREST 1u
+#define LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO 0u
+#define LNV_PROP_SCROLL_BAR_VISIBILITY_ALWAYS 1u
+#define LNV_PROP_SCROLL_BAR_VISIBILITY_NEVER 2u
+#define LNV_PROP_SCROLL_X_NONE 0u
+#define LNV_PROP_SCROLL_X_AUTO 1u
+#define LNV_PROP_SCROLL_X_ALWAYS 2u
+#define LNV_PROP_SCROLL_Y_NONE 0u
+#define LNV_PROP_SCROLL_Y_AUTO 1u
+#define LNV_PROP_SCROLL_Y_ALWAYS 2u
+#define LNV_PROP_SELECTION_MODE_NONE 0u
+#define LNV_PROP_SELECTION_MODE_SINGLE 1u
+#define LNV_PROP_SELECTION_MODE_MULTIPLE 2u
+#define LNV_PROP_SEVERITY_INFO 0u
+#define LNV_PROP_SEVERITY_SUCCESS 1u
+#define LNV_PROP_SEVERITY_WARNING 2u
+#define LNV_PROP_SEVERITY_ERROR 3u
+#define LNV_PROP_TAB_BAR_ALIGNMENT_START 0u
+#define LNV_PROP_TAB_BAR_ALIGNMENT_CENTER 1u
+#define LNV_PROP_TAB_BAR_ALIGNMENT_END 2u
+#define LNV_PROP_TAB_BAR_ALIGNMENT_STRETCH 3u
+#define LNV_PROP_TAB_OVERFLOW_SCROLL 0u
+#define LNV_PROP_TAB_OVERFLOW_SHRINK 1u
+#define LNV_PROP_TAB_PLACEMENT_TOP 0u
+#define LNV_PROP_TAB_PLACEMENT_BOTTOM 1u
+#define LNV_PROP_TAB_PLACEMENT_START 2u
+#define LNV_PROP_TAB_PLACEMENT_END 3u
+#define LNV_PROP_TEXT_ALIGN_START 0u
+#define LNV_PROP_TEXT_ALIGN_CENTER 1u
+#define LNV_PROP_TEXT_ALIGN_END 2u
+#define LNV_PROP_TEXT_ALIGN_JUSTIFY 3u
+#define LNV_PROP_TEXT_OVERFLOW_CLIP 0u
+#define LNV_PROP_TEXT_OVERFLOW_ELLIPSIS 1u
+#define LNV_PROP_TEXT_WRAP_NONE 0u
+#define LNV_PROP_TEXT_WRAP_WORD 1u
+#define LNV_PROP_TEXT_WRAP_CHARACTER 2u
+#define LNV_PROP_V_ALIGN_STRETCH 0u
+#define LNV_PROP_V_ALIGN_START 1u
+#define LNV_PROP_V_ALIGN_CENTER 2u
+#define LNV_PROP_V_ALIGN_END 3u
+#define LNV_PROP_VARIANT_PRIMARY 0u
+#define LNV_PROP_VARIANT_SECONDARY 1u
+#define LNV_PROP_VARIANT_GHOST 2u
+#define LNV_PROP_VARIANT_DANGER 3u
+#define LNV_PROP_VISIBILITY_VISIBLE 0u
+#define LNV_PROP_VISIBILITY_HIDDEN 1u
+#define LNV_PROP_VISIBILITY_COLLAPSED 2u
+#define LNV_PROP_WINDOW_CHROME_NONE 0u
+#define LNV_PROP_WINDOW_CHROME_CAPTION 1u
+#define LNV_PROP_WINDOW_CHROME_MINIMIZE 2u
+#define LNV_PROP_WINDOW_CHROME_MAXIMIZE 3u
+#define LNV_PROP_WINDOW_CHROME_CLOSE 4u
 ```
 
 ### Built-in widget event IDs

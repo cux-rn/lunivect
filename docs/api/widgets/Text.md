@@ -3,7 +3,7 @@
 Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering.
 
 - **ID**: `LNV_WIDGET_TEXT` (`21`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_BASIC`
 - **Category**: `display` · **Content**: `none` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties

@@ -3,7 +3,7 @@
 Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area.
 
 - **ID**: `LNV_WIDGET_DOCK` (`8`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_LAYOUT`
 - **Category**: `layout` · **Content**: `multiple` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties

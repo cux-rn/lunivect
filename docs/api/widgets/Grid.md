@@ -3,7 +3,7 @@
 Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups.
 
 - **ID**: `LNV_WIDGET_GRID` (`9`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_LAYOUT`
 - **Category**: `layout` · **Content**: `multiple` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
