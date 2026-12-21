@@ -3613,6 +3613,93 @@ static void test_drag_start_cancels_button_press(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+typedef struct AppStartupLogCap_ {
+    uint32_t error_count;
+    bool expect_error;
+} AppStartupLogCap_;
+
+static void app_startup_log_write_(void *user, const LnvLogRecord *record)
+{
+    AppStartupLogCap_ *cap = (AppStartupLogCap_ *)user;
+    if (cap == NULL || record == NULL) return;
+    if (record->level >= LNV_LOG_ERROR) {
+        cap->error_count++;
+        if (!cap->expect_error) {
+            fprintf(stderr, "  unexpected [error] %s: %s\n",
+                    record->module != NULL ? record->module : "",
+                    record->message != NULL ? record->message : "");
+        }
+    }
+}
+
+static void test_startup_no_error_logs(void)
+{
+    AppStartupLogCap_ cap;
+    LnvLogSink sink;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc d = lnv_app_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvContext *ctx = NULL;
+    LnvApp *app = NULL;
+    LnvWindow *win = NULL;
+    bool quit = false;
+    LnvResult r;
+
+    memset(&cap, 0, sizeof(cap));
+    memset(&sink, 0, sizeof(sink));
+    sink.size = (uint32_t)sizeof(sink);
+    sink.min_level = LNV_LOG_DEBUG;
+    sink.write = app_startup_log_write_;
+    sink.user = &cap;
+    cd.log = &sink;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+#if !defined(__APPLE__)
+    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    d.app_name = "Lunivect startup log test";
+    d.gpu = &gd;
+    d.callbacks.frame = null_frame;
+    r = lnv_app_create(ctx, &d, &app);
+    if (r == LNV_ERR_UNSUPPORTED && env_on("LNV_TEST_PLATFORM_OPTIONAL")) {
+        printf("  SKIP: %s\n", lnv_context_last_error(ctx));
+        lnv_context_destroy(ctx);
+        return;
+    }
+    LNV_REQUIRE(r == LNV_OK);
+
+    wd.title = "Startup log test";
+    wd.width = 240;
+    wd.height = 160;
+    LNV_REQUIRE(lnv_window_create(app, &wd, &win) == LNV_OK);
+    LNV_CHECK_OK(lnv_app_poll(app, &quit));
+    LNV_CHECK_EQ_U64(cap.error_count, 0u);
+
+    /* Direct public lnv_platform_native_display call must preserve last_error + ERROR log on unsupported drivers. */
+    {
+        LnvNativeSurface ds;
+        uint32_t after_direct_errors;
+        LnvResult ndr;
+        cap.expect_error = true;
+        ndr = lnv_platform_native_display(lnv_app_platform(app), &ds);
+        cap.expect_error = false;
+        if (ndr == LNV_ERR_UNSUPPORTED) {
+            LNV_CHECK(lnv_context_last_error(ctx)[0] != '\0');
+            LNV_CHECK(cap.error_count >= 1u);
+        } else {
+            LNV_CHECK_EQ_INT((int)ndr, (int)LNV_OK);
+        }
+        after_direct_errors = cap.error_count;
+        lnv_window_destroy(win);
+        lnv_app_destroy(app);
+        LNV_CHECK_EQ_U64(cap.error_count, after_direct_errors);
+    }
+
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.args.floating_placement_mixed_dpi_and_clamp", test_floating_placement_mixed_dpi_and_clamp},
@@ -3648,5 +3735,7 @@ LNV_TEST_SUITE(app) = {
      test_follow_system_rtl_and_locale_changed},
     {"conformance.app.system_prefs_auto_follow_and_opt_out",
      test_system_prefs_auto_follow_and_opt_out},
+    {"conformance.app.startup_no_error_logs",
+     test_startup_no_error_logs},
 };
 LNV_TEST_SUITE_COUNT(app);
