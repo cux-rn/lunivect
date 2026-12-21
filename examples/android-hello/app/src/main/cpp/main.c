@@ -414,6 +414,20 @@ static bool hello_on_event(void *user, LnvApp *app, const LnvEvent *ev)
         st->low_mem_count++;
         LOGI("LOW_MEMORY level=%u count=%u", (unsigned)ev->u.low_memory.level, st->low_mem_count);
         return false;
+    case LNV_EVENT_LOCALE_CHANGED:
+        LOGI("LOCALE_CHANGED dir=%d", (int)lnv_platform_default_text_direction(plat));
+        return false;
+    case LNV_EVENT_THEME_CHANGED:
+        LOGI("THEME_CHANGED theme=%d", (int)lnv_platform_system_theme(plat));
+        return false;
+    case LNV_EVENT_SYSTEM_PREFS_CHANGED: {
+        LnvSystemPrefs sp = lnv_system_prefs_default();
+        LnvResult spr = lnv_platform_system_prefs(plat, &sp);
+        LOGI("SYSTEM_PREFS_CHANGED rc=%d theme=%d known=0x%x hc=%d rm=%d",
+             (int)spr, (int)sp.theme, (unsigned)sp.known_mask,
+             sp.high_contrast ? 1 : 0, sp.reduced_motion ? 1 : 0);
+        return false;
+    }
     case LNV_EVENT_INSETS_CHANGED: {
         LnvPlatformWindow *pw = (st->main_win != NULL) ? lnv_window_platform(st->main_win) : NULL;
         LnvWindowInsets in = lnv_window_insets_default();
@@ -679,6 +693,30 @@ void lnv_android_main(void *game_activity, const void *saved_state, size_t saved
          st.ui_mode ? "ui" : "smoke", g_boot_count,
          st.backend_name, caps.device_name, android_get_device_api_level(),
          dir_rc == LNV_OK ? 1 : 0, data_len);
+    {
+        LnvPlatform *p = lnv_app_platform(app);
+        LnvStrBuf locs;
+        uint32_t loc_n = 0u;
+        LnvResult lr;
+        LnvSystemPrefs sp = lnv_system_prefs_default();
+        LnvResult spr;
+        lnv_strbuf_init(&locs, NULL);
+        lr = lnv_platform_preferred_locales(p, &locs, &loc_n);
+        if (lr == LNV_OK && loc_n > 0u) {
+            const char *first = lnv_strbuf_cstr(&locs);
+            LOGI("LOCALES rc=%d count=%u first='%s' dir=%d",
+                 (int)lr, (unsigned)loc_n, first != NULL ? first : "",
+                 (int)lnv_platform_default_text_direction(p));
+        } else {
+            LOGI("LOCALES rc=%d count=%u dir=%d",
+                 (int)lr, (unsigned)loc_n, (int)lnv_platform_default_text_direction(p));
+        }
+        lnv_strbuf_destroy(&locs);
+        spr = lnv_platform_system_prefs(p, &sp);
+        LOGI("SYSTEM_PREFS rc=%d theme=%d sys_theme=%d known=0x%x hc=%d rm=%d",
+             (int)spr, (int)sp.theme, (int)lnv_platform_system_theme(p),
+             (unsigned)sp.known_mask, sp.high_contrast ? 1 : 0, sp.reduced_motion ? 1 : 0);
+    }
 
     if (!st.ui_mode) {
         if (lnv_render2d_create(st.device, NULL, &st.r2d) != LNV_OK) {
