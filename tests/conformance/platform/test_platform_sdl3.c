@@ -1518,9 +1518,17 @@ static void test_multiwindow_metadata_and_mixed_dpi(void)
         LNV_CHECK(cx.window_parent_modal);
     }
     LNV_CHECK(cx.clipboard_mime && !cx.app_menu && cx.system_prefs && cx.system_locale);
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
     if (!is_headless) LNV_CHECK(cx.outgoing_dnd);
     else LNV_CHECK(!cx.outgoing_dnd);
+#elif defined(__linux__) && !defined(__ANDROID__)
+    if (strcmp(caps.video_driver, "x11") == 0) {
+        LNV_CHECK(cx.outgoing_dnd);
+    } else if (!is_wayland) {
+        LNV_CHECK(!cx.outgoing_dnd);
+    }
+    /* On Wayland, outgoing_dnd depends on compositor wl_seat/wl_data_device_manager;
+     * conformance.platform.outgoing_dnd_native_contract verifies both states. */
 #else
     LNV_CHECK(!cx.outgoing_dnd);
 #endif
