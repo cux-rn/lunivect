@@ -990,7 +990,10 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
      - 同时检查 `.so`、`.aar` 与 `.apk` 中 **`arm64-v8a` 与 `x86_64` 两种 ABI** 的全部原生 `.so` 的每个 `PT_LOAD` 段满足 `p_align >= 16384` 且 `(p_align % 16384) == 0`；
      - 对 APK 内未压缩 `.so` 额外检查其在 zip 内的文件偏移满足 `offset % 16384 == 0`；
      - 接入 `.github/workflows/ci.yml` 与 `tools/release/check_release.py` 硬门禁；
-   - **Prefab AAR**：`tools/android/package_aar.py` 生成标准 Prefab v2 `.aar`（`prefab/modules/lunivect/` + `jni/arm64-v8a/liblunivect.so` + `jni/x86_64/liblunivect.so` + 头文件 + `THIRD_PARTY_NOTICES.txt`）。
+   - **Prefab AAR**：`tools/android/package_aar.py` 生成标准 Prefab v2 `.aar`（`AndroidManifest.xml` 包名 `org.lunivect.sdk`、Prefab 包名 `lunivect`，未来发布 Maven 时沿用同一套坐标；不含 `<activity>` 声明）：
+     - `classes.jar`：离线用 `javac`（字节码目标 ≤ Java 11）编译锁定版本 AGDK（`abacb923`）的 `com.google.androidgamesdk.GameActivity`、`com.google.androidgamesdk.gametextinput.*` 以及 `org.lunivect.platform.LnvBackHelper`；消费方使用本 AAR 时**不得**再依赖 `androidx.games:games-activity`。
+     - Prefab 模块一 `lunivect`：`jni/{arm64-v8a,x86_64}/liblunivect.so`（`static: false`、`stl: "none"`）+ 公开头文件。
+     - Prefab 模块二 `lunivect_android_entry`：`libs/android.{arm64-v8a,x86_64}/liblunivect_android_entry.a`（`static: true`，含 `backend_android_entry.c` 与锁定版 `lnv_agdk`），导出 `GameActivity_onCreate` 并经 `LnvAndroidAgdkOps` / `lnv_platform_android_entry_start`（`@stability experimental`，PR #366 新增待架构确认）桥接 `liblunivect.so`。
 
 ### 10.2 iOS：UIKit / Metal / ProMotion 120 Hz / `PrivacyInfo.xcprivacy` / `XCFramework`
 

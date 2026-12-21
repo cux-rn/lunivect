@@ -60,6 +60,46 @@ LNV_API LnvResult lnv_platform_android_attach_activity(void *game_activity);
 LNV_API LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, size_t cap,
                                                     size_t *out_len);
 
+/**
+ * AGDK callback table supplied by `Lunivect::AndroidEntry` (`lunivect_android_entry`) so
+ * `liblunivect.so` can invoke `GameActivity_*` helpers linked into the application's native
+ * library without pulling `GameActivity.cpp` into `liblunivect.so`.
+ *
+ * Applications using the default `lunivect_android_entry` module do not populate this directly.
+ * @stability experimental
+ */
+typedef struct LnvAndroidAgdkOps {
+    uint32_t size; /* = sizeof(LnvAndroidAgdkOps) */
+    int32_t (*get_density_dpi)(void *activity);
+    void (*get_window_insets)(void *activity, int32_t insets_type, int32_t out_ltrb[4]);
+    bool (*is_soft_keyboard_visible)(void *activity);
+    void (*show_soft_input)(void *activity, uint32_t flags);
+    void (*hide_soft_input)(void *activity, uint32_t flags);
+    void (*set_ime_editor_info)(void *activity, uint32_t input_type,
+                                uint32_t action_id, uint32_t ime_options);
+    void (*set_text_input_state)(void *activity, const char *mutf8, int32_t mutf8_len,
+                                 int32_t sel_start, int32_t sel_end,
+                                 int32_t comp_start, int32_t comp_end);
+} LnvAndroidAgdkOps;
+
+/**
+ * Default Android entry bridge invoked by `GameActivity_onCreate` in `lunivect_android_entry`.
+ * Copies the optional `ops` table (when non-NULL), installs lifecycle/input callbacks on
+ * `game_activity`, copies `saved_state`, and spawns the native Lunivect thread running `main_fn`.
+ * @thread android-ui-thread (inside `GameActivity_onCreate`)
+ * @ownership Borrows `game_activity` and `ops` (table copied internally); copies `saved_state`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO,
+ *         or LNV_ERR_UNSUPPORTED on non-Android platforms.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_android_entry_start(void *game_activity,
+                                                   const void *saved_state,
+                                                   size_t saved_state_size,
+                                                   const LnvAndroidAgdkOps *ops,
+                                                   void (*main_fn)(void *game_activity,
+                                                                   const void *saved_state,
+                                                                   size_t saved_state_size));
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_PLATFORM_ANDROID_H */

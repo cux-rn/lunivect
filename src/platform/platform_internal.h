@@ -480,24 +480,7 @@ LnvResult lnv_system_prefs_android_jni_(void *jni_env, void *context, LnvSystemP
 LnvResult lnv_platform_host_init_(LnvPlatform *p);
 #if defined(LNV_PLATFORM_HAS_ANDROID)
 typedef void (*LnvAndroidMainFn_)(void *game_activity, const void *saved_state, size_t saved_state_size);
-/* Indirection table supplied by Lunivect::AndroidEntry so liblunivect_platform.a and
- * liblunivect.so do not pull GameActivity.cpp (and its undefined GameActivity_onCreate symbol)
- * into non-GameActivity executables (tests/CLI tools) or shared library builds. */
-typedef struct LnvAndroidAgdkOps_ {
-    int32_t (*get_density_dpi)(void *activity);
-    void (*get_window_insets)(void *activity, int32_t insets_type, int32_t out_ltrb[4]);
-    bool (*is_soft_keyboard_visible)(void *activity);
-    void (*show_soft_input)(void *activity, uint32_t flags);
-    void (*hide_soft_input)(void *activity, uint32_t flags);
-    void (*set_ime_editor_info)(void *activity, uint32_t input_type, uint32_t action_id, uint32_t ime_options);
-    void (*set_text_input_state)(void *activity, const char *mutf8, int32_t mutf8_len,
-                                 int32_t sel_start, int32_t sel_end,
-                                 int32_t comp_start, int32_t comp_end);
-} LnvAndroidAgdkOps_;
-void lnv_android_register_agdk_ops_(const LnvAndroidAgdkOps_ *ops);
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc);
-void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t saved_state_size,
-                                  LnvAndroidMainFn_ main_fn);
 #endif
 #if defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_TEST_PLATFORM_SDL3)
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc);

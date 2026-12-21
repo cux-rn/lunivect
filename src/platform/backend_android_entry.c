@@ -7,10 +7,9 @@
  * `liblunivect_platform.a` does not pull `GameActivity.cpp` (which requires `GameActivity_onCreate`)
  * into non-GameActivity executables.
  */
-#include "platform_internal.h"
 #include "lunivect/platform_android.h"
 
-#if defined(LNV_PLATFORM_HAS_ANDROID)
+#if defined(__ANDROID__)
 
 #include <game-activity/GameActivity.h>
 #include <string.h>
@@ -70,7 +69,8 @@ static void lnv_agdk_set_text_input_state_(void *activity, const char *mutf8, in
     GameActivity_setTextInputState((GameActivity *)activity, &gs);
 }
 
-static const LnvAndroidAgdkOps_ k_lnv_and_agdk_ops_ = {
+static const LnvAndroidAgdkOps k_lnv_and_agdk_ops_ = {
+    (uint32_t)sizeof(LnvAndroidAgdkOps),
     lnv_agdk_get_density_dpi_,
     lnv_agdk_get_window_insets_,
     lnv_agdk_is_soft_keyboard_visible_,
@@ -84,9 +84,9 @@ LNV_EXTERN_C_BEGIN
 __attribute__((visibility("default")))
 void GameActivity_onCreate(GameActivity *activity, void *savedState, size_t savedStateSize)
 {
-    lnv_android_register_agdk_ops_(&k_lnv_and_agdk_ops_);
-    lnv_android_entry_on_create_(activity, savedState, savedStateSize, lnv_android_main);
+    (void)lnv_platform_android_entry_start(activity, savedState, savedStateSize,
+                                           &k_lnv_and_agdk_ops_, lnv_android_main);
 }
 LNV_EXTERN_C_END
 
-#endif /* LNV_PLATFORM_HAS_ANDROID */
+#endif /* __ANDROID__ */

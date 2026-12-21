@@ -290,7 +290,8 @@ typedef struct LnvAndMsg_ {
 
 typedef struct LnvAndroidBridge_ {
     GameActivity *activity;
-    const LnvAndroidAgdkOps_ *agdk;
+    LnvAndroidAgdkOps agdk_buf;
+    const LnvAndroidAgdkOps *agdk;
     GameActivityCallbacks callbacks;
     pthread_mutex_t mu;
     pthread_cond_t ack_cond;
@@ -943,28 +944,42 @@ static void *lnv_and_thread_main_(void *arg)
 }
 
 static pthread_mutex_t g_lnv_and_agdk_mu_ = PTHREAD_MUTEX_INITIALIZER;
-static const LnvAndroidAgdkOps_ *g_lnv_and_agdk_ops_ = NULL;
+static LnvAndroidAgdkOps g_lnv_and_agdk_ops_buf_;
+static bool g_lnv_and_has_agdk_ops_ = false;
 
-void lnv_android_register_agdk_ops_(const LnvAndroidAgdkOps_ *ops)
-{
-    pthread_mutex_lock(&g_lnv_and_agdk_mu_);
-    g_lnv_and_agdk_ops_ = ops;
-    pthread_mutex_unlock(&g_lnv_and_agdk_mu_);
-}
-
-void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t saved_state_size,
-                                  LnvAndroidMainFn_ main_fn)
+LnvResult lnv_platform_android_entry_start(void *game_activity,
+                                           const void *saved_state,
+                                           size_t saved_state_size,
+                                           const LnvAndroidAgdkOps *ops,
+                                           LnvAndroidMainFn_ main_fn)
 {
     GameActivity *activity = (GameActivity *)game_activity;
     LnvAndroidBridge_ *br;
     pthread_condattr_t cattr;
-    if (activity == NULL || main_fn == NULL) return;
+    if (activity == NULL || main_fn == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (saved_state_size > 0u && saved_state == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (ops != NULL && ops->size < (uint32_t)sizeof(uint32_t)) return LNV_ERR_INVALID_ARGUMENT;
+
+    if (ops != NULL) {
+        size_t copy_sz = (size_t)ops->size < sizeof(LnvAndroidAgdkOps)
+                             ? (size_t)ops->size
+                             : sizeof(LnvAndroidAgdkOps);
+        pthread_mutex_lock(&g_lnv_and_agdk_mu_);
+        memset(&g_lnv_and_agdk_ops_buf_, 0, sizeof(g_lnv_and_agdk_ops_buf_));
+        memcpy(&g_lnv_and_agdk_ops_buf_, ops, copy_sz);
+        g_lnv_and_agdk_ops_buf_.size = (uint32_t)sizeof(LnvAndroidAgdkOps);
+        g_lnv_and_has_agdk_ops_ = true;
+        pthread_mutex_unlock(&g_lnv_and_agdk_mu_);
+    }
 
     br = (LnvAndroidBridge_ *)calloc(1u, sizeof(LnvAndroidBridge_));
-    if (br == NULL) return;
+    if (br == NULL) return LNV_ERR_OUT_OF_MEMORY;
     br->activity = activity;
     pthread_mutex_lock(&g_lnv_and_agdk_mu_);
-    br->agdk = g_lnv_and_agdk_ops_;
+    if (g_lnv_and_has_agdk_ops_) {
+        br->agdk_buf = g_lnv_and_agdk_ops_buf_;
+        br->agdk = &br->agdk_buf;
+    }
     pthread_mutex_unlock(&g_lnv_and_agdk_mu_);
     br->main_fn = main_fn;
     br->density = lnv_and_read_density_(activity);
@@ -978,10 +993,14 @@ void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t
 
     if (saved_state != NULL && saved_state_size > 0u) {
         br->saved_state = malloc(saved_state_size);
-        if (br->saved_state != NULL) {
-            memcpy(br->saved_state, saved_state, saved_state_size);
-            br->saved_state_size = saved_state_size;
+        if (br->saved_state == NULL) {
+            pthread_cond_destroy(&br->ack_cond);
+            pthread_mutex_destroy(&br->mu);
+            free(br);
+            return LNV_ERR_OUT_OF_MEMORY;
         }
+        memcpy(br->saved_state, saved_state, saved_state_size);
+        br->saved_state_size = saved_state_size;
     }
 
     GameActivityPointerAxes_enableAxis(AMOTION_EVENT_AXIS_PRESSURE);
@@ -1015,9 +1034,24 @@ void lnv_android_entry_on_create_(void *game_activity, void *saved_state, size_t
     }
     if (pthread_create(&br->thread, NULL, lnv_and_thread_main_, br) == 0) {
         br->thread_started = true;
-    } else {
-        __android_log_print(ANDROID_LOG_ERROR, LNV_AND_LOG_TAG_, "Failed to spawn Lunivect Android thread");
+        return LNV_OK;
     }
+    __android_log_print(ANDROID_LOG_ERROR, LNV_AND_LOG_TAG_, "Failed to spawn Lunivect Android thread");
+    pthread_mutex_lock(&g_lnv_and_reg_mu_);
+    if (g_lnv_and_active_bridge_ == br) {
+        g_lnv_and_active_bridge_ = NULL;
+        g_lnv_and_active_bridge_id_ = 0ull;
+    }
+    pthread_mutex_unlock(&g_lnv_and_reg_mu_);
+    if (activity->callbacks != NULL) {
+        memset(activity->callbacks, 0, sizeof(*activity->callbacks));
+    }
+    activity->instance = NULL;
+    free(br->saved_state);
+    pthread_cond_destroy(&br->ack_cond);
+    pthread_mutex_destroy(&br->mu);
+    free(br);
+    return LNV_ERR_IO;
 }
 
 static LnvKeyMods lnv_and_meta_to_mods_(uint32_t meta)
@@ -2327,6 +2361,22 @@ LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, si
     LNV_UNUSED(buf);
     LNV_UNUSED(cap);
     if (out_len != NULL) *out_len = 0u;
+    return LNV_ERR_UNSUPPORTED;
+}
+
+LnvResult lnv_platform_android_entry_start(void *game_activity,
+                                           const void *saved_state,
+                                           size_t saved_state_size,
+                                           const LnvAndroidAgdkOps *ops,
+                                           void (*main_fn)(void *game_activity,
+                                                           const void *saved_state,
+                                                           size_t saved_state_size))
+{
+    LNV_UNUSED(game_activity);
+    LNV_UNUSED(saved_state);
+    LNV_UNUSED(saved_state_size);
+    LNV_UNUSED(ops);
+    LNV_UNUSED(main_fn);
     return LNV_ERR_UNSUPPORTED;
 }
 
