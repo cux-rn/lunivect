@@ -568,6 +568,7 @@ LnvResult lnv_cocoa_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow *
             [source markSelfRetained];
             st->active_shell = shell;
             st->active_source = source;
+            lnv_platform_drag_emit_cancel_(p, src);
         }
     }
     return rc;

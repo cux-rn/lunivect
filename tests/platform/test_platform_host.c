@@ -4879,6 +4879,137 @@ static void test_host_drag_uri_list_and_shell_concurrency(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+static LnvResult mock_host_fail_start_drag_(void *user, uint32_t window_id, const LnvDragDesc *desc, uint64_t drag_id)
+{
+    LNV_UNUSED(user); LNV_UNUSED(window_id); LNV_UNUSED(desc); LNV_UNUSED(drag_id);
+    return LNV_ERR_PRECONDITION;
+}
+
+static void test_host_drag_pointer_cancel_and_suppress_release(void)
+{
+    LnvTrackingAllocator tr;
+    LnvAllocStats ast;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvPlatformWindow *w = NULL;
+    LnvDragDesc dd = lnv_drag_desc_default();
+    LnvEvent ev;
+    uint64_t did = 0ull;
+    uint32_t wid;
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    /* 1. Failed start_drag must NOT emit POINTER_CANCEL or suppress POINTER_UP. */
+    hs = lnv_platform_host_services_init();
+    hs.start_drag = mock_host_fail_start_drag_;
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)(uintptr_t)1u;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    wid = lnv_platform_window_id(w);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.window_id = wid;
+    ev.u.pointer.pointer_id = 7ull;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+    ev.u.pointer.x = 42.0f;
+    ev.u.pointer.y = 24.0f;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK(lnv_platform_poll_event(p, &ev) && ev.type == LNV_EVENT_POINTER_DOWN);
+
+    dd.text_utf8 = "fail";
+    LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_PRECONDITION);
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.window_id = wid;
+    ev.u.pointer.pointer_id = 7ull;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK(lnv_platform_poll_event(p, &ev) && ev.type == LNV_EVENT_POINTER_UP);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+
+    /* 2. Successful start_drag emits POINTER_CANCEL, drops ALL stale POINTER_UPs until next POINTER_DOWN. */
+    memset(&g_mock_drag_, 0, sizeof(g_mock_drag_));
+    hs = lnv_platform_host_services_init();
+    hs.start_drag = mock_host_start_drag_;
+    hs.cancel_drag = mock_host_cancel_drag_;
+    pd = lnv_platform_desc_default();
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    wid = lnv_platform_window_id(w);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.window_id = wid;
+    ev.u.pointer.pointer_id = 7ull;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+    ev.u.pointer.x = 55.0f;
+    ev.u.pointer.y = 33.0f;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK(lnv_platform_poll_event(p, &ev) && ev.type == LNV_EVENT_POINTER_DOWN);
+
+    dd.text_utf8 = "ok";
+    LNV_CHECK_OK(lnv_platform_start_drag(p, w, &dd, &did));
+    LNV_REQUIRE(lnv_platform_poll_event(p, &ev));
+    LNV_CHECK_EQ_INT(ev.type, LNV_EVENT_POINTER_CANCEL);
+    LNV_CHECK_EQ_U64(ev.window_id, wid);
+    LNV_CHECK_EQ_U64(ev.u.pointer.pointer_id, 7ull);
+    LNV_CHECK_EQ_U64(ev.u.pointer.button, LNV_BUTTON_LEFT);
+    LNV_CHECK(ev.u.pointer.x == 55.0f);
+    LNV_CHECK(ev.u.pointer.y == 33.0f);
+
+    /* First and second stale LEFT releases (SDL + OS synthesis) are both dropped. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.window_id = wid;
+    ev.u.pointer.pointer_id = 7ull;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+
+    /* Next real LEFT press clears suppression so its release arrives normally. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.window_id = wid;
+    ev.u.pointer.pointer_id = 7ull;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.u.pointer.buttons = 0u;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK(lnv_platform_poll_event(p, &ev) && ev.type == LNV_EVENT_POINTER_DOWN);
+    LNV_CHECK(lnv_platform_poll_event(p, &ev) && ev.type == LNV_EVENT_POINTER_UP);
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev));
+
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &ast);
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -4910,5 +5041,7 @@ LNV_TEST_SUITE(platform_host) = {
      test_host_outgoing_dnd_validation_lifecycle_and_cancel},
     {"platform.host.drag_uri_list_and_shell_concurrency",
      test_host_drag_uri_list_and_shell_concurrency},
+    {"platform.host.drag_pointer_cancel_and_suppress_release",
+     test_host_drag_pointer_cancel_and_suppress_release},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

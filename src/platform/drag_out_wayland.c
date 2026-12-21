@@ -1140,6 +1140,7 @@ LnvResult lnv_wayland_start_drag_(LnvPlatform *p, void *state, LnvPlatformWindow
     st->serial_surface = NULL;
     st->serial_kind = LNV_WL_SERIAL_NONE_;
     (void)st->api.display_flush(st->dpy);
+    lnv_platform_drag_emit_cancel_(p, src);
     return LNV_OK;
 }
 

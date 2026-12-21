@@ -1084,6 +1084,7 @@ static LnvResult lnv_x11_start_drag_impl_(LnvPlatform *p, LnvX11DragState_ *st,
             st->keyboard_grabbed = true;
         }
     }
+    lnv_platform_drag_emit_cancel_(p, src);
     return LNV_OK;
 }
 

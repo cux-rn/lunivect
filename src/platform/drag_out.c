@@ -272,6 +272,37 @@ static LnvResult lnv_drag_build_payload_(LnvPlatform *p, const char *fn, const L
     return LNV_OK;
 }
 
+void lnv_platform_drag_emit_cancel_(LnvPlatform *p, LnvPlatformWindow *src)
+{
+    uint32_t mask;
+    uint32_t btn;
+    if (p == NULL || src == NULL || p->active_drag_cancel_emitted) return;
+    p->active_drag_cancel_emitted = true;
+    mask = src->pointer_buttons_down;
+    if (mask == 0u) return;
+    /* Mark buttons suppressed before queueing so any synchronous release inside the OS drag loop
+     * (or synthesized afterward by SDL/Win32) is dropped until the next POINTER_DOWN. */
+    src->drag_suppressed_buttons |= mask;
+    src->pointer_buttons_down = 0u;
+    for (btn = 1u; btn <= 32u; ++btn) {
+        if ((mask & LNV_BUTTON_MASK(btn)) == 0u) continue;
+        {
+            LnvEvent ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_POINTER_CANCEL;
+            ev.window_id = src->id;
+            ev.timestamp_ns = lnv_time_now_ns();
+            ev.u.pointer.pointer_id = src->last_pointer_id;
+            ev.u.pointer.pointer_type = src->last_pointer_type;
+            ev.u.pointer.button = btn;
+            ev.u.pointer.buttons = 0u;
+            ev.u.pointer.x = src->last_pointer_x;
+            ev.u.pointer.y = src->last_pointer_y;
+            (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+        }
+    }
+}
+
 void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
                                LnvResult result, bool accepted)
 {
@@ -279,6 +310,7 @@ void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction a
     if (p == NULL || drag_id == 0ull) return;
     if (p->active_drag_id != drag_id || p->active_drag_complete_emitted) return;
     p->active_drag_complete_emitted = true;
+    p->active_drag_cancel_emitted = false;
     p->active_drag_source_wid = 0u;
     if (p->active_drag_payload != NULL) {
         lnv_drag_payload_free_(p->allocator, p->active_drag_payload);
@@ -304,6 +336,7 @@ bool lnv_platform_drag_note_host_complete_(LnvPlatform *p, const LnvEvent *ev)
     if (p->active_drag_id != 0ull && ev->u.drag_out.drag_id == p->active_drag_id) {
         if (p->active_drag_complete_emitted) return false;
         p->active_drag_complete_emitted = true;
+        p->active_drag_cancel_emitted = false;
         p->active_drag_source_wid = 0u;
         if (p->active_drag_payload != NULL) {
             lnv_drag_payload_free_(p->allocator, p->active_drag_payload);
@@ -390,6 +423,7 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
     platform->active_drag_id = drag_id;
     platform->active_drag_source_wid = source_window->id;
     platform->active_drag_complete_emitted = false;
+    platform->active_drag_cancel_emitted = false;
     platform->active_drag_payload = payload;
 
     r = platform->be->start_drag(platform, source_window, drag_id, payload, &is_sync);
@@ -398,10 +432,14 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
             platform->active_drag_id = 0ull;
             platform->active_drag_source_wid = 0u;
             platform->active_drag_complete_emitted = false;
+            platform->active_drag_cancel_emitted = false;
             platform->active_drag_payload = NULL;
             lnv_drag_payload_free_(platform->allocator, payload);
         }
         return r;
+    }
+    if (!platform->active_drag_cancel_emitted) {
+        lnv_platform_drag_emit_cancel_(platform, source_window);
     }
     if (out_drag_id != NULL) *out_drag_id = drag_id;
     LNV_UNUSED(is_sync);

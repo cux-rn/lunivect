@@ -1,9 +1,9 @@
 # 交接：T5-PLAT-01 第 6b 部分 — 对外 OS 级拖放（macOS Cocoa、Linux X11 XDND v5、Linux Wayland）
 
 - **日期**：2026-12-21
-- **任务**：`T5-PLAT-01` 第 6b 部分（叠在 `#351` `df0b583e4` 之上）
+- **任务**：`T5-PLAT-01` 第 6b 部分（已合入最新 `origin/main` 含 `#351` `a6c830292`）
 - **分支**：`neon/T5-PLAT-01-part6b-outgoing-dnd-unix-mac`
-- **状态**：`in progress`（共享 RFC 2483 `text/uri-list` 与线程安全 `LnvDragShell_`、macOS `NSDraggingSession`、Linux X11 XDND v5 与 Linux Wayland `wl_data_device.start_drag` 已实现；**未在 macOS 上编译/测试**；**未在真实桌面环境下完成跨进程鼠标拖放验收**（X11 仅在 `xvfb-run` 双连接模拟目标窗口通过；Wayland 在嵌套 `weston --backend=x11` 验证了能力探测与无 serial 返回 `LNV_ERR_PRECONDITION`，未完成带真实鼠标按下的跨进程放置））
+- **状态**：`in progress`（共享 RFC 2483 `text/uri-list` 与线程安全 `LnvDragShell_`、macOS `NSDraggingSession`、Linux X11 XDND v5、Linux Wayland `wl_data_device.start_drag` 及四平台拖放启动 `LNV_EVENT_POINTER_CANCEL` + 持久滞留松开丢弃均已实现；**未在 macOS 上编译/测试**；**未在真实桌面环境下完成跨进程鼠标拖放验收**（X11 仅在 `xvfb-run` 双连接模拟目标窗口通过；Wayland 在嵌套 `weston --backend=x11` 验证了能力探测与无 serial 返回 `LNV_ERR_PRECONDITION`，未完成带真实鼠标按下的跨进程放置））
 
 ## 改动摘要
 
@@ -30,34 +30,30 @@
    - `lnv_wl_add_listener_` 通过 `memcpy` 规避 `-Wcast-qual` 并将 listener 表保留在 `.rodata`。
    - 严格跟踪真实 `wl_pointer.button` / `wl_touch.down` 按下 `serial` 与表面（**绝不伪造 serial**）：缺 `wl_seat`/`wl_data_device_manager` 返回 `LNV_ERR_UNSUPPORTED`，无有效按下 serial 或表面不匹配返回 `LNV_ERR_PRECONDITION`。
    - `wl_data_source` 监听器持有独立 `LnvWlSourceCtx_` -> `LnvDragShell_ *`，`send` 在锁外以 `O_NONBLOCK` + `poll`（500 ms 上限）+ 线程级 `SIGPIPE` 屏蔽写管道并保证关闭 `fd`；支持 `target`/`send`/`cancelled`/`dnd_drop_performed`/`dnd_finished`/`action` 与可选 `memfd_create`/`mkstemp` ARGB8888 预乘预览图标表面。
-5. **能力上报与构建集成**
+5. **四平台拖放启动取消指针与丢弃滞留松开（落实 `#351` 复审定案）**
+   - `src/platform/platform_internal.h`、`src/platform/platform.c`：在 `LnvPlatformWindow` 跟踪 `pointer_buttons_down`、`drag_suppressed_buttons` 及最近指针参数，在 `LnvPlatform` 增加 `active_drag_cancel_emitted` 保证每轮拖放仅入队一次。
+   - `lnv_platform_drag_emit_cancel_`（`src/platform/drag_out.c`）：在系统接管指针之前向源窗口为已按下按键置 `drag_suppressed_buttons`、清 `pointer_buttons_down` 并入队 `LNV_EVENT_POINTER_CANCEL`（`timestamp_ns = lnv_time_now_ns()`）；`lnv_platform_queue_event_` 丢弃被抑制键的所有 `LNV_EVENT_POINTER_UP`（含 SDL/OS 补发），直到该键下一次 `LNV_EVENT_POINTER_DOWN` 才解除抑制。
+   - 四后端接入一致：Win32 在 `DoDragDrop` 前、`drag_out_cocoa.m` 在 `beginDraggingSessionWithItems:` 成功后、`drag_out_x11.c` 在 `XGrabPointer` 成功后、`drag_out_wayland.c` 在 `wl_data_device.start_drag` + `display_flush` 后（`LNV_ERR_PRECONDITION` 不发）触发；`lnv_platform_start_drag` 在 `be->start_drag` 返回 `LNV_OK` 且未触发时兜底调用一次（兼容 `HOST` 后端）。
+6. **能力上报与构建集成**
    - `src/platform/backend_sdl3.c`：接入 Cocoa / X11 / Wayland `drag_state` 初始化、`pump()`、销毁（位于 `SDL_Quit()` 之前）与接口分派；`caps_ex.outgoing_dnd` 仅在原生桥初始化且后端受支持时为 `true`（headless/Android/iOS 及无 `wl_seat`/`wl_data_device_manager` 的 Wayland 合成器诚实返回 `false`）。
    - `src/platform/CMakeLists.txt`、`tools/amalgamate/amalgamate.py`、`tests/amalgamation/CMakeLists.txt`、`tests/cpp/all_unity.cpp`：注册 `drag_out_cocoa.m`、`drag_out_x11.c`、`drag_out_wayland.c`。
-6. **测试**
-   - `tests/platform/test_platform_host.c`：新增 `platform.host.drag_uri_list_and_shell_concurrency`（RFC 2483 编码/边界/非法输入、动作优先级、4 线程并发读 `LnvDragShell_` 竞态解绑释放且 `live_bytes == 0`、单次完成槽幂等性）。
+7. **测试**
+   - `tests/platform/test_platform_host.c`：新增 `platform.host.drag_uri_list_and_shell_concurrency`（RFC 2483 编码/边界/非法输入、动作优先级、4 线程并发读 `LnvDragShell_` 竞态解绑释放且 `live_bytes == 0`、单次完成槽幂等性）以及 `platform.host.drag_pointer_cancel_and_suppress_release`（多键取消、重复滞留 `POINTER_UP` 持续丢弃直至下次 `POINTER_DOWN`、失败启动不发取消）。
+   - `tests/app/test_app.c`：新增 `app.args.drag_start_cancels_button_press`（真实无头 `LnvUi` `Button` 按下后经 `HOST` 触发对外拖放，验证 `LNV_STATE_PRESSED` 被清除、两次滞留 `POINTER_UP` 被丢弃且 `clicks == 0`，下次真实按下+松开正常触发 `clicks == 1`）。
    - `tests/conformance/platform/test_platform_sdl3.c`：更新 `conformance.platform.outgoing_dnd_native_contract`，在 Linux X11 下通过第二条独立 `XOpenDisplay` 连接模拟跨进程 XDND v5 目标完成全链路（`XdndEnter`/`TypeList`/`Position`/`Status`/`Drop`/`SelectionRequest` 三格式字节校验/`XdndFinished` 单次完成 + `cancel_drag`→`XdndLeave`），在 Linux Wayland 下验证无 `wl_seat` 诚实返回 `UNSUPPORTED`、有 `wl_seat` 但无 press serial 返回 `LNV_ERR_PRECONDITION`。
 
 ## 验证结果（实测）
 
-- **ABI 检查**：`python tools/checks/check_abi.py --check` 通过（`716 baseline functions, 1017 baseline constants, 235 experimental types (0 back-references)`）。
-- **Windows `win-msvc-debug` 与 `win-clang-debug`（`-DLNV_WARNINGS_AS_ERRORS=ON`）**：
-  - `lnv_platform_tests`、`lnv_all_cpp_unity`、`lnv_amal_full`、`lnv_amal_full_cpp`、`lnv_amal_full_smoke` 均零警告零错误构建通过；
-  - `platform.host.outgoing_dnd_validation_lifecycle_and_cancel`、`platform.host.drag_uri_list_and_shell_concurrency`、`conformance.platform.outgoing_dnd_native_contract`：`3 tests, 0 failed`；
-  - `lnv_amal_full_smoke`：`PASS: 11 stable modules verified, gpu=yes, live_bytes=0`。
-- **WSL `Lunivect-CI`（`linux-gcc-release` + `linux-clang-asan`，`-DLNV_WARNINGS_AS_ERRORS=ON`）**：
-  - `linux-gcc-release`：`lnv_platform_tests`、`lnv_all_cpp_unity`、`lnv_amal_full`、`lnv_amal_full_cpp`、`lnv_amal_full_smoke` 零警告零错误；
-    - `platform.host.` 全套：`28 tests, 0 failed`；
-    - `SDL_VIDEO_DRIVER=x11 xvfb-run -a -s "-screen 0 1280x720x24"`：`caps_and_displays` + `outgoing_dnd_native_contract`（真实双连接 XDND v5 全链路 + 取消）`2 tests, 0 failed`；
-    - `weston --backend=headless`：`2 tests, 0 failed`（诚实报告 `caps_ex.outgoing_dnd == false` 并返回 `LNV_ERR_UNSUPPORTED`）；
-    - 嵌套 `weston --backend=x11 --use-pixman`（`xvfb-run` 下）：`2 tests, 0 failed`（成功绑定 `wl_seat`/`wl_data_device_manager`/`wl_data_device`，无 press serial 返回 `LNV_ERR_PRECONDITION`）；
-    - `lnv_amal_full_smoke`：`PASS: 11 stable modules verified, gpu=yes, live_bytes=0`。
-  - `linux-clang-asan`（ASan + UBSan）：构建全部零警告零错误；
-    - Host 3 项拖放测试（含 4 线程并发 `LnvDragShell_` 竞态解绑）：`3 tests, 0 failed`，零 ASan/UBSan/LSan 报错；
-    - `xvfb-run` X11：`2 tests, 0 failed`，零 ASan/UBSan/LSan 报错；
-    - `weston --backend=headless`：`2 tests, 0 failed`，零 ASan/UBSan 报错（LSan 报告 1 条既有外部库 `libdecor-gtk.so` `gdk_set_allowed_backends` 8 字节泄漏，非本 PR 引入）；
-    - 嵌套 `weston --backend=x11 --use-pixman`（`ASAN_OPTIONS=detect_leaks=0`）：`1 tests, 0 failed`（`LNV_ERR_PRECONDITION`）；
-    - `lnv_amal_full_smoke`：`PASS: 11 stable modules verified, gpu=yes, live_bytes=0`。
-- **动态依赖与合并包可复现性**：
+- **ABI 检查（合入 `#351`/`#353`/`#354` 及本 PR 取消补丁后）**：`python tools/checks/check_abi.py --check` 通过（`716 baseline functions, 1017 baseline constants, 236 experimental types (0 back-references)`）。
+- **合入 `origin/main` 与 `POINTER_CANCEL` 补丁后回归（`-DLNV_WARNINGS_AS_ERRORS=ON`）**：
+  - `win-msvc-debug`：`platform.host.` `29 tests, 0 failed`（含 `drag_pointer_cancel_and_suppress_release`）、`app.args.` `5 tests, 0 failed`（含 `drag_start_cancels_button_press`）；
+  - `win-clang-debug`：`platform.host.` `29 tests, 0 failed`、`app.args.` `5 tests, 0 failed`；
+  - WSL `Lunivect-CI` `linux-gcc-release`：`platform.host.` `29 tests, 0 failed`、`app.args.` `5 tests, 0 failed`；
+  - WSL `Lunivect-CI` `linux-clang-asan`（ASan + UBSan + LSan）：`platform.host.` `29 tests, 0 failed`、`app.args.` `5 tests, 0 failed`。
+- **前序双连接/嵌套合成器/合并包验证（合入 `origin/main` 前，未改 X11/Wayland 协议实现，仅新增取消钩子 1 行）**：
+  - `win-msvc-debug` 与 `win-clang-debug`：`lnv_all_cpp_unity`、`lnv_amal_full`、`lnv_amal_full_cpp`、`lnv_amal_full_smoke`（`PASS: 11 stable modules verified, gpu=yes, live_bytes=0`）通过，`conformance.platform.outgoing_dnd_native_contract` 通过；
+  - WSL `linux-gcc-release`：`SDL_VIDEO_DRIVER=x11 xvfb-run` 双连接 XDND v5 全链路 + 取消 `2 tests, 0 failed`、`weston --backend=headless` `2 tests, 0 failed`、嵌套 `weston --backend=x11 --use-pixman` `2 tests, 0 failed`、`lnv_amal_full_smoke` 通过；
+  - WSL `linux-clang-asan`：`xvfb-run` X11 `2 tests, 0 failed`、`weston --backend=headless` `2 tests, 0 failed`（LSan 报告 1 条既有外部库 `libdecor-gtk.so` `gdk_set_allowed_backends` 8 字节泄漏）、嵌套 `weston --backend=x11 --use-pixman`（`ASAN_OPTIONS=detect_leaks=0`）`1 tests, 0 failed`；
   - `ldd lnv_platform_tests | grep -iE 'x11|wayland'`：`NO_HARD_X11_OR_WAYLAND_LINK`；
   - `amalgamate.py --profile full --check-reproducible`：`two runs are identical (2497 files)`。
 

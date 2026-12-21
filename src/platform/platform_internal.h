@@ -175,6 +175,13 @@ struct LnvPlatformWindow {
     uint64_t text_input_epoch;
     int64_t text_input_started_ns;
     LnvRect last_caret_dip;
+    /* Outgoing drag pointer cancel / stale release suppression (RFC-0026 §4.2). */
+    uint32_t pointer_buttons_down;
+    uint32_t drag_suppressed_buttons;
+    uint64_t last_pointer_id;
+    LnvPointerType last_pointer_type;
+    float last_pointer_x;
+    float last_pointer_y;
     LnvNativeSurface surface;
     LnvSystemCursor cursor;
     LnvPlatformHitTestFn hit_test_fn;
@@ -268,6 +275,7 @@ struct LnvPlatform {
     uint64_t active_drag_id;
     uint32_t active_drag_source_wid;
     bool active_drag_complete_emitted;
+    bool active_drag_cancel_emitted;
     LnvDragPayload_ *active_drag_payload;
     /* high-precision raw input channel (RFC-0018) */
     LnvRawInputState_ raw;
@@ -290,6 +298,7 @@ void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id);
 void lnv_platform_drop_tray_events_(LnvPlatform *p, uint32_t tray_id);
 void lnv_platform_destroy_all_trays_(LnvPlatform *p);
 void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl);
+void lnv_platform_drag_emit_cancel_(LnvPlatform *p, LnvPlatformWindow *src);
 void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
                                LnvResult result, bool accepted);
 void lnv_platform_drag_on_window_destroy_(LnvPlatform *p, uint32_t window_id);
