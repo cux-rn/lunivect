@@ -92,6 +92,55 @@ static size_t lnv_and_encode_utf8_cp_(uint32_t cp, char *dst, size_t dst_pos, si
     return dst_pos;
 }
 
+/* Convert JNI Modified UTF-8 to standard NUL-free UTF-8 without silently truncating.
+ * Returns false (leaving dst[0] = '\0' and *out_len = 0) if the decoded UTF-8 exceeds dst_cap - 1. */
+bool lnv_and_mutf8_to_utf8_checked_(const char *src, size_t src_len, char *dst, size_t dst_cap,
+                                    size_t *out_len)
+{
+    const unsigned char *s = (const unsigned char *)src;
+    size_t i = 0u, o = 0u;
+    size_t max_w = (dst != NULL && dst_cap > 0u) ? (dst_cap - 1u) : 0u;
+    if (out_len != NULL) *out_len = 0u;
+    if (dst != NULL && dst_cap > 0u) dst[0] = '\0';
+    if (src == NULL || src_len == 0u) return true;
+    if (dst == NULL || dst_cap == 0u) return false;
+
+    while (i < src_len) {
+        unsigned char b0 = s[i];
+        uint32_t cp;
+        size_t next_o;
+        if (b0 == 0xC0u && i + 1u < src_len && s[i + 1u] == 0x80u) {
+            cp = 0xFFFDu;
+            i += 2u;
+        } else if (b0 == 0xEDu && i + 5u < src_len &&
+                   s[i + 1u] >= 0xA0u && s[i + 1u] <= 0xAFu && lnv_and_is_utf8_cont_(s[i + 2u]) &&
+                   s[i + 3u] == 0xEDu &&
+                   s[i + 4u] >= 0xB0u && s[i + 4u] <= 0xBFu && lnv_and_is_utf8_cont_(s[i + 5u])) {
+            uint32_t hi = (((uint32_t)(b0 & 0x0Fu)) << 12) |
+                          (((uint32_t)(s[i + 1u] & 0x3Fu)) << 6) |
+                          (uint32_t)(s[i + 2u] & 0x3Fu);
+            uint32_t lo = (((uint32_t)(s[i + 3u] & 0x0Fu)) << 12) |
+                          (((uint32_t)(s[i + 4u] & 0x3Fu)) << 6) |
+                          (uint32_t)(s[i + 5u] & 0x3Fu);
+            cp = 0x10000u + (((hi - 0xD800u) << 10) | (lo - 0xDC00u));
+            i += 6u;
+        } else {
+            cp = lnv_and_decode_utf8_cp_(s, src_len, &i);
+            if (cp == 0u) cp = 0xFFFDu;
+            if (cp >= 0xD800u && cp <= 0xDFFFu) cp = 0xFFFDu;
+        }
+        next_o = lnv_and_encode_utf8_cp_(cp, dst, o, max_w);
+        if (next_o > max_w) {
+            dst[0] = '\0';
+            return false;
+        }
+        o = next_o;
+    }
+    dst[o] = '\0';
+    if (out_len != NULL) *out_len = o;
+    return true;
+}
+
 /* Convert JNI Modified UTF-8 (CESU-8 surrogate pairs + 0xC0 0x80 NUL) to standard NUL-free UTF-8. */
 size_t lnv_and_mutf8_to_utf8_(const char *src, size_t src_len, char *dst, size_t dst_cap)
 {
@@ -223,6 +272,88 @@ void lnv_and_diff_mirror_(const char *old_utf8, size_t old_len,
     *out_ins_len = new_len - pre - suf;
 }
 
+bool lnv_and_ime_mirror_diff_checked_(const char *old_utf8, size_t old_len,
+                                      const char *new_mutf8, size_t new_mutf8_len,
+                                      bool input_truncated,
+                                      char *out_new_utf8, size_t new_utf8_cap,
+                                      size_t *out_new_len,
+                                      uint32_t *out_replace_start, uint32_t *out_replace_end,
+                                      const char **out_ins_ptr, size_t *out_ins_len)
+{
+    size_t new_len = 0u;
+    if (out_new_len != NULL) *out_new_len = 0u;
+    if (out_replace_start != NULL) *out_replace_start = 0u;
+    if (out_replace_end != NULL) *out_replace_end = 0u;
+    if (out_ins_ptr != NULL) *out_ins_ptr = "";
+    if (out_ins_len != NULL) *out_ins_len = 0u;
+    if (input_truncated) return false;
+    if (!lnv_and_mutf8_to_utf8_checked_(new_mutf8 != NULL ? new_mutf8 : "", new_mutf8_len,
+                                        out_new_utf8, new_utf8_cap, &new_len)) {
+        return false;
+    }
+    if (out_new_len != NULL) *out_new_len = new_len;
+    lnv_and_diff_mirror_(old_utf8, old_len, out_new_utf8, new_len,
+                         out_replace_start, out_replace_end, out_ins_ptr, out_ins_len);
+    return true;
+}
+
+void lnv_and_compute_ime_editor_info_(uint32_t kind, uint32_t action, bool autocorrect,
+                                      uint32_t *out_type, uint32_t *out_action_id,
+                                      uint32_t *out_ime_options)
+{
+    /* Exact Android EditorInfo / GameTextInput bit values (gametextinput.h). */
+    const uint32_t k_type_class_text = 0x00000001u;
+    const uint32_t k_type_class_number = 0x00000002u;
+    const uint32_t k_type_num_signed = 0x00001000u;
+    const uint32_t k_type_num_decimal = 0x00002000u;
+    const uint32_t k_type_text_uri = 0x00000010u;
+    const uint32_t k_type_text_email = 0x00000020u;
+    const uint32_t k_type_text_password = 0x00000080u;
+    const uint32_t k_type_text_auto_correct = 0x00008000u;
+    const uint32_t k_type_text_multi_line = 0x00020000u;
+    const uint32_t k_type_text_no_suggestions = 0x00080000u;
+    const uint32_t k_ime_mask_action = 0x000000FFu;
+    const uint32_t k_ime_action_unspec = 0x00000000u;
+    const uint32_t k_ime_action_go = 0x00000002u;
+    const uint32_t k_ime_action_search = 0x00000003u;
+    const uint32_t k_ime_action_send = 0x00000004u;
+    const uint32_t k_ime_action_next = 0x00000005u;
+    const uint32_t k_ime_action_done = 0x00000006u;
+    const uint32_t k_ime_flag_no_extract_ui = 0x10000000u;
+
+    uint32_t itype = k_type_class_text;
+    uint32_t action_id = k_ime_action_unspec;
+    uint32_t opts = k_ime_flag_no_extract_ui;
+
+    switch (kind) {
+    case LNV_TEXT_INPUT_EMAIL:     itype = k_type_class_text | k_type_text_email; break;
+    case LNV_TEXT_INPUT_URL:       itype = k_type_class_text | k_type_text_uri; break;
+    case LNV_TEXT_INPUT_NUMBER:    itype = k_type_class_number | k_type_num_signed; break;
+    case LNV_TEXT_INPUT_DECIMAL:   itype = k_type_class_number | k_type_num_signed | k_type_num_decimal; break;
+    case LNV_TEXT_INPUT_PASSWORD:  itype = k_type_class_text | k_type_text_password | k_type_text_no_suggestions; break;
+    case LNV_TEXT_INPUT_SEARCH:    itype = k_type_class_text; action_id = k_ime_action_search; break;
+    case LNV_TEXT_INPUT_MULTILINE: itype = k_type_class_text | k_type_text_multi_line; break;
+    default: break;
+    }
+    if (kind != LNV_TEXT_INPUT_NUMBER && kind != LNV_TEXT_INPUT_DECIMAL &&
+        kind != LNV_TEXT_INPUT_PASSWORD) {
+        if (autocorrect) itype |= k_type_text_auto_correct;
+        else itype |= k_type_text_no_suggestions;
+    }
+    switch (action) {
+    case LNV_TEXT_ACTION_DONE:   action_id = k_ime_action_done; break;
+    case LNV_TEXT_ACTION_NEXT:   action_id = k_ime_action_next; break;
+    case LNV_TEXT_ACTION_SEARCH: action_id = k_ime_action_search; break;
+    case LNV_TEXT_ACTION_SEND:   action_id = k_ime_action_send; break;
+    case LNV_TEXT_ACTION_GO:     action_id = k_ime_action_go; break;
+    default: break;
+    }
+    opts |= (action_id & k_ime_mask_action);
+    if (out_type != NULL) *out_type = itype;
+    if (out_action_id != NULL) *out_action_id = action_id;
+    if (out_ime_options != NULL) *out_ime_options = opts;
+}
+
 /* API 33+ registers OnBackInvokedCallback via LnvBackHelper, which delivers LNV_BACK_COMMIT;
  * only API 26-32 (or failed callback registration) falls back to emitting COMMIT on KEYCODE_BACK up. */
 bool lnv_and_should_emit_key_back_commit_(bool back_intercept, bool back_cb_registered, bool is_down)
@@ -249,7 +380,6 @@ bool lnv_and_should_emit_key_back_commit_(bool back_intercept, bool back_cb_regi
 #define LNV_AND_LOG_TAG_ "LunivectPlatform"
 #define LNV_AND_RING_CAP_ 2048u
 #define LNV_AND_ONSTOP_TIMEOUT_MS_ 2000
-#define LNV_AND_IME_MAX_MUTF8_BYTES_ 8192u
 
 typedef enum LnvAndMsgKind_ {
     LNV_AND_MSG_NONE_ = 0,
@@ -288,6 +418,7 @@ typedef struct LnvAndMsg_ {
     uint32_t key_unicode;
     char *ime_mutf8;        /* malloc-owned for LNV_AND_MSG_TEXT_INPUT_ */
     uint32_t ime_mutf8_len;
+    bool ime_truncated;     /* true when Java text exceeded LNV_AND_IME_MAX_MUTF8_BYTES_ */
     int32_t ime_sel_start;  /* UTF-16 code units from GameTextInput */
     int32_t ime_sel_end;
     int32_t ime_comp_start;
@@ -363,7 +494,7 @@ typedef struct LnvAndroidState_ {
     int32_t ime_comp_start;
     int32_t ime_comp_end;
     uint64_t ime_revision;
-    char ime_mirror[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
+    char ime_mirror[LNV_AND_IME_RECV_MAX_BYTES_ + 1u];
     uint32_t ime_mirror_len;
     bool ime_had_composition;
     jclass back_helper_cls;         /* global ref resolved via Activity.getClassLoader() */
@@ -736,8 +867,10 @@ static void lnv_and_cb_text_input_(GameActivity *activity, const GameTextInputSt
     m.kind = LNV_AND_MSG_TEXT_INPUT_;
     m.ts_ns = lnv_time_now_ns();
     len = (state->text_length > 0) ? (uint32_t)state->text_length : 0u;
-    if (len > LNV_AND_IME_MAX_MUTF8_BYTES_) len = LNV_AND_IME_MAX_MUTF8_BYTES_;
-    if (len > 0u && state->text_UTF8 != NULL) {
+    if (len > LNV_AND_IME_MAX_MUTF8_BYTES_) {
+        /* Never truncate and diff (causes silent tail deletion); ask native thread to reset IME. */
+        m.ime_truncated = true;
+    } else if (len > 0u && state->text_UTF8 != NULL) {
         m.ime_mutf8 = (char *)malloc((size_t)len + 1u);
         if (m.ime_mutf8 == NULL) return;
         memcpy(m.ime_mutf8, state->text_UTF8, len);
@@ -1229,16 +1362,40 @@ static void lnv_and_update_insets_(LnvPlatform *p, LnvAndroidState_ *st, int64_t
     }
 }
 
+static void lnv_and_reset_ime_to_mirror_(LnvAndroidState_ *st)
+{
+    char mutf8[LNV_AND_IME_MAX_MUTF8_BYTES_ + 1u];
+    size_t mlen;
+    int32_t sel_s, sel_e, comp_s, comp_e;
+    if (st == NULL || !st->ime_has_state || st->bridge == NULL ||
+        st->bridge->activity == NULL || st->bridge->agdk == NULL ||
+        st->bridge->agdk->set_text_input_state == NULL) {
+        return;
+    }
+    mlen = lnv_and_utf8_to_mutf8_(st->ime_mirror, st->ime_mirror_len, mutf8, sizeof(mutf8));
+    sel_s = lnv_and_utf8_to_utf16_offset_(st->ime_mirror, st->ime_mirror_len, st->ime_sel_start);
+    sel_e = lnv_and_utf8_to_utf16_offset_(st->ime_mirror, st->ime_mirror_len, st->ime_sel_end);
+    if (st->ime_comp_start >= 0 && st->ime_comp_end >= st->ime_comp_start) {
+        comp_s = lnv_and_utf8_to_utf16_offset_(st->ime_mirror, st->ime_mirror_len, (uint32_t)st->ime_comp_start);
+        comp_e = lnv_and_utf8_to_utf16_offset_(st->ime_mirror, st->ime_mirror_len, (uint32_t)st->ime_comp_end);
+    } else {
+        comp_s = SPAN_UNDEFINED;
+        comp_e = SPAN_UNDEFINED;
+    }
+    st->bridge->agdk->set_text_input_state(st->bridge->activity, mutf8, (int32_t)mlen,
+                                           sel_s, sel_e, comp_s, comp_e);
+}
+
 static void lnv_and_handle_text_input_(LnvPlatform *p, LnvAndroidState_ *st, const LnvAndMsg_ *m)
 {
-    char new_utf8[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
-    size_t new_len;
+    char new_utf8[LNV_AND_IME_RECV_MAX_BYTES_ + 1u];
+    size_t new_len = 0u;
     bool stop_stale = false;
     uint32_t sel_s, sel_e, rep_s = 0u, rep_e = 0u;
     int32_t comp_s = -1, comp_e = -1;
     const char *ins_ptr = "";
     size_t ins_len = 0u;
-    char ins_buf[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
+    char ins_buf[LNV_AND_IME_RECV_MAX_BYTES_ + 1u];
     LnvEvent ev;
 
     if (st->window == NULL || !lnv_platform_ime_accept_backend_event_(p, st->window, m->ts_ns, &stop_stale)) {
@@ -1248,8 +1405,19 @@ static void lnv_and_handle_text_input_(LnvPlatform *p, LnvAndroidState_ *st, con
         }
         return;
     }
-    new_len = lnv_and_mutf8_to_utf8_(m->ime_mutf8 != NULL ? m->ime_mutf8 : "", m->ime_mutf8_len,
-                                     new_utf8, sizeof(new_utf8));
+    if (!lnv_and_ime_mirror_diff_checked_(st->ime_mirror, st->ime_mirror_len,
+                                          m->ime_mutf8 != NULL ? m->ime_mutf8 : "", m->ime_mutf8_len,
+                                          m->ime_truncated,
+                                          new_utf8, sizeof(new_utf8), &new_len,
+                                          &rep_s, &rep_e, &ins_ptr, &ins_len) ||
+        ins_len > LNV_AND_IME_RECV_MAX_BYTES_) {
+        /* Input exceeded receive capacity: discard without diffing and restore Java mirror. */
+        LNV_LOG_WARNF(p->ctx, "platform",
+                      "android_ime input overflow (mutf8_len=%u truncated=%d); resetting mirror",
+                      m->ime_mutf8_len, m->ime_truncated ? 1 : 0);
+        lnv_and_reset_ime_to_mirror_(st);
+        return;
+    }
     sel_s = lnv_and_utf16_to_utf8_offset_(new_utf8, new_len, m->ime_sel_start);
     sel_e = lnv_and_utf16_to_utf8_offset_(new_utf8, new_len, m->ime_sel_end);
     if (sel_s > sel_e) {
@@ -1259,14 +1427,11 @@ static void lnv_and_handle_text_input_(LnvPlatform *p, LnvAndroidState_ *st, con
         comp_s = (int32_t)lnv_and_utf16_to_utf8_offset_(new_utf8, new_len, m->ime_comp_start);
         comp_e = (int32_t)lnv_and_utf16_to_utf8_offset_(new_utf8, new_len, m->ime_comp_end);
     }
-    lnv_and_diff_mirror_(st->ime_mirror, st->ime_mirror_len, new_utf8, new_len,
-                         &rep_s, &rep_e, &ins_ptr, &ins_len);
     if (st->ime_has_state && rep_s == rep_e && ins_len == 0u &&
         sel_s == st->ime_sel_start && sel_e == st->ime_sel_end &&
         comp_s == st->ime_comp_start && comp_e == st->ime_comp_end) {
         return;
     }
-    if (ins_len > LNV_TEXT_INPUT_MAX_MIRROR_BYTES) ins_len = LNV_TEXT_INPUT_MAX_MIRROR_BYTES;
     if (ins_len > 0u) memcpy(ins_buf, ins_ptr, ins_len);
     ins_buf[ins_len] = '\0';
 
@@ -1299,9 +1464,9 @@ static void lnv_and_handle_text_input_(LnvPlatform *p, LnvAndroidState_ *st, con
     } else if (comp_s >= 0 && comp_e > comp_s) {
         /* Legacy session (set_text_input or no mirror): emit ONLY TEXT_EDITING / TEXT_INPUT. */
         size_t clen = (size_t)(comp_e - comp_s);
-        char cbuf[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
+        char cbuf[LNV_AND_IME_RECV_MAX_BYTES_ + 1u];
         const char *cstr = cbuf;
-        if (clen > LNV_TEXT_INPUT_MAX_MIRROR_BYTES) clen = LNV_TEXT_INPUT_MAX_MIRROR_BYTES;
+        if (clen > LNV_AND_IME_RECV_MAX_BYTES_) clen = LNV_AND_IME_RECV_MAX_BYTES_;
         memcpy(cbuf, new_utf8 + comp_s, clen);
         cbuf[clen] = '\0';
         memset(&ev, 0, sizeof(ev));
@@ -1631,53 +1796,32 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
         return LNV_OK;
     }
 
-    /* Caret-only update on an active session with matching revision: never call
-     * GameTextInput_setState or reset editor info so active IME composition is preserved (RFC-0025 §5.2). */
-    if (st->ime_active && cfg->revision == st->ime_revision &&
-        (cfg->mirror_utf8 == NULL || st->ime_mirror_mode)) {
-        st->ime_caret_dip = cfg->caret_dip;
-        LNV_LOG_DEBUGF(p->ctx, "platform",
-                       "android_ime caret_only rev=%llu rect=(%.1f,%.1f,%.1f,%.1f)",
-                       (unsigned long long)cfg->revision,
-                       cfg->caret_dip.x, cfg->caret_dip.y, cfg->caret_dip.w, cfg->caret_dip.h);
-        return LNV_OK;
-    }
-
     {
-        uint32_t itype = (uint32_t)TYPE_CLASS_TEXT;
-        uint32_t action_id = (uint32_t)IME_ACTION_UNSPECIFIED;
-        uint32_t opts = (uint32_t)IME_FLAG_NO_EXTRACT_UI;
-        switch (cfg->kind) {
-        case LNV_TEXT_INPUT_EMAIL:     itype = (uint32_t)(TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_EMAIL_ADDRESS); break;
-        case LNV_TEXT_INPUT_URL:       itype = (uint32_t)(TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_URI); break;
-        case LNV_TEXT_INPUT_NUMBER:    itype = (uint32_t)(TYPE_CLASS_NUMBER | TYPE_NUMBER_FLAG_SIGNED); break;
-        case LNV_TEXT_INPUT_DECIMAL:   itype = (uint32_t)(TYPE_CLASS_NUMBER | TYPE_NUMBER_FLAG_SIGNED | TYPE_NUMBER_FLAG_DECIMAL); break;
-        case LNV_TEXT_INPUT_PASSWORD:  itype = (uint32_t)(TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD | TYPE_TEXT_FLAG_NO_SUGGESTIONS); break;
-        case LNV_TEXT_INPUT_SEARCH:    itype = (uint32_t)TYPE_CLASS_TEXT; action_id = (uint32_t)IME_ACTION_SEARCH; break;
-        case LNV_TEXT_INPUT_MULTILINE: itype = (uint32_t)(TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_MULTI_LINE); break;
-        default: break;
-        }
-        if (cfg->kind != LNV_TEXT_INPUT_NUMBER && cfg->kind != LNV_TEXT_INPUT_DECIMAL &&
-            cfg->kind != LNV_TEXT_INPUT_PASSWORD) {
-            if (cfg->autocorrect) itype |= (uint32_t)TYPE_TEXT_FLAG_AUTO_CORRECT;
-            else itype |= (uint32_t)TYPE_TEXT_FLAG_NO_SUGGESTIONS;
-        }
-        switch (cfg->action) {
-        case LNV_TEXT_ACTION_DONE:   action_id = (uint32_t)IME_ACTION_DONE; break;
-        case LNV_TEXT_ACTION_NEXT:   action_id = (uint32_t)IME_ACTION_NEXT; break;
-        case LNV_TEXT_ACTION_SEARCH: action_id = (uint32_t)IME_ACTION_SEARCH; break;
-        case LNV_TEXT_ACTION_SEND:   action_id = (uint32_t)IME_ACTION_SEND; break;
-        case LNV_TEXT_ACTION_GO:     action_id = (uint32_t)IME_ACTION_GO; break;
-        default: break;
-        }
-        if ((!st->ime_active || itype != st->ime_last_type ||
-             action_id != st->ime_last_action || opts != st->ime_last_opts) &&
+        uint32_t itype = 0u, action_id = 0u, opts = 0u;
+        bool editor_info_changed;
+        lnv_and_compute_ime_editor_info_((uint32_t)cfg->kind, (uint32_t)cfg->action,
+                                         cfg->autocorrect, &itype, &action_id, &opts);
+        editor_info_changed = !st->ime_active || itype != st->ime_last_type ||
+                              action_id != st->ime_last_action || opts != st->ime_last_opts;
+        if (editor_info_changed &&
             st->bridge->agdk != NULL && st->bridge->agdk->set_ime_editor_info != NULL) {
             st->bridge->agdk->set_ime_editor_info(act, itype, action_id, opts);
         }
         st->ime_last_type = itype;
         st->ime_last_action = action_id;
         st->ime_last_opts = opts;
+
+        /* Caret-only update on an active session with matching revision AND unchanged EditorInfo:
+         * never call GameTextInput_setState or restartInput so composition is preserved (RFC-0025 §5.2). */
+        if (st->ime_active && !editor_info_changed && cfg->revision == st->ime_revision &&
+            (cfg->mirror_utf8 == NULL || st->ime_mirror_mode)) {
+            st->ime_caret_dip = cfg->caret_dip;
+            LNV_LOG_DEBUGF(p->ctx, "platform",
+                           "android_ime caret_only rev=%llu rect=(%.1f,%.1f,%.1f,%.1f)",
+                           (unsigned long long)cfg->revision,
+                           cfg->caret_dip.x, cfg->caret_dip.y, cfg->caret_dip.w, cfg->caret_dip.h);
+            return LNV_OK;
+        }
     }
 
     st->ime_caret_dip = cfg->caret_dip;

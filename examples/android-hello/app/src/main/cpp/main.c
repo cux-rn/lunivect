@@ -28,6 +28,8 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 
 static volatile int g_ui_mode = 0;
+static volatile int g_long_text = 0;
+static volatile int g_search_ime = 0;
 static uint32_t g_boot_count = 0u;
 
 JNIEXPORT void JNICALL
@@ -36,6 +38,16 @@ Java_org_lunivect_hello_HelloActivity_nativeSetUiMode(JNIEnv *env, jclass cls, j
     LNV_UNUSED(env);
     LNV_UNUSED(cls);
     g_ui_mode = enabled ? 1 : 0;
+}
+
+JNIEXPORT void JNICALL
+Java_org_lunivect_hello_HelloActivity_nativeSetTestFlags(JNIEnv *env, jclass cls,
+                                                         jboolean long_text, jboolean search_ime)
+{
+    LNV_UNUSED(env);
+    LNV_UNUSED(cls);
+    g_long_text = long_text ? 1 : 0;
+    g_search_ime = search_ime ? 1 : 0;
 }
 
 typedef struct HelloState {
@@ -300,7 +312,8 @@ static bool ui_build_demo_(HelloState *st)
     (void)lnv_node_append(ui, st->sv, sv_col);
 
     (void)lnv_node_create(ui, LNV_WIDGET_PANEL, &spacer);
-    (void)lnv_node_set_length(ui, spacer, LNV_PROP_HEIGHT, lnv_length_dp(180.0f));
+    (void)lnv_node_set_length(ui, spacer, LNV_PROP_HEIGHT,
+                              lnv_length_dp(g_long_text ? 8.0f : 180.0f));
     (void)lnv_node_append(ui, sv_col, spacer);
 
     (void)lnv_node_create(ui, LNV_WIDGET_TEXT, &ta_lbl);
@@ -309,6 +322,21 @@ static bool ui_build_demo_(HelloState *st)
 
     (void)lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &st->ta);
     (void)lnv_node_set_length(ui, st->ta, LNV_PROP_HEIGHT, lnv_length_dp(160.0f));
+    if (g_long_text) {
+        static char s_long[5201];
+        size_t pos = 0u;
+        while (pos + 20u <= 5200u) {
+            memcpy(s_long + pos, "0123456789abcdefghj\n", 20u);
+            pos += 20u;
+        }
+        s_long[pos] = '\0';
+        {
+            LnvTextRange sel = {2600u, 2600u};
+            (void)lnv_text_area_set_text(ui, st->ta, s_long, pos);
+            (void)lnv_text_area_set_selection(ui, st->ta, sel);
+        }
+        LOGI("UI_TA_INIT long_len=%zu", pos);
+    }
     (void)lnv_node_on(ui, st->ta, LNV_UI_EVENT_VALUE_CHANGED, 0u, ui_on_ta_change_, st, NULL);
     (void)lnv_node_append(ui, sv_col, st->ta);
 
@@ -448,8 +476,8 @@ static bool hello_on_event(void *user, LnvApp *app, const LnvEvent *ev)
                 LnvTextInputConfig cfg = lnv_text_input_config_default();
                 st->ime_open = !st->ime_open;
                 cfg.enabled = st->ime_open;
-                cfg.kind = LNV_TEXT_INPUT_DEFAULT;
-                cfg.action = LNV_TEXT_ACTION_DONE;
+                cfg.kind = g_search_ime ? LNV_TEXT_INPUT_SEARCH : LNV_TEXT_INPUT_DEFAULT;
+                cfg.action = g_search_ime ? LNV_TEXT_ACTION_SEARCH : LNV_TEXT_ACTION_DONE;
                 cfg.caret_dip = lnv_rect(40.0f, 250.0f, 2.0f, 24.0f);
                 cfg.mirror_utf8 = "hi";
                 cfg.mirror_len = 2u;

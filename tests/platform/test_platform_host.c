@@ -5411,6 +5411,129 @@ static void test_host_android_ime_codec_and_diff(void)
         if (lnv_and_should_emit_key_back_commit_(back_intercept, back_cb_registered, false)) commits++;
         LNV_CHECK_EQ_U64(commits, 1u);
     }
+
+    /* 4. Regression tests for 42#10: 4096-byte mirror must NEVER truncate and delete tail bytes. */
+    {
+        char old_4k[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
+        char new_4k_1b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 2u];
+        char new_4k_2b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 3u];
+        char new_4k_3b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 4u];
+        char decoded[LNV_AND_IME_RECV_MAX_BYTES_ + 1u];
+        char oversized[LNV_AND_IME_RECV_MAX_BYTES_ + 8u];
+        size_t dec_len = 0u;
+        uint32_t rs = 0u, re = 0u;
+        const char *ip = NULL;
+        size_t il = 0u;
+
+        /* ASCII 4096B mirror + 1B/2B/3B insertion at midpoint 2048. */
+        memset(old_4k, 'a', LNV_TEXT_INPUT_MAX_MIRROR_BYTES);
+        old_4k[LNV_TEXT_INPUT_MAX_MIRROR_BYTES] = '\0';
+
+        memcpy(new_4k_1b, old_4k, 2048u);
+        new_4k_1b[2048u] = 'X';
+        memcpy(new_4k_1b + 2049u, old_4k + 2048u, LNV_TEXT_INPUT_MAX_MIRROR_BYTES - 2048u);
+        new_4k_1b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u] = '\0';
+        LNV_CHECK(lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+                                                   new_4k_1b, LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u, false,
+                                                   decoded, sizeof(decoded), &dec_len,
+                                                   &rs, &re, &ip, &il));
+        LNV_CHECK_EQ_U64((uint64_t)dec_len, (uint64_t)(LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u));
+        LNV_CHECK_EQ_U64(rs, 2048u);
+        LNV_CHECK_EQ_U64(re, 2048u);
+        LNV_CHECK_EQ_U64((uint64_t)il, 1u);
+        LNV_CHECK(ip[0] == 'X');
+
+        memcpy(new_4k_2b, old_4k, 2048u);
+        new_4k_2b[2048u] = (char)0xC3u;
+        new_4k_2b[2049u] = (char)0xA9u;
+        memcpy(new_4k_2b + 2050u, old_4k + 2048u, LNV_TEXT_INPUT_MAX_MIRROR_BYTES - 2048u);
+        new_4k_2b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 2u] = '\0';
+        LNV_CHECK(lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+                                                   new_4k_2b, LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 2u, false,
+                                                   decoded, sizeof(decoded), &dec_len,
+                                                   &rs, &re, &ip, &il));
+        LNV_CHECK_EQ_U64((uint64_t)dec_len, (uint64_t)(LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 2u));
+        LNV_CHECK_EQ_U64(rs, 2048u);
+        LNV_CHECK_EQ_U64(re, 2048u);
+        LNV_CHECK_EQ_U64((uint64_t)il, 2u);
+        LNV_CHECK((unsigned char)ip[0] == 0xC3u && (unsigned char)ip[1] == 0xA9u);
+
+        memcpy(new_4k_3b, old_4k, 2048u);
+        new_4k_3b[2048u] = (char)0xE4u;
+        new_4k_3b[2049u] = (char)0xB8u;
+        new_4k_3b[2050u] = (char)0xADu;
+        memcpy(new_4k_3b + 2051u, old_4k + 2048u, LNV_TEXT_INPUT_MAX_MIRROR_BYTES - 2048u);
+        new_4k_3b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 3u] = '\0';
+        LNV_CHECK(lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+                                                   new_4k_3b, LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 3u, false,
+                                                   decoded, sizeof(decoded), &dec_len,
+                                                   &rs, &re, &ip, &il));
+        LNV_CHECK_EQ_U64((uint64_t)dec_len, (uint64_t)(LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 3u));
+        LNV_CHECK_EQ_U64(rs, 2048u);
+        LNV_CHECK_EQ_U64(re, 2048u);
+        LNV_CHECK_EQ_U64((uint64_t)il, 3u);
+        LNV_CHECK((unsigned char)ip[0] == 0xE4u && (unsigned char)ip[1] == 0xB8u &&
+                  (unsigned char)ip[2] == 0xADu);
+
+        /* Mirror ending with a 3-byte UTF-8 codepoint ('中') must preserve the trailing character. */
+        old_4k[4093u] = (char)0xE4u;
+        old_4k[4094u] = (char)0xB8u;
+        old_4k[4095u] = (char)0xADu;
+        memcpy(new_4k_1b, old_4k, 2048u);
+        new_4k_1b[2048u] = 'Z';
+        memcpy(new_4k_1b + 2049u, old_4k + 2048u, LNV_TEXT_INPUT_MAX_MIRROR_BYTES - 2048u);
+        LNV_CHECK(lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+                                                   new_4k_1b, LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u, false,
+                                                   decoded, sizeof(decoded), &dec_len,
+                                                   &rs, &re, &ip, &il));
+        LNV_CHECK_EQ_U64(rs, 2048u);
+        LNV_CHECK_EQ_U64(re, 2048u);
+        LNV_CHECK_EQ_U64((uint64_t)il, 1u);
+        LNV_CHECK(ip[0] == 'Z');
+        LNV_CHECK((unsigned char)decoded[4094u] == 0xE4u &&
+                  (unsigned char)decoded[4095u] == 0xB8u &&
+                  (unsigned char)decoded[4096u] == 0xADu);
+
+        /* Input exceeding receive buffer or flagged truncated by Java callback must be rejected. */
+        memset(oversized, 'b', sizeof(oversized));
+        LNV_CHECK(!lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+                                                    oversized, sizeof(oversized), false,
+                                                    decoded, sizeof(decoded), &dec_len,
+                                                    &rs, &re, &ip, &il));
+        LNV_CHECK(!lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+                                                    new_4k_1b, LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u, true,
+                                                    decoded, sizeof(decoded), &dec_len,
+                                                    &rs, &re, &ip, &il));
+    }
+
+    /* 5. Regression tests for 42#17: ime_options must include IME_ACTION_* in IME_MASK_ACTION (0xFF). */
+    {
+        uint32_t itype = 0u, act = 0u, opts = 0u;
+        lnv_and_compute_ime_editor_info_(LNV_TEXT_INPUT_SEARCH, LNV_TEXT_ACTION_DEFAULT, false,
+                                         &itype, &act, &opts);
+        LNV_CHECK_EQ_U64(act, 3u);
+        LNV_CHECK_EQ_U64(opts & 0xFFu, 3u); /* IME_ACTION_SEARCH */
+
+        lnv_and_compute_ime_editor_info_(LNV_TEXT_INPUT_DEFAULT, LNV_TEXT_ACTION_DONE, true,
+                                         &itype, &act, &opts);
+        LNV_CHECK_EQ_U64(opts & 0xFFu, 6u); /* IME_ACTION_DONE */
+
+        lnv_and_compute_ime_editor_info_(LNV_TEXT_INPUT_DEFAULT, LNV_TEXT_ACTION_NEXT, false,
+                                         &itype, &act, &opts);
+        LNV_CHECK_EQ_U64(opts & 0xFFu, 5u); /* IME_ACTION_NEXT */
+
+        lnv_and_compute_ime_editor_info_(LNV_TEXT_INPUT_DEFAULT, LNV_TEXT_ACTION_SEND, false,
+                                         &itype, &act, &opts);
+        LNV_CHECK_EQ_U64(opts & 0xFFu, 4u); /* IME_ACTION_SEND */
+
+        lnv_and_compute_ime_editor_info_(LNV_TEXT_INPUT_DEFAULT, LNV_TEXT_ACTION_GO, false,
+                                         &itype, &act, &opts);
+        LNV_CHECK_EQ_U64(opts & 0xFFu, 2u); /* IME_ACTION_GO */
+
+        lnv_and_compute_ime_editor_info_(LNV_TEXT_INPUT_MULTILINE, LNV_TEXT_ACTION_DEFAULT, true,
+                                         &itype, &act, &opts);
+        LNV_CHECK_EQ_U64(opts & 0xFFu, 0u); /* IME_ACTION_UNSPECIFIED */
+    }
 }
 
 static void test_host_mobile_insets_text_input_ex_and_orientation(void)

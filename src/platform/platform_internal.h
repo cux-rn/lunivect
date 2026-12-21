@@ -408,7 +408,12 @@ int32_t lnv_platform_scaled_px_(int32_t dip, float scale);
 void lnv_platform_live_resize_(LnvPlatform *p, LnvPlatformWindow *w);
 
 /* Pure-C Android GameTextInput codec & mirror diff helpers (backend_android.c; testable on all hosts). */
+#define LNV_AND_IME_RECV_MAX_BYTES_  (2u * LNV_TEXT_INPUT_MAX_MIRROR_BYTES)
+#define LNV_AND_IME_MAX_MUTF8_BYTES_ 16384u
+
 size_t lnv_and_mutf8_to_utf8_(const char *src, size_t src_len, char *dst, size_t dst_cap);
+bool lnv_and_mutf8_to_utf8_checked_(const char *src, size_t src_len, char *dst, size_t dst_cap,
+                                    size_t *out_len);
 size_t lnv_and_utf8_to_mutf8_(const char *src, size_t src_len, char *dst, size_t dst_cap);
 uint32_t lnv_and_utf16_to_utf8_offset_(const char *utf8, size_t utf8_len, int32_t utf16_idx);
 int32_t lnv_and_utf8_to_utf16_offset_(const char *utf8, size_t utf8_len, uint32_t utf8_off);
@@ -416,6 +421,16 @@ void lnv_and_diff_mirror_(const char *old_utf8, size_t old_len,
                           const char *new_utf8, size_t new_len,
                           uint32_t *out_replace_start, uint32_t *out_replace_end,
                           const char **out_ins_ptr, size_t *out_ins_len);
+bool lnv_and_ime_mirror_diff_checked_(const char *old_utf8, size_t old_len,
+                                      const char *new_mutf8, size_t new_mutf8_len,
+                                      bool input_truncated,
+                                      char *out_new_utf8, size_t new_utf8_cap,
+                                      size_t *out_new_len,
+                                      uint32_t *out_replace_start, uint32_t *out_replace_end,
+                                      const char **out_ins_ptr, size_t *out_ins_len);
+void lnv_and_compute_ime_editor_info_(uint32_t kind, uint32_t action, bool autocorrect,
+                                      uint32_t *out_type, uint32_t *out_action_id,
+                                      uint32_t *out_ime_options);
 bool lnv_and_should_emit_key_back_commit_(bool back_intercept, bool back_cb_registered, bool is_down);
 
 /* ---- Raw input helpers (raw_input.c / raw_input_win32.c, RFC-0018) --------------------------- */

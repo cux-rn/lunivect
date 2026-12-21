@@ -1148,23 +1148,24 @@ static void lnv_wta_update_ime_rect_(const LnvWidgetSelf *self)
     if ((n->states & LNV_STATE_FOCUSED) == 0u || lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY)) return;
     caret_local = lnv_wta_compute_caret_rect_(self, n, st);
     if (self->ui->host.set_text_input_ex != NULL) {
-        char raw_buf[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
-        char mirror_buf[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
+        enum { LNV_WTA_MIRROR_TARGET_BYTES_ = (LNV_TEXT_INPUT_MAX_MIRROR_BYTES * 3u) / 4u };
+        char raw_buf[LNV_WTA_MIRROR_TARGET_BYTES_ + 1u];
+        char mirror_buf[LNV_WTA_MIRROR_TARGET_BYTES_ + 1u];
         size_t lo, hi, win_start = 0u, win_end = st->len, win_len;
         uint32_t sub_origin = 0u, ms = 0u, me = 0u, mlen;
         LnvTextInputConfig cfg = lnv_text_input_config_default();
         lnv_te_selection_bounds_(st->caret, st->anchor, &lo, &hi);
-        if (st->len > LNV_TEXT_INPUT_MAX_MIRROR_BYTES) {
-            size_t half = LNV_TEXT_INPUT_MAX_MIRROR_BYTES / 2u;
+        if (st->len > LNV_WTA_MIRROR_TARGET_BYTES_) {
+            size_t half = LNV_WTA_MIRROR_TARGET_BYTES_ / 2u;
             size_t center = lo + (hi - lo) / 2u;
             win_start = center > half ? center - half : 0u;
-            if (win_start + LNV_TEXT_INPUT_MAX_MIRROR_BYTES > st->len) {
-                win_start = st->len - LNV_TEXT_INPUT_MAX_MIRROR_BYTES;
+            if (win_start + LNV_WTA_MIRROR_TARGET_BYTES_ > st->len) {
+                win_start = st->len - LNV_WTA_MIRROR_TARGET_BYTES_;
             }
             while (win_start < st->len && (((uint8_t)lnv_wta_byte_at_(st, win_start) & 0xC0u) == 0x80u)) {
                 win_start++;
             }
-            win_end = win_start + LNV_TEXT_INPUT_MAX_MIRROR_BYTES;
+            win_end = win_start + LNV_WTA_MIRROR_TARGET_BYTES_;
             if (win_end > st->len) win_end = st->len;
             while (win_end > win_start && win_end < st->len &&
                    (((uint8_t)lnv_wta_byte_at_(st, win_end) & 0xC0u) == 0x80u)) {
@@ -3256,7 +3257,11 @@ void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
         st->caret_visible = true;
         lnv_wta_ensure_caret_visible_(ui, n, st);
         lnv_te_arm_blink_(&self, ro);
-        lnv_wta_update_ime_caret_only_(&self);
+        if (next_mlen >= LNV_TEXT_INPUT_MAX_MIRROR_BYTES && tr->composing_start < 0) {
+            lnv_wta_update_ime_rect_(&self);
+        } else {
+            lnv_wta_update_ime_caret_only_(&self);
+        }
         if (changed) {
             lnv_wta_sync_events_(ui, node, true, true);
         } else {
