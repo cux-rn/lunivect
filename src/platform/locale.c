@@ -1,13 +1,18 @@
 /*
- * Lunivect Platform - pure BCP-47 locale text-direction helper (RFC-0026 §6.1).
+ * Lunivect Platform - pure BCP-47 locale text-direction & native locale normalization (RFC-0026 §6.1, KI-297).
  * SPDX-License-Identifier: MIT
  *
- * Clean-room implementation: zero heap allocation, zero global locale / ctype calls, bounded scan.
+ * Clean-room implementation: zero global locale / ctype calls, bounded scans, C17/C++17 clean.
  * Known RTL script set: Unicode 16.0 letters with Bidi_Class R or AL, plus Aran (37 scripts).
  */
-#include "lunivect/platform.h"
+#include "platform_internal.h"
 
 #include <string.h>
+
+#if defined(__ANDROID__)
+#  include <android/api-level.h>
+#  include <jni.h>
+#endif
 
 static bool lnv_loc_is_alpha_(unsigned char c)
 {
@@ -24,9 +29,29 @@ static unsigned char lnv_loc_lower_(unsigned char c)
     return (c >= 'A' && c <= 'Z') ? (unsigned char)(c - 'A' + 'a') : c;
 }
 
+static unsigned char lnv_loc_upper_(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') ? (unsigned char)(c - 'a' + 'A') : c;
+}
+
 static bool lnv_loc_is_sep_(unsigned char c)
 {
     return c == '-' || c == '_';
+}
+
+static bool lnv_loc_is_space_(unsigned char c)
+{
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static bool lnv_loc_ascii_ieq_n_(const char *s, size_t n, const char *lit_lower)
+{
+    size_t i;
+    for (i = 0u; i < n; ++i) {
+        if (lit_lower[i] == '\0') return false;
+        if (lnv_loc_lower_((unsigned char)s[i]) != (unsigned char)lit_lower[i]) return false;
+    }
+    return lit_lower[n] == '\0';
 }
 
 /* 37 sorted ISO 15924 RTL script codes (lowercase): 22 from RFC-0026 §6.1 + 15 added (2026-12-21). */
@@ -86,7 +111,7 @@ LnvLocaleTextDirection lnv_locale_text_direction(const char *bcp47)
     if (bcp47 == NULL || bcp47[0] == '\0') return LNV_LOCALE_DIRECTION_LTR;
 
     /* Bounded single-pass scan over subtags (never reads past LNV_LOCALE_TAG_MAX_LEN bytes). */
-    while (pos <= (size_t)LNV_LOCALE_TAG_MAX_LEN) {
+    while (pos < (size_t)LNV_LOCALE_TAG_MAX_LEN) {
         size_t start = pos;
         size_t len = 0u;
         bool all_alpha = true;
@@ -153,3 +178,400 @@ LnvLocaleTextDirection lnv_locale_text_direction(const char *bcp47)
     }
     return lnv_loc_language_is_rtl_(primary, primary_len) ? LNV_LOCALE_DIRECTION_RTL : LNV_LOCALE_DIRECTION_LTR;
 }
+
+/* ==== Native BCP-47 locale normalization (KI-297) ============================================= */
+
+static bool lnv_loc_is_c_or_posix_base_(const char *s, size_t len)
+{
+    return (len == 1u && s[0] == 'C') || (len == 5u && memcmp(s, "POSIX", 5u) == 0);
+}
+
+static bool lnv_loc_is_c_or_posix_(const char *s)
+{
+    size_t len = 0u;
+    if (s == NULL || s[0] == '\0') return false;
+    while (len < (size_t)LNV_LOCALE_TAG_MAX_LEN && s[len] != '\0' && s[len] != '.' && s[len] != '@') {
+        len++;
+    }
+    return lnv_loc_is_c_or_posix_base_(s, len);
+}
+
+static bool lnv_loc_normalize_tag_(const char *raw, bool preserve_case,
+                                   char out[LNV_LOCALE_TAG_MAX_LEN], size_t *out_len)
+{
+    size_t i = 0u;
+    size_t pos = 0u;
+    uint32_t sub_idx = 0u;
+    if (raw == NULL || raw[0] == '\0') return false;
+    while (raw[i] != '\0') {
+        size_t start = pos;
+        size_t slen = 0u;
+        bool all_alpha = true;
+        while (raw[i] != '\0' && !lnv_loc_is_sep_((unsigned char)raw[i])) {
+            unsigned char c = (unsigned char)raw[i++];
+            bool alpha = lnv_loc_is_alpha_(c);
+            bool digit = lnv_loc_is_digit_(c);
+            if (!alpha && !digit) return false;
+            if (!alpha) all_alpha = false;
+            if (pos + 1u >= (size_t)LNV_LOCALE_TAG_MAX_LEN) return false;
+            out[pos++] = (char)(preserve_case ? c : lnv_loc_lower_(c));
+            slen++;
+        }
+        if (slen == 0u || slen > 8u) return false;
+        if (sub_idx == 0u && (slen < 2u || !all_alpha)) return false;
+        if (!preserve_case) {
+            if (sub_idx >= 1u && slen == 4u && all_alpha) {
+                out[start] = (char)lnv_loc_upper_((unsigned char)out[start]);
+            } else if (sub_idx >= 1u && slen == 2u && all_alpha) {
+                out[start] = (char)lnv_loc_upper_((unsigned char)out[start]);
+                out[start + 1u] = (char)lnv_loc_upper_((unsigned char)out[start + 1u]);
+            }
+        }
+        sub_idx++;
+        if (raw[i] != '\0') {
+            i++;
+            if (raw[i] == '\0' || pos + 1u >= (size_t)LNV_LOCALE_TAG_MAX_LEN) return false;
+            out[pos++] = '-';
+        }
+    }
+    out[pos] = '\0';
+    *out_len = pos;
+    return true;
+}
+
+bool lnv_locale_posix_to_bcp47_(const char *posix, char out[LNV_LOCALE_TAG_MAX_LEN], size_t *out_len)
+{
+    size_t i = 0u;
+    size_t base_len = 0u;
+    const char *mod = NULL;
+    size_t mod_len = 0u;
+    const char *mod_script = NULL;
+    char base[LNV_LOCALE_TAG_MAX_LEN];
+    size_t pos = 0u;
+    size_t bi = 0u;
+    uint32_t sub_idx = 0u;
+    bool has_script_at_1 = false;
+
+    if (out_len != NULL) *out_len = 0u;
+    if (posix == NULL || posix[0] == '\0') return false;
+
+    /* Split ll_CC[.charset][@modifier] with strict upper bound. */
+    while (i < (size_t)LNV_LOCALE_TAG_MAX_LEN && posix[i] != '\0' && posix[i] != '.' && posix[i] != '@') {
+        base[base_len++] = posix[i++];
+    }
+    if (i >= (size_t)LNV_LOCALE_TAG_MAX_LEN) return false;
+    base[base_len] = '\0';
+    if (base_len == 0u || lnv_loc_is_c_or_posix_base_(base, base_len)) return false;
+
+    /* Skip optional .charset */
+    if (posix[i] == '.') {
+        i++;
+        while (i < (size_t)LNV_LOCALE_TAG_MAX_LEN && posix[i] != '\0' && posix[i] != '@') {
+            i++;
+        }
+        if (i >= (size_t)LNV_LOCALE_TAG_MAX_LEN) return false;
+    }
+    /* Read optional @modifier */
+    if (posix[i] == '@') {
+        i++;
+        mod = posix + i;
+        while (i < (size_t)LNV_LOCALE_TAG_MAX_LEN && posix[i] != '\0') {
+            i++;
+            mod_len++;
+        }
+        if (i >= (size_t)LNV_LOCALE_TAG_MAX_LEN) return false;
+        if (lnv_loc_ascii_ieq_n_(mod, mod_len, "latin")) mod_script = "Latn";
+        else if (lnv_loc_ascii_ieq_n_(mod, mod_len, "cyrillic")) mod_script = "Cyrl";
+        else if (lnv_loc_ascii_ieq_n_(mod, mod_len, "devanagari")) mod_script = "Deva";
+    }
+
+    /* Check if subtag #1 is already a 4-letter ISO 15924 script so modifier won't duplicate it. */
+    {
+        size_t s = 0u;
+        while (s < base_len && !lnv_loc_is_sep_((unsigned char)base[s])) s++;
+        if (s < base_len) {
+            size_t s1_start = s + 1u;
+            size_t s1 = s1_start;
+            bool all_a = true;
+            while (s1 < base_len && !lnv_loc_is_sep_((unsigned char)base[s1])) {
+                if (!lnv_loc_is_alpha_((unsigned char)base[s1])) all_a = false;
+                s1++;
+            }
+            if (s1 - s1_start == 4u && all_a) has_script_at_1 = true;
+        }
+    }
+
+    while (bi < base_len) {
+        size_t start = pos;
+        size_t slen = 0u;
+        bool all_alpha = true;
+        while (bi < base_len && !lnv_loc_is_sep_((unsigned char)base[bi])) {
+            unsigned char c = (unsigned char)base[bi++];
+            bool alpha = lnv_loc_is_alpha_(c);
+            bool digit = lnv_loc_is_digit_(c);
+            if (!alpha && !digit) return false;
+            if (!alpha) all_alpha = false;
+            if (pos + 1u >= (size_t)LNV_LOCALE_TAG_MAX_LEN) return false;
+            out[pos++] = (char)lnv_loc_lower_(c);
+            slen++;
+        }
+        if (slen == 0u || slen > 8u) return false;
+        if (sub_idx == 0u && (slen < 2u || !all_alpha)) return false;
+        if (sub_idx >= 1u && slen == 4u && all_alpha) {
+            out[start] = (char)lnv_loc_upper_((unsigned char)out[start]);
+        } else if (sub_idx >= 1u && slen == 2u && all_alpha) {
+            out[start] = (char)lnv_loc_upper_((unsigned char)out[start]);
+            out[start + 1u] = (char)lnv_loc_upper_((unsigned char)out[start + 1u]);
+        }
+        if (sub_idx == 0u && mod_script != NULL && !has_script_at_1) {
+            if (pos + 6u >= (size_t)LNV_LOCALE_TAG_MAX_LEN) return false;
+            out[pos++] = '-';
+            memcpy(out + pos, mod_script, 4u);
+            pos += 4u;
+        }
+        sub_idx++;
+        if (bi < base_len) {
+            bi++;
+            if (bi >= base_len || pos + 1u >= (size_t)LNV_LOCALE_TAG_MAX_LEN) return false;
+            out[pos++] = '-';
+        }
+    }
+    out[pos] = '\0';
+    if (out_len != NULL) *out_len = pos;
+    return pos > 0u;
+}
+
+LnvResult lnv_locale_append_unique_bcp47_(LnvStrBuf *out_nul_separated, size_t orig_len,
+                                          size_t *io_appended, uint32_t *io_count,
+                                          const char *raw_tag, bool preserve_case)
+{
+    char norm[LNV_LOCALE_TAG_MAX_LEN];
+    size_t nlen = 0u, need = 0u, next_bytes = 0u, pos;
+    if (*io_count >= LNV_LOCALE_MAX_TAGS) return LNV_OK;
+    if (!lnv_loc_normalize_tag_(raw_tag, preserve_case, norm, &nlen)) return LNV_OK;
+    if (lnv_add_overflow_size(nlen, 1u, &need) ||
+        lnv_add_overflow_size(*io_appended, need, &next_bytes) ||
+        next_bytes > (size_t)LNV_LOCALE_MAX_BYTES) {
+        return LNV_OK;
+    }
+    pos = orig_len;
+    while (pos < out_nul_separated->len) {
+        const char *existing = out_nul_separated->data + pos;
+        size_t avail = out_nul_separated->len - pos;
+        size_t elen = 0u;
+        while (elen < avail && existing[elen] != '\0') elen++;
+        if (elen == nlen && memcmp(existing, norm, nlen) == 0) return LNV_OK;
+        pos += elen + (elen < avail ? 1u : 0u);
+    }
+    if (lnv_strbuf_append(out_nul_separated, lnv_str_make(norm, need)) != LNV_OK) {
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    *io_appended = next_bytes;
+    (*io_count)++;
+    return LNV_OK;
+}
+
+LnvResult lnv_locale_from_posix_env_(const char *env_language, const char *env_lc_all,
+                                     const char *env_lc_messages, const char *env_lang,
+                                     LnvStrBuf *out_nul_separated, uint32_t *out_count,
+                                     bool *out_explicit_posix_c)
+{
+    const char *eff = NULL;
+    size_t orig_len = out_nul_separated->len;
+    size_t appended = 0u;
+    uint32_t count = 0u;
+    char norm[LNV_LOCALE_TAG_MAX_LEN];
+    size_t nlen = 0u;
+
+    if (out_count != NULL) *out_count = 0u;
+    if (out_explicit_posix_c != NULL) *out_explicit_posix_c = false;
+
+    if (env_lc_all != NULL && env_lc_all[0] != '\0') eff = env_lc_all;
+    else if (env_lc_messages != NULL && env_lc_messages[0] != '\0') eff = env_lc_messages;
+    else if (env_lang != NULL && env_lang[0] != '\0') eff = env_lang;
+
+    if (eff == NULL || lnv_loc_is_c_or_posix_(eff)) {
+        if (out_explicit_posix_c != NULL) *out_explicit_posix_c = true;
+        return LNV_OK;
+    }
+
+    if (eff != NULL && env_language != NULL && env_language[0] != '\0') {
+        size_t i = 0u;
+        while (env_language[i] != '\0') {
+            char tok[LNV_LOCALE_TAG_MAX_LEN];
+            size_t tlen = 0u;
+            bool too_long = false;
+            while (env_language[i] != '\0' && env_language[i] != ':') {
+                if (tlen + 1u < sizeof(tok)) tok[tlen++] = env_language[i];
+                else too_long = true;
+                i++;
+            }
+            if (env_language[i] == ':') i++;
+            if (!too_long && tlen > 0u) {
+                tok[tlen] = '\0';
+                if (lnv_locale_posix_to_bcp47_(tok, norm, &nlen)) {
+                    LnvResult r = lnv_locale_append_unique_bcp47_(out_nul_separated, orig_len,
+                                                                  &appended, &count, norm, true);
+                    if (r != LNV_OK) return r;
+                }
+            }
+        }
+    }
+
+    if (eff != NULL && lnv_locale_posix_to_bcp47_(eff, norm, &nlen)) {
+        LnvResult r = lnv_locale_append_unique_bcp47_(out_nul_separated, orig_len,
+                                                      &appended, &count, norm, true);
+        if (r != LNV_OK) return r;
+    }
+
+    if (out_count != NULL) *out_count = count;
+    return LNV_OK;
+}
+
+LnvResult lnv_locale_from_win32_multisz_(const uint16_t *wbuf, size_t wlen,
+                                         LnvStrBuf *out_nul_separated, uint32_t *out_count)
+{
+    size_t orig_len = out_nul_separated->len;
+    size_t appended = 0u;
+    uint32_t count = 0u;
+    size_t pos = 0u;
+    if (out_count != NULL) *out_count = 0u;
+    if (wbuf == NULL || wlen == 0u) return LNV_OK;
+    while (pos < wlen && wbuf[pos] != 0u) {
+        char tag[LNV_LOCALE_TAG_MAX_LEN];
+        size_t tlen = 0u;
+        bool valid = true;
+        while (pos < wlen && wbuf[pos] != 0u) {
+            uint16_t wc = wbuf[pos++];
+            if (wc >= 0x80u || tlen + 1u >= sizeof(tag)) {
+                valid = false;
+            } else {
+                tag[tlen++] = (char)wc;
+            }
+        }
+        if (pos < wlen) pos++;
+        if (valid && tlen > 0u) {
+            LnvResult r;
+            tag[tlen] = '\0';
+            r = lnv_locale_append_unique_bcp47_(out_nul_separated, orig_len, &appended, &count, tag, false);
+            if (r != LNV_OK) return r;
+        }
+    }
+    if (out_count != NULL) *out_count = count;
+    return LNV_OK;
+}
+
+LnvResult lnv_locale_from_bcp47_csv_(const char *csv, LnvStrBuf *out_nul_separated,
+                                     uint32_t *out_count, bool preserve_case)
+{
+    size_t orig_len = out_nul_separated->len;
+    size_t appended = 0u;
+    uint32_t count = 0u;
+    size_t i = 0u;
+    if (out_count != NULL) *out_count = 0u;
+    if (csv == NULL) return LNV_OK;
+    while (csv[i] != '\0') {
+        char tok[LNV_LOCALE_TAG_MAX_LEN];
+        size_t tlen = 0u;
+        bool too_long = false;
+        while (lnv_loc_is_space_((unsigned char)csv[i])) i++;
+        if (csv[i] == '\0') break;
+        while (csv[i] != '\0' && csv[i] != ',') {
+            if (tlen + 1u < sizeof(tok)) tok[tlen++] = csv[i];
+            else too_long = true;
+            i++;
+        }
+        if (csv[i] == ',') i++;
+        while (tlen > 0u && lnv_loc_is_space_((unsigned char)tok[tlen - 1u])) tlen--;
+        if (!too_long && tlen > 0u) {
+            LnvResult r;
+            tok[tlen] = '\0';
+            r = lnv_locale_append_unique_bcp47_(out_nul_separated, orig_len, &appended, &count, tok, preserve_case);
+            if (r != LNV_OK) return r;
+        }
+    }
+    if (out_count != NULL) *out_count = count;
+    return LNV_OK;
+}
+
+#if defined(__ANDROID__)
+#  if defined(__cplusplus)
+#    define LNV_JNI_CALL_(env, fn, ...) (env)->fn(__VA_ARGS__)
+#    define LNV_JNI_CALL0_(env, fn) (env)->fn()
+#  else
+#    define LNV_JNI_CALL_(env, fn, ...) (*(env))->fn((env), __VA_ARGS__)
+#    define LNV_JNI_CALL0_(env, fn) (*(env))->fn((env))
+#  endif
+LnvResult lnv_locale_android_jni_(void *jni_env, LnvStrBuf *out_nul_separated, uint32_t *out_count)
+{
+    JNIEnv *env = (JNIEnv *)jni_env;
+    jstring jtags = NULL;
+    LnvResult r = LNV_ERR_UNSUPPORTED;
+    if (out_count != NULL) *out_count = 0u;
+    if (env == NULL) return LNV_ERR_INVALID_ARGUMENT;
+
+    if (android_get_device_api_level() >= 24) {
+        jclass cls = LNV_JNI_CALL_(env, FindClass, "android/os/LocaleList");
+        if (cls != NULL && !LNV_JNI_CALL0_(env, ExceptionCheck)) {
+            jmethodID m_def = LNV_JNI_CALL_(env, GetStaticMethodID, cls, "getDefault", "()Landroid/os/LocaleList;");
+            jmethodID m_tags = LNV_JNI_CALL_(env, GetMethodID, cls, "toLanguageTags", "()Ljava/lang/String;");
+            if (m_def != NULL && m_tags != NULL && !LNV_JNI_CALL0_(env, ExceptionCheck)) {
+                jobject list_obj = LNV_JNI_CALL_(env, CallStaticObjectMethod, cls, m_def);
+                if (list_obj != NULL && !LNV_JNI_CALL0_(env, ExceptionCheck)) {
+                    jtags = (jstring)LNV_JNI_CALL_(env, CallObjectMethod, list_obj, m_tags);
+                    if (LNV_JNI_CALL0_(env, ExceptionCheck)) {
+                        LNV_JNI_CALL0_(env, ExceptionClear);
+                        if (jtags != NULL) { LNV_JNI_CALL_(env, DeleteLocalRef, jtags); jtags = NULL; }
+                    }
+                    LNV_JNI_CALL_(env, DeleteLocalRef, list_obj);
+                } else if (LNV_JNI_CALL0_(env, ExceptionCheck)) {
+                    LNV_JNI_CALL0_(env, ExceptionClear);
+                }
+            } else if (LNV_JNI_CALL0_(env, ExceptionCheck)) {
+                LNV_JNI_CALL0_(env, ExceptionClear);
+            }
+            LNV_JNI_CALL_(env, DeleteLocalRef, cls);
+        } else if (LNV_JNI_CALL0_(env, ExceptionCheck)) {
+            LNV_JNI_CALL0_(env, ExceptionClear);
+        }
+    }
+
+    if (jtags == NULL) {
+        jclass cls = LNV_JNI_CALL_(env, FindClass, "java/util/Locale");
+        if (cls != NULL && !LNV_JNI_CALL0_(env, ExceptionCheck)) {
+            jmethodID m_def = LNV_JNI_CALL_(env, GetStaticMethodID, cls, "getDefault", "()Ljava/util/Locale;");
+            jmethodID m_tag = LNV_JNI_CALL_(env, GetMethodID, cls, "toLanguageTag", "()Ljava/lang/String;");
+            if (m_def != NULL && m_tag != NULL && !LNV_JNI_CALL0_(env, ExceptionCheck)) {
+                jobject loc_obj = LNV_JNI_CALL_(env, CallStaticObjectMethod, cls, m_def);
+                if (loc_obj != NULL && !LNV_JNI_CALL0_(env, ExceptionCheck)) {
+                    jtags = (jstring)LNV_JNI_CALL_(env, CallObjectMethod, loc_obj, m_tag);
+                    if (LNV_JNI_CALL0_(env, ExceptionCheck)) {
+                        LNV_JNI_CALL0_(env, ExceptionClear);
+                        if (jtags != NULL) { LNV_JNI_CALL_(env, DeleteLocalRef, jtags); jtags = NULL; }
+                    }
+                    LNV_JNI_CALL_(env, DeleteLocalRef, loc_obj);
+                } else if (LNV_JNI_CALL0_(env, ExceptionCheck)) {
+                    LNV_JNI_CALL0_(env, ExceptionClear);
+                }
+            } else if (LNV_JNI_CALL0_(env, ExceptionCheck)) {
+                LNV_JNI_CALL0_(env, ExceptionClear);
+            }
+            LNV_JNI_CALL_(env, DeleteLocalRef, cls);
+        } else if (LNV_JNI_CALL0_(env, ExceptionCheck)) {
+            LNV_JNI_CALL0_(env, ExceptionClear);
+        }
+    }
+
+    if (jtags != NULL) {
+        const char *utf = LNV_JNI_CALL_(env, GetStringUTFChars, jtags, NULL);
+        if (utf != NULL) {
+            r = lnv_locale_from_bcp47_csv_(utf, out_nul_separated, out_count, true);
+            LNV_JNI_CALL_(env, ReleaseStringUTFChars, jtags, utf);
+        }
+        LNV_JNI_CALL_(env, DeleteLocalRef, jtags);
+    }
+    return r;
+}
+#  undef LNV_JNI_CALL_
+#  undef LNV_JNI_CALL0_
+#endif /* __ANDROID__ */

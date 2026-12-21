@@ -3945,6 +3945,127 @@ static void test_host_locale_direction_and_preferred_locales(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* KI-297: native BCP-47 converters for Linux POSIX env, Windows multi-SZ, and macOS/Android CSV. */
+static void test_host_ki297_native_bcp47_converters(void)
+{
+    char out[LNV_LOCALE_TAG_MAX_LEN];
+    size_t len = 0u;
+    LnvStrBuf sb;
+    uint32_t cnt = 0u;
+    bool explicit_c = false;
+    static const uint16_t k_win_multi[] = {
+        'a','r','-','L','a','t','n','-','E','G',0,
+        'k','u','-','A','r','a','b','-','I','Q',0,
+        'e','n','-','U','S',0,
+        0
+    };
+    static const uint16_t k_win_nonascii_and_trunc[] = {
+        'x',0x00E9,'-','F','R',0,
+        'z','h','-','H','a','n','s','-','C','N' /* no trailing NUL */
+    };
+
+    /* 1. POSIX single-tag ll_CC[.charset][@modifier] -> BCP-47. */
+    LNV_CHECK(lnv_locale_posix_to_bcp47_("sr_RS.UTF-8@latin", out, &len));
+    LNV_CHECK(strcmp(out, "sr-Latn-RS") == 0 && len == 10u);
+    LNV_CHECK(lnv_locale_posix_to_bcp47_("sr_RS@cyrillic", out, &len));
+    LNV_CHECK(strcmp(out, "sr-Cyrl-RS") == 0);
+    LNV_CHECK(lnv_locale_posix_to_bcp47_("kok_IN.utf8@devanagari", out, &len));
+    LNV_CHECK(strcmp(out, "kok-Deva-IN") == 0);
+    LNV_CHECK(lnv_locale_posix_to_bcp47_("ar_EG.UTF-8@euro", out, &len));
+    LNV_CHECK(strcmp(out, "ar-EG") == 0);
+    LNV_CHECK(lnv_locale_posix_to_bcp47_("sr@latin", out, &len));
+    LNV_CHECK(strcmp(out, "sr-Latn") == 0);
+    LNV_CHECK(lnv_locale_posix_to_bcp47_("sr_Latn_RS@latin", out, &len));
+    LNV_CHECK(strcmp(out, "sr-Latn-RS") == 0);
+    LNV_CHECK(lnv_locale_posix_to_bcp47_("zh_CN.UTF-8", out, &len));
+    LNV_CHECK(strcmp(out, "zh-CN") == 0);
+    LNV_CHECK(!lnv_locale_posix_to_bcp47_("C", out, &len));
+    LNV_CHECK(!lnv_locale_posix_to_bcp47_("POSIX", out, &len));
+    LNV_CHECK(!lnv_locale_posix_to_bcp47_("C.UTF-8", out, &len));
+    LNV_CHECK(!lnv_locale_posix_to_bcp47_("POSIX.UTF-8@euro", out, &len));
+    LNV_CHECK(!lnv_locale_posix_to_bcp47_("", out, &len));
+    LNV_CHECK(!lnv_locale_posix_to_bcp47_(NULL, out, &len));
+    LNV_CHECK(!lnv_locale_posix_to_bcp47_("ar__EG", out, &len));
+    LNV_CHECK(!lnv_locale_posix_to_bcp47_("ar_.UTF-8", out, &len));
+    LNV_CHECK(!lnv_locale_posix_to_bcp47_(".UTF-8", out, &len));
+
+    /* 2. POSIX env precedence: LANGUAGE -> LC_ALL -> LC_MESSAGES -> LANG, C/POSIX suppresses LANGUAGE. */
+    lnv_strbuf_init(&sb, NULL);
+    LNV_CHECK_OK(lnv_locale_from_posix_env_("sr_RS@latin:C:ar_EG.UTF-8:sr_RS@latin",
+                                            NULL, NULL, "en_US.UTF-8", &sb, &cnt, &explicit_c));
+    LNV_CHECK(!explicit_c);
+    LNV_CHECK_EQ_U64(cnt, 3u);
+    LNV_CHECK_EQ_U64(sb.len, 23u);
+    LNV_CHECK(memcmp(sb.data, "sr-Latn-RS\0ar-EG\0en-US\0", 23u) == 0);
+
+    /* LC_ALL=C suppresses LANGUAGE and LANG completely. */
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_locale_from_posix_env_("ar_EG:he_IL", "C", "fr_FR.UTF-8", "de_DE.UTF-8",
+                                            &sb, &cnt, &explicit_c));
+    LNV_CHECK(explicit_c);
+    LNV_CHECK_EQ_U64(cnt, 0u);
+    LNV_CHECK_EQ_U64(sb.len, 0u);
+
+    /* LC_MESSAGES=POSIX suppresses LANGUAGE and LANG. */
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_locale_from_posix_env_("ar_EG", "", "POSIX.UTF-8", "de_DE.UTF-8",
+                                            &sb, &cnt, &explicit_c));
+    LNV_CHECK(explicit_c);
+    LNV_CHECK_EQ_U64(cnt, 0u);
+
+    /* Unset/empty LC_ALL, LC_MESSAGES, and LANG default to C and suppress LANGUAGE. */
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_locale_from_posix_env_("fr:de", NULL, "", NULL,
+                                            &sb, &cnt, &explicit_c));
+    LNV_CHECK(explicit_c);
+    LNV_CHECK_EQ_U64(cnt, 0u);
+    LNV_CHECK_EQ_U64(sb.len, 0u);
+
+    /* LC_ALL overrides LC_MESSAGES and LANG. */
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_locale_from_posix_env_(NULL, "ku_Arab_IQ.UTF-8", "fr_FR.UTF-8", "en_US.UTF-8",
+                                            &sb, &cnt, &explicit_c));
+    LNV_CHECK(!explicit_c);
+    LNV_CHECK_EQ_U64(cnt, 1u);
+    LNV_CHECK(strcmp(sb.data, "ku-Arab-IQ") == 0);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction(sb.data), LNV_LOCALE_DIRECTION_RTL);
+
+    /* LC_MESSAGES overrides LANG when LC_ALL is empty. */
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_locale_from_posix_env_(NULL, "", "ar_Latn_EG.UTF-8", "he_IL.UTF-8",
+                                            &sb, &cnt, &explicit_c));
+    LNV_CHECK(!explicit_c);
+    LNV_CHECK_EQ_U64(cnt, 1u);
+    LNV_CHECK(strcmp(sb.data, "ar-Latn-EG") == 0);
+    LNV_CHECK_EQ_U64(lnv_locale_text_direction(sb.data), LNV_LOCALE_DIRECTION_LTR);
+
+    /* All empty -> treated as C, 0 tags (suppresses SDL fallback). */
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_locale_from_posix_env_(NULL, NULL, NULL, NULL, &sb, &cnt, &explicit_c));
+    LNV_CHECK(explicit_c);
+    LNV_CHECK_EQ_U64(cnt, 0u);
+
+    /* 3. Windows UTF-16 multi-SZ parser (preserves script subtags, skips non-ASCII, handles no final NUL). */
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_locale_from_win32_multisz_(k_win_multi, sizeof(k_win_multi) / sizeof(k_win_multi[0]),
+                                                &sb, &cnt));
+    LNV_CHECK_EQ_U64(cnt, 3u);
+    LNV_CHECK(memcmp(sb.data, "ar-Latn-EG\0ku-Arab-IQ\0en-US\0", 28u) == 0);
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_locale_from_win32_multisz_(k_win_nonascii_and_trunc,
+                                                sizeof(k_win_nonascii_and_trunc) / sizeof(k_win_nonascii_and_trunc[0]),
+                                                &sb, &cnt));
+    LNV_CHECK_EQ_U64(cnt, 1u);
+    LNV_CHECK(strcmp(sb.data, "zh-Hans-CN") == 0);
+
+    /* 4. Verbatim BCP-47 CSV parser (macOS/iOS/Android LocaleList.toLanguageTags()). */
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_locale_from_bcp47_csv_("zh-Hans-CN, ar-Latn-EG, zh-Hans-CN, en-US", &sb, &cnt, true));
+    LNV_CHECK_EQ_U64(cnt, 3u);
+    LNV_CHECK(memcmp(sb.data, "zh-Hans-CN\0ar-Latn-EG\0en-US\0", 28u) == 0);
+    lnv_strbuf_destroy(&sb);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -3969,5 +4090,6 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.clipboard_image_bmp", test_host_clipboard_image_bmp},
     {"platform.host.batch3_prD_fixes", test_host_batch3_prD_fixes},
     {"platform.host.locale_direction_and_preferred_locales", test_host_locale_direction_and_preferred_locales},
+    {"platform.host.ki297_native_bcp47_converters", test_host_ki297_native_bcp47_converters},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

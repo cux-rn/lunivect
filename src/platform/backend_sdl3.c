@@ -31,8 +31,12 @@
 #include <limits.h>
 #include <math.h>
 #include <string.h>
+#if defined(__APPLE__)
+#  include <CoreFoundation/CoreFoundation.h>
+#endif
 #if defined(__linux__)
 #  include <dlfcn.h>
+#  include <stdlib.h>
 #endif
 
 /* One SDL platform per process: SDL keeps process-wide state. */
@@ -2277,144 +2281,6 @@ static LnvResult lnv_sdl_native_display(const LnvPlatform *p, LnvNativeSurface *
                               SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "");
 }
 
-static bool lnv_sdl_normalize_locale_(const char *lang, const char *country,
-                                      char out[LNV_LOCALE_TAG_MAX_LEN], size_t *out_len)
-{
-    size_t pos = 0u;
-    size_t sub_idx = 0u;
-    size_t i = 0u;
-    if (lang == NULL || lang[0] == '\0') return false;
-    while (lang[i] != '\0') {
-        size_t start = pos;
-        size_t slen = 0u;
-        bool all_alpha = true;
-        while (lang[i] != '\0' && lang[i] != '-' && lang[i] != '_') {
-            unsigned char c = (unsigned char)lang[i++];
-            bool alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-            bool digit = (c >= '0' && c <= '9');
-            if (!alpha && !digit) return false;
-            if (!alpha) all_alpha = false;
-            if (pos + 1u >= (size_t)LNV_LOCALE_TAG_MAX_LEN) return false;
-            out[pos++] = (char)((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c);
-            slen++;
-        }
-        if (slen == 0u || slen > 8u) return false;
-        if (sub_idx == 0u && (slen < 2u || !all_alpha)) return false;
-        if (sub_idx >= 1u && slen == 4u && all_alpha) {
-            out[start] = (char)(out[start] - 'a' + 'A');
-        } else if (sub_idx >= 1u && slen == 2u && all_alpha) {
-            out[start] = (char)(out[start] - 'a' + 'A');
-            out[start + 1u] = (char)(out[start + 1u] - 'a' + 'A');
-        }
-        sub_idx++;
-        if (lang[i] != '\0') {
-            i++;
-            if (lang[i] == '\0' || pos + 1u >= (size_t)LNV_LOCALE_TAG_MAX_LEN) return false;
-            out[pos++] = '-';
-        }
-    }
-    if (country != NULL && country[0] != '\0') {
-        size_t ci = 0u;
-        while (country[ci] != '\0') {
-            size_t start;
-            size_t clen = 0u;
-            bool all_alpha = true;
-            if (pos + 2u >= (size_t)LNV_LOCALE_TAG_MAX_LEN) return false;
-            out[pos++] = '-';
-            start = pos;
-            while (country[ci] != '\0' && country[ci] != '-' && country[ci] != '_') {
-                unsigned char c = (unsigned char)country[ci++];
-                bool alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-                bool digit = (c >= '0' && c <= '9');
-                if (!alpha && !digit) return false;
-                if (!alpha) all_alpha = false;
-                if (pos + 1u >= (size_t)LNV_LOCALE_TAG_MAX_LEN) return false;
-                out[pos++] = (char)((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c);
-                clen++;
-            }
-            if (clen == 0u || clen > 8u) return false;
-            if (clen == 4u && all_alpha) {
-                out[start] = (char)(out[start] - 'a' + 'A');
-            } else if (clen == 2u && all_alpha) {
-                out[start] = (char)(out[start] - 'a' + 'A');
-                out[start + 1u] = (char)(out[start + 1u] - 'a' + 'A');
-            }
-            if (country[ci] != '\0') {
-                ci++;
-                if (country[ci] == '\0') return false;
-            }
-        }
-    }
-    out[pos] = '\0';
-    *out_len = pos;
-    return true;
-}
-
-static LnvResult lnv_sdl_append_locale_unique_(LnvPlatform *p, LnvStrBuf *out_nul_separated,
-                                               size_t orig_len, size_t *io_appended, uint32_t *io_count,
-                                               const char *lang, const char *country)
-{
-    char norm[LNV_LOCALE_TAG_MAX_LEN];
-    size_t nlen = 0u, need = 0u, next_bytes = 0u, pos;
-    if (*io_count >= LNV_LOCALE_MAX_TAGS) return LNV_OK;
-    if (!lnv_sdl_normalize_locale_(lang, country, norm, &nlen)) return LNV_OK;
-    if (lnv_add_overflow_size(nlen, 1u, &need) ||
-        lnv_add_overflow_size(*io_appended, need, &next_bytes) ||
-        next_bytes > (size_t)LNV_LOCALE_MAX_BYTES) {
-        return LNV_OK;
-    }
-    pos = orig_len;
-    while (pos < out_nul_separated->len) {
-        const char *existing = out_nul_separated->data + pos;
-        size_t avail = out_nul_separated->len - pos;
-        size_t elen = 0u;
-        while (elen < avail && existing[elen] != '\0') elen++;
-        if (elen == nlen && memcmp(existing, norm, nlen) == 0) return LNV_OK;
-        pos += elen + (elen < avail ? 1u : 0u);
-    }
-    if (lnv_strbuf_append(out_nul_separated, lnv_str_make(norm, need)) != LNV_OK) {
-        return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_preferred_locales: out of memory");
-    }
-    *io_appended = next_bytes;
-    (*io_count)++;
-    return LNV_OK;
-}
-
-/* Parse CSV directly (preserving multi-subtag scripts like ar_Latn_EG that SDL3 3.4.22 drops; KI-297). */
-static LnvResult lnv_sdl_preferred_locales_csv_(LnvPlatform *p, const char *csv,
-                                                LnvStrBuf *out_nul_separated, uint32_t *out_count)
-{
-    size_t orig_len = out_nul_separated->len;
-    size_t appended = 0u;
-    uint32_t count = 0u;
-    size_t i = 0u;
-    while (csv[i] != '\0') {
-        char tok[LNV_LOCALE_TAG_MAX_LEN];
-        size_t tlen = 0u;
-        bool too_long = false;
-        while (csv[i] == ' ' || csv[i] == '\t' || csv[i] == '\r' || csv[i] == '\n') i++;
-        if (csv[i] == '\0') break;
-        while (csv[i] != '\0' && csv[i] != ',') {
-            if (tlen + 1u < sizeof(tok)) tok[tlen++] = csv[i];
-            else too_long = true;
-            i++;
-        }
-        if (csv[i] == ',') i++;
-        while (tlen > 0u && (tok[tlen - 1u] == ' ' || tok[tlen - 1u] == '\t' ||
-                             tok[tlen - 1u] == '\r' || tok[tlen - 1u] == '\n')) {
-            tlen--;
-        }
-        if (!too_long && tlen > 0u) {
-            LnvResult r;
-            tok[tlen] = '\0';
-            r = lnv_sdl_append_locale_unique_(p, out_nul_separated, orig_len, &appended, &count, tok, NULL);
-            if (r != LNV_OK) return r;
-        }
-    }
-    if (out_count != NULL) *out_count = count;
-    return LNV_OK;
-}
-
 static LnvResult lnv_sdl_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count)
 {
     const char *hint = SDL_GetHint(SDL_HINT_PREFERRED_LOCALES);
@@ -2423,11 +2289,14 @@ static LnvResult lnv_sdl_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_se
             return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                       "lnv_platform_preferred_locales: SDL_HINT_PREFERRED_LOCALES is empty");
         }
-        return lnv_sdl_preferred_locales_csv_(p, hint, out_nul_separated, out_count);
+        {
+            LnvResult r = lnv_locale_from_bcp47_csv_(hint, out_nul_separated, out_count, false);
+            if (r != LNV_OK) return lnv_platform_fail_(p, r, "lnv_platform_preferred_locales: out of memory");
+            return LNV_OK;
+        }
     }
 #if defined(_WIN32)
-    /* Query Windows directly so BCP-47 script subtags (e.g. ku-Arab-IQ, zh-Hans-CN, ar-Latn-EG)
-     * are preserved instead of dropped by SDL3 3.4.22's '_' -> country splitter (KI-297). */
+    /* Native Windows BCP-47 query (preserves script subtags dropped by SDL3 3.4.22; KI-297). */
     {
         ULONG num_langs = 0u;
         ULONG wlen = 0u;
@@ -2438,34 +2307,11 @@ static LnvResult lnv_sdl_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_se
                 return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_preferred_locales: out of memory");
             }
             if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &num_langs, wbuf, &wlen)) {
-                size_t orig_len = out_nul_separated->len;
-                size_t appended = 0u;
                 uint32_t count = 0u;
-                ULONG pos = 0u;
-                while (pos < wlen && wbuf[pos] != 0) {
-                    char tag[LNV_LOCALE_TAG_MAX_LEN];
-                    size_t tlen = 0u;
-                    bool valid = true;
-                    while (pos < wlen && wbuf[pos] != 0) {
-                        WCHAR wc = wbuf[pos++];
-                        if (wc >= 0x80u || tlen + 1u >= sizeof(tag)) {
-                            valid = false;
-                        } else {
-                            tag[tlen++] = (char)wc;
-                        }
-                    }
-                    if (pos < wlen) pos++;
-                    if (valid && tlen > 0u) {
-                        LnvResult r;
-                        tag[tlen] = '\0';
-                        r = lnv_sdl_append_locale_unique_(p, out_nul_separated, orig_len, &appended, &count, tag, NULL);
-                        if (r != LNV_OK) {
-                            lnv_free(p->allocator, wbuf, (size_t)wlen * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-                            return r;
-                        }
-                    }
-                }
+                LnvResult r = lnv_locale_from_win32_multisz_((const uint16_t *)wbuf, (size_t)wlen,
+                                                               out_nul_separated, &count);
                 lnv_free(p->allocator, wbuf, (size_t)wlen * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+                if (r != LNV_OK) return lnv_platform_fail_(p, r, "lnv_platform_preferred_locales: out of memory");
                 if (count > 0u) {
                     if (out_count != NULL) *out_count = count;
                     return LNV_OK;
@@ -2475,7 +2321,52 @@ static LnvResult lnv_sdl_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_se
             }
         }
     }
+#elif defined(__APPLE__)
+    /* Native macOS / iOS BCP-47 list via CoreFoundation (preserves tags verbatim, KI-297). */
+    {
+        CFArrayRef langs = CFLocaleCopyPreferredLanguages();
+        if (langs != NULL) {
+            CFIndex n = CFArrayGetCount(langs);
+            CFIndex i;
+            size_t orig_len = out_nul_separated->len;
+            size_t appended = 0u;
+            uint32_t count = 0u;
+            for (i = 0; i < n && count < LNV_LOCALE_MAX_TAGS; ++i) {
+                CFTypeRef item = CFArrayGetValueAtIndex(langs, i);
+                char buf[LNV_LOCALE_TAG_MAX_LEN];
+                if (item != NULL && CFGetTypeID(item) == CFStringGetTypeID() &&
+                    CFStringGetCString((CFStringRef)item, buf, (CFIndex)sizeof(buf), kCFStringEncodingUTF8)) {
+                    LnvResult r = lnv_locale_append_unique_bcp47_(out_nul_separated, orig_len,
+                                                                  &appended, &count, buf, true);
+                    if (r != LNV_OK) {
+                        CFRelease(langs);
+                        return lnv_platform_fail_(p, r, "lnv_platform_preferred_locales: out of memory");
+                    }
+                }
+            }
+            CFRelease(langs);
+            if (count > 0u) {
+                if (out_count != NULL) *out_count = count;
+                return LNV_OK;
+            }
+        }
+    }
+#elif defined(__linux__) && !defined(__ANDROID__)
+    /* Native POSIX env precedence: LANGUAGE (unless effective locale is C/POSIX) -> LC_ALL -> LC_MESSAGES -> LANG. */
+    {
+        uint32_t count = 0u;
+        bool explicit_c = false;
+        LnvResult r = lnv_locale_from_posix_env_(getenv("LANGUAGE"), getenv("LC_ALL"),
+                                                 getenv("LC_MESSAGES"), getenv("LANG"),
+                                                 out_nul_separated, &count, &explicit_c);
+        if (r != LNV_OK) return lnv_platform_fail_(p, r, "lnv_platform_preferred_locales: out of memory");
+        if (explicit_c || count > 0u) {
+            if (out_count != NULL) *out_count = count;
+            return LNV_OK;
+        }
+    }
 #endif
+    /* Last-resort fallback via SDL3 (may drop script subtags on multi-'_' tags; KI-297). */
     {
         int n = 0;
         SDL_Locale **locales = SDL_GetPreferredLocales(&n);
@@ -2489,11 +2380,28 @@ static LnvResult lnv_sdl_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_se
                                       SDL_GetError());
         }
         for (i = 0; locales[i] != NULL && (n <= 0 || i < n); ++i) {
-            LnvResult r = lnv_sdl_append_locale_unique_(p, out_nul_separated, orig_len, &appended, &count,
-                                                        locales[i]->language, locales[i]->country);
+            char combined[LNV_LOCALE_TAG_MAX_LEN];
+            const char *lang = locales[i]->language;
+            const char *ctry = locales[i]->country;
+            LnvResult r;
+            if (lang == NULL || lang[0] == '\0') continue;
+            if (ctry != NULL && ctry[0] != '\0') {
+                size_t l1 = strlen(lang);
+                size_t l2 = strlen(ctry);
+                if (l1 + 1u + l2 >= sizeof(combined)) continue;
+                memcpy(combined, lang, l1);
+                combined[l1] = '-';
+                memcpy(combined + l1 + 1u, ctry, l2);
+                combined[l1 + 1u + l2] = '\0';
+                r = lnv_locale_append_unique_bcp47_(out_nul_separated, orig_len,
+                                                    &appended, &count, combined, false);
+            } else {
+                r = lnv_locale_append_unique_bcp47_(out_nul_separated, orig_len,
+                                                    &appended, &count, lang, false);
+            }
             if (r != LNV_OK) {
                 SDL_free(locales);
-                return r;
+                return lnv_platform_fail_(p, r, "lnv_platform_preferred_locales: out of memory");
             }
         }
         SDL_free(locales);
