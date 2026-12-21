@@ -4409,6 +4409,8 @@ Output contains MOVE/LINE/CLOSE only, non-self-intersecting in fixed-point grid 
 (1/1024 step; note that for `|coord| >= 2^14`, single-precision float ulp exceeds 1/1024),
 with fixed y-down winding (outer CW / positive signed area, holes CCW / negative signed area)
 and fill_rule = LNV_FILL_NONZERO (identical coverage under LNV_FILL_EVEN_ODD).
+`LNV_ERR_LIMIT_EXCEEDED` is also returned if snap-rounding does not converge or chaining detects
+an unclosed ring (no geometry is silently dropped).
 @thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
@@ -4428,6 +4430,7 @@ LNV_API LnvResult lnv_path_offset(const LnvAllocator *alloc,
 
 Isotropic inward/outward path offset (`distance > 0` expands, `< 0` shrinks).
 Output geometry, fixed-point range, winding, and `fill_rule` match `lnv_path_boolean`.
+With `LNV_STROKE_JOIN_ROUND`, the effective input budget is roughly ~50k segments due to arc expansion.
 @thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
@@ -4443,6 +4446,7 @@ LNV_API LnvResult lnv_path_stroke_to_outline(const LnvAllocator *alloc,
 
 Convert a stroked path (align/cap/join/dash) into a filled outline path.
 Output geometry, fixed-point range, winding, and `fill_rule` match `lnv_path_boolean`.
+With `LNV_STROKE_JOIN_ROUND`, the effective input budget is roughly ~50k segments due to arc expansion.
 @thread any-thread @ownership Caller owns `*out_path`; reuses capacity for matching `alloc`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
