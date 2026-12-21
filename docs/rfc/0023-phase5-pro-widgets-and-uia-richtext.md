@@ -1191,3 +1191,294 @@ LNV_API LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node,
   - 两种模式均在 `ComboBox` 内部挂载一个 `TextField` 子节点，完整复用光标、选区、剪贴板、IME 与撤销栈；键盘焦点位于该子节点上（`ComboBox` 自身 `tabIndex = -1` 以保持单次 Tab 停靠，程序化聚焦 `ComboBox` 转发至子节点），下拉导航键由 `ComboBox` 通过 `LNV_HANDLER_PREVIEW`（tunnel 阶段）先行处理。之前“焦点留在 `ComboBox` 上”仅适用于只读模式。
   - 打字时自动展开；展开期间方向键和打字仅移动高亮而不改变 `selectedIndex`（`Enter`/`Tab`/点击提交，`Esc` 放弃并恢复打开前的值与文字）；收起期间方向键直接改变选中项。
   - 只读模式下输入字符通过 `KEY_DOWN` 跳转到第一个前缀匹配项，不请求系统文字输入。
+
+---
+
+## 12. Revision 6 修订草案（Draft，待架构审定）：`T5-EXT-01` 第一批扩展控件精确公共 API
+
+> **状态**：Draft（待架构审定；**不**在审定前编写 `T5-EXT-01` 实现代码）。本节补齐 §3.2 缺失的 C17/C++17 公共函数签名、描述符、上限、事件载荷、`metadata/ext/` 注册与模块配置，全部新增符号标注 `@stability experimental`，不修改 `specs/abi-1.0.json` 既有 `stable` 基线。
+
+### 12.1 模块配置、构建开关与关键约束
+
+- **CMake 与依赖图**：新增 `LNV_ENABLE_EXT`（默认 `OFF`），构建可选静态库 `Lunivect::Ext`（`src/ext/` 下每个控件独立翻译单元与注册函数以供链接器裁剪）；`tools/checks/modules.json` 增补 `"ext": { "target": "Lunivect::Ext", "deps": ["ui"] }`（与 `docs/architecture/04-modules.md` §1 一致，**零新增模块依赖边**）。关闭 `LNV_ENABLE_EXT=OFF` 时零编译、零符号进入目标产物（配零链接正反证守卫）。
+- **命名冲突修正（实测发现）**：`include/lunivect/animation.h:620` 已冻结 `LnvTimeline` 与 `lnv_timeline_*` 符号。因此 §3.2 中的 `Timeline` 控件统一更名为 **`TimelineView`**（头文件 `include/lunivect/ext/timeline_view.h`，类型 `LnvTimelineView*`，函数 `lnv_timeline_view_*`），避免与 `Animation` 冲突。
+- **公共头边界**：`src/ext/` 绝不包含 `src/ui/` 内部私有头；数组元素结构体（`LnvCodeToken`、`LnvTerminalCell`、`LnvWaveformPeak`）按 `RFC-0021` §3 第 ③ 类规范不带 `uint32_t size`，其余描述符/回调表/事件参数结构体均带 `uint32_t size`。
+- **通用注册约定**：每个控件提供幂等的 `lnv_ext_register_<widget>(LnvUi *ui, LnvWidgetClassId *out_widget)`（重复注册跳过并返回已有 `LnvWidgetClassId`，`out_widget` 可为 `NULL`），另提供汇总入口 `lnv_ext_register_all(LnvUi *ui)`。事件类型命名如下，具体 ID 策略见 `Rev6-OQ-3`。
+
+### 12.2 `CodeEditor`（`include/lunivect/ext/code_editor.h`）
+
+- **硬上限**：单文件文本 **`LNV_CODE_EDITOR_MAX_BYTES = 64u * 1024u * 1024u`**（64 MiB）、最大行数 **`LNV_CODE_EDITOR_MAX_LINES = 1000000u`**、单行最大着色 token 数 **`LNV_CODE_EDITOR_MAX_LINE_TOKENS = 4096u`**、调色板槽位 **`LNV_CODE_EDITOR_MAX_STYLES = 64u`**、折叠区间 **`LNV_CODE_EDITOR_MAX_FOLDS = 65536u`**。
+- **元数据（`metadata/ext/CodeEditor.json`）**：属性 `readOnly`（Bool，`false`）、`showLineNumbers`（Bool，`true`）、`highlightCurrentLine`（Bool，`true`）、`tabSize`（Int32，`4`，范围 `1..16`）、`fontSize`（Float，`13.0`）、`wordWrap`（Bool，`false`）；事件 `onChange`（复用 UI `LNV_UI_EVENT_CHANGE`）、`onCodeCaretChange`（`LnvCodeCaretEventArgs`）。
+- **核心类型与 API（全部 `@stability experimental`）**：
+
+```c
+#define LNV_CODE_EDITOR_MAX_BYTES       (64u * 1024u * 1024u)
+#define LNV_CODE_EDITOR_MAX_LINES       1000000u
+#define LNV_CODE_EDITOR_MAX_LINE_TOKENS 4096u
+#define LNV_CODE_EDITOR_MAX_STYLES      64u
+#define LNV_CODE_EDITOR_MAX_FOLDS       65536u
+
+typedef struct LnvCodeToken {
+    uint32_t start_byte; /* line-relative UTF-8 byte offset */
+    uint32_t len_bytes;  /* non-zero; tokens must be strictly non-overlapping and sorted */
+    uint16_t style_id;   /* index into palette [0, LNV_CODE_EDITOR_MAX_STYLES) */
+    uint16_t flags;      /* reserved; 0 */
+} LnvCodeToken;
+
+typedef struct LnvCodeHighlighterVtbl {
+    uint32_t size; /* = sizeof(LnvCodeHighlighterVtbl) */
+    /**
+     * Tokenize one UTF-8 line `[line_utf8, line_utf8 + len)` into `out_tokens[0..max_tokens-1]`.
+     * Called only for visible lines plus +/-32 overscan lines; must be reentrancy-safe (read-only).
+     */
+    uint32_t (*tokenize_line)(void *user, uint32_t line_index, const char *line_utf8, size_t len,
+                              uint64_t in_state, uint64_t *out_state,
+                              LnvCodeToken *out_tokens, uint32_t max_tokens);
+    void *user;
+} LnvCodeHighlighterVtbl;
+
+typedef struct LnvCodeCaretEventArgs {
+    uint32_t size;
+    uint32_t line;
+    uint32_t column_byte;
+    uint64_t offset_byte;
+} LnvCodeCaretEventArgs;
+
+/* @thread ui-thread @ownership borrows ui @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_ext_register_code_editor(LnvUi *ui, LnvWidgetClassId *out_widget);
+
+/* Replace full UTF-8 text atomically (rejects invalid UTF-8 with LNV_ERR_INVALID_DATA).
+ * @thread ui-thread @ownership borrows ui and text_utf8 (copied internally)
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_code_editor_set_text(LnvUi *ui, LnvNode node, const char *text_utf8, size_t len);
+
+/* Read full UTF-8 text (NUL-terminated when cap > 0). On small cap writes required bytes (excl. NUL) to *out_len and returns LNV_ERR_LIMIT_EXCEEDED.
+ * @thread ui-thread @ownership borrows ui; writes out_buf / *out_len
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_code_editor_get_text(const LnvUi *ui, LnvNode node, char *out_buf, size_t cap, size_t *out_len);
+
+/* Install/clear (vtbl == NULL) incremental line highlighter; invalidates cached line states.
+ * @thread ui-thread @ownership borrows ui and vtbl (must remain valid until replaced/cleared/destroyed)
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_code_editor_set_highlighter(LnvUi *ui, LnvNode node, const LnvCodeHighlighterVtbl *vtbl);
+
+/* Replace foreground colors for style_id [0..count-1].
+ * @thread ui-thread @ownership borrows ui and colors (copied internally)
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_code_editor_set_palette(LnvUi *ui, LnvNode node, const LnvColor8 *colors, uint32_t count);
+
+/* Define/toggle/clear foldable line ranges [start_line, end_line] (0-based inclusive, start_line < end_line).
+ * @thread ui-thread @ownership borrows ui
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_code_editor_set_fold(LnvUi *ui, LnvNode node, uint32_t start_line, uint32_t end_line, bool collapsed);
+LNV_API LnvResult lnv_code_editor_clear_folds(LnvUi *ui, LnvNode node);
+
+/* Move caret/scroll viewport (0-based line, UTF-8 byte column clamped to codepoint boundary).
+ * @thread ui-thread @ownership borrows ui
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_code_editor_set_caret(LnvUi *ui, LnvNode node, uint32_t line, uint32_t column_byte);
+LNV_API LnvResult lnv_code_editor_scroll_to_line(LnvUi *ui, LnvNode node, uint32_t line);
+LNV_API LnvResult lnv_code_editor_line_count(const LnvUi *ui, LnvNode node, uint32_t *out_lines);
+```
+
+### 12.3 `TerminalView`（`include/lunivect/ext/terminal_view.h`）
+
+- **纯视图安全边界**：不内置 PTY 或子进程；字节流由宿主经 `feed` 推入，键盘/粘贴输入通过 `onTerminalInput`（`LnvTerminalInputEventArgs`）回传宿主。畸形/未知 CSI 与 OSC 按 ECMA-48 状态机静默丢弃；配独立 `fuzz_terminal_vt` 目标并接入 CI。
+- **硬上限**：网格最大 **`512 × 512`**、回滚默认 `4000` 行 / 硬上限 **`100000`** 行、单次 `feed` 上限 **`1048576`** 字节（1 MiB）、CSI 参数上限 `16`、OSC 负载上限 `4096` 字节、单次 `onTerminalInput` 缓冲上限 `4096` 字节。
+- **元数据（`metadata/ext/TerminalView.json`）**：属性 `cols`（Int32，`80`，`1..512`）、`rows`（Int32，`24`，`1..512`）、`scrollbackLimit`（Int32，`4000`，`0..100000`）、`fontSize`（Float，`13.0`）；事件 `onTerminalInput`（直接路由，`LnvTerminalInputEventArgs`）、`onTerminalResize`（`LnvTerminalResizeEventArgs`）。
+- **核心类型与 API（全部 `@stability experimental`）**：
+
+```c
+#define LNV_TERMINAL_MAX_COLS        512u
+#define LNV_TERMINAL_MAX_ROWS        512u
+#define LNV_TERMINAL_MAX_SCROLLBACK  100000u
+#define LNV_TERMINAL_MAX_FEED_BYTES  (1024u * 1024u)
+#define LNV_TERMINAL_MAX_CSI_PARAMS  16u
+#define LNV_TERMINAL_MAX_OSC_BYTES   4096u
+
+typedef uint32_t LnvTerminalCellFlags;
+#define LNV_TERM_CELL_BOLD      0x1u
+#define LNV_TERM_CELL_ITALIC    0x2u
+#define LNV_TERM_CELL_UNDERLINE 0x4u
+#define LNV_TERM_CELL_INVERSE   0x8u
+#define LNV_TERM_CELL_WIDE      0x10u
+#define LNV_TERM_CELL_CONT      0x20u /* trailing cell of a wide glyph */
+
+typedef struct LnvTerminalCell {
+    uint32_t codepoint; /* Unicode scalar value; 0 = empty cell */
+    LnvColor8 fg;
+    LnvColor8 bg;
+    uint16_t flags;     /* LnvTerminalCellFlags */
+    uint16_t reserved;
+} LnvTerminalCell;
+
+typedef struct LnvTerminalInputEventArgs {
+    uint32_t size;
+    const uint8_t *bytes; /* valid only synchronously during callback */
+    uint32_t len;
+} LnvTerminalInputEventArgs;
+
+typedef struct LnvTerminalResizeEventArgs {
+    uint32_t size;
+    uint32_t cols;
+    uint32_t rows;
+} LnvTerminalResizeEventArgs;
+
+/* @thread ui-thread @ownership borrows ui @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_ext_register_terminal_view(LnvUi *ui, LnvWidgetClassId *out_widget);
+
+/* Feed VT100/ANSI/CSI/OSC/SGR bytes (untrusted input; never executes processes or reads host FS).
+ * @thread ui-thread @ownership borrows ui and bytes
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD */
+LNV_API LnvResult lnv_terminal_view_feed(LnvUi *ui, LnvNode node, const uint8_t *bytes, size_t len);
+
+/* Reset screen buffer, scrollback, cursor, and parser state. */
+LNV_API LnvResult lnv_terminal_view_clear(LnvUi *ui, LnvNode node);
+LNV_API LnvResult lnv_terminal_view_set_grid_size(LnvUi *ui, LnvNode node, uint32_t cols, uint32_t rows);
+LNV_API LnvResult lnv_terminal_view_get_grid_size(const LnvUi *ui, LnvNode node, uint32_t *out_cols, uint32_t *out_rows);
+LNV_API LnvResult lnv_terminal_view_set_scrollback_limit(LnvUi *ui, LnvNode node, uint32_t max_lines);
+
+/* Inspect visible viewport cell at (row, col) and cursor position (0-based). */
+LNV_API LnvResult lnv_terminal_view_get_cell(const LnvUi *ui, LnvNode node, uint32_t row, uint32_t col, LnvTerminalCell *out_cell);
+LNV_API LnvResult lnv_terminal_view_get_cursor(const LnvUi *ui, LnvNode node, uint32_t *out_row, uint32_t *out_col, bool *out_visible);
+
+/* Copy plain UTF-8 text of visible screen or active selection (small cap -> LNV_ERR_LIMIT_EXCEEDED + *out_len). */
+LNV_API LnvResult lnv_terminal_view_copy_text(const LnvUi *ui, LnvNode node, bool selection_only,
+                                              char *out_buf, size_t cap, size_t *out_len);
+```
+
+### 12.4 `TimelineView`（`include/lunivect/ext/timeline_view.h`）
+
+- **硬上限**：单次查询/显示轨道上限 **`LNV_TIMELINE_VIEW_MAX_TRACKS = 1024u`**、单轨道标签 `256` 字节、标记点上限 **`4096u`**。
+- **元数据（`metadata/ext/TimelineView.json`）**：属性 `fps`（Float，`60.0`，`1.0..240.0`）、`showFrames`（Bool，`false`）、`durationSec`（Float，`10.0`）、`trackHeight`（Float，`28.0`）、`headerWidth`（Float，`180.0`）；事件 `onSeek`（`LnvTimelineViewSeekEventArgs`）、`onItemMove`（`LnvTimelineViewMoveEventArgs`）、`onSelectionChange`。
+- **核心类型与 API（全部 `@stability experimental`）**：
+
+```c
+#define LNV_TIMELINE_VIEW_MAX_TRACKS  1024u
+#define LNV_TIMELINE_VIEW_MAX_MARKERS 4096u
+
+typedef struct LnvTimelineViewTrack {
+    uint32_t size;
+    uint64_t track_id;
+    const char *label_utf8;
+    uint32_t item_count;
+    bool expanded;
+    bool is_group;
+} LnvTimelineViewTrack;
+
+typedef struct LnvTimelineViewItem {
+    uint32_t size;
+    uint64_t item_id;
+    double start_sec;
+    double duration_sec; /* 0.0 = keyframe diamond; > 0.0 = clip bar */
+    LnvColor8 color;
+} LnvTimelineViewItem;
+
+typedef struct LnvTimelineViewMarker {
+    uint32_t size;
+    double time_sec;
+    const char *label_utf8;
+    LnvColor8 color;
+} LnvTimelineViewMarker;
+
+typedef struct LnvTimelineViewModel LnvTimelineViewModel;
+typedef struct LnvTimelineViewModelVtbl {
+    uint32_t size;
+    uint32_t (*track_count)(const LnvTimelineViewModel *m);
+    LnvResult (*get_track)(const LnvTimelineViewModel *m, uint32_t index, LnvTimelineViewTrack *out);
+    LnvResult (*get_item)(const LnvTimelineViewModel *m, uint64_t track_id, uint32_t item_index, LnvTimelineViewItem *out);
+    /* Optional writeback when user commits a clip/keyframe drag; NULL = read-only. */
+    LnvResult (*move_item)(LnvTimelineViewModel *m, uint64_t track_id, uint64_t item_id,
+                           double new_start_sec, double new_duration_sec);
+} LnvTimelineViewModelVtbl;
+
+struct LnvTimelineViewModel {
+    const LnvTimelineViewModelVtbl *vtbl;
+};
+
+typedef struct LnvTimelineViewSeekEventArgs {
+    uint32_t size;
+    double time_sec;
+} LnvTimelineViewSeekEventArgs;
+
+typedef struct LnvTimelineViewMoveEventArgs {
+    uint32_t size;
+    uint64_t track_id;
+    uint64_t item_id;
+    double new_start_sec;
+    double new_duration_sec;
+} LnvTimelineViewMoveEventArgs;
+
+/* @thread ui-thread @ownership borrows ui/model; markers copied internally */
+LNV_API LnvResult lnv_ext_register_timeline_view(LnvUi *ui, LnvWidgetClassId *out_widget);
+LNV_API LnvResult lnv_timeline_view_set_model(LnvUi *ui, LnvNode node, LnvTimelineViewModel *model);
+LNV_API LnvResult lnv_timeline_view_refresh(LnvUi *ui, LnvNode node);
+LNV_API LnvResult lnv_timeline_view_set_playhead(LnvUi *ui, LnvNode node, double time_sec);
+LNV_API LnvResult lnv_timeline_view_get_playhead(const LnvUi *ui, LnvNode node, double *out_time_sec);
+LNV_API LnvResult lnv_timeline_view_set_view_range(LnvUi *ui, LnvNode node, double start_sec, double end_sec);
+LNV_API LnvResult lnv_timeline_view_set_markers(LnvUi *ui, LnvNode node,
+                                                const LnvTimelineViewMarker *markers, uint32_t count);
+LNV_API LnvResult lnv_timeline_view_get_selected(const LnvUi *ui, LnvNode node,
+                                                 uint64_t *out_track_id, uint64_t *out_item_id, bool *out_has_selection);
+```
+
+### 12.5 `WaveformView` 与 `SpectrumView`（`include/lunivect/ext/audio_views.h`）
+
+- **零依赖 `Lunivect::Audio`**：仅依赖 `Lunivect::UI`（传递使用 `Render2D`）。
+- **硬上限**：单次峰值数组上限 **`LNV_WAVEFORM_MAX_PEAKS = 1048576u`**；频谱 bin 数量范围 **`[16u, 4096u]`**（`LNV_SPECTRUM_MIN_BINS` / `LNV_SPECTRUM_MAX_BINS`）。
+- **元数据（`metadata/ext/WaveformView.json`、`SpectrumView.json`）**：
+  - `WaveformView`：属性 `progress`（Float，`0.0`，`0.0..1.0`）、`showCenterLine`（Bool，`true`）；事件 `onSeek`（`LnvAudioSeekEventArgs`）。
+  - `SpectrumView`：属性 `minDb`（Float，`-90.0`）、`maxDb`（Float，`0.0`）、`peakDecayPerSec`（Float，`24.0`）、`mode`（Enum：`bars|curve`，`bars`）、`freqScale`（Enum：`linear|log`，`log`）。
+- **核心类型与 API（全部 `@stability experimental`）**：
+
+```c
+#define LNV_WAVEFORM_MAX_PEAKS 1048576u
+#define LNV_SPECTRUM_MIN_BINS  16u
+#define LNV_SPECTRUM_MAX_BINS  4096u
+
+typedef struct LnvWaveformPeak {
+    float min_val; /* finite, expected in [-1.0, 1.0] (clamped at draw time) */
+    float max_val; /* finite, >= min_val (swapped/clamped if inverted) */
+} LnvWaveformPeak;
+
+typedef struct LnvAudioSeekEventArgs {
+    uint32_t size;
+    double normalized_pos; /* [0.0, 1.0] */
+} LnvAudioSeekEventArgs;
+
+typedef uint32_t LnvSpectrumMode;
+#define LNV_SPECTRUM_MODE_BARS  0u
+#define LNV_SPECTRUM_MODE_CURVE 1u
+
+typedef uint32_t LnvSpectrumFreqScale;
+#define LNV_SPECTRUM_FREQ_LINEAR 0u
+#define LNV_SPECTRUM_FREQ_LOG    1u
+
+/* @thread ui-thread @ownership borrows ui and peaks/bins (deep-copied into ui-owned widget state) */
+LNV_API LnvResult lnv_ext_register_waveform_view(LnvUi *ui, LnvWidgetClassId *out_widget);
+LNV_API LnvResult lnv_waveform_view_set_peaks(LnvUi *ui, LnvNode node,
+                                              const LnvWaveformPeak *peaks, uint32_t count);
+LNV_API LnvResult lnv_waveform_view_set_progress(LnvUi *ui, LnvNode node, double normalized_pos);
+LNV_API LnvResult lnv_waveform_view_set_view_range(LnvUi *ui, LnvNode node, double start_norm, double end_norm);
+
+LNV_API LnvResult lnv_ext_register_spectrum_view(LnvUi *ui, LnvWidgetClassId *out_widget);
+LNV_API LnvResult lnv_spectrum_view_set_bins(LnvUi *ui, LnvNode node,
+                                             const float *bins_db, uint32_t count);
+LNV_API LnvResult lnv_spectrum_view_set_range_db(LnvUi *ui, LnvNode node, float min_db, float max_db);
+LNV_API LnvResult lnv_spectrum_view_set_peak_decay(LnvUi *ui, LnvNode node, float db_per_sec);
+LNV_API LnvResult lnv_spectrum_view_set_mode(LnvUi *ui, LnvNode node, LnvSpectrumMode mode);
+LNV_API LnvResult lnv_spectrum_view_set_freq_scale(LnvUi *ui, LnvNode node, LnvSpectrumFreqScale scale);
+LNV_API LnvResult lnv_spectrum_view_reset_peaks(LnvUi *ui, LnvNode node);
+```
+
+### 12.6 开放问题（`Rev6-OQ-1` 至 `Rev6-OQ-3`，待架构审定）
+
+- **`Rev6-OQ-1`（外部控件实例状态访问，阻塞 `T5-EXT-01` 编码）**：当前 `include/lunivect/ui.h` 仅在 `LnvWidgetCallbacks` 内向控件暴露 `self->state`，没有公开接口让 `Lunivect::Ext`（如 `lnv_terminal_view_feed(ui, node, ...)`）从 `(ui, node)` 取回控件实例状态。
+  - **方案 A（推荐）**：在 `include/lunivect/ui.h` 增量新增 `@stability experimental` 函数 `LNV_API void *lnv_node_widget_state(LnvUi *ui, LnvNode node, LnvWidgetClassId expected_class);`（校验 owner 线程、句柄存活及 `node` 属于 `expected_class` 或其子类，否则返回 `NULL`），同时惠及所有 `Ext` 与第三方自定义控件，无全局可变状态。
+  - **方案 B**：不改 `ui.h`，在 `src/ext/` 内维护互斥锁保护的全局哈希表 `(ui, node.id) -> state *`（引入全局可变状态，违背 `04-modules.md` §6）。
+- **`Rev6-OQ-2`（`CodeEditor` 行存储核与私有头隔离）**：§3.2 曾写“复用 `TextArea` 行存储与编辑内核”，但 §3 同时禁止 `src/ext/` 包含 `src/ui/` 私有头。
+  - **方案 A（推荐）**：`CodeEditor` 在 `src/ext/` 内实现独立轻量行数组/间隙编辑核（复用 `Core` UTF-8 工具与 `LnvUndoStack`），严守模块边界，不扩大 `ui_pro.h` 公共面。
+  - **方案 B**：在 `include/lunivect/ui_pro.h` 额外公开 `TextArea` 底层编辑核缓冲 API 供 `Ext` 复用。
+- **`Rev6-OQ-3`（扩展控件事件 ID 分配）**：
+  - **方案 A（推荐）**：扩展控件使用既有稳定接口 `lnv_ui_register_event` 动态注册（ID `>= 0x10000`），应用与测试经 `lnv_ui_find_event(ui, "<name>", &id)` 查询，`metadata/ext/` 仅声明名称与路由，零改动 `ui.h` / `metadata/ids.json`。
+  - **方案 B**：在 `metadata/ids.json` 与公共头静态预留 `272u+` 给扩展控件（紧耦合 `UI` 核心 ID 表）。
