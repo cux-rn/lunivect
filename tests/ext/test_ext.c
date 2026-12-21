@@ -18,6 +18,7 @@ static void ext_worker_fn_(void *arg)
 
 static void test_ext_register_all(void)
 {
+    LnvContextDesc cd = lnv_context_desc_default();
     LnvContext *ctx = NULL;
     LnvUi *ui = NULL;
     ExtWorkerArgs_ wa;
@@ -25,7 +26,8 @@ static void test_ext_register_all(void)
 
     LNV_CHECK_EQ_INT(lnv_ext_register_all(NULL), LNV_ERR_INVALID_ARGUMENT);
 
-    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
     LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
 
     /* Idempotent registration on owner thread. */
