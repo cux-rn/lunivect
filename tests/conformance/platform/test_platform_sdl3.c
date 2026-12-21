@@ -5073,7 +5073,7 @@ static void test_overlay_window_sdl3(void)
                             AcquireSRWLockExclusive(&ov->lock);
                             LNV_REQUIRE(ov->gpu_ctx != NULL);
                             LNV_CHECK_EQ_U64((uint64_t)lnv_dcomp_alpha_mode_for_test_((const LnvDCompState_ *)ov->gpu_ctx),
-                                             3u); /* DXGI_ALPHA_MODE_PREMULTIPLIED */
+                                             1u); /* DXGI_ALPHA_MODE_PREMULTIPLIED */
                             LNV_CHECK(fabsf(lnv_dcomp_opacity_for_test_((const LnvDCompState_ *)ov->gpu_ctx) - 0.8f) <
                                       1e-5f);
                             LNV_CHECK(fabsf(ov->applied_opacity - 0.8f) < 1e-5f);
@@ -5133,7 +5133,7 @@ static void test_overlay_window_sdl3(void)
                                           bx, by, 200, 140, NULL, NULL, bgwc.hInstance, NULL);
                 LNV_REQUIRE(bg_hwnd != NULL);
                 ShowWindow(bg_hwnd, SW_SHOWNOACTIVATE);
-                UpdateWindow(bg_hwnd);
+                (void)RedrawWindow(bg_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
 
                 wd = lnv_platform_window_desc_default();
                 wd.width = 120;
@@ -5148,8 +5148,7 @@ static void test_overlay_window_sdl3(void)
                                                                    (LONG_PTR)ov_ct_red_wndproc_);
                 (void)SetWindowPos(norm_hwnd, HWND_TOPMOST, bx + 40, by + 30, 120, 80, SWP_NOACTIVATE);
                 LNV_CHECK_OK(lnv_platform_window_show(norm_w));
-                InvalidateRect(norm_hwnd, NULL, TRUE);
-                UpdateWindow(norm_hwnd);
+                (void)RedrawWindow(norm_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_FRAME);
                 while (lnv_platform_poll_event(f.p, &ev)) {}
                 GdiFlush();
                 (void)DwmFlush();
@@ -5167,11 +5166,14 @@ static void test_overlay_window_sdl3(void)
                     LNV_REQUIRE(screen_dc != NULL);
                     px = GetPixel(screen_dc, pt.x, pt.y);
                     LNV_CHECK(px != CLR_INVALID);
+                    if (!(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80)) {
+                        printf("  diag: before click-through rgb=(%u,%u,%u)\n",
+                               (unsigned)GetRValue(px), (unsigned)GetGValue(px), (unsigned)GetBValue(px));
+                    }
                     LNV_CHECK(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80);
 
                     LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, norm_w, true));
-                    InvalidateRect(norm_hwnd, NULL, TRUE);
-                    UpdateWindow(norm_hwnd);
+                    (void)RedrawWindow(norm_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_FRAME);
                     while (lnv_platform_poll_event(f.p, &ev)) {}
                     GdiFlush();
                     (void)DwmFlush();
@@ -5182,13 +5184,16 @@ static void test_overlay_window_sdl3(void)
                     if (ov_hwnd_is_own_process_(hit)) {
                         px = GetPixel(screen_dc, pt.x, pt.y);
                         LNV_CHECK(px != CLR_INVALID);
+                        if (!(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80)) {
+                            printf("  diag: during click-through rgb=(%u,%u,%u)\n",
+                                   (unsigned)GetRValue(px), (unsigned)GetGValue(px), (unsigned)GetBValue(px));
+                        }
                         /* Normal click-through window must stay visible (red), NOT disappear to blue. */
                         LNV_CHECK(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80);
                     }
 
                     LNV_CHECK_OK(lnv_platform_window_set_click_through(f.p, norm_w, false));
-                    InvalidateRect(norm_hwnd, NULL, TRUE);
-                    UpdateWindow(norm_hwnd);
+                    (void)RedrawWindow(norm_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_FRAME);
                     while (lnv_platform_poll_event(f.p, &ev)) {}
                     GdiFlush();
                     (void)DwmFlush();
@@ -5197,6 +5202,10 @@ static void test_overlay_window_sdl3(void)
                     if (ov_hwnd_is_own_process_(hit)) {
                         px = GetPixel(screen_dc, pt.x, pt.y);
                         LNV_CHECK(px != CLR_INVALID);
+                        if (!(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80)) {
+                            printf("  diag: after click-through rgb=(%u,%u,%u)\n",
+                                   (unsigned)GetRValue(px), (unsigned)GetGValue(px), (unsigned)GetBValue(px));
+                        }
                         LNV_CHECK(GetRValue(px) > 180 && GetGValue(px) < 80 && GetBValue(px) < 80);
                     }
                     ReleaseDC(NULL, screen_dc);
