@@ -2186,6 +2186,9 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
     LnvNode parent_ui = inst_enclosing_ui_parent_(inst, rep);
     LnvNode end_before_ui = inst_find_before_ui_node_(rep);
     LnvLayoutInstNode_ **desired = NULL;
+    LnvLayoutInstNode_ **old_order = NULL;
+    uint32_t old_cnt = 0u;
+    LnvLayoutInstNode_ *oc_it = NULL;
     uint8_t *is_reused = NULL;
     LnvResult r = LNV_OK;
 
@@ -2232,9 +2235,6 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
         goto out;
     }
 
-    LnvLayoutInstNode_ **old_order = NULL;
-    uint32_t old_cnt = 0u;
-    LnvLayoutInstNode_ *oc_it;
     for (oc_it = rep->first_child; oc_it != NULL; oc_it = oc_it->next_sibling) old_cnt++;
     if (old_cnt > 0u) {
         uint32_t oi = 0u;

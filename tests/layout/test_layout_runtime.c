@@ -4439,6 +4439,8 @@ static void test_b4_n_inline_style_uses_parent_theme(void)
     LNV_REQUIRE(lnv_theme_create(ctx, &td, &pth) == LNV_OK);
     LNV_REQUIRE(lnv_node_set_theme(ui, parent, pth) == LNV_OK);
 
+    /* Smoke test: inst_build_widget_node_ attaches in->ui_node to parent_ui before
+     * inst_apply_widget_attrs_, so plain widget nodes already see parent_ui's theme on main. */
     doc = ki299_load_doc_(ctx, k_src, NULL, "b4_n");
     LNV_REQUIRE(doc != NULL);
     idesc.parent = parent;
@@ -4465,18 +4467,14 @@ static void test_b4_o_float_to_int32_overflow_checked(void)
     static const char k_src[] =
         "--! lnvl 1\n"
         "{ TextField; maxLength = 5; text = \"kept\"; }\n";
-    static const char k_rep[] =
-        "--! lnvl 1\n"
-        "{ Column; { Repeat; items = bind \"items\"; { Text; text = bind \"item.t\"; }; }; }\n";
     LnvContext *ctx = NULL;
     LnvUi *ui = NULL;
-    LnvStore *st = NULL;
     const LnvAllocator *al = NULL;
     LnvlCst *cst = NULL;
     LnvlSemaDoc *sdoc = NULL;
     LnvlSemaDiagList *diags = NULL;
     LnvLayoutDiagList *ldiags = NULL;
-    LnvLayoutDoc *bdoc = NULL, *rdoc = NULL;
+    LnvLayoutDoc *bdoc = NULL;
     LnvLayoutInstance *inst = NULL;
     LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
     LnvResult eval_err = LNV_OK;
@@ -4486,7 +4484,6 @@ static void test_b4_o_float_to_int32_overflow_checked(void)
     size_t bin_len = 0u;
     uint32_t i;
     bool mutated = false;
-    LnvValue fv;
 
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
     LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
@@ -4526,14 +4523,34 @@ static void test_b4_o_float_to_int32_overflow_checked(void)
     lnv_layout_instance_destroy(inst);
     inst = NULL;
     lnv_layout_doc_release(bdoc);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
 
-    /* Smoke test: Repeat count float -1e20f produces 0 items with no UB. */
+static void test_b4_o_repeat_float_count_ubsan(void)
+{
+    static const char k_rep[] =
+        "--! lnvl 1\n"
+        "{ Column; { Repeat; items = bind \"items\"; { Text; text = bind \"item.t\"; }; }; }\n";
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvLayoutDoc *rdoc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvValue fv;
+
+    /* Repeat count float -1e20f must produce 0 items without signed int32 UB under UBSan. */
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    ki299_register_widgets_(ui);
     LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
-    fv.type = LNV_VALUE_FLOAT; fv.u.f = -1e20f;
+    memset(&fv, 0, sizeof(fv));
+    fv.type = LNV_VALUE_FLOAT;
+    fv.u.f = -1e20f;
     LNV_CHECK_OK(lnv_store_set(st, "items.count", &fv));
     rdoc = ki299_load_doc_(ctx, k_rep, NULL, "b4_o_rep");
     LNV_REQUIRE(rdoc != NULL);
-    idesc = lnv_layout_instantiate_desc_default();
     idesc.model = lnv_store_model(st);
     LNV_REQUIRE(lnv_layout_instantiate(ui, rdoc, &idesc, &inst) == LNV_OK);
     LNV_CHECK_EQ_U64(lnv_node_child_count(ui, lnv_layout_instance_root(inst)), 0u);
@@ -4547,7 +4564,7 @@ static void test_b4_o_float_to_int32_overflow_checked(void)
 static void test_b4_p_binary_valp_and_styl_bounds(void)
 {
     static const char k_img[] =
-        "--! lnvl 1\n{ Image; source = res \"res://icons/a.png\"; }\n";
+        "--! lnvl 1\n{ Column; { Image; source = res \"res://icons/a.png\"; }; { Text; text = \"http://evil/a.png\"; }; }\n";
     static const char k_br[] =
         "--! lnvl 1\n{ Panel; background = { type = \"linear\", from = { 0, 0 }, to = { 1, 0 }, stops = { { 0.2, \"#FFFFFF\" }, { 0.8, \"#000000\" } }, spread = \"pad\" }; }\n";
     static const char k_tr[] =
@@ -4577,9 +4594,18 @@ static void test_b4_p_binary_valp_and_styl_bounds(void)
         lnvl_sema_diag_list_destroy(diags);
         lnvl_cst_destroy(cst);
         if (case_i == 0) {
+            uint32_t bad_str_idx = UINT32_MAX;
             for (i = 0u; i < sdoc->string_count; ++i) {
-                if (strcmp(sdoc->strings[i], "res://icons/a.png") == 0) {
-                    memcpy(sdoc->strings[i], "http://evil/a.png", 17u);
+                if (strcmp(sdoc->strings[i], "http://evil/a.png") == 0) {
+                    bad_str_idx = i;
+                    break;
+                }
+            }
+            LNV_REQUIRE(bad_str_idx != UINT32_MAX);
+            /* Keep RESR valid ("res://icons/a.png"), repoint VALP_IMAGE to non-RESR unsafe string. */
+            for (i = 0u; i < sdoc->val_count; ++i) {
+                if (sdoc->vals[i].kind == LNVL_VALP_IMAGE) {
+                    sdoc->vals[i].u.str_idx = bad_str_idx;
                     mutated = true;
                     break;
                 }
@@ -4655,7 +4681,7 @@ static void test_b4_q_destroy_wrong_thread(void)
 static void test_b4_r_repeat_prefix_overflow_and_dyn_path(void)
 {
     static const char k_dyn[] =
-        "--! lnvl 1\n{ Column; { Text; text = bind \"base[idx + 0]\"; }; }\n";
+        "--! lnvl 1\n{ Column; { Text; text = bind { \"base[idx + 0]\", mode = \"onetime\" }; }; }\n";
     LnvContext *ctx = NULL;
     LnvUi *ui = NULL;
     LnvStore *st = NULL;
@@ -4680,7 +4706,7 @@ static void test_b4_r_repeat_prefix_overflow_and_dyn_path(void)
         LNV_CHECK_OK(lnv_store_set(st, cnt_key, &v));
     }
     snprintf(rep_src, sizeof(rep_src),
-             "--! lnvl 1\n{ Column; { Repeat; items = bind \"%s\"; { Text; text = bind \"item.longname\"; }; }; }\n",
+             "--! lnvl 1\n{ Column; { Repeat; items = bind \"%s\"; { Text; text = bind { \"item.longname\", mode = \"onetime\" }; }; }; }\n",
              long_path);
     idesc.model = lnv_store_model(st);
     idesc.on_eval_error = b4_err_cb_;
@@ -5166,6 +5192,7 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.b4_j_comp_brush_params_isolated", test_b4_j_comp_brush_params_isolated },
     { "layout.runtime.b4_n_inline_style_uses_parent_theme", test_b4_n_inline_style_uses_parent_theme },
     { "layout.runtime.b4_o_float_to_int32_overflow_checked", test_b4_o_float_to_int32_overflow_checked },
+    { "layout.runtime.b4_o_repeat_float_count_ubsan", test_b4_o_repeat_float_count_ubsan },
     { "layout.runtime.b4_p_binary_valp_and_styl_bounds", test_b4_p_binary_valp_and_styl_bounds },
     { "layout.runtime.b4_q_destroy_wrong_thread", test_b4_q_destroy_wrong_thread },
     { "layout.runtime.b4_r_repeat_prefix_overflow_and_dyn_path", test_b4_r_repeat_prefix_overflow_and_dyn_path },
