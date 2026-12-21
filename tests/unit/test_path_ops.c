@@ -16,19 +16,24 @@
 typedef struct PoCntAlloc_ {
     LnvAllocator iface;
     const LnvAllocator *inner;
-    uint64_t alloc_count;
-    uint64_t realloc_count;
-    uint64_t free_count;
-    uint64_t live_bytes;
+    LnvAtomicU64 alloc_count;
+    LnvAtomicU64 realloc_count;
+    LnvAtomicU64 free_count;
+    LnvAtomicU64 live_bytes;
 } PoCntAlloc_;
+
+static uint64_t po_cnt_load_(const LnvAtomicU64 *a)
+{
+    return lnv_atomic_load_u64(a, LNV_ORDER_RELAXED);
+}
 
 static void *po_cnt_alloc_(void *user, size_t size, size_t align)
 {
     PoCntAlloc_ *c = (PoCntAlloc_ *)user;
     void *p = lnv_alloc(c->inner, size, align);
     if (p != NULL) {
-        c->alloc_count++;
-        c->live_bytes += (uint64_t)size;
+        (void)lnv_atomic_fetch_add_u64(&c->alloc_count, 1u, LNV_ORDER_RELAXED);
+        (void)lnv_atomic_fetch_add_u64(&c->live_bytes, (uint64_t)size, LNV_ORDER_RELAXED);
     }
     return p;
 }
@@ -38,8 +43,9 @@ static void *po_cnt_realloc_(void *user, void *ptr, size_t old_size, size_t new_
     PoCntAlloc_ *c = (PoCntAlloc_ *)user;
     void *p = lnv_realloc(c->inner, ptr, old_size, new_size, align);
     if (p != NULL) {
-        c->realloc_count++;
-        c->live_bytes = (uint64_t)((int64_t)c->live_bytes - (int64_t)old_size + (int64_t)new_size);
+        (void)lnv_atomic_fetch_add_u64(&c->realloc_count, 1u, LNV_ORDER_RELAXED);
+        (void)lnv_atomic_fetch_add_u64(&c->live_bytes, (uint64_t)new_size, LNV_ORDER_RELAXED);
+        (void)lnv_atomic_fetch_sub_u64(&c->live_bytes, (uint64_t)old_size, LNV_ORDER_RELAXED);
     }
     return p;
 }
@@ -48,8 +54,8 @@ static void po_cnt_free_(void *user, void *ptr, size_t size, size_t align)
 {
     PoCntAlloc_ *c = (PoCntAlloc_ *)user;
     if (ptr != NULL) {
-        c->free_count++;
-        c->live_bytes -= (uint64_t)size;
+        (void)lnv_atomic_fetch_add_u64(&c->free_count, 1u, LNV_ORDER_RELAXED);
+        (void)lnv_atomic_fetch_sub_u64(&c->live_bytes, (uint64_t)size, LNV_ORDER_RELAXED);
         lnv_free(c->inner, ptr, size, align);
     }
 }
@@ -383,7 +389,7 @@ static void test_path_ops_boolean_oracle(void)
                      LNV_ERR_INVALID_ARGUMENT);
 
     lnv_path_owned_free(&out);
-    LNV_CHECK_EQ_U64(ca.live_bytes, 0u);
+    LNV_CHECK_EQ_U64(po_cnt_load_(&ca.live_bytes), 0u);
 }
 
 static void test_path_ops_offset_and_collapse(void)
@@ -427,7 +433,7 @@ static void test_path_ops_offset_and_collapse(void)
     LNV_CHECK_EQ_U64((uint64_t)out.verb_count, 0u);
 
     lnv_path_owned_free(&out);
-    LNV_CHECK_EQ_U64(ca.live_bytes, 0u);
+    LNV_CHECK_EQ_U64(po_cnt_load_(&ca.live_bytes), 0u);
 }
 
 static void test_path_ops_stroke_to_outline(void)
@@ -603,7 +609,7 @@ static void test_path_ops_stroke_to_outline(void)
     }
 
     lnv_path_owned_free(&out);
-    LNV_CHECK_EQ_U64(ca.live_bytes, 0u);
+    LNV_CHECK_EQ_U64(po_cnt_load_(&ca.live_bytes), 0u);
 }
 
 static void test_path_ops_simplify(void)
@@ -655,7 +661,7 @@ static void test_path_ops_simplify(void)
     LNV_CHECK_EQ_INT(lnv_path_simplify(&ca.iface, &dc, nan_v, &out), LNV_ERR_INVALID_ARGUMENT);
 
     lnv_path_owned_free(&out);
-    LNV_CHECK_EQ_U64(ca.live_bytes, 0u);
+    LNV_CHECK_EQ_U64(po_cnt_load_(&ca.live_bytes), 0u);
 }
 
 typedef struct PoMtCtx_ {
@@ -757,11 +763,11 @@ static void test_path_ops_measure_and_segment(void)
 
     /* Zero-allocation steady state on second same-size call to segment. */
     LNV_CHECK_OK(lnv_path_measure_segment(m, 0.0f, total, false, &out));
-    a0 = ca.alloc_count;
-    r0 = ca.realloc_count;
+    a0 = po_cnt_load_(&ca.alloc_count);
+    r0 = po_cnt_load_(&ca.realloc_count);
     LNV_CHECK_OK(lnv_path_measure_segment(m, 0.0f, total, false, &out));
-    LNV_CHECK_EQ_U64(ca.alloc_count, a0);
-    LNV_CHECK_EQ_U64(ca.realloc_count, r0);
+    LNV_CHECK_EQ_U64(po_cnt_load_(&ca.alloc_count), a0);
+    LNV_CHECK_EQ_U64(po_cnt_load_(&ca.realloc_count), r0);
 
     /* Allocator mismatch rejected for BOTH append == false and append == true. */
     LNV_CHECK_OK(lnv_path_measure_segment(m, 0.0f, 10.0f, false, &out));
@@ -804,8 +810,8 @@ static void test_path_ops_measure_and_segment(void)
     }
 
     lnv_path_owned_free(&out);
-    LNV_CHECK_EQ_U64(ca.live_bytes, 0u);
-    LNV_CHECK_EQ_U64(cb.live_bytes, 0u);
+    LNV_CHECK_EQ_U64(po_cnt_load_(&ca.live_bytes), 0u);
+    LNV_CHECK_EQ_U64(po_cnt_load_(&cb.live_bytes), 0u);
 }
 
 static void test_path_ops_interpolate_and_zero_alloc(void)
@@ -830,11 +836,11 @@ static void test_path_ops_interpolate_and_zero_alloc(void)
     LNV_CHECK(out.points[1].y == 20.0f);
 
     /* Steady-state second call allocates zero times. */
-    a0 = ca.alloc_count;
-    r0 = ca.realloc_count;
+    a0 = po_cnt_load_(&ca.alloc_count);
+    r0 = po_cnt_load_(&ca.realloc_count);
     LNV_CHECK_OK(lnv_path_interpolate(&ca.iface, &da, &db, 1.0f, &out));
-    LNV_CHECK_EQ_U64(ca.alloc_count, a0);
-    LNV_CHECK_EQ_U64(ca.realloc_count, r0);
+    LNV_CHECK_EQ_U64(po_cnt_load_(&ca.alloc_count), a0);
+    LNV_CHECK_EQ_U64(po_cnt_load_(&ca.realloc_count), r0);
     LNV_CHECK(out.points[0].x == 100.0f);
     LNV_CHECK(out.points[1].y == 100.0f);
 
@@ -851,7 +857,7 @@ static void test_path_ops_interpolate_and_zero_alloc(void)
     LNV_CHECK_EQ_INT(lnv_path_interpolate(&ca.iface, &da, &db, nan_v, &out), LNV_ERR_INVALID_ARGUMENT);
 
     lnv_path_owned_free(&out);
-    LNV_CHECK_EQ_U64(ca.live_bytes, 0u);
+    LNV_CHECK_EQ_U64(po_cnt_load_(&ca.live_bytes), 0u);
 }
 
 static void test_path_ops_parametric_shapes_and_validation(void)
@@ -913,7 +919,7 @@ static void test_path_ops_parametric_shapes_and_validation(void)
     lnv_path_owned_free(NULL);
     lnv_path_owned_free(&out);
     lnv_path_owned_free(&out);
-    LNV_CHECK_EQ_U64(ca.live_bytes, 0u);
+    LNV_CHECK_EQ_U64(po_cnt_load_(&ca.live_bytes), 0u);
 }
 
 LNV_TEST_SUITE(path_ops) = {
