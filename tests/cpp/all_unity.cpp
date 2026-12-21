@@ -108,3 +108,17 @@
 #  include "../../src/gpu/gles3/gles3_loader.c"
 #  include "../../src/gpu/gles3/gles3.c"
 #endif
+#if defined(LNV_UNITY_LAYOUT)
+#  include "../../src/layout/syntax/lnvl_ast.c"
+#  include "../../src/layout/syntax/lnvl_lexer.c"
+#  include "../../src/layout/syntax/lnvl_parser.c"
+#  include "../../src/layout/syntax/lnvl_format.c"
+#  include "../../src/layout/sema/generated/layout_schema_tables.c"
+#  include "../../src/layout/sema/lnvl_bind.c"
+#  include "../../src/layout/sema/lnvl_sema_values.c"
+#  include "../../src/layout/sema/lnvl_sema.c"
+#  include "../../src/layout/binary/lnvl_binary.c"
+#  include "../../src/layout/runtime/layout_doc.c"
+#  include "../../src/layout/runtime/layout_vm.c"
+#  include "../../src/layout/runtime/layout_runtime.c"
+#endif
