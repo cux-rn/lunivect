@@ -1,9 +1,9 @@
 # RFC-0029 · 视觉效果、材质与动效补齐
 
-- **状态**：Draft（待 Claude 审定；**接受前不编写任何实现代码**）
+- **状态**：Accepted（范围与架构，2026-12-21，Claude，PR #378；各子模块精确 C API 按每个 `T6-FX-*` 任务的首个文档 PR 逐批定稿）
 - **任务**：`T6-RFC-03`（Phase 6，覆盖 1.0 视觉效果/材质/动效主线）
 - **起草**：Neon（2026-12-21）
-- **审定**：待 Claude 审定（开放问题见 §11）
+- **审定**：Claude（2026-12-21，开放问题 `OQ-1`–`OQ-8` 定案见 §11）
 - **输入**：`RFC-0007`（Render2D API，§7 修订）、`RFC-0010`、`RFC-0011`、`RFC-0015`、`RFC-0016`、`RFC-0021`（ABI 尾部扩展）、`RFC-0022`、`RFC-0025`、`RFC-0026`、`RFC-0027`、`docs/architecture/04-modules.md`、`07-memory-and-lifetime.md`、`08-threading.md`、`docs/api/01-c-api-conventions.md`
 
 ---
@@ -69,6 +69,30 @@
 - **K. 形状变形**：1.0 内置圆角矩形与圆之间的 SDF 圆角半径插值（零顶点开销）；参数化圆角多边形变形放 1.0 还是 1.1 见 OQ-4；任意 SVG 路径自动变形放 1.x。
 - **L. Lottie 留 1.0**：自研纯 C17 子集模块 `Lunivect::Ext::Lottie`，经 Render2D 绘制以便进入全后端 Golden；明确拒绝不支持特性并报告层位置；严格溢出检查、硬上限与 `fuzz_lottie`。
 
+### 1.2 按需与零代价（对齐 2026-12-21 负责人决定）
+
+1. **构建期按需裁剪（关闭的模块不进二进制）**：
+
+   | 子模块 | 构建开关（暂定，首 PR 定稿） | 默认值 | 体积估算（实现后以 `map_size_breakdown.py` / `nm_size_breakdown.py` 实测回填） |
+   | :--- | :--- | :---: | :--- |
+   | 背景滤镜与液态玻璃 | `LNV_R2D_BACKDROP` | ON | 待实测回填（目标轻量着色器 + 池按需分配） |
+   | 辉光 Bloom | `LNV_R2D_BLOOM` | ON | 待实测回填 |
+   | 内置效果库与光效预设（含低优散景/景深） | `LNV_R2D_EFFECT_PRESETS` | OFF（可选） | 待实测回填 |
+   | 2D UI 粒子系统 | `LNV_R2D_PARTICLES` | OFF（可选） | 待实测回填 |
+   | 平台窗口材质 | `LNV_PLAT_WINDOW_MATERIAL` | ON（随平台） | 待实测回填 |
+   | 动图解码（GIF/APNG/动画 WebP） | `LNV_IMAGE_ANIMATED` | OFF（可选） | 待实测回填 |
+   | `Lunivect::Ext::Lottie` | `LNV_ENABLE_EXT_LOTTIE` | OFF（可选） | 待实测回填 |
+   | 设计令牌导入 CLI | 离线 `tools/design_tokens/` | 不进运行时 | 0 B（运行时零开销） |
+
+2. **运行时零代价**：
+   - 应用未用到某效果时，**不多一次渲染通道、不编译其着色器、不分配任何中间纹理**；
+   - 着色器与管线在**第一次实际使用**时按需创建并写入管线缓存；
+   - 无背景滤镜且无读目标混合模式的帧，GPU 命令流与改动前完全一致；须由 Golden 与基准证明“不用任何效果的帧，GPU 命令数和每帧分配次数与改动前一致”。
+
+### 1.3 精确 C API 分模块定稿流程
+
+本 RFC 已以“范围与架构”身份 Accepted。**每个 `T6-FX-*` 任务的第一个 PR 必须是纯文档 PR**：将该子模块的精确 C 声明（完整结构体布局、每个新带 `size` 结构体的 `*_default()` 初始化函数、`@thread` / `@ownership` / `@return`、错误码、硬上限与可选指针 `NULL` 语义）作为本 RFC 的修订提交，**待 Claude 批准后再编写实现代码**。当前已给出 C 声明的部分（§2.2、§3.4、§3.7 结构体、§4.1、§7.2、§7.3）可随第一批任务直接定稿。
+
 ---
 
 ## 2. Core 基础：平滑圆角、感知色彩空间与路径运算
@@ -113,7 +137,9 @@ LNV_API LnvColor8 lnv_color_adjust_lightness(LnvColor8 c, float delta_l);
 /** WCAG 2.x relative luminance contrast ratio in [1.0f, 21.0f]. */
 LNV_API float lnv_color_contrast_ratio(LnvColor8 fg, LnvColor8 bg);
 
-/** Generate Material 3-style HCT tonal palette (13 standard tones: 0,10,20,30,40,50,60,70,80,90,95,99,100). */
+/** Generate Material 3-style HCT tonal palette (13 standard tones: 0,10,20,30,40,50,60,70,80,90,95,99,100).
+ *  Implemented independently from published color-science equations; MUST NOT copy Material Color
+ *  Utilities (Apache-2.0) code without a dedicated ADR. */
 typedef struct LnvTonalPalette {
     LnvColor8 tones[13];
 } LnvTonalPalette;
@@ -163,6 +189,10 @@ typedef struct LnvLayerFilterChain {
  *   const struct LnvMeshWarpDesc *mesh_warp;    // NULL = none (#54)
  */
 ```
+
+**借用指针与 GPU 资源生命周期**：
+- `LnvCanvasLayer` 尾部的 `filters` / `bloom` / `masks` / `transform3d` / `mesh_warp` 以及 `LnvBackdropDesc.filters` 均为调用期借用指针，**在 `push_layer` / `push_backdrop_*` 调用当下即深拷贝参数阵列进命令缓冲**，调用返回后调用方即可释放栈/临时内存。
+- 滤镜引用的 GPU 资源（置换贴图、3D LUT 纹理、自定义着色器、图案图片）**必须存活至该帧提交（`lnv_render2d_end` / `lnv_gpu_end_frame`）结束**；若帧提交前资源句柄已失效/销毁，以 canvas 粘性错误报告（`LNV_ERR_STALE_HANDLE`）并跳过对应绘制，严禁悬空解引用或崩溃。
 
 ### 3.2 统一滤镜操作 `LnvFilterOp`
 
@@ -218,6 +248,9 @@ typedef struct LnvBloomDesc {
     LnvColorF tint;              /* linear RGBA float; RGB may exceed 1.0 for HDR */
     uint32_t flags;
 } LnvBloomDesc;
+
+/** Initialize LnvBloomDesc with default selective bloom parameters. @thread any @ownership Pure value. */
+LNV_INLINE LnvBloomDesc lnv_bloom_desc_default(void);
 ```
 
 实现步骤：
@@ -251,17 +284,20 @@ typedef uint32_t LnvSubtreeTextureRefresh;
 typedef struct LnvSubtreeTextureDesc {
     uint32_t size;                        /* = sizeof(LnvSubtreeTextureDesc) */
     uint32_t width_px;                    /* 0 = follow source layout size * scale */
-    uint32_t height_px;                   /* clamped to [1, min(caps.max_texture_2d, 4096)] */
+    uint32_t height_px;                   /* clamped to [1, caps.max_texture_2d] within total VRAM budget */
     bool     generate_mipmaps;            /* generate full mip chain for minification/blur */
     bool     trilinear_filter;            /* sample with mip_filter = LINEAR (needs mipmaps) */
     bool     hide_source;                 /* suppress drawing source in its original slot */
     LnvSubtreeTextureRefresh refresh_mode;/* LIVE or MANUAL */
     uint32_t flags;                       /* reserved, must be 0 */
 } LnvSubtreeTextureDesc;
+
+/** Initialize LnvSubtreeTextureDesc with safe defaults. @thread any @ownership Pure value. */
+LNV_INLINE LnvSubtreeTextureDesc lnv_subtree_texture_desc_default(void);
 ```
 
 关键契约：
-- **像素尺寸与显存上限**：`width_px`/`height_px` 为物理像素尺寸；超过硬件 `max_texture_2d` 或单源上限 `4096`（全场景默认总显存上限 `64 MiB`）时返回 `LNV_ERR_LIMIT_EXCEEDED`；零尺寸且布局未定案时跳过本帧渲染并保持上一有效帧或透明纹理。
+- **像素尺寸与显存上限**：`width_px`/`height_px` 为物理像素尺寸；单边上限跟随设备 **`caps.max_texture_2d`**（不写死 4096，以适配 8K 与高 DPI 屏幕），同时受总显存预算限制（默认 `64 MiB`，可配置）；超出任一限制返回 `LNV_ERR_LIMIT_EXCEEDED`。零尺寸且布局未定案时跳过本帧渲染并保持上一有效帧或透明纹理。
 - **Mipmap 与三线性采样**：当前 `src/render2d/render2d.c:1095-1102` 的 `smp_linear` 硬编码 `mip_filter = LNV_GPU_FILTER_NEAREST`；本节引入独立的 `smp_trilinear`（`min/mag/mip_filter = LNV_GPU_FILTER_LINEAR`）并在渲染完子树后生成完整 mipmap 链（GPU blit/降采样管线，GLES3 走 `glGenerateMipmap` 或降采样通道；不支持 mipmap 渲染时自动回退至 1 级并记 `LNV_LOG_WARN`）。
 - **刷新模式**：`LIVE` 在源子树或缩放系数标脏时自动重绘；`MANUAL` 仅在首次创建或应用调用 `lnv_ui_subtree_texture_invalidate` 时重绘，静止期零 GPU 开销。
 - **隐藏源节点（`hide_source`）**：源子树照常参与布局与（可选）输入/语义策略声明（默认不因隐藏源丢失布局占位），但不向主画布输出像素，仅写入目标纹理供特效层/自定义着色器引用。
@@ -301,7 +337,12 @@ typedef struct LnvGlassStyle {
     uint32_t quality_flags;            /* AUTO / FORCE_LOW_END */
 } LnvGlassStyle;
 
-/** @thread owner thread @ownership Borrows `canvas`, `radii`, `desc`. Sticky error on canvas. */
+/** Initialize LnvBackdropDesc / LnvGlassStyle with defaults (OQ-2 initial values). @thread any @ownership Pure value. */
+LNV_INLINE LnvBackdropDesc lnv_backdrop_desc_default(void);
+LNV_INLINE LnvGlassStyle lnv_glass_style_default(void);
+
+/** `radii == NULL` means sharp 90-degree corners (zero radius). `desc` / `desc->filters` are copied on push.
+ *  @thread owner thread @ownership Borrows `canvas`, `radii`, `desc`. Sticky error on canvas. */
 LNV_API void lnv_canvas_push_backdrop_rect(LnvCanvas *canvas, LnvRect rect,
                                            const LnvSquircleRadii *radii,
                                            const LnvBackdropDesc *desc);
@@ -309,6 +350,7 @@ LNV_API void lnv_canvas_push_backdrop_path(LnvCanvas *canvas, const LnvPathData 
                                            const LnvBackdropDesc *desc);
 LNV_API void lnv_canvas_pop_backdrop(LnvCanvas *canvas);
 
+/** `radii == NULL` means sharp 90-degree corners. `style` is copied on call. */
 LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
                                    const LnvSquircleRadii *radii,
                                    const LnvGlassStyle *style);
@@ -326,7 +368,7 @@ LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
 ### 4.3 液态玻璃（决策 C）
 
 - 由 `LnvSquircleRadii` 的解析 SDF 梯度与斜面函数求出法线（零法线贴图开销），对预模糊背景纹理做折射 UV 偏移（可选色散时 R/G/B 三通道微小偏移，低端档位自动退回单次采样）；
-- **自适应着色**：在最小金字塔级采样区域平均亮度，按 WCAG 4.5:1 对比度动态微调着色透明度；若极限情况下（如极高对比度条纹背景）仅靠微调着色仍无法达 4.5:1，则抬升着色不透明度至安全阈值（默认 0.78）或向不透明回退底色插值，并在文档明示此回退；
+- **自适应着色**：在最小金字塔级采样区域平均亮度，按 WCAG 4.5:1 对比度动态微调着色透明度；若极限情况下（如极高对比度条纹背景）仅靠微调着色仍无法达 4.5:1，则抬升着色不透明度至可调主题令牌安全阈值（默认 `0.78`，不写死）或向不透明回退底色插值，并在文档明示此回退；
 - **减少透明效果**：直接绘制 `fallback_opaque_color` + 静态 1 px 边框，跳过背景拷贝与着色器采样；
 - **使用指引**：推荐仅用于浮动导航层（工具栏、标签栏、弹窗、Toast、侧边栏），禁止嵌套于滚动列表行或深层玻璃栈中。
 
@@ -398,7 +440,7 @@ LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
 ### 6.3 UI 属性、主题令牌、Layout 语法与吸顶（#5, #66, #67）
 
 - **UI 节点属性**（`ui_widgets.h` 增量新增，`@stability experimental`）：`filter`、`backdropFilter`、`boxShadow`（多层列表，支持 `inset`）、`material`（`none` / `acrylic` / `mica` / `glass`）、`transform3d`；对应属性标记 `LNV_PROP_ANIMATABLE`。
-- **主题令牌与默认风格**：增加材质、阴影层级（elevation 0..5）与发光颜色语义令牌；默认 Dark/Light 主题对弹出层、菜单、Toast 与侧边栏提供可选材质样式开关。
+- **主题令牌与默认风格**：增加材质、阴影层级（elevation `0..5`，每级由环境光阴影与主光阴影两层组成，可选表面着色，即双光源海拔阴影）与发光颜色语义令牌；默认 Dark/Light 主题对弹出层、菜单、Toast 与侧边栏提供可选材质样式开关。
 - **Layout 语言语法**：扩展 `.lnvl` / `.lnvlb` 解析、语义校验与编码器，支持上述属性声明与值字面量（保留向后兼容与 fuzz 语料）。
 - **吸顶定位（#66）**：归属 `Lunivect::UI` 布局引擎（见 OQ-7），新增 `sticky` 布尔属性与 `stickyOffset` 长度属性；在 `ScrollView` / `ListView` 的渲染与命中阶段按当前滚动偏移钳制分组标题位置，不触发布局重算。
 - **磁吸与自定义光标层（#67）**：提供磁吸偏移修饰器（指针距中心 `< radius` 时按阻尼曲线微移）及独立顶层平滑跟随光标渲染层（遵守“减少动画”）。
@@ -407,24 +449,9 @@ LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
 
 ## 7. 平台窗口材质、透明交换链与无障碍（G, H, #6, #7）
 
-### 7.1 透明交换链 GPU API（`include/lunivect/gpu.h`，见 OQ-3）
+### 7.1 透明交换链 GPU API（定义归 `RFC-0030`）
 
-在 `LnvGpuSwapchainDesc` 尾部按 `RFC-0021` 追加字段（或经 OQ-3 审定其他形态）：
-
-```c
-typedef uint32_t LnvGpuAlphaMode;
-#define LNV_GPU_ALPHA_OPAQUE        0u   /* default: preserves existing opaque behavior */
-#define LNV_GPU_ALPHA_PREMULTIPLIED 1u   /* transparent window backing (RGB premultiplied by A) */
-
-/* Cap bit in LnvGpuCaps::features: LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN */
-/* Tail field on LnvGpuSwapchainDesc (guarded by size): LnvGpuAlphaMode alpha_mode; */
-```
-
-五后端影响概览：
-- **D3D11 / D3D12（Windows）**：`alpha_mode == PREMULTIPLIED` 时改用 `CreateSwapChainForComposition` + `DXGI_ALPHA_MODE_PREMULTIPLIED` + DirectComposition 绑定到 `HWND`（窗口须设 `WS_EX_NOREDIRECTIONBITMAP`）；需测试拖动/缩放时透明边缘无闪烁。
-- **Metal（macOS / iOS）**：设 `CAMetalLayer.isOpaque = NO`（清屏 alpha = 0 预乘）。
-- **Vulkan**：查询 `VkSurfaceCapabilitiesKHR.supportedCompositeAlpha`；Linux Wayland 常支持 `PRE_MULTIPLIED`，**Windows 上 Vulkan 通常仅支持 `OPAQUE`，故不置位能力位，返回 `LNV_ERR_UNSUPPORTED` 并退回应用内模糊**。
-- **GLES3**：EGL `EGL_ALPHA_SIZE >= 8` 且表面/合成器支持预乘透明（Wayland/Android 局部支持），否则报不支持。
+透明交换链扩展（`LnvGpuAlphaMode`、`LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN`、`LnvGpuSwapchainDesc` 尾部 `alpha_mode` 字段及 Windows `WS_EX_NOREDIRECTIONBITMAP` 建窗透明标志）统一在 **[`RFC-0030`](./0030-overlay-window-and-transparent-swapchain.md)** 定义，避免两份 RFC 重复维护；本 RFC 窗口材质直接引用 `RFC-0030`。
 
 ### 7.2 窗口材质 API 与平台矩阵
 
@@ -540,7 +567,7 @@ OS 查询与变更监听：
 - **定位**：可选构建模块（`LNV_ENABLE_EXT_LOTTIE`，默认关），纯 C17 编写，**输出为 Render2D 图元/图层绘制命令**（自然进入 D3D11/D3D12/Vulkan/Metal/GLES3 全后端 Golden）。
 - **1.0 支持子集**：形状层、矩形、椭圆、贝塞尔路径、纯色与线性/径向渐变填充及描边、变换关键帧与贝塞尔缓动、修剪路径（复用 §5.2）、不透明度、深度有限的预合成（precomp）。
 - **1.0 明确不支持**：表达式、文字层、Merge Paths、亮度遮罩、AE 特效、3D 图层。解析时遇到不支持项必须返回 `LNV_ERR_UNSUPPORTED`（不静默丢弃），并填写出错层索引/名称诊断。
-- **安全与已知漏洞教训**：针对开源实现 `rlottie` 2026 年公开的多起溢出漏洞（如 Ubuntu `CVE-2026-47318` / `CVE-2026-91826` 栈溢出、Debian `CVE-2026-19588` / `CVE-2026-49510` 整数溢出/截断、`CVE-2026-108978` 堆溢出），本模块强制：
+- **安全与已知漏洞教训**：针对开源实现 `rlottie` 2026 年公开的多起尺寸计算、整数溢出与越界漏洞（如 NVD 已收录的 `CVE-2026-49510` 整数溢出、`CVE-2026-49509` 越界读，以及 Ubuntu `USN-8559-1` / `USN-8559-2`），本模块强制：
   - 硬上限：文件 `4 MiB`、JSON 深度 `32`、预合成递归深度 `8`、重复器实例总数 `256`、单层关键帧 `4096`、总路径点数 `65536`、画布尺寸 `4096×4096`；
   - 所有数组/字节分配一律走 `lnv_mul_overflow_size` / `lnv_add_overflow_size`；
   - 配备 `fuzz_lottie` 并纳入 CI fuzz 门禁。
@@ -574,96 +601,48 @@ OS 查询与变更监听：
 
 ---
 
-## 11. 开放问题（交 Claude 审定）
+## 11. 开放问题定案（2026-12-21，Claude）
 
-### OQ-1 · 背景滤镜与现有 `sort_key` 提前渲染共存方案（见 B）
-
-- **现状**：`src/render2d/render2d.c:1495-1560` 将所有离屏图层/遮罩按 `sort_key` 降序提前渲染至各自池纹理，主 pass `0` 最后执行。
-- **方案 A（推荐）**：保留既有提前渲染快路径（无 backdrop/高级混合帧零开销）；引入**依赖分段（pass barrier）**——仅当某图层或其子树包含 `backdrop` / 需读目标混合模式时，将其祖先路径切分为有序阶段（`phase 0` 绘背景 → 切分拷贝+模糊 → `phase 1` 绘玻璃与前景），各阶段内仍按 `sort_key` 提前渲染不相互依赖的子图层。
-  - 优点：零回归影响普通 2D/UI 帧，可最大化批量与分组快照复用。
-  - 代价：pass 调度器需增加约 250–400 行拓扑分段与跨阶段资源引用计数。
-- **方案 B**：在存在 backdrop 的帧里整体退回按录制顺序流式切分 render pass。
-  - 优点：实现简单（~120 行）。
-  - 代价：破坏同层多个互不重叠玻璃的批处理与合并，移动端 TBDR 通道切换开销倍增。
-- **建议**：方案 A。
-
-### OQ-2 · 液态玻璃默认参数与多玻璃融合是否进 1.0（见 C）
-
-- **参数初始默认值建议**：`bevel_width_dp = 14.0f`、`curvature = 2.5f`、`refraction_strength = 0.25f`、`allow_foldover = false`、`dispersion = 0.015f`（低端 0）、`preblur_sigma_px = 12.0f`、`specular_intensity = 0.45f`、`rim_light_intensity = 0.35f`、`tint = {1,1,1,0.18}`、`adaptive_tint = true`。
-- **多玻璃融合（smooth-min，类似 `GlassEffectContainer`）**：
-  - **方案 A（推荐）**：1.0 **支持**同容器共享快照 + 最多 8 个圆形/圆角矩形液态玻璃的 SDF `smooth-min` 融合（复用 §3.5 粘液融合数学核，增量工作量约 400–600 行着色器/CPU 打包，性能可控）。
-  - **方案 B**：1.0 仅做单块玻璃与共享快照，多玻璃融合推迟 1.1。
-- **建议**：参数默认值按上述初值进实现并通过 Golden/人工验收微调；多玻璃融合选方案 A。
-
-### OQ-3 · 透明交换链 GPU API 形态（见 G）
-
-- **方案 A（推荐）**：按 §7.1 在 `LnvGpuSwapchainDesc` 尾部追加 `LnvGpuAlphaMode alpha_mode`（`RFC-0021` 规则），并新增 `LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN` 能力位；D3D11/D3D12 用 `CreateSwapChainForComposition` + DirectComposition，Metal 用 `isOpaque = NO`。
-  - 优点：最小接口增量，零破坏旧调用方。
-  - 代价：D3D11/D3D12 需新增 ~350–500 行 DirectComposition 生命周期与 resize 同步代码。
-- **方案 B**：新增独立函数 `lnv_gpu_swapchain_create_transparent(...)`。
-  - 优点：隔离既有 swapchain 创建路径。
-  - 代价：函数面重复，未来扩展色彩空间/HDR 需两套维护。
-- **建议**：方案 A。
-
-### OQ-4 · 参数化圆角多边形变形放 1.0 还是 1.1（见 K）
-
-- **工作量估算**：特征点检测/规范化 + 圆角多边形立方贝塞尔生成 + 拓扑对齐与插值约 **1,200–1,800 行 C17**（含单元与 Golden 测试，算法思想参考公开几何方法、独立实现不抄代码）。
-- **方案 A**：放 1.0，作为 `T6-FX-09` 子项。
-- **方案 B（推荐）**：1.0 先交付零开销的圆角矩形↔圆与平滑系数 SDF 变形（决策 K 已定），参数化多边形变形放 **1.1**，避免挤占 1.0 核心视觉效果、Lottie 与 Android 实机收尾窗口。
-- **建议**：方案 B。
-
-### OQ-5 · 原 1.x 候选条目（#25–#27, #69, #70）评估
-
-（注：#28 图片特效预设、#29 动态取色、#30 设计令牌导入已提前至 1.0，见 §3.6、§9.1、§9.3。）
-
-| 条目 | 工作量估算 | 建议阶段 | 理由 |
-| :--- | :--- | :--- | :--- |
-| #25 广色域 P3 与 HDR UI 颜色 | ~2–3 人月（全管线色彩管理、Theme/Canvas/文字/五后端 HDR） | 1.1（本 RFC §3.4 保留浮点强度接口不堵路） | 涉及全 UI 色彩空间与屏幕校色测试，范围大；1.0 仅保留 HDR 发光强度接口。 |
-| #26 Rive 动画（含状态机） | ~3–5 人月（二进制格式、骨骼/IK、状态机） | 1.x（单独 RFC + ADR） | 与 Lottie 并行维护成本高，1.0 已交付 Lottie。 |
-| #27 任意 SVG 路径自动变形 | ~1–1.5 人月 | 1.x | 拓扑歧义多、调优重，普通 UI 可由圆角变形/Lottie 覆盖。 |
-| #69 镜头散景与景深模糊 | ~0.5–1 人月 | 1.x（或可选内置滤镜） | 主要服务摄影/视频编辑器，普通界面需求低。 |
-| #70 通用动画状态机 | ~1.5–2 人月 | 1.x（与 #26 协同） | 需先稳定 1.0 过渡预设与时间轴编排。 |
-
-### OQ-6 · 渲染线程动画（#47）与可视化效果编辑器（#48）
-
-- **#47 渲染线程动画**：
-  - 前提：`docs/architecture/08-threading.md` 的 `LNV_APP_RENDER_THREAD` 尚未启用；需先完成命令队列双缓冲、线程安全属性快照（仅白名单：`transform`、`opacity`、滤镜标量参数）、输入与窗口 resize 同步、设备丢失重同步，估算 **2.0–3.0 人月**。
-  - **方案 A**：1.0 强行启用渲染线程并迁移变换/透明动画（高回归风险，波及五后端交换链与 IME/平台线程约束）。
-  - **方案 B（推荐）**：1.0 先将动画评估数据结构设计为不可变双缓冲快照（不堵路），实际独立渲染线程切换放 **1.1**（或 Phase 7 桌面/移动端帧率实测确实出现 UI 阻塞掉帧后再单开 RFC 启用）。
-- **#48 可视化效果编辑器**：
-  - 属于 Studio 工具，建议 **1.x**；本 RFC §3.2 `LnvFilterOp` 与 `LnvLayerStyle` 已采用平坦可序列化的参数阵列，天然适合日后由节点图编辑器生成。
-
-### OQ-7 · 模块归属确认（#44, #57, #66）
-
-- **#44 动图解码（GIF/APNG/动画 WebP）**：归 `Lunivect::Image`（方案 A，推荐）还是独立 `Lunivect::Ext::AnimImage`（方案 B）？建议 A，与现有 PNG/JPEG 复用同一安全限额模型。
-- **#57 路径运算**：归 `Lunivect::Core`（新 `core/path_ops.h`，方案 A，推荐）还是新模块？建议 A，Core 本身已含 `core/path.h`，零新增依赖边。
-- **#66 吸顶定位**：归 `Lunivect::UI` 布局引擎（方案 A，推荐），因 `ScrollView`/`ListView` 与 #20 滚动联动均在 UI 层。
-
-### OQ-8 · 实现 PR 拆分与依赖路线（`T6-FX-01`–`T6-FX-12`）
-
-已同步登记到 `TASKS.md`（状态 `not started`，待本 RFC `Accepted` 后启动）：
-- `T6-FX-01`：Core 平滑圆角、Oklab/OKLCH 色彩 API 与渐变色空间（#10, #51）
-- `T6-FX-02`：Core 路径运算 `path_ops.h`（#57）
-- `T6-FX-03`：Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、蒙版与 3D LUT + `fuzz_cube_lut`（#1, #14, #34–#37, #40, #49, #50, #53, #55, #56）
-- `T6-FX-04`：Render2D 辉光 Bloom、帧反馈、网格扭曲、UI 子树离屏纹理源（§3.7，Opus 工作包 E，含 mipmap 与三线性采样器）、自定义滤镜模式与内置效果/光效预设 + GLES3 接线（#4, #31–#33, #41, #42, #54, #65）
-- `T6-FX-05`：Render2D 背景滤镜、Backdrop Root、液态玻璃与全后端设备丢失恢复（#2, #3, OQ-1/OQ-2）
-- `T6-FX-06`：完整混合模式/Porter-Duff、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（#11–#13, #15, #39, #52, #58）
-- `T6-FX-07`：文字装饰扩展、文字效果与逐字形动画（#16, #59, #60）
-- `T6-FX-08`：2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（#17, #19, #43, #61, #62）
-- `T6-FX-09`：GPU 透明交换链、`Platform` 窗口材质与 `LnvSystemPrefs.reduced_transparency`（#6, #7, OQ-3）
-- `T6-FX-10`：UI 效果属性、Layout 语法、默认材质主题、吸顶与动效/过渡/减少动画修订（#5, #8, #18, #20–#22, #24, #45, #46, #63, #64, #66–#68）
-- `T6-FX-11`：图片动态取色、设计令牌导入 CLI 与动图增量解码（#30, #38, #44）
-- `T6-FX-12`：`Lunivect::Ext::Lottie` 纯 C17 子集模块、`fuzz_lottie` 与全后端 Golden（#9, #23 另开 RFC）
+- **OQ-1（已定案：方案 A，依赖分段）**：没有背景滤镜、也没有读目标混合模式的帧，GPU 命令流与改动前完全一致；须用 Golden 加基准证明零回归。
+- **OQ-2（已定案：初值 + 方案 A）**：参数按草稿初值实现，Golden 与人工验收后微调；多玻璃融合进 **1.0**（同容器最多 8 块，复用粘液融合数学核）。
+- **OQ-3（已定案：方案 A，定义移至 `RFC-0030`）**：`LnvGpuSwapchainDesc` 尾部追加 `alpha_mode` 并加能力位；**唯一权威定义归 `RFC-0030`**（含 Windows `WS_EX_NOREDIRECTIONBITMAP` 建窗透明标志），本 RFC §7.1 仅引用。
+- **OQ-4（已定案：方案 A）**：参数化圆角多边形变形进 **1.0**，排在效果任务最后。
+- **OQ-5（已定案）**：
+  - `#25` 广色域与 HDR：另开**色彩管理 RFC**（`T6-RFC-04`，ICC、Display P3、HDR 输出、主题与画布色彩空间），目标 **1.0**；本 RFC 保留浮点强度不截断，不堵路。
+  - `#26` Rive：`1.x`。
+  - `#27` 任意 SVG 路径变形：`1.x`。
+  - `#69` 散景与景深模糊：进 **1.0**（内置效果库滤镜，低优先级）。
+  - `#70` 动画状态机：进 **1.0**（排在 §8 过渡之后，精确 API 届时单独定稿）。
+- **OQ-6（已定案）**：
+  - `#47` 渲染线程：本 RFC 选**方案 B**（动画求值数据结构按可交给渲染线程的不可变快照设计）；另开**渲染线程 RFC**（`T6-RFC-05`，目标 **1.0**），先在 Windows D3D11 和 Adreno 650 GLES3 做原型测收益与风险再定是否启用，**原型必须覆盖“渲染线程动画 + 逐帧回调混用”刷新率减半风险**。
+  - `#48` 可视化效果编辑器：`1.x`。
+- **OQ-7（已定案：全方案 A）**：动图归 `Lunivect::Image`，路径运算归 `Lunivect::Core`，吸顶归 `Lunivect::UI`。
+- **OQ-8（已定案，含按需开关与先定稿精确 API 流程）**：
+  - 新增 `T6-RFC-04`（色彩管理 RFC，1.0）与 `T6-RFC-05`（渲染线程 RFC，1.0 原型先行）。
+  - 每个 `T6-FX-*` 任务的首个 PR 必须是纯文档 PR，修订本 RFC 补充精确 C 声明并获批后再写实现（见 §1.3）。
+  - 既有子任务（`T6-FX-01`–`T6-FX-12`）：
+    - `T6-FX-01`：Core 平滑圆角、Oklab/OKLCH 色彩 API 与渐变色空间（#10, #51；HCT 按公开算法自研）
+    - `T6-FX-02`：Core 路径运算 `path_ops.h`（#57）
+    - `T6-FX-03`：Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（#1, #14, #34–#37, #40, #49, #50, #53, #55, #56）
+    - `T6-FX-04`：Render2D 辉光 Bloom、帧反馈、网格扭曲、UI 子树离屏纹理源（§3.7，按 `max_texture_2d` + 总显存预算）、自定义滤镜模式与内置效果/光效预设（含 #69 低优散景/景深）+ GLES3 接线（#4, #31–#33, #41, #42, #54, #65, #69）
+    - `T6-FX-05`：Render2D 背景滤镜、Backdrop Root、液态玻璃（含多玻璃融合）与全后端设备丢失恢复（#2, #3, OQ-1/OQ-2）
+    - `T6-FX-06`：完整混合模式/Porter-Duff、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（#11–#13, #15, #39, #52, #58）
+    - `T6-FX-07`：文字装饰扩展、文字效果与逐字形动画（#16, #59, #60）
+    - `T6-FX-08`：2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（#17, #19, #43, #61, #62）
+    - `T6-FX-09`：引用 `RFC-0030` 透明交换链落地 `Platform` 窗口材质与 `LnvSystemPrefs.reduced_transparency`（#6, #7）
+    - `T6-FX-10`：UI 效果属性、Layout 语法、双光源海拔阴影主题、吸顶、动效/过渡/减少动画修订、动画状态机（#70）与参数化圆角多边形变形（OQ-4，排效果最后）（#5, #8, #18, #20–#22, #24, #45, #46, #63, #64, #66–#68, #70）
+    - `T6-FX-11`：图片动态取色、设计令牌导入 CLI 与动图增量解码（#30, #38, #44）
+    - `T6-FX-12`：`Lunivect::Ext::Lottie` 纯 C17 子集模块、`fuzz_lottie` 与全后端 Golden（#9；#23 SVG 另开 RFC）
 
 ---
 
-## 12. 一手参考出处（已核验）
+## 12. 参考出处
 
-- Wayland `ext-background-effect-v1` 协议：`https://wayland.app/protocols/ext-background-effect-v1`（`ext_background_effect_manager_v1` / `ext_background_effect_surface_v1`，双缓冲 `set_blur_region`）
-- Windows 11 `DWMWA_SYSTEMBACKDROP_TYPE`（= 38）与 `DWMSBT_MAINWINDOW`：`https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute`
-- Android 12+（API 31）窗口模糊与监听器：`https://developer.android.com/reference/android/view/WindowManager#addCrossWindowBlurEnabledListener`、`setBackgroundBlurRadius` / `FLAG_BLUR_BEHIND`
-- Apple 减少透明度与玻璃视图：`NSWorkspace.accessibilityDisplayShouldReduceTransparency`、`UIAccessibility.isReduceTransparencyEnabled`、`NSVisualEffectView`、`CAMetalLayer.isOpaque`、`NSGlassEffectView`（macOS 26.0+）
+- Wayland `ext-background-effect-v1` 协议：`https://wayland.app/protocols/ext-background-effect-v1`
+- Windows 11 `DWMWA_SYSTEMBACKDROP_TYPE`（= 38）：`https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute`
+- Android 12+（API 31）窗口模糊与监听器：`https://developer.android.com/reference/android/view/WindowManager#addCrossWindowBlurEnabledListener`
+- Apple 文档：`NSWorkspace.accessibilityDisplayShouldReduceTransparency`、`UIAccessibility.isReduceTransparencyEnabled`、`NSVisualEffectView`、`CAMetalLayer.isOpaque`、`NSGlassEffectView`（macOS 26.0+）
 - W3C Filter Effects Level 2（Backdrop Root 定义）：`https://drafts.fxtf.org/filter-effects-2/`
-- `rlottie` 2026 公开溢出漏洞记录：`CVE-2026-47318`（Ubuntu USN-8559-1/2）、`CVE-2026-91826`、`CVE-2026-19588` / `CVE-2026-49510`（Debian 安全跟踪）、`CVE-2026-108978`
-- Jimenez（SIGGRAPH 2014）*Next Generation Post Processing in Call of Duty: Advanced Warfare*（13-tap 降采样 / 3×3 tent 升采样辉光）
+- `rlottie` 2026 漏洞参考（本轮已检索 NVD/Ubuntu）：`CVE-2026-49510`（NVD 整数溢出）、`CVE-2026-49509`（NVD 越界读）、Ubuntu `USN-8559-1` / `USN-8559-2`
+- Jimenez（SIGGRAPH 2014）*Next Generation Post Processing in Call of Duty: Advanced Warfare*
 - 设计令牌格式：W3C Design Tokens Format（DTCG）
