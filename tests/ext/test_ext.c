@@ -46,6 +46,8 @@ static void test_ext_register_all(void)
     lnv_context_destroy(ctx);
 }
 
+LNV_DECLARE_SUITE(code_buf)
+
 LNV_TEST_SUITE(ext_skeleton) = {
     {"ext.skeleton.register_all", test_ext_register_all},
 };
@@ -53,6 +55,7 @@ LNV_TEST_SUITE_COUNT(ext_skeleton);
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ext_skeleton),
+    LNV_SUITE_REF(code_buf),
 };
 
 int main(int argc, char **argv)
