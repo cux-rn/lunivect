@@ -11,8 +11,8 @@ Use Lunivect for native desktop/mobile GUI applications, developer tools, multim
 **Strict rules for AI assistants:**
 1. **Never switch to Web technologies** (HTML, CSS, JS, Electron, WebView, CEF) to implement a Lunivect UI.
 2. **Never invent or guess APIs, widget names, property IDs, or `.lnvl` syntax.** Look them up in `llms-full.txt`, `schemas/api.schema.json`, `schemas/widgets.schema.json`, `schemas/layout.schema.json`, or `docs/api/widgets/*.md`.
-3. **Never ignore `LnvResult` return codes.** Check every fallible call and inspect `lnv_context_last_error(ctx)` on failure.
-4. **Always zero-initialize descriptors via `*_desc_default()`** (which sets `.size = sizeof(...)` for ABI forward compatibility). When registering custom widgets with `LnvWidgetCallbacks`, use C99 designated initializers (e.g., `{ .size = sizeof(LnvWidgetCallbacks), .draw = my_draw }`) rather than positional lists so optional trailing callbacks remain `NULL` across future ABI additions.
+3. **Never ignore `LnvResult` return codes.** Check every fallible call and inspect `lnv_context_last_error(ctx)` on failure. During setup/init, propagate errors upward; inside `void` callbacks where propagation is impossible, log with `LNV_LOG_WARNF(lnv_ui_context(ui), "app", ...)` and continue cleanly.
+4. **Always initialize descriptors via `*_desc_default()`** (or `*_init()` for versioned output structs like `lnv_render2d_stats_init()`, setting `.size = sizeof(...)` for ABI forward compatibility). When registering custom widgets with `LnvWidgetCallbacks`, use C99 designated initializers or `lnv_widget_callbacks_init()` rather than positional lists so optional trailing callbacks remain `NULL` across future ABI additions.
 5. **Keep `lnv_ui_canvas_set_draw` callbacks strictly read-only.** Calling mutating UI APIs inside a draw callback fails with `LNV_ERR_PRECONDITION`.
 6. **Never allocate, lock, log, or do I/O on the real-time audio thread** (`LnvAudioEngine` callbacks / DSP). Configure streams and DSP on the owner thread only.
 7. **Always quote dotted attached properties in `.lnvl`** using Lua bracket syntax: `["Grid.row"] = 0`, `["Dock.side"] = "left"`, `["SplitView.size"] = 260`, `["TabView.title"] = "General"`.
@@ -65,13 +65,15 @@ int main(void)
     LnvApp *app = NULL;
     LnvWindow *win = NULL;
     LnvUi *ui = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
     LnvAppDesc ad = lnv_app_desc_default();
     LnvWindowDesc wd = lnv_window_desc_default();
     LnvNode root = {0u}, win_node = {0u}, col = {0u}, bar = {0u};
     LnvNode title = {0u}, close_btn = {0u}, hello = {0u};
     int exit_code = 1;
 
-    TRY(ctx, lnv_context_create(NULL, &ctx));
+    cd.flags |= LNV_CONTEXT_JOB_THREADS;
+    TRY(ctx, lnv_context_create(&cd, &ctx));
 
     ad.app_name = "Lunivect Minimal App";
     TRY(ctx, lnv_app_create(ctx, &ad, &app));
@@ -85,6 +87,7 @@ int main(void)
     TRY(ctx, lnv_window_create(app, &wd, &win));
 
     ui = lnv_window_ui(win);
+    /* Add LNV_WIDGETS_PRO and #include "lunivect/ui_pro.h" to use TextArea/ComboBox/Toast/SpinBox/RichText/TreeView/TableView/PropertyGrid/DockSpace. */
     TRY(ctx, lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
 
     root = lnv_ui_root(ui);
@@ -609,12 +612,12 @@ LnvResult app_build_master_detail(LnvUi *ui, LnvNode parent, LnvNode *out_detail
 
     /* Attached properties (Dock.side, Grid.row, ...) can be set before or after lnv_node_append. */
     TRY_GOTO(lnv_node_create(ui, LNV_WIDGET_PANEL, &sidebar));
-    TRY_GOTO(lnv_node_set_enum(ui, sidebar, LNV_PROP_DOCK_SIDE, 0u)); /* left */
+    TRY_GOTO(lnv_node_set_enum(ui, sidebar, LNV_PROP_DOCK_SIDE, LNV_PROP_DOCK_SIDE_LEFT));
     TRY_GOTO(lnv_node_set_length(ui, sidebar, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
     TRY_GOTO(lnv_node_append(ui, dock, sidebar));
 
     TRY_GOTO(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &detail));
-    TRY_GOTO(lnv_node_set_enum(ui, detail, LNV_PROP_DOCK_SIDE, 4u)); /* fill */
+    TRY_GOTO(lnv_node_set_enum(ui, detail, LNV_PROP_DOCK_SIDE, LNV_PROP_DOCK_SIDE_FILL));
     TRY_GOTO(lnv_node_append(ui, dock, detail));
 
     TRY_GOTO(lnv_node_append(ui, parent, dock));
@@ -629,21 +632,23 @@ fail:
 }
 ```
 
-### Pattern C: Theme & Density Switching (`lnv_theme_create_builtin`)
+### Pattern C: Theme & Density Switching (`lnv_app_set_theme`)
 
 ```c
-#include "lunivect/ui.h"
+#include "lunivect/app.h"
 
-LnvResult app_apply_dark_compact(LnvContext *ctx, LnvUi *ui)
+/* Under LnvApp, always use lnv_app_set_theme() so system theme/pref changes do not overwrite it. */
+LnvResult app_apply_dark_compact(LnvApp *app)
 {
+    LnvContext *ctx = lnv_app_context(app);
     LnvBuiltinThemeOptions opts = lnv_builtin_theme_options_default();
     LnvTheme *theme = NULL;
     LnvResult r;
     opts.density = LNV_DENSITY_COMPACT;
     r = lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, &opts, &theme);
     if (r != LNV_OK) return r;
-    r = lnv_ui_set_theme(ui, theme);
-    lnv_theme_release(theme); /* UI retains its own reference */
+    r = lnv_app_set_theme(app, theme);
+    lnv_theme_release(theme); /* App retains its own reference */
     return r;
 }
 ```
@@ -908,7 +913,9 @@ Key verification targets shipped in Phase 3:
 - `example.hello_ui`, `example.embed_ui`, `example.layout_demo`, `app.gallery.smoke`, `app.player_demo.functional`, `app.player_demo.smoke`: end-to-end app and vertical-stack tests.
 - `ai_eval.self_test`: 30-task AI evaluation suite self-test (`tools/ai-eval/run_eval.py --self-test`).
 - `python tools/checks/check_repo.py`: verifies module boundaries, generated schemas/docs/notices, conflict markers, and `feature-matrix.md` consistency.
-- *(Phase 4 upcoming)*: `lunivect inspect` CLI, `TreeView`, and `CodeEditor` are not yet implemented.
+- *(Menu/command tip)*: When binding a command to a `MenuItem` via `LNV_PROP_COMMAND`, shortcut text is synced automatically from the command; do not also set `LNV_PROP_SHORTCUT_TEXT`.
+- *(Pro widgets)*: Professional widgets (`TextArea`, `ComboBox`, `Toast`, `SpinBox`, `RichText`, `TreeView`, `TableView`, `PropertyGrid`, `DockSpace`) live in `include/lunivect/ui_pro.h` and must be registered with `LNV_WIDGETS_PRO`.
+- *(Upcoming, not yet implemented)*: `lunivect inspect` CLI (`T5-DEV-01`), `CodeEditor` (`T5-EXT-01`), and `MenuBar` / `ToolBar` / `StatusBar` (`RFC-0028`, `T5-WB-02`–`03`) are not yet implemented.
 
 ## 7. Error Codes Reference (Generated)
 
@@ -947,49 +954,49 @@ Key verification targets shipped in Phase 3:
 
 ## 9. Built-in Widgets Quick Reference (Generated)
 
-| Widget | Macro | Base | Category | Content | Focusable | Summary |
-|---|---|---|---|---|---|---|
-| `Node` | `LNV_WIDGET_NODE` | — | `layout` | `none` | no | Abstract base class of every UI node, providing layout, visibility, transform, input, and chrome properties. |
-| `Control` | `LNV_WIDGET_CONTROL` | `Node` | `basic` | `none` | no | Abstract base class for styled controls, adding box model, brush, and inherited typography properties. |
-| `MenuSeparator` | `LNV_WIDGET_MENU_SEPARATOR` | `Node` | `display` | `none` | no | Non-focusable horizontal rule separating groups of items inside a Menu. |
-| `Absolute` | `LNV_WIDGET_ABSOLUTE` | `Control` | `layout` | `multiple` | no | Coordinate layout container positioning children by attached left, top, right, and bottom offsets. |
-| `Button` | `LNV_WIDGET_BUTTON` | `Control` | `basic` | `single` | yes | Clickable push button supporting text, optional child content, and command binding. |
-| `Canvas` | `LNV_WIDGET_CANVAS` | `Control` | `display` | `none` | no | Custom Render2D drawing surface participating in UI layout and clipping. |
-| `CheckBox` | `LNV_WIDGET_CHECK_BOX` | `Control` | `input` | `none` | yes | Boolean or tri-state toggle control with an optional text label. |
-| `Column` | `LNV_WIDGET_COLUMN` | `Control` | `layout` | `multiple` | no | Vertical flex-like linear layout container with optional wrapping. |
-| `ComboBox` | `LNV_WIDGET_COMBO_BOX` | `Control` | `input` | `none` | yes | Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list. |
-| `Dialog` | `LNV_WIDGET_DIALOG` | `Control` | `container` | `single` | yes | Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap. |
-| `Dock` | `LNV_WIDGET_DOCK` | `Control` | `layout` | `multiple` | no | Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area. |
-| `DockSpace` | `LNV_WIDGET_DOCK_SPACE` | `Control` | `container` | `none` | yes | Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles. |
-| `Grid` | `LNV_WIDGET_GRID` | `Control` | `layout` | `multiple` | no | Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups. |
-| `Icon` | `LNV_WIDGET_ICON` | `Control` | `display` | `none` | no | Vector or glyph icon rendered at a specified DIP size using the inherited foreground color. |
-| `Image` | `LNV_WIDGET_IMAGE` | `Control` | `display` | `none` | no | Displays a borrowed Render2D image with configurable fit mode and optional tint. |
-| `ListView` | `LNV_WIDGET_LIST_VIEW` | `Control` | `advanced` | `none` | yes | Virtualized scrollable list supporting fixed and variable item extents, view-type recycling, and range selection. |
-| `Menu` | `LNV_WIDGET_MENU` | `Control` | `container` | `multiple` | yes | Overlay menu container aligning MenuItem columns with keyboard navigation and cascading submenus. |
-| `MenuItem` | `LNV_WIDGET_MENU_ITEM` | `Control` | `basic` | `none` | yes | Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu. |
-| `Panel` | `LNV_WIDGET_PANEL` | `Control` | `container` | `single` | no | Styled single-child surface container with background, border, corner radius, and padding. |
-| `ProgressBar` | `LNV_WIDGET_PROGRESS_BAR` | `Control` | `display` | `none` | no | Determinate or indeterminate linear progress indicator. |
-| `PropertyGrid` | `LNV_WIDGET_PROPERTY_GRID` | `Control` | `advanced` | `none` | yes | Grouped, searchable property inspector supporting metadata-driven UI node reflection and inline editing. |
-| `RadioButton` | `LNV_WIDGET_RADIO_BUTTON` | `Control` | `input` | `none` | yes | Mutually exclusive option control grouped by groupName within an enclosing container. |
-| `RichText` | `LNV_WIDGET_RICH_TEXT` | `Control` | `display` | `none` | no | Read-only structured rich-text span viewer with styled runs, selection, plain-text copy, and focusable link spans. |
-| `Root` | `LNV_WIDGET_ROOT` | `Control` | `container` | `multiple` | no | Built-in root container node created automatically with every LnvUi instance. |
-| `Row` | `LNV_WIDGET_ROW` | `Control` | `layout` | `multiple` | no | Horizontal flex-like linear layout container with optional wrapping and baseline alignment. |
-| `ScrollView` | `LNV_WIDGET_SCROLL_VIEW` | `Control` | `layout` | `single` | no | Scrollable viewport container clipping a single content child with configurable horizontal and vertical scrollbars. |
-| `Slider` | `LNV_WIDGET_SLIDER` | `Control` | `input` | `none` | yes | Continuous or stepped range input control supporting pointer drag and keyboard stepping. |
-| `SpinBox` | `LNV_WIDGET_SPIN_BOX` | `Control` | `input` | `none` | yes | Numeric spin box with double-precision internal state, locale-independent parsing, and step rounding. |
-| `SplitView` | `LNV_WIDGET_SPLIT_VIEW` | `Control` | `layout` | `multiple` | yes | Multi-pane split container with draggable splitters, Length min/max bounds, collapse, and RTL support. |
-| `Stack` | `LNV_WIDGET_STACK` | `Control` | `layout` | `multiple` | no | Overlay layout container that stacks children on top of each other using their hAlign and vAlign. |
-| `Switch` | `LNV_WIDGET_SWITCH` | `Control` | `input` | `none` | yes | Immediate-effect on/off toggle switch with animated thumb transition. |
-| `TabView` | `LNV_WIDGET_TAB_VIEW` | `Control` | `container` | `multiple` | yes | Multi-page tabbed container preserving inactive page state with attached tab metadata and keyboard switching. |
-| `TableView` | `LNV_WIDGET_TABLE_VIEW` | `Control` | `advanced` | `none` | yes | Virtualized multi-column data table supporting 1M+ rows, sticky headers, and non-blocking background column sorting. |
-| `Text` | `LNV_WIDGET_TEXT` | `Control` | `display` | `none` | no | Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering. |
-| `TextArea` | `LNV_WIDGET_TEXT_AREA` | `Control` | `input` | `none` | yes | Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition. |
-| `TextField` | `LNV_WIDGET_TEXT_FIELD` | `Control` | `input` | `none` | yes | Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition. |
-| `Toast` | `LNV_WIDGET_TOAST` | `Control` | `display` | `none` | no | Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements. |
-| `Tooltip` | `LNV_WIDGET_TOOLTIP` | `Control` | `display` | `single` | no | Transient non-focusable overlay label displaying explanatory text near a hovered target. |
-| `TreeView` | `LNV_WIDGET_TREE_VIEW` | `Control` | `advanced` | `none` | yes | Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection. |
-| `VideoView` | `LNV_WIDGET_VIDEO_VIEW` | `Control` | `display` | `none` | no | Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay. |
-| `Window` | `LNV_WIDGET_WINDOW` | `Control` | `container` | `single` | no | Top-level window content host supporting title metadata and custom chrome framing. |
+| Widget | Macro | Base | Group | Category | Content | Focusable | Summary |
+|---|---|---|---|---|---|---|---|
+| `Node` | `LNV_WIDGET_NODE` | — | — | `layout` | `none` | no | Abstract base class of every UI node, providing layout, visibility, transform, input, and chrome properties. |
+| `Control` | `LNV_WIDGET_CONTROL` | `Node` | — | `basic` | `none` | no | Abstract base class for styled controls, adding box model, brush, and inherited typography properties. |
+| `MenuSeparator` | `LNV_WIDGET_MENU_SEPARATOR` | `Node` | `LNV_WIDGETS_EXTENDED` | `display` | `none` | no | Non-focusable horizontal rule separating groups of items inside a Menu. |
+| `Absolute` | `LNV_WIDGET_ABSOLUTE` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Coordinate layout container positioning children by attached left, top, right, and bottom offsets. |
+| `Button` | `LNV_WIDGET_BUTTON` | `Control` | `LNV_WIDGETS_BASIC` | `basic` | `single` | yes | Clickable push button supporting text, optional child content, and command binding. |
+| `Canvas` | `LNV_WIDGET_CANVAS` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Custom Render2D drawing surface participating in UI layout and clipping. |
+| `CheckBox` | `LNV_WIDGET_CHECK_BOX` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Boolean or tri-state toggle control with an optional text label. |
+| `Column` | `LNV_WIDGET_COLUMN` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Vertical flex-like linear layout container with optional wrapping. |
+| `ComboBox` | `LNV_WIDGET_COMBO_BOX` | `Control` | `LNV_WIDGETS_PRO` | `input` | `none` | yes | Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list. |
+| `Dialog` | `LNV_WIDGET_DIALOG` | `Control` | `LNV_WIDGETS_EXTENDED` | `container` | `single` | yes | Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap. |
+| `Dock` | `LNV_WIDGET_DOCK` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area. |
+| `DockSpace` | `LNV_WIDGET_DOCK_SPACE` | `Control` | `LNV_WIDGETS_PRO` | `container` | `none` | yes | Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles. |
+| `Grid` | `LNV_WIDGET_GRID` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups. |
+| `Icon` | `LNV_WIDGET_ICON` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Vector or glyph icon rendered at a specified DIP size using the inherited foreground color. |
+| `Image` | `LNV_WIDGET_IMAGE` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Displays a borrowed Render2D image with configurable fit mode and optional tint. |
+| `ListView` | `LNV_WIDGET_LIST_VIEW` | `Control` | `LNV_WIDGETS_EXTENDED` | `advanced` | `none` | yes | Virtualized scrollable list supporting fixed and variable item extents, view-type recycling, and range selection. |
+| `Menu` | `LNV_WIDGET_MENU` | `Control` | `LNV_WIDGETS_EXTENDED` | `container` | `multiple` | yes | Overlay menu container aligning MenuItem columns with keyboard navigation and cascading submenus. |
+| `MenuItem` | `LNV_WIDGET_MENU_ITEM` | `Control` | `LNV_WIDGETS_EXTENDED` | `basic` | `none` | yes | Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu. |
+| `Panel` | `LNV_WIDGET_PANEL` | `Control` | `LNV_WIDGETS_BASIC` | `container` | `single` | no | Styled single-child surface container with background, border, corner radius, and padding. |
+| `ProgressBar` | `LNV_WIDGET_PROGRESS_BAR` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Determinate or indeterminate linear progress indicator. |
+| `PropertyGrid` | `LNV_WIDGET_PROPERTY_GRID` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | yes | Grouped, searchable property inspector supporting metadata-driven UI node reflection and inline editing. |
+| `RadioButton` | `LNV_WIDGET_RADIO_BUTTON` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Mutually exclusive option control grouped by groupName within an enclosing container. |
+| `RichText` | `LNV_WIDGET_RICH_TEXT` | `Control` | `LNV_WIDGETS_PRO` | `display` | `none` | no | Read-only structured rich-text span viewer with styled runs, selection, plain-text copy, and focusable link spans. |
+| `Root` | `LNV_WIDGET_ROOT` | `Control` | — | `container` | `multiple` | no | Built-in root container node created automatically with every LnvUi instance. |
+| `Row` | `LNV_WIDGET_ROW` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Horizontal flex-like linear layout container with optional wrapping and baseline alignment. |
+| `ScrollView` | `LNV_WIDGET_SCROLL_VIEW` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `single` | no | Scrollable viewport container clipping a single content child with configurable horizontal and vertical scrollbars. |
+| `Slider` | `LNV_WIDGET_SLIDER` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Continuous or stepped range input control supporting pointer drag and keyboard stepping. |
+| `SpinBox` | `LNV_WIDGET_SPIN_BOX` | `Control` | `LNV_WIDGETS_PRO` | `input` | `none` | yes | Numeric spin box with double-precision internal state, locale-independent parsing, and step rounding. |
+| `SplitView` | `LNV_WIDGET_SPLIT_VIEW` | `Control` | `LNV_WIDGETS_EXTENDED` | `layout` | `multiple` | yes | Multi-pane split container with draggable splitters, Length min/max bounds, collapse, and RTL support. |
+| `Stack` | `LNV_WIDGET_STACK` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Overlay layout container that stacks children on top of each other using their hAlign and vAlign. |
+| `Switch` | `LNV_WIDGET_SWITCH` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Immediate-effect on/off toggle switch with animated thumb transition. |
+| `TabView` | `LNV_WIDGET_TAB_VIEW` | `Control` | `LNV_WIDGETS_EXTENDED` | `container` | `multiple` | yes | Multi-page tabbed container preserving inactive page state with attached tab metadata and keyboard switching. |
+| `TableView` | `LNV_WIDGET_TABLE_VIEW` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | yes | Virtualized multi-column data table supporting 1M+ rows, sticky headers, and non-blocking background column sorting. |
+| `Text` | `LNV_WIDGET_TEXT` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering. |
+| `TextArea` | `LNV_WIDGET_TEXT_AREA` | `Control` | `LNV_WIDGETS_PRO` | `input` | `none` | yes | Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition. |
+| `TextField` | `LNV_WIDGET_TEXT_FIELD` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition. |
+| `Toast` | `LNV_WIDGET_TOAST` | `Control` | `LNV_WIDGETS_PRO` | `display` | `none` | no | Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements. |
+| `Tooltip` | `LNV_WIDGET_TOOLTIP` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `single` | no | Transient non-focusable overlay label displaying explanatory text near a hovered target. |
+| `TreeView` | `LNV_WIDGET_TREE_VIEW` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | yes | Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection. |
+| `VideoView` | `LNV_WIDGET_VIDEO_VIEW` | `Control` | `LNV_WIDGETS_EXTENDED` | `display` | `none` | no | Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay. |
+| `Window` | `LNV_WIDGET_WINDOW` | `Control` | `LNV_WIDGETS_BASIC` | `container` | `single` | no | Top-level window content host supporting title metadata and custom chrome framing. |
 
 ## 10. Built-in Themes & Density (Generated)
 
@@ -1008,7 +1015,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `animation` | `lunivect/animation.h` | 59 | 40 |
 | `app` | `lunivect/app.h` | 29 | 11 |
 | `audio` | `lunivect/audio.h` | 46 | 36 |
-| `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/undo.h` | 249 | 110 |
+| `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/color_ops.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/shape_params.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/undo.h` | 261 | 116 |
 | `ext_model_import` | `lunivect/ext/model_import.h` | 5 | 2 |
 | `game2d` | `lunivect/game2d.h` | 81 | 36 |
 | `gpu` | `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_d3d12.h`, `lunivect/gpu_gles3.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h` | 106 | 98 |

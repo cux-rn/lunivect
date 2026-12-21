@@ -3,7 +3,7 @@
 Coordinate layout container positioning children by attached left, top, right, and bottom offsets.
 
 - **ID**: `LNV_WIDGET_ABSOLUTE` (`3`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_LAYOUT`
 - **Category**: `layout` · **Content**: `multiple` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties

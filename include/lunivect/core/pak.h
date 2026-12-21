@@ -47,6 +47,15 @@ typedef struct LnvPakOpenDesc {
     bool     copy_memory; /* lnv_pak_open_memory only: true = copy caller bytes */
 } LnvPakOpenDesc;
 
+LNV_INLINE LnvPakOpenDesc lnv_pak_open_desc_default(void)
+{
+    LnvPakOpenDesc d;
+    d.size = (uint32_t)sizeof(LnvPakOpenDesc);
+    d.flags = 0u;
+    d.copy_memory = false;
+    return d;
+}
+
 /** Frozen 1.0 minimum byte size of LnvPakOpenDesc (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
 #define LNV_PAK_OPEN_DESC_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvPakOpenDesc, copy_memory))
 

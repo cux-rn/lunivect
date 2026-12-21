@@ -940,6 +940,13 @@ typedef struct LnvGpuBufferDesc {
 } LnvGpuBufferDesc;
 ```
 
+#### `lnv_gpu_buffer_desc_default`
+
+```c
+LNV_INLINE LnvGpuBufferDesc lnv_gpu_buffer_desc_default(void)
+;
+```
+
 #### `lnv_gpu_buffer_create`
 
 ```c
@@ -1047,6 +1054,13 @@ typedef struct LnvGpuTextureDesc {
     LnvGpuTextureDimension dimension;   /* 0 = 2D */
     uint32_t array_layers;        /* 2D: 0/1; 2D_ARRAY: 1..max; CUBE: 0/6; CUBE_ARRAY: 6*N */
 } LnvGpuTextureDesc;
+```
+
+#### `lnv_gpu_texture_desc_default`
+
+```c
+LNV_INLINE LnvGpuTextureDesc lnv_gpu_texture_desc_default(void)
+;
 ```
 
 #### `LnvGpuTextureData`
@@ -1268,6 +1282,13 @@ typedef struct LnvGpuSamplerDesc {
 } LnvGpuSamplerDesc;
 ```
 
+#### `lnv_gpu_sampler_desc_default`
+
+```c
+LNV_INLINE LnvGpuSamplerDesc lnv_gpu_sampler_desc_default(void)
+;
+```
+
 #### `lnv_gpu_sampler_create`
 
 ```c
@@ -1372,6 +1393,13 @@ typedef struct LnvGpuShaderDesc {
     uint32_t workgroup_size[3];   /* LNV_GPU_STAGE_COMPUTE: [numthreads(x,y,z)] >= 1; non-CS: {0, 0, 0} */
     LnvGpuShaderFlags flags;      /* LNV_GPU_SHADER_FLAG_* (STORAGE_TEXTURES_WRITE_ONLY required in lnv_gpu_shader_create and lnv_gpu_compute_pipeline_create if binding storage textures) */
 } LnvGpuShaderDesc;
+```
+
+#### `lnv_gpu_shader_desc_default`
+
+```c
+LNV_INLINE LnvGpuShaderDesc lnv_gpu_shader_desc_default(void)
+;
 ```
 
 #### `lnv_gpu_shader_create`
@@ -1620,6 +1648,13 @@ typedef struct LnvGpuPipelineDesc {
 } LnvGpuPipelineDesc;
 ```
 
+#### `lnv_gpu_pipeline_desc_default`
+
+```c
+LNV_INLINE LnvGpuPipelineDesc lnv_gpu_pipeline_desc_default(void)
+;
+```
+
 #### `lnv_gpu_pipeline_create`
 
 ```c
@@ -1703,6 +1738,13 @@ typedef struct LnvGpuSwapchainDesc {
     LnvGpuPresentMode present_mode;
     const char *debug_name;
 } LnvGpuSwapchainDesc;
+```
+
+#### `lnv_gpu_swapchain_desc_default`
+
+```c
+LNV_INLINE LnvGpuSwapchainDesc lnv_gpu_swapchain_desc_default(void)
+;
 ```
 
 #### `lnv_gpu_swapchain_create`

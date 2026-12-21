@@ -1365,6 +1365,13 @@ typedef struct LnvFileDialogDesc {
 } LnvFileDialogDesc;
 ```
 
+#### `lnv_file_dialog_desc_default`
+
+```c
+LNV_INLINE LnvFileDialogDesc lnv_file_dialog_desc_default(void)
+;
+```
+
 #### `lnv_platform_show_file_dialog`
 
 ```c
@@ -1894,6 +1901,13 @@ typedef struct LnvRawInputDesc {
     LnvRawInputFlags flags;                  /* 0 = foreground-only (default); or LNV_RAW_INPUT_BACKGROUND */
     uint32_t capacity;                       /* 0 -> LNV_RAW_INPUT_DEFAULT_CAPACITY (2048); rounded up to pow2 in [64, 16384] */
 } LnvRawInputDesc;
+```
+
+#### `lnv_raw_input_desc_default`
+
+```c
+LNV_INLINE LnvRawInputDesc lnv_raw_input_desc_default(void)
+;
 ```
 
 #### `LnvRawInputEvent`

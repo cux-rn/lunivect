@@ -3,7 +3,7 @@
 Transient non-focusable overlay label displaying explanatory text near a hovered target.
 
 - **ID**: `LNV_WIDGET_TOOLTIP` (`23`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_BASIC`
 - **Category**: `display` · **Content**: `single` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties

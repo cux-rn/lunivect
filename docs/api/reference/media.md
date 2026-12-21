@@ -130,6 +130,13 @@ typedef struct LnvMediaLimits {
 
 Configurable safety limits (each field 0 = hard-cap default; values above hard caps are clamped).
 
+#### `lnv_media_limits_default`
+
+```c
+LNV_INLINE LnvMediaLimits lnv_media_limits_default(void)
+;
+```
+
 ### Codecs, Backend Layers & Runtime Capability Probing
 
 #### `LnvMediaCodec`
@@ -333,6 +340,13 @@ typedef struct LnvMediaSourceDesc {
 ```
 
 Options for opening an LnvMediaSource.
+
+#### `lnv_media_source_desc_default`
+
+```c
+LNV_INLINE LnvMediaSourceDesc lnv_media_source_desc_default(void)
+;
+```
 
 #### `lnv_media_source_open_fs`
 
@@ -719,6 +733,13 @@ typedef struct LnvMediaMetaReadDesc {
 } LnvMediaMetaReadDesc;
 ```
 
+#### `lnv_media_meta_read_desc_default`
+
+```c
+LNV_INLINE LnvMediaMetaReadDesc lnv_media_meta_read_desc_default(void)
+;
+```
+
 #### `lnv_media_source_read_metadata`
 
 ```c
@@ -783,6 +804,13 @@ typedef struct LnvMediaAudioDecoderDesc {
     LnvAudioFormat output_format;     /* UNKNOWN = track native; F32; or lossless widening integer (narrowing -> INVALID_ARGUMENT) */
     uint32_t       output_valid_bits; /* 0 = container width or track native valid_bits */
 } LnvMediaAudioDecoderDesc;
+```
+
+#### `lnv_media_audio_decoder_desc_default`
+
+```c
+LNV_INLINE LnvMediaAudioDecoderDesc lnv_media_audio_decoder_desc_default(void)
+;
 ```
 
 #### `lnv_media_audio_decoder_create`
@@ -1091,6 +1119,13 @@ typedef struct LnvMediaAudioFeederDesc {
     LnvMediaFeederFlags flags;
     uint32_t            decode_chunk_frames; /* 0 = default (2048; clamped <= 65536) */
 } LnvMediaAudioFeederDesc;
+```
+
+#### `lnv_media_audio_feeder_desc_default`
+
+```c
+LNV_INLINE LnvMediaAudioFeederDesc lnv_media_audio_feeder_desc_default(void)
+;
 ```
 
 #### `LnvMediaAudioFeederStats`
@@ -1522,6 +1557,13 @@ typedef struct LnvMediaPlayerDesc {
     int64_t             scrub_throttle_ns;       /* 0 = 50 ms */
     uint32_t            memory_budget_bytes;     /* 0 = 128 MiB */
 } LnvMediaPlayerDesc;
+```
+
+#### `lnv_media_player_desc_default`
+
+```c
+LNV_INLINE LnvMediaPlayerDesc lnv_media_player_desc_default(void)
+;
 ```
 
 #### `LnvMediaPresentedFrame`

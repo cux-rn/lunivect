@@ -3,7 +3,7 @@
 Continuous or stepped range input control supporting pointer drag and keyboard stepping.
 
 - **ID**: `LNV_WIDGET_SLIDER` (`18`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_BASIC`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
@@ -18,10 +18,10 @@ Continuous or stepped range input control supporting pointer drag and keyboard s
 
 ## Events
 
-| Name | Macro | Routing | Description |
-|---|---|---|---|
-| `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | Raised continuously while value changes. |
-| `onValueCommitted` | `LNV_UI_EVENT_VALUE_COMMITTED` | `bubble` | Raised when drag or keyboard adjustment completes. |
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onChange` | `LNV_UI_EVENT_CHANGE` | `bubble` | — | Raised continuously while value changes. |
+| `onValueCommitted` | `LNV_UI_EVENT_VALUE_COMMITTED` | `bubble` | — | Raised when drag or keyboard adjustment completes. |
 
 ## States
 

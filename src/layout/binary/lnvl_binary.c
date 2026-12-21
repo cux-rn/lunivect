@@ -40,18 +40,24 @@ typedef struct BinBuf_ {
     size_t              len;
     size_t              cap;
     bool                oom;
+    bool                too_large;
 } BinBuf_;
 
 static void bb_reserve_(BinBuf_ *B, size_t extra)
 {
-    if (B->oom) return;
+    if (B->oom || B->too_large) return;
+    if (extra > LNVLB_MAX_FILE_BYTES || B->len > LNVLB_MAX_FILE_BYTES - extra) {
+        B->too_large = true;
+        return;
+    }
     if (B->len + extra <= B->cap) return;
     {
-        size_t nc = B->cap == 0u ? 256u : B->cap * 2u;
+        size_t need = B->len + extra;
+        size_t nc = B->cap == 0u ? 256u : B->cap;
         uint8_t *nb;
-        while (nc < B->len + extra) {
-            if (nc > LNVLB_MAX_FILE_BYTES) { B->oom = true; return; }
-            nc *= 2u;
+        while (nc < need) {
+            if (nc >= LNVLB_MAX_FILE_BYTES) { nc = LNVLB_MAX_FILE_BYTES; break; }
+            nc = (nc > LNVLB_MAX_FILE_BYTES / 2u) ? LNVLB_MAX_FILE_BYTES : (nc * 2u);
         }
         nb = (uint8_t *)lnv_realloc(B->alloc, B->data, B->cap, nc, 1u);
         if (nb == NULL) { B->oom = true; return; }
@@ -63,13 +69,13 @@ static void bb_reserve_(BinBuf_ *B, size_t extra)
 static void bb_u8_(BinBuf_ *B, uint8_t v)
 {
     bb_reserve_(B, 1u);
-    if (!B->oom) B->data[B->len++] = v;
+    if (!B->oom && !B->too_large) B->data[B->len++] = v;
 }
 
 static void bb_u16_(BinBuf_ *B, uint16_t v)
 {
     bb_reserve_(B, 2u);
-    if (!B->oom) {
+    if (!B->oom && !B->too_large) {
         B->data[B->len++] = (uint8_t)(v & 0xFFu);
         B->data[B->len++] = (uint8_t)((v >> 8) & 0xFFu);
     }
@@ -78,7 +84,7 @@ static void bb_u16_(BinBuf_ *B, uint16_t v)
 static void bb_u32_(BinBuf_ *B, uint32_t v)
 {
     bb_reserve_(B, 4u);
-    if (!B->oom) {
+    if (!B->oom && !B->too_large) {
         B->data[B->len++] = (uint8_t)(v & 0xFFu);
         B->data[B->len++] = (uint8_t)((v >> 8) & 0xFFu);
         B->data[B->len++] = (uint8_t)((v >> 16) & 0xFFu);
@@ -114,7 +120,7 @@ static void bb_bytes_(BinBuf_ *B, const void *p, size_t n)
 {
     if (n == 0u) return;
     bb_reserve_(B, n);
-    if (!B->oom) {
+    if (!B->oom && !B->too_large) {
         memcpy(B->data + B->len, p, n);
         B->len += n;
     }
@@ -122,7 +128,7 @@ static void bb_bytes_(BinBuf_ *B, const void *p, size_t n)
 
 static void bb_pad4_(BinBuf_ *B)
 {
-    while ((B->len & 3u) != 0u) bb_u8_(B, 0u);
+    while (!B->oom && !B->too_large && (B->len & 3u) != 0u) bb_u8_(B, 0u);
 }
 
 static void put_u32le_(uint8_t *p, uint32_t v)
@@ -540,10 +546,11 @@ LnvResult lnvl_binary_encode(const LnvlSemaDoc *doc, bool strip_debug,
 #undef ADD_SEC_
 
     for (i = 0u; i < scnt; i++) {
-        if (secs[i].buf.oom) {
+        if (secs[i].buf.too_large || secs[i].buf.oom) {
+            LnvResult er = secs[i].buf.too_large ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
             uint32_t k;
             for (k = 0u; k < scnt; k++) bb_free_(&secs[k].buf);
-            return LNV_ERR_OUT_OF_MEMORY;
+            return er;
         }
     }
 
@@ -1052,11 +1059,19 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                 break;
             case LNVL_VALP_STRING:
             case LNVL_VALP_ENUM:
-            case LNVL_VALP_IMAGE:
             case LNVL_VALP_COMMAND:
             case LNVL_VALP_THEME_TOKEN:
                 if (!br_u32_(&vr, &v.u.str_idx) || !valid_str_idx_(doc, v.u.str_idx)) goto fail;
                 break;
+            case LNVL_VALP_IMAGE: {
+                char rel[LNVL_BIND_MAX_PATH_BYTES + 1u];
+                if (!br_u32_(&vr, &v.u.str_idx) || !valid_str_idx_(doc, v.u.str_idx)) goto fail;
+                if (!lnvl_sema_validate_res_uri(doc->strings[v.u.str_idx], doc->string_lens[v.u.str_idx],
+                                                rel, sizeof(rel))) {
+                    goto fail;
+                }
+                break;
+            }
             case LNVL_VALP_FLAGS: {
                 uint32_t fc = 0u;
                 if (!br_u32_(&vr, &fc) || fc > 32u) goto fail;
@@ -1088,6 +1103,7 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                 break;
             case LNVL_VALP_BRUSH: {
                 uint32_t sc = 0u;
+                float prev_off = -1.0f;
                 if (!br_u8_(&vr, &v.u.brush.brush_type) || !br_u8_(&vr, &v.u.brush.spread)
                     || v.u.brush.brush_type > 2u || v.u.brush.spread > 2u) goto fail;
                 if (vr.pos + 4u > vr.len) goto fail;
@@ -1095,6 +1111,8 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                 if (!br_f32_(&vr, &v.u.brush.p0[0]) || !br_f32_(&vr, &v.u.brush.p0[1])
                     || !br_f32_(&vr, &v.u.brush.p1[0]) || !br_f32_(&vr, &v.u.brush.p1[1])
                     || !br_u32_(&vr, &sc)) goto fail;
+                if (!isfinite(v.u.brush.p0[0]) || !isfinite(v.u.brush.p0[1])
+                    || !isfinite(v.u.brush.p1[0]) || !isfinite(v.u.brush.p1[1])) goto fail;
                 if (v.u.brush.brush_type == 0u && sc != 0u) goto fail;
                 if (v.u.brush.brush_type != 0u && (sc < 2u || sc > LNVL_SEMA_MAX_GRAD_STOPS)) goto fail;
                 v.u.brush.stop_start = doc->grad_stop_count;
@@ -1102,6 +1120,8 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                 for (j = 0u; j < sc; j++) {
                     LnvlSemaGradStop st;
                     if (!br_f32_(&vr, &st.offset) || !isfinite(st.offset) || st.offset < 0.0f || st.offset > 1.0f) goto fail;
+                    if (j > 0u && st.offset < prev_off) goto fail;
+                    prev_off = st.offset;
                     if (vr.pos + 4u > vr.len) goto fail;
                     memcpy(st.rgba, vr.data + vr.pos, 4u); vr.pos += 4u;
                     if (!sema_push_grad_stop_(doc, &st)) { res = LNV_ERR_OUT_OF_MEMORY; goto fail; }
@@ -1132,7 +1152,8 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                     if (!br_f32_(&vr, &tr.size_val) || !br_u8_(&vr, &tr.size_unit)
                         || !br_f32_(&vr, &tr.min_size) || !br_f32_(&vr, &tr.max_size)
                         || !br_u32_(&vr, &tr.group_str)
-                        || !isfinite(tr.size_val) || tr.size_unit > LNVL_UNIT_AUTO
+                        || !isfinite(tr.size_val) || !isfinite(tr.min_size) || !isfinite(tr.max_size)
+                        || tr.size_unit > LNVL_UNIT_AUTO
                         || !valid_str_idx_(doc, tr.group_str)) goto fail;
                     if (!sema_push_track_(doc, &tr)) { res = LNV_ERR_OUT_OF_MEMORY; goto fail; }
                 }
@@ -1377,7 +1398,9 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                             || !br_f32_(&sr, &tr.bezier[0]) || !br_f32_(&sr, &tr.bezier[1])
                             || !br_f32_(&sr, &tr.bezier[2]) || !br_f32_(&sr, &tr.bezier[3])) goto fail;
                         if ((tr.sym_prop != UINT32_MAX && tr.sym_prop >= doc->sym_count)
-                            || tr.duration_ns < 0 || tr.ease_kind > LNVL_EASE_STEPS || tr.step_jump > LNVL_STEP_JUMP_BOTH) goto fail;
+                            || tr.duration_ns < 0 || tr.ease_kind > LNVL_EASE_STEPS || tr.step_jump > LNVL_STEP_JUMP_BOTH
+                            || !isfinite(tr.bezier[0]) || !isfinite(tr.bezier[1])
+                            || !isfinite(tr.bezier[2]) || !isfinite(tr.bezier[3])) goto fail;
                         if (doc->style_transition_count == doc->style_transition_cap) {
                             uint32_t nc = doc->style_transition_cap == 0u ? 8u : doc->style_transition_cap * 2u;
                             LnvlSemaTransition *nb = (LnvlSemaTransition *)lnv_realloc(

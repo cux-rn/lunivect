@@ -5377,6 +5377,26 @@
       "header": "lunivect/ui_widgets.h",
       "value": "21u"
     },
+    "LNV_PROP_CROSS_ALIGN_BASELINE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "4u"
+    },
+    "LNV_PROP_CROSS_ALIGN_CENTER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_CROSS_ALIGN_END": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_CROSS_ALIGN_START": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_CROSS_ALIGN_STRETCH": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
     "LNV_PROP_CURSOR": {
       "header": "lunivect/ui_widgets.h",
       "value": "22u"
@@ -5393,6 +5413,26 @@
       "header": "lunivect/ui_widgets.h",
       "value": "5u"
     },
+    "LNV_PROP_DOCK_SIDE_BOTTOM": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_DOCK_SIDE_FILL": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "4u"
+    },
+    "LNV_PROP_DOCK_SIDE_LEFT": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_DOCK_SIDE_RIGHT": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_DOCK_SIDE_TOP": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
     "LNV_PROP_ENABLED": {
       "header": "lunivect/ui_widgets.h",
       "value": "24u"
@@ -5404,6 +5444,26 @@
     "LNV_PROP_FIT": {
       "header": "lunivect/ui_widgets.h",
       "value": "25u"
+    },
+    "LNV_PROP_FIT_CONTAIN": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_FIT_COVER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_FIT_FILL": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_FIT_NONE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_FIT_SCALE_DOWN": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "4u"
     },
     "LNV_PROP_FOCUSABLE": {
       "header": "lunivect/ui_widgets.h",
@@ -5469,6 +5529,22 @@
       "header": "lunivect/ui_widgets.h",
       "value": "35u"
     },
+    "LNV_PROP_H_ALIGN_CENTER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_H_ALIGN_END": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_H_ALIGN_START": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_H_ALIGN_STRETCH": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
     "LNV_PROP_ICON_NAME": {
       "header": "lunivect/ui_widgets.h",
       "value": "38u"
@@ -5508,6 +5584,30 @@
     "LNV_PROP_MAIN_ALIGN": {
       "header": "lunivect/ui_widgets.h",
       "value": "44u"
+    },
+    "LNV_PROP_MAIN_ALIGN_CENTER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_MAIN_ALIGN_END": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_MAIN_ALIGN_SPACE_AROUND": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "4u"
+    },
+    "LNV_PROP_MAIN_ALIGN_SPACE_BETWEEN": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_MAIN_ALIGN_SPACE_EVENLY": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "5u"
+    },
+    "LNV_PROP_MAIN_ALIGN_START": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
     },
     "LNV_PROP_MARGIN": {
       "header": "lunivect/ui_widgets.h",
@@ -5561,6 +5661,14 @@
       "header": "lunivect/ui_widgets.h",
       "value": "56u"
     },
+    "LNV_PROP_ORIENTATION_HORIZONTAL": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_ORIENTATION_VERTICAL": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
     "LNV_PROP_OVERSCAN": {
       "header": "lunivect/ui_widgets.h",
       "value": "95u"
@@ -5589,13 +5697,21 @@
       "header": "lunivect/ui_widgets.h",
       "value": "61u"
     },
-    "LNV_PROP_SAMPLING": {
-      "header": "lunivect/ui_widgets.h",
-      "value": "115u"
-    },
     "LNV_PROP_SCROLL_BAR_VISIBILITY": {
       "header": "lunivect/ui_widgets.h",
       "value": "96u"
+    },
+    "LNV_PROP_SCROLL_BAR_VISIBILITY_ALWAYS": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_SCROLL_BAR_VISIBILITY_NEVER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
     },
     "LNV_PROP_SCROLL_OFFSET": {
       "header": "lunivect/ui_widgets.h",
@@ -5605,9 +5721,33 @@
       "header": "lunivect/ui_widgets.h",
       "value": "64u"
     },
+    "LNV_PROP_SCROLL_X_ALWAYS": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_SCROLL_X_AUTO": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_SCROLL_X_NONE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
     "LNV_PROP_SCROLL_Y": {
       "header": "lunivect/ui_widgets.h",
       "value": "65u"
+    },
+    "LNV_PROP_SCROLL_Y_ALWAYS": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_SCROLL_Y_AUTO": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_SCROLL_Y_NONE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
     },
     "LNV_PROP_SELECTABLE": {
       "header": "lunivect/ui_widgets.h",
@@ -5621,6 +5761,18 @@
       "header": "lunivect/ui_widgets.h",
       "value": "97u"
     },
+    "LNV_PROP_SELECTION_MODE_MULTIPLE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_SELECTION_MODE_NONE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_SELECTION_MODE_SINGLE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
     "LNV_PROP_SHORTCUT_TEXT": {
       "header": "lunivect/ui_widgets.h",
       "value": "108u"
@@ -5628,10 +5780,6 @@
     "LNV_PROP_SHOW_CLOSE_BUTTON": {
       "header": "lunivect/ui_widgets.h",
       "value": "109u"
-    },
-    "LNV_PROP_SHOW_SUBTITLES": {
-      "header": "lunivect/ui_widgets.h",
-      "value": "116u"
     },
     "LNV_PROP_SOURCE": {
       "header": "lunivect/ui_widgets.h",
@@ -5673,25 +5821,25 @@
       "header": "lunivect/ui_widgets.h",
       "value": "110u"
     },
-    "LNV_PROP_SUBTITLE_BACKGROUND": {
-      "header": "lunivect/ui_widgets.h",
-      "value": "119u"
-    },
-    "LNV_PROP_SUBTITLE_COLOR": {
-      "header": "lunivect/ui_widgets.h",
-      "value": "118u"
-    },
-    "LNV_PROP_SUBTITLE_FONT_SIZE": {
-      "header": "lunivect/ui_widgets.h",
-      "value": "117u"
-    },
-    "LNV_PROP_SUBTITLE_MARGIN_BOTTOM": {
-      "header": "lunivect/ui_widgets.h",
-      "value": "120u"
-    },
     "LNV_PROP_TAB_BAR_ALIGNMENT": {
       "header": "lunivect/ui_widgets.h",
       "value": "111u"
+    },
+    "LNV_PROP_TAB_BAR_ALIGNMENT_CENTER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_TAB_BAR_ALIGNMENT_END": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_TAB_BAR_ALIGNMENT_START": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_TAB_BAR_ALIGNMENT_STRETCH": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
     },
     "LNV_PROP_TAB_INDEX": {
       "header": "lunivect/ui_widgets.h",
@@ -5701,9 +5849,33 @@
       "header": "lunivect/ui_widgets.h",
       "value": "112u"
     },
+    "LNV_PROP_TAB_OVERFLOW_SCROLL": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_TAB_OVERFLOW_SHRINK": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
     "LNV_PROP_TAB_PLACEMENT": {
       "header": "lunivect/ui_widgets.h",
       "value": "113u"
+    },
+    "LNV_PROP_TAB_PLACEMENT_BOTTOM": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_TAB_PLACEMENT_END": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_TAB_PLACEMENT_START": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_TAB_PLACEMENT_TOP": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
     },
     "LNV_PROP_TAB_VIEW_CLOSABLE": {
       "header": "lunivect/ui_widgets.h",
@@ -5765,13 +5937,57 @@
       "header": "lunivect/ui_widgets.h",
       "value": "81u"
     },
+    "LNV_PROP_VARIANT_DANGER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_VARIANT_GHOST": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_VARIANT_PRIMARY": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
+    "LNV_PROP_VARIANT_SECONDARY": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
     "LNV_PROP_VISIBILITY": {
       "header": "lunivect/ui_widgets.h",
       "value": "82u"
     },
+    "LNV_PROP_VISIBILITY_COLLAPSED": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_VISIBILITY_HIDDEN": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_VISIBILITY_VISIBLE": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
+    },
     "LNV_PROP_V_ALIGN": {
       "header": "lunivect/ui_widgets.h",
       "value": "79u"
+    },
+    "LNV_PROP_V_ALIGN_CENTER": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "2u"
+    },
+    "LNV_PROP_V_ALIGN_END": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "3u"
+    },
+    "LNV_PROP_V_ALIGN_START": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "1u"
+    },
+    "LNV_PROP_V_ALIGN_STRETCH": {
+      "header": "lunivect/ui_widgets.h",
+      "value": "0u"
     },
     "LNV_PROP_WIDTH": {
       "header": "lunivect/ui_widgets.h",
@@ -6921,10 +7137,6 @@
       "header": "lunivect/ui_widgets.h",
       "value": "23u"
     },
-    "LNV_WIDGET_VIDEO_VIEW": {
-      "header": "lunivect/ui_widgets.h",
-      "value": "32u"
-    },
     "LNV_WIDGET_WINDOW": {
       "header": "lunivect/ui_widgets.h",
       "value": "24u"
@@ -6951,15 +7163,33 @@
     }
   },
   "experimental_types": [
+    "LnvAndroidAgdkOps",
+    "LnvAppMenuEventData",
+    "LnvAppMenuItem",
+    "LnvAppMenuItemKind",
+    "LnvAppMenuRole",
+    "LnvAppMenuShortcut",
+    "LnvAppPrefsFlags",
     "LnvAudioBpmResult",
     "LnvAudioPeak",
     "LnvAudioStretchParams",
     "LnvAudioWaveform",
     "LnvAudioWaveformBuilder",
     "LnvAudioWaveformDesc",
+    "LnvBackEdge",
+    "LnvBackPhase",
+    "LnvClipboardImage",
+    "LnvClipboardItem",
     "LnvColorMatrix",
     "LnvColorRange",
     "LnvColorTransfer",
+    "LnvDisplayInfoEx",
+    "LnvDockDropZone",
+    "LnvDockEventArgs",
+    "LnvDockPanelDesc",
+    "LnvDragAction",
+    "LnvDragDesc",
+    "LnvDragOutEventData",
     "LnvG2dAction",
     "LnvG2dAnim",
     "LnvG2dAnimFrame",
@@ -7002,6 +7232,11 @@
     "LnvGpuCopyTexture",
     "LnvGpuD3D11TexturePlaneImport",
     "LnvGpuD3D12TexturePlaneImport",
+    "LnvGpuGles3FboImport",
+    "LnvGpuGles3GetProcAddress",
+    "LnvGpuGles3Import",
+    "LnvGpuGles3ImportFlags",
+    "LnvGpuGles3TextureImport",
     "LnvGpuNative",
     "LnvGpuObjectType",
     "LnvGpuPassAttachment",
@@ -7009,6 +7244,7 @@
     "LnvGpuResolvedBinding",
     "LnvGpuVulkanAhbPlaneImport",
     "LnvGpuYuvFrame",
+    "LnvHapticKind",
     "LnvMediaAudioDecoder",
     "LnvMediaAudioDecoderDesc",
     "LnvMediaAudioFeeder",
@@ -7066,16 +7302,94 @@
     "LnvMediaVideoFrame",
     "LnvMediaVideoFrameInfo",
     "LnvMediaVideoTrackInfo",
+    "LnvModelImportOptions",
+    "LnvModelImportStats",
+    "LnvPlatformCapsEx",
+    "LnvPlatformIcon",
     "LnvPlatformRawInputCaps",
+    "LnvPlatformTray",
+    "LnvPropertyEntry",
+    "LnvPropertySource",
+    "LnvPropertySourceVtbl",
+    "LnvR3dAlphaMode",
+    "LnvR3dAntiAlias",
+    "LnvR3dBounds",
+    "LnvR3dCamera",
+    "LnvR3dCaps",
+    "LnvR3dCreateFlags",
+    "LnvR3dDesc",
+    "LnvR3dEnv",
+    "LnvR3dEnvDesc",
+    "LnvR3dFogMode",
+    "LnvR3dFrame",
+    "LnvR3dIndexFormat",
+    "LnvR3dInstance",
+    "LnvR3dLight",
+    "LnvR3dLightKind",
+    "LnvR3dMaterial",
+    "LnvR3dMaterialDesc",
+    "LnvR3dMaterialKind",
+    "LnvR3dMesh",
+    "LnvR3dMeshDesc",
+    "LnvR3dMeshFlags",
+    "LnvR3dMorphTargetData",
+    "LnvR3dParticleBlend",
+    "LnvR3dParticleDesc",
+    "LnvR3dParticleSystem",
+    "LnvR3dPostProcess",
+    "LnvR3dProceduralSkyDesc",
+    "LnvR3dProjectionKind",
+    "LnvR3dShader",
+    "LnvR3dShaderDesc",
+    "LnvR3dShaderMode",
+    "LnvR3dShadowConfig",
+    "LnvR3dStats",
+    "LnvR3dSubmesh",
+    "LnvR3dTarget",
+    "LnvR3dTextureSlot",
+    "LnvR3dToneMap",
+    "LnvR3dUvTransform",
     "LnvRawInputDesc",
     "LnvRawInputDeviceMask",
     "LnvRawInputEvent",
     "LnvRawInputFlags",
     "LnvRawInputStats",
     "LnvRawInputTimestampSource",
+    "LnvRender3D",
+    "LnvRichTextLinkFn",
+    "LnvRichTextSpan",
+    "LnvRichTextStyleFlags",
+    "LnvS3dAnimChannelDesc",
+    "LnvS3dAnimInterp",
+    "LnvS3dAnimPath",
+    "LnvS3dAsset",
+    "LnvS3dClip",
+    "LnvS3dClipDesc",
+    "LnvS3dClipPlayDesc",
+    "LnvS3dDesc",
+    "LnvS3dNode",
+    "LnvS3dSkin",
+    "LnvS3dSkinDesc",
+    "LnvS3dTransform",
+    "LnvScene3D",
+    "LnvScreenOrientation",
+    "LnvSortDirection",
     "LnvStoryboard",
     "LnvStoryboardBuilder",
     "LnvStoryboardBuilderDesc",
+    "LnvSystemPrefs",
+    "LnvSystemPrefsFlags",
+    "LnvTableCellDelegate",
+    "LnvTableColumnDesc",
+    "LnvTableColumnState",
+    "LnvTableSortCmpFn",
+    "LnvTableSortDoneFn",
+    "LnvTableSortRequestArgs",
+    "LnvTextInputAction",
+    "LnvTextInputConfig",
+    "LnvTextInputKind",
+    "LnvTextRange",
+    "LnvTextReplaceEventData",
     "LnvTimeline",
     "LnvTimelineDesc",
     "LnvTimelineGroupDesc",
@@ -7092,8 +7406,27 @@
     "LnvTimelineTrackEvent",
     "LnvTimelineTrackFn",
     "LnvTimelineTrackPhase",
+    "LnvToastDesc",
+    "LnvToastEventArgs",
+    "LnvToastSeverity",
+    "LnvTrayDesc",
+    "LnvTrayItemKind",
+    "LnvTrayMenuItem",
+    "LnvTreeChange",
+    "LnvTreeModel",
+    "LnvTreeModelChangedFn",
+    "LnvTreeModelVtbl",
+    "LnvTreeViewDelegate",
+    "LnvUndoCommandDesc",
+    "LnvUndoCommandVtbl",
+    "LnvUndoListenerFn",
+    "LnvUndoPushFlags",
+    "LnvUndoStack",
+    "LnvUndoStackDesc",
+    "LnvUndoStateSnapshot",
     "LnvVideoSubtitleCue",
     "LnvVideoSubtitleSpan",
+    "LnvWindowInsets",
     "LnvYuvColorSpace",
     "LnvYuvPixelLayout"
   ]

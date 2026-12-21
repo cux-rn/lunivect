@@ -58,6 +58,13 @@ typedef struct LnvRender2DDesc {
 } LnvRender2DDesc;
 ```
 
+#### `lnv_render2d_desc_default`
+
+```c
+LNV_INLINE LnvRender2DDesc lnv_render2d_desc_default(void)
+;
+```
+
 #### `lnv_render2d_create`
 
 ```c
@@ -662,6 +669,13 @@ typedef struct LnvRender2DShaderDesc {
 } LnvRender2DShaderDesc;
 ```
 
+#### `lnv_render2d_shader_desc_default`
+
+```c
+LNV_INLINE LnvRender2DShaderDesc lnv_render2d_shader_desc_default(void)
+;
+```
+
 #### `lnv_render2d_shader_create`
 
 ```c
@@ -746,6 +760,13 @@ typedef struct LnvRender2DImageDesc {
     uint32_t flags;                  /* LNV_RENDER2D_IMAGE_* */
     const char *debug_name;          /* optional, copied */
 } LnvRender2DImageDesc;
+```
+
+#### `lnv_render2d_image_desc_default`
+
+```c
+LNV_INLINE LnvRender2DImageDesc lnv_render2d_image_desc_default(void)
+;
 ```
 
 #### `lnv_render2d_image_create`

@@ -3,7 +3,7 @@
 Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection.
 
 - **ID**: `LNV_WIDGET_TREE_VIEW` (`39`)
-- **Base**: `Control`
+- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_PRO`
 - **Category**: `advanced` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties
@@ -18,11 +18,11 @@ Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/co
 
 ## Events
 
-| Name | Macro | Routing | Description |
-|---|---|---|---|
-| `onSelectionChange` | `LNV_UI_EVENT_SELECTION_CHANGE` | `bubble` | Raised when the selected tree item set changes. |
-| `onItemActivate` | `LNV_UI_EVENT_ITEM_ACTIVATE` | `bubble` | Raised when a tree item is activated by double-click or Enter. |
-| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | Raised when scrollOffset changes. |
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onSelectionChange` | `LNV_UI_EVENT_SELECTION_CHANGE` | `bubble` | `LnvListSelectionEventArgs` | Raised when the selected tree item set changes. `primary_index` is the flattened visible row index (`LNV_LIST_NO_INDEX` when empty or not visible). |
+| `onItemActivate` | `LNV_UI_EVENT_ITEM_ACTIVATE` | `bubble` | `LnvListItemEventArgs` | Raised when a tree item is activated by Enter. `index` is the flattened visible row index and `key` is `node_id`. |
+| `onScroll` | `LNV_UI_EVENT_SCROLL` | `bubble` | — | Raised when scrollOffset changes. |
 
 ## States
 

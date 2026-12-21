@@ -228,6 +228,85 @@ LNV_INLINE LnvThickness lnv_thickness(float left, float top, float right, float 
 }
 LNV_INLINE LnvThickness lnv_thickness_all(float v) { return lnv_thickness(v, v, v, v); }
 
+LNV_INLINE LnvValue lnv_value_bool(bool v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_BOOL;
+    out.u.b = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_int(int32_t v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_INT32;
+    out.u.i = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_float(float v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_FLOAT;
+    out.u.f = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_length(LnvLength v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_LENGTH;
+    out.u.length = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_color(LnvColor8 v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_COLOR;
+    out.u.color = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_string(const char *ptr, size_t len)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_STRING;
+    out.u.str.ptr = ptr;
+    out.u.str.len = len;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_enum(uint32_t v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_ENUM;
+    out.u.bits = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_flags(uint32_t v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_FLAGS;
+    out.u.bits = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_thickness(LnvThickness v)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_THICKNESS;
+    out.u.thickness = v;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_command(LnvCommand cmd)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_COMMAND;
+    out.u.command = cmd;
+    return out;
+}
+LNV_INLINE LnvValue lnv_value_brush(LnvPaint brush)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_BRUSH;
+    out.u.brush = brush;
+    return out;
+}
+
 typedef uint32_t LnvPropFlags;
 #define LNV_PROP_AFFECTS_MEASURE 0x01u
 #define LNV_PROP_AFFECTS_ARRANGE 0x02u
@@ -1153,7 +1232,7 @@ LNV_API LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t ro
 #define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView (7) */
 #define LNV_WIDGETS_BASIC 0x2u        /* Panel, Window, Text, Icon, Button, Image, Canvas, CheckBox, RadioButton, Switch, ProgressBar, Slider, ToolTip, TextField (14) */
 #define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView, Menu, MenuItem, MenuSeparator, Dialog, TabView, VideoView (8) */
-#define LNV_WIDGETS_PRO 0x8u          /* Phase 5 pro widgets (RFC-0023 §1.3) */
+#define LNV_WIDGETS_PRO 0x8u          /* TextArea, ComboBox, Toast, SpinBox, RichText, TreeView, TableView, PropertyGrid, DockSpace (9; include lunivect/ui_pro.h) */
 
 /**
  * Register a bitmask of built-in widget groups (LNV_WIDGETS_LAYOUT, LNV_WIDGETS_BASIC,
@@ -1272,7 +1351,8 @@ LNV_API bool lnv_ui_widget_has_property(const LnvUi *ui, LnvWidgetClassId widget
 
 /**
  * Set a local property value on `node` (deep-copied; validates type, min/max, enum, UTF-8, non-NaN; RFC-0011 §4.3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * Returns `LNV_ERR_INVALID_ARGUMENT` if `prop` is not defined on `node`'s widget class (or its bases).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (including inapplicable property), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Deep-copies `value`.
  * @thread owner-thread
  * @stability stable
@@ -1475,6 +1555,7 @@ LNV_API LnvResult lnv_theme_token(const LnvTheme *theme, const char *name, LnvVa
 
 /**
  * Set the root theme of `ui` (RFC-0011 §8). Passing NULL resets to built-in Default Light (regular density).
+ * When hosted by `LnvApp`, prefer `lnv_app_set_theme()` — otherwise system theme/preference changes overwrite this.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership `ui` retains `theme` and releases any previously bound root theme.
  * @thread owner-thread

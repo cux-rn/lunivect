@@ -498,6 +498,13 @@ typedef struct LnvAnimDriverDesc {
 } LnvAnimDriverDesc;
 ```
 
+#### `lnv_anim_driver_desc_default`
+
+```c
+LNV_INLINE LnvAnimDriverDesc lnv_anim_driver_desc_default(void)
+;
+```
+
 #### `lnv_anim_driver_create`
 
 ```c
@@ -585,6 +592,13 @@ typedef struct LnvAnimDesc {
     LnvAnimCallbackFn on_cancel;    /* called once on transition to CANCELLED */
     void *user;                     /* borrowed until anim is destroyed/cancelled/auto-destroyed */
 } LnvAnimDesc;
+```
+
+#### `lnv_anim_desc_default`
+
+```c
+LNV_INLINE LnvAnimDesc lnv_anim_desc_default(void)
+;
 ```
 
 #### `lnv_anim_create`
@@ -880,6 +894,13 @@ typedef struct LnvStoryboardBuilderDesc {
 } LnvStoryboardBuilderDesc;
 ```
 
+#### `lnv_storyboard_builder_desc_default`
+
+```c
+LNV_INLINE LnvStoryboardBuilderDesc lnv_storyboard_builder_desc_default(void)
+;
+```
+
 #### `LnvTimelineGroupDesc`
 
 ```c
@@ -895,6 +916,13 @@ typedef struct LnvTimelineGroupDesc {
     float speed;                       /* 0.0f -> 1.0f; must be finite and > 0 */
     uint32_t flags;                    /* reserved; must be 0 */
 } LnvTimelineGroupDesc;
+```
+
+#### `lnv_timeline_group_desc_default`
+
+```c
+LNV_INLINE LnvTimelineGroupDesc lnv_timeline_group_desc_default(void)
+;
 ```
 
 #### `LnvTimelineTrackDesc`
@@ -928,6 +956,13 @@ typedef struct LnvTimelineTrackDesc {
 } LnvTimelineTrackDesc;
 ```
 
+#### `lnv_timeline_track_desc_default`
+
+```c
+LNV_INLINE LnvTimelineTrackDesc lnv_timeline_track_desc_default(void)
+;
+```
+
 #### `LnvTimelineMarkerDesc`
 
 ```c
@@ -939,6 +974,13 @@ typedef struct LnvTimelineMarkerDesc {
     const char *name;                  /* optional UTF-8 name (<= 128 bytes); copied on add; NULL -> "" */
     uint64_t payload;                  /* opaque caller payload (e.g. lyric/cue index) */
 } LnvTimelineMarkerDesc;
+```
+
+#### `lnv_timeline_marker_desc_default`
+
+```c
+LNV_INLINE LnvTimelineMarkerDesc lnv_timeline_marker_desc_default(void)
+;
 ```
 
 #### `lnv_storyboard_builder_create`
@@ -1257,6 +1299,13 @@ typedef struct LnvTimelineDesc {
     LnvTimelineStateFn on_cancel;       /* called once on transition to CANCELLED */
     void *user;                         /* borrowed until timeline is destroyed/cancelled/auto-destroyed */
 } LnvTimelineDesc;
+```
+
+#### `lnv_timeline_desc_default`
+
+```c
+LNV_INLINE LnvTimelineDesc lnv_timeline_desc_default(void)
+;
 ```
 
 #### `LnvTimelineSeekMode`

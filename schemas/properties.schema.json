@@ -2086,8 +2086,10 @@
       ],
       "values": [
         "start",
-        "center",
         "end",
+        "left",
+        "right",
+        "center",
         "justify"
       ]
     },
@@ -2123,9 +2125,9 @@
         "render"
       ],
       "values": [
-        "none",
         "word",
-        "character"
+        "character",
+        "none"
       ]
     },
     "tint": {

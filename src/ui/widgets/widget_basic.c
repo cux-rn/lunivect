@@ -81,12 +81,30 @@ static LnvMeasureResult lnv_wb_text_measure_(const LnvWidgetSelf *self, LnvConst
     p_align = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_TEXT_ALIGN);
     if (p_align != NULL) {
         (void)lnv_uiprop_eval_(self->ui, n, p_align, &v);
-        if (v.type == LNV_VALUE_ENUM) tp.align = (uint8_t)v.u.bits;
+        if (v.type == LNV_VALUE_ENUM) {
+            /* Public LNV_PROP_TEXT_ALIGN uses LnvTextAlign; map to internal tp.align. */
+            switch (v.u.bits) {
+            case LNV_TEXT_ALIGN_CENTER: tp.align = 1u; break;
+            case LNV_TEXT_ALIGN_END:    tp.align = 2u; break;
+            case LNV_TEXT_ALIGN_LEFT:   tp.align = 3u; break;
+            case LNV_TEXT_ALIGN_RIGHT:  tp.align = 4u; break;
+            case LNV_TEXT_ALIGN_START:
+            default:                    tp.align = 0u; break;
+            }
+        }
     }
     p_wrap = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_TEXT_WRAP);
     if (p_wrap != NULL) {
         (void)lnv_uiprop_eval_(self->ui, n, p_wrap, &v);
-        if (v.type == LNV_VALUE_ENUM) tp.wrap = (uint8_t)v.u.bits;
+        if (v.type == LNV_VALUE_ENUM) {
+            /* Public LNV_PROP_TEXT_WRAP uses LnvTextWrap; map to internal tp.wrap. */
+            switch (v.u.bits) {
+            case LNV_TEXT_WRAP_NONE: tp.wrap = 0u; break;
+            case LNV_TEXT_WRAP_CHAR: tp.wrap = 2u; break;
+            case LNV_TEXT_WRAP_WORD:
+            default:                 tp.wrap = 1u; break;
+            }
+        }
     } else {
         tp.wrap = 1u; /* word */
     }

@@ -9,8 +9,8 @@
   "semantics": { "role": "text", "nameFrom": "text" },
   "properties": [
     { "name": "text", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "UTF-8 text content." },
-    { "name": "textAlign", "type": "Enum", "default": "start", "values": ["start", "center", "end", "justify"], "affects": ["measure", "render"], "bindable": true, "doc": "Horizontal text alignment." },
-    { "name": "textWrap", "type": "Enum", "default": "word", "values": ["none", "word", "character"], "affects": ["measure", "render"], "bindable": true, "doc": "Line wrapping policy." },
+    { "name": "textAlign", "type": "Enum", "default": "start", "values": ["start", "end", "left", "right", "center", "justify"], "affects": ["measure", "render"], "bindable": true, "doc": "Horizontal text alignment (matches LnvTextAlign: 0=start, 1=end, 2=left, 3=right, 4=center; 5=justify falls back to start until justified layout ships)." },
+    { "name": "textWrap", "type": "Enum", "default": "word", "values": ["word", "character", "none"], "affects": ["measure", "render"], "bindable": true, "doc": "Line wrapping policy (matches LnvTextWrap: 0=word, 1=character, 2=none)." },
     { "name": "textOverflow", "type": "Enum", "default": "clip", "values": ["clip", "ellipsis"], "affects": ["measure", "render"], "bindable": true, "doc": "Overflow handling when text exceeds bounds or maxLines." },
     { "name": "maxLines", "type": "Int32", "default": 0, "min": 0, "affects": ["measure", "render"], "bindable": true, "doc": "Maximum number of lines (0 = unlimited)." },
     { "name": "lineHeight", "type": "Float", "default": 0.0, "min": 0.0, "affects": ["measure", "render"], "bindable": true, "doc": "Line height multiplier (0 = font metrics default)." },
