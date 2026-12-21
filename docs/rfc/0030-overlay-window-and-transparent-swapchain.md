@@ -4,7 +4,7 @@
 - **任务**：`T5-OPUS-A`（Opus 参考应用工作包 A；Phase 5）
 - **起草**：Neon（2026-12-21）
 - **审定**：待 Claude 审定（开放问题见 §6）
-- **关联文档**：`RFC-0029` §7.1 / 决策 G（**共用同一透明交换链 GPU API**）、`RFC-0021`、`RFC-0026`、`docs/api/01-c-api-conventions.md`
+- **关联文档**：`RFC-0029` §7.1 / 决策 G（引用本 RFC 作为**透明交换链唯一权威定义**）、`RFC-0021`、`RFC-0026`、`docs/api/01-c-api-conventions.md`
 
 ---
 
@@ -26,13 +26,25 @@
 
 ---
 
-## 2. 共用 GPU API（严格对齐 `RFC-0029` §7.1 / 决策 G）
+## 2. 透明交换链 GPU API（唯一权威定义，由 `RFC-0029` §7.1 引用）
 
-本 RFC **不新增**第二套透明交换链接口，直接共用 `RFC-0029` §7.1 拟在 `include/lunivect/gpu.h` 定义的扩展：
+按 2026-12-21 Claude 审定（PR #378 `OQ-3`），透明交换链 GPU 扩展统一在本节定义，`RFC-0029` 窗口材质直接引用本节、不重复声明：
 
-- 能力位：`LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN`（`LnvGpuCaps::features`）；
-- 枚举：`LnvGpuAlphaMode`（`LNV_GPU_ALPHA_OPAQUE = 0u`、`LNV_GPU_ALPHA_PREMULTIPLIED = 1u`）；
-- `LnvGpuSwapchainDesc` 尾部按 `RFC-0021` `size` 门禁追加：`LnvGpuAlphaMode alpha_mode;`。
+```c
+/* include/lunivect/gpu.h (@stability experimental, RFC-0021 tail extension) */
+typedef uint32_t LnvGpuAlphaMode;
+#define LNV_GPU_ALPHA_OPAQUE        0u   /* default: preserves existing opaque behavior */
+#define LNV_GPU_ALPHA_PREMULTIPLIED 1u   /* transparent window backing (RGB premultiplied by A) */
+
+/* Cap bit in LnvGpuCaps::features: LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN */
+/* Tail field on LnvGpuSwapchainDesc (guarded by size): LnvGpuAlphaMode alpha_mode; */
+```
+
+五后端影响概览：
+- **D3D11 / D3D12（Windows）**：`alpha_mode == PREMULTIPLIED` 时改用 `CreateSwapChainForComposition` + `DXGI_ALPHA_MODE_PREMULTIPLIED` + DirectComposition 绑定到 `HWND`；**注意 Windows 上 `WS_EX_NOREDIRECTIONBITMAP` 必须在创建窗口时设置，不可事后追加，故调用方建窗时必须传入 `LNV_PLATFORM_WINDOW_TRANSPARENT`**（若窗口创建时未设该标志，后续创建透明交换链必须返回 `LNV_ERR_PRECONDITION`）。需实测拖动/缩放无边缘闪烁。
+- **Metal（macOS / iOS）**：设 `CAMetalLayer.isOpaque = NO`（清屏 alpha = 0 预乘）。
+- **Vulkan**：查询 `VkSurfaceCapabilitiesKHR.supportedCompositeAlpha`；Linux Wayland 常支持 `PRE_MULTIPLIED`，**Windows 上 Vulkan 通常仅支持 `OPAQUE`，故不置位能力位，返回 `LNV_ERR_UNSUPPORTED`（窗口材质回退应用内模糊）**。
+- **GLES3**：EGL `EGL_ALPHA_SIZE >= 8` 且表面/合成器支持预乘透明（Wayland/Android 局部支持），否则返回 `LNV_ERR_UNSUPPORTED`。
 
 若应用以 `LNV_PLATFORM_WINDOW_TRANSPARENT` 创建窗口并请求 `LNV_GPU_ALPHA_PREMULTIPLIED`，而底层 GPU 后端或合成器不支持该能力位，必须显式返回 `LNV_ERR_UNSUPPORTED`（禁止静默退回不透明并假装成功）。清屏及绘制输出均为**预乘 Alpha**（RGB ≤ A）。
 
@@ -43,7 +55,7 @@
 ### 3.1 新窗口创建标志（`include/lunivect/platform.h`）
 
 ```c
-#define LNV_PLATFORM_WINDOW_TRANSPARENT 0x200u  /* per-pixel premultiplied alpha backing */
+#define LNV_PLATFORM_WINDOW_TRANSPARENT 0x200u  /* per-pixel premultiplied alpha backing; required at creation on Windows (WS_EX_NOREDIRECTIONBITMAP) */
 #define LNV_PLATFORM_WINDOW_NO_ACTIVATE 0x400u  /* do not steal keyboard focus on show/click */
 ```
 
@@ -63,8 +75,8 @@ LNV_API LnvResult lnv_platform_window_set_click_through(LnvPlatform *platform,
                                                       bool enabled);
 
 /**
- * Set whole-window opacity multiplier in [0.0f, 1.0f] (clamped only if out-of-range rejected?
- * non-finite values return LNV_ERR_INVALID_ARGUMENT; out-of-[0,1] returns LNV_ERR_INVALID_ARGUMENT).
+ * Set whole-window opacity multiplier in [0.0f, 1.0f].
+ * Non-finite or out-of-[0, 1] values return LNV_ERR_INVALID_ARGUMENT without mutating window state.
  * @thread owner thread @ownership Borrows `platform` and `window`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_WRONG_THREAD.
  */
