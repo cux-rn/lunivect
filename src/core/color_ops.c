@@ -22,8 +22,9 @@ static double lnv_color_finite_(double v)
 
 static double lnv_color_clamp_unit_(double v)
 {
-    if (!isfinite(v) || v <= 0.0) return 0.0;
-    if (v >= 1.0) return 1.0;
+    if (!(v == v)) return 0.0; /* NaN -> 0 */
+    if (v <= 0.0) return 0.0;  /* includes -inf */
+    if (v >= 1.0) return 1.0;  /* includes +inf */
     return v;
 }
 
@@ -39,7 +40,7 @@ static double lnv_color_wrap_deg_(double deg)
 
 static float lnv_color_out_f_(double v)
 {
-    if (!isfinite(v)) return 0.0f;
+    if (!isfinite(v) || fabs(v) > 3.4028234663852886e+38) return 0.0f;
     return (float)v;
 }
 

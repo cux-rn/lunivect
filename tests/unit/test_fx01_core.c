@@ -35,8 +35,8 @@ static void sample_figma_corner_(double r, double s, CornerPt_ *out, int *out_n)
     const double pi = 3.14159265358979323846;
     int i, idx = 0;
     if (s <= 0.0) {
-        for (i = 0; i <= 160; ++i) {
-            double ang = pi + (pi * 0.5) * ((double)i / 160.0);
+        for (i = 0; i <= 512; ++i) {
+            double ang = pi + (pi * 0.5) * ((double)i / 512.0);
             out[idx].x = r + r * cos(ang);
             out[idx].y = r + r * sin(ang);
             ++idx;
@@ -64,17 +64,17 @@ static void sample_figma_corner_(double r, double s, CornerPt_ *out, int *out_n)
         CornerPt_ q3 = { d_proj, p - a_len - b_len - c_proj };
         double ang_start = atan2(p3.y - r, p3.x - r);
         double ang_end = atan2(q3.y - r, q3.x - r);
-        for (i = 0; i <= 64; ++i) {
-            out[idx++] = eval_cubic_(p0, p1, p2, p3, (double)i / 64.0);
+        for (i = 0; i <= 256; ++i) {
+            out[idx++] = eval_cubic_(p0, p1, p2, p3, (double)i / 256.0);
         }
-        for (i = 1; i < 64; ++i) {
-            double ang = ang_start + (ang_end - ang_start) * ((double)i / 64.0);
+        for (i = 1; i < 256; ++i) {
+            double ang = ang_start + (ang_end - ang_start) * ((double)i / 256.0);
             out[idx].x = r + r * cos(ang);
             out[idx].y = r + r * sin(ang);
             ++idx;
         }
-        for (i = 0; i <= 64; ++i) {
-            out[idx++] = eval_cubic_(q3, q2, q1, q0, (double)i / 64.0);
+        for (i = 0; i <= 256; ++i) {
+            out[idx++] = eval_cubic_(q3, q2, q1, q0, (double)i / 256.0);
         }
     }
     *out_n = idx;
@@ -204,30 +204,39 @@ static void test_corner_smoothing_exponent_and_hausdorff(void)
         prev = n;
     }
 
-    /* Compare exact Figma cubic-Bezier corner against superellipse SDF approximation with L_eff=(1+s)*R. */
+    /* Compare exact Figma cubic-Bezier corner against superellipse SDF approximation with L_eff=(1+s)*R.
+     * Dense sampling avoids measuring discretization error (real deviation ~1.65% R at s=0.6, ~1.81% R max). */
     for (step = 0; step <= 10; ++step) {
         const double s = (double)step / 10.0;
         const double r = 100.0;
         const double l_eff = (1.0 + s) * r;
         const double n = (double)lnv_corner_smoothing_to_exponent((float)s);
-        CornerPt_ figma[208];
-        CornerPt_ se[257];
+        CornerPt_ figma[800];
+        CornerPt_ se[2049];
         int nf = 0, i;
         double h;
 
         sample_figma_corner_(r, s, figma, &nf);
-        for (i = 0; i <= 256; ++i) {
-            double ang = (3.14159265358979323846 * 0.5) * ((double)i / 256.0);
-            double u = pow(cos(ang), 2.0 / n);
-            double v = pow(sin(ang), 2.0 / n);
-            se[i].x = l_eff * (1.0 - u);
-            se[i].y = l_eff * (1.0 - v);
+        {
+            /* Uniform u in [0, 2^(-1/n)] mirrored across 45 deg guarantees |dy/dx| <= 1 everywhere. */
+            const double u_max = pow(0.5, 1.0 / n);
+            for (i = 0; i <= 1024; ++i) {
+                double u = u_max * ((double)i / 1024.0);
+                double rem = 1.0 - pow(u, n);
+                double v = pow(rem > 0.0 ? rem : 0.0, 1.0 / n);
+                se[i].x = l_eff * (1.0 - u);
+                se[i].y = l_eff * (1.0 - v);
+            }
+            for (i = 1; i <= 1024; ++i) {
+                se[1024 + i].x = se[1024 - i].y;
+                se[1024 + i].y = se[1024 - i].x;
+            }
         }
-        h = hausdorff_sym_(figma, nf, se, 257) / r;
+        h = hausdorff_sym_(figma, nf, se, 2049) / r;
         if (step == 6) {
-            LNV_CHECK(h <= 0.031);
+            LNV_CHECK(h <= 0.0175);
         }
-        LNV_CHECK(h <= 0.090);
+        LNV_CHECK(h <= 0.020);
     }
 }
 
@@ -284,18 +293,50 @@ static void test_oklab_oklch_roundtrip_and_safety(void)
     LNV_CHECK(near_f_(bad_lin.g, 0.5f, 1e-4f));
     LNV_CHECK(near_f_(bad_lin.b, 0.0f, 1e-4f));
 
-    /* Non-finite inputs must stay finite and not crash. */
+    /* Known published Ottosson Oklab reference values (catches coupled forward/inverse errors). */
+    {
+        static const struct {
+            LnvColor8 srgb;
+            float L, a, b;
+        } k_refs[] = {
+            {{0u, 0u, 0u, 255u},       0.000000f,  0.000000f,  0.000000f},
+            {{255u, 255u, 255u, 255u}, 1.000000f,  0.000000f,  0.000000f},
+            {{255u, 0u, 0u, 255u},     0.627955f,  0.224863f,  0.125846f},
+            {{0u, 255u, 0u, 255u},     0.866440f, -0.233888f,  0.179498f},
+            {{0u, 0u, 255u, 255u},     0.452014f, -0.032457f, -0.311528f},
+            {{128u, 128u, 128u, 255u}, 0.599871f,  0.000000f,  0.000000f},
+        };
+        size_t ri2;
+        for (ri2 = 0u; ri2 < sizeof(k_refs) / sizeof(k_refs[0]); ++ri2) {
+            LnvOklab ref_lab = lnv_color_to_oklab(k_refs[ri2].srgb);
+            LNV_CHECK(near_f_(ref_lab.L, k_refs[ri2].L, 1e-4f));
+            LNV_CHECK(near_f_(ref_lab.a, k_refs[ri2].a, 1e-4f));
+            LNV_CHECK(near_f_(ref_lab.b, k_refs[ri2].b, 1e-4f));
+        }
+    }
+
+    /* Non-finite inputs must stay finite and not crash; unit clamp: +inf -> 1, -inf -> 0, NaN -> 0. */
     bad_lin.r = nan_v; bad_lin.g = pos_inf; bad_lin.b = neg_inf; bad_lin.a = nan_v;
     bad_lab = lnv_linear_to_oklab(bad_lin);
     LNV_CHECK(isfinite(bad_lab.L) && isfinite(bad_lab.a) && isfinite(bad_lab.b) && isfinite(bad_lab.alpha));
+    LNV_CHECK(near_f_(bad_lab.alpha, 0.0f, 1e-6f));
     bad_lab.L = nan_v; bad_lab.a = pos_inf; bad_lab.b = neg_inf; bad_lab.alpha = pos_inf;
     bad_lin = lnv_oklab_to_linear(bad_lab);
     LNV_CHECK(isfinite(bad_lin.r) && isfinite(bad_lin.g) && isfinite(bad_lin.b) && isfinite(bad_lin.a));
+    LNV_CHECK(near_f_(bad_lin.a, 1.0f, 1e-6f));
     c = lnv_oklab_to_color(bad_lab);
-    LNV_CHECK_EQ_U64(c.a, 0u);
+    LNV_CHECK_EQ_U64(c.a, 255u);
+    bad_lab.alpha = neg_inf;
+    LNV_CHECK_EQ_U64(lnv_oklab_to_color(bad_lab).a, 0u);
+    bad_lab.alpha = nan_v;
+    LNV_CHECK_EQ_U64(lnv_oklab_to_color(bad_lab).a, 0u);
     bad_lab.alpha = 1.5f;
     c = lnv_oklab_to_color(bad_lab);
     LNV_CHECK_EQ_U64(c.a, 255u);
+    /* Huge finite input must not overflow to +/-inf in float output. */
+    bad_lab.L = 1e38f; bad_lab.a = 1e38f; bad_lab.b = -1e38f; bad_lab.alpha = 0.5f;
+    bad_lin = lnv_oklab_to_linear(bad_lab);
+    LNV_CHECK(isfinite(bad_lin.r) && isfinite(bad_lin.g) && isfinite(bad_lin.b) && isfinite(bad_lin.a));
     bad_lch.L = nan_v; bad_lch.C = -pos_inf; bad_lch.h_deg = nan_v; bad_lch.alpha = neg_inf;
     c = lnv_oklch_to_color(bad_lch);
     LNV_CHECK_EQ_U64(c.a, 0u);
@@ -322,13 +363,15 @@ static void test_mix_adjust_contrast_and_gradient_enum(void)
     /* Alpha ignored per RFC-0029 §2.2. */
     LNV_CHECK(near_f_(lnv_color_contrast_ratio(lnv_color8(0u, 0u, 0u, 0u), lnv_color8(255u, 255u, 255u, 10u)), 21.0f, 1e-3f));
 
-    /* Mixing endpoints, clamping, and NaN -> 0. */
+    /* Mixing endpoints, clamping (+inf -> 1, -inf -> 0, NaN -> 0). */
     m0 = lnv_color_mix_oklab(red, blue, -1.0f);
     m1 = lnv_color_mix_oklab(red, blue, 2.0f);
     m_nan = lnv_color_mix_oklab(red, blue, nan_v);
     LNV_CHECK_EQ_U64(m0.r, red.r);
     LNV_CHECK_EQ_U64(m1.b, blue.b);
     LNV_CHECK_EQ_U64(m_nan.r, red.r);
+    LNV_CHECK_EQ_U64(lnv_color_mix_oklab(red, blue, (float)HUGE_VAL).b, blue.b);
+    LNV_CHECK_EQ_U64(lnv_color_mix_oklab(red, blue, -(float)HUGE_VAL).r, red.r);
 
     /* Premultiplied alpha mix must keep red hue when mixing with transparent green. */
     m_pre = lnv_color_mix_oklab(red_t, transp, 0.5f);
@@ -396,6 +439,8 @@ static void test_hct_tonal_palette(void)
 
     for (si = 0u; si < sizeof(k_seeds) / sizeof(k_seeds[0]); ++si) {
         double prev_l = -1.0;
+        LnvOklch seed_lch = lnv_color_to_oklch(k_seeds[si]);
+        bool is_chromatic = (seed_lch.C > 0.05f);
         LNV_CHECK_OK(lnv_color_hct_palette_from_seed(k_seeds[si], &pal));
         LNV_CHECK_EQ_U64(pal.size, sizeof(LnvTonalPalette));
         LNV_CHECK_EQ_U64(pal.tones[0].r, 0u);
@@ -406,9 +451,19 @@ static void test_hct_tonal_palette(void)
         LNV_CHECK_EQ_U64(pal.tones[12].b, 255u);
         for (ti = 0u; ti < 13u; ++ti) {
             double ls = srgb8_to_lstar_(pal.tones[ti]);
+            LnvOklch tlch = lnv_color_to_oklch(pal.tones[ti]);
             LNV_CHECK_EQ_U64(pal.tones[ti].a, 255u);
             LNV_CHECK(ls > prev_l);
             LNV_CHECK(fabs(ls - k_tones[ti]) <= 1.0);
+            if (!is_chromatic) {
+                LNV_CHECK(tlch.C <= 0.005f);
+            } else if (ti >= 3u && ti <= 8u) {
+                /* Mid-tones (30..80) must retain non-gray chroma and stay near seed hue. */
+                float dh = fabsf(tlch.h_deg - seed_lch.h_deg);
+                if (dh > 180.0f) dh = 360.0f - dh;
+                LNV_CHECK(tlch.C >= 0.04f);
+                LNV_CHECK(dh <= 25.0f);
+            }
             prev_l = ls;
         }
     }
