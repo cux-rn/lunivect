@@ -451,7 +451,7 @@ LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, LnvRect rect,
 
 ### 7.1 透明交换链 GPU API（定义归 `RFC-0030`）
 
-透明交换链扩展（`LnvGpuAlphaMode`、`LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN`、`LnvGpuSwapchainDesc` 尾部 `alpha_mode` 字段及 Windows `WS_EX_NOREDIRECTIONBITMAP` 建窗透明标志）统一在 **[`RFC-0030`](./0030-overlay-window-and-transparent-swapchain.md)** 定义，避免两份 RFC 重复维护；本 RFC 窗口材质直接引用 `RFC-0030`。
+透明交换链扩展（`LnvGpuAlphaMode`、`LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN`、`LnvGpuSwapchainDesc` 尾部 `alpha_mode` 字段及 Windows `WS_EX_NOREDIRECTIONBITMAP` 建窗透明标志）统一在 `RFC-0030`（`docs/rfc/0030-overlay-window-and-transparent-swapchain.md`，随 PR #380 合并）定义，避免两份 RFC 重复维护；本 RFC 窗口材质直接引用 `RFC-0030`。
 
 ### 7.2 窗口材质 API 与平台矩阵
 
