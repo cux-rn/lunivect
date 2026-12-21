@@ -15,6 +15,23 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__APPLE__)
+#  include <TargetConditionals.h>
+#endif
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#elif !defined(__ANDROID__) && !(defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_OSX)
+#  include <sys/socket.h>
+#  include <sys/un.h>
+#  include <unistd.h>
+#endif
+
 typedef struct HostLog {
     int errors;
     char all[2048];
@@ -5771,16 +5788,102 @@ static void test_host_mobile_insets_text_input_ex_and_orientation(void)
     lnv_context_destroy(ctx);
 }
 
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_OSX)
+typedef struct SiRaceWorker_ {
+    const char *app_id;
+    uint32_t idx;
+    LnvAtomicU32 *go;
+    LnvAtomicU32 *ready;
+    LnvAtomicU32 *done;
+    uint32_t expect_secondaries;
+    LnvResult res;
+    bool is_primary;
+    uint32_t got_mask;
+    uint32_t got_cnt;
+    bool dup_seen;
+    bool attach_ok;
+} SiRaceWorker_;
+
+static void si_race_worker_fn_(void *arg)
+{
+    SiRaceWorker_ *w = (SiRaceWorker_ *)arg;
+    LnvContext *wctx = NULL;
+    LnvSingleInstance *handle = NULL;
+    LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+    char file_arg[32];
+    const char *av[2];
+
+    if (lnv_context_create(NULL, &wctx) != LNV_OK) {
+        w->res = LNV_ERR_OUT_OF_MEMORY;
+        (void)lnv_atomic_fetch_add_u32(w->ready, 1u, LNV_ORDER_RELEASE);
+        if (w->done != NULL) (void)lnv_atomic_fetch_add_u32(w->done, 1u, LNV_ORDER_RELEASE);
+        return;
+    }
+    snprintf(file_arg, sizeof(file_arg), "worker-%u.txt", (unsigned)w->idx);
+    av[0] = "lnv-race-prog";
+    av[1] = file_arg;
+    sd.app_id = w->app_id;
+    sd.argc = 2;
+    sd.argv = av;
+    sd.working_dir = "/race";
+    sd.forward_timeout_ms = 5000u;
+
+    (void)lnv_atomic_fetch_add_u32(w->ready, 1u, LNV_ORDER_RELEASE);
+    while (lnv_atomic_load_u32(w->go, LNV_ORDER_ACQUIRE) == 0u) {
+        lnv_sleep_ns(100 * 1000ll);
+    }
+    w->res = lnv_single_instance_acquire(wctx, &sd, &handle, &w->is_primary);
+    if (w->is_primary && handle != NULL) {
+        if (w->expect_secondaries > 0u && w->done != NULL) {
+            int64_t deadline = lnv_time_now_ns() + 6000ll * LNV_NS_PER_MS;
+            LnvPlatform *wp = NULL;
+            LnvPlatformDesc wpd = lnv_platform_desc_default();
+            LnvEvent ev;
+            while (lnv_atomic_load_u32(w->done, LNV_ORDER_ACQUIRE) < w->expect_secondaries &&
+                   lnv_time_now_ns() < deadline) {
+                lnv_sleep_ns(1 * LNV_NS_PER_MS);
+            }
+            wpd.backend = LNV_PLATFORM_BACKEND_HOST;
+            if (lnv_platform_create(wctx, &wpd, &wp) == LNV_OK) {
+                w->attach_ok = (lnv_single_instance_attach_platform(handle, wp) == LNV_OK);
+                while (lnv_platform_poll_event(wp, &ev)) {
+                    if (ev.type == LNV_EVENT_OPEN_FILES && ev.u.open_files.count == 1u) {
+                        unsigned wi = 99u;
+                        if (sscanf(ev.u.open_files.paths[0], "worker-%u.txt", &wi) == 1 && wi < 8u) {
+                            if ((w->got_mask & (1u << wi)) != 0u) w->dup_seen = true;
+                            w->got_mask |= (1u << wi);
+                            w->got_cnt++;
+                        }
+                    }
+                }
+                (void)lnv_single_instance_attach_platform(handle, NULL);
+                lnv_single_instance_destroy(handle);
+                lnv_platform_destroy(wp);
+            } else {
+                lnv_single_instance_destroy(handle);
+            }
+        } else {
+            lnv_single_instance_destroy(handle);
+        }
+    } else if (w->done != NULL) {
+        (void)lnv_atomic_fetch_add_u32(w->done, 1u, LNV_ORDER_RELEASE);
+    }
+    lnv_context_destroy(wctx);
+}
+#endif
+
 static void test_host_single_instance_and_open_files(void)
 {
     LnvTrackingAllocator tr;
     LnvAllocStats ast;
     LnvContextDesc cd = lnv_context_desc_default();
     LnvContext *ctx = NULL;
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_OSX)
     LnvPlatformDesc pd = lnv_platform_desc_default();
     LnvPlatform *p = NULL;
     LnvPlatformWindow *w = NULL;
     LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+#endif
 
     lnv_tracking_allocator_init(&tr, NULL);
     cd.allocator = &tr.iface;
@@ -5874,7 +5977,7 @@ static void test_host_single_instance_and_open_files(void)
     }
 
     /* 3. Two-phase acquire WITHOUT SDL/GPU/Platform, 16-message pre-attach cap, live delivery after attach. */
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_OSX)
     {
         char app_id[64];
         LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
@@ -5892,13 +5995,14 @@ static void test_host_single_instance_and_open_files(void)
         LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sd, &primary, &is_primary) == LNV_OK);
         LNV_REQUIRE(is_primary && primary != NULL);
 
-        /* Send 18 messages before attach_platform: first 16 kept in FIFO order, 17-18 dropped. */
+        /* Send 18 messages before attach_platform: argv[0] stripped, first 16 kept in FIFO order, 17-18 dropped. */
         for (i = 0u; i < 18u; ++i) {
             char argbuf[32];
-            const char *av[1];
+            const char *av[2];
             snprintf(argbuf, sizeof(argbuf), "file-%u.txt", (unsigned)i);
-            av[0] = argbuf;
-            sd.argc = 1;
+            av[0] = "ignored-prog.exe";
+            av[1] = argbuf;
+            sd.argc = 2;
             sd.argv = av;
             sd.working_dir = "/pre-attach";
             secondary = NULL;
@@ -5925,10 +6029,10 @@ static void test_host_single_instance_and_open_files(void)
         }
         LNV_CHECK_EQ_U64(got_count, LNV_SINGLE_INSTANCE_MAX_PENDING);
 
-        /* Post-attach forwarding arrives via poll/wait. */
+        /* Post-attach forwarding arrives via poll/wait with argv[0] stripped. */
         {
-            const char *av2[1] = {"live.mkv"};
-            sd.argc = 1;
+            const char *av2[2] = {"ignored-prog.exe", "live.mkv"};
+            sd.argc = 2;
             sd.argv = av2;
             sd.working_dir = "/live";
             LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd, &secondary, &is_primary));
@@ -5941,6 +6045,68 @@ static void test_host_single_instance_and_open_files(void)
             LNV_CHECK(ev.u.open_files.working_dir != NULL &&
                       strcmp(ev.u.open_files.working_dir, "/live") == 0);
         }
+
+        /* 3b. argc = 1 (program name only) delivers a 0-path activation message. */
+        {
+            const char *av_only_prog[1] = {"ignored-prog.exe"};
+            sd.argc = 1;
+            sd.argv = av_only_prog;
+            sd.working_dir = "/activate";
+            LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd, &secondary, &is_primary));
+            LNV_CHECK(!is_primary && secondary == NULL);
+            LNV_REQUIRE(lnv_platform_wait_event(p, 1000 * LNV_NS_PER_MS, &ev));
+            LNV_CHECK_EQ_U64(ev.type, LNV_EVENT_OPEN_FILES);
+            LNV_CHECK(ev.u.open_files.from_second_instance);
+            LNV_CHECK_EQ_U64(ev.u.open_files.count, 0u);
+            LNV_CHECK(ev.u.open_files.working_dir != NULL &&
+                      strcmp(ev.u.open_files.working_dir, "/activate") == 0);
+        }
+
+        /* 3c. POSIX SIGPIPE regression: peer sends valid frame then immediately closes without reading ACK. */
+#if !defined(_WIN32)
+        {
+            char ep[128];
+            uint32_t k;
+            LNV_REQUIRE(lnv_si_get_endpoint_for_test_(primary, ep, sizeof(ep)));
+            for (k = 0u; k < 5u; ++k) {
+                static const char *const k_sp_args[] = {"sigpipe-probe"};
+                uint8_t *wire = NULL;
+                size_t wire_len = 0u;
+                struct sockaddr_un addr;
+                int cfd;
+                LNV_REQUIRE(lnv_si_encode_msg_(&tr.iface, 999u, 1, k_sp_args, "/sp", NULL, &wire, &wire_len) == LNV_OK);
+                cfd = socket(AF_UNIX, SOCK_STREAM, 0);
+                LNV_REQUIRE(cfd >= 0);
+                memset(&addr, 0, sizeof(addr));
+                addr.sun_family = AF_UNIX;
+                memcpy(addr.sun_path, ep, strlen(ep) + 1u);
+                LNV_REQUIRE(connect(cfd, (const struct sockaddr *)&addr, (socklen_t)sizeof(addr)) == 0);
+                LNV_CHECK(send(cfd, wire, wire_len, 0) == (ssize_t)wire_len);
+                close(cfd);
+                lnv_free(&tr.iface, wire, wire_len, 1u);
+                lnv_sleep_ns(10 * LNV_NS_PER_MS);
+            }
+            /* Drain the 5 probe messages and confirm primary is still alive and accepts a new forward. */
+            {
+                const char *av_after[2] = {"ignored-prog", "survived-sigpipe.flac"};
+                bool saw_after = false;
+                sd.argc = 2;
+                sd.argv = av_after;
+                sd.working_dir = "/after-sp";
+                LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd, &secondary, &is_primary));
+                LNV_CHECK(!is_primary && secondary == NULL);
+                for (k = 0u; k < 6u; ++k) {
+                    if (lnv_platform_wait_event(p, 1000 * LNV_NS_PER_MS, &ev) &&
+                        ev.type == LNV_EVENT_OPEN_FILES && ev.u.open_files.count == 1u &&
+                        strcmp(ev.u.open_files.paths[0], "survived-sigpipe.flac") == 0) {
+                        saw_after = true;
+                        break;
+                    }
+                }
+                LNV_CHECK(saw_after);
+            }
+        }
+#endif
 
         /* 4. Host push_event, keep-awake, and window_raise validation. */
         {
@@ -5980,6 +6146,208 @@ static void test_host_single_instance_and_open_files(void)
         LNV_CHECK_OK(lnv_single_instance_attach_platform(primary, NULL));
         lnv_single_instance_destroy(primary);
         lnv_platform_destroy(p);
+    }
+
+    /* 5. Primary argc = 65 succeeds; secondary argc = 100 batches (64 + 35, argv[0] stripped);
+     *    oversized single arg (> 4 KiB) is skipped with warning instead of failing launch. */
+    {
+        char app_id[64];
+        char arg_bufs[100][24];
+        const char *av100[100];
+        char huge_arg[LNV_SINGLE_INSTANCE_MAX_ARG_BYTES + 16u];
+        const char *av_huge[3];
+        LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+        LnvSingleInstance *primary = NULL;
+        LnvSingleInstance *secondary = NULL;
+        bool is_primary = false;
+        uint32_t k, total_got = 0u, batch_events = 0u;
+        LnvEvent ev;
+
+        av100[0] = "ignored-program";
+        for (k = 1u; k < 100u; ++k) {
+            snprintf(arg_bufs[k], sizeof(arg_bufs[k]), "b-%03u.flac", (unsigned)k);
+            av100[k] = arg_bufs[k];
+        }
+        snprintf(app_id, sizeof(app_id), "lnv.si.batch.%llu.%lu",
+                 (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull),
+                 (unsigned long)(uintptr_t)&sd);
+        sd.app_id = app_id;
+        sd.argc = 65;
+        sd.argv = av100;
+        sd.forward_timeout_ms = 2000u;
+        LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sd, &primary, &is_primary) == LNV_OK);
+        LNV_REQUIRE(is_primary && primary != NULL);
+
+        sd.argc = 100;
+        sd.argv = av100;
+        sd.working_dir = "/batch";
+        LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd, &secondary, &is_primary));
+        LNV_CHECK(!is_primary && secondary == NULL);
+
+        memset(huge_arg, 'H', sizeof(huge_arg) - 1u);
+        huge_arg[sizeof(huge_arg) - 1u] = '\0';
+        av_huge[0] = "ignored-program";
+        av_huge[1] = huge_arg;
+        av_huge[2] = "kept-after-huge.flac";
+        sd.argc = 3;
+        sd.argv = av_huge;
+        sd.working_dir = "/huge";
+        LNV_CHECK_OK(lnv_single_instance_acquire(ctx, &sd, &secondary, &is_primary));
+        LNV_CHECK(!is_primary && secondary == NULL);
+
+        pd.backend = LNV_PLATFORM_BACKEND_HOST;
+        LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+        LNV_CHECK_OK(lnv_single_instance_attach_platform(primary, p));
+        while (lnv_platform_poll_event(p, &ev)) {
+            if (ev.type == LNV_EVENT_OPEN_FILES) {
+                batch_events++;
+                for (k = 0u; k < ev.u.open_files.count; ++k) {
+                    LNV_CHECK(strcmp(ev.u.open_files.paths[k], "ignored-program") != 0);
+                    if (total_got < 99u) {
+                        char exp[24];
+                        snprintf(exp, sizeof(exp), "b-%03u.flac", (unsigned)(total_got + 1u));
+                        LNV_CHECK(strcmp(ev.u.open_files.paths[k], exp) == 0);
+                    } else {
+                        LNV_CHECK(strcmp(ev.u.open_files.paths[k], "kept-after-huge.flac") == 0);
+                    }
+                    total_got++;
+                }
+            }
+        }
+        LNV_CHECK_EQ_U64(batch_events, 3u); /* 64 + 35 + 1 */
+        LNV_CHECK_EQ_U64(total_got, 100u);  /* 99 batched + 1 after huge arg */
+
+        LNV_CHECK_OK(lnv_single_instance_attach_platform(primary, NULL));
+        lnv_single_instance_destroy(primary);
+        lnv_platform_destroy(p);
+    }
+
+    /* 6. Windows hang regression (no FlushFileBuffers): client connects, sends valid frame, never reads ACK. */
+#if defined(_WIN32)
+    {
+        char app_id[64];
+        char ep_utf8[128];
+        WCHAR ep_w[128];
+        size_t i;
+        LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+        LnvSingleInstance *primary = NULL;
+        bool is_primary = false;
+        HANDLE cp;
+        uint8_t *wire = NULL;
+        size_t wire_len = 0u;
+        DWORD wr = 0u;
+        int64_t t0, elapsed_ms;
+        static const char *const k_hang_args[] = {"never-read-ack.txt"};
+
+        snprintf(app_id, sizeof(app_id), "lnv.si.hang.%llu.%lu",
+                 (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull),
+                 (unsigned long)(uintptr_t)&sd);
+        sd.app_id = app_id;
+        LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sd, &primary, &is_primary) == LNV_OK);
+        LNV_REQUIRE(is_primary && primary != NULL);
+        LNV_REQUIRE(lnv_si_get_endpoint_for_test_(primary, ep_utf8, sizeof(ep_utf8)));
+        for (i = 0u; ep_utf8[i] != '\0' && i < 127u; ++i) ep_w[i] = (WCHAR)(unsigned char)ep_utf8[i];
+        ep_w[i] = L'\0';
+
+        cp = CreateFileW(ep_w, GENERIC_READ | GENERIC_WRITE, 0u, NULL, OPEN_EXISTING,
+                         SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+        LNV_REQUIRE(cp != INVALID_HANDLE_VALUE);
+        LNV_REQUIRE(lnv_si_encode_msg_(&tr.iface, 1234u, 1, k_hang_args, "/hang", NULL, &wire, &wire_len) == LNV_OK);
+        LNV_CHECK(WriteFile(cp, wire, (DWORD)wire_len, &wr, NULL) && wr == (DWORD)wire_len);
+        lnv_free(&tr.iface, wire, wire_len, 1u);
+        /* Do NOT read ACK and keep handle open! */
+        lnv_sleep_ns(100 * LNV_NS_PER_MS);
+        t0 = lnv_time_now_ns();
+        lnv_single_instance_destroy(primary);
+        elapsed_ms = (lnv_time_now_ns() - t0) / 1000000ll;
+        CloseHandle(cp);
+        LNV_CHECK(elapsed_ms < 1500ll);
+    }
+#endif
+
+    /* 7. Concurrent startup race (8 threads simultaneously acquire same app_id):
+     *    exactly 1 primary, 7 secondaries forwarded, all 7 unique payloads received. */
+    {
+        char app_id[64];
+        SiRaceWorker_ ws[8];
+        LnvThread *threads[8];
+        LnvAtomicU32 go, ready, done;
+        uint32_t i, winners = 0u, winner_idx = 0u;
+
+        lnv_atomic_store_u32(&go, 0u, LNV_ORDER_RELAXED);
+        lnv_atomic_store_u32(&ready, 0u, LNV_ORDER_RELAXED);
+        lnv_atomic_store_u32(&done, 0u, LNV_ORDER_RELAXED);
+        snprintf(app_id, sizeof(app_id), "lnv.si.race.%llu.%lu",
+                 (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull),
+                 (unsigned long)(uintptr_t)&ws);
+        for (i = 0u; i < 8u; ++i) {
+            memset(&ws[i], 0, sizeof(ws[i]));
+            ws[i].app_id = app_id;
+            ws[i].idx = i;
+            ws[i].go = &go;
+            ws[i].ready = &ready;
+            ws[i].done = &done;
+            ws[i].expect_secondaries = 7u;
+            LNV_REQUIRE(lnv_thread_create(NULL, si_race_worker_fn_, &ws[i], "si-race", &threads[i]) == LNV_OK);
+        }
+        while (lnv_atomic_load_u32(&ready, LNV_ORDER_ACQUIRE) < 8u) {
+            lnv_sleep_ns(100 * 1000ll);
+        }
+        lnv_atomic_store_u32(&go, 1u, LNV_ORDER_RELEASE);
+        for (i = 0u; i < 8u; ++i) {
+            lnv_thread_join(threads[i]);
+        }
+        for (i = 0u; i < 8u; ++i) {
+            LNV_CHECK_OK(ws[i].res);
+            if (ws[i].is_primary) {
+                winners++;
+                winner_idx = i;
+            }
+        }
+        LNV_CHECK_EQ_U64(winners, 1u);
+        if (winners == 1u) {
+            LNV_CHECK(ws[winner_idx].attach_ok);
+            LNV_CHECK(!ws[winner_idx].dup_seen);
+            LNV_CHECK_EQ_U64(ws[winner_idx].got_cnt, 7u);
+            LNV_CHECK_EQ_U64(ws[winner_idx].got_mask, 0xFFu & ~(1u << winner_idx));
+        }
+    }
+
+    /* 8. Destroy-while-starting race: primary destroys concurrently with a new acquire. */
+    {
+        uint32_t round;
+        for (round = 0u; round < 6u; ++round) {
+            char app_id[64];
+            LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+            LnvSingleInstance *primary = NULL;
+            bool is_primary = false;
+            SiRaceWorker_ rw;
+            LnvThread *th = NULL;
+            LnvAtomicU32 go, ready;
+
+            lnv_atomic_store_u32(&go, 0u, LNV_ORDER_RELAXED);
+            lnv_atomic_store_u32(&ready, 0u, LNV_ORDER_RELAXED);
+            snprintf(app_id, sizeof(app_id), "lnv.si.drace.%u.%llu",
+                     (unsigned)round, (unsigned long long)(lnv_time_now_ns() & 0xFFFFFFFFull));
+            sd.app_id = app_id;
+            LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sd, &primary, &is_primary) == LNV_OK);
+            LNV_REQUIRE(is_primary && primary != NULL);
+
+            memset(&rw, 0, sizeof(rw));
+            rw.app_id = app_id;
+            rw.idx = round;
+            rw.go = &go;
+            rw.ready = &ready;
+            LNV_REQUIRE(lnv_thread_create(NULL, si_race_worker_fn_, &rw, "si-drace", &th) == LNV_OK);
+            while (lnv_atomic_load_u32(&ready, LNV_ORDER_ACQUIRE) == 0u) {
+                lnv_sleep_ns(100 * 1000ll);
+            }
+            lnv_atomic_store_u32(&go, 1u, LNV_ORDER_RELEASE);
+            if ((round & 1u) != 0u) lnv_sleep_ns(1 * LNV_NS_PER_MS);
+            lnv_single_instance_destroy(primary);
+            lnv_thread_join(th);
+            LNV_CHECK(rw.res == LNV_OK || rw.res == LNV_ERR_TIMEOUT);
+        }
     }
 #endif
 

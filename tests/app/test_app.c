@@ -4136,7 +4136,7 @@ static void test_app_single_instance_secondary_exits(void)
     LnvPlatform *p = NULL;
     LnvEvent ev;
     char app_id[64];
-    const char *args[1] = {"opened.flac"};
+    const char *args[2] = {"lnv-app-test.exe", "opened.flac"};
     bool got = false;
 
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
@@ -4148,7 +4148,7 @@ static void test_app_single_instance_secondary_exits(void)
     LNV_REQUIRE(lnv_single_instance_acquire(ctx, &sd, &primary, &is_primary) == LNV_OK);
     LNV_REQUIRE(is_primary && primary != NULL);
 
-    sd.argc = 1;
+    sd.argc = 2;
     sd.argv = args;
     sd.working_dir = "/music";
     ad.single_instance = &sd;

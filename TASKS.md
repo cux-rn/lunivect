@@ -246,7 +246,7 @@
 |---|---|---|---|
 | T5-OPUS-A | 叠加窗口：逐像素透明交换链（与 `RFC-0029` §7.1 共用 GPU API）、点击穿透、不透明度、不抢焦点（`RFC-0030` Draft） | RFC-0029, RFC-0030 | not started（待 `RFC-0030` 审定） |
 | T5-OPUS-B | 全平台系统媒体控制：Win SMTC、macOS/iOS Now Playing + 远程命令、Linux 异步 MPRIS（`dlopen` D-Bus）、Android `MediaSession` + 前台服务 + iOS 后台音频（`RFC-0031` Draft） | RFC-0031 | not started（待 `RFC-0031` 审定） |
-| T5-OPUS-C | 单实例检测、内部本地 IPC 参数转发、前台激活与入站打开文件事件（含 macOS `openFile`、文件关联启动与 Android Intent）（`RFC-0032` Draft） | RFC-0032 | not started（待 `RFC-0032` 审定） |
+| T5-OPUS-C | 单实例检测、内部本地 IPC 参数转发、前台激活与入站打开文件事件（含 macOS `openFile`、文件关联启动与 Android Intent）（`RFC-0032` Accepted） | RFC-0032 | in progress (Neon, 2026-12-22；PR #383：Win/Linux/macOS 单实例 IPC、`LNV_EVENT_OPEN_FILES`、`LnvAppDesc.single_instance`、`fuzz_single_instance_ipc`；macOS `openFile`/去重见 `KI-1097`，Linux 激活令牌见 `KI-1096`，Android Intent/`window_raise` 见 `KI-1098`，串行监听见 `KI-1099`) |
 | T5-OPUS-E | UI 子树离屏纹理源（像素尺寸、mipmap + 三线性采样器、live/manual 刷新、`hide_source`、借用纹理句柄；已并入 `RFC-0029` §3.7） | RFC-0029 | not started（随 `T6-FX-04` 推进） |
 | T5-OPUS-G | 列表增强：虚拟化网格视图（GridView）、弹簧平滑滚轮、精确触控板滚动标志与细滚动条样式（需先补 RFC 或并入后续修订） | T5-UI-06 | not started |
 | T5-OPUS-I | 异步图片提供器（自定义 URL scheme、线程池、按目标像素缩放、内存 LRU、占位与淡入；WebP 另需 ADR） | — | not started |
@@ -254,7 +254,7 @@
 | T5-OPUS-N | 文本属性补齐（`letterSpacing`/`fontFeatures`/缩字号适配）与运行时语言切换批量重算全部 `tr()` 绑定 | T5-UI-05 | not started |
 | T5-OPUS-Q | 运行时改键 `LnvKeymap`（复用已 Accepted 的 `RFC-0028` §4，直接跟踪 `T5-WB-01`） | T5-WB-01 | not started（见 `T5-WB-01`） |
 | T5-OPUS-S | 跨平台文件系统监视（Win `ReadDirectoryChangesW` / macOS FSEvents / Linux inotify，结果回投主线程） | — | not started |
-| T5-OPUS-T | 屏保默认行为修复（`KI-1095`）与按需防休眠 / 挂起唤醒 API（`RFC-0032` §2.3） | — | in progress（默认允许屏保修复见 PR #381 `KI-1095`；防休眠 API 见 PR #380 `RFC-0032`） |
+| T5-OPUS-T | 屏保默认行为修复（`KI-1095`）与按需防休眠 / 挂起唤醒 API（`RFC-0032` §2.3） | — | in progress（默认允许屏保修复见 PR #381 `KI-1095`；`lnv_platform_set_keep_awake` 见 PR #383：`DISPLAY` 统一走 `SDL_DisableScreenSaver`，`SYSTEM` Win/macOS 原生、Linux/iOS `UNSUPPORTED`、Android `NOT_IMPLEMENTED` 见 `KI-1098`） |
 | T5-OPUS-U | 外部音频引擎托管验证（F64→S32 `BITPERFECT` 位精确与 DoP、双输出并发运行、可配置增益斜坡） | — | not started |
 
 ## Phase 6（GPU 扩展、D3D12、Render3D、Scene3D、Viewport3D 与 Model Viewer，目标版本 `0.6`）

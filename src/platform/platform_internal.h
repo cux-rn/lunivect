@@ -415,6 +415,7 @@ void lnv_si_drain_to_platform_(LnvSingleInstance *inst, LnvPlatform *p);
 void lnv_si_clear_attached_platform_(LnvSingleInstance *inst, LnvPlatform *p);
 LnvResult lnv_si_build_socket_path_for_test_(const char *dir, const char *app_id, uint32_t uid,
                                              size_t sun_path_cap, char *out_path, size_t out_cap);
+bool lnv_si_get_endpoint_for_test_(const LnvSingleInstance *inst, char *out_buf, size_t out_cap);
 /* Multi-format MIME clipboard helpers (RFC-0026 §3.1 / §3.3). */
 bool lnv_platform_mime_canonicalize_(const char *mime, char out[LNV_CLIPBOARD_MAX_MIME_LEN + 1u], size_t *out_len);
 bool lnv_platform_mime_is_plain_utf8_(const char *canon);

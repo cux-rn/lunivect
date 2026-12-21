@@ -4606,7 +4606,12 @@ static void test_keep_awake_and_raise_sdl3(void)
     wd.height = 120;
     wd.title = "Raise Test";
     LNV_REQUIRE(lnv_platform_window_create(f.p, &wd, &w) == LNV_OK);
+#if defined(__linux__) && !defined(__ANDROID__)
+    LNV_CHECK_EQ_INT(lnv_platform_window_raise(f.p, w, "test-token"), LNV_ERR_NOT_IMPLEMENTED);
+    LNV_CHECK_OK(lnv_platform_window_raise(f.p, w, NULL));
+#else
     LNV_CHECK_OK(lnv_platform_window_raise(f.p, w, "test-token"));
+#endif
     lnv_platform_window_destroy(w);
     sfx_destroy(&f);
 }

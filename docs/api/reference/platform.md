@@ -2009,14 +2009,19 @@ LNV_API LnvResult lnv_single_instance_acquire(LnvContext *ctx,
 ```
 
 Acquire per-user single-instance lock WITHOUT initializing LnvPlatform, SDL, or GPU (RFC-0032 §2.2).
-Second instances read XDG_ACTIVATION_TOKEN (Wayland) / DESKTOP_STARTUP_ID (X11), forward
-argv/working_dir/token over internal local IPC, set `*out_is_primary = false` with
-`*out_handle = NULL`, and return LNV_OK so main() can exit within milliseconds.
+Primary instances do NOT enforce IPC argv count/length limits (even argc > 64 succeeds).
+Second instances skip `argv[0]`, skip any single argument > 4 KiB with a warning log,
+read XDG_ACTIVATION_TOKEN (Wayland) / DESKTOP_STARTUP_ID (X11), split remaining arguments
+into bounded IPC batches (<= 64 args, <= 64 KiB payload each) sent over internal local IPC,
+set `*out_is_primary = false` with `*out_handle = NULL`, and return LNV_OK so main() can
+exit within milliseconds. Forwarded entries in LNV_EVENT_OPEN_FILES are raw CLI arguments
+after `argv[0]` (may contain flags/options; the app parses them).
 
 @thread owner thread of `ctx` (may be called at the very start of main()).
 @ownership Caller destroys `*out_handle` with lnv_single_instance_destroy.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_TIMEOUT,
-        LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY.
+        LNV_ERR_ACCESS_DENIED, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED,
+        LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
 
 #### `lnv_single_instance_attach_platform`
@@ -2060,7 +2065,9 @@ Raise/activate a window, honoring foreground-activation handoff when invoked fro
 LNV_EVENT_OPEN_FILES (RFC-0032 §2.2).
 @thread owner thread
 @ownership Borrows `platform`, `window`, and nullable `activation_token`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_NOT_IMPLEMENTED
+        (Linux with non-empty activation_token until xdg_activation_v1/DESKTOP_STARTUP_ID;
+        Android), LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `LnvKeepAwake`
@@ -2072,8 +2079,8 @@ typedef uint32_t LnvKeepAwake;
 OS idle / display keep-awake assertion kind (RFC-0032 §2.3). @stability experimental
 
 ```c
-#define LNV_KEEP_AWAKE_OFF     0u /* allow screensaver and system sleep (default) */
-#define LNV_KEEP_AWAKE_DISPLAY 1u /* keep display on (also keeps system awake) */
+#define LNV_KEEP_AWAKE_OFF     0u /* release any keep-awake assertion held by Lunivect (default) */
+#define LNV_KEEP_AWAKE_DISPLAY 1u /* prevent screensaver/display sleep via SDL_DisableScreenSaver; on Linux desktop this does NOT guarantee preventing idle system sleep */
 #define LNV_KEEP_AWAKE_SYSTEM  2u /* prevent idle system sleep; display may turn off */
 ```
 
@@ -2087,7 +2094,9 @@ Request or release an OS idle/display keep-awake assertion for this platform ins
 Automatically released on lnv_platform_destroy.
 @thread owner thread
 @ownership Borrows `platform`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_IMPLEMENTED (Android),
+        LNV_ERR_UNSUPPORTED (e.g., LNV_KEEP_AWAKE_SYSTEM on Linux without login1 inhibitor or iOS;
+        host backend), LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 ## `lunivect/platform_android.h`

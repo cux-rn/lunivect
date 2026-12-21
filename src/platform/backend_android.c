@@ -2509,6 +2509,21 @@ static int64_t lnv_and_now_ns(const LnvPlatform *p)
     return lnv_time_now_ns();
 }
 
+static LnvResult lnv_and_window_raise(LnvPlatform *p, LnvPlatformWindow *w, const char *activation_token)
+{
+    LNV_UNUSED(w);
+    LNV_UNUSED(activation_token);
+    return lnv_platform_fail_(p, LNV_ERR_NOT_IMPLEMENTED,
+                              "lnv_platform_window_raise: not yet implemented on Android (KI-1098)");
+}
+
+static LnvResult lnv_and_set_keep_awake(LnvPlatform *p, LnvKeepAwake kind)
+{
+    LNV_UNUSED(kind);
+    return lnv_platform_fail_(p, LNV_ERR_NOT_IMPLEMENTED,
+                              "lnv_platform_set_keep_awake: FLAG_KEEP_SCREEN_ON / WakeLock not yet implemented on Android (KI-1098)");
+}
+
 static const LnvPlatformBackendIface k_lnv_android_be_ = {
     "android",
     lnv_and_destroy,
@@ -2563,7 +2578,9 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     lnv_and_set_preferred_orientation,
     lnv_and_trigger_haptic,
     lnv_and_set_back_intercept,
-    NULL, NULL, NULL             /* app menu */
+    NULL, NULL, NULL,            /* app menu */
+    lnv_and_window_raise,
+    lnv_and_set_keep_awake
 };
 
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

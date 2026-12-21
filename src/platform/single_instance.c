@@ -5,8 +5,10 @@
  * Self-contained with zero SDL or GPU dependencies so secondary instances can forward arguments
  * and exit within milliseconds before initializing windowing or rendering stacks.
  */
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
 #  define _POSIX_C_SOURCE 200809L
+#elif defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#  define _DARWIN_C_SOURCE 1
 #endif
 #include "platform_internal.h"
 
@@ -14,6 +16,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(__APPLE__)
+#  include <TargetConditionals.h>
+#endif
+
+#if defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_OSX)
+#  define LNV_SI_ALWAYS_PRIMARY_ 1
+#else
+#  define LNV_SI_ALWAYS_PRIMARY_ 0
+#endif
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -25,7 +37,7 @@
 #  include <windows.h>
 #  include <sddl.h>
 #  include <wchar.h>
-#elif !defined(__ANDROID__)
+#elif !LNV_SI_ALWAYS_PRIMARY_
 #  include <errno.h>
 #  include <fcntl.h>
 #  include <poll.h>
@@ -47,7 +59,9 @@
 #define LNV_SI_MAX_TIMEOUT_MS_   10000u
 #define LNV_SI_MAX_CONNS_        4
 
+#if !LNV_SI_ALWAYS_PRIMARY_
 static const uint8_t LNV_SI_ACK_[4] = {'O', 'K', 0u, 0u};
+#endif
 
 /* ---- Compact FIPS 180-4 SHA-256 (zero external dependencies) --------------------------------- */
 static uint32_t lnv_sha_rotr_(uint32_t x, uint32_t n) { return (x >> n) | (x << (32u - n)); }
@@ -439,7 +453,7 @@ struct LnvSingleInstance {
     HANDLE pipe_h;
     HANDLE stop_ev;
     WCHAR pipe_name[128];
-#elif !defined(__ANDROID__)
+#elif !LNV_SI_ALWAYS_PRIMARY_
     int lock_fd;
     int listen_fd;
     int stop_pipe[2];
@@ -448,6 +462,34 @@ struct LnvSingleInstance {
 #endif
 };
 
+bool lnv_si_get_endpoint_for_test_(const LnvSingleInstance *inst, char *out_buf, size_t out_cap)
+{
+    if (inst == NULL || out_buf == NULL || out_cap == 0u) return false;
+#if defined(_WIN32)
+    {
+        size_t i = 0u;
+        while (inst->pipe_name[i] != L'\0' && i + 1u < out_cap && i < 127u) {
+            out_buf[i] = (char)(inst->pipe_name[i] & 0x7Fu);
+            i++;
+        }
+        if (inst->pipe_name[i] != L'\0') return false;
+        out_buf[i] = '\0';
+        return i > 0u;
+    }
+#elif !LNV_SI_ALWAYS_PRIMARY_
+    {
+        size_t sl = strlen(inst->sock_path);
+        if (sl == 0u || sl + 1u > out_cap) return false;
+        memcpy(out_buf, inst->sock_path, sl + 1u);
+        return true;
+    }
+#else
+    out_buf[0] = '\0';
+    return false;
+#endif
+}
+
+#if !LNV_SI_ALWAYS_PRIMARY_
 static void lnv_si_enqueue_msg_(LnvSingleInstance *inst, LnvSiMsg_ *msg)
 {
     LnvPlatform *wake_target = NULL;
@@ -470,6 +512,7 @@ static void lnv_si_enqueue_msg_(LnvSingleInstance *inst, LnvSiMsg_ *msg)
                         "single-instance inbox full (16); dropped incoming message");
     }
 }
+#endif
 
 void lnv_si_drain_to_platform_(LnvSingleInstance *inst, LnvPlatform *p)
 {
@@ -522,17 +565,124 @@ static uint32_t lnv_si_clamp_timeout_ms_(uint32_t ms)
     return ms;
 }
 
+/* ---- Shared multi-batch forwarding helper (RFC-0032 §2.2, §4) ------------------------------- */
+#if !LNV_SI_ALWAYS_PRIMARY_
+typedef LnvResult (*LnvSiSendFn_)(void *user, const uint8_t *wire, size_t wire_len, int64_t deadline_ns);
+
+static LnvResult lnv_si_forward_batched_(LnvContext *ctx, const LnvAllocator *a, uint32_t sender_pid,
+                                         int argc, const char *const *argv,
+                                         const char *working_dir, const char *activation_token,
+                                         uint32_t timeout_ms, LnvSiSendFn_ send_fn, void *send_user)
+{
+    const char *safe_cwd = working_dir;
+    const char *safe_tok = activation_token;
+    size_t cwd_len = 0u, tok_len = 0u;
+    int64_t deadline_ns = lnv_time_now_ns() + (int64_t)timeout_ms * 1000000ll;
+    const char *batch[LNV_SINGLE_INSTANCE_MAX_ARGC];
+    uint32_t batch_count = 0u;
+    size_t base_payload = LNV_SI_PAYLOAD_HDR_BYTES_;
+    size_t batch_payload = 0u;
+    bool sent_any = false;
+    int i;
+
+    if (safe_cwd != NULL) {
+        cwd_len = strlen(safe_cwd);
+        if (cwd_len > LNV_SINGLE_INSTANCE_MAX_ARG_BYTES) {
+            lnv_context_log(ctx, LNV_LOG_WARN, "platform", __FILE__, __LINE__,
+                            "single-instance: working_dir exceeds %u bytes; omitting",
+                            (unsigned)LNV_SINGLE_INSTANCE_MAX_ARG_BYTES);
+            safe_cwd = NULL;
+            cwd_len = 0u;
+        }
+    }
+    if (safe_tok != NULL) {
+        tok_len = strlen(safe_tok);
+        if (tok_len > LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES) {
+            lnv_context_log(ctx, LNV_LOG_WARN, "platform", __FILE__, __LINE__,
+                            "single-instance: activation_token exceeds %u bytes; omitting",
+                            (unsigned)LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES);
+            safe_tok = NULL;
+            tok_len = 0u;
+        }
+    }
+    base_payload += cwd_len + tok_len;
+    batch_payload = base_payload;
+
+    /* Skip argv[0] (program path): OPEN_FILES from a second instance carries CLI args after argv[0]. */
+    for (i = (argc >= 1) ? 1 : 0; i < argc; ++i) {
+        const char *arg = (argv != NULL && argv[i] != NULL) ? argv[i] : "";
+        size_t al = strlen(arg);
+        size_t add_bytes;
+        if (al > LNV_SINGLE_INSTANCE_MAX_ARG_BYTES) {
+            lnv_context_log(ctx, LNV_LOG_WARN, "platform", __FILE__, __LINE__,
+                            "single-instance: skipping argv[%d] (%zu bytes > %u limit)",
+                            i, al, (unsigned)LNV_SINGLE_INSTANCE_MAX_ARG_BYTES);
+            continue;
+        }
+        add_bytes = 4u + al;
+        if (batch_count > 0u &&
+            (batch_count >= LNV_SINGLE_INSTANCE_MAX_ARGC ||
+             batch_payload + add_bytes > LNV_SINGLE_INSTANCE_MAX_MSG_BYTES)) {
+            uint8_t *wire = NULL;
+            size_t wire_len = 0u;
+            LnvResult r = lnv_si_encode_msg_(a, sender_pid, (int)batch_count, batch,
+                                             safe_cwd, safe_tok, &wire, &wire_len);
+            if (r != LNV_OK) return r;
+            r = send_fn(send_user, wire, wire_len, deadline_ns);
+            lnv_free(a, wire, wire_len, 1u);
+            if (r != LNV_OK) return r;
+            sent_any = true;
+            batch_count = 0u;
+            batch_payload = base_payload;
+        }
+        batch[batch_count++] = arg;
+        batch_payload += add_bytes;
+    }
+
+    if (batch_count > 0u || !sent_any) {
+        uint8_t *wire = NULL;
+        size_t wire_len = 0u;
+        LnvResult r = lnv_si_encode_msg_(a, sender_pid, (int)batch_count,
+                                         batch_count > 0u ? batch : NULL,
+                                         safe_cwd, safe_tok, &wire, &wire_len);
+        if (r != LNV_OK) return r;
+        r = send_fn(send_user, wire, wire_len, deadline_ns);
+        lnv_free(a, wire, wire_len, 1u);
+        if (r != LNV_OK) return r;
+    }
+    return LNV_OK;
+}
+#endif
+
 /* ---- Platform-specific lock & IPC backends --------------------------------------------------- */
 #if defined(_WIN32)
 
-static bool lnv_si_win32_user_sa_(SECURITY_ATTRIBUTES *out_sa, PSECURITY_DESCRIPTOR *out_sd,
-                                  char out_sid_utf8[128])
+static bool lnv_si_win32_get_token_sid_(HANDLE tok, TOKEN_USER **out_tu, PSID *out_sid)
 {
-    HANDLE tok = NULL;
     DWORD need = 0u;
     TOKEN_USER *tu = NULL;
+    *out_tu = NULL;
+    *out_sid = NULL;
+    (void)GetTokenInformation(tok, TokenUser, NULL, 0u, &need);
+    if (need == 0u || need > 65536u) return false;
+    tu = (TOKEN_USER *)HeapAlloc(GetProcessHeap(), 0u, need);
+    if (tu == NULL) return false;
+    if (!GetTokenInformation(tok, TokenUser, tu, need, &need)) {
+        HeapFree(GetProcessHeap(), 0u, tu);
+        return false;
+    }
+    *out_tu = tu;
+    *out_sid = tu->User.Sid;
+    return true;
+}
+
+static bool lnv_si_win32_user_sa_(SECURITY_ATTRIBUTES *out_sa, PSECURITY_DESCRIPTOR *out_sd,
+                                  char out_sid_utf8[256])
+{
+    HANDLE tok = NULL;
+    TOKEN_USER *tu = NULL;
+    PSID sid = NULL;
     LPWSTR sid_w = NULL;
-    WCHAR sddl[256];
     BOOL ok = FALSE;
 
     memset(out_sa, 0, sizeof(*out_sa));
@@ -540,32 +690,79 @@ static bool lnv_si_win32_user_sa_(SECURITY_ATTRIBUTES *out_sa, PSECURITY_DESCRIP
     out_sid_utf8[0] = '\0';
 
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
-    (void)GetTokenInformation(tok, TokenUser, NULL, 0u, &need);
-    if (need == 0u || need > 4096u) {
-        CloseHandle(tok);
-        return false;
-    }
-    tu = (TOKEN_USER *)HeapAlloc(GetProcessHeap(), 0u, need);
-    if (tu == NULL) {
-        CloseHandle(tok);
-        return false;
-    }
-    if (GetTokenInformation(tok, TokenUser, tu, need, &need) &&
-        ConvertSidToStringSidW(tu->User.Sid, &sid_w) && sid_w != NULL) {
-        int n = WideCharToMultiByte(CP_UTF8, 0, sid_w, -1, out_sid_utf8, 128, NULL, NULL);
-        if (n > 0) {
-            swprintf(sddl, 256, L"D:(A;;GA;;;%s)", sid_w);
-            ok = ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, out_sd, NULL);
+    if (lnv_si_win32_get_token_sid_(tok, &tu, &sid) &&
+        ConvertSidToStringSidW(sid, &sid_w) && sid_w != NULL) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, sid_w, -1, out_sid_utf8, 256, NULL, NULL);
+        if (n > 1) {
+            size_t sid_wlen = wcslen(sid_w);
+            size_t sddl_cap = sid_wlen + 32u;
+            WCHAR *sddl = (WCHAR *)HeapAlloc(GetProcessHeap(), 0u, sddl_cap * sizeof(WCHAR));
+            if (sddl != NULL) {
+                swprintf(sddl, sddl_cap, L"D:(A;;GA;;;%ls)", sid_w);
+                ok = ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, out_sd, NULL);
+                HeapFree(GetProcessHeap(), 0u, sddl);
+            }
         }
     }
     if (sid_w != NULL) LocalFree(sid_w);
-    HeapFree(GetProcessHeap(), 0u, tu);
+    if (tu != NULL) HeapFree(GetProcessHeap(), 0u, tu);
     CloseHandle(tok);
-    if (!ok) return false;
+    if (!ok || *out_sd == NULL) {
+        if (*out_sd != NULL) { LocalFree(*out_sd); *out_sd = NULL; }
+        return false;
+    }
     out_sa->nLength = (DWORD)sizeof(*out_sa);
     out_sa->lpSecurityDescriptor = *out_sd;
     out_sa->bInheritHandle = FALSE;
     return true;
+}
+
+static bool lnv_si_win32_verify_server_sid_(HANDLE pipe, ULONG *out_srv_pid)
+{
+    ULONG srv_pid = 0u;
+    HANDLE my_tok = NULL, srv_proc = NULL, srv_tok = NULL;
+    TOKEN_USER *my_tu = NULL, *srv_tu = NULL;
+    PSID my_sid = NULL, srv_sid = NULL;
+    bool match = false;
+
+    *out_srv_pid = 0u;
+    if (!GetNamedPipeServerProcessId(pipe, &srv_pid) || srv_pid == 0u) return false;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &my_tok)) return false;
+    if (!lnv_si_win32_get_token_sid_(my_tok, &my_tu, &my_sid)) goto done;
+    srv_proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)srv_pid);
+    if (srv_proc == NULL) goto done;
+    if (!OpenProcessToken(srv_proc, TOKEN_QUERY, &srv_tok)) goto done;
+    if (!lnv_si_win32_get_token_sid_(srv_tok, &srv_tu, &srv_sid)) goto done;
+    if (EqualSid(my_sid, srv_sid)) {
+        match = true;
+        *out_srv_pid = srv_pid;
+    }
+done:
+    if (srv_tu != NULL) HeapFree(GetProcessHeap(), 0u, srv_tu);
+    if (srv_tok != NULL) CloseHandle(srv_tok);
+    if (srv_proc != NULL) CloseHandle(srv_proc);
+    if (my_tu != NULL) HeapFree(GetProcessHeap(), 0u, my_tu);
+    if (my_tok != NULL) CloseHandle(my_tok);
+    return match;
+}
+
+static void lnv_si_win32_cancel_and_wait_(HANDLE pipe, OVERLAPPED *ov)
+{
+    DWORD dummy = 0u;
+    (void)CancelIo(pipe);
+    (void)GetOverlappedResult(pipe, ov, &dummy, TRUE);
+}
+
+static HANDLE lnv_si_win32_create_pipe_(const WCHAR *pipe_name, SECURITY_ATTRIBUTES *sa, bool first_instance)
+{
+    DWORD open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+    if (first_instance) open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+    return CreateNamedPipeW(pipe_name, open_mode,
+                            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                            LNV_SI_MAX_CONNS_,
+                            (DWORD)(LNV_SINGLE_INSTANCE_MAX_MSG_BYTES + LNV_SI_HDR_BYTES_),
+                            (DWORD)(LNV_SINGLE_INSTANCE_MAX_MSG_BYTES + LNV_SI_HDR_BYTES_),
+                            0u, sa);
 }
 
 static bool lnv_si_win32_read_exact_ov_(HANDLE pipe, uint8_t *dst, size_t n,
@@ -594,7 +791,7 @@ static bool lnv_si_win32_read_exact_ov_(HANDLE pipe, uint8_t *dst, size_t n,
         if (GetLastError() != ERROR_IO_PENDING) return false;
         rem_ns = deadline - lnv_time_now_ns();
         if (rem_ns <= 0) {
-            (void)CancelIo(pipe);
+            lnv_si_win32_cancel_and_wait_(pipe, &ov);
             return false;
         }
         wait_ms = (DWORD)(rem_ns / 1000000ll + 1ll);
@@ -602,13 +799,57 @@ static bool lnv_si_win32_read_exact_ov_(HANDLE pipe, uint8_t *dst, size_t n,
         hs[1] = io_ev;
         wr = WaitForMultipleObjects(2u, hs, FALSE, wait_ms);
         if (wr != WAIT_OBJECT_0 + 1u) {
-            (void)CancelIo(pipe);
+            lnv_si_win32_cancel_and_wait_(pipe, &ov);
             return false;
         }
         if (!GetOverlappedResult(pipe, &ov, &rd, FALSE) || rd == 0u) return false;
         got += (size_t)rd;
     }
     return true;
+}
+
+static void lnv_si_win32_write_ack_and_wait_eof_(HANDLE pipe, HANDLE stop_ev, HANDLE io_ev)
+{
+    OVERLAPPED ov;
+    DWORD xfer = 0u;
+    HANDLE hs[2];
+    hs[0] = stop_ev;
+    hs[1] = io_ev;
+
+    memset(&ov, 0, sizeof(ov));
+    ov.hEvent = io_ev;
+    ResetEvent(io_ev);
+    if (!WriteFile(pipe, LNV_SI_ACK_, (DWORD)sizeof(LNV_SI_ACK_), &xfer, &ov)) {
+        if (GetLastError() == ERROR_IO_PENDING) {
+            DWORD wr = WaitForMultipleObjects(2u, hs, FALSE, LNV_SI_READ_TIMEOUT_MS_);
+            if (wr != WAIT_OBJECT_0 + 1u) {
+                lnv_si_win32_cancel_and_wait_(pipe, &ov);
+                return;
+            }
+            if (!GetOverlappedResult(pipe, &ov, &xfer, FALSE)) return;
+        } else {
+            return;
+        }
+    }
+
+    /* Wait up to LNV_SI_READ_TIMEOUT_MS_ for peer EOF (stop_ev cancels immediately); never call
+     * FlushFileBuffers because a client that never reads would block destroy forever. */
+    {
+        uint8_t eof_byte = 0u;
+        memset(&ov, 0, sizeof(ov));
+        ov.hEvent = io_ev;
+        ResetEvent(io_ev);
+        if (!ReadFile(pipe, &eof_byte, 1u, &xfer, &ov)) {
+            if (GetLastError() == ERROR_IO_PENDING) {
+                DWORD wr = WaitForMultipleObjects(2u, hs, FALSE, LNV_SI_READ_TIMEOUT_MS_);
+                if (wr != WAIT_OBJECT_0 + 1u) {
+                    lnv_si_win32_cancel_and_wait_(pipe, &ov);
+                } else {
+                    (void)GetOverlappedResult(pipe, &ov, &xfer, FALSE);
+                }
+            }
+        }
+    }
 }
 
 static void lnv_si_win32_serve_client_(LnvSingleInstance *inst, HANDLE pipe, HANDLE io_ev)
@@ -637,17 +878,8 @@ static void lnv_si_win32_serve_client_(LnvSingleInstance *inst, HANDLE pipe, HAN
                                     inst->stop_ev, io_ev, LNV_SI_READ_TIMEOUT_MS_)) {
         memset(&msg, 0, sizeof(msg));
         if (lnv_si_decode_msg_(inst->allocator, full, total, &msg) == LNV_OK) {
-            OVERLAPPED ov;
-            DWORD wr = 0u;
             lnv_si_enqueue_msg_(inst, &msg);
-            memset(&ov, 0, sizeof(ov));
-            ov.hEvent = io_ev;
-            ResetEvent(io_ev);
-            if (!WriteFile(pipe, LNV_SI_ACK_, (DWORD)sizeof(LNV_SI_ACK_), &wr, &ov) &&
-                GetLastError() == ERROR_IO_PENDING) {
-                (void)WaitForSingleObject(io_ev, LNV_SI_READ_TIMEOUT_MS_);
-            }
-            (void)FlushFileBuffers(pipe);
+            lnv_si_win32_write_ack_and_wait_eof_(pipe, inst->stop_ev, io_ev);
         }
     }
     lnv_free(inst->allocator, full, total, 1u);
@@ -659,10 +891,10 @@ static void lnv_si_win32_thread_(void *arg)
     HANDLE io_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
     SECURITY_ATTRIBUTES sa;
     PSECURITY_DESCRIPTOR sd = NULL;
-    char sid_utf8[128];
-    bool has_sa = lnv_si_win32_user_sa_(&sa, &sd, sid_utf8);
-    if (io_ev == NULL) {
-        if (sd != NULL) LocalFree(sd);
+    char sid_utf8[256];
+    if (io_ev == NULL) return;
+    if (!lnv_si_win32_user_sa_(&sa, &sd, sid_utf8)) {
+        CloseHandle(io_ev);
         return;
     }
 
@@ -670,20 +902,13 @@ static void lnv_si_win32_thread_(void *arg)
         HANDLE pipe = inst->pipe_h;
         OVERLAPPED ov;
         BOOL connected = FALSE;
+        inst->pipe_h = INVALID_HANDLE_VALUE;
         if (pipe == INVALID_HANDLE_VALUE) {
-            pipe = CreateNamedPipeW(inst->pipe_name,
-                                    PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                                    LNV_SI_MAX_CONNS_,
-                                    (DWORD)(LNV_SINGLE_INSTANCE_MAX_MSG_BYTES + LNV_SI_HDR_BYTES_),
-                                    (DWORD)(LNV_SINGLE_INSTANCE_MAX_MSG_BYTES + LNV_SI_HDR_BYTES_),
-                                    0u, has_sa ? &sa : NULL);
+            pipe = lnv_si_win32_create_pipe_(inst->pipe_name, &sa, false);
             if (pipe == INVALID_HANDLE_VALUE) {
-                lnv_sleep_ns(10 * LNV_NS_PER_MS);
+                (void)WaitForSingleObject(inst->stop_ev, 10u);
                 continue;
             }
-        } else {
-            inst->pipe_h = INVALID_HANDLE_VALUE;
         }
         memset(&ov, 0, sizeof(ov));
         ov.hEvent = io_ev;
@@ -701,9 +926,14 @@ static void lnv_si_win32_thread_(void *arg)
                     DWORD dummy = 0u;
                     connected = GetOverlappedResult(pipe, &ov, &dummy, FALSE);
                 } else {
-                    (void)CancelIo(pipe);
+                    lnv_si_win32_cancel_and_wait_(pipe, &ov);
                 }
             }
+        }
+        /* Keep at least one listening pipe instance alive at all times: create `next_pipe`
+         * BEFORE disconnecting/closing `pipe`, closing the cross-user name-squatting window. */
+        if (lnv_atomic_load_u32(&inst->stop, LNV_ORDER_ACQUIRE) == 0u) {
+            inst->pipe_h = lnv_si_win32_create_pipe_(inst->pipe_name, &sa, false);
         }
         if (connected && lnv_atomic_load_u32(&inst->stop, LNV_ORDER_ACQUIRE) == 0u) {
             lnv_si_win32_serve_client_(inst, pipe, io_ev);
@@ -717,13 +947,12 @@ static void lnv_si_win32_thread_(void *arg)
         inst->pipe_h = INVALID_HANDLE_VALUE;
     }
     CloseHandle(io_ev);
-    if (sd != NULL) LocalFree(sd);
+    LocalFree(sd);
 }
 
-static LnvResult lnv_si_win32_forward_(const LnvAllocator *a, const WCHAR *pipe_name,
-                                       const uint8_t *wire, size_t wire_len, uint32_t timeout_ms)
+static LnvResult lnv_si_win32_forward_(void *user, const uint8_t *wire, size_t wire_len, int64_t deadline_ns)
 {
-    int64_t deadline = lnv_time_now_ns() + (int64_t)timeout_ms * 1000000ll;
+    const WCHAR *pipe_name = (const WCHAR *)user;
     HANDLE pipe = INVALID_HANDLE_VALUE;
     ULONG srv_pid = 0u;
     size_t sent = 0u, got = 0u;
@@ -732,10 +961,12 @@ static LnvResult lnv_si_win32_forward_(const LnvAllocator *a, const WCHAR *pipe_
     for (;;) {
         int64_t rem_ns;
         DWORD err;
-        pipe = CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0u, NULL, OPEN_EXISTING, 0u, NULL);
+        pipe = CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0u, NULL, OPEN_EXISTING,
+                           SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
         if (pipe != INVALID_HANDLE_VALUE) break;
         err = GetLastError();
-        rem_ns = deadline - lnv_time_now_ns();
+        if (err == ERROR_ACCESS_DENIED) return LNV_ERR_ACCESS_DENIED;
+        rem_ns = deadline_ns - lnv_time_now_ns();
         if (rem_ns <= 0) return LNV_ERR_TIMEOUT;
         if (err == ERROR_PIPE_BUSY) {
             (void)WaitNamedPipeW(pipe_name, (DWORD)(rem_ns / 1000000ll + 1ll));
@@ -745,10 +976,11 @@ static LnvResult lnv_si_win32_forward_(const LnvAllocator *a, const WCHAR *pipe_
             return LNV_ERR_TIMEOUT;
         }
     }
-    LNV_UNUSED(a);
-    if (GetNamedPipeServerProcessId(pipe, &srv_pid) && srv_pid != 0u) {
-        (void)AllowSetForegroundWindow((DWORD)srv_pid);
+    if (!lnv_si_win32_verify_server_sid_(pipe, &srv_pid)) {
+        CloseHandle(pipe);
+        return LNV_ERR_ACCESS_DENIED;
     }
+    (void)AllowSetForegroundWindow((DWORD)srv_pid);
     while (sent < wire_len) {
         DWORD wr = 0u;
         if (!WriteFile(pipe, wire + sent, (DWORD)(wire_len - sent), &wr, NULL) || wr == 0u) {
@@ -764,7 +996,7 @@ static LnvResult lnv_si_win32_forward_(const LnvAllocator *a, const WCHAR *pipe_
             return LNV_ERR_TIMEOUT;
         }
         if (avail == 0u) {
-            if (lnv_time_now_ns() >= deadline) {
+            if (lnv_time_now_ns() >= deadline_ns) {
                 CloseHandle(pipe);
                 return LNV_ERR_TIMEOUT;
             }
@@ -781,7 +1013,23 @@ static LnvResult lnv_si_win32_forward_(const LnvAllocator *a, const WCHAR *pipe_
     return memcmp(ack, LNV_SI_ACK_, sizeof(ack)) == 0 ? LNV_OK : LNV_ERR_IO;
 }
 
-#elif !defined(__ANDROID__)
+#elif !LNV_SI_ALWAYS_PRIMARY_
+
+#if defined(MSG_NOSIGNAL)
+#  define LNV_SI_SEND_FLAGS_ MSG_NOSIGNAL
+#else
+#  define LNV_SI_SEND_FLAGS_ 0
+#endif
+
+static void lnv_si_posix_no_sigpipe_(int fd)
+{
+#if defined(SO_NOSIGPIPE)
+    int one = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, (socklen_t)sizeof(one));
+#else
+    LNV_UNUSED(fd);
+#endif
+}
 
 static bool lnv_si_posix_ensure_dir_(const char *path)
 {
@@ -886,7 +1134,7 @@ static void lnv_si_posix_serve_client_(LnvSingleInstance *inst, int cfd)
         memset(&msg, 0, sizeof(msg));
         if (lnv_si_decode_msg_(inst->allocator, full, total, &msg) == LNV_OK) {
             lnv_si_enqueue_msg_(inst, &msg);
-            (void)send(cfd, LNV_SI_ACK_, sizeof(LNV_SI_ACK_), 0);
+            (void)send(cfd, LNV_SI_ACK_, sizeof(LNV_SI_ACK_), LNV_SI_SEND_FLAGS_);
         }
     }
     lnv_free(inst->allocator, full, total, 1u);
@@ -912,6 +1160,7 @@ static void lnv_si_posix_thread_(void *arg)
             int cfd = accept(inst->listen_fd, NULL, NULL);
             if (cfd >= 0) {
                 (void)fcntl(cfd, F_SETFD, FD_CLOEXEC);
+                lnv_si_posix_no_sigpipe_(cfd);
                 lnv_si_posix_serve_client_(inst, cfd);
                 close(cfd);
             }
@@ -919,10 +1168,9 @@ static void lnv_si_posix_thread_(void *arg)
     }
 }
 
-static LnvResult lnv_si_posix_forward_(const char *sock_path, const uint8_t *wire, size_t wire_len,
-                                       uint32_t timeout_ms)
+static LnvResult lnv_si_posix_forward_(void *user, const uint8_t *wire, size_t wire_len, int64_t deadline_ns)
 {
-    int64_t deadline = lnv_time_now_ns() + (int64_t)timeout_ms * 1000000ll;
+    const char *sock_path = (const char *)user;
     struct sockaddr_un addr;
     size_t sl = strlen(sock_path);
     int fd = -1;
@@ -938,25 +1186,26 @@ static LnvResult lnv_si_posix_forward_(const char *sock_path, const uint8_t *wir
         fd = socket(AF_UNIX, SOCK_STREAM, 0);
         if (fd < 0) return LNV_ERR_IO;
         (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+        lnv_si_posix_no_sigpipe_(fd);
         if (connect(fd, (const struct sockaddr *)&addr, (socklen_t)sizeof(addr)) == 0) break;
         close(fd);
         fd = -1;
-        if (lnv_time_now_ns() >= deadline) return LNV_ERR_TIMEOUT;
+        if (lnv_time_now_ns() >= deadline_ns) return LNV_ERR_TIMEOUT;
         lnv_sleep_ns(10 * LNV_NS_PER_MS);
     }
     while (sent < wire_len) {
-        int64_t rem_ns = deadline - lnv_time_now_ns();
+        int64_t rem_ns = deadline_ns - lnv_time_now_ns();
         struct pollfd pfd;
         ssize_t n;
         if (rem_ns <= 0) { close(fd); return LNV_ERR_TIMEOUT; }
         pfd.fd = fd; pfd.events = POLLOUT; pfd.revents = 0;
         if (poll(&pfd, 1u, (int)(rem_ns / 1000000ll + 1ll)) <= 0) { close(fd); return LNV_ERR_TIMEOUT; }
-        n = send(fd, wire + sent, wire_len - sent, 0);
+        n = send(fd, wire + sent, wire_len - sent, LNV_SI_SEND_FLAGS_);
         if (n <= 0) { close(fd); return LNV_ERR_TIMEOUT; }
         sent += (size_t)n;
     }
     while (got < sizeof(ack)) {
-        int64_t rem_ns = deadline - lnv_time_now_ns();
+        int64_t rem_ns = deadline_ns - lnv_time_now_ns();
         struct pollfd pfd;
         ssize_t n;
         if (rem_ns <= 0) { close(fd); return LNV_ERR_TIMEOUT; }
@@ -1005,16 +1254,16 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
     if (LNV_DESC_HAS(desc, LnvSingleInstanceDesc, forward_timeout_ms)) {
         timeout_ms = lnv_si_clamp_timeout_ms_(desc->forward_timeout_ms);
     }
-    if (argc < 0 || (uint32_t)argc > LNV_SINGLE_INSTANCE_MAX_ARGC) {
-        return lnv_context_fail(ctx, LNV_ERR_LIMIT_EXCEEDED, "%s: argc %d exceeds %u", fn, argc,
-                                (unsigned)LNV_SINGLE_INSTANCE_MAX_ARGC);
+    if (argc < 0) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: argc must be >= 0", fn);
     }
     if (argc > 0 && argv == NULL) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: argv is NULL with argc > 0", fn);
     }
     a = lnv_context_allocator(ctx);
 
-#if defined(__ANDROID__)
+#if LNV_SI_ALWAYS_PRIMARY_
+    LNV_UNUSED(argc); LNV_UNUSED(argv); LNV_UNUSED(working_dir);
     LNV_UNUSED(timeout_ms); LNV_UNUSED(app_len);
     inst = (LnvSingleInstance *)lnv_alloc(a, sizeof(*inst), LNV_ALIGNOF(LnvSingleInstance));
     if (inst == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
@@ -1034,43 +1283,49 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
     {
         SECURITY_ATTRIBUTES sa;
         PSECURITY_DESCRIPTOR sd = NULL;
-        char sid_utf8[128];
-        char key[LNV_SINGLE_INSTANCE_MAX_APP_ID_BYTES + 140u];
+        char sid_utf8[256];
+        char key[LNV_SINGLE_INSTANCE_MAX_APP_ID_BYTES + 296u];
         char hex[65];
+        WCHAR hex_w[33];
         WCHAR mutex_name[128];
         WCHAR pipe_name[128];
+        DWORD session_id = 0u;
         HANDLE mh;
-        bool has_sa;
         int kn;
+        size_t hi;
 
-        has_sa = lnv_si_win32_user_sa_(&sa, &sd, sid_utf8);
-        kn = snprintf(key, sizeof(key), "%s|%s", desc->app_id, has_sa ? sid_utf8 : "nouser");
+        if (!lnv_si_win32_user_sa_(&sa, &sd, sid_utf8)) {
+            return lnv_context_fail(ctx, LNV_ERR_IO, "%s: failed to resolve current user SID/DACL", fn);
+        }
+        if (!ProcessIdToSessionId(GetCurrentProcessId(), &session_id)) {
+            LocalFree(sd);
+            return lnv_context_fail(ctx, LNV_ERR_IO, "%s: ProcessIdToSessionId failed (%lu)", fn,
+                                    (unsigned long)GetLastError());
+        }
+        kn = snprintf(key, sizeof(key), "%s|%s|%lu", desc->app_id, sid_utf8, (unsigned long)session_id);
         if (kn <= 0 || (size_t)kn >= sizeof(key)) {
-            if (sd != NULL) LocalFree(sd);
+            LocalFree(sd);
             return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: key overflow", fn);
         }
         lnv_si_sha256_hex_((const uint8_t *)key, (size_t)kn, hex);
-        hex[32] = '\0';
-        swprintf(mutex_name, 128, L"Local\\lnv_si_%S", hex);
-        swprintf(pipe_name, 128, L"\\\\.\\pipe\\lnv_si_%S", hex);
+        for (hi = 0u; hi < 32u; ++hi) hex_w[hi] = (WCHAR)hex[hi];
+        hex_w[32] = L'\0';
+        swprintf(mutex_name, 128, L"Local\\lnv_si_%ls", hex_w);
+        swprintf(pipe_name, 128, L"\\\\.\\pipe\\lnv_si_%lu_%ls", (unsigned long)session_id, hex_w);
 
-        mh = CreateMutexW(has_sa ? &sa : NULL, TRUE, mutex_name);
+        mh = CreateMutexW(&sa, TRUE, mutex_name);
         if (mh == NULL) {
-            if (sd != NULL) LocalFree(sd);
+            LocalFree(sd);
             return lnv_context_fail(ctx, LNV_ERR_IO, "%s: CreateMutexW failed (%lu)", fn,
                                     (unsigned long)GetLastError());
         }
         if (GetLastError() == ERROR_ALREADY_EXISTS) {
-            uint8_t *wire = NULL;
-            size_t wire_len = 0u;
             LnvResult r;
             CloseHandle(mh);
-            if (sd != NULL) LocalFree(sd);
-            r = lnv_si_encode_msg_(a, (uint32_t)GetCurrentProcessId(), argc, argv, working_dir, NULL,
-                                   &wire, &wire_len);
-            if (r != LNV_OK) return lnv_context_fail(ctx, r, "%s: failed to encode forward message", fn);
-            r = lnv_si_win32_forward_(a, pipe_name, wire, wire_len, timeout_ms);
-            lnv_free(a, wire, wire_len, 1u);
+            LocalFree(sd);
+            r = lnv_si_forward_batched_(ctx, a, (uint32_t)GetCurrentProcessId(), argc, argv,
+                                        working_dir, NULL, timeout_ms,
+                                        lnv_si_win32_forward_, pipe_name);
             if (r != LNV_OK) {
                 return lnv_context_fail(ctx, r, "%s: failed to forward args to primary instance", fn);
             }
@@ -1082,7 +1337,7 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
         if (inst == NULL) {
             ReleaseMutex(mh);
             CloseHandle(mh);
-            if (sd != NULL) LocalFree(sd);
+            LocalFree(sd);
             return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
         }
         memset(inst, 0, sizeof(*inst));
@@ -1092,14 +1347,8 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
         inst->pipe_h = INVALID_HANDLE_VALUE;
         wcscpy_s(inst->pipe_name, 128, pipe_name);
         inst->stop_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-        inst->pipe_h = CreateNamedPipeW(inst->pipe_name,
-                                        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                                        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                                        LNV_SI_MAX_CONNS_,
-                                        (DWORD)(LNV_SINGLE_INSTANCE_MAX_MSG_BYTES + LNV_SI_HDR_BYTES_),
-                                        (DWORD)(LNV_SINGLE_INSTANCE_MAX_MSG_BYTES + LNV_SI_HDR_BYTES_),
-                                        0u, has_sa ? &sa : NULL);
-        if (sd != NULL) LocalFree(sd);
+        inst->pipe_h = lnv_si_win32_create_pipe_(inst->pipe_name, &sa, true);
+        LocalFree(sd);
         if (inst->stop_ev == NULL || inst->pipe_h == INVALID_HANDLE_VALUE ||
             lnv_mutex_init(&inst->mu) != LNV_OK) {
             if (inst->pipe_h != INVALID_HANDLE_VALUE) CloseHandle(inst->pipe_h);
@@ -1138,20 +1387,16 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
         if (lock_fd < 0) return lnv_context_fail(ctx, LNV_ERR_IO, "%s: open lock failed", fn);
         (void)fcntl(lock_fd, F_SETFD, FD_CLOEXEC);
         if (flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
-            uint8_t *wire = NULL;
-            size_t wire_len = 0u;
+            const char *token;
             LnvResult r;
             close(lock_fd);
             if (errno != EWOULDBLOCK && errno != EAGAIN) {
                 return lnv_context_fail(ctx, LNV_ERR_IO, "%s: flock failed", fn);
             }
-            const char *token = getenv("XDG_ACTIVATION_TOKEN");
+            token = getenv("XDG_ACTIVATION_TOKEN");
             if (token == NULL || token[0] == '\0') token = getenv("DESKTOP_STARTUP_ID");
-            if (token != NULL && strlen(token) > LNV_SINGLE_INSTANCE_MAX_TOKEN_BYTES) token = NULL;
-            r = lnv_si_encode_msg_(a, (uint32_t)getpid(), argc, argv, working_dir, token, &wire, &wire_len);
-            if (r != LNV_OK) return lnv_context_fail(ctx, r, "%s: failed to encode forward message", fn);
-            r = lnv_si_posix_forward_(sock_path, wire, wire_len, timeout_ms);
-            lnv_free(a, wire, wire_len, 1u);
+            r = lnv_si_forward_batched_(ctx, a, (uint32_t)getpid(), argc, argv, working_dir, token,
+                                        timeout_ms, lnv_si_posix_forward_, sock_path);
             if (r != LNV_OK) {
                 return lnv_context_fail(ctx, r, "%s: failed to forward args to primary instance", fn);
             }
@@ -1171,8 +1416,17 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
         inst->listen_fd = -1;
         inst->stop_pipe[0] = -1;
         inst->stop_pipe[1] = -1;
-        strcpy(inst->sock_path, sock_path);
-        strcpy(inst->lock_path, lock_path);
+        {
+            size_t sl = strlen(sock_path);
+            size_t ll = strlen(lock_path);
+            if (sl + 1u > sizeof(inst->sock_path) || ll + 1u > sizeof(inst->lock_path)) {
+                close(lock_fd);
+                lnv_free(a, inst, sizeof(*inst), LNV_ALIGNOF(LnvSingleInstance));
+                return lnv_context_fail(ctx, LNV_ERR_LIMIT_EXCEEDED, "%s: socket/lock path too long", fn);
+            }
+            memcpy(inst->sock_path, sock_path, sl + 1u);
+            memcpy(inst->lock_path, lock_path, ll + 1u);
+        }
 
         if (pipe(inst->stop_pipe) != 0) {
             close(lock_fd);
@@ -1261,7 +1515,7 @@ void lnv_single_instance_destroy(LnvSingleInstance *inst)
     lnv_atomic_store_u32(&inst->stop, 1u, LNV_ORDER_RELEASE);
 #if defined(_WIN32)
     if (inst->stop_ev != NULL) (void)SetEvent(inst->stop_ev);
-#elif !defined(__ANDROID__)
+#elif !LNV_SI_ALWAYS_PRIMARY_
     if (inst->stop_pipe[1] >= 0) {
         unsigned char b = 1u;
         ssize_t wr = write(inst->stop_pipe[1], &b, 1u);
@@ -1279,7 +1533,7 @@ void lnv_single_instance_destroy(LnvSingleInstance *inst)
         (void)ReleaseMutex(inst->mutex_h);
         CloseHandle(inst->mutex_h);
     }
-#elif !defined(__ANDROID__)
+#elif !LNV_SI_ALWAYS_PRIMARY_
     if (inst->listen_fd >= 0) close(inst->listen_fd);
     if (inst->sock_path[0] != '\0') (void)unlink(inst->sock_path);
     if (inst->stop_pipe[0] >= 0) close(inst->stop_pipe[0]);

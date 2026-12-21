@@ -376,6 +376,10 @@ typedef struct LnvAppMenuEventData {
  * Incoming open-files / URI event (LNV_EVENT_OPEN_FILES, RFC-0032 §2.1).
  * Strings are deep-copied into LnvEvent producer storage and stay valid until the next
  * lnv_platform_poll_event / lnv_platform_wait_event call on the same platform.
+ * Entries forwarded from a second instance (`from_second_instance == true`) are raw
+ * command-line arguments after `argv[0]` (may include flags/options; the app parses them).
+ * Entries from OS open-file events (Finder, Android Intent, iOS URL contexts) contain only
+ * file paths or URIs.
  * @stability experimental
  */
 typedef struct LnvOpenFilesEventData {
